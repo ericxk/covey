@@ -151,32 +151,40 @@ def listing_path(state_dir) -> Path:
 
 
 def note(state_dir, part, key, mode, now) -> None:
-    """The listing (``part``: TOPICS or PROJECTS) with ``key`` at ``mode`` set at ``now``, or without it for INHERIT. A listing
-    that cannot be read is written again from this one line on: it only says where to look."""
+    """The listing (``part``: TOPICS or PROJECTS) with ``key`` at ``mode`` set at ``now``, or without it for INHERIT. The record
+    it follows is written by then, so this never raises: a listing that cannot be read is left as it is (core/state.py: no
+    write over what cannot be read; the page's list misses this line), a part of another shape is read as empty, and either
+    is logged."""
     path = listing_path(state_dir)
-    with resource_lock("record", path):
-        try:
+    try:
+        with resource_lock("record", path):
             data = read_for_write(path)
-        except Exception as exc:  # noqa: BLE001 - core/state.py Unreadable: the listing is rebuilt from what is written now
-            LOG.warning("autonomy listing unreadable, written again: %s", type(exc).__name__)
-            data = {}
-        kept = {name: dict(data.get(name) or {}) for name in (TOPICS, PROJECTS)}
-        if mode == INHERIT:
-            kept[part].pop(key, None)
-        else:
-            kept[part][key] = {"mode": mode, "updated_at": now}
-        if kept != {name: data.get(name) or {} for name in (TOPICS, PROJECTS)}:
-            write_json(path, kept, ensure_ascii=False, indent=2)
+            before = {name: data.get(name) or {} for name in (TOPICS, PROJECTS)}
+            odd = [name for name, found in before.items() if not isinstance(found, Mapping)]
+            if odd:
+                LOG.warning("autonomy listing part of another shape read as empty: %s", odd)
+            kept = {name: {} if name in odd else dict(found) for name, found in before.items()}
+            if mode == INHERIT:
+                kept[part].pop(key, None)
+            else:
+                kept[part][key] = {"mode": mode, "updated_at": now}
+            if kept != before:
+                write_json(path, kept, ensure_ascii=False, indent=2)
+    except OSError as exc:  # core/state.py Unreadable included: the setting holds, only the page's list lags.
+        LOG.warning("autonomy listing not noted (%s %s): %s", part, key, exc)
 
 
-def set_topic(state_dir, topic_id, mode, now) -> bool:
+def set_topic(state_dir, topic_id, mode, now, only_from=None) -> bool:
     """``topic_id``'s own mode set to ``mode`` at ``now`` (INHERIT takes it off), under the topic's lock and then the
-    workspace's (core/topics.py ``set_topic_autonomy``), and noted in the listing; whether it changed. A missing topic.json
-    raises."""
+    workspace's (core/topics.py ``set_topic_autonomy``), and noted in the listing; whether it changed. ``only_from``: a mode the
+    topic must still have, read under its lock, else nothing changes (a step that moves a setting never writes over one the
+    owner made meanwhile). A missing topic.json raises."""
     from covey.core import topics
 
-    folder = projects.topic_file(state_dir, topic_id).parent
-    with topic_lock(SimpleNamespace(history_path=folder / "history.jsonl")):
+    path = projects.topic_file(state_dir, topic_id)
+    with topic_lock(SimpleNamespace(history_path=path.parent / "history.jsonl")):
+        if only_from is not None and mode_of(read_object(path)) != only_from:
+            return False
         changed = topics.set_topic_autonomy(Path(state_dir), topic_id, field(mode, now))
     note(state_dir, TOPICS, topic_id, mode, now)
     return changed
@@ -201,22 +209,30 @@ def set_project(state_dir, project_id, mode, now) -> bool:
     return bool(changed)
 
 
+def updated_of(data) -> float | None:
+    """When ``data``'s own setting was made (its field's ``updated_at``); None when that is not a number (a hand edit)."""
+    found = data[FIELD].get("updated_at") if isinstance(data[FIELD], Mapping) else None
+    return found if isinstance(found, (int, float)) and not isinstance(found, bool) else None
+
+
 def overrides(state_dir) -> dict:
     """What has its own 托管 setting, as the page's 托管 lists it (``config.autonomy_v2.overrides``, data contract v102):
-    ``projects`` [{id, name, mode, updated_at}] that are not cancelled, ``topics`` [{id, mode, updated_at, project_id}] that
-    are not retired (the newest first, SHOWN_MOST at most; ``topics_total`` all of them), and how many of them take a topic
-    (``picked``: a level, what 只托勾选 goes on for) and stop one (``exempt``). Each read from its record: the listing only
-    says which (``note``)."""
+    ``projects`` [{id, name, mode, updated_at}] that reach their topics (not cancelled, 专项 on), ``topics`` [{id, mode,
+    updated_at, project_id}] that are not retired (the newest first, SHOWN_MOST at most; ``topics_total`` all of them), and how
+    many of them take a topic (``picked``: a level, what 只托勾选 goes on for) and stop one (``exempt``). Each read from its
+    record: the listing only says which (``note``); a part of it of another shape is read as empty."""
     listed = read_object(listing_path(state_dir))
+    parts = {name: listed.get(name) if isinstance(listed.get(name), Mapping) else {} for name in (TOPICS, PROJECTS)}
     shown_projects, shown_topics = [], []
-    for pid in sorted(listed.get(PROJECTS) or {}):
+    for pid in sorted(parts[PROJECTS]) if projects.enabled() else ():
+        if not projects.valid_id(pid):
+            continue
         record = projects.read_record(state_dir, pid, readonly=True)
         mode = mode_of(record)
         if mode == INHERIT or projects.state_of(record) == projects.CANCELLED:
             continue
-        shown_projects.append({"id": pid, "name": str(record.get("name") or ""), "mode": mode,
-                               "updated_at": record[FIELD].get("updated_at") if isinstance(record[FIELD], Mapping) else None})
-    for topic in listed.get(TOPICS) or {}:
+        shown_projects.append({"id": pid, "name": str(record.get("name") or ""), "mode": mode, "updated_at": updated_of(record)})
+    for topic in parts[TOPICS]:
         if not isinstance(topic, str) or not projects.TOPIC_RE.fullmatch(topic):
             continue
         data = read_object(projects.topic_file(state_dir, topic))
@@ -224,8 +240,7 @@ def overrides(state_dir) -> dict:
         if mode == INHERIT or data.get("retired"):
             continue
         pid, _ = project_mode(state_dir, topic)
-        shown_topics.append({"id": topic, "mode": mode, "project_id": pid,
-                             "updated_at": data[FIELD].get("updated_at") if isinstance(data[FIELD], Mapping) else None})
+        shown_topics.append({"id": topic, "mode": mode, "project_id": pid, "updated_at": updated_of(data)})
     shown_topics.sort(key=lambda row: -(row["updated_at"] or 0))
     every = shown_projects + shown_topics
     return {"projects": shown_projects, "topics": shown_topics[:SHOWN_MOST], "topics_total": len(shown_topics),

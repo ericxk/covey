@@ -736,11 +736,13 @@ def autonomy_fields(state, topic, data, autonomy) -> dict:
 
 def project_autonomy(record, autonomy) -> dict:
     """v102: a project's own 托管 setting (``autonomy``) and where it puts its topics that have none of their own
-    (``effective_autonomy``)."""
+    (``effective_autonomy``): a cancelled project's setting reaches none (its topics are ordinary again), so it says the
+    global one."""
     mode = autonomy_scope.mode_of(record)
-    found = autonomy_scope.resolve(autonomy, project_mode=mode)
+    reaches = mode != autonomy_scope.INHERIT and projects.state_of(record) != projects.CANCELLED
+    found = autonomy_scope.resolve(autonomy, project_mode=mode if reaches else autonomy_scope.INHERIT)
     return {"autonomy": mode, "effective_autonomy": autonomy_scope.view(dataclasses.replace(
-        found, project_id=str(record.get("id") or "") if mode != autonomy_scope.INHERIT else ""))}
+        found, project_id=str(record.get("id") or "") if reaches else ""))}
 
 
 def _memory_words_sig(state) -> tuple:

@@ -1,4 +1,4 @@
-"""What the buttons of a 专项卡 run: stop the project or a task, the pause card's choices, 不要专项, the 分流记录's 不对 form, a deleted library row (the memory's 删 is offline: it only says so), 暂停托管 and 恢复托管.
+"""What the buttons of a 专项卡 run: stop the project or a task, the pause card's choices, 不要专项, the 分流记录's 不对 form, a deleted library row (the memory's 删 is offline: it only says so), 暂停托管 and 改回跟随全局.
 
 Each click is checked first: it must belong to the project's lead topic, the topic the card's message routes to (``click``).
 ``host`` is the component the click came to (its runtime, messenger and voice); app/card_actions.py claims the kinds
@@ -83,6 +83,7 @@ def downgrade(host, ctx, record, *, spare="") -> str:
               if isinstance(topic, str) and topic]
     keep_topics(state, pid, topics)
     plain = [topic for topic in topics if release(state, topic, pid)]
+    handed = hand_back(state, now)
     back = origin.get("topic_id") or next(iter(topics), "")
     if back:
         messages = {str((now.get("card") or {}).get("message_id") or "")}
@@ -98,7 +99,25 @@ def downgrade(host, ctx, record, *, spare="") -> str:
             route_message(state, chat, message, back, holder=back)
     label = topic_label(state, back) if back else ""
     return (f"已把专项「{name}」降回普通话题：已请负责人的 {stopped} 个任务停下，{len(plain)} 个话题变回普通话题"
-            + (f"；之后引用这张卡回复，会回到 {label or '原话题'}" if back else "；它没有话题，引用这张卡回复也没有话题可回") + "。")
+            + (f"；之后引用这张卡回复，会回到 {label or '原话题'}" if back else "；它没有话题，引用这张卡回复也没有话题可回")
+            + (f"；专项单设的托管（{autonomy_scope.MODE_NAMES[handed]}）交回给原话题" if handed else "") + "。")
+
+
+def hand_back(state, record) -> str:
+    """不要专项 of a project with a 托管 setting of its own (``record``): the topic it grew from takes it on as its own, as
+    ``upgrade`` moved it off that topic (a 停托 never lapses into going on by the project's end); a topic with a setting of its
+    own keeps that. Noted in ``undo`` for 撤销 to take off again (``restore``). The mode handed back, '' for none."""
+    origin = record.get("origin") if isinstance(record.get("origin"), dict) else {}
+    topic, mode = str(origin.get("topic_id") or ""), autonomy_scope.mode_of(record)
+    if not topic or mode == autonomy_scope.INHERIT:
+        return ""
+    try:
+        if not autonomy_scope.set_topic(state, topic, mode, time.time(), only_from=autonomy_scope.INHERIT):
+            return ""
+    except OSError:  # Its topic.json is gone.
+        return ""
+    keep_undo(state, str(record["id"]), lambda undo: undo.setdefault("autonomy", {"topic": topic, "mode": mode}))
+    return mode
 
 
 def keep_undo(state, pid, change) -> None:
@@ -391,15 +410,15 @@ def undo_downgrade(host, ctx, event) -> bool:
 
 
 def set_autonomy(host, ctx, event) -> bool:
-    """暂停托管 / 恢复托管 on a 专项卡 (cards/project_card.py ``autonomy_button``): the owner's own click sets the project's own 托管
-    to 停托, or back to following the global one (core/autonomy_scope.py ``set_project``: the project does not move); never to a
-    level (the web page sets those). Its topics' waiting cards are looked at again by the watcher's next tick (within half a
-    minute, app/panels/night_auto_advance.py), and one due meanwhile is checked again as it is answered (rule 2 there); the
-    card follows the record (app/project/project_cards.py tick)."""
+    """暂停托管 / 改回跟随全局 on a 专项卡 (cards/project_card.py ``autonomy_button``): the owner's own click sets the project's own
+    托管 to 停托, or back to following the global one (core/autonomy_scope.py ``set_project``: the project does not move); never
+    to a level (the web page sets those). A click whose operator is not the owner, or names none, is refused here whatever
+    the router let through (as app/launch/harness_switch.py's). Its topics' waiting cards are looked at again by the watcher's
+    next tick (within half a minute, app/panels/night_auto_advance.py), and one due meanwhile is checked again as it is
+    answered (rule 2 there); the card follows the record (app/project/project_cards.py tick)."""
     raw, record = click(ctx, event)
     name = words(record.get("name"), 30) or "专项"
-    operator, access = str(event.get("operator_id") or ""), getattr(host.runtime, "access", None)
-    if operator and access is not None and not access.is_owner(operator):
+    if not host.runtime.access.is_owner(str(event.get("operator_id") or "")):
         return say(host, ctx, event, "专项的托管设置只有你本人能改。", "project-autonomy-denied")
     mode = raw.get("mode")
     if mode not in (autonomy_scope.INHERIT, autonomy_scope.EXEMPT) or projects.state_of(record) == projects.CANCELLED:
@@ -409,7 +428,7 @@ def set_autonomy(host, ctx, event) -> bool:
     own = sum(1 for topic in record.get("threads") or () if isinstance(topic, str)
               and autonomy_scope.mode_of(read_object(topic_file(ctx.state_dir, topic))) != autonomy_scope.INHERIT)
     text = (f"已暂停专项「{name}」的托管：它的话题的问题卡都等你本人回。" if mode == autonomy_scope.EXEMPT
-            else f"专项「{name}」恢复跟随全局托管，半分钟内重新看一遍它的话题里等着的问题卡。")
+            else f"专项「{name}」改回跟随全局托管，半分钟内重新看一遍它的话题里等着的问题卡。")
     if own:
         text += f"有 {own} 个话题单独设过托管，保留各自的设置。"
     return say(host, ctx, event, text, "project-autonomy")
@@ -437,6 +456,11 @@ def restore(ctx, pid, name) -> str:
             tagged.append(topic)
         except (OSError, ValueError):
             left.append(topic)
+    handed = undo.get("autonomy") if isinstance(undo.get("autonomy"), dict) else {}
+    if handed.get("mode") in autonomy_scope.MODES and handed.get("topic"):
+        # What 不要专项 handed back (``hand_back``) comes off and the topic follows the project again, unless the owner set it
+        # since (or its topic.json is gone: nothing is the mode it was given).
+        autonomy_scope.set_topic(state, str(handed["topic"]), autonomy_scope.INHERIT, time.time(), only_from=handed["mode"])
     routed = 0
     for row in undo.get("messages") or ():
         message, before, route = str(row.get("message") or ""), str(row.get("topic") or ""), str(row.get("routes_to") or "")

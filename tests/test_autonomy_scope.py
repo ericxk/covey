@@ -1,7 +1,7 @@
 """托管范围 (core/autonomy_scope.py, docs/usage.md 托管范围): the five layers a topic's 托管 comes from, a project's and a
 topic's own setting stored and listed, a level of their own that a window only lowers, the watcher dropping or stamping again
 as a setting moves, the turn told at its level (a light topic's too), the page's operations and items of data contract v102,
-the 专项卡's tag and its 暂停托管 / 恢复托管, and the two small mends of the phase before (a stamp of a window that ended and
+the 专项卡's tag and its 暂停托管 / 改回跟随全局, and the two small mends of the phase before (a stamp of a window that ended and
 opened again, the older busy wait)."""
 from __future__ import annotations
 
@@ -15,9 +15,12 @@ from types import SimpleNamespace
 from unittest import mock
 
 from covey.app.panels.night_auto_advance import NightAutoAdvance
+from covey.app.answers import AUTO, AnswerBy
 from covey.app.project import project_clicks, project_facts
+from covey.app.web.web_collect import project_autonomy
 from covey.cards import project_card
 from covey.core import autonomy_scope as scope, butler, butler_settings, checkpoint, night_auto_advance as night, projects
+from covey.core import turn_source, web_sync
 from covey.core.butler_settings import ALL_EXCEPT, ALLOWLIST, Autonomy
 from covey.core.state import read_object, write_json
 from covey.core.topics import load_topic, set_topic_project
@@ -25,6 +28,7 @@ from support.records import write_topic
 from support.world import QuestionFixture
 from test_autonomy_v2 import EVERY_DAY, MON_DAY, at, edited, question, schedule, v2
 from test_web_settings import SettingsCase
+from test_web_groups import GTOPIC, GroupCase
 from test_web_sync import CHAT, T0, TOPIC, WebCase
 
 EVERYONE = Autonomy(scope_mode=ALL_EXCEPT, default_level="standard")
@@ -147,12 +151,43 @@ class StoreTest(StoreCase):
         projects.update(self.state, OTHER, lambda data: data.update(state=projects.CANCELLED))
         found = scope.overrides(self.state)
         self.assertEqual(([row["id"] for row in found["projects"]], [row["id"] for row in found["topics"]]), ([PID], [MEMBER]))
-        # A listing that does not read is written again from the next line on.
+        # A listing that does not read is never written over (core/state.py): the setting holds, the line is not noted.
         scope.listing_path(self.state).write_text("{", encoding="utf-8")
         with self.assertLogs("covey.core.autonomy_scope", "WARNING"):
-            scope.set_topic(self.state, LONE, "standard", 50.0)
-        self.assertEqual(read_object(scope.listing_path(self.state)), {"topics": {LONE: {"mode": "standard", "updated_at": 50.0}},
-                                                                     "projects": {}})
+            self.assertTrue(scope.set_topic(self.state, LONE, "standard", 50.0))
+        self.assertEqual(scope.listing_path(self.state).read_text(encoding="utf-8"), "{")
+        self.assertEqual(load_topic(self.state, LONE)["autonomy"]["mode"], "standard")
+
+    def test_a_passing_read_error_keeps_the_other_lines_and_a_part_of_another_shape_never_fails_the_setting(self):
+        scope.set_project(self.state, PID, "standard", 10.0)
+        scope.set_topic(self.state, MEMBER, "manual", 40.0)
+        listed = read_object(scope.listing_path(self.state))
+        with mock.patch.object(scope, "read_for_write", side_effect=OSError(5, "Input/output error")), \
+                self.assertLogs("covey.core.autonomy_scope", "WARNING"):
+            self.assertTrue(scope.set_topic(self.state, LONE, "light", 50.0))
+        self.assertEqual(read_object(scope.listing_path(self.state)), listed)
+        self.assertEqual(load_topic(self.state, LONE)["autonomy"]["mode"], "light")
+        write_json(scope.listing_path(self.state), {"topics": ["abc"], "projects": {PID: {"mode": "standard", "updated_at": 10.0}}})
+        self.assertEqual(scope.overrides(self.state)["topics"], [])  # Read as empty, not raised.
+        with self.assertLogs("covey.core.autonomy_scope", "WARNING"):
+            self.assertTrue(scope.set_topic(self.state, MEMBER, "light", 60.0))
+        self.assertEqual(read_object(scope.listing_path(self.state)),
+                         {"topics": {MEMBER: {"mode": "light", "updated_at": 60.0}},
+                          "projects": {PID: {"mode": "standard", "updated_at": 10.0}}})
+
+    def test_the_list_reads_a_hand_edited_time_and_counts_no_project_while_专项_is_off(self):
+        scope.set_topic(self.state, LONE, "manual", 10.0)
+        scope.set_topic(self.state, MEMBER, "light", 20.0)
+        scope.set_project(self.state, PID, "standard", 30.0)
+        data = load_topic(self.state, LONE)
+        data["autonomy"]["updated_at"] = "2026-12-13 10:00"
+        write_json(projects.topic_file(self.state, LONE), data)
+        found = scope.overrides(self.state)
+        self.assertEqual([(row["id"], row["updated_at"]) for row in found["topics"]], [(MEMBER, 20.0), (LONE, None)])
+        self.assertEqual((len(found["projects"]), found["picked"], found["exempt"]), (1, 2, 1))
+        with mock.patch.dict(os.environ, {projects.ENV: "0"}):  # 专项 off: a project's setting reaches no topic.
+            found = scope.overrides(self.state)
+        self.assertEqual((found["projects"], found["picked"]), ([], 1))
 
 
 class WindowTest(unittest.TestCase):
@@ -173,6 +208,20 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(night.window(lunch, lunch_time, scope.resolve(autonomy, topic_mode="trust")).level, "light")
         self.assertEqual(night.window(v2(schedule("all", "00:00", "24:00", EVERY_DAY)), lunch_time,
                                       scope.resolve(EVERYONE, topic_mode="trust")).level, "trust")
+
+    def test_an_own_level_waits_at_least_its_own_time_under_a_window_that_waits_less(self):
+        fast_temp = edited(v2(), MON_DAY, op="temp_start", span="2h", level="trust", confirm=True, wait_minutes=5)
+        fast_trust_day = v2(schedule("all", "00:00", "24:00", EVERY_DAY, level="trust", wait=5))
+        autonomy = night.autonomy_of(fast_temp)
+        light = autonomy.levels.of("light").wait_minutes
+        for settings in (fast_temp, fast_trust_day):
+            with self.subTest(temp=settings is fast_temp):
+                found = night.window(settings, MON_DAY + 60, scope.resolve(autonomy, "light"))
+                self.assertEqual((found.level, found.wait // 60), ("light", light))
+                found = night.window(settings, MON_DAY + 60, scope.resolve(autonomy, project_mode="light"))
+                self.assertEqual((found.level, found.wait // 60), ("light", light))
+        # A topic that follows the global default waits the window's time, as before.
+        self.assertEqual(night.window(fast_temp, MON_DAY + 60).wait // 60, 5)
 
     def test_the_turn_is_told_at_its_level(self):
         trust = edited(v2(), MON_DAY, op="temp_start", span="2h", level="trust", confirm=True)
@@ -246,6 +295,45 @@ class VerdictTest(unittest.TestCase):
         self.assertIn(night.ALLOWLIST_EMPTY, receipt)
         _, receipt = night.edit(v2(scope_mode=ALLOWLIST), {"op": "temp_start", "span": "2h"}, MON_DAY, picked=2)
         self.assertNotIn(night.ALLOWLIST_EMPTY, receipt)
+
+
+class TempEndTest(unittest.TestCase):
+    def test_ending_the_temporary_window_says_where_it_goes_back_to_as_the_page_says_it(self):
+        settings = v2(schedule("day", "09:00", "18:00", days=EVERY_DAY), scope_mode=ALLOWLIST)
+        opened = edited(settings, MON_DAY, op="temp_start", span="2h")
+        self.assertEqual(night.edit(opened, {"op": "temp_end"}, MON_DAY + 60, 1)[1], "已提前结束临时窗，回到「day」时段")
+        self.assertEqual(night.state(edited(opened, MON_DAY + 60, op="temp_end"), MON_DAY + 120, 1)["label"], "day")
+        self.assertEqual(night.edit(opened, {"op": "temp_end"}, MON_DAY + 60, 0)[1], "已提前结束临时窗，回到待机")
+        everyone = edited(v2(schedule("day", "09:00", "18:00", days=EVERY_DAY)), MON_DAY, op="temp_start", span="2h")
+        self.assertEqual(night.edit(everyone, {"op": "temp_end"}, MON_DAY + 60)[1], "已提前结束临时窗，回到「day」时段")
+
+
+class LockRecheckTest(QuestionFixture, unittest.TestCase):
+    """A card the watcher chose is checked again under its lock as it is answered (app/questions/questions.py): a topic stopped
+    or lowered since is not answered at the level it was stamped at."""
+
+    def stamped(self):
+        settings = edited(v2(), MON_DAY, op="temp_start", span="2h")
+        butler_settings.save(self.ctx_topic.state_dir, settings)
+        write_topic(self.ctx_topic.state_dir, topic_id=self.job.topic_id, chat_id="oc_chat", harness_id="claude")
+        card = {**self.record, "questions": [question()], "created_at": MON_DAY + 60, "question_message_id": "om_q"}
+        card.update(night.stamp(card, settings, MON_DAY + 60))
+        self.path.write_text(json.dumps(card, ensure_ascii=False))
+        return card
+
+    def submit(self, card):
+        fields = {**night.picks(card), night.FIELD: True, night.AT: MON_DAY + 60 + 700}
+        self.app.questions.submit_answer(self.ctx_topic, "oc_chat", self.token, fields, "night-auto-x",
+                                         by=AnswerBy(party=turn_source.PARTY_BRIDGE, channel=AUTO))
+
+    def test_a_topic_stopped_or_lowered_after_the_watcher_chose_its_card_is_not_answered(self):
+        for mode, words in (("manual", "现在不能自动推进：本话题已停托"), ("light", "现在不能自动推进")):
+            with self.subTest(mode):
+                card = self.stamped()  # Stamped at 标准.
+                scope.set_topic(self.ctx_topic.state_dir, self.job.topic_id, mode, MON_DAY + 600)
+                with self.assertRaisesRegex(ValueError, words):
+                    self.submit(card)
+                self.assertEqual(json.loads(self.path.read_text())["status"], "pending")
 
 
 class WatcherTest(QuestionFixture, unittest.TestCase):
@@ -369,6 +457,46 @@ class PageOpTest(WebCase):
         self.assertEqual(self.send_op("project_autonomy", 7, project_key=PID, payload={"mode": "trust"})[0], "failed")
 
 
+class PageGuardTest(GroupCase):
+    """Only the owner sets a topic's own 托管, and only on a topic of the private chat (as topic_move)."""
+
+    def send_op(self, kind, seq, *, topic_key="", payload=None):
+        self.web.outbox.append({"seq": seq, "op_id": f"op-guard-{seq}", "kind": kind, "topic_key": topic_key, "payload": payload or {}})
+        self.assertEqual(self.sync.inbox_once(), 1)
+        return self.web.acks[-1]["state"], self.web.acks[-1]["message"]
+
+    def test_a_group_topic_and_someone_else_are_refused(self):
+        self.topic()
+        self.group_topic()
+        self.push()
+        self.assertEqual(self.send_op("topic_autonomy", 1, topic_key=GTOPIC, payload={"mode": "trust", "confirm": True}),
+                         ("failed", "群里的话题不能单独设托管"))
+        self.assertNotIn("autonomy", load_topic(self.state, GTOPIC))
+        self.assertEqual(scope.overrides(self.state)["picked"], 0)
+        self.runtime.access.is_owner = lambda user: False
+        self.assertEqual(self.send_op("topic_autonomy", 2, topic_key=TOPIC, payload={"mode": "light"}),
+                         ("failed", "只有机器人的使用者能改话题的托管设置"))
+        self.assertNotIn("autonomy", load_topic(self.state, TOPIC))
+
+    def test_a_cancelled_projects_item_says_the_global_setting(self):
+        record = {**projects.new_record(chat_id=CHAT, name="已停专项", project_id=OTHER), "state": projects.CANCELLED,
+                  "autonomy": {"mode": "light", "updated_at": 1.0}}
+        found = project_autonomy(record, EVERYONE)
+        self.assertEqual(found["autonomy"], "light")
+        self.assertEqual((found["effective_autonomy"]["from"], found["effective_autonomy"]["project_id"],
+                          found["effective_autonomy"]["words"]), ("global", "", "标准托管 · 跟随全局"))
+        self.assertEqual(project_autonomy({**record, "state": projects.ACTIVE}, EVERYONE)["effective_autonomy"]["words"],
+                         "轻度托管 · 专项单设")
+
+
+class ContractGuardTest(unittest.TestCase):
+    def test_every_outbox_kind_fits_the_column(self):
+        """web/server/selfhost/schema.ts and web/deploy/miaoda/schema.sql keep an outbox row's ``kind`` in varchar(16)."""
+        for kind in web_sync.KINDS:
+            with self.subTest(kind):
+                self.assertLessEqual(len(kind.encode("utf-8")), 16)
+
+
 class ConfigTest(SettingsCase):
     def test_the_config_lists_what_has_its_own_setting(self):
         state, topic = self.ctx.state_dir, "ab" * 16
@@ -379,6 +507,24 @@ class ConfigTest(SettingsCase):
         found = self.snap()["config"]["autonomy_v2"]
         self.assertEqual(([row["id"] for row in found["overrides"]["topics"]], found["overrides"]["picked"]), ([topic], 1))
         self.assertNotEqual(found["now"].get("why"), night.ALLOWLIST_EMPTY)
+
+    def op(self, **payload):
+        with mock.patch.object(self.app.runtime.access, "owner_chat", return_value="oc_dm"):
+            return self.ops.run({"kind": "settings", "op_id": "op1", "payload": payload})
+
+    def test_a_hand_edited_time_or_a_list_that_fails_never_stops_a_pause_or_the_config(self):
+        state, topic = self.ctx.state_dir, "ab" * 16
+        write_topic(state, topic_id=topic, chat_id="oc_dm", harness_id="claude")
+        scope.set_topic(state, topic, "manual", 10.0)
+        data = load_topic(state, topic)
+        data["autonomy"]["updated_at"] = "2026-12-13T10:00:00"
+        write_json(projects.topic_file(state, topic), data)
+        self.assertEqual(self.op(what="autonomy", op="pause", span="until_resumed")[0], "done")
+        self.assertEqual(self.snap()["config"]["autonomy_v2"]["overrides"]["topics"][0]["updated_at"], None)
+        with mock.patch.object(scope, "overrides", side_effect=RuntimeError("boom")):
+            self.assertEqual(self.op(what="autonomy", op="resume")[0], "done")
+            found = self.snap()["config"]["autonomy_v2"]
+        self.assertEqual((found["overrides"]["picked"], found["paused"]), (0, False))
 
 
 class ProjectCardTest(StoreCase):
@@ -393,13 +539,13 @@ class ProjectCardTest(StoreCase):
 
     def test_the_card_offers_a_stop_or_back_to_following(self):
         stopped = self.labels(self.view(autonomy=scope.PROJECT_STOPPED, autonomy_mode="manual"))
-        self.assertEqual((stopped["恢复托管"]["kind"], stopped["恢复托管"]["mode"]), (project_card.AUTONOMY_KIND, "inherit"))
+        self.assertEqual((stopped["改回跟随全局"]["kind"], stopped["改回跟随全局"]["mode"]), (project_card.AUTONOMY_KIND, "inherit"))
         self.assertNotIn("暂停托管", stopped)
         going = self.labels(self.view(autonomy="标准托管（跟随全局）", autonomy_mode="inherit"))
         self.assertEqual(going["暂停托管"]["mode"], "manual")
-        self.assertFalse({"暂停托管", "恢复托管"} & set(self.labels(self.view())))
+        self.assertFalse({"暂停托管", "改回跟随全局"} & set(self.labels(self.view())))
         cancelled = self.view(autonomy=scope.PROJECT_STOPPED, autonomy_mode="manual", status=project_card.CANCELLED)
-        self.assertNotIn("恢复托管", self.labels(cancelled))
+        self.assertNotIn("改回跟随全局", self.labels(cancelled))
         self.assertTrue(project_card.meta_line(self.view(autonomy=scope.PROJECT_STOPPED)).endswith("专项已停托"))
         self.assertIn(project_card.AUTONOMY_KIND, project_card.KINDS)
 
@@ -428,12 +574,13 @@ class ProjectCardTest(StoreCase):
     def test_the_owners_click_stops_the_project_and_brings_it_back(self):
         scope.set_topic(self.state, MEMBER, "light", 1.0)
         self.assertEqual(self.click("manual", operator="ou_other"), "专项的托管设置只有你本人能改。")
+        self.assertEqual(self.click("manual", operator=""), "专项的托管设置只有你本人能改。")  # Refused whatever the router let by.
         self.assertNotIn("autonomy", projects.read_record(self.state, PID))
         self.assertEqual(self.click("manual"),
                          "已暂停专项「专项甲」的托管：它的话题的问题卡都等你本人回。有 1 个话题单独设过托管，保留各自的设置。")
         self.assertEqual(projects.read_record(self.state, PID)["autonomy"]["mode"], "manual")
         self.assertEqual(self.click("manual"), "专项「专项甲」的托管设置已经是这样了。")
-        self.assertIn("恢复跟随全局托管", self.click("inherit"))
+        self.assertIn("改回跟随全局托管", self.click("inherit"))
         self.assertNotIn("autonomy", projects.read_record(self.state, PID))
         self.assertIn("这里改不了", self.click("trust"))
 

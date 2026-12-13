@@ -289,6 +289,24 @@ class UpgradeTest(UpCase):
         listed = read_object(autonomy_scope.listing_path(self.state))
         self.assertEqual((list(listed["projects"]), listed["topics"]), ([pid], {}))
 
+    def test_a_resumed_upgrade_keeps_a_setting_the_owner_made_while_it_waited(self):
+        """The thread step takes off only the setting it moved onto the project: one the owner set on the page while the upgrade
+        waited to be resumed (its lead step failed here) is the topic's own and stays."""
+        from covey.core import autonomy_scope
+
+        topic, dispatch = self.plain()
+        autonomy_scope.set_topic(self.state, topic, "trust", 100.0)
+        with mock.patch.object(upgrades.Projects, "step_lead", side_effect=RuntimeError("no enabled Harness")):
+            pid = self.up.upgrade(read_object(records.record_path(self.state, dispatch["token"])), "word")
+        self.assertNotIn("thread", projects.read_record(self.state, pid).get("steps") or {})
+        autonomy_scope.set_topic(self.state, topic, autonomy_scope.EXEMPT, 200.0)
+        self.up.advance(pid)
+        self.assertTrue(projects.is_member_topic(self.state, topic))
+        self.assertEqual(load_topic(self.state, topic)["autonomy"]["mode"], autonomy_scope.EXEMPT)
+        found = autonomy_scope.reach(self.state, topic, butler_settings.Autonomy(scope_mode=butler_settings.ALL_EXCEPT))
+        self.assertEqual((found.level, found.why), ("", autonomy_scope.TOPIC_EXEMPT))
+        self.assertIn(topic, read_object(autonomy_scope.listing_path(self.state))["topics"])
+
     def test_the_other_live_cards_of_the_topic_become_a_line_and_route_to_the_lead(self):
         topic, dispatch = self.plain()
         other = self.second_dispatch(topic, "b" * 16)
@@ -915,6 +933,35 @@ class DowngradeTest(UpCase):
         self.put.reset_mock()
         self.writer.tick(self.ctx, time.time() + 20)
         self.assertIn("speaker_row", text(self.put.call_args.args[2]))  # The whole card, not the line.
+
+    def test_a_projects_own_setting_goes_back_to_its_topic_and_undo_takes_it_off(self):
+        """托管范围 (docs/usage.md): 不要专项 of a project set to 停托 (an upgrade moves a topic's 停托 onto it) leaves the topic
+        stopped, never going on by the project's end; 撤销 takes it off again and the topic follows the project."""
+        from covey.core import autonomy_scope
+
+        everyone = butler_settings.Autonomy(scope_mode=butler_settings.ALL_EXCEPT)
+        autonomy_scope.set_project(self.state, self.project["id"], autonomy_scope.EXEMPT, 100.0)
+        self.assertTrue(self.click())
+        self.assertEqual(load_topic(self.state, self.topic)["autonomy"]["mode"], autonomy_scope.EXEMPT)
+        self.assertEqual(autonomy_scope.reach(self.state, self.topic, everyone).why, autonomy_scope.TOPIC_EXEMPT)
+        self.assertIn("；专项单设的托管（停托）交回给原话题。", self.said())
+        self.assertEqual(self.project_for(self.dispatch)["undo"]["autonomy"], {"topic": self.topic, "mode": autonomy_scope.EXEMPT})
+        self.assertTrue(self.undo())
+        self.assertNotIn("autonomy", load_topic(self.state, self.topic))
+        found = autonomy_scope.reach(self.state, self.topic, everyone)
+        self.assertEqual((found.level, found.source, found.why), ("", autonomy_scope.PROJECT, autonomy_scope.PROJECT_EXEMPT))
+
+    def test_a_topics_own_setting_is_never_written_over_by_a_downgrade_or_its_undo(self):
+        from covey.core import autonomy_scope
+
+        autonomy_scope.set_project(self.state, self.project["id"], "trust", 100.0)
+        autonomy_scope.set_topic(self.state, self.topic, "light", 110.0)
+        self.assertTrue(self.click())
+        self.assertEqual(load_topic(self.state, self.topic)["autonomy"]["mode"], "light")
+        self.assertNotIn("交回给原话题", self.said())
+        self.assertNotIn("autonomy", self.project_for(self.dispatch)["undo"])
+        self.assertTrue(self.undo())
+        self.assertEqual(load_topic(self.state, self.topic)["autonomy"]["mode"], "light")
 
     def test_undo_is_the_owners_and_only_once_and_only_within_the_days(self):
         self.assertTrue(self.click())

@@ -775,6 +775,16 @@ class WebSettings:
             self.env.runtime.log(f"web settings autonomy stamp unreadable: {type(exc).__name__}")
             return 0
 
+    def overrides_now(self, ctx) -> dict:
+        """What has its own 托管 setting (core/autonomy_scope.py ``overrides``), or none, logged, when that cannot be read now:
+        it is shown and counted for the page's words, and never stops 配置 from being built or a 托管 change (全部暂停 first)
+        from being made."""
+        try:
+            return autonomy_scope.overrides(ctx.state_dir)
+        except Exception as exc:  # noqa: BLE001 - shown as none until the next build reads it
+            self.env.runtime.log(f"web settings autonomy overrides unreadable: {type(exc).__name__}: {exc}")
+            return {"projects": [], "topics": [], "topics_total": 0, "picked": 0, "exempt": 0}
+
     def autonomy_stamp(self, ctx):
         """What 托管's 此刻生效 (``config.autonomy_v2``'s ``now``) shows, read once a minute: it moves as a window opens or ends with
         the file unchanged (a change of the file moves its own stamp). 0 when the settings cannot be read now (the next minute
@@ -1312,7 +1322,7 @@ class WebSettings:
                 "more_note": settings_rows.SUBAGENT_NOTE if sub else "", "locked": settings_rows.LOCKED if on else "",
                 "reminders": reminders, "auto_upgrade": auto_upgrade, "night_auto_advance": night_auto,
                 "autonomy": autonomy(shown, now, window, recent),
-                "autonomy_v2": autonomy_v2(settings, now, autonomy_scope.overrides(ctx.state_dir)),
+                "autonomy_v2": autonomy_v2(settings, now, self.overrides_now(ctx)),
                 **({"model_catalog": catalog} if catalog else {}),
                 **({"next": ahead} if ahead else {}), **({"extensions": extensions} if extensions else {})}
 
@@ -1637,8 +1647,7 @@ class WebSettings:
         written under the settings' lock from the file as it is then (``edit``, core/butler_settings.py ``revise``): a pause
         racing the watcher's end of a temporary window never writes back what it ended. The receipt; ValueError says why not."""
         receipts, change = [], {key: value for key, value in payload.items() if key != "what"}
-
-        picked = autonomy_scope.overrides(ctx.state_dir)["picked"]
+        picked = self.overrides_now(ctx)["picked"]  # Only the receipt's words read it: never in the way of a pause.
 
         def decide(saved):
             fields, receipt = night_auto_advance.edit(saved, change, time.time(), picked)

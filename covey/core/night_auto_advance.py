@@ -218,13 +218,14 @@ def paused(autonomy, now) -> bool:
     return autonomy.paused_until == UNTIL_RESUMED or now < autonomy.paused_until
 
 
-def closed(autonomy, now) -> str:
+def closed(autonomy, now, picked=0) -> str:
     """Why no window opens at ``now`` for a topic that follows the global default, whatever the times say: 全部暂停, or 只托勾选
-    (it takes only the projects and topics set to a level); '' when one may. What the older page and an older Bridge read
-    (``older_view``, ``legacy``): neither knows a topic's or a project's own setting."""
+    (it takes only the projects and topics set to a level: none when ``picked`` says how many are, as the page's 此刻生效
+    speaks of them, ``shown_scope``); '' when one may. What the older page and an older Bridge read (``older_view``,
+    ``legacy``, no ``picked``): neither knows a topic's or a project's own setting."""
     if paused(autonomy, now):
         return "托管已全部暂停"
-    if autonomy.scope_mode != ALL_EXCEPT:
+    if autonomy.scope_mode != ALL_EXCEPT and not picked:
         return ALLOWLIST_EMPTY
     return ""
 
@@ -296,10 +297,17 @@ def lower(*levels) -> str:
     return min(levels, key=LEVELS.index)
 
 
+def own_wait(scope, wait, rule) -> int:
+    """The wait (minutes) a window gives a topic at ``scope`` at ``rule``'s level: the window's own ``wait``, never shorter than
+    that level's for a level of the topic's or its project's own (docs/usage.md 托管范围: the safer of the window's and the
+    topic's, as with the level), so 轻度 set on a topic waits 轻度's time under a 信任 window that waits 5 minutes."""
+    return max(wait, rule.wait_minutes) if scope.explicit and scope.level else wait
+
+
 def temp_window(autonomy, now, reach=None) -> Window | None:
     """The temporary window while it is on at ``now`` for a topic at ``reach`` (``scope_of``): at its level, or the topic's
     when it names none; a level of the topic's or its project's own is the most it gives (信任 opened for everything does not
-    raise a topic set to 轻度)."""
+    raise a topic set to 轻度) and its wait the least (``own_wait``)."""
     temp = autonomy.temp_window
     if temp is None or not temp.since <= now < temp.until:
         return None
@@ -308,8 +316,8 @@ def temp_window(autonomy, now, reach=None) -> Window | None:
     if scope.explicit and scope.level:
         level = lower(level, scope.level)
     rule = autonomy.levels.of(level)
-    return Window(BUSY, temp.since or now, temp.until, (temp.wait_minutes or rule.wait_minutes) * 60, level, rule.max_per_topic,
-                  temp.label, rule.allow_multi_q, rule.allow_blocked, rule.max_hours)
+    return Window(BUSY, temp.since or now, temp.until, own_wait(scope, temp.wait_minutes or rule.wait_minutes, rule) * 60, level,
+                  rule.max_per_topic, temp.label, rule.allow_multi_q, rule.allow_blocked, rule.max_hours)
 
 
 def schedule_window(autonomy, now, reach=None) -> Window | None:
@@ -320,12 +328,13 @@ def schedule_window(autonomy, now, reach=None) -> Window | None:
                    if each.enabled and any(start <= now < end for start, end in occurrences(each, now, days=1))]
     if not holding_now:
         return None
-    base = scope_of(autonomy, reach).level or autonomy.default_level
+    scope = scope_of(autonomy, reach)
+    base = scope.level or autonomy.default_level
     parts = []
     for each in holding_now:
         level = lower(each.level or base, base)
         rule = autonomy.levels.of(level)
-        parts.append((level, (each.wait_minutes or rule.wait_minutes) * 60, rule.max_per_topic))
+        parts.append((level, own_wait(scope, each.wait_minutes or rule.wait_minutes, rule) * 60, rule.max_per_topic))
     level = lower(*(part[0] for part in parts))
     rule = autonomy.levels.of(level)
     start, end = next(span for span in merged_spans(autonomy.schedules, now) if span[0] <= now < span[1])
@@ -938,14 +947,6 @@ def _temp_extend(autonomy, payload, now):
     return after, f"只延长了 {words}：临时窗最多开到现在起 12 小时，已延到上限 {clock(until)}"
 
 
-def _temp_end(autonomy, payload, now):
-    if autonomy.temp_window is None:
-        return autonomy, ""
-    after = dataclasses.replace(autonomy, temp_window=None)
-    schedule = None if closed(after, now) else schedule_window(after, now)
-    return after, "已提前结束临时窗，" + (f"回到「{schedule.label}」时段" if schedule else "回到待机")
-
-
 def _temp_level(autonomy, payload, now):
     if temp_window(autonomy, now) is None:
         raise ValueError("没有开着的临时窗")
@@ -1036,7 +1037,10 @@ def _schedule_remove(autonomy, payload, now):
 
 EDITS = {"pause": _pause,
          "resume": lambda autonomy, payload, now: (dataclasses.replace(autonomy, paused_until=0.0), "已恢复托管"),
-         "temp_start": _temp_start, "temp_extend": _temp_extend, "temp_end": _temp_end, "temp_level": _temp_level,
+         "temp_start": _temp_start, "temp_extend": _temp_extend,
+         # Where it goes back to is said by ``edit``, which knows what 只托勾选 has picked.
+         "temp_end": lambda autonomy, payload, now: (dataclasses.replace(autonomy, temp_window=None), "已提前结束临时窗"),
+         "temp_level": _temp_level,
          "default_level": _default_level, "level_rule": _level_rule, "scope": _scope, "schedule_save": _schedule_save,
          "schedule_remove": _schedule_remove}  # OPS' order.
 
@@ -1055,6 +1059,9 @@ def edit(settings, payload, now, picked=0) -> tuple:
         return {}, "没有变化"
     if op in ("temp_start", "schedule_save") and after.scope_mode == ALLOWLIST and not picked:
         receipt += "；" + ALLOWLIST_EMPTY
+    if op == "temp_end":  # As 此刻生效 will say it (``state``): 只托勾选 with something picked goes on in a schedule too.
+        schedule = None if closed(after, now, picked) else schedule_window(after, now, shown_scope(after, picked))
+        receipt += f"，回到「{schedule.label}」时段" if schedule else "，回到待机"
     return written(settings, after, now), receipt
 
 

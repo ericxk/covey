@@ -581,7 +581,7 @@ def facts(state_dir, record, now, titles=None, links=None, avatar="") -> Project
 
 
 def autonomy_tag(state_dir, record, now) -> dict:
-    """The card's 托管 (``Project.autonomy``, ``autonomy_mode``): 专项已停托 and 恢复托管 for a project set to 停托; 轻度托管（专项单设）
+    """The card's 托管 (``Project.autonomy``, ``autonomy_mode``): 专项已停托 and 改回跟随全局 for a project set to 停托; 轻度托管（专项单设）
     for one set to a level, and 标准托管（跟随全局） for one that follows the global 托管 while a schedule or the temporary window
     may take its topics (core/night_auto_advance.py ``on``), each with 暂停托管; nothing when 托管 does not reach its topics (a
     card of an owner who never turned 托管 on says nothing of it)."""

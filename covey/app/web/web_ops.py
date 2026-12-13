@@ -1389,14 +1389,19 @@ class Ops:
         return autonomy_scope.words(autonomy_scope.reach(state, topic, autonomy))
 
     def topic_autonomy(self, state, chat, row, payload) -> str:
-        """话题的托管设置 (v102): ``mode`` 跟随 (inherit), 停托 (manual) or a level of its own (``confirm`` true for 信任), on one
-        of the topics the page shows in ``chat`` that 托管 may take (not the butler's, a lead's, 代答, retired or a 直答话题)."""
+        """话题的托管设置 (v102): ``mode`` 跟随 (inherit), 停托 (manual) or a level of its own (``confirm`` true for 信任), by the
+        owner on one of the topics of the private chat (as ``topic_move``: a group's topic ``chat`` is the group's) that 托管
+        may take (not the butler's, a lead's, 代答, retired or a 直答话题)."""
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
+            raise ValueError("只有机器人的使用者能改话题的托管设置")
         topic = str(row.get("topic_key") or "")
         if not TOPIC_ID.fullmatch(topic):
             raise ValueError("没有话题编号")
+        if chat != self.runtime.access.owner_space():
+            raise ValueError("群里的话题不能单独设托管")
         data = read_object(topic_file(state, topic))
         if not data or data.get("chat_id") != chat:
-            raise ValueError("这个话题不认识，或不在这个聊天里")
+            raise ValueError("这个话题不认识，或不在你的私聊里")
         never = autonomy_scope.excluded(topic, data, state)
         if never:
             raise ValueError(f"{never}，不用单独设置")

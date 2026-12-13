@@ -10,13 +10,14 @@ from types import SimpleNamespace
 from covey.app.project import project_end, project_loop
 from covey.app.project import tidy_facts as facts
 from covey.cards import project_proposal as cards
-from covey.core import butler_opened
+from covey.core import autonomy_scope, butler_opened
 from covey.core import project_proposals as proposals
 from covey.core import projects
 from covey.core.card_sequence import file_card, reserve
 from covey.core.locks import resource_lock
 from covey.core.state import read_object, write_json
 from covey.core.message_ref import is_feishu_message_id
+from covey.core.text import cut
 from covey.core.topics import label_title, topic_file
 from covey.feishu.messenger import CardWriteOp, deliver_card
 
@@ -101,10 +102,14 @@ class Applier:
         if kind == proposals.MERGE:
             kept = record["projects"][0]
             into = f"随合并转进专项「{facts.project_name(state, kept)[:30]}」"
+            dropped = []  # A project's own 托管 setting ends with it: its topics follow the kept one's (docs/usage.md 托管范围).
             for other in record["projects"][1:]:
                 gone = projects.read_record(state, other)
                 if not gone or gone.get("state") not in (projects.ACTIVE, projects.PAUSED):
                     continue
+                mode = autonomy_scope.mode_of(gone)
+                if mode != autonomy_scope.INHERIT:
+                    dropped.append(f"「{cut(gone.get('name') or '专项', 30)}」（{autonomy_scope.MODE_NAMES[mode]}）")
                 for topic in list(gone.get("threads") or ()):
                     leave_topic(state, other, topic, went=into)
                     try:
@@ -116,7 +121,8 @@ class Applier:
                                 topics=getattr(self.env, "topics", None), log=self.runtime.log)
             if record.get("name") and not proposals.owner_named(current):
                 projects.update(state, kept, lambda data: data.update(name=record["name"]))
-            return True, f"已合并进「{projects.read_record(state, kept).get('name')}」"
+            return True, (f"已合并进「{projects.read_record(state, kept).get('name')}」"
+                          + (f"；{'、'.join(dropped)}单独设的托管没跟过来，它的话题改按合并后的专项走" if dropped else ""))
         if kind == proposals.SPLIT:
             # Only the topics still the project's go (one the owner took out, or another proposal moved, stays where it
             # is), and two at least, as the judge was allowed to propose (app/project/project_sorter.py MIN_CREATE).

@@ -605,7 +605,7 @@ class TaskControls(Redelivery):
         return project_clicks.undo_downgrade(self, ctx, event)
 
     def project_autonomy(self, ctx, event):
-        """暂停托管 / 恢复托管 on a 专项卡: see app/project/project_clicks.py set_autonomy."""
+        """暂停托管 / 改回跟随全局 on a 专项卡: see app/project/project_clicks.py set_autonomy."""
         from covey.app.project import project_clicks
         return project_clicks.set_autonomy(self, ctx, event)
 

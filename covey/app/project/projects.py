@@ -49,7 +49,7 @@ from covey.core.locks import LOCK, resource_lock, topic_lock
 from covey.core.loops import every
 from covey.core.state import read_object, write_json, write_private_text
 from covey.core.text import cut
-from covey.core.topics import (mark_home, move_topic_message, route_message, set_topic_autonomy, set_topic_project, start_marks,
+from covey.core.topics import (mark_home, move_topic_message, route_message, set_topic_project, start_marks,
                                topic_file, topic_label, topic_title)
 from covey.feishu.messenger import CardWriteOp, deliver_card
 
@@ -412,16 +412,15 @@ class Projects:
 
     def step_thread(self, record) -> bool:
         """The topic the project grew from is its first member: ``project`` {id, role thread (MEMBER)} in its topic.json, under its
-        topic lock, and in the record's ``threads``. Its own 托管 setting, moved onto the project (``upgrade``), is taken off it:
-        it follows the project's."""
+        topic lock, and in the record's ``threads``. Its own 托管 setting, moved onto the project (``upgrade``), is taken off it
+        (it follows the project's), only while it is still the one moved: one the owner set in between (this step may run
+        again much later, after a failed one) is the topic's own and stays."""
         state, topic = Path(self.env.state_dir), record["origin"]["topic_id"]
         moved = record["origin"].get("autonomy")
         with topic_lock(topic_ctx(state, topic)):
             set_topic_project(state, topic, record["id"], projects.MEMBER)
-            if moved:
-                set_topic_autonomy(state, topic, None)
         if moved:
-            autonomy_scope.note(state, autonomy_scope.TOPICS, topic, autonomy_scope.INHERIT, time.time())
+            autonomy_scope.set_topic(state, topic, autonomy_scope.INHERIT, time.time(), only_from=moved)
         revisits.drop_for_project(state, topic, self.env.runtime.log)
         from covey.app.panels import bg_commands
         bg_commands.drop_for_project(state, topic, self.env.runtime.log)

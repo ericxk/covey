@@ -73,8 +73,8 @@ LIB_ASK, LIB_YES, LIB_NO = "ask", "yes", "no"
 UNDO_KIND = "bridge_project_undo"  # 撤销 on the line a downgraded project's card became (app/project/project_clicks.py undo_downgrade).
 # 停这一轮 while the lead runs a turn: only that turn stops, the project and its threads go on (app/project/project_clicks.py).
 STOP_TURN_KIND = "bridge_project_stop_turn"
-# 暂停托管 / 恢复托管 (app/project/project_clicks.py set_autonomy): the project's own 托管 setting to 停托, or back to following the
-# global one; the click's ``mode`` (core/autonomy_scope.py MODES) says which. Never to a level: that is set on the web page.
+# 暂停托管 / 改回跟随全局 (app/project/project_clicks.py set_autonomy): the project's own 托管 setting to 停托, or back to following
+# the global one; the click's ``mode`` (core/autonomy_scope.py MODES) says which. Never to a level: that is set on the web page.
 AUTONOMY_KIND = "bridge_project_autonomy"
 SWITCH_LEAD = "project_id"  # In 换配置's value (app/launch/harness_switch.py LEAD): the project whose lead it changes.
 # The pause card's buttons (choice -> kind): app/project/project_loop.py CHOICES.
@@ -144,7 +144,7 @@ class Project:
     origin_note: str = ""  # How a project that grew from a quick job says so: "由管家转成专项" (app/project/projects.py).
     avatar: str = ""  # The lead's picture, an image key (app/turns/answer_cards.py avatar); '' for its name alone.
     # Its 托管 (app/project/project_facts.py autonomy_tag): the words at the end of the meta line ('' for none), and its own mode
-    # (core/autonomy_scope.py MODES) for 暂停托管 / 恢复托管, '' when the card offers neither.
+    # (core/autonomy_scope.py MODES) for 暂停托管 / 改回跟随全局, '' when the card offers neither.
     autonomy: str = ""
     autonomy_mode: str = ""
     # 进度一行 (话题优先 on, app/project/project_facts.py progress_line): ``pj_now`` in place of ``pj_lead``. A dict: not in the hash.
@@ -373,7 +373,7 @@ MAIN_BUTTONS = 3  # Bordered buttons of the card's row; 不要专项 (and 换配
 def buttons(project) -> list:
     """发消息 (opens the direct-talk form whether the lead runs or sits idle) and 换配置 (the lead's Harness, model and
     budget: 换配置's own kind, the project named, SWITCH_LEAD) until the project is done, 停这一轮 while the lead runs a turn,
-    停止专项 while it is at work, 不要专项 until it is done, 暂停托管 or 恢复托管 as its 托管 stands (``autonomy_button``): the
+    停止专项 while it is at work, 不要专项 until it is done, 暂停托管 or 改回跟随全局 as its 托管 stands (``autonomy_button``): the
     lead's topic id and the project's id are what a click carries (the click routes to the lead's topic, which the card's
     message belongs to). At most MAIN_BUTTONS bordered buttons in the first row (``pj_btns``); 不要专项, which ends the project,
     is a text button on a row of its own under it (``pj_btns_more``), where 打开网页, 换配置 (when the lead's turn running makes
@@ -403,12 +403,13 @@ def buttons(project) -> list:
 
 
 def autonomy_button(project, value) -> dict | None:
-    """恢复托管 (back to following the global 托管) on a project set to 停托, 暂停托管 (停托) on one whose topics 托管 reaches
-    (``Project.autonomy_mode``); None for a cancelled project, or one the card says nothing of 托管 for."""
+    """改回跟随全局 (the global 托管 again: a level it had before 停托 is not kept) on a project set to 停托, 暂停托管 (停托) on
+    one whose topics 托管 reaches (``Project.autonomy_mode``); None for a cancelled project, or one the card says nothing of
+    托管 for."""
     if not project.autonomy_mode or project.status == CANCELLED:
         return None
     stopped = project.autonomy_mode == autonomy_scope.EXEMPT
-    return topic_button("恢复托管" if stopped else "暂停托管", element_id="pj_autonomy",
+    return topic_button("改回跟随全局" if stopped else "暂停托管", element_id="pj_autonomy",
                         value={"kind": AUTONOMY_KIND, "mode": autonomy_scope.INHERIT if stopped else autonomy_scope.EXEMPT, **value})
 
 

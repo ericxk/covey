@@ -127,6 +127,14 @@ class SplitTest(TidyCase):
         self.assertEqual(self.apply(self.split(self.a, self.t[:2])), (False, "这个专项已经结束了"))
         self.assertEqual(self.record(self.b)["threads"], [*self.t[3:], *self.t[:3]])  # Nothing moved twice.
 
+    def test_a_merge_says_a_setting_of_its_own_the_project_merged_away_had_does_not_come_along(self):
+        from covey.core import autonomy_scope
+
+        autonomy_scope.set_project(self.state, self.a, autonomy_scope.EXEMPT, 1.0)
+        merge = proposals.new_proposal(proposals.MERGE, topics=[*self.t], project=self.b, projects_=[self.b, self.a], name="")
+        self.assertEqual(self.apply(merge),
+                         (True, "已合并进「B 专项」；「A 专项」（停托）单独设的托管没跟过来，它的话题改按合并后的专项走"))
+
     def test_a_project_merged_away_puts_away_what_its_lead_asked_the_owner(self):
         """T1043: the merge ends the project merged away (app/project/project_end.py); its lead's card leaves the owner's 等你."""
         import time
