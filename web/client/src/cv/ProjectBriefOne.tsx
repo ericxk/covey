@@ -915,7 +915,9 @@ export const ProjectBriefOne: React.FC<{
                   ) : null}
                 </div>
               ) : null}
-              {!topicQuery.trim() && olderNote && olderStatus !== 'ready' ? (
+              {/* 缓存可不可信和搜索查没查完是两回事：刷新没成功、可能没列全时，按 T 号在旧缓存里命中了也照样提示、给重试；
+                  搜索还没查完时这句已经在上面「还有更早话题没搜」那条里，不重复 */}
+              {olderNote && olderStatus !== 'ready' && !(topicQuery.trim() && !olderFound.done) ? (
                 <div className="bo-older-note" data-testid="brief-older-status">
                   <span>{olderNote.text}</span>
                   {olderNote.retry && onRetryOlder ? (

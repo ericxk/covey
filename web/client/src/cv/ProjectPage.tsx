@@ -544,7 +544,8 @@ const ProjectPage: React.FC = () => {
 
   const [pageEl, setPageEl] = useState<HTMLDivElement | null>(null);
   const [narrowTabs, setNarrowTabs] = useState<boolean>(false);
-  const projCatalog = useProjectCatalog(rawProj?.key ?? '', Boolean(rawProj));
+  // 桌面切走的专项页挂在保活池里不重挂：露出来时目录钩子再看一次首页过没过期
+  const projCatalog = useProjectCatalog(rawProj?.key ?? '', Boolean(rawProj), paneActive);
   const ownTopicsMemo: SnapshotTopic[] = useMemo(
     () => (snap && rawProj ? ownTopics(snap, rawProj) : []),
     [snap, rawProj],

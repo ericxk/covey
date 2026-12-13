@@ -741,7 +741,29 @@ test('简报与专项页接线：搜索时按专项和号直查、保留继续�
   assert.equal((page.match(/olderStatus=\{projCatalog\.status\}/gu) ?? []).length, 2, '简报和无负责人列表都拿到首屏状态');
   assert.equal((page.match(/onRetryOlder=\{projCatalog\.retry\}/gu) ?? []).length, 2);
   assert.match(page, /olderNote && olderStatus !== 'ready' \?/u, '首屏失败、查不到、刷新失败时给说法，不说“这个专项还没有话题”');
-  assert.match(brief, /!topicQuery\.trim\(\) && olderNote && olderStatus !== 'ready' \?/u, '有旧列表时刷新失败也露出提示和重试');
+  assert.match(brief, /olderNote && olderStatus !== 'ready' && !\(topicQuery\.trim\(\) && !olderFound\.done\) \?/u, '有旧列表时刷新失败也露出提示和重试，搜索查完了也照样给');
+});
+
+test('刷新没成功时按 T 号在旧缓存里命中：搜索算查完、照样列出，但「没刷新成功」的提示和重试不被遮掉', () => {
+  const t19 = { key: 'old19', number: 19, title: '历史成员19', project_key: 'pa', essence: '', at: 100, chat: '' };
+  const ask = (query, status) => O.briefOlderSearch({
+    query, loaded: [t19], byNumber: { rows: [], settled: false }, projectKey: 'pa', recent: [], hasMore: false, status, moreFailed: false,
+  });
+  const hit = ask('T19', 'stale');
+  assert.deepEqual([hit.rows.map((r) => r.key), hit.done], [['old19'], true], 'T 号只对应一个话题：命中就不用再翻');
+  assert.equal(ask('历史成员19', 'stale').done, false, '按标题搜时缓存旧了不算查完，提示在「还有更早话题没搜」那条里');
+  assert.deepEqual(O.olderCatalogNote('stale', false), { text: '更早话题没刷新成功，先列上次的', retry: true });
+  assert.deepEqual(O.olderCatalogNote('partial', false), { text: '更早话题可能没列全', retry: true });
+  // 提示条只看缓存状态，不看搜索查没查完：查完时也画；没查完时上面那条已经带着这句和重试，不重复
+  const brief = readFileSync(join(CV, 'ProjectBriefOne.tsx'), 'utf8');
+  const shown = brief.match(/\{(olderNote && olderStatus !== 'ready'[^?]*)\? \(\s*<div className="bo-older-note" data-testid="brief-older-status">/u);
+  assert.ok(shown, '提示条的条件');
+  const visible = new Function('olderNote', 'olderStatus', 'topicQuery', 'olderFound', `return Boolean(${shown[1]});`);
+  const note = O.olderCatalogNote('stale', false);
+  assert.equal(visible(note, 'stale', 'T19', hit), true, '旧缓存按号命中：照样提示、给重试');
+  assert.equal(visible(note, 'stale', '', { done: true }), true, '没搜时照样提示');
+  assert.equal(visible(note, 'stale', '历史成员19', { done: false }), false, '没查完时由搜索那条带着，不重复');
+  assert.equal(visible(null, 'ready', 'T19', hit), false, '刷新成功不提示');
 });
 
 test('简报近期列表和更早成员同一套拆词：#2086、T 2086 都找得到 T2086，T208 不误中，纯数字照字面找标题', () => {
