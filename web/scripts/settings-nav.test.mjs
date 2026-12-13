@@ -197,6 +197,8 @@ test('工作空间布局降噪与去 AI 味文案回归守卫', () => {
     'Quota.tsx',
     'settings/GeneralTab.tsx',
     'settings/AutonomyTab.tsx',
+    'settings/AutonomySchedulePanel.tsx',
+    'settings/AutonomyLedgerDrawer.tsx',
     'settings/AutonomyBoundaryPopover.tsx',
     'AutoControlActions.tsx',
     'settings/ConfigTab.tsx',

@@ -71,7 +71,7 @@ BAND_EXEMPT = {"digest.asked_folded": "再点一次菜单的看板，原来那�
 
 SETTINGS_PARTS = ("Settings.tsx", "settingsNav.ts", "settings/parts.tsx", "settings/ModelPicker.tsx",
                   "settings/GeneralTab.tsx", "settings/AutonomyTab.tsx", "settings/AutonomySchedulePanel.tsx",
-                  "settings/AutonomyDialogs.tsx", "settings/AutonomyLegacyTab.tsx",
+                  "settings/AutonomyLedgerDrawer.tsx", "settings/AutonomyDialogs.tsx", "settings/AutonomyLegacyTab.tsx",
                   "settings/AutonomyBoundaryPopover.tsx",
                   "settings/ConfigTab.tsx", "settings/ExtensionCard.tsx",
                   "settings/LegacyTabs.tsx", "settings/ProxyTab.tsx", "settings/SearchResults.tsx",
@@ -509,31 +509,35 @@ class WebSettingsLayoutTest(unittest.TestCase):
         self.assertNotIn("FeishuBtn", self.tsx)
 
     def test_autonomy_tab_scheme_a_and_general_slim(self):
-        """U16 (方案 A 值班仪表盘): 「托管与等待」独立成页（/settings/autonomy），含顶部态势速启与暂停带、三档程度与参数、
-        24 小时三轨时间轴与周期时段、独立常驻夜间免打扰行、右吸顶此刻一览与近 7 天账本，以及旧后端回退视图；
-        通用页移出托管与早晚汇总/免打扰，话题页结算卡同步提供停下来与改选。"""
+        """U16 (原生通纸行列表): 「托管与等待」独立成页（/settings/autonomy，回归 860px 单列无框通纸），
+        含顶部单行轻状态条与 2 主动作、轻度/标准两档默认与可折叠参数微调、独立周期时段列表、独立常驻通知与免打扰分组、
+        页头「近 7 天记录」抽屉与「放行边界」气泡，以及旧后端回退视图；去掉双栏镜像 KPI 与 24 小时时间轴。"""
         cv = REPO / "web" / "client" / "src" / "cv"
         general = (cv / "settings" / "GeneralTab.tsx").read_text(encoding="utf-8")
         autonomy = (cv / "settings" / "AutonomyTab.tsx").read_text(encoding="utf-8")
         schedule_panel = (cv / "settings" / "AutonomySchedulePanel.tsx").read_text(encoding="utf-8")
+        ledger_drawer = (cv / "settings" / "AutonomyLedgerDrawer.tsx").read_text(encoding="utf-8")
         dialogs = (cv / "settings" / "AutonomyDialogs.tsx").read_text(encoding="utf-8")
         legacy = (cv / "settings" / "AutonomyLegacyTab.tsx").read_text(encoding="utf-8")
-        autonomy_v2 = "\n".join((autonomy, schedule_panel, dialogs))
+        autonomy_v2 = "\n".join((autonomy, schedule_panel, ledger_drawer, dialogs))
         boundary = (cv / "settings" / "AutonomyBoundaryPopover.tsx").read_text(encoding="utf-8")
         settings = (cv / "Settings.tsx").read_text(encoding="utf-8")
         capsule = (cv / "AutonomyCapsule.tsx").read_text(encoding="utf-8")
         question = (cv / "Question.tsx").read_text(encoding="utf-8")
         for gone in ("resolveAutonomyState", "settings-autonomy-section", "digest_times", "quiet_hours"):
             self.assertNotIn(gone, general)
+        for retired_ui in ('data-testid="autonomy-timeline"', 'data-testid="autonomy-live-panel"'):
+            self.assertNotIn(retired_ui, autonomy_v2)
+        self.assertNotIn("st-in-wide", settings)
         for part in (
             'data-testid="autonomy-focus-card"',
+            'data-testid="autonomy-temp-trigger"',
             'data-testid="autonomy-busy-extend"',
             'data-testid="autonomy-busy-stop"',
             'data-testid="autonomy-pause-trigger"',
-            'data-testid="autonomy-timeline"',
+            'data-testid="autonomy-default-level-seg"',
             'data-testid="autonomy-quiet-row"',
             'data-testid="autonomy-scope-panel"',
-            'data-testid="autonomy-live-panel"',
             'data-testid="autonomy-ledger-panel"',
             'data-testid="autonomy-wait-remind-switch"',
             'autonomy-trust-confirm-dialog',
@@ -543,10 +547,10 @@ class WebSettingsLayoutTest(unittest.TestCase):
         ):
             with self.subTest(v2_part=part):
                 self.assertIn(part, autonomy_v2)
-        # v2 独立夜间免打扰须常驻低频提醒折叠区之外
+        # v2 独立夜间免打扰须常驻在底部高级折叠区之外
         self.assertLess(
-            schedule_panel.index('data-testid="autonomy-quiet-row"'),
-            schedule_panel.index("<Collapsible open={remOpen}>"),
+            autonomy.index('data-testid="autonomy-quiet-row"'),
+            autonomy.index('data-testid="autonomy-advanced-section"'),
         )
         # 旧后端回退页（AutonomyLegacyTab）须保留旧版全部结构与免打扰常驻折叠区外约定
         for part in (
@@ -571,7 +575,7 @@ class WebSettingsLayoutTest(unittest.TestCase):
         all_autonomy = "\n".join((autonomy_v2, legacy))
         for retired_word in ("高危卡超时轻提醒", "夜间自动托管", "单话题连续上限", "到今晚结束", "夜间稳态"):
             self.assertNotIn(retired_word, all_autonomy)
-        self.assertIn("超时提醒", schedule_panel)
+        self.assertIn("超时提醒", autonomy)
         self.assertIn("超时提醒", legacy)
         self.assertIn("isErr(snap.data.config)", settings)
         self.assertIn("<Popover>", boundary)
@@ -1267,7 +1271,8 @@ class PhoneNavTest(unittest.TestCase):
         self.assertIn("<SettingsHome", tsx)
         self.assertIn("title={pageTitle}", tsx)
         self.assertIn("back={mobileBack}", tsx)
-        self.assertIn("right={tab === AUTONOMY_TAB.key ? <AutonomyBoundaryPopover compact /> : undefined}", tsx)
+        self.assertIn("<AutonomyLedgerTrigger config={cfg} compact />", tsx)
+        self.assertIn("<AutonomyBoundaryPopover compact />", tsx)
         self.assertIn(
             "const mobileBack: string = tab === PLUGINS_TAB.key && sub && pageId",
             tsx,

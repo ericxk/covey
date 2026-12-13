@@ -197,7 +197,7 @@ export const TrustConfirmDialog: React.FC<{
 }> = ({ open, actionLabel, trustRule, busy = false, onCancel, onConfirm }) => (
   <Dialog open={open} onOpenChange={(next: boolean) => { if (!next) onCancel(); }}>
     <DialogContent
-      title="确认启用信任档临时窗？"
+      title="确认启用信任档？"
       description={`即将${actionLabel}，启用前请核对放行边界与熔断护栏。`}
       size="md"
       data-testid="autonomy-trust-confirm-dialog"
@@ -357,7 +357,7 @@ export const TempWindowDialog: React.FC<{
                       inputMode="numeric"
                       value={customMinutes}
                       maxLength={3}
-                      className="aut-min-inp"
+                      className="aut-min-inp w-[88px] shrink-0"
                       aria-label="自定义临时窗分钟数"
                       data-testid="autonomy-temp-custom-minutes"
                       onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
@@ -451,7 +451,9 @@ export const ScheduleEditorDialog: React.FC<{
   busy?: boolean;
   onClose: () => void;
   onSave: (schedule: AutonomySchedule) => void;
-}> = ({ open, editing, existingIds, defaultLevel, quietSpan, busy = false, onClose, onSave }) => {
+  onDelete?: (id: string) => void;
+}> = ({ open, editing, existingIds, defaultLevel, quietSpan, busy = false, onClose, onSave, onDelete }) => {
+  const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
   const [draft, setDraft] = useState<ScheduleDraft>({
     label: '',
     enabled: true,
@@ -488,6 +490,7 @@ export const ScheduleEditorDialog: React.FC<{
       });
     }
     setErr('');
+    setConfirmDelete(false);
   }, [open, editing]);
 
   const toggleDay = (d: number): void => {
@@ -666,7 +669,7 @@ export const ScheduleEditorDialog: React.FC<{
                 value={draft.wait_minutes}
                 maxLength={3}
                 placeholder="跟随档位"
-                className="aut-min-inp"
+                className="aut-min-inp w-[88px] shrink-0"
                 data-testid="autonomy-sched-wait-input"
                 onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
                   setDraft((c) => ({ ...c, wait_minutes: e.target.value }));
@@ -689,13 +692,46 @@ export const ScheduleEditorDialog: React.FC<{
 
           {err ? <div className="aut-field-err" role="alert" data-testid="autonomy-sched-err">{err}</div> : null}
         </div>
-        <DialogFooter>
-          <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>
-            取消
-          </Button>
-          <Button type="button" variant="brand" disabled={busy} data-testid="autonomy-sched-save" onClick={submit}>
-            {busy ? '保存中…' : '保存时段'}
-          </Button>
+        <DialogFooter className={editing && onDelete ? 'aut-dlg-foot-split' : undefined}>
+          {editing && onDelete ? (
+            confirmDelete ? (
+              <div className="aut-dlg-del-confirm" data-testid="autonomy-sched-del-confirm">
+                <span>确认删掉「{editing.label}」？</span>
+                <Button
+                  type="button"
+                  variant="danger"
+                  size="sm"
+                  disabled={busy}
+                  data-testid="autonomy-sched-del-ok"
+                  onClick={() => onDelete(editing.id)}
+                >
+                  确认删除
+                </Button>
+                <Button type="button" variant="quiet" size="sm" disabled={busy} onClick={() => setConfirmDelete(false)}>
+                  取消
+                </Button>
+              </div>
+            ) : (
+              <Button
+                type="button"
+                variant="quiet"
+                className="aut-dlg-del-btn"
+                disabled={busy}
+                data-testid="autonomy-sched-del-trigger"
+                onClick={() => setConfirmDelete(true)}
+              >
+                删除时段
+              </Button>
+            )
+          ) : null}
+          <div className="aut-dlg-foot-r">
+            <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>
+              取消
+            </Button>
+            <Button type="button" variant="brand" disabled={busy} data-testid="autonomy-sched-save" onClick={submit}>
+              {busy ? '保存中…' : '保存时段'}
+            </Button>
+          </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>

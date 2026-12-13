@@ -829,6 +829,7 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
   const general = readSrc('cv', 'settings', 'GeneralTab.tsx');
   const autonomyTab = readSrc('cv', 'settings', 'AutonomyTab.tsx');
   const schedulePanel = readSrc('cv', 'settings', 'AutonomySchedulePanel.tsx');
+  const ledgerDrawer = readSrc('cv', 'settings', 'AutonomyLedgerDrawer.tsx');
   const dialogs = readSrc('cv', 'settings', 'AutonomyDialogs.tsx');
   const legacyTab = readSrc('cv', 'settings', 'AutonomyLegacyTab.tsx');
   const boundaryPop = readSrc('cv', 'settings', 'AutonomyBoundaryPopover.tsx');
@@ -842,7 +843,7 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
   const question = readSrc('cv', 'Question.tsx');
   const tagsCss = readSrc('cv', 'tags.css');
 
-  // 1. GeneralTab 已瘦身；AutonomyTab 承载方案 A 值班仪表盘并保留旧后端回退
+  // 1. GeneralTab 已瘦身；AutonomyTab 承载原生通纸行列表（860px 无框套框）并保留旧后端回退
   assert.doesNotMatch(general, /resolveAutonomyState|settings-autonomy-section|digest_times|quiet_hours/u);
   assert.match(autonomyTab, /resolveAutonomyState/u);
   assert.match(autonomyTab, /AutonomyLegacyTab/u);
@@ -850,25 +851,31 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
   assert.match(autonomyTab, /TrustConfirmDialog/u);
   assert.match(autonomyTab, /TempWindowDialog/u);
   assert.match(autonomyTab, /autonomy-focus-card/u);
+  assert.match(autonomyTab, /autonomy-temp-trigger/u);
+  assert.match(autonomyTab, /autonomy-temp-popover/u);
   assert.match(autonomyTab, /autonomy-start-\$\{c\.option\}/u);
   assert.match(autonomyTab, /autonomy-busy-extend/u);
   assert.match(autonomyTab, /autonomy-busy-stop/u);
   assert.match(autonomyTab, /autonomy-pause-trigger/u);
   assert.match(autonomyTab, /autonomy-resume-all/u);
   assert.match(autonomyTab, /autonomy-level-panel/u);
+  assert.match(autonomyTab, /autonomy-default-level-seg/u);
   assert.match(autonomyTab, /autonomy-scope-panel/u);
-  assert.match(autonomyTab, /autonomy-live-panel/u);
-  assert.match(autonomyTab, /autonomy-ledger-panel/u);
+  assert.match(autonomyTab, /autonomy-notify-section/u);
+  assert.match(autonomyTab, /autonomy-quiet-row/u);
+  assert.match(autonomyTab, /autonomy-wait-remind-switch/u);
+  assert.match(autonomyTab, /autonomy-retro-row/u);
   assert.match(autonomyTab, /v2\.heroBadgeLevel/u);
-  assert.match(autonomyTab, /aut-ledger-topic ui-hit/u);
-  assert.match(autonomyTab, /<AutoControlActions\b/u);
-  assert.match(autonomyTab, /<TopicTag\b/u);
-  assert.match(schedulePanel, /autonomy-timeline/u);
+  // 去掉旧版双栏镜像 KPI 与 24 小时斜纹时间轴，防止回潮
+  assert.doesNotMatch(autonomyTab, /autonomy-live-panel/u);
+  assert.doesNotMatch(schedulePanel, /autonomy-timeline/u);
+  assert.match(ledgerDrawer, /autonomy-ledger-panel/u);
+  assert.match(ledgerDrawer, /autonomy-ledger-trigger/u);
+  assert.match(ledgerDrawer, /aut-ledger-topic ui-hit/u);
+  assert.match(ledgerDrawer, /<AutoControlActions\b/u);
+  assert.match(ledgerDrawer, /<TopicTag\b/u);
   assert.match(schedulePanel, /autonomy-overlap-banner/u);
   assert.match(schedulePanel, /autonomy-add-schedule/u);
-  assert.match(schedulePanel, /autonomy-quiet-row/u);
-  assert.match(schedulePanel, /autonomy-retro-row/u);
-  assert.match(schedulePanel, /autonomy-wait-remind-switch/u);
   assert.match(dialogs, /autonomy-trust-confirm-dialog/u);
   assert.match(dialogs, /autonomy-temp-dialog/u);
   assert.match(dialogs, /autonomy-schedule-dialog/u);
@@ -878,10 +885,13 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
   assert.match(legacyTab, /if \(!capEditable \|\| capSaving\) return/u);
   assert.match(legacyTab, /if \(!busyWaitEditable \|\| busyWaitSaving\) return/u);
 
-  // 1b. Settings.tsx / SettingsHome.tsx 接入 /settings/autonomy、宽容器、状态小点与放行边界浮层
+  // 1b. Settings.tsx / SettingsHome.tsx 接入 /settings/autonomy（回归 860px 通纸，不再加宽）、记录抽屉与放行边界浮层
   assert.match(settings, /AUTONOMY_TAB/u);
-  assert.match(settings, /st-in-wide/u);
+  assert.doesNotMatch(settings, /st-in-wide/u);
+  assert.doesNotMatch(autonomyTabCss, /st-in-wide/u);
   assert.match(settings, /settings-autonomy-busy-dot/u);
+  assert.match(settings, /<AutonomyLedgerTrigger\b/u);
+  assert.match(settings, /<AutonomyLedgerTrigger\b[^>]*compact/u);
   assert.match(settings, /<AutonomyBoundaryPopover\b/u);
   assert.match(settings, /<AutonomyBoundaryPopover\s+compact\s*\/>/u);
   assert.match(settingsHome, /settings-home-autonomy-busy-dot/u);
@@ -927,7 +937,7 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
       assert.doesNotMatch(d.value, /#[0-9a-f]{3,8}\b/iu, `${cssName} 禁止裸色值：${d.prop}: ${d.value}`);
     });
     root.walkRules((r) => {
-      if (r.selectors.some((s) => /\.(?:aut-pop|aut-boundary-pop|aut-pause-pop)\b/u.test(s) && !/\.aut-pop-/u.test(s))) {
+      if (r.selectors.some((s) => /\.(?:aut-pop|aut-boundary-pop|aut-pause-pop|aut-temp-pop)\b/u.test(s) && !/\.aut-pop-/u.test(s))) {
         r.walkDecls((d) => {
           if (d.prop === 'position') assert.equal(d.value.trim(), 'relative');
           if (['top', 'right', 'bottom', 'left'].includes(d.prop)) assert.equal(d.value.trim(), 'auto');
@@ -951,6 +961,7 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
     ['GeneralTab.tsx', general],
     ['AutonomyTab.tsx', autonomyTab],
     ['AutonomySchedulePanel.tsx', schedulePanel],
+    ['AutonomyLedgerDrawer.tsx', ledgerDrawer],
     ['AutonomyDialogs.tsx', dialogs],
     ['AutonomyLegacyTab.tsx', legacyTab],
     ['AutonomyBoundaryPopover.tsx', boundaryPop],
@@ -964,6 +975,6 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
   const nightFoldStart = legacyTab.indexOf('<Collapsible open={shownNightOn}>');
   const nightFoldEnd = legacyTab.indexOf('</Collapsible>', nightFoldStart);
   assert.ok(legacyTab.indexOf('data-testid="autonomy-quiet-row"') > nightFoldEnd, '旧回退页里夜间免打扰须在夜间自动推进折叠区之外');
-  const remFoldStart = schedulePanel.indexOf('data-testid="autonomy-reminders-section"');
-  assert.ok(schedulePanel.indexOf('data-testid="autonomy-quiet-row"') < remFoldStart, 'v2 页里夜间免打扰须常驻可见，在早晚汇总折叠区之外');
+  const advFoldStart = autonomyTab.indexOf('data-testid="autonomy-advanced-section"');
+  assert.ok(autonomyTab.indexOf('data-testid="autonomy-quiet-row"') < advFoldStart, 'v2 页里夜间免打扰须常驻可见，在底部高级折叠区之外');
 });

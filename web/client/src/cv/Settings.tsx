@@ -37,6 +37,7 @@ import { useTick } from './ui';
 import './settings.css';
 import { SearchResults, SearchBox } from './settings/SearchResults';
 import { AutonomyBoundaryPopover } from './settings/AutonomyBoundaryPopover';
+import { AutonomyLedgerTrigger } from './settings/AutonomyLedgerDrawer';
 import { usePluginCatalog } from './settings/usePluginCatalog';
 import { PLUGINS_TAB, PLUGINS_TO, findProxyPluginPage, pluginsAttentionCount, pluginsHomeSummary, pluginsSupported } from './plugins';
 import './settings-paper.css';
@@ -386,7 +387,10 @@ const SettingsPage: React.FC = () => {
             <>
               <div className="aut-page-head">
                 <h2 className="st-ph">{AUTONOMY_TAB.label}</h2>
-                <AutonomyBoundaryPopover />
+                <div className="aut-page-head-acts">
+                  {cfg?.autonomy_v2 ? <AutonomyLedgerTrigger config={cfg} /> : null}
+                  <AutonomyBoundaryPopover />
+                </div>
               </div>
               {isErr(snap.data.config) ? (
                 <ErrorPage error={snap.data.config.error} onRetry={() => void q.refetch()} />
@@ -500,7 +504,7 @@ const SettingsPage: React.FC = () => {
           </nav>
         </aside>
         <main className="st-main">
-          <div className={`st-in st-flat${tab === AUTONOMY_TAB.key && !searching && cfg?.autonomy_v2 ? ' st-in-wide' : ''}`}>{contentNode}</div>
+          <div className="st-in st-flat">{contentNode}</div>
         </main>
       </div>
     );
@@ -511,7 +515,12 @@ const SettingsPage: React.FC = () => {
       <Head
         title={pageTitle}
         back={mobileBack}
-        right={tab === AUTONOMY_TAB.key ? <AutonomyBoundaryPopover compact /> : undefined}
+        right={tab === AUTONOMY_TAB.key ? (
+          <div className="aut-m-head-acts">
+            {cfg?.autonomy_v2 ? <AutonomyLedgerTrigger config={cfg} compact /> : null}
+            <AutonomyBoundaryPopover compact />
+          </div>
+        ) : undefined}
       />
       <div className="st-wrap">
         <div className="st-in st-flat">{contentNode}</div>
