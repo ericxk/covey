@@ -832,3 +832,98 @@ test('v2.1 源码与样式守卫：仅留 4 组极简控件、去旧表单与黑
     assert.doesNotMatch(d.value, /#[0-9a-f]{3,8}\b/iu, `usageReport.css 不得出现裸 hex：${d.prop}: ${d.value}`);
   });
 });
+
+test('战报大图灯箱守卫：显式接入 lightbox.css、统一使用 lbx 类名体系、样式规则完整且手机热区达标', () => {
+  const studio = fs.readFileSync(path.join(CV, 'UsageReportStudio.tsx'), 'utf8');
+  const lbxCss = fs.readFileSync(path.join(CV, 'lightbox.css'), 'utf8');
+  const urCss = fs.readFileSync(path.join(CV, 'usageReport.css'), 'utf8');
+
+  // 1. 显式引入 lightbox.css，并接入 Dialog 焦点管理、路由关闭与高层弹层 Esc 避让
+  assert.match(studio, /import\s+['"]\.\/lightbox\.css['"];/u, 'UsageReportStudio 须显式引入 lightbox.css');
+  assert.match(studio, /<RouteCloseGuard\s+open=\{zoomOpen\}\s+onClose=\{closeZoom\}\s*\/>/u, '灯箱须接入切路由自动关闭');
+  assert.match(
+    studio,
+    /details\.reason === 'escape-key' && isDialogCoveredByHigherModal\(zoomDlgRef\.current\)/u,
+    '灯箱按 Esc 须避让更高层模态框（如命令面板）',
+  );
+
+  // 2. 提取 <DialogFullscreenContent> 整段，防止误用未定义的 lb / lb-* 类名退化成 static 掉到页底
+  const dlgMatch = /<DialogFullscreenContent\b([\s\S]*?)<\/DialogFullscreenContent>/u.exec(studio);
+  assert.ok(dlgMatch, 'UsageReportStudio 缺少 <DialogFullscreenContent>');
+  const dlgBlock = dlgMatch[0];
+
+  assert.match(dlgBlock, /zLayer="viewer"/u, '战报灯箱须声明 zLayer="viewer"');
+  assert.match(dlgBlock, /initialFocus=\{zoomDlgRef\}/u, '战报灯箱打开后须将焦点移入弹层容器');
+  assert.match(dlgBlock, /data-testid="usage-report-lightbox"/u, '战报灯箱须保留稳定的 data-testid');
+  assert.match(dlgBlock, /className="[^"]*\blbx\b[^"]*"/u, 'DialogFullscreenContent 须使用 .lbx 类名承接全屏 fixed 定位');
+  assert.match(dlgBlock, /onClick=\{\(\) => \{\s*if \(!zoomed\) closeZoom\(\);\s*\}\}/u, '放大态点击安全区留白不得误关灯箱');
+  assert.doesNotMatch(
+    dlgBlock,
+    /className="[^"]*\b(?:lb|lb-bar|lb-t|lb-z|lb-z-fit|lb-b|lb-x)\b[^"]*"/u,
+    '不得使用样式表中不存在的 lb / lb-* 类名',
+  );
+
+  // 3. 顶部工具条 6 项按钮与类名完整
+  for (const marker of [
+    'className="lbx-top"',
+    'className="lbx-note"',
+    'data-testid="ur-lbx-zoom-out"',
+    'data-testid="ur-lbx-zoom-in"',
+    'data-testid="ur-lbx-reset"',
+    'data-testid="ur-lbx-save"',
+    'data-testid="ur-lbx-copy"',
+    'data-testid="ur-lbx-close"',
+    'aria-label="缩小"',
+    'aria-label="放大"',
+    'aria-label="复原"',
+    'aria-label="保存高清图"',
+    'aria-label="复制图片"',
+    'aria-label="关闭"',
+  ]) {
+    assert.ok(dlgBlock.includes(marker), `战报灯箱缺少：${marker}`);
+  }
+
+  // 4. 逐个核对灯箱内使用的静态类名均在 lightbox.css 或 usageReport.css 中有真实规则定义
+  const definedClasses = new Set();
+  const lbxRules = { ui: new Map(), phone: new Map() };
+  for (const [from, raw] of [['cv/lightbox.css', lbxCss], ['cv/usageReport.css', urCss]]) {
+    const root = postcss.parse(raw, { from });
+    root.walkRules((rule) => {
+      let layer = '';
+      for (let p = rule.parent; p && p.type !== 'root'; p = p.parent) {
+        if (p.type === 'atrule' && p.name === 'layer') layer = p.params.trim();
+      }
+      for (const sel of rule.selectors) {
+        for (const m of sel.matchAll(/\.([A-Za-z_][\w-]*)/gu)) definedClasses.add(m[1]);
+        if (layer === 'ui' || layer === 'phone') {
+          const map = lbxRules[layer].get(sel.trim()) || {};
+          rule.each((d) => {
+            if (d.type === 'decl') map[d.prop.toLowerCase()] = d.value.trim();
+          });
+          lbxRules[layer].set(sel.trim(), map);
+        }
+      }
+    });
+  }
+
+  const usedClasses = new Set();
+  for (const m of dlgBlock.matchAll(/className="([^"]+)"/gu)) {
+    for (const cls of m[1].trim().split(/\s+/u)) {
+      if (cls) usedClasses.add(cls);
+    }
+  }
+  const undefinedClasses = [...usedClasses].filter((c) => !definedClasses.has(c));
+  assert.deepEqual(undefinedClasses, [], `战报灯箱使用了样式表未定义的类名：${undefinedClasses.join(', ')}`);
+
+  // 5. 核心定位与手机 44px 热区声明存在
+  const lbxDecl = lbxRules.ui.get('.lbx') || {};
+  assert.equal(lbxDecl.position, 'fixed', '.lbx 必须声明 position: fixed');
+  assert.equal(lbxDecl['z-index'], 'var(--z-viewer)', '.lbx 必须声明 z-index: var(--z-viewer)');
+  const phoneBtn = lbxRules.phone.get('.lbx-btn') || {};
+  assert.equal(phoneBtn.width, 'var(--hit)', '手机端灯箱图标按钮须达 44px 热区');
+  assert.equal(phoneBtn.height, 'var(--hit)', '手机端灯箱图标按钮须达 44px 热区');
+  const phoneUrAct = lbxRules.phone.get('.lbx.lbx-ur .lbx-ur-act') || {};
+  assert.equal(phoneUrAct['min-height'], 'var(--hit)', '手机端灯箱文字按钮须达 44px 热区');
+  const phoneUrTop = lbxRules.phone.get('.lbx.lbx-ur .lbx-top') || {};
+  assert.equal(phoneUrTop['flex-wrap'], 'wrap', '手机端灯箱顶栏须折行排布避免窄屏裁切关闭按钮');
+});

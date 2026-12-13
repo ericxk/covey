@@ -63,6 +63,7 @@ import {
   resolveV2Motif,
   v2MotifPaletteName,
 } from './usageReportV2Motifs';
+import './lightbox.css';
 import './usageReport.css';
 
 const MOTIF_CATALOG = rawMotifCatalog as unknown as MotifCatalogData;
@@ -128,6 +129,7 @@ export const UsageReportStudio: React.FC = () => {
   const [svgUrl, setSvgUrl] = useState<string | null>(null);
   const [zoomOpen, setZoomOpen] = useState<boolean>(false);
   const [zoomed, setZoomed] = useState<boolean>(false);
+  const [zoomScale, setZoomScale] = useState<number>(1);
   const [zoomUrl, setZoomUrl] = useState<string | null>(null);
   const [exportBusy, setExportBusy] = useState<'save' | 'copy' | null>(null);
   const [captionCopied, setCaptionCopied] = useState<boolean>(false);
@@ -145,6 +147,13 @@ export const UsageReportStudio: React.FC = () => {
   const captionTimerRef = useRef<number | null>(null);
 
   const closeZoom = useCallback(() => setZoomOpen(false), []);
+
+  const handleZoomFinalFocus = useCallback((): boolean => {
+    if (typeof document === 'undefined') return false;
+    const active: Element | null = document.activeElement;
+    const dialogEl: HTMLDivElement | null = zoomDlgRef.current;
+    return !active || active === document.body || Boolean(dialogEl && dialogEl.contains(active));
+  }, []);
 
   const flashNotice = useCallback((next: ActionNotice) => {
     setNotice(next);
@@ -281,6 +290,7 @@ export const UsageReportStudio: React.FC = () => {
       }
       setZoomUrl(null);
       setZoomed(false);
+      setZoomScale(1);
       return undefined;
     }
     let alive = true;
@@ -320,8 +330,8 @@ export const UsageReportStudio: React.FC = () => {
         zoomRef.current?.reset();
       }
     };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, [zoomOpen]);
 
   // 发群配文池：优先展示后端预热短评（quip），「换一句」只记句子 id、每次渲染按最新 baseView 重填数字
@@ -800,51 +810,102 @@ export const UsageReportStudio: React.FC = () => {
         </div>
       )}
 
-      {/* 全屏查看大图（ZoomStage 支持双击、捏合与滚轮缩放） */}
+      {/* 全屏查看大图（复用 lightbox.css 与 ZoomStage，支持双击、捏合与滚轮缩放） */}
       <RouteCloseGuard open={zoomOpen} onClose={closeZoom} />
-      <Dialog open={zoomOpen} onOpenChange={(next) => { if (!next) closeZoom(); }}>
+      <Dialog
+        open={zoomOpen}
+        onOpenChange={(next, details) => {
+          if (next) return;
+          if (details.reason === 'escape-key' && isDialogCoveredByHigherModal(zoomDlgRef.current)) {
+            details.cancel();
+            return;
+          }
+          closeZoom();
+        }}
+      >
         <DialogFullscreenContent
           ref={zoomDlgRef}
+          initialFocus={zoomDlgRef}
+          finalFocus={handleZoomFinalFocus}
           title={`用量战报 · ${renderedPoster?.motifName ?? ''}`}
           zLayer="viewer"
-          className="lb"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) closeZoom();
-          }}
+          className="lbx lbx-ur"
+          aria-label="查看战报大图"
+          data-testid="usage-report-lightbox"
+          onClick={() => { if (!zoomed) closeZoom(); }}
         >
-          <div className="lb-bar" onClick={(e) => e.stopPropagation()}>
-            <span className="lb-t">
+          <div className="lbx-top" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
+            <span className="lbx-note">
               {`用量战报 · ${renderedPoster?.motifName ?? ''}`}
             </span>
-            <span className="lb-z">
-              <button type="button" className="lb-b" aria-label="缩小" disabled={!zoomed} onClick={() => zoomRef.current?.zoomBy(1 / 1.5)}>
-                <ZoomOut size={15} />
+            <div className="lbx-ur-acts" role="toolbar" aria-label="战报大图操作">
+              <button
+                type="button"
+                className="lbx-btn"
+                data-testid="ur-lbx-zoom-out"
+                aria-label="缩小"
+                title="缩小（-）"
+                disabled={!zoomed}
+                onClick={() => zoomRef.current?.zoomBy(1 / 1.5)}
+              >
+                <ZoomOut aria-hidden="true" />
               </button>
-              <button type="button" className="lb-b" aria-label="放大" onClick={() => zoomRef.current?.zoomBy(1.5)}>
-                <ZoomIn size={15} />
+              <button
+                type="button"
+                className="lbx-btn"
+                data-testid="ur-lbx-zoom-in"
+                aria-label="放大"
+                title="放大（+）"
+                disabled={zoomScale >= 4.95}
+                onClick={() => zoomRef.current?.zoomBy(1.5)}
+              >
+                <ZoomIn aria-hidden="true" />
               </button>
-              <button type="button" className="lb-b lb-z-fit" disabled={!zoomed} onClick={() => zoomRef.current?.reset()}>
+              <button
+                type="button"
+                className="lbx-btn lbx-btn-txt lbx-ur-fit"
+                data-testid="ur-lbx-reset"
+                aria-label="复原"
+                title="复原（0）"
+                disabled={!zoomed}
+                onClick={() => zoomRef.current?.reset()}
+              >
                 复原
               </button>
-            </span>
+              <button
+                type="button"
+                className="lbx-btn lbx-btn-txt lbx-ur-act"
+                data-testid="ur-lbx-save"
+                aria-label="保存高清图"
+                title="保存高清图"
+                disabled={!renderedPoster || exportBusy !== null}
+                onClick={() => void handleSavePng(true)}
+              >
+                <Download aria-hidden="true" />
+                <span>保存高清图</span>
+              </button>
+              <button
+                type="button"
+                className="lbx-btn lbx-btn-txt lbx-ur-act"
+                data-testid="ur-lbx-copy"
+                aria-label="复制图片"
+                title="复制图片"
+                disabled={!renderedPoster || exportBusy !== null}
+                onClick={() => void handleCopyPng(true)}
+              >
+                <Copy aria-hidden="true" />
+                <span>复制图片</span>
+              </button>
+            </div>
             <button
               type="button"
-              className="lb-b"
-              disabled={!renderedPoster || exportBusy !== null}
-              onClick={() => void handleSavePng(true)}
+              className="lbx-btn lbx-ur-close"
+              data-testid="ur-lbx-close"
+              aria-label="关闭"
+              title="关闭（Esc）"
+              onClick={closeZoom}
             >
-              保存高清图
-            </button>
-            <button
-              type="button"
-              className="lb-b"
-              disabled={!renderedPoster || exportBusy !== null}
-              onClick={() => void handleCopyPng(true)}
-            >
-              复制图片
-            </button>
-            <button type="button" className="lb-x" aria-label="关闭" onClick={closeZoom}>
-              <X size={18} />
+              <X aria-hidden="true" />
             </button>
           </div>
           {zoomUrl || svgUrl ? (
@@ -854,9 +915,14 @@ export const UsageReportStudio: React.FC = () => {
               alt={`${baseView.label}高清战报`}
               resetKey={`${viewKey}:${renderedPoster?.motifId ?? ''}:${effectiveView.draw.variant}:${hideName ? 1 : 0}`}
               onZoomed={setZoomed}
+              onScaleChange={setZoomScale}
               onBackdrop={closeZoom}
             />
-          ) : null}
+          ) : (
+            <div className="lbx-stage">
+              <span className="lbx-gone">正在准备大图…</span>
+            </div>
+          )}
         </DialogFullscreenContent>
       </Dialog>
     </section>

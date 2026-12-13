@@ -414,6 +414,49 @@
     color: var(--ui-ink);
   }
 
+  /* 战报全屏灯箱扩展（基础定位、舞台与按钮复用 lightbox.css 的 .lbx 体系） */
+  .lbx.lbx-ur:focus {
+    outline: none;
+  }
+
+  .lbx.lbx-ur .lbx-ur-acts {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    flex: none;
+  }
+
+  .lbx.lbx-ur .lbx-ur-fit {
+    font-family: inherit;
+    font-weight: var(--fw-medium);
+  }
+
+  .lbx.lbx-ur .lbx-ur-act {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: auto;
+    padding: 0 var(--sp-3);
+    font-family: inherit;
+    font-weight: var(--fw-medium);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.08);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .lbx.lbx-ur .lbx-ur-act:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.28);
+  }
+
+  .lbx.lbx-ur .lbx-ur-act svg {
+    width: 15px;
+    height: 15px;
+    flex: none;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .cv .ur-day-btn,
     .cv .ur-inline-btn {
@@ -474,6 +517,45 @@
       max-width: 320px;
       width: 100%;
       margin: 0 auto;
+    }
+
+    /* 手机窄屏下顶栏分两行：首行保留完整标题与右上角关闭，次行铺开缩放/保存/复制，均保 44px 热区且远离底部浮标 */
+    .lbx.lbx-ur .lbx-top {
+      flex-wrap: wrap;
+      row-gap: var(--sp-1);
+    }
+
+    .lbx.lbx-ur .lbx-note {
+      order: 1;
+    }
+
+    .lbx.lbx-ur .lbx-ur-close {
+      order: 2;
+    }
+
+    .lbx.lbx-ur .lbx-ur-acts {
+      order: 3;
+      flex: 1 0 100%;
+      width: 100%;
+      justify-content: flex-start;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    .lbx.lbx-ur .lbx-ur-fit {
+      width: auto;
+      min-width: var(--hit);
+      min-height: var(--hit);
+      height: var(--hit);
+    }
+
+    .lbx.lbx-ur .lbx-ur-act {
+      width: auto;
+      min-width: var(--hit);
+      min-height: var(--hit);
+      height: var(--hit);
+      padding: 0 10px;
+      gap: 4px;
     }
   }
 
