@@ -372,7 +372,6 @@ const Shell: React.FC = () => {
   const sideMini: boolean = useCollapsed() || !wide;
   const { isLoading, isError, error, refetch, data } = useSnapshot({ defer: isDirectApp });
   const catalogByKey = useCatalogStore((s) => s.byKey);
-  const catalogWarmupStatus = useCatalogStore((s) => s.warmupStatus);
   const catalogComplete: boolean = useCatalogStore((s) => s.complete);
   const snapDataRef = useRef(data);
   snapDataRef.current = data;
@@ -484,7 +483,7 @@ const Shell: React.FC = () => {
   }, [desktop, loc.pathname, loc.search, loc.hash, navigate]);
   // 线上快照落地后双端统一清理已删除的话题/专项标签与失效的冷启恢复路径：
   // 近期快照与全部话题索引里的老话题均视为有效，不静默关闭老话题签；
-  // 预热仍在进行中（idle/running）暂保现有话题与文档签，一旦拉齐（complete）或放弃重试（abandoned）即恢复正常清理。
+  // 仅当全部索引真正拉齐（catalogComplete）时才解除保护，拉取未完成、接口暂未就绪、报错或预热放弃时照旧保签（真被删的话题交给话题页自身 404 处理）。
   useEffect(() => {
     if (!fetched || !data || (!data.topics.length && !data.projects.length)) return;
     const before: PaneLayoutStateV2 = getPaneLayout();
@@ -496,7 +495,7 @@ const Shell: React.FC = () => {
       ),
     );
     const tabsNow: readonly WorkTab[] = getWorkTabs();
-    const catalogProtecting: boolean = !catalogComplete && catalogWarmupStatus !== 'abandoned';
+    const catalogProtecting: boolean = !catalogComplete;
     if (catalogProtecting) {
       for (const tb of tabsNow) {
         if (tb.type === 'topic' && tb.key) preserved.add(tb.key);
@@ -526,7 +525,7 @@ const Shell: React.FC = () => {
         void navigate(nextUrl, { replace: true });
       }
     }
-  }, [desktop, fetched, data, catalogByKey, catalogComplete, catalogWarmupStatus, appKeys, browserTopicKeys, loc.pathname, loc.search, navigate]);
+  }, [desktop, fetched, data, catalogByKey, catalogComplete, appKeys, browserTopicKeys, loc.pathname, loc.search, navigate]);
 
   // 手机端同步写入最近打开（workTabs.ts）与上次停留路由；不在快照也不在已拉索引里的路由不写回 lastWorkPath，避免已删话题成为设置返回目标
   useEffect(() => {

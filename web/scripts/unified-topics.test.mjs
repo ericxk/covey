@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -154,16 +155,19 @@ test('olderBannerState：网页未包含更早对话时返回 capped，仅真到
   assert.equal(olderBannerState({ ...base, canEarlier: true, seen: true, capped: true }), 'more');
 });
 
-test('外壳与外围接入检查：预热退避续拉、标签保护区分状态、手机不写失效路由、首页失败可重试、排除 topic_fetch 回执', () => {
+test('外壳与外围接入检查：预热退避续拉、仅拉齐才解除标签保护（abandoned 照旧保签）、手机不写失效路由、首页失败可重试、排除 topic_fetch 回执', () => {
   const shell = read('cv/Shell.tsx');
   assert.match(shell, /useCatalogWarmup\(fetched\)/u);
   assert.match(shell, /for \(const k of catalogByKey\.keys\(\)\) topicKeys\.add\(k\)/u);
-  assert.match(shell, /const catalogProtecting: boolean = !catalogComplete && catalogWarmupStatus !== 'abandoned';/u);
+  assert.match(shell, /const catalogProtecting: boolean = !catalogComplete;/u, '仅在全部索引拉齐时解除保护，abandoned/未就绪/超页数时照旧保签');
+  assert.doesNotMatch(shell, /warmupStatus !== 'abandoned'/u, '不得在预热放弃时解除已开老话题签保护');
   assert.doesNotMatch(shell, /&& catalogReady\s*&& catalogComplete\s*&& parsed\?\.type === 'topic'/u, '手机写 lastWorkPath 不得因等待拉齐而写入已删话题');
 
   const catalogHook = read('hooks/use-catalog.ts');
   assert.match(catalogHook, /export async function retryCatalog\(/u);
   assert.match(catalogHook, /if \(!cur\.next && cur\.error\)/u);
+  assert.match(catalogHook, /if \(moreFlight\) return moreFlight;\s*if \(cur\.complete \|\| !cur\.next \|\| cur\.loadingMore\) return;/u, 'loadMoreCatalog 须先合流在途 moreFlight 再判 loadingMore');
+  assert.match(catalogHook, /const advanced: boolean = after\.next !== prevCursor \|\| after\.rows\.length > prevRowCount;/u, '预热仅在游标或行数真实推进时计页');
   assert.match(catalogHook, /WARM_BACKOFF_MS/u);
   assert.match(catalogHook, /visibilitychange/u);
   assert.match(catalogHook, /activeKeyRef\.current !== reqKey/u, 'useProjectCatalog 须防切专项串行');
@@ -192,4 +196,114 @@ test('外壳与外围接入检查：预热退避续拉、标签保护区分状�
   assert.match(brief, /data-testid="brief-older-topics-toggle"/u);
   assert.match(brief, /更早 \{olderTotal\} 个/u);
   assert.match(brief, /allTopicsTotal=\{displayTopicTotal\}/u);
+});
+
+test('loadMoreCatalog 与后台预热并发撞车时合流等待在途请求，不空耗页数额度且能完整拉齐', async () => {
+  // 通过 Node 原生 module hook 拦截 @lark-apaas/client-toolkit，避免测试环境拉起浏览器 BatchLogger
+  const mockSpec = 'mock:axios-for-backend';
+  let mockHandler = null;
+  globalThis.__TEST_AXIOS_BACKEND__ = (cfg) => mockHandler(cfg);
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '@lark-apaas/client-toolkit/utils/getAxiosForBackend') {
+        return { url: mockSpec, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === mockSpec) {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: 'export const axiosForBackend = Object.assign((cfg) => globalThis.__TEST_AXIOS_BACKEND__(cfg), { getUri: (c) => c.url });',
+        };
+      }
+      return nextLoad(url, context);
+    },
+  });
+
+  const {
+    ensureCatalogFirstPage,
+    loadMoreCatalog,
+    startCatalogWarmup,
+    useCatalogStore,
+  } = await import('../client/src/hooks/use-catalog.ts');
+  const pages = {
+    first: {
+      rows: [{ key: 'k3', number: 3, title: '三', project_key: null, essence: '', at: 3000, chat: '' }],
+      next: 'c1',
+      total: 3,
+      ready: true,
+    },
+    c1: {
+      rows: [{ key: 'k2', number: 2, title: '二', project_key: null, essence: '', at: 2000, chat: '' }],
+      next: 'c2',
+      total: 3,
+      ready: true,
+    },
+    c2: {
+      rows: [{ key: 'k1', number: 1, title: '一', project_key: null, essence: '', at: 1000, chat: '' }],
+      next: null,
+      total: 3,
+      ready: true,
+    },
+  };
+  let calls = 0;
+  mockHandler = async (config) => {
+    calls += 1;
+    const before = config.params?.before;
+    const data = before ? pages[before] : pages.first;
+    // 故意制造 80ms 延迟，模拟慢接口下滚动续载与预热并发撞车
+    await new Promise((r) => setTimeout(r, 80));
+    return { status: 200, statusText: 'OK', headers: {}, config, data };
+  };
+  try {
+    clearCatalogTopicIndex();
+    useCatalogStore.setState({
+      rows: [],
+      byKey: new Map(),
+      total: null,
+      next: null,
+      ready: false,
+      fetched: false,
+      complete: false,
+      warmupStatus: 'idle',
+      loading: false,
+      loadingMore: false,
+      error: false,
+      fetchedAt: 0,
+    });
+    await ensureCatalogFirstPage('user', true);
+    assert.equal(useCatalogStore.getState().next, 'c1');
+
+    // 模拟全部话题页滚底触发 loadMoreCatalog，同时预热或另一处再次并发调用 loadMoreCatalog
+    let warmJoinedEarly = false;
+    const pScroll = loadMoreCatalog(20, 'user');
+    const pWarmJoin = loadMoreCatalog(200, 'prefetch').then(() => {
+      warmJoinedEarly = true;
+    });
+    // 慢接口 80ms 内，合流调用绝不能因 cur.loadingMore 立刻空返回
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(warmJoinedEarly, false, '并发调用必须等待在途 moreFlight 完成，不得因 loadingMore 提前空返回');
+    await Promise.all([pScroll, pWarmJoin]);
+    assert.equal(warmJoinedEarly, true);
+    assert.equal(calls, 2, '首页 1 次 + 并发合流续载仅 1 次请求');
+    assert.equal(useCatalogStore.getState().next, 'c2');
+
+    // 再启动后台预热并立刻与一次手动 loadMoreCatalog 撞车，最终应完整拉齐为 complete
+    startCatalogWarmup();
+    await loadMoreCatalog(20, 'user');
+    for (let i = 0; i < 40 && !useCatalogStore.getState().complete; i += 1) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const finalState = useCatalogStore.getState();
+    assert.equal(finalState.complete, true, '并发续载下预热不得空耗提前放弃');
+    assert.equal(finalState.warmupStatus, 'complete');
+    assert.equal(finalState.rows.length, 3);
+    assert.equal(calls, 3, '三页数据总共只发 3 次请求，无重复空打');
+  } finally {
+    hooks.deregister();
+    delete globalThis.__TEST_AXIOS_BACKEND__;
+    clearCatalogTopicIndex();
+  }
 });

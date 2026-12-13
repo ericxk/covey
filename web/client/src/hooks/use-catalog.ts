@@ -62,8 +62,13 @@ function toByKey(rows: readonly TopicCatalogRow[]): Map<string, TopicCatalogRow>
 }
 
 function applyPage(page: TopicCatalogPage, isFirst: boolean): void {
-  if (page.rows.length > 0) mergeCatalogTopicIndex(page.rows);
   const cur: CatalogState = useCatalogStore.getState();
+  // 续拉翻页途中若接口临时退回 ready: false（如 404/501 降级空页），保留现有游标并记 error，不误清游标或误标拉齐
+  if (!isFirst && !page.ready && cur.ready) {
+    useCatalogStore.setState({ loadingMore: false, error: true });
+    return;
+  }
+  if (page.rows.length > 0) mergeCatalogTopicIndex(page.rows);
   const rows: TopicCatalogRow[] = mergeCatalogRows(cur.rows, page.rows);
   const byKey = toByKey(rows);
   const next: string | null = isFirst
@@ -109,15 +114,15 @@ export async function ensureCatalogFirstPage(intent: Intent = 'prefetch', force 
   return firstPageFlight;
 }
 
-/** 继续加载下一页更早话题（/topics 点击「载入更多」或滚底触发）；若首页曾失败则自动重试首页 */
+/** 继续加载下一页更早话题（/topics 点击「载入更多」或滚底触发）；若首页曾失败则自动重试首页，并发调用优先合流在途请求 */
 export async function loadMoreCatalog(limit: number = CATALOG_PAGE_DEFAULT, intent: Intent = 'user'): Promise<void> {
   const cur: CatalogState = useCatalogStore.getState();
   if (!cur.fetched || (!cur.next && cur.error)) {
     await ensureCatalogFirstPage(intent, true);
     return;
   }
-  if (cur.complete || !cur.next || cur.loadingMore) return;
   if (moreFlight) return moreFlight;
+  if (cur.complete || !cur.next || cur.loadingMore) return;
   const cursor: string = cur.next;
   useCatalogStore.setState({ loadingMore: true, error: false });
   moreFlight = (async () => {
@@ -174,6 +179,8 @@ export function startCatalogWarmup(): void {
           continue;
         }
 
+        const prevCursor: string | null = before.next;
+        const prevRowCount: number = before.rows.length;
         const needFirst: boolean = !before.fetched || (!before.next && (before.error || !before.ready));
         if (needFirst) {
           await ensureCatalogFirstPage('prefetch', before.error || !before.ready);
@@ -189,6 +196,16 @@ export function startCatalogWarmup(): void {
           return;
         }
         if (after.error || !after.ready) {
+          if (retries >= WARM_BACKOFF_MS.length) {
+            useCatalogStore.setState({ warmupStatus: 'abandoned' });
+            return;
+          }
+          await sleep(WARM_BACKOFF_MS[retries]);
+          retries += 1;
+          continue;
+        }
+        const advanced: boolean = after.next !== prevCursor || after.rows.length > prevRowCount;
+        if (!advanced) {
           if (retries >= WARM_BACKOFF_MS.length) {
             useCatalogStore.setState({ warmupStatus: 'abandoned' });
             return;
