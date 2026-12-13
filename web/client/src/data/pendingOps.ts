@@ -1545,16 +1545,18 @@ interface PersistedEnvelope {
   ended?: EndedOp[];
 }
 
-/** 一条托管档位操作在某个标签页里有了结论（办好、拒收、没送到）或被收掉了：记进同一份 IndexedDB 记录，
- *  别的页手里还写着“等回执”的旧副本写回时照它丢掉，补读时照它收尾，不再把锁挂回来 */
+/** 一条托管档位操作在某个标签页里有了结论（办好、拒收、没送到）、被收掉了，或被同一目标后发的操作换掉了（replaced）：
+ *  记进同一份 IndexedDB 记录，别的页手里还写着“等回执”的旧副本写回时照它丢掉，补读时照它收尾，不再把锁挂回来 */
 interface EndedOp {
   opId: string;
-  phase: 'done' | 'failed' | 'unsent';
+  phase: 'done' | 'failed' | 'unsent' | 'replaced';
   at: number;
 }
+const ENDED_PHASES: ReadonlySet<unknown> = new Set<EndedOp['phase']>(['done', 'failed', 'unsent', 'replaced']);
 /** 结束记录留多久：和没确认的操作最长留的时间一样，旧副本最晚这时也过期了 */
 const ENDED_KEEP_MS = PENDING_OP_TTL_MS;
-const ENDED_EVENT: Record<EndedOp['phase'], OpEvent> = { done: 'done', failed: 'failed', unsent: 'lost' };
+/** 别的页说有了结论的，这页手里那条照着走；换掉了的（replaced）不走阶段，直接收掉，再去库里补上换它的那条 */
+const ENDED_EVENT: Record<Exclude<EndedOp['phase'], 'replaced'>, OpEvent> = { done: 'done', failed: 'failed', unsent: 'lost' };
 
 /** 读回 IndexedDB 记录里的结束记录：站点、身份不符、格式不对或过期的丢掉 */
 function parseEndedOps(raw: unknown, site: string, who: string, nowMs: number): EndedOp[] {
@@ -1564,7 +1566,7 @@ function parseEndedOps(raw: unknown, site: string, who: string, nowMs: number): 
   }
   return env.ended.filter((e: unknown): e is EndedOp => {
     const x = e as Partial<EndedOp> | null;
-    return Boolean(x && typeof x.opId === 'string' && x.opId && (x.phase === 'done' || x.phase === 'failed' || x.phase === 'unsent')
+    return Boolean(x && typeof x.opId === 'string' && x.opId && ENDED_PHASES.has(x.phase)
       && typeof x.at === 'number' && Number.isFinite(x.at) && nowMs - x.at < ENDED_KEEP_MS);
   });
 }
@@ -1694,6 +1696,8 @@ export interface PendingOpsStore {
   activeQueueDropsOf: (topicKey: string) => readonly PendingOp[];
   activeQueueEditsOf: (topicKey: string) => readonly PendingOp[];
   unconfirmedDurable: () => PendingOp[];
+  /** 这页收掉、换掉过这条（同一目标后发的顶掉了它、对账收掉了、删掉了）：晚到的回包和回执不该把它重新登记回来 */
+  removedHere: (opId: string) => boolean;
   upsert: (op: PendingOp) => void;
   /** 改阶段以外的字段（settled、dismissed、意图）；阶段只走 apply */
   patch: (opId: string, patch: Partial<PendingOp>) => PendingOp | undefined;
@@ -1850,7 +1854,8 @@ export function createPendingOpsStore(opts: {
   };
 
   /** 把本页要存的并进库里现有的。库里的结束记录和本页的并在一起写回；有结束记录的托管档位操作，
-   *  谁手里还写着没确认（别的页的旧副本）都不再写进去 */
+   *  谁手里还写着没确认（别的页的旧副本、这页没收到广播还留着的旧单）都不再写进去。
+   *  先丢掉本页手里的旧副本再合并：不然 mergeStoredOps 会拿它去顶库里同一目标的操作，新单先被拿掉、旧单随后又被丢掉，两头都没了 */
   const mergePersistedEnvelope = (
     prevRaw: unknown,
     site: string,
@@ -1862,8 +1867,10 @@ export function createPendingOpsStore(opts: {
     const allEnded = new Map<string, EndedOp>();
     for (const e of [...stored, ...ended.values()]) if (nowMs - e.at < ENDED_KEEP_MS) allEnded.set(e.opId, e);
     const endedList: EndedOp[] = [...allEnded.values()].slice(-MAX_PERSISTED_OPS);
-    const items: PendingOp[] = mergeStoredOps(parsePersistedOps(prevRaw, site, who, nowMs), localItems, localRemoved, MAX_PERSISTED_OPS)
-      .filter((op: PendingOp) => !(isSharedOp(op) && isUnconfirmedPhase(op.phase) && allEnded.has(op.opId)));
+    const stale = (op: PendingOp): boolean => isSharedOp(op) && isUnconfirmedPhase(op.phase) && allEnded.has(op.opId);
+    const ownItems: PendingOp[] = localItems.filter((op: PendingOp) => !stale(op));
+    const items: PendingOp[] = mergeStoredOps(parsePersistedOps(prevRaw, site, who, nowMs), ownItems, localRemoved, MAX_PERSISTED_OPS)
+      .filter((op: PendingOp) => !stale(op));
     if (!items.length && !endedList.length) return undefined;
     return {
       v: PENDING_OPS_VERSION,
@@ -1954,19 +1961,26 @@ export function createPendingOpsStore(opts: {
     keepEnded({ opId: prev.opId, phase: phase === 'failed' || phase === 'unsent' ? phase : 'done', at: nowFn() });
   };
 
-  /** 照读到的结束记录收尾：这页手里还没确认的那条照它的结论走（不再广播，结束记录本身已经在库里） */
+  /** 照读到的结束记录收尾：这页手里还没确认的那条照它的结论走（不再广播，结束记录本身已经在库里）；
+   *  被换掉的收掉，再从库里补上换掉它的那条（这页没收到广播时还不知道有它，不补就显示成没有在保存的操作） */
   const applyEnded = (list: readonly EndedOp[]): void => {
+    let replaced = false;
     for (const e of list) {
       if (!ended.has(e.opId)) keepEnded(e);
       const cur: PendingOp | undefined = map.get(e.opId);
       if (!cur || !isUnconfirmedPhase(cur.phase)) continue;
       receiving = true;
       try {
-        apply(e.opId, ENDED_EVENT[e.phase]);
+        if (e.phase === 'replaced') {
+          replaced = remove(e.opId) || replaced;
+        } else {
+          apply(e.opId, ENDED_EVENT[e.phase]);
+        }
       } finally {
         receiving = false;
       }
     }
+    if (replaced) void pullShared();
   };
 
   const postShared = (op: PendingOp): void => {
@@ -2009,6 +2023,10 @@ export function createPendingOpsStore(opts: {
         if (id !== op.opId && overwriteSlot(existing) === slot) {
           map.delete(id);
           markLocalRemoved(id);
+          // 托管档位的旧单被换掉：记一条结束记录随这次落盘写进库，别的页手里的旧副本不再写回、不再顶掉新单
+          if (isSharedOp(existing) && isUnconfirmedPhase(existing.phase) && !ended.has(id)) {
+            keepEnded({ opId: id, phase: 'replaced', at: nowFn() });
+          }
           emitOp(id);
           replaced = true;
         }
@@ -2401,6 +2419,7 @@ export function createPendingOpsStore(opts: {
 
   return {
     get: (opId: string) => map.get(opId),
+    removedHere: (opId: string) => !map.has(opId) && localRemoved.has(opId),
     all: () => allCache,
     snapshotOps: () => snapCache,
     topicOps: (key: string) => topicOpsCache.get(key) ?? EMPTY_OPS,

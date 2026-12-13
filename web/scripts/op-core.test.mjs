@@ -211,12 +211,12 @@ const anOp = fc.record({
   kind: fc.constantFrom('topic_rename', 'stop', 'say'),
   phase: fc.constantFrom(...C.OP_PHASES),
   updatedAt: fc.integer({ min: 1, max: 5 }),
+  createdAt: fc.integer({ min: 0, max: 3 }),
   dismissed: fc.boolean(),
 }).map((o) => ({
   ...o,
   outboxKind: o.kind,
   message: '',
-  createdAt: 0,
   settled: false,
   intent: o.kind === 'topic_rename' ? { type: 'topic_rename', title: 'x' } : o.kind === 'stop' ? { type: 'stop' } : { type: 'say', text: 'x', baseSeq: 0 },
 }));
@@ -240,14 +240,39 @@ test('多标签页合并：本页收掉的不复活、同一条新的为准（�
           if (o.phase === 'failed' && (mine.dismissed || theirs.dismissed)) assert.equal(o.dismissed, true, '删掉记号粘住');
         }
       }
-      if (out.length < cap) {
-        for (const o of local) assert.ok(out.some((x) => x.opId === o.opId), `本页的 ${o.opId} 要写进去`);
+      // 同一槽位的不同操作按发起时间分先后：库里只有别的页才有、发起比本页这条晚的在，本页这条就不写回；反过来库里那条拿掉
+      const slot = (o) => C.overwriteSlot(o);
+      const theirsOnly = remote.filter((r) => !localIds.has(r.opId) && !removed.has(r.opId));
+      const beaten = (o) => Boolean(slot(o)) && theirsOnly.some((r) => slot(r) === slot(o) && r.createdAt > o.createdAt);
+      for (const o of local) {
+        if (beaten(o)) assert.ok(!out.some((x) => x.opId === o.opId), `本页的 ${o.opId} 被别的页后发起的同槽位操作换掉了`);
+        else if (out.length < cap) assert.ok(out.some((x) => x.opId === o.opId), `本页的 ${o.opId} 要写进去`);
+      }
+      for (const r of theirsOnly) {
+        if (slot(r) && local.some((o) => slot(o) === slot(r) && r.createdAt <= o.createdAt)) {
+          assert.ok(!out.some((x) => x.opId === r.opId), `库里的 ${r.opId} 发起不比本页同槽位的晚，拿掉`);
+        }
       }
       const byId = (list) => [...list].sort((x, y) => x.opId.localeCompare(y.opId));
       if (out.length < cap) assert.deepEqual(byId(C.mergeStoredOps(out, local, removed, cap)), byId(out), '没超上限时，同一份再并一次不变');
     }),
     { numRuns: 500 },
   );
+});
+
+test('同一槽位的不同操作按发起时间分新旧：旧单晚到的回执、超时把 updatedAt 刷得比新单晚，也不能把库里的新单顶掉', () => {
+  const op = (opId, createdAt, updatedAt, mode, phase = 'waiting') => ({
+    opId, kind: 'topic_autonomy', outboxKind: 'topic_autonomy', topicKey: 't1', phase, message: '', createdAt, updatedAt, settled: false,
+    intent: { type: 'topic_autonomy', mode },
+  });
+  const neo = op('new', 2000, 2000, 'light');
+  const old = op('old', 1000, 9000, 'manual', 'awaiting_confirm');
+  const none = { has: () => false };
+  assert.deepEqual(C.mergeStoredOps([neo], [old], none, 10).map((o) => o.opId), ['new'], '库里别的页后发起的新单在：本页的旧单不写回');
+  assert.deepEqual(C.mergeStoredOps([old], [neo], none, 10).map((o) => o.opId), ['new'], '本页的新单顶掉库里的旧单');
+  assert.deepEqual(C.mergeStoredOps([neo], [old], none, 10), C.mergeStoredOps(C.mergeStoredOps([neo], [old], none, 10), [old], none, 10), '再并一次不变');
+  const other = op('other', 500, 500, 'standard');
+  assert.deepEqual(C.mergeStoredOps([{ ...other, topicKey: 't2' }], [old], none, 10).map((o) => o.opId).sort(), ['old', 'other'], '别的目标不受影响');
 });
 
 test('两条改同一话题标题的操作都还在这页等回执（另一个标签页存进库里、刷新时读回来的）：存回去两条都在（以前后一条把前一条挤掉，再刷新就没了）', async () => {

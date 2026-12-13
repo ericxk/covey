@@ -18,7 +18,7 @@ import {
   type PendingFile,
   type PendingOp,
 } from '@client/src/data/pendingOps';
-import { isVerdictPhase } from '@client/src/data/opCore';
+import { isUnconfirmedPhase, isVerdictPhase } from '@client/src/data/opCore';
 import { bindSeenOp, failSeenSent, flushDrafts, getDraft, setDraft } from '@client/src/lib/conv-store';
 import { errorText } from './format';
 import { AWAITING_CONFIRM_WORD, OP_WAIT_MS, opWords, type OpPhase } from './opWords';
@@ -228,6 +228,9 @@ export function registerPendingOp(
   if (existing) {
     return phase === 'waiting' ? (pendingOps.apply(body.op_id, 'posted') ?? existing) : existing;
   }
+  // 接着等回执（trackOp）时这页已经收掉、换掉了这条：POST 回包、查回执晚到也不重新登记（按现在的时间登记回来，
+  // 会把同一目标后发的那条顶掉），只把回执等完交给调用方
+  if (phase === 'waiting' && pendingOps.removedHere(body.op_id)) return null;
   const nowMs: number = Date.now();
   const snap: SnapshotResponse | undefined = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY);
   const turns: TurnsResponse | undefined = body.topic_key ? qc.getQueryData<TurnsResponse>(turnsKey(body.topic_key)) : undefined;
@@ -535,11 +538,45 @@ export function httpStatusOf(e: unknown): number | undefined {
   return (e as { response?: { status?: number } } | null)?.response?.status;
 }
 
+/** 查回执要等一次网络：回来时这一条还是原来那条才接着处理——还在表里、还是同一次发起（createdAt、目标都对得上）、
+ *  还没有结论。等的时候它可能被收掉了、被同一目标后发的操作换掉了（托管档位改了另一档），或别的标签页已经给了结论；
+ *  这时什么都不做，尤其不能 trackOp：它会把这条按现在的时间重新登记，反把后发的那条顶掉 */
+function stillCurrent(op: PendingOp): boolean {
+  const cur: PendingOp | undefined = pendingOps.get(op.opId);
+  return Boolean(cur && cur.createdAt === op.createdAt && cur.kind === op.kind && cur.topicKey === op.topicKey
+    && cur.projectKey === op.projectKey && isUnconfirmedPhase(cur.phase));
+}
+
 async function recheckSingleOp(qc: QueryClient, op: PendingOp): Promise<void> {
   if (activeTracks.has(op.opId) || rechecking.has(op.opId)) return;
   rechecking.add(op.opId);
   try {
-    const status = await fetchOutboxStatus(op.opId, 0);
+    let status: OutboxStatus | null = null;
+    let err: unknown = null;
+    try {
+      status = await fetchOutboxStatus(op.opId, 0);
+    } catch (e) {
+      err = e;
+    }
+    // 查到、查不到都先核对还是不是原来那条
+    if (!stillCurrent(op)) return;
+    if (!status) {
+      // 几个标签页共用的托管档位：这一页查不到结果（查无此单、网络不通、服务出错）不算结束，锁的截止时间没到就保持原样，
+      // 也不告诉别的页（发起的那页可能还在等回执，它的 POST 也可能还在路上）；截止时间一到各页自己放开、显示待确认
+      if (isSharedOp(op) && Date.now() < scopeLockEnd(op)) return;
+      if (httpStatusOf(err) === 404) {
+        noteSeenFailed(op);
+        const msg: string = op.kind === 'say' ? '刷新前未送达，请重试' : '刷新前请求未送达，请重试';
+        pendingOps.apply(op.opId, 'lost', { message: msg });
+        if (op.kind !== 'seen' && op.kind !== 'say') {
+          toast.error(opWords('unsent', msg), op.kind === 'answer' ? ANSWER_FAILURE_TOAST_OPTIONS : undefined);
+        }
+        return;
+      }
+      // 网络暂时不可达：发送中、等回执的转成 awaiting_confirm，等联网或切回前台再查（按现在的阶段判断，查的时候它可能已经有了结论）
+      pendingOps.apply(op.opId, 'timeout');
+      return;
+    }
     const req: OutboxRequest = toOutboxRequest(op);
     if (status.state === 'done') {
       pendingOps.apply(op.opId, 'done', { message: status.message ?? '' });
@@ -559,25 +596,11 @@ async function recheckSingleOp(qc: QueryClient, op: PendingOp): Promise<void> {
       }
       return;
     }
-    // 仍在发件箱等待执行（state === 'new'）：恢复为 waiting 并清掉旧报错，再接回 trackOp
+    // 仍在发件箱等待执行（state === 'new'）：恢复为 waiting 并清掉旧报错，再接回 trackOp（上面核对过还是原来那条，
+    // 这里接上的就是它本身，不会新登记一条）
     pendingOps.apply(op.opId, 'queued');
     if (op.error) pendingOps.patch(op.opId, { error: undefined, settled: false });
     void trackOp(qc, req, { quiet: op.kind === 'seen' });
-  } catch (e) {
-    // 几个标签页共用的托管档位：这一页查不到结果（查无此单、网络不通、服务出错）不算结束，锁的截止时间没到就保持原样，
-    // 也不告诉别的页（发起的那页可能还在等回执，它的 POST 也可能还在路上）；截止时间一到各页自己放开、显示待确认
-    if (isSharedOp(op) && Date.now() < scopeLockEnd(op)) return;
-    if (httpStatusOf(e) === 404) {
-      noteSeenFailed(op);
-      const msg: string = op.kind === 'say' ? '刷新前未送达，请重试' : '刷新前请求未送达，请重试';
-      pendingOps.apply(op.opId, 'lost', { message: msg });
-      if (op.kind !== 'seen' && op.kind !== 'say') {
-        toast.error(opWords('unsent', msg), op.kind === 'answer' ? ANSWER_FAILURE_TOAST_OPTIONS : undefined);
-      }
-      return;
-    }
-    // 网络暂时不可达：发送中、等回执的转成 awaiting_confirm，等联网或切回前台再查（按现在的阶段判断，查的时候它可能已经有了结论）
-    pendingOps.apply(op.opId, 'timeout');
   } finally {
     rechecking.delete(op.opId);
   }

@@ -151,7 +151,9 @@ export function overwriteSlot(op: Pick<PendingOp, 'intent' | 'topicKey' | 'proje
  * - 本页明确收掉、删掉、换掉的（removed）不从库里复活；
  * - 同一条按 updatedAt 新的为准，一样新时本页的为准；删掉记号粘住：另一个标签页晚一步把同一条重查成 failed 时，
  *   不把这边的删掉覆盖回去；
- * - 本页的一条占了某个槽位，库里只有别的标签页才有的同槽位、不比它新的操作拿掉；本页自己的几条互不拿掉
+ * - 同一槽位的不同操作按发起时间（createdAt）分先后，后发起的换掉先发起的：本页的一条占了某个槽位，库里只有别的标签页
+ *   才有的、发起不比它晚的同槽位操作拿掉；库里别的标签页后发起的同槽位操作在，本页这条就不再写回。不按 updatedAt 比：
+ *   旧单晚到的回执、超时也会刷新 updatedAt，按它比会让旧单反把新单顶掉。本页自己的几条互不拿掉
  *   （以前按本页的先后互相拿掉，刷新后本页还在等回执的那条就没了）；
  * - 最多留最后 cap 条。
  */
@@ -177,7 +179,9 @@ export function mergeStoredOps(
     const slot: string = overwriteSlot(lop);
     if (!slot) continue;
     for (const [id, other] of merged.entries()) {
-      if (!mine.has(id) && overwriteSlot(other) === slot && other.updatedAt <= lop.updatedAt) merged.delete(id);
+      if (mine.has(id) || overwriteSlot(other) !== slot) continue;
+      if (other.createdAt <= lop.createdAt) merged.delete(id);
+      else merged.delete(lop.opId);
     }
   }
   return [...merged.values()].slice(-cap);

@@ -387,6 +387,72 @@ test('战报发飞书的第一次 POST 报 503（网页服务其实收下了）�
   PO.pendingOps.remove('dm-post-503');
 });
 
+test('托管旧单的回执晚到：查的时候同一目标又改了一档（旧单被换掉），旧单查回来是排队、办好、拒收、查不到，都不重新登记、不顶掉新单', async () => {
+  const qc = new QueryClient();
+  const op = (opId, mode, age) => ({
+    opId, kind: 'topic_autonomy', outboxKind: 'topic_autonomy', topicKey: 't-late', phase: 'waiting', message: '',
+    createdAt: Date.now() - age, updatedAt: Date.now() - age, settled: false, restored: true, intent: { type: 'topic_autonomy', mode },
+  });
+  const state = () => PO.pendingOps.topicOps('t-late').map((o) => [o.opId, o.intent.mode, o.phase]);
+  try {
+    for (const [i, answer] of [
+      () => ({ op_id: 'x', state: 'new' }),
+      () => ({ op_id: 'x', state: 'done' }),
+      () => ({ op_id: 'x', state: 'failed', message: '模拟旧单拒收' }),
+      () => { throw http503(); },
+      () => { throw http404(); },
+    ].entries()) {
+      const oldId = `late-old-${i}`;
+      const newId = `late-new-${i}`;
+      let answerOld;
+      net.status = (opId) => (opId === oldId ? new Promise((r, j) => { answerOld = () => { try { r(answer()); } catch (e) { j(e); } }; }) : new Promise(() => {}));
+      // 原单发起 76 秒了（过了锁的截止时间，显示待确认，可以改档）：切回前台去查它
+      PO.pendingOps.upsert(op(oldId, 'manual', PO.SCOPE_SAVING_MS + 1_000));
+      recheckAwaitingOps(qc);
+      for (let k = 0; k < 10; k += 1) await nextTick();
+      assert.ok(net.gets.some((g) => g.opId === oldId), '去查原单了');
+      // 查的时候改成轻度：新单顶掉原单
+      PO.pendingOps.upsert(op(newId, 'light', 0));
+      assert.deepEqual(state(), [[newId, 'light', 'waiting']]);
+      answerOld();
+      for (let k = 0; k < 10; k += 1) await nextTick();
+      assert.deepEqual(state(), [[newId, 'light', 'waiting']], `旧单回执（第 ${i + 1} 种）晚到后新单还在、还在保存`);
+      assert.equal(PO.scopeOpOf(PO.pendingOps.snapshotOps(), 'topic', 't-late', Date.now()).state, 'saving');
+      assert.equal(PO.pendingOps.get(oldId), undefined, '旧单没被重新登记');
+      PO.pendingOps.remove(newId);
+    }
+  } finally {
+    for (const o of PO.pendingOps.topicOps('t-late')) PO.pendingOps.remove(o.opId);
+    net.status = null;
+  }
+});
+
+test('POST 还在路上时同一目标被后发的操作换掉了：POST 回包、回执晚到都不把旧单重新登记回来', async () => {
+  const qc = new QueryClient();
+  const body = (opId, mode) => ({ op_id: opId, kind: 'topic_autonomy', topic_key: 't-slow', payload: { mode } });
+  let release;
+  net.post = (b) => (b.op_id === 'slow-old' ? new Promise((r) => { release = () => r({ op_id: 'slow-old', state: 'new' }); }) : new Promise(() => {}));
+  net.status = () => new Promise(() => {});
+  try {
+    const first = sendOp(body('slow-old', 'manual'), qc, undefined, undefined, 50);
+    await nextTick();
+    // 别的标签页改了另一档，这页收到后换掉了旧单（这里直接登记一条更晚发起的）
+    PO.pendingOps.upsert({
+      opId: 'slow-new', kind: 'topic_autonomy', outboxKind: 'topic_autonomy', topicKey: 't-slow', phase: 'waiting', message: '',
+      createdAt: Date.now() + 1, updatedAt: Date.now() + 1, settled: false, intent: { type: 'topic_autonomy', mode: 'light' },
+    });
+    assert.equal(PO.pendingOps.removedHere('slow-old'), true);
+    release();
+    for (let k = 0; k < 10; k += 1) await nextTick();
+    assert.deepEqual(PO.pendingOps.topicOps('t-slow').map((o) => o.opId), ['slow-new'], '旧单没回来，新单还在');
+    void first;
+  } finally {
+    for (const o of PO.pendingOps.topicOps('t-slow')) PO.pendingOps.remove(o.opId);
+    net.post = null;
+    net.status = null;
+  }
+});
+
 test('别的标签页发起的托管档位：这页切回前台查回执遇到 503、查无此单，不当结束，锁照旧到发起时定下的截止时间；过了截止时间才按超时', async () => {
   const qc = new QueryClient();
   const op = (opId, createdAt) => ({

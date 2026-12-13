@@ -83,7 +83,7 @@ export const savingLine = (mode: AutonomyOverrideMode): string =>
 /** 等满了还没等到 Covey 确认：不说已停托、已生效 */
 export const unconfirmedWord = (mode: AutonomyOverrideMode): string => (mode === 'manual' ? '停托待确认' : '待确认');
 export const unconfirmedLine = (mode: AutonomyOverrideMode): string =>
-  `${mode === 'manual' ? '停托' : '改档'}还没等到 Covey 确认，上面显示的档位不一定已生效；可以再改一次`;
+  `${mode === 'manual' ? '停托' : '改档'}还没等到 Covey 确认，上面选中的档位不一定已生效；再点一次同一档会重新发，也可以改成别的档`;
 
 /** 一个目标的托管档位眼下在保存（saving，锁住）还是没等到确认（unconfirmed，放开但写待确认），和那条操作要改成的档位 */
 export interface ScopeSaving {
@@ -91,6 +91,20 @@ export interface ScopeSaving {
   state: ScopeOpState;
 }
 export const scopeWord = (s: ScopeSaving): string => (s.state === 'saving' ? savingWord(s.mode) : unconfirmedWord(s.mode));
+
+/** 档位还没确认时面板正文、悬停说明用的这句：只说在等 Covey 确认，不说已停托、已生效（view 里的说明是按要改成的档位写的） */
+export const scopeDetail = (s: ScopeSaving, view: Pick<ResolvedScopeAutonomy, 'inheritLabel'>): string => {
+  const what: string = s.mode === 'manual'
+    ? '停托'
+    : `改成「${s.mode === 'inherit' ? view.inheritLabel : `${LEVEL_LABEL[s.mode]}托管`}」`;
+  return s.state === 'saving' ? `正在${what}，等 Covey 确认后才生效` : `${what}还没等到 Covey 确认，不一定已生效`;
+};
+
+/** 胶囊、手机入口的悬停说明和无障碍名称：和徽标、面板正文看同一个状态 */
+const chipTitle = (view: ResolvedScopeAutonomy, scope: ScopeSaving | null): string =>
+  scope ? scopeDetail(scope, view) : view.detailText || view.ariaLabel;
+const chipAria = (kind: 'topic' | 'project', view: ResolvedScopeAutonomy, scope: ScopeSaving | null): string =>
+  scope ? `${kind === 'project' ? '专项' : '话题'}托管：${scopeWord(scope)}，${scopeDetail(scope, view)}，点击调整` : view.ariaLabel;
 
 const modeOf = (op: PendingOp): AutonomyOverrideMode | null =>
   op.intent.type === 'topic_autonomy' || op.intent.type === 'project_autonomy' ? op.intent.mode : null;
@@ -216,7 +230,8 @@ export function useScopeAutonomyAction(opts: {
   const pick = useCallback(
     (mode: AutonomyOverrideMode, curMode: AutonomyOverrideMode): void => {
       if (busy) return;
-      if (mode === curMode) {
+      // 同一档本来不用再发；没等到确认（待确认）时再点一次就是要重发一次
+      if (mode === curMode && scope?.state !== 'unconfirmed') {
         opts.onDone?.();
         return;
       }
@@ -226,7 +241,7 @@ export function useScopeAutonomyAction(opts: {
       }
       void commit(mode, false);
     },
-    [busy, commit, opts],
+    [busy, commit, opts, scope],
   );
 
   const trustDialog = (
@@ -303,7 +318,9 @@ export const ScopeAutonomyPanelBody: React.FC<{
           </span>
           <span className="aut-sc-src" data-testid={`${kind}-autonomy-source`}>{view.sourceLabel}</span>
         </div>
-        {view.detailText && !(view.effectiveLevel && view.detailText.startsWith(`${view.statusLabel} · `)) ? (
+        {scope ? (
+          <p className="aut-sc-detail" data-testid={`${kind}-autonomy-detail`} data-saving={scope.state}>{scopeDetail(scope, view)}</p>
+        ) : view.detailText && !(view.effectiveLevel && view.detailText.startsWith(`${view.statusLabel} · `)) ? (
           <p className="aut-sc-detail" data-testid={`${kind}-autonomy-detail`}>{view.detailText}</p>
         ) : null}
         {view.windowNote ? (
@@ -421,8 +438,8 @@ export const TopicAutonomyChip: React.FC<{
               data-testid="topic-autonomy-chip"
               data-autonomy-mode={view.ownMode}
               data-autonomy-saving={act.scope?.state}
-              title={view.detailText || view.ariaLabel}
-              aria-label={act.scope ? `${view.ariaLabel}，${scopeWord(act.scope)}` : view.ariaLabel}
+              title={chipTitle(view, act.scope)}
+              aria-label={chipAria('topic', view, act.scope)}
             >
               <ScopeAutonomyIcon tone={view.tone} className="aut-sc-chip-ic" />
               <span>{act.scope ? scopeWord(act.scope) : view.chipLabel}</span>
@@ -495,7 +512,8 @@ export const TopicAutonomyMobileTrigger: React.FC<{
         data-testid="topic-mobile-autonomy-btn"
         data-autonomy-mode={view.ownMode}
         data-autonomy-saving={act.scope?.state}
-        aria-label={act.scope ? `${view.ariaLabel}，${scopeWord(act.scope)}` : view.ariaLabel}
+        title={chipTitle(view, act.scope)}
+        aria-label={chipAria('topic', view, act.scope)}
         aria-busy={act.scope?.state === 'saving' ? true : undefined}
         aria-expanded={open}
         onClick={() => {
@@ -614,8 +632,8 @@ export const ProjectAutonomyChip: React.FC<{
               data-testid="project-autonomy-chip"
               data-autonomy-mode={view.ownMode}
               data-autonomy-saving={act.scope?.state}
-              title={view.detailText || view.ariaLabel}
-              aria-label={act.scope ? `${view.ariaLabel}，${scopeWord(act.scope)}` : view.ariaLabel}
+              title={chipTitle(view, act.scope)}
+              aria-label={chipAria('project', view, act.scope)}
             >
               <ScopeAutonomyIcon tone={view.tone} className="aut-sc-chip-ic" />
               <span>{act.scope ? scopeWord(act.scope) : view.chipLabel}</span>

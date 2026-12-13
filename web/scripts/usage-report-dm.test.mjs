@@ -108,63 +108,98 @@ const fakeLocalStorage = () => {
   };
 };
 
-test('一张图一单：上传前认领，同一张图别的页再点不认领；上传完核对还是自己的才写上发件请求；等满标成可能已发出，有结论就删', async () => {
+const DM_SITE = 'https://covey.example/app/demo';
+const tick = () => new Promise((r) => setImmediate(r));
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** 换掉 navigator（Node 24 自带 navigator.locks；value 为 {} 时就是没有锁的浏览器），跑完换回来 */
+async function withNavigator(value, fn) {
+  const real = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { value, configurable: true });
+  try {
+    return await fn();
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', real);
+  }
+}
+
+/** 一页的 localStorage 和 usageReportDm 模块（几个“标签页”在一个进程里共用模块，靠 owner 区分） */
+async function dmWorld() {
   const ls = fakeLocalStorage();
   globalThis.window = { localStorage: ls };
+  const D = await import('../client/src/cv/usageReportDm.ts');
+  const now = Date.now();
+  const req = (opId) => D.buildUsageReportDmRequest(opId, picture());
+  const claim = (opId, owner, at = now, who = 'who-1', digest = 'pic-1') => D.claimDmPending({ site: DM_SITE, who, digest, opId, owner, at });
+  const confirm = (opId, owner, at, who = 'who-1') => D.confirmDmClaim(DM_SITE, who, owner, req(opId), at);
+  const stored = () => JSON.parse(ls.getItem(D.DM_PENDING_KEY) ?? '[]');
+  return { D, ls, now, req, claim, confirm, stored };
+}
+
+test('一张图一单：上传前认领，同一张图别的页再点不认领；上传完核对还是自己的才写上发件请求；等满标成可能已发出，有结论就删', async () => {
+  const { D, ls, now, req, claim, confirm, stored } = await dmWorld();
   try {
-    const D = await import('../client/src/cv/usageReportDm.ts');
     const svgA = '<svg><text>日报 12.5 小时</text></svg>';
     const svgB = '<svg><text>日报 12.5 小时</text><text>匿名</text></svg>';
-    const digest = D.posterDigest(svgA);
-    assert.equal(D.posterDigest(svgA), digest, '同一张图摘要不变');
-    assert.notEqual(D.posterDigest(svgB), digest, '隐藏姓名、改名后是另一张图');
-
-    const site = 'https://covey.example/app/demo';
-    const req = (opId) => D.buildUsageReportDmRequest(opId, picture());
-    const now = Date.now();
-    const claim = (opId, owner, at = now, who = 'who-1', dg = digest) => D.claimDmPending({ site, who, digest: dg, opId, owner, at });
+    assert.equal(D.posterDigest(svgA), D.posterDigest(svgA), '同一张图摘要不变');
+    assert.notEqual(D.posterDigest(svgB), D.posterDigest(svgA), '隐藏姓名、改名后是另一张图');
 
     // 甲认领、正在上传：乙同一张图点发送不认领，拿到甲那一单（按钮跟着它写上传中）
-    assert.deepEqual(claim('dm-1', 'tab-a'), { ok: true, stored: true });
-    const held = claim('dm-b', 'tab-b', now + 100);
+    assert.deepEqual(await claim('dm-1', 'tab-a'), { ok: true, stored: true });
+    const held = await claim('dm-b', 'tab-b', now + 100);
     assert.equal(held.ok, false);
     assert.equal(held.holder.opId, 'dm-1');
     assert.equal(held.holder.req, undefined, '还在上传');
-    assert.equal(claim('dm-other-who', 'tab-c', now, 'who-2').ok, true, '别的账号各记各的');
-    assert.equal(claim('dm-other-pic', 'tab-b', now + 100, 'who-1', D.posterDigest(svgB)).ok, true, '换一张图照常发');
-    D.forgetDmPending(site, 'who-1', 'dm-other-pic');
+    assert.equal((await claim('dm-other-who', 'tab-c', now, 'who-2')).ok, true, '别的账号各记各的');
+    assert.equal((await claim('dm-other-pic', 'tab-b', now + 100, 'who-1', 'pic-2')).ok, true, '换一张图照常发');
+    assert.equal(await D.forgetDmPending(DM_SITE, 'who-1', 'dm-other-pic'), true);
 
     // 甲上传完核对：还是自己的，写上发件请求、发出时间
-    assert.equal(D.confirmDmClaim(site, 'who-1', 'tab-b', req('dm-1'), now + 2000), false, '别人的认领不能顶着发');
-    assert.equal(D.confirmDmClaim(site, 'who-1', 'tab-a', req('dm-1'), now + 2000), true);
-    const mine = D.dmPendingOf(site, 'who-1', now + 3000);
+    assert.deepEqual(await confirm('dm-1', 'tab-b', now + 2000), { mine: false, stored: true }, '别人的认领不能顶着发');
+    assert.deepEqual(await confirm('dm-1', 'tab-a', now + 2000), { mine: true, stored: true });
+    const mine = D.dmPendingOf(DM_SITE, 'who-1', now + 3000);
     assert.deepEqual(mine.map((e) => [e.opId, e.req?.op_id, e.at]), [['dm-1', 'dm-1', now + 2000]]);
     assert.deepEqual(mine[0].req.payload, { files: [picture()] });
     assert.deepEqual(D.dmPendingOf('https://other.example', 'who-1', now), [], '别的站点看不到');
 
     // 等满还没确认：留着记录，标成可能已发出；明确再发一次时先删旧单再认领
-    D.markDmUnconfirmed(site, 'who-1', 'dm-1');
-    assert.equal(D.dmPendingOf(site, 'who-1', now + 3000).at(0).unconfirmed, true);
-    assert.equal(claim('dm-2', 'tab-a', now + 4000).ok, false, '可能已发出时普通点击不认领');
-    D.forgetDmPending(site, 'who-1', 'dm-1');
-    assert.equal(claim('dm-2', 'tab-a', now + 4000).ok, true);
-    D.forgetDmPending(site, 'who-1', 'dm-2');
-    assert.deepEqual(D.dmPendingOf(site, 'who-1', now + 5000), []);
+    assert.equal(await D.markDmUnconfirmed(DM_SITE, 'who-1', 'dm-1'), true);
+    assert.equal(D.dmPendingOf(DM_SITE, 'who-1', now + 3000).at(0).unconfirmed, true);
+    assert.equal((await claim('dm-2', 'tab-a', now + 4000)).ok, false, '可能已发出时普通点击不认领');
+    await D.forgetDmPending(DM_SITE, 'who-1', 'dm-1');
+    assert.equal((await claim('dm-2', 'tab-a', now + 4000)).ok, true);
+    await D.forgetDmPending(DM_SITE, 'who-1', 'dm-2');
+    assert.deepEqual(D.dmPendingOf(DM_SITE, 'who-1', now + 5000), []);
 
-    // 两页几乎同时认领（都先读到没有）：后写的盖掉先写的，先写的那页上传完核对不过、不发
-    assert.equal(claim('dm-race-a', 'tab-a', now + 6000).ok, true);
-    const stored = JSON.parse(ls.getItem(D.DM_PENDING_KEY));
-    ls.setItem(D.DM_PENDING_KEY, JSON.stringify(stored.map((e) => (e.opId === 'dm-race-a' ? { ...e, opId: 'dm-race-b', owner: 'tab-b' } : e))));
-    assert.equal(D.confirmDmClaim(site, 'who-1', 'tab-a', req('dm-race-a'), now + 7000), false, '被盖掉的那页不发');
-    assert.equal(D.confirmDmClaim(site, 'who-1', 'tab-b', req('dm-race-b'), now + 7000), true);
-    D.forgetDmPending(site, 'who-1', 'dm-race-b');
+    // 两页同时认领同一张图：navigator.locks 让它们排队，只有先排上的那页认领到
+    const both = await Promise.all([claim('dm-race-a', 'tab-a', now + 6000), claim('dm-race-b', 'tab-b', now + 6000)]);
+    assert.deepEqual(both.map((c) => c.ok), [true, false]);
+    assert.equal(both[1].holder.opId, 'dm-race-a');
+    // 认领被不走锁的写入盖掉了（旧版本页面）：被盖掉的那页上传完核对不过、不发
+    ls.setItem(D.DM_PENDING_KEY, JSON.stringify(stored().map((e) => (e.opId === 'dm-race-a' ? { ...e, opId: 'dm-race-b', owner: 'tab-b' } : e))));
+    assert.equal((await confirm('dm-race-a', 'tab-a', now + 7000)).mine, false, '被盖掉的那页不发');
+    assert.equal((await confirm('dm-race-b', 'tab-b', now + 7000)).mine, true);
+    await D.forgetDmPending(DM_SITE, 'who-1', 'dm-race-b');
 
-    // 认领了却一直没传完（那页关了、刷新了）：过 1 分钟别的页能认领；原来那页再传完也核对不过
-    assert.equal(claim('dm-stuck', 'tab-a', now + 10_000).ok, true);
-    assert.equal(claim('dm-next', 'tab-b', now + 10_000 + D.DM_UPLOAD_CLAIM_MS - 1).ok, false);
-    assert.equal(claim('dm-next', 'tab-b', now + 10_000 + D.DM_UPLOAD_CLAIM_MS).ok, true);
-    assert.equal(D.confirmDmClaim(site, 'who-1', 'tab-a', req('dm-stuck'), now + 80_000), false);
-    D.forgetDmPending(site, 'who-1', 'dm-next');
+    // 认领了却一直没传完、那页也不在了（没拿着发送锁）：过 1 分钟别的页能认领；原来那页再传完也核对不过
+    assert.equal((await claim('dm-stuck', 'tab-a', now + 10_000)).ok, true);
+    assert.equal((await claim('dm-next', 'tab-b', now + 10_000 + D.DM_UPLOAD_CLAIM_MS - 1)).ok, false);
+    assert.equal((await claim('dm-next', 'tab-b', now + 10_000 + D.DM_UPLOAD_CLAIM_MS)).ok, true);
+    assert.equal((await confirm('dm-stuck', 'tab-a', now + 80_000)).mine, false);
+    await D.forgetDmPending(DM_SITE, 'who-1', 'dm-next');
+
+    // 认领在别的页看来过期了（上传慢，或别的页时钟快 61 秒），发起页却还拿着这一单的发送锁：别的页不能认领，放开后才能
+    const release = await D.holdDmSend('dm-slow');
+    assert.equal(await D.dmSenderState('dm-slow'), 'busy');
+    assert.equal((await claim('dm-slow', 'tab-a', now + 100_000)).ok, true);
+    const late = await claim('dm-late', 'tab-b', now + 100_000 + D.DM_UPLOAD_CLAIM_MS + 1000);
+    assert.equal(late.ok, false, '发起页还在提交');
+    assert.equal(late.holder.opId, 'dm-slow');
+    release();
+    await pause(20);
+    assert.equal(await D.dmSenderState('dm-slow'), 'idle');
+    assert.equal((await claim('dm-late', 'tab-b', now + 100_000 + D.DM_UPLOAD_CLAIM_MS + 1000)).ok, true, '发起页不在了才能认领');
+    await D.forgetDmPending(DM_SITE, 'who-1', 'dm-late');
 
     // 浏览器存不下：这一页内存里照样锁着（提示别刷新），存得下以后一起写进去
     ls.full = true;
@@ -172,26 +207,40 @@ test('一张图一单：上传前认领，同一张图别的页再点不认领�
     const realError = console.error;
     console.error = (...a) => errors.push(a);
     try {
-      assert.deepEqual(claim('dm-quota', 'tab-a', now + 90_000), { ok: true, stored: false });
-      assert.equal(claim('dm-quota-2', 'tab-a', now + 90_001).ok, false, '这一页照样锁住同一张图');
-      assert.equal(D.confirmDmClaim(site, 'who-1', 'tab-a', req('dm-quota'), now + 91_000), true);
-      assert.equal(D.dmPendingOf(site, 'who-1', now + 92_000).at(0).req.op_id, 'dm-quota');
+      assert.deepEqual(await claim('dm-quota', 'tab-a', now + 190_000), { ok: true, stored: false });
+      assert.equal((await claim('dm-quota-2', 'tab-a', now + 190_001)).ok, false, '这一页照样锁住同一张图');
+      assert.deepEqual(await confirm('dm-quota', 'tab-a', now + 191_000), { mine: true, stored: false });
+      assert.equal(D.dmPendingOf(DM_SITE, 'who-1', now + 192_000).at(0).req.op_id, 'dm-quota');
+      assert.equal(await D.markDmUnconfirmed(DM_SITE, 'who-1', 'dm-quota'), false, '标成可能已发出也存不进：调用方提示别刷新');
     } finally {
       console.error = realError;
     }
     assert.ok(errors.length > 0, '存不下记一条日志');
     assert.match(D.DM_UNSAVED_TEXT, /别刷新/u);
     ls.full = false;
-    D.markDmUnconfirmed(site, 'who-1', 'dm-quota');
-    assert.equal(JSON.parse(ls.getItem(D.DM_PENDING_KEY)).find((e) => e.opId === 'dm-quota')?.unconfirmed, true, '存得下以后补写进去');
-    D.forgetDmPending(site, 'who-1', 'dm-quota');
+    assert.equal(await D.markDmUnconfirmed(DM_SITE, 'who-1', 'dm-quota'), true);
+    assert.equal(stored().find((e) => e.opId === 'dm-quota')?.unconfirmed, true, '存得下以后补写进去');
+    await D.forgetDmPending(DM_SITE, 'who-1', 'dm-quota');
+
+    // 认领写进去了，写上发件请求那一次才存不进（第二次写失败）：核对照样算自己的，但要告诉页面没存进去
+    assert.equal((await claim('dm-write2', 'tab-a', now + 200_000)).ok, true);
+    ls.full = true;
+    console.error = () => {};
+    try {
+      assert.deepEqual(await confirm('dm-write2', 'tab-a', now + 201_000), { mine: true, stored: false });
+    } finally {
+      console.error = realError;
+    }
+    assert.equal(stored().find((e) => e.opId === 'dm-write2')?.req, undefined, '库里还只有上传时的认领');
+    ls.full = false;
+    await D.forgetDmPending(DM_SITE, 'who-1', 'dm-write2');
 
     // 30 分钟以上的不算；记录坏了不影响发送
-    assert.deepEqual(D.dmPendingOf(site, 'who-2', now + D.DM_UPLOAD_CLAIM_MS), [], '认领了 1 分钟还没传完按没有处理');
+    assert.deepEqual(D.dmPendingOf(DM_SITE, 'who-2', now + D.DM_UPLOAD_CLAIM_MS), [], '认领了 1 分钟还没传完按没有处理');
     console.error = () => {};
     try {
       ls.setItem(D.DM_PENDING_KEY, '{坏了');
-      assert.deepEqual(D.dmPendingOf(site, 'who-1', now), []);
+      assert.deepEqual(D.dmPendingOf(DM_SITE, 'who-1', now), []);
     } finally {
       console.error = realError;
     }
@@ -200,7 +249,95 @@ test('一张图一单：上传前认领，同一张图别的页再点不认领�
   }
 });
 
-test('战报页接线：上传前认领、上传完核对再发；POST 说不准时按原 op_id 接着查；回来接着等、按 op_id 共用一份等待；提示跟着图', async () => {
+test('没有 navigator.locks：认领、核对写完隔一会儿再读一遍；别的页在读和写之间插进来盖掉时，被盖掉的那页不发', async () => {
+  await withNavigator({}, async () => {
+    const { D, ls, now, claim, confirm, stored } = await dmWorld();
+    try {
+      assert.equal(await D.dmSenderState('x'), 'unknown');
+      // 甲认领：写完隔一会儿再读，这期间乙（先读到没人认领）把自己的认领写了进去：甲不算认领到，拿到乙那一单
+      const pa = claim('fb-a', 'tab-a', now);
+      await tick();
+      ls.setItem(D.DM_PENDING_KEY, JSON.stringify([{ site: DM_SITE, who: 'who-1', digest: 'pic-1', opId: 'fb-b', owner: 'tab-b', at: now }]));
+      const a = await pa;
+      assert.equal(a.ok, false);
+      assert.equal(a.holder.opId, 'fb-b');
+      assert.deepEqual(stored().map((e) => e.opId), ['fb-b']);
+
+      // 乙上传完核对：写上发件请求后隔一会儿再读，这期间甲（时钟快，读到乙的认领已过期）把自己的认领写了进去，
+      // 盖掉了乙刚写上的发件请求：乙核对不过、不发；甲接着核对通过，只有一页发
+      const pb = confirm('fb-b', 'tab-b', now + 1000);
+      await tick();
+      const late = { site: DM_SITE, who: 'who-1', digest: 'pic-1', opId: 'fb-c', owner: 'tab-c', at: now + D.DM_UPLOAD_CLAIM_MS + 1000 };
+      ls.setItem(D.DM_PENDING_KEY, JSON.stringify([late]));
+      assert.deepEqual(await pb, { mine: false, stored: true });
+      assert.deepEqual(await confirm('fb-c', 'tab-c', now + D.DM_UPLOAD_CLAIM_MS + 2000), { mine: true, stored: true });
+
+      // 没人插进来时照常认领到
+      await D.forgetDmPending(DM_SITE, 'who-1', 'fb-c');
+      assert.deepEqual(await claim('fb-d', 'tab-a', now + 3000), { ok: true, stored: true });
+      assert.deepEqual(await confirm('fb-d', 'tab-a', now + 4000), { mine: true, stored: true });
+    } finally {
+      delete globalThis.window;
+    }
+  });
+});
+
+test('别的页接着等一单：发起页还拿着发送锁时不查、不动记录（POST 慢过 10 秒、时钟快 61 秒都一样），它放开后照记录和回执办', async () => {
+  const { D, now, claim, confirm, stored } = await dmWorld();
+  try {
+    let calls = 0;
+    const notThere = async () => {
+      calls += 1;
+      return { phase: 'unsent', message: '请求没送到，可以重新发', status: 404 };
+    };
+    const sent = async (opId, owner) => {
+      const release = await D.holdDmSend(opId);
+      assert.equal((await claim(opId, owner, now)).ok, true);
+      assert.equal((await confirm(opId, owner, now + 1000)).mine, true);
+      return { release, entry: D.dmPendingOf(DM_SITE, 'who-1', now + 2000).find((e) => e.opId === opId) };
+    };
+
+    // 甲的 POST 还在路上：乙接着等时不去查（查也是查无此单），记录一直在、按钮一直锁着
+    const a = await sent('f-1', 'tab-a');
+    const following = D.followDmPending(a.entry, notThere);
+    await pause(60);
+    assert.equal(calls, 0, '发起页还在提交，不去查');
+    assert.deepEqual(stored().map((e) => e.opId), ['f-1'], '记录不动');
+    // 甲的 POST 回来、办好了：甲删掉记录再放开锁；乙什么都不用做
+    await D.forgetDmPending(DM_SITE, 'who-1', 'f-1');
+    a.release();
+    assert.equal(await following, null);
+    assert.equal(calls, 0);
+
+    // 甲等满没确认：标成可能已发出再放开；乙也什么都不用做（按钮显示可能已发出，只留明确再发一次）
+    const b = await sent('f-2', 'tab-a');
+    const followB = D.followDmPending(b.entry, notThere);
+    await D.markDmUnconfirmed(DM_SITE, 'who-1', 'f-2');
+    b.release();
+    assert.equal(await followB, null);
+    await D.forgetDmPending(DM_SITE, 'who-1', 'f-2');
+
+    // 甲在 POST 回来之前关了页面（锁自动放开，记录还在）：乙接着按原单查，查无此单（满 10 秒，由 resumeOp 判）才算没送到
+    const c = await sent('f-3', 'tab-a');
+    const followC = D.followDmPending(c.entry, notThere);
+    c.release();
+    assert.deepEqual(await followC, { phase: 'unsent', message: '请求没送到，可以重新发', status: 404 });
+    assert.equal(calls, 1);
+    // 发起页早就不在了（刷新前发的）：直接照查的结果办
+    assert.deepEqual(await D.followDmPending(c.entry, async () => ({ phase: 'done', message: '' })), { phase: 'done', message: '' });
+    await D.forgetDmPending(DM_SITE, 'who-1', 'f-3');
+
+    // 认不出发起页还在不在（没有 navigator.locks）：查无此单不当没送到，按等满没确认处理
+    await withNavigator({}, async () => {
+      assert.deepEqual(await D.followDmPending(c.entry, notThere), { phase: 'timeout', message: '' });
+      assert.deepEqual(await D.followDmPending(c.entry, async () => ({ phase: 'failed', message: '拒收' })), { phase: 'failed', message: '拒收' });
+    });
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test('战报页接线：先拿发送锁再认领、上传完核对再发、有了结果才放锁；POST 说不准时按原 op_id 接着查；别的页接着等时跟着发起页；存不进时提示别刷新；提示跟着图', async () => {
   const { readFileSync } = await import('node:fs');
   const src = readFileSync(new URL('../client/src/cv/UsageReportStudio.tsx', import.meta.url), 'utf8');
   const send = src.slice(src.indexOf('const handleSendFeishu'), src.indexOf('// 仅在没有任何缓存数据时'));
@@ -209,19 +346,24 @@ test('战报页接线：上传前认领、上传完核对再发；POST 说不准
     assert.ok(i > 0, `找不到 ${needle}`);
     return i;
   };
-  assert.ok(at('claimDmPending({ site, who, digest, opId, owner: DM_OWNER') < at('await uploadPngParts('), '上传前先认领');
-  assert.ok(at('confirmDmClaim(site, who, DM_OWNER, req, sentAt)') < at('await sendOp(req, qc'), '上传完核对归属再发');
-  assert.match(send, /if \(!claim\.stored\) reportOutcome\('warn', DM_UNSAVED_TEXT/u, '存不下时提示别刷新');
-  assert.match(
-    send,
-    /if \(!sendUncertain\(res\)\) return res;\n\s+if \(mountedRef\.current\) setExportBusy\('feishu-wait'\);\n\s+return resumeOp\(qc, req, sentAt\);/u,
-    'POST 说不准时按原 op_id 接着查，按钮换成发送中',
-  );
-  assert.match(send, /if \(scoped && !posted\) forgetDmPending\(site, who, opId\);/u, '上传没成功放开认领');
+  assert.ok(at('release = await holdDmSend(opId);') < at('await claimDmPending({ site, who, digest, opId, owner: DM_OWNER'), '先拿发送锁再认领');
+  assert.ok(at('await claimDmPending({ site, who, digest, opId, owner: DM_OWNER') < at('await uploadPngParts('), '上传前先认领');
+  assert.ok(at('await confirmDmClaim(site, who, DM_OWNER, req, sentAt)') < at('await sendOp(req, qc'), '上传完核对归属再发');
+  assert.ok(at('await watching;') < at('release();'), '有了结果（记录改好）才放开发送锁');
+  assert.match(send, /\} finally \{\n\s+\/\/ [^\n]+\n\s+release\(\);/u, '放锁在 finally 里，中途出错、提前返回都会放');
+  assert.match(send, /if \(!claim\.stored\) reportOutcome\('warn', DM_UNSAVED_TEXT/u, '认领存不进时提示别刷新');
+  assert.match(send, /if \(!confirmed\.stored && mountedRef\.current\) reportOutcome\('warn', DM_UNSAVED_TEXT/u, '写上发件请求那一次存不进也提示');
+  assert.match(send, /reportOutcome\('warn', DM_BUSY_TEXT/u, '别的页还在提交时说一句');
+  assert.match(send, /return sendUncertain\(res\) \? resumeOp\(qc, req, sentAt\) : res;/u, 'POST 说不准时按原 op_id 接着查');
+  assert.ok(at("setExportBusy('feishu-wait')") < at('await sendOp(req, qc'), '核对完、发出前按钮就写发送中');
+  assert.match(send, /if \(scoped && !posted\) await forgetDmPending\(site, who, opId\);/u, '上传没成功放开认领');
   assert.match(send, /if \(prior && !\(again && prior\.unconfirmed\)\) \{/u, '这张图已有一单就不新发，只有明确再发一次才换新 op_id');
-  assert.match(src, /const dmTracks = new Map<string, Promise<OpResult>>\(\);/u, '按 op_id 共用一份等待');
+  assert.match(src, /const dmTracks = new Map<string, Promise<DmTrack>>\(\);/u, '按 op_id 共用一份等待');
   assert.match(src, /if \(dmTracks\.get\(entry\.opId\) === p\) dmTracks\.delete\(entry\.opId\);/u, '有了结果就删');
-  assert.match(src, /void watchDm\(entry, \(\) => resumeOp\(qc, req, entry\.at\), false\);/u, '回来按原 op_id 和发出时间接着等');
+  assert.match(src, /\? await markDmUnconfirmed\(entry\.site, entry\.who, entry\.opId\)/u, '等满没确认标成可能已发出，记下存没存进去');
+  assert.match(src, /if \(!stored\) reportOutcome\('warn', DM_UNSAVED_TEXT/u, '标成可能已发出存不进时提示别刷新');
+  assert.match(src, /void watchDm\(entry, \(\) => followDmPending\(entry, \(\) => resumeOp\(qc, req, entry\.at\)\), false\);/u,
+    '别的页、刷新后接着等：发起页还在提交时只等它，不自己判没送到');
   assert.match(src, /watchingDmRef\.current\.delete\(entry\.opId\);\n    if \(!mountedRef\.current\) return;/u, '离开页面只是不再显示');
   assert.match(src, /notice && \(!notice\.digest \|\| notice\.digest === shownDigest\)/u, '结果提示只在那张图下面显示');
   assert.match(src, /e\.key === DM_PENDING_KEY/u, '别的标签页发的也马上看到');

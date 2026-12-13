@@ -1764,6 +1764,12 @@ const fakeIdb = () => {
 
 const tick = () => new Promise((r) => setImmediate(r));
 
+/** 收不到广播的页（浏览器没把消息送到，或别的页那时还没打开）：频道建得起来，但谁的消息都收不到 */
+class MuteChannel {
+  postMessage() {}
+  close() {}
+}
+
 // 几个标签页共用一份 IndexedDB、同站点同账号的频道；document 只为让 pendingOps 开频道（只在页面里开）
 async function withTabs(fn, { channel = FakeChannel } = {}) {
   const PO = await import('../client/src/data/pendingOps.ts');
@@ -1933,7 +1939,47 @@ test('停托跨标签：一页已经有了结论，别的页手里的旧副本�
     await tabB.pullShared();
     assert.equal(tabB.get('stop-z').phase, 'unsent');
     assert.equal(scope(tabB), undefined);
-  }, { channel: undefined });
+  }, { channel: MuteChannel });
+});
+
+test('停托跨标签：没有广播时，旧单过了截止时间才查回来（503 按超时）也不盖掉库里同一目标后发的新单；新开的页照旧锁着新单', async () => {
+  await withTabs(async ({ PO, idb, tab, stopOp, scope }) => {
+    const tabA = await tab();
+    const tabB = await tab();
+    const old = stopOp('stop-old', 'manual');
+    tabA.upsert(old);
+    tabA.apply('stop-old', 'posted');
+    await tabA.flush();
+    await tabB.pullShared();
+    await tabB.flush();
+    assert.equal(tabB.get('stop-old').phase, 'waiting', '乙从库里补到甲的停托');
+    // 过了截止时间甲显示待确认，改成轻度：新单换掉旧单，换掉这件事随落盘记进库里
+    tabA.apply('stop-old', 'timeout');
+    const neo = { ...stopOp('stop-new', 'light'), createdAt: Date.now(), updatedAt: Date.now() };
+    tabA.upsert(neo);
+    tabA.apply('stop-new', 'posted');
+    await tabA.flush();
+    const [key] = await idb.keys();
+    const env = await idb.get(key);
+    assert.deepEqual(env.ops.map((o) => [o.opId, o.phase]), [['stop-new', 'waiting']]);
+    assert.deepEqual(env.ended.map((e) => [e.opId, e.phase]), [['stop-old', 'replaced']]);
+    // 乙没收到广播，这时才查回旧单：503，已过截止时间按超时（updatedAt 比新单晚），再落盘
+    tabB.apply('stop-old', 'timeout');
+    assert.ok(tabB.get('stop-old').updatedAt >= neo.updatedAt, '旧单的超时时间比新单晚');
+    await tabB.flush();
+    await tick();
+    const after = await idb.get(key);
+    assert.deepEqual(after.ops.map((o) => [o.opId, o.intent.mode, o.phase]), [['stop-new', 'light', 'waiting']], '库里新单还在，旧单没写回');
+    assert.equal(tabB.get('stop-old'), undefined, '乙照结束记录收掉旧单');
+    assert.equal(scope(tabB)?.op.opId, 'stop-new', '乙从库里补上新单');
+    assert.equal(scope(tabB).state, 'saving');
+    const tabC = await tab();
+    await tabC.pullShared();
+    assert.equal(scope(tabC)?.op.opId, 'stop-new', '新开的页锁着新单');
+    assert.equal(scope(tabC).state, 'saving');
+    assert.equal(PO.scopeOpOf(tabA.snapshotOps(), 'topic', 't7', Date.now()).op.opId, 'stop-new');
+
+  }, { channel: MuteChannel });
 });
 
 test('停托跨标签：锁从发起那一刻算，别的页很晚才补读也不续期；几个目标各自到点，没有新数据也能一个个放开', async () => {
@@ -1993,6 +2039,16 @@ test('停托锁接线：话题页、专项页的入口和设置页「托管范�
   assert.match(ctl, /const busy: boolean = sending \|\| scope\?\.state === 'saving';/u);
   assert.equal((ctl.match(/scope=\{act\.scope\}/gu) ?? []).length, 5, '五处托管面板都带上还没确认的那条');
   assert.match(ctl, /\{scope \? scopeWord\(scope\) : view\.statusLabel\}/u);
+  assert.match(ctl, /\{scope \? \(\n\s+<p className="aut-sc-detail" data-testid=\{`\$\{kind\}-autonomy-detail`\} data-saving=\{scope\.state\}>\{scopeDetail\(scope, view\)\}<\/p>/u,
+    '还没确认时面板正文换成在等确认，不写已停托');
+  assert.equal((ctl.match(/title=\{chipTitle\(view, act\.scope\)\}/gu) ?? []).length, 3, '话题胶囊、手机入口、专项胶囊的悬停说明看同一个状态');
+  assert.equal((ctl.match(/aria-label=\{chipAria\('(?:topic|project)', view, act\.scope\)\}/gu) ?? []).length, 3, '无障碍名称也看同一个状态');
+  assert.doesNotMatch(ctl, /title=\{view\.detailText/u, '不再直接用按要改成的档位写的说明');
+  assert.match(ctl, /if \(mode === curMode && scope\?\.state !== 'unconfirmed'\) \{/u, '待确认时再点同一档就是重发一次');
+  const detail = ctl.slice(ctl.indexOf('export const scopeDetail'), ctl.indexOf('/** 胶囊、手机入口的悬停说明'));
+  assert.doesNotMatch(detail, /已停托|已生效，|已保存/u, '在保存、待确认时的说法不承诺已停托');
+  assert.match(detail, /等 Covey 确认后才生效/u);
+  assert.match(detail, /还没等到 Covey 确认，不一定已生效/u);
   assert.match(ctl, /\}, \[ops, tick\]\);/u, '到点重画后再排下一个目标');
   const panel = readSrc('cv', 'settings', 'AutonomyScopePanel.tsx');
   assert.match(panel, /const scopeOf = useScopeSaving\(\);/u);

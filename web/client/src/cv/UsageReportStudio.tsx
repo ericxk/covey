@@ -38,6 +38,7 @@ import rawMotifCatalog from './usage-report/v2/motifs.json';
 import rawCopyBank from './usage-report/v2/copy_bank.json';
 import { MAX_SIGNATURE_LEN, sanitizeSignature } from './usageReportStyle';
 import {
+  DM_BUSY_TEXT,
   DM_PENDING_KEY,
   DM_UNCONFIRMED_TEXT,
   DM_UNSAVED_TEXT,
@@ -47,8 +48,10 @@ import {
   claimDmPending,
   confirmDmClaim,
   dmPendingOf,
+  followDmPending,
   forgetDmPending,
   formatUsageReportDmOutcome,
+  holdDmSend,
   markDmUnconfirmed,
   posterDigest,
   sendUncertain,
@@ -109,18 +112,27 @@ type ExportBusyState = 'save' | 'copy' | 'feishu-upload' | 'feishu-wait' | null;
 
 /** 这一页（这次打开）的随机号：认领要发的图时记下，上传完核对还是自己认领的才发 */
 const DM_OWNER: string = newOpId();
+/** 等一单的结果：res 为 null 是发起页已经自己收尾了（跟着别的页等的时候），这一页什么都不用做；
+ *  stored 是改记录时存没存进 localStorage（等满没确认的标记存不进时要提示别刷新） */
+interface DmTrack {
+  res: OpResult | null;
+  stored: boolean;
+}
+
 /** 这一页正在等的单（自己发的、接着等的），按 op_id 共用一份：离开战报页不取消、只是不再显示结果，
  *  重新进来接着用同一份，不再另起一份去问；有了结果就删 */
-const dmTracks = new Map<string, Promise<OpResult>>();
+const dmTracks = new Map<string, Promise<DmTrack>>();
 
 /** 等一单（同一单只等一份）。有了结果改记录：等满没确认的标成可能已发到，其余删掉；结果怎么显示由还开着的页面决定 */
-function trackDm(entry: UsageReportDmPending, run: () => Promise<OpResult>): Promise<OpResult> {
-  const cur: Promise<OpResult> | undefined = dmTracks.get(entry.opId);
+function trackDm(entry: UsageReportDmPending, run: () => Promise<OpResult | null>): Promise<DmTrack> {
+  const cur: Promise<DmTrack> | undefined = dmTracks.get(entry.opId);
   if (cur) return cur;
-  const p: Promise<OpResult> = run().then((res: OpResult) => {
-    if (res.phase === 'timeout') markDmUnconfirmed(entry.site, entry.who, entry.opId);
-    else forgetDmPending(entry.site, entry.who, entry.opId);
-    return res;
+  const p: Promise<DmTrack> = run().then(async (res: OpResult | null): Promise<DmTrack> => {
+    if (!res) return { res, stored: true };
+    const stored: boolean = res.phase === 'timeout'
+      ? await markDmUnconfirmed(entry.site, entry.who, entry.opId)
+      : await forgetDmPending(entry.site, entry.who, entry.opId);
+    return { res, stored };
   });
   dmTracks.set(entry.opId, p);
   const drop = (): void => {
@@ -432,12 +444,15 @@ export const UsageReportStudio: React.FC = () => {
 
   /** 一单有了结果，这个页面还开着才说（记录在 trackDm 里已经改好）：办好、拒收、没送到的说一句，只在那张图下面显示；
    *  等满还没确认的由「可能已发出」那一行说，大图里另弹一句 */
-  const showDm = useCallback((entry: UsageReportDmPending, res: OpResult, fromLightbox: boolean): void => {
+  const showDm = useCallback((entry: UsageReportDmPending, { res, stored }: DmTrack, fromLightbox: boolean): void => {
     watchingDmRef.current.delete(entry.opId);
     if (!mountedRef.current) return;
     reloadDmPending();
+    if (!res) return;
     if (res.phase === 'timeout') {
-      if (fromLightbox) toast.warning(DM_UNCONFIRMED_TEXT);
+      // 标成可能已发出却存不进 localStorage：只有这一页记着，刷新后认不出来
+      if (!stored) reportOutcome('warn', DM_UNSAVED_TEXT, fromLightbox, entry.digest);
+      else if (fromLightbox) toast.warning(DM_UNCONFIRMED_TEXT);
       return;
     }
     const outcome = formatUsageReportDmOutcome(res);
@@ -445,10 +460,10 @@ export const UsageReportStudio: React.FC = () => {
   }, [reloadDmPending, reportOutcome]);
 
   /** 接上一单的结果（这个组件同一单只接一次） */
-  const watchDm = useCallback((entry: UsageReportDmPending, run: () => Promise<OpResult>, fromLightbox: boolean): Promise<void> => {
+  const watchDm = useCallback((entry: UsageReportDmPending, run: () => Promise<OpResult | null>, fromLightbox: boolean): Promise<void> => {
     watchingDmRef.current.add(entry.opId);
     return trackDm(entry, run).then(
-      (res: OpResult) => showDm(entry, res, fromLightbox),
+      (track: DmTrack) => showDm(entry, track, fromLightbox),
       (e: unknown) => {
         watchingDmRef.current.delete(entry.opId);
         console.error('[UsageReportStudio] 等战报发飞书的回执出错:', e);
@@ -467,12 +482,12 @@ export const UsageReportStudio: React.FC = () => {
   }, [canSendFeishu, reloadDmPending]);
 
   // 刷新、重新进页面或别的标签页发的：按原 op_id 接着等，不新发一单（这一页已经在等的接着用那一份）；
-  // 还在上传的（别的页认领的）不用等，它写上发件请求时 storage 事件会再来
+  // 发起页还在提交时只等它放手，不自己判没送到（followDmPending）；还在上传的（别的页认领的）不用等，它写上发件请求时 storage 事件会再来
   useEffect(() => {
     for (const entry of dmPending) {
       const req = entry.req;
       if (!req || entry.unconfirmed || watchingDmRef.current.has(entry.opId)) continue;
-      void watchDm(entry, () => resumeOp(qc, req, entry.at), false);
+      void watchDm(entry, () => followDmPending(entry, () => resumeOp(qc, req, entry.at)), false);
     }
   }, [dmPending, qc, watchDm]);
 
@@ -620,24 +635,30 @@ export const UsageReportStudio: React.FC = () => {
       if (prior.unconfirmed) reportOutcome('warn', DM_UNCONFIRMED_TEXT, fromLightbox, digest);
       return;
     }
-    if (prior) forgetDmPending(site, who, prior.opId);
-    setNotice(null);
-    const opId: string = newOpId();
-    if (scoped) {
-      // 上传前先认领这张图：几个页同时点时只让一页上传、发出（上传完还要核对一次）
-      const claim = claimDmPending({ site, who, digest, opId, owner: DM_OWNER, at: Date.now() });
-      reloadDmPending();
-      if (!claim.ok) return;
-      if (!claim.stored) reportOutcome('warn', DM_UNSAVED_TEXT, fromLightbox, digest);
-    }
     actionLockRef.current = true;
     setExportBusy('feishu-upload');
+    setNotice(null);
+    const opId: string = newOpId();
+    let release: () => void = () => undefined;
     let posted = false;
     try {
+      if (prior) await forgetDmPending(site, who, prior.opId);
+      if (scoped) {
+        // 先拿这一单的发送锁、再认领这张图：从认领到有结果一直拿着，别的页据此知道这页还在提交（POST 慢、查无此单时不替它收尾）；
+        // 几个页同时点时只让一页上传、发出（上传完还要核对一次）
+        release = await holdDmSend(opId);
+        const claim = await claimDmPending({ site, who, digest, opId, owner: DM_OWNER, at: Date.now() });
+        reloadDmPending();
+        if (!claim.ok) {
+          if (mountedRef.current) reportOutcome('warn', DM_BUSY_TEXT, fromLightbox, digest);
+          return;
+        }
+        if (!claim.stored) reportOutcome('warn', DM_UNSAVED_TEXT, fromLightbox, digest);
+      }
       const cached = readyBlobRef.current?.svg === targetSvg ? readyBlobRef.current.blob : null;
       const blob = cached ?? (await renderSvgToPngBlob(targetSvg));
       if (!blob) {
-        if (scoped) forgetDmPending(site, who, opId);
+        if (scoped) await forgetDmPending(site, who, opId);
         reloadDmPending();
         if (mountedRef.current) reportOutcome('warn', '生成高清 PNG 没成功，请稍后重试', fromLightbox);
         return;
@@ -652,21 +673,23 @@ export const UsageReportStudio: React.FC = () => {
       });
       const req = buildUsageReportDmRequest(opId, uploaded);
       const sentAt: number = Date.now();
-      if (scoped && !confirmDmClaim(site, who, DM_OWNER, req, sentAt)) {
-        // 上传期间这张图被别的页认领了（这页的认领过期以后）：这页不发，按钮跟着那一单
-        forgetDmPending(site, who, opId);
-        reloadDmPending();
-        return;
+      if (scoped) {
+        const confirmed = await confirmDmClaim(site, who, DM_OWNER, req, sentAt);
+        if (!confirmed.mine) {
+          // 上传期间这张图被别的页认领了（这页的认领过期以后）：这页不发，按钮跟着那一单
+          await forgetDmPending(site, who, opId);
+          reloadDmPending();
+          return;
+        }
+        // 发件请求存不进 localStorage：这一页照样锁着，但刷新、别的页认不出这单已经发出
+        if (!confirmed.stored && mountedRef.current) reportOutcome('warn', DM_UNSAVED_TEXT, fromLightbox, digest);
       }
       posted = true;
+      if (mountedRef.current) setExportBusy('feishu-wait');
       const run = async (): Promise<OpResult> => {
-        const res: OpResult = await sendOp(req, qc, () => {
-          if (mountedRef.current) setExportBusy('feishu-wait');
-        });
-        // POST 报 5xx、断连这类说不准网页服务收没收下：不当没发出去，按原 op_id 接着查回执（按钮从“上传中”换成“发送中”）
-        if (!sendUncertain(res)) return res;
-        if (mountedRef.current) setExportBusy('feishu-wait');
-        return resumeOp(qc, req, sentAt);
+        const res: OpResult = await sendOp(req, qc);
+        // POST 报 5xx、断连这类说不准网页服务收没收下：不当没发出去，按原 op_id 接着查回执
+        return sendUncertain(res) ? resumeOp(qc, req, sentAt) : res;
       };
       if (scoped) {
         const entry: UsageReportDmPending = { site, who, digest, opId, owner: DM_OWNER, at: sentAt, req };
@@ -682,10 +705,12 @@ export const UsageReportStudio: React.FC = () => {
     } catch (err: unknown) {
       console.error('[UsageReportStudio] 发送战报到飞书失败:', err);
       // 上传没成功：放开认领，可以再点
-      if (scoped && !posted) forgetDmPending(site, who, opId);
+      if (scoped && !posted) await forgetDmPending(site, who, opId);
       reloadDmPending();
       if (mountedRef.current) reportOutcome('err', errorText(err) || '上传战报图没成功，请稍后重试', fromLightbox, digest);
     } finally {
+      // 有了结果（记录已经改好）才放开发送锁：别的页这时再看记录
+      release();
       actionLockRef.current = false;
       if (mountedRef.current) setExportBusy(null);
     }
