@@ -1531,3 +1531,176 @@ test('续页里的成员已挪去乙：续页回来更早数跟着减、同一�
     clearCatalogTopicIndex();
   }
 });
+
+test('补进来的新成员自己出现在末页：拿它凑够首页的总数不算翻齐，首页在途、首页和续页之间、续页在途三种时机都留着缓存的旧行、报可能没列全', async () => {
+  const hooks = mockAxios('mock:axios-tail-claim');
+  const { adoptDroppedTopics, ensureCatalogFirstPage, fetchProjectHead, fetchProjectMore, projectCountSure, useCatalogStore } = await import('../client/src/hooks/use-catalog.ts');
+  const { briefOlderSearch } = await import('../client/src/cv/briefOne.ts');
+  const { held, hold } = holdable();
+  const { state, release } = catalogBackend(held, hold, []);
+  try {
+    clearCatalogTopicIndex();
+    resetStore(useCatalogStore);
+    const settled = [];
+    state.plan = { all: onePage([]) };
+    await ensureCatalogFirstPage('user', true);
+    for (const [i, mode] of ['首页在途', '首页之后', '续页在途'].entries()) {
+      const pk = `u${i}`;
+      const base = 110_000 + 1_000 * i;
+      const first = Array.from({ length: 200 }, (_, j) => crow(`${pk}-${j + 1}`, base + j + 1, 5_000 - j, { project_key: pk }));
+      const tail = crow(`${pk}-201`, base + 201, 4_799, { project_key: pk, title: `末页旧成员${i}` });
+      const head = { rows: first, next: 'c200', total: 201, catalog_total: 9, ready: true };
+      state.plan[pk] = head;
+      state.plan[`${pk}@c200`] = { rows: [tail], next: null, total: null, ready: true };
+      await fetchProjectHead(pk);
+      assert.equal((await fetchProjectMore(pk, 'c200')).entry.rows.length, 201);
+
+      // 末页旧成员排到旧游标之前；另一个话题掉出近期、核实归进这个专项，它排在旧游标之后：
+      // 同样的旧首页（总数 201）加沿旧游标的续页只回它一个，回过的键正好 201 个
+      state.plan[pk] = 'hold';
+      state.plan[`${pk}@c200`] = 'hold';
+      const fresh = crow(`${pk}-new`, base + 900, 4_700, { project_key: pk, title: `末页新成员${i}` });
+      settled.push(fresh);
+      const join = async () => {
+        state.plan.all = onePage([...settled]);
+        const prev = [{ key: fresh.key, number: fresh.number, title: '近期', kind: 'topic', project_key: pk, updated_at: 4_700 }];
+        syncTopicIndex(prev);
+        adoptDroppedTopics(prev, []);
+        syncTopicIndex([]);
+        await until(() => useCatalogStore.getState().byKey.get(fresh.key)?.title === fresh.title);
+      };
+      const h = fetchProjectHead(pk);
+      await until(() => held.has(pk));
+      if (mode === '首页在途') await join();
+      release(pk, head);
+      await h;
+      if (mode === '首页之后') await join();
+      const m = fetchProjectMore(pk, 'c200');
+      await until(() => held.has(`${pk}@c200`));
+      if (mode === '续页在途') await join();
+      release(`${pk}@c200`, { rows: [fresh], next: null, total: null, ready: true });
+      const last = (await m).entry;
+      const hit = briefOlderSearch({
+        query: tail.title, loaded: last.rows, byNumber: { rows: [], settled: false }, projectKey: pk, recent: [], hasMore: false,
+        status: last.short ? 'partial' : 'ready', moreFailed: false,
+      });
+      const has = (key) => last.rows.some((r) => r.key === key);
+      assert.deepEqual(
+        [mode, last.short, has(tail.key), has(fresh.key), hit.rows.map((r) => r.key), last.next, last.olderTotal],
+        [mode, true, true, true, [tail.key], null, 202],
+        '首页算没算新成员说不准：旧行留着、报可能没列全，更早数不按凑够的总数改',
+      );
+      assert.equal(projectCountSure(last), true, '这一轮翻完了，页面按已列的行数');
+    }
+  } finally {
+    hooks.deregister();
+    delete globalThis.__TEST_AXIOS_BACKEND__;
+    clearCatalogTopicIndex();
+  }
+});
+
+test('补进来的成员出现在续页里：不按续页发得早晚猜首页算过它，更早数照记账、翻完前不给精确剩余数，快照滞后多算的翻完按行数纠正', async () => {
+  const hooks = mockAxios('mock:axios-claim-count');
+  const { adoptDroppedTopics, ensureCatalogFirstPage, fetchProjectHead, fetchProjectMore, projectCountSure, useCatalogStore } = await import('../client/src/hooks/use-catalog.ts');
+  const { held, hold } = holdable();
+  const { state, release } = catalogBackend(held, hold, []);
+  const shown = (e) => computeProjectTopicCounts([], e.rows, e.olderTotal, Boolean(e.next)).olderTotal;
+  const cached = async (project) => {
+    const save = state.plan[project];
+    state.plan[project] = '503';
+    const e = (await fetchProjectHead(project)).entry;
+    state.plan[project] = save;
+    return e;
+  };
+  try {
+    clearCatalogTopicIndex();
+    resetStore(useCatalogStore);
+    const settled = [];
+    state.plan = { all: onePage([]) };
+    await ensureCatalogFirstPage('user', true);
+    // 首页总数：前两种首页早于补入（6），第三种快照滞后、首页已经算过新成员（7）
+    for (const [i, [mode, total]] of [['补入之后才发续页', 6], ['续页途中补入', 6], ['首页已算过它', 7]].entries()) {
+      const pk = `q${i}`;
+      const r = (n, at = 1_000 - n) => crow(`${pk}-${n}`, 120_000 + 100 * i + n, at, { project_key: pk });
+      const fresh = r(9, 995.5);
+      settled.push(fresh);
+      state.plan[pk] = onePage([r(1), r(2), r(3)], { next: 'q3', total });
+      assert.equal((await fetchProjectHead(pk)).entry.olderTotal, total);
+      const join = async () => {
+        state.plan.all = onePage([...settled]);
+        const prev = [{ key: fresh.key, number: fresh.number, title: '近期', kind: 'topic', project_key: pk, updated_at: fresh.at }];
+        syncTopicIndex(prev);
+        adoptDroppedTopics(prev, []);
+        syncTopicIndex([]);
+        await until(() => useCatalogStore.getState().byKey.get(fresh.key)?.title === fresh.title);
+      };
+      const page = { rows: [r(4), fresh, r(5)], next: 'q5', total: null, ready: true };
+      let mid;
+      if (mode === '续页途中补入') {
+        state.plan[`${pk}@q3`] = 'hold';
+        const m = fetchProjectMore(pk, 'q3');
+        await until(() => held.has(`${pk}@q3`));
+        await join();
+        release(`${pk}@q3`, page);
+        mid = (await m).entry;
+      } else {
+        await join();
+        const before = await cached(pk);
+        assert.deepEqual([before.olderTotal, projectCountSure(before)], [total + 1, false]);
+        state.plan[`${pk}@q3`] = page;
+        mid = (await fetchProjectMore(pk, 'q3')).entry;
+      }
+      assert.deepEqual([mode, mid.olderTotal, projectCountSure(mid)], [mode, total + 1, false], '新成员在续页里出现了，首页算没算它照样说不准');
+      state.plan[`${pk}@q5`] = { rows: [r(6)], next: null, total: null, ready: true };
+      const last = (await fetchProjectMore(pk, 'q5')).entry;
+      assert.deepEqual([mode, last.short, last.rows.length, shown(last), projectCountSure(last)], [mode, false, 7, 7, true], '翻完按已列的行数');
+    }
+  } finally {
+    hooks.deregister();
+    delete globalThis.__TEST_AXIOS_BACKEND__;
+    clearCatalogTopicIndex();
+  }
+});
+
+test('首页刷新失败以后旧一轮的续页回来：两种返回顺序都照常写末页，刷新失败的提示和重试只由下一次首页的结果改', async () => {
+  const hooks = mockAxios('mock:axios-failed-refresh');
+  const { fetchProjectHead, fetchProjectMore, projectHeadOnce } = await import('../client/src/hooks/use-catalog.ts');
+  const { olderCatalogNote } = await import('../client/src/cv/briefOne.ts');
+  const { held, hold } = holdable();
+  const { state, release } = catalogBackend(held, hold, []);
+  const keys = (e) => e.rows.map((r) => r.key);
+  try {
+    for (const order of ['续页先回', '首页先失败']) {
+      const pk = order === '续页先回' ? 'fx' : 'fy';
+      state.plan[pk] = onePage([crow(`${pk}-1`, 1, 500, { project_key: pk })], { next: 'x1', total: 2 });
+      await fetchProjectHead(pk);
+      state.plan[pk] = 'hold';
+      state.plan[`${pk}@x1`] = 'hold';
+      const more = fetchProjectMore(pk, 'x1');
+      await until(() => held.has(`${pk}@x1`));
+      const head = projectHeadOnce(pk);
+      await until(() => held.has(pk));
+      const tail = { rows: [crow(`${pk}-2`, 2, 400, { project_key: pk, title: '末页成员' })], next: null, total: null, ready: true };
+      const first = order === '续页先回' ? more : head;
+      if (order === '续页先回') release(`${pk}@x1`, tail);
+      else release(pk, 503);
+      await first;
+      if (order === '续页先回') release(pk, 503);
+      else release(`${pk}@x1`, tail);
+      const [h, m] = await Promise.all([head, more]);
+      assert.deepEqual([order, h.status, m.failed, keys(m.entry), m.entry.next], [order, 'stale', false, [`${pk}-1`, `${pk}-2`], null]);
+    }
+  } finally {
+    hooks.deregister();
+    delete globalThis.__TEST_AXIOS_BACKEND__;
+    clearCatalogTopicIndex();
+  }
+  assert.deepEqual(olderCatalogNote('stale', false), { text: '更早话题没刷新成功，先列上次的', retry: true });
+  // 页面接线：续页回来时 stale 原样留着（刷新失败的提示和重试还在），别的状态照续页结果改；状态只在首页的结果里整个换掉
+  const hook = read('hooks/use-catalog.ts');
+  const loadMore = hook.match(/const loadMore = useCallback\(\(\): void => \{[\s\S]*?\}, \[key, next, loadingMore\]\);/u);
+  assert.ok(loadMore);
+  assert.match(loadMore[0], /if \(!res\.failed\) setStatus\(\(s: ProjectCatalogStatus\) => \(s === 'stale' \? s : entryStatus\(entry\)\)\);/u);
+  assert.equal(loadMore[0].match(/setStatus\(/gu).length, 1, '续页只在这一处改状态');
+  assert.match(hook, /show\(res\.entry\);\s*setStatus\(res\.status\);/u, '首页的结果（成了或又失败）整个换掉状态');
+});

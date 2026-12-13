@@ -426,7 +426,9 @@ export interface ProjectCatalogResult {
 /**
  * 这一轮更早数按补行、核实改过的一个键。member 是现在归不归这个专项；counted 是这一轮首页的总数算没算它：这一轮分页在它改之前回过它
  * 就是算了，没回过时按第一次改它那一刻缓存里有没有它猜；seq 是最近一次改它时的 verifySeq。
- * 更早数 = 首页总数 + Σ(member − counted)，同一个键只按最新的结论算一次，不重复加减
+ * 更早数 = 首页总数 + Σ(member − counted)，同一个键只按最新的结论算一次，不重复加减。
+ * 归这个专项、counted 为假的是补进来的成员：首页早于补入时没算它，晚于补入（快照滞后）时算过，之后在分页里出现也分不出是哪种，
+ * 这一轮翻完或换了新首页之前都当说不准（projectCountSure 为假），翻完对齐时也不拿它凑总数
  */
 interface CountMove {
   member: boolean;
@@ -435,6 +437,8 @@ interface CountMove {
 }
 
 const moveShift = (m: CountMove): number => Number(m.member) - Number(m.counted);
+/** 补进来的成员：首页的总数算没算它说不准 */
+const moveUnsure = (m: CountMove): boolean => m.member && !m.counted;
 
 export interface ProjectCacheEntry {
   rows: TopicCatalogRow[];
@@ -472,10 +476,10 @@ function dropProjectRows(removed: readonly TopicCatalogRow[]): void {
 
 const entryStatus = (e: ProjectCacheEntry): ProjectCatalogStatus => (e.short ? 'partial' : 'ready');
 
-/** 更早数准不准：这一轮还没翻完、又有改过数的键分页还没回过（首页的总数算没算它说不准）就不准 */
+/** 更早数准不准：这一轮还没翻完时，有补进来的成员（moveUnsure），或有改过数的键分页还没回过（首页的总数算没算它说不准）就不准 */
 export function projectCountSure(e: ProjectCacheEntry): boolean {
   const seen: ReadonlySet<string> | null = e.seen;
-  return seen === null || [...e.moves.keys()].every((k: string) => seen.has(k));
+  return seen === null || [...e.moves].every(([k, m]: [string, CountMove]) => seen.has(k) && !moveUnsure(m));
 }
 
 /** 一次专项首页的结果：status 给页面分状态；entry 是要显示的缓存（没拉成时是上次的，第一次就没拉成是 null） */
@@ -575,7 +579,9 @@ export function projectHeadOnce(project: string): Promise<ProjectHeadResult> {
  * 续拉一个专项的下一页并写进缓存（catalogMore，翻完按这一轮对齐；请求途中核实落定的结论同首页一样盖上去）。回来时这个专项
  * 已经换了一轮（首页刷新过）或游标往后走了（别的续页先到了），这一页就是旧的：不写缓存，failed 为假，照当前缓存显示。
  * 续页临时不可用（升级途中接到旧服务回 404/501 降级空页）或请求失败：游标、总数、已拿到的成员都留着，failed 为真，页面给重试。
- * 更早数跟着改正：这一页发出以后才改过的键出现在这一页里，说明它改之前就在这个专项、首页的总数算过它，按记账补上这一笔
+ * 更早数跟着改正：这一页发出以后才核实挪走的键出现在这一页里，说明它挪走之前就在这个专项、首页的总数算过它，按记账补扣这一笔。
+ * 补进来的成员出现在页里不改记账：请求发得早也可能读到补入以后的数据，看不出首页算没算它。
+ * 它在这一轮的分页里回过、翻完又要拿掉旧行时，回过的键可能是靠它才凑够首页的总数：旧行都留着、按可能没列全报，等新首页再对齐
  */
 export async function fetchProjectMore(project: string, cursor: string, signal?: AbortSignal): Promise<{ entry: ProjectCacheEntry | null; failed: boolean }> {
   const round: number = projectCatalogCache.get(project)?.round ?? -1;
@@ -593,15 +599,18 @@ export async function fetchProjectMore(project: string, cursor: string, signal?:
     if (!page || !page.ready) return { entry: cur, failed: true };
     const late = settledSince(project, since);
     const claimed: string[] = [...cur.moves].filter(([, m]: [string, CountMove]) => m.member).map(([k]: [string, CountMove]) => k);
-    const more = catalogMore({ rows: cur.rows, seen: cur.seen, total: cur.total }, page, new Set<string>([...verifyingKeys(), ...claimed]));
-    if (!more) return { entry: cur, failed: false };
+    const settled = catalogMore({ rows: cur.rows, seen: cur.seen, total: cur.total }, page, new Set<string>([...verifyingKeys(), ...claimed]));
+    if (!settled) return { entry: cur, failed: false };
+    const inRound = new Set<string>([...(cur.seen ?? []), ...page.rows.map((r: TopicCatalogRow) => r.key)]);
+    const doubt: boolean = settled.removed.length > 0 && [...cur.moves].some(([k, m]: [string, CountMove]) => moveUnsure(m) && inRound.has(k));
+    const more = doubt ? { ...settled, rows: mergeCatalogRows(settled.rows, settled.removed), short: true, removed: [] } : settled;
     const moves = new Map<string, CountMove>(cur.moves);
     let shift = 0;
     for (const r of page.rows) {
       const was: CountMove | undefined = moves.get(r.key);
-      // 这一页发出之前就改过的键，这一页是改过以后的样子，看不出首页算没算它；缓存里本来没有、请求途中核实挪走的键补记一笔
-      if (was ? was.counted || was.seq <= since : !late.out.has(r.key)) continue;
-      const fixed: CountMove = { member: was?.member ?? false, counted: true, seq: was?.seq ?? verifySeq };
+      // 只补扣挪走的：这一页发出之前就挪走的键，这一页是挪走以后的样子，看不出首页算没算它；缓存里本来没有、请求途中核实挪走的键补记一笔
+      if (was ? was.member || was.counted || was.seq <= since : !late.out.has(r.key)) continue;
+      const fixed: CountMove = { member: false, counted: true, seq: was?.seq ?? verifySeq };
       shift += moveShift(fixed) - (was ? moveShift(was) : 0);
       moves.set(r.key, fixed);
     }
@@ -726,7 +735,9 @@ export function useProjectCatalog(projectKey: string | null | undefined, enabled
       setOlderTotal(res.entry.olderTotal);
       setCountSure(projectCountSure(res.entry));
       setNext(res.entry.next);
-      if (!res.failed) setStatus(entryStatus(res.entry));
+      // 首页没刷新成（stale）只由下一次首页的结果改：旧一轮的续页照常写行、挪游标，但不清刷新失败的提示和重试
+      const entry: ProjectCacheEntry = res.entry;
+      if (!res.failed) setStatus((s: ProjectCatalogStatus) => (s === 'stale' ? s : entryStatus(entry)));
     });
   }, [key, next, loadingMore]);
 
