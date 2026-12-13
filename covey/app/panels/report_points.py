@@ -5,7 +5,8 @@
 
 - ``busy_hours``、``parallel_avg``、``over10_hours``（report_data ``figures`` 算）、``topics_active``：钟表上至少一轮在跑的
   小时、工时 ÷ 它（平均同时在跑几个）、10 个以上同时跑的累计小时、有活的话题个数。
-- ``nonstop`` {hours, from, to, ongoing}：本期最长连续运转的一段（两轮之间空不到 60 秒不算停）；``nonstop_record``
+- ``nonstop`` {hours, from, to, ongoing}：本期最长连续运转的一段（两轮之间空不到 60 秒不算停），``ongoing`` 只在这一期
+  还没过完、那一段到现在还在转时为真；``nonstop_record``
   {hours, from, to}：逐日账本记下的全历史最长。时刻写 ``MM-DD HH:MM``。
 - ``owner_inputs``、``minutes_per_input``、``rounds_per_input``：用户亲口说的话（按来源去重，重跑的不算），每句换来的
   工时分钟和新开轮次。
@@ -26,8 +27,9 @@
   的仓库均摊（``by`` 是 repo），没登记仓库的工时超过三成时改按专项（project）。``name`` 是仓库短名或专项名，``code`` 是
   “仓库 A”这样的代号，隐藏姓名时出图用它；``hardest`` 是投入最多的普通话题，只有天数、轮次和小时。
 - ``records`` [{key, value, previous, previous_date}]：这一期刷新的个人纪录（日报：单日工时 hours、新开 created、做完
-  done、有活话题 topics、峰值 peak；周报：滚动 7 天的 hours、created）；``near_records`` [{key, value, record,
-  record_date}]：差不到一成没破的。逐日账本不满 14 天不比。
+  done、有活话题 topics、峰值 peak，和这一天之前的比；周报：滚动 7 天的 hours、created，和本期开始前就结束的 7 天比）；
+  ``near_records`` [{key, value, record, record_date}]：差不到一成没破的，持平不算。逐日账本不满 14 天不比，这一期的数
+  不到 ``RECORD_FLOORS`` 的项不比。
 
 ``hidden`` 新加的键：busy_hours、parallel_avg、over10_hours、topics_active、nonstop、nonstop_record、leverage（亲口的话
 不到 3 句）、sleep、last_word_at、night_share、rhythm（工作日或周末不到 3 天）、pass_streak、delegation、wow、
@@ -64,7 +66,10 @@ FIERCEST_DAILY_FLOOR = 200  # 日报那一轮命令不到 200 条不提最猛一
 UNASSIGNED_CEILING = 0.3  # 没登记仓库的工时超过三成改按专项。
 BATTLEFIELD_ROWS = 3
 RECORD_HISTORY = 14  # 逐日账本不满 14 天不比纪录。
-NEAR = 0.9  # 到纪录的九成算“差一点”。
+NEAR = 0.9  # 到纪录的九成、还没到纪录算“差一点”；持平不算。
+# 纪录的最低比较门槛：这一期不到这个数的项不比（“峰值 1，差一点破纪录”说了也没意思）。
+RECORD_FLOORS = {"hours": report_data.MIN_DAY_HOURS, "created": 10, "done": 10, "topics": TOPICS_FLOOR,
+                 "peak": report_data.PEAK_FLOOR}
 DAY_RECORDS = ("hours", "created", "done", "topics", "peak")
 WEEK_RECORDS = ("hours", "created")
 CODE_WORDS = {"repo": "仓库", "project": "专项"}
@@ -101,11 +106,12 @@ def change(this, last) -> dict:
     return {"this": this, "last": last, "change": round(this / last - 1, 4) if last else None}
 
 
-def activity(spans, period) -> tuple:
-    """有活的话题个数和本期最长连续运转的一段。"""
+def activity(spans, period, partial) -> tuple:
+    """有活的话题个数和本期最长连续运转的一段。``ongoing`` 只在这一期还没过完（``partial``）、那一段到现在还有一轮在跑时
+    成立：已收版的那天，跨过零点还在跑的轮也只算到那天结束。"""
     topics = len({run.topic for _, _, run in spans if run.topic})
     seconds, began, reach = report_days.longest(spans)
-    ongoing = bool(spans) and reach is not None and any(run.end is None for _, e, run in spans if e == reach)
+    ongoing = partial and reach is not None and any(run.end is None for _, e, run in spans if e == reach)
     nonstop = {"hours": round(seconds / 3600, 1), "from": moment(began), "to": moment(reach), "ongoing": ongoing}
     hidden = [key for key, off in (("topics_active", topics < TOPICS_FLOOR),
                                    ("nonstop", seconds / 3600 < NONSTOP_FLOOR[period])) if off]
@@ -203,7 +209,7 @@ def pass_streak(found, start, end, ledger) -> tuple:
 def delegation(spans, found, start, end, hours) -> tuple:
     """负责人派活：这些轮的工时占比、几个负责人、派了几次、派给几个话题。"""
     lead_hours = sum(e - s for s, e, run in spans if run.source == turn_source.LEAD) / 3600
-    sent = [run for run in found.runs if run.source == turn_source.LEAD and run.created is not None
+    sent = [run for run in found.runs if run.counted and run.source == turn_source.LEAD and run.created is not None
             and start <= run.created < end]
     share = lead_hours / hours if hours else 0.0
     found_metrics = {"lead_share": round(share, 4), "leads": len({run.lead for run in sent if run.lead}),
@@ -330,22 +336,24 @@ def records(period, figures, ledger) -> tuple:
         keys, past = DAY_RECORDS, {date: rows[date] for date in earlier}
         values = {key: rows[until][key] for key in keys}
     else:
-        # 滚动 7 天：账本里每个往前凑得满 7 天、在本期最后一天之前结束的窗口。账本的天是连着的（现算时每天一行）。
+        # 滚动 7 天：账本里每个往前凑得满 7 天、在本期开始前就结束的窗口；和本期重叠的窗口比的其实是自己。账本按
+        # 连着的行凑 7 天：现算时每天一行，但 Bridge 停机超过 30 天时，存档的老行和新窗口之间会断档，跨断档的窗口会把
+        # 不相邻的 7 行当成 7 天，历史值偏大（只会少报破纪录，不会多报）。
         keys, dates, window = WEEK_RECORDS, list(rows), [day["date"] for day in figures["series"]["days"]]
         past = {date: {key: rolling(rows, dates[n - 6:n + 1], key) for key in keys}
-                for n, date in enumerate(dates) if n >= 6 and date < until}
+                for n, date in enumerate(dates) if n >= 6 and date < since}
         values = {key: rolling(rows, window, key) for key in keys}
     broken, near = [], []
     for key in keys:
         value = values[key]
-        if not past or not value:
+        if not past or value < RECORD_FLOORS[key]:
             continue
         best_date = max(past, key=lambda date: (past[date][key], date))
         best = past[best_date][key]
         value, best = (round(value, 1), round(best, 1)) if key == "hours" else (value, best)
         if value > best:
             broken.append({"key": key, "value": value, "previous": best, "previous_date": best_date})
-        elif value >= best * NEAR:
+        elif best * NEAR <= value < best:
             near.append({"key": key, "value": value, "record": best, "record_date": best_date})
     hidden = [key for key, off in (("records", not broken), ("near_records", not near)) if off]
     return {"records": broken, "near_records": near}, hidden
@@ -363,7 +371,7 @@ def extend(figures, period, now, found) -> dict:
     hours = sum(e - s for s, e, _ in spans) / 3600
     m = figures["metrics"]
     added, hidden = {}, []
-    for found_metrics, off in (activity(spans, period), record_of(ledger), leverage(inputs, start, end, hours, m["created"]),
+    for found_metrics, off in (activity(spans, period, figures["partial"]), record_of(ledger), leverage(inputs, start, end, hours, m["created"]),
                                sleep(figures, inputs, all_spans, found, now), rhythm(ledger, now),
                                pass_streak(found, start, end, ledger), delegation(spans, found, start, end, hours),
                                week_over_week(period, found, start, end, inputs, figures), engine(spans, tasks, hours),

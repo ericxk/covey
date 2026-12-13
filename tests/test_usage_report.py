@@ -192,9 +192,11 @@ class PrivacyTest(Base):
         self.assertEqual({field.name for field in __import__("dataclasses").fields(report_data.Run)},
                          {"created", "start", "end", "counted", "ended", "owner", "steps", "tokens", "rate", "engine", "model",
                           "effort", "topic", "source", "lead", "said", "hands"})
-        run = report_data.run_of(turn(T0, T0 + H, topic_id="topic-secret-id", effort="XHigh"))
+        run = report_data.run_of(turn(T0, T0 + H, topic_id="topic-secret-id", effort="XHigh", message_id="om_secret_words"))
         self.assertRegex(run.topic, r"^[0-9a-f]{12}$")  # The topic's id only as a hash: counted and matched, never shown.
+        self.assertRegex(run.said, r"^[0-9a-f]{12}$")  # So is his message's.
         self.assertNotIn("topic-secret-id", repr(run))
+        self.assertNotIn("om_secret_words", repr(run))
         self.assertEqual(run.effort, "xhigh")
 
     def test_model_names_are_public_ones_without_dates(self):

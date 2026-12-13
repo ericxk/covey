@@ -4,7 +4,7 @@ v2 只有日报和近 7 天周报两期（``figures``、``report_day``，文末�
 是 v1 的，只留给网页战报工坊读，网页换到 v2 后连同 core/report_style.py 一起删。
 
 脱敏在源头：每条任务记录进来先投影成 ``Run``，只留时间、状态、步数、token 计数、引擎和模型、思考预算、轮次来源的种类、
-动手计数这几样，话题只留 id 的哈希（数个数、对上它用到的仓库），用户亲口的话只留去重键，标题、原话、回复、路径和账号一律
+动手计数这几样，话题只留 id 的哈希（数个数、对上它用到的仓库），用户亲口的话只留去重键的哈希，标题、原话、回复、路径和账号一律
 不读出来；引擎只认 Claude Code、Codex、Antigravity 三家，其余并成“其他引擎”；模型名去掉日期尾巴（八位的和六位 YYMMDD
 的，网关路由的 ``flux/gemini-4-neon-261118`` 就是六位）后只放行公开型号的写法（Opus、GPT-6 Astra、Gemini 4 Neon 这类，
 ``MODEL_NAMES``），认不出的并进“其他模型”。话题用到的仓库只读短名、所在专项只读名字（``Place``，主战场用，隐藏姓名时由
@@ -89,7 +89,7 @@ class Run:
     topic: str  # 话题 id 的哈希，没有话题是 ''
     source: str  # 轮次来源的种类（core/turn_source.py ``kind``）：lead 是负责人派活
     lead: str  # 负责人派活的轮：派活的负责人话题的哈希；别的轮是 ''
-    said: str  # 用户亲口说的话：去重键（来源消息 id、问题卡或这一轮的消息 id）；不是亲口的、重跑的是 ''
+    said: str  # 用户亲口说的话：去重键（来源消息 id、问题卡或这一轮的消息 id）的短哈希；不是亲口的、重跑的是 ''
     hands: tuple | None  # 动手计数（``HANDS`` 的次序），含各层子任务；这一轮结束时没记的是 None
 
 
@@ -186,7 +186,7 @@ def run_of(record) -> Run:
                effort=effort.strip().lower() if isinstance(effort, str) else "",
                topic=hashed(record.get("topic_id")), source=source,
                lead=hashed(turn_source.origin(record).get("topic")) if source == turn_source.LEAD else "",
-               said=said_of(record), hands=hands_of(record))
+               said=hashed(said_of(record)), hands=hands_of(record))
 
 
 def question_of(record) -> Question:
@@ -531,8 +531,10 @@ def figures(period, now, found, day=None) -> dict:
     hidden = [key for key, off in (("night_hours", night < NIGHT_FLOOR), ("peak", lines["peak"] < PEAK_FLOOR),
                                    ("ask_every", not questions), ("pass_rate", not settled),
                                    ("streak", run_days < STREAK_FLOOR), ("top_tool", metrics["top_tool"] is None),
-                                   ("busy_hours", busy < BUSY_FLOOR), ("parallel_avg", metrics["parallel_avg"] is None),
-                                   ("over10_hours", lines["crowd"] / 3600 < CROWD_FLOOR)) if off]
+                                   # 按印出来的一位小数比：0.47 印成 0.5，就和门槛 0.5 一样算够。
+                                   ("busy_hours", metrics["busy_hours"] < BUSY_FLOOR),
+                                   ("parallel_avg", metrics["parallel_avg"] is None),
+                                   ("over10_hours", metrics["over10_hours"] < CROWD_FLOOR)) if off]
     partial = end >= now
     return {"since": days[0]["date"], "until": days[-1]["date"], "partial": partial,
             "cutoff": time.strftime("%H:%M", time.localtime(end)) if partial else "24:00",

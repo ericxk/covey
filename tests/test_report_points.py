@@ -130,6 +130,21 @@ class ActivityTest(Base):
         self.put(turn(D + 9 * H, D + 11 * H, topic_id="a" * 16))
         self.assertTrue({"nonstop", "topics_active"} <= set(self.points()["hidden"]))
 
+    def test_a_closed_day_is_not_still_running(self):
+        self.put(turn(D + 1 * H, None, status="running"))  # Since 01:00 yesterday, and still running.
+        view = self.points()  # Yesterday's edition, closed: the stretch ends with the day.
+        self.assertEqual(view["metrics"]["nonstop"], {"hours": 23.0, "from": "11-03 01:00", "to": "11-04 00:00",
+                                                      "ongoing": False})
+        self.assertTrue(self.points(day=T0)["metrics"]["nonstop"]["ongoing"])  # Today's, not over yet.
+
+    def test_hidden_goes_by_the_printed_tenths(self):
+        for _ in range(10):
+            self.put(turn(D + 1 * H, D + 1 * H + 1692))  # With the one below, 11 at once for 0.47 hours: printed 0.5.
+        self.put(turn(D + 1 * H, D + 1 * H + 21456))  # 5.96 hours on the clock: printed 6.0.
+        view = self.points()
+        self.assertEqual((view["metrics"]["busy_hours"], view["metrics"]["over10_hours"]), (6.0, 0.5))
+        self.assertFalse({"busy_hours", "over10_hours"} & set(view["hidden"]))
+
 
 class LeverageTest(Base):
     def test_each_thing_the_owner_said_counts_once(self):
@@ -212,6 +227,8 @@ class DelegationTest(Base):
         self.put(turn(D + 9 * H, D + 11 * H, topic_id="b" * 16, turn_source=lead("1" * 16)))
         self.put(turn(D + 12 * H, D + 13 * H, topic_id="c" * 16, turn_source=lead("2" * 16)))
         self.put(turn(D + 14 * H, D + 15 * H, message_id="om_1"))
+        self.put({"status": "cancelled", "created_at": iso(D + 16 * H), "message_id": "lead-9", "topic_id": "d" * 16,
+                  "turn_source": lead("3" * 16)})  # Cancelled while queued: no backend ran it, no dispatch.
         view = self.points()
         self.assertEqual(view["metrics"]["delegation"], {"lead_share": round(5 / 6, 4), "leads": 2, "dispatches": 3,
                                                           "topics": 3})
@@ -347,17 +364,51 @@ class LedgerTest(Base):
         for back in range(days, 1, -1):
             self.put(turn(T0 - back * DAY + 9 * H, T0 - back * DAY + 9 * H + hours * H))
 
-    def test_records_broken_and_nearly_broken(self):
+    def test_a_record_broken(self):
         self.history(20)
         self.put(turn(T0 - 10 * DAY + 13 * H, T0 - 10 * DAY + 20.5 * H))  # 10-25: 9.5 hours, the record so far.
         self.put(turn(D + 9 * H, D + 19 * H))  # Yesterday: 10 hours.
         view = self.points()
         self.assertEqual(view["metrics"]["records"], [{"key": "hours", "value": 10.0, "previous": 9.5,
                                                        "previous_date": "2026-10-25"}])
-        self.assertEqual(view["metrics"]["near_records"], [{"key": "peak", "value": 1, "record": 1,
-                                                            "record_date": "2026-11-02"}])  # Two rounds on 10-25: no near one.
-        self.assertFalse({"records", "near_records", "nonstop_record"} & set(view["hidden"]))
+        # One round, no topic, one at a time: under their floors, so not compared; the peak of 1 that every day has is no
+        # 差一点 either.
+        self.assertEqual(view["metrics"]["near_records"], [])
+        self.assertEqual(set(view["hidden"]) & {"records", "near_records", "nonstop_record"}, {"near_records"})
         self.assertEqual(view["metrics"]["nonstop_record"], {"hours": 10.0, "from": "11-03 09:00", "to": "11-03 19:00"})
+
+    def test_nearly_is_below_the_record_not_at_it(self):
+        self.history(20)
+        self.put(turn(T0 - 10 * DAY + 10 * H, T0 - 10 * DAY + 18 * H))  # 10-25: 10 hours, two at once at 10:00.
+        self.put(turn(D + 9 * H, D + 17.5 * H))
+        self.put(turn(D + 10 * H, D + 11 * H))  # Yesterday: 9.5 hours, two at once too.
+        view = self.points()
+        self.assertEqual(view["metrics"]["records"], [])
+        # The peak of 2 ties 10-25's: compared (it is at the floor) and neither broken nor nearly.
+        self.assertEqual(view["metrics"]["near_records"], [{"key": "hours", "value": 9.5, "record": 10.0,
+                                                            "record_date": "2026-10-25"}])
+
+    def weeks(self, today_hours):
+        """10-15 to 10-28 at 1.5 hours a day (10.5 a week), then this week, 10-29 to today, at 3 a day; today ``today_hours``."""
+        for back in range(20, 6, -1):
+            self.put(turn(T0 - back * DAY + 9 * H, T0 - back * DAY + 10.5 * H))
+        for back in range(6, 0, -1):
+            self.put(turn(T0 - back * DAY + 9 * H, T0 - back * DAY + 12 * H))
+        self.put(turn(T0 + 9 * H, T0 + (9 + today_hours) * H))
+        return self.points("weekly_7d")
+
+    def test_a_week_is_compared_with_the_weeks_that_ended_before_it(self):
+        view = self.weeks(3.0)
+        # Not with the 7 days that ended yesterday (10-28 to 11-03, 19.5 hours): six of them are this week's.
+        self.assertEqual(view["metrics"]["records"], [{"key": "hours", "value": 21.0, "previous": 10.5,
+                                                       "previous_date": "2026-10-28"}])
+        self.assertEqual(view["metrics"]["near_records"], [])
+
+    def test_a_week_twice_any_before_is_no_near_one(self):
+        view = self.weeks(1.5)  # 19.5 hours: once a tie with the 7 days that ended yesterday.
+        self.assertEqual(view["metrics"]["records"], [{"key": "hours", "value": 19.5, "previous": 10.5,
+                                                       "previous_date": "2026-10-28"}])
+        self.assertEqual(view["metrics"]["near_records"], [])
 
     def test_two_weeks_of_history_first(self):
         self.history(8)
