@@ -196,9 +196,9 @@ Claude 只在两次工具调用之间读补充，一条跑得久的命令在跑�
 
 - **一段**：后台线程 `autonomy-recap`（`app/panels/autonomy_recap.py`）每 30 秒看一次设置：有托管开着（`core/night_auto_advance.py` 的 `timed`：没全部暂停，临时窗开着或有托管时段在生效，不看范围）就算一段在走，第一次看到开着的那一刻是起点；第一次看到一个都没开时，这段结束，小结到期，盖的是（起点, 结束]。
 - **熔断马上发**：这段开始以后，待答问题里有带 `auto_advance_fused` 的、话题在这段还没点名过，小结马上到期，盖从起点到这一刻，点名这些话题；下一份从这一刻接着算。同一话题一段只点名一次，段结束后清零。
-- **内容**：自动推进的行是早晚汇总同一套（`digest.auto_answered_in` 加 `auto_rows`，只列看板上的话题）；“等你”数这段里发到你面前、没有 `auto_advance`、确实在等你本人（`asks_owner`）的待答卡；停下来的话题写 T 号、标题和原因。卡片见 `cards/autonomy_recap.py`，发到你的私聊（`owner_chat`），没有飞书时发同样的 Markdown。
-- **免打扰与早晚汇总**：到期时在免打扰时段里的不发，留到时段过去（期间到期的几份合成一份，`Held.quiet`）。时段过去时（或到期那一刻前一次巡检还在免打扰里，比如夜间托管时段和免打扰同时结束），30 分钟内有早晚汇总的就等：`digest.json` 的 `last_slot` 不早于小结的结束、`sent_at` 不早于 `last_slot`（真发出去了），小结记为由汇总说过（`digest`），不再单发；汇总时间过了 10 分钟还没发出去，或早晚汇总关着，小结照发。
-- **一份只发一次**：账本 `<state>/autonomy-recap.json`（`since`、`open`、`fused`、`held`、`told`）。到期的先放在 `held`；发之前在账本锁里取出、记进 `told`，锁外再发（`claim`）；明确没发出去的放回（`release`），下一次再试；发送时抛异常的不放回，不再发。什么都没有（没自动推进、没熔断）记为 `empty`，不发。`told` 只留最近 20 条。
+- **内容**：自动推进的行是早晚汇总同一套（`digest.auto_answered_in` 加 `auto_rows`，只列看板上的话题）；“等你”数这段里发到你面前、没有 `auto_advance`、确实在等你本人（`asks_owner`）的待答卡；停下来的话题写 T 号、标题和原因，和自动推进的行一样最多列 5 个，其余写“另有 N 个话题停下”（一张卡最多 200 个节点）。卡片见 `cards/autonomy_recap.py`，发到你的私聊（`owner_chat`），没有飞书时发同样的 Markdown。
+- **免打扰与早晚汇总**：到期时在免打扰时段里的不发，留到时段过去（期间到期的几份合成一份，`Held.quiet`）。时段过去时（或到期那一刻前一次巡检还在免打扰里，比如夜间托管时段和免打扰同时结束），30 分钟内有早晚汇总的就等：`digest.json` 的 `last_slot` 不早于小结的结束、`sent_at` 不早于 `last_slot`（真发出去了），小结记为由汇总说过（`digest`），不再单发；汇总时间过了 10 分钟还没发出去，或早晚汇总关着，小结照发。点名了停下的话题（`Held.fuses` 非空）的不交给汇总，时段一过就发。
+- **一份只发一次**：账本 `<state>/autonomy-recap.json`（`since` 下一份从哪开始、`began` 这段的起点、`open`、`fused`、`held`、`told`）。熔断按“这段起点之后、这段还没点名”认，不按上一份小结的时刻，看守线程一轮里晚几秒写盘的标记也算这段的。到期的先放在 `held`；发之前在账本锁里取出、记进 `told`，锁外再发（`claim`）；明确没发出去的放回（`release`），下一次再试：通知的 3 分钟去重键带上这次尝试的时刻，重试不会被当成已经推送过，飞书的幂等键仍按起止时间；发送时抛异常的不放回，不再发。什么都没有（没自动推进、没熔断）记为 `empty`，不发。`told` 只留最近 20 条。
 - 日志：`autonomy recap sent n=N fused=F waiting=M`、`autonomy recap not sent: nothing went on`、`autonomy recap said by the digest n=N`、`autonomy recap not sent n=N: failed|no chat`（连着失败只记一次）、`autonomy recap uncertain n=N: <异常类型>`。
 
 ### 多题待答时直接发的消息

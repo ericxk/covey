@@ -7,7 +7,11 @@ many cards asked meanwhile did not and wait for him, the topics stopped, and 去
 - A recap due in the quiet hours goes when they are over (one due as they end, a night's 托管时段 ending with them, as well);
   when the 早晚汇总 comes within DIGEST_WAIT of then it waits for it,
   and one sent at or after the recap's end lists the same cards: the recap is told as said by it, not sent (合入早报). One that
-  did not come by DIGEST_GRACE after its time (off, failed) leaves the recap to go.
+  did not come by DIGEST_GRACE after its time (off, failed) leaves the recap to go. A recap that names a topic stopped goes
+  itself: the digest lists the cards that went on, not which topic stopped and why.
+- A card that failed outright goes again at the next look: its notice's dedup key (app/channels/registry.py claim_push, three
+  minutes) is the try's, so the try after a failure is not taken for one already pushed; Feishu's idempotency key stays the
+  span's.
 - A look reads the pending records of the owner's space from the questions' index in memory (core/store.py), never the disk
   file by file; the ledger is written under its lock before the card goes, outside it (AGENTS.md rule 1).
 """
@@ -69,9 +73,10 @@ class AutonomyRecap:
             if autonomy_recap.claim(state, held, now, autonomy_recap.EMPTY):
                 self.runtime.log("autonomy recap not sent: nothing went on")
             return autonomy_recap.EMPTY
-        # Due in the quiet hours, or at their end (a night's 托管时段 ends as they do): the morning digest may say it.
+        # Due in the quiet hours, or at their end (a night's 托管时段 ends as they do): the morning digest may say it, unless it
+        # names a topic stopped (the digest does not say which, nor why).
         night = held.quiet or quiet_hours.quiet(held.until - TICK, settings=settings)
-        said = digest_says(state, held, now, self.runtime.log) if night else ""
+        said = digest_says(state, held, now, self.runtime.log) if night and not held.fuses else ""
         if said == WAIT:
             return ""
         if said == COVERED:
@@ -85,7 +90,7 @@ class AutonomyRecap:
         if not autonomy_recap.claim(state, held, now):
             return ""
         try:
-            sent = self.send(ctx, held, view)
+            sent = self.send(ctx, held, view, now)
         except Exception as exc:  # noqa: BLE001 - it may have gone out: kept as told (AGENTS.md rule 1), never sent twice
             self.runtime.log(f"autonomy recap uncertain n={len(view['rows'])}: {type(exc).__name__}")
             return "uncertain"
@@ -122,13 +127,15 @@ class AutonomyRecap:
         return {"since": held.since, "until": held.until, "rows": rows, "waiting": waiting, "fuses": stopped,
                 "web": web_links.settings_url("autonomy")}
 
-    def send(self, ctx, held, view):
+    def send(self, ctx, held, view, tried):
         """The card to the owner's private chat (another channel: its Markdown, with that channel's 3-minute dedup): True when
         sent or deduplicated, False when it failed, None with no chat to send it to. Its key is the span's, so a card sent again
-        after a failure is the same one to Feishu's idempotency."""
+        after a failure is the same one to Feishu's idempotency; the dedup's is the try's (``tried``: when it was claimed), so
+        the try after a failure is not taken for this one, already pushed."""
         key = self.voice.safe_key(self.voice.key("autonomy-recap", f"{int(held.since)}-{int(held.until)}"))
         text = recap_text(view)
-        channel_used, plain_ok = deliver_system_notice(self.runtime, f"autonomy-recap:{key}", text, key, preferred=("feishu",))
+        channel_used, plain_ok = deliver_system_notice(self.runtime, f"autonomy-recap:{key}:{int(tried)}", text, key,
+                                                       preferred=("feishu",))
         if channel_used == "deduped":
             return True
         if channel_used == "none":

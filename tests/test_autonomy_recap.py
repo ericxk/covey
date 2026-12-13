@@ -11,10 +11,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from covey.app.channels.registry import ChannelRegistry
 from covey.app.panels import digest as digest_panel
 from covey.app.panels.autonomy_recap import AutonomyRecap, digest_says, fuses
 from covey.cards.autonomy_recap import NOT_YOURS, SHOWN, recap_card, recap_text
-from covey.core import autonomy_recap as recap, butler_settings, night_auto_advance as night, quiet_hours
+from covey.core import autonomy_recap as recap, butler_settings, card_limits, night_auto_advance as night, quiet_hours
 from covey.core.butler_settings import ALL_EXCEPT, Autonomy, TempWindow
 from covey.core.state import write_json
 from support.world import QuestionFixture
@@ -61,6 +62,21 @@ class LedgerTest(unittest.TestCase):
         over = recap.step(told, False, again, DAY + 7200, False)
         self.assertEqual(recap.held_of(over["held"]), held(DAY + 630, DAY + 7200))
         self.assertEqual(over["fused"], {})  # A topic is named again in the next stretch.
+
+    def test_a_fuse_stamped_before_the_last_recap_of_the_stretch_is_named_all_the_same(self):
+        """The watcher writes a card's FUSED with the time its look began, seconds before the card is written: a recap that
+        came between does not make it an earlier stretch's."""
+        data = recap.step({}, True, {}, DAY, False)
+        first = {"t" * 16: (DAY + 990, WHY)}
+        data = {**recap.step(data, True, first, DAY + 1000, False), "held": None}  # Told.
+        self.assertEqual(data["since"], DAY + 1000)
+        late = {**first, "u" * 16: (DAY + 995, WHY)}  # Written after that look, stamped before it.
+        found = recap.held_of(recap.step(data, True, late, DAY + 1030, False)["held"])
+        self.assertEqual(found, held(DAY + 1000, DAY + 1030, [("u" * 16, WHY)]))
+        over = recap.step(data, False, {}, DAY + 7200, False)
+        self.assertEqual((over["since"], over["began"]), (None, None))  # The next stretch starts afresh.
+        again = recap.step({**over, "held": None}, True, late, DAY + 7300, False)  # Stopped in the stretch before: not named.
+        self.assertEqual((again["began"], again["held"]), (DAY + 7300, None))
 
     def test_recaps_due_before_one_is_told_merge_into_it(self):
         first = held(DAY, DAY + 100, [("t", "停了")])
@@ -188,6 +204,17 @@ class TickTest(QuestionFixture, unittest.TestCase):
         write_json(self.state / digest_panel.RECORD, {"last_slot": at(15, 9, 30), "sent_at": at(15, 9, 30) + 5})
         self.assertEqual(self.tick(at(15, 9, 31)), (recap.DIGEST, []))
 
+    def test_a_recap_that_names_a_topic_stopped_is_not_left_to_the_digest(self):
+        self.on(settings(temp=TempWindow(at(14, 21), at(14, 23), night.BUSY_LABEL, "standard")))
+        self.tick(at(14, 21))
+        self.save("e" * 16, shown_at=at(14, 22), **{night.FUSED: night.fuse(WHY, at(14, 22, 30))})
+        self.assertEqual(self.tick(at(14, 22, 31)), ("", []))  # Due in the quiet hours: held.
+        self.on(settings(temp=None))
+        self.tick(at(14, 23))
+        write_json(self.state / digest_panel.RECORD, {"last_slot": at(15, 9, 30), "sent_at": at(15, 9, 30) + 5})
+        said, views = self.tick(at(15, 9, 1))  # The 09:30 digest would not say which topic stopped, nor why.
+        self.assertEqual((said, [fuse["why"] for fuse in views[0]["fuses"]]), (recap.SENT, [WHY]))
+
     def test_a_recap_the_digest_did_not_say_goes_after_its_grace(self):
         self.on(settings(temp=TempWindow(at(14, 21), at(14, 23), night.BUSY_LABEL, "standard")))
         self.tick(at(14, 21))
@@ -227,6 +254,28 @@ class TickTest(QuestionFixture, unittest.TestCase):
             self.assertEqual(self.recap.tick(self.look, now=DAY + 9030), "uncertain")
         send.assert_called_once()
         self.assertEqual(self.tick(DAY + 9060), ("", []))  # Never sent twice.
+
+    def test_a_card_that_failed_goes_again_through_the_real_channels_dedup(self):
+        """The notices' 3-minute dedup (app/channels/registry.py claim_push) keys a try, not the recap: the try after a
+        failure is not taken for one already pushed."""
+        self.tick(DAY)
+        self.went_on("c" * 16, DAY + 1800)
+        self.on(settings(temp=None))
+        self.app.runtime.channels = ChannelRegistry()
+        tries = []
+
+        def send_message(profile, chat, text, key, **kwargs):
+            tries.append(key)
+            return len(tries) > 1  # The first fails outright.
+        self.app.messenger.send_message.side_effect = send_message
+        with mock.patch.object(self.app.runtime.access, "owner_chat", return_value="oc_dm"), \
+                mock.patch.object(self.app.runtime.access, "channel_enabled", return_value=True, create=True):
+            said = [self.recap.tick(self.look, now=DAY + 7230 + 30 * n) for n in range(3)]
+        self.assertEqual(said, ["failed", recap.SENT, ""])
+        self.assertEqual(len(tries), 2)
+        self.assertEqual(tries[0], tries[1])  # Feishu's idempotency key is the span's.
+        told = json.loads(recap.path(self.state).read_text(encoding="utf-8"))["told"]
+        self.assertEqual([row["how"] for row in told], [recap.SENT])
 
     def test_the_card_goes_to_the_owners_private_chat(self):
         self.tick(DAY)
@@ -278,9 +327,25 @@ class CardTest(unittest.TestCase):
         self.assertIn("没有拦下要你处理的问题卡", card)
         self.assertEqual(recap_text(many).count("按推荐选了"), SHOWN)
 
-    def test_a_recap_of_a_stop_alone_says_nothing_went_on(self):
+    def test_a_recap_of_a_stop_alone_says_nothing_went_on_and_counts_no_zero(self):
         alone = view(rows=[], waiting=0)
         self.assertIn("这段托管里没有新的自动推进", recap_text(alone))
+        card = recap_card(alone)
+        self.assertNotIn("text_tag_list", card["header"])
+        self.assertEqual(card["config"]["summary"]["content"], "托管小结 · 1 个话题停下等你")
+
+    def test_many_topics_stopped_are_listed_up_to_shown_and_the_card_stays_within_what_feishu_takes(self):
+        fuse = view()["fuses"][0]
+        many = view(rows=view()["rows"] * SHOWN, fuses=[{**fuse, "label": f"T9{n:02d}", "title": "一个比较长的话题标题用来量大小" * 2}
+                                                       for n in range(30)])
+        card = recap_card(many)
+        self.assertIsNone(card_limits.check(card, message=True))
+        drawn = json.dumps(card, ensure_ascii=False)
+        self.assertIn("另有 25 个话题停下", drawn)
+        self.assertEqual(sum(f"**T9{n:02d}**" in drawn for n in range(30)), SHOWN)
+        text = recap_text(many)
+        self.assertIn("另有 25 个话题停下", text)
+        self.assertEqual(text.count(WHY), SHOWN)
 
 
 if __name__ == "__main__":

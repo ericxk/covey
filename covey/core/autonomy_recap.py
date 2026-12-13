@@ -6,8 +6,10 @@ thread (app/panels/autonomy_recap.py) looks every half minute, builds the card a
   window, a 托管时段) to the first that finds none (it ended, was ended, or 全部暂停). Its recap covers (since, until]: from its
   start, or the last recap of it. A Bridge down meanwhile answers nothing, so nothing is missed by starting at its first look.
 - A fuse: a pending card of a topic its cap or 信任's hours stopped (night_auto_advance.py FUSED) since the stretch began
-  makes a recap due at once, with what went on so far, the topic named; the next covers from then. A topic is named once a
-  stretch: its next cards are stopped too, and say so on themselves.
+  (``began``, kept apart from ``since``: the watcher writes a card's FUSED with the time its look began, seconds before the
+  card is written, so one a recap of the stretch came between is still this stretch's) makes a recap due at once, with
+  what went on so far, the topic named; the next covers from then. A topic is named once a stretch: its next cards are
+  stopped too, and say so on themselves.
 - Due in the quiet hours (core/quiet_hours.py), a recap is held, the ones due meanwhile merged into it (``Held.quiet``), and
   goes once they are over; the 早晚汇总 that comes then lists the same cards, so the thread does not send one it covers
   (合入早报: app/panels/autonomy_recap.py ``digest_says``).
@@ -26,7 +28,8 @@ from pathlib import Path
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, write_json
 
-FILE = "autonomy-recap.json"  # <state>/: {since, open, fused: {topic: at}, held: Held, told: [{since, until, at, how}]}.
+# <state>/: {since, began, open, fused: {topic: at}, held: Held, told: [{since, until, at, how}]}.
+FILE = "autonomy-recap.json"
 TOLD_KEPT = 20  # Recaps the ledger remembers (for a look at what went out).
 SENT, EMPTY, DIGEST = "sent", "empty", "digest"  # How a recap was told: its card went, nothing to say, the 早晚汇总 said it.
 
@@ -75,25 +78,27 @@ def merged(first: Held | None, second: Held) -> Held:
 
 def step(data, opened, fuses, now, quiet) -> dict:
     """The ledger ``data`` moved on to a look at ``now``: ``opened`` whether a window is open, ``fuses`` {topic: (at, why)} of
-    the pending cards a fuse stopped (FUSED), ``quiet`` whether ``now`` is in the quiet hours. A stretch begins (``since``),
-    goes on, or ends with a recap due; a fuse since it began of a topic not named yet in it makes one due at once. A recap
-    due is merged into ``held``."""
-    since, was_open = number(data.get("since")), data.get("open") is True
+    the pending cards a fuse stopped (FUSED), ``quiet`` whether ``now`` is in the quiet hours. A stretch begins (``began``,
+    and ``since``: where the next recap starts), goes on, or ends with a recap due; a fuse since it began of a topic not named
+    yet in it makes one due at once. A recap due is merged into ``held``."""
+    since, began, was_open = number(data.get("since")), number(data.get("began")), data.get("open") is True
     named = dict(data["fused"]) if isinstance(data.get("fused"), Mapping) else {}
     held = held_of(data.get("held"))
     if opened and since is None:
         since = now
+    if began is None:
+        began = since
     fresh = {topic: why for topic, (at, why) in sorted(fuses.items(), key=lambda item: item[1][0])
-             if topic not in named and since is not None and at >= since}
+             if topic not in named and began is not None and at >= began}
     due = None
     if opened and fresh:
         due, since = Held(since, now, tuple(fresh.items()), quiet), now
         named.update(dict.fromkeys(fresh, now))
     elif not opened and (was_open or since is not None):
-        due, since, named = Held(since if since is not None else now, now, tuple(fresh.items()), quiet), None, {}
+        due, since, began, named = Held(since if since is not None else now, now, tuple(fresh.items()), quiet), None, None, {}
     if due is not None:
         held = merged(held, due)
-    return {**data, "since": since, "open": opened, "fused": named, "held": held_json(held)}
+    return {**data, "since": since, "began": began, "open": opened, "fused": named, "held": held_json(held)}
 
 
 def advance(state_dir, opened, fuses, now, quiet) -> Held | None:

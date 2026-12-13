@@ -1553,7 +1553,9 @@ def autonomy_recap_cards():
                        "url": "https://applink.feishu.cn/t/44"}]}
     return {"full": recap_card(view),
             "many_rows": recap_card({**view, "fuses": [], "waiting": 0, "rows": rows * 4}),
-            "stopped_only": recap_card({**view, "rows": [], "waiting": 0, "web": ""})}
+            "stopped_only": recap_card({**view, "rows": [], "waiting": 0, "web": ""}),
+            # More topics stopped than it lists: SHOWN of them, the rest counted (a card holds 200 nodes at most).
+            "many_stopped": recap_card({**view, "fuses": [{**view["fuses"][0], "label": f"T{n}"} for n in range(50, 58)]})}
 
 
 def evening_digest_cards(view):
