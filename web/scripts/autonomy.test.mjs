@@ -773,7 +773,7 @@ test('托管 v2 状态边界：只托勾选临时窗档位徽标、胶囊待命�
   const A = await import(resolve(SRC, 'cv/autonomy.ts'));
   const MON = Date.parse('2026-12-14T12:30:00+08:00') / 1000;
 
-  // 1. 只托勾选 + 信任档临时窗：heroBadgeLevel 必须取临时窗档位「信任」，不能退回默认「标准」
+  // 1. 只托勾选（无勾选项）+ 信任档临时窗：heroKind 为 allowlist 且 allowlistEmpty 为 true，heroBadgeLevel 仍取临时窗档位「信任」
   const allowTrust = A.resolveAutonomyState({
     ...makeAutonomyConfig(),
     autonomy_v2: makeV2Payload({
@@ -783,9 +783,63 @@ test('托管 v2 状态边界：只托勾选临时窗档位徽标、胶囊待命�
     }),
   }, MON);
   assert.equal(allowTrust.v2?.heroKind, 'allowlist');
+  assert.equal(allowTrust.v2?.allowlistEmpty, true);
   assert.equal(allowTrust.v2?.tempActive, true);
   assert.equal(allowTrust.v2?.heroBadgeLevel, 'trust');
   assert.equal(allowTrust.v2?.heroBadgeLevelLabel, '信任');
+
+  // 1b. 只托勾选但已有勾选项（v102 overrides.picked > 0 或后端 now.on === true）开临时窗：必须走正常激活态，不进空范围提醒态
+  const allowPickedTemp = A.resolveAutonomyState({
+    ...makeAutonomyConfig(),
+    autonomy_v2: makeV2Payload({
+      default_level: 'standard',
+      scope: { default_mode: 'allowlist', retroactive_stamp: true },
+      temp_window: { since: MON - 120, until: MON + 7080, level: 'standard', label: '开会 2 小时', wait_minutes: null },
+      now: {
+        on: true, source: 'temp', label: '开会 2 小时', level: 'standard',
+        wait_minutes: 10, max_per_topic: 2, until: MON + 7080, max_hours: 0,
+        allow_multi_q: true, allow_blocked: false,
+      },
+      overrides: { projects: [], topics: [{ id: 't1', mode: 'standard', project_id: '', updated_at: MON - 60 }], topics_total: 1, picked: 1, exempt: 0 },
+    }),
+  }, MON);
+  assert.equal(allowPickedTemp.v2?.allowlistEmpty, false);
+  assert.equal(allowPickedTemp.v2?.pickedCount, 1);
+  assert.equal(allowPickedTemp.v2?.heroKind, 'temp');
+  assert.equal(allowPickedTemp.v2?.nowOn, true);
+  assert.equal(allowPickedTemp.mode, 'busy');
+  assert.equal(A.autonomyCapsuleSummary(allowPickedTemp, false).warnQuiet, false);
+
+  // 1c. 只托勾选且仅靠后端 now.on === true（无 overrides 字段的兼容场景）开临时窗：同样不误进空范围提醒态
+  const allowNowOnTemp = A.resolveAutonomyState({
+    ...makeAutonomyConfig(),
+    autonomy_v2: makeV2Payload({
+      scope: { default_mode: 'allowlist', retroactive_stamp: true },
+      temp_window: { since: MON - 120, until: MON + 7080, level: 'light', label: '忙碌托管', wait_minutes: null },
+      now: {
+        on: true, source: 'temp', label: '忙碌托管', level: 'light',
+        wait_minutes: 15, max_per_topic: 1, until: MON + 7080, max_hours: 0,
+        allow_multi_q: false, allow_blocked: false,
+      },
+    }),
+  }, MON);
+  assert.equal(allowNowOnTemp.v2?.allowlistEmpty, false);
+  assert.equal(allowNowOnTemp.v2?.heroKind, 'temp');
+  assert.equal(allowNowOnTemp.v2?.nowOn, true);
+
+  // 1d. 只托勾选且 overrides.picked === 0、now.on === false：明确视为空范围拦窗
+  const allowExplicitEmpty = A.resolveAutonomyState({
+    ...makeAutonomyConfig(),
+    autonomy_v2: makeV2Payload({
+      scope: { default_mode: 'allowlist', retroactive_stamp: true },
+      temp_window: { since: MON - 120, until: MON + 7080, level: 'light', label: '开会 2 小时', wait_minutes: null },
+      now: { on: false, why: '范围是只托勾选且无勾选项', next_start: null },
+      overrides: { projects: [], topics: [], topics_total: 0, picked: 0, exempt: 0 },
+    }),
+  }, MON);
+  assert.equal(allowExplicitEmpty.v2?.allowlistEmpty, true);
+  assert.equal(allowExplicitEmpty.v2?.heroKind, 'allowlist');
+  assert.equal(allowExplicitEmpty.v2?.nowOn, false);
 
   // 2. 看板胶囊计时周期：待命也必须至少 60 秒跳一次，绝不停表；活跃态 30 秒
   assert.equal(A.autonomyCapsuleTickMs(false), 60000);
@@ -866,8 +920,8 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
   assert.match(autonomyTab, /autonomy-wait-remind-switch/u);
   assert.match(autonomyTab, /autonomy-retro-row/u);
   assert.match(autonomyTab, /v2\.heroBadgeLevel/u);
-  // 只托勾选下开临时窗必须进入提醒态并带「切到全托排除」快捷钮，防止状态条误报生效
-  assert.match(autonomyTab, /v2\.heroKind === 'allowlist' && v2\.tempActive/u);
+  // 只托勾选且无勾选项时开临时窗必须进入提醒态并带「切到全托排除」快捷钮；已有勾选项时不进提醒态
+  assert.match(autonomyTab, /v2\.heroKind === 'allowlist' && v2\.allowlistEmpty && v2\.tempActive/u);
   assert.match(autonomyTab, /临时窗已开，只托勾选下暂不推进/u);
   assert.match(autonomyTab, /autonomy-hero-allowlist-warn/u);
   assert.match(autonomyTab, /autonomy-hero-switch-allexcept/u);

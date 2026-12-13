@@ -425,8 +425,11 @@ const AutonomyV2Paper: React.FC<{
     void ops.run('wait_remind', waitRemindPayload(String(res.value)));
   };
 
-  // 顶部单行轻状态条文案（克制陈述，不与正文复读；只托勾选下开临时窗时走提醒态，不误报生效）
-  const allowlistTempBlocked: boolean = v2.heroKind === 'allowlist' && v2.tempActive && !v2.paused;
+  // 顶部单行轻状态条文案（克制陈述，不与正文复读；仅只托勾选且无勾选项时开临时窗才走提醒态，已有勾选项时正常激活）
+  const allowlistTempBlocked: boolean = v2.heroKind === 'allowlist' && v2.allowlistEmpty && v2.tempActive && !v2.paused;
+  const scopeSummaryText: string = v2.scopeMode === 'allowlist'
+    ? (v2.pickedCount > 0 ? `仅托已勾选 ${v2.pickedCount} 项` : '只托勾选')
+    : '全托排除';
   const stripToneClass: string = v2.paused
     ? 'is-paused'
     : allowlistTempBlocked
@@ -435,7 +438,7 @@ const AutonomyV2Paper: React.FC<{
         ? 'is-active'
         : v2.heroKind === 'schedule'
           ? 'is-schedule'
-          : v2.scopeMode === 'allowlist'
+          : v2.allowlistEmpty
             ? 'is-idle'
             : v2.enabledSchedules.length > 0
               ? 'is-standby'
@@ -449,7 +452,7 @@ const AutonomyV2Paper: React.FC<{
         ? `临时托管中 · ${v2.tempWindow.label || '忙碌托管'}`
         : v2.heroKind === 'schedule'
           ? `周期托管中 · ${v2.nowLabel}`
-          : v2.scopeMode === 'allowlist'
+          : v2.allowlistEmpty
             ? '未生效 · 当前范围为只托勾选'
             : v2.enabledSchedules.length > 0
               ? (v2.nextStartText
@@ -462,12 +465,12 @@ const AutonomyV2Paper: React.FC<{
     : allowlistTempBlocked
       ? `「${v2.tempWindow?.label || '忙碌托管'}」至 ${v2.tempUntilClock}（${v2.heroBadgeLevelLabel}档）· 切到「全托排除」后立即按此窗推进`
       : v2.tempActive
-        ? `到 ${v2.tempUntilClock} 结束 · 等 ${v2.tempWaitMinutes} 分 · 单话题上限 ${v2.tempMaxPerTopic} 次${v2.tempExtendCapped ? ' · 已达 12 小时延长上限' : ''}`
+        ? `到 ${v2.tempUntilClock} 结束 · 等 ${v2.tempWaitMinutes} 分 · 单话题上限 ${v2.tempMaxPerTopic} 次${v2.scopeMode === 'allowlist' ? ` · ${scopeSummaryText}` : ''}${v2.tempExtendCapped ? ' · 已达 12 小时延长上限' : ''}`
         : v2.heroKind === 'schedule'
-          ? `至 ${v2.nowUntilClock} · 等 ${v2.nowWaitMinutes} 分 · 单话题上限 ${v2.nowMaxPerTopic} 次 · 全托排除`
-          : v2.scopeMode === 'allowlist'
-            ? '按专项/话题勾选清单上线前暂不自动推进；下方可切回「全托排除」立刻生效'
-            : `全托排除 · 五类高危永远等你定`;
+          ? `至 ${v2.nowUntilClock} · 等 ${v2.nowWaitMinutes} 分 · 单话题上限 ${v2.nowMaxPerTopic} 次 · ${scopeSummaryText}`
+          : v2.allowlistEmpty
+            ? '尚未勾选专项或话题，暂不自动推进；可在下方切回「全托排除」立刻生效'
+            : `${scopeSummaryText} · 五类高危永远等你定`;
 
   const stripClock: string = v2.tempActive ? v2.tempClockHms : '';
   const tempProgressPct: number = v2.tempActive ? busyProgressPercent(v2.tempLeftSec, v2.tempTotalSec) : 0;
@@ -956,7 +959,7 @@ const AutonomyV2Paper: React.FC<{
                 <div className="st-item-d">
                   {v2.scopeMode === 'all_except'
                     ? '覆盖全部普通私聊话题；管家、负责人、代答与直答永久排除'
-                    : '仅限显式勾选范围生效；按专项与话题单独设档将在二期开放'}
+                    : '仅对已勾选的专项或话题生效；其余话题始终等你确认'}
                 </div>
                 <Receipt s={scopeOp} />
               </div>
@@ -987,8 +990,12 @@ const AutonomyV2Paper: React.FC<{
             {v2.scopeMode === 'allowlist' ? (
               <div className="aut-scope-sub" data-testid="autonomy-allowlist-notice">
                 <div className="aut-scope-empty">
-                  <span>当前为「只托勾选」，按专项与话题勾选清单开放前暂不自动推进。</span>
-                  {editable ? (
+                  <span>
+                    {v2.allowlistEmpty
+                      ? '当前为「只托勾选」，尚未勾选专项或话题，暂不自动推进。'
+                      : `当前为「只托勾选」，已勾选 ${v2.pickedCount} 项专项或话题会照常按时段推进。`}
+                  </span>
+                  {v2.allowlistEmpty && editable ? (
                     <Button
                       type="button"
                       variant="secondary"

@@ -206,6 +206,12 @@ export interface AutonomyV2State {
   defaultLevel: 'light' | 'standard';
   defaultLevelLabel: string;
   scopeMode: AutonomyScopeMode;
+  /** v102：单独设了托管档位的专项/话题数（旧后端无 overrides 时为 0） */
+  pickedCount: number;
+  /** 后端快照 now.on 经本地时钟校正后的生效态（过期不计） */
+  rawNowOn: boolean;
+  /** 仅在「只托勾选」且无已勾选项、后端快照也未生效时为 true（此时窗口被空范围拦住） */
+  allowlistEmpty: boolean;
   retroactiveStamp: boolean;
   schedules: readonly AutonomySchedule[];
   enabledSchedules: readonly AutonomySchedule[];
@@ -575,7 +581,7 @@ export interface AutonomyTimeline24h {
 
 /** 计算上海时区今日 24 小时三轨实景时间轴：周期托管轨、当前临时窗轨、夜间免打扰轨 */
 export function buildAutonomyTimeline(
-  v2: Pick<AutonomyV2State, 'schedules' | 'tempWindow' | 'tempActive' | 'tempLevelLabel' | 'paused' | 'scopeMode' | 'defaultLevel'>,
+  v2: Pick<AutonomyV2State, 'schedules' | 'tempWindow' | 'tempActive' | 'tempLevelLabel' | 'paused' | 'scopeMode' | 'defaultLevel'> & { allowlistEmpty?: boolean },
   quietSpan: QuietHoursSpan,
   nowSec: number = Date.now() / 1000,
 ): AutonomyTimeline24h {
@@ -641,10 +647,11 @@ export function buildAutonomyTimeline(
     }
   }
 
-  const suppressed: boolean = v2.paused || v2.scopeMode === 'allowlist';
+  const emptyAllowlist: boolean = v2.allowlistEmpty ?? (v2.scopeMode === 'allowlist');
+  const suppressed: boolean = v2.paused || emptyAllowlist;
   const suppressedReason: string = v2.paused
     ? '已全部暂停'
-    : v2.scopeMode === 'allowlist'
+    : emptyAllowlist
       ? '只托勾选暂未启用'
       : '';
 
@@ -814,16 +821,23 @@ function resolveV2State(raw: SettingsAutonomyV2, nowSec: number): AutonomyV2Stat
   const tempExtendCapped: boolean = tempActive && tempLeftSec >= BUSY_EXTEND_MAX_SEC - BUSY_EXTEND_CAP_MARGIN_SEC;
 
   const rawNow: AutonomyNow = raw.now;
+  const pickedCount: number = typeof raw.overrides?.picked === 'number' && Number.isFinite(raw.overrides.picked)
+    ? Math.max(0, Math.floor(raw.overrides.picked))
+    : 0;
+  const rawNowOn: boolean = Boolean(rawNow?.on && (typeof rawNow.until !== 'number' || nowSec < rawNow.until));
+  // 仅当「只托勾选」且没有勾选项、后端快照也未生效时视为空范围拦窗；兼容无 overrides/无 now 的旧数据
+  const allowlistEmpty: boolean = scopeMode === 'allowlist' && pickedCount === 0 && !rawNowOn;
   const scheduleNowLive: boolean = !paused
-    && scopeMode === 'all_except'
+    && !allowlistEmpty
     && !tempActive
+    && rawNowOn
     && rawNow.on
     && rawNow.source === 'schedule'
     && nowSec < rawNow.until;
 
   let heroKind: AutonomyV2HeroKind;
   if (paused) heroKind = 'paused';
-  else if (scopeMode === 'allowlist') heroKind = 'allowlist';
+  else if (allowlistEmpty) heroKind = 'allowlist';
   else if (tempActive) heroKind = 'temp';
   else if (scheduleNowLive) heroKind = 'schedule';
   else if (enabledSchedules.length > 0) heroKind = 'standby';
@@ -853,11 +867,11 @@ function resolveV2State(raw: SettingsAutonomyV2, nowSec: number): AutonomyV2Stat
   const nowWhy: string = !nowOn
     ? (paused
       ? '已全部暂停托管'
-      : scopeMode === 'allowlist'
+      : allowlistEmpty
         ? '范围是「只托勾选」，暂未勾选专项或话题'
-        : (rawNow.on === false ? rawNow.why : '现在不在托管时段里'))
+        : (rawNow?.on === false ? rawNow.why : '现在不在托管时段里'))
     : '';
-  const nextStart: number | null = rawNow.on === false && typeof rawNow.next_start === 'number' && rawNow.next_start > nowSec
+  const nextStart: number | null = rawNow?.on === false && typeof rawNow.next_start === 'number' && rawNow.next_start > nowSec
     ? rawNow.next_start
     : null;
 
@@ -899,6 +913,9 @@ function resolveV2State(raw: SettingsAutonomyV2, nowSec: number): AutonomyV2Stat
     defaultLevel,
     defaultLevelLabel: LEVEL_LABEL[defaultLevel],
     scopeMode,
+    pickedCount,
+    rawNowOn,
+    allowlistEmpty,
     retroactiveStamp,
     schedules,
     enabledSchedules,
@@ -989,7 +1006,7 @@ export function resolveAutonomyState(
 
   if (v2) {
     const returnMode: 'manual' | 'night' = v2.enabledSchedules.length > 0 ? 'night' : 'manual';
-    const effectiveMode: AutonomyMode = v2.paused || v2.scopeMode === 'allowlist'
+    const effectiveMode: AutonomyMode = v2.paused || v2.allowlistEmpty
       ? 'manual'
       : v2.tempActive
         ? 'busy'
@@ -1123,14 +1140,14 @@ export function autonomyCapsuleSummary(state: AutonomyViewState, compact: boolea
         ? (clockShort ? `至 ${clockShort}` : v2.tempLeftText ? `剩 ${v2.tempLeftText}` : '')
         : (v2.tempLeftText ? `剩 ${v2.tempLeftText}` : v2.tempUntilClock ? `至 ${v2.tempUntilClock}` : '');
       const levelTag: string = v2.tempLevel === 'standard' ? '' : v2.tempLevelLabel;
-      const allowNote: string = v2.scopeMode === 'allowlist' ? '（只托勾选暂不触发）' : '';
+      const allowNote: string = v2.allowlistEmpty ? '（只托勾选暂不触发）' : '';
       return {
         tone: 'busy',
         label,
         detail,
         levelTag,
         aria: `临时窗：${rawName}（${v2.tempLevelLabel}档），${v2.tempLeftText ? `剩余 ${v2.tempLeftText}，` : ''}${v2.tempUntilClock ? `到 ${v2.tempUntilClock}` : ''}${allowNote}，点击打开速控`,
-        warnQuiet: v2.scopeMode === 'allowlist',
+        warnQuiet: v2.allowlistEmpty,
       };
     }
     if (v2.heroKind === 'schedule') {
@@ -1146,7 +1163,7 @@ export function autonomyCapsuleSummary(state: AutonomyViewState, compact: boolea
         warnQuiet: false,
       };
     }
-    if (v2.scopeMode === 'allowlist') {
+    if (v2.allowlistEmpty) {
       return {
         tone: 'neutral',
         label: '只托勾选',
