@@ -6,6 +6,7 @@
   FAKE_OWNER       auth status 里登录用户的 open_id
   FAKE_FAIL        create：+create 报 feature_not_available
   FAKE_FAIL        no_create：+db-execute 照常回成功，但库里不多出表（迁移跑了表还是缺）
+  FAKE_TABLE_LIST  conflict：第一次 +db-table-list 同时回空的 items 和列着表的 tables（认不出的回包），之后照常
   FAKE_RELEASE     pending：发布停在审批
   FAKE_MULTIENV    1：库是 dev/online 两套，建表后 +db-env-diff 有变更
   FAKE_APP_ID      auth status 里的 appId（测 profile 对不对得上机器人）
@@ -173,6 +174,9 @@ def main():
             ids = opt(args, "--ids").split(",")
             out({"ok": True, "data": {"items": [{"index": 0, "source_id": ids[0], "target_id": UID}], "missed": []}})
         if cmd == "+db-table-list":
+            s["table_lists"] = s.get("table_lists", 0) + 1
+            if os.environ.get("FAKE_TABLE_LIST") == "conflict" and s["table_lists"] == 1:
+                out({"ok": True, "data": {"items": [], "tables": [{"table_name": t} for t in s["tables"]]}})
             out({"ok": True, "data": {"items": [{"name": t} for t in s["tables"]]}})
         if cmd == "+db-execute":
             s["sql"] = stdin

@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
+import shutil
 import stat
 import sys
 import tempfile
@@ -515,8 +517,8 @@ class DiagnoseTests(Case):
         self.assertEqual(found["release_lag"], {"bridges": [{"id": manifest["id"], "home": str(data), "release": "newrel01",
                                                              "ready": True}],
                                                 "target": "newrel01", "bin": str(data / "releases" / "newrel01" / "bin"),
-                                                "manager": "oldrel01", "boot": "oldrel01", "boot_mode": "pid1-hook",
-                                                "boot_command": "ok"})
+                                                "manager": "oldrel01", "boot": "oldrel01", "boot_config": str(boot),
+                                                "boot_mode": "pid1-hook"})
         self.assertEqual(found["services"][0]["status"], "ready")  # Said, never degraded.
         text = "\n".join(doctor_words.lines(found, root=str(root), states={manifest["id"]: str(state)}))
         self.assertIn("! 开机自启的配置（boot.json）启动的是 oldrel01，和机器人（newrel01）不是同一版", text)
@@ -552,8 +554,13 @@ class DiagnoseTests(Case):
         # boot.json's command a number: the boot config is skipped, the Manager still said, the report still made, and the
         # command is said to be one no watchdog can run.
         found = diagnose(old_manager, 12)
-        self.assertEqual((found["release_lag"]["manager"], "boot" in found["release_lag"], found["release_lag"]["boot_command"]),
-                         ("oldrel01", False, "invalid"))
+        self.assertEqual((found["release_lag"]["manager"], "boot" in found["release_lag"]), ("oldrel01", False))
+        self.assertEqual((found["boot"]["status"], found["boot"]["command_problem"]), ("degraded", "不是一串字符串"))
+        text = "\n".join(doctor_words.lines(found, root=str(root), states={manifest["id"]: str(state)}))
+        self.assertIn("开机配置 boot.json 里的命令跑不起来（不是一串字符串）", text)
+        self.assertIn("先别结束它", text)
+        self.assertNotIn("结束 manager.json", text)
+        self.assertNotIn("开机会自动拉起", text)
         # A variable whose value ends with .py ahead of the interpreter is not the script.
         found = diagnose(new_manager, command(new_manager, f"PYTHONSTARTUP={old_manager}"))
         self.assertNotIn("release_lag", found)
@@ -624,6 +631,88 @@ class DiagnoseTests(Case):
         self.assertEqual(found["release_lag"]["bin"], str(own / "releases" / "rel01" / "bin"))
         self.assertIn(f"python3 -B {own}/releases/rel01/bin/covey_service.py --root {root} start --state-dir {state}", text)
         self.assertNotIn(f"{default}/releases/rel01/bin", text)
+
+    def test_a_boot_command_is_checked_as_the_watchdog_would_run_it(self):
+        """The watchdog hands boot.json's command to Popen as it is: an ``env`` and its NAME=value lead the interpreter, which
+        must be an executable file (an empty one, or one gone, would not start), and the service entry must be there."""
+        script = self.root / "covey_service.py"
+        script.write_text("")
+        python = sys.executable
+        env = "/usr/bin/env"
+        ok = ([python, "-B", str(script), "--root", "/r", "run"], [env, "COVEY_LOCK_ROOT=/l", python, "-B", str(script), "run"],
+              [Path(python).name, "-B", str(script)] if shutil.which(Path(python).name) else [python, str(script)])
+        for command in ok:
+            self.assertEqual(doctor_baseline.boot_command_problem(command), "", command)
+        broken = {12: "不是一串字符串", "python3": "不是一串字符串", (): "不是一串字符串", ("",): "要运行的程序是空的",
+                  ("", "-B", str(script)): "要运行的程序是空的",
+                  (str(self.root / "gone" / "python3"), "-B", str(script)): "不存在或不能执行",
+                  (env, "A=1", str(self.root / "gone" / "python3"), str(script)): "不存在或不能执行",
+                  (env, "A=1"): "要运行的程序是空的",
+                  (str(script), "-B"): "不存在或不能执行",  # Not executable.
+                  ("python/../python3", str(script)): "不存在或不能执行",  # Relative: hangs on the watchdog's folder.
+                  (python, "-B", "-c", "pass"): "认不出服务入口",
+                  (python, "-B", str(self.root / "gone.py")): "不存在",
+                  (python, "-B", "covey_service.py"): "不存在"}
+        for command, problem in broken.items():
+            with self.subTest(command=command):
+                self.assertIn(problem, doctor_baseline.boot_command_problem(list(command) if isinstance(command, tuple) else command))
+
+    def test_a_boot_config_with_a_fresh_watchdog_and_a_command_that_cannot_run_is_not_ready(self):
+        """A fresh watchdog heartbeat with an interpreter that is gone: the hosting is not ready and is never said to start the
+        Manager, even with the Manager and the Bridge on one release (no release_lag at all)."""
+        root = self.root / "data" / "bridge-services"
+        root.mkdir(parents=True)
+        config, hook = self.root / "boot.json", self.root / "hook.py"
+        hook.write_text("")
+        script = self.root / "covey_service.py"
+        script.write_text("")
+        (root / "boot-installation.json").write_text(json.dumps({"mode": "pid1-hook", "config": str(config), "hook": str(hook)}))
+        identity = {"mode": "pid1", "lag": 1, "init_identity": "init-1"}
+        for command, ready in (([sys.executable, "-B", str(script), "--root", str(root), "run"], True),
+                               ([str(self.root / "gone" / "python3"), "-B", str(script), "--root", str(root), "run"], False)):
+            config.write_text(json.dumps({"enabled": True, "command": command}))
+            with self.subTest(ready=ready), mock.patch.object(doctor, "boot_health", return_value=identity), \
+                    mock.patch.object(doctor, "init_identity", return_value="init-1"):
+                found = doctor.boot_report(root)
+                self.assertEqual(found["status"], "ready" if ready else "degraded")
+                self.assertEqual("command_problem" in found, not ready)
+                mark, words, _ = doctor_words.boot_row(found, "")
+                self.assertEqual("开机会自动拉起" in words, ready)
+
+    def test_launchd_whose_manager_cannot_be_read_says_the_release_its_plist_starts(self):
+        """A launchd receipt names its plist and no boot.json: the release the plist starts (its ProgramArguments, as the
+        installer writes it) is the boot config's; a Manager whose command line cannot be read is not taken for it."""
+        from covey.service import launchd
+        from covey.service.manager import process_identity, register, save
+        data = self.root / "data"
+        root, state = data / "bridge-services", data / "s"
+        state.mkdir(parents=True)
+        for release, name in (("newrel01", "covey_bridge.py"), ("newrel01", "covey_service.py"),
+                              ("newrel01", "covey_service_install.py"), ("oldrel01", "covey_service.py")):
+            path = data / "releases" / release / "bin" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("")
+        manifest = register(root, state, [sys.executable, "-B", str(data / "releases/newrel01/bin/covey_bridge.py"),
+                                          "--state-dir", str(state)], workdir=self.root, profile="a", environment={})
+        identity = process_identity(os.getpid())
+        save(root / "status" / (service_key(state) + ".json"), {"process": identity, "generation": manifest["generation"]})
+        plist = self.root / "com.example.covey.plist"
+        with mock.patch.object(launchd, "entry_script", return_value=data / "releases/oldrel01/bin/covey_service.py"):
+            plist.write_bytes(plistlib.dumps(launchd.plist_data(root, "com.example.covey", python=sys.executable, environ={})))
+        (root / "boot-installation.json").write_text(json.dumps({"mode": "launchd", "label": "com.example.covey", "plist": str(plist)}))
+        with mock.patch.object(doctor, "manager_health", return_value={"process": identity, "lag": 0}), \
+                mock.patch.object(doctor, "manager_argv", return_value=None), \
+                mock.patch.object(doctor, "query", return_value={"process": identity, "status": "ready"}), \
+                mock.patch.object(doctor, "hosting_report", return_value={"status": "ready", "mode": "launchd"}):
+            found = doctor.diagnose(root, check_events=False)
+        lag = found["release_lag"]
+        self.assertEqual((lag["boot"], lag["boot_config"], lag["manager_unread"], lag["launchd_label"], "manager" in lag),
+                         ("oldrel01", str(plist), True, "com.example.covey", False))
+        text = "\n".join(doctor_words.lines(found, root=str(root), states={manifest["id"]: str(state)}))
+        self.assertIn("! launchd 的 plist 启动的是 oldrel01，和机器人（newrel01）不是同一版", text)
+        self.assertIn("在跑的服务管理器读不到命令行，不知道它是哪一版", text)
+        self.assertIn(f"{data}/releases/newrel01/bin/covey_service_install.py --root {root} --mode launchd --activate "
+                      "--label com.example.covey", text)
 
     def test_the_data_home_of_a_manifest(self):
         self.assertEqual(doctor.data_home_of({"environment": {"LARK_BRIDGE_DATA_HOME": "/absolute/d"}}, Path("/x/bridge-services")),

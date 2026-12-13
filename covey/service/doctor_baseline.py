@@ -25,10 +25,12 @@ Standard library and core/ only (a service module imports no app/ or cards/).
 """
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
 import shlex
+import shutil
 import time
 from pathlib import Path
 
@@ -313,6 +315,33 @@ def release_of(command, home) -> str:
     except (ValueError, OSError):
         return ""
     return relative.parts[0] if len(relative.parts) > 1 else ""
+
+
+def boot_command_problem(command) -> str:
+    """Why the boot config's ``command`` would not start the Manager (service/boot.py hands it to Popen as it is, at the next
+    boot or once the Manager is gone; a fresh watchdog heartbeat says nothing of it): '' when, as far as can be told here, it
+    would. Checked: a list of strings; its program and, after an ``env`` and its NAME=value (as the installers write it), the
+    interpreter, each an executable file (named by an absolute path, or a bare name found on this PATH); its service entry,
+    the first ``.py`` that is not an ASSIGNMENT, a file named by an absolute path (a relative one hangs on the folder the
+    watchdog runs in, not known here)."""
+    if not isinstance(command, list) or not command or not all(isinstance(part, str) for part in command):
+        return "不是一串字符串"
+    programs, rest = [command[0]], command[1:]
+    if Path(command[0]).name == "env":
+        rest = list(itertools.dropwhile(ASSIGNMENT.match, rest))
+        programs.append(rest[0] if rest else "")
+    for program in programs:
+        if not program.strip():
+            return "要运行的程序是空的"
+        found = shutil.which(program) if "/" not in program else program if Path(program).is_absolute() else None
+        if not found or not Path(found).is_file() or not os.access(found, os.X_OK):
+            return f"{program} 不存在或不能执行"
+    script = next((part for part in command if part.endswith(".py") and not ASSIGNMENT.match(part)), "")
+    if not script:
+        return "认不出服务入口（命令里没有 .py）"
+    if not Path(script).is_absolute() or not Path(script).is_file():
+        return f"服务入口 {script} 不存在（或不是绝对路径）"
+    return ""
 
 
 def same_release(release, live) -> bool:

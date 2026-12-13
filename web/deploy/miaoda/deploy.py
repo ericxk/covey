@@ -643,8 +643,9 @@ def migration_tables() -> set[str]:
 
 def table_names(ctx: Ctx, app: str) -> set[str]:
     """应用库里现有的表名。lark-cli 现在回 data.items[].name，老版本回 data.tables[].table_name，只能有一种；空库时列表是空的、
-    null，或整个省掉（只剩翻页字段）。翻页要说得通：has_more 是 false（或不写），total 不多于列出来的。别的回包停下，
-    不当成空库：当成空库会走建表那条路，把老应用当新应用。"""
+    null，或整个省掉（只剩翻页字段）。翻页要说得通：has_more 写了就得是 false，total 写了就得是不多于列出来条数的非负整数
+    （写成 null 也不行）。列表是空的，旁边却另有一份非空的列表（比如 rows），也停下。别的回包停下，不当成空库：当成空库会走
+    建表那条路，把老应用当新应用。"""
     env = cli(ctx, "apps", "+db-table-list", "--app-id", app, "--page-size", "100")
     listed = env.get("data")
     if not isinstance(listed, dict):
@@ -658,11 +659,14 @@ def table_names(ctx: Ctx, app: str) -> set[str]:
     rows = [] if listed.get(field) is None else listed[field]
     if not isinstance(rows, list) or not all(isinstance(row, dict) and isinstance(row.get(key), str) and row[key].strip() for row in rows):
         raise StepFailed(f"+db-table-list 回包的 data.{field} 不是表列表（每项要有非空的字符串 {key}）：先升级 lark-cli 再跑。")
-    more, total = listed.get("has_more", False), listed.get("total")
-    if more is not False:
-        raise StepFailed(f"+db-table-list 说后面还有（has_more={more!r}）：表没列全，停下不核对。")
-    if total is not None and (isinstance(total, bool) or not isinstance(total, int) or total > len(rows)):
-        raise StepFailed(f"+db-table-list 说一共 {total!r} 张表，列出来的是 {len(rows)} 张：表没列全，停下不核对。")
+    others = sorted(name for name, value in listed.items() if name != field and isinstance(value, list) and value)
+    if not rows and others:
+        raise StepFailed(f"+db-table-list 回包的 data.{field} 是空的，旁边的 data.{others[0]} 却有东西：认不准库里有没有表，停下不建表。")
+    if listed.get("has_more", False) is not False:
+        raise StepFailed(f"+db-table-list 说后面还有（has_more={listed['has_more']!r}）：表没列全，停下不核对。")
+    total = listed.get("total", len(rows))
+    if isinstance(total, bool) or not isinstance(total, int) or not 0 <= total <= len(rows):
+        raise StepFailed(f"+db-table-list 说一共 {total!r} 张表，列出来的是 {len(rows)} 张：对不上，停下不核对。")
     return {row[key] for row in rows}
 
 
@@ -703,21 +707,11 @@ def run_migrations(ctx: Ctx, uid: str, paths: list[Path]) -> bool:
     return publish_schema(ctx)
 
 
-def apply_pending_migrations(ctx: Ctx, uid: str) -> tuple[list[str], bool]:
-    """对已建表的应用按文件名顺序执行尚未记录的幂等迁移，并按需从 dev 发布到 online。
-    全部执行、发布到 online（或单库确认无需发布）、再核对表都在（``confirm_tables``）之后才记入 migrations_applied，
-    避免 dev 成功但 +db-env-migrate 失败、或迁移回了成功表却没建出来时，下次重跑被永久跳过、安装器也被告知迁移做完。
-    """
+def pending_migrations(ctx: Ctx) -> list[Path]:
+    """已建表的应用还没记进 migrations_applied 的迁移，按文件名顺序。"""
     raw_applied = ctx.state.get("migrations_applied")
     applied = {str(name).strip() for name in raw_applied} if isinstance(raw_applied, list) else set()
-    pending = [path for path in migration_files() if path.name not in applied]
-    if not pending:
-        return [], False
-    migrated = run_migrations(ctx, uid, pending)
-    ran = [path.name for path in pending]
-    if not ctx.args.dry_run:
-        confirm_tables(ctx, ctx.state["app_id"], f"补跑 {len(ran)} 个迁移")
-    return ran, migrated
+    return [path for path in migration_files() if path.name not in applied]
 
 
 def owner_uid(ctx: Ctx) -> str:
@@ -736,19 +730,28 @@ def owner_uid(ctx: Ctx) -> str:
 
 def step_schema(ctx: Ctx, uid: str) -> None:
     app = ctx.state["app_id"]
-    if ctx.state.get("schema") and not ctx.args.reapply_schema:
-        ran, migrated = apply_pending_migrations(ctx, uid)
-        if not ran:
-            say("4. 建表：已建（迁移已是最新）")
-            return
+    marked = bool(ctx.state.get("schema")) and not ctx.args.reapply_schema
+    pending = pending_migrations(ctx) if marked else []
+    if marked and not pending:
+        say("4. 建表：已建（迁移已是最新）")
+        return
+    if not ctx.args.dry_run and ctx.state.pop("schema", None):
+        # 重套或补跑迁移一开始（第一次列表之前）就把旧的“已建表”作废并落盘：之后哪一步停下（包括列表本身认不出），下次普通
+        # 部署都照没有标记的老应用从头核对、重放迁移，不会拿旧标记跳过建表、误发迁移做完的信号。预览不改盘。
+        ctx.save()
+    # 写任何 SQL 之前先列一次表：回包认不出就在这里停下（重套、补跑迁移也一样，免得做完才发现核对不了）。补跑迁移时缺的
+    # 正是这些迁移要建的表，所以这里只验回包，表齐不齐等做完再拿一份完整的清单核对（confirm_tables）。
+    names = set() if ctx.args.dry_run else table_names(ctx, app)
+    if marked:
+        ran = [path.name for path in pending]
+        migrated = run_migrations(ctx, uid, pending)
         if ctx.args.dry_run:
             say(f"4. 建表：[不执行] 已有应用将按序补跑 {len(ran)} 个迁移（{', '.join(ran)}）并按需发布到 online")
             return
+        confirm_tables(ctx, app, f"补跑 {len(ran)} 个迁移")
         say(f"4. 建表：已有应用已补跑 {len(ran)} 个迁移（{', '.join(ran)}）" + ("，已从 dev 发布到 online" if migrated else ""))
         return
     sql = render_schema(uid)
-    # 写任何 SQL 之前先列一次表：回包认不出就在这里停下（重套也一样，免得套完才发现核对不了）。
-    names = set() if ctx.args.dry_run else table_names(ctx, app)
     if not ctx.args.dry_run and not ctx.args.reapply_schema:
         have = [t for t in TABLES if t in names]
         # 进度文件没有 schema 标记（丢了、手改过，或上次补表没补齐）的老应用：迁移之前就有的表齐了就算已建表，后加的表
@@ -762,8 +765,6 @@ def step_schema(ctx: Ctx, uid: str) -> None:
             return
         if have and not ctx.state.get("adopted"):
             raise StepFailed(f"库里已经有一部分表（{', '.join(have)}），不像新应用：先去妙搭后台看一眼；确认要按 schema.sql 补齐，加 --reapply-schema。")
-    if not ctx.args.dry_run and ctx.state.pop("schema", None):
-        ctx.save()  # 重套核对通过之前，旧的“已建表”不算数：中途失败，下次部署照没有标记的老应用重新核对
     cli(ctx, "apps", "+db-execute", "--app-id", app, "--sql", "-", "--yes", stdin=sql, write=True)
     migrated = publish_schema(ctx)
     action = "按 schema.sql 重套" if ctx.args.reapply_schema else "按 schema.sql 建表"

@@ -68,10 +68,10 @@ class DeployTest(unittest.TestCase):
         self.saved_env = {k: os.environ.get(k) for k in ("PATH", "FAKE_LARK_STATE", "FAKE_OWNER", "FAKE_FAIL", "FAKE_RELEASE",
                                                          "FAKE_MULTIENV", "FAKE_NPM_VERSION", "FAKE_OLD_CLI", "FAKE_GIT_URL", "FAKE_APP_TYPE",
                                                          "FAKE_TABLES", "FAKE_KEYS_INFOS", "FAKE_PUBLISHING", "FAKE_PUBLISHING_ID", "FAKE_PENDING_ID",
-                                                         "COVEY_REPO_GUARD")}
+                                                         "FAKE_TABLE_LIST", "COVEY_REPO_GUARD")}
         os.environ.update(self.env)
         for k in ("FAKE_FAIL", "FAKE_RELEASE", "FAKE_MULTIENV", "FAKE_NPM_VERSION", "FAKE_OLD_CLI", "FAKE_GIT_URL", "FAKE_APP_TYPE",
-                  "FAKE_TABLES", "FAKE_KEYS_INFOS", "FAKE_PUBLISHING", "FAKE_PUBLISHING_ID", "FAKE_PENDING_ID"):
+                  "FAKE_TABLES", "FAKE_KEYS_INFOS", "FAKE_PUBLISHING", "FAKE_PUBLISHING_ID", "FAKE_PENDING_ID", "FAKE_TABLE_LIST"):
             os.environ.pop(k, None)
         self.addCleanup(self.restore_env)
 
@@ -873,7 +873,10 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(names({"ok": True, "data": {"tables": [{"table_name": "topics"}], "has_more": False}}), {"topics"})
         self.assertEqual(names({"ok": True, "data": {"items": [{"name": "topics"}], "total": 1, "page_token": "", "app": "x"}}),
                          {"topics"})
-        for empty in ({"items": []}, {"items": None}, {"has_more": False}, {}, {"items": [], "total": 0}):
+        # Metadata beside a list: a dict, an empty list, or any list beside one that names tables.
+        self.assertEqual(names({"ok": True, "data": {"items": [{"name": "topics"}], "warnings": [{"code": 1}]}}), {"topics"})
+        for empty in ({"items": []}, {"items": None}, {"has_more": False}, {}, {"items": [], "total": 0}, {"total": 0},
+                      {"items": [], "app": {"id": "x"}}, {"items": [], "notes": []}):
             self.assertEqual(names({"ok": True, "data": empty}), set(), empty)
         with self.assertRaises(deploy.StepFailed):
             names({"ok": True})
@@ -883,7 +886,10 @@ class DeployTest(unittest.TestCase):
                   # Two lists, or paging that says the list is not all there: an old database must not read as an empty one.
                   {"items": [], "tables": [{"table_name": "projects"}]}, {"items": [], "tables": False},
                   {"total": 12, "has_more": True}, {"has_more": "no", "total": {}}, {"items": [], "total": 3},
-                  {"items": [{"name": "topics"}], "has_more": True}, {"items": [], "total": True})
+                  {"items": [{"name": "topics"}], "has_more": True}, {"items": [], "total": True},
+                  # A count written as null or below zero, and an empty list beside another that is not: none reads as empty.
+                  {"items": [], "total": None}, {"total": -1}, {"items": [{"name": "topics"}], "total": -1},
+                  {"items": [], "has_more": None}, {"items": [], "rows": [{"name": "projects"}]}, {"tables": None, "rows": ["projects"]})
         for data in broken:
             with self.subTest(data=data), self.assertRaises(deploy.StepFailed):
                 names({"ok": True, "data": data})
@@ -944,6 +950,63 @@ class DeployTest(unittest.TestCase):
                 self.assertTrue(self.saved_state()["schema"])
                 self.assertEqual(self.saved_state()["migrations_applied"], all_migrations)
                 self.assertTrue(set(deploy.TABLES) <= set(self.fake()["tables"]))
+
+    def test_a_first_table_list_it_cannot_read_still_takes_the_old_mark_away(self):
+        """--reapply-schema, or the pending migration of an app marked built, whose first table list cannot be read: the old
+        mark is gone from disk before that list is asked for and no SQL is sent, so a plain retry checks and replays (the
+        tables still short here: it stops again) instead of trusting the mark and telling the installer the migrations are
+        done; told once every table is there."""
+        os.environ["FAKE_TABLES"] = ",".join(t for t in deploy.TABLES if t != "topic_catalog")
+        signal = self.tmp / "migrated"
+        all_migrations = [p.name for p in deploy.migration_files()]
+        for first_run, applied in ((["--reapply-schema"], all_migrations), ([], all_migrations[:-1])):
+            with self.subTest(first_run=first_run):
+                Path(os.environ["FAKE_LARK_STATE"]).unlink(missing_ok=True)
+                signal.unlink(missing_ok=True)
+                self.out.mkdir(parents=True, exist_ok=True)
+                (self.out / "web-key.txt").write_text("existing-key\n", encoding="utf-8")
+                (self.out / "miaoda-deploy.json").write_text(json.dumps({
+                    "app_id": "app_demo01", "adopted": True, "database": True, "schema": True, "env": True, "scope": True,
+                    "migrations_applied": applied}), encoding="utf-8")
+                os.environ.update(FAKE_TABLE_LIST="conflict", FAKE_FAIL="no_create")
+                code, text = self.run_deploy("--yes", "--after-migrations", str(signal), *first_run)
+                self.assertEqual(code, 1, text)
+                self.assertIn("items 和 data.tables 都有", text)
+                self.assertEqual(self.fake().get("sql_calls", []), [])
+                self.assertFalse(signal.exists())
+                self.assertNotIn("schema", self.saved_state())
+
+                code, text = self.run_deploy("--yes", "--after-migrations", str(signal))
+                self.assertEqual(code, 1, text)
+                self.assertIn("还缺表（topic_catalog）", text)
+                self.assertFalse(signal.exists())
+                self.assertNotIn("schema", self.saved_state())
+                self.assertEqual(self.saved_state()["migrations_applied"], applied)
+
+                os.environ.pop("FAKE_FAIL")
+                code, text = self.run_deploy("--yes", "--after-migrations", str(signal))
+                self.assertEqual(code, 0, text)
+                self.assertTrue(signal.exists())
+                self.assertTrue(self.saved_state()["schema"])
+                self.assertTrue(set(deploy.TABLES) <= set(self.fake()["tables"]))
+
+    def test_a_pending_migration_reads_the_list_before_its_sql_and_checks_one_after_the_publish(self):
+        """An app marked built with one migration to go: the table list is read (only to be read: the tables that migration
+        makes are the ones missing) before its SQL, and every table is checked in one list read after the publish to online."""
+        os.environ["FAKE_MULTIENV"] = "1"
+        initial = [p.name for p in deploy.migration_files()][:-1]
+        os.environ["FAKE_TABLES"] = built_tables(initial)
+        self.out.mkdir(parents=True, exist_ok=True)
+        (self.out / "web-key.txt").write_text("existing-key\n", encoding="utf-8")
+        (self.out / "miaoda-deploy.json").write_text(json.dumps({
+            "app_id": "app_demo01", "adopted": True, "database": True, "schema": True, "env": True, "scope": True,
+            "migrations_applied": initial}), encoding="utf-8")
+        code, text = self.run_deploy("--yes")
+        self.assertEqual(code, 0, text)
+        database = [call.split()[1] for call in self.fake()["calls"] if call.split()[1].startswith("+db-")]
+        self.assertEqual(database, ["+db-table-list", "+db-execute", "+db-env-diff", "+db-env-migrate", "+db-table-list"])
+        self.assertEqual(len(self.fake()["sql_calls"]), 1)
+        self.assertEqual(self.saved_state()["migrations_applied"], [p.name for p in deploy.migration_files()])
 
     def test_existing_app_with_all_tables_still_runs_migrations_when_state_has_no_schema_flag(self):
         os.environ["FAKE_MULTIENV"] = "1"

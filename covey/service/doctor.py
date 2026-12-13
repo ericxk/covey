@@ -7,6 +7,7 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shlex
 import shutil
@@ -14,6 +15,7 @@ import stat
 import subprocess
 import sys
 import time
+from xml.parsers.expat import ExpatError
 
 from covey.core.process import descendant, is_owned, query, service_key
 from covey.core.procfs import filesystem
@@ -106,13 +108,19 @@ def _boot_report(root, receipt):
         if is_login_mode
         else 'PID-1 hook takes effect at the next platform restart; standalone watchdog is temporary'
     )
-    report = {'status': 'ready' if hosted else 'degraded',
+    # The command the watchdog starts the Manager with, checked on its own: a fresh heartbeat says the watchdog runs, not that
+    # what it would start can run. One that cannot (or cannot be told to) leaves the hosting degraded, never said to start it.
+    problem = doctor_baseline.boot_command_problem(config.get('command')) if Path(path).is_file() else f'{path} 不存在'
+    report = {'status': 'ready' if hosted and not problem else 'degraded',
               'registered': registered,
               'active_pid1_hook': active, 'login_hook': login if by_login else None, 'watchdog': health,
               'new_init_since_install': bool(config.get('installed_init_identity')
                                             and config['installed_init_identity'] != init_identity()),
               'reboot_verified': receipt.get('reboot_verified', False),
-              'reason': None if hosted else degraded_reason}
+              'reason': (f'boot.json command cannot start the Manager: {problem}; write the boot config again and run doctor again'
+                         if problem else None if hosted else degraded_reason)}
+    if problem:
+        report['command_problem'] = problem
     if is_login_mode:
         report['mode'] = 'login-watchdog'
     return report
@@ -324,27 +332,45 @@ def release_in(command, homes) -> tuple:
     return '', ''
 
 
+def boot_command(receipt) -> tuple:
+    """(the command the hosting in the receipt starts the Manager with after a reboot, the file it is read from): its
+    ``config`` boot.json's ``command``, or launchd's plist's ProgramArguments (it is written with the entry, service/launchd.py);
+    (None, '') for other hosting, the command None for a file that cannot be read."""
+    config, plist = receipt.get('config'), receipt.get('plist') if receipt.get('mode') == 'launchd' else None
+    path = config or plist
+    if not isinstance(path, str) or not path:
+        return None, ''
+    if config:
+        found = read_json(Path(path), {})
+        return (found.get('command') if isinstance(found, dict) else None), path
+    try:
+        found = plistlib.loads(Path(path).read_bytes())
+    except (OSError, ValueError, ExpatError):
+        return None, path
+    return (found.get('ProgramArguments') if isinstance(found, dict) else None), path
+
+
 def lag_row(root, manager, running):
-    """The Manager's release and the boot config's (the hosting receipt's ``config`` boot.json) when they are none of the
-    running Bridges' (``running``: [{id, home, release, ready}], ready as the whole report found it, events and permissions
-    too): a deploy replaces the Bridge alone, so the Manager it found keeps running, and a boot config written before
-    starts that one again after a reboot. A release is a data home's ``releases/<folder>``, told apart by both (``manager_home``
-    or ``boot_home`` when not the Bridges' home); which is newer cannot be told from a folder name (a rollback leaves the
-    Manager the newer one), so they are only said to differ.
-    ``target``, the release to bring them to, only when every running Bridge is ready on one; ``bin``, its ``bin/``, only
-    when its installer and service scripts are there, else the summary gives no command. ``boot_mode`` (and
-    ``launchd_label``) from the receipt and ``boot_command`` ('ok' or 'invalid', when there is a boot.json) say how the
-    Manager can be restarted. None when nothing differs or nothing can be told. Said, never degraded."""
+    """The Manager's release and the boot config's (boot.json, or launchd's plist: service/doctor.py ``boot_command``) when
+    they are none of the running Bridges' (``running``: [{id, home, release, ready}], ready as the whole report found it,
+    events and permissions too): a deploy replaces the Bridge alone, so the Manager it found keeps running, and a boot config
+    written before starts that one again after a reboot. A release is a data home's ``releases/<folder>``, told apart by both
+    (``manager_home`` or ``boot_home`` when not the Bridges' home); which is newer cannot be told from a folder name (a
+    rollback leaves the Manager the newer one), so they are only said to differ. ``boot_config`` names the file the boot side
+    was read from; ``manager_unread`` that the Manager's command line could not be read, so its release is not known (never
+    taken for the boot config's). ``target``, the release to bring them to, only when every running Bridge is ready on one;
+    ``bin``, its ``bin/``, only when its installer and service scripts are there, else the summary gives no command.
+    ``boot_mode`` (and ``launchd_label``) from the receipt say how the Manager can be restarted. None when nothing differs or
+    nothing can be told. Said, never degraded."""
     known = {(one['home'], one['release']) for one in running if one['release']}
     if not known:
         return None
     homes = [*sorted({home for home, _ in known}), str(data_home_of({}, root))]
     receipt = read_json(root / 'boot-installation.json', {})
     receipt = receipt if isinstance(receipt, dict) else {}
-    path = receipt.get('config')
-    config = read_json(Path(path), {}) if isinstance(path, str) and path else None
-    command = config.get('command') if isinstance(config, dict) else None
-    found = {'manager': release_in(manager_argv(manager), homes), 'boot': release_in(command, homes)}
+    argv = manager_argv(manager)
+    command, config = boot_command(receipt)
+    found = {'manager': release_in(argv, homes), 'boot': release_in(command, homes)}
     # A release of another data home than the Bridges' (one of the same name too) carries that home, for the summary to say.
     differ = {}
     for key, (home, release) in found.items():
@@ -357,13 +383,12 @@ def lag_row(root, manager, running):
     bin_dir = Path(home) / 'releases' / target / 'bin'
     runnable = bool(target) and all((bin_dir / name).is_file() for name in ('covey_service_install.py', 'covey_service.py'))
     mode, label = receipt.get('mode'), receipt.get('label')
-    ok = isinstance(command, list) and bool(command) and all(isinstance(part, str) for part in command)
     return {'bridges': [{'id': each['id'], 'home': each['home'], 'release': each['release'], 'ready': each['ready']}
                         for each in running],
             'target': target, **({'bin': str(bin_dir)} if runnable else {}), **differ,
+            **({'boot_config': config} if 'boot' in differ else {}), **({'manager_unread': True} if argv is None else {}),
             **({'boot_mode': mode} if isinstance(mode, str) and mode else {}),
-            **({'launchd_label': label} if mode == 'launchd' and isinstance(label, str) and label else {}),
-            **({'boot_command': 'ok' if ok else 'invalid'} if config is not None else {})}
+            **({'launchd_label': label} if mode == 'launchd' and isinstance(label, str) and label else {})}
 
 
 def instances_row(root, manifests, now=None):
@@ -807,7 +832,7 @@ def main():
     args = parser.parse_args()
     root = args.root.expanduser().resolve()
     summary = args.summary or (not args.json and sys.stdout.isatty())
-    root_arg = '' if root == service_root().expanduser().resolve() else f' --root {root}'
+    root_arg = '' if root == service_root().expanduser().resolve() else f' --root {shlex.quote(str(root))}'
     try:
         report = diagnose(root, check_events=not args.skip_events, probe=args.probe_harnesses)
     except (OSError, ValueError, KeyError):

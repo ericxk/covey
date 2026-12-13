@@ -184,8 +184,10 @@ class MainAutoTests(unittest.TestCase):
         # A dev machine whose PID 1 loads no hook starts the watchdog from ~/.bashrc; doctor called that
         # "temporary until the next restart" for ever.
         self.root.mkdir(parents=True, exist_ok=True)
-        config, login = self.root / 'boot.json', self.root / 'bashrc'
-        config.write_text(json.dumps({'enabled': True, 'watchdog_seconds': 120}))
+        config, login, entry = self.root / 'boot.json', self.root / 'bashrc', self.root / 'covey_service.py'
+        entry.write_text('')
+        config.write_text(json.dumps({'enabled': True, 'watchdog_seconds': 120,
+                                      'command': [sys.executable, '-B', str(entry), '--root', str(self.root), 'run']}))
         receipt = {'mode': 'ext-pid1', 'hook': str(self.root / 'hook.pth'), 'config': str(config)}
         (self.root / 'boot-installation.json').write_text(json.dumps(receipt))
         standalone = {'mode': 'standalone', 'lag': 3, 'init_identity': None}
