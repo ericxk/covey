@@ -4,14 +4,15 @@
  *   侧栏筛选、正文 T 号转链和标签页恢复共用；第一页就带准确的更早数和索引总数，计数不随翻页变；
  * - 首份线上快照落地后低优先级预热，自动把所有更早 T 号并进 topicIndexStore，出错时有限退避重试、切回前台自动续拉；
  * - 专项更早成员钩子（useProjectCatalog）：按 project 拉这个专项的更早话题，切专项自动中止旧续载防串行；
- * - 按号直查（useCatalogNumber）：⌘K 输纯数字或 T 号时直接问这个号，不等预热。
+ * - 按号直查（useCatalogNumber）：⌘K 输纯数字或 T 号时直接问这个号，不等预热；
+ * - 话题掉出近期快照（adoptDroppedTopics）：先用上一份快照里的信息补成一行更早话题，再找服务端核实。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
-import { CATALOG_PAGE_DEFAULT, CATALOG_PAGE_MOST, type TopicCatalogPage, type TopicCatalogRow } from '@shared/api.interface';
+import { CATALOG_PAGE_DEFAULT, CATALOG_PAGE_MOST, type SnapshotTopic, type TopicCatalogPage, type TopicCatalogRow } from '@shared/api.interface';
 import { fetchCatalog, getServerDegraded, type Intent } from '@client/src/api/workbench';
 import { mergeCatalogRows } from '@client/src/data/catalogData';
-import { mergeCatalogTopicIndex } from '@client/src/lib/topicIndex';
+import { dropCatalogTopicIndex, mergeCatalogTopicIndex } from '@client/src/lib/topicIndex';
 
 const WARM_MAX_PAGES = 30;
 const WARM_YIELD_MS = 180;
@@ -38,6 +39,8 @@ export interface CatalogState {
   loadingMore: boolean;
   error: boolean;
   fetchedAt: number;
+  /** 掉出近期的话题补进来或核实完一次就加一：开着的专项页据此重读它缓存里的更早成员 */
+  droppedSeq: number;
 }
 
 const INITIAL: CatalogState = {
@@ -54,6 +57,7 @@ const INITIAL: CatalogState = {
   loadingMore: false,
   error: false,
   fetchedAt: 0,
+  droppedSeq: 0,
 };
 
 export const useCatalogStore = create<CatalogState>(() => INITIAL);
@@ -410,6 +414,15 @@ export function useProjectCatalog(projectKey: string | null | undefined, enabled
       });
   }, [key, next, loadingMore]);
 
+  // 话题掉出近期时改的是缓存（adoptDroppedTopics、verifyDropped），开着的专项页跟着重读：计数不先少一个再回来
+  const droppedSeq: number = useCatalogStore((s: CatalogState) => s.droppedSeq);
+  useEffect(() => {
+    const entry: ProjectCacheEntry | undefined = key && droppedSeq > 0 ? projectCatalogCache.get(key) : undefined;
+    if (!entry) return;
+    setRows(entry.rows);
+    setOlderTotal(entry.olderTotal);
+  }, [key, droppedSeq]);
+
   const retry = useCallback((): void => {
     setEpoch((n: number) => n + 1);
   }, []);
@@ -425,6 +438,106 @@ export function useProjectCatalog(projectKey: string | null | undefined, enabled
     loadMore,
     retry,
   };
+}
+
+/* 话题掉出近期快照（Covey 整理时删掉 30 天没动的、取回过的到期、老话题取消置顶）的那一刻，它已经是更早话题，但全局索引只拉
+ * older=1、页面加载时它还在近期，索引里没有它：外壳会把它开着的签当成已删关掉，话题页页头丢号和标题，正文 T 号断链，/topics
+ * 更早段少一条。所以先拿它上一份快照里的信息补成一行，再找服务端核实。 */
+
+/** 补进来、还没核实的行（key → 那一行） */
+const unverified = new Map<string, TopicCatalogRow>();
+let verifyRunning = false;
+
+/** 已缓存的专项更早成员跟着改：add 并进它所在的专项（原来没有才加一个数），gone 从缓存了它的专项拿掉（减一个数），
+ *  swap 换成服务端的行（只换缓存里本来有的，不动数） */
+function patchProjectCaches(change: { add?: readonly TopicCatalogRow[]; gone?: ReadonlySet<string>; swap?: readonly TopicCatalogRow[] }): void {
+  for (const [pk, entry] of projectCatalogCache) {
+    const had = new Set<string>(entry.rows.map((r: TopicCatalogRow) => r.key));
+    const gone: string[] = change.gone ? [...change.gone].filter((k: string) => had.has(k)) : [];
+    const add: TopicCatalogRow[] = (change.add ?? []).filter((r: TopicCatalogRow) => r.project_key === pk && !had.has(r.key));
+    const swap: TopicCatalogRow[] = (change.swap ?? []).filter((r: TopicCatalogRow) => had.has(r.key));
+    if (gone.length + add.length + swap.length === 0) continue;
+    const kept: TopicCatalogRow[] = gone.length ? entry.rows.filter((r: TopicCatalogRow) => !change.gone?.has(r.key)) : entry.rows;
+    const delta: number = add.length - gone.length;
+    projectCatalogCache.set(pk, {
+      ...entry,
+      rows: mergeCatalogRows(kept, [...add, ...swap]),
+      olderTotal: entry.olderTotal === null ? null : Math.max(0, entry.olderTotal + delta),
+    });
+  }
+}
+
+/**
+ * 近期快照换了一份（use-snapshot.ts 在更新 T 号表之前调）：上一份里有、这一份没有、索引里也没有的普通话题，用它在上一份里的
+ * 号、标题、专项、最后活动补成更早话题行，并进全局索引、T 号表和已缓存的专项，更早数跟着加；然后核实（verifyDropped）。
+ * 索引第一页还没到（到了自然带上它）、库里没有索引表、老服务端（不认 older，近期话题本来就在索引里）时不补。
+ */
+export function adoptDroppedTopics(prev: readonly SnapshotTopic[] | undefined, next: readonly SnapshotTopic[]): void {
+  const cur: CatalogState = useCatalogStore.getState();
+  if (!prev || prev === next || !cur.fetched || !cur.ready || cur.olderTotal === null) return;
+  const still = new Set<string>(next.map((t: SnapshotTopic) => t.key));
+  const rows: TopicCatalogRow[] = prev
+    .filter((t: SnapshotTopic) => t.kind === 'topic' && !still.has(t.key) && !cur.byKey.has(t.key))
+    .map((t: SnapshotTopic) => ({
+      key: t.key,
+      number: t.number,
+      title: t.title,
+      project_key: t.project_key,
+      essence: t.gist?.essence ?? '',
+      at: t.updated_at,
+      chat: t.chat?.key ?? '',
+    }));
+  if (rows.length === 0) return;
+  for (const r of rows) unverified.set(r.key, r);
+  mergeCatalogTopicIndex(rows);
+  const merged: TopicCatalogRow[] = mergeCatalogRows(cur.rows, rows);
+  patchProjectCaches({ add: rows });
+  useCatalogStore.setState({ rows: merged, byKey: toByKey(merged), olderTotal: cur.olderTotal + rows.length, droppedSeq: cur.droppedSeq + 1 });
+  void verifyDropped();
+}
+
+/** 核实补进来的行：先等在途的第一页（掉出去之前发的，不算数），再强制重拉一次，拿到服务端新的更早数，多数掉出去的话题也就在
+ *  这一页里换成了服务端的行；不在这一页的按号单查，查到就换成服务端的行，查不到（真删了，或又回到近期）就从索引、T 号表和专项
+ *  缓存里拿掉，外壳下一次清理就会关掉真删了的话题的签。第一页没拉成、没号、单查失败的先留着，等以后刷新索引 */
+async function verifyDropped(): Promise<void> {
+  if (verifyRunning) return;
+  verifyRunning = true;
+  try {
+    while (unverified.size > 0) {
+      const batch: TopicCatalogRow[] = [...unverified.values()];
+      unverified.clear();
+      if (firstPageFlight) await firstPageFlight;
+      await ensureCatalogFirstPage('prefetch', true);
+      if (useCatalogStore.getState().error) return;
+      const swapped: TopicCatalogRow[] = [];
+      const gone: TopicCatalogRow[] = [];
+      for (const row of batch) {
+        const now: TopicCatalogRow | undefined = useCatalogStore.getState().byKey.get(row.key);
+        if (now !== row) {
+          if (now) swapped.push(now);
+          continue;
+        }
+        if (row.number === null) continue;
+        const page: TopicCatalogPage | null = await fetchCatalog({ number: row.number, older: true, limit: CATALOG_PAGE_DEFAULT, intent: 'prefetch' })
+          // 单查失败先留着这一行（和以前全量索引时一样），等以后刷新索引
+          .catch(() => null);
+        if (!page) continue;
+        const found: TopicCatalogRow | undefined = page.rows.find((r: TopicCatalogRow) => r.key === row.key);
+        if (found) swapped.push(found);
+        else gone.push(row);
+      }
+      if (gone.length + swapped.length === 0) continue;
+      const st: CatalogState = useCatalogStore.getState();
+      const goneKeys = new Set<string>(gone.map((r: TopicCatalogRow) => r.key));
+      if (gone.length) dropCatalogTopicIndex(gone);
+      if (swapped.length) mergeCatalogTopicIndex(swapped);
+      const rows: TopicCatalogRow[] = mergeCatalogRows(st.rows.filter((r: TopicCatalogRow) => !goneKeys.has(r.key)), swapped);
+      patchProjectCaches({ gone: goneKeys, swap: swapped });
+      useCatalogStore.setState({ rows, byKey: toByKey(rows), droppedSeq: st.droppedSeq + 1 });
+    }
+  } finally {
+    verifyRunning = false;
+  }
 }
 
 interface NumberHit {

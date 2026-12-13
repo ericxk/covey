@@ -344,9 +344,12 @@ export class WorkbenchController {
     const cursor = before === undefined || before === '' ? null : catalogCursor(String(before));
     if (before !== undefined && before !== '' && !cursor) throw new BadRequestException('before 要是上一页给的 next');
     if (project !== undefined && (typeof project !== 'string' || project.length > 128)) throw new BadRequestException('project 不对');
-    if (older !== undefined && !['', '0', '1'].includes(String(older))) throw new BadRequestException('older 只能是 1 或 0');
-    const exact: number | null = intParam(number, 1, 999_999); // 话题号最多 6 位，同 shared/search.ts 的拆词
-    if (number !== undefined && number !== '' && exact === null) throw new BadRequestException('number 要是话题号（正整数）');
+    // 这两个只认原样的写法：重复给（数组）、older[]=1、0x0C、1e1、前面带空格、补零都不算，免得和页面以为的不一样
+    if (older !== undefined && !(typeof older === 'string' && /^[01]?$/u.test(older))) throw new BadRequestException('older 只能是 1 或 0');
+    const numberText: string = typeof number === 'string' ? number : '';
+    // 话题号最多 6 位，同 shared/search.ts 的拆词
+    if (number !== undefined && number !== '' && !/^[1-9]\d{0,5}$/u.test(numberText)) throw new BadRequestException('number 要是话题号（1 到 999999 的整数）');
+    const exact: number | null = numberText === '' ? null : Number(numberText);
     const page = {
       limit: intParam(limit, 1, CATALOG_PAGE_MOST) ?? CATALOG_PAGE_DEFAULT,
       before: exact === null ? cursor : null,

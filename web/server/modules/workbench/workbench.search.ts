@@ -39,10 +39,14 @@ const TURN_AT = sql.raw(`coalesce(case when jsonb_typeof(d.ended_at) = 'number' 
   case when jsonb_typeof(d.started_at) = 'number' then (d.started_at)::float8 end, extract(epoch from u._updated_at))`);
 /**
  * 一轮 data 里搜索要用的字段，一次取出：Agent 那一轮的 data 带执行过程，常有几 KB、压缩存在 TOAST 里，每读一个字段解一次压缩。
- * 原先判 merged 一次、算时刻两次，全表每行都解；改成正文先筛，只对中了的行解一次。data 写库时一定是对象（workbench.sync.service.ts）
+ * 原先判 merged 一次、算时刻两次，全表每行都解；改成正文先筛，只对中了的行解一次。
+ * jsonb_to_record 碰到不是对象的 data（JSON 的 null、数组、标量）会报错、整次搜索失败。写库时 data 一定是对象
+ * （workbench.sync.service.ts），还是挡一下：不是对象就当空对象。用 jsonpath 筛而不用 case when jsonb_typeof(...)，
+ * 是因为后者要多解一次压缩，仿真库上搜“12”慢 100 到 150 毫秒；jsonpath 要 Postgres 12 起
  */
 const TURN_FIELDS = sql.raw(`cross join lateral (select r.ended_at, r.started_at, r.merged
-          from jsonb_to_record(u.data) as r(ended_at jsonb, started_at jsonb, merged text) offset 0) d`);
+          from jsonb_to_record(coalesce(jsonb_path_query_first(u.data, 'strict $ ? (@.type() == "object")'), '{}'::jsonb))
+            as r(ended_at jsonb, started_at jsonb, merged text) offset 0) d`);
 const KIND = sql.raw(`coalesce(nullif(t.data->>'kind', ''), 'topic')`);
 /** 一个话题最多看几个（话题级的候选）；命中处前面留几个字、一共截几个字 */
 const TOPIC_ROWS = 80;

@@ -200,6 +200,27 @@ test('服务端搜索：会话多于 40 个时只给最新的 40 个、写明还
   }
 });
 
+test('服务端搜索：轮次 data 不是对象（JSON 的 null、数组、数字、字符串）也不报错，时刻退回写库时刻；merged 照样排除', async () => {
+  const { pg, ex, put } = await db();
+  try {
+    for (const k of ['k1', 'k2']) await put(`insert into topics(key, number, title, data, updated_at) values ($1, null, $2, '{}', $3)`, [k, `话题 ${k}`, NOW]);
+    const turn = (key, topicKey, seq, data) =>
+      put(`insert into turns(key, topic_key, seq, role, body, data) values ($1, $2, $3, 'agent', '怪数据', $4::jsonb)`, [key, topicKey, seq, data]);
+    await turn('n1', 'k1', 1, 'null');
+    await turn('n2', 'k1', 2, '[1, 2]');
+    await turn('n3', 'k1', 3, '7');
+    await turn('n4', 'k1', 4, '"x"');
+    await turn('n5', 'k1', 5, JSON.stringify({ ended_at: NOW + 5, merged: true }));
+    await turn('o1', 'k2', 1, JSON.stringify({ ended_at: NOW + 1 }));
+    const groups = Object.fromEntries((await new SearchReads(ex).search('怪数据')).groups.map((g) => [g.topic_key, g]));
+    assert.equal(groups.k1.count, 4, '四条非对象的照常搜到，merged 的照样排除');
+    assert.ok(groups.k1.hits.every((h) => Number.isFinite(h.at) && h.at > NOW), '非对象的时刻退回写库时刻');
+    assert.deepEqual(groups.k2.hits.map((h) => h.at), [NOW + 1], '对象 data 照旧取结束时刻');
+  } finally {
+    await pg.close();
+  }
+});
+
 test('负责人调度（v68）：服务端把轮次的 wake 原样交给页面，形状不对的丢掉', async () => {
   const { wakeOf } = await import('../server/modules/workbench/workbench.shapes.ts');
   assert.deepEqual(wakeOf({ why: '收件箱有新回执', text: '核验 T9', extra: 1 }), { why: '收件箱有新回执', text: '核验 T9' });

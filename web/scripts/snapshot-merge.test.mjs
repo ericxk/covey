@@ -303,6 +303,7 @@ test('离页中止保护：不监听 beforeunload（取消离页不锁死轮询�
     '@client/src/data/snapshotMerge': S,
     '@client/src/lib/syncMeta': { setSyncedAt: () => {} },
     '@client/src/lib/topicIndex': { syncTopicIndex: () => {} },
+    './use-catalog': { adoptDroppedTopics: () => {} },
     '@client/src/data/pendingOps': { overlaySnapshot: (d) => d, pendingOps: { reconcileSnapshot: () => {}, subscribeSnapshot: () => () => {}, snapshotOps: () => [] } },
     '@client/src/cv/unread': { overlayPendingRoomReads: (d) => d },
     '@client/src/lib/keepAlive': { usePaneActive: () => true },

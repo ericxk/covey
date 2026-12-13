@@ -10,6 +10,7 @@ import {
 } from '@client/src/data/snapshotMerge';
 import { setSyncedAt } from '@client/src/lib/syncMeta';
 import { syncTopicIndex } from '@client/src/lib/topicIndex';
+import { adoptDroppedTopics } from './use-catalog';
 import { overlaySnapshot, pendingOps, type PendingOp } from '@client/src/data/pendingOps';
 import { overlayPendingRoomReads } from '@client/src/cv/unread';
 import { usePaneActive } from '@client/src/lib/keepAlive';
@@ -295,6 +296,8 @@ export async function fetchSnapshotMerged(qc: QueryClient, intent: Intent = 'pol
   const { cursor: _cursor, ...data } = out;
   // 先用原始服务端快照驱动 pendingOps 收敛，再更新编号索引；视图叠加留到 useSnapshot 读取前执行
   pendingOps.reconcileSnapshot(data);
+  // 掉出近期的话题先补进更早话题索引，再换 T 号表的近期层：它的签、页头和正文 T 号一刻也不断
+  adoptDroppedTopics(prev?.topics, data.topics);
   syncTopicIndex(data.topics);
   return { ...data, synced_at: null };
 }

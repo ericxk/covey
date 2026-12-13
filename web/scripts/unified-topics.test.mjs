@@ -416,3 +416,106 @@ test('全局索引只拉更早（older=1）：第一页带准确更早数与索�
     clearCatalogTopicIndex();
   }
 });
+
+test('近期话题掉出快照（索引已拉齐、只有更早行）：先拿上一份快照补成更早行，签、页头、T 号和更早数都不断；核实后换成服务端的行，真删了的拿掉', async () => {
+  const mockSpec = 'mock:axios-for-backend-dropped';
+  let mockHandler = null;
+  globalThis.__TEST_AXIOS_BACKEND__ = (cfg) => mockHandler(cfg);
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '@lark-apaas/client-toolkit/utils/getAxiosForBackend') return { url: mockSpec, shortCircuit: true };
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === mockSpec) {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: 'export const axiosForBackend = Object.assign((cfg) => globalThis.__TEST_AXIOS_BACKEND__(cfg), { getUri: (c) => c.url });',
+        };
+      }
+      return nextLoad(url, context);
+    },
+  });
+  const { adoptDroppedTopics, startCatalogWarmup, useCatalogStore } = await import('../client/src/hooks/use-catalog.ts');
+  const reset = (extra = {}) => useCatalogStore.setState({
+    rows: [], byKey: new Map(), olderTotal: null, allTotal: null, next: null, ready: false, fetched: false, complete: false,
+    warmupStatus: 'idle', loading: false, loadingMore: false, error: false, fetchedAt: 0, droppedSeq: 0, ...extra,
+  });
+  const cat = (key, number, title, at, project_key = null) => ({ key, number, title, project_key, essence: '', at, chat: '' });
+  const snap = (key, number, title, updated_at, project_key = 'p1') => ({ key, number, title, kind: 'topic', project_key, updated_at });
+  // 近期快照：T10 留在近期；T11、T12、T13 这次掉出去。T11 服务端第一页就有，T13 不在第一页、按号查得到，T12 真删了（索引行也没了）
+  const prev = [snap('r-10', 10, '近期十', 9_000), snap('r-11', 11, '近期十一', 8_000), snap('r-12', 12, '近期十二', 7_900), snap('r-13', 13, '近期十三', 7_800)];
+  const next = [prev[0]];
+  let dropped = false;
+  const asked = [];
+  try {
+    mockHandler = async (config) => {
+      const p = { ...config.params };
+      asked.push(p);
+      let data;
+      if (p.number !== undefined) {
+        data = { rows: Number(p.number) === 13 ? [cat('r-13', 13, '服务端十三', 7_800, 'p1')] : [], next: null, total: 0, ready: true };
+      } else if (p.before) {
+        data = { rows: [cat('o-3', 3, '更早三', 1_000)], next: null, total: null, catalog_total: null, ready: true };
+      } else if (!dropped) {
+        data = { rows: [cat('o-1', 1, '更早一', 3_000), cat('o-2', 2, '更早二', 2_000)], next: 'c1', total: 3, catalog_total: 7, ready: true };
+      } else {
+        data = { rows: [cat('r-11', 11, '服务端十一', 8_000, 'p1'), cat('o-1', 1, '更早一', 3_000)], next: 'c2', total: 5, catalog_total: 6, ready: true };
+      }
+      return { status: 200, statusText: 'OK', headers: {}, config, data };
+    };
+    clearCatalogTopicIndex();
+    syncTopicIndex(prev);
+    reset();
+    startCatalogWarmup();
+    for (let i = 0; i < 80 && !useCatalogStore.getState().complete; i += 1) await new Promise((r) => setTimeout(r, 25));
+    assert.deepEqual([useCatalogStore.getState().complete, useCatalogStore.getState().olderTotal], [true, 3]);
+    asked.length = 0;
+
+    // 快照换代：先补行再换 T 号表近期层（use-snapshot.ts 的顺序）
+    dropped = true;
+    adoptDroppedTopics(prev, next);
+    syncTopicIndex(next);
+    const now = useCatalogStore.getState();
+    const snapKeys = new Set(next.map((t) => t.key));
+    const shellKeys = new Set([...snapKeys, ...now.byKey.keys()]);
+    assert.ok(['r-11', 'r-12', 'r-13'].every((k) => shellKeys.has(k)), '外壳清理标签时三个掉出去的话题都还算有效，签不关');
+    assert.deepEqual([now.byKey.get('r-11').number, now.byKey.get('r-11').title, now.byKey.get('r-11').project_key], [11, '近期十一', 'p1'], '话题页页头拿得到号和标题');
+    assert.equal(useTopicIndexStore.getState().byNumber.get(11), 'r-11', '正文 T11 仍然转链');
+    assert.equal(now.olderTotal, 6, '更早数跟着加 3');
+    assert.equal(countOlder(now.rows, snapKeys, now.olderTotal, now.complete), 6, '/topics 更早段多出这 3 个，不重复');
+    assert.equal(now.complete, true);
+
+    // 核实：强制重拉第一页（T11 换成服务端的行，拿到新的更早数 5），T12、T13 按号单查
+    for (let i = 0; i < 80 && useCatalogStore.getState().byKey.has('r-12'); i += 1) await new Promise((r) => setTimeout(r, 25));
+    const done = useCatalogStore.getState();
+    assert.equal(done.byKey.get('r-11').title, '服务端十一');
+    assert.equal(done.byKey.get('r-13').title, '服务端十三', '第一页没有的按号查到，换成服务端的行');
+    assert.equal(done.byKey.has('r-12'), false, '真删了的（按号查不到）从索引里拿掉，外壳下次清理就关它的签');
+    assert.equal(useTopicIndexStore.getState().byNumber.get(12), undefined, '真删了的 T12 不再转链');
+    assert.equal(useTopicIndexStore.getState().byNumber.get(13), 'r-13');
+    assert.deepEqual([done.olderTotal, done.allTotal, done.complete], [5, 6, true], '更早数换成服务端的，拉齐状态不丢');
+    assert.equal(countOlder(done.rows, snapKeys, done.olderTotal, done.complete), 5);
+    assert.deepEqual(asked.map((p) => (p.number !== undefined ? `number=${p.number}` : `first older=${p.older}`)), ['first older=1', 'number=12', 'number=13'],
+      '只重拉一次第一页，第一页已带回的 T11 不再单查');
+    assert.ok(asked.filter((p) => p.number !== undefined).every((p) => p.older === 1), '按号核实只认更早话题');
+
+    // 第一页还没到、老服务端（不认 older，近期话题本来就在索引里）时不补
+    reset({ fetched: true, ready: true, olderTotal: null, allTotal: 7 });
+    adoptDroppedTopics(prev, next);
+    assert.equal(useCatalogStore.getState().rows.length, 0);
+    reset();
+    adoptDroppedTopics(prev, next);
+    assert.equal(useCatalogStore.getState().rows.length, 0);
+
+    // 接线：快照落地时先补行、再换 T 号表近期层
+    assert.match(read('hooks/use-snapshot.ts'), /adoptDroppedTopics\(prev\?\.topics, data\.topics\);\s*syncTopicIndex\(data\.topics\);/u);
+    // 标签栏：不在快照里的话题签用索引行的号和标题，不露出话题 key
+    assert.match(read('cv/PaneTabBar.tsx'), /const older: TopicCatalogRow \| undefined = t \? undefined : catalogByKey\.get\(tb\.key\);/u);
+  } finally {
+    hooks.deregister();
+    delete globalThis.__TEST_AXIOS_BACKEND__;
+    clearCatalogTopicIndex();
+  }
+});

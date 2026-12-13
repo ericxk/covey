@@ -482,7 +482,7 @@ const Shell: React.FC = () => {
     }
   }, [desktop, loc.pathname, loc.search, loc.hash, navigate]);
   // 线上快照落地后双端统一清理已删除的话题/专项标签与失效的冷启恢复路径：
-  // 近期快照与全部话题索引里的老话题均视为有效，不静默关闭老话题签；
+  // 近期快照与全部话题索引里的老话题均视为有效，不静默关闭老话题签（全局索引只拉更早话题，开着时才掉出近期的由 adoptDroppedTopics 补进索引）；
   // 仅当全部索引真正拉齐（catalogComplete）时才解除保护，拉取未完成、接口暂未就绪、报错或预热放弃时照旧保签（真被删的话题交给话题页自身 404 处理）。
   useEffect(() => {
     if (!fetched || !data || (!data.topics.length && !data.projects.length)) return;

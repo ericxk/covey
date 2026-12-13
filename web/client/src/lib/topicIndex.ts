@@ -61,6 +61,19 @@ export function mergeCatalogTopicIndex(rows: readonly Pick<TopicCatalogRow, 'key
   publishIndex();
 }
 
+/** 从更早话题层拿掉这几行（核实后真删了、或又回到近期的话题）：只拿号还指着这个 key 的，别的话题占了这个号不动 */
+export function dropCatalogTopicIndex(rows: readonly Pick<TopicCatalogRow, 'key' | 'number'>[]): void {
+  let changed = false;
+  for (const r of rows) {
+    if (r.number === null || r.number === undefined || catalogByNum.get(r.number) !== r.key) continue;
+    catalogByNum.delete(r.number);
+    changed = true;
+  }
+  if (!changed) return;
+  catalogVersion += 1;
+  publishIndex();
+}
+
 /** 清空索引表中的更早话题层（测试重置用） */
 export function clearCatalogTopicIndex(): void {
   if (catalogByNum.size === 0 && catalogVersion === 0) return;

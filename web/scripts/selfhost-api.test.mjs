@@ -558,7 +558,11 @@ test('话题索引（v103）：Covey 推 catalog 条目，页面按最后活动�
   assert.deepEqual((await (await api('/api/catalog?number=2&project=p-cat', { cookie })).json()).rows.map((r) => r.key), ['cat-b']);
   assert.deepEqual((await (await api('/api/catalog?number=2&project=p-other', { cookie })).json()).rows, []);
   assert.deepEqual((await (await api('/api/catalog?number=99', { cookie })).json()).rows, []);
-  for (const bad of ['number=abc', 'number=0', 'number=1.5', 'older=yes']) assert.equal((await api(`/api/catalog?${bad}`, { cookie })).status, 400, bad);
+  // 只认原样的写法：数组、重复、十六进制、科学计数、带空格、补零、超 6 位都回 400
+  const badParams = ['number=abc', 'number=0', 'number=1.5', 'number=0x0C', 'number=1e1', 'number=%2012', 'number=12%20', 'number=012',
+    'number=1000000', 'number[]=12', 'number=12&number=12', 'older=yes', 'older=%201', 'older[]=1', 'older=1&older=1'];
+  for (const bad of badParams) assert.equal((await api(`/api/catalog?${bad}`, { cookie })).status, 400, bad);
+  assert.deepEqual((await (await api('/api/catalog?number=999999&older=0', { cookie })).json()).rows, [], '6 位号和 older=0 照收');
   assert.equal((await (await push({ deleted: [{ type: 'topic', key: 'cat-a', ver: 20 }] })).json()).deleted, 1);
   assert.equal((await api('/api/catalog?before=nope', { cookie })).status, 400);
   assert.equal((await api('/api/catalog')).status, 401);

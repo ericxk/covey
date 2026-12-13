@@ -31,9 +31,9 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import type { SnapshotProject, SnapshotResponse, SnapshotTopic, TopicCatalogRow } from '@shared/api.interface';
 import { SNAPSHOT_KEY } from '@client/src/hooks/query-shared';
-import { useSettings, useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
+import { useCatalogStore, useSettings, useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { useBrowserSnapshotLoaded, useBrowserTabHeaders } from '@client/src/hooks/use-browser';
 import { cancelPendingGo, clearIntent, intentProps } from '@client/src/lib/navIntent';
@@ -572,6 +572,8 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
     for (const t of snap?.topics ?? []) m.set(t.key, t);
     return m;
   }, [snap?.topics]);
+  // 不在快照里的话题签（开着时掉出近期的、点开的更早话题）用索引行的号和标题，不露出话题 key
+  const catalogByKey = useCatalogStore((s) => s.byKey);
 
   const projectMap = useMemo(() => {
     const m = new Map<string, SnapshotProject>();
@@ -1262,14 +1264,18 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
       };
     }
     const t: SnapshotTopic | undefined = topicMap.get(tb.key);
+    const older: TopicCatalogRow | undefined = t ? undefined : catalogByKey.get(tb.key);
     const v = t ? selectTopicView(t, { qKeys, live }) : null;
     const tone: ToneKey = v ? v.tone : 'idle';
     const grp: string = t?.chat ? groupTag(t) : '';
-    const title: string = t ? (grp ? `${grp} · ${t.title}` : t.title) : (tb.title ?? tb.key);
+    const title: string = t ? (grp ? `${grp} · ${t.title}` : t.title) : (older?.title || tb.title || tb.key);
+    let code: React.ReactNode = null;
+    if (t?.number) code = <TopicBadge number={t.number} className="wt-code" />;
+    else if (older?.number) code = <TopicBadge number={older.number} className="wt-code" />;
     return {
       label: title,
       lead: <Dot tone={tone} />,
-      code: t?.number ? <TopicBadge number={t.number} className="wt-code" /> : null,
+      code,
       extra: null,
       unread: Boolean(v?.unreadResult),
     };
