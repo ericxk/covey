@@ -4,7 +4,7 @@
  * - 抽签算法与 covey/core/report_motifs.py 逐位对齐（UTF-8 FNV-1a32 + mulberry32、近 10 次避重 + 同系列避重）；
  * - 文案筛选与填数与 covey/core/report_copy.py 同口径（四舍六入五成双、when 条件、降级隐藏项、日报日期称呼、中英数字空格）。
  */
-import { fixedHalfEven } from './usageReportStyle';
+import { MAX_SIGNATURE_LEN, fixedHalfEven, sanitizeSignature } from './usageReportStyle';
 
 export type UsageReportV2Period = 'daily' | 'weekly_7d';
 export type UsageReportV2ViewKey = 'daily' | 'daily_live' | 'weekly_7d';
@@ -350,6 +350,8 @@ export interface V2LocalReroll {
 }
 
 export const RECENT_MOTIF_LIMIT = 10;
+export const MAX_CUSTOM_NAME_LEN = MAX_SIGNATURE_LEN;
+export const CUSTOM_NAME_STORAGE_KEY = 'covey.usageReportV2.customName';
 const RECENT_STORAGE_KEY = 'covey.usageReportV2.recentMotifs';
 const OTHER_ENGINE = '其他引擎';
 const DUAL_SHARE = 0.3;
@@ -597,37 +599,39 @@ export function eligiblePosterLines(view: UsageReportV2View, bank: V2CopyBankDat
   }));
 }
 
-/** 选出当前这一期可用且已填数的全部发群配文 */
-export function eligibleShareCaptions(view: UsageReportV2View, bank: V2CopyBankData): UsageReportV2CaptionCopy[] {
-  const { facts, words } = factsWordsV2(view);
-  const rel = dayRelationOf(view);
-  const matched = bank.share_captions
-    .filter((entry) => entryFits(entry, [entry.text], view.period, facts, words))
-    .sort((a, b) => a.id.localeCompare(b.id));
-  const nonFallback = matched.filter((entry) => !isFallbackEntry(entry));
-  const pool = nonFallback.length > 0 ? nonFallback : matched;
-  return pool.map((entry) => ({
-    id: entry.id,
-    voice: entry.voice,
-    text: fillCopyV2(entry.text, words, rel),
-  }));
+/** 按自定义名字稳定生成 5×5 左右对称私章格子（与 covey/app/panels/report_view.py seal_of 同结构） */
+export function sealGridForName(name: string): string[] {
+  const hash = fnv1a32(`custom-seal|${name}`);
+  const bits = (hash & 0x7fff) === 0 ? 0x2b5a : hash;
+  const grid: string[] = [];
+  for (let row = 0; row < 5; row += 1) {
+    let half = '';
+    for (let col = 0; col < 3; col += 1) {
+      half += String((bits >> (row * 3 + col)) & 1);
+    }
+    grid.push(`${half}${half[1]}${half[0]}`);
+  }
+  return grid;
 }
 
-/** 零延迟轮换发群配文：严格避开眼前这一句，循环遍历全部可用句子 */
-export function nextShareCaption(
-  view: UsageReportV2View,
-  currentId: string | null,
-  bank: V2CopyBankData,
-): UsageReportV2CaptionCopy | null {
-  const pool = eligibleShareCaptions(view, bank);
-  if (pool.length === 0) return null;
-  if (!currentId) return pool[0];
-  const idx = pool.findIndex((item) => item.id === currentId);
-  if (idx < 0) {
-    const firstOther = pool.find((item) => item.id !== view.copy.caption?.id);
-    return firstOther ?? pool[0];
+export function loadCustomOwnerName(): string {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return '';
+    return sanitizeSignature(window.localStorage.getItem(CUSTOM_NAME_STORAGE_KEY));
+  } catch {
+    return '';
   }
-  return pool[(idx + 1) % pool.length];
+}
+
+export function saveCustomOwnerName(raw: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const clean = sanitizeSignature(raw);
+    if (clean) window.localStorage.setItem(CUSTOM_NAME_STORAGE_KEY, clean);
+    else window.localStorage.removeItem(CUSTOM_NAME_STORAGE_KEY);
+  } catch {
+    // 无痕浏览或受限 WebView 下忽略本地持久化失败，页面内实时生效不受影响
+  }
 }
 
 export function pushRecentMotif(recent: readonly string[], motifId: string, limit = RECENT_MOTIF_LIMIT): string[] {
@@ -718,22 +722,29 @@ export function rerollCardLocally(
   };
 }
 
-/** 按前端覆写（换一张 / 隐藏姓名）合成实际交给 CoveyReport.renderMotif 的视图对象 */
+/** 按前端覆写（换一张 / 自定义名字 / 隐藏姓名）合成实际交给 CoveyReport.renderMotif 的视图对象 */
 export function buildEffectiveV2View(
   base: UsageReportV2View,
   opts: {
     draw?: UsageReportV2Draw | null;
     poster?: UsageReportV2PosterCopy | null;
     hideName?: boolean;
+    customName?: string | null;
   },
 ): UsageReportV2View {
   const hide = Boolean(opts.hideName);
+  const custom = sanitizeSignature(opts.customName);
+  const effectiveName = hide ? '' : (custom || base.owner.name);
+  const effectiveSeal = !hide && custom && custom !== base.owner.name
+    ? { ...base.owner.seal, grid: sealGridForName(custom) }
+    : base.owner.seal;
   return {
     ...base,
     owner: {
       ...base.owner,
-      name: hide ? '' : base.owner.name,
+      name: effectiveName,
       hidden: hide,
+      seal: effectiveSeal,
     },
     draw: opts.draw ?? base.draw,
     copy: {

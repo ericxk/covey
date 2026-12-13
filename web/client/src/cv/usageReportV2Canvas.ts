@@ -170,38 +170,3 @@ export async function copyV2PngToClipboard(
     return 'failed';
   }
 }
-
-/** 一键复制纯文本发群配文（兼容不支持 Clipboard API 的受限 WebView，复制后还原焦点） */
-export async function copyTextToClipboard(text: string): Promise<boolean> {
-  const clean = text.trim();
-  if (!clean) return false;
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(clean);
-      return true;
-    } catch {
-      // 回退到离屏 textarea 复制
-    }
-  }
-  if (typeof document === 'undefined') return false;
-  const prevActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  const ta = document.createElement('textarea');
-  ta.value = clean;
-  ta.setAttribute('readonly', 'true');
-  ta.style.position = 'fixed';
-  ta.style.left = '-9999px';
-  document.body.appendChild(ta);
-  let ok = false;
-  try {
-    ta.focus();
-    ta.select();
-    ta.setSelectionRange(0, clean.length);
-    ok = document.execCommand('copy');
-  } catch {
-    ok = false;
-  } finally {
-    document.body.removeChild(ta);
-    prevActive?.focus({ preventScroll: true });
-  }
-  return ok;
-}

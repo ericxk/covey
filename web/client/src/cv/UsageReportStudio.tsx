@@ -1,46 +1,57 @@
 /**
  * 用量战报 v2.1（「设置 › 用量」页首）：
- * - 只保留 4 组极简控件：周期胶囊（日报含昨日收版/今日实时轻切｜近 7 天周报）、主图区与「发群配文」框、
- *   主按钮组（换一张 / 复制图片 / 保存高清图）、右下角「隐藏姓名」开关；
- * - 复用 covey/assets/usage_report/v2/ 全部 32 套共享 SVG 母题与 128 条文案库，首屏按服务端抽好的底稿绘制；
- *   本页「换一张」「换一句」用同源算法即时重抽（不写回服务端 picks.json），只记文案 id、刷新时按最新数字重填；
+ * - 极简控件：周期胶囊（日报含昨日收版/今日实时轻切｜近 7 天周报）、主图区、操作按钮组
+ *   （支持飞书时含「发到飞书」一键发本人私聊 + 保存高清图 / 复制图片 / 换一张）、自定义名字与「隐藏姓名」开关；
+ * - 复用 covey/assets/usage_report/v2/ 全部 32 套共享 SVG 母题与文案库，首屏按服务端抽好的底稿绘制；
+ *   本页「换一张」用同源算法即时重抽（不写回服务端 picks.json），只记文案 id、刷新时按最新数字重填；
  * - 后台刷新出错时保留当前画布并在原地给一行灰字提示；模板渲染异常打日志并展示独立错误态，不与零工时混用；
- * - 导出与复制按整图缩放像素校验 2 倍高清（1200 × 1640）非空白 PNG，缓存与 SVG 字符串绑定防隐藏姓名竞态，
+ * - 导出、复制与发到飞书均按整图缩放像素校验 2 倍高清（1200 × 1640）非空白 PNG，缓存与 SVG 字符串绑定防隐藏姓名或改名竞态，
  *   复制图片在点击同步栈内发起 clipboard.write 保活 Safari / iOS / 飞书内置浏览器手势。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
-  Check,
   Copy,
   Dices,
   Download,
   Maximize2,
   RefreshCw,
+  Send,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { useUsageReport } from '@client/src/hooks/use-workbench';
+import { uploadDone, uploadPart, uploadStart } from '@client/src/api/workbench';
+import { newOpId, useSettings, useUsageReport } from '@client/src/hooks/use-workbench';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogFullscreenContent } from '@/components/ui/dialog';
-import { Switch } from '@/components/ui/input';
+import { Input, Switch } from '@/components/ui/input';
 import { RouteCloseGuard } from '@/components/ui/portal';
 import { Segmented } from '@/components/ui/tabs';
 import { isDialogCoveredByHigherModal } from './avatarPicker';
+import { errorText } from './format';
+import { sendOp } from './sendOp';
 import { ZoomStage, type ZoomHandle } from './ZoomStage';
 import rawMotifCatalog from './usage-report/v2/motifs.json';
 import rawCopyBank from './usage-report/v2/copy_bank.json';
+import { MAX_SIGNATURE_LEN, sanitizeSignature } from './usageReportStyle';
+import {
+  buildUsageReportDmRequest,
+  canSendUsageReportToFeishu,
+  formatUsageReportDmOutcome,
+  uploadPngParts,
+} from './usageReportDm';
 import {
   activeViewKey,
   buildEffectiveV2View,
   eligiblePosterLines,
-  eligibleShareCaptions,
   extractV2Views,
+  loadCustomOwnerName,
   loadRecentMotifs,
-  nextShareCaption,
   pickInitialV2Selection,
   rerollCardLocally,
+  saveCustomOwnerName,
   saveRecentMotifs,
   v2ReportFilename,
   type MotifCatalogData,
@@ -53,7 +64,6 @@ import {
 import {
   V2_EXPORT_H,
   V2_EXPORT_W,
-  copyTextToClipboard,
   copyV2PngToClipboard,
   renderSvgToPngBlob,
   upscaleSvgForHiDpi,
@@ -76,9 +86,11 @@ const PERIOD_ITEMS: readonly { value: UsageReportV2Period; label: string }[] = [
 ];
 
 interface ActionNotice {
-  tone: 'ok' | 'warn';
+  tone: 'ok' | 'warn' | 'err';
   text: string;
 }
+
+type ExportBusyState = 'save' | 'copy' | 'feishu-upload' | 'feishu-wait' | null;
 
 interface ViewOverride {
   dateKey: string;
@@ -114,17 +126,19 @@ function useDelayedPending(active: boolean, ms = 180): boolean {
 }
 
 export const UsageReportStudio: React.FC = () => {
+  const qc = useQueryClient();
   const reportQ = useUsageReport();
+  const settingsQ = useSettings();
   const showLoading: boolean = useDelayedPending(reportQ.isLoading);
+  const canSendFeishu: boolean = canSendUsageReportToFeishu(settingsQ.data?.data);
 
   const views = useMemo(() => extractV2Views(reportQ.data), [reportQ.data]);
 
   const [tab, setTab] = useState<UsageReportV2Period>('daily');
   const [dailyLive, setDailyLive] = useState<boolean>(false);
   const [hideName, setHideName] = useState<boolean>(false);
+  const [customName, setCustomName] = useState<string>(() => loadCustomOwnerName());
   const [overrides, setOverrides] = useState<Partial<Record<UsageReportV2ViewKey, ViewOverride>>>({});
-  /** 只记选中的发群配文 id，后台今日实时刷新进来时按最新 baseView 重新填数 */
-  const [captionPickId, setCaptionPickId] = useState<string | null>(null);
   const [recentMotifs, setRecentMotifs] = useState<string[]>(() => loadRecentMotifs());
 
   const [svgUrl, setSvgUrl] = useState<string | null>(null);
@@ -132,12 +146,13 @@ export const UsageReportStudio: React.FC = () => {
   const [zoomed, setZoomed] = useState<boolean>(false);
   const [zoomScale, setZoomScale] = useState<number>(1);
   const [zoomUrl, setZoomUrl] = useState<string | null>(null);
-  const [exportBusy, setExportBusy] = useState<'save' | 'copy' | null>(null);
-  const [captionCopied, setCaptionCopied] = useState<boolean>(false);
+  const [exportBusy, setExportBusy] = useState<ExportBusyState>(null);
   const [notice, setNotice] = useState<ActionNotice | null>(null);
 
   const initialPickedRef = useRef<boolean>(false);
   const userPickedRef = useRef<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
+  const actionLockRef = useRef<boolean>(false);
   const readyBlobRef = useRef<CachedPng | null>(null);
   const activeSvgRef = useRef<string | null>(null);
   const svgUrlRef = useRef<string | null>(null);
@@ -145,7 +160,6 @@ export const UsageReportStudio: React.FC = () => {
   const zoomDlgRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef<ZoomHandle>(null);
   const noticeTimerRef = useRef<number | null>(null);
-  const captionTimerRef = useRef<number | null>(null);
 
   const closeZoom = useCallback(() => setZoomOpen(false), []);
 
@@ -158,13 +172,21 @@ export const UsageReportStudio: React.FC = () => {
 
   const flashNotice = useCallback((next: ActionNotice) => {
     setNotice(next);
-    if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
-    noticeTimerRef.current = window.setTimeout(() => setNotice(null), 5000);
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+    if (next.tone === 'ok') {
+      noticeTimerRef.current = window.setTimeout(() => setNotice(null), 6000);
+    }
   }, []);
 
-  useEffect(() => () => {
-    if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
-    if (captionTimerRef.current !== null) window.clearTimeout(captionTimerRef.current);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    };
   }, []);
 
   // 首次拿到 v2 三期视图时自动落到有工时的周期（优先昨日收版，其次今日实时或近 7 天周报）
@@ -189,6 +211,8 @@ export const UsageReportStudio: React.FC = () => {
     [baseView],
   );
 
+  const effectiveCustomName: string = useMemo(() => sanitizeSignature(customName), [customName]);
+
   const effectiveView: UsageReportV2View | null = useMemo(() => {
     if (!baseView) return null;
     const livePoster = activeOverride
@@ -200,8 +224,9 @@ export const UsageReportStudio: React.FC = () => {
       draw: activeOverride?.draw ?? null,
       poster: livePoster,
       hideName,
+      customName: effectiveCustomName,
     });
-  }, [baseView, activeOverride, posterPool, hideName]);
+  }, [baseView, activeOverride, posterPool, hideName, effectiveCustomName]);
 
   const hasHours: boolean = Boolean(effectiveView && effectiveView.metrics.hours > 0);
 
@@ -335,30 +360,10 @@ export const UsageReportStudio: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, [zoomOpen]);
 
-  // 发群配文池：优先展示后端预热短评（quip），「换一句」只记句子 id、每次渲染按最新 baseView 重填数字
-  const captionPool = useMemo(
-    () => (baseView && hasHours ? eligibleShareCaptions(baseView, COPY_BANK) : []),
-    [baseView, hasHours],
-  );
-  const pickedCaption = useMemo(
-    () => (captionPickId ? (captionPool.find((c) => c.id === captionPickId) ?? null) : null),
-    [captionPickId, captionPool],
-  );
-  const prewarmedQuip: string = baseView?.copy.quip?.text?.trim() ?? '';
-  const showingQuip: boolean = Boolean(!pickedCaption && prewarmedQuip);
-  const activeCaptionText: string = useMemo(() => {
-    if (!baseView || !hasHours) return '';
-    if (pickedCaption) return pickedCaption.text;
-    if (prewarmedQuip) return prewarmedQuip;
-    if (baseView.copy.caption?.text) return baseView.copy.caption.text;
-    return captionPool[0]?.text ?? '';
-  }, [baseView, hasHours, pickedCaption, prewarmedQuip, captionPool]);
-
-  const canRotateCaption: boolean = captionPool.length > (showingQuip ? 0 : 1);
-
-  const reportOutcome = useCallback((tone: 'ok' | 'warn', text: string, fromLightbox: boolean) => {
+  const reportOutcome = useCallback((tone: 'ok' | 'warn' | 'err', text: string, fromLightbox: boolean) => {
     if (fromLightbox) {
       if (tone === 'ok') toast.success(text);
+      else if (tone === 'err') toast.error(text);
       else toast.warning(text);
       return;
     }
@@ -368,49 +373,29 @@ export const UsageReportStudio: React.FC = () => {
   const handleSelectPeriod = (next: UsageReportV2Period): void => {
     userPickedRef.current = true;
     setTab(next);
-    setCaptionPickId(null);
-    setCaptionCopied(false);
     setNotice(null);
   };
 
   const handleSelectDailyLive = (live: boolean): void => {
     userPickedRef.current = true;
     setDailyLive(live);
-    setCaptionPickId(null);
-    setCaptionCopied(false);
     setNotice(null);
   };
 
-  const handleNextCaption = (): void => {
-    if (!baseView || !hasHours || captionPool.length === 0) return;
-    setCaptionCopied(false);
-    // 当前在展示预热短评时，首击进入文案库首句；轮完一圈后再回到预热短评
-    if (showingQuip) {
-      const first = captionPool.find((c) => c.text !== prewarmedQuip) ?? captionPool[0];
-      setCaptionPickId(first?.id ?? null);
-      return;
-    }
-    const curId = pickedCaption?.id ?? baseView.copy.caption?.id ?? null;
-    const next = nextShareCaption(baseView, curId, COPY_BANK);
-    if (!next) return;
-    if (prewarmedQuip && pickedCaption && captionPool.length > 0 && next.id === captionPool[0].id) {
-      setCaptionPickId(null);
-      return;
-    }
-    setCaptionPickId(next.id);
+  const handleCustomNameChange = (next: string): void => {
+    setCustomName(next);
+    saveCustomOwnerName(next);
   };
 
-  const handleCopyCaption = async (): Promise<void> => {
-    if (!activeCaptionText) return;
-    const ok = await copyTextToClipboard(activeCaptionText);
-    if (ok) {
-      setCaptionCopied(true);
-      if (captionTimerRef.current !== null) window.clearTimeout(captionTimerRef.current);
-      captionTimerRef.current = window.setTimeout(() => setCaptionCopied(false), 2200);
-      flashNotice({ tone: 'ok', text: '已复制发群配文，可直接粘贴发群' });
-    } else {
-      flashNotice({ tone: 'warn', text: '浏览器限制了自动复制，请长按或选中配文手动复制' });
-    }
+  const handleCustomNameBlur = (): void => {
+    const clean = sanitizeSignature(customName);
+    if (clean !== customName) setCustomName(clean);
+    saveCustomOwnerName(clean);
+  };
+
+  const handleClearCustomName = (): void => {
+    setCustomName('');
+    saveCustomOwnerName('');
   };
 
   const handleRerollCard = (): void => {
@@ -437,14 +422,15 @@ export const UsageReportStudio: React.FC = () => {
   };
 
   const handleSavePng = async (fromLightbox = false): Promise<void> => {
-    if (!effectiveView || !renderedPoster || exportBusy) return;
+    if (!effectiveView || !renderedPoster || actionLockRef.current) return;
     const targetSvg = renderedPoster.svg;
+    actionLockRef.current = true;
     setExportBusy('save');
     try {
       const cached = readyBlobRef.current?.svg === targetSvg ? readyBlobRef.current.blob : null;
       const blob = cached ?? (await renderSvgToPngBlob(targetSvg));
       if (!blob) {
-        reportOutcome('warn', '生成高清 PNG 没成功，请稍后重试', fromLightbox);
+        if (mountedRef.current) reportOutcome('warn', '生成高清 PNG 没成功，请稍后重试', fromLightbox);
         return;
       }
       if (activeSvgRef.current === targetSvg) {
@@ -456,19 +442,23 @@ export const UsageReportStudio: React.FC = () => {
       a.download = v2ReportFilename(effectiveView, renderedPoster.motifId);
       a.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 5000);
-      reportOutcome('ok', `已开始下载 2 倍高清图（${V2_EXPORT_W} × ${V2_EXPORT_H}）`, fromLightbox);
+      if (mountedRef.current) {
+        reportOutcome('ok', `已开始下载 2 倍高清图（${V2_EXPORT_W} × ${V2_EXPORT_H}）`, fromLightbox);
+      }
     } catch (err: unknown) {
       console.error('[UsageReportStudio] 保存高清 PNG 失败:', err);
-      reportOutcome('warn', '生成高清 PNG 没成功，请稍后重试', fromLightbox);
+      if (mountedRef.current) reportOutcome('warn', '生成高清 PNG 没成功，请稍后重试', fromLightbox);
     } finally {
-      setExportBusy(null);
+      actionLockRef.current = false;
+      if (mountedRef.current) setExportBusy(null);
     }
   };
 
   const handleCopyPng = async (fromLightbox = false): Promise<void> => {
-    if (!renderedPoster || exportBusy) return;
+    if (!renderedPoster || actionLockRef.current) return;
     const targetSvg = renderedPoster.svg;
     const prepared = readyBlobRef.current?.svg === targetSvg ? readyBlobRef.current.blob : null;
+    actionLockRef.current = true;
     setExportBusy('copy');
     try {
       // 同步进入 clipboard.write，不在 write 前 await，保活 Safari / iOS / 飞书 iOS 用户手势
@@ -481,6 +471,7 @@ export const UsageReportStudio: React.FC = () => {
         }),
         prepared,
       );
+      if (!mountedRef.current) return;
       if (status === 'copied') {
         reportOutcome('ok', '已复制 2 倍高清图，可直接粘贴发群', fromLightbox);
       } else if (status === 'denied') {
@@ -491,7 +482,56 @@ export const UsageReportStudio: React.FC = () => {
         reportOutcome('warn', '复制图片未成功，请重试或改用「保存高清图」', fromLightbox);
       }
     } finally {
-      setExportBusy(null);
+      actionLockRef.current = false;
+      if (mountedRef.current) setExportBusy(null);
+    }
+  };
+
+  const handleSendFeishu = async (fromLightbox = false): Promise<void> => {
+    if (!canSendFeishu || !effectiveView || !renderedPoster || actionLockRef.current) return;
+    const targetSvg = renderedPoster.svg;
+    const filename = v2ReportFilename(effectiveView, renderedPoster.motifId);
+    actionLockRef.current = true;
+    setExportBusy('feishu-upload');
+    setNotice(null);
+    try {
+      const cached = readyBlobRef.current?.svg === targetSvg ? readyBlobRef.current.blob : null;
+      const blob = cached ?? (await renderSvgToPngBlob(targetSvg));
+      if (!blob) {
+        if (mountedRef.current) reportOutcome('warn', '生成高清 PNG 没成功，请稍后重试', fromLightbox);
+        return;
+      }
+      if (activeSvgRef.current === targetSvg) {
+        readyBlobRef.current = { svg: targetSvg, blob };
+      }
+      const uploaded = await uploadPngParts(blob, filename, {
+        start: uploadStart,
+        part: uploadPart,
+        done: uploadDone,
+      });
+      const req = buildUsageReportDmRequest(newOpId(), uploaded);
+      const res = await sendOp(req, qc, () => {
+        if (mountedRef.current) setExportBusy('feishu-wait');
+      });
+      const outcome = formatUsageReportDmOutcome(res);
+      if (!mountedRef.current) {
+        if (outcome.tone === 'ok') toast.success(outcome.text);
+        else if (outcome.tone === 'err') toast.error(outcome.text);
+        else toast.warning(outcome.text);
+        return;
+      }
+      reportOutcome(outcome.tone, outcome.text, fromLightbox);
+    } catch (err: unknown) {
+      console.error('[UsageReportStudio] 发送战报到飞书失败:', err);
+      const msg = errorText(err) || '上传战报图没成功，请稍后重试';
+      if (!mountedRef.current) {
+        toast.error(msg);
+      } else {
+        reportOutcome('err', msg, fromLightbox);
+      }
+    } finally {
+      actionLockRef.current = false;
+      if (mountedRef.current) setExportBusy(null);
     }
   };
 
@@ -525,9 +565,9 @@ export const UsageReportStudio: React.FC = () => {
           <div className="ur-skel">
             <div className="ur-skel-poster" />
             <div className="ur-skel-desk">
-              <div className="ur-skel-line short" />
-              <div className="ur-skel-box" />
               <div className="ur-skel-line" />
+              <div className="ur-skel-line" />
+              <div className="ur-skel-line short" />
             </div>
           </div>
         ) : <div className="ur-skel-hold" />}
@@ -720,94 +760,156 @@ export const UsageReportStudio: React.FC = () => {
             </div>
           </div>
 
-          {/* 右侧工作区：配文框 + 主按钮组 + 右下角隐藏姓名 */}
+          {/* 右侧工作区：主按钮组 + 自定义名字与隐私开关 */}
           <div className="ur-desk">
-            {/* 第 2 组控件（右）：一键复制「发群配文」框 */}
-            <div className="ur-caption-box">
-              <div className="ur-caption-head">
-                <div className="ur-caption-title">
-                  <span>发群配文</span>
-                  {showingQuip ? <span className="short ur-quip-chip">鲜活短评</span> : null}
-                </div>
-                <button
-                  type="button"
-                  className="ur-inline-btn"
-                  disabled={!canRotateCaption}
-                  onClick={handleNextCaption}
-                >
-                  换一句
-                </button>
-              </div>
-              <p className="ur-caption-text" data-testid="ur-caption-text">
-                {activeCaptionText || '这一期没有匹配到发群配文。'}
-              </p>
-              <div className="ur-caption-foot">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={!activeCaptionText}
-                  onClick={() => void handleCopyCaption()}
-                  className="ur-caption-copy"
-                >
-                  {captionCopied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-                  {captionCopied ? '已复制配文' : '复制配文'}
-                </Button>
-              </div>
-            </div>
-
-            {/* 第 3 组控件：主按钮组（换一张 / 复制图片 / 保存高清图） */}
+            {/* 第 2 组控件（右）：操作按钮组（支持飞书时含发到飞书主钮，配保存/复制/换一张） */}
             <div className="ur-actions">
               <div className="ur-actions-row">
-                <Button
-                  variant="secondary"
-                  size="md"
-                  disabled={exportBusy !== null}
-                  onClick={handleRerollCard}
-                  className="ur-act-reroll"
-                >
-                  <Dices size={15} aria-hidden="true" />
-                  换一张
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="md"
-                  disabled={exportBusy !== null}
-                  onClick={() => void handleCopyPng(false)}
-                  className="ur-act-copy"
-                >
-                  <Copy size={15} aria-hidden="true" />
-                  {exportBusy === 'copy' ? '正在复制…' : '复制图片'}
-                </Button>
-                <Button
-                  variant="brand"
-                  size="lg"
-                  disabled={exportBusy !== null}
-                  onClick={() => void handleSavePng(false)}
-                  className="ur-act-save"
-                >
-                  <Download size={15} aria-hidden="true" />
-                  {exportBusy === 'save' ? '正在导出…' : '保存高清图'}
-                </Button>
+                {canSendFeishu ? (
+                  <>
+                    <Button
+                      variant="brand"
+                      size="lg"
+                      disabled={exportBusy !== null}
+                      onClick={() => void handleSendFeishu(false)}
+                      className="ur-act-primary ur-act-feishu"
+                      data-testid="ur-send-feishu"
+                    >
+                      <Send size={15} aria-hidden="true" />
+                      {exportBusy === 'feishu-upload'
+                        ? '上传中…'
+                        : exportBusy === 'feishu-wait'
+                          ? '发送中…'
+                          : '发到飞书'}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="md"
+                      disabled={exportBusy !== null}
+                      onClick={() => void handleSavePng(false)}
+                      className="ur-act-save"
+                    >
+                      <Download size={15} aria-hidden="true" />
+                      {exportBusy === 'save' ? '正在导出…' : '保存高清图'}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="md"
+                      disabled={exportBusy !== null}
+                      onClick={() => void handleCopyPng(false)}
+                      className="ur-act-copy"
+                    >
+                      <Copy size={15} aria-hidden="true" />
+                      {exportBusy === 'copy' ? '正在复制…' : '复制图片'}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="md"
+                      disabled={exportBusy !== null}
+                      onClick={handleRerollCard}
+                      className="ur-act-reroll ur-act-wide"
+                    >
+                      <Dices size={15} aria-hidden="true" />
+                      换一张
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <Button
+                      variant="secondary"
+                      size="md"
+                      disabled={exportBusy !== null}
+                      onClick={handleRerollCard}
+                      className="ur-act-reroll"
+                    >
+                      <Dices size={15} aria-hidden="true" />
+                      换一张
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="md"
+                      disabled={exportBusy !== null}
+                      onClick={() => void handleCopyPng(false)}
+                      className="ur-act-copy"
+                    >
+                      <Copy size={15} aria-hidden="true" />
+                      {exportBusy === 'copy' ? '正在复制…' : '复制图片'}
+                    </Button>
+                    <Button
+                      variant="brand"
+                      size="lg"
+                      disabled={exportBusy !== null}
+                      onClick={() => void handleSavePng(false)}
+                      className="ur-act-primary ur-act-save"
+                    >
+                      <Download size={15} aria-hidden="true" />
+                      {exportBusy === 'save' ? '正在导出…' : '保存高清图'}
+                    </Button>
+                  </>
+                )}
               </div>
               {notice ? (
-                <p className={`ur-notice ${notice.tone}`} role="status" aria-live="polite">
+                <p
+                  className={`ur-notice ${notice.tone}`}
+                  role={notice.tone === 'err' ? 'alert' : 'status'}
+                  aria-live="polite"
+                  data-testid="ur-notice"
+                >
                   {notice.text}
                 </p>
               ) : null}
             </div>
 
-            {/* 第 4 组控件：隐私偏好（「隐藏姓名」开关） */}
+            {/* 第 3 组控件：署名与隐私偏好（自定义名字 + 隐藏姓名开关） */}
             <div className="ur-desk-foot">
+              <div className="ur-name-field">
+                <div className="ur-name-head">
+                  <label className="ur-name-label" htmlFor="ur-custom-name-input">
+                    自定义名字
+                  </label>
+                  {customName ? (
+                    <button
+                      type="button"
+                      className="ur-inline-btn ur-name-clear"
+                      disabled={hideName || exportBusy !== null}
+                      onClick={handleClearCustomName}
+                      data-testid="ur-custom-name-clear"
+                    >
+                      恢复默认
+                    </button>
+                  ) : null}
+                </div>
+                <Input
+                  id="ur-custom-name-input"
+                  type="text"
+                  value={customName}
+                  maxLength={MAX_SIGNATURE_LEN}
+                  disabled={hideName || exportBusy !== null}
+                  placeholder={baseView.owner.name ? `默认：${baseView.owner.name}` : '输入想印在海报上的名字'}
+                  autoComplete="off"
+                  spellCheck={false}
+                  data-testid="ur-custom-name"
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => handleCustomNameChange(e.target.value)}
+                  onBlur={handleCustomNameBlur}
+                />
+                <span className="ur-name-desc">
+                  {hideName
+                    ? '已隐藏姓名，关闭下方开关后恢复显示'
+                    : `留空用默认名，最多 ${MAX_SIGNATURE_LEN} 字，实时更新署名与私章`}
+                </span>
+              </div>
+
               <label className="ur-hide-toggle">
                 <span className="ur-hide-copy">
                   <span className="ur-hide-label">隐藏姓名</span>
-                  <span className="ur-hide-desc">开启后隐去海报中的名字</span>
+                  <span className="ur-hide-desc">开启后隐去海报中的名字与仓库名</span>
                 </span>
                 <Switch
                   checked={hideName}
                   disabled={exportBusy !== null}
                   onCheckedChange={setHideName}
                   aria-label="隐藏姓名"
+                  data-testid="ur-hide-name"
                 />
               </label>
             </div>
@@ -877,6 +979,26 @@ export const UsageReportStudio: React.FC = () => {
               >
                 复原
               </button>
+              {canSendFeishu ? (
+                <button
+                  type="button"
+                  className="lbx-btn lbx-btn-txt lbx-ur-act"
+                  data-testid="ur-lbx-feishu"
+                  aria-label="发到飞书"
+                  title="发到飞书"
+                  disabled={!renderedPoster || exportBusy !== null}
+                  onClick={() => void handleSendFeishu(true)}
+                >
+                  <Send aria-hidden="true" />
+                  <span>
+                    {exportBusy === 'feishu-upload'
+                      ? '上传中…'
+                      : exportBusy === 'feishu-wait'
+                        ? '发送中…'
+                        : '发到飞书'}
+                  </span>
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="lbx-btn lbx-btn-txt lbx-ur-act"
@@ -918,7 +1040,7 @@ export const UsageReportStudio: React.FC = () => {
               ref={zoomRef}
               src={zoomUrl ?? svgUrl ?? ''}
               alt={`${baseView.label}高清战报`}
-              resetKey={`${viewKey}:${renderedPoster?.motifId ?? ''}:${effectiveView.draw.variant}:${hideName ? 1 : 0}`}
+              resetKey={`${viewKey}:${renderedPoster?.motifId ?? ''}:${effectiveView.draw.variant}:${hideName ? 1 : 0}:${effectiveView.owner.name}`}
               onZoomed={setZoomed}
               onScaleChange={setZoomScale}
               onBackdrop={closeZoom}

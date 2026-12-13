@@ -39,21 +39,33 @@ import {
   isCanvasReady,
 } from '../client/src/cv/usageReportCanvas.ts';
 import {
+  CUSTOM_NAME_STORAGE_KEY,
+  MAX_CUSTOM_NAME_LEN,
   RECENT_MOTIF_LIMIT,
   activeViewKey,
   buildEffectiveV2View,
   eligiblePosterLines,
-  eligibleShareCaptions,
   extractV2Views,
   factsWordsV2,
   fnv1a32,
+  loadCustomOwnerName,
   mulberry32,
-  nextShareCaption,
   pickInitialV2Selection,
   rerollCardLocally,
+  saveCustomOwnerName,
+  sealGridForName,
   v2ReportFilename,
   v2Seed,
 } from '../client/src/cv/usageReportV2.ts';
+import {
+  buildUsageReportDmRequest,
+  canSendUsageReportToFeishu,
+  formatUsageReportDmOutcome,
+  uploadPngParts,
+} from '../client/src/cv/usageReportDm.ts';
+import { USAGE_REPORT_PNG_MAX_BYTES } from '../shared/api.interface.ts';
+import { checkOutbox } from '../server/modules/workbench/workbench.outbox-check.ts';
+import { opLine, opWords } from '../client/src/cv/opWords.ts';
 import {
   V2_EXPORT_H,
   V2_EXPORT_W,
@@ -704,15 +716,207 @@ test('v2.1 共享母题镜像与 32 套渲染：与核心资产逐字节一致�
   assert.equal(hw.autonomy, '12');
   assert.equal(hw.pass_rate, '12.2%');
 
-  // 文案筛选与零延迟轮换
+  // 图上短句筛选与导出文件名
   assert.ok(factsWordsV2(daily).facts.hours === 42.6);
   assert.ok(eligiblePosterLines(daily, bank).length > 5);
-  const captions = eligibleShareCaptions(daily, bank);
-  assert.ok(captions.length > 5);
-  const nextCap = nextShareCaption(daily, captions[0].id, bank);
-  assert.ok(nextCap && nextCap.id !== captions[0].id);
   assert.equal(v2ReportFilename(daily, 'm06'), 'covey-用量战报-日报-2026-12-12-m06.png');
   assert.equal(v2ReportFilename(weekly, 'm31'), 'covey-用量战报-近7天周报-2026-12-12-m31.png');
+
+  // 自定义名字：留空沿用默认名与私章；填写后实时替换署名与私章并限长清洗；开启隐藏姓名统一隐去署名与仓库名，关闭后恢复
+  assert.equal(MAX_CUSTOM_NAME_LEN, MAX_SIGNATURE_LEN);
+  const unchanged = buildEffectiveV2View(daily, { customName: '   ', hideName: false });
+  assert.equal(unchanged.owner.name, daily.owner.name);
+  assert.equal(unchanged.owner.seal, daily.owner.seal);
+
+  const customGrid = sealGridForName('林远');
+  assert.equal(customGrid.length, 5);
+  for (const row of customGrid) {
+    assert.match(row, /^[01]{5}$/u);
+    assert.equal(row[0], row[4]);
+    assert.equal(row[1], row[3]);
+  }
+  const withCustom = buildEffectiveV2View(daily, { customName: '  林远 https://evil.test/x  ', hideName: false });
+  assert.equal(withCustom.owner.name, '林远');
+  assert.equal(withCustom.owner.hidden, false);
+  assert.deepEqual(withCustom.owner.seal.grid, customGrid);
+  const customM01 = renderV2Motif(withCustom);
+  assert.ok(customM01.includes('林远') && customM01.includes('>林<') && customM01.includes('>远<'), '自定义名须实时更新海报署名与文字私章');
+  const gridSealDaily = { ...daily, owner: { ...daily.owner, seal: { ...daily.owner.seal, shape: 'grid' } } };
+  const defaultGridSvg = renderV2Motif(buildEffectiveV2View(gridSealDaily, { customName: '', hideName: false }));
+  const customGridSvg = renderV2Motif(buildEffectiveV2View(gridSealDaily, { customName: '林远', hideName: false }));
+  assert.notEqual(customGridSvg, defaultGridSvg, 'grid 形状私章在填写自定义名后也须随名字实时更新');
+
+  // 超长名字按 20 码点清洗截断，不溢出
+  const overlong = buildEffectiveV2View(daily, { customName: '一二三四五六七八九十一二三四五六七八九十多余', hideName: false });
+  assert.equal([...overlong.owner.name].length, MAX_CUSTOM_NAME_LEN);
+
+  // 开启隐藏姓名时同时隐去自定义署名、恢复默认私章格子并脱敏主战场仓库名；关闭后恢复自定义名
+  const dailyWithRepo = {
+    ...daily,
+    metrics: {
+      ...daily.metrics,
+      battlefield: {
+        by: 'repo',
+        rows: [{ name: 'secret-core-repo', code: '仓库 A', share: 0.72 }],
+        unassigned: 0.28,
+        count: 1,
+        hardest: null,
+      },
+    },
+  };
+  for (const id of expectedMotifs) {
+    const hiddenCustom = buildEffectiveV2View(dailyWithRepo, {
+      draw: { ...daily.draw, motif: id },
+      customName: '林远',
+      hideName: true,
+    });
+    assert.equal(hiddenCustom.owner.name, '');
+    assert.equal(hiddenCustom.owner.hidden, true);
+    assert.equal(hiddenCustom.owner.seal, dailyWithRepo.owner.seal);
+    const svg = renderV2Motif(hiddenCustom);
+    assert.ok(!svg.includes('林远'), `${id} 开启隐藏姓名后仍残留自定义名`);
+    assert.ok(!svg.includes('secret-core-repo'), `${id} 开启隐藏姓名后仍泄漏真实仓库名`);
+  }
+  const restored = buildEffectiveV2View(dailyWithRepo, { customName: '林远', hideName: false });
+  assert.equal(restored.owner.name, '林远');
+  assert.equal(restored.owner.hidden, false);
+
+  // 自定义名字本地偏好存取（清洗持久化、清空删除键、隐私模式抛错不崩）
+  const origWin = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  try {
+    const bag = new Map();
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        localStorage: {
+          getItem: (k) => (bag.has(k) ? bag.get(k) : null),
+          setItem: (k, v) => bag.set(k, String(v)),
+          removeItem: (k) => bag.delete(k),
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+    assert.equal(loadCustomOwnerName(), '');
+    saveCustomOwnerName('  林远 /secret/path  ');
+    assert.equal(bag.get(CUSTOM_NAME_STORAGE_KEY), '林远');
+    assert.equal(loadCustomOwnerName(), '林远');
+    saveCustomOwnerName('   ');
+    assert.equal(bag.has(CUSTOM_NAME_STORAGE_KEY), false);
+    assert.equal(loadCustomOwnerName(), '');
+  } finally {
+    if (origWin) Object.defineProperty(globalThis, 'window', origWin);
+    else delete globalThis.window;
+  }
+});
+
+test('v104 发到飞书：ops 与 feishu_enabled 双条件门控、PNG 校验与分段上传、发件契约与回执提示', async () => {
+  // 1. 双条件门控
+  assert.equal(canSendUsageReportToFeishu(undefined), false);
+  assert.equal(canSendUsageReportToFeishu(null), false);
+  assert.equal(canSendUsageReportToFeishu({ ops: ['usage_report_dm'], feishu_enabled: false }), false);
+  assert.equal(canSendUsageReportToFeishu({ ops: ['usage_report_dm'] }), false);
+  assert.equal(canSendUsageReportToFeishu({ ops: ['settings'], feishu_enabled: true }), false);
+  assert.equal(canSendUsageReportToFeishu({ ops: ['settings', 'usage_report_dm'], feishu_enabled: true }), true);
+
+  // 2. 上传前校验：空文件、超过 10 MB、非 PNG 全部在客户端提前拦截
+  const neverApi = {
+    start: async () => { throw new Error('不应发起上传'); },
+    part: async () => { throw new Error('不应发起上传'); },
+    done: async () => { throw new Error('不应发起上传'); },
+  };
+  await assert.rejects(uploadPngParts(new Blob([], { type: 'image/png' }), 'a.png', neverApi), /为空/u);
+  await assert.rejects(uploadPngParts(new Blob(['jpg'], { type: 'image/jpeg' }), 'a.png', neverApi), /不是 PNG/u);
+  await assert.rejects(
+    uploadPngParts({ size: USAGE_REPORT_PNG_MAX_BYTES + 1, type: 'image/png', slice: () => new Blob() }, 'a.png', neverApi),
+    /超过 10 MB/u,
+  );
+
+  // 3. 分段上传 + 瞬时 502 自动重试 + 产出合法 usage_report_dm 发件请求（通过服务端 checkOutbox 契约校验）
+  const rawBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  const pngBlob = new Blob([rawBytes], { type: 'image/png' });
+  const uploadId = 'a'.repeat(32);
+  const calls = { start: [], parts: [], done: [] };
+  let flaky = true;
+  const fakeApi = {
+    start: async (body) => {
+      calls.start.push(body);
+      return { id: uploadId, parts: 2, part_bytes: 10 };
+    },
+    part: async (id, body) => {
+      if (body.n === 1 && flaky) {
+        flaky = false;
+        const err = new Error('502');
+        err.response = { status: 502, headers: { 'retry-after': '0' } };
+        throw err;
+      }
+      calls.parts.push({ id, ...body });
+    },
+    done: async (id) => {
+      calls.done.push(id);
+      return { id, name: 'covey-用量战报-日报-2026-12-13-m01.png', mime: 'image/png', size: rawBytes.length, extra: 'drop' };
+    },
+  };
+  const uploaded = await uploadPngParts(pngBlob, 'covey-用量战报-日报-2026-12-13-m01.png', fakeApi);
+  assert.deepEqual(calls.start, [{ name: 'covey-用量战报-日报-2026-12-13-m01.png', mime: 'image/png', size: rawBytes.length }]);
+  assert.equal(calls.parts.length, 2);
+  assert.deepEqual(calls.done, [uploadId]);
+  const rebuilt = Buffer.concat(calls.parts.map((p) => Buffer.from(p.data, 'base64')));
+  assert.deepEqual(new Uint8Array(rebuilt), rawBytes, '分段 base64 还原字节须与原 PNG 逐字节一致');
+  assert.deepEqual(uploaded, {
+    id: uploadId,
+    name: 'covey-用量战报-日报-2026-12-13-m01.png',
+    mime: 'image/png',
+    size: rawBytes.length,
+  });
+
+  const req = buildUsageReportDmRequest('dm-op-1', uploaded);
+  assert.equal('topic_key' in req, false);
+  assert.equal('project_key' in req, false);
+  assert.deepEqual(Object.keys(req.payload), ['files']);
+  checkOutbox('usage_report_dm', structuredClone(req.payload), req);
+
+  // 4. 400 客户端错误不重试
+  let startTries = 0;
+  await assert.rejects(
+    uploadPngParts(pngBlob, 'a.png', {
+      start: async () => {
+        startTries += 1;
+        const err = new Error('bad request');
+        err.response = { status: 400 };
+        throw err;
+      },
+      part: async () => undefined,
+      done: async () => uploaded,
+    }),
+    /bad request/u,
+  );
+  assert.equal(startTries, 1);
+
+  // 5. 回执格式化与 opWords 命名：成功提示已发私聊，failed 原样显示后端 message
+  assert.deepEqual(
+    formatUsageReportDmOutcome({ phase: 'done', message: '已发到你和机器人的飞书私聊' }),
+    { tone: 'ok', text: '已发到你和机器人的飞书私聊' },
+  );
+  assert.deepEqual(
+    formatUsageReportDmOutcome({ phase: 'done', message: '' }),
+    { tone: 'ok', text: '已发到你和机器人的飞书私聊' },
+  );
+  const exactErr = '还不知道你和机器人的飞书私聊，先在飞书里给机器人发一句话';
+  assert.deepEqual(
+    formatUsageReportDmOutcome({ phase: 'failed', message: exactErr }),
+    { tone: 'err', text: exactErr },
+  );
+  assert.deepEqual(
+    formatUsageReportDmOutcome({ phase: 'unsent', message: 'Network Error' }),
+    { tone: 'err', text: opWords('unsent', 'Network Error') },
+  );
+  assert.deepEqual(
+    formatUsageReportDmOutcome({ phase: 'timeout', message: '' }),
+    { tone: 'warn', text: opWords('timeout') },
+  );
+  assert.equal(opLine({ kind: 'usage_report_dm', payload: {}, state: 'new', message: '' }), '发战报到飞书：已发出，等 Covey 处理…');
+  assert.equal(opLine({ kind: 'usage_report_dm', payload: {}, state: 'done', message: '已发到你和机器人的飞书私聊' }), '已发到你和机器人的飞书私聊');
+  assert.equal(opLine({ kind: 'usage_report_dm', payload: {}, state: 'failed', message: '这个 Covey 没接飞书，发不了' }), '发战报到飞书：没办成：这个 Covey 没接飞书，发不了');
 });
 
 test('v2.1 高清导出校验与 WebKit 同步复制：全画布像素占比防误判、无 2D 上下文返回 false、点击同步触发 clipboard.write', async () => {
@@ -792,7 +996,7 @@ test('v2.1 高清导出校验与 WebKit 同步复制：全画布像素占比防�
   }
 });
 
-test('v2.1 源码与样式守卫：仅留 4 组极简控件、去旧表单与黑话、无 dangerouslySetInnerHTML、样式全进 @layer 且零裸 hex', () => {
+test('v2.1 源码与样式守卫：移除发群配文、接入自定义名字与发到飞书、去旧表单与黑话、无 dangerouslySetInnerHTML、样式全进 @layer 且零裸 hex', () => {
   const studio = fs.readFileSync(path.join(CV, 'UsageReportStudio.tsx'), 'utf8');
   const page = fs.readFileSync(path.join(CV, 'UsagePage.tsx'), 'utf8');
   const css = fs.readFileSync(path.join(CV, 'usageReport.css'), 'utf8');
@@ -801,13 +1005,23 @@ test('v2.1 源码与样式守卫：仅留 4 组极简控件、去旧表单与黑
   assert.match(studio, /昨日收版/u, '日报须支持昨日收版');
   assert.match(studio, /今日实时/u, '日报须支持今日实时轻切');
   assert.match(studio, /近 7 天周报/u, '须保留近 7 天周报周期');
-  assert.match(studio, /发群配文/u, '须保留一键复制发群配文框');
-  assert.match(studio, /换一句/u, '须保留发群配文换一句');
+  assert.doesNotMatch(studio, /发群配文|换一句|复制配文|ur-caption-box|captionPickId|eligibleShareCaptions|nextShareCaption/u, '右侧发群配文块与相关逻辑须彻底移除');
+  assert.doesNotMatch(css, /\.ur-caption-|\.ur-quip-chip/u, 'usageReport.css 不得残留发群配文样式');
   assert.match(studio, /换一张/u, '须保留换一张即时重抽');
   assert.match(studio, /复制图片/u, '须保留复制图片按钮');
   assert.match(studio, /保存高清图/u, '须保留保存高清图按钮');
+  assert.match(studio, /发到飞书/u, '须提供发到飞书按钮');
+  assert.match(studio, /canSendUsageReportToFeishu\(/u, '发到飞书按钮须走 ops 与 feishu_enabled 双条件判断');
+  assert.match(studio, /uploadPngParts\(/u, '发到飞书须经 /api/uploads 上传当前海报 PNG');
+  assert.match(studio, /buildUsageReportDmRequest\(/u, '发到飞书须构造合法 usage_report_dm 发件请求');
+  assert.match(studio, /sendOp\(/u, '发到飞书须经 sendOp 提交 /api/outbox 并跟进回执');
+  assert.match(studio, /formatUsageReportDmOutcome\(/u, '发到飞书回执须按统一口径展示成功与后端失败原话');
+  assert.match(studio, /actionLockRef\.current/u, '发送中与导出中须有同步防连点锁');
+  assert.match(studio, /自定义名字/u, '操作区须提供自定义名字输入框');
+  assert.match(studio, /data-testid="ur-custom-name"/u, '自定义名字输入框须有稳定 testid');
+  assert.match(studio, /loadCustomOwnerName\(\)/u, '自定义名字须从本地偏好恢复');
+  assert.match(studio, /saveCustomOwnerName\(/u, '自定义名字须写入本地偏好');
   assert.match(studio, /const \[hideName, setHideName\] = useState<boolean>\(false\)/u, '隐藏姓名开关须默认关闭（默认显示真名）');
-  assert.match(studio, /const \[captionPickId, setCaptionPickId\] = useState<string \| null>\(null\)/u, '发群配文须只存句子 id，随刷新用最新数据重填');
   assert.match(studio, /console\.error\(/u, '渲染出错须记日志，不得静默吞错');
   assert.match(studio, /这张战报没画出来/u, '渲染出错须有独立提示，不得与零工时混用');
   const canvasSrc = fs.readFileSync(path.join(CV, 'usageReportV2Canvas.ts'), 'utf8');
@@ -1014,8 +1228,8 @@ test('战报预览区放大、高分屏 SVG 2 倍升格与右侧分层布局守�
   const actionsRow = rulesByLayer.ui.get('.cv .ur-actions-row') || {};
   assert.equal(actionsRow.display, 'grid', '主按钮组须使用二维网格避免窄列挤断');
   assert.match(actionsRow['grid-template-columns'] || '', /repeat\(2,\s*minmax\(0,\s*1fr\)\)/u, '辅助按钮须两列等宽排布');
-  const saveBtn = rulesByLayer.ui.get('.cv .ur-act-save') || {};
-  assert.equal(saveBtn['grid-column'], '1 / -1', '主按钮「保存高清图」须独占整行突出主次');
+  const primaryBtn = rulesByLayer.ui.get('.cv .ur-act-primary') || {};
+  assert.equal(primaryBtn['grid-column'], '1 / -1', '主按钮（发到飞书 / 保存高清图）须独占整行突出主次');
 
   const deskFoot = rulesByLayer.ui.get('.cv .ur-desk-foot') || {};
   assert.notEqual(deskFoot['margin-top'], 'auto', '隐私开关行不得用 margin-top:auto 拉出底部大片空洞');
