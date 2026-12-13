@@ -27,6 +27,12 @@ import deploy  # noqa: E402
 OWNER = "ou_" + "0" * 30 + "aa"
 
 
+def ran_by_name(sql_calls: list, skip: int = 0) -> dict:
+    """迁移文件名 -> 跑它时发的那条 SQL：待跑的迁移按文件名顺序一条一个 +db-execute（前 skip 个已经跑过）。
+    按名字取，加了新迁移也不用改下标。"""
+    return dict(zip([p.name for p in deploy.migration_files()][skip:], sql_calls))
+
+
 class DeployTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="covey-deploy-test-"))
@@ -201,7 +207,7 @@ class DeployTest(unittest.TestCase):
         self.assertTrue(sql.rstrip().endswith("COMMIT;"))
         self.assertNotIn("<OWNER_UID>", sql)
         self.assertFalse([line for line in sql.splitlines() if line.lstrip().startswith("--")])
-        self.assertEqual(sql.count("100000000042"), 8 + 4 * 2)  # 8 条只读策略各 1 处，4 条读写策略 USING 和 WITH CHECK 各 1 处
+        self.assertEqual(sql.count("100000000042"), 9 + 4 * 2)  # 9 条只读策略各 1 处，4 条读写策略 USING 和 WITH CHECK 各 1 处
         self.assertEqual(sorted(f["tables"]), sorted(deploy.TABLES))
         self.assertEqual(f["env"], {"dev:COVEY_OWNER_USER_ID": "100000000042", "online:COVEY_OWNER_USER_ID": "100000000042"})
         self.assertEqual(f["scope"], {"scope": "specific", "targets": [{"type": "user", "id": OWNER}]})
@@ -566,10 +572,11 @@ class DeployTest(unittest.TestCase):
         # 已有 schema=True 但尚未登记 migrations_applied 的老部署，会自动按序执行全部幂等迁移并补齐 authenticated 读策略
         sql_calls = self.fake()["sql_calls"]
         self.assertEqual(len(sql_calls), len(deploy.migration_files()))
-        self.assertIn('CREATE POLICY "只有主人能看" ON sync_tombstones', sql_calls[-2])
-        self.assertIn('CREATE POLICY "只有主人能读写" ON room_read_state', sql_calls[-1])
-        self.assertIn("100000000042", sql_calls[-1])
-        self.assertNotIn("<OWNER_UID>", sql_calls[-1])
+        ran = ran_by_name(sql_calls)
+        self.assertIn('CREATE POLICY "只有主人能看" ON sync_tombstones', ran["20261206-sync-ver-tombstones-ended-at.sql"])
+        self.assertIn('CREATE POLICY "只有主人能读写" ON room_read_state', ran["20261208-t1661-room-split.sql"])
+        for sql in sql_calls:
+            self.assertNotIn("<OWNER_UID>", sql)
 
     def test_existing_web_key_with_restricted_scope_is_upgraded_to_scope_all_without_rotation(self):
         os.environ["FAKE_KEYS_INFOS"] = "1"
@@ -656,16 +663,19 @@ class DeployTest(unittest.TestCase):
         code, text = self.run_deploy("--yes", "--web-config", str(web_json))
         self.assertEqual(code, 0, text)
         sql_calls = self.fake()["sql_calls"]
-        self.assertEqual(len(sql_calls), 3)
-        self.assertIn("idx_topics_number", sql_calls[0])
-        self.assertIn("CREATE TABLE IF NOT EXISTS sync_tombstones", sql_calls[1])
-        self.assertIn("FOR SELECT TO authenticated", sql_calls[1])
-        self.assertIn("100000000042", sql_calls[1])
-        self.assertIn("CREATE TABLE IF NOT EXISTS room_read_state", sql_calls[2])
-        self.assertIn("idx_turns_feed_scopes", sql_calls[2])
-        self.assertIn("idx_turns_room_at", sql_calls[2])
-        self.assertIn("FOR ALL TO authenticated", sql_calls[2])
-        self.assertIn("100000000042", sql_calls[2])
+        self.assertEqual(len(sql_calls), len(deploy.migration_files()) - 2)
+        ran = ran_by_name(sql_calls, skip=2)
+        self.assertIn("idx_topics_number", ran["20261204-topic-number-index.sql"])
+        tombstones = ran["20261206-sync-ver-tombstones-ended-at.sql"]
+        self.assertIn("CREATE TABLE IF NOT EXISTS sync_tombstones", tombstones)
+        self.assertIn("FOR SELECT TO authenticated", tombstones)
+        self.assertIn("100000000042", tombstones)
+        room = ran["20261208-t1661-room-split.sql"]
+        self.assertIn("CREATE TABLE IF NOT EXISTS room_read_state", room)
+        self.assertIn("idx_turns_feed_scopes", room)
+        self.assertIn("idx_turns_room_at", room)
+        self.assertIn("FOR ALL TO authenticated", room)
+        self.assertIn("100000000042", room)
         self.assertEqual(self.fake()["migrated"], 25)
         state = json.loads((self.out / "miaoda-deploy.json").read_text(encoding="utf-8"))
         self.assertEqual(state["migrations_applied"], [p.name for p in deploy.migration_files()])
@@ -705,25 +715,28 @@ class DeployTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             deploy.step_schema(ctx, "100000000042")
         sql_calls = self.fake()["sql_calls"]
-        self.assertEqual(len(sql_calls), 3)
-        self.assertIn("idx_topics_number", sql_calls[0])
-        self.assertIn('CREATE POLICY "只有主人能看" ON sync_tombstones', sql_calls[1])
-        self.assertIn('CREATE POLICY "只有主人能读写" ON room_read_state', sql_calls[2])
-        self.assertIn("100000000042", sql_calls[2])
-        self.assertNotIn("<OWNER_UID>", sql_calls[2])
+        pending = len(deploy.migration_files()) - 2
+        self.assertEqual(len(sql_calls), pending)
+        ran = ran_by_name(sql_calls, skip=2)
+        self.assertIn("idx_topics_number", ran["20261204-topic-number-index.sql"])
+        self.assertIn('CREATE POLICY "只有主人能看" ON sync_tombstones', ran["20261206-sync-ver-tombstones-ended-at.sql"])
+        self.assertIn('CREATE POLICY "只有主人能读写" ON room_read_state', ran["20261208-t1661-room-split.sql"])
+        self.assertIn("100000000042", ran["20261208-t1661-room-split.sql"])
+        for sql in sql_calls:
+            self.assertNotIn("<OWNER_UID>", sql)
         self.assertEqual(self.fake()["migrated"], 25)
         self.assertEqual(ctx.state["migrations_applied"], [p.name for p in deploy.migration_files()])
 
         # 再跑一次不重复发 +db-execute
         with contextlib.redirect_stdout(io.StringIO()):
             deploy.step_schema(ctx, "100000000042")
-        self.assertEqual(len(self.fake()["sql_calls"]), 3)
+        self.assertEqual(len(self.fake()["sql_calls"]), pending)
 
         # --reapply-schema 在 schema=True 时仍重套完整 schema.sql
         ctx.args.reapply_schema = True
         with contextlib.redirect_stdout(io.StringIO()):
             deploy.step_schema(ctx, "100000000042")
-        self.assertEqual(len(self.fake()["sql_calls"]), 4)
+        self.assertEqual(len(self.fake()["sql_calls"]), pending + 1)
         self.assertEqual(self.fake()["sql_calls"][-1].count("CREATE TABLE IF NOT EXISTS"), len(deploy.TABLES))
 
         # 已有全部表但无 schema 标记时，同样按序执行全部迁移而不跳过
@@ -752,7 +765,8 @@ class DeployTest(unittest.TestCase):
         code, text = self.run_deploy("--yes")
         self.assertEqual(code, 0, text)
         self.assertEqual(len(self.fake()["sql_calls"]), len(deploy.migration_files()))
-        self.assertIn('CREATE POLICY "只有主人能读写" ON room_read_state', self.fake()["sql_calls"][-1])
+        room = ran_by_name(self.fake()["sql_calls"])["20261208-t1661-room-split.sql"]
+        self.assertIn('CREATE POLICY "只有主人能读写" ON room_read_state', room)
         self.assertEqual(self.fake()["migrated"], 25)
 
     def test_pending_migration_not_marked_applied_when_online_publish_fails_and_retries_cleanly(self):
@@ -1091,8 +1105,8 @@ class DeployTest(unittest.TestCase):
         sql = deploy.render_schema("100000000042")
         self.assertTrue(sql.startswith("BEGIN;"))
         self.assertTrue(sql.rstrip().endswith("COMMIT;"))
-        self.assertEqual(sql.count("CREATE TABLE IF NOT EXISTS"), 12)
-        self.assertEqual(sql.count("CREATE POLICY"), 24)
+        self.assertEqual(sql.count("CREATE TABLE IF NOT EXISTS"), 13)
+        self.assertEqual(sql.count("CREATE POLICY"), 26)
         self.assertNotIn("anon", sql)
         # 新建库一步到位，带上所有同步、统计、删除墓碑与分房水位索引
         for name in ("idx_turns_topic_seq", "idx_projects_touched", "idx_turns_relayed", "idx_turns_ended_at",
@@ -1100,7 +1114,7 @@ class DeployTest(unittest.TestCase):
                      "idx_topics_touched", "idx_turns_touched", "idx_topics_number", "idx_topics_latest_summary_null",
                      "idx_outbox_topic_seq", "idx_questions_topic_created",
                      "idx_sync_tombstones_deleted_at", "idx_sync_tombstones_topic",
-                     "idx_room_read_state_touched"):
+                     "idx_room_read_state_touched", "idx_topic_catalog_at", "idx_topic_catalog_project", "idx_topic_catalog_number"):
             self.assertIn(f"CREATE INDEX IF NOT EXISTS {name} ", sql)
         with self.assertRaises(deploy.StepFailed):
             deploy.render_schema("1' OR '1'='1")
@@ -1155,7 +1169,7 @@ class MigrationTest(unittest.TestCase):
                      "idx_collabs_touched", "idx_topics_number", "idx_topics_latest_summary_null",
                      "idx_outbox_topic_seq", "idx_questions_topic_created",
                      "idx_sync_tombstones_deleted_at", "idx_sync_tombstones_topic",
-                     "idx_room_read_state_touched"):
+                     "idx_room_read_state_touched", "idx_topic_catalog_at", "idx_topic_catalog_project", "idx_topic_catalog_number"):
             self.assertIn(f"CREATE INDEX IF NOT EXISTS {name} ", selfhost)
         self.assertIn("CREATE TABLE IF NOT EXISTS room_read_state", selfhost)
         for tbl in ("projects", "topics", "turns", "questions", "collabs"):

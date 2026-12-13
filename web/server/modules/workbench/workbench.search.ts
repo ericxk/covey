@@ -7,7 +7,8 @@
  *   进程内 PGlite 上，三个词从约 770 毫秒降到约 320 毫秒）。
  * - 话题：每个词都中号、标题、要点、专项名或群名，且至少一个词中在话题自己的号、标题、要点或群名上（只中专项名的算专项命中）。
  * - 专项：名字或目标里每个词都中（写成 T 号的不找专项）。
- * - 历史话题目录（settings 条目 topic_archive，超过 30 天、网页上已删的话题）：在这里按同一套说法筛，网页上还在的不重复列。
+ * - 网页上没有对话的老话题（archived）：v103 起查话题索引（topic_catalog 表，workbench.catalog.ts）里不在 topics 表的；
+ *   索引表没建或 Covey 还没推过时，退回读历史话题目录（settings 条目 topic_archive，旧 Covey 推的），按同一套说法筛，网页上还在的不重复列。
  * 不带 v=2 的旧页面照旧拿平铺的 SearchHit[]（legacyHits）。
  */
 import { sql, type SQL } from 'drizzle-orm';
@@ -27,6 +28,7 @@ import {
   type TopicKind,
 } from '@shared/api.interface';
 import { searchTerms, termsHitTopic, type SearchTerm } from '@shared/search';
+import { CatalogReads } from './workbench.catalog';
 import type { Executes } from './workbench.guard';
 import { arr, asRows, num, obj, safeJson, str } from './workbench.util';
 
@@ -100,9 +102,12 @@ export class SearchReads {
   /** 历史话题目录按 rev 留在内存里：rev 没变不再整行取 */
   private archive: { rev: string; rows: TopicArchiveRow[] } = { rev: '', rows: [] };
   private readonly db: Executes;
+  /** 话题索引（v103）：搜索里的老话题从它查；全部话题的分页列表也用它（workbench.query.service.ts） */
+  readonly catalog: CatalogReads;
 
   constructor(db: Executes) {
     this.db = db;
+    this.catalog = new CatalogReads(db);
   }
 
   /** v68：按会话聚合的搜索；aborted（页面已经不要这次了）为真时不再起后面的查询 */
@@ -115,14 +120,13 @@ export class SearchReads {
       this.turnRows(terms),
       (async () => {
         const topics: TopicRow[] = await this.topicRows(terms);
-        if (aborted()) return { topics, projects: [] as ProjectRow[], archived: [] as TopicArchiveRow[] };
+        if (aborted()) return { topics, projects: [] as ProjectRow[], archived: [] as SearchArchiveHit[] };
         const projects: ProjectRow[] = terms.some((t: SearchTerm) => t.code) ? [] : await this.projectRows(terms);
-        const archived: TopicArchiveRow[] = await this.archiveRows(terms);
+        const archived: SearchArchiveHit[] = await this.oldTopics(terms);
         return { topics, projects, archived };
       })(),
     ]);
     const groups: SearchGroup[] = this.merge(terms, turnRows, side.topics);
-    const live: Set<string> = await this.liveKeys(side.archived.map((r: TopicArchiveRow) => r.key));
     return {
       ...empty,
       groups: groups.slice(0, SEARCH_GROUPS_MOST),
@@ -140,11 +144,20 @@ export class SearchReads {
           at: num(p.at),
         }),
       ),
-      archived: side.archived
-        .filter((r: TopicArchiveRow) => !live.has(r.key))
-        .slice(0, SEARCH_ARCHIVE_MOST)
-        .map((r: TopicArchiveRow): SearchArchiveHit => ({ ...r })),
+      archived: side.archived,
     };
+  }
+
+  /** 网页上没有对话的老话题里中的：先查话题索引（v103）；索引表没建或还没有行时退回历史话题目录（旧 Covey），网页上还在的不列 */
+  private async oldTopics(terms: SearchTerm[]): Promise<SearchArchiveHit[]> {
+    const found: SearchArchiveHit[] | null = await this.catalog.search(terms, SEARCH_ARCHIVE_MOST);
+    if (found) return found;
+    const rows: TopicArchiveRow[] = await this.archiveRows(terms);
+    const live: Set<string> = await this.liveKeys(rows.map((r: TopicArchiveRow) => r.key));
+    return rows
+      .filter((r: TopicArchiveRow) => !live.has(r.key))
+      .slice(0, SEARCH_ARCHIVE_MOST)
+      .map((r: TopicArchiveRow): SearchArchiveHit => ({ ...r }));
   }
 
   /** 旧页面（不带 v=2）：平铺成以前的 SearchHit[]，号对上的、话题级命中的在前（seq 为 null），再是命中的轮次，各自新的在前 */

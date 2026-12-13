@@ -22,7 +22,7 @@ from covey.app.butler import butler_asks
 from covey.app.butler.butler_handoff import MERGED
 from covey.app.panels import bg_commands, owner_ledger, pins, revisits as revisit_rules
 from covey.app.turns import live, worker_failover
-from covey.app.web import web_images, web_pairing, web_room, web_said, web_session, web_switch, web_turns
+from covey.app.web import web_catalog, web_images, web_pairing, web_room, web_said, web_session, web_switch, web_turns
 from covey.app.project import project_lead, project_loop
 from covey.app.proxy import owner_send
 from covey.cards.owner_send import PICKS as DRAFT_PICKS
@@ -1203,6 +1203,10 @@ class Collector:
         # The topics a full pass left off the page (older than TOPIC_DAYS, not pinned nor fetched): topic id -> its last job's time,
         # for the 历史话题目录 (app/web/web_sync.py push_archive). Set when a pass starts.
         self.archived = {}
+        # The 话题索引's topics (data contract v103, app/web/web_catalog.py members): topic id -> Member, every one this pass read
+        # jobs of or found archived, set when a pass starts; ``catalog_whole``: the groups shown were known then, so a row the page
+        # has of a topic not in it may go (app/web/web_sync.py push_catalog).
+        self.catalog, self.catalog_whole = {}, False
 
     # What the two collectors share, as attributes of each.
     stuck = property(lambda self: self.shared.stuck, lambda self, value: setattr(self.shared, "stuck", value))
@@ -1650,10 +1654,12 @@ class Collector:
                 with self.shared.lock:
                     self.shared.chat_of.update({topic: group for topic in found})
                 jobs.update({topic: records_ for topic, records_ in found.items() if topic not in jobs})
+            elsewhere = set()  # Those of them in a channel plugin's chat: on the page while fetched, never in the 话题索引.
             for topic in self.fetched:  # A 直答话题 opened outside the owner's chats that the page fetched: read in its own chat.
                 outside = "" if topic in jobs else self.outside_of(topic)
                 if outside:
                     jobs[topic] = topic_window(state, topic, chat_id=outside)
+                    elsewhere.add(topic)
             # A pinned topic stays on the page however long it has been quiet (置顶, core/topic_pins.py), and so does one the page
             # fetched back: not only the TOPIC_DAYS ones. Daily job archiving keeps their newest TURNS_KEPT in jobs/; one whose jobs
             # all left before it was pinned or fetched has them read where they are (topic_window), none moved back.
@@ -1664,13 +1670,20 @@ class Collector:
             self.pass_left = [topic for topic, records_ in jobs.items()
                               if topic in skip or topic in self.pinned or topic in self.fetched or self.recent(records_, now)]
             kept = set(self.pass_left)
-            self.archived = {topic: max((epoch_seconds(record.get("updated_at")) or 0 for record in records_), default=0)
-                             for topic, records_ in jobs.items() if topic not in kept}
+            last = {topic: max((epoch_seconds(record.get("updated_at")) or 0 for record in records_), default=0)
+                    for topic, records_ in jobs.items()}
+            self.archived = {topic: at for topic, at in last.items() if topic not in kept}
             # One quiet a month whose records all went to jobs/archive/ is in none of the readings of jobs/ above: the 历史话题目录
             # lists it all the same, from the archive's manifests, so the page finds it and 取回 brings it back.
-            for topic, (chat_id, at) in job_archive.topics_of(state, {chat, *self.scope}).items():
+            shelved = job_archive.topics_of(state, {chat, *self.scope})
+            for topic, (chat_id, at) in shelved.items():
                 if topic not in jobs and not is_butler_topic(topic, chat_id) and not collab.is_channel(topic):
                     self.archived[topic] = at
+            # 话题索引 (data contract v103): every one of them has a row, recent or older (app/web/web_catalog.py).
+            with self.shared.lock:
+                where = {**{topic: chat_id for topic, (chat_id, _) in shelved.items()}, **self.shared.chat_of}
+            self.catalog = web_catalog.members(last, self.archived, elsewhere, where, self.scope)
+            self.catalog_whole = self.shared.scope_known
             self.deletable = None if self.shared.scope_known else {("topic", topic) for topic in (*jobs, *self.archived)}
             # The topics only that pass looks at: once it ends they are forgotten as pushed, so the next pass does not delete them.
             self.backfill_extra = {("topic", topic) for topic in jobs if topic not in self.pass_left} if backfill else set()

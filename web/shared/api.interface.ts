@@ -4,7 +4,7 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 102;
+export const CONTRACT_VERSION = 103;
 
 /** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；artifact_fetch（v88）：按需打开一轮的某个产物（payload 是 job_id、key 或旧轮次的 name、mode），Covey 按任务自己的产物清单反查文件、经回执 data 返回 ArtifactFetchResult，见 ArtifactFetchPayload；im_assist（v93）：聊天区的只读 AI 辅助（群或话题摘要、帮拟回复草稿），payload 是页面手上已有的几条消息正文，Covey 用辅助模型答一次、经回执 data 返回 ImAssistResult，不写任何记录、不调插件写接口，见 ImAssistPayload；browser_op（v94）：网页签对话题页面的操作（看进度续约、接管、交还附言、回答确认、点击按键整段发字），要 topic_key，见 BrowserOpPayload；topic_autonomy（v102）：话题单独的托管设置，要 topic_key，见 TopicAutonomyPayload；project_autonomy（v102）：专项单独的托管设置，要 project_key，见 ProjectAutonomyPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
 export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist', 'browser_op', 'topic_autonomy', 'project_autonomy'] as const;
@@ -13,8 +13,9 @@ export const isOutboxKind = (v: string): v is OutboxKind =>
   (OUTBOX_KINDS as readonly string[]).includes(v);
 
 /** collab（v31）：一次协作（多参与者的往返），见 CollabView。
- * login（自托管，T653）：用户在飞书对一个网页登录请求点了允许或拒绝，key 是请求 id，data 是 `{decision: 'approved' | 'denied', decided_at}`；妙搭模式没有这张表，收到就跳过 */
-export const SYNC_TYPES = ['project', 'topic', 'turn', 'question', 'settings', 'collab', 'login'] as const;
+ * login（自托管，T653）：用户在飞书对一个网页登录请求点了允许或拒绝，key 是请求 id，data 是 `{decision: 'approved' | 'denied', decided_at}`；妙搭模式没有这张表，收到就跳过。
+ * catalog（v103）：话题索引的一行，key 是话题 key，data 见 TopicCatalogRow（不带 key）；存进 topic_catalog 表，不进快照；表还没建时跳过 */
+export const SYNC_TYPES = ['project', 'topic', 'turn', 'question', 'settings', 'collab', 'login', 'catalog'] as const;
 export type SyncType = (typeof SYNC_TYPES)[number];
 export const isSyncType = (v: string): v is SyncType =>
   (SYNC_TYPES as readonly string[]).includes(v);
@@ -2072,7 +2073,7 @@ export interface SearchProjectHit {
   fields: Array<'title' | 'goal'>;
   at: number;
 }
-/** 历史话题目录里命中的（超过 30 天、网页上没有对话了）：打开时发 topic_fetch 取回 */
+/** 网页上没有对话了的老话题里命中的（v103 起查话题索引里不在 topics 表的，旧 Covey 是历史话题目录）：打开时发 topic_fetch 取回 */
 export interface SearchArchiveHit {
   key: string;
   number: number | null;
@@ -2095,7 +2096,32 @@ export const SEARCH_TURNS_SHOWN = 3;
 export const SEARCH_PROJECTS_MOST = 12;
 export const SEARCH_ARCHIVE_MOST = 20;
 
-/** v68：历史话题目录（settings 条目 topic_archive）：Covey 不再推的老话题，一行一个，新的在前；cut 是超出上限没放进来的个数 */
+/** v103：话题索引（同步类型 catalog，topic_catalog 表）：私聊和展示中的群里每个跑过任务的话题一行，近期和更早的都有，不含管家、咨询通道、
+ *  代答和专项负责人。project_key 没归专项是 null；essence 是要点，最多 120 字（超了以“…”结尾）；at 是最后一个任务的时间（秒）；
+ *  chat 是群话题的群 key（同快照里群的 key），私聊为空串 */
+export interface TopicCatalogRow {
+  key: string;
+  number: number | null;
+  title: string;
+  project_key: string | null;
+  essence: string;
+  at: number;
+  chat: string;
+}
+/** GET /api/catalog（v103）：话题索引按最后活动新的在前分页。next 是下一页的游标（原样放进 before），没有下一页是 null；
+ *  total 只有第一页（不带 before）给：一共几行（带 project 时是这个专项的）；ready 为假是网页库里还没有 topic_catalog 表
+ *  （妙搭还没跑这次的迁移），这时 rows 为空、total 为 null */
+export interface TopicCatalogPage {
+  rows: TopicCatalogRow[];
+  next: string | null;
+  total: number | null;
+  ready: boolean;
+}
+export const CATALOG_PAGE_DEFAULT = 50;
+export const CATALOG_PAGE_MOST = 200;
+
+/** v68：历史话题目录（settings 条目 topic_archive）：Covey 不再推的老话题，一行一个，新的在前；cut 是超出上限没放进来的个数。
+ *  v103 起 Covey 只推给没到 v103 的网页（弃用预告见 docs/compat.md）；搜索先查话题索引，索引表空或没建时才读它 */
 export interface TopicArchiveRow {
   key: string;
   number: number | null;
@@ -2460,6 +2486,8 @@ export interface SyncUpsertResponse {
   web_build?: number;
   /** v92：最近 3 分钟还来取快照、比这一版旧的构建有几个（没刷新的旧标签页按版本数，不是标签页数） */
   stale_tabs?: number;
+  /** v103：这批带了话题索引条目或删除、但库里还没有 topic_catalog 表（妙搭还没跑迁移），这些都跳过了没写；Covey 先别当它们推到了 */
+  catalog_missing?: boolean;
 }
 /** v44：服务端的上限（upsert、images/have 的响应里带）。Covey 照它放大一批和一张图；数都按字节 */
 export interface SyncLimits {

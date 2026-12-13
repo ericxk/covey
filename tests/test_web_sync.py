@@ -70,6 +70,7 @@ class Web:
         self.contract = None  # A number: a page that says its data contract version in every answer (the handshake); None: an older one.
         self.max_seq = None  # True: a page that says its outbox's highest seq on /sync/inbox; a number: says that one; None: an older one.
         self.refused_keys = set()  # Keys of items or deletions the page refuses: a batch with one of them is refused whole (400).
+        self.catalog_table = True  # False: a v103 page whose database has no topic_catalog table yet: it says ``catalog_missing``.
         self.server = LoopbackServer(self.handle, "web-fake").__enter__()
         test.addCleanup(self.server.__exit__)
 
@@ -87,6 +88,9 @@ class Web:
             self.upserts.append(json.loads(body))
             if self.limits is not None:
                 answer["limits"] = self.limits
+            if not self.catalog_table and any(each.get("type") == "catalog" for part in ("items", "deleted")
+                                              for each in self.upserts[-1].get(part) or ()):
+                answer["catalog_missing"] = True
         elif handler.path.startswith("/sync/inbox"):
             after = int(handler.path.split("after=")[1].split("&")[0])
             skip = {int(seq) for seq in handler.path.split("skip=")[1].split("&")[0].split(",")} \
@@ -305,7 +309,9 @@ class ContractTest(WebCase):
         from covey.app.web import web_plugins
         from covey.app.web.web_settings import page_ops
 
-        self.assertEqual(web_sync.CONTRACT_VERSION, 102)
+        self.assertEqual(web_sync.CONTRACT_VERSION, 103)
+        self.assertEqual(web_sync.CATALOG_FROM, 103)
+        self.assertIn("catalog", web_sync.TYPES)
         self.assertEqual(web_sync.LEDGER_FROM, 98)
         self.assertEqual(web_sync.REPORT_FROM, 99)
         self.assertEqual(web_sync.BROWSER_FROM, 94)

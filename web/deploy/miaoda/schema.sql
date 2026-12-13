@@ -1,4 +1,4 @@
--- 网页工作台的 12 张表（妙搭全栈应用的库）。由 deploy.py 执行，不要手工改了再执行。
+-- 网页工作台的 13 张表（妙搭全栈应用的库）。由 deploy.py 执行，不要手工改了再执行。
 --
 -- 谁能看：
 --   service_role（应用服务端：Covey 经开放接口推数据、取发件箱，网页 /api 背后的系统账号）全权；
@@ -248,6 +248,27 @@ CREATE TABLE IF NOT EXISTS room_read_state (
 COMMENT ON TABLE room_read_state IS '网页分房阅读水位（纯管家、各方向负责人、全部动态），用于电脑与手机跨端同步未读分界线与计数';
 CREATE INDEX IF NOT EXISTS idx_room_read_state_touched ON room_read_state(_updated_at);
 
+CREATE TABLE IF NOT EXISTS topic_catalog (
+  key varchar(128) PRIMARY KEY,
+  number integer,
+  title text NOT NULL DEFAULT '',
+  project_key varchar(128),
+  essence text NOT NULL DEFAULT '',
+  at double precision NOT NULL DEFAULT 0,
+  chat text NOT NULL DEFAULT '',
+  rev varchar(64) NOT NULL DEFAULT '',
+  ver bigint NOT NULL DEFAULT 0,
+  data jsonb NOT NULL DEFAULT '{}'::jsonb,
+  _created_at TIMESTAMP(3) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  _created_by user_profile DEFAULT (CASE WHEN current_setting('app.user_id', TRUE) = '' THEN NULL ELSE concat('(', current_setting('app.user_id', TRUE), ')')::user_profile END),
+  _updated_at TIMESTAMP(3) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  _updated_by user_profile DEFAULT (CASE WHEN current_setting('app.user_id', TRUE) = '' THEN NULL ELSE concat('(', current_setting('app.user_id', TRUE), ')')::user_profile END)
+);
+COMMENT ON TABLE topic_catalog IS 'Covey 推来的话题索引（数据约定 v103）：每个话题一行，近期和更早的都有，网页的全部话题列表和搜索老话题用';
+CREATE INDEX IF NOT EXISTS idx_topic_catalog_at ON topic_catalog(at DESC, key DESC);
+CREATE INDEX IF NOT EXISTS idx_topic_catalog_project ON topic_catalog(project_key, at DESC, key DESC);
+CREATE INDEX IF NOT EXISTS idx_topic_catalog_number ON topic_catalog(number);
+
 ALTER TABLE projects ENABLE ROW LEVEL SECURITY;
 ALTER TABLE topics ENABLE ROW LEVEL SECURITY;
 ALTER TABLE turns ENABLE ROW LEVEL SECURITY;
@@ -260,6 +281,7 @@ ALTER TABLE upload_parts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE collabs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_tombstones ENABLE ROW LEVEL SECURITY;
 ALTER TABLE room_read_state ENABLE ROW LEVEL SECURITY;
+ALTER TABLE topic_catalog ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS service_role_bypass_policy ON projects;
 DROP POLICY IF EXISTS service_role_bypass_policy ON topics;
@@ -273,6 +295,7 @@ DROP POLICY IF EXISTS service_role_bypass_policy ON upload_parts;
 DROP POLICY IF EXISTS service_role_bypass_policy ON collabs;
 DROP POLICY IF EXISTS service_role_bypass_policy ON sync_tombstones;
 DROP POLICY IF EXISTS service_role_bypass_policy ON room_read_state;
+DROP POLICY IF EXISTS service_role_bypass_policy ON topic_catalog;
 CREATE POLICY service_role_bypass_policy ON projects TO service_role USING (true);
 CREATE POLICY service_role_bypass_policy ON topics TO service_role USING (true);
 CREATE POLICY service_role_bypass_policy ON turns TO service_role USING (true);
@@ -285,6 +308,7 @@ CREATE POLICY service_role_bypass_policy ON upload_parts TO service_role USING (
 CREATE POLICY service_role_bypass_policy ON collabs TO service_role USING (true);
 CREATE POLICY service_role_bypass_policy ON sync_tombstones TO service_role USING (true);
 CREATE POLICY service_role_bypass_policy ON room_read_state TO service_role USING (true);
+CREATE POLICY service_role_bypass_policy ON topic_catalog TO service_role USING (true);
 
 DROP POLICY IF EXISTS "只有主人能看" ON projects;
 DROP POLICY IF EXISTS "只有主人能看" ON topics;
@@ -294,6 +318,7 @@ DROP POLICY IF EXISTS "只有主人能看" ON sync_state;
 DROP POLICY IF EXISTS "只有主人能看" ON images;
 DROP POLICY IF EXISTS "只有主人能看" ON collabs;
 DROP POLICY IF EXISTS "只有主人能看" ON sync_tombstones;
+DROP POLICY IF EXISTS "只有主人能看" ON topic_catalog;
 DROP POLICY IF EXISTS "只有主人能读写" ON outbox;
 DROP POLICY IF EXISTS "只有主人能读写" ON uploads;
 DROP POLICY IF EXISTS "只有主人能读写" ON upload_parts;
@@ -306,6 +331,7 @@ CREATE POLICY "只有主人能看" ON sync_state AS PERMISSIVE FOR SELECT TO aut
 CREATE POLICY "只有主人能看" ON images AS PERMISSIVE FOR SELECT TO authenticated USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>');
 CREATE POLICY "只有主人能看" ON collabs AS PERMISSIVE FOR SELECT TO authenticated USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>');
 CREATE POLICY "只有主人能看" ON sync_tombstones AS PERMISSIVE FOR SELECT TO authenticated USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>');
+CREATE POLICY "只有主人能看" ON topic_catalog AS PERMISSIVE FOR SELECT TO authenticated USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>');
 CREATE POLICY "只有主人能读写" ON outbox AS PERMISSIVE FOR ALL TO authenticated
   USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>') WITH CHECK (current_setting('app.user_id', TRUE) = '<OWNER_UID>');
 CREATE POLICY "只有主人能读写" ON uploads AS PERMISSIVE FOR ALL TO authenticated

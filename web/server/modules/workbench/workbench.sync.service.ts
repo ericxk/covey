@@ -53,7 +53,9 @@ const NOTE_SAVE_OUTBOX_CLEAN_MS = 10 * 60_000;
 /** 历史 turns.room_at 与 topics.latest_summary 懒回填节流间隔（毫秒） */
 const BACKFILL_STEP_MS = 2_000;
 /** 整批写的类型和先后：话题先于轮次（话题的 last_seq 先删掉推丢了的旧轮次，再写新的轮次） */
-const BATCH_ORDER: SyncType[] = ['project', 'topic', 'turn', 'question', 'collab'];
+const BATCH_ORDER: SyncType[] = ['project', 'topic', 'turn', 'question', 'collab', 'catalog'];
+/** v103：topic_catalog 表还没建（妙搭还没跑迁移）时，隔多久再试一次写（毫秒）：迁移跑完不用重启服务 */
+const CATALOG_RETRY_MS = 10 * 60_000;
 
 interface WrittenRow {
   key: string;
@@ -116,6 +118,7 @@ function checkItems(items: SyncItem[]): void {
       throw new BadRequestException('每条要有合法的 type 和 key');
     }
     if (it.type === 'settings' && !isSettingsKey(it.key)) throw new BadRequestException('settings 的 key 不合法（设置键、memory:* 或 plugin:* 键）');
+    if (it.type === 'catalog' && it.key.length > 128) throw new BadRequestException('catalog 的 key 是话题 key，最长 128 字');
   }
 }
 
@@ -141,6 +144,9 @@ export class WorkbenchSyncService {
   private readonly logger = new Logger(WorkbenchSyncService.name);
   /** 还没建 collabs 表时只记一次（协作条目跳过，别的照常收） */
   private noCollabTable = false;
+  /** v103：发现 topic_catalog 表还没建的时刻（毫秒，0 是没发现过）：CATALOG_RETRY_MS 内话题索引条目和删除都跳过，过了再试；日志只记第一次 */
+  private catalogMissingAt = 0;
+  private catalogMissingLogged = false;
   /** 还没建 sync_tombstones 表时只记一次（删除照常执行，墓碑写入与清理降级跳过） */
   private noTombstoneTable = false;
   /** 老库还没加 ver 列（42703）时只记一次（自动退回按 rev 写入、裁剪与删除，不整站 500） */
@@ -215,7 +221,8 @@ export class WorkbenchSyncService {
     if (removed > 0 || wrote.snap) void this.maybeCleanTombstones();
     void this.maybeBackfillRoomAt();
     void this.maybeBackfillLatestSummary();
-    return { ok: true, upserted: wrote.n, skipped: items.length - wrote.n, deleted: removed };
+    const catalogMissing: boolean = this.catalogSkipped() && [...items, ...deleted].some((it) => it?.type === 'catalog');
+    return { ok: true, upserted: wrote.n, skipped: items.length - wrote.n, deleted: removed, ...(catalogMissing ? { catalog_missing: true } : {}) };
   }
 
   /**
@@ -325,6 +332,7 @@ export class WorkbenchSyncService {
    *  老库缺少 ver 列时（this.noVerColumn）平滑退回纯 rev 写入。
    *  compat: old Bridge without ver (excluded.ver = 0) falls back to rev comparison; retire after v76 rollout (docs/compat.md). */
   private async batchWrite(type: SyncType, list: SyncItem[]): Promise<number> {
+    if (type === 'catalog') return this.catalogWrite(list);
     const rows = (pick: (it: SyncItem, d: Record<string, unknown>, ver: number) => Record<string, unknown>): string =>
       JSON.stringify(list.map((it: SyncItem) => pick(it, obj(it.data), verOf(it.ver))));
     const alive = (entity: SyncType): ReturnType<typeof sql> => (
@@ -816,6 +824,7 @@ export class WorkbenchSyncService {
     const ver: number = verOf(it.ver);
     if (it.type === 'settings') return this.writeSettings(it.key, rev, ver, d);
     if (it.type === 'login') return this.loginDecide(it.key, str(d.decision));
+    if (it.type === 'catalog') return this.catalogWrite([it]);
     const verSql = sqlBigInt(ver);
     const json: string = JSON.stringify(d);
     const runOnce = async (): Promise<number> => {
@@ -1047,6 +1056,75 @@ export class WorkbenchSyncService {
     }
   }
 
+  /**
+   * v103：话题索引的一批行（整批写和逐条写都走这里；topic_catalog 是新表，一定有 ver 列，老库缺 ver 列时也照这样写）。
+   * 按单调 ver 防旧写覆盖，rev 相同只抬 ver；不进快照、不写墓碑（只有 Covey 全量那一个线程按先后写和删）。
+   * 表还没建（新网页先上、妙搭库还没迁）：这批跳过、只记一次日志，同一批别的条目照常写，CATALOG_RETRY_MS 后再试
+   */
+  private async catalogWrite(list: SyncItem[]): Promise<number> {
+    if (this.catalogSkipped()) return 0;
+    const rows: string = JSON.stringify(list.map((it: SyncItem) => {
+      const d: Record<string, unknown> = obj(it.data);
+      const n: number = num(d.number);
+      return {
+        key: it.key, number: Number.isInteger(n) && n > 0 && n <= 2147483647 ? n : null, title: str(d.title),
+        project_key: str(d.project_key) || null, essence: str(d.essence), at: num(d.at), chat: str(d.chat),
+        rev: str(it.rev), ver: verOf(it.ver), data: d,
+      };
+    }));
+    try {
+      return await this.write(sql`with src as (
+          select x.key, x.number, x.title, x.project_key, x.essence, x.at, x.chat, x.rev, x.ver, x.data
+          from jsonb_to_recordset(${rows}::jsonb)
+            as x(key text, number integer, title text, project_key text, essence text, at double precision, chat text, rev text, ver bigint, data jsonb)
+        ), bumped as (
+          update topic_catalog t set ver = greatest(t.ver, x.ver)
+          from src x
+          where t.key = x.key and x.ver > t.ver and x.rev <> '' and t.rev = x.rev
+          returning t.key
+        )
+        insert into topic_catalog(key, number, title, project_key, essence, at, chat, rev, ver, data)
+        select x.key, x.number, x.title, x.project_key, x.essence, x.at, x.chat, x.rev, x.ver, x.data
+        from src x
+        where not exists (select 1 from bumped b where b.key = x.key)
+        order by x.key
+        on conflict (key) do update set number = excluded.number, title = excluded.title, project_key = excluded.project_key,
+          essence = excluded.essence, at = excluded.at, chat = excluded.chat, rev = excluded.rev,
+          ver = greatest(topic_catalog.ver, excluded.ver), data = excluded.data, _updated_at = now()
+        where (excluded.ver = 0 or excluded.ver > topic_catalog.ver)
+          and (topic_catalog.rev <> excluded.rev or excluded.rev = '')
+        returning 1 as n`);
+    } catch (e) {
+      if (!missingTable(e)) throw e;
+      this.markNoCatalog();
+      return 0;
+    }
+  }
+
+  /** v103：删话题索引的一行；带 ver 时只删不比它新的（晚到的旧删除删不掉新写的） */
+  private async catalogDelete(key: string, delVer: number): Promise<number> {
+    if (this.catalogSkipped()) return 0;
+    const v = sqlBigInt(delVer);
+    try {
+      return await this.write(sql`delete from topic_catalog where key = ${key} and (${v} = 0 or ver <= ${v}) returning 1 as n`);
+    } catch (e) {
+      if (!missingTable(e)) throw e;
+      this.markNoCatalog();
+      return 0;
+    }
+  }
+
+  private catalogSkipped(): boolean {
+    return this.catalogMissingAt > 0 && Date.now() - this.catalogMissingAt < CATALOG_RETRY_MS;
+  }
+
+  private markNoCatalog(): void {
+    this.catalogMissingAt = Date.now();
+    if (this.catalogMissingLogged) return;
+    this.catalogMissingLogged = true;
+    this.logger.warn('topic_catalog 表还没建：话题索引条目先跳过，隔 10 分钟再试（妙搭跑 migrations/20261213-topic-catalog.sql，自托管重启自动建）');
+  }
+
   /** collabs 表还没建（新网页先上、库还没迁）：这一条跳过、记一次日志，同一批别的条目照常写，Covey 那边不会整批重试 */
   private async collabWrite(query: ReturnType<typeof sql>): Promise<number> {
     if (this.noCollabTable) return 0;
@@ -1148,6 +1226,7 @@ export class WorkbenchSyncService {
 
   private async deleteOne(type: string, key: string, delVer = 0): Promise<number> {
     if (type === 'login') return 0;
+    if (type === 'catalog') return this.catalogDelete(key, delVer);
     const v = sqlBigInt(delVer);
     if (type === 'settings') {
       return this.write(sql`delete from sync_state where name = ${key}

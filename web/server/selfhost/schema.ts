@@ -1,5 +1,5 @@
 /**
- * 自托管库的表：和 deploy/miaoda/schema.sql 同样的 12 张业务表（没有妙搭的 user_profile 审计列和行级权限，
+ * 自托管库的表：和 deploy/miaoda/schema.sql 同样的 13 张业务表（没有妙搭的 user_profile 审计列和行级权限，
  * 谁能看由服务端的登录和开放接口密钥决定），再加登录用的 login_requests、web_sessions。
  * 都是 CREATE/ALTER ... IF NOT EXISTS，每次启动执行一遍：老库启动时自己补上新加的列、表和索引。
  * 自托管的 turns 早就有 (topic_key, seq) 复合索引（idx_turns_topic_key），不用再加妙搭的 idx_turns_topic_seq。
@@ -92,6 +92,15 @@ export const SCHEMA: string[] = [
     room_key varchar(160) PRIMARY KEY, turn_key varchar(160) NOT NULL DEFAULT '',
     read_at double precision NOT NULL DEFAULT 0, _created_at ${TS}, _updated_at ${TS})`,
   'CREATE INDEX IF NOT EXISTS idx_room_read_state_touched ON room_read_state(_updated_at)',
+  // 话题索引（v103）：每个话题一行，近期和更早的都有；全部话题按最后活动分页、按专项筛，搜索按号找
+  `CREATE TABLE IF NOT EXISTS topic_catalog (
+    key varchar(128) PRIMARY KEY, number integer, title text NOT NULL DEFAULT '', project_key varchar(128),
+    essence text NOT NULL DEFAULT '', at double precision NOT NULL DEFAULT 0, chat text NOT NULL DEFAULT '',
+    rev varchar(64) NOT NULL DEFAULT '', ver bigint NOT NULL DEFAULT 0, data jsonb NOT NULL DEFAULT '{}'::jsonb,
+    _created_at ${TS}, _updated_at ${TS})`,
+  'CREATE INDEX IF NOT EXISTS idx_topic_catalog_at ON topic_catalog(at DESC, key DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_topic_catalog_project ON topic_catalog(project_key, at DESC, key DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_topic_catalog_number ON topic_catalog(number)',
   // 登录：飞书点“允许”换一个浏览器会话。state：pending、approved、denied、used；库里只存令牌的 sha256
   `CREATE TABLE IF NOT EXISTS login_requests (
     id varchar(32) PRIMARY KEY, code varchar(8) NOT NULL, state varchar(12) NOT NULL DEFAULT 'pending',

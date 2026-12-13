@@ -35,6 +35,7 @@ import type {
   StatsResponse,
   StepsFetchResult,
   TidyResponse,
+  TopicCatalogPage,
   TopicLedgerResponse,
   TopicBrief,
   TopicKind,
@@ -48,6 +49,7 @@ import type { Executes } from './workbench.guard';
 import { OutboxStore, outboxOf } from './workbench.outbox';
 import { RoomReads, type RoomQueryOptions, type ServerRoomResponse } from './workbench.room';
 import { RoomReadStore } from './workbench.room-read';
+import type { CatalogPageOptions } from './workbench.catalog';
 import { SearchReads } from './workbench.search';
 import { SettingsReads } from './workbench.settings-read';
 import {
@@ -195,6 +197,11 @@ export class WorkbenchQueryService {
     if (!t) throw new NotFoundException('网页上找不到原文（可能太早，或只在飞书里）');
     const kind: TopicKind = t.kind === 'butler' ? 'butler' : t.kind === 'lead' ? 'lead' : 'topic';
     return { topic_key: topicKey, kind, project_key: t.project_key || null, seq, turn_key: turnKey };
+  }
+
+  /** v103：话题索引的一页（workbench.catalog.ts），全部话题按最后活动新的在前 */
+  catalog(opts: CatalogPageOptions): Promise<TopicCatalogPage> {
+    return this.finder.catalog.page(opts);
   }
 
   /** v68：按会话聚合的搜索（workbench.search.ts）；aborted 为真时不再起后面的查询 */

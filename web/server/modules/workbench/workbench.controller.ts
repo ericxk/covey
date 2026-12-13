@@ -37,7 +37,11 @@ import type {
   BrowserResponse,
   MemoryKeyResponse,
 } from '@shared/api.interface';
-import { MEMORY_KEY_RE, PLUGIN_ID_RE, ROOM_LIMIT_MAX, ROOM_ROLES, ROOM_SCOPES, TURNS_LIMIT_MAX } from '@shared/api.interface';
+import {
+  CATALOG_PAGE_DEFAULT, CATALOG_PAGE_MOST, MEMORY_KEY_RE, PLUGIN_ID_RE, ROOM_LIMIT_MAX, ROOM_ROLES, ROOM_SCOPES, TURNS_LIMIT_MAX,
+  type TopicCatalogPage,
+} from '@shared/api.interface';
+import { catalogCursor } from './workbench.catalog';
 import { contentDisposition, inlineMediaMime, parseByteRange, planPartSlices, type ByteRange, type PartSlice } from './workbench.download';
 import { memory } from './workbench.guard';
 import { WorkbenchImagesService } from './workbench.images.service';
@@ -320,6 +324,23 @@ export class WorkbenchController {
   report(@Req() req: Request, @Res() res: Response, @Param('key') key: string): Promise<void> {
     mustBeOwner(req);
     return respond<ReportResponse>(req, res, () => this.svc.report(key), { etag: true });
+  }
+
+  /** v103：话题索引（全部话题）的一页：最后活动新的在前，limit 1..CATALOG_PAGE_MOST，before 是上一页的 next，project 只列这个专项的 */
+  @Get('catalog')
+  catalog(
+    @Req() req: Request,
+    @Res() res: Response,
+    @Query('limit') limit?: string,
+    @Query('before') before?: string,
+    @Query('project') project?: string,
+  ): Promise<void> {
+    mustBeOwner(req);
+    const cursor = before === undefined || before === '' ? null : catalogCursor(String(before));
+    if (before !== undefined && before !== '' && !cursor) throw new BadRequestException('before 要是上一页给的 next');
+    if (project !== undefined && (typeof project !== 'string' || project.length > 128)) throw new BadRequestException('project 不对');
+    const page = { limit: intParam(limit, 1, CATALOG_PAGE_MOST) ?? CATALOG_PAGE_DEFAULT, before: cursor, project: project || null };
+    return respond<TopicCatalogPage>(req, res, () => this.svc.catalog(page));
   }
 
   /** v68：带 v=2 是按会话聚合的 SearchResult；不带的旧页面照旧拿平铺的 SearchHit[]。页面关掉这次请求后不再起后面的查询 */

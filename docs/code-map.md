@@ -319,6 +319,7 @@
 | `app/web/web_artifacts.py` | 网页按需打开一轮的产物: the page names one file of a turn's 产物 by its `key` and gets, with the operation's ack, what to … |
 | `app/web/web_autonomy.py` | The cards that went on by themselves lately, on the web page's 设置 |
 | `app/web/web_browser.py` | 网页签 at the Bridge: what the web page needs of the 常驻浏览器 to show a topic's page and let the owner drive it, in … |
+| `app/web/web_catalog.py` | 话题索引: one `catalog` row a topic for the page's list of every topic and its search |
 | `app/web/web_collect.py` | 网页工作台同步的收集: `Collector` reads the records of the owner's chat and makes the items (topics, turns, questions … |
 | `app/web/web_files.py` | 网页上传的附件 |
 | `app/web/web_im_assist.py` | 网页聊天区的只读 AI 辅助: a summary of a stretch of a group chat or a thread, or a draft of the owner's reply, from the … |

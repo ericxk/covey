@@ -52,7 +52,7 @@ from pathlib import Path
 
 from covey.app import card_lanes, topic_links
 from covey.app.panels import schedules, self_upgrade, usage_report
-from covey.app.web import web_files, web_images, web_ledger, web_memory, web_pairing, web_plugins, web_quota, web_switch, web_turns
+from covey.app.web import web_catalog, web_files, web_images, web_ledger, web_memory, web_pairing, web_plugins, web_quota, web_switch, web_turns
 from covey.app.web.web_browser import WebBrowser
 from covey.app.web.web_collect import Collector, Shared, autonomy_fields, topic_view
 from covey.app.web.web_ops import TOKEN, Ops
@@ -72,6 +72,12 @@ DETAIL_SECONDS = 300.0  # 用量明细 is pushed at most this often (push_usage_
 # 历史话题目录 (push_archive, data contract v68): the newest ARCHIVE_MOST of the topics a pass left off the page, some 150 bytes each.
 ARCHIVE_MOST = 3000
 ARCHIVE_ESSENCE_CHARS = 80
+# 话题索引 (push_catalog, data contract v103): a step of the pass looks at the rows of this many topics whose files are due a look
+# (app/web/web_catalog.py Rows: a kept row costs nothing), and sends at most this many batches of the rows the page has not got: the
+# first push of ten thousand topics, or the day's again, goes a few batches a second behind the pass, never all in one step.
+CATALOG_READS = 400
+CATALOG_BATCHES = 4
+CATALOG_WAIT = 600.0  # A page whose database has no topic_catalog table yet (catalog_missing) is sent no row again before this long.
 # 编号总账 (push_ledger, data contract v98): counted again when a pass ends, at most this often (the first count of a process reads
 # every topic.json, some 5 s for two thousand on the network disk; later ones only the topics made since).
 LEDGER_SECONDS = 600.0
@@ -406,6 +412,15 @@ class WebSync:
         self.archive_stamp, self.archive_failed, self.archive_rows = None, 0, {}
         self.archive_snapshot = None
         self.archive_gen, self.archive_pushed_gen = 1, 0
+        # The 话题索引 (push_catalog): the rows built, the pass's topics whose rows go now and those left to look at, the rows due to
+        # the page (topic -> item) and the topics whose rows go from it; the topics the page may have a row of (what this process
+        # or the sent.json it found sent, and every topic folder once a day); whether the page's 历史话题目录 went; failures in a row.
+        self.catalog_rows, self.catalog_members, self.catalog_left = web_catalog.Rows(), None, collections.deque()
+        self.catalog_due, self.catalog_gone, self.catalog_pushed = {}, set(), set()
+        self.catalog_dropped, self.catalog_failed = False, 0
+        # Whether the page's database has the topic_catalog table (None: not known yet; a row of it in sent.json says it had), and no
+        # row sent before (monotonic) while it has not.
+        self.catalog_ready, self.catalog_wait = None, 0.0
         # The 编号总账 item (push_ledger): when it was counted last, whether a pass's end made a count due, the topics' facts read
         # so far (web_ledger.read_facts).
         self.ledger_at, self.ledger_due, self.ledger_facts = None, False, {}
@@ -1508,6 +1523,7 @@ class WebSync:
             folders = {("topic", path.parent.name) for path in topic_files(self.env.state_dir)}
             with self.shared.lock:
                 self.shared.pushed_topics |= folders
+            self.catalog_pushed |= {topic for _, topic in folders}  # So do the 话题索引's rows (push_catalog).
         # ``sent``: a topic whose inputs did not change is left unbuilt when the page has what its last build made (Collector.unchanged);
         # emptied (a new day above, a new process) it has nothing, and every topic is built again. One scan of each index a second
         # (core/store.py one_scan), not one per topic: the step queries the jobs and the questions of each of its PASS_SLICE topics.
@@ -1562,6 +1578,8 @@ class WebSync:
         self.push_schedules(chat, full=full)
         passer.mark("usage_report")
         self.push_report(full=full)
+        passer.mark("catalog")
+        self.push_catalog(chat, passer)
         if full or passer.pass_done:
             self.archive_gen += 1
         passer.mark("archive")
@@ -1746,6 +1764,10 @@ class WebSync:
                     if isinstance(row, list) and len(row) == 3 and all(isinstance(part, str) for part in row):
                         self.sent.setdefault((row[0], row[1]), row[2])
                 topics = {name for name in self.sent if name[0] == "topic"}
+                took = {key for kind, key in self.sent if kind == "catalog"}
+                self.catalog_pushed |= took
+                if took:  # It wrote rows of the 话题索引: its database has the table.
+                    self.catalog_ready = True
             # The topics the page has count as pushed (Shared.pushed_topics), so the first pass's end deletes those it no longer takes:
             # one that left the TOPIC_DAYS window while no process ran a pass to its end stayed on the page for good (2026-12-02 T1155:
             # 62 month-old topics, their times put right minutes before a restart).
@@ -2277,6 +2299,8 @@ class WebSync:
         state = getattr(self.env, "state_dir", None)
         if not state or not chat or not self.page_says(web_sync.ARCHIVE_FROM):
             return 0
+        if self.catalog_ready and self.page_says(web_sync.CATALOG_FROM):
+            return 0  # A v103 page whose database has the 话题索引's table searches it instead (push_catalog).
         if self.archive_snapshot is not None and archived == self.archive_snapshot:
             return 0
         read_ver = self.ver_clock.next()
@@ -2314,8 +2338,107 @@ class WebSync:
                 self.runtime.log(f"web topic archive not pushed ({self.archive_failed}): {type(exc).__name__}: {self.why(exc)}")
             return 0
         self.archive_failed, self.archive_snapshot, self.archive_stamp = 0, snapshot, each["rev"]
+        self.catalog_dropped = False  # A page back below v103 has it again: the next v103 one is rid of it again.
         with self.backlog_lock:
             self.mark_sent([each])
+        return 1
+
+    def push_catalog(self, chat, passer) -> int:
+        """The 话题索引 (``catalog`` items, data contract v103), to a page that says v103 or newer only (an older one refuses the
+        type, and the batch with it): the rows of the topics the last pass started with (``passer.catalog``), newest first,
+        CATALOG_READS a step whose files are due a look (web_catalog.Rows), and of them those the page has not got, CATALOG_BATCHES
+        batches a step. When a pass starts with the groups shown known (``catalog_whole``), the rows the page may have of topics
+        not in it go (``catalog_pushed``), and so does one of a topic of a kind without a row. A page whose database has no
+        ``topic_catalog`` table yet says so (``catalog_missing``): nothing it was sent counts as taken, it is asked again after
+        CATALOG_WAIT and keeps its 历史话题目录 meanwhile (``catalog_ready``, push_archive); once it has every row the 目录 goes
+        (``drop_archive``). How many rows and deletions went; a failure is logged and tried again the next step."""
+        state, clock = self.env.state_dir, time.monotonic()
+        if not state or not chat or not self.page_says(web_sync.CATALOG_FROM) or clock < self.catalog_wait:
+            return 0
+        members = passer.catalog
+        if members is not self.catalog_members:  # A pass started: its topics are looked at from the newest.
+            before, self.catalog_members = self.catalog_members or {}, members
+            # A look under way (ten thousand files on a slow disk take longer than a pass) goes on where it was, after the topics
+            # that are new or moved: a pass starting every minute would otherwise start it over and never reach the oldest.
+            moved = [topic for topic in members if not self.catalog_left or before.get(topic) != members[topic]]
+            rest = [topic for topic in self.catalog_left if topic in members and before.get(topic) == members[topic]]
+            self.catalog_left = collections.deque(sorted(moved, key=lambda topic: (-members[topic].at, topic)) + rest)
+            if passer.catalog_whole:
+                self.catalog_gone |= self.catalog_pushed - set(members)
+            self.catalog_gone -= set(members)
+            for topic in self.catalog_gone:
+                self.catalog_due.pop(topic, None)
+        ver, reads = self.ver_clock.next(), 0
+        while self.catalog_left and reads < CATALOG_READS:
+            topic = self.catalog_left.popleft()
+            each, read = self.catalog_rows.item(state, chat, topic, members[topic], ver, clock)
+            reads += read
+            if each is None:
+                self.catalog_due.pop(topic, None)
+                if topic in self.catalog_pushed:
+                    self.catalog_gone.add(topic)
+            elif self.sent.get(("catalog", topic)) != each["rev"]:
+                self.catalog_due[topic] = each
+            passer.mark("catalog")
+        went = 0
+        try:
+            due = list(self.catalog_due.values())[:CATALOG_BATCHES * web_sync.BATCH_ITEMS]
+            for batch in web_sync.batches(due, self.client.batch_bytes())[:CATALOG_BATCHES]:
+                if not self.catalog_taken(self.upsert({"items": batch, "deleted": []}, carry=False, lone=True), clock):
+                    return went
+                with self.backlog_lock:
+                    self.mark_sent(batch)
+                for each in batch:
+                    self.catalog_due.pop(each["key"], None)
+                    self.catalog_pushed.add(each["key"])
+                went += len(batch)
+            gone = sorted(self.catalog_gone)[:web_sync.BATCH_ITEMS]
+            if gone:
+                gone_ver = self.ver_clock.next()  # Newer than every row sent before: the page deletes each whatever it has.
+                deletions = [{"type": "catalog", "key": topic, "ver": gone_ver} for topic in gone]
+                if not self.catalog_taken(self.upsert({"items": [], "deleted": deletions}, carry=False, lone=True), clock):
+                    return went
+                with self.backlog_lock:
+                    for topic in gone:
+                        self.sent.pop(("catalog", topic), None)
+                self.catalog_gone -= set(gone)
+                self.catalog_pushed -= set(gone)
+                self.catalog_rows.forget(gone)
+                went += len(gone)
+            if self.catalog_ready and not self.catalog_left and not self.catalog_due:
+                went += self.drop_archive()
+        except Exception as exc:  # noqa: BLE001 - logged; what did not go is still due, the next step sends it
+            self.catalog_failed += 1
+            if self.catalog_failed == 1 or self.catalog_failed % 10 == 0:
+                self.runtime.log(f"web topic catalog not pushed ({self.catalog_failed}): {type(exc).__name__}: {self.why(exc)}")
+        else:
+            self.catalog_failed = 0
+        if went:
+            self.sent_changed = True
+        return went
+
+    def catalog_taken(self, answer, clock) -> bool:
+        """Whether the page wrote the ``catalog`` items and deletions it was sent: not when its database has no ``topic_catalog``
+        table yet (``catalog_missing``), which is logged when first heard and asked again after CATALOG_WAIT."""
+        if (answer or {}).get("catalog_missing") is True:
+            if self.catalog_ready is not False:
+                self.runtime.log("web topic catalog waits: the page has no topic_catalog table yet (its database migration), "
+                                 "the 历史话题目录 stays")
+            self.catalog_ready, self.catalog_wait = False, clock + CATALOG_WAIT
+            return False
+        self.catalog_ready = True
+        return True
+
+    def drop_archive(self) -> int:
+        """The page's ``topic_archive``, once it has every row of the 话题索引 (push_catalog): deleted once a process (deleting
+        what it no longer has changes nothing there). 1 when it went."""
+        if self.catalog_dropped:
+            return 0
+        self.upsert({"items": [], "deleted": [{"type": "settings", "key": web_sync.ARCHIVE_KEY, "ver": self.ver_clock.next()}]},
+                    carry=False)
+        with self.backlog_lock:
+            self.sent.pop(("settings", web_sync.ARCHIVE_KEY), None)
+        self.catalog_dropped, self.archive_snapshot = True, None
         return 1
 
     def push_ledger(self, chat, now, archived) -> int:

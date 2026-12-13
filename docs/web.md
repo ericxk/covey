@@ -932,6 +932,20 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 只能看的笔记：退群的话题，以及已结束（完成或取消）的专项的专项总记和负责人笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”；暂停的专项照常能写。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
   - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
 
+### 数据约定 v103：话题索引
+
+网页库以前只有近 30 天的话题（连同对话），更早的话题挤在一块 `topic_archive` 设置条目里，最多 3000 个，只能搜、不能翻。v103 给每个话题在网页库里留一行索引，近期的和更早的都有；对话照旧只推近 30 天的，老话题的对话照旧按需取回。这一版只动 Covey、网页服务端和表结构，页面还是 v102 的样子（取回、历史目录的说法不变），全部话题列表和搜索框改由下一步的页面改动接上。
+
+- **同步类型 `catalog`**：`key` 是话题 key，`data` 是 `{number, title, project_key, essence, at, chat}`（`app/web/web_catalog.py`）：号（没有是 `null`）、标题、专项 key（没归专项是空串）、要点（最多 120 字，超了以“…”结尾）、最后一个任务的时间（秒）、群话题的群 key（同快照里群的 `key`，私聊是空串）。哪些话题有：全量一遍开头读到的私聊和展示中各群里有任务的话题，加上任务记录已全部归档的（同历史话题目录的口径，`collect_pass` 的 `catalog`）；没有管家、咨询通道、代答联系人和专项负责人（这些网页上要么是完整话题条目，要么不出现），也没有没跑过任务的空话题，插件会话里取回的直答话题也不进。
+- **怎么推**（`app/web/web_sync.py` 的 `push_catalog`，在全量的线程里）：每一遍开始时按最后活动新的在前排好，每一步看 `CATALOG_READS`（400）个要读文件的话题，网页没有或变了的行每步最多推 `CATALOG_BATCHES`（4）批。一行只读话题的 `topic.json` 和要点文件，不读任务记录和对话，不进完整条目的构建；建过的行按（最后活动时间、`topic.json` 戳、要点文件戳）留着，最后活动时间没变时两个文件最多 `RECHECK_SECONDS`（10 分钟）看一次，所以老话题改名、补要点最晚 10 分钟后才到网页。一遍没看完下一遍就开始了的（网络盘上上万个话题的文件可能比一遍全量慢），接着没看完的往下看，新出现或最后活动变了的排在前面，不从头再来，免得最老的那些永远轮不到。
+- **删**：一遍开始时（展示哪些群已知）网页上有、这一遍集合里没有的行发删除（话题撤出了展示中的群、成了不进索引的种类等），删除带 `ver`，只删不比它新的。网页有哪些行按 `sent.json` 记，另外和话题条目一样，每个进程的第一遍和之后每天一遍把 `topics/` 下每个话题目录都算成“网页可能有”，这一遍把没留下的删掉；`sent` 每天清空一次时索引行也全部重推一遍（行没变的服务端只抬 `ver`，不重写）。
+- **只给说了 v103 的网页**（`core/web_sync.py` 的 `CATALOG_FROM`）：旧网页不认这个类型，会整批拒收。说了 v103 的网页收下行以后 Covey 不再推 `topic_archive`，等这一遍的行全推完再删掉它（每个进程一次），在那之前搜索照旧有老话题可搜；没到 v103 的网页照旧收历史话题目录（[弃用预告](compat.md#弃用预告)）。
+- **网页服务端**：存进 `topic_catalog` 表（列同上，加 `rev`、`ver`、整行 `data`；索引 `idx_topic_catalog_at`（最后活动倒序）、`idx_topic_catalog_project`（专项再按最后活动倒序）、`idx_topic_catalog_number`），按单调 `ver` 写，`rev` 没变只抬 `ver`；不进快照、不改 `data_rev`、不写删除墓碑。表还没建时（妙搭库还没跑这次的迁移）索引条目和删除都跳过，只记一次日志，10 分钟后再试，同一批别的条目照常写，应答里带 `catalog_missing: true`：Covey 据此不把这批记作已推、10 分钟后再推，这期间照旧推历史话题目录、不删它，所以网页代码可以先于建表上线。
+- **分页列表** `GET /api/catalog?limit=&before=&project=`（`workbench.catalog.ts`）：最后活动新的在前，同一时刻按 key 倒序；`limit` 默认 50、最多 200；`before` 原样放上一页回的 `next`；`project` 只列这个专项的。回 `{rows, next, total, ready}`：`total` 只有第一页给（一共几行，带 `project` 时是这个专项的），`ready` 为假是库里还没有这张表（`rows` 空、`total` 为 null）。
+- **搜索**：`archived`（网页上没有对话的老话题）改从 `topic_catalog` 查不在 `topics` 表里的行，每个词都中号、标题、专项名或要点（同 `termsHitTopic`），号对上的在前，再按最后活动新的在前，最多 20 条；形状照旧是 `SearchArchiveHit`（`project` 是专项名，从 `projects` 表取），旧页面照旧能用。索引表没建或一行都还没有时退回读 `topic_archive`。
+- **没动的**：`topic_fetch`、`<state>/web/fetched.json` 和取回的 7 天照旧（它还管着插件会话里直答话题的显示）；编号总账的七行和口径照旧，`archive` 一行仍是这一遍留在页外的话题数。
+- **妙搭建表**：新库的 `schema.sql` 里已经有这张表；已有的库要跑部署脚本目录下的 `migrations/20261213-topic-catalog.sql`（只加一张表、三个索引和两条行级权限，不动已有数据；撤回是 `DROP TABLE IF EXISTS topic_catalog`）。带 `--yes` 重跑一键部署会自动在 dev 执行它再发布到 online，所以合进主干、随自动上线发布网页时，这一步就一起做了。自托管启动时按 `schema.ts` 自己建。
+
 ### 数据约定 v102：专项和话题单独设托管
 
 托管的范围可以落到单个专项和话题上（`core/autonomy_scope.py`，规则见[用法 · 托管范围](usage.md#托管范围)）。旧网页不认新字段就不画，照 v101 用。
@@ -1246,6 +1260,7 @@ T 号全渠道共用一个计数器（私聊、群、代答联系人、直答话
 | v99 | `settings` 的 `usage_report` 条目（用量战报：六期的脱敏快照、挑中的配色文案和成稿）和 `GET /api/usage/report`；比 v99 旧的网页不推 |
 | v100 | 问题卡的回答带附件（[数据约定 v100](#数据约定-v100问题卡的回答带附件)）：`answer` 多可选 `files`、`reuse_images`（同 `say` 的），只带附件时单题以附件摘要作答、`skip` 以附件摘要作补充说明；回答那一轮多可选 `attachments`（附件摘要行） |
 | v101 | 托管时段、三档程度和全部暂停（[数据约定 v101](#数据约定-v101托管时段三档程度和全部暂停)）：设置条目多 `config.autonomy_v2`，发件 `settings` 多 `{what: "autonomy", op}`（`AUTONOMY_OPS`），问题条目多 `auto_advance_level`、`auto_advance_label`，`autonomy.recent` 每条多 `level`、`label`；`config.autonomy` 过渡期照旧 |
+| v103 | 话题索引（[数据约定 v103](#数据约定-v103话题索引)）：同步类型多 `catalog`（每个话题一行，近期和更早的都有），网页服务端存进新表 `topic_catalog`，加 `GET /api/catalog` 分页列表，搜索的老话题从它查；说了 v103 的网页不再收 `topic_archive`，旧网页照旧 |
 | v102 | 专项和话题单独设托管（[数据约定 v102](#数据约定-v102专项和话题单独设托管)）：话题条目和专项条目多 `autonomy`、`effective_autonomy`，`config.autonomy_v2` 多 `overrides`，发件多 `topic_autonomy`、`project_autonomy`；旧网页不画、不发，可选 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

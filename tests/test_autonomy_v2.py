@@ -595,7 +595,7 @@ class ContractTest(SettingsCase):
             return self.ops.run({"kind": "settings", "op_id": "op1", "payload": payload})
 
     def test_the_config_carries_autonomy_v2_beside_the_older_view(self):
-        self.assertEqual(web_sync.CONTRACT_VERSION, 102)
+        self.assertGreaterEqual(web_sync.CONTRACT_VERSION, 102)
         self.assertIn("autonomy", web_settings.CHANGES)
         config = self.snap()["config"]
         self.assertIn("autonomy", config)  # The older view stays while pages before 101 are in use.

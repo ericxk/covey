@@ -523,6 +523,34 @@ test('编号总账（v98）：Covey 推 topic_ledger 条目，页面只读到七
   assert.equal((await (await api('/api/ledger', { cookie })).text()), '');
 });
 
+test('话题索引（v103）：Covey 推 catalog 条目，页面按最后活动分页读全部话题、按专项筛；旧写盖不了新写，删除带 ver', async () => {
+  const cookie = approved.session;
+  const push = (body) => open('upsert', { method: 'POST', key: SECOND_KEY, body });
+  const row = (key, number, at, ver, extra = {}) => ({
+    type: 'catalog', key, rev: `${key}-${ver}`, ver,
+    data: { number, title: `话题 ${number}`, project_key: '', essence: '', at, chat: '', ...extra },
+  });
+  const first = await (await push({ items: [row('cat-a', 1, 300, 10), row('cat-b', 2, 200, 10, { project_key: 'p-cat' }), row('cat-c', 3, 100, 10)] })).json();
+  assert.equal(first.upserted, 3);
+  assert.equal('catalog_missing' in first, false);
+  const page = await (await api('/api/catalog?limit=2', { cookie })).json();
+  assert.deepEqual([page.ready, page.total, page.rows.map((r) => r.key), page.next], [true, 3, ['cat-a', 'cat-b'], '200_cat-b']);
+  assert.deepEqual(page.rows[1], { key: 'cat-b', number: 2, title: '话题 2', project_key: 'p-cat', essence: '', at: 200, chat: '' });
+  const more = await (await api(`/api/catalog?limit=2&before=${encodeURIComponent(page.next)}`, { cookie })).json();
+  assert.deepEqual([more.total, more.rows.map((r) => r.key), more.next], [null, ['cat-c'], null]);
+  assert.deepEqual((await (await api('/api/catalog?project=p-cat', { cookie })).json()).rows.map((r) => r.key), ['cat-b']);
+  assert.equal((await api('/api/catalog?before=nope', { cookie })).status, 400);
+  assert.equal((await api('/api/catalog')).status, 401);
+  // 晚到的旧写不盖新写；同 rev 只抬 ver
+  assert.equal((await (await push({ items: [{ ...row('cat-a', 1, 999, 5), rev: 'old' }] })).json()).upserted, 0);
+  assert.equal((await (await api('/api/catalog?limit=1', { cookie })).json()).rows[0].at, 300);
+  // 带 ver 的删除只删不比它新的
+  assert.equal((await (await push({ deleted: [{ type: 'catalog', key: 'cat-c', ver: 9 }] })).json()).deleted, 0);
+  assert.equal((await (await push({ deleted: [{ type: 'catalog', key: 'cat-c', ver: 11 }] })).json()).deleted, 1);
+  assert.equal((await (await api('/api/catalog', { cookie })).json()).total, 2);
+  for (const key of ['cat-a', 'cat-b']) await push({ deleted: [{ type: 'catalog', key, ver: 20 }] });
+});
+
 test('网页签（v94）：Covey 推 browser 条目、页面读到理好的形状；发件 browser_op 要话题、按动作核形状', async () => {
   const cookie = approved.session;
   const topic = 'c0ffee'.repeat(6);
@@ -2575,6 +2603,49 @@ test('老库缺 ver 列与 sync_tombstones 表时：WorkbenchSyncService 写入�
     assert.equal(del.deleted, 3);
     assert.equal((await pg.query("SELECT count(*)::int AS n FROM turns WHERE topic_key = 't-leg'")).rows[0].n, 0);
     assert.equal((await pg.query("SELECT count(*)::int AS n FROM questions WHERE topic_key = 't-leg'")).rows[0].n, 0);
+  } finally {
+    await pg.close();
+  }
+});
+
+test('话题索引（v103）表还没建（妙搭库没迁）：catalog 条目和删除跳过、应答带 catalog_missing，同批别的照写；建好表后照常写', async () => {
+  const req = createRequire(import.meta.url);
+  const { PGlite } = await import('@electric-sql/pglite');
+  const { PgDialect } = await import('drizzle-orm/pg-core');
+  const { WorkbenchSyncService } = req(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.sync.service.js'));
+  const { SCHEMA } = req(join(WEB, 'dist-selfhost/server/selfhost/schema.js'));
+  const pg = new PGlite();
+  await pg.waitReady;
+  try {
+    await pg.exec(`${SCHEMA.filter((s) => !s.includes('topic_catalog')).join(';\n')};`);
+    const dialect = new PgDialect();
+    let statements = 0;
+    const db = {
+      execute(query) {
+        statements += 1;
+        const { sql, params } = dialect.sqlToQuery(query);
+        return pg.query(sql, params);
+      },
+    };
+    const svc = new WorkbenchSyncService(db);
+    const cat = { type: 'catalog', key: 'cat-x', rev: 'c1', ver: 10, data: { number: 7, title: '对账', project_key: '', essence: '', at: 5, chat: '' } };
+    const topic = { type: 'topic', key: 't-cat', rev: 't1', ver: 10, data: { number: 8, title: '话题', state: '空闲', updated_at: 5 } };
+    const got = await svc.upsert({ items: [cat, topic] });
+    assert.deepEqual([got.upserted, got.catalog_missing], [1, true], '话题照写，索引行跳过');
+    assert.equal((await pg.query("SELECT count(*)::int AS n FROM topics WHERE key = 't-cat'")).rows[0].n, 1);
+    const before = statements;
+    const again = await svc.upsert({ items: [cat], deleted: [{ type: 'catalog', key: 'cat-y', ver: 11 }] });
+    assert.deepEqual([again.upserted, again.deleted, again.catalog_missing], [0, 0, true]);
+    assert.ok(statements - before <= 1, '10 分钟内不再去碰没建的表（只记一次最后同步）');
+    const plain = await svc.upsert({ items: [{ ...topic, rev: 't2', ver: 11 }] });
+    assert.equal('catalog_missing' in plain, false, '不带索引条目的批不说');
+    const created = SCHEMA.filter((s) => s.includes('topic_catalog'));
+    assert.equal(created.length, 4, '一张表三条索引');
+    await pg.exec(`${created.join(';\n')};`);
+    const fresh = new WorkbenchSyncService(db);  // 重启（或过了 10 分钟）以后
+    const wrote = await fresh.upsert({ items: [cat] });
+    assert.deepEqual([wrote.upserted, 'catalog_missing' in wrote], [1, false]);
+    assert.deepEqual((await pg.query("SELECT number, title, at FROM topic_catalog WHERE key = 'cat-x'")).rows, [{ number: 7, title: '对账', at: 5 }]);
   } finally {
     await pg.close();
   }

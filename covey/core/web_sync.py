@@ -5,7 +5,7 @@ request is made here (app/web/web_sync.py asks, app/web/web_ops.py does what the
 - ``COVEY_WEB_CONFIG`` names a JSON {base_url, key_file, push_seconds, poll_seconds, page_url}: the key is read from ``key_file`` alone and
   never stored in the config object's repr, a log line or a record. ``page_url`` (optional): the address the owner opens the page at,
   for the cards' 打开网页 (``page_url``); without it the cards are as they were.
-- Items: ``project``, ``topic``, ``turn``, ``question``, ``collab`` (COVEY_COLLAB=1 only: one collaboration, app/web/web_collect.py) (the contract's fields, in Chinese words for states) and one ``settings`` (the 设置
+- Items: ``project``, ``topic``, ``turn``, ``question``, ``collab`` (COVEY_COLLAB=1 only: one collaboration, app/web/web_collect.py), ``catalog`` (话题索引, one row a topic, app/web/web_catalog.py) (the contract's fields, in Chinese words for states) and one ``settings`` (the 设置
   card's tabs, app/web/web_settings.py); ``rev`` is the hash of an item's data, so only what changed is pushed. A batch is at most ``BATCH_ITEMS`` items and,
   to a page that says nothing of its limits, ``BATCH_BYTES`` bytes; a page of data contract v44 says them (``limits`` in its answers, ``limits_of``)
   and gets larger batches and images (``batch_bytes``, ``image_bytes``).
@@ -36,7 +36,9 @@ from covey.core import env as cenv, file_cache
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v102: 发件多 ``topic_autonomy``（要 topic_key）、``project_autonomy``（要
+# The data contract this Covey speaks (docs/web.md 数据约定 v103: 话题索引，同步类型多 ``catalog``：私聊和展示中的群里每个有任务的话题
+# 一条 ``{number, title, project_key, essence, at, chat}``（近期和更早的都有，不含管家、咨询通道、代答、负责人），按话题 key 增删；说了 v103 的
+# 网页不再收 ``topic_archive``（Bridge 删掉一次），旧网页照旧收；v102: 发件多 ``topic_autonomy``（要 topic_key）、``project_autonomy``（要
 # project_key），payload ``{mode, confirm?}``，mode 是 inherit / manual / light / standard / trust，信任要 confirm；话题条目和专项条目多
 # ``autonomy``（自己的设置）、``effective_autonomy``（按五层判定此刻落到哪一档、谁定的），设置条目 ``config.autonomy_v2`` 多 ``overrides``
 # （单独设过的专项和话题）；v101: 设置条目 ``config`` 多 ``autonomy_v2``（托管的周期时段、临时窗、
@@ -108,7 +110,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 102
+CONTRACT_VERSION = 103
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
@@ -146,6 +148,9 @@ LEDGER_FROM = 98
 # 用量战报 (docs/web.md 数据约定 v99): the ``usage_report`` settings item goes to a page that says this contract or newer, never to an
 # older one (its ``isSettingsKey`` refuses the key and the whole batch with it).
 REPORT_FROM = 99
+# 话题索引 (docs/web.md 数据约定 v103): ``catalog`` items go to a page that says this contract or newer, never to an older one (its
+# ``isSyncType`` refuses the type and the whole batch with it); such a page no longer gets ``topic_archive``, an older one still does.
+CATALOG_FROM = 103
 # A group the bot has left (``chat.left``): only local read/organization ops stay allowed on the page.
 LEFT_GROUP_OPS = ("seen", "dismiss", "topic_pin", "topic_rename", "steps_fetch", "share_doc", "note_op", "artifact_fetch")
 # What the page may do on a 直答话题 a channel plugin opened outside the owner's own chats (core/agent_command.py outside_chat): look
@@ -178,7 +183,7 @@ KINDS = ("say", "answer", "stop", "reopen", "seen", "forget", "tidy", "settings"
          "quota_refresh", "schedule_save", "schedule_remove", "topic_pin", "topic_rename", "topic_move", "project_rename",
          "project_avatar", "topic_fetch", "steps_fetch", "share_doc", "queue_edit", "owner_send_act", "plugin_op", "note_op",
          "artifact_fetch", "im_assist", "browser_op", "topic_autonomy", "project_autonomy")
-TYPES = ("project", "topic", "turn", "question", "settings", "collab")
+TYPES = ("project", "topic", "turn", "question", "settings", "collab", "catalog")
 SETTINGS_KEY = "settings"  # The one ``settings`` item's key (app/web/web_settings.py).
 USAGE_KEY = "usage"  # The ``settings`` item of 本周用量 as the bot menu's card counts it (app/web/web_settings.py usage).
 TIDY_KEY = "tidy"  # The ``settings`` item of 整理专项's suggestions (app/project/project_tidy.py web_view, data contract v16).
