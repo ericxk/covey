@@ -5,7 +5,8 @@
  *   只有用户那一轮去读 data 里的 display（改过的话），别的轮次只读 body（Agent 的轮次 data 里是步骤、产物，不用展开它）；
  *   小写后的正文在 lateral 里用 offset 0 算一次，几个词共用（不加的话每个词各算一遍 lower：1000 个话题、1.4 万轮、23 MB 正文的
  *   进程内 PGlite 上，三个词从约 770 毫秒降到约 320 毫秒）。
- * - 话题：每个词都中号、标题、要点、专项名或群名，且至少一个词中在话题自己的号、标题、要点或群名上（只中专项名的算专项命中）。
+ * - 话题：每个词都中号、标题、要点、专项名或群名，且至少一个词中在话题自己的号、标题、要点或群名上（只中专项名的算专项命中）；
+ *   这两条都在库里限量前筛，号对上的先排再限量。
  * - 专项：名字或目标里每个词都中（写成 T 号的不找专项）。
  * - 网页上没有对话的老话题（archived）：v103 起查话题索引（topic_catalog 表，workbench.catalog.ts）里不在 topics 表的；
  *   索引表没建或 Covey 还没推过时，退回读历史话题目录（settings 条目 topic_archive，旧 Covey 推的），按同一套说法筛，网页上还在的不重复列。
@@ -216,21 +217,32 @@ export class SearchReads {
     return asRows<TurnRow>(res);
   }
 
-  /** 话题级候选：每个词都中号或标题、要点、专项名、群名里的一样（细分哪样中了、自己的字段有没有中，在 merge 里算） */
+  /**
+   * 话题级候选：每个词都中号或标题、要点、专项名、群名里的一样，且至少一个词中在话题自己的号、标题、要点或群名上
+   * （细分哪样中了在 merge 里算）。后一条要在限量前就筛：只中专项名的 merge 会丢掉，留到那时再丢，同名专项下几十个新话题
+   * 会先占满 TOPIC_ROWS，真正标题命中的老话题就被挤出去了。号对上的也先排再限量，不被大量新话题挤掉
+   */
   private async topicRows(terms: SearchTerm[]): Promise<TopicRow[]> {
-    const each: SQL[] = terms.map((t: SearchTerm) => {
-      const text: SQL = sql`position(${t.text} in (y.ltitle || ' ' || y.lgist || ' ' || y.lproject || ' ' || y.lchat)) > 0`;
+    const fieldHit = (t: SearchTerm, hay: SQL): SQL => {
       if (t.code) return sql`t.number = ${t.number}`;
+      const text: SQL = sql`position(${t.text} in ${hay}) > 0`;
       return t.number !== null ? sql`(t.number = ${t.number} or ${text})` : text;
-    });
+    };
+    const every: SQL = sql`(y.ltitle || ' ' || y.lgist || ' ' || y.lproject || ' ' || y.lchat)`;
+    const own: SQL = sql`(y.ltitle || ' ' || y.lgist || ' ' || y.lchat)`;
+    const numbers: number[] = terms.flatMap((t: SearchTerm) => (t.number !== null ? [t.number] : []));
+    // 没有像号的词就不加这一项（Postgres 不认 order by 一个常量）；没号的行这一项是 null，coalesce 成没对上，不然 desc 会把它排最前
+    const exact: SQL = numbers.length
+      ? sql`coalesce(t.number in (${sql.join(numbers.map((n: number) => sql`${n}`), sql`, `)}), false) desc, `
+      : sql``;
     const res = await this.db.execute(sql`select t.key as topic_key, t.number, t.title, ${KIND} as kind, t.project_key, t.updated_at as at,
         y.ltitle, y.lgist, y.lproject, y.lchat
       from topics t left join projects p on p.key = t.project_key
       cross join lateral (select lower(t.title) as ltitle,
         lower(coalesce(t.data->'gist'->>'essence', '') || ' ' || coalesce(t.data->'gist'->>'goal', '')) as lgist,
         lower(coalesce(p.title, '')) as lproject, lower(coalesce(t.data->'chat'->>'name', '')) as lchat) y
-      where ${all(each)}
-      order by t.updated_at desc limit ${TOPIC_ROWS}`);
+      where ${all(terms.map((t: SearchTerm) => fieldHit(t, every)))} and ${any(terms.map((t: SearchTerm) => fieldHit(t, own)))}
+      order by ${exact}t.updated_at desc limit ${TOPIC_ROWS}`);
     return asRows<TopicRow>(res);
   }
 

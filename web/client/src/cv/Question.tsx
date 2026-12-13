@@ -15,7 +15,7 @@ import { afterSend } from '@client/src/lib/idle';
 import { isRecommended, withoutRecommended } from './recommended';
 import { canDelegateQuestion, splitQuestionContext } from './questionDelegate';
 import { useTick } from './ui';
-import { autoSettledSummary, isAutoSettledQuestion, questionAutoAdvance } from './autonomy';
+import { autoAdvanceTag, autoSettledSummary, isAutoSettledQuestion, questionAutoAdvance } from './autonomy';
 import { AutoControlActions } from './AutoControlActions';
 import { clearDraftAttachments, useAttachments } from './attachments';
 import { useComposerFiles } from './ComposerFiles';
@@ -474,6 +474,7 @@ export const QuestionPanel: React.FC<{
     ? settingsCfg?.autonomy_v2?.levels?.[question.auto_advance_level]
     : undefined;
   const auto = questionAutoAdvance(question, now, heldHere, autoLevelRule);
+  const autoTag = auto ? autoAdvanceTag(auto) : null;
   const locked: boolean = form.locked || readonly;
   const media: AnswerMedia | undefined = attachEnabled && (att.files.length > 0 || att.reuseImages.length > 0)
     ? { files: att.files, reuseImages: att.reuseImages }
@@ -940,7 +941,7 @@ export const QuestionPanel: React.FC<{
           有 {failedAttCount} 个附件没传上，重传或删掉后再提交
         </div>
       ) : null}
-      {auto ? (
+      {auto && autoTag ? (
         <div
           className={`q-auto-bar is-structured ${auto.fused ? 'is-fused' : auto.kind === 'paused' ? 'is-paused' : `is-${auto.mode}`}`}
           data-testid="question-auto-advance-bar"
@@ -948,8 +949,8 @@ export const QuestionPanel: React.FC<{
           data-kind={auto.fused ? 'fused' : auto.kind}
         >
           <div className="q-auto-top">
-            <span className={`q-auto-tag short${auto.fused ? ' is-fused' : auto.kind === 'paused' ? '' : ` is-${auto.mode}`}`}>
-              {auto.fused ? '已熔断' : auto.kind === 'paused' ? '已暂停' : auto.windowLabel}
+            <span className={`q-auto-tag short${autoTag.cls ? ` ${autoTag.cls}` : ''}`} data-testid="question-auto-tag">
+              {autoTag.word}
             </span>
             {auto.kind !== 'paused' && auto.levelLabel ? (
               <span className={`q-auto-lvl-tag short is-${auto.level ?? 'standard'}`} data-testid="question-auto-level">

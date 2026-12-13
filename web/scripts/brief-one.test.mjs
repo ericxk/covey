@@ -684,3 +684,61 @@ test('简报右栏粘性定位样式 AST 校验：全量进 @layer、.bo-grid �
   assert.match(wideRailIn.get('max-height') || '', /cqh/u, '.bo-rail-in 需按容器高度 cqh 限高，适配分屏矮窗');
   assert.equal(wideRailIn.get('overflow-y'), 'auto');
 });
+
+test('简报搜更早话题：第 2 页的 T223 按专项和号直查就能找到；关键词先搜已载入的、留着「继续搜索更早话题」，全部翻完才说没有匹配', () => {
+  const row = (n, extra = {}) => ({ key: `h${n}`, number: n, title: `历史成员${n}`, project_key: 'p-big', essence: '', at: 10_000 - n, chat: '', ...extra });
+  const loaded = Array.from({ length: 200 }, (_, i) => row(i + 1));
+  const recent = [{ key: 'r1', number: 900, title: '近期一', kind: 'topic', project_key: 'p-big', updated_at: 20_000 }];
+  const pending = { rows: [], settled: false };
+  const base = { loaded, byNumber: pending, projectKey: 'p-big', recent, hasMore: true, status: 'ready', moreFailed: false };
+
+  // T223 不在已载入的 200 条里：要按号直查（只输一个号、近期和已载入的都没有）
+  assert.equal(O.briefLookupNumber('T223', recent, loaded), 223);
+  assert.equal(O.briefLookupNumber('T900', recent, loaded), null, '近期里有就不查');
+  assert.equal(O.briefLookupNumber('T5', recent, loaded), null, '已载入的有就不查');
+  assert.equal(O.briefLookupNumber('历史 成员', recent, loaded), null);
+  const waiting = O.briefOlderSearch({ ...base, query: 'T223' });
+  assert.deepEqual([waiting.rows.length, waiting.done], [0, false], '号还没查回来：不说没有匹配');
+  const found = O.briefOlderSearch({ ...base, query: 'T223', byNumber: { rows: [row(223)], settled: true } });
+  assert.deepEqual([found.rows.map((r) => r.number), found.done], [[223], true]);
+  const other = O.briefOlderSearch({ ...base, query: 'T223', byNumber: { rows: [row(223, { project_key: 'p-other' })], settled: true } });
+  assert.deepEqual([other.rows, other.done], [[], true], '别的专项的同号不算，服务端说这个专项没有也算查完');
+  const notSure = O.briefOlderSearch({ ...base, query: 'T223', byNumber: { rows: [], settled: false } });
+  assert.equal(notSure.done, false, '老服务端不认按号查（回的是普通一页）时不算数');
+  assert.equal(O.briefOlderSearch({ ...base, query: 'T5' }).done, true, 'T 号在已载入的里找到了就不用再翻');
+
+  // 关键词：已载入的没中，还有下一页 → 不算查完；翻完最后一页才算
+  const kw = O.briefOlderSearch({ ...base, query: '历史成员223' });
+  assert.deepEqual([kw.rows.length, kw.done], [0, false]);
+  const all = [...loaded, ...Array.from({ length: 23 }, (_, i) => row(201 + i))];
+  const kwAll = O.briefOlderSearch({ ...base, loaded: all, hasMore: false, query: '历史成员223' });
+  assert.deepEqual([kwAll.rows.map((r) => r.number), kwAll.done], [[223], true]);
+  const none = O.briefOlderSearch({ ...base, loaded: all, hasMore: false, query: '没有这个词' });
+  assert.deepEqual([none.rows.length, none.done], [0, true], '全部翻完还没中，才说没有匹配');
+  assert.equal(O.briefOlderSearch({ ...base, loaded: all, hasMore: false, moreFailed: true, query: '没有这个词' }).done, false, '续页没拉成不算翻完');
+  assert.equal(O.briefOlderSearch({ ...base, status: 'unavailable', hasMore: false, query: '没有这个词' }).done, false, '服务端没有索引不算查完');
+  const many = O.briefOlderSearch({ ...base, loaded: all, hasMore: false, query: '历史成员' });
+  assert.deepEqual([many.rows.length, many.cut], [O.BRIEF_OLDER_MATCH_MOST, 223 - O.BRIEF_OLDER_MATCH_MOST], '超过上限的标出剩余个数');
+
+  // 首屏和续页的状态说法：失败、查不到不当成空
+  assert.deepEqual(O.olderCatalogNote('failed', false), { text: '更早话题暂时没加载出来', retry: true });
+  assert.deepEqual(O.olderCatalogNote('unavailable', false), { text: '更早话题暂时查不到，先列近期的', retry: false });
+  assert.deepEqual(O.olderCatalogNote('ready', true), { text: '后面的更早话题没加载出来', retry: true });
+  assert.equal(O.olderCatalogNote('ready', false), null);
+  assert.equal(O.olderCatalogNote('loading', false).retry, false);
+});
+
+test('简报与专项页接线：搜索时按专项和号直查、保留继续搜索入口，查完才报无匹配；首屏失败、查不到、续页失败都给出说法和重试', () => {
+  const brief = readFileSync(join(CV, 'ProjectBriefOne.tsx'), 'utf8');
+  assert.match(brief, /useCatalogNumber\(lookupNumber, p\.key\)/u, '按专项和号直查');
+  assert.match(brief, /data-testid="brief-older-search-more"[\s\S]{0,200}继续搜索更早话题/u);
+  assert.match(brief, /olderFound\.done\s*\?\s*`没有匹配「/u, '只有查完才说没有匹配');
+  assert.match(brief, /已载入的话题里没有匹配「/u);
+  assert.match(brief, /data-testid="brief-older-more-failed"/u);
+  assert.match(brief, /data-testid="brief-older-status"/u);
+  assert.doesNotMatch(brief, /matchCatalogTopics\(olderTopics, new Set<string>\(\), qStr, \{ limit: 60 \}\)/u, '不再只在已加载行里静默截 60 条');
+  const page = readFileSync(join(CV, 'ProjectPage.tsx'), 'utf8');
+  assert.equal((page.match(/olderStatus=\{projCatalog\.status\}/gu) ?? []).length, 2, '简报和无负责人列表都拿到首屏状态');
+  assert.equal((page.match(/onRetryOlder=\{projCatalog\.retry\}/gu) ?? []).length, 2);
+  assert.match(page, /olderTotal === 0 && olderNote \?/u, '首屏失败、查不到时不说“这个专项还没有话题”');
+});

@@ -30,8 +30,8 @@ import type {
   TopicCatalogRow,
 } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { useMemoryIndex, useProjectFull, useSnapshotLive } from '@client/src/hooks/use-workbench';
-import { matchCatalogTopics } from '@client/src/data/catalogData';
+import { useCatalogNumber, useMemoryIndex, useProjectFull, useSnapshotLive } from '@client/src/hooks/use-workbench';
+import type { ProjectCatalogStatus } from '@client/src/data/catalogData';
 import { rememberTopicHint } from './archiveFetchState';
 import { getDraft, setDraft } from '@client/src/lib/conv-store';
 import { usePaneLocation, usePaneNavigate, usePaneRootRef } from './PaneContext';
@@ -46,21 +46,26 @@ import {
   BRIEF_TOPIC_PAGE,
   RESOURCES_ID,
   briefGoalToggle,
+  briefLookupNumber,
+  briefOlderSearch,
   briefTopicRailState,
   classifyBriefFile,
   cleanGoalText,
   named,
+  olderCatalogNote,
   oneBrief,
   selectBriefFiles,
   selectBriefTopics,
   waited,
   type BriefFileKind,
   type BriefFileSelection,
+  type BriefOlderSearch,
   type BriefTopicFilter,
   type BriefTopicItem,
   type BriefTopicRailState,
   type BriefTopicSelection,
   type LeadRow,
+  type OlderCatalogNote,
   type OneBrief,
   type RunRow,
   type YouRow,
@@ -345,6 +350,11 @@ export const ProjectBriefOne: React.FC<{
   olderHasMore?: boolean;
   olderLoadingMore?: boolean;
   onLoadMoreOlder?: () => void;
+  /** 更早成员首屏的状态：没拉成、服务端没有索引时不说“没有话题”“没有匹配” */
+  olderStatus?: ProjectCatalogStatus;
+  /** 续页没拉成：「载入更多」换成「再试一次」 */
+  olderMoreFailed?: boolean;
+  onRetryOlder?: () => void;
 }> = ({
   p,
   snap,
@@ -358,6 +368,9 @@ export const ProjectBriefOne: React.FC<{
   olderHasMore = false,
   olderLoadingMore = false,
   onLoadMoreOlder,
+  olderStatus = 'ready',
+  olderMoreFailed = false,
+  onRetryOlder,
 }) => {
   const desktop: boolean = useIsDesktop();
   const live: boolean = useSnapshotLive();
@@ -412,11 +425,33 @@ export const ProjectBriefOne: React.FC<{
       }),
     [topics, qKeys, now, live, topicFilter, topicQuery, topicsOpen, topicPageLimit],
   );
-  const matchedOlderTopics: TopicCatalogRow[] = useMemo(() => {
-    const qStr: string = topicQuery.trim();
-    if (!qStr || olderTopics.length === 0) return [];
-    return matchCatalogTopics(olderTopics, new Set<string>(), qStr, { limit: 60 });
-  }, [olderTopics, topicQuery]);
+  // 搜更早成员：已加载的页 + 只输一个号时按专项和号直查（停手 250 毫秒再问，换专项时组件按专项键重建、旧查询随之中止）
+  const [askedQuery, setAskedQuery] = useState<string>('');
+  useEffect(() => {
+    const id: number = window.setTimeout(() => setAskedQuery(topicQuery), 250);
+    return () => window.clearTimeout(id);
+  }, [topicQuery]);
+  const lookupNumber: number | null = useMemo(
+    () => (askedQuery === topicQuery ? briefLookupNumber(askedQuery, topics, olderTopics) : null),
+    [askedQuery, topicQuery, topics, olderTopics],
+  );
+  const byNumber = useCatalogNumber(lookupNumber, p.key);
+  const olderFound: BriefOlderSearch = useMemo(
+    () => briefOlderSearch({
+      query: topicQuery,
+      loaded: olderTopics,
+      byNumber,
+      projectKey: p.key,
+      recent: topics,
+      hasMore: olderHasMore,
+      status: olderStatus,
+      moreFailed: olderMoreFailed,
+    }),
+    [topicQuery, olderTopics, byNumber, p.key, topics, olderHasMore, olderStatus, olderMoreFailed],
+  );
+  const matchedOlderTopics: TopicCatalogRow[] = olderFound.rows;
+  const olderNote: OlderCatalogNote | null = olderCatalogNote(olderStatus, olderMoreFailed);
+  const olderRest: number = Math.max(0, olderTotal - olderTopics.length);
 
   const fileSel: BriefFileSelection = useMemo(
     () => selectBriefFiles(full.library ?? [], fileKind),
@@ -837,14 +872,54 @@ export const ProjectBriefOne: React.FC<{
                     </Link>
                   ))}
                 </div>
-              ) : olderTotal === 0 || topicQuery.trim() ? (
-                <p className="bo-muted bo-empty">
-                  {!displayTopicTotal
-                    ? '这个专项还没有话题。'
-                    : topicQuery.trim()
-                      ? `没有匹配「${topicQuery.trim()}」的话题。`
-                      : '这一类里还没有话题，切到「全部」可查看全部话题。'}
+              ) : topicQuery.trim() ? (
+                <p className="bo-muted bo-empty" data-testid="brief-topic-search-empty">
+                  {olderFound.done
+                    ? `没有匹配「${topicQuery.trim()}」的话题。`
+                    : `已载入的话题里没有匹配「${topicQuery.trim()}」的。`}
                 </p>
+              ) : olderTotal === 0 && (displayTopicTotal > 0 || olderStatus === 'ready') ? (
+                <p className="bo-muted bo-empty">
+                  {!displayTopicTotal ? '这个专项还没有话题。' : '这一类里还没有话题，切到「全部」可查看全部话题。'}
+                </p>
+              ) : null}
+
+              {topicQuery.trim() && olderFound.cut > 0 ? (
+                <p className="bo-older-note" data-testid="brief-older-cut">
+                  更早话题里还有 {olderFound.cut} 个匹配没列出，输得再具体一点
+                </p>
+              ) : null}
+              {topicQuery.trim() && !olderFound.done ? (
+                <div className="bo-older-note" data-testid="brief-older-search">
+                  <span>{olderNote ? olderNote.text : olderRest > 0 ? `还有 ${olderRest} 个更早话题没搜` : '还有更早话题没搜'}</span>
+                  {olderNote ? (
+                    olderNote.retry && onRetryOlder ? (
+                      <button type="button" className="bo-rmore" data-testid="brief-older-retry" onClick={onRetryOlder}>
+                        再试一次
+                      </button>
+                    ) : null
+                  ) : olderHasMore && onLoadMoreOlder ? (
+                    <button
+                      type="button"
+                      className="bo-rmore"
+                      data-testid="brief-older-search-more"
+                      disabled={olderLoadingMore}
+                      onClick={onLoadMoreOlder}
+                    >
+                      {olderLoadingMore ? '正在载入…' : '继续搜索更早话题'}
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+              {!topicQuery.trim() && olderTotal === 0 && olderNote ? (
+                <div className="bo-older-note" data-testid="brief-older-status">
+                  <span>{olderNote.text}</span>
+                  {olderNote.retry && onRetryOlder ? (
+                    <button type="button" className="bo-rmore" data-testid="brief-older-retry" onClick={onRetryOlder}>
+                      再试一次
+                    </button>
+                  ) : null}
+                </div>
               ) : null}
 
               {!topicQuery.trim() && olderTotal > 0 && topicSel.activeFilter !== 'active' ? (
@@ -880,7 +955,14 @@ export const ProjectBriefOne: React.FC<{
                           <span className="bo-tst short">{shortWhen(r.at, now)}</span>
                         </Link>
                       ))}
-                      {olderHasMore && onLoadMoreOlder ? (
+                      {olderMoreFailed && onRetryOlder ? (
+                        <div className="bo-older-note" data-testid="brief-older-more-failed">
+                          <span>后面的更早话题没加载出来</span>
+                          <button type="button" className="bo-rmore" data-testid="brief-older-retry" onClick={onRetryOlder}>
+                            再试一次
+                          </button>
+                        </div>
+                      ) : olderHasMore && onLoadMoreOlder ? (
                         <button
                           type="button"
                           className="bo-rmore"

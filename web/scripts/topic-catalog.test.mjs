@@ -141,9 +141,50 @@ test('搜索的老话题：表里有行就读它（不再读目录），网页�
     assert.deepEqual((await s.search('178')).archived.map((r) => r.key), ['old178', 'nonum', 'old900'], '没号的老话题不排到号对上的前面，和别的字面命中一起按时间排');
     assert.deepEqual((await s.search('T9')).archived, [], '网页上还在的不列');
     const project = (await s.search('产品打磨 frontier')).archived;
-    assert.deepEqual(project, [{ key: 'old312', number: 312, title: 'frontier 相关', project: '产品打磨', essence: '', at: NOW - 35 * DAY }]);
+    assert.deepEqual(project, [
+      { key: 'old312', number: 312, title: 'frontier 相关', project: '产品打磨', essence: '', at: NOW - 35 * DAY, chat: '', project_key: 'p1' },
+    ], '带上群聊键和专项键，⌘K 按范围筛用');
+    await row(pg, 'oldgrp', 313, '群里 frontier 复盘', NOW - 36 * DAY, { chat: 'g-9' });
+    const grp = (await s.search('frontier 复盘')).archived;
+    assert.deepEqual(grp.map((r) => [r.key, r.chat, r.project_key]), [['oldgrp', 'g-9', null]]);
     assert.deepEqual((await s.search('只在目录里')).archived, []);
     assert.deepEqual((await s.search('远程 开发机')).archived.map((r) => r.key), ['old178'], '要点也算，每个词都要中');
+  } finally {
+    await pg.close();
+  }
+});
+
+test('搜索页话题：同名专项下 79、80、81 个只中专项名的新话题挤不掉标题真命中的老话题；纯数字号对上的先排再限量', async () => {
+  const topic = (pg, key, number, title, at, project = null) => pg.query(
+    `insert into topics(key, number, title, project_key, data, updated_at) values ($1, $2, $3, $4, '{}'::jsonb, $5)`, [key, number, title, project, at]);
+  for (const n of [79, 80, 81]) {
+    const { pg, ex } = await db();
+    try {
+      await pg.query(`insert into projects(key, title, data, updated_at) values ('pc', '成本结算', '{}'::jsonb, $1)`, [NOW]);
+      // 专项名叫“成本结算”，下面 n 个较新的话题标题和要点都不含这个词
+      for (let i = 0; i < n; i += 1) await topic(pg, `pc-${i}`, 1000 + i, `周报 ${i}`, NOW - i, 'pc');
+      await topic(pg, 'fix', 77, '成本结算修正', NOW - 30 * DAY);
+      const found = await new SearchReads(ex).search('成本结算');
+      assert.deepEqual(found.groups.map((g) => [g.topic_key, g.fields]), [['fix', ['title']]], `${n} 个同名专项话题时标题命中照样在`);
+      assert.deepEqual(found.projects.map((p) => p.key), ['pc'], '专项本身照旧列出来');
+      assert.equal(found.more, false);
+      const both = await new SearchReads(ex).search('成本结算 修正');
+      assert.deepEqual(both.groups.map((g) => g.topic_key), ['fix'], '几个词都要中：多词照旧全中才算');
+    } finally {
+      await pg.close();
+    }
+  }
+  const { pg, ex } = await db();
+  try {
+    // 100 个更新的话题标题里带“12”，T12 自己最旧：号对上的先排再取前 80 个
+    for (let i = 0; i < 100; i += 1) await topic(pg, `v-${i}`, 2000 + i, `第 12 版改稿 ${i}`, NOW - i);
+    await topic(pg, 'twelve', 12, '读写分离', NOW - 90 * DAY);
+    await topic(pg, 'nonum', null, '12 号会议纪要', NOW - 91 * DAY);
+    const found = await new SearchReads(ex).search('12');
+    assert.equal(found.groups[0].topic_key, 'twelve', '纯数字号对上的排第一');
+    assert.deepEqual(found.groups[0].fields, ['number']);
+    assert.equal(found.groups.length, 40, '页面最多给 40 组');
+    assert.equal(found.more, true);
   } finally {
     await pg.close();
   }

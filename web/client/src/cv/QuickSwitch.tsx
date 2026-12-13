@@ -187,7 +187,7 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
   const numberRows: readonly TopicCatalogRow[] = useCatalogNumber(
     enabled ? lookupNumber : null,
     scope === 'all' || scope === 'butler' ? null : scope,
-  );
+  ).rows;
   const catalogRows: readonly TopicCatalogRow[] = useMemo(
     () => (numberRows.length ? [...numberRows, ...catalog] : catalog),
     [numberRows, catalog],

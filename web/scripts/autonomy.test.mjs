@@ -1666,6 +1666,18 @@ test('托管 v2 三期对齐：题型细控文案、动态放行边界、无倒�
   assert.equal(heldView?.kind, 'paused');
   assert.equal(heldView?.fused, false);
 
+  // 看板问题卡和话题页问题卡共用一枚标签：熔断写「已熔断」（不再看板写「已暂停」、话题页写「已熔断」），手动先等我才是「已暂停」
+  for (const hint of capFusedHints) {
+    const view = A.questionAutoAdvance({ state: 'open', auto_advance_hint: hint }, DAY, false);
+    assert.deepEqual(A.autoAdvanceTag(view), { word: '已熔断', cls: 'is-fused' }, hint);
+  }
+  assert.deepEqual(A.autoAdvanceTag(heldView), { word: '已暂停', cls: '' });
+  assert.deepEqual(A.autoAdvanceTag({ kind: 'countdown', fused: false, mode: 'busy', windowLabel: '午休' }), { word: '午休', cls: 'is-busy' });
+  const boardSrc = readSrc('cv', 'Board.tsx');
+  assert.match(boardSrc, /const autoTag = auto \? autoAdvanceTag\(auto\) : null;/u, '看板问题卡的标签走共用的 autoAdvanceTag');
+  assert.match(boardSrc, /data-kind=\{auto\.fused \? 'fused' : auto\.kind\}/u);
+  assert.doesNotMatch(boardSrc, /'已暂停'/u, '看板不再自己写死「已暂停」');
+
   // 4. 源码守卫：三期文案精确、放行边界动态同步、熔断态不出「先等我」、手机端弹窗底部按钮 >= 44px 且桌面不变
   const autonomyTab = readSrc('cv', 'settings', 'AutonomyTab.tsx');
   const dialogs = readSrc('cv', 'settings', 'AutonomyDialogs.tsx');
@@ -1682,7 +1694,7 @@ test('托管 v2 三期对齐：题型细控文案、动态放行边界、无倒�
   assert.match(boundaryPop, /autonomy-boundary-live-rules/u);
   assert.doesNotMatch(capsule, /标准档：推常规卡与多题常规卡/u, '看板胶囊不得把标准档写死成默认放行多题卡');
   assert.match(capsule, /describeLevelAllowedTypes/u);
-  assert.match(question, /auto\.fused \? '已熔断'/u);
+  assert.match(question, /const autoTag = auto \? autoAdvanceTag\(auto\) : null;/u, '话题页问题卡的标签走共用的 autoAdvanceTag');
   assert.match(question, /data-kind=\{auto\.fused \? 'fused' : auto\.kind\}/u);
   assert.match(question, /auto\.kind === 'countdown' && question\.auto_advance_holdable/u);
 

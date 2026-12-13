@@ -204,15 +204,37 @@ function turnInScope(
   return g.project_key === scope;
 }
 
-/** 判定更早话题是否落在所选负责人作用域内 */
+/** 一条更早话题归属的群聊和专项（话题索引行，或带了这两个字段的服务端搜索结果） */
+interface OlderFacts {
+  chat: string;
+  project_key: string | null;
+}
+
+/** 更早话题是否落在所选范围内：和近期话题（topicInScope）同一套，管家只认不在群里、也不在现有专项里的 */
+export function olderInScope(r: OlderFacts, scope: QuickScope, projectIds: ReadonlySet<string>): boolean {
+  if (!scope || scope === 'all') return true;
+  if (scope === 'butler') return !r.chat && (!r.project_key || !projectIds.has(r.project_key));
+  return r.project_key === scope;
+}
+
+/** 服务端搜到的更早话题的群聊和专项：带了字段就用；旧响应没带时拿本地同键的索引行核对；都没有是 null */
+function archiveFacts(r: SearchArchiveHit, local: ReadonlyMap<string, TopicCatalogRow>): OlderFacts | null {
+  if (r.chat !== undefined && r.project_key !== undefined) return { chat: r.chat, project_key: r.project_key };
+  return local.get(r.key) ?? null;
+}
+
+/** 服务端搜到的更早话题是否落在所选范围内。归属核对不了时：管家范围不收（宁可少列，不把群聊算成管家私聊），专项范围照旧比专项名 */
 function archiveInScope(
   r: SearchArchiveHit,
   scope: QuickScope,
+  projectIds: ReadonlySet<string>,
+  local: ReadonlyMap<string, TopicCatalogRow>,
   targetProject: SnapshotProject | undefined,
 ): boolean {
   if (!scope || scope === 'all') return true;
-  if (scope === 'butler') return !r.project;
-  return Boolean(targetProject && r.project === targetProject.title);
+  const facts: OlderFacts | null = archiveFacts(r, local);
+  if (facts) return olderInScope(facts, scope, projectIds);
+  return scope !== 'butler' && Boolean(targetProject && r.project === targetProject.title);
 }
 
 /** 本地话题：只列普通话题（管家是大厅，负责人随专项），复用预建小写索引；号对上的最前，再按标题、统一状态优先级、置顶、最近 */
@@ -368,21 +390,22 @@ export function quickSections(input: QuickInput): QuickSection[] {
   const exactOlderItems: QuickItem[] = [];
   const restOlderItems: QuickItem[] = [];
   const olderCap: number = scoped ? 200 : QUICK_MOST.archive;
-  const catalogProjectFilter: string | null = !scoped ? null : scope === 'butler' ? '__loose__' : scope;
-
-  const catalogRowInScope = (r: TopicCatalogRow): boolean => {
-    if (scope === 'butler' && r.chat) return false;
-    if (catalogProjectFilter === '__loose__') return !r.project_key;
-    if (catalogProjectFilter) return r.project_key === catalogProjectFilter;
-    return true;
-  };
+  // 本地索引行和服务端结果共用一套范围规则（olderInScope）；服务端旧响应没带群聊和专项键时拿本地同键的行核对
+  const localOlder = new Map<string, TopicCatalogRow>();
+  if (server?.archived.length) for (const r of (input.catalog ?? [])) localOlder.set(r.key, r);
+  const scopedCatalog: readonly TopicCatalogRow[] = scoped
+    ? (input.catalog ?? []).filter((r: TopicCatalogRow) => olderInScope(r, scope, projectIds))
+    : (input.catalog ?? []);
+  // 第二行：专项名，没有就要点；都没有时群聊写“群聊”，私聊才写“管家”（归属核对不了的不写）
+  const olderSub = (projectTitle: string, essence: string, facts: OlderFacts | null): string =>
+    projectTitle || essence || (!facts ? '' : facts.chat ? '群聊' : input.hasButler ? '管家' : '');
   const catalogToQuickItem = (r: TopicCatalogRow): QuickItem => {
     const pTitle: string = r.project_key ? (projectTitles.get(r.project_key) ?? '') : '';
     return {
       id: `t:${r.key}`,
       kind: 'topic',
       title: r.title,
-      sub: pTitle || r.essence || (input.hasButler ? '管家' : ''),
+      sub: olderSub(pTitle, r.essence, r),
       meta: daysAgo(r.at, input.now),
       number: r.number,
       to: archivePath(r.key),
@@ -393,7 +416,7 @@ export function quickSections(input: QuickInput): QuickSection[] {
     id: `t:${r.key}`,
     kind: 'topic',
     title: r.title,
-    sub: r.project || r.essence || (input.hasButler ? '管家' : ''),
+    sub: olderSub(r.project, r.essence, archiveFacts(r, localOlder)),
     meta: daysAgo(r.at, input.now),
     number: r.number,
     to: archivePath(r.key),
@@ -401,8 +424,8 @@ export function quickSections(input: QuickInput): QuickSection[] {
   });
 
   if (exactNums.size > 0 && !exactLocal) {
-    for (const r of (input.catalog ?? [])) {
-      if (olderSeen.has(r.key) || r.number === null || !exactNums.has(r.number) || !catalogRowInScope(r)) continue;
+    for (const r of scopedCatalog) {
+      if (olderSeen.has(r.key) || r.number === null || !exactNums.has(r.number)) continue;
       const pTitle: string = r.project_key ? (projectTitles.get(r.project_key) ?? '') : '';
       const hay: string = `${r.title} ${pTitle} ${r.essence}`.toLowerCase();
       if (!termsHitTopic(terms, r.number, hay)) continue;
@@ -411,7 +434,7 @@ export function quickSections(input: QuickInput): QuickSection[] {
       exactOlderItems.push(catalogToQuickItem(r));
     }
     for (const r of (server?.archived ?? [])) {
-      if (olderSeen.has(r.key) || r.number === null || !exactNums.has(r.number) || !archiveInScope(r, scope, targetProject)) continue;
+      if (olderSeen.has(r.key) || r.number === null || !exactNums.has(r.number) || !archiveInScope(r, scope, projectIds, localOlder, targetProject)) continue;
       const hay: string = `${r.title} ${r.project} ${r.essence}`.toLowerCase();
       if (!termsHitTopic(terms, r.number, hay)) continue;
       olderSeen.add(r.key);
@@ -420,13 +443,8 @@ export function quickSections(input: QuickInput): QuickSection[] {
     }
   }
 
-  const catalogHits: TopicCatalogRow[] = input.catalog?.length
-    ? matchCatalogTopics(input.catalog, olderSeen, queryText, {
-        projectKey: catalogProjectFilter,
-        excludeGroups: scope === 'butler',
-        projectTitles,
-        limit: olderCap,
-      })
+  const catalogHits: TopicCatalogRow[] = scopedCatalog.length
+    ? matchCatalogTopics(scopedCatalog, olderSeen, queryText, { projectTitles, limit: olderCap })
     : [];
   for (const r of catalogHits) {
     if (restOlderItems.length >= olderCap) break;
@@ -437,7 +455,7 @@ export function quickSections(input: QuickInput): QuickSection[] {
   }
   for (const r of (server?.archived ?? [])) {
     if (restOlderItems.length >= olderCap) break;
-    if (olderSeen.has(r.key) || !archiveInScope(r, scope, targetProject)) continue;
+    if (olderSeen.has(r.key) || !archiveInScope(r, scope, projectIds, localOlder, targetProject)) continue;
     olderSeen.add(r.key);
     seen.add(r.key);
     restOlderItems.push(archiveToQuickItem(r));

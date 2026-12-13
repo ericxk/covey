@@ -136,8 +136,10 @@ export class CatalogReads {
       ? sql`coalesce(c.number in (${sql.join(numbers.map((n: number) => sql`${n}`), sql`, `)}), false) desc, `
       : sql``;
     try {
-      const rows = asRows<{ key: string; number: number | null; title: string; project: string | null; essence: string; at: number }>(
-        await this.db.execute(sql`select c.key, c.number, c.title, p.title as project, c.essence, c.at
+      const rows = asRows<{
+        key: string; number: number | null; title: string; project: string | null; essence: string; at: number; chat: string; project_key: string | null;
+      }>(
+        await this.db.execute(sql`select c.key, c.number, c.title, p.title as project, c.essence, c.at, c.chat, c.project_key
           from topic_catalog c left join projects p on p.key = c.project_key
           where ${sql.join(each, sql` and `)} and not exists (select 1 from topics t where t.key = c.key)
           order by ${exact}c.at desc, c.key desc limit ${most}`),
@@ -150,6 +152,7 @@ export class CatalogReads {
       return rows.map((r) => ({
         key: str(r.key), number: r.number === null || r.number === undefined ? null : num(r.number), title: str(r.title),
         project: str(r.project), essence: str(r.essence), at: num(r.at),
+        chat: str(r.chat), project_key: r.project_key ? str(r.project_key) : null,
       }));
     } catch (e) {
       if (!missingTable(e)) throw e;

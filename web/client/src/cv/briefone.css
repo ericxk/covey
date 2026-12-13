@@ -2290,6 +2290,20 @@
     margin-top: 4px;
   }
 
+  /* 更早成员没拿全时的一句和重试：首屏没拉成、服务端没有索引、续页没拉成、搜索时还有没翻到的页 */
+  .cv .bo-older-note {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 8px;
+    margin: 6px 0 0;
+    padding: 0 4px;
+    font-size: var(--fs-xs);
+    line-height: var(--lh-note);
+    color: var(--t3);
+    font-variant-numeric: tabular-nums;
+  }
+
   /* 文件轨 */
   .cv .bo-flist {
     display: flex;

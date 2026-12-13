@@ -1,6 +1,8 @@
 /* 专项页的一页简报：按持球方分块——在你手上 / 在负责人手上 / 在跑 / 进展，块里卡得越久越靠前。
  * 只从简报的数据（briefData.ts briefOf）和快照现算，不碰页面；页面在 ProjectBriefOne.tsx，单测在 scripts/brief-one.test.mjs。 */
-import type { ChecklistItem, LibraryItem, QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import type { ChecklistItem, LibraryItem, QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic, TopicCatalogRow } from '@shared/api.interface';
+import { searchTerms, type SearchTerm } from '@shared/search';
+import { matchCatalogTopics, mergeCatalogRows, type ProjectCatalogStatus } from '@client/src/data/catalogData';
 import { isDoing, itemName, type ActionView, type Brief, type OwnerRow } from './briefData';
 import { ownerSince, ownerTopic } from './progressData';
 import {
@@ -391,6 +393,71 @@ export function briefTopicRailState(
     canCollapse,
     showFooter,
   };
+}
+
+/** 专项更早成员没拿全时补的一句（首屏在拉、没拉成、服务端没有索引、续页没拉成），retry 为真时旁边给「再试一次」；正常时是 null */
+export interface OlderCatalogNote {
+  text: string;
+  retry: boolean;
+}
+
+export function olderCatalogNote(status: ProjectCatalogStatus, moreFailed: boolean): OlderCatalogNote | null {
+  if (status === 'loading') return { text: '正在载入更早话题…', retry: false };
+  if (status === 'failed') return { text: '更早话题暂时没加载出来', retry: true };
+  if (status === 'unavailable') return { text: '更早话题暂时查不到，先列近期的', retry: false };
+  if (moreFailed) return { text: '后面的更早话题没加载出来', retry: true };
+  return null;
+}
+
+/** 简报搜索里更早成员最多列几个（多的标出剩余个数） */
+export const BRIEF_OLDER_MATCH_MOST = 60;
+
+export interface BriefOlderSearchInput {
+  query: string;
+  /** 已加载的更早成员（近期快照外的） */
+  loaded: readonly TopicCatalogRow[];
+  /** 按号直查的结果（useCatalogNumber） */
+  byNumber: { rows: readonly TopicCatalogRow[]; settled: boolean };
+  projectKey: string;
+  /** 近期快照里这个专项的话题：按号直查到的近期话题不重复列，T 号在近期里找到了也算查完 */
+  recent: readonly SnapshotTopic[];
+  hasMore: boolean;
+  status: ProjectCatalogStatus;
+  moreFailed: boolean;
+}
+
+export interface BriefOlderSearch {
+  rows: TopicCatalogRow[];
+  /** 匹配多于 BRIEF_OLDER_MATCH_MOST、没列出来的个数 */
+  cut: number;
+  /** 更早成员都查过了（全部页都翻到了；或只输了一个 T 号，近期、已加载里找到了它或服务端按号查有了确切答复）：这时才能说没有匹配 */
+  done: boolean;
+}
+
+/** 简报里搜更早成员：已加载的页加上按号直查到的（只认这个专项的），确认全部查过才算 done */
+export function briefOlderSearch(input: BriefOlderSearchInput): BriefOlderSearch {
+  const terms: SearchTerm[] = searchTerms(input.query);
+  if (!terms.length) return { rows: [], cut: 0, done: true };
+  const direct: TopicCatalogRow[] = input.byNumber.rows.filter((r: TopicCatalogRow) => r.project_key === input.projectKey);
+  const pool: TopicCatalogRow[] = direct.length ? mergeCatalogRows(input.loaded, direct) : [...input.loaded];
+  const recentKeys = new Set<string>(input.recent.map((t: SnapshotTopic) => t.key));
+  const all: TopicCatalogRow[] = matchCatalogTopics(pool, recentKeys, input.query);
+  const rows: TopicCatalogRow[] = all.slice(0, BRIEF_OLDER_MATCH_MOST);
+  const paged: boolean = input.status === 'ready' && !input.hasMore && !input.moreFailed;
+  // T 号只对应一个话题：找到了就不用再翻，服务端按号查说没有也算数
+  const code: number | null = terms.length === 1 && terms[0].code ? terms[0].number : null;
+  const codeDone: boolean = code !== null
+    && (input.byNumber.settled || input.recent.some((t: SnapshotTopic) => t.number === code) || all.some((r: TopicCatalogRow) => r.number === code));
+  return { rows, cut: all.length - rows.length, done: paged || codeDone };
+}
+
+/** 只输了一个号（12、T12），近期和已加载的更早成员里都没有它：返回要按号直查的号，否则 null */
+export function briefLookupNumber(query: string, recent: readonly SnapshotTopic[], loaded: readonly TopicCatalogRow[]): number | null {
+  const terms: SearchTerm[] = searchTerms(query);
+  const n: number | null = terms.length === 1 ? terms[0].number : null;
+  if (n === null) return null;
+  if (recent.some((t: SnapshotTopic) => t.number === n)) return null;
+  return loaded.some((r: TopicCatalogRow) => r.number === n) ? null : n;
 }
 
 /** 简报目标两行截断的展开按钮状态：有背景始终提供背景切换；无背景时按实测溢出（或已展开态）提供全文切换 */

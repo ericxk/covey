@@ -163,8 +163,8 @@ test('作用域与 @负责人 语法：限定管家或指定专项时同步过�
     ],
     projects: [],
     archived: [
-      { key: 'old_b', number: 178, title: '管家老发布', project: '', essence: '', at: 960 * 86400 },
-      { key: 'old_p', number: 179, title: '专项老发布', project: '产品打磨 Covey', essence: '', at: 950 * 86400 },
+      { key: 'old_b', number: 178, title: '管家老发布', project: '', essence: '', at: 960 * 86400, chat: '', project_key: null },
+      { key: 'old_p', number: 179, title: '专项老发布', project: '产品打磨 Covey', essence: '', at: 950 * 86400, chat: '', project_key: 'p1' },
     ],
     more: false,
   };
@@ -182,6 +182,41 @@ test('作用域与 @负责人 语法：限定管家或指定专项时同步过�
   assert.deepEqual(projRes.map((x) => x.key), ['topics', 'turns', 'all']);
   assert.deepEqual(projRes[0].items.map((i) => i.id), ['t:old_p']);
   assert.deepEqual(projRes[1].items.map((i) => i.id), ['g:lead']);
+});
+
+test('限定管家：服务端补来的更早群聊话题不混进来，旧响应没带群聊和专项键时先拿本地索引核对、核对不了不算管家', () => {
+  const row = (key, number, title, extra = {}) => ({ key, number, title, project_key: null, essence: '', at: 900 * 86400, chat: '', ...extra });
+  const hit = (key, number, title, extra = {}) => ({ key, number, title, project: '', essence: '', at: 900 * 86400, ...extra });
+  const server = (archived) => ({ terms: [], groups: [], projects: [], archived, more: false });
+  const ids = (res) => (res.find((x) => x.key === 'topics')?.items ?? []).map((i) => i.id);
+  const ask = (q, archived, catalog = []) => quickSections({ ...base, q, scope: 'butler', server: server(archived), catalog });
+
+  // 新服务端：带了 chat 和 project_key，群聊的、在现有专项里的都不算管家；专项已经删了的照旧算管家（同近期话题）
+  const fresh = [
+    hit('g7', 7, '报表甲', { chat: 'c_9', project_key: null }),
+    hit('mine', 8, '报表甲私聊', { chat: '', project_key: null }),
+    hit('inp', 9, '报表甲专项', { project: '产品打磨 Covey', chat: '', project_key: 'p1' }),
+    hit('gonep', 10, '报表甲旧专项', { chat: '', project_key: 'p_deleted' }),
+  ];
+  assert.deepEqual(ids(ask('报表甲', fresh)), ['t:mine', 't:gonep']);
+  // 服务端按号查只回号对上的那一条
+  assert.deepEqual(ids(ask('T7', [fresh[0]])), [], '编号精确命中的群聊话题也不算管家');
+  assert.deepEqual(ids(ask('T8', [fresh[1]])), ['t:mine']);
+
+  // 旧响应没带两个字段：本地同键的索引行说是群聊就排除、说是私聊就收；本地也没有就不收
+  const legacy = [hit('g7', 7, '报表甲'), hit('mine', 8, '报表甲私聊'), hit('unknown', 11, '报表甲不明')];
+  const local = [row('g7', 7, '报表甲', { chat: 'c_9' }), row('mine', 8, '报表甲私聊')];
+  assert.deepEqual(ids(ask('报表甲', legacy, local)), ['t:mine']);
+  assert.deepEqual(ids(ask('T7', [legacy[0]], local)), []);
+  assert.deepEqual(ids(ask('T11', [legacy[2]], [])), [], '核对不了的不当管家私聊');
+
+  // 本地索引行自己也走同一套：群聊行不进管家范围；不限范围时群聊行的第二行写“群聊”不写“管家”
+  assert.deepEqual(ids(ask('报表甲', [], local)), ['t:mine']);
+  const all = quickSections({ ...base, q: '报表甲', server: server(fresh), catalog: [] });
+  const subs = Object.fromEntries(all.find((x) => x.key === 'topics').items.map((i) => [i.id, i.sub]));
+  assert.equal(subs['t:g7'], '群聊');
+  assert.equal(subs['t:mine'], '管家');
+  assert.equal(subs['t:inp'], '产品打磨 Covey');
 });
 
 test('限定范围空输入与筛选解除 8 条截断：43+ 条专项完整倒序列出、超大专项分批追加，全局 all 保持精简上限', () => {

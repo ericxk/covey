@@ -1,8 +1,8 @@
 /**
- * 全部话题索引（/api/catalog）的纯函数整理：行合并去重、抽取近期快照外的更早话题、本地过滤匹配、全站与专项总数口径。
- * 无 React/DOM 依赖，可直接单测。
+ * 全部话题索引（/api/catalog）的纯函数整理：行合并去重、一轮翻页怎么跟缓存对齐、抽取近期快照外的更早话题、本地过滤匹配、
+ * 全站与专项总数口径。无 React/DOM 依赖，可直接单测。
  */
-import type { SnapshotTopic, TopicCatalogRow, TopicLedger } from '@shared/api.interface';
+import type { SnapshotTopic, TopicCatalogPage, TopicCatalogRow, TopicLedger } from '@shared/api.interface';
 import { searchTerms, type SearchTerm } from '@shared/search';
 
 const cmpCatalogDesc = (a: TopicCatalogRow, b: TopicCatalogRow): number =>
@@ -19,6 +19,65 @@ export function mergeCatalogRows(
   for (const r of incoming) if (r.key) byKey.set(r.key, r);
   return [...byKey.values()].sort(cmpCatalogDesc);
 }
+
+/**
+ * 从首页起往后翻的一轮走到哪。rows 是要显示的行：这一轮没翻完时，上一轮留下的旧行先留着，免得列表突然变短；
+ * seen 是这一轮服务端回过的行，翻到最后一页时按它对齐。seen 为 null 表示没有在翻的一轮（已拉齐）。
+ */
+export interface CatalogRound {
+  rows: TopicCatalogRow[];
+  next: string | null;
+  complete: boolean;
+  seen: ReadonlySet<string> | null;
+  /** 这次对齐拿掉的旧行（服务端已经没有了）：调用方据此清 T 号小表 */
+  removed: TopicCatalogRow[];
+}
+
+const NO_KEYS: ReadonlySet<string> = new Set<string>();
+
+/** 一轮翻完：这一轮没见过的旧行拿掉（keep 里的除外） */
+function settleRound(rows: TopicCatalogRow[], seen: ReadonlySet<string>, keep: ReadonlySet<string>): CatalogRound {
+  const removed: TopicCatalogRow[] = rows.filter((r: TopicCatalogRow) => !seen.has(r.key) && !keep.has(r.key));
+  if (!removed.length) return { rows, next: null, complete: true, seen: null, removed };
+  const gone = new Set<string>(removed.map((r: TopicCatalogRow) => r.key));
+  return { rows: rows.filter((r: TopicCatalogRow) => !gone.has(r.key)), next: null, complete: true, seen: null, removed };
+}
+
+/**
+ * 首页到了（第一次或刷新，服务端 ready）。首页没有下一页时它就是这个范围的全部，照它替换缓存：成员移出专项、索引清空都在这里生效。
+ * 有下一页时先看跟缓存对不对得上：之前已拉齐、首页的行缓存里都有、缓存行数正好等于服务端总数，就沿用拉齐状态，不再从头翻；
+ * 对不上（补进了历史、删了、移走了）就按这次首页的游标重新分页，旧行先留着显示，等这一轮翻完再对齐。
+ * keep 里的行（刚掉出近期、还在核实的）这次不拿掉。
+ */
+export function catalogHead(
+  cached: { rows: readonly TopicCatalogRow[]; complete: boolean },
+  page: Pick<TopicCatalogPage, 'rows' | 'next' | 'total'>,
+  keep: ReadonlySet<string> = NO_KEYS,
+): CatalogRound {
+  const rows: TopicCatalogRow[] = mergeCatalogRows(cached.rows, page.rows);
+  const fresh = new Set<string>(page.rows.map((r: TopicCatalogRow) => r.key));
+  if (page.next === null) return settleRound(rows, fresh, keep);
+  const fits: boolean = cached.complete && page.total !== null && rows.length === cached.rows.length && rows.length === page.total;
+  if (fits) return { rows, next: null, complete: true, seen: null, removed: [] };
+  return { rows, next: page.next, complete: false, seen: fresh, removed: [] };
+}
+
+/** 续页到了：并进来、记进这一轮见过的；翻到最后一页就按这一轮对齐。seen 为 null（没有在翻的一轮）只并不删 */
+export function catalogMore(
+  cached: { rows: readonly TopicCatalogRow[]; seen: ReadonlySet<string> | null },
+  page: Pick<TopicCatalogPage, 'rows' | 'next'>,
+  keep: ReadonlySet<string> = NO_KEYS,
+): CatalogRound {
+  const rows: TopicCatalogRow[] = mergeCatalogRows(cached.rows, page.rows);
+  const seen: Set<string> | null = cached.seen ? new Set<string>([...cached.seen, ...page.rows.map((r: TopicCatalogRow) => r.key)]) : null;
+  if (page.next !== null) return { rows, next: page.next, complete: false, seen, removed: [] };
+  if (!seen) return { rows, next: null, complete: true, seen: null, removed: [] };
+  return settleRound(rows, seen, keep);
+}
+
+/** 专项更早成员首屏的状态：loading 第一次在拉；ready 拿到了（可能确实为空）；unavailable 服务端还没有索引（老服务端或表没建）；
+ *  failed 第一次没拉成，可以重试 */
+export type ProjectCatalogStatus = 'loading' | 'ready' | 'unavailable' | 'failed';
 
 /** 抽出不在当前快照里的更早话题行，保持原倒序 */
 export function olderCatalogRows(

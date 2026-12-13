@@ -2073,7 +2073,9 @@ export interface SearchProjectHit {
   fields: Array<'title' | 'goal'>;
   at: number;
 }
-/** 网页上没有对话了的老话题里命中的（v103 起查话题索引里不在 topics 表的，旧 Covey 是历史话题目录）：打开时发 topic_fetch 取回 */
+/** 网页上没有对话了的老话题里命中的（v103 起查话题索引里不在 topics 表的，旧 Covey 是历史话题目录）：打开时发 topic_fetch 取回。
+ *  chat、project_key 是话题索引那一行的群聊键（私聊为空串）和专项键（没归专项是 null），⌘K 按范围筛用；
+ *  旧网页服务端和退回读历史话题目录时没有这两个字段 */
 export interface SearchArchiveHit {
   key: string;
   number: number | null;
@@ -2081,6 +2083,8 @@ export interface SearchArchiveHit {
   project: string;
   essence: string;
   at: number;
+  chat?: string;
+  project_key?: string | null;
 }
 export interface SearchResult {
   /** 认下的词（小写），页面拿它高亮 */

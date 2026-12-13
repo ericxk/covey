@@ -7,7 +7,7 @@ import { Brain, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, FileText, Hom
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic, TopicCatalogRow } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { newOpId, useProjectCatalog, useReport, useRoomTurns, useSnapshot, useSnapshotTier, useWebContract, useWebOps, type SnapshotTier } from '@client/src/hooks/use-workbench';
-import { computeProjectTopicCounts } from '@client/src/data/catalogData';
+import { computeProjectTopicCounts, type ProjectCatalogStatus } from '@client/src/data/catalogData';
 import { rememberTopicHint } from './archiveFetchState';
 import { getDraft, markSeenSent, setDraft } from '@client/src/lib/conv-store';
 import { usePaneActive } from '@client/src/lib/keepAlive';
@@ -36,7 +36,7 @@ import { copyActionLink, projectActionFlags, projectHref, useActionCaps } from '
 import { ProjectTitleEdit } from './TitleEdit';
 import { openAvatarPicker } from './ProjectAvatarPicker';
 import { briefOf, type Brief } from './briefData';
-import { RESOURCES_ID, oneBrief, stripWords, type OneBrief } from './briefOne';
+import { RESOURCES_ID, olderCatalogNote, oneBrief, stripWords, type OlderCatalogNote, type OneBrief } from './briefOne';
 import { withQuote } from './progressData';
 import { TIMELINE_ID } from './reportView';
 import { Sheet } from './m/Sheet';
@@ -195,13 +195,23 @@ const Fallback: React.FC<{
   olderHasMore?: boolean;
   olderLoadingMore?: boolean;
   onLoadMoreOlder?: () => void;
+  olderStatus?: ProjectCatalogStatus;
+  olderMoreFailed?: boolean;
+  onRetryOlder?: () => void;
   qKeys: ReadonlySet<string>;
   sel: string | undefined;
   desktop: boolean;
   live: boolean;
   entry?: React.ReactNode;
-}> = ({ topics, olderTopics = [], olderTotal = 0, olderHasMore = false, olderLoadingMore = false, onLoadMoreOlder, qKeys, sel, desktop, live, entry }) => {
+}> = ({
+  topics, olderTopics = [], olderTotal = 0, olderHasMore = false, olderLoadingMore = false, onLoadMoreOlder,
+  olderStatus = 'ready', olderMoreFailed = false, onRetryOlder, qKeys, sel, desktop, live, entry,
+}) => {
   const [olderOpen, setOlderOpen] = useState<boolean>(false);
+  const olderNote: OlderCatalogNote | null = olderCatalogNote(olderStatus, olderMoreFailed);
+  const retryBtn: React.ReactNode = olderNote?.retry && onRetryOlder ? (
+    <button type="button" className="bo-rmore" data-testid="project-older-retry" onClick={onRetryOlder}>再试一次</button>
+  ) : null;
   const list: SnapshotTopic[] = [...topics].sort((a: SnapshotTopic, b: SnapshotTopic) => compareTopicsByRecent(a, b, { qKeys, live }));
   const cur: SnapshotTopic | undefined = list.find((t: SnapshotTopic) => t.key === sel)
     ?? list.find((t: SnapshotTopic) => selectTopicView(t, { qKeys, live }).waiting)
@@ -243,7 +253,9 @@ const Fallback: React.FC<{
                     <i className="dot tone-done" /><TopicBadge number={r.number} /><span className="t">{r.title}</span>
                   </Link>
                 ))}
-                {olderHasMore && onLoadMoreOlder ? (
+                {olderMoreFailed && olderNote ? (
+                  <div className="bo-older-note" data-testid="project-older-more-failed"><span>{olderNote.text}</span>{retryBtn}</div>
+                ) : olderHasMore && onLoadMoreOlder ? (
                   <button type="button" className="bo-rmore" disabled={olderLoadingMore} onClick={onLoadMoreOlder}>
                     {olderLoadingMore ? '正在载入…' : '载入更多'}
                   </button>
@@ -252,7 +264,9 @@ const Fallback: React.FC<{
             ) : null}
           </div>
         ) : null}
-        {!list.length && olderTotal === 0 ? <p className="t3 a-pempty">这个专项还没有话题。</p> : null}
+        {olderTotal === 0 && olderNote ? (
+          <div className="bo-older-note" data-testid="project-older-status"><span>{olderNote.text}</span>{retryBtn}</div>
+        ) : !list.length && olderTotal === 0 ? <p className="t3 a-pempty">这个专项还没有话题。</p> : null}
       </div>
     </div>
   );
@@ -843,6 +857,9 @@ const ProjectPage: React.FC = () => {
               olderHasMore={projCatalog.hasMore}
               olderLoadingMore={projCatalog.loadingMore}
               onLoadMoreOlder={projCatalog.loadMore}
+              olderStatus={projCatalog.status}
+              olderMoreFailed={projCatalog.moreFailed}
+              onRetryOlder={projCatalog.retry}
             />
           ) : view === 'memory' ? (
             <ProjectMemory key={p.key} p={p} />
@@ -868,6 +885,9 @@ const ProjectPage: React.FC = () => {
               olderHasMore={projCatalog.hasMore}
               olderLoadingMore={projCatalog.loadingMore}
               onLoadMoreOlder={projCatalog.loadMore}
+              olderStatus={projCatalog.status}
+              olderMoreFailed={projCatalog.moreFailed}
+              onRetryOlder={projCatalog.retry}
               qKeys={qKeys}
               sel={selTopic}
               desktop={desktop}

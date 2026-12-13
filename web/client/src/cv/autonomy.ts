@@ -1285,6 +1285,14 @@ const QUESTION_BOUNDARY: Record<AutoAdvanceMode, string> = {
   night: '仅在夜间免打扰时段对常规低风险单选题生效，不算你本人同意或授权，也不写进长期决定',
 };
 
+/** 托管提示条左边那枚标签：熔断（次数上限、连续时长）写「已熔断」，手动「先等我」写「已暂停」，倒计时写时段名。
+ *  看板问题卡和话题页问题卡共用，两处不会一个写熔断、一个写暂停 */
+export function autoAdvanceTag(auto: Pick<QuestionAutoAdvanceView, 'kind' | 'fused' | 'mode' | 'windowLabel'>): { word: string; cls: string } {
+  if (auto.fused) return { word: '已熔断', cls: 'is-fused' };
+  if (auto.kind === 'paused') return { word: '已暂停', cls: '' };
+  return { word: auto.windowLabel, cls: `is-${auto.mode}` };
+}
+
 /** 判断无倒计时的问题提示文案是否属于上限或连续时长熔断提醒（区别于用户手动点「先等我」） */
 export function isFusedAutoHint(text: string): boolean {
   const trimmed: string = text.trim();

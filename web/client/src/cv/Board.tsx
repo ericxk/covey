@@ -40,7 +40,7 @@ import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { sendQuiet, useOutboxOp, useSendOutbox } from './sendOp';
 import { OwnerSendBoardPanel } from './OwnerSendCard';
 import { AutonomyCapsule } from './AutonomyCapsule';
-import { questionAutoAdvance } from './autonomy';
+import { autoAdvanceTag, questionAutoAdvance } from './autonomy';
 import { TidyPanel } from './Tidy';
 import { ProjectOps, reopenProject } from './ProjectOps';
 import { BoardRail } from './BoardRail';
@@ -180,14 +180,16 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
   const said: React.ReactNode = quickOp.line ? <span className={`rc-said${quickOp.phase === 'failed' || quickOp.phase === 'unsent' ? ' bad' : ''}`} role={quickOp.phase === 'failed' || quickOp.phase === 'unsent' ? 'alert' : 'status'} title={quickOp.title || undefined}>{quickOp.line}</span> : null;
   const heldHere: boolean = !!q && heldToken === q.token;
   const auto = tone === 'waiting' && q ? questionAutoAdvance(q, now, heldHere) : null;
+  const autoTag = auto ? autoAdvanceTag(auto) : null;
   const autoStrip: React.ReactNode = auto && q ? (
     <div
       className={`nb-auto-row${auto.kind === 'paused' ? '' : ` is-${auto.mode}`}`}
       data-testid="board-question-auto-bar"
       data-mode={auto.mode}
+      data-kind={auto.fused ? 'fused' : auto.kind}
     >
-      <span className={`q-auto-tag short${auto.kind === 'paused' ? '' : ` is-${auto.mode}`}`}>
-        {auto.kind === 'paused' ? '已暂停' : auto.windowLabel}
+      <span className={`q-auto-tag short${autoTag && autoTag.cls ? ` ${autoTag.cls}` : ''}`} data-testid="board-question-auto-tag">
+        {autoTag?.word}
       </span>
       {auto.kind !== 'paused' && auto.levelLabel ? (
         <span className={`q-auto-lvl-tag short is-${auto.level ?? 'standard'}`}>
