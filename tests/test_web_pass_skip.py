@@ -27,6 +27,7 @@ from covey.core import collab_records, http_upstream, owner_send as owner_send_r
 from covey.core.store import JsonDirectoryStore
 from covey.core.history_storage import append_history
 from covey.core.jobs import job_key, topic_job_records
+from covey.core.maintenance_rules import archive_file
 from covey.core.state import write_json
 from test_web_collab import THIRD, CollabCase
 from test_web_lanes import QUIET, LanesCase
@@ -115,6 +116,19 @@ class ChangeTest(SkipCase):
 
     def test_its_history(self):
         self.change_builds(lambda: append_history(self.state / "topics" / TOPIC / "history.jsonl", "user", "再看一下", {"message_id": "m3"}))
+
+    def test_its_history_moved_whole_into_the_archive(self):
+        """The daily maintenance moves an old or big history.jsonl whole into history.jsonl.archive/ (core/maintenance_rules.py
+        History): the move is a change, built at the next pass."""
+        self.change_builds(lambda: archive_file(self.state / "topics" / TOPIC / "history.jsonl"))
+
+    def test_a_history_all_in_the_archive_still_has_its_turns(self):
+        """2026-12-13: the page read a history with no history.jsonl as none, so 163 topics on the page had no turns at all."""
+        self.topic()
+        archive_file(self.state / "topics" / TOPIC / "history.jsonl")
+        self.full_pass(T0)
+        turns = [item["data"] for item in self.web.items("turn") if item["key"].startswith(TOPIC + ":")]
+        self.assertEqual([(turn["role"], turn["body"]) for turn in turns], [("owner", "你好"), ("agent", "好的")], turns)
 
     def test_its_topic_json(self):
         self.change_builds(lambda: write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="claude", topic_number=7,
@@ -429,7 +443,7 @@ class GuardTest(SkipCase):
     ``inputs`` reads, or one that does not change once the turn it belongs to has ended."""
 
     INPUTS = ("jobs(/.*)?", "questions(/.*)?",  # The records, as the stores hold them.
-              "topics/{t}/(history\\.jsonl|topic\\.json|gist\\.json|note\\.md)",  # Stats of its own files.
+              "topics/{t}/(history\\.jsonl(\\.archive)?|topic\\.json|gist\\.json|note\\.md)",  # Stats of its own files.
               "revisits(/{t}\\.json)?", "bg(/{t}\\.json)?", "owner-send(/[^/]+\\.json)?")  # The folders the look reads whole.
     SETTLED = ("", "topics", "topics/{t}",  # The folders on the way.
                "checkpoints(/.*)?",  # A job's own checkpoint, its 产物 beside it: written by its task, which has ended.

@@ -1935,7 +1935,7 @@ class Collector:
         else:
             self._closed_q_stamps.pop(q_key, None)
 
-        files = [file_stamp(state / "topics" / topic / "history.jsonl"), file_stamp(topic_file(state, topic))]
+        files = [history_stamp(state, topic), file_stamp(topic_file(state, topic))]
         if notes.TOPIC_KEY_RE.fullmatch(topic):
             files.append(file_stamp(notes.note_path(state, "topic", topic)))
         if self._proposals_on if self._proposals_on is not None else project_proposals.enabled():
@@ -2001,7 +2001,7 @@ class Collector:
         from covey.core import project_proposals, topic_gist
         from covey.core.trace_store import trace_path
         questions = [row for _, row in directory_store(state / "questions").query(chat_id=chat, topic_id=topic, readonly=True)]
-        files = [file_stamp(state / "topics" / topic / "history.jsonl"), file_stamp(topic_file(state, topic))]
+        files = [history_stamp(state, topic), file_stamp(topic_file(state, topic))]
         if notes.TOPIC_KEY_RE.fullmatch(topic):
             files.append(file_stamp(notes.note_path(state, "topic", topic)))
         if project_proposals.enabled():
@@ -2683,7 +2683,7 @@ class Collector:
     def rows(self, state, topic) -> list:
         """The user and assistant lines of the topic's history, from a cache that is read again when the file changed."""
         path = state / "topics" / topic / "history.jsonl"
-        stamp = file_cache.stamp(path)
+        stamp = history_stamp(state, topic)
         if stamp is None:
             return []
         kept = self.shared.recall(self.history, topic)
@@ -3020,7 +3020,7 @@ class Collector:
     def _topic_turn_items(self, ctx: _TurnCtx) -> tuple[list, int, int, dict | None]:
         """Build all ``web_sync.item('turn', ...)`` entries for ``ctx``, reusing cached dressed settled turns when unchanged."""
         wakes = self._lead_starts(ctx.state, ctx.project, ctx.records) if ctx.project is not None else {}
-        history_stamp = file_stamp(ctx.state / "topics" / ctx.topic / "history.jsonl")
+        history_now = history_stamp(ctx.state, ctx.topic)
         now_val = ctx.now or time.time()
         rec_cut = 0
         for rec in ctx.records:
@@ -3060,7 +3060,7 @@ class Collector:
         scope_sig = tuple(sorted((self.scope[ctx.chat].get("names") or {}).items())) if ctx.is_group else None
         basis = (
             ctx.chat, ctx.butler, ctx.is_group, ctx.is_answer_only, ctx.topic_stamp,
-            history_stamp, ctx.hidden, self.shared.page_figures, self.shared.page_ui, self.shared.page_canvas, self.shared.page_canvas_native,
+            history_now, ctx.hidden, self.shared.page_figures, self.shared.page_ui, self.shared.page_canvas, self.shared.page_canvas_native,
             mem_sig, images_sig, collab_sig, room_sig, intervals_sig, lead_sig, handover_sig, scope_sig,
             bool(ctx.form),
             str(ctx.latest.get("status") or "") if ctx.latest is not None else "",
@@ -4329,6 +4329,16 @@ def file_stamp(path):
     inode moves), history.jsonl grows."""
     # A stat of a topic.json that hangs is logged; with the 本机实时通道 on, the page's threads have it from memory (core/file_cache.py).
     return file_cache.stamp(path)
+
+
+def history_stamp(state, topic):
+    """The stamp of ``topic``'s history: history.jsonl's, None when it has none. The daily maintenance moves an old or big
+    history.jsonl whole into history.jsonl.archive/ (core/maintenance_rules.py History), which ``_history_lines`` still reads,
+    so a topic with that folder is stamped by both: the history left without its history.jsonl until the next line still has
+    its turns, and the move itself is a change. A topic without the folder keeps the plain file stamp its builds were cached by."""
+    path = Path(state) / "topics" / topic / "history.jsonl"
+    archive = file_stamp(path.parent / (path.name + ".archive"))
+    return file_stamp(path) if archive is None else (file_stamp(path), archive)
 
 
 def _history_lines(path):
