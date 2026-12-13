@@ -188,6 +188,9 @@ def render(state_dir, view, data_root=None) -> Path:
         raise figure.FigureError("这台机器没有装 Playwright 的 Python，出不了战报图")
     root = Path(data_home() if data_root is None else data_root)
     fonts = figure.font_folder(root)
+    if fonts is None and not figure.system_has_chinese():  # As core/figure.py ``render`` checks: else every word is a box.
+        raise figure.FigureError(f"这台机器没有中文字体，战报图会是方块：把一个中文字体文件（如 Noto Sans SC 的 ttf）放进 "
+                                 f"{root / figure.FONT_FOLDER}/ 再试")
     with _render_lock:
         found = figure.shoot([{"html": html, "png": str(png)}], figure.fontconfig(fonts) if fonts else None,
                              python, RENDER_SECONDS, width=WIDTH, scale=SCALE)

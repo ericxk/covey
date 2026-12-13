@@ -18,7 +18,7 @@ from support import INHERITED_DATA_HOME
 from support.records import write_job
 from covey.app.panels import bot_menu, report_data, report_view, usage_report
 from covey.app.web import web_sync as app_web_sync
-from covey.core import browser_env, job_archive, report_style, web_sync
+from covey.core import browser_env, figure, job_archive, report_style, web_sync
 from covey.core.jobs import job_file
 from covey.core.state import write_json
 
@@ -440,6 +440,7 @@ class RenderTest(Base):
             self.put(turn(T0 + i * H, T0 + (i + 3) * H, tool_step_count=20))
         with mock.patch.object(usage_report.time, "time", return_value=NOW), \
                 mock.patch.object(browser_env, "playwright_python", return_value=SHOT_PYTHON), \
+                mock.patch.object(figure, "system_has_chinese", return_value=True), \
                 mock.patch.dict(os.environ, {"FONTCONFIG_FILE": "/etc/fonts/fonts.conf"}):
             png, view = usage_report.make(self.state, usage_report.Ask("daily", live=True))
             self.assertEqual(usage_report.png_size(png), (1200, 1640))
@@ -450,6 +451,30 @@ class RenderTest(Base):
         self.assertTrue(png.name.startswith(f"daily-{view['date_key']}-"))
         self.assertEqual(usage_report.png_size(weekly), (1200, 1640))
         self.assertNotEqual(weekly, png)
+
+
+class FontTest(Base):
+    def test_no_chinese_font_is_said_before_the_browser_draws_boxes(self):
+        """As a figure does (core/figure.py render): a machine with no font that has Chinese and none in the data root's fonts/
+        gets no poster of boxes, but why and where to put one."""
+        for i in range(3):
+            self.put(turn(T0 + i * H, T0 + (i + 2) * H))
+        found = report_data.scan(self.state, NOW)
+        view = report_view.build(self.state, "daily", NOW, found, live=True)
+        with tempfile.TemporaryDirectory() as root, \
+                mock.patch.object(browser_env, "playwright_python", return_value="/absolute/python3"), \
+                mock.patch.object(figure, "system_has_chinese", return_value=False), \
+                mock.patch.object(figure, "shoot", side_effect=AssertionError("drawn")):
+            with self.assertRaises(figure.FigureError) as said:
+                usage_report.render(self.state, view, data_root=root)
+            self.assertIn("没有中文字体", str(said.exception))
+            self.assertIn(str(Path(root) / figure.FONT_FOLDER), str(said.exception))
+            (Path(root) / figure.FONT_FOLDER).mkdir()
+            (Path(root) / figure.FONT_FOLDER / "NotoSansSC.ttf").write_bytes(b"font")
+            with mock.patch.object(figure, "shoot", return_value=[{"ok": False, "error": "画到了"}]) as shoot:
+                with self.assertRaisesRegex(figure.FigureError, "画到了"):
+                    usage_report.render(self.state, view, data_root=root)
+            shoot.assert_called_once()
 
 
 class WebItemTest(Base):

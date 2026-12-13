@@ -39,7 +39,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # The data contract this Covey speaks (docs/web.md 数据约定 v104: 发件多 ``usage_report_dm``（不带 topic_key、project_key，
 # payload 只有 ``files``，恰好一张经 /api/uploads 传上来的 PNG，不超过 10 MB），把网页画好的用量战报图只发到用户和机器人的
 # 飞书私聊，不发群、不走代发；v103: 话题索引，同步类型多 ``catalog``：私聊和展示中的群里每个有任务的话题
-# 一条 ``{number, title, project_key, essence, at, chat}``（近期和更早的都有，不含管家、咨询通道、代答、负责人），按话题 key 增删；说了 v103 的
+# 一条 ``{number, title, project_key, essence, at, chat}``（近期和更早的都有，不含管家、咨询通道、代答和网页上还有的负责人），按话题 key 增删；说了 v103 的
 # 网页不再收 ``topic_archive``（Bridge 删掉一次），旧网页照旧收；v102: 发件多 ``topic_autonomy``（要 topic_key）、``project_autonomy``（要
 # project_key），payload ``{mode, confirm?}``，mode 是 inherit / manual / light / standard / trust，信任要 confirm；话题条目和专项条目多
 # ``autonomy``（自己的设置）、``effective_autonomy``（按五层判定此刻落到哪一档、谁定的），设置条目 ``config.autonomy_v2`` 多 ``overrides``

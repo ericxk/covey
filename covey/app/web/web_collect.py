@@ -1679,10 +1679,20 @@ class Collector:
             for topic, (chat_id, at) in shelved.items():
                 if topic not in jobs and not is_butler_topic(topic, chat_id) and not collab.is_channel(topic):
                     self.archived[topic] = at
-            # 话题索引 (data contract v103): every one of them has a row, recent or older (app/web/web_catalog.py).
+            # 话题索引 (data contract v103): every one of them has a row, recent or older (app/web/web_catalog.py), and so has a
+            # project's lead the page no longer has whole (not one of ``self.leads``: its record gone): none of the readings above
+            # takes a lead (is_butler_topic), as the 历史话题目录 listed it once, an old project's lead is still found.
+            store_ = directory_store(records_dir(state))
+            orphans = {topic for topic in store_.field_values("topic_id", chat_id=chat) - set(jobs)
+                       if topic not in self.leads and projects.is_lead_topic(state, topic, chat)}
+            led = {}
+            for _, record in store_.query(chat_id=chat, topic_id=frozenset(orphans), readonly=True) if orphans else ():
+                led[record["topic_id"]] = max(led.get(record["topic_id"], 0), epoch_seconds(record.get("updated_at")) or 0)
+            led.update({topic: at for topic, (chat_id, at) in shelved.items() if topic not in jobs and topic not in self.leads
+                        and topic not in led and chat_id == chat and projects.is_lead_topic(state, topic, chat_id)})
             with self.shared.lock:
                 where = {**{topic: chat_id for topic, (chat_id, _) in shelved.items()}, **self.shared.chat_of}
-            self.catalog = web_catalog.members(last, self.archived, elsewhere, where, self.scope)
+            self.catalog = web_catalog.members({**last, **led}, self.archived, elsewhere, where, self.scope)
             self.catalog_whole = self.shared.scope_known
             self.deletable = None if self.shared.scope_known else {("topic", topic) for topic in (*jobs, *self.archived)}
             # The topics only that pass looks at: once it ends they are forgotten as pushed, so the next pass does not delete them.

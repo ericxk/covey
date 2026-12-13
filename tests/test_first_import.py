@@ -171,6 +171,59 @@ class HistoryIndexTest(World):
         self.assertEqual(again["files"], 0)  # Nothing changed: no file read again.
         self.assertIn("没有找到", history_index.render(history_index.search(self.root / "elsewhere", "登录")))
 
+    def long_session(self, extra):
+        """A long session of a hundred like requests for amberneedle, and ``extra`` unrelated turns appended to it."""
+        turns = [(f"查一下 amberneedle {1000 + n}", "整理完成") for n in range(100)] + [("追加进度", "可以")] * extra
+        path = claude_session(self.claude, "/fixture", "a1234567-1234-1234-1234-123456789abc", turns, spread=False)
+        return [(path, "claude", path.stat().st_mtime, path.stat().st_size)]
+
+    def fts_rows(self):
+        """(turns, rows of card_fts, rows of win_fts, windows) the index has: the two full-text tables as many as theirs."""
+        conn = history_index.connect(history_index.db_path(self.state))
+        try:
+            return tuple(conn.execute(sql).fetchone()[0] for sql in (
+                "SELECT count(*) FROM turns", "SELECT count(*) FROM card_fts_docsize", "SELECT count(*) FROM win_fts_docsize",
+                "SELECT count(*) FROM windows"))
+        finally:
+            conn.close()
+
+    def test_a_session_appended_to_keeps_its_older_turns_found(self):
+        """A file read again has its old turns taken out of both full-text tables: a hundred of them no longer crowd its live
+        turns out of each table's first TOP, however many times it is appended to."""
+        if not history_index.fts_available():
+            self.skipTest("SQLite here has no FTS5")
+        for extra in range(3):
+            stats = history_index.build(self.state, files=self.long_session(extra))
+            self.assertEqual(stats["turns"], 100 + extra)
+            self.assertEqual(len(history_index.search(self.state, "amberneedle")["groups"]), 1, f"appended {extra} times")
+        turns, cards, windows_fts, windows = self.fts_rows()
+        self.assertEqual((turns, cards), (102, 102), "no dead turn kept, none in the full-text tables")
+        self.assertEqual(windows_fts, windows)
+
+    def test_an_index_of_before_is_laid_out_again_by_its_next_build(self):
+        """An index the release before built (old turns marked dead, still in both full-text tables) is searched right with
+        the dead left out, and its next build takes them out for good, no session read again."""
+        if not history_index.fts_available():
+            self.skipTest("SQLite here has no FTS5")
+        history_index.build(self.state, files=self.long_session(0))
+        files = self.long_session(1)
+        conn = history_index.connect(history_index.db_path(self.state), write=True)
+        try:  # What the build of before did with a file read again: its turns marked dead, the new ones put in beside them.
+            conn.execute("UPDATE turns SET dead=1 WHERE file=?", (str(files[0][0]),))
+            for turn in agent_history.turns(files[0][0], "claude"):
+                history_index._insert(conn, turn)
+            conn.execute("INSERT OR REPLACE INTO files(path,kind,size,mtime) VALUES(?,?,?,?)",
+                         (str(files[0][0]), "claude", files[0][3], files[0][2]))
+            conn.execute("DELETE FROM meta WHERE k='layout'")
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(len(history_index.search(self.state, "amberneedle")["groups"]), 1, "the dead left out of the ranking")
+        with mock.patch.object(agent_history, "turns", side_effect=AssertionError("read again")):
+            self.assertEqual(history_index.build(self.state, files=files)["files"], 0)
+        self.assertEqual(self.fts_rows()[:2], (101, 101))
+        self.assertEqual(len(history_index.search(self.state, "amberneedle")["groups"]), 1)
+
     def test_the_command_answers_as_the_butler_asks_it(self):
         if not history_index.fts_available():
             self.skipTest("SQLite here has no FTS5")

@@ -202,15 +202,16 @@ def question_of(record) -> Question:
     return Question(at=at, by=party, reply=reply, picked=sum(picks), counted=len(picks))
 
 
-# 话题的位置：(状态目录, 话题) -> (topic.json 的 (mtime_ns, size), Place)。文件没变就不再读：每 15 分钟重算一次，近 8 天的
-# 话题有几百个。
+# 话题的位置：(状态目录, 话题) -> (topic.json 的 (mtime_ns, size), 角色, 专项 id, 仓库短名)。文件没变就不再读：每 15 分钟
+# 重算一次，近 8 天的话题有几百个。存专项 id 不存名字：改名只改专项记录（core/projects.py set_name），名字每次现取。
 _places = {}
 
 
 def place_of(state_dir, topic_id, chat_id) -> Place:
     """话题 ``topic_id`` 的 ``Place``：角色和专项照 weekly_usage ``topic_row``（``topic_kind``），仓库是 topic.json 里它真
     用过的那些（core/topic_repos.py ``works_with``：点名用的或写过的，只读过的不算）的短名。topic.json 只读一次：冷启动时
-    近 8 天的话题有近千个，网络盘上每读一次几毫秒。"""
+    近 8 天的话题有近千个，网络盘上每读一次几毫秒；专项名每次从专项记录现取（按文件指纹缓存，没改就不读），改了名下一次
+    出的战报就是新名。"""
     path = topics.topic_file(Path(state_dir), topic_id)
     try:
         stat = path.stat()
@@ -219,16 +220,16 @@ def place_of(state_dir, topic_id, chat_id) -> Place:
         stamp = None
     kept = _places.get((str(state_dir), topic_id))
     if kept is not None and stamp is not None and kept[0] == stamp:
-        return kept[1]
-    data = read_object(path) if stamp is not None else {}
-    role, project_id = topic_kind(state_dir, topic_id, chat_id, data)
-    names = {repo.name.rsplit("/", 1)[-1] for repo in topic_repos.of_topic(data) if topic_repos.works_with(repo)}
+        _, role, project_id, repos = kept
+    else:
+        data = read_object(path) if stamp is not None else {}
+        role, project_id = topic_kind(state_dir, topic_id, chat_id, data)
+        names = {repo.name.rsplit("/", 1)[-1] for repo in topic_repos.of_topic(data) if topic_repos.works_with(repo)}
+        repos = tuple(sorted(name for name in names if name))
+        if stamp is not None and data:  # {}: a read that failed (core/state.py read_object), read again next time.
+            _places[(str(state_dir), topic_id)] = (stamp, role, project_id, repos)
     project = projects.read_record(Path(state_dir), project_id, readonly=True).get("name") if project_id else ""
-    place = Place(role=role, project=project.strip() if isinstance(project, str) else "",
-                  repos=tuple(sorted(name for name in names if name)))
-    if stamp is not None:
-        _places[(str(state_dir), topic_id)] = (stamp, place)
-    return place
+    return Place(role=role, project=project.strip() if isinstance(project, str) else "", repos=repos)
 
 
 def local(at, day=0, hour=0, minute=0) -> float:

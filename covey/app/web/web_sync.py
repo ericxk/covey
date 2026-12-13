@@ -65,7 +65,7 @@ from covey.core.butler import butler_topic_id
 from covey.core.jobs import topic_job_records
 from covey.core.topics import topic_file, topic_files
 from covey.core.loops import Stuck, Worker
-from covey.core.state import epoch_seconds, read_object, write_json
+from covey.core.state import Unreadable, epoch_seconds, read_object, write_json
 
 FULL_SECONDS = web_sync.FULL_SECONDS  # A full pass starts this long after the last one ended (its own thread reads it a slice a step).
 DETAIL_SECONDS = 300.0  # 用量明细 is pushed at most this often (push_usage_detail): the biggest item, read from every job record.
@@ -2368,10 +2368,15 @@ class WebSync:
             self.catalog_gone -= set(members)
             for topic in self.catalog_gone:
                 self.catalog_due.pop(topic, None)
-        ver, reads = self.ver_clock.next(), 0
+        ver, reads, unread = self.ver_clock.next(), 0, []
         while self.catalog_left and reads < CATALOG_READS:
             topic = self.catalog_left.popleft()
-            each, read = self.catalog_rows.item(state, chat, topic, members[topic], ver, clock)
+            try:
+                each, read = self.catalog_rows.item(state, chat, topic, members[topic], ver, clock)
+            except Unreadable as exc:  # Neither a row nor a deletion: the page keeps what it has, the next pass reads it again.
+                reads += 1
+                unread.append(f"{topic[:8]} {exc}")
+                continue
             reads += read
             if each is None:
                 self.catalog_due.pop(topic, None)
@@ -2380,6 +2385,9 @@ class WebSync:
             elif self.sent.get(("catalog", topic)) != each["rev"]:
                 self.catalog_due[topic] = each
             passer.mark("catalog")
+        if unread:
+            self.runtime.log(f"web topic catalog rows not read ({len(unread)}), read again next pass: "
+                             + "; ".join(unread[:3]) + (f"; … {len(unread) - 3} more" if len(unread) > 3 else ""))
         went = 0
         try:
             due = list(self.catalog_due.values())[:CATALOG_BATCHES * web_sync.BATCH_ITEMS]

@@ -19,7 +19,7 @@ from covey.core import ask_kinds, file_cache, storage_watch
 from covey.core.butler_settings import LEVEL_NAMES
 from covey.core.statuses import NOT_ENDED
 from covey.core.paths import expand_user
-from covey.core.state import read_object, utc_now_iso, write_private_text
+from covey.core.state import Unreadable, read_object, utc_now_iso, write_private_text
 from covey.core.turn_words import UNSET_PHASES
 
 LOG = logging.getLogger(__name__)
@@ -112,7 +112,8 @@ def _read_checkpoint_bytes_with_stat(path: Path) -> tuple[bytes | None, os.stat_
     """Safely read raw UTF-8 JSON bytes together with the opened descriptor's ``fstat`` metadata.
 
     Returns ``(raw, info)`` where ``info`` is ``None`` when the file changed during the read (e.g. an in-place
-    overwrite in flight), ensuring torn reads are never cached into the bad-checkpoint skip table.
+    overwrite in flight), ensuring torn reads are never cached into the bad-checkpoint skip table. ``(None, None)``
+    when there is none or it is refused for good (remembered); Unreadable when it is there but the disk failed this read.
     """
     target = Path(path)
     if _skip_hit(target, ("bytes",)):
@@ -126,9 +127,9 @@ def _read_checkpoint_bytes_with_stat(path: Path) -> tuple[bytes | None, os.stat_
             if exc.errno == errno.ELOOP:
                 LOG.warning("checkpoint refused (symlink): %s", target.name)
                 _remember_bad(target, None, "bytes")
-            else:
-                LOG.warning("checkpoint open failed (%s): %s", type(exc).__name__, target.name)
-            return None, None
+                return None, None
+            LOG.warning("checkpoint open failed (%s): %s", type(exc).__name__, target.name)
+            raise Unreadable(f"{target.name} 打不开：{type(exc).__name__}") from exc
         try:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode):
@@ -145,7 +146,7 @@ def _read_checkpoint_bytes_with_stat(path: Path) -> tuple[bytes | None, os.stat_
         except OSError as exc:
             os.close(fd)
             LOG.warning("checkpoint stat failed (%s): %s", type(exc).__name__, target.name)
-            return None, None
+            raise Unreadable(f"{target.name} 查不了属性：{type(exc).__name__}") from exc
         except BaseException:
             os.close(fd)
             raise
@@ -166,7 +167,7 @@ def _read_checkpoint_bytes_with_stat(path: Path) -> tuple[bytes | None, os.stat_
             return None, None
         except OSError as exc:
             LOG.warning("checkpoint read failed (%s): %s", type(exc).__name__, target.name)
-            return None, None
+            raise Unreadable(f"{target.name} 读不出来：{type(exc).__name__}") from exc
     if len(raw) > MAX_CHECKPOINT_BYTES:
         LOG.warning("checkpoint refused (too large > %d bytes): %s", MAX_CHECKPOINT_BYTES, target.name)
         _remember_bad(target, info, "bytes")
@@ -185,13 +186,27 @@ def read_checkpoint_bytes(path: Path) -> bytes | None:
     Opens with ``O_NOFOLLOW | O_NONBLOCK``, verifies ``S_ISREG`` on the opened descriptor, and enforces
     ``MAX_CHECKPOINT_BYTES`` (including decompressed ``.gz`` archives). Returns ``None`` silently when absent;
     logs a warning once and records a skip entry by file metadata on symlink, special file, oversized file, or
-    corrupt archive so unchanged historical files are not re-read on every poll.
+    corrupt archive so unchanged historical files are not re-read on every poll; a read the disk failed is logged
+    and ``None`` too.
     """
-    return _read_checkpoint_bytes_with_stat(Path(path))[0]
+    try:
+        return _read_checkpoint_bytes_with_stat(Path(path))[0]
+    except Unreadable:
+        return None
 
 
 def read_checkpoint(path: Path) -> dict:
-    """Read a checkpoint JSON object safely, returning ``{}`` when absent or invalid."""
+    """Read a checkpoint JSON object safely, returning ``{}`` when absent or invalid, or when this read failed (logged)."""
+    try:
+        return load_checkpoint(path)
+    except Unreadable:
+        return {}
+
+
+def load_checkpoint(path: Path) -> dict:
+    """``read_checkpoint`` for a reader that must tell a checkpoint there is none of from one it could not read now (the
+    老对话全文索引, core/turn_index.py): {} when absent or refused for good (a symlink, too large, not a JSON object: logged
+    and remembered); Unreadable when the disk failed this read or the file changed while it was read and did not parse."""
     target = Path(path)
     if _skip_hit(target, ("bytes", "json")):
         return {}
@@ -202,13 +217,15 @@ def read_checkpoint(path: Path) -> dict:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
         LOG.warning("checkpoint parse failed (%s): %s", type(exc).__name__, target.name)
-        if info is not None:
-            _remember_bad(target, info, "json")
+        if info is None:
+            raise Unreadable(f"{target.name} 读时正被改写") from exc
+        _remember_bad(target, info, "json")
         return {}
     if not isinstance(data, dict):
         LOG.warning("checkpoint refused (not json object): %s", target.name)
-        if info is not None:
-            _remember_bad(target, info, "json")
+        if info is None:
+            raise Unreadable(f"{target.name} 读时正被改写")
+        _remember_bad(target, info, "json")
         return {}
     return data
 

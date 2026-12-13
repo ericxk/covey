@@ -4,6 +4,8 @@ finds when the journal cannot say (gone, cut, replaced, RELIST, written while th
 on records written into a temporary state directory."""
 from __future__ import annotations
 
+import errno
+import gc
 import json
 import os
 import re
@@ -309,7 +311,7 @@ class FollowTest(Case):
         self.built()
         index = self.index()
         self.archive(key)
-        with mock.patch.object(turn_index, "_read", side_effect=AssertionError("read")):
+        with mock.patch.object(turn_index, "_made", side_effect=AssertionError("read")):
             self.assertEqual(index.follow(self.state), 1)
         month = job_archive.month_of(read_job_record(job_file(self.state, key)))
         self.assertEqual(index._known()[f"{key}.json"].place, month)
@@ -338,6 +340,100 @@ class FollowTest(Case):
         self.assertEqual(index.follow(self.state), 1)
         self.assertNotEqual(index.meta("cursor"), before)
         self.assertEqual(self.found("一轮"), [1])
+
+
+class RetryTest(Case):
+    """A record or checkpoint that is there but the disk fails to read now is no turn without words: it is read again, by the
+    next follow and by a reconcile; and a checkpoint written after its turn ended is read by a reconcile."""
+
+    def failing(self, path, times=1):
+        """``path`` opened (a checkpoint) or read (a record) ``times`` times with the disk's passing error (EIO)."""
+        opened, read, left = os.open, Path.read_bytes, [times]
+
+        def fault(target):
+            if str(target) == str(path) and left[0]:
+                left[0] -= 1
+                raise OSError(errno.EIO, "simulated EIO")
+        return mock.patch.multiple("os", open=lambda target, *a, **k: fault(target) or opened(target, *a, **k)), \
+            mock.patch.object(Path, "read_bytes", lambda target: fault(target) or read(target))
+
+    def ready(self):
+        self.turn("初始化")
+        self.built()
+        return self.index()
+
+    def test_a_checkpoint_not_read_now_is_read_again_by_the_next_follow(self):
+        index = self.ready()
+        key = self.turn("归档正文", checkpoint={"completed": ["归档测试柚子"]})
+        self.archive(key)
+        first, second = self.failing(self.state / "checkpoints" / f"{key}.json")
+        with first, second:
+            self.assertEqual(index.follow(self.state), 1)
+        self.assertEqual((self.found("归档正文"), self.found("归档测试柚子")), ([2], []), "its record's words, at once")
+        self.assertEqual(index.retries(), {f"{key}.json": job_archive.month_of(read_job_record(
+            job_archive.locate(self.state, f"{key}.json")))})
+        self.assertEqual(index.follow(self.state), 1)
+        self.assertEqual(self.found("归档测试柚子"), [2], "read again though the journal noted nothing")
+        self.assertEqual(index.retries(), {})
+        self.assertEqual(index.follow(self.state), 0)
+
+    def test_a_reconcile_reads_one_the_follows_gave_up_on(self):
+        index = self.ready()
+        key = self.turn("正文", checkpoint={"completed": ["检查点独有的词"]})
+        first, second = self.failing(self.state / "checkpoints" / f"{key}.json")
+        with mock.patch.object(turn_index, "RETRY_TRIES", 1), first, second:
+            self.assertEqual(index.follow(self.state), 1)
+        self.assertEqual((index.retries(), self.found("检查点独有的词")), ({}, []), "given up at once")
+        self.assertEqual(index.follow(self.state), 0)
+        self.assertEqual(index.reconcile(self.state), 1, "a row made without its checkpoint is read again")
+        self.assertEqual(self.found("检查点独有的词"), [2])
+
+    def test_a_record_not_read_now_is_read_again_and_the_cursor_goes_on(self):
+        index = self.ready()
+        key = self.turn("新的一轮")
+        first, second = self.failing(job_file(self.state, key))
+        with first, second:
+            self.assertEqual(index.follow(self.state), 0)
+        self.assertEqual(index.retries(), {f"{key}.json": ""})
+        self.assertEqual(index.meta("cursor"), turn_index.position(self.state), "the cursor went past it, with it in retry")
+        self.assertEqual(self.found("新的一轮"), [])
+        self.assertEqual(index.follow(self.state), 1)
+        self.assertEqual((self.found("新的一轮"), index.retries()), ([2], {}))
+
+    def test_one_gone_meanwhile_leaves_retry(self):
+        index = self.ready()
+        key = self.turn("会被删的一轮")
+        first, second = self.failing(job_file(self.state, key))
+        with first, second:
+            index.follow(self.state)
+        job_file(self.state, key).unlink()
+        self.assertEqual(index.follow(self.state), 0)
+        self.assertEqual(index.retries(), {})
+
+    def test_a_checkpoint_written_after_its_turn_ended_is_read_by_a_reconcile(self):
+        """The Bridge keeps the owner's answers in a turn's checkpoint after it ended (app/questions/questions.py): no journal
+        line, the record as it was; the checkpoint's fingerprint changed, so a reconcile reads it again."""
+        index = self.ready()
+        key = self.turn("问完了", checkpoint={"phase": "等回答"})
+        index.follow(self.state)
+        path = self.state / "checkpoints" / f"{key}.json"
+        path.write_text(json.dumps({"phase": "等回答", "saved_user_answers": {"answers": ["选青柠方案"]}}, ensure_ascii=False),
+                        encoding="utf-8")
+        self.assertEqual(index.follow(self.state), 0)
+        self.assertEqual(index.reconcile(self.state), 1)
+        self.assertEqual(self.found("青柠方案"), [2])
+        self.assertEqual(index.reconcile(self.state), 0)
+
+    def test_the_keeper_says_how_many_wait(self):
+        index = self.ready()
+        key = self.turn("一轮")
+        logs, shutdown = [], threading.Event()
+        shutdown.wait = lambda *a: True  # One round.
+        path = turn_index.current(self.folder)
+        first, second = self.failing(job_file(self.state, key))
+        with first, second, self.assertRaises(turn_index.Stopped):
+            turn_index.Keeper(self.state, logs.append).follow(index, path, self.folder, shutdown, lambda: False)
+        self.assertTrue(any(line.startswith("turn index follow changed=0 rows=1 indexed=1 retry=1") for line in logs), logs)
 
 
 class JournalTest(Case):
@@ -452,7 +548,7 @@ class GenerationTest(Case):
         Path(f"{partial}-wal").write_bytes(b"left over")
         self.assertGreater(turn_index.next_generation(self.folder).name, partial.name)  # Not the leftover's name.
         turn_index._sweep(self.folder, turn_index.current(self.folder))
-        self.assertEqual(sorted(path.name for path in self.folder.iterdir()), ["current-v1", good.name])
+        self.assertEqual(sorted(path.name for path in self.folder.iterdir()), [f"current-v{turn_index.SCHEMA}", good.name])
 
     def test_a_build_child_killed_half_way(self):
         for number in range(1, 1501):
@@ -475,7 +571,7 @@ class GenerationTest(Case):
         made = keeper.build(self.folder, threading.Event())
         self.assertGreater(made.name, target.name)
         self.assertEqual(turn_index.current(self.folder), made)
-        self.assertEqual(sorted(path.name for path in self.folder.iterdir()), [turn_index.BUILD_LOG, "current-v1", made.name])
+        self.assertEqual(sorted(path.name for path in self.folder.iterdir()), [turn_index.BUILD_LOG, f"current-v{turn_index.SCHEMA}", made.name])
         self.assertEqual(self.found("第 1500 个结论"), [1500])
         self.assertRegex(logs[-1], rf"^turn index built {made.name} rows=1500 indexed=1500 ms=\d+$")
 
@@ -496,8 +592,9 @@ class GenerationTest(Case):
         (self.folder / "current-v0").write_text(json.dumps({"file": old.name}))
         self.assertIsNone(turn_index.current(self.folder))  # Not this schema's pointer.
         made = turn_index.Keeper(self.state, [].append).build(self.folder, threading.Event())
-        self.assertEqual(made.name, "v1-g10000000000000000.sqlite")  # A number no file there has.
-        self.assertEqual(sorted(path.name for path in self.folder.iterdir()), [turn_index.BUILD_LOG, "current-v1", made.name])
+        self.assertEqual(made.name, f"v{turn_index.SCHEMA}-g10000000000000000.sqlite")  # A number no file there has.
+        self.assertEqual(sorted(path.name for path in self.folder.iterdir()),
+                         [turn_index.BUILD_LOG, f"current-v{turn_index.SCHEMA}", made.name])
 
     def test_one_built_before_this_boot_or_unreadable_is_built_again(self):
         self.turn("x")
@@ -506,6 +603,24 @@ class GenerationTest(Case):
             self.assertEqual(turn_index._open(made)[1], "built before this boot")
         made.write_bytes(b"not a database")
         self.assertTrue(turn_index._open(made)[1].startswith("unreadable"))
+
+    def test_one_that_is_no_database_is_closed_at_once(self):
+        """A generation SQLite refuses is closed when it is found so, not when the collector gets to the connection: its handle
+        would keep the file (and the space under it) while the next build sweeps it away."""
+        made = self.built()
+        made.write_bytes(b"not a database")
+
+        def opened():
+            return [path for path in Path("/proc/self/fd").iterdir()
+                    if os.path.realpath(path).startswith(str(self.folder.resolve()) + "/")]
+        gc.disable()  # The connection of a failed Index sits in a reference cycle (the exception's frames) until a collection.
+        try:
+            self.assertTrue(turn_index._open(made)[1].startswith("unreadable"))
+            with self.assertRaises(sqlite3.DatabaseError):
+                turn_index.Index(made)
+            self.assertEqual(opened(), [])
+        finally:
+            gc.enable()
 
     def test_the_keeper_builds_follows_and_stops(self):
         """The whole thread: a child builds the first generation, the journal brings a new turn, shutdown stops it."""
@@ -536,7 +651,8 @@ class GenerationTest(Case):
                 thread.join(30)
                 turn_index._status.clear()
         self.assertFalse(thread.is_alive())
-        self.assertTrue(any(re.match(r"turn index built v1-g\d+\.sqlite rows=1 indexed=1 ms=", line) for line in logs), logs)
+        self.assertTrue(any(re.match(rf"turn index built v{turn_index.SCHEMA}-g\d+\.sqlite rows=1 indexed=1 ms=", line)
+                            for line in logs), logs)
         self.assertTrue(any(line.startswith("turn index follow changed=1 rows=2 indexed=2") for line in logs), logs)
 
 

@@ -1,11 +1,15 @@
 """话题索引 (docs/web.md 数据约定 v103): one ``catalog`` row a topic for the page's list of every topic and its search.
 
 Every topic of the owner's private chat and of the groups shown that has a job, recent or older (a full pass reads which, its
-``catalog``: app/web/web_collect.py collect_pass), but not the butler's, a 咨询通道's, a 代答 contact's nor a project's lead: the
-page has those whole, or not at all. A row is ``{number, title, project_key, essence, at, chat}``: read from the topic's
-topic.json and 要点 file alone, never its job records nor its history, so ten thousand topics cost a stat or two each, not a
-build. ``Rows`` keeps the rows built: one is read again when its last job's time moved, and otherwise its two files are looked
-at again at most every RECHECK_SECONDS (a rename or a new 要点 of a quiet topic shows that much later).
+``catalog``: app/web/web_collect.py collect_pass), but not the butler's, a 咨询通道's, a 代答 contact's nor the lead of a project
+the page shows: the page has those whole, or not at all. A lead whose project the page no longer shows (its record gone, or
+专项 off) has a row, titled as the 历史话题目录 titled it (``专项名 · 负责人``), so an old project's lead is still found. A row is
+``{number, title, project_key, essence, at, chat}``: read from the topic's topic.json and 要点 file alone (a lead's also from its
+project's record), never its job records nor its history, so ten thousand topics cost a stat or two each, not a build.
+``Rows`` keeps the rows built: one is read again when its last job's time moved, and otherwise its two files are looked at
+again at most every RECHECK_SECONDS (a rename or a new 要点 of a quiet topic shows that much later). A file that is there but
+cannot be read now (a network disk's passing error, a file half written) makes no row: the one kept stays, and the topic is
+read again the next time it is asked for, not taken for a topic without a row.
 """
 from __future__ import annotations
 
@@ -13,12 +17,12 @@ import dataclasses
 
 from covey.app.web import web_ledger
 from covey.core import board_read, file_cache, projects, topic_gist, web_sync
-from covey.core.state import read_object
+from covey.core.state import Unreadable, read_json
 from covey.core.topics import topic_file
 
 ESSENCE_CHARS = 120  # The 要点 a row carries; a longer one is cut and ends in "…".
 RECHECK_SECONDS = 600.0  # A row whose last job's time did not move has its topic.json and 要点 file looked at again this often.
-LEFT_OUT = frozenset({web_ledger.BUTLER, web_ledger.CHANNEL, web_ledger.LEAD, web_ledger.PROXY})  # Kinds without a row.
+LEFT_OUT = frozenset({web_ledger.BUTLER, web_ledger.CHANNEL, web_ledger.PROXY})  # Kinds without a row; a lead: ``row``.
 
 
 @dataclasses.dataclass(frozen=True)
@@ -46,18 +50,42 @@ def members(last, archived, elsewhere, where, scope) -> dict:
             for topic, at in {**last, **archived}.items() if topic not in elsewhere}
 
 
+def read_whole(path) -> dict:
+    """The JSON object in ``path``, {} when there is no file; Unreadable when it is there but cannot be read now or holds
+    anything but an object (core/state.py read_object would say {} for both, and a row built from that would keep no number)."""
+    try:
+        value = read_json(path)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise Unreadable(f"{path.name} 读不出来：{type(exc).__name__}") from exc
+    if not isinstance(value, dict):
+        raise Unreadable(f"{path.name} 不是一个对象")
+    return value
+
+
 def row(state, owner_chat, topic, member) -> dict | None:
-    """The ``catalog`` item's data of ``topic``, None for a kind without one (LEFT_OUT)."""
-    data = read_object(topic_file(state, topic))
-    if web_ledger.kind_of(topic, data, owner_chat) in LEFT_OUT:
+    """The ``catalog`` item's data of ``topic``, None for a kind without one (LEFT_OUT, a lead the page has whole). Unreadable when
+    one of its files cannot be read now."""
+    data = read_whole(topic_file(state, topic))
+    kind = web_ledger.kind_of(topic, data, owner_chat)
+    if kind in LEFT_OUT:
         return None
     number = data.get("topic_number")
     project = data.get("project")  # As app/web/web_collect.py project_of reads it for the topic's item.
     in_project = isinstance(project, dict) and projects.valid_id(project.get("id")) and project.get("role") in projects.ROLES
-    essence = str(topic_gist.read(state, topic).get("essence") or "").strip()
+    if kind == web_ledger.LEAD:  # kind_of checked its project id.
+        record = read_whole(projects.record_path(state, project["id"]))
+        # The page has it whole while its project's record (专项 on) names it in the owner's chat: web_collect.py known_leads.
+        if projects.enabled() and record.get("lead_topic_id") == topic and record.get("chat_id") == owner_chat:
+            return None
+        title = f"{' '.join(str(record.get('name') or '').split()) or '专项'} · 负责人"
+    else:
+        title = board_read.topic_label(state, topic)[1]
+    essence = str(read_whole(topic_gist.path(state, topic)).get("essence") or "").strip()
     return {
         "number": number if type(number) is int and number > 0 else None,
-        "title": board_read.topic_label(state, topic)[1],
+        "title": title,
         "project_key": project["id"] if in_project else "",
         "essence": essence if len(essence) <= ESSENCE_CHARS else essence[:ESSENCE_CHARS - 1] + "…",
         "at": member.at,
@@ -74,7 +102,9 @@ class Rows:
     def item(self, state, owner_chat, topic, member, ver, clock) -> tuple:
         """(the ``catalog`` item of ``topic``, or None for a kind without one; whether its files were looked at). A kept one is
         given again while ``member`` is the same and its files were looked at less than RECHECK_SECONDS ago (``clock``,
-        monotonic) or have not changed; otherwise it is built again, stamped ``ver``."""
+        monotonic) or have not changed; otherwise it is built again, stamped ``ver``. A file that cannot be read now leaves the
+        kept one as it was, to be read again the next time (no stamps: they match none), and raises Unreadable when there is
+        none: the page keeps what it has of the topic, neither a row with no number nor a deletion."""
         kept = self.kept.get(topic)
         same = kept is not None and (kept.at, kept.chat) == (member.at, member.chat)
         if same and clock - kept.checked < RECHECK_SECONDS:
@@ -83,7 +113,13 @@ class Rows:
         if same and kept.stamps == stamps:
             self.kept[topic] = dataclasses.replace(kept, checked=clock)
             return kept.item, True
-        data = row(state, owner_chat, topic, member)
+        try:
+            data = row(state, owner_chat, topic, member)
+        except Unreadable:
+            if kept is None:
+                raise
+            self.kept[topic] = dataclasses.replace(kept, stamps=())
+            return kept.item, True
         each = None if data is None else web_sync.item("catalog", topic, data, ver=ver)
         self.kept[topic] = Kept(member.at, member.chat, stamps, clock, each)
         return each, True

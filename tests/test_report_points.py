@@ -13,7 +13,7 @@ from unittest import mock
 from support.records import write_job
 from covey.app import assist
 from covey.app.panels import report_data, report_days, report_points, report_view, usage_report
-from covey.core import report_copy, turn_source
+from covey.core import projects, report_copy, turn_source
 from covey.core.state import write_json
 
 ZONE = "Asia/Shanghai"
@@ -219,6 +219,43 @@ class StreakTest(Base):
         self.put(turn(D + 1 * H, D + 2 * H))
         self.assertIsNone(self.points()["metrics"]["pass_streak"]["current"])
 
+    def day_by_day(self, statuses, kept_on=()):
+        """One round a day for each of ``statuses``, the last ending at D + 1 h + 10 min; the ledger written (``keep``) after
+        each day whose number is in ``kept_on``; the pass streak after the last."""
+        folder, count = usage_report.folder(self.state), len(statuses)
+        for n, status in enumerate(statuses):
+            start = D + (n - count + 1) * DAY + H
+            with mock.patch("covey.core.jobs.utc_now_iso", return_value=iso(start + 600)):
+                self.put(turn(start, start + 600, status=status))
+            if n in kept_on or n == count - 1:
+                found = report_days.keep(folder, self.found(start + H), start + H, log=print)
+        return self.points("weekly_7d", found=found, now=D + 2 * H)["metrics"]["pass_streak"], found
+
+    def test_a_streak_longer_than_the_days_read_goes_on_from_the_ledger(self):
+        """Thirty-one days of one round done a day: the rounds read are the last thirty, the ledger's ``tail`` the run of them
+        until the day before, joined by the round after it alone."""
+        streak, found = self.day_by_day(["done"] * 31, kept_on=(29,))
+        self.assertEqual(len([run for run in found.runs if run.counted]), 30, "the 30 days read")
+        self.assertEqual((streak["current"], streak["record"]), (31, 31))
+        self.assertEqual(found.ledger["tail"]["count"], 31)
+        again = report_days.keep(usage_report.folder(self.state), found, D + 2 * H, log=print)
+        self.assertEqual((again.ledger["tail"]["count"], again.ledger["streak"]["count"]), (31, 31), "none counted twice")
+
+    def test_a_stop_after_the_ledger_breaks_the_joined_streak(self):
+        streak, found = self.day_by_day(["done"] * 30 + ["failed"], kept_on=(29,))
+        self.assertEqual((streak["current"], streak["record"]), (None, 30))
+        self.assertEqual(found.ledger["tail"]["count"], 0)
+
+    def test_a_ledger_older_than_the_days_read_is_not_joined(self):
+        """Its rounds since are not all read: the streak is counted again from the rounds read."""
+        folder = usage_report.folder(self.state)
+        folder.mkdir()
+        write_json(folder / report_days.LEDGER, {"v": 1, "rows": {}, "streak": {"count": 50, "at": 1},
+                                                 "tail": {"count": 50, "at": D - 40 * DAY}})
+        self.put(turn(D + H, D + 2 * H))
+        found = report_days.keep(folder, self.found(), NOW, log=print)
+        self.assertEqual((found.ledger["tail"]["count"], found.ledger["streak"]["count"]), (1, 50))
+
 
 class DelegationTest(Base):
     def test_the_leads_their_share_and_the_topics_they_sent_work_to(self):
@@ -351,6 +388,22 @@ class BattlefieldTest(Base):
         text = json.dumps(usage_report.refresh(self.state, NOW)["views"], ensure_ascii=False)
         for canary in ("a" * 16, "机密话题标题", "/absolute/", "secret-only-read", "oc_fake"):
             self.assertNotIn(canary, text)
+
+    def test_a_round_past_midnight_is_two_days_and_one_ending_at_it_is_one(self):
+        self.topic("a" * 16, project=("proj001", "跨天"))
+        self.put(turn(D - H, D + H, topic_id="a" * 16, chat_id="oc_fake"))
+        self.assertEqual(self.points("weekly_7d")["metrics"]["battlefield"]["hardest"], {"days": 2, "rounds": 1, "hours": 2.0})
+        self.topic("b" * 16, project=("proj001", "跨天"))
+        self.put(turn(D - 4 * H, D, topic_id="b" * 16, chat_id="oc_fake"))
+        self.assertEqual(self.points("weekly_7d")["metrics"]["battlefield"]["hardest"], {"days": 1, "rounds": 1, "hours": 4.0})
+
+    def test_a_renamed_project_is_shown_by_its_new_name(self):
+        """Only the project's record changes on a rename (core/projects.py set_name): the next report in the same process says it."""
+        self.topic("a" * 16, project=("proj001", "旧名"))
+        self.put(turn(D + H, D + 3 * H, topic_id="a" * 16, chat_id="oc_fake"))
+        self.assertEqual(self.points("weekly_7d")["metrics"]["battlefield"]["rows"][0]["name"], "旧名")
+        self.assertEqual(projects.set_name(self.state, "proj001", "新名"), (True, "新名"))
+        self.assertEqual(self.points("weekly_7d")["metrics"]["battlefield"]["rows"][0]["name"], "新名")
 
     def test_nothing_registered_is_no_battlefield(self):
         self.put(turn(D + 1 * H, D + 5 * H, topic_id="a" * 16))

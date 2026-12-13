@@ -196,9 +196,9 @@ def sleep(figures, inputs, all_spans, found, now) -> tuple:
 
 
 def pass_streak(found, start, end, ledger) -> tuple:
-    """连续跑通：现在连着的、本期里最长的、全历史最长和它结束的时刻。"""
-    _, _, current = report_days.streaks(found.runs)
-    best, _, _ = report_days.streaks([run for run in found.runs if run.end is not None and start <= run.end < end])
+    """连续跑通：现在连着的（账本的 ``tail``，接上了窗口之前的）、本期里最长的、全历史最长和它结束的时刻。"""
+    current = ledger["tail"]["count"] if ledger["tail"] else 0
+    best = report_days.streaks([run for run in found.runs if run.end is not None and start <= run.end < end])[0]
     record = ledger["streak"]
     return ({"pass_streak": {"current": current if current >= STREAK_SHOWN else None, "best_in_period": best,
                              "record": record["count"] if record else None,
@@ -291,7 +291,8 @@ def hands(tasks, period) -> tuple:
 
 
 def battlefield(spans, tasks, places, hours) -> tuple:
-    """主战场：工时按仓库（没登记的超过三成改按专项）分，和投入最多的普通话题。"""
+    """主战场：工时按仓库（没登记的超过三成改按专项）分，和投入最多的普通话题；它跨的天数按本地零点切开数，一轮从 23 点
+    跑到次日 1 点算两天，恰好在零点结束的不算次日。"""
     by_repo, by_project, topic_hours, topic_days = collections.Counter(), collections.Counter(), collections.Counter(), {}
     for s, e, run in spans:
         place = places.get(run.topic)
@@ -302,7 +303,10 @@ def battlefield(spans, tasks, places, hours) -> tuple:
             by_project[place.project] += amount
         if place and place.role == "topic":
             topic_hours[run.topic] += amount
-            topic_days.setdefault(run.topic, set()).add(report_days.date_of(s))
+            day = s
+            while day < e:
+                topic_days.setdefault(run.topic, set()).add(report_days.date_of(day))
+                day = local(day, 1)
     if not hours:
         return {"battlefield": None}, ["battlefield"]
     unassigned_repo = 1 - sum(by_repo.values()) / hours

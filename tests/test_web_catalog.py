@@ -4,15 +4,17 @@ or newer (app/web/web_sync.py push_catalog) for its list of every topic and its 
 from __future__ import annotations
 
 import datetime
+import errno
 import json
+from pathlib import Path
 from unittest import mock
 
 from covey.app.web import web_catalog, web_sync as app_web
 from covey.app.web.web_sync import WebSync
 from covey.core import http_upstream, projects, topic_gist, web_sync
 from covey.core.jobs import job_file
-from covey.core.state import write_private_text
-from support.records import write_topic
+from covey.core.state import Unreadable, write_private_text
+from support.records import write_job, write_topic
 
 from test_project_lead import LEAD, PID
 from test_web_sync import BUTLER, CHAT, OTHER, T0, TOPIC, WebCase
@@ -48,6 +50,17 @@ class CatalogCase(WebCase):
 
     def deleted(self, kind):
         return [row["key"] for batch in self.web.upserts for row in batch["deleted"] if row["type"] == kind]
+
+    def failing(self, path, times=1):
+        """``path`` read ``times`` times with a network disk's passing error (EIO), then as it is."""
+        read, left = Path.read_text, [times]
+
+        def read_text(target, *args, **kwargs):
+            if target == path and left[0]:
+                left[0] -= 1
+                raise OSError(errno.EIO, "simulated EIO")
+            return read(target, *args, **kwargs)
+        return mock.patch.object(Path, "read_text", read_text)
 
     def two_topics(self):
         """TOPIC, recent, and OTHER, quiet a month with a long 要点: one on the page, one in the 历史话题目录."""
@@ -182,6 +195,45 @@ class CatalogPushTest(CatalogCase):
         self.assertIn(web_sync.ARCHIVE_KEY, self.deleted("settings"))
 
 
+    def test_a_topic_not_read_is_neither_sent_bare_nor_deleted(self):
+        """A process that starts while the network disk fails a topic.json now and then: the page keeps the row it has (its
+        number and project), the topic is read again the next pass and nothing goes until it is read whole."""
+        self.two_topics()
+        self.web.contract = web_sync.CATALOG_FROM
+        self.passes(1)
+        sent = self.rows()[OTHER]
+        self.sync = self.fresh()  # A new process: no row kept, the page's rows counted as pushed.
+        with self.failing(self.state / "topics" / OTHER / "topic.json"):
+            self.passes(2)
+        self.assertEqual(self.rows()[OTHER], sent, "not sent again without its number")
+        self.assertNotIn(OTHER, self.deleted("catalog"))
+        self.assertTrue(any(line.startswith("web topic catalog rows not read (1)") for line in self.logs), self.logs)
+        write_topic(self.state, topic_id=OTHER, chat_id=CHAT, harness_id="claude", topic_number=8, origin={"title": "核对账目"})
+        self.passes(3)
+        self.assertEqual((self.rows()[OTHER]["number"], self.rows()[OTHER]["title"]), (8, "核对账目"), "read whole the next pass")
+
+    def test_a_lead_whose_project_the_page_no_longer_has_gets_a_row(self):
+        """The 历史话题目录 listed an old project's lead as 专项名 · 负责人; the 话题索引 does too once the page no longer has the
+        lead whole (its record gone, or 专项 off), and still leaves out a lead whose project it shows (a closed one too)."""
+        self.topic()
+        gone = projects.lead_topic_id(CHAT, "b1b2c3d4e5f6")
+        write_topic(self.state, topic_id=gone, chat_id=CHAT, harness_id="claude",
+                    project=projects.project_field("b1b2c3d4e5f6", projects.LEAD))
+        for topic, key, job in ((LEAD, "k-lead", 2), (gone, "k-gone", 3)):
+            write_job(self.state, key, topic_id=topic, chat_id=CHAT, job_id=job, status="done")
+        projects.update(self.state, PID, lambda record: record.update(state=projects.DONE))
+        self.web.contract = web_sync.CATALOG_FROM
+        self.passes(1)
+        rows = self.rows()
+        self.assertNotIn(LEAD, rows, "its project is on the page, done or not: the page has it whole")
+        self.assertIn(LEAD, [item["key"] for item in self.web.items("topic")])
+        self.assertEqual((rows[gone]["title"], rows[gone]["project_key"], rows[gone]["number"]),
+                         ("专项 · 负责人", "b1b2c3d4e5f6", None))
+        with mock.patch.dict("os.environ", {projects.ENV: "0"}):
+            row = web_catalog.row(self.state, CHAT, LEAD, web_catalog.Member(1.0))
+        self.assertEqual((row["title"], row["project_key"]), ("迁移账单 · 负责人", PID), "专项 off: no page has it")
+
+
 class MembersTest(CatalogCase):
     def test_a_group_s_topic_carries_its_key_and_a_channel_s_is_left_out(self):
         scope = {"oc_group": {"key": "g-1"}}
@@ -209,6 +261,30 @@ class RowsTest(CatalogCase):
         self.assertEqual((moved["data"]["at"], moved["ver"]), (11.0, 5), "its last job moved: built at once")
         rows.forget([TOPIC])
         self.assertEqual(rows.kept, {})
+
+    def test_a_row_not_read_is_kept_and_read_again(self):
+        """A passing read error is no row with no number kept until the topic changes: the first time the topic is not taken
+        (Unreadable), a kept row stays as it was and is read again the next time it is asked for."""
+        write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="claude", topic_number=7, origin={"title": "账单"},
+                    project=projects.project_field(PID, projects.MEMBER))
+        rows, member, path = web_catalog.Rows(), web_catalog.Member(10.0), self.state / "topics" / TOPIC / "topic.json"
+        with self.failing(path), self.assertRaises(Unreadable):
+            rows.item(self.state, CHAT, TOPIC, member, 1, 0.0)
+        first, _ = rows.item(self.state, CHAT, TOPIC, member, 2, 1.0)
+        self.assertEqual((first["data"]["number"], first["data"]["project_key"]), (7, PID), "read at once, whole")
+        moved = web_catalog.Member(11.0)
+        with self.failing(path):
+            self.assertEqual(rows.item(self.state, CHAT, TOPIC, moved, 3, 2.0), (first, True), "the kept row, as it was")
+        again, read = rows.item(self.state, CHAT, TOPIC, moved, 4, 3.0)
+        self.assertTrue(read)
+        self.assertEqual((again["data"]["number"], again["data"]["at"], again["ver"]), (7, 11.0, 4), "read again the next time")
+        write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="claude", topic_number=7, origin={"title": "对账单"},
+                    project=projects.project_field(PID, projects.MEMBER))
+        with self.failing(path):
+            self.assertEqual(rows.item(self.state, CHAT, TOPIC, moved, 5, 3.0 + web_catalog.RECHECK_SECONDS), (again, True),
+                             "renamed, then not read: the kept row")
+        latest, _ = rows.item(self.state, CHAT, TOPIC, moved, 6, 4.0 + web_catalog.RECHECK_SECONDS)
+        self.assertEqual((latest["data"]["title"], latest["ver"]), ("对账单", 6), "its stamps were not kept: built again")
 
     def test_a_long_essence_is_cut_and_says_so(self):
         self.topic()

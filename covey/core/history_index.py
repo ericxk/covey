@@ -8,7 +8,9 @@ gets no index, said): a turn's card (when, where, request, steps, conclusion) an
 searched by words (Chinese two characters at a time, a path or command also as one word), the two lists fused (reciprocal rank)
 and one request kept once, grouped by the session file. What is stored is the turns' text with what looks like a secret hidden
 (``scrub``: core/text.py ``redact`` and the token shapes of TOKEN), never a session file whole; the index stays on this machine.
-``build`` reads only files that changed since it last did (size and mtime), newest first. The command a Harness runs is the
+``build`` reads only files that changed since it last did (size and mtime), newest first; a file read again, or gone, has its
+turns taken out of the index, both full-text tables too, in the transaction that puts its new ones in, so the full-text search
+never ranks a turn that is no more above the live ones (``LAYOUT``). The command a Harness runs is the
 wrapper ``<state>/history/covey-history`` (``write_wrapper``), which calls the data root's ``covey history`` (core/home.py's
 shim, pointed at each new release by a deploy) with this state directory: ``search [--workspace W] [--since Nd] -- <query>``
 (app/butler/butler_knowledge.py), at most OUTPUT_BYTES of text. Standard library only."""
@@ -34,6 +36,15 @@ WRAPPER = "covey-history"
 OUTPUT_BYTES = 20 * 1024
 SEARCH_SECONDS = 60  # The command's own limit (the Bridge waits 70, app/butler/butler_knowledge.py).
 TOP = 100
+# meta ``layout``: 2 since a file read again has its old turns taken out of both full-text tables (``_drop_file``). An index of
+# before kept them there, marked dead, and a long session appended to a few times had them crowd its live turns out of each
+# table's first TOP: the first build of this release fills the two tables again from the turns kept (``_relayout``), no session
+# read again. A change to ``analyze`` bumps it: a contentless full-text row is taken out with the tokens it was put in with.
+LAYOUT = 2
+# What joins a full-text table's row to its turn, so ``_rank`` takes live turns alone (an index of before ``LAYOUT`` 2 still has
+# the dead ones until its next build).
+LIVE = {"card_fts": "JOIN turns ON turns.rid = card_fts.rowid",
+        "win_fts": "JOIN windows ON windows.wid = win_fts.rowid JOIN turns ON turns.rid = windows.rid"}
 EMPTY = "没有找到相关的历史轮次。换个说法，或少用几个词再试。"
 TOK = re.compile(r"[a-z0-9][a-z0-9_.\-/]*|[一-鿿]+")
 TOKEN = re.compile(r"\b(?:sk|ak|rk|pk|ghp|gho|ghs|xox[abprs]|glpat)[-_][A-Za-z0-9_\-]{12,}"
@@ -178,6 +189,30 @@ def _insert(conn, turn):
         conn.execute("INSERT INTO win_fts(rowid, toks) VALUES(?,?)", (wid, " ".join(analyze(window))))
 
 
+def _drop_file(conn, key):
+    """The turns of the session file ``key``, with their windows, out of the index and both full-text tables (their rows put in
+    by ``_insert`` with these same tokens)."""
+    for rid, text in conn.execute("SELECT rid, card FROM turns WHERE file=?", (key,)).fetchall():
+        conn.execute("INSERT INTO card_fts(card_fts, rowid, toks) VALUES('delete', ?, ?)", (rid, " ".join(analyze(text))))
+        for wid, window in conn.execute("SELECT wid, text FROM windows WHERE rid=?", (rid,)).fetchall():
+            conn.execute("INSERT INTO win_fts(win_fts, rowid, toks) VALUES('delete', ?, ?)", (wid, " ".join(analyze(window))))
+        conn.execute("DELETE FROM windows WHERE rid=?", (rid,))
+    conn.execute("DELETE FROM turns WHERE file=?", (key,))
+
+
+def _relayout(conn):
+    """An index of another ``LAYOUT`` brought to this one, in one transaction: the dead turns and their windows gone, both
+    full-text tables emptied and filled again from the cards and windows kept (no session file is read)."""
+    conn.execute("DELETE FROM windows WHERE rid IN (SELECT rid FROM turns WHERE dead=1)")
+    conn.execute("DELETE FROM turns WHERE dead=1")
+    for table, rows in (("card_fts", "SELECT rid, card FROM turns"), ("win_fts", "SELECT wid, text FROM windows")):
+        conn.execute(f"INSERT INTO {table}({table}) VALUES('delete-all')")
+        conn.executemany(f"INSERT INTO {table}(rowid, toks) VALUES(?, ?)",
+                         ((rowid, " ".join(analyze(text))) for rowid, text in conn.execute(rows).fetchall()))
+    conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES('layout', ?)", (json.dumps(LAYOUT),))
+    conn.commit()
+
+
 def build(state_dir, days=agent_history.DAYS, *, environ=None, now=None, data_root="", files=None) -> dict:
     """Index the session files changed in the last ``days`` that changed since the last build (``files``: the sources to
     read instead, core/agent_history.py ``sources``' rows); a file gone since is marked dead. Covey's own sessions
@@ -192,6 +227,9 @@ def build(state_dir, days=agent_history.DAYS, *, environ=None, now=None, data_ro
     with _build_lock(state_dir):
         conn = connect(db_path(state_dir), write=True)
         try:
+            layout = conn.execute("SELECT v FROM meta WHERE k='layout'").fetchone()
+            if layout is None or json.loads(layout[0]) != LAYOUT:
+                _relayout(conn)
             known = {row[0]: row[1:] for row in conn.execute("SELECT path, size, mtime FROM files")}
             for path, kind, mtime, size in rows:
                 key = str(path)
@@ -205,7 +243,7 @@ def build(state_dir, days=agent_history.DAYS, *, environ=None, now=None, data_ro
                 except Exception:  # noqa: BLE001 - one broken file never stops the build
                     stats["errors"] += 1
                     continue
-                conn.execute("UPDATE turns SET dead=1 WHERE file=? AND dead=0", (key,))
+                _drop_file(conn, key)
                 if agent_history.covey_session(found, data_root=data_root, known=known_sessions):
                     stats["skipped_covey"] += 1
                 else:
@@ -219,7 +257,7 @@ def build(state_dir, days=agent_history.DAYS, *, environ=None, now=None, data_ro
                     conn.commit()
             for key in known:
                 if not os.path.exists(key):
-                    conn.execute("UPDATE turns SET dead=1 WHERE file=? AND dead=0", (key,))
+                    _drop_file(conn, key)
                     conn.execute("DELETE FROM files WHERE path=?", (key,))
             live = conn.execute("SELECT count(*) FROM turns WHERE dead=0").fetchone()[0]
             windows = conn.execute("SELECT count(*) FROM windows").fetchone()[0]
@@ -279,8 +317,8 @@ def _rank(conn, table, vocab, query, docs, limit):
     if not keep:
         return []
     match = " OR ".join('"' + tok.replace('"', "") + '"' for tok in keep)
-    return conn.execute(f"SELECT rowid FROM {table} WHERE {table} MATCH ? ORDER BY bm25({table}) LIMIT ?",
-                        (match, limit)).fetchall()
+    return conn.execute(f"SELECT {table}.rowid FROM {table} {LIVE[table]} WHERE {table} MATCH ? AND turns.dead=0 "
+                        f"ORDER BY bm25({table}) LIMIT ?", (match, limit)).fetchall()
 
 
 def _fused(lists, k=60):

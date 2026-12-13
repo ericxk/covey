@@ -16,10 +16,17 @@ own; its files go when this one's build is done.
 
 Kept up by the Bridge's thread: jobs/.journal is only a list of the names to look at again, read from the cursor the index
 keeps (the journal's inode, the offset read up to, a digest of what was before it); a name's file is read only when its
-fingerprint (inode, mtime_ns, size) or its folder changed, and the cursor is committed with the rows it brought, in one
-transaction. A journal gone, replaced, shorter than the cursor or with a RELIST line, and every RECONCILE_SECONDS anyway, the
-folders are compared with the index by fingerprint (``reconcile``), which is also how a build fills a new generation: what
-task runners and maintenance wrote while the Bridge was away is found either way.
+fingerprint (inode, mtime_ns, size), its folder or its checkpoint's fingerprint (``checkpoints/<name>``, or its .gz) changed,
+and the cursor is committed with the rows it brought, in one transaction. A journal gone, replaced, shorter than the cursor or
+with a RELIST line, and every RECONCILE_SECONDS anyway, the folders are compared with the index by fingerprint (``reconcile``),
+which is also how a build fills a new generation: what task runners and maintenance wrote while the Bridge was away is found
+either way, and so is a checkpoint written after its turn ended (the owner's answers the Bridge keeps there), which the journal
+does not note.
+
+A record or a checkpoint that is there but cannot be read now (the disk's passing error, a file changing while it is read: not
+one moved or removed, which the journal notes) is not taken for one without words: its name goes into ``retry`` in the
+transaction of the cursor, and every follow reads those names again first, up to RETRY_TRIES times; a row made without its
+checkpoint keeps no checkpoint fingerprint, so a reconcile reads it again whatever the journal said.
 
 A turn's words are indexed once its job has ended (its checkpoint changes no more); a running job, whose record is written
 many times a minute, has a row with its fingerprint alone, and a row's words go into the index again only when they changed.
@@ -46,13 +53,17 @@ from pathlib import Path
 
 import covey.core.env as cenv
 from covey.core import file_cache, file_lock, job_archive, procfs
-from covey.core.checkpoint import read_checkpoint
+from covey.core.checkpoint import load_checkpoint
 from covey.core.process import service_key
+from covey.core.state import Unreadable
 from covey.core.statuses import ENDED
 from covey.core.store import JOURNAL, RELIST
 from covey.core.text import cut
 
-SCHEMA = 1  # In each generation's name, its user_version and its pointer's name: a release with another one builds its own.
+# In each generation's name, its user_version and its pointer's name: a release with another one builds its own. 2: each row
+# keeps its checkpoint's fingerprint and the names to read again are kept (``retry``); a generation of 1 may hold a row whose
+# checkpoint a passing error kept out, so it is built again.
+SCHEMA = 2
 DIR = "turn-index"  # <state>/turn-index/ on a local disk, turn-index-<state key>/ in COVEY_LOCK_ROOT.
 LOCK_ROOT, LOCAL = "lock_root", "local"  # Where (``place``).
 LOCK = ".lock"  # Held by the one Bridge that keeps the index (in COVEY_LOCK_ROOT when set, core/file_lock.py).
@@ -62,6 +73,7 @@ FOLLOW_SECONDS = 30.0  # How often the journal is read. topics_search reads jobs
 RECONCILE_SECONDS = 6 * 3600.0  # A reconcile at least this often, for what the journal missed (core/store.py LIST_SECONDS).
 BUILD_DELAY = 120.0  # After the Bridge starts, before a build: its own first reads of every record and checkpoint go first.
 RETRY_SECONDS = 600.0  # After a build that failed, or an index that could not be read.
+RETRY_TRIES = 20  # Follows that read a name that could not be read again (``retry``), before only a reconcile does.
 BATCH = 200  # Rows one transaction writes: a search waits for none (WAL), and a kill loses at most these.
 NICE = 10
 READ_SECONDS, WRITE_SECONDS = 1.0, 5.0  # How long a search and the keeper wait for SQLite's lock.
@@ -69,6 +81,7 @@ GRAMS_MAX = 32  # Trigrams of one needle asked for at most: any of them finds a 
 CHUNK = 500  # Row ids one statement asks for.
 READERS = 8  # Records and checkpoints read at a time (core/store.py SCAN_THREADS).
 LOG_CHARS = 300  # A log line of this module at most, "…" at its end when cut.
+CHECKPOINTS = "checkpoints"  # The checkpoints' folder in the state directory (core/jobs.py checkpoint_file).
 # Of a job record, what a turn found in the index carries (app/butler/butler_search.py reads it as it reads a record).
 RECORD = ("key", "topic_id", "chat_id", "sender_id", "job_id", "status", "updated_at", "created_at", "workspace_name")
 SKIPPED = frozenset({"bridge_preflight", "updated_at"})  # The Bridge's own checkpoint fields, not the turn's.
@@ -77,8 +90,9 @@ CHECKPOINT_NAMES = {"phase": "阶段", "completed": "做完的步骤", "artifact
                     "next_step": "下一步", "question": "在问", "questions": "问题", "saved_user_answers": "用户的回答"}
 DDL = """
 CREATE TABLE IF NOT EXISTS turns(rid INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, place TEXT NOT NULL, ino INT, mtime INT,
-  size INT, chat TEXT NOT NULL, job INT NOT NULL, digest TEXT, data BLOB);
+  size INT, chat TEXT NOT NULL, job INT NOT NULL, digest TEXT, data BLOB, checkpoint TEXT);
 CREATE INDEX IF NOT EXISTS turns_chat ON turns(chat);
+CREATE TABLE IF NOT EXISTS retry(name TEXT PRIMARY KEY, place TEXT NOT NULL, tries INT NOT NULL);
 CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(text, content='', detail=none, tokenize='trigram case_sensitive 1');
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
 """
@@ -100,10 +114,12 @@ class Older:
 
 @dataclasses.dataclass(frozen=True)
 class Seen:
-    """A record file as a listing or a stat found it: its folder (``place``: '' jobs/, else the archive's month) and fingerprint."""
+    """A record file as a listing or a stat found it: its folder (``place``: '' jobs/, else the archive's month), fingerprint and
+    its checkpoint's (``checkpoint_mark``; None in a row made without its checkpoint, which no file's mark is)."""
     name: str
     place: str
     fingerprint: tuple
+    checkpoint: str | None = ""
 
     def path(self, state) -> Path:
         jobs = Path(state) / "jobs"
@@ -112,12 +128,14 @@ class Seen:
 
 @dataclasses.dataclass(frozen=True)
 class Row:
-    """What the index keeps of one record: ``digest`` and ``data`` None while its job runs (no words yet), ``text`` its folded words."""
+    """What the index keeps of one record: ``digest`` and ``data`` None while its job runs (no words yet), ``text`` its folded
+    words; ``whole`` False when its checkpoint could not be read now (its words are the record's alone, read again later)."""
     chat: str
     job: int
     digest: str | None
     data: bytes | None
     text: str
+    whole: bool = True
 
 
 def place(state_dir, environ=None) -> tuple[Path | None, str]:
@@ -172,17 +190,21 @@ def words(record, checkpoint) -> list[tuple[str, str, bool]]:
 def row(record) -> Row:
     """What the index keeps of ``record``: its words (with its checkpoint, read now) once its job has ended. A lone surrogate
     (``\\ud83d`` in a JSON file, an emoji cut in half) cannot be written as UTF-8, to SQLite or anywhere: the words kept have
-    "?" for it, so one such checkpoint does not stop a build or the journal's cursor."""
+    "?" for it, so one such checkpoint does not stop a build or the journal's cursor. A checkpoint that cannot be read now
+    leaves its words out of a row that is not ``whole``."""
     chat, job = str(record.get("chat_id") or "").encode("utf-8", "replace").decode("utf-8"), job_archive.job_number(record)
     if record.get("status") not in ENDED:
         return Row(chat, job, None, None, "")
     path = record.get("checkpoint_path")
-    found = [(where, text.encode("utf-8", "replace").decode("utf-8"), made)
-             for where, text, made in words(record, read_checkpoint(Path(path)) if isinstance(path, str) and path else {})]
+    try:
+        checkpoint, whole = (load_checkpoint(Path(path)) if isinstance(path, str) and path else {}), True
+    except Unreadable:
+        checkpoint, whole = {}, False
+    found = [(where, text.encode("utf-8", "replace").decode("utf-8"), made) for where, text, made in words(record, checkpoint)]
     text = "\n".join(fold(text) for _, text, _ in found)
     data = json.dumps({"record": {key: record[key] for key in RECORD if key in record}, "words": found}, ensure_ascii=False,
                       separators=(",", ":")).encode("utf-8", "replace")
-    return Row(chat, job, hashlib.sha1(text.encode()).hexdigest(), zlib.compress(data, 6), text)
+    return Row(chat, job, hashlib.sha1(text.encode()).hexdigest(), zlib.compress(data, 6), text, whole)
 
 
 def _stamp(path) -> tuple | None:
@@ -198,29 +220,49 @@ def _record_name(name) -> bool:
     return name.endswith(".json") and not name.startswith(".") and name.isprintable()
 
 
-def _listed(folder, place_) -> list[Seen]:
-    found = []
+def _stats(folder, names) -> dict:
+    """file name -> its fingerprint (inode, mtime_ns, size), of the files in ``folder`` whose names pass ``names``; {} without
+    the folder."""
+    found = {}
     try:
         with os.scandir(folder) as entries:
             for entry in entries:
-                if not _record_name(entry.name):
+                if not names(entry.name):
                     continue
                 try:
                     st = entry.stat(follow_symlinks=False)
                 except FileNotFoundError:  # Moved or removed since the listing.
                     continue
-                found.append(Seen(entry.name, place_, (st.st_ino, st.st_mtime_ns, st.st_size)))
+                found[entry.name] = (st.st_ino, st.st_mtime_ns, st.st_size)
     except FileNotFoundError:
-        return []
+        return {}
     return found
 
 
-def _read(path) -> dict | None:
+def _checkpoint_mark(stats, name) -> str:
+    """The fingerprint, as a row keeps it ("inode:mtime_ns:size"), of the checkpoint of the record ``name`` (core/jobs.py
+    checkpoint_file: checkpoints/<name>, or its .gz once maintenance compressed it) in ``stats`` (checkpoints/' ``_stats``);
+    '' without one."""
+    stamp = next((stats[each] for each in (name, name + ".gz") if each in stats), None)
+    return "" if stamp is None else ":".join(map(str, stamp))
+
+
+def _listed(folder, place_, checkpoints) -> list[Seen]:
+    """The records in ``folder`` (``place_``), each with its checkpoint's mark from ``checkpoints`` (``_stats``)."""
+    return [Seen(name, place_, stamp, _checkpoint_mark(checkpoints, name))
+            for name, stamp in _stats(folder, _record_name).items()]
+
+
+def _made(path) -> Row | None:
+    """The row of the record at ``path``; None when it is gone (moved or removed since it was found: the journal notes that) or
+    holds no object. Unreadable when it is there but cannot be read now."""
     try:
         value = json.loads(file_cache.retry_transient(path.read_bytes))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return None
-    return value if isinstance(value, dict) else None
+    except (OSError, ValueError) as exc:
+        raise Unreadable(f"{path.name}: {type(exc).__name__}") from exc
+    return row(value) if isinstance(value, dict) else None
 
 
 def _journal(state) -> Path:
@@ -275,15 +317,18 @@ def _tail(state, cursor) -> tuple[set, list] | None:
 
 
 def _locate(state, name, hint) -> Seen | None:
-    """Where the record ``name`` is now: jobs/, the month the index had it in (``hint``), else wherever the archive has it."""
+    """Where the record ``name`` is now: jobs/, the month the index had it in (``hint``), else wherever the archive has it; with
+    its checkpoint's mark."""
+    stats = {each: _stamp(Path(state) / CHECKPOINTS / each) for each in (name, name + ".gz")}
+    mark = _checkpoint_mark({each: stamp for each, stamp in stats.items() if stamp is not None}, name)
     for month in dict.fromkeys(("", hint)):
         seen = Seen(name, month, ())
         stamp = _stamp(seen.path(state))
         if stamp is not None:
-            return Seen(name, month, stamp)
+            return Seen(name, month, stamp, mark)
     found = job_archive.locate(state, name)
     stamp = _stamp(found) if found is not None else None
-    return Seen(name, found.parent.name, stamp) if stamp is not None else None
+    return Seen(name, found.parent.name, stamp, mark) if stamp is not None else None
 
 
 class Index:
@@ -292,8 +337,12 @@ class Index:
     def __init__(self, path, timeout=WRITE_SECONDS):
         self.path = Path(path)
         self.conn = sqlite3.connect(str(path), timeout=timeout)
-        self.conn.execute("PRAGMA journal_mode=WAL")
-        self.conn.execute("PRAGMA synchronous=NORMAL")
+        try:
+            self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.execute("PRAGMA synchronous=NORMAL")
+        except sqlite3.Error:
+            self.conn.close()  # A file that is no database: closed now, not when the collector gets to it.
+            raise
 
     def close(self):
         self.conn.close()
@@ -319,9 +368,13 @@ class Index:
         """(rows, rows with words)."""
         return self.conn.execute("SELECT count(*), count(digest) FROM turns").fetchone()
 
+    def retries(self) -> dict:
+        """name -> its folder, of the names to read again (``retry``)."""
+        return dict(self.conn.execute("SELECT name, place FROM retry").fetchall())
+
     def _known(self, names=None) -> dict:
         """name -> Seen of the rows (of ``names``; all of them by default)."""
-        sql = "SELECT name, place, ino, mtime, size FROM turns"
+        sql = "SELECT name, place, ino, mtime, size, checkpoint FROM turns"
         if names is None:
             rows = self.conn.execute(sql).fetchall()
         else:
@@ -329,7 +382,8 @@ class Index:
             for start in range(0, len(names), CHUNK):
                 part = names[start:start + CHUNK]
                 rows += self.conn.execute(f"{sql} WHERE name IN ({','.join('?' * len(part))})", part).fetchall()
-        return {name: Seen(name, place_, (ino, mtime, size)) for name, place_, ino, mtime, size in rows}
+        return {name: Seen(name, place_, (ino, mtime, size), checkpoint)
+                for name, place_, ino, mtime, size, checkpoint in rows}
 
     def _drop(self, name):
         found = self.conn.execute("SELECT rid, digest, data FROM turns WHERE name=?", (name,)).fetchone()
@@ -341,46 +395,66 @@ class Index:
         self.conn.execute("DELETE FROM turns WHERE rid=?", (rid,))
 
     def _put(self, seen: Seen, made: Row | None):
-        """``seen`` as it is now: ``made`` its row read again, None when only its folder changed (a move keeps the file)."""
+        """``seen`` as it is now: ``made`` its row read again, None when only its folder changed (a move keeps the file). A row
+        that is not ``whole`` keeps no checkpoint mark."""
         if made is None:
             self.conn.execute("UPDATE turns SET place=? WHERE name=?", (seen.place, seen.name))
             return
         ino, mtime, size = seen.fingerprint
+        checkpoint = seen.checkpoint if made.whole else None
         found = self.conn.execute("SELECT rid, digest, data FROM turns WHERE name=?", (seen.name,)).fetchone()
         if found is None:
-            rid = self.conn.execute("INSERT INTO turns(name, place, ino, mtime, size, chat, job, digest, data) "
-                                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)", (seen.name, seen.place, ino, mtime, size, made.chat,
-                                                                           made.job, made.digest, made.data)).lastrowid
+            rid = self.conn.execute("INSERT INTO turns(name, place, ino, mtime, size, chat, job, digest, data, checkpoint) "
+                                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                    (seen.name, seen.place, ino, mtime, size, made.chat, made.job, made.digest, made.data,
+                                     checkpoint)).lastrowid
             old = None
         else:
             rid, old, old_data = found
-            self.conn.execute("UPDATE turns SET place=?, ino=?, mtime=?, size=?, chat=?, job=?, digest=?, data=? WHERE rid=?",
-                              (seen.place, ino, mtime, size, made.chat, made.job, made.digest, made.data, rid))
+            self.conn.execute("UPDATE turns SET place=?, ino=?, mtime=?, size=?, chat=?, job=?, digest=?, data=?, checkpoint=? "
+                              "WHERE rid=?", (seen.place, ino, mtime, size, made.chat, made.job, made.digest, made.data,
+                                              checkpoint, rid))
             if old is not None and old != made.digest:
                 self.conn.execute("INSERT INTO words(words, rowid, text) VALUES('delete', ?, ?)", (rid, _text(old_data)))
         if made.digest is not None and old != made.digest:
             self.conn.execute("INSERT INTO words(rowid, text) VALUES(?, ?)", (rid, made.text))
 
-    def apply(self, state, seen: list, gone, known, cursor=None, stop=None) -> int:
+    def apply(self, state, seen: list, gone, known, cursor=None, stop=None, retry=None) -> int:
         """Bring the rows of ``seen`` (as found now) and ``gone`` (no file any more) up to date, BATCH a transaction, ``cursor``
         and the time of a reconcile (``cursor`` given with ``known`` whole) committed with the last. ``known``: the rows as the
-        index has them. A record is read only when its fingerprint changed. How many rows changed."""
+        index has them. A record is read only when its fingerprint or its checkpoint's changed. One that could not be read
+        whole now goes into ``retry`` with its batch (``retry``: the names there before, name -> folder; one read whole, found
+        as the index has it or gone leaves; RETRY_TRIES tries and it waits for a reconcile). How many rows changed."""
+        retry = retry or {}
         work = [item for item in seen if known.get(item.name) != item] + [name for name in sorted(gone) if name in known]
+        settled = set(retry) - {item if isinstance(item, str) else item.name for item in work}
+
+        def outcome(item):  # In a reader thread: what it could not read is noted, not raised (pool.map would stop at it).
+            try:
+                return _made(item.path(state))
+            except Unreadable as exc:
+                return exc
         changed = 0
         for start in range(0, max(len(work), 1), BATCH):
             if stop is not None and stop():
                 raise Stopped()
-            part = work[start:start + BATCH]
-            # A name gone, or a file moved into the archive or back (the same fingerprint), is not read.
-            moved = [(item, None) for item in part if isinstance(item, str) or (
-                item.name in known and known[item.name].fingerprint == item.fingerprint)]
-            read = [item for item in part if not isinstance(item, str) and not (
-                item.name in known and known[item.name].fingerprint == item.fingerprint)]
+            moved, read = [], []
+            for item in work[start:start + BATCH]:
+                # A name gone, or a file moved into the archive or back (the same fingerprints), is not read.
+                if isinstance(item, str) or (item.name in known and (known[item.name].fingerprint, known[item.name].checkpoint)
+                                             == (item.fingerprint, item.checkpoint)):
+                    moved.append((item, None))
+                else:
+                    read.append(item)
             with ThreadPoolExecutor(READERS) as pool:  # The network disk answers several reads at once.
-                records = list(pool.map(lambda item: _read(item.path(state)), read))
-                rows = list(pool.map(lambda record: row(record) if record is not None else None, records))
+                rows = list(pool.map(outcome, read))
             # One moved or removed since it was found has no row here: it is looked at when that is noted.
-            made = moved + [(item, one) for item, one in zip(read, rows) if one is not None]
+            made = moved + [(item, one) for item, one in zip(read, rows) if isinstance(one, Row)]
+            again = [item for item, one in zip(read, rows)
+                     if isinstance(one, Unreadable) or (isinstance(one, Row) and not one.whole)]
+            # Read whole, moved, gone, or no record now (another kind of file, gone while read): nothing to read again.
+            done = [item if isinstance(item, str) else item.name for item, one in made if one is None or one.whole]
+            done += [item.name for item, one in zip(read, rows) if one is None]
             last = start + BATCH >= len(work)
             with self.conn:
                 for item, one in made:
@@ -388,63 +462,76 @@ class Index:
                         self._drop(item)
                     else:
                         self._put(item, one)
+                self.conn.executemany("DELETE FROM retry WHERE name=?", [(name,) for name in (*done, *settled)])
+                settled = set()
+                self.conn.executemany("INSERT INTO retry(name, place, tries) VALUES(?, ?, 1) ON CONFLICT(name) DO UPDATE SET "
+                                      "place=excluded.place, tries=tries + 1", [(item.name, item.place) for item in again])
+                self.conn.execute("DELETE FROM retry WHERE tries>=?", (RETRY_TRIES,))
                 if last and cursor is not None:
                     self._set("cursor", cursor)
             changed += len(made)
         return changed
 
     def reconcile(self, state, stop=None) -> int:
-        """Compare jobs/ and the archive's months with the index by fingerprint and bring the index to them, the cursor at the
-        journal's end before the listing: what is written meanwhile comes by the journal. How many rows changed."""
+        """Compare jobs/ and the archive's months with the index by fingerprint (theirs and their checkpoints') and bring the
+        index to them, the cursor at the journal's end before the listing: what is written meanwhile comes by the journal. How
+        many rows changed."""
         cursor = position(state)
         jobs = Path(state) / "jobs"
+        checkpoints = _stats(Path(state) / CHECKPOINTS, lambda name: name.endswith((".json", ".json.gz")))
         found = {}
         months = sorted(entry for entry in os.listdir(jobs / job_archive.ARCHIVE)
                         if job_archive.MONTH.fullmatch(entry)) if (jobs / job_archive.ARCHIVE).is_dir() else []
         for month in months:
-            for seen in _listed(jobs / job_archive.ARCHIVE / month, month):
+            for seen in _listed(jobs / job_archive.ARCHIVE / month, month, checkpoints):
                 found[seen.name] = seen
-        for seen in _listed(jobs, ""):  # One in both (moved back a moment ago, or a move cut short) is jobs/'s.
+        for seen in _listed(jobs, "", checkpoints):  # One in both (moved back a moment ago, or a move cut short) is jobs/'s.
             found[seen.name] = seen
-        known = self._known()
-        changed = self.apply(state, list(found.values()), set(known) - set(found), known, cursor, stop)
+        known, retry = self._known(), self.retries()
+        changed = self.apply(state, list(found.values()), (set(known) | set(retry)) - set(found), known, cursor, stop, retry)
         with self.conn:
             self._set("reconciled_at", time.time())
         return changed
 
     def follow(self, state, stop=None) -> int | None:
-        """The names the journal noted since the cursor, each looked at again; None when the journal cannot say (``reconcile``
-        then). How many rows changed."""
+        """The names to read again (``retry``) first, then those the journal noted since the cursor, each looked at again; None
+        when the journal cannot say (``reconcile`` then). How many rows changed."""
         cursor = self.meta("cursor")
         tail = _tail(state, cursor) if isinstance(cursor, list) and len(cursor) == 3 else None
         if tail is None:
             return None
-        names, after = tail
-        if not names:
+        noted, after = tail
+        retry = self.retries()
+        if not noted and not retry:
             if after != cursor:
                 with self.conn:
                     self._set("cursor", after)
             return 0
+        names = [*sorted(retry), *sorted(noted - set(retry))]
         known = self._known(names)
         seen, gone = [], set()
-        for name in sorted(names):
+        for name in names:
             if stop is not None and stop():
                 raise Stopped()
-            where = _locate(state, name, known[name].place if name in known else "")
+            where = _locate(state, name, known[name].place if name in known else retry.get(name, ""))
             if where is None:
                 gone.add(name)
             else:
                 seen.append(where)
-        return self.apply(state, seen, gone, known, after, stop)
+        return self.apply(state, seen, gone, known, after, stop, retry)
 
 
 def _open(path) -> tuple[Index | None, str]:
-    """(the generation at ``path`` open for writing, ''), or (None, why it cannot be used)."""
+    """(the generation at ``path`` open for writing, ''), or (None, why it cannot be used); one that cannot is closed now, so
+    no handle of it is left open while the next build sweeps it away."""
     try:
         index = Index(path)
-        why = index.valid()
     except sqlite3.Error as exc:
         return None, f"unreadable: {exc}"
+    try:
+        why = index.valid()
+    except sqlite3.Error as exc:
+        why = f"unreadable: {exc}"
     if why:
         index.close()
         return None, why
@@ -690,7 +777,9 @@ class Keeper:
                 index.close()
 
     def follow(self, index, path, folder, shutdown, stop):
-        """Read the journal every FOLLOW_SECONDS, reconcile when it cannot say or once due, while the pointer names ``path``."""
+        """Read the journal every FOLLOW_SECONDS, reconcile when it cannot say or once due, while the pointer names ``path``. A
+        line for each round that changed rows, reconciled, or left another number of names to read again."""
+        said = 0
         while current(folder) == path:
             started = time.monotonic()
             due = time.time() - float(index.meta("reconciled_at", 0)) > RECONCILE_SECONDS
@@ -702,10 +791,12 @@ class Keeper:
             except OSError as exc:  # The state directory's disk: the next round tries again.
                 self.log(cut(f"turn index read failed: {type(exc).__name__}: {exc}", LOG_CHARS))
                 kind, changed = "failed", 0
-            if changed or kind == "reconcile":
+            retry = len(index.retries())
+            if changed or kind == "reconcile" or retry != said:
                 rows, indexed = index.counts()
-                self.log(f"turn index {kind} changed={changed} rows={rows} indexed={indexed} "
+                self.log(f"turn index {kind} changed={changed} rows={rows} indexed={indexed} retry={retry} "
                          f"ms={int((time.monotonic() - started) * 1000)}")
+            said = retry
             if shutdown.wait(FOLLOW_SECONDS):
                 raise Stopped()
 
