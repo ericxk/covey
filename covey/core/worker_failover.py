@@ -155,9 +155,31 @@ def _pool_key(state_dir, harness, model) -> str:
     return scheduler_failover.pool_identity(state_dir, harness, model)["key"] or f"{harness}:{model}"
 
 
+def rests(state_dir, saved=None, now=None) -> dict:
+    """{pool key: entry} of the routes resting now (``rest``), each under the key its own ``harness``/``model`` has in this
+    release: a release that split a pool (an ACP agent's models by family) finds what an older one wrote under the whole
+    agent's key in the family of the model that rested, not in every family behind the agent. Two that land on one key keep
+    the later ``until``. ``saved``: the file already read (``rest`` holds its lock); entries without a number ``until`` or
+    the strings ``harness`` and ``model`` are not rests."""
+    now = time.time() if now is None else now
+    saved = read_object(path(state_dir)) if saved is None else saved
+    found = {}
+    for entry in (saved.get("resting") if isinstance(saved.get("resting"), dict) else {}).values():
+        if not isinstance(entry, dict) or not isinstance(entry.get("harness"), str) or not isinstance(entry.get("model"), str):
+            continue
+        until = entry.get("until")
+        if isinstance(until, bool) or not isinstance(until, (int, float)) or until <= now:
+            continue
+        key = _pool_key(state_dir, entry["harness"], entry["model"])
+        if key not in found or until > found[key]["until"]:
+            found[key] = entry
+    return found
+
+
 def rest(state_dir, harness: str, model: str, code: str, reset_at=None, now=None) -> float:
     """Put the route ``harness``/``model`` to rest after a topic moved off it on ``code``: until its limit's reset when one is
-    known, else REST_SECONDS; until when. Routes whose rest is over are dropped. 0 when the file cannot be read now."""
+    known, else REST_SECONDS; until when. The file is written back as ``rests`` reads it (rests over dropped, an older
+    release's keys moved to this one's). 0 when the file cannot be read now."""
     now = time.time() if now is None else now
     known = isinstance(reset_at, (int, float)) and not isinstance(reset_at, bool) and float(reset_at) > now
     until = float(reset_at) if known else now + REST_SECONDS.get(code, REST_SECONDS["rate_limited"])
@@ -166,20 +188,18 @@ def rest(state_dir, harness: str, model: str, code: str, reset_at=None, now=None
             saved = read_for_write(path(state_dir))
         except Unreadable:
             return 0.0
-        resting_now = {key: entry for key, entry in (saved.get("resting") or {}).items()
-                       if isinstance(entry, dict) and float(entry.get("until") or 0) > now}
-        resting_now[_pool_key(state_dir, harness, model)] = {"until": until, "code": code, "at": now,
-                                                             "harness": harness, "model": model}
+        resting_now = rests(state_dir, saved, now)
+        key = _pool_key(state_dir, harness, model)
+        if key not in resting_now or until >= resting_now[key]["until"]:
+            resting_now[key] = {"until": until, "code": code, "at": now, "harness": harness, "model": model}
         write_json(path(state_dir), {"schema_version": 1, "resting": resting_now}, ensure_ascii=False, indent=1)
-    return until
+    return resting_now[key]["until"]
 
 
 def resting(state_dir, harness: str, model: str, now=None) -> float:
-    """Until when the route ``harness``/``model`` rests (``rest``); 0 when it does not."""
-    now = time.time() if now is None else now
-    entry = (read_object(path(state_dir)).get("resting") or {}).get(_pool_key(state_dir, harness, model))
-    until = float(entry.get("until") or 0) if isinstance(entry, dict) else 0.0
-    return until if until > now else 0.0
+    """Until when the route ``harness``/``model`` rests (``rests``); 0 when it does not."""
+    entry = rests(state_dir, now=now).get(_pool_key(state_dir, harness, model))
+    return float(entry["until"]) if entry else 0.0
 
 
 def _status(directory: str) -> dict:

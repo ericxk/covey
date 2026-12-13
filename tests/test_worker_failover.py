@@ -91,6 +91,30 @@ class AcpPoolTest(unittest.TestCase):
         self.assertEqual(rules.decide(self.state, record, WorkerRoute("acp", "maso/gemini-4-flash", "low"), now=1_700_000_000),
                          (False, "same_pool_backup"))
 
+    def test_a_rest_an_older_release_kept_under_the_agents_key_rests_its_own_family_alone(self):
+        """A release before the split wrote a rest of maso/gemini-4-neon under the whole agent's key: it still holds the Gemini
+        family (the runtime, and the file the settings page reads once this release writes it), never GPT; two rests that land
+        on one key keep the later end."""
+        now = 1_700_000_000
+        Path(rules.path(self.state)).write_text(json.dumps({"schema_version": 1, "resting": {
+            "acp:provider:maso": {"until": now + 5000, "code": "server_fault", "at": now - 100, "harness": "acp",
+                                  "model": "maso/gemini-4-neon"},
+            "acp:provider:maso:gemini": {"until": now + 900, "code": "rate_limited", "at": now - 50, "harness": "acp",
+                                         "model": "maso/gemini-4-flash"},
+            "codex:gone": {"until": now - 1, "harness": "codex", "model": "gone"},
+            "broken": {"until": "soon", "harness": "acp", "model": "maso/gpt-6-astra"}}}), encoding="utf-8")
+        self.assertEqual(rules.resting(self.state, "acp", "maso/gemini-4-neon", now), now + 5000)
+        self.assertEqual(rules.resting(self.state, "acp", "maso/gemini-4-flash", now), now + 5000)
+        self.assertEqual(rules.resting(self.state, "acp", "maso/gpt-6-astra", now), 0.0)
+        self.assertEqual(rules.resting(self.state, "acp", "maso/claude-opus-5-5", now), 0.0)
+
+        self.assertEqual(rules.rest(self.state, "acp", "maso/gpt-6-astra", "server_fault", now=now), now + rules.REST_SECONDS["server_fault"])
+        saved = json.loads(Path(rules.path(self.state)).read_text(encoding="utf-8"))["resting"]
+        self.assertEqual(sorted(saved), ["acp:provider:maso:gemini", "acp:provider:maso:gpt"])
+        self.assertEqual((saved["acp:provider:maso:gemini"]["model"], saved["acp:provider:maso:gemini"]["until"]),
+                         ("maso/gemini-4-neon", now + 5000))
+        self.assertEqual(rules.rest(self.state, "acp", "maso/gemini-4-flash", "rate_limited", now=now), now + 5000)  # Not shortened.
+
 
 class WorkerFailoverCase(UnifiedCase):
     def setUp(self):

@@ -277,6 +277,13 @@ class UpgradeTests(Case):
         # The boot config's command: led by /usr/bin/env and a variable, its entry script is still found.
         self.assertEqual(release_of(["/usr/bin/env", "COVEY_LOCK_ROOT=/absolute/locks", "/usr/bin/python3", "-B", str(entry), "run"],
                                     data), "aaaaaaaa-bbbbbbbb")
+        # A variable whose value ends with .py is not the script; a command that is not a list of strings (a boot.json someone
+        # edited) is no release, never a TypeError.
+        other = data / "releases" / "cccccccc-dddddddd" / "bin" / "hook.py"
+        self.assertEqual(release_of(["/usr/bin/env", f"PYTHONSTARTUP={other}", "/usr/bin/python3", "-B", str(entry)], data),
+                         "aaaaaaaa-bbbbbbbb")
+        for broken in (12, "python3 -B covey_service.py", {"argv": [str(entry)]}, [str(entry), 7]):
+            self.assertEqual(release_of(broken, data), "", broken)
 
     def test_the_terminal_says_each_case(self):
         def said(check=None, auto=None, release="r2"):
@@ -465,10 +472,12 @@ class DiagnoseTests(Case):
         with mock.patch.object(doctor_baseline, "instances", side_effect=OSError("disk")):
             self.assertNotIn("instances", diagnose())  # A check that cannot be made is left out.
 
-    def test_a_manager_or_boot_config_on_an_older_release_than_the_bridge_is_said(self):
+    def test_a_manager_or_boot_config_on_another_release_than_the_bridge_is_said(self):
         """A deploy replaces the Bridge alone: the Manager it found keeps running (two colleagues' ran days behind, without the
         常驻浏览器 of the newer one), and a boot config written before starts that one again after a reboot. The doctor reads
-        the Manager's release from its command line and the boot config's from its command, and says each that is behind."""
+        the Manager's release from its command line and the boot config's from its command, and says each that differs from
+        the Bridge's: only differs (a folder name does not say which is newer), with the commands of the Bridge's release
+        only when every running Bridge is ready on one; a boot.json command that is not a list is skipped, never an error."""
         import subprocess
         from covey.service.manager import process_identity, register, save
         data = self.root / "data"
@@ -490,24 +499,59 @@ class DiagnoseTests(Case):
         boot = self.root / "boot.json"
         (root / "boot-installation.json").write_text(json.dumps({"mode": "pid1-hook", "config": str(boot)}))
 
-        def diagnose(manager_entry, boot_entry):
-            boot.write_text(json.dumps({"enabled": True, "command": ["/usr/bin/env", "COVEY_LOCK_ROOT=/absolute/locks",
-                                                                     sys.executable, "-B", str(boot_entry), "--root", str(root), "run"]}))
+        def diagnose(manager_entry, boot_command, health="ready"):
+            boot.write_text(json.dumps({"enabled": True, "command": boot_command}))
             child = subprocess.Popen([sys.executable, "-B", str(manager_entry), "--root", str(root), "run"])
             self.addCleanup(child.wait)
             self.addCleanup(child.kill)
             with mock.patch.object(doctor, "manager_health", return_value={"process": process_identity(child.pid), "lag": 0}), \
-                    mock.patch.object(doctor, "query", return_value={"process": identity, "status": "ready"}):
+                    mock.patch.object(doctor, "query", return_value={"process": identity, "status": health}):
                 return doctor.diagnose(root, check_events=False)
-        found = diagnose(old_manager, old_manager)
-        self.assertEqual(found["release_lag"], {"bridges": ["newrel01"], "home": str(data), "manager": "oldrel01", "boot": "oldrel01",
+
+        def command(script, *lead):
+            return ["/usr/bin/env", "COVEY_LOCK_ROOT=/absolute/locks", *lead, sys.executable, "-B", str(script), "--root", str(root), "run"]
+        found = diagnose(old_manager, command(old_manager))
+        self.assertEqual(found["release_lag"], {"bridges": [{"id": manifest["id"], "release": "newrel01", "ready": True}],
+                                                "target": "newrel01", "home": str(data), "manager": "oldrel01", "boot": "oldrel01",
                                                 "boot_mode": "pid1-hook"})
         self.assertEqual(found["services"][0]["status"], "ready")  # Said, never degraded.
-        text = "\n".join(doctor_words.lines(found, root=str(root)))
-        self.assertIn("! 开机自启的配置还指向旧版本 oldrel01（机器人已是 newrel01）", text)
+        text = "\n".join(doctor_words.lines(found, root=str(root), states={manifest["id"]: str(state)}))
+        self.assertIn("! 开机自启的配置（boot.json）启动的是 oldrel01，和机器人（newrel01）不是同一版", text)
         self.assertIn(f"python3 -B {data}/releases/newrel01/bin/covey_service_install.py --root {root} --mode pid1-hook", text)
-        self.assertIn("! 服务管理器还在跑旧版本 oldrel01（机器人已是 newrel01）", text)
-        self.assertNotIn("release_lag", diagnose(new_manager, new_manager))
+        self.assertIn("! 服务管理器跑的是 oldrel01，和机器人（newrel01）不是同一版", text)
+        self.assertNotIn("旧版本", text)
+        # Its watchdog is not running here: nothing promises to start the Manager again once it is ended.
+        self.assertIn(f"{data}/releases/newrel01/bin/covey_service.py --root {root} start --state-dir {state}", text)
+        self.assertNotIn("release_lag", diagnose(new_manager, command(new_manager)))
+
+        # boot.json's command a number: the boot config is skipped, the Manager still said, the report still made.
+        found = diagnose(old_manager, 12)
+        self.assertEqual((found["release_lag"]["manager"], "boot" in found["release_lag"]), ("oldrel01", False))
+        # A variable whose value ends with .py ahead of the interpreter is not the script.
+        found = diagnose(new_manager, command(new_manager, f"PYTHONSTARTUP={old_manager}"))
+        self.assertNotIn("release_lag", found)
+
+        # A Bridge not ready: the releases are listed and none is picked for the commands.
+        found = diagnose(old_manager, command(old_manager), health="starting")
+        self.assertEqual((found["release_lag"]["target"], found["release_lag"]["bridges"][0]["ready"]), ("", False))
+        text = "\n".join(doctor_words.lines(found, root=str(root)))
+        self.assertIn(f"开机配置（boot.json） oldrel01、服务管理器 oldrel01 和机器人都不是同一版，机器人各自是：{manifest['id']}=newrel01（没就绪）", text)
+        self.assertNotIn("covey_service_install.py", text)
+
+        # Two Bridges on two releases: neither is picked, by name or otherwise.
+        state2 = data / "s2"
+        state2.mkdir()
+        other = entry("aaarel00", "covey_bridge.py")
+        second = register(root, state2, [sys.executable, "-B", str(other), "--state-dir", str(state2)], workdir=self.root,
+                          profile="b", environment={})
+        save(root / "status" / (service_key(state2) + ".json"), {"process": identity, "generation": second["generation"]})
+        found = diagnose(old_manager, command(old_manager))
+        self.assertEqual(found["release_lag"]["target"], "")
+        self.assertEqual(sorted(one["release"] for one in found["release_lag"]["bridges"]), ["aaarel00", "newrel01"])
+        text = "\n".join(doctor_words.lines(found, root=str(root)))
+        self.assertIn("先让机器人都就绪并升到同一版", text)
+        self.assertNotIn("releases/aaarel00/bin", text)
+        self.assertNotIn("releases/newrel01/bin", text)
 
     def test_the_data_home_of_a_manifest(self):
         self.assertEqual(doctor.data_home_of({"environment": {"LARK_BRIDGE_DATA_HOME": "/absolute/d"}}, Path("/x/bridge-services")),

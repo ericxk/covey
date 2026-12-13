@@ -23,6 +23,7 @@ SERVICE = "python3 -B bin/covey_service.py"
 HARNESS_NAMES = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity"}
 BOOT_MODES = {"systemd-user": "systemd 用户服务", "launchd": "launchd 用户代理", "cron": "crontab 的 @reboot 一行",
               "login-watchdog": "登录脚本看门狗"}
+SIDES = {"boot": "开机配置（boot.json）", "manager": "服务管理器"}  # service/doctor.py lag_row: what may run another release.
 LOST = {"stalled": "卡住了", "disconnected": "断开了", "unresponsive": "没有回应"}
 REQUIRED = ("im.message.receive_v1", "card.action.trigger")
 # What to do about a Harness probe that did not get through, by core/harness_probe.py's reason.
@@ -448,24 +449,47 @@ def harness_rows(probes, probed) -> list:
     return rows
 
 
-def lag_rows(lag, root) -> list:
-    """The Manager or the boot config on an older release than the Bridge (service/doctor.py ``lag_row``): a deploy replaces the
-    Bridge alone, so what the newer Manager does (the 常驻浏览器 and the like) waits for its restart, and a reboot would start the
-    older one again. The boot config goes first: a Manager ended before it is rewritten comes back on the old release."""
-    bridges = [str(one) for one in lag.get("bridges") or ()]
+def restart_words(boot, release_bin, root_arg, state) -> str:
+    """How to restart the Manager onto ``release_bin`` (a release's ``bin/``) by how this machine hosts it (``boot``, the report's):
+    a running watchdog of the boot config starts it again from boot.json, systemd's unit restarts; elsewhere (cron, launchd, no
+    hosting, one not known) nothing promises to, so the ending is followed by a start from that release."""
+    if boot.get("status") == "ready" and boot.get("watchdog"):
+        return "结束 manager.json 里记的服务管理器进程，开机守护会按 boot.json 拉起它"
+    if boot.get("status") == "ready" and boot.get("mode") == "systemd-user":
+        return (f"python3 -B {release_bin}/covey_service_install.py{root_arg} --mode systemd 重写单元，"
+                "再 systemctl --user restart covey-manager.service")
+    return (f"结束 manager.json 里记的服务管理器进程，再用这一版拉起它：python3 -B {release_bin}/covey_service.py{root_arg} start "
+            f"--state-dir {state or '<状态目录>'}（这台机器的托管方式不保证结束后自己拉起来）")
+
+
+def lag_rows(lag, boot, root, states) -> list:
+    """The Manager or the boot config on another release than the Bridge (service/doctor.py ``lag_row``): a deploy replaces the
+    Bridge alone, so what the Manager does (the 常驻浏览器 and the like) is its own release's until it restarts, and a reboot
+    starts the boot config's. Only said to differ: which is newer is not known. With one ``target`` (every running Bridge ready
+    on it) the next steps name its installer, boot config first (a Manager ended before it is rewritten comes back on the
+    other release); else the Bridges and their releases are listed and none is picked."""
+    bridges = [one for one in lag.get("bridges") or () if isinstance(one, dict)]
     if not bridges:
         return []
-    latest, shown = bridges[-1], "、".join(bridges)
-    installer = f"python3 -B {lag.get('home') or '<数据根>'}/releases/{latest}/bin/covey_service_install.py --root {root or '<服务根>'}"
-    rewrite = f"{installer} --mode {lag.get('boot_mode') or '<回执里的 mode>'}（不加 --activate；扩展的托管方式照扩展的 README）"
+    target = str(lag.get("target") or "")
+    if not target:
+        shown = "、".join(f"{one.get('id')}={one.get('release') or '检出'}" + ("" if one.get("ready") else "（没就绪）")
+                          for one in bridges)
+        apart = "、".join(f"{SIDES[key]} {lag[key]}" for key in SIDES if lag.get(key))
+        return [(NOTE, f"{apart} 和机器人都不是同一版，机器人各自是：{shown}",
+                 "先让机器人都就绪并升到同一版，再按 docs/deploy.md「需要时升级 Manager」把开机配置和服务管理器换到那一版")]
+    release_bin = f"{lag.get('home') or '<数据根>'}/releases/{target}/bin"
+    root_arg = f" --root {root or '<服务根>'}"  # A release's own default root is not the service root (docs/troubleshooting.md).
+    state = states.get(bridges[0].get("id"), "")
     rows = []
     if lag.get("boot"):
-        rows.append((NOTE, f"开机自启的配置还指向旧版本 {lag['boot']}（机器人已是 {shown}）：机器重启后会把服务管理器拉回旧版本",
-                     f"用新版本的安装器重写开机配置：{rewrite}"))
+        rows.append((NOTE, f"开机自启的配置（boot.json）启动的是 {lag['boot']}，和机器人（{target}）不是同一版：机器重启后服务管理器按它起来",
+                     f"用这一版的安装器重写开机配置：python3 -B {release_bin}/covey_service_install.py{root_arg} "
+                     f"--mode {lag.get('boot_mode') or '<回执里的 mode>'}（不加 --activate；扩展的托管方式照扩展的 README）"))
     if lag.get("manager"):
-        first = "" if lag.get("boot") else "先确认开机配置指向新版本，"
-        rows.append((NOTE, f"服务管理器还在跑旧版本 {lag['manager']}（机器人已是 {shown}）：部署只换机器人，新版服务管理器的能力要重启它才有",
-                     f"没有任务在跑时，{first}再结束 manager.json 里记的服务管理器进程，开机守护会按新配置拉起它，机器人不重启"
+        first = "" if lag.get("boot") else "先确认开机配置也是这一版，"
+        rows.append((NOTE, f"服务管理器跑的是 {lag['manager']}，和机器人（{target}）不是同一版：部署只换机器人，服务管理器要重启才换",
+                     f"没有任务在跑时，{first}{restart_words(boot, release_bin, root_arg, state)}；机器人不重启"
                      "（docs/deploy.md「需要时升级 Manager」）"))
     return rows
 
@@ -485,7 +509,7 @@ def lines(report, *, root="", states=None, root_arg="") -> list:
         rows += service_rows(row, states.get(row.get("id"), ""), root_arg)
     rows += instance_rows(_dict(report.get("instances")), root_arg)
     rows.append(boot_row(_dict(report.get("boot")), root_arg))
-    rows += lag_rows(_dict(report.get("release_lag")), root)
+    rows += lag_rows(_dict(report.get("release_lag")), _dict(report.get("boot")), root, states)
     rows += harness_rows(report.get("harness_probe"), report.get("model_access") == "probed")
     if report.get("events_checked") is False:
         rows.append((INFO, "这次没查事件连接（--skip-events）", ""))

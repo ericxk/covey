@@ -100,6 +100,28 @@ class SummaryTest(unittest.TestCase):
         self.assertIn("结论：都正常，有 1 条提示", text)
         self.assertNotIn("已下线的环境变量", said(report()))
 
+    def test_the_manager_on_another_release_is_restarted_as_this_machine_hosts_it(self):
+        """Ending the Manager brings it back only where something hosts it: a running watchdog (from boot.json), systemd (its
+        unit restarted); elsewhere the next step starts it from the Bridge's release itself."""
+        lag = {"bridges": [{"id": "k1", "release": "newrel01", "ready": True}], "target": "newrel01", "home": "/absolute/data",
+               "manager": "oldrel01"}
+        bin_dir = "/absolute/data/releases/newrel01/bin"
+        hosts = {"systemd-user": ({"status": "ready", "mode": "systemd-user"},
+                                  f"{bin_dir}/covey_service_install.py --root /absolute/data/bridge-services --mode systemd 重写单元，"
+                                  "再 systemctl --user restart covey-manager.service"),
+                 "watchdog": ({"status": "ready", "watchdog": {"lag": 3}}, "开机守护会按 boot.json 拉起它"),
+                 "cron": ({"status": "ready", "mode": "cron"},
+                          f"再用这一版拉起它：python3 -B {bin_dir}/covey_service.py --root /absolute/data/bridge-services start "
+                          f"--state-dir {STATE}（这台机器的托管方式不保证结束后自己拉起来）"),
+                 "unknown": ({"status": "unverified", "mode": "not_installed"}, f"{bin_dir}/covey_service.py --root")}
+        for name, (boot, words) in hosts.items():
+            found = dict(report(), release_lag=lag, boot=boot)
+            with self.subTest(name):
+                text = said(found)
+                self.assertIn("! 服务管理器跑的是 oldrel01，和机器人（newrel01）不是同一版", text)
+                self.assertIn(words, text)
+        self.assertNotIn("开机守护会按 boot.json", said(dict(report(), release_lag=lag, boot={"status": "ready", "mode": "cron"})))
+
     def test_boot_claude_sessions_devices_and_probes(self):
         found = report(claude_cleanup={"state": "low", "days": 30, "hint": "Claude Code 只保留最近 30 天的会话，更早的话题不能接着做；"
                                                                          "想留久一点，请自己在 /h/.claude/settings.json 里加一行"},

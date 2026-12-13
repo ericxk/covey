@@ -323,23 +323,28 @@ def boot_release(root) -> tuple:
     path = receipt.get('config')
     config = read_json(Path(path), {}) if isinstance(path, str) and path else {}
     release = doctor_baseline.release_of(config.get('command') if isinstance(config, dict) else None, data_home_of({}, root))
-    return release, str(receipt.get('mode') or '')
+    mode = receipt.get('mode')
+    return release, mode if isinstance(mode, str) else ''
 
 
-def lag_row(root, manager, bridges):
-    """The Manager's release and the boot config's when neither is one of the running Bridges' ``bridges`` (a deploy replaces the
-    Bridge alone: the Manager it found keeps running, and a boot config written before starts that one again after a reboot);
-    {bridges, home, manager?, boot? and its boot_mode}, None when both are a Bridge's or cannot be told, so the report is the
-    same as before. Said, never degraded."""
-    known = sorted({release for release in bridges if release})
+def lag_row(root, manager, running):
+    """The Manager's release and the boot config's when they are none of the running Bridges' (``running``: [{id, release,
+    ready}]): a deploy replaces the Bridge alone, so the Manager it found keeps running, and a boot config written before
+    starts that one again after a reboot. Which is newer cannot be told from a release's folder name (a rollback leaves the
+    Manager the newer one), so they are only said to differ. ``target``, the release to bring them to, only when every running
+    Bridge is ready on one release; else '' and the summary lists ``bridges`` rather than pick one. {bridges, target, home,
+    manager?, boot? and its boot_mode}; None when nothing differs or nothing can be told. Said, never degraded."""
+    known = {one['release'] for one in running if one['release']}
     if not known:
         return None
     boot, mode = boot_release(root)
     found = {'manager': manager_release(manager, root), 'boot': boot}
-    behind = {key: release for key, release in found.items() if release and release not in known}
-    if not behind:
+    differ = {key: release for key, release in found.items() if release and release not in known}
+    if not differ:
         return None
-    return {'bridges': known, 'home': str(data_home_of({}, root)), **behind, **({'boot_mode': mode} if 'boot' in behind else {})}
+    one = len({one['release'] for one in running}) == 1 and all(one['ready'] for one in running)
+    return {'bridges': running, 'target': next(iter(known)) if one else '', 'home': str(data_home_of({}, root)), **differ,
+            **({'boot_mode': mode} if 'boot' in differ else {})}
 
 
 def instances_row(root, manifests, now=None):
@@ -646,7 +651,7 @@ def todo_row(manifest, health):
 def diagnose(root, *, check_events=True, probe=False):
     manager = manager_health(str(root))
     manager_ok = bool(manager and is_owned(manager.get('process')) and manager.get('lag', 999) < 120)
-    services, manifests, bridges = [], [], []
+    services, manifests, running = [], [], []
     for path in sorted((root / 'services').glob('*.json')):
         manifest = read_json(path, None)
         row = {'id': manifest['id'], 'desired_state': manifest['desired_state']}
@@ -678,7 +683,6 @@ def diagnose(root, *, check_events=True, probe=False):
             row['todo'] = todo_row(manifest, None)
             services.append(row)
             continue
-        bridges.append(doctor_baseline.release_of(manifest.get('command'), data_home_of(manifest, root)))
         status = read_json(root / 'status' / path.name, {})
         identity = status.get('process')
         health = query('state-' + service_key(Path(manifest['state_dir']))) if is_owned(identity) else None
@@ -686,6 +690,8 @@ def diagnose(root, *, check_events=True, probe=False):
                      and status.get('generation') == manifest['generation'])
         row.update(status='ready' if ready else 'degraded', alive=is_owned(identity), bridge=health,
                    generation=manifest['generation'])
+        running.append({'id': manifest['id'], 'release': doctor_baseline.release_of(manifest.get('command'), data_home_of(manifest, root)),
+                        'ready': ready})
         # Devices (COVEY_DEVICES=1) are reported but never make the service degraded: a device that is off is its
         # own topics' trouble.
         if (found := devices_row(manifest['state_dir'])) is not None:
@@ -748,8 +754,8 @@ def diagnose(root, *, check_events=True, probe=False):
               'events_checked': check_events}
     if (found := instances_row(root, manifests)) is not None:
         report['instances'] = found  # Bots of one root or data home in each other's way: said, never degraded.
-    if (found := lag_row(root, manager, bridges)) is not None:
-        report['release_lag'] = found  # The Manager or the boot config on an older release than the Bridge: said, never degraded.
+    if (found := lag_row(root, manager, running)) is not None:
+        report['release_lag'] = found  # The Manager or the boot config on another release than the Bridge: said, never degraded.
     return report
 
 

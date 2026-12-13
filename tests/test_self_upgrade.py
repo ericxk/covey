@@ -215,6 +215,33 @@ class CheckTests(Case):
         self.assertEqual(view["blockers"], [])
         self.assertTrue(view["available"])
 
+    def test_json_that_is_no_status_keeps_the_last_answer_and_says_the_check_failed(self):
+        """Only an answer of ``status`` replaces the last one: a failure's {"error": ...} (exit 1) or one whose fields are of
+        other types keeps what the page showed (its version, its blockers) and says why; a full answer replaces it even when
+        the check exited non-zero, and a release's highlights that are not a list are none rather than an error."""
+        upgrader_file(self.home)
+        blocker = {"code": "live_diverged", "title": "当前运行的核心版本与官方主干存在分叉"}
+        self.up(run=answered({**STATUS, "blocked": blocker["title"], "blockers": [blocker], "web_count": 3})).check()
+        for answer, said in (({"error": "fetch failed"}, "检查的结果里没有版本：fetch failed"),
+                             ({**STATUS, "changes": 1}, "changes 的类型不对"),
+                             ({**STATUS, "blockers": True, "count": "2"}, "count, blockers 的类型不对"),
+                             ({**STATUS, "live": None}, "检查的结果里没有版本")):
+            with self.subTest(answer=answer):
+                self.now += 60
+                status = self.up(run=answered(answer, code=1)).check()
+                self.assertIn(said, status["error"])
+                self.assertEqual((status["live"], status["blockers"][0]["code"], status["web_count"], status["checked_at"]),
+                                 (STATUS["live"], "live_diverged", 3, self.now))
+                self.assertEqual(self_upgrade.read(self.up().status_path)["live"], STATUS["live"])
+        self.now += 60
+        other = {"code": "dirty", "title": "检出有没提交的改动"}
+        status = self.up(run=answered({**STATUS, "blocked": other["title"], "blockers": [other]}, code=1)).check()
+        self.assertEqual(([b["code"] for b in status["blockers"]], status["error"]), (["dirty"], ""))
+        self.assertNotIn("web_count", status)
+        status = self.up(run=answered({**STATUS, "live_version": None,
+                                       "releases": [{"version": "v1", "highlights": 5, "breaking": "x"}]})).check()
+        self.assertEqual((status["error"], status["releases"][0]["highlights"], status["live_version"]), ("", [], ""))
+
     def test_due_after_the_start_then_every_few_hours_and_soon_after_an_upgrade(self):
         upgrader_file(self.home)
         up = self.up(run=answered(STATUS))

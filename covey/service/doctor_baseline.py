@@ -295,11 +295,17 @@ def agy_baseline(home) -> dict:
 
 # -- versions and the daily automatic upgrade --------------------------------------------------------------------------
 
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")  # ``/usr/bin/env NAME=value``: never the script, whatever the value ends with.
+
+
 def release_of(command, home) -> str:
-    """The release a ``command`` runs (the folder under ``<home>/releases`` of its entry script, its first ``.py``, as
-    scripts/upgrade.sh names the live one): a service's, the Manager's command line or the boot config's, which an
-    ``/usr/bin/env NAME=value`` may lead; '' for a checkout or what cannot be read."""
-    script = next((str(part) for part in command or () if str(part).endswith(".py")), "")
+    """The release a ``command`` runs (the folder under ``<home>/releases`` of its entry script, its first ``.py`` that is not
+    an ASSIGNMENT, as scripts/upgrade.sh names the live one): a service's, the Manager's command line or the boot config's,
+    which an ``/usr/bin/env NAME=value`` may lead; '' for a checkout, a command that is not a list of strings (a boot.json
+    someone edited) or what cannot be read."""
+    if not isinstance(command, (list, tuple)) or not all(isinstance(part, str) for part in command):
+        return ""
+    script = next((part for part in command if part.endswith(".py") and not ASSIGNMENT.match(part)), "")
     if not script:
         return ""
     try:

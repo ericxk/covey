@@ -782,16 +782,91 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(ctx.state["migrations_applied"], [p.name for p in deploy.migration_files()])
         self.assertIn(f"{len(deploy.TABLES)} 张表齐了", said.getvalue())
 
-    def test_tables_still_missing_after_the_migrations_stop_without_the_schema_mark(self):
-        """迁移跑了、库里还是缺后加的表：停下说缺哪张，不记 schema，下次部署再核对。"""
+    def schema_ctx(self, **args) -> deploy.Ctx:
+        """建表这一步的上下文，进度从文件读（没有就是只有 app_id 的新进度）：失败后再跑一次和真的重跑一样，只看落盘的东西。"""
+        self.out.mkdir(parents=True, exist_ok=True)
+        state_path = self.out / "miaoda-deploy.json"
+        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {"app_id": "app_demo01"}
+        ctx = deploy.Ctx(args=types.SimpleNamespace(**{"dry_run": False, "yes": True, "profile": None, "reapply_schema": False, **args}),
+                         out_dir=self.out, state_path=state_path, state=state)
+        ctx.save()
+        return ctx
+
+    def saved_state(self) -> dict:
+        return json.loads((self.out / "miaoda-deploy.json").read_text(encoding="utf-8"))
+
+    def test_tables_still_missing_after_the_migrations_stop_and_the_next_deploy_replays_them(self):
+        """迁移跑了、库里还是缺后加的表：停下说缺哪张，schema 和迁移都不记；下次部署（从进度文件重来）把迁移全部重放一遍，
+        这回表齐了才记。"""
         os.environ["FAKE_TABLES"] = ",".join(t for t in deploy.TABLES if t != "topic_catalog")
         os.environ["FAKE_FAIL"] = "no_create"
-        ctx = deploy.Ctx(args=types.SimpleNamespace(dry_run=False, yes=True, profile=None, reapply_schema=False),
-                         out_dir=self.out, state_path=self.out / "miaoda-deploy.json", state={"app_id": "app_demo01"})
-        self.out.mkdir(parents=True, exist_ok=True)
+        ctx = self.schema_ctx()
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(deploy.StepFailed, "还缺表（topic_catalog）"):
             deploy.step_schema(ctx, "100000000042")
-        self.assertNotIn("schema", ctx.state)
+        self.assertNotIn("schema", self.saved_state())
+        self.assertNotIn("migrations_applied", self.saved_state())
+        migrations = len(deploy.migration_files())
+        self.assertEqual(len(self.fake()["sql_calls"]), migrations)
+
+        os.environ.pop("FAKE_FAIL")
+        ctx = self.schema_ctx()
+        with contextlib.redirect_stdout(io.StringIO()):
+            deploy.step_schema(ctx, "100000000042")
+        self.assertEqual(len(self.fake()["sql_calls"]), 2 * migrations)
+        self.assertTrue(self.saved_state()["schema"])
+        self.assertEqual(self.saved_state()["migrations_applied"], [p.name for p in deploy.migration_files()])
+        self.assertTrue(set(deploy.TABLES) <= set(self.fake()["tables"]))
+
+    def test_migrations_a_failed_check_left_recorded_are_replayed_without_the_schema_mark(self):
+        """进度文件记着迁移都跑过、却没有 schema 标记（上一版补表核对失败时会这样留下）：不信记录，照样重放。"""
+        os.environ["FAKE_TABLES"] = ",".join(t for t in deploy.TABLES if t != "topic_catalog")
+        self.out.mkdir(parents=True, exist_ok=True)
+        (self.out / "miaoda-deploy.json").write_text(json.dumps({
+            "app_id": "app_demo01", "migrations_applied": [p.name for p in deploy.migration_files()]}), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            deploy.step_schema(self.schema_ctx(), "100000000042")
+        self.assertEqual(len(self.fake()["sql_calls"]), len(deploy.migration_files()))
+        self.assertIn("topic_catalog", self.fake()["tables"])
+        self.assertTrue(self.saved_state()["schema"])
+
+    def test_reapply_and_a_new_app_record_the_schema_only_once_every_table_is_there(self):
+        """--reapply-schema 和新应用建表也一样：执行成功、表却没建出来，就停下不记 schema，再跑一次（从进度文件）还会重套。"""
+        os.environ["FAKE_TABLES"] = ",".join(t for t in deploy.TABLES if t != "topic_catalog")
+        os.environ["FAKE_FAIL"] = "no_create"
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(deploy.StepFailed, "按 schema.sql 重套之后库里还缺表（topic_catalog）"):
+            deploy.step_schema(self.schema_ctx(reapply_schema=True), "100000000042")
+        self.assertNotIn("schema", self.saved_state())
+        os.environ.pop("FAKE_FAIL")
+        with contextlib.redirect_stdout(io.StringIO()):
+            deploy.step_schema(self.schema_ctx(reapply_schema=True), "100000000042")
+        self.assertTrue(self.saved_state()["schema"])
+
+        (self.out / "miaoda-deploy.json").unlink()
+        Path(os.environ["FAKE_LARK_STATE"]).unlink()
+        os.environ["FAKE_TABLES"] = ""
+        os.environ["FAKE_FAIL"] = "no_create"
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(deploy.StepFailed, "按 schema.sql 建表之后库里还缺表"):
+            deploy.step_schema(self.schema_ctx(), "100000000042")
+        self.assertNotIn("schema", self.saved_state())
+
+    def test_the_table_list_is_read_in_either_shape_and_an_answer_it_cannot_read_stops(self):
+        """+db-table-list 的两种回包都认；空库（空列表、null、省掉列表只剩翻页字段）是空集合；认不出的回包停下，不当成空库。"""
+        ctx = self.schema_ctx()
+
+        def names(answer):
+            with mock.patch.object(deploy, "cli", return_value=answer):
+                return deploy.table_names(ctx, "app_demo01")
+
+        self.assertEqual(names({"ok": True, "data": {"items": [{"name": "topics"}, {"name": "turns"}]}}), {"topics", "turns"})
+        self.assertEqual(names({"ok": True, "data": {"tables": [{"table_name": "topics"}], "has_more": False}}), {"topics"})
+        for empty in ({"items": []}, {"items": None}, {"has_more": False}, {}):
+            self.assertEqual(names({"ok": True, "data": empty}), set(), empty)
+        for broken in ({"ok": True}, {"ok": True, "data": []}, {"ok": True, "data": {"rows": [{"name": "topics"}]}},
+                       {"ok": True, "data": {"items": {"name": "topics"}}}, {"ok": True, "data": {"items": ["topics"]}},
+                       {"ok": True, "data": {"items": [{"table_name": "topics"}]}}, {"ok": True, "data": {"items": [{"name": ""}]}},
+                       {"ok": True, "data": {"tables": [{"table_name": 7}]}}):
+            with self.subTest(broken=broken), self.assertRaises(deploy.StepFailed):
+                names(broken)
 
     def test_existing_app_with_all_tables_still_runs_migrations_when_state_has_no_schema_flag(self):
         os.environ["FAKE_MULTIENV"] = "1"

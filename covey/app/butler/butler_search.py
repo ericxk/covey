@@ -110,6 +110,8 @@ def clue(raw) -> Clue:
     if "/" in given and not re.search(r"\s", given):
         whole = given.rstrip("/")
         parts = [part for part in whole.split("/") if part]
+        if not parts:  # "/" or "//": an empty needle, found in every text.
+            raise ValueError(f"线索“{given}”里没有路径：给一段文件路径，如 docs/report.md")
         return Clue(given, "path", whole, "/".join(parts[-2:]) if len(parts) >= 3 else "")
     if len(given) < 2:
         raise ValueError(f"线索“{given}”太短：给链接、token、路径，或至少两个字的关键词")
@@ -118,19 +120,29 @@ def clue(raw) -> Clue:
 
 def clues_of(args) -> tuple[list, list]:
     """(the clues searched, the words left out): the first MAX_CLUES different ones are searched and the rest only said back, so a
-    model that gives six (Codex does) gets an answer instead of an error that costs it the turn. ValueError for none."""
+    model that gives six (Codex does) gets an answer instead of an error that costs it the turn. Different by what is looked
+    for (kind and needle: ``ABC``, ``abc`` and ``“abc”`` are one), each said as first written. ValueError for none, or for
+    one to search that cannot be (too short, a path of no part)."""
     raw = args.get("clues")
     raw = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []
-    found, left = [], []
+    found, left, seen = [], [], set()
     for item in raw:
         text = item.strip() if isinstance(item, str) else ""
         if not text:
             continue
-        if len(found) < MAX_CLUES:
+        searched = len(found) < MAX_CLUES
+        try:
             one = clue(text)
-            if one not in found:
-                found.append(one)
-        elif text not in left and text not in {one.given for one in found}:
+        except ValueError:
+            if searched:
+                raise
+            one = Clue(text, "keyword", text.lower())  # Only said back: as written.
+        if (one.kind, one.needle) in seen:
+            continue
+        seen.add((one.kind, one.needle))
+        if searched:
+            found.append(one)
+        else:
             left.append(text)
     if not found:
         raise ValueError("clues 要给 1 到 5 条线索：飞书链接或 token、文件路径、关键词")

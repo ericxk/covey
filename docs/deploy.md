@@ -320,7 +320,7 @@ systemctl --user restart covey-manager.service
 - 安装器打印的回执里 `active_pid1_hook` 总是 `false`，不说明守护的状态。以 doctor 报告的 `boot.active_pid1_hook` 和 `boot.watchdog` 为准：刚结束 Manager 时可能先报 `false`，守护拉起新 Manager 后转为 `true`。
 - 没装开机自启、或扩展的守护没在运行（doctor 的 `boot.watchdog` 为空）时，结束 Manager 后由下一次 `covey_service.py start`、`restart` 或 `launch` 用执行它的 release 拉起。
 - Manager 的日志行（`service <id 前 8 位> …`）是 Manager 的代码写的，升级 Manager 后才有新版本的写法。
-- 什么时候需要：`covey_doctor` 报告顶层有 `release_lag` 时，摘要会写 Manager 或开机配置停在哪个旧 release、机器人已是哪个，并给出上面这条安装器命令。
+- 什么时候需要：`covey_doctor` 报告顶层有 `release_lag` 时，摘要会写 Manager 或开机配置跑的 release 和机器人不是同一版（只说不同，不判断谁新谁旧）。运行中的机器人都就绪且在同一版时，给出那一版的安装器命令和按这台机器托管方式重启 Manager 的做法；机器人版本不一或有没就绪的，只列出各自的版本，不替你挑目标版本。
 
 托管方式本身见[运维 · 服务托管](operations.md#服务托管)。
 

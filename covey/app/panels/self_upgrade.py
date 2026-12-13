@@ -45,6 +45,11 @@ STATUS_SECONDS = 180  # A check fetches two repositories.
 SPAWN_SECONDS = 30  # A run whose wrapper has not written its pid yet counts as under way this long after its start.
 CHANGES = 20  # The newest commits the page lists.
 BLOCKERS = 10  # Structured blocker items kept for status or the last failed pre-check.
+# What ``status`` answers (scripts/upgrade.sh's outlook, an extension's install status) and the types of each field: ``live``
+# and ``latest`` are strings in every answer, the rest may be missing or null. Anything else is no answer (``unreadable``).
+STATUS_FIELDS = {"live": (str,), "latest": (str,), "bridge": (bool,), "web": (dict,), "count": (int,), "core_count": (int,),
+                 "ext_count": (int,), "web_count": (int,), "changes": (list,), "blocked": (str,), "blockers": (list,),
+                 "live_version": (str,), "latest_version": (str,), "channel": (str,), "releases": (list,)}
 TAIL = 8  # The last lines of an upgrade's output kept for the page.
 # 交付进度 (``pipeline``, core/delivery_pipeline.py): its files looked at (a stat each) at most every PIPELINE_LOOK_SECONDS by
 # ``stamps``, and the view built again at least every PIPELINE_REDO_SECONDS (a process gone or a tab no longer seen moves it
@@ -197,20 +202,24 @@ def last_json(text) -> dict:
     return {}
 
 
+def texts(items, limit) -> list[str]:
+    """The non-empty strings of the list ``items`` (anything else: none), clipped to the page's length, at most ``limit``."""
+    return [versions.clip(item, versions.HIGHLIGHT_CHARS) for item in (items if isinstance(items, list) else ())
+            if isinstance(item, str) and item.strip()][:limit]
+
+
 def clean_releases(items) -> list[dict]:
     """Bounded structured release entries for the page (data contract v71), invalid entries dropped."""
     out = []
-    for raw in items or ():
+    for raw in items if isinstance(items, list) else ():
         if not isinstance(raw, dict):
             continue
         ver = versions.clip(raw.get("version") or "", 48)
         if not ver:
             continue
         date = str(raw.get("date") or "").strip()
-        highlights = [versions.clip(item, versions.HIGHLIGHT_CHARS) for item in (raw.get("highlights") or ())
-                      if isinstance(item, str) and item.strip()][:versions.MAX_HIGHLIGHTS]
-        breaking = [versions.clip(item, versions.HIGHLIGHT_CHARS) for item in (raw.get("breaking") or ())
-                    if isinstance(item, str) and item.strip()][:versions.MAX_BREAKING]
+        highlights = texts(raw.get("highlights"), versions.MAX_HIGHLIGHTS)
+        breaking = texts(raw.get("breaking"), versions.MAX_BREAKING)
         entry = {"version": ver, "date": date if versions.DATE_RE.fullmatch(date) else "",
                  "title": versions.clip(raw.get("title") or "", versions.TITLE_CHARS), "highlights": highlights}
         if breaking:
@@ -235,7 +244,7 @@ def clean_web_text(text, limit=300) -> str:
 def clean_blockers(items) -> list[dict]:
     """Bounded structured blocker items for the page ({code, title, detail?, action?}), empty titles dropped."""
     out = []
-    for raw in items or ():
+    for raw in items if isinstance(items, list) else ():
         if not isinstance(raw, dict):
             continue
         title = clean_web_text(raw.get("title") or "", 200)
@@ -286,11 +295,22 @@ def tail_blockers(tail) -> list[dict]:
     return []
 
 
+def unreadable(found) -> str:
+    """Why ``found`` is no answer of ``status`` (STATUS_FIELDS), in words for the page; '' when it is one. A failure's
+    ``{"error": ...}`` is none however the check exited, a full answer is one even with a non-zero exit (a blocked one)."""
+    if not all(isinstance(found.get(name), str) for name in ("live", "latest")):
+        said = found.get("error")
+        return "检查的结果里没有版本" + (f"：{clean_web_text(said, 200)}" if isinstance(said, str) and said.strip() else "")
+    wrong = [name for name, kinds in STATUS_FIELDS.items()
+             if found.get(name) is not None and (not isinstance(found[name], kinds) or (bool not in kinds and isinstance(found[name], bool)))]
+    return f"检查的结果认不出：{', '.join(wrong)} 的类型不对" if wrong else ""
+
+
 def clean_status(found) -> dict:
     """What the page reads of ``status``'s answer, each field of its type (a newer installer's extra fields are dropped)."""
     web = found.get("web") if isinstance(found.get("web"), dict) else None
     changes = []
-    for each in found.get("changes") or ():
+    for each in found.get("changes") if isinstance(found.get("changes"), list) else ():
         if isinstance(each, dict) and each.get("subject"):
             at = each.get("at")
             changes.append({"repo": versions.clip(each.get("repo") or "", 60), "sha": str(each.get("sha") or "")[:12],
@@ -586,9 +606,10 @@ class SelfUpgrade:
                 done = self.run_status(cfg["status"], capture_output=True, text=True, timeout=STATUS_SECONDS,
                                        stdin=subprocess.DEVNULL, cwd=str(self.home or data_home()))
                 found = last_json(done.stdout)
-                if found:
-                    error = ""
-                else:
+                error = unreadable(found) if found else ""
+                if error:
+                    found = {}
+                elif not found:
                     raw_out = done.stderr or done.stdout or ""
                     if raw_out.strip():
                         classified = upgrader.classify_fetch_error(raw_out, done.returncode)
@@ -601,7 +622,8 @@ class SelfUpgrade:
                 error = (f"检查超过 {STATUS_SECONDS} 秒没结束（常见原因：未配免密 SSH 或仓库级局部代理导致拉取卡住）")
             except OSError as exc:
                 found, error = {}, f"检查没能运行：{type(exc).__name__}"
-            # An answer replaces the last one whole (a blocker or count it leaves out must not outlive it); a failed check keeps it.
+            # An answer replaces the last one whole (a blocker or count it leaves out must not outlive it); a failed check, or one
+            # whose JSON is no answer (``unreadable``), keeps it and says why.
             status = clean_status(found) if found else dict(kept)
             clipped_error = upgrader.sanitize_git_text(error, 300) if error else ""
             status.update(checked_at=self.clock(), error=clipped_error)

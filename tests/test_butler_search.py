@@ -136,6 +136,9 @@ class SearchTest(Fixture, unittest.TestCase):
                 self.call("topics_search", clues=clues)
         with self.assertRaisesRegex(ValueError, "太短"):
             self.call("topics_search", clues=["x"])
+        for empty in ("/", "//", "<//>"):  # A path of no part: its needle is empty and found in every text.
+            with self.subTest(empty=empty), self.assertRaisesRegex(ValueError, "里没有路径"):
+                self.call("topics_search", clues=[empty])
         self.env.runtime.access.owner_chat = lambda: None
         self.env.runtime.access.owner_space = lambda: None
         self.assertFalse(self.call("topics_search", clues=["清单"])["ok"])
@@ -152,6 +155,14 @@ class SearchTest(Fixture, unittest.TestCase):
         self.assertEqual(sum(line.startswith("[") and " 线索 " in line for line in lines), 5)
         many = [f"多{i:02d}" for i in range(12)]
         self.assertIn("没用上：多05、多06、多07、多08、多09 等 7 条", self.call("topics_search", clues=many)["text"])
+
+    def test_clues_are_told_apart_by_what_is_looked_for_and_said_as_first_written(self):
+        """``ABC``, ``abc`` and ``“abc”`` look for one keyword: one place among the five, and one past them is not said back as
+        left out; a path with a trailing slash is the path."""
+        found, left = butler_search.clues_of({"clues": ["ABC", "abc", "“abc”", "docs/a.md", "docs/a.md/", "词1", "词2", "词3",
+                                                        "“词1”", "abc", "词4", "词4", "Ab"]})
+        self.assertEqual([one.given for one in found], ["ABC", "docs/a.md", "词1", "词2", "词3"])
+        self.assertEqual(left, ["词4", "Ab"])
 
     def test_clues(self):
         self.assertEqual(butler_search.clue(f"<{LINK}>"), butler_search.Clue(f"{LINK}", "token", TOKEN))
