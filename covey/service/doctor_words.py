@@ -413,7 +413,11 @@ def boot_row(boot, root_arg) -> tuple:
     status, mode = boot.get("status"), boot.get("mode")
     hint = boot.get("hint") if isinstance(boot.get("hint"), str) else ""
     linger = hint.rsplit(": ", 1)[-1] if "enable-linger" in hint else ""  # service/install.py linger_hint's command
-    if boot.get("command_problem"):  # service/doctor.py _boot_report: a heartbeat does not make the command one it can run.
+    if conflict := _dict(boot.get("root_conflict")):  # service/doctor.py boot_report: another deployment's boot config.
+        return (FAULT, f"开机配置 {conflict.get('config')} 管的是另一个服务根 {conflict.get('root')}，不是这里的 {conflict.get('ours')}："
+                "两套部署共用了这份开机配置，机器重启后起来的是那一套",
+                "先核对这份开机配置归哪一套部署，再到那一套的服务根下处理；这里不给重写、重载或结束进程的命令")
+    if boot.get("command_problem"):  # service/doctor.py boot_report: a heartbeat does not make the command one it can run.
         return (FAULT, f"开机配置 boot.json 里的命令跑不起来（{boot['command_problem']}）：机器重启或服务管理器退出后，守护拉不起它",
                 "重新运行 ./install 重写开机配置（要换到机器人那一版的，照 docs/deploy.md「需要时升级 Manager」用那一版的安装器），"
                 f"再运行 {ENTRY}{root_arg} 复查")
@@ -461,22 +465,24 @@ def harness_rows(probes, probed) -> list:
 
 def restart_words(lag, boot, root, state) -> str:
     """How to restart the Manager onto the ``lag``'s release (its ``bin``, the installer's folder) by how this machine hosts
-    it (``boot``, the report's), each command quoted for the shell (a folder may have spaces). A boot command that cannot be
-    told to run (``command_problem``) is written again first and nothing is ended: the watchdog would not start the Manager
-    again, however fresh its heartbeat. launchd's agent (KeepAlive) and a running systemd unit start it again from the entry
-    they were written with, so they are written again and reloaded or restarted; a running watchdog starts it from
+    it (``boot``, the report's), each command quoted for the shell (a folder may have spaces). launchd's agent (KeepAlive)
+    starts it again from the entry its plist was written with, so the plist is written again and reloaded (a plist that
+    cannot start it too). A boot command that cannot be told to run (``command_problem``) is written again first and nothing
+    is ended: the watchdog would not start the Manager again, however fresh its heartbeat. A running systemd unit starts it
+    again from the entry it was written with, so it is written again and restarted; a running watchdog starts it from
     boot.json; elsewhere (cron, a unit that is not running, no hosting, one not known) nothing promises to, so the ending is
     followed by a start from that release."""
     install = ["python3", "-B", f"{lag['bin']}/covey_service_install.py", "--root", root]
     mode = boot.get("mode")
-    if boot.get("command_problem"):
-        rewrite = shlex.join([*install, "--mode", lag.get("boot_mode") or "<回执里的 mode>"])
-        return (f"开机配置的命令跑不起来，守护心跳再新也拉不起服务管理器，先别结束它：用 {rewrite} 重写开机配置，"
-                "再跑一次 doctor 按新的提示重启")
     if mode == "launchd":
         label = ["--label", lag["launchd_label"]] if lag.get("launchd_label") else []
         return (f"{shlex.join([*install, '--mode', 'launchd', '--activate', *label])} 重写并重载 launchd 的 plist，launchd 会用这一版"
                 "拉起服务管理器（plist 写死了入口，只结束进程会被 KeepAlive 按旧版拉回来）")
+    if boot.get("command_problem"):
+        rewrite = ("按上一条" if lag.get("boot") else
+                   f"用 {shlex.join([*install, '--mode', lag.get('boot_mode') or '<回执里的 mode>'])} ")
+        return (f"开机配置的命令跑不起来，守护心跳再新也拉不起服务管理器，先别结束它：{rewrite}重写开机配置，"
+                "再跑一次 doctor 按新的提示重启")
     unit = shlex.join([*install, "--mode", "systemd"])
     if mode == "systemd-user" and boot.get("active"):
         return (f"{unit} 重写单元，再 systemctl --user restart covey-manager.service"
@@ -516,8 +522,16 @@ def lag_rows(lag, boot, root, states) -> list:
     ours = folder if any(lag.get(key + "_home") for key in sides) else target
     unread = "；在跑的服务管理器读不到命令行，不知道它是哪一版" if lag.get("manager_unread") else ""
     after = "服务管理器退出或机器重启后 launchd 按它拉起" if launchd else "机器重启后服务管理器按它起来"
-    found = {"boot": f"{'launchd 的 plist ' if launchd else '开机自启的配置（boot.json）'}启动的是 {sides.get('boot')}，和机器人（{ours}）不是同一版：{after}{unread}",
+    boot_name = "launchd 的 plist " if launchd else "开机自启的配置（boot.json）"
+    # Its command cannot run (the old entry gone, say): it starts nothing, so only the release it points at is said.
+    boot_words = (f"{boot_name}指向的是 {sides.get('boot')}，和机器人（{ours}）不是同一版，它的命令现在也跑不起来（见上面开机那一行）"
+                  if boot.get("command_problem") else
+                  f"{boot_name}启动的是 {sides.get('boot')}，和机器人（{ours}）不是同一版：{after}")
+    found = {"boot": boot_words + unread,
              "manager": f"服务管理器跑的是 {sides.get('manager')}，和机器人（{ours}）不是同一版：部署只换机器人，服务管理器要重启才换"}
+    if _dict(boot.get("root_conflict")):  # The boot config is another root's: nothing is rewritten, reloaded or ended from here.
+        return [(NOTE, found[key], "开机配置管的是另一个服务根（见上面开机那一行），先核对它归哪一套部署；这里不给重写、重载或结束进程的命令")
+                for key in sides]
     if not lag.get("bin"):
         return [(NOTE, found[key], f"{folder}/bin 里没有这一版的安装脚本，这里不给命令：按 docs/deploy.md「需要时升级 Manager」"
                  "确认机器人这一版的来源后再换") for key in sides]

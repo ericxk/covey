@@ -74,13 +74,32 @@ def hosting_report(receipt, run=subprocess.run, root=None):
 def boot_report(root):
     """How this deployment comes back after a reboot, from the hosting receipt ``boot-installation.json`` (service/install.py
     or an extension's hosting writes it). A receipt's ``display`` (its own short name for a mode the core does not know)
-    rides along for service/doctor_words.py ``boot_row``."""
+    rides along for service/doctor_words.py ``boot_row``. The boot config itself (boot.json, or launchd's plist: ``boot_command``)
+    is checked on its own, whatever the hosting says (a fresh heartbeat or a loaded agent says nothing of it): that it is
+    this root's (``root_conflict``: its ``root`` or ``--root`` names another, as when two deployments of one account share the
+    default file and the later install wrote it over), and that its command would start the Manager (``command_problem``,
+    service/doctor_baseline.py ``boot_command_problem``). Either leaves the hosting degraded, never said to start it."""
     receipt = read_json(root / 'boot-installation.json', {})
     report = _boot_report(root, receipt)
     display = receipt.get('display')
     if isinstance(display, str) and display.strip():
         display = display.strip()
         report['display'] = display if len(display) <= 40 else display[:39] + '…'
+    command, path, named = boot_command(receipt)
+    if not path:
+        return report
+    ours = Path(root).expanduser().resolve()
+    listed = command if isinstance(command, list) and all(isinstance(part, str) for part in command) else []
+    roots = [named, *(listed[index + 1] for index, part in enumerate(listed[:-1]) if part == '--root'),
+             *(part.split('=', 1)[1] for part in listed if part.startswith('--root='))]
+    theirs = [one for one in roots if isinstance(one, str) and one.strip() and Path(one).expanduser().resolve() != ours]
+    problem = doctor_baseline.boot_command_problem(command) if Path(path).is_file() else f'{path} 不存在'
+    if problem:
+        report.update(status='degraded', command_problem=problem,
+                      reason=f'the boot config command cannot start the Manager: {problem}; write it again and run doctor again')
+    if theirs:
+        report.update(status='degraded', root_conflict={'config': path, 'root': theirs[0], 'ours': str(ours)},
+                      reason=f'the boot config {path} is the one of the service root {theirs[0]}, not of {ours}: check whose it is first')
     return report
 
 
@@ -108,19 +127,13 @@ def _boot_report(root, receipt):
         if is_login_mode
         else 'PID-1 hook takes effect at the next platform restart; standalone watchdog is temporary'
     )
-    # The command the watchdog starts the Manager with, checked on its own: a fresh heartbeat says the watchdog runs, not that
-    # what it would start can run. One that cannot (or cannot be told to) leaves the hosting degraded, never said to start it.
-    problem = doctor_baseline.boot_command_problem(config.get('command')) if Path(path).is_file() else f'{path} 不存在'
-    report = {'status': 'ready' if hosted and not problem else 'degraded',
+    report = {'status': 'ready' if hosted else 'degraded',
               'registered': registered,
               'active_pid1_hook': active, 'login_hook': login if by_login else None, 'watchdog': health,
               'new_init_since_install': bool(config.get('installed_init_identity')
                                             and config['installed_init_identity'] != init_identity()),
               'reboot_verified': receipt.get('reboot_verified', False),
-              'reason': (f'boot.json command cannot start the Manager: {problem}; write the boot config again and run doctor again'
-                         if problem else None if hosted else degraded_reason)}
-    if problem:
-        report['command_problem'] = problem
+              'reason': None if hosted else degraded_reason}
     if is_login_mode:
         report['mode'] = 'login-watchdog'
     return report
@@ -333,24 +346,26 @@ def release_in(command, homes) -> tuple:
 
 
 def boot_command(receipt) -> tuple:
-    """(the command the hosting in the receipt starts the Manager with after a reboot, the file it is read from): its
-    ``config`` boot.json's ``command``, or launchd's plist's ProgramArguments (it is written with the entry, service/launchd.py);
-    (None, '') for other hosting, the command None for a file that cannot be read."""
+    """(the command the hosting in the receipt starts the Manager with after a reboot, the file it is read from, the service
+    root the file names): its ``config`` boot.json's ``command`` and ``root``, or launchd's plist's ProgramArguments (it is
+    written with the entry, service/launchd.py; it names its root only in ``--root``); (None, '', None) for other hosting,
+    the command None for a file that cannot be read."""
     config, plist = receipt.get('config'), receipt.get('plist') if receipt.get('mode') == 'launchd' else None
     path = config or plist
     if not isinstance(path, str) or not path:
-        return None, ''
+        return None, '', None
     if config:
         found = read_json(Path(path), {})
-        return (found.get('command') if isinstance(found, dict) else None), path
+        found = found if isinstance(found, dict) else {}
+        return found.get('command'), path, found.get('root')
     try:
         found = plistlib.loads(Path(path).read_bytes())
     except (OSError, ValueError, ExpatError):
-        return None, path
-    return (found.get('ProgramArguments') if isinstance(found, dict) else None), path
+        return None, path, None
+    return (found.get('ProgramArguments') if isinstance(found, dict) else None), path, None
 
 
-def lag_row(root, manager, running):
+def lag_row(root, manager, running, boot):
     """The Manager's release and the boot config's (boot.json, or launchd's plist: service/doctor.py ``boot_command``) when
     they are none of the running Bridges' (``running``: [{id, home, release, ready}], ready as the whole report found it,
     events and permissions too): a deploy replaces the Bridge alone, so the Manager it found keeps running, and a boot config
@@ -360,8 +375,9 @@ def lag_row(root, manager, running):
     was read from; ``manager_unread`` that the Manager's command line could not be read, so its release is not known (never
     taken for the boot config's). ``target``, the release to bring them to, only when every running Bridge is ready on one;
     ``bin``, its ``bin/``, only when its installer and service scripts are there, else the summary gives no command.
-    ``boot_mode`` (and ``launchd_label``) from the receipt say how the Manager can be restarted. None when nothing differs or
-    nothing can be told. Said, never degraded."""
+    ``boot_mode`` (and ``launchd_label``) from the receipt say how the Manager can be restarted. A boot config of another
+    service root (``boot``, the report's ``root_conflict``) is not this deployment's: its release is not compared. None when
+    nothing differs or nothing can be told. Said, never degraded."""
     known = {(one['home'], one['release']) for one in running if one['release']}
     if not known:
         return None
@@ -369,8 +385,8 @@ def lag_row(root, manager, running):
     receipt = read_json(root / 'boot-installation.json', {})
     receipt = receipt if isinstance(receipt, dict) else {}
     argv = manager_argv(manager)
-    command, config = boot_command(receipt)
-    found = {'manager': release_in(argv, homes), 'boot': release_in(command, homes)}
+    command, config, _ = boot_command(receipt)
+    found = {'manager': release_in(argv, homes), 'boot': ('', '') if boot.get('root_conflict') else release_in(command, homes)}
     # A release of another data home than the Bridges' (one of the same name too) carries that home, for the summary to say.
     differ = {}
     for key, (home, release) in found.items():
@@ -801,7 +817,7 @@ def diagnose(root, *, check_events=True, probe=False):
     # Ready as the report ends up (the events and permissions above may have made a service degraded), never as its process said.
     running = [{'id': row['id'], 'home': releases[row['id']][0], 'release': releases[row['id']][1], 'ready': row['status'] == 'ready'}
                for row in services if row['id'] in releases]
-    if (found := lag_row(root, manager, running)) is not None:
+    if (found := lag_row(root, manager, running, boot)) is not None:
         report['release_lag'] = found  # The Manager or the boot config on another release than the Bridge: said, never degraded.
     return report
 

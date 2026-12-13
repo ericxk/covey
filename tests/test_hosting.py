@@ -17,7 +17,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from covey.core import harness_probe, protocol
 from support import exec_tempdir
-from covey.service import boot, doctor, install, launchd
+from covey.service import boot, doctor, doctor_words, install, launchd
 
 
 class Calls:
@@ -323,6 +323,32 @@ class LoginWatchdogTests(unittest.TestCase):
         self.assertTrue(out[1]['registered'])
         self.assertTrue(out[2]['removed'])
         self.assertFalse((self.root.resolve() / 'boot-installation.json').exists())
+
+    def test_two_deployments_installed_with_the_default_files_are_told_apart(self):
+        """Two deployments of one account, each installed with the default login-watchdog files: the later install wrote its
+        root into the one boot.json, which the watchdog checks and starts. The first one's doctor says the boot config is the
+        other root's (never that it is hosted), with no command to rewrite, reload or end anything; the later one's is fine."""
+        cfg_dir, rc = self.home / '.config' / 'covey-service', self.home / '.bashrc'
+        rc.write_text('', encoding='utf-8')
+        other = self.base / 'other-services'
+        other.mkdir()
+        receipts = {}
+        with mock.patch.dict(os.environ, {'HOME': str(self.home)}, clear=False), \
+                mock.patch.object(boot, 'boot_health', return_value=None):
+            for root in (self.root, other):
+                receipts[root] = install.install_login_watchdog(root, config_dir=cfg_dir, login_rc=rc, platform='linux')
+                (root / 'boot-installation.json').write_text(json.dumps(receipts[root]), encoding='utf-8')
+        alive = {'mode': 'standalone', 'pid': 999999, 'lag': 2, 'init_identity': None}
+        with mock.patch.object(doctor, 'boot_health', return_value=alive):
+            first, later = doctor.boot_report(self.root), doctor.boot_report(other)
+        self.assertEqual((later['status'], 'root_conflict' in later), ('ready', False))
+        self.assertEqual(first['status'], 'degraded')
+        self.assertEqual(first['root_conflict'], {'config': receipts[self.root]['config'], 'root': str(other.resolve()),
+                                                  'ours': str(self.root.resolve())})
+        mark, words, step = doctor_words.boot_row(first, '')
+        self.assertIn(f'管的是另一个服务根 {other.resolve()}，不是这里的 {self.root.resolve()}', words)
+        self.assertIn('这里不给重写、重载或结束进程的命令', step)
+        self.assertEqual(doctor_words.boot_row(later, '')[1], '开机会自动拉起（登录脚本看门狗）')
 
     def test_boot_watch_runs_without_host_env_or_mountpoint_for_generic_container(self):
         import threading

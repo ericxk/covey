@@ -650,6 +650,10 @@ class HostingAndPageTests(unittest.TestCase):
             root = Path(tmp)
             (root / "boot-installation.json").write_text(json.dumps({"mode": "acme-hook", "config": str(root / "boot.json"),
                                                                      "display": "开发机开机自启与保活"}))
+            # The boot config the receipt names, of this root and with a command the watchdog can run (doctor checks both).
+            (root / "covey_service.py").write_text("")
+            (root / "boot.json").write_text(json.dumps({"root": str(root), "command": [
+                sys.executable, "-B", str(root / "covey_service.py"), "--root", str(root), "run"]}))
             ready = {"status": "ready", "mode": "acme-hook", "display": "开发机开机自启与保活"}
             with mock.patch("covey.service.doctor._boot_report", return_value=dict(ready)):
                 about_panel._hosting.clear()

@@ -323,7 +323,7 @@ python3 -B "$RELEASE/bin/covey_service_install.py" --root "$SERVICE_ROOT" --mode
 - 安装器打印的回执里 `active_pid1_hook` 总是 `false`，不说明守护的状态。以 doctor 报告的 `boot.active_pid1_hook` 和 `boot.watchdog` 为准：刚结束 Manager 时可能先报 `false`，守护拉起新 Manager 后转为 `true`。
 - 没装开机自启、或扩展的守护没在运行（doctor 的 `boot.watchdog` 为空）时，结束 Manager 后由下一次 `covey_service.py start`、`restart` 或 `launch` 用执行它的 release 拉起。
 - Manager 的日志行（`service <id 前 8 位> …`）是 Manager 的代码写的，升级 Manager 后才有新版本的写法。
-- 什么时候需要：`covey_doctor` 报告顶层有 `release_lag` 时，摘要会写 Manager 或开机配置跑的 release 和机器人不是同一版（只说不同，不判断谁新谁旧）。运行中的机器人都就绪（连同飞书事件和权限检查）且在同一版时，给出那一版的安装器命令和按这台机器托管方式重启 Manager 的做法；命令里的路径是机器人自己数据根下的那一版，那里没有安装脚本时只报版本差、不给命令；命令按 shell 规则加了引号，目录带空格也能直接复制。开机配置的命令跑不起来（程序或解释器不存在、不能执行，服务入口不在）时，doctor 的开机那一行就报出来，即使守护心跳新鲜、版本一致也一样，这时不建议结束 Manager，先重写开机配置再跑一次 doctor。systemd 单元在跑时重写单元再重启，开机自启没启用另外提示。launchd 读不到 Manager 命令行时，从 plist 的 `ProgramArguments` 看开机配置指向哪一版，只说 plist 这一侧。机器人版本不一或有没就绪的，只列出各自的版本，不替你挑目标版本。
+- 什么时候需要：`covey_doctor` 报告顶层有 `release_lag` 时，摘要会写 Manager 或开机配置跑的 release 和机器人不是同一版（只说不同，不判断谁新谁旧）。运行中的机器人都就绪（连同飞书事件和权限检查）且在同一版时，给出那一版的安装器命令和按这台机器托管方式重启 Manager 的做法；命令里的路径是机器人自己数据根下的那一版，那里没有安装脚本时只报版本差、不给命令；命令按 shell 规则加了引号，目录带空格也能直接复制。开机配置的命令跑不起来（程序或解释器不存在、不能执行，服务入口不在；`env PATH=…` 后面的解释器按那个 PATH 找）时，doctor 的开机那一行就报出来，即使守护心跳新鲜、版本一致也一样，这时不建议结束 Manager，先重写开机配置再跑一次 doctor。开机配置写的是另一个服务根时（同一账号两套部署共用了默认的 `boot.json` 或 launchd plist），doctor 报出两个目录，不给任何重写、重载或结束进程的命令，先核对这份配置归哪一套。systemd 单元在跑时重写单元再重启，开机自启没启用另外提示。launchd 读不到 Manager 命令行时，从 plist 的 `ProgramArguments` 看开机配置指向哪一版，只说 plist 这一侧。机器人版本不一或有没就绪的，只列出各自的版本，不替你挑目标版本。
 
 托管方式本身见[运维 · 服务托管](operations.md#服务托管)。
 

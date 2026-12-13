@@ -321,21 +321,24 @@ def boot_command_problem(command) -> str:
     """Why the boot config's ``command`` would not start the Manager (service/boot.py hands it to Popen as it is, at the next
     boot or once the Manager is gone; a fresh watchdog heartbeat says nothing of it): '' when, as far as can be told here, it
     would. Checked: a list of strings; its program and, after an ``env`` and its NAME=value (as the installers write it), the
-    interpreter, each an executable file (named by an absolute path, or a bare name found on this PATH); its service entry,
-    the first ``.py`` that is not an ASSIGNMENT, a file named by an absolute path (a relative one hangs on the folder the
-    watchdog runs in, not known here)."""
+    interpreter, each an executable file named by an absolute path, or a bare name found as each would be: ``env`` on this
+    PATH, the interpreter on the PATH the command sets last (``env`` runs it with that one), else on this PATH; its service
+    entry, the first ``.py`` that is not an ASSIGNMENT, a file named by an absolute path (a relative one hangs on the folder
+    the watchdog runs in, not known here)."""
     if not isinstance(command, list) or not command or not all(isinstance(part, str) for part in command):
         return "不是一串字符串"
-    programs, rest = [command[0]], command[1:]
+    programs = [(command[0], None)]
     if Path(command[0]).name == "env":
-        rest = list(itertools.dropwhile(ASSIGNMENT.match, rest))
-        programs.append(rest[0] if rest else "")
-    for program in programs:
+        assigned = list(itertools.takewhile(ASSIGNMENT.match, command[1:]))
+        rest = command[1 + len(assigned):]
+        paths = [part.split("=", 1)[1] for part in assigned if part.startswith("PATH=")]
+        programs.append((rest[0] if rest else "", paths[-1] if paths else None))
+    for program, search in programs:
         if not program.strip():
             return "要运行的程序是空的"
-        found = shutil.which(program) if "/" not in program else program if Path(program).is_absolute() else None
+        found = shutil.which(program, path=search) if "/" not in program else program if Path(program).is_absolute() else None
         if not found or not Path(found).is_file() or not os.access(found, os.X_OK):
-            return f"{program} 不存在或不能执行"
+            return f"{program} 不存在或不能执行" + (f"（按命令里的 PATH={search} 找）" if search is not None and "/" not in program else "")
     script = next((part for part in command if part.endswith(".py") and not ASSIGNMENT.match(part)), "")
     if not script:
         return "认不出服务入口（命令里没有 .py）"
