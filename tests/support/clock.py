@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import threading
 from collections import Counter
+from unittest import mock
 
 
 class FakeClock:
@@ -54,3 +55,9 @@ class CountingShutdown(threading.Event):
         with self._changed:
             target = self.rounds[thread_name] + rounds
             return self._changed.wait_for(lambda: self.rounds[thread_name] >= target, timeout)
+
+
+def answers_at(now):
+    """The clock an answer is written by (app/questions/questions.py: ``answered_at``, and the last check of a card that goes on
+    by itself) stopped at ``now``: a look at a made-up time answers at that time too, as the Bridge's does at its own."""
+    return mock.patch("covey.app.questions.questions.time.time", return_value=now)

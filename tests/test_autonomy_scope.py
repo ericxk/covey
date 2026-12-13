@@ -24,6 +24,7 @@ from covey.core import turn_source, web_sync
 from covey.core.butler_settings import ALL_EXCEPT, ALLOWLIST, Autonomy
 from covey.core.state import read_object, write_json
 from covey.core.topics import load_topic, set_topic_project
+from support.clock import answers_at
 from support.records import write_topic
 from support.world import QuestionFixture
 from test_autonomy_v2 import EVERY_DAY, MON_DAY, at, edited, question, schedule, v2
@@ -217,6 +218,83 @@ class StoreTest(StoreCase):
         with mock.patch.dict(os.environ, {projects.ENV: "0"}):  # 专项 off: a project's setting reaches no topic.
             found = scope.overrides(self.state)
         self.assertEqual((found["projects"], found["picked"]), ([], 1))
+
+
+def failing_read(path, which):
+    """Path.read_text of ``path`` failing on its ``which``-th read (a network disk's passing error), the others read; the reads
+    of it are counted in the list it gives."""
+    reads, real = [], Path.read_text
+
+    def read(this, *args, **kwargs):
+        if this == path:
+            reads.append(this)
+            if len(reads) == which:
+                raise OSError(5, "Input/output error")
+        return real(this, *args, **kwargs)
+    return mock.patch.object(Path, "read_text", read), reads
+
+
+class ReadFaultTest(StoreCase):
+    """A topic.json read once to tell its 范围 is not read again to tell its project: a second read that fails where the first
+    did not must not make a topic of a project set to 停托 one of no project, nor be kept as that once the disk reads again."""
+
+    def test_a_passing_read_error_never_takes_a_stopped_projects_topic_out_of_it(self):
+        scope.set_project(self.state, PID, "manual", 100.0)
+        projects._cache.pop((str(self.state), MEMBER), None)  # Nothing kept of it yet.
+        fault, reads = failing_read(projects.topic_file(self.state, MEMBER), 2)
+        with fault:
+            found = scope.reach(self.state, MEMBER, EVERYONE)
+        self.assertEqual((said(found), found.project_id), (("", scope.PROJECT, True, scope.PROJECT_EXEMPT), PID))
+        self.assertLessEqual(len(reads), 1)  # Its project is the one the read said.
+        # The disk reads again: still 停托, nothing wrong kept.
+        self.assertEqual(said(scope.reach(self.state, MEMBER, EVERYONE)), ("", scope.PROJECT, True, scope.PROJECT_EXEMPT))
+        # A lead's topic is told from the same read too: never one 托管 takes.
+        lead = projects.lead_topic_id(CHAT, PID)
+        write_topic(self.state, topic_id=lead, chat_id=CHAT, harness_id="claude")
+        set_topic_project(self.state, lead, PID, projects.LEAD)
+        fault, _ = failing_read(projects.topic_file(self.state, lead), 2)
+        with fault:
+            self.assertEqual(scope.reach(self.state, lead, EVERYONE).why, scope.SYSTEM_WORDS["butler"])
+
+    def test_a_read_that_fails_is_not_kept_as_a_topic_of_no_project(self):
+        projects._cache.pop((str(self.state), MEMBER), None)
+        fault, _ = failing_read(projects.topic_file(self.state, MEMBER), 1)
+        with fault:
+            self.assertIsNone(projects.topic_project(self.state, MEMBER))
+        self.assertEqual(projects.topic_project(self.state, MEMBER), (PID, projects.MEMBER, CHAT))
+        missing = "ef" * 16
+        self.assertIsNone(projects.topic_project(self.state, missing))  # None there: no project, nothing logged.
+
+
+class ReadFaultWatcherTest(QuestionFixture, unittest.TestCase):
+    """The watcher and the answer's last check under its lock read a project set to 停托 as it is, a read of its topic.json
+    failing once included: its stamped card is never answered by the global default."""
+
+    def test_a_stopped_projects_card_waits_for_the_owner_through_a_passing_read_error(self):
+        state = self.ctx_topic.state_dir
+        switch = mock.patch.dict(os.environ, {projects.ENV: "1"})
+        switch.start()
+        self.addCleanup(switch.stop)
+        settings = edited(v2(), MON_DAY, op="temp_start", span="2h")
+        butler_settings.save(state, settings)
+        topic = self.job.topic_id
+        write_topic(state, topic_id=topic, chat_id="oc_chat", harness_id="claude")
+        projects.create(state, projects.new_record(chat_id="oc_chat", name="专项甲", project_id=PID))
+        set_topic_project(state, topic, PID, projects.MEMBER)
+        projects.add_member(state, PID, topic)
+        card = {**self.record, "questions": [question()], "created_at": MON_DAY, "question_message_id": "om_q"}
+        card.update(night.stamp(card, settings, MON_DAY))  # Stamped while its project followed the global default.
+        write_json(self.path, card)
+        scope.set_project(state, PID, "manual", MON_DAY + 60)
+        projects._cache.pop((str(state), topic), None)
+        watcher = NightAutoAdvance(self.app.runtime, SimpleNamespace(
+            target=lambda state_, topic_, chat: (self.app, self.ctx_topic, {"chat_id": chat})))
+        fault, _ = failing_read(projects.topic_file(state, topic), 2)
+        with fault, mock.patch.object(self.app.questions, "paint_question_state"), answers_at(MON_DAY + 700):
+            self.assertEqual(watcher.tick(SimpleNamespace(state_dir=state), now=MON_DAY + 700), [])
+        saved = read_object(self.path)
+        self.assertEqual(saved["status"], "pending")
+        self.assertNotIn("auto_advance", saved)
 
 
 class WindowTest(unittest.TestCase):

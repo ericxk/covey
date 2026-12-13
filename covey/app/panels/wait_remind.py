@@ -5,6 +5,10 @@ and tells him of them once, in one short message in the notify chat (the way 账
 A look reads the pending records of the owner's space from the questions' index in memory (core/store.py), never the disk
 file by file. Nothing is sent in the quiet hours (core/quiet_hours.py) and nothing recorded: the first look after them tells of
 what still waits. The ledger (core/wait_remind.py ``claim``) is written under its lock before the message goes, outside it.
+A message that surely did not go gives its cards back for the next look, which sends it again: its dedup key
+(app/channels/registry.py claim_push, three minutes) is the try's, as the 托管小结's is, so that try is not taken for this one
+already pushed, while Feishu's idempotency key stays the text's. One that may have gone (no answer, an ambiguous failure)
+keeps its cards told of: never sent twice.
 """
 from __future__ import annotations
 
@@ -12,12 +16,15 @@ import hashlib
 import time
 from pathlib import Path
 
-from covey.app.channels.plain_presenter import deliver_system_notice
+from covey.app.channels.plain_presenter import route_system_notice
 from covey.app.panels import pins
 from covey.cards import web_links
 from covey.core import board_read, butler_settings, quiet_hours, wait_remind, web_sync
+from covey.core.channels import SEND_NOT_SENT, SEND_SENT, SEND_UNCERTAIN
 from covey.core.loops import every
 from covey.core.store import directory_store
+from covey.feishu.messenger import unsent_outcome
+from covey.feishu.transport import NOT_SENT
 
 TICK = 30  # Seconds between looks.
 START_WAIT = 45  # Seconds after the Bridge starts before the first.
@@ -71,14 +78,17 @@ class WaitRemind:
             return []
         text = wait_remind.words(cards, settings.wait_remind_minutes, web_sync.page_url())
         try:
-            sent = self.send(ctx, text)
+            how = self.send(ctx, text, now)
         except Exception as exc:  # noqa: BLE001 - it may have gone out: kept as told of (AGENTS.md rule 1), never sent again
             self.runtime.log(f"wait remind uncertain n={len(cards)}: {type(exc).__name__}")
             return [card.token for card in cards]
-        if not sent:
+        if how == SEND_UNCERTAIN:
+            self.runtime.log(f"wait remind uncertain n={len(cards)}: kept as told of, never sent again")
+            return [card.token for card in cards]
+        if how != SEND_SENT:
             wait_remind.release(state, [card.token for card in cards], now)
             if not self.failing:
-                self.runtime.log(f"wait remind not sent n={len(cards)}: {'failed' if sent is False else 'no chat'}")
+                self.runtime.log(f"wait remind not sent n={len(cards)}: {'failed' if how == SEND_NOT_SENT else 'no chat'}")
             self.failing = True
             return []
         self.failing = False
@@ -92,20 +102,21 @@ class WaitRemind:
         return wait_remind.Card(str(row["token"]), topic, label, title, now - wait_remind.shown_at(row),
                                 web_links.conversation_url(topic))
 
-    def send(self, ctx, text):
-        """``text`` to the notify channel (Feishu, or another channel's plain text with its 3-minute dedup): True when sent or
-        deduplicated, False when it failed, None with no channel to send it to."""
+    def send(self, ctx, text, tried) -> str:
+        """``text`` to the notify channel (Feishu, or another channel's plain text with its 3-minute dedup): SEND_SENT when
+        sent or deduplicated, SEND_NOT_SENT when it surely did not go, SEND_UNCERTAIN when it may have, '' with no channel to
+        send it to. Its idempotency key is the text's, so a message sent again after a failure is the same one to Feishu;
+        the dedup's is the try's (``tried``: when its cards were claimed), so the try after a failure is not taken for this
+        one, already pushed."""
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
         key = self.voice.safe_key(f"wait-remind-{digest}")
-        channel_used, plain_ok = deliver_system_notice(self.runtime, f"wait-remind:{digest}", text, key)
-        if channel_used == "deduped":
-            return True
-        if channel_used == "none":
-            return None
+        channel_used, how = route_system_notice(self.runtime, f"wait-remind:{digest}:{int(tried)}", text, key)
         if channel_used != "feishu":
-            return plain_ok
+            return how
         chat = self.runtime.access.notify_chat()
         if not chat:
-            return None
-        return self.messenger.send_message(ctx.profile, chat, text, key, voice=self.voice,
-                                           on_sent=lambda message: pins.remember_notice(ctx.state_dir, chat, message))
+            return ""
+        if self.messenger.send_message(ctx.profile, chat, text, key, voice=self.voice,
+                                       on_sent=lambda message: pins.remember_notice(ctx.state_dir, chat, message)):
+            return SEND_SENT
+        return SEND_NOT_SENT if unsent_outcome(self.messenger) == NOT_SENT else SEND_UNCERTAIN

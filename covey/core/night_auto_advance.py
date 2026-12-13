@@ -67,9 +67,12 @@ FUSED = "auto_advance_fused"
 MULTI_MOST = 4  # Questions a card that goes on whole may have: a card asks four at most (core/checkpoint.py ASK_TIERS).
 KIND = "night_auto"  # The answered record's response_kind.
 FIELD = "_night_auto"  # The form the Bridge submits: its recommended options, as the Bridge's (app/answers.py submitted_answer).
-# The form's time of the look that chose the card: under the card's lock, ``verdict`` is read again at it with the settings
-# as they are then (app/questions/questions.py), not as they were before the cards ahead of it were answered.
+# The form's time of the look that chose the card. This release's last check before the answer is written takes the time then
+# (``last_word``, app/questions/questions.py); an older release's task runner reads ``verdict`` again at this one.
 AT = "_night_auto_at"
+# The statuses of a topic's cards whose answer by the Bridge counts in its cap and 信任's hours (``limit``): answered, and on
+# their way (written, not yet delivered or not known to be), so a card answered meanwhile takes its place at once.
+COUNTED = frozenset({"answered", "submitting", "uncertain"})
 CHANNEL = "auto"  # app/answers.py AnswerBy.channel of that answer.
 HELD = "night_auto_held"  # Owner clicked 「先等我」 on a pending card: never auto-advance this card.
 OVERRIDE_OF = "night_auto_override_of"  # Token of an auto-answered card replaced by 「改选」.
@@ -245,9 +248,19 @@ def scope_of(autonomy, reach) -> autonomy_scope.Reach:
 def timed(autonomy, now) -> bool:
     """Whether a window is open at ``now`` for some topic, whatever the 范围: not paused, and the temporary window on or a
     schedule holding."""
+    return timed_end(autonomy, now) is not None
+
+
+def timed_end(autonomy, now) -> float | None:
+    """When the windows open at ``now`` for some topic (``timed``) are to end as they stand: the later of the temporary window's
+    end and that of the stretch of 托管时段 holding (``merged_spans``); None when none is open. Ended early (全部暂停, the
+    temporary window closed) or made longer, they end otherwise: the next look reads it again."""
+    if paused(autonomy, now):
+        return None
     temp = autonomy.temp_window
-    return not paused(autonomy, now) and ((temp is not None and temp.since <= now < temp.until) or any(
-        each.enabled and any(start <= now < end for start, end in occurrences(each, now, days=1)) for each in autonomy.schedules))
+    ends = [temp.until] if temp is not None and temp.since <= now < temp.until else []
+    ends += [end for start, end in merged_spans(autonomy.schedules, now) if start <= now < end]
+    return max(ends) if ends else None
 
 
 def minute_of(text) -> int:
@@ -927,6 +940,40 @@ def verdict(record, settings, now, reach=None) -> str:
     if not waiting.classify_question(record).asks_owner:
         return WAIT
     return DUE if now >= found["at"] else WAIT
+
+
+def last_word(record, settings, now, reach=None, past=()) -> tuple:
+    """Whether the stamped pending ``record`` of a topic at ``reach`` goes on as its answer is about to be written: at ``now``,
+    the time then, with ``settings`` and its topic's cards that went on (``past``: COUNTED) as they are then
+    (app/questions/questions.py, under the card's lock; the look that chose it read them before the cards ahead of it were
+    answered, and a while may have passed). ('', None) when it goes on; (WAIT or MOVED, None) when not yet, left to the
+    watcher's next look; else (why, FUSED or None): it may no longer go on (``verdict``: its window over or closed, its topic
+    out of 范围, no longer allowed), or its topic's cap or 信任's hours stop it in the window it goes on in (``limit``, with
+    the cap and hours as they are now: FUSED of it), and its stamp is dropped (``withdrawn``)."""
+    said = verdict(record, settings, now, reach)
+    if said != DUE:
+        return said, None
+    stopped = limit(record, holding(plan(record), settings, now, reach), now, past)
+    return (stopped, fuse(stopped, now)) if stopped else ("", None)
+
+
+def withdrawn(record, fused=None) -> dict | None:
+    """``record`` without its stamp (``dropped``), with FUSED ``fused`` when given; None when it has no stamp (dropped since)."""
+    if plan(record) is None:
+        return None
+    left = dropped(record)
+    if fused:
+        left[FUSED] = fused
+    return left
+
+
+class Withdrawn(ValueError):
+    """An answer the Bridge was about to write for a card that goes on by itself, refused at its last check (``last_word``):
+    ``why``, and the record as it was left (``record``: its stamp dropped, None when it was left as it was)."""
+
+    def __init__(self, why, record=None):
+        super().__init__(f"这张问题卡现在不能自动推进：{why}")
+        self.why, self.record = why, record
 
 
 # -- 托管 v2: the page's changes (``edit``) and what 此刻生效 says (``state``) --------------------------------------------------

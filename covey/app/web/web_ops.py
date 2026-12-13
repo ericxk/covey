@@ -1420,7 +1420,7 @@ class Ops:
         data = read_object(topic_file(state, topic))
         if not data or data.get("chat_id") != chat:
             raise ValueError("这个话题不认识，或不在你的私聊里")
-        never = autonomy_scope.excluded(topic, data, state)
+        never = autonomy_scope.excluded(topic, data)
         if never:
             raise ValueError(f"{never}，不用单独设置")
         mode = autonomy_scope.parse_mode(payload.get("mode"), payload.get("confirm"))

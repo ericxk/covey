@@ -100,11 +100,11 @@ def resolve(autonomy, topic_mode=INHERIT, project_mode=INHERIT, excluded="", pro
     return Reach("", GLOBAL, why=NOT_PICKED, **kept)
 
 
-def excluded(topic_id, data, state_dir) -> str:
-    """Why the topic ``topic_id`` (``data``: its topic.json) is one 托管 never takes (SYSTEM_WORDS), '' when it is not: the
-    butler's family and a project's lead (core/butler.py ``is_butler_topic``, or its ``project`` field says lead), 代答, retired,
-    直答话题 (core/agent_command.py ``answer_only``)."""
-    found = projects.topic_project(state_dir, topic_id)
+def excluded(topic_id, data) -> str:
+    """Why the topic ``topic_id`` (``data``: its topic.json, as read) is one 托管 never takes (SYSTEM_WORDS), '' when it is not:
+    the butler's family and a project's lead (core/butler.py ``is_butler_topic``, or its ``project`` field says lead), 代答,
+    retired, 直答话题 (core/agent_command.py ``answer_only``)."""
+    found = projects.project_in(data)
     if (found is not None and found.role == projects.LEAD) or butler.is_butler_topic(topic_id, data.get("chat_id")):
         return SYSTEM_WORDS["butler"]
     for key in ("proxy", "retired", "answer_only"):
@@ -113,11 +113,10 @@ def excluded(topic_id, data, state_dir) -> str:
     return ""
 
 
-def project_mode(state_dir, topic_id) -> tuple:
-    """(project id, its mode) of the project whose setting reaches ``topic_id``: the one its topic.json names it a member of,
-    while 专项 is on and that project is not cancelled; ('', INHERIT) for none; (its id, None) when its record is there and
-    cannot be read now."""
-    found = projects.topic_project(state_dir, topic_id)
+def project_mode(state_dir, found) -> tuple:
+    """(project id, its mode) of the project whose setting reaches a topic whose topic.json names ``found``
+    (core/projects.py ``project_in`` of what was read): the one it is a member of, while 专项 is on and that project is not
+    cancelled; ('', INHERIT) for none; (its id, None) when its record is there and cannot be read now."""
     if found is None or found.role != projects.MEMBER or not projects.enabled():
         return "", INHERIT
     record = projects.read_record(state_dir, found.id, readonly=True)
@@ -144,7 +143,9 @@ def topic_record(path) -> dict | None:
 def reach(state_dir, topic_id, autonomy, data=None) -> Reach:
     """``resolve`` of the topic ``topic_id`` as its topic.json (``data`` when the caller has read it) and its project's record
     say now (read without a lock: rule 2). Either there and not readable now, its cards wait (UNREADABLE): 停托 never lapses
-    into going on for a passing read error (the project's only when the topic follows it)."""
+    into going on for a passing read error (the project's only when the topic follows it). Whether it is a lead and which
+    project reaches it are read from that same ``data``, never from a second read of the file that may fail where the first
+    did not (a topic.json missing is a topic of no project; one that cannot be read, UNREADABLE)."""
     if not isinstance(topic_id, str) or not projects.TOPIC_RE.fullmatch(topic_id):
         return resolve(autonomy, excluded=SYSTEM_WORDS["butler"] if topic_id else "")
     if data is None:
@@ -152,8 +153,8 @@ def reach(state_dir, topic_id, autonomy, data=None) -> Reach:
         if data is None:
             LOG.warning("topic.json of %s unreadable now: its cards wait", topic_id)
             return Reach("", TOPIC, True, UNREADABLE)
-    never = excluded(topic_id, data, state_dir)
-    pid, mode = project_mode(state_dir, topic_id)
+    never = excluded(topic_id, data)
+    pid, mode = project_mode(state_dir, projects.project_in(data))
     if mode is None and not never and mode_of(data) == INHERIT:
         LOG.warning("project record %s of %s unreadable now: its cards wait", pid, topic_id)
         return Reach("", PROJECT, True, UNREADABLE, project_id=pid)
@@ -277,7 +278,7 @@ def overrides(state_dir) -> dict:
         mode = mode_of(data)
         if mode == INHERIT or data.get("retired"):
             continue
-        pid, _ = project_mode(state_dir, topic)
+        pid, _ = project_mode(state_dir, projects.project_in(data))
         shown_topics.append({"id": topic, "mode": mode, "project_id": pid, "updated_at": updated_of(data)})
     shown_topics.sort(key=lambda row: -(row["updated_at"] or 0))
     every = shown_projects + shown_topics

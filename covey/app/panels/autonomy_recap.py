@@ -4,7 +4,8 @@ card in the owner's private chat (cards/autonomy_recap.py): what went on by itse
 many cards asked meanwhile did not and wait for him, the topics stopped, and 去账本核对.
 
 - Nothing went on and no topic stopped: nothing is sent (0 笔静默).
-- A recap due in the quiet hours goes when they are over (one due as they end, a night's 托管时段 ending with them, as well);
+- A recap due in the quiet hours goes when they are over (one due as they end, a night's 托管时段 ending with them, as well:
+  its stretch ends at the window's end, however late the look that finds it over, core/autonomy_recap.py ``step``);
   when the 早晚汇总 comes within DIGEST_WAIT of then it waits for it,
   and one sent at or after the recap's end lists the same cards: the recap is told as said by it, not sent (合入早报). One that
   did not come by DIGEST_GRACE after its time (off, failed) leaves the recap to go. A recap that names a topic stopped goes
@@ -64,8 +65,8 @@ class AutonomyRecap:
         settings = butler_settings.load(state)
         quiet = quiet_hours.quiet(now, settings=settings)
         pending = [row for _, row in directory_store(state / "questions").query(chat_id=chat, status="pending", readonly=True)]
-        held = autonomy_recap.advance(state, night_auto_advance.timed(night_auto_advance.autonomy_of(settings), now),
-                                      fuses(pending), now, quiet)
+        ends = night_auto_advance.timed_end(night_auto_advance.autonomy_of(settings), now)
+        held = autonomy_recap.advance(state, ends is not None, fuses(pending), now, quiet, ends)
         if held is None or quiet:
             return ""
         view = self.view(state, chat, held, pending)

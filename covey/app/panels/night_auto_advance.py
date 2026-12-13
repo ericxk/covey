@@ -118,9 +118,11 @@ class NightAutoAdvance:
             self.runtime.log(f"night auto-advance look after a scope change failed: {type(exc).__name__}: {exc}")
 
     def past(self, store, pasts, topic) -> list:
-        """``topic``'s answered cards, read once a look (``pasts``)."""
+        """``topic``'s cards that went on (core/night_auto_advance.py COUNTED: answers on their way too), read once a look
+        (``pasts``)."""
         if topic not in pasts:
-            pasts[topic] = [row for _, row in store.query(topic_id=topic, status="answered", readonly=True)] if topic else []
+            pasts[topic] = ([row for _, row in store.query(topic_id=topic, status=night_auto_advance.COUNTED, readonly=True)]
+                            if topic else [])
         return pasts[topic]
 
     def stamp_waiting(self, state, store, pasts, path, record, opened, now) -> None:
@@ -184,12 +186,8 @@ class NightAutoAdvance:
         self.tries.pop(token, None)
 
         def change(current):
-            if night_auto_advance.plan(current) is None:
-                return None
-            left = night_auto_advance.dropped(current)
-            if fused:
-                left[night_auto_advance.FUSED] = fused
-            return {**left, night_auto_advance.FAILED: True} if failed else left
+            left = night_auto_advance.withdrawn(current, fused)
+            return {**left, night_auto_advance.FAILED: True} if failed and left is not None else left
         dropped = update_question(path, change, expected={"pending"})
         self.runtime.log(f"night auto-advance dropped token={token[:10]}: {why}")
         if dropped is not None and target is not None:
@@ -198,13 +196,20 @@ class NightAutoAdvance:
 
     def answer(self, path, record, target, now) -> bool:
         """``record`` answered with its recommended options (app/answers.py submitted_answer, FIELD) as the look at ``now``
-        chose it (AT: read again under the card's lock); whether it was."""
+        chose it; whether it was. Its last check is made as the answer is written, at the time then (app/questions/
+        questions.py ``_last_word``): a card it refuses (its window ended meanwhile, its cap lowered, 停托 since) is left as
+        that check left it, never counted as a failed answer."""
         app, ctx = target
         token = str(record["token"])
         fields = {**night_auto_advance.picks(record), night_auto_advance.FIELD: True, night_auto_advance.AT: now}
         try:
             app.questions.submit_answer(ctx, str(record["chat_id"]), token, fields, EVENT_PREFIX + token,
                                         by=AnswerBy(party=turn_source.PARTY_BRIDGE, channel=AUTO))
+        except night_auto_advance.Withdrawn as refused:
+            self.tries.pop(token, None)
+            self.runtime.log(f"night auto-advance {'dropped' if refused.record is not None else 'held'} at its last check "
+                             f"token={token[:10]}: {refused.why}")
+            return False
         except Exception as exc:  # noqa: BLE001 - one card's failure is logged and tried again; the others go on
             tries = self.tries.get(token, 0) + 1
             self.tries[token] = tries

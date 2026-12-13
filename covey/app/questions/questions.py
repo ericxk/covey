@@ -356,7 +356,8 @@ class Questions:
 
     def _submit_answer(self, ctx, chat, token, fields, event_id, *, top="", by=None, owner_action_token=""):
         path = question_path(ctx, token)
-        if fields.get(night_auto_advance.FIELD) is True and (by is None or by.party != PARTY_BRIDGE):
+        auto = fields.get(night_auto_advance.FIELD) is True
+        if auto and (by is None or by.party != PARTY_BRIDGE):
             raise ValueError("夜间自动推进只能由 Bridge 提交")
         member = self.member_id(by)  # A group member's answer: his open_id (``answer_by`` keeps none of him).
         # Fast-reject already settled/submitting clicks under the record lock alone so an in-flight card repaint
@@ -365,40 +366,10 @@ class Questions:
             preview = scoped_question(ctx, chat, token)
             if preview.get("status") != "pending":
                 self._check_not_pending(ctx, chat, preview, token)
-        # The card lock first: an answer clicked while its form is still being recorded waits for it.
-        with question_card_lock(path), resource_lock("question", path):
-            record = scoped_question(ctx, chat, token)
-            self._check_not_pending(ctx, chat, record, token)
-            if record.get("native_live_question") is True:
-                active = self.runtime.jobs.by_id.get(record["job_id"])
-                control = active.backend_control if active is not None else None
-                if control is None or getattr(control, "remote", False):
-                    raise ValueError("原生问题已失去原执行上下文")
-                with control.control_lock:
-                    self.native.live_control(ctx, active, record)
-            answers, response = submitted_answer(record, fields)
-            if fields.get(night_auto_advance.FIELD) is True:
-                # The look that chose this card read the settings once, then answered the cards ahead of it: the owner may
-                # have gone back to 严格手动, ended 忙碌托管 or dropped the stamp since. Read again here, under the card's lock.
-                loaded = butler_settings.load(ctx.state_dir)
-                scope = autonomy_scope.reach(ctx.state_dir, str(record.get("topic_id") or ""),
-                                             night_auto_advance.autonomy_of(loaded))  # 停托 since: not answered.
-                said = night_auto_advance.verdict(record, loaded, float(fields[night_auto_advance.AT]), scope)
-                if said != night_auto_advance.DUE:
-                    raise ValueError(f"这张问题卡现在不能自动推进：{said}")
-            # Persist intent first, who gave it in the same write (WAVE12 C2). Never retry an ambiguous write as another task.
-            given_by = by_fields(by)
-            # Whether he picked what was recommended (T993): his answer's, not a lead's in his place (project_answer).
-            # Only with 话题优先 on (core/topic_first.py): off, the record is written as before.
-            picks = (chose_recommended(record["questions"], answers)
-                     if topic_first.enabled() and given_by.get("party") not in (PARTY_LEAD, PARTY_BRIDGE)
-                     and response.get("response_kind") not in (DELEGATE, night_auto_advance.KIND) else {})
-            record = transition_question(path, {"pending"}, status="submitting", answers=answers, answer_event=event_id,
-                                         answered_at=time.time(),  # For the group card's "张三 · 14:05" (core/by_line.py).
-                                         **({"answer_by": given_by} if given_by else {}),
-                                         **({"answer_by_id": member} if member else {}),
-                                         **({CHOSE_RECOMMENDED: picks} if picks else {}), **response)
-            self.answering.add(token)  # On its way from here: another answer of the same instant is told it lost.
+        if auto:
+            record, answers = self._auto_take(ctx, chat, token, path, fields, event_id, by)
+        else:
+            record, answers = self._take(ctx, chat, token, path, fields, event_id, by, member)
         owners = self.owner_submitted(by)
         settles = owners and self.owner_clicked(by)
         # A lead's deploy question the owner himself said yes (or no) to: the project's approvals (WAVE12 C4). Never raises.
@@ -421,6 +392,73 @@ class Questions:
             self.answering.discard(token)
             self._answer_unconfirmed(ctx, path)
             raise
+
+    def _take(self, ctx, chat, token, path, fields, event_id, by, member="", past=None) -> tuple:
+        """The pending question ``token`` taken for this answer under its card's lock: (its record moved to submitting, who
+        gave it in the same write, and the answers). ``past``: a card that goes on by itself (``_auto_take``), its topic's
+        cards that went on, for its last check (``_last_word``)."""
+        # The card lock first: an answer clicked while its form is still being recorded waits for it.
+        with question_card_lock(path), resource_lock("question", path):
+            record = scoped_question(ctx, chat, token)
+            self._check_not_pending(ctx, chat, record, token)
+            if past is not None:
+                self._last_word(ctx, path, record, past)
+            if record.get("native_live_question") is True:
+                active = self.runtime.jobs.by_id.get(record["job_id"])
+                control = active.backend_control if active is not None else None
+                if control is None or getattr(control, "remote", False):
+                    raise ValueError("原生问题已失去原执行上下文")
+                with control.control_lock:
+                    self.native.live_control(ctx, active, record)
+            answers, response = submitted_answer(record, fields)
+            # Persist intent first, who gave it in the same write (WAVE12 C2). Never retry an ambiguous write as another task.
+            given_by = by_fields(by)
+            # Whether he picked what was recommended (T993): his answer's, not a lead's in his place (project_answer).
+            # Only with 话题优先 on (core/topic_first.py): off, the record is written as before.
+            picks = (chose_recommended(record["questions"], answers)
+                     if topic_first.enabled() and given_by.get("party") not in (PARTY_LEAD, PARTY_BRIDGE)
+                     and response.get("response_kind") not in (DELEGATE, night_auto_advance.KIND) else {})
+            record = transition_question(path, {"pending"}, status="submitting", answers=answers, answer_event=event_id,
+                                         answered_at=time.time(),  # For the group card's "张三 · 14:05" (core/by_line.py).
+                                         **({"answer_by": given_by} if given_by else {}),
+                                         **({"answer_by_id": member} if member else {}),
+                                         **({CHOSE_RECOMMENDED: picks} if picks else {}), **response)
+            self.answering.add(token)  # On its way from here: another answer of the same instant is told it lost.
+        return record, answers
+
+    def _auto_take(self, ctx, chat, token, path, fields, event_id, by) -> tuple:
+        """``_take`` of a card that goes on by itself (core/night_auto_advance.py FIELD), one card of a topic at a time, so the
+        count its last check reads and the write that takes its place in the topic's cap are one step: the topic's cards
+        that went on (COUNTED, answers on their way included) are read first, outside the card's lock (no scan of the
+        questions under it). A card refused there (Withdrawn) is painted again as it was left, once the locks are let go."""
+        with resource_lock("auto-answer", ctx.topic_id):
+            past = [row for _, row in directory_store(path.parent).query(
+                topic_id=ctx.topic_id, status=night_auto_advance.COUNTED, readonly=True)]
+            try:
+                return self._take(ctx, chat, token, path, fields, event_id, by, past=past)
+            except night_auto_advance.Withdrawn as refused:
+                stopped = refused
+        if stopped.record is not None:
+            self.paint_question_state(ctx, stopped.record)
+        raise stopped
+
+    def _last_word(self, ctx, path, record, past) -> None:
+        """The last check of a card that goes on by itself, under its card's lock (core/night_auto_advance.py ``last_word``):
+        the look that chose it read the settings, its topic's 范围 and its count before the cards ahead of it were answered,
+        and a while may have passed (the owner went back to 严格手动, ended 忙碌托管, set its topic or project to 停托 or
+        lowered its cap; its window ended): all read again here, at the time now. Withdrawn when it may not go on: its
+        stamp dropped (FUSED when its cap or 信任's hours stop it, which its card says) unless it is only not yet (WAIT,
+        MOVED: the watcher's next look sees to it)."""
+        loaded = butler_settings.load(ctx.state_dir)
+        scope = autonomy_scope.reach(ctx.state_dir, ctx.topic_id, night_auto_advance.autonomy_of(loaded))
+        now = time.time()
+        why, fused = night_auto_advance.last_word(record, loaded, now, scope, past)
+        if not why:
+            return
+        left = None
+        if why not in (night_auto_advance.WAIT, night_auto_advance.MOVED):
+            left = update_question(path, lambda current: night_auto_advance.withdrawn(current, fused), expected={"pending"})
+        raise night_auto_advance.Withdrawn(why, left)
 
     def _answer_unconfirmed(self, ctx, path, paint=True):
         uncertain = transition_question(path, {"submitting"}, status="uncertain")

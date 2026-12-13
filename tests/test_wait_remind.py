@@ -12,10 +12,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from covey.app.channels.registry import ChannelRegistry
 from covey.app.panels.wait_remind import WaitRemind
 from covey.cards import settings_rows
 from covey.core import butler_settings, night_auto_advance as night, quiet_hours, wait_remind
+from covey.core.channels import SEND_NOT_SENT, SEND_SENT
 from covey.core.state import write_json
+from covey.feishu.transport import NOT_SENT, SENT, UNCERTAIN
 from test_questions import QuestionFixture
 from test_web_settings import SettingsCase
 
@@ -141,7 +144,7 @@ class TickTest(QuestionFixture, unittest.TestCase):
         (self.state / "questions" / f"{token}.json").write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
         return saved
 
-    def tick(self, now, sent=True):
+    def tick(self, now, sent=SEND_SENT):
         with mock.patch.object(self.watch, "send", return_value=sent) as send:
             told = self.watch.tick(self.look, now=now)
         return told, [call.args[1] for call in send.call_args_list]
@@ -203,9 +206,9 @@ class TickTest(QuestionFixture, unittest.TestCase):
     def test_a_message_that_failed_is_tried_again_and_one_that_may_have_gone_is_not(self):
         self.settings()
         self.save(self.token)
-        self.assertEqual(self.tick(DAY, sent=False), ([], [mock.ANY]))
+        self.assertEqual(self.tick(DAY, sent=SEND_NOT_SENT), ([], [mock.ANY]))
         self.assertNotIn(self.token, json.loads(wait_remind.path(self.state).read_text())["told"])
-        self.assertEqual(self.tick(DAY + 30, sent=None)[0], [])  # No channel: given back too.
+        self.assertEqual(self.tick(DAY + 30, sent="")[0], [])  # No channel: given back too.
         told, texts = self.tick(DAY + 60)
         self.assertEqual((told, len(texts)), ([self.token], 1))
         self.save("c" * 16)
@@ -214,11 +217,57 @@ class TickTest(QuestionFixture, unittest.TestCase):
         send.assert_called_once()
         self.assertEqual(self.tick(DAY + 120), ([], []))  # Never sent twice.
 
+    def feishu(self, outcomes):
+        """The rest of the test sends through the real channels' dedup (app/channels/registry.py claim_push, three minutes) to
+        Feishu, whose sends go or fail in turn as ``outcomes`` says (feishu/transport.py SENT, NOT_SENT, UNCERTAIN): the
+        idempotency keys sent."""
+        self.app.runtime.channels = ChannelRegistry()
+        keys = []
+
+        def send_message(profile, chat, text, key, **kwargs):
+            keys.append(key)
+            return outcomes[len(keys) - 1] == SENT
+        for patch in (mock.patch.object(self.app.messenger, "send_message", side_effect=send_message),
+                      mock.patch.object(self.app.messenger, "last_outcome", side_effect=lambda: outcomes[len(keys) - 1]),
+                      mock.patch.object(self.app.runtime.access, "notify_chat", return_value="oc_chat"),
+                      mock.patch.object(self.app.runtime.access, "channel_enabled", return_value=True)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return keys
+
+    def tick_at(self, now):
+        with mock.patch("time.monotonic", return_value=1000 + now - DAY):  # The dedup's clock goes with the look's.
+            return self.watch.tick(self.look, now=now)
+
+    def test_a_message_that_surely_failed_goes_again_at_the_next_look_through_the_channels_dedup(self):
+        """Half a minute later the message reads the same (still 30 minutes): its try's dedup key is not the one already
+        pushed, and Feishu's idempotency key stays the text's."""
+        self.settings()
+        self.save(self.token)
+        keys = self.feishu([NOT_SENT, SENT])
+        self.assertEqual(self.tick_at(DAY), [])
+        self.assertNotIn(self.token, json.loads(wait_remind.path(self.state).read_text())["told"])
+        self.assertEqual(self.tick_at(DAY + 30), [self.token])
+        self.assertEqual(len(keys), 2)
+        self.assertEqual(keys[0], keys[1])
+        self.assertEqual(self.tick_at(DAY + 220), [])  # Told of once it went.
+        self.assertEqual(len(keys), 2)
+
+    def test_a_message_that_may_have_gone_is_kept_as_told_and_never_sent_again(self):
+        self.settings()
+        self.save(self.token)
+        keys = self.feishu([UNCERTAIN, SENT])
+        self.assertEqual(self.tick_at(DAY), [self.token])
+        self.assertIn(self.token, json.loads(wait_remind.path(self.state).read_text())["told"])
+        self.assertEqual(self.tick_at(DAY + 30), [])
+        self.assertEqual(self.tick_at(DAY + 400), [])  # Past the dedup's three minutes too.
+        self.assertEqual(len(keys), 1)
+
     def test_the_message_goes_to_the_notify_chat_as_a_notice(self):
         self.settings()
         self.save(self.token)
         with mock.patch.object(self.app.runtime.access, "notify_chat", return_value="oc_notify"), \
-                mock.patch("covey.app.panels.wait_remind.deliver_system_notice", return_value=("feishu", False)):
+                mock.patch("covey.app.panels.wait_remind.route_system_notice", return_value=("feishu", "")):
             self.assertEqual(self.watch.tick(self.look, now=DAY), [self.token])
         chat, text = self.app.messenger.send_message.call_args.args[1:3]
         self.assertEqual(chat, "oc_notify")

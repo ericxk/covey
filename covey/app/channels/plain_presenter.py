@@ -701,29 +701,45 @@ def deliver_system_notice(
 
     Returns ``("deduped", True)`` if another channel already pushed ``notice_key`` within 3 minutes,
     ``("feishu", False)`` when Feishu should execute its native rich send, ``("none", False)`` when no
-    ready channel is available, or ``(channel_id, delivered_ok)`` after plain-text delivery.
+    ready channel is available, or ``(channel_id, delivered_ok)`` after plain-text delivery
+    (``route_system_notice`` keeps what became of one that was not delivered).
     """
+    channel_used, how = route_system_notice(runtime, notice_key, text, delivery_key, preferred)
+    return channel_used, how == SEND_SENT
+
+
+def route_system_notice(
+    runtime: Any,
+    notice_key: str,
+    text: str,
+    delivery_key: str,
+    preferred: Sequence[str] = (),
+) -> tuple[str, str]:
+    """``deliver_system_notice`` with the outcome of a plain-text delivery: ``(channel_used, outcome)``, the outcome
+    SEND_SENT, SEND_NOT_SENT (surely not sent: the same key may go again) or SEND_UNCERTAIN (may have gone: never sent
+    again by itself) of what this delivered, SEND_SENT for ``"deduped"``, '' when it delivered nothing (``"feishu"``,
+    left to the caller's native send; ``"none"``; a channel of rich cards, or with no chat to send to)."""
     channels = getattr(runtime, "channels", None) if runtime is not None else None
     if channels is None:
-        return "feishu", False
+        return "feishu", ""
     adapter = channels.preferred_notify_channel(preferred)
     if adapter is None:
         access = getattr(runtime, "access", None)
         if access is None or access.channel_enabled(channel_ids.FEISHU):
             if not channels.claim_push(notice_key, channel_ids.FEISHU):
-                return "deduped", True
-            return "feishu", False
-        return "none", False
+                return "deduped", SEND_SENT
+            return "feishu", ""
+        return "none", ""
     if not channels.claim_push(notice_key, adapter.channel_id):
-        return "deduped", True
+        return "deduped", SEND_SENT
     if getattr(adapter.capabilities, "rich_cards", False) is True:
-        return adapter.channel_id, False
+        return adapter.channel_id, ""
     access = getattr(runtime, "access", None)
     chat_id = access.channel_owner_chat(adapter.channel_id) if access is not None and hasattr(access, "channel_owner_chat") else ""
     peer_lookup = getattr(adapter, "peer_for", None)
     raw_peer, account = peer_lookup(chat_id) if callable(peer_lookup) and chat_id else ("", "")
     if not chat_id and not raw_peer:
-        return adapter.channel_id, False
+        return adapter.channel_id, ""
     presenter = getattr(runtime, "plain_presenter", None) or PlainPresenter()
     report = presenter.deliver_text(
         adapter,
@@ -732,4 +748,4 @@ def deliver_system_notice(
         text=text,
         kind="push",
     )
-    return adapter.channel_id, report.ok
+    return adapter.channel_id, report.outcome

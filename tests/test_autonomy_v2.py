@@ -21,6 +21,7 @@ from covey.cards import settings_rows
 from covey.core import butler_settings, night_auto_advance as night, quiet_hours, turn_source, web_sync
 from covey.core.butler_settings import ALL_EXCEPT, ALLOWLIST, Autonomy, Schedule, TempWindow
 from covey.core.state import write_json
+from support.clock import answers_at
 from support.world import QuestionFixture
 from test_web_settings import SettingsCase
 
@@ -510,7 +511,7 @@ class WatcherTest(QuestionFixture, unittest.TestCase):
     def tick(self, now):
         topics = SimpleNamespace(target=lambda state, topic, chat: (self.app, self.ctx_topic, {"chat_id": chat}))
         watcher = NightAutoAdvance(self.app.runtime, topics)
-        with mock.patch.object(self.app.questions, "paint_question_state") as paint:
+        with mock.patch.object(self.app.questions, "paint_question_state") as paint, answers_at(now):
             answered = watcher.tick(SimpleNamespace(state_dir=self.ctx_topic.state_dir), now=now)
         return answered, paint
 

@@ -437,9 +437,12 @@ def project_field(project_id, role) -> dict:
 
 
 def topic_project(state_dir, topic_id):
-    """``TopicProject`` of the topic whose topic.json has a well formed ``project`` field, else None (no file, no field,
-    a field that is not {id, role}). One stat a call: the file is read again only once its mtime, size or inode changed
-    (every write replaces the file, so the inode moves). Not gated by COVEY_PROJECTS: the predicates are."""
+    """``TopicProject`` of the topic whose topic.json has a well formed ``project`` field (``project_in``), else None (no
+    file, no field, a field that is not {id, role}, a file that cannot be read now). One stat a call: the file is read
+    again only once its mtime, size or inode changed (every write replaces the file, so the inode moves). A read that
+    fails (a network disk's passing error) is not kept: the next call reads it again, rather than taking the topic for
+    one of no project until the file changes. Not gated by COVEY_PROJECTS: the predicates are. A caller that has read
+    topic.json takes ``project_in`` of what it read: a second read may fail where the first did not."""
     if not state_dir or not isinstance(topic_id, str) or not topic_id or "/" in topic_id:
         return None
     path = topic_file(state_dir, topic_id)

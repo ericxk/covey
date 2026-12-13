@@ -25,6 +25,7 @@ from covey.cards.question_cards import (HOLD_AUTO_KIND, OVERRIDE_AUTO_KIND, STOP
                                         question_element, settled_buttons, settled_line, settled_summary, settled_title)
 from covey.core import ask_kinds, butler_settings, checkpoint, night_auto_advance as night, quiet_hours, turn_source
 from covey.core.state import write_json
+from support.clock import answers_at
 from test_questions import QuestionFixture, text_of
 from test_web_settings import SettingsCase
 
@@ -196,7 +197,7 @@ class AnswerTest(QuestionFixture, unittest.TestCase):
         self.save()
         write_json(self.ctx_topic.state_dir / butler_settings.FILE, {"quiet_hours": "22:00-09:00", "night_auto_advance": 10})
         fields = {**night.picks(self.save()), night.FIELD: True, night.AT: NIGHT + 600}
-        with mock.patch("covey.app.project.project_context.memstore.add_decision") as decided:
+        with mock.patch("covey.app.project.project_context.memstore.add_decision") as decided, answers_at(NIGHT + 600):
             self.app.questions.submit_answer(self.ctx_topic, "oc_chat", self.token, fields, "night-auto-x", by=self.bridge())
         saved = json.loads(self.path.read_text(encoding="utf-8"))
         self.assertEqual(saved["status"], "answered")
@@ -241,7 +242,8 @@ class AnswerTest(QuestionFixture, unittest.TestCase):
         watcher, ctx = self.watcher(10)
         self.assertEqual(watcher.tick(ctx, now=NIGHT + 60), [])
         self.assertEqual(json.loads(self.path.read_text(encoding="utf-8"))["status"], "pending")
-        with mock.patch.object(self.app.questions, "submit_answer", wraps=self.app.questions.submit_answer) as submit:
+        with mock.patch.object(self.app.questions, "submit_answer", wraps=self.app.questions.submit_answer) as submit, \
+                answers_at(NIGHT + 600):
             self.assertEqual(watcher.tick(ctx, now=NIGHT + 600), [self.token])
         by = submit.call_args.kwargs["by"]
         self.assertEqual((by.party, by.channel), ("bridge", "auto"))
@@ -387,7 +389,8 @@ class GuardrailsAndControlsTest(QuestionFixture, unittest.TestCase):
                    {"quiet_hours": "22:00-09:00", "night_auto_advance": 10, "max_per_topic": 1})
         topics = SimpleNamespace(target=lambda state, topic, chat: (self.app, self.ctx_topic, {"chat_id": chat}))
         watcher = NightAutoAdvance(self.app.runtime, topics)
-        acted = watcher.tick(SimpleNamespace(state_dir=self.ctx_topic.state_dir), now=NIGHT + 600)
+        with answers_at(NIGHT + 600):
+            acted = watcher.tick(SimpleNamespace(state_dir=self.ctx_topic.state_dir), now=NIGHT + 600)
         self.assertEqual(len(acted), 1)
         r1 = json.loads(p1.read_text(encoding="utf-8"))
         r2 = json.loads(p2.read_text(encoding="utf-8"))
@@ -649,7 +652,8 @@ class BusyBridgeTest(QuestionFixture, unittest.TestCase):
         path, _ = self.save()
         watcher, ctx = self.watcher()
         with mock.patch("covey.app.project.project_context.memstore.add_decision") as decided, \
-                mock.patch.object(self.app.questions, "submit_answer", wraps=self.app.questions.submit_answer) as submit:
+                mock.patch.object(self.app.questions, "submit_answer", wraps=self.app.questions.submit_answer) as submit, \
+                answers_at(DAY + 300):
             self.assertEqual(watcher.tick(ctx, now=DAY + 300), [self.token])
         by = submit.call_args.kwargs["by"]
         self.assertEqual((by.party, by.channel), ("bridge", "auto"))
@@ -701,7 +705,7 @@ class BusyBridgeTest(QuestionFixture, unittest.TestCase):
                 self.settings(autonomy_mode="manual", night_auto_advance=0)
 
         with mock.patch.object(self.app.questions, "submit_answer", side_effect=answered_then_switched), \
-                mock.patch.object(self.app.questions, "paint_question_state"):
+                mock.patch.object(self.app.questions, "paint_question_state"), answers_at(DAY + 300):
             self.assertEqual(len(watcher.tick(ctx, now=DAY + 300)), 1)
         statuses = sorted(json.loads(p.read_text(encoding="utf-8"))["status"] for p in paths)
         self.assertEqual(statuses, ["answered", "pending"])
@@ -718,7 +722,7 @@ class BusyBridgeTest(QuestionFixture, unittest.TestCase):
         self.settings()
         paths = [self.save(token)[0] for token in ("a" * 16, "c" * 16, "e" * 16)]
         watcher, ctx = self.watcher()
-        with mock.patch.object(self.app.questions, "paint_question_state"):
+        with mock.patch.object(self.app.questions, "paint_question_state"), answers_at(DAY + 300):
             self.assertEqual(len(watcher.tick(ctx, now=DAY + 300)), 2)  # The default: two.
         statuses = sorted(json.loads(p.read_text(encoding="utf-8"))["status"] for p in paths)
         self.assertEqual(statuses, ["answered", "answered", "pending"])
@@ -735,7 +739,70 @@ class BusyBridgeTest(QuestionFixture, unittest.TestCase):
         for token in ("a" * 16, "c" * 16, "e" * 16):
             self.save(token)
         watcher, ctx = self.watcher()
-        self.assertEqual(len(watcher.tick(ctx, now=DAY + 300)), 3)
+        with answers_at(DAY + 300):
+            self.assertEqual(len(watcher.tick(ctx, now=DAY + 300)), 3)
+
+    def test_a_card_chosen_before_its_window_ends_and_written_after_it_is_not_answered(self):
+        """The look chose it two seconds before 忙碌托管 ended; the cards ahead of it, the disk or its lock held it up until two
+        seconds after: its last check reads the time then, drops its stamp and repaints its card."""
+        end = DAY + 305
+        self.settings(busy_until=end, busy_return_mode="manual", night_auto_advance=0)
+        path, saved = self.save()
+        saved[night.RECORD]["until"] = end
+        path.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+        watcher, ctx = self.watcher()
+        with mock.patch.object(self.app.questions, "paint_question_state") as paint, answers_at(end + 2):
+            self.assertEqual(watcher.tick(ctx, now=end - 2), [])
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["status"], "pending")
+        self.assertNotIn(night.RECORD, saved)
+        self.assertNotIn(night.FAILED, saved)  # Not a failed answer: never stamped again only for this.
+        paint.assert_called_once()
+        self.assertEqual(watcher.tries, {})
+
+    def test_a_cap_lowered_after_the_look_chose_a_card_stops_it_as_it_is_written(self):
+        self.settings(max_per_topic=2)
+        self.save("a" * 16)
+        second, saved = self.save("c" * 16)
+        saved[night.RECORD]["at"] += 2
+        second.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+        watcher, ctx = self.watcher()
+        with mock.patch.object(self.app.questions, "paint_question_state"), answers_at(DAY + 300):
+            self.assertEqual(watcher.tick(ctx, now=DAY + 300), ["a" * 16])
+        real = self.app.questions.submit_answer
+
+        def lowered_then_answered(*args, **kwargs):  # The owner sets the cap to one while the look is on its way.
+            self.settings(max_per_topic=1)
+            return real(*args, **kwargs)
+
+        with mock.patch.object(self.app.questions, "submit_answer", side_effect=lowered_then_answered), \
+                mock.patch.object(self.app.questions, "paint_question_state") as paint, answers_at(DAY + 302):
+            self.assertEqual(watcher.tick(ctx, now=DAY + 302), [])
+        saved = json.loads(second.read_text(encoding="utf-8"))
+        self.assertEqual(saved["status"], "pending")
+        self.assertNotIn(night.RECORD, saved)
+        why = "这次忙碌托管已自动推进 1 次，停下来等你把关"
+        self.assertEqual(saved[night.FUSED], {"why": why, "at": DAY + 302})  # Its card and the 托管小结 say why it waits.
+        self.assertEqual(night.hint(paint.call_args.args[1]), why)
+
+    def test_an_answer_on_its_way_takes_its_place_in_the_cap(self):
+        self.settings(max_per_topic=1)
+        self.save("a" * 16, status="submitting", response_kind=night.KIND, answered_at=DAY + 200,
+                  answers={"fmt": {"answers": ["CSV（推荐）"]}}, answer_by={"party": "bridge", "channel": "auto"})
+        path, _ = self.save("c" * 16)
+        watcher, ctx = self.watcher()
+        with mock.patch.object(self.app.questions, "paint_question_state"), answers_at(DAY + 300):
+            self.assertEqual(watcher.tick(ctx, now=DAY + 300), [])
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((saved["status"], saved[night.FUSED]["why"]), ("pending", "这次忙碌托管已自动推进 1 次，停下来等你把关"))
+        # The same at the last check, for a look that read the count before that answer was written.
+        stamped = {**saved, **night.stamp(record(), BUSY, DAY)}
+        loaded = butler_settings.load(self.ctx_topic.state_dir)
+        on_way = [json.loads((self.ctx_topic.state_dir / "questions" / f"{'a' * 16}.json").read_text(encoding="utf-8"))]
+        self.assertEqual(night.last_word(stamped, loaded, DAY + 300, None, on_way),
+                         ("这次忙碌托管已自动推进 1 次，停下来等你把关",
+                          {"why": "这次忙碌托管已自动推进 1 次，停下来等你把关", "at": DAY + 300}))
+        self.assertEqual(night.last_word(stamped, loaded, DAY + 300, None, []), ("", None))
 
     def test_the_turn_is_told_while_busy_and_not_once_it_is_over(self):
         from covey.app.turns.runs import Runs

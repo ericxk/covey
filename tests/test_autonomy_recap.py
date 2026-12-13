@@ -153,7 +153,8 @@ class TickTest(QuestionFixture, unittest.TestCase):
         said, views = self.tick(DAY + 7230)
         self.assertEqual((said, len(views)), (recap.SENT, 1))
         view = views[0]
-        self.assertEqual((view["since"], view["until"], view["waiting"], view["fuses"]), (DAY, DAY + 7230, 1, []))
+        # Found over 30 seconds after its end: the stretch ends at its end, nothing went on after it.
+        self.assertEqual((view["since"], view["until"], view["waiting"], view["fuses"]), (DAY, DAY + 7200, 1, []))
         self.assertEqual([(row["pick"], row["level"], row["span"]) for row in view["rows"]],
                          [("全部", "standard", "临时窗「开会 2 小时」")])
         self.assertTrue(view["web"].endswith("/settings/autonomy") or view["web"] == "")
@@ -204,6 +205,35 @@ class TickTest(QuestionFixture, unittest.TestCase):
         write_json(self.state / digest_panel.RECORD, {"last_slot": at(15, 9, 30), "sent_at": at(15, 9, 30) + 5})
         self.assertEqual(self.tick(at(15, 9, 31)), (recap.DIGEST, []))
 
+    def test_a_night_that_ends_at_the_digests_time_found_over_seconds_late_is_said_by_it(self):
+        """托管 and the quiet hours end at 09:30, the morning digest's time; the look that finds it over comes ten seconds
+        later, the digest has gone at 09:30:05 with the same cards: the stretch ends at 09:30, the recap is not sent."""
+        end = at(15, 9, 30)
+        self.on(settings(temp=TempWindow(at(14, 23), end, night.BUSY_LABEL, "standard"), quiet="22:00-09:30"))
+        self.tick(at(14, 23))
+        self.went_on("c" * 16, at(15, 2), label=night.BUSY_LABEL)
+        self.assertEqual(self.tick(end - 20), ("", []))  # Still on, to end at 09:30.
+        self.on(settings(temp=None, quiet="22:00-09:30"))
+        write_json(self.state / digest_panel.RECORD, {"last_slot": end, "sent_at": end + 5})
+        self.assertEqual(self.tick(end + 10), (recap.DIGEST, []))
+        told = json.loads(recap.path(self.state).read_text(encoding="utf-8"))["told"]
+        self.assertEqual([(row["until"], row["how"]) for row in told], [(end, recap.DIGEST)])
+
+    def test_a_stretch_ended_early_or_made_longer_ends_when_it_did(self):
+        self.tick(DAY)  # On, to end at DAY + 7200.
+        self.went_on("c" * 16, DAY + 1800)
+        self.on(settings(temp=None))  # Ended an hour early: the look that finds it over is when.
+        said, views = self.tick(DAY + 3630)
+        self.assertEqual((said, views[0]["until"]), (recap.SENT, DAY + 3630))
+        self.on(settings(temp=TempWindow(DAY + 4000, DAY + 5000, "开会", "standard")))
+        self.tick(DAY + 4000)
+        self.on(settings(temp=TempWindow(DAY + 4000, DAY + 8600, "开会", "standard")))  # Made longer meanwhile.
+        self.tick(DAY + 4500)
+        self.went_on("e" * 16, DAY + 6000, label="开会")  # After the end it first had: the recap lists it.
+        self.on(settings(temp=None))
+        said, views = self.tick(DAY + 8640)
+        self.assertEqual((said, views[0]["until"], len(views[0]["rows"])), (recap.SENT, DAY + 8600, 1))
+
     def test_a_recap_that_names_a_topic_stopped_is_not_left_to_the_digest(self):
         self.on(settings(temp=TempWindow(at(14, 21), at(14, 23), night.BUSY_LABEL, "standard")))
         self.tick(at(14, 21))
@@ -245,7 +275,7 @@ class TickTest(QuestionFixture, unittest.TestCase):
         self.assertEqual(self.tick(DAY + 7230, sent=False)[0], "failed")
         self.assertEqual(self.tick(DAY + 7260, sent=None)[0], "failed")  # No chat to send it to: given back too.
         said, views = self.tick(DAY + 7290)
-        self.assertEqual((said, views[0]["until"]), (recap.SENT, DAY + 7230))
+        self.assertEqual((said, views[0]["until"]), (recap.SENT, DAY + 7200))
         self.on(settings(temp=TempWindow(DAY + 8000, DAY + 9000, night.BUSY_LABEL, "standard")))
         self.tick(DAY + 8000)
         self.went_on("e" * 16, DAY + 8500)
