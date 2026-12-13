@@ -8,7 +8,7 @@ import { ArrowRight, Clock, Columns2, FileText, FolderKanban, LayoutGrid, Search
 import type { SearchResult, SnapshotProject, TopicCatalogRow } from '@shared/api.interface';
 import { searchTerms } from '@shared/search';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { hoverPrefetch, useCatalogStore, useMemoryIndex, useSearchResult, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
+import { hoverPrefetch, useCatalogNumber, useCatalogStore, useMemoryIndex, useSearchResult, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
 import { prefetchTurns } from '@client/src/hooks/use-prefetch';
 import { hoverProject, prefetchProject } from '@client/src/hooks/use-project';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
@@ -176,6 +176,22 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
   }, [effectiveQ, enabled]);
   const { data: found, isFetching } = useSearchResult(enabled ? asked : '');
   const server: SearchResult | null = enabled && asked && asked === effectiveQ ? found ?? null : null;
+  // 只输了一个号（12、T12）而近期快照和已拉的更早话题里都没有它：直接按号问索引，号对上的置顶，不等预热翻到、也不等正文搜索
+  const lookupNumber: number | null = useMemo(() => {
+    const only = searchTerms(asked);
+    const n: number | null = only.length === 1 ? only[0].number : null;
+    if (n === null) return null;
+    if (topics.some((t) => t.kind === 'topic' && t.number === n)) return null;
+    return catalog.some((r: TopicCatalogRow) => r.number === n) ? null : n;
+  }, [asked, topics, catalog]);
+  const numberRows: readonly TopicCatalogRow[] = useCatalogNumber(
+    enabled ? lookupNumber : null,
+    scope === 'all' || scope === 'butler' ? null : scope,
+  );
+  const catalogRows: readonly TopicCatalogRow[] = useMemo(
+    () => (numberRows.length ? [...numberRows, ...catalog] : catalog),
+    [numberRows, catalog],
+  );
   const sections: QuickSection[] = useMemo(() => {
     if (!enabled) return [];
     const mem = memIdx?.on && deferredEffectiveQ && deferredScope === 'all'
@@ -192,10 +208,10 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
       index: searchIndex,
       qKeys,
       apps,
-      catalog,
+      catalog: catalogRows,
       memory: mem.map((m) => ({ code: m.code, title: m.title, kind: KIND_WORD[kindOf(m)], to: m.scope ? hrefIn(m.scope, m.code) : codeHref(m.code) })),
     });
-  }, [enabled, deferredQ, deferredEffectiveQ, deferredScope, topics, projects, hasButler, memIdx, server, now, searchIndex, qKeys, apps, catalog]);
+  }, [enabled, deferredQ, deferredEffectiveQ, deferredScope, topics, projects, hasButler, memIdx, server, now, searchIndex, qKeys, apps, catalogRows]);
   const items: QuickItem[] = useMemo(() => flatItems(sections), [sections]);
   const terms = useMemo(() => searchTerms(deferredEffectiveQ), [deferredEffectiveQ]);
 

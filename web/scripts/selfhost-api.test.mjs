@@ -539,6 +539,27 @@ test('话题索引（v103）：Covey 推 catalog 条目，页面按最后活动�
   const more = await (await api(`/api/catalog?limit=2&before=${encodeURIComponent(page.next)}`, { cookie })).json();
   assert.deepEqual([more.total, more.rows.map((r) => r.key), more.next], [null, ['cat-c'], null]);
   assert.deepEqual((await (await api('/api/catalog?project=p-cat', { cookie })).json()).rows.map((r) => r.key), ['cat-b']);
+  // older=1：只列不在 topics 表的（更早的）。cat-a 也是近期话题（topics 表里有），第一页就从 cat-b 起，total 是更早数、catalog_total 是全部
+  assert.equal((await (await push({ items: [{ type: 'topic', key: 'cat-a', rev: 'ta', ver: 10, data: { title: '话题 1', state: '空闲', number: 1, updated_at: 300 } }] })).json()).upserted, 1);
+  const older = await (await api('/api/catalog?limit=1&older=1', { cookie })).json();
+  assert.deepEqual([older.total, older.catalog_total, older.rows.map((r) => r.key), older.next], [2, 3, ['cat-b'], '200_cat-b']);
+  const older2 = await (await api(`/api/catalog?limit=1&older=1&before=${encodeURIComponent(older.next)}`, { cookie })).json();
+  assert.deepEqual([older2.total, older2.catalog_total, older2.rows.map((r) => r.key), older2.next], [null, null, ['cat-c'], null]);
+  const olderMine = await (await api('/api/catalog?project=p-cat&older=1', { cookie })).json();
+  assert.deepEqual([olderMine.total, olderMine.catalog_total, olderMine.rows.map((r) => r.key)], [1, 1, ['cat-b']]);
+  // 不带 older 的旧调用照旧，第一页多给 catalog_total（和 total 一样）
+  const plain = await (await api('/api/catalog?limit=2', { cookie })).json();
+  assert.deepEqual([plain.total, plain.catalog_total, plain.rows.map((r) => r.key)], [3, 3, ['cat-a', 'cat-b']]);
+  // number=N：按号直查，守 project 和 older 过滤，不分页、不给 catalog_total
+  const byNum = await (await api('/api/catalog?number=3', { cookie })).json();
+  assert.deepEqual([byNum.rows.map((r) => r.key), byNum.next, byNum.total, 'catalog_total' in byNum, byNum.ready], [['cat-c'], null, 1, false, true]);
+  assert.deepEqual((await (await api('/api/catalog?number=1', { cookie })).json()).rows.map((r) => r.key), ['cat-a']);
+  assert.deepEqual((await (await api('/api/catalog?number=1&older=1', { cookie })).json()).rows, [], '近期话题不算更早');
+  assert.deepEqual((await (await api('/api/catalog?number=2&project=p-cat', { cookie })).json()).rows.map((r) => r.key), ['cat-b']);
+  assert.deepEqual((await (await api('/api/catalog?number=2&project=p-other', { cookie })).json()).rows, []);
+  assert.deepEqual((await (await api('/api/catalog?number=99', { cookie })).json()).rows, []);
+  for (const bad of ['number=abc', 'number=0', 'number=1.5', 'older=yes']) assert.equal((await api(`/api/catalog?${bad}`, { cookie })).status, 400, bad);
+  assert.equal((await (await push({ deleted: [{ type: 'topic', key: 'cat-a', ver: 20 }] })).json()).deleted, 1);
   assert.equal((await api('/api/catalog?before=nope', { cookie })).status, 400);
   assert.equal((await api('/api/catalog')).status, 401);
   // 晚到的旧写不盖新写；同 rev 只抬 ver

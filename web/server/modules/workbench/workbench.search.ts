@@ -34,9 +34,15 @@ import { arr, asRows, num, obj, safeJson, str } from './workbench.util';
 
 /** 一轮给人看的正文：用户那一轮是改过的 display（没有就是 body），别的轮次就是 body。先 `|| ''` 见 workbench.snapshot.ts 的说明 */
 const BODY = sql.raw(`(case when u.role = 'owner' then coalesce(nullif(u.data->>'display', ''), u.body) else u.body end || '')`);
-/** 一轮的时刻：结束、开始，都没有就是写进库的时刻 */
-const TURN_AT = sql.raw(`coalesce(case when jsonb_typeof(u.data->'ended_at') = 'number' then (u.data->>'ended_at')::float8 end,
-  case when jsonb_typeof(u.data->'started_at') = 'number' then (u.data->>'started_at')::float8 end, extract(epoch from u._updated_at))`);
+/** 一轮的时刻：结束、开始，都没有就是写进库的时刻。d 是 turnRows 里从 data 一次取出的几个字段 */
+const TURN_AT = sql.raw(`coalesce(case when jsonb_typeof(d.ended_at) = 'number' then (d.ended_at)::float8 end,
+  case when jsonb_typeof(d.started_at) = 'number' then (d.started_at)::float8 end, extract(epoch from u._updated_at))`);
+/**
+ * 一轮 data 里搜索要用的字段，一次取出：Agent 那一轮的 data 带执行过程，常有几 KB、压缩存在 TOAST 里，每读一个字段解一次压缩。
+ * 原先判 merged 一次、算时刻两次，全表每行都解；改成正文先筛，只对中了的行解一次。data 写库时一定是对象（workbench.sync.service.ts）
+ */
+const TURN_FIELDS = sql.raw(`cross join lateral (select r.ended_at, r.started_at, r.merged
+          from jsonb_to_record(u.data) as r(ended_at jsonb, started_at jsonb, merged text) offset 0) d`);
 const KIND = sql.raw(`coalesce(nullif(t.data->>'kind', ''), 'topic')`);
 /** 一个话题最多看几个（话题级的候选）；命中处前面留几个字、一共截几个字 */
 const TOPIC_ROWS = 80;
@@ -190,7 +196,8 @@ export class SearchReads {
         from turns u join topics t on t.key = u.topic_key left join projects p on p.key = t.project_key
         cross join lateral (select lower(${BODY}) as low,
           lower(t.title || ' ' || coalesce(p.title, '') || ' ' || coalesce(t.data->'chat'->>'name', '')) as tlow offset 0) x
-        where ${any(inBody)} and ${all(each)} and (u.data->>'merged') is distinct from 'true'
+        ${TURN_FIELDS}
+        where ${any(inBody)} and ${all(each)} and d.merged is distinct from 'true'
       ), g as (
         select topic_key, count(*)::int as n, max(at) as last from m group by topic_key order by last desc limit ${SEARCH_GROUPS_MOST + 1}
       ), r as (

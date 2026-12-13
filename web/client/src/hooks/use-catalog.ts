@@ -1,8 +1,10 @@
 /**
  * 全部话题索引（GET /api/catalog）的前端共享状态与钩子：
- * - 全局索引仓库（catalogStore）：看板、全部话题页、⌘K、侧栏筛选、正文 T 号转链和标签页恢复共用；
- * - 首份线上快照落地后低优先级预热，自动把所有 T 号并进 topicIndexStore，出错时有限退避重试、切回前台自动续拉；
- * - 专项全量成员钩子（useProjectCatalog）：按 project 拉取该专项全部话题，切专项自动中止旧续载防串行。
+ * - 全局索引仓库（catalogStore）：只拉更早话题（older=1，不在近期快照里的；近期话题快照里都有），看板、全部话题页、⌘K、
+ *   侧栏筛选、正文 T 号转链和标签页恢复共用；第一页就带准确的更早数和索引总数，计数不随翻页变；
+ * - 首份线上快照落地后低优先级预热，自动把所有更早 T 号并进 topicIndexStore，出错时有限退避重试、切回前台自动续拉；
+ * - 专项更早成员钩子（useProjectCatalog）：按 project 拉这个专项的更早话题，切专项自动中止旧续载防串行；
+ * - 按号直查（useCatalogNumber）：⌘K 输纯数字或 T 号时直接问这个号，不等预热。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
@@ -20,9 +22,13 @@ const HEAD_REFRESH_STALE_MS = 60_000;
 export type CatalogWarmupStatus = 'idle' | 'running' | 'complete' | 'abandoned';
 
 export interface CatalogState {
+  /** 已拉到的更早话题行（老服务端不认 older 时也含近期的，用的地方都会按快照去掉近期的） */
   rows: readonly TopicCatalogRow[];
   byKey: ReadonlyMap<string, TopicCatalogRow>;
-  total: number | null;
+  /** 准确的更早话题数（第一页的 total）；老服务端不认 older 时是 null */
+  olderTotal: number | null;
+  /** 索引一共几行（不分近期更早）；还没拿到第一页是 null */
+  allTotal: number | null;
   next: string | null;
   ready: boolean;
   fetched: boolean;
@@ -37,7 +43,8 @@ export interface CatalogState {
 const INITIAL: CatalogState = {
   rows: [],
   byKey: new Map<string, TopicCatalogRow>(),
-  total: null,
+  olderTotal: null,
+  allTotal: null,
   next: null,
   ready: false,
   fetched: false,
@@ -75,11 +82,14 @@ function applyPage(page: TopicCatalogPage, isFirst: boolean): void {
     ? (cur.complete ? null : (cur.rows.length > page.rows.length ? cur.next : page.next))
     : page.next;
   const complete: boolean = page.ready && next === null;
-  const total: number | null = page.total !== null ? page.total : cur.total;
+  // 只有第一页带总数：带 catalog_total 说明服务端认了 older，total 就是准确的更早数；不带是老服务端，total 是索引总数
+  const counted: boolean = page.total !== null;
+  const knowsOlder: boolean = page.catalog_total !== undefined;
   useCatalogStore.setState({
     rows,
     byKey,
-    total,
+    olderTotal: counted ? (knowsOlder ? page.total : null) : cur.olderTotal,
+    allTotal: counted ? (knowsOlder ? (page.catalog_total ?? null) : page.total) : cur.allTotal,
     next,
     ready: page.ready || cur.ready,
     fetched: true,
@@ -103,7 +113,7 @@ export async function ensureCatalogFirstPage(intent: Intent = 'prefetch', force 
   if (!hadData) useCatalogStore.setState({ loading: true, error: false });
   firstPageFlight = (async () => {
     try {
-      const page: TopicCatalogPage = await fetchCatalog({ limit: CATALOG_PAGE_MOST, intent });
+      const page: TopicCatalogPage = await fetchCatalog({ limit: CATALOG_PAGE_MOST, older: true, intent });
       applyPage(page, true);
     } catch {
       useCatalogStore.setState({ loading: false, fetched: true, error: true });
@@ -127,7 +137,7 @@ export async function loadMoreCatalog(limit: number = CATALOG_PAGE_DEFAULT, inte
   useCatalogStore.setState({ loadingMore: true, error: false });
   moreFlight = (async () => {
     try {
-      const page: TopicCatalogPage = await fetchCatalog({ limit, before: cursor, intent });
+      const page: TopicCatalogPage = await fetchCatalog({ limit, before: cursor, older: true, intent });
       applyPage(page, false);
     } catch {
       useCatalogStore.setState({ loadingMore: false, error: true });
@@ -150,7 +160,8 @@ export async function retryCatalog(intent: Intent = 'user'): Promise<void> {
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-/** 低优先级后台预热全部话题索引，供正文 T 号跳转、⌘K、侧栏筛选和标签恢复使用；遇错有限退避重试，重试耗尽记为 abandoned */
+/** 低优先级后台预热全部更早话题，供正文 T 号跳转、⌘K、侧栏筛选和标签恢复使用（每页 200，几百个更早话题两三页拉齐）；
+ *  遇错有限退避重试，重试耗尽记为 abandoned */
 export function startCatalogWarmup(): void {
   if (warmRunning) return;
   if (useCatalogStore.getState().complete) {
@@ -270,8 +281,10 @@ export function useCatalogRow(key: string | null | undefined): TopicCatalogRow |
 }
 
 export interface ProjectCatalogResult {
+  /** 已拉到的这个专项的更早成员行 */
   rows: readonly TopicCatalogRow[];
-  total: number | null;
+  /** 这个专项准确的更早成员数；老服务端不认 older 时是 null */
+  olderTotal: number | null;
   ready: boolean;
   loading: boolean;
   loadingMore: boolean;
@@ -283,7 +296,7 @@ export interface ProjectCatalogResult {
 
 interface ProjectCacheEntry {
   rows: TopicCatalogRow[];
-  total: number | null;
+  olderTotal: number | null;
   next: string | null;
   ready: boolean;
   at: number;
@@ -291,7 +304,7 @@ interface ProjectCacheEntry {
 
 const projectCatalogCache = new Map<string, ProjectCacheEntry>();
 
-/** 单个专项的全部成员索引（GET /api/catalog?project=...），首次拿 200 条并支持继续翻页，切换专项时自动中止旧续载防串行 */
+/** 单个专项的更早成员（GET /api/catalog?project=...&older=1），首次拿 200 条并支持继续翻页，切换专项时自动中止旧续载防串行 */
 export function useProjectCatalog(projectKey: string | null | undefined, enabled = true): ProjectCatalogResult {
   const key: string = projectKey ?? '';
   const activeKeyRef = useRef<string>(key);
@@ -299,7 +312,7 @@ export function useProjectCatalog(projectKey: string | null | undefined, enabled
   const moreCtrlRef = useRef<AbortController | null>(null);
   const cached: ProjectCacheEntry | undefined = key ? projectCatalogCache.get(key) : undefined;
   const [rows, setRows] = useState<TopicCatalogRow[]>(() => cached?.rows ?? []);
-  const [total, setTotal] = useState<number | null>(() => cached?.total ?? null);
+  const [olderTotal, setOlderTotal] = useState<number | null>(() => cached?.olderTotal ?? null);
   const [next, setNext] = useState<string | null>(() => cached?.next ?? null);
   const [ready, setReady] = useState<boolean>(() => cached?.ready ?? false);
   const [loading, setLoading] = useState<boolean>(false);
@@ -315,14 +328,14 @@ export function useProjectCatalog(projectKey: string | null | undefined, enabled
     const hit: ProjectCacheEntry | undefined = projectCatalogCache.get(key);
     if (hit) {
       setRows(hit.rows);
-      setTotal(hit.total);
+      setOlderTotal(hit.olderTotal);
       setNext(hit.next);
       setReady(hit.ready);
       setError(false);
       if (epoch === 0 && Date.now() - hit.at < HEAD_REFRESH_STALE_MS) return undefined;
     } else {
       setRows([]);
-      setTotal(null);
+      setOlderTotal(null);
       setNext(null);
       setReady(false);
     }
@@ -330,21 +343,21 @@ export function useProjectCatalog(projectKey: string | null | undefined, enabled
     const ctrl = new AbortController();
     setLoading(!hit);
     setError(false);
-    void fetchCatalog({ project: reqKey, limit: CATALOG_PAGE_MOST, intent: 'user', signal: ctrl.signal })
+    void fetchCatalog({ project: reqKey, limit: CATALOG_PAGE_MOST, older: true, intent: 'user', signal: ctrl.signal })
       .then((page: TopicCatalogPage) => {
         if (ctrl.signal.aborted || activeKeyRef.current !== reqKey) return;
         if (page.rows.length > 0) mergeCatalogTopicIndex(page.rows);
         const merged: TopicCatalogRow[] = hit ? mergeCatalogRows(hit.rows, page.rows) : page.rows;
         const entry: ProjectCacheEntry = {
           rows: merged,
-          total: page.total,
+          olderTotal: page.catalog_total !== undefined ? page.total : null,
           next: hit && hit.rows.length > page.rows.length ? hit.next : page.next,
           ready: page.ready,
           at: Date.now(),
         };
         projectCatalogCache.set(reqKey, entry);
         setRows(entry.rows);
-        setTotal(entry.total);
+        setOlderTotal(entry.olderTotal);
         setNext(entry.next);
         setReady(entry.ready);
         setLoading(false);
@@ -370,7 +383,7 @@ export function useProjectCatalog(projectKey: string | null | undefined, enabled
     moreCtrlRef.current = ctrl;
     setLoadingMore(true);
     setError(false);
-    void fetchCatalog({ project: reqKey, limit: CATALOG_PAGE_DEFAULT, before: cursor, intent: 'user', signal: ctrl.signal })
+    void fetchCatalog({ project: reqKey, limit: CATALOG_PAGE_DEFAULT, before: cursor, older: true, intent: 'user', signal: ctrl.signal })
       .then((page: TopicCatalogPage) => {
         if (ctrl.signal.aborted || activeKeyRef.current !== reqKey) return;
         if (page.rows.length > 0) mergeCatalogTopicIndex(page.rows);
@@ -380,7 +393,7 @@ export function useProjectCatalog(projectKey: string | null | undefined, enabled
           const cur: ProjectCacheEntry | undefined = projectCatalogCache.get(reqKey);
           projectCatalogCache.set(reqKey, {
             rows: merged,
-            total: cur?.total ?? page.total,
+            olderTotal: cur ? cur.olderTotal : null,
             next: page.next,
             ready: page.ready || Boolean(cur?.ready),
             at: Date.now(),
@@ -403,7 +416,7 @@ export function useProjectCatalog(projectKey: string | null | undefined, enabled
 
   return {
     rows,
-    total,
+    olderTotal,
     ready,
     loading,
     loadingMore,
@@ -412,4 +425,45 @@ export function useProjectCatalog(projectKey: string | null | undefined, enabled
     loadMore,
     retry,
   };
+}
+
+interface NumberHit {
+  rows: readonly TopicCatalogRow[];
+  at: number;
+}
+
+const NO_ROWS: readonly TopicCatalogRow[] = [];
+/** 按号直查过的结果，键是 `号|专项`；同一个号 HEAD_REFRESH_STALE_MS 内不重查 */
+const numberHits = new Map<string, NumberHit>();
+
+/**
+ * 按号直查索引（GET /api/catalog?number=N，带 project 时只查这个专项的）：⌘K 输纯数字或 T 号、近期快照和已拉的更早话题里
+ * 都没有这个号时用，不等后台预热翻到它。n 为 null 不查；查到的行顺手并进 T 号小表
+ */
+export function useCatalogNumber(n: number | null, project: string | null): readonly TopicCatalogRow[] {
+  const cacheKey: string = n === null ? '' : `${n}|${project ?? ''}`;
+  const [rows, setRows] = useState<readonly TopicCatalogRow[]>(() => numberHits.get(cacheKey)?.rows ?? NO_ROWS);
+  useEffect(() => {
+    if (n === null) {
+      setRows(NO_ROWS);
+      return undefined;
+    }
+    const hit: NumberHit | undefined = numberHits.get(cacheKey);
+    setRows(hit ? hit.rows : NO_ROWS);
+    if (hit && Date.now() - hit.at < HEAD_REFRESH_STALE_MS) return undefined;
+    const ctrl = new AbortController();
+    fetchCatalog({ number: n, project, limit: CATALOG_PAGE_DEFAULT, intent: 'user', signal: ctrl.signal })
+      .then((page: TopicCatalogPage) => {
+        if (ctrl.signal.aborted) return;
+        // 老服务端不认 number，回的是普通第一页：只留号对上的
+        const found: TopicCatalogRow[] = page.rows.filter((r: TopicCatalogRow) => r.number === n);
+        if (found.length > 0) mergeCatalogTopicIndex(found);
+        numberHits.set(cacheKey, { rows: found, at: Date.now() });
+        setRows(found);
+      })
+      // 没查成不记缓存，下次再输这个号重查；这次 ⌘K 照旧用本地和服务端搜索的结果
+      .catch(() => undefined);
+    return () => ctrl.abort();
+  }, [cacheKey, n, project]);
+  return rows;
 }

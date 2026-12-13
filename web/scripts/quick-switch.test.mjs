@@ -500,3 +500,21 @@ test('纯数字精确编号（如“12”）在大量更早文本命中下仍优
   assert.ok(topicSec2);
   assert.equal(topicSec2.items[0].id, 't:old_12', '本地全量索引中的精确 T12 必须排在第一位');
 });
+
+test('按号直查（/api/catalog?number=N）回的那一行：服务端搜索还没回、预热也没翻到时，输“12”或“T12”都把 T12 置顶', () => {
+  const recent = Array.from({ length: 30 }, (_, i) => topic(`r${i}`, 2200 + i, `12-13全员版本巡检 ${i}`, { updated_at: 1000 + i }));
+  const numberHit = { key: 'old_12', number: 12, title: '早期三栏重构方案', project_key: null, essence: '', at: 100_000, chat: '' };
+  for (const q of ['12', 'T12', 't12']) {
+    const secs = quickSections({
+      q, scope: 'all', topics: recent, projects: [], hasButler: true, memory: [], server: null, now: 999_999, catalog: [numberHit],
+    });
+    const topicSec = secs.find((s) => s.key === 'topics');
+    assert.ok(topicSec, q);
+    assert.equal(topicSec.items[0].id, 't:old_12', `输“${q}”时 T12 排第一`);
+  }
+  // 组件接线：只有一个号、近期和已拉更早里都没有时才按号直查，结果并进 ⌘K 的索引行
+  const qs = src('QuickSwitch.tsx');
+  assert.match(qs, /const n: number \| null = only\.length === 1 \? only\[0\]\.number : null;/u);
+  assert.match(qs, /useCatalogNumber\(\s*enabled \? lookupNumber : null,/u);
+  assert.match(qs, /catalog: catalogRows,/u);
+});

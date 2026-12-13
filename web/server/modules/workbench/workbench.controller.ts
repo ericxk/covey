@@ -326,7 +326,10 @@ export class WorkbenchController {
     return respond<ReportResponse>(req, res, () => this.svc.report(key), { etag: true });
   }
 
-  /** v103：话题索引（全部话题）的一页：最后活动新的在前，limit 1..CATALOG_PAGE_MOST，before 是上一页的 next，project 只列这个专项的 */
+  /**
+   * v103：话题索引（全部话题）的一页：最后活动新的在前，limit 1..CATALOG_PAGE_MOST，before 是上一页的 next，project 只列这个专项的；
+   * older=1 只列不在近期话题里的更早行（第一页的 total 是更早数），number=N 按号直查（不分页）。两个都是可选的，不带照旧
+   */
   @Get('catalog')
   catalog(
     @Req() req: Request,
@@ -334,12 +337,23 @@ export class WorkbenchController {
     @Query('limit') limit?: string,
     @Query('before') before?: string,
     @Query('project') project?: string,
+    @Query('older') older?: string,
+    @Query('number') number?: string,
   ): Promise<void> {
     mustBeOwner(req);
     const cursor = before === undefined || before === '' ? null : catalogCursor(String(before));
     if (before !== undefined && before !== '' && !cursor) throw new BadRequestException('before 要是上一页给的 next');
     if (project !== undefined && (typeof project !== 'string' || project.length > 128)) throw new BadRequestException('project 不对');
-    const page = { limit: intParam(limit, 1, CATALOG_PAGE_MOST) ?? CATALOG_PAGE_DEFAULT, before: cursor, project: project || null };
+    if (older !== undefined && !['', '0', '1'].includes(String(older))) throw new BadRequestException('older 只能是 1 或 0');
+    const exact: number | null = intParam(number, 1, 999_999); // 话题号最多 6 位，同 shared/search.ts 的拆词
+    if (number !== undefined && number !== '' && exact === null) throw new BadRequestException('number 要是话题号（正整数）');
+    const page = {
+      limit: intParam(limit, 1, CATALOG_PAGE_MOST) ?? CATALOG_PAGE_DEFAULT,
+      before: exact === null ? cursor : null,
+      project: project || null,
+      older: older === '1',
+      number: exact,
+    };
     return respond<TopicCatalogPage>(req, res, () => this.svc.catalog(page));
   }
 

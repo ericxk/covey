@@ -2109,12 +2109,15 @@ export interface TopicCatalogRow {
   chat: string;
 }
 /** GET /api/catalog（v103）：话题索引按最后活动新的在前分页。next 是下一页的游标（原样放进 before），没有下一页是 null；
- *  total 只有第一页（不带 before）给：一共几行（带 project 时是这个专项的）；ready 为假是网页库里还没有 topic_catalog 表
- *  （妙搭还没跑这次的迁移），这时 rows 为空、total 为 null */
+ *  total 只有第一页（不带 before）给：一共几行（带 project 时是这个专项的；带 older=1 时只数不在近期话题里的更早行）；
+ *  catalog_total 也只有第一页给：不分近期更早一共几行（老服务端没有这个字段：页面据此知道 older=1 没被认，total 不是更早数）；
+ *  带 number=N 是按号直查：rows 是这个号的行，next 为 null、total 是行数，不给 catalog_total。
+ *  ready 为假是网页库里还没有 topic_catalog 表（妙搭还没跑这次的迁移），这时 rows 为空、total 为 null */
 export interface TopicCatalogPage {
   rows: TopicCatalogRow[];
   next: string | null;
   total: number | null;
+  catalog_total?: number | null;
   ready: boolean;
 }
 export const CATALOG_PAGE_DEFAULT = 50;

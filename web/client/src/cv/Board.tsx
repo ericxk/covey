@@ -892,9 +892,10 @@ const Board: React.FC = () => {
   const verifiedLedger = ledgerQuery.isError ? null : ledgerOf(ledgerQuery.data);
   const allTopicsTotal: number = computeAllTopicsTotal({
     catalogReady: catalog.ready,
-    catalogTotal: catalog.total,
+    olderTotal: catalog.olderTotal,
+    catalogTotal: catalog.allTotal,
     catalogComplete: catalog.complete,
-    catalogByKey: catalog.byKey,
+    catalogRows: catalog.rows,
     snapTopicKeys: topics.map((t: SnapshotTopic) => t.key),
     ledger: verifiedLedger,
   });

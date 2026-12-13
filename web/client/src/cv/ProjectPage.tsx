@@ -536,8 +536,8 @@ const ProjectPage: React.FC = () => {
     [snap, rawProj],
   );
   const projCounts = useMemo(
-    () => computeProjectTopicCounts(ownTopicsMemo, projCatalog.rows, projCatalog.total, projCatalog.ready, projCatalog.hasMore),
-    [ownTopicsMemo, projCatalog.rows, projCatalog.total, projCatalog.ready, projCatalog.hasMore],
+    () => computeProjectTopicCounts(ownTopicsMemo, projCatalog.rows, projCatalog.olderTotal, projCatalog.hasMore),
+    [ownTopicsMemo, projCatalog.rows, projCatalog.olderTotal, projCatalog.hasMore],
   );
   useEffect(() => {
     if (!desktop || !pageEl) {

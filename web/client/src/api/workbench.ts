@@ -417,6 +417,10 @@ export interface FetchCatalogOpts extends ReqOpts {
   limit?: number;
   before?: string | null;
   project?: string | null;
+  /** 只要不在近期快照里的更早话题（第一页的 total 是更早数） */
+  older?: boolean;
+  /** 按号直查这个号的行 */
+  number?: number | null;
 }
 
 const EMPTY_CATALOG: TopicCatalogPage = { rows: [], next: null, total: null, ready: false };
@@ -427,6 +431,8 @@ export async function fetchCatalog(o: FetchCatalogOpts = {}): Promise<TopicCatal
   if (o.limit && o.limit > 0) params.limit = o.limit;
   if (o.before) params.before = o.before;
   if (o.project) params.project = o.project;
+  if (o.older) params.older = 1;
+  if (o.number) params.number = o.number;
   try {
     const res = await axiosForBackend({
       url: '/api/catalog',
@@ -439,10 +445,13 @@ export async function fetchCatalog(o: FetchCatalogOpts = {}): Promise<TopicCatal
     throwIfHttpError(res);
     const d = res.data as Partial<TopicCatalogPage> | null | undefined;
     if (!d || typeof d !== 'object' || !Array.isArray(d.rows)) return EMPTY_CATALOG;
+    const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
     return {
       rows: d.rows,
       next: typeof d.next === 'string' && d.next ? d.next : null,
-      total: typeof d.total === 'number' && Number.isFinite(d.total) ? d.total : null,
+      total: finite(d.total) ? d.total : null,
+      // 老服务端不认 older、不回 catalog_total：留空，调用方据此知道 total 不是更早数
+      ...(finite(d.catalog_total) ? { catalog_total: d.catalog_total } : {}),
       ready: d.ready === true,
     };
   } catch (err: unknown) {

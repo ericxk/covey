@@ -79,26 +79,52 @@ export function matchCatalogTopics(
   return opts.limit && opts.limit > 0 ? hits.slice(0, opts.limit) : hits;
 }
 
+/**
+ * 更早话题有几个。olderTotal 是服务端按 older=1 数的准确更早数（不在近期话题里的索引行），老服务端不给时是 null；
+ * loaded 是已加载的索引行，snapKeys 是近期快照里的话题：已加载行里其实在近期快照的（同步时差）从准确数里扣掉，
+ * 拉齐了就只数已加载的更早行；不知道准确数时也只数已加载的，不把没翻到的行当成更早
+ */
+export function countOlder(
+  loaded: readonly TopicCatalogRow[],
+  snapKeys: ReadonlySet<string>,
+  olderTotal: number | null,
+  complete: boolean,
+): number {
+  const older: number = olderCatalogRows(loaded, snapKeys).length;
+  if (complete || olderTotal === null) return older;
+  return Math.max(older, olderTotal - (loaded.length - older));
+}
+
 export interface AllTopicsTotalInput {
   catalogReady: boolean;
+  /** 准确的更早话题数（older=1 第一页的 total）；老服务端不给时是 null */
+  olderTotal: number | null;
+  /** 索引一共几行（catalog_total）；不知道是 null */
   catalogTotal: number | null;
   catalogComplete: boolean;
-  catalogByKey: ReadonlyMap<string, TopicCatalogRow>;
+  /** 已加载的更早索引行 */
+  catalogRows: readonly TopicCatalogRow[];
   snapTopicKeys: readonly string[];
   ledger: TopicLedger | null;
 }
 
 /** 全部话题统一总数口径（看板右上角与全部话题页头共用）：
- *  1. 索引已就绪且全部拉齐时，取「索引行数 + 快照里尚未进索引的新话题数」；
- *  2. 索引就绪但尚未拉全时，取 max(catalogTotal, 快照话题数)；
+ *  1. 索引就绪且知道准确更早数时，取「近期快照话题数 + 更早话题数」（第一页就准，不随翻页变）；
+ *  2. 老服务端（不给更早数）时，拉齐后取「索引行数 + 快照里尚未进索引的新话题数」，没拉齐取 max(索引行数, 快照话题数)；
  *  3. 索引未就绪时，退回总账（看板 + 历史 + 编号前）与快照话题数的较大值。 */
 export function computeAllTopicsTotal(input: AllTopicsTotalInput): number {
   const snapCount: number = input.snapTopicKeys.length;
+  if (input.catalogReady && input.olderTotal !== null) {
+    const snapKeys = new Set<string>(input.snapTopicKeys);
+    const older: number = countOlder(input.catalogRows, snapKeys, input.olderTotal, input.catalogComplete);
+    return Math.max(input.catalogTotal ?? 0, snapCount + older);
+  }
   if (input.catalogReady && input.catalogTotal !== null) {
     if (input.catalogComplete) {
+      const keys = new Set<string>(input.catalogRows.map((r: TopicCatalogRow) => r.key));
       let extra = 0;
-      for (const k of input.snapTopicKeys) if (!input.catalogByKey.has(k)) extra += 1;
-      return Math.max(input.catalogTotal, input.catalogByKey.size + extra);
+      for (const k of input.snapTopicKeys) if (!keys.has(k)) extra += 1;
+      return Math.max(input.catalogTotal, keys.size + extra);
     }
     return Math.max(input.catalogTotal, snapCount);
   }
@@ -112,30 +138,21 @@ export function computeAllTopicsTotal(input: AllTopicsTotalInput): number {
 export interface ProjectTopicCounts {
   /** 近期快照外的更早成员（当前已加载页） */
   olderRows: TopicCatalogRow[];
-  /** 更早成员总数（含未翻到的后续页） */
+  /** 更早成员总数：服务端给的准确数（含未翻到的后续页）；不知道时只数已加载的 */
   olderTotal: number;
   /** 全部成员总数（近期成员 + 更早成员，不重复计数也不漏未跑过任务的新话题） */
   allTotal: number;
 }
 
-/** 计算某个专项的近期成员、更早成员与全部成员数 */
+/** 计算某个专项的近期成员、更早成员与全部成员数；catalogRows 是这个专项 older=1 拉到的索引行，olderTotal 是它第一页的准确更早数 */
 export function computeProjectTopicCounts(
   recentTopics: readonly SnapshotTopic[],
   catalogRows: readonly TopicCatalogRow[],
-  catalogTotal: number | null,
-  catalogReady: boolean,
+  olderTotal: number | null,
   hasMore: boolean,
 ): ProjectTopicCounts {
   const snapKeys = new Set<string>(recentTopics.map((t: SnapshotTopic) => t.key));
   const olderRows: TopicCatalogRow[] = olderCatalogRows(catalogRows, snapKeys);
-  if (!catalogReady || catalogTotal === null) {
-    return { olderRows, olderTotal: olderRows.length, allTotal: recentTopics.length + olderRows.length };
-  }
-  const unloadedOlder: number = hasMore ? Math.max(0, catalogTotal - catalogRows.length) : 0;
-  const olderTotal: number = olderRows.length + unloadedOlder;
-  return {
-    olderRows,
-    olderTotal,
-    allTotal: recentTopics.length + olderTotal,
-  };
+  const older: number = countOlder(catalogRows, snapKeys, olderTotal, !hasMore);
+  return { olderRows, olderTotal: older, allTotal: recentTopics.length + older };
 }

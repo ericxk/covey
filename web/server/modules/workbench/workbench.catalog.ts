@@ -1,6 +1,9 @@
 /**
- * 话题索引（v103，topic_catalog 表，Covey 推的 catalog 条目）的读：按最后活动时间分页列出全部话题（可按专项筛），
- * 和搜索里“网页上没有对话的老话题”那一组（workbench.search.ts）。门面类 workbench.query.service.ts 转过来。
+ * 话题索引（v103，topic_catalog 表，Covey 推的 catalog 条目）的读：按最后活动时间分页列出全部话题（可按专项筛、可只列更早的），
+ * 按号直查，和搜索里“网页上没有对话的老话题”那一组（workbench.search.ts）。门面类 workbench.query.service.ts 转过来。
+ *
+ * “更早”的话题是索引里不在 topics 表的行（近期话题都在 topics 表、跟快照走）。页面翻更早段时带 older：第一页就是更早的，
+ * 不用先翻过前面近两千个近期话题，第一页的 total 就是准确的更早数。
  *
  * 表还没建（妙搭要跑 migrations/20261213-topic-catalog.sql；自托管启动时自己建）：列表回 ready=false，搜索回 null
  * 让调用方退回读历史话题目录（旧 Covey 推的 settings 条目 topic_archive）；表在但还一行都没有（Covey 还没推过）搜索也回 null。
@@ -24,7 +27,14 @@ export interface CatalogPageOptions {
   limit: number;
   before: CatalogCursor | null;
   project: string | null;
+  /** 只列不在 topics 表的（更早的）：total 是更早的行数，catalog_total 是不分近期更早的行数 */
+  older: boolean;
+  /** 按号直查：只回这个号的行（最多 limit 行），不分页 */
+  number: number | null;
 }
+
+/** 不在 topics 表的索引行（更早的话题）；topics.key 是主键，逐行查一次索引 */
+const OLDER: SQL = sql`not exists (select 1 from topics t where t.key = c.key)`;
 
 const CURSOR_RE = /^(\d{1,12}(?:\.\d{1,9})?)_([^\s_][^\s]{0,127})$/u;
 
@@ -67,24 +77,39 @@ export class CatalogReads {
     this.db = db;
   }
 
-  /** 一页：最后活动新的在前，同一时刻按 key 倒序（游标唯一）；多取一行看有没有下一页 */
+  /**
+   * 一页：最后活动新的在前，同一时刻按 key 倒序（游标唯一）；多取一行看有没有下一页。第一页（不带 before）给 total 和 catalog_total：
+   * 带 older 时 total 是更早的行数，不带时两个一样；带 project 都只数这个专项的。带 number 时按号直查，不分页、不给 catalog_total
+   */
   async page(opts: CatalogPageOptions): Promise<TopicCatalogPage> {
     const empty: TopicCatalogPage = { rows: [], next: null, total: null, ready: false };
     if (this.skipped()) return empty;
     const whereOf = (parts: SQL[]): SQL => (parts.length ? sql`where ${sql.join(parts, sql` and `)}` : sql``);
-    const mine: SQL[] = opts.project ? [sql`project_key = ${opts.project}`] : [];
-    const after: SQL[] = opts.before ? [sql`(at, key) < (${opts.before.at}::float8, ${opts.before.key})`] : [];
+    const scope: SQL[] = opts.project ? [sql`c.project_key = ${opts.project}`] : [];
+    const mine: SQL[] = opts.older ? [...scope, OLDER] : scope;
+    const cols: SQL = sql`c.key, c.number, c.title, c.project_key, c.essence, c.at, c.chat`;
     try {
-      const rows: CatalogDbRow[] = asRows<CatalogDbRow>(await this.db.execute(sql`select key, number, title, project_key, essence, at, chat
-        from topic_catalog ${whereOf([...mine, ...after])} order by at desc, key desc limit ${opts.limit + 1}`));
-      const total: number | null = opts.before
-        ? null
-        : num(asRows<{ n: number }>(await this.db.execute(sql`select count(*)::int as n from topic_catalog ${whereOf(mine)}`))[0]?.n);
+      if (opts.number !== null) {
+        const hits: CatalogDbRow[] = asRows<CatalogDbRow>(await this.db.execute(sql`select ${cols}
+          from topic_catalog c ${whereOf([sql`c.number = ${opts.number}`, ...mine])} order by c.at desc, c.key desc limit ${opts.limit}`));
+        if (hits.length) this.filled = true;
+        return { rows: hits.map(rowOf), next: null, total: hits.length, ready: true };
+      }
+      const after: SQL[] = opts.before ? [sql`(c.at, c.key) < (${opts.before.at}::float8, ${opts.before.key})`] : [];
+      const rows: CatalogDbRow[] = asRows<CatalogDbRow>(await this.db.execute(sql`select ${cols}
+        from topic_catalog c ${whereOf([...mine, ...after])} order by c.at desc, c.key desc limit ${opts.limit + 1}`));
       const more: boolean = rows.length > opts.limit;
       const page: TopicCatalogRow[] = rows.slice(0, opts.limit).map(rowOf);
       const last: TopicCatalogRow | undefined = page[page.length - 1];
       if (page.length) this.filled = true;
-      return { rows: page, next: more && last ? `${last.at}_${last.key}` : null, total, ready: true };
+      const next: string | null = more && last ? `${last.at}_${last.key}` : null;
+      if (opts.before) return { rows: page, next, total: null, catalog_total: null, ready: true };
+      const olderCount: SQL = opts.older ? sql`, count(*) filter (where ${OLDER})::int as older` : sql``;
+      const counts = asRows<{ n: number; older?: number }>(
+        await this.db.execute(sql`select count(*)::int as n${olderCount} from topic_catalog c ${whereOf(scope)}`),
+      )[0];
+      const all: number = num(counts?.n);
+      return { rows: page, next, total: opts.older ? num(counts?.older) : all, catalog_total: all, ready: true };
     } catch (e) {
       if (!missingTable(e)) throw e;
       this.markMissing();
@@ -105,8 +130,11 @@ export class CatalogReads {
       return t.number !== null ? sql`(c.number = ${t.number} or ${text})` : text;
     });
     const numbers: number[] = terms.flatMap((t: SearchTerm) => (t.number !== null ? [t.number] : []));
-    // 号对上的排前面；没有像号的词就不加这一项（Postgres 不认 order by 一个常量）
-    const exact: SQL = numbers.length ? sql`(c.number in (${sql.join(numbers.map((n: number) => sql`${n}`), sql`, `)})) desc, ` : sql``;
+    // 号对上的排前面；没有像号的词就不加这一项（Postgres 不认 order by 一个常量）。没号的行这一项是 null，desc 会把 null 排最前，
+    // 当成“没对上”：不然标题里带“12”的没号老话题会排到 T12 前面
+    const exact: SQL = numbers.length
+      ? sql`coalesce(c.number in (${sql.join(numbers.map((n: number) => sql`${n}`), sql`, `)}), false) desc, `
+      : sql``;
     try {
       const rows = asRows<{ key: string; number: number | null; title: string; project: string | null; essence: string; at: number }>(
         await this.db.execute(sql`select c.key, c.number, c.title, p.title as project, c.essence, c.at

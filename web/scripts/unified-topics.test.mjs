@@ -15,6 +15,7 @@ import {
 import {
   computeAllTopicsTotal,
   computeProjectTopicCounts,
+  countOlder,
   matchCatalogTopics,
   mergeCatalogRows,
   olderCatalogRows,
@@ -100,14 +101,27 @@ test('catalogData：分页合并去重、过滤更早行、多条件检索、全
     [],
   );
 
-  // 全站总数：索引完整时加上快照里尚未进索引的新话题
-  const byKey = new Map(merged.map((r) => [r.key, r]));
+  // 全站总数（老服务端不给更早数）：索引完整时加上快照里尚未进索引的新话题
   assert.equal(
     computeAllTopicsTotal({
       catalogReady: true,
+      olderTotal: null,
       catalogTotal: 4,
       catalogComplete: true,
-      catalogByKey: byKey,
+      catalogRows: merged,
+      snapTopicKeys: ['k3', 'brand-new'],
+      ledger: null,
+    }),
+    5,
+  );
+  // 知道准确更早数时：近期快照话题数 + 更早数，第一页就准（只拉到 1 行更早也一样）
+  assert.equal(
+    computeAllTopicsTotal({
+      catalogReady: true,
+      olderTotal: 3,
+      catalogTotal: 4,
+      catalogComplete: false,
+      catalogRows: [merged[1]],
       snapTopicKeys: ['k3', 'brand-new'],
       ledger: null,
     }),
@@ -117,9 +131,10 @@ test('catalogData：分页合并去重、过滤更早行、多条件检索、全
   assert.equal(
     computeAllTopicsTotal({
       catalogReady: false,
+      olderTotal: null,
       catalogTotal: null,
       catalogComplete: false,
-      catalogByKey: new Map(),
+      catalogRows: [],
       snapTopicKeys: ['k3'],
       ledger: {
         latest: 100,
@@ -131,19 +146,51 @@ test('catalogData：分页合并去重、过滤更早行、多条件检索、全
     94,
   );
 
-  // 专项总数：2 个近期（其中 1 个是还没跑任务的空话题不在 catalog）+ 3 个已加载更早 + 5 个未翻到的更早 = 10
+  // 专项总数：2 个近期（其中 1 个是还没跑任务的空话题）+ 服务端准确更早 8 个（已加载 3 个，另有 1 行同步时差还在近期里）= 10
   const recent = [{ key: 'r1' }, { key: 'r-empty' }];
   const projCat = [row('r1', 30, '近1'), row('o1', 11, '老1'), row('o2', 12, '老2'), row('o3', 13, '老3')];
-  const counts = computeProjectTopicCounts(recent, projCat, 9, true, true);
+  const counts = computeProjectTopicCounts(recent, projCat, 9, true);
   assert.equal(counts.olderRows.length, 3);
   assert.equal(counts.olderTotal, 8);
   assert.equal(counts.allTotal, 10);
+  // 老服务端不给更早数：只数已加载的更早行，不把没翻到的当成更早
+  assert.deepEqual(
+    [computeProjectTopicCounts(recent, projCat, null, true).olderTotal, computeProjectTopicCounts(recent, projCat, null, true).allTotal],
+    [3, 5],
+  );
+  // 拉齐后按已加载的更早行数
+  assert.equal(computeProjectTopicCounts(recent, projCat, 9, false).olderTotal, 3);
 
   // catalogRowToListRow 生成干净直达链接，不带 ?fetch=1
   const listRow = catalogRowToListRow(page2[0], projectTitles);
   assert.equal(listRow.to, '/topics/k2');
   assert.equal(listRow.older, true);
   assert.equal(listRow.sub, '产品打磨 · 超时重试');
+});
+
+test('真数据比例：456 近期 + 0 更早的大专项四处稳显示 456，全站 1,950 近期 + 364 更早第一页就是 2,314，翻页不变', () => {
+  const recent = Array.from({ length: 456 }, (_, i) => ({ key: `cov-${i}` }));
+  // 服务端 older=1：这个专项没有更早成员，第一页 0 行、total 0、没有下一页
+  const cov = computeProjectTopicCounts(recent, [], 0, false);
+  assert.deepEqual([cov.olderTotal, cov.allTotal, cov.olderRows.length], [0, 456, 0]);
+
+  const snapKeys = Array.from({ length: 1950 }, (_, i) => `r-${i}`);
+  const olderRow = (i) => ({ key: `o-${i}`, number: i + 1, title: `更早 ${i}`, project_key: null, essence: '', at: 1000 - i, chat: '' });
+  const first = Array.from({ length: 200 }, (_, i) => olderRow(i));
+  const all = Array.from({ length: 364 }, (_, i) => olderRow(i));
+  const totalOf = (rows, complete) => computeAllTopicsTotal({
+    catalogReady: true,
+    olderTotal: 364,
+    catalogTotal: 2314,
+    catalogComplete: complete,
+    catalogRows: rows,
+    snapTopicKeys: snapKeys,
+    ledger: null,
+  });
+  assert.equal(totalOf(first, false), 2314, '第一页就是准确总数');
+  assert.equal(totalOf(all, true), 2314, '拉齐后不变');
+  assert.equal(countOlder(first, new Set(snapKeys), 364, false), 364, '「更早 N」第一页就是 364，不随翻页往下掉');
+  assert.equal(countOlder(all, new Set(snapKeys), 364, true), 364);
 });
 
 test('olderBannerState：网页未包含更早对话时返回 capped，仅真到头且出现过续载条才返回 end', () => {
@@ -262,7 +309,8 @@ test('loadMoreCatalog 与后台预热并发撞车时合流等待在途请求，�
     useCatalogStore.setState({
       rows: [],
       byKey: new Map(),
-      total: null,
+      olderTotal: null,
+      allTotal: null,
       next: null,
       ready: false,
       fetched: false,
@@ -301,6 +349,67 @@ test('loadMoreCatalog 与后台预热并发撞车时合流等待在途请求，�
     assert.equal(finalState.warmupStatus, 'complete');
     assert.equal(finalState.rows.length, 3);
     assert.equal(calls, 3, '三页数据总共只发 3 次请求，无重复空打');
+  } finally {
+    hooks.deregister();
+    delete globalThis.__TEST_AXIOS_BACKEND__;
+    clearCatalogTopicIndex();
+  }
+});
+
+test('全局索引只拉更早（older=1）：第一页带准确更早数与索引总数，364 个更早两页拉齐；老服务端不回 catalog_total 时不把 total 当更早数', async () => {
+  const mockSpec = 'mock:axios-for-backend-older';
+  let mockHandler = null;
+  globalThis.__TEST_AXIOS_BACKEND__ = (cfg) => mockHandler(cfg);
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '@lark-apaas/client-toolkit/utils/getAxiosForBackend') return { url: mockSpec, shortCircuit: true };
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === mockSpec) {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: 'export const axiosForBackend = Object.assign((cfg) => globalThis.__TEST_AXIOS_BACKEND__(cfg), { getUri: (c) => c.url });',
+        };
+      }
+      return nextLoad(url, context);
+    },
+  });
+  const { ensureCatalogFirstPage, startCatalogWarmup, useCatalogStore } = await import('../client/src/hooks/use-catalog.ts');
+  const reset = () => useCatalogStore.setState({
+    rows: [], byKey: new Map(), olderTotal: null, allTotal: null, next: null, ready: false, fetched: false, complete: false,
+    warmupStatus: 'idle', loading: false, loadingMore: false, error: false, fetchedAt: 0,
+  });
+  const olderRow = (i) => ({ key: `o-${i}`, number: i + 1, title: `更早 ${i}`, project_key: null, essence: '', at: 10_000 - i, chat: '' });
+  const asked = [];
+  try {
+    mockHandler = async (config) => {
+      asked.push({ ...config.params });
+      const data = config.params?.before
+        ? { rows: Array.from({ length: 164 }, (_, i) => olderRow(200 + i)), next: null, total: null, catalog_total: null, ready: true }
+        : { rows: Array.from({ length: 200 }, (_, i) => olderRow(i)), next: 'c1', total: 364, catalog_total: 2314, ready: true };
+      return { status: 200, statusText: 'OK', headers: {}, config, data };
+    };
+    clearCatalogTopicIndex();
+    reset();
+    startCatalogWarmup();
+    for (let i = 0; i < 80 && !useCatalogStore.getState().complete; i += 1) await new Promise((r) => setTimeout(r, 25));
+    const st = useCatalogStore.getState();
+    assert.deepEqual([st.complete, st.rows.length, st.olderTotal, st.allTotal], [true, 364, 364, 2314]);
+    assert.equal(asked.length, 2, '364 个更早话题两页拉齐');
+    assert.ok(asked.every((p) => p.older === 1), '首页和续页都带 older=1');
+    assert.equal(useTopicIndexStore.getState().byNumber.get(300), 'o-299', '更早 T 号并进小表');
+
+    // 老服务端不认 older：回全部行、total 是索引总数、没有 catalog_total
+    mockHandler = async (config) => ({
+      status: 200, statusText: 'OK', headers: {}, config,
+      data: { rows: [olderRow(0)], next: 'c1', total: 2314, ready: true },
+    });
+    reset();
+    await ensureCatalogFirstPage('user', true);
+    const legacy = useCatalogStore.getState();
+    assert.deepEqual([legacy.olderTotal, legacy.allTotal], [null, 2314]);
   } finally {
     hooks.deregister();
     delete globalThis.__TEST_AXIOS_BACKEND__;

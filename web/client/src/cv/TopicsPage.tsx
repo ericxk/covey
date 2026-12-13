@@ -16,7 +16,7 @@ import {
   useSnapshotLive,
   useTidy,
 } from '@client/src/hooks/use-workbench';
-import { computeAllTopicsTotal, matchCatalogTopics, olderCatalogRows } from '@client/src/data/catalogData';
+import { computeAllTopicsTotal, countOlder, matchCatalogTopics, olderCatalogRows } from '@client/src/data/catalogData';
 import { useTopicIndexStore } from '@client/src/lib/topicIndex';
 import { VirtualRows, type RowProps } from '@client/src/lib/virtual';
 import { openPhoneAction } from './actions';
@@ -578,9 +578,10 @@ const TopicsPage: React.FC = () => {
   const verifiedLedger = ledgerQuery.isError ? null : ledgerOf(ledgerQuery.data);
   const allTotal: number = computeAllTopicsTotal({
     catalogReady: catalog.ready,
-    catalogTotal: catalog.total,
+    olderTotal: catalog.olderTotal,
+    catalogTotal: catalog.allTotal,
     catalogComplete: catalog.complete,
-    catalogByKey: catalog.byKey,
+    catalogRows: catalog.rows,
     snapTopicKeys,
     ledger: verifiedLedger,
   });
@@ -591,9 +592,12 @@ const TopicsPage: React.FC = () => {
     snapshotBoardTotal: view.counts.all,
     allTopicsTotal: allTotal,
   });
+  // 「更早 N」：不筛群时用服务端准确的更早数（第一页就准，不随翻页往下掉）；筛群时只数已加载的这个群的。
+  // 第一页还没回来（或出错）时不知道有几个，先不写数
   const olderTotalDisplay: number = group
     ? olderBrowseRows.length
-    : olderBrowseRows.length + (catalog.next && catalog.total !== null ? Math.max(0, catalog.total - catalog.rows.length) : 0);
+    : countOlder(catalog.rows, snapTopicKeySet, catalog.olderTotal, catalog.complete);
+  const olderCountKnown: boolean = Boolean(group) || catalog.olderTotal !== null || catalog.complete || olderBrowseRows.length > 0;
   const submit = (e: React.FormEvent): void => {
     e.preventDefault();
     if (!q) return;
@@ -687,7 +691,7 @@ const TopicsPage: React.FC = () => {
           <section className="tl-sec" aria-label="更早" data-testid="topics-older-section">
             <div className="tl-h">
               <span>更早</span>
-              <b>{formatCount(olderTotalDisplay)}</b>
+              {olderCountKnown ? <b>{formatCount(olderTotalDisplay)}</b> : null}
             </div>
             {olderBrowseRows.length > 0 ? (
               <VirtualRows
