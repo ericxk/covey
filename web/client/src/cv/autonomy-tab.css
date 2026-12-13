@@ -666,7 +666,6 @@
   }
 
   .cv .aut-min-inp {
-    width: 76px;
     flex: none;
     font-family: var(--mono);
     font-variant-numeric: tabular-nums;
@@ -847,6 +846,12 @@
     border-color: color-mix(in srgb, var(--ui-warn) 28%, var(--ui-line));
   }
 
+  .cv .aut-strip.is-warn {
+    background: var(--ui-warn-tint);
+    border-color: color-mix(in srgb, var(--ui-warn) 42%, var(--ui-line));
+    border-style: dashed;
+  }
+
   .cv .aut-strip.is-paused {
     background: var(--ui-err-tint);
     border-color: color-mix(in srgb, var(--ui-err) 28%, var(--ui-line));
@@ -880,7 +885,8 @@
     background: var(--ui-ok);
   }
 
-  .cv .aut-strip.is-active .aut-strip-dot {
+  .cv .aut-strip.is-active .aut-strip-dot,
+  .cv .aut-strip.is-warn .aut-strip-dot {
     background: var(--ui-warn);
   }
 
@@ -1856,7 +1862,8 @@
 
   /* ---------- 托管 v2 · 手机单列与 44px 触控热区 ---------- */
   .cv.m .aut-inline-link {
-    display: table;
+    display: flex;
+    width: fit-content;
     margin-left: 0;
     margin-top: var(--sp-1);
   }

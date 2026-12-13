@@ -33,7 +33,14 @@ export const AutonomyLedgerTrigger: React.FC<{
   const desktop: boolean = useIsDesktop();
   const [open, setOpen] = useState<boolean>(false);
   const [expanded, setExpanded] = useState<boolean>(false);
-  const now: number = useTick(open ? 30000 : 0);
+  const [openedAt, setOpenedAt] = useState<number>(() => Date.now() / 1000);
+  const tickNow: number = useTick(open ? 30000 : 0);
+  const now: number = Math.max(tickNow, openedAt);
+
+  const handleOpenChange = (next: boolean): void => {
+    if (next) setOpenedAt(Date.now() / 1000);
+    setOpen(next);
+  };
 
   const state = useMemo(() => resolveAutonomyState(config, now), [config, now]);
   const recSum = useMemo(
@@ -56,7 +63,7 @@ export const AutonomyLedgerTrigger: React.FC<{
           label={badgeCount > 0 ? `近 7 天记录（${badgeCount} 笔）` : '近 7 天记录'}
           className="aut-m-info-btn"
           data-testid="autonomy-ledger-trigger"
-          onClick={() => setOpen(true)}
+          onClick={() => handleOpenChange(true)}
         >
           <History aria-hidden="true" />
         </IconButton>
@@ -67,7 +74,7 @@ export const AutonomyLedgerTrigger: React.FC<{
           size="sm"
           className="aut-head-btn"
           data-testid="autonomy-ledger-trigger"
-          onClick={() => setOpen(true)}
+          onClick={() => handleOpenChange(true)}
         >
           <History aria-hidden="true" />
           <span>近 7 天记录</span>
@@ -82,7 +89,7 @@ export const AutonomyLedgerTrigger: React.FC<{
         </Button>
       )}
 
-      <Drawer open={open} onOpenChange={setOpen} side={desktop ? 'right' : 'bottom'}>
+      <Drawer open={open} onOpenChange={handleOpenChange} side={desktop ? 'right' : 'bottom'}>
         <DrawerContent
           title="近 7 天自动推进记录"
           className="aut-ledger-drawer"

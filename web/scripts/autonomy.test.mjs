@@ -866,12 +866,20 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
   assert.match(autonomyTab, /autonomy-wait-remind-switch/u);
   assert.match(autonomyTab, /autonomy-retro-row/u);
   assert.match(autonomyTab, /v2\.heroBadgeLevel/u);
+  // 只托勾选下开临时窗必须进入提醒态并带「切到全托排除」快捷钮，防止状态条误报生效
+  assert.match(autonomyTab, /v2\.heroKind === 'allowlist' && v2\.tempActive/u);
+  assert.match(autonomyTab, /临时窗已开，只托勾选下暂不推进/u);
+  assert.match(autonomyTab, /autonomy-hero-allowlist-warn/u);
+  assert.match(autonomyTab, /autonomy-hero-switch-allexcept/u);
+  // 手机端「微调参数」行内按钮必须带 ui-hit 撑足 44px 触控热区
+  assert.match(autonomyTab, /className="aut-inline-link ui-hit"/u);
   // 去掉旧版双栏镜像 KPI 与 24 小时斜纹时间轴，防止回潮
   assert.doesNotMatch(autonomyTab, /autonomy-live-panel/u);
   assert.doesNotMatch(schedulePanel, /autonomy-timeline/u);
   assert.match(ledgerDrawer, /autonomy-ledger-panel/u);
   assert.match(ledgerDrawer, /autonomy-ledger-trigger/u);
   assert.match(ledgerDrawer, /aut-ledger-topic ui-hit/u);
+  assert.match(ledgerDrawer, /setOpenedAt\(Date\.now\(\) \/ 1000\)/u);
   assert.match(ledgerDrawer, /<AutoControlActions\b/u);
   assert.match(ledgerDrawer, /<TopicTag\b/u);
   assert.match(schedulePanel, /autonomy-overlap-banner/u);
@@ -882,6 +890,7 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
   assert.match(legacyTab, /autonomy-audit-toggle/u);
   assert.match(legacyTab, /autonomy-night-switch/u);
   assert.match(legacyTab, /autonomy-quiet-warn/u);
+  assert.doesNotMatch(legacyTab, /className="aut-min-inp"/u);
   assert.match(legacyTab, /if \(!capEditable \|\| capSaving\) return/u);
   assert.match(legacyTab, /if \(!busyWaitEditable \|\| busyWaitSaving\) return/u);
 

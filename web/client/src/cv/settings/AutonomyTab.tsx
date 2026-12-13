@@ -425,42 +425,49 @@ const AutonomyV2Paper: React.FC<{
     void ops.run('wait_remind', waitRemindPayload(String(res.value)));
   };
 
-  // 顶部单行轻状态条文案（克制陈述，不与正文复读）
+  // 顶部单行轻状态条文案（克制陈述，不与正文复读；只托勾选下开临时窗时走提醒态，不误报生效）
+  const allowlistTempBlocked: boolean = v2.heroKind === 'allowlist' && v2.tempActive && !v2.paused;
   const stripToneClass: string = v2.paused
     ? 'is-paused'
-    : v2.tempActive
-      ? 'is-active'
-      : v2.heroKind === 'schedule'
-        ? 'is-schedule'
-        : v2.scopeMode === 'allowlist'
-          ? 'is-idle'
-          : v2.enabledSchedules.length > 0
-            ? 'is-standby'
-            : 'is-idle';
+    : allowlistTempBlocked
+      ? 'is-warn'
+      : v2.tempActive
+        ? 'is-active'
+        : v2.heroKind === 'schedule'
+          ? 'is-schedule'
+          : v2.scopeMode === 'allowlist'
+            ? 'is-idle'
+            : v2.enabledSchedules.length > 0
+              ? 'is-standby'
+              : 'is-idle';
 
   const stripTitle: string = v2.paused
     ? (v2.pausedIndefinite ? '已全部暂停 · 直到手动恢复' : `已全部暂停 · 至 ${v2.pausedUntilClock}`)
-    : v2.tempActive && v2.tempWindow
-      ? `临时托管中 · ${v2.tempWindow.label || '忙碌托管'}`
-      : v2.heroKind === 'schedule'
-        ? `周期托管中 · ${v2.nowLabel}`
-        : v2.scopeMode === 'allowlist'
-          ? '未生效 · 当前范围为只托勾选'
-          : v2.enabledSchedules.length > 0
-            ? (v2.nextStartText
-              ? `待命中 · 下次 ${v2.nextStartText} 按${v2.defaultLevelLabel}推进`
-              : `待命中 · 已启 ${v2.enabledSchedules.length} 条周期时段`)
-            : '当前严格手动 · 未开启周期时段';
+    : allowlistTempBlocked
+      ? '临时窗已开，只托勾选下暂不推进'
+      : v2.tempActive && v2.tempWindow
+        ? `临时托管中 · ${v2.tempWindow.label || '忙碌托管'}`
+        : v2.heroKind === 'schedule'
+          ? `周期托管中 · ${v2.nowLabel}`
+          : v2.scopeMode === 'allowlist'
+            ? '未生效 · 当前范围为只托勾选'
+            : v2.enabledSchedules.length > 0
+              ? (v2.nextStartText
+                ? `待命中 · 下次 ${v2.nextStartText} 按${v2.defaultLevelLabel}推进`
+                : `待命中 · 已启 ${v2.enabledSchedules.length} 条周期时段`)
+              : '当前严格手动 · 未开启周期时段';
 
   const stripSub: string = v2.paused
     ? '所有周期时段与临时窗已冻结，待答卡倒计时已撤销'
-    : v2.tempActive
-      ? `到 ${v2.tempUntilClock} 结束 · 等 ${v2.tempWaitMinutes} 分 · 单话题上限 ${v2.tempMaxPerTopic} 次${v2.tempExtendCapped ? ' · 已达 12 小时延长上限' : ''}`
-      : v2.heroKind === 'schedule'
-        ? `至 ${v2.nowUntilClock} · 等 ${v2.nowWaitMinutes} 分 · 单话题上限 ${v2.nowMaxPerTopic} 次 · 全托排除`
-        : v2.scopeMode === 'allowlist'
-          ? '按专项/话题勾选清单上线前暂不自动推进；下方可切回「全托排除」立刻生效'
-          : `全托排除 · 五类高危永远等你定`;
+    : allowlistTempBlocked
+      ? `「${v2.tempWindow?.label || '忙碌托管'}」至 ${v2.tempUntilClock}（${v2.heroBadgeLevelLabel}档）· 切到「全托排除」后立即按此窗推进`
+      : v2.tempActive
+        ? `到 ${v2.tempUntilClock} 结束 · 等 ${v2.tempWaitMinutes} 分 · 单话题上限 ${v2.tempMaxPerTopic} 次${v2.tempExtendCapped ? ' · 已达 12 小时延长上限' : ''}`
+        : v2.heroKind === 'schedule'
+          ? `至 ${v2.nowUntilClock} · 等 ${v2.nowWaitMinutes} 分 · 单话题上限 ${v2.nowMaxPerTopic} 次 · 全托排除`
+          : v2.scopeMode === 'allowlist'
+            ? '按专项/话题勾选清单上线前暂不自动推进；下方可切回「全托排除」立刻生效'
+            : `全托排除 · 五类高危永远等你定`;
 
   const stripClock: string = v2.tempActive ? v2.tempClockHms : '';
   const tempProgressPct: number = v2.tempActive ? busyProgressPercent(v2.tempLeftSec, v2.tempTotalSec) : 0;
@@ -534,8 +541,8 @@ const AutonomyV2Paper: React.FC<{
             <i className="aut-strip-dot" aria-hidden="true" />
             <div className="aut-strip-txt">
               <div className="aut-strip-title" data-testid="autonomy-focus-label">
-                <span>{stripTitle}</span>
-                {!v2.paused && (v2.tempActive || v2.heroKind === 'schedule') ? (
+                <span data-testid={allowlistTempBlocked ? 'autonomy-hero-allowlist-warn' : undefined}>{stripTitle}</span>
+                {!allowlistTempBlocked && !v2.paused && (v2.tempActive || v2.heroKind === 'schedule') ? (
                   <Badge
                     tone={v2.heroBadgeLevel === 'trust' ? 'warn' : 'brand'}
                     className="aut-lvl-tag"
@@ -577,6 +584,30 @@ const AutonomyV2Paper: React.FC<{
                   >
                     <Clock aria-hidden="true" />
                     <span>开临时窗</span>
+                  </Button>
+                </>
+              ) : allowlistTempBlocked ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="solid"
+                    size="md"
+                    data-testid="autonomy-hero-switch-allexcept"
+                    disabled={scopeSaving || heroSaving}
+                    onClick={() => void ops.run('autonomy_scope', autonomyScopePayload({ default_mode: 'all_except' }))}
+                  >
+                    {scopeSaving ? '切换中…' : '切到全托排除'}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="md"
+                    className="aut-btn-stop"
+                    data-testid="autonomy-busy-stop"
+                    disabled={heroSaving || scopeSaving}
+                    onClick={() => void ops.run('autonomy_hero', autonomyTempEndPayload())}
+                  >
+                    提前结束
                   </Button>
                 </>
               ) : v2.tempActive ? (
@@ -653,13 +684,14 @@ const AutonomyV2Paper: React.FC<{
           )}
         </div>
 
-        {v2.tempActive && !v2.paused ? (
+        {v2.tempActive && !v2.paused && !allowlistTempBlocked ? (
           <div className="aut-strip-track" aria-hidden="true">
             <div className="aut-strip-fill" style={{ width: `${tempProgressPct}%` }} />
           </div>
         ) : null}
       </section>
       <Receipt s={heroOp} />
+      {allowlistTempBlocked && scopeOp?.phase === 'failed' ? <Receipt s={scopeOp} /> : null}
 
       {/* 分组 1：托管规则（复刻通用/模型页原生通纸列表） */}
       <section className="st-sec" aria-labelledby="aut-sec-rules" data-testid="autonomy-level-panel">
@@ -674,7 +706,7 @@ const AutonomyV2Paper: React.FC<{
                 <span>{defaultLevelDesc}</span>
                 <button
                   type="button"
-                  className="aut-inline-link"
+                  className="aut-inline-link ui-hit"
                   aria-expanded={levelDetailOpen}
                   data-testid="autonomy-level-detail-toggle"
                   onClick={() => setLevelDetailOpen((cur) => !cur)}

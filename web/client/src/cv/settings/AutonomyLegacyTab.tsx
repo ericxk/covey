@@ -442,7 +442,7 @@ export const AutonomyLegacyTab: React.FC<{
                         <div className="aut-row-d">忙碌期间问题卡无人回复满该时长后按推荐项继续</div>
                         {showBusyCustom && busyWaitEditable ? (
                           <div className="aut-custom-min">
-                            <Input type="text" inputMode="numeric" value={busyDraft} maxLength={3} disabled={busyWaitSaving} className="aut-min-inp" aria-label="自定义忙碌托管等待分钟数" onChange={(e) => { setBusyDraft(e.target.value); if (busyErr) setBusyErr(''); }} />
+                            <Input type="text" inputMode="numeric" value={busyDraft} maxLength={3} disabled={busyWaitSaving} className="aut-min-inp w-[72px] shrink-0" aria-label="自定义忙碌托管等待分钟数" onChange={(e) => { setBusyDraft(e.target.value); if (busyErr) setBusyErr(''); }} />
                             <span className="aut-min-unit">分钟（1–120 整数）</span>
                             <Button type="button" variant="secondary" size="sm" disabled={busyWaitSaving} onClick={() => {
                               const res = validateWaitMinutes(busyDraft, WAIT_MINUTES_MIN, WAIT_MINUTES_MAX);
@@ -526,7 +526,7 @@ export const AutonomyLegacyTab: React.FC<{
                                 <div className="aut-row-t">等待时长</div>
                                 {showRemindCustom && remindEditable ? (
                                   <div className="aut-custom-min">
-                                    <Input type="text" inputMode="numeric" value={remindDraft} maxLength={3} disabled={remindSaving} className="aut-min-inp" aria-label="自定义超时提醒分钟数" onChange={(e) => { setRemindDraft(e.target.value); if (remindErr) setRemindErr(''); }} />
+                                    <Input type="text" inputMode="numeric" value={remindDraft} maxLength={3} disabled={remindSaving} className="aut-min-inp w-[72px] shrink-0" aria-label="自定义超时提醒分钟数" onChange={(e) => { setRemindDraft(e.target.value); if (remindErr) setRemindErr(''); }} />
                                     <span className="aut-min-unit">分钟（15–480 整数）</span>
                                     <Button type="button" variant="secondary" size="sm" disabled={remindSaving} onClick={() => {
                                       const res = validateWaitMinutes(remindDraft, WAIT_REMIND_MIN, WAIT_REMIND_MAX);
