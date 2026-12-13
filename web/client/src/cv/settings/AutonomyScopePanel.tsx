@@ -2,7 +2,7 @@
  *  - 读取 config.autonomy_v2.overrides（叠加 pendingOps 乐观状态），沿用模型页备用规则的发丝线行列表风格；
  *  - 支持按专项/话题原地改档、停托或移除，并提供轻量「添加专项或话题」筛选弹窗（过滤群话题、直答、管家与负责人）；
  *  - 设信任档复用已有 TrustConfirmDialog 二次确认，操作走 v102 的 project_autonomy 与 topic_autonomy 并接入 pendingOps/opTrack。 */
-import React, { useMemo, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { Check, FolderKanban, MessageSquare, Plus, Search, X } from 'lucide-react';
@@ -26,6 +26,7 @@ import {
   canTopicAutonomy,
   filterAutonomyCandidates,
   mergeAutonomyOverrides,
+  nextPickerModeOnCandidate,
   projectAutonomyPayload,
   topicAutonomyPayload,
   type AutonomyCandidate,
@@ -107,12 +108,27 @@ const ScopeAddDialog: React.FC<{
   const [tab, setTab] = useState<'all' | 'project' | 'topic'>('all');
   const [selected, setSelected] = useState<AutonomyCandidate | null>(null);
   const [mode, setMode] = useState<ExplicitOverrideMode>(defaultPickMode);
+  const [modeTouched, setModeTouched] = useState<boolean>(false);
+  const prevOpenRef = useRef<boolean>(false);
+
+  // 弹窗持续挂载；每次由关转开时按当下范围默认档重置表单，避免同页切范围后预选停在旧默认档
+  useEffect(() => {
+    const justOpened: boolean = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (!justOpened) return;
+    setQuery('');
+    setTab('all');
+    setSelected(null);
+    setMode(defaultPickMode);
+    setModeTouched(false);
+  }, [open, defaultPickMode]);
 
   const resetAndClose = (): void => {
     setQuery('');
     setTab('all');
     setSelected(null);
     setMode(defaultPickMode);
+    setModeTouched(false);
     onClose();
   };
 
@@ -148,11 +164,7 @@ const ScopeAddDialog: React.FC<{
 
   const pickCandidate = (item: AutonomyCandidate): void => {
     setSelected(item);
-    if (item.existingMode && item.existingMode !== 'inherit') {
-      setMode(item.existingMode);
-    } else {
-      setMode(defaultPickMode);
-    }
+    setMode((cur: ExplicitOverrideMode) => nextPickerModeOnCandidate(cur, defaultPickMode, modeTouched, item.existingMode));
   };
 
   const submit = (): void => {
@@ -266,7 +278,10 @@ const ScopeAddDialog: React.FC<{
                   aria-checked={mode === m}
                   className={`aut-chip-btn${mode === m ? ' is-on' : ''}${m === 'trust' ? ' is-warn' : ''}`}
                   data-testid={`autonomy-scope-pick-mode-${m}`}
-                  onClick={() => setMode(m)}
+                  onClick={() => {
+                    setMode(m);
+                    setModeTouched(true);
+                  }}
                 >
                   {OVERRIDE_MODE_LABEL[m]}
                 </button>
@@ -314,13 +329,55 @@ export const AutonomyScopePanel: React.FC<{
   const [busyKey, setBusyKey] = useState<string>('');
   const [feedback, setFeedback] = useState<InlineFeedback | null>(null);
   const [pendingTrust, setPendingTrust] = useState<ScopeTargetReq | null>(null);
+  const [recentTopicIds, setRecentTopicIds] = useState<ReadonlySet<string>>(() => new Set<string>());
+  // 桥接 reconcileSnapshot 撤乐观项与 React Query 提交新快照之间的单帧空档（失败/超时即清，快照到位即收）
+  const [settledBridge, setSettledBridge] = useState<ReadonlyMap<string, PendingScopeChange>>(() => new Map());
 
   const topics: readonly SnapshotTopic[] = snap?.topics ?? [];
   const projects: readonly SnapshotProject[] = snap?.projects ?? [];
 
+  useEffect(() => {
+    if (settledBridge.size === 0) return;
+    let changed = false;
+    const next = new Map(settledBridge);
+    const liveKeys = new Set<string>(pendingChanges.map((c) => `${c.kind}:${c.id}`));
+    const rawProjs = v2.raw.overrides?.projects ?? [];
+    const rawTopics = v2.raw.overrides?.topics ?? [];
+    for (const [k, ch] of settledBridge) {
+      // pendingOps 尚未撤掉时 useSnapshot() 带乐观叠加，必须等乐观项撤掉后再按真实快照判定收敛
+      if (liveKeys.has(k)) continue;
+      if (ch.kind === 'project') {
+        const p = projects.find((x) => x.key === ch.id);
+        const rawMode = rawProjs.find((x) => x.id === ch.id)?.mode ?? 'inherit';
+        if ((p && (p.autonomy ?? 'inherit') === ch.mode) || (!p && rawMode === ch.mode)) {
+          next.delete(k);
+          changed = true;
+        }
+      } else {
+        const t = topics.find((x) => x.key === ch.id);
+        const rawMode = rawTopics.find((x) => x.id === ch.id)?.mode ?? 'inherit';
+        if ((t && (t.autonomy ?? 'inherit') === ch.mode) || (!t && rawMode === ch.mode)) {
+          next.delete(k);
+          changed = true;
+        }
+      }
+    }
+    if (changed) setSettledBridge(next);
+  }, [projects, topics, v2.raw.overrides, pendingChanges, settledBridge]);
+
+  const mergedPending = useMemo((): readonly PendingScopeChange[] => {
+    if (settledBridge.size === 0) return pendingChanges;
+    const liveKeys = new Set<string>(pendingChanges.map((c) => `${c.kind}:${c.id}`));
+    const extra: PendingScopeChange[] = [];
+    for (const [k, ch] of settledBridge) {
+      if (!liveKeys.has(k)) extra.push(ch);
+    }
+    return extra.length ? [...pendingChanges, ...extra] : pendingChanges;
+  }, [pendingChanges, settledBridge]);
+
   const view = useMemo(
-    () => mergeAutonomyOverrides(v2.raw.overrides, pendingChanges, topics, projects),
-    [v2.raw.overrides, pendingChanges, topics, projects],
+    () => mergeAutonomyOverrides(v2.raw.overrides, mergedPending, topics, projects, recentTopicIds),
+    [v2.raw.overrides, mergedPending, topics, projects, recentTopicIds],
   );
 
   const existingProjects = useMemo(() => {
@@ -339,6 +396,18 @@ export const AutonomyScopePanel: React.FC<{
     const tag = `${req.kind}:${req.id}`;
     setBusyKey(tag);
     setFeedback(null);
+    const bridgeEntry: PendingScopeChange = {
+      kind: req.kind,
+      id: req.id,
+      mode: req.mode,
+      createdAt: Date.now(),
+      pending: false,
+    };
+    setSettledBridge((prev) => {
+      const next = new Map(prev);
+      next.set(tag, bridgeEntry);
+      return next;
+    });
     const body: OutboxRequest = req.kind === 'project'
       ? {
           op_id: newOpId(),
@@ -355,10 +424,24 @@ export const AutonomyScopePanel: React.FC<{
     const r: OpResult = await sendOp(body, qc);
     setBusyKey('');
     if (r.phase === 'done') {
+      if (req.kind === 'topic') {
+        setRecentTopicIds((prev) => {
+          const next = new Set(prev);
+          if (req.mode === 'inherit') next.delete(req.id);
+          else next.add(req.id);
+          return next;
+        });
+      }
       const msg: string = plainReceipt(r.message) || '已保存';
       setFeedback({ tone: 'ok', text: msg });
       return;
     }
+    setSettledBridge((prev) => {
+      if (prev.get(tag) !== bridgeEntry) return prev;
+      const next = new Map(prev);
+      next.delete(tag);
+      return next;
+    });
     if (r.phase === 'timeout') {
       setFeedback({ tone: 'warn', text: `${AWAITING_CONFIRM_WORD}：${opWords('timeout')}` });
       return;

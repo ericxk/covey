@@ -1364,10 +1364,6 @@
     pointer-events: none;
   }
 
-  .cv .aut-picker-search input {
-    padding-left: 30px;
-  }
-
   .cv .aut-picker-list {
     max-height: 248px;
     overflow-y: auto;

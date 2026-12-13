@@ -166,9 +166,14 @@ export function resolveTopicAutonomyView(
     source = 'project';
     explicit = true;
     detailText = activeProj ? `${LEVEL_LABEL[projOwn]}托管 · 继承自专项「${activeProj.title}」` : `${LEVEL_LABEL[projOwn]}托管 · 专项单设`;
-  } else if (eff && eff.from !== 'topic') {
+  } else if (eff && eff.from === 'system') {
     effectiveLevel = eff.level;
-    source = eff.from;
+    source = 'system';
+    explicit = eff.explicit;
+    detailText = eff.words || eff.why;
+  } else if (eff && eff.from === 'project' && !activeProj) {
+    effectiveLevel = eff.level;
+    source = 'project';
     explicit = eff.explicit;
     detailText = eff.words || eff.why;
   } else if (v2) {
@@ -179,8 +184,14 @@ export function resolveTopicAutonomyView(
       detailText = `${v2.defaultLevelLabel}托管 · 跟随全局`;
     } else {
       effectiveLevel = '';
-      detailText = '范围是「只托勾选」，这个话题和它的专项都没勾选';
+      detailText = (eff && eff.from === 'global' && !eff.level ? (eff.words || eff.why) : '')
+        || '范围是「只托勾选」，这个话题和它的专项都没勾选';
     }
+  } else if (eff && eff.from === 'global') {
+    effectiveLevel = eff.level;
+    source = 'global';
+    explicit = eff.explicit;
+    detailText = eff.words || eff.why;
   } else {
     detailText = '跟随全局托管范围';
   }
@@ -275,9 +286,9 @@ export function resolveProjectAutonomyView(
     source = 'project';
     explicit = true;
     detailText = `${LEVEL_LABEL[ownMode]}托管 · 专项单设，作用于未单设的子话题`;
-  } else if (eff && eff.from !== 'project') {
+  } else if (eff && eff.from === 'system') {
     effectiveLevel = eff.level;
-    source = eff.from;
+    source = 'system';
     explicit = eff.explicit;
     detailText = formatProjectAutonomyWords(eff.words || eff.why);
   } else if (v2) {
@@ -288,8 +299,14 @@ export function resolveProjectAutonomyView(
       detailText = `${v2.defaultLevelLabel}托管 · 跟随全局`;
     } else {
       effectiveLevel = '';
-      detailText = '范围是「只托勾选」，这个专项还没勾选';
+      detailText = (eff && eff.from === 'global' && !eff.level ? formatProjectAutonomyWords(eff.words || eff.why) : '')
+        || '范围是「只托勾选」，这个专项还没勾选';
     }
+  } else if (eff && eff.from !== 'project') {
+    effectiveLevel = eff.level;
+    source = eff.from;
+    explicit = eff.explicit;
+    detailText = formatProjectAutonomyWords(eff.words || eff.why);
   } else {
     detailText = '跟随全局托管范围';
   }
@@ -349,6 +366,8 @@ export interface PendingScopeChange {
   id: string;
   mode: AutonomyOverrideMode;
   createdAt: number;
+  /** 是否仍在途同步（仅真正在途的 pendingOps 展示「同步中…」，1 帧提交桥接不标同步中） */
+  pending?: boolean;
 }
 
 export interface OverrideProjectRow {
@@ -382,12 +401,55 @@ export interface ResolvedOverridesView {
   totalCount: number;
 }
 
-/** 合并后端 config.autonomy_v2.overrides 与未决乐观变更，并关联快照中的专项名与话题编号标题 */
+/** 添加选择器点选候选对象时的档位推导：
+ *  - 用户已手动点过档位（modeTouched === true）：始终保留用户手动所选档位，不再悄悄改回默认档；
+ *  - 用户未手动点过档位：候选已有明确单设时回显其现档，未单设则落到当前范围默认档。 */
+export function nextPickerModeOnCandidate(
+  currentMode: ExplicitOverrideMode,
+  defaultMode: ExplicitOverrideMode,
+  modeTouched: boolean,
+  existingMode: AutonomyOverrideMode | null,
+): ExplicitOverrideMode {
+  if (modeTouched) return currentMode;
+  if (existingMode && existingMode !== 'inherit') return existingMode;
+  return defaultMode;
+}
+
+const isPickedMode = (m: AutonomyOverrideMode): boolean => m === 'light' || m === 'standard' || m === 'trust';
+
+/** 解析话题的有效专项归属：已取消专项不再管到该话题，归属与名称一律置空 */
+function resolveEffectiveTopicProject(
+  snapTopic: SnapshotTopic | undefined,
+  rawProjectId: string | undefined,
+  projByKey: ReadonlyMap<string, SnapshotProject>,
+  hasRawRow: boolean,
+): { projectId: string; projectName: string } {
+  const snapPid: string = snapTopic?.project_key || '';
+  if (snapPid) {
+    const snapProj = projByKey.get(snapPid);
+    if (snapProj) {
+      if (selectProjectStatus(snapProj).cancelled) return { projectId: '', projectName: '' };
+      return { projectId: snapPid, projectName: snapProj.title };
+    }
+    if (hasRawRow && !rawProjectId) return { projectId: '', projectName: '' };
+    return { projectId: snapPid, projectName: '' };
+  }
+  const fallbackPid: string = rawProjectId || '';
+  if (!fallbackPid) return { projectId: '', projectName: '' };
+  const snapProj = projByKey.get(fallbackPid);
+  if (snapProj && selectProjectStatus(snapProj).cancelled) return { projectId: '', projectName: '' };
+  return { projectId: fallbackPid, projectName: snapProj?.title ?? '' };
+}
+
+/** 合并后端 config.autonomy_v2.overrides、快照实时条目与未决乐观变更：
+ *  - 快照条目随发件回执即时推送（~0.5s），overrides 随设置重建（~10s），合并时快照中的 autonomy 优先于旧 overrides；
+ *  - overrides 负责补齐不在近期快照中的历史条目与截断尾数，避免 10 秒闪回与超 200 条截断时的计数塌陷。 */
 export function mergeAutonomyOverrides(
   raw: AutonomyOverrides | undefined,
   pending: readonly PendingScopeChange[],
   topics: readonly SnapshotTopic[],
   projects: readonly SnapshotProject[],
+  recentTopicIds?: ReadonlySet<string>,
 ): ResolvedOverridesView {
   const projByKey = new Map<string, SnapshotProject>();
   for (const p of projects) projByKey.set(p.key, p);
@@ -395,6 +457,9 @@ export function mergeAutonomyOverrides(
   for (const t of topics) topicByKey.set(t.key, t);
 
   const projMap = new Map<string, OverrideProjectRow>();
+  let rawVisiblePicked = 0;
+  let rawVisibleExempt = 0;
+
   for (const row of raw?.projects ?? []) {
     if (!row?.id || row.mode === 'inherit') continue;
     const snapProj = projByKey.get(row.id);
@@ -407,6 +472,8 @@ export function mergeAutonomyOverrides(
       pending: false,
       inSnapshot: Boolean(snapProj),
     });
+    if (isPickedMode(row.mode)) rawVisiblePicked += 1;
+    else if (row.mode === 'manual') rawVisibleExempt += 1;
   }
 
   const topicMap = new Map<string, OverrideTopicRow>();
@@ -414,73 +481,128 @@ export function mergeAutonomyOverrides(
   for (const row of rawTopics) {
     if (!row?.id || row.mode === 'inherit') continue;
     const snapTopic = topicByKey.get(row.id);
-    const pid = snapTopic?.project_key || row.project_id || '';
-    const snapProj = pid ? projByKey.get(pid) : undefined;
+    const { projectId, projectName } = resolveEffectiveTopicProject(snapTopic, row.project_id, projByKey, true);
     topicMap.set(row.id, {
       id: row.id,
       number: snapTopic?.number ?? null,
       title: (snapTopic?.title || '').trim() || `话题 ${row.id.slice(0, 8)}`,
       mode: row.mode,
-      projectId: pid,
-      projectName: snapProj?.title ?? '',
+      projectId,
+      projectName,
       updatedAt: row.updated_at ?? null,
       pending: false,
       inSnapshot: Boolean(snapTopic),
     });
+    if (isPickedMode(row.mode)) rawVisiblePicked += 1;
+    else if (row.mode === 'manual') rawVisibleExempt += 1;
   }
 
-  let topicTotalDelta = 0;
+  const baseTopicsTotal: number = typeof raw?.topics_total === 'number' ? raw.topics_total : rawTopics.length;
+  const rawTruncated: boolean = baseTopicsTotal > rawTopics.length;
+  let hiddenTopicsCount: number = Math.max(0, baseTopicsTotal - rawTopics.length);
+  let hiddenPicked: number = rawTruncated && typeof raw?.picked === 'number'
+    ? Math.max(0, raw.picked - rawVisiblePicked)
+    : 0;
+  let hiddenExempt: number = rawTruncated && typeof raw?.exempt === 'number'
+    ? Math.max(0, raw.exempt - rawVisibleExempt)
+    : 0;
+
+  // 快照实时条目优先于可能滞后的 overrides（解决操作办成后等待设置重建期间的 10 秒闪回）
+  for (const p of projects) {
+    if (selectProjectStatus(p).cancelled) {
+      projMap.delete(p.key);
+      continue;
+    }
+    if (!isAutonomyOverrideMode(p.autonomy)) continue;
+    if (p.autonomy === 'inherit') {
+      projMap.delete(p.key);
+      continue;
+    }
+    const prev = projMap.get(p.key);
+    projMap.set(p.key, {
+      id: p.key,
+      name: (p.title || prev?.name || '').trim() || `专项 ${p.key.slice(0, 8)}`,
+      mode: p.autonomy,
+      updatedAt: prev?.mode === p.autonomy ? prev.updatedAt : (p.updated_at || prev?.updatedAt || null),
+      pending: false,
+      inSnapshot: true,
+    });
+  }
+
+  for (const t of topics) {
+    if (!isEligibleAutonomyTopic(t) || !isAutonomyOverrideMode(t.autonomy)) continue;
+    if (t.autonomy === 'inherit') {
+      topicMap.delete(t.key);
+      continue;
+    }
+    const prev = topicMap.get(t.key);
+    // 当 overrides 处于超限截断态时，仅更新已在列的话题或本次刚操作的话题，避免冲破后端展示上限并重复计入截断尾数
+    if (!prev && rawTruncated && !recentTopicIds?.has(t.key)) continue;
+    const { projectId, projectName } = resolveEffectiveTopicProject(t, prev?.projectId, projByKey, Boolean(prev));
+    topicMap.set(t.key, {
+      id: t.key,
+      number: t.number ?? prev?.number ?? null,
+      title: (t.title || prev?.title || '').trim() || `话题 ${t.key.slice(0, 8)}`,
+      mode: t.autonomy,
+      projectId,
+      projectName,
+      updatedAt: prev?.mode === t.autonomy ? prev.updatedAt : (t.updated_at || prev?.updatedAt || null),
+      pending: false,
+      inSnapshot: true,
+    });
+  }
+
   const sortedPending = [...pending].sort((a, b) => a.createdAt - b.createdAt);
   for (const ch of sortedPending) {
     if (ch.kind === 'project') {
-      if (ch.mode === 'inherit') {
+      const snapProj = projByKey.get(ch.id);
+      if (ch.mode === 'inherit' || (snapProj && selectProjectStatus(snapProj).cancelled)) {
         projMap.delete(ch.id);
       } else {
         const prev = projMap.get(ch.id);
-        const snapProj = projByKey.get(ch.id);
         projMap.set(ch.id, {
           id: ch.id,
           name: (snapProj?.title || prev?.name || '').trim() || `专项 ${ch.id.slice(0, 8)}`,
           mode: ch.mode,
           updatedAt: ch.createdAt / 1000,
-          pending: true,
+          pending: ch.pending !== false,
           inSnapshot: Boolean(snapProj),
         });
       }
     } else if (ch.mode === 'inherit') {
-      if (topicMap.delete(ch.id)) topicTotalDelta -= 1;
+      const removedVisible: boolean = topicMap.delete(ch.id);
+      if (!removedVisible && hiddenTopicsCount > 0) {
+        hiddenTopicsCount -= 1;
+        const prevSnapMode = topicByKey.get(ch.id)?.autonomy;
+        if (prevSnapMode && isPickedMode(prevSnapMode) && hiddenPicked > 0) hiddenPicked -= 1;
+        else if (prevSnapMode === 'manual' && hiddenExempt > 0) hiddenExempt -= 1;
+      }
     } else {
-      const existed = topicMap.has(ch.id);
       const prev = topicMap.get(ch.id);
       const snapTopic = topicByKey.get(ch.id);
-      const pid = snapTopic?.project_key || prev?.projectId || '';
-      const snapProj = pid ? projByKey.get(pid) : undefined;
+      const { projectId, projectName } = resolveEffectiveTopicProject(snapTopic, prev?.projectId, projByKey, Boolean(prev));
       topicMap.set(ch.id, {
         id: ch.id,
         number: snapTopic?.number ?? prev?.number ?? null,
         title: (snapTopic?.title || prev?.title || '').trim() || `话题 ${ch.id.slice(0, 8)}`,
         mode: ch.mode,
-        projectId: pid,
-        projectName: snapProj?.title ?? prev?.projectName ?? '',
+        projectId,
+        projectName,
         updatedAt: ch.createdAt / 1000,
-        pending: true,
+        pending: ch.pending !== false,
         inSnapshot: Boolean(snapTopic),
       });
-      if (!existed) topicTotalDelta += 1;
     }
   }
 
   const outProjects = [...projMap.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'));
   const outTopics = [...topicMap.values()].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-  const baseTopicsTotal = typeof raw?.topics_total === 'number' ? raw.topics_total : rawTopics.length;
-  const topicsTotal = Math.max(outTopics.length, baseTopicsTotal + topicTotalDelta);
+  const topicsTotal: number = outTopics.length + hiddenTopicsCount;
   const allShown = [...outProjects, ...outTopics];
-  const pickedShown = allShown.filter((x) => x.mode === 'light' || x.mode === 'standard' || x.mode === 'trust').length;
-  const exemptShown = allShown.filter((x) => x.mode === 'manual').length;
-  // 当后端存在超过 200 条的截断话题时，若无本地未决变更优先信任后端总计数
-  const useRawCounts = sortedPending.length === 0 && topicsTotal > outTopics.length && typeof raw?.picked === 'number' && typeof raw?.exempt === 'number';
-  const picked = useRawCounts ? Math.max(pickedShown, raw!.picked) : pickedShown;
-  const exempt = useRawCounts ? Math.max(exemptShown, raw!.exempt) : exemptShown;
+  const pickedShown: number = allShown.filter((x) => isPickedMode(x.mode)).length;
+  const exemptShown: number = allShown.filter((x) => x.mode === 'manual').length;
+  const picked: number = pickedShown + hiddenPicked;
+  const exempt: number = exemptShown + hiddenExempt;
 
   return {
     projects: outProjects,

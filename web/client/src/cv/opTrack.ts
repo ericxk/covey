@@ -537,7 +537,7 @@ export function optimisticTopic(body: Pick<OutboxRequest, 'kind'> & Partial<Pick
   }
   if (body.kind === 'topic_autonomy') {
     const mode: unknown = (body.payload ?? {}).mode;
-    if (t.kind !== 'topic' || t.chat || typeof mode !== 'string' || !(AUTONOMY_OVERRIDE_MODES as readonly string[]).includes(mode)) return null;
+    if (t.kind !== 'topic' || t.chat || t.outside || typeof mode !== 'string' || !(AUTONOMY_OVERRIDE_MODES as readonly string[]).includes(mode)) return null;
     if ((t.autonomy ?? 'inherit') === mode) return null;
     return { ...t, autonomy: mode as AutonomyOverrideMode };
   }

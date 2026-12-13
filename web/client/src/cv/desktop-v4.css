@@ -1600,7 +1600,7 @@
   }
 
   @container project-main (max-width: 900px) {
-    .cv:not(.m) .pj-page .hd [data-pj-fold="autonomy"] {
+    .cv:not(.m) .pj-page:not(.is-halted) .hd [data-pj-fold="autonomy"] {
       display: none;
     }
   }

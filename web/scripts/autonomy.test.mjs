@@ -1213,7 +1213,134 @@ test('托管 v2 二期范围覆盖：专项文案修正、候选严格过滤、o
   assert.match(merged.topics[1].title, /话题 t-old-99/u);
   assert.equal(merged.topicsTruncated, true);
   assert.equal(merged.picked, 1);
-  assert.equal(merged.exempt, 1);
+  assert.equal(merged.exempt, 205, '截断尾数的 204 条隐藏停托计数在有在途操作时不得塌陷');
+
+  // 5b. 必改 1：raw overrides 滞后、快照条目已更新、无在途操作时，视图直接取快照最新状态（消除 10 秒闪回）
+  const staleRaw = {
+    projects: [{ id: 'p-live', name: 'Covey 产品与体验', mode: 'standard', updated_at: MON - 100 }],
+    topics: [{ id: 't-normal', mode: 'standard', project_id: 'p-live', updated_at: MON - 90 }],
+    topics_total: 1,
+    picked: 2,
+    exempt: 0,
+  };
+  const snapAfterAddAndRemove = {
+    projects: [
+      { key: 'p-live', title: 'Covey 产品与体验', status: '在做', autonomy: 'inherit', updated_at: MON },
+    ],
+    topics: [
+      { key: 't-normal', number: 2251, title: '普通话题', kind: 'topic', project_key: 'p-live', autonomy: 'light', updated_at: MON },
+      { key: 't-new', number: 2258, title: '刚单设的话题', kind: 'topic', project_key: null, autonomy: 'manual', updated_at: MON + 1 },
+    ],
+  };
+  const mergedFresh = S.mergeAutonomyOverrides(staleRaw, [], snapAfterAddAndRemove.topics, snapAfterAddAndRemove.projects);
+  assert.equal(mergedFresh.projects.length, 0, '快照里 p-live 已回 inherit，即使 raw 还是旧 standard 也不闪回');
+  assert.deepEqual(
+    mergedFresh.topics.map((x) => [x.id, x.mode, x.pending]),
+    [['t-new', 'manual', false], ['t-normal', 'light', false]],
+    '快照新增的 t-new 与改档后的 t-normal 在无在途操作时直接取最新',
+  );
+  assert.equal(mergedFresh.picked, 1);
+  assert.equal(mergedFresh.exempt, 1);
+  assert.equal(mergedFresh.topicsTotal, 2);
+
+  // 5c. S2 截断态下隐藏尾数里有勾选项时，无关在途操作不能把 picked 算成 0；移除隐藏项递减 topicsTotal
+  const truncView = S.mergeAutonomyOverrides(
+    {
+      projects: [],
+      topics: [{ id: 't-vis', mode: 'manual', project_id: '', updated_at: MON - 10 }],
+      topics_total: 203,
+      picked: 3,
+      exempt: 200,
+    },
+    [{ kind: 'topic', id: 't-vis', mode: 'manual', createdAt: MON * 1000 }],
+    [],
+    [],
+  );
+  assert.equal(truncView.picked, 3, '隐藏尾数里的 3 个勾选项不会因无关在途操作归零');
+  assert.equal(truncView.exempt, 200);
+  const truncRemoveHidden = S.mergeAutonomyOverrides(
+    {
+      projects: [],
+      topics: [{ id: 't-vis', mode: 'manual', project_id: '', updated_at: MON - 10 }],
+      topics_total: 203,
+      picked: 3,
+      exempt: 200,
+    },
+    [{ kind: 'topic', id: 't-hidden-201', mode: 'inherit', createdAt: MON * 1000 }],
+    [{ key: 't-hidden-201', number: 99, title: '旧话题', kind: 'topic', project_key: null, autonomy: 'light', updated_at: MON - 500 }],
+    [],
+  );
+  assert.equal(truncRemoveHidden.topicsTotal, 202);
+  assert.equal(truncRemoveHidden.picked, 2);
+
+  // 5d. S5 已取消专项里的单设话题，覆盖行不标已取消专项名，projectId 置空（恢复跟随全局）
+  const cancelledProjView = S.mergeAutonomyOverrides(
+    {
+      projects: [],
+      topics: [{ id: 't-in-cancel', mode: 'light', project_id: '', updated_at: MON - 20 }],
+      topics_total: 1,
+      picked: 1,
+      exempt: 0,
+    },
+    [],
+    [{ key: 't-in-cancel', number: 2260, title: '旧实验话题', kind: 'topic', project_key: 'p-cancel', autonomy: 'light', updated_at: MON - 20 }],
+    [{ key: 'p-cancel', title: '放弃的实验', status: '已取消' }],
+  );
+  assert.equal(cancelledProjView.topics[0].projectId, '');
+  assert.equal(cancelledProjView.topics[0].projectName, '');
+
+  // 5e. S1 / S1b 专项改回跟随或全局切范围后，忽略陈旧的 effective_autonomy
+  const topicAfterProjInherit = S.resolveTopicAutonomyView(
+    {
+      key: 't-normal',
+      project_key: 'p-live',
+      autonomy: 'inherit',
+      effective_autonomy: { level: 'light', from: 'project', explicit: true, why: '', project_id: 'p-live', words: '轻度托管 · 专项单设' },
+    },
+    { key: 'p-live', title: 'Covey 产品与体验', status: '在做', autonomy: 'inherit' },
+    v2Allow,
+  );
+  assert.equal(topicAfterProjInherit.source, 'global');
+  assert.equal(topicAfterProjInherit.chipLabel, '未托管');
+
+  const topicAfterGlobalAllowlist = S.resolveTopicAutonomyView(
+    {
+      key: 't-normal',
+      project_key: null,
+      autonomy: 'inherit',
+      effective_autonomy: { level: 'standard', from: 'global', explicit: false, why: '', project_id: '', words: '标准托管 · 跟随全局' },
+    },
+    undefined,
+    v2Allow,
+  );
+  assert.equal(topicAfterGlobalAllowlist.chipLabel, '未托管', '全局切到只托勾选后不沿用陈旧的 standard');
+
+  // 5f. 必改 3 添加选择器档位推导：先手动选停托/轻度再选候选不被重置；未手动选时回显已单设档位或默认档
+  assert.equal(S.nextPickerModeOnCandidate('manual', 'standard', true, null), 'manual');
+  assert.equal(S.nextPickerModeOnCandidate('light', 'standard', true, null), 'light');
+  assert.equal(S.nextPickerModeOnCandidate('light', 'standard', true, 'trust'), 'light');
+  assert.equal(S.nextPickerModeOnCandidate('standard', 'standard', false, 'manual'), 'manual');
+  assert.equal(S.nextPickerModeOnCandidate('manual', 'standard', false, null), 'standard');
+  assert.equal(S.nextPickerModeOnCandidate('standard', 'manual', false, 'inherit'), 'manual');
+
+  // 5g. S6 跨语言守卫：核对 Python autonomy_scope.py 的 NOT_PICKED 原文能被专项文案函数准确转写
+  const pyScope = readFileSync(resolve(WEB, '..', 'covey', 'core', 'autonomy_scope.py'), 'utf8');
+  const notPickedMatch = pyScope.match(/NOT_PICKED\s*=\s*"([^"]+)"/u);
+  assert.ok(notPickedMatch, '应能在 covey/core/autonomy_scope.py 中读到 NOT_PICKED');
+  const rewrittenNotPicked = S.formatProjectAutonomyWords(notPickedMatch[1]);
+  assert.match(rewrittenNotPicked, /这个专项还没勾选/u);
+  assert.doesNotMatch(rewrittenNotPicked, /这个话题和它的专项都没勾选/u);
+
+  // 5h. 源码守卫：选择器 modeTouched、弹层打开清旧回执与防误关序号、报错停住专项窄桌面保留入口
+  const scopePanelSrc = readSrc('cv', 'settings', 'AutonomyScopePanel.tsx');
+  assert.match(scopePanelSrc, /modeTouched/u);
+  assert.match(scopePanelSrc, /nextPickerModeOnCandidate/u);
+  const scopeCtlSrc = readSrc('cv', 'AutonomyScopeControl.tsx');
+  assert.match(scopeCtlSrc, /clearFeedback/u);
+  assert.match(scopeCtlSrc, /openSeqRef/u);
+  assert.match(scopeCtlSrc, /toast\.success/u);
+  const desktopCssSrc = readSrc('cv', 'desktop-v4.css');
+  assert.match(desktopCssSrc, /\.pj-page:not\(\.is-halted\)\s+\.hd\s+\[data-pj-fold="autonomy"\]/u);
 
   // 6. pendingOps 与 opTrack 对 topic_autonomy / project_autonomy 的槽位覆盖、乐观叠加、收敛与拉取计划
   const topicReq = { op_id: 'op-ta-1', kind: 'topic_autonomy', topic_key: 't-normal', payload: { mode: 'manual' } };

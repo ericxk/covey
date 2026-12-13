@@ -660,7 +660,7 @@ const ProjectPage: React.FC = () => {
     },
   ] : undefined;
   return (
-    <div ref={setPageEl} className={`pj-page${railOpen ? ' rail-open' : ''}`} data-testid="project-page">
+    <div ref={setPageEl} className={`pj-page${railOpen ? ' rail-open' : ''}${halted ? ' is-halted' : ''}`} data-testid="project-page">
       <Head
         title={desktop ? <ProjectTitleEdit p={p} editing={renaming} onEditingChange={setRenaming} tapToEdit={desktop} /> : phoneTitle}
         mSub={mobileSub}

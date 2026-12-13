@@ -825,9 +825,9 @@
   .cv .aut-sc-chip {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: var(--sp-1);
     height: var(--ui-ctl-sm);
-    padding: 0 9px;
+    padding: 0 var(--sp-2);
     border: 1px solid var(--ui-line);
     border-radius: var(--ui-r-ctl);
     background: var(--ui-surface);
@@ -916,7 +916,7 @@
   .cv .aut-sc-badge {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: var(--sp-1);
     height: 22px;
     padding: 0 var(--sp-2);
     border-radius: var(--ui-r-pill);

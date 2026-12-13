@@ -2,10 +2,11 @@
  *  - 读取条目上的 autonomy 与 effective_autonomy，在普通私聊话题和活跃专项上展示克制入口；
  *  - 点开可看生效档位、继承来源并一键停托、改档或改回跟随全局/专项，设信任档走已有 TrustConfirmDialog 二次确认；
  *  - 桌面端挂 Popover（窄屏自动随页头折叠进 ⋯ 菜单子视图），手机端提供 >= 44px 触控热区与底部 Sheet。 */
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronRight, Shield, ShieldCheck, ShieldOff } from 'lucide-react';
+import { toast } from 'sonner';
 import type {
   AutonomyLevelRule,
   AutonomyOverrideMode,
@@ -78,16 +79,22 @@ export function useScopeAutonomyAction(opts: {
   targetKey: string;
   targetLabel: string;
   onDone?: () => void;
+  /** 外部受控弹层/抽屉的实时开关状态与打开序号，防信任确认等异步操作完成时误关用户新点开的弹层 */
+  openRef?: React.RefObject<boolean>;
+  openSeqRef?: React.RefObject<number>;
 }) {
   const qc = useQueryClient();
   const { trustRule } = useAutonomyV2();
   const [busy, setBusy] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<FeedbackState | null>(null);
   const [confirmTrustOpen, setConfirmTrustOpen] = useState<boolean>(false);
+  const clearFeedback = useCallback((): void => setFeedback(null), []);
 
   const commit = useCallback(
     async (mode: AutonomyOverrideMode, confirm = false): Promise<void> => {
       if (busy) return;
+      const startedOpen: boolean = opts.openRef ? opts.openRef.current : true;
+      const startedSeq: number = opts.openSeqRef?.current ?? 0;
       setBusy(true);
       setFeedback(null);
       const body: OutboxRequest = opts.kind === 'project'
@@ -105,17 +112,32 @@ export function useScopeAutonomyAction(opts: {
           };
       const r: OpResult = await sendOp(body, qc);
       setBusy(false);
+      const sameOpenSession: boolean = startedOpen && (!opts.openSeqRef || opts.openSeqRef.current === startedSeq);
       if (r.phase === 'done') {
         const msg: string = plainReceipt(r.message) || '已保存';
+        if (sameOpenSession && opts.onDone) {
+          setFeedback(null);
+          opts.onDone();
+          toast.success(msg);
+          return;
+        }
+        if (!sameOpenSession) {
+          setFeedback(null);
+          toast.success(msg);
+          return;
+        }
         setFeedback({ tone: 'ok', text: msg });
-        opts.onDone?.();
         return;
       }
       if (r.phase === 'timeout') {
-        setFeedback({ tone: 'warn', text: `${AWAITING_CONFIRM_WORD}：${opWords('timeout')}` });
+        const line = `${AWAITING_CONFIRM_WORD}：${opWords('timeout')}`;
+        if (!startedOpen) toast(line);
+        else setFeedback({ tone: 'warn', text: line });
         return;
       }
-      setFeedback({ tone: 'err', text: opWords(r.phase, r.message) });
+      const errLine: string = opWords(r.phase, r.message);
+      if (!startedOpen) toast.error(errLine);
+      else setFeedback({ tone: 'err', text: errLine });
     },
     [busy, opts, qc],
   );
@@ -150,7 +172,7 @@ export function useScopeAutonomyAction(opts: {
     />
   );
 
-  return { busy, feedback, pick, trustDialog };
+  return { busy, feedback, clearFeedback, pick, trustDialog };
 }
 
 /** 话题 / 专项原地托管面板主体（供桌面 Popover、页头 ⋯ 子视图、手机 Sheet 共用） */
@@ -274,6 +296,9 @@ export const TopicAutonomyChip: React.FC<{
   const webOps = useWebOps();
   const { v2 } = useAutonomyV2();
   const [open, setOpen] = useState<boolean>(false);
+  const openRef = useRef<boolean>(false);
+  openRef.current = open;
+  const openSeqRef = useRef<number>(0);
   const close = useCallback((): void => setOpen(false), []);
 
   const eligible: boolean = isEligibleAutonomyTopic(topic) && canTopicAutonomy(webOps);
@@ -287,14 +312,27 @@ export const TopicAutonomyChip: React.FC<{
     targetKey: topic.key,
     targetLabel,
     onDone: close,
+    openRef,
+    openSeqRef,
   });
+
+  const handleOpenChange = useCallback(
+    (next: boolean): void => {
+      if (next) {
+        openSeqRef.current += 1;
+        act.clearFeedback();
+      }
+      setOpen(next);
+    },
+    [act],
+  );
 
   if (!eligible) return null;
 
   return (
     <>
       <RouteCloseGuard open={open} onClose={close} />
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover open={open} onOpenChange={handleOpenChange}>
         <PopoverTrigger
           render={(
             <button
@@ -344,6 +382,9 @@ export const TopicAutonomyMobileTrigger: React.FC<{
   const webOps = useWebOps();
   const { v2 } = useAutonomyV2();
   const [open, setOpen] = useState<boolean>(false);
+  const openRef = useRef<boolean>(false);
+  openRef.current = open;
+  const openSeqRef = useRef<number>(0);
   const close = useCallback((): void => setOpen(false), []);
 
   const eligible: boolean = isEligibleAutonomyTopic(topic) && canTopicAutonomy(webOps);
@@ -357,6 +398,8 @@ export const TopicAutonomyMobileTrigger: React.FC<{
     targetKey: topic.key,
     targetLabel,
     onDone: close,
+    openRef,
+    openSeqRef,
   });
 
   if (!eligible) return null;
@@ -370,7 +413,11 @@ export const TopicAutonomyMobileTrigger: React.FC<{
         data-autonomy-mode={view.ownMode}
         aria-label={view.ariaLabel}
         aria-expanded={open}
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          openSeqRef.current += 1;
+          act.clearFeedback();
+          setOpen(true);
+        }}
       >
         <ScopeAutonomyIcon tone={view.tone} />
         {view.ownMode !== 'inherit' ? <i className="aut-m-head-dot" aria-hidden="true" /> : null}
@@ -434,6 +481,9 @@ export const ProjectAutonomyChip: React.FC<{
   const webOps = useWebOps();
   const { v2 } = useAutonomyV2();
   const [open, setOpen] = useState<boolean>(false);
+  const openRef = useRef<boolean>(false);
+  openRef.current = open;
+  const openSeqRef = useRef<number>(0);
   const close = useCallback((): void => setOpen(false), []);
 
   const eligible: boolean = isActiveAutonomyProject(project) && canProjectAutonomy(webOps);
@@ -446,14 +496,27 @@ export const ProjectAutonomyChip: React.FC<{
     targetKey: project.key,
     targetLabel: `专项「${project.title}」`,
     onDone: close,
+    openRef,
+    openSeqRef,
   });
+
+  const handleOpenChange = useCallback(
+    (next: boolean): void => {
+      if (next) {
+        openSeqRef.current += 1;
+        act.clearFeedback();
+      }
+      setOpen(next);
+    },
+    [act],
+  );
 
   if (!eligible) return null;
 
   return (
     <>
       <RouteCloseGuard open={open} onClose={close} />
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover open={open} onOpenChange={handleOpenChange}>
         <PopoverTrigger
           render={(
             <button
