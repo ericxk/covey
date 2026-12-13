@@ -1,6 +1,7 @@
 """用量战报的逐日账本：``<状态目录>/usage-report/days.json`` 一天一行，记这一天的工时、峰值、新开和做完的轮次、用户亲口的话、
 有活的话题数、当天最长不停机的一段和这一天结算的轮连续跑通的样子（``pass``），外加跨天的两项纪录：最长不停机（``nonstop``）
-和最长连续跑通（``streak``），以及按这些行算出的现在连着跑通的轮数（``current``：只是写出来看的，读时不用）。
+和最长连续跑通（``streak``，老账本留下的底是 ``streak_floor``），以及按这些行算出的现在连着跑通的轮数（``current``：只是写
+出来看的，读时不用）。
 
 每 15 分钟重算战报时（app/panels/usage_report.py）从读到的近 30 天记录现算这些天的行（``fresh``），和账本里更早的行合起来
 写回（``merged``）：读到的窗口里的天以现算的为准，窗口外的天原样留着，所以纪录不用每次冷读归档。个人纪录墙、全历史最长
@@ -188,28 +189,33 @@ def pass_of(value) -> dict | None:
 
 
 def parsed(data) -> dict:
-    """账本 ``data`` 里能用的：字段齐、类型对的行和纪录，别的不要。"""
+    """账本 ``data`` 里能用的：字段齐、类型对的行和纪录，别的不要。一本还没有 ``pass`` 的老账本，它的最长连续跑通从行里接不
+    回来，记成 ``streak_floor``，以后一直留作底（不然升级后头一次重算，窗口里接不全的那段会把纪录算小）。"""
     rows = data.get("rows") if isinstance(data.get("rows"), dict) else {}
     nonstop, streak = data.get("nonstop"), data.get("streak")
+    streak = streak if numbers(streak, ("count", "at")) else None
+    older = not any(isinstance(row, dict) and "pass" in row for row in rows.values())
+    floor = streak if older else data.get("streak_floor")
     return {"v": VERSION, "rows": {date: {**{key: row[key] for key in ROW_FIELDS}, "pass": pass_of(row.get("pass"))}
                                    for date, row in rows.items() if numbers(row, ROW_FIELDS)},
             "nonstop": nonstop if numbers(nonstop, ("hours", "from", "to")) else None,
-            "streak": streak if numbers(streak, ("count", "at")) else None}
+            "streak": streak, "streak_floor": floor if numbers(floor, ("count", "at")) else None}
 
 
 def merged(stored, current) -> dict:
     """``stored``（``parsed``）和 ``current``（``fresh``）合起来：现算的天盖过账本里的同一天，最长不停机取大的那个；最长连续跑通
     和现在连着的（``current``）按合好的行重新接（``streaks``）。存着的最长连续跑通只在它结束在窗口之前时留作底（那几天不再
-    重算，记它之前的老账本也没有 ``pass``），结束在窗口里的以重算的为准：一轮后来改成停住，纪录跟着改。"""
+    重算），结束在窗口里的以重算的为准：一轮后来改成停住，纪录跟着改；没有 ``pass`` 的老账本的纪录（``streak_floor``）也留作底。"""
     found = [value for value in (stored["nonstop"], current["nonstop"]) if value is not None]
     rows = dict(sorted({**stored["rows"], **current["rows"]}.items()))
     best, best_at, now_on = streaks(rows)
     streak = {"count": best, "at": best_at} if best_at is not None else None
-    kept = stored["streak"]
-    if kept is not None and kept["at"] < current["since"] and (streak is None or kept["count"] > streak["count"]):
-        streak = kept
+    before = stored["streak"] if stored["streak"] is not None and stored["streak"]["at"] < current["since"] else None
+    for kept in (before, stored["streak_floor"]):
+        if kept is not None and (streak is None or kept["count"] > streak["count"]):
+            streak = kept
     return {"v": VERSION, "rows": rows, "nonstop": max(found, key=lambda value: value["hours"]) if found else None,
-            "streak": streak, "current": now_on}
+            "streak": streak, "streak_floor": stored["streak_floor"], "current": now_on}
 
 
 def attach(folder, found, now):

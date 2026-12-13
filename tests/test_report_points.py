@@ -265,6 +265,19 @@ class StreakTest(Base):
         found = report_days.keep(folder, self.found(), NOW, log=print)
         self.assertEqual((found.ledger["current"], found.ledger["streak"]["count"]), (1, 50))
 
+    def test_the_record_of_a_ledger_of_before_stays(self):
+        """A ledger written before ``pass``: its record ended in the days read, but its start is out of them; counted again
+        from them it would be smaller. It stays, write after write."""
+        folder = usage_report.folder(self.state)
+        folder.mkdir()
+        write_json(folder / report_days.LEDGER, {"v": 1, "rows": {report_days.date_of(D - 40 * DAY): dict.fromkeys(
+            report_days.ROW_FIELDS, 0)}, "streak": {"count": 40, "at": D - DAY}})
+        self.put(turn(D + H, D + 2 * H))
+        for _ in range(2):
+            found = report_days.keep(folder, self.found(), NOW, log=print)
+            self.assertEqual((found.ledger["current"], found.ledger["streak"]["count"]), (1, 40))
+        self.assertEqual(found.ledger["streak_floor"], {"count": 40, "at": D - DAY})
+
     def one_waits(self):
         """Twenty-four rounds done yesterday and, between the 12th and the 13th, one that waits for an answer; the ledger
         written. The waiting one's key."""
