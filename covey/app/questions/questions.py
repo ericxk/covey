@@ -951,19 +951,22 @@ def went_on(path, topic) -> list:
     now, for the card at ``path`` about to go on by itself (``Questions._auto_take``, under its topic's lock): the questions'
     index in memory (core/store.py) may not have seen yet what another process (the watcher, a task runner) wrote, so each of
     the topic's other pending cards is read again by name, stamped to go on or not as the index last saw it (another process
-    may have stamped and taken it since); one gone counts for nothing. One there that cannot be read now leaves the topic's
-    count unknown: Withdrawn (UNSURE), nothing written, the card left pending with its stamp and no failed try counted, so
-    the watcher's next look counts again."""
+    may have stamped and taken it since); one gone counts for nothing. So is each file of the topic the index's catch-up
+    could not read (``unreadable``: the query leaves it out, a card another process took meanwhile among them); one of
+    another topic is not. One there that cannot be read now leaves the topic's count unknown: Withdrawn (UNSURE), nothing
+    written, the card left pending with its stamp and no failed try counted, so the watcher's next look counts again."""
+    store, wanted = directory_store(path.parent), night_auto_advance.COUNTED | {"pending"}
+    rows = store.query(topic_id=topic, status=wanted, readonly=True)
+    rows += [(where, None) for where in store.unreadable(topic_id=topic, status=wanted)]
     found = []
-    for where, row in directory_store(path.parent).query(topic_id=topic, status=night_auto_advance.COUNTED | {"pending"},
-                                                          readonly=True):
-        if row.get("status") == "pending" and where != path:
+    for where, row in rows:
+        if where != path and (row is None or row.get("status") == "pending"):
             try:
                 row = read_for_write(where)  # The disk's, past the page's copy; {} for a card gone meanwhile.
             except Unreadable as exc:
                 LOG.warning("question %s of topic %s unreadable at an auto-answer's count: %s", where.name, topic[:12], exc)
                 raise night_auto_advance.Withdrawn(night_auto_advance.UNSURE) from exc
-        if row.get("status") in night_auto_advance.COUNTED:
+        if row is not None and row.get("status") in night_auto_advance.COUNTED:
             found.append(row)
     return found
 

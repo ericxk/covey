@@ -149,13 +149,18 @@ def part_heading(title, count):
 
 
 def digest_card(view):
-    """The card for ``view``. Many rows would pass what a card takes (cards/elements.py CARD_NODES, CARD_BYTES): fewer a part
-    (FIT_SHOWN) until it fits, the band counting them all the same."""
+    """The card for ``view`` (``fitted``)."""
+    return fitted(view)[0]
+
+
+def fitted(view) -> tuple:
+    """(the card for ``view``, the rows a part shows on it). Many rows would pass what a card takes (cards/elements.py
+    CARD_NODES, CARD_BYTES): fewer a part (FIT_SHOWN) until it fits, the band counting them all the same."""
     for shown in FIT_SHOWN:
         built = _drawn(view, shown)
         if fits(built, board.NODES, board.BYTES):
             break
-    return built
+    return built, shown
 
 
 def _drawn(view, shown):
@@ -278,13 +283,20 @@ def auto_pick(row):
     return ("忙碌托管时" if row.get("mode") == "busy" else row.get("when") or "夜里") + f"按推荐选了「{pick}」"
 
 
+def auto_shown(view, shown=SHOWN) -> tuple:
+    """(the 自动推进 rows of ``view`` a card drawn ``shown`` rows a part (``fitted``), or the text (SHOWN), lists by name, how
+    many more its 另有 N 项 line counts): what the 早晚汇总 records as listed (app/panels/digest.py ``shown_tokens``)."""
+    rows = [row for row in view.get("auto_advanced") or () if isinstance(row, dict)]
+    return rows[:shown], max(0, len(rows) - shown)
+
+
 def auto_advanced_elements(view, shown):
     """自动推进 section on the digest card: what was auto-advanced since the previous digest; [] when none."""
-    rows = [row for row in view.get("auto_advanced") or () if isinstance(row, dict)]
+    rows, more = auto_shown(view, shown)
     if not rows:
         return []
-    elements = [part_heading(AUTO_HEADING, len(rows))]
-    for row in rows[:shown]:
+    elements = [part_heading(AUTO_HEADING, len(rows) + more)]
+    for row in rows:
         tone = row.get("tone") if row.get("tone") in look.STATES else "result"
         label = str(row.get("label") or "").strip()
         title = safe_text(row.get("title") or "未命名话题", TITLE_CHARS)
@@ -292,24 +304,24 @@ def auto_advanced_elements(view, shown):
         state_words = safe_text(row.get("state") or "", 24)
         detail = " · ".join(part for part in (auto_pick(row), state_words) if part)
         elements.append(ui.topic_row(tone, head, detail, url=row.get("url") or ""))
-    if len(rows) > shown:
-        elements.append(note(f"另有 {len(rows) - shown} 项"))
+    if more:
+        elements.append(note(f"另有 {more} 项"))
     return elements
 
 
 def auto_advanced_text(view):
     """自动推进 in Markdown (``digest_text``); [] when none."""
-    rows = [row for row in view.get("auto_advanced") or () if isinstance(row, dict)]
+    rows, more = auto_shown(view)
     if not rows:
         return []
-    lines = [f"**{AUTO_HEADING}（{len(rows)}）**"]
-    for row in rows[:SHOWN]:
+    lines = [f"**{AUTO_HEADING}（{len(rows) + more}）**"]
+    for row in rows:
         label = str(row.get("label") or "")
         title = safe_text(row.get("title") or "", TITLE_CHARS)
         state_words = safe_text(row.get("state") or "", 24)
         lines.append(" · ".join(part for part in (label, title, auto_pick(row), state_words) if part))
-    if len(rows) > SHOWN:
-        lines.append(f"另有 {len(rows) - SHOWN} 项")
+    if more:
+        lines.append(f"另有 {more} 项")
     return lines
 
 

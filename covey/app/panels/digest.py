@@ -32,13 +32,14 @@ were saved is left as it is. All empty, the line of old questions too, nothing i
 only that line, the card is sent: it is what the owner has to deal with.
 
 <state>/digest.json keeps the last time sent (``last_slot``, epoch seconds), the send under way (``pending``:
-the time, its view, card and Markdown, its idempotency key, tries), the last SENT_KEPT cards sent (``sent``:
-message id -> {slot, view}) and the cards that went on by themselves the digests sent listed (``auto_listed``: token -> time,
-LISTED_KEPT; the 托管小结 does not list them again, app/panels/autonomy_recap.py). A time is sent once (``due``): while it is the
-latest past, not sent yet and at most CATCH_UP seconds ago, so a Bridge stopped over the time and back within the
-hour sends it once, later it is skipped. The card is built and saved before it is sent, outside the lock (rule 1);
-a send not confirmed is tried again RETRY seconds later with the same key and card, at most SEND_TRIES times
-(Feishu's idempotency window and feishu/transport.py's receipts post nothing twice), then given up.
+the time, its view, card (and the rows a part shows on it) and Markdown, its idempotency key, tries), the last SENT_KEPT cards
+sent (``sent``: message id -> {slot, view}) and the cards that went on by themselves the digests sent listed by name
+(``auto_listed``: token -> time, LISTED_KEPT; not those folded into 另有 N 项; the 托管小结 does not list them again,
+app/panels/autonomy_recap.py). A time is sent once (``due``): while it is the latest past, not sent yet and at most CATCH_UP
+seconds ago, so a Bridge stopped over the time and back within the hour sends it once, later it is skipped. The card is built
+and saved before it is sent, outside the lock (rule 1); one that surely did not go is tried again RETRY seconds later with
+the same key and card, at most SEND_TRIES times (Feishu's idempotency window and feishu/transport.py's receipts post nothing
+twice), then given up; one that may have gone is not sent again (``send``). Only one sent moves ``sent_at``.
 
 The day's last digest time (``last_of_day``: with 09:30 and 21:30, the 21:30 one) is the evening digest; in the owner's private
 chat it has three parts more (``daily``): 本周找你 N 次 (app/panels/weekly_usage.py ``reached``: the week's questions and stops, counted
@@ -80,12 +81,14 @@ from covey.app.menu_panel import MenuPanel
 from covey.app.card_lanes import after_ack
 from covey.app.worktrees import remove_worktree, still_prunable, worktree_target, worktrees_page
 from covey.cards.board import KINDS as BOARD_KINDS, OPEN_KIND, RETIRED_KINDS, board_card
-from covey.cards.digest import MEMORY_KIND, ORIGIN, WORKTREE_KIND, digest_card, digest_text, folded_board
+from covey.cards.digest import (MEMORY_KIND, ORIGIN, SHOWN, WORKTREE_KIND, auto_shown, digest_card, digest_text, fitted,
+                                 folded_board)
 from covey.core import (bg, board_read, knowledge, look, memory, night_auto_advance, projects, quiet_hours, topic_first,
                         turn_words, web_sync)
 from covey.core import project_checklist, project_proposals
 from covey.core import progress as turn_progress
 from covey.core.board_read import ended_at, order, started_at, unrun
+from covey.core.channels import SEND_SENT, SEND_UNCERTAIN
 from covey.core.failure import LABELS as FAILURE_LABELS, failure_view
 from covey.core.locks import resource_lock
 from covey.core.loops import every
@@ -486,9 +489,39 @@ def auto_rows(state, found, read_jobs) -> list:
 
 def auto_listed(state) -> set:
     """The tokens of the cards that went on by themselves the owner's digests sent listed (digest.json ``auto_listed``, the
-    last LISTED_KEPT seconds'): the 托管小结 (app/panels/autonomy_recap.py) does not list them again."""
-    listed = read_object(record_path(state, "", RECORD)).get("auto_listed")
-    return set(listed) if isinstance(listed, dict) else set()
+    last LISTED_KEPT seconds'), and those of the rows without a token a card it keeps (``sent``: sent before rows had one)
+    listed by name (``shown_tokens``): the 托管小结 (app/panels/autonomy_recap.py) does not list them again."""
+    record = read_object(record_path(state, "", RECORD))
+    listed = record.get("auto_listed")
+    found = set(listed) if isinstance(listed, dict) else set()
+    sent = record.get("sent")
+    for entry in sent.values() if isinstance(sent, dict) else ():
+        view = entry.get("view") if isinstance(entry, dict) else None
+        rows = view.get("auto_advanced") if isinstance(view, dict) else None
+        if rows and any(isinstance(row, dict) and not row.get("token") for row in rows):
+            found.update(shown_tokens(state, view, fitted(view)[1]))
+    return found
+
+
+def shown_tokens(state, view, shown) -> list:
+    """The tokens of the 自动推进 rows a digest of ``view`` listed by name (cards/digest.py ``auto_shown``: ``shown`` rows, the
+    rest one 另有 N 项 line, not listed). A row from before rows had a token is known by its card's message (``card``) when
+    exactly one card that went on by itself has it; one that is not stays unlisted, for the 托管小结 to tell."""
+    rows, _ = auto_shown(view, shown)
+    if all(row.get("token") for row in rows):
+        return [row["token"] for row in rows]
+    by_card = {}
+    for _, record in directory_store(state / "questions").query(status="answered", readonly=True):
+        card = str(record.get("mirror_message_id") or "") or str(record.get("question_message_id") or "")  # As auto_rows.
+        if card and night_auto_advance.auto_answered(record):
+            by_card.setdefault(card, []).append(str(record.get("token") or ""))
+    found = []
+    for row in rows:
+        same = by_card.get(str(row.get("card") or ""), [])
+        token = row.get("token") or (same[0] if len(same) == 1 else "")
+        if token:
+            found.append(token)
+    return found
 
 
 MEMORY_RETIRED = "整理记忆不再提新约定，这个按钮已下线，没有改动任何记忆；只有「撤销」还在。"
@@ -1148,52 +1181,58 @@ class Digest:
             return
         self.link_rows(ctx, view)
         named = f"{self.fixed}-{int(slot)}" if self.fixed else str(int(slot))  # A group's send is its own.
+        card, shown = fitted(view)
         pending = {"slot": slot, "chat_id": chat, "key": self.voice.safe_key(self.voice.key("digest", named)),
-                   "view": view, "card": digest_card(view), "text": digest_text(view), "tries": 0, "tried_at": 0}
+                   "view": view, "card": card, "shown": shown, "text": digest_text(view), "tries": 0, "tried_at": 0}
         self.save(ctx, pending=pending)
         self.send(ctx, slot, pending, now)
 
     def send(self, ctx, slot, pending, now):
-        from covey.app.channels.plain_presenter import deliver_system_notice
+        """One try of ``pending``. Its notice's dedup key (app/channels/registry.py claim_push, three minutes) is the try's, so
+        the try after a sure failure is not taken for one already pushed; Feishu's idempotency key stays the digest's. Sent
+        (SEND_SENT, Feishu's or another channel's word): recorded, with the cards it listed by name (``auto_listed``); surely
+        not sent: tried again after RETRY, SEND_TRIES tries at most; may have gone (SEND_UNCERTAIN: no answer, an ambiguous
+        failure): not sent again, nor its cards taken for listed (the 托管小结 tells them)."""
+        from covey.app.channels.plain_presenter import feishu_outcome, route_system_notice
 
         pending = {**pending, "tries": int(pending.get("tries") or 0) + 1, "tried_at": now}
         self.save(ctx, pending=pending)  # The try counts even if the process ends during it.
         cards = []
-        channel_used, plain_ok = deliver_system_notice(
-            self.runtime, f"digest:{pending['key']}", pending["text"], pending["key"], preferred=("feishu",),
-        )
-        if channel_used == "deduped":
-            sent_ok = True
-        elif channel_used == "feishu":
-            sent_ok = bool(self.messenger.send_message(
+        channel_used, how = route_system_notice(self.runtime, f"digest:{pending['key']}:{pending['tries']}", pending["text"],
+                                                pending["key"], preferred=("feishu",))
+        if channel_used == "feishu":
+            how = feishu_outcome(self.messenger, self.messenger.send_message(
                 ctx.profile, pending["chat_id"], pending["text"], pending["key"],
                 voice=self.voice, card=pending["card"], on_card=cards.append,
             ))
-        elif channel_used == "none":
-            sent_ok = False
-        else:
-            sent_ok = plain_ok
-        if sent_ok:
+        elif channel_used == "deduped":
+            how = SEND_UNCERTAIN  # This very try pushed already: what became of it is not known here.
+        if how == SEND_SENT:
             message = cards[0] if cards else ""
+            # The card lists ``shown`` rows a part (one saved before it was known: drawn again), the text SHOWN.
+            shown = (pending.get("shown") or fitted(pending["view"])[1]) if cards else SHOWN
             self.save(ctx, last_slot=slot, sent_at=time.time(), message_id=message, pending=None,
                       sent=self.kept(ctx, message, slot, pending.get("view")),
-                      auto_listed=self.listed(ctx, slot, pending.get("view")))
+                      auto_listed=self.listed(ctx, slot, pending.get("view"), shown))
             self.runtime.log(f"digest sent slot={time.strftime('%H:%M', time.localtime(slot))} "
                              f"card={'yes' if cards else 'no'}")
+        elif how == SEND_UNCERTAIN:
+            self.save(ctx, last_slot=slot, pending=None)
+            self.runtime.log(f"digest may have gone try={pending['tries']}; not sent again, its cards not taken for listed")
         elif pending["tries"] >= SEND_TRIES:
             self.save(ctx, last_slot=slot, pending=None)
             self.runtime.log(f"digest not sent after {pending['tries']} tries; given up")
         else:
             self.runtime.log(f"digest not sent try={pending['tries']}; tried again in {RETRY} s")
 
-    def listed(self, ctx, slot, view):
-        """The record's ``auto_listed`` with the cards this one lists under 自动推进 (its view's rows: a view saved before rows
-        had a token adds none), those of the last LISTED_KEPT seconds."""
+    def listed(self, ctx, slot, view, shown):
+        """The record's ``auto_listed`` with the cards this one listed by name under 自动推进 (``shown_tokens``: ``shown`` rows of
+        its view's), those of the last LISTED_KEPT seconds."""
         saved = read_object(self.path(ctx)).get("auto_listed")
         saved = saved if isinstance(saved, dict) else {}
         listed = {token: at for token, at in saved.items() if type(at) in (int, float) and at > slot - LISTED_KEPT}
-        rows = view.get("auto_advanced") if isinstance(view, dict) else None
-        listed.update({row["token"]: slot for row in rows or () if isinstance(row, dict) and row.get("token")})
+        if isinstance(view, dict):
+            listed.update({token: slot for token in shown_tokens(ctx.state_dir, view, shown)})
         return listed
 
     def kept(self, ctx, message, slot, view):

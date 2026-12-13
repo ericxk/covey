@@ -28,7 +28,7 @@ from covey.core import ask_kinds, autonomy_scope, butler_settings, checkpoint, l
 from covey.core import turn_source
 from covey.core import run_dir
 from covey.core.store import directory_store
-from covey.core import state as state_module
+from covey.core import state as state_module, store as store_module
 from covey.core.state import write_json
 from support.clock import answers_at
 from test_questions import QuestionFixture, text_of
@@ -870,6 +870,56 @@ class BusyBridgeTest(QuestionFixture, unittest.TestCase):
         saved = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual((saved["status"], saved[night.FUSED]["why"]), ("pending", "这次忙碌托管已自动推进 1 次，停下来等你把关"))
         self.assertEqual((w.tries, self.rpc.answer.call_count), ({}, 0))
+
+    def unreadable_at_catch_up(self, first, failing):
+        """``first`` taken by another process (a task runner, as the store writes it), then read by the count's catch-up of the
+        questions' index under the topic's lock, its first ``failing`` reads failing (a network disk's passing error)."""
+        directory_store(first.parent).query(topic_id=self.record["topic_id"])  # The index has read both cards.
+        self.assertTrue(store_module.transition_question(
+            first, {"pending"}, status="submitting", response_kind=night.KIND, answered_at=DAY + 299,
+            answer_by={"party": "bridge", "channel": "auto"}))
+        real, reads = Path.read_text, []
+
+        def flaky(where, *args, **kw):
+            if where == first:
+                reads.append(where)
+                if len(reads) <= failing:
+                    raise OSError(errno.EIO, "Input/output error")
+            return real(where, *args, **kw)
+        return mock.patch.object(Path, "read_text", flaky), reads
+
+    def test_a_card_the_index_could_not_read_at_its_catch_up_is_read_again_for_the_count(self):
+        """The count's catch-up cannot read a card another process took (it drops out of the query, core/store.py
+        ``unreadable``): it is read again by name and counts in the cap; another topic's unreadable card is not read."""
+        self.settings(max_per_topic=1)
+        first, _ = self.save("a" * 16)
+        path, saved = self.save("c" * 16)
+        other, _ = self.save("e" * 16, topic_id="f" * 64)
+        w, _ = self.watcher()
+        flaky, reads = self.unreadable_at_catch_up(first, failing=1)
+        other.write_text("{broken", encoding="utf-8")
+        with flaky, answers_at(DAY + 300), mock.patch.object(self.app.questions, "paint_question_state"):
+            self.assertFalse(w.answer(path, saved, (self.app, self.ctx_topic), DAY + 300, set()))
+        self.assertGreaterEqual(len(reads), 2)  # The catch-up's read that failed, then the count's.
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((saved["status"], saved[night.FUSED]["why"]), ("pending", "这次忙碌托管已自动推进 1 次，停下来等你把关"))
+        self.assertEqual(self.rpc.answer.call_count, 0)
+
+    def test_a_card_the_index_could_not_read_and_still_cannot_holds_the_answer_for_the_next_look(self):
+        """Read again by name at the count and unreadable still: the topic's count is not known (UNSURE), the card is left
+        as it was, its stamp kept, no 触限 and no failed try."""
+        self.settings(max_per_topic=1)
+        first, _ = self.save("a" * 16)
+        path, saved = self.save("c" * 16)
+        w, _ = self.watcher()
+        flaky, reads = self.unreadable_at_catch_up(first, failing=99)
+        with flaky, answers_at(DAY + 300), mock.patch.object(self.app.questions, "paint_question_state"), \
+                self.assertLogs("covey.app.questions.questions", "WARNING") as warned:
+            self.assertFalse(w.answer(path, saved, (self.app, self.ctx_topic), DAY + 300, set()))
+        held = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((held["status"], night.FUSED in held, held[night.RECORD]), ("pending", False, saved[night.RECORD]))
+        self.assertEqual((w.tries, self.rpc.answer.call_count), ({}, 0))
+        self.assertIn("unreadable at an auto-answer's count", warned.output[0])
 
     def test_an_answer_a_task_runner_did_not_confirm_holds_its_topics_next_cards_for_the_look(self):
         """Handed to the task runner that asked it, no receipt in time: it may have gone, so the next card of its topic is not

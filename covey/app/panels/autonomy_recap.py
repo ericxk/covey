@@ -14,15 +14,18 @@ many cards asked meanwhile did not and wait for him, the topics stopped, and 去
   time (off, failed) leaves the recap to go. A recap that names a topic stopped goes itself: the digest lists the cards that
   went on, not which topic stopped and why.
 - An answer of its span still on its way (submitting) holds the recap until it is confirmed, SETTLE_WAIT at most: settled
-  without it, the recap would say nothing went on, or leave it out.
+  without it, the recap would say nothing went on, or leave it out. Each look first has the questions' index catch up with
+  the disk (it follows it a second late), so one written as it went out just before is seen; until SETTLE_WAIT after the
+  span's end, a card of the chat the catch-up could not read, or a card stamped to go on in the span the disk has as no
+  longer pending (its write's note not in the journal yet) holds it as well (``unsettled``).
 - A card that surely did not go (Feishu or another channel said so) goes again at the next look: its notice's dedup key
   (app/channels/registry.py claim_push, three minutes) is the try's, so the try after a failure is not taken for one already
   pushed; Feishu's idempotency key stays the span's. One that may have gone (no answer, an ambiguous failure) stays told,
   never sent twice, as the 超时提醒 (app/panels/wait_remind.py, the same ``feishu_outcome``). With no channel to send it by
   (a page-only Bridge, Feishu off and no other channel ready; no chat to send to) it is told all the same, unsent
   (NOWHERE): given back, it would be claimed and given back again at every look, never to go.
-- A look reads the pending records of the owner's space from the questions' index in memory (core/store.py), never the disk
-  file by file; the ledger is written under its lock before the card goes, outside it (AGENTS.md rule 1).
+- A look reads the pending records of the owner's space from the questions' index in memory (core/store.py), caught up
+  once, never the disk file by file; the ledger is written under its lock before the card goes, outside it (AGENTS.md rule 1).
 """
 from __future__ import annotations
 
@@ -37,7 +40,7 @@ from covey.core import autonomy_recap, board_read, butler_settings, night_auto_a
 from covey.core.channels import SEND_NOT_SENT, SEND_UNCERTAIN
 from covey.core.jobs import records_dir
 from covey.core.loops import every
-from covey.core.state import read_object
+from covey.core.state import Unreadable, read_for_write, read_object
 from covey.core.store import directory_store
 
 TICK = 30  # Seconds between looks: a recap goes at most this late after its stretch ends.
@@ -75,7 +78,12 @@ class AutonomyRecap:
             return ""
         settings = butler_settings.load(state)
         quiet = quiet_hours.quiet(now, settings=settings)
-        pending = [row for _, row in directory_store(state / "questions").query(chat_id=chat, status="pending", readonly=True)]
+        questions = directory_store(state / "questions")
+        # The index as the disk has it now, one catch-up: it follows the disk a second late (core/store.py follow), and an
+        # answer written as it went out just before this look would be missed. What this look says is read from it.
+        questions.catch_up()
+        asked = questions.query(chat_id=chat, status="pending", readonly=True)
+        pending = [row for _, row in asked]
         ends = night_auto_advance.timed_end(night_auto_advance.autonomy_of(settings, now), now)
         stopped = fuses(pending)
         planned = autonomy_recap.planned_end(state) if ends is None else None
@@ -87,6 +95,8 @@ class AutonomyRecap:
             return ""
         if any(now - at < SETTLE_WAIT for at in on_the_way(state, chat, held.since, held.until)):
             return ""  # An answer of its span not confirmed yet: listed or not, it is the next look's to say.
+        if now - held.until < SETTLE_WAIT and unsettled(questions, chat, held, asked):
+            return ""  # A card of its span may have gone on unseen by the index: the next look reads it again.
         view = self.view(state, chat, held, pending)
         if not view["rows"] and not view["fuses"]:  # 0 笔静默: nothing went on, nothing stopped.
             if autonomy_recap.claim(state, held, now, autonomy_recap.EMPTY):
@@ -205,6 +215,26 @@ def digest_says(state, held, now, log) -> str:
     if type(last) in (int, float) and type(sent_at) in (int, float) and held.until <= last <= sent_at:
         return ""
     return WAIT if now < coming[0] + DIGEST_GRACE else ""
+
+
+def unsettled(questions, chat, held, asked) -> bool:
+    """Whether a card of ``chat`` may have gone on in ``held``'s span unseen by the questions' index (``questions``, caught up):
+    one its catch-up could not read (core/store.py ``unreadable``); or one of ``asked`` (its pending cards, (path, record))
+    stamped to go on in the span that the disk, read by name, has as no longer pending, or cannot read. A catch-up finds
+    another process's write by the note it appends to the directory's journal after it (core/store.py _Notes): one written
+    as it went out just before the look may not have its note there yet."""
+    if questions.unreadable(chat_id=chat, status=night_auto_advance.COUNTED | {"pending"}):
+        return True
+    for path, row in asked:
+        planned = night_auto_advance.plan(row)
+        if planned is None or night_auto_advance.fuse_of(row) or not held.since < planned["at"] <= held.until:
+            continue
+        try:
+            if read_for_write(path).get("status", "pending") != "pending":  # {} for one gone meanwhile.
+                return True
+        except Unreadable:
+            return True
+    return False
 
 
 def on_the_way(state, chat, since, until) -> list:

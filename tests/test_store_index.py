@@ -44,6 +44,28 @@ class IndexedStorageTest(unittest.TestCase):
             self.assertEqual(store.query(topic_id='a'), [])
             self.assertEqual(len(store.query(topic_id='b')), 1)
 
+    def test_a_file_read_before_that_cannot_be_read_now_is_known_by_its_last_fields(self):
+        """``unreadable``: a catch-up that cannot read a file drops it from every query; the file is still named by the
+        fields it had when last read whole (its topic), not by another's, and no longer once it can be read again."""
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            write_private_text(path / 'a.json', json.dumps({'topic_id': 't', 'status': 'pending'}))
+            write_private_text(path / 'b.json', json.dumps({'topic_id': 'u', 'status': 'pending'}))
+            write_private_text(path / 'c.json', '{never read whole')
+            store = directory_store(path)
+            self.assertEqual(len(store.query(status='pending')), 2)
+            for name in ('a.json', 'b.json'):
+                write_private_text(path / name, '{broken')
+            invalidate_directory(path)
+            self.assertEqual(store.query(topic_id='t'), [])
+            self.assertEqual(store.unreadable(topic_id='t'), [path / 'a.json'])
+            self.assertEqual(store.unreadable(topic_id='t', status=frozenset({'answered'})), [])
+            self.assertEqual(sorted(store.unreadable()), [path / 'a.json', path / 'b.json'])
+            write_private_text(path / 'a.json', json.dumps({'topic_id': 't', 'status': 'submitting'}))
+            invalidate_directory(path)
+            self.assertEqual([row['status'] for _, row in store.query(topic_id='t')], ['submitting'])
+            self.assertEqual(store.unreadable(topic_id='t'), [])
+
     def copies(self):
         """The store's deepcopy, recording the key (or job_id) of each record it copies."""
         copied, real = [], copy.deepcopy

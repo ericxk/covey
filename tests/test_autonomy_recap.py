@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 import tempfile
 import threading
 import unittest
@@ -15,13 +16,14 @@ from unittest import mock
 from covey.app.channels.registry import ChannelRegistry
 from covey.app.panels import autonomy_recap as recap_panel, digest as digest_panel
 from covey.app.panels.autonomy_recap import AutonomyRecap, digest_says, fuses
+from covey.cards import digest as digest_cards
 from covey.cards.autonomy_recap import NOT_YOURS, SHOWN, recap_card, recap_text
 from covey.core import autonomy_recap as recap, butler_settings, card_limits, night_auto_advance as night, quiet_hours
 from covey.core.butler_settings import ALL_EXCEPT, Autonomy, TempWindow
 from covey.core.channels import SEND_NOT_SENT, SEND_SENT
 from covey.feishu.transport import NOT_SENT, UNCERTAIN
 from covey.core.state import write_json
-from covey.core.store import transition_question
+from covey.core.store import directory_store, transition_question
 from support.world import QuestionFixture
 
 ZONE = quiet_hours.ZONE
@@ -133,22 +135,36 @@ class TickTest(QuestionFixture, unittest.TestCase):
         write_json(self.state / butler_settings.FILE, butler_settings.to_json(found))
 
     def save(self, token, **extra):
+        """``token``'s record written whole as another process writes it (a new file renamed over it, which this process's
+        questions' index sees at its next catch-up)."""
         saved = {**self.record, "token": token, **extra}
-        (self.state / "questions" / f"{token}.json").write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+        self.replace(token, json.dumps(saved, ensure_ascii=False))
         return saved
 
-    def went_on(self, token, when, label="开会 2 小时", level="standard", mode=night.BUSY, status="answered"):
-        return self.save(token, status=status, response_kind=night.KIND, answered_at=when,
+    def replace(self, token, text):
+        spare = self.state / "questions" / f".{token}.tmp"
+        spare.write_text(text, encoding="utf-8")
+        os.replace(spare, self.state / "questions" / f"{token}.json")
+
+    def went_on(self, token, when, label="开会 2 小时", level="standard", mode=night.BUSY, status="answered", **extra):
+        return self.save(token, **extra, status=status, response_kind=night.KIND, answered_at=when,
                          answer_by={"party": "bridge", "channel": "auto"}, answers={"scope": {"answers": ["全部"]}},
                          **{night.RECORD: {"at": when, "wait": 600, "until": DAY + 7200, "mode": mode, "level": level,
                                            "label": label}})
 
-    def digest_goes(self, now):
-        """The 早晚汇总 of the owner's private chat at ``now``, built and sent as the Bridge does (app/panels/digest.py)."""
+    def digest_goes(self, now, card=False, ok=True):
+        """The 早晚汇总 of the owner's private chat at ``now``, built and sent as the Bridge does (app/panels/digest.py): as a
+        card (``card``: Feishu took it, its message kept) or its text; ``ok`` false: Feishu said it did not go."""
         runtime = SimpleNamespace(log=lambda _: None, shutdown=threading.Event(),
                                   access=SimpleNamespace(owner_chat=lambda: "oc_chat", notify_chat=lambda: "oc_chat"))
         messenger = mock.Mock()
-        messenger.send_message.return_value = True
+
+        def send(*args, on_card=None, **kw):
+            if ok and card:
+                on_card("om_digest")
+            return ok
+        messenger.send_message.side_effect = send
+        messenger.last_outcome.return_value = NOT_SENT
         feature = digest_panel.Digest(runtime, messenger, self.app.voice)
         feature.link = lambda ctx, chat, text, cards=None: text
         feature.url = lambda ctx, topic, card="": ""
@@ -308,6 +324,120 @@ class TickTest(QuestionFixture, unittest.TestCase):
         self.on(settings(temp=None, quiet="22:00-09:30"))
         self.assertEqual(self.tick(end - 4 + recap_panel.SETTLE_WAIT - 5), ("", []))
         self.assertEqual(self.tick(end - 4 + recap_panel.SETTLE_WAIT + 5), (recap.EMPTY, []))
+
+    def test_an_answer_the_index_has_not_followed_yet_is_waited_for_not_told_as_nothing(self):
+        """The Bridge's questions' index follows the disk a second late (core/store.py follow): an answer another process wrote
+        as it went out just before the look that finds the stretch over is not in it yet. The look has it catch up first, so
+        the recap waits for the answer, then lists it; never told as 0 笔."""
+        self.assertEqual(self.tick(DAY), ("", []))
+        self.save("d" * 16)  # Asked in the window, pending as the index reads it.
+        self.assertEqual(self.tick(DAY + 3600), ("", []))
+        self.following()
+        self.went_on("d" * 16, DAY + 7199, status="submitting")
+        self.on(settings(temp=None))
+        self.assertEqual(self.tick(DAY + 7200.25), ("", []))
+        self.went_on("d" * 16, DAY + 7199)
+        said, views = self.tick(DAY + 7230)
+        self.assertEqual((said, [[row["token"] for row in view["rows"]] for view in views]), (recap.SENT, [["d" * 16]]))
+
+    def following(self):
+        """The questions' index following the disk as the Bridge's does (core/store.py follow), its first catch-up over and
+        none of its own after it in a test."""
+        questions = directory_store(self.state / "questions")
+        questions.follow(every=3600)
+        self.addCleanup(questions.unfollow)
+        for _ in range(200):
+            if questions.follow_state()["since"] is not None:
+                return questions
+            threading.Event().wait(0.05)
+        self.fail("the index's first catch-up did not end")
+
+    def test_a_card_stamped_in_the_span_the_disk_has_gone_on_holds_the_recap_the_index_not_knowing_it(self):
+        """A catch-up finds another process's write by the note it appends to the journal after it: one written just before
+        the look may not have its note there yet. The span's cards stamped to go on, pending in the index, are read by name."""
+        self.assertEqual(self.tick(DAY), ("", []))
+        self.went_on("d" * 16, DAY + 7199, status="pending")  # Stamped to go on at 7199, pending as the index reads it.
+        self.assertEqual(self.tick(DAY + 3600), ("", []))
+        questions = self.following()
+        self.went_on("d" * 16, DAY + 7199, status="submitting")
+        self.on(settings(temp=None))
+        with mock.patch.object(questions, "catch_up"):  # Its note not in the journal yet: the catch-up finds nothing.
+            self.assertEqual(self.tick(DAY + 7200.25), ("", []))
+        self.went_on("d" * 16, DAY + 7199)
+        said, views = self.tick(DAY + 7230)
+        self.assertEqual((said, [[row["token"] for row in view["rows"]] for view in views]), (recap.SENT, [["d" * 16]]))
+
+    def test_a_card_of_the_chat_the_index_cannot_read_holds_the_recap_settle_wait_at_most(self):
+        """A card of the owner's space the look's catch-up cannot read may have gone on: the recap is the next look's, until
+        SETTLE_WAIT after the stretch's end; then it goes as it stands."""
+        self.assertEqual(self.tick(DAY), ("", []))
+        self.save("d" * 16)
+        self.assertEqual(self.tick(DAY + 3600), ("", []))
+        self.replace("d" * 16, "{broken")
+        self.on(settings(temp=None))
+        self.assertEqual(self.tick(DAY + 7230), ("", []))
+        self.assertEqual(self.tick(DAY + 7200 + recap_panel.SETTLE_WAIT - 5), ("", []))
+        self.assertEqual(self.tick(DAY + 7200 + recap_panel.SETTLE_WAIT + 5), (recap.EMPTY, []))
+
+    def test_cards_the_digest_folded_into_another_n_are_the_ones_the_recap_lists(self):
+        """The digest's card lists so many cards by name, the rest one 另有 N 项 line: those are not taken for listed (digest.json
+        ``auto_listed``), so the recap lists them."""
+        end = self.night_to_the_digest(at(15, 9, 30))
+        for number in range(digest_cards.SHOWN):  # Newer than c: c is the one past what the digest lists by name.
+            self.went_on(f"{number:016x}", at(15, 3) + number, label=night.BUSY_LABEL)
+        directory_store(self.state / "questions").catch_up()  # The index has read them all before the digest.
+        self.on(settings(temp=None, quiet="22:00-09:30"))
+        self.digest_goes(end + 2, card=True)
+        self.assertEqual(len(digest_panel.auto_listed(self.state)), digest_cards.SHOWN)
+        said, views = self.tick(end + 10)
+        self.assertEqual((said, [([row["token"] for row in view["rows"]], view.get("said")) for view in views]),
+                         (recap.SENT, [(["c" * 16], digest_cards.SHOWN)]))
+
+    def older_digest(self, part):
+        """digest.json as a release before rows had a token wrote it: no ``auto_listed``, no token in the rows of ``part``
+        (``sent``: the cards kept; ``pending``: the one to try again), nor the rows the card shows."""
+        record = json.loads((self.state / digest_panel.RECORD).read_text(encoding="utf-8"))
+        record.pop("auto_listed", None)
+        if part == "sent":
+            views = [entry["view"] for entry in record["sent"].values()]
+        else:
+            record["pending"].pop("shown", None)
+            views = [record["pending"]["view"]]
+        for view in views:
+            for row in view["auto_advanced"]:
+                row.pop("token")
+        write_json(self.state / digest_panel.RECORD, record)
+
+    def test_a_digest_sent_before_rows_had_a_token_is_known_by_each_cards_message(self):
+        """A card an older release sent (kept, its rows without a token): a row is the card whose message it names when
+        exactly one card that went on has it, so the recap does not list it again; one it cannot tell (no message, or one
+        two cards have) the recap lists."""
+        end = self.night_to_the_digest(at(15, 9, 30))
+        self.went_on("c" * 16, at(15, 2), label=night.BUSY_LABEL, question_message_id="om_card_c")
+        self.went_on("d" * 16, at(15, 3), label=night.BUSY_LABEL)
+        for token in ("e" * 16, "f" * 16):
+            self.went_on(token, at(15, 4), label=night.BUSY_LABEL, question_message_id=f"om_{token}",
+                         mirror_message_id="om_shared")  # Both cards' mirror: not one card.
+        directory_store(self.state / "questions").catch_up()  # The index has read them all before the digest.
+        self.on(settings(temp=None, quiet="22:00-09:30"))
+        self.digest_goes(end + 2, card=True)
+        self.older_digest("sent")
+        said, views = self.tick(end + 10)
+        self.assertEqual((said, [(sorted(row["token"] for row in view["rows"]), view.get("said")) for view in views]),
+                         (recap.SENT, [(["d" * 16, "e" * 16, "f" * 16], 1)]))
+
+    def test_a_digest_an_older_release_left_to_try_again_lists_its_rows_by_their_cards_message(self):
+        """Feishu refused the digest an older release built; this one sends it again: its rows without a token are the cards
+        whose message they name, so the recap is said by the digest."""
+        end = self.night_to_the_digest(at(15, 9, 30))
+        self.went_on("c" * 16, at(15, 2), label=night.BUSY_LABEL, question_message_id="om_card_c")
+        directory_store(self.state / "questions").catch_up()  # The index has read it before the digest.
+        self.on(settings(temp=None, quiet="22:00-09:30"))
+        self.digest_goes(end + 2, ok=False)
+        self.older_digest("pending")
+        self.digest_goes(end + 2 + digest_panel.RETRY, card=True)
+        self.assertEqual(digest_panel.auto_listed(self.state), {"c" * 16})
+        self.assertEqual(self.tick(end + 70), (recap.DIGEST, []))
 
     def test_a_stretch_ended_early_or_made_longer_ends_when_it_did(self):
         self.tick(DAY)  # On, to end at DAY + 7200.

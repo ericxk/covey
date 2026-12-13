@@ -346,6 +346,7 @@ class JsonDirectoryStore:
         self.changes = 0  # Counts the changes of the records in memory, for ``touched``.
         self.touched = {}  # name -> ``changes`` when its record in memory last changed, came or became invalid (``stamp``).
         self.invalid = set()
+        self.unread = {}  # name -> INDEXED fields of an invalid file the last time it was read whole (``unreadable``).
         self.refused = set()  # (name, fingerprint) of the records a ``where`` raised on, already logged.
         self.written = {}  # name -> mark of this process's write of it not yet read back; None: unknown, list again.
         self.blind = 0  # The mark of the latest write while ``written`` is None.
@@ -441,6 +442,16 @@ class JsonDirectoryStore:
             rows, _ = self._rows(filters, narrow, active=active)
         return [(self.directory / name, record if readonly else copy.deepcopy(record)) for name, record in rows
                 if where is None or self._accepts(where, name, record, log)]
+
+    def unreadable(self, **filters):
+        """The paths of the files that could not be read at the last look whose INDEXED fields, as they were the last time the
+        file was read whole, match ``filters`` (as ``query``'s). A file a catch-up finds unreadable drops out of every query
+        (``invalid``): a count that must not miss a record (app/questions/questions.py ``went_on``) reads these again itself.
+        One never read whole is not among them."""
+        with self._held():
+            return [self.directory / name for name, fields in self.unread.items() if name in self.invalid
+                    and all(fields.get(key) in value if isinstance(value, (set, frozenset)) else fields.get(key) == value
+                            for key, value in filters.items())]
 
     def lookup(self, **filters):
         """``query(**filters)`` (no ``where``) without a catch-up when what is in memory already names the records they select
@@ -1039,12 +1050,15 @@ class JsonDirectoryStore:
                 entries.pop(name, None)
                 self.fields.pop(name, None)
                 self.invalid.discard(name)
+                self.unread.pop(name, None)
                 self._update_active(name, None)
             elif record is None:
                 records.pop(name, None)
                 entries.pop(name, None)
                 self.fields.pop(name, None)
                 self.invalid.add(name)
+                if before is not None:  # None: invalid already (its fields stay), or never read.
+                    self.unread[name] = before
                 self._update_active(name, None)
             else:
                 records[name] = record
@@ -1054,6 +1068,7 @@ class JsonDirectoryStore:
                     entries.pop(name, None)
                 self.fields[name] = _fields_of(record)
                 self.invalid.discard(name)
+                self.unread.pop(name, None)
                 self._update_active(name, record)
             if self.fields.get(name) != before:
                 moved.setdefault(name, before)  # The first ``before``: the index holds it until _reindex.
@@ -1130,6 +1145,7 @@ class JsonDirectoryStore:
         before, after = self.fields.get(name), _fields_of(record)
         self.fields[name] = after
         self.invalid.discard(name)
+        self.unread.pop(name, None)
         self.seeded_missing.discard(name)
         self._update_active(name, record)
         if not self.seeded_missing and self.indexed_fields != frozenset(INDEXED):

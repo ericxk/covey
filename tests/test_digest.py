@@ -17,6 +17,7 @@ from unittest import mock
 
 from support.records import state_dir, write_topic
 from support.world import UnifiedCase
+from covey.app.channels.registry import ChannelRegistry
 from covey.app.panels import digest, overview, pins
 from covey.app.panels.digest import (CATCH_UP, LISTED_KEPT, RECORD, ZONE, Digest, auto_listed, collect, due, parse_times,
                                        since_of, slots, taken_off)
@@ -29,6 +30,7 @@ from covey.core.butler import butler_topic_id
 from covey.core.state import write_json, write_private_text
 from covey.core.topic_seen import PINNED_TOPICS_ENV
 from covey.feishu.messenger import Voice
+from covey.feishu.transport import NOT_SENT, UNCERTAIN
 
 CHAT = "oc_dm"
 ON = {overview.ENV: "1", PINNED_TOPICS_ENV: "1"}  # 手上的事 and the board: 这些都不用回答了 takes effect.
@@ -241,6 +243,10 @@ class CollectTests(Records, unittest.TestCase):
 class FakeMessenger:
     def __init__(self):
         self.sends, self.ok = [], True
+        self.outcome = NOT_SENT  # What a send that failed became (feishu/messenger.py unsent_outcome): surely not sent.
+
+    def last_outcome(self):
+        return self.outcome
 
     def send_message(self, profile, chat, text, key, *, voice, card=None, on_card=None, **_):
         self.sends.append({"chat": chat, "key": key, "card": card, "text": text})
@@ -277,8 +283,10 @@ class TickTests(Records, unittest.TestCase):
         the digests before it of the last LISTED_KEPT seconds."""
         write_json(self.state / RECORD, {"auto_listed": {"old": self.slot - LISTED_KEPT - 1, "kept": self.slot - 3600}})
         view = {"auto_advanced": [{"token": "new", "topic": "t"}, {"topic": "a row saved before rows had a token"}]}
-        self.assertEqual(self.feature.listed(self.ctx, self.slot, view), {"kept": self.slot - 3600, "new": self.slot})
-        self.assertEqual(self.feature.listed(self.ctx, self.slot, None), {"kept": self.slot - 3600})
+        self.assertEqual(self.feature.listed(self.ctx, self.slot, view, SHOWN), {"kept": self.slot - 3600, "new": self.slot})
+        self.assertEqual(self.feature.listed(self.ctx, self.slot, None, SHOWN), {"kept": self.slot - 3600})
+        many = {"auto_advanced": [{"token": f"t{number}", "topic": "t"} for number in range(5)]}
+        self.assertEqual(set(self.feature.listed(self.ctx, self.slot, many, 3)), {"kept", "t0", "t1", "t2"})  # 另有 2 项.
         write_json(self.state / RECORD, {"auto_listed": {"kept": self.slot - 3600}, "last_slot": self.slot})
         self.assertEqual(auto_listed(self.state), {"kept"})
 
@@ -389,6 +397,38 @@ class TickTests(Records, unittest.TestCase):
         plain = self.feature.board_view(self.ctx, CHAT, self.now)
         self.assertNotIn("web", plain)
         self.assertNotIn("打开网页", json.dumps(board_card(plain), ensure_ascii=False))
+
+    def test_a_try_after_a_sure_failure_is_its_own_push_and_only_one_sent_is_recorded_as_sent(self):
+        """With the channels' 3-minute dedup (app/channels/registry.py claim_push): Feishu said the digest did not go, so the
+        next try is a push of its own (Feishu's key the same), not taken for one pushed already; ``sent_at`` waits for a send."""
+        self.topic("run", 403)
+        self.job("j-run", 2, "running", "run", timings={"backend_started": self.now - 300})
+        self.runtime.channels = ChannelRegistry()
+        self.runtime.access.channel_enabled = lambda channel: True
+        self.messenger.ok = False
+        for second in (5, 70):
+            self.feature.tick(self.ctx, self.times, now=self.slot + second)
+        self.assertEqual((len(self.messenger.sends), "sent_at" in self.record()), (2, False))
+        self.messenger.ok = True
+        self.feature.tick(self.ctx, self.times, now=self.slot + 140)
+        self.assertEqual(len(self.messenger.sends), 3)
+        self.assertEqual(len({send["key"] for send in self.messenger.sends}), 1)
+        self.assertEqual((self.record()["last_slot"], self.record()["message_id"]), (self.slot, "om_digest"))
+        self.assertIn("sent_at", self.record())
+
+    def test_a_digest_that_may_have_gone_is_not_sent_again_nor_recorded_as_sent(self):
+        """No answer from Feishu (or one that cannot say): the digest may have gone, so it is not sent again; nor recorded as
+        sent: the cards it lists under 自动推进 are not taken for listed, and the 托管小结 tells them."""
+        self.topic("run", 403)
+        self.job("j-run", 2, "running", "run", timings={"backend_started": self.now - 300})
+        self.messenger.ok, self.messenger.outcome = False, UNCERTAIN
+        for second in (5, 70, 140):
+            self.feature.tick(self.ctx, self.times, now=self.slot + second)
+        self.assertEqual(len(self.messenger.sends), 1)
+        record = self.record()
+        self.assertEqual((record["last_slot"], record["pending"], "sent_at" in record, "auto_listed" in record),
+                         (self.slot, None, False, False))
+        self.assertTrue(any("digest may have gone" in line for line in self.logs), self.logs)
 
     def test_a_send_that_fails_is_tried_again_with_the_same_key_then_given_up(self):
         self.topic("run", 403)
