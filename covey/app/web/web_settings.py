@@ -19,8 +19,8 @@ showed the same tabs was taken out: the page is the one place the owner changes 
   Data contract v46: a device of devices.json added (checked first), changed, removed or checked (``device_add``, ``device_set``,
   ``device_remove``, ``device_check``: app/web/web_panels.py), and a path added on a device (``repos_add``'s ``device``).
   Data contract v43: a repository's 用途, 状态 and 写法 (``repos_set``), one added by its path (``repos_add``) or taken out of the map
-  (``repos_remove``; the directory stays), and the worktrees the owner named removed (``worktrees_prune``: no --force, only those;
-  the scan and the rule are app/worktrees.py's). The old ``workspace_add``, ``workspace_remove`` and ``workspace_prune`` still change the workspace list and are mirrored into the map
+  (``repos_remove``; the directory stays), and the worktrees the owner named removed (``worktrees_prune``: no --force, only those,
+  each read again at the click; the scan, the rule and the removal are app/worktrees.py's, the evening digest's 清掉 the same). The old ``workspace_add``, ``workspace_remove`` and ``workspace_prune`` still change the workspace list and are mirrored into the map
   (a directory with ``.git`` is added to it). The map is repos.json (core/repomap.py); before it exists the page shows the old workspace
   list as a read-only view, and the first change makes the file (``edit_repos``). The 新话题 and 管家 rows have no 工作区 or 运行方式
   row any more (app/card_actions.py WORKSPACE_KINDS: a page drawn before that sends one is told so).
@@ -37,7 +37,9 @@ showed the same tabs was taken out: the page is the one place the owner changes 
   reads (``part_sources``), and a push between two full looks builds only the parts whose files moved, so a change of one tab (a 代答
   model, a device) is on the page without the others' reads (the jobs, the model menus); a full look
   builds them all. The worktrees of 常用路径 are scanned once in the build, then again in a thread of their own once WORKTREE_CACHE old
-  (``worktree_view``: seconds on the network disk); a scan that found something new moves ``stamps``, so it is pushed. The parts are
+  (``worktree_view``: seconds on the network disk; a scan not done in time, ``stale`` or ``reading``, is asked again once
+  app/worktrees.py WORKTREE_SECONDS old, joining the scan still running); a scan that found something new moves ``stamps``, so it is
+  pushed. The parts are
   built side by side and waited for PART_SECONDS: a read on the network disk that hangs for minutes holds its own part (shown as last
   built), not the settings' lock, and what it read is pushed when it comes back.
 - The home (data contract v52, ``home``: no tab of the card): the home block (core/home_files.py ``page``: where the home is, its
@@ -82,10 +84,9 @@ from covey.core import autonomy_scope, budgets, butler, butler_settings, file_ca
 from covey.core.defaults import EFFORT_ORDER
 from covey.core import home_switch as switch_records
 from covey.core import memstore, role_rules
-from covey.app import worktrees
 from covey.app.launch import home_switch
 from covey.app.memory import rule_layers
-from covey.app.worktrees import PRUNE_MAX, remove_worktree, worktree_target, worktrees_page
+from covey.app.worktrees import KEPT, PRUNE_MAX, REMOVED, WORKTREE_SECONDS, prune_worktrees, worktrees_page
 from covey.app.turns import scheduler_failover as turn_failover
 from covey.app.turns import worker_failover
 from covey.core import scheduler_failover as core_failover
@@ -498,21 +499,15 @@ def live_counts(state_dir, repos) -> dict:
                             or workdir.startswith(repo.path.rstrip("/") + "/")}) for repo in repos}
 
 
-def prune_worktrees(paths) -> str:
-    """worktrees_prune: exactly the worktrees ``paths`` name (absolute, or under worktree_root() as the page's ``tail``), one by one
-    through app/worktrees.py ``remove_worktree``; nothing else is touched, not a directory around one, not a branch. The receipt
-    lists them and each one's result; with none removed it is a refusal (ValueError)."""
-    root = worktrees.worktree_root()
-    lines, removed = [], 0
-    for text in dict.fromkeys(paths):
-        try:
-            target = worktree_target(root, text)
-        except ValueError as exc:
-            lines.append(f"- {tail(str(text), PATH_SIZE)}：{exc}")
-            continue
-        why = remove_worktree(target)
-        removed += not why
-        lines.append(f"- {tail(str(target), PATH_SIZE)}：" + ("已删除" if not why else "没删，" + why))
+def prune_receipt(state_dir, paths, now) -> str:
+    """worktrees_prune: exactly the worktrees ``paths`` name (absolute, or under worktree_root() as the page's ``tail``), each read
+    again now and removed when it still may go (app/worktrees.py ``prune_worktrees``, as the evening digest's 清掉); nothing else is
+    touched, not a directory around one, not a branch. The receipt lists them, each with what was done or why not; with none
+    removed it is a refusal (ValueError)."""
+    done = prune_worktrees(state_dir, paths, now)
+    lines = [f"- {tail(each.path, PATH_SIZE)}：" + ("已删除" if each.outcome == REMOVED else
+                                                     ("没删，" if each.outcome == KEPT else "跳过，") + each.why) for each in done]
+    removed = sum(each.outcome == REMOVED for each in done)
     receipt = f"要删 {len(lines)} 个 worktree，删掉 {removed} 个：\n" + "\n".join(lines)
     if not removed:
         raise ValueError(receipt)
@@ -1524,13 +1519,15 @@ class WebSettings:
                 "worktrees": self.worktree_view(ctx.state_dir, now, background), "devices": self.path_devices()}
 
     def worktree_view(self, state_dir, now, background=False) -> dict:
-        """The worktrees (``worktrees_page``) as last scanned, kept WORKTREE_CACHE seconds. Older, or none yet, they are scanned again
-        in this build; with ``background`` and a scan to show they are shown as they were and scanned again in a thread of its own
-        (one at a time, ``rescan``), so a push does not wait seconds on the network disk for them."""
+        """The worktrees (``worktrees_page``) as last scanned, kept WORKTREE_CACHE seconds, or WORKTREE_SECONDS when that scan was not
+        done in time (``stale``, ``reading``: asked again soon, it joins the scan still running rather than starting one). Older, or
+        none yet, they are scanned again in this build; with ``background`` and a scan to show they are shown as they were and
+        scanned again in a thread of its own (one at a time, ``rescan``), so a push does not wait seconds on the network disk."""
         with self.scan_lock:
             kept = self.worktrees
             mine = kept is not None and kept[1] == str(state_dir)
-            if mine and 0 <= now - kept[0] < WORKTREE_CACHE:
+            done = mine and not {"stale", "reading"} & kept[2].keys()  # app/worktrees.py worktrees_page: a scan not done in time.
+            if mine and 0 <= now - kept[0] < (WORKTREE_CACHE if done else WORKTREE_SECONDS):
                 return kept[2]
             if mine and background:
                 if not self.scanning:
@@ -1835,8 +1832,8 @@ class WebSettings:
         return remove_repo(ctx.state_dir, ctx.default_workdir, self.text_of(payload, "name", NAME_MAX, need=True))
 
     def change_worktrees_prune(self, ctx, payload) -> str:
-        """worktrees_prune: the worktrees the owner named (``paths``, at most PRUNE_MAX), removed without --force: the receipt lists
-        each and its result; the ones not named are not touched."""
+        """worktrees_prune: the worktrees the owner named (``paths``, at most PRUNE_MAX), each read again now and removed without
+        --force when it still may go (``prune_receipt``): the receipt lists each and its result; the ones not named are not touched."""
         paths = payload.get("paths")
         if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and 0 < len(p) <= 500 for p in paths):
             raise ValueError("请先选好要清理的 worktree")
@@ -1845,7 +1842,7 @@ class WebSettings:
         with self.scan_lock:
             self.worktrees = None  # The next page is scanned again,
             self.worktree_gen += 1  # and built again.
-        return prune_worktrees(paths)
+        return prune_receipt(ctx.state_dir, paths, time.time())
 
     def gateway(self):
         """The nodes' gateway (Parts ``gateway``), None in a task runner."""

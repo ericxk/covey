@@ -769,6 +769,22 @@ _RICH_FIGURE_RE = re.compile(r"^\s*```figure\b", re.M | re.I)
 _RICH_UI_RE = re.compile(r"^\s*```ui\b", re.M | re.I)
 _MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]+\)")
 _RICH_FENCE_RE = re.compile(r"^[ \t]*```(?:figure|ui)\b.*?^[ \t]*```[ \t]*$", re.M | re.S | re.I)
+# A number with what it counts, times or weighs (326 条, 1.2 万个, 45 秒, 3 GB): a digest may leave one out, never say one the draft
+# does not (``quantities``). Measure words read as one another (326 条 is 326 个), a time or a size only as itself; a month, a
+# day or an hour of the clock is a date, not a quantity, and so is not one of them.
+_QTY_UNIT = (r"个小时|个星期|个月|小时|星期|周|天|分钟|秒钟|毫秒|秒|ms|sec|min|hrs?|h|s|[KMGT]i?B|tokens?|倍|元"
+             r"|个|条|项|处|件|次|份|张|台|行|篇|封|轮|批|位|名|人|家|笔|例|组|套|道|题|页|步|层|列|颗|片|字|帧|节|章|段|遍|场|核|卡")
+_QTY_NUM_RE = re.compile(r"(?<![0-9A-Za-z_.])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?![0-9]|\.\d)")
+_QTY_TAIL_RE = re.compile(rf"[ \t]*(万|亿)?[ \t]*(?:({_QTY_UNIT})(?![A-Za-z0-9_]))?")
+_CN_QTY_RE = re.compile(rf"(?<![零一二两三四五六七八九十百千万])([一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九十])[ \t]*({_QTY_UNIT})")
+_CN_DIGITS = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_SAME_UNIT = {"个小时": "h", "小时": "h", "hr": "h", "hrs": "h", "秒钟": "s", "秒": "s", "sec": "s", "毫秒": "ms", "分钟": "min",
+              "个星期": "周", "星期": "周", "tokens": "token"}
+_OWN_UNIT = frozenset({"h", "s", "ms", "min", "周", "天", "个月", "token", "倍", "元"})
+# A link's target, Markdown's (an image's too) and a bare address: a digest keeps one only as the draft or the owner wrote it,
+# and a link keeping its draft's words keeps their target (``link_changes``).
+_MD_LINK_RE = re.compile(r"!?\[([^\]\n]*)\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"\n]*\")?\s*\)")
+_BARE_URL_RE = re.compile(r"https?://[^\s<>()\[\]`\"'，。；：！？、）】」』]+")
 
 
 def plain_zi(text: str) -> int:
@@ -795,6 +811,9 @@ class FactAnchors:
     ids: tuple[str, ...] = ()
     lead_critical: tuple[str, ...] = ()
     numbers: frozenset[str] = frozenset()
+    counted: frozenset[str] = frozenset()  # "326 个", "45 s" (``quantities``).
+    bare: frozenset[str] = frozenset()  # Numbers said with no unit after them: a table's cell, 1040/1040.
+    spelled: frozenset[str] = frozenset()  # Quantities in Chinese numerals (三个 is "3 个"): a draft's may be a digest's 3 个.
 
 
 @dataclasses.dataclass(frozen=True)
@@ -915,6 +934,7 @@ def extract_fact_anchors(text: str) -> FactAnchors:
     lead_cleaned = _fact_scan_text(raw[:FACT_LEAD_CHARS])
     l_pcts, l_ratios, l_commits, _, _ = _extract_from_cleaned(lead_cleaned)
     lead_critical = tuple(dict.fromkeys((*l_pcts, *l_ratios, *l_commits)))
+    counted, bare, spelled = quantities(cleaned)
     return FactAnchors(
         percentages=pcts,
         ratios=ratios,
@@ -922,7 +942,62 @@ def extract_fact_anchors(text: str) -> FactAnchors:
         ids=ids,
         lead_critical=lead_critical,
         numbers=numbers,
+        counted=counted,
+        bare=bare,
+        spelled=spelled,
     )
+
+
+def quantities(cleaned: str) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    """(the quantities, "<number> <unit>"; the bare numbers; the quantities in Chinese numerals up to 九十九) of ``cleaned``
+    (``_fact_scan_text``), percentages left out: a unit after a number (_QTY_UNIT) makes it a quantity, 万 and 亿 before it
+    scale it, a measure word reads as 个. Only a draft's spelled ones count, as what a digest may write in digits: 一轮、两处
+    in a digest are words, not figures to check."""
+    text = _PCT_RE.sub(" ", cleaned)
+    counted, bare, spelled = set(), set(), set()
+    for match in _QTY_NUM_RE.finditer(text):
+        tail = _QTY_TAIL_RE.match(text, match.end())
+        scale = {"万": 10_000, "亿": 100_000_000}.get(tail[1] or "", 1)
+        value = _norm_number(f"{float(match[1].replace(',', '')) * scale:.4f}") if scale > 1 else _norm_number(match[1])
+        if tail[2]:
+            counted.add(f"{value} {_unit(tail[2])}")
+        else:
+            bare.add(value)
+    for match in _CN_QTY_RE.finditer(text):
+        tens, ten, ones = match[1].rpartition("十")
+        number = (_CN_DIGITS.get(tens, 1) * 10 if ten else 0) + _CN_DIGITS.get(ones, 0)
+        spelled.add(f"{number} {_unit(match[2])}")
+    return frozenset(counted), frozenset(bare), frozenset(spelled)
+
+
+def _unit(word: str) -> str:
+    """The unit ``word`` is checked as: a time, a size, token, 倍 or 元 as itself (_SAME_UNIT's spellings as one), a measure word as 个."""
+    unit = _SAME_UNIT.get(word, word)
+    if unit.endswith("B"):
+        return unit.upper().replace("I", "")
+    return unit if unit in _OWN_UNIT else "个"
+
+
+def links(text: str) -> tuple[tuple[str, str], ...]:
+    """(words, target) of each link in ``text``: Markdown's (an image's too) and a bare address (words ''); a target without
+    the punctuation after it and its last slash."""
+    raw = str(text or "")
+    found = [(label.strip(), target.rstrip(".,;:!?").rstrip("/")) for label, target in _MD_LINK_RE.findall(raw)]
+    found += [("", url.rstrip(".,;:!?").rstrip("/")) for url in _BARE_URL_RE.findall(_MD_LINK_RE.sub(" ", raw))]
+    return tuple(found)
+
+
+def link_changes(original: str, candidate: str) -> tuple[str, ...]:
+    """The links of ``candidate`` whose target ``original`` (the draft and the owner's words) does not have, or whose words
+    ``original`` gives another target: "<words> → <target>" each, a bare address as itself."""
+    allowed = links(original)
+    targets = {target for _, target in allowed}
+    by_words: dict[str, set[str]] = {}
+    for words, target in allowed:
+        if words:
+            by_words.setdefault(words, set()).add(target)
+    return tuple(dict.fromkeys(f"{words} → {target}" if words else target for words, target in links(candidate)
+                               if target not in targets or target not in by_words.get(words, {target})))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1115,6 +1190,21 @@ def check_fact_preservation(original: str, candidate: str, request: str = "") ->
         return FactCheckResult(
             False, "mutated_ids", f"改写稿出现原稿未出现的题号或标识（{'、'.join(invented_ids[:4])}）",
             0.0, len(orig.ids), 0, invented=tuple(invented_ids[:6]),
+        )
+
+    allowed_counted, allowed_bare = orig.counted | orig.spelled | req.counted | req.spelled, orig.bare | req.bare
+    invented_counted = sorted(q for q in cand.counted if q not in allowed_counted and q.split(" ", 1)[0] not in allowed_bare)
+    if invented_counted:
+        return FactCheckResult(
+            False, "mutated_quantities", f"改写稿出现原稿未出现的数量（{_listed(tuple(invented_counted), 4)}）",
+            0.0, len(orig.counted), 0, invented=tuple(invented_counted[:6]),
+        )
+
+    moved = link_changes(orig_text + "\n" + str(request or ""), cand_text)
+    if moved:
+        return FactCheckResult(
+            False, "mutated_links", f"改写稿的链接地址原稿里没有，或同名链接换了地址（{_listed(moved, 3)}）",
+            0.0, 0, 0, invented=moved[:6],
         )
 
     # 2. Reject a digest that lost what decides (digest_keep: the figures, the commit, the opening conclusion's

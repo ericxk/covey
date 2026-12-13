@@ -150,6 +150,37 @@ class PolishTextTest(unittest.TestCase):
             self.assertTrue(any("reply polish retry reason=mutated_numbers" in line for line in self.logs))
             self.assertTrue(any("reply polish reverted reason=mutated_numbers after_retry=1" in line for line in self.logs))
 
+    def test_a_count_changed_at_the_end_or_a_link_sent_elsewhere_reverts_to_the_draft(self):
+        """The digest that changes 队列积压 326 条 into 923 条 at its end, or keeps 查看报告 with another address, is sent back
+        once with what it got wrong, then the draft goes out as it is; the faithful one is taken."""
+        raw = _dense_reply() + "\n队列积压 326 条。\n[查看报告](https://example.org/old)"
+        for wrong, reason, named in (("队列积压 923 条。", "mutated_quantities", "923 个"),
+                                     ("[查看报告](https://example.org/elsewhere)", "mutated_links", "example.org/elsewhere")):
+            calls: list[str] = []
+
+            def fake_ask(_f, _s, data, **_kw):
+                calls.append(data)
+                return _envelope(_clean_polished() + "\n" + wrong)
+
+            with self.subTest(reason=reason), mock.patch("covey.app.assist.route", return_value=_route_ready()), \
+                    mock.patch("covey.app.assist.ask", side_effect=fake_ask):
+                out = reply_polish.polish_text(raw, owner_request="请汇总", topics=self.topics,
+                                               state_dir=self.state, log=self.logs.append)
+                self.assertFalse(out.applied)
+                self.assertEqual(out.text, raw)
+                self.assertEqual(out.reason, f"fact_check:{reason}")
+                self.assertEqual(len(calls), 2)
+                self.assertIn(named, calls[1])
+                self.assertTrue(any(f"reply polish reverted reason={reason} after_retry=1" in line for line in self.logs))
+
+        kept = _clean_polished() + "\n队列积压 326 条，[查看报告](https://example.org/old)。"
+        with mock.patch("covey.app.assist.route", return_value=_route_ready()), \
+                mock.patch("covey.app.assist.ask", return_value=_envelope(kept)):
+            out = reply_polish.polish_text(raw, owner_request="请汇总", topics=self.topics,
+                                           state_dir=self.state, log=self.logs.append)
+        self.assertTrue(out.applied)
+        self.assertEqual(out.text, kept)
+
     def test_retries_once_with_error_detail_even_after_slow_first_call_and_adopts_fix(self):
         raw = _dense_reply()
         bad_id = _clean_polished().replace("case027", "case250")

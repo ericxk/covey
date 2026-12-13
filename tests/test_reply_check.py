@@ -369,6 +369,52 @@ class FactPreservationTest(unittest.TestCase):
         self.assertFalse(r_id.ok)
         self.assertEqual(r_id.reason, "mutated_ids")
 
+    def test_a_digest_may_drop_a_quantity_or_a_link_but_not_change_one(self):
+        """A digest keeps the draft's quantities (326 条) and link targets as the draft says them, or leaves them out: a count
+        changed at its end, a link keeping its words with another target, an address the draft does not have are turned
+        down; the same count by another measure word, in digits for the draft's Chinese numeral, or from the owner's words is
+        not, and 一轮、两处 in a digest are words, not figures."""
+        orig = (
+            "结论：通过率 55.6%，提交 ea0e3433，三个服务已经切过去。\n"
+            "- 队列积压 326 条，平均等待 45 秒，详情见 [查看报告](https://example.org/old)。\n"
+            "- 监控面板 https://example.org/board 和 [值班表](https://example.org/rota) 都已更新。\n\n"
+            "| 项 | 值 |\n| --- | --- |\n| 重试 | 12 |\n\n"
+            + ("这里是补充细节说明，交代具体排查背景和验证结果。" * 6)
+        )
+        base = (
+            "**结论：通过率 55.6%，提交 ea0e3433，3 个服务已经切过去。**\n\n"
+            "- 这一轮只碰两处，别的模块没动。\n"
+            "- 重试 12 次，平均等待 45 秒，详情见 [查看报告](https://example.org/old)。\n"
+            "- 队列积压 326 个。"
+        )
+        self.assertTrue(reply_check.check_fact_preservation(orig, base).ok)
+        shorter = base.replace("，详情见 [查看报告](https://example.org/old)", "").replace("\n- 队列积压 326 个。", "")
+        self.assertTrue(reply_check.check_fact_preservation(orig, shorter).ok)  # Leaving them out is a digest's to do.
+        relabelled = base.replace("[查看报告](https://example.org/old)", "[报告全文](https://example.org/old)，面板 "
+                                  "https://example.org/board/")
+        self.assertTrue(reply_check.check_fact_preservation(orig, relabelled).ok)
+
+        for changed, reason, named in (
+                (base.replace("队列积压 326 个。", "队列积压 923 条。"), "mutated_quantities", "923 个"),
+                (base.replace("45 秒", "54 秒"), "mutated_quantities", "54 s"),
+                (base.replace("3 个服务", "4 个服务"), "mutated_quantities", "4 个"),
+                (base.replace("https://example.org/old", "https://example.org/elsewhere"), "mutated_links",
+                 "查看报告 → https://example.org/elsewhere"),
+                (base.replace("https://example.org/old", "https://example.org/rota"), "mutated_links",
+                 "查看报告 → https://example.org/rota"),  # The draft's own address, under another link's words.
+                (base + "\n- 面板在 https://evil.example/board。", "mutated_links", "https://evil.example/board"),
+        ):
+            with self.subTest(named=named):
+                found = reply_check.check_fact_preservation(orig, changed)
+                self.assertFalse(found.ok)
+                self.assertEqual(found.reason, reason)
+                self.assertIn(named, found.invented)
+                self.assertIn(named, found.detail)
+
+        asked = base.replace("队列积压 326 个。", "按你说的上限 500 条处理。")
+        self.assertEqual(reply_check.check_fact_preservation(orig, asked).reason, "mutated_quantities")
+        self.assertTrue(reply_check.check_fact_preservation(orig, asked, request="上限按 500 条算").ok)
+
     def test_rejects_large_number_loss_and_missing_rich_blocks(self):
         orig = (
             "结论：通过率 55.6%，拦坏题 60.0%，错杀 4.2%，对照 14/18，提交 ea0e3433。\n"

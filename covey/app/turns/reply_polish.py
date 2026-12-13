@@ -9,7 +9,8 @@ Every other reply is condensed: the gate sends a compact three-part input (the o
 handoff instructions; how long the digest may be, ``reply_check.plain_budget``, what it must carry over,
 ``reply_check.digest_keep``, and the words triage found to say plainly; and the full draft) through the configured
 assist model (``app/assist.py`` ``REPLY_POLISH``) under a bounded timeout (``POLISH_TIMEOUT_SECONDS``). Output is
-verified deterministically for its length and for numbers and identifiers it must not get wrong; when verification
+verified deterministically for its length and for numbers, quantities, link targets and identifiers it must not get wrong
+(``reply_check.check_fact_preservation``: what it keeps must be the draft's or the owner's own); when verification
 rejects the first rewrite, the gate retries once with every mismatch it found under a bounded retry timeout
 (``POLISH_RETRY_TIMEOUT_SECONDS``). Any assist error, timeout, or repeated rejection falls back cleanly to the raw
 reply.
@@ -69,6 +70,8 @@ _RETRYABLE_FACT_REASONS = frozenset({
     "mutated_numbers",
     "mutated_ratios",
     "mutated_commits",
+    "mutated_quantities",
+    "mutated_links",
     "critical_loss",
     "commits_loss",
     "lead_loss",
@@ -90,7 +93,7 @@ POLISH_SYSTEM = (
     "挑最影响判断的事实、数字和取舍；最后一行写下一步，原稿有要用户定的事就写成“待你定：……”。不加小节标题。\n"
     "2. 篇幅：正文不超过请求里给的字数，宁短勿长。表格、文件清单、逐项细节、长证据、命令和日志都不搬，"
     "<details> 折叠块也不带；正文里不提原稿或它的文件名。\n"
-    "3. 保真：只用原稿里出现的数字、百分比、分数、提交短号、题号和人名，不编造、不重算，不把分开写的数字拼成分数；"
+    "3. 保真：只用原稿里出现的数字、数量、百分比、分数、提交短号、题号和人名，链接地址照抄原稿，不编造、不重算，不把分开写的数字拼成分数；"
     "不改否定和主语，没做的不写成做了，谁做、谁定照原稿；原稿的 ```figure、```ui 块和 Markdown 图片原样放在列表后面。\n"
     "4. 用词：同事间的日常说法，内部简称和生造词换成平常话，首次出现的题号或缩写补半句解释；"
     "保留业界通用英文词（sidecar、diff、worktree、PR、CI、token 等）；手机打不开的本机文件链接改成短文件名；"
@@ -336,7 +339,7 @@ def polish_text(
         if attempt == 1 and fact.reason in _RETRYABLE_FACT_REASONS:
             last_fact = fact
             retry_note = (
-                f"{fact.detail}。请对照完整原稿一并修正，已带上的编号和数字别再丢：不要编造或改错原稿里的数字、分数、提交短号、题号，"
+                f"{fact.detail}。请对照完整原稿一并修正，已带上的编号和数字别再丢：不要编造或改错原稿里的数字、数量、分数、提交短号、题号和链接地址，"
                 f"图块原样带上，不改否定和主语，正文不超过 {reply_check.plain_budget(text)} 字。"
             )
             log(

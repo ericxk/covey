@@ -71,7 +71,7 @@ from concurrent import futures as concurrent_futures
 from covey.app.panels import weekly_usage
 from covey.app.panels.overview import dismissable
 from covey.app.panels.pins import board_look, kept, laid, record_path, taken_off as taken_off_now
-from covey.app import topic_links, worktrees
+from covey.app import topic_links
 from covey.app.panels import bg_commands, owner_ledger, revisits
 from covey.core import owner_ledger as ledger_record
 from covey.app.project import project_facts
@@ -79,7 +79,7 @@ from covey.app.topic_links import link_for, linkify
 from covey.app.form_cards import settle
 from covey.app.menu_panel import MenuPanel
 from covey.app.card_lanes import after_ack
-from covey.app.worktrees import remove_worktree, still_prunable, worktree_target, worktrees_page
+from covey.app.worktrees import KEPT, REMOVED, prune_worktrees, worktrees_page
 from covey.cards.board import KINDS as BOARD_KINDS, OPEN_KIND, RETIRED_KINDS, board_card
 from covey.cards.digest import (MEMORY_KIND, ORIGIN, SHOWN, WORKTREE_KIND, auto_shown, digest_card, digest_text, fitted,
                                  folded_board)
@@ -96,6 +96,7 @@ from covey.core.metrics import run_seconds, took_text
 from covey.core.state import Unreadable, epoch_seconds, read_object, update_json, write_json
 from covey.core.statuses import RUNNING, TERMINAL
 from covey.core.store import directory_store
+from covey.core.text import cut
 from covey.core.topics import label_title
 from covey.feishu.messenger import CardWriteOp, deliver_card
 
@@ -995,8 +996,9 @@ class Digest:
             return False
 
     def worktrees_cleaned(self, ctx, message_id, now=None):
-        """After 清掉: of the worktrees the card ``message_id`` listed, each that still may go (``still_prunable``) removed without
-        --force (app/worktrees.py remove_worktree: one with changes or untracked files stays; its branch is not touched), then
+        """After 清掉: of the worktrees the card ``message_id`` listed, each that still may go removed without --force (app/worktrees.py
+        ``prune_worktrees``, the 网页「工作空间」's own: read again now, under the lock a topic takes to use it again; one with changes
+        or untracked files stays; its branch is not touched), then
         the card redrawn from its saved view with what was done (``done``: removed, kept, gone). A card already cleaned or being
         cleaned (``cleaning``, CLEAN_STALE), or whose view is no longer kept, is left as it is. git runs outside the lock (rule 1)."""
         now = time.time() if now is None else now
@@ -1027,17 +1029,12 @@ class Digest:
             return
         part = claimed["part"]
         removed = kept = gone = 0
-        root = worktrees.worktree_root()  # The 网页「工作空间」's root, the one worktrees_view scanned.
-        for tail in dict.fromkeys(str(each) for each in part.get("paths") or () if isinstance(each, str)):
-            if not still_prunable(ctx.state_dir, tail, now):
-                gone += 1
-                continue
-            why = remove_worktree(worktree_target(root, tail))
-            if why:
-                kept += 1
-                self.runtime.log(f"digest worktree kept {tail[-60:]}: {why[:120]}")
-            else:
+        for each in prune_worktrees(ctx.state_dir, [p for p in part.get("paths") or () if isinstance(p, str)], now):
+            if each.outcome == REMOVED:
                 removed += 1
+                continue
+            kept, gone = kept + (each.outcome == KEPT), gone + (each.outcome != KEPT)
+            self.runtime.log(f"digest worktree {each.outcome} {each.path[-60:]}: {cut(each.why, 120)}")
         part = {**{key: value for key, value in part.items() if key != "cleaning"},
                 "done": {"removed": removed, "kept": kept, "gone": gone, "at": now}}
         drawn = {}

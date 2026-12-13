@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -26,7 +27,8 @@ from covey.app.web.web_ops import Ops
 from covey.app.web import web_sync as web_sync_app
 from covey.app.web.web_sync import WebSync
 from covey.cards import settings_rows as cards
-from covey.core import butler_settings as settings, groups as group_records, repomap, role_rules, web_sync
+from covey.core import bg, butler_settings as settings, groups as group_records, repomap, revisits, role_rules, topic_repos, web_sync
+from covey.core.file_lock import file_lock
 from covey.core.jobs import records_dir, upsert_job_record
 from covey.core.state import read_json, write_json
 from covey.core.workspaces import config_path
@@ -595,9 +597,12 @@ class WebSettingsTest(SettingsCase):
         self.git("worktree", "add", "-q", "-b", f"topic/{rel.replace('/', '-')}", str(target), cwd=main)
         return target
 
-    def make_topic(self, topic_id, number, status):
+    def make_topic(self, topic_id, number, status, ago=0):
+        """A topic with one job of ``status``, last changed ``ago`` seconds back."""
         write_json(self.ctx.state_dir / "topics" / topic_id / "topic.json", {"chat_id": "oc_dm", "topic_number": number})
-        upsert_job_record(self.ctx.state_dir, "job-" + topic_id[:8], status=status, topic_id=topic_id)
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago))
+        with mock.patch("covey.core.jobs.utc_now_iso", return_value=stamp):
+            upsert_job_record(self.ctx.state_dir, "job-" + topic_id[:8], status=status, topic_id=topic_id)
 
     def test_the_worktree_list_offers_only_those_whose_topic_ended_over_a_day_ago(self):
         root = self.worktrees_root()
@@ -630,6 +635,8 @@ class WebSettingsTest(SettingsCase):
         dirty = self.make_worktree(root, "T13-bbbb2222/covey", "covey")
         (dirty / "work.txt").write_text("unsaved")
         by_tail = self.make_worktree(root, "T14-cccc3333/covey", "covey")
+        for topic, number in (("aaaa1111-1", 12), ("bbbb2222-2", 13), ("cccc3333-3", 14), ("dddd4444-4", 15)):
+            self.make_topic(topic, number, "done", ago=2 * 86400)
         not_named = self.make_worktree(root, "T15-dddd4444/covey", "covey")
         outside = self.make_worktree(self.root / "elsewhere", "T16-eeee5555/covey", "covey")
         own_git = self.make_repo(root / "plain-repo")  # Under the root, but a repository: its .git is a directory.
@@ -654,6 +661,77 @@ class WebSettingsTest(SettingsCase):
         self.assertTrue(link.is_symlink() and (not_named / ".git").is_file())
         branches = subprocess.run(["git", "branch", "--list"], cwd=self.root / "mains" / "covey", capture_output=True, text=True).stdout
         self.assertIn("topic/T12-aaaa1111-covey", branches)  # The branch is the owner's: only the directory goes.
+
+    def test_worktrees_prune_reads_each_again_and_skips_one_a_topic_uses_again(self):
+        """清理 from a page drawn before (T2297): each worktree it listed is read again at the click, under the lock core/repomap.py
+        worktree_for takes to use it again. One whose topic runs again, one a running job works in, one whose topic has a
+        background command running or a revisit pending, one a process is in and one a topic holds the lock of are skipped with
+        why and never handed to git; only the one that still may go is removed."""
+        root = self.worktrees_root()
+        state = self.ctx.state_dir
+        names = {12: "aaaa1111", 13: "bbbb2222", 14: "cccc3333", 15: "dddd4444", 16: "eeee5555", 17: "ffff6666", 18: "abab7777"}
+        trees = {n: self.make_worktree(root, f"T{n}-{id8}/covey", "covey") for n, id8 in names.items()}
+        for n, id8 in names.items():
+            self.make_topic(f"{id8}-{n}", n, "done", ago=2 * 86400)
+        listed = [w["tail"] for w in self.snap()["repos"]["worktrees"]["prunable"]]
+        self.assertEqual(len(listed), 7)  # What the page showed; then, before 清理:
+        upsert_job_record(state, "again-12", status="running", topic_id="aaaa1111-12")  # The topic runs again.
+        upsert_job_record(state, "other-13", status="running", topic_id="9999aaaa-1", workdir=str(trees[13] / "sub"))
+        running = bg.BgCommand(id=bg.new_id(), kind=bg.KIND_MANAGED, label="x", command=("sleep",), command_text="sleep", cwd="/", log_path="",
+                               task_dir="/", pid=1, start_ticks="1", boot_id="b", pgid=1, started_at=time.time())
+        bg.change_topic_record(state, "cccc3333-14", lambda _: bg.TopicBgRecord("cccc3333-14", "oc_dm", (running,)))
+        write_json(revisits.path(state, "dddd4444-15"), {"topic_id": "dddd4444-15", "state": "pending"})
+        inside = subprocess.Popen(["sleep", "60"], cwd=trees[16])  # A shell left in it.
+        self.addCleanup(inside.wait)
+        self.addCleanup(inside.kill)
+        lock = topic_repos.topic_worktrees(17, "ffff6666-17", root) / ".covey.lock"  # worktree_for's, using it again.
+        with mock.patch.object(worktrees, "remove_worktree", wraps=worktrees.remove_worktree) as removing, file_lock(lock):
+            state_word, words = self.op(what="worktrees_prune", paths=listed)
+        self.assertEqual(state_word, "done")
+        lines = dict(line.split("：", 1) for line in words.splitlines()[1:])
+        said = {n: next(why for path, why in lines.items() if f"T{n}-" in path) for n in names}
+        self.assertEqual(said, {12: "跳过，话题还有任务没结束", 13: "跳过，有任务正在这个目录里跑", 14: "跳过，话题还有后台命令在跑",
+                                15: "跳过，话题约了到点回来看", 16: "跳过，有进程正在这个目录里", 17: "跳过，有话题正在用它",
+                                18: "已删除"})
+        removing.assert_called_once_with(trees[18])
+        self.assertTrue(all(trees[n].is_dir() for n in range(12, 18)))
+        self.assertFalse(trees[18].exists())
+
+    def test_a_scan_that_hangs_is_one_thread_and_the_page_says_it_is_reading_or_old(self):
+        """A network disk that hangs the scan (T2297): pages asked for while it runs join it, never a second thread; before any
+        complete scan they say ``reading`` (not an empty list taken for a full one), after one the last complete scan marked
+        ``stale``; once the disk answers, the page is the new scan."""
+        root = self.worktrees_root()
+        self.make_worktree(root, "T12-aaaa1111/covey", "covey")
+        hang, real = threading.Event(), os.scandir
+
+        def scandir(path):
+            if Path(path) == root:
+                hang.wait(10)
+            return real(path)
+
+        def scanning():
+            return [t for t in threading.enumerate() if t.name == "worktree-scan" and t.is_alive()]
+        self.addCleanup(hang.set)
+        now = time.time()
+        with mock.patch.object(worktrees, "WORKTREE_SECONDS", 0.2), mock.patch("os.scandir", side_effect=scandir):
+            for step in range(3):
+                page = self.web.worktree_view(self.ctx.state_dir, now + step * (web_settings.WORKTREE_CACHE + 1))
+                self.assertEqual(page, {"total": 0, "prunable": [], "reading": True})
+                self.assertEqual(len(scanning()), 1)
+            hang.set()
+            for _ in range(300):
+                if not scanning():
+                    break
+                time.sleep(0.01)
+            later = now + 10 * web_settings.WORKTREE_CACHE
+            self.assertEqual(self.web.worktree_view(self.ctx.state_dir, later)["total"], 1)
+            hang.clear()
+            page = self.web.worktree_view(self.ctx.state_dir, later + web_settings.WORKTREE_CACHE + 1)
+            self.assertEqual((page["total"], page["stale"]), (1, True))
+            self.assertLessEqual(page["scanned_at"], time.time())
+            self.assertEqual(len(scanning()), 1)
+            hang.set()
 
     def test_worktrees_prune_with_nothing_removed_is_a_refusal_and_a_bad_list_is_refused(self):
         root = self.worktrees_root()
