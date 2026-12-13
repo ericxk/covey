@@ -575,6 +575,8 @@ class DeployTest(unittest.TestCase):
         ran = ran_by_name(sql_calls)
         self.assertIn('CREATE POLICY "只有主人能看" ON sync_tombstones', ran["20261206-sync-ver-tombstones-ended-at.sql"])
         self.assertIn('CREATE POLICY "只有主人能读写" ON room_read_state', ran["20261208-t1661-room-split.sql"])
+        self.assertIn('CREATE POLICY "只有主人能看" ON topic_catalog', ran["20261213-topic-catalog.sql"])
+        self.assertIn("100000000042", ran["20261213-topic-catalog.sql"])
         for sql in sql_calls:
             self.assertNotIn("<OWNER_UID>", sql)
 
@@ -676,6 +678,7 @@ class DeployTest(unittest.TestCase):
         self.assertIn("idx_turns_room_at", room)
         self.assertIn("FOR ALL TO authenticated", room)
         self.assertIn("100000000042", room)
+        self.assertIn("CREATE TABLE IF NOT EXISTS topic_catalog", ran["20261213-topic-catalog.sql"])
         self.assertEqual(self.fake()["migrated"], 25)
         state = json.loads((self.out / "miaoda-deploy.json").read_text(encoding="utf-8"))
         self.assertEqual(state["migrations_applied"], [p.name for p in deploy.migration_files()])
