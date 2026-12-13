@@ -115,16 +115,66 @@ export const setScroll = (key: string, s: ScrollState, immediate = false): void 
  *  T1081：放进 composerStore（按话题订阅、合并着写盘），这里转一下，老的调用照旧 */
 export { getDraft, setDraft, useDraft, flushDrafts } from './composerStore';
 
-/** 每个话题的每一版结果只发一次 seen；换了新一轮结果后允许再次发送，发失败时清理重试 */
-const seenSent = new Map<string, string>();
+/* 已读上报（seen）的去重和失败退避，话题页、专项页和双栏共用这一份，按话题键记着这一版结果（token）发到哪了：
+ * - 同一版发出去以后（在路上或已送达）不再发；换了新一版结果照常发；
+ * - 发失败了蓝点照样回来，但同一版要等退避时间过了才自动再发（2、4、8 秒……最多 1 分钟），连续失败 SEEN_MAX_FAILS 次就不再自动发；
+ * - 失败之后用户在页面上点按或按键（重新点进话题、点回这一格）、切回前台、恢复联网，各放行一次。
+ * 以前失败就清掉记录：蓝点一回来页面马上再发，一秒能连发十几次。 */
+const SEEN_RETRY_MS = 2000;
+const SEEN_RETRY_MAX_MS = 60_000;
+export const SEEN_MAX_FAILS = 5;
+const SEEN_KEEP = 200;
+
+interface SeenTry {
+  token: string;
+  /** sent：发出去了，同一版不再发；failed：上一次没成，等退避或放行 */
+  state: 'sent' | 'failed';
+  /** 这一版连续失败了几次 */
+  fails: number;
+  failedAt: number;
+  /** 不早于这个时间才自动再发 */
+  until: number;
+}
+const seenTries = new Map<string, SeenTry>();
+/** 最近一次放行的时间：用户点按、按键，页面切回前台，恢复联网 */
+let seenReleasedAt = 0;
+
+/** 页面要为话题 key 当前这一版结果（token）发 seen 前问一句：能发就记成已发出、返回 true */
 export const markSeenSent = (key: string, token = ''): boolean => {
-  if (seenSent.get(key) === token) return false;
-  seenSent.set(key, token);
+  const cur: SeenTry | undefined = seenTries.get(key);
+  if (cur && cur.token === token) {
+    if (cur.state === 'sent') return false;
+    const released: boolean = seenReleasedAt > cur.failedAt;
+    if (!released && (cur.fails >= SEEN_MAX_FAILS || Date.now() < cur.until)) return false;
+  }
+  seenTries.delete(key);
+  seenTries.set(key, { token, state: 'sent', fails: cur?.token === token ? cur.fails : 0, failedAt: cur?.failedAt ?? 0, until: 0 });
+  if (seenTries.size > SEEN_KEEP) seenTries.delete(seenTries.keys().next().value as string);
   return true;
 };
-export const clearSeenSent = (key: string, token?: string): void => {
-  if (token === undefined || seenSent.get(key) === token) seenSent.delete(key);
+
+/** 话题 key 这一次 seen 没成（没发到网页服务、Covey 拒收、刷新后查无此单）：记一次失败，按次数退避 */
+export const failSeenSent = (key: string): void => {
+  const cur: SeenTry | undefined = seenTries.get(key);
+  if (!cur || cur.state !== 'sent') return;
+  const fails: number = cur.fails + 1;
+  const now: number = Date.now();
+  seenTries.set(key, { ...cur, state: 'failed', fails, failedAt: now, until: now + Math.min(SEEN_RETRY_MS * 2 ** (fails - 1), SEEN_RETRY_MAX_MS) });
 };
+
+const releaseSeen = (): void => {
+  seenReleasedAt = Date.now();
+};
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('pointerdown', releaseSeen, { capture: true, passive: true });
+  window.addEventListener('keydown', releaseSeen, { capture: true, passive: true });
+  window.addEventListener('online', releaseSeen);
+}
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') releaseSeen();
+  });
+}
 
 /** 你那一行回来了、Covey 的图还没到时先画的本地图：轮次 key -> 图；Covey 的图一到那一行就用它的（chatTurn） */
 export interface LocalImage {

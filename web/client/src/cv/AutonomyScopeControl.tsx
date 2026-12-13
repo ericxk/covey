@@ -2,7 +2,7 @@
  *  - 读取条目上的 autonomy 与 effective_autonomy，在普通私聊话题和活跃专项上展示克制入口；
  *  - 点开可看生效档位、继承来源并一键停托、改档或改回跟随全局/专项，设信任档走已有 TrustConfirmDialog 二次确认；
  *  - 桌面端挂 Popover（窄屏自动随页头折叠进 ⋯ 菜单子视图），手机端提供 >= 44px 触控热区与底部 Sheet。 */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronRight, Shield, ShieldCheck, ShieldOff } from 'lucide-react';
@@ -19,6 +19,7 @@ import type {
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { RouteCloseGuard } from '@/components/ui/portal';
 import { newOpId, useSettings, useWebOps } from '@client/src/hooks/use-workbench';
+import { SCOPE_SAVING_MS, pendingOps, savingScopeOp, type PendingOp } from '@client/src/data/pendingOps';
 import { Sheet } from './m/Sheet';
 import { AWAITING_CONFIRM_WORD, opWords, plainReceipt } from './opWords';
 import { sendOp, type OpResult } from './sendOp';
@@ -74,6 +75,48 @@ interface FeedbackState {
   text: string;
 }
 
+/** 正在保存时的说法：停托说“停托中”，别的档位说“保存中”；有了回执才说已停托、已保存 */
+export const savingWord = (mode: AutonomyOverrideMode): string => (mode === 'manual' ? '停托中…' : '保存中…');
+/** 锁住时底下那行：为什么点不了、什么时候能再点 */
+export const savingLine = (mode: AutonomyOverrideMode): string =>
+  `${mode === 'manual' ? '正在停托' : '正在保存'}，等 Covey 处理完才能再改`;
+
+const modeOf = (op: PendingOp): AutonomyOverrideMode | null =>
+  op.intent.type === 'topic_autonomy' || op.intent.type === 'project_autonomy' ? op.intent.mode : null;
+
+/**
+ * 话题或专项托管档位正在保存的操作，按 (kind, key) 查：本页和同站点、同账号的别的标签页发的都算（pendingOps 跨标签同步）。
+ * 回执到了、等满超时或超过 SCOPE_SAVING_MS（发起的那页中途关了）就放开，到点自己重画一次。
+ */
+export function useScopeSaving(): (kind: 'topic' | 'project', key: string) => AutonomyOverrideMode | null {
+  const ops: readonly PendingOp[] = useSyncExternalStore(
+    pendingOps.subscribeSnapshot,
+    pendingOps.snapshotOps,
+    pendingOps.snapshotOps,
+  );
+  const [, setTick] = useState<number>(0);
+  useEffect(() => {
+    const nowMs: number = Date.now();
+    let next = Infinity;
+    for (const op of ops) {
+      if ((op.phase === 'sending' || op.phase === 'waiting') && modeOf(op) !== null) {
+        const end: number = op.updatedAt + SCOPE_SAVING_MS;
+        if (end > nowMs) next = Math.min(next, end);
+      }
+    }
+    if (!Number.isFinite(next)) return undefined;
+    const id = window.setTimeout(() => setTick((n: number) => n + 1), next - nowMs + 50);
+    return () => window.clearTimeout(id);
+  }, [ops]);
+  return useCallback(
+    (kind: 'topic' | 'project', key: string): AutonomyOverrideMode | null => {
+      const op: PendingOp | undefined = savingScopeOp(ops, kind, key, Date.now());
+      return op ? modeOf(op) : null;
+    },
+    [ops],
+  );
+}
+
 /** 发起 topic_autonomy / project_autonomy 的共用 hook（带信任档确认与行内回执） */
 export function useScopeAutonomyAction(opts: {
   kind: 'topic' | 'project';
@@ -86,7 +129,10 @@ export function useScopeAutonomyAction(opts: {
 }) {
   const qc = useQueryClient();
   const { trustRule } = useAutonomyV2();
-  const [busy, setBusy] = useState<boolean>(false);
+  const [sending, setSending] = useState<boolean>(false);
+  // 同一个目标正在保存（这一格、本页别处或别的标签页点的）：锁住，按那条操作的回执放开
+  const saving: AutonomyOverrideMode | null = useScopeSaving()(opts.kind, opts.targetKey);
+  const busy: boolean = sending || saving !== null;
   const [feedback, setFeedback] = useState<FeedbackState | null>(null);
   const [confirmTrustOpen, setConfirmTrustOpen] = useState<boolean>(false);
   const mountedRef = useRef<boolean>(true);
@@ -103,7 +149,7 @@ export function useScopeAutonomyAction(opts: {
       if (busy) return;
       const startedOpen: boolean = opts.openRef ? opts.openRef.current : true;
       const startedSeq: number = opts.openSeqRef?.current ?? 0;
-      setBusy(true);
+      setSending(true);
       setFeedback(null);
       const body: OutboxRequest = opts.kind === 'project'
         ? {
@@ -120,7 +166,7 @@ export function useScopeAutonomyAction(opts: {
           };
       const r: OpResult = await sendOp(body, qc);
       const mounted: boolean = mountedRef.current;
-      if (mounted) setBusy(false);
+      if (mounted) setSending(false);
       const delivery = decideScopeOpDelivery({
         phase: r.phase,
         startedOpen,
@@ -189,7 +235,7 @@ export function useScopeAutonomyAction(opts: {
     />
   );
 
-  return { busy, feedback, clearFeedback, pick, trustDialog };
+  return { busy, saving, feedback, clearFeedback, pick, trustDialog };
 }
 
 /** 话题 / 专项原地托管面板主体（供桌面 Popover、页头 ⋯ 子视图、手机 Sheet 共用） */
@@ -198,10 +244,12 @@ export const ScopeAutonomyPanelBody: React.FC<{
   view: ResolvedScopeAutonomy;
   levels?: AutonomyV2State['levels'] | null;
   busy: boolean;
+  /** 正在保存的档位（本页或别的标签页发的，还没回执）：概要和底下那行写“停托中…”“保存中…”，不写成已生效 */
+  saving?: AutonomyOverrideMode | null;
   feedback: FeedbackState | null;
   onPick: (mode: AutonomyOverrideMode) => void;
   onNavigateSettings?: () => void;
-}> = ({ kind, view, levels, busy, feedback, onPick, onNavigateSettings }) => {
+}> = ({ kind, view, levels, busy, saving = null, feedback, onPick, onNavigateSettings }) => {
   const options: readonly {
     mode: AutonomyOverrideMode;
     label: string;
@@ -241,9 +289,9 @@ export const ScopeAutonomyPanelBody: React.FC<{
     <div className="aut-sc-panel" data-testid={`${kind}-autonomy-panel`}>
       <div className="aut-sc-sum" data-testid={`${kind}-autonomy-summary`}>
         <div className="aut-sc-sum-top">
-          <span className={`aut-sc-badge tone-${view.tone} short`} data-testid={`${kind}-autonomy-status`}>
+          <span className={`aut-sc-badge tone-${view.tone} short`} data-testid={`${kind}-autonomy-status`} data-saving={saving ? '1' : undefined}>
             <ScopeAutonomyIcon tone={view.tone} />
-            <span>{view.statusLabel}</span>
+            <span>{saving ? savingWord(saving) : view.statusLabel}</span>
           </span>
           <span className="aut-sc-src" data-testid={`${kind}-autonomy-source`}>{view.sourceLabel}</span>
         </div>
@@ -280,7 +328,9 @@ export const ScopeAutonomyPanelBody: React.FC<{
       </div>
 
       {busy ? (
-        <div className="aut-pop-rc" role="status">正在更新…</div>
+        <div className="aut-pop-rc" role="status" data-testid={`${kind}-autonomy-saving`}>
+          {saving ? savingLine(saving) : '正在更新…'}
+        </div>
       ) : feedback ? (
         <div
           className={`aut-pop-rc is-${feedback.tone}`}
@@ -358,11 +408,12 @@ export const TopicAutonomyChip: React.FC<{
               className={`aut-sc-chip tone-${view.tone}${view.ownMode !== 'inherit' ? ' is-explicit' : ''} short`}
               data-testid="topic-autonomy-chip"
               data-autonomy-mode={view.ownMode}
+              data-autonomy-saving={act.saving ?? undefined}
               title={view.detailText || view.ariaLabel}
               aria-label={view.ariaLabel}
             >
               <ScopeAutonomyIcon tone={view.tone} className="aut-sc-chip-ic" />
-              <span>{view.chipLabel}</span>
+              <span>{act.saving ? savingWord(act.saving) : view.chipLabel}</span>
             </button>
           )}
         />
@@ -379,6 +430,7 @@ export const TopicAutonomyChip: React.FC<{
             view={view}
             levels={v2?.levels}
             busy={act.busy}
+            saving={act.saving}
             feedback={act.feedback}
             onPick={(mode) => {
               if (mode === 'trust') setOpen(false);
@@ -430,7 +482,9 @@ export const TopicAutonomyMobileTrigger: React.FC<{
         className={`aut-m-head-btn tone-${view.tone}${view.ownMode !== 'inherit' ? ' is-explicit' : ''}`}
         data-testid="topic-mobile-autonomy-btn"
         data-autonomy-mode={view.ownMode}
-        aria-label={view.ariaLabel}
+        data-autonomy-saving={act.saving ?? undefined}
+        aria-label={act.saving ? `${view.ariaLabel}，${savingWord(act.saving)}` : view.ariaLabel}
+        aria-busy={act.saving ? true : undefined}
         aria-expanded={open}
         onClick={() => {
           openSeqRef.current += 1;
@@ -447,6 +501,7 @@ export const TopicAutonomyMobileTrigger: React.FC<{
           view={view}
           levels={v2?.levels}
           busy={act.busy}
+          saving={act.saving}
           feedback={act.feedback}
           onPick={(mode) => {
             if (mode === 'trust') setOpen(false);
@@ -486,6 +541,7 @@ export const TopicAutonomyInlinePanel: React.FC<{
         view={view}
         levels={v2?.levels}
         busy={act.busy}
+        saving={act.saving}
         feedback={act.feedback}
         onPick={(mode) => act.pick(mode, view.ownMode)}
         onNavigateSettings={onNavigateSettings}
@@ -545,11 +601,12 @@ export const ProjectAutonomyChip: React.FC<{
               className={`aut-sc-chip tone-${view.tone}${view.ownMode !== 'inherit' ? ' is-explicit' : ''} short`}
               data-testid="project-autonomy-chip"
               data-autonomy-mode={view.ownMode}
+              data-autonomy-saving={act.saving ?? undefined}
               title={view.detailText || view.ariaLabel}
               aria-label={view.ariaLabel}
             >
               <ScopeAutonomyIcon tone={view.tone} className="aut-sc-chip-ic" />
-              <span>{view.chipLabel}</span>
+              <span>{act.saving ? savingWord(act.saving) : view.chipLabel}</span>
             </button>
           )}
         />
@@ -566,6 +623,7 @@ export const ProjectAutonomyChip: React.FC<{
             view={view}
             levels={v2?.levels}
             busy={act.busy}
+            saving={act.saving}
             feedback={act.feedback}
             onPick={(mode) => {
               if (mode === 'trust') setOpen(false);
@@ -604,6 +662,7 @@ export const ProjectAutonomyInlinePanel: React.FC<{
         view={view}
         levels={v2?.levels}
         busy={act.busy}
+        saving={act.saving}
         feedback={act.feedback}
         onPick={(mode) => act.pick(mode, view.ownMode)}
         onNavigateSettings={onNavigateSettings}

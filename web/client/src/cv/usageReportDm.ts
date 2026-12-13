@@ -3,7 +3,9 @@
  * - 入口双条件：settings.ops 含 usage_report_dm 且 settings.feishu_enabled 为真；
  * - 校验当前海报 PNG 非空、类型为 image/png、大小不超过 USAGE_REPORT_PNG_MAX_BYTES（10 MB），
  *   经现有 /api/uploads 分段上传，再构造只含 { files: [SayFile] }、不带话题和专项的发件请求；
- * - 回执处理：done 提示已发私聊，failed 原样显示后端 message，超时和网络失败走 opWords 统一口径。
+ * - 回执处理：done 提示已发私聊，failed 原样显示后端 message，超时和网络失败走 opWords 统一口径；
+ * - 等回执的那一单按站点、账号和图的摘要记在 localStorage（UsageReportDmPending）：刷新、重新进页面、别的标签页打开时
+ *   接着等原来的 op_id，不再新发一单；等满还没确认的只说可能已经发到了，要再发得明确点「仍要再发一次」。
  */
 import {
   USAGE_REPORT_PNG_MAX_BYTES,
@@ -14,6 +16,7 @@ import {
   type UploadStartRequest,
   type UploadStartResponse,
 } from '@shared/api.interface';
+import { hash } from '@client/src/data/snapCache';
 import { opWords, plainReceipt, type OpPhase } from './opWords';
 import { isRetryableUploadError, partBytesOf, partRange, sleepWithSignal, uploadRetryDelayMs } from './uploadParts';
 import { canDo } from './webOps';
@@ -158,4 +161,82 @@ export function formatUsageReportDmOutcome(
     tone: 'err',
     text: opWords('unsent', result.message),
   };
+}
+
+/* ---------- 等回执的那一单：刷新、重新进页面后接着等，不重复发 ---------- */
+
+/** 发到飞书还没等到回执的一单。digest 是这张图的摘要（同一段 SVG 画出的 PNG 一样）；
+ *  unconfirmed：等满了还没确认，可能已经发到了，普通点击不再发 */
+export interface UsageReportDmPending {
+  site: string;
+  who: string;
+  digest: string;
+  req: OutboxRequest;
+  at: number;
+  unconfirmed?: boolean;
+}
+
+export const DM_PENDING_KEY = 'covey.usage-report-dm.pending';
+/** 记录最多留 30 分钟，过了按没有记录处理（按钮照常可点） */
+export const DM_PENDING_KEEP_MS = 30 * 60_000;
+const DM_PENDING_MAX = 8;
+
+/** 等满还没确认时那一行 */
+export const DM_UNCONFIRMED_TEXT = '还没等到确认，这张图可能已经发到你和机器人的飞书私聊了，先去飞书看一眼；没收到再点「仍要再发一次」';
+
+/** 这张战报图的摘要：按画它的 SVG 算（cyrb53，只用来认出是不是同一张图） */
+export const posterDigest = (svg: string): string => hash(svg);
+
+const isPending = (x: unknown): x is UsageReportDmPending => {
+  const e = x as Partial<UsageReportDmPending> | null;
+  return Boolean(e && typeof e.site === 'string' && typeof e.who === 'string' && typeof e.digest === 'string' && e.digest
+    && typeof e.at === 'number' && Number.isFinite(e.at) && e.req && typeof e.req.op_id === 'string' && e.req.op_id
+    && e.req.kind === 'usage_report_dm');
+};
+
+function readPending(): UsageReportDmPending[] {
+  try {
+    const raw: string | null = window.localStorage.getItem(DM_PENDING_KEY);
+    const list: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list.filter(isPending) : [];
+  } catch {
+    // 读不了（无痕模式禁用存储、记录坏了）就当没有，这一页照旧能发
+    return [];
+  }
+}
+
+function writePending(list: readonly UsageReportDmPending[], nowMs: number): void {
+  const kept: UsageReportDmPending[] = list.filter((e) => nowMs - e.at < DM_PENDING_KEEP_MS).slice(-DM_PENDING_MAX);
+  try {
+    if (kept.length) window.localStorage.setItem(DM_PENDING_KEY, JSON.stringify(kept));
+    else window.localStorage.removeItem(DM_PENDING_KEY);
+  } catch (e) {
+    console.error('[usageReportDm] 记不下等回执的那一单，刷新后不会接着等', e);
+  }
+}
+
+/** 这个站点、账号下还在记着的几单（30 分钟内） */
+export function dmPendingOf(site: string, who: string, nowMs: number): UsageReportDmPending[] {
+  return readPending().filter((e) => e.site === site && e.who === who && nowMs - e.at < DM_PENDING_KEEP_MS);
+}
+
+/** 发出前记下：同一张图只留最新一单 */
+export function rememberDmPending(entry: UsageReportDmPending): void {
+  const rest: UsageReportDmPending[] = readPending()
+    .filter((e) => !(e.site === entry.site && e.who === entry.who && (e.digest === entry.digest || e.req.op_id === entry.req.op_id)));
+  writePending([...rest, entry], Date.now());
+}
+
+/** 等满了还没确认：留着记录，标成可能已发到 */
+export function markDmUnconfirmed(site: string, who: string, opId: string): void {
+  const list: UsageReportDmPending[] = readPending();
+  if (!list.some((e) => e.site === site && e.who === who && e.req.op_id === opId)) return;
+  writePending(list.map((e) => (e.site === site && e.who === who && e.req.op_id === opId ? { ...e, unconfirmed: true } : e)), Date.now());
+}
+
+/** 有了结论（办好、拒收、没送到）或用户明确要再发一次：删掉这一单 */
+export function forgetDmPending(site: string, who: string, opId: string): void {
+  const list: UsageReportDmPending[] = readPending();
+  const rest: UsageReportDmPending[] = list.filter((e) => !(e.site === site && e.who === who && e.req.op_id === opId));
+  if (rest.length !== list.length) writePending(rest, Date.now());
 }

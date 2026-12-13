@@ -17,9 +17,9 @@ import {
   type PendingOp,
 } from '@client/src/data/pendingOps';
 import { isVerdictPhase } from '@client/src/data/opCore';
-import { clearSeenSent, flushDrafts, getDraft, markSeenSent, setDraft } from '@client/src/lib/conv-store';
+import { failSeenSent, flushDrafts, getDraft, setDraft } from '@client/src/lib/conv-store';
 import { errorText } from './format';
-import { AWAITING_CONFIRM_WORD, opWords, type OpPhase } from './opWords';
+import { AWAITING_CONFIRM_WORD, OP_WAIT_MS, opWords, type OpPhase } from './opWords';
 import { ANSWER_FAILURE_TOAST_OPTIONS } from './toastConfig';
 import { flushDoneQueueDropRecalls } from './recallState';
 import {
@@ -260,9 +260,6 @@ export function registerPendingOp(
     ...(body.kind === 'answer' ? { includeAnswerBubble: true, baseSeq, ...(answerFiles?.length ? { files: answerFiles } : {}) } : {}),
     nowMs,
   });
-  if (intent.type === 'seen' && body.topic_key) {
-    markSeenSent(body.topic_key, intent.token);
-  }
   const op: PendingOp = {
     opId: body.op_id,
     kind: intent.type,
@@ -281,10 +278,10 @@ export function registerPendingOp(
   return op;
 }
 
-function clearSeenDedupeIfNeeded(op: PendingOp | undefined): void {
-  if (op?.intent.type === 'seen' && op.topicKey) {
-    clearSeenSent(op.topicKey, op.intent.token);
-  }
+/** 一条 seen 没成：记进 conv-store 的失败退避（蓝点照样回来，但同一版不马上再发）。
+ *  只记这个话题眼下那一条：同一话题后发的 seen 会顶掉先发的（opCore.overwriteSlot），被顶掉的那条晚到的失败不算 */
+function noteSeenFailed(op: PendingOp | undefined): void {
+  if (op?.intent.type === 'seen' && op.topicKey && pendingOps.get(op.opId)) failSeenSent(op.topicKey);
 }
 
 /** 回执拒收时本页已没有这条发言的记录（回显先到被收掉了）：按发件请求补一条拒收的发言 */
@@ -323,7 +320,7 @@ function finalizeTrackedResult(
   const { deps, before, prevPending } = preCtx ?? depsFor(qc, body);
   const latest: PendingOp | undefined = pendingOps.get(body.op_id);
   if (shouldUndo(r.phase, !!o.gone?.())) {
-    clearSeenDedupeIfNeeded(latest);
+    noteSeenFailed(latest);
     if (!latest && body.kind === 'say') {
       // 旧 Covey 先写历史再校验：回显比回执先到，本页那条已按回显收掉了。补回一条拒收的发言，
       // 残留行才一直认得出是没发出去的（发件箱只带最近几十条，滚过去就认不出了）
@@ -397,10 +394,35 @@ export function sendQuiet(qc: QueryClient, body: OutboxRequest): void {
       void trackOp(qc, trackedBody, { quiet: true });
     },
     (e: unknown) => {
-      clearSeenDedupeIfNeeded(op ?? undefined);
+      noteSeenFailed(op ?? undefined);
       pendingOps.apply(body.op_id, 'lost', { message: errorText(e) });
     },
   );
+}
+
+/** 发出多久以后查无此单才算没送到：再早可能是 POST 还在路上（别的标签页刚记下、刚发） */
+const RESUME_LOST_AFTER_MS = 10_000;
+
+/**
+ * 接着等一条之前发出的操作（页面自己记着发件请求和发出时间的，比如战报发飞书：刷新、重新进页面、别的标签页打开时不新发一单，接着等原来那单）：
+ * 先按原 op_id 查一次回执，办好、拒收直接返回；发出 RESUME_LOST_AFTER_MS 以后还查无此单是请求没到网页服务（unsent，可以重发）；
+ * 还排着（或 POST 可能还在路上）就接着等，等到从发出算起满 OP_WAIT_MS 为止，过了按超时（等 Covey 确认）返回。不再 POST。
+ */
+export async function resumeOp(qc: QueryClient, body: OutboxRequest, sentAt: number): Promise<OpResult> {
+  try {
+    const status: OutboxStatus = await fetchOutboxStatus(body.op_id, 0);
+    if (status.state === 'done' || status.state === 'failed') {
+      return { phase: status.state, message: status.message ?? '', ...(status.data ? { data: status.data } : {}) };
+    }
+  } catch (e) {
+    if (httpStatusOf(e) === 404 && Date.now() - sentAt >= RESUME_LOST_AFTER_MS) {
+      return { phase: 'unsent', message: '刷新前请求没送到，可以重新发', status: 404 };
+    }
+    // 网络抖一下，或刚发出、POST 还没到：照常接着等
+  }
+  const left: number = sentAt + OP_WAIT_MS - Date.now();
+  if (left <= 0) return { phase: 'timeout', message: '' };
+  return trackOp(qc, body, { ms: left });
 }
 
 /** 发一条操作并等回执；只读 plugin_op 走 POST /api/outbox?wait=5 一跳直返，旧服务端回 state='new' 自动回落轮询 */
@@ -419,7 +441,7 @@ export async function sendOp(body: OutboxRequest, qc: QueryClient, onSent?: () =
     const cur: PendingOp | undefined = pendingOps.apply(body.op_id, 'lost', { message: msg });
     // 网页服务其实收下了、这页的 POST 才报错：发件箱那一行已经说了办好或拒收的，照 Covey 的结论回，不说没发出去
     if (cur && isVerdictPhase(cur.phase)) return { phase: cur.phase === 'done' ? 'done' : 'failed', message: cur.message };
-    clearSeenDedupeIfNeeded(op ?? undefined);
+    noteSeenFailed(op ?? undefined);
     return { phase: 'unsent', message: msg, ...(status !== undefined ? { status } : {}) };
   }
   const trackedBody: OutboxRequest = posted?.op_id && posted.op_id !== body.op_id
@@ -469,7 +491,7 @@ export const useSendOutbox = () => {
       }
       if (vars.kind !== 'say') {
         const cur: PendingOp | undefined = pendingOps.get(vars.op_id);
-        clearSeenDedupeIfNeeded(cur);
+        noteSeenFailed(cur);
         pendingOps.apply(vars.op_id, 'lost', { message: errorText(e) });
       }
     },
@@ -508,7 +530,7 @@ async function recheckSingleOp(qc: QueryClient, op: PendingOp): Promise<void> {
       return;
     }
     if (status.state === 'failed') {
-      clearSeenDedupeIfNeeded(op);
+      noteSeenFailed(op);
       const msg: string = status.message ?? '';
       pendingOps.apply(op.opId, 'failed', { message: msg });
       if (op.kind !== 'seen' && op.kind !== 'say') {
@@ -522,7 +544,7 @@ async function recheckSingleOp(qc: QueryClient, op: PendingOp): Promise<void> {
     void trackOp(qc, req, { quiet: op.kind === 'seen' });
   } catch (e) {
     if (httpStatusOf(e) === 404) {
-      clearSeenDedupeIfNeeded(op);
+      noteSeenFailed(op);
       const msg: string = op.kind === 'say' ? '刷新前未送达，请重试' : '刷新前请求未送达，请重试';
       pendingOps.apply(op.opId, 'lost', { message: msg });
       if (op.kind !== 'seen' && op.kind !== 'say') {
@@ -544,13 +566,16 @@ export function resumePendingOps(qc: QueryClient): void {
   }
 }
 
-/** 切回前台或恢复联网时调用：重查所有处于 awaiting_confirm 或未在轮询中的未确认操作 */
+/** 切回前台或恢复联网时调用：先从 IndexedDB 补上别的标签页存下的在途操作（托管档位，pendingOps.pullShared），
+ *  再重查所有处于 awaiting_confirm 或未在轮询中的未确认操作 */
 export function recheckAwaitingOps(qc: QueryClient): void {
-  for (const op of pendingOps.unconfirmedDurable()) {
-    if (op.phase === 'awaiting_confirm' || op.restored) {
-      void recheckSingleOp(qc, op);
+  void pendingOps.pullShared().then(() => {
+    for (const op of pendingOps.unconfirmedDurable()) {
+      if (op.phase === 'awaiting_confirm' || op.restored) {
+        void recheckSingleOp(qc, op);
+      }
     }
-  }
+  });
 }
 
 export interface OutboxOp {

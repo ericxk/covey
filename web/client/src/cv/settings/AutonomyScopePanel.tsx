@@ -18,6 +18,7 @@ import { overlayFresh } from '@client/src/data/opCore';
 import { TopicBadge } from '../RoleAvatar';
 import { AWAITING_CONFIRM_WORD, opWords, plainReceipt } from '../opWords';
 import { sendOp, type OpResult } from '../sendOp';
+import { savingLine, savingWord, useScopeSaving } from '../AutonomyScopeControl';
 import { LEVEL_LABEL, describeLevelAllowedTypes, type AutonomyV2State } from '../autonomy';
 import {
   EXPLICIT_OVERRIDE_MODES,
@@ -323,6 +324,8 @@ export const AutonomyScopePanel: React.FC<{
   const { data: snap } = useSnapshot();
   const webOps = useWebOps();
   const pendingChanges = usePendingScopeChanges();
+  // 正在保存的目标（本页别处或别的标签页点的也算）：那一行锁住，按那条操作的回执放开
+  const savingOf = useScopeSaving();
 
   const allowProject: boolean = canProjectAutonomy(webOps);
   const allowTopic: boolean = canTopicAutonomy(webOps);
@@ -448,7 +451,16 @@ export const AutonomyScopePanel: React.FC<{
     return m;
   }, [view.topics]);
 
+  /** 同一个目标正在保存时不再发第二条：说一句等它有回执，返回 true */
+  const refuseWhileSaving = (req: ScopeTargetReq): boolean => {
+    const saving: AutonomyOverrideMode | null = savingOf(req.kind, req.id);
+    if (!saving) return false;
+    setFeedback({ tone: 'warn', text: `${req.label}${savingLine(saving)}` });
+    return true;
+  };
+
   const sendOverride = async (req: ScopeTargetReq, confirmTrust = false): Promise<void> => {
+    if (refuseWhileSaving(req)) return;
     const tag = `${req.kind}:${req.id}`;
     setBusyKey(tag);
     setFeedback(null);
@@ -515,7 +527,7 @@ export const AutonomyScopePanel: React.FC<{
   };
 
   const requestChange = (req: ScopeTargetReq): void => {
-    if (!editable || busyKey) return;
+    if (!editable || busyKey || refuseWhileSaving(req)) return;
     if (req.mode === 'trust') {
       setPendingTrust(req);
       return;
@@ -639,7 +651,8 @@ export const AutonomyScopePanel: React.FC<{
       {view.projects.length > 0 || view.topics.length > 0 ? (
         <div className="aut-ovr-list" data-testid="autonomy-overrides-list">
           {view.projects.map((p: OverrideProjectRow) => {
-            const rowBusy: boolean = busyKey === `project:${p.id}` || p.pending;
+            const saving: AutonomyOverrideMode | null = savingOf('project', p.id);
+            const rowBusy: boolean = busyKey === `project:${p.id}` || p.pending || saving !== null;
             const rowEditable: boolean = editable && allowProject;
             return (
               <div
@@ -657,7 +670,9 @@ export const AutonomyScopePanel: React.FC<{
                     >
                       <span className="aut-ovr-link-tx">{p.name}</span>
                     </Link>
-                    {p.pending ? <span className="aut-ovr-saving short">同步中…</span> : null}
+                    {saving ? (
+                      <span className="aut-ovr-saving short" data-testid="autonomy-ovr-saving">{savingWord(saving)}</span>
+                    ) : p.pending ? <span className="aut-ovr-saving short">同步中…</span> : null}
                   </div>
                   <div className="aut-ovr-sub">作用于该专项下所有未单独设置的话题</div>
                 </div>
@@ -667,7 +682,7 @@ export const AutonomyScopePanel: React.FC<{
                       <Select
                         value={p.mode}
                         items={projectModeItems}
-                        disabled={Boolean(busyKey)}
+                        disabled={Boolean(busyKey) || saving !== null}
                         onValueChange={(next: string | null) => {
                           if (!next || next === p.mode) return;
                           requestChange({
@@ -694,7 +709,7 @@ export const AutonomyScopePanel: React.FC<{
                         variant="quiet"
                         size="sm"
                         className="aut-ovr-rm"
-                        disabled={Boolean(busyKey)}
+                        disabled={Boolean(busyKey) || saving !== null}
                         aria-label={`移除专项「${p.name}」的单独设置`}
                         title="移除单独设置，恢复跟随全局"
                         data-testid={`autonomy-ovr-project-remove-${p.id}`}
@@ -719,7 +734,8 @@ export const AutonomyScopePanel: React.FC<{
           })}
 
           {view.topics.map((t: OverrideTopicRow) => {
-            const rowBusy: boolean = busyKey === `topic:${t.id}` || t.pending;
+            const saving: AutonomyOverrideMode | null = savingOf('topic', t.id);
+            const rowBusy: boolean = busyKey === `topic:${t.id}` || t.pending || saving !== null;
             const rowEditable: boolean = editable && allowTopic;
             const items = topicModeItems(Boolean(t.projectId));
             const label: string = t.number ? `T${t.number} ${t.title}` : `话题「${t.title}」`;
@@ -743,7 +759,9 @@ export const AutonomyScopePanel: React.FC<{
                     >
                       <span className="aut-ovr-link-tx">{t.title}</span>
                     </Link>
-                    {t.pending ? <span className="aut-ovr-saving short">同步中…</span> : null}
+                    {saving ? (
+                      <span className="aut-ovr-saving short" data-testid="autonomy-ovr-saving">{savingWord(saving)}</span>
+                    ) : t.pending ? <span className="aut-ovr-saving short">同步中…</span> : null}
                   </div>
                   {t.projectName || !t.inSnapshot ? (
                     <div className="aut-ovr-sub">
@@ -759,7 +777,7 @@ export const AutonomyScopePanel: React.FC<{
                       <Select
                         value={t.mode}
                         items={items}
-                        disabled={Boolean(busyKey)}
+                        disabled={Boolean(busyKey) || saving !== null}
                         onValueChange={(next: string | null) => {
                           if (!next || next === t.mode) return;
                           requestChange({
@@ -786,7 +804,7 @@ export const AutonomyScopePanel: React.FC<{
                         variant="quiet"
                         size="sm"
                         className="aut-ovr-rm"
-                        disabled={Boolean(busyKey)}
+                        disabled={Boolean(busyKey) || saving !== null}
                         aria-label={`移除${label}的单独设置`}
                         title={t.projectId ? '移除单独设置，恢复跟随专项' : '移除单独设置，恢复跟随全局'}
                         data-testid={`autonomy-ovr-topic-remove-${t.id}`}

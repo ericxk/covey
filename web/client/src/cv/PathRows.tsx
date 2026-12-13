@@ -163,7 +163,7 @@ export const Prunable: React.FC<{ p: SettingsReposPage; ops: Ops }> = ({ p, ops 
         {list.length > 1 && ask !== '*' ? <button type="button" className="st-link ws-end" disabled={ops.st[aid]?.phase === 'saving'} onClick={() => setAsk('*')}>全部清理</button> : null}
       </div>
       {ask === '*' ? (
-        <Confirm text={RP.pruneAskText(all.paths.length, all.rest).replace('选中的', '这')} ok="确认清理" busy={ops.st[aid]?.phase === 'saving'}
+        <Confirm text={RP.pruneAskText(all.paths.length, all.rest)} ok="确认清理" busy={ops.st[aid]?.phase === 'saving'}
           onOk={() => { setAsk(''); void ops.run(aid, RP.prunePayload(all.paths)); }} onNo={() => setAsk('')} />
       ) : null}
       <Receipt s={ops.st[aid]} />
@@ -174,7 +174,7 @@ export const Prunable: React.FC<{ p: SettingsReposPage; ops: Ops }> = ({ p, ops 
           <div key={k} className="ws-wt-r">
             <span className="st-path">{RP.pruneLine(w)}</span>
             {ask === k ? (
-              <Confirm text="清理这个 worktree 目录和分支？" ok="确认清理" busy={ops.st[id]?.phase === 'saving'}
+              <Confirm text={RP.pruneAskText(1, 0)} ok="确认清理" busy={ops.st[id]?.phase === 'saving'}
                 onOk={() => { setAsk(''); void ops.run(id, RP.prunePayload([k])); }} onNo={() => setAsk('')} />
             ) : <button type="button" className="btn sm" disabled={ops.st[id]?.phase === 'saving'} onClick={() => setAsk(k)}>清理</button>}
             <Receipt s={ops.st[id]} />

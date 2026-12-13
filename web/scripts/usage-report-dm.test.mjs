@@ -91,3 +91,69 @@ test('传完的 PNG 写进发件箱；同一个 op_id 再发回 409，不会写�
   await assert.rejects(store.addOutbox(structuredClone(req)), (e) => e?.status === 409);
   assert.equal(inserted().length, 2, '第二次也只是 on conflict do nothing，没有新行');
 });
+
+/* 等回执时刷新不重复提交：网页按站点、账号和这张图记下那一单，回来接着等原 op_id（UsageReportStudio + usageReportDm） */
+
+const fakeLocalStorage = () => {
+  const m = new Map();
+  return {
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => void m.set(k, String(v)),
+    removeItem: (k) => void m.delete(k),
+    raw: m,
+  };
+};
+
+test('等回执的那一单按站点、账号、图的摘要记下：同一张图只留最新一单，换账号看不到，等满标成可能已发出，有结论就删', async () => {
+  const ls = fakeLocalStorage();
+  globalThis.window = { localStorage: ls };
+  try {
+    const D = await import('../client/src/cv/usageReportDm.ts');
+    const svgA = '<svg><text>日报 12.5 小时</text></svg>';
+    const svgB = '<svg><text>日报 12.5 小时</text><text>匿名</text></svg>';
+    assert.equal(D.posterDigest(svgA), D.posterDigest(svgA), '同一张图摘要不变');
+    assert.notEqual(D.posterDigest(svgA), D.posterDigest(svgB), '隐藏姓名、改名后是另一张图');
+
+    const site = 'https://covey.example/app/demo';
+    const req = (opId) => D.buildUsageReportDmRequest(opId, picture());
+    const now = Date.now();
+    D.rememberDmPending({ site, who: 'who-1', digest: D.posterDigest(svgA), req: req('dm-1'), at: now });
+    D.rememberDmPending({ site, who: 'who-2', digest: D.posterDigest(svgA), req: req('dm-other'), at: now });
+    // 刷新后：同站点同账号读得到原来那单（op_id 和发出时间都在）
+    const mine = D.dmPendingOf(site, 'who-1', now + 1000);
+    assert.equal(mine.length, 1);
+    assert.equal(mine[0].req.op_id, 'dm-1');
+    assert.equal(mine[0].at, now);
+    assert.deepEqual(mine[0].req.payload, { files: [picture()] });
+    assert.deepEqual(D.dmPendingOf('https://other.example', 'who-1', now).map((e) => e.req.op_id), [], '别的站点看不到');
+    assert.deepEqual(D.dmPendingOf(site, 'who-2', now).map((e) => e.req.op_id), ['dm-other'], '别的账号各记各的');
+
+    // 等满还没确认：留着记录，标成可能已发出
+    D.markDmUnconfirmed(site, 'who-1', 'dm-1');
+    assert.equal(D.dmPendingOf(site, 'who-1', now).at(0).unconfirmed, true);
+    // 明确再发一次：同一张图换成新的一单
+    D.rememberDmPending({ site, who: 'who-1', digest: D.posterDigest(svgA), req: req('dm-2'), at: now + 2000 });
+    assert.deepEqual(D.dmPendingOf(site, 'who-1', now + 2000).map((e) => [e.req.op_id, Boolean(e.unconfirmed)]), [['dm-2', false]]);
+    // 有了结论就删；30 分钟以上的不算
+    D.forgetDmPending(site, 'who-1', 'dm-2');
+    assert.deepEqual(D.dmPendingOf(site, 'who-1', now + 3000), []);
+    assert.deepEqual(D.dmPendingOf(site, 'who-2', now + D.DM_PENDING_KEEP_MS), [], '超过 30 分钟按没有记录处理');
+    // 记录坏了不影响发送
+    ls.setItem(D.DM_PENDING_KEY, '{坏了');
+    assert.deepEqual(D.dmPendingOf(site, 'who-1', now), []);
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test('战报页接线：发出前先记下这一单，刷新或别的标签页回来按原 op_id 接着等（resumeOp），同一张图在等或可能已发出时普通点击不再发', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../client/src/cv/UsageReportStudio.tsx', import.meta.url), 'utf8');
+  const send = src.slice(src.indexOf('const handleSendFeishu'), src.indexOf('// 仅在没有任何缓存数据时'));
+  assert.ok(send.indexOf('rememberDmPending(entry)') > 0 && send.indexOf('rememberDmPending(entry)') < send.indexOf('await sendOp(req, qc'), '发出前先记下');
+  assert.match(send, /if \(prior && !\(again && prior\.unconfirmed\)\) \{/u, '这张图已有一单就不新发，只有明确再发一次才换新 op_id');
+  assert.match(src, /void resumeOp\(qc, entry\.req, entry\.at\)\.then/u, '回来按原 op_id 和发出时间接着等');
+  assert.match(src, /e\.key === DM_PENDING_KEY/u, '别的标签页发的也马上看到');
+  assert.match(src, /onClick=\{\(\) => void handleSendFeishu\(false, true\)\}/u, '可能已发出时留着明确再发一次');
+  assert.equal((src.match(/disabled=\{(?:!renderedPoster \|\| )?feishuLocked\}/gu) ?? []).length, 2, '页面和大图里的发到飞书都按同一把锁');
+});

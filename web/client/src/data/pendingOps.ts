@@ -43,6 +43,7 @@ import {
   isUnconfirmedPhase,
   mergeStoredOps,
   nextPhase,
+  OP_PHASES,
   overlayFresh,
   overwriteSlot,
   retainOp,
@@ -271,6 +272,34 @@ const DURABLE_KINDS: ReadonlySet<PendingOpKind> = new Set<PendingOpKind>([
   'project_finish',
   'project_stop',
 ]);
+
+/** 改同一个设置的操作（托管档位），几个标签页要互相看见：一页在保存，别的页也锁住同一个目标，切回前台时也去查它的回执 */
+const SHARED_KINDS: ReadonlySet<PendingOpKind> = new Set<PendingOpKind>(['topic_autonomy', 'project_autonomy']);
+
+/** 别的标签页说这条操作到了哪个阶段，这页照着走的消息（opCore.nextPhase 只往前走，旧消息晚到不会把它拉回去） */
+const SHARED_PHASE_EVENT: Partial<Record<PendingOpPhase, OpEvent>> = {
+  waiting: 'posted',
+  awaiting_confirm: 'timeout',
+  done: 'done',
+  failed: 'failed',
+  unsent: 'lost',
+};
+
+/** 改托管档位等回执最长 60 秒（cv/opWords.ts 的 OP_WAIT_MS），再留 15 秒：发起的那页中途关了，别的页最多锁这么久 */
+export const SCOPE_SAVING_MS = 75_000;
+
+/** 话题（topic）或专项（project）的托管档位眼下正在保存的那条操作（发送中、网页服务已收下等回执）；本页和别的标签页发的都算 */
+export function savingScopeOp(ops: readonly PendingOp[], kind: 'topic' | 'project', key: string, nowMs: number): PendingOp | undefined {
+  let hit: PendingOp | undefined;
+  for (const op of ops) {
+    if ((op.phase !== 'sending' && op.phase !== 'waiting') || nowMs - op.updatedAt >= SCOPE_SAVING_MS) continue;
+    const same: boolean = kind === 'topic'
+      ? op.intent.type === 'topic_autonomy' && op.topicKey === key
+      : op.intent.type === 'project_autonomy' && op.projectKey === key;
+    if (same && (!hit || op.createdAt >= hit.createdAt)) hit = op;
+  }
+  return hit;
+}
 
 /** 专项自己的意图：按 projectKey 叠在快照的专项上 */
 const PROJECT_KINDS: ReadonlySet<PendingOpKind> = new Set<PendingOpKind>([
@@ -1627,6 +1656,10 @@ export interface PendingOpsStore {
   subscribePendingSay: (viewKey: string, cb: () => void) => () => void;
   subscribeOp: (opId: string, cb: () => void) => () => void;
   setScope: (site: string, who: string) => Promise<void>;
+  /** 现在按哪个站点、账号记（身份校验通过后 setScope 设的；还没设是空串） */
+  scope: () => { site: string; who: string };
+  /** 从 IndexedDB 补上别的标签页存下、这页还没有的在途操作（托管档位），已有的照它们的阶段往前走；切回前台时调 */
+  pullShared: () => Promise<void>;
   prime: (site: string, who: string, waitMs?: number) => Promise<number>;
   flush: () => Promise<boolean>;
   clearStored: () => Promise<void>;
@@ -1666,6 +1699,11 @@ export function createPendingOpsStore(opts: {
   let flushScheduled = false;
   let flushPromise: Promise<boolean> = Promise.resolve(true);
   let primed = false;
+  /** 跟同站点、同账号的别的标签页互通在途操作（SHARED_KINDS）的频道；浏览器没有 BroadcastChannel 时只靠切回前台的 pullShared */
+  let channel: BroadcastChannel | null = null;
+  let channelKey = '';
+  /** 正在照别的标签页的消息改：这时的变化不再广播回去 */
+  let receiving = false;
 
   const rebuildAll = (): void => {
     allCache = map.size ? [...map.values()] : EMPTY_OPS;
@@ -1816,6 +1854,16 @@ export function createPendingOpsStore(opts: {
     }
   };
 
+  const postShared = (op: PendingOp): void => {
+    if (!channel) return;
+    try {
+      channel.postMessage({ v: PENDING_OPS_VERSION, site: scopeSite, who: scopeWho, op: serializeForIdb(op) });
+    } catch (e) {
+      // 发不过去时别的页切回前台还会从 IndexedDB 补（pullShared）
+      console.error('[pendingOps] 没能告诉别的标签页这条操作的进度', e);
+    }
+  };
+
   const notifyChange = (prev: PendingOp | undefined, next: PendingOp | undefined, opId: string): void => {
     rebuildAll();
     const touchSnap: boolean = Boolean(
@@ -1831,6 +1879,7 @@ export function createPendingOpsStore(opts: {
     if ((prev && DURABLE_KINDS.has(prev.kind)) || (next && DURABLE_KINDS.has(next.kind))) {
       scheduleFlush();
     }
+    if (!receiving && next && SHARED_KINDS.has(next.kind)) postShared(next);
   };
 
   const upsert = (op: PendingOp): void => {
@@ -2027,6 +2076,67 @@ export function createPendingOpsStore(opts: {
     return { removed: gone, failed };
   };
 
+  /** 别的标签页的一条在途操作（SHARED_KINDS）：这页没有、还没确认的照着补上，已有的照它的阶段往前走；这页收掉过的、
+   *  同一个目标上这页有更新的操作时不补。补上的发送中那条先不查回执（对面的 POST 可能还没到，一查就成了查无此单），
+   *  网页服务收下以后才记成 restored，切回前台时 sendOp.recheckAwaitingOps 去查 */
+  const mergeShared = (remote: PendingOp): void => {
+    if (!SHARED_KINDS.has(remote.kind) || localRemoved.has(remote.opId)) return;
+    const cur: PendingOp | undefined = map.get(remote.opId);
+    if (!cur) {
+      if (!isUnconfirmedPhase(remote.phase)) return;
+      const slot: string = overwriteSlot(remote);
+      for (const op of map.values()) if (slot && overwriteSlot(op) === slot && op.createdAt > remote.createdAt) return;
+    }
+    receiving = true;
+    try {
+      if (!cur) {
+        upsert({ ...remote, restored: remote.phase !== 'sending' });
+        return;
+      }
+      const ev: OpEvent | undefined = SHARED_PHASE_EVENT[remote.phase];
+      const next: PendingOp | undefined = ev ? apply(remote.opId, ev, { message: remote.message }) : cur;
+      if (next && remote.phase !== 'sending' && isUnconfirmedPhase(next.phase) && !next.restored) patch(remote.opId, { restored: true });
+    } finally {
+      receiving = false;
+    }
+  };
+
+  const receiveShared = (data: unknown): void => {
+    const msg = data as { site?: unknown; who?: unknown; op?: Partial<PendingOp> } | null;
+    const phase: unknown = msg?.op?.phase;
+    if (!msg?.op || !(OP_PHASES as readonly unknown[]).includes(phase)) return;
+    // 结构照 IndexedDB 里存的同一套校验（站点、账号对不上的不认）；阶段照消息里的，拒收、没送到的也要传过来
+    const [op] = parsePersistedOps({ v: PENDING_OPS_VERSION, site: msg.site, who: msg.who, ops: [msg.op] }, scopeSite, scopeWho, nowFn());
+    if (op) mergeShared({ ...op, phase: phase as PendingOpPhase });
+  };
+
+  /** 只在页面里开（单测、worker 里没有 document）；换了站点或账号就换频道 */
+  const openShared = (site: string, who: string): void => {
+    const key: string = `${opsStorageKey(site, who)}.live`;
+    if (channelKey === key) return;
+    channel?.close();
+    channel = null;
+    channelKey = key;
+    if (!site || !who || typeof BroadcastChannel === 'undefined' || typeof document === 'undefined') return;
+    channel = new BroadcastChannel(key);
+    channel.onmessage = (ev: MessageEvent) => receiveShared(ev.data);
+  };
+
+  const pullShared = async (): Promise<void> => {
+    const site: string = scopeSite;
+    const who: string = scopeWho;
+    if (!site || !who) return;
+    const st: PendingOpsStorage | null = getStorage();
+    if (!st) return;
+    try {
+      const raw: unknown = await st.get(opsStorageKey(site, who));
+      if (scopeSite !== site || scopeWho !== who) return;
+      for (const op of parsePersistedOps(raw, site, who, nowFn())) mergeShared(op);
+    } catch {
+      memoryFallback = true;
+    }
+  };
+
   const hydrateFromList = (loaded: PendingOp[]): number => {
     let added = 0;
     let touchSnap = false;
@@ -2055,6 +2165,7 @@ export function createPendingOpsStore(opts: {
     if (!site || !who) return 0;
     scopeSite = site;
     scopeWho = who;
+    openShared(site, who);
     if (primed) return 0;
     primed = true;
     const st: PendingOpsStorage | null = getStorage();
@@ -2090,6 +2201,7 @@ export function createPendingOpsStore(opts: {
     const changed: boolean = scopeSite !== site || scopeWho !== who;
     scopeSite = site;
     scopeWho = who;
+    openShared(site, who);
     if (changed) localRemoved.clear();
     const st: PendingOpsStorage | null = getStorage();
     if (!st) {
@@ -2241,6 +2353,8 @@ export function createPendingOpsStore(opts: {
       return set.subscribe(cb);
     },
     setScope,
+    scope: () => ({ site: scopeSite, who: scopeWho }),
+    pullShared,
     prime,
     flush: async () => {
       flushPromise = flushPromise.then(() => doFlush(), () => doFlush());

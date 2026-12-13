@@ -3,6 +3,7 @@
 // 跑：node --import ./scripts/alias.mjs --test scripts/repos-page.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import * as R from '../client/src/cv/reposPage.ts';
 
 const tab = (key, label = key) => ({ key, label });
@@ -97,8 +98,19 @@ test('清理分批：最多 50 个，去重，余数提示', () => {
   assert.equal(b.rest, 70);
   assert.deepEqual(R.pruneBatch(['wt/demo-repo-3', 'wt/demo-repo-3', 'nope'], list), { paths: ['wt/demo-repo-3'], rest: 0 });
   assert.deepEqual(R.prunePayload(['a']), { what: 'worktrees_prune', paths: ['a'] });
-  assert.match(R.pruneAskText(50, 70), /会删除这些 worktree 目录和分支.*剩下 70 个/u);
-  assert.match(R.pruneAskText(2, 0), /^清理选中的 2 个？会删除/u);
+  assert.equal(R.pruneAskText(50, 70), '清理这 50 个 worktree？移除 worktree 目录，保留分支。有未提交改动或锁定的目录会跳过。一次最多 50 个，剩下 70 个再点一次');
+  assert.equal(R.pruneAskText(2, 0), '清理这 2 个 worktree？移除 worktree 目录，保留分支。有未提交改动或锁定的目录会跳过');
+  assert.equal(R.pruneAskText(1, 0), '清理这个 worktree？移除 worktree 目录，保留分支。有未提交改动或锁定的目录会跳过');
+});
+
+test('清理确认只说实际会做的（服务端只 git worktree remove，不删分支）：单个和全部清理都不能说删分支', () => {
+  for (const text of [R.pruneAskText(1, 0), R.pruneAskText(3, 0), R.pruneAskText(50, 9)]) {
+    assert.doesNotMatch(text, /删除.*分支|目录和分支/u, text);
+    assert.match(text, /保留分支/u);
+  }
+  const rows = readFileSync(new URL('../client/src/cv/PathRows.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(rows, /目录和分支|\.replace\('选中的'/u, '页面上不再自己写一份确认文案');
+  assert.equal((rows.match(/RP\.pruneAskText\(/gu) ?? []).length, 2, '单个和全部清理都用 pruneAskText');
 });
 test('没有可清理项的灰字', () => {
   assert.equal(R.pruneEmptyText(0), '没有可清理的 worktree');

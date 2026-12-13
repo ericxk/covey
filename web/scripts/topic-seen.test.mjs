@@ -1,5 +1,5 @@
 // 话题已读（data/topicSeen.ts + conv-store.ts + sendOp.ts + use-snapshot.ts + Conversation.tsx + Sidebar.tsx）：
-// 1. 按轮次/任务版本去重，同一话题后续新轮次仍会自动发 seen，失败可重试；
+// 1. 按轮次/任务版本去重，同一话题后续新轮次仍会自动发 seen，失败后按退避和次数上限再试；
 // 2. 已读意图挡住并发 /api/snapshot 轮询与侧栏悬停冻结回退，且绝不压住更新一轮的新结果；
 // 3. 发件失败或超时后准确回滚。跑：npm run test:seen
 import { test } from 'node:test';
@@ -15,7 +15,7 @@ import {
   seenToken,
   withSeenIntents,
 } from '../client/src/data/topicSeen.ts';
-import { clearSeenSent, markSeenSent } from '../client/src/lib/conv-store.ts';
+import { SEEN_MAX_FAILS, failSeenSent, markSeenSent } from '../client/src/lib/conv-store.ts';
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
 const read = (rel) => readFileSync(join(SRC, rel), 'utf8');
@@ -32,25 +32,45 @@ const topic = (key, extra = {}) => ({
   ...extra,
 });
 
-test('按轮次版本去重：同一版结果只发一次，新一轮结果再次发 seen，失败清理后允许重试', () => {
+test('按轮次版本去重：同一版结果只发一次，新一轮结果再次发 seen；失败后按退避和次数上限才再发，不清掉记录', () => {
   const r4 = topic('t1338', { round: 4, latest_job_id: '11805', updated_at: 1000 });
   const r5 = topic('t1338', { round: 5, latest_job_id: '11810', updated_at: 2000 });
   const sig4 = seenToken(r4);
   const sig5 = seenToken(r5);
   assert.notEqual(sig4, sig5);
+  const realNow = Date.now;
+  let clock = 1_000_000;
+  Date.now = () => clock;
+  try {
+    assert.equal(markSeenSent('t1338', sig4), true);
+    assert.equal(markSeenSent('t1338', sig4), false, '同一轮不重复发 seen');
+    assert.equal(markSeenSent('t1338', sig5), true, '同一话题第 5 轮必须再次发 seen');
+    assert.equal(markSeenSent('t1338', sig5), false);
 
-  clearSeenSent('t1338');
-  assert.equal(markSeenSent('t1338', sig4), true);
-  assert.equal(markSeenSent('t1338', sig4), false, '同一轮不重复发 seen');
-  assert.equal(markSeenSent('t1338', sig5), true, '同一话题第 5 轮必须再次发 seen');
-
-  // 旧轮次的清理不能误删新轮次记录
-  clearSeenSent('t1338', sig4);
-  assert.equal(markSeenSent('t1338', sig5), false);
-  // 失败回滚清理当前版本后允许重试
-  clearSeenSent('t1338', sig5);
-  assert.equal(markSeenSent('t1338', sig5), true);
-  clearSeenSent('t1338');
+    // 第 5 轮失败：蓝点回来后页面马上再问，退避时间内不放行
+    failSeenSent('t1338');
+    assert.equal(markSeenSent('t1338', sig5), false, '刚失败不马上重发');
+    clock += 1999;
+    assert.equal(markSeenSent('t1338', sig5), false);
+    clock += 1;
+    assert.equal(markSeenSent('t1338', sig5), true, '第一次退避 2 秒后放行');
+    // 退避按次数翻倍，连续失败到上限后不再自动发（算上第一次，同一版一共发了 sent 次）
+    let sent = 2;
+    for (let i = 0; i < 40; i += 1) {
+      failSeenSent('t1338');
+      clock += 61_000;
+      if (markSeenSent('t1338', sig5)) sent += 1;
+    }
+    assert.equal(sent, SEEN_MAX_FAILS, `同一版自动发的次数封顶 ${SEEN_MAX_FAILS} 次`);
+    // 失败只记眼下这一次：重复报失败不再累加
+    failSeenSent('t1338');
+    assert.equal(markSeenSent('t1338', sig5), false);
+    // 新一版结果不受上一版的失败影响
+    const r6 = topic('t1338', { round: 6, latest_job_id: '11811', updated_at: 3000 });
+    assert.equal(markSeenSent('t1338', seenToken(r6)), true);
+  } finally {
+    Date.now = realNow;
+  }
 });
 
 test('已读意图挡住并发快照回写，但不压住新一轮结果；过期后自动失效', () => {
@@ -110,7 +130,7 @@ test('前后端关键接线：Conversation 按可见态门控、sendOp 登记统
 
   const sendOp = read('cv/sendOp.ts');
   assert.match(sendOp, /registerPendingOp\(qc, body, 'sending'\)/u);
-  assert.match(sendOp, /clearSeenDedupeIfNeeded\(/u);
+  assert.match(sendOp, /noteSeenFailed\(/u);
 
   const snap = read('hooks/use-snapshot.ts');
   assert.match(snap, /pendingOps\.reconcileSnapshot\(data\)/u);

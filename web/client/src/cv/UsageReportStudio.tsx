@@ -24,6 +24,7 @@ import {
 import { toast } from 'sonner';
 import { uploadDone, uploadPart, uploadStart } from '@client/src/api/workbench';
 import { newOpId, useSettings, useUsageReport } from '@client/src/hooks/use-workbench';
+import { pendingOps } from '@client/src/data/pendingOps';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogFullscreenContent } from '@/components/ui/dialog';
 import { Input, Switch } from '@/components/ui/input';
@@ -31,16 +32,24 @@ import { RouteCloseGuard } from '@/components/ui/portal';
 import { Segmented } from '@/components/ui/tabs';
 import { isDialogCoveredByHigherModal } from './avatarPicker';
 import { errorText } from './format';
-import { sendOp } from './sendOp';
+import { resumeOp, sendOp, type OpResult } from './sendOp';
 import { ZoomStage, type ZoomHandle } from './ZoomStage';
 import rawMotifCatalog from './usage-report/v2/motifs.json';
 import rawCopyBank from './usage-report/v2/copy_bank.json';
 import { MAX_SIGNATURE_LEN, sanitizeSignature } from './usageReportStyle';
 import {
+  DM_PENDING_KEY,
+  DM_UNCONFIRMED_TEXT,
   buildUsageReportDmRequest,
   canSendUsageReportToFeishu,
+  dmPendingOf,
+  forgetDmPending,
   formatUsageReportDmOutcome,
+  markDmUnconfirmed,
+  posterDigest,
+  rememberDmPending,
   uploadPngParts,
+  type UsageReportDmPending,
 } from './usageReportDm';
 import {
   activeViewKey,
@@ -148,6 +157,8 @@ export const UsageReportStudio: React.FC = () => {
   const [zoomUrl, setZoomUrl] = useState<string | null>(null);
   const [exportBusy, setExportBusy] = useState<ExportBusyState>(null);
   const [notice, setNotice] = useState<ActionNotice | null>(null);
+  // 发到飞书还在等回执的几单（按站点、账号记在 localStorage：刷新、重新进页面、别的标签页都看得见）
+  const [dmPending, setDmPending] = useState<UsageReportDmPending[]>([]);
 
   const initialPickedRef = useRef<boolean>(false);
   const userPickedRef = useRef<boolean>(false);
@@ -160,6 +171,8 @@ export const UsageReportStudio: React.FC = () => {
   const zoomDlgRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef<ZoomHandle>(null);
   const noticeTimerRef = useRef<number | null>(null);
+  /** 这一页已经在等的单（自己发的、接着等的），不重复去等 */
+  const trackedDmRef = useRef<Set<string>>(new Set());
 
   const closeZoom = useCallback(() => setZoomOpen(false), []);
 
@@ -263,6 +276,18 @@ export const UsageReportStudio: React.FC = () => {
       return null;
     }
   }, [effectiveView, hasHours]);
+
+  // 眼前这张图有没有一单在等回执（刷新前、别的标签页发的也算）：在等就锁住「发到飞书」，等满没确认的说可能已发出
+  const shownDigest: string = useMemo(() => (renderedPoster ? posterDigest(renderedPoster.svg) : ''), [renderedPoster]);
+  const dmForPoster: UsageReportDmPending | undefined = dmPending.find((e: UsageReportDmPending) => e.digest === shownDigest);
+  const feishuLocked: boolean = exportBusy !== null || dmForPoster !== undefined;
+  const feishuLabel: string = exportBusy === 'feishu-upload'
+    ? '上传中…'
+    : exportBusy === 'feishu-wait' || (dmForPoster && !dmForPoster.unconfirmed)
+      ? '发送中…'
+      : dmForPoster?.unconfirmed
+        ? '可能已发出'
+        : '发到飞书';
 
   // 用 Blob URL 呈现纯 SVG（不直接拼入原始 HTML 片段，且免受宿主样式干扰），同时后台预编码 2 倍高清 PNG
   useEffect(() => {
@@ -369,6 +394,48 @@ export const UsageReportStudio: React.FC = () => {
     }
     flashNotice({ tone, text });
   }, [flashNotice]);
+
+  const reloadDmPending = useCallback((): void => {
+    const { site, who } = pendingOps.scope();
+    if (mountedRef.current) setDmPending(site && who ? dmPendingOf(site, who, Date.now()) : []);
+  }, []);
+
+  /** 一单有了结果：办好、拒收、没送到的删掉记录并说一句；等满还没确认的留着记录，由「可能已发出」那一行说 */
+  const finishDm = useCallback((entry: UsageReportDmPending, res: OpResult, fromLightbox: boolean): void => {
+    if (res.phase === 'timeout') markDmUnconfirmed(entry.site, entry.who, entry.req.op_id);
+    else forgetDmPending(entry.site, entry.who, entry.req.op_id);
+    reloadDmPending();
+    if (res.phase === 'timeout') {
+      if (fromLightbox || !mountedRef.current) toast.warning(DM_UNCONFIRMED_TEXT);
+      return;
+    }
+    const outcome = formatUsageReportDmOutcome(res);
+    if (!mountedRef.current) {
+      if (outcome.tone === 'ok') toast.success(outcome.text);
+      else toast.error(outcome.text);
+      return;
+    }
+    reportOutcome(outcome.tone, outcome.text, fromLightbox);
+  }, [reloadDmPending, reportOutcome]);
+
+  useEffect(() => {
+    if (!canSendFeishu) return undefined;
+    reloadDmPending();
+    const onStorage = (e: StorageEvent): void => {
+      if (e.key === DM_PENDING_KEY) reloadDmPending();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [canSendFeishu, reloadDmPending]);
+
+  // 刷新、重新进页面或别的标签页发的：按原 op_id 接着等，不新发一单
+  useEffect(() => {
+    for (const entry of dmPending) {
+      if (trackedDmRef.current.has(entry.req.op_id)) continue;
+      trackedDmRef.current.add(entry.req.op_id);
+      void resumeOp(qc, entry.req, entry.at).then((res: OpResult) => finishDm(entry, res, false));
+    }
+  }, [dmPending, qc, finishDm]);
 
   const handleSelectPeriod = (next: UsageReportV2Period): void => {
     userPickedRef.current = true;
@@ -487,10 +554,23 @@ export const UsageReportStudio: React.FC = () => {
     }
   };
 
-  const handleSendFeishu = async (fromLightbox = false): Promise<void> => {
+  /** again：等满还没确认时用户明确点了「仍要再发一次」，换新 op_id 再发一单 */
+  const handleSendFeishu = async (fromLightbox = false, again = false): Promise<void> => {
     if (!canSendFeishu || !effectiveView || !renderedPoster || actionLockRef.current) return;
     const targetSvg = renderedPoster.svg;
     const filename = v2ReportFilename(effectiveView, renderedPoster.motifId);
+    const digest: string = posterDigest(targetSvg);
+    const { site, who } = pendingOps.scope();
+    const prior: UsageReportDmPending | undefined = site && who
+      ? dmPendingOf(site, who, Date.now()).find((e: UsageReportDmPending) => e.digest === digest)
+      : undefined;
+    if (prior && !(again && prior.unconfirmed)) {
+      // 这张图已经有一单在等回执（刷新前或别的标签页发的）或可能已发到：不新发，接着等原来那单
+      reloadDmPending();
+      if (prior.unconfirmed) reportOutcome('warn', DM_UNCONFIRMED_TEXT, fromLightbox);
+      return;
+    }
+    if (prior) forgetDmPending(site, who, prior.req.op_id);
     actionLockRef.current = true;
     setExportBusy('feishu-upload');
     setNotice(null);
@@ -510,9 +590,20 @@ export const UsageReportStudio: React.FC = () => {
         done: uploadDone,
       });
       const req = buildUsageReportDmRequest(newOpId(), uploaded);
+      const entry: UsageReportDmPending = { site, who, digest, req, at: Date.now() };
+      if (site && who) {
+        // 发出前先记下：等回执时刷新或换标签页，回来接着等这一单
+        trackedDmRef.current.add(req.op_id);
+        rememberDmPending(entry);
+        reloadDmPending();
+      }
       const res = await sendOp(req, qc, () => {
         if (mountedRef.current) setExportBusy('feishu-wait');
       });
+      if (site && who) {
+        finishDm(entry, res, fromLightbox);
+        return;
+      }
       const outcome = formatUsageReportDmOutcome(res);
       if (!mountedRef.current) {
         if (outcome.tone === 'ok') toast.success(outcome.text);
@@ -770,17 +861,13 @@ export const UsageReportStudio: React.FC = () => {
                     <Button
                       variant="brand"
                       size="lg"
-                      disabled={exportBusy !== null}
+                      disabled={feishuLocked}
                       onClick={() => void handleSendFeishu(false)}
                       className="ur-act-primary ur-act-feishu"
                       data-testid="ur-send-feishu"
                     >
                       <Send size={15} aria-hidden="true" />
-                      {exportBusy === 'feishu-upload'
-                        ? '上传中…'
-                        : exportBusy === 'feishu-wait'
-                          ? '发送中…'
-                          : '发到飞书'}
+                      {feishuLabel}
                     </Button>
                     <Button
                       variant="secondary"
@@ -856,6 +943,20 @@ export const UsageReportStudio: React.FC = () => {
                   data-testid="ur-notice"
                 >
                   {notice.text}
+                </p>
+              ) : null}
+              {canSendFeishu && dmForPoster?.unconfirmed ? (
+                <p className="ur-notice warn" role="status" data-testid="ur-dm-unconfirmed">
+                  {DM_UNCONFIRMED_TEXT}
+                  <button
+                    type="button"
+                    className="ur-inline-btn"
+                    disabled={exportBusy !== null}
+                    onClick={() => void handleSendFeishu(false, true)}
+                    data-testid="ur-dm-again"
+                  >
+                    仍要再发一次
+                  </button>
                 </p>
               ) : null}
             </div>
@@ -986,17 +1087,11 @@ export const UsageReportStudio: React.FC = () => {
                   data-testid="ur-lbx-feishu"
                   aria-label="发到飞书"
                   title="发到飞书"
-                  disabled={!renderedPoster || exportBusy !== null}
+                  disabled={!renderedPoster || feishuLocked}
                   onClick={() => void handleSendFeishu(true)}
                 >
                   <Send aria-hidden="true" />
-                  <span>
-                    {exportBusy === 'feishu-upload'
-                      ? '上传中…'
-                      : exportBusy === 'feishu-wait'
-                        ? '发送中…'
-                        : '发到飞书'}
-                  </span>
+                  <span>{feishuLabel}</span>
                 </button>
               ) : null}
               <button

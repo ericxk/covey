@@ -1730,3 +1730,140 @@ test('托管 v2 三期对齐：题型细控文案、动态放行边界、无倒�
   assert.equal(phoneHitInMedia, true, '@layer phone 767px 媒体查询下弹窗底部按钮须设 min-height: var(--hit)');
   assert.equal(desktopFootHeightTouched, false, '桌面端 @layer ui 不得改高弹窗底部按钮');
 });
+
+/* 两个标签页同开一个话题：甲点了停托、回执还没回来时，乙也要锁住同一个目标、写“停托中”，按那条操作的回执放开（pendingOps 跨标签同步） */
+
+class FakeChannel {
+  static open = new Map();
+  constructor(name) {
+    this.name = name;
+    this.onmessage = null;
+    if (!FakeChannel.open.has(name)) FakeChannel.open.set(name, new Set());
+    FakeChannel.open.get(name).add(this);
+  }
+  postMessage(data) {
+    // 和浏览器一样：结构化克隆、异步送到同名的别的频道，不送回自己
+    const copy = structuredClone(data);
+    for (const peer of FakeChannel.open.get(this.name)) if (peer !== this) queueMicrotask(() => peer.onmessage?.({ data: copy }));
+  }
+  close() {
+    FakeChannel.open.get(this.name)?.delete(this);
+  }
+}
+
+const fakeIdb = () => {
+  const m = new Map();
+  return {
+    get: async (k) => (m.has(k) ? structuredClone(m.get(k)) : undefined),
+    set: async (k, v) => void m.set(k, structuredClone(v)),
+    del: async (k) => void m.delete(k),
+    keys: async () => [...m.keys()],
+    clear: async () => m.clear(),
+  };
+};
+
+const tick = () => new Promise((r) => setImmediate(r));
+
+test('停托跨标签同步：甲在保存时乙也锁住同一个目标、写停托中；按那条操作的回执放开；切回前台从 IndexedDB 补上没收到的', async () => {
+  const PO = await import('../client/src/data/pendingOps.ts');
+  // 只有页面里才开频道（看 document）；Node 自带的 BroadcastChannel 会拖住进程不退，换成假的
+  const realChannel = globalThis.BroadcastChannel;
+  globalThis.document = {};
+  globalThis.BroadcastChannel = FakeChannel;
+  try {
+    const idb = fakeIdb();
+    const site = 'https://covey.example';
+    const tabA = PO.createPendingOpsStore({ storage: () => idb });
+    const tabB = PO.createPendingOpsStore({ storage: () => idb });
+    const otherWho = PO.createPendingOpsStore({ storage: fakeIdb });
+    await tabA.setScope(site, 'who-1');
+    await tabB.setScope(site, 'who-1');
+    await otherWho.setScope(site, 'who-2');
+    assert.deepEqual(tabB.scope(), { site, who: 'who-1' });
+
+    let now = Date.now() - 10_000;
+    const stopOp = (opId, mode = 'manual') => ({
+      opId,
+      kind: 'topic_autonomy',
+      outboxKind: 'topic_autonomy',
+      topicKey: 't7',
+      phase: 'sending',
+      message: '',
+      createdAt: (now += 1000),
+      updatedAt: now,
+      settled: false,
+      intent: { type: 'topic_autonomy', mode },
+    });
+    const saving = (store, at = Date.now()) => PO.savingScopeOp(store.snapshotOps(), 'topic', 't7', at);
+
+    // 甲点“手动停托”：乙马上看到同一个目标在停托，别的账号看不到
+    tabA.upsert(stopOp('stop-1'));
+    await tick();
+    assert.equal(saving(tabB)?.opId, 'stop-1');
+    assert.equal(saving(tabB).intent.mode, 'manual');
+    assert.equal(saving(otherWho), undefined, '别的账号不同步');
+    assert.equal(PO.savingScopeOp(tabB.snapshotOps(), 'topic', 't8', Date.now()), undefined, '别的话题不锁');
+    assert.equal(tabB.get('stop-1').restored, false, '甲的 POST 还在路上，乙先不查回执');
+
+    // 网页服务收下了：乙还锁着，记成切回前台要查回执的
+    tabA.apply('stop-1', 'posted');
+    await tick();
+    assert.equal(tabB.get('stop-1').phase, 'waiting');
+    assert.equal(tabB.get('stop-1').restored, true);
+    assert.ok(saving(tabB));
+
+    // 甲那页关了没人报结果：乙最多锁 SCOPE_SAVING_MS
+    assert.equal(saving(tabB, tabB.get('stop-1').updatedAt + PO.SCOPE_SAVING_MS), undefined);
+
+    // Covey 回执办好：两边都放开；晚到的旧消息不会把它拉回去
+    tabA.apply('stop-1', 'done', { message: '已停托' });
+    await tick();
+    assert.equal(tabB.get('stop-1').phase, 'done');
+    assert.equal(saving(tabA), undefined);
+    assert.equal(saving(tabB), undefined);
+    new FakeChannel([...FakeChannel.open.keys()][0]).postMessage({ v: 1, site, who: 'who-1', op: { ...stopOp('stop-1'), phase: 'waiting' } });
+    await tick();
+    assert.equal(tabB.get('stop-1').phase, 'done', '办好以后不再退回等回执');
+
+    // 改回标准档被 Covey 拒收：乙也按这条 op_id 放开，乐观的档位不再叠
+    tabA.upsert(stopOp('std-2', 'standard'));
+    await tick();
+    assert.equal(saving(tabB)?.opId, 'std-2');
+    tabA.apply('std-2', 'failed', { message: '话题已经结束' });
+    await tick();
+    assert.equal(tabB.get('std-2').phase, 'failed');
+    assert.equal(saving(tabB), undefined);
+
+    // 乙这页没收到广播（比如浏览器把后台页冻住了）：切回前台从 IndexedDB 补上，接着锁、接着查回执
+    const tabC = PO.createPendingOpsStore({ storage: () => idb });
+    globalThis.BroadcastChannel = undefined;
+    await tabC.setScope(site, 'who-1');
+    globalThis.BroadcastChannel = FakeChannel;
+    tabA.upsert(stopOp('stop-3'));
+    tabA.apply('stop-3', 'posted');
+    await tabA.flush();
+    assert.equal(tabC.get('stop-3'), undefined);
+    await tabC.pullShared();
+    assert.equal(saving(tabC)?.opId, 'stop-3');
+    assert.equal(tabC.get('stop-3').restored, true);
+  } finally {
+    for (const set of FakeChannel.open.values()) set.clear();
+    delete globalThis.document;
+    globalThis.BroadcastChannel = realChannel;
+  }
+});
+
+test('停托锁接线：话题页、专项页的入口和设置页「托管范围」都按 useScopeSaving 锁住同一个目标，写“停托中…”而不是已生效', () => {
+  const ctl = readSrc('cv', 'AutonomyScopeControl.tsx');
+  assert.match(ctl, /const saving: AutonomyOverrideMode \| null = useScopeSaving\(\)\(opts\.kind, opts\.targetKey\);/u);
+  assert.match(ctl, /const busy: boolean = sending \|\| saving !== null;/u);
+  assert.equal((ctl.match(/saving=\{act\.saving\}/gu) ?? []).length, 5, '五处托管面板都带上正在保存的档位');
+  assert.match(ctl, /\{saving \? savingWord\(saving\) : view\.statusLabel\}/u);
+  const panel = readSrc('cv', 'settings', 'AutonomyScopePanel.tsx');
+  assert.match(panel, /const savingOf = useScopeSaving\(\);/u);
+  assert.match(panel, /if \(refuseWhileSaving\(req\)\) return;/u, '确认信任档后发出前也再查一次');
+  assert.match(panel, /if \(!editable \|\| busyKey \|\| refuseWhileSaving\(req\)\) return;/u);
+  assert.equal((panel.match(/disabled=\{Boolean\(busyKey\) \|\| saving !== null\}/gu) ?? []).length, 4, '专项和话题两行的档位与移除都锁');
+  const send = readSrc('cv', 'sendOp.ts');
+  assert.match(send, /void pendingOps\.pullShared\(\)\.then\(\(\) => \{/u, '切回前台先补别的标签页的在途操作再查回执');
+});

@@ -196,8 +196,11 @@ export function pruneEmptyText(total: number): string {
   return total > 0 ? `共 ${total} 个 worktree，都在用` : '没有可清理的 worktree';
 }
 
-/** 二次确认的文案：数量 + 明确后果；超过一批时提示分批 */
+/** 清理实际做的事，和服务端一致（web_settings.prune_worktrees 逐个 git worktree remove，不加 --force、不删分支） */
+const PRUNE_EFFECT = '移除 worktree 目录，保留分支。有未提交改动或锁定的目录会跳过';
+
+/** 二次确认的文案：数量 + 实际后果，单个和全部清理共用；超过一批时提示分批 */
 export function pruneAskText(count: number, rest: number): string {
-  const base = `清理选中的 ${count} 个？会删除这些 worktree 目录和分支`;
+  const base = `${count === 1 && rest === 0 ? '清理这个 worktree' : `清理这 ${count} 个 worktree`}？${PRUNE_EFFECT}`;
   return rest > 0 ? `${base}。一次最多 ${PRUNE_MAX} 个，剩下 ${rest} 个再点一次` : base;
 }
