@@ -2,7 +2,7 @@
  *  - 活的话题（等你、未看失败停住了、可能卡住、在做、有结果未读）始终全露、绝不截断；
  *  - 已打开看过的失败话题，或同专项下已有更新活跃/完结话题接管时，自动静默退入普通区并保留原状态标与快捷重跑入口；
  *  - 当前打开的话题保底外露，不占默认名额；
- *  - 已读完结的话题默认留最近 GROUP_CALM_DEFAULT 条并视觉微弱退让，余量收进「更早的 N 个」原地按 GROUP_EXPAND_STEP 步进展开（无硬上限）；
+ *  - 默认展示总条数为 max(GROUP_CALM_DEFAULT, 活话题数)：活话题不足 GROUP_CALM_DEFAULT 条时用近期已读完结话题补足并视觉微弱退让，达到或超过时不额外补静态话题；余量收进「更早的 N 个」原地按 GROUP_EXPAND_STEP 步进展开（无硬上限）；
  *  - 绝不折 1 条：折起前若只多出 1 条直接全露，不出现「更早的 1 个」。 */
 import { useSyncExternalStore } from 'react';
 import type { RecoverPayload, SnapshotTopic } from '@shared/api.interface';
@@ -12,7 +12,7 @@ import { byNumberDesc } from './lib';
 import { recoverPayload, recoverPlan } from './recover';
 import { isOrdinaryTopic, selectIsLiveTopic, selectRoleActivity, selectTopicView } from './topicSelectors';
 
-/** 每个分组默认外露的近期已读完结话题条数 */
+/** 每个分组默认外露的最低总条数（总条数 = max(GROUP_CALM_DEFAULT, 活话题数)，不足时用近期已读完结话题补足） */
 export const GROUP_CALM_DEFAULT = 3;
 /** 原地渐进展开步长（无硬上限） */
 export const GROUP_EXPAND_STEP = 25;
@@ -396,6 +396,8 @@ export function selectGroupTopics(input: SelectGroupTopicsInput): GroupTopicsSel
   }
 
   const calmList: SnapshotTopic[] = ordered.filter((t: SnapshotTopic) => !hotKeys.has(t.key));
+  const hotCount: number = ordered.length - calmList.length;
+  const defaultCalmQuota: number = Math.max(0, calmDefault - hotCount);
   const countTailKept = (quota: number): number => {
     let n = 0;
     for (let i = quota; i < calmList.length; i += 1) {
@@ -404,14 +406,14 @@ export function selectGroupTopics(input: SelectGroupTopicsInput): GroupTopicsSel
     return n;
   };
 
-  // 先算默认折叠态下实际会露出多少条已完结话题（含「绝不折 1 条」吸收）
-  let baseSeq: number = Math.min(calmList.length, calmDefault);
+  // 先算默认折叠态下实际会露出多少条已完结话题：总名额 max(calmDefault, hotCount)，并含「绝不折 1 条」吸收
+  let baseSeq: number = Math.min(calmList.length, defaultCalmQuota);
   if (calmList.length - baseSeq - countTailKept(baseSeq) === 1) {
     baseSeq = calmList.length;
   }
 
   // 再算叠加上 extra 后的目标已完结条数（同样遵守「绝不折 1 条」）
-  let seqQuota: number = Math.min(calmList.length, Math.max(baseSeq, calmDefault + extra));
+  let seqQuota: number = Math.min(calmList.length, Math.max(baseSeq, defaultCalmQuota + extra));
   if (calmList.length - seqQuota - countTailKept(seqQuota) === 1) {
     seqQuota = calmList.length;
   }
@@ -460,6 +462,20 @@ export function selectGroupTopics(input: SelectGroupTopicsInput): GroupTopicsSel
     nextExtra,
     nextStepCount,
   };
+}
+
+/** 「只看活跃」模式下点击组内「显示 / 展开更早」时应设置的 extraShown：
+ *  默认名额下已能多露出静默话题（如 0–2 条动态）时保持原 extra；
+ *  若动态条数已占满默认总条数（如 >=3 条动态）或默认槽位已被保底话题占完，则直接前进一档，避免点击后 0 新增。 */
+export function nextExtraOnRevealCalm(
+  input: Omit<SelectGroupTopicsInput, 'activeOnly'>,
+): number {
+  const current = selectGroupTopics({ ...input, activeOnly: true });
+  const revealed = selectGroupTopics({ ...input, activeOnly: false });
+  if (revealed.shown.length > current.shown.length || revealed.hiddenCount === 0) {
+    return Math.max(0, input.extraShown ?? 0);
+  }
+  return revealed.nextExtra;
 }
 
 /* ---------- 本机已看失败话题签名 store（桌面侧栏与手机 SwitcherSheet 共享） ---------- */

@@ -110,6 +110,7 @@ import {
   GROUP_EXPAND_STEP,
   isLiveTopic,
   markStoppedTopicSeen,
+  nextExtraOnRevealCalm,
   projectGroupCounts,
   quickRerunAction,
   resolveRetiredStoppedKeys,
@@ -1060,7 +1061,7 @@ interface SideProject {
 }
 
 /** 管家、全部专项与群聊共用的分组话题列表与单行轻折叠组尾：
- *  活的全露、默认留最近 3 条已读完结微退让、绝不折 1 条、原地按 +25 无上限展开、只看活跃时附「已隐藏 N 个已完结 · 显示」。 */
+ *  默认露 max(3, 动态数) 条（活的全露、不足 3 条时用近期静默话题补齐并微退让）、绝不折 1 条、原地按 +25 无上限展开、只看活跃时附「已隐藏 N 个静默话题 · 显示」。 */
 const GroupTopicList = React.memo(function GroupTopicList({
   ordered, hotKeys, stoppedKeys, retiredStoppedKeys, activeTopicKey, retainedKeys, canPin, filtering, activeOnly, ascending = false,
   extraShown, onExpand, onOpenHistory, revealCalm, onRevealCalm, onHideCalm,
@@ -1117,8 +1118,16 @@ const GroupTopicList = React.memo(function GroupTopicList({
           {sel.expandedDividerKey && t.key === sel.expandedDividerKey ? (
             <div className="a-exp-div" data-testid="side-group-divider">
               <span>{divPrefix} {sel.expandedCount} 条</span>
-              <button type="button" className="a-exp-act" data-testid="side-group-collapse" onClick={() => onExpand(0)}>
-                收起
+              <button
+                type="button"
+                className="a-exp-act"
+                data-testid="side-group-collapse"
+                onClick={() => {
+                  onExpand(0);
+                  if (activeOnly && revealCalm) onHideCalm();
+                }}
+              >
+                {activeOnly && revealCalm ? '重新隐藏' : '收起'}
               </button>
             </div>
           ) : null}
@@ -1138,7 +1147,22 @@ const GroupTopicList = React.memo(function GroupTopicList({
             <EyeOff aria-hidden="true" />
             <span>已隐藏 {sel.hiddenCalmCount} 个静默话题</span>
           </span>
-          <button type="button" className="a-gfoot-btn" data-testid="side-group-reveal-calm" onClick={onRevealCalm}>
+          <button
+            type="button"
+            className="a-gfoot-btn"
+            data-testid="side-group-reveal-calm"
+            onClick={() => {
+              const next: number = nextExtraOnRevealCalm({
+                ordered,
+                hotKeys,
+                activeKey: activeTopicKey,
+                retainKeys: retainedKeys,
+                extraShown,
+              });
+              if (next !== extraShown) onExpand(next);
+              onRevealCalm();
+            }}
+          >
             显示
           </button>
         </div>

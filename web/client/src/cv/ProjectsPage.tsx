@@ -15,7 +15,7 @@ import { ACT_CLS, ACT_WORD, briefOf, type ActionView, type ActState, type Brief 
 import { cut } from './progressData';
 import { phoneActs } from './briefOne';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
-import { countScopeLive, GROUP_EXPAND_STEP, selectGroupTopics } from './sideGroupTopics';
+import { countScopeLive, GROUP_EXPAND_STEP, nextExtraOnRevealCalm, selectGroupTopics } from './sideGroupTopics';
 import {
   compareTopicsByRecent,
   compareTopicsByViewStatus,
@@ -188,7 +188,17 @@ const CardTopicList: React.FC<{
       {activeOnly && !revealCalm && sel.hiddenCalmCount > 0 ? (
         <div className="pl-foot" data-testid="projects-card-hidden-calm">
           <span className="pl-foot-note">已隐藏 {sel.hiddenCalmCount} 个静默话题</span>
-          <button type="button" className="pl-foot-btn" onClick={() => setRevealCalm(true)}>展开更早</button>
+          <button
+            type="button"
+            className="pl-foot-btn"
+            onClick={() => {
+              const next: number = nextExtraOnRevealCalm({ ordered, hotKeys, extraShown });
+              if (next !== extraShown) setExtraShown(next);
+              setRevealCalm(true);
+            }}
+          >
+            展开更早
+          </button>
         </div>
       ) : sel.hiddenCount > 0 && !sel.isExpanded ? (
         <div className="pl-foot">
