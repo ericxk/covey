@@ -25,7 +25,7 @@
     // 上半区几何：唱片圆心在右、方封套在左，封套严格吃住黑胶唱片三分之一（覆盖 104 / 308 px）
     const sx = 28, sy = 30, sw = 338, sh = 338;
     const vcx = 416, vcy = sy + sh / 2, vr = 154;
-    const spineDate = isDaily
+    const spineDate = isDaily || view.since === view.until
       ? String(view.until || '').replace(/-/g, '.')
       : `${String(view.since || '').replace(/-/g, '.')} – ${k.shortDate(view.until)}`;
 
@@ -87,11 +87,22 @@
       k.text(k.headline(view), fx, sy + 194, {size: 18, weight: 700, fill: c.gold, width: fw}),
     );
 
-    // 倾斜主打曲 / 破纪录实体贴签（贴在封套下半角）
-    const hypeTop = recs ? '破纪录限定' : '主打曲目';
-    const hypeMain = pkItem.value > 0
-      ? `${isDaily ? pkItem.spanLabel : pkItem.label} · ${k.one(pkItem.value)} h`
-      : `共 ${k.one(m.hours)} 小时`;
+    // 倾斜主打曲 / 破纪录实体贴签（贴在封套下半角；破纪录时明确写出具体破哪一项与对应值，绝不张冠李戴）
+    const recMap = {
+      hours: r => `累计工时 · ${k.one(r.value)} h`,
+      created: r => `新开轮次 · ${k.comma(r.value)} 轮`,
+      done: r => `做完轮次 · ${k.comma(r.value)} 轮`,
+      topics: r => `活跃话题 · ${k.comma(r.value)} 个`,
+      peak: r => `最高并行 · ${Math.round(Number(r.value || 0))} 个 AI`,
+    };
+    const recLine = recs && recs[0] && recMap[recs[0].key] ? recMap[recs[0].key](recs[0]) : '';
+    const hypeTop = recLine
+      ? (recs.length > 1 ? `破纪录限定 · 共 ${recs.length} 项` : '破纪录限定')
+      : '主打曲目';
+    const hypeMain = recLine
+      || (pkItem.value > 0
+        ? `${isDaily ? pkItem.spanLabel : pkItem.label} · ${k.one(pkItem.value)} h`
+        : `共 ${k.one(m.hours)} 小时`);
     out.push(
       `<g transform="translate(${fx + 96},${sy + 242}) rotate(-3)">`,
       `<rect x="-96" y="-22" width="192" height="46" rx="3" fill="${c.accent}"/>`,
@@ -119,7 +130,7 @@
 
     const rowH = items.length >= 8 ? 35 : 40;
     const startY = ly + 78;
-    const barX = innerL + 168, barMaxW = 196;
+    const barX = innerL + 168, barMaxW = 174;
     items.forEach((it, idx) => {
       const ry = startY + idx * rowH;
       const hi = idx === pk && it.value > 0;
@@ -166,9 +177,12 @@
       linerNote = `收录 ${k.comma(topicsActive)} 个活跃话题 · ${roundNote}`;
     } else if (wowH) {
       const ch = Number(wowH.change);
-      linerNote = `较前 7 天${ch >= 0 ? '多' : '少'}跑 ${k.pct(Math.abs(ch))} · ${roundNote}`;
+      const pctStr = k.pct(Math.abs(ch));
+      linerNote = pctStr === '0%'
+        ? `与前 7 天持平 · ${roundNote}`
+        : `较前 7 天${ch > 0 ? '多' : '少'}跑 ${pctStr} · ${roundNote}`;
     } else if (deleg) {
-      linerNote = `负责人派活占 ${k.pct(deleg.lead_share)} · ${roundNote}`;
+      linerNote = `负责人派活占工时 ${k.pct(deleg.lead_share)} · ${roundNote}`;
     } else {
       linerNote = `${roundNote} · 折合 ${k.one(m.workdays)} 个工作日`;
     }

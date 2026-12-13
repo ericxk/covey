@@ -8,7 +8,7 @@
 
   function render(view, opts) {
     const k = opts.kit, c = opts.palette, W = opts.width, H = opts.height, m = view.metrics;
-    const cx = 300, cy = 342, innerR = 96, maxLen = 78;
+    const cx = 300, cy = 340, innerR = 96, maxLen = 74;
     const hourly = view.series.hourly || new Array(24).fill(0);
     const maxV = Math.max(...hourly, 0.001);
     const cap = k.niceCeil(maxV, 1);
@@ -16,10 +16,20 @@
     const cutTxt = k.cutoffText(view);
     const isDaily = view.period === 'daily';
     const hidden = k.isHidden(view);
-    const hasNight = k.has(view, 'night_hours') && Number(m.night_hours || 0) > 0;
-    const nightH = hasNight ? Number(m.night_hours || 0) : 0;
-    const dayH = Math.max(0, Number(m.hours || 0) - nightH);
-    const nightRatio = m.hours > 0 ? nightH / Number(m.hours) : 0;
+    // 凌晨 0–7 点工时：必须与盘面 00–06 点橙色时针保持严格一致（即使后端因不满 2 小时放进 hidden，也不能说“暂无凌晨工时”）
+    const hourlyNight = hourly.slice(0, 7).reduce((acc, v) => acc + Math.max(0, Number(v || 0)), 0);
+    const totalH = Math.max(0, Number(m.hours || 0));
+    const nightH = k.has(view, 'night_hours')
+      ? Math.max(0, Number(m.night_hours || 0))
+      : (hourlyNight > 0 ? hourlyNight : Math.max(0, Number(m.night_hours || 0)));
+    const hasNight = nightH > 0;
+    const dayH = Math.max(0, totalH - nightH);
+    const nightRatio = totalH > 0 ? Math.min(1, nightH / totalH) : 0;
+    const nightPctNum = Math.round(nightRatio * 1000) / 10;
+    const dayPctNum = Math.max(0, Math.round((100 - nightPctNum) * 10) / 10);
+    const nightPctStr = `${Number(nightPctNum.toFixed(1))}%`;
+    const dayPctStr = `${Number(dayPctNum.toFixed(1))}%`;
+    const ratioScope = isDaily ? '占全天' : '占本期';
 
     // 找出最忙单个钟点与实测工时
     let pkHr = 0;
@@ -56,44 +66,34 @@
       ? `最忙钟点 ${pkSpan} · ${isDaily ? '单小时' : `${m.days} 天同钟点累计`} ${k.one(pkVal)} 小时`
       : '本期暂无分时峰值';
     out.push(
-      `<line x1="40" y1="98" x2="560" y2="98" stroke="${c.rule}" stroke-width="1.2"/>`,
-      `<circle cx="48" cy="122" r="5" fill="${pkColor}"/>`,
-      k.text(pkHeadline, 62, 128, {size: 16.5, weight: 800, fill: pkColor, width: 498, num: true}),
+      `<line x1="40" y1="94" x2="560" y2="94" stroke="${c.rule}" stroke-width="1.2"/>`,
+      `<circle cx="48" cy="116" r="5" fill="${pkColor}"/>`,
+      k.text(pkHeadline, 62, 122, {size: 16.5, weight: 800, fill: pkColor, width: 498, num: true}),
     );
 
-    // 中心 24 小时辐射时钟环 + 两圈细参考线（半量程与满量程刻度）
+    // 中心 24 小时辐射时钟环 + 两圈细参考线（半量程与满量程图例移至外圈外右下角空白区，任何平坦分布均零碰柱）
     const midR = innerR + maxLen * 0.5;
     const outerR = innerR + maxLen;
-    // 挑选四处对角夹角中最空闲的方位放置参考线刻度字，绝不撞高柱
-    const diagSlots = [
-      {deg: -45, hrs: [2, 3, 4], anc: 'start', dx: 6, dy: -4},
-      {deg: 45, hrs: [8, 9, 10], anc: 'start', dx: 6, dy: 8},
-      {deg: 135, hrs: [14, 15, 16], anc: 'end', dx: -6, dy: 8},
-      {deg: -135, hrs: [20, 21, 22], anc: 'end', dx: -6, dy: -4},
-    ];
-    let bestDiag = diagSlots[1];
-    let bestLoad = Infinity;
-    diagSlots.forEach(s => {
-      const load = s.hrs.reduce((acc, h) => acc + Number(hourly[h] || 0), 0);
-      if (load < bestLoad) { bestLoad = load; bestDiag = s; }
-    });
-    const dRad = bestDiag.deg * Math.PI / 180;
-    const outLblX = cx + (outerR + 8) * Math.cos(dRad) + bestDiag.dx;
-    const outLblY = cy + (outerR + 8) * Math.sin(dRad) + bestDiag.dy;
-    const midLblX = cx + (midR + 4) * Math.cos(dRad) + bestDiag.dx * 0.5;
-    const midLblY = cy + (midR + 4) * Math.sin(dRad) + bestDiag.dy * 0.5;
+    const halfCap = cap / 2;
+    const halfLbl = Math.abs(halfCap * 10 - Math.round(halfCap * 10)) < 1e-6
+      ? k.one(halfCap)
+      : String(Number(halfCap.toFixed(2)));
 
     out.push(
       `<circle cx="${cx}" cy="${cy}" r="${innerR - 8}" fill="${c.band}" stroke="${c.rule}" stroke-width="1.6"/>`,
       `<circle cx="${cx}" cy="${cy}" r="${midR.toFixed(1)}" fill="none" stroke="${c.rule}" stroke-width="1" stroke-dasharray="2 4"/>`,
       `<circle cx="${cx}" cy="${cy}" r="${outerR}" fill="none" stroke="${c.rule}" stroke-width="1.2" stroke-dasharray="4 4"/>`,
-      k.text(`${k.one(cap)} h`, outLblX.toFixed(1), outLblY.toFixed(1), {size: 11.5, weight: 700, fill: c.muted, anchor: bestDiag.anc, mono: true, halo: c.paper, haloWidth: 3}),
-      k.text(`${k.one(cap / 2)} h`, midLblX.toFixed(1), midLblY.toFixed(1), {size: 11, weight: 600, fill: c.muted, opacity: 0.85, anchor: bestDiag.anc, mono: true, halo: c.paper, haloWidth: 3}),
+      // 盘外右下角比例尺标注（圆心距 > 233 px，远在满柱外缘 176 px 之外）
+      `<line x1="454" y1="514" x2="474" y2="514" stroke="${c.muted}" stroke-opacity="0.75" stroke-width="1.3" stroke-dasharray="4 3"/>`,
+      k.text(`外圈 ${k.one(cap)} h`, 560, 518, {size: 11.5, weight: 700, fill: c.muted, anchor: 'end', mono: true}),
+      `<line x1="454" y1="533" x2="474" y2="533" stroke="${c.muted}" stroke-opacity="0.65" stroke-width="1.2" stroke-dasharray="2 3"/>`,
+      k.text(`中圈 ${halfLbl} h`, 560, 537, {size: 11.5, weight: 600, fill: c.muted, opacity: 0.88, anchor: 'end', mono: true}),
     );
 
-    // 凌晨 00–07 点扇区底弧提示，让昼夜分界更直觉
-    const nightArcEnd = (-90 + 7 * 15) * Math.PI / 180;
-    const nx1 = cx + (innerR - 4) * Math.cos(-Math.PI / 2), ny1 = cy + (innerR - 4) * Math.sin(-Math.PI / 2);
+    // 凌晨 00–06 点（00:00–07:00）7 根橙柱专属底弧，起止 -94° 至 +4°，对称包住凌晨且与 07 点青柱留足空白
+    const nightArcStart = -94 * Math.PI / 180;
+    const nightArcEnd = 4 * Math.PI / 180;
+    const nx1 = cx + (innerR - 4) * Math.cos(nightArcStart), ny1 = cy + (innerR - 4) * Math.sin(nightArcStart);
     const nx2 = cx + (innerR - 4) * Math.cos(nightArcEnd), ny2 = cy + (innerR - 4) * Math.sin(nightArcEnd);
     out.push(`<path d="M ${nx1.toFixed(1)} ${ny1.toFixed(1)} A ${innerR - 4} ${innerR - 4} 0 0 1 ${nx2.toFixed(1)} ${ny2.toFixed(1)}" fill="none" stroke="${c.night}" stroke-width="3" stroke-opacity="0.75"/>`);
 
@@ -116,12 +116,12 @@
       }
     });
 
-    // 四个方位刻度（避开外圈圆点）
+    // 四个方位刻度（与峰值外圈圆点至少留 10 px 净空）
     [
-      [cx, cy - outerR - 18, '00:00'],
-      [cx + outerR + 36, cy + 5, '06:00'],
-      [cx, cy + outerR + 26, '12:00'],
-      [cx - outerR - 36, cy + 5, '18:00'],
+      [cx, cy - outerR - 24, '00:00'],
+      [cx + outerR + 40, cy + 5, '06:00'],
+      [cx, cy + outerR + 33, '12:00'],
+      [cx - outerR - 40, cy + 5, '18:00'],
     ].forEach(([tx, ty, lbl]) => {
       out.push(k.text(lbl, tx, ty, {size: 13.5, weight: 700, fill: c.muted, anchor: 'middle', mono: true}));
     });
@@ -132,24 +132,27 @@
       k.text(k.one(m.hours), cx, cy + 16, {size: 46, weight: 900, fill: c.ink, anchor: 'middle', width: 152, track: -2, num: true}),
       k.text('小时', cx, cy + 40, {size: 14.5, weight: 700, fill: c.muted, anchor: 'middle'}),
       hasNight
-        ? k.text(`凌晨占 ${k.pct(nightRatio)}`, cx, cy + 62, {size: 13.5, weight: 800, fill: c.night, anchor: 'middle', width: 148, num: true})
+        ? k.text(`凌晨占 ${nightPctStr}`, cx, cy + 62, {size: 13.5, weight: 800, fill: c.night, anchor: 'middle', width: 148, num: true})
         : k.text(m.done > 0 ? `做完 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`, cx, cy + 62, {size: 13.5, weight: 700, fill: c.day, anchor: 'middle', width: 148, num: true}),
     );
 
     // 昼夜分界图例与精准核对行（橙色永远只给凌晨，薄荷青永远只给日间）
-    const legY = 576;
+    const legY = 578;
+    const nightSub = hasNight
+      ? (isDaily ? `${ratioScope} ${nightPctStr}` : (Number(m.night_days || 0) > 0 ? `${m.night_days} 晚在跑 · 占 ${nightPctStr}` : `${ratioScope} ${nightPctStr}`))
+      : '全部落在日间时段';
     out.push(
       `<line x1="40" y1="${legY - 22}" x2="560" y2="${legY - 22}" stroke="${c.rule}" stroke-width="1.4"/>`,
       `<circle cx="48" cy="${legY + 8}" r="5.5" fill="${c.night}"/>`,
       k.text('凌晨 00–07 点', 62, legY + 13, {size: 15, weight: 700, fill: c.night, width: 175}),
       k.text(hasNight ? `${k.one(nightH)} 小时` : '暂无凌晨工时', 40, legY + 54, {size: 32, weight: 900, fill: hasNight ? c.night : c.muted, width: 245, num: true}),
-      k.text(hasNight ? (isDaily ? `占全天 ${k.pct(nightRatio)}` : `${m.night_days} 晚在跑 · 占 ${k.pct(nightRatio)}`) : '全部落在日间时段', 40, legY + 80, {size: 14, weight: 600, fill: c.muted, width: 245}),
+      k.text(nightSub, 40, legY + 80, {size: 14, weight: 600, fill: c.muted, width: 245}),
 
       `<line x1="300" y1="${legY - 6}" x2="300" y2="${legY + 90}" stroke="${c.rule}" stroke-width="1.4"/>`,
       `<circle cx="324" cy="${legY + 8}" r="5.5" fill="${c.day}"/>`,
       k.text('日间 07–24 点', 338, legY + 13, {size: 15, weight: 700, fill: c.day, width: 175}),
       k.text(`${k.one(dayH)} 小时`, 316, legY + 54, {size: 32, weight: 900, fill: c.day, width: 244, num: true}),
-      k.text(`占本期 ${k.pct(dayH / Math.max(0.01, Number(m.hours || 0)))}`, 316, legY + 80, {size: 14, weight: 600, fill: c.muted, width: 244}),
+      k.text(`${ratioScope} ${dayPctStr}`, 316, legY + 80, {size: 14, weight: 600, fill: c.muted, width: 244}),
     );
 
     // 底部作息附记（优先接 v2.2 最晚收工 / 睡后交付 / 活跃话题，颜色克制不用错色）

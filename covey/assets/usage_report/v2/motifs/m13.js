@@ -55,20 +55,37 @@
       `<line x1="${lx}" y1="${cy + 158}" x2="${rx - 96}" y2="${cy + 158}" stroke="${c.rule}" stroke-width="1.5"/>`,
     );
 
-    // 右上倾斜圆形馆藏印章（留足内圈呼吸空间）
-    const stampTop = recs ? '破纪录' : (k.has(view, 'pass_rate') && m.pass_rate != null ? '完成占比' : roundLabel);
-    const stampVal = recs ? `${recs.length} 项新高` : (k.has(view, 'pass_rate') && m.pass_rate != null ? k.pct(m.pass_rate) : roundVal);
+    // 右上倾斜圆形馆藏印章（单项破纪录明写该项，无 pass_rate 时印活跃天数避免和右侧轮次重复）
+    const recShort = {
+      hours: {top: '工时新高', fmt: v => `${k.one(v)} h`},
+      created: {top: '新开新高', fmt: v => `${k.comma(v)} 轮`},
+      done: {top: '做完新高', fmt: v => `${k.comma(v)} 轮`},
+      topics: {top: '话题新高', fmt: v => `${k.comma(v)} 个`},
+      peak: {top: '并行新高', fmt: v => `${Math.round(Number(v || 0))} 个`},
+    };
+    let stampTop = '活跃天数';
+    let stampVal = `${m.active_days} / ${m.days} 天`;
+    if (recs && recs.length === 1 && recShort[recs[0].key]) {
+      stampTop = recShort[recs[0].key].top;
+      stampVal = recShort[recs[0].key].fmt(recs[0].value);
+    } else if (recs) {
+      stampTop = '刷新纪录';
+      stampVal = `${recs.length} 项新高`;
+    } else if (m.done > 0 && k.has(view, 'pass_rate') && m.pass_rate != null) {
+      stampTop = '一次跑通率';
+      stampVal = k.pct(m.pass_rate);
+    }
     out.push(
       `<g transform="translate(${rx - 40},${cy + 134}) rotate(10)" opacity="0.92">`,
       `<circle cx="0" cy="0" r="38" fill="none" stroke="${c.band}" stroke-width="2.2"/>`,
       `<circle cx="0" cy="0" r="32" fill="none" stroke="${c.band}" stroke-width="1"/>`,
-      k.text(stampTop, 0, -7, {size: 11, weight: 700, fill: c.band, anchor: 'middle', width: 52}),
-      k.text(stampVal, 0, 14, {size: 14.5, weight: 800, fill: c.band, anchor: 'middle', num: true, width: 54}),
+      k.text(stampTop, 0, -7, {size: 11, weight: 700, fill: c.band, anchor: 'middle', width: 56}),
+      k.text(stampVal, 0, 14, {size: 14.5, weight: 800, fill: c.band, anchor: 'middle', num: true, width: 56}),
       `</g>`,
     );
 
-    // 主角数字行（合排工时 + 完成/新开轮次）
-    const rightSummary = topicsActive > 0
+    // 主角数字行（合排工时 + 完成/新开轮次，避免和上方活跃话题栏重复）
+    const rightSummary = topicsActive > 0 && rightLabel !== '活跃话题'
       ? `活跃 ${k.comma(topicsActive)} 个话题 · ${m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`}`
       : `${roundLabel} ${roundVal}`;
     out.push(
@@ -135,13 +152,21 @@
       );
     });
 
-    // 单列累计验算行（读者可直接加总上面 7/8 行数字核对）
+    // 单列原始精度合计行（若各行一位小数四舍五入之和与总计存在尾差，直接注明原因，不自称“验算”）
     const sumY = thY + 34 + items.length * rowH + 6;
+    const shownSumTenths = items.reduce((acc, it) => acc + (it.isFuture ? 0 : Math.round(Number(it.value || 0) * 10)), 0);
+    const totalShownTenths = Math.round(Number(m.hours || 0) * 10);
+    const hasRoundDiff = shownSumTenths !== totalShownTenths;
     out.push(
       `<line x1="${lx}" y1="${sumY - 19}" x2="${rx}" y2="${sumY - 19}" stroke="${c.band}" stroke-width="1.8"/>`,
-      k.text('累计验算合计', lx, sumY, {size: 14.5, weight: 800, fill: c.ink}),
+      k.text('原始精度合计', lx, sumY, {size: 14.5, weight: 800, fill: c.ink}),
       k.text(`${k.one(m.hours)} 小时`, lx + 124, sumY, {size: 16, weight: 900, fill: c.band, num: true, width: 110}),
-      k.text(isDaily ? '8 段覆盖 0–24 点' : `近 ${m.days} 天逐日相加`, rx, sumY, {size: 13, weight: 700, fill: c.muted, anchor: 'end', width: 185}),
+      k.text(
+        hasRoundDiff
+          ? '各行取整之和略有尾差'
+          : (isDaily ? '8 段覆盖 0–24 点' : `近 ${m.days} 天逐日相加`),
+        rx, sumY, {size: 12.5, weight: 700, fill: c.muted, anchor: 'end', width: 200},
+      ),
     );
 
     // 底部落款与私章

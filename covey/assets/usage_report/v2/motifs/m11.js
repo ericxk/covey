@@ -22,8 +22,13 @@
     const nightH = hasNight ? Math.max(0, Number(m.night_hours || 0)) : 0;
     const dayH = Math.max(0, totalH - nightH);
     const denom = Math.max(0.01, totalH);
-    const nightPct = nightH / denom;
-    const dayPct = dayH / denom;
+    const nightPct = Math.max(0, Math.min(1, nightH / denom));
+    const dayPct = Math.max(0, 1 - nightPct);
+    const nightPctNum = Math.round(nightPct * 1000) / 10;
+    const dayPctNum = Math.max(0, Math.round((100 - nightPctNum) * 10) / 10);
+    const nightPctStr = `${Number(nightPctNum.toFixed(1))}%`;
+    const dayPctStr = `${Number(dayPctNum.toFixed(1))}%`;
+    const scopeWord = isDaily ? '占全天' : '占全期';
     const rLeft = hasNight ? Math.round(30 + nightPct * 34) : 42;
     const rRight = hasNight ? Math.round(30 + dayPct * 34) : 52;
     const tapeCode = `C-${Math.max(10, Math.round(totalH))}`;
@@ -97,13 +102,13 @@
       k.numUnit(hasNight ? k.one(nightH) : k.one(totalH), '小时', 50, 144, {
         size: 38, unitSize: 16, weight: 900, unitWeight: 700, fill: c.ink, width: 206, track: -1.5, dx: 6,
       }),
-      k.text(hasNight ? (isDaily ? `占全天 ${k.pct(nightPct)}` : `${m.night_days} 晚有活 · 占 ${k.pct(nightPct)}`) : `折合 ${k.one(m.workdays)} 个工作日`, 52, 165, {size: 12.5, weight: 700, fill: c.muted, width: 204}),
+      k.text(hasNight ? (isDaily ? `${scopeWord} ${nightPctStr}` : `${m.night_days} 晚有活 · 占 ${nightPctStr}`) : (isDaily ? '主要在日间运行' : `日均 ${k.one(totalH / Math.max(1, m.days))} 小时`), 52, 165, {size: 12.5, weight: 700, fill: c.muted, width: 204}),
 
       k.text(hasNight ? 'SIDE B · 其余 7–24 点' : (m.done > 0 ? 'SIDE B · 累计做完' : 'SIDE B · 新开任务'), sw / 2 + 18, 98, {size: 13.5, weight: 800, fill: c.ink, width: 204}),
       k.numUnit(hasNight ? k.one(dayH) : k.comma(m.done > 0 ? m.done : m.created), hasNight ? '小时' : '轮', sw / 2 + 16, 144, {
         size: 38, unitSize: 16, weight: 900, unitWeight: 700, fill: c.ink, width: 206, track: -1.5, dx: 6,
       }),
-      k.text(hasNight ? `占全期 ${k.pct(dayPct)}` : (m.done > 0 && k.has(view, 'pass_rate') && m.pass_rate != null ? `完成占比 ${k.pct(m.pass_rate)}` : `折合 ${k.one(m.workdays)} 个工作日`), sw / 2 + 18, 165, {size: 12.5, weight: 700, fill: c.muted, width: 204}),
+      k.text(hasNight ? `${scopeWord} ${dayPctStr}` : (m.done > 0 && k.has(view, 'pass_rate') && m.pass_rate != null ? `一次跑通率 ${k.pct(m.pass_rate)}` : (m.done > 0 ? `新开 ${k.comma(m.created)} 轮` : '任务推进中')), sw / 2 + 18, 165, {size: 12.5, weight: 700, fill: c.muted, width: 204}),
 
       // 磁带视窗与左右卷盘（纯视觉辅助，不塞微型 11px 读数，也不写解释卷盘的说明句）
       `<rect x="78" y="180" width="376" height="72" rx="36" fill="${c.ink}"/>`,
@@ -144,17 +149,17 @@
       `<line x1="${jl}" y1="${headY + 18}" x2="${jr}" y2="${headY + 18}" stroke="${c.ink}" stroke-width="1.8"/>`,
     );
 
-    // 行首数字对齐的内页明细（4 行干货，去掉与 A/B 冲突的曲目标题）
+    // 行首数字对齐的内页明细（4 行干货，A/B 占比互补相加 100%，去重工作日与 0 凑数）
     const linerRows = [];
     if (hasNight) {
-      linerRows.push({left: `${k.one(nightH)} 小时`, label: 'A 面 · 凌晨 0–7 点', right: isDaily ? `占全天 ${k.pct(nightPct)}` : `${m.night_days} 晚在跑`});
-      linerRows.push({left: `${k.one(dayH)} 小时`, label: 'B 面 · 其余 7–24 点', right: `占全期 ${k.pct(dayPct)}`});
+      linerRows.push({left: `${k.one(nightH)} 小时`, label: 'A 面 · 凌晨 0–7 点', right: isDaily ? `${scopeWord} ${nightPctStr}` : `${m.night_days} 晚在跑`});
+      linerRows.push({left: `${k.one(dayH)} 小时`, label: 'B 面 · 其余 7–24 点', right: `${scopeWord} ${dayPctStr}`});
     } else {
-      linerRows.push({left: `${k.one(totalH)} 小时`, label: '全期累计 AI 工时', right: `折合 ${k.one(m.workdays)} 工作日`});
+      linerRows.push({left: `${k.one(totalH)} 小时`, label: '全期累计 AI 工时', right: isDaily ? '单日实测' : `近 ${m.days} 天累计`});
       linerRows.push({
         left: `${k.comma(m.done > 0 ? m.done : m.created)} 轮`,
         label: m.done > 0 ? '累计完成任务' : '本期新开任务',
-        right: m.done > 0 && k.has(view, 'pass_rate') && m.pass_rate != null ? `完成占比 ${k.pct(m.pass_rate)}` : `推进中`,
+        right: m.done > 0 && k.has(view, 'pass_rate') && m.pass_rate != null ? `一次跑通率 ${k.pct(m.pass_rate)}` : '推进中',
       });
     }
     if (sleep) {
@@ -162,7 +167,7 @@
     } else if (hasRhythm) {
       linerRows.push({left: `${k.one(m.weekday_avg)} h`, label: '近 30 天工作日日均', right: `周末日均 ${k.one(m.weekend_avg)} h`});
     } else if (deleg) {
-      linerRows.push({left: k.pct(deleg.lead_share), label: '负责人派活工时占比', right: `${deleg.leads} 位负责人`});
+      linerRows.push({left: k.pct(deleg.lead_share), label: '负责人派活工时占比', right: deleg.leads > 0 ? `${deleg.leads} 位负责人` : `派活 ${k.comma(deleg.dispatches)} 次`});
     } else {
       linerRows.push({left: `${k.one(pk.hours)} 小时`, label: isDaily ? `最忙钟点 ${pk.spanLabel}` : `最忙一天 ${pk.label}`, right: isDaily ? '单小时峰值' : pk.sub});
     }
@@ -171,9 +176,12 @@
     } else if (k.has(view, 'peak')) {
       linerRows.push({left: `${m.peak} 个 AI`, label: '最多同时运行', right: m.peak_at || '并行峰值'});
     } else if (hasNight && m.done > 0) {
-      linerRows.push({left: `${k.comma(m.done)} 轮`, label: '累计做完轮次', right: `停住 ${k.comma(m.stopped)} 轮`});
+      const doneRight = m.stopped > 0
+        ? `停住 ${k.comma(m.stopped)} 轮`
+        : (k.has(view, 'pass_rate') && m.pass_rate != null ? `一次跑通率 ${k.pct(m.pass_rate)}` : '全部顺利跑完');
+      linerRows.push({left: `${k.comma(m.done)} 轮`, label: '累计做完轮次', right: doneRight});
     } else {
-      linerRows.push({left: `${m.active_days} / ${m.days} 天`, label: '活跃天数记录', right: `折合 ${k.one(m.workdays)} 工作日`});
+      linerRows.push({left: `${m.active_days} / ${m.days} 天`, label: '活跃天数记录', right: m.days > 1 && m.active_days >= m.days ? '全期都有产出' : '出活天数'});
     }
 
     linerRows.slice(0, 4).forEach((row, idx) => {

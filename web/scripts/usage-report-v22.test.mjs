@@ -609,13 +609,160 @@ test('第二批前 12 款专项结构与语义锁定（平面 4 款 + 实物 8 �
   const m12W = renderV2Motif({ ...richWeekly, draw: { ...richWeekly.draw, motif: 'm12', variant: 0 } });
   assert.ok(m12W.includes('<polygon points=') && m12W.includes('截至 12:35') && !m12W.includes('连跑'), 'm12 不应残留连跑');
 
-  // m13：合并时间列、8 行完整、末尾累计验算、删掉逐行“已登记”
+  // m13：合并时间列、8 行完整、末尾原始精度合计、删掉逐行“已登记”
   const m13D = renderV2Motif({ ...daily23, draw: { ...daily23.draw, motif: 'm13', variant: 0 } });
-  assert.ok(m13D.includes('21–24 点') && m13D.includes('累计验算合计') && !m13D.includes('已登记'));
+  assert.ok(m13D.includes('21–24 点') && m13D.includes('原始精度合计') && !m13D.includes('已登记') && !m13D.includes('累计验算'));
 
   // m14：压边纸袋与单向排气阀，拆掉假进度条仅留 1 条真实比例条
   const m14W = renderV2Motif({ ...richWeekly, draw: { ...richWeekly.draw, motif: 'm14', variant: 0 } });
   assert.ok(m14W.includes('cx="300" cy="114"') && m14W.includes('BATCH 2026-12-13'));
   const m14Bars = [...m14W.matchAll(/height="10" fill="[^"]*"\/><rect x="[0-9.]+" y="[0-9.]+" width="[0-9.]+" height="10"/g)];
   assert.equal(m14Bars.length, 1, `m14 应仅保留 1 条真实比例条，实得 ${m14Bars.length} 条`);
+});
+
+test('独立审查 7 条必改项与边界回归锁定（m01/m04–m14）', () => {
+  // #1 m06：凌晨不到 2 小时且 night_hours 在 hidden 中，不能说“暂无凌晨工时 / 占本期 100%”
+  const m06LowNightView = makeBaseView('daily', {
+    root: { partial: false, cutoff: '', hidden: ['night_hours'] },
+    metrics: { hours: 10.0, workdays: 1.3, night_hours: 1.8, night_days: 1 },
+    series: {
+      hourly: Array.from({ length: 24 }, (_, h) => (h === 1 || h === 5 ? 0.9 : h >= 10 && h < 18 ? 1.025 : 0)),
+    },
+  });
+  const m06LowNightSvg = renderV2Motif({ ...m06LowNightView, draw: { ...m06LowNightView.draw, motif: 'm06', variant: 0 } });
+  assert.ok(!m06LowNightSvg.includes('暂无凌晨工时') && !m06LowNightSvg.includes('全部落在日间时段') && !m06LowNightSvg.includes('100%'), 'm06 凌晨 1.8 小时误判为暂无凌晨工时');
+  assert.ok(m06LowNightSvg.includes('1.8 小时') && m06LowNightSvg.includes('8.2 小时') && m06LowNightSvg.includes('占全天 18%') && m06LowNightSvg.includes('占全天 82%'), 'm06 未按真实逐时输出凌晨与日间工时');
+  // 真正 0 凌晨工时才说暂无凌晨工时
+  const m06ZeroNightSvg = renderV2Motif(makeBaseView('daily', {
+    root: { partial: false, cutoff: '', hidden: ['night_hours'], draw: { motif: 'm06', variant: 0 } },
+    metrics: { hours: 8.0, workdays: 1.0, night_hours: 0, night_days: 0 },
+    series: { hourly: Array.from({ length: 24 }, (_, h) => (h === 14 ? 8.0 : 0)) },
+  }));
+  assert.ok(m06ZeroNightSvg.includes('暂无凌晨工时') && m06ZeroNightSvg.includes('占全天 100%'));
+
+  // #2 m13：各行四舍五入之和与总工时存在尾差时，不自称“验算”，明确注明“原始精度合计 / 各行取整之和略有尾差”
+  const roundDiffDaily = makeBaseView('daily', {
+    root: { partial: false, cutoff: '', draw: { motif: 'm13', variant: 0 } },
+    metrics: { hours: 185.4, workdays: 23.2 },
+    // 8 段分别为 37.0, 17.2, 16.0, 10.1, 16.5, 27.2, 31.9, 29.6（四舍五入之和 185.5 != 185.4）
+    series: {
+      hourly: [
+        12.33, 12.33, 12.33,
+        5.73, 5.73, 5.73,
+        5.33, 5.33, 5.33,
+        3.36, 3.36, 3.36,
+        5.50, 5.50, 5.50,
+        9.06, 9.06, 9.06,
+        10.63, 10.63, 10.63,
+        9.86, 9.86, 9.86,
+      ],
+    },
+  });
+  const m13DiffSvg = renderV2Motif(roundDiffDaily);
+  assert.ok(!m13DiffSvg.includes('累计验算') && m13DiffSvg.includes('原始精度合计') && m13DiffSvg.includes('各行取整之和略有尾差'));
+
+  // #3 m05/m08（含全部 12 款）：done=0 且 v2.2 topics_active / records / wow / pass_rate 均不隐藏时，绝不印“做完 0 轮 / 完成 0 轮”
+  const zeroDoneV22 = makeBatch2V22View('daily', {
+    root: { partial: true, cutoff: '09:15', hidden: [] },
+    metrics: {
+      done: 0,
+      created: 12,
+      settled: 4,
+      stopped: 4,
+      pass_rate: 0,
+      topics_active: 5,
+      delegation: { lead_share: 0.5, leads: 0, dispatches: 6, topics: 3 },
+      records: [{ key: 'created', value: 12, previous: 10, previous_date: '2026-12-01' }],
+      wow: { hours: { this: 10, last: 10, change: 0 } },
+    },
+  });
+  for (const id of BATCH2_TWELVE) {
+    const svg = renderV2Motif({ ...zeroDoneV22, draw: { ...zeroDoneV22.draw, motif: id, variant: 0 } });
+    assert.ok(!/(?:完成|做完)\s*0\s*轮/.test(svg), `${id} 在 v2.2 done=0 时误印 0 轮`);
+    assert.ok(!svg.includes('0 位负责人'), `${id} 误印“0 位负责人”`);
+    assert.ok(!svg.includes('+0%'), `${id} 周对比持平时误印“+0%”`);
+  }
+  const m05TopicsZeroDone = renderV2Motif({
+    ...zeroDoneV22,
+    hidden: ['wow', 'delegation'],
+    draw: { ...zeroDoneV22.draw, motif: 'm05', variant: 0 },
+  });
+  assert.ok(m05TopicsZeroDone.includes('活跃话题') && !m05TopicsZeroDone.includes('做完 0 轮') && m05TopicsZeroDone.includes('新开 12 轮'));
+
+  // #4 m04/m08/m09/m12：只有“新开轮次”破纪录时，按 records[].key 精准说明，不张冠李戴到工时或峰时
+  const onlyCreatedRecWeekly = makeBatch2V22View('weekly_7d', {
+    metrics: {
+      records: [{ key: 'created', value: 4200, previous: 3818, previous_date: '2026-12-06' }],
+    },
+  });
+  const m04RecSvg = renderV2Motif({ ...onlyCreatedRecWeekly, draw: { ...onlyCreatedRecWeekly.draw, motif: 'm04', variant: 0 } });
+  assert.ok(m04RecSvg.includes('破纪录限定') && m04RecSvg.includes('新开轮次 · 4,200 轮'), 'm04 破纪录贴签未明确指向新开轮次');
+  const m08RecSvg = renderV2Motif({ ...onlyCreatedRecWeekly, draw: { ...onlyCreatedRecWeekly.draw, motif: 'm08', variant: 0 } });
+  assert.ok(m08RecSvg.includes('活跃天数') && !m08RecSvg.includes('纪录纪念'), 'm08 副票标题被破纪录顶掉');
+  assert.ok(m08RecSvg.includes('刷新新开轮次纪录（4,200 轮）'), 'm08 正文未说明破的是新开轮次');
+  const m09RecSvg = renderV2Motif({ ...onlyCreatedRecWeekly, draw: { ...onlyCreatedRecWeekly.draw, motif: 'm09', variant: 0 } });
+  assert.ok(!m09RecSvg.includes('特映场 · 刷新个人纪录') && !m09RecSvg.includes('累计工时刷新纪录'), 'm09 把非工时破纪录挂在了累计工时上方');
+  assert.ok(m09RecSvg.includes('刷新新开轮次纪录：4,200 轮'), 'm09 未明写具体破纪录项');
+  const m09HoursRecSvg = renderV2Motif(makeBatch2V22View('daily', {
+    root: { draw: { motif: 'm09', variant: 0 } },
+    metrics: { records: [{ key: 'hours', value: 185.4, previous: 153.2, previous_date: '2026-11-24' }] },
+  }));
+  assert.ok(m09HoursRecSvg.includes('特映场 · 累计工时刷新纪录'), 'm09 工时破纪录时应在工时上方标出');
+  const m12RecSvg = renderV2Motif({ ...onlyCreatedRecWeekly, draw: { ...onlyCreatedRecWeekly.draw, motif: 'm12', variant: 0 } });
+  assert.ok(m12RecSvg.includes('刷新新开轮次纪录：4,200 轮') && !m12RecSvg.includes('刷新个人纪录 · 最忙在'), 'm12 把破纪录与无关最忙钟点混拼');
+
+  // #5 + 建议 #8 m06：刻度字外移至盘外右下角零撞柱，且 cap=2.5 时中圈精确显示 1.25 h
+  const m06Cap25 = renderV2Motif(makeBaseView('daily', {
+    root: { partial: false, cutoff: '', draw: { motif: 'm06', variant: 0 } },
+    metrics: { hours: 4.4, workdays: 0.6, night_hours: 2.2 },
+    series: { hourly: Array.from({ length: 24 }, (_, h) => (h === 3 || h === 15 ? 2.2 : 0)) },
+  }));
+  assert.ok(m06Cap25.includes('外圈 2.5 h') && m06Cap25.includes('中圈 1.25 h') && !m06Cap25.includes('1.2 h'));
+
+  // #6 + 建议 #1 m07 收版日报与 1 天周报（m04/m07/m09/m12）不印重复日期区间
+  const m07ClosedDaily = renderV2Motif(makeBaseView('daily', {
+    root: { since: '2026-12-12', until: '2026-12-12', date_key: '2026-12-12', partial: false, cutoff: '', draw: { motif: 'm07', variant: 0 } },
+  }));
+  assert.ok(!m07ClosedDaily.includes('12.12–12.12') && m07ClosedDaily.includes('2026.12.12 收版'), 'm07 收版日报仍印重复日期区间');
+  const oneDayWeekly = makeBaseView('weekly_7d', {
+    root: { since: '2026-12-13', until: '2026-12-13', date_key: '2026-12-13', partial: false, cutoff: '' },
+    metrics: { days: 1, active_days: 1 },
+    series: {
+      days: [{ date: '2026-12-13', weekday: '周日', hours: 12.0, done: 20, peak: 4, weekend: true }],
+      matrix: [Array.from({ length: 24 }, (_, h) => (h === 10 ? 12.0 : 0))],
+    },
+  });
+  for (const id of ['m01', 'm04', 'm07', 'm09', 'm12']) {
+    const svg = renderV2Motif({ ...oneDayWeekly, draw: { ...oneDayWeekly.draw, motif: id, variant: 0 } });
+    assert.ok(!/12\.13\s*[–-]\s*12\.13/.test(svg), `${id} 在 1 天周报中仍印重复日期区间`);
+  }
+
+  // #7 m08：5/7 不印“全周打卡”，只有 7/7 才印“全周打卡”
+  const m08FiveOfSeven = renderV2Motif(makeBaseView('weekly_7d', {
+    root: { draw: { motif: 'm08', variant: 0 } },
+    metrics: { days: 7, active_days: 5 },
+  }));
+  assert.ok(m08FiveOfSeven.includes('5/7') && m08FiveOfSeven.includes('天有产出') && !m08FiveOfSeven.includes('全周打卡'), 'm08 5/7 误印全周打卡');
+  const m08FullWeek = renderV2Motif(makeBaseView('weekly_7d', {
+    root: { draw: { motif: 'm08', variant: 0 } },
+    metrics: { days: 7, active_days: 7 },
+  }));
+  assert.ok(m08FullWeek.includes('7/7') && m08FullWeek.includes('全周打卡'));
+
+  // 顺手高价值小项：m01 芥末黄图例不写反、m11 日报口径统一且工作日不重复、m14 单日退路不画 1/1 天
+  const m01Mustard = renderV2Motif(makeBaseView('weekly_7d', { root: { draw: { motif: 'm01', variant: 2 }, partial: true } }));
+  assert.ok(!m01Mustard.includes('深柱为峰') && m01Mustard.includes('异色柱为峰'));
+  const m11Daily = renderV2Motif(makeBaseView('daily', { root: { draw: { motif: 'm11', variant: 0 } } }));
+  assert.ok(!m11Daily.includes('占全期') && m11Daily.includes('占全天'), 'm11 日报 A/B 占比口径不统一');
+  const m11Sparse = renderV2Motif(makeBaseView('weekly_7d', {
+    root: { draw: { motif: 'm11', variant: 0 }, hidden: ['night_hours', 'peak', 'pass_rate'] },
+    metrics: { night_hours: 0, done: 0, created: 6 },
+  }));
+  assert.equal((m11Sparse.match(/工作日/g) || []).length, 1, 'm11 稀疏态重复打印了工作日');
+  const m14FallbackDaily = renderV2Motif(makeBaseView('daily', {
+    root: { draw: { motif: 'm14', variant: 0 }, hidden: ['night_hours', 'deep_think_share', 'pass_rate'] },
+    metrics: { hours: 10.0, night_hours: 0, days: 1, active_days: 1 },
+    series: { hourly: Array.from({ length: 24 }, (_, h) => (h === 10 ? 4.0 : h === 14 ? 6.0 : 0)) },
+  }));
+  assert.ok(!m14FallbackDaily.includes('1 / 1 天') && m14FallbackDaily.includes('最忙时段工时占比'));
 });

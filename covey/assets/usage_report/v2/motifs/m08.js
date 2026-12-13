@@ -33,10 +33,18 @@
     const pkItem = items[pk] || {label: '当日', spanLabel: '00–03 点', date: '', value: 0};
     const cutTxt = k.cutoffText(view);
 
-    // v2.2 新看点（纪录 / 周对比 / 活跃话题 / 负责人派活，缺失退回 v2.1）
+    // v2.2 新看点（纪录 / 周对比 / 活跃话题，缺失退回 v2.1）
     const recs = k.has(view, 'records') && Array.isArray(m.records) && m.records.length ? m.records : null;
     const wowH = k.has(view, 'wow') && m.wow && m.wow.hours && m.wow.hours.change != null ? m.wow.hours : null;
     const topicsActive = k.has(view, 'topics_active') && Number(m.topics_active || 0) > 0 ? Math.round(Number(m.topics_active)) : 0;
+    const recMeta = {
+      hours: {name: '工时', short: '工时', fmt: v => `${k.one(v)} 小时`},
+      created: {name: '新开轮次', short: '新开', fmt: v => `${k.comma(v)} 轮`},
+      done: {name: '做完轮次', short: '做完', fmt: v => `${k.comma(v)} 轮`},
+      topics: {name: '活跃话题', short: '话题', fmt: v => `${k.comma(v)} 个`},
+      peak: {name: '最高并行', short: '并行', fmt: v => `${Math.round(Number(v || 0))} 个 AI`},
+    };
+    const topRec = recs && recs[0] && recMeta[recs[0].key] ? {meta: recMeta[recs[0].key], rec: recs[0]} : null;
 
     // 信封主体几何
     const ex = 26, ey = 30, ew = 548, eh = 760;
@@ -46,7 +54,7 @@
 
     const out = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" data-motif="m08">`,
-      `<defs>${k.grainDef('m08-grain', c.ink, 0.028)}${k.hatchDef('m08-hatch', c.ink, 0.44, 6)}</defs>`,
+      `<defs>${k.grainDef('m08-grain', c.ink, 0.028)}${k.hatchDef('m08-hatch', c.ink, 0.44, 6)}${k.hatchDef('m08-hatch-hi', c.accent, 0.56, 6)}</defs>`,
       `<rect width="${W}" height="${H}" fill="${c.backdrop}"/>`,
       // 信封实体投影与纸身
       `<rect x="${ex + 6}" y="${ey + 9}" width="${ew}" height="${eh}" rx="4" fill="${c.shadow}" fill-opacity="0.52"/>`,
@@ -82,20 +90,21 @@
       `<rect x="${stMid + 14}" y="${stY + 17}" width="${stX + stW - stMid - 30}" height="${stH - 34}" fill="none" stroke="${c.band_ink}" stroke-opacity="0.45" stroke-width="1"/>`,
     );
 
-    // 副票内容（顶部留白底部留空给日戳波浪跨齿孔，绝不压字）
+    // 副票内容（顶部恒标真实指标名不被破纪录覆盖，全周打卡须满 7 天且全勤）
     const subCx = stX + 11 + (stMid - stX - 20) / 2;
     const hourly = view.series.hourly || [];
     const hotHr = m.hot_hour != null ? Number(m.hot_hour) : hourly.reduce((b, v, i) => (v > (hourly[b] || -1) ? i : b), 0);
     const hotVal = Number(hourly[hotHr] || 0);
+    const fullWeekActive = m.days >= 7 && Number(m.active_days || 0) >= m.days;
     out.push(
-      k.text(recs ? '纪录纪念' : (isDaily ? '最忙单时' : '活跃天数'), subCx.toFixed(1), stY + 38, {size: 12.5, weight: 800, fill: recs ? c.accent : c.muted, anchor: 'middle'}),
+      k.text(isDaily ? '最忙单时' : '活跃天数', subCx.toFixed(1), stY + 38, {size: 12.5, weight: 800, fill: c.muted, anchor: 'middle'}),
       k.text(
         isDaily ? `${k.pad2(hotHr)} 点` : `${m.active_days}/${m.days}`,
         subCx.toFixed(1), stY + 84,
         {size: 30, weight: 900, fill: c.ink, anchor: 'middle', width: 84, num: true},
       ),
       k.text(
-        isDaily ? `${k.one(hotVal)} 小时` : (m.days >= 7 ? '全周打卡' : '天有产出'),
+        isDaily ? `${k.one(hotVal)} 小时` : (fullWeekActive ? '全周打卡' : '天有产出'),
         subCx.toFixed(1), stY + 114,
         {size: 13, weight: 700, fill: c.accent, anchor: 'middle', width: 86, num: true},
       ),
@@ -125,7 +134,7 @@
       `<circle cx="0" cy="0" r="35" fill="none" stroke="${c.accent}" stroke-width="1"/>`,
       `<line x1="-33" y1="-11" x2="33" y2="-11" stroke="${c.accent}" stroke-width="1"/>`,
       `<line x1="-33" y1="11" x2="33" y2="11" stroke="${c.accent}" stroke-width="1"/>`,
-      k.text(recs ? '刷新纪录戳' : 'COVEY 邮戳', 0, -18, {size: 10.5, weight: 800, fill: c.accent, anchor: 'middle'}),
+      k.text(topRec ? (recs.length > 1 ? `${recs.length} 项新高` : `${topRec.meta.short}新高`) : 'COVEY 邮戳', 0, -18, {size: 10.5, weight: 800, fill: c.accent, anchor: 'middle'}),
       k.text(pmDate, 0, 5, {size: 13, weight: 800, fill: c.accent, anchor: 'middle', mono: true}),
       k.text(isDaily ? '24 H 实测' : `${pkItem.label}最忙`, 0, 25, {size: 10.5, weight: 700, fill: c.accent, anchor: 'middle'}),
       `</g>`,
@@ -146,15 +155,20 @@
       }),
     );
 
-    // 附邮摘要行（自然接入 v2.2 纪录 / 周对比 / 活跃话题，缺失退回 v2.1）
+    // 附邮摘要行（自然接入 v2.2 纪录具体项 / 周对比 / 活跃话题，done=0 不印完成 0 轮）
+    const roundNote = m.done > 0 ? `累计完成 ${k.comma(m.done)} 轮` : `本期新开 ${k.comma(m.created)} 轮`;
     let postNote = '';
-    if (recs) {
-      postNote = `本期刷新 ${recs.length} 项个人纪录 · 累计完成 ${k.comma(m.done)} 轮`;
+    if (topRec) {
+      const more = recs.length > 1 ? `等 ${recs.length} 项` : '';
+      postNote = `刷新${topRec.meta.name}纪录（${topRec.meta.fmt(topRec.rec.value)}）${more} · ${roundNote}`;
     } else if (wowH) {
       const ch = Number(wowH.change);
-      postNote = `比前 7 天${ch >= 0 ? '多' : '少'}跑 ${k.pct(Math.abs(ch))} · 累计完成 ${k.comma(m.done)} 轮`;
+      const pctStr = k.pct(Math.abs(ch));
+      postNote = pctStr === '0%'
+        ? `与前 7 天持平 · ${roundNote}`
+        : `比前 7 天${ch > 0 ? '多' : '少'}跑 ${pctStr} · ${roundNote}`;
     } else if (topicsActive > 0) {
-      postNote = `寄出 ${k.comma(topicsActive)} 个活跃话题 · 累计完成 ${k.comma(m.done)} 轮`;
+      postNote = `寄出 ${k.comma(topicsActive)} 个活跃话题 · ${roundNote}`;
     } else {
       postNote = k.headline(view);
     }
@@ -181,7 +195,7 @@
         const bh = Math.max(10, (it.value / cap) * chH);
         const by = baseY - bh;
         if (it.isPartial) {
-          out.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="url(#m08-hatch)" stroke="${c.ink}" stroke-width="1.8" stroke-dasharray="3 2"/>`);
+          out.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="url(#${hi ? 'm08-hatch-hi' : 'm08-hatch'})" stroke="${hi ? c.accent : c.ink}" stroke-width="1.8" stroke-dasharray="3 2"/>`);
         } else {
           out.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="${hi ? c.accent : c.ink}" fill-opacity="${hi ? 1 : 0.72}"/>`);
         }
@@ -193,10 +207,13 @@
       out.push(k.text(xLbl, (bx + bw / 2).toFixed(1), baseY + 22, {size: isDaily ? 12.5 : 14, weight: hi ? 800 : 700, fill: hi ? c.accent : c.ink, anchor: 'middle', mono: isDaily}));
     });
 
-    // 信封底脚
+    // 信封底脚（done=0 时即使 pass_rate 不隐藏也不印“完成 0 轮”）
+    const footLeft = m.done > 0 && k.has(view, 'pass_rate') && m.pass_rate != null
+      ? `完成 ${k.comma(m.done)} 轮 · 一次跑通率 ${k.pct(m.pass_rate)}`
+      : `${m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`} · 折合 ${k.one(m.workdays)} 工作日`;
     out.push(
       `<line x1="${lx}" y1="726" x2="${rx}" y2="726" stroke="${c.rule}" stroke-width="1.2"/>`,
-      k.text(k.has(view, 'pass_rate') && m.pass_rate != null ? `完成 ${k.comma(m.done)} 轮 · 完成占比 ${k.pct(m.pass_rate)}` : `${m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`} · 折合 ${k.one(m.workdays)} 工作日`, lx, 756, {size: 14, weight: 700, fill: c.muted, width: 315, num: true}),
+      k.text(footLeft, lx, 756, {size: 14, weight: 700, fill: c.muted, width: 315, num: true}),
       k.text(cutTxt || `FDC ${view.date_key}`, rx, 756, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end', width: 165, mono: !cutTxt}),
       '</svg>',
     );

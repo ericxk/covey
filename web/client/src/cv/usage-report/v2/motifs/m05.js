@@ -32,22 +32,23 @@
     let colB;
     if (wowH) {
       const ch = Number(wowH.change);
+      const pctStr = k.pct(Math.abs(ch));
       colB = {
         label: '较前 7 天变化',
-        value: `${ch >= 0 ? '+' : '-'}${k.pct(Math.abs(ch))}`,
+        value: pctStr === '0%' ? '持平' : `${ch > 0 ? '+' : '-'}${pctStr}`,
         sub: `前 7 天累计 ${k.one(wowH.last)} 小时`,
       };
     } else if (deleg) {
       colB = {
-        label: '负责人派活占比',
+        label: '负责人派活工时占比',
         value: k.pct(deleg.lead_share),
-        sub: `${deleg.leads} 位负责人 · 派活 ${k.comma(deleg.dispatches)} 次`,
+        sub: deleg.leads > 0 ? `${deleg.leads} 位负责人 · 派活 ${k.comma(deleg.dispatches)} 次` : `累计派活 ${k.comma(deleg.dispatches)} 次`,
       };
     } else if (topicsActive > 0) {
       colB = {
         label: '活跃话题',
         value: `${k.comma(topicsActive)} 个`,
-        sub: `累计做完 ${k.comma(m.done)} 轮`,
+        sub: m.done > 0 ? `累计做完 ${k.comma(m.done)} 轮` : `本期新开 ${k.comma(m.created)} 轮`,
       };
     } else if (k.has(view, 'night_hours') && m.night_hours > 0) {
       colB = {
@@ -59,13 +60,13 @@
       colB = {
         label: '累计完成',
         value: `${k.comma(m.done)} 轮`,
-        sub: k.has(view, 'pass_rate') && m.pass_rate != null ? `完成占比 ${k.pct(m.pass_rate)}` : `新开 ${k.comma(m.created)} 轮`,
+        sub: k.has(view, 'pass_rate') && m.pass_rate != null ? `一次跑通率 ${k.pct(m.pass_rate)}` : `新开 ${k.comma(m.created)} 轮`,
       };
     } else {
       colB = {
         label: '新开任务',
         value: `${k.comma(m.created)} 轮`,
-        sub: `折合 ${k.one(m.workdays)} 个工作日`,
+        sub: `活跃 ${m.active_days} / ${m.days} 天`,
       };
     }
 

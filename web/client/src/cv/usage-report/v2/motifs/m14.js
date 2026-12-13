@@ -30,22 +30,42 @@
         ratio,
       };
     }
-    if (k.has(view, 'pass_rate') && Number(m.settled || 0) > 0 && m.pass_rate != null) {
+    if (m.done > 0 && k.has(view, 'pass_rate') && Number(m.settled || 0) > 0 && m.pass_rate != null) {
       const ratio = Math.max(0, Math.min(1, Number(m.pass_rate)));
       return {
         title: '一次跑通占比',
         pctText: k.pct(ratio),
         detail: `${k.pct(ratio)}（${k.comma(m.done)} / ${k.comma(m.settled)} 轮）`,
-        sub: `停住 ${k.comma(m.stopped)} 轮 · 共结 ${k.comma(m.settled)} 轮`,
+        sub: Number(m.stopped || 0) > 0
+          ? `停住 ${k.comma(m.stopped)} 轮 · 共结 ${k.comma(m.settled)} 轮`
+          : `共结 ${k.comma(m.settled)} 轮 · 全程未停住`,
         ratio,
       };
     }
-    const ratio = Math.max(0, Math.min(1, Number(m.active_days || 0) / Math.max(1, Number(m.days || 1))));
+    if (Number(m.days || 1) > 1) {
+      const ratio = Math.max(0, Math.min(1, Number(m.active_days || 0) / Math.max(1, Number(m.days || 1))));
+      return {
+        title: '活跃天数占比',
+        pctText: k.pct(ratio),
+        detail: `${k.pct(ratio)}（${m.active_days} / ${m.days} 天）`,
+        sub: `累计 ${k.one(m.hours)} 小时`,
+        ratio,
+      };
+    }
+    // 单日或 1 天周报退路：按 24 小时逐时数组切 8 段求最忙 3 小时段占比，避免无信息的 100%（1 / 1 天）
+    const hourly = Array.isArray(view.series.hourly) && view.series.hourly.length === 24 ? view.series.hourly : [];
+    let bestSeg = 0, bestVal = 0;
+    for (let s = 0; s < 8; s += 1) {
+      const v = Number(hourly[s * 3] || 0) + Number(hourly[s * 3 + 1] || 0) + Number(hourly[s * 3 + 2] || 0);
+      if (v > bestVal) { bestVal = v; bestSeg = s; }
+    }
+    const segSpan = `${k.pad2(bestSeg * 3)}–${k.pad2((bestSeg + 1) * 3)} 点`;
+    const ratio = Number(m.hours || 0) > 0 ? Math.max(0, Math.min(1, bestVal / Number(m.hours))) : 0;
     return {
-      title: '活跃天数占比',
+      title: '最忙时段工时占比',
       pctText: k.pct(ratio),
-      detail: `${k.pct(ratio)}（${m.active_days} / ${m.days} 天）`,
-      sub: `累计 ${k.one(m.hours)} 小时`,
+      detail: `${k.pct(ratio)}（${k.one(bestVal)} / ${k.one(m.hours)} 小时）`,
+      sub: `${segSpan} 为当日高峰`,
       ratio,
     };
   }
@@ -68,7 +88,7 @@
     const specs = [
       {k: '全期累计', v: `${k.one(m.hours)} 小时 · ${m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`}`},
       deleg
-        ? {k: '负责人派活', v: `占 ${k.pct(deleg.lead_share)}（${deleg.leads} 位负责人）`}
+        ? {k: '负责人派活', v: deleg.leads > 0 ? `占工时 ${k.pct(deleg.lead_share)}（${deleg.leads} 位负责人）` : `占工时 ${k.pct(deleg.lead_share)}（派活 ${k.comma(deleg.dispatches)} 次）`}
         : (deepShare > 0 && meter.title !== '高阶深度思考占比')
           ? {k: '深度思考', v: `占全期 ${k.pct(deepShare)}`}
           : k.has(view, 'top_tool') && m.top_tool

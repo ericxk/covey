@@ -47,6 +47,10 @@
     const wowH = k.has(view, 'wow') && m.wow && m.wow.hours && m.wow.hours.change != null ? m.wow.hours : null;
     const topicsActive = k.has(view, 'topics_active') && Number(m.topics_active || 0) > 0 ? Math.round(Number(m.topics_active)) : 0;
     const tools = k.toolsLine(view);
+    const recShortNames = {hours: '工时', created: '新开轮次', done: '做完轮次', topics: '活跃话题', peak: '最高并行'};
+    const recBadgeText = recs
+      ? (recs.length > 1 ? `特刊 · 刷新 ${recs.length} 项纪录` : `特刊 · 刷新${recShortNames[recs[0].key] || '个人'}纪录`)
+      : '';
 
     // 杂志头版可核对新闻标题与副题
     let coverTitle = '';
@@ -65,14 +69,17 @@
     const roundPart = m.done > 0 ? `做完 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`;
     let deck = '';
     if (deleg) {
-      deck = `全期累计 ${k.one(m.hours)} 小时，其中 ${deleg.leads} 位负责人派活 ${k.comma(deleg.dispatches)} 次（占 ${k.pct(deleg.lead_share)}）${k.has(view, 'peak') ? `，最高 ${m.peak} 个 AI 并行` : ''}。`;
+      const leadHead = deleg.leads > 0 ? `其中 ${deleg.leads} 位负责人派活` : '其中负责人派活';
+      deck = `全期累计 ${k.one(m.hours)} 小时，${leadHead} ${k.comma(deleg.dispatches)} 次（占工时 ${k.pct(deleg.lead_share)}）${k.has(view, 'peak') ? `，最高 ${m.peak} 个 AI 并行` : ''}。`;
     } else if (wowH) {
       const ch = Number(wowH.change);
-      deck = `本期累计 ${k.one(m.hours)} 小时，比前 7 天${ch >= 0 ? '多' : '少'}跑 ${k.pct(Math.abs(ch))}${k.has(view, 'peak') ? `，同时最多 ${m.peak} 个 AI 并行` : ''}。`;
+      const pctStr = k.pct(Math.abs(ch));
+      const wowPhrase = pctStr === '0%' ? '与前 7 天持平' : `比前 7 天${ch > 0 ? '多' : '少'}跑 ${pctStr}`;
+      deck = `本期累计 ${k.one(m.hours)} 小时，${wowPhrase}${k.has(view, 'peak') ? `，同时最多 ${m.peak} 个 AI 并行` : ''}。`;
     } else if (k.has(view, 'peak')) {
       deck = `全期累计 ${k.one(m.hours)} 小时，最多 ${m.peak} 个 AI 并行（${m.peak_at || '高并发运转'}），${roundPart}。`;
     } else {
-      deck = `全期累计 ${k.one(m.hours)} 小时，${roundPart}，约等于 ${k.one(m.workdays)} 个工作日。`;
+      deck = `全期累计 ${k.one(m.hours)} 小时，${roundPart}，活跃 ${m.active_days} / ${m.days} 天。`;
     }
 
     const fw = 516, fh = 282, fx = 42, fy = 152;
@@ -89,7 +96,7 @@
     const peakX = xs[pk] != null ? xs[pk] : fw / 2;
     const peakY = allPts[pk] ? allPts[pk][1] : 140;
     const hasPeakSun = pkItem.value > 0;
-    const sunX = Math.max(54, Math.min(fw - 54, peakX));
+    const sunX = peakX;
     const sunY = Math.max(84, peakY + 4);
     const capOnLeft = pk >= items.length / 2;
 
@@ -106,7 +113,7 @@
       // 人物栏（隐藏姓名时用匿名特刊）
       k.seal(view.owner, 42, 102, 34, c.ink),
       k.text(!hidden && view.owner.name ? `本期人物 · ${view.owner.name}` : '本期人物 · 匿名特刊', 86, 125, {size: 19, weight: 700, fill: c.ink, width: 250}),
-      k.text(recs ? '特刊 · 刷新纪录' : (cutTxt || `实测总计 ${k.one(m.hours)} 小时`), 558, 125, {size: 14.5, weight: 700, fill: c.accent, anchor: 'end', width: 205}),
+      k.text(recBadgeText || cutTxt || `实测总计 ${k.one(m.hours)} 小时`, 558, 125, {size: 14.5, weight: 700, fill: c.accent, anchor: 'end', width: 225}),
     ];
 
     // 画框：单条实测山脊带点 + 红日严格对齐峰值（无峰值时淡出不画）
@@ -167,7 +174,9 @@
       : (tools || roundPart);
     const rightSub = topicsActive > 0
       ? (tools || roundPart)
-      : (k.has(view, 'pass_rate') && m.pass_rate != null ? `完成占比 ${k.pct(m.pass_rate)} · 停住 ${k.comma(m.stopped)} 轮` : `折合 ${k.one(m.workdays)} 个工作日`);
+      : (m.done > 0 && k.has(view, 'pass_rate') && m.pass_rate != null
+        ? (m.stopped > 0 ? `一次跑通率 ${k.pct(m.pass_rate)} · 停住 ${k.comma(m.stopped)} 轮` : `一次跑通率 ${k.pct(m.pass_rate)} · 共结 ${k.comma(m.settled)} 轮`)
+        : `活跃 ${m.active_days} / ${m.days} 天`);
     out.push(
       `<line x1="296" y1="620" x2="296" y2="718" stroke="${c.rule}" stroke-width="1.5"/>`,
       k.text(isDaily ? '当日 AI 累计工时' : `近 ${m.days} 天累计工时`, 42, 636, {size: 14.5, weight: 700, fill: c.muted}),
@@ -181,8 +190,12 @@
       `<line x1="42" y1="742" x2="558" y2="742" stroke="${c.ink}" stroke-width="1.5"/>`,
     );
 
-    // 封底小字：只留周期、截止与来源
-    const footRight = cutTxt || `${String(view.since || '').replace(/-/g, '.')}–${k.shortDate(view.until)}`;
+    // 封底小字：收版日报或 1 天周报只印单日，绝不印 2026.12.12–12.12 重复区间
+    const singleDay = isDaily || view.since === view.until;
+    const footRight = cutTxt
+      || (singleDay
+        ? `${String(view.until || view.date_key || '').replace(/-/g, '.')} 收版`
+        : `${String(view.since || '').replace(/-/g, '.')}–${k.shortDate(view.until)}`);
     out.push(
       k.text('Covey 个人战报 · 独立特刊', 42, 778, {size: 14, weight: 600, fill: c.muted, width: 280}),
       k.text(footRight, 558, 778, {size: 14, weight: 700, fill: c.muted, anchor: 'end', width: 225, mono: !cutTxt}),

@@ -23,10 +23,25 @@
     const deleg = k.has(view, 'delegation') && m.delegation && Number(m.delegation.lead_share || 0) > 0 ? m.delegation : null;
     const topicsActive = k.has(view, 'topics_active') && Number(m.topics_active || 0) > 0 ? Math.round(Number(m.topics_active)) : 0;
     const recs = k.has(view, 'records') && Array.isArray(m.records) && m.records.length ? m.records : null;
+    const hoursRec = recs ? recs.find(r => r && r.key === 'hours') : null;
+    const recMeta = {
+      hours: {name: '工时', fmt: v => `${k.one(v)} 小时`},
+      created: {name: '新开轮次', fmt: v => `${k.comma(v)} 轮`},
+      done: {name: '做完轮次', fmt: v => `${k.comma(v)} 轮`},
+      topics: {name: '活跃话题', fmt: v => `${k.comma(v)} 个`},
+      peak: {name: '最高并行', fmt: v => `${Math.round(Number(v || 0))} 个 AI`},
+    };
+    const leadRec = recs && recs[0] && recMeta[recs[0].key] ? {meta: recMeta[recs[0].key], rec: recs[0]} : null;
+    const topKicker = hoursRec
+      ? '特映场 · 累计工时刷新纪录'
+      : (isDaily ? '全天加映 · 累计时长' : `近 ${m.days} 天连映 · 累计时长`);
+    const heroQuote = !hoursRec && leadRec
+      ? `刷新${leadRec.meta.name}纪录：${leadRec.meta.fmt(leadRec.rec.value)}${recs.length > 1 ? `（共 ${recs.length} 项）` : ''}`
+      : `“${k.headline(view)}”`;
 
     const out = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" data-motif="m09">`,
-      `<defs>${k.grainDef('m09-grain', c.ink, 0.03)}${k.hatchDef('m09-hatch', c.filmBar, 0.52, 6)}</defs>`,
+      `<defs>${k.grainDef('m09-grain', c.ink, 0.03)}${k.hatchDef('m09-hatch', c.filmBar, 0.52, 6)}${k.hatchDef('m09-hatch-hi', c.filmHi, 0.68, 6)}</defs>`,
       `<rect width="${W}" height="${H}" fill="${c.backdrop}"/>`,
 
       // 主票本体（y: 26..616）
@@ -40,12 +55,12 @@
       k.badge(view.label, rx, iy + 18, {h: 28, px: 12, size: 13.5, weight: 700, bg: c.band, fg: c.band_ink, align: 'right', maxW: 230, num: true}).svg,
       `<line x1="${lx}" y1="${iy + 58}" x2="${rx}" y2="${iy + 58}" stroke="${c.band}" stroke-width="2"/>`,
 
-      // 主票大数：只写累计小时（居中合排）
-      k.text(recs ? '特映场 · 刷新个人纪录' : (isDaily ? '全天加映 · 累计时长' : `近 ${m.days} 天连映 · 累计时长`), W / 2, iy + 94, {size: 15, weight: 700, fill: c.muted, anchor: 'middle', width: span, track: 1}),
+      // 主票大数：仅在工时本身破纪录时上方标工时新高，非工时破纪录在下方明写具体项
+      k.text(topKicker, W / 2, iy + 94, {size: 15, weight: 700, fill: c.muted, anchor: 'middle', width: span, track: 1}),
       k.numUnit(k.one(m.hours), '小时', W / 2, iy + 182, {
         size: 88, unitSize: 28, weight: 900, unitWeight: 700, fill: c.band, anchor: 'middle', width: span, track: -2.5, dx: 10,
       }),
-      k.text(`“${k.headline(view)}”`, W / 2, iy + 222, {size: 21, weight: 700, fill: c.ink, family: k.SERIF, anchor: 'middle', width: span}),
+      k.text(heroQuote, W / 2, iy + 222, {size: 21, weight: 700, fill: c.ink, family: k.SERIF, anchor: 'middle', width: span}),
     ];
 
     // 35mm 胶片场次条（齿孔下逐格排 7 天或 8 场，颜色永远统一标峰值！）
@@ -75,7 +90,7 @@
         const bh = Math.max(8, (it.value / maxV) * plotMaxH);
         const by = plotBottom - bh;
         if (it.isPartial) {
-          out.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="url(#m09-hatch)" stroke="${c.filmBar}" stroke-width="1.4"/>`);
+          out.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="url(#${hi ? 'm09-hatch-hi' : 'm09-hatch'})" stroke="${hi ? c.filmHi : c.filmBar}" stroke-width="1.5"/>`);
         } else {
           out.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="${hi ? c.filmHi : c.filmBar}"/>`);
         }
@@ -90,27 +105,30 @@
     // 主票演职双栏注记（替代千篇一律三栏）
     const crY = iy + 414;
     const rightMeta = deleg
-      ? {k: '负责人排片', v: `占 ${k.pct(deleg.lead_share)}`, sub: `${deleg.leads} 位负责人 · ${k.comma(deleg.dispatches)} 次`}
+      ? {k: '负责人排片', v: `占工时 ${k.pct(deleg.lead_share)}`, sub: deleg.leads > 0 ? `${deleg.leads} 位负责人 · ${k.comma(deleg.dispatches)} 次` : `共派活 ${k.comma(deleg.dispatches)} 次`}
       : topicsActive > 0
         ? {k: '同映话题', v: `${k.comma(topicsActive)} 个`, sub: `折合 ${k.one(m.workdays)} 个工作日`}
         : k.has(view, 'peak')
           ? {k: '最高同场', v: `${m.peak} 个 AI`, sub: m.peak_at || '并行高峰'}
           : {k: '折合工作日', v: `${k.one(m.workdays)} 天`, sub: '按 8 小时 / 天折算'};
+    const peakTitle = pkItem.isPartial ? '最忙场次（斜纹彩柱在跑）' : '最忙场次（彩柱标峰）';
     out.push(
       `<line x1="${lx}" y1="${crY}" x2="${rx}" y2="${crY}" stroke="${c.rule}" stroke-width="1.5"/>`,
       `<line x1="${W / 2}" y1="${crY + 14}" x2="${W / 2}" y2="${crY + 92}" stroke="${c.rule}" stroke-width="1.3"/>`,
-      k.text('最忙场次（红柱标峰）', lx, crY + 30, {size: 13.5, weight: 700, fill: c.muted, width: span / 2 - 14}),
+      k.text(peakTitle, lx, crY + 30, {size: 13.5, weight: 700, fill: c.muted, width: span / 2 - 14}),
       k.text(isDaily ? `${pkItem.spanLabel} · ${k.one(pkItem.value)} h` : `${pkItem.label} · ${k.one(pkItem.value)} 小时`, lx, crY + 66, {size: 22, weight: 800, fill: c.band, width: span / 2 - 14, num: true}),
-      k.text(k.has(view, 'pass_rate') && m.pass_rate != null ? `完成占比 ${k.pct(m.pass_rate)}` : (m.done > 0 ? `累计完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`), lx, crY + 90, {size: 13.5, weight: 600, fill: c.muted, width: span / 2 - 14}),
+      k.text(m.done > 0 && k.has(view, 'pass_rate') && m.pass_rate != null ? `一次跑通率 ${k.pct(m.pass_rate)}` : (m.done > 0 ? `累计完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`), lx, crY + 90, {size: 13.5, weight: 600, fill: c.muted, width: span / 2 - 14}),
 
       k.text(rightMeta.k, W / 2 + 16, crY + 30, {size: 13.5, weight: 700, fill: c.muted, width: span / 2 - 16}),
       k.text(rightMeta.v, W / 2 + 16, crY + 66, {size: 22, weight: 800, fill: c.ink, width: span / 2 - 16, num: true}),
       k.text(rightMeta.sub, W / 2 + 16, crY + 90, {size: 13.5, weight: 600, fill: c.muted, width: span / 2 - 16}),
     );
 
-    // 缩短后的撕下副联（沿切口轻微向右错位 3px，只留当天场次/时间/完成轮次）
+    // 缩短后的撕下副联（沿切口轻微向右错位 3px；单日或 1 天周报只印单日，绝不印重复区间）
     const stubH = ty + th - tearY;
-    const stubDate = isDaily ? view.until : `${k.shortDate(view.since)}–${k.shortDate(view.until)}`;
+    const isSingleDay = isDaily || view.since === view.until;
+    const stubDate = isSingleDay ? String(view.until || view.date_key || '') : `${k.shortDate(view.since)}–${k.shortDate(view.until)}`;
+    const sessionTxt = isDaily ? `场次 ${pkItem.spanLabel}` : (isSingleDay ? `场次 ${k.shortDate(view.until)}` : `场次 ${stubDate}`);
     out.push(
       `<g transform="translate(3,0)">`,
       `<rect x="${tx + 5}" y="${tearY + 5}" width="${tw}" height="${stubH}" fill="${c.shadow}" fill-opacity="0.52"/>`,
@@ -126,7 +144,7 @@
       }),
       k.seal(view.owner, rx - 36, tearY + 60, 36, c.band),
       k.text(!hidden && view.owner.name ? `领衔 · ${view.owner.name}` : '匿名映演存根', rx - 46, tearY + 84, {size: 18, weight: 800, fill: c.ink, anchor: 'end', width: 195}),
-      k.text(isDaily ? `场次 ${pkItem.spanLabel}` : `场次 ${stubDate}`, rx - 46, tearY + 110, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end', width: 195, mono: !isDaily}),
+      k.text(sessionTxt, rx - 46, tearY + 110, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end', width: 195, mono: !isDaily}),
       `</g>`,
 
       // 切口虚线与四角 + 中腰真实裁切圆缺口

@@ -12,8 +12,8 @@
     if (!rec || !rec.key) return '';
     const map = {
       hours: {name: '工时', fmt: v => `${k.one(v)} 小时`},
-      created: {name: '新开', fmt: v => `${k.comma(v)} 轮`},
-      done: {name: '做完', fmt: v => `${k.comma(v)} 轮`},
+      created: {name: '新开轮次', fmt: v => `${k.comma(v)} 轮`},
+      done: {name: '做完轮次', fmt: v => `${k.comma(v)} 轮`},
       topics: {name: '活跃话题', fmt: v => `${k.comma(v)} 个`},
       peak: {name: '同时运行', fmt: v => `${Math.round(Number(v || 0))} 个 AI`},
     };
@@ -124,9 +124,15 @@
       heroLead = formatRecord(recs[0], k, false) || k.headline(view);
     } else if (wowH) {
       const ch = Number(wowH.change);
-      const sign = ch >= 0 ? '+' : '-';
-      eventBadge = `较前 7 天 ${sign}${k.pct(Math.abs(ch))}`;
-      heroLead = `较前 7 天${ch >= 0 ? '多跑' : '少跑'} ${k.pct(Math.abs(ch))}（前 7 天 ${k.one(wowH.last)} 小时）`;
+      const pctStr = k.pct(Math.abs(ch));
+      if (pctStr === '0%') {
+        eventBadge = '与前 7 天持平';
+        heroLead = `与前 7 天基本持平（前 7 天 ${k.one(wowH.last)} 小时）`;
+      } else {
+        const sign = ch > 0 ? '+' : '-';
+        eventBadge = `较前 7 天 ${sign}${pctStr}`;
+        heroLead = `较前 7 天${ch > 0 ? '多跑' : '少跑'} ${pctStr}（前 7 天 ${k.one(wowH.last)} 小时）`;
+      }
     } else if (nearRecs) {
       eventBadge = '逼近个人纪录';
       heroLead = formatRecord(nearRecs[0], k, true) || k.headline(view);
@@ -154,26 +160,26 @@
         label: '活跃话题',
         value: `${k.comma(topicsActive)} 个`,
         sub: deleg
-          ? `负责人派活占 ${k.pct(deleg.lead_share)}`
+          ? `负责人派活占工时 ${k.pct(deleg.lead_share)}`
           : (m.done > 0 ? `累计做完 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`),
       };
     } else if (k.has(view, 'peak') && Number(m.peak || 0) >= 2) {
       rightBlock = {
         label: '最多同时运行',
         value: `${m.peak} 个 AI`,
-        sub: m.peak_at ? `${m.peak_at} 首次达到` : `累计做完 ${k.comma(m.done)} 轮`,
+        sub: m.peak_at ? `${m.peak_at} 首次达到` : (m.done > 0 ? `累计做完 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`),
       };
     } else if (m.done > 0) {
       rightBlock = {
         label: '累计完成',
         value: `${k.comma(m.done)} 轮`,
-        sub: k.has(view, 'pass_rate') && m.pass_rate != null ? `完成占比 ${k.pct(m.pass_rate)}` : `新开 ${k.comma(m.created)} 轮`,
+        sub: k.has(view, 'pass_rate') && m.pass_rate != null ? `一次跑通率 ${k.pct(m.pass_rate)}` : `新开 ${k.comma(m.created)} 轮`,
       };
     } else {
       rightBlock = {
         label: '新开任务',
         value: `${k.comma(m.created)} 轮`,
-        sub: `折合 ${k.one(m.workdays)} 个工作日`,
+        sub: `活跃 ${m.active_days} / ${m.days} 天`,
       };
     }
 
@@ -231,10 +237,16 @@
         k.text(`日间 ${k.one(dayH)} 小时`, 441, 511, {size: 13.5, weight: 700, fill: c.muted, width: 120}),
       );
     } else if (!isDaily) {
-      const legR = view.partial ? '深柱为峰 · 空心为今日未完结' : `最忙 ${pk.label} ${k.one(pk.hours)} 小时`;
-      out.push(k.text(legR, 560, 511, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end', width: 280}));
-    } else if (tools) {
-      out.push(k.text(tools, 560, 511, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end', width: 280, mono: true}));
+      if (view.partial) {
+        out.push(
+          `<rect x="354" y="501" width="11" height="11" fill="${c.night}"/>`,
+          k.text('异色柱为峰 · 空心为今日未完结', 560, 511, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end', width: 214}),
+        );
+      } else {
+        out.push(k.text(`最忙 ${pk.label} ${k.one(pk.hours)} 小时`, 560, 511, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end', width: 280}));
+      }
+    } else if (pk.hours > 0) {
+      out.push(k.text(`最忙 ${pk.spanLabel} ${k.one(pk.hours)} 小时`, 560, 511, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end', width: 280, num: true}));
     }
     out.push(drawChart(view, k, c, 40, 534, 520, 152));
 
@@ -242,7 +254,10 @@
     out.push(`<rect x="0" y="744" width="${W}" height="76" fill="${c.band}"/>`);
     const leftFoot = !hidden && view.owner.name ? `${view.owner.name} · Covey 个人战报` : 'Covey 个人战报';
     out.push(k.text(leftFoot, 40, 789, {size: 16, weight: 700, fill: c.band_ink, width: 255}));
-    const rightFoot = cutTxt || tools || `${String(view.since || '').replace(/-/g, '.')}–${k.shortDate(view.until)}`;
+    const fallbackDate = view.since === view.until
+      ? String(view.until || view.date_key || '').replace(/-/g, '.')
+      : `${String(view.since || '').replace(/-/g, '.')}–${k.shortDate(view.until)}`;
+    const rightFoot = cutTxt || tools || fallbackDate;
     out.push(k.text(rightFoot, 560, 789, {size: 14.5, weight: 700, fill: c.band_ink, anchor: 'end', width: 265, mono: !cutTxt && Boolean(tools)}));
     out.push('</svg>');
     return out.join('');

@@ -162,11 +162,19 @@
       `</g>`,
     );
 
-    // 拍立得厚白底留白区（固定落位拍摄日期、峰时、截止时间，彻底移除连跑）
+    // 拍立得厚白底留白区（固定落位拍摄日期、峰时、截止时间；破纪录明写具体项，绝不与峰时混搭；单日/1天周报只印单日）
     const cy = py + ps + 22;
+    const recMeta = {
+      hours: {name: '工时', fmt: v => `${k.one(v)} 小时`},
+      created: {name: '新开轮次', fmt: v => `${k.comma(v)} 轮`},
+      done: {name: '做完轮次', fmt: v => `${k.comma(v)} 轮`},
+      topics: {name: '活跃话题', fmt: v => `${k.comma(v)} 个`},
+      peak: {name: '最高并行', fmt: v => `${Math.round(Number(v || 0))} 个 AI`},
+    };
+    const topRec = recs && recs[0] && recMeta[recs[0].key] ? {meta: recMeta[recs[0].key], rec: recs[0]} : null;
     let momentLine = '';
-    if (recs) {
-      momentLine = `刷新个人纪录 · 最忙在 ${pkSpan}（${k.one(pkVal)} 小时）`;
+    if (topRec) {
+      momentLine = `刷新${topRec.meta.name}纪录：${topRec.meta.fmt(topRec.rec.value)}${recs.length > 1 ? `（共 ${recs.length} 项）` : ''}`;
     } else if (lastWord) {
       momentLine = `最晚收工 ${lastWord} · 全天峰时 ${pkSpan}`;
     } else if (topicsActive > 0) {
@@ -175,10 +183,11 @@
       momentLine = k.headline(view);
     }
 
-    const shootDate = isDaily
-      ? `拍摄 ${String(view.until || '').replace(/-/g, '.')}`
+    const shootDate = isDaily || view.since === view.until
+      ? `拍摄 ${String(view.until || view.date_key || '').replace(/-/g, '.')}`
       : `周期 ${k.shortDate(view.since)}–${k.shortDate(view.until)}`;
     const fixedCutoff = cutTxt || '全期收版';
+    const bottomRightNote = k.toolsLine(view) || (m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`);
 
     out.push(
       k.seal(view.owner, px, cy + 4, 34, c.ink),
@@ -189,7 +198,7 @@
       k.text(shootDate, px, cy + 134, {size: 14.5, weight: 700, fill: c.muted, mono: true, width: 215}),
       k.text(`峰时 ${pkSpan} · ${k.one(pkVal)} 小时`, px + ps, cy + 134, {size: 14.5, weight: 800, fill: c.accent, anchor: 'end', width: 235, num: true}),
       k.text(isDaily ? 'COVEY INSTANT · 24 H' : `COVEY INSTANT · ${m.days} D`, px, cy + 168, {size: 12.5, weight: 700, fill: c.muted, mono: true, width: 230}),
-      k.text(fixedCutoff, px + ps, cy + 168, {size: 13, weight: 700, fill: c.muted, anchor: 'end', width: 210}),
+      k.text(bottomRightNote, px + ps, cy + 168, {size: 13, weight: 700, fill: c.muted, anchor: 'end', width: 225, mono: Boolean(k.toolsLine(view))}),
       '</svg>',
     );
     return out.join('');

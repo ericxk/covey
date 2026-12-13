@@ -42,8 +42,14 @@
     const l1 = 30, r1 = t1w - 30, s1 = r1 - l1;
     const roundLabel = m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`;
     const midRouteTxt = ns
-      ? `连续不停机 ${k.one(ns.hours)} 小时`
-      : (k.has(view, 'pass_rate') && m.pass_rate != null ? `完成占比 ${k.pct(m.pass_rate)}` : `累计${roundLabel}`);
+      ? (ns.ongoing ? `已连续运转 ${k.one(ns.hours)} 小时` : `连续不停机 ${k.one(ns.hours)} 小时`)
+      : (m.done > 0 && k.has(view, 'pass_rate') && m.pass_rate != null ? `一次跑通率 ${k.pct(m.pass_rate)}` : `累计${roundLabel}`);
+    const nsSpanTxt = ns && typeof ns.from === 'string' && ns.from.trim()
+      ? `${ns.from.trim()} → ${ns.ongoing ? '运转中' : (typeof ns.to === 'string' && ns.to.trim() ? ns.to.trim() : '结束')}`
+      : '';
+    const statusBadge = view.partial
+      ? `${view.date_key} 运行中`
+      : (cutTxt || `${view.date_key} 收版`);
 
     out.push(
       `<g transform="translate(${t1x},${t1y}) rotate(-0.8 ${t1w / 2} ${t1h / 2})">`,
@@ -61,12 +67,13 @@
       k.text(ticketNo, r1 - 8, 44, {size: 14, weight: 800, fill: c.accent, anchor: 'end', mono: true}),
       `<line x1="${l1}" y1="58" x2="${r1}" y2="58" stroke="${c.ink}" stroke-width="2.2"/>`,
 
-      // 起止站点（彻底去除准点话术）
+      // 起止站点（彻底去除准点话术；有连续运转时下方附起止时刻或运转中）
       k.text(sp.from, l1, 108, {size: 34, weight: 900, fill: c.ink, mono: true}),
       k.text(sp.fromSub, l1, 130, {size: 13.5, weight: 700, fill: c.muted}),
       k.text(midRouteTxt, t1w / 2, 92, {size: 13.5, weight: 800, fill: c.accent, anchor: 'middle', width: 175}),
       `<line x1="186" y1="108" x2="346" y2="108" stroke="${c.accent}" stroke-width="3"/>`,
       `<polygon points="356,108 342,101 342,115" fill="${c.accent}"/>`,
+      nsSpanTxt ? k.text(nsSpanTxt, t1w / 2, 129, {size: 11.5, weight: 700, fill: c.muted, anchor: 'middle', width: 175, mono: true}) : '',
       k.text(sp.to, r1 - 8, 108, {size: 34, weight: 900, fill: c.ink, anchor: 'end', mono: true}),
       k.text(sp.toSub, r1 - 8, 130, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end'}),
 
@@ -78,10 +85,10 @@
       k.text(roundLabel, r1 - 24, 184, {size: 20, weight: 800, fill: c.accent, anchor: 'end', width: 210, num: true}),
       k.text(`折合 ${k.one(m.workdays)} 个工作日`, r1 - 24, 212, {size: 14, weight: 700, fill: c.muted, anchor: 'end', width: 210}),
 
-      // 主票底部乘车人、日期与核验印
+      // 主票底部乘车人、日期与核验印（实时态不与右上“截至 HH:MM”重复）
       k.seal(view.owner, l1, 248, 34, c.ink),
       k.text(!hidden && view.owner.name ? `乘车人 · ${view.owner.name}` : '匿名硬板票', l1 + 44, 272, {size: 18, weight: 800, fill: c.ink, width: 215}),
-      k.badge(cutTxt || `${view.date_key} 收版`, r1 - 12, 250, {h: 28, px: 12, size: 13, weight: 800, fg: c.accent, stroke: c.accent, strokeWidth: 1.8, align: 'right', maxW: 195}).svg,
+      k.badge(statusBadge, r1 - 12, 250, {h: 28, px: 12, size: 13, weight: 800, fg: c.accent, stroke: c.accent, strokeWidth: 1.8, align: 'right', maxW: 195}).svg,
       `</g>`,
     );
 
@@ -159,9 +166,12 @@
       railNote = `途经 ${k.comma(topicsActive)} 个活跃话题 · ${k.headline(view)}`;
     } else if (wowH) {
       const ch = Number(wowH.change);
-      railNote = `较前 7 天${ch >= 0 ? '多' : '少'}跑 ${k.pct(Math.abs(ch))} · ${k.headline(view)}`;
+      const pctStr = k.pct(Math.abs(ch));
+      railNote = pctStr === '0%'
+        ? `与前 7 天持平 · ${k.headline(view)}`
+        : `较前 7 天${ch > 0 ? '多' : '少'}跑 ${pctStr} · ${k.headline(view)}`;
     } else if (deleg) {
-      railNote = `负责人派活 ${k.pct(deleg.lead_share)} · 共派 ${k.comma(deleg.dispatches)} 次`;
+      railNote = `负责人派活占工时 ${k.pct(deleg.lead_share)} · 共派 ${k.comma(deleg.dispatches)} 次`;
     } else {
       railNote = k.toolsLine(view) ? `主力引擎：${k.toolsLine(view)}` : k.headline(view);
     }
