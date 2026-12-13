@@ -482,6 +482,10 @@ class BattlefieldTest(Base):
             self.assertEqual(report_data.place_of(self.state, "b" * 16, "oc_fake").project, "")
         self.assertEqual(report_data.place_of(self.state, "b" * 16, "oc_fake").project, "迁移账单")
         self.assertEqual(projects.topic_project(self.state, "b" * 16).id, "proj001")
+        self.topic("b" * 16, project=("proj001", "迁移账单"), repos=[("covey", "write", "declared")])  # Changed since.
+        with mock.patch.object(report_data, "read_object", return_value={}):
+            self.assertEqual(report_data.place_of(self.state, "b" * 16, "oc_fake").project, "迁移账单", "as it was")
+        self.assertEqual(report_data.place_of(self.state, "b" * 16, "oc_fake").repos, ("covey",), "read again next time")
         with mock.patch.object(projects, "read_object", return_value={}):
             self.topic("c" * 16, project=("proj001", "迁移账单"))
             self.assertIsNone(projects.topic_project(self.state, "c" * 16))

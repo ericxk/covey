@@ -221,10 +221,10 @@ def place_of(state_dir, topic_id, chat_id) -> Place:
     except OSError:
         stamp = None
     kept = _places.get((str(state_dir), topic_id))
-    if kept is not None and stamp is not None and kept[0] == stamp:
-        _, role, project_id, repos = kept
+    data = {} if stamp is None or (kept is not None and kept[0] == stamp) else read_object(path)
+    if kept is not None and stamp is not None and (kept[0] == stamp or not data):
+        _, role, project_id, repos = kept  # Unchanged, or changed and its read failed: as it was, read again next time.
     else:
-        data = read_object(path) if stamp is not None else {}
         role, project_id = topic_kind(topic_id, chat_id, data)
         names = {repo.name.rsplit("/", 1)[-1] for repo in topic_repos.of_topic(data) if topic_repos.works_with(repo)}
         repos = tuple(sorted(name for name in names if name))
