@@ -239,7 +239,7 @@
     } else if (!isDaily) {
       if (view.partial) {
         out.push(
-          `<rect x="354" y="501" width="11" height="11" fill="${c.night}"/>`,
+          `<rect x="346" y="501" width="11" height="11" fill="${c.night}"/>`,
           k.text('异色柱为峰 · 空心为今日未完结', 560, 511, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end', width: 214}),
         );
       } else {

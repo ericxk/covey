@@ -72,7 +72,7 @@
       stampTop = '刷新纪录';
       stampVal = `${recs.length} 项新高`;
     } else if (m.done > 0 && k.has(view, 'pass_rate') && m.pass_rate != null) {
-      stampTop = '一次跑通率';
+      stampTop = '跑通率';
       stampVal = k.pct(m.pass_rate);
     }
     out.push(
@@ -152,10 +152,11 @@
       );
     });
 
-    // 单列原始精度合计行（若各行一位小数四舍五入之和与总计存在尾差，直接注明原因，不自称“验算”）
+    // 单列原始精度合计行（严格按各行经 k.one 银行家舍入后实际显示的数值之和比对合计显示值）
     const sumY = thY + 34 + items.length * rowH + 6;
-    const shownSumTenths = items.reduce((acc, it) => acc + (it.isFuture ? 0 : Math.round(Number(it.value || 0) * 10)), 0);
-    const totalShownTenths = Math.round(Number(m.hours || 0) * 10);
+    const shownTenths = v => Math.round(Number(String(k.one(v)).replace(/,/g, '')) * 10);
+    const shownSumTenths = items.reduce((acc, it) => acc + (it.isFuture ? 0 : shownTenths(it.value)), 0);
+    const totalShownTenths = shownTenths(m.hours);
     const hasRoundDiff = shownSumTenths !== totalShownTenths;
     out.push(
       `<line x1="${lx}" y1="${sumY - 19}" x2="${rx}" y2="${sumY - 19}" stroke="${c.band}" stroke-width="1.8"/>`,

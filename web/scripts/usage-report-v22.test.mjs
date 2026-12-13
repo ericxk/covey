@@ -765,4 +765,52 @@ test('独立审查 7 条必改项与边界回归锁定（m01/m04–m14）', () =
     series: { hourly: Array.from({ length: 24 }, (_, h) => (h === 10 ? 4.0 : h === 14 ? 6.0 : 0)) },
   }));
   assert.ok(!m14FallbackDaily.includes('1 / 1 天') && m14FallbackDaily.includes('最忙时段工时占比'));
+
+  // r2 复审 3 处必改 + 1 处间距回归锁定：
+  // (a) m13 尾差判断必须与 k.one 银行家舍入严格一致（20.65 -> 20.6，绝不与 Math.round 20.7 打架）
+  const bankerNoDiffHourly = [
+    20.65, 0, 0, // k.one -> 20.6（Math.round 会错算成 20.7）
+    10, 0, 0,
+    10, 0, 0,
+    10, 0, 0,
+    10, 0, 0,
+    10, 0, 0,
+    10, 0, 0,
+    10, 0, 0,
+  ];
+  const m13BankerMatch = renderV2Motif(makeBaseView('daily', {
+    root: { partial: false, cutoff: '', draw: { motif: 'm13', variant: 0 } },
+    metrics: { hours: 90.6, workdays: 11.3 },
+    series: { hourly: bankerNoDiffHourly },
+  }));
+  assert.ok(m13BankerMatch.includes('20.6 小时') && !m13BankerMatch.includes('略有尾差') && m13BankerMatch.includes('8 段覆盖 0–24 点'), 'm13 银行家舍入 20.65 误报尾差');
+  const m13BankerLeak = renderV2Motif(makeBaseView('daily', {
+    root: { partial: false, cutoff: '', draw: { motif: 'm13', variant: 0 } },
+    metrics: { hours: 90.7, workdays: 11.3 },
+    series: { hourly: bankerNoDiffHourly },
+  }));
+  assert.ok(m13BankerLeak.includes('20.6 小时') && m13BankerLeak.includes('各行取整之和略有尾差'), 'm13 银行家舍入 20.65 漏报尾差');
+
+  // (b) m12 右下角工具摘要不截断成省略号
+  const m12TwoTools = renderV2Motif(makeBatch2V22View('weekly_7d', {
+    root: { draw: { motif: 'm12', variant: 0 } },
+    metrics: {
+      top_tool: { name: 'Antigravity', share: 0.622 },
+      tools: [
+        { name: 'Antigravity', hours: 515.8, share: 0.622 },
+        { name: 'Claude Code', hours: 300.4, share: 0.364 },
+      ],
+    },
+  }));
+  assert.ok(m12TwoTools.includes('主力 Antigravity 62.2%') && !m12TwoTools.includes('…'), 'm12 右下角发生省略号截断');
+
+  // (c) m13 圆章上方标签“跑通率”不截断成“一次跑通…”
+  const m13PassStamp = renderV2Motif(makeBaseView('daily', {
+    root: { draw: { motif: 'm13', variant: 0 }, hidden: [] },
+    metrics: { done: 20, settled: 20, pass_rate: 1.0 },
+  }));
+  assert.ok(m13PassStamp.includes('>跑通率<') && !m13PassStamp.includes('一次跑通…'), 'm13 圆章标签仍被截断');
+
+  // (d) m01 周报图例色块左移避免贴边
+  assert.ok(m01Mustard.includes('x="346" y="501" width="11" height="11"'), 'm01 周报图例色块未左移留白');
 });

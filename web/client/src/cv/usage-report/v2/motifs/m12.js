@@ -187,7 +187,12 @@
       ? `拍摄 ${String(view.until || view.date_key || '').replace(/-/g, '.')}`
       : `周期 ${k.shortDate(view.since)}–${k.shortDate(view.until)}`;
     const fixedCutoff = cutTxt || '全期收版';
-    const bottomRightNote = k.toolsLine(view) || (m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`);
+    const topTool = k.has(view, 'top_tool')
+      ? (m.top_tool && m.top_tool.name ? m.top_tool : (Array.isArray(m.tools) && m.tools[0] && m.tools[0].name ? m.tools[0] : null))
+      : null;
+    const bottomRightNote = topTool
+      ? `主力 ${topTool.name}${topTool.share != null ? ` ${k.pct(topTool.share)}` : ''}`
+      : (m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`);
 
     out.push(
       k.seal(view.owner, px, cy + 4, 34, c.ink),
@@ -197,8 +202,8 @@
       `<line x1="${px}" y1="${cy + 102}" x2="${px + ps}" y2="${cy + 102}" stroke="${c.rule}" stroke-width="1.5"/>`,
       k.text(shootDate, px, cy + 134, {size: 14.5, weight: 700, fill: c.muted, mono: true, width: 215}),
       k.text(`峰时 ${pkSpan} · ${k.one(pkVal)} 小时`, px + ps, cy + 134, {size: 14.5, weight: 800, fill: c.accent, anchor: 'end', width: 235, num: true}),
-      k.text(isDaily ? 'COVEY INSTANT · 24 H' : `COVEY INSTANT · ${m.days} D`, px, cy + 168, {size: 12.5, weight: 700, fill: c.muted, mono: true, width: 230}),
-      k.text(bottomRightNote, px + ps, cy + 168, {size: 13, weight: 700, fill: c.muted, anchor: 'end', width: 225, mono: Boolean(k.toolsLine(view))}),
+      k.text(isDaily ? 'COVEY INSTANT · 24 H' : `COVEY INSTANT · ${m.days} D`, px, cy + 168, {size: 12.5, weight: 700, fill: c.muted, mono: true, width: 170}),
+      k.text(bottomRightNote, px + ps, cy + 168, {size: 13, weight: 700, fill: c.muted, anchor: 'end', width: 280}),
       '</svg>',
     );
     return out.join('');
