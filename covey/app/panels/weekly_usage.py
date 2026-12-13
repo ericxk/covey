@@ -325,10 +325,11 @@ DETAIL_TITLE_CHARS = 40  # Of a topic's title in 用量明细: the page cuts it 
 _topic_rows = {}  # (state, topic) -> (topic.json's stamp, row): read again only once the file changed.
 
 
-def topic_kind(state_dir, topic_id, chat_id, data) -> tuple:
+def topic_kind(topic_id, chat_id, data) -> tuple:
     """``topic_row``'s ``kind`` and ``project`` of topic ``topic_id`` (``data``: its topic.json): the 用量战报 reads them with
-    the topic's repositories (app/panels/report_data.py place_of), from the one read."""
-    found = projects.topic_project(state_dir, topic_id)
+    the topic's repositories (app/panels/report_data.py place_of), from the one read; a second read of the file that failed
+    would say it is in no project."""
+    found = projects.project_in(data)
     if found and found.role == "lead":
         return "lead", found.id
     if butler.is_butler_topic(topic_id, chat_id):
@@ -351,7 +352,8 @@ def topic_row(state_dir, topic_id, chat_id) -> dict:
     kept = _topic_rows.get((str(state_dir), topic_id))
     if kept is not None and stamp is not None and kept[0] == stamp:
         return kept[1]
-    kind, project = topic_kind(state_dir, topic_id, chat_id, read_object(path) if stamp is not None else {})
+    data = read_object(path) if stamp is not None else {}
+    kind, project = topic_kind(topic_id, chat_id, data)
     label, title = topics.label_title(state_dir, topic_id)
     if kind == "lead":
         label, title = "", "负责人"
@@ -360,7 +362,7 @@ def topic_row(state_dir, topic_id, chat_id) -> dict:
     title = re.sub(r"[*`]", "", title).strip()
     row = {"key": topic_id, "label": label if label.startswith("T") else "",
            "title": title if len(title) <= DETAIL_TITLE_CHARS else title[:DETAIL_TITLE_CHARS - 1] + "…", "kind": kind, "project": project}
-    if stamp is not None:
+    if stamp is not None and data:  # {}: a read that failed (core/state.py read_object), read again next time.
         _topic_rows[(str(state_dir), topic_id)] = (stamp, row)
     return row
 

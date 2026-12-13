@@ -79,6 +79,7 @@ class Run:
     end: float | None  # 执行结束的时刻；还在跑是 None
     counted: bool  # 后端跑过（未开工的启动卡、并进别轮的补充不算）
     ended: str  # weekly_usage ``ended``：done、stopped、cancelled、running……
+    number: int  # 任务号（状态目录里递增的 job_id，没有是 0）：同一时刻结束的轮按它排
     owner: bool  # 这一轮的话是用户自己说的
     steps: int
     tokens: tuple | None  # (输入含缓存, 缓存命中, 输出)；没报计数是 None
@@ -177,6 +178,7 @@ def run_of(record) -> Run:
     effort = record.get("effort")
     return Run(created=created_at(record), start=start, end=end if start is not None else None,
                counted=counted(record, float("-inf"), float("inf")), ended=ended(record),
+               number=job_archive.job_number(record),
                owner=turn_source.behavior(record).owner_words,
                steps=steps if type(steps) is int and steps >= 0 else 0,
                tokens=(counts["input_tokens"], counts["cache_read_tokens"], counts["output_tokens"]) if counts else None,
@@ -209,9 +211,9 @@ _places = {}
 
 def place_of(state_dir, topic_id, chat_id) -> Place:
     """话题 ``topic_id`` 的 ``Place``：角色和专项照 weekly_usage ``topic_row``（``topic_kind``），仓库是 topic.json 里它真
-    用过的那些（core/topic_repos.py ``works_with``：点名用的或写过的，只读过的不算）的短名。topic.json 只读一次：冷启动时
-    近 8 天的话题有近千个，网络盘上每读一次几毫秒；专项名每次从专项记录现取（按文件指纹缓存，没改就不读），改了名下一次
-    出的战报就是新名。"""
+    用过的那些（core/topic_repos.py ``works_with``：点名用的或写过的，只读过的不算）的短名。topic.json 只读一次，角色、专项和
+    仓库都从这一次读到的来（冷启动时近 8 天的话题有近千个，网络盘上每读一次几毫秒；再读一次失败会把它当成不在专项里）；
+    专项名每次从专项记录现取（按文件指纹缓存，没改就不读），改了名下一次出的战报就是新名。"""
     path = topics.topic_file(Path(state_dir), topic_id)
     try:
         stat = path.stat()
@@ -223,7 +225,7 @@ def place_of(state_dir, topic_id, chat_id) -> Place:
         _, role, project_id, repos = kept
     else:
         data = read_object(path) if stamp is not None else {}
-        role, project_id = topic_kind(state_dir, topic_id, chat_id, data)
+        role, project_id = topic_kind(topic_id, chat_id, data)
         names = {repo.name.rsplit("/", 1)[-1] for repo in topic_repos.of_topic(data) if topic_repos.works_with(repo)}
         repos = tuple(sorted(name for name in names if name))
         if stamp is not None and data:  # {}: a read that failed (core/state.py read_object), read again next time.

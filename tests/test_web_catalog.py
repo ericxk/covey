@@ -11,7 +11,8 @@ from unittest import mock
 
 from covey.app.web import web_catalog, web_sync as app_web
 from covey.app.web.web_sync import WebSync
-from covey.core import http_upstream, projects, topic_gist, web_sync
+from covey.core import file_cache, http_upstream, projects, topic_gist, topics, web_sync
+from covey.core.history_storage import append_history
 from covey.core.jobs import job_file
 from covey.core.state import Unreadable, write_private_text
 from support.records import write_job, write_topic
@@ -51,14 +52,15 @@ class CatalogCase(WebCase):
     def deleted(self, kind):
         return [row["key"] for batch in self.web.upserts for row in batch["deleted"] if row["type"] == kind]
 
-    def failing(self, path, times=1):
-        """``path`` read ``times`` times with a network disk's passing error (EIO), then as it is."""
+    def failing(self, path, times=1, code=errno.EIO):
+        """``path`` read ``times`` times with a network disk's passing error (``code``: EIO, or ENOENT of a file a stat finds),
+        then as it is."""
         read, left = Path.read_text, [times]
 
         def read_text(target, *args, **kwargs):
             if target == path and left[0]:
                 left[0] -= 1
-                raise OSError(errno.EIO, "simulated EIO")
+                raise OSError(code, "simulated")
             return read(target, *args, **kwargs)
         return mock.patch.object(Path, "read_text", read_text)
 
@@ -212,6 +214,37 @@ class CatalogPushTest(CatalogCase):
         self.passes(3)
         self.assertEqual((self.rows()[OTHER]["number"], self.rows()[OTHER]["title"]), (8, "核对账目"), "read whole the next pass")
 
+    def test_a_topic_said_not_to_be_there_but_found_is_neither_sent_bare_nor_deleted(self):
+        """The read says topic.json is not there (a network disk while the file is replaced) and a stat finds it: no row with
+        no number goes, and the next pass reads it whole."""
+        self.two_topics()
+        self.web.contract = web_sync.CATALOG_FROM
+        self.passes(1)
+        sent = self.rows()[OTHER]
+        self.sync = self.fresh()
+        with self.failing(self.state / "topics" / OTHER / "topic.json", code=errno.ENOENT):
+            self.passes(2)
+        self.assertEqual(self.rows()[OTHER], sent)
+        self.assertNotIn(OTHER, self.deleted("catalog"))
+        self.assertTrue(any("读的时候说不在" in line for line in self.logs), self.logs)
+
+    def test_a_renamed_topic_s_title_comes_from_the_read_of_its_number(self):
+        """Renamed: the row's title is the one topic.json has, not that of another read of it that fails (core/topics.py
+        topic_title says "" then)."""
+        self.two_topics()
+        self.web.contract = web_sync.CATALOG_FROM
+        self.passes(1)
+        topics.set_topic_title(self.state, OTHER, "新账单")
+        path, read = self.state / "topics" / OTHER / "topic.json", file_cache.read_text
+
+        def read_text(target, *args, **kwargs):
+            if Path(target) == path:
+                raise OSError(errno.EIO, "simulated EIO")
+            return read(target, *args, **kwargs)
+        with mock.patch.object(web_catalog, "RECHECK_SECONDS", 0.0), mock.patch.object(file_cache, "read_text", read_text):
+            self.passes(2)
+        self.assertEqual((self.rows()[OTHER]["number"], self.rows()[OTHER]["title"]), (8, "新账单"))
+
     def test_a_lead_whose_project_the_page_no_longer_has_gets_a_row(self):
         """The 历史话题目录 listed an old project's lead as 专项名 · 负责人; the 话题索引 does too once the page no longer has the
         lead whole (its record gone, or 专项 off), and still leaves out a lead whose project it shows (a closed one too)."""
@@ -230,7 +263,8 @@ class CatalogPushTest(CatalogCase):
         self.assertEqual((rows[gone]["title"], rows[gone]["project_key"], rows[gone]["number"]),
                          ("专项 · 负责人", "b1b2c3d4e5f6", None))
         with mock.patch.dict("os.environ", {projects.ENV: "0"}):
-            row = web_catalog.row(self.state, CHAT, LEAD, web_catalog.Member(1.0))
+            row, also = web_catalog.row(self.state, CHAT, LEAD, web_catalog.Member(1.0))
+        self.assertEqual([path.name for path, _ in also], [f"{PID}.json"], "its project's record: a rename shows")
         self.assertEqual((row["title"], row["project_key"]), ("迁移账单 · 负责人", PID), "专项 off: no page has it")
 
 
@@ -286,8 +320,36 @@ class RowsTest(CatalogCase):
         latest, _ = rows.item(self.state, CHAT, TOPIC, moved, 6, 4.0 + web_catalog.RECHECK_SECONDS)
         self.assertEqual((latest["data"]["title"], latest["ver"]), ("对账单", 6), "its stamps were not kept: built again")
 
+    def test_a_title_that_went_empty_keeps_the_row(self):
+        """A topic titled by its first message (topic.json has no title): a read of that message that fails says nothing of it
+        and gives no title; the kept row stays and is read again the next time."""
+        write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="claude", topic_number=7)
+        append_history(self.state / "topics" / TOPIC / "history.jsonl", "user", "核对十一月的账单", {"message_id": "m1"})
+        rows = web_catalog.Rows()
+        first, _ = rows.item(self.state, CHAT, TOPIC, web_catalog.Member(10.0), 1, 0.0)
+        self.assertEqual(first["data"]["title"], "核对十一月的账单")
+        moved = web_catalog.Member(11.0)
+        def broken(path):  # As history_storage.history_lines fails: once it is read.
+            raise OSError(errno.EIO, "simulated EIO")
+            yield
+        with mock.patch.object(topics, "history_lines", broken):
+            self.assertEqual(rows.item(self.state, CHAT, TOPIC, moved, 2, 1.0), (first, True))
+        again, _ = rows.item(self.state, CHAT, TOPIC, moved, 3, 2.0)
+        self.assertEqual((again["data"]["title"], again["data"]["at"]), ("核对十一月的账单", 11.0))
+
+    def test_a_lead_s_row_is_read_again_when_its_project_is_renamed(self):
+        """专项 off: a lead's row is titled by its project's record, whose rename alone changes nothing of the lead's files."""
+        rows, member = web_catalog.Rows(), web_catalog.Member(10.0)
+        with mock.patch.dict("os.environ", {projects.ENV: "0"}):
+            first, _ = rows.item(self.state, CHAT, LEAD, member, 1, 0.0)
+            self.assertEqual(first["data"]["title"], "迁移账单 · 负责人")
+            projects.set_name(self.state, PID, "迁移后账单")
+            again, read = rows.item(self.state, CHAT, LEAD, member, 2, web_catalog.RECHECK_SECONDS + 1)
+        self.assertTrue(read)
+        self.assertEqual((again["data"]["title"], again["ver"]), ("迁移后账单 · 负责人", 2))
+
     def test_a_long_essence_is_cut_and_says_so(self):
         self.topic()
         topic_gist.save(self.state, TOPIC, {"essence": "把账单理清楚", "goal": "理清"})
         with mock.patch.object(web_catalog, "ESSENCE_CHARS", 4):
-            self.assertEqual(web_catalog.row(self.state, CHAT, TOPIC, web_catalog.Member(1.0))["essence"], "把账单…")
+            self.assertEqual(web_catalog.row(self.state, CHAT, TOPIC, web_catalog.Member(1.0))[0]["essence"], "把账单…")

@@ -190,8 +190,8 @@ class PrivacyTest(Base):
 
     def test_a_run_keeps_only_its_whitelisted_fields(self):
         self.assertEqual({field.name for field in __import__("dataclasses").fields(report_data.Run)},
-                         {"created", "start", "end", "counted", "ended", "owner", "steps", "tokens", "rate", "engine", "model",
-                          "effort", "topic", "source", "lead", "said", "hands"})
+                         {"created", "start", "end", "counted", "ended", "number", "owner", "steps", "tokens", "rate", "engine",
+                          "model", "effort", "topic", "source", "lead", "said", "hands"})
         run = report_data.run_of(turn(T0, T0 + H, topic_id="topic-secret-id", effort="XHigh", message_id="om_secret_words"))
         self.assertRegex(run.topic, r"^[0-9a-f]{12}$")  # The topic's id only as a hash: counted and matched, never shown.
         self.assertRegex(run.said, r"^[0-9a-f]{12}$")  # So is his message's.

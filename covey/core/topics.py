@@ -486,15 +486,21 @@ def topic_title(state_dir: Path, topic_id: str) -> str:
         return kept[1]
     try:
         data = json.loads(file_cache.read_text(path))
-        origin, custom = data.get("origin"), data.get("custom_title")
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError):
         return ""
+    return title_of(state_dir, topic_id, data, stamp) if isinstance(data, dict) else ""
+
+
+def title_of(state_dir: Path, topic_id: str, data: dict, stamp=None) -> str:
+    """``topic_title`` of a topic whose topic.json is ``data``, read by the caller (app/web/web_catalog.py: its number and
+    project come from the same read); kept under ``stamp`` (its file_cache stamp, taken before the read) when given."""
+    origin, custom = data.get("origin"), data.get("custom_title")
     title = custom if isinstance(custom, str) and custom.strip() else origin.get("title") if isinstance(origin, dict) else None
     title = title.strip().split("\n")[0] if isinstance(title, str) else ""
-    title = shown_title(title or request_line(_first_user_message(path.parent / "history.jsonl"))
+    title = shown_title(title or request_line(_first_user_message(topic_file(state_dir, topic_id).parent / "history.jsonl"))
                         or _fallback_topic_title(state_dir, topic_id))
-    if title:
-        _titles[key] = (stamp, title)  # A topic without one yet is read again: its first message may come.
+    if title and stamp is not None:
+        _titles[(str(state_dir), topic_id)] = (stamp, title)  # A topic without one yet is read again: its first message may come.
     return title
 
 

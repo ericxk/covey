@@ -99,7 +99,7 @@ bash web/deploy/selfhost/build.sh <数据根>/web/app && python3 -B -m covey.ser
 
 新装的服务起来后，安装器在后台做一次首次导入（`--no-import` 不做）：读这台机器上你自己最近 90 天的 Claude Code、Codex 会话（Claude Code 的 `$CLAUDE_CONFIG_DIR` 或 `~/.claude/projects`，Codex 的 `$CODEX_HOME` 或 `~/.codex/sessions`），不调模型、不发飞书消息，什么都不出这台机器：
 
-- **本机历史检索**：会话切成“一句请求 + 之后做了什么”的轮次，建成状态目录里的 `history/index.sqlite`（SQLite 全文检索；像密钥的内容先隐藏，不存会话原文）。新服务的 `COVEY_HISTORY_CMD` 指向它的包装脚本 `<状态目录>/history/covey-history`，管家的 `history_search` 和每个话题从第一天就能查以前做过的事；导入完之前查，会说索引还没建好。你自己设了 `COVEY_HISTORY_CMD` 的不改。以后要补新会话：`covey history --state-dir <状态目录> build`；会话文件追加了内容再建时，这个文件原来的轮次连同两张全文检索表里的记录在同一个事务里删掉换新，旧轮次不会挤掉新的搜索结果。之前版本建的库在升级后头一次 `build` 时，按库里存的卡片和片段重灌一遍全文检索表（不重读会话文件），并删掉留着的旧轮次。
+- **本机历史检索**：会话切成“一句请求 + 之后做了什么”的轮次，建成状态目录里的 `history/index.sqlite`（SQLite 全文检索；像密钥的内容先隐藏，不存会话原文）。新服务的 `COVEY_HISTORY_CMD` 指向它的包装脚本 `<状态目录>/history/covey-history`，管家的 `history_search` 和每个话题从第一天就能查以前做过的事；导入完之前查，会说索引还没建好。你自己设了 `COVEY_HISTORY_CMD` 的不改。以后要补新会话：`covey history --state-dir <状态目录> build`；会话文件追加了内容再建时，这个文件原来的轮次连同两张全文检索表里的记录在同一个事务里删掉换新，旧轮次不会挤掉新的搜索结果。之前版本建的库在升级后头一次 `build` 时，按库里存的卡片和片段重灌一遍全文检索表（不重读会话文件，一次读两千行，整个过程一个事务），并删掉留着的旧轮次。
 - **常用路径**：会话里跑过的目录，worktree 折回它的主仓库，跨两天以上（或一天十轮以上）用过的 git 仓库、跨三天以上用过的带说明的普通目录，最多 20 个，用途读它自己的 README 或 AGENTS.md，记成“导入”的。主目录和它上面的目录、数据根、临时目录、worktree 不记。
 
 Covey 自己跑的会话不算：目录在数据根下的、状态目录 `session_index.jsonl` 记着的、第一句带 Bridge 标记的都跳过。Claude Code 默认只留 30 天会话（它的 `cleanupPeriodDays`），没改过的话更早的读不到，导入结果里会写。

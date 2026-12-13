@@ -4892,10 +4892,7 @@ def gist_view(record):
 def project_of(data):
     """The ``TopicProject`` of a topic whose topic.json is ``data``, as core/projects.py topic_project reads it from the same file:
     a well formed ``project`` field {id, role}, else None."""
-    field = data.get("project") if isinstance(data, dict) else None
-    if isinstance(field, dict) and projects.valid_id(field.get("id")) and field.get("role") in projects.ROLES:
-        return projects.TopicProject(field["id"], field["role"], str(data.get("chat_id") or ""))
-    return None
+    return projects.project_in(data) if isinstance(data, dict) else None
 
 
 def _clip_draft_words(text: str, limit: int) -> str:

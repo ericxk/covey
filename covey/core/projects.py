@@ -454,15 +454,23 @@ def topic_project(state_dir, topic_id):
     if kept is not None and kept[0] == stamp:
         return kept[1]
     data = read_object(path)
-    field = data.get("project")
-    found = None
-    if isinstance(field, dict) and valid_id(field.get("id")) and field.get("role") in ROLES:
-        found = TopicProject(field["id"], field["role"], str(data.get("chat_id") or ""))
+    found = project_in(data)
+    if not data:  # A read that failed (core/state.py read_object says {}): read again next time, not kept as in no project.
+        return found
     with _cache_lock:
         if len(_cache) >= _CACHE_MAX:
             _cache.clear()
         _cache[key] = (stamp, found)
     return found
+
+
+def project_in(data):
+    """``TopicProject`` of the topic whose topic.json is ``data`` (read by the caller), None without a well formed ``project``
+    field: what ``topic_project`` reads, for a caller that has read the file for more than this and must not read it twice."""
+    field = data.get("project")
+    if isinstance(field, dict) and valid_id(field.get("id")) and field.get("role") in ROLES:
+        return TopicProject(field["id"], field["role"], str(data.get("chat_id") or ""))
+    return None
 
 
 def is_lead_topic(state_dir, topic_id, chat_id=None) -> bool:

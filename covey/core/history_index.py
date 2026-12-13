@@ -41,6 +41,7 @@ TOP = 100
 # table's first TOP: the first build of this release fills the two tables again from the turns kept (``_relayout``), no session
 # read again. A change to ``analyze`` bumps it: a contentless full-text row is taken out with the tokens it was put in with.
 LAYOUT = 2
+RELAYOUT_ROWS = 2000  # Turns (and windows) read at a time while ``_relayout`` fills the full-text tables again.
 # What joins a full-text table's row to its turn, so ``_rank`` takes live turns alone (an index of before ``LAYOUT`` 2 still has
 # the dead ones until its next build).
 LIVE = {"card_fts": "JOIN turns ON turns.rid = card_fts.rowid",
@@ -202,13 +203,18 @@ def _drop_file(conn, key):
 
 def _relayout(conn):
     """An index of another ``LAYOUT`` brought to this one, in one transaction: the dead turns and their windows gone, both
-    full-text tables emptied and filled again from the cards and windows kept (no session file is read)."""
+    full-text tables emptied and filled again from the cards and windows kept (no session file is read), RELAYOUT_ROWS rows
+    read at a time (a history of years holds more text than is worth holding in memory at once)."""
     conn.execute("DELETE FROM windows WHERE rid IN (SELECT rid FROM turns WHERE dead=1)")
     conn.execute("DELETE FROM turns WHERE dead=1")
-    for table, rows in (("card_fts", "SELECT rid, card FROM turns"), ("win_fts", "SELECT wid, text FROM windows")):
+    for table, rows in (("card_fts", "SELECT rid, card FROM turns WHERE rid > ? ORDER BY rid LIMIT ?"),
+                        ("win_fts", "SELECT wid, text FROM windows WHERE wid > ? ORDER BY wid LIMIT ?")):
         conn.execute(f"INSERT INTO {table}({table}) VALUES('delete-all')")
-        conn.executemany(f"INSERT INTO {table}(rowid, toks) VALUES(?, ?)",
-                         ((rowid, " ".join(analyze(text))) for rowid, text in conn.execute(rows).fetchall()))
+        after = -1
+        while part := conn.execute(rows, (after, RELAYOUT_ROWS)).fetchall():
+            conn.executemany(f"INSERT INTO {table}(rowid, toks) VALUES(?, ?)",
+                             ((rowid, " ".join(analyze(text))) for rowid, text in part))
+            after = part[-1][0]
     conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES('layout', ?)", (json.dumps(LAYOUT),))
     conn.commit()
 

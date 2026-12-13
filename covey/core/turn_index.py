@@ -12,7 +12,8 @@ no -wal or -shm left of an earlier file is taken up. A child process at low prio
 every record and checkpoint, a minute or so, and the Bridge's threads do not share its interpreter) and marks it built last;
 only then does the pointer ``current-v<SCHEMA>`` name it, and every other generation goes. A build killed half way leaves a
 file no pointer names, deleted when the next build starts. A release with another SCHEMA has its own pointer and builds its
-own; its files go when this one's build is done.
+own; its files go when this one's build is done, and whatever such a sweep did not get to (it failed, the Bridge stopped) goes
+once the Keeper, under its lock, has opened a good generation.
 
 Kept up by the Bridge's thread: jobs/.journal is only a list of the names to look at again, read from the cursor the index
 keeps (the journal's inode, the offset read up to, a digest of what was before it); a name's file is read only when its
@@ -26,7 +27,8 @@ does not note.
 A record or a checkpoint that is there but cannot be read now (the disk's passing error, a file changing while it is read: not
 one moved or removed, which the journal notes) is not taken for one without words: its name goes into ``retry`` in the
 transaction of the cursor, and every follow reads those names again first, up to RETRY_TRIES times; a row made without its
-checkpoint keeps no checkpoint fingerprint, so a reconcile reads it again whatever the journal said.
+checkpoint keeps no checkpoint fingerprint, so a reconcile reads it again whatever the journal said. A name a stat cannot say
+of (an error but "no such file") is not taken for gone either: its row stays as it was and the name goes into ``retry`` too.
 
 A turn's words are indexed once its job has ended (its checkpoint changes no more); a running job, whose record is written
 many times a minute, has a row with its fingerprint alone, and a row's words go into the index again only when they changed.
@@ -208,10 +210,14 @@ def row(record) -> Row:
 
 
 def _stamp(path) -> tuple | None:
+    """(inode, mtime_ns, size) of the file at ``path``, None when a stat says there is none; Unreadable when it fails otherwise
+    (a network disk's passing error: the file may well be there, and taking it for gone would drop its row)."""
     try:
         st = file_cache.retry_transient(lambda: os.stat(path, follow_symlinks=False))
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
+    except OSError as exc:
+        raise Unreadable(f"{Path(path).name}: stat {type(exc).__name__}") from exc
     return st.st_ino, st.st_mtime_ns, st.st_size
 
 
@@ -318,7 +324,7 @@ def _tail(state, cursor) -> tuple[set, list] | None:
 
 def _locate(state, name, hint) -> Seen | None:
     """Where the record ``name`` is now: jobs/, the month the index had it in (``hint``), else wherever the archive has it; with
-    its checkpoint's mark."""
+    its checkpoint's mark. None only when every stat said it is not there; Unreadable when one could not say."""
     stats = {each: _stamp(Path(state) / CHECKPOINTS / each) for each in (name, name + ".gz")}
     mark = _checkpoint_mark({each: stamp for each, stamp in stats.items() if stamp is not None}, name)
     for month in dict.fromkeys(("", hint)):
@@ -326,7 +332,10 @@ def _locate(state, name, hint) -> Seen | None:
         stamp = _stamp(seen.path(state))
         if stamp is not None:
             return Seen(name, month, stamp, mark)
-    found = job_archive.locate(state, name)
+    try:
+        found = job_archive.locate(state, name)
+    except OSError as exc:  # Its is_file: a stat that failed but for no file.
+        raise Unreadable(f"{name}: archive {type(exc).__name__}") from exc
     stamp = _stamp(found) if found is not None else None
     return Seen(name, found.parent.name, stamp, mark) if stamp is not None else None
 
@@ -419,15 +428,16 @@ class Index:
         if made.digest is not None and old != made.digest:
             self.conn.execute("INSERT INTO words(rowid, text) VALUES(?, ?)", (rid, made.text))
 
-    def apply(self, state, seen: list, gone, known, cursor=None, stop=None, retry=None) -> int:
+    def apply(self, state, seen: list, gone, known, cursor=None, stop=None, retry=None, unsure=None) -> int:
         """Bring the rows of ``seen`` (as found now) and ``gone`` (no file any more) up to date, BATCH a transaction, ``cursor``
         and the time of a reconcile (``cursor`` given with ``known`` whole) committed with the last. ``known``: the rows as the
         index has them. A record is read only when its fingerprint or its checkpoint's changed. One that could not be read
         whole now goes into ``retry`` with its batch (``retry``: the names there before, name -> folder; one read whole, found
-        as the index has it or gone leaves; RETRY_TRIES tries and it waits for a reconcile). How many rows changed."""
-        retry = retry or {}
+        as the index has it or gone leaves; RETRY_TRIES tries and it waits for a reconcile), and so does each of ``unsure``
+        (name -> folder: not found where it was, a stat failing), its row kept as it was. How many rows changed."""
+        retry, unsure = retry or {}, unsure or {}
         work = [item for item in seen if known.get(item.name) != item] + [name for name in sorted(gone) if name in known]
-        settled = set(retry) - {item if isinstance(item, str) else item.name for item in work}
+        settled = set(retry) - {item if isinstance(item, str) else item.name for item in work} - set(unsure)
 
         def outcome(item):  # In a reader thread: what it could not read is noted, not raised (pool.map would stop at it).
             try:
@@ -463,9 +473,10 @@ class Index:
                     else:
                         self._put(item, one)
                 self.conn.executemany("DELETE FROM retry WHERE name=?", [(name,) for name in (*done, *settled)])
-                settled = set()
+                failed = [(item.name, item.place) for item in again] + list(unsure.items())
+                settled, unsure = set(), {}
                 self.conn.executemany("INSERT INTO retry(name, place, tries) VALUES(?, ?, 1) ON CONFLICT(name) DO UPDATE SET "
-                                      "place=excluded.place, tries=tries + 1", [(item.name, item.place) for item in again])
+                                      "place=excluded.place, tries=tries + 1", failed)
                 self.conn.execute("DELETE FROM retry WHERE tries>=?", (RETRY_TRIES,))
                 if last and cursor is not None:
                     self._set("cursor", cursor)
@@ -509,33 +520,40 @@ class Index:
             return 0
         names = [*sorted(retry), *sorted(noted - set(retry))]
         known = self._known(names)
-        seen, gone = [], set()
+        seen, gone, unsure = [], set(), {}
         for name in names:
             if stop is not None and stop():
                 raise Stopped()
-            where = _locate(state, name, known[name].place if name in known else retry.get(name, ""))
+            hint = known[name].place if name in known else retry.get(name, "")
+            try:
+                where = _locate(state, name, hint)
+            except Unreadable:  # Not gone: its row stays, the name is looked at again.
+                unsure[name] = hint
+                continue
             if where is None:
                 gone.add(name)
             else:
                 seen.append(where)
-        return self.apply(state, seen, gone, known, after, stop, retry)
+        return self.apply(state, seen, gone, known, after, stop, retry, unsure)
 
 
 def _open(path) -> tuple[Index | None, str]:
-    """(the generation at ``path`` open for writing, ''), or (None, why it cannot be used); one that cannot is closed now, so
-    no handle of it is left open while the next build sweeps it away."""
+    """(the generation at ``path`` open for writing, ''), or (None, why it cannot be used: a file SQLite refuses or whose meta
+    is not JSON too); one that cannot is closed now, whatever its check raised, so no handle of it is left open while the next
+    build sweeps it away."""
     try:
         index = Index(path)
     except sqlite3.Error as exc:
         return None, f"unreadable: {exc}"
+    why = "unreadable"
     try:
         why = index.valid()
-    except sqlite3.Error as exc:
-        why = f"unreadable: {exc}"
-    if why:
-        index.close()
-        return None, why
-    return index, ""
+    except (sqlite3.Error, ValueError) as exc:
+        why = f"unreadable: {type(exc).__name__}: {exc}"
+    finally:
+        if why:
+            index.close()
+    return (None, why) if why else (index, "")
 
 
 def _text(data) -> str:
@@ -766,6 +784,12 @@ class Keeper:
                     return
                 continue
             self.say("")
+            try:
+                # Under LOCK with a generation that is good: what a build cut short or an older release left goes, in case
+                # the sweep after the build that made this one did not get to it (it failed, or the Bridge stopped).
+                _sweep(folder, path, others=True)
+            except OSError as exc:
+                self.log(cut(f"turn index sweep failed: {type(exc).__name__}: {exc}", LOG_CHARS))
             try:
                 self.follow(index, path, folder, shutdown, stop)
             except Stopped:

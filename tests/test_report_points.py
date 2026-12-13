@@ -13,7 +13,7 @@ from unittest import mock
 from support.records import write_job
 from covey.app import assist
 from covey.app.panels import report_data, report_days, report_points, report_view, usage_report
-from covey.core import projects, report_copy, turn_source
+from covey.core import jobs, projects, report_copy, turn_source
 from covey.core.state import write_json
 
 ZONE = "Asia/Shanghai"
@@ -232,29 +232,82 @@ class StreakTest(Base):
         return self.points("weekly_7d", found=found, now=D + 2 * H)["metrics"]["pass_streak"], found
 
     def test_a_streak_longer_than_the_days_read_goes_on_from_the_ledger(self):
-        """Thirty-one days of one round done a day: the rounds read are the last thirty, the ledger's ``tail`` the run of them
-        until the day before, joined by the round after it alone."""
+        """Thirty-one days of one round done a day: the rounds read are the last thirty, the day before them is the ledger's
+        row (its ``pass``), joined day by day."""
         streak, found = self.day_by_day(["done"] * 31, kept_on=(29,))
         self.assertEqual(len([run for run in found.runs if run.counted]), 30, "the 30 days read")
         self.assertEqual((streak["current"], streak["record"]), (31, 31))
-        self.assertEqual(found.ledger["tail"]["count"], 31)
+        self.assertEqual(found.ledger["current"], 31)
         again = report_days.keep(usage_report.folder(self.state), found, D + 2 * H, log=print)
-        self.assertEqual((again.ledger["tail"]["count"], again.ledger["streak"]["count"]), (31, 31), "none counted twice")
+        self.assertEqual((again.ledger["current"], again.ledger["streak"]["count"]), (31, 31), "none counted twice")
+
+    def test_days_that_leave_the_window_keep_their_part(self):
+        """The ledger written every day for 35 days: each day that left the window keeps the one round it counted."""
+        streak, found = self.day_by_day(["done"] * 35, kept_on=range(35))
+        self.assertEqual((streak["current"], streak["record"]), (35, 35))
+        first = found.ledger["rows"][report_days.date_of(D - 34 * DAY + H)]["pass"]  # Five days before the 30 read.
+        self.assertEqual((first["head"], first["cut"]), (1, False))
 
     def test_a_stop_after_the_ledger_breaks_the_joined_streak(self):
         streak, found = self.day_by_day(["done"] * 30 + ["failed"], kept_on=(29,))
         self.assertEqual((streak["current"], streak["record"]), (None, 30))
-        self.assertEqual(found.ledger["tail"]["count"], 0)
+        self.assertEqual(found.ledger["current"], 0)
 
-    def test_a_ledger_older_than_the_days_read_is_not_joined(self):
-        """Its rounds since are not all read: the streak is counted again from the rounds read."""
+    def test_a_ledger_with_a_gap_is_not_joined(self):
+        """Its last row is from before the days read, the days between not in it: the streak is counted again from the
+        rounds read; a record of before the days read stays."""
         folder = usage_report.folder(self.state)
         folder.mkdir()
-        write_json(folder / report_days.LEDGER, {"v": 1, "rows": {}, "streak": {"count": 50, "at": 1},
-                                                 "tail": {"count": 50, "at": D - 40 * DAY}})
+        passed = {"head": 50, "head_at": D - 40 * DAY, "cut": False, "tail": 0, "tail_at": None, "best": 0, "best_at": None}
+        write_json(folder / report_days.LEDGER, {"v": 1, "rows": {report_days.date_of(D - 40 * DAY): {
+            **dict.fromkeys(report_days.ROW_FIELDS, 0), "pass": passed}}, "streak": {"count": 50, "at": D - 40 * DAY}})
         self.put(turn(D + H, D + 2 * H))
         found = report_days.keep(folder, self.found(), NOW, log=print)
-        self.assertEqual((found.ledger["tail"]["count"], found.ledger["streak"]["count"]), (1, 50))
+        self.assertEqual((found.ledger["current"], found.ledger["streak"]["count"]), (1, 50))
+
+    def one_waits(self):
+        """Twenty-four rounds done yesterday and, between the 12th and the 13th, one that waits for an answer; the ledger
+        written. The waiting one's key."""
+        at = D + H
+        for n in range(25):
+            self.put(turn(at, at + 600, status="waiting_user" if n == 12 else "done"))
+            at += 900
+        first = report_days.keep(usage_report.folder(self.state), self.found(), NOW, log=print)
+        self.assertEqual((first.ledger["current"], first.ledger["streak"]["count"]), (24, 24))
+        return "k13"
+
+    def again(self):
+        """The ledger written again: (current, record, best of yesterday)."""
+        found = report_days.keep(usage_report.folder(self.state), self.found(), NOW, log=print)
+        best = self.points(found=found)["metrics"]["pass_streak"]["best_in_period"]
+        return found.ledger["current"], found.ledger["streak"]["count"], best
+
+    def test_a_round_answered_after_the_ledger_counts(self):
+        """The answer came after the ledger was written: the round goes on and is done, between rounds already counted."""
+        jobs.transition_job_record(self.state, self.one_waits(), ("waiting_user",), status="continued")
+        self.assertEqual(self.again(), (25, 25, 25))
+
+    def test_a_round_stopped_after_the_ledger_breaks_what_it_had_joined(self):
+        """It waited, then it was stopped: the record of 24 written before falls to the 12 on each side of it."""
+        jobs.transition_job_record(self.state, self.one_waits(), ("waiting_user",), status="interrupted")
+        self.assertEqual(self.again(), (12, 12, 12))
+
+    def test_a_round_put_in_late_is_counted_where_it_ended(self):
+        """A failed round whose record came after the ledger was written, ended between rounds already counted."""
+        self.one_waits()
+        self.put(turn(D + H + 5 * 900, D + H + 5 * 900 + 700, status="failed"))
+        self.assertEqual(self.again(), (18, 18, 18))  # The 7th to the 25th, but the one that waits.
+
+    def test_rounds_that_end_at_the_same_time_go_by_their_number(self):
+        """A failed round and a done one end in the same second: the one with the higher number is the later, however the
+        records are read."""
+        self.put(turn(D + H, D + 2 * H, status="failed"))
+        self.put(turn(D + H, D + 2 * H))
+        for _ in range(2):
+            found = report_days.keep(usage_report.folder(self.state), self.found(), NOW, log=print)
+            self.assertEqual(found.ledger["current"], 1)
+        runs = sorted(found.runs, key=lambda run: -run.number)  # Read the other way round: the same.
+        self.assertEqual(report_days.passes(runs)["tail"], 1)
 
 
 class DelegationTest(Base):
@@ -404,6 +457,22 @@ class BattlefieldTest(Base):
         self.assertEqual(self.points("weekly_7d")["metrics"]["battlefield"]["rows"][0]["name"], "旧名")
         self.assertEqual(projects.set_name(self.state, "proj001", "新名"), (True, "新名"))
         self.assertEqual(self.points("weekly_7d")["metrics"]["battlefield"]["rows"][0]["name"], "新名")
+
+    def test_its_project_comes_from_the_one_read_of_the_topic(self):
+        """A second read of topic.json that fails (core/projects.py topic_project's) neither takes the topic out of its project
+        nor is kept so; a first read that fails is not kept either."""
+        self.topic("a" * 16, project=("proj001", "迁移账单"))
+        with mock.patch.object(projects, "read_object", return_value={}):
+            self.assertEqual(report_data.place_of(self.state, "a" * 16, "oc_fake").project, "迁移账单")
+        self.topic("b" * 16, project=("proj001", "迁移账单"))
+        with mock.patch.object(report_data, "read_object", return_value={}):
+            self.assertEqual(report_data.place_of(self.state, "b" * 16, "oc_fake").project, "")
+        self.assertEqual(report_data.place_of(self.state, "b" * 16, "oc_fake").project, "迁移账单")
+        self.assertEqual(projects.topic_project(self.state, "b" * 16).id, "proj001")
+        with mock.patch.object(projects, "read_object", return_value={}):
+            self.topic("c" * 16, project=("proj001", "迁移账单"))
+            self.assertIsNone(projects.topic_project(self.state, "c" * 16))
+        self.assertEqual(projects.topic_project(self.state, "c" * 16).id, "proj001")  # Not kept as in none.
 
     def test_nothing_registered_is_no_battlefield(self):
         self.put(turn(D + 1 * H, D + 5 * H, topic_id="a" * 16))

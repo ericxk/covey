@@ -219,9 +219,11 @@ class HistoryIndexTest(World):
         finally:
             conn.close()
         self.assertEqual(len(history_index.search(self.state, "amberneedle")["groups"]), 1, "the dead left out of the ranking")
-        with mock.patch.object(agent_history, "turns", side_effect=AssertionError("read again")):
+        with mock.patch.object(agent_history, "turns", side_effect=AssertionError("read again")), \
+                mock.patch.object(history_index, "RELAYOUT_ROWS", 7):  # Read a few at a time: every one of them all the same.
             self.assertEqual(history_index.build(self.state, files=files)["files"], 0)
-        self.assertEqual(self.fts_rows()[:2], (101, 101))
+        turns, cards, windows_fts, windows = self.fts_rows()
+        self.assertEqual((turns, cards, windows_fts), (101, 101, windows))
         self.assertEqual(len(history_index.search(self.state, "amberneedle")["groups"]), 1)
 
     def test_the_command_answers_as_the_butler_asks_it(self):

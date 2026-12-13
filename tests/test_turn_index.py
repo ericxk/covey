@@ -424,6 +424,58 @@ class RetryTest(Case):
         self.assertEqual(self.found("青柠方案"), [2])
         self.assertEqual(index.reconcile(self.state), 0)
 
+    def stat_failing(self, path, times=1):
+        """A stat of ``path`` failing ``times`` times with the disk's passing error (EIO): the file is there."""
+        real, left = os.stat, [times]
+
+        def stat(target, *args, **kwargs):
+            if str(target) == str(path) and left[0]:
+                left[0] -= 1
+                raise OSError(errno.EIO, "simulated EIO")
+            return real(target, *args, **kwargs)
+        return mock.patch.object(os, "stat", stat)
+
+    def test_a_new_record_a_stat_fails_on_is_looked_at_again(self):
+        index = self.ready()
+        key = self.turn("查属性失败的新一轮")
+        with self.stat_failing(job_file(self.state, key)):
+            self.assertEqual(index.follow(self.state), 0)
+        self.assertEqual(index.retries(), {f"{key}.json": ""}, "not taken for gone")
+        self.assertEqual(index.meta("cursor"), turn_index.position(self.state))
+        self.assertEqual(index.follow(self.state), 1)
+        self.assertEqual((self.found("查属性失败的新一轮"), index.retries()), ([2], {}))
+
+    def test_a_name_waiting_whose_stat_fails_waits_on(self):
+        index = self.ready()
+        key = self.turn("读两次才成")
+        first, second = self.failing(job_file(self.state, key))
+        with first, second:
+            index.follow(self.state)
+        with self.stat_failing(job_file(self.state, key)):
+            self.assertEqual(index.follow(self.state), 0)
+        self.assertEqual(index.retries(), {f"{key}.json": ""}, "still to read")
+        self.assertEqual(index.conn.execute("SELECT tries FROM retry").fetchone(), (2,))
+        self.assertEqual(index.follow(self.state), 1)
+        self.assertEqual(self.found("读两次才成"), [2])
+
+    def test_an_archived_turn_whose_stat_fails_keeps_its_row(self):
+        """Noted again (a move, a rewrite) while a stat of its month's file fails: its words stay found, and it is looked at
+        again."""
+        index = self.ready()
+        key = self.turn("归档后还要搜得到")
+        self.archive(key)
+        index.follow(self.state)
+        self.assertEqual(self.found("归档后还要搜得到"), [2])
+        name = f"{key}.json"
+        with open(self.state / "jobs" / store.JOURNAL, "a", encoding="utf-8") as handle:
+            handle.write(name + "\n")
+        with self.stat_failing(job_archive.locate(self.state, name)):
+            self.assertEqual(index.follow(self.state), 0)
+        self.assertEqual(self.found("归档后还要搜得到"), [2], "its row as it was")
+        self.assertEqual(list(index.retries()), [name])
+        index.follow(self.state)
+        self.assertEqual((self.found("归档后还要搜得到"), index.retries()), ([2], {}))
+
     def test_the_keeper_says_how_many_wait(self):
         index = self.ready()
         key = self.turn("一轮")
@@ -621,6 +673,39 @@ class GenerationTest(Case):
             self.assertEqual(opened(), [])
         finally:
             gc.enable()
+
+    def test_one_whose_meta_is_no_json_is_closed_at_once(self):
+        made = self.built()
+        conn = sqlite3.connect(str(made))
+        with conn:
+            conn.execute("UPDATE meta SET v='{not json' WHERE k='built'")
+        conn.close()
+
+        def opened():
+            return [path for path in Path("/proc/self/fd").iterdir()
+                    if os.path.realpath(path).startswith(str(self.folder.resolve()) + "/")]
+        gc.disable()
+        try:
+            self.assertTrue(turn_index._open(made)[1].startswith("unreadable: JSONDecodeError"))
+            self.assertEqual(opened(), [])
+        finally:
+            gc.enable()
+
+    def test_the_keeper_sweeps_what_a_build_s_sweep_left(self):
+        """The sweep after a build failed or did not run: the Keeper, under its lock with a good generation, sweeps."""
+        self.turn("留下的旧库")
+        made = self.built()
+        old = self.folder / "v0-g1.sqlite"
+        old.write_bytes(b"old release")
+        (self.folder / "current-v0").write_text(json.dumps({"file": old.name}))
+        cut = self.folder / f"v{turn_index.SCHEMA}-g2.sqlite"
+        cut.write_bytes(b"cut short")
+        shutdown = threading.Event()
+        shutdown.wait = lambda *a: True  # One round.
+        turn_index.Keeper(self.state, [].append).keep(self.folder, shutdown)
+        self.assertEqual(sorted(path.name for path in self.folder.iterdir() if turn_index.GENERATION.fullmatch(path.name)
+                                or path.name.startswith("current-v")), sorted([made.name, f"current-v{turn_index.SCHEMA}"]))
+        self.assertEqual(self.found("留下的旧库"), [1])
 
     def test_the_keeper_builds_follows_and_stops(self):
         """The whole thread: a child builds the first generation, the journal brings a new turn, shutdown stops it."""

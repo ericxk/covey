@@ -196,9 +196,10 @@ def sleep(figures, inputs, all_spans, found, now) -> tuple:
 
 
 def pass_streak(found, start, end, ledger) -> tuple:
-    """连续跑通：现在连着的（账本的 ``tail``，接上了窗口之前的）、本期里最长的、全历史最长和它结束的时刻。"""
-    current = ledger["tail"]["count"] if ledger["tail"] else 0
-    best = report_days.streaks([run for run in found.runs if run.end is not None and start <= run.end < end])[0]
+    """连续跑通：现在连着的（账本按天接起来的：report_days ``streaks``）、本期里最长的、全历史最长和它结束的时刻。"""
+    current = ledger["current"]
+    period = report_days.passes([run for run in found.runs if run.end is not None and start <= run.end < end])
+    best = max(period["head"], period["best"])
     record = ledger["streak"]
     return ({"pass_streak": {"current": current if current >= STREAK_SHOWN else None, "best_in_period": best,
                              "record": record["count"] if record else None,
@@ -367,7 +368,9 @@ def extend(figures, period, now, found) -> dict:
     """``figures``（report_data ``figures`` 的一期）加上 v2.2 的新看点：``metrics`` 和 ``hidden`` 各添一截，别的原样。
     ``found`` 没接上逐日账本（report_days ``attach``）时，纪录只看现算的近 30 天。"""
     start, end = bounds_of(figures, now)
-    ledger = found.ledger if found.ledger is not None else report_days.fresh(found, now)
+    ledger = found.ledger
+    if ledger is None:
+        ledger = report_days.merged(report_days.parsed({}), report_days.fresh(found, now))
     all_spans = report_days.spans(found, now)
     spans = report_days.clip(all_spans, start, end)
     tasks = [run for run in found.runs if run.counted and run.created is not None and start <= run.created < end]
