@@ -25,7 +25,7 @@ from covey.cards.digest import MEMORY_KIND, digest_card, digest_text, memory_ele
 from covey.core import memory, memory_usage, memstore, project_memory, projects
 from covey.core.state import write_json
 
-ON = {memory.ENV: "1", memory.LEARN_ENV: "1", projects.ENV: "1", projects.MEMORY_ENV: "1"}
+ON = {memory.ENV: "1", projects.ENV: "1", projects.MEMORY_ENV: "1"}
 PID, CHAT = "a1b2c3d4e5f6", "oc_owner_dm"
 DAY = 86400
 NOW = 1_800_000_000.0
@@ -177,7 +177,7 @@ class RunTest(Case):
         """T908 4.2: it ran only with 记忆自己长 and the 早晚汇总 both on; now with COVEY_MEMORY, its own worker once a day."""
         self.line("主人答：旧问题→旧回答", at=NOW - 40 * DAY)
         tidy = self.tidy()
-        with mock.patch.dict(os.environ, {memory.LEARN_ENV: "0"}):
+        with mock.patch.object(memory, "learning", return_value=False):
             self.assertEqual([name for name, _ in tidy.threads()], ["memory-tidy"])
             first = tidy.tick(self.ctx, now=NOW)
             self.assertEqual(memory_tidy.view_of(first)["away"]["idle"], 1)

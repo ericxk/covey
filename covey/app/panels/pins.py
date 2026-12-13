@@ -1,7 +1,7 @@
 """The pinned board: the owner's private chat's topics pinned (Pin 消息) in the order the Bridge keeps, under
-手上的事 (app/panels/overview.py), which stays the earliest pin and lists what has no pin. Off unless both
-COVEY_PINNED_TOPICS=1 and COVEY_PINNED_OVERVIEW=1 (docs/configuration.md): 手上的事's loop runs it, after
-its own card is pinned, so that card is below every topic's.
+手上的事 (app/panels/overview.py), which stays the earliest pin and lists what has no pin. On with 手上的事
+(COVEY_PINNED_OVERVIEW, on unset; docs/configuration.md): 手上的事's loop runs it, after its own card is pinned, so that
+card is below every topic's.
 
 Feishu lists a chat's pins newest pin first (tried in a group): a message unpinned and pinned again
 goes to the top; ``pins create`` on a message pinned already changes nothing and answers with its original
@@ -93,7 +93,6 @@ from covey.core.locks import resource_lock
 from covey.core.butler import traits
 from covey.core.state import read_object, write_json
 from covey.core.message_ref import is_feishu_message_id
-from covey.core.topic_seen import enabled
 
 RECORD = "pinned-topics.json"
 GROUP_BOARDS = frozenset()  # Chats with a board of their own besides the owner's (configure_boards: the personal groups).
@@ -166,9 +165,9 @@ def record_path(state, chat, name=RECORD):
 
 
 def laid():
-    """Whether the board is laid: COVEY_PINNED_TOPICS and COVEY_PINNED_OVERVIEW both on (unset is on; 手上的事's loop
-    runs it, app/panels/overview.py); its record's rules and results hold only then."""
-    return enabled() and env_flag(OVERVIEW_ENV, True)
+    """Whether the board is laid: COVEY_PINNED_OVERVIEW on (unset is on; 手上的事's loop runs it, app/panels/overview.py);
+    its record's rules and results hold only then."""
+    return env_flag(OVERVIEW_ENV, True)
 
 
 def kept(state, chat):
@@ -395,8 +394,6 @@ class PinnedTopics:
         self.priority = {}
         self.read = {}  # The record's dismissed as the round read it: what ``dismiss`` wrote since is kept.
 
-    enabled = staticmethod(enabled)
-
     def look(self, state, chat, now, read=None, *, board=True):
         """The board for ``chat`` now, kept for ``tick``: its rows, and the topics the record has a pin of in
         ``chat``; ``dismissed`` is then the topics taken off, ``unseen`` its results not seen yet
@@ -405,7 +402,7 @@ class PinnedTopics:
         board would have it (board_read.Rules defaults: the record's rules and results unused), for
         ``board_results``. The topics taken off (``dismissed``) are the record's either way: 不管了 is the owner's word on a
         topic (the page's, the butler's, a card's), not a rule of the pins, so a deployment without the board keeps it too
-        (2026-12-03: with COVEY_PINNED_TOPICS=0 nothing could take a stopped topic off the page)."""
+        (2026-12-03: with the board off nothing could take a stopped topic off the page)."""
         with file_cache.reading():
             record = read_object(record_path(state, chat))
             ours = record.get("chat_id") == chat

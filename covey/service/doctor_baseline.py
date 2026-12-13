@@ -296,13 +296,14 @@ def agy_baseline(home) -> dict:
 # -- versions and the daily automatic upgrade --------------------------------------------------------------------------
 
 def release_of(command, home) -> str:
-    """The release a service's ``command`` runs (the folder under ``<home>/releases`` of its entry script, as scripts/upgrade.sh
-    names the live one); '' for a checkout or what cannot be read."""
-    command = [str(part) for part in command or ()]
-    if len(command) < 3:
+    """The release a ``command`` runs (the folder under ``<home>/releases`` of its entry script, its first ``.py``, as
+    scripts/upgrade.sh names the live one): a service's, the Manager's command line or the boot config's, which an
+    ``/usr/bin/env NAME=value`` may lead; '' for a checkout or what cannot be read."""
+    script = next((str(part) for part in command or () if str(part).endswith(".py")), "")
+    if not script:
         return ""
     try:
-        relative = Path(command[2]).resolve().relative_to((Path(home) / "releases").resolve())
+        relative = Path(script).resolve().relative_to((Path(home) / "releases").resolve())
     except (ValueError, OSError):
         return ""
     return relative.parts[0] if len(relative.parts) > 1 else ""

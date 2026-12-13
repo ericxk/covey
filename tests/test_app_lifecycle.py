@@ -397,7 +397,10 @@ class WorkerTargetsTest(unittest.TestCase):
         # card's went with it (app/panels/bot_menu.py RETIRED_KEYS): each answered by one line of where it went, last.
         menu = ["weekly_usage", *(["proxy_settings"] if proxy else [])]
         stale = ["manage_workspaces", "redaction_dashboard", "manage_groups", "bridge_settings", "main_thread_settings"]
-        for env, extra in ((off, main + app_setup), ({}, ["overview", *main, *app_setup]), (ruled_out, app_setup)):
+        # The read receipts' consumer (app/panels/topic_seen.py) on every deployment.
+        seen = ["topic-seen"]
+        for env, extra in ((off, seen + main + app_setup), ({}, ["overview", *seen, *main, *app_setup]),
+                           (ruled_out, seen + app_setup)):
             with self.subTest(env=sorted(env)), mock.patch.dict(os.environ, env):
                 for name in ("COVEY_PINNED_OVERVIEW", "COVEY_BUTLER"):  # Unset: on.
                     if name not in env:

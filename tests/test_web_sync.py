@@ -2049,8 +2049,7 @@ class BoardGroupTest(WebCase):
 
     def setUp(self):
         super().setUp()
-        from covey.core import topic_seen
-        patch = mock.patch.dict(os.environ, {topic_seen.PINNED_TOPICS_ENV: "1", "COVEY_PINNED_OVERVIEW": "1"})
+        patch = mock.patch.dict(os.environ, {"COVEY_PINNED_OVERVIEW": "1"})
         patch.start()
         self.addCleanup(patch.stop)
         long_ago = T0 - 10 * 86400
@@ -2113,11 +2112,10 @@ class BoardGroupTest(WebCase):
         self.assertEqual((asks["stopped"], data["board"]), (1, "stopped"))
 
     def test_without_the_feishu_pins_the_board_field_is_read_as_the_card_reads_it_and_dismiss_clears_a_stop(self):
-        """2026-12-03: a deployment with COVEY_PINNED_TOPICS=0 pushed no ``board``, so the page drew every stop of three days red
+        """2026-12-03: a deployment with the Feishu pins off pushed no ``board``, so the page drew every stop of three days red
         (a project's members their lead had taken over too) while the 看板 card said none, and its 不管了 answered failed. Now the
         board is read as the card reads it without the pins (its rules' defaults) and 不管了 takes the stop off as with them."""
-        from covey.core import topic_seen
-        os.environ[topic_seen.PINNED_TOPICS_ENV] = "0"
+        os.environ["COVEY_PINNED_OVERVIEW"] = "0"
         data = self.stopped(seen=False)
         self.assertEqual((data["tone"], data["board"]), ("stopped", "stopped"))
         asks = next(item["data"] for item in self.web.items("settings") if item["key"] == web_sync.ASKS_KEY)

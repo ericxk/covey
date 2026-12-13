@@ -880,7 +880,6 @@ class WebSettingsTest(SettingsCase):
     def test_dismiss_on_the_page_takes_the_topic_off_the_board_as_the_card_does(self):
         from support.records import write_topic
         from covey.app.panels import pins
-        from covey.core.topic_seen import PINNED_TOPICS_ENV
         topic = "e" * 32
         write_topic(self.ctx.state_dir, topic_id=topic, chat_id="oc_dm", harness_id="claude", topic_number=9)
 
@@ -888,9 +887,9 @@ class WebSettingsTest(SettingsCase):
             with mock.patch.object(self.app.runtime.access, "owner_chat", return_value="oc_dm"):
                 return self.ops.run({"kind": "dismiss", "op_id": "op9", "payload": {}, **row})
 
-        # The Feishu pins off (COVEY_PINNED_TOPICS=0) as on: 不管了 is kept in the board's record all the same, and every reader
+        # The Feishu pins off (COVEY_PINNED_OVERVIEW=0) as on: 不管了 is kept in the board's record all the same, and every reader
         # leaves the topic out (app/panels/pins.py look); before, the page had no way to clear a stop.
-        with mock.patch.dict(os.environ, {PINNED_TOPICS_ENV: "0"}):
+        with mock.patch.dict(os.environ, {pins.OVERVIEW_ENV: "0"}):
             self.assertEqual(run(topic_key=topic), ("done", "已从看板拿掉"))
             self.assertEqual(run(topic_key=topic), ("done", "已经拿掉了"))
             self.assertEqual(run(topic_key="f" * 32)[0], "failed")

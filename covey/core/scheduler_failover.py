@@ -70,6 +70,16 @@ def _agy_group(state_dir, model: str) -> str:
     return "gemini"
 
 
+def acp_family(model: str) -> str:
+    """The model family behind an ACP agent's ``model``, by the first word after its prefix (``agent/gemini-x``: gemini,
+    ``agent/gpt-x``: gpt) and a Claude one by its tier too (claude-opus): models of one family share an upstream's pool."""
+    tokens = [tok for tok in _MODEL_SPLIT_RE.split(_strip_provider_prefix(model)) if tok]
+    if not tokens:
+        return ""
+    tier = next((fam for fam in CLAUDE_FAMILIES if fam in tokens), "") if tokens[0] == "claude" else ""
+    return f"{tokens[0]}-{tier}" if tier else tokens[0]
+
+
 def pool_identity(state_dir, harness: str, model: str) -> dict:
     """Canonical subpool identity for ``(harness, model)`` so unrelated healthy pools are never mis-switched."""
     h = str(harness or "").strip()
@@ -79,6 +89,9 @@ def pool_identity(state_dir, harness: str, model: str) -> dict:
     external = provider is not None and bool(provider.prefix) and not bool(provider.own_login)
     if external:
         key = f"gateway:{gw.name}" if gw is not None else f"{h}:provider:{provider.key}"
+        family = acp_family(m) if h == "acp" and gw is None else ""
+        if family:  # An ACP agent may front several upstreams (Gemini, GPT and Claude behind one agent): one pool per family.
+            key = f"{key}:{family}"
         return {
             "key": key,
             "harness": h,

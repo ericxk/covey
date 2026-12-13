@@ -25,7 +25,7 @@ owner's now, and one that FAILS writes in a row did not change, give way to a ne
 one is unpinned and redrawn once to say it no longer changes. A send that failed is tried again SEND_RETRY seconds
 later with the same idempotency key (the generation names it), so one whose outcome was unknown posts no second card.
 
-With COVEY_PINNED_TOPICS=1 too, the loop also keeps the pinned board (app/panels/pins.py) once the card is pinned,
+The loop also keeps the pinned board (app/panels/pins.py) once the card is pinned,
 and the card becomes its index: how many each group has, how many are pinned, and the rows without a pin. The topics
 the owner took off the board (app/panels/pins.py, dismissed) are in none of it, only in one line at the bottom. The line of
 questions waiting over a day has 这些都不用回答了 (DISMISS, the owner's only; its value names the topics it lists):
@@ -46,7 +46,7 @@ from pathlib import Path
 from covey.core.process_env import env_flag
 from covey.app.panels import owner_ledger
 from covey.app.card_lanes import after_ack
-from covey.app.panels.pins import GROUPS, PinnedTopics, dismiss, kept, last_click, record_path, taken_off, undismiss
+from covey.app.panels.pins import GROUPS, PinnedTopics, dismiss, kept, laid, last_click, record_path, taken_off, undismiss
 from covey.app.topic_links import link_for
 from covey.cards.overview import DISMISS, DISMISS_MAX, UNDO, clock, lists, overview_card, retired_card
 from covey.core.card_sequence import CardHandle, file_card, reserve
@@ -87,10 +87,10 @@ def board_row_tone(row, unseen) -> str:
 
 
 def dismissable():
-    """Whether the cards draw 这些都不用回答了 and their 不管了 click takes effect (``Overview.claim``): 手上的事 and the pinned
-    board both on. What was taken off is left out by every reader either way (app/panels/pins.py PinnedTopics.look); the
+    """Whether the cards draw 这些都不用回答了 and their 不管了 click takes effect (``Overview.claim``): 手上的事 on, and with it
+    the pinned board. What was taken off is left out by every reader either way (app/panels/pins.py PinnedTopics.look); the
     page's 不管了 and the butler's take a topic off without the board too."""
-    return Overview.enabled() and PinnedTopics.enabled()
+    return Overview.enabled()
 
 
 def waiting_count(state, chat, now, *, proposals=False) -> int:
@@ -202,7 +202,7 @@ class Overview:
 
     def view(self, ctx, chat, now):
         state = ctx.state_dir
-        board = self.pins.enabled()
+        board = laid()
         # The indexes read once (core/board_read.py), and judged as the board judges them (PinnedTopics.look: with the
         # board on, its record's rules and results, else its rules' defaults; its topics taken off either way). The butler
         #  (app/butler/butler.py) talks at the chat's top level: not listed; what it asks the owner waits under 等你 all the

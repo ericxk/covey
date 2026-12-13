@@ -65,6 +65,33 @@ class PoolSettingsTest(unittest.TestCase):
         self.assertIsNone(rules.rule_for(WorkerFailover(enabled=True, rules=(TO_CODEX,)), "codex", "codex-model"))
 
 
+class AcpPoolTest(unittest.TestCase):
+    """An ACP agent that fronts several upstreams (the covey-maso plugin: maso/gemini-*, maso/gpt-*, maso/claude-*) has a pool per
+    model family behind it: a rule from one family to another may move a topic, one within a family is still refused."""
+
+    def setUp(self):
+        from covey.core import acp_agents
+        acp_agents.configure({"maso": {"display": "MASO", "command": ["/absolute/maso-acp"]}})
+        self.addCleanup(acp_agents.configure, {})
+        self.state = self.enterContext(tempfile.TemporaryDirectory())
+
+    def key(self, model):
+        from covey.core import scheduler_failover
+        return scheduler_failover.pool_identity(self.state, "acp", model)["key"]
+
+    def test_each_model_family_behind_the_agent_is_a_pool_of_its_own(self):
+        self.assertEqual(self.key("maso/gemini-4-neon"), "acp:provider:maso:gemini")
+        self.assertNotEqual(self.key("maso/gemini-4-neon"), self.key("maso/gpt-6-astra"))
+        self.assertNotEqual(self.key("maso/claude-opus-5-5"), self.key("maso/claude-sonnet-5-5"))
+        self.assertEqual(self.key("maso/gemini-4-neon"), self.key("maso/gemini-4-flash"))
+        record = {"key": "job-1", "status": "failed", "backend": "acp", "model": "maso/gemini-4-neon",
+                  "failure_code": "server_fault", "auto_fault": 1}
+        self.assertEqual(rules.decide(self.state, record, WorkerRoute("acp", "maso/gpt-6-astra", "low"), now=1_700_000_000),
+                         (True, "repeated_server_fault"))
+        self.assertEqual(rules.decide(self.state, record, WorkerRoute("acp", "maso/gemini-4-flash", "low"), now=1_700_000_000),
+                         (False, "same_pool_backup"))
+
+
 class WorkerFailoverCase(UnifiedCase):
     def setUp(self):
         super().setUp()

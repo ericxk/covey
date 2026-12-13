@@ -52,19 +52,17 @@ def ids(needs):
 
 class ManifestTests(unittest.TestCase):
     def test_switches_add_their_needs(self):
-        unset = ids(manifest.required({}))  # The pinned topics and the board are on unless set to 0.
-        self.assertIn("event:im.message.message_read_v1", unset)
-        self.assertIn("scope:im:message.pins:read", unset)
+        # The read receipts and the pins are every deployment's: no switch, not even a retired one at 0, leaves them out.
         bare = ids(manifest.required({"COVEY_PINNED_TOPICS": "0", "COVEY_PINNED_OVERVIEW": "0"}))
+        self.assertIn("event:im.message.message_read_v1", bare)
+        self.assertIn("scope:im:message.pins:read", bare)
         self.assertIn("callback:card.action.trigger", bare)
         self.assertIn("event:im.message.receive_v1", bare)
         # Slash commands replace the legacy bottom custom menu by default: no console menu required.
         self.assertNotIn("event:application.bot.menu_v6", bare)
         self.assertNotIn("menu_enable:menu", bare)
         self.assertNotIn("menu:weekly_usage", bare)
-        self.assertNotIn("event:im.message.message_read_v1", bare)
         self.assertNotIn("menu:digest_board", bare)
-        self.assertNotIn("scope:im:message.pins:read", bare)
         on = manifest.required(SWITCHES)
         self.assertIn("event:im.message.message_read_v1", ids(on))
         self.assertIn("scope:im:message.pins:write_only", ids(on))

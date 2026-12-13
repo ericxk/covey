@@ -1,4 +1,4 @@
-"""记忆自己长, a turn at a time (COVEY_MEMORY_LEARN, on unset; app/memory/memory_learn.py, app/memory/memory_turn.py, core/memory.py drafts and
+"""记忆自己长, a turn at a time (on with the memory; app/memory/memory_learn.py, app/memory/memory_turn.py, core/memory.py drafts and
 ``seen``, core/memory_usage.py): the owner's own words of an ended turn read by the Bridge and written as 你说的 where they
 belong, the lines a turn used noted, the candidates carried as 它总结的, the block's lookup line, and that with the switch off
 everything is as it was."""
@@ -24,7 +24,7 @@ from covey.core.jobs import BridgeReplyJob as ReplyJob
 from covey.core.jobs import find_job_record
 from covey.core.state import write_json
 
-ON = {memory.ENV: "1", memory.LEARN_ENV: "1", projects.ENV: "1", projects.MEMORY_ENV: "1"}
+ON = {memory.ENV: "1", projects.ENV: "1", projects.MEMORY_ENV: "1"}
 OWNER, DM = "ou_owner", "oc_dm"
 PID, CHAT = "a1b2c3d4e5f6", "oc_owner_dm"
 NOW = 1_800_000_000.0
@@ -143,26 +143,20 @@ class SwitchTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"LARK_BRIDGE_MEMORY": "1"}, clear=True):
             self.assertTrue(memory.enabled())
 
-    def test_learning_is_on_unset_off_at_0_or_off_and_off_with_the_memory_off(self):
-        # T908 M6, the owner's call: 记忆自己长 on for every deployment, written as the T813 switches are (core/switches.py
-        # DEFAULTS): unset, empty or any other value is on, 0/off/false/no in any case off; never without the memory.
+    def test_learning_follows_the_memory_and_its_retired_switch_turns_nothing_off(self):
+        # 记忆自己长 is on wherever the memory is, the same for every deployment: COVEY_MEMORY_LEARN is retired (core/switches.py
+        # RETIRED_MANIFEST_ENV), so an old manifest's 0 no longer turns it off for one deployment alone.
         self.assertTrue(memory.learning({}))
         self.assertTrue(memory.learning({"COVEY_MEMORY": "1"}))
-        for value in ("1", "", "yes", "on"):
-            with self.subTest(value=value):
-                self.assertTrue(memory.learning({memory.LEARN_ENV: value}))
-        for value in ("0", "off", "OFF", "false", "no", " 0 "):
-            with self.subTest(value=value):
-                self.assertFalse(memory.learning({memory.LEARN_ENV: value}))
-                self.assertFalse(memory.learning({"LARK_BRIDGE_MEMORY_LEARN": value}))
-        for off in ({"COVEY_MEMORY": "0"}, {"COVEY_MEMORY": "off"}, {"LARK_BRIDGE_MEMORY": "0"},
-                    {"COVEY_MEMORY": "0", memory.LEARN_ENV: "1"}):
+        for name in ("COVEY_MEMORY_LEARN", "LARK_BRIDGE_MEMORY_LEARN"):
+            for value in ("0", "off", "no"):
+                with self.subTest(name=name, value=value):
+                    self.assertTrue(memory.learning({name: value}))
+        for off in ({"COVEY_MEMORY": "0"}, {"COVEY_MEMORY": "off"}, {"LARK_BRIDGE_MEMORY": "0"}):
             with self.subTest(memory_off=off):
                 self.assertFalse(memory.learning(off))
-        with mock.patch.dict(os.environ, {}, clear=True):
-            self.assertTrue(memory.learning())  # The process's environment, unset.
-        with mock.patch.dict(os.environ, {memory.LEARN_ENV: "0"}, clear=True):
-            self.assertFalse(memory.learning())
+        with mock.patch.dict(os.environ, {"LARK_BRIDGE_MEMORY_LEARN": "0"}, clear=True):
+            self.assertTrue(memory.learning())  # The process's environment, as an old manifest leaves it.
 
 
 class OwnerWordsTest(Case):
@@ -178,7 +172,7 @@ class OwnerWordsTest(Case):
         self.assertEqual(memory_turn.owner_words({"user_text": "以后都这样"}), "以后都这样")
 
     def test_the_old_paths_trigger_and_quote_check_take_his_words_alone(self):
-        self.env(**{memory.LEARN_ENV: "0"})
+        self.enterContext(mock.patch.object(memory, "learning", return_value=False))  # As with the memory off.
         said = "用户补充回答：\n底部菜单要不要再加一个按钮？\n不加"
         job = self.turn(said, key="answer-0123456789abcdef",
                         checkpoint={"memory": [{"quote": "要不要再加一个按钮", "text": "不要再加按钮"}]})
@@ -488,7 +482,7 @@ class LeadAndQuestionTest(Case):
         self.assertNotIn(project_lead.LEAD_REMEMBER, before)
         self.lead()
         self.assertIn(project_lead.LEAD_REMEMBER, project_lead.rules_of(self.ctx, self.turn()))
-        self.env(**{memory.LEARN_ENV: "0"})
+        self.enterContext(mock.patch.object(memory, "learning", return_value=False))  # As with the memory off.
         self.assertIn(project_lead.OWNER_REMEMBER, project_lead.rules_of(self.ctx, self.turn()))
 
     def question(self, token="0123456789abcdef", text="是否删掉记忆中这一部分？"):
@@ -558,8 +552,8 @@ class AfterTurnTest(Case):
         self.assertEqual(len(started), 1)
         self.assertEqual(find_job_record(self.state, job.message_id)["memory_learned"]["state"], "asked")
 
-    def test_off_without_the_switch(self):
-        self.env(**{memory.LEARN_ENV: "0"})
+    def test_off_with_the_memory_off(self):
+        self.enterContext(mock.patch.object(memory, "learning", return_value=False))  # As with the memory off.
         job = self.turn(memory_ids=[{"n": "M12", "ref": "principle:p1", "scope": "global", "by": "owner"}],
                         final_text="照 M12 做了")
         with mock.patch.object(memory_learn, "start") as start:
@@ -610,7 +604,7 @@ class TurnBlockTest(Case):
         memstore.add(self.state, kind="rule", scope="global", text="用中文回复")
         on = memory_turn.block(self.ctx, self.job(), owner_turn=lambda: True)
         memory_turn._plans.clear()
-        self.env(**{memory.LEARN_ENV: "0"})
+        self.enterContext(mock.patch.object(memory, "learning", return_value=False))  # As with the memory off.
         self.assertEqual(memory_turn.block(self.ctx, self.job(), owner_turn=lambda: True), on)
         self.assertTrue(memory_turn.fix_rule(self.ctx, ReplyJob(job_id=2, user_text="以后都这样", chat_id=DM, message_id="om2",
                                                                 timeout=0, sender_id=OWNER, topic_id="t1"), lambda: True))

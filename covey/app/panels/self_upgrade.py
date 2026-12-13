@@ -321,8 +321,7 @@ def clean_status(found) -> dict:
         cleaned["ext_count"] = ext_count
     if web_count is not None:
         cleaned["web_count"] = web_count
-    if blockers:
-        cleaned["blockers"] = blockers
+    cleaned["blockers"] = blockers  # Always written, [] too: a check that finds none clears the last check's.
     return cleaned
 
 
@@ -602,7 +601,8 @@ class SelfUpgrade:
                 error = (f"检查超过 {STATUS_SECONDS} 秒没结束（常见原因：未配免密 SSH 或仓库级局部代理导致拉取卡住）")
             except OSError as exc:
                 found, error = {}, f"检查没能运行：{type(exc).__name__}"
-            status = {**kept, **clean_status(found)} if found else dict(kept)
+            # An answer replaces the last one whole (a blocker or count it leaves out must not outlive it); a failed check keeps it.
+            status = clean_status(found) if found else dict(kept)
             clipped_error = upgrader.sanitize_git_text(error, 300) if error else ""
             status.update(checked_at=self.clock(), error=clipped_error)
             write(self.status_path, status)

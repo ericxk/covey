@@ -515,9 +515,8 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_DISPATCH_CARD`（旧名 COVEY_MAIN_DISPATCH_CARD、LARK_BRIDGE_MAIN_DISPATCH_CARD） | `app/project/dispatch_cards.py` | 内部过渡（默认开，仅供历史单测隔离，不推荐手设） | 是：内部过渡 |
 | `COVEY_GROUP_CONTEXT` | `app/panels/group_context.py` | 内部过渡（默认开，仅供历史单测隔离，不推荐手设） | 是：内部过渡 |
 | `COVEY_KNOWLEDGE` | `core/knowledge.py` | 内部过渡（默认开，仅供历史单测隔离，不推荐手设） | 是：内部过渡 |
-| `COVEY_MEMORY`、`COVEY_MEMORY_LEARN` | `core/memory.py` | 内部过渡（默认开，仅供历史单测隔离，不推荐手设） | 是：内部过渡 |
+| `COVEY_MEMORY` | `core/memory.py` | 内部过渡（默认开，仅供历史单测隔离，不推荐手设） | 是：内部过渡 |
 | `COVEY_PINNED_OVERVIEW` | `app/panels/overview.py`、`app/panels/pins.py`、`app/prompts.py` | 内部过渡（默认开，仅供历史单测隔离，不推荐手设） | 是：内部过渡 |
-| `COVEY_PINNED_TOPICS` | `core/topic_seen.py` | 内部过渡（默认开，仅供历史单测隔离，不推荐手设） | 是：内部过渡 |
 | `COVEY_PROJECTS` | `core/projects.py`、`core/butler.py`、`core/butler_tool_specs.py` | 内部过渡（默认开，仅供历史单测隔离，不推荐手设） | 是：内部过渡 |
 | `COVEY_PROJECT_ASK`、`COVEY_PROJECT_MEMORY` | `core/projects.py` | 内部过渡（默认开，仅供历史单测隔离，不推荐手设） | 是：内部过渡 |
 | `COVEY_PROJECT_AUTOWAKE` | `core/projects.py`、`core/butler.py`、`core/butler_tool_specs.py` | 内部过渡（默认开，仅供历史单测隔离，不推荐手设） | 是：内部过渡 |
@@ -589,4 +588,4 @@ Bridge 的参数：默认 Harness（Codex）和 Bridge 自己的写在服务命�
 
 已下架的 Harness 和供应商、不再读取的变量和参数、旧菜单键、旧卡片和旧安装方式现在会怎样，见[已下线的功能与旧配置](legacy.md)。只升级老部署时才用得到。
 
-历史清单中保留的已退役功能开关与内部调参变量升级后一律静默忽略、不会阻塞启动；如需清理旧清单，可运行 `covey_service.py prune-env --state-dir "$STATE_DIR" --dry-run` 预览后再 `--apply`。早期版本起不再读的开关同样兼容忽略：`COVEY_REVIEW`、`COVEY_TURN_EXPORT`、`COVEY_HARNESS_PROBE`、`COVEY_JUDGE_GATEWAY`、`COVEY_BOARD`、`COVEY_PROJECT_STYLE_KEEP`，各自说明见[已下线的功能](legacy.md#已下线的功能)。
+历史清单中保留的已退役功能开关与内部调参变量升级后一律静默忽略、不会阻塞启动；如需清理旧清单，可运行 `covey_service.py prune-env --state-dir "$STATE_DIR" --dry-run` 预览后再 `--apply`。早期版本起不再读的开关同样兼容忽略：`COVEY_REVIEW`、`COVEY_TURN_EXPORT`、`COVEY_HARNESS_PROBE`、`COVEY_JUDGE_GATEWAY`、`COVEY_BOARD`、`COVEY_GROUP_MEMBERS`、`COVEY_PROJECT_STYLE_KEEP`、`COVEY_MEMORY_LEARN`、`COVEY_PINNED_TOPICS`，各自说明见[已下线的功能](legacy.md#已下线的功能)。清单里还留着已下线的变量时，Bridge 启动日志每个记一行 `env <名字>=<值> is retired`，`bin/covey_doctor.py` 在这个服务下列出它们（`retired_env`，只提示，不算故障，部署预检也不因它们停下），下一步就是上面的 `prune-env`。

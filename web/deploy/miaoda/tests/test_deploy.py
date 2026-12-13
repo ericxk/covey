@@ -11,10 +11,12 @@ import io
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -35,7 +37,9 @@ def ran_by_name(sql_calls: list, skip: int = 0) -> dict:
 
 class DeployTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="covey-deploy-test-"))
+        # 假的 lark-cli 要能直接执行：scripts/test_map.py 把 TMPDIR 放在 noexec 的 /dev/shm，可执行的临时目录记在
+        # BRIDGE_TEST_EXEC_TMPDIR。执行不了时 PATH 会落到机器上真的 lark-cli、真往外发请求，所以先核对再开跑。
+        self.tmp = Path(tempfile.mkdtemp(prefix="covey-deploy-test-", dir=os.environ.get("BRIDGE_TEST_EXEC_TMPDIR") or None))
         self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)])
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
@@ -45,11 +49,18 @@ class DeployTest(unittest.TestCase):
         npm = bin_dir / "npm"  # 部署前会看 npm 的大版本（npm 12 起妙搭的初始化拉不了模板）
         npm.write_text("#!/bin/sh\necho \"${FAKE_NPM_VERSION:-10.9.0}\"\n")
         npm.chmod(0o755)
+        if shutil.which("lark-cli", path=str(bin_dir)) != str(wrapper):
+            self.fail(f"{bin_dir} 里的假 lark-cli 不能执行（临时目录在 noexec 挂载上？）：把 BRIDGE_TEST_EXEC_TMPDIR 指到可执行的目录再跑，"
+                      "免得调到真的 lark-cli")
         self.out = self.tmp / "out"
-        self.env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_LARK_STATE": str(self.tmp / "fake.json"), "FAKE_OWNER": OWNER}
+        # 部署会往临时应用仓库提交 web/ 的代码；开发机上开着的 Covey 提交检查（COVEY_REPO_GUARD，旧名 LARK_BRIDGE_REPO_GUARD）
+        # 管的是自己的仓库，这里关掉，免得被界面代码里的原话拦下。
+        self.env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_LARK_STATE": str(self.tmp / "fake.json"), "FAKE_OWNER": OWNER,
+                    "COVEY_REPO_GUARD": "0"}
         self.saved_env = {k: os.environ.get(k) for k in ("PATH", "FAKE_LARK_STATE", "FAKE_OWNER", "FAKE_FAIL", "FAKE_RELEASE",
                                                          "FAKE_MULTIENV", "FAKE_NPM_VERSION", "FAKE_OLD_CLI", "FAKE_GIT_URL", "FAKE_APP_TYPE",
-                                                         "FAKE_TABLES", "FAKE_KEYS_INFOS", "FAKE_PUBLISHING", "FAKE_PUBLISHING_ID", "FAKE_PENDING_ID")}
+                                                         "FAKE_TABLES", "FAKE_KEYS_INFOS", "FAKE_PUBLISHING", "FAKE_PUBLISHING_ID", "FAKE_PENDING_ID",
+                                                         "COVEY_REPO_GUARD")}
         os.environ.update(self.env)
         for k in ("FAKE_FAIL", "FAKE_RELEASE", "FAKE_MULTIENV", "FAKE_NPM_VERSION", "FAKE_OLD_CLI", "FAKE_GIT_URL", "FAKE_APP_TYPE",
                   "FAKE_TABLES", "FAKE_KEYS_INFOS", "FAKE_PUBLISHING", "FAKE_PUBLISHING_ID", "FAKE_PENDING_ID"):
@@ -700,7 +711,6 @@ class DeployTest(unittest.TestCase):
 
     def test_step_schema_runs_pending_migrations_and_reapply_directly(self):
         """直接驱动 step_schema 验证已有应用按序补迁移、重跑幂等跳过、--reapply-schema 生效与全表接管不跳过迁移。"""
-        import types
         os.environ["FAKE_MULTIENV"] = "1"
         self.out.mkdir(parents=True, exist_ok=True)
         args = types.SimpleNamespace(dry_run=False, yes=True, profile=None, reapply_schema=False)
@@ -756,6 +766,32 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(len(self.fake()["sql_calls"]), len(deploy.migration_files()))
         self.assertTrue(ctx2.state["schema"])
         self.assertEqual(ctx2.state["migrations_applied"], [p.name for p in deploy.migration_files()])
+
+    def test_an_old_app_without_the_schema_mark_gets_its_later_tables_from_the_migrations(self):
+        """进度文件没有 schema 标记的老应用：库里是迁移之前就有的表、还没有话题索引（topic_catalog）这些后加的表。
+        不当成“不像新应用”拦下，按序跑完迁移把后加的表补上，再核对全部表都在才记 schema。"""
+        os.environ["FAKE_TABLES"] = ",".join(t for t in deploy.TABLES if t != "topic_catalog")
+        ctx = deploy.Ctx(args=types.SimpleNamespace(dry_run=False, yes=True, profile=None, reapply_schema=False),
+                         out_dir=self.out, state_path=self.out / "miaoda-deploy.json", state={"app_id": "app_demo01"})
+        self.out.mkdir(parents=True, exist_ok=True)
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            deploy.step_schema(ctx, "100000000042")
+        self.assertTrue(set(deploy.TABLES) <= set(self.fake()["tables"]))
+        self.assertTrue(ctx.state["schema"])
+        self.assertEqual(ctx.state["migrations_applied"], [p.name for p in deploy.migration_files()])
+        self.assertIn(f"{len(deploy.TABLES)} 张表齐了", said.getvalue())
+
+    def test_tables_still_missing_after_the_migrations_stop_without_the_schema_mark(self):
+        """迁移跑了、库里还是缺后加的表：停下说缺哪张，不记 schema，下次部署再核对。"""
+        os.environ["FAKE_TABLES"] = ",".join(t for t in deploy.TABLES if t != "topic_catalog")
+        os.environ["FAKE_FAIL"] = "no_create"
+        ctx = deploy.Ctx(args=types.SimpleNamespace(dry_run=False, yes=True, profile=None, reapply_schema=False),
+                         out_dir=self.out, state_path=self.out / "miaoda-deploy.json", state={"app_id": "app_demo01"})
+        self.out.mkdir(parents=True, exist_ok=True)
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(deploy.StepFailed, "还缺表（topic_catalog）"):
+            deploy.step_schema(ctx, "100000000042")
+        self.assertNotIn("schema", ctx.state)
 
     def test_existing_app_with_all_tables_still_runs_migrations_when_state_has_no_schema_flag(self):
         os.environ["FAKE_MULTIENV"] = "1"

@@ -274,6 +274,9 @@ class UpgradeTests(Case):
         self.assertEqual(release_of(["/usr/bin/python3", "-B", "/absolute/covey/bin/covey_bridge.py"], data), "")
         self.assertEqual(release_of(["/usr/bin/python3"], data), "")
         self.assertEqual(release_of(None, data), "")
+        # The boot config's command: led by /usr/bin/env and a variable, its entry script is still found.
+        self.assertEqual(release_of(["/usr/bin/env", "COVEY_LOCK_ROOT=/absolute/locks", "/usr/bin/python3", "-B", str(entry), "run"],
+                                    data), "aaaaaaaa-bbbbbbbb")
 
     def test_the_terminal_says_each_case(self):
         def said(check=None, auto=None, release="r2"):
@@ -461,6 +464,50 @@ class DiagnoseTests(Case):
         self.assertEqual(b["status"], "degraded")
         with mock.patch.object(doctor_baseline, "instances", side_effect=OSError("disk")):
             self.assertNotIn("instances", diagnose())  # A check that cannot be made is left out.
+
+    def test_a_manager_or_boot_config_on_an_older_release_than_the_bridge_is_said(self):
+        """A deploy replaces the Bridge alone: the Manager it found keeps running (two colleagues' ran days behind, without the
+        常驻浏览器 of the newer one), and a boot config written before starts that one again after a reboot. The doctor reads
+        the Manager's release from its command line and the boot config's from its command, and says each that is behind."""
+        import subprocess
+        from covey.service.manager import process_identity, register, save
+        data = self.root / "data"
+        root = data / "bridge-services"
+        state = data / "s"
+        state.mkdir(parents=True)
+
+        def entry(release, name):
+            path = data / "releases" / release / "bin" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("import time\ntime.sleep(60)\n")
+            return path
+        bridge, old_manager, new_manager = entry("newrel01", "covey_bridge.py"), entry("oldrel01", "covey_service.py"), \
+            entry("newrel01", "covey_service.py")
+        manifest = register(root, state, [sys.executable, "-B", str(bridge), "--state-dir", str(state)], workdir=self.root,
+                            profile="a", environment={})
+        identity = process_identity(os.getpid())
+        save(root / "status" / (service_key(state) + ".json"), {"process": identity, "generation": manifest["generation"]})
+        boot = self.root / "boot.json"
+        (root / "boot-installation.json").write_text(json.dumps({"mode": "pid1-hook", "config": str(boot)}))
+
+        def diagnose(manager_entry, boot_entry):
+            boot.write_text(json.dumps({"enabled": True, "command": ["/usr/bin/env", "COVEY_LOCK_ROOT=/absolute/locks",
+                                                                     sys.executable, "-B", str(boot_entry), "--root", str(root), "run"]}))
+            child = subprocess.Popen([sys.executable, "-B", str(manager_entry), "--root", str(root), "run"])
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+            with mock.patch.object(doctor, "manager_health", return_value={"process": process_identity(child.pid), "lag": 0}), \
+                    mock.patch.object(doctor, "query", return_value={"process": identity, "status": "ready"}):
+                return doctor.diagnose(root, check_events=False)
+        found = diagnose(old_manager, old_manager)
+        self.assertEqual(found["release_lag"], {"bridges": ["newrel01"], "home": str(data), "manager": "oldrel01", "boot": "oldrel01",
+                                                "boot_mode": "pid1-hook"})
+        self.assertEqual(found["services"][0]["status"], "ready")  # Said, never degraded.
+        text = "\n".join(doctor_words.lines(found, root=str(root)))
+        self.assertIn("! 开机自启的配置还指向旧版本 oldrel01（机器人已是 newrel01）", text)
+        self.assertIn(f"python3 -B {data}/releases/newrel01/bin/covey_service_install.py --root {root} --mode pid1-hook", text)
+        self.assertIn("! 服务管理器还在跑旧版本 oldrel01（机器人已是 newrel01）", text)
+        self.assertNotIn("release_lag", diagnose(new_manager, new_manager))
 
     def test_the_data_home_of_a_manifest(self):
         self.assertEqual(doctor.data_home_of({"environment": {"LARK_BRIDGE_DATA_HOME": "/absolute/d"}}, Path("/x/bridge-services")),

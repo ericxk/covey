@@ -21,7 +21,7 @@ from covey.core.workspaces import config_path
 
 class StateCase(TestCase):
     def setUp(self):
-        self.enterContext(mock.patch.dict(os.environ, {"COVEY_MEMORY": "1", "COVEY_KNOWLEDGE": "1", "COVEY_MEMORY_LEARN": "0"}))
+        self.enterContext(mock.patch.dict(os.environ, {"COVEY_MEMORY": "1", "COVEY_KNOWLEDGE": "1"}))
         self.state = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for name in ("project", "docs"):
             (self.state / name).mkdir()
@@ -42,7 +42,7 @@ class ViewTests(StateCase):
         principles.save(self.state, principles.WORKSPACE, "这个仓库的提交说明写英文", workspace="docs")
         k, _ = knowledge.save(self.state, knowledge.OWNER, "decision", "周报每周一早上发", why="用户定的")
         data = web_memory.view(self.state)
-        self.assertEqual((data["on"], data["knowledge"], data["learn"], data["default"]), (True, True, False, "project"))
+        self.assertEqual((data["on"], data["knowledge"], data["learn"], data["default"]), (True, True, True, "project"))
         self.assertEqual(data["workspaces"], ["project", "docs"])
         self.assertEqual(data["limits"][memory.GLOBAL], memory.LIMITS[memory.GLOBAL])
         self.assertEqual([g["title"] for g in data["groups"]], ["全局", "工作区 docs"])  # project has no entries: not a group.

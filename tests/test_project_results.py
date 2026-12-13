@@ -93,7 +93,7 @@ class Case(unittest.TestCase):
         self.state = Path(state_dir(self))
         self.addCleanup(core_butler.configure_state, core_butler.configure_state(self.state))
         env = {name: value for name, value in os.environ.items() if not name.startswith(("COVEY_", "LARK_BRIDGE_"))}
-        enter_context(self, mock.patch.dict(os.environ, {**env, **UNSET_OFF, projects.ENV: "1", "COVEY_PINNED_TOPICS": "1",
+        enter_context(self, mock.patch.dict(os.environ, {**env, **UNSET_OFF, projects.ENV: "1",
                                                           "COVEY_PINNED_OVERVIEW": "1"}, clear=True))
         self.now = now = time.time()
         projects.create(self.state, {**projects.new_record(chat_id=CHAT, name="推理服务", project_id=PID), "threads": [T1, T2]})

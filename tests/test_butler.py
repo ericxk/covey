@@ -1297,20 +1297,18 @@ class TurnTest(ButlerUnifiedCase):
 
     def test_a_topic_taken_off_the_board_is_not_in_the_snapshot(self):
         from covey.app.panels import pins
-        from covey.core.topic_seen import PINNED_TOPICS_ENV
         self.other_topic('a' * 32, 'running', card_message_id='om_card_a')
         self.other_topic('b' * 32, 'running', number=8, card_message_id='om_card_b')
         pins.dismiss(self.state, CHAT, ['a' * 32], time.time())
         self.send('om_1')
-        with mock.patch.dict(os.environ, {PINNED_TOPICS_ENV: '1', pins.OVERVIEW_ENV: '1'}):  # The board laid.
+        with mock.patch.dict(os.environ, {pins.OVERVIEW_ENV: '1'}):  # The board laid.
             groups = session.snapshot_groups(self.ctx, CHAT, time.time())
             _, prompt = self.turn(self.job_of('om_1'))
         self.assertEqual(list(groups['running']), ['b' * 32])
         self.assertNotIn('T7', prompt)
         self.assertIn('T8 topic 8', prompt)
-        for off in ({PINNED_TOPICS_ENV: '0'}, {PINNED_TOPICS_ENV: '1', pins.OVERVIEW_ENV: '0'}):
-            with self.subTest(off), mock.patch.dict(os.environ, off):  # The board off: what was taken off stays off.
-                self.assertEqual(set(session.snapshot_groups(self.ctx, CHAT, time.time())['running']), {'b' * 32})
+        with mock.patch.dict(os.environ, {pins.OVERVIEW_ENV: '0'}):  # The board off: what was taken off stays off.
+            self.assertEqual(set(session.snapshot_groups(self.ctx, CHAT, time.time())['running']), {'b' * 32})
 
     def test_a_running_topic_says_which_step_and_for_how_long(self):
         now = time.time()

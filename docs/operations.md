@@ -42,7 +42,7 @@ SERVICE_ROOT="$(python3 -B bin/covey_paths.py service-root)"
       │   ├─ im.message.receive_v1          收消息
       │   ├─ card.action.trigger            卡片点击
       │   ├─ application.bot.menu_v6        机器人菜单（可选订阅）
-      │   └─ im.message.message_read_v1     已读（COVEY_PINNED_TOPICS 没关时）
+      │   └─ im.message.message_read_v1     已读
       ├─ 后台线程：scheduler、cards、menu、maintenance、connections、availability、outbox、policy，
       │   加上打开了的功能各自的后台线程（proxy、overview、digest、main-tools、app-setup 等）
       └─ 任务进程：bin/covey_runner.py，每个任务一个，在自己的会话里运行

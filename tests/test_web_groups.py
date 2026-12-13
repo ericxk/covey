@@ -135,8 +135,7 @@ class ShownTest(GroupCase):
 
     def test_a_groups_result_not_seen_is_one_with_the_board_on(self):
         """A group keeps no board record: its finished topic not seen yet is a result (有结果) whatever the private chat's says."""
-        from covey.core import topic_seen
-        with mock.patch.dict(os.environ, {topic_seen.PINNED_TOPICS_ENV: "1", "COVEY_PINNED_OVERVIEW": "1"}):
+        with mock.patch.dict(os.environ, {"COVEY_PINNED_OVERVIEW": "1"}):
             write_json(self.state / "pinned-topics.json", {"chat_id": CHAT, "since": time.time(), "results": {}})
             self.group_topic(MTOPIC, 13, sender=MEMBER)
             write_job(self.state, f"k-{MTOPIC[:4]}", finished_at=time.time() - 60,
@@ -298,10 +297,9 @@ class OpsTest(GroupCase):
         self.assertEqual([token for _, token, _, _ in self.app.answers], ["tokg00000013"])
 
     def test_dismiss_is_kept_in_the_groups_record_never_the_private_chats_board(self):
-        from covey.core import topic_seen
         board = {"chat_id": CHAT, "since": T0 - 86400, "dismissed": {TOPIC: {"group": "result", "at": T0}}}
         write_json(self.state / "pinned-topics.json", board)
-        with mock.patch.dict(os.environ, {topic_seen.PINNED_TOPICS_ENV: "1", "COVEY_PINNED_OVERVIEW": "1"}):
+        with mock.patch.dict(os.environ, {"COVEY_PINNED_OVERVIEW": "1"}):
             self.group_topic(status="failed")
             self.web.op("dismiss", 1, "op-d", GTOPIC)
             self.sync.inbox_once()
@@ -316,8 +314,7 @@ class OpsTest(GroupCase):
             self.assertEqual(self.topic_item(GTOPIC).get("board"), "")  # Off 要你处理 on the page, as the chat's 不管了 takes one off.
 
     def test_without_dismiss_the_groups_stopped_topic_asks(self):
-        from covey.core import topic_seen
-        with mock.patch.dict(os.environ, {topic_seen.PINNED_TOPICS_ENV: "1", "COVEY_PINNED_OVERVIEW": "1"}):
+        with mock.patch.dict(os.environ, {"COVEY_PINNED_OVERVIEW": "1"}):
             self.group_topic(status="failed")
             self.assertEqual(self.topic_item(GTOPIC).get("board"), "stopped")
 

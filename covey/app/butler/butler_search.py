@@ -116,20 +116,25 @@ def clue(raw) -> Clue:
     return Clue(given, "keyword", given.lower())
 
 
-def clues_of(args):
+def clues_of(args) -> tuple[list, list]:
+    """(the clues searched, the words left out): the first MAX_CLUES different ones are searched and the rest only said back, so a
+    model that gives six (Codex does) gets an answer instead of an error that costs it the turn. ValueError for none."""
     raw = args.get("clues")
     raw = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []
-    found = []
+    found, left = [], []
     for item in raw:
-        if isinstance(item, str) and item.strip():
-            one = clue(item)
+        text = item.strip() if isinstance(item, str) else ""
+        if not text:
+            continue
+        if len(found) < MAX_CLUES:
+            one = clue(text)
             if one not in found:
                 found.append(one)
+        elif text not in left and text not in {one.given for one in found}:
+            left.append(text)
     if not found:
         raise ValueError("clues 要给 1 到 5 条线索：飞书链接或 token、文件路径、关键词")
-    if len(found) > MAX_CLUES:
-        raise ValueError(f"线索最多 {MAX_CLUES} 条")
-    return found
+    return found, left
 
 
 def checkpoint_of(record) -> dict:
@@ -289,7 +294,7 @@ def topics_search(env, request):
         return reply(False, "还不知道用户的私聊，没有话题可搜。")
     from covey.app.butler import butler_topics
 
-    clues = clues_of(request.args)
+    clues, left = clues_of(request.args)
     limit = request.args.get("limit") if type(request.args.get("limit")) is int else LIMIT
     limit = max(1, min(MAX_LIMIT, limit))
     include_leads = not butler_topics.lead_of(env, request)
@@ -297,6 +302,9 @@ def topics_search(env, request):
     many = len(clues) > 1
     heads = [f"{f'[{i + 1}] ' if many else ''}线索 {KIND_NAMES[one.kind]} "
              f"{one.needle if one.kind != 'keyword' else one.given}：{counts[i]} 轮" for i, one in enumerate(clues)]
+    if left:
+        shown_left = "、".join(left[:MAX_CLUES]) + (f" 等 {len(left)} 条" if len(left) > MAX_CLUES else "")
+        heads.insert(0, f"线索一次最多 {MAX_CLUES} 条，只按前 {MAX_CLUES} 条搜了，没用上：{shown_left}（要搜它们再调一次）")
     if missing:
         heads.append(f"已按月归档的老轮次这次没搜：{missing}")
     if not hits:

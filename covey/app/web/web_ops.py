@@ -1082,7 +1082,7 @@ class Ops:
     def dismiss(self, state, chat, row, payload) -> str:
         """不管了 on the page: the topic taken off the board as 不管了 on the 看板 card does it (app/panels/pins.py ``dismiss``, the
         board's record; no job or question changes), so the 看板, 手上的事 and the next push (``board`` "") all leave it. With the
-        board off too (COVEY_PINNED_TOPICS=0): every reader leaves out what the record took off (app/panels/pins.py look)."""
+        board off too (COVEY_PINNED_OVERVIEW=0): every reader leaves out what the record took off (app/panels/pins.py look)."""
         from covey.app.panels.pins import dismiss
         topic = str(row.get("topic_key") or "")
         if not TOPIC_ID.fullmatch(topic):

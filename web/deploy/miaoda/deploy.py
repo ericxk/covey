@@ -632,6 +632,19 @@ def migration_files() -> list[Path]:
     return sorted(MIGRATIONS.glob("*.sql"))
 
 
+def migration_tables() -> set[str]:
+    """迁移脚本建的表（话题索引这类后加的）：老应用缺它们是正常的，按序跑完迁移才齐。"""
+    return {name for path in migration_files()
+            for name in re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", path.read_text(encoding="utf-8"), re.I)}
+
+
+def table_names(ctx: Ctx, app: str) -> set[str]:
+    """应用库里现有的表名。"""
+    listed = data(cli(ctx, "apps", "+db-table-list", "--app-id", app, "--page-size", "100"))
+    return {str(t.get("name") or t.get("table_name") or "") for t in (listed.get("items") or listed.get("tables") or [])
+            if isinstance(t, dict)}
+
+
 def render_migration(path: Path, owner_uid: str) -> str:
     lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.lstrip().startswith("--")]
     raw = "\n".join(lines) + "\n"
@@ -699,15 +712,20 @@ def step_schema(ctx: Ctx, uid: str) -> None:
         return
     sql = render_schema(uid)
     if not ctx.args.dry_run and not ctx.args.reapply_schema:
-        listed = data(cli(ctx, "apps", "+db-table-list", "--app-id", app, "--page-size", "100"))
-        names = {str(t.get("name") or t.get("table_name") or "") for t in (listed.get("items") or listed.get("tables") or []) if isinstance(t, dict)}
+        names = table_names(ctx, app)
         have = [t for t in TABLES if t in names]
-        if len(have) == len(TABLES):
+        # 进度文件没有 schema 标记（丢了或手改过）的老应用：迁移之前就有的表齐了就算已建表，后加的表（话题索引等）交给迁移补，
+        # 补完再核对全部表都在，缺了就停下，不记 schema。
+        if all(t in names for t in TABLES if t not in migration_tables()):
+            ran, migrated = apply_pending_migrations(ctx, uid)
+            after = table_names(ctx, app) if ran else names
+            lacking = [t for t in TABLES if t not in after]
+            if lacking:
+                raise StepFailed(f"迁移跑完库里还缺表（{', '.join(lacking)}）：先去妙搭后台看一眼；确认要按 schema.sql 补齐，加 --reapply-schema。")
             ctx.state["schema"] = True
             ctx.save()
-            ran, migrated = apply_pending_migrations(ctx, uid)
             if ran:
-                say(f"4. 建表：{len(TABLES)} 张表都在，已按序执行 {len(ran)} 个迁移（{', '.join(ran)}）"
+                say(f"4. 建表：原有的表都在，已按序执行 {len(ran)} 个迁移（{', '.join(ran)}），{len(TABLES)} 张表齐了"
                     + ("，已从 dev 发布到 online" if migrated else ""))
             else:
                 say(f"4. 建表：{len(TABLES)} 张表都在且迁移已是最新（要按 schema.sql 重新套一遍策略，加 --reapply-schema）")

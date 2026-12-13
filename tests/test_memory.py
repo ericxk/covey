@@ -324,6 +324,8 @@ class TurnTest(TurnCase):
 
     def test_the_fix_rule_comes_only_with_the_owners_words(self):
         self.env(**ON)
+        # The 辅助模型 set to 不用模型: no learner reads his words after the turn, so the rule is the one path left (learner_reads).
+        self.enterContext(mock.patch.object(memory_turn, "learner_reads", return_value=False))
         runs = self.app().runs
         quiet_job, said = self.job("帮我检查代码"), self.job("以后别再先问我侧重点了")
         self.assertNotIn(MEMORY_FIX_RULE, runs.bridge_rules(self.ctx, quiet_job))
@@ -350,6 +352,7 @@ class TurnTest(TurnCase):
         # T908 M3a: one set of trigger words (core/memory.py CUES), one checkpoint rule; with the memory on the knowledge entries'
         # remember rule is never told (app/memory/knowledge_turn.py remembers), whatever COVEY_KNOWLEDGE says.
         from covey.app.memory import knowledge_turn
+        self.enterContext(mock.patch.object(memory_turn, "learner_reads", return_value=False))  # As with 不用模型.
         for on in ("1", "0"):
             with self.subTest(knowledge=on):
                 self.env(**ON, **{knowledge.ENV: on})

@@ -27,6 +27,8 @@
 | 可用性检查里的真实模型调用（`COVEY_HARNESS_PROBE`） | 不再读这个变量。可用性检查只看本机的命令和登录，不再对 Claude、Codex 各做一次真实调用；`core/harness_probe.py` 的探测留给 `./install` 和 `bin/covey_doctor.py` |
 | 小模型判断走模型网关（`COVEY_JUDGE_GATEWAY`） | 不再读这个变量，走网关的那条路径删了。同时做几件事的分流、整理专项现在都经辅助模型，问它选的 Harness 自己的命令行，见[配置 · 辅助模型](configuration.md#辅助模型) |
 | 菜单「看板」的开关（`COVEY_BOARD`） | 不再读这个变量，菜单「看板」每个部署都有，早晚汇总关了也有（应用菜单和斜杠命令都一直要这一项） |
+| 记忆自己长的开关（`COVEY_MEMORY_LEARN`） | 不再读这个变量：记忆开着就自己长，每个部署一样。以前设成 `0` 的部署升级后也开了；它只在用户自己的一轮、原话有“以后、别再、记住”这类字眼时才读，要管全局的和涉及部署、删除的照旧先进待审核 |
+| 置顶看板与已读回执的开关（`COVEY_PINNED_TOPICS`） | 不再读这个变量：已读回执（`im.message.message_read_v1`）每个部署都收，置顶看板跟着「手上的事」走。以前设成 `0` 的部署升级后也开了，飞书应用要补已读事件和 Pin 权限的，「飞书应用待补」会提示 |
 | 专项汇报风格的开关（`COVEY_PROJECT_STYLE_KEEP`） | 不再是开关，也不读这个变量。负责人用 `project_style` 改过的汇报风格总会记进 `<state>/project-style.json`，新开的专项从它开始 |
 | 我本来想找你的事（巡逻，`COVEY_PATROL` 和它的 10 个 `COVEY_PATROL_*` 数值） | 整块删掉：不再读这些变量，服务清单里留着也照常启动、不报错（部署预检 `dropped_config` 不列它们）；要清掉用 `bin/covey_service.py unset --state-dir <状态目录> COVEY_PATROL`。后台线程、小模型判断、汇总里的“我本来想找你的事”一节、维护里清 `patrol/` 的规则都没有了。状态目录里的 `patrol/` 不再读写，也不再被清理，可以手动删 |
 | 同时做几件事里分流的待命进程（`COVEY_TRACK_JUDGE_WARM`、`COVEY_TRACK_JUDGE_HEDGE`） | 不再读这两个变量，清单里留着也照常启动。以前每条管家消息都先起两个 Claude Code、各用一次真实请求热身，只换来每问快约 1 秒；现在每问现起一个一次性进程，`COVEY_TRACK_JUDGE_MS` 的默认从 3000 放到 6000（Claude Code 冷启动一问约 3.4 秒） |

@@ -4,9 +4,10 @@
 script and ``--json`` get the JSON as before. ``lines(report, ...)``: a title, the conclusion (都正常, or how many parts need a
 look), one row a part (the Manager, each service of the root, its switches, how long Claude Code keeps sessions, what it
 set up that this release no longer uses, its devices, the self-hosted page, 等用户的账 and its 补发, agy's 中途汇报 rule and nudge
-hook, how far it is behind and its daily automatic upgrade, the bots of the root in each other's way, start at boot, each
-Harness's last probe), each fault or warning followed by ``下一步：`` and a command to run, the services' ``todo`` lines under
-``要你补的：`` (only said, no mark and no count), and where the full report is. A row's mark: ``✓`` fine, ``✗`` a fault, ``!`` to know, ``·`` only said.
+hook, how far it is behind and its daily automatic upgrade, the bots of the root in each other's way, start at boot, the Manager
+or the boot config on an older release than the Bridge, each Harness's last probe), each fault or warning followed by
+``下一步：`` and a command to run, the services' ``todo`` lines under ``要你补的：`` (only said, no mark and no count), and where
+the full report is. A row's mark: ``✓`` fine, ``✗`` a fault, ``!`` to know, ``·`` only said.
 
 Only the report's fields are read: nothing is asked of a process, a model or Feishu here, and no value of an environment
 variable is shown but the switches' (core/switches.py ``shown`` already hides what may be a secret). Standard library only, and
@@ -141,6 +142,11 @@ def service_rows(row, state, root_arg) -> list:
     if dropped:
         rows.append((NOTE, f"有 {len(dropped)} 项配置新版本不再用：" + "；".join(dropped),
                      "照每项后面说的改掉；升级前 scripts/upgrade.sh --dry-run 会先列出新版本要丢的配置"))
+    retired = [pair for pair in row.get("retired_env") or () if isinstance(pair, (list, tuple)) and len(pair) == 2]
+    if retired:
+        rows.append((NOTE, f"服务清单里还留着 {len(retired)} 个已下线的环境变量："
+                     + "、".join(f"{key}={value}" for key, value in retired) + "（它们管的功能现在每个部署都一样）",
+                     f"{SERVICE}{root_arg} prune-env{state_arg}（只列要删哪些），确认后加 --apply 删掉（机器人会重启一次）"))
     devices = _dict(row.get("devices"))
     if devices:
         found = _dict(devices.get("devices"))
@@ -442,6 +448,28 @@ def harness_rows(probes, probed) -> list:
     return rows
 
 
+def lag_rows(lag, root) -> list:
+    """The Manager or the boot config on an older release than the Bridge (service/doctor.py ``lag_row``): a deploy replaces the
+    Bridge alone, so what the newer Manager does (the 常驻浏览器 and the like) waits for its restart, and a reboot would start the
+    older one again. The boot config goes first: a Manager ended before it is rewritten comes back on the old release."""
+    bridges = [str(one) for one in lag.get("bridges") or ()]
+    if not bridges:
+        return []
+    latest, shown = bridges[-1], "、".join(bridges)
+    installer = f"python3 -B {lag.get('home') or '<数据根>'}/releases/{latest}/bin/covey_service_install.py --root {root or '<服务根>'}"
+    rewrite = f"{installer} --mode {lag.get('boot_mode') or '<回执里的 mode>'}（不加 --activate；扩展的托管方式照扩展的 README）"
+    rows = []
+    if lag.get("boot"):
+        rows.append((NOTE, f"开机自启的配置还指向旧版本 {lag['boot']}（机器人已是 {shown}）：机器重启后会把服务管理器拉回旧版本",
+                     f"用新版本的安装器重写开机配置：{rewrite}"))
+    if lag.get("manager"):
+        first = "" if lag.get("boot") else "先确认开机配置指向新版本，"
+        rows.append((NOTE, f"服务管理器还在跑旧版本 {lag['manager']}（机器人已是 {shown}）：部署只换机器人，新版服务管理器的能力要重启它才有",
+                     f"没有任务在跑时，{first}再结束 manager.json 里记的服务管理器进程，开机守护会按新配置拉起它，机器人不重启"
+                     "（docs/deploy.md「需要时升级 Manager」）"))
+    return rows
+
+
 def lines(report, *, root="", states=None, root_arg="") -> list:
     """The summary of ``report`` (service/doctor.py ``diagnose``) as lines to print. ``root``: the service root it read;
     ``states``: {service id: its state directory} (the manifests', so the commands name the real directory); ``root_arg``:
@@ -457,6 +485,7 @@ def lines(report, *, root="", states=None, root_arg="") -> list:
         rows += service_rows(row, states.get(row.get("id"), ""), root_arg)
     rows += instance_rows(_dict(report.get("instances")), root_arg)
     rows.append(boot_row(_dict(report.get("boot")), root_arg))
+    rows += lag_rows(_dict(report.get("release_lag")), root)
     rows += harness_rows(report.get("harness_probe"), report.get("model_access") == "probed")
     if report.get("events_checked") is False:
         rows.append((INFO, "这次没查事件连接（--skip-events）", ""))

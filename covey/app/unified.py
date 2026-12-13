@@ -338,7 +338,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # Its line of old questions has 手上的事's 这些都不用回答了: the click is 手上的事's, then the digest card's.
             self.overview.handed[self.digest.origin] = self.digest.dismissed
             self.overview.unhanded[self.digest.origin] = self.digest.undismissed  # 撤销 under its 已撤下 line.
-            # Which topics the owner has seen (app/panels/topic_seen.py): read receipts, when COVEY_PINNED_TOPICS=1.
+            # Which topics the owner has seen (app/panels/topic_seen.py): read receipts.
             self.topic_seen = TopicSeen(self.runtime, lambda ctx, key, handle: self.consume_events(ctx, key, handle))
             # The Feishu app kept up with the Bridge (app/panels/app_setup.py): what it lacks offered in the owner's private
             # chat, added by the developer console after a QR login.

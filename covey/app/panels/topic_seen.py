@@ -1,6 +1,5 @@
-"""Which topics the owner has seen, from Feishu's read receipts: with COVEY_PINNED_TOPICS=1 one more lark-cli
-consumer (im.message.message_read_v1, feishu/events.py SUBSCRIPTIONS) runs in its own worker thread; without it
-there is neither.
+"""Which topics the owner has seen, from Feishu's read receipts: one more lark-cli consumer
+(im.message.message_read_v1, feishu/events.py SUBSCRIPTIONS) runs in its own worker thread, on every deployment.
 
 Feishu sends the receipt when someone reads messages the bot sent in a private chat: the reader, the read time and
 the messages, but no chat. Only the owner's count (Access.is_owner), and each message is looked up among the owner's
@@ -10,7 +9,7 @@ A message of no topic (the chat's top level, a menu panel) is left out, with no 
 """
 from __future__ import annotations
 
-from covey.core.topic_seen import enabled, record_reads
+from covey.core.topic_seen import record_reads
 from covey.core.topics import message_topic
 from covey.feishu.events import READ_EVENT_KEY
 
@@ -33,8 +32,8 @@ class TopicSeen:
         self.on_seen = None
 
     def threads(self):
-        """Its consumer, only when switched on (app/unified.py worker_targets)."""
-        return (("topic-seen", self.run),) if enabled() else ()
+        """Its consumer (app/unified.py worker_targets)."""
+        return (("topic-seen", self.run),)
 
     def run(self, ctx):
         self.consume(ctx, READ_EVENT_KEY, self.handle)

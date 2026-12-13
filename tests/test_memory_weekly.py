@@ -19,7 +19,7 @@ from covey.core import memory, memory_review, memstore, projects
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 from covey.core.state import write_json
 
-ON = {memory.ENV: "1", memory.LEARN_ENV: "1"}
+ON = {memory.ENV: "1"}
 OWNER, DM = "ou_owner", "oc_dm"
 NOW = 1_800_000_000.0
 DAY = 86400.0
@@ -90,7 +90,7 @@ class HearTest(Case):
         self.assertEqual(len(memory_weekly.heard(self.state)), 1)
 
     def test_with_the_learning_off_nothing_is_heard(self):
-        with mock.patch.dict(os.environ, {memory.LEARN_ENV: "0"}):
+        with mock.patch.object(memory, "learning", return_value=False):
             self.after(self.turn("能不能大白话给我介绍一下？"))
         self.assertEqual(memory_weekly.heard(self.state), [])
 
@@ -278,7 +278,7 @@ class RunTest(Case):
         done = memory_weekly.run(self.runtime, None, self.state, now=NOW, ask=broken)
         self.assertEqual(done["failed"], ["repeats:timeout", "archive:timeout"])
         self.assertEqual(memory_weekly.load(self.state)["next_at"], NOW + DAY)
-        with mock.patch.dict(os.environ, {memory.LEARN_ENV: "0"}):
+        with mock.patch.object(memory, "learning", return_value=False):
             self.assertEqual(memory_weekly.run(self.runtime, None, self.state, now=NOW + 2 * DAY, ask=broken), {})
 
     def test_without_a_model_the_week_is_tried_again_the_next_day(self):

@@ -539,7 +539,7 @@ def after_job(gateway, app, job, ctx) -> None:
     knowledge_collect.collect(gateway.runtime, job, ctx)  # The owner's 记一下 in a topic's turn (off without COVEY_KNOWLEDGE).
     memory_collect.collect(gateway.runtime, getattr(app, "messenger", None), job, ctx)  # The owner's 以后 / 别再 … (off without COVEY_MEMORY).
     path_notes.collect(gateway.runtime, getattr(app, "messenger", None), job, ctx)  # 常用路径: covey repo add, the hint of an empty map.
-    memory_learn.after_turn(gateway, app, job, ctx)  # What the memory learns of the turn (off at COVEY_MEMORY_LEARN=0).
+    memory_learn.after_turn(gateway, app, job, ctx)  # What the memory learns of the turn (core/memory.py learning).
     owner_send.collect(gateway, job, ctx)  # The turn's send_as_owner drafts: 代发草稿 cards (off without a 代答 sender).
     member_asks.collect(gateway, job, ctx)  # Active project member topic's ask_lead (or in-project back ask) -> project lead.
     butler_asks.collect(gateway, job, ctx)  # The turn's ask_butler: handed to the butler (off without COVEY_PROJECTS=1).

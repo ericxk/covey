@@ -17,7 +17,7 @@
 | `im.message.receive_v1` | 事件 | 收消息（含斜杠命令） | 总要 |
 | `card.action.trigger` | 回调 | 所有卡片按钮和选择 | 总要 |
 | `application.bot.menu_v6` | 事件 | 旧版底部自定义菜单的点击 | 仅在应用已启用旧版底部自定义菜单时需要；未启用时不要求 |
-| `im.message.message_read_v1` | 事件 | 话题看过没有（已读） | `COVEY_PINNED_TOPICS` 没关时要（默认开） |
+| `im.message.message_read_v1` | 事件 | 话题看过没有（已读） | 要 |
 
 **权限**：
 
@@ -37,7 +37,7 @@
 | `docs:permission.member:create` | 产物文件夹给你权限 |
 | `application:application:self_manage` | 检查应用配置（自动补齐靠它读应用详情） |
 | `im:chat.tabs:write_only` | 私聊顶栏的「工作台」标签（网页工作台一键部署以机器人身份建，见 [web/README.md 的「部署」](../web/README.md#部署)）；免审核，默认就要。建和更新标签的响应里已带会话全部标签，所以不要 `im:chat.tabs:read` |
-| `im:message.pins:read`、`im:message.pins:write_only` | 置顶看板；`COVEY_PINNED_TOPICS` 或 `COVEY_PINNED_OVERVIEW` 没关时要（默认开） |
+| `im:message.pins:read`、`im:message.pins:write_only` | 置顶看板 |
 | `im:chat.members:read` | 群成员 @ 机器人时看你在不在群里（在就对群成员开放，见[在群里用](usage.md#在群里用)），并记下群成员的名字，模型和卡片据此写出是谁说的；免审核，默认就要 |
 
 `lark-cli config init --new` 的应用模板带了其中大部分。某个订阅具体要哪些权限，以 `lark-cli event schema <订阅名>` 的 `Required Scopes` 为准。默认不要申请 `im:message.group_msg`（收群里全部消息，要租户管理员审核）：群里只收 @ 机器人的消息，见[在群里用](usage.md#在群里用)。群里 @ 时带上前面的聊天（`COVEY_GROUP_CONTEXT`，见[使用参考 · 群聊](reference.md#群聊)）要读群里的消息，话题串里的也一样：没有它时以用户本人读（`im:message.group_msg:get_as_user`，代答也用它），两样都没有只是不带。申请后飞书会把机器人所在群的每条消息都推给 Bridge，没 @ 的在准入一步丢掉，每条在 `bridge.log` 记一行 `ignored message … reason=not_mentioned`。

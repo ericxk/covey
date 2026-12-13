@@ -17,7 +17,7 @@ from unittest import mock
 from support.world import UnifiedCase
 from covey.app.panels.topic_seen import read_seconds
 from covey.core import topic_seen
-from covey.core.topic_seen import KEEP, PINNED_TOPICS_ENV, SEEN_FILE, read_seen, record_reads
+from covey.core.topic_seen import KEEP, SEEN_FILE, read_seen, record_reads
 from covey.core.topics import message_topic, remember_topic_message
 from covey.feishu import delivery, events
 from covey.feishu.messenger import Messenger, Voice
@@ -78,13 +78,6 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(len(seen), 101)
         self.assertEqual(seen["shared"], NOW - 100 + 4 * 20 + 19)
 
-    def test_the_switch_is_off_only_at_0(self):
-        for value, on in (("1", True), (" 1 ", True), ("yes", True), ("", True), ("0", False), ("off", False), (" No ", False)):
-            with mock.patch.dict(os.environ, {PINNED_TOPICS_ENV: value}):
-                self.assertIs(topic_seen.enabled(), on, value)
-        with mock.patch.dict(os.environ, {}, clear=True):
-            self.assertTrue(topic_seen.enabled())
-
 
 class ReadEventTests(UnifiedCase):
     def setUp(self):
@@ -102,19 +95,15 @@ class ReadEventTests(UnifiedCase):
         self.app.topic_seen.handle({"event_id": "ev1", "reader_id": reader, "read_time": read_time,
                                     "message_ids": list(messages)}, self.ctx)
 
-    def test_off_at_0(self):
-        with mock.patch.dict(os.environ, {PINNED_TOPICS_ENV: "0"}):
-            self.assertNotIn("topic-seen", dict(self.app.worker_targets()))
-            self.assertEqual(self.app.topic_seen.threads(), ())
-        with mock.patch.dict(os.environ):
-            os.environ.pop(PINNED_TOPICS_ENV, None)  # Unset: on.
-            self.assertIn("topic-seen", dict(self.app.worker_targets()))
-        with mock.patch.dict(os.environ, {PINNED_TOPICS_ENV: "yes"}):
-            self.assertIn("topic-seen", dict(self.app.worker_targets()))
+    def test_on_for_every_deployment_even_where_the_retired_switch_says_0(self):
+        """COVEY_PINNED_TOPICS is retired (core/switches.py RETIRED_MANIFEST_ENV): an old manifest's 0 no longer turns the read
+        receipts off for one deployment alone."""
+        for name in ("COVEY_PINNED_TOPICS", "LARK_BRIDGE_PINNED_TOPICS"):
+            with self.subTest(name=name), mock.patch.dict(os.environ, {name: "0"}):
+                self.assertIn("topic-seen", dict(self.app.worker_targets()))
 
     def test_on_its_worker_consumes_the_read_event_and_stops_with_the_others(self):
-        with mock.patch.dict(os.environ, {PINNED_TOPICS_ENV: "1"}):
-            target = dict(self.app.worker_targets())["topic-seen"]
+        target = dict(self.app.worker_targets())["topic-seen"]
         with mock.patch("covey.app.unified.consume") as loop:
             target(self.ctx)
         self.assertEqual(loop.call_args.args[1], events.READ_EVENT_KEY)

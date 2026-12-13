@@ -2,7 +2,9 @@
 
 The backends once took these defaults from the environment (deprecated, then no longer
 read). A service registered with one still has it in its manifest's environment, so the Bridge names
-each at startup with what to write instead (``ignored_env``). Two of them restricted permissions; without
+each at startup with what to write instead (``ignored_env``), and so too each retired switch of core/switches.py
+RETIRED_MANIFEST_ENV still set (``covey_service.py prune-env --apply`` takes those out; the doctor lists them too, and
+the deploy never stops on them: what they switched has been on for everyone, or gone). Two of them restricted permissions; without
 them the backend's default is the open one, so a value that restricted is refused (``loosened``): the startup
 line says so, covey_doctor fails, deploy_bridge.sh --check-only and bootstrap_harness_bridge.sh stop.
 Standard library only: the doctor and the deploy script import it.
@@ -13,7 +15,7 @@ from __future__ import annotations
 import os
 
 from covey.core import env as cenv
-from covey.core import extensions
+from covey.core import extensions, switches
 from covey.core.process_env import FALSE_VALUES
 from covey.core.roster import NAMES, RETIRED
 
@@ -62,8 +64,8 @@ def loosened(environ=None):
 
 
 def ignored_env(environ=None):
-    """One startup line for each variable of IGNORED_ENV that is set, saying what to write instead; a loosened
-    permission's line says what it would do (``loosened``)."""
+    """One startup line for each variable of IGNORED_ENV that is set, saying what to write instead (a loosened
+    permission's line says what it would do, ``loosened``), then one for each retired switch still set."""
     environ = os.environ if environ is None else environ
     loose = {line.split("=", 1)[0]: line for line in loosened(environ)}
     lines = []
@@ -80,4 +82,6 @@ def ignored_env(environ=None):
             option = option[str(cenv.get(name, "", environ)).strip().lower() in FALSE_VALUES]
         lines.append(f"env {name} is no longer read; " + (
             f"put {option} in {where(harness)}" if option else "unset it: its value is the default"))
+    lines += [f"env {name}={value} is retired; covey_service.py prune-env --apply takes it out of the service manifest"
+              for name, value in switches.retired_set(environ)]
     return lines

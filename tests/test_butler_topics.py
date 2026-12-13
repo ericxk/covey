@@ -1361,7 +1361,7 @@ class TopicStopTest(ButlerTopicsCase):
         from covey.app.butler import butler_tools
         data = self.start("s0")["data"]
         job = self.job("s0")
-        with mock.patch.dict(os.environ, {"COVEY_PINNED_TOPICS": "1", "COVEY_PINNED_OVERVIEW": "1"}):
+        with mock.patch.dict(os.environ, {"COVEY_PINNED_OVERVIEW": "1"}):
             answer = butler_tools.TOOLS["topic_priority"](
                 self.env, Request("p1", "topic_priority", {"topic": data["topic_id"], "remove": True}, "main-job", 0.0))
         self.assertTrue(answer["ok"], answer)

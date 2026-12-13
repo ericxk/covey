@@ -617,7 +617,7 @@ class TopLevelQuestionsTest(OverviewCase):
         import os
         from covey.app.panels import digest, pins
         from covey.cards.overview import overview_card, sizes, split
-        from covey.core import butler, projects, topic_seen
+        from covey.core import butler, projects
         from covey.core.state import write_json
         from support.records import write_topic
 
@@ -630,7 +630,7 @@ class TopLevelQuestionsTest(OverviewCase):
         cancelled_lead = projects.lead_topic_id("oc_dm", cancelled_pid)
         paused_pid = "112233445566"
         paused_lead = projects.lead_topic_id("oc_dm", paused_pid)
-        with mock.patch.dict(os.environ, {butler.ENV: "1", projects.ENV: "1", topic_seen.PINNED_TOPICS_ENV: "1"}):
+        with mock.patch.dict(os.environ, {butler.ENV: "1", projects.ENV: "1", ENV: "1"}):
             projects.create(self.state, {
                 **projects.new_record(chat_id="oc_dm", name="核心收口", project_id=pid),
                 "threads": [member],
@@ -689,7 +689,7 @@ class TopLevelQuestionsTest(OverviewCase):
             self.assertEqual((paused_row["waiting"], paused_row["running"]), (1, 0))
 
     def test_step_wraps_settle_and_pins_tick_in_file_cache_reading(self):
-        from covey.core import file_cache, topic_seen
+        from covey.core import file_cache
 
         file_cache.enable()
         self.addCleanup(file_cache.reset)
@@ -705,7 +705,7 @@ class TopLevelQuestionsTest(OverviewCase):
             seen["pins"] = file_cache.active() is not None
             return real_pins(*args, **kwargs)
 
-        with mock.patch.dict(os.environ, {ENV: "1", topic_seen.PINNED_TOPICS_ENV: "1"}), \
+        with mock.patch.dict(os.environ, {ENV: "1"}), \
                 mock.patch.object(self.overview, "settle", side_effect=spy_settle), \
                 mock.patch.object(self.overview.pins, "tick", side_effect=spy_pins):
             self.overview.step(self.ctx, NOW)

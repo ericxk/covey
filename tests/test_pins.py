@@ -14,13 +14,13 @@ from covey.app.panels import overview, pins
 from covey.app.panels.pins import MAX_PINS, active_dismissed, board, buffered, choose, dismiss, plan
 from covey.core import board_read
 from covey.core.board_read import KEEP_SEEN, ended_at
-from covey.core.topic_seen import PINNED_TOPICS_ENV, SEEN_FILE
+from covey.core.topic_seen import SEEN_FILE
 from covey.cards.overview import overview_card
 from covey.core.jobs import upsert_job_record
 from covey.core.state import write_json, write_private_text
 
 NOW = 1793856000.0  # 2026-11-05T05:20:00Z
-ON = {overview.ENV: "1", PINNED_TOPICS_ENV: "1"}
+ON = {overview.ENV: "1"}
 
 
 def question(topic, at, message="", **fields):
@@ -515,15 +515,15 @@ class RoundTests(UnifiedCase):
         self.assertEqual(self.feishu.calls, [])
         self.assertFalse((self.state / pins.RECORD).exists())
 
-    def test_off_unless_both_switches(self):
+    def test_on_with_overview_whatever_the_retired_switch_says(self):
+        """COVEY_PINNED_TOPICS is retired (core/switches.py RETIRED_MANIFEST_ENV): an old manifest's 0 no longer leaves one
+        deployment without the board while 手上的事 is on."""
         (self.state / pins.RECORD).unlink()
         self.job("a", 1, topic="t1")
-        with mock.patch.dict(os.environ, {PINNED_TOPICS_ENV: "0"}):
+        with mock.patch.dict(os.environ, {"LARK_BRIDGE_PINNED_TOPICS": "0"}):
             self.overview.tick(self.ctx, NOW)
-            self.assertEqual(self.feishu.calls, [("pin", "om_index1")])  # The index card's own pin only.
-            self.assertFalse((self.state / pins.RECORD).exists())
-            card = self.app.messenger.create_and_send_card.call_args.args[2]
-            self.assertNotIn("Pin 着", json.dumps(card, ensure_ascii=False))
+            self.assertTrue((self.state / pins.RECORD).exists())
+            self.assertIn(("pin", "om_index1"), self.feishu.calls)
         with mock.patch.dict(os.environ, {overview.ENV: "0"}):
             self.assertNotIn("overview", dict(self.app.worker_targets()))
 

@@ -5,7 +5,7 @@ pins too, the private chat keeping its own. Each personal group but the notify s
 ``Access.board_groups``) gets an Overview of its own (app/panels/overview.py: ``chat`` fixed to the group, its
 thread ``overview-<chat_id tail>``, the card saying 群), which lays that group's board (app/panels/pins.py) over it, both in
 records of their own (app/panels/pins.py ``record_path``, configured with ``configure_boards``). They run when the private
-chat's do: COVEY_PINNED_OVERVIEW=1, and COVEY_PINNED_TOPICS=1 for the board. 早晚汇总 (app/panels/digest.py) too:
+chat's do: COVEY_PINNED_OVERVIEW on, the board with it. 早晚汇总 (app/panels/digest.py) too:
 a Digest of its own (thread ``digest-<chat_id tail>``, record ``digest.<chat_id>.json``) at COVEY_DIGEST_TIMES,
 its card's 这些都不用回答了 handed to it by that group's Overview.
 

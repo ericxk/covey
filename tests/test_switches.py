@@ -48,15 +48,15 @@ class SwitchesTests(unittest.TestCase):
         from covey.app.project import topic_promote
         from covey.app.panels.overview import Overview
         from covey.core import (butler_tracks, devices, env as cenv, figure, knowledge, memory, project_proposals,
-                                projects, repo_check, revisits, schedules, topic_first, topic_seen, triage,
+                                projects, repo_check, revisits, schedules, topic_first, triage,
                                 turn_source)
         readers = {
             "COVEY_PROJECTS": projects.enabled, "COVEY_PROJECT_AUTOWAKE": projects.autowake_enabled,
             "COVEY_PROJECT_ASK": projects.ask_enabled, "COVEY_PROJECT_MEMORY": projects.memory_enabled,
             "COVEY_TOPIC_FIRST": topic_first.enabled, "COVEY_PROJECT_TIDY": project_proposals.mode,
             "COVEY_PROJECT_UPGRADE": upgrade.mode, "COVEY_REVISIT": revisits.enabled, "COVEY_SCHEDULES": schedules.enabled,
-            "COVEY_MEMORY": memory.enabled, "COVEY_MEMORY_LEARN": memory.learning, "COVEY_KNOWLEDGE": knowledge.enabled,
-            "COVEY_PINNED_OVERVIEW": Overview.enabled, "COVEY_PINNED_TOPICS": topic_seen.enabled,
+            "COVEY_MEMORY": memory.enabled, "COVEY_KNOWLEDGE": knowledge.enabled,
+            "COVEY_PINNED_OVERVIEW": Overview.enabled,
             "COVEY_DISPATCH_CARD": dispatch_cards.enabled, "COVEY_BUTLER_TRACKS": butler_tracks.enabled,
             "COVEY_BUTLER_RULES": prompts.butler_on, "COVEY_WORKSPACE_GISTS": workspace_gists.count,
             "COVEY_COLLAB": turn_source.enabled, "COVEY_DEVICES": devices.enabled,
@@ -69,6 +69,20 @@ class SwitchesTests(unittest.TestCase):
                 with self.subTest(name=name):
                     self.assertTrue(read())
             self.assertFalse(triage.enabled())
+
+    def test_the_retired_switches_a_colleague_kept_are_prunable_and_the_deploy_paths_shown(self):
+        """Seen on a colleague's manifest: old switches no code reads (or that turned a feature off for him alone) were kept by
+        prune-env and shown by nothing; the two deploy paths he set were not shown either."""
+        env = {"LARK_BRIDGE_BOARD": "1", "LARK_BRIDGE_REVIEW": "1", "LARK_BRIDGE_GROUP_MEMBERS": "read",
+               "LARK_BRIDGE_MEMORY_LEARN": "0", "LARK_BRIDGE_PINNED_TOPICS": "0", "LARK_BRIDGE_MAX_WORKERS": "8"}
+        for name, value in env.items():
+            with self.subTest(name=name):
+                self.assertEqual(switches.classify_prunable(name, value)[0], "keep" if name.endswith("WORKERS") else "retired")
+        self.assertEqual([name for name, _ in switches.retired_set(env)],
+                         ["LARK_BRIDGE_BOARD", "LARK_BRIDGE_GROUP_MEMBERS", "LARK_BRIDGE_MEMORY_LEARN", "LARK_BRIDGE_PINNED_TOPICS",
+                          "LARK_BRIDGE_REVIEW"])
+        self.assertEqual(switches.shown({"LARK_BRIDGE_TMPDIR": "/absolute/tmp", "COVEY_WORKTREE_ROOT": "/absolute/wt"}),
+                         [("COVEY_TMPDIR", switches.HIDDEN), ("COVEY_WORKTREE_ROOT", switches.HIDDEN)])
 
     def test_a_manifest_environment_in_its_stored_spellings_gives_names_and_values(self):
         found = switches.shown({"LARK_BRIDGE_MAX_WORKERS": "8", "COVEY_FEISHU_DIRECT": "0",

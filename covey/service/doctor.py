@@ -27,7 +27,7 @@ from covey.core import env as cenv
 from covey.core import web_sync as core_web_sync
 from covey.core.file_lock import LOCK_ROOT_ENV
 from covey.core.ignored_env import loosened
-from covey.core.switches import shown as switches_set
+from covey.core.switches import retired_set, shown as switches_set
 from covey.service import doctor_baseline, doctor_words, web_selfhost
 
 
@@ -300,6 +300,46 @@ def upgrade_row(manifest, root):
         return doctor_baseline.upgrade_row(manifest['state_dir'], release, manifest.get('environment') or {})
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return None
+
+
+def manager_release(manager, root) -> str:
+    """The release the running Manager runs, from its command line (/proc/<pid>/cmdline: its health names no release); '' when
+    it is not running, runs from a checkout or cannot be read."""
+    process = (manager or {}).get('process')
+    if not is_owned(process):
+        return ''
+    try:
+        argv = Path(f"/proc/{int(process['pid'])}/cmdline").read_bytes().split(b'\0')
+    except (OSError, ValueError, TypeError, KeyError):
+        return ''
+    return doctor_baseline.release_of([part.decode(errors='replace') for part in argv], data_home_of({}, root))
+
+
+def boot_release(root) -> tuple:
+    """(the release the boot config, the hosting receipt's ``config`` boot.json, starts the Manager from, the receipt's ``mode``);
+    the release '' without one, for a checkout or what cannot be read."""
+    receipt = read_json(root / 'boot-installation.json', {})
+    receipt = receipt if isinstance(receipt, dict) else {}
+    path = receipt.get('config')
+    config = read_json(Path(path), {}) if isinstance(path, str) and path else {}
+    release = doctor_baseline.release_of(config.get('command') if isinstance(config, dict) else None, data_home_of({}, root))
+    return release, str(receipt.get('mode') or '')
+
+
+def lag_row(root, manager, bridges):
+    """The Manager's release and the boot config's when neither is one of the running Bridges' ``bridges`` (a deploy replaces the
+    Bridge alone: the Manager it found keeps running, and a boot config written before starts that one again after a reboot);
+    {bridges, home, manager?, boot? and its boot_mode}, None when both are a Bridge's or cannot be told, so the report is the
+    same as before. Said, never degraded."""
+    known = sorted({release for release in bridges if release})
+    if not known:
+        return None
+    boot, mode = boot_release(root)
+    found = {'manager': manager_release(manager, root), 'boot': boot}
+    behind = {key: release for key, release in found.items() if release and release not in known}
+    if not behind:
+        return None
+    return {'bridges': known, 'home': str(data_home_of({}, root)), **behind, **({'boot_mode': mode} if 'boot' in behind else {})}
 
 
 def instances_row(root, manifests, now=None):
@@ -606,7 +646,7 @@ def todo_row(manifest, health):
 def diagnose(root, *, check_events=True, probe=False):
     manager = manager_health(str(root))
     manager_ok = bool(manager and is_owned(manager.get('process')) and manager.get('lag', 999) < 120)
-    services, manifests = [], []
+    services, manifests, bridges = [], [], []
     for path in sorted((root / 'services').glob('*.json')):
         manifest = read_json(path, None)
         row = {'id': manifest['id'], 'desired_state': manifest['desired_state']}
@@ -628,6 +668,9 @@ def diagnose(root, *, check_events=True, probe=False):
             row['agy_custom_agents'] = custom  # Antigravity's custom agents (4x the quota): said, never degraded.
         if dropped := dropped_row(manifest):
             row['dropped_config'] = dropped  # Set up and no longer used (an upgrade retired it): said, never degraded.
+        # Retired switches still in the manifest (core/switches.py RETIRED_MANIFEST_ENV): read by nothing, prune-env takes them out.
+        if retired := retired_set(manifest.get('environment') or {}):
+            row['retired_env'] = [list(pair) for pair in retired]  # Said, never degraded.
         if (baseline := agy_baseline_row(manifest)) is not None:
             row['agy_baseline'] = baseline  # agy's 中途汇报 rule and nudge hook in the service's HOME: said, never degraded.
         if manifest['desired_state'] != 'running':
@@ -635,6 +678,7 @@ def diagnose(root, *, check_events=True, probe=False):
             row['todo'] = todo_row(manifest, None)
             services.append(row)
             continue
+        bridges.append(doctor_baseline.release_of(manifest.get('command'), data_home_of(manifest, root)))
         status = read_json(root / 'status' / path.name, {})
         identity = status.get('process')
         health = query('state-' + service_key(Path(manifest['state_dir']))) if is_owned(identity) else None
@@ -704,6 +748,8 @@ def diagnose(root, *, check_events=True, probe=False):
               'events_checked': check_events}
     if (found := instances_row(root, manifests)) is not None:
         report['instances'] = found  # Bots of one root or data home in each other's way: said, never degraded.
+    if (found := lag_row(root, manager, bridges)) is not None:
+        report['release_lag'] = found  # The Manager or the boot config on an older release than the Bridge: said, never degraded.
     return report
 
 

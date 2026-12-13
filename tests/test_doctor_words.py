@@ -91,6 +91,15 @@ class SummaryTest(unittest.TestCase):
         self.assertIn("✗ 这个服务根下没有注册的机器人\n    下一步：还没装就运行 ./install", text)
         self.assertIn("--state-dir <状态目录>", text)
 
+    def test_retired_switches_left_in_the_manifest_are_said_with_prune_env(self):
+        """A retired switch an old manifest still carries (core/switches.py RETIRED_MANIFEST_ENV, service/doctor.py retired_env)
+        turned something off for one colleague alone and no tool said so: now the doctor names it and how to take it out."""
+        text = said(report(retired_env=[["LARK_BRIDGE_MEMORY_LEARN", "0"], ["LARK_BRIDGE_PINNED_TOPICS", "0"]]))
+        self.assertIn("! 服务清单里还留着 2 个已下线的环境变量：LARK_BRIDGE_MEMORY_LEARN=0、LARK_BRIDGE_PINNED_TOPICS=0", text)
+        self.assertIn(f"下一步：python3 -B bin/covey_service.py prune-env --state-dir {STATE}（只列要删哪些），确认后加 --apply 删掉", text)
+        self.assertIn("结论：都正常，有 1 条提示", text)
+        self.assertNotIn("已下线的环境变量", said(report()))
+
     def test_boot_claude_sessions_devices_and_probes(self):
         found = report(claude_cleanup={"state": "low", "days": 30, "hint": "Claude Code 只保留最近 30 天的会话，更早的话题不能接着做；"
                                                                          "想留久一点，请自己在 /h/.claude/settings.json 里加一行"},

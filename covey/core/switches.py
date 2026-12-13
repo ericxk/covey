@@ -52,6 +52,8 @@ KNOWN = (
     "COVEY_EXTENSIONS",
     "COVEY_EXTENSION_PATH",
     "COVEY_REPO_GUARD",
+    "COVEY_TMPDIR",
+    "COVEY_WORKTREE_ROOT",
 )
 
 OFF_VALUES = ("", "0", "off", "false", "no")
@@ -77,6 +79,7 @@ RETIRED_MANIFEST_ENV = frozenset({
     "COVEY_ARCHIVE_DAYS",
     "COVEY_AUTO_RETRY_LONG",
     "COVEY_AVATARS",
+    "COVEY_BOARD",
     "COVEY_BUTLER_HUNG_MINUTES",
     "COVEY_BUTLER_TOOL_BUDGET",
     "COVEY_BUTLER_TRACKS_MAX",
@@ -88,6 +91,7 @@ RETIRED_MANIFEST_ENV = frozenset({
     "COVEY_DOWN_NOTICE",
     "COVEY_EVENT_TRANSPORT",
     "COVEY_FIGURES",
+    "COVEY_GROUP_MEMBERS",
     "COVEY_JUDGE_AGY_MODEL",
     "COVEY_JUDGE_CODEX_MODEL",
     "COVEY_LARK_CLI_UPDATE",
@@ -96,11 +100,13 @@ RETIRED_MANIFEST_ENV = frozenset({
     "COVEY_LIMIT_NOTICE",
     "COVEY_LIST_SECONDS",
     "COVEY_LIVE_CHANNEL",
+    "COVEY_MEMORY_LEARN",
     "COVEY_MENU_SLASH_COMMANDS",
     "COVEY_MESSAGE_CHUNK_LIMIT",
     "COVEY_MESSAGE_FORMAT",
     "COVEY_OWNER_SEND",
     "COVEY_PATROL",
+    "COVEY_PINNED_TOPICS",
     "COVEY_PROGRESS_STUCK_MINUTES",
     "COVEY_PROJECT_BATCH_SECONDS",
     "COVEY_PROJECT_IDLE_DAYS",
@@ -120,6 +126,7 @@ RETIRED_MANIFEST_ENV = frozenset({
     "COVEY_QUOTA",
     "COVEY_RELAY_MERGE_SECONDS",
     "COVEY_REPO_CHECK",
+    "COVEY_REVIEW",
     "COVEY_REVISIT_CHECKS",
     "COVEY_SOURCE_WATCH",
     "COVEY_STEER_URGENT_SECONDS",
@@ -160,9 +167,7 @@ REDUNDANT_DEFAULT_ENV = {
     "COVEY_GROUP_CONTEXT": ON_VALUES,
     "COVEY_KNOWLEDGE": ON_VALUES,
     "COVEY_MEMORY": ON_VALUES,
-    "COVEY_MEMORY_LEARN": ON_VALUES,
     "COVEY_PINNED_OVERVIEW": ON_VALUES,
-    "COVEY_PINNED_TOPICS": ON_VALUES,
     "COVEY_PROJECTS": ON_VALUES,
     "COVEY_PROJECT_ASK": ON_VALUES,
     "COVEY_PROJECT_AUTOWAKE": ON_VALUES,
@@ -208,6 +213,14 @@ def classify_prunable(name: str, value) -> tuple[str, str]:
         if normalized in REDUNDANT_DEFAULT_ENV[canonical]:
             return "redundant_default", canonical
     return "keep", name
+
+
+def retired_set(environ=None) -> list:
+    """[(name as ``environ`` spells it, value as shown)] of the RETIRED_MANIFEST_ENV variables ``environ`` still sets, by name:
+    what they switched is the same for every deployment now, ``covey_service.py prune-env --apply`` takes them out of the
+    service manifest."""
+    environ = os.environ if environ is None else environ
+    return [(name, shown_value(value)) for name, value in sorted(environ.items()) if name in _RETIRED_SPELLINGS]
 
 
 def shown_value(value) -> str:

@@ -25,7 +25,7 @@ from covey.core.state import write_json
 
 CHAT = "oc_dm"
 HOUR, DAY = 3600, 86400
-ON = {"COVEY_PINNED_TOPICS": "1", "COVEY_PINNED_OVERVIEW": "1"}
+ON = {"COVEY_PINNED_OVERVIEW": "1"}
 
 
 def iso(seconds):
@@ -126,7 +126,7 @@ class OneSetTest(unittest.TestCase):
         self.assertEqual(answer["data"]["total"], 3)
 
     def test_with_the_board_off_the_topics_taken_off_stay_off(self):
-        # 不管了 is the owner's word on a topic, not a rule of the pins: a deployment without the board (COVEY_PINNED_TOPICS=0,
+        # 不管了 is the owner's word on a topic, not a rule of the pins: a deployment without the board (COVEY_PINNED_OVERVIEW=0,
         # the page's and the butler's 不管了 still work) leaves out what its record took off, as one with the board does.
         with mock.patch.object(pins, "laid", return_value=False):
             before, off = pins.board_results(self.state, CHAT, self.now)

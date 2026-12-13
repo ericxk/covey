@@ -198,6 +198,23 @@ class CheckTests(Case):
             raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
         self.assertIn("没结束", self.up(run=slow).check()["error"])
 
+    def test_a_check_that_finds_no_blocker_clears_the_last_ones(self):
+        """A check's answer replaces what the last one said: a blocker it no longer lists (or a count it leaves out) does not
+        stay in status.json, or the page says 暂不可更新 for good once one check was blocked."""
+        upgrader_file(self.home)
+        blocker = {"code": "live_diverged", "title": "当前运行的核心版本与官方主干存在分叉", "detail": "", "action": ""}
+        self.up(run=answered({**STATUS, "blocked": blocker["title"], "blockers": [blocker], "web_count": 3})).check()
+        self.assertEqual(self_upgrade.read(self.up().status_path)["blockers"][0]["code"], "live_diverged")
+        self.now += 60
+        status = self.up(run=answered(STATUS)).check()
+        self.assertEqual((status["blocked"], status["blockers"]), ("", []))
+        self.assertNotIn("web_count", status)
+        stored = self_upgrade.read(self.up().status_path)
+        self.assertEqual((stored["blocked"], stored["blockers"]), ("", []))
+        view = self.up().view()
+        self.assertEqual(view["blockers"], [])
+        self.assertTrue(view["available"])
+
     def test_due_after_the_start_then_every_few_hours_and_soon_after_an_upgrade(self):
         upgrader_file(self.home)
         up = self.up(run=answered(STATUS))

@@ -1295,7 +1295,7 @@ class Collector:
 
     def read_board(self, state, chat, now) -> None:
         """The board's reading (app/panels/pins.py): which results the owner has not seen, each topic's group, 要你处理. Without
-        the board laid (COVEY_PINNED_TOPICS or COVEY_PINNED_OVERVIEW off) it is read as the 看板 card reads it then (``board``
+        the board laid (COVEY_PINNED_OVERVIEW off) it is read as the 看板 card reads it then (``board``
         False: the rules' defaults, the topics taken off still left out), so the page's 停住了 is the card's: 2026-12-03 the
         page drew every stop of three days red (a project's members its lead had stopped too) while the card said none."""
         began = time.monotonic()

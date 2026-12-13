@@ -1,6 +1,6 @@
 """What the Feishu app behind a Bridge must have, and what its online version lacks (docs/feishu-app.md 应用要有什么).
 
-``required(env)`` lists the app's needs from this deployment's switches: the bot, its events and callback, and the
+``required(env)`` lists the app's needs, the same for every deployment: the bot, its events and callback, and the
 scopes the Bridge's own calls use. The bot's menu items are Feishu slash commands (``slash_commands(env)``, synced
 directly as the bot through feishu/slash_commands.py, with no browser or console login); the older floating bot menu
 (``MENU``) stays optional (``bottom_menu=True``) and keeps working where an app already has it. ``missing(env, online)``
@@ -25,7 +25,6 @@ import hashlib
 import json
 import os
 
-from covey.core.process_env import env_flag
 
 MESSAGE_EVENT = "im.message.receive_v1"
 MENU_EVENT = "application.bot.menu_v6"
@@ -249,27 +248,18 @@ def proxy_sender(state_dir=None):
     return find_proxy_plugin(state_dir) is not None
 
 
-def on_unless_off(env, name):
-    """A switch that is on unless set to 0/off/false/no (core/process_env.py env_flag)."""
-    return env_flag(name, True, env)
-
-
 def required(env=None, *, bottom_menu=False):
     """This deployment's needs, in the card's order: bot, events, callback, scopes (and the legacy floating bot
-    menu only when ``bottom_menu`` is requested; slash commands replace it by default)."""
-    env = os.environ if env is None else env
+    menu only when ``bottom_menu`` is requested; slash commands replace it by default). The same for every deployment:
+    no switch changes them; ``env`` is taken as ``slash_commands`` takes it."""
     needs = [Need("bot", "bot", "机器人能力"),
              Need("event", MESSAGE_EVENT, "收消息")]
     if bottom_menu:
         needs.append(Need("event", MENU_EVENT, "机器人菜单的点击"))
     needs.append(Need("callback", CARD_CALLBACK, "卡片按钮的点击"))
-    pinned = on_unless_off(env, "COVEY_PINNED_TOPICS")
-    if pinned:
-        needs.append(Need("event", READ_EVENT, "话题看过没有（已读）"))
-    scopes = list(SCOPES)
-    if pinned or on_unless_off(env, "COVEY_PINNED_OVERVIEW"):
-        scopes += PIN_SCOPES
-    needs += [Need("scope", name, words) for name, words in scopes]
+    # The read receipts and the pins are every deployment's (app/panels/topic_seen.py, app/panels/pins.py).
+    needs.append(Need("event", READ_EVENT, "话题看过没有（已读）"))
+    needs += [Need("scope", name, words) for name, words in (*SCOPES, *PIN_SCOPES)]
     if bottom_menu:
         needs.append(Need("menu_enable", "menu", "自定义菜单"))
         for key, label, icon in MENU:

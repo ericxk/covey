@@ -17,7 +17,7 @@ from covey.cards import answer_card as cards
 from covey.cards.project_card import row_fold
 from covey.core import memory, memory_search, project_memory, projects
 
-ON = {memory.ENV: "1", memory.LEARN_ENV: "1", projects.ENV: "1", projects.MEMORY_ENV: "1"}
+ON = {memory.ENV: "1", projects.ENV: "1", projects.MEMORY_ENV: "1"}
 PID, CHAT = "a1b2c3d4e5f6", "oc_owner_dm"
 NOW = 1_800_000_000.0
 

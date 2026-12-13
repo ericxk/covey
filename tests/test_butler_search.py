@@ -136,11 +136,22 @@ class SearchTest(Fixture, unittest.TestCase):
                 self.call("topics_search", clues=clues)
         with self.assertRaisesRegex(ValueError, "太短"):
             self.call("topics_search", clues=["x"])
-        with self.assertRaisesRegex(ValueError, "最多 5 条"):
-            self.call("topics_search", clues=[f"词{i}" for i in range(6)])
         self.env.runtime.access.owner_chat = lambda: None
         self.env.runtime.access.owner_space = lambda: None
         self.assertFalse(self.call("topics_search", clues=["清单"])["ok"])
+
+    def test_more_than_five_clues_search_the_first_five_and_say_the_rest(self):
+        """Codex gives the butler's search six clues or more at times: the first five different ones are searched and the rest
+        said back at the top, never an error that costs the turn."""
+        self.seed()
+        found = self.call("topics_search", clues=["清单", "清单", "词1", "词2", "词3", "词4", "REPORT.md", "清单", "x"])
+        self.assertTrue(found["ok"])
+        lines = found["text"].splitlines()
+        self.assertEqual(lines[0], "线索一次最多 5 条，只按前 5 条搜了，没用上：REPORT.md、x（要搜它们再调一次）")
+        self.assertEqual(lines[1:3], ["[1] 线索 关键词 清单：1 轮", "[2] 线索 关键词 词1：0 轮"])
+        self.assertEqual(sum(line.startswith("[") and " 线索 " in line for line in lines), 5)
+        many = [f"多{i:02d}" for i in range(12)]
+        self.assertIn("没用上：多05、多06、多07、多08、多09 等 7 条", self.call("topics_search", clues=many)["text"])
 
     def test_clues(self):
         self.assertEqual(butler_search.clue(f"<{LINK}>"), butler_search.Clue(f"{LINK}", "token", TOKEN))

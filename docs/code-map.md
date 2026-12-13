@@ -134,7 +134,7 @@
 | `app/memory/knowledge_collect.py` | A topic's turn writes what the owner asked it to remember |
 | `app/memory/knowledge_turn.py` | What a turn reads of the knowledge entries and the history command (COVEY_HISTORY_CMD), for app/turns/runs.py |
 | `app/memory/memory_collect.py` | What the owner said in a topic's turn that holds from now on, or asked to be noted, becomes memory, and a … |
-| `app/memory/memory_learn.py` | 记忆自己长, one turn at a time |
+| `app/memory/memory_learn.py` | 记忆自己长, one turn at a time (on with the memory, COVEY_MEMORY |
 | `app/memory/memory_observe.py` | What the Bridge sees of a turn's use of the memory: the strong signals the ranking counts, nothing else |
 | `app/memory/memory_picks.py` | What the butler or a project's lead hands a topic of the owner's memory |
 | `app/memory/memory_proof.py` | Checks that a memory write's proof is the owner's words (WAVE12 C8) |

@@ -28,12 +28,11 @@ from covey.core import butler_settings
 from covey.core.jobs import upsert_job_record
 from covey.core.butler import butler_topic_id
 from covey.core.state import write_json, write_private_text
-from covey.core.topic_seen import PINNED_TOPICS_ENV
 from covey.feishu.messenger import Voice
 from covey.feishu.transport import NOT_SENT, UNCERTAIN
 
 CHAT = "oc_dm"
-ON = {overview.ENV: "1", PINNED_TOPICS_ENV: "1"}  # 手上的事 and the board: 这些都不用回答了 takes effect.
+ON = {overview.ENV: "1"}  # 手上的事 and the board: 这些都不用回答了 takes effect.
 
 
 def at(day, hour, minute, second=0):

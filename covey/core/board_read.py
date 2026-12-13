@@ -37,7 +37,7 @@ stays however old (the board record keeps its topic in the read: ``keep``), one 
 was first seen; one that ended before the board's rules (keep_since) as before them: within RESULT_AGE, not seen in
 its topic, not done at the top level. ``unseen``: the results not seen yet, without the topics the owner took off
 the board. The board's record gives the rules (``rules``, app/panels/pins.py board_rules); without the board
-(COVEY_PINNED_TOPICS unset) there is no record and no read receipt: every result ``read`` reaches (RESULT_AGE)
+(COVEY_PINNED_OVERVIEW off) there is no record: every result ``read`` reaches (RESULT_AGE) that no read receipt marks
 is unseen. The group is named ``result`` everywhere (the butler's snapshot and topics_list: 有结果未看, only
 the unseen ones; the board and 手上的事: 有结果, with the ones seen within KEEP_SEEN). The windows of RESULT_AGE and
 TOOLS_AGE left elsewhere are for what was done lately (topics_list's recent, 早晚汇总's 做完 since the digest

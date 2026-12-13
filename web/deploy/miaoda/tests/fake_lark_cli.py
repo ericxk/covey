@@ -5,6 +5,7 @@
   FAKE_LARK_STATE  状态文件（必需）
   FAKE_OWNER       auth status 里登录用户的 open_id
   FAKE_FAIL        create：+create 报 feature_not_available
+  FAKE_FAIL        no_create：+db-execute 照常回成功，但库里不多出表（迁移跑了表还是缺）
   FAKE_RELEASE     pending：发布停在审批
   FAKE_MULTIENV    1：库是 dev/online 两套，建表后 +db-env-diff 有变更
   FAKE_APP_ID      auth status 里的 appId（测 profile 对不对得上机器人）
@@ -176,7 +177,8 @@ def main():
         if cmd == "+db-execute":
             s["sql"] = stdin
             s.setdefault("sql_calls", []).append(stdin)
-            s["tables"] = sorted(set(s["tables"]) | set(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", stdin)))
+            if os.environ.get("FAKE_FAIL") != "no_create":
+                s["tables"] = sorted(set(s["tables"]) | set(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", stdin)))
             s["pending"] = 25 if os.environ.get("FAKE_MULTIENV") else 0
             out({"ok": True, "data": [{"command": "BEGIN"}, {"command": "COMMIT"}]})
         if cmd == "+db-env-diff":

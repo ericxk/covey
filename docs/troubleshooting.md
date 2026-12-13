@@ -269,11 +269,12 @@ doctor 只读：不发消息、不修复状态；默认不调用模型，只有�
 
 1. **开机守护**（`boot`）：按开机注册回执（`boot-installation.json`）的 `mode` 判断。`systemd-user` 要单元已注册、已启用、在运行；`launchd` 要已加载；`cron` 要 crontab 里还有那一行 `@reboot`；`manager`（没有可用的托管、有意不托管）固定算就绪；扩展提供的托管方式看它的守护是否在运行、心跳是否正常。没有回执（没注册开机自启）时这一段是 `unverified`，整份报告不算就绪，所以只关心服务现在是否在跑时（如部署后的检查）用 `--runtime-only`。
 2. **Manager**：本地 socket 能否响应、进程身份是否匹配、控制循环延迟是否小于 120 秒。
-3. **每个服务**（`services`）：进程是否存活、代次是否与清单一致；Bridge 健康快照（`bridge`）是否为 `ready`，即两个必需的消费者都就绪且单个事件处理不超过 60 秒、所有后台线程存活、事件总线不是停滞或断开；清单里有没有不再读取、会放宽权限的变量（`permission_env`，见[权限变量让诊断或部署失败](#权限变量让诊断或部署失败)）。
+3. **每个服务**（`services`）：进程是否存活、代次是否与清单一致；Bridge 健康快照（`bridge`）是否为 `ready`，即两个必需的消费者都就绪且单个事件处理不超过 60 秒、所有后台线程存活、事件总线不是停滞或断开；清单里有没有不再读取、会放宽权限的变量（`permission_env`，见[权限变量让诊断或部署失败](#权限变量让诊断或部署失败)）；还留着已下线的功能开关（如 `COVEY_MEMORY_LEARN`、`COVEY_PINNED_TOPICS`）时列在 `retired_env`，摘要给出 `prune-env` 命令，只提示，不降级。
 4. **事件消费者**（除非 `--skip-events`）：`lark-cli event status --current --json` 里属于这个 Bridge 的消费者是否覆盖 `im.message.receive_v1` 和 `card.action.trigger`（`events.owned_required_consumers`），丢弃计数是否为 0。菜单和已读两个消费者是可选的，不算在内。走飞书 SDK 长连接时没有 lark-cli 事件总线这一层，doctor 看 Bridge 自己上报的长连接消费者（`events.scope` 为 `sdk_websocket`）。
 5. **多部署的运维基线**（`service/doctor_baseline.py`，只读、不联网、只提示，不让服务降级，没什么可说时报告里没有这几项，和以前一样）：
    - `agy_baseline`（开了 agy Harness 时）：服务 `HOME` 下 agy 的「中途汇报」规则和 `PreInvocation` 轻推钩子在不在、钩子脚本是不是存在的绝对路径，见 [Harness 说明 · Antigravity 的中途汇报](harnesses.md#antigravity-的中途汇报)。
    - `upgrade`（状态目录的 `upgrade/` 里有记录时）：上次检查新版本时的现网、最新、落后几个提交、现在为什么不能升、几点查的（`status.json`，诊断自己不去查新提交）；这次检查早于现在跑的 release 时（之后又部署过）标 `stale`，摘要说“落后多少等下一次检查”；还有[定时自动升级](deploy.md#定时自动升级)是否开着、最近一天怎么样了（`auto.json`）。
+   - 顶层 `release_lag`（运行中的机器人都在同一个 release 时）：在跑的服务管理器（Manager）还是旧 release，或开机配置 `boot.json` 指向旧 release；后者机器一重启就把 Manager 拉回旧版本。摘要给出刷新命令，做法见[需要时升级 Manager](deploy.md#手工部署的步骤)。
    - 顶层 `instances`：服务根里几份清单用同一个状态目录；同一个数据根挂几个机器人时，哪个没有自己的 `upgrade.json`、照数据根那份升级（那份升的是别的机器人时写出是哪个），几个同时开了自动升级，哪个还在运行却 14 天没有新任务。每条摘要都跟着下一步的命令。
 
 报告的边界：

@@ -15,6 +15,7 @@ from support.world import UnifiedCase
 from support.records import write_topic
 from covey.app.app import BridgeApp
 from covey.app.harnesses import components
+from covey.core import switches
 from covey.core.ignored_env import IGNORED_ENV
 from covey.core.roster import HARNESSES, RETIRED
 from covey.core.jobs import BridgeReplyJob, find_job_record, upsert_job_record
@@ -518,8 +519,10 @@ class IgnoredEnvTests(UnifiedCase):
            "LARK_DSH_BRIDGE_CMD": "dsh", "LARK_PI_BRIDGE_CMD": "pi", "LARK_MASO_BRIDGE_PYTHON": "/absolute/python"}
 
     def startup_lines(self, env):
+        """The ``env ...`` lines of a start with ``env`` set and no retired switch (the tests' own UNSET_OFF has some) but its."""
         self.logs.clear()
-        with mock.patch.dict(os.environ, env), mock.patch("covey.app.launch_models.start_catalog_refresh"), \
+        kept = {name: value for name, value in os.environ.items() if switches.classify_prunable(name, value)[0] != "retired"}
+        with mock.patch.dict(os.environ, {**kept, **env}, clear=True), mock.patch("covey.app.launch_models.start_catalog_refresh"), \
                 mock.patch("covey.app.launch.model_usage.start"):
             self.app.log_startup(self.ctx)
         return [line for line in self.logs if line.startswith("env ")]
@@ -550,6 +553,13 @@ class IgnoredEnvTests(UnifiedCase):
         clean = {k: v for k, v in os.environ.items() if k not in IGNORED_ENV}
         with mock.patch.dict(os.environ, clean, clear=True):
             self.assertEqual(self.startup_lines({}), [])
+
+    def test_a_retired_switch_still_set_is_named_with_how_to_take_it_out(self):
+        """A retired switch an old manifest still carries (core/switches.py RETIRED_MANIFEST_ENV) turns nothing off: the start
+        names it, its value shown as the doctor shows it, and how prune-env takes it out."""
+        self.assertEqual(self.startup_lines({"LARK_BRIDGE_MEMORY_LEARN": "0", "LARK_BRIDGE_GROUP_MEMBERS": "read"}), [
+            "env LARK_BRIDGE_GROUP_MEMBERS=read is retired; covey_service.py prune-env --apply takes it out of the service manifest",
+            "env LARK_BRIDGE_MEMORY_LEARN=0 is retired; covey_service.py prune-env --apply takes it out of the service manifest"])
 
     def test_a_permission_the_variable_restricted_says_what_the_backend_now_does(self):
         self.assertEqual(self.startup_lines({"LARK_BRIDGE_CODEX_SANDBOX": "workspace-write",
