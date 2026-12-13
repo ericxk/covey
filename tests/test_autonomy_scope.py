@@ -491,7 +491,8 @@ class PageGuardTest(GroupCase):
 
 class ContractGuardTest(unittest.TestCase):
     def test_every_outbox_kind_fits_the_column(self):
-        """web/server/selfhost/schema.ts and web/deploy/miaoda/schema.sql keep an outbox row's ``kind`` in varchar(16)."""
+        """The web server's outbox tables (the self-hosted one in web/server/selfhost/schema.ts and the hosted one) keep a row's
+        ``kind`` in varchar(16)."""
         for kind in web_sync.KINDS:
             with self.subTest(kind):
                 self.assertLessEqual(len(kind.encode("utf-8")), 16)
