@@ -390,8 +390,9 @@ class WorkerTargetsTest(unittest.TestCase):
         # 账号与额度's thread (app/panels/quota_watch.py) always: a plugin's quota source installed later is read at once.
         # 夜间自动推进's (app/panels/night_auto_advance.py) always: with the setting off no card is stamped, so it reads nothing.
         # 超时提醒's (app/panels/wait_remind.py) always: with the setting off a look reads the settings and stops there.
+        # 托管小结's (app/panels/autonomy_recap.py) always: with no 托管 on a look reads the settings and its ledger only.
         app_setup = ["digest", "app-setup", "source-watch", "bg-commands", "owner-ledger", "quota", "night-auto-advance",
-                     "wait-remind", "auto-upgrade"]
+                     "wait-remind", "autonomy-recap", "auto-upgrade"]
         # The old keys of 工作区, 脱敏 and 群聊 are off the app's menu (core/app_manifest.py STALE_MENU_KEYS), and the Feishu 设置
         # card's went with it (app/panels/bot_menu.py RETIRED_KEYS): each answered by one line of where it went, last.
         menu = ["weekly_usage", *(["proxy_settings"] if proxy else [])]

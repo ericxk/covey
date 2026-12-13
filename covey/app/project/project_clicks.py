@@ -71,6 +71,9 @@ def downgrade(host, ctx, record, *, spare="") -> str:
     state, pid = Path(ctx.state_dir), str(record["id"])
     now = projects.read_record(state, pid) or record
     name = words(now.get("name"), 30) or "专项"
+    # Right after the end, before the slower steps (the lead's tasks stopped may take Feishu calls): the project's setting no
+    # longer reaches the topic once it is cancelled, so until the topic has it its cards would follow the global default.
+    handed = hand_back(state, now)
     chat, lead = str(now.get("chat_id") or ""), str(now.get("lead_topic_id") or "")
     # The lead's questions to the owner are put away with the end (app/project/project_end.py), its cards redrawn by this click's
     # Harness, the lead's: ``host`` is its task controls, ``ctx`` the lead's context (the card's, or project_downgrade's).
@@ -83,7 +86,6 @@ def downgrade(host, ctx, record, *, spare="") -> str:
               if isinstance(topic, str) and topic]
     keep_topics(state, pid, topics)
     plain = [topic for topic in topics if release(state, topic, pid)]
-    handed = hand_back(state, now)
     back = origin.get("topic_id") or next(iter(topics), "")
     if back:
         messages = {str((now.get("card") or {}).get("message_id") or "")}

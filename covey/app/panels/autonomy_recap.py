@@ -1,0 +1,169 @@
+"""托管小结 at the Bridge (docs/usage.md 托管小结, core/autonomy_recap.py): one thread that every TICK seconds moves the ledger on
+(a stretch of 托管 begun or over, a topic stopped in it) and sends the recap held, once the quiet hours are over, as one compact
+card in the owner's private chat (cards/autonomy_recap.py): what went on by itself in its span, as the 早晚汇总 lists it, how
+many cards asked meanwhile did not and wait for him, the topics stopped, and 去账本核对.
+
+- Nothing went on and no topic stopped: nothing is sent (0 笔静默).
+- A recap due in the quiet hours goes when they are over (one due as they end, a night's 托管时段 ending with them, as well);
+  when the 早晚汇总 comes within DIGEST_WAIT of then it waits for it,
+  and one sent at or after the recap's end lists the same cards: the recap is told as said by it, not sent (合入早报). One that
+  did not come by DIGEST_GRACE after its time (off, failed) leaves the recap to go.
+- A look reads the pending records of the owner's space from the questions' index in memory (core/store.py), never the disk
+  file by file; the ledger is written under its lock before the card goes, outside it (AGENTS.md rule 1).
+"""
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+from covey.app.channels.plain_presenter import deliver_system_notice
+from covey.app.panels import digest, pins
+from covey.cards import web_links
+from covey.cards.autonomy_recap import recap_card, recap_text
+from covey.core import autonomy_recap, board_read, butler_settings, night_auto_advance, quiet_hours, wait_remind
+from covey.core.jobs import records_dir
+from covey.core.loops import every
+from covey.core.state import read_object
+from covey.core.store import directory_store
+
+TICK = 30  # Seconds between looks: a recap goes at most this late after its stretch ends.
+START_WAIT = 50  # Seconds after the Bridge starts before the first.
+DIGEST_WAIT = 30 * 60  # A recap held over the quiet hours waits for the 早晚汇总 that comes within this ...
+DIGEST_GRACE = 10 * 60  # ... and goes this long after that time when no digest went.
+WAIT, COVERED = "wait", "covered"  # ``digest_says``: not yet, the digest said it.
+
+
+class AutonomyRecap:
+    """The feature object (app/unified.py): its thread."""
+    name = "autonomy-recap"
+
+    def __init__(self, runtime, messenger, voice) -> None:
+        self.runtime, self.messenger, self.voice = runtime, messenger, voice
+        self.failing = False  # The last card failed: the next one that goes says so in the log once.
+
+    def threads(self):
+        return ((self.name, self.run),)
+
+    def run(self, ctx) -> None:
+        if self.runtime.shutdown.wait(START_WAIT):
+            return
+        every(self.runtime, TICK, self.tick, args=(ctx,), isolate=self.name)
+
+    def tick(self, ctx, now=None) -> str:
+        """One look at ``now``: what became of the recap held ('' none, or not yet; else autonomy_recap.SENT, EMPTY, DIGEST,
+        or "failed" given back, "uncertain" kept as told)."""
+        state = Path(ctx.state_dir)
+        now = time.time() if now is None else now
+        chat = self.runtime.access.owner_space()
+        if not chat:
+            return ""
+        settings = butler_settings.load(state)
+        quiet = quiet_hours.quiet(now, settings=settings)
+        pending = [row for _, row in directory_store(state / "questions").query(chat_id=chat, status="pending", readonly=True)]
+        held = autonomy_recap.advance(state, night_auto_advance.timed(night_auto_advance.autonomy_of(settings), now),
+                                      fuses(pending), now, quiet)
+        if held is None or quiet:
+            return ""
+        view = self.view(state, chat, held, pending)
+        if not view["rows"] and not view["fuses"]:  # 0 笔静默: nothing went on, nothing stopped.
+            if autonomy_recap.claim(state, held, now, autonomy_recap.EMPTY):
+                self.runtime.log("autonomy recap not sent: nothing went on")
+            return autonomy_recap.EMPTY
+        # Due in the quiet hours, or at their end (a night's 托管时段 ends as they do): the morning digest may say it.
+        night = held.quiet or quiet_hours.quiet(held.until - TICK, settings=settings)
+        said = digest_says(state, held, now, self.runtime.log) if night else ""
+        if said == WAIT:
+            return ""
+        if said == COVERED:
+            if autonomy_recap.claim(state, held, now, autonomy_recap.DIGEST):
+                self.runtime.log(f"autonomy recap said by the digest n={len(view['rows'])}")
+            return autonomy_recap.DIGEST
+        return self.deliver(ctx, state, held, view, now)
+
+    def deliver(self, ctx, state, held, view, now) -> str:
+        """``held`` claimed and its card sent: given back when that failed outright, kept as told when it may have gone."""
+        if not autonomy_recap.claim(state, held, now):
+            return ""
+        try:
+            sent = self.send(ctx, held, view)
+        except Exception as exc:  # noqa: BLE001 - it may have gone out: kept as told (AGENTS.md rule 1), never sent twice
+            self.runtime.log(f"autonomy recap uncertain n={len(view['rows'])}: {type(exc).__name__}")
+            return "uncertain"
+        if not sent:
+            autonomy_recap.release(state, held, now)
+            if not self.failing:
+                self.runtime.log(f"autonomy recap not sent n={len(view['rows'])}: {'failed' if sent is False else 'no chat'}")
+            self.failing = True
+            return "failed"
+        self.failing = False
+        self.runtime.log(f"autonomy recap sent n={len(view['rows'])} fused={len(view['fuses'])} waiting={view['waiting']}")
+        return autonomy_recap.SENT
+
+    @staticmethod
+    def view(state, chat, held, pending) -> dict:
+        """What the card of ``held`` says (cards/autonomy_recap.py): the 早晚汇总's 自动推进 rows of its span, with the turns they
+        started; how many of ``pending`` (the owner's space's pending cards) were asked in it, did not go on and wait for him;
+        the topics stopped; the page's 托管 settings."""
+        found = digest.auto_answered_in(state, chat, held.since, held.until)
+        ids = set()
+        for _, record in found:
+            raw = str(record.get("continuation_job_id") or "")
+            if raw.isdigit():
+                ids.update((int(raw), raw))
+        jobs = [job for _, job in directory_store(records_dir(state)).query(job_id=frozenset(ids), readonly=True)] if ids else []
+        rows = [{**row, "url": web_links.conversation_url(row["topic"])} for row in digest.auto_rows(state, found, jobs)]
+        waiting = sum(1 for row in pending
+                      if held.since < wait_remind.shown_at(row) <= held.until and night_auto_advance.plan(row) is None
+                      and board_read.listed(row.get("topic_id"), chat) and board_read.question_state(state, row).asks_owner)
+        stopped = []
+        for topic, why in held.fuses:
+            label, title = digest.topic_label(state, topic)
+            stopped.append({"label": label, "title": title, "why": why, "url": web_links.conversation_url(topic)})
+        return {"since": held.since, "until": held.until, "rows": rows, "waiting": waiting, "fuses": stopped,
+                "web": web_links.settings_url("autonomy")}
+
+    def send(self, ctx, held, view):
+        """The card to the owner's private chat (another channel: its Markdown, with that channel's 3-minute dedup): True when
+        sent or deduplicated, False when it failed, None with no chat to send it to. Its key is the span's, so a card sent again
+        after a failure is the same one to Feishu's idempotency."""
+        key = self.voice.safe_key(self.voice.key("autonomy-recap", f"{int(held.since)}-{int(held.until)}"))
+        text = recap_text(view)
+        channel_used, plain_ok = deliver_system_notice(self.runtime, f"autonomy-recap:{key}", text, key, preferred=("feishu",))
+        if channel_used == "deduped":
+            return True
+        if channel_used == "none":
+            return None
+        if channel_used != "feishu":
+            return plain_ok
+        chat = self.runtime.access.owner_chat()
+        if not chat:
+            return None
+        return self.messenger.send_message(ctx.profile, chat, text, key, voice=self.voice, card=recap_card(view),
+                                           on_sent=lambda message: pins.remember_notice(ctx.state_dir, chat, message))
+
+
+def fuses(pending) -> dict:
+    """{topic: (at, why)} of the pending cards ``pending`` a fuse stopped (core/night_auto_advance.py FUSED), the latest of
+    each topic."""
+    found = {}
+    for row in pending:
+        stopped, topic = night_auto_advance.fuse_of(row), str(row.get("topic_id") or "")
+        if stopped and topic and (topic not in found or stopped["at"] > found[topic][0]):
+            found[topic] = (stopped["at"], stopped["why"])
+    return found
+
+
+def digest_says(state, held, now, log) -> str:
+    """Whether the 早晚汇总 says ``held`` (a recap due in the quiet hours) instead: COVERED when its last time (``last_slot``) is
+    at or after the recap's end and it was sent for it (``sent_at`` since: a time with nothing to list, or given up after
+    its tries, moves ``last_slot`` only); it lists the same cards (app/panels/digest.py ``auto_answered_in``). WAIT while one
+    comes within DIGEST_WAIT of ``now``, until DIGEST_GRACE after its time; '' when none does (off, far off, or it did not go)."""
+    times = digest.configured(log, state_dir=state)
+    coming = [at for at in digest.slots(times, now + DIGEST_WAIT) if at >= held.until] if times else []
+    if not coming:
+        return ""
+    record = read_object(pins.record_path(state, "", digest.RECORD))
+    last, sent_at = record.get("last_slot"), record.get("sent_at")
+    if type(last) in (int, float) and type(sent_at) in (int, float) and held.until <= last <= sent_at:
+        return COVERED
+    return WAIT if now < coming[0] + DIGEST_GRACE else ""

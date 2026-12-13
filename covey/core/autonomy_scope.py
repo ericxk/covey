@@ -10,13 +10,16 @@ one wins:
 A mode is ``inherit`` (no field: the next layer says), ``manual`` (停托, never goes on) or a level. A level set on a topic or
 its project is its own (``Reach.explicit``): a window's level only ever lowers it (core/night_auto_advance.py
 ``temp_window``, ``schedule_window``), where a topic that follows the global default takes the temporary window's level as
-before. 信任 is set only with ``confirm``. A field that is there and does not read is 停托: bad data stops, never goes on.
+before. 信任 is set only with ``confirm``. A field that is there and does not read is 停托: bad data stops, never goes on; so
+does a topic.json, or the record of the project that reaches it, that is there and cannot be read now (a network disk's
+passing error: UNREADABLE), until a look reads it again.
 
 The fields are written by core/topics.py ``set_topic_autonomy`` (under the topic's lock, then LOCK and _LOCK: ``set_topic``)
 and core/projects.py ``update`` without ``stamp`` (``set_project``: no move of the project). Each write is also noted in the
 listing <state>/autonomy-scope.json (``note``): the page's list of what has its own setting (``overrides``) and whether
 只托勾选 has anything picked read it, never every topic.json. The records hold what is set; the listing only says where to
-look, so a stale line (a topic set back by hand) is left out when read.
+look, so a stale line (a topic set back by hand) is left out when read, and each note writes what the record says by then:
+two settings made at once leave the listing as the last of them left the record.
 
 Standard library and core modules only."""
 from __future__ import annotations
@@ -30,7 +33,7 @@ from types import SimpleNamespace
 from covey.core import butler, projects
 from covey.core.butler_settings import ALL_EXCEPT, LEVEL_NAMES, LEVELS
 from covey.core.locks import resource_lock, topic_lock
-from covey.core.state import read_for_write, read_object, write_json
+from covey.core.state import read_for_write, read_json, read_object, write_json
 
 LOG = logging.getLogger(__name__)
 FIELD = "autonomy"  # topic.json's and a project record's: {"mode", "updated_at"}; none while it follows the next layer.
@@ -50,6 +53,7 @@ TOPIC_EXEMPT = "本话题已停托，等你定"
 PROJECT_EXEMPT = "所在专项已停托，等你定"
 PROJECT_STOPPED = "专项已停托"  # A project set to 停托, on its own card and page.
 NOT_PICKED = "范围是「只托勾选」，这个话题和它的专项都没勾选"
+UNREADABLE = "话题或专项的记录暂时读不出，先等你定"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -111,25 +115,49 @@ def excluded(topic_id, data, state_dir) -> str:
 
 def project_mode(state_dir, topic_id) -> tuple:
     """(project id, its mode) of the project whose setting reaches ``topic_id``: the one its topic.json names it a member of,
-    while 专项 is on and that project is not cancelled; ('', INHERIT) for none."""
+    while 专项 is on and that project is not cancelled; ('', INHERIT) for none; (its id, None) when its record is there and
+    cannot be read now."""
     found = projects.topic_project(state_dir, topic_id)
     if found is None or found.role != projects.MEMBER or not projects.enabled():
         return "", INHERIT
     record = projects.read_record(state_dir, found.id, readonly=True)
-    if not record or projects.state_of(record) == projects.CANCELLED:
+    if not record:
+        try:
+            there = projects.record_path(state_dir, found.id).exists()
+        except OSError:
+            there = True
+        return (found.id, None) if there else ("", INHERIT)
+    if projects.state_of(record) == projects.CANCELLED:
         return "", INHERIT
     return found.id, mode_of(record)
 
 
+def topic_record(path) -> dict | None:
+    """topic.json at ``path``: {} when there is none, None when it is there and cannot be read now (or holds no object)."""
+    try:
+        found = read_json(path, default={})
+    except (OSError, ValueError):
+        return None
+    return found if isinstance(found, dict) else None
+
+
 def reach(state_dir, topic_id, autonomy, data=None) -> Reach:
     """``resolve`` of the topic ``topic_id`` as its topic.json (``data`` when the caller has read it) and its project's record
-    say now (read without a lock: rule 2)."""
+    say now (read without a lock: rule 2). Either there and not readable now, its cards wait (UNREADABLE): 停托 never lapses
+    into going on for a passing read error (the project's only when the topic follows it)."""
     if not isinstance(topic_id, str) or not projects.TOPIC_RE.fullmatch(topic_id):
         return resolve(autonomy, excluded=SYSTEM_WORDS["butler"] if topic_id else "")
     if data is None:
-        data = read_object(projects.topic_file(state_dir, topic_id))
+        data = topic_record(projects.topic_file(state_dir, topic_id))
+        if data is None:
+            LOG.warning("topic.json of %s unreadable now: its cards wait", topic_id)
+            return Reach("", TOPIC, True, UNREADABLE)
+    never = excluded(topic_id, data, state_dir)
     pid, mode = project_mode(state_dir, topic_id)
-    return resolve(autonomy, mode_of(data), mode, excluded(topic_id, data, state_dir), pid)
+    if mode is None and not never and mode_of(data) == INHERIT:
+        LOG.warning("project record %s of %s unreadable now: its cards wait", pid, topic_id)
+        return Reach("", PROJECT, True, UNREADABLE, project_id=pid)
+    return resolve(autonomy, mode_of(data), mode or INHERIT, never, pid)
 
 
 def parse_mode(raw, confirm=False) -> str:
@@ -150,14 +178,24 @@ def listing_path(state_dir) -> Path:
     return Path(state_dir) / LISTING
 
 
+def recorded(state_dir, part, key, mode) -> str:
+    """The mode ``key``'s record (topic.json for TOPICS, the project's for PROJECTS) holds now, read under the listing's lock
+    by ``note``; ``mode`` (what the caller just wrote) when it cannot be read now."""
+    data = (topic_record(projects.topic_file(state_dir, key)) if part == TOPICS
+            else projects.read_record(state_dir, key, readonly=True) or None)
+    return mode if data is None else mode_of(data)
+
+
 def note(state_dir, part, key, mode, now) -> None:
-    """The listing (``part``: TOPICS or PROJECTS) with ``key`` at ``mode`` set at ``now``, or without it for INHERIT. The record
-    it follows is written by then, so this never raises: a listing that cannot be read is left as it is (core/state.py: no
-    write over what cannot be read; the page's list misses this line), a part of another shape is read as empty, and either
-    is logged."""
+    """The listing (``part``: TOPICS or PROJECTS) with ``key`` as its record says now (``recorded``; ``mode``, set at ``now``,
+    when it cannot be read), or without it for INHERIT: two settings made at once leave the listing as the record. The record
+    it follows is written by then, so an OSError here (the listing cannot be read or written now) is logged, never raised: a
+    listing that cannot be read is left as it is (core/state.py: no write over what cannot be read; the page's list misses
+    this line), and a part of another shape is read as empty, logged too."""
     path = listing_path(state_dir)
     try:
         with resource_lock("record", path):
+            mode = recorded(state_dir, part, key, mode)
             data = read_for_write(path)
             before = {name: data.get(name) or {} for name in (TOPICS, PROJECTS)}
             odd = [name for name, found in before.items() if not isinstance(found, Mapping)]

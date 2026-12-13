@@ -786,21 +786,23 @@ class WebSettings:
             return {"projects": [], "topics": [], "topics_total": 0, "picked": 0, "exempt": 0}
 
     def autonomy_stamp(self, ctx):
-        """What 托管's 此刻生效 (``config.autonomy_v2``'s ``now``) shows, read once a minute: it moves as a window opens or ends with
-        the file unchanged (a change of the file moves its own stamp). 0 when the settings cannot be read now (the next minute
-        tries again)."""
+        """What 托管's 此刻生效 (``config.autonomy_v2``'s ``now``) shows and what has its own setting (``overrides``), read once
+        a minute: the window moves as it opens or ends with the file unchanged (a change of the file moves its own stamp), and
+        the list as a project is cancelled or merged or a topic retired, which leaves the listing as it was. 0 when the settings
+        cannot be read now (the next minute tries again)."""
         now = time.time()
         if self.autonomy_seen is not None and self.autonomy_seen[0] == int(now // 60):
             return self.autonomy_seen[1]
         try:
             settings = butler_settings.load(ctx.state_dir)
-            picked = autonomy_scope.overrides(ctx.state_dir)["picked"]
+            listed = autonomy_scope.overrides(ctx.state_dir)
             found = night_auto_advance.window(
-                settings, now, night_auto_advance.shown_scope(night_auto_advance.autonomy_of(settings), picked))
+                settings, now, night_auto_advance.shown_scope(night_auto_advance.autonomy_of(settings), listed["picked"]))
         except Exception as exc:  # noqa: BLE001 - ``stamps`` never raises; 此刻生效 is read at the next build
             self.env.runtime.log(f"web settings autonomy state unreadable: {type(exc).__name__}")
             return 0
-        key = None if found is None else (found.mode, found.level, found.label, found.start, found.end)
+        key = (None if found is None else (found.mode, found.level, found.label, found.start, found.end),
+               json.dumps(listed, sort_keys=True, ensure_ascii=False))
         self.autonomy_seen = (int(now // 60), key)
         return key
 

@@ -941,7 +941,14 @@ class DowngradeTest(UpCase):
 
         everyone = butler_settings.Autonomy(scope_mode=butler_settings.ALL_EXCEPT)
         autonomy_scope.set_project(self.state, self.project["id"], autonomy_scope.EXEMPT, 100.0)
-        self.assertTrue(self.click())
+        seen, put_away = [], project_end.put_away
+
+        def first(*args, **kwargs):  # The slower steps come after: until then the topic would follow the global default.
+            seen.append(autonomy_scope.mode_of(load_topic(self.state, self.topic)))
+            return put_away(*args, **kwargs)
+        with mock.patch.object(project_end, "put_away", side_effect=first):
+            self.assertTrue(self.click())
+        self.assertEqual(seen, [autonomy_scope.EXEMPT])
         self.assertEqual(load_topic(self.state, self.topic)["autonomy"]["mode"], autonomy_scope.EXEMPT)
         self.assertEqual(autonomy_scope.reach(self.state, self.topic, everyone).why, autonomy_scope.TOPIC_EXEMPT)
         self.assertIn("；专项单设的托管（停托）交回给原话题。", self.said())

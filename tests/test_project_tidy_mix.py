@@ -186,6 +186,31 @@ class SplitTest(TidyCase):
         self.assertIn("没有话题了，已收起", words)
         self.assertTrue(projects.folded(self.record(self.b)))
 
+    def test_moving_a_topic_out_of_a_project_set_to_stop_says_it_goes_by_the_global_setting_now(self):
+        from covey.core import autonomy_scope
+
+        autonomy_scope.set_project(self.state, self.b, autonomy_scope.EXEMPT, 100.0)
+        words = self.tidy.applier.leave(self.ctx, CHAT, self.t[4], self.b)
+        self.assertIn(f"托管跟着变了（原来：{autonomy_scope.PROJECT_EXEMPT}；现在：", words)
+        self.assertNotIn("托管跟着变了", self.tidy.applier.leave(self.ctx, CHAT, self.t[2], self.a))  # A follows the default.
+
+    def test_a_project_made_or_joined_says_which_topics_keep_their_own_托管(self):
+        from covey.core import autonomy_scope
+
+        loose = [self.topic("散的 1"), self.topic("散的 2"), self.topic("散的 3")]
+        autonomy_scope.set_topic(self.state, loose[0], autonomy_scope.EXEMPT, 100.0)
+        made = proposals.put_proposal(self.state, proposals.new_proposal(proposals.CREATE, topics=loose[:2], name="散的专项",
+                                                                         goal="做完", why=""))[0]
+        ok, words = self.apply(made)
+        self.assertTrue(ok, words)
+        self.assertIn("（停托）单独设过托管，保留原样，不跟着专项走", words)  # The receipt, whether the card went or not.
+        autonomy_scope.set_topic(self.state, loose[2], "light", 200.0)
+        joined = proposals.put_proposal(self.state, proposals.new_proposal(proposals.JOIN, topics=loose[2:], project=self.a,
+                                                                           why=""))[0]
+        ok, words = self.apply(joined)
+        self.assertTrue(ok, words)
+        self.assertIn("（轻度）单独设过托管，保留原样", words)
+
     def test_an_open_split_follows_its_topics_leaving_the_project(self):
         extra = self.topic("话题 extra")
         members.join_topic(self.state, self.a, extra)

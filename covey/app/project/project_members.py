@@ -16,7 +16,7 @@ from covey.app.panels import revisits
 from covey.app.project import project_clicks, project_facts, project_lead
 from covey.app.butler.butler_env import arg_text
 from covey.app.project.project_clicks import topic_ctx
-from covey.core import autonomy_scope, projects
+from covey.core import autonomy_scope, butler_settings, night_auto_advance, projects
 from covey.core.locks import topic_lock
 from covey.core.state import read_object
 from covey.core.text import cut
@@ -31,6 +31,20 @@ def topic_line(state, topic) -> str:
     job = project_facts.newest_job(state, topic) or {}
     now = " ".join(part for part in (str(job.get("status") or ""), str(job.get("status_message") or "")) if part)
     return f"{topic_label(state, topic) or topic[:6]}「{cut(topic_title(state, topic), 30)}」" + (f"：{cut(now, 60)}" if now else "")
+
+
+def scope_words(state, topic) -> str:
+    """``topic``'s 托管 as it holds now, in a few words (core/autonomy_scope.py ``words``): what a move's receipt compares
+    (``scope_moved``)."""
+    autonomy = night_auto_advance.autonomy_of(butler_settings.load(state))
+    return autonomy_scope.words(autonomy_scope.reach(state, topic, autonomy))
+
+
+def scope_moved(before, after) -> str:
+    """What a receipt adds once a topic moved into, out of or between projects changed how 托管 takes it (``before``,
+    ``after``: ``scope_words``): a topic that followed a project set to 停托 goes on once out of it, so it is said; '' when
+    nothing changed."""
+    return f"托管跟着变了（原来：{before}；现在：{after}）" if before != after else ""
 
 
 def kept_autonomy(state, topics) -> str:

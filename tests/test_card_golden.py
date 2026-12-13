@@ -1525,7 +1525,35 @@ def digest_cards():
             # 整理专项 on (cards/project_proposal.py board_rows): the projects and the 整理专项 button.
             "tidy": digest_card({**view, "tidy": {"projects": ["账号额度运行台", "DataLab Prompt 优化"]}}),
             "tidy_none": digest_card({**view, "tidy": {"projects": []}}),
+            # 自动推进 rows say the level and the window each went on in (app/panels/digest.py auto_rows); a row saved before
+            # the levels says only when.
+            "auto_advanced_levels": digest_card({**view, "waiting": [], "running": [], "done": [], "auto_advanced": [
+                auto_row("T41", "导出报表", "CSV（推荐）", "running", "在做", level="trust", span="临时窗「开会 2 小时」"),
+                auto_row("T42", "改登录页", "方案 A（推荐） / 保留旧样式（推荐）", "done", "已做完", level="standard",
+                         span="「工作日夜间」时段"),
+                auto_row("T43", "清理日志", "只清 30 天前（推荐）", "result", "已自动推进", mode="night", when="夜里")]}),
             **evening_digest_cards(view)}
+
+
+def auto_row(label, title, pick, tone, state, **fields):
+    """A 自动推进 row as app/panels/digest.py auto_rows gives it (``fields``: its level and window, or an older row's when)."""
+    return {"topic": label.lower(), "label": label, "title": title, "pick": pick, "tone": tone, "state": state,
+            "card": f"om_{label.lower()}", "url": f"https://applink.feishu.cn/t/{label[1:]}", **fields}
+
+
+def autonomy_recap_cards():
+    """托管小结 (cards/autonomy_recap.py): what went on by itself in a stretch of 托管, the topics stopped in it, the cards that
+    wait for the owner, 去账本核对 to the page's 托管."""
+    from covey.cards.autonomy_recap import recap_card
+
+    rows = [auto_row("T41", "导出报表", "CSV（推荐）", "running", "在做", level="trust", span="临时窗「开会 2 小时」"),
+            auto_row("T42", "改登录页", "方案 A（推荐）", "done", "已做完", level="standard", span="临时窗「开会 2 小时」")]
+    view = {"since": FROZEN - 2 * 3600, "until": FROZEN, "rows": rows, "waiting": 2, "web": "https://covey.example/settings/autonomy",
+            "fuses": [{"label": "T44", "title": "跑评测", "why": "已连续自动推进 4 小时，停下来等你把关",
+                       "url": "https://applink.feishu.cn/t/44"}]}
+    return {"full": recap_card(view),
+            "many_rows": recap_card({**view, "fuses": [], "waiting": 0, "rows": rows * 4}),
+            "stopped_only": recap_card({**view, "rows": [], "waiting": 0, "web": ""})}
 
 
 def evening_digest_cards(view):
@@ -1841,7 +1869,7 @@ GROUPS = {"task": task_cards, "trace": trace_panels, "launch": launch_cards, "qu
           "weekly_usage": usage_cards, "menu": menu_panels, "main_topic": main_topic_cards, "main_task": main_task_cards, "status_card": status_cards_samples,
           "overview": overview_cards, "digest": digest_cards, "app_setup": app_setup_cards, "welcome": welcome_cards, "web_login": web_login_cards,
           "project": project_cards, "project_slash": project_slash_cards, "tidy": tidy_cards, "nodes": node_cards_samples,
-          "pages": paged_cards}
+          "pages": paged_cards, "autonomy_recap": autonomy_recap_cards}
 
 
 def render():

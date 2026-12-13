@@ -127,7 +127,7 @@ from covey.app.web import (web_artifacts, web_files, web_im_assist, web_memory, 
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import BACKUP, STOP_AUTO_RETRY
 from covey.core import agent_command, bg, board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
-from covey.core import autonomy_scope, avatars, butler_settings, night_auto_advance, spaces, timing, topic_pins
+from covey.core import autonomy_scope, avatars, night_auto_advance, spaces, timing, topic_pins
 from covey.core import worker_failover as pool_rules
 from covey.core.attachments import message_words, parse_attachment_block, split_message_words
 from covey.core.butler import butler_topic_id, is_butler_root, is_butler_root_or_track
@@ -1376,15 +1376,19 @@ class Ops:
             target_pid = raw_target
         else:
             raise ValueError("目标专项编号格式不对")
+        before = project_members.scope_words(state, topic)
         changed, old_pid, new_pid = project_members.move_topic(state, topic, target_pid, by="owner", log=self.runtime.log)
         if not changed:
             return "归属没变"
         self._note_projects(str(row.get("op_id") or ""), old_pid, new_pid)
         self.look_again(state, [topic])  # It follows another project's 托管 now, or the global default.
         own = autonomy_scope.mode_of(read_object(topic_file(state, topic)))
-        # A topic set on its own keeps it wherever it goes (docs/usage.md 托管范围): said, so a move never quietly lifts a 停托.
+        # A topic set on its own keeps it wherever it goes (docs/usage.md 托管范围): said, so a move never quietly lifts a 停托;
+        # one that follows its project is told how 托管 takes it now when that changed (out of a project set to 停托, it goes on).
         kept = (f"；这个话题单独设过托管（{autonomy_scope.MODE_NAMES[own]}），保留原样，没跟着专项走"
                 if own != autonomy_scope.INHERIT else "")
+        moved = project_members.scope_moved(before, project_members.scope_words(state, topic))
+        kept += f"；{moved}" if moved else ""
         if new_pid is None:
             return "已移出专项" + kept
         raw_name = str((projects.read_record(state, new_pid) or {}).get("name") or new_pid)
@@ -1401,11 +1405,6 @@ class Ops:
         found = [topic for topic in topics if topic]
         if found and getattr(self.env, "topics", None) is not None:
             NightAutoAdvance(self.runtime, self.env.topics).look_again(state, found)
-
-    def scope_words(self, state, topic) -> str:
-        """``topic``'s 托管 as it holds now, in a few words (core/autonomy_scope.py ``words``)."""
-        autonomy = night_auto_advance.autonomy_of(butler_settings.load(state))
-        return autonomy_scope.words(autonomy_scope.reach(state, topic, autonomy))
 
     def topic_autonomy(self, state, chat, row, payload) -> str:
         """话题的托管设置 (v102): ``mode`` 跟随 (inherit), 停托 (manual) or a level of its own (``confirm`` true for 信任), by the
@@ -1426,11 +1425,11 @@ class Ops:
             raise ValueError(f"{never}，不用单独设置")
         mode = autonomy_scope.parse_mode(payload.get("mode"), payload.get("confirm"))
         if not autonomy_scope.set_topic(state, topic, mode, time.time()):
-            return "托管设置没变：" + self.scope_words(state, topic)
+            return "托管设置没变：" + project_members.scope_words(state, topic)
         self.look_again(state, [topic])
         done = {autonomy_scope.INHERIT: "本话题恢复跟随", autonomy_scope.EXEMPT: "本话题已停托，问题卡都等你本人回"}.get(
             mode, f"本话题单独设成{autonomy_scope.MODE_NAMES[mode]}托管")
-        return f"{done}；现在：{self.scope_words(state, topic)}"
+        return f"{done}；现在：{project_members.scope_words(state, topic)}"
 
     def project_autonomy(self, state, chat, row, payload) -> str:
         """专项的托管设置 (v102): ``mode`` as ``topic_autonomy``'s, for the project's topics that have none of their own; written

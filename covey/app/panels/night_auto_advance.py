@@ -13,8 +13,10 @@ is answered, unless its topic's cards went on ``cap`` times in the window or 信
 its window goes on otherwise (another level or wait: MOVED), it is stamped again with its whole wait from now, or loses its stamp
 when the new level does not allow it; else (paused, out of 范围, its window over, the topic no longer one a card can answer) its
 stamp is dropped. A card already waiting for the owner when a window opens is stamped with its whole wait from now. Either way
-its card is painted again. An answer that fails is tried again at the next look, MAX_TRIES times, then the stamp is dropped
-and the card marked (``FAILED``): it waits for the owner as any, never stamped again.
+its card is painted again. A card its topic's cap or 信任's hours stop when its time comes (or when its window moves) is marked
+FUSED as its stamp is dropped: its card says why it waits, and 托管小结 (app/panels/autonomy_recap.py) tells the owner. An
+answer that fails is tried again at the next look, MAX_TRIES times, then the stamp is dropped and the card marked
+(``FAILED``): it waits for the owner as any, never stamped again.
 """
 from __future__ import annotations
 
@@ -87,16 +89,20 @@ class NightAutoAdvance:
                 continue
             current = night_auto_advance.holding(found, settings, now, scope)
             if said == night_auto_advance.MOVED:
-                why = night_auto_advance.admission(record, current, now, self.past(store, pasts, topic))
-                if why:
-                    self.drop(path, record, target, why)
+                past = self.past(store, pasts, topic)
+                why = night_auto_advance.admission(record, current, now, past)
+                if why:  # Only its topic's cap or 信任's hours: the card says so (FUSED).
+                    self.drop(path, record, target, why,
+                              fused=night_auto_advance.placed(record, current, now, past).get(night_auto_advance.FUSED))
                 else:
                     self.restamp(path, record, target, current, now, "托管设置变了，从现在重新起算等待")
                 continue
-            why = said if said != night_auto_advance.DUE else night_auto_advance.limit(
-                record, current, now, self.past(store, pasts, topic))
-            if why:
-                self.drop(path, record, target, why)
+            if said != night_auto_advance.DUE:
+                self.drop(path, record, target, said)
+                continue
+            stopped = night_auto_advance.limit(record, current, now, self.past(store, pasts, topic))
+            if stopped:
+                self.drop(path, record, target, stopped, fused=night_auto_advance.fuse(stopped, now))
             elif self.answer(path, record, target, now):
                 pasts.pop(topic, None)
                 answered.append(record["token"])
@@ -161,7 +167,7 @@ class NightAutoAdvance:
             if (night_auto_advance.plan(current) != seen or current.get(night_auto_advance.HELD) is True
                     or current.get(night_auto_advance.FAILED) is True):
                 return None
-            return {**current, **stamp}
+            return {**{key: value for key, value in current.items() if key != night_auto_advance.FUSED}, **stamp}
         stamped = update_question(path, change, expected={"pending"})
         if stamped is None:
             return
@@ -170,9 +176,10 @@ class NightAutoAdvance:
         app, ctx = target
         app.questions.paint_question_state(ctx, stamped)
 
-    def drop(self, path, record, target, why, failed=False) -> None:
-        """``record``'s stamp dropped (it waits for the owner as any card; ``failed``: marked never to be stamped again) and
-        its card painted again without the line."""
+    def drop(self, path, record, target, why, failed=False, fused=None) -> None:
+        """``record``'s stamp dropped (it waits for the owner as any card; ``failed``: marked never to be stamped again;
+        ``fused``: its FUSED, its topic's cap or 信任's hours stopped it, which its card says instead) and its card painted
+        again without the line."""
         token = str(record.get("token") or "")
         self.tries.pop(token, None)
 
@@ -180,6 +187,8 @@ class NightAutoAdvance:
             if night_auto_advance.plan(current) is None:
                 return None
             left = night_auto_advance.dropped(current)
+            if fused:
+                left[night_auto_advance.FUSED] = fused
             return {**left, night_auto_advance.FAILED: True} if failed else left
         dropped = update_question(path, change, expected={"pending"})
         self.runtime.log(f"night auto-advance dropped token={token[:10]}: {why}")

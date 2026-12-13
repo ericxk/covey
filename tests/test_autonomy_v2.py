@@ -246,6 +246,29 @@ class LevelsTest(unittest.TestCase):
         self.assertEqual(night.stamp(card(question(kind="deploy")), edited(v2(), MON_DAY, op="temp_start", span="2h",
                                                                             level="trust", confirm=True), MON_DAY + 60), {})
 
+    def test_several_questions_go_on_only_as_plain_ones_each_with_one_recommended_and_four_at_most(self):
+        trust = self.window_at("trust")
+        for n in (2, 3, night.MULTI_MOST):
+            with self.subTest(n=n):
+                self.assertEqual(night.refusal(card(*[question(id=f"q{i}") for i in range(n)]), trust), "")
+        self.assertEqual(night.refusal(card(*[question(id=f"q{i}") for i in range(night.MULTI_MOST + 1)]), trust),
+                         "一张卡超过 4 道题，要用户本人看")
+        # A question asked because the turn is stuck goes on only alone on its card.
+        self.assertEqual(night.refusal(card(question(), question(id="x", kind="blocked")), trust),
+                         "几道题的卡里有卡住才问的题，要用户本人看")
+        self.assertEqual(night.refusal(card(question(), question(id="x", options=[{"label": "CSV（推荐）"},
+                                                                                   {"label": "JSON（推荐）"}])), trust),
+                         "没有唯一的推荐项")
+        # 标准 with its switches turned on lets the same through; the blocked one still never with side effects.
+        standard = edited(edited(v2(), MON_DAY, op="level_rule", level="standard", allow_multi_q=True, allow_blocked=True),
+                          MON_DAY, op="temp_start", span="2h")
+        found = night.window(standard, MON_DAY + 60)
+        self.assertEqual(found.level, "standard")
+        self.assertEqual(night.refusal(card(question(), question(id="x")), found), "")
+        self.assertEqual(night.refusal(card(question(kind="blocked")), found), "")
+        self.assertEqual(night.refusal(card(question(kind="blocked", question="要不要删掉旧目录？")), found), "要用户本人定")
+        self.assertEqual(night.refusal(card(question(kind="blocked", night_auto=False)), found), "提问时没写明允许自动推进")
+
     def test_trust_is_never_the_default_and_opens_only_when_confirmed(self):
         for payload, why in (({"op": "default_level", "level": "trust"}, night.TRUST_DEFAULT),
                              ({"op": "temp_start", "span": "2h", "level": "trust"}, night.TRUST_CONFIRM),
@@ -299,6 +322,28 @@ class FuseTest(unittest.TestCase):
         # 标准 has no such hours.
         standard = night.window(edited(v2(), start, op="temp_start", span=12 * 60), start + 60)
         self.assertEqual(night.limit(card(), standard, first + 6 * 3600, past[:1]), "")
+
+    def test_a_card_its_topic_was_stopped_for_says_why_and_is_stamped_again_once_it_may_go_on(self):
+        start = MON_DAY - 5 * 3600
+        settings = edited(v2(), start, op="temp_start", span=12 * 60, level="trust", confirm=True)
+        first = start + 600
+        past = [went_on(first), went_on(first + 3600)]
+        stopped = night.stamp(card(), settings, first + 4 * 3600, past)
+        self.assertEqual(stopped, {night.FUSED: {"why": "已连续自动推进 4 小时，停下来等你把关", "at": first + 4 * 3600}})
+        fused = {**card(), **stopped}
+        self.assertEqual(night.fuse_of(fused), stopped[night.FUSED])
+        self.assertEqual(night.hint(fused), "已连续自动推进 4 小时，停下来等你把关")  # Its grey line, the page's too.
+        self.assertEqual(night.hint({**fused, "status": "answered"}), "")
+        for wrong in ({"why": "", "at": first}, {"why": "停了", "at": "soon"}, "停了"):
+            with self.subTest(wrong=wrong):
+                self.assertIsNone(night.fuse_of({**card(), night.FUSED: wrong}))
+        self.assertIsNone(night.fuse_of({**fused, "status": "answered"}))
+        # A card refused for what it asks is not stopped: it only waits for him as any card.
+        self.assertEqual(night.stamp(card(question(kind="deploy")), settings, first + 4 * 3600, past), {})
+        # Once the owner answered one, the next card goes on again.
+        again = night.stamp(card(), settings, first + 4 * 3600, [*past, went_on(first + 3 * 3600, by={"party": "owner",
+                                                                                                         "channel": "card"})])
+        self.assertEqual(set(again), {night.RECORD})
 
 
 class OlderPageTest(unittest.TestCase):

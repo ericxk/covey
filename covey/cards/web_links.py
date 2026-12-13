@@ -15,12 +15,14 @@ PROJECT_MEMORY = "/projects/{}/memory"  # A project page's 记忆 tab, where a p
 TOPIC_PATH = "/topics/{}"  # A topic's page on the web (web/client/src/cv/pages.tsx).
 PROJECT_PATH = "/projects/{}"  # A project's page, its 对话 with the lead first (cards/project_card.py WEB_PATH).
 BROWSER_TAB = "browser"  # ``?tab=browser``: the topic's page with its 网页签 open (docs/web.md 数据约定 v93).
-SETTINGS_PAGES = {"config": "/settings/config", "proxy": "/settings/proxy", "about": "/settings/about"}  # The 设置 pages a card opens.
+SETTINGS_PAGES = {"config": "/settings/config", "proxy": "/settings/proxy", "about": "/settings/about",  # The 设置 pages a card opens.
+                  "autonomy": "/settings/autonomy"}
 WEB_GO = "去网页改"  # The button of a card that sends the rest of its settings to the web page.
 
 
 def settings_url(page) -> str:
-    """The web page's 设置 page ``page`` (SETTINGS_PAGES: 模型 ``config``, 代答 ``proxy``, 能做什么 ``about``); '' without the page."""
+    """The web page's 设置 page ``page`` (SETTINGS_PAGES: 模型 ``config``, 代答 ``proxy``, 能做什么 ``about``, 托管 ``autonomy``); ''
+    without the page."""
     url = web_sync.page_url()
     if not url or "?" in url or "#" in url:
         return url

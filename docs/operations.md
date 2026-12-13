@@ -191,6 +191,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 │  ├─ bg/                          长命令（`covey bg`）：每个话题一个，还在跑和待叫醒的长命令记录
 │  ├─ limit-notices/               几个话题同一原因停下的合并提示（`COVEY_LIMIT_NOTICE`）：每组一个，发没发过
 │  ├─ digest.json                  早晚汇总
+│  ├─ autonomy-recap.json          托管小结：这段托管从几点开始、到期还没发的那份、发过哪几份
 │  ├─ memory-candidates.json       旧版晚间汇总里“你反复说的”候选和用户点的「记下」「不用」（旧版留下，只读兼容：晚间候选已下线，新版不再读写，备份照带）
 │  ├─ memory-usage.json、memory-tidy.json、memory-harvest.json   旧版每条记忆最后一次被用到的时间（只读）、每天整理记忆收起了什么（撤销用，`COVEY_MEMORY` 没关）、旧版读过的 Codex 和 Claude Code 自己的记忆
 │  ├─ projects/                    专项（`COVEY_PROJECTS`）：`<专项>.json`；`<专项>/` 里是记忆 `memory.json`（旧版也读写）、它的新字段 `memory-v2.json`、决定记录 `decisions.jsonl`、返工记录 `rework.jsonl`、资料库索引 `library.json` 和复制的文件 `library/`、收件箱 `inbox/` 和它移出的不会再变的回执 `inbox-archive/`；整理专项的记录 `tidy/`

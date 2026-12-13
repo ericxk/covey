@@ -58,21 +58,24 @@ class Applier:
 
     def leave(self, ctx, chat, topic, pid, *, why="") -> str:
         """移出: the topic an ordinary one again, kept out for good, its cards' line taken away; the words said."""
-        from covey.app.project.project_members import leave_topic
+        from covey.app.project.project_members import leave_topic, scope_moved, scope_words
 
         state = Path(ctx.state_dir)
         name = projects.read_record(state, pid).get("name") or "专项"
+        before = scope_words(state, topic)
         if not leave_topic(state, pid, topic, why=why):
             return f"这个话题已经不在专项「{name}」里了。"
         proposals.change_topic(state, topic, lambda flags: flags.update(never_auto=True, left=[*(flags.get("left") or []),
                                                                                               {"project": pid, "at": time.time()}]))
         self.mark(ctx, chat, topic, pid, "")
         folded = self.fold_if_empty(state, pid)
-        return f"已把这个话题移出专项「{name}」，以后它不会再被自动归进专项。" + (f"专项「{name}」没有话题了，已收起。" if folded else "")
+        moved = scope_moved(before, scope_words(state, topic))  # Out of a project set to 停托, it goes on now: said.
+        return (f"已把这个话题移出专项「{name}」，以后它不会再被自动归进专项。" + (f"{moved}。" if moved else "")
+                + (f"专项「{name}」没有话题了，已收起。" if folded else ""))
 
     def apply(self, ctx, chat, record) -> tuple:
         """Do an accepted proposal: (ok, the line said)."""
-        from covey.app.project.project_members import join_topic, leave_topic
+        from covey.app.project.project_members import join_topic, kept_autonomy, leave_topic
 
         state, kind, pid = Path(ctx.state_dir), record["kind"], record.get("project") or ""
         if kind == proposals.CREATE:
@@ -80,12 +83,16 @@ class Applier:
             if not room.ok:
                 return False, "没建：" + room.words
             made = self.create(ctx, chat, record, owner_named=False)
-            folded = project_loop.room_words(room).rstrip("。")
-            return (True, f"已建专项「{record.get('name')}」，专项卡在聊天区" + (f"；{folded}" if folded else "")) if made \
-                else (False, "专项没建成")
+            if not made:
+                return False, "专项没建成"
+            # Said here as well as to its lead: the receipt is what the owner reads, whether the project's card went or not.
+            said = [project_loop.room_words(room).rstrip("。"),
+                    kept_autonomy(state, projects.read_record(state, made).get("threads") or ())]
+            return True, "；".join([f"已建专项「{record.get('name')}」，专项卡在聊天区", *(part for part in said if part)])
         if kind == proposals.JOIN:
             ok = self.join(ctx, record, chat)
-            return ok, "已归进" if ok else "没归进去：话题或专项已经变了"
+            kept = kept_autonomy(state, record["topics"][:1]) if ok else ""
+            return ok, ("已归进" + (f"；{kept}" if kept else "")) if ok else "没归进去：话题或专项已经变了"
         if kind == proposals.LEAVE:
             return True, self.leave(ctx, chat, record["topics"][0], pid)
         current = projects.read_record(state, pid)

@@ -145,7 +145,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
              'weekly_usage', 'usage_report', 'memory_accept', 'overview', 'butler_env', 'butler_tools', 'butler_search', 'memguard_alerts', 'storage_alerts', 'home_switch', 'digest', 'memory_tidy',
              'topic_seen', 'app_setup', 'dispatch_cards', 'project_cards', 'project_talk', 'project_slash', 'projects', 'project_tidy', 'topic_promote',
              'project_loop', 'devices', 'nodes', 'web_sync', 'web_login', 'source_watch', 'extension_features', 'features', 'menu', 'group_menu', 'group_boards',
-             'welcome', 'revisits', 'bg_commands', 'schedules', 'collab', 'quick_ask', 'fold_close', 'figure_flip', 'ui_input', 'owner_ledger', 'quota_watch', 'night_auto_advance', 'wait_remind',
+             'welcome', 'revisits', 'bg_commands', 'schedules', 'collab', 'quick_ask', 'fold_close', 'figure_flip', 'ui_input', 'owner_ledger', 'quota_watch', 'night_auto_advance', 'wait_remind', 'autonomy_recap',
              'batch_switch', 'first_import')
 
     # Feishu-only panels and consumers whose background threads stay off when Feishu is not configured.
@@ -271,6 +271,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         from covey.app.panels.quota_watch import QuotaWatch
         from covey.app.panels.night_auto_advance import NightAutoAdvance
         from covey.app.panels.wait_remind import WaitRemind
+        from covey.app.panels.autonomy_recap import AutonomyRecap
         from covey.app.collab.collab_flow import Collaboration
         from covey.app.launch.workspace_manager import WorkspaceManager
         with self.parts_lock:
@@ -416,6 +417,9 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.night_auto_advance = NightAutoAdvance(self.runtime, self.topics)
             # 超时提醒 (app/panels/wait_remind.py): one thread; it sends nothing unless the owner turned it on in web settings.
             self.wait_remind = WaitRemind(self.runtime, self.messenger, self.voice)
+            # 托管小结 (app/panels/autonomy_recap.py): one thread; it sends a card only once a stretch of 托管 in which something
+            # went on by itself is over, or a topic was stopped in it.
+            self.autonomy_recap = AutonomyRecap(self.runtime, self.messenger, self.voice)
             features = (self.weekly_usage, self.usage_report, self.workspace_manager, self.memguard_alerts, self.storage_alerts, self.home_switch,
                         self.proxy,
                         self.overview, self.topic_seen, self.butler_tools,
@@ -424,7 +428,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                         self.dispatch_cards, self.project_cards, self.project_slash, self.projects, self.project_tidy,
                         self.project_loop, self.devices, self.nodes, self.web_sync, self.source_watch,
                         self.revisits, self.bg_commands, self.schedules, self.collab, self.owner_ledger, self.quota_watch,
-                        self.night_auto_advance, self.wait_remind, *self.extension_features)
+                        self.night_auto_advance, self.wait_remind, self.autonomy_recap, *self.extension_features)
             # The bot menu's items (app/panels/bot_menu.py): each answers in the owner's private chat, its card
             # replacing the one it sent before, or folding and unfolding it while it is the newest (``menu_folds()``).
             self.menu = BotMenu(self.runtime, INBOUND_DIR,

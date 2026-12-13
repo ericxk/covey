@@ -161,6 +161,7 @@
 | `app/panels/about_panel.py` | 关于本机 on the web page's 设置: read-only live status of this machine |
 | `app/panels/app_setup.py` | The Feishu app's configuration kept up with the Bridge: 使用者只扫码，其余由 Bridge 用浏览器完成 |
 | `app/panels/auto_upgrade.py` | 定时自动升级: with `auto_upgrade` set in `main-thread.json` and an upgrader set up, the Bridge upgrades itself and … |
+| `app/panels/autonomy_recap.py` | 托管小结 at the Bridge: one thread that every TICK seconds moves the ledger on (a stretch of 托管 begun or over, a … |
 | `app/panels/bg_commands.py` | 长命令 (covey bg) at the Bridge: turn-end claiming, 2 s /proc monitoring, 3 s batched wake-ups and stop controls |
 | `app/panels/bot_menu.py` | The bot's custom menu (机器人自定义菜单): the owner's commands, since typed ones misfired |
 | `app/panels/digest.py` | 早晚汇总: at the times of day configured in `main-thread.json`, one card at the top level of the owner's private … |
@@ -354,6 +355,7 @@
 | `cards/answer_card.py` | What follows a finished turn's answer on its answer card in the topic and on its relay at the private chat's … |
 | `cards/app_setup.py` | The 飞书应用待补 card: what the app lacks, then the run's steps, then what it added |
 | `cards/artifact_panels.py` | The 产物 panels of a task card: Drive links and uploading state, and the older per-file send buttons |
+| `cards/autonomy_recap.py` | 托管小结's card: what went on by itself while the owner was away, in one compact card once the stretch of 托管 is … |
 | `cards/batch_switch.py` | The 批量换配置 card: the topics the butler or a project's lead would switch to another Harness, model or budget … |
 | `cards/board.py` | The bot menu's 看板: what is going on in the owner's private chat now, in the 夜航 look |
 | `cards/card_cost.py` | What a card costs CardKit, which refuses one over its size (code 200860) |
@@ -421,6 +423,7 @@
 | `core/ask_kinds.py` | 照常要问用户的五类事 (部署、删除、花钱、对外发送、占机器) in one place |
 | `core/assist.py` | 辅助模型: what the background model calls (分流, 整理专项, 看看, 记忆) share across processes, in … |
 | `core/attachments.py` | Image attachments a Harness hands its model itself (Claude Code's stream-json input), and the files a … |
+| `core/autonomy_recap.py` | 托管小结: once a stretch of 托管 is over, or a topic's cards stopped going on in it, the owner is told in one … |
 | `core/autonomy_scope.py` | 托管范围: which of 托管's levels a topic's cards go on at, from five layers, the first that says one wins |
 | `core/avatars.py` | The avatars of the private chat's cards: which picture a speaker has, and the image keys Feishu gave them |
 | `core/background.py` | The work a task runner finishes before it exits |

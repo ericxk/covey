@@ -126,6 +126,35 @@ class StoreTest(StoreCase):
         with self.assertRaises(KeyError):
             scope.set_project(self.state, "proj9999zzzz", "light", 1.0)
 
+    def test_a_record_that_cannot_be_read_now_makes_its_cards_wait(self):
+        scope.set_project(self.state, PID, "manual", 1.0)
+        projects.topic_file(self.state, LONE).write_text("{", encoding="utf-8")
+        with self.assertLogs("covey.core.autonomy_scope", "WARNING"):
+            self.assertEqual(said(scope.reach(self.state, LONE, EVERYONE)), ("", scope.TOPIC, True, scope.UNREADABLE))
+        # The project's record: its topic that follows it waits, never goes on by the global default meanwhile.
+        projects.record_path(self.state, PID).write_text("{", encoding="utf-8")
+        with self.assertLogs("covey.core.autonomy_scope", "WARNING"):
+            found = scope.reach(self.state, MEMBER, EVERYONE)
+        self.assertEqual((said(found), found.project_id), (("", scope.PROJECT, True, scope.UNREADABLE), PID))
+        scope.set_topic(self.state, MEMBER, "light", 2.0)  # A topic of its own does not read the project's.
+        self.assertEqual(said(scope.reach(self.state, MEMBER, EVERYONE))[:2], ("light", scope.TOPIC))
+
+    def test_the_listing_follows_the_record_whoever_notes_it_last(self):
+        listed = lambda: read_object(scope.listing_path(self.state))["topics"]  # noqa: E731
+        scope.set_topic(self.state, LONE, "light", 100.0)
+        scope.note(self.state, scope.TOPICS, LONE, "manual", 200.0)  # A slower setting's note after the record moved on.
+        self.assertEqual(listed()[LONE]["mode"], "light")
+        scope.set_topic(self.state, LONE, scope.INHERIT, 300.0)
+        scope.note(self.state, scope.TOPICS, LONE, "light", 400.0)
+        self.assertEqual(listed(), {})
+        projects.topic_file(self.state, LONE).write_text("{", encoding="utf-8")  # Cannot be read now: the caller's mode.
+        scope.note(self.state, scope.TOPICS, LONE, "light", 500.0)
+        self.assertEqual(listed()[LONE], {"mode": "light", "updated_at": 500.0})
+        scope.listing_path(self.state).write_text("{", encoding="utf-8")  # The listing itself: logged, left, never raised.
+        with self.assertLogs("covey.core.autonomy_scope", "WARNING"):
+            scope.note(self.state, scope.TOPICS, MEMBER, "light", 600.0)
+        self.assertEqual(scope.listing_path(self.state).read_text(encoding="utf-8"), "{")
+
     def test_the_butlers_a_leads_and_a_retired_topic_are_never_taken(self):
         lead = self.project["lead_topic_id"]
         write_topic(self.state, topic_id=lead, chat_id=CHAT, project={"id": PID, "role": projects.LEAD})
@@ -273,6 +302,15 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(again.autonomy_v2.temp_window.until, first.autonomy_v2.temp_window.until)
         self.assertEqual(night.verdict(stamped, again, MON_DAY + 700), "打标的那段托管已经结束")
         self.assertEqual(night.verdict(stamped, first, MON_DAY + 700), night.DUE)  # The window it was stamped in goes on.
+
+    def test_a_temporary_window_whose_start_the_file_does_not_say_starts_at_the_same_time_at_every_look(self):
+        until = MON_DAY + 7200
+        raw = {**butler_settings.autonomy_json(EVERYONE), "temp_window": {"until": until, "label": "开会"}}
+        settings = dataclasses.replace(v2(), autonomy_v2=butler_settings.autonomy_from_json(raw))
+        first, later = night.window(settings, MON_DAY), night.window(settings, MON_DAY + 900)
+        self.assertEqual((first.start, later.start), (until - night.TEMP_MOST, until - night.TEMP_MOST))
+        stamped = self.card(settings, MON_DAY)
+        self.assertEqual(night.verdict(stamped, settings, MON_DAY + 900), night.DUE)  # Not dropped as stamped before it began.
 
     def test_a_topic_or_its_project_set_to_stop_drops_the_stamp(self):
         settings = edited(v2(), MON_DAY, op="temp_start", span="2h")
@@ -456,6 +494,14 @@ class PageOpTest(WebCase):
                          ("failed", "已取消的专项不能改托管设置"))
         self.assertEqual(self.send_op("project_autonomy", 7, project_key=PID, payload={"mode": "trust"})[0], "failed")
 
+    def test_a_move_that_changes_how_托管_takes_the_topic_says_so(self):
+        self.assertEqual(self.send_op("project_autonomy", 1, project_key=PID, payload={"mode": "manual"})[0], "done")
+        state, words = self.send_op("topic_move", 2, topic_key=TOPIC, payload={"project_key": PID})
+        self.assertEqual(state, "done")
+        self.assertEqual(words, f"已归入专项「专项甲」；托管跟着变了（原来：{scope.NOT_PICKED}；现在：{scope.PROJECT_EXEMPT}）")
+        self.assertEqual(self.send_op("topic_move", 3, topic_key=TOPIC, payload={"project_key": None})[1],
+                         f"已移出专项；托管跟着变了（原来：{scope.PROJECT_EXEMPT}；现在：{scope.NOT_PICKED}）")
+
 
 class PageGuardTest(GroupCase):
     """Only the owner sets a topic's own 托管, and only on a topic of the private chat (as topic_move)."""
@@ -508,6 +554,18 @@ class ConfigTest(SettingsCase):
         found = self.snap()["config"]["autonomy_v2"]
         self.assertEqual(([row["id"] for row in found["overrides"]["topics"]], found["overrides"]["picked"]), ([topic], 1))
         self.assertNotEqual(found["now"].get("why"), night.ALLOWLIST_EMPTY)
+
+    def test_the_pages_托管_is_built_again_once_a_project_with_its_own_setting_is_cancelled(self):
+        state = self.ctx.state_dir
+        with mock.patch.dict(os.environ, {projects.ENV: "1"}):
+            projects.create(state, projects.new_record(chat_id="oc_dm", name="专项甲", project_id=PID))
+            scope.set_project(state, PID, "light", 10.0)
+            before = self.web.autonomy_stamp(self.ctx)
+            self.assertEqual(self.web.autonomy_stamp(self.ctx), before)  # Read once a minute.
+            # Cancelled, the listing still names it: what the page lists moved all the same.
+            projects.update(state, PID, lambda data: data.update(state=projects.CANCELLED))
+            self.web.autonomy_seen = None  # The next minute.
+            self.assertNotEqual(self.web.autonomy_stamp(self.ctx), before)
 
     def op(self, **payload):
         with mock.patch.object(self.app.runtime.access, "owner_chat", return_value="oc_dm"):

@@ -17,6 +17,7 @@ from unittest import mock
 from covey.app import answers
 from covey.app.answers import AUTO, AnswerBy, answer_message, continuation_source, submitted_answer
 from covey.app.panels import digest as digest_panel
+from covey.app.panels.autonomy_recap import fuses as recap_fuses
 from covey.app.panels.night_auto_advance import NightAutoAdvance
 from covey.app.web import web_autonomy, web_ops, web_pairing, web_rules, web_said
 from covey.cards import digest as digest_cards, settings_rows
@@ -372,8 +373,11 @@ class GuardrailsAndControlsTest(QuestionFixture, unittest.TestCase):
         self.assertIsNotNone(day_win)
         self.assertEqual(day_win[1] - day_win[0], 5 * 3600)
         self.assertTrue(night.stamp(record(), ON, NIGHT, went_on(1, NIGHT - 60)))  # Two a night by default.
-        self.assertEqual(night.stamp(record(), ON, NIGHT, went_on(2, NIGHT - 60)), {})
-        self.assertEqual(night.stamp(record(), dataclasses.replace(ON, max_per_topic=1), NIGHT, went_on(1, NIGHT - 60)), {})
+        # At the cap the card is not stamped: it says why it waits (FUSED) instead.
+        self.assertEqual(night.stamp(record(), ON, NIGHT, went_on(2, NIGHT - 60)),
+                         {night.FUSED: {"why": "这段夜间已自动推进 2 次，停下来等你把关", "at": NIGHT}})
+        self.assertNotIn(night.RECORD, night.stamp(record(), dataclasses.replace(ON, max_per_topic=1), NIGHT,
+                                                   went_on(1, NIGHT - 60)))
         self.assertTrue(night.stamp(record(), ON, NIGHT, went_on(2, NIGHT - 86400)))  # The night before is another window.
 
     def test_watcher_enforces_the_owners_cap_of_one_per_topic_per_night(self):
@@ -391,6 +395,11 @@ class GuardrailsAndControlsTest(QuestionFixture, unittest.TestCase):
         self.assertEqual(statuses, {"answered", "pending"})
         pending_rec = r1 if r1["status"] == "pending" else r2
         self.assertNotIn("auto_advance", pending_rec)
+        # Its card says why it waits now, and the 托管小结 names the topic (app/panels/autonomy_recap.py fuses).
+        why = "这段夜间已自动推进 1 次，停下来等你把关"
+        self.assertEqual(pending_rec[night.FUSED], {"why": why, "at": NIGHT + 600})
+        self.assertEqual(night.hint(pending_rec), why)
+        self.assertEqual(recap_fuses([pending_rec]), {pending_rec["topic_id"]: (NIGHT + 600, why)})
 
     def test_hold_stop_and_override_lifecycle(self):
         path, stamped = self.save()
@@ -462,8 +471,10 @@ class GuardrailsAndControlsTest(QuestionFixture, unittest.TestCase):
         self.assertEqual(collected["auto_advanced"][0]["pick"], "CSV（推荐）")
         card = json.dumps(digest_cards.digest_card(collected), ensure_ascii=False)
         self.assertIn("**自动推进**", card)
-        self.assertIn("夜里按推荐选了「CSV（推荐）」", card)
-        self.assertIn("夜里按推荐选了「CSV（推荐）」", digest_cards.digest_text(collected))
+        # Each row says the level it went on at and the window (标准 for a stamp from before the levels).
+        self.assertEqual((collected["auto_advanced"][0]["level"], collected["auto_advanced"][0]["span"]), ("standard", "夜里"))
+        self.assertIn("标准托管 · 夜里按推荐选了「CSV（推荐）」", card)
+        self.assertIn("标准托管 · 夜里按推荐选了「CSV（推荐）」", digest_cards.digest_text(collected))
 
 
 # 忙碌托管 on from 13:50 until 16:00 (Asia/Shanghai), back to 夜间托管 then; its cards wait 5 minutes.
@@ -547,7 +558,8 @@ class AutonomyModeTest(unittest.TestCase):
         found = night.window(BUSY, DAY)
         self.assertEqual((found.mode, found.start, found.end, found.wait), ("busy", DAY - 600, BUSY_UNTIL, 300))
         self.assertTrue(night.stamp(record(), BUSY, DAY, went_on(1, DAY - 60)))
-        self.assertEqual(night.stamp(record(), BUSY, DAY, went_on(2, DAY - 60)), {})
+        self.assertEqual(night.stamp(record(), BUSY, DAY, went_on(2, DAY - 60)),
+                         {night.FUSED: {"why": "这次忙碌托管已自动推进 2 次，停下来等你把关", "at": DAY}})
 
     def test_a_busy_card_goes_on_only_while_busy_and_a_night_card_only_while_the_night_part_is_on(self):
         busy_card = {**record(question_message_id="om_q"), **night.stamp(record(), BUSY, DAY)}
@@ -716,6 +728,7 @@ class BusyBridgeTest(QuestionFixture, unittest.TestCase):
                 self.ctx_topic, self.job, {"request_id": "checkpoint-c", "isBlocking": True, "questions": [allowed()]},
                 None, defer_question=True)
         self.assertNotIn("auto_advance", later)
+        self.assertEqual(later[night.FUSED]["why"], "这次忙碌托管已自动推进 2 次，停下来等你把关")
 
     def test_the_owners_cap_of_three(self):
         self.settings(max_per_topic=3)
@@ -773,7 +786,11 @@ class BusyCardTest(unittest.TestCase):
             self.assertEqual(web_pairing.question(row, "t" * 16, 1)["auto_advance_mode"], "night")
         self.assertNotIn("auto_advance_mode", web_pairing.question({**done, "response_kind": ""}, "t" * 16, 1))
         self.assertIn("忙碌托管期间没人回", web_pairing.settled_words(done))
-        self.assertEqual(digest_cards.auto_pick({"pick": "CSV", "mode": "busy"}), "忙碌托管时按推荐选了「CSV」")
+        self.assertEqual(digest_cards.auto_pick({"pick": "CSV", "mode": "busy"}), "忙碌托管时按推荐选了「CSV」")  # Saved before.
+        self.assertEqual(digest_cards.auto_pick({"pick": "CSV", "mode": "busy", "level": "light", "span": night.span_words(
+            {**done[night.RECORD], "label": "开会 2 小时"})}), "轻度托管 · 临时窗「开会 2 小时」按推荐选了「CSV」")
+        self.assertEqual(night.span_words(done[night.RECORD]), "忙碌托管")
+        self.assertEqual(night.span_words({**done[night.RECORD], "mode": night.NIGHT, "label": "午休"}), "「午休」时段")
 
 
 class ExtendAndControlsTest(unittest.TestCase):

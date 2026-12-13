@@ -450,11 +450,19 @@ def auto_answered_in(state, chat, since, until, *, off=frozenset()) -> list:
 
 
 def auto_advanced_view(state, chat, since, slot, read_jobs, *, off=frozenset()) -> list:
-    """Topics whose question was auto-advanced (夜间托管 or 忙碌托管, ``mode``) in (since, slot], newest first."""
+    """Topics whose question was auto-advanced (夜间托管 or 忙碌托管, ``mode``) in (since, slot], newest first (``auto_rows``)."""
+    return auto_rows(state, auto_answered_in(state, chat, since, slot, off=off), read_jobs)
+
+
+def auto_rows(state, found, read_jobs) -> list:
+    """The 自动推进 rows of the cards ``found`` ((when, record), ``auto_answered_in``), as the 早晚汇总 and the 托管小结
+    (app/panels/autonomy_recap.py) list them: the topic, the options picked, where its turn stands (``read_jobs``: the turns,
+    by id or by the answer's message), the card's message, the kind of window (``mode``, ``when``) and, since the levels, the
+    level and the window's name (``level``, ``span``: 标准托管 · 「午休」时段, core/night_auto_advance.py ``span_words``)."""
     by_id = {str(job.get("job_id")): job for job in read_jobs if job.get("job_id") is not None}
     by_msg = {str(job.get("message_id")): job for job in read_jobs if job.get("message_id")}
     rows = []
-    for _, record in auto_answered_in(state, chat, since, slot, off=off):
+    for _, record in found:
         topic, token = str(record.get("topic_id") or ""), str(record.get("token") or "")
         cont = by_id.get(str(record.get("continuation_job_id") or ""))
         if cont is None:
@@ -464,10 +472,11 @@ def auto_advanced_view(state, chat, since, slot, read_jobs, *, off=frozenset()) 
         card = str(record.get("mirror_message_id") or "")
         if not card:
             card = str(record.get("question_message_id") or "")
+        plan = night_auto_advance.plan(record)
         rows.append({"topic": topic, "label": label, "title": title, "pick": night_auto_advance.pick_summary(record),
                      "state": night_auto_advance.STATE_WORDS[settled], "tone": AUTO_TONES[settled], "card": card,
-                     "mode": night_auto_advance.stamped_mode(night_auto_advance.plan(record)),
-                     "when": night_auto_advance.when_words(night_auto_advance.plan(record))})
+                     "mode": night_auto_advance.stamped_mode(plan), "when": night_auto_advance.when_words(plan),
+                     "level": night_auto_advance.level_of(plan), "span": night_auto_advance.span_words(plan)})
     return rows
 
 

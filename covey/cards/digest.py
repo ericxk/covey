@@ -38,6 +38,7 @@ from covey.cards.elements import callback_button, fits, folded_panel, grey, item
 from covey.cards.overview import clock, named
 from covey.cards.weekly_usage import reached_line
 from covey.core import look
+from covey.core.butler_settings import LEVEL_NAMES
 from covey.core.text import literal, safe_text
 
 TITLE = "汇总"
@@ -265,11 +266,15 @@ AUTO_HEADING = "自动推进"  # Its section, 夜间托管's and 忙碌托管's 
 
 
 def auto_pick(row):
-    """What a row of the 自动推进 section says was picked and when: "忙碌托管时按推荐选了「CSV」", "夜里按推荐选了「CSV」",
-    "「午休」时段按推荐选了「CSV」" (its ``when``, core/night_auto_advance.py ``when_words``); '' without a pick."""
+    """What a row of the 自动推进 section says was picked, at which level and in which window: "标准托管 · 「午休」时段按推荐选了
+    「CSV」", "信任托管 · 临时窗「开会 2 小时」按推荐选了「CSV」" (its ``level`` and ``span``, app/panels/digest.py ``auto_rows``);
+    a row saved before the levels says only when: "忙碌托管时按推荐选了「CSV」", "夜里按推荐选了「CSV」" (its ``when``, core/
+    night_auto_advance.py ``when_words``); '' without a pick."""
     pick = safe_text(row.get("pick") or "", 36)
     if not pick:
         return ""
+    if row.get("level") in LEVEL_NAMES and row.get("span"):
+        return f"{LEVEL_NAMES[row['level']]}托管 · {safe_text(row['span'], 24)}按推荐选了「{pick}」"
     return ("忙碌托管时" if row.get("mode") == "busy" else row.get("when") or "夜里") + f"按推荐选了「{pick}」"
 
 

@@ -23,13 +23,16 @@ An allow list, never a guess from the words: only a card whose every question th
 (core/checkpoint.py ``night_auto_rule``, given to a topic's turn at its level while 托管 may take it: ``on``) goes on, and only when each is safe to
 pick for at the window's level (``refusal``): a single choice whose options mark exactly one 推荐 (``recommended`` true, or the
 label's “（推荐）”; a multiple choice is the owner's to pick), never one of the five kinds the owner is always asked, by its words
-or its kind, nor owner_asked; a blocked one only where the level allows it, an ``other`` one declared so; no word of what is
+or its kind, nor owner_asked; a blocked one only where the level allows it and alone on its card, an ``other`` one declared
+so; several on one card only where the level allows them, MULTI_MOST at most and each an ``other`` one; no word of what is
 never done unattended (UNATTENDED_WORDS: 合入主干, 推远端, 批量换配置, a command on another device), no approval (``deploy``,
 ``approval``, an option's ``grants_approval``) and no secret, whatever the level. A card's extra question
 (app/questions/question_dedup.py) is left unanswered.
 
 - ``stamp``: when the record is saved (app/questions/native_questions.py register) in a window (``window``), a card that may go on
   (``admission``) gets ``auto_advance`` {at, wait, until, mode, level, label, multi, blocked}: it goes on at ``at`` (saved + wait).
+  One its topic's cap or 信任's hours stop (``limit``) gets FUSED instead: its card says why it waits, and so does the 托管小结
+  (core/autonomy_recap.py); the watcher marks a stamped card so when its time comes and ``limit`` stops it.
 - The Bridge's watcher (app/panels/night_auto_advance.py) looks again every half minute (``verdict``): a card whose window closed
   (paused, out of 范围, its time over) loses its stamp; one whose window goes on otherwise than it was stamped (another level,
   wait or kind of window: MOVED) is stamped again with its whole wait from then, or loses its stamp when the new level does not
@@ -58,6 +61,10 @@ FLAG = "night_auto"  # A question's: the asking turn allows it to go on unanswer
 # the levels has {at, wait, until} and maybe ``mode``, and reads as 标准 with neither switch.
 RECORD = "auto_advance"
 FAILED = "auto_advance_failed"  # A question record's: the Bridge's answer failed MAX_TRIES times; it is never stamped again.
+# A pending question record's {why, at}: its topic's cap or 信任's hours (``limit``) stopped it going on at ``at``; its card says
+# why (``hint``) and 托管小结 tells the owner once (core/autonomy_recap.py). A stamp made again later takes it off.
+FUSED = "auto_advance_fused"
+MULTI_MOST = 4  # Questions a card that goes on whole may have: a card asks four at most (core/checkpoint.py ASK_TIERS).
 KIND = "night_auto"  # The answered record's response_kind.
 FIELD = "_night_auto"  # The form the Bridge submits: its recommended options, as the Bridge's (app/answers.py submitted_answer).
 # The form's time of the look that chose the card: under the card's lock, ``verdict`` is read again at it with the settings
@@ -316,8 +323,11 @@ def temp_window(autonomy, now, reach=None) -> Window | None:
     if scope.explicit and scope.level:
         level = lower(level, scope.level)
     rule = autonomy.levels.of(level)
-    return Window(BUSY, temp.since or now, temp.until, own_wait(scope, temp.wait_minutes or rule.wait_minutes, rule) * 60, level,
-                  rule.max_per_topic, temp.label, rule.allow_multi_q, rule.allow_blocked, rule.max_hours)
+    # A window whose start the file does not say (a hand edit) starts as early as one may (TEMP_MOST before its end), the same
+    # at every look: from ``now`` each look's cards would all be read as stamped before it began and dropped (``verdict``).
+    return Window(BUSY, temp.since or temp.until - TEMP_MOST, temp.until,
+                  own_wait(scope, temp.wait_minutes or rule.wait_minutes, rule) * 60, level, rule.max_per_topic, temp.label,
+                  rule.allow_multi_q, rule.allow_blocked, rule.max_hours)
 
 
 def schedule_window(autonomy, now, reach=None) -> Window | None:
@@ -648,8 +658,10 @@ def _question_refusal(question, blocked=False) -> str:
 def refusal(record, found=None) -> str:
     """Why the question card ``record`` may not go on by itself ('' when it may): each of its questions marked ``night_auto`` by
     the asking turn and safe to pick for (this module's docstring) at the level of the window ``found`` (None: the level the card
-    was stamped at, its ``plan``): a blocked one only where the level allows those, several on one card only where it allows
-    them. The five kinds, owner_asked, approvals, secrets and what is never done unattended stay the owner's at every level."""
+    was stamped at, its ``plan``): a blocked one only where the level allows those and alone on its card; several on one card
+    only where the level allows them, MULTI_MOST at most and each an ``other`` one (a card of several is a choice between ways
+    of doing it, never a way out of being stuck). The five kinds, owner_asked, approvals, secrets and what is never done
+    unattended stay the owner's at every level."""
     if not isinstance(record, Mapping):
         return "没有题目"
     if record.get(HELD) is True:
@@ -665,9 +677,15 @@ def refusal(record, found=None) -> str:
     multi = found.multi if found is not None else stamped.get("multi") is True
     blocked = found.blocked if found is not None else stamped.get("blocked") is True
     why = next((why for why in (_question_refusal(question, blocked) for question in questions) if why), "")
-    if why or len(questions) == 1 or multi:
+    if why or len(questions) == 1:
         return why
-    return "一张卡有几道题，这一档要用户本人看"
+    if not multi:
+        return "一张卡有几道题，这一档要用户本人看"
+    if len(questions) > MULTI_MOST:
+        return f"一张卡超过 {MULTI_MOST} 道题，要用户本人看"
+    if any(ask_kinds.question_kind(question) != ask_kinds.OTHER for question in questions):
+        return "几道题的卡里有卡住才问的题，要用户本人看"
+    return ""
 
 
 def picks(record) -> dict:
@@ -759,12 +777,35 @@ def planned(found, now) -> dict:
 
 def stamp(record, settings, now, past=(), reach=None) -> dict:
     """{RECORD: ``planned``} for a question card saved at ``now`` that may go on in the window ``now`` is in for its topic at
-    ``reach`` (``window``, ``admission``; ``settings``: the butler's, already read; ``past``: its topic's answered cards); {}
+    ``reach`` (``window``, ``admission``; ``settings``: the butler's, already read; ``past``: its topic's answered cards);
+    {FUSED: ``fuse``} for one it would take but for what its topic's cards already did (``limit``): it waits and says why; {}
     else."""
     found = window(settings, now, reach)
-    if found is None or admission(record, found, now, past):
+    return {} if found is None else placed(record, found, now, past)
+
+
+def placed(record, found, now, past=()) -> dict:
+    """What the card ``record`` gets in the window ``found`` at ``now`` (``past``: its topic's answered cards): {RECORD:
+    ``planned``} when it may go on there with its whole wait from ``now`` (``admission``); {FUSED: ``fuse``} when only what its
+    topic's cards already did stops it (``limit``); {} else."""
+    if refusal(record, found) or now + found.wait >= found.end:
         return {}
-    return {RECORD: planned(found, now)}
+    stopped = limit(record, found, now, past)
+    return {FUSED: fuse(stopped, now)} if stopped else {RECORD: planned(found, now)}
+
+
+def fuse(why, now) -> dict:
+    """FUSED of a card ``limit`` stopped at ``now`` for ``why``."""
+    return {"why": why, "at": now}
+
+
+def fuse_of(record) -> dict | None:
+    """``record``'s FUSED ({why, at}) while it is pending; None for none (never stopped, a stamp made since, a hand edit)."""
+    found = record.get(FUSED) if isinstance(record, Mapping) and record.get("status", "pending") == "pending" else None
+    if (not isinstance(found, Mapping) or not isinstance(found.get("why"), str) or not found["why"]
+            or type(found.get("at")) not in (int, float)):
+        return None
+    return {"why": found["why"], "at": float(found["at"])}
 
 
 def stamped_mode(found) -> str:
@@ -1147,16 +1188,17 @@ def level_of(found) -> str:
 
 
 def hint(record) -> str:
-    """The open card's grey line while it may go on (or after the owner paused it); '' for none: the window's name, its level
-    when it is not 标准, and when it goes on. Under 忙碌托管 it says when that is over too: the card is not repainted as the time
-    goes by, so both are clock times."""
+    """The open card's grey line while it may go on (or after the owner paused it, or its topic's cap or 信任's hours stopped it:
+    FUSED); '' for none: the window's name, its level when it is not 标准, and when it goes on. Under 忙碌托管 it says when that
+    is over too: the card is not repainted as the time goes by, so both are clock times."""
     if not isinstance(record, Mapping) or record.get("status", "pending") != "pending":
         return ""
     if record.get(HELD) is True:
         return HELD_HINT
     found = plan(record)
     if found is None:
-        return ""
+        stopped = fuse_of(record)
+        return stopped["why"] if stopped else ""
     level = level_of(found)
     if stamped_mode(found) == BUSY:
         how = f"{LEVEL_NAMES[level]}档，" if level != "standard" else ""
@@ -1184,6 +1226,15 @@ def when_words(found) -> str:
     if stamped_mode(found) == BUSY:
         return "忙碌托管期间"
     return "夜里" if label == LEGACY_LABEL else f"「{label}」时段"
+
+
+def span_words(found) -> str:
+    """The window the plan ``found`` went on in, as the 早晚汇总's and the 托管小结's rows name it beside its level: the temporary
+    window by its own name (临时窗「开会 2 小时」; 忙碌托管 when it has none), else ``when_words``."""
+    if stamped_mode(found) != BUSY:
+        return when_words(found)
+    label = found.get("label") if isinstance(found, Mapping) else None
+    return f"临时窗「{label}」" if isinstance(label, str) and label and label != BUSY_LABEL else BUSY_LABEL
 
 
 def settled_title_phrase(record) -> str:
