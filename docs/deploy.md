@@ -314,13 +314,16 @@ tail -n 200 "$STATE_DIR/bridge.log" | grep -E 'ready event_key=|adopted task run
 # systemd 模式：用要运行 Manager 的 Python 运行安装器，再重启单元
 python3 -B "$RELEASE/bin/covey_service_install.py" --root "$SERVICE_ROOT" --mode systemd
 systemctl --user restart covey-manager.service
+
+# launchd 模式：按回执里的 label 重写并重载 plist（plist 写死了入口，KeepAlive 会把只结束掉的 Manager 按旧版拉回来）
+python3 -B "$RELEASE/bin/covey_service_install.py" --root "$SERVICE_ROOT" --mode launchd --activate --label "$LABEL"
 ```
 
 - 新 Manager 按进程身份接管存活的 Bridge，不重启 Bridge，也不打断任务进程。扩展提供的开机守护每一轮都重新读取 `boot.json`；systemd 单元是 `KillMode=process`，重启单元只结束 Manager。安装器每次都把回执重置为 `reboot_verified: false`。
 - 安装器打印的回执里 `active_pid1_hook` 总是 `false`，不说明守护的状态。以 doctor 报告的 `boot.active_pid1_hook` 和 `boot.watchdog` 为准：刚结束 Manager 时可能先报 `false`，守护拉起新 Manager 后转为 `true`。
 - 没装开机自启、或扩展的守护没在运行（doctor 的 `boot.watchdog` 为空）时，结束 Manager 后由下一次 `covey_service.py start`、`restart` 或 `launch` 用执行它的 release 拉起。
 - Manager 的日志行（`service <id 前 8 位> …`）是 Manager 的代码写的，升级 Manager 后才有新版本的写法。
-- 什么时候需要：`covey_doctor` 报告顶层有 `release_lag` 时，摘要会写 Manager 或开机配置跑的 release 和机器人不是同一版（只说不同，不判断谁新谁旧）。运行中的机器人都就绪且在同一版时，给出那一版的安装器命令和按这台机器托管方式重启 Manager 的做法；机器人版本不一或有没就绪的，只列出各自的版本，不替你挑目标版本。
+- 什么时候需要：`covey_doctor` 报告顶层有 `release_lag` 时，摘要会写 Manager 或开机配置跑的 release 和机器人不是同一版（只说不同，不判断谁新谁旧）。运行中的机器人都就绪（连同飞书事件和权限检查）且在同一版时，给出那一版的安装器命令和按这台机器托管方式重启 Manager 的做法；命令里的路径是机器人自己数据根下的那一版，那里没有安装脚本时只报版本差、不给命令。`boot.json` 的 `command` 格式不对时，即使守护心跳新鲜也不建议结束 Manager，先重写开机配置。机器人版本不一或有没就绪的，只列出各自的版本，不替你挑目标版本。
 
 托管方式本身见[运维 · 服务托管](operations.md#服务托管)。
 

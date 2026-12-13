@@ -492,6 +492,7 @@ class DiagnoseTests(Case):
             return path
         bridge, old_manager, new_manager = entry("newrel01", "covey_bridge.py"), entry("oldrel01", "covey_service.py"), \
             entry("newrel01", "covey_service.py")
+        installer = entry("newrel01", "covey_service_install.py")
         manifest = register(root, state, [sys.executable, "-B", str(bridge), "--state-dir", str(state)], workdir=self.root,
                             profile="a", environment={})
         identity = process_identity(os.getpid())
@@ -499,21 +500,23 @@ class DiagnoseTests(Case):
         boot = self.root / "boot.json"
         (root / "boot-installation.json").write_text(json.dumps({"mode": "pid1-hook", "config": str(boot)}))
 
-        def diagnose(manager_entry, boot_command, health="ready"):
+        def diagnose(manager_entry, boot_command, health="ready", **events):
             boot.write_text(json.dumps({"enabled": True, "command": boot_command}))
             child = subprocess.Popen([sys.executable, "-B", str(manager_entry), "--root", str(root), "run"])
             self.addCleanup(child.wait)
             self.addCleanup(child.kill)
             with mock.patch.object(doctor, "manager_health", return_value={"process": process_identity(child.pid), "lag": 0}), \
-                    mock.patch.object(doctor, "query", return_value={"process": identity, "status": health}):
-                return doctor.diagnose(root, check_events=False)
+                    mock.patch.object(doctor, "query", return_value={"process": identity, "status": health, **events}):
+                return doctor.diagnose(root, check_events=bool(events))
 
         def command(script, *lead):
             return ["/usr/bin/env", "COVEY_LOCK_ROOT=/absolute/locks", *lead, sys.executable, "-B", str(script), "--root", str(root), "run"]
         found = diagnose(old_manager, command(old_manager))
-        self.assertEqual(found["release_lag"], {"bridges": [{"id": manifest["id"], "release": "newrel01", "ready": True}],
-                                                "target": "newrel01", "home": str(data), "manager": "oldrel01", "boot": "oldrel01",
-                                                "boot_mode": "pid1-hook"})
+        self.assertEqual(found["release_lag"], {"bridges": [{"id": manifest["id"], "home": str(data), "release": "newrel01",
+                                                             "ready": True}],
+                                                "target": "newrel01", "bin": str(data / "releases" / "newrel01" / "bin"),
+                                                "manager": "oldrel01", "boot": "oldrel01", "boot_mode": "pid1-hook",
+                                                "boot_command": "ok"})
         self.assertEqual(found["services"][0]["status"], "ready")  # Said, never degraded.
         text = "\n".join(doctor_words.lines(found, root=str(root), states={manifest["id"]: str(state)}))
         self.assertIn("! 开机自启的配置（boot.json）启动的是 oldrel01，和机器人（newrel01）不是同一版", text)
@@ -524,9 +527,33 @@ class DiagnoseTests(Case):
         self.assertIn(f"{data}/releases/newrel01/bin/covey_service.py --root {root} start --state-dir {state}", text)
         self.assertNotIn("release_lag", diagnose(new_manager, command(new_manager)))
 
-        # boot.json's command a number: the boot config is skipped, the Manager still said, the report still made.
+        # The installer not in the Bridge's release: the difference is said, no command made up.
+        installer.unlink()
+        found = diagnose(old_manager, command(old_manager))
+        self.assertEqual((found["release_lag"]["target"], "bin" in found["release_lag"]), ("newrel01", False))
+        text = "\n".join(doctor_words.lines(found, root=str(root), states={manifest["id"]: str(state)}))
+        self.assertIn("! 服务管理器跑的是 oldrel01，和机器人（newrel01）不是同一版", text)
+        self.assertIn(f"{data}/releases/newrel01/bin 里没有这一版的安装脚本，这里不给命令", text)
+        self.assertNotIn("releases/newrel01/bin/covey_service", text)
+        installer = entry("newrel01", "covey_service_install.py")
+
+        # Ready by its process, degraded by the events (the SDK transport without the card callback's consumer): no target,
+        # as the whole report found it, never as the process said.
+        found = diagnose(old_manager, command(old_manager), event_transport="sdk",
+                         consumers={"im.message.receive_v1": {"ready": True}})
+        self.assertEqual(found["services"][0]["status"], "degraded")
+        self.assertEqual((found["release_lag"]["target"], found["release_lag"]["bridges"][0]["ready"], "bin" in found["release_lag"]),
+                         ("", False, False))
+        self.assertNotIn("releases/newrel01/bin/covey_service", "\n".join(doctor_words.lines(found, root=str(root))))
+        found = diagnose(old_manager, command(old_manager), event_transport="sdk",
+                         consumers={key: {"ready": True} for key in ("im.message.receive_v1", "card.action.trigger")})
+        self.assertEqual((found["services"][0]["status"], found["release_lag"]["target"]), ("ready", "newrel01"))
+
+        # boot.json's command a number: the boot config is skipped, the Manager still said, the report still made, and the
+        # command is said to be one no watchdog can run.
         found = diagnose(old_manager, 12)
-        self.assertEqual((found["release_lag"]["manager"], "boot" in found["release_lag"]), ("oldrel01", False))
+        self.assertEqual((found["release_lag"]["manager"], "boot" in found["release_lag"], found["release_lag"]["boot_command"]),
+                         ("oldrel01", False, "invalid"))
         # A variable whose value ends with .py ahead of the interpreter is not the script.
         found = diagnose(new_manager, command(new_manager, f"PYTHONSTARTUP={old_manager}"))
         self.assertNotIn("release_lag", found)
@@ -552,6 +579,51 @@ class DiagnoseTests(Case):
         self.assertIn("先让机器人都就绪并升到同一版", text)
         self.assertNotIn("releases/aaarel00/bin", text)
         self.assertNotIn("releases/newrel01/bin", text)
+
+    def test_the_release_lag_names_the_bridges_own_data_home_and_only_an_installer_that_is_there(self):
+        """A service whose COVEY_DATA_HOME is not the folder its root is in runs a release of that home: the commands name that
+        home's release, never the root's default one, and only once its installer is there; a Manager on a release of the same
+        name in the default home is another release, said by its folder."""
+        import subprocess
+        from covey.service.manager import process_identity, register, save
+        own, default = self.root / "own", self.root / "data"
+        root = default / "bridge-services"
+        state = self.root / "s"
+        state.mkdir()
+
+        def entry(home, name):
+            path = home / "releases" / "rel01" / "bin" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("import time\ntime.sleep(60)\n")
+            return path
+        bridge, manager_entry = entry(own, "covey_bridge.py"), entry(default, "covey_service.py")
+        entry(default, "covey_service_install.py")  # The default home's: not the Bridge's release.
+        manifest = register(root, state, [sys.executable, "-B", str(bridge), "--state-dir", str(state)], workdir=self.root,
+                            profile="a", environment={"COVEY_DATA_HOME": str(own)})
+        identity = process_identity(os.getpid())
+        save(root / "status" / (service_key(state) + ".json"), {"process": identity, "generation": manifest["generation"]})
+
+        def diagnose():
+            child = subprocess.Popen([sys.executable, "-B", str(manager_entry), "--root", str(root), "run"])
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+            with mock.patch.object(doctor, "manager_health", return_value={"process": process_identity(child.pid), "lag": 0}), \
+                    mock.patch.object(doctor, "query", return_value={"process": identity, "status": "ready"}):
+                found = doctor.diagnose(root, check_events=False)
+            return found, "\n".join(doctor_words.lines(found, root=str(root), states={manifest["id"]: str(state)}))
+        found, text = diagnose()
+        lag = found["release_lag"]
+        self.assertEqual(lag["bridges"], [{"id": manifest["id"], "home": str(own), "release": "rel01", "ready": True}])
+        self.assertEqual((lag["target"], lag["manager"], lag["manager_home"], "bin" in lag), ("rel01", "rel01", str(default), False))
+        self.assertIn(f"! 服务管理器跑的是 {default}/releases/rel01，和机器人（{own}/releases/rel01）不是同一版", text)
+        self.assertIn(f"{own}/releases/rel01/bin 里没有这一版的安装脚本，这里不给命令", text)
+        self.assertNotIn("releases/rel01/bin/covey_service", text)
+
+        entry(own, "covey_service_install.py"), entry(own, "covey_service.py")
+        found, text = diagnose()
+        self.assertEqual(found["release_lag"]["bin"], str(own / "releases" / "rel01" / "bin"))
+        self.assertIn(f"python3 -B {own}/releases/rel01/bin/covey_service.py --root {root} start --state-dir {state}", text)
+        self.assertNotIn(f"{default}/releases/rel01/bin", text)
 
     def test_the_data_home_of_a_manifest(self):
         self.assertEqual(doctor.data_home_of({"environment": {"LARK_BRIDGE_DATA_HOME": "/absolute/d"}}, Path("/x/bridge-services")),

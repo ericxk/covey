@@ -449,47 +449,64 @@ def harness_rows(probes, probed) -> list:
     return rows
 
 
-def restart_words(boot, release_bin, root_arg, state) -> str:
-    """How to restart the Manager onto ``release_bin`` (a release's ``bin/``) by how this machine hosts it (``boot``, the report's):
-    a running watchdog of the boot config starts it again from boot.json, systemd's unit restarts; elsewhere (cron, launchd, no
-    hosting, one not known) nothing promises to, so the ending is followed by a start from that release."""
-    if boot.get("status") == "ready" and boot.get("watchdog"):
-        return "结束 manager.json 里记的服务管理器进程，开机守护会按 boot.json 拉起它"
-    if boot.get("status") == "ready" and boot.get("mode") == "systemd-user":
-        return (f"python3 -B {release_bin}/covey_service_install.py{root_arg} --mode systemd 重写单元，"
-                "再 systemctl --user restart covey-manager.service")
-    return (f"结束 manager.json 里记的服务管理器进程，再用这一版拉起它：python3 -B {release_bin}/covey_service.py{root_arg} start "
-            f"--state-dir {state or '<状态目录>'}（这台机器的托管方式不保证结束后自己拉起来）")
+def restart_words(lag, boot, root_arg, state) -> str:
+    """How to restart the Manager onto the ``lag``'s release (its ``bin``, the installer's folder) by how this machine hosts
+    it (``boot``, the report's). launchd's agent (KeepAlive) and systemd's unit start it again from the entry they were
+    written with, so they are written again and reloaded; a running watchdog starts it from boot.json, but only a command
+    it can run (``boot_command`` 'ok': a heartbeat says nothing of it), else boot.json is written again first; elsewhere
+    (cron, no hosting, one not known) nothing promises to, so the ending is followed by a start from that release."""
+    install = f"python3 -B {lag['bin']}/covey_service_install.py{root_arg}"
+    ready = boot.get("status") == "ready"
+    if boot.get("mode") == "launchd":
+        label = f" --label {lag['launchd_label']}" if lag.get("launchd_label") else ""
+        return (f"{install} --mode launchd --activate{label} 重写并重载 launchd 的 plist，launchd 会用这一版拉起服务管理器"
+                "（plist 写死了入口，只结束进程会被 KeepAlive 按旧版拉回来）")
+    if ready and boot.get("mode") == "systemd-user":
+        return f"{install} --mode systemd 重写单元，再 systemctl --user restart covey-manager.service"
+    first = "" if lag.get("boot") else "先确认开机配置也是这一版，"
+    if ready and boot.get("watchdog") and lag.get("boot_command") == "ok":
+        return f"{first}结束 manager.json 里记的服务管理器进程，开机守护会按 boot.json 拉起它"
+    if ready and boot.get("watchdog"):
+        return (f"开机配置 boot.json 里的 command 格式不对，守护心跳再新也拉不起服务管理器，先别结束它：用 {install} "
+                f"--mode {lag.get('boot_mode') or '<回执里的 mode>'} 重写开机配置，再跑一次 doctor 按新的提示重启")
+    return (f"{first}结束 manager.json 里记的服务管理器进程，再用这一版拉起它：python3 -B {lag['bin']}/covey_service.py{root_arg} "
+            f"start --state-dir {state or '<状态目录>'}（这台机器的托管方式不保证结束后自己拉起来）")
 
 
 def lag_rows(lag, boot, root, states) -> list:
     """The Manager or the boot config on another release than the Bridge (service/doctor.py ``lag_row``): a deploy replaces the
     Bridge alone, so what the Manager does (the 常驻浏览器 and the like) is its own release's until it restarts, and a reboot
     starts the boot config's. Only said to differ: which is newer is not known. With one ``target`` (every running Bridge ready
-    on it) the next steps name its installer, boot config first (a Manager ended before it is rewritten comes back on the
-    other release); else the Bridges and their releases are listed and none is picked."""
+    on it) whose ``bin`` holds the installer, the next steps name it, boot config first (a Manager ended before it is
+    rewritten comes back on the other release); without that ``bin`` only the difference is said; with no target the Bridges
+    and their releases are listed and none is picked."""
     bridges = [one for one in lag.get("bridges") or () if isinstance(one, dict)]
     if not bridges:
         return []
     target = str(lag.get("target") or "")
+    # A release of another data home than the Bridges' is said by its folder (the same name there is another release).
+    sides = {key: f"{lag[key + '_home']}/releases/{lag[key]}" if lag.get(key + "_home") else lag[key] for key in SIDES if lag.get(key)}
     if not target:
         shown = "、".join(f"{one.get('id')}={one.get('release') or '检出'}" + ("" if one.get("ready") else "（没就绪）")
                           for one in bridges)
-        apart = "、".join(f"{SIDES[key]} {lag[key]}" for key in SIDES if lag.get(key))
+        apart = "、".join(f"{SIDES[key]} {sides[key]}" for key in sides)
         return [(NOTE, f"{apart} 和机器人都不是同一版，机器人各自是：{shown}",
                  "先让机器人都就绪并升到同一版，再按 docs/deploy.md「需要时升级 Manager」把开机配置和服务管理器换到那一版")]
-    release_bin = f"{lag.get('home') or '<数据根>'}/releases/{target}/bin"
+    folder = f"{bridges[0].get('home') or '<数据根>'}/releases/{target}"
+    ours = folder if any(lag.get(key + "_home") for key in sides) else target
+    found = {"boot": f"开机自启的配置（boot.json）启动的是 {sides.get('boot')}，和机器人（{ours}）不是同一版：机器重启后服务管理器按它起来",
+             "manager": f"服务管理器跑的是 {sides.get('manager')}，和机器人（{ours}）不是同一版：部署只换机器人，服务管理器要重启才换"}
+    if not lag.get("bin"):
+        return [(NOTE, found[key], f"{folder}/bin 里没有这一版的安装脚本，这里不给命令：按 docs/deploy.md「需要时升级 Manager」"
+                 "确认机器人这一版的来源后再换") for key in sides]
     root_arg = f" --root {root or '<服务根>'}"  # A release's own default root is not the service root (docs/troubleshooting.md).
-    state = states.get(bridges[0].get("id"), "")
     rows = []
     if lag.get("boot"):
-        rows.append((NOTE, f"开机自启的配置（boot.json）启动的是 {lag['boot']}，和机器人（{target}）不是同一版：机器重启后服务管理器按它起来",
-                     f"用这一版的安装器重写开机配置：python3 -B {release_bin}/covey_service_install.py{root_arg} "
+        rows.append((NOTE, found["boot"], f"用这一版的安装器重写开机配置：python3 -B {lag['bin']}/covey_service_install.py{root_arg} "
                      f"--mode {lag.get('boot_mode') or '<回执里的 mode>'}（不加 --activate；扩展的托管方式照扩展的 README）"))
     if lag.get("manager"):
-        first = "" if lag.get("boot") else "先确认开机配置也是这一版，"
-        rows.append((NOTE, f"服务管理器跑的是 {lag['manager']}，和机器人（{target}）不是同一版：部署只换机器人，服务管理器要重启才换",
-                     f"没有任务在跑时，{first}{restart_words(boot, release_bin, root_arg, state)}；机器人不重启"
+        state = states.get(bridges[0].get("id"), "")
+        rows.append((NOTE, found["manager"], f"没有任务在跑时，{restart_words(lag, boot, root_arg, state)}；机器人不重启"
                      "（docs/deploy.md「需要时升级 Manager」）"))
     return rows
 

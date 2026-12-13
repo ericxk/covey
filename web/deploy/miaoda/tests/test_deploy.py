@@ -29,6 +29,14 @@ import deploy  # noqa: E402
 OWNER = "ou_" + "0" * 30 + "aa"
 
 
+def built_tables(applied=()) -> str:
+    """FAKE_TABLES of an app marked built (``schema``) whose migrations ``applied`` ran: every table but those only the other
+    migrations create (the deploy checks the tables are all there before it records a migration)."""
+    later = {name for path in deploy.migration_files() if path.name not in applied
+             for name in re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", path.read_text(encoding="utf-8"))}
+    return ",".join(t for t in deploy.TABLES if t not in later)
+
+
 def ran_by_name(sql_calls: list, skip: int = 0) -> dict:
     """迁移文件名 -> 跑它时发的那条 SQL：待跑的迁移按文件名顺序一条一个 +db-execute（前 skip 个已经跑过）。
     按名字取，加了新迁移也不用改下标。"""
@@ -329,6 +337,7 @@ class DeployTest(unittest.TestCase):
         signal = self.tmp / "restart"
         os.environ["FAKE_MULTIENV"] = "1"
         os.environ["FAKE_FAIL"] = "db_migrate"
+        os.environ["FAKE_TABLES"] = built_tables([p.name for p in deploy.migration_files()][:-1])
         self.out.mkdir(parents=True, exist_ok=True)
         (self.out / "web-key.txt").write_text("existing-key\n", encoding="utf-8")
         (self.out / "miaoda-deploy.json").write_text(json.dumps({
@@ -561,6 +570,7 @@ class DeployTest(unittest.TestCase):
             "custom_note": "keep",
         }), encoding="utf-8")
         web_json.chmod(0o600)
+        os.environ["FAKE_TABLES"] = built_tables()
         (self.out / "miaoda-deploy.json").write_text(json.dumps({
             "app_id": "app_demo01", "adopted": True, "database": True, "schema": True, "env": True, "scope": True,
         }), encoding="utf-8")
@@ -667,6 +677,7 @@ class DeployTest(unittest.TestCase):
             "direct": True,
             "poll_seconds": 0.5,
         }), encoding="utf-8")
+        os.environ["FAKE_TABLES"] = built_tables(["20261127-t876-blobs.sql", "20261201-sensitivity-indexes.sql"])
         (self.out / "miaoda-deploy.json").write_text(json.dumps({
             "app_id": "app_demo01", "adopted": True, "database": True, "schema": True, "env": True, "scope": True,
             "migrations_applied": ["20261127-t876-blobs.sql", "20261201-sensitivity-indexes.sql"],
@@ -713,6 +724,7 @@ class DeployTest(unittest.TestCase):
         """直接驱动 step_schema 验证已有应用按序补迁移、重跑幂等跳过、--reapply-schema 生效与全表接管不跳过迁移。"""
         os.environ["FAKE_MULTIENV"] = "1"
         self.out.mkdir(parents=True, exist_ok=True)
+        os.environ["FAKE_TABLES"] = built_tables(["20261127-t876-blobs.sql", "20261201-sensitivity-indexes.sql"])
         args = types.SimpleNamespace(dry_run=False, yes=True, profile=None, reapply_schema=False)
         ctx = deploy.Ctx(
             args=args,
@@ -859,14 +871,79 @@ class DeployTest(unittest.TestCase):
 
         self.assertEqual(names({"ok": True, "data": {"items": [{"name": "topics"}, {"name": "turns"}]}}), {"topics", "turns"})
         self.assertEqual(names({"ok": True, "data": {"tables": [{"table_name": "topics"}], "has_more": False}}), {"topics"})
-        for empty in ({"items": []}, {"items": None}, {"has_more": False}, {}):
+        self.assertEqual(names({"ok": True, "data": {"items": [{"name": "topics"}], "total": 1, "page_token": "", "app": "x"}}),
+                         {"topics"})
+        for empty in ({"items": []}, {"items": None}, {"has_more": False}, {}, {"items": [], "total": 0}):
             self.assertEqual(names({"ok": True, "data": empty}), set(), empty)
-        for broken in ({"ok": True}, {"ok": True, "data": []}, {"ok": True, "data": {"rows": [{"name": "topics"}]}},
-                       {"ok": True, "data": {"items": {"name": "topics"}}}, {"ok": True, "data": {"items": ["topics"]}},
-                       {"ok": True, "data": {"items": [{"table_name": "topics"}]}}, {"ok": True, "data": {"items": [{"name": ""}]}},
-                       {"ok": True, "data": {"tables": [{"table_name": 7}]}}):
-            with self.subTest(broken=broken), self.assertRaises(deploy.StepFailed):
-                names(broken)
+        with self.assertRaises(deploy.StepFailed):
+            names({"ok": True})
+        broken = ([], {"rows": [{"name": "topics"}]}, {"items": {"name": "topics"}}, {"items": ["topics"]},
+                  {"items": [{"table_name": "topics"}]}, {"items": [{"name": ""}]}, {"items": [{"name": "   "}]},
+                  {"tables": [{"table_name": 7}]},
+                  # Two lists, or paging that says the list is not all there: an old database must not read as an empty one.
+                  {"items": [], "tables": [{"table_name": "projects"}]}, {"items": [], "tables": False},
+                  {"total": 12, "has_more": True}, {"has_more": "no", "total": {}}, {"items": [], "total": 3},
+                  {"items": [{"name": "topics"}], "has_more": True}, {"items": [], "total": True})
+        for data in broken:
+            with self.subTest(data=data), self.assertRaises(deploy.StepFailed):
+                names({"ok": True, "data": data})
+
+    def test_a_table_list_it_cannot_read_stops_before_any_sql(self):
+        """Read before anything is written, on every road (an old app without the mark, --reapply-schema): a list that cannot
+        be read stops the step with no +db-execute sent."""
+        answer = {"ok": True, "data": {"items": [], "tables": [{"table_name": "projects"}]}}
+        for args in ({}, {"reapply_schema": True}):
+            sent = []
+
+            def cli(ctx, *argv, **kwargs):
+                sent.append(argv[1])
+                return answer if argv[1] == "+db-table-list" else {"ok": True, "data": {}}
+            with self.subTest(args=args), mock.patch.object(deploy, "cli", side_effect=cli), \
+                    contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(deploy.StepFailed, "items 和 data.tables 都有"):
+                deploy.step_schema(self.schema_ctx(**args), "100000000042")
+            self.assertEqual(sent, ["+db-table-list"])
+
+    def test_the_tables_are_checked_against_one_list_read_once(self):
+        """One list is read after the writes and every table is looked for in it: lists that each lack another table never add
+        up to 13, and nothing is recorded (or saved) when one lacks any."""
+        ctx = types.SimpleNamespace(state={}, save=mock.Mock())
+        first, last = deploy.TABLES[0], deploy.TABLES[-1]
+        snapshots = [set(deploy.TABLES) - {last}] + [set(deploy.TABLES) - {first} for _ in deploy.TABLES[1:]]
+        with mock.patch.object(deploy, "table_names", side_effect=snapshots) as query, self.assertRaisesRegex(deploy.StepFailed, last):
+            deploy.confirm_tables(ctx, "app_demo01", "核对")
+        self.assertEqual((query.call_count, ctx.save.call_count, ctx.state), (1, 0, {}))
+
+    def test_a_failed_reapply_or_pending_migration_leaves_no_mark_and_no_signal_until_the_tables_are_there(self):
+        """--reapply-schema on an app marked done, or the pending migration of one, that answers success with a table still
+        missing: the mark goes (on disk), the installer is not told the migrations are done, and a plain retry checks and
+        replays instead of trusting the old mark; told only once a retry finds every table."""
+        os.environ["FAKE_TABLES"] = ",".join(t for t in deploy.TABLES if t != "topic_catalog")
+        signal = self.tmp / "migrated"
+        all_migrations = [p.name for p in deploy.migration_files()]
+        for first_run, applied in ((["--reapply-schema"], all_migrations), ([], all_migrations[:-1])):
+            with self.subTest(first_run=first_run):
+                Path(os.environ["FAKE_LARK_STATE"]).unlink(missing_ok=True)
+                signal.unlink(missing_ok=True)
+                self.out.mkdir(parents=True, exist_ok=True)
+                (self.out / "web-key.txt").write_text("existing-key\n", encoding="utf-8")
+                (self.out / "miaoda-deploy.json").write_text(json.dumps({
+                    "app_id": "app_demo01", "adopted": True, "database": True, "schema": True, "env": True, "scope": True,
+                    "migrations_applied": applied}), encoding="utf-8")
+                os.environ["FAKE_FAIL"] = "no_create"
+                for argv in (first_run, []):  # The failing run, then a plain retry with the fault still there.
+                    code, text = self.run_deploy("--yes", "--after-migrations", str(signal), *argv)
+                    self.assertEqual(code, 1, text)
+                    self.assertIn("还缺表（topic_catalog）", text)
+                    self.assertFalse(signal.exists())
+                    self.assertNotIn("schema", self.saved_state())
+                self.assertEqual(self.saved_state()["migrations_applied"], applied)
+                os.environ.pop("FAKE_FAIL")
+                code, text = self.run_deploy("--yes", "--after-migrations", str(signal))
+                self.assertEqual(code, 0, text)
+                self.assertTrue(signal.exists())
+                self.assertTrue(self.saved_state()["schema"])
+                self.assertEqual(self.saved_state()["migrations_applied"], all_migrations)
+                self.assertTrue(set(deploy.TABLES) <= set(self.fake()["tables"]))
 
     def test_existing_app_with_all_tables_still_runs_migrations_when_state_has_no_schema_flag(self):
         os.environ["FAKE_MULTIENV"] = "1"
@@ -889,6 +966,7 @@ class DeployTest(unittest.TestCase):
         self.out.mkdir(parents=True, exist_ok=True)
         (self.out / "web-key.txt").write_text("existing-key\n", encoding="utf-8")
         initial = [p.name for p in deploy.migration_files()][:-1]
+        os.environ["FAKE_TABLES"] = built_tables(initial)
         (self.out / "miaoda-deploy.json").write_text(json.dumps({
             "app_id": "app_demo01", "adopted": True, "database": True, "schema": True, "env": True, "scope": True,
             "migrations_applied": initial,
@@ -955,6 +1033,7 @@ class DeployTest(unittest.TestCase):
     def test_migrated_existing_repo_and_git_url_bypass_npm_12_init(self):
         os.environ["FAKE_NPM_VERSION"] = "12.2.1"
         remote = self._seed_remote_repo(with_spark_meta=False)
+        os.environ["FAKE_TABLES"] = built_tables()
         self.out.mkdir(parents=True, exist_ok=True)
         (self.out / "web-key.txt").write_text("existing-key\n", encoding="utf-8")
         (self.out / "miaoda-deploy.json").write_text(json.dumps({

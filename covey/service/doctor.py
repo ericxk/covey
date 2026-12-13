@@ -302,49 +302,68 @@ def upgrade_row(manifest, root):
         return None
 
 
-def manager_release(manager, root) -> str:
-    """The release the running Manager runs, from its command line (/proc/<pid>/cmdline: its health names no release); '' when
-    it is not running, runs from a checkout or cannot be read."""
+def manager_argv(manager) -> list | None:
+    """The running Manager's command line (/proc/<pid>/cmdline: its health names no release); None when it is not running or
+    cannot be read."""
     process = (manager or {}).get('process')
     if not is_owned(process):
-        return ''
+        return None
     try:
         argv = Path(f"/proc/{int(process['pid'])}/cmdline").read_bytes().split(b'\0')
     except (OSError, ValueError, TypeError, KeyError):
-        return ''
-    return doctor_baseline.release_of([part.decode(errors='replace') for part in argv], data_home_of({}, root))
+        return None
+    return [part.decode(errors='replace') for part in argv]
 
 
-def boot_release(root) -> tuple:
-    """(the release the boot config, the hosting receipt's ``config`` boot.json, starts the Manager from, the receipt's ``mode``);
-    the release '' without one, for a checkout or what cannot be read."""
-    receipt = read_json(root / 'boot-installation.json', {})
-    receipt = receipt if isinstance(receipt, dict) else {}
-    path = receipt.get('config')
-    config = read_json(Path(path), {}) if isinstance(path, str) and path else {}
-    release = doctor_baseline.release_of(config.get('command') if isinstance(config, dict) else None, data_home_of({}, root))
-    mode = receipt.get('mode')
-    return release, mode if isinstance(mode, str) else ''
+def release_in(command, homes) -> tuple:
+    """(data home, release) of the first of ``homes`` whose ``releases/`` holds ``command``'s entry script
+    (service/doctor_baseline.py ``release_of``); ('', '') for none: a checkout, another data home, what cannot be read."""
+    for home in homes:
+        if release := doctor_baseline.release_of(command, home):
+            return home, release
+    return '', ''
 
 
 def lag_row(root, manager, running):
-    """The Manager's release and the boot config's when they are none of the running Bridges' (``running``: [{id, release,
-    ready}]): a deploy replaces the Bridge alone, so the Manager it found keeps running, and a boot config written before
-    starts that one again after a reboot. Which is newer cannot be told from a release's folder name (a rollback leaves the
-    Manager the newer one), so they are only said to differ. ``target``, the release to bring them to, only when every running
-    Bridge is ready on one release; else '' and the summary lists ``bridges`` rather than pick one. {bridges, target, home,
-    manager?, boot? and its boot_mode}; None when nothing differs or nothing can be told. Said, never degraded."""
-    known = {one['release'] for one in running if one['release']}
+    """The Manager's release and the boot config's (the hosting receipt's ``config`` boot.json) when they are none of the
+    running Bridges' (``running``: [{id, home, release, ready}], ready as the whole report found it, events and permissions
+    too): a deploy replaces the Bridge alone, so the Manager it found keeps running, and a boot config written before
+    starts that one again after a reboot. A release is a data home's ``releases/<folder>``, told apart by both (``manager_home``
+    or ``boot_home`` when not the Bridges' home); which is newer cannot be told from a folder name (a rollback leaves the
+    Manager the newer one), so they are only said to differ.
+    ``target``, the release to bring them to, only when every running Bridge is ready on one; ``bin``, its ``bin/``, only
+    when its installer and service scripts are there, else the summary gives no command. ``boot_mode`` (and
+    ``launchd_label``) from the receipt and ``boot_command`` ('ok' or 'invalid', when there is a boot.json) say how the
+    Manager can be restarted. None when nothing differs or nothing can be told. Said, never degraded."""
+    known = {(one['home'], one['release']) for one in running if one['release']}
     if not known:
         return None
-    boot, mode = boot_release(root)
-    found = {'manager': manager_release(manager, root), 'boot': boot}
-    differ = {key: release for key, release in found.items() if release and release not in known}
+    homes = [*sorted({home for home, _ in known}), str(data_home_of({}, root))]
+    receipt = read_json(root / 'boot-installation.json', {})
+    receipt = receipt if isinstance(receipt, dict) else {}
+    path = receipt.get('config')
+    config = read_json(Path(path), {}) if isinstance(path, str) and path else None
+    command = config.get('command') if isinstance(config, dict) else None
+    found = {'manager': release_in(manager_argv(manager), homes), 'boot': release_in(command, homes)}
+    # A release of another data home than the Bridges' (one of the same name too) carries that home, for the summary to say.
+    differ = {}
+    for key, (home, release) in found.items():
+        if release and (home, release) not in known:
+            differ.update({key: release, **({f'{key}_home': home} if {one for one, _ in known} != {home} else {})})
     if not differ:
         return None
-    one = len({one['release'] for one in running}) == 1 and all(one['ready'] for one in running)
-    return {'bridges': running, 'target': next(iter(known)) if one else '', 'home': str(data_home_of({}, root)), **differ,
-            **({'boot_mode': mode} if 'boot' in differ else {})}
+    one = len({(each['home'], each['release']) for each in running}) == 1 and all(each['ready'] for each in running)
+    home, target = next(iter(known)) if one else ('', '')
+    bin_dir = Path(home) / 'releases' / target / 'bin'
+    runnable = bool(target) and all((bin_dir / name).is_file() for name in ('covey_service_install.py', 'covey_service.py'))
+    mode, label = receipt.get('mode'), receipt.get('label')
+    ok = isinstance(command, list) and bool(command) and all(isinstance(part, str) for part in command)
+    return {'bridges': [{'id': each['id'], 'home': each['home'], 'release': each['release'], 'ready': each['ready']}
+                        for each in running],
+            'target': target, **({'bin': str(bin_dir)} if runnable else {}), **differ,
+            **({'boot_mode': mode} if isinstance(mode, str) and mode else {}),
+            **({'launchd_label': label} if mode == 'launchd' and isinstance(label, str) and label else {}),
+            **({'boot_command': 'ok' if ok else 'invalid'} if config is not None else {})}
 
 
 def instances_row(root, manifests, now=None):
@@ -651,7 +670,7 @@ def todo_row(manifest, health):
 def diagnose(root, *, check_events=True, probe=False):
     manager = manager_health(str(root))
     manager_ok = bool(manager and is_owned(manager.get('process')) and manager.get('lag', 999) < 120)
-    services, manifests, running = [], [], []
+    services, manifests, releases = [], [], {}
     for path in sorted((root / 'services').glob('*.json')):
         manifest = read_json(path, None)
         row = {'id': manifest['id'], 'desired_state': manifest['desired_state']}
@@ -690,8 +709,8 @@ def diagnose(root, *, check_events=True, probe=False):
                      and status.get('generation') == manifest['generation'])
         row.update(status='ready' if ready else 'degraded', alive=is_owned(identity), bridge=health,
                    generation=manifest['generation'])
-        running.append({'id': manifest['id'], 'release': doctor_baseline.release_of(manifest.get('command'), data_home_of(manifest, root)),
-                        'ready': ready})
+        home = str(data_home_of(manifest, root))
+        releases[manifest['id']] = (home, doctor_baseline.release_of(manifest.get('command'), home))
         # Devices (COVEY_DEVICES=1) are reported but never make the service degraded: a device that is off is its
         # own topics' trouble.
         if (found := devices_row(manifest['state_dir'])) is not None:
@@ -754,6 +773,9 @@ def diagnose(root, *, check_events=True, probe=False):
               'events_checked': check_events}
     if (found := instances_row(root, manifests)) is not None:
         report['instances'] = found  # Bots of one root or data home in each other's way: said, never degraded.
+    # Ready as the report ends up (the events and permissions above may have made a service degraded), never as its process said.
+    running = [{'id': row['id'], 'home': releases[row['id']][0], 'release': releases[row['id']][1], 'ready': row['status'] == 'ready'}
+               for row in services if row['id'] in releases]
     if (found := lag_row(root, manager, running)) is not None:
         report['release_lag'] = found  # The Manager or the boot config on another release than the Bridge: said, never degraded.
     return report

@@ -274,7 +274,7 @@ doctor 只读：不发消息、不修复状态；默认不调用模型，只有�
 5. **多部署的运维基线**（`service/doctor_baseline.py`，只读、不联网、只提示，不让服务降级，没什么可说时报告里没有这几项，和以前一样）：
    - `agy_baseline`（开了 agy Harness 时）：服务 `HOME` 下 agy 的「中途汇报」规则和 `PreInvocation` 轻推钩子在不在、钩子脚本是不是存在的绝对路径，见 [Harness 说明 · Antigravity 的中途汇报](harnesses.md#antigravity-的中途汇报)。
    - `upgrade`（状态目录的 `upgrade/` 里有记录时）：上次检查新版本时的现网、最新、落后几个提交、现在为什么不能升、几点查的（`status.json`，诊断自己不去查新提交）；这次检查早于现在跑的 release 时（之后又部署过）标 `stale`，摘要说“落后多少等下一次检查”；还有[定时自动升级](deploy.md#定时自动升级)是否开着、最近一天怎么样了（`auto.json`）。
-   - 顶层 `release_lag`：在跑的服务管理器（Manager）或开机配置 `boot.json` 启动的 release 和运行中的机器人都不一样；后者机器一重启就按它拉起 Manager。release 是目录名，看不出谁新谁旧，所以只说不同。机器人都就绪且在同一版时（`target`）摘要给出刷新命令，Manager 怎么重启按托管方式分：开机守护在跑就结束进程等它拉起，systemd 重启单元，其余结束后用那一版的 `covey_service.py start` 拉起；机器人版本不一或没就绪时只列 `bridges` 里各自的版本。`boot.json` 的 `command` 不是字符串列表时这一项跳过。做法见[需要时升级 Manager](deploy.md#手工部署的步骤)。
+   - 顶层 `release_lag`：在跑的服务管理器（Manager）或开机配置 `boot.json` 启动的 release 和运行中的机器人都不一样；后者机器一重启就按它拉起 Manager。release 是目录名，看不出谁新谁旧，所以只说不同。机器人都就绪（按整份报告，含飞书事件和权限检查）且在同一版时（`target`）摘要给出刷新命令；路径取机器人自己的数据根，那一版的 `bin/` 里有安装脚本才有 `bin` 和命令，否则只报版本差。Manager 怎么重启按托管方式分：launchd 用 `--mode launchd --activate` 按回执的 label 重写并重载 plist，systemd 重写单元再重启，开机守护在跑且 `boot.json` 的 `command` 是字符串列表（`boot_command: ok`）时结束进程等它拉起，`command` 格式不对时先重写开机配置、不建议结束进程，其余结束后用那一版的 `covey_service.py start` 拉起；机器人版本不一或没就绪时只列 `bridges` 里各自的版本。`boot.json` 的 `command` 不是字符串列表时，开机配置这一侧的版本对比跳过。做法见[需要时升级 Manager](deploy.md#手工部署的步骤)。
    - 顶层 `instances`：服务根里几份清单用同一个状态目录；同一个数据根挂几个机器人时，哪个没有自己的 `upgrade.json`、照数据根那份升级（那份升的是别的机器人时写出是哪个），几个同时开了自动升级，哪个还在运行却 14 天没有新任务。每条摘要都跟着下一步的命令。
 
 报告的边界：

@@ -101,15 +101,19 @@ class SummaryTest(unittest.TestCase):
         self.assertNotIn("已下线的环境变量", said(report()))
 
     def test_the_manager_on_another_release_is_restarted_as_this_machine_hosts_it(self):
-        """Ending the Manager brings it back only where something hosts it: a running watchdog (from boot.json), systemd (its
-        unit restarted); elsewhere the next step starts it from the Bridge's release itself."""
-        lag = {"bridges": [{"id": "k1", "release": "newrel01", "ready": True}], "target": "newrel01", "home": "/absolute/data",
-               "manager": "oldrel01"}
+        """Ending the Manager brings it back only where something hosts it: a running watchdog (from boot.json, when its command
+        is one it can run), systemd (its unit restarted); launchd's agent is written again and reloaded, as killing its Manager
+        brings the old one back; elsewhere the next step starts it from the Bridge's release itself."""
         bin_dir = "/absolute/data/releases/newrel01/bin"
+        lag = {"bridges": [{"id": "k1", "home": "/absolute/data", "release": "newrel01", "ready": True}], "target": "newrel01",
+               "bin": bin_dir, "manager": "oldrel01", "boot_command": "ok"}
         hosts = {"systemd-user": ({"status": "ready", "mode": "systemd-user"},
                                   f"{bin_dir}/covey_service_install.py --root /absolute/data/bridge-services --mode systemd 重写单元，"
                                   "再 systemctl --user restart covey-manager.service"),
                  "watchdog": ({"status": "ready", "watchdog": {"lag": 3}}, "开机守护会按 boot.json 拉起它"),
+                 "launchd": ({"status": "ready", "mode": "launchd"},
+                             f"python3 -B {bin_dir}/covey_service_install.py --root /absolute/data/bridge-services --mode launchd "
+                             "--activate 重写并重载 launchd 的 plist"),
                  "cron": ({"status": "ready", "mode": "cron"},
                           f"再用这一版拉起它：python3 -B {bin_dir}/covey_service.py --root /absolute/data/bridge-services start "
                           f"--state-dir {STATE}（这台机器的托管方式不保证结束后自己拉起来）"),
@@ -121,6 +125,46 @@ class SummaryTest(unittest.TestCase):
                 self.assertIn("! 服务管理器跑的是 oldrel01，和机器人（newrel01）不是同一版", text)
                 self.assertIn(words, text)
         self.assertNotIn("开机守护会按 boot.json", said(dict(report(), release_lag=lag, boot={"status": "ready", "mode": "cron"})))
+
+    def test_launchd_is_reloaded_with_its_own_label_and_never_ended_then_started_by_hand(self):
+        """launchd's agent keeps the Manager alive (KeepAlive) from the entry its plist was written with: ended by hand it comes
+        back on the old release, so the plist is written again under the label the receipt registered and reloaded."""
+        lag = {"bridges": [{"id": "k1", "home": "/absolute/data", "release": "newrel01", "ready": True}], "target": "newrel01",
+               "bin": "/absolute/data/releases/newrel01/bin", "manager": "oldrel01", "boot_mode": "launchd",
+               "launchd_label": "com.example.covey"}
+        for boot in ({"status": "ready", "mode": "launchd"}, {"status": "degraded", "mode": "launchd"}):
+            with self.subTest(boot["status"]):
+                text = said(dict(report(), release_lag=lag, boot=boot))
+                self.assertIn("--mode launchd --activate --label com.example.covey 重写并重载 launchd 的 plist", text)
+                self.assertNotIn("结束 manager.json 里记的服务管理器进程", text)
+                self.assertNotIn("covey_service.py --root", text)
+
+    def test_a_watchdog_with_a_boot_command_it_cannot_run_is_not_trusted_to_start_the_manager(self):
+        """A fresh watchdog heartbeat says nothing of boot.json's command (service/boot.py hands it to the child as it is): one
+        that is not a list of strings starts no Manager, so ending the running one is not suggested; boot.json is written again
+        first."""
+        lag = {"bridges": [{"id": "k1", "home": "/absolute/data", "release": "newrel01", "ready": True}], "target": "newrel01",
+               "bin": "/absolute/data/releases/newrel01/bin", "manager": "oldrel01", "boot_mode": "pid1-hook",
+               "boot_command": "invalid"}
+        text = said(dict(report(), release_lag=lag, boot={"status": "ready", "watchdog": {"lag": 3}}))
+        self.assertIn("开机配置 boot.json 里的 command 格式不对，守护心跳再新也拉不起服务管理器，先别结束它", text)
+        self.assertIn("/absolute/data/releases/newrel01/bin/covey_service_install.py --root /absolute/data/bridge-services "
+                      "--mode pid1-hook 重写开机配置", text)
+        self.assertNotIn("结束 manager.json 里记的服务管理器进程", text)
+        self.assertNotIn("开机守护会按 boot.json 拉起它", text)
+
+    def test_without_the_installer_in_the_bridges_release_only_the_difference_is_said(self):
+        """No ``bin`` (the release folder of the Bridge's own data home holds no installer): no command is made up; a release of
+        another data home is said by its folder, as a name alone would read the same as the Bridge's."""
+        lag = {"bridges": [{"id": "k1", "home": "/absolute/own", "release": "rel01", "ready": True}], "target": "rel01",
+               "manager": "rel01", "manager_home": "/absolute/data", "boot": "old01", "boot_home": "/absolute/data"}
+        text = said(dict(report(), release_lag=lag, boot={"status": "ready", "watchdog": {"lag": 3}}))
+        self.assertIn("! 服务管理器跑的是 /absolute/data/releases/rel01，和机器人（/absolute/own/releases/rel01）不是同一版", text)
+        self.assertIn("! 开机自启的配置（boot.json）启动的是 /absolute/data/releases/old01，和机器人（/absolute/own/releases/rel01）", text)
+        self.assertIn("/absolute/own/releases/rel01/bin 里没有这一版的安装脚本，这里不给命令", text)
+        self.assertNotIn("covey_service_install.py", text)
+        self.assertNotIn("covey_service.py --root", text)
+        self.assertNotIn("结束 manager.json", text)
 
     def test_boot_claude_sessions_devices_and_probes(self):
         found = report(claude_cleanup={"state": "low", "days": 30, "hint": "Claude Code 只保留最近 30 天的会话，更早的话题不能接着做；"
