@@ -1,4 +1,4 @@
-// m08 邮票收藏卡：真实四周齿孔邮票 + 倾斜圆形邮政日戳 + 圆角几何柱。
+// m08 邮票收藏卡：真实四周齿孔邮票 + 倾斜圆形邮政日戳 + 圆角几何柱（日戳与太阳均避让峰柱）。
 (function (root) {
   'use strict';
   const PALETTES = [
@@ -15,6 +15,7 @@
     const maxV = Math.max(...items.map(x => x.value), 0.001);
     const pk = items.reduce((best, cur, i) => (cur.value > items[best].value ? i : best), 0);
     const cards = k.cards(view).slice(0, 3);
+    const cutTxt = k.cutoffText(view);
     const holes = [];
     for (let x = 18; x < sw; x += 24) {
       holes.push(`<circle cx="${sx + x}" cy="${sy}" r="7" fill="${c.backdrop}"/>`);
@@ -27,6 +28,7 @@
 
     const out = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" data-motif="m08">`,
+      `<defs>${k.hatchDef('m08-hatch', c.ink, 0.48, 7)}</defs>`,
       `<rect width="${W}" height="${H}" fill="${c.backdrop}"/>`,
       `<rect x="${sx + 6}" y="${sy + 8}" width="${sw}" height="${sh}" fill="${c.shadow}" fill-opacity="0.5"/>`,
       `<rect x="${sx}" y="${sy}" width="${sw}" height="${sh}" fill="${c.paper}"/>`,
@@ -40,34 +42,43 @@
     out.push(
       k.seal(view.owner, lx, iy + 56, 30, c.ink),
       k.text(view.owner.name || '纪念发行', lx + 38, iy + 78, {size: 22, weight: 700, fill: c.ink, family: k.SERIF, width: 175}),
-      k.text(`${k.one(m.hours)} 小时`, rx, iy + 60, {size: 38, weight: 800, fill: c.accent, anchor: 'end', width: 185, track: -1.5, num: true}),
-      k.text(isDaily ? '当日累计干活' : `近 ${m.days} 天累计干活`, rx, iy + 82, {size: 12.5, weight: 700, fill: c.ink, anchor: 'end', width: 180}),
+      k.numUnit(k.one(m.hours), '小时', rx, iy + 60, {
+        size: 38, unitSize: 18, weight: 800, unitWeight: 700, fill: c.accent, anchor: 'end', width: 195, track: -1.5, dx: 6,
+      }),
+      k.text(isDaily ? '当日累计干活' : `近 ${m.days} 天累计干活`, rx, iy + 84, {size: 13.5, weight: 700, fill: c.ink, anchor: 'end', width: 185}),
     );
 
-    // 票面几何画框 + 倾斜邮政日戳（自动放到最高柱的对侧，避免压住峰值标签）
-    const ax = lx, ay = iy + 104, aw = span, ah = 248;
+    // 票面几何画框 + 倾斜邮政日戳（太阳和邮戳均放至峰柱对侧，绝不叠峰值数字）
+    const ax = lx, ay = iy + 106, aw = span, ah = 248;
     const peakRight = pk >= items.length / 2;
-    const sunX = peakRight ? ax + aw - 72 : ax + 74;
-    const pmx = peakRight ? ax + 68 : ax + aw - 60, pmy = ay + 58;
+    const sunX = peakRight ? ax + 148 : ax + aw - 148;
+    const pmx = peakRight ? ax + 62 : ax + aw - 56, pmy = ay + 52;
     out.push(
       `<rect x="${ax}" y="${ay}" width="${aw}" height="${ah}" fill="${c.artBg}" stroke="${c.ink}" stroke-width="1.5"/>`,
-      `<circle cx="${sunX}" cy="${ay + 56}" r="28" fill="${c.sun}" fill-opacity="0.9"/>`,
+      `<circle cx="${sunX}" cy="${ay + 54}" r="22" fill="${c.sun}" fill-opacity="0.85"/>`,
       `<line x1="${ax + 16}" y1="${ay + 206}" x2="${ax + aw - 16}" y2="${ay + 206}" stroke="${c.ink}" stroke-width="1.5"/>`,
     );
-    const barCols = [c.ink, c.bar2, c.ink, c.bar3, c.bar2, c.ink, c.bar3, c.bar2];
     const step = (aw - 36) / Math.max(1, items.length);
     const bw = Math.min(34, step * 0.62);
     items.forEach((it, idx) => {
-      const bh = it.value > 0 ? Math.max(24, (it.value / maxV) * 144) : 6;
       const bx = ax + 18 + idx * step + (step - bw) / 2;
-      const by = ay + 206 - bh;
       const hi = idx === pk && it.value > 0;
-      const fill = hi ? c.accent : barCols[idx % barCols.length];
-      out.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="${(bw / 2).toFixed(1)}" fill="${fill}"/>`);
-      out.push(k.text(isDaily ? `${it.short} 时` : it.label, (bx + bw / 2).toFixed(1), ay + 230, {size: 11.5, weight: 700, fill: c.ink, anchor: 'middle'}));
-      if (hi) {
-        out.push(k.text(`${k.one(it.value)} 小时`, (bx + bw / 2).toFixed(1), (by - 9).toFixed(1), {size: 12, weight: 700, fill: c.accent, anchor: 'middle', num: true}));
+      if (it.isFuture) {
+        out.push(`<rect x="${bx.toFixed(1)}" y="${ay + 190}" width="${bw.toFixed(1)}" height="16" rx="4" fill="url(#m08-hatch)" stroke="${c.ink}" stroke-opacity="0.45" stroke-width="1"/>`);
+      } else if (it.value > 0) {
+        const bh = Math.max(12, (it.value / maxV) * 122);
+        const by = ay + 206 - bh;
+        if (it.isPartial) {
+          out.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="6" fill="url(#m08-hatch)" stroke="${c.ink}" stroke-width="1.8" stroke-dasharray="3 2"/>`);
+        } else {
+          out.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="6" fill="${hi ? c.accent : c.ink}" fill-opacity="${hi ? 1 : 0.78}"/>`);
+        }
+        if (hi) {
+          out.push(k.text(`${k.one(it.value)} 小时`, (bx + bw / 2).toFixed(1), (by - 9).toFixed(1), {size: 13, weight: 700, fill: c.accent, anchor: 'middle', num: true, halo: c.artBg, haloWidth: 3}));
+        }
       }
+      const xLbl = isDaily ? it.date : (it.isPartial ? `${it.label}*` : it.label);
+      out.push(k.text(xLbl, (bx + bw / 2).toFixed(1), ay + 230, {size: isDaily ? 11.5 : 13, weight: 700, fill: c.ink, anchor: 'middle', mono: isDaily}));
     });
 
     // 倾斜圆形邮政日戳
@@ -75,34 +86,34 @@
     const pmBot = k.has(view, 'streak') ? `连跑 ${m.streak} 天` : `约 ${k.one(m.workdays)} 天`;
     out.push(
       `<g transform="translate(${pmx},${pmy}) rotate(${peakRight ? -11 : 11})" opacity="0.9">`,
-      `<circle cx="0" cy="0" r="49" fill="none" stroke="${c.accent}" stroke-width="2.2"/>`,
-      `<circle cx="0" cy="0" r="42" fill="none" stroke="${c.accent}" stroke-width="1"/>`,
-      `<line x1="-40" y1="-11" x2="40" y2="-11" stroke="${c.accent}" stroke-width="1.1"/>`,
-      `<line x1="-40" y1="11" x2="40" y2="11" stroke="${c.accent}" stroke-width="1.1"/>`,
-      k.text('COVEY 邮戳', 0, -19, {size: 11, weight: 700, fill: c.accent, anchor: 'middle'}),
-      k.text(pmDate, 0, 4, {size: 11, weight: 700, fill: c.accent, anchor: 'middle', mono: true}),
-      k.text(pmBot, 0, 27, {size: 11, weight: 700, fill: c.accent, anchor: 'middle'}),
+      `<circle cx="0" cy="0" r="41" fill="none" stroke="${c.accent}" stroke-width="2"/>`,
+      `<circle cx="0" cy="0" r="35" fill="none" stroke="${c.accent}" stroke-width="1"/>`,
+      `<line x1="-33" y1="-9" x2="33" y2="-9" stroke="${c.accent}" stroke-width="1"/>`,
+      `<line x1="-33" y1="9" x2="33" y2="9" stroke="${c.accent}" stroke-width="1"/>`,
+      k.text('COVEY 邮戳', 0, -16, {size: 10, weight: 700, fill: c.accent, anchor: 'middle'}),
+      k.text(pmDate, 0, 3.5, {size: 10, weight: 700, fill: c.accent, anchor: 'middle', mono: true}),
+      k.text(pmBot, 0, 22, {size: 10, weight: 700, fill: c.accent, anchor: 'middle'}),
       '</g>',
     );
 
     // 标题、辅证三栏与票底
     out.push(
       k.text(k.headline(view), lx, iy + 404, {size: 30, weight: 700, fill: c.ink, family: k.SERIF, width: span}),
-      k.lines(k.subline(view), lx, iy + 436, 22, {size: 14, weight: 500, fill: c.muted, width: span, maxLines: 2}),
+      k.lines(k.subline(view), lx, iy + 438, 23, {size: 15, weight: 500, fill: c.muted, width: span, maxLines: 2}),
       `<line x1="${lx}" y1="${iy + 522}" x2="${rx}" y2="${iy + 522}" stroke="${c.rule}" stroke-width="1.5"/>`,
     );
     const colW = span / Math.max(1, cards.length);
     cards.forEach((item, idx) => {
       const gx = lx + idx * colW;
       out.push(
-        k.text(item.label, gx, iy + 548, {size: 11.5, fill: c.muted, width: colW - 8}),
-        k.text(item.value, gx, iy + 576, {size: 19, weight: 700, fill: c.ink, width: colW - 8, num: true}),
+        k.text(item.label, gx, iy + 548, {size: 13, fill: c.muted, width: colW - 8}),
+        k.text(item.value, gx, iy + 580, {size: 20, weight: 700, fill: c.ink, width: colW - 8, num: true}),
       );
     });
     out.push(
       `<line x1="${lx}" y1="${iy + 612}" x2="${rx}" y2="${iy + 612}" stroke="${c.ink}" stroke-width="1.5"/>`,
-      k.text('Covey 纪念邮票', lx, iy + 642, {size: 12, weight: 700, fill: c.muted, width: 180}),
-      k.text(view.footnote || `STAMP ${view.date_key}`, rx, iy + 642, {size: 11.5, weight: 700, fill: c.muted, anchor: 'end', width: 210, mono: !view.footnote}),
+      k.text('Covey 纪念邮票', lx, iy + 642, {size: 13, weight: 700, fill: c.muted, width: 175}),
+      k.text(cutTxt || `STAMP ${view.date_key}`, rx, iy + 642, {size: 13, weight: 700, fill: c.muted, anchor: 'end', width: 215, mono: !cutTxt}),
       '</svg>',
     );
     return out.join('');

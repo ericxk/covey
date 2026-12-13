@@ -1,87 +1,203 @@
-// m18 蒙德里安网格画：风格派粗黑线非对称矩形切分，彻底打破死板表格。
+// m18 瓦楞箱快递面单：暖棕瓦楞纸箱 + 封箱带 + 微倾厚实快递面单、分拣栏每日完成数、双圈红章与存根条码。
 (function (root) {
   'use strict';
   const PALETTES = [
-    {name: '经典三原色', frame: '#111111', paper: '#FAF8F2', ink: '#111111', muted: '#524F49', red: '#C92A1E', redInk: '#FAF8F2', band: '#1B489B', band_ink: '#FAF8F2', yellow: '#F2C12E', yellowInk: '#111111'},
-    {name: '暗墨暖金蓝', frame: '#0E1116', paper: '#F6F3EC', ink: '#14171C', muted: '#4E525A', red: '#B33522', redInk: '#F6F3EC', band: '#17406B', band_ink: '#F6F3EC', yellow: '#E6B43C', yellowInk: '#14171C'},
+    {name: '瓦楞明黄', box: '#C59E70', flute: '#B3895B', tape: '#D9BC8F', shadow: '#8C6A42', paper: '#FBF9F2', ink: '#1B1A17', muted: '#57524A', band: '#1B1A17', band_ink: '#FBF9F2', tagBg: '#F0C53A', tagInk: '#1B1A17', accent: '#C63826', accentInk: '#FFFFFF', rule: '#1B1A17', subRule: '#CFC9BC'},
+    {name: '牛皮橘黑', box: '#A98562', flute: '#967250', tape: '#C7A681', shadow: '#725539', paper: '#FAF8F3', ink: '#17231E', muted: '#4B5852', band: '#19352B', band_ink: '#FAF8F3', tagBg: '#E78B36', tagInk: '#17231E', accent: '#B83422', accentInk: '#FFFFFF', rule: '#17231E', subRule: '#C8CFC9'},
   ];
 
   function render(view, opts) {
     const k = opts.kit, c = opts.palette, W = opts.width, H = opts.height, m = view.metrics;
-    const cards = k.cards(view);
-    const c0 = cards[0] || {label: '折合工作日', value: `${k.one(m.workdays)} 天`, sub: '按每天 8 小时算'};
-    const c1 = cards[1] || {label: '活跃天数', value: `${m.active_days} 天`, sub: `共 ${m.days} 天`};
-    const c2 = cards[2] || {label: '累计工时', value: `${k.one(m.hours)} 小时`, sub: ''};
-    const c3 = cards[3] || {label: '折合工作日', value: `${k.one(m.workdays)} 天`, sub: ''};
-    const c4 = cards[4] || {label: '活跃统计', value: `${m.active_days} / ${m.days} 天`, sub: ''};
-    const items = k.buckets(view, 12);
-    const maxV = Math.max(...items.map(x => x.value), 0.001);
+    const isDaily = view.period === 'daily';
+    const hidden = k.isHidden(view);
+    const cutTxt = k.cutoffText(view);
+    const dateRange = isDaily
+      ? String(view.until || '').replace(/-/g, '.')
+      : `${String(view.since || '').replace(/-/g, '.')} – ${k.shortDate(view.until)}`;
+
+    const lx = 38, rx = 478, span = rx - lx;
+    const cw = 516, ch = 720, tearY = 548;
+
+    // 主数优先完成轮次（done === 0 退回累计小时），v2.2 reply 可在日报展示签收时效
+    const showRounds = m.done > 0;
+    const mainNum = showRounds ? k.comma(m.done) : k.one(m.hours);
+    const mainUnit = showRounds ? '轮' : '小时';
+    const mainLabel = isDaily
+      ? (showRounds ? '当日已完成' : '当日累计干活')
+      : (showRounds ? `近 ${m.days} 天已完成` : `近 ${m.days} 天累计干活`);
+
+    const hasReply = Boolean(m.reply && Number(m.reply.median_s || 0) > 0 && k.has(view, 'reply'));
+    const hasAgree = Boolean(m.agree && Number(m.agree.counted || 0) >= 10 && k.has(view, 'agree'));
 
     const out = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" data-motif="m18">`,
-      `<rect width="${W}" height="${H}" fill="${c.frame}"/>`,
-      // 行 1：黄格（周期） + 白格（持卡人与私章）
-      `<rect x="14" y="14" width="342" height="92" fill="${c.yellow}"/>`,
-      k.text(view.label, 34, 58, {size: 21, weight: 800, fill: c.yellowInk, width: 302, num: true}),
-      k.text('Covey 风格派战报', 34, 86, {size: 13, weight: 600, fill: c.yellowInk, width: 302}),
-      `<rect x="366" y="14" width="220" height="92" fill="${c.paper}"/>`,
-      k.text(view.owner.name ? '持卡人' : '匿名战报', 386, 42, {size: 12, fill: c.muted}),
-      k.text(view.owner.name || 'Covey', 386, 76, {size: 24, weight: 800, fill: c.ink, width: 130}),
-      k.seal(view.owner, 526, 40, 40, c.ink),
-
-      // 行 2：大红主角格 + 白格（核心辅证 1）
-      `<rect x="14" y="116" width="370" height="258" fill="${c.red}"/>`,
-      k.text(view.period === 'daily' ? '这一天，AI 替你干了' : `近 ${m.days} 天，AI 替你干了`, 34, 154, {size: 16, weight: 700, fill: c.redInk, width: 330}),
-      k.text(k.one(m.hours), 32, 294, {size: k.fit(k.one(m.hours), 96, 326), weight: 900, fill: c.redInk, width: 326, track: -3, num: true}),
-      k.text(`小时 · 约等于 ${k.one(m.workdays)} 个工作日`, 34, 342, {size: 21, weight: 700, fill: c.redInk, width: 330, num: true}),
-
-      `<rect x="394" y="116" width="192" height="258" fill="${c.paper}"/>`,
-      k.text(c0.label, 412, 152, {size: 13, weight: 700, fill: c.muted, width: 156}),
-      k.text(c0.value, 412, 268, {size: 40, weight: 800, fill: c.ink, width: 156, num: true}),
-      k.lines(c0.sub || `折合 ${k.one(m.workdays)} 天`, 412, 304, 21, {size: 13.5, fill: c.muted, width: 156, maxLines: 2}),
-
-      // 行 3：蓝格（核心辅证 2） + 白格（金句）
-      `<rect x="14" y="384" width="228" height="178" fill="${c.band}"/>`,
-      k.text(c1.label, 34, 420, {size: 14, weight: 700, fill: c.band_ink, width: 188}),
-      k.text(c1.value, 34, 498, {size: 40, weight: 800, fill: c.band_ink, width: 188, num: true}),
-      k.text(c1.sub || k.shortDate(view.until), 34, 534, {size: 13.5, fill: c.band_ink, opacity: 0.9, width: 188}),
-
-      `<rect x="252" y="384" width="334" height="178" fill="${c.paper}"/>`,
-      k.text('本期一言', 272, 418, {size: 12.5, weight: 700, fill: c.muted}),
-      k.lines(`“${k.headline(view)}”`, 272, 464, 29, {size: 21, weight: 800, fill: c.ink, width: 294, maxLines: 2}),
-      k.text(k.toolsLine(view) || k.subline(view), 272, 536, {size: 13, fill: c.muted, width: 294}),
-
-      // 行 4：三格实绩条（黄 + 白 + 白）
-      `<rect x="14" y="572" width="204" height="142" fill="${c.yellow}"/>`,
-      k.text(c2.label, 32, 608, {size: 13, weight: 700, fill: c.yellowInk, width: 168}),
-      k.text(c2.value, 32, 676, {size: 32, weight: 800, fill: c.yellowInk, width: 168, num: true}),
-
-      `<rect x="228" y="572" width="174" height="142" fill="${c.paper}"/>`,
-      k.text(c3.label, 246, 608, {size: 13, weight: 700, fill: c.muted, width: 138}),
-      k.text(c3.value, 246, 676, {size: 28, weight: 800, fill: c.ink, width: 138, num: true}),
-
-      `<rect x="412" y="572" width="174" height="142" fill="${c.paper}"/>`,
-      k.text(c4.label, 430, 608, {size: 13, weight: 700, fill: c.muted, width: 138}),
-      k.text(c4.value, 430, 676, {size: 26, weight: 800, fill: c.ink, width: 138, num: true}),
-
-      // 行 5：底部白格（迷你节奏条 + 注释） + 蓝格标牌
-      `<rect x="14" y="724" width="400" height="82" fill="${c.paper}"/>`,
-      `<rect x="424" y="724" width="162" height="82" fill="${c.band}"/>`,
-      k.text('DE STIJL', 505, 772, {size: 15, weight: 800, fill: c.band_ink, anchor: 'middle', mono: true, track: 1.5}),
+      `<defs>`,
+      `<pattern id="m18-flute" width="12" height="12" patternUnits="userSpaceOnUse">`
+        + `<rect width="5" height="12" fill="${c.flute}" fill-opacity="0.32"/>`
+        + `<line x1="9" y1="0" x2="9" y2="12" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1"/>`
+        + `</pattern>`,
+      k.grainDef('m18-grain', c.ink, 0.03),
+      k.hatchDef('m18-hatch', c.ink, 0.36, 6),
+      `</defs>`,
+      // 暖棕瓦楞纸箱背景 + 中央半透明牛皮封箱胶带
+      `<rect width="${W}" height="${H}" fill="${c.box}"/>`,
+      `<rect width="${W}" height="${H}" fill="url(#m18-flute)"/>`,
+      `<rect x="260" y="0" width="80" height="${H}" fill="${c.tape}" fill-opacity="0.36"/>`,
+      `<line x1="260" y1="0" x2="260" y2="${H}" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1"/>`,
+      `<line x1="340" y1="0" x2="340" y2="${H}" stroke="${c.shadow}" stroke-opacity="0.25" stroke-width="1"/>`,
     ];
 
-    // 底部白格内嵌简洁几何节奏条
-    const barW = 190, step = barW / Math.max(1, items.length);
-    items.forEach((it, idx) => {
-      const bh = it.value > 0 ? Math.max(6, (it.value / maxV) * 34) : 3;
-      const col = idx % 3 === 0 ? c.red : (idx % 3 === 1 ? c.band : c.ink);
-      out.push(`<rect x="${(32 + idx * step).toFixed(1)}" y="${(784 - bh).toFixed(1)}" width="${Math.max(4, step - 4).toFixed(1)}" height="${bh.toFixed(1)}" fill="${col}"/>`);
-    });
+    // 微倾快递面单本体（对标 05_objects.png 左图）
+    out.push(`<g transform="translate(42,50) rotate(-1.2 258 360)">`);
+    // 票面硬投影与白纸
     out.push(
-      k.text('Covey 个人战报', 236, 758, {size: 13.5, weight: 700, fill: c.ink, width: 164}),
-      k.text(view.footnote || view.date_key, 236, 782, {size: 11.5, fill: c.muted, width: 164, mono: !view.footnote}),
-      '</svg>',
+      `<path d="M 8 16 Q 8 8 16 8 H 508 Q 516 8 516 16 V ${tearY - 12} A 12 12 0 0 0 516 ${tearY + 12} V ${ch - 8} Q 516 ${ch} 508 ${ch} H 16 Q 8 ${ch} 8 ${ch - 8} V ${tearY + 12} A 12 12 0 0 0 8 ${tearY - 12} Z" fill="${c.shadow}" fill-opacity="0.45"/>`,
+      `<path d="M 0 8 Q 0 0 8 0 H ${cw - 8} Q ${cw} 0 ${cw} 8 V ${tearY - 12} A 12 12 0 0 0 ${cw} ${tearY + 12} V ${ch - 8} Q ${cw} ${ch} ${cw - 8} ${ch} H 8 Q 0 ${ch} 0 ${ch - 8} V ${tearY + 12} A 12 12 0 0 0 0 ${tearY - 12} Z" fill="${c.paper}"/>`,
+      `<path d="M 0 8 Q 0 0 8 0 H ${cw - 8} Q ${cw} 0 ${cw} 8 V ${ch - 8} Q ${cw} ${ch} ${cw - 8} ${ch} H 8 Q 0 ${ch} 0 ${ch - 8} Z" fill="url(#m18-grain)"/>`,
     );
+
+    // 顶栏黑黄速递头
+    out.push(
+      `<path d="M 0 8 Q 0 0 8 0 H 302 V 66 H 0 Z" fill="${c.band}"/>`,
+      `<path d="M 302 0 H ${cw - 8} Q ${cw} 0 ${cw} 8 V 66 H 302 Z" fill="${c.tagBg}"/>`,
+      k.text('Covey 速递', 24, 45, {size: 28, weight: 900, fill: c.band_ink, track: 0.5}),
+      // 速递斜杠标
+      `<polygon points="196,46 204,22 211,22 203,46" fill="${c.band_ink}"/>`,
+      `<polygon points="212,46 220,22 227,22 219,46" fill="${c.band_ink}"/>`,
+      `<polygon points="228,46 236,22 243,22 235,46" fill="${c.band_ink}"/>`,
+      `<polygon points="244,46 252,22 259,22 251,46" fill="${c.band_ink}"/>`,
+      k.text(isDaily ? 'DAY  /  24H' : `WEEK  /  ${m.days}D`, 409, 44, {size: 22, weight: 800, fill: c.tagInk, anchor: 'middle', mono: true}),
+    );
+
+    // 日期与截止时间行
+    out.push(
+      k.text(dateRange, lx, 104, {size: 18, weight: 700, fill: c.ink, mono: true, width: 280}),
+      k.text(cutTxt || (view.partial ? `截至 ${view.cutoff}` : '全期收版'), rx, 104, {size: 17, weight: 700, fill: c.muted, anchor: 'end', width: 155}),
+      `<line x1="${lx}" y1="120" x2="${rx}" y2="120" stroke="${c.rule}" stroke-width="2"/>`,
+    );
+
+    // 超大主数（tspan 同基线紧排）+ 避字双圈红色圆章
+    out.push(
+      k.text(mainLabel, lx, 162, {size: 20, weight: 700, fill: c.muted, width: 220}),
+      !hidden ? k.text(`收件：${view.owner.name}`, 310, 162, {size: 16, weight: 700, fill: c.muted, anchor: 'end', width: 145}) : '',
+      k.numUnit(mainNum, mainUnit, lx - 2, 266, {
+        size: 92, unitSize: 34, weight: 900, unitWeight: 800, fill: c.ink, width: 325, track: -3, dx: 10,
+      }),
+      // 双圈红章（严格置于右侧空白处，绝不压数字）
+      `<g transform="translate(422,192) rotate(11)" opacity="0.9">`,
+      `<circle cx="0" cy="0" r="52" fill="none" stroke="${c.accent}" stroke-width="2.6"/>`,
+      `<circle cx="0" cy="0" r="45" fill="none" stroke="${c.accent}" stroke-width="1.1"/>`,
+      `<line x1="-42" y1="-15" x2="42" y2="-15" stroke="${c.accent}" stroke-width="1.2"/>`,
+      `<line x1="-42" y1="15" x2="42" y2="15" stroke="${c.accent}" stroke-width="1.2"/>`,
+      k.text(isDaily ? '日结单' : '周结单', 0, -23, {size: 13.5, weight: 700, fill: c.accent, anchor: 'middle'}),
+      k.text(k.shortDate(view.until), 0, 7, {size: 19, weight: 800, fill: c.accent, anchor: 'middle', mono: true}),
+      k.text('COVEY', 0, 32, {size: 12, weight: 700, fill: c.accent, anchor: 'middle', mono: true}),
+      `</g>`,
+    );
+
+    // 粗黑框双格核对栏：已结束 | 停住
+    const rowY = 296, rowH = 62;
+    out.push(
+      `<line x1="${lx}" y1="${rowY}" x2="${rx}" y2="${rowY}" stroke="${c.rule}" stroke-width="2.6"/>`,
+      `<line x1="${lx}" y1="${rowY + rowH}" x2="${rx}" y2="${rowY + rowH}" stroke="${c.rule}" stroke-width="2.2"/>`,
+      `<line x1="274" y1="${rowY}" x2="274" y2="${rowY + rowH}" stroke="${c.rule}" stroke-width="1.8"/>`,
+      k.text('已结束', lx, rowY + 40, {size: 17, weight: 700, fill: c.muted}),
+      k.text(`${k.comma(m.settled)} 轮`, 254, rowY + 42, {size: 24, weight: 800, fill: c.ink, anchor: 'end', width: 148, num: true}),
+      k.text('停住', 292, rowY + 40, {size: 17, weight: 700, fill: c.muted}),
+      k.text(`${k.comma(m.stopped)} 轮`, rx, rowY + 42, {size: 24, weight: 800, fill: m.stopped > 0 ? c.accent : c.ink, anchor: 'end', width: 125, num: true}),
+    );
+
+    // 中间分拣栏：周报列每日完成轮次（最高日红底白字）；日报不瞎推每小时完成数，展示签收核对或 v2.2 拍板速度
+    const sortY = 398;
+    if (!isDaily) {
+      const days = view.series.days || [];
+      const maxDone = Math.max(...days.map(d => Number(d.done || 0)), 0);
+      let pkIdx = 0;
+      days.forEach((d, i) => { if (Number(d.done || 0) > Number((days[pkIdx] && days[pkIdx].done) || -1)) pkIdx = i; });
+      const lastDay = days[days.length - 1];
+      const partialNote = view.partial && lastDay ? `${lastDay.weekday}只算到 ${view.cutoff}` : `累计 ${k.one(m.hours)} 小时`;
+      out.push(
+        k.text('每天完成轮次', lx, sortY, {size: 18, weight: 800, fill: c.ink, width: 210}),
+        k.text(partialNote, rx, sortY, {size: 14.5, weight: 600, fill: c.muted, anchor: 'end', width: 210}),
+      );
+      const colW = span / Math.max(1, days.length);
+      days.forEach((d, idx) => {
+        const cx = lx + (idx + 0.5) * colW;
+        const hi = idx === pkIdx && maxDone > 0;
+        const isLastPartial = Boolean(view.partial && idx === days.length - 1);
+        out.push(k.text(isLastPartial ? `${d.weekday}*` : d.weekday, cx.toFixed(1), sortY + 44, {size: 16, weight: hi ? 800 : 600, fill: hi ? c.accent : c.muted, anchor: 'middle'}));
+        if (hi) {
+          out.push(`<rect x="${(cx - Math.min(28, colW * 0.44)).toFixed(1)}" y="${sortY + 60}" width="${(Math.min(56, colW * 0.88)).toFixed(1)}" height="38" rx="3" fill="${c.accent}"/>`);
+        } else if (isLastPartial) {
+          out.push(`<rect x="${(cx - Math.min(26, colW * 0.42)).toFixed(1)}" y="${sortY + 62}" width="${(Math.min(52, colW * 0.84)).toFixed(1)}" height="34" rx="3" fill="url(#m18-hatch)" stroke="${c.subRule}" stroke-width="1"/>`);
+        }
+        out.push(k.text(k.comma(d.done || 0), cx.toFixed(1), sortY + 88, {size: 22, weight: 800, fill: hi ? c.accentInk : c.ink, anchor: 'middle', width: colW - 6, num: true}));
+      });
+    } else if (hasReply) {
+      // 日报 + v2.2 快递签收时效（问题卡拍板速度）
+      const qCount = m.answered_by && m.answered_by.owner ? m.answered_by.owner : m.questions;
+      out.push(
+        k.text('快递签收时效', lx, sortY, {size: 18, weight: 800, fill: c.ink, width: 210}),
+        k.text(hasAgree ? `推荐一致 ${k.pct(m.agree.picked / m.agree.counted)}` : `本人签收 ${qCount} 件`, rx, sortY, {size: 14.5, weight: 700, fill: c.accent, anchor: 'end', width: 210}),
+      );
+      const boxes = [
+        {k: '中位签收', v: k.fmtDuration(m.reply.median_s), hi: true},
+        {k: '最快签收', v: m.reply.fastest_s ? k.fmtDuration(m.reply.fastest_s) : '—', hi: false},
+        {k: '全天工时', v: `${k.one(m.hours)} 小时`, hi: false},
+      ];
+      const cw3 = span / 3;
+      boxes.forEach((b, idx) => {
+        const bx = lx + idx * cw3;
+        out.push(
+          k.text(b.k, bx, sortY + 46, {size: 15, weight: 600, fill: c.muted, width: cw3 - 8}),
+          k.text(b.v, bx, sortY + 86, {size: 26, weight: 800, fill: b.hi ? c.accent : c.ink, width: cw3 - 8, num: true}),
+        );
+      });
+    } else {
+      // 日报 v2.1：真实全天核对，绝不推算每小时完成数
+      const askTxt = view.no_interrupt ? '0 件（免签）' : `${m.questions} 件`;
+      out.push(
+        k.text('当日收派核对', lx, sortY, {size: 18, weight: 800, fill: c.ink, width: 210}),
+        k.text(`折合 ${k.one(m.workdays)} 个工作日`, rx, sortY, {size: 14.5, weight: 600, fill: c.muted, anchor: 'end', width: 210}),
+      );
+      const boxes = [
+        {k: '新开轮次', v: `${k.comma(m.created)} 轮`, hi: false},
+        {k: '累计工时', v: `${k.one(m.hours)} 小时`, hi: true},
+        {k: '问题卡签收', v: askTxt, hi: false},
+      ];
+      const cw3 = span / 3;
+      boxes.forEach((b, idx) => {
+        const bx = lx + idx * cw3;
+        out.push(
+          k.text(b.k, bx, sortY + 46, {size: 15, weight: 600, fill: c.muted, width: cw3 - 8}),
+          k.text(b.v, bx, sortY + 86, {size: 25, weight: 800, fill: b.hi ? c.accent : c.ink, width: cw3 - 8, num: true}),
+        );
+      });
+    }
+
+    // 撕线（穿接两侧真实半圆缺口）
+    out.push(`<line x1="16" y1="${tearY}" x2="${cw - 16}" y2="${tearY}" stroke="${c.subRule}" stroke-width="2" stroke-dasharray="8 6"/>`);
+
+    // 票尾存根区：左侧完成占比 + 右侧装饰条码
+    const hasPass = k.has(view, 'pass_rate') && m.pass_rate != null;
+    const stubLeftTop = hasPass ? '完成占比' : '累计 AI 工时';
+    const stubLeftVal = hasPass ? k.pct(m.pass_rate) : `${k.one(m.hours)} 小时`;
+    const stubLeftSub = hasPass ? '按已结束的轮次计算' : `折合 ${k.one(m.workdays)} 个工作日`;
+    out.push(
+      k.text(stubLeftTop, lx, tearY + 42, {size: 17, weight: 700, fill: c.ink}),
+      k.text(stubLeftVal, lx - 2, tearY + 104, {size: hasPass ? 52 : 38, weight: 900, fill: c.ink, width: 205, track: -2, num: true}),
+      k.text(stubLeftSub, lx, tearY + 134, {size: 14, fill: c.muted, width: 210}),
+    );
+
+    const sinceCompact = k.shortDate(view.since).replace('.', '');
+    const untilCompact = k.shortDate(view.until).replace('.', '');
+    const codeTxt = `CV  ${sinceCompact}  ${untilCompact}  ${m.done}`;
+    out.push(
+      k.barcode(`M18-${sinceCompact}-${untilCompact}-${m.done}-${Math.round(m.hours)}`, 264, tearY + 32, 214, 78, c.ink),
+      k.text(codeTxt, 371, tearY + 134, {size: 14, weight: 700, fill: c.ink, anchor: 'middle', width: 220, mono: true}),
+    );
+
+    out.push('</g></svg>');
     return out.join('');
   }
 

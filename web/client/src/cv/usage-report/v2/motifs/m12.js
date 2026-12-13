@@ -1,4 +1,4 @@
-// m12 拍立得天光相纸：经典白边/炭边拍立得 + 24 小时昼夜天空色带与出活白柱。
+// m12 拍立得天光相纸：经典白边/炭边拍立得 + 24 小时昼夜天空色带与实测白柱（截止时间永不丢失）。
 (function (root) {
   'use strict';
   const PALETTES = [
@@ -14,13 +14,14 @@
 
   function render(view, opts) {
     const k = opts.kit, c = opts.palette, W = opts.width, H = opts.height, m = view.metrics;
-    const fx = 40, fy = 30, fw = 520, fh = 760;
+    const fx = 40, fy = 28, fw = 520, fh = 764;
     const px = fx + 26, py = fy + 26, ps = 468;
     const isDaily = view.period === 'daily';
     const cards = k.cards(view).slice(0, 3);
+    const cutTxt = k.cutoffText(view);
     const out = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" data-motif="m12">`,
-      `<defs><clipPath id="m12-photo"><rect x="${px}" y="${py}" width="${ps}" height="${ps}"/></clipPath></defs>`,
+      `<defs><clipPath id="m12-photo"><rect x="${px}" y="${py}" width="${ps}" height="${ps}"/></clipPath>${k.hatchDef('m12-hatch', '#FFFDF8', 0.55, 7)}</defs>`,
       `<rect width="${W}" height="${H}" fill="${c.backdrop}"/>`,
       `<rect x="${fx + 6}" y="${fy + 10}" width="${fw}" height="${fh}" fill="${c.shadow}" fill-opacity="0.5"/>`,
       `<rect x="${fx}" y="${fy}" width="${fw}" height="${fh}" fill="${c.paper}"/>`,
@@ -32,23 +33,29 @@
     for (let i = 0; i < 24; i += 1) {
       out.push(`<rect x="${(px + i * rw).toFixed(2)}" y="${py}" width="${(rw + 0.8).toFixed(2)}" height="${ps}" fill="${SKY[i]}"/>`);
     }
-    // 顶部暗底遮罩带保证白字永远高对比清晰
-    out.push(`<rect x="${px}" y="${py}" width="${ps}" height="216" fill="#141E2C" fill-opacity="0.46"/>`);
-    out.push(`<rect x="${px}" y="${py + ps - 34}" width="${ps}" height="34" fill="#141E2C" fill-opacity="0.42"/>`);
+    // 顶部暗底遮罩带保证白字高对比清晰
+    out.push(`<rect x="${px}" y="${py}" width="${ps}" height="216" fill="#141E2C" fill-opacity="0.48"/>`);
+    out.push(`<rect x="${px}" y="${py + ps - 36}" width="${ps}" height="36" fill="#141E2C" fill-opacity="0.48"/>`);
 
-    // 底部白色出活柱
+    // 底部白色出活柱（未到来/未完结斜纹区分，零值不画假柱）
     if (isDaily) {
       const hourly = view.series.hourly || [];
       const top = Math.max(...hourly, 0.001);
+      const cut = k.cutoffHour(view).decimal;
       hourly.forEach((v, i) => {
-        if (v > 0) {
+        const bx = px + i * rw + 3;
+        const bw = rw - 6;
+        const future = Boolean(view.partial && i >= Math.ceil(cut) && cut < 24);
+        if (future) {
+          out.push(`<rect x="${bx.toFixed(1)}" y="${(py + ps - 54).toFixed(1)}" width="${bw.toFixed(1)}" height="18" rx="2" fill="url(#m12-hatch)" stroke="#FFFDF8" stroke-opacity="0.55" stroke-width="1"/>`);
+        } else if (v > 0) {
           const bh = Math.max(8, (v / top) * 164);
-          out.push(`<rect x="${(px + i * rw + 3).toFixed(1)}" y="${(py + ps - bh - 34).toFixed(1)}" width="${(rw - 6).toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="#FFFDF8" fill-opacity="0.93"/>`);
+          out.push(`<rect x="${bx.toFixed(1)}" y="${(py + ps - bh - 36).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="#FFFDF8" fill-opacity="0.93"/>`);
         }
       });
-      [[0, 'start', '00:00'], [6, 'middle', '06:00'], [12, 'middle', '12:00'], [18, 'middle', '18:00'], [23, 'end', '23:00']].forEach(([hr, anc, lbl]) => {
+      [[0, 'start', '00:00'], [6, 'middle', '06:00'], [12, 'middle', '12:00'], [18, 'middle', '18:00'], [23, 'end', '24:00']].forEach(([hr, anc, lbl]) => {
         const tx = anc === 'start' ? px + 14 : anc === 'end' ? px + ps - 14 : px + (hr + 0.5) * rw;
-        out.push(k.text(lbl, tx.toFixed(1), py + ps - 12, {size: 11, weight: 700, fill: '#FFFDF8', anchor: anc, mono: true}));
+        out.push(k.text(lbl, tx.toFixed(1), py + ps - 12, {size: 12.5, weight: 700, fill: '#FFFDF8', anchor: anc, mono: true}));
       });
     } else {
       const days = view.series.days || [];
@@ -56,44 +63,50 @@
       const step = (ps - 36) / Math.max(1, days.length), bw = Math.min(44, step * 0.62);
       days.forEach((d, i) => {
         const bx = px + 18 + i * step + (step - bw) / 2;
+        const isLastPartial = Boolean(view.partial && i === days.length - 1);
         if (d.hours > 0) {
           const bh = Math.max(12, (d.hours / top) * 164);
-          out.push(`<rect x="${bx.toFixed(1)}" y="${(py + ps - bh - 34).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="#FFFDF8" fill-opacity="0.93"/>`);
+          if (isLastPartial) {
+            out.push(`<rect x="${bx.toFixed(1)}" y="${(py + ps - bh - 36).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="url(#m12-hatch)" stroke="#FFFDF8" stroke-width="2" stroke-dasharray="4 3"/>`);
+          } else {
+            out.push(`<rect x="${bx.toFixed(1)}" y="${(py + ps - bh - 36).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="#FFFDF8" fill-opacity="0.93"/>`);
+          }
         }
-        out.push(k.text(d.weekday, (bx + bw / 2).toFixed(1), py + ps - 12, {size: 11.5, weight: 700, fill: '#FFFDF8', anchor: 'middle'}));
+        const wkLbl = isLastPartial ? `${d.weekday}*` : d.weekday;
+        out.push(k.text(wkLbl, (bx + bw / 2).toFixed(1), py + ps - 12, {size: 13, weight: 700, fill: '#FFFDF8', anchor: 'middle'}));
       });
     }
 
-    // 照片内左上周期卡与大数字
-    const hStr = k.one(m.hours);
-    const hSize = k.fit(hStr, 78, 300);
+    // 照片内左上周期卡与右上固定截止时间（永不被连跑标签挤掉）
     out.push(
-      k.badge(view.label, px + 18, py + 18, {h: 30, px: 14, size: 13.5, weight: 700, bg: '#FFFDF8', fg: '#1E2A3A', maxW: 260, num: true}).svg,
-      k.text(hStr, px + 20, py + 148, {size: hSize, weight: 800, fill: '#FFFDF8', width: 300, track: -2, num: true}),
-      k.text('小时', (px + 28 + k.measure(hStr, hSize)).toFixed(1), py + 146, {size: 26, weight: 700, fill: '#FFFDF8'}),
-      k.text(`折合 ${k.one(m.workdays)} 个工作日`, px + 22, py + 184, {size: 19, weight: 700, fill: '#FFFDF8', width: 420}),
+      k.badge(view.label, px + 18, py + 18, {h: 32, px: 14, size: 14, weight: 700, bg: '#FFFDF8', fg: '#1E2A3A', maxW: 265, num: true}).svg,
+      cutTxt ? k.badge(cutTxt, px + ps - 18, py + 18, {h: 32, px: 12, size: 13, weight: 700, bg: '#141E2C', fg: '#FFFDF8', stroke: '#FFFDF8', strokeWidth: 1, align: 'right', maxW: 155, num: true}).svg : '',
+      k.numUnit(k.one(m.hours), '小时', px + 20, py + 146, {
+        size: 80, unitSize: 28, weight: 800, unitWeight: 700, fill: '#FFFDF8', width: 428, track: -2, dx: 10,
+      }),
+      k.text(`折合 ${k.one(m.workdays)} 个工作日`, px + 22, py + 186, {size: 20, weight: 700, fill: '#FFFDF8', width: 424}),
       '</g>',
     );
 
-    // 拍立得底部白边 / 炭边留白区
-    const cy = py + ps + 22;
+    // 拍立得底部白边 / 炭边留白区：截止时间固定落位，连跑退为辅助
+    const cy = py + ps + 20;
     out.push(k.seal(view.owner, px, cy, 34, c.ink));
-    out.push(k.text(view.owner.name || 'Covey 相纸', px + 44, cy + 25, {size: 23, weight: 700, fill: c.ink, family: k.SERIF, width: 200}));
-    const tagTxt = k.has(view, 'streak') ? `连跑第 ${m.streak} 天` : (view.footnote || `共 ${m.days} 天`);
-    out.push(k.badge(tagTxt, px + ps, cy + 3, {h: 28, px: 12, size: 12.5, weight: 700, bg: c.tagBg, fg: c.tagFg, align: 'right', maxW: 195}).svg);
+    out.push(k.text(view.owner.name || 'Covey 相纸', px + 44, cy + 25, {size: 23, weight: 700, fill: c.ink, family: k.SERIF, width: 195}));
+    const tagTxt = cutTxt || (k.has(view, 'streak') ? `连跑第 ${m.streak} 天` : `共 ${m.days} 天`);
+    out.push(k.badge(tagTxt, px + ps, cy + 3, {h: 28, px: 12, size: 13, weight: 700, bg: c.tagBg, fg: c.tagFg, align: 'right', maxW: 210}).svg);
 
     out.push(
-      k.text(k.headline(view), px, cy + 78, {size: 20, weight: 700, fill: c.ink, family: k.SERIF, width: ps}),
-      k.text(k.subline(view), px, cy + 106, {size: 14, fill: c.muted, width: ps}),
-      `<line x1="${px}" y1="${cy + 132}" x2="${px + ps}" y2="${cy + 132}" stroke="${c.rule}" stroke-width="1.5"/>`,
+      k.text(k.headline(view), px, cy + 76, {size: 21, weight: 700, fill: c.ink, family: k.SERIF, width: ps}),
+      k.lines(k.subline(view), px, cy + 104, 21, {size: 14.5, fill: c.muted, width: ps, maxLines: 1}),
+      `<line x1="${px}" y1="${cy + 126}" x2="${px + ps}" y2="${cy + 126}" stroke="${c.rule}" stroke-width="1.5"/>`,
     );
 
     const colW = ps / Math.max(1, cards.length);
     cards.forEach((item, idx) => {
       const sx = px + idx * colW;
       out.push(
-        k.text(item.label, sx, cy + 160, {size: 12, fill: c.muted, width: colW - 8}),
-        k.text(item.value, sx, cy + 184, {size: 17.5, weight: 700, fill: c.ink, width: colW - 8, num: true}),
+        k.text(item.label, sx, cy + 154, {size: 13.5, fill: c.muted, width: colW - 8}),
+        k.text(item.value, sx, cy + 184, {size: 19.5, weight: 700, fill: c.ink, width: colW - 8, num: true}),
       );
     });
     out.push('</svg>');

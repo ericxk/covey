@@ -3,7 +3,7 @@
 //
 // 每套母题一个文件 motifs/mNN.js，调 CoveyReport.register('mNN', render, meta) 注册：render(view, opts) 返回一段
 // W × H（600 × 820）的 SVG 字符串；meta.palettes 是它的配色变体（个数和 motifs.json 的 variants 一样，前景对底色过
-// WCAG 4.5:1）。还没注册的母题按 FALLBACK 画。模板不联网、不读文件、不用 Math.random：要“随机”的装饰从
+// WCAG 4.5:1）。还没注册的母题按 FALLBACK 画。模板不联网、不读文件、不用随机函数：要“随机”的装饰从
 // kit.deco(view, 'mNN') 取，同一期同一张永远画得一样，换配文不改图面装饰。
 (function (root) {
   'use strict';
@@ -76,8 +76,85 @@
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
   }
-  // 图面装饰专用随机数流：按人 + 周期 + 日期 + 母题号固定，换发群配文时不跳动。
-  const deco = (view, motifId) => stream(seed((view.owner && view.owner.seed) || 'covey', view.period, view.date_key, motifId));
+  // 匿名态判定：隐藏姓名或署名为空均视为匿名态，禁止外泄个人种子、真实仓库名与专项名。
+  const isHidden = view => Boolean(view && view.owner && (view.owner.hidden || !view.owner.name));
+  // 图面装饰专用随机数流：按人 + 周期 + 日期 + 母题号固定，换发群配文时不跳动；匿名时不依赖个人种子。
+  const deco = (view, motifId) => stream(seed(
+    isHidden(view) ? 'covey-anon' : ((view.owner && view.owner.seed) || 'covey'),
+    view.period, view.date_key, motifId,
+  ));
+
+  // 解析实时未完结截止时刻：返回 {hour, minute, decimal}，整期已收版时 decimal 为 24。
+  function cutoffHour(view) {
+    if (!view || !view.partial) return {hour: 24, minute: 0, decimal: 24};
+    const match = /^(\d{1,2}):(\d{2})$/.exec(String(view.cutoff || '').trim());
+    if (!match) return {hour: 24, minute: 0, decimal: 24};
+    const hr = Math.max(0, Math.min(24, Number(match[1])));
+    const mn = Math.max(0, Math.min(59, Number(match[2])));
+    return {hour: hr, minute: mn, decimal: hr + mn / 60};
+  }
+  // 固定返回截止时间说明，不被连跑等装饰标签挤掉。
+  function cutoffText(view) {
+    if (!view) return '';
+    if (view.partial && view.cutoff && view.cutoff !== '24:00') return `截至 ${view.cutoff}`;
+    if (view.footnote) return String(view.footnote).replace(/^\*\s*/, '');
+    return '';
+  }
+
+  // 把纵轴或表盘上限规整为易读刻度，绝不把超过上限的实测值压平。
+  function niceCeil(value, minCap) {
+    const v = Math.max(Number(value || 0), Number(minCap || 1));
+    const mag = Math.pow(10, Math.floor(Math.log10(v)));
+    for (const step of [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) {
+      const cap = step * mag;
+      if (cap >= v - 1e-9) return Math.round(cap * 10) / 10;
+    }
+    return Math.ceil(v);
+  }
+
+  // Token 与耗时大白话格式化（中英文与数字间统一留空格）。
+  function fmtTokens(n) {
+    const num = Number(n || 0);
+    if (num >= 1e8) return `${one(num / 1e8)} 亿`;
+    if (num >= 1e4) return `${one(num / 1e4)} 万`;
+    return comma(num);
+  }
+  function fmtDuration(sec) {
+    const s = Number(sec || 0);
+    if (s < 60) return `${Math.max(1, Math.round(s))} 秒`;
+    if (s < 3600) return `${one(s / 60)} 分钟`;
+    return `${one(s / 3600)} 小时`;
+  }
+  // 清洗可能混入的任何话题号，确保海报上永不印话题号。
+  function stripTopicIds(raw) {
+    return String(raw == null ? '' : raw).replace(/\bT\d{2,}\b/g, '').replace(/\s{2,}/g, ' ').trim();
+  }
+  // 主战场脱敏视图：默认取仓库/专项短名，开启「隐藏姓名」时一律替换为「仓库 A / 专项 A」代号。
+  function battlefieldRows(view) {
+    const bf = view && view.metrics && view.metrics.battlefield;
+    if (!bf || !Array.isArray(bf.rows) || !bf.rows.length || !has(view, 'battlefield')) return null;
+    const hide = isHidden(view);
+    const by = bf.by === 'project' ? 'project' : 'repo';
+    const unit = by === 'project' ? '专项' : '仓库';
+    const rows = bf.rows
+      .filter(r => r && Number(r.share || 0) > 0)
+      .slice(0, 6)
+      .map((r, idx) => {
+        const code = String.fromCharCode(65 + (idx % 26));
+        const raw = stripTopicIds(String(r.name || '').split(/[\\/]/).filter(Boolean).pop() || '');
+        const label = hide || !raw ? `${unit} ${code}` : spaced(raw);
+        return {name: label, share: Number(r.share || 0), code, isAlias: hide || !raw};
+      });
+    if (!rows.length) return null;
+    const hardest = bf.hardest && Number(bf.hardest.hours || 0) > 0
+      ? {
+          days: Math.max(1, Math.round(Number(bf.hardest.days || 1))),
+          rounds: Math.max(0, Math.round(Number(bf.hardest.rounds || 0))),
+          hours: Number(bf.hardest.hours || 0),
+        }
+      : null;
+    return {by, unit, hidden: hide, rows, hardest};
+  }
 
   // 一行字估宽：按粗体中文字、大写拉丁字母与数字略留余量，避免长署名或三栏长值挨得太紧。
   function measure(words, size) {
@@ -131,23 +208,100 @@
       + ` fill="${o.fill}" text-anchor="${o.anchor || 'start'}"${extra}>${esc(str)}</text>`;
   }
 
-  // 多行折行：保持英文词与数字百分号整体不断开，避免行首落标点；支持 maxLines=1 及多行省略号截断。
+  // 数字与单位同基线合排：用单 <text> 内双 <tspan> + dx 跟随真实渲染宽度，数字负字距绝不传染单位，彻底消除间距断开。
+  function numUnit(numStr, unitStr, x, y, o) {
+    const nText = String(numStr == null ? '' : numStr);
+    const uText = String(unitStr == null ? '' : unitStr);
+    let nSize = o.size || 64;
+    let uSize = o.unitSize != null ? o.unitSize : Math.max(16, Math.round(nSize * 0.34));
+    let gap = o.dx != null ? o.dx : Math.max(6, Math.min(12, Math.round(nSize * 0.11)));
+    const totalW = measure(nText, nSize) + (uText ? gap + measure(uText, uSize) : 0);
+    if (o.width && totalW > o.width) {
+      const ratio = o.width / totalW;
+      nSize = Math.floor(nSize * ratio * 10) / 10;
+      uSize = Math.max(12, Math.floor(uSize * ratio * 10) / 10);
+      gap = Math.max(4, Math.round(gap * ratio));
+    }
+    const fam = o.family || (o.mono ? MONO : SANS);
+    const uFam = o.unitFamily || fam;
+    const nTrack = o.track ? ` letter-spacing="${o.track}"` : '';
+    const uFill = o.unitFill || o.fill;
+    const uOp = o.unitOpacity != null ? ` fill-opacity="${o.unitOpacity}"` : '';
+    const op = o.opacity != null ? ` fill-opacity="${o.opacity}"` : '';
+    const halo = o.halo ? ` paint-order="stroke" stroke="${o.halo}" stroke-width="${o.haloWidth || 4}" stroke-linejoin="round"` : '';
+    const numSpan = `<tspan font-size="${nSize}" font-weight="${o.weight || 800}" fill="${o.fill}"${nTrack}>${esc(nText)}</tspan>`;
+    const unitSpan = uText
+      ? `<tspan dx="${gap}" font-family='${uFam}' font-size="${uSize}" font-weight="${o.unitWeight || 700}" fill="${uFill}" letter-spacing="0"${uOp}>${esc(uText)}</tspan>`
+      : '';
+    return `<text x="${x}" y="${y}" font-family='${fam}' text-anchor="${o.anchor || 'start'}"${op}${halo} style="font-variant-numeric:tabular-nums">${numSpan}${unitSpan}</text>`;
+  }
+
+  // 把句中数字+单位、日期、工具名与附着标点合成不可拆原子，供平衡折行使用。
+  function tokenizeAtoms(raw) {
+    const chunkRe = /(?:Claude Code|Gemini 4 Neon|GPT-[0-9.]+ [A-Za-z]+|Antigravity|Codex|[0-9]+(?:\.[0-9]+)?(?:\s*[%％]|(?:\s*(?:小时|分钟|工作日|个工作日|轮|天|晚|次|个\s*AI|个|张|点|时|月|日|亿|万|倍|人|件)))|[0-9]{2}[–—-][0-9]{2}(?:\s*[点时])?|[A-Za-z0-9]+(?:[.:%/-][A-Za-z0-9]+)*%?|\s+|.)/gu;
+    const rawTokens = raw.match(chunkRe) || [];
+    const noStart = /^[。，、：；！？》）”’%）.,:%·/]/;
+    const noEnd = /^[《（“‘(\[]$/;
+    const atoms = [];
+    let prefix = '';
+    for (const tok of rawTokens) {
+      if (noEnd.test(tok)) {
+        prefix += tok;
+        continue;
+      }
+      const cur = prefix + tok;
+      prefix = '';
+      if (noStart.test(cur) && atoms.length && !/^\s+$/.test(atoms[atoms.length - 1])) {
+        atoms[atoms.length - 1] += cur;
+      } else {
+        atoms.push(cur);
+      }
+    }
+    if (prefix) {
+      if (atoms.length) atoms[atoms.length - 1] += prefix;
+      else atoms.push(prefix);
+    }
+    return atoms;
+  }
+
+  // 短语平衡多行折行：保持数字单位、日期与工具名完整，优先在分句处断行，消灭末行一两字孤行。
   function wrap(words, size, width, maxLines) {
     const raw = String(words == null ? '' : words).trim();
     if (!raw) return [];
-    if (maxLines === 1) {
-      return [measure(raw, size) <= width ? raw : ellipsize(raw, size, width)];
-    }
-    const tokens = raw.match(/[A-Za-z0-9]+(?:[.:%/-][A-Za-z0-9]+)*%?|\s+|./gu) || [];
-    const noStart = /^[。，、：；！？》）”’%）.,:%]/;
-    const atoms = [];
-    for (const tok of tokens) {
-      if (noStart.test(tok) && atoms.length && !/^\s+$/.test(atoms[atoms.length - 1])) {
-        atoms[atoms.length - 1] += tok;
-      } else {
-        atoms.push(tok);
+    if (measure(raw, size) <= width) return [raw];
+    if (maxLines === 1) return [ellipsize(raw, size, width)];
+
+    const atoms = tokenizeAtoms(raw);
+    const clauseEnd = /[，。；！？：、·]$/;
+    const softBreak = /(?:\s|—|–)$/;
+    const orphanFloor = Math.min(width * 0.25, size * 2.55);
+    const contentWidth = str => measure(str.replace(/[“”‘’"'。，、；：！？（）()《》.,·\s]/g, ''), size);
+
+    // 尝试两行平衡断行：枚举全部合法断点，优先分句、再平衡宽、坚决避开末行孤字。
+    if (!maxLines || maxLines === 2) {
+      let best = null;
+      for (let i = 1; i < atoms.length; i += 1) {
+        if (/^\s+$/.test(atoms[i - 1]) && i === 1) continue;
+        const left = atoms.slice(0, i).join('').trim();
+        const right = atoms.slice(i).join('').trim();
+        if (!left || !right) continue;
+        const lw = measure(left, size), rw = measure(right, size);
+        if (lw > width || rw > width) continue;
+        if (/^[。，、：；！？》）”’%）.,:%·/]/.test(right)) continue;
+        const rcw = contentWidth(right);
+        const lcw = contentWidth(left);
+        let score = Math.abs(lw - rw) / Math.max(1, width);
+        if (clauseEnd.test(left)) score -= 1.15;
+        else if (softBreak.test(atoms[i - 1]) || /^\s+$/.test(atoms[i])) score -= 0.22;
+        if (rcw < orphanFloor) score += 2.8;
+        if (lcw < orphanFloor) score += 1.6;
+        if (rw > lw * 1.35) score += 0.18;
+        if (!best || score < best.score) best = {lines: [left, right], score};
       }
+      if (best) return best.lines;
     }
+
+    // 超过两行或两行放不下：先按不可拆原子贪心排，再对末行孤字尝试从上一行借一个完整短语。
     const out = [];
     let cur = '';
     for (let i = 0; i < atoms.length; i += 1) {
@@ -161,26 +315,49 @@
         cur = /^\s+$/.test(tok) ? '' : tok;
         if (maxLines && out.length === maxLines - 1) {
           const rest = (cur + atoms.slice(i + 1).join('')).trim();
-          if (measure(rest, size) <= width) {
-            out.push(rest);
-          } else {
-            let cut = '';
-            for (const ch of Array.from(rest)) {
-              if (measure(cut + ch + '…', size) > width) break;
-              cut += ch;
-            }
-            out.push((cut || rest.slice(0, 1)).trim() + '…');
-          }
+          out.push(measure(rest, size) <= width ? rest : ellipsize(rest, size, width));
           return out;
         }
       }
     }
     if (cur.trim()) out.push(cur.trim());
+
+    if (out.length >= 2 && contentWidth(out[out.length - 1]) < orphanFloor) {
+      const prev = out[out.length - 2], last = out[out.length - 1];
+      const prevAtoms = tokenizeAtoms(prev);
+      for (let cut = prevAtoms.length - 1; cut >= 1; cut -= 1) {
+        const pLeft = prevAtoms.slice(0, cut).join('').trim();
+        const pMove = prevAtoms.slice(cut).join('').trim();
+        const candLast = pMove + (/^[A-Za-z0-9]/.test(last) && /[A-Za-z0-9]$/.test(pMove) ? ' ' : '') + last;
+        if (pLeft && contentWidth(pLeft) >= orphanFloor && measure(candLast, size) <= width && contentWidth(candLast) >= orphanFloor) {
+          out[out.length - 2] = pLeft;
+          out[out.length - 1] = candLast;
+          break;
+        }
+      }
+    }
     return out;
   }
   function lines(words, x, y, lineH, o) {
     const arr = wrap(words, o.size, o.width || 480, o.maxLines || 2);
     return arr.map((ln, idx) => text(ln, x, y + idx * lineH, Object.assign({}, o, {width: o.width}))).join('');
+  }
+
+  // 纯 SVG 斜纹与轻纸纹 pattern（不使用渐变标签，确保未完结日与材质克制清晰）。
+  function hatchDef(id, color, opacity, step) {
+    const s = step || 8;
+    const op = opacity != null ? opacity : 0.35;
+    return `<pattern id="${esc(id)}" width="${s}" height="${s}" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">`
+      + `<line x1="0" y1="0" x2="0" y2="${s}" stroke="${color}" stroke-opacity="${op}" stroke-width="2"/></pattern>`;
+  }
+  function grainDef(id, color, opacity) {
+    const op = opacity != null ? opacity : 0.035;
+    return `<pattern id="${esc(id)}" width="28" height="28" patternUnits="userSpaceOnUse">`
+      + `<circle cx="4" cy="6" r="0.8" fill="${color}" fill-opacity="${op}"/>`
+      + `<circle cx="19" cy="12" r="0.7" fill="${color}" fill-opacity="${(op * 0.85).toFixed(4)}"/>`
+      + `<circle cx="11" cy="23" r="0.8" fill="${color}" fill-opacity="${op}"/>`
+      + `<line x1="2" y1="17" x2="6" y2="17" stroke="${color}" stroke-opacity="${(op * 0.7).toFixed(4)}" stroke-width="0.6"/>`
+      + `<line x1="21" y1="4" x2="25" y2="4" stroke="${color}" stroke-opacity="${(op * 0.6).toFixed(4)}" stroke-width="0.6"/></pattern>`;
   }
 
   const has = (view, key) => !(view.hidden || []).includes(key);
@@ -239,7 +416,7 @@
       map.night = {
         label: '睡后加班',
         value: `${one(m.night_hours)} 小时`,
-        sub: daily ? '凌晨 0–7 点自动跑' : `${m.night_days} 晚 0–7 点在跑`,
+        sub: daily ? '凌晨 0–7 点在跑' : `${m.night_days} 晚 0–7 点在跑`,
       };
     }
     if (!daily && m.best_day && m.best_day.hours > 0) {
@@ -267,35 +444,55 @@
     return order.filter(key => map[key]).map(key => Object.assign({key}, map[key]));
   }
 
-  // 数据序列聚合：周报返回逐日列表，日报可按 count 个时段聚合（如 8 个 3 小时段或 12 个 2 小时段）。
+  // 数据序列聚合：周报返回逐日列表（标记未完结日）；日报严格覆盖 0–24 点无断点无重叠（8 段每段 3 小时，或 12/24 段）。
   function buckets(view, dailyCount) {
     if (view.period === 'weekly_7d') {
-      return (view.series.days || []).map((d, i) => ({
+      const days = view.series.days || [];
+      return days.map((d, i) => ({
         index: i,
         label: d.weekday,
         short: String(d.weekday || '').replace(/^周/, ''),
         date: shortDate(d.date),
+        spanLabel: d.weekday,
         value: Number(d.hours || 0),
         night: Number(d.night || 0),
+        done: Number(d.done || 0),
+        peak: Number(d.peak || 0),
+        weekend: Boolean(d.weekend),
         isNight: false,
+        isPartial: Boolean(view.partial && i === days.length - 1),
+        isFuture: false,
       }));
     }
     const hourly = view.series.hourly || new Array(24).fill(0);
-    const n = dailyCount || 24;
-    const step = Math.max(1, Math.floor(24 / n));
+    const n = Math.max(1, Math.min(24, Math.round(dailyCount || 8)));
+    const cut = cutoffHour(view);
     const out = [];
     for (let i = 0; i < n; i += 1) {
-      const start = i * step;
+      const start = Math.floor((i * 24) / n);
+      const end = Math.floor(((i + 1) * 24) / n);
       let sum = 0;
-      for (let h = start; h < Math.min(24, start + step); h += 1) sum += Number(hourly[h] || 0);
+      let nightSum = 0;
+      for (let h = start; h < end; h += 1) {
+        const v = Number(hourly[h] || 0);
+        sum += v;
+        if (h < 7) nightSum += v;
+      }
+      const isFuture = Boolean(view.partial && start >= Math.ceil(cut.decimal) && cut.decimal < 24);
+      const isPartial = Boolean(view.partial && !isFuture && end > cut.decimal && cut.decimal < 24);
       out.push({
         index: i,
+        start,
+        end,
         label: `${pad2(start)}:00`,
         short: pad2(start),
-        date: `${pad2(start)}–${pad2(Math.min(24, start + step))}`,
+        date: `${pad2(start)}–${pad2(end)}`,
+        spanLabel: `${pad2(start)}–${pad2(end)} 点`,
         value: sum,
-        night: start < 7 ? sum : 0,
+        night: nightSum,
         isNight: start < 7,
+        isPartial,
+        isFuture,
       });
     }
     return out;
@@ -312,7 +509,14 @@
     const hourly = view.series.hourly || [];
     let best = 0;
     hourly.forEach((v, i) => { if (v > (hourly[best] || -1)) best = i; });
-    return {index: best, label: `${pad2(best)}:00`, sub: `${pad2(best)} 点`, hours: Number(hourly[best] || 0), isDaily: true};
+    return {
+      index: best,
+      label: `${pad2(best)}:00`,
+      spanLabel: `${pad2(best)}–${pad2(best + 1)} 点`,
+      sub: `${pad2(best)}–${pad2(best + 1)} 点`,
+      hours: Number(hourly[best] || 0),
+      isDaily: true,
+    };
   }
 
   function activeSpan(view) {
@@ -334,9 +538,9 @@
     if (first < 0) { first = 9; last = 18; }
     return {
       from: `${pad2(first)}:00`,
-      fromSub: '首轮启动',
+      fromSub: '首个活跃时段',
       to: `${pad2(Math.min(24, last + 1))}:00`,
-      toSub: view.partial ? `截至 ${view.cutoff}` : '当日收尾',
+      toSub: view.partial ? `截至 ${view.cutoff}` : '末个活跃时段',
     };
   }
 
@@ -364,7 +568,7 @@
     return d;
   }
 
-  // 确定性个人种子条形码。
+  // 确定性条形码（装饰用途，隐藏姓名时调用方须传脱敏种子）。
   function barcode(seedStr, x, y, w, h, fg) {
     const rnd = stream(fnv1a32(seedStr));
     const bars = [];
@@ -430,7 +634,7 @@
       // 竖排的字高加起来要落在章框里：三个字时 3 × .27 × 1.02 ≈ .83 个章高，两个字 .69，一个字 .5。
       const size2 = [s * .5, s * .34, s * .27][name.length - 1];
       mark += name.map((ch, i) => text(ch, x + r, y + r + size2 * .36 + (i - (name.length - 1) / 2) * size2 * 1.02,
-        {size: size2, weight: 700, fill: color, anchor: 'middle', family: SERIF})).join('');
+        {size: size2, minSize: 6, weight: 700, fill: color, anchor: 'middle', family: SERIF})).join('');
     } else {
       mark += grid(x + s * .2, y + s * .2, s * .6);
     }
@@ -440,8 +644,9 @@
   const kit = {
     W, H, SANS, SERIF, MONO,
     esc, fixedHalfEven, one, pct, every, comma, pad2, shortDate, spaced,
-    fnv1a32, seed, stream, deco,
-    measure, fit, ellipsize, text, wrap, lines,
+    fnv1a32, seed, stream, deco, isHidden, cutoffHour, cutoffText, niceCeil,
+    fmtTokens, fmtDuration, stripTopicIds, battlefieldRows,
+    measure, fit, ellipsize, text, numUnit, wrap, lines, hatchDef, grainDef,
     has, headline, subline, toolsLine, facts, cards,
     buckets, peakInfo, activeSpan, catmull, barcode, gridMark, badge, seal,
   };

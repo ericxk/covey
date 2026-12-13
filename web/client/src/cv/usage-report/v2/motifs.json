@@ -33,22 +33,22 @@
   {
    "id": "m02",
    "series": "print",
-   "name": "复古工作台小票",
-   "summary": "热敏锯齿小票，点线清单，个人种子条形码",
+   "name": "热敏杠杆小票",
+   "summary": "细齿热敏小票，付出与换来点线对账、杠杆合计、票尾实测小柱与脱敏条码",
    "weights": {
-    "daily": 1.0,
-    "weekly_7d": 1.0
+    "daily": 1.5,
+    "weekly_7d": 1.5
    },
    "variants": 2
   },
   {
    "id": "m03",
    "series": "print",
-   "name": "航空登机牌",
-   "summary": "亮色顶栏，半圆撕口虚线，5×5 对称几何印记",
+   "name": "双联登机牌",
+   "summary": "硬卡双联航空登机牌，不停机航程起止、半圆撕口与副联完工存根",
    "weights": {
-    "daily": 1.0,
-    "weekly_7d": 1.0
+    "daily": 1.45,
+    "weekly_7d": 1.45
    },
    "variants": 2
   },
@@ -56,7 +56,7 @@
    "id": "m04",
    "series": "print",
    "name": "黑胶唱片封套",
-   "summary": "1:1 方形生成式专辑封面（7 天黑胶色弧）加曲目表",
+   "summary": "1:1 方形生成式专辑封面（0–24 点 8 段或逐日黑胶色弧）加曲目表",
    "weights": {
     "daily": 1.0,
     "weekly_7d": 1.4
@@ -67,7 +67,7 @@
    "id": "m05",
    "series": "print",
    "name": "孔版专色画报",
-   "summary": "孔版棉纸双色套印网点，7 天粗柱",
+   "summary": "孔版棉纸双色套印网点，逐柱标数粗柱",
    "weights": {
     "daily": 1.0,
     "weekly_7d": 1.4
@@ -89,7 +89,7 @@
    "id": "m07",
    "series": "print",
    "name": "杂志封面特刊",
-   "summary": "暖亚麻纸面，宋体头版，7 天山脊波浪画框",
+   "summary": "暖亚麻纸面，宋体头版，山脊波浪画框",
    "weights": {
     "daily": 1.0,
     "weekly_7d": 1.4
@@ -122,7 +122,7 @@
    "id": "m10",
    "series": "objects",
    "name": "铁道硬板车票",
-   "summary": "薄荷绿底，检票圆缺口，7 站折线里程图",
+   "summary": "薄荷绿底，检票圆缺口，折线里程图",
    "weights": {
     "daily": 1.0,
     "weekly_7d": 1.4
@@ -155,7 +155,7 @@
    "id": "m13",
    "series": "objects",
    "name": "图书馆借书卡",
-   "summary": "牛皮米黄借阅卡，装订圆孔，7 日盖戳明细表与绿色圆印",
+   "summary": "牛皮米黄借阅卡，装订圆孔，全覆盖明细表与绿色圆印",
    "weights": {
     "daily": 1.0,
     "weekly_7d": 1.4
@@ -166,7 +166,7 @@
    "id": "m14",
    "series": "objects",
    "name": "精品咖啡风味标",
-   "summary": "咖啡豆包装标贴，省心、跑通、夜跑三条进度条",
+   "summary": "咖啡豆包装标贴，真实百分比量尺",
    "weights": {
     "daily": 1.0,
     "weekly_7d": 1.0
@@ -176,55 +176,55 @@
   {
    "id": "m15",
    "series": "objects",
-   "name": "博朗工业铭牌",
-   "summary": "拉丝铝灰面板，四角十字螺钉，黑色段码表盘",
+   "name": "机械并发峰值表",
+   "summary": "深墨绿金属外壳与四角斜槽螺钉，动态量程机械指针表盘与每日并发刻字底牌",
    "weights": {
-    "daily": 1.0,
-    "weekly_7d": 1.0
+    "daily": 1.3,
+    "weekly_7d": 1.7
    },
    "variants": 2
   },
   {
    "id": "m16",
    "series": "objects",
-   "name": "定制香氛瓶标",
-   "summary": "实验室瓶标双框纸标，专属几何方章，配方成分表",
+   "name": "施工验收单",
+   "summary": "双孔工程验收单，实测命令、改文件、帮手与完工核验明细及红章",
    "weights": {
-    "daily": 1.0,
-    "weekly_7d": 1.0
+    "daily": 1.45,
+    "weekly_7d": 1.45
    },
    "variants": 2
   },
   {
    "id": "m17",
    "series": "art",
-   "name": "包豪斯几何构成",
-   "summary": "红黄蓝黑四原色几何块，按工具占比与 7 天数据比例构图",
+   "name": "工地安全计数牌",
+   "summary": "红底白字金属计数牌、安全警戒带、机械翻牌数字窗与全天 8 段巡检灯",
    "weights": {
-    "daily": 1.0,
-    "weekly_7d": 1.4
+    "daily": 1.3,
+    "weekly_7d": 1.7
    },
    "variants": 2
   },
   {
    "id": "m18",
    "series": "art",
-   "name": "蒙德里安网格画",
-   "summary": "风格派粗黑线非对称矩形切分",
+   "name": "瓦楞箱快递面单",
+   "summary": "瓦楞纸箱与封箱带，微倾黑黄面单、每日完成轮次分拣栏、双圈红章与存根条码",
    "weights": {
-    "daily": 1.0,
-    "weekly_7d": 1.0
+    "daily": 1.3,
+    "weekly_7d": 1.7
    },
    "variants": 2
   },
   {
    "id": "m19",
    "series": "art",
-   "name": "独立报纸头版",
-   "summary": "淡暖新闻纸，粗细双线报头，跨栏宋体头条与双栏快讯",
+   "name": "折叠早报头版",
+   "summary": "中缝折痕新闻纸，睡后交付宋体头条与 24 小时作息气象台气温曲线",
    "weights": {
-    "daily": 1.0,
-    "weekly_7d": 1.0
+    "daily": 1.75,
+    "weekly_7d": 1.2
    },
    "variants": 2
   },
@@ -232,7 +232,7 @@
    "id": "m20",
    "series": "art",
    "name": "和风文库书腰",
-   "summary": "宣纸白，右侧靛青竖排书脊，柿红书腰与山海波纹",
+   "summary": "宣纸白，右侧靛青竖排书脊，柿红书腰与全覆盖山海波纹",
    "weights": {
     "daily": 1.0,
     "weekly_7d": 1.0
@@ -243,7 +243,7 @@
    "id": "m21",
    "series": "art",
    "name": "现代建筑蓝图",
-   "summary": "晒图深蓝网格，白色尺寸标注线，7 天立面剖面柱图",
+   "summary": "晒图深蓝网格，真实量程尺寸线，立面剖面柱图",
    "weights": {
     "daily": 1.0,
     "weekly_7d": 1.4
@@ -254,7 +254,7 @@
    "id": "m22",
    "series": "art",
    "name": "潮牌贴纸拼贴",
-   "summary": "深炭底，三张微倾亮色纸片与和纸胶带",
+   "summary": "深炭底，三张微搭接亮色纸片与和纸胶带",
    "weights": {
     "daily": 1.0,
     "weekly_7d": 1.0
@@ -264,22 +264,22 @@
   {
    "id": "m23",
    "series": "art",
-   "name": "黑白欧普条纹",
-   "summary": "24 条粗细与波幅随每小时工时变化的黑白红波纹",
+   "name": "针式绿条账单",
+   "summary": "双侧链孔针式绿条纸，Token 用电量、缓存谷电占比与双模型用电结构明细",
    "weights": {
-    "daily": 1.4,
-    "weekly_7d": 1.0
+    "daily": 1.75,
+    "weekly_7d": 1.2
    },
    "variants": 2
   },
   {
    "id": "m24",
    "series": "art",
-   "name": "东方朱印信笺",
-   "summary": "淡朱丝栏棉纸，居中专属几何大朱印，宋黑混排短句",
+   "name": "护照盖章页",
+   "summary": "摊开双页护照与装订中缝，按主战场或活跃日期加盖出入境印章",
    "weights": {
-    "daily": 1.0,
-    "weekly_7d": 1.0
+    "daily": 1.3,
+    "weekly_7d": 1.65
    },
    "variants": 2
   },
@@ -287,7 +287,7 @@
    "id": "m25",
    "series": "data",
    "name": "等高线地形图",
-   "summary": "暖米地形图，森林绿等高线，峰顶标记最猛两天",
+   "summary": "暖米地形图，森林绿等高线，峰顶标记最猛高峰",
    "weights": {
     "daily": 1.0,
     "weekly_7d": 1.4
@@ -297,11 +297,11 @@
   {
    "id": "m26",
    "series": "data",
-   "name": "天文星象轨道",
-   "summary": "星图蓝底，香槟金 7 日轨道，行星大小映射每日工时",
+   "name": "暗房胶片印样",
+   "summary": "35mm 电影胶片齿孔印样，全格共尺度逐时柱、未到斜纹与橙红油笔选片圈",
    "weights": {
-    "daily": 1.0,
-    "weekly_7d": 1.4
+    "daily": 1.3,
+    "weekly_7d": 1.8
    },
    "variants": 2
   },
@@ -309,7 +309,7 @@
    "id": "m27",
    "series": "data",
    "name": "合成器示波器",
-   "summary": "音频硬件面板，黑色波形窗画 24 小时包络波",
+   "summary": "音频硬件面板，黑色示波窗绘制实测工时波形与峰值游标",
    "weights": {
     "daily": 1.4,
     "weekly_7d": 1.0
@@ -331,7 +331,7 @@
    "id": "m29",
    "series": "data",
    "name": "气象火力年鉴",
-   "summary": "蓝白年鉴卡，24 小时火力曲线与峰顶标签",
+   "summary": "蓝白年鉴卡，24 小时实测火力折线与峰顶标签",
    "weights": {
     "daily": 1.4,
     "weekly_7d": 1.0
@@ -342,7 +342,7 @@
    "id": "m30",
    "series": "data",
    "name": "潘通大色卡",
-   "summary": "上半部大面积专属色块（嵌 7 天白柱），下半部色卡名牌",
+   "summary": "上半部大面积专属色块（嵌白柱），下半部色卡名牌",
    "weights": {
     "daily": 1.0,
     "weekly_7d": 1.4
@@ -353,7 +353,7 @@
    "id": "m31",
    "series": "data",
    "name": "琥珀点阵打孔卡",
-   "summary": "深炭灰底，7×24 琥珀亮暗点阵",
+   "summary": "深炭灰底，7×24 琥珀亮暗点阵与未到区分",
    "weights": {
     "daily": 1.0,
     "weekly_7d": 1.4
@@ -364,7 +364,7 @@
    "id": "m32",
    "series": "data",
    "name": "极简撕页日历",
-   "summary": "红色双孔顶条，超大日期主字，宜忌式实绩摘录",
+   "summary": "红色双孔顶条，超大日期或最忙日主字，实绩摘录与节奏柱",
    "weights": {
     "daily": 1.4,
     "weekly_7d": 1.0

@@ -1,95 +1,168 @@
-// m15 博朗工业铭牌：拉丝铝灰金属面板 + 四角十字螺钉 + 黑色 LED 段码表盘。
+// m15 机械并发峰值表：深墨绿/锻黑金属外壳 + 四角斜槽螺钉 + 动态量程机械模拟表盘 + 每日峰值刻字底牌。
 (function (root) {
   'use strict';
   const PALETTES = [
-    {name: '铝灰橙绿', backdrop: '#D5D9DD', paper: '#E8EBEE', ink: '#1A1C1E', muted: '#525A62', band: '#C84214', band_ink: '#FFFFFF', panel: '#1A1C1E', panelInk: '#F4F5F6', ledOk: '#46B87A', ledHi: '#F0632D', ledOff: '#2C3034', border: '#9FA6AD', rule: '#B7BEC5', screwBg: '#B5BBC0', screwLine: '#687077'},
-    {name: '炭黑琥珀', backdrop: '#141619', paper: '#24272B', ink: '#F0F2F4', muted: '#A3ACB5', band: '#D98E1F', band_ink: '#17181A', panel: '#121416', panelInk: '#F4F5F6', ledOk: '#5CC997', ledHi: '#F4AE38', ledOff: '#2A2E33', border: '#434952', rule: '#3D434C', screwBg: '#3D434C', screwLine: '#141619'},
+    {name: '墨绿表盘', paper: '#294847', frame: '#1D3534', bevel: '#416866', ink: '#F4F1E8', muted: '#C2D3D1', dial: '#F3EFE4', dialInk: '#1A1C1B', dialMuted: '#4B504E', band: '#C93A22', band_ink: '#FFFFFF', plate: '#D4DCD7', plateInk: '#1A2422', plateHi: '#1B2120', plateHiInk: '#F4F1E8', screw: '#9FB3B0', screwSlot: '#1D3534'},
+    {name: '锻黑黄铜', paper: '#202226', frame: '#131518', bevel: '#3B4048', ink: '#F4F1E8', muted: '#B6BDC6', dial: '#F4EFE2', dialInk: '#17181A', dialMuted: '#4E5156', band: '#C4451C', band_ink: '#FFFFFF', plate: '#D9D4C8', plateInk: '#1A1C1E', plateHi: '#17191C', plateHiInk: '#F4F1E8', screw: '#9FA4AB', screwSlot: '#131518'},
   ];
 
-  function screwSvg(cx, cy, c) {
-    return `<g><circle cx="${cx}" cy="${cy}" r="6.5" fill="${c.screwBg}" stroke="${c.screwLine}" stroke-width="1.2"/>`
-      + `<line x1="${cx - 3.5}" y1="${cy}" x2="${cx + 3.5}" y2="${cy}" stroke="${c.screwLine}" stroke-width="1.5"/></g>`;
+  function screw(cx, cy, deg, c) {
+    return `<g transform="translate(${cx},${cy}) rotate(${deg})">`
+      + `<circle cx="0" cy="0" r="9.5" fill="${c.frame}"/>`
+      + `<circle cx="0" cy="0" r="8" fill="${c.screw}" stroke="${c.bevel}" stroke-width="1"/>`
+      + `<line x1="-5.5" y1="0" x2="5.5" y2="0" stroke="${c.screwSlot}" stroke-width="2.2" stroke-linecap="round"/>`
+      + `</g>`;
+  }
+
+  // 动态仪表盘量程：5 档整刻度，永远不压平超过上限的峰值
+  function gaugeCap(peak) {
+    const p = Math.max(1, Number(peak || 0));
+    for (const cap of [5, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100]) {
+      if (cap >= p) return cap;
+    }
+    return Math.ceil(p / 25) * 25;
   }
 
   function render(view, opts) {
     const k = opts.kit, c = opts.palette, W = opts.width, H = opts.height, m = view.metrics;
-    const px = 28, py = 26, pw = 544, ph = 768, lx = 60, rx = 540, span = rx - lx;
     const isDaily = view.period === 'daily';
-    const items = k.buckets(view, 12);
-    const maxV = Math.max(...items.map(x => x.value), 0.001);
-    const pk = items.reduce((best, cur, i) => (cur.value > items[best].value ? i : best), 0);
-    const cards = k.cards(view).slice(0, 3);
+    const hidden = k.isHidden(view);
+    const cutTxt = k.cutoffText(view);
+    const hasPeak = k.has(view, 'peak') && Number(m.peak || 0) >= 2;
+    const peakVal = Math.max(0, Number(m.peak || 0));
+    const cap = gaugeCap(Math.max(peakVal, 5));
+    const parallelAvg = Number(m.parallel_avg || 0);
+    const over10 = Number(m.over10_hours || 0);
+
+    // 统一表盘几何参数（零点 142° → 满刻度 398°，共 256° 扫角，刻度、红点和指针共享同一角度函数）
+    const cx = 300, cy = 376, dialR = 198, tickR = 178, labelR = 148;
+    const angleOf = v => (142 + (Math.max(0, Math.min(cap, v)) / cap) * 256) * Math.PI / 180;
 
     const out = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" data-motif="m15">`,
-      `<rect width="${W}" height="${H}" fill="${c.backdrop}"/>`,
-      `<rect x="${px}" y="${py}" width="${pw}" height="${ph}" rx="12" fill="${c.paper}" stroke="${c.border}" stroke-width="2"/>`,
-      screwSvg(px + 18, py + 18, c),
-      screwSvg(px + pw - 18, py + 18, c),
-      screwSvg(px + 18, py + ph - 18, c),
-      screwSvg(px + pw - 18, py + ph - 18, c),
+      `<defs>${k.grainDef('m15-grain', '#FFFFFF', 0.032)}</defs>`,
+      // 金属外壳与斜切双框
+      `<rect width="${W}" height="${H}" fill="${c.frame}"/>`,
+      `<rect x="14" y="14" width="${W - 28}" height="${H - 28}" rx="18" fill="${c.paper}" stroke="${c.bevel}" stroke-width="2.5"/>`,
+      `<rect x="14" y="14" width="${W - 28}" height="${H - 28}" rx="18" fill="url(#m15-grain)"/>`,
+      `<rect x="26" y="26" width="${W - 52}" height="${H - 52}" rx="12" fill="none" stroke="${c.frame}" stroke-width="1.5"/>`,
+      // 四角一字槽斜角螺钉（角度各异）
+      screw(46, 46, -32, c),
+      screw(W - 46, 46, 24, c),
+      screw(46, H - 46, 48, c),
+      screw(W - 46, H - 46, -18, c),
+      // 顶部蚀刻铭牌
+      k.text(hidden ? 'COVEY  /  并发峰值记录表' : `COVEY  /  ${view.owner.name} · 并发峰值表`, W / 2, 74, {size: 21, weight: 700, fill: c.ink, anchor: 'middle', width: 420, track: 0.8}),
+      `<line x1="60" y1="98" x2="${W - 60}" y2="98" stroke="${c.bevel}" stroke-width="1.5"/>`,
     ];
 
-    // 顶栏铭牌型号
+    // 圆形机械表盘（外黑圈 + 金属磨砂圈 + 象牙盘面 + 内暗环）
     out.push(
-      k.text(isDaily ? 'COVEY · SK-24' : 'COVEY · SK-7D', lx, py + 62, {size: 21, weight: 700, fill: c.ink, mono: true, track: 1.5}),
-      k.badge(view.label, rx, py + 38, {h: 28, px: 12, size: 13.5, weight: 700, bg: c.band, fg: c.band_ink, rx: 3, align: 'right', maxW: 250, num: true}).svg,
-      `<line x1="${lx}" y1="${py + 82}" x2="${rx}" y2="${py + 82}" stroke="${c.ink}" stroke-width="2"/>`,
+      `<circle cx="${cx}" cy="${cy + 6}" r="${dialR + 28}" fill="${c.frame}" fill-opacity="0.55"/>`,
+      `<circle cx="${cx}" cy="${cy}" r="${dialR + 26}" fill="#141818"/>`,
+      `<circle cx="${cx}" cy="${cy}" r="${dialR + 14}" fill="#BFC7C4"/>`,
+      `<circle cx="${cx}" cy="${cy}" r="${dialR + 6}" fill="#222625"/>`,
+      `<circle cx="${cx}" cy="${cy}" r="${dialR}" fill="${c.dial}"/>`,
+      `<circle cx="${cx}" cy="${cy}" r="${dialR - 5}" fill="none" stroke="#D8D2C3" stroke-width="2"/>`,
     );
 
-    // 黑色 LED 段码表盘
-    const dx = lx, dy = py + 106, dw = span, dh = 294;
-    const hStr = k.one(m.hours);
-    const hSize = k.fit(hStr, 64, 210);
-    out.push(
-      `<rect x="${dx}" y="${dy}" width="${dw}" height="${dh}" rx="8" fill="${c.panel}"/>`,
-      k.text(hStr, dx + 24, dy + 82, {size: hSize, weight: 800, fill: c.panelInk, width: 210, track: -2, num: true}),
-      k.text('小时', (dx + 30 + k.measure(hStr, hSize)).toFixed(1), dy + 80, {size: 20, weight: 700, fill: '#9AA2A9'}),
-      `<circle cx="${dx + dw - 114}" cy="${dy + 40}" r="4.5" fill="${c.ledOk}"/>`,
-      k.text(k.has(view, 'streak') ? `连跑第 ${m.streak} 天` : '运行正常', dx + dw - 24, dy + 44, {size: 13, weight: 700, fill: c.ledOk, anchor: 'end', width: 96}),
-      k.text(`约等于 ${k.one(m.workdays)} 工作日`, dx + dw - 24, dy + 76, {size: 14.5, weight: 700, fill: c.ledHi, anchor: 'end', width: 175, num: true}),
-    );
-
-    // LED 段码柱阵
-    const segAreaW = dw - 48, step = segAreaW / Math.max(1, items.length);
-    const bw = Math.min(38, step * 0.68);
-    items.forEach((it, idx) => {
-      const lit = it.value > 0 ? Math.max(1, Math.round((it.value / maxV) * 8)) : 0;
-      const bx = dx + 24 + idx * step + (step - bw) / 2;
-      for (let s = 0; s < 8; s += 1) {
-        const sy = dy + 244 - s * 16;
-        const fill = s < lit ? ((idx === pk || s >= 6) ? c.ledHi : c.ledOk) : c.ledOff;
-        out.push(`<rect x="${bx.toFixed(1)}" y="${sy}" width="${bw.toFixed(1)}" height="10" rx="1.5" fill="${fill}"/>`);
+    // 25 格精细刻度与 6 个主数字刻度
+    const majorCount = 5;
+    const minorTotal = 25;
+    for (let i = 0; i <= minorTotal; i += 1) {
+      const val = (i / minorTotal) * cap;
+      const a = angleOf(val);
+      const isMajor = i % (minorTotal / majorCount) === 0;
+      const rOuter = tickR + 6;
+      const rInner = isMajor ? tickR - 14 : tickR - 5;
+      const x1 = cx + rInner * Math.cos(a), y1 = cy + rInner * Math.sin(a);
+      const x2 = cx + rOuter * Math.cos(a), y2 = cy + rOuter * Math.sin(a);
+      out.push(`<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${c.dialInk}" stroke-width="${isMajor ? 2.8 : 1.3}" stroke-linecap="round"/>`);
+      if (isMajor) {
+        const lx2 = cx + labelR * Math.cos(a);
+        const ly2 = cy + labelR * Math.sin(a) + 8;
+        out.push(k.text(k.one(val), lx2.toFixed(1), ly2.toFixed(1), {size: 21, weight: 800, fill: c.dialInk, anchor: 'middle', mono: true}));
       }
-      if (!isDaily || idx % 2 === 0) {
-        out.push(k.text(isDaily ? `${it.short} 时` : it.label, (bx + bw / 2).toFixed(1), dy + 276, {size: 11.5, weight: 700, fill: '#9AA2A9', anchor: 'middle'}));
-      }
-    });
+    }
 
-    // 三栏蚀刻规格条
-    const sy = py + 432;
+    // 峰值红色指针与刻度红点（共用 angleOf）
+    const pAng = angleOf(peakVal);
+    const tipX = cx + (tickR - 2) * Math.cos(pAng), tipY = cy + (tickR - 2) * Math.sin(pAng);
+    const tailX = cx - 34 * Math.cos(pAng), tailY = cy - 34 * Math.sin(pAng);
+    const perpX = -Math.sin(pAng), perpY = Math.cos(pAng);
+    const dotX = cx + (tickR + 6) * Math.cos(pAng), dotY = cy + (tickR + 6) * Math.sin(pAng);
+
+    // 盘面内部文字（先排文字，指针落在中心轴并精准避开主数字区与两侧刻度数字）
+    const peakSub = hasPeak
+      ? (m.peak_at ? `${m.peak_at} 首次达到` : '本期最高同时运行')
+      : '单路平稳推进';
     out.push(
-      `<line x1="${lx}" y1="${sy}" x2="${rx}" y2="${sy}" stroke="${c.rule}" stroke-width="1.5"/>`,
-      `<line x1="${lx}" y1="${sy + 114}" x2="${rx}" y2="${sy + 114}" stroke="${c.rule}" stroke-width="1.5"/>`,
+      k.text('同时运行', cx, cy - 68, {size: 19, weight: 700, fill: c.dialMuted, anchor: 'middle'}),
+      k.text('最多', cx, cy + 54, {size: 17, weight: 700, fill: c.dialMuted, anchor: 'middle'}),
+      k.numUnit(String(peakVal), '个 AI', cx, cy + 106, {
+        size: 48, unitSize: 23, weight: 900, unitWeight: 800, fill: c.dialInk, anchor: 'middle', width: 176, track: -2, dx: 7,
+      }),
+      k.text(peakSub, cx, cy + 142, {size: 16.5, weight: 800, fill: c.band, anchor: 'middle', width: 210}),
+      // 机械红指针 + 双层铆钉轴帽 + 刻度红点
+      `<polygon points="${(tipX).toFixed(1)},${(tipY).toFixed(1)} ${(cx + perpX * 6.5).toFixed(1)},${(cy + perpY * 6.5).toFixed(1)} ${(tailX + perpX * 8.5).toFixed(1)},${(tailY + perpY * 8.5).toFixed(1)} ${(tailX - perpX * 8.5).toFixed(1)},${(tailY - perpY * 8.5).toFixed(1)} ${(cx - perpX * 6.5).toFixed(1)},${(cy - perpY * 6.5).toFixed(1)}" fill="${c.band}" stroke="${c.dialInk}" stroke-width="1"/>`,
+      `<circle cx="${dotX.toFixed(1)}" cy="${dotY.toFixed(1)}" r="6" fill="${c.band}" stroke="${c.dial}" stroke-width="1.5"/>`,
+      `<circle cx="${cx}" cy="${cy}" r="18" fill="#2A2E2D" stroke="${c.dial}" stroke-width="2"/>`,
+      `<circle cx="${cx}" cy="${cy}" r="10" fill="#B5BDB9"/>`,
+      `<circle cx="${cx}" cy="${cy}" r="4.5" fill="${c.band}"/>`,
     );
-    const colW = span / Math.max(1, cards.length);
-    cards.forEach((item, idx) => {
-      const gx = lx + idx * colW;
-      out.push(
-        k.text(item.label, gx, sy + 30, {size: 12, weight: 700, fill: c.muted, width: colW - 10}),
-        k.text(item.value, gx, sy + 68, {size: 26, weight: 800, fill: c.ink, width: colW - 10, num: true}),
-        k.text(item.sub, gx, sy + 94, {size: 12, fill: c.muted, width: colW - 10}),
-      );
-    });
 
-    // 面板摘要与底栏操作员
+    // 下方嵌入式金属铭牌（周报：每日峰值 7 格；日报：无小时级并发，不造假小时表，列三格真实运行参数）
+    const px = 46, py = 626, pw = W - 92, ph = 98;
     out.push(
-      k.text(k.headline(view), lx, py + 592, {size: 18, weight: 700, fill: c.ink, width: span}),
-      k.lines(k.subline(view), lx, py + 622, 22, {size: 14, fill: c.muted, width: span, maxLines: 2}),
-      `<line x1="${lx}" y1="${py + 676}" x2="${rx}" y2="${py + 676}" stroke="${c.rule}" stroke-width="1.5"/>`,
-      k.seal(view.owner, lx, py + 694, 34, c.ink),
-      k.text(view.owner.name ? `操作员 · ${view.owner.name}` : 'COVEY 个人面板', lx + 44, py + 718, {size: 19, weight: 700, fill: c.ink, width: 240}),
-      k.text(view.footnote || `TYPE ${Math.round(m.hours)} · ${view.date_key.slice(0, 4)}`, rx, py + 718, {size: 12, weight: 700, fill: c.muted, anchor: 'end', width: 200, mono: !view.footnote}),
+      `<rect x="${px}" y="${py}" width="${pw}" height="${ph}" rx="8" fill="${c.plate}" stroke="${c.frame}" stroke-width="2.5"/>`,
+    );
+    if (!isDaily) {
+      const days = view.series.days || [];
+      const colW = pw / Math.max(1, days.length);
+      let bestDayIdx = 0;
+      days.forEach((d, i) => { if (Number(d.peak || 0) > Number((days[bestDayIdx] && days[bestDayIdx].peak) || -1)) bestDayIdx = i; });
+      days.forEach((d, idx) => {
+        const bx = px + idx * colW;
+        const hi = idx === bestDayIdx && Number(d.peak || 0) > 0;
+        const isLastPartial = Boolean(view.partial && idx === days.length - 1);
+        if (hi) {
+          out.push(`<rect x="${(bx + 2).toFixed(1)}" y="${py + 2}" width="${(colW - 4).toFixed(1)}" height="${ph - 4}" rx="4" fill="${c.plateHi}"/>`);
+        } else if (idx > 0) {
+          out.push(`<line x1="${bx.toFixed(1)}" y1="${py + 12}" x2="${bx.toFixed(1)}" y2="${py + ph - 12}" stroke="${c.frame}" stroke-opacity="0.24" stroke-width="1.2"/>`);
+        }
+        const wk = isLastPartial ? `${d.weekday}*` : d.weekday;
+        out.push(
+          k.text(wk, (bx + colW / 2).toFixed(1), py + 32, {size: 16, weight: 700, fill: hi ? c.plateHiInk : c.plateInk, opacity: hi ? 0.9 : 0.72, anchor: 'middle'}),
+          k.text(String(Number(d.peak || 0)), (bx + colW / 2).toFixed(1), py + 76, {size: 32, weight: 900, fill: hi ? c.plateHiInk : c.plateInk, anchor: 'middle', num: true}),
+        );
+      });
+    } else {
+      const cols = [
+        {k: '首次冲顶', v: m.peak_at || '全天平稳', hi: true},
+        {k: parallelAvg > 0 ? '平均同时跑' : '当日累计', v: parallelAvg > 0 ? `${k.one(parallelAvg)} 个` : `${k.one(m.hours)} 小时`, hi: false},
+        {k: over10 >= 0.5 ? '10 路以上' : '全天做完', v: over10 >= 0.5 ? `${k.one(over10)} 小时` : `${k.comma(m.done)} 轮`, hi: false},
+      ];
+      const colW = pw / 3;
+      cols.forEach((col, idx) => {
+        const bx = px + idx * colW;
+        if (idx > 0) {
+          out.push(`<line x1="${bx.toFixed(1)}" y1="${py + 14}" x2="${bx.toFixed(1)}" y2="${py + ph - 14}" stroke="${c.frame}" stroke-opacity="0.28" stroke-width="1.5"/>`);
+        }
+        out.push(
+          k.text(col.k, (bx + colW / 2).toFixed(1), py + 32, {size: 15, weight: 700, fill: c.plateInk, opacity: 0.72, anchor: 'middle'}),
+          k.text(col.v, (bx + colW / 2).toFixed(1), py + 74, {size: 26, weight: 900, fill: col.hi ? c.band : c.plateInk, anchor: 'middle', width: colW - 14, num: true}),
+        );
+      });
+    }
+
+    // 底部刻字说明
+    const footRange = isDaily
+      ? `单日峰值记录  /  ${String(view.until || '').replace(/-/g, '.')}`
+      : `每日峰值  /  ${k.shortDate(view.since)} – ${k.shortDate(view.until)}`;
+    const avgExtra = !isDaily && parallelAvg > 0 ? ` · 平均 ${k.one(parallelAvg)} 路` : '';
+    const footTxt = cutTxt ? `${footRange}  * ${cutTxt}` : `${footRange}${avgExtra}`;
+    out.push(
+      k.text(footTxt, W / 2, 764, {size: 16, weight: 700, fill: c.muted, anchor: 'middle', width: 450, num: true}),
       '</svg>',
     );
     return out.join('');
