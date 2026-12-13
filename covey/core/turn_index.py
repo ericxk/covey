@@ -333,8 +333,8 @@ def _locate(state, name, hint) -> Seen | None:
         if stamp is not None:
             return Seen(name, month, stamp, mark)
     try:
-        found = job_archive.locate(state, name)
-    except OSError as exc:  # Its is_file: a stat that failed but for no file.
+        found = job_archive.locate(state, name, strict=True)
+    except OSError as exc:  # A stat or a listing of a month that failed, but for no such file.
         raise Unreadable(f"{name}: archive {type(exc).__name__}") from exc
     stamp = _stamp(found) if found is not None else None
     return Seen(name, found.parent.name, stamp, mark) if stamp is not None else None

@@ -6,12 +6,15 @@ import json
 import os
 import tempfile
 import types
+import errno
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from covey.app.panels import status_cards
 from covey.app.butler import butler_reply, butler_tools
 from covey.app.panels.overview import Overview
+from covey.core import topics
 from covey.core.topics import shown_title, topic_title
 from support.records import write_topic
 
@@ -65,6 +68,27 @@ class TopicTitleTest(unittest.TestCase):
         os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 1_000_000))
         self.assertEqual(topic_title(self.state, "t8"), "改过的新标题")
         self.assertEqual(topic_title(self.state, "missing"), "")
+
+    def test_a_first_message_not_read_now_is_not_kept(self):
+        """Its history there but not read now (a network disk's passing error): the title kept before, else the task's title,
+        neither kept; read again, the title of its first message."""
+        from support.records import write_job
+
+        def broken(path):  # As history_storage.history_lines fails: once it is read.
+            raise OSError(errno.EIO, "simulated EIO")
+            yield
+        path = write_topic(self.state, {"topic_number": 9, "chat_id": "oc_dm"}, topic_id="t9")
+        write_job(self.state, "k-t9", topic_id="t9", chat_id="oc_dm", job_id=9, status="done", title="任务里的别名")
+        self.history("t9", {"role": "user", "content": "从历史来的账单"})
+        with mock.patch.object(topics, "history_lines", broken):
+            self.assertEqual(topic_title(self.state, "t9"), "任务里的别名", "nothing kept before: the task's title")
+        self.assertEqual(topic_title(self.state, "t9"), "从历史来的账单", "the task's title was not kept")
+        write_topic(self.state, {"topic_number": 9, "chat_id": "oc_dm", "workspace_name": "ws2"}, topic_id="t9")
+        os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 1_000_000))
+        with mock.patch.object(topics, "history_lines", broken):
+            self.assertEqual(topic_title(self.state, "t9"), "从历史来的账单", "the title kept before")
+        self.history("t9", {"role": "user", "content": "换了第一条"})
+        self.assertEqual(topic_title(self.state, "t9"), "换了第一条", "read again: nothing was kept under the new stamp")
 
     def test_the_task_cards_title_bar_and_previews_write_it_the_same(self):
         # ACCEPT-322 problem 2: "T446 · #3310 · 验收T444:睡75秒报时间" on the task card and its Pin preview, the

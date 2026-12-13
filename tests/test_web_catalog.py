@@ -64,6 +64,29 @@ class CatalogCase(WebCase):
             return read(target, *args, **kwargs)
         return mock.patch.object(Path, "read_text", read_text)
 
+    def history_failing(self, topic, times=1):
+        """``topic``'s history.jsonl read ``times`` times with a network disk's passing error, then as it is; each read counted
+        in ``history_reads``."""
+        lines, left, path = topics.history_lines, [times], self.state / "topics" / topic / "history.jsonl"
+        self.history_reads = 0
+
+        def history_lines(target, *args, **kwargs):  # A generator, as history_storage.history_lines: fails once it is read.
+            if Path(target) == path:
+                self.history_reads += 1
+                if left[0]:
+                    left[0] -= 1
+                    raise OSError(errno.EIO, "simulated")
+            yield from lines(target, *args, **kwargs)
+        return mock.patch.object(topics, "history_lines", history_lines)
+
+    def titled_by_history(self, task_title=None):
+        """OTHER, quiet a month: no title in topic.json, its first message 从历史来的账单, its task titled ``task_title``."""
+        write_topic(self.state, topic_id=OTHER, chat_id=CHAT, harness_id="claude", topic_number=8)
+        write_job(self.state, f"k-{OTHER[:4]}", topic_id=OTHER, chat_id=CHAT, job_id=8, status="done",
+                  **({"title": task_title} if task_title else {}))
+        append_history(self.state / "topics" / OTHER / "history.jsonl", "user", "从历史来的账单", {"message_id": "m1"})
+        self.age(OTHER)
+
     def two_topics(self):
         """TOPIC, recent, and OTHER, quiet a month with a long 要点: one on the page, one in the 历史话题目录."""
         self.topic()
@@ -245,6 +268,49 @@ class CatalogPushTest(CatalogCase):
             self.passes(2)
         self.assertEqual((self.rows()[OTHER]["number"], self.rows()[OTHER]["title"]), (8, "新账单"))
 
+    def test_a_title_from_the_first_message_is_not_the_task_s_while_that_message_cannot_be_read(self):
+        """Titled by its first message, its task by another title: its last job moving reads no history (topic.json as it was:
+        the title kept under its stamp); topic.json changed while the history cannot be read sends nothing, deletes nothing and
+        leaves the task's title out of the title kept for everyone (core/topics.py topic_title); read again, it has its own."""
+        self.titled_by_history(task_title="任务里的别名")
+        self.web.contract = web_sync.CATALOG_FROM
+        self.passes(1)
+        self.assertEqual(self.rows()[OTHER]["title"], "从历史来的账单")
+        with self.history_failing(OTHER, times=99):
+            self.age(OTHER, days=30)
+            self.passes(2)
+            self.assertEqual(self.history_reads, 0)
+            self.assertEqual((self.rows()[OTHER]["title"], self.rows()[OTHER]["at"]), ("从历史来的账单", int(T0) - 30 * 86400))
+            sent = len(self.web.items("catalog"))
+            write_topic(self.state, topic_id=OTHER, chat_id=CHAT, harness_id="claude", topic_number=8, workspace_name="ws2")
+            self.age(OTHER, days=29)
+            self.passes(3)
+            self.assertEqual(len(self.web.items("catalog")), sent, "nothing sent while its first message cannot be read")
+            self.assertGreater(self.history_reads, 0)
+        self.assertNotIn(OTHER, self.deleted("catalog"))
+        self.assertEqual(topics.topic_title(self.state, OTHER), "从历史来的账单", "the task's title was not kept")
+        self.passes(4)
+        self.assertEqual((self.rows()[OTHER]["title"], self.rows()[OTHER]["at"]), ("从历史来的账单", int(T0) - 29 * 86400))
+
+    def test_a_new_process_that_cannot_read_a_first_message_sends_no_empty_title(self):
+        """A process that starts while a topic titled by its first message (nothing else to title it) cannot have its history
+        read: the page keeps the row it has, nothing is deleted, and the row is read whole the next pass."""
+        self.titled_by_history()
+        self.web.contract = web_sync.CATALOG_FROM
+        self.passes(1)
+        sent = self.rows()[OTHER]
+        self.assertEqual(sent["title"], "从历史来的账单")
+        self.sync = self.fresh()  # A new process: no row, no title kept.
+        topics._titles.clear()
+        with self.history_failing(OTHER, times=99):
+            self.passes(2)
+        self.assertEqual(self.rows()[OTHER], sent, "no row with an empty title")
+        self.assertNotIn(OTHER, self.deleted("catalog"))
+        self.assertTrue(any(line.startswith("web topic catalog rows not read (1)") for line in self.logs), self.logs)
+        self.age(OTHER, days=30)
+        self.passes(3)
+        self.assertEqual((self.rows()[OTHER]["title"], self.rows()[OTHER]["at"]), ("从历史来的账单", int(T0) - 30 * 86400))
+
     def test_a_lead_whose_project_the_page_no_longer_has_gets_a_row(self):
         """The 历史话题目录 listed an old project's lead as 专项名 · 负责人; the 话题索引 does too once the page no longer has the
         lead whole (its record gone, or 专项 off), and still leaves out a lead whose project it shows (a closed one too)."""
@@ -321,21 +387,30 @@ class RowsTest(CatalogCase):
         self.assertEqual((latest["data"]["title"], latest["ver"]), ("对账单", 6), "its stamps were not kept: built again")
 
     def test_a_title_that_went_empty_keeps_the_row(self):
-        """A topic titled by its first message (topic.json has no title): a read of that message that fails says nothing of it
-        and gives no title; the kept row stays and is read again the next time."""
+        """A topic titled by its first message (topic.json has no title), topic.json changed: a read of that message that fails
+        gives no title; the kept row stays and is read again the next time."""
         write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="claude", topic_number=7)
         append_history(self.state / "topics" / TOPIC / "history.jsonl", "user", "核对十一月的账单", {"message_id": "m1"})
         rows = web_catalog.Rows()
         first, _ = rows.item(self.state, CHAT, TOPIC, web_catalog.Member(10.0), 1, 0.0)
         self.assertEqual(first["data"]["title"], "核对十一月的账单")
+        write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="claude", topic_number=7, workspace_name="ws2")
         moved = web_catalog.Member(11.0)
-        def broken(path):  # As history_storage.history_lines fails: once it is read.
-            raise OSError(errno.EIO, "simulated EIO")
-            yield
-        with mock.patch.object(topics, "history_lines", broken):
+        with self.history_failing(TOPIC):
             self.assertEqual(rows.item(self.state, CHAT, TOPIC, moved, 2, 1.0), (first, True))
         again, _ = rows.item(self.state, CHAT, TOPIC, moved, 3, 2.0)
         self.assertEqual((again["data"]["title"], again["data"]["at"]), ("核对十一月的账单", 11.0))
+
+    def test_a_topic_with_no_first_message_has_its_task_s_title(self):
+        """No user message in its history (none at all, or only the reply): its task's title, as before."""
+        write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="claude", topic_number=7)
+        write_job(self.state, f"k-{TOPIC[:4]}", topic_id=TOPIC, chat_id=CHAT, job_id=7, status="done", title="任务里的别名")
+        first, _ = web_catalog.Rows().item(self.state, CHAT, TOPIC, web_catalog.Member(10.0), 1, 0.0)
+        self.assertEqual(first["data"]["title"], "任务里的别名")
+        append_history(self.state / "topics" / TOPIC / "history.jsonl", "assistant", "好的", {"message_id": "m1"})
+        topics._titles.clear()
+        again, _ = web_catalog.Rows().item(self.state, CHAT, TOPIC, web_catalog.Member(10.0), 2, 0.0)
+        self.assertEqual(again["data"]["title"], "任务里的别名")
 
     def test_a_lead_s_row_is_read_again_when_its_project_is_renamed(self):
         """专项 off: a lead's row is titled by its project's record, whose rename alone changes nothing of the lead's files."""

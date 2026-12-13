@@ -121,8 +121,9 @@ class Rows:
         given again while ``member`` is the same and its files were looked at less than RECHECK_SECONDS ago (``clock``,
         monotonic) or have not changed; otherwise it is built again, stamped ``ver``. A file that cannot be read now leaves the
         kept one as it was, to be read again the next time (no stamps: they match none), and raises Unreadable when there is
-        none: the page keeps what it has of the topic, neither a row with no number nor a deletion. A row whose title went
-        empty is one of those (a topic does not lose its title; the read of its first message can fail unsaid)."""
+        none: the page keeps what it has of the topic, neither a row with no number nor a deletion. A history the title is read
+        from (core/topics.py title_of) is one of those files; a row whose title went empty is taken for one too (a topic does
+        not lose its title)."""
         kept = self.kept.get(topic)
         same = kept is not None and (kept.at, kept.chat) == (member.at, member.chat)
         if same and clock - kept.checked < RECHECK_SECONDS:

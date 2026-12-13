@@ -2,9 +2,12 @@
 still finds them (T1138)."""
 from __future__ import annotations
 
+import errno
 import json
+import os
 import time
 from itertools import islice
+from pathlib import Path
 import unittest
 from datetime import datetime, timezone
 from unittest import mock
@@ -267,6 +270,41 @@ class MoveTest(ArchiveCase):
         job_archive.restore(self.state, job_file(self.state, "back").name)  # Back in jobs/: no longer archived.
         job_archive._forget(self.state)
         self.assertEqual(job_archive.archived_topic_ids(self.state), {"t-a", "t-b"})
+
+    def test_an_archive_or_a_manifest_not_read_now_is_read_again(self):
+        """A listing of the archive or a read of a month's manifest that fails now (a network disk's passing error) is read
+        again after CACHE_SECONDS, not taken for empty until the folder or the manifest changes; a stricter ``locate`` says
+        the listing failed instead of None."""
+        self.job("a1", 1, topic="t-a", age=50)
+        self.job("b1", 2, topic="t-b", age=80)
+        for key in ("a1", "b1"):
+            self.assertTrue(self.archive(key))
+        job_archive._forget(self.state)
+        root, real = job_archive.folder(self.state), os.scandir
+
+        def scandir(target="."):
+            if os.fspath(target) == os.fspath(root):
+                raise OSError(errno.EIO, "simulated EIO")
+            return real(target)
+        with mock.patch.object(job_archive, "CACHE_SECONDS", 0.0):
+            with mock.patch.object(os, "scandir", scandir):
+                self.assertEqual(job_archive.archived_topic_ids(self.state), set(), "nothing read before")
+            self.assertEqual(job_archive.archived_topic_ids(self.state), {"t-a", "t-b"}, "listed again")
+            with mock.patch.object(os, "scandir", scandir):
+                self.assertIsNone(job_archive.locate(self.state, "gone.json"))
+                with self.assertRaises(OSError):
+                    job_archive.locate(self.state, "gone.json", strict=True)
+            month = job_archive.month_of(read_job_record(job_archive.locate(self.state, "b1.json")))
+            manifest, read = root / month / job_archive.MANIFEST, Path.read_text
+            write_private_text(manifest, manifest.read_text() + "\n")  # Changed: read again.
+
+            def read_text(target, *args, **kwargs):
+                if target == manifest:
+                    raise OSError(errno.EIO, "simulated EIO")
+                return read(target, *args, **kwargs)
+            with mock.patch.object(Path, "read_text", read_text):
+                self.assertEqual(job_archive.archived_topic_ids(self.state), {"t-a"}, "its month left out now")
+            self.assertEqual(job_archive.archived_topic_ids(self.state), {"t-a", "t-b"}, "read again")
 
     def test_a_crash_between_the_manifest_and_the_rename_leaves_it_where_it_was(self):
         record = self.job("old", 1)

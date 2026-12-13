@@ -2,6 +2,7 @@
 低用量时的退路，主战场的代号和脱敏，以及文案里数撑不起的说法（core/report_copy.py ``OVERCLAIM``）。"""
 from __future__ import annotations
 
+import errno
 import json
 import os
 import tempfile
@@ -13,7 +14,7 @@ from unittest import mock
 from support.records import write_job
 from covey.app import assist
 from covey.app.panels import report_data, report_days, report_points, report_view, usage_report
-from covey.core import jobs, projects, report_copy, turn_source
+from covey.core import jobs, projects, report_copy, topics, turn_source
 from covey.core.state import write_json
 
 ZONE = "Asia/Shanghai"
@@ -490,6 +491,33 @@ class BattlefieldTest(Base):
             self.topic("c" * 16, project=("proj001", "迁移账单"))
             self.assertIsNone(projects.topic_project(self.state, "c" * 16))
         self.assertEqual(projects.topic_project(self.state, "c" * 16).id, "proj001")  # Not kept as in none.
+
+    def test_a_stat_of_the_topic_that_fails_now_keeps_its_project(self):
+        """Its topic.json there but a stat of it failing now (a network disk's passing error): the daily and the 7-day reports
+        name its project as the last read did (changed since or not), the next report looks again; one never read is read, not
+        kept; a topic.json gone is a topic in no project."""
+        self.topic("a" * 16, project=("proj001", "迁移账单"))
+        self.put(turn(D + H, D + 5 * H, topic_id="a" * 16, chat_id="oc_fake"))
+        self.assertEqual(self.points()["metrics"]["battlefield"]["rows"][0]["name"], "迁移账单")
+        path, real = topics.topic_file(self.state, "a" * 16), Path.stat
+
+        def stat(target, *args, **kwargs):
+            if target.name == "topic.json":
+                raise OSError(errno.EIO, "simulated EIO")
+            return real(target, *args, **kwargs)
+        with mock.patch.object(Path, "stat", stat):
+            for period in ("daily", "weekly_7d"):
+                self.assertEqual(self.points(period)["metrics"]["battlefield"]["rows"][0]["name"], "迁移账单", period)
+        self.topic("a" * 16, project=("proj0002", "新专项"))
+        with mock.patch.object(Path, "stat", stat):
+            self.assertEqual(self.points("weekly_7d")["metrics"]["battlefield"]["rows"][0]["name"], "迁移账单", "as it was")
+        self.assertEqual(self.points("weekly_7d")["metrics"]["battlefield"]["rows"][0]["name"], "新专项", "looked at again")
+        self.topic("b" * 16, project=("proj001", "迁移账单"))
+        with mock.patch.object(Path, "stat", stat):
+            self.assertEqual(report_data.place_of(self.state, "b" * 16, "oc_fake").project, "迁移账单", "never read: read")
+        self.assertNotIn((str(self.state), "b" * 16), report_data._places, "not kept without its stat")
+        path.unlink()
+        self.assertIsNone(self.points()["metrics"]["battlefield"])
 
     def test_nothing_registered_is_no_battlefield(self):
         self.put(turn(D + 1 * H, D + 5 * H, topic_id="a" * 16))

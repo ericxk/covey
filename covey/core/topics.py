@@ -16,7 +16,7 @@ from covey.core.text import feishu_reply_id, normalize_reply_target
 from covey.core.history_storage import history_lines
 from covey.core.jobs import topic_job_records
 from covey.core.locks import LOCK, resource_lock
-from covey.core.state import read_for_write, read_json, read_object, write_json, write_private_text
+from covey.core.state import Unreadable, read_for_write, read_json, read_object, write_json, write_private_text
 from covey.core.turn_words import request_line
 
 # Held only to write: a new topic (its number from counter.json), the Harness of an old one pinned. Never to read:
@@ -473,34 +473,46 @@ def topic_title(state_dir: Path, topic_id: str) -> str:
     line of the title the butler gave it (topic.json ``origin.title``, app/butler/butler_topics.py), else the first line
     that says something of its first user message (core/turn_words.py request_line: not a heading the Bridge put
     before the words), as ``shown_title`` writes it; "" without either. The caller cuts it to its own length. Kept
-    until topic.json changes."""
+    until topic.json changes. A first message history.jsonl cannot give now (its passing error) leaves the title kept
+    before, else the fallback (``_fallback_topic_title``), neither kept: the next call reads it again."""
     if not topic_id:
         return ""
     path = topic_file(state_dir, topic_id)
     stamp = file_cache.stamp(path)  # The web page's threads: kept with the 本机实时通道 on (core/file_cache.py).
     if stamp is None:
         return ""
-    key = (str(state_dir), topic_id)
-    kept = _titles.get(key)
+    kept = _titles.get((str(state_dir), topic_id))
     if kept is not None and kept[0] == stamp:
         return kept[1]
     try:
         data = json.loads(file_cache.read_text(path))
     except (OSError, ValueError):
         return ""
-    return title_of(state_dir, topic_id, data, stamp) if isinstance(data, dict) else ""
+    if not isinstance(data, dict):
+        return ""
+    try:
+        return title_of(state_dir, topic_id, data, stamp)
+    except Unreadable:
+        return kept[1] if kept is not None else shown_title(_fallback_topic_title(state_dir, topic_id))
 
 
 def title_of(state_dir: Path, topic_id: str, data: dict, stamp=None) -> str:
     """``topic_title`` of a topic whose topic.json is ``data``, read by the caller (app/web/web_catalog.py: its number and
-    project come from the same read); kept under ``stamp`` (its file_cache stamp, taken before the read) when given."""
+    project come from the same read) at ``stamp`` (its file_cache stamp, taken before the read): the title kept under that
+    stamp when there is one, else worked out and kept under it. Unreadable when the title has to come from its first message
+    and history.jsonl cannot be read now: no fallback stands in for it and nothing is kept (a topic with no first message
+    there has the fallback)."""
+    key = (str(state_dir), topic_id)
+    kept = _titles.get(key)
+    if stamp is not None and kept is not None and kept[0] == stamp:
+        return kept[1]
     origin, custom = data.get("origin"), data.get("custom_title")
     title = custom if isinstance(custom, str) and custom.strip() else origin.get("title") if isinstance(origin, dict) else None
     title = title.strip().split("\n")[0] if isinstance(title, str) else ""
     title = shown_title(title or request_line(_first_user_message(topic_file(state_dir, topic_id).parent / "history.jsonl"))
                         or _fallback_topic_title(state_dir, topic_id))
     if title and stamp is not None:
-        _titles[(str(state_dir), topic_id)] = (stamp, title)  # A topic without one yet is read again: its first message may come.
+        _titles[key] = (stamp, title)  # A topic without one yet is read again: its first message may come.
     return title
 
 
@@ -520,7 +532,8 @@ def _fallback_topic_title(state_dir: Path, topic_id: str) -> str:
 
 
 def _first_user_message(path: Path) -> str:
-    """The text of the first user message the topic's history keeps (among its first 20 rows), '' without one."""
+    """The text of the first user message the topic's history keeps (among its first 20 rows), '' without one (no history,
+    or none among them); Unreadable when the history is there but cannot be read now."""
     lines = history_lines(path)
     try:
         for count, line in enumerate(lines):
@@ -532,8 +545,8 @@ def _first_user_message(path: Path) -> str:
                 continue
             if isinstance(row, dict) and row.get("role") == "user":
                 return str(row.get("display_content") or row.get("content") or "")
-    except OSError:
-        return ""
+    except OSError as exc:
+        raise Unreadable(f"{path.name} 读不出来：{type(exc).__name__}") from exc
     finally:
         lines.close()
     return ""

@@ -91,19 +91,27 @@ def _raw_stamp(path: Path):
     return st.st_ino, st.st_mtime_ns, st.st_size
 
 
-def _months(state) -> list[str]:
+def _months(state, strict=False) -> list[str]:
+    """The archive's month folders, oldest first; [] when there is no archive, and when it cannot be listed now (a network
+    disk's passing error) unless ``strict``: then that OSError."""
     def scan():
         with os.scandir(folder(state)) as entries:
             return sorted(entry.name for entry in entries if MONTH.fullmatch(entry.name) and entry.is_dir())
     try:
         return file_cache.retry_transient(scan)
+    except (FileNotFoundError, NotADirectoryError):
+        return []
     except OSError:
+        if strict:
+            raise
         return []
 
 
 def _index(state) -> dict:
     """name -> (month, fields) of every record the manifests say is archived, validated by archive directory and
-    manifest file stamps so unchanged manifests are never re-parsed after CACHE_SECONDS."""
+    manifest file stamps so unchanged manifests are never re-parsed after CACHE_SECONDS. A folder that cannot be listed now
+    (what was read before stands) or a manifest that cannot be read now (its records left out) is read again after
+    CACHE_SECONDS: no stamp is kept for it, so it is not taken for empty until it changes."""
     key, now = str(Path(state)), time.monotonic()
     with _guard:
         kept = _cache.get(key)
@@ -115,7 +123,13 @@ def _index(state) -> dict:
         with _guard:
             _cache[key] = (now, None, {}, {})
         return {}
-    months = list(kept[2]) if (kept is not None and kept[1] == dir_stamp) else _months(state)
+    try:
+        months = list(kept[2]) if (kept is not None and kept[1] == dir_stamp) else _months(state, strict=True)
+    except OSError:  # Not listed now: what was read before, listed again after CACHE_SECONDS (no stamp: it matches none).
+        index = kept[3] if kept is not None else {}
+        with _guard:
+            _cache[key] = (now, None, {}, index)
+        return index
     manifest_stamps = {month: _raw_stamp(root / month / MANIFEST) for month in months}
     if kept is not None and kept[1] == dir_stamp and manifest_stamps == kept[2]:
         with _guard:
@@ -125,7 +139,10 @@ def _index(state) -> dict:
     for month in months:
         try:
             lines = file_cache.retry_transient(lambda m=month: (root / m / MANIFEST).read_text(encoding="utf-8")).splitlines()
+        except FileNotFoundError:
+            continue
         except OSError:
+            manifest_stamps[month] = None  # Not read now: read again after CACHE_SECONDS, its stamp matching none.
             continue
         for line in lines:
             try:
@@ -149,8 +166,11 @@ def _forget(state):
         _cache.pop(str(Path(state)), None)
 
 
-def locate(state, name) -> Path | None:
-    """Where the archived record ``name`` (a jobs/ file name) is, None when it is not archived."""
+def locate(state, name, strict=False) -> Path | None:
+    """Where the archived record ``name`` (a jobs/ file name) is, None when it is not archived. A month folder looked for it
+    in after the manifests (read up to CACHE_SECONDS ago, they may miss a record just archived) that cannot be listed now is
+    taken for empty, unless ``strict``: then OSError, as a stat that fails but for no such file is. core/turn_index.py asks
+    so: it keeps the record's row and looks again, rather than take a record just archived for one deleted."""
     index = _index(state)
     if not index and not folder(state).is_dir():
         return None
@@ -159,7 +179,7 @@ def locate(state, name) -> Path | None:
         path = folder(state) / entry[0] / name
         if path.is_file():
             return path
-    for month in reversed(_months(state)):  # What the manifests read CACHE_SECONDS ago may miss a move since.
+    for month in reversed(_months(state, strict)):  # What the manifests read CACHE_SECONDS ago may miss a move since.
         path = folder(state) / month / name
         if path.is_file():
             return path

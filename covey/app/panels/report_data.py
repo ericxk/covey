@@ -213,23 +213,28 @@ def place_of(state_dir, topic_id, chat_id) -> Place:
     """话题 ``topic_id`` 的 ``Place``：角色和专项照 weekly_usage ``topic_row``（``topic_kind``），仓库是 topic.json 里它真
     用过的那些（core/topic_repos.py ``works_with``：点名用的或写过的，只读过的不算）的短名。topic.json 只读一次，角色、专项和
     仓库都从这一次读到的来（冷启动时近 8 天的话题有近千个，网络盘上每读一次几毫秒；再读一次失败会把它当成不在专项里）；
-    专项名每次从专项记录现取（按文件指纹缓存，没改就不读），改了名下一次出的战报就是新名。"""
+    专项名每次从专项记录现取（按文件指纹缓存，没改就不读），改了名下一次出的战报就是新名。topic.json 在、这次查属性却出错（网络盘
+    一时出错）时沿用上次读成功的那份，不记新指纹，下次再查；没有上次的就照读一次，不进缓存。"""
     path = topics.topic_file(Path(state_dir), topic_id)
+    key = (str(state_dir), topic_id)
+    kept, stamp, failed = _places.get(key), None, False
     try:
         stat = path.stat()
         stamp = (stat.st_mtime_ns, stat.st_size)
+    except (FileNotFoundError, NotADirectoryError):
+        pass  # No topic.json: a topic with nothing in it.
     except OSError:
-        stamp = None
-    kept = _places.get((str(state_dir), topic_id))
-    data = {} if stamp is None or (kept is not None and kept[0] == stamp) else read_object(path)
-    if kept is not None and stamp is not None and (kept[0] == stamp or not data):
-        _, role, project_id, repos = kept  # Unchanged, or changed and its read failed: as it was, read again next time.
+        failed = True
+    as_was = kept is not None and (failed or kept[0] == stamp)
+    data = {} if as_was or (stamp is None and not failed) else read_object(path)
+    if as_was or (kept is not None and stamp is not None and not data):
+        _, role, project_id, repos = kept  # Unchanged, not looked at now, or changed and its read failed: again next time.
     else:
         role, project_id = topic_kind(topic_id, chat_id, data)
         names = {repo.name.rsplit("/", 1)[-1] for repo in topic_repos.of_topic(data) if topic_repos.works_with(repo)}
         repos = tuple(sorted(name for name in names if name))
         if stamp is not None and data:  # {}: a read that failed (core/state.py read_object), read again next time.
-            _places[(str(state_dir), topic_id)] = (stamp, role, project_id, repos)
+            _places[key] = (stamp, role, project_id, repos)
     project = projects.read_record(Path(state_dir), project_id, readonly=True).get("name") if project_id else ""
     return Place(role=role, project=project.strip() if isinstance(project, str) else "", repos=repos)
 
