@@ -43,34 +43,21 @@ export function hasRenderedPosterPixels(data: Uint8ClampedArray, pixelCount: num
   return (opaqueCount - maxBucket) / opaqueCount >= MIN_NON_DOMINANT_RATIO;
 }
 
-function readProbePixels(
-  canvas: { width: number; height: number; getContext?: HTMLCanvasElement['getContext'] },
-): { data: Uint8ClampedArray; pixels: number } | null {
-  if (typeof canvas.getContext !== 'function') return null;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-  if (typeof document !== 'undefined' && typeof HTMLCanvasElement !== 'undefined' && canvas instanceof HTMLCanvasElement) {
-    if (!sharedProbeCanvas) sharedProbeCanvas = document.createElement('canvas');
-    sharedProbeCanvas.width = PROBE_W;
-    sharedProbeCanvas.height = PROBE_H;
-    const pCtx = sharedProbeCanvas.getContext('2d', { willReadFrequently: true });
-    if (!pCtx) return null;
-    pCtx.clearRect(0, 0, PROBE_W, PROBE_H);
-    pCtx.drawImage(canvas, 0, 0, PROBE_W, PROBE_H);
-    return { data: pCtx.getImageData(0, 0, PROBE_W, PROBE_H).data, pixels: PROBE_W * PROBE_H };
-  }
-  if (typeof ctx.getImageData !== 'function') return null;
-  return { data: ctx.getImageData(0, 0, PROBE_W, PROBE_H).data, pixels: PROBE_W * PROBE_H };
-}
-
 /** 校验目标画布已按 2 倍高清尺寸（1200 × 1640）绘制，且不是全透明或单一纯色的空白图 */
-export function isV2CanvasReady(
-  canvas: { width: number; height: number; getContext?: HTMLCanvasElement['getContext'] } | null,
-): boolean {
+export function isV2CanvasReady(canvas: HTMLCanvasElement | null): boolean {
   if (!canvas || canvas.width !== V2_EXPORT_W || canvas.height !== V2_EXPORT_H) return false;
-  const sample = readProbePixels(canvas);
-  if (!sample) return false;
-  return hasRenderedPosterPixels(sample.data, sample.pixels);
+  if (typeof document === 'undefined' || typeof canvas.getContext !== 'function' || !canvas.getContext('2d')) {
+    return false;
+  }
+  if (!sharedProbeCanvas) sharedProbeCanvas = document.createElement('canvas');
+  sharedProbeCanvas.width = PROBE_W;
+  sharedProbeCanvas.height = PROBE_H;
+  const pCtx = sharedProbeCanvas.getContext('2d', { willReadFrequently: true });
+  if (!pCtx) return false;
+  pCtx.clearRect(0, 0, PROBE_W, PROBE_H);
+  pCtx.drawImage(canvas, 0, 0, PROBE_W, PROBE_H);
+  const { data } = pCtx.getImageData(0, 0, PROBE_W, PROBE_H);
+  return hasRenderedPosterPixels(data, PROBE_W * PROBE_H);
 }
 
 function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob | null> {

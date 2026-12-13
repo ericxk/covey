@@ -79,11 +79,21 @@
   // 图面装饰专用随机数流：按人 + 周期 + 日期 + 母题号固定，换发群配文时不跳动。
   const deco = (view, motifId) => stream(seed((view.owner && view.owner.seed) || 'covey', view.period, view.date_key, motifId));
 
-  // 一行字估宽：按粗体中文字与数字略留余量，避免三栏长值挨得太紧。
+  // 一行字估宽：按粗体中文字、大写拉丁字母与数字略留余量，避免长署名或三栏长值挨得太紧。
   function measure(words, size) {
     let wide = 0;
     for (const ch of String(words)) {
-      wide += /[\u2e80-\u9fff\uff00-\uffef]/.test(ch) ? 1.05 : /[.,:· ]/.test(ch) ? 0.34 : /[0-9]/.test(ch) ? 0.63 : 0.58;
+      wide += /[\u2e80-\u9fff\uff00-\uffef]/.test(ch)
+        ? 1.05
+        : /[.,:· ]/.test(ch)
+          ? 0.34
+          : /[0-9]/.test(ch)
+            ? 0.63
+            : /[WM]/.test(ch)
+              ? 0.9
+              : /[A-Z]/.test(ch)
+                ? 0.72
+                : 0.58;
     }
     return wide * size;
   }

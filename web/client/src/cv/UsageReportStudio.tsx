@@ -97,11 +97,6 @@ interface RenderedPoster {
   svg: string;
 }
 
-interface RenderOutcome {
-  poster: RenderedPoster | null;
-  error: string | null;
-}
-
 /** 延迟显现加载骨架，命中缓存时不闪屏 */
 function useDelayedPending(active: boolean, ms = 180): boolean {
   const [shown, setShown] = useState<boolean>(false);
@@ -201,7 +196,7 @@ export const UsageReportStudio: React.FC = () => {
   const hasHours: boolean = Boolean(effectiveView && effectiveView.metrics.hours > 0);
 
   // 实时生成与飞书 /report 共用的 600 × 820 纯 SVG；出错记录日志并回退或报错，不伪装成零工时
-  const renderOutcome = useMemo<RenderOutcome | null>(() => {
+  const renderedPoster = useMemo<RenderedPoster | null>(() => {
     if (!effectiveView || !hasHours) return null;
     const drawWith = (targetView: UsageReportV2View): RenderedPoster => {
       const motifId = resolveV2Motif(targetView);
@@ -216,7 +211,7 @@ export const UsageReportStudio: React.FC = () => {
       };
     };
     try {
-      return { poster: drawWith(effectiveView), error: null };
+      return drawWith(effectiveView);
     } catch (err: unknown) {
       console.error('[UsageReportStudio] 渲染战报母题出错:', effectiveView.draw.motif, err);
       if (effectiveView.draw.motif !== 'm01') {
@@ -225,17 +220,14 @@ export const UsageReportStudio: React.FC = () => {
             ...effectiveView,
             draw: { ...effectiveView.draw, motif: 'm01', variant: 0 },
           };
-          return { poster: drawWith(fallbackView), error: null };
+          return drawWith(fallbackView);
         } catch (fallbackErr: unknown) {
           console.error('[UsageReportStudio] 回退 m01 渲染同样出错:', fallbackErr);
         }
       }
-      return { poster: null, error: err instanceof Error ? err.message : '绘制战报出错' };
+      return null;
     }
   }, [effectiveView, hasHours]);
-
-  const renderedPoster: RenderedPoster | null = renderOutcome?.poster ?? null;
-  const renderError: string | null = renderOutcome?.error ?? null;
 
   // 用 Blob URL 呈现纯 SVG（不直接拼入原始 HTML 片段，且免受宿主样式干扰），同时后台预编码 2 倍高清 PNG
   useEffect(() => {
@@ -454,7 +446,8 @@ export const UsageReportStudio: React.FC = () => {
       a.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 5000);
       reportOutcome('ok', `已开始下载 2 倍高清图（${V2_EXPORT_W} × ${V2_EXPORT_H}）`, fromLightbox);
-    } catch {
+    } catch (err: unknown) {
+      console.error('[UsageReportStudio] 保存高清 PNG 失败:', err);
       reportOutcome('warn', '生成高清 PNG 没成功，请稍后重试', fromLightbox);
     } finally {
       setExportBusy(null);
@@ -664,9 +657,7 @@ export const UsageReportStudio: React.FC = () => {
       ) : !renderedPoster ? (
         <div className="ur-empty" role="alert">
           <p className="ur-empty-title">这张战报没画出来</p>
-          <p className="ur-empty-desc">
-            {renderError ? `绘制模板时出错（${renderError}），点「换一张」试试其他模板。` : '绘制模板时出错，点「换一张」试试其他模板。'}
-          </p>
+          <p className="ur-empty-desc">绘制模板时出错，点「换一张」试试其他模板。</p>
           <Button variant="secondary" size="sm" onClick={handleRerollCard}>
             <Dices size={14} aria-hidden="true" />
             换一张

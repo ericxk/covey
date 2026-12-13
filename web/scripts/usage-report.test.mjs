@@ -717,9 +717,10 @@ test('v2.1 共享母题镜像与 32 套渲染：与核心资产逐字节一致�
 test('v2.1 高清导出校验与 WebKit 同步复制：全画布像素占比防误判、无 2D 上下文返回 false、点击同步触发 clipboard.write', async () => {
   assert.equal(isV2CanvasReady(null), false);
   assert.equal(isV2CanvasReady({ width: 300, height: 150 }), false);
-  // 拿不到 getContext 或 2D 上下文时一律判未就绪（不留给测试的放行分支）
+  // 非真画布、缺少 DOM 或拿不到 2D 上下文时一律返回 false（不留任何测试替身分支）
   assert.equal(isV2CanvasReady({ width: V2_EXPORT_W, height: V2_EXPORT_H }), false);
   assert.equal(isV2CanvasReady({ width: V2_EXPORT_W, height: V2_EXPORT_H, getContext: () => null }), false);
+  assert.equal(isV2CanvasReady({ width: V2_EXPORT_W, height: V2_EXPORT_H, getContext: () => ({}) }), false);
 
   const makePixels = (total, fillPixel) => {
     const data = new Uint8ClampedArray(total * 4);
@@ -743,17 +744,6 @@ test('v2.1 高清导出校验与 WebKit 同步复制：全画布像素占比防�
   assert.equal(hasRenderedPosterPixels(makePixels(N, (i) => (i < 3 ? [20, 30, 40, 255] : [250, 248, 242, 255])), N), false);
   // 留白很多但非主色占 1%（如 m13/m24/m26 正常海报）放行
   assert.equal(hasRenderedPosterPixels(makePixels(N, (i) => (i < 10 ? [180, 48, 36, 255] : [250, 248, 242, 255])), N), true);
-
-  const makeCanvas = (pixelFn) => ({
-    width: V2_EXPORT_W,
-    height: V2_EXPORT_H,
-    getContext: () => ({
-      getImageData: (_x, _y, w, h) => ({ data: makePixels(w * h, pixelFn) }),
-    }),
-  });
-  assert.equal(isV2CanvasReady(makeCanvas(() => [0, 0, 0, 0])), false);
-  assert.equal(isV2CanvasReady(makeCanvas(() => [255, 255, 255, 255])), false);
-  assert.equal(isV2CanvasReady(makeCanvas((i) => (i % 100 === 0 ? [20, 30, 40, 255] : [245, 240, 230, 255]))), true);
 
   const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   const origCI = Object.getOwnPropertyDescriptor(globalThis, 'ClipboardItem');
@@ -819,6 +809,8 @@ test('v2.1 源码与样式守卫：仅留 4 组极简控件、去旧表单与黑
   assert.match(studio, /const \[captionPickId, setCaptionPickId\] = useState<string \| null>\(null\)/u, '发群配文须只存句子 id，随刷新用最新数据重填');
   assert.match(studio, /console\.error\(/u, '渲染出错须记日志，不得静默吞错');
   assert.match(studio, /这张战报没画出来/u, '渲染出错须有独立提示，不得与零工时混用');
+  const canvasSrc = fs.readFileSync(path.join(CV, 'usageReportV2Canvas.ts'), 'utf8');
+  assert.doesNotMatch(canvasSrc, /instanceof\s+HTMLCanvasElement/u, '导出校验不得按 instanceof 识别测试替身');
   assert.match(studio, /readyBlobRef\.current\?\.svg ===/u, '缓存 PNG 须与生成它的 SVG 比对防隐藏姓名竞态');
   assert.match(studio, /reportQ\.isError && !views/u, '后台刷新失败不得卸掉已有战报画布');
   assert.match(studio, /reportQ\.isRefetchError/u, '后台刷新失败须原地展示灰字提示');

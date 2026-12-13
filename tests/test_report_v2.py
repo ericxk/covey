@@ -883,11 +883,14 @@ js = r'''async ([daily, weekly]) => {
   // Also verify blank/single-color canvas is rejected
   pCtx.fillStyle = '#FFFFFF'; pCtx.fillRect(0, 0, PW, PH);
   const blankRejected = !checkPixels(pCtx.getImageData(0, 0, PW, PH).data);
-  // Check m30 Klein Blue long names ink bounding boxes
+  // Check m30 & m13 long/uppercase names ink bounding boxes
   const m30Hits = [];
+  const m13Hits = [];
   const host = document.createElement('div');
   document.body.appendChild(host);
-  for (const nm of ['张三', '司马相如文', 'Zhang Xinyu', 'Christopher', '王小明 Wang']) {
+  const overlap = (a, b) => Math.min(a.right, b.right) > Math.max(a.left, b.left) && Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top);
+  const longNames = ['张三', '司马相如文', 'Zhang Xinyu', 'Christopher', '王小明 Wang', 'MOMO WU', 'WANG WEIWEI', 'MAXIMILIAN WANG'];
+  for (const nm of longNames) {
     for (let v = 0; v < 3; v += 1) {
       const svg = CoveyReport.renderMotif(Object.assign({}, daily, {
         owner: Object.assign({}, daily.owner, {name: nm}),
@@ -899,13 +902,28 @@ js = r'''async ([daily, weekly]) => {
       const nameEl = texts.find(t => (t.textContent || '') === nm || (t.textContent || '').startsWith(nm.slice(0, 4)));
       if (titleEl && nameEl) {
         const a = titleEl.getBoundingClientRect(), b = nameEl.getBoundingClientRect();
-        if (Math.min(a.right, b.right) > Math.max(a.left, b.left) && Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top)) {
-          m30Hits.push({nm, v, gap: Math.round(b.left - a.right)});
+        if (overlap(a, b)) m30Hits.push({nm, v, gap: Math.round(b.left - a.right)});
+      }
+    }
+    for (let v = 0; v < 2; v += 1) {
+      const svg = CoveyReport.renderMotif(Object.assign({}, daily, {
+        owner: Object.assign({}, daily.owner, {name: nm}),
+        draw: Object.assign({}, daily.draw, {motif: 'm13', variant: v}),
+      }), {});
+      host.innerHTML = svg;
+      const texts = [...host.querySelectorAll('svg text')];
+      const nameEl = texts.find(t => (t.textContent || '') === nm || (t.textContent || '').startsWith(nm.slice(0, 4)));
+      if (nameEl) {
+        const nb = nameEl.getBoundingClientRect();
+        for (const other of texts) {
+          if (other === nameEl || other.getAttribute('y') !== nameEl.getAttribute('y')) continue;
+          const ob = other.getBoundingClientRect();
+          if (overlap(nb, ob)) m13Hits.push({nm, v, other: other.textContent, gap: Math.round(ob.left - nb.right)});
         }
       }
     }
   }
-  return {checked, failed, blankRejected, m30Hits};
+  return {checked, failed, blankRejected, m30Hits, m13Hits};
 }'''
 with sync_playwright() as p:
     b = p.chromium.launch()
@@ -928,6 +946,7 @@ print(json.dumps(res, ensure_ascii=False))
         self.assertEqual(got["failed"], [], got["failed"])
         self.assertTrue(got["blankRejected"])
         self.assertEqual(got["m30Hits"], [], got["m30Hits"])
+        self.assertEqual(got["m13Hits"], [], got["m13Hits"])
 
 
 if __name__ == "__main__":
