@@ -92,24 +92,43 @@ export const AUTONOMY_LEVEL_META: Record<AutonomyLevel, AutonomyLevelMeta> = {
     level: 'light',
     label: '轻度',
     badge: '谨慎微推',
-    desc: '只推单题单选纯常规确认，连卡点退路也不动。',
+    desc: '只推单题纯常规单选，不放行多题卡与卡住题。',
     canBeDefault: true,
   },
   standard: {
     level: 'standard',
     label: '标准',
     badge: '推荐默认',
-    desc: '常规低风险单选超时按推荐推进，遇高危与大改动停下来等你。',
+    desc: '默认仅推单题常规低风险单选，可按题型细控开启多题卡或单题卡住求助；遇高危一律硬停。',
     canBeDefault: true,
   },
   trust: {
     level: 'trust',
     label: '信任',
     badge: '仅临时窗',
-    desc: '放行多题常规卡与安全卡点退路，带连续时长熔断；五类高危仍硬停。',
+    desc: '默认放行 2–4 题常规单选卡与有安全退路的单题卡住求助，带连续时长熔断；五类高危仍硬停。',
     canBeDefault: false,
   },
 };
+
+/** 按档位与当前题型细控开关生成放行范围描述，供设置页、弹窗、放行边界与问题卡共用 */
+export function describeLevelAllowedTypes(
+  level: AutonomyLevel,
+  rule?: Pick<AutonomyLevelRule, 'allow_multi_q' | 'allow_blocked'> | null,
+): string {
+  if (level === 'light') return '仅单题常规低风险单选';
+  if (!rule) {
+    return level === 'trust'
+      ? '常规低风险单选、2–4 题均为常规单选的多题卡与有安全退路的卡住求助（仅限单题卡）'
+      : '仅单题常规低风险单选';
+  }
+  const extras: string[] = [];
+  if (rule.allow_multi_q) extras.push('2–4 题均为常规单选的多题卡');
+  if (rule.allow_blocked) extras.push('有安全退路的卡住求助（仅限单题卡）');
+  if (extras.length === 0) return '仅单题常规低风险单选';
+  if (extras.length === 1) return `常规低风险单选与${extras[0]}`;
+  return `常规低风险单选、${extras[0]}与${extras[1]}`;
+}
 
 export const DEFAULT_LEVEL_LIMITS: Record<AutonomyLevel, Record<string, [number, number]>> = {
   light: { wait_minutes: [5, 60], max_per_topic: [1, 1] },
@@ -151,7 +170,7 @@ export const PAUSE_SPAN_CHOICES: readonly PauseSpanChoice[] = [
 ];
 
 export const AUTONOMY_BOUNDARY_NOTE =
-  '放行边界：五类高危（部署、删除、花钱、对外发送、占机器）、你明说要自己定的题，以及合入主干、推远端、跨设备命令一律硬停等你确认；自动推进不算你本人同意或授权，也不写进长期决定。';
+  '放行边界：五类高危（部署、删除、花钱、对外发送、占机器）、你明说要自己定的题，以及合入主干、推远端、批量换配置、跨设备命令一律硬停等你确认；自动推进不算你本人同意或授权，也不写进长期决定。';
 
 export type AutonomyV2HeroKind = 'paused' | 'temp' | 'schedule' | 'allowlist' | 'standby' | 'idle';
 
@@ -1239,6 +1258,8 @@ export function inferQuestionAutoMode(
 
 export interface QuestionAutoAdvanceView {
   kind: 'countdown' | 'paused';
+  /** 是否为单段次数上限或信任档连续时长熔断提醒（无倒计时、不出「先等我」，区别于手动暂停） */
+  fused: boolean;
   mode: AutoAdvanceMode;
   modeLabel: string;
   /** 时段名（v101 下优先显示命名时段，如「午休」「工作日夜间」，临时窗为「忙碌托管」；旧后端回退 modeLabel） */
@@ -1261,17 +1282,35 @@ const QUESTION_BOUNDARY: Record<AutoAdvanceMode, string> = {
   night: '仅在夜间免打扰时段对常规低风险单选题生效，不算你本人同意或授权，也不写进长期决定',
 };
 
-function v2QuestionBoundary(mode: AutoAdvanceMode, level: AutonomyLevel | undefined): string {
-  if (level === 'trust') {
-    return '信任档可推进常规单选、多题常规卡与安全卡点退路（五类高危仍硬停），不算你本人同意或授权，也不写进长期决定';
-  }
-  if (mode === 'busy') {
-    return '临时窗仅对常规低风险题生效，不算你本人同意或授权，也不写进长期决定';
-  }
-  return '仅在托管时段内对常规低风险题生效，不算你本人同意或授权，也不写进长期决定';
+/** 判断无倒计时的问题提示文案是否属于上限或连续时长熔断提醒（区别于用户手动点「先等我」） */
+export function isFusedAutoHint(text: string): boolean {
+  const trimmed: string = text.trim();
+  if (!trimmed || /已暂停/u.test(trimmed)) return false;
+  return /(?:停下来等你把关|已自动推进\s*\d+\s*次|已连续自动推进|熔断)/u.test(trimmed);
 }
 
-/** 计算 open 问题卡的倒计时或暂停展示信息；不计划自动推进时返回 null */
+function v2QuestionBoundary(
+  mode: AutoAdvanceMode,
+  level: AutonomyLevel | undefined,
+  levelRule?: Pick<AutonomyLevelRule, 'allow_multi_q' | 'allow_blocked'> | null,
+): string {
+  const tail = '，不算你本人同意或授权，也不写进长期决定';
+  if (level === 'light') {
+    return `轻度档仅对单题常规低风险单选生效（五类高危与无人值守禁区仍硬停）${tail}`;
+  }
+  if (level && levelRule) {
+    return `${LEVEL_LABEL[level]}档当前放行${describeLevelAllowedTypes(level, levelRule)}（五类高危与无人值守禁区仍硬停）${tail}`;
+  }
+  if (level === 'trust') {
+    return `信任档按已开启的题型细控推进（五类高危与无人值守禁区仍硬停）${tail}`;
+  }
+  if (mode === 'busy') {
+    return `临时窗按当前档位已开启的安全题型推进（五类高危与无人值守禁区仍硬停）${tail}`;
+  }
+  return `托管时段内按当前档位已开启的安全题型推进（五类高危与无人值守禁区仍硬停）${tail}`;
+}
+
+/** 计算 open 问题卡的倒计时、暂停或熔断展示信息；不计划自动推进且无提示时返回 null */
 export function questionAutoAdvance(
   q: Pick<
     QuestionView,
@@ -1279,6 +1318,7 @@ export function questionAutoAdvance(
   >,
   nowSec: number = Date.now() / 1000,
   heldLocally = false,
+  levelRule?: Pick<AutonomyLevelRule, 'allow_multi_q' | 'allow_blocked'> | null,
 ): QuestionAutoAdvanceView | null {
   if (q.state !== 'open') return null;
   const mode: AutoAdvanceMode = inferQuestionAutoMode(q);
@@ -1300,6 +1340,7 @@ export function questionAutoAdvance(
         : '已暂停本题夜间自动推进，会一直等你回复';
     return {
       kind: 'paused',
+      fused: false,
       mode,
       modeLabel,
       windowLabel,
@@ -1337,6 +1378,7 @@ export function questionAutoAdvance(
       : `剩 ${remainingText} · ${clock} 前没人回按推荐继续`;
     return {
       kind: 'countdown',
+      fused: false,
       mode,
       modeLabel,
       windowLabel,
@@ -1347,7 +1389,7 @@ export function questionAutoAdvance(
       due,
       text,
       boardText,
-      boundary: hasV2Meta ? v2QuestionBoundary(mode, level) : QUESTION_BOUNDARY[mode],
+      boundary: hasV2Meta ? v2QuestionBoundary(mode, level, levelRule) : QUESTION_BOUNDARY[mode],
     };
   }
 
@@ -1355,6 +1397,7 @@ export function questionAutoAdvance(
     const text: string = q.auto_advance_hint.trim();
     return {
       kind: 'paused',
+      fused: isFusedAutoHint(text),
       mode,
       modeLabel,
       windowLabel,

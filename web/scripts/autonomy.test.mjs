@@ -1215,7 +1215,41 @@ test('托管 v2 二期范围覆盖：专项文案修正、候选严格过滤、o
   assert.equal(merged.picked, 1);
   assert.equal(merged.exempt, 205, '截断尾数的 204 条隐藏停托计数在有在途操作时不得塌陷');
 
-  // 5b. 必改 1：raw overrides 滞后、快照条目已更新、无在途操作时，视图直接取快照最新状态（消除 10 秒闪回）
+  // 5b. 场外改动 1 秒内跟上（overrides 领先于滞后 14–46 秒的非热话题快照时，不被冷快照覆写）+ settledBridge 等 overrides 收敛防本页操作闪回
+  const freshRaw = {
+    projects: [],
+    topics: [
+      { id: 't-normal', mode: 'light', project_id: 'p-live', updated_at: MON },
+      { id: 't-cold', mode: 'manual', project_id: '', updated_at: MON + 1 },
+    ],
+    topics_total: 2,
+    picked: 1,
+    exempt: 1,
+  };
+  const staleSnap = {
+    projects: [
+      { key: 'p-live', title: 'Covey 产品与体验', status: '在做', autonomy: 'standard', updated_at: MON - 100 },
+    ],
+    topics: [
+      { key: 't-normal', number: 2251, title: '普通话题', kind: 'topic', project_key: 'p-live', autonomy: 'standard', updated_at: MON - 90 },
+      { key: 't-cold', number: 2258, title: '场外改过的冷话题', kind: 'topic', project_key: null, autonomy: 'inherit', updated_at: MON - 300 },
+    ],
+  };
+  const mergedExternal = S.mergeAutonomyOverrides(freshRaw, [], staleSnap.topics, staleSnap.projects);
+  assert.equal(mergedExternal.projects.length, 0, '场外在 overrides 里已移除的专项不被旧快照复活');
+  assert.deepEqual(
+    mergedExternal.topics.map((x) => [x.id, x.mode, x.title, x.number, x.pending]),
+    [
+      ['t-cold', 'manual', '场外改过的冷话题', 2258, false],
+      ['t-normal', 'light', '普通话题', 2251, false],
+    ],
+    '场外改过的冷话题在快照尚未全量扫到时 1 秒内随 overrides 显示，并照常用快照补齐标题与 T 号',
+  );
+  assert.equal(mergedExternal.picked, 1);
+  assert.equal(mergedExternal.exempt, 1);
+  assert.equal(mergedExternal.topicsTotal, 2);
+
+  // 本页刚操作完、overrides 滞后期间，由 settledBridge（pending: false）托住不闪回，且等 overrides 收敛再收
   const staleRaw = {
     projects: [{ id: 'p-live', name: 'Covey 产品与体验', mode: 'standard', updated_at: MON - 100 }],
     topics: [{ id: 't-normal', mode: 'standard', project_id: 'p-live', updated_at: MON - 90 }],
@@ -1223,27 +1257,105 @@ test('托管 v2 二期范围覆盖：专项文案修正、候选严格过滤、o
     picked: 2,
     exempt: 0,
   };
-  const snapAfterAddAndRemove = {
-    projects: [
-      { key: 'p-live', title: 'Covey 产品与体验', status: '在做', autonomy: 'inherit', updated_at: MON },
-    ],
-    topics: [
-      { key: 't-normal', number: 2251, title: '普通话题', kind: 'topic', project_key: 'p-live', autonomy: 'light', updated_at: MON },
-      { key: 't-new', number: 2258, title: '刚单设的话题', kind: 'topic', project_key: null, autonomy: 'manual', updated_at: MON + 1 },
-    ],
-  };
-  const mergedFresh = S.mergeAutonomyOverrides(staleRaw, [], snapAfterAddAndRemove.topics, snapAfterAddAndRemove.projects);
-  assert.equal(mergedFresh.projects.length, 0, '快照里 p-live 已回 inherit，即使 raw 还是旧 standard 也不闪回');
+  const bridgeEntries = [
+    { kind: 'project', id: 'p-live', mode: 'inherit', createdAt: MON * 1000, pending: false, baseRaw: staleRaw, doneAt: MON * 1000 + 500 },
+    { kind: 'topic', id: 't-normal', mode: 'light', createdAt: MON * 1000 + 10, pending: false, baseRaw: staleRaw, doneAt: MON * 1000 + 510 },
+    { kind: 'topic', id: 't-cold', mode: 'manual', createdAt: MON * 1000 + 20, pending: false, baseRaw: staleRaw, doneAt: MON * 1000 + 520 },
+  ];
+  const bridged = S.mergeAutonomyOverrides(staleRaw, bridgeEntries, staleSnap.topics, staleSnap.projects);
+  assert.equal(bridged.projects.length, 0, '桥接移除的专项在 overrides 刷新前不闪回');
   assert.deepEqual(
-    mergedFresh.topics.map((x) => [x.id, x.mode, x.pending]),
-    [['t-new', 'manual', false], ['t-normal', 'light', false]],
-    '快照新增的 t-new 与改档后的 t-normal 在无在途操作时直接取最新',
+    bridged.topics.map((x) => [x.id, x.mode, x.pending]),
+    [['t-cold', 'manual', false], ['t-normal', 'light', false]],
+    '桥接项保持最新状态且不标同步中',
   );
-  assert.equal(mergedFresh.picked, 1);
-  assert.equal(mergedFresh.exempt, 1);
-  assert.equal(mergedFresh.topicsTotal, 2);
+  // overrides 仍为旧值时，isScopeBridgeSettled 全部保持未收敛；overrides 推新后全部立即收敛
+  for (const entry of bridgeEntries) {
+    assert.equal(S.isScopeBridgeSettled(entry, staleRaw, staleSnap.projects, MON * 1000 + 2000), false);
+    assert.equal(S.isScopeBridgeSettled(entry, freshRaw, staleSnap.projects, MON * 1000 + 2000), true);
+  }
+  // 桥接期间若场外新改动把该话题改到第三种档位，应立即让位而不死守旧桥接值；无关刷新仍停在 prevMode 时继续桥接
+  const normalBridgeWithPrev = { ...bridgeEntries[1], prevMode: 'standard' };
+  const supersededRaw = {
+    ...staleRaw,
+    topics: [{ id: 't-normal', mode: 'trust', project_id: 'p-live', updated_at: MON + 1 }],
+  };
+  const unrelatedRaw = {
+    ...staleRaw,
+    topics: [{ id: 't-normal', mode: 'standard', project_id: 'p-live', updated_at: MON - 90 }],
+  };
+  assert.equal(S.isScopeBridgeSettled(normalBridgeWithPrev, supersededRaw, staleSnap.projects, MON * 1000 + 1200), true);
+  assert.equal(S.isScopeBridgeSettled(normalBridgeWithPrev, unrelatedRaw, staleSnap.projects, MON * 1000 + 1200), false);
+  // 截断态移除不在可见区的隐藏项：旧 raw 引用下不得提前收敛，新 raw 引用到来后立即收敛；超时兜底也收敛
+  const truncOldRaw = {
+    projects: [],
+    topics: [{ id: 't-vis', mode: 'manual', project_id: '', updated_at: MON - 10 }],
+    topics_total: 203,
+    picked: 3,
+    exempt: 200,
+  };
+  const truncNewRaw = {
+    ...truncOldRaw,
+    topics_total: 202,
+    picked: 2,
+  };
+  const hiddenRemoveBridge = {
+    kind: 'topic',
+    id: 't-hidden-201',
+    mode: 'inherit',
+    createdAt: MON * 1000,
+    pending: false,
+    prevMode: 'light',
+    baseRaw: truncOldRaw,
+    doneAt: MON * 1000 + 400,
+  };
+  assert.equal(S.isScopeBridgeSettled(hiddenRemoveBridge, truncOldRaw, [], MON * 1000 + 1000), false);
+  assert.equal(S.isScopeBridgeSettled(hiddenRemoveBridge, truncNewRaw, [], MON * 1000 + 1000), true);
+  assert.equal(
+    S.isScopeBridgeSettled(hiddenRemoveBridge, truncOldRaw, [], MON * 1000 + 400 + S.SCOPE_BRIDGE_MAX_HOLD_MS),
+    true,
+    '超过最大桥接兜底时长后自动释放',
+  );
 
-  // 5c. S2 截断态下隐藏尾数里有勾选项时，无关在途操作不能把 picked 算成 0；移除隐藏项递减 topicsTotal
+  // 5c. 截断态移除可见行头 0.7 秒计数不得偏小（即便快照已被 overlaySnapshot 乐观改成 inherit），隐藏行移除与改档计数同样守恒
+  const truncRawWithTwoVisible = {
+    projects: [],
+    topics: [
+      { id: 't-vis-1', mode: 'manual', project_id: '', updated_at: MON - 10 },
+      { id: 't-vis-2', mode: 'light', project_id: '', updated_at: MON - 20 },
+    ],
+    topics_total: 205,
+    picked: 50,
+    exempt: 155,
+  };
+  const truncRemoveVisible = S.mergeAutonomyOverrides(
+    truncRawWithTwoVisible,
+    [{ kind: 'topic', id: 't-vis-1', mode: 'inherit', createdAt: MON * 1000 }],
+    [
+      // 模拟 pendingOps.overlaySnapshot 已将 t-vis-1 覆写为 inherit
+      { key: 't-vis-1', number: 2251, title: '可见停托话题', kind: 'topic', project_key: null, autonomy: 'inherit', updated_at: MON },
+      { key: 't-vis-2', number: 2252, title: '可见轻度话题', kind: 'topic', project_key: null, autonomy: 'light', updated_at: MON - 20 },
+    ],
+    [],
+  );
+  assert.equal(truncRemoveVisible.topics.length, 1);
+  assert.equal(truncRemoveVisible.topicsTotal, 204, '移除原始可见行仅少 1 条，绝不重复扣减隐藏尾数');
+  assert.equal(truncRemoveVisible.picked, 50);
+  assert.equal(truncRemoveVisible.exempt, 154);
+  assert.equal(truncRemoveVisible.topicsTruncated, true);
+
+  // 截断态下对隐藏区话题改档（提供 prevMode）：从隐藏区迁至可见区，总数严格守恒
+  const truncChangeHidden = S.mergeAutonomyOverrides(
+    truncRawWithTwoVisible,
+    [{ kind: 'topic', id: 't-hidden-201', mode: 'light', prevMode: 'manual', createdAt: MON * 1000 }],
+    [{ key: 't-hidden-201', number: 99, title: '旧话题', kind: 'topic', project_key: null, autonomy: 'light', updated_at: MON }],
+    [],
+  );
+  assert.equal(truncChangeHidden.topics.length, 3);
+  assert.equal(truncChangeHidden.topicsTotal, 205, '隐藏话题改档迁入可见区时总数不虚增');
+  assert.equal(truncChangeHidden.picked, 51);
+  assert.equal(truncChangeHidden.exempt, 154);
+
   const truncView = S.mergeAutonomyOverrides(
     {
       projects: [],
@@ -1335,12 +1447,57 @@ test('托管 v2 二期范围覆盖：专项文案修正、候选严格过滤、o
   const scopePanelSrc = readSrc('cv', 'settings', 'AutonomyScopePanel.tsx');
   assert.match(scopePanelSrc, /modeTouched/u);
   assert.match(scopePanelSrc, /nextPickerModeOnCandidate/u);
+  assert.match(scopePanelSrc, /isScopeBridgeSettled/u);
+  assert.match(scopePanelSrc, /aut-dlg-foot/u);
   const scopeCtlSrc = readSrc('cv', 'AutonomyScopeControl.tsx');
   assert.match(scopeCtlSrc, /clearFeedback/u);
   assert.match(scopeCtlSrc, /openSeqRef/u);
+  assert.match(scopeCtlSrc, /decideScopeOpDelivery/u);
   assert.match(scopeCtlSrc, /toast\.success/u);
+  assert.match(scopeCtlSrc, /toast\.error/u);
   const desktopCssSrc = readSrc('cv', 'desktop-v4.css');
   assert.match(desktopCssSrc, /\.pj-page:not\(\.is-halted\)\s+\.hd\s+\[data-pj-fold="autonomy"\]/u);
+
+  // 5i. 原地托管操作回执投递判定：发件途中关弹层、关后重开或卸载时，失败与超时均改弹 toast，不无声吞错
+  assert.equal(
+    S.decideScopeOpDelivery({ phase: 'done', startedOpen: true, nowOpen: true, startedSeq: 1, nowSeq: 1, mounted: true, hasOnDone: true }),
+    'close_and_toast',
+  );
+  assert.equal(
+    S.decideScopeOpDelivery({ phase: 'done', startedOpen: true, nowOpen: true, startedSeq: 1, nowSeq: 1, mounted: true, hasOnDone: false }),
+    'inline',
+  );
+  assert.equal(
+    S.decideScopeOpDelivery({ phase: 'failed', startedOpen: true, nowOpen: true, startedSeq: 1, nowSeq: 1, mounted: true, hasOnDone: true }),
+    'inline',
+  );
+  assert.equal(
+    S.decideScopeOpDelivery({ phase: 'timeout', startedOpen: true, nowOpen: true, startedSeq: 1, nowSeq: 1, mounted: true, hasOnDone: true }),
+    'inline',
+  );
+  // 发件途中关了弹层（nowOpen: false）：失败、超时与成功一律改走 toast，不写进关闭的弹层
+  for (const phase of ['failed', 'unsent', 'timeout', 'done']) {
+    assert.equal(
+      S.decideScopeOpDelivery({ phase, startedOpen: true, nowOpen: false, startedSeq: 1, nowSeq: 1, mounted: true, hasOnDone: true }),
+      'toast',
+      `发件途中关弹层后 ${phase} 必须弹 toast`,
+    );
+  }
+  // 发件途中关了又重开（nowSeq 递增）：不得串台写入新弹层或误关新弹层，一律改走 toast
+  for (const phase of ['failed', 'unsent', 'timeout', 'done']) {
+    assert.equal(
+      S.decideScopeOpDelivery({ phase, startedOpen: true, nowOpen: true, startedSeq: 1, nowSeq: 2, mounted: true, hasOnDone: true }),
+      'toast',
+      `发件途中重开弹层后 ${phase} 必须弹 toast`,
+    );
+  }
+  // 内联面板发件途中被卸载（mounted: false）：改走 toast
+  for (const phase of ['failed', 'timeout', 'done']) {
+    assert.equal(
+      S.decideScopeOpDelivery({ phase, startedOpen: true, nowOpen: true, startedSeq: 0, nowSeq: 0, mounted: false, hasOnDone: false }),
+      'toast',
+    );
+  }
 
   // 6. pendingOps 与 opTrack 对 topic_autonomy / project_autonomy 的槽位覆盖、乐观叠加、收敛与拉取计划
   const topicReq = { op_id: 'op-ta-1', kind: 'topic_autonomy', topic_key: 't-normal', payload: { mode: 'manual' } };
@@ -1393,4 +1550,130 @@ test('托管 v2 二期范围覆盖：专项文案修正、候选严格过滤、o
   };
   const removed = store.reconcileSnapshot(convergedSnap, MON * 1000 + 500);
   assert.deepEqual(removed.sort(), ['op-pa-1', 'op-ta-1']);
+});
+
+test('托管 v2 三期对齐：题型细控文案、动态放行边界、无倒计时熔断提示渲染与手机端弹窗 44px 触控高度', async () => {
+  const A = await import(resolve(SRC, 'cv/autonomy.ts'));
+  const DAY = Date.parse('2026-12-14T14:00:00+08:00') / 1000;
+
+  // 1. 各档放行范围描述与细控开关严格同步，避免与已开细控自相矛盾
+  assert.equal(A.describeLevelAllowedTypes('light', { allow_multi_q: true, allow_blocked: true }), '仅单题常规低风险单选');
+  assert.equal(A.describeLevelAllowedTypes('standard', { allow_multi_q: false, allow_blocked: false }), '仅单题常规低风险单选');
+  assert.match(
+    A.describeLevelAllowedTypes('standard', { allow_multi_q: true, allow_blocked: false }),
+    /2–4 题均为常规单选的多题卡/u,
+  );
+  assert.match(
+    A.describeLevelAllowedTypes('standard', { allow_multi_q: false, allow_blocked: true }),
+    /卡住求助（仅限单题卡）/u,
+  );
+  const trustAll = A.describeLevelAllowedTypes('trust', { allow_multi_q: true, allow_blocked: true });
+  assert.match(trustAll, /2–4 题均为常规单选的多题卡/u);
+  assert.match(trustAll, /仅限单题卡/u);
+  assert.equal(
+    A.describeLevelAllowedTypes('trust', { allow_multi_q: false, allow_blocked: false }),
+    '仅单题常规低风险单选',
+    '信任档关闭两枚细控开关后不得再声称放行多题或卡住题',
+  );
+
+  // 2. 倒计时卡的 boundary 结合当前档位规则动态生成，不与细控开关矛盾
+  const stdCountdownQ = {
+    state: 'open',
+    auto_advance_at: DAY + 600,
+    auto_advance_mode: 'night',
+    auto_advance_level: 'standard',
+    auto_advance_label: '夜间',
+    auto_advance_hint: '夜间自动推进：14:10 前没人回，就按推荐项继续',
+    auto_advance_holdable: true,
+  };
+  const stdMultiInfo = A.questionAutoAdvance(stdCountdownQ, DAY, false, { allow_multi_q: true, allow_blocked: false });
+  assert.equal(stdMultiInfo?.kind, 'countdown');
+  assert.equal(stdMultiInfo?.fused, false);
+  assert.match(stdMultiInfo?.boundary ?? '', /2–4 题均为常规单选的多题卡/u);
+  assert.doesNotMatch(stdMultiInfo?.boundary ?? '', /卡住求助/u);
+
+  const trustNarrowQ = {
+    ...stdCountdownQ,
+    auto_advance_mode: 'busy',
+    auto_advance_level: 'trust',
+    auto_advance_label: '忙碌托管',
+  };
+  const trustNarrowInfo = A.questionAutoAdvance(trustNarrowQ, DAY, false, { allow_multi_q: false, allow_blocked: false });
+  assert.match(trustNarrowInfo?.boundary ?? '', /仅单题常规低风险单选/u);
+  assert.doesNotMatch(trustNarrowInfo?.boundary ?? '', /多题卡|卡住求助/u);
+
+  // 3. 无倒计时仅带熔断提示 auto_advance_hint：正常展示原因、标为 fused 且 kind='paused'（绝不出倒计时与「先等我」）
+  const capFusedHints = [
+    '这段夜间已自动推进 2 次，停下来等你把关',
+    '这次忙碌托管已自动推进 5 次，停下来等你把关',
+    '已连续自动推进 4 小时，停下来等你把关',
+  ];
+  for (const hint of capFusedHints) {
+    assert.equal(A.isFusedAutoHint(hint), true, `应识别熔断提示：${hint}`);
+    const view = A.questionAutoAdvance({ state: 'open', auto_advance_hint: hint }, DAY, false);
+    assert.ok(view, `熔断提示应渲染提示条：${hint}`);
+    assert.equal(view.kind, 'paused', '熔断无倒计时卡保持 kind=paused，确保 Board 与 Question 均不出「先等我」');
+    assert.equal(view.fused, true);
+    assert.equal(view.text, hint);
+    assert.equal(view.boardText, hint);
+    assert.equal(view.remainingText, '');
+    assert.equal(view.clock, '');
+  }
+  const heldHint = '已暂停本题自动推进，会一直等你回复';
+  assert.equal(A.isFusedAutoHint(heldHint), false);
+  const heldView = A.questionAutoAdvance({ state: 'open', auto_advance_hint: heldHint }, DAY, false);
+  assert.equal(heldView?.kind, 'paused');
+  assert.equal(heldView?.fused, false);
+
+  // 4. 源码守卫：三期文案精确、放行边界动态同步、熔断态不出「先等我」、手机端弹窗底部按钮 >= 44px 且桌面不变
+  const autonomyTab = readSrc('cv', 'settings', 'AutonomyTab.tsx');
+  const dialogs = readSrc('cv', 'settings', 'AutonomyDialogs.tsx');
+  const boundaryPop = readSrc('cv', 'settings', 'AutonomyBoundaryPopover.tsx');
+  const capsule = readSrc('cv', 'AutonomyCapsule.tsx');
+  const question = readSrc('cv', 'Question.tsx');
+  const autonomyTabCss = readSrc('cv', 'autonomy-tab.css');
+
+  assert.match(autonomyTab, /2–4 题均为常规单选/u);
+  assert.match(autonomyTab, /仅限单题卡/u);
+  assert.match(autonomyTab, /describeLevelAllowedTypes/u);
+  assert.match(dialogs, /describeLevelAllowedTypes/u);
+  assert.match(boundaryPop, /describeLevelAllowedTypes/u);
+  assert.match(boundaryPop, /autonomy-boundary-live-rules/u);
+  assert.doesNotMatch(capsule, /标准档：推常规卡与多题常规卡/u, '看板胶囊不得把标准档写死成默认放行多题卡');
+  assert.match(capsule, /describeLevelAllowedTypes/u);
+  assert.match(question, /auto\.fused \? '已熔断'/u);
+  assert.match(question, /data-kind=\{auto\.fused \? 'fused' : auto\.kind\}/u);
+  assert.match(question, /auto\.kind === 'countdown' && question\.auto_advance_holdable/u);
+
+  const cssRoot = postcss.parse(autonomyTabCss);
+  let phoneHitInCvM = false;
+  let phoneHitInMedia = false;
+  let desktopFootHeightTouched = false;
+  cssRoot.walkAtRules('layer', (layerRule) => {
+    if (layerRule.params.trim() === 'ui') {
+      layerRule.walkRules((r) => {
+        if (/\.aut-dlg-foot\b.*button/u.test(r.selector)) {
+          r.walkDecls(/^(?:min-)?height$/u, () => { desktopFootHeightTouched = true; });
+        }
+      });
+    }
+    if (layerRule.params.trim() === 'phone') {
+      layerRule.walkRules((r) => {
+        if (/\.cv\.m\s+\.aut-dlg-foot\s+button/u.test(r.selector)) {
+          r.walkDecls('min-height', (d) => { if (d.value.trim() === 'var(--hit)') phoneHitInCvM = true; });
+        }
+      });
+      layerRule.walkAtRules('media', (mediaRule) => {
+        if (!/max-width:\s*767px/u.test(mediaRule.params)) return;
+        mediaRule.walkRules((r) => {
+          if (/\.cv\s+\.aut-dlg-foot\s+button/u.test(r.selector)) {
+            r.walkDecls('min-height', (d) => { if (d.value.trim() === 'var(--hit)') phoneHitInMedia = true; });
+          }
+        });
+      });
+    }
+  });
+  assert.equal(phoneHitInCvM, true, '@layer phone .cv.m 下弹窗底部按钮须设 min-height: var(--hit)');
+  assert.equal(phoneHitInMedia, true, '@layer phone 767px 媒体查询下弹窗底部按钮须设 min-height: var(--hit)');
+  assert.equal(desktopFootHeightTouched, false, '桌面端 @layer ui 不得改高弹窗底部按钮');
 });

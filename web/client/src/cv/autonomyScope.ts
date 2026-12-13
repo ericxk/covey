@@ -366,8 +366,71 @@ export interface PendingScopeChange {
   id: string;
   mode: AutonomyOverrideMode;
   createdAt: number;
-  /** 是否仍在途同步（仅真正在途的 pendingOps 展示「同步中…」，1 帧提交桥接不标同步中） */
+  /** 是否仍在途同步（仅真正在途的 pendingOps 展示「同步中…」，已落盘等待 overrides 收敛的桥接项不标同步中） */
   pending?: boolean;
+  /** 发件前该对象的原始模式（供截断态隐藏区改档/移除时精确守恒计数） */
+  prevMode?: AutonomyOverrideMode;
+}
+
+/** 已发件的操作在等待 config.autonomy_v2.overrides 刷新期间的桥接项 */
+export interface SettledScopeBridgeEntry extends PendingScopeChange {
+  /** 发起或接入桥接当时的 raw overrides 引用，用于识别后端是否推送了新版 overrides */
+  baseRaw: AutonomyOverrides | undefined;
+  /** 收到 done 回执的毫秒时间戳（0 表示仍在等待发件回执） */
+  doneAt: number;
+}
+
+/** 桥接项兜底最大驻留时长（防极端情况下设置未重推造成条目长期滞留） */
+export const SCOPE_BRIDGE_MAX_HOLD_MS = 20000;
+
+/** 判断托管范围桥接项是否已在最新 overrides 中收敛，可安全撤除 */
+export function isScopeBridgeSettled(
+  entry: SettledScopeBridgeEntry,
+  raw: AutonomyOverrides | undefined,
+  projects: readonly SnapshotProject[],
+  nowMs: number = Date.now(),
+): boolean {
+  if (entry.doneAt <= 0) return false;
+  if (nowMs - entry.doneAt >= SCOPE_BRIDGE_MAX_HOLD_MS) return true;
+  const rawChanged: boolean = raw !== entry.baseRaw;
+  if (entry.kind === 'project') {
+    const snapProj = projects.find((x) => x.key === entry.id);
+    if (snapProj && selectProjectStatus(snapProj).cancelled) return true;
+    const rawMode: AutonomyOverrideMode = (raw?.projects ?? []).find((x) => x.id === entry.id)?.mode ?? 'inherit';
+    if (rawMode === entry.mode) return true;
+    return rawChanged && entry.prevMode !== undefined && rawMode !== entry.prevMode;
+  }
+  const rawTopics = raw?.topics ?? [];
+  const rawMode: AutonomyOverrideMode = rawTopics.find((x) => x.id === entry.id)?.mode ?? 'inherit';
+  if (entry.mode === 'inherit') {
+    const wasVisibleInBase: boolean = (entry.baseRaw?.topics ?? []).some((x) => x.id === entry.id && x.mode !== 'inherit');
+    if (rawMode === 'inherit') return wasVisibleInBase || rawChanged;
+    return rawChanged && entry.prevMode !== undefined && rawMode !== entry.prevMode;
+  }
+  if (rawMode === entry.mode) return true;
+  return rawChanged && entry.prevMode !== undefined && rawMode !== entry.prevMode;
+}
+
+export type ScopeOpDelivery = 'close_and_toast' | 'toast' | 'inline';
+
+/** 决定原地托管操作返回后的回执投递方式：按当下开关态、打开序号与挂载状态判定，避免发件途中关弹层或重开后失败无声 */
+export function decideScopeOpDelivery(opts: {
+  phase: 'done' | 'timeout' | 'failed' | 'unsent';
+  startedOpen: boolean;
+  nowOpen: boolean;
+  startedSeq: number;
+  nowSeq: number;
+  mounted: boolean;
+  hasOnDone: boolean;
+}): ScopeOpDelivery {
+  const stillSameOpen: boolean =
+    opts.mounted && opts.startedOpen && opts.nowOpen && opts.nowSeq === opts.startedSeq;
+  if (opts.phase === 'done') {
+    if (stillSameOpen && opts.hasOnDone) return 'close_and_toast';
+    if (!stillSameOpen) return 'toast';
+    return 'inline';
+  }
+  return stillSameOpen ? 'inline' : 'toast';
 }
 
 export interface OverrideProjectRow {
@@ -441,15 +504,16 @@ function resolveEffectiveTopicProject(
   return { projectId: fallbackPid, projectName: snapProj?.title ?? '' };
 }
 
-/** 合并后端 config.autonomy_v2.overrides、快照实时条目与未决乐观变更：
- *  - 快照条目随发件回执即时推送（~0.5s），overrides 随设置重建（~10s），合并时快照中的 autonomy 优先于旧 overrides；
- *  - overrides 负责补齐不在近期快照中的历史条目与截断尾数，避免 10 秒闪回与超 200 条截断时的计数塌陷。 */
+/** 合并后端 config.autonomy_v2.overrides 与未决/桥接变更：
+ *  - 以 overrides 为基线真源，快照仅用于补齐展示元数据（标题、T 号、专项名）与过滤已取消专项，
+ *    避免非热话题全量快照滞后期间压住场外改动（overrides 1 秒内到位）或破坏超限截断计数；
+ *  - 未决变更与已落盘等待 overrides 收敛的桥接项统一经 pending 叠加，并按原始 overrides 可见行判定隐藏区扣减，
+ *    既防本页操作闪回，又保证截断态移除可见行与隐藏行时计数严格守恒。 */
 export function mergeAutonomyOverrides(
   raw: AutonomyOverrides | undefined,
   pending: readonly PendingScopeChange[],
   topics: readonly SnapshotTopic[],
   projects: readonly SnapshotProject[],
-  recentTopicIds?: ReadonlySet<string>,
 ): ResolvedOverridesView {
   const projByKey = new Map<string, SnapshotProject>();
   for (const p of projects) projByKey.set(p.key, p);
@@ -477,9 +541,11 @@ export function mergeAutonomyOverrides(
   }
 
   const topicMap = new Map<string, OverrideTopicRow>();
+  const rawVisibleTopicIds = new Set<string>();
   const rawTopics = raw?.topics ?? [];
   for (const row of rawTopics) {
     if (!row?.id || row.mode === 'inherit') continue;
+    rawVisibleTopicIds.add(row.id);
     const snapTopic = topicByKey.get(row.id);
     const { projectId, projectName } = resolveEffectiveTopicProject(snapTopic, row.project_id, projByKey, true);
     topicMap.set(row.id, {
@@ -507,50 +573,15 @@ export function mergeAutonomyOverrides(
     ? Math.max(0, raw.exempt - rawVisibleExempt)
     : 0;
 
-  // 快照实时条目优先于可能滞后的 overrides（解决操作办成后等待设置重建期间的 10 秒闪回）
-  for (const p of projects) {
-    if (selectProjectStatus(p).cancelled) {
-      projMap.delete(p.key);
-      continue;
-    }
-    if (!isAutonomyOverrideMode(p.autonomy)) continue;
-    if (p.autonomy === 'inherit') {
-      projMap.delete(p.key);
-      continue;
-    }
-    const prev = projMap.get(p.key);
-    projMap.set(p.key, {
-      id: p.key,
-      name: (p.title || prev?.name || '').trim() || `专项 ${p.key.slice(0, 8)}`,
-      mode: p.autonomy,
-      updatedAt: prev?.mode === p.autonomy ? prev.updatedAt : (p.updated_at || prev?.updatedAt || null),
-      pending: false,
-      inSnapshot: true,
-    });
-  }
-
-  for (const t of topics) {
-    if (!isEligibleAutonomyTopic(t) || !isAutonomyOverrideMode(t.autonomy)) continue;
-    if (t.autonomy === 'inherit') {
-      topicMap.delete(t.key);
-      continue;
-    }
-    const prev = topicMap.get(t.key);
-    // 当 overrides 处于超限截断态时，仅更新已在列的话题或本次刚操作的话题，避免冲破后端展示上限并重复计入截断尾数
-    if (!prev && rawTruncated && !recentTopicIds?.has(t.key)) continue;
-    const { projectId, projectName } = resolveEffectiveTopicProject(t, prev?.projectId, projByKey, Boolean(prev));
-    topicMap.set(t.key, {
-      id: t.key,
-      number: t.number ?? prev?.number ?? null,
-      title: (t.title || prev?.title || '').trim() || `话题 ${t.key.slice(0, 8)}`,
-      mode: t.autonomy,
-      projectId,
-      projectName,
-      updatedAt: prev?.mode === t.autonomy ? prev.updatedAt : (t.updated_at || prev?.updatedAt || null),
-      pending: false,
-      inSnapshot: true,
-    });
-  }
+  const deductedHiddenTopics = new Set<string>();
+  const addedInPending = new Set<string>();
+  const deductHidden = (id: string, prevMode: AutonomyOverrideMode | undefined): void => {
+    if (!rawTruncated || rawVisibleTopicIds.has(id) || deductedHiddenTopics.has(id) || hiddenTopicsCount <= 0) return;
+    hiddenTopicsCount -= 1;
+    deductedHiddenTopics.add(id);
+    if (prevMode && isPickedMode(prevMode) && hiddenPicked > 0) hiddenPicked -= 1;
+    else if (prevMode === 'manual' && hiddenExempt > 0) hiddenExempt -= 1;
+  };
 
   const sortedPending = [...pending].sort((a, b) => a.createdAt - b.createdAt);
   for (const ch of sortedPending) {
@@ -570,16 +601,21 @@ export function mergeAutonomyOverrides(
         });
       }
     } else if (ch.mode === 'inherit') {
-      const removedVisible: boolean = topicMap.delete(ch.id);
-      if (!removedVisible && hiddenTopicsCount > 0) {
-        hiddenTopicsCount -= 1;
-        const prevSnapMode = topicByKey.get(ch.id)?.autonomy;
-        if (prevSnapMode && isPickedMode(prevSnapMode) && hiddenPicked > 0) hiddenPicked -= 1;
-        else if (prevSnapMode === 'manual' && hiddenExempt > 0) hiddenExempt -= 1;
+      topicMap.delete(ch.id);
+      // 按原始 overrides 可见行判断原本是否在隐藏区，不看 topicMap.delete 返回值
+      if (!rawVisibleTopicIds.has(ch.id) && !addedInPending.has(ch.id)) {
+        deductHidden(ch.id, ch.prevMode ?? topicByKey.get(ch.id)?.autonomy);
       }
     } else {
       const prev = topicMap.get(ch.id);
       const snapTopic = topicByKey.get(ch.id);
+      if (!rawVisibleTopicIds.has(ch.id)) {
+        if (ch.prevMode && ch.prevMode !== 'inherit') {
+          deductHidden(ch.id, ch.prevMode);
+        } else {
+          addedInPending.add(ch.id);
+        }
+      }
       const { projectId, projectName } = resolveEffectiveTopicProject(snapTopic, prev?.projectId, projByKey, Boolean(prev));
       topicMap.set(ch.id, {
         id: ch.id,

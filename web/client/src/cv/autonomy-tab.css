@@ -2362,6 +2362,11 @@
     justify-content: flex-end;
   }
 
+  .cv.m .aut-dlg-foot button,
+  .cv.m .aut-dlg-foot-r > button {
+    min-height: var(--hit);
+  }
+
   @media (max-width: 767px) {
     .cv .aut-strip-row {
       flex-direction: column;
@@ -2431,6 +2436,11 @@
       flex-wrap: nowrap;
       align-items: stretch;
       gap: var(--sp-2);
+    }
+
+    .cv .aut-dlg-foot button,
+    .cv .aut-dlg-foot-r > button {
+      min-height: var(--hit);
     }
   }
 }

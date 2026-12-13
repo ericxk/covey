@@ -630,6 +630,11 @@
     background: var(--ui-inset);
   }
 
+  .cv .q-auto-bar.is-fused {
+    border-color: color-mix(in srgb, var(--ui-warn) 38%, var(--ui-line));
+    background: color-mix(in srgb, var(--ui-warn-tint) 52%, var(--ui-inset));
+  }
+
   .cv .q-auto-top {
     display: flex;
     align-items: center;
@@ -658,6 +663,11 @@
   .cv .q-auto-tag.is-night {
     background: var(--ui-brand-tint);
     color: var(--ui-brand-ink);
+  }
+
+  .cv .q-auto-tag.is-fused {
+    background: var(--ui-warn-tint);
+    color: var(--ui-warn-ink);
   }
 
   .cv .q-auto-lvl-tag {

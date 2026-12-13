@@ -34,6 +34,7 @@ import {
   autonomyTempLevelPayload,
   autonomyTempStartPayload,
   busyProgressPercent,
+  describeLevelAllowedTypes,
   resolveAutonomyState,
   validateWaitMinutes,
   waitRemindPayload,
@@ -477,9 +478,7 @@ const AutonomyV2Paper: React.FC<{
   const tempProgressPct: number = v2.tempActive ? busyProgressPercent(v2.tempLeftSec, v2.tempTotalSec) : 0;
 
   const defaultRule = v2.levels[v2.defaultLevel];
-  const defaultLevelDesc: string = v2.defaultLevel === 'light'
-    ? `只推单题纯常规确认，等 ${defaultRule.wait_minutes} 分钟后继续，单话题每窗最多 ${defaultRule.max_per_topic} 次`
-    : `常规低风险单选，等 ${defaultRule.wait_minutes} 分钟后按推荐继续，单话题每窗最多 ${defaultRule.max_per_topic} 次`;
+  const defaultLevelDesc: string = `${describeLevelAllowedTypes(v2.defaultLevel, defaultRule)}，等 ${defaultRule.wait_minutes} 分钟后按推荐继续，单话题每窗最多 ${defaultRule.max_per_topic} 次`;
 
   const defaultLevelItems: SegmentedItem<string>[] = useMemo(
     () => [
@@ -861,7 +860,7 @@ const AutonomyV2Paper: React.FC<{
                     <div className="aut-row-l">
                       <div className="aut-row-t">信任档 · 单话题连续托管时长熔断</div>
                       <div className="aut-row-d">
-                        自上次亲自答卡起，连续自动推进满 {editRule.max_hours ?? 4} 小时自动熔断（可设 {hoursRange[0]}–{hoursRange[1]} 小时）
+                        自上次亲自回卡起，连续自动推进满 {editRule.max_hours ?? 4} 小时自动熔断停下等你把关（可设 {hoursRange[0]}–{hoursRange[1]} 小时）
                       </div>
                     </div>
                     <div className="aut-rule-ctl">
@@ -904,9 +903,11 @@ const AutonomyV2Paper: React.FC<{
 
                 <div className="aut-fine-row has-sw">
                   <div className="aut-row-l">
-                    <div className="aut-row-t">多题常规卡（2–4 道非高危单选且均有唯一推荐）</div>
+                    <div className="aut-row-t">多题常规卡（2–4 题均为常规单选且各有唯一推荐）</div>
                     <div className="aut-row-d">
-                      {editLevel === 'light' ? '轻度档仅推单题，不可开启' : '全部子题都非高危、不改目标与范围时才放行'}
+                      {editLevel === 'light'
+                        ? '轻度档仅放行单题常规单选，不可开启'
+                        : '2–4 题全部为非高危常规单选（不含卡住题）且各有唯一推荐时才整卡放行'}
                     </div>
                   </div>
                   {editLevel === 'light' ? (
@@ -926,9 +927,11 @@ const AutonomyV2Paper: React.FC<{
 
                 <div className="aut-fine-row has-sw">
                   <div className="aut-row-l">
-                    <div className="aut-row-t">卡住求助但有安全退路</div>
+                    <div className="aut-row-t">卡住求助但有安全退路（仅限单题卡）</div>
                     <div className="aut-row-d">
-                      {editLevel === 'light' ? '轻度档不处理卡点题，不可开启' : '仅放行带无副作用退路推荐、且通过全部高危复检的题'}
+                      {editLevel === 'light'
+                        ? '轻度档不处理卡住题，不可开启'
+                        : '仅限单独一张卡的卡住题，须带无副作用退路唯一推荐且通过全部高危与禁区复检；混在多题卡里不放行'}
                     </div>
                   </div>
                   {editLevel === 'light' ? (
@@ -937,7 +940,7 @@ const AutonomyV2Paper: React.FC<{
                     <Switch
                       checked={editRule.allow_blocked}
                       disabled={!editable || ruleSaving}
-                      aria-label={`${LEVEL_LABEL[editLevel]}档放行卡点安全退路`}
+                      aria-label={`${LEVEL_LABEL[editLevel]}档放行单题卡住求助安全退路`}
                       data-testid="autonomy-rule-blocked-switch"
                       onCheckedChange={(next: boolean) => {
                         void ops.run('autonomy_level_rule', autonomyLevelRulePayload(editLevel, { allow_blocked: next }));

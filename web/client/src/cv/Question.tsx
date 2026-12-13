@@ -3,9 +3,9 @@ import { Link } from 'react-router-dom';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, FileText, Paperclip, Plus } from 'lucide-react';
 import { toast } from 'sonner';
 import { GlideMenu, Odometer, SlideSwap } from '@/components/ui/motion';
-import { UPLOAD_MAX_FILES, type OutboxView, type QuestionItem, type QuestionOption, type QuestionView } from '@shared/api.interface';
+import { UPLOAD_MAX_FILES, type OutboxView, type QuestionItem, type QuestionOption, type QuestionView, type SettingsConfigPage, type SettingsError } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { newOpId } from '@client/src/hooks/use-workbench';
+import { newOpId, useSettings } from '@client/src/hooks/use-workbench';
 import { isOverlayPhase, type PendingOp } from '@client/src/data/pendingOps';
 import { useSendOutbox, useTopicOverlayOps, useTrackedOp } from './sendOp';
 import { errorText, shortWhen } from './format';
@@ -458,13 +458,22 @@ export const QuestionPanel: React.FC<{
       setStepState({ token: activeToken, index: firstMissing, showAll: false });
     }
   }, [form.nudged, form, question, showAll, stepIdx, activeToken]);
+  const settingsQ = useSettings();
+  const rawSettingsCfg = settingsQ.data?.data?.config;
+  const settingsCfg: SettingsConfigPage | null =
+    rawSettingsCfg && typeof rawSettingsCfg === 'object' && typeof (rawSettingsCfg as SettingsError).error !== 'string'
+      ? (rawSettingsCfg as SettingsConfigPage)
+      : null;
   if (!question) return null;
   if (question.state !== 'open') {
     if (isAutoSettledQuestion(question)) return <AutoSettledPanel question={question} />;
     return <AsidePanel form={form} />;
   }
   const heldHere: boolean = heldToken === question.token;
-  const auto = questionAutoAdvance(question, now, heldHere);
+  const autoLevelRule = question.auto_advance_level
+    ? settingsCfg?.autonomy_v2?.levels?.[question.auto_advance_level]
+    : undefined;
+  const auto = questionAutoAdvance(question, now, heldHere, autoLevelRule);
   const locked: boolean = form.locked || readonly;
   const media: AnswerMedia | undefined = attachEnabled && (att.files.length > 0 || att.reuseImages.length > 0)
     ? { files: att.files, reuseImages: att.reuseImages }
@@ -933,13 +942,14 @@ export const QuestionPanel: React.FC<{
       ) : null}
       {auto ? (
         <div
-          className={`q-auto-bar is-structured ${auto.kind === 'paused' ? 'is-paused' : `is-${auto.mode}`}`}
+          className={`q-auto-bar is-structured ${auto.fused ? 'is-fused' : auto.kind === 'paused' ? 'is-paused' : `is-${auto.mode}`}`}
           data-testid="question-auto-advance-bar"
           data-mode={auto.mode}
+          data-kind={auto.fused ? 'fused' : auto.kind}
         >
           <div className="q-auto-top">
-            <span className={`q-auto-tag short${auto.kind === 'paused' ? '' : ` is-${auto.mode}`}`}>
-              {auto.kind === 'paused' ? '已暂停' : auto.windowLabel}
+            <span className={`q-auto-tag short${auto.fused ? ' is-fused' : auto.kind === 'paused' ? '' : ` is-${auto.mode}`}`}>
+              {auto.fused ? '已熔断' : auto.kind === 'paused' ? '已暂停' : auto.windowLabel}
             </span>
             {auto.kind !== 'paused' && auto.levelLabel ? (
               <span className={`q-auto-lvl-tag short is-${auto.level ?? 'standard'}`} data-testid="question-auto-level">

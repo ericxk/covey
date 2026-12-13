@@ -19,6 +19,7 @@ import {
   TEMP_MINUTES_MAX,
   TEMP_MINUTES_MIN,
   WEEKDAY_SHORT,
+  describeLevelAllowedTypes,
   parseClockMinutes,
   validateOptionalLabel,
   validateScheduleDraft,
@@ -178,8 +179,8 @@ const TrustConfirmBody: React.FC<{ trustRule: AutonomyLevelRule }> = ({ trustRul
         </span>
       </div>
       <ul className="aut-trust-list">
-        <li>放行范围：常规低风险单选{trustRule.allow_multi_q ? '、多题常规卡' : ''}{trustRule.allow_blocked ? '与有安全退路的卡点题' : ''}。</li>
-        <li>始终硬停：部署、删除、花钱、对外发送、占机器，你明说要自己定的题，以及合入主干、推远端、跨设备命令。</li>
+        <li>放行范围：{describeLevelAllowedTypes('trust', trustRule)}。</li>
+        <li>始终硬停：部署、删除、花钱、对外发送、占机器，你明说要自己定的题，以及合入主干、推远端、批量换配置、跨设备命令。</li>
         <li>随时反悔：自动推进不算你本人授权也不写进长期决定，可随时全部暂停、停下来或改选。</li>
       </ul>
     </div>
@@ -203,7 +204,7 @@ export const TrustConfirmDialog: React.FC<{
       data-testid="autonomy-trust-confirm-dialog"
     >
       <TrustConfirmBody trustRule={trustRule} />
-      <DialogFooter>
+      <DialogFooter className="aut-dlg-foot">
         <Button type="button" variant="secondary" disabled={busy} data-testid="autonomy-trust-cancel" onClick={onCancel}>
           取消
         </Button>
@@ -311,7 +312,7 @@ export const TempWindowDialog: React.FC<{
         {pendingTrustReq ? (
           <>
             <TrustConfirmBody trustRule={trustRule} />
-            <DialogFooter>
+            <DialogFooter className="aut-dlg-foot">
               <Button type="button" variant="secondary" disabled={busy} data-testid="autonomy-trust-cancel" onClick={() => setPendingTrustReq(null)}>
                 返回修改
               </Button>
@@ -420,7 +421,7 @@ export const TempWindowDialog: React.FC<{
 
               {err ? <div className="aut-field-err" role="alert" data-testid="autonomy-temp-err">{err}</div> : null}
             </div>
-            <DialogFooter>
+            <DialogFooter className="aut-dlg-foot">
               <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>
                 取消
               </Button>
@@ -654,7 +655,7 @@ export const ScheduleEditorDialog: React.FC<{
                 </button>
               ))}
             </div>
-            <div className="aut-dlg-hint">周期时段只支持轻度或标准，不会高于全局默认档；信任档仅在临时窗里单开。</div>
+            <div className="aut-dlg-hint">周期时段只支持轻度或标准，不会高于全局默认档；信任档仅在临时窗或单项单设里开启。</div>
           </div>
 
           <div className="aut-dlg-field">
@@ -692,7 +693,7 @@ export const ScheduleEditorDialog: React.FC<{
 
           {err ? <div className="aut-field-err" role="alert" data-testid="autonomy-sched-err">{err}</div> : null}
         </div>
-        <DialogFooter className={editing && onDelete ? 'aut-dlg-foot-split' : undefined}>
+        <DialogFooter className={editing && onDelete ? 'aut-dlg-foot aut-dlg-foot-split' : 'aut-dlg-foot'}>
           {editing && onDelete ? (
             confirmDelete ? (
               <div className="aut-dlg-del-confirm" data-testid="autonomy-sched-del-confirm">

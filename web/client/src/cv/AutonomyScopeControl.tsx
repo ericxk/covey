@@ -2,7 +2,7 @@
  *  - 读取条目上的 autonomy 与 effective_autonomy，在普通私聊话题和活跃专项上展示克制入口；
  *  - 点开可看生效档位、继承来源并一键停托、改档或改回跟随全局/专项，设信任档走已有 TrustConfirmDialog 二次确认；
  *  - 桌面端挂 Popover（窄屏自动随页头折叠进 ⋯ 菜单子视图），手机端提供 >= 44px 触控热区与底部 Sheet。 */
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronRight, Shield, ShieldCheck, ShieldOff } from 'lucide-react';
@@ -22,10 +22,11 @@ import { newOpId, useSettings, useWebOps } from '@client/src/hooks/use-workbench
 import { Sheet } from './m/Sheet';
 import { AWAITING_CONFIRM_WORD, opWords, plainReceipt } from './opWords';
 import { sendOp, type OpResult } from './sendOp';
-import { LEVEL_LABEL, resolveAutonomyState, type AutonomyV2State } from './autonomy';
+import { LEVEL_LABEL, describeLevelAllowedTypes, resolveAutonomyState, type AutonomyV2State } from './autonomy';
 import {
   canProjectAutonomy,
   canTopicAutonomy,
+  decideScopeOpDelivery,
   isActiveAutonomyProject,
   isEligibleAutonomyTopic,
   projectAutonomyPayload,
@@ -88,6 +89,13 @@ export function useScopeAutonomyAction(opts: {
   const [busy, setBusy] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<FeedbackState | null>(null);
   const [confirmTrustOpen, setConfirmTrustOpen] = useState<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const clearFeedback = useCallback((): void => setFeedback(null), []);
 
   const commit = useCallback(
@@ -111,18 +119,27 @@ export function useScopeAutonomyAction(opts: {
             payload: topicAutonomyPayload(mode, confirm) as unknown as Record<string, unknown>,
           };
       const r: OpResult = await sendOp(body, qc);
-      setBusy(false);
-      const sameOpenSession: boolean = startedOpen && (!opts.openSeqRef || opts.openSeqRef.current === startedSeq);
+      const mounted: boolean = mountedRef.current;
+      if (mounted) setBusy(false);
+      const delivery = decideScopeOpDelivery({
+        phase: r.phase,
+        startedOpen,
+        nowOpen: opts.openRef ? opts.openRef.current : true,
+        startedSeq,
+        nowSeq: opts.openSeqRef?.current ?? 0,
+        mounted,
+        hasOnDone: Boolean(opts.onDone),
+      });
       if (r.phase === 'done') {
         const msg: string = plainReceipt(r.message) || '已保存';
-        if (sameOpenSession && opts.onDone) {
+        if (delivery === 'close_and_toast') {
           setFeedback(null);
-          opts.onDone();
+          opts.onDone?.();
           toast.success(msg);
           return;
         }
-        if (!sameOpenSession) {
-          setFeedback(null);
+        if (delivery === 'toast') {
+          if (mounted) setFeedback(null);
           toast.success(msg);
           return;
         }
@@ -131,12 +148,12 @@ export function useScopeAutonomyAction(opts: {
       }
       if (r.phase === 'timeout') {
         const line = `${AWAITING_CONFIRM_WORD}：${opWords('timeout')}`;
-        if (!startedOpen) toast(line);
+        if (delivery === 'toast') toast(line);
         else setFeedback({ tone: 'warn', text: line });
         return;
       }
       const errLine: string = opWords(r.phase, r.message);
-      if (!startedOpen) toast.error(errLine);
+      if (delivery === 'toast') toast.error(errLine);
       else setFeedback({ tone: 'err', text: errLine });
     },
     [busy, opts, qc],
@@ -179,11 +196,12 @@ export function useScopeAutonomyAction(opts: {
 export const ScopeAutonomyPanelBody: React.FC<{
   kind: 'topic' | 'project';
   view: ResolvedScopeAutonomy;
+  levels?: AutonomyV2State['levels'] | null;
   busy: boolean;
   feedback: FeedbackState | null;
   onPick: (mode: AutonomyOverrideMode) => void;
   onNavigateSettings?: () => void;
-}> = ({ kind, view, busy, feedback, onPick, onNavigateSettings }) => {
+}> = ({ kind, view, levels, busy, feedback, onPick, onNavigateSettings }) => {
   const options: readonly {
     mode: AutonomyOverrideMode;
     label: string;
@@ -204,17 +222,17 @@ export const ScopeAutonomyPanelBody: React.FC<{
     {
       mode: 'light',
       label: '轻度托管',
-      desc: '只推单题纯常规确认，每窗最多 1 次',
+      desc: `${describeLevelAllowedTypes('light')}，每窗最多 1 次`,
     },
     {
       mode: 'standard',
       label: '标准托管',
-      desc: '常规低风险单选按推荐项继续',
+      desc: `${describeLevelAllowedTypes('standard', levels?.standard)}按推荐项继续`,
     },
     {
       mode: 'trust',
       label: '信任托管',
-      desc: '放行多题常规卡与安全退路，需二次确认',
+      desc: `${describeLevelAllowedTypes('trust', levels?.trust)}，需二次确认`,
       tone: 'trust',
     },
   ];
@@ -359,6 +377,7 @@ export const TopicAutonomyChip: React.FC<{
           <ScopeAutonomyPanelBody
             kind="topic"
             view={view}
+            levels={v2?.levels}
             busy={act.busy}
             feedback={act.feedback}
             onPick={(mode) => {
@@ -426,6 +445,7 @@ export const TopicAutonomyMobileTrigger: React.FC<{
         <ScopeAutonomyPanelBody
           kind="topic"
           view={view}
+          levels={v2?.levels}
           busy={act.busy}
           feedback={act.feedback}
           onPick={(mode) => {
@@ -464,6 +484,7 @@ export const TopicAutonomyInlinePanel: React.FC<{
       <ScopeAutonomyPanelBody
         kind="topic"
         view={view}
+        levels={v2?.levels}
         busy={act.busy}
         feedback={act.feedback}
         onPick={(mode) => act.pick(mode, view.ownMode)}
@@ -543,6 +564,7 @@ export const ProjectAutonomyChip: React.FC<{
           <ScopeAutonomyPanelBody
             kind="project"
             view={view}
+            levels={v2?.levels}
             busy={act.busy}
             feedback={act.feedback}
             onPick={(mode) => {
@@ -580,6 +602,7 @@ export const ProjectAutonomyInlinePanel: React.FC<{
       <ScopeAutonomyPanelBody
         kind="project"
         view={view}
+        levels={v2?.levels}
         busy={act.busy}
         feedback={act.feedback}
         onPick={(mode) => act.pick(mode, view.ownMode)}

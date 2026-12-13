@@ -34,6 +34,7 @@ import {
   autonomyTempEndPayload,
   autonomyTempExtendPayload,
   autonomyTempStartPayload,
+  describeLevelAllowedTypes,
   resolveAutonomyState,
   type AutonomyCapsuleView,
   type AutonomyPauseSpan,
@@ -293,9 +294,9 @@ export const AutonomyCapsule: React.FC<{ compact?: boolean }> = ({ compact = fal
                 <div className="aut-pop-lvls" role="radiogroup" aria-label="本次临时窗档位">
                   {([
                     { value: null, label: '默认', title: `跟随全局默认（${v2.defaultLevelLabel}）` },
-                    { value: 'light', label: '轻度', title: '轻度档：只推单题常规卡，每窗最多 1 次' },
-                    { value: 'standard', label: '标准', title: '标准档：推常规卡与多题常规卡' },
-                    { value: 'trust', label: '信任', title: '信任档：需二次确认，含连续时长熔断' },
+                    { value: 'light', label: '轻度', title: `轻度档：${describeLevelAllowedTypes('light')}，每窗最多 1 次` },
+                    { value: 'standard', label: '标准', title: `标准档：${describeLevelAllowedTypes('standard', v2.levels.standard)}` },
+                    { value: 'trust', label: '信任', title: `信任档：${describeLevelAllowedTypes('trust', v2.levels.trust)}，需二次确认，含连续时长熔断` },
                   ] as const).map((lv) => (
                     <button
                       key={lv.value ?? 'default'}

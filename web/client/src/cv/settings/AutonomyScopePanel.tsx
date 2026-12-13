@@ -12,19 +12,21 @@ import { Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select';
 import { Segmented, type SegmentedItem } from '@/components/ui/tabs';
-import { newOpId, useSnapshot, useWebOps } from '@client/src/hooks/use-workbench';
+import { SETTINGS_KEY, newOpId, useSnapshot, useWebOps } from '@client/src/hooks/use-workbench';
 import { pendingOps, type PendingOp } from '@client/src/data/pendingOps';
 import { overlayFresh } from '@client/src/data/opCore';
 import { TopicBadge } from '../RoleAvatar';
 import { AWAITING_CONFIRM_WORD, opWords, plainReceipt } from '../opWords';
 import { sendOp, type OpResult } from '../sendOp';
-import { LEVEL_LABEL, type AutonomyV2State } from '../autonomy';
+import { LEVEL_LABEL, describeLevelAllowedTypes, type AutonomyV2State } from '../autonomy';
 import {
   EXPLICIT_OVERRIDE_MODES,
   OVERRIDE_MODE_LABEL,
+  SCOPE_BRIDGE_MAX_HOLD_MS,
   canProjectAutonomy,
   canTopicAutonomy,
   filterAutonomyCandidates,
+  isScopeBridgeSettled,
   mergeAutonomyOverrides,
   nextPickerModeOnCandidate,
   projectAutonomyPayload,
@@ -34,6 +36,7 @@ import {
   type OverrideProjectRow,
   type OverrideTopicRow,
   type PendingScopeChange,
+  type SettledScopeBridgeEntry,
 } from '../autonomyScope';
 import { TrustConfirmDialog } from './AutonomyDialogs';
 
@@ -70,11 +73,11 @@ function usePendingScopeChanges(): readonly PendingScopeChange[] {
   }, [snapOps]);
 }
 
-const MODE_DESCRIPTIONS: Record<ExplicitOverrideMode, string> = {
-  manual: '所有问题卡等你本人回',
-  light: '仅单题常规确认，每窗 1 次',
-  standard: '常规低风险单选按推荐推进',
-  trust: '多题与安全退路，需二次确认',
+const describePickMode = (mode: ExplicitOverrideMode, v2: AutonomyV2State): string => {
+  if (mode === 'manual') return '所有问题卡等你本人回';
+  if (mode === 'light') return `${describeLevelAllowedTypes('light')}，每窗 1 次`;
+  if (mode === 'standard') return `${describeLevelAllowedTypes('standard', v2.levels.standard)}按推荐推进`;
+  return `${describeLevelAllowedTypes('trust', v2.levels.trust)}，需二次确认`;
 };
 
 /** 轻量「添加专项或话题」选择器弹窗（与 ScheduleEditorDialog 同源 Base UI Dialog） */
@@ -287,10 +290,10 @@ const ScopeAddDialog: React.FC<{
                 </button>
               ))}
             </div>
-            <div className="aut-dlg-hint">{MODE_DESCRIPTIONS[mode]}</div>
+            <div className="aut-dlg-hint">{describePickMode(mode, v2)}</div>
           </div>
         </div>
-        <DialogFooter>
+        <DialogFooter className="aut-dlg-foot aut-scope-add-foot">
           <Button type="button" variant="secondary" disabled={busy} onClick={resetAndClose}>
             取消
           </Button>
@@ -329,41 +332,98 @@ export const AutonomyScopePanel: React.FC<{
   const [busyKey, setBusyKey] = useState<string>('');
   const [feedback, setFeedback] = useState<InlineFeedback | null>(null);
   const [pendingTrust, setPendingTrust] = useState<ScopeTargetReq | null>(null);
-  const [recentTopicIds, setRecentTopicIds] = useState<ReadonlySet<string>>(() => new Set<string>());
-  // 桥接 reconcileSnapshot 撤乐观项与 React Query 提交新快照之间的单帧空档（失败/超时即清，快照到位即收）
-  const [settledBridge, setSettledBridge] = useState<ReadonlyMap<string, PendingScopeChange>>(() => new Map());
+  // 桥接发件落盘后等待 overrides 刷新收敛的窗口（等 overrides 真收敛再撤，既防操作闪回也不压住场外改动）
+  const [settledBridge, setSettledBridge] = useState<ReadonlyMap<string, SettledScopeBridgeEntry>>(() => new Map());
+  const prevPendingRef = useRef<Map<string, PendingScopeChange>>(new Map());
 
   const topics: readonly SnapshotTopic[] = snap?.topics ?? [];
   const projects: readonly SnapshotProject[] = snap?.projects ?? [];
 
+  // 跨组件操作（如双栏另一侧话题页/专项页改托管）在 pendingOps 因快照收敛撤掉时，若 overrides 尚未跟上则自动接棒桥接
+  useEffect(() => {
+    const curMap = new Map<string, PendingScopeChange>();
+    for (const ch of pendingChanges) curMap.set(`${ch.kind}:${ch.id}`, ch);
+    const prevMap = prevPendingRef.current;
+    prevPendingRef.current = curMap;
+    const toBridge: [string, SettledScopeBridgeEntry][] = [];
+    for (const [k, ch] of prevMap) {
+      if (curMap.has(k) || settledBridge.has(k)) continue;
+      const snapMatched: boolean = ch.kind === 'project'
+        ? (projects.find((x) => x.key === ch.id)?.autonomy ?? 'inherit') === ch.mode
+        : (topics.find((x) => x.key === ch.id)?.autonomy ?? 'inherit') === ch.mode;
+      if (!snapMatched) continue;
+      const entry: SettledScopeBridgeEntry = {
+        ...ch,
+        pending: false,
+        baseRaw: v2.raw.overrides,
+        doneAt: Date.now(),
+      };
+      if (!isScopeBridgeSettled(entry, v2.raw.overrides, projects, entry.doneAt)) {
+        toBridge.push([k, entry]);
+      }
+    }
+    if (toBridge.length > 0) {
+      setSettledBridge((prev) => {
+        const next = new Map(prev);
+        for (const [k, entry] of toBridge) {
+          if (!next.has(k)) next.set(k, entry);
+        }
+        return next;
+      });
+    }
+  }, [pendingChanges, projects, topics, v2.raw.overrides, settledBridge]);
+
   useEffect(() => {
     if (settledBridge.size === 0) return;
+    const nowMs: number = Date.now();
     let changed = false;
     const next = new Map(settledBridge);
     const liveKeys = new Set<string>(pendingChanges.map((c) => `${c.kind}:${c.id}`));
-    const rawProjs = v2.raw.overrides?.projects ?? [];
-    const rawTopics = v2.raw.overrides?.topics ?? [];
-    for (const [k, ch] of settledBridge) {
-      // pendingOps 尚未撤掉时 useSnapshot() 带乐观叠加，必须等乐观项撤掉后再按真实快照判定收敛
+    let earliestExpire = Infinity;
+    let latestDoneAt = -Infinity;
+    for (const [k, entry] of settledBridge) {
       if (liveKeys.has(k)) continue;
-      if (ch.kind === 'project') {
-        const p = projects.find((x) => x.key === ch.id);
-        const rawMode = rawProjs.find((x) => x.id === ch.id)?.mode ?? 'inherit';
-        if ((p && (p.autonomy ?? 'inherit') === ch.mode) || (!p && rawMode === ch.mode)) {
-          next.delete(k);
-          changed = true;
-        }
-      } else {
-        const t = topics.find((x) => x.key === ch.id);
-        const rawMode = rawTopics.find((x) => x.id === ch.id)?.mode ?? 'inherit';
-        if ((t && (t.autonomy ?? 'inherit') === ch.mode) || (!t && rawMode === ch.mode)) {
-          next.delete(k);
-          changed = true;
-        }
+      if (isScopeBridgeSettled(entry, v2.raw.overrides, projects, nowMs)) {
+        next.delete(k);
+        changed = true;
+      } else if (entry.doneAt > 0) {
+        earliestExpire = Math.min(earliestExpire, entry.doneAt + SCOPE_BRIDGE_MAX_HOLD_MS);
+        latestDoneAt = Math.max(latestDoneAt, entry.doneAt);
       }
     }
-    if (changed) setSettledBridge(next);
-  }, [projects, topics, v2.raw.overrides, pendingChanges, settledBridge]);
+    if (changed) {
+      setSettledBridge(next);
+      return;
+    }
+    if (Number.isFinite(earliestExpire)) {
+      const waitMs: number = Math.max(50, earliestExpire - nowMs);
+      const expireTimer = window.setTimeout(() => {
+        const at = Date.now();
+        setSettledBridge((prev) => {
+          let dirty = false;
+          const pruned = new Map(prev);
+          for (const [k, entry] of prev) {
+            if (isScopeBridgeSettled(entry, v2.raw.overrides, projects, at)) {
+              pruned.delete(k);
+              dirty = true;
+            }
+          }
+          return dirty ? pruned : prev;
+        });
+      }, waitMs);
+      const shouldNudge: boolean = Number.isFinite(latestDoneAt) && nowMs - latestDoneAt < 5000;
+      const refreshTimer = shouldNudge
+        ? window.setTimeout(() => {
+            void qc.invalidateQueries({ queryKey: SETTINGS_KEY });
+          }, 1500)
+        : undefined;
+      return () => {
+        window.clearTimeout(expireTimer);
+        if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
+      };
+    }
+    return undefined;
+  }, [projects, v2.raw.overrides, pendingChanges, settledBridge, qc]);
 
   const mergedPending = useMemo((): readonly PendingScopeChange[] => {
     if (settledBridge.size === 0) return pendingChanges;
@@ -376,8 +436,8 @@ export const AutonomyScopePanel: React.FC<{
   }, [pendingChanges, settledBridge]);
 
   const view = useMemo(
-    () => mergeAutonomyOverrides(v2.raw.overrides, mergedPending, topics, projects, recentTopicIds),
-    [v2.raw.overrides, mergedPending, topics, projects, recentTopicIds],
+    () => mergeAutonomyOverrides(v2.raw.overrides, mergedPending, topics, projects),
+    [v2.raw.overrides, mergedPending, topics, projects],
   );
 
   const existingProjects = useMemo(() => {
@@ -396,12 +456,18 @@ export const AutonomyScopePanel: React.FC<{
     const tag = `${req.kind}:${req.id}`;
     setBusyKey(tag);
     setFeedback(null);
-    const bridgeEntry: PendingScopeChange = {
+    const prevMode: AutonomyOverrideMode | undefined = req.kind === 'project'
+      ? (existingProjects.get(req.id) ?? projects.find((x) => x.key === req.id)?.autonomy)
+      : (existingTopics.get(req.id) ?? topics.find((x) => x.key === req.id)?.autonomy);
+    const bridgeEntry: SettledScopeBridgeEntry = {
       kind: req.kind,
       id: req.id,
       mode: req.mode,
       createdAt: Date.now(),
       pending: false,
+      prevMode,
+      baseRaw: v2.raw.overrides,
+      doneAt: 0,
     };
     setSettledBridge((prev) => {
       const next = new Map(prev);
@@ -424,15 +490,15 @@ export const AutonomyScopePanel: React.FC<{
     const r: OpResult = await sendOp(body, qc);
     setBusyKey('');
     if (r.phase === 'done') {
-      if (req.kind === 'topic') {
-        setRecentTopicIds((prev) => {
-          const next = new Set(prev);
-          if (req.mode === 'inherit') next.delete(req.id);
-          else next.add(req.id);
-          return next;
-        });
-      }
       const msg: string = plainReceipt(r.message) || '已保存';
+      const unchanged: boolean = typeof r.message === 'string' && r.message.includes('没变');
+      setSettledBridge((prev) => {
+        if (prev.get(tag) !== bridgeEntry) return prev;
+        const next = new Map(prev);
+        if (unchanged) next.delete(tag);
+        else next.set(tag, { ...bridgeEntry, doneAt: Date.now() });
+        return next;
+      });
       setFeedback({ tone: 'ok', text: msg });
       return;
     }
