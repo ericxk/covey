@@ -347,6 +347,8 @@ export const ProjectBriefOne: React.FC<{
   topics: SnapshotTopic[];
   olderTopics?: readonly TopicCatalogRow[];
   olderTotal?: number;
+  /** 更早数能不能拿来算还剩几个没搜：这一轮有成员挪进挪出、分页还没回过它们时为假，只说“还有更早话题没搜” */
+  olderCountSure?: boolean;
   allTopicsTotal?: number;
   olderHasMore?: boolean;
   olderLoadingMore?: boolean;
@@ -365,6 +367,7 @@ export const ProjectBriefOne: React.FC<{
   topics,
   olderTopics = [],
   olderTotal = 0,
+  olderCountSure = true,
   allTopicsTotal,
   olderHasMore = false,
   olderLoadingMore = false,
@@ -455,7 +458,7 @@ export const ProjectBriefOne: React.FC<{
   );
   const matchedOlderTopics: TopicCatalogRow[] = olderFound.rows;
   const olderNote: OlderCatalogNote | null = olderCatalogNote(olderStatus, olderMoreFailed);
-  const olderRest: number = Math.max(0, olderTotal - olderTopics.length);
+  const olderRest: number = olderCountSure ? Math.max(0, olderTotal - olderTopics.length) : 0;
 
   const fileSel: BriefFileSelection = useMemo(
     () => selectBriefFiles(full.library ?? [], fileKind),

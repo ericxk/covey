@@ -854,6 +854,7 @@ const ProjectPage: React.FC = () => {
               topics={topics}
               olderTopics={projCounts.olderRows}
               olderTotal={projCounts.olderTotal}
+              olderCountSure={projCatalog.countSure}
               allTopicsTotal={projCounts.allTotal}
               olderHasMore={projCatalog.hasMore}
               olderLoadingMore={projCatalog.loadingMore}

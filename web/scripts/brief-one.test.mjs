@@ -815,3 +815,12 @@ test('桌面切走、简报藏在保活池里时：撤掉没到点的直查计�
   assert.match(hook, /if \(n === null\) \{\s*setState\(\{ key: cacheKey, lookup: NOT_YET \}\);\s*return undefined;/u);
   assert.match(hook, /return \(\) => ctrl\.abort\(\);\s*\}, \[cacheKey, n, project\]\);/u, '号置空时上一个号的请求在 effect 清理里中止');
 });
+
+test('专项更早数说不准时不报精确剩余数：这一轮有成员挪进挪出、分页还没回过它们，简报只说还有更早话题没搜', () => {
+  const brief = readFileSync(join(CV, 'ProjectBriefOne.tsx'), 'utf8');
+  const page = readFileSync(join(CV, 'ProjectPage.tsx'), 'utf8');
+  assert.match(page, /olderCountSure=\{projCatalog\.countSure\}/u, '专项页把目录钩子的 countSure 传给简报');
+  assert.match(brief, /olderCountSure = true,/u, '没传时照旧按更早数算');
+  assert.match(brief, /const olderRest: number = olderCountSure \? Math\.max\(0, olderTotal - olderTopics\.length\) : 0;/u);
+  assert.match(brief, /olderRest > 0 \? `还有 \$\{olderRest\} 个更早话题没搜` : '还有更早话题没搜'/u, '说不准时落到不带数的说法');
+});
