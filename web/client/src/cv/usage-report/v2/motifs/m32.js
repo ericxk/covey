@@ -22,7 +22,7 @@
     const lastWk = daysArr.length ? daysArr[daysArr.length - 1].weekday : '';
     const monthLine = isDaily
       ? `${yr} 年 ${Number(mo)} 月${lastWk ? ` · ${lastWk}` : ''}`
-      : `${yr} 年 · ${k.shortDate(view.since)}–${k.shortDate(view.until)}`;
+      : `${yr} 年 · ${k.dateRange(view.since, view.until)}`;
     const bigGlyph = String(Number(dy));
 
     const items = k.buckets(view, 8);
@@ -38,10 +38,17 @@
     const topics = k.has(view, 'topics_active') && Number(m.topics_active || 0) > 0 ? Math.round(Number(m.topics_active)) : null;
 
     let v22Tag = `折合 ${k.one(m.workdays)} 个工作日`;
-    if (recs) v22Tag = recs.length > 1 ? `刷新 ${recs.length} 项个人纪录` : `刷新${REC_NAME[recs[0].key] || ''}纪录`;
-    else if (wow) v22Tag = `较上周同期 ${wow.hours.change >= 0 ? '+' : '-'}${k.pct(Math.abs(wow.hours.change))}`;
-    else if (nearRecs) v22Tag = `${REC_NAME[nearRecs[0].key] || '纪录'}差一点破顶`;
-    else if (topics) v22Tag = `本期活跃 ${k.comma(topics)} 个话题`;
+    if (recs) {
+      const rName = REC_NAME[recs[0].key] || '';
+      v22Tag = recs.length > 1 ? `${rName}等 ${recs.length} 项破纪录` : `刷新${rName}纪录`;
+    } else if (wow) {
+      const d = k.wowDelta(wow.hours.change);
+      v22Tag = d === '持平' ? '与上周同期持平' : `较上周同期 ${d}`;
+    } else if (nearRecs) {
+      v22Tag = `逼近${REC_NAME[nearRecs[0].key] || ''}纪录`;
+    } else if (topics) {
+      v22Tag = `本期活跃 ${k.comma(topics)} 个话题`;
+    }
 
     // 撕页正面路径（右下角留 46px 半撕折角缺口，露出下层纸页）
     const curlS = 46;
@@ -87,21 +94,25 @@
       `<line x1="${lx}" y1="${py + 132}" x2="${rx}" y2="${py + 132}" stroke="${c.ink}" stroke-width="1.5"/>`,
     );
 
-    // 左侧超大日期（周报翻到最忙那一页，数字与最忙日小时配对）+ 右侧整期累计与 v2.2 亮点
+    // 左侧超大日期（满 7 天且周一开局才写“本周最忙日”，其余滚动窗口写“近 N 天最忙日”）+ 右侧整期累计与 v2.2 亮点
+    const busyDayHead = k.isMondayWeek(view) ? '本周最忙日' : `近 ${m.days} 天最忙日`;
     out.push(
       !isDaily
-        ? k.text(`本周最忙日 · ${Number(mo)} 月 ${Number(dy)} 日 ${m.best_day.weekday || ''}`, lx, py + 154, {size: 14, weight: 800, fill: c.band, width: 215})
+        ? k.text(`${busyDayHead} · ${Number(mo)} 月 ${Number(dy)} 日 ${m.best_day.weekday || ''}`, lx, py + 154, {size: 14, weight: 800, fill: c.band, width: 215})
         : k.text(`${Number(mo)} 月 · 实测日历页`, lx, py + 154, {size: 14, weight: 700, fill: c.muted, width: 215}),
       k.text(bigGlyph, lx - 4, py + 282, {size: 98, weight: 900, fill: c.band, track: -4, num: true, width: 196}),
       !isDaily
         ? k.text(`当日 ${k.one(m.best_day.hours)} 小时`, lx, py + 328, {size: 16, weight: 800, fill: c.ink, width: 205})
-        : k.text(pkItem.value > 0 ? `最忙 ${pkItem.spanLabel} · ${k.one(pkItem.value)} h` : `累计 ${k.one(m.hours)} 小时`, lx, py + 328, {size: 14.5, weight: 700, fill: c.ink, width: 215}),
+        : k.text(pkItem.value > 0 ? `最忙 ${pkItem.spanLabel} · ${k.one(pkItem.value)} 小时` : `累计 ${k.one(m.hours)} 小时`, lx, py + 328, {size: 14.5, weight: 700, fill: c.ink, width: 215}),
       k.text(isDaily ? '当日 AI 累计工时' : `近 ${m.days} 天累计工时`, rx, py + 178, {size: 14, weight: 700, fill: c.muted, anchor: 'end'}),
       k.numUnit(k.one(m.hours), '小时', rx, py + 240, {
         size: 46, unitSize: 20, weight: 900, unitWeight: 700, fill: c.ink, anchor: 'end', width: 245, track: -1.5, dx: 7,
       }),
       k.text(v22Tag, rx, py + 282, {size: 16.5, weight: 800, fill: c.band, anchor: 'end', width: 245, num: true}),
-      k.text(k.has(view, 'streak') ? `连跑第 ${m.streak} 天` : `活跃 ${m.active_days} / ${m.days} 天`, rx, py + 312, {size: 14, weight: 600, fill: c.muted, anchor: 'end', width: 245}),
+      k.text(
+        k.has(view, 'streak') ? `连跑第 ${m.streak} 天` : (isDaily ? `有活 ${k.activeHours(view)} 个钟点` : `活跃 ${m.active_days} / ${m.days} 天`),
+        rx, py + 312, {size: 14, weight: 600, fill: c.muted, anchor: 'end', width: 245},
+      ),
     );
 
     // 实体虚线撕口与两侧半圆缺口（取代旧版灰色内框）
@@ -153,14 +164,16 @@
     // 日历双栏宜记（左：节奏/协同；右：完工收口 — 取代通用三栏）
     const almY = baseY + 46;
     const midX = lx + span / 2;
-    const leftTitle = del ? '记 · 协同派活' : (topics ? '记 · 活跃广度' : (k.has(view, 'peak') ? '记 · 并行峰值' : '记 · 活跃出勤'));
+    const leftTitle = del ? '记 · 协同派活' : (topics ? '记 · 活跃广度' : (k.has(view, 'peak') ? '记 · 并行峰值' : (isDaily ? '记 · 活跃钟点' : '记 · 活跃出勤')));
     const leftVal = del
-      ? `派活占比 ${k.pct(del.lead_share)}（${k.comma(del.dispatches)} 次）`
-      : (topics ? `推进 ${k.comma(topics)} 个活跃话题` : (k.has(view, 'peak') ? `同时最高 ${m.peak} 个 AI` : `共 ${m.active_days} 天活跃`));
+      ? `派活占工时 ${k.pct(del.lead_share)}（${k.comma(del.dispatches)} 次）`
+      : (topics ? `推进 ${k.comma(topics)} 个活跃话题` : (k.has(view, 'peak') ? `同时最高 ${m.peak} 个 AI` : (isDaily ? `共 ${k.activeHours(view)} 个钟点有活` : `共 ${m.active_days} 天活跃`)));
     const rightTitle = m.done > 0 ? '核 · 完工收口' : '核 · 任务进展';
     const rightVal = m.done > 0
       ? `完成 ${k.comma(m.done)} 轮${k.has(view, 'pass_rate') && m.pass_rate != null ? ` · ${k.pct(m.pass_rate)}` : ''}`
-      : `新开 ${k.comma(m.created)} 轮 · 推进中`;
+      : (m.stopped > 0
+        ? `新开 ${k.comma(m.created)} 轮 · 停住 ${k.comma(m.stopped)} 轮`
+        : (view.partial ? `新开 ${k.comma(m.created)} 轮 · 推进中` : `新开 ${k.comma(m.created)} 轮 · 暂未收口`));
 
     out.push(
       `<line x1="${lx}" y1="${almY}" x2="${rx}" y2="${almY}" stroke="${c.ink}" stroke-width="1.5"/>`,
@@ -175,7 +188,7 @@
     out.push(
       `<line x1="${lx}" y1="${py + ph - 58}" x2="${rx - 32}" y2="${py + ph - 58}" stroke="${c.rule}" stroke-width="1.2"/>`,
       k.text(k.toolsLine(view) || 'Covey 个人撕页台历', lx, py + ph - 26, {size: 13, weight: 700, fill: c.muted, width: 245}),
-      k.text(cutTxt || view.date_key, rx - 46, py + ph - 26, {size: 13, weight: 700, fill: c.band, anchor: 'end', width: 155, mono: !cutTxt}),
+      k.text(cutTxt || String(view.date_key || '').replace(/-/g, '.'), rx - 46, py + ph - 26, {size: 13, weight: 700, fill: c.band, anchor: 'end', width: 155, mono: !cutTxt}),
       `</g>`,
       // 右下角半撕卷起折角（露出翻页背面与柔和投影）
       `<polygon points="${px + pw},${py + ph - curlS} ${px + pw - curlS},${py + ph - curlS + 6} ${px + pw - curlS},${py + ph}" fill="${c.curl}" stroke="${c.rule}" stroke-width="1.2"/>`,

@@ -7,6 +7,7 @@
   ];
 
   const REC_NAME = {hours: '工时', created: '新开轮次', done: '完成轮次', topics: '活跃话题', peak: '同时峰值'};
+  const REC_UNIT = {hours: '小时', created: '轮', done: '轮', topics: '个', peak: '个 AI'};
 
   function render(view, opts) {
     const k = opts.kit, c = opts.palette, W = opts.width, H = opts.height, m = view.metrics;
@@ -30,18 +31,32 @@
     let specBadge = `折合 ${k.one(m.workdays)} 工作日`;
     let specNote = m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`;
     if (recs) {
-      specBadge = `破纪录 · ${REC_NAME[recs[0].key] || '个人新高'}`;
-      specNote = recs.length > 1 ? `本期共刷新 ${recs.length} 项` : `超过 ${k.shortDate(recs[0].previous_date)} 旧纪录`;
+      const r0 = recs[0];
+      const rName = REC_NAME[r0.key] || '个人新高';
+      const rUnit = REC_UNIT[r0.key] || '';
+      const rPrev = r0.key === 'hours' ? k.one(r0.previous) : k.comma(r0.previous);
+      specBadge = recs.length > 1 ? `${rName}等 ${recs.length} 项破纪录` : `破纪录 · ${rName}`;
+      if (recs.length > 1) {
+        specNote = `共刷新 ${recs.length} 项个人纪录`;
+      } else if (isDaily) {
+        specNote = `超 ${k.shortDate(r0.previous_date)} 的 ${rPrev} ${rUnit}`.trim();
+      } else {
+        const w = k.weekSpan(r0.previous_date);
+        specNote = w ? `超 ${w} 那 7 天` : '超过此前最好 7 天';
+      }
     } else if (wow) {
-      const sign = wow.hours.change >= 0 ? '+' : '-';
-      specBadge = `较上周 ${sign}${k.pct(Math.abs(wow.hours.change))}`;
+      const delta = k.wowDelta(wow.hours.change);
+      specBadge = delta === '持平' ? '较上周持平' : `较上周 ${delta}`;
       specNote = `上周同段 ${k.one(wow.hours.last)} 小时`;
     } else if (nearRecs) {
-      specBadge = `逼近${REC_NAME[nearRecs[0].key] || ''}纪录`;
-      specNote = `原纪录 ${k.shortDate(nearRecs[0].record_date)}`;
+      const nr = nearRecs[0];
+      const nUnit = REC_UNIT[nr.key] || '';
+      const nRec = nr.key === 'hours' ? k.one(nr.record) : k.comma(nr.record);
+      specBadge = `逼近${REC_NAME[nr.key] || ''}纪录`;
+      specNote = `原纪录 ${nRec} ${nUnit}`.trim();
     } else if (topics) {
       specBadge = `活跃话题 ${k.comma(topics)} 个`;
-      specNote = del ? `负责人派活 ${k.pct(del.lead_share)}` : specNote;
+      specNote = del ? `派活占工时 ${k.pct(del.lead_share)}` : specNote;
     }
 
     const out = [
@@ -134,29 +149,32 @@
         } else {
           out.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="${stroke}" fill-opacity="${hi ? 0.24 : 0.12}" stroke="${stroke}" stroke-width="1.8"/>`);
         }
-        // 峰值柱已由上方黄色工程引线标明精确读数，避免柱顶数字与引线重叠
+        // 峰值柱已由上方黄色工程引线标明精确读数，避免柱顶数字与引线重叠；其余柱顶数字带底色描边防中线虚线穿过
         if (!hi) {
           const vLbl = k.one(it.value) + (it.isPartial ? '*' : '');
-          out.push(k.text(vLbl, cx.toFixed(1), (by - 7).toFixed(1), {size: 12, weight: 700, fill: stroke, anchor: 'middle', mono: true}));
+          out.push(k.text(vLbl, cx.toFixed(1), (by - 7).toFixed(1), {size: 12, weight: 700, fill: stroke, anchor: 'middle', mono: true, halo: c.paper, haloWidth: 4}));
         }
       } else {
         out.push(k.text('0', cx.toFixed(1), baseY - 6, {size: 11.5, fill: c.muted, anchor: 'middle', mono: true}));
       }
-      const xLbl = isDaily ? it.date : (it.isPartial ? `${it.label}*` : it.label);
+      const xLbl = isDaily ? (it.isPartial ? `${it.date}*` : it.date) : (it.isPartial ? `${it.label}*` : it.label);
       out.push(k.text(xLbl, cx.toFixed(1), baseY + 24, {size: isDaily ? 11 : 13.5, weight: 700, fill: hi ? c.accent : c.muted, anchor: 'middle', mono: isDaily}));
     });
 
-    // 黄色工程引线仅标峰值柱（按峰值所在象限自动朝空旷侧折出，绝不撞边）
+    // 黄色工程引线仅标最忙柱（高柱引线抬到上限虚线上方，绝不被上限虚线穿过）
     if (pkItem.value > 0) {
       const goLeft = pkCx > plotL + plotW * 0.54;
-      const elbowY = Math.max(ey + 54, pkTopY - 24);
+      const topLimitY = baseY - barMaxH;
+      const elbowY = pkTopY < baseY - barMaxH * 0.65
+        ? Math.max(ey + 52, Math.min(topLimitY - 8, pkTopY - 22))
+        : Math.max(ey + 54, pkTopY - 24);
       const elbowX = goLeft ? pkCx - 22 : pkCx + 22;
       const shelfX = goLeft ? Math.max(plotL + 6, elbowX - 165) : Math.min(plotR - 6, elbowX + 165);
-      const callTxt = `${isDaily ? pkItem.spanLabel : pkItem.label} 峰值 ${k.one(pkItem.value)} 小时`;
+      const callTxt = `${isDaily ? pkItem.spanLabel : pkItem.label} 最忙 ${k.one(pkItem.value)} 小时`;
       out.push(
         `<circle cx="${pkCx.toFixed(1)}" cy="${pkTopY.toFixed(1)}" r="3.5" fill="${c.accent}"/>`,
         `<polyline points="${pkCx.toFixed(1)},${pkTopY.toFixed(1)} ${elbowX.toFixed(1)},${elbowY.toFixed(1)} ${shelfX.toFixed(1)},${elbowY.toFixed(1)}" fill="none" stroke="${c.accent}" stroke-width="1.5"/>`,
-        k.text(callTxt, goLeft ? elbowX - 4 : elbowX + 4, elbowY - 6, {size: 13, weight: 800, fill: c.accent, anchor: goLeft ? 'end' : 'start', width: 175}),
+        k.text(callTxt, goLeft ? elbowX - 4 : elbowX + 4, elbowY - 6, {size: 13, weight: 800, fill: c.accent, anchor: goLeft ? 'end' : 'start', width: 175, halo: c.paper, haloWidth: 3}),
       );
     }
 
@@ -171,15 +189,18 @@
     // 左半：技术说明与 2 条核心实测核对
     const leftFacts = [];
     if (topics) leftFacts.push(`活跃话题：${k.comma(topics)} 个`);
-    if (del) leftFacts.push(`负责人派活：占 ${k.pct(del.lead_share)}（${k.comma(del.dispatches)} 次）`);
+    if (del) leftFacts.push(`负责人派活：占工时 ${k.pct(del.lead_share)}（${k.comma(del.dispatches)} 次）`);
     if (leftFacts.length < 2 && k.has(view, 'busy_hours') && k.has(view, 'parallel_avg') && m.busy_hours > 0) {
-      leftFacts.push(`钟表有活 ${k.one(m.busy_hours)} 小时 · 均 ${k.one(m.parallel_avg)} 路`);
+      leftFacts.push(`有活 ${k.one(m.busy_hours)} 小时 · 平均 ${k.one(m.parallel_avg)} 路并行`);
     }
     if (leftFacts.length < 2 && m.done > 0) {
       leftFacts.push(`完成 ${k.comma(m.done)} 轮${k.has(view, 'pass_rate') && m.pass_rate != null ? ` · 跑通 ${k.pct(m.pass_rate)}` : ''}`);
     }
     if (leftFacts.length < 2) {
-      leftFacts.push(k.has(view, 'peak') ? `同时最高 ${m.peak} 个 AI（${m.peak_at || '同期'}）` : `新开 ${k.comma(m.created)} 轮 · 共 ${m.days} 天`);
+      leftFacts.push(k.has(view, 'peak') ? `同时最高 ${m.peak} 个 AI（${m.peak_at || '同期'}）` : `新开 ${k.comma(m.created)} 轮 · ${isDaily ? `${k.activeHours(view)} 个钟点有活` : `共 ${m.days} 天`}`);
+    }
+    if (leftFacts.length < 2) {
+      leftFacts.push(`折合 ${k.one(m.workdays)} 个工作日（8 小时/天）`);
     }
     out.push(
       k.text('图注说明', lx + 14, ty + 26, {size: 13, weight: 700, fill: c.muted}),

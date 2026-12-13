@@ -21,14 +21,23 @@
 
     // v2.2 考勤卡片附注
     const recs = k.has(view, 'records') && Array.isArray(m.records) && m.records.length ? m.records : null;
+    const nearRecs = k.has(view, 'near_records') && Array.isArray(m.near_records) && m.near_records.length ? m.near_records : null;
     const wow = k.has(view, 'wow') && m.wow && m.wow.hours && typeof m.wow.hours.change === 'number' ? m.wow : null;
     const del = k.has(view, 'delegation') && m.delegation && Number(m.delegation.dispatches || 0) > 0 ? m.delegation : null;
     const topics = k.has(view, 'topics_active') && Number(m.topics_active || 0) > 0 ? Math.round(Number(m.topics_active)) : null;
 
     let stampText = `折合 ${k.one(m.workdays)} 工作日`;
-    if (recs) stampText = `刷新 ${recs.length} 项纪录`;
-    else if (wow) stampText = `较上周 ${wow.hours.change >= 0 ? '+' : '-'}${k.pct(Math.abs(wow.hours.change))}`;
-    else if (topics) stampText = `活跃 ${k.comma(topics)} 话题`;
+    if (recs) {
+      const rName = REC_NAME[recs[0].key] || '';
+      stampText = recs.length > 1 ? `${rName}等 ${recs.length} 项破纪录` : `${rName}破纪录`;
+    } else if (wow) {
+      const d = k.wowDelta(wow.hours.change);
+      stampText = d === '持平' ? '与上周持平' : `较上周 ${d}`;
+    } else if (nearRecs) {
+      stampText = `逼近${REC_NAME[nearRecs[0].key] || ''}纪录`;
+    } else if (topics) {
+      stampText = `活跃话题 ${k.comma(topics)} 个`;
+    }
 
     const px = 28, py = 24, pw = 544, ph = 772, cornerCut = 34;
     const lx = px + 26, rx = px + pw - 26, span = rx - lx;
@@ -152,12 +161,12 @@
         if (Number(v || 0) > topH) { topH = Number(v || 0); pkHr = hr; }
       });
       const yCap = k.niceCeil(topH, 2);
-      const plotL = bx + 48, plotR = bx + bw - 16, plotT = by + 54, plotB = by + bh - 36;
+      const plotL = bx + 48, plotR = bx + bw - 16, plotT = by + 60, plotB = by + bh - 36;
       const plotW = plotR - plotL, plotH = plotB - plotT;
-      const pkTxt = topH > 0 ? `峰值 ${k.pad2(pkHr)}–${k.pad2(pkHr + 1)} 点 · ${k.one(topH)} 小时` : '当日暂无工时';
+      const pkTxt = topH > 0 ? `最忙 ${k.pad2(pkHr)}–${k.pad2(pkHr + 1)} 点 · ${k.one(topH)} 小时` : '当日暂无工时';
 
       out.push(
-        k.text('逐小时透底打孔柱（小时）', bx + 14, by + 24, {size: 12.5, weight: 800, fill: c.ink, width: 205}),
+        k.text('逐小时打孔工时（小时）', bx + 14, by + 24, {size: 12.5, weight: 800, fill: c.ink, width: 205}),
         k.text(pkTxt, bx + bw - 14, by + 24, {size: 12.5, weight: 800, fill: c.band, anchor: 'end', width: 255, num: true}),
         `<line x1="${plotL}" y1="${plotB}" x2="${plotR}" y2="${plotB}" stroke="${c.ink}" stroke-width="1.4"/>`,
         `<line x1="${plotL}" y1="${(plotT + plotB) / 2}" x2="${plotR}" y2="${(plotT + plotB) / 2}" stroke="${c.rule}" stroke-dasharray="3 3"/>`,
@@ -182,7 +191,9 @@
           if (isPk) {
             const pkAnc = hr >= 21 ? 'end' : hr <= 2 ? 'start' : 'middle';
             const lxLbl = hr >= 21 ? bx0 + bwBar : hr <= 2 ? bx0 : bx0 + bwBar / 2;
-            out.push(k.text(k.one(val), lxLbl.toFixed(1), Math.max(plotT - 6, by0 - 6).toFixed(1), {size: 12, weight: 800, fill: c.band, anchor: pkAnc, mono: true}));
+            const rawLblY = by0 - 7;
+            const pkLblY = Math.abs(rawLblY - plotT) < 11 ? plotT - 7 : rawLblY;
+            out.push(k.text(k.one(val), lxLbl.toFixed(1), pkLblY.toFixed(1), {size: 12, weight: 800, fill: c.band, anchor: pkAnc, mono: true, halo: c.paper, haloWidth: 4}));
           }
         } else {
           out.push(`<rect x="${bx0.toFixed(1)}" y="${plotB - 5}" width="${bwBar.toFixed(1)}" height="5" rx="1" fill="${c.paper}" stroke="${c.zeroRing}" stroke-width="0.8"/>`);
@@ -197,12 +208,16 @@
     // 底部考勤卡核验格（真实考勤台账，非通用三栏）
     const ledY = by + bh + 18, ledH = 114;
     const c1 = lx + 164, c2 = lx + 328;
-    const box1V = topics ? `${k.comma(topics)} 个` : `${m.active_days} / ${m.days} 天`;
-    const box1K = topics ? '活跃话题' : '出勤天数';
-    const box1Sub = k.has(view, 'streak') ? `连跑第 ${m.streak} 天` : `共 ${m.days} 天周期`;
+    const box1K = topics ? '活跃话题' : (isDaily ? '有活钟点' : '出勤天数');
+    const box1V = topics
+      ? `${k.comma(topics)} 个`
+      : (isDaily ? `${k.activeHours(view)} / 24 档` : `${m.active_days} / ${m.days} 天`);
+    const box1Sub = k.has(view, 'streak')
+      ? `连跑第 ${m.streak} 天`
+      : (isDaily ? '按整点小时统计' : `共 ${m.days} 天周期`);
 
     const hasPeak = k.has(view, 'peak');
-    const box2K = del ? '负责人派活' : (k.has(view, 'night_hours') ? '凌晨 0–7 点' : (hasPeak ? '同时峰值' : '折合工日'));
+    const box2K = del ? '派活占工时' : (k.has(view, 'night_hours') ? '凌晨 0–7 点' : (hasPeak ? '同时峰值' : '折合工作日'));
     const box2V = del
       ? k.pct(del.lead_share)
       : (k.has(view, 'night_hours') ? `${k.one(m.night_hours)} 小时` : (hasPeak ? `${m.peak} 个 AI` : `${k.one(m.workdays)} 天`));
@@ -212,9 +227,11 @@
 
     const box3K = m.done > 0 ? '完工核验' : '新开轮次';
     const box3V = m.done > 0 ? `${k.comma(m.done)} 轮` : `${k.comma(m.created)} 轮`;
-    const box3Sub = k.has(view, 'pass_rate') && m.pass_rate != null
-      ? `一次跑通 ${k.pct(m.pass_rate)}`
-      : `停住 ${k.comma(m.stopped)} 轮`;
+    const box3Sub = m.done > 0
+      ? (k.has(view, 'pass_rate') && m.pass_rate != null
+        ? `一次跑通 ${k.pct(m.pass_rate)}`
+        : (m.stopped > 0 ? `已停住 ${k.comma(m.stopped)} 轮` : `共新开 ${k.comma(m.created)} 轮`))
+      : (m.stopped > 0 ? `已停住 ${k.comma(m.stopped)} 轮` : (view.partial ? '任务推进中' : '本期暂未收口'));
 
     out.push(
       `<rect x="${lx}" y="${ledY}" width="${span}" height="${ledH}" fill="none" stroke="${c.ink}" stroke-width="1.5"/>`,

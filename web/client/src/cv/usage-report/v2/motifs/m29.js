@@ -20,20 +20,91 @@
     const hotHr = m.hot_hour != null ? Number(m.hot_hour) : hourly.reduce((b, v, i) => (v > hourly[b] ? i : b), 0);
     const hotVal = Number(hourly[hotHr] || 0);
 
-    // 两条核心峰值实测记录（严格按“时间、同时运行数、累计工时”标清，绝不编造日志）
+    // 第 3 行优先决定 v2.2 实测看点，以便隐藏峰值时第 1 行避开与第 3 行重复
+    const recs = k.has(view, 'records') && Array.isArray(m.records) && m.records.length ? m.records : null;
+    const nearRecs = k.has(view, 'near_records') && Array.isArray(m.near_records) && m.near_records.length ? m.near_records : null;
+    const wow = k.has(view, 'wow') && m.wow && m.wow.hours && typeof m.wow.hours.change === 'number' ? m.wow : null;
+    const del = k.has(view, 'delegation') && m.delegation && Number(m.delegation.dispatches || 0) > 0 ? m.delegation : null;
+    const topics = k.has(view, 'topics_active') && Number(m.topics_active || 0) > 0 ? Math.round(Number(m.topics_active)) : null;
+
+    let row3 = null;
+    let row3CoversCreated = false;
+    if (recs) {
+      const r0 = recs[0];
+      const rName = REC_NAME[r0.key] || '';
+      const rUnit = REC_UNIT[r0.key] || '';
+      const rVal = r0.key === 'hours' ? k.one(r0.value) : k.comma(r0.value);
+      const rPrev = r0.key === 'hours' ? k.one(r0.previous) : k.comma(r0.previous);
+      if (r0.key === 'created') row3CoversCreated = true;
+      const recWhen = isDaily
+        ? `原 ${k.shortDate(r0.previous_date)}（${rPrev}）`
+        : (k.weekSpan(r0.previous_date) ? `原 ${k.weekSpan(r0.previous_date)} 7 天` : `此前最好 7 天（${rPrev}）`);
+      row3 = {
+        tag: '刷新纪录',
+        when: recWhen,
+        val: recs.length > 1 ? `${rName}等 ${recs.length} 项` : `${rName} ${rVal} ${rUnit}`.trim(),
+      };
+    } else if (wow) {
+      row3 = {
+        tag: '与上周对比',
+        when: `上周 ${k.one(wow.hours.last)} 小时`,
+        val: `工时 ${k.wowDelta(wow.hours.change)}`,
+      };
+    } else if (nearRecs) {
+      const nr = nearRecs[0];
+      const nVal = nr.key === 'hours' ? k.one(nr.value) : k.comma(nr.value);
+      const nRec = nr.key === 'hours' ? k.one(nr.record) : k.comma(nr.record);
+      const nrWhen = isDaily
+        ? `纪录 ${k.shortDate(nr.record_date)}（${nRec}）`
+        : `纪录 ${k.weekSpan(nr.record_date) || '7 天'}（${nRec}）`;
+      row3 = {
+        tag: '逼近纪录',
+        when: nrWhen,
+        val: `${REC_NAME[nr.key] || ''} ${nVal} ${REC_UNIT[nr.key] || ''}`.trim(),
+      };
+    } else if (del) {
+      row3 = {
+        tag: '派活占工时',
+        when: `${del.leads} 位负责人`,
+        val: `${k.pct(del.lead_share)}（${k.comma(del.dispatches)} 次）`,
+      };
+    } else if (topics) {
+      row3 = {
+        tag: '活跃话题',
+        when: isDaily ? `有活 ${k.activeHours(view)} 个钟点` : `共 ${m.active_days} 天活跃`,
+        val: `${k.comma(topics)} 个`,
+      };
+    } else {
+      row3 = {
+        tag: '折合工作日',
+        when: '按 8 小时算',
+        val: `${k.one(m.workdays)} 天`,
+      };
+    }
+
+    // 两条核心峰值实测记录（隐藏峰值时不把整期合计归到单日 date_key，也不与第 3 行重复印新开总量）
     const peakRows = [];
     if (k.has(view, 'peak') && Number(m.peak || 0) > 0) {
       peakRows.push({
-        tag: '并发峰值',
-        when: m.peak_at || view.date_key,
+        tag: '同时峰值',
+        when: m.peak_at || k.shortDate(view.date_key),
         val: `${m.peak} 个 AI`,
       });
     } else {
-      peakRows.push({
-        tag: '新开总量',
-        when: view.date_key,
-        val: `${k.comma(m.created)} 轮`,
-      });
+      const periodWhen = isDaily
+        ? k.shortDate(view.date_key)
+        : (m.days === 1 ? k.shortDate(view.since) : `近 ${m.days} 天合计`);
+      if (row3CoversCreated) {
+        peakRows.push(m.done > 0
+          ? {tag: '完成轮次', when: periodWhen, val: `${k.comma(m.done)} 轮`}
+          : {tag: isDaily ? '有活钟点' : '活跃天数', when: periodWhen, val: isDaily ? `${k.activeHours(view)} 个钟点` : `${m.active_days} / ${m.days} 天`});
+      } else {
+        peakRows.push({
+          tag: '新开总量',
+          when: periodWhen,
+          val: `${k.comma(m.created)} 轮`,
+        });
+      }
     }
     if (isDaily) {
       peakRows.push({
@@ -48,56 +119,7 @@
         val: `${k.one(m.best_day.hours)} 小时`,
       });
     }
-
-    // 第 3 行接入 v2.2 实测看点（缺字段退回 v2.1）
-    const recs = k.has(view, 'records') && Array.isArray(m.records) && m.records.length ? m.records : null;
-    const nearRecs = k.has(view, 'near_records') && Array.isArray(m.near_records) && m.near_records.length ? m.near_records : null;
-    const wow = k.has(view, 'wow') && m.wow && m.wow.hours && typeof m.wow.hours.change === 'number' ? m.wow : null;
-    const del = k.has(view, 'delegation') && m.delegation && Number(m.delegation.dispatches || 0) > 0 ? m.delegation : null;
-    const topics = k.has(view, 'topics_active') && Number(m.topics_active || 0) > 0 ? Math.round(Number(m.topics_active)) : null;
-
-    if (recs) {
-      const r0 = recs[0];
-      const rVal = r0.key === 'hours' ? k.one(r0.value) : k.comma(r0.value);
-      peakRows.push({
-        tag: '刷新纪录',
-        when: `原 ${k.shortDate(r0.previous_date)}`,
-        val: `${REC_NAME[r0.key] || ''} ${rVal} ${REC_UNIT[r0.key] || ''}`.trim(),
-      });
-    } else if (wow) {
-      const sign = wow.hours.change >= 0 ? '+' : '-';
-      peakRows.push({
-        tag: '较上周比',
-        when: `上周 ${k.one(wow.hours.last)} h`,
-        val: `工时 ${sign}${k.pct(Math.abs(wow.hours.change))}`,
-      });
-    } else if (nearRecs) {
-      const nr = nearRecs[0];
-      const nVal = nr.key === 'hours' ? k.one(nr.value) : k.comma(nr.value);
-      peakRows.push({
-        tag: '逼近纪录',
-        when: `原 ${k.shortDate(nr.record_date)}`,
-        val: `${REC_NAME[nr.key] || ''} ${nVal} ${REC_UNIT[nr.key] || ''}`.trim(),
-      });
-    } else if (del) {
-      peakRows.push({
-        tag: '派活占比',
-        when: `${del.leads} 位负责人`,
-        val: `${k.pct(del.lead_share)}（${k.comma(del.dispatches)} 次）`,
-      });
-    } else if (topics) {
-      peakRows.push({
-        tag: '活跃话题',
-        when: `共 ${m.active_days} 天活跃`,
-        val: `${k.comma(topics)} 个`,
-      });
-    } else {
-      peakRows.push({
-        tag: '折合工日',
-        when: '按 8 小时算',
-        val: `${k.one(m.workdays)} 天`,
-      });
-    }
+    peakRows.push(row3);
 
     // 离散终端柱图数据（不补全未来时段，周日未完结标空心与截至时刻）
     const bars = isDaily
@@ -155,7 +177,11 @@
 
     // 屏内第 2 块：累计总工时主数 + 完工轮次
     const doneTxt = m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`;
-    const subMetric = topics ? `活跃 ${k.comma(topics)} 话题` : (k.has(view, 'pass_rate') && m.pass_rate != null ? `一次跑通 ${k.pct(m.pass_rate)}` : `共 ${m.active_days} 天有活`);
+    const subMetric = topics
+      ? `活跃话题 ${k.comma(topics)} 个`
+      : (m.done > 0 && k.has(view, 'pass_rate') && m.pass_rate != null
+        ? `一次跑通 ${k.pct(m.pass_rate)}`
+        : (isDaily ? `有活 ${k.activeHours(view)} 个钟点` : `共 ${m.active_days} 天有活`));
     out.push(
       k.text(isDaily ? '当日实测累计工时' : `近 ${m.days} 天实测累计工时`, lx, sy + 70, {size: 13.5, weight: 700, fill: c.scrDim}),
       k.numUnit(k.one(m.hours), '小时', lx - 2, sy + 134, {
@@ -188,7 +214,7 @@
     const plotL = lx + 42, plotR = rx, plotW = plotR - plotL;
     out.push(
       k.text(isDaily ? '逐小时离散分布（小时）' : `近 ${m.days} 天逐日分布（小时）`, lx, chartY + 14, {size: 13, weight: 700, fill: c.scrDim, width: 255}),
-      k.text(`上限 ${k.one(yCap)} h`, rx, chartY + 14, {size: 12.5, weight: 700, fill: c.scrDim, anchor: 'end', mono: true}),
+      k.text(`上限 ${k.one(yCap)} 小时`, rx, chartY + 14, {size: 12.5, weight: 700, fill: c.scrDim, anchor: 'end', mono: true}),
       `<line x1="${plotL}" y1="${baseY}" x2="${plotR}" y2="${baseY}" stroke="${c.band_ink}" stroke-opacity="0.55" stroke-width="1.2"/>`,
       `<line x1="${plotL}" y1="${baseY - chartH / 2}" x2="${plotR}" y2="${baseY - chartH / 2}" stroke="${c.scrRule}" stroke-dasharray="3 3"/>`,
       k.text(k.one(yCap), plotL - 8, baseY - chartH + 4, {size: 11, fill: c.scrDim, anchor: 'end', mono: true}),
@@ -207,15 +233,17 @@
       } else if (b.val > 0) {
         const bhBar = Math.max(5, (b.val / yCap) * chartH);
         const by0 = baseY - bhBar;
+        const midLineY = baseY - chartH / 2;
+        const lblY = Math.abs((by0 - 6) - midLineY) < 9 ? Math.min(by0 - 11, midLineY - 7) : by0 - 6;
         if (b.isPartial) {
           out.push(
             `<rect x="${bx0.toFixed(1)}" y="${by0.toFixed(1)}" width="${bwBar.toFixed(1)}" height="${bhBar.toFixed(1)}" fill="url(#m29-hatch)" stroke="${c.scrHi}" stroke-width="1.5" stroke-dasharray="3 2"/>`,
-            k.text(`${k.one(b.val)}*`, midX.toFixed(1), (by0 - 6).toFixed(1), {size: 11, weight: 700, fill: c.scrHi, anchor: 'middle', mono: true}),
+            k.text(`${k.one(b.val)}*`, midX.toFixed(1), lblY.toFixed(1), {size: 11, weight: 700, fill: c.scrHi, anchor: 'middle', mono: true, halo: c.band, haloWidth: 4}),
           );
         } else {
           out.push(`<rect x="${bx0.toFixed(1)}" y="${by0.toFixed(1)}" width="${bwBar.toFixed(1)}" height="${bhBar.toFixed(1)}" fill="${hi ? c.scrHi : c.band_ink}" fill-opacity="${hi ? 1 : 0.72}"/>`);
           if (!isDaily || hi) {
-            out.push(k.text(k.one(b.val), midX.toFixed(1), (by0 - 6).toFixed(1), {size: 11, weight: 700, fill: hi ? c.scrHi : c.scrDim, anchor: 'middle', mono: true}));
+            out.push(k.text(k.one(b.val), midX.toFixed(1), lblY.toFixed(1), {size: 11, weight: 700, fill: hi ? c.scrHi : c.scrDim, anchor: 'middle', mono: true, halo: c.band, haloWidth: 4}));
           }
         }
       }

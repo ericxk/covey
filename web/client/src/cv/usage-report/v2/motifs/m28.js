@@ -8,6 +8,16 @@
 
   const REC_NAME = {hours: '工时', created: '新开轮次', done: '完成轮次', topics: '活跃话题', peak: '同时峰值'};
 
+  // 上限取能被 8 整除到至多一位小数的档，保证“每格 = X 小时”与总高度精确对齐
+  function niceDiv8(v, floor) {
+    const target = Math.max(Number(v || 0), floor);
+    const steps = [0.8, 1.6, 2.4, 3.2, 4, 4.8, 6.4, 8, 12, 16, 20, 24, 32, 40, 48, 64, 80, 96, 120, 160, 200, 240, 320, 400, 640, 800, 1000];
+    for (let i = 0; i < steps.length; i += 1) {
+      if (steps[i] >= target) return steps[i];
+    }
+    return Math.ceil(target / 80) * 80;
+  }
+
   function shellPath(x, y, w, h, r, rbr) {
     return `M ${x + r} ${y} H ${x + w - r} A ${r} ${r} 0 0 1 ${x + w} ${y + r} V ${y + h - rbr} A ${rbr} ${rbr} 0 0 1 ${x + w - rbr} ${y + h} H ${x + r} A ${r} ${r} 0 0 1 ${x} ${y + h - r} V ${y + r} A ${r} ${r} 0 0 1 ${x + r} ${y} Z`;
   }
@@ -19,7 +29,7 @@
     const cutTxt = k.cutoffText(view);
     const items = k.buckets(view, 8);
     const maxV = Math.max(...items.filter(x => !x.isFuture).map(x => x.value), 0);
-    const yCap = k.niceCeil(maxV, isDaily ? 2 : 10);
+    const yCap = niceDiv8(maxV, isDaily ? 2.4 : 8);
     const rows = 8;
     const unitPerRow = yCap / rows;
     const pk = items.reduce((best, cur, i) => (cur.value > items[best].value ? i : best), 0);
@@ -39,27 +49,30 @@
     const topics = k.has(view, 'topics_active') && Number(m.topics_active || 0) > 0 ? Math.round(Number(m.topics_active)) : null;
 
     const rightLine1 = showRounds ? `累计 ${k.one(m.hours)} 小时` : `新开 ${k.comma(m.created)} 轮`;
-    let rightLine2 = k.has(view, 'pass_rate') && m.pass_rate != null ? `一次跑通 ${k.pct(m.pass_rate)}` : `折合 ${k.one(m.workdays)} 工作日`;
+    let rightLine2 = (m.done > 0 && k.has(view, 'pass_rate') && m.pass_rate != null)
+      ? `一次跑通 ${k.pct(m.pass_rate)}`
+      : `折合 ${k.one(m.workdays)} 工作日`;
     if (recs) {
-      rightLine2 = recs.length > 1 ? `刷新 ${recs.length} 项个人纪录` : `刷新${REC_NAME[recs[0].key] || ''}纪录`;
+      const rName = REC_NAME[recs[0].key] || '';
+      rightLine2 = recs.length > 1 ? `${rName}等 ${recs.length} 项破纪录` : `刷新${rName}纪录`;
     } else if (nearRecs) {
-      rightLine2 = `${REC_NAME[nearRecs[0].key] || '纪录'}差一点破顶`;
+      rightLine2 = `逼近${REC_NAME[nearRecs[0].key] || ''}纪录`;
     } else if (wow) {
-      const sign = wow.hours.change >= 0 ? '+' : '-';
-      rightLine2 = `较上周 ${sign}${k.pct(Math.abs(wow.hours.change))}`;
+      const d = k.wowDelta(wow.hours.change);
+      rightLine2 = d === '持平' ? '较上周持平' : `较上周 ${d}`;
     } else if (topics) {
-      rightLine2 = `活跃 ${k.comma(topics)} 个话题`;
+      rightLine2 = `活跃话题 ${k.comma(topics)} 个`;
     }
     const rightLine3 = pkItem.value > 0
-      ? `${isDaily ? pkItem.spanLabel : pkItem.label}最忙 ${k.one(pkItem.value)} h`
-      : `共 ${m.active_days} 天活跃`;
+      ? `${isDaily ? pkItem.spanLabel : pkItem.label}最忙 ${k.one(pkItem.value)} 小时`
+      : (isDaily ? `有活 ${k.activeHours(view)} 个钟点` : `共 ${m.active_days} 天活跃`);
 
     const dateStamp = isDaily
       ? String(view.until || '').replace(/-/g, '.')
-      : `${k.shortDate(view.since)}–${k.shortDate(view.until)}`;
+      : k.dateRange(view.since, view.until);
     const saveTag = k.has(view, 'streak') && Number(m.streak || 0) >= 2
       ? `存档 连跑 ${m.streak} 天`
-      : `存档 共 ${m.days} 天`;
+      : (isDaily ? `存档 ${k.activeHours(view)} 个钟点` : `存档 共 ${m.days} 天`);
 
     const sx = 30, sy = 22, sw = 540, sh = 776;
     const lensX = sx + 22, lensY = sy + 24, lensW = sw - 44, lensH = 492;
@@ -144,9 +157,10 @@
           }
         }
         const topY = baseY - 4 - blocks * blockPitch;
-        out.push(k.text(k.one(it.value), cx.toFixed(1), (topY - 2).toFixed(1), {size: 11, weight: 800, fill: hi ? c.band_ink : c.lcdMid, anchor: 'middle', mono: true}));
+        const vLbl = k.one(it.value) + (it.isPartial ? '*' : '');
+        out.push(k.text(vLbl, cx.toFixed(1), (topY - 2).toFixed(1), {size: 11, weight: 800, fill: hi ? c.band_ink : c.lcdMid, anchor: 'middle', mono: true}));
       }
-      const xLbl = isDaily ? it.date : (it.isPartial ? `${it.label}*` : it.label);
+      const xLbl = isDaily ? (it.isPartial ? `${it.date}*` : it.date) : (it.isPartial ? `${it.label}*` : it.label);
       out.push(k.text(xLbl, cx.toFixed(1), baseY + 19, {size: isDaily ? 10.5 : 12.5, weight: 800, fill: c.band_ink, anchor: 'middle', mono: isDaily}));
     });
 

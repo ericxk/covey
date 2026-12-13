@@ -31,28 +31,39 @@
     let memoNote = '';
     if (recs) {
       const r0 = recs[0];
+      const rName = REC_NAME[r0.key] || '纪录';
+      const rUnit = REC_UNIT[r0.key] || '';
       const rVal = r0.key === 'hours' ? k.one(r0.value) : k.comma(r0.value);
       const rPrev = r0.key === 'hours' ? k.one(r0.previous) : k.comma(r0.previous);
+      const prevScope = isDaily
+        ? `${k.shortDate(r0.previous_date)} 的`
+        : (k.weekSpan(r0.previous_date) ? `${k.weekSpan(r0.previous_date)} 那 7 天的` : '之前最好 7 天的');
       memoNote = recs.length > 1
-        ? `刷新 ${recs.length} 项纪录，${REC_NAME[r0.key] || '主力项'}达到 ${rVal} ${REC_UNIT[r0.key] || ''}。`
-        : `${REC_NAME[r0.key] || '纪录'}冲到 ${rVal} ${REC_UNIT[r0.key] || ''}，超过 ${k.shortDate(r0.previous_date)} 的 ${rPrev}。`;
+        ? `${rName}等 ${recs.length} 项破纪录，${rName}达到 ${rVal} ${rUnit}。`
+        : `${rName}冲到 ${rVal} ${rUnit}，超过 ${prevScope} ${rPrev} ${rUnit}。`;
+      memoNote = memoNote.replace(/\s+，/g, '，').replace(/\s+。/g, '。');
     } else if (wow) {
       const chg = wow.hours.change;
-      memoNote = `比上一周同期${chg >= 0 ? '多跑' : '少跑'} ${k.pct(Math.abs(chg))}，上周同段 ${k.one(wow.hours.last)} 小时。`;
+      const delta = k.wowDelta(chg);
+      memoNote = delta === '持平'
+        ? `与上一周同期工时持平，同段均为 ${k.one(wow.hours.last)} 小时。`
+        : `比上一周同期${chg > 0 ? '多跑' : '少跑'} ${k.pct(Math.abs(chg))}，上周同段 ${k.one(wow.hours.last)} 小时。`;
     } else if (del) {
-      memoNote = `负责人派活占 ${k.pct(del.lead_share)}，共派发 ${k.comma(del.dispatches)} 次。`;
+      memoNote = `负责人派活占总工时 ${k.pct(del.lead_share)}，共派发 ${k.comma(del.dispatches)} 次。`;
     } else if (topics) {
-      memoNote = `同期共有 ${k.comma(topics)} 个活跃话题在推进，节奏紧凑。`;
+      memoNote = `同期共有 ${k.comma(topics)} 个活跃话题在推进。`;
     } else if (!isDaily && m.best_day && m.best_day.hours > 0) {
       memoNote = `${m.best_day.weekday}单日跑出 ${k.one(m.best_day.hours)} 小时，是近 ${m.days} 天最忙一天。`;
     } else if (m.done > 0) {
       memoNote = `这一期共完成 ${k.comma(m.done)} 轮${k.has(view, 'pass_rate') && m.pass_rate != null ? `，一次跑通率 ${k.pct(m.pass_rate)}` : ''}。`;
     } else {
-      memoNote = `这一期新开 ${k.comma(m.created)} 轮，正在持续推进。`;
+      memoNote = view.partial ? `这一期新开 ${k.comma(m.created)} 轮，仍在推进中。` : `这一期新开 ${k.comma(m.created)} 轮，暂未收口。`;
     }
 
-    // 右下搭接短笺的手画圈注证据：日报圈最忙小时，周报圈峰值日
-    const evidHead = isDaily ? '全天最忙钟点' : (m.days === 7 ? '全周最忙一天' : '本期最忙一天');
+    // 右下搭接短笺的手画圈注证据：日报圈最忙小时，周报圈最忙日
+    const evidHead = isDaily
+      ? (view.partial ? '截至目前最忙' : '全天最忙钟点')
+      : (k.isMondayWeek(view) ? '本周最忙一天' : `近 ${m.days} 天最忙一天`);
     const evidWhen = isDaily
       ? `${k.pad2(hotHr)}–${k.pad2(hotHr + 1)} 点`
       : `${m.best_day.weekday} ${k.shortDate(m.best_day.date)}`;
@@ -60,7 +71,10 @@
     let evidSub = '';
     if (nearRecs) {
       const nr = nearRecs[0];
-      evidSub = `${REC_NAME[nr.key] || '纪录'} ${nr.key === 'hours' ? k.one(nr.value) : k.comma(nr.value)}，距纪录只差一点`;
+      const nUnit = REC_UNIT[nr.key] || '';
+      const nVal = nr.key === 'hours' ? k.one(nr.value) : k.comma(nr.value);
+      const nRec = nr.key === 'hours' ? k.one(nr.record) : k.comma(nr.record);
+      evidSub = `${REC_NAME[nr.key] || '纪录'} ${nVal} ${nUnit}，距纪录 ${nRec} ${nUnit} 差一点`;
     } else if (topics) {
       evidSub = `覆盖 ${k.comma(topics)} 个活跃话题`;
     } else if (k.has(view, 'peak')) {
@@ -159,7 +173,11 @@
       const cx = bx + bw / 2;
       const hi = idx === pk && it.value > 0;
       if (it.isFuture) {
-        out.push(`<rect x="${bx.toFixed(1)}" y="${baseY - 12}" width="${bw.toFixed(1)}" height="12" fill="url(#m22-hatch)" stroke="${c.muted}" stroke-width="1"/>`);
+        // 未到时段画虚线空框并明标“未到”，绝不画成比真实柱还高的斜纹实块
+        out.push(
+          `<rect x="${bx.toFixed(1)}" y="${baseY - 10}" width="${bw.toFixed(1)}" height="10" fill="none" stroke="${c.muted}" stroke-opacity="0.6" stroke-width="1" stroke-dasharray="3 2"/>`,
+          k.text('未到', cx.toFixed(1), baseY - 15, {size: 10.5, fill: c.muted, anchor: 'middle'}),
+        );
       } else if (it.value > 0) {
         const bh = Math.max(8, (it.value / maxV) * barMaxH);
         const by = baseY - bh;
@@ -168,9 +186,10 @@
         } else {
           out.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="${hi ? c.band : c.ink}" fill-opacity="${hi ? 1 : 0.78}"/>`);
         }
-        out.push(k.text(k.one(it.value), cx.toFixed(1), (by - 6).toFixed(1), {size: 12, weight: 700, fill: hi ? c.band : c.muted, anchor: 'middle', mono: true}));
+        const vLbl = k.one(it.value) + (it.isPartial ? '*' : '');
+        out.push(k.text(vLbl, cx.toFixed(1), (by - 6).toFixed(1), {size: 12, weight: 700, fill: hi ? c.band : c.muted, anchor: 'middle', mono: true}));
       }
-      const xLbl = isDaily ? it.date : (it.isPartial ? `${it.label}*` : it.label);
+      const xLbl = isDaily ? (it.isPartial ? `${it.date}*` : it.date) : (it.isPartial ? `${it.label}*` : it.label);
       out.push(k.text(xLbl, cx.toFixed(1), baseY + 20, {size: isDaily ? 11 : 13, weight: hi ? 800 : 600, fill: hi ? c.band : c.muted, anchor: 'middle', mono: isDaily}));
     });
 

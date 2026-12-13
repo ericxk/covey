@@ -49,13 +49,20 @@
     const topics = k.has(view, 'topics_active') && Number(m.topics_active || 0) > 0 ? Math.round(Number(m.topics_active)) : null;
 
     let statusPill = `折合 ${k.one(m.workdays)} 工作日`;
-    if (recs) statusPill = `刷新 ${recs.length} 项纪录`;
-    else if (wow) statusPill = `较上周 ${wow.hours.change >= 0 ? '+' : '-'}${k.pct(Math.abs(wow.hours.change))}`;
-    else if (nearRecs) statusPill = `逼近${REC_NAME[nearRecs[0].key] || ''}纪录`;
-    else if (topics) statusPill = `活跃 ${k.comma(topics)} 话题`;
+    if (recs) {
+      const rName = REC_NAME[recs[0].key] || '';
+      statusPill = recs.length > 1 ? `${rName}等 ${recs.length} 项破纪录` : `${rName}破纪录`;
+    } else if (wow) {
+      const d = k.wowDelta(wow.hours.change);
+      statusPill = d === '持平' ? '与上周持平' : `较上周 ${d}`;
+    } else if (nearRecs) {
+      statusPill = `逼近${REC_NAME[nearRecs[0].key] || ''}纪录`;
+    } else if (topics) {
+      statusPill = `活跃话题 ${k.comma(topics)} 个`;
+    }
 
     let footLeft = k.headline(view);
-    if (del) footLeft = `负责人派活占 ${k.pct(del.lead_share)} · 共派 ${k.comma(del.dispatches)} 次`;
+    if (del) footLeft = `负责人派活占工时 ${k.pct(del.lead_share)} · 共派 ${k.comma(del.dispatches)} 次`;
     else if (topics) footLeft = `本期共推进 ${k.comma(topics)} 个活跃话题`;
 
     const sx = 18, sy = 18, sw = W - 36, sh = H - 36;
@@ -126,7 +133,7 @@
       let col4 = '';
       if (it.isFuture) col4 = '尚未到来';
       else if (it.isPartial) col4 = `截至 ${view.cutoff}`;
-      else if (hi) col4 = isDaily ? '最忙时段' : (m.days === 7 ? '本周最忙' : '本期最忙');
+      else if (hi) col4 = isDaily ? '最忙时段' : (k.isMondayWeek(view) ? '本周最忙' : '本期最忙');
       else if (!isDaily && Number(it.done || 0) > 0) col4 = `${k.comma(it.done)} 轮`;
       else if (it.value > 0) col4 = '已收版';
       else col4 = '空闲';
@@ -154,7 +161,7 @@
       `<line x1="${lx}" y1="${footY - 12}" x2="${rx}" y2="${footY - 12}" stroke="${c.rule}" stroke-width="1.6"/>`,
       k.text(footLeft, lx, footY + 20, {size: 15, weight: 700, fill: c.ink, width: 350}),
       k.text(m.done > 0 ? `总计做完 ${k.comma(m.done)} 轮` : `总计新开 ${k.comma(m.created)} 轮`, lx, footY + 48, {size: 13.5, weight: 600, fill: c.muted, width: 280}),
-      k.text(cutTxt || `${view.date_key} 全班次收版`, rx, footY + 34, {size: 14, weight: 800, fill: c.band, anchor: 'end', width: 175, mono: !cutTxt}),
+      k.text(cutTxt || `${String(view.date_key || '').replace(/-/g, '.')} 全班次收版`, rx, footY + 34, {size: 14, weight: 800, fill: c.band, anchor: 'end', width: 175, mono: !cutTxt}),
       '</svg>',
     );
     return out.join('');

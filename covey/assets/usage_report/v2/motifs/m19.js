@@ -225,14 +225,15 @@
     // 气象台三行读数
     const wkAvg = Number(m.weekday_avg || 0);
     const weAvg = Number(m.weekend_avg || 0);
+    const nightVal = Number(m.night_hours || 0);
     const wxRows = [
       {k: '全天最热档', v: `${k.pad2(hotHr)}:00–${k.pad2(hotHr + 1)}:00 · ${k.one(hotVal)} h`},
       (k.has(view, 'last_word_at') && m.last_word_at)
         ? {k: '最晚收工', v: `${m.last_word_at} 发出最后一句`}
-        : {k: '凌晨 0–7 点', v: hasNight ? `${k.one(m.night_hours)} 小时（占 ${k.pct(nightRatio)}）` : '本期无凌晨加班'},
+        : {k: '凌晨 0–7 点', v: hasNight ? `${k.one(nightVal)} 小时（占 ${k.pct(nightRatio)}）` : (nightVal > 0 ? `凌晨合计 ${k.one(nightVal)} 小时` : '本期无凌晨加班')},
       (k.has(view, 'rhythm') && wkAvg > 0 && weAvg > 0)
         ? {k: '周末体感', v: `工作日的 ${k.pct(weAvg / wkAvg)}`}
-        : {k: '本期总计', v: `${k.one(m.hours)} 小时 · ${k.comma(m.done)} 轮`},
+        : {k: '本期总计', v: m.done > 0 ? `${k.one(m.hours)} 小时 · ${k.comma(m.done)} 轮` : `${k.one(m.hours)} 小时 · 新开 ${k.comma(m.created)} 轮`},
     ];
     wxRows.forEach((row, idx) => {
       const wy = 568 + idx * 52;

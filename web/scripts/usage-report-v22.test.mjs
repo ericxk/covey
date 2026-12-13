@@ -413,7 +413,7 @@ test('v2.2 语义细节回归（m02/m23/m19/m16/m03/m17）', () => {
   const m17Closed = renderV2Motif(makeV22View('daily', {
     root: { draw: { motif: 'm17', variant: 0 }, partial: false, cutoff: '' },
   }));
-  assert.ok(m17Closed.includes('创于 12-08 17:25'), 'm17 纪录时间未写“创于”');
+  assert.ok(m17Closed.includes('创于 12.08 17:25'), 'm17 纪录时间未写“创于”');
   assert.ok(m17Closed.includes('当日最长连续安全跑通'), 'm17 收版日报误用实时 current');
 });
 

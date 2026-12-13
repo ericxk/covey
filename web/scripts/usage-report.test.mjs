@@ -963,7 +963,7 @@ test('战报预览区放大、高分屏 SVG 2 倍升格与右侧分层布局守�
       days: Array.from({ length: 7 }, (_, i) => ({ date: `2026-12-${String(7 + i).padStart(2, '0')}`, weekday: '周一', hours: 100, done: 500, night: 30, peak: 12, weekend: i >= 5 })),
       matrix: Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => 8)),
     },
-    draw: { seed: 1, nonce: 0, motif: 'm22', name: '潮牌贴纸拼贴', series: 'art', series_name: '潮流视觉与手工拼贴', variant: 0 },
+    draw: { seed: 1, nonce: 0, motif: 'm22', name: '撕角手账贴纸', series: 'art', series_name: '潮流视觉与手工拼贴', variant: 0 },
     copy: {
       poster: { id: 'p01', title: '凌晨安静跑完 270.4 小时', sub: '这 7 天总计 817.2 小时。' },
       caption: { id: 's01', voice: '平实', text: '全周 817.2 小时。' },

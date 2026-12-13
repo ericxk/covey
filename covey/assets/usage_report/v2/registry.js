@@ -651,9 +651,40 @@
     return `<g data-seal="${esc(owner.seal.shape)}">${mark}</g>`;
   }
 
+  // 把周报旧纪录末尾日期（YYYY-MM-DD）换算为对应的 7 天窗口起止（MM.DD–MM.DD）
+  function weekSpan(iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '').trim());
+    if (!m) return '';
+    const end = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+    const start = new Date(end.getTime() - 6 * 86400000);
+    return `${pad2(start.getUTCMonth() + 1)}.${pad2(start.getUTCDate())}–${pad2(end.getUTCMonth() + 1)}.${pad2(end.getUTCDate())}`;
+  }
+  function dateRange(since, until) {
+    const a = shortDate(since), b = shortDate(until);
+    return !a || a === b ? b : `${a}–${b}`;
+  }
+  // 格式化周对比百分比，0% 统一写“持平”，避免 +0% / -0%
+  function wowDelta(change) {
+    const n = Number(change || 0);
+    if (Math.round(Math.abs(n) * 1000) === 0) return '持平';
+    return `${n > 0 ? '+' : '-'}${pct(Math.abs(n))}`;
+  }
+  function activeHours(view) {
+    const hourly = (view && view.series && view.series.hourly) || [];
+    return hourly.reduce((acc, v) => acc + (Number(v || 0) > 0 ? 1 : 0), 0);
+  }
+  // 仅当满 7 天且起始日为周一时才称“本周”，其余滚动窗口称“近 N 天”
+  function isMondayWeek(view) {
+    if (!view || !view.metrics || Number(view.metrics.days) !== 7) return false;
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(view.since || '').trim());
+    if (!m) return false;
+    return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))).getUTCDay() === 1;
+  }
+
   const kit = {
     W, H, SANS, SERIF, MONO,
     esc, fixedHalfEven, one, pct, every, comma, pad2, shortDate, spaced,
+    weekSpan, dateRange, wowDelta, activeHours, isMondayWeek,
     fnv1a32, seed, stream, deco, isHidden, cutoffHour, cutoffText, niceCeil,
     fmtTokens, fmtDuration, stripTopicIds, battlefieldRows,
     measure, fit, ellipsize, text, numUnit, wrap, lines, hatchDef, grainDef,

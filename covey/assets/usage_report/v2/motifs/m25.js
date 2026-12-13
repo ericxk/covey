@@ -23,14 +23,16 @@
     const fallbackPool = items
       .map((it, idx) => ({it, idx}))
       .filter(x => !x.it.isFuture && x.it.value > 0);
-    const ranked = (completePool.length ? completePool : fallbackPool)
+    const usedComplete = completePool.length > 0;
+    const ranked = (usedComplete ? completePool : fallbackPool)
       .sort((a, b) => b.it.value - a.it.value);
     const top1 = ranked[0] || null;
     const top2 = ranked.length >= 2 ? ranked[1] : null;
 
-    // 剖面共尺度上限
+    // 剖面共尺度上限（中线 yCap / 2 精确到最多两位小数）
     const maxV = Math.max(...items.filter(x => !x.isFuture).map(x => x.value), 0);
     const yCap = k.niceCeil(maxV, isDaily ? 2 : 10);
+    const yMidTxt = Number((yCap / 2).toFixed(2)).toString();
 
     // 地形图底纹：等高线仅作纸面底图，两峰分居左右绝不互穿，无假虚线行程
     const mx = lx, my = 96, mw = span, mh = 236;
@@ -64,25 +66,28 @@
 
     const legendRows = [];
     if (recs) {
-      legendRows.push({k: '刷新纪录', v: recs.length > 1 ? `共破 ${recs.length} 项新高` : `${REC_NAME[recs[0].key] || '单期'}创新高`, hi: true});
+      const rName = REC_NAME[recs[0].key] || '单期';
+      legendRows.push({k: '刷新纪录', v: recs.length > 1 ? `${rName}等 ${recs.length} 项破纪录` : `${rName}创新高`, hi: true});
     } else if (nearRecs) {
-      legendRows.push({k: '逼近纪录', v: `${REC_NAME[nearRecs[0].key] || '主力项'}差一点破顶`, hi: true});
+      legendRows.push({k: '逼近纪录', v: `${REC_NAME[nearRecs[0].key] || '主力项'}逼近历史最高`, hi: true});
     } else if (wow) {
-      const sign = wow.hours.change >= 0 ? '+' : '-';
-      legendRows.push({k: '较上周同期', v: `${sign}${k.pct(Math.abs(wow.hours.change))}（上周 ${k.one(wow.hours.last)} h）`, hi: true});
+      const delta = k.wowDelta(wow.hours.change);
+      legendRows.push({k: '较上周同期', v: `${delta}（上周 ${k.one(wow.hours.last)} 小时）`, hi: true});
     } else {
       legendRows.push({k: '折合工作日', v: `${k.one(m.workdays)} 天（8 小时/天）`, hi: false});
     }
     if (topics) {
-      legendRows.push({k: '活跃话题', v: `${k.comma(topics)} 个${del ? ` · 派活 ${k.pct(del.lead_share)}` : ''}`, hi: false});
+      legendRows.push({k: '活跃话题', v: `${k.comma(topics)} 个${del ? ` · 派活占工时 ${k.pct(del.lead_share)}` : ''}`, hi: false});
     } else if (del) {
-      legendRows.push({k: '负责人派活', v: `占 ${k.pct(del.lead_share)}（${k.comma(del.dispatches)} 次）`, hi: false});
+      legendRows.push({k: '负责人派活', v: `占总工时 ${k.pct(del.lead_share)}（${k.comma(del.dispatches)} 次）`, hi: false});
     } else {
       legendRows.push({k: m.done > 0 ? '完成轮次' : '新开轮次', v: `${k.comma(m.done > 0 ? m.done : m.created)} 轮`, hi: false});
     }
     legendRows.push({
-      k: k.has(view, 'peak') ? '同时峰值' : '活跃天数',
-      v: k.has(view, 'peak') ? `${m.peak} 个 AI（${m.peak_at || '同期'}）` : `${m.active_days} / ${m.days} 天`,
+      k: k.has(view, 'peak') ? '同时峰值' : (isDaily ? '有活钟点' : '活跃天数'),
+      v: k.has(view, 'peak')
+        ? `${m.peak} 个 AI（${m.peak_at || '同期'}）`
+        : (isDaily ? `${k.activeHours(view)} / 24 个钟点` : `${m.active_days} / ${m.days} 天`),
       hi: false,
     });
 
@@ -114,7 +119,12 @@
       `<rect width="${mw}" height="${mh}" fill="${c.mapBg}"/>`,
       `<rect width="${mw}" height="${mh}" fill="url(#m25-grid)"/>`,
       rings.join(''),
-      k.text(isDaily ? '等高线底图 · 完整 3 小时主峰对比' : '等高线底图 · 完整单日主峰对比', 14, 24, {size: 13, weight: 700, fill: c.band, width: 320}),
+      k.text(
+        usedComplete
+          ? (isDaily ? '等高线底图 · 完整 3 小时主峰对比' : '等高线底图 · 完整单日主峰对比')
+          : '等高线底图 · 截至目前最忙时段',
+        14, 24, {size: 13, weight: 700, fill: c.band, width: 320},
+      ),
       k.text(`N ↑ ${view.date_key}`, mw - 14, 24, {size: 12.5, fill: c.muted, anchor: 'end', mono: true}),
     );
     if (top1) {
@@ -147,7 +157,7 @@
     items.forEach((it, idx) => {
       if (it.isFuture) return;
       const pt = [xOf(idx), yOf(it.value), idx, it];
-      if (!isDaily && it.isPartial && solidPts.length) {
+      if (it.isPartial && solidPts.length) {
         partialPair = [solidPts[solidPts.length - 1], pt];
       } else {
         solidPts.push(pt);
@@ -161,13 +171,13 @@
     out.push(
       `<g transform="translate(${px},${py})">`,
       `<rect width="${pw}" height="${ph}" fill="${c.paper}" stroke="${c.band}" stroke-width="1.5"/>`,
-      k.text(isDaily ? '时间顺序共尺度剖面 · 0–24 点（小时）' : `时间顺序共尺度剖面 · 近 ${m.days} 天（小时）`, 14, 24, {size: 13.5, weight: 800, fill: c.ink, width: 320}),
+      k.text(isDaily ? '按时间顺序的工时剖面 · 0–24 点（小时）' : `按时间顺序的工时剖面 · 近 ${m.days} 天（小时）`, 14, 24, {size: 13.5, weight: 800, fill: c.ink, width: 320}),
       k.text(`量程 0–${k.one(yCap)} 小时`, pw - 14, 24, {size: 12.5, weight: 700, fill: c.muted, anchor: 'end', mono: true}),
       `<line x1="${plotL}" y1="${plotB}" x2="${plotR}" y2="${plotB}" stroke="${c.band}" stroke-width="1.4"/>`,
       `<line x1="${plotL}" y1="${(plotT + plotB) / 2}" x2="${plotR}" y2="${(plotT + plotB) / 2}" stroke="${c.rule}" stroke-dasharray="3 3"/>`,
       `<line x1="${plotL}" y1="${plotT}" x2="${plotR}" y2="${plotT}" stroke="${c.rule}" stroke-dasharray="3 3"/>`,
       k.text(k.one(yCap), plotL - 8, plotT + 4, {size: 11.5, fill: c.muted, anchor: 'end', mono: true}),
-      k.text(k.one(yCap / 2), plotL - 8, (plotT + plotB) / 2 + 4, {size: 11.5, fill: c.muted, anchor: 'end', mono: true}),
+      k.text(yMidTxt, plotL - 8, (plotT + plotB) / 2 + 4, {size: 11.5, fill: c.muted, anchor: 'end', mono: true}),
       k.text('0', plotL - 8, plotB + 4, {size: 11.5, fill: c.muted, anchor: 'end', mono: true}),
       pArea ? `<path d="${pArea}" fill="${c.band}" fill-opacity="0.14"/>` : '',
       pLine ? `<path d="${pLine}" fill="none" stroke="${c.band}" stroke-width="2.6" stroke-linejoin="round"/>` : '',
@@ -183,7 +193,7 @@
     });
     items.forEach((it, idx) => {
       const anc = items.length === 1 ? 'middle' : idx === 0 ? 'start' : idx === items.length - 1 ? 'end' : 'middle';
-      const lbl = isDaily ? it.date : (it.isPartial ? `${it.label}*` : it.label);
+      const lbl = isDaily ? (it.isPartial ? `${it.date}*` : it.date) : (it.isPartial ? `${it.label}*` : it.label);
       const is1 = top1 && idx === top1.idx;
       out.push(k.text(lbl, xOf(idx).toFixed(1), ph - 12, {size: isDaily ? 11 : 12.5, weight: is1 ? 800 : 600, fill: is1 ? c.accent : c.muted, anchor: anc, mono: isDaily}));
     });

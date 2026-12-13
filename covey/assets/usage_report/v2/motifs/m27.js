@@ -7,6 +7,17 @@
   ];
 
   const REC_NAME = {hours: '工时', created: '新开轮次', done: '完成轮次', topics: '活跃话题', peak: '同时峰值'};
+  const REC_UNIT = {hours: '小时', created: '轮', done: '轮', topics: '个', peak: '个 AI'};
+
+  // 纵轴上限只取能被 4 整除到至多一位小数的档位，保证“纵轴 1 格”与刻度完全吻合
+  function niceDiv4(v, floor) {
+    const target = Math.max(Number(v || 0), floor);
+    const steps = [0.4, 0.8, 1.2, 1.6, 2, 2.4, 3.2, 4, 6, 8, 10, 12, 16, 20, 24, 28, 32, 40, 60, 80, 100, 120, 160, 200, 240, 280, 320, 400, 600, 800, 1000];
+    for (let i = 0; i < steps.length; i += 1) {
+      if (steps[i] >= target) return steps[i];
+    }
+    return Math.ceil(target / 40) * 40;
+  }
 
   function screw(cx, cy, ang, c) {
     return `<g transform="translate(${cx},${cy}) rotate(${ang})">`
@@ -40,8 +51,8 @@
       ? (view.series.hourly || new Array(24).fill(0))
       : ((view.series.days || []).length ? view.series.days.map(d => Number(d.hours || 0)) : [0]);
     const rawMax = Math.max(...rawSeries, 0);
-    const yCap = k.niceCeil(rawMax, isDaily ? 2 : 10);
-    const yDiv = yCap / 4; // 纵轴 4 格，单格小时数一目了然
+    const yCap = niceDiv4(rawMax, isDaily ? 2 : 10);
+    const yDiv = yCap / 4; // 纵轴 4 格，单格小时数与总上限严格 4× 吻合
     let pkIdx = 0;
     rawSeries.forEach((v, i) => { if (v > rawSeries[pkIdx]) pkIdx = i; });
     const pkVal = Number(rawSeries[pkIdx] || 0);
@@ -52,7 +63,9 @@
     const plotL = 54, plotR = sw - 20, plotT = 46, plotB = sh - 40;
     const plotW = plotR - plotL, plotH = plotB - plotT; // 180px
     const nPts = rawSeries.length;
-    const xOf = i => (nPts <= 1 ? plotL + plotW / 2 : plotL + (i / (nPts - 1)) * plotW);
+    const xOf = i => (isDaily
+      ? plotL + ((i + 0.5) / 24) * plotW
+      : (nPts <= 1 ? plotL + plotW / 2 : plotL + (i / (nPts - 1)) * plotW));
     const yOf = v => plotB - (Math.max(0, v) / yCap) * plotH;
 
     const validPts = [];
@@ -80,27 +93,44 @@
 
     // v2.2 仪器下方双实测槽
     const recs = k.has(view, 'records') && Array.isArray(m.records) && m.records.length ? m.records : null;
+    const nearRecs = k.has(view, 'near_records') && Array.isArray(m.near_records) && m.near_records.length ? m.near_records : null;
     const wow = k.has(view, 'wow') && m.wow && m.wow.hours && typeof m.wow.hours.change === 'number' ? m.wow : null;
     const del = k.has(view, 'delegation') && m.delegation && Number(m.delegation.dispatches || 0) > 0 ? m.delegation : null;
     const topics = k.has(view, 'topics_active') && Number(m.topics_active || 0) > 0 ? Math.round(Number(m.topics_active)) : null;
     const hasBusy = k.has(view, 'busy_hours') && k.has(view, 'parallel_avg') && Number(m.busy_hours || 0) > 0;
 
-    let bay1K = '累计完工轮次';
+    let bay1K = m.done > 0 ? '累计完工轮次' : '新开轮次';
     let bay1V = m.done > 0 ? `${k.comma(m.done)} 轮` : `${k.comma(m.created)} 轮`;
     let bay1Sub = m.done > 0
       ? (k.has(view, 'pass_rate') && m.pass_rate != null ? `一次跑通 ${k.pct(m.pass_rate)}` : `新开 ${k.comma(m.created)} 轮`)
-      : '新开任务进行中';
+      : (view.partial ? '新开任务进行中' : (m.stopped > 0 ? `已停住 ${k.comma(m.stopped)} 轮` : '尚无完工轮次'));
     if (wow) {
-      const sign = wow.hours.change >= 0 ? '+' : '-';
       bay1K = '较上周同期工时';
-      bay1V = `${sign}${k.pct(Math.abs(wow.hours.change))}`;
+      bay1V = k.wowDelta(wow.hours.change);
       bay1Sub = `上周同段 ${k.one(wow.hours.last)} 小时`;
     } else if (recs) {
-      bay1K = '纪录触发';
-      bay1V = `刷新 ${recs.length} 项`;
-      bay1Sub = `${REC_NAME[recs[0].key] || '单期'}超过 ${k.shortDate(recs[0].previous_date)}`;
+      const r0 = recs[0];
+      const rName = REC_NAME[r0.key] || '单期';
+      const rUnit = REC_UNIT[r0.key] || '';
+      const rPrev = r0.key === 'hours' ? k.one(r0.previous) : k.comma(r0.previous);
+      bay1K = '刷新个人纪录';
+      bay1V = recs.length > 1 ? `${rName}等 ${recs.length} 项` : `${rName}创新高`;
+      if (isDaily) {
+        bay1Sub = `超 ${k.shortDate(r0.previous_date)} 的 ${rPrev} ${rUnit}`.trim();
+      } else {
+        const w = k.weekSpan(r0.previous_date);
+        bay1Sub = w ? `超 ${w} 那 7 天` : '超过之前最好的 7 天';
+      }
+    } else if (nearRecs) {
+      const nr = nearRecs[0];
+      const nName = REC_NAME[nr.key] || '主力项';
+      const nUnit = REC_UNIT[nr.key] || '';
+      const nRec = nr.key === 'hours' ? k.one(nr.record) : k.comma(nr.record);
+      bay1K = '逼近个人纪录';
+      bay1V = `${nName}逼近最高`;
+      bay1Sub = `原纪录 ${nRec} ${nUnit}`.trim();
     } else if (hasBusy) {
-      bay1K = '钟表有活与均并发';
+      bay1K = '有活时长与平均并行';
       bay1V = `${k.one(m.busy_hours)} 小时`;
       bay1Sub = `平均同时 ${k.one(m.parallel_avg)} 个 AI`;
     }
@@ -111,7 +141,9 @@
     if (topics) {
       bay2K = '活跃通道（话题）';
       bay2V = `${k.comma(topics)} 个`;
-      bay2Sub = del ? `负责人派活占 ${k.pct(del.lead_share)}` : `共 ${m.active_days} 天有活`;
+      bay2Sub = del
+        ? `派活占工时 ${k.pct(del.lead_share)}`
+        : (isDaily ? `有活 ${k.activeHours(view)} 个钟点` : `共 ${m.active_days} 天有活`);
     } else if (k.has(view, 'night_hours') && Number(m.night_hours || 0) > 0) {
       bay2K = '凌晨 0–7 点通道';
       bay2V = `${k.one(m.night_hours)} 小时`;
@@ -131,8 +163,8 @@
       screw(566, 34, -35, c),
       screw(34, 786, -18, c),
       screw(566, 786, 48, c),
-      // 仪器顶部铭牌栏
-      k.text(isDaily ? 'COVEY 台式示波器 · 24H' : 'COVEY 台式示波器 · 7D', lx + 12, 64, {size: 18, weight: 800, fill: c.ink, width: 255}),
+      // 仪器顶部铭牌栏（不满 7 天按真实天数标 ${m.days}D）
+      k.text(isDaily ? 'COVEY 台式示波器 · 24H' : `COVEY 台式示波器 · ${m.days}D`, lx + 12, 64, {size: 18, weight: 800, fill: c.ink, width: 255}),
       k.badge(view.label, rx - 12, 40, {h: 28, px: 12, size: 13.5, weight: 700, bg: c.band, fg: c.band_ink, rx: 4, align: 'right', maxW: 235, num: true}).svg,
       `<line x1="${lx}" y1="80" x2="${rx}" y2="80" stroke="${c.rule}" stroke-width="1.6"/>`,
 
@@ -161,13 +193,15 @@
 
     if (isDaily) {
       [6, 12, 18].forEach(hr => {
-        const vx = xOf(hr);
+        const vx = plotL + (hr / 24) * plotW;
         out.push(`<line x1="${vx.toFixed(1)}" y1="${plotT}" x2="${vx.toFixed(1)}" y2="${plotB}" stroke="${c.scrGrid}" stroke-dasharray="2 4"/>`);
       });
     }
     if (isDaily && view.partial && cut < 24) {
-      const cutX = plotL + (Math.min(23, Math.ceil(cut)) / 23) * plotW;
-      out.push(`<rect x="${cutX.toFixed(1)}" y="${plotT}" width="${Math.max(4, plotR - cutX).toFixed(1)}" height="${plotH}" fill="url(#m27-hatch)"/>`);
+      const cutX = plotL + (Math.min(24, Math.ceil(cut)) / 24) * plotW;
+      if (plotR > cutX + 2) {
+        out.push(`<rect x="${cutX.toFixed(1)}" y="${plotT}" width="${(plotR - cutX).toFixed(1)}" height="${plotH}" fill="url(#m27-hatch)"/>`);
+      }
     }
     if (areaD) out.push(`<path d="${areaD}" fill="${c.wave}" fill-opacity="0.16"/>`);
     if (lineD) out.push(`<path d="${lineD}" fill="none" stroke="${c.wave}" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>`);
@@ -187,8 +221,8 @@
       );
     }
     if (isDaily) {
-      [[0, 'start', '00 点'], [6, 'middle', '06 点'], [12, 'middle', '12 点'], [18, 'middle', '18 点'], [23, 'end', '24 点']].forEach(([hr, anc, lbl]) => {
-        const tx = anc === 'start' ? plotL : anc === 'end' ? plotR : xOf(hr);
+      [[0, 'start', '00 点'], [6, 'middle', '06 点'], [12, 'middle', '12 点'], [18, 'middle', '18 点'], [24, 'end', '24 点']].forEach(([hr, anc, lbl]) => {
+        const tx = plotL + (hr / 24) * plotW;
         out.push(k.text(lbl, tx.toFixed(1), sh - 14, {size: 12, fill: c.scrMuted, anchor: anc, mono: true}));
       });
     } else {
@@ -208,9 +242,15 @@
         size: 56, unitSize: 21, weight: 900, unitWeight: 700, fill: c.ink, width: 294, track: -2, dx: 8,
       }),
       k.lines(k.headline(view), lx, 558, 22, {size: 16.5, weight: 700, fill: c.band, width: 294, maxLines: 2}),
-      // 双物理旋钮
+      // 双物理旋钮（日报隐藏峰值时显示有活钟点，不印无意义的“活跃天数 1 天”）
       knob(404, 496, 30, -130 + Math.min(1, yDiv / 50) * 220, '纵轴每格', `${k.one(yDiv)} 小时`, c, k),
-      knob(504, 496, 30, -130 + (k.has(view, 'peak') ? Math.min(1, m.peak / 24) * 220 : 110), k.has(view, 'peak') ? '同时峰值' : '活跃天数', k.has(view, 'peak') ? `${m.peak} 个 AI` : `${m.active_days} 天`, c, k),
+      knob(
+        504, 496, 30,
+        -130 + (k.has(view, 'peak') ? Math.min(1, m.peak / 24) * 220 : (isDaily ? (k.activeHours(view) / 24) * 220 : 110)),
+        k.has(view, 'peak') ? '同时峰值' : (isDaily ? '有活钟点' : '活跃天数'),
+        k.has(view, 'peak') ? `${m.peak} 个 AI` : (isDaily ? `${k.activeHours(view)} 个` : `${m.active_days} 天`),
+        c, k,
+      ),
     );
 
     // 底部双实测参数窗（替代三栏模板）

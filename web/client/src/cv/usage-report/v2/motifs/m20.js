@@ -32,30 +32,36 @@
     if (recs) {
       const r0 = recs[0];
       const rLabel = REC_NAME[r0.key] || '单期纪录';
+      const rUnit = REC_UNIT[r0.key] || '';
       const rVal = r0.key === 'hours' ? k.one(r0.value) : k.comma(r0.value);
       const rPrev = r0.key === 'hours' ? k.one(r0.previous) : k.comma(r0.previous);
+      const prevScope = isDaily
+        ? `${k.shortDate(r0.previous_date)} 的`
+        : (k.weekSpan(r0.previous_date) ? `${k.weekSpan(r0.previous_date)} 那 7 天的` : '之前最好 7 天的');
       obiTag = '刷新纪录';
       obiTitle = recs.length > 1
-        ? `一举刷新 ${recs.length} 项个人纪录`
-        : `${rLabel}冲上 ${rVal} ${REC_UNIT[r0.key] || ''}`;
-      obiSub = `${rLabel} ${rVal} ${REC_UNIT[r0.key] || ''}，超过 ${k.shortDate(r0.previous_date)} 的 ${rPrev} ${REC_UNIT[r0.key] || ''}。`;
+        ? `${rLabel}等 ${recs.length} 项破纪录`
+        : `${rLabel}冲上 ${rVal} ${rUnit}`.trim();
+      obiSub = `${rLabel} ${rVal} ${rUnit}，超过 ${prevScope} ${rPrev} ${rUnit}。`.replace(/\s+，/g, '，').replace(/\s+。/g, '。');
     } else if (wow) {
       const chg = wow.hours.change;
-      const dir = chg >= 0 ? '多跑' : '少跑';
+      const delta = k.wowDelta(chg);
       obiTag = '周际对照';
-      obiTitle = `较上周同期${dir} ${k.pct(Math.abs(chg))}`;
+      obiTitle = delta === '持平' ? '与上周同期工时持平' : `较上周同期${chg > 0 ? '多跑' : '少跑'} ${k.pct(Math.abs(chg))}`;
       obiSub = `本期 ${k.one(wow.hours.this)} 小时，上一周同段 ${k.one(wow.hours.last)} 小时。`;
     } else if (nearRecs) {
       const nr = nearRecs[0];
       const nLabel = REC_NAME[nr.key] || '纪录';
+      const nUnit = REC_UNIT[nr.key] || '';
       const nVal = nr.key === 'hours' ? k.one(nr.value) : k.comma(nr.value);
       const nRec = nr.key === 'hours' ? k.one(nr.record) : k.comma(nr.record);
+      const recWhen = isDaily ? k.shortDate(nr.record_date) : (k.weekSpan(nr.record_date) || '此前最好 7 天');
       obiTag = '逼近纪录';
       obiTitle = `${nLabel}差一点追平历史最高`;
-      obiSub = `本期 ${nVal} ${REC_UNIT[nr.key] || ''}，历史纪录 ${nRec} ${REC_UNIT[nr.key] || ''}（${k.shortDate(nr.record_date)}）。`;
+      obiSub = `本期 ${nVal} ${nUnit}，历史纪录 ${nRec} ${nUnit}（${recWhen}）。`;
     } else if (del) {
       obiTag = '协同派活';
-      obiTitle = `负责人派活占全期 ${k.pct(del.lead_share)}`;
+      obiTitle = `负责人派活占总工时 ${k.pct(del.lead_share)}`;
       obiSub = `${del.leads} 位负责人共派发 ${k.comma(del.dispatches)} 次，覆盖 ${k.comma(del.topics)} 个话题。`;
     } else {
       obiTitle = k.headline(view);
@@ -67,16 +73,16 @@
       ? `活跃话题 ${k.comma(topics)} 个`
       : (m.done > 0 ? `累计完成 ${k.comma(m.done)} 轮` : `新开任务 ${k.comma(m.created)} 轮`);
     const noteRight = del
-      ? `派活占比 ${k.pct(del.lead_share)}`
+      ? `派活占工时 ${k.pct(del.lead_share)}`
       : (k.has(view, 'peak') ? `峰值 ${m.peak} 个 AI` : `折合 ${k.one(m.workdays)} 工作日`);
 
     // 书本体坐标：左侧露参差书口（x: 30..52），主封面（x: 52..472），右侧圆脊（x: 472..562）
     const by = 28, bh = 764;
     const covX = 52, covR = 472, spineW = 90;
     const lx = covX + 26, rx = covR - 24, span = rx - lx;
-    const dateRange = view.since === view.until
+    const dateRange = isDaily
       ? String(view.until || '').replace(/-/g, '.')
-      : `${k.shortDate(view.since)}–${k.shortDate(view.until)}`;
+      : k.dateRange(view.since, view.until);
 
     const out = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" data-motif="m20">`,
@@ -99,7 +105,7 @@
       `<line x1="${covR - 8}" y1="${by}" x2="${covR - 8}" y2="${by + bh}" stroke="${c.rule}" stroke-width="1"/>`,
       `<line x1="${covR + 8}" y1="${by}" x2="${covR + 8}" y2="${by + bh}" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1"/>`,
       // 书脊竖排短书名（仅短书名与年份日期）
-      k.text(isDaily ? '个人日报' : (m.days === 7 ? '七日手记' : '多日手记'), covR + 50, by + 44, {size: 23, weight: 700, fill: c.band_ink, family: k.SERIF, vertical: true, track: 6}),
+      k.text(isDaily ? '个人日报' : (m.days === 7 ? '七日手记' : (m.days === 1 ? '单日手记' : '多日手记')), covR + 50, by + 44, {size: 23, weight: 700, fill: c.band_ink, family: k.SERIF, vertical: true, track: 6}),
       k.text(dateRange, covR + 24, by + 56, {size: 13, fill: c.spineMuted, mono: true, vertical: true, track: 1.5}),
       k.text('COVEY 文库', covR + 46, by + bh - 30, {size: 12, weight: 700, fill: c.spineMuted, anchor: 'middle'}),
     ];
@@ -134,7 +140,7 @@
       const hi = idx === pk && it.value > 0;
       const chWord = CH_NUM[idx] || String(idx + 1);
       const leftTxt = isDaily
-        ? `第${chWord}段  ${it.date} 点`
+        ? `第${chWord}段  ${it.date} 点${it.isPartial ? '*' : ''}`
         : `第${chWord}章  ${it.label} ${it.date}${it.isPartial ? '*' : ''}`;
       const rightTxt = it.isFuture
         ? '未到'
