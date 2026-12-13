@@ -53,7 +53,8 @@ from covey.core.metrics import mark
 from covey.core.proxy import brief_history, owner_turn_note
 from covey.core.result import ERROR_CODES, ExecutionOutcome
 from covey.core.limit_reset import REGION_400_DELAY, is_region_400
-from covey.core.saved_results import consume_paused_question_answer, observe_verified_reply
+from covey.core.reply_state import START_GENERATION
+from covey.core.saved_results import consume_paused_question_answer, current_generation, observe_verified_reply
 from covey.core.session_guard import claim_native_session, finish_native_session
 from covey.core.history_storage import recent_history
 from covey.core.topics import proxy_topic, read_topic
@@ -125,6 +126,11 @@ def proxy_turn_note(ctx, job) -> str:
     except (OSError, ValueError, AttributeError):
         return ""
     return owner_turn_note(ctx.state_dir, contact, job.message_id) if contact else ""
+
+
+def _region_400(result: RunResult) -> bool:
+    """Whether a failed run's words are the proxy's regional HTTP 400 (core/limit_reset.py is_region_400)."""
+    return is_region_400(" ".join(filter(None, (result.backend_said, result.failure_detail, result.text))))
 
 
 @dataclasses.dataclass
@@ -698,13 +704,20 @@ class Runs:
 
         On a zero-side-effect proxy-drift regional HTTP 400 (``is_region_400``), performs one silent fast retry after
         ``REGION_400_DELAY`` seconds before surfacing the failure.
+
+        Each run starts at the generation the job's saved results are at (``_at_saved_generation``): 1 for a job's first
+        run, further on for a second run of the same job (that retry, or app/turns/worker.py running it again on a fresh
+        session after an unresumable one), whose first run's revocation moved the store on. A second run left at 1 would
+        save its reply a generation behind the store, which refuses it, and the turn would end storage_failed.
         """
         region_retried = False
+        run_ctx = self._at_saved_generation(ctx, job) or ctx
         while True:
             claims_before = set(job.native_session_claims)
             try:
-                result = normalize_run_result(self.harness.backend.run(RunRequest(ctx, prompt, session_id, progress_callback,
-                    callbacks, RunInputs(job.cancel_event, job.checkpoint_path, tuple(attachments), job.bridge_run_id),
+                result = normalize_run_result(self.harness.backend.run(RunRequest(run_ctx, prompt, session_id,
+                    progress_callback, callbacks,
+                    RunInputs(job.cancel_event, job.checkpoint_path, tuple(attachments), job.bridge_run_id),
                     system_rules)))
             finally:
                 # The backend has closed its Harness: what the turn's commands left running (app/turns/leftovers.py).
@@ -714,7 +727,11 @@ class Runs:
                     and getattr(job.tool_trace, "total", 0) == 0
                     and result.outcome is not None and result.outcome.status == "failed"
                     and result.outcome.error_code not in ("policy_refusal", "policy_fallback", "cancelled")
-                    and is_region_400(" ".join(filter(None, (result.backend_said, result.failure_detail, result.text))))):
+                    and _region_400(result)):
+                again = self._at_saved_generation(ctx, job)
+                if again is None:
+                    break  # The retry could only end storage_failed: the 400 stands.
+                run_ctx = again
                 # Release any freshly claimed empty session from attempt 1 so attempt 2 does not trip session_guard.
                 stale_claims = set(job.native_session_claims) - claims_before
                 if result.session_id and result.session_id != session_id:
@@ -726,11 +743,14 @@ class Runs:
                         self.runtime.log(f"region-400 stale session release failed: {type(exc).__name__}")
                     job.native_session_claims.discard(sid)
                 region_retried = True
-                self.runtime.log(f"region-400 silent fast retry job=#{job.job_id} delay={REGION_400_DELAY}s")
+                self.runtime.log(f"region-400 silent fast retry job=#{job.job_id} delay={REGION_400_DELAY}s "
+                                 f"generation={run_ctx.options[START_GENERATION]}")
                 if not job.cancel_event.wait(REGION_400_DELAY):
                     continue
             break
-        if region_retried and result.is_error and not result.failure_detail:
+        # Only a retry that met the same 400 again is worded as one: any other failure of it (its reply not saved, a
+        # limit, a fault) keeps its own words and code.
+        if region_retried and result.is_error and not result.failure_detail and _region_400(result):
             result = dataclasses.replace(
                 result,
                 failure_detail="上游返回区域受限（HTTP 400），已静默快重试 1 次仍失败；请检查代理出口节点后重试",
@@ -740,6 +760,17 @@ class Runs:
             result = question_bounce.rerun(self, ctx, job, result, bounce, progress_callback, callbacks, system_rules)
         self._leave_checkpoint_question(ctx, job, result)
         return quota_failure.refine(self.harness.spec.name, ctx, self._quota_words(ctx, result))
+
+    def _at_saved_generation(self, ctx: BridgeContext, job: ReplyJob) -> BridgeContext | None:
+        """``ctx`` for a run of ``job`` that starts at the generation its saved results are at now (core/reply_state.py
+        START_GENERATION, as question_bounce.rerun sets it), or None, logged, when that cannot be read: a run started
+        without it fails its first save as it would have anyway."""
+        try:
+            start = current_generation(ctx, job, self.harness.spec.name)
+        except (OSError, ValueError) as exc:
+            self.runtime.log(f"saved-result generation of job=#{job.job_id} not read: {type(exc).__name__}")
+            return None
+        return dataclasses.replace(ctx, options={**ctx.options, START_GENERATION: start})
 
     def _quota_words(self, ctx: BridgeContext, result: RunResult) -> RunResult:
         """A turn that failed on a gateway's spent quota, in core/quota_hold.py's words: when it is back (the hold

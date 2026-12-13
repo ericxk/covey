@@ -24,8 +24,9 @@ class ReplyError(RuntimeError):
 
 
 # ctx.options key: the saved-result store's generation a run of a job starts at (``start_generation``). A job's first run
-# starts at 1, as the store does; a second run of the same job (app/turns/runs.py, a question card sent back) starts at the
-# store's current one, so the two count their None notifications from the same place.
+# starts at 1, as the store does; a second run of the same job (app/turns/runs.py: the region-400 silent fast retry, a
+# question card sent back) starts at the store's current one, so the two count their None notifications from the same
+# place. A second run left at 1 saves its reply one generation behind the store, which refuses it (storage_failed).
 START_GENERATION = "reply_generation"
 
 

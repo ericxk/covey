@@ -49,6 +49,8 @@ from covey.core import scheduler_failover as core_failover
 from covey.core.history_storage import append_history
 from covey.core.jobs import upsert_job_record
 from covey.core.result import ExecutionOutcome, VerifiedRootReply
+from covey.core.reply_state import ReplyState
+from covey.core.saved_results import authorize_verified_reply, current_generation, observe_verified_reply
 from covey.app.turns.sessions import claim_native_session
 from covey.core.state import write_json
 from covey.core.topics import load_topic, topic_file
@@ -761,6 +763,8 @@ class ClaudeBoundedTailSafetyTests(unittest.TestCase):
         self.assertEqual(planned, (None, False))
 
 
+REGION_SAID = "FAILED_PRECONDITION (code 400): User location is not supported for the API use."
+
 class Region400AndAgyAndUnresumableTests(UnifiedCase):
     def test_runs_region_400_fast_retry_once_and_clears_stale_claim(self):
         claude_app = self.app.apps["claude"]
@@ -846,6 +850,119 @@ class Region400AndAgyAndUnresumableTests(UnifiedCase):
 
         self.assertTrue(res.is_error)
         self.assertEqual(len(calls), 2)  # Initial + 1 retry only.
+        self.assertIn("区域受限", res.failure_detail)
+
+    def saving_job(self, n):
+        """A job whose runs save their replies in the real saved-result store (core/saved_results.py), as a task runner's
+        do: its callbacks are the ones Runs gives a run, the store's generation checks included."""
+        job = make_job(job_id=n, chat_id="oc_1", message_id=f"om_gen{n}", topic_id=f"om_gen{n}", prompt="hello",
+                       checkpoint_path=str(self.ctx.state_dir / f"cp-gen{n}.json"))
+        job.cancel_event = threading.Event()
+        job.tool_trace = ToolTrace()
+        job.native_session_claims = set()
+        job.bridge_run_id = str(uuid.uuid4())
+        runs = self.app.apps["claude"].runs
+        backend = runs.harness.spec.name
+        callbacks = SimpleNamespace(session=lambda sid: None, control=lambda c: None, process=lambda p: None,
+                                    event=lambda *a, **kw: None,
+                                    verified_reply=lambda r: observe_verified_reply(self.ctx, job, backend, r))
+        return runs, job, backend, callbacks
+
+    @staticmethod
+    def replying_run(starts, backend, failing):
+        """A backend run as Antigravity's (backends/agy/runtime.py): its ReplyState starts at the context's
+        START_GENERATION and revokes once as it starts; ``failing(n)`` the failure of its n-th run (None: it replies)."""
+        def run(req):
+            state = ReplyState({**req.context.options, "harness_id": backend, "harness_label": "Antigravity"},
+                               req.inputs.run_id, req.publish)
+            starts.append(state.generation)
+            state.invalidate()
+            said = failing(len(starts))
+            if said is not None:
+                failed = state.finish(said, f"sid-{len(starts)}", "failed", "root_failed", identity=False, cleanup=True)
+                return dataclasses.replace(failed, backend_said=said)
+            sid = f"sid-{len(starts)}"
+            state.preserve(sid, ("antigravity-stream", sid, state.run_id), ("final:" + state.run_id,), "已成功回答")
+            return state.finish("已成功回答", sid, "completed", "", identity=True, cleanup=True)
+        return run
+
+    def test_region_400_retry_saves_its_reply_at_the_generation_the_first_run_left(self):
+        # Job #16922: the first run's revocation moved the store to 2; a retry started at 1 again saved its reply as 2
+        # against the store's 3, refused, and a reply that had run ended storage_failed.
+        runs, job, backend, callbacks = self.saving_job(31)
+        starts = []
+        run = self.replying_run(starts, backend, failing=lambda n: REGION_SAID if n == 1 else None)
+        with mock.patch.object(runs.harness.backend, "run", side_effect=run), \
+                mock.patch.object(job.cancel_event, "wait", return_value=False):
+            res = runs._run(self.ctx, job, None, None, callbacks, "hello", "", ())
+
+        self.assertEqual(starts, [1, 2])
+        self.assertFalse(res.is_error, res.text)
+        self.assertEqual(res.text, "已成功回答")
+        self.assertEqual(res.public_reply.generation, current_generation(self.ctx, job, backend))
+        self.assertTrue(authorize_verified_reply(self.ctx, job, backend, res.public_reply, res.outcome))
+
+    def test_a_second_run_of_the_job_on_a_fresh_session_starts_where_the_first_left_the_store(self):
+        # app/turns/worker.py runs the same job again on a fresh session after an unresumable one: the same run id, so
+        # the same saved results, whose generation the first run moved on.
+        runs, job, backend, callbacks = self.saving_job(32)
+        starts = []
+        run = self.replying_run(starts, backend, failing=lambda n: "session not found" if n == 1 else None)
+        with mock.patch.object(runs.harness.backend, "run", side_effect=run):
+            first = runs._run(self.ctx, job, "old-sid", None, callbacks, "hello", "", ())
+            self.assertTrue(first.is_error)
+            job.verified_reply, job.verified_result_key = None, ""  # As worker.py leaves the job before the second.
+            second = runs._run(self.ctx, job, None, None, callbacks, "hello", "", ())
+
+        self.assertEqual(starts, [1, 2])
+        self.assertFalse(second.is_error, second.text)
+        self.assertTrue(authorize_verified_reply(self.ctx, job, backend, second.public_reply, second.outcome))
+
+    def test_a_retry_that_fails_otherwise_keeps_its_own_failure_not_the_400s_words(self):
+        runs, job, backend, callbacks = self.saving_job(33)
+
+        def run(req):
+            if run.calls:
+                return RunResult("Antigravity 本轮结果保存未确认，请检查本地状态。", "sid-2", True,
+                                 outcome=ExecutionOutcome("failed", "storage_failed", True, True, False, False, ""))
+            run.calls += 1
+            return RunResult(REGION_SAID, None, True, backend_said=REGION_SAID,
+                             outcome=ExecutionOutcome("failed", "root_failed", False, True, True, False, ""))
+        run.calls = 0
+        with mock.patch.object(runs.harness.backend, "run", side_effect=run), \
+                mock.patch.object(job.cancel_event, "wait", return_value=False):
+            res = runs._run(self.ctx, job, None, None, callbacks, "hello", "", ())
+
+        self.assertEqual(res.outcome.error_code, "storage_failed")
+        self.assertEqual(res.failure_detail, "")
+
+    def test_a_reply_whose_save_was_refused_is_not_said_to_be_saved(self):
+        # The task card of job #16922 said 结果没能保存下来 while its line said the reply was saved and waited: a reply
+        # the store refused is no saved candidate, so the turn's text is its failure, as the card's is.
+        from covey.app.turns.turn_settle import TurnResult, _settle_status
+        _, job, backend, _ = self.saving_job(34)
+
+        def refuse(reply):
+            raise ValueError("公开回复与当前运行或周期不匹配")  # core/saved_results.py on a stale generation.
+
+        state = ReplyState({"harness_id": backend, "harness_label": "Antigravity"}, job.bridge_run_id, refuse)
+        with self.assertRaises(state.error):
+            state.preserve("sid-1", ("antigravity-stream", "sid-1", state.run_id), ("final:" + state.run_id,), "回答")
+        result = state.finish("回答", "sid-1", "completed", "", identity=True, cleanup=True)
+        self.assertIsNotNone(result.public_reply)
+        self.assertEqual(result.outcome.error_code, "storage_failed")
+
+        turn = TurnResult()
+        _settle_status(turn, result, job, result.outcome, result.text, result.is_error)
+        self.assertEqual(turn.status, "failed")
+        self.assertNotIn("已保存", turn.final_text)
+        self.assertIn("结果保存未完成", turn.final_text)
+
+        # A candidate the store did save, whose turn then failed before it was authorized, is said to wait.
+        job.verified_reply = result.public_reply
+        turn = TurnResult()
+        _settle_status(turn, result, job, result.outcome, result.text, result.is_error)
+        self.assertIn("公开回复已保存", turn.final_text)
 
     def test_agy_transient_model_map_retries_once_and_succeeds(self):
         self.assertTrue(agy_errors.is_transient_model_map("unknown model key MODEL_PLACEHOLDER_M26"))

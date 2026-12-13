@@ -150,10 +150,14 @@ def _finalize_without_public_reply(turn, result, ctx, job, reply, claimed_roots,
 def _settle_status(turn, result, job, outcome, reply, is_error):
     """Set ``turn``'s reply, status and final text from how the turn ended."""
     main = traits_of(job)  # The Bridge's own texts below say the butler's words (worded).
-    if outcome is not None and result.public_reply is None:
+    held = result.public_reply is not None and turn.verified_delivery is None
+    # A reply the run wrote but whose save was refused or failed (storage_failed) is not the job's saved candidate:
+    # the turn says its failure as its task card does (core/failure.py), never that a saved reply waits to be sent.
+    unsaved = held and job.verified_reply != result.public_reply
+    if outcome is not None and (result.public_reply is None or unsaved):
         reply = worded(outcome.failure_reply(result.failure_detail), main)
-    if result.public_reply is not None and turn.verified_delivery is None:
-        reply = "本轮没做完，公开回复已保存，但还不能发送；下次会开新会话接着做。"
+    elif held:
+        reply = worded("本轮没做完，公开回复已保存，但还不能发送；下次会开新会话接着做。", main)
     turn.outcome = outcome
     turn.failure_detail = str(getattr(result, "failure_detail", "") or "")
     turn.failure_said = str(getattr(result, "backend_said", "") or "")

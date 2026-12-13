@@ -599,7 +599,7 @@ cancelled、superseded：终态
 一轮的顺序（`app/turns/worker.py`，结算在 `app/turns/turn_settle.py` 的 `settle_turn`）：
 
 1. 每次运行一个新的 `bridge_run_id`，后端报告的每个原生 SID 立即 `claim_native_session`。
-2. 后端经 `verified_reply` 把候选存到 `verified-results/`，scope 是 backend、run_id、任务键、任务号、chat、topic、workdir；作废时代际加一。
+2. 后端经 `verified_reply` 把候选存到 `verified-results/`，scope 是 backend、run_id、任务键、任务号、chat、topic、workdir；作废时代际加一。同一个任务再跑一次后端（区域 400 静默快重试、原生会话续接不上后开新会话重跑、问题卡退回）也是同一个 scope：`Runs._run` 每次开跑前读保存结果的当前代际，写进 `START_GENERATION`（`core/reply_state.py`）让后端从那里起算，不然第二次运行存的候选比保存结果落后一代、被拒，这一轮以 `storage_failed` 结束。候选没存进去时，结算照失败说（和任务卡的原因一致），不说“公开回复已保存”。
 3. 后端返回后：有 public_reply 没有 outcome 算错误；用户已停止时记 cancelled；多个根 SID 时禁止续接。
 4. 先以不释放的方式结束会话保护，再 `authorize_verified_reply`（`core/saved_results.py`）：锁内核对 scope、代际和指纹，写 `authorized`；任务记录写 `outbox_state=pending`。
 5. 授权且允许续接才释放保护并写会话指针。
