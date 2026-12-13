@@ -30,7 +30,7 @@ from covey.app.project.project_facts import checkpoint_next, progress_line, rebo
 from covey.core import agent_command, bg, board_read, butler_tracks, collab, collab_records, delivery_state, failure, file_cache, history_index, job_archive, look, memory_words, notes, project_actions, project_checklist, project_library, project_memory, project_proposals, projects, revisit_checks, revisits, schedules, store, topic_first, topic_gist, turn_source, turn_words, waiting, web_sync
 from covey.core import butler_settings, owner_send as owner_send_records
 from covey.core import worker_failover as pool_rules
-from covey.core import topic_pins
+from covey.core import autonomy_scope, night_auto_advance, topic_pins
 from covey.core import memory as core_memory, memstore
 from covey.core import progress as turn_progress
 from covey.core.attachments import split_message_words, strip_topic_root
@@ -727,6 +727,22 @@ class _SettledTurns:
     built_at: float
 
 
+def autonomy_fields(state, topic, data, autonomy) -> dict:
+    """v102: an ordinary topic's own 托管 setting (``autonomy``: core/autonomy_scope.py MODES, ``inherit`` for none) and where it
+    stands now (``effective_autonomy``: ``view`` of its ``reach``; ``data`` its topic.json, ``autonomy`` the butler's)."""
+    return {"autonomy": autonomy_scope.mode_of(data),
+            "effective_autonomy": autonomy_scope.view(autonomy_scope.reach(state, topic, autonomy, data))}
+
+
+def project_autonomy(record, autonomy) -> dict:
+    """v102: a project's own 托管 setting (``autonomy``) and where it puts its topics that have none of their own
+    (``effective_autonomy``)."""
+    mode = autonomy_scope.mode_of(record)
+    found = autonomy_scope.resolve(autonomy, project_mode=mode)
+    return {"autonomy": mode, "effective_autonomy": autonomy_scope.view(dataclasses.replace(
+        found, project_id=str(record.get("id") or "") if mode != autonomy_scope.INHERIT else ""))}
+
+
 def _memory_words_sig(state) -> tuple:
     """Cheap invalidation token for ``memory_words.for_chat`` across a single sync look."""
     return (
@@ -1179,6 +1195,7 @@ class Collector:
         self._owner_send_on = None  # Cached owner_send.enabled() for the current look.
         # The 干活话题备用池 as main-thread.json says it (``look_inputs``) and that file's stamp when it was read.
         self.pool, self._pool_stamp = butler_settings.WorkerFailover(), None
+        self.autonomy = None  # 托管 as main-thread.json says it, read with ``pool`` (``autonomy_now``).
         # The old topics the page fetched back (topic_fetch, v68; core/web_sync.py fetched): kept on the page as the pinned ones are.
         self.fetched = {}
         # The topics a full pass left off the page (older than TOPIC_DAYS, not pinned nor fetched): topic id -> its last job's time,
@@ -1752,11 +1769,18 @@ class Collector:
         self._later_ready = True
         pool_stamp = file_stamp(butler_settings.path(state))  # Read again only when main-thread.json changed.
         if pool_stamp != self._pool_stamp:
-            self.pool, self._pool_stamp = butler_settings.load(state).worker_failover, pool_stamp
+            loaded = butler_settings.load(state)
+            self.pool, self.autonomy, self._pool_stamp = loaded.worker_failover, night_auto_advance.autonomy_of(loaded), pool_stamp
         self.butler_answers = self.read_butler_answers(state)
         # Where topics' commits are (结果收件箱的层, core/delivery_state.py): measured in a thread of its own when due; a topic's
         # ``inputs`` read the last measure, so one whose commits moved is built again.
         delivery_state.looker(state).look(log=self.log)
+
+    def autonomy_now(self, state) -> butler_settings.Autonomy:
+        """托管 as main-thread.json said it when this look read it (``look_inputs``), read now when no look has."""
+        if self.autonomy is None:
+            self.autonomy = night_auto_advance.autonomy_of(butler_settings.load(state))
+        return self.autonomy
 
     def read_butler_answers(self, state) -> dict:
         """Read ``<state>/butler-asks/*.json`` (cached by folder stamp) and derive live handover receipts per topic."""
@@ -1916,7 +1940,9 @@ class Collector:
             files.append(file_stamp(topic_gist.path(state, topic)))
         involved = tuple(sorted((cid, self._record_rev("collab", "id", record)) for cid, record in self.collab_now.items()
                                 if topic in parties(record))) if topic in self.collab_topics else ()
-        joined = tuple(sorted((pid, projects.joined_at(record, topic)) for pid, record in self.projects.items() if projects.joined_at(record, topic)))
+        # With each project's own 托管 and state: a change of either changes the topic's ``effective_autonomy`` (v102).
+        joined = tuple(sorted((pid, projects.joined_at(record, topic), autonomy_scope.mode_of(record), projects.state_of(record))
+                              for pid, record in self.projects.items() if projects.joined_at(record, topic)))
         lead_project = self.leads.get(topic)
         lead_mark = None
         if lead_project is not None:
@@ -1954,6 +1980,8 @@ class Collector:
             # What the 备用池 offers its stopped turns (web_turns.failure_of ``backup``): turned on or off, or a rule changed,
             # such a topic is built again by the next pass, not REBUILD_SECONDS on; a change of any other setting builds none.
             tuple(filter(None, (pool_rules.offer(self.pool, record) for record in records))),
+            # The global 范围 a topic without its own 托管 follows (``autonomy_fields``).
+            (self.autonomy_now(state).scope_mode, self.autonomy_now(state).default_level),
         )
 
     def hot_inputs(self, state, chat, topic, records):
@@ -2310,6 +2338,8 @@ class Collector:
             body["board"] = board_value
         if data.get("custom_title") and not (butler or project):
             body["title_custom"] = True  # v60: the owner named it (core/topics.py set_topic_title); ``title`` is that name.
+        if kind == "topic":
+            body.update(autonomy_fields(state, topic, data, self.autonomy_now(state)))  # v102: its 托管 setting and 范围.
         if topic in self.pinned and not (butler or project):
             body["pinned_at"] = self.pinned[topic]  # v59: 置顶 on the page's sidebar, when (core/topic_pins.py).
         try:
@@ -4156,11 +4186,13 @@ class Collector:
             if kept is not None and not forced_this and pstate in CLOSED_PROJECT_STATES:
                 checked_at = self.shared.project_stamps_at.get(pid, 0.0)
                 head_ok = kept[0][:3] == (rec_rev, word, why)
-                tail_ok = (len(kept[0]) == 4) if member_states is None else (len(kept[0]) == 5 and kept[0][4] == member_states)
+                tail_ok = (len(kept[0]) == 5) if member_states is None else (len(kept[0]) == 6 and kept[0][5] == member_states)
                 if head_ok and tail_ok and clock - checked_at < PROJECTS_SECONDS:
                     out.append(kept[1])
                     continue
-            basis = (rec_rev, word, why, project_stamp(state, str(pid)))
+            autonomy = self.autonomy_now(state)
+            # The global 范围 its 托管 follows: a change of it builds the item again (``project_autonomy``).
+            basis = (rec_rev, word, why, project_stamp(state, str(pid)), (autonomy.scope_mode, autonomy.default_level))
             if member_states is not None:  # 进度一行 reads its members: built again when one of them changes state too.
                 basis += (member_states,)
             if pstate in CLOSED_PROJECT_STATES:
@@ -4196,7 +4228,8 @@ class Collector:
                 "lead_topic_key": lead, "topic_keys": members, "memory": memory, "memory_version": version, "library": library,
                 "started_at": web_pairing.moment(record.get("created_at")), "updated_at": web_pairing.moment(record.get("updated_at")),
                 **progress, **({"progress": line} if line else {}),
-                **({"note_meta": note_summary} if note_summary is not None else {})})
+                **({"note_meta": note_summary} if note_summary is not None else {}),
+                **project_autonomy(record, autonomy)})
             with self.shared.lock:
                 self.shared.project_rows[pid] = (basis, item)
             out.append(item)

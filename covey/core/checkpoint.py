@@ -16,6 +16,7 @@ import zlib
 from pathlib import Path
 
 from covey.core import ask_kinds, file_cache, storage_watch
+from covey.core.butler_settings import LEVEL_NAMES
 from covey.core.statuses import NOT_ENDED
 from covey.core.paths import expand_user
 from covey.core.state import read_object, utc_now_iso, write_private_text
@@ -391,27 +392,42 @@ TOPIC_FIRST_RULES = CHECKPOINT_RULES.replace(ASK_RULE, "\n".join((PARALLEL_RULE,
     PLAN_RULE, PLAN_TIERS)
 assert ASK_TIERS in TOPIC_FIRST_RULES and PLAN_TIERS in TOPIC_FIRST_RULES and ASK_RULE not in TOPIC_FIRST_RULES
 
-# 夜间自动推进 (core/night_auto_advance.py): a topic's turn has it while the owner's 托管模式 is 夜间托管 or 忙碌托管 (app/turns/runs.py
-# checkpoint_rules); only a question marked so may go on by itself, and only a single choice with one 推荐 option outside the five kinds.
-NIGHT_AUTO_RULE = (
-    "- 自动推进（用户在设置里开了托管）：托管时段里或忙碌托管期间发出的问题卡，过了用户设的时间没人回，"
-    "Bridge 会按推荐项替用户选了往下走。"
-    '只有选错了也能撤回、按推荐项往下做用户也能接受的单选题，才在那道题上加 "night_auto":true 和 "kind":"other"（两个都要写，'
-    '没写 kind 的不会自动推进），这道题还得有唯一一个标“（推荐）”的选项；'
-    f"{ASK_SHORT}、用户明说要自己定的、卡住才问的、多选题、要授权或要密钥的题，以及合入主干、推到远端、批量换配置、跨设备命令的题都不要加，"
-    "加了也不生效。自动选的不算用户同意或授权，也不写进长期决定；后面碰到要用户定的事照常问。"
-)
+# 夜间自动推进 (core/night_auto_advance.py): a topic's turn has it while 托管 may take its cards (app/turns/runs.py checkpoint_rules,
+# core/night_auto_advance.py ``on``); only a question marked so may go on by itself, and only a single choice with one 推荐 option
+# outside the five kinds. A turn has its words as its topic's level says (``night_auto_rule``): the level named, and at a level
+# that lets them a card of several questions and a blocked one.
+NIGHT_AUTO_HEAD = ("- 自动推进（用户在设置里开了托管）：托管时段里或忙碌托管期间发出的问题卡，过了用户设的时间没人回，"
+                   "Bridge 会按推荐项替用户选了往下走。")
+NIGHT_AUTO_MARK = ('只有选错了也能撤回、按推荐项往下做用户也能接受的单选题，才在那道题上加 "night_auto":true 和 "kind":"other"（两个都要写，'
+                   '没写 kind 的不会自动推进），这道题还得有唯一一个标“（推荐）”的选项；')
+NIGHT_AUTO_NEVER = (f"{ASK_SHORT}、用户明说要自己定的、卡住才问的、多选题、要授权或要密钥的题，以及合入主干、推到远端、批量换配置、跨设备命令的题都不要加，"
+                    "加了也不生效。")
+NIGHT_AUTO_TAIL = "自动选的不算用户同意或授权，也不写进长期决定；后面碰到要用户定的事照常问。"
+NIGHT_AUTO_MULTI = "一张卡几道题时，每道都照这样写、都有唯一推荐，才一起自动推进；"
+NIGHT_AUTO_SINGLE = "这一档一张卡只自动推进一道题，几道题的卡等用户本人看；"
+NIGHT_AUTO_BLOCKED = ('卡住才问的题，只有给了一个没有副作用、能撤回的退路做唯一推荐（比如换用备用镜像），才可以加 "night_auto":true 和 '
+                      '"kind":"blocked"；')
+
+
+def night_auto_rule(level="standard", multi=False, blocked=False) -> str:
+    """The 自动推进 rule as a topic's turn has it at ``level`` (轻度, 标准, 信任): the level named, and whether a card of several
+    questions (``multi``) and a blocked one (``blocked``) may go on, as that level's rule says (core/butler_settings.py Levels)."""
+    never = NIGHT_AUTO_NEVER.replace("卡住才问的、", "") if blocked else NIGHT_AUTO_NEVER
+    return (NIGHT_AUTO_HEAD + f"这个话题现在按{LEVEL_NAMES[level]}托管。" + NIGHT_AUTO_MARK
+            + (NIGHT_AUTO_MULTI if multi else NIGHT_AUTO_SINGLE) + (NIGHT_AUTO_BLOCKED if blocked else "") + never + NIGHT_AUTO_TAIL)
+
 
 # A lead's turn keeps no checkpoint (WAVE12 C4): this line stands where a turn's checkpoint contract would (app/turns/runs.py).
 LEAD_RULE = "- 负责人这一轮不写检查点、不用检查点问用户：要用户定的事用 project_ask（Bridge 在这一轮结束时出问题卡），进展用 project_note。"
 
 
-def checkpoint_rules(*, steps=True, delivery=True, images=True, topic_first=False, night_auto=False) -> str:
-    """CHECKPOINT_RULES and, as asked, the parts only some turns use (NIGHT_AUTO_RULE, STEPS_RULE, DELIVERY_RULE with
-    ACCEPTANCE_RULE, IMAGES_RULE), in that order: the checkpoint contract a turn's rules carry. All of it but NIGHT_AUTO_RULE by
+def checkpoint_rules(*, steps=True, delivery=True, images=True, topic_first=False, night_auto=()) -> str:
+    """CHECKPOINT_RULES and, as asked, the parts only some turns use (``night_auto_rule``, STEPS_RULE, DELIVERY_RULE with
+    ACCEPTANCE_RULE, IMAGES_RULE), in that order: the checkpoint contract a turn's rules carry. All of it but the 自动推进 rule by
     default, as a topic's turn has it. ``topic_first``: a topic's turn with 话题优先 on (TOPIC_FIRST_RULES in CHECKPOINT_RULES'
-    place); ``night_auto``: 托管 has a schedule on or the temporary window open (core/night_auto_advance.py ``on``)."""
-    return "\n".join((TOPIC_FIRST_RULES if topic_first else CHECKPOINT_RULES, *((NIGHT_AUTO_RULE,) if night_auto else ()),
+    place); ``night_auto``: (level, multi, blocked) while 托管 may take the topic's cards (core/night_auto_advance.py ``on``),
+    () while it does not."""
+    return "\n".join((TOPIC_FIRST_RULES if topic_first else CHECKPOINT_RULES, *((night_auto_rule(*night_auto),) if night_auto else ()),
                       *((STEPS_RULE,) if steps else ()),
                       *((DELIVERY_PART,) if delivery else ()), *((IMAGES_RULE,) if images else ())))
 

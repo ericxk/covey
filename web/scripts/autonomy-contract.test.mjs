@@ -75,3 +75,29 @@ test('questionView 透传 v101 的托管程度和时段名，不认得的程度�
   assert.equal('auto_advance_level' in odd, false);
   assert.equal('auto_advance_label' in odd, false);
 });
+
+test('checkOutbox 放行 v102 的话题、专项托管设置，key 放错、mode 不认得或信任没确认的打回', async () => {
+  const C = await import(resolve(root, 'server/modules/workbench/workbench.outbox-check.ts'));
+  assert.doesNotThrow(() => C.checkOutbox('topic_autonomy', { mode: 'manual' }, { topic_key: 't1' }));
+  assert.doesNotThrow(() => C.checkOutbox('topic_autonomy', { mode: 'trust', confirm: true }, { topic_key: 't1' }));
+  assert.doesNotThrow(() => C.checkOutbox('project_autonomy', { mode: 'inherit' }, { project_key: 'p01ui001' }));
+  assert.throws(() => C.checkOutbox('topic_autonomy', { mode: 'manual' }, { project_key: 'p01ui001' }), /topic_autonomy 要 topic_key/u);
+  assert.throws(() => C.checkOutbox('project_autonomy', { mode: 'manual' }, { topic_key: 't1' }), /project_autonomy 要 project_key/u);
+  assert.throws(() => C.checkOutbox('topic_autonomy', { mode: 'always' }, { topic_key: 't1' }), /mode 只能是/u);
+  assert.throws(() => C.checkOutbox('topic_autonomy', { mode: 'trust' }, { topic_key: 't1' }), /confirm: true/u);
+  assert.throws(() => C.checkOutbox('project_autonomy', { mode: 'light', confirm: 'yes' }, { project_key: 'p01ui001' }), /confirm 要是/u);
+  assert.throws(() => C.checkOutbox('topic_autonomy', { mode: 'light', level: 'x' }, { topic_key: 't1' }), /不认识 level/u);
+});
+
+test('autonomyModeOf、effectiveAutonomyOf 只留认得的托管设置和现状', async () => {
+  const H = await import(resolve(root, 'server/modules/workbench/workbench.shapes.ts'));
+  assert.equal(H.autonomyModeOf('manual'), 'manual');
+  assert.equal(H.autonomyModeOf('always'), undefined);
+  const found = { level: 'light', from: 'project', explicit: true, why: '', project_id: 'p01ui001', words: '轻度托管 · 专项单设', extra: 1 };
+  assert.deepEqual(H.effectiveAutonomyOf(found), {
+    level: 'light', from: 'project', explicit: true, why: '', project_id: 'p01ui001', words: '轻度托管 · 专项单设',
+  });
+  assert.equal(H.effectiveAutonomyOf({ ...found, level: 'manual' }), undefined);
+  assert.equal(H.effectiveAutonomyOf({ ...found, from: 'somewhere' }), undefined);
+  assert.equal(H.effectiveAutonomyOf({ ...found, level: '', why: '本话题已停托，等你定' }).why, '本话题已停托，等你定');
+});

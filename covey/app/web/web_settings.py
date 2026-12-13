@@ -78,7 +78,7 @@ from covey.app.web import web_autonomy, web_launch, web_panels
 from covey.app.card_actions import GROUPS_RETIRED, REVIEW_KINDS, REVIEW_RETIRED, WORKSPACE_KINDS, WORKSPACE_RETIRED
 from covey.app.launch.workspace_manager import derived_repos, repo_entries
 from covey.core import assist as assist_records
-from covey.core import budgets, butler, butler_settings, file_cache, home as homes, home_files, night_auto_advance, projects, repomap, web_sync
+from covey.core import autonomy_scope, budgets, butler, butler_settings, file_cache, home as homes, home_files, night_auto_advance, projects, repomap, web_sync
 from covey.core.defaults import EFFORT_ORDER
 from covey.core import home_switch as switch_records
 from covey.core import memstore, role_rules
@@ -201,16 +201,18 @@ def autonomy(settings, now, window, recent=None) -> dict:
             **(recent or {})}
 
 
-def autonomy_v2(settings, now) -> dict:
+def autonomy_v2(settings, now, overrides) -> dict:
     """``config.autonomy_v2`` (data contract v101, docs/web.md): 托管 as it holds (core/butler_settings.py ``autonomy_json``:
     ``paused_until``, ``default_level``, ``scope``, ``schedules``, ``temp_window``, ``levels``), whether the file has it written
     (``materialized``; false: read from the 托管模式 fields, core/night_auto_advance.py ``migrated``), whether 全部暂停 holds
     (``paused``), what 此刻生效 says (``now``, ``state``), the schedules whose times overlap (``overlaps``), each level's ranges
-    (``limits``: [low, high]) and how many schedules there may be (``schedules_max``). The page changes it with
-    ``{what: "autonomy", op, ...}`` (``WebSettings.change_autonomy``)."""
+    (``limits``: [low, high]) and how many schedules there may be (``schedules_max``); v102: the projects and topics with a
+    托管 setting of their own (``overrides``, core/autonomy_scope.py). The page changes it with ``{what: "autonomy", op, ...}``
+    (``WebSettings.change_autonomy``), a project's or a topic's own with the project_autonomy and topic_autonomy operations."""
     found = night_auto_advance.autonomy_of(settings)
     return {**butler_settings.autonomy_json(found), "materialized": settings.autonomy_v2 is not None,
-            "paused": night_auto_advance.paused(found, now), "now": night_auto_advance.state(settings, now),
+            "paused": night_auto_advance.paused(found, now), "now": night_auto_advance.state(settings, now, overrides["picked"]),
+            "overrides": overrides,
             "overlaps": night_auto_advance.overlaps(found, now),
             "limits": {level: {key: list(span) for key, span in ranges.items()}
                        for level, ranges in butler_settings.LEVEL_RANGES.items()},
@@ -271,7 +273,7 @@ def page_ops(state_dir=None) -> list:
     return [kind for kind in web_sync.KINDS if (kind != "upgrade" or self_upgrade.config(state_dir=state_dir) is not None)
             and (kind != "quota_refresh" or quota_watch.wanted())
             and (kind not in ("schedule_save", "schedule_remove") or (schedules.enabled() and butler.enabled()))
-            and (kind not in ("topic_move", "project_rename", "project_avatar") or projects.enabled())
+            and (kind not in ("topic_move", "project_rename", "project_avatar", "project_autonomy") or projects.enabled())
             and (kind != "owner_send_act" or owner_send.enabled())]
 
 
@@ -657,7 +659,7 @@ class WebSettings:
         return {
             # 管家 and 新话题 rows, 辅助模型 (its record), the model choices (the launch card's forms, last launches, the model menu's
             # cache, the recent selections) and what the 工作区 names list reads; this bot's upgrader (``ops``' ``upgrade``, page_ops).
-            CONFIG: [butler_settings.path(state), core_failover.path(state), worker_failover.pool_rules.path(state), assist_records.path(state), config_path(state), state / "launch-defaults.json",
+            CONFIG: [butler_settings.path(state), autonomy_scope.listing_path(state), core_failover.path(state), worker_failover.pool_rules.path(state), assist_records.path(state), config_path(state), state / "launch-defaults.json",
                      state / "launch-defaults", state / "launch-models", state / "model-settings", state / "model-usage.json",
                      state / self_upgrade.CONFIG, plugin_registry, *self.extension_paths(state)],
             REPOS: [repomap.path(state), config_path(state), state / "jobs" / ".index",  # The topics that run in a repository.
@@ -781,7 +783,10 @@ class WebSettings:
         if self.autonomy_seen is not None and self.autonomy_seen[0] == int(now // 60):
             return self.autonomy_seen[1]
         try:
-            found = night_auto_advance.window(butler_settings.load(ctx.state_dir), now)
+            settings = butler_settings.load(ctx.state_dir)
+            picked = autonomy_scope.overrides(ctx.state_dir)["picked"]
+            found = night_auto_advance.window(
+                settings, now, night_auto_advance.shown_scope(night_auto_advance.autonomy_of(settings), picked))
         except Exception as exc:  # noqa: BLE001 - ``stamps`` never raises; 此刻生效 is read at the next build
             self.env.runtime.log(f"web settings autonomy state unreadable: {type(exc).__name__}")
             return 0
@@ -1306,7 +1311,8 @@ class WebSettings:
         return {**found, "more": rows_of([settings_rows.subagent_setting(settings)]) if sub else [],
                 "more_note": settings_rows.SUBAGENT_NOTE if sub else "", "locked": settings_rows.LOCKED if on else "",
                 "reminders": reminders, "auto_upgrade": auto_upgrade, "night_auto_advance": night_auto,
-                "autonomy": autonomy(shown, now, window, recent), "autonomy_v2": autonomy_v2(settings, now),
+                "autonomy": autonomy(shown, now, window, recent),
+                "autonomy_v2": autonomy_v2(settings, now, autonomy_scope.overrides(ctx.state_dir)),
                 **({"model_catalog": catalog} if catalog else {}),
                 **({"next": ahead} if ahead else {}), **({"extensions": extensions} if extensions else {})}
 
@@ -1632,8 +1638,10 @@ class WebSettings:
         racing the watcher's end of a temporary window never writes back what it ended. The receipt; ValueError says why not."""
         receipts, change = [], {key: value for key, value in payload.items() if key != "what"}
 
+        picked = autonomy_scope.overrides(ctx.state_dir)["picked"]
+
         def decide(saved):
-            fields, receipt = night_auto_advance.edit(saved, change, time.time())
+            fields, receipt = night_auto_advance.edit(saved, change, time.time(), picked)
             receipts.append(receipt)
             return fields
         try:

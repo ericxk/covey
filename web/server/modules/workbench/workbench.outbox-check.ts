@@ -6,6 +6,7 @@ import { BadRequestException } from '@nestjs/common';
 import {
   ARTIFACT_FETCH_MODES,
   ARTIFACT_KEY_RE,
+  AUTONOMY_OVERRIDE_MODES,
   IM_ASSIST_INTENT_MAX_CHARS,
   IM_ASSIST_MESSAGES_MAX,
   IM_ASSIST_MODES,
@@ -26,6 +27,7 @@ import {
   UPLOAD_MAX_FILES,
   type ArtifactFetchMode,
   type ArtifactFetchPayload,
+  type AutonomyOverrideMode,
   type ImAssistMessage,
   type ImAssistMode,
   type ImAssistPayload,
@@ -336,6 +338,24 @@ export function projectAvatarShape(payload: Record<string, unknown>, topicKey: s
     return { error: 'project_avatar 的 avatar 不在候选头像里' };
   }
   return { avatar: payload.avatar };
+}
+
+/** v102：话题或专项单独的托管设置（kind 是 topic_autonomy 要 topic_key、不带 project_key；project_autonomy 反过来）。
+ *  payload 是 mode（AUTONOMY_OVERRIDE_MODES）和可选的 confirm（真假；设成 trust 必须带 true）。能不能设由 Covey 按话题和专项的记录定 */
+export function autonomyShape(kind: 'topic_autonomy' | 'project_autonomy', payload: Record<string, unknown>, topicKey: string, projectKey: string): { mode: AutonomyOverrideMode; confirm?: boolean } | { error: string } {
+  const onTopic: boolean = kind === 'topic_autonomy';
+  if (onTopic ? (!topicKey || projectKey) : (!projectKey || topicKey)) {
+    return { error: onTopic ? 'topic_autonomy 要 topic_key、不带 project_key' : 'project_autonomy 要 project_key、不带 topic_key' };
+  }
+  const extra = Object.keys(payload).filter((k: string) => k !== 'mode' && k !== 'confirm');
+  if (extra.length) return { error: `${kind} 不认识 ${extra[0]}` };
+  if (typeof payload.mode !== 'string' || !(AUTONOMY_OVERRIDE_MODES as readonly string[]).includes(payload.mode)) {
+    return { error: `${kind} 的 mode 只能是 ${AUTONOMY_OVERRIDE_MODES.join('、')}` };
+  }
+  if (payload.confirm !== undefined && typeof payload.confirm !== 'boolean') return { error: `${kind} 的 confirm 要是 true 或 false` };
+  if (payload.mode === 'trust' && payload.confirm !== true) return { error: '单独设成信任档要再确认一次（confirm: true）' };
+  const mode = payload.mode as AutonomyOverrideMode;
+  return typeof payload.confirm === 'boolean' ? { mode, confirm: payload.confirm } : { mode };
 }
 
 /** v35：取消一条定时回看：要 topic_key、不带 project_key，payload 只有 set_at（正数秒，Covey 核对是同一条才取消） */
@@ -651,6 +671,11 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     const shape = projectAvatarShape(payload, str(req.topic_key), str(req.project_key));
     if ('error' in shape) throw new BadRequestException(shape.error);
     payload.avatar = shape.avatar;
+    return;
+  }
+  if (kind === 'topic_autonomy' || kind === 'project_autonomy') {
+    const shape = autonomyShape(kind, payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
     return;
   }
   if (kind === 'topic_fetch') {

@@ -5,7 +5,10 @@ channel ``auto``): the same answer path as the web page's (app/web/web_ops.py an
 Every TICK seconds it first ends what is over (``expire``: 忙碌托管 of an older file back to the mode it was turned on from; the
 temporary window and 全部暂停 of a file with ``autonomy_v2``; the page's 设置 follows the file's stat, app/web/web_sync.py
 ``settings_items``), then reads the pending question records that carry a stamp, and while a window is open with
-``retroactive_stamp`` on, those a window could stamp. For each stamped one, the settings decide (``verdict``): its time come, it
+``retroactive_stamp`` on, those a window could stamp. Each is judged for its topic's 范围 (core/autonomy_scope.py ``reach``,
+read once a look for each topic): 停托 or out of 只托勾选, its stamp is dropped; a level of its own is the most it goes on at.
+A change of a topic's or a project's setting looks at once at that topic's cards, or the project's (``look_again``), without
+answering any: that is left to the next look. For each stamped one, the settings decide (``verdict``): its time come, it
 is answered, unless its topic's cards went on ``cap`` times in the window or 信任's hours ran out (``limit``); not yet, it waits;
 its window goes on otherwise (another level or wait: MOVED), it is stamped again with its whole wait from now, or loses its stamp
 when the new level does not allow it; else (paused, out of 范围, its window over, the topic no longer one a card can answer) its
@@ -18,9 +21,10 @@ from __future__ import annotations
 import dataclasses
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from covey.app.answers import AUTO, AnswerBy
-from covey.core import butler_settings, night_auto_advance, turn_source, waiting
+from covey.core import autonomy_scope, butler_settings, night_auto_advance, turn_source, waiting
 from covey.core.loops import every
 from covey.core.store import directory_store, update_question
 
@@ -46,35 +50,42 @@ class NightAutoAdvance:
             return
         every(self.runtime, TICK, self.tick, args=(ctx,), isolate=self.name)
 
-    def tick(self, ctx, now=None) -> list:
-        """One look at ``now``: the tokens answered."""
+    def tick(self, ctx, now=None, topics=None) -> list:
+        """One look at ``now``: the tokens answered. ``topics``: only the cards of these, none answered (``look_again``)."""
         state = Path(ctx.state_dir)
         now = time.time() if now is None else now
         settings = self.expire(state, now)
-        opened = night_auto_advance.window(settings, now)
-        retro = opened is not None and night_auto_advance.autonomy_of(settings).retroactive_stamp
+        autonomy = night_auto_advance.autonomy_of(settings)
+        retro = autonomy.retroactive_stamp and night_auto_advance.timed(autonomy, now)
         store = directory_store(state / "questions")
-        rows = store.query(lambda record: night_auto_advance.plan(record) is not None
-                           or (retro and night_auto_advance.stampable(record)), status="pending")
-        tokens = {row.get("token") for _, row in rows}
-        self.tries = {token: n for token, n in self.tries.items() if token in tokens}
+        rows = store.query(lambda record: (topics is None or record.get("topic_id") in topics) and (
+            night_auto_advance.plan(record) is not None or (retro and night_auto_advance.stampable(record))), status="pending")
+        if topics is None:
+            tokens = {row.get("token") for _, row in rows}
+            self.tries = {token: n for token, n in self.tries.items() if token in tokens}
         pasts: dict[str, list] = {}  # A topic's answered cards, read once a look; dropped once one of its cards is answered.
+        scopes: dict[str, autonomy_scope.Reach] = {}  # A topic's 范围, read once a look.
         answered = []
         for path, record in sorted(rows, key=lambda row: (night_auto_advance.plan(row[1]) or {"at": now})["at"]):
             if self.runtime.shutdown.is_set():
                 break
             found, topic = night_auto_advance.plan(record), str(record.get("topic_id") or "")
+            if topic not in scopes:
+                scopes[topic] = autonomy_scope.reach(state, topic, autonomy)
+            scope = scopes[topic]
             if found is None:
-                self.stamp_waiting(state, store, pasts, path, record, opened, now)
+                opened = night_auto_advance.window(settings, now, scope)
+                if opened is not None:
+                    self.stamp_waiting(state, store, pasts, path, record, opened, now)
                 continue
-            said = night_auto_advance.verdict(record, settings, now)
-            if said == night_auto_advance.WAIT:
+            said = night_auto_advance.verdict(record, settings, now, scope)
+            if said == night_auto_advance.WAIT or (said == night_auto_advance.DUE and topics is not None):
                 continue
             target = self.target(state, record)
             if target is None:
                 self.drop(path, record, None, "话题已结束或不能在卡上作答")
                 continue
-            current = night_auto_advance.holding(found, settings, now)
+            current = night_auto_advance.holding(found, settings, now, scope)
             if said == night_auto_advance.MOVED:
                 why = night_auto_advance.admission(record, current, now, self.past(store, pasts, topic))
                 if why:
@@ -90,6 +101,15 @@ class NightAutoAdvance:
                 pasts.pop(topic, None)
                 answered.append(record["token"])
         return answered
+
+    def look_again(self, state_dir, topics) -> None:
+        """A look now at the pending cards of ``topics`` (a topic's or a project's 托管 setting just changed): stamps dropped,
+        moved or added and the cards painted again, as the next look would, never answered here (the watcher's own look does).
+        Never raises: the next look does it anyway."""
+        try:
+            self.tick(SimpleNamespace(state_dir=state_dir), topics=frozenset(topics))
+        except Exception as exc:  # noqa: BLE001 - a setting is written already; the look every TICK seconds catches up
+            self.runtime.log(f"night auto-advance look after a scope change failed: {type(exc).__name__}: {exc}")
 
     def past(self, store, pasts, topic) -> list:
         """``topic``'s answered cards, read once a look (``pasts``)."""

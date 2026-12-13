@@ -450,6 +450,8 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | `steps_fetch`（v70） | `topic_key`，`payload` 为 `{job_id}`，只认用户（含已退群的只读查看）：按需拉取某一轮的完整执行步骤与进展说明（覆盖运行中、已结束、gzip 归档及本地仍保留轨迹的较早轮次），通过回执 `data` 一次性返回给 `GET /api/outbox/:opId`，不改写 `turns` 表也不触发常规同步重推 |
 | `artifact_fetch`（v88） | `topic_key`，`payload` 为 `{job_id, key, mode?}`（没有 `key` 的旧轮次给 `name`），只认用户（含已退群的只读查看），单走 `artifact-read` 车道：按任务自己的产物清单找到文件，经回执 `data` 一次性返回文本、图片、下载文件或打不开的原因，见[数据约定 v88](#数据约定-v88按需打开产物) |
 | `im_assist`（v93） | 不带 `topic_key`、`project_key`，`payload` 是 `{mode, messages, chat_title?, chat_kind?, reply_to_msg_id?, intent?}`，只认用户，单走 `im-assist` 车道：聊天区的只读 AI 摘要或帮拟回复草稿，用页面手上的几条消息问一次辅助模型，经回执 `data` 返回，见[数据约定 v92](#数据约定-v93会话标记音视频资料卡置顶免打扰与聊天区-ai-辅助) |
+| `topic_autonomy`（v102） | `topic_key`，`payload` 是 `{mode, confirm?}`，只认用户、你私聊里的话题：给这个话题单设托管（`inherit` 恢复跟随、`manual` 停托、`light`、`standard`，`trust` 要 `confirm: true`），写在 topic.json 的 `autonomy`（`{mode, updated_at}`）。回执前把话题条目的 `autonomy`、`effective_autonomy` 一起推上去（同 `seen`）；在等的问题卡马上按新设置重看一遍：停托或降档的撤掉倒计时，开了的按设置补标。管家、负责人、代答、已停用和直答话题回 failed |
+| `project_autonomy`（v102） | `project_key`，`payload` 同上，只认用户且开启专项：给专项单设托管，管它里面没单设的话题；写在专项记录的 `autonomy`，不改 `updated_at`（专项的排序不动）。回执前随 K5 推送更新后的专项条目，它的话题马上重建，在等的问题卡马上重看；回执写有几个话题单设过、保留各自的设置。已取消的专项回 failed |
 | `project_avatar`（v66） | `project_key`，`payload` 是 `{avatar}`（须来自 `PROJECT_AVATARS` / `avatars.POOL`），只认用户且开启专项：为专项负责人更换头像并写入 `<state>/avatars.json`，网页与飞书卡片共享同一份映射；回执前随 K5 推送更新后的专项条目；已取消专项或非法头像名回 failed |
 | `tidy` | `{scope}`：开始一次整理专项，回 done“已开始整理，进度和结果显示在整理面板上”；正在整理时写进度；整理专项没开时回 failed |
 | `tidy_decide`（v16） | `proposal` 是提议 id，`choice` 是 `ok` 或 `decline`：走那张卡自己的点击，卡原地重画成一样的结果；已经定过的回 failed |
@@ -930,6 +932,16 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 只能看的笔记：退群的话题，以及已结束（完成或取消）的专项的专项总记和负责人笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”；暂停的专项照常能写。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
   - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
 
+### 数据约定 v102：专项和话题单独设托管
+
+托管的范围可以落到单个专项和话题上（`core/autonomy_scope.py`，规则见[用法 · 托管范围](usage.md#托管范围)）。旧网页不认新字段就不画，照 v101 用。
+
+- **话题条目**（只有普通话题，`kind=topic`）多 `autonomy`（话题自己的设置：`inherit` 没单设、`manual` 停托，或 `light`、`standard`、`trust`）和 `effective_autonomy`：`{level, from, explicit, why, project_id, words}`。`level` 是它现在按哪一档托管（空串是不托管，`why` 写原因，比如“本话题已停托，等你定”“范围是「只托勾选」，这个话题和它的专项都没勾选”）；`from` 是哪一层定的：`topic` 本话题单设、`project` 专项单设、`global` 跟随全局、`system` 系统不托管（管家、负责人、代答、已停用、直答话题）；`explicit` 是本话题或专项自己设的档，时段只会把它往低调；`project_id` 是设置管到它的专项；`words` 是现成的一句话（“标准托管 · 跟随全局”）。时段开没开不在里面，此刻生效看 `config.autonomy_v2.now`。全局范围或专项的设置变了，话题条目在下一遍全量（一分钟内）重建；改专项设置的那次操作会马上重建它的话题。
+- **专项条目**多 `autonomy`（专项自己的设置，同上）和 `effective_autonomy`（专项里没单设的话题按哪一档，`from` 是 `project` 或 `global`）。
+- **设置条目 `config.autonomy_v2`** 多 `overrides`：`{projects: [{id, name, mode, updated_at}], topics: [{id, mode, project_id, updated_at}], topics_total, picked, exempt}`，单独设过托管的专项（不含已取消的）和话题（不含已停用的，新的在前最多 200 条，`topics_total` 是总数）；`picked` 是设了某一档的个数，`exempt` 是停托的个数。范围是只托勾选、勾了东西时，`now` 按默认档讲此刻生效（`why` 不再说“没勾选”），开临时窗和存时段的回执也不再提醒“暂时不会自动推进”。
+- **发件 `topic_autonomy`**：`topic_key`，`payload` 是 `{mode, confirm?}`；**`project_autonomy`**：`project_key`，`payload` 同上。设成 `trust` 要带 `confirm: true`。见下面的操作表。
+- **网页服务端**只核形状（`workbench.outbox-check.ts` 的 `autonomyShape`），快照把两个新字段按形状透传（`workbench.shapes.ts` 的 `autonomyModeOf`、`effectiveAutonomyOf`）。
+
 ### 数据约定 v101：托管时段、三档程度和全部暂停
 
 托管和夜间免打扰分开：多条周期托管时段、临时窗（原忙碌托管）、全部暂停、轻度/标准/信任三档程度和范围（`core/night_auto_advance.py`，设置文件见[配置 · 夜间自动推进](configuration.md#夜间自动推进)）。
@@ -1234,5 +1246,6 @@ T 号全渠道共用一个计数器（私聊、群、代答联系人、直答话
 | v99 | `settings` 的 `usage_report` 条目（用量战报：六期的脱敏快照、挑中的配色文案和成稿）和 `GET /api/usage/report`；比 v99 旧的网页不推 |
 | v100 | 问题卡的回答带附件（[数据约定 v100](#数据约定-v100问题卡的回答带附件)）：`answer` 多可选 `files`、`reuse_images`（同 `say` 的），只带附件时单题以附件摘要作答、`skip` 以附件摘要作补充说明；回答那一轮多可选 `attachments`（附件摘要行） |
 | v101 | 托管时段、三档程度和全部暂停（[数据约定 v101](#数据约定-v101托管时段三档程度和全部暂停)）：设置条目多 `config.autonomy_v2`，发件 `settings` 多 `{what: "autonomy", op}`（`AUTONOMY_OPS`），问题条目多 `auto_advance_level`、`auto_advance_label`，`autonomy.recent` 每条多 `level`、`label`；`config.autonomy` 过渡期照旧 |
+| v102 | 专项和话题单独设托管（[数据约定 v102](#数据约定-v102专项和话题单独设托管)）：话题条目和专项条目多 `autonomy`、`effective_autonomy`，`config.autonomy_v2` 多 `overrides`，发件多 `topic_autonomy`、`project_autonomy`；旧网页不画、不发，可选 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

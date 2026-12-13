@@ -26,6 +26,10 @@ KINDS) as the owner's own and says (state, message) for the ack.
   the topic item's ``title`` and ``title_custom`` go up with the ack (app/web/web_sync.py PATCHES).
 - ``topic_pin`` (v59): the owner pins (``pinned`` true) or unpins one of his topics on the page's sidebar (core/topic_pins.py; ``at``
   puts back where an unpin took it from); the topic item's ``pinned_at`` goes up with the ack (app/web/web_sync.py PATCHES).
+- ``topic_autonomy``, ``project_autonomy`` (v102): a topic's or a project's own 托管 setting (core/autonomy_scope.py: 跟随, 停托 or
+  a level; 信任 only with ``confirm``), the project's without moving it on the page; its waiting cards are looked at once
+  (app/panels/night_auto_advance.py look_again: stamps dropped, moved or added, the cards painted again) and the item goes up
+  with the ack (app/web/web_sync.py LIGHT_TOPIC_PATCHES, PROJECT_PATCHES).
 - ``topic_fetch`` (v68): one of the owner's topics older than TOPIC_DAYS the page found in its 历史话题目录 comes back to the page
   (core/web_sync.py fetch: kept there FETCH_DAYS as a pinned one is); the touch builds and pushes it at once.
 - ``answer``: the question's own submit path (app/questions/questions.py submit_answer) with the fields of app/answers.py answer_fields as the owner's
@@ -120,7 +124,7 @@ from covey.app.web import (web_artifacts, web_files, web_im_assist, web_memory, 
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import BACKUP, STOP_AUTO_RETRY
 from covey.core import agent_command, bg, board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
-from covey.core import avatars, night_auto_advance, spaces, timing, topic_pins
+from covey.core import autonomy_scope, avatars, butler_settings, night_auto_advance, spaces, timing, topic_pins
 from covey.core import worker_failover as pool_rules
 from covey.core.attachments import message_words, parse_attachment_block, split_message_words
 from covey.core.butler import butler_topic_id, is_butler_root, is_butler_root_or_track
@@ -248,6 +252,9 @@ class Ops:
         # op_id -> the project ids an operation changed (topic_move, project_rename, project_avatar, launch, reopen, project_stop,
         # project_finish): their items go up with its ack (K5), so the page does not wait for the next quick look to draw the change.
         self._touched_projects = {}
+        # op_id -> topics an operation changed besides its own topic_key (project_autonomy: the project's topics), touched with its
+        # ack (app/web/web_sync.py) so their items do not wait for the next full pass.
+        self._touched_topics = {}
         self._op_data = {}  # op_id -> ephemeral read-only payload carried on /sync/ack (steps_fetch, share_doc, plugin_op, note_op, artifact_fetch, im_assist).
         self._plugin_push = set()  # op_ids of plugin_op actions that changed state and should K5-refresh plugin:* before ack.
         self._note_patch = {}  # op_id -> (scope, key) of note_op mutations that should K5-refresh topic/project note_meta.
@@ -263,6 +270,10 @@ class Ops:
     def pop_touched_projects(self, op_id: str) -> list:
         with self._touched_lock:
             return self._touched_projects.pop(op_id, [])
+
+    def pop_touched_topics(self, op_id: str) -> list:
+        with self._touched_lock:
+            return self._touched_topics.pop(op_id, [])
 
     def _set_op_data(self, op_id: str, data: dict) -> None:
         if not op_id:
@@ -402,6 +413,7 @@ class Ops:
                        "schedule_remove": self.schedule_remove,
                        "topic_pin": self.topic_pin, "topic_rename": self.topic_rename,
                        "topic_move": self.topic_move, "project_rename": self.project_rename,
+                       "topic_autonomy": self.topic_autonomy, "project_autonomy": self.project_autonomy,
                        "project_avatar": self.project_avatar, "topic_fetch": self.topic_fetch,
                        "steps_fetch": self.steps_fetch, "share_doc": self.share_doc,
                        "queue_edit": self.queue_edit, "owner_send_act": self.owner_send_act,
@@ -1349,11 +1361,77 @@ class Ops:
         if not changed:
             return "归属没变"
         self._note_projects(str(row.get("op_id") or ""), old_pid, new_pid)
+        self.look_again(state, [topic])  # It follows another project's 托管 now, or the global default.
+        own = autonomy_scope.mode_of(read_object(topic_file(state, topic)))
+        # A topic set on its own keeps it wherever it goes (docs/usage.md 托管范围): said, so a move never quietly lifts a 停托.
+        kept = (f"；这个话题单独设过托管（{autonomy_scope.MODE_NAMES[own]}），保留原样，没跟着专项走"
+                if own != autonomy_scope.INHERIT else "")
         if new_pid is None:
-            return "已移出专项"
+            return "已移出专项" + kept
         raw_name = str((projects.read_record(state, new_pid) or {}).get("name") or new_pid)
         name = raw_name if len(raw_name) <= 30 else raw_name[:29] + "…"
-        return f"已归入专项「{name}」"
+        return f"已归入专项「{name}」" + kept
+
+    # -- topic_autonomy, project_autonomy (v102) ----------------------------------------------------------------------------
+
+    def look_again(self, state, topics) -> None:
+        """The pending cards of ``topics`` looked at now (a 托管 setting moved): app/panels/night_auto_advance.py look_again, by
+        the Bridge's own topics (the cards are painted by their topic's Harness)."""
+        from covey.app.panels.night_auto_advance import NightAutoAdvance
+
+        found = [topic for topic in topics if topic]
+        if found and getattr(self.env, "topics", None) is not None:
+            NightAutoAdvance(self.runtime, self.env.topics).look_again(state, found)
+
+    def scope_words(self, state, topic) -> str:
+        """``topic``'s 托管 as it holds now, in a few words (core/autonomy_scope.py ``words``)."""
+        autonomy = night_auto_advance.autonomy_of(butler_settings.load(state))
+        return autonomy_scope.words(autonomy_scope.reach(state, topic, autonomy))
+
+    def topic_autonomy(self, state, chat, row, payload) -> str:
+        """话题的托管设置 (v102): ``mode`` 跟随 (inherit), 停托 (manual) or a level of its own (``confirm`` true for 信任), on one
+        of the topics the page shows in ``chat`` that 托管 may take (not the butler's, a lead's, 代答, retired or a 直答话题)."""
+        topic = str(row.get("topic_key") or "")
+        if not TOPIC_ID.fullmatch(topic):
+            raise ValueError("没有话题编号")
+        data = read_object(topic_file(state, topic))
+        if not data or data.get("chat_id") != chat:
+            raise ValueError("这个话题不认识，或不在这个聊天里")
+        never = autonomy_scope.excluded(topic, data, state)
+        if never:
+            raise ValueError(f"{never}，不用单独设置")
+        mode = autonomy_scope.parse_mode(payload.get("mode"), payload.get("confirm"))
+        if not autonomy_scope.set_topic(state, topic, mode, time.time()):
+            return "托管设置没变：" + self.scope_words(state, topic)
+        self.look_again(state, [topic])
+        done = {autonomy_scope.INHERIT: "本话题恢复跟随", autonomy_scope.EXEMPT: "本话题已停托，问题卡都等你本人回"}.get(
+            mode, f"本话题单独设成{autonomy_scope.MODE_NAMES[mode]}托管")
+        return f"{done}；现在：{self.scope_words(state, topic)}"
+
+    def project_autonomy(self, state, chat, row, payload) -> str:
+        """专项的托管设置 (v102): ``mode`` as ``topic_autonomy``'s, for the project's topics that have none of their own; written
+        without moving the project (core/projects.py update without ``stamp``)."""
+        if not projects.enabled():
+            raise ValueError("专项功能未开启，无法改专项的托管设置")
+        record = self.owned_project(state, chat, row, "改托管设置")
+        if projects.state_of(record) == projects.CANCELLED:
+            raise ValueError("已取消的专项不能改托管设置")
+        mode = autonomy_scope.parse_mode(payload.get("mode"), payload.get("confirm"))
+        pid = str(record["id"])
+        if not autonomy_scope.set_project(state, pid, mode, time.time()):
+            return "托管设置没变"
+        op_id = str(row.get("op_id") or "")
+        self._note_projects(op_id, pid)
+        members = [topic for topic in record.get("threads") or () if isinstance(topic, str)]
+        if op_id and members:
+            with self._touched_lock:
+                self._touched_topics[op_id] = members
+        self.look_again(state, members)
+        own = sum(1 for topic in members
+                  if autonomy_scope.mode_of(read_object(topic_file(state, topic))) != autonomy_scope.INHERIT)
+        done = {autonomy_scope.INHERIT: "专项恢复跟随全局", autonomy_scope.EXEMPT: "专项已停托，它的话题的问题卡都等你本人回"}.get(
+            mode, f"专项单独设成{autonomy_scope.MODE_NAMES[mode]}托管")
+        return done + (f"；有 {own} 个话题单独设过，保留各自的设置" if own else "")
 
     # -- project_rename ----------------------------------------------------------------------------------------------------
 

@@ -273,6 +273,22 @@ class UpgradeTest(UpCase):
         self.assertIsNotNone(find_element(args[2], "pj_down"))  # 不要专项.
         self.assertIn("你问", text(find_element(args[2], "answer_words")))
 
+    def test_a_topics_own_autonomy_becomes_the_projects_and_the_topic_follows_it(self):
+        """托管范围 (docs/usage.md): a topic set to its own 托管 (停托 here) turns into a project set so, and the topic follows the
+        project from then on: its cards go on (or not) as they did."""
+        from covey.core import autonomy_scope
+
+        topic, dispatch = self.plain()
+        autonomy_scope.set_topic(self.state, topic, autonomy_scope.EXEMPT, 100.0)
+        pid = self.up.upgrade(read_object(records.record_path(self.state, dispatch["token"])), "word")
+        project = projects.read_record(self.state, pid)
+        self.assertEqual(project["autonomy"]["mode"], autonomy_scope.EXEMPT)
+        self.assertNotIn("autonomy", load_topic(self.state, topic))
+        found = autonomy_scope.reach(self.state, topic, butler_settings.Autonomy(scope_mode=butler_settings.ALL_EXCEPT))
+        self.assertEqual((found.level, found.source, found.why), ("", autonomy_scope.PROJECT, autonomy_scope.PROJECT_EXEMPT))
+        listed = read_object(autonomy_scope.listing_path(self.state))
+        self.assertEqual((list(listed["projects"]), listed["topics"]), ([pid], {}))
+
     def test_the_other_live_cards_of_the_topic_become_a_line_and_route_to_the_lead(self):
         topic, dispatch = self.plain()
         other = self.second_dispatch(topic, "b" * 16)

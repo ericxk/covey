@@ -1,4 +1,4 @@
-"""What the buttons of a 专项卡 run: stop the project or a task, the pause card's choices, 不要专项, the 分流记录's 不对 form, a deleted library row (the memory's 删 is offline: it only says so).
+"""What the buttons of a 专项卡 run: stop the project or a task, the pause card's choices, 不要专项, the 分流记录's 不对 form, a deleted library row (the memory's 删 is offline: it only says so), 暂停托管 and 恢复托管.
 
 Each click is checked first: it must belong to the project's lead topic, the topic the card's message routes to (``click``).
 ``host`` is the component the click came to (its runtime, messenger and voice); app/card_actions.py claims the kinds
@@ -20,7 +20,7 @@ from covey.app.card_lanes import after_ack
 from covey.app.card_publish import words
 from covey.cards.project_card import ASK_KINDS, LIB_ASK, LIB_NO, LIB_YES
 from covey.core import dispatch_records as drecords
-from covey.core import avatars, project_library, projects
+from covey.core import autonomy_scope, avatars, project_library, projects
 from covey.core.jobs import job_key
 from covey.core.locks import topic_lock
 from covey.core.state import read_object
@@ -388,6 +388,31 @@ def undo_downgrade(host, ctx, event) -> bool:
     avatars.reopen_lead(state, str(record.get("chat_id") or chat), pid)
     after_ack(lambda: say(host, ctx, event, restore(ctx, pid, name), "project-undo"))
     return True
+
+
+def set_autonomy(host, ctx, event) -> bool:
+    """暂停托管 / 恢复托管 on a 专项卡 (cards/project_card.py ``autonomy_button``): the owner's own click sets the project's own 托管
+    to 停托, or back to following the global one (core/autonomy_scope.py ``set_project``: the project does not move); never to a
+    level (the web page sets those). Its topics' waiting cards are looked at again by the watcher's next tick (within half a
+    minute, app/panels/night_auto_advance.py), and one due meanwhile is checked again as it is answered (rule 2 there); the
+    card follows the record (app/project/project_cards.py tick)."""
+    raw, record = click(ctx, event)
+    name = words(record.get("name"), 30) or "专项"
+    operator, access = str(event.get("operator_id") or ""), getattr(host.runtime, "access", None)
+    if operator and access is not None and not access.is_owner(operator):
+        return say(host, ctx, event, "专项的托管设置只有你本人能改。", "project-autonomy-denied")
+    mode = raw.get("mode")
+    if mode not in (autonomy_scope.INHERIT, autonomy_scope.EXEMPT) or projects.state_of(record) == projects.CANCELLED:
+        return say(host, ctx, event, f"专项「{name}」的托管设置这里改不了，到网页的专项页去改。", "project-autonomy-gone")
+    if not autonomy_scope.set_project(ctx.state_dir, str(record["id"]), mode, time.time()):
+        return say(host, ctx, event, f"专项「{name}」的托管设置已经是这样了。", "project-autonomy-same")
+    own = sum(1 for topic in record.get("threads") or () if isinstance(topic, str)
+              and autonomy_scope.mode_of(read_object(topic_file(ctx.state_dir, topic))) != autonomy_scope.INHERIT)
+    text = (f"已暂停专项「{name}」的托管：它的话题的问题卡都等你本人回。" if mode == autonomy_scope.EXEMPT
+            else f"专项「{name}」恢复跟随全局托管，半分钟内重新看一遍它的话题里等着的问题卡。")
+    if own:
+        text += f"有 {own} 个话题单独设过托管，保留各自的设置。"
+    return say(host, ctx, event, text, "project-autonomy")
 
 
 def restore(ctx, pid, name) -> str:

@@ -164,9 +164,9 @@ class SettingsFileTest(unittest.TestCase):
 
 class PromptTest(unittest.TestCase):
     def test_the_rule_is_given_only_while_the_setting_is_on(self):
-        self.assertNotIn(checkpoint.NIGHT_AUTO_RULE, checkpoint.checkpoint_rules())
-        self.assertIn(checkpoint.NIGHT_AUTO_RULE, checkpoint.checkpoint_rules(night_auto=True))
-        self.assertIn('"night_auto":true', checkpoint.NIGHT_AUTO_RULE)
+        self.assertNotIn(checkpoint.NIGHT_AUTO_HEAD, checkpoint.checkpoint_rules())
+        self.assertIn(checkpoint.night_auto_rule(), checkpoint.checkpoint_rules(night_auto=("standard", False, False)))
+        self.assertIn('"night_auto":true', checkpoint.night_auto_rule())
 
     def test_a_topics_turn_is_told_once_the_owner_turned_it_on(self):
         from covey.app.turns.runs import Runs
@@ -175,10 +175,10 @@ class PromptTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch("covey.app.turns.runs.is_lead", return_value=False), \
                 mock.patch("covey.app.turns.runs.traits", return_value=SimpleNamespace(own_turn=False)):
             ctx = SimpleNamespace(options={}, topic_id="ab" * 16, state_dir=Path(tmp))
-            self.assertNotIn(checkpoint.NIGHT_AUTO_RULE, Runs.checkpoint_rules(runs, ctx, job))
+            self.assertNotIn(checkpoint.NIGHT_AUTO_HEAD, Runs.checkpoint_rules(runs, ctx, job))
             write_json(Path(tmp) / butler_settings.FILE, {"night_auto_advance": 10})
-            self.assertIn(checkpoint.NIGHT_AUTO_RULE, Runs.checkpoint_rules(runs, ctx, job))
-            self.assertIn(checkpoint.NIGHT_AUTO_RULE, Runs.checkpoint_rules(runs, ctx, job, resumed=True))
+            self.assertIn(checkpoint.night_auto_rule(), Runs.checkpoint_rules(runs, ctx, job))
+            self.assertIn(checkpoint.night_auto_rule(), Runs.checkpoint_rules(runs, ctx, job, resumed=True))
 
 
 class AnswerTest(QuestionFixture, unittest.TestCase):
@@ -733,11 +733,11 @@ class BusyBridgeTest(QuestionFixture, unittest.TestCase):
         with mock.patch("covey.app.turns.runs.is_lead", return_value=False), \
                 mock.patch("covey.app.turns.runs.traits", return_value=SimpleNamespace(own_turn=False)):
             with mock.patch("covey.app.turns.runs.time.time", return_value=DAY):
-                self.assertIn(checkpoint.NIGHT_AUTO_RULE, Runs.checkpoint_rules(runs, ctx, job))
+                self.assertIn(checkpoint.night_auto_rule(), Runs.checkpoint_rules(runs, ctx, job))
             with mock.patch("covey.app.turns.runs.time.time", return_value=BUSY_UNTIL + 1):
-                self.assertNotIn(checkpoint.NIGHT_AUTO_RULE, Runs.checkpoint_rules(runs, ctx, job))
-        self.assertIn("多选题", checkpoint.NIGHT_AUTO_RULE)
-        self.assertIn("忙碌托管", checkpoint.NIGHT_AUTO_RULE)
+                self.assertNotIn(checkpoint.NIGHT_AUTO_HEAD, Runs.checkpoint_rules(runs, ctx, job))
+        self.assertIn("多选题", checkpoint.night_auto_rule())
+        self.assertIn("忙碌托管", checkpoint.night_auto_rule())
 
 
 class BusyCardTest(unittest.TestCase):

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from covey.app.card_lanes import after_ack
 from covey.app.project import project_loop
+from covey.app.project.project_members import kept_autonomy
 from covey.app.project import tidy_facts as facts
 from covey.cards import project_proposal as cards
 from covey.core import project_proposals as proposals
@@ -184,6 +185,9 @@ class Clicks:
                     words += f"（{'、'.join(unknown)} 不是你最近的话题，没加）"
                 if pid and taken:
                     words += f"（{elsewhere}，没加）"
+                kept = kept_autonomy(state, projects.read_record(state, pid).get("threads") or ()) if pid else ""
+                if kept:
+                    words += kept + "。"
             proposals.update_proposal(state, record["id"], lambda data: data.update(
                 state=proposals.DONE if pid else proposals.FAILED, project_made=pid))
 

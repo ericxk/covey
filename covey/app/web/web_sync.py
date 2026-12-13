@@ -54,7 +54,7 @@ from covey.app import card_lanes, topic_links
 from covey.app.panels import schedules, self_upgrade, usage_report
 from covey.app.web import web_files, web_images, web_ledger, web_memory, web_pairing, web_plugins, web_quota, web_switch, web_turns
 from covey.app.web.web_browser import WebBrowser
-from covey.app.web.web_collect import Collector, Shared, topic_view
+from covey.app.web.web_collect import Collector, Shared, autonomy_fields, topic_view
 from covey.app.web.web_ops import TOKEN, Ops
 from covey.app.web.web_push_client import Client, SmoothPacer, WebError
 from covey.app.turns import worker_failover
@@ -152,15 +152,16 @@ REREAD_MAX_LEFT = 2
 PACED = ("push",)  # The loops whose step times are logged by loop(); a touch logs its own (from its wake, not its wait).
 # The operations whose pushes go before their ack (WebSync.before_ack), and those whose topic item is put right with it (patch_topic).
 BEFORE_ACK = ("settings", "launch", "tidy_decide", "memory_edit", "upgrade", "quota_refresh", "schedule_save", "schedule_remove")
-PATCHES = ("seen", "dismiss", "topic_pin", "topic_rename", "topic_move", "revisit_cancel", "bg_stop", "owner_send_act", "switch", "queue_edit", "recover", "stop")
+PATCHES = ("seen", "dismiss", "topic_pin", "topic_rename", "topic_move", "revisit_cancel", "bg_stop", "owner_send_act", "switch", "queue_edit", "recover", "stop",
+           "topic_autonomy")
 # Metadata-only topic operations: patched from topic.json + small metadata files without rebuilding turns.
-LIGHT_TOPIC_PATCHES = frozenset({"topic_pin", "seen", "topic_rename", "switch", "dismiss"})
+LIGHT_TOPIC_PATCHES = frozenset({"topic_pin", "seen", "topic_rename", "switch", "dismiss", "topic_autonomy"})
 # Operations on a topic's tasks that wait for the topic's answer before them to queue its new turn (``do_op``): that turn
 # is queued after the answer's ack, beside the topic's lane, and a stop or a switch is about it too.
 AFTER_ANSWER = ("stop", "switch")
 ANSWER_WAIT = 120  # Seconds they wait at most (a continuation waited 76 s on the network disk, 2026-12-11), then go on.
 # The operations whose projects (app/web/web_ops.py ``_note_projects``) are put right with the ack (patch_projects).
-PROJECT_PATCHES = ("topic_move", "project_rename", "project_avatar", "launch", "reopen", "project_stop", "project_finish")
+PROJECT_PATCHES = ("topic_move", "project_rename", "project_avatar", "launch", "reopen", "project_stop", "project_finish", "project_autonomy")
 
 
 class PersistentVerClock(web_sync.VerClock):
@@ -2833,6 +2834,8 @@ class WebSync:
                 opened = self.ops.opened_topic(row)
                 if opened:  # Else the page waits a minute for the topic it has just opened.
                     touched.append(opened)
+                # A project's 托管 moved its topics' (project_autonomy): theirs are built now too, not at the next full pass.
+                touched.extend(topic for topic in self.ops.pop_touched_topics(op_id) if topic not in touched)
                 if row.get("project_key") or kind in ("say", "stop", *PROJECT_PATCHES):
                     with self.shared.lock:  # It may have changed a project or a collaboration: the touch reads them again.
                         self.shared.generation += 1
@@ -3125,6 +3128,8 @@ class WebSync:
                         body["state"] = "做完"
                 elif kind == "dismiss":
                     body["board"] = ""
+                elif kind == "topic_autonomy":
+                    body.update(autonomy_fields(state, topic, data, self.collector.autonomy_now(state)))
                 by_member = (body.get("started_by") or {}).get("by") == "member"
                 board_val = body.get("board") if "board" in body else None
                 body["view"] = topic_view(str(body.get("tone") or "idle"), kind=kind_val, board=board_val, by_member=by_member)

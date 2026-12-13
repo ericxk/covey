@@ -173,7 +173,8 @@ class RollbackTest(unittest.TestCase):
         nights = night.legacy(self.scene("every night"), MON_DAY)
         self.assertEqual((nights["night_auto_advance"], nights["max_per_topic"]), (15, 1))  # The longest wait, the smallest cap.
         busy = night.legacy(self.scene("temporary 信任 window over the nights"), MON_DAY)
-        self.assertEqual((busy["busy_until"], busy["busy_return_mode"], busy["busy_wait_minutes"]), (MON_DAY + 4 * 3600, "night", 5))
+        # The window waits 5 minutes, the older field said 10: the longer is written (an older Bridge waits no less).
+        self.assertEqual((busy["busy_until"], busy["busy_return_mode"], busy["busy_wait_minutes"]), (MON_DAY + 4 * 3600, "night", 10))
         self.assertEqual(night.legacy(ON, MON_DAY), {})  # A file without the block: its own fields are what holds.
 
 
@@ -594,7 +595,7 @@ class ContractTest(SettingsCase):
             return self.ops.run({"kind": "settings", "op_id": "op1", "payload": payload})
 
     def test_the_config_carries_autonomy_v2_beside_the_older_view(self):
-        self.assertEqual(web_sync.CONTRACT_VERSION, 101)
+        self.assertEqual(web_sync.CONTRACT_VERSION, 102)
         self.assertIn("autonomy", web_settings.CHANGES)
         config = self.snap()["config"]
         self.assertIn("autonomy", config)  # The older view stays while pages before 101 are in use.

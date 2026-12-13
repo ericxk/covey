@@ -35,13 +35,13 @@ from covey.app.panels import revisits
 from covey.app.butler import relay_targets
 from covey.app.project import dispatch_cards, lead_harness, project_cards, project_facts, project_lead, project_loop
 from covey.app.project.project_clicks import topic_ctx
-from covey.app.project.project_members import GATHERED_NOTE, topic_line, wanted_topics
+from covey.app.project.project_members import GATHERED_NOTE, kept_autonomy, topic_line, wanted_topics
 from covey.app.butler.butler_env import arg_text, reply
 from covey.cards.project_card import merged_card
 from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core import dispatch_records as drecords
 from covey.core import env as cenv
-from covey.core import butler, butler_opened, butler_settings, devices, projects
+from covey.core import autonomy_scope, butler, butler_opened, butler_settings, devices, projects
 from covey.core.card_sequence import file_card, reserve
 from covey.core import turn_source
 from covey.core.jobs import find_job_record, topic_job_records
@@ -49,8 +49,8 @@ from covey.core.locks import LOCK, resource_lock, topic_lock
 from covey.core.loops import every
 from covey.core.state import read_object, write_json, write_private_text
 from covey.core.text import cut
-from covey.core.topics import (mark_home, move_topic_message, route_message, set_topic_project, start_marks, topic_file,
-                               topic_label, topic_title)
+from covey.core.topics import (mark_home, move_topic_message, route_message, set_topic_autonomy, set_topic_project, start_marks,
+                               topic_file, topic_label, topic_title)
 from covey.feishu.messenger import CardWriteOp, deliver_card
 
 ENV = "COVEY_PROJECT_UPGRADE"
@@ -290,8 +290,16 @@ class Projects:
             made["steps"] = {"record": round(time.time(), 3)}
             made["ask"] = {key: value for key, value in (("text", dispatch.get("request")), ("at", dispatch.get("ask_at")),
                                                          ("url", dispatch.get("ask_url"))) if value}
+            # The topic's own 托管 setting is the project's now (docs/usage.md 托管范围): it goes on as it went, and the topic
+            # follows the project from step_thread on.
+            own = autonomy_scope.mode_of(read_object(topic_file(state, topic)))
+            if own != autonomy_scope.INHERIT:
+                made[autonomy_scope.FIELD] = autonomy_scope.field(own, time.time())
+                made["origin"]["autonomy"] = own
             self.seed_style(made)
             projects.create(state, made)
+            if own != autonomy_scope.INHERIT:
+                autonomy_scope.note(state, autonomy_scope.PROJECTS, pid, own, time.time())
         self.advance(pid)
         return pid
 
@@ -404,10 +412,16 @@ class Projects:
 
     def step_thread(self, record) -> bool:
         """The topic the project grew from is its first member: ``project`` {id, role thread (MEMBER)} in its topic.json, under its
-        topic lock, and in the record's ``threads``."""
+        topic lock, and in the record's ``threads``. Its own 托管 setting, moved onto the project (``upgrade``), is taken off it:
+        it follows the project's."""
         state, topic = Path(self.env.state_dir), record["origin"]["topic_id"]
+        moved = record["origin"].get("autonomy")
         with topic_lock(topic_ctx(state, topic)):
             set_topic_project(state, topic, record["id"], projects.MEMBER)
+            if moved:
+                set_topic_autonomy(state, topic, None)
+        if moved:
+            autonomy_scope.note(state, autonomy_scope.TOPICS, topic, autonomy_scope.INHERIT, time.time())
         revisits.drop_for_project(state, topic, self.env.runtime.log)
         from covey.app.panels import bg_commands
         bg_commands.drop_for_project(state, topic, self.env.runtime.log)
@@ -573,6 +587,9 @@ class Projects:
                    if topic not in threads]
         if joined:
             text += "\n已挂进这个专项的话题（用户要收进来的，你接手跟进）：" + "；".join(joined)
+            kept = kept_autonomy(state, [topic for topic in origin.get("topics") or () if topic in threads])
+            if kept:
+                text += f"\n{kept}"
         if missed:
             text += "\n用户要收、但没挂上的：" + "；".join(missed)
         req_file = str(origin["request_file"] or "") if "request_file" in origin else ""
@@ -590,6 +607,9 @@ class Projects:
         if record.get("goal"):
             parts.append("目标：" + cut(record["goal"], 600))
         parts.extend(topic_line(state, topic) for topic in record.get("threads") or ())
+        kept = kept_autonomy(state, record.get("threads") or ())
+        if kept:
+            parts.append(kept)
         parts.append(GATHERED_NOTE)
         return "；".join(parts)
 
@@ -722,6 +742,9 @@ class Projects:
         refused = list(origin.get("refused") or ())
         if joined:
             text += "挂进专项的已有话题：" + "、".join(topic_label(state, topic) or topic[:6] for topic in joined) + "（不打断它们）。"
+            kept = kept_autonomy(state, joined)
+            if kept:
+                text += kept + "。"
         if waiting:
             text += ("还没挂上：" if not done else "没挂上（已在别的专项里）：") + "、".join(
                 topic_label(state, topic) or topic[:6] for topic in waiting) + "。"

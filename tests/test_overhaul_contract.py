@@ -163,6 +163,13 @@ class WebSyncContractTest(unittest.TestCase):
         self.assertEqual(len(whats), len(set(whats)))
         self.one_sided(set(web_settings.CHANGES), set(whats), COVEY_ONLY_WHATS, {}, "settings whats")
 
+    def test_the_autonomy_override_modes_are_the_same_on_both_sides(self):
+        # v102: a topic's or a project's own 托管 (topic_autonomy, project_autonomy): the page's server lets a mode through by
+        # this list (workbench.outbox-check.ts autonomyShape), Covey sets it (core/autonomy_scope.py parse_mode).
+        from covey.core import autonomy_scope
+
+        self.assertEqual(ts_array("AUTONOMY_OVERRIDE_MODES"), list(autonomy_scope.MODES))
+
     def test_the_autonomy_ops_are_the_same_on_both_sides(self):
         # v101: the page's server lets an ``autonomy`` change through by its op (workbench.outbox-check.ts), Covey makes it
         # (core/night_auto_advance.py edit): an op on one side alone is refused by the other.

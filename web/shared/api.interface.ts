@@ -4,10 +4,10 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 101;
+export const CONTRACT_VERSION = 102;
 
-/** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；artifact_fetch（v88）：按需打开一轮的某个产物（payload 是 job_id、key 或旧轮次的 name、mode），Covey 按任务自己的产物清单反查文件、经回执 data 返回 ArtifactFetchResult，见 ArtifactFetchPayload；im_assist（v93）：聊天区的只读 AI 辅助（群或话题摘要、帮拟回复草稿），payload 是页面手上已有的几条消息正文，Covey 用辅助模型答一次、经回执 data 返回 ImAssistResult，不写任何记录、不调插件写接口，见 ImAssistPayload；browser_op（v94）：网页签对话题页面的操作（看进度续约、接管、交还附言、回答确认、点击按键整段发字），要 topic_key，见 BrowserOpPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
-export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist', 'browser_op'] as const;
+/** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；artifact_fetch（v88）：按需打开一轮的某个产物（payload 是 job_id、key 或旧轮次的 name、mode），Covey 按任务自己的产物清单反查文件、经回执 data 返回 ArtifactFetchResult，见 ArtifactFetchPayload；im_assist（v93）：聊天区的只读 AI 辅助（群或话题摘要、帮拟回复草稿），payload 是页面手上已有的几条消息正文，Covey 用辅助模型答一次、经回执 data 返回 ImAssistResult，不写任何记录、不调插件写接口，见 ImAssistPayload；browser_op（v94）：网页签对话题页面的操作（看进度续约、接管、交还附言、回答确认、点击按键整段发字），要 topic_key，见 BrowserOpPayload；topic_autonomy（v102）：话题单独的托管设置，要 topic_key，见 TopicAutonomyPayload；project_autonomy（v102）：专项单独的托管设置，要 project_key，见 ProjectAutonomyPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
+export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist', 'browser_op', 'topic_autonomy', 'project_autonomy'] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 export const isOutboxKind = (v: string): v is OutboxKind =>
   (OUTBOX_KINDS as readonly string[]).includes(v);
@@ -1490,6 +1490,10 @@ export interface SnapshotProject {
   library_count?: number;
   /** v82：专项总记轻摘要（仅存在非空 note.md 或已关联飞书文档时写入） */
   note_meta?: NoteMeta;
+  /** v102：专项自己的托管设置（inherit 是没单设、跟随全局）；旧 Covey 不推 */
+  autonomy?: AutonomyOverrideMode;
+  /** v102：专项里没单设的话题现在按哪一档托管（project_id 只在专项单设时有）；旧 Covey 不推 */
+  effective_autonomy?: EffectiveAutonomy;
   /** Bridge 读盘起始时刻分配的单调版本号（防旧数据覆写新数据） */
   ver?: number;
 }
@@ -1675,6 +1679,10 @@ export interface SnapshotTopic {
   pinned_at?: number;
   /** v60：title 是用户起的名字（网页改名、跟管家说“T12 改名 …”）；没有就是自动的标题（开头那句话或管家起的） */
   title_custom?: boolean;
+  /** v102：话题自己的托管设置（inherit 是没单设、跟随专项或全局）。只有普通话题（kind=topic）有；旧 Covey 不推 */
+  autonomy?: AutonomyOverrideMode;
+  /** v102：话题现在按哪一档托管、由哪一层定的，不托管时写原因。只有普通话题有；旧 Covey 不推 */
+  effective_autonomy?: EffectiveAutonomy;
   /** v61：群里 @ 机器人开的话题在哪个群（私聊的话题没有）。key 是群 id 的短哈希，分组、筛选用；原始群 id 只在 open_url 里 */
   chat?: TopicChat;
   /** v61：群里的话题谁开的（第一个任务记下的发送者；老话题没记就不带） */
@@ -1750,6 +1758,46 @@ export interface TopicPinPayload {
 /** v66：跨专项调整话题归属（发件 kind=topic_move，要 topic_key、不带 project_key）。project_key 为专项 id 表示归入/切入该专项，null 或空串表示移出成为独立话题 */
 export interface TopicMovePayload {
   project_key: string | null;
+}
+
+/** v102：托管设置的取值：inherit 跟随上一层（话题跟随专项，专项跟随全局），manual 停托（问题卡都等你本人回），或单设一档 */
+export const AUTONOMY_OVERRIDE_MODES = ['inherit', 'manual', 'light', 'standard', 'trust'] as const;
+export type AutonomyOverrideMode = (typeof AUTONOMY_OVERRIDE_MODES)[number];
+
+/** v102：话题单独的托管设置（发件 kind=topic_autonomy，要 topic_key、不带 project_key）。设成 trust 要带 confirm: true；
+ *  管家、负责人、代答、已停用和直答话题不能单设 */
+export interface TopicAutonomyPayload {
+  mode: AutonomyOverrideMode;
+  confirm?: boolean;
+}
+
+/** v102：专项单独的托管设置（发件 kind=project_autonomy，要 project_key、不带 topic_key）。管它里面没单设的话题；trust 要 confirm: true；
+ *  写入不改专项的排序；已取消的专项不能设 */
+export interface ProjectAutonomyPayload {
+  mode: AutonomyOverrideMode;
+  confirm?: boolean;
+}
+
+/** v102：一个话题（或专项里没单设的话题）的托管现状。level 空串是不托管，why 写原因；from 是哪一层定的：
+ *  topic 本话题单设、project 专项单设、global 跟随全局、system 系统不托管（管家、负责人、代答、已停用、直答）。
+ *  explicit 是本话题或专项自己设的档（时段只会把它往低调）；words 是现成的一句话（如“标准托管 · 跟随全局”） */
+export interface EffectiveAutonomy {
+  level: AutonomyLevel | '';
+  from: 'topic' | 'project' | 'global' | 'system';
+  explicit: boolean;
+  why: string;
+  project_id: string;
+  words: string;
+}
+
+/** v102：config.autonomy_v2.overrides：单独设过托管的专项和话题。topics 新的在前、最多 200 条，topics_total 是总数；
+ *  picked 是设了某一档的个数（「只托勾选」就托这些），exempt 是停托的个数 */
+export interface AutonomyOverrides {
+  projects: { id: string; name: string; mode: AutonomyOverrideMode; updated_at: number | null }[];
+  topics: { id: string; mode: AutonomyOverrideMode; project_id: string; updated_at: number | null }[];
+  topics_total: number;
+  picked: number;
+  exempt: number;
 }
 
 /** v66：给专项改名（发件 kind=project_rename，要 project_key、不带 topic_key）。title 不能为空，最多 PROJECT_TITLE_MAX 个字 */
@@ -2659,6 +2707,8 @@ export interface SettingsAutonomyV2 {
   /** 各档可填的范围 [下限, 上限] */
   limits: Record<AutonomyLevel, Record<string, [number, number]>>;
   schedules_max: number;
+  /** v102：单独设过托管的专项和话题；旧 Covey 不推 */
+  overrides?: AutonomyOverrides;
 }
 
 /** 设置页「近期自动推进」的一条：状态与反悔按钮和话题页问题卡的 auto_control 同源 */

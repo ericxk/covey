@@ -36,7 +36,7 @@ from covey.app.turns.recovery_cards import paint_answered
 from covey.app.launch.switch_handoff import RECENT_HISTORY_BUDGET_BYTES, capped, relay_handoff, transcript_path_of
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.attachments import TOPIC_ROOT_HEAD, drop_topic_root, encoded_size, fit_images, native_image_attachments
-from covey.core import agy_tools, browser_client, butler_settings, context_breakdown, criteria, devices, gateways, job_archive, night_auto_advance, plugin_inject, quota_hold, reply_check, topic_first, turn_source, turn_words
+from covey.core import agy_tools, autonomy_scope, browser_client, butler_settings, context_breakdown, criteria, devices, gateways, job_archive, night_auto_advance, plugin_inject, quota_hold, reply_check, topic_first, turn_source, turn_words
 from covey.core.checkpoint import (BUTLER_CHECKPOINT_RULE, LEAD_RULE, TOPIC_GIST_RULE, ask_from_reply, audit_recovery,
                                             checkpoint_note, checkpoint_rules, gist_note, images_note, needs_owner,
                                             normalize_questions, question_summary, read_checkpoint, release_user_wait)
@@ -363,12 +363,16 @@ class Runs:
             return LEAD_RULE  # A lead's turn: no checkpoint; its two tools say what it asks and tells.
         if self.slim(ctx, job):
             return BUTLER_CHECKPOINT_RULE
+        # 托管 may take the topic's cards (core/night_auto_advance.py ``on``, its 范围 core/autonomy_scope.py ``reach``): the turn is
+        # told how a question may say it can go on by itself, at the level it would.
+        settings = butler_settings.load(ctx.state_dir)
+        scope = autonomy_scope.reach(ctx.state_dir, (job.topic_id if job is not None else "") or ctx.topic_id,
+                                     night_auto_advance.autonomy_of(settings))
+        night_auto = night_auto_advance.on(settings, time.time(), scope)
         if home_turn.light_topic(ctx):
             # 轻量档 (app/turns/home_turn.py light): a quick read-only check has no steps and no image rule (its message
             # carries that one when the owner's words are about an image, ``_images_note``); the same text every turn.
-            return checkpoint_rules(steps=False, images=False, topic_first=topic_first.enabled())
-        # 夜间托管 or 忙碌托管 on (core/night_auto_advance.py ``on``): the turn is told how a question may say it can go on by itself.
-        night_auto = night_auto_advance.on(butler_settings.load(ctx.state_dir), time.time())
+            return checkpoint_rules(steps=False, images=False, topic_first=topic_first.enabled(), night_auto=night_auto)
         if not resumed or job is None:
             return checkpoint_rules(topic_first=topic_first.enabled(), night_auto=night_auto)
         return checkpoint_rules(images=False, topic_first=topic_first.enabled(), night_auto=night_auto)

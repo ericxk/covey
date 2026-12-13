@@ -81,6 +81,8 @@ ACTIONS = {
     "bridge_project_stop_turn": CardAction("停负责人这一轮", handler="controls.project_stop_turn"),
     "bridge_project_downgrade": CardAction("不要专项", handler="controls.project_downgrade"),
     "bridge_project_lib_del": CardAction("删专项资料", handler="controls.project_lib_del"),
+    # 暂停托管 / 恢复托管 on a 专项卡: the owner's own click sets the project's own 托管 (app/project/project_clicks.py set_autonomy).
+    "bridge_project_autonomy": CardAction("专项托管", handler="controls.project_autonomy"),
     # 撤销 on the line a turned back project's card became: the owner's own click brings the project back (app/project/project_clicks.py
     # undo_downgrade); the record changes in the click, the rest follows it. The card's message belongs to the topic the project grew
     # from by then. Starts no task.

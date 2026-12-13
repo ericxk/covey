@@ -16,10 +16,11 @@ from covey.app.panels import revisits
 from covey.app.project import project_clicks, project_facts, project_lead
 from covey.app.butler.butler_env import arg_text
 from covey.app.project.project_clicks import topic_ctx
-from covey.core import projects
+from covey.core import autonomy_scope, projects
 from covey.core.locks import topic_lock
+from covey.core.state import read_object
 from covey.core.text import cut
-from covey.core.topics import set_topic_project, topic_label, topic_title
+from covey.core.topics import set_topic_project, topic_file, topic_label, topic_title
 
 
 MAX_JOINED = 10  # Existing topics one direct start takes in.
@@ -30,6 +31,17 @@ def topic_line(state, topic) -> str:
     job = project_facts.newest_job(state, topic) or {}
     now = " ".join(part for part in (str(job.get("status") or ""), str(job.get("status_message") or "")) if part)
     return f"{topic_label(state, topic) or topic[:6]}「{cut(topic_title(state, topic), 30)}」" + (f"：{cut(now, 60)}" if now else "")
+
+
+def kept_autonomy(state, topics) -> str:
+    """What is said of those of ``topics`` with a 托管 setting of their own (core/autonomy_scope.py) as they join a project: they
+    keep it, the project's does not reach them ('' for none)."""
+    named = []
+    for topic in topics:
+        mode = autonomy_scope.mode_of(read_object(topic_file(state, topic)))
+        if mode != autonomy_scope.INHERIT:
+            named.append(f"{topic_label(state, topic) or topic[:6]}（{autonomy_scope.MODE_NAMES[mode]}）")
+    return f"其中 {'、'.join(named)}单独设过托管，保留原样，不跟着专项走" if named else ""
 
 
 def wanted_topics(env, chat, raw):

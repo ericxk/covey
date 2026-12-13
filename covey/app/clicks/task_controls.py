@@ -604,6 +604,11 @@ class TaskControls(Redelivery):
         from covey.app.project import project_clicks
         return project_clicks.undo_downgrade(self, ctx, event)
 
+    def project_autonomy(self, ctx, event):
+        """暂停托管 / 恢复托管 on a 专项卡: see app/project/project_clicks.py set_autonomy."""
+        from covey.app.project import project_clicks
+        return project_clicks.set_autonomy(self, ctx, event)
+
     def project_lib_del(self, ctx, event):
         """删 on a row of a 专项卡's 资料库."""
         from covey.app.project import project_clicks

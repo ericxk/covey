@@ -6,8 +6,10 @@ once the owner's wait is over, inside a window 托管 opens (core/butler_setting
   smallest cap: ``schedule_window``). A schedule only ever lowers the default level.
 - 临时专注窗 (``temp_window``, 忙碌托管 on the older rows): on until its end, above the schedules while it is (``window``); it may
   name its own level, 信任 too once the owner confirmed it.
-- 全部暂停 (``paused_until``) and 范围 (``scope_mode``) close every window. 只托勾选 lists no project or topic yet (picking them
-  comes with the per-project and per-topic settings), so under it nothing goes on; 全量托管 takes every ordinary topic.
+- 全部暂停 (``paused_until``) closes every window. 范围 (core/autonomy_scope.py ``Reach``) says which topics a window takes and
+  at which level: a topic's own setting, then its project's, then the global ``scope_mode`` (全量托管 takes every ordinary topic
+  at the default level, 只托勾选 only those set to a level); 停托 on a topic or its project stops it. A level of a topic's or
+  project's own is the most its windows give it (``temp_window``, ``schedule_window``).
 - 三档程度 (LEVELS, ``levels``): the wait, the cap a topic has in one window (``max_per_topic``; over a window longer than ROLLING,
   of its last ROLLING seconds) and what else than a single question may go on (``allow_multi_q``, ``allow_blocked``); 信任 stops
   a topic's cards ``max_hours`` after the first that went on since the owner last answered one (``limit``).
@@ -18,7 +20,7 @@ is written; once it is, a change of those rows is made on the block (``from_v1``
 so an older Bridge reading the file never goes on more than this one.
 
 An allow list, never a guess from the words: only a card whose every question the asking turn marked ``night_auto`` true
-(core/checkpoint.py NIGHT_AUTO_RULE, given to a topic's turn while 托管 is on: ``on``) goes on, and only when each is safe to
+(core/checkpoint.py ``night_auto_rule``, given to a topic's turn at its level while 托管 may take it: ``on``) goes on, and only when each is safe to
 pick for at the window's level (``refusal``): a single choice whose options mark exactly one 推荐 (``recommended`` true, or the
 label's “（推荐）”; a multiple choice is the owner's to pick), never one of the five kinds the owner is always asked, by its words
 or its kind, nor owner_asked; a blocked one only where the level allows it, an ``other`` one declared so; no word of what is
@@ -45,7 +47,7 @@ import datetime
 import re
 from collections.abc import Iterable, Mapping
 
-from covey.core import ask_kinds, butler_settings, look, project_gates, quiet_hours, turn_source, waiting
+from covey.core import ask_kinds, autonomy_scope, butler_settings, look, project_gates, quiet_hours, turn_source, waiting
 from covey.core.butler_settings import (ALL_EXCEPT, ALLOWLIST, DAY_END, LEVEL_NAMES, LEVELS, UNTIL_RESUMED, Autonomy, Schedule,
                                         TempWindow)
 from covey.core.state import epoch_seconds
@@ -106,6 +108,7 @@ TRUST_DEFAULT = "信任档不能设成默认程度：请开一个信任档的临
 TEMP_OVER = "临时窗已经到点结束了，这次没有延长；要接着托管，请重新开一个临时窗"
 TEMP_CAPPED = "临时窗最多开到现在起 12 小时，已经到头了，这次没有延长"
 ALLOWLIST_EMPTY = "范围是「只托勾选」，还没有勾选的专项或话题，暂时不会自动推进"
+OUT_OF_HOURS = "现在不在托管时段里"
 # The page's 托管 v2 operations (``edit``; web/shared/api.interface.ts AUTONOMY_OPS is the same list).
 OPS = ("pause", "resume", "temp_start", "temp_extend", "temp_end", "temp_level", "default_level", "level_rule", "scope",
        "schedule_save", "schedule_remove")
@@ -216,12 +219,27 @@ def paused(autonomy, now) -> bool:
 
 
 def closed(autonomy, now) -> str:
-    """Why no window opens at ``now`` whatever the times say: 全部暂停, or a 范围 that takes no topic; '' when one may."""
+    """Why no window opens at ``now`` for a topic that follows the global default, whatever the times say: 全部暂停, or 只托勾选
+    (it takes only the projects and topics set to a level); '' when one may. What the older page and an older Bridge read
+    (``older_view``, ``legacy``): neither knows a topic's or a project's own setting."""
     if paused(autonomy, now):
         return "托管已全部暂停"
     if autonomy.scope_mode != ALL_EXCEPT:
-        return ALLOWLIST_EMPTY  # 只托勾选: the projects and topics it takes are picked with the per-project settings, none yet.
+        return ALLOWLIST_EMPTY
     return ""
+
+
+def scope_of(autonomy, reach) -> autonomy_scope.Reach:
+    """``reach``, or for None that of a topic that follows the global default (the page's 此刻生效, an older reader)."""
+    return reach if reach is not None else autonomy_scope.resolve(autonomy)
+
+
+def timed(autonomy, now) -> bool:
+    """Whether a window is open at ``now`` for some topic, whatever the 范围: not paused, and the temporary window on or a
+    schedule holding."""
+    temp = autonomy.temp_window
+    return not paused(autonomy, now) and ((temp is not None and temp.since <= now < temp.until) or any(
+        each.enabled and any(start <= now < end for start, end in occurrences(each, now, days=1)) for each in autonomy.schedules))
 
 
 def minute_of(text) -> int:
@@ -278,28 +296,34 @@ def lower(*levels) -> str:
     return min(levels, key=LEVELS.index)
 
 
-def temp_window(autonomy, now) -> Window | None:
-    """The temporary window while it is on at ``now``, at its level (the default one when it names none)."""
+def temp_window(autonomy, now, reach=None) -> Window | None:
+    """The temporary window while it is on at ``now`` for a topic at ``reach`` (``scope_of``): at its level, or the topic's
+    when it names none; a level of the topic's or its project's own is the most it gives (信任 opened for everything does not
+    raise a topic set to 轻度)."""
     temp = autonomy.temp_window
     if temp is None or not temp.since <= now < temp.until:
         return None
-    level = temp.level or autonomy.default_level
+    scope = scope_of(autonomy, reach)
+    level = temp.level or scope.level or autonomy.default_level
+    if scope.explicit and scope.level:
+        level = lower(level, scope.level)
     rule = autonomy.levels.of(level)
     return Window(BUSY, temp.since or now, temp.until, (temp.wait_minutes or rule.wait_minutes) * 60, level, rule.max_per_topic,
                   temp.label, rule.allow_multi_q, rule.allow_blocked, rule.max_hours)
 
 
-def schedule_window(autonomy, now) -> Window | None:
+def schedule_window(autonomy, now, reach=None) -> Window | None:
     """The 托管时段 ``now`` is in, from the start to the end of its stretch (``merged_spans``), with the safest of the schedules
-    that hold now: each at its own level never above the default one, then the lowest of them, the longest wait and the
-    smallest cap. None outside every one."""
+    that hold now for a topic at ``reach`` (``scope_of``): each at its own level never above the topic's (the default one for a
+    topic that follows it), then the lowest of them, the longest wait and the smallest cap. None outside every one."""
     holding_now = [each for each in autonomy.schedules
                    if each.enabled and any(start <= now < end for start, end in occurrences(each, now, days=1))]
     if not holding_now:
         return None
+    base = scope_of(autonomy, reach).level or autonomy.default_level
     parts = []
     for each in holding_now:
-        level = lower(each.level or autonomy.default_level, autonomy.default_level)
+        level = lower(each.level or base, base)
         rule = autonomy.levels.of(level)
         parts.append((level, (each.wait_minutes or rule.wait_minutes) * 60, rule.max_per_topic))
     level = lower(*(part[0] for part in parts))
@@ -309,37 +333,46 @@ def schedule_window(autonomy, now) -> Window | None:
                   "、".join(each.label for each in holding_now), rule.allow_multi_q, rule.allow_blocked, rule.max_hours)
 
 
-def windows(settings, now) -> tuple:
-    """(the temporary window, the 托管时段) open at ``now``, each None when it is not; both None while ``closed``."""
+def windows(settings, now, reach=None) -> tuple:
+    """(the temporary window, the 托管时段) open at ``now`` for a topic at ``reach`` (core/autonomy_scope.py ``Reach``; None: one
+    that follows the global default), each None when it is not; both None while paused or when its 范围 takes it at no level
+    (停托, out of 只托勾选, a topic 托管 never takes)."""
     autonomy = autonomy_of(settings)
-    if closed(autonomy, now):
+    scope = scope_of(autonomy, reach)
+    if paused(autonomy, now) or not scope.level:
         return None, None
-    return temp_window(autonomy, now), schedule_window(autonomy, now)
+    return temp_window(autonomy, now, scope), schedule_window(autonomy, now, scope)
 
 
-def window(settings, now) -> Window | None:
-    """The window a card saved at ``now`` goes on in: the temporary window while it is on, else the 托管时段 ``now`` is in;
-    None for none."""
-    temp, schedule = windows(settings, now)
+def window(settings, now, reach=None) -> Window | None:
+    """The window a card of a topic at ``reach`` saved at ``now`` goes on in: the temporary window while it is on, else the
+    托管时段 ``now`` is in; None for none."""
+    temp, schedule = windows(settings, now, reach)
     return temp or schedule
 
 
-def holding(found, settings, now) -> Window | None:
-    """The window the plan ``found`` goes on in at ``now``: the kind it was stamped in while that is open (a night card stays one
-    under a temporary window), else the other (a temporary window over inside a 托管时段: its cards go on in that); None when
-    neither is."""
-    temp, schedule = windows(settings, now)
+def holding(found, settings, now, reach=None) -> Window | None:
+    """The window the plan ``found`` of a topic at ``reach`` goes on in at ``now``: the kind it was stamped in while that is open
+    (a night card stays one under a temporary window), else the other (a temporary window over inside a 托管时段: its cards go
+    on in that); None when neither is."""
+    temp, schedule = windows(settings, now, reach)
     return (temp or schedule) if stamped_mode(found) == BUSY else (schedule or temp)
 
 
-def on(settings, now) -> bool:
-    """Whether a topic's turn is told how a question may say it can go on by itself (core/checkpoint.py NIGHT_AUTO_RULE,
-    app/turns/runs.py): the 范围 takes topics, and a schedule is on or the temporary window has not ended. 全部暂停 leaves it:
-    a card marked meanwhile goes on once 托管 is resumed."""
+def on(settings, now, reach=None) -> tuple:
+    """What a topic's turn at ``reach`` is told of how a question may say it can go on by itself (core/checkpoint.py
+    ``night_auto_rule``, app/turns/runs.py): (the level, whether a card of several questions and a blocked one may go on), of
+    the window open now, else of the topic's own level; () when its 范围 takes it at none, or no schedule is on and the
+    temporary window has ended. 全部暂停 leaves it: a card marked meanwhile goes on once 托管 is resumed."""
     autonomy = autonomy_of(settings)
-    temp = autonomy.temp_window
-    return autonomy.scope_mode == ALL_EXCEPT and (any(each.enabled for each in autonomy.schedules)
-                                                  or (temp is not None and now < temp.until))
+    scope, temp = scope_of(autonomy, reach), autonomy.temp_window
+    if not scope.level or not (any(each.enabled for each in autonomy.schedules) or (temp is not None and now < temp.until)):
+        return ()
+    found = window(settings, now, scope)
+    if found is not None:
+        return found.level, found.multi, found.blocked
+    rule = autonomy.levels.of(scope.level)
+    return scope.level, rule.allow_multi_q, rule.allow_blocked
 
 
 def covered(schedules, hours, now) -> bool:
@@ -388,7 +421,10 @@ def legacy(settings, now) -> dict:
               "autonomy_mode": BUSY if busy else NIGHT if night else MANUAL,
               "busy_until": temp.until if busy else 0.0, "busy_since": temp.since if busy else 0.0}
     if busy:
-        fields.update(busy_return_mode=NIGHT if night else MANUAL, busy_wait_minutes=held[-1][0] or held[-1][1].wait_minutes)
+        # Never below the file's own (the older page's number, BUSY_WAIT_DEFAULT unset): a window of the new page with a shorter wait
+        # leaves it as it was once over, and an older Bridge still waits no less than this one.
+        fields.update(busy_return_mode=NIGHT if night else MANUAL,
+                      busy_wait_minutes=max(busy_minutes(settings), held[-1][0] or held[-1][1].wait_minutes))
     return fields
 
 
@@ -539,7 +575,7 @@ def from_v1(before, row, value, now) -> dict | None:
                                 **({"scope_mode": ALL_EXCEPT, "paused_until": 0.0} if on_now else {}))
     if after == autonomy and all(getattr(before, key) == changed for key, changed in extra.items()):
         return {}
-    return {**extra, **written(before, after, now)}
+    return {**extra, **written(dataclasses.replace(before, **extra), after, now)}
 
 
 def expired(settings, now) -> dict:
@@ -712,10 +748,11 @@ def planned(found, now) -> dict:
             "label": found.label, "multi": found.multi, "blocked": found.blocked}
 
 
-def stamp(record, settings, now, past=()) -> dict:
-    """{RECORD: ``planned``} for a question card saved at ``now`` that may go on in the window ``now`` is in (``window``,
-    ``admission``; ``settings``: the butler's, already read; ``past``: its topic's answered cards); {} else."""
-    found = window(settings, now)
+def stamp(record, settings, now, past=(), reach=None) -> dict:
+    """{RECORD: ``planned``} for a question card saved at ``now`` that may go on in the window ``now`` is in for its topic at
+    ``reach`` (``window``, ``admission``; ``settings``: the butler's, already read; ``past``: its topic's answered cards); {}
+    else."""
+    found = window(settings, now, reach)
     if found is None or admission(record, found, now, past):
         return {}
     return {RECORD: planned(found, now)}
@@ -803,26 +840,34 @@ def moved(found, current) -> bool:
             != (current.mode, current.level, current.wait, current.multi, current.blocked))
 
 
-def verdict(record, settings, now) -> str:
-    """What the watcher does with the stamped pending ``record`` at ``now`` (``settings``: the butler's): DUE, it goes on now;
+def verdict(record, settings, now, reach=None) -> str:
+    """What the watcher does with the stamped pending ``record`` of a topic at ``reach`` at ``now`` (``settings``: the
+    butler's): DUE, it goes on now;
     WAIT, not yet (its wait is not over, or the owner does not see it yet: held for a project's lead, its card not sent);
     MOVED, its window goes on otherwise than it was stamped (``holding``, ``moved``: stamped again from now); else why it no
-    longer may, and its stamp is dropped: 托管 paused, out of 范围, its window over or closed (one that ended before the window
-    open now began too: no look came between them, the Bridge was down; with ``retroactive_stamp`` on the next look stamps it
+    longer may, and its stamp is dropped: 托管 paused, its topic out of 范围 (停托, not picked), its window over or closed (one
+    that ended before the window open now began too, or of the same kind and stamped before it began: no look came between
+    them, the Bridge was down, a temporary window ended and opened again; with ``retroactive_stamp`` on the next look stamps it
     with its whole wait in this one), or no longer allowed. "The owner sees it" is the 等你 test every reader takes
     (core/waiting.py ``asks_owner``: the web page shows it too)."""
     found = plan(record)
     if found is None or record.get("status", "pending") != "pending":
         return "没有待推进的安排"
-    current = holding(found, settings, now)
+    current = holding(found, settings, now, reach)
     if current is None:
         autonomy = autonomy_of(settings)
-        if closed(autonomy, now):
-            return closed(autonomy, now)
+        scope = scope_of(autonomy, reach)
+        if paused(autonomy, now):
+            return "托管已全部暂停"
+        if not scope.level:
+            return scope.why
         if stamped_mode(found) == BUSY:
             return "忙碌托管已结束"
         return "托管时段已过" if any(each.enabled for each in autonomy.schedules) else "托管时段都关了"
-    if found["until"] <= current.start:
+    # A stamp made within the window open now is never made before it began (a look stamps a card in the window it is in,
+    # again from then when it moves); one of the same kind made before is of a window that ended since (a second apart: the
+    # floats of ``at`` and ``wait``).
+    if found["until"] <= current.start or (stamped_mode(found) == current.mode and found["at"] - found["wait"] < current.start - 1):
         return "打标的那段托管已经结束"
     if moved(found, current):
         return MOVED
@@ -996,10 +1041,11 @@ EDITS = {"pause": _pause,
          "schedule_remove": _schedule_remove}  # OPS' order.
 
 
-def edit(settings, payload, now) -> tuple:
+def edit(settings, payload, now, picked=0) -> tuple:
     """A 托管 change of the page (``payload``: {op, ...}, OPS) made at ``now`` on ``settings`` as the file holds them under the
     settings' lock: (the fields to write, ``written``; {} when nothing changes) and the receipt. ValueError says why not. A
-    window opened or a schedule saved under 只托勾选 says it does nothing yet (ALLOWLIST_EMPTY)."""
+    window opened or a schedule saved under 只托勾选 with nothing set to a level (``picked``: how many projects and topics
+    are, core/autonomy_scope.py ``overrides``) says it does nothing yet (ALLOWLIST_EMPTY)."""
     op = payload.get("op")
     if op not in EDITS:
         raise ValueError("不认识的托管改动")
@@ -1007,7 +1053,7 @@ def edit(settings, payload, now) -> tuple:
     after, receipt = EDITS[op](before, payload, now)
     if after == before:
         return {}, "没有变化"
-    if op in ("temp_start", "schedule_save") and after.scope_mode == ALLOWLIST:
+    if op in ("temp_start", "schedule_save") and after.scope_mode == ALLOWLIST and not picked:
         receipt += "；" + ALLOWLIST_EMPTY
     return written(settings, after, now), receipt
 
@@ -1027,12 +1073,25 @@ def overlaps(autonomy, now) -> list:
             if any(a < d and c < b for a, b in spans[first.id] for c, d in spans[second.id])]
 
 
-def state(settings, now) -> dict:
-    """What 托管 does at ``now`` as the page's 此刻生效 says it: ``on`` with the window's kind (``source``: temp or schedule),
-    name, level, wait, cap, end and switches; or off with ``why`` and when the next schedule starts (``next_start``)."""
-    autonomy, found = autonomy_of(settings), window(settings, now)
+def shown_scope(autonomy, picked) -> autonomy_scope.Reach | None:
+    """The topic the page's 此刻生效 speaks of: one that follows the global default (None), or under 只托勾选 with ``picked``
+    projects or topics set to a level, one of those at the default level (they go on in the same windows, each at its own)."""
+    if autonomy.scope_mode == ALLOWLIST and picked:
+        return autonomy_scope.Reach(autonomy.default_level, autonomy_scope.GLOBAL)
+    return None
+
+
+def state(settings, now, picked=0) -> dict:
+    """What 托管 does at ``now`` as the page's 此刻生效 says it (``shown_scope``; ``picked``: how many projects and topics are
+    set to a level, core/autonomy_scope.py ``overrides``): ``on`` with the window's kind (``source``: temp or schedule), name,
+    level, wait, cap, end and switches; or off with ``why`` (全部暂停, 只托勾选 with nothing picked, out of hours) and when
+    the next schedule starts (``next_start``)."""
+    autonomy = autonomy_of(settings)
+    found = window(settings, now, shown_scope(autonomy, picked))
     if found is None:
-        return {"on": False, "why": closed(autonomy, now) or "现在不在托管时段里", "next_start": next_start(autonomy, now)}
+        why = ("托管已全部暂停" if paused(autonomy, now) else ALLOWLIST_EMPTY if autonomy.scope_mode == ALLOWLIST and not picked
+               else OUT_OF_HOURS)
+        return {"on": False, "why": why, "next_start": next_start(autonomy, now)}
     return {"on": True, "source": "temp" if found.mode == BUSY else "schedule", "label": found.label, "level": found.level,
             "wait_minutes": found.wait // 60, "max_per_topic": found.cap, "until": found.end, "max_hours": found.max_hours,
             "allow_multi_q": found.multi, "allow_blocked": found.blocked}

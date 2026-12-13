@@ -64,6 +64,8 @@ import {
   actionsOf, answersOf, asksOf, autoWakeOf, backgroundOf, bgCommandsOf, boundSchedulesOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, noteMetaOf, opsOf, outsideOf, ownerSendOf, progressOf,
   projectNotesOf, progressNotesOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, starterOf, topicViewOf, turnAttachmentsOf, wakeOf,
   workerFailoverOf,
+  autonomyModeOf,
+  effectiveAutonomyOf,
 } from './workbench.shapes';
 import { arr, asRows, clipBody, jsonRows, missingColumn, missingTable, num, obj, oneLine, safeJson, setHash, str, unescapeHtml, verOf } from './workbench.util';
 
@@ -142,6 +144,9 @@ interface SnapTopicRow {
   delivery_state?: unknown;
   /** 干活话题当前已切到备用模型（普通话题，Covey 推了才有） */
   worker_failover?: unknown;
+  /** v102：话题自己的托管设置和托管现状（普通话题，Covey 推了才有） */
+  autonomy?: unknown;
+  effective_autonomy?: unknown;
 }
 export interface TurnRow {
   key: string;
@@ -267,7 +272,7 @@ function snapTopicsSql(preview: number, compact: boolean, withVer = true, withLa
   ${repos} as repos,
   t.data->'chat' as chat, t.data->'started_by' as started_by, t.data->'ops' as ops, t.data->'outside' as outside,
   t.data->>'harness_title' as harness_title, t.data->>'provider_name' as provider_name, ${actions} as harness_actions, ${queuedJobs} as queued_jobs, ${queuedTotal} as queued_total,
-  t.data->'revisit' as revisit, t.data->'bg_commands' as bg_commands, t.data->'bound_schedules' as bound_schedules, t.data->'owner_send' as owner_send, t.data->'note_meta' as note_meta, t.data->'delivery_state' as delivery_state, t.data->'worker_failover' as worker_failover, ${session} as session, r.data as rdata
+  t.data->'revisit' as revisit, t.data->'bg_commands' as bg_commands, t.data->'bound_schedules' as bound_schedules, t.data->'owner_send' as owner_send, t.data->'note_meta' as note_meta, t.data->'delivery_state' as delivery_state, t.data->'worker_failover' as worker_failover, t.data->>'autonomy' as autonomy, t.data->'effective_autonomy' as effective_autonomy, ${session} as session, r.data as rdata
   from topics t left join lateral (
     ${latestLateral}
   ) l on true
@@ -382,6 +387,11 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
     // 干活话题当前是否已切到备用模型
     const workerFailover = workerFailoverOf(r.worker_failover);
     if (workerFailover) out.worker_failover = workerFailover;
+    // v102：话题自己的托管设置和现在按哪一档托管
+    const autonomy = autonomyModeOf(r.autonomy);
+    if (autonomy) out.autonomy = autonomy;
+    const effective = effectiveAutonomyOf(r.effective_autonomy);
+    if (effective) out.effective_autonomy = effective;
   }
   // v62：Harness 声明的名字、能做什么（门控表的键）；管家、负责人也带
   if (r.harness_title) out.harness_title = Array.from(r.harness_title).slice(0, 60).join('');
@@ -920,6 +930,9 @@ export class SnapshotReads {
       const actions: BriefAction[] | undefined = actionsOf(d.actions);
       const gaps: ProjectGap[] | undefined = gapsOf(d.gaps);
       const noteMeta = noteMetaOf(d.note_meta);
+      // v102：专项自己的托管设置和它里面没单设的话题按哪一档托管
+      const autonomy = autonomyModeOf(d.autonomy);
+      const effective = effectiveAutonomyOf(d.effective_autonomy);
       const pver: number = verOf(p.ver);
       return {
         key: p.key,
@@ -946,6 +959,8 @@ export class SnapshotReads {
         ...(actions ? { actions } : {}),
         ...(gaps ? { gaps } : {}),
         ...(noteMeta ? { note_meta: noteMeta } : {}),
+        ...(autonomy ? { autonomy } : {}),
+        ...(effective ? { effective_autonomy: effective } : {}),
       };
     });
     const asked: SettingsAsks | undefined = asksOf(settingsData(row?.asks));

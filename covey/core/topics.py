@@ -246,6 +246,28 @@ def set_topic_title(state_dir, topic_id, title) -> bool:
     return True
 
 
+def set_topic_autonomy(state_dir, topic_id, field) -> bool:
+    """``topic_id``'s own 托管 setting (topic.json ``autonomy``, core/autonomy_scope.py ``field``): ``field`` written, or
+    taken out for None (the topic follows its project and the global default again). Whether it changed. Under the same
+    locks as ``set_topic_project``, read for the write. A missing topic.json raises."""
+    path = topic_file(Path(state_dir), topic_id)
+    with LOCK, _LOCK:
+        if not path.exists():
+            raise FileNotFoundError(str(path))
+        data = read_for_write(path)
+        before = data.get("autonomy")
+        if field is None:
+            data.pop("autonomy", None)
+        elif isinstance(before, dict) and before.get("mode") == field["mode"]:
+            return False
+        else:
+            data["autonomy"] = field
+        if data.get("autonomy") == before:
+            return False
+        write_private_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    return True
+
+
 def custom_title(state_dir, topic_id) -> str:
     """The name the owner gave ``topic_id`` (``set_topic_title``), "" without one."""
     value = read_object(topic_file(Path(state_dir), topic_id)).get("custom_title") if topic_id else None

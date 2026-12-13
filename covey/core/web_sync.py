@@ -36,7 +36,10 @@ from covey.core import env as cenv, file_cache
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v101: 设置条目 ``config`` 多 ``autonomy_v2``（托管的周期时段、临时窗、
+# The data contract this Covey speaks (docs/web.md 数据约定 v102: 发件多 ``topic_autonomy``（要 topic_key）、``project_autonomy``（要
+# project_key），payload ``{mode, confirm?}``，mode 是 inherit / manual / light / standard / trust，信任要 confirm；话题条目和专项条目多
+# ``autonomy``（自己的设置）、``effective_autonomy``（按五层判定此刻落到哪一档、谁定的），设置条目 ``config.autonomy_v2`` 多 ``overrides``
+# （单独设过的专项和话题）；v101: 设置条目 ``config`` 多 ``autonomy_v2``（托管的周期时段、临时窗、
 # 全部暂停、三档程度和范围，此刻生效 ``now``），发件 ``settings`` 多 ``{what: "autonomy", op}``，问题条目和托管账本多 ``auto_advance_level``、
 # ``auto_advance_label``（账本是 ``level``、``label``），``config.autonomy`` 过渡期照旧；v100: 问题卡的回答 ``answer`` 可带 ``files`` / ``reuse_images``，同 ``say`` 的，
 # 存进话题的 incoming_media 交给模型，只传附件不写字时单题以附件摘要作答；回答那一轮多可选 ``attachments``（附件摘要行），答题表外单独画；
@@ -105,7 +108,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 101
+CONTRACT_VERSION = 102
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
@@ -174,7 +177,7 @@ KINDS = ("say", "answer", "stop", "reopen", "seen", "forget", "tidy", "settings"
          "recover", "login", "project_finish", "project_stop", "memory_undo", "revisit_cancel", "bg_stop", "memory_edit", "upgrade",
          "quota_refresh", "schedule_save", "schedule_remove", "topic_pin", "topic_rename", "topic_move", "project_rename",
          "project_avatar", "topic_fetch", "steps_fetch", "share_doc", "queue_edit", "owner_send_act", "plugin_op", "note_op",
-         "artifact_fetch", "im_assist", "browser_op")
+         "artifact_fetch", "im_assist", "browser_op", "topic_autonomy", "project_autonomy")
 TYPES = ("project", "topic", "turn", "question", "settings", "collab")
 SETTINGS_KEY = "settings"  # The one ``settings`` item's key (app/web/web_settings.py).
 USAGE_KEY = "usage"  # The ``settings`` item of 本周用量 as the bot menu's card counts it (app/web/web_settings.py usage).

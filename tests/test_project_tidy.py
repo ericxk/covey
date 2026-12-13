@@ -341,6 +341,23 @@ class ProposalTest(TidyCase):
         self.assertIn("已建专项「DataLab Prompt 优化」", text(self.patched()))
         self.assertEqual(proposals.prefs(self.state)["accepted_in_row"], 1)
 
+    def test_create_keeps_a_topics_own_autonomy_and_says_so(self):
+        """托管范围: a topic gathered with a 托管 setting of its own keeps it (the project's does not reach it), and both the
+        owner's reply and the lead's start receipt say which."""
+        from covey.core import autonomy_scope
+        from covey.core.topics import load_topic
+
+        autonomy_scope.set_topic(self.state, self.pair[0], autonomy_scope.EXEMPT, 100.0)
+        self.propose(self.pair)
+        record, message = self.card_and_record()
+        self.assertEqual(self.click({"kind": cards.CREATE_KIND, "proposal": record["id"]}, message), "tidy_create")
+        made = projects.read_record(self.state, upgrades.project_id("tidy", record["id"]))
+        self.assertEqual(load_topic(self.state, self.pair[0])["autonomy"]["mode"], autonomy_scope.EXEMPT)
+        self.assertNotIn("autonomy", made)
+        start = [read_object(path) for path in project_lead.inbox_dir(self.state, made["id"]).glob("*.json")]
+        self.assertIn("单独设过托管，保留原样", start[0]["text"])
+        self.assertIn("（停托）单独设过托管，保留原样", text(self.patched()))
+
     def test_a_new_project_leaves_no_queue_in_the_state(self):
         # There is no sweep of the recent topics after a project is made any more (it was the real-time 整理's).
         self.propose(self.pair)

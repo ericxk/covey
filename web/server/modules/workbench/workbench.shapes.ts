@@ -8,6 +8,7 @@ import {
   ARTIFACT_KEY_RE,
   ARTIFACT_TEXT_MAX_BYTES,
   AUTO_WAKE_KINDS,
+  AUTONOMY_OVERRIDE_MODES,
   CHECKLIST_STATES,
   FAILURE_ACTIONS,
   FAILURE_HOWS,
@@ -23,6 +24,8 @@ import {
   type AutoControlState,
   type ArtifactFetchResult,
   type AutoWakeKind,
+  type AutonomyOverrideMode,
+  type EffectiveAutonomy,
   type BgCommandKind,
   type BgCommandState,
   type BgLogActivity,
@@ -585,6 +588,30 @@ function workerFailoverRouteOf(v: unknown): TopicWorkerFailoverRoute | undefined
   const effort: string = str(d.effort).trim();
   const label: string = clip(d.label, 120) || (model ? `${harness} · ${model}` : harness);
   return { harness, model, ...(effort ? { effort } : {}), label };
+}
+
+/** v102：话题、专项自己的托管设置（AUTONOMY_OVERRIDE_MODES）；不认识的值当没推 */
+export function autonomyModeOf(v: unknown): AutonomyOverrideMode | undefined {
+  return typeof v === 'string' && (AUTONOMY_OVERRIDE_MODES as readonly string[]).includes(v) ? (v as AutonomyOverrideMode) : undefined;
+}
+
+const AUTONOMY_SOURCES: readonly EffectiveAutonomy['from'][] = ['topic', 'project', 'global', 'system'];
+
+/** v102：话题现在按哪一档托管、哪一层定的（effective_autonomy）；档位或来源不认识就当没推 */
+export function effectiveAutonomyOf(v: unknown): EffectiveAutonomy | undefined {
+  if (!isObj(v)) return undefined;
+  const d: Record<string, unknown> = obj(v);
+  const level: string = str(d.level);
+  const from = AUTONOMY_SOURCES.find((each: EffectiveAutonomy['from']) => each === d.from);
+  if (!from || (level && (autonomyModeOf(level) === undefined || level === 'inherit' || level === 'manual'))) return undefined;
+  return {
+    level: level as EffectiveAutonomy['level'],
+    from,
+    explicit: d.explicit === true,
+    why: clip(d.why, 80),
+    project_id: clip(d.project_id, 64),
+    words: clip(d.words, 80),
+  };
 }
 
 /** 话题条目上的干活话题备用池激活态：切回或换配置后为空，形状不对就当没有 */

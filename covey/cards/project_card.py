@@ -52,7 +52,7 @@ from covey.cards.steer_form import SEND_LABEL, TALK_KIND, TALK_SEND_KIND
 from covey.cards.topic_actions import SWITCH_OPEN
 from covey.cards.elements import (CARD_BYTES, CARD_NODES, button_row, card, collapsible, fits, grey, item, md, note,
                                   panel_header, styled_panel, text_button, topic_button)
-from covey.core import look, web_sync
+from covey.core import autonomy_scope, look, web_sync
 
 HEAD_CHARS = 30
 REASON_CHARS = 16  # Of a guard's reason in the header's tag (停住了 · token 用完了).
@@ -73,10 +73,14 @@ LIB_ASK, LIB_YES, LIB_NO = "ask", "yes", "no"
 UNDO_KIND = "bridge_project_undo"  # 撤销 on the line a downgraded project's card became (app/project/project_clicks.py undo_downgrade).
 # 停这一轮 while the lead runs a turn: only that turn stops, the project and its threads go on (app/project/project_clicks.py).
 STOP_TURN_KIND = "bridge_project_stop_turn"
+# 暂停托管 / 恢复托管 (app/project/project_clicks.py set_autonomy): the project's own 托管 setting to 停托, or back to following the
+# global one; the click's ``mode`` (core/autonomy_scope.py MODES) says which. Never to a level: that is set on the web page.
+AUTONOMY_KIND = "bridge_project_autonomy"
 SWITCH_LEAD = "project_id"  # In 换配置's value (app/launch/harness_switch.py LEAD): the project whose lead it changes.
 # The pause card's buttons (choice -> kind): app/project/project_loop.py CHOICES.
 ASK_KINDS = {"continue": "bridge_project_ask_continue", "finish": "bridge_project_ask_finish", "stop": "bridge_project_ask_stop"}
-KINDS = frozenset({STEER_KIND, TALK_KIND, TALK_SEND_KIND, STOP_KIND, STOP_TURN_KIND, DOWN_KIND, LIB_DEL_KIND, UNDO_KIND, *ASK_KINDS.values()})
+KINDS = frozenset({STEER_KIND, TALK_KIND, TALK_SEND_KIND, STOP_KIND, STOP_TURN_KIND, DOWN_KIND, LIB_DEL_KIND, UNDO_KIND, AUTONOMY_KIND,
+                   *ASK_KINDS.values()})
 # A project's state and a member's, as core/look.py STATES keys: the words and colours are the table's (docs/ui.md 2.2,
 # 3). A project a guard paused is STOPPED (停住了 and why, ``Project.reason``), one the owner stopped CANCELLED (已停止);
 # a member STUCK may be stuck (core/progress.py maybe_stuck).
@@ -139,6 +143,10 @@ class Project:
     ask_url: str = ""
     origin_note: str = ""  # How a project that grew from a quick job says so: "由管家转成专项" (app/project/projects.py).
     avatar: str = ""  # The lead's picture, an image key (app/turns/answer_cards.py avatar); '' for its name alone.
+    # Its 托管 (app/project/project_facts.py autonomy_tag): the words at the end of the meta line ('' for none), and its own mode
+    # (core/autonomy_scope.py MODES) for 暂停托管 / 恢复托管, '' when the card offers neither.
+    autonomy: str = ""
+    autonomy_mode: str = ""
     # 进度一行 (话题优先 on, app/project/project_facts.py progress_line): ``pj_now`` in place of ``pj_lead``. A dict: not in the hash.
     progress: dict | None = field(default=None, hash=False)
 
@@ -189,7 +197,7 @@ def count_line(project) -> str:
 
 def meta_line(project) -> str:
     parts = [count_line(project), f"用时 {project.elapsed}" if project.elapsed else "",
-             f"token {project.tokens}" if project.tokens else "", clipped(project.origin_note, 40)]
+             f"token {project.tokens}" if project.tokens else "", clipped(project.origin_note, 40), project.autonomy]
     return " · ".join(part for part in parts if part)
 
 
@@ -365,10 +373,11 @@ MAIN_BUTTONS = 3  # Bordered buttons of the card's row; 不要专项 (and 换配
 def buttons(project) -> list:
     """发消息 (opens the direct-talk form whether the lead runs or sits idle) and 换配置 (the lead's Harness, model and
     budget: 换配置's own kind, the project named, SWITCH_LEAD) until the project is done, 停这一轮 while the lead runs a turn,
-    停止专项 while it is at work, 不要专项 until it is done: the lead's topic id and the project's id are what a click
-    carries (the click routes to the lead's topic, which the card's message belongs to). At most MAIN_BUTTONS bordered
-    buttons in the first row (``pj_btns``); 不要专项, which ends the project, is a text button on a row of its own under it
-    (``pj_btns_more``), where 打开网页 and 换配置 (when the lead's turn running makes four) join it."""
+    停止专项 while it is at work, 不要专项 until it is done, 暂停托管 or 恢复托管 as its 托管 stands (``autonomy_button``): the
+    lead's topic id and the project's id are what a click carries (the click routes to the lead's topic, which the card's
+    message belongs to). At most MAIN_BUTTONS bordered buttons in the first row (``pj_btns``); 不要专项, which ends the project,
+    is a text button on a row of its own under it (``pj_btns_more``), where 打开网页, 换配置 (when the lead's turn running makes
+    four) and the 托管 one join it."""
     web = web_link(project.project_id)
     if project.status == DONE:
         return [button_row([web], "pj_btns_more")] if web else []
@@ -382,12 +391,25 @@ def buttons(project) -> list:
     if project.status in AT_WORK:
         row.append(topic_button("停止专项", element_id="pj_stop", tone="danger", value={"kind": STOP_KIND, **value}))
     quiet = [topic_button("不要专项", element_id="pj_down", value={"kind": DOWN_KIND, **value})]
+    hosting = autonomy_button(project, value)
+    if hosting:
+        quiet.insert(0, hosting)
     if len(row) > MAIN_BUTTONS:
         row.remove(switch)
         quiet.insert(0, switch)
     if web:
         quiet.insert(0, web)
     return [button_row(row, "pj_btns"), button_row([{**one, "type": "text"} for one in quiet], "pj_btns_more")]
+
+
+def autonomy_button(project, value) -> dict | None:
+    """恢复托管 (back to following the global 托管) on a project set to 停托, 暂停托管 (停托) on one whose topics 托管 reaches
+    (``Project.autonomy_mode``); None for a cancelled project, or one the card says nothing of 托管 for."""
+    if not project.autonomy_mode or project.status == CANCELLED:
+        return None
+    stopped = project.autonomy_mode == autonomy_scope.EXEMPT
+    return topic_button("恢复托管" if stopped else "暂停托管", element_id="pj_autonomy",
+                        value={"kind": AUTONOMY_KIND, "mode": autonomy_scope.INHERIT if stopped else autonomy_scope.EXEMPT, **value})
 
 
 WEB_PATH = "/projects/{}"  # The web page's 专项页 (docs/web.md 专项页): its key is the project's id, as cards/web_links.py uses it.

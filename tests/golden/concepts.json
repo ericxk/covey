@@ -290,6 +290,7 @@
    "bridge_project_ask_continue",
    "bridge_project_ask_finish",
    "bridge_project_ask_stop",
+   "bridge_project_autonomy",
    "bridge_project_downgrade",
    "bridge_project_lib_del",
    "bridge_project_pick_send",

@@ -22,8 +22,8 @@ from covey.cards.facts import tile_count
 from covey.cards.project_card import (CANCELLED, CORRECTED, DONE, IDLE, RUNNING, STOPPED, STUCK, WAITING, Member,
                                       Project, progress_lines)
 from covey.app.card_publish import clock, words
-from covey.core import board_read, file_cache, look, memory, memory_usage, memory_words, memstore, project_library, project_memory, projects, web_sync
-from covey.core import project_actions, project_checklist, quiet_hours, topic_first, turn_words
+from covey.core import autonomy_scope, board_read, butler_settings, file_cache, look, memory, memory_usage, memory_words, memstore, project_library, project_memory, projects, web_sync
+from covey.core import night_auto_advance, project_actions, project_checklist, quiet_hours, topic_first, turn_words
 from covey.core import progress as turn_progress
 from covey.core import revisits as revisit_records
 from covey.core.checkpoint import current as current_checkpoint
@@ -576,7 +576,24 @@ def facts(state_dir, record, now, titles=None, links=None, avatar="") -> Project
                    inputs=inputs, outputs=tuple(answer_card.output_lines(parts, answer_card.RUNNING_LINES)),
                    ask_text=str(ask.get("text") or ""), ask_at=str(ask.get("at") or ""), ask_url=str(ask.get("url") or ""),
                    origin_note=origin_words((record.get("origin") or {}).get("note") if isinstance(record.get("origin"), dict) else ""),
-                   progress=progress_line(state_dir, record, now, members, stand, lead_now) or None)
+                   progress=progress_line(state_dir, record, now, members, stand, lead_now) or None,
+                   **autonomy_tag(state_dir, record, now))
+
+
+def autonomy_tag(state_dir, record, now) -> dict:
+    """The card's 托管 (``Project.autonomy``, ``autonomy_mode``): 专项已停托 and 恢复托管 for a project set to 停托; 轻度托管（专项单设）
+    for one set to a level, and 标准托管（跟随全局） for one that follows the global 托管 while a schedule or the temporary window
+    may take its topics (core/night_auto_advance.py ``on``), each with 暂停托管; nothing when 托管 does not reach its topics (a
+    card of an owner who never turned 托管 on says nothing of it)."""
+    settings = butler_settings.load(state_dir)
+    mode = autonomy_scope.mode_of(record)
+    found = autonomy_scope.resolve(night_auto_advance.autonomy_of(settings), project_mode=mode)
+    if mode == autonomy_scope.EXEMPT:
+        return {"autonomy": autonomy_scope.PROJECT_STOPPED, "autonomy_mode": mode}
+    if mode == autonomy_scope.INHERIT and not night_auto_advance.on(settings, now, found):
+        return {}
+    where = "专项单设" if found.source == autonomy_scope.PROJECT else "跟随全局"
+    return {"autonomy": f"{butler_settings.LEVEL_NAMES[found.level]}托管（{where}）", "autonomy_mode": mode}
 
 
 def lib_confirm(record) -> str:

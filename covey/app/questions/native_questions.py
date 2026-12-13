@@ -12,7 +12,7 @@ import json
 import time
 from pathlib import Path
 
-from covey.core import butler, butler_settings, memory_words, night_auto_advance, question_gate
+from covey.core import autonomy_scope, butler, butler_settings, memory_words, night_auto_advance, question_gate
 from covey.core.butler import is_lead, traits
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import find_job_record, upsert_job_record
@@ -224,11 +224,12 @@ class NativeQuestions:
             # 托管: the settings read only for a card the asking turn allowed to go on by itself, its topic's answered cards
             # only inside a window (the cap and 信任's hours count them).
             loaded = butler_settings.load(ctx.state_dir)
+            scope = autonomy_scope.reach(ctx.state_dir, job.topic_id, night_auto_advance.autonomy_of(loaded))  # Its 范围.
             past = []
-            if night_auto_advance.window(loaded, record["created_at"]) is not None:
+            if night_auto_advance.window(loaded, record["created_at"], scope) is not None:
                 past = [row for _, row in directory_store(ctx.state_dir / "questions").query(
                     topic_id=job.topic_id, status="answered", readonly=True)]
-            record.update(night_auto_advance.stamp(record, loaded, record["created_at"], past))
+            record.update(night_auto_advance.stamp(record, loaded, record["created_at"], past, scope))
         pause_question = (not defer_question and record["blocking"] and rpc is not None
             and not getattr(rpc, "native_blocking_questions", False)
             and bool(job.bridge_run_id))
