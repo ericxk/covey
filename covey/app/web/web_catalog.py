@@ -38,7 +38,7 @@ class Member:
 @dataclasses.dataclass(frozen=True)
 class Kept:
     """A row as built (None: a topic of a kind without one), what it was built from and when its files were last looked at:
-    ``stamps`` of its topic.json, its 要点 file and the files of ``also`` (a lead's project record)."""
+    ``stamps`` of its topic.json, its 要点 file and the files of ``also`` (a lead's project record, a stand-in title's history)."""
     at: float
     chat: str
     stamps: tuple
@@ -79,8 +79,9 @@ def read_whole(path) -> dict:
 
 def row(state, owner_chat, topic, member, stamp=None) -> tuple:
     """(the ``catalog`` item's data of ``topic``, None for a kind without one (LEFT_OUT, a lead the page has whole); the files
-    it was also read from, each (path, stamp before the read): a lead's project record). ``stamp``: its topic.json's, taken
-    before this read (its title is kept under it, core/topics.py title_of). Unreadable when one of its files cannot be read now."""
+    it was also read from, each (path, stamp before the read): a lead's project record, the history.jsonl a stand-in title was
+    worked out from). ``stamp``: its topic.json's, taken before this read (core/topics.py title_of). Unreadable when one of its
+    files cannot be read now."""
     data = read_whole(topic_file(state, topic))
     kind = web_ledger.kind_of(topic, data, owner_chat)
     if kind in LEFT_OUT:
@@ -97,8 +98,10 @@ def row(state, owner_chat, topic, member, stamp=None) -> tuple:
             return None, also
         title = f"{' '.join(str(record.get('name') or '').split()) or '专项'} · 负责人"
     else:
-        # The title of the same read: another of topic.json that fails says "" (core/topics.py topic_title).
-        title = title_of(state, topic, data, stamp) or ("" if type(number) is int else UNTITLED)
+        # The title of the same read: another of topic.json that fails says "" (core/topics.py topic_title). A stand-in (no first
+        # message yet) is looked at again once history.jsonl changes, whether or not the topic's last job moves.
+        named = title_of(state, topic, data, stamp)
+        title, also = named.text or ("" if type(number) is int else UNTITLED), named.history
     essence = str(read_whole(topic_gist.path(state, topic)).get("essence") or "").strip()
     return {
         "number": number if type(number) is int and number > 0 else None,

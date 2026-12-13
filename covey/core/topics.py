@@ -450,7 +450,7 @@ def find_topic_by_number(state_dir: Path, label_or_num: str | int) -> dict | Non
     return None
 
 
-_titles: dict[tuple[str, str], tuple[tuple[int, int], str]] = {}  # (state dir, topic id) -> (topic.json's mtime and size, its title).
+_titles: dict[tuple[str, str], "Title"] = {}  # (state dir, topic id) -> its Title, as worked out last.
 # A half-width colon or comma next to a Chinese character (验收:睡 70 秒) reads as the full-width one.
 _HALF_WIDTH = re.compile(r"(?<=[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef])\s*([:,])\s*"
                          r"|\s*([:,])\s*(?=[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef])")
@@ -467,14 +467,29 @@ def shown_title(text: Any) -> str:
 TITLE_CHARS = limits.TOPIC_TITLE_CHARS  # Of a title the owner gives a topic (``set_topic_title``).
 
 
+TITLED, FIRST, STAND_IN = "titled", "first", "stand-in"  # Where a Title comes from.
+
+
+@dataclasses.dataclass(frozen=True)
+class Title:
+    """A topic's title (``topic_title``) worked out at ``stamp`` (its topic.json's, core/file_cache.py stamp): ``text``, and where
+    it comes from (``source``): TITLED, topic.json's own; FIRST, its first user message; STAND_IN, neither there yet: its first
+    task's title, else its 要点 (``_fallback_topic_title``). A stand-in has ``history``, ((history.jsonl, its stamp then),):
+    it is worked out again once that file changes, for its first message may come since."""
+    stamp: tuple | None
+    text: str
+    source: str
+    history: tuple = ()
+
+
 def topic_title(state_dir: Path, topic_id: str) -> str:
     """The topic's title, the one every card, the board and the butler name it by (C9): the name the owner gave it
     (topic.json ``custom_title``, ``set_topic_title``: the page's 改名, the butler's topic_rename), else the first
     line of the title the butler gave it (topic.json ``origin.title``, app/butler/butler_topics.py), else the first line
     that says something of its first user message (core/turn_words.py request_line: not a heading the Bridge put
     before the words), as ``shown_title`` writes it; "" without either. The caller cuts it to its own length. Kept
-    until topic.json changes. A first message history.jsonl cannot give now (its passing error) leaves the title kept
-    before, else the fallback (``_fallback_topic_title``), neither kept: the next call reads it again."""
+    until topic.json changes (a stand-in, until history.jsonl does too: ``Title``). A first message history.jsonl cannot
+    give now (its passing error) leaves the title kept before, else the stand-in, neither kept: the next call reads it again."""
     if not topic_id:
         return ""
     path = topic_file(state_dir, topic_id)
@@ -482,8 +497,8 @@ def topic_title(state_dir: Path, topic_id: str) -> str:
     if stamp is None:
         return ""
     kept = _titles.get((str(state_dir), topic_id))
-    if kept is not None and kept[0] == stamp:
-        return kept[1]
+    if _holds(kept, stamp):
+        return kept.text
     try:
         data = json.loads(file_cache.read_text(path))
     except (OSError, ValueError):
@@ -491,29 +506,62 @@ def topic_title(state_dir: Path, topic_id: str) -> str:
     if not isinstance(data, dict):
         return ""
     try:
-        return title_of(state_dir, topic_id, data, stamp)
+        return title_of(state_dir, topic_id, data, stamp).text
     except Unreadable:
-        return kept[1] if kept is not None else shown_title(_fallback_topic_title(state_dir, topic_id))
+        return kept.text if kept is not None else shown_title(_fallback_topic_title(state_dir, topic_id))
 
 
-def title_of(state_dir: Path, topic_id: str, data: dict, stamp=None) -> str:
-    """``topic_title`` of a topic whose topic.json is ``data``, read by the caller (app/web/web_catalog.py: its number and
-    project come from the same read) at ``stamp`` (its file_cache stamp, taken before the read): the title kept under that
-    stamp when there is one, else worked out and kept under it. Unreadable when the title has to come from its first message
-    and history.jsonl cannot be read now: no fallback stands in for it and nothing is kept (a topic with no first message
-    there has the fallback)."""
+def title_of(state_dir: Path, topic_id: str, data: dict, stamp=None) -> Title:
+    """The ``Title`` of a topic whose topic.json is ``data``, read by the caller (app/web/web_catalog.py: its number and project
+    come from the same read) after taking ``stamp`` (its file_cache stamp). A title ``data`` has is the one (never one kept
+    under ``stamp``: the file may have changed since it was taken, renamed or its name taken back); without one, the title of
+    its first message kept under ``stamp`` (or a stand-in, while history.jsonl is as it was), else worked out from history.jsonl
+    and kept, when topic.json is still at ``stamp``. Unreadable when history.jsonl cannot be read now (or a read of it finds
+    nothing while a stat finds it): no stand-in takes the place of its first message and nothing is kept."""
     key = (str(state_dir), topic_id)
-    kept = _titles.get(key)
-    if stamp is not None and kept is not None and kept[0] == stamp:
-        return kept[1]
     origin, custom = data.get("origin"), data.get("custom_title")
-    title = custom if isinstance(custom, str) and custom.strip() else origin.get("title") if isinstance(origin, dict) else None
-    title = title.strip().split("\n")[0] if isinstance(title, str) else ""
-    title = shown_title(title or request_line(_first_user_message(topic_file(state_dir, topic_id).parent / "history.jsonl"))
-                        or _fallback_topic_title(state_dir, topic_id))
-    if title and stamp is not None:
-        _titles[key] = (stamp, title)  # A topic without one yet is read again: its first message may come.
+    own = custom if isinstance(custom, str) and custom.strip() else origin.get("title") if isinstance(origin, dict) else None
+    own = own.strip().split("\n")[0] if isinstance(own, str) else ""
+    if own:
+        title = Title(stamp, shown_title(own), TITLED)
+    else:
+        kept = _titles.get(key)
+        if kept is not None and kept.source != TITLED and _holds(kept, stamp):
+            return kept
+        history = topic_file(state_dir, topic_id).parent / "history.jsonl"
+        try:
+            seen = _stamp_of(history)  # Before the read: a message written meanwhile changes it.
+        except OSError as exc:
+            raise Unreadable(f"{history.name} 查不了：{type(exc).__name__}") from exc
+        line = request_line(_first_user_message(history, seen))
+        title = (Title(stamp, shown_title(line), FIRST) if line else
+                 Title(stamp, shown_title(_fallback_topic_title(state_dir, topic_id)), STAND_IN, ((history, seen),)))
+    # Kept only when topic.json is as the stamp said after the read: the title is then of the file at that stamp. A topic
+    # without one yet is read again: its first message may come.
+    if title.text and stamp is not None and file_cache.stamp(topic_file(state_dir, topic_id)) == stamp:
+        _titles[key] = title
     return title
+
+
+def _holds(kept, stamp) -> bool:
+    """Whether the Title ``kept`` (or None) is still the topic's at ``stamp`` of its topic.json: worked out at it and, a stand-in,
+    at its history.jsonl as it is now (a stat of it that fails says it may not be)."""
+    if kept is None or kept.stamp != stamp:
+        return False
+    try:
+        return all(_stamp_of(path) == seen for path, seen in kept.history)
+    except OSError:
+        return False
+
+
+def _stamp_of(path) -> tuple | None:
+    """(inode, mtime_ns, size) of ``path`` as it is now (not the 本机实时通道's, which may be a little behind), None when there is
+    no such file; another OSError raised."""
+    try:
+        stat = file_cache.retry_transient(lambda: os.stat(path))
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return stat.st_ino, stat.st_mtime_ns, stat.st_size
 
 
 def _fallback_topic_title(state_dir: Path, topic_id: str) -> str:
@@ -531,13 +579,15 @@ def _fallback_topic_title(state_dir: Path, topic_id: str) -> str:
     return ""
 
 
-def _first_user_message(path: Path) -> str:
+def _first_user_message(path: Path, seen) -> str:
     """The text of the first user message the topic's history keeps (among its first 20 rows), '' without one (no history,
-    or none among them); Unreadable when the history is there but cannot be read now."""
-    lines = history_lines(path)
+    or none among them); Unreadable when the history is there but cannot be read now: a read that fails, or one that finds no
+    file while ``seen`` (its stamp, taken before) says it holds something (history_storage.history_lines passes over a file
+    a stat says is not there)."""
+    lines, count = history_lines(path), 0
     try:
-        for count, line in enumerate(lines):
-            if count >= 20:
+        for count, line in enumerate(lines, 1):
+            if count > 20:
                 break
             try:
                 row = json.loads(line)
@@ -549,6 +599,8 @@ def _first_user_message(path: Path) -> str:
         raise Unreadable(f"{path.name} 读不出来：{type(exc).__name__}") from exc
     finally:
         lines.close()
+    if not count and seen is not None and seen[2]:
+        raise Unreadable(f"{path.name} 读的时候说不在，查却还在")
     return ""
 
 

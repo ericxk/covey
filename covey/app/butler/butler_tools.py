@@ -471,7 +471,7 @@ def archived_rows(env, chat, listed, query, room, unseen, now) -> tuple[list, in
     jobs/archive/ (core/job_archive.py), the newest first, those in ``listed`` left out: the first ``room`` of those that match
     ``query`` as rows, each with its latest turn read where it is, and how many others match (told from topic.json alone)."""
     rows, count = [], 0
-    for topic_id, _ in sorted(job_archive.topics_of(env.state_dir, {chat}).items(), key=lambda item: -item[1][1]):
+    for topic_id, _ in sorted(job_archive.topics_of(env.state_dir, {chat})[0].items(), key=lambda item: -item[1][1]):
         if topic_id in listed or butler.is_butler_topic(topic_id, chat):
             continue
         data = topic_data(env, topic_id)

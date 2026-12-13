@@ -1204,8 +1204,9 @@ class Collector:
         # for the 历史话题目录 (app/web/web_sync.py push_archive). Set when a pass starts.
         self.archived = {}
         # The 话题索引's topics (data contract v103, app/web/web_catalog.py members): topic id -> Member, every one this pass read
-        # jobs of or found archived, set when a pass starts; ``catalog_whole``: the groups shown were known then, so a row the page
-        # has of a topic not in it may go (app/web/web_sync.py push_catalog).
+        # jobs of or found archived, set when a pass starts; ``catalog_whole``: the groups shown were known then and every archive
+        # manifest was read (core/job_archive.py topics_of), so a row the page has of a topic not in it may go
+        # (app/web/web_sync.py push_catalog).
         self.catalog, self.catalog_whole = {}, False
 
     # What the two collectors share, as attributes of each.
@@ -1675,7 +1676,7 @@ class Collector:
             self.archived = {topic: at for topic, at in last.items() if topic not in kept}
             # One quiet a month whose records all went to jobs/archive/ is in none of the readings of jobs/ above: the 历史话题目录
             # lists it all the same, from the archive's manifests, so the page finds it and 取回 brings it back.
-            shelved = job_archive.topics_of(state, {chat, *self.scope})
+            shelved, shelved_whole = job_archive.topics_of(state, {chat, *self.scope})
             for topic, (chat_id, at) in shelved.items():
                 if topic not in jobs and not is_butler_topic(topic, chat_id) and not collab.is_channel(topic):
                     self.archived[topic] = at
@@ -1693,7 +1694,9 @@ class Collector:
             with self.shared.lock:
                 where = {**{topic: chat_id for topic, (chat_id, _) in shelved.items()}, **self.shared.chat_of}
             self.catalog = web_catalog.members({**last, **led}, self.archived, elsewhere, where, self.scope)
-            self.catalog_whole = self.shared.scope_known
+            # An archive not read whole now (a network disk's passing error) may have left out a topic all of whose jobs are
+            # there: no row of the page goes for not being in this pass, a cold start's too.
+            self.catalog_whole = self.shared.scope_known and shelved_whole
             self.deletable = None if self.shared.scope_known else {("topic", topic) for topic in (*jobs, *self.archived)}
             # The topics only that pass looks at: once it ends they are forgotten as pushed, so the next pass does not delete them.
             self.backfill_extra = {("topic", topic) for topic in jobs if topic not in self.pass_left} if backfill else set()

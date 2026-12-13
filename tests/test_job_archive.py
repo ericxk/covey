@@ -22,7 +22,7 @@ from covey.core.board_read import previous_start
 from covey.core.jobs import (find_job_record, job_file, max_job_id, read_job_record, slim_finished_job_record, topic_turns,
                              topic_window, update_job_record_if, upsert_job_record)
 from covey.core.maintenance import dry_run_report, maintain
-from covey.core.state import write_private_text
+from covey.core.state import Unreadable, write_private_text
 from covey.core.store import JsonDirectoryStore, directory_store
 from covey.core.trace_store import has_trace, load_trace, save_trace, trace_path
 
@@ -271,40 +271,60 @@ class MoveTest(ArchiveCase):
         job_archive._forget(self.state)
         self.assertEqual(job_archive.archived_topic_ids(self.state), {"t-a", "t-b"})
 
-    def test_an_archive_or_a_manifest_not_read_now_is_read_again(self):
-        """A listing of the archive or a read of a month's manifest that fails now (a network disk's passing error) is read
-        again after CACHE_SECONDS, not taken for empty until the folder or the manifest changes; a stricter ``locate`` says
-        the listing failed instead of None."""
+    def failing(self, call, path, code):
+        """``call`` of the os module (scandir, stat) on ``path`` failing with ``code`` (EIO, or ENOENT of what is there)."""
+        real = getattr(os, call)
+
+        def fault(target=".", *args, **kwargs):
+            if os.fspath(target) == os.fspath(path):
+                raise OSError(code, "simulated")
+            return real(target, *args, **kwargs)
+        return mock.patch.object(os, call, fault)
+
+    def test_an_archive_not_read_whole_now_keeps_what_was_read_and_is_read_again(self):
+        """The archive or a month's manifest that cannot be looked at, listed or read now (a network disk's passing error, or a
+        listing or a read that says not there what a stat just found): what was read of it before stands, not whole
+        (``topics_of``: the web page deletes no row for it), and it is read again after CACHE_SECONDS, not taken for empty
+        until it changes; a manifest really not there is no failure. A strict ``locate`` says so rather than None."""
         self.job("a1", 1, topic="t-a", age=50)
         self.job("b1", 2, topic="t-b", age=80)
         for key in ("a1", "b1"):
             self.assertTrue(self.archive(key))
+        root = job_archive.folder(self.state)
+        manifest = root / job_archive.month_of(read_job_record(job_archive.locate(self.state, "b1.json"))) / job_archive.MANIFEST
         job_archive._forget(self.state)
-        root, real = job_archive.folder(self.state), os.scandir
 
-        def scandir(target="."):
-            if os.fspath(target) == os.fspath(root):
-                raise OSError(errno.EIO, "simulated EIO")
-            return real(target)
+        def listed():
+            found, whole = job_archive.topics_of(self.state, {"chat"})
+            return sorted(found), whole
+        both = ["t-a", "t-b"]
         with mock.patch.object(job_archive, "CACHE_SECONDS", 0.0):
-            with mock.patch.object(os, "scandir", scandir):
-                self.assertEqual(job_archive.archived_topic_ids(self.state), set(), "nothing read before")
-            self.assertEqual(job_archive.archived_topic_ids(self.state), {"t-a", "t-b"}, "listed again")
-            with mock.patch.object(os, "scandir", scandir):
-                self.assertIsNone(job_archive.locate(self.state, "gone.json"))
-                with self.assertRaises(OSError):
-                    job_archive.locate(self.state, "gone.json", strict=True)
-            month = job_archive.month_of(read_job_record(job_archive.locate(self.state, "b1.json")))
-            manifest, read = root / month / job_archive.MANIFEST, Path.read_text
-            write_private_text(manifest, manifest.read_text() + "\n")  # Changed: read again.
+            with self.failing("scandir", root, errno.EIO):
+                self.assertEqual(listed(), ([], False), "nothing read before")
+            self.assertEqual(listed(), (both, True), "listed again")
+            for month, call, code in (("2025-01", "scandir", errno.ENOENT), ("2025-02", "scandir", errno.EIO),
+                                      ("2025-03", "stat", errno.EIO)):
+                job_archive._ensure_month(self.state, month)  # The folder changed: listed again.
+                with self.failing(call, root, code):
+                    self.assertEqual(listed(), (both, False), (call, code))
+                self.assertEqual(listed(), (both, True), (call, code))
+            for code in (errno.ENOENT, errno.EIO):
+                write_private_text(manifest, manifest.read_text() + "\n")  # Changed: read again.
+                read = Path.read_text
 
-            def read_text(target, *args, **kwargs):
-                if target == manifest:
-                    raise OSError(errno.EIO, "simulated EIO")
-                return read(target, *args, **kwargs)
-            with mock.patch.object(Path, "read_text", read_text):
-                self.assertEqual(job_archive.archived_topic_ids(self.state), {"t-a"}, "its month left out now")
-            self.assertEqual(job_archive.archived_topic_ids(self.state), {"t-a", "t-b"}, "read again")
+                def read_text(target, *args, **kwargs):
+                    if target == manifest:
+                        raise OSError(code, "simulated")
+                    return read(target, *args, **kwargs)
+                with mock.patch.object(Path, "read_text", read_text):
+                    self.assertEqual(listed(), (both, False), "its records as read before")
+                self.assertEqual(listed(), (both, True), "read again")
+            job_archive._ensure_month(self.state, "2025-12")  # A month with no manifest yet: nothing failed.
+            self.assertEqual(listed(), (both, True))
+            with self.failing("scandir", root, errno.ENOENT):
+                self.assertIsNone(job_archive.locate(self.state, "gone.json"))
+                with self.assertRaises(Unreadable):
+                    job_archive.locate(self.state, "gone.json", strict=True)
 
     def test_a_crash_between_the_manifest_and_the_rename_leaves_it_where_it_was(self):
         record = self.job("old", 1)

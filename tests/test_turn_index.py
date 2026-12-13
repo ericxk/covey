@@ -478,33 +478,37 @@ class RetryTest(Case):
 
     def test_a_turn_just_archived_whose_archive_cannot_be_listed_keeps_its_row(self):
         """Archived by another process (the daily maintenance) within CACHE_SECONDS of this one reading the manifests, while the
-        archive cannot be listed now: its words stay found and it waits in retry; the next follow finds it in its month."""
+        archive cannot be listed now (a passing error, or a listing that says not there what a stat finds): its words stay
+        found and it waits in retry; the next follow finds it in its month."""
         index = self.ready()
-        key = self.turn("刚归档还要搜得到")
-        index.follow(self.state)
-        name, root = f"{key}.json", job_archive.folder(self.state)
-        real, left = os.scandir, [1]
+        root, real = job_archive.folder(self.state), os.scandir
+        for code in (errno.EIO, errno.ENOENT):
+            words = f"刚归档还要搜得到{errno.errorcode[code]}"
+            key = self.turn(words)
+            index.follow(self.state)
+            name, left = f"{key}.json", [1]
 
-        def scandir(target="."):
-            if Path(target) == root and left[0]:
-                left[0] -= 1
-                raise OSError(errno.EIO, "simulated EIO")
-            return real(target)
-        with mock.patch.object(job_archive, "CACHE_SECONDS", 3600.0):
-            job_archive._index(self.state)  # The manifests as this process read them, before the move.
-            stale = dict(job_archive._cache)
-            self.archive(key)
-            job_archive._cache.update(stale)
-            with mock.patch.object(os, "scandir", scandir):
-                self.assertEqual(index.follow(self.state), 0)
-            self.assertEqual(left, [0])
-            self.assertEqual(self.found("刚归档还要搜得到"), [2], "its row as it was")
-            self.assertEqual(index.retries(), {name: ""})
-            self.assertEqual(index.follow(self.state), 1)
-        self.assertEqual(index.retries(), {})
-        self.assertEqual(index.conn.execute("SELECT place FROM turns WHERE name = ?", (name,)).fetchone(),
-                         (job_archive.month_of(read_job_record(job_archive.locate(self.state, name))),))
-        self.assertEqual(self.found("刚归档还要搜得到"), [2])
+            def scandir(target="."):
+                if Path(target) == root and left[0]:
+                    left[0] -= 1
+                    raise OSError(code, "simulated")
+                return real(target)
+            with mock.patch.object(job_archive, "CACHE_SECONDS", 3600.0):
+                job_archive._forget(self.state)
+                job_archive._index(self.state)  # The manifests as this process read them, before the move.
+                stale = dict(job_archive._cache)
+                self.archive(key)
+                job_archive._cache.update(stale)
+                with mock.patch.object(os, "scandir", scandir):
+                    self.assertEqual(index.follow(self.state), 0, words)
+                self.assertEqual(left, [0])
+                self.assertEqual(len(self.found(words)), 1, "its row as it was")
+                self.assertEqual(index.retries(), {name: ""})
+                self.assertEqual(index.follow(self.state), 1)
+            self.assertEqual(index.retries(), {})
+            self.assertEqual(index.conn.execute("SELECT place FROM turns WHERE name = ?", (name,)).fetchone(),
+                             (job_archive.month_of(read_job_record(job_archive.locate(self.state, name))),))
+            self.assertEqual(len(self.found(words)), 1)
 
     def test_the_keeper_says_how_many_wait(self):
         index = self.ready()

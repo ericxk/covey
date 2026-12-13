@@ -31,6 +31,7 @@ from pathlib import Path
 
 from covey.core import file_cache
 from covey.core.locks import resource_lock
+from covey.core.state import Unreadable
 from covey.core.statuses import NOT_ENDED, OPEN_QUESTIONS
 
 ARCHIVE = "archive"  # jobs/archive/, traces/archive/
@@ -83,66 +84,81 @@ def _trace_names(name):
 
 
 def _raw_stamp(path: Path):
-    """Unwatched (ino, mtime_ns, size) stat with transient ESTALE retry; None if absent."""
+    """Unwatched (ino, mtime_ns, size) stat with transient ESTALE retry; None when there is no such file, another OSError
+    raised (a network disk's passing error)."""
     try:
         st = file_cache.retry_transient(lambda: os.stat(path))
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
     return st.st_ino, st.st_mtime_ns, st.st_size
 
 
 def _months(state, strict=False) -> list[str]:
-    """The archive's month folders, oldest first; [] when there is no archive, and when it cannot be listed now (a network
-    disk's passing error) unless ``strict``: then that OSError."""
+    """The archive's month folders, oldest first; [] when there is no archive. Unless ``strict``, [] too when it cannot be
+    listed now (a network disk's passing error); ``strict``, that OSError, or Unreadable when the listing says there is no
+    archive while a stat finds it."""
     def scan():
         with os.scandir(folder(state)) as entries:
             return sorted(entry.name for entry in entries if MONTH.fullmatch(entry.name) and entry.is_dir())
     try:
         return file_cache.retry_transient(scan)
-    except (FileNotFoundError, NotADirectoryError):
-        return []
-    except OSError:
-        if strict:
-            raise
-        return []
+    except OSError as exc:
+        if not strict:
+            return []
+        if isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+            if _raw_stamp(folder(state)) is None:
+                return []
+            raise Unreadable(f"{ARCHIVE} 列的时候说不在，查却还在") from exc
+        raise
 
 
 def _index(state) -> dict:
-    """name -> (month, fields) of every record the manifests say is archived, validated by archive directory and
-    manifest file stamps so unchanged manifests are never re-parsed after CACHE_SECONDS. A folder that cannot be listed now
-    (what was read before stands) or a manifest that cannot be read now (its records left out) is read again after
-    CACHE_SECONDS: no stamp is kept for it, so it is not taken for empty until it changes."""
+    """name -> (month, fields) of every record the manifests say is archived (``_listing``)."""
+    return _listing(state)[0]
+
+
+def _listing(state) -> tuple[dict, bool]:
+    """(name -> (month, fields) of every record the manifests say is archived, whether every manifest was read), validated by
+    archive directory and manifest file stamps so unchanged manifests are never re-parsed after CACHE_SECONDS. Not whole when
+    the archive cannot be looked at or listed now, or a manifest read (a network disk's passing error, or a listing or a read
+    that says not there what a stat just found): what was read of them before stands meanwhile, and no stamp is kept of them,
+    so they are read again after CACHE_SECONDS rather than taken for empty until they change."""
     key, now = str(Path(state)), time.monotonic()
     with _guard:
         kept = _cache.get(key)
     if kept is not None and now - kept[0] < CACHE_SECONDS:
-        return kept[3]
-    root = folder(state)
-    dir_stamp = _raw_stamp(root)
-    if dir_stamp is None:
-        with _guard:
-            _cache[key] = (now, None, {}, {})
-        return {}
+        return kept[3], kept[4]
+    root, before = folder(state), kept[3] if kept is not None else {}
     try:
+        dir_stamp = _raw_stamp(root)
+        if dir_stamp is None:
+            with _guard:
+                _cache[key] = (now, None, {}, {}, True)
+            return {}, True
         months = list(kept[2]) if (kept is not None and kept[1] == dir_stamp) else _months(state, strict=True)
-    except OSError:  # Not listed now: what was read before, listed again after CACHE_SECONDS (no stamp: it matches none).
-        index = kept[3] if kept is not None else {}
+        manifest_stamps = {month: _raw_stamp(root / month / MANIFEST) for month in months}
+    except OSError:  # Not looked at now: what was read before, looked at again after CACHE_SECONDS (no stamp: it matches none).
         with _guard:
-            _cache[key] = (now, None, {}, index)
-        return index
-    manifest_stamps = {month: _raw_stamp(root / month / MANIFEST) for month in months}
-    if kept is not None and kept[1] == dir_stamp and manifest_stamps == kept[2]:
+            _cache[key] = (now, None, {}, before, False)
+        return before, False
+    if kept is not None and kept[1] == dir_stamp and manifest_stamps == kept[2] and kept[4]:
         with _guard:
-            _cache[key] = (now, dir_stamp, manifest_stamps, kept[3])
-        return kept[3]
-    index = {}
+            _cache[key] = (now, dir_stamp, manifest_stamps, kept[3], True)
+        return kept[3], True
+    index, whole = {}, True
     for month in months:
+        path = root / month / MANIFEST
         try:
-            lines = file_cache.retry_transient(lambda m=month: (root / m / MANIFEST).read_text(encoding="utf-8")).splitlines()
-        except FileNotFoundError:
-            continue
-        except OSError:
-            manifest_stamps[month] = None  # Not read now: read again after CACHE_SECONDS, its stamp matching none.
+            lines = file_cache.retry_transient(lambda: path.read_text(encoding="utf-8")).splitlines()
+        except OSError as exc:
+            try:  # No manifest yet (a month folder just made) when a stat says so too.
+                gone = isinstance(exc, FileNotFoundError) and (manifest_stamps[month] is None or _raw_stamp(path) is None)
+            except OSError:
+                gone = False
+            manifest_stamps[month] = None
+            if not gone:  # Not read now: its records as read before, read again after CACHE_SECONDS.
+                whole = False
+                index.update((name, entry) for name, entry in before.items() if entry[0] == month)
             continue
         for line in lines:
             try:
@@ -157,8 +173,8 @@ def _index(state) -> dict:
             elif row.get("op") == "out" and index.get(name, ("",))[0] == month:
                 index.pop(name)
     with _guard:
-        _cache[key] = (now, dir_stamp, manifest_stamps, index)
-    return index
+        _cache[key] = (now, dir_stamp, manifest_stamps, index, whole)
+    return index, whole
 
 
 def _forget(state):
@@ -167,10 +183,11 @@ def _forget(state):
 
 
 def locate(state, name, strict=False) -> Path | None:
-    """Where the archived record ``name`` (a jobs/ file name) is, None when it is not archived. A month folder looked for it
-    in after the manifests (read up to CACHE_SECONDS ago, they may miss a record just archived) that cannot be listed now is
-    taken for empty, unless ``strict``: then OSError, as a stat that fails but for no such file is. core/turn_index.py asks
-    so: it keeps the record's row and looks again, rather than take a record just archived for one deleted."""
+    """Where the archived record ``name`` (a jobs/ file name) is, None when it is not archived. The month folders looked for it
+    in after the manifests (read up to CACHE_SECONDS ago, they may miss a record just archived) are taken for none when they
+    cannot be listed now, unless ``strict``: then OSError, as a stat that fails but for no such file is, and Unreadable when
+    the listing says there is no archive while a stat finds it (``_months``). core/turn_index.py asks so: it keeps the record's
+    row and looks again, rather than take a record just archived for one deleted."""
     index = _index(state)
     if not index and not folder(state).is_dir():
         return None
@@ -380,18 +397,20 @@ def read_entry(state, name, month) -> dict | None:
     return found
 
 
-def topics_of(state, chats) -> dict:
-    """topic id -> (its chat, the last change of its archived records in epoch seconds) of every topic of ``chats`` the manifests
-    hold, from the fields they keep (nothing read): a topic quiet a month whose records all left jobs/ is in no reading of jobs/,
-    and the web page's 历史话题目录 (app/web/web_collect.py) lists it from here."""
+def topics_of(state, chats) -> tuple[dict, bool]:
+    """(topic id -> (its chat, the last change of its archived records in epoch seconds) of every topic of ``chats`` the
+    manifests hold, from the fields they keep (nothing read); whether every manifest was read now, ``_listing``): a topic quiet
+    a month whose records all left jobs/ is in no reading of jobs/, and the web page's 历史话题目录 and 话题索引
+    (app/web/web_collect.py) list it from here; one not whole deletes nothing the page has of a topic it may have left out."""
     chats, found = set(chats), {}
-    for _, fields in _index(state).values():
+    index, whole = _listing(state)
+    for _, fields in index.values():
         topic, chat = fields.get("topic_id"), fields.get("chat_id")
         if isinstance(topic, str) and topic and chat in chats:
             at = _stamp(fields.get("updated_at")) or 0.0
             if topic not in found or at > found[topic][1]:
                 found[topic] = (chat, at)
-    return found
+    return found, whole
 
 
 def changed_since(state, since) -> list[dict]:

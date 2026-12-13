@@ -6,12 +6,13 @@ from __future__ import annotations
 import datetime
 import errno
 import json
+import os
 from pathlib import Path
 from unittest import mock
 
 from covey.app.web import web_catalog, web_sync as app_web
 from covey.app.web.web_sync import WebSync
-from covey.core import file_cache, http_upstream, projects, topic_gist, topics, web_sync
+from covey.core import file_cache, http_upstream, job_archive, projects, store, topic_gist, topics, web_sync
 from covey.core.history_storage import append_history
 from covey.core.jobs import job_file
 from covey.core.state import Unreadable, write_private_text
@@ -311,6 +312,85 @@ class CatalogPushTest(CatalogCase):
         self.passes(3)
         self.assertEqual((self.rows()[OTHER]["title"], self.rows()[OTHER]["at"]), ("从历史来的账单", int(T0) - 30 * 86400))
 
+    def test_a_first_message_after_a_task_s_title_stood_in_titles_the_topic(self):
+        """No title and no first message yet: its task's title stands in. A first message written since titles the row once its
+        last job moves, and a quiet one's once its files are looked at again (history.jsonl among them); every card's too."""
+        for topic, number in ((TOPIC, 7), (OTHER, 8)):
+            write_topic(self.state, topic_id=topic, chat_id=CHAT, harness_id="claude", topic_number=number)
+            write_job(self.state, f"k-{topic[:4]}", topic_id=topic, chat_id=CHAT, job_id=number, status="done",
+                      title=f"别名{number}")
+            self.age(topic, days=40)
+        self.web.contract = web_sync.CATALOG_FROM
+        self.passes(1)
+        self.assertEqual((self.rows()[TOPIC]["title"], self.rows()[OTHER]["title"]), ("别名7", "别名8"))
+        self.assertEqual(topics.topic_title(self.state, OTHER), "别名8")
+        for topic in (TOPIC, OTHER):
+            append_history(self.state / "topics" / topic / "history.jsonl", "user", f"第一条{topic[:4]}", {"message_id": "m1"})
+        self.age(TOPIC, days=39)  # Its last job moved, not OTHER's.
+        self.passes(2)
+        self.assertEqual((self.rows()[TOPIC]["title"], self.rows()[OTHER]["title"]), (f"第一条{TOPIC[:4]}", "别名8"))
+        with mock.patch.object(web_catalog, "RECHECK_SECONDS", 0.0):
+            self.passes(3)
+        self.assertEqual(self.rows()[OTHER]["title"], f"第一条{OTHER[:4]}")
+        self.assertEqual(topics.topic_title(self.state, OTHER), f"第一条{OTHER[:4]}")
+
+    def test_a_history_said_not_to_be_there_but_found_is_not_read_as_none(self):
+        """The read of history.jsonl passes over it, said not to be there, while a stat finds it: no stand-in takes the place of
+        its first message, in a new process too; the next pass reads it."""
+        self.titled_by_history(task_title="任务里的别名")
+        self.web.contract = web_sync.CATALOG_FROM
+        self.passes(1)
+        sent = self.rows()[OTHER]
+        history, exists = self.state / "topics" / OTHER / "history.jsonl", Path.exists
+        self.sync = self.fresh()  # A new process: no row, no title kept.
+        topics._titles.clear()
+        with mock.patch.object(Path, "exists", lambda target: target != history and exists(target)):
+            self.passes(2)
+        self.assertEqual(self.rows()[OTHER], sent, "no row with the task's title")
+        self.assertNotIn(OTHER, self.deleted("catalog"))
+        self.assertTrue(any("读的时候说不在" in line for line in self.logs), self.logs)
+        self.age(OTHER, days=30)
+        self.passes(3)
+        self.assertEqual((self.rows()[OTHER]["title"], self.rows()[OTHER]["at"]), ("从历史来的账单", int(T0) - 30 * 86400))
+
+    def test_a_topic_all_archived_keeps_its_row_while_the_archive_is_not_read_whole(self):
+        """Its jobs all in jobs/archive/: while the archive cannot be looked at now, or a manifest a stat finds is said not there
+        when read, no pass deletes its row, a new process's first neither; read whole again, it is there as it was."""
+        self.topic()
+        self.topic(OTHER, number=8, title="秋季对账")
+        self.age(OTHER, days=65)
+        self.assertTrue(job_archive.archive_one(self.state, job_file(self.state, f"k-{OTHER[:4]}").name, "2026-10",
+                                                lambda current: True))
+        store.flush_notes()
+        self.web.contract = web_sync.CATALOG_FROM
+        root, stat, read = job_archive.folder(self.state), os.stat, Path.read_text
+        manifest = root / "2026-10" / job_archive.MANIFEST
+
+        def root_fails(target, *args, **kwargs):
+            if os.fspath(target) == os.fspath(root):
+                raise OSError(errno.EIO, "simulated")
+            return stat(target, *args, **kwargs)
+
+        def manifest_said_gone(target, *args, **kwargs):
+            if target == manifest:
+                raise FileNotFoundError(errno.ENOENT, "simulated")
+            return read(target, *args, **kwargs)
+        with mock.patch.object(job_archive, "CACHE_SECONDS", 0.0):
+            self.passes(1)
+            sent = self.rows()[OTHER]
+            self.sync = self.fresh()  # A new process: every topic folder may have a row on the page.
+            job_archive._forget(self.state)
+            with mock.patch.object(os, "stat", root_fails):
+                self.passes(2)
+            self.assertNotIn(OTHER, self.deleted("catalog"))
+            job_archive._append(manifest, {"op": "out", "name": "else.json"})  # Changed: read again.
+            with mock.patch.object(Path, "read_text", manifest_said_gone):
+                self.passes(3)
+            self.assertNotIn(OTHER, self.deleted("catalog"))
+            self.passes(4)
+        self.assertNotIn(OTHER, self.deleted("catalog"))
+        self.assertEqual(self.rows()[OTHER], sent)
+
     def test_a_lead_whose_project_the_page_no_longer_has_gets_a_row(self):
         """The 历史话题目录 listed an old project's lead as 专项名 · 负责人; the 话题索引 does too once the page no longer has the
         lead whole (its record gone, or 专项 off), and still leaves out a lead whose project it shows (a closed one too)."""
@@ -400,6 +480,33 @@ class RowsTest(CatalogCase):
             self.assertEqual(rows.item(self.state, CHAT, TOPIC, moved, 2, 1.0), (first, True))
         again, _ = rows.item(self.state, CHAT, TOPIC, moved, 3, 2.0)
         self.assertEqual((again["data"]["title"], again["data"]["at"]), ("核对十一月的账单", 11.0))
+
+    def test_a_rename_between_the_stamp_and_the_read_titles_the_row_by_that_read(self):
+        """topic.json changes after its stamp is taken, before its read: renamed and put in a project, or its name taken back.
+        The row's title and project are both of that read, never a title kept under the stamp."""
+        write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="claude", topic_number=7)
+        append_history(self.state / "topics" / TOPIC / "history.jsonl", "user", "从历史来的账单", {"message_id": "m1"})
+        rows, path, real, edits = web_catalog.Rows(), self.state / "topics" / TOPIC / "topic.json", file_cache.stamp, []
+        first, _ = rows.item(self.state, CHAT, TOPIC, web_catalog.Member(10.0), 1, 0.0)
+        self.assertEqual((first["data"]["title"], first["data"]["project_key"]), ("从历史来的账单", ""))
+
+        def stamp(target):
+            value = real(target)
+            if Path(target) == path and edits:
+                edits.pop(0)()
+            return value
+
+        def rename():
+            topics.set_topic_title(self.state, TOPIC, "新账单名")
+            topics.set_topic_project(self.state, TOPIC, PID, projects.MEMBER)
+        with mock.patch.object(file_cache, "stamp", stamp):
+            edits.append(rename)
+            again, _ = rows.item(self.state, CHAT, TOPIC, web_catalog.Member(11.0), 2, 1.0)
+            self.assertEqual((again["data"]["title"], again["data"]["project_key"]), ("新账单名", PID))
+            self.assertEqual(topics.topic_title(self.state, TOPIC), "新账单名")
+            edits.append(lambda: topics.set_topic_title(self.state, TOPIC, ""))  # Its name taken back.
+            back, _ = rows.item(self.state, CHAT, TOPIC, web_catalog.Member(12.0), 3, 2.0)
+        self.assertEqual((back["data"]["title"], back["data"]["project_key"]), ("从历史来的账单", PID))
 
     def test_a_topic_with_no_first_message_has_its_task_s_title(self):
         """No user message in its history (none at all, or only the reply): its task's title, as before."""

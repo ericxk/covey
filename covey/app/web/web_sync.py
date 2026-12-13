@@ -2347,8 +2347,9 @@ class WebSync:
         """The 话题索引 (``catalog`` items, data contract v103), to a page that says v103 or newer only (an older one refuses the
         type, and the batch with it): the rows of the topics the last pass started with (``passer.catalog``), newest first,
         CATALOG_READS a step whose files are due a look (web_catalog.Rows), and of them those the page has not got, CATALOG_BATCHES
-        batches a step. When a pass starts with the groups shown known (``catalog_whole``), the rows the page may have of topics
-        not in it go (``catalog_pushed``), and so does one of a topic of a kind without a row. A page whose database has no
+        batches a step. When a pass starts with the groups shown known and the archive read whole (``catalog_whole``,
+        app/web/web_collect.py), the rows the page may have of topics not in it go (``catalog_pushed``), and so does one of a
+        topic of a kind without a row. A page whose database has no
         ``topic_catalog`` table yet says so (``catalog_missing``): nothing it was sent counts as taken, it is asked again after
         CATALOG_WAIT and keeps its 历史话题目录 meanwhile (``catalog_ready``, push_archive); once it has every row the 目录 goes
         (``drop_archive``). How many rows and deletions went; a failure is logged and tried again the next step."""

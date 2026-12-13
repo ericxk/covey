@@ -90,6 +90,21 @@ class TopicTitleTest(unittest.TestCase):
         self.history("t9", {"role": "user", "content": "换了第一条"})
         self.assertEqual(topic_title(self.state, "t9"), "换了第一条", "read again: nothing was kept under the new stamp")
 
+    def test_a_stand_in_gives_way_to_a_first_message_written_since(self):
+        """No title and no first user message yet: its task's title stands in until history.jsonl changes, then its first
+        message, kept as long as topic.json is as it was (history.jsonl not read again)."""
+        from support.records import write_job
+
+        write_topic(self.state, {"topic_number": 10, "chat_id": "oc_dm"}, topic_id="t10")
+        write_job(self.state, "k-t10", topic_id="t10", chat_id="oc_dm", job_id=10, status="done", title="任务里的别名")
+        self.assertEqual(topic_title(self.state, "t10"), "任务里的别名")
+        self.history("t10", {"role": "assistant", "content": "好的"})
+        self.assertEqual(topic_title(self.state, "t10"), "任务里的别名", "still no first message")
+        self.history("t10", {"role": "assistant", "content": "好的"}, {"role": "user", "content": "从历史来的账单"})
+        self.assertEqual(set(self.every_title("t10").values()), {"从历史来的账单"})
+        with mock.patch.object(topics, "history_lines", side_effect=AssertionError("read again")):
+            self.assertEqual(topic_title(self.state, "t10"), "从历史来的账单")
+
     def test_the_task_cards_title_bar_and_previews_write_it_the_same(self):
         # ACCEPT-322 problem 2: "T446 · #3310 · 验收T444:睡75秒报时间" on the task card and its Pin preview, the
         # full-width colon on the answer card and in the hand-off.
