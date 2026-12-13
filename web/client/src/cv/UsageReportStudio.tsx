@@ -56,6 +56,7 @@ import {
   copyTextToClipboard,
   copyV2PngToClipboard,
   renderSvgToPngBlob,
+  upscaleSvgForHiDpi,
   type V2CopyImageStatus,
 } from './usageReportV2Canvas';
 import {
@@ -253,7 +254,7 @@ export const UsageReportStudio: React.FC = () => {
       setSvgUrl(null);
       return undefined;
     }
-    const nextUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
+    const nextUrl = URL.createObjectURL(new Blob([upscaleSvgForHiDpi(svg)], { type: 'image/svg+xml;charset=utf-8' }));
     if (svgUrlRef.current) URL.revokeObjectURL(svgUrlRef.current);
     svgUrlRef.current = nextUrl;
     setSvgUrl(nextUrl);
@@ -693,8 +694,9 @@ export const UsageReportStudio: React.FC = () => {
                     src={svgUrl}
                     alt={`${baseView.label} · ${renderedPoster.motifName}`}
                     className="ur-poster-img"
-                    width={600}
-                    height={820}
+                    width={V2_EXPORT_W}
+                    height={V2_EXPORT_H}
+                    decoding="async"
                   />
                 ) : (
                   <span className="ur-poster-hold" />
@@ -778,7 +780,7 @@ export const UsageReportStudio: React.FC = () => {
                 </Button>
                 <Button
                   variant="brand"
-                  size="md"
+                  size="lg"
                   disabled={exportBusy !== null}
                   onClick={() => void handleSavePng(false)}
                   className="ur-act-save"
@@ -794,10 +796,13 @@ export const UsageReportStudio: React.FC = () => {
               ) : null}
             </div>
 
-            {/* 第 4 组控件：右下角「隐藏姓名」开关 */}
+            {/* 第 4 组控件：隐私偏好（「隐藏姓名」开关） */}
             <div className="ur-desk-foot">
               <label className="ur-hide-toggle">
-                <span className="ur-hide-label">隐藏姓名</span>
+                <span className="ur-hide-copy">
+                  <span className="ur-hide-label">隐藏姓名</span>
+                  <span className="ur-hide-desc">开启后隐去海报中的名字</span>
+                </span>
                 <Switch
                   checked={hideName}
                   disabled={exportBusy !== null}

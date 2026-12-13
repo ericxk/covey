@@ -60,6 +60,7 @@ import {
   copyV2PngToClipboard,
   hasRenderedPosterPixels,
   isV2CanvasReady,
+  upscaleSvgForHiDpi,
 } from '../client/src/cv/usageReportV2Canvas.ts';
 import {
   registeredV2Motifs,
@@ -926,4 +927,99 @@ test('战报大图灯箱守卫：显式接入 lightbox.css、统一使用 lbx �
   assert.equal(phoneUrAct['min-height'], 'var(--hit)', '手机端灯箱文字按钮须达 44px 热区');
   const phoneUrTop = lbxRules.phone.get('.lbx.lbx-ur .lbx-top') || {};
   assert.equal(phoneUrTop['flex-wrap'], 'wrap', '手机端灯箱顶栏须折行排布避免窄屏裁切关闭按钮');
+});
+
+test('战报预览区放大、高分屏 SVG 2 倍升格与右侧分层布局守卫', () => {
+  const studio = fs.readFileSync(path.join(CV, 'UsageReportStudio.tsx'), 'utf8');
+  const urCss = fs.readFileSync(path.join(CV, 'usageReport.css'), 'utf8');
+
+  // 1. 全部 32 套母题经 upscaleSvgForHiDpi 后根标签升格为 1200×1640、保持 viewBox="0 0 600 820"，内部元素零误改
+  const sampleView = {
+    v: 2,
+    period: 'weekly_7d',
+    mode: 'complete',
+    fallback: '',
+    date_key: '2026-12-13',
+    since: '2026-12-07',
+    until: '2026-12-13',
+    partial: false,
+    cutoff: '24:00',
+    label: '近 7 天周报 · 12.07–12.13',
+    footnote: '',
+    generated_at: 1797132000,
+    owner: { name: '陈默', seed: '3dc2bb2aaf76', hidden: false, seal: { shape: 'square', grid: ['11011', '10101', '01110', '10101', '11011'] } },
+    metrics: {
+      hours: 817.2, workdays: 102.2, peak: 19, peak_at: '02:30', night_hours: 270.4, night_days: 7,
+      created: 4102, done: 4053, stopped: 49, settled: 4102, pass_rate: 0.988, questions: 182, ask_every: 22.3,
+      tools: [{ name: 'Antigravity', share: 0.627 }, { name: 'Claude Code', share: 0.362 }],
+      top_tool: { name: 'Antigravity', share: 0.627 },
+      streak: 58, days: 7, active_days: 7, best_day: { date: '2026-12-12', weekday: '周六', hours: 185.4 },
+      weekend_hours: 265.8, hot_hour: 15,
+    },
+    hidden: [],
+    no_interrupt: false,
+    series: {
+      hourly: Array.from({ length: 24 }, () => 8),
+      days: Array.from({ length: 7 }, (_, i) => ({ date: `2026-12-${String(7 + i).padStart(2, '0')}`, weekday: '周一', hours: 100, done: 500, night: 30, peak: 12, weekend: i >= 5 })),
+      matrix: Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => 8)),
+    },
+    draw: { seed: 1, nonce: 0, motif: 'm22', name: '潮牌贴纸拼贴', series: 'art', series_name: '潮流视觉与手工拼贴', variant: 0 },
+    copy: {
+      poster: { id: 'p01', title: '凌晨安静跑完 270.4 小时', sub: '这 7 天总计 817.2 小时。' },
+      caption: { id: 's01', voice: '平实', text: '全周 817.2 小时。' },
+      quip: null,
+    },
+  };
+  for (const id of registeredV2Motifs()) {
+    const raw = renderV2Motif({ ...sampleView, draw: { ...sampleView.draw, motif: id } });
+    const hi = upscaleSvgForHiDpi(raw);
+    const rawOpen = /^<svg\b[^>]*>/u.exec(raw)?.[0] ?? '';
+    const hiOpen = /^<svg\b[^>]*>/u.exec(hi)?.[0] ?? '';
+    assert.ok(hiOpen.includes(`width="${V2_EXPORT_W}"`), `${id} 根标签须升格 width="${V2_EXPORT_W}"`);
+    assert.ok(hiOpen.includes(`height="${V2_EXPORT_H}"`), `${id} 根标签须升格 height="${V2_EXPORT_H}"`);
+    assert.ok(hiOpen.includes('viewBox="0 0 600 820"'), `${id} 根标签须保持 viewBox="0 0 600 820"`);
+    assert.equal(hi.slice(hiOpen.length), raw.slice(rawOpen.length), `${id} 内部 SVG 节点不得被误改`);
+  }
+
+  // 2. 预览图接入 2 倍高清尺寸与 upscaleSvgForHiDpi
+  assert.match(studio, /upscaleSvgForHiDpi\(svg\)/u, '预览 SVG Blob 须经 upscaleSvgForHiDpi 升格保高分屏清晰度');
+  assert.match(studio, /width=\{V2_EXPORT_W\}/u, '预览 img 须声明 2 倍逻辑宽属性');
+  assert.match(studio, /height=\{V2_EXPORT_H\}/u, '预览 img 须声明 2 倍逻辑高属性');
+
+  // 3. 桌面大预览双栏、右侧按钮两行分层、去底部空洞与手机满宽守卫
+  const root = postcss.parse(urCss, { from: 'cv/usageReport.css' });
+  const rulesByLayer = { ui: new Map(), phone: new Map() };
+  root.walkRules((rule) => {
+    let layer = '';
+    let inContainer = false;
+    for (let p = rule.parent; p && p.type !== 'root'; p = p.parent) {
+      if (p.type === 'atrule' && p.name === 'layer') layer = p.params.trim();
+      if (p.type === 'atrule' && p.name === 'container') inContainer = true;
+    }
+    if (inContainer || (layer !== 'ui' && layer !== 'phone')) return;
+    for (const sel of rule.selectors) {
+      const map = rulesByLayer[layer].get(sel.trim()) || {};
+      rule.each((d) => {
+        if (d.type === 'decl') map[d.prop.toLowerCase()] = d.value.trim();
+      });
+      rulesByLayer[layer].set(sel.trim(), map);
+    }
+  });
+
+  const studioRule = rulesByLayer.ui.get('.cv .ur-studio') || {};
+  assert.doesNotMatch(studioRule['grid-template-columns'] || '', /^300px\b/u, '桌面端左侧预览不得再写死 300px 窄列');
+  assert.match(studioRule['grid-template-columns'] || '', /^minmax\(0,\s*1fr\)\s+clamp\(/u, '桌面端须左侧大预览自适应、右侧受限宽操作栏');
+  assert.equal(studioRule['align-items'], 'start', '桌面双栏须顶部对齐，避免拉伸右栏制造底部大片空白');
+
+  const actionsRow = rulesByLayer.ui.get('.cv .ur-actions-row') || {};
+  assert.equal(actionsRow.display, 'grid', '主按钮组须使用二维网格避免窄列挤断');
+  assert.match(actionsRow['grid-template-columns'] || '', /repeat\(2,\s*minmax\(0,\s*1fr\)\)/u, '辅助按钮须两列等宽排布');
+  const saveBtn = rulesByLayer.ui.get('.cv .ur-act-save') || {};
+  assert.equal(saveBtn['grid-column'], '1 / -1', '主按钮「保存高清图」须独占整行突出主次');
+
+  const deskFoot = rulesByLayer.ui.get('.cv .ur-desk-foot') || {};
+  assert.notEqual(deskFoot['margin-top'], 'auto', '隐私开关行不得用 margin-top:auto 拉出底部大片空洞');
+
+  const phoneStageCol = rulesByLayer.phone.get('.cv .ur-stage-col') || {};
+  assert.equal(phoneStageCol['max-width'], 'none', '手机端海报区须满宽展示，不再限死 332px');
 });

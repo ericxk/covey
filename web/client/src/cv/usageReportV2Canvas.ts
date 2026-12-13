@@ -70,11 +70,23 @@ function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob | null> {
   });
 }
 
+/**
+ * 将 600 × 820 共享 SVG 根标签的绘制尺寸升格到 2 倍高清（1200 × 1640，保持 viewBox 不变）：
+ * 防止 Safari / WKWebView 在大尺寸预览或导出光栅化时按 600 宽先解码再拉伸发糊。
+ */
+export function upscaleSvgForHiDpi(svgMarkup: string): string {
+  return svgMarkup.replace(/<svg\b[^>]*>/u, (openTag) =>
+    openTag
+      .replace(/\bwidth="[^"]*"/u, `width="${V2_EXPORT_W}"`)
+      .replace(/\bheight="[^"]*"/u, `height="${V2_EXPORT_H}"`),
+  );
+}
+
 function loadSvgImage(svgMarkup: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
-    const svgBlob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
+    const svgBlob = new Blob([upscaleSvgForHiDpi(svgMarkup)], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(svgBlob);
-    const img = new Image();
+    const img = new Image(V2_EXPORT_W, V2_EXPORT_H);
     img.decoding = 'sync';
     let settled = false;
     const finish = (cb: () => void): void => {

@@ -107,22 +107,15 @@
     color: var(--ui-ink-3);
   }
 
-  /* 桌面双栏：左图右控，窄容器自动折单列 */
+  /* 桌面双栏：左大海报主角（约 62%）+ 右紧凑操作栏（约 38%），窄容器自动折单列 */
   .cv .ur-studio {
     display: grid;
-    grid-template-columns: 300px minmax(0, 1fr);
-    gap: var(--sp-6);
-    align-items: stretch;
+    grid-template-columns: minmax(0, 1fr) clamp(268px, 36.8%, 320px);
+    gap: var(--sp-5);
+    align-items: start;
   }
 
-  @container (max-width: 639px) {
-    .cv .ur-studio {
-      grid-template-columns: minmax(0, 1fr);
-      gap: var(--sp-4);
-    }
-  }
-
-  /* 主图区 */
+  /* 主图区：去冗余外层灰框，让海报卡片以克制细边与轻投影独立立起 */
   .cv .ur-stage-col {
     display: flex;
     flex-direction: column;
@@ -131,22 +124,30 @@
   }
 
   .cv .ur-stage {
-    padding: var(--sp-2);
-    border: 1px solid var(--ui-line);
+    padding: 0;
+    border: 0;
     border-radius: var(--ui-r-card);
-    background: var(--ui-inset);
+    background: transparent;
   }
 
   .cv .ur-poster-btn {
     display: block;
     width: 100%;
     padding: 0;
-    border: 0;
-    border-radius: var(--ui-r-ctl);
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-r-card);
     background: var(--ui-surface);
     cursor: zoom-in;
     overflow: hidden;
     box-shadow: var(--ui-shadow-card);
+    transition: border-color var(--ui-dur-color) var(--ui-ease), box-shadow var(--ui-dur-color) var(--ui-ease);
+  }
+
+  @media (hover: hover) {
+    .cv .ur-poster-btn:hover {
+      border-color: var(--ui-line-strong);
+      box-shadow: var(--ui-shadow-raised);
+    }
   }
 
   .cv .ur-poster-img {
@@ -154,6 +155,7 @@
     width: 100%;
     height: auto;
     aspect-ratio: 600 / 820;
+    vertical-align: top;
   }
 
   .cv .ur-poster-hold {
@@ -208,8 +210,10 @@
     cursor: not-allowed;
   }
 
-  /* 右侧极简工作台：配文框 + 主按钮组 + 右下角隐藏姓名 */
+  /* 右侧极简工作台：配文框 + 分层主按钮组 + 隐私偏好行（贴顶紧凑，滚屏轻跟手） */
   .cv .ur-desk {
+    position: sticky;
+    top: var(--sp-5);
     display: flex;
     flex-direction: column;
     gap: var(--sp-4);
@@ -273,7 +277,7 @@
     flex: none;
   }
 
-  /* 主按钮组 */
+  /* 主按钮组：上排两个等宽辅助操作，下排满宽电光蓝主钮，窄列下文字不挤断 */
   .cv .ur-actions {
     display: flex;
     flex-direction: column;
@@ -281,19 +285,20 @@
   }
 
   .cv .ur-actions-row {
-    display: flex;
-    align-items: center;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--sp-2);
-    flex-wrap: wrap;
   }
 
-  .cv .ur-act-reroll,
-  .cv .ur-act-copy {
-    flex: 1 1 112px;
+  .cv .ur-actions-row > button {
+    width: 100%;
+    min-width: 0;
+    padding-left: var(--sp-3);
+    padding-right: var(--sp-3);
   }
 
   .cv .ur-act-save {
-    flex: 1.25 1 132px;
+    grid-column: 1 / -1;
   }
 
   .cv .ur-notice {
@@ -314,28 +319,40 @@
     color: var(--ui-warn-ink);
   }
 
-  /* 右下角「隐藏姓名」开关 */
+  /* 隐私偏好行：紧随按钮组下方，按通纸设置行左文右开关排布，消除底部大片空白 */
   .cv .ur-desk-foot {
-    margin-top: auto;
-    padding-top: var(--sp-3);
+    padding-top: var(--sp-4);
     border-top: 1px solid var(--ui-line);
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
   }
 
   .cv .ur-hide-toggle {
-    display: inline-flex;
+    display: flex;
     align-items: center;
-    gap: var(--sp-2);
+    justify-content: space-between;
+    gap: var(--sp-3);
+    width: 100%;
     cursor: pointer;
     user-select: none;
   }
 
+  .cv .ur-hide-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
   .cv .ur-hide-label {
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
     font-weight: var(--fw-medium);
-    color: var(--ui-ink-2);
+    line-height: 1.4;
+    color: var(--ui-ink);
+  }
+
+  .cv .ur-hide-desc {
+    font-size: var(--fs-xs);
+    line-height: 1.45;
+    color: var(--ui-ink-3);
   }
 
   /* 空态与加载占位 */
@@ -370,9 +387,22 @@
 
   .cv .ur-skel {
     display: grid;
-    grid-template-columns: 300px minmax(0, 1fr);
-    gap: var(--sp-6);
+    grid-template-columns: minmax(0, 1fr) clamp(268px, 36.8%, 320px);
+    gap: var(--sp-5);
+    align-items: start;
     min-height: 420px;
+  }
+
+  @container (max-width: 679px) {
+    .cv .ur-studio,
+    .cv .ur-skel {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--sp-4);
+    }
+
+    .cv .ur-desk {
+      position: static;
+    }
   }
 
   .cv .ur-skel-poster {
@@ -459,7 +489,8 @@
 
   @media (prefers-reduced-motion: reduce) {
     .cv .ur-day-btn,
-    .cv .ur-inline-btn {
+    .cv .ur-inline-btn,
+    .cv .ur-poster-btn {
       transition: none;
     }
   }
@@ -487,9 +518,13 @@
     }
 
     .cv .ur-stage-col {
-      max-width: 332px;
+      max-width: none;
       width: 100%;
-      margin: 0 auto;
+      margin: 0;
+    }
+
+    .cv .ur-desk {
+      position: static;
     }
 
     .cv .ur-inline-btn,
@@ -506,7 +541,7 @@
     }
 
     .cv .ur-desk-foot {
-      padding-right: 4px;
+      padding-right: 0;
     }
 
     .cv .ur-skel {
@@ -514,9 +549,9 @@
     }
 
     .cv .ur-skel-poster {
-      max-width: 320px;
+      max-width: none;
       width: 100%;
-      margin: 0 auto;
+      margin: 0;
     }
 
     /* 手机窄屏下顶栏分两行：首行保留完整标题与右上角关闭，次行铺开缩放/保存/复制，均保 44px 热区且远离底部浮标 */
