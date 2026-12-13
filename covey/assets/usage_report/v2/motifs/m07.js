@@ -1,109 +1,191 @@
-// m07 杂志封面特刊：暖亚麻纸面 + 宋体头版 + 山脊波浪画框（太阳随峰走，标清 3 小时区间）。
+// m07 杂志封面特刊：暖亚麻纸面 + 宋体可核对新闻头条 + 单条实测山脊带点（太阳随峰走、补清 3 小时跨度、去重复三栏）。
 (function (root) {
   'use strict';
   const PALETTES = [
-    {name: '暖亚麻森绿', paper: '#F3EEE4', ink: '#1A3A2F', muted: '#4A5E55', band: '#1A3A2F', band_ink: '#F3EEE4', accent: '#B53E2A', sun: '#DDA448', sky: '#E8DFCF', r1: '#8AA896', r2: '#3E6B59', r3: '#1A3A2F'},
-    {name: '宣白赭红', paper: '#F7F4EE', ink: '#2A1D1B', muted: '#5D4D49', band: '#2A1D1B', band_ink: '#F7F4EE', accent: '#A93624', sun: '#D89A3C', sky: '#ECE4D8', r1: '#B89B8C', r2: '#7A4C41', r3: '#3B2320'},
+    {name: '暖亚麻森绿', paper: '#F3EEE4', ink: '#1A3A2F', muted: '#4A5E55', band: '#1A3A2F', band_ink: '#F3EEE4', accent: '#B53E2A', sky: '#E8DFCF', ridge: '#244C3E', ridgeLine: '#1A3A2F', rule: '#C8BFA9'},
+    {name: '宣白赭红', paper: '#F7F4EE', ink: '#2A1D1B', muted: '#5D4D49', band: '#2A1D1B', band_ink: '#F7F4EE', accent: '#A93624', sky: '#ECE4D8', ridge: '#5A342C', ridgeLine: '#2A1D1B', rule: '#CFC4B5'},
   ];
 
-  function ridgePath(pts, w, h) {
-    const ext = [[0, pts[0][1] + 8], ...pts, [w, pts[pts.length - 1][1] + 10]];
-    let d = `M 0 ${h} L ${ext[0][0].toFixed(1)} ${ext[0][1].toFixed(1)}`;
-    for (let i = 0; i < ext.length - 1; i += 1) {
-      const p0 = ext[Math.max(0, i - 1)], p1 = ext[i], p2 = ext[i + 1], p3 = ext[Math.min(ext.length - 1, i + 2)];
-      const c1x = p1[0] + (p2[0] - p0[0]) / 6, c1y = p1[1] + (p2[1] - p0[1]) / 6;
-      const c2x = p2[0] - (p3[0] - p1[0]) / 6, c2y = p2[1] - (p3[1] - p1[1]) / 6;
+  function ridgeFillPath(pts, w, h, baseY) {
+    if (pts.length < 2) return '';
+    let d = `M ${pts[0][0].toFixed(1)} ${baseY} L ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(pts.length - 1, i + 2)];
+      const c1x = p1[0] + (p2[0] - p0[0]) / 6, c1y = Math.min(baseY, Math.max(44, p1[1] + (p2[1] - p0[1]) / 6));
+      const c2x = p2[0] - (p3[0] - p1[0]) / 6, c2y = Math.min(baseY, Math.max(44, p2[1] - (p3[1] - p1[1]) / 6));
       d += ` C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
     }
-    return d + ` L ${w} ${h} Z`;
+    return `${d} L ${pts[pts.length - 1][0].toFixed(1)} ${baseY} Z`;
+  }
+
+  function ridgeStrokePath(pts, baseY) {
+    if (pts.length < 2) return '';
+    let d = `M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(pts.length - 1, i + 2)];
+      const c1x = p1[0] + (p2[0] - p0[0]) / 6, c1y = Math.min(baseY, Math.max(44, p1[1] + (p2[1] - p0[1]) / 6));
+      const c2x = p2[0] - (p3[0] - p1[0]) / 6, c2y = Math.min(baseY, Math.max(44, p2[1] - (p3[1] - p1[1]) / 6));
+      d += ` C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
+    }
+    return d;
   }
 
   function render(view, opts) {
     const k = opts.kit, c = opts.palette, W = opts.width, H = opts.height, m = view.metrics;
     const isDaily = view.period === 'daily';
+    const hidden = k.isHidden(view);
     const items = k.buckets(view, 8);
-    const maxV = Math.max(...items.map(x => x.value), 0.001);
+    const maxRaw = Math.max(...items.map(x => x.value), 0.001);
+    const cap = k.niceCeil(maxRaw, 1);
     const pk = items.reduce((best, cur, i) => (cur.value > items[best].value ? i : best), 0);
-    const cards = [{label: isDaily ? '全天累计干活' : `近 ${m.days} 天累计`, value: `${k.one(m.hours)} 小时`, sub: `折合 ${k.one(m.workdays)} 个工作日`}, ...k.cards(view).slice(0, 2)];
-    const fw = 516, fh = 266, fx = 42, fy = 152;
-    const xs = items.map((_, i) => (items.length === 1 ? fw / 2 : 34 + (i / (items.length - 1)) * (fw - 68)));
-    const ptsBack = items.map((it, i) => [xs[i], 188 - (it.value / maxV) * 98]);
-    const ptsMid = items.map((it, i) => [xs[i], 206 - (it.value / maxV) * 88]);
-    const ptsFront = items.map((it, i) => [xs[i], 232 - (it.value / maxV) * 56]);
-    const sunX = xs[pk] != null ? Math.max(58, Math.min(fw - 58, xs[pk])) : 420;
+    const pkItem = items[pk] || {label: '当日', spanLabel: '00–03 点', value: 0};
     const cutTxt = k.cutoffText(view);
+
+    // v2.2 新看点（纪录 / 负责人派活 / 周对比 / 活跃话题，缺失优雅回退 v2.1）
+    const recs = k.has(view, 'records') && Array.isArray(m.records) && m.records.length ? m.records : null;
+    const deleg = k.has(view, 'delegation') && m.delegation && Number(m.delegation.lead_share || 0) > 0 ? m.delegation : null;
+    const wowH = k.has(view, 'wow') && m.wow && m.wow.hours && m.wow.hours.change != null ? m.wow.hours : null;
+    const topicsActive = k.has(view, 'topics_active') && Number(m.topics_active || 0) > 0 ? Math.round(Number(m.topics_active)) : 0;
+    const tools = k.toolsLine(view);
+
+    // 杂志头版可核对新闻标题与副题
+    let coverTitle = '';
+    if (isDaily) {
+      coverTitle = pkItem.value > 0
+        ? `${pkItem.spanLabel}累计 ${k.one(pkItem.value)} 小时`
+        : `当日累计跑了 ${k.one(m.hours)} 小时`;
+    } else if (recs && recs[0] && recs[0].key === 'hours') {
+      coverTitle = `近 ${m.days} 天跑出 ${k.one(m.hours)} 小时新高`;
+    } else {
+      coverTitle = pkItem.value > 0
+        ? `${pkItem.label}跑了 ${k.one(pkItem.value)} 小时`
+        : `近 ${m.days} 天累计 ${k.one(m.hours)} 小时`;
+    }
+
+    const roundPart = m.done > 0 ? `做完 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`;
+    let deck = '';
+    if (deleg) {
+      deck = `全期累计 ${k.one(m.hours)} 小时，其中 ${deleg.leads} 位负责人派活 ${k.comma(deleg.dispatches)} 次（占 ${k.pct(deleg.lead_share)}）${k.has(view, 'peak') ? `，最高 ${m.peak} 个 AI 并行` : ''}。`;
+    } else if (wowH) {
+      const ch = Number(wowH.change);
+      deck = `本期累计 ${k.one(m.hours)} 小时，比前 7 天${ch >= 0 ? '多' : '少'}跑 ${k.pct(Math.abs(ch))}${k.has(view, 'peak') ? `，同时最多 ${m.peak} 个 AI 并行` : ''}。`;
+    } else if (k.has(view, 'peak')) {
+      deck = `全期累计 ${k.one(m.hours)} 小时，最多 ${m.peak} 个 AI 并行（${m.peak_at || '高并发运转'}），${roundPart}。`;
+    } else {
+      deck = `全期累计 ${k.one(m.hours)} 小时，${roundPart}，约等于 ${k.one(m.workdays)} 个工作日。`;
+    }
+
+    const fw = 516, fh = 282, fx = 42, fy = 152;
+    const baseY = 236, topY = 82;
+    const xs = items.map((_, i) => (items.length === 1 ? fw / 2 : 38 + (i / (items.length - 1)) * (fw - 76)));
+    // 只保留实测点（未来时段不连入山脊线）
+    const activePts = [];
+    const allPts = items.map((it, i) => {
+      const py = baseY - (Math.max(0, it.value) / cap) * (baseY - topY);
+      const pt = [xs[i], py];
+      if (!it.isFuture) activePts.push(pt);
+      return pt;
+    });
+    const peakX = xs[pk] != null ? xs[pk] : fw / 2;
+    const peakY = allPts[pk] ? allPts[pk][1] : 140;
+    const hasPeakSun = pkItem.value > 0;
+    const sunX = Math.max(54, Math.min(fw - 54, peakX));
+    const sunY = Math.max(84, peakY + 4);
+    const capOnLeft = pk >= items.length / 2;
 
     const out = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" data-motif="m07">`,
-      `<defs><clipPath id="m07-art"><rect x="${fx}" y="${fy}" width="${fw}" height="${fh}"/></clipPath></defs>`,
+      `<defs><clipPath id="m07-art"><rect x="${fx}" y="${fy}" width="${fw}" height="${fh}"/></clipPath>${k.grainDef('m07-grain', c.ink, 0.025)}</defs>`,
       `<rect width="${W}" height="${H}" fill="${c.paper}"/>`,
+      `<rect width="${W}" height="${H}" fill="url(#m07-grain)"/>`,
       // 杂志刊头
-      `<rect x="42" y="30" width="516" height="3" fill="${c.ink}"/>`,
-      k.text(isDaily ? 'COVEY 特刊' : 'COVEY 周刊', 42, 74, {size: 30, weight: 700, fill: c.ink, family: k.SERIF, track: 2}),
-      k.badge(view.label, 558, 46, {h: 32, px: 14, size: 14, weight: 700, bg: c.band, fg: c.band_ink, align: 'right', maxW: 260, num: true}).svg,
+      `<rect x="42" y="28" width="516" height="3.5" fill="${c.ink}"/>`,
+      k.text(isDaily ? 'COVEY 特刊' : 'COVEY 周刊', 42, 74, {size: 32, weight: 800, fill: c.ink, family: k.SERIF, track: 2}),
+      k.badge(view.label, 558, 44, {h: 32, px: 14, size: 14, weight: 700, bg: c.band, fg: c.band_ink, align: 'right', maxW: 255, num: true}).svg,
       `<line x1="42" y1="90" x2="558" y2="90" stroke="${c.ink}" stroke-width="1.5"/>`,
-      // 人物栏
+      // 人物栏（隐藏姓名时用匿名特刊）
       k.seal(view.owner, 42, 102, 34, c.ink),
-      k.text(view.owner.name ? `本期人物 · ${view.owner.name}` : '本期人物 · 匿名特刊', 86, 125, {size: 19, weight: 700, fill: c.ink, width: 250}),
-      k.text(k.has(view, 'streak') ? `连跑第 ${m.streak} 天` : `约等于 ${k.one(m.workdays)} 工作日`, 558, 125, {size: 14, weight: 700, fill: c.accent, anchor: 'end', width: 200}),
+      k.text(!hidden && view.owner.name ? `本期人物 · ${view.owner.name}` : '本期人物 · 匿名特刊', 86, 125, {size: 19, weight: 700, fill: c.ink, width: 250}),
+      k.text(recs ? '特刊 · 刷新纪录' : (cutTxt || `实测总计 ${k.one(m.hours)} 小时`), 558, 125, {size: 14.5, weight: 700, fill: c.accent, anchor: 'end', width: 205}),
     ];
 
-    // 山脊波浪画框（红日随峰值位置走，周报未完结节点空心区分）
+    // 画框：单条实测山脊带点 + 红日严格对齐峰值（无峰值时淡出不画）
     out.push(`<g clip-path="url(#m07-art)"><g transform="translate(${fx},${fy})">`);
     out.push(
       `<rect width="${fw}" height="${fh}" fill="${c.sky}"/>`,
-      `<circle cx="${sunX.toFixed(1)}" cy="66" r="32" fill="${c.accent}" fill-opacity="0.88"/>`,
-      `<circle cx="${Math.max(30, sunX - 42).toFixed(1)}" cy="82" r="14" fill="${c.sun}" fill-opacity="0.9"/>`,
+      `<line x1="16" y1="${baseY}" x2="${fw - 16}" y2="${baseY}" stroke="${c.ink}" stroke-opacity="0.35" stroke-width="1.2"/>`,
+      `<line x1="16" y1="${((baseY + topY) / 2).toFixed(1)}" x2="${fw - 16}" y2="${((baseY + topY) / 2).toFixed(1)}" stroke="${c.ink}" stroke-opacity="0.16" stroke-width="1" stroke-dasharray="4 4"/>`,
+      k.text(`${k.one(cap)} h`, capOnLeft ? 18 : fw - 18, topY - 4, {size: 12, weight: 700, fill: c.muted, anchor: capOnLeft ? 'start' : 'end', mono: true}),
     );
-    if (items.length >= 2) {
-      out.push(
-        `<path d="${ridgePath(ptsBack, fw, fh)}" fill="${c.r1}"/>`,
-        `<path d="${ridgePath(ptsMid, fw, fh)}" fill="${c.r2}"/>`,
-        `<path d="${ridgePath(ptsFront, fw, fh)}" fill="${c.r3}"/>`,
-      );
-    } else {
-      out.push(`<rect x="0" y="160" width="${fw}" height="${fh - 160}" fill="${c.r3}"/>`);
+    if (hasPeakSun) {
+      out.push(`<circle cx="${sunX.toFixed(1)}" cy="${sunY.toFixed(1)}" r="26" fill="${c.accent}" fill-opacity="0.78"/>`);
     }
-    items.forEach((it, i) => {
-      const [px, py] = ptsMid[i];
-      const hi = i === pk && it.value > 0;
-      const dotFill = it.isPartial ? c.sky : (hi ? c.accent : c.paper);
-      const dash = it.isPartial ? ' stroke-dasharray="2 2"' : '';
-      out.push(`<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${hi ? 6.5 : 4.2}" fill="${dotFill}" stroke="${c.ink}" stroke-width="2"${dash}/>`);
-      const xLbl = isDaily ? it.date : (it.isPartial ? `${it.label}*` : it.label);
-      out.push(k.text(xLbl, px.toFixed(1), fh - 12, {size: isDaily ? 12 : 13, weight: 700, fill: c.paper, anchor: 'middle', mono: isDaily}));
-    });
-    const pkItem = items[pk] || {label: '', spanLabel: '00–03 点', value: 0};
-    const artCap = isDaily
-      ? `0–24 点山脊线 · ${pkItem.spanLabel}累计 ${k.one(pkItem.value)} 小时`
-      : `近 ${m.days} 天山脊线 · ${pkItem.label}最忙 ${k.one(pkItem.value)} 小时`;
-    out.push(k.text(artCap, 16, 26, {size: 13.5, weight: 700, fill: c.ink, width: 484, halo: c.sky, haloWidth: 3}));
-    out.push(`</g></g><rect x="${fx}" y="${fy}" width="${fw}" height="${fh}" fill="none" stroke="${c.ink}" stroke-width="1.5"/>`);
+    if (activePts.length >= 2) {
+      out.push(
+        `<path d="${ridgeFillPath(activePts, fw, fh, baseY)}" fill="${c.ridge}" fill-opacity="0.86"/>`,
+        `<path d="${ridgeStrokePath(activePts, baseY)}" fill="none" stroke="${c.ridgeLine}" stroke-width="2.6"/>`,
+      );
+    } else if (activePts.length === 1) {
+      out.push(`<rect x="${(activePts[0][0] - 24).toFixed(1)}" y="${activePts[0][1].toFixed(1)}" width="48" height="${(baseY - activePts[0][1]).toFixed(1)}" fill="${c.ridge}" fill-opacity="0.86"/>`);
+    }
+    // 底部深色坐标底座条，保证刻字高对比
+    out.push(`<rect x="0" y="${baseY}" width="${fw}" height="${fh - baseY}" fill="${c.ink}"/>`);
 
-    // 封面大标题与导语
+    items.forEach((it, i) => {
+      const [px, py] = allPts[i];
+      const hi = i === pk && it.value > 0;
+      if (!it.isFuture) {
+        const dotFill = it.isPartial ? c.sky : (hi ? c.accent : c.paper);
+        const dash = it.isPartial ? ' stroke-dasharray="2 2"' : '';
+        out.push(`<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${hi ? 7 : 4.5}" fill="${dotFill}" stroke="${c.ink}" stroke-width="2.2"${dash}/>`);
+        if (hi) {
+          const valX = Math.max(56, Math.min(fw - 56, px));
+          const valY = Math.max(52, Math.min(py - 18, sunY - 32));
+          out.push(k.text(`${k.one(it.value)} 小时`, valX.toFixed(1), valY.toFixed(1), {size: 14, weight: 800, fill: c.ink, anchor: 'middle', num: true, halo: c.sky, haloWidth: 4}));
+        }
+      }
+      const xLbl = isDaily ? it.date : (it.isPartial ? `${it.label}*` : it.label);
+      out.push(k.text(xLbl, px.toFixed(1), baseY + 28, {size: isDaily ? 12.5 : 14, weight: hi ? 800 : 700, fill: hi ? c.paper : c.band_ink, opacity: hi ? 1 : 0.85, anchor: 'middle', mono: isDaily}));
+    });
+    const artCap = isDaily
+      ? `0–24 点每 3 小时实测山脊 · ${pkItem.spanLabel}最高`
+      : `近 ${m.days} 天每日实测山脊 · ${pkItem.label}最高`;
+    out.push(k.text(artCap, 16, 26, {size: 14, weight: 700, fill: c.ink, width: 410, halo: c.sky, haloWidth: 3}));
+    out.push(`</g></g><rect x="${fx}" y="${fy}" width="${fw}" height="${fh}" fill="none" stroke="${c.ink}" stroke-width="1.8"/>`);
+
+    // 头版大字新闻标题与导语（取消重复三栏）
     out.push(
-      k.text(k.headline(view), 42, 480, {size: 40, weight: 700, fill: c.ink, family: k.SERIF, width: 516}),
-      k.lines(k.subline(view), 42, 520, 26, {size: 17, weight: 500, fill: c.muted, width: 516, maxLines: 2}),
+      k.text(coverTitle, 42, 496, {size: 40, weight: 800, fill: c.ink, family: k.SERIF, width: 516}),
+      k.lines(deck, 42, 536, 28, {size: 18, weight: 500, fill: c.muted, width: 516, maxLines: 2}),
+      `<line x1="42" y1="604" x2="558" y2="604" stroke="${c.ink}" stroke-width="2"/>`,
     );
 
-    // 三栏索引
-    out.push(`<line x1="42" y1="590" x2="558" y2="590" stroke="${c.ink}" stroke-width="1.5"/>`);
-    const colW = 516 / Math.max(1, cards.length);
-    cards.forEach((item, idx) => {
-      const ix = 42 + idx * colW;
-      out.push(
-        k.text(item.label, ix, 622, {size: 14, weight: 600, fill: c.muted, width: colW - 12}),
-        k.text(item.value, ix, 660, {size: 27, weight: 700, fill: idx === 0 ? c.accent : c.ink, width: colW - 12, num: true}),
-        k.text(item.sub, ix, 688, {size: 13.5, fill: c.muted, width: colW - 12}),
-      );
-    });
-    out.push(`<line x1="42" y1="718" x2="558" y2="718" stroke="${c.ink}" stroke-width="1.5"/>`);
-
-    // 杂志页脚
-    const footRight = cutTxt || `${view.since.replace(/-/g, '.')}–${k.shortDate(view.until)}`;
+    // 杂志核心实绩条（左大数总计 + 右单栏编者按，简洁克制）
+    const rightTitle = topicsActive > 0 ? '活跃话题与引擎' : (tools ? '主力引擎分工' : '本期交付记录');
+    const rightMain = topicsActive > 0
+      ? `${k.comma(topicsActive)} 个话题`
+      : (tools || roundPart);
+    const rightSub = topicsActive > 0
+      ? (tools || roundPart)
+      : (k.has(view, 'pass_rate') && m.pass_rate != null ? `完成占比 ${k.pct(m.pass_rate)} · 停住 ${k.comma(m.stopped)} 轮` : `折合 ${k.one(m.workdays)} 个工作日`);
     out.push(
-      k.text('Covey 个人战报 · 独立特刊', 42, 764, {size: 13.5, weight: 600, fill: c.muted, width: 280}),
-      k.text(footRight, 558, 764, {size: 13.5, weight: 600, fill: c.muted, anchor: 'end', width: 220, mono: !cutTxt}),
+      `<line x1="296" y1="620" x2="296" y2="718" stroke="${c.rule}" stroke-width="1.5"/>`,
+      k.text(isDaily ? '当日 AI 累计工时' : `近 ${m.days} 天累计工时`, 42, 636, {size: 14.5, weight: 700, fill: c.muted}),
+      k.numUnit(k.one(m.hours), '小时', 40, 694, {
+        size: 52, unitSize: 21, weight: 900, unitWeight: 700, fill: c.accent, width: 242, track: -2, dx: 8,
+      }),
+      k.text(`折合 ${k.one(m.workdays)} 个工作日`, 42, 720, {size: 14, weight: 600, fill: c.muted, width: 242}),
+      k.text(rightTitle, 314, 636, {size: 14.5, weight: 700, fill: c.muted, width: 244}),
+      k.text(rightMain, 314, 682, {size: 26, weight: 800, fill: c.ink, width: 244, num: true}),
+      k.text(rightSub, 314, 718, {size: 14, weight: 600, fill: c.muted, width: 244}),
+      `<line x1="42" y1="742" x2="558" y2="742" stroke="${c.ink}" stroke-width="1.5"/>`,
+    );
+
+    // 封底小字：只留周期、截止与来源
+    const footRight = cutTxt || `${String(view.since || '').replace(/-/g, '.')}–${k.shortDate(view.until)}`;
+    out.push(
+      k.text('Covey 个人战报 · 独立特刊', 42, 778, {size: 14, weight: 600, fill: c.muted, width: 280}),
+      k.text(footRight, 558, 778, {size: 14, weight: 700, fill: c.muted, anchor: 'end', width: 225, mono: !cutTxt}),
       '</svg>',
     );
     return out.join('');

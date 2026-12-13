@@ -1,112 +1,181 @@
-// m04 黑胶唱片封套：方形生成式黑胶专辑封面（全覆盖 0–24 点 8 段 / 逐日色弧）+ 专辑曲目表。
+// m04 半抽出黑胶唱片封套：方套吃住黑胶唱片三分之一、露出细密沟槽与窄高光盘心 + 完整 7 天 / 8 段曲目表逐项列数。
 (function (root) {
   'use strict';
   const PALETTES = [
-    {name: '午夜松蓝', paper: '#F5F0E6', ink: '#16262E', muted: '#585348', band: '#16262E', band_ink: '#F5F0E6', accent: '#B83F24', gold: '#E8A838', teal: '#5BA89B', disc: '#101C22', rule: '#D5CEC0'},
-    {name: '复古棕黑', paper: '#F4EDE2', ink: '#241B16', muted: '#615349', band: '#241B16', band_ink: '#F4EDE2', accent: '#A83A22', gold: '#E5A83A', teal: '#5A9A8B', disc: '#18120F', rule: '#D6CBB9'},
+    {name: '午夜松蓝', backdrop: '#E6DFD2', shadow: '#BFB5A3', paper: '#FAF6EE', ink: '#16262E', muted: '#524E45', band: '#16262E', band_ink: '#FAF6EE', accent: '#B83F24', gold: '#E5A838', disc: '#111418', groove: '#2A3138', rule: '#D6CEC0', spine: '#0E1A20'},
+    {name: '复古棕黑', backdrop: '#E4DACB', shadow: '#BDAF9B', paper: '#F9F3E9', ink: '#241B16', muted: '#5D5046', band: '#241B16', band_ink: '#F9F3E9', accent: '#A83A22', gold: '#DFA134', disc: '#161210', groove: '#302823', rule: '#D8CCB9', spine: '#1A130F'},
   ];
-
-  function arcPath(cx, cy, r, startDeg, endDeg) {
-    const s = startDeg * Math.PI / 180, e = endDeg * Math.PI / 180;
-    const x1 = cx + r * Math.cos(s), y1 = cy + r * Math.sin(s);
-    const x2 = cx + r * Math.cos(e), y2 = cy + r * Math.sin(e);
-    const large = (endDeg - startDeg) > 180 ? 1 : 0;
-    return `M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${r} ${r} 0 ${large} 1 ${x2.toFixed(1)} ${y2.toFixed(1)}`;
-  }
 
   function render(view, opts) {
     const k = opts.kit, c = opts.palette, W = opts.width, H = opts.height, m = view.metrics;
-    const ax = 32, ay = 26, aw = 536, ah = 396, vcx = ax + 268, vcy = ay + 196;
     const isDaily = view.period === 'daily';
+    const hidden = k.isHidden(view);
     const items = k.buckets(view, 8);
-    const top = Math.max(...items.map(x => x.value), 0.001);
+    const maxV = Math.max(...items.map(x => x.value), 0.001);
     const pk = items.reduce((best, cur, i) => (cur.value > items[best].value ? i : best), 0);
-    const pkItem = items[pk] || {label: '', spanLabel: '', value: 0};
-    const arcColors = [c.band_ink, c.gold, c.accent, c.teal, c.gold, c.accent, '#93A8AC', c.teal];
+    const pkItem = items[pk] || {label: '当日', spanLabel: '00–03 点', value: 0};
+    const cutTxt = k.cutoffText(view);
+
+    // v2.2 看点：破纪录限定标 / 活跃话题 / 周对比 / 负责人派活（缺失优雅回退 v2.1）
+    const recs = k.has(view, 'records') && Array.isArray(m.records) && m.records.length ? m.records : null;
+    const topicsActive = k.has(view, 'topics_active') && Number(m.topics_active || 0) > 0 ? Math.round(Number(m.topics_active)) : 0;
+    const wowH = k.has(view, 'wow') && m.wow && m.wow.hours && m.wow.hours.change != null ? m.wow.hours : null;
+    const deleg = k.has(view, 'delegation') && m.delegation && Number(m.delegation.lead_share || 0) > 0 ? m.delegation : null;
+
+    // 上半区几何：唱片圆心在右、方封套在左，封套严格吃住黑胶唱片三分之一（覆盖 104 / 308 px）
+    const sx = 28, sy = 30, sw = 338, sh = 338;
+    const vcx = 416, vcy = sy + sh / 2, vr = 154;
+    const spineDate = isDaily
+      ? String(view.until || '').replace(/-/g, '.')
+      : `${String(view.since || '').replace(/-/g, '.')} – ${k.shortDate(view.until)}`;
+
     const out = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" data-motif="m04">`,
-      `<defs><clipPath id="m04-art"><rect x="${ax}" y="${ay}" width="${aw}" height="${ah}"/></clipPath></defs>`,
-      `<rect width="${W}" height="${H}" fill="${c.paper}"/>`,
-      // 专辑封面艺术框
-      `<g clip-path="url(#m04-art)">`,
-      `<rect x="${ax}" y="${ay}" width="${aw}" height="${ah}" fill="${c.band}"/>`,
-      `<rect x="${ax}" y="${ay + 276}" width="224" height="120" fill="${c.accent}"/>`,
-      `<circle cx="${ax + 446}" cy="${ay + 92}" r="54" fill="${c.gold}" fill-opacity="0.92"/>`,
-      `<circle cx="${vcx}" cy="${vcy}" r="160" fill="${c.disc}"/>`,
+      `<defs>`,
+      `<clipPath id="m04-disc-clip"><circle cx="${vcx}" cy="${vcy}" r="${vr}"/></clipPath>`,
+      k.grainDef('m04-grain', c.ink, 0.028),
+      k.hatchDef('m04-hatch', c.ink, 0.42, 6),
+      `</defs>`,
+      `<rect width="${W}" height="${H}" fill="${c.backdrop}"/>`,
+      `<rect width="${W}" height="${H}" fill="url(#m04-grain)"/>`,
+
+      // 1) 右侧半抽出黑胶唱片（先绘于底层，沟槽只负责像黑胶）
+      `<circle cx="${vcx + 5}" cy="${vcy + 8}" r="${vr}" fill="${c.shadow}" fill-opacity="0.52"/>`,
+      `<circle cx="${vcx}" cy="${vcy}" r="${vr}" fill="${c.disc}"/>`,
+      `<g clip-path="url(#m04-disc-clip)">`,
+      // 窄高光扇区（纯多边形低不透明白光，无渐变标签）
+      `<polygon points="${vcx},${vcy} ${vcx + 150},${vcy - 102} ${vcx + 165},${vcy - 64}" fill="#FFFFFF" fill-opacity="0.075"/>`,
+      `<polygon points="${vcx},${vcy} ${vcx + 68},${vcy + 158} ${vcx + 114},${vcy + 138}" fill="#FFFFFF" fill-opacity="0.055"/>`,
     ];
-
-    for (let r = 56; r <= 156; r += 9) {
-      out.push(`<circle cx="${vcx}" cy="${vcy}" r="${r}" stroke="${c.band_ink}" stroke-opacity="0.13" stroke-width="1.2" fill="none"/>`);
+    for (let r = 64; r <= vr - 6; r += 6) {
+      const strong = r === 94 || r === 124 || r === 146;
+      out.push(`<circle cx="${vcx}" cy="${vcy}" r="${r}" fill="none" stroke="${strong ? '#FFFFFF' : c.groove}" stroke-opacity="${strong ? 0.14 : 0.52}" stroke-width="${strong ? 1 : 0.85}"/>`);
     }
-    const rStep = items.length > 7 ? 11.5 : 13;
-    items.forEach((it, idx) => {
-      const r = 64 + idx * rStep;
-      if (it.value <= 0) {
-        out.push(`<circle cx="${vcx}" cy="${vcy}" r="${r}" stroke="${c.band_ink}" stroke-opacity="0.12" stroke-width="1.5" stroke-dasharray="3 5" fill="none"/>`);
-        return;
-      }
-      const frac = Math.max(0.12, (it.value / top) * 0.72);
-      const start = -115 + idx * 22;
-      const end = start + frac * 360;
-      const sw = idx === pk ? 7 : 4.2;
-      const dash = it.isPartial ? ' stroke-dasharray="6 4"' : '';
-      out.push(`<path d="${arcPath(vcx, vcy, r, start, end)}" stroke="${arcColors[idx % arcColors.length]}" stroke-width="${sw}"${dash} fill="none"/>`);
-    });
-    // 唱片中心盘心标签
     out.push(
-      `<circle cx="${vcx}" cy="${vcy}" r="48" fill="${c.accent}"/>`,
-      `<circle cx="${vcx}" cy="${vcy}" r="36" fill="${c.paper}"/>`,
-      `<circle cx="${vcx}" cy="${vcy}" r="6.5" fill="${c.band}"/>`,
-      k.text(isDaily ? 'SIDE 24H' : `SIDE ${m.days}D`, vcx, vcy - 12, {size: 11.5, weight: 700, fill: c.ink, anchor: 'middle', mono: true}),
-      k.text(k.has(view, 'streak') ? `${m.streak} DAYS` : `${k.one(m.hours)} H`, vcx, vcy + 22, {size: 11.5, weight: 700, fill: c.ink, anchor: 'middle', mono: true}),
-      '</g>',
+      // 唱片盘心贴纸与真中孔（露出右侧盘心印刷与中孔）
+      `<circle cx="${vcx}" cy="${vcy}" r="54" fill="${c.accent}"/>`,
+      `<circle cx="${vcx}" cy="${vcy}" r="45" fill="none" stroke="${c.paper}" stroke-opacity="0.65" stroke-width="1"/>`,
+      k.text('SIDE A', vcx + 22, vcy - 16, {size: 11, weight: 800, fill: c.paper, anchor: 'middle', mono: true}),
+      k.text(isDaily ? '24 H' : `${m.days} D`, vcx + 25, vcy + 4, {size: 12, weight: 800, fill: c.gold, anchor: 'middle', mono: true}),
+      k.text('33 RPM', vcx + 22, vcy + 24, {size: 10, weight: 700, fill: c.paper, opacity: 0.9, anchor: 'middle', mono: true}),
+      `<circle cx="${vcx}" cy="${vcy}" r="7.5" fill="${c.backdrop}" stroke="${c.disc}" stroke-width="1.5"/>`,
+      `</g>`,
+      // 封套右缘投在黑胶唱片上的实景遮挡投影
+      `<rect x="${sx + sw}" y="${sy + 8}" width="11" height="${sh - 12}" fill="#000000" fill-opacity="0.28"/>`,
+
+      // 2) 左侧 1:1 方形黑胶封套（叠压在唱片左侧三分之一之上）
+      `<rect x="${sx + 4}" y="${sy + 8}" width="${sw}" height="${sh}" fill="${c.shadow}" fill-opacity="0.48"/>`,
+      `<rect x="${sx}" y="${sy}" width="${sw}" height="${sh}" fill="${c.band}"/>`,
+      `<rect x="${sx}" y="${sy}" width="24" height="${sh}" fill="${c.spine}"/>`,
+      `<line x1="${sx + 24}" y1="${sy}" x2="${sx + 24}" y2="${sy + sh}" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1"/>`,
+      // 封套侧边竖排日期（书脊感）
+      `<g transform="translate(${sx + 15},${sy + sh / 2}) rotate(-90)">`,
+      k.text(spineDate, 0, 4, {size: 11.5, weight: 700, fill: c.band_ink, opacity: 0.78, anchor: 'middle', mono: true}),
+      `</g>`,
     );
 
-    // 封面贴纸与说明
-    out.push(k.badge(view.label, ax + 18, ay + 18, {h: 32, px: 14, size: 14, weight: 700, bg: c.gold, fg: c.ink, maxW: 310, num: true}).svg);
-    out.push(k.text(`NO. ${String(view.date_key || '').slice(0, 7)}`, ax + aw - 18, ay + 38, {size: 13, weight: 700, fill: c.band_ink, anchor: 'end', opacity: 0.9, mono: true}));
-    const artCap = isDaily
-      ? `8 圈色弧覆盖 0–24 点 · 峰值 ${pkItem.spanLabel}`
-      : `${items.length} 圈黑胶纹 = 近 ${m.days} 天每日工时`;
+    // 封套正面排版：极简唱片封面设计（无混乱色弧，只留清晰标题、工时主数与倾斜主打贴签）
+    const fx = sx + 40, fr = sx + sw - 18, fw = fr - fx;
     out.push(
-      k.text(artCap, ax + 20, ay + ah - 14, {size: 13, fill: c.band_ink, opacity: 0.9, width: 290}),
-      k.text(k.cutoffText(view) || k.toolsLine(view) || 'COVEY LP', ax + aw - 20, ay + ah - 14, {size: 13, fill: c.band_ink, anchor: 'end', opacity: 0.9, width: 205, mono: !k.cutoffText(view)}),
-    );
-
-    // 下半部封套标题与持有人
-    out.push(
-      k.numUnit(k.one(m.hours), '小时', 32, 502, {
-        size: 58, unitSize: 22, weight: 800, unitWeight: 700, fill: c.ink, width: 350, track: -2, dx: 8,
+      k.text('COVEY RECORDS', fx, sy + 36, {size: 13, weight: 800, fill: c.gold, mono: true, track: 1.4}),
+      k.text(isDaily ? 'LP · 08 TRACKS' : `LP · 0${items.length} TRACKS`, fr, sy + 36, {size: 12, weight: 700, fill: c.band_ink, opacity: 0.72, anchor: 'end', mono: true}),
+      `<line x1="${fx}" y1="${sy + 48}" x2="${fr}" y2="${sy + 48}" stroke="${c.band_ink}" stroke-opacity="0.28" stroke-width="1.2"/>`,
+      k.text(isDaily ? '当日累计收录' : `近 ${m.days} 天收录`, fx, sy + 80, {size: 15, weight: 700, fill: c.band_ink, opacity: 0.8}),
+      k.numUnit(k.one(m.hours), '小时', fx - 2, sy + 156, {
+        size: 72, unitSize: 24, weight: 900, unitWeight: 700, fill: c.band_ink, width: fw, track: -2.5, dx: 8,
       }),
-      k.text(k.headline(view), 32, 536, {size: 20, weight: 700, fill: c.accent, width: 370}),
+      k.text(k.headline(view), fx, sy + 194, {size: 18, weight: 700, fill: c.gold, width: fw}),
     );
-    out.push(k.seal(view.owner, 532, 456, 36, c.ink));
-    if (view.owner.name) {
-      out.push(k.text(view.owner.name, 522, 482, {size: 23, weight: 700, fill: c.ink, anchor: 'end', width: 150}));
-    }
-    out.push(k.text(k.has(view, 'streak') ? `连跑第 ${m.streak} 天` : `约等于 ${k.one(m.workdays)} 天`, 568, 514, {size: 13.5, fill: c.muted, anchor: 'end', width: 165}));
-    out.push(`<line x1="32" y1="554" x2="568" y2="554" stroke="${c.ink}" stroke-width="2"/>`);
 
-    // 曲目表（A1 / A2 / B1）
-    const tracks = k.cards(view).slice(0, 3);
-    const sides = ['A1', 'A2', 'B1'];
-    tracks.forEach((tr, idx) => {
-      const ty = 596 + idx * 54;
-      if (idx > 0) out.push(`<line x1="32" y1="${ty - 34}" x2="568" y2="${ty - 34}" stroke="${c.rule}" stroke-width="1"/>`);
+    // 倾斜主打曲 / 破纪录实体贴签（贴在封套下半角）
+    const hypeTop = recs ? '破纪录限定' : '主打曲目';
+    const hypeMain = pkItem.value > 0
+      ? `${isDaily ? pkItem.spanLabel : pkItem.label} · ${k.one(pkItem.value)} h`
+      : `共 ${k.one(m.hours)} 小时`;
+    out.push(
+      `<g transform="translate(${fx + 96},${sy + 242}) rotate(-3)">`,
+      `<rect x="-96" y="-22" width="192" height="46" rx="3" fill="${c.accent}"/>`,
+      k.text(hypeTop, -84, -4, {size: 11.5, weight: 800, fill: c.gold, width: 168}),
+      k.text(hypeMain, -84, 15, {size: 14.5, weight: 800, fill: c.paper, width: 168, num: true}),
+      `</g>`,
+      // 封套底栏发行人与私章（匿名态绝不印人名）
+      `<line x1="${fx}" y1="${sy + 286}" x2="${fr}" y2="${sy + 286}" stroke="${c.band_ink}" stroke-opacity="0.24" stroke-width="1"/>`,
+      k.seal(view.owner, fx, sy + 296, 28, c.band_ink),
+      k.text(!hidden && view.owner.name ? view.owner.name : '匿名发行', fx + 36, sy + 316, {size: 16.5, weight: 700, fill: c.band_ink, width: 140}),
+      k.text(cutTxt || (isDaily ? '已收版' : `共 ${m.days} 天`), fr, sy + 316, {size: 12.5, weight: 700, fill: c.band_ink, opacity: 0.78, anchor: 'end', width: 105}),
+    );
+
+    // 3) 下半区完整曲目表内页纸（逐项列全 7 天或 8 段，工时右对齐排齐）
+    const lx = 28, ly = 392, lw = 544, lh = 398;
+    const innerL = lx + 26, innerR = lx + lw - 26;
+    out.push(
+      `<rect x="${lx + 4}" y="${ly + 6}" width="${lw}" height="${lh}" fill="${c.shadow}" fill-opacity="0.4"/>`,
+      `<rect x="${lx}" y="${ly}" width="${lw}" height="${lh}" fill="${c.paper}" stroke="${c.rule}" stroke-width="1.2"/>`,
+      `<rect x="${lx}" y="${ly}" width="${lw}" height="${lh}" fill="url(#m04-grain)"/>`,
+      k.text('曲目表  ·  TRACKLIST', innerL, ly + 34, {size: 16.5, weight: 800, fill: c.ink, track: 1}),
+      k.text(isDaily ? '0–24 点全覆盖 8 段' : `近 ${m.days} 天逐日工时`, innerR, ly + 34, {size: 14, weight: 700, fill: c.muted, anchor: 'end'}),
+      `<line x1="${innerL}" y1="${ly + 48}" x2="${innerR}" y2="${ly + 48}" stroke="${c.ink}" stroke-width="2"/>`,
+    );
+
+    const rowH = items.length >= 8 ? 35 : 40;
+    const startY = ly + 78;
+    const barX = innerL + 168, barMaxW = 196;
+    items.forEach((it, idx) => {
+      const ry = startY + idx * rowH;
+      const hi = idx === pk && it.value > 0;
+      const trackNo = k.pad2(idx + 1);
+      const trackTitle = isDaily
+        ? it.spanLabel
+        : `${it.isPartial ? `${it.label}*` : it.label}  ${it.date}`;
+      if (hi) {
+        out.push(`<rect x="${innerL - 8}" y="${ry - 21}" width="${innerR - innerL + 16}" height="${rowH - 4}" rx="3" fill="${c.accent}" fill-opacity="0.1"/>`);
+      }
+      if (idx > 0) {
+        out.push(`<line x1="${innerL}" y1="${ry - 23}" x2="${innerR}" y2="${ry - 23}" stroke="${c.rule}" stroke-width="0.9"/>`);
+      }
       out.push(
-        k.text(sides[idx], 32, ty, {size: 14, weight: 700, fill: c.muted, mono: true}),
-        k.text(tr.label, 74, ty, {size: 17, weight: 700, fill: c.ink, width: 185}),
-        k.text(tr.value, 568, ty, {size: 20, weight: 800, fill: c.ink, anchor: 'end', width: 260, num: true}),
-        k.text(tr.sub, 568, ty + 19, {size: 13, fill: c.muted, anchor: 'end', width: 260}),
+        k.text(trackNo, innerL, ry, {size: 13.5, weight: 800, fill: hi ? c.accent : c.muted, mono: true}),
+        k.text(trackTitle, innerL + 30, ry, {size: 15, weight: hi ? 800 : 600, fill: hi ? c.accent : c.ink, width: 132, mono: isDaily}),
       );
+      // 比例音轨条（真实零基线比例，未完结斜纹、未到虚线）
+      if (it.isFuture) {
+        out.push(`<rect x="${barX}" y="${ry - 10}" width="44" height="10" fill="url(#m04-hatch)" stroke="${c.muted}" stroke-opacity="0.5" stroke-width="1"/>`);
+      } else if (it.value > 0) {
+        const bw = Math.max(6, (it.value / maxV) * barMaxW);
+        if (it.isPartial) {
+          out.push(`<rect x="${barX}" y="${ry - 10}" width="${bw.toFixed(1)}" height="10" fill="url(#m04-hatch)" stroke="${c.ink}" stroke-width="1.3"/>`);
+        } else {
+          out.push(`<rect x="${barX}" y="${ry - 10}" width="${bw.toFixed(1)}" height="10" fill="${hi ? c.accent : c.ink}" fill-opacity="${hi ? 1 : 0.72}"/>`);
+        }
+      } else {
+        out.push(`<line x1="${barX}" y1="${ry - 5}" x2="${barX + 18}" y2="${ry - 5}" stroke="${c.rule}" stroke-width="1.5"/>`);
+      }
+      // 主打曲标与右对齐精确工时
+      const valStr = it.isFuture ? '未到' : `${k.one(it.value)} 小时`;
+      if (hi) {
+        out.push(k.badge('主打', innerR - 92, ry - 16, {h: 21, px: 7, size: 11.5, weight: 800, bg: c.accent, fg: c.paper, align: 'right', rx: 2, maxW: 48}).svg);
+      }
+      out.push(k.text(valStr, innerR, ry, {size: 15.5, weight: hi ? 800 : 700, fill: it.isFuture ? c.muted : (hi ? c.accent : c.ink), anchor: 'end', width: 90, num: true}));
     });
 
-    // 页脚
-    const cutTxt = k.cutoffText(view);
+    // 曲目表底部唱片注记（自然接入 v2.2 活跃话题 / 周对比 / 派活，缺省退回 v2.1）
+    const footY = ly + lh - 20;
+    const roundNote = m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`;
+    let linerNote = '';
+    if (topicsActive > 0) {
+      linerNote = `收录 ${k.comma(topicsActive)} 个活跃话题 · ${roundNote}`;
+    } else if (wowH) {
+      const ch = Number(wowH.change);
+      linerNote = `较前 7 天${ch >= 0 ? '多' : '少'}跑 ${k.pct(Math.abs(ch))} · ${roundNote}`;
+    } else if (deleg) {
+      linerNote = `负责人派活占 ${k.pct(deleg.lead_share)} · ${roundNote}`;
+    } else {
+      linerNote = `${roundNote} · 折合 ${k.one(m.workdays)} 个工作日`;
+    }
     out.push(
-      `<line x1="32" y1="758" x2="568" y2="758" stroke="${c.ink}" stroke-width="1.5"/>`,
-      k.text(k.subline(view), 32, 788, {size: 14, weight: 600, fill: c.muted, width: 370}),
-      k.text(cutTxt || 'LP EDITION', 568, 788, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end', width: 160, mono: !cutTxt}),
+      `<line x1="${innerL}" y1="${footY - 24}" x2="${innerR}" y2="${footY - 24}" stroke="${c.ink}" stroke-width="1.5"/>`,
+      k.text(linerNote, innerL, footY, {size: 14, weight: 700, fill: c.ink, width: 340, num: true}),
+      k.text(cutTxt || `TOTAL ${k.one(m.hours)} H`, innerR, footY, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end', width: 145, mono: !cutTxt}),
       '</svg>',
     );
     return out.join('');

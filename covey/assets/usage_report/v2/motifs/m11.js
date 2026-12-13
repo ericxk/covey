@@ -1,100 +1,198 @@
-// m11 复古卡带封壳：1980s 盒式磁带 + 左右卷盘半径按夜/日班工时动态变化（加宽读数窗、尊重 night_hours 隐藏）。
+// m11 复古卡带封壳：盒式磁带 A/B 纸签直印昼夜工时与合计 + 卷盘大小仅作视觉辅助（去冗余说明）+ 抽出式遮挡 J-Card 内页。
 (function (root) {
   'use strict';
   const PALETTES = [
-    {name: '奶油橙黑', paper: '#F4EFE4', card: '#FFFDF8', ink: '#1B1B19', muted: '#5D564A', band: '#C84418', band_ink: '#FFFDF8', shell: '#262623', roll: '#3D3831', s3: '#EAB038', s4: '#2F6B60', rule: '#D8D1C2'},
-    {name: '淡灰墨青', paper: '#EEF1EF', card: '#FAFDFB', ink: '#172326', muted: '#4D5C60', band: '#176653', band_ink: '#FAFDFB', shell: '#1F282B', roll: '#354247', s3: '#E09C34', s4: '#B8452C', rule: '#CFD7D4'},
+    {name: '奶油橙黑', backdrop: '#E2DACB', shadow: '#BBB09E', paper: '#FBF8F1', card: '#FFFDF8', ink: '#1B1B19', muted: '#5A5247', band: '#C84418', band_ink: '#FFFDF8', shell: '#262522', shellHi: '#3A3833', roll: '#4B453D', s3: '#EAB038', s4: '#2F6B60', rule: '#D8D1C2'},
+    {name: '淡灰墨青', backdrop: '#D7DFDC', shadow: '#B2BEB9', paper: '#F7FAF8', card: '#FCFDFC', ink: '#172326', muted: '#4B5B5F', band: '#176653', band_ink: '#FCFDFC', shell: '#1F282B', shellHi: '#313F44', roll: '#435258', s3: '#E09C34', s4: '#B8452C', rule: '#CFD7D4'},
   ];
+
+  function screw(cx, cy, deg, c) {
+    return `<g transform="translate(${cx},${cy}) rotate(${deg})">`
+      + `<circle cx="0" cy="0" r="5" fill="${c.shellHi}" stroke="${c.ink}" stroke-width="1"/>`
+      + `<line x1="-3.2" y1="0" x2="3.2" y2="0" stroke="${c.ink}" stroke-width="1.3"/>`
+      + `</g>`;
+  }
 
   function render(view, opts) {
     const k = opts.kit, c = opts.palette, W = opts.width, H = opts.height, m = view.metrics;
     const isDaily = view.period === 'daily';
-    const hasNight = k.has(view, 'night_hours');
-    const leftH = hasNight ? Math.max(0, m.night_hours) : 0;
-    const rightH = Math.max(0, m.hours - leftH);
-    const total = Math.max(0.01, leftH + rightH);
-    const rLeft = hasNight ? Math.round(32 + (leftH / total) * 34) : 44;
-    const rRight = hasNight ? Math.round(32 + (rightH / total) * 34) : 52;
-    const tapeCode = `C-${Math.max(10, Math.round(m.hours))}`;
-    const cards = k.cards(view).slice(0, 3);
-    const lx = 36, rx = 564, span = rx - lx;
+    const hidden = k.isHidden(view);
+    const hasNight = k.has(view, 'night_hours') && Number(m.night_hours || 0) > 0;
+    const totalH = Math.max(0, Number(m.hours || 0));
+    const nightH = hasNight ? Math.max(0, Number(m.night_hours || 0)) : 0;
+    const dayH = Math.max(0, totalH - nightH);
+    const denom = Math.max(0.01, totalH);
+    const nightPct = nightH / denom;
+    const dayPct = dayH / denom;
+    const rLeft = hasNight ? Math.round(30 + nightPct * 34) : 42;
+    const rRight = hasNight ? Math.round(30 + dayPct * 34) : 52;
+    const tapeCode = `C-${Math.max(10, Math.round(totalH))}`;
     const cutTxt = k.cutoffText(view);
+
+    // v2.2 新看点（睡后交付 / 最晚收工 / 工作日与周末节奏 / 负责人派活，缺失退回 v2.1）
+    const sleep = k.has(view, 'sleep') && m.sleep && Number(m.sleep.ai_hours || 0) > 0
+      && typeof m.sleep.from === 'string' && typeof m.sleep.to === 'string'
+      ? m.sleep
+      : null;
+    const lastWord = k.has(view, 'last_word_at') && typeof m.last_word_at === 'string' && m.last_word_at.trim() ? m.last_word_at.trim() : '';
+    const hasRhythm = k.has(view, 'rhythm') && Number(m.weekday_avg || 0) > 0 && Number(m.weekend_avg || 0) > 0;
+    const deleg = k.has(view, 'delegation') && m.delegation && Number(m.delegation.lead_share || 0) > 0 ? m.delegation : null;
+    const pk = k.peakInfo(view);
+
+    const lx = 34, rx = 566, span = rx - lx;
+    const sx = 34, sy = 96, sw = 532, sh = 318;
 
     const out = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" data-motif="m11">`,
-      `<rect width="${W}" height="${H}" fill="${c.paper}"/>`,
-      // 顶部经典四色彩条
-      `<rect x="${lx}" y="28" width="212" height="14" fill="${c.ink}"/>`,
-      `<rect x="${lx + 212}" y="28" width="140" height="14" fill="${c.band}"/>`,
-      `<rect x="${lx + 352}" y="28" width="106" height="14" fill="${c.s3}"/>`,
-      `<rect x="${lx + 458}" y="28" width="70" height="14" fill="${c.s4}"/>`,
-      // 磁带型号与周期标
-      k.text(`COVEY ${tapeCode} 磁带`, lx, 78, {size: 23, weight: 700, fill: c.ink, mono: true, width: 270}),
-      k.badge(view.label, rx, 54, {h: 30, px: 14, size: 14, weight: 700, bg: c.band, fg: c.band_ink, align: 'right', maxW: 245, num: true}).svg,
-      `<line x1="${lx}" y1="96" x2="${rx}" y2="96" stroke="${c.ink}" stroke-width="2"/>`,
+      `<defs>`,
+      `<clipPath id="m11-win"><rect x="78" y="180" width="376" height="72" rx="36"/></clipPath>`,
+      k.grainDef('m11-grain', c.ink, 0.028),
+      `</defs>`,
+      `<rect width="${W}" height="${H}" fill="${c.backdrop}"/>`,
+      `<rect width="${W}" height="${H}" fill="url(#m11-grain)"/>`,
+
+      // 顶部经典四色彩条与卡带型号
+      `<rect x="${lx}" y="26" width="214" height="12" fill="${c.ink}"/>`,
+      `<rect x="${lx + 214}" y="26" width="142" height="12" fill="${c.band}"/>`,
+      `<rect x="${lx + 356}" y="26" width="106" height="12" fill="${c.s3}"/>`,
+      `<rect x="${lx + 462}" y="26" width="70" height="12" fill="${c.s4}"/>`,
+      k.text(`COVEY ${tapeCode} 双面磁带`, lx, 74, {size: 23, weight: 800, fill: c.ink, mono: true, width: 275}),
+      k.badge(view.label, rx, 50, {h: 30, px: 14, size: 14, weight: 700, bg: c.band, fg: c.band_ink, align: 'right', maxW: 245, num: true}).svg,
     ];
 
-    // 盒式磁带外壳（纯 SVG，加宽中间读数窗让字号更易读）
-    const sx = 36, sy = 114, sw = 528, sh = 276;
+    // 1) 下层可抽出 J-Card 纸质内页（顶边压在磁带外壳下方形成真实物理遮挡，正文与折痕落在磁带投影外）
+    const jx = 50, jy = 386, jw = 500, jh = 406;
+    const jl = jx + 28, jr = jx + jw - 28;
     out.push(
+      `<rect x="${jx + 5}" y="${jy + 8}" width="${jw}" height="${jh}" rx="4" fill="${c.shadow}" fill-opacity="0.45"/>`,
+      `<rect x="${jx}" y="${jy}" width="${jw}" height="${jh}" rx="4" fill="${c.card}" stroke="${c.ink}" stroke-width="2"/>`,
+      `<rect x="${jx}" y="${jy}" width="${jw}" height="${jh}" rx="4" fill="url(#m11-grain)"/>`,
+      // 折页压痕线（清晰落在磁带投影下方 y=434）
+      `<line x1="${jx}" y1="434" x2="${jx + jw}" y2="434" stroke="${c.rule}" stroke-width="1.5"/>`,
+      `<line x1="${jx}" y1="436" x2="${jx + jw}" y2="436" stroke="#FFFFFF" stroke-opacity="0.7" stroke-width="1"/>`,
+    );
+
+    // 2) 上层盒式磁带外壳（实体投影盖在 J-Card 上沿）
+    out.push(
+      `<rect x="${sx + 6}" y="${sy + 12}" width="${sw}" height="${sh}" rx="18" fill="${c.shadow}" fill-opacity="0.58"/>`,
       `<g transform="translate(${sx},${sy})">`,
       `<rect x="0" y="0" width="${sw}" height="${sh}" rx="16" fill="${c.ink}"/>`,
-      `<rect x="18" y="16" width="${sw - 36}" height="${sh - 32}" rx="10" fill="${c.shell}"/>`,
-      `<rect x="38" y="34" width="${sw - 76}" height="162" rx="8" fill="${c.paper}"/>`,
-      `<rect x="38" y="34" width="${sw - 76}" height="34" rx="6" fill="${c.band}"/>`,
-      k.text(isDaily ? 'SIDE A · 全天录制（00:00–24:00）' : `SIDE A · 近 ${m.days} 天连续录制`, 54, 56, {size: 14, weight: 700, fill: c.band_ink, width: 325}),
-      k.text('HI-BIAS', sw - 54, 56, {size: 13, weight: 700, fill: c.band_ink, anchor: 'end', mono: true}),
-      // 磁带视窗与左右卷盘（外移卷盘留足中央读数窗呼吸空间）
-      `<rect x="78" y="86" width="372" height="90" rx="45" fill="${c.ink}"/>`,
-      `<clipPath id="m11-win"><rect x="78" y="86" width="372" height="90" rx="45"/></clipPath>`,
-      `<g clip-path="url(#m11-win)">`,
-      `<circle cx="136" cy="131" r="${rLeft}" fill="${c.roll}"/>`,
-      `<circle cx="392" cy="131" r="${rRight}" fill="${c.roll}"/>`,
-      `</g>`,
-      `<circle cx="136" cy="131" r="22" fill="${c.paper}"/>`,
-      `<circle cx="136" cy="131" r="10" fill="${c.ink}"/>`,
-      `<circle cx="392" cy="131" r="22" fill="${c.paper}"/>`,
-      `<circle cx="392" cy="131" r="10" fill="${c.ink}"/>`,
-      // 加宽中间磁带窗读数（136px 宽，字号 13px 不贴卷轴）
-      `<rect x="196" y="102" width="136" height="58" rx="5" fill="${c.shell}" stroke="${c.muted}" stroke-width="1.5"/>`,
-      k.text(hasNight ? `夜 ${k.one(leftH)} 小时` : `共 ${k.one(m.hours)} 小时`, 264, 126, {size: 13, weight: 700, fill: c.s3, anchor: 'middle', width: 122, num: true}),
-      k.text(hasNight ? `日 ${k.one(rightH)} 小时` : `折合 ${k.one(m.workdays)} 天`, 264, 148, {size: 13, weight: 700, fill: c.paper, anchor: 'middle', width: 122, num: true}),
-      // 底部磁带梯形壳与四角螺孔
-      `<polygon points="108,${sh - 16} 134,212 ${sw - 134},212 ${sw - 108},${sh - 16}" fill="${c.ink}"/>`,
-      `<circle cx="168" cy="240" r="8" fill="${c.roll}"/><circle cx="360" cy="240" r="8" fill="${c.roll}"/>`,
-      `<circle cx="32" cy="30" r="4.5" fill="${c.roll}"/><circle cx="${sw - 32}" cy="30" r="4.5" fill="${c.roll}"/>`,
-      `<circle cx="32" cy="${sh - 30}" r="4.5" fill="${c.roll}"/><circle cx="${sw - 32}" cy="${sh - 30}" r="4.5" fill="${c.roll}"/>`,
-      `</g>`,
-    );
+      `<rect x="14" y="14" width="${sw - 28}" height="${sh - 28}" rx="11" fill="${c.shell}" stroke="${c.shellHi}" stroke-width="1.5"/>`,
+      // 四角一字螺钉（角度各异）
+      screw(28, 28, -28, c),
+      screw(sw - 28, 28, 34, c),
+      screw(28, sh - 28, 52, c),
+      screw(sw - 28, sh - 28, -16, c),
 
-    // 主角工时条（tspan 同基线紧排）
-    out.push(
-      k.numUnit(k.one(m.hours), '小时', lx, 466, {
-        size: 62, unitSize: 23, weight: 800, unitWeight: 700, fill: c.ink, width: 255, track: -2, dx: 8,
+      // 磁带正面大纸签（A 面凌晨 / B 面日间直印在纸签上，顶条写清合计）
+      `<rect x="34" y="30" width="${sw - 68}" height="232" rx="8" fill="${c.paper}"/>`,
+      // 纸签顶部彩色合计条
+      `<path d="M 34 38 Q 34 30 42 30 H ${sw - 42} Q ${sw - 34} 30 ${sw - 34} 38 V 68 H 34 Z" fill="${c.band}"/>`,
+      k.text(hasNight ? `A + B 合计 ${k.one(totalH)} 小时` : `全期录制合计 ${k.one(totalH)} 小时`, 50, 55, {size: 16, weight: 800, fill: c.band_ink, width: 310, num: true}),
+      k.text(isDaily ? '24 H · TYPE II' : `${m.days} D · TYPE II`, sw - 50, 55, {size: 13.5, weight: 800, fill: c.band_ink, anchor: 'end', mono: true}),
+
+      // 纸签左右双区：SIDE A（凌晨 0–7 点）| SIDE B（其余 7–24 点）直接印大数字
+      `<line x1="${sw / 2}" y1="78" x2="${sw / 2}" y2="168" stroke="${c.rule}" stroke-width="1.6"/>`,
+      k.text(hasNight ? 'SIDE A · 凌晨 0–7 点' : 'SIDE A · 累计工时', 52, 98, {size: 13.5, weight: 800, fill: c.band, width: 204}),
+      k.numUnit(hasNight ? k.one(nightH) : k.one(totalH), '小时', 50, 144, {
+        size: 38, unitSize: 16, weight: 900, unitWeight: 700, fill: c.ink, width: 206, track: -1.5, dx: 6,
       }),
-      k.text(k.headline(view), rx, 442, {size: 19.5, weight: 700, fill: c.band, anchor: 'end', width: 255}),
-      k.text(hasNight ? `凌晨 ${k.one(leftH)} + 日间 ${k.one(rightH)} 小时` : `约等于 ${k.one(m.workdays)} 个工作日`, rx, 468, {size: 13.5, fill: c.muted, anchor: 'end', width: 255}),
+      k.text(hasNight ? (isDaily ? `占全天 ${k.pct(nightPct)}` : `${m.night_days} 晚有活 · 占 ${k.pct(nightPct)}`) : `折合 ${k.one(m.workdays)} 个工作日`, 52, 165, {size: 12.5, weight: 700, fill: c.muted, width: 204}),
+
+      k.text(hasNight ? 'SIDE B · 其余 7–24 点' : (m.done > 0 ? 'SIDE B · 累计做完' : 'SIDE B · 新开任务'), sw / 2 + 18, 98, {size: 13.5, weight: 800, fill: c.ink, width: 204}),
+      k.numUnit(hasNight ? k.one(dayH) : k.comma(m.done > 0 ? m.done : m.created), hasNight ? '小时' : '轮', sw / 2 + 16, 144, {
+        size: 38, unitSize: 16, weight: 900, unitWeight: 700, fill: c.ink, width: 206, track: -1.5, dx: 6,
+      }),
+      k.text(hasNight ? `占全期 ${k.pct(dayPct)}` : (m.done > 0 && k.has(view, 'pass_rate') && m.pass_rate != null ? `完成占比 ${k.pct(m.pass_rate)}` : `折合 ${k.one(m.workdays)} 个工作日`), sw / 2 + 18, 165, {size: 12.5, weight: 700, fill: c.muted, width: 204}),
+
+      // 磁带视窗与左右卷盘（纯视觉辅助，不塞微型 11px 读数，也不写解释卷盘的说明句）
+      `<rect x="78" y="180" width="376" height="72" rx="36" fill="${c.ink}"/>`,
+      `<g clip-path="url(#m11-win)">`,
+      `<circle cx="142" cy="216" r="${rLeft}" fill="${c.roll}"/>`,
+      `<circle cx="390" cy="216" r="${rRight}" fill="${c.roll}"/>`,
+      // 视窗中央透明带桥刻度
+      `<rect x="210" y="198" width="112" height="36" rx="4" fill="${c.shell}" stroke="${c.shellHi}" stroke-width="1.2"/>`,
+      `<line x1="226" y1="216" x2="306" y2="216" stroke="${c.paper}" stroke-opacity="0.35" stroke-width="1.2"/>`,
+      `<line x1="234" y1="208" x2="234" y2="224" stroke="${c.paper}" stroke-opacity="0.45" stroke-width="1.2"/>`,
+      `<line x1="266" y1="206" x2="266" y2="226" stroke="${c.s3}" stroke-width="1.8"/>`,
+      `<line x1="298" y1="208" x2="298" y2="224" stroke="${c.paper}" stroke-opacity="0.45" stroke-width="1.2"/>`,
+      `</g>`,
+      `<circle cx="142" cy="216" r="20" fill="${c.paper}"/>`,
+      `<circle cx="142" cy="216" r="9" fill="${c.ink}"/>`,
+      `<circle cx="390" cy="216" r="20" fill="${c.paper}"/>`,
+      `<circle cx="390" cy="216" r="9" fill="${c.ink}"/>`,
+
+      // 底部磁头梯形槽与双导向孔
+      `<polygon points="104,${sh - 14} 128,274 ${sw - 128},274 ${sw - 104},${sh - 14}" fill="${c.ink}"/>`,
+      `<circle cx="168" cy="292" r="7" fill="${c.roll}"/>`,
+      `<circle cx="${sw - 168}" cy="292" r="7" fill="${c.roll}"/>`,
+      `<circle cx="${sw / 2}" cy="292" r="5" fill="${c.shellHi}"/>`,
+      `</g>`,
     );
 
-    // J-Card 曲目笔记框（统一编号，不与顶部 SIDE A 冲突）
-    const jy = 496, jh = 224;
-    out.push(`<rect x="${lx}" y="${jy}" width="${span}" height="${jh}" fill="${c.card}" stroke="${c.ink}" stroke-width="2"/>`);
-    const prefixes = ['A1', 'A2', 'A3'];
-    cards.forEach((item, idx) => {
-      const ry = jy + 48 + idx * 66;
-      if (idx > 0) out.push(`<line x1="${lx + 22}" y1="${ry - 36}" x2="${rx - 22}" y2="${ry - 36}" stroke="${c.rule}" stroke-width="1.5"/>`);
+    // 3) J-Card 内页正文（完全落在磁带阴影下方，零遮挡 + 行首对齐小时数 + v2.2 夜间作息/派活看点）
+    const headY = 516;
+    const roundSummary = m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`;
+    out.push(
+      k.text('内页记录  ·  J-CARD LINER', jl, 456, {size: 12.5, weight: 800, fill: c.muted, mono: true}),
+      k.text(cutTxt || '双面合计可核对', jr, 456, {size: 13, weight: 700, fill: c.band, anchor: 'end', width: 170}),
+      k.numUnit(k.one(totalH), '小时', jl - 2, headY, {
+        size: 54, unitSize: 20, weight: 900, unitWeight: 700, fill: c.ink, width: 235, track: -2, dx: 7,
+      }),
+      k.text(k.headline(view), jr, headY - 22, {size: 17, weight: 800, fill: c.band, anchor: 'end', width: 200}),
+      k.text(`${roundSummary} · 折合 ${k.one(m.workdays)} 工作日`, jr, headY + 2, {size: 13, weight: 600, fill: c.muted, anchor: 'end', width: 205}),
+      `<line x1="${jl}" y1="${headY + 18}" x2="${jr}" y2="${headY + 18}" stroke="${c.ink}" stroke-width="1.8"/>`,
+    );
+
+    // 行首数字对齐的内页明细（4 行干货，去掉与 A/B 冲突的曲目标题）
+    const linerRows = [];
+    if (hasNight) {
+      linerRows.push({left: `${k.one(nightH)} 小时`, label: 'A 面 · 凌晨 0–7 点', right: isDaily ? `占全天 ${k.pct(nightPct)}` : `${m.night_days} 晚在跑`});
+      linerRows.push({left: `${k.one(dayH)} 小时`, label: 'B 面 · 其余 7–24 点', right: `占全期 ${k.pct(dayPct)}`});
+    } else {
+      linerRows.push({left: `${k.one(totalH)} 小时`, label: '全期累计 AI 工时', right: `折合 ${k.one(m.workdays)} 工作日`});
+      linerRows.push({
+        left: `${k.comma(m.done > 0 ? m.done : m.created)} 轮`,
+        label: m.done > 0 ? '累计完成任务' : '本期新开任务',
+        right: m.done > 0 && k.has(view, 'pass_rate') && m.pass_rate != null ? `完成占比 ${k.pct(m.pass_rate)}` : `推进中`,
+      });
+    }
+    if (sleep) {
+      linerRows.push({left: `${k.one(sleep.ai_hours)} 小时`, label: `睡后录制（${sleep.from}–${sleep.to}）`, right: sleep.done > 0 ? `做完 ${k.comma(sleep.done)} 轮` : `离席 ${k.one(sleep.away_hours)} h`});
+    } else if (hasRhythm) {
+      linerRows.push({left: `${k.one(m.weekday_avg)} h`, label: '近 30 天工作日日均', right: `周末日均 ${k.one(m.weekend_avg)} h`});
+    } else if (deleg) {
+      linerRows.push({left: k.pct(deleg.lead_share), label: '负责人派活工时占比', right: `${deleg.leads} 位负责人`});
+    } else {
+      linerRows.push({left: `${k.one(pk.hours)} 小时`, label: isDaily ? `最忙钟点 ${pk.spanLabel}` : `最忙一天 ${pk.label}`, right: isDaily ? '单小时峰值' : pk.sub});
+    }
+    if (lastWord) {
+      linerRows.push({left: lastWord, label: '最晚收工时刻', right: '发出睡前最后一句'});
+    } else if (k.has(view, 'peak')) {
+      linerRows.push({left: `${m.peak} 个 AI`, label: '最多同时运行', right: m.peak_at || '并行峰值'});
+    } else if (hasNight && m.done > 0) {
+      linerRows.push({left: `${k.comma(m.done)} 轮`, label: '累计做完轮次', right: `停住 ${k.comma(m.stopped)} 轮`});
+    } else {
+      linerRows.push({left: `${m.active_days} / ${m.days} 天`, label: '活跃天数记录', right: `折合 ${k.one(m.workdays)} 工作日`});
+    }
+
+    linerRows.slice(0, 4).forEach((row, idx) => {
+      const ry = 564 + idx * 41;
+      if (idx > 0) out.push(`<line x1="${jl}" y1="${ry - 26}" x2="${jr}" y2="${ry - 26}" stroke="${c.rule}" stroke-width="1"/>`);
       out.push(
-        k.text(`${prefixes[idx]} · ${item.label}`, lx + 22, ry, {size: 14.5, weight: 700, fill: c.muted, width: 215}),
-        k.text(item.value, rx - 22, ry, {size: 22, weight: 700, fill: c.ink, anchor: 'end', width: 250, num: true}),
-        k.text(item.sub, rx - 22, ry + 21, {size: 13, fill: c.muted, anchor: 'end', width: 250}),
+        k.text(row.left, jl, ry, {size: 17, weight: 800, fill: idx === 0 && hasNight ? c.band : c.ink, width: 108, num: true}),
+        k.text(row.label, jl + 116, ry, {size: 14.5, weight: 700, fill: c.ink, width: 192}),
+        k.text(row.right, jr, ry, {size: 13.5, weight: 600, fill: c.muted, anchor: 'end', width: 132}),
       );
     });
 
-    // 页脚录制人
+    // 内页底脚录制人（匿名时绝不印人名）
+    const footY = jy + jh - 24;
     out.push(
-      k.seal(view.owner, lx, 744, 34, c.ink),
-      k.text(view.owner.name ? `录制人 · ${view.owner.name}` : 'Covey 个人磁带', lx + 44, 768, {size: 20, weight: 700, fill: c.ink, width: 260}),
-      k.text(cutTxt || `COVEY TAPE · ${view.date_key.slice(0, 4)}`, rx, 768, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end', width: 220, mono: !cutTxt}),
+      `<line x1="${jl}" y1="${footY - 36}" x2="${jr}" y2="${footY - 36}" stroke="${c.ink}" stroke-width="1.5"/>`,
+      k.seal(view.owner, jl, footY - 26, 30, c.ink),
+      k.text(!hidden && view.owner.name ? `录制人 · ${view.owner.name}` : 'Covey 个人磁带', jl + 38, footY - 6, {size: 17, weight: 800, fill: c.ink, width: 225}),
+      k.text(cutTxt || `COVEY ${tapeCode} · ${view.date_key}`, jr, footY - 6, {size: 13, weight: 700, fill: c.muted, anchor: 'end', width: 175, mono: !cutTxt}),
       '</svg>',
     );
     return out.join('');

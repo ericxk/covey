@@ -1,115 +1,197 @@
-// m12 拍立得天光相纸：经典白边/炭边拍立得 + 24 小时昼夜天空色带与实测白柱（截止时间永不丢失）。
+// m12 拍立得天光相纸：实体厚底相纸 + 斜贴和纸胶带 + 单幅真实 24 小时逐时天际线（周报定格峰值日轮廓）+ 固定截止时间（移除连跑）。
 (function (root) {
   'use strict';
   const PALETTES = [
-    {name: '白边天光', backdrop: '#DEDAD2', shadow: '#BFB9AE', paper: '#FFFFFF', ink: '#1E2A3A', muted: '#4F5864', band: '#1E2A3A', band_ink: '#FFFDF8', tagBg: '#F4EFE6', tagFg: '#8A401D', rule: '#E8E4DC'},
-    {name: '炭边暮色', backdrop: '#D4D1CA', shadow: '#B2AEA5', paper: '#1D2026', ink: '#F5F2EB', muted: '#A9B0BA', band: '#F5F2EB', band_ink: '#1D2026', tagBg: '#2B303A', tagFg: '#F3B467', rule: '#343A46'},
-  ];
-  const SKY = [
-    '#1E2A3A', '#1E2A3A', '#223144', '#283B52', '#354E6B', '#626E8A',
-    '#C7836B', '#EB9858', '#F4B85B', '#F2CE6E', '#87B6C9', '#69A1BC',
-    '#5D98B6', '#6EA7BE', '#8CBAD0', '#D9A978', '#E38B5A', '#C26952',
-    '#6B5B73', '#3E4A63', '#29384D', '#223042', '#1E2A3A', '#1E2A3A',
+    {name: '白边天光', backdrop: '#DCD6CB', shadow: '#B5AEA1', paper: '#FFFFFF', ink: '#1D2838', muted: '#505966', band: '#1D2838', band_ink: '#FFFDF8', accent: '#C84B2A', sky: '#1A2738', skyMid: '#263950', horizon: '#3B526E', skyline: '#F6F1E6', peakGlow: '#F0934E', tape: '#E6D6B0', rule: '#E4DFD4'},
+    {name: '炭边暮色', backdrop: '#D2CEC7', shadow: '#ABA69D', paper: '#1D2026', ink: '#F5F2EB', muted: '#A9B0BA', band: '#F5F2EB', band_ink: '#1D2026', accent: '#F0934E', sky: '#111824', skyMid: '#1C293B', horizon: '#2E435E', skyline: '#F3ECE0', peakGlow: '#F0934E', tape: '#D9C9A3', rule: '#343A46'},
   ];
 
   function render(view, opts) {
     const k = opts.kit, c = opts.palette, W = opts.width, H = opts.height, m = view.metrics;
-    const fx = 40, fy = 28, fw = 520, fh = 764;
-    const px = fx + 26, py = fy + 26, ps = 468;
     const isDaily = view.period === 'daily';
-    const cards = k.cards(view).slice(0, 3);
+    const hidden = k.isHidden(view);
+    const cut = k.cutoffHour(view).decimal;
     const cutTxt = k.cutoffText(view);
-    const out = [
-      `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" data-motif="m12">`,
-      `<defs><clipPath id="m12-photo"><rect x="${px}" y="${py}" width="${ps}" height="${ps}"/></clipPath>${k.hatchDef('m12-hatch', '#FFFDF8', 0.55, 7)}</defs>`,
-      `<rect width="${W}" height="${H}" fill="${c.backdrop}"/>`,
-      `<rect x="${fx + 6}" y="${fy + 10}" width="${fw}" height="${fh}" fill="${c.shadow}" fill-opacity="0.5"/>`,
-      `<rect x="${fx}" y="${fy}" width="${fw}" height="${fh}" fill="${c.paper}"/>`,
-    ];
 
-    // 方形相纸天光色带
-    out.push(`<g clip-path="url(#m12-photo)">`);
-    const rw = ps / 24;
-    for (let i = 0; i < 24; i += 1) {
-      out.push(`<rect x="${(px + i * rw).toFixed(2)}" y="${py}" width="${(rw + 0.8).toFixed(2)}" height="${ps}" fill="${SKY[i]}"/>`);
-    }
-    // 顶部暗底遮罩带保证白字高对比清晰
-    out.push(`<rect x="${px}" y="${py}" width="${ps}" height="216" fill="#141E2C" fill-opacity="0.48"/>`);
-    out.push(`<rect x="${px}" y="${py + ps - 36}" width="${ps}" height="36" fill="#141E2C" fill-opacity="0.48"/>`);
+    // 决定唯一一幅真实 24 小时逐时轮廓：日报用当日 hourly；周报提取最忙日的 24 小时 matrix 行并注明日期
+    let profile = new Array(24).fill(0);
+    let profileDate = String(view.until || '');
+    let profileHours = Number(m.hours || 0);
+    let profileTitle = '';
+    let profilePartial = Boolean(view.partial);
 
-    // 底部白色出活柱（未到来/未完结斜纹区分，零值不画假柱）
     if (isDaily) {
-      const hourly = view.series.hourly || [];
-      const top = Math.max(...hourly, 0.001);
-      const cut = k.cutoffHour(view).decimal;
-      hourly.forEach((v, i) => {
-        const bx = px + i * rw + 3;
-        const bw = rw - 6;
-        const future = Boolean(view.partial && i >= Math.ceil(cut) && cut < 24);
-        if (future) {
-          out.push(`<rect x="${bx.toFixed(1)}" y="${(py + ps - 54).toFixed(1)}" width="${bw.toFixed(1)}" height="18" rx="2" fill="url(#m12-hatch)" stroke="#FFFDF8" stroke-opacity="0.55" stroke-width="1"/>`);
-        } else if (v > 0) {
-          const bh = Math.max(8, (v / top) * 164);
-          out.push(`<rect x="${bx.toFixed(1)}" y="${(py + ps - bh - 36).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="#FFFDF8" fill-opacity="0.93"/>`);
-        }
-      });
-      [[0, 'start', '00:00'], [6, 'middle', '06:00'], [12, 'middle', '12:00'], [18, 'middle', '18:00'], [23, 'end', '24:00']].forEach(([hr, anc, lbl]) => {
-        const tx = anc === 'start' ? px + 14 : anc === 'end' ? px + ps - 14 : px + (hr + 0.5) * rw;
-        out.push(k.text(lbl, tx.toFixed(1), py + ps - 12, {size: 12.5, weight: 700, fill: '#FFFDF8', anchor: anc, mono: true}));
-      });
+      profile = Array.isArray(view.series.hourly) && view.series.hourly.length === 24
+        ? view.series.hourly.map(v => Number(v || 0))
+        : new Array(24).fill(0);
+      profileTitle = `当日逐时天际线 · ${profileDate.replace(/-/g, '.')}`;
     } else {
       const days = view.series.days || [];
-      const top = Math.max(...days.map(d => d.hours), 0.001);
-      const step = (ps - 36) / Math.max(1, days.length), bw = Math.min(44, step * 0.62);
-      days.forEach((d, i) => {
-        const bx = px + 18 + i * step + (step - bw) / 2;
-        const isLastPartial = Boolean(view.partial && i === days.length - 1);
-        if (d.hours > 0) {
-          const bh = Math.max(12, (d.hours / top) * 164);
-          if (isLastPartial) {
-            out.push(`<rect x="${bx.toFixed(1)}" y="${(py + ps - bh - 36).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="url(#m12-hatch)" stroke="#FFFDF8" stroke-width="2" stroke-dasharray="4 3"/>`);
-          } else {
-            out.push(`<rect x="${bx.toFixed(1)}" y="${(py + ps - bh - 36).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="#FFFDF8" fill-opacity="0.93"/>`);
-          }
-        }
-        const wkLbl = isLastPartial ? `${d.weekday}*` : d.weekday;
-        out.push(k.text(wkLbl, (bx + bw / 2).toFixed(1), py + ps - 12, {size: 13, weight: 700, fill: '#FFFDF8', anchor: 'middle'}));
-      });
+      const mat = view.series.matrix || [];
+      let pkDayIdx = 0;
+      days.forEach((d, i) => { if (Number(d.hours || 0) > Number((days[pkDayIdx] && days[pkDayIdx].hours) || -1)) pkDayIdx = i; });
+      const pkDay = days[pkDayIdx] || {date: view.until, weekday: '最忙日', hours: m.hours};
+      const row = Array.isArray(mat[pkDayIdx]) && mat[pkDayIdx].length === 24 ? mat[pkDayIdx] : null;
+      profile = row ? row.map(v => Number(v || 0)) : (Array.isArray(view.series.hourly) && view.series.hourly.length === 24 ? view.series.hourly.map(v => Number(v || 0)) : new Array(24).fill(0));
+      profileDate = String(pkDay.date || view.until || '');
+      profileHours = Number(pkDay.hours || 0);
+      profilePartial = Boolean(view.partial && pkDayIdx === days.length - 1);
+      profileTitle = `定格最忙日 · ${pkDay.weekday} ${k.shortDate(profileDate)}`;
     }
 
-    // 照片内左上周期卡与右上固定截止时间（永不被连跑标签挤掉）
+    let pkHr = 0;
+    profile.forEach((v, i) => { if (v > profile[pkHr]) pkHr = i; });
+    const pkVal = Number(profile[pkHr] || 0);
+    const maxV = Math.max(...profile, 0.001);
+    const cap = k.niceCeil(maxV, 1);
+    const pkSpan = `${k.pad2(pkHr)}–${k.pad2(pkHr + 1)} 点`;
+
+    // v2.2 看点（纪录 / 最晚收工 / 活跃话题，缺失优雅退回 v2.1；绝不印连跑）
+    const recs = k.has(view, 'records') && Array.isArray(m.records) && m.records.length ? m.records : null;
+    const lastWord = k.has(view, 'last_word_at') && typeof m.last_word_at === 'string' && m.last_word_at.trim() ? m.last_word_at.trim() : '';
+    const topicsActive = k.has(view, 'topics_active') && Number(m.topics_active || 0) > 0 ? Math.round(Number(m.topics_active)) : 0;
+
+    // 实体拍立得相纸框：窄上左右边 + 经典宽白底边（236px）
+    const fx = 40, fy = 36, fw = 520, fh = 752;
+    const px = fx + 26, py = fy + 26, ps = 468;
+
+    const out = [
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" data-motif="m12">`,
+      `<defs>`,
+      `<clipPath id="m12-photo"><rect x="${px}" y="${py}" width="${ps}" height="${ps}"/></clipPath>`,
+      k.grainDef('m12-grain', c.ink, 0.025),
+      k.hatchDef('m12-hatch', '#FFFDF8', 0.36, 7),
+      `</defs>`,
+      `<rect width="${W}" height="${H}" fill="${c.backdrop}"/>`,
+      // 拍立得实体投影与厚相纸底
+      `<rect x="${fx + 7}" y="${fy + 11}" width="${fw}" height="${fh}" rx="2" fill="${c.shadow}" fill-opacity="0.54"/>`,
+      `<rect x="${fx}" y="${fy}" width="${fw}" height="${fh}" rx="2" fill="${c.paper}"/>`,
+      `<rect x="${fx}" y="${fy}" width="${fw}" height="${fh}" rx="2" fill="url(#m12-grain)"/>`,
+
+      // 照片主体（真实单幅 24 小时逐时天际线，去掉假彩虹竖条）
+      `<g clip-path="url(#m12-photo)">`,
+      `<rect x="${px}" y="${py}" width="${ps}" height="${ps}" fill="${c.sky}"/>`,
+      // 分层夜空静谧水平幕（纯平色块，无渐变标签）
+      `<rect x="${px}" y="${py + 210}" width="${ps}" height="120" fill="${c.skyMid}" fill-opacity="0.72"/>`,
+      `<rect x="${px}" y="${py + 318}" width="${ps}" height="150" fill="${c.horizon}" fill-opacity="0.55"/>`,
+    ];
+
+    // 真实 24 小时天际线轮廓（阶梯城市天际线 + 实测顶轮廓 + 峰时高亮柱 + 未到斜纹）
+    const plotL = px + 18, plotR = px + ps - 18, plotW = plotR - plotL;
+    const baseY = py + ps - 46, maxBarH = 198;
+    const colW = plotW / 24;
+
+    // 水平曝光参考线与量程刻度（量程标自动躲到峰值对侧，避免 23 点单峰贴边碰撞）
+    const capOnLeft = pkHr >= 12;
     out.push(
-      k.badge(view.label, px + 18, py + 18, {h: 32, px: 14, size: 14, weight: 700, bg: '#FFFDF8', fg: '#1E2A3A', maxW: 265, num: true}).svg,
-      cutTxt ? k.badge(cutTxt, px + ps - 18, py + 18, {h: 32, px: 12, size: 13, weight: 700, bg: '#141E2C', fg: '#FFFDF8', stroke: '#FFFDF8', strokeWidth: 1, align: 'right', maxW: 155, num: true}).svg : '',
-      k.numUnit(k.one(m.hours), '小时', px + 20, py + 146, {
-        size: 80, unitSize: 28, weight: 800, unitWeight: 700, fill: '#FFFDF8', width: 428, track: -2, dx: 10,
-      }),
-      k.text(`折合 ${k.one(m.workdays)} 个工作日`, px + 22, py + 186, {size: 20, weight: 700, fill: '#FFFDF8', width: 424}),
-      '</g>',
+      `<line x1="${plotL}" y1="${baseY}" x2="${plotR}" y2="${baseY}" stroke="#FFFDF8" stroke-opacity="0.48" stroke-width="1.4"/>`,
+      `<line x1="${plotL}" y1="${(baseY - maxBarH * 0.5).toFixed(1)}" x2="${plotR}" y2="${(baseY - maxBarH * 0.5).toFixed(1)}" stroke="#FFFDF8" stroke-opacity="0.16" stroke-width="1" stroke-dasharray="3 4"/>`,
+      `<line x1="${plotL}" y1="${(baseY - maxBarH).toFixed(1)}" x2="${plotR}" y2="${(baseY - maxBarH).toFixed(1)}" stroke="#FFFDF8" stroke-opacity="0.16" stroke-width="1" stroke-dasharray="3 4"/>`,
+      k.text(`${k.one(cap)} h`, capOnLeft ? plotL : plotR, (baseY - maxBarH - 6).toFixed(1), {size: 11.5, weight: 700, fill: '#D5DFEC', anchor: capOnLeft ? 'start' : 'end', mono: true}),
     );
 
-    // 拍立得底部白边 / 炭边留白区：截止时间固定落位，连跑退为辅助
-    const cy = py + ps + 20;
-    out.push(k.seal(view.owner, px, cy, 34, c.ink));
-    out.push(k.text(view.owner.name || 'Covey 相纸', px + 44, cy + 25, {size: 23, weight: 700, fill: c.ink, family: k.SERIF, width: 195}));
-    const tagTxt = cutTxt || (k.has(view, 'streak') ? `连跑第 ${m.streak} 天` : `共 ${m.days} 天`);
-    out.push(k.badge(tagTxt, px + ps, cy + 3, {h: 28, px: 12, size: 13, weight: 700, bg: c.tagBg, fg: c.tagFg, align: 'right', maxW: 210}).svg);
-
-    out.push(
-      k.text(k.headline(view), px, cy + 76, {size: 21, weight: 700, fill: c.ink, family: k.SERIF, width: ps}),
-      k.lines(k.subline(view), px, cy + 104, 21, {size: 14.5, fill: c.muted, width: ps, maxLines: 1}),
-      `<line x1="${px}" y1="${cy + 126}" x2="${px + ps}" y2="${cy + 126}" stroke="${c.rule}" stroke-width="1.5"/>`,
-    );
-
-    const colW = ps / Math.max(1, cards.length);
-    cards.forEach((item, idx) => {
-      const sx = px + idx * colW;
+    // 若该天未过完，把未到小时区间铺上斜纹暗幕
+    if (profilePartial && cut < 24) {
+      const cutIdx = Math.min(24, Math.ceil(cut));
+      const cutX = plotL + cutIdx * colW;
       out.push(
-        k.text(item.label, sx, cy + 154, {size: 13.5, fill: c.muted, width: colW - 8}),
-        k.text(item.value, sx, cy + 184, {size: 19.5, weight: 700, fill: c.ink, width: colW - 8, num: true}),
+        `<rect x="${cutX.toFixed(1)}" y="${baseY - maxBarH}" width="${Math.max(4, plotR - cutX).toFixed(1)}" height="${maxBarH}" fill="url(#m12-hatch)"/>`,
+        `<line x1="${cutX.toFixed(1)}" y1="${baseY - maxBarH}" x2="${cutX.toFixed(1)}" y2="${baseY}" stroke="#FFFDF8" stroke-opacity="0.65" stroke-width="1.2" stroke-dasharray="4 3"/>`,
       );
+    }
+
+    // 拼接无缝 24 小时剪影多边形（真实天际线轮廓，零值贴基线绝不画假高柱）
+    const polyPts = [`${plotL.toFixed(1)},${baseY}`];
+    let peakCx = plotL + (pkHr + 0.5) * colW;
+    let peakTopY = baseY;
+    profile.forEach((v, hr) => {
+      const future = Boolean(profilePartial && hr >= Math.ceil(cut) && cut < 24);
+      const x0 = plotL + hr * colW;
+      const x1 = x0 + colW;
+      const bh = !future && v > 0 ? Math.max(4, (v / cap) * maxBarH) : 0;
+      const yTop = baseY - bh;
+      polyPts.push(`${x0.toFixed(1)},${yTop.toFixed(1)}`, `${x1.toFixed(1)},${yTop.toFixed(1)}`);
+      if (hr === pkHr && bh > 0) {
+        peakCx = x0 + colW / 2;
+        peakTopY = yTop;
+      }
     });
-    out.push('</svg>');
+    polyPts.push(`${plotR.toFixed(1)},${baseY}`);
+    out.push(`<polygon points="${polyPts.join(' ')}" fill="${c.skyline}" fill-opacity="0.92"/>`);
+
+    // 峰值单小时亮橙柱与灯塔圆点标记（文字严格收在灯塔圆点上方 22px，零擦碰）
+    if (pkVal > 0) {
+      const px0 = plotL + pkHr * colW;
+      const pbh = Math.max(6, (pkVal / cap) * maxBarH);
+      const lblAnc = pkHr >= 18 ? 'end' : (pkHr <= 5 ? 'start' : 'middle');
+      const lblX = lblAnc === 'end' ? plotR : (lblAnc === 'start' ? plotL : peakCx);
+      out.push(
+        `<rect x="${px0.toFixed(1)}" y="${(baseY - pbh).toFixed(1)}" width="${colW.toFixed(1)}" height="${pbh.toFixed(1)}" fill="${c.peakGlow}"/>`,
+        `<circle cx="${peakCx.toFixed(1)}" cy="${(peakTopY - 8).toFixed(1)}" r="4.5" fill="${c.peakGlow}" stroke="#FFFDF8" stroke-width="1.8"/>`,
+        k.text(`${pkSpan} · ${k.one(pkVal)} h`, lblX.toFixed(1), Math.max(py + 194, peakTopY - 22).toFixed(1), {size: 13, weight: 800, fill: '#FFFDF8', anchor: lblAnc, num: true, halo: c.sky, haloWidth: 3.5}),
+      );
+    }
+
+    // 底部 00 / 06 / 12 / 18 / 24 曝光标尺
+    [[0, 'start', '00:00'], [6, 'middle', '06:00'], [12, 'middle', '12:00'], [18, 'middle', '18:00'], [24, 'end', '24:00']].forEach(([hr, anc, lbl]) => {
+      const tx = plotL + hr * colW;
+      out.push(k.text(lbl, tx.toFixed(1), py + ps - 16, {size: 12.5, weight: 700, fill: '#E8EDF5', anchor: anc, mono: true}));
+    });
+
+    // 照片内顶部数字与取景标注
+    out.push(
+      k.text(profileTitle, px + 20, py + 34, {size: 14.5, weight: 700, fill: '#D5DFEC', width: 300}),
+      k.text(isDaily ? '24 H SKYLINE' : 'PEAK DAY 24 H', px + ps - 20, py + 34, {size: 12.5, weight: 700, fill: c.peakGlow, anchor: 'end', mono: true}),
+      k.numUnit(k.one(profileHours), '小时', px + 18, py + 122, {
+        size: 76, unitSize: 26, weight: 900, unitWeight: 700, fill: '#FFFDF8', width: 432, track: -2.5, dx: 9,
+      }),
+      k.text(
+        isDaily
+          ? `${m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`} · 折合 ${k.one(m.workdays)} 个工作日`
+          : `全期近 ${m.days} 天累计 ${k.one(m.hours)} 小时 · ${m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`}`,
+        px + 20, py + 158,
+        {size: 15.5, weight: 700, fill: '#E4EAF2', width: 428},
+      ),
+      `</g>`,
+      // 相纸内凹相框边线
+      `<rect x="${px}" y="${py}" width="${ps}" height="${ps}" fill="none" stroke="${c.ink}" stroke-opacity="0.22" stroke-width="1.5"/>`,
+
+      // 右上角微斜半透明和纸胶带（真实贴纸感，绝不压照片文字）
+      `<g transform="translate(${fx + fw - 44},${fy + 10}) rotate(28)">`,
+      `<rect x="-56" y="-14" width="112" height="28" fill="${c.tape}" fill-opacity="0.72" stroke="${c.shadow}" stroke-opacity="0.28" stroke-width="0.8"/>`,
+      `</g>`,
+    );
+
+    // 拍立得厚白底留白区（固定落位拍摄日期、峰时、截止时间，彻底移除连跑）
+    const cy = py + ps + 22;
+    let momentLine = '';
+    if (recs) {
+      momentLine = `刷新个人纪录 · 最忙在 ${pkSpan}（${k.one(pkVal)} 小时）`;
+    } else if (lastWord) {
+      momentLine = `最晚收工 ${lastWord} · 全天峰时 ${pkSpan}`;
+    } else if (topicsActive > 0) {
+      momentLine = `活跃 ${k.comma(topicsActive)} 个话题 · 峰时 ${pkSpan}`;
+    } else {
+      momentLine = k.headline(view);
+    }
+
+    const shootDate = isDaily
+      ? `拍摄 ${String(view.until || '').replace(/-/g, '.')}`
+      : `周期 ${k.shortDate(view.since)}–${k.shortDate(view.until)}`;
+    const fixedCutoff = cutTxt || '全期收版';
+
+    out.push(
+      k.seal(view.owner, px, cy + 4, 34, c.ink),
+      k.text(!hidden && view.owner.name ? view.owner.name : 'Covey 即时成像', px + 44, cy + 28, {size: 22, weight: 800, fill: c.ink, family: k.SERIF, width: 220}),
+      k.badge(fixedCutoff, px + ps, cy + 6, {h: 28, px: 12, size: 13.5, weight: 800, bg: c.band, fg: c.band_ink, align: 'right', maxW: 175, num: true}).svg,
+      k.text(momentLine, px, cy + 78, {size: 20.5, weight: 700, fill: c.ink, family: k.SERIF, width: ps}),
+      `<line x1="${px}" y1="${cy + 102}" x2="${px + ps}" y2="${cy + 102}" stroke="${c.rule}" stroke-width="1.5"/>`,
+      k.text(shootDate, px, cy + 134, {size: 14.5, weight: 700, fill: c.muted, mono: true, width: 215}),
+      k.text(`峰时 ${pkSpan} · ${k.one(pkVal)} 小时`, px + ps, cy + 134, {size: 14.5, weight: 800, fill: c.accent, anchor: 'end', width: 235, num: true}),
+      k.text(isDaily ? 'COVEY INSTANT · 24 H' : `COVEY INSTANT · ${m.days} D`, px, cy + 168, {size: 12.5, weight: 700, fill: c.muted, mono: true, width: 230}),
+      k.text(fixedCutoff, px + ps, cy + 168, {size: 13, weight: 700, fill: c.muted, anchor: 'end', width: 210}),
+      '</svg>',
+    );
     return out.join('');
   }
 

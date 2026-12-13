@@ -1,119 +1,203 @@
-// m08 邮票收藏卡：真实四周齿孔邮票 + 倾斜圆形邮政日戳 + 圆角几何柱（日戳与太阳均避让峰柱）。
+// m08 首日封与封角连票：实体纪念信封 + 右上角双联齿孔邮票（邮资位写峰值）+ 跨票齿日戳只压空白 + 单色语义工时柱。
 (function (root) {
   'use strict';
   const PALETTES = [
-    {name: '灰绿藏青', backdrop: '#D6DDD2', shadow: '#B7C2B1', paper: '#FFFDF7', ink: '#23395B', muted: '#4C5C6E', band: '#23395B', band_ink: '#FFFDF7', accent: '#B53B2B', artBg: '#F4EFE4', bar2: '#3B6978', bar3: '#738C8B', sun: '#E8A838', rule: '#D3CEC0'},
-    {name: '暖灰绛红', backdrop: '#DDD6CE', shadow: '#C0B6AB', paper: '#FFFDF8', ink: '#3A1F24', muted: '#614B4F', band: '#3A1F24', band_ink: '#FFFDF8', accent: '#9E2B25', artBg: '#F4ECE2', bar2: '#7A4248', bar3: '#9C7A7D', sun: '#DDA242', rule: '#D9CFC4'},
+    {name: '灰绿藏青', backdrop: '#CFD7CC', shadow: '#AAB5A6', paper: '#FCF9F1', flap: '#F2ECE0', ink: '#1F3556', muted: '#4A5B6E', band: '#1F3556', band_ink: '#FCF9F1', accent: '#B63827', stampBg: '#F4EFE4', rule: '#CFC8B8'},
+    {name: '暖灰绛红', backdrop: '#D7CFC6', shadow: '#B5ABA0', paper: '#FDFBF6', flap: '#F3ECE2', ink: '#381D23', muted: '#5F4B4F', band: '#381D23', band_ink: '#FDFBF6', accent: '#A62D24', stampBg: '#F5EDE4', rule: '#D5CBBF'},
   ];
+
+  // 实体邮票外圈与中缝圆齿孔
+  function pairPerfs(x, y, w, h, midX, bg) {
+    const out = [];
+    const step = 14;
+    for (let px = x + 10; px <= x + w - 8; px += step) {
+      out.push(`<circle cx="${px}" cy="${y}" r="4.2" fill="${bg}"/>`);
+      out.push(`<circle cx="${px}" cy="${y + h}" r="4.2" fill="${bg}"/>`);
+    }
+    for (let py = y + 10; py <= y + h - 8; py += step) {
+      out.push(`<circle cx="${x}" cy="${py}" r="4.2" fill="${bg}"/>`);
+      out.push(`<circle cx="${x + w}" cy="${py}" r="4.2" fill="${bg}"/>`);
+      out.push(`<circle cx="${midX}" cy="${py}" r="3.4" fill="${bg}"/>`);
+    }
+    return out.join('');
+  }
 
   function render(view, opts) {
     const k = opts.kit, c = opts.palette, W = opts.width, H = opts.height, m = view.metrics;
-    const sx = 42, sy = 40, sw = 516, sh = 740;
-    const ix = sx + 34, iy = sy + 32, iw = sw - 68, ih = sh - 64;
     const isDaily = view.period === 'daily';
+    const hidden = k.isHidden(view);
     const items = k.buckets(view, 8);
     const maxV = Math.max(...items.map(x => x.value), 0.001);
+    const cap = k.niceCeil(maxV, 1);
     const pk = items.reduce((best, cur, i) => (cur.value > items[best].value ? i : best), 0);
-    const cards = k.cards(view).slice(0, 3);
+    const pkItem = items[pk] || {label: '当日', spanLabel: '00–03 点', date: '', value: 0};
     const cutTxt = k.cutoffText(view);
-    const holes = [];
-    for (let x = 18; x < sw; x += 24) {
-      holes.push(`<circle cx="${sx + x}" cy="${sy}" r="7" fill="${c.backdrop}"/>`);
-      holes.push(`<circle cx="${sx + x}" cy="${sy + sh}" r="7" fill="${c.backdrop}"/>`);
-    }
-    for (let y = 18; y < sh; y += 24) {
-      holes.push(`<circle cx="${sx}" cy="${sy + y}" r="7" fill="${c.backdrop}"/>`);
-      holes.push(`<circle cx="${sx + sw}" cy="${sy + y}" r="7" fill="${c.backdrop}"/>`);
-    }
+
+    // v2.2 新看点（纪录 / 周对比 / 活跃话题 / 负责人派活，缺失退回 v2.1）
+    const recs = k.has(view, 'records') && Array.isArray(m.records) && m.records.length ? m.records : null;
+    const wowH = k.has(view, 'wow') && m.wow && m.wow.hours && m.wow.hours.change != null ? m.wow.hours : null;
+    const topicsActive = k.has(view, 'topics_active') && Number(m.topics_active || 0) > 0 ? Math.round(Number(m.topics_active)) : 0;
+
+    // 信封主体几何
+    const ex = 26, ey = 30, ew = 548, eh = 760;
+    const lx = ex + 32, rx = ex + ew - 32, span = rx - lx;
+    // 右上角双联邮票几何（左副票 + 右主票）
+    const stX = 296, stY = 58, stW = 248, stH = 172, stMid = stX + 116;
 
     const out = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" data-motif="m08">`,
-      `<defs>${k.hatchDef('m08-hatch', c.ink, 0.48, 7)}</defs>`,
+      `<defs>${k.grainDef('m08-grain', c.ink, 0.028)}${k.hatchDef('m08-hatch', c.ink, 0.44, 6)}</defs>`,
       `<rect width="${W}" height="${H}" fill="${c.backdrop}"/>`,
-      `<rect x="${sx + 6}" y="${sy + 8}" width="${sw}" height="${sh}" fill="${c.shadow}" fill-opacity="0.5"/>`,
-      `<rect x="${sx}" y="${sy}" width="${sw}" height="${sh}" fill="${c.paper}"/>`,
-      holes.join(''),
-      `<rect x="${ix}" y="${iy}" width="${iw}" height="${ih}" fill="none" stroke="${c.ink}" stroke-width="2"/>`,
+      // 信封实体投影与纸身
+      `<rect x="${ex + 6}" y="${ey + 9}" width="${ew}" height="${eh}" rx="4" fill="${c.shadow}" fill-opacity="0.52"/>`,
+      `<rect x="${ex}" y="${ey}" width="${ew}" height="${eh}" rx="4" fill="${c.paper}" stroke="${c.rule}" stroke-width="1.2"/>`,
+      `<rect x="${ex}" y="${ey}" width="${ew}" height="${eh}" rx="4" fill="url(#m08-grain)"/>`,
+      // 信封顶底航空首日封斜纹细边条（仅 6px，点出信封轮廓）
     ];
+    for (let ax = ex + 8; ax < ex + ew - 16; ax += 28) {
+      out.push(
+        `<polygon points="${ax},${ey} ${ax + 12},${ey} ${ax + 7},${ey + 7} ${ax - 5},${ey + 7}" fill="${c.accent}" fill-opacity="0.82"/>`,
+        `<polygon points="${ax + 14},${ey} ${ax + 24},${ey} ${ax + 19},${ey + 7} ${ax + 9},${ey + 7}" fill="${c.ink}" fill-opacity="0.82"/>`,
+        `<polygon points="${ax},${ey + eh - 7} ${ax + 12},${ey + eh - 7} ${ax + 7},${ey + eh} ${ax - 5},${ey + eh}" fill="${c.accent}" fill-opacity="0.82"/>`,
+        `<polygon points="${ax + 14},${ey + eh - 7} ${ax + 24},${ey + eh - 7} ${ax + 19},${ey + eh} ${ax + 9},${ey + eh}" fill="${c.ink}" fill-opacity="0.82"/>`,
+      );
+    }
 
-    const lx = ix + 22, rx = ix + iw - 22, span = rx - lx;
-    // 顶部周期票签 + 真名 + 面值
-    out.push(k.badge(view.label, lx, iy + 20, {h: 28, px: 12, size: 13.5, weight: 700, bg: c.band, fg: c.band_ink, maxW: 215, num: true}).svg);
+    // 1) 左上信封首日封抬头（避开邮戳与连票）
     out.push(
-      k.seal(view.owner, lx, iy + 56, 30, c.ink),
-      k.text(view.owner.name || '纪念发行', lx + 38, iy + 78, {size: 22, weight: 700, fill: c.ink, family: k.SERIF, width: 175}),
-      k.numUnit(k.one(m.hours), '小时', rx, iy + 60, {
-        size: 38, unitSize: 18, weight: 800, unitWeight: 700, fill: c.accent, anchor: 'end', width: 195, track: -1.5, dx: 6,
+      k.text('COVEY 首日封', lx, ey + 58, {size: 24, weight: 800, fill: c.ink, family: k.SERIF, track: 1.5, width: 220}),
+      k.text('FIRST DAY COVER', lx, ey + 78, {size: 11.5, weight: 700, fill: c.muted, mono: true, track: 1.2}),
+      k.badge(view.label, lx, ey + 92, {h: 28, px: 11, size: 13, weight: 700, bg: c.band, fg: c.band_ink, maxW: 222, num: true}).svg,
+    );
+
+    // 2) 右上角双联齿孔邮票（主票邮资位写峰值，副票记活跃天数/最忙钟点）
+    out.push(
+      `<rect x="${stX + 3}" y="${stY + 4}" width="${stW}" height="${stH}" fill="${c.shadow}" fill-opacity="0.35"/>`,
+      `<rect x="${stX}" y="${stY}" width="${stW}" height="${stH}" fill="${c.stampBg}"/>`,
+      pairPerfs(stX, stY, stW, stH, stMid, c.paper),
+      // 左副票内框
+      `<rect x="${stX + 11}" y="${stY + 12}" width="${stMid - stX - 20}" height="${stH - 24}" fill="${c.paper}" stroke="${c.ink}" stroke-width="1.5"/>`,
+      // 右主票内框（邮资位写峰值）
+      `<rect x="${stMid + 9}" y="${stY + 12}" width="${stX + stW - stMid - 20}" height="${stH - 24}" fill="${c.band}"/>`,
+      `<rect x="${stMid + 14}" y="${stY + 17}" width="${stX + stW - stMid - 30}" height="${stH - 34}" fill="none" stroke="${c.band_ink}" stroke-opacity="0.45" stroke-width="1"/>`,
+    );
+
+    // 副票内容（顶部留白底部留空给日戳波浪跨齿孔，绝不压字）
+    const subCx = stX + 11 + (stMid - stX - 20) / 2;
+    const hourly = view.series.hourly || [];
+    const hotHr = m.hot_hour != null ? Number(m.hot_hour) : hourly.reduce((b, v, i) => (v > (hourly[b] || -1) ? i : b), 0);
+    const hotVal = Number(hourly[hotHr] || 0);
+    out.push(
+      k.text(recs ? '纪录纪念' : (isDaily ? '最忙单时' : '活跃天数'), subCx.toFixed(1), stY + 38, {size: 12.5, weight: 800, fill: recs ? c.accent : c.muted, anchor: 'middle'}),
+      k.text(
+        isDaily ? `${k.pad2(hotHr)} 点` : `${m.active_days}/${m.days}`,
+        subCx.toFixed(1), stY + 84,
+        {size: 30, weight: 900, fill: c.ink, anchor: 'middle', width: 84, num: true},
+      ),
+      k.text(
+        isDaily ? `${k.one(hotVal)} 小时` : (m.days >= 7 ? '全周打卡' : '天有产出'),
+        subCx.toFixed(1), stY + 114,
+        {size: 13, weight: 700, fill: c.accent, anchor: 'middle', width: 86, num: true},
+      ),
+    );
+
+    // 主票内容（邮资位写峰值数字）
+    const mainCx = stMid + 9 + (stX + stW - stMid - 20) / 2;
+    out.push(
+      k.text('峰值邮资 · PEAK', mainCx.toFixed(1), stY + 38, {size: 11.5, weight: 700, fill: c.band_ink, opacity: 0.82, anchor: 'middle', mono: true}),
+      k.numUnit(k.one(pkItem.value), 'h', mainCx, stY + 98, {
+        size: 38, unitSize: 16, weight: 900, unitWeight: 700, fill: c.band_ink, anchor: 'middle', width: 96, track: -1.5, dx: 4,
       }),
-      k.text(isDaily ? '当日累计干活' : `近 ${m.days} 天累计干活`, rx, iy + 84, {size: 13.5, weight: 700, fill: c.ink, anchor: 'end', width: 185}),
+      `<line x1="${stMid + 24}" y1="${stY + 114}" x2="${stX + stW - 24}" y2="${stY + 114}" stroke="${c.band_ink}" stroke-opacity="0.35" stroke-width="1"/>`,
+      k.text(isDaily ? pkItem.spanLabel : pkItem.label, mainCx.toFixed(1), stY + 135, {size: 13.5, weight: 800, fill: c.band_ink, anchor: 'middle', width: 94}),
+      k.text(isDaily ? k.shortDate(view.until) : pkItem.date, mainCx.toFixed(1), stY + 153, {size: 11.5, weight: 600, fill: c.band_ink, opacity: 0.78, anchor: 'middle', mono: true}),
     );
 
-    // 票面几何画框 + 倾斜邮政日戳（太阳和邮戳均放至峰柱对侧，绝不叠峰值数字）
-    const ax = lx, ay = iy + 106, aw = span, ah = 248;
-    const peakRight = pk >= items.length / 2;
-    const sunX = peakRight ? ax + 148 : ax + aw - 148;
-    const pmx = peakRight ? ax + 62 : ax + aw - 56, pmy = ay + 52;
+    // 3) 跨票齿和信封纸的邮政日戳（只压在信封空白区与副票底部纯白边上，零压字）
+    const pmx = 248, pmy = 224;
+    const pmDate = isDaily ? k.shortDate(view.until) : (pkItem.date || k.shortDate(view.until));
     out.push(
-      `<rect x="${ax}" y="${ay}" width="${aw}" height="${ah}" fill="${c.artBg}" stroke="${c.ink}" stroke-width="1.5"/>`,
-      `<circle cx="${sunX}" cy="${ay + 54}" r="22" fill="${c.sun}" fill-opacity="0.85"/>`,
-      `<line x1="${ax + 16}" y1="${ay + 206}" x2="${ax + aw - 16}" y2="${ay + 206}" stroke="${c.ink}" stroke-width="1.5"/>`,
+      `<g transform="translate(${pmx},${pmy}) rotate(-8)" opacity="0.88">`,
+      `<path d="M 44 -6 Q 56 -11 68 -6 T 92 -6 T 116 -6" fill="none" stroke="${c.accent}" stroke-width="1.3"/>`,
+      `<path d="M 44 2 Q 56 -3 68 2 T 92 2 T 116 2" fill="none" stroke="${c.accent}" stroke-width="1.3"/>`,
+      `<path d="M 44 10 Q 56 5 68 10 T 92 10 T 116 10" fill="none" stroke="${c.accent}" stroke-width="1.3"/>`,
+      `<circle cx="0" cy="0" r="42" fill="none" stroke="${c.accent}" stroke-width="2.2"/>`,
+      `<circle cx="0" cy="0" r="35" fill="none" stroke="${c.accent}" stroke-width="1"/>`,
+      `<line x1="-33" y1="-11" x2="33" y2="-11" stroke="${c.accent}" stroke-width="1"/>`,
+      `<line x1="-33" y1="11" x2="33" y2="11" stroke="${c.accent}" stroke-width="1"/>`,
+      k.text(recs ? '刷新纪录戳' : 'COVEY 邮戳', 0, -18, {size: 10.5, weight: 800, fill: c.accent, anchor: 'middle'}),
+      k.text(pmDate, 0, 5, {size: 13, weight: 800, fill: c.accent, anchor: 'middle', mono: true}),
+      k.text(isDaily ? '24 H 实测' : `${pkItem.label}最忙`, 0, 25, {size: 10.5, weight: 700, fill: c.accent, anchor: 'middle'}),
+      `</g>`,
     );
-    const step = (aw - 36) / Math.max(1, items.length);
-    const bw = Math.min(34, step * 0.62);
+
+    // 4) 信封正中收件与主数区（手写信封横线排版，大气直读）
+    const midTop = 278;
+    out.push(
+      `<line x1="${lx}" y1="${midTop}" x2="${rx}" y2="${midTop}" stroke="${c.ink}" stroke-width="2"/>`,
+      k.seal(view.owner, lx, midTop + 16, 36, c.ink),
+      k.text('收件人', lx + 46, midTop + 26, {size: 12.5, weight: 700, fill: c.muted}),
+      k.text(!hidden && view.owner.name ? view.owner.name : '匿名纪念封', lx + 46, midTop + 52, {size: 23, weight: 800, fill: c.ink, family: k.SERIF, width: 220}),
+      k.text(cutTxt || '已核验收版', rx, midTop + 44, {size: 14, weight: 700, fill: c.muted, anchor: 'end', width: 170}),
+      `<line x1="${lx}" y1="${midTop + 68}" x2="${rx}" y2="${midTop + 68}" stroke="${c.rule}" stroke-width="1.2"/>`,
+      k.text(isDaily ? '当日累计 AI 工时' : `近 ${m.days} 天累计 AI 工时`, lx, midTop + 98, {size: 15, weight: 700, fill: c.muted}),
+      k.numUnit(k.one(m.hours), '小时', lx - 2, midTop + 174, {
+        size: 76, unitSize: 26, weight: 900, unitWeight: 700, fill: c.ink, width: span, track: -2.5, dx: 10,
+      }),
+    );
+
+    // 附邮摘要行（自然接入 v2.2 纪录 / 周对比 / 活跃话题，缺失退回 v2.1）
+    let postNote = '';
+    if (recs) {
+      postNote = `本期刷新 ${recs.length} 项个人纪录 · 累计完成 ${k.comma(m.done)} 轮`;
+    } else if (wowH) {
+      const ch = Number(wowH.change);
+      postNote = `比前 7 天${ch >= 0 ? '多' : '少'}跑 ${k.pct(Math.abs(ch))} · 累计完成 ${k.comma(m.done)} 轮`;
+    } else if (topicsActive > 0) {
+      postNote = `寄出 ${k.comma(topicsActive)} 个活跃话题 · 累计完成 ${k.comma(m.done)} 轮`;
+    } else {
+      postNote = k.headline(view);
+    }
+    out.push(
+      k.text(postNote, lx, midTop + 210, {size: 16.5, weight: 700, fill: c.accent, width: span}),
+      `<line x1="${lx}" y1="${midTop + 228}" x2="${rx}" y2="${midTop + 228}" stroke="${c.ink}" stroke-width="1.6"/>`,
+    );
+
+    // 5) 下半区实测柱图（删掉无义多色柱：仅普通色 c.ink + 峰值色 c.accent + 未完结斜纹）
+    const chTop = 534, baseY = 682, chH = 114;
+    out.push(
+      k.text(isDaily ? '0–24 点每 3 小时投递记录' : `近 ${m.days} 天逐日投递记录`, lx, chTop, {size: 14.5, weight: 800, fill: c.ink, width: 290}),
+      k.text(`峰值 ${isDaily ? pkItem.spanLabel : pkItem.label} ${k.one(pkItem.value)} 小时`, rx, chTop, {size: 13.5, weight: 700, fill: c.accent, anchor: 'end', width: 205, num: true}),
+      `<line x1="${lx}" y1="${baseY}" x2="${rx}" y2="${baseY}" stroke="${c.ink}" stroke-width="1.6"/>`,
+    );
+    const step = span / Math.max(1, items.length);
+    const bw = Math.min(42, step * 0.6);
     items.forEach((it, idx) => {
-      const bx = ax + 18 + idx * step + (step - bw) / 2;
+      const bx = lx + idx * step + (step - bw) / 2;
       const hi = idx === pk && it.value > 0;
       if (it.isFuture) {
-        out.push(`<rect x="${bx.toFixed(1)}" y="${ay + 190}" width="${bw.toFixed(1)}" height="16" rx="4" fill="url(#m08-hatch)" stroke="${c.ink}" stroke-opacity="0.45" stroke-width="1"/>`);
+        out.push(`<rect x="${bx.toFixed(1)}" y="${baseY - 16}" width="${bw.toFixed(1)}" height="16" fill="url(#m08-hatch)" stroke="${c.ink}" stroke-opacity="0.45" stroke-width="1"/>`);
       } else if (it.value > 0) {
-        const bh = Math.max(12, (it.value / maxV) * 122);
-        const by = ay + 206 - bh;
+        const bh = Math.max(10, (it.value / cap) * chH);
+        const by = baseY - bh;
         if (it.isPartial) {
-          out.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="6" fill="url(#m08-hatch)" stroke="${c.ink}" stroke-width="1.8" stroke-dasharray="3 2"/>`);
+          out.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="url(#m08-hatch)" stroke="${c.ink}" stroke-width="1.8" stroke-dasharray="3 2"/>`);
         } else {
-          out.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="6" fill="${hi ? c.accent : c.ink}" fill-opacity="${hi ? 1 : 0.78}"/>`);
+          out.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="${hi ? c.accent : c.ink}" fill-opacity="${hi ? 1 : 0.72}"/>`);
         }
-        if (hi) {
-          out.push(k.text(`${k.one(it.value)} 小时`, (bx + bw / 2).toFixed(1), (by - 9).toFixed(1), {size: 13, weight: 700, fill: c.accent, anchor: 'middle', num: true, halo: c.artBg, haloWidth: 3}));
+        if (hi || it.isPartial) {
+          out.push(k.text(k.one(it.value) + (it.isPartial ? '*' : ''), (bx + bw / 2).toFixed(1), (by - 8).toFixed(1), {size: hi ? 14.5 : 13, weight: 800, fill: hi ? c.accent : c.ink, anchor: 'middle', num: true}));
         }
       }
       const xLbl = isDaily ? it.date : (it.isPartial ? `${it.label}*` : it.label);
-      out.push(k.text(xLbl, (bx + bw / 2).toFixed(1), ay + 230, {size: isDaily ? 11.5 : 13, weight: 700, fill: c.ink, anchor: 'middle', mono: isDaily}));
+      out.push(k.text(xLbl, (bx + bw / 2).toFixed(1), baseY + 22, {size: isDaily ? 12.5 : 14, weight: hi ? 800 : 700, fill: hi ? c.accent : c.ink, anchor: 'middle', mono: isDaily}));
     });
 
-    // 倾斜圆形邮政日戳
-    const pmDate = view.since === view.until ? k.shortDate(view.until) : `${k.shortDate(view.since)}–${k.shortDate(view.until)}`;
-    const pmBot = k.has(view, 'streak') ? `连跑 ${m.streak} 天` : `约 ${k.one(m.workdays)} 天`;
+    // 信封底脚
     out.push(
-      `<g transform="translate(${pmx},${pmy}) rotate(${peakRight ? -11 : 11})" opacity="0.9">`,
-      `<circle cx="0" cy="0" r="41" fill="none" stroke="${c.accent}" stroke-width="2"/>`,
-      `<circle cx="0" cy="0" r="35" fill="none" stroke="${c.accent}" stroke-width="1"/>`,
-      `<line x1="-33" y1="-9" x2="33" y2="-9" stroke="${c.accent}" stroke-width="1"/>`,
-      `<line x1="-33" y1="9" x2="33" y2="9" stroke="${c.accent}" stroke-width="1"/>`,
-      k.text('COVEY 邮戳', 0, -16, {size: 10, weight: 700, fill: c.accent, anchor: 'middle'}),
-      k.text(pmDate, 0, 3.5, {size: 10, weight: 700, fill: c.accent, anchor: 'middle', mono: true}),
-      k.text(pmBot, 0, 22, {size: 10, weight: 700, fill: c.accent, anchor: 'middle'}),
-      '</g>',
-    );
-
-    // 标题、辅证三栏与票底
-    out.push(
-      k.text(k.headline(view), lx, iy + 404, {size: 30, weight: 700, fill: c.ink, family: k.SERIF, width: span}),
-      k.lines(k.subline(view), lx, iy + 438, 23, {size: 15, weight: 500, fill: c.muted, width: span, maxLines: 2}),
-      `<line x1="${lx}" y1="${iy + 522}" x2="${rx}" y2="${iy + 522}" stroke="${c.rule}" stroke-width="1.5"/>`,
-    );
-    const colW = span / Math.max(1, cards.length);
-    cards.forEach((item, idx) => {
-      const gx = lx + idx * colW;
-      out.push(
-        k.text(item.label, gx, iy + 548, {size: 13, fill: c.muted, width: colW - 8}),
-        k.text(item.value, gx, iy + 580, {size: 20, weight: 700, fill: c.ink, width: colW - 8, num: true}),
-      );
-    });
-    out.push(
-      `<line x1="${lx}" y1="${iy + 612}" x2="${rx}" y2="${iy + 612}" stroke="${c.ink}" stroke-width="1.5"/>`,
-      k.text('Covey 纪念邮票', lx, iy + 642, {size: 13, weight: 700, fill: c.muted, width: 175}),
-      k.text(cutTxt || `STAMP ${view.date_key}`, rx, iy + 642, {size: 13, weight: 700, fill: c.muted, anchor: 'end', width: 215, mono: !cutTxt}),
+      `<line x1="${lx}" y1="726" x2="${rx}" y2="726" stroke="${c.rule}" stroke-width="1.2"/>`,
+      k.text(k.has(view, 'pass_rate') && m.pass_rate != null ? `完成 ${k.comma(m.done)} 轮 · 完成占比 ${k.pct(m.pass_rate)}` : `${m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`} · 折合 ${k.one(m.workdays)} 工作日`, lx, 756, {size: 14, weight: 700, fill: c.muted, width: 315, num: true}),
+      k.text(cutTxt || `FDC ${view.date_key}`, rx, 756, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end', width: 165, mono: !cutTxt}),
       '</svg>',
     );
     return out.join('');

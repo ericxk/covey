@@ -441,3 +441,181 @@ test('10 款标杆实物在 motifs.json 中抽签权重适度提升', () => {
   const restAvg = avg(cat.motifs.filter((m) => !topSet.has(m.id)).map((m) => (m.weights.daily + m.weights.weekly_7d) / 2));
   assert.ok(topAvg > restAvg * 1.25, `10 款标杆实物平均权重 (${topAvg.toFixed(2)}) 相对其余母题 (${restAvg.toFixed(2)}) 提升不足`);
 });
+
+const BATCH2_TWELVE = ['m01', 'm04', 'm05', 'm06', 'm07', 'm08', 'm09', 'm10', 'm11', 'm12', 'm13', 'm14'];
+
+function makeBatch2V22View(period = 'weekly_7d', overrides = {}) {
+  const isDaily = period === 'daily';
+  return makeV22View(period, {
+    ...overrides,
+    metrics: {
+      wow: isDaily
+        ? null
+        : {
+            hours: { this: 825.3, last: 641.3, change: 0.287 },
+            created: { this: 4200, last: 3600, change: 0.1667 },
+            inputs: { this: 966, last: 1120, change: -0.1375 },
+          },
+      records: isDaily
+        ? [{ key: 'hours', value: 185.4, previous: 153.2, previous_date: '2026-11-24' }]
+        : [{ key: 'created', value: 4200, previous: 3818, previous_date: '2026-12-06' }],
+      near_records: isDaily
+        ? [{ key: 'peak', value: 19, record: 20, record_date: '2026-12-10' }]
+        : [],
+      ...overrides.metrics,
+    },
+  });
+}
+
+test('第二批前 12 款海报（m01/m04–m14）：v2.2 富数据、v2.1 退回、匿名脱敏与稀疏态全覆盖', () => {
+  const richWeekly = makeBatch2V22View('weekly_7d');
+  const richDaily = makeBatch2V22View('daily', { metrics: { hours: 185.4, workdays: 23.2, done: 869 } });
+  const v21Weekly = makeBaseView('weekly_7d');
+  const v21Daily = makeBaseView('daily');
+  const anonWeekly = buildEffectiveV2View(richWeekly, {
+    draw: { ...richWeekly.draw, motif: 'm01', variant: 1 },
+    hideName: true,
+  });
+  anonWeekly.owner = { ...anonWeekly.owner, name: '模拟隐私名', seed: 'FAKE_PRIVATE_SEED_777', hidden: true };
+
+  const sparseWeekly = makeBaseView('weekly_7d', {
+    root: {
+      label: '近 3 天周报 · 12.11–12.13*',
+      since: '2026-12-11',
+      until: '2026-12-13',
+      partial: true,
+      cutoff: '11:36',
+      hidden: ['night_hours', 'peak', 'pass_rate', 'streak', 'ask_every', 'top_tool'],
+      no_interrupt: true,
+    },
+    metrics: {
+      days: 3,
+      active_days: 2,
+      hours: 12.6,
+      workdays: 1.6,
+      done: 0,
+      created: 8,
+      stopped: 0,
+      settled: 0,
+      pass_rate: null,
+      night_hours: 0,
+      peak: 1,
+      streak: 1,
+      top_tool: null,
+      best_day: { date: '2026-12-11', weekday: '周五', hours: 9.2 },
+    },
+    series: {
+      days: [
+        { date: '2026-12-11', weekday: '周五', hours: 9.2, done: 0, peak: 1, weekend: false },
+        { date: '2026-12-12', weekday: '周六', hours: 0, done: 0, peak: 0, weekend: true },
+        { date: '2026-12-13', weekday: '周日', hours: 3.4, done: 0, peak: 1, weekend: true },
+      ],
+      matrix: [
+        Array.from({ length: 24 }, (_, h) => (h === 14 ? 4.0 : h === 15 ? 5.2 : 0)),
+        new Array(24).fill(0),
+        Array.from({ length: 24 }, (_, h) => (h === 10 ? 3.4 : 0)),
+      ],
+    },
+  });
+
+  const daily23 = makeBaseView('daily', {
+    root: { partial: false, cutoff: '24:00', hidden: ['night_hours', 'peak', 'streak', 'ask_every'], no_interrupt: true },
+    metrics: { hours: 4.8, workdays: 0.6, night_hours: 0, done: 6, created: 6, settled: 6, pass_rate: 1.0, hot_hour: 23 },
+    series: { hourly: Array.from({ length: 24 }, (_, h) => (h === 23 ? 4.8 : 0)) },
+  });
+
+  for (const id of BATCH2_TWELVE) {
+    for (const [tag, base] of [
+      ['richWeekly', richWeekly],
+      ['richDaily', richDaily],
+      ['v21Weekly', v21Weekly],
+      ['v21Daily', v21Daily],
+      ['sparseWeekly', sparseWeekly],
+      ['daily23', daily23],
+    ]) {
+      const svg = renderV2Motif({ ...base, draw: { ...base.draw, motif: id, variant: 0 } });
+      assert.ok(svg.startsWith('<svg') && svg.endsWith('</svg>'), `${tag}/${id} SVG 非法`);
+      assert.ok(!/\bNaN\b|\bundefined\b/.test(svg), `${tag}/${id} 出现 NaN/undefined`);
+      assert.ok(!/[\u4e00-\u9fff][0-9]|[0-9][\u4e00-\u9fff]/.test(svg), `${tag}/${id} 出现中数字紧贴`);
+      assert.ok(!/T\d{2,}/.test(svg), `${tag}/${id} 泄漏话题号`);
+    }
+
+    // 稀疏 done=0 场景不出现“完成 0 轮 / 做完 0 轮”
+    const sparseSvg = renderV2Motif({ ...sparseWeekly, draw: { ...sparseWeekly.draw, motif: id, variant: 0 } });
+    assert.ok(!/(?:完成|做完)\s*0\s*轮/.test(sparseSvg), `${id} 在 done=0 时误印 0 轮`);
+
+    // 匿名隐藏姓名时严禁泄漏姓名与种子
+    const anonSvg = renderV2Motif({ ...anonWeekly, draw: { ...anonWeekly.draw, motif: id, variant: 1 } });
+    assert.ok(!anonSvg.includes('模拟隐私名'), `${id} 匿名态泄漏姓名`);
+    assert.ok(!anonSvg.includes('FAKE_PRIVATE_SEED'), `${id} 匿名态泄漏个人种子`);
+  }
+});
+
+test('第二批前 12 款专项结构与语义锁定（平面 4 款 + 实物 8 款）', () => {
+  const richWeekly = makeBatch2V22View('weekly_7d');
+  const richDaily = makeBatch2V22View('daily', { metrics: { hours: 185.4, workdays: 23.2, done: 869 } });
+  const daily23 = makeBaseView('daily', {
+    root: { partial: false, cutoff: '24:00', hidden: ['night_hours', 'peak', 'streak', 'ask_every'] },
+    metrics: { hours: 4.8, workdays: 0.6, night_hours: 0, done: 6, created: 6, settled: 6, pass_rate: 1.0, hot_hour: 23 },
+    series: { hourly: Array.from({ length: 24 }, (_, h) => (h === 23 ? 4.8 : 0)) },
+  });
+
+  // m01：合排 tspan、撤出折算工作日小字、接入 records/wow 且遵守 hidden
+  const m01W = renderV2Motif({ ...richWeekly, draw: { ...richWeekly.draw, motif: 'm01', variant: 0 } });
+  assert.ok(m01W.includes('<tspan') && !m01W.includes('工作日'), 'm01 应撤出折算工作日小字');
+  assert.ok(m01W.includes('刷新个人纪录') && m01W.includes('空心为今日未完结'));
+  const m01HideRec = renderV2Motif({ ...richWeekly, hidden: ['records', 'wow'], draw: { ...richWeekly.draw, motif: 'm01', variant: 0 } });
+  assert.ok(!m01HideRec.includes('刷新个人纪录') && !m01HideRec.includes('较前 7 天'));
+
+  // m04：半抽出封套与完整 8 段日报/7 天周报曲目表
+  const m04D = renderV2Motif({ ...daily23, draw: { ...daily23.draw, motif: 'm04', variant: 0 } });
+  assert.ok(m04D.includes('00–03 点') && m04D.includes('21–24 点') && m04D.includes('主打'));
+
+  // m05：累计值当题眼、日报 8 段完整区间、接入周对比
+  const m05W = renderV2Motif({ ...richWeekly, draw: { ...richWeekly.draw, motif: 'm05', variant: 0 } });
+  assert.ok(m05W.includes('较前 7 天变化') && m05W.includes('+28.7%'));
+  const m05D = renderV2Motif({ ...daily23, draw: { ...daily23.draw, motif: 'm05', variant: 0 } });
+  assert.ok(m05D.includes('00–03') && m05D.includes('21–24'));
+
+  // m06：明确周版同钟点相加、标最忙钟点、日报未到时段虚线
+  const m06W = renderV2Motif({ ...richWeekly, draw: { ...richWeekly.draw, motif: 'm06', variant: 0 } });
+  assert.ok(m06W.includes('同钟点相加') && m06W.includes('最忙钟点'));
+  const m06LiveD = renderV2Motif({ ...richDaily, partial: true, cutoff: '12:35', draw: { ...richDaily.draw, motif: 'm06', variant: 0 } });
+  assert.ok(m06LiveD.includes('stroke-dasharray="2 3"'), 'm06 实时日报未将未到钟点画为虚线');
+
+  // m07：补 3 小时跨度、单条实测山脊、接入负责人派活
+  const m07D = renderV2Motif({ ...richDaily, draw: { ...richDaily.draw, motif: 'm07', variant: 0 } });
+  assert.ok(m07D.includes('点累计') && m07D.includes('负责人派活'));
+  assert.equal((m07D.match(/<path d="M /g) || []).length, 2, 'm07 应仅绘单条山脊（1 填充 + 1 描边）');
+
+  // m08：首日封角连票与邮资位写峰值
+  const m08W = renderV2Motif({ ...richWeekly, draw: { ...richWeekly.draw, motif: 'm08', variant: 0 } });
+  assert.ok(m08W.includes('COVEY 首日封') && m08W.includes('峰值邮资'));
+
+  // m09：老电影票根缩短错位副联与齿孔场次编号
+  const m09D = renderV2Motif({ ...daily23, draw: { ...daily23.draw, motif: 'm09', variant: 0 } });
+  assert.ok(m09D.includes('translate(3,0)') && m09D.includes('21–24') && m09D.includes('副联存根'));
+
+  // m10：铁道窄横硬板双票、去准点话术、列全 8 站
+  const m10D = renderV2Motif({ ...daily23, draw: { ...daily23.draw, motif: 'm10', variant: 0 } });
+  assert.ok(!m10D.includes('准点') && m10D.includes('rotate(-0.8') && m10D.includes('rotate(0.7') && m10D.includes('21–24 点'));
+
+  // m11：A/B 纸签直印昼夜与合计、内页标题位于磁带下方零遮挡
+  const m11W = renderV2Motif({ ...richWeekly, draw: { ...richWeekly.draw, motif: 'm11', variant: 0 } });
+  assert.ok(m11W.includes('A + B 合计') && m11W.includes('SIDE A · 凌晨 0–7 点') && m11W.includes('SIDE B · 其余 7–24 点'));
+  assert.ok(m11W.includes('y="456"'), 'm11 内页抬头应在磁带投影下方');
+
+  // m12：真实逐时天际线、固定截止时间、彻底移除连跑
+  const m12W = renderV2Motif({ ...richWeekly, draw: { ...richWeekly.draw, motif: 'm12', variant: 0 } });
+  assert.ok(m12W.includes('<polygon points=') && m12W.includes('截至 12:35') && !m12W.includes('连跑'), 'm12 不应残留连跑');
+
+  // m13：合并时间列、8 行完整、末尾累计验算、删掉逐行“已登记”
+  const m13D = renderV2Motif({ ...daily23, draw: { ...daily23.draw, motif: 'm13', variant: 0 } });
+  assert.ok(m13D.includes('21–24 点') && m13D.includes('累计验算合计') && !m13D.includes('已登记'));
+
+  // m14：压边纸袋与单向排气阀，拆掉假进度条仅留 1 条真实比例条
+  const m14W = renderV2Motif({ ...richWeekly, draw: { ...richWeekly.draw, motif: 'm14', variant: 0 } });
+  assert.ok(m14W.includes('cx="300" cy="114"') && m14W.includes('BATCH 2026-12-13'));
+  const m14Bars = [...m14W.matchAll(/height="10" fill="[^"]*"\/><rect x="[0-9.]+" y="[0-9.]+" width="[0-9.]+" height="10"/g)];
+  assert.equal(m14Bars.length, 1, `m14 应仅保留 1 条真实比例条，实得 ${m14Bars.length} 条`);
+});
