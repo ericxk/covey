@@ -770,10 +770,11 @@ _RICH_UI_RE = re.compile(r"^\s*```ui\b", re.M | re.I)
 _MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]+\)")
 _RICH_FENCE_RE = re.compile(r"^[ \t]*```(?:figure|ui)\b.*?^[ \t]*```[ \t]*$", re.M | re.S | re.I)
 # A number with what it counts, times or weighs (326 条, 1.2 万个, 45 秒, 3 GB, -2.5 倍, both ends of 12–18 秒): a digest may leave one
-# out, never say one the draft does not (``quantities``). Measure words read as one another (326 条 is 326 个), a time or a size only
-# as itself, a sign as part of the number; a month, a day or an hour of the clock is a date, not a quantity. A measure word that
-# begins a longer word (200 元素, 404 处理) is not one: replaying the digests adopted so far, those, places (第 3 步) and counts of
-# a list read as changed figures, and so does a draft's number written another way (三包, five, 3h12m, one inside a path).
+# out, never say one the draft does not, nor turn its way round (``quantities``). Measure words read as one another (326 条 is 326
+# 个), a time or a size only as itself; a sign, or the word for up or down nearest before it, is its way (+45 秒 is never 减少了 45
+# 秒); a month, a day or an hour of the clock is a date, not a quantity. A measure word that begins a longer word (200 元素, 404 处理)
+# is not one: replaying the digests adopted so far, those, places (第 3 步) and counts of a list read as changed figures, and so
+# does a draft's number written another way (三包, five, 3h12m, one inside a path).
 _QTY_UNIT = (r"个小时|个星期|个月|小时|星期|周(?![报末期])|天|分钟|秒钟|毫秒|秒|ms|seconds?|secs?|minutes?|mins?|min|hours?|hrs?|h"
              r"|days?|weeks?|s|[KMGT]i?B|字节|tokens?|倍"
              r"|个|条(?!件)|项(?!目)|处(?!理)|件|次|份|张|台|行(?![为业动])|篇|封|轮|批|位(?!置)|名|人|家|笔|例|组|套|道(?!理)"
@@ -782,34 +783,46 @@ _QTY_UNIT = (r"个小时|个星期|个月|小时|星期|周(?![报末期])|天|�
              r"|threads?|workers?|nodes?|pods?|GPUs?|topics?")
 _QTY_NUM_RE = re.compile(r"(?:(?<![0-9A-Za-z_.)\]])([-+−]))?(?<![0-9A-Za-z_.])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?![0-9]|\.\d)")
 _QTY_TAIL_RE = re.compile(rf"[ \t]*(万|亿)?[ \t]*(?:({_QTY_UNIT})(?![A-Za-z0-9_]))?")
-_QTY_RANGE_RE = re.compile(rf"(?:-|~|～|至|到)[ \t]*[-+−]?\d[\d,]*(?:\.\d+)?[ \t]*(万|亿)?[ \t]*({_QTY_UNIT})(?![A-Za-z0-9_])")
-_ORDINAL_RE = re.compile(r"第[ \t]*\d+(?:[ \t]*[、/~至到-][ \t]*\d+)*")
+_RANGE_JOIN = r"(?:-|~|～|至|到|—{1,2}|―)"
+_QTY_RANGE_RE = re.compile(rf"{_RANGE_JOIN}[ \t]*([-+−]?\d[\d,]*(?:\.\d+)?)[ \t]*(万|亿)?[ \t]*({_QTY_UNIT})(?![A-Za-z0-9_])")
+_ORDINAL_RE = re.compile(r"第[ \t]*\d+(?:[ \t]*(?:[、/~至到-]|—{1,2})[ \t]*\d+)*")
 _CN_NUMERAL = r"(?<![零一二两三四五六七八九十百千万])([一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九十])"
 _CN_QTY_RE = re.compile(rf"{_CN_NUMERAL}[ \t]*(?!(?<=四)处)({_QTY_UNIT})")  # 四处 is "everywhere".
+_CN_RANGE_RE = re.compile(rf"{_CN_NUMERAL}[ \t]*{_RANGE_JOIN}[ \t]*{_CN_NUMERAL}[ \t]*({_QTY_UNIT})")
 _CN_COUNT_RE = re.compile(rf"{_CN_NUMERAL}(?=[\u4e00-\u9fff])")
 _CN_DIGITS = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
-_EN_NUMBER = r"(?<![A-Za-z])(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?![A-Za-z])"
+_CN_CUE_RE = re.compile(r"(?:共|计|仅|只|剩|有)[ \t]*$")  # 共两条: a count, where 两处 alone is a word.
+_EN_ONES = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen",
+            "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen")
+_EN_TENS = ("twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
+_EN_NUMBER = (rf"(?<![A-Za-z-])((?:{'|'.join(_EN_TENS)})(?:-(?:{'|'.join(_EN_ONES[:9])}))?|{'|'.join(_EN_ONES)})"
+              r"(?![A-Za-z-])")
 _EN_COUNT_RE = re.compile(_EN_NUMBER, re.I)
 _EN_QTY_RE = re.compile(rf"{_EN_NUMBER}[ \t]+({_QTY_UNIT})(?![A-Za-z0-9_])", re.I)
-_EN_COUNTS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
-_COMPACT_TIME_RE = re.compile(r"(?<![0-9A-Za-z_.])(\d+)(h|m)(\d+)(m|s)(?![A-Za-z0-9_])")
+_COMPACT_TIME_RE = re.compile(r"(?<![0-9A-Za-z_.])(?:\d+(?:d|h|ms|m|s)){2,4}(?![A-Za-z0-9_])")
 _SAME_UNIT = {"个小时": "h", "小时": "h", "hr": "h", "hrs": "h", "hour": "h", "hours": "h", "秒钟": "s", "秒": "s", "sec": "s",
               "secs": "s", "second": "s", "seconds": "s", "m": "min", "毫秒": "ms", "分钟": "min", "mins": "min", "minute": "min",
-              "minutes": "min", "个星期": "周", "星期": "周", "week": "周", "weeks": "周", "day": "天", "days": "天", "tokens": "token",
-              "字节": "B"}
+              "minutes": "min", "个星期": "周", "星期": "周", "week": "周", "weeks": "周", "d": "天", "day": "天", "days": "天",
+              "tokens": "token", "字节": "B"}
 _OWN_UNIT = frozenset({"h", "s", "ms", "min", "周", "天", "个月", "token", "倍"})
-_SPELLED_FIRM = 3  # 三条 and up in a digest are checked as 3 条 is; 一轮、两处 are words.
+_SPELLED_FIRM = 3  # 三条 and up in a digest are checked as 3 条 is, and 共两条, two files; 一轮、两处 are words.
 _LIST_LINE_RE = re.compile(r"^([ \t]*)(?:[-*+]|\d+[.)])[ \t]+\S")
-_SERIES_RE = re.compile(r"[^、，,。；;：:\n]+(?:[ \t]*[、+][ \t]*[^、，,。；;：:\n+]+)+")
-# A word for down just before a number with no sign (删 201 行, 快了 1.69 h, 省下的 15.69 小时): the draft's -201 行 said in words.
-_FALL_RE = re.compile(r"(?:删|减|降|少|省|缩|快|跌|掉|扣|回落|下滑)[^\d\n，。；;,、]{0,6}$")
+_SERIES_RE = re.compile(r"[^、，,。；;：:\n]+(?:[ \t]*、[ \t]*[^、，,。；;：:\n]+)+")
+# The word for down or for up nearest before a number with no sign, in its clause (删 201 行, 快了 1.69 h, 删除后新增 201 行 is
+# up): the draft's -201 行 may be said 删 201 行, its +45 秒 never 减少了 45 秒. 至少、不少、不删 say no way.
+_LEAN_RE = re.compile(r"(?<![至最不多])(?:(删除|删掉|删|减少|减掉|减|降低|下降|降|回落|下滑|跌|缩短|缩减|缩小|缩|节省|省下|省掉|省"
+                      r"|少了|少|快了|加快|提速|快(?![速捷照递])|去掉|移除|掉了|扣)"
+                      r"|(新增|增加|增长|增多|增|多了|多出|上涨|涨|上升|升高|升(?!级)|提高|提升|变慢|慢了|慢(?!速)|延长|添加|加了"
+                      r"|超出))")
+_LEAN_WORDS = {"+": "+", "-": "-", "down": "减", "up": "增", "": ""}  # How a quantity's way is shown in the detail.
 # A link's target: a Markdown link's or image's, inline (its parentheses balanced, as CommonMark reads it) or by reference to a
-# definition, and a bare address. A digest keeps one only as the draft or the owner wrote it, and a link keeping its draft's
-# words keeps their target, in the draft's order when those words lead to several (``link_changes``).
+# definition (its target maybe on the next line), and a bare address. A digest keeps one only as the draft or the owner wrote it,
+# and a link keeping its draft's words keeps their target, every one in the draft's order when those words lead to several
+# (``link_changes``).
 _MD_LABEL_RE = re.compile(r"(!?)\[((?:[^\[\]\n\\]|\\.|\[[^\[\]\n]*\])*)\]")
 _MD_REF_RE = re.compile(r"\[([^\[\]\n]*)\]")
-_MD_DEF_RE = re.compile(r"^ {0,3}\[([^\[\]\n]+)\]:[ \t]*(?:<([^>\n]*)>|(\S+))(?:[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^)\n]*\)))?[ \t]*$",
-                        re.M)
+_MD_DEF_RE = re.compile(r"^ {0,3}\[([^\[\]\n]+)\]:[ \t]*\n?[ \t]*(?:<([^>\n]*)>|(\S+))"
+                        r"(?:[ \t]*\n?[ \t]*(?:\"[^\"\n]*\"|'[^'\n]*'|\([^)\n]*\)))?[ \t]*$", re.M)
 _BARE_URL_RE = re.compile(r"https?://[^\s<>\"'`（）【】「」『』《》，。；：！？、]+")
 _URL_TRAIL = ".,;:!?…"
 
@@ -838,11 +851,11 @@ class FactAnchors:
     ids: tuple[str, ...] = ()
     lead_critical: tuple[str, ...] = ()
     numbers: frozenset[str] = frozenset()
-    counted: frozenset[str] = frozenset()  # "326 个", "45 s" (``quantities``).
+    counted: frozenset[str] = frozenset()  # "|326 个", "+|45 s", "down|201 个": way and quantity (``quantities``).
     bare: frozenset[str] = frozenset()  # Numbers said with no unit after them: a table's cell, 1040/1040.
-    spelled: frozenset[str] = frozenset()  # Counts said in words (三个 is "3 个"): a draft's may be a digest's 3 个.
-    named: frozenset[str] = frozenset()  # Those a digest's are checked as its digits are: 三条 and up with a unit, nine files, 9h12m.
-    falling: frozenset[str] = frozenset()  # Quantities with no sign after a word for down (删 201 行): the draft's may be -201 行.
+    spelled: frozenset[str] = frozenset()  # Counts said in words (三个 is "|3 个"): a draft's may be a digest's 3 个.
+    named: frozenset[str] = frozenset()  # Those a digest's are checked as its digits are: 三条 and up, 共两条, nine files, 9h12m45s.
+    ranges: frozenset[str] = frozenset()  # Each range's ends in order, "12~18 s": a digest's 18–12 秒 is not the draft's 12–18 秒.
 
 
 @dataclasses.dataclass(frozen=True)
@@ -963,7 +976,7 @@ def extract_fact_anchors(text: str) -> FactAnchors:
     lead_cleaned = _fact_scan_text(raw[:FACT_LEAD_CHARS])
     l_pcts, l_ratios, l_commits, _, _ = _extract_from_cleaned(lead_cleaned)
     lead_critical = tuple(dict.fromkeys((*l_pcts, *l_ratios, *l_commits)))
-    counted, bare, spelled, named, falling = quantities(raw)
+    counted, bare, spelled, named, ranges = quantities(raw)
     return FactAnchors(
         percentages=pcts,
         ratios=ratios,
@@ -975,19 +988,19 @@ def extract_fact_anchors(text: str) -> FactAnchors:
         bare=bare,
         spelled=spelled,
         named=named,
-        falling=falling,
+        ranges=ranges,
     )
 
 
 def quantities(raw: str) -> tuple[frozenset[str], frozenset[str], frozenset[str], frozenset[str], frozenset[str]]:
-    """(the quantities, "<number> <unit>"; the bare numbers; the counts said another way; those of them firm enough to check;
-    the quantities with no sign said after a word for down, _FALL_RE, which may stand for the draft's negative one) of
-    ``raw``, read as ``_fact_scan_text`` leaves it with percentages out: a unit after a number (_QTY_UNIT) makes it a quantity, 万
-    and 亿 before it scale it, a measure word reads as 个, a sign in front is the number's (-2.5 倍 is not 2.5 倍), the first end
-    of a range has the unit of its second (12–18 秒 is 12 秒 and 18 秒); a place (第 3 步, 第 190、220 行) and a number a path holds
-    are bare. Said another way: Chinese numerals up to 九十九 (三个, 三包), English ones up to twelve and 3h12m, what a digest
-    may write in digits; the fourth, those with a unit from 三 (_SPELLED_FIRM) up and every 3h12m, a digest's are checked as
-    its digits are (九条 where the draft says 三条), while 一轮、两处 are words."""
+    """(the quantities; the bare numbers; the counts said another way; those of them firm enough to check; the ranges) of
+    ``raw``, read as ``_fact_scan_text`` leaves it with percentages out. A quantity is "<way>|<number> <unit>": a unit after a
+    number (_QTY_UNIT) makes it one, 万 and 亿 before it scale it, a measure word reads as 个; its way is its sign (+ or -), else
+    the word for up or down nearest before it (``_lean``: up, down), else ''. The first end of a range has the unit of its
+    second (12–18 秒 is 12 秒 and 18 秒, and the range "12~18 s"); a place (第 3 步, 第 190、220 行) and a number a path holds are
+    bare. Said another way: Chinese numerals up to 九十九 (三个, 三包, 十二至十八秒), English ones up to ninety-nine and 3h12m45s,
+    what a digest may write in digits; the fourth, those with a unit from 三 (_SPELLED_FIRM) up or after 共, English ones from
+    two and every 3h12m45s, a digest's are checked as its digits are (九条 where the draft says 三条), while 一轮、两处 are words."""
     text = str(raw or "")
     bare = {_qty_number(number) for path in PATH_RE.findall(LINK_FULL_RE.sub(" ", _MD_LINK_LABEL_RE.sub(r"\1", text)))
             for number in re.findall(r"\d+(?:\.\d+)?", path)}
@@ -995,36 +1008,74 @@ def quantities(raw: str) -> tuple[frozenset[str], frozenset[str], frozenset[str]
     for place in _ORDINAL_RE.findall(text):
         bare.update(_qty_number(number) for number in re.findall(r"\d+", place))
     text = _ORDINAL_RE.sub(" ", text)
-    counted, spelled, named, falling = set(), set(), set(), set()
+    counted, spelled, named, ranges = set(), set(), set(), set()
     for match in _QTY_NUM_RE.finditer(text):
         tail = _QTY_TAIL_RE.match(text, match.end())
         ranged = None if tail[2] else _QTY_RANGE_RE.match(text, tail.end())
-        scale = {"万": 10_000, "亿": 100_000_000}.get(tail[1] or (ranged[1] if ranged else "") or "", 1)
-        number = ("-" if match[1] in ("-", "−") else "") + match[2].replace(",", "")
-        value = _qty_number(f"{float(number) * scale:.4f}" if scale > 1 else number)
-        unit = tail[2] or (ranged[2] if ranged else "")
-        if unit:
-            counted.add(f"{value} {_unit(unit)}")
-            if not match[1] and _FALL_RE.search(text, max(0, match.start() - 8), match.start()):
-                falling.add(f"{value} {_unit(unit)}")
-        else:
-            bare.add(value)
-    for number, unit in [*((_cn_number(m[1]), m[2]) for m in _CN_QTY_RE.finditer(text)),
-                         *((_EN_COUNTS.index(m[1].lower()) + 1, m[2]) for m in _EN_QTY_RE.finditer(text))]:
-        spelled.add(f"{number} {_unit(unit)}")
-        if number >= _SPELLED_FIRM:
-            named.add(f"{number} {_unit(unit)}")
-    spelled.update(f"{_cn_number(match[1])} 个" for match in _CN_COUNT_RE.finditer(text))
-    spelled.update(f"{_EN_COUNTS.index(match[1].lower()) + 1} 个" for match in _EN_COUNT_RE.finditer(text))
-    for first, unit, second, small in _COMPACT_TIME_RE.findall(text):
-        named.update((f"{_qty_number(first)} {_unit(unit)}", f"{_qty_number(second)} {_unit(small)}"))
-    return frozenset(counted), frozenset(bare), frozenset(spelled | named), frozenset(named), frozenset(falling)
+        scale = {"万": 10_000, "亿": 100_000_000}.get(tail[1] or (ranged[2] if ranged else "") or "", 1)
+        value = _qty_number(f"{float(match[2].replace(',', '')) * scale:.4f}" if scale > 1 else match[2].replace(",", ""))
+        unit = tail[2] or (ranged[3] if ranged else "")
+        sign = "" if value == "0" else {"-": "-", "−": "-", "+": "+"}.get(match[1] or "", "")
+        if not unit:
+            bare.add(sign.strip("+") + value)
+            continue
+        lean = _lean(text, match.start())
+        counted.add(f"{sign or lean}|{value} {_unit(unit)}")
+        if sign and lean:  # 倒扣了 +12.74 h: a digest may say it by the word.
+            spelled.add(f"{lean}|{value} {_unit(unit)}")
+        if ranged:
+            other = float(ranged[1].replace(",", "").replace("−", "-")) * {"万": 10_000, "亿": 100_000_000}.get(ranged[2] or "", 1)
+            ranges.add(f"{value}~{_qty_number(f'{abs(other):.4f}')} {_unit(unit)}")
+    words = [(_cn_number(m[1]), m[2], m.start(), not _CN_CUE_RE.search(text, max(0, m.start() - 3), m.start()))
+             for m in _CN_QTY_RE.finditer(text)]
+    words += [(_en_number(m[1]), m[2], m.start(), _en_number(m[1]) < 2) for m in _EN_QTY_RE.finditer(text)]
+    for m in _CN_RANGE_RE.finditer(text):
+        first, second = _cn_number(m[1]), _cn_number(m[2])
+        words.append((first, m[3], m.start(), False))
+        ranges.add(f"{first}~{second} {_unit(m[3])}")
+    for number, unit, at, loose in words:
+        quantity = f"{_lean(text, at)}|{number} {_unit(unit)}"
+        spelled.add(quantity)
+        if number >= _SPELLED_FIRM or not loose:
+            named.add(quantity)
+    spelled.update(f"|{_cn_number(match[1])} 个" for match in _CN_COUNT_RE.finditer(text))
+    spelled.update(f"|{_en_number(match[1])} 个" for match in _EN_COUNT_RE.finditer(text))
+    for match in _COMPACT_TIME_RE.finditer(text):
+        way = _lean(text, match.start())
+        named.update(f"{way}|{_qty_number(number)} {_unit(unit)}" for number, unit in re.findall(r"(\d+)(ms|d|h|m|s)", match[0]))
+    return frozenset(counted), frozenset(bare), frozenset(spelled | named), frozenset(named), frozenset(ranges)
+
+
+def _lean(text: str, at: int) -> str:
+    """The way of a number at ``at`` in ``text`` with no sign: 'down' or 'up' by the word for one nearest before it in its
+    clause (_LEAN_RE, at most 8 characters back, not past a number or a punctuation mark), '' when there is none."""
+    clause = re.split(r"[\d,，。；;、：:!?！？\n]", text[max(0, at - 8):at])[-1]
+    said = _LEAN_RE.findall(clause)
+    return ("down" if said[-1][0] else "up") if said else ""
+
+
+def _same_way(was: str, now: str) -> bool:
+    """Whether a quantity a digest says ``now`` way (``quantities``: + -, up, down or '') may be its draft's said ``was`` way:
+    never the other way round, nor without the draft's minus (-2.5 倍 is not 2.5 倍); a word may go (减少了 45 秒 as 45 秒) or come
+    (45 秒 as 减少了 45 秒), a minus may be said in words (-201 行 as 删 201 行) and words as a minus."""
+    down, up = {"-", "down"}, {"+", "up"}
+    if "-" in (was, now):
+        return was in down and now in down
+    return not ({was, now} & down and {was, now} & up)
 
 
 def _qty_number(raw: str) -> str:
     """``raw`` as ``quantities`` compares and shows it: _norm_number's, 0.2 not .2."""
     value = _norm_number(raw)
     return "0" + value if value.startswith(".") else value
+
+
+def _en_number(word: str) -> int:
+    """one to ninety-nine as a number."""
+    tens, _, ones = word.lower().partition("-")
+    if tens in _EN_TENS:
+        return (_EN_TENS.index(tens) + 2) * 10 + (_EN_ONES.index(ones) + 1 if ones else 0)
+    return _EN_ONES.index(tens) + 1
 
 
 def _cn_number(word: str) -> int:
@@ -1043,7 +1094,7 @@ def _unit(word: str) -> str:
 
 def list_sizes(text: str) -> frozenset[int]:
     """How many items each list of ``text`` has, code blocks left out: a Markdown list's items at one indent (a sub-list counted
-    apart), a table's rows under its header, a run joined by 、 or +. Only a draft's vouch for a count: a digest's 共 4 个集群
+    apart), a table's rows under its header, a run joined by 、 (not a sum, x+y+z). Only a draft's vouch for a count: a digest's 共 4 个集群
     may count the draft's four rows, never its own three points (they would vouch for any 3 it says)."""
     sizes, run, rows = set(), {}, 0
     for line in [*FENCE_RE.sub(" ", str(text or "")).splitlines(), "."]:  # The last line ends what is still open.
@@ -1062,19 +1113,35 @@ def list_sizes(text: str) -> frozenset[int]:
         elif rows:
             sizes.add(rows - 1)  # The first row is the header.
             rows = 0
-        sizes.update(len(re.split(r"[ \t]*[、+][ \t]*", series)) for series in _SERIES_RE.findall(line))
+        sizes.update(series.count("、") + 1 for series in _SERIES_RE.findall(line))
     return frozenset(size for size in sizes if size > 0)
 
 
-def links(text: str) -> tuple[tuple[str, str], ...]:
-    """(words, target) of each link in ``text``, in order: a Markdown link's or image's, inline or by a reference (``[甲][a]``,
-    ``[甲][]``, ``[甲]``) to a definition (``[a]: <target>``), then each bare address (words ''). An inline target is read as
-    CommonMark reads it (parentheses inside balanced, ``<...>`` whole, a title after it left out), a bare one up to a space or a
-    Chinese punctuation mark, without the punctuation or the unbalanced bracket after it; a target without its last slash."""
-    raw, defined = str(text or ""), {}
-    for match in _MD_DEF_RE.finditer(raw):
+def links(text: str) -> tuple[tuple[str, str, bool], ...]:
+    """(words, target, bare) of each link in ``text``, in order: a Markdown link's or image's, inline or by a reference
+    (``[甲][a]``, ``[甲][]``, ``[甲]``) to a definition (``[a]: <target>``, the target maybe on the next line), an image in a
+    link's words after it (``[![图](./a.png)](./doc)``), then each bare address (words '', ``bare``). Code is not Markdown: a
+    definition or a link in it is none, a bare address in it is one. An inline target is read as CommonMark reads it
+    (parentheses inside balanced, ``<...>`` whole, a title after it left out), a bare one up to a space or a Chinese
+    punctuation mark, without the punctuation or the unbalanced bracket after it; a target without its last slash."""
+    raw = str(text or "")
+    fenced = FENCE_RE.sub(_blanked, raw)
+    body = INLINE_CODE_RE.sub(_blanked, fenced)
+    defined = {}
+    for match in _MD_DEF_RE.finditer(body):
         defined.setdefault(_ref_key(match[1]), match[2] if match[2] is not None else match[3])
-    body = _MD_DEF_RE.sub(" ", raw)
+    found, rest = _md_links(_MD_DEF_RE.sub(_blanked, body), defined)
+    code = [*FENCE_RE.findall(raw), *INLINE_CODE_RE.findall(fenced)]
+    return (*found, *(("", _bare_target(url), True) for url in _BARE_URL_RE.findall(" ".join([*rest, *code]))))
+
+
+def _blanked(match) -> str:
+    """``match``'s text as spaces, its line breaks kept: out of the Markdown read, the lines where they were."""
+    return re.sub(r"[^\n]", " ", match[0])
+
+
+def _md_links(body: str, defined: dict) -> tuple[list[tuple[str, str, bool]], list[str]]:
+    """(the Markdown links of ``body`` as ``links`` gives them, by the ``defined`` references; the text between them)."""
     found, rest, at, pos = [], [], 0, 0
     while label := _MD_LABEL_RE.search(body, pos):
         target, end = None, label.end()
@@ -1087,12 +1154,12 @@ def links(text: str) -> tuple[tuple[str, str], ...]:
         if target is None:
             pos = label.start() + 1  # Not a link: one may start inside it.
             continue
-        found.append((label[2].strip(), target.strip().rstrip("/")))
+        found.append((label[2].strip(), target.strip().rstrip("/"), False))
+        found += _md_links(label[2], defined)[0]
         rest.append(body[at:label.start()])
         at = pos = end
     rest.append(body[at:])
-    found += [("", _bare_target(url)) for url in _BARE_URL_RE.findall(" ".join(rest))]
-    return tuple(found)
+    return found, rest
 
 
 def _ref_key(label: str) -> str:
@@ -1143,32 +1210,31 @@ def _bare_target(url: str) -> str:
 
 def link_changes(original: str, candidate: str) -> tuple[str, ...]:
     """The links of ``candidate`` whose target ``original`` (the draft and the owner's words) does not have, whose words
-    ``original`` gives another target, or whose words lead to several targets there and are not all of them in the draft's
-    order (with one of them left out, which one is meant cannot be told): "<words> → <target>" each, a bare address as itself.
-    A bare address followed by Chinese with no space between reads as the draft's when one of them is the other up to that."""
+    ``original`` gives another target, or whose words lead to several targets there and are not all of them, each time and
+    in the draft's order (with one left out or moved, which one is meant cannot be told; all left out is fine): "<words> →
+    <target>" each, a bare address as itself. A target is the draft's as it is, or one of its bare addresses that ran on into
+    Chinese words with no space between: what follows the target there starts with a Chinese character that follows neither a
+    slash nor another one (a path's Chinese name is its own) and holds no / ? # = & % (an address goes on)."""
     allowed = links(original)
-    targets = {target for _, target in allowed}
+    targets = {target for _, target, _ in allowed}
+    ran_on = [target for _, target, bare in allowed if bare]
     by_words: dict[str, list[str]] = {}
-    for words, target in allowed:
-        if words and target not in by_words.setdefault(words, []):
-            by_words[words].append(target)
+    for words, target, _ in allowed:
+        if words:
+            by_words.setdefault(words, []).append(target)
     changed, kept = [], {}
-    for words, target in links(candidate):
+    for words, target, _ in links(candidate):
         known = target if target in targets else next(
-            (each for each in targets if _cjk_after(target, each) or _cjk_after(each, target)), "")
+            (each for each in ran_on if each.startswith(target) and target[-1:] not in ("", "/")
+             and not "\u4e00" <= target[-1] <= "\u9fff" and re.fullmatch(r"[\u4e00-\u9fff][^/?#=&%]*", each[len(target):])), "")
         if not known or known not in by_words.get(words, [known]):
             changed.append(f"{words} → {target}" if words else target)
         elif words in by_words:
             kept.setdefault(words, []).append((target, known))
     for words, seen in kept.items():
-        if len(by_words[words]) > 1 and list(dict.fromkeys(known for _, known in seen)) != by_words[words]:
+        if len(set(by_words[words])) > 1 and [known for _, known in seen] != by_words[words]:
             changed += [f"{words} → {target}" for target, _ in seen]
     return tuple(dict.fromkeys(changed))
-
-
-def _cjk_after(longer: str, shorter: str) -> bool:
-    """Whether ``longer`` is ``shorter`` and then Chinese: a bare address the words after it ran into."""
-    return len(longer) > len(shorter) and longer.startswith(shorter) and "\u4e00" <= longer[len(shorter)] <= "\u9fff"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1367,16 +1433,29 @@ def check_fact_preservation(original: str, candidate: str, request: str = "") ->
     # its own), lost what decides (digest_keep: the figures, the commit, the opening conclusion's numbers, an id) or turned the
     # meaning round. Every such problem is reported at once, so the retry fixes them all instead of mending one and dropping
     # another; ``reason`` names the first.
-    allowed_counted = orig.counted | orig.spelled | req.counted | req.spelled
+    ways: dict[str, set[str]] = {}
+    for said in orig.counted | orig.spelled | req.counted | req.spelled:
+        way, _, quantity = said.partition("|")
+        ways.setdefault(quantity, set()).add(way)
     sizes = {str(size) for size in list_sizes(orig_text) | list_sizes(request)}
     allowed_bare = orig.bare | req.bare
 
-    def vouched(quantity: str) -> bool:
-        return quantity in allowed_counted or quantity.split(" ", 1)[0] in allowed_bare or (
-            quantity.endswith(" 个") and quantity[:-2] in sizes)
+    def vouched(said: str) -> bool:
+        way, _, quantity = said.partition("|")
+        number = quantity.split(" ", 1)[0]
+        was = set(ways.get(quantity, ()))
+        if number in allowed_bare or (quantity.endswith(" 个") and number in sizes):
+            was.add("")  # A bare number or a list's size says no way, but a bare number's minus is one (+1784 / -23).
+        if "-" + number in allowed_bare:
+            was.add("-")
+        return any(_same_way(each, way) for each in was)
 
-    invented_counted = tuple(sorted(q for q in cand.counted | cand.named
-                                    if not vouched(q) and not (q in cand.falling and vouched("-" + q))))
+    allowed_ranges = orig.ranges | req.ranges
+    turned = [span for span in sorted(cand.ranges - allowed_ranges)  # 18–12 秒 where the draft says 12–18 秒.
+              if "{1}~{0} {2}".format(*re.split(r"[~ ]", span, maxsplit=2)) in allowed_ranges]
+    invented_counted = tuple([*(_LEAN_WORDS[said.partition("|")[0]] + said.partition("|")[2]
+                                for said in sorted(cand.counted | cand.named) if not vouched(said)),
+                              *(f"{span}（原稿两端反过来）" for span in turned)])
     moved = link_changes(orig_text + "\n" + str(request or ""), cand_text)
     keep = digest_keep(orig_text)
     missing_crit = tuple(a for a in keep.critical if not _critical_present(a, cand))

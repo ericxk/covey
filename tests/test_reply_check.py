@@ -509,6 +509,97 @@ class FactPreservationTest(unittest.TestCase):
                 found = check(draft, said)
                 self.assertTrue(found.ok, found.detail)
 
+    def test_a_quantity_keeps_its_way_and_every_range_end_and_count_word_is_read(self):
+        """A quantity's way is its sign, or the word for up or down nearest before it: the draft's +45 秒 is never 减少了 45 秒,
+        its -201 行 never 删除后新增 201 行, while 删 201 行 and 减少了 45 秒 say the draft's minus. A range is read with an em
+        dash and in Chinese numerals, its ends in order; 3h12m45s whole; 共两条 and two files as counts (一轮、两处 stay words);
+        a sum x+y+z is no list."""
+        filler, tail = ("这里是补充细节说明，交代具体排查背景和验证结果。" * n for n in (6, 4))
+
+        def check(draft, said):
+            return reply_check.check_fact_preservation(f"结论：{draft}\n\n{filler}", f"**结论：{said}**\n\n{tail}")
+
+        for draft, said, named in (
+                ("延迟 +45 秒。", "延迟减少了 45 秒。", "减45 s"),
+                ("改动 +201 行。", "删除了 201 行。", "减201 个"),
+                ("改动 -201 行。", "删除后新增 201 行。", "增201 个"),
+                ("延迟减少了 45 秒。", "延迟增长了 45 秒。", "增45 s"),
+                ("延迟 +45 秒。", "延迟 -45 秒。", "-45 s"),
+                ("耗时 12—18 秒。", "耗时 15—18 秒。", "15 s"),
+                ("耗时十二至十八秒。", "耗时十五至十八秒。", "15 s"),
+                ("耗时 12–18 秒。", "耗时 18–12 秒。", "18~12 s（原稿两端反过来）"),
+                ("耗时 3h12m45s。", "耗时 9h12m45s。", "9 h"),
+                ("耗时 3h12m45s。", "耗时 3h12m55s。", "55 s"),
+                ("共三条。", "共两条。", "2 个"),
+                ("改了 three files。", "改了 two files。", "2 个"),
+                ("改了 three files。", "改了 thirteen files。", "13 个"),
+                ("积压 326 条。公式为 x+y+z。", "积压 3 条。", "3 个"),
+        ):
+            with self.subTest(said=said):
+                found = check(draft, said)
+                self.assertEqual((found.ok, found.reason), (False, "mutated_quantities"))
+                self.assertIn(named, found.invented)
+
+        for draft, said in (
+                ("改动 -201 行。", "删 201 行。"),
+                ("延迟 -45 秒。", "延迟减少了 45 秒。"),
+                ("延迟 +45 秒。", "延迟增加了 45 秒，还是 45 秒。"),
+                ("排队倒扣了 +12.74 h。", "排队倒扣了 12.74 小时。"),
+                ("中位差 -1.69 h。", "中位差快 1.69 h。"),
+                ("改了 18 个文件（+1784 / -23）。", "改了 18 个文件，新增 1784 行、删除 23 行。"),
+                ("耗时 12—18 秒。", "耗时 12 到 18 秒。"),
+                ("耗时十二至十八秒。", "耗时 12 至 18 秒。"),
+                ("耗时 3 小时 12 分钟 45 秒。", "耗时 3h12m45s。"),
+                ("共两条。", "共 2 条。"),
+                ("改了 thirteen files。", "改了 13 个文件。"),
+                ("改了一个文件。", "又跑了一轮，至少修了两处。"),
+        ):
+            with self.subTest(said=said):
+                found = check(draft, said)
+                self.assertTrue(found.ok, found.detail)
+
+    def test_a_link_is_read_as_markdown_draws_it_and_ran_on_words_only_end_a_bare_one(self):
+        """An explicit link's, an image's and a definition's target is compared whole: a Chinese tail added or dropped is
+        another target; only a bare address that ran on into Chinese with no space may end where the words begin. A definition
+        may hold its target on the next line, one in code is none, an image in a link's words is read too, and the links of
+        the same words are kept each time in the draft's order or not at all."""
+        filler, tail = ("这里是补充细节说明，交代具体排查背景和验证结果。" * n for n in (6, 4))
+
+        def check(draft, said):
+            return reply_check.check_fact_preservation(f"结论：见下。\n{draft}\n\n{filler}", f"**结论：见下。**\n{said}\n\n{tail}")
+
+        for draft, said in (
+                ("[报告](https://example.org/周报)", "[报告](https://example.org/周报草稿)"),
+                ("![图](https://example.org/图)", "![图](https://example.org/图旧版.png)"),
+                ("[报告](https://example.org/r)", "[报告](https://example.org/r旧版/archive?x=abc)"),
+                ("[报告](https://example.org/报告历史版)", "[报告](https://example.org/报告)"),
+                ("见 https://example.org/报告 。", "见 https://example.org/报告草稿 。"),
+                ("见 https://example.org/a里面的说明", "见[报告](https://example.org/a里面)"),
+                ("[![图](./a.png)](./doc)", "[![图](./b.png)](./doc)"),
+                ("[报告][r]\n\n[r]:\n  ./a.md", "[报告][r]\n\n[r]:\n  ./b.md"),
+                ("[甲][a] [乙][b]\n\n[a]:\n  https://example.org/a\n[b]:\n  https://example.org/b",
+                 "[甲][b] [乙][a]\n\n[a]:\n  https://example.org/a\n[b]:\n  https://example.org/b"),
+                ("```\n[r]: ./code\n```\n\n[报告][r]\n\n[r]: ./a", "```\n[r]: ./code\n```\n\n[报告][r]\n\n[r]: ./b"),
+                ("甲[报告](./a) 乙[报告](./b) 丙[报告](./a)", "甲[报告](./a) 乙[报告](./a) 丙[报告](./b)"),
+                ("甲[报告](./a) 乙[报告](./b) 丙[报告](./a)", "甲[报告](./a) 乙[报告](./b)"),
+        ):
+            with self.subTest(said=said):
+                found = check(draft, said)
+                self.assertEqual((found.ok, found.reason), (False, "mutated_links"))
+
+        for draft, said in (
+                ("见 https://example.org/a里面的说明", "见[报告](https://example.org/a)"),
+                ("见 https://example.org/报告 。", "[报告](https://example.org/报告)"),
+                ("[报告][r]\n\n[r]:\n  ./a.md", "[报告](./a.md)"),
+                ("[![图](./a.png)](./doc)", "[![示意图](./a.png)](./doc)"),
+                ("```\n[r]: ./code\n```\n\n[报告][r]\n\n[r]: ./a", "[报告](./a)"),
+                ("甲[报告](./a) 乙[报告](./b) 丙[报告](./a)", "甲[报告](./a)，乙[报告](./b)，丙[报告](./a)"),
+                ("甲[报告](./a) 乙[报告](./b)", "甲乙均已核对。"),
+        ):
+            with self.subTest(said=said):
+                found = check(draft, said)
+                self.assertTrue(found.ok, found.detail)
+
     def test_rejects_large_number_loss_and_missing_rich_blocks(self):
         orig = (
             "结论：通过率 55.6%，拦坏题 60.0%，错杀 4.2%，对照 14/18，提交 ea0e3433。\n"

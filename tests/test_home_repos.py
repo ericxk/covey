@@ -529,7 +529,6 @@ class CommandTest(Sandbox):
     def test_a_worktree_add_that_fails_takes_back_the_branch_it_made(self):
         folder = self.data / "worktrees" / "T7-abcdef12"
         folder.mkdir(parents=True)
-        (folder / ".core.lock").write_text("")
         folder.chmod(0o555)  # git makes the branch, then cannot make the worktree's directory.
         self.addCleanup(folder.chmod, 0o755)
         code, out = self.run_main("--json", "use", "core", "--write")

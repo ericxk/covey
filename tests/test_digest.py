@@ -1163,7 +1163,10 @@ class WorktreeTests(UnifiedCase):
 
     def test_a_worktree_taken_up_again_while_it_is_cleaned_is_made_again_and_one_taken_up_first_stays(self):
         """清掉 against a topic taking its worktree up again, both layouts, real git, as on the page: cleaned first, the
-        topic waits for the cleaning's lock and gets one made again; taken up first, the cleaning skips it."""
+        topic waits for the cleaning's lock and gets one made again, on its recorded branch with what was committed there;
+        taken up first, the cleaning skips it."""
+        from pathlib import Path
+
         from covey.app import worktrees
         from covey.core import repomap
 
@@ -1177,6 +1180,12 @@ class WorktreeTests(UnifiedCase):
         later = time.time() + 2 * 86400
         cleaned = {"T12-aaaa1111/covey": ("aaaa1111-1", 12), "covey-20261120-101010-bbbb2222": ("bbbb2222-2", 13)}
         trees = {rel: self.known(rel, topic_id, number) for rel, (topic_id, number) in cleaned.items()}
+        heads = {}
+        for rel, tree in trees.items():  # What the topic committed there: the worktree made again has it checked out.
+            (tree / "kept.txt").write_text(rel)
+            self.git("add", "kept.txt", cwd=tree)
+            self.git("commit", "-q", "-m", "话题的提交", cwd=tree)
+            heads[rel] = (worktrees.worktree_branch(tree), repomap._oid(tree))
         card(list(cleaned))
         inside = {trees[rel]: threading.Event() for rel in cleaned}
         go = {trees[rel]: threading.Event() for rel in cleaned}
@@ -1206,6 +1215,9 @@ class WorktreeTests(UnifiedCase):
             made = taken[rel][0]
             self.assertTrue(made["created"] and os.path.isfile(os.path.join(made["worktree"], ".git")), made)
             self.assertEqual(made["worktree"], str(self.wt_root / f"T{number}-{topic_id[:8]}" / "covey"))
+            self.assertEqual((made["branch"], made["base_oid"]), heads[rel])  # On its recorded branch, not a new one from main.
+            self.assertEqual((worktrees.worktree_branch(Path(made["worktree"])), repomap._oid(made["worktree"])), heads[rel])
+            self.assertEqual((Path(made["worktree"]) / "kept.txt").read_text(), rel)
         saved = json.loads((self.state / RECORD).read_text())["sent"]["om_digest"]["view"]["worktrees"]["done"]
         self.assertEqual(saved["removed"], 2)
 

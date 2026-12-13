@@ -684,7 +684,8 @@ class WebSettingsTest(SettingsCase):
         inside = subprocess.Popen(["sleep", "60"], cwd=trees[16])  # A shell left in it.
         self.addCleanup(inside.wait)
         self.addCleanup(inside.kill)
-        lock = topic_repos.topic_worktrees(17, "ffff6666-17", root) / ".covey.lock"  # worktree_for's, using it again.
+        lock = repomap.worktree_lock(trees[17], topic_repos.repo_of(str(trees[17])))  # worktree_for's, using it again.
+        lock.parent.mkdir(exist_ok=True)
         with mock.patch.object(worktrees, "remove_worktree", wraps=worktrees.remove_worktree) as removing, file_lock(lock):
             state_word, words = self.op(what="worktrees_prune", paths=listed)
         self.assertEqual(state_word, "done")
@@ -810,6 +811,77 @@ class WebSettingsTest(SettingsCase):
                 self.assertEqual((taken[0]["worktree"], taken[0]["created"]), (str(tree), False))
                 self.assertTrue((tree / ".git").is_file())
 
+    def test_a_worktree_made_again_is_on_its_recorded_branch_with_what_was_committed_there(self):
+        """A cleaned worktree taken up again is made on the branch its record names, what was committed there checked out
+        with its files (an old layout's, one named other than the topic's): not a new branch from main. A record that does not
+        tell the branch, or names one the repository no longer has, is refused saying so; the topic's own branch gone (merged
+        and deleted) is made again from main, as a new topic's."""
+        state = self.ctx.state_dir
+        for rel, topic, number in (("T12-aaaa1111/covey", "aaaa1111-12", 12), ("covey-20261120-101010-bbbb2222", "bbbb2222-13", 13)):
+            with self.subTest(rel=rel):
+                tree = self.known_worktree(rel, topic, number)
+                (tree / "kept.txt").write_text("话题的改动\n")
+                self.git("add", "kept.txt", cwd=tree)
+                self.git("commit", "-q", "-m", "话题的提交", cwd=tree)
+                branch, head = worktrees.worktree_branch(tree), repomap._oid(tree)
+                self.assertNotEqual(branch, topic_repos.branch_name(number, topic))
+                self.assertEqual(self.op(what="worktrees_prune", paths=[rel])[0], "done")
+                made = repomap.use({"state": state, "topic": topic}, "covey", write=True)
+                again = Path(made["worktree"])
+                self.assertEqual((made["created"], made["branch"], made["base_oid"]), (True, branch, head))
+                self.assertEqual((worktrees.worktree_branch(again), repomap._oid(again)), (branch, head))
+                self.assertEqual((again / "kept.txt").read_text(), "话题的改动\n")
+
+        for rel, topic, number, recorded, said in (
+                ("covey-20261120-101010-cccc3333", "cccc3333-14", 14, "", "记录里没写它原来在哪个分支"),
+                ("T15-dddd4444/covey", "dddd4444-15", 15, "topic/gone", "记录里它在分支 topic/gone，covey 里已经没有这个分支"),
+                ("T16-eeee5555/covey", "eeee5555-16", 16, "topic/T16-eeee5555", ""),
+        ):
+            with self.subTest(recorded=recorded):
+                self.known_worktree(rel, topic, number)
+                meta = state / "topics" / topic / "topic.json"
+                data = read_json(meta)
+                write_json(meta, {**data, "repos": [{**data["repos"][0], "branch": recorded}]})
+                self.assertEqual(self.op(what="worktrees_prune", paths=[rel])[0], "done")
+                dest = topic_repos.topic_worktrees(number, topic, worktrees.worktree_root()) / "covey"
+                if said:
+                    with self.assertRaises(repomap.RepoError) as refused:
+                        repomap.use({"state": state, "topic": topic}, "covey", write=True)
+                    self.assertIn(said, str(refused.exception))
+                    self.assertFalse(dest.exists())
+                    continue
+                made = repomap.use({"state": state, "topic": topic}, "covey", write=True)
+                self.assertEqual((made["worktree"], made["branch"], made["created"]), (str(dest), recorded, True))
+
+    def test_an_old_layouts_worktree_is_locked_where_the_topics_sandbox_may_write(self):
+        """A worktree's lock is in its repository's git directory, which a Codex turn writing the repository may write
+        (core/topic_repos.py writable_roots) whatever the layout: an old ``<仓库>-<时间>-<id8>`` one, in the worktree root the
+        sandbox may not write in, is taken up in the turn, not put off to a next turn that could not write it either; the
+        cleaning takes the same lock."""
+        import errno
+
+        from covey.core import file_lock as locks
+        state, rel, topic = self.ctx.state_dir, "covey-20261120-101010-aaaa1111", "aaaa1111-12"
+        tree = self.known_worktree(rel, topic, 12)
+        roots = [Path(root) for root in topic_repos.writable_roots(
+            read_json(state / "topics" / topic / "topic.json"),
+            worktrees=topic_repos.topic_worktrees(12, topic, worktrees.worktree_root()))]
+        self.assertFalse(any(tree.parent.is_relative_to(root) for root in roots))
+        opened = locks.open_lock
+
+        def sandboxed(path, *args, **kwargs):
+            if not any(Path(path).is_relative_to(root) for root in roots):
+                raise PermissionError(errno.EACCES, "outside the sandbox")
+            return opened(path, *args, **kwargs)
+
+        with mock.patch.object(locks, "open_lock", side_effect=sandboxed):
+            made = repomap.use({"state": state, "topic": topic}, "covey", write=True)
+        self.assertEqual((made["worktree"], made["note"]), (str(tree), ""))
+        with file_lock(repomap.worktree_lock(tree, topic_repos.repo_of(str(repomap.read(state)[0].path)))):
+            words = self.op(what="worktrees_prune", paths=[rel])[1]
+        self.assertEqual(words.splitlines()[-1].split("：", 1)[1], "跳过，有话题正在用它")
+        self.assertTrue((tree / ".git").is_file())
+
     def test_worktrees_prune_reads_the_processes_for_each_and_keeps_one_it_cannot_tell(self):
         """The processes are read for each worktree as it comes, not once a batch: one opened in the second while the first is
         removed keeps the second. A process table that cannot be read keeps it, saying so; processes whose open files cannot be
@@ -933,6 +1005,78 @@ class WebSettingsTest(SettingsCase):
                 time.sleep(0.01)
         self.assertNotEqual(self.web.worktree_stamp(), before)  # The scan the page waited for ended: built again now.
         self.assertEqual(self.web.worktree_view(state, now + 1), {"total": 0, "prunable": []})
+
+    def test_a_page_made_while_the_digest_cleans_neither_shows_nor_keeps_the_one_removed(self):
+        """The page's prune and the digest's 清掉 count removals per root alike (app/worktrees.py removals): a page being made
+        when 清掉 removes a worktree is made again without it, the page's cache does not keep it, and one kept before is no
+        longer shown, even to a push, while the stamp moves so 常用路径 is built again."""
+        root = self.worktrees_root()
+        state = self.ctx.state_dir
+        self.make_worktree(root, "T12-aaaa1111/covey", "covey")
+        self.make_topic("aaaa1111-12", 12, "done", ago=2 * 86400)
+        inside, go, ended, pages = threading.Event(), threading.Event(), worktrees.topic_ended, []
+
+        def reading(*args):
+            if threading.current_thread().name == "paging" and not inside.is_set():
+                inside.set()  # The scan is done and the page is being made.
+                self.assertTrue(go.wait(10))
+            return ended(*args)
+
+        with mock.patch.object(worktrees, "topic_ended", side_effect=reading):
+            paging = threading.Thread(target=lambda: pages.append(self.web.worktree_view(state, time.time())), name="paging")
+            paging.start()
+            self.assertTrue(inside.wait(10))
+            self.assertEqual(worktrees.prune_worktrees(state, ["T12-aaaa1111/covey"], time.time())[0].outcome, worktrees.REMOVED)
+            go.set()
+            paging.join(10)
+        self.assertEqual(pages, [{"total": 0, "prunable": []}])
+        self.assertEqual(self.web.worktree_view(state, time.time()), {"total": 0, "prunable": []})
+
+        self.make_worktree(root, "T13-bbbb2222/covey", "covey")
+        self.make_topic("bbbb2222-13", 13, "done", ago=2 * 86400)
+        now = time.time() + 100
+        self.assertEqual(self.web.worktree_view(state, now)["total"], 1)
+        before = self.web.worktree_stamp()
+        self.assertEqual(worktrees.prune_worktrees(state, ["T13-bbbb2222/covey"], now)[0].outcome, worktrees.REMOVED)
+        self.assertNotEqual(self.web.worktree_stamp(), before)
+        self.assertEqual(self.web.worktree_view(state, now + 1, background=True), {"total": 0, "prunable": []})
+
+    def test_a_first_scan_that_failed_is_read_again_once_it_is_old_with_nothing_else_moving(self):
+        """A scan that failed before any complete one (a topic directory that cannot be read at start) moves 常用路径's stamp
+        once WORKTREE_SECONDS old, so a build reads it again without waiting for the next full build; and a worktree whose
+        ``.git`` cannot be read fails the scan, keeping the last complete one and its branch, never shown on none."""
+        root = self.worktrees_root()
+        state, real = self.ctx.state_dir, os.scandir
+        tree = self.make_worktree(root, "T12-aaaa1111/covey", "covey")
+        self.make_topic("aaaa1111-12", 12, "done", ago=2 * 86400)
+
+        def scandir(path):
+            if Path(path) == root / "T12-aaaa1111":
+                raise PermissionError(13, "denied")
+            return real(path)
+
+        now = time.time()
+        with mock.patch("os.scandir", side_effect=scandir):
+            self.assertEqual(self.web.worktree_view(state, now), {"total": 0, "prunable": [],
+                                                                   "failed": "读不了 worktree 目录（PermissionError）"})
+        before = self.web.worktree_stamp()
+        self.assertEqual(self.web.worktree_stamp(), before)  # Not yet old.
+        with mock.patch.object(web_settings, "WORKTREE_SECONDS", 0):
+            self.assertNotEqual(self.web.worktree_stamp(), before)
+        page = self.web.worktree_view(state, now + web_settings.WORKTREE_SECONDS + 1)
+        self.assertEqual((page["total"], page["prunable"][0]["branch"]), (1, "topic/T12-aaaa1111-covey"))
+
+        reads = Path.read_text
+
+        def read_text(path, *args, **kwargs):
+            if path == tree / ".git":
+                raise PermissionError(13, "denied")
+            return reads(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", read_text):
+            page = worktrees.worktrees_page(state, time.time())
+        self.assertEqual((page["stale"], page["failed"], page["prunable"][0]["branch"]),
+                         (True, "读不了 worktree 目录（PermissionError）", "topic/T12-aaaa1111-covey"))
 
     def test_worktrees_prune_with_nothing_removed_is_a_refusal_and_a_bad_list_is_refused(self):
         root = self.worktrees_root()

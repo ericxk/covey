@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import errno
+import hashlib
 import json
 import os
 import shutil
@@ -549,6 +550,8 @@ def _tree_locked(path, failed):
     RepoError(``failed``) when it cannot be taken: ``later`` when this turn's sandbox may be why (SANDBOXED)."""
     stack = contextlib.ExitStack()
     try:
+        if not runtime_locks_enabled():  # Without COVEY_LOCK_ROOT the file is made where named (worktree_lock's directory).
+            Path(path).parent.mkdir(exist_ok=True)
         stack.enter_context(file_lock(path))
     except OSError as exc:
         if exc.errno in NO_LOCKS:
@@ -587,12 +590,18 @@ def _noted(add, task_dir, item) -> None:
         raise _bad_lock_root("记不了这一轮用到的仓库（repos.json）", exc) from None
 
 
-def worktree_lock(tree) -> Path:
-    """The lock of the worktree directory ``tree``, ``.<名字>.lock`` beside it: ``T<号>-<id8>/.<仓库>.lock``, for the old
-    ``<仓库>-<时间>-<id8>`` one in the worktree root. ``worktree_for`` makes a worktree or takes it up again under it and
-    app/worktrees.py ``prune_one`` removes one under it, so a cleaning never removes one a topic has just taken up."""
-    tree = Path(tree)
-    return tree.parent / f".{tree.name}.lock"
+WORKTREE_LOCKS = "covey-worktree-locks"
+
+
+def worktree_lock(tree, git_dir) -> Path:
+    """The lock of the worktree directory ``tree`` of the repository whose git directory is ``git_dir`` (core/topic_repos.py
+    ``repo_of``): ``<git_dir>/covey-worktree-locks/<名字>-<路径的哈希>.lock``. ``worktree_for`` makes a worktree or takes
+    it up again under it and app/worktrees.py ``prune_one`` removes one under it, so a cleaning never removes one a topic
+    has just taken up. In the git directory, not beside the worktree: a Codex turn writing the repository may write there
+    whatever the worktree's layout (core/topic_repos.py ``writable_roots``), while an old ``<仓库>-<时间>-<id8>`` one sits
+    in the worktree root it may not write."""
+    real = os.path.realpath(tree)
+    return Path(git_dir) / WORKTREE_LOCKS / f"{Path(real).name}-{hashlib.sha256(os.fsencode(real)).hexdigest()[:16]}.lock"
 
 
 def worktree_for(repo: Repo, number, topic_id, *, root=None, known=None) -> dict:
@@ -600,24 +609,25 @@ def worktree_for(repo: Repo, number, topic_id, *, root=None, known=None) -> dict
 
     ``<root>/T<号>-<id8>/<仓库>/`` on branch ``topic/T<号>-<id8>`` from the remote's main branch (``_base``); one already
     there (this topic's earlier turn) is used again. ``known``: the one the topic's record names (core/topic_repos.py
-    ``of_topic``), taken up as it is while it is there; one cleaned up meanwhile is made again here. Each under its lock
-    (``worktree_lock``), so two commands do not make it twice and a cleaning does not remove it as it is taken up. A ``git
-    worktree add`` that fails takes back the branch it made (it is made before the checkout)."""
+    ``of_topic``), taken up as it is while it is there; one cleaned up meanwhile is made again here on the branch the
+    record names (``_branch_again``). Each under its lock (``worktree_lock``), so two commands do not make it twice and a
+    cleaning does not remove it as it is taken up. A ``git worktree add`` that fails takes back the branch it made (it is
+    made before the checkout)."""
     folder = topic_repos.topic_worktrees(number, topic_id, root)
     dest = folder / repo.name
-    branch = topic_repos.branch_name(number, topic_id)
     main_git = topic_repos.repo_of(repo.path) or str(Path(repo.path) / ".git")
     tree = Path(known.worktree) if known is not None else None
     taken = {"worktree": known.worktree, "branch": known.branch, "base": known.base, "created": False} if known else {}
-    if tree is not None and tree != dest and tree.parent.is_dir():  # Elsewhere (an older layout): its own lock.
-        with _tree_locked(worktree_lock(tree), f"用不了 worktree {tree}"):
+    if tree is not None and tree != dest:  # Elsewhere (an older layout): its own lock.
+        with _tree_locked(worktree_lock(tree, main_git), f"用不了 worktree {tree}"):
             if (tree / ".git").exists():
                 return {**taken, "base_oid": _oid(tree)}
     try:
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise RepoError(f"建不了 worktree 目录 {folder}：{exc.strerror or exc}", later=True) from None
-    with _tree_locked(worktree_lock(dest), f"建不了 worktree 目录 {folder}"):
+    branch = topic_repos.branch_name(number, topic_id)
+    with _tree_locked(worktree_lock(dest, main_git), f"建不了 worktree 目录 {folder}"):
         if tree == dest and (dest / ".git").exists():
             return {**taken, "base_oid": _oid(dest)}
         if (dest / ".git").exists():
@@ -629,6 +639,8 @@ def worktree_for(repo: Repo, number, topic_id, *, root=None, known=None) -> dict
                     "created": False}
         if not _writable(main_git):
             raise RepoError(f"这一轮的沙箱写不了 {main_git}，建不了 worktree", later=True)
+        if known is not None:
+            branch = _branch_again(repo, known, dest, branch)
         ref, oid = _base(repo)
         if not oid:
             raise RepoError(f"{repo.name} 找不到可以开分支的提交")
@@ -645,8 +657,24 @@ def worktree_for(repo: Repo, number, topic_id, *, root=None, known=None) -> dict
             later = "Read-only file system" in err or "Permission denied" in err
             raise RepoError(f"建 worktree 失败：{(err.splitlines() or ['git 退出码 %d' % code])[-1][:300]}", later=later)
         base_oid = oid if not had else (_oid(dest) or oid)
-        return {"worktree": str(dest), "branch": branch, "base": f"{ref}@{base_oid[:8]}", "base_oid": base_oid,
-                "created": True}
+        base = known.base if had and known is not None and known.base else f"{ref}@{base_oid[:8]}"
+        return {"worktree": str(dest), "branch": branch, "base": base, "base_oid": base_oid, "created": True}
+
+
+def _branch_again(repo: Repo, known, dest: Path, default: str) -> str:
+    """The branch to make the topic's cleaned worktree ``known`` again on, at ``dest``: the one its record names while
+    ``repo`` still has it (an old layout's ``bridge/…``, one the topic renamed), so what was committed there is checked out
+    again; the topic's own ``default`` when the record names none for a worktree that was at ``dest`` (made there on it),
+    or names it and it is gone (merged and deleted: made again from main, as a new topic's). RepoError when the record
+    does not tell (no branch for one elsewhere, a detached HEAD) or names another branch the repository no longer has."""
+    name = known.branch or (default if os.path.normpath(known.worktree) == os.path.normpath(dest) else "")
+    if name and name != "HEAD" and _oid(repo.path, f"refs/heads/{name}"):
+        return name
+    if name == default:
+        return default
+    said = f"记录里它在分支 {name}，{repo.name} 里已经没有这个分支" if name and name != "HEAD" else "记录里没写它原来在哪个分支"
+    raise RepoError(f"话题原来的 worktree {known.worktree} 已经清掉了，{said}，不知道该按哪个分支重建。先用 git -C "
+                    f"{repo.path} branch 找到原来的分支，再 git -C {repo.path} worktree add {dest} <分支>，下次就用它")
 
 
 def _used_marker(tree) -> Path:

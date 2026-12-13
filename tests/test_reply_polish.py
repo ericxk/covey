@@ -198,6 +198,26 @@ class PolishTextTest(unittest.TestCase):
                                            log=self.logs.append)
         self.assertTrue(out.applied)
 
+    def test_a_quantity_turned_round_or_a_link_tail_changed_is_never_taken_first(self):
+        """A digest that says the draft's +437 秒 as 减少了 437 秒, its -2013 行 as 删除后新增 2013 行, or adds a Chinese tail to an
+        explicit link is sent back once, then the draft goes out as it is; the same said the draft's way is taken."""
+        said = "延迟 +437 秒，改动 -2013 行，详见[周报](https://example.org/周报)。"
+        raw = _dense_reply() + "\n" + said
+        for wrong in ("延迟减少了 437 秒，删除后新增 2013 行，详见[周报](https://example.org/周报)。",
+                      "延迟增加了 437 秒，删 2013 行，详见[周报](https://example.org/周报草稿)。"):
+            with self.subTest(wrong=wrong), mock.patch("covey.app.assist.route", return_value=_route_ready()), \
+                    mock.patch("covey.app.assist.ask", return_value=_envelope(_clean_polished() + "\n" + wrong)) as ask:
+                out = reply_polish.polish_text(raw, owner_request="请汇总", topics=self.topics,
+                                               state_dir=self.state, log=self.logs.append)
+                self.assertEqual((out.applied, out.text, ask.call_count), (False, raw, 2))
+                self.assertIn(out.reason, ("fact_check:mutated_quantities", "fact_check:mutated_links"))
+        right = "延迟增加了 437 秒，删 2013 行，详见[周报](https://example.org/周报)。"
+        with mock.patch("covey.app.assist.route", return_value=_route_ready()), \
+                mock.patch("covey.app.assist.ask", return_value=_envelope(_clean_polished() + "\n" + right)) as ask:
+            out = reply_polish.polish_text(raw, owner_request="请汇总", topics=self.topics, state_dir=self.state,
+                                           log=self.logs.append)
+        self.assertEqual((out.applied, ask.call_count), (True, 1))
+
     def test_retries_once_with_error_detail_even_after_slow_first_call_and_adopts_fix(self):
         raw = _dense_reply()
         bad_id = _clean_polished().replace("case027", "case250")
