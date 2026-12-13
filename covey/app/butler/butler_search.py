@@ -5,11 +5,14 @@
 Every turn of the owner's private chat's topics is searched, the butler's own excepted: the owner's words
 (user_text; saved_user_answers in the checkpoint, the answers the Bridge keeps there, count as the owner's too), the
 result (final_text), the status line and that turn's checkpoint, every field but the Bridge's bridge_preflight and
-updated_at (artifacts, completed, phase …). The job records come from the jobs/ cache, only the fields in KEPT taken
-(turns_of: no copy of whole records); a checkpoint is read once and kept once its job has ended (status in ENDED: an
-ended job's checkpoint is not written again, and a compressed one has a new path, read once more), and ButlerSearch
-reads them all once in the background after the Bridge starts, so a search is a scan in memory. No record lock, no
-Feishu call, nothing written.
+updated_at (artifacts, completed, phase …; core/turn_index.py ``words``). The turns in jobs/ come from its cache, only the
+fields in KEPT taken (turns_of: no copy of whole records); a checkpoint is read once and kept once its job has ended
+(status in ENDED: an ended job's checkpoint is not written again, and a compressed one has a new path, read once more), and
+ButlerSearch reads them all once in the background after the Bridge starts, so that part of a search is a scan in memory.
+The turns 按月归档 put away come from the 老对话全文索引 (core/turn_index.py ``older``, kept up by ButlerSearch's other
+thread): the turns whose words may hold a clue, with those words, checked here as the others are; when it cannot answer
+(being built, or none on a network disk without COVEY_LOCK_ROOT) the reply says those turns were not searched. No record
+lock, no Feishu call, nothing written.
 
 A clue that is a Feishu link is matched by its token; a token also matches when written shortened (its first PREFIX
 characters and "…"); a path that is not found whole matches by its last two parts. Both of those are partial. A
@@ -33,8 +36,9 @@ from covey.app.butler.butler_env import reply
 from covey.app.butler.butler_tools import label, title, topic_starter, when
 from covey.core.board_read import job_number
 from covey.core import butler, butler_tracks, collab, limits, projects
+from covey.core import job_archive, turn_index
 from covey.core.checkpoint import read_checkpoint
-from covey.core.jobs import jobs_dir, topic_job_records
+from covey.core.jobs import job_file, jobs_dir, topic_turns
 from covey.core.state import read_object
 from covey.core.store import directory_store
 from covey.core.statuses import ENDED
@@ -49,13 +53,9 @@ PREFIX = 8  # A token written shortened: at least its first 8 characters, then "
 DOC_LINK = re.compile(r"/(?:wiki|docx|docs|doc|sheets|sheet|base|bitable|file|slides|mindnotes|minutes|drive/folder)"
                       r"/([A-Za-z0-9]{8,})")
 TOKEN = re.compile(r"[A-Za-z0-9]{16,64}")
-SKIPPED = frozenset({"bridge_preflight", "updated_at"})  # The Bridge's own checkpoint fields, not the turn's.
-OWNERS = frozenset({"saved_user_answers"})  # Checkpoint fields with the owner's words: the answers the Bridge keeps.
-CHECKPOINT_NAMES = {"phase": "阶段", "completed": "做完的步骤", "artifacts": "产物", "external_tasks": "外部任务",
-                    "next_step": "下一步", "question": "在问", "questions": "问题", "saved_user_answers": "用户的回答"}
 FIRST, ALSO, LATER, MENTIONED = "第一次出现", "结果里也有", "后续沿用", "只是提到"
 CLASS_WEIGHT = {FIRST: 3, ALSO: 2, LATER: 1, MENTIONED: 1}
-KEPT = ("topic_id", "chat_id", "sender_id", "job_id", "status", "user_text", "prompt_text", "final_text",
+KEPT = ("key", "topic_id", "chat_id", "sender_id", "job_id", "status", "user_text", "prompt_text", "final_text",
         "status_message", "checkpoint_path", "updated_at", "created_at", "workspace_name")  # Of a job record: what a search reads.
 KIND_NAMES = {"token": "token", "path": "路径", "keyword": "关键词"}
 NOTHING = ("没有命中：话题的记录（用户的话、结果、检查点）里没有这些线索。wiki 链接可先查出它对应的 docx token 再搜，"
@@ -70,6 +70,12 @@ class Clue:
     kind: str  # "token", "path" or "keyword".
     needle: str  # What is looked for; a keyword's in lower case.
     tail: str = ""  # A path's last two parts, looked for when the whole path is not there.
+
+    def needles(self):
+        """What the 老对话全文索引 is asked for (core/turn_index.py ``older``): text ``find`` cannot match without."""
+        if self.kind == "token":
+            return [self.needle[:PREFIX]]  # Whole or written shortened.
+        return [self.needle, self.tail] if self.tail else [self.needle]
 
     def find(self, text, lowered):
         """(start, end, whole) of the clue in ``text`` (``lowered``: its lower case), None when it is not there."""
@@ -140,18 +146,8 @@ def checkpoint_of(record) -> dict:
 
 
 def fields(record):
-    """(where, text, made) of a turn: made is True for its result and checkpoint, False for the owner's words."""
-    found = [("结果", str(record.get("final_text") or ""), True)]
-    for key, value in checkpoint_of(record).items():
-        if key in SKIPPED:
-            continue
-        name = "检查点" + CHECKPOINT_NAMES.get(key, key)
-        for item in value if isinstance(value, list) else [value]:
-            if item not in (None, "", [], {}):
-                found.append((name, item if isinstance(item, str) else str(item), key not in OWNERS))
-    found.append(("状态", str(record.get("status_message") or ""), True))
-    found.append(("用户的话", str(record.get("user_text") or record.get("prompt_text") or ""), False))
-    return [(where, text, made) for where, text, made in found if text]
+    """(where, text, made) of a turn in jobs/: made is True for its result and checkpoint, False for the owner's words."""
+    return turn_index.words(record, checkpoint_of(record))
 
 
 def snippet(text, start, end):
@@ -168,14 +164,13 @@ class Hit:
     score: int = 0
 
 
-def turns_of(env, chat, include_leads=True):
-    """Each turn of the owner's topics (and project leads when ``include_leads`` is True, i.e. butler search)
-    plus registered open-group topics read-only, excluding the butler's own slots and 咨询通道, oldest first:
-    its KEPT fields, taken from the jobs/ cache."""
+def scope(env, chat, include_leads=True):
+    """(chats, keep): the chats searched, the owner's (``chat``) and the registered open groups' (read only), and whether a
+    turn's topic is: not the butler's own slots nor a 咨询通道, a project lead's only when ``include_leads`` (the butler's
+    search, not a lead's), a group's not a 代答 contact's."""
     group_chats = readable_group_chats(env.state_dir, access=env.runtime.access) - {chat}
     allowed = frozenset({chat, *group_chats})
     proxy_cache: dict[str, bool] = {}
-    kept = []
 
     def keep(record):
         topic_id = record.get("topic_id")
@@ -183,29 +178,56 @@ def turns_of(env, chat, include_leads=True):
         if not (isinstance(topic_id, str) and topic_id and record_chat in allowed) or collab.is_channel(topic_id):
             return False
         if record_chat == chat:
-            if (butler_tracks.track_of(topic_id, chat) is not None
-                    or (not include_leads and projects.is_lead_topic(env.state_dir, topic_id, chat))):
-                return False
-        else:
-            if butler.is_butler_topic(topic_id, record_chat):
-                return False
-            if topic_id not in proxy_cache:
-                proxy_cache[topic_id] = bool(read_object(topic_file(Path(env.state_dir), topic_id)).get("proxy"))
-            if proxy_cache[topic_id]:
-                return False
-        kept.append({key: record.get(key) for key in KEPT})
+            return (butler_tracks.track_of(topic_id, chat) is None
+                    and (include_leads or not projects.is_lead_topic(env.state_dir, topic_id, chat)))
+        if butler.is_butler_topic(topic_id, record_chat):
+            return False
+        if topic_id not in proxy_cache:
+            proxy_cache[topic_id] = bool(read_object(topic_file(Path(env.state_dir), topic_id)).get("proxy"))
+        return not proxy_cache[topic_id]
+    return allowed, keep
+
+
+def turns_of(env, chat, include_leads=True, names=None):
+    """Each turn in jobs/ of the topics ``scope`` searches, oldest first: its KEPT fields, taken from the jobs/ cache.
+    ``names``, when given, gets the file name of every record of those chats there."""
+    allowed, keep = scope(env, chat, include_leads)
+    kept = []
+
+    def take(record):
+        if names is not None:
+            names.add(job_file(env.state_dir, str(record.get("key") or "")).name)
+        if keep(record):
+            kept.append({key: record.get(key) for key in KEPT})
         return False
-    directory_store(jobs_dir(env.state_dir)).query(keep, chat_id=allowed if len(allowed) > 1 else chat)
+    directory_store(jobs_dir(env.state_dir)).query(take, chat_id=allowed if len(allowed) > 1 else chat)
     return sorted(kept, key=job_number)
 
 
+def older_turns(env, chat, clues, hot, include_leads=True):
+    """(turns, why not): the 按月归档 turns of ``scope``'s topics whose words may hold one of ``clues``, each (KEPT fields of its
+    record, its words), from the 老对话全文索引 (core/turn_index.py), those jobs/ has (``hot``: their file names) left out;
+    why the index could not answer ('' when it did, or when nothing was ever archived)."""
+    if not job_archive.max_job_id(env.state_dir):
+        return [], ""
+    allowed, keep = scope(env, chat, include_leads)
+    found = turn_index.older(env.state_dir, [needle for one in clues for needle in one.needles()], allowed, skip=hot)
+    return [(record, words) for record, words in found.turns if keep(record)], found.missing
+
+
 def search(env, chat, clues, include_leads=True):
-    """The turns that have any of ``clues``, ranked, and how many turns each clue is in."""
+    """The turns that have any of ``clues``, ranked, how many turns each clue is in, and why the archived ones were not
+    searched ('' when they were). A turn that has none of them changes nothing of how the others rank: only the turns the
+    index may hold a clue in are read of the archive."""
     seen, counts, hits = [False] * len(clues), [0] * len(clues), []
     had = [set() for _ in clues]  # Per clue: the topics with a turn that had it in its result or checkpoint.
-    for record in turns_of(env, chat, include_leads=include_leads):
+    hot = set()
+    turns = [(record, None) for record in turns_of(env, chat, include_leads=include_leads, names=hot)]
+    archived, missing = older_turns(env, chat, clues, hot, include_leads)
+    turns = sorted([*turns, *archived], key=lambda turn: job_number(turn[0]))
+    for record, kept in turns:
         topic_id = record["topic_id"]
-        texts = [(where, text, text.lower(), made) for where, text, made in fields(record)]
+        texts = [(where, text, text.lower(), made) for where, text, made in (fields(record) if kept is None else kept)]
         found = []
         for index, one in enumerate(clues):
             best, made_in, owner_has = None, False, False
@@ -234,7 +256,7 @@ def search(env, chat, clues, include_leads=True):
             score = sum(clues[index].weight(whole) * CLASS_WEIGHT[kind] for index, kind, _, _, whole in found)
             hits.append(Hit(topic_id, record, found, score))
     hits.sort(key=lambda hit: (-hit.score, job_number(hit.record)))
-    return hits, counts
+    return hits, counts, missing
 
 
 def hit_line(hit, many, speaker=""):
@@ -271,10 +293,12 @@ def topics_search(env, request):
     limit = request.args.get("limit") if type(request.args.get("limit")) is int else LIMIT
     limit = max(1, min(MAX_LIMIT, limit))
     include_leads = not butler_topics.lead_of(env, request)
-    hits, counts = search(env, chat, clues, include_leads=include_leads)
+    hits, counts, missing = search(env, chat, clues, include_leads=include_leads)
     many = len(clues) > 1
     heads = [f"{f'[{i + 1}] ' if many else ''}线索 {KIND_NAMES[one.kind]} "
              f"{one.needle if one.kind != 'keyword' else one.given}：{counts[i]} 轮" for i, one in enumerate(clues)]
+    if missing:
+        heads.append(f"已按月归档的老轮次这次没搜：{missing}")
     if not hits:
         return reply(True, "\n".join([*heads, NOTHING]), total=0)
     shown = hits[:limit]
@@ -289,9 +313,9 @@ def topics_search(env, request):
         topic_chat = str(by_topic[topic_id][0].record.get("chat_id") or chat)
         is_group = bool(topic_chat and topic_chat != chat)
         starter = ""
-        if is_group:
-            all_records = sorted(topic_job_records(env.state_dir, topic_id, chat_id=topic_chat), key=job_number)
-            starter = speaker_label(env.state_dir, topic_chat, topic_starter(all_records), access=access)
+        if is_group:  # Its first turn may be archived: read in order, only up to the first that says who sent it.
+            turns = topic_turns(env.state_dir, topic_id, oldest_first=True, chat_id=topic_chat)
+            starter = speaker_label(env.state_dir, topic_chat, topic_starter(turns), access=access)
         heading, _ = _topic_heading(env, topic_id, chat=chat, topic_chat=topic_chat, starter=starter)
         workspace = str(by_topic[topic_id][-1].record.get("workspace_name") or "—")
         lines.append(f"{heading} · {workspace} · {topic_id}")
@@ -310,14 +334,17 @@ def topics_search(env, request):
 
 class ButlerSearch:
     """Reads the checkpoints of the owner's ended turns once after the Bridge starts, so the first topics_search does
-    not wait on the disk, unless the deployment rules the butler out (COVEY_BUTLER=0). ``env``: app/butler/butler_env.py
-    ButlerEnv."""
+    not wait on the disk, and keeps the 老对话全文索引 up (core/turn_index.py Keeper) for the archived ones, unless the
+    deployment rules the butler out (COVEY_BUTLER=0). ``env``: app/butler/butler_env.py ButlerEnv."""
 
     def __init__(self, env):
         self.env = env
 
     def threads(self):
-        return (("main-search", self.run),) if butler.available() else ()
+        return (("main-search", self.run), ("turn-index", self.keep)) if butler.available() else ()
+
+    def keep(self, ctx):
+        turn_index.Keeper(self.env.state_dir, self.env.runtime.log).run(self.env.runtime.shutdown)
 
     def run(self, ctx):
         started = time.monotonic()

@@ -16,6 +16,7 @@ import sys
 import time
 
 from covey.core.process import descendant, is_owned, query, service_key
+from covey.core.procfs import filesystem
 from covey.core.state import read_json
 from covey.service.boot import boot_health, init_identity, manager_health
 from covey.feishu.connections import EventStatusUnavailable, event_status_apps
@@ -173,24 +174,6 @@ def ledger_row(state_dir):
     return owner_ledger.summary(record) if record else None
 
 
-def filesystem(path, mountinfo="/proc/self/mountinfo"):
-    """The type of the file system ``path`` is on (the longest mount point over it in ``mountinfo``); None when unknown."""
-    target, best, kind = os.path.realpath(path), "", None
-    try:
-        with open(mountinfo, encoding="utf-8", errors="replace") as file:
-            for line in file:
-                left, _, right = line.partition(" - ")
-                fields = left.split()
-                if len(fields) < 5 or not right.split():
-                    continue
-                point = fields[4].replace("\\040", " ")
-                if (target == point or target.startswith(point.rstrip("/") + "/")) and len(point) >= len(best):
-                    best, kind = point, right.split()[0]
-    except OSError:
-        return None
-    return kind
-
-
 def locks_row(manifest):
     """Where the service's locks are (docs/runtime-locks.md): its manifest's COVEY_LOCK_ROOT (None: on the files in its
     state directory, flock on that file system) and the file systems of the state directory and of the lock directory,
@@ -209,6 +192,16 @@ def locks_row(manifest):
             private = stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700
             row['lock_dir'] = 'private' if private else 'not private: an owner-only (0700) directory of this user is needed'
     return row
+
+
+def turn_index_row(manifest):
+    """老对话全文索引 (core/turn_index.py): where it is and what its pointer says, or why there is none. Files only (only the
+    Bridge opens the index); said, never makes the service degraded."""
+    from covey.core import turn_index
+    folder, where = turn_index.place(manifest['state_dir'], manifest.get('environment') or {})
+    if folder is None:
+        return {'where': 'none', 'why': where}
+    return {'where': where, 'folder': str(folder), **turn_index.summary(folder)}
 
 
 def agy_row(manifest):
@@ -628,6 +621,7 @@ def diagnose(root, *, check_events=True, probe=False):
         # The optional switches this service has set (core/switches.py: known names only, no credential-like name or value).
         row['switches'] = [list(pair) for pair in switches_set(manifest.get('environment') or {})]
         row['locks'] = locks_row(manifest)  # Said, never makes it degraded.
+        row['turn_index'] = turn_index_row(manifest)  # Said, never makes it degraded.
         if (retention := retention_row(manifest)) is not None:
             row['claude_cleanup'] = retention  # Said on the 诊断 tab; never makes the service degraded.
         if (custom := agy_custom_row(manifest)) is not None:

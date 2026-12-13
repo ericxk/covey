@@ -568,7 +568,7 @@
 | `core/private_home.py` | A HOME of its own for a CLI's run (a whole HOME, or a Harness's directory like CODEX_HOME) |
 | `core/process.py` | Which processes belong to whom |
 | `core/process_env.py` | Environment for backend child processes, and on/off switches read from the environment |
-| `core/procfs.py` | A process's /proc/<pid>/stat, whether it waits in a read of a terminal, and this boot's id, read one way for … |
+| `core/procfs.py` | A process's /proc/<pid>/stat, whether it waits in a read of a terminal, this boot's id and the file system a … |
 | `core/progress.py` | A running turn's progress worked out in one place (`progress`), for every reader that says how a turn is going |
 | `core/project_actions.py` | 动作: the few things a project's goal is split into, each with its items of the 目标检查表 and the topics that work … |
 | `core/project_checklist.py` | 目标检查表: a project's done-when as a few items its lead keeps, and the 协作 gaps it has not dealt with yet, as … |
@@ -646,6 +646,7 @@
 | `core/track_route.py` | Where a new butler message goes when the family already has live tasks: the rule layer of the message router |
 | `core/triage.py` | 问题分流的记录和开关: what a question record says about being held for a project's lead, and the switch |
 | `core/ttft.py` | Numeric first-output timing |
+| `core/turn_index.py` | 老对话全文索引: a SQLite file with full-text search (FTS5, its trigram tokenizer) over the words of every job … |
 | `core/turn_outcome.py` | How a turn that a Harness ran in a process of its own ends, the same for every backend (agy, dsh, ACP, Codex) |
 | `core/turn_source.py` | 轮次来源: what started a turn, as a field only the Bridge writes, so no reader guesses it from a message id or a … |
 | `core/turn_words.py` | The words the cards, the pinned board and the butler say about a turn and a topic, in one place |

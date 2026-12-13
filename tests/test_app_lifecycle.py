@@ -383,7 +383,7 @@ class WorkerTargetsTest(unittest.TestCase):
         # 手上的事 is on unless COVEY_PINNED_OVERVIEW=0 (and it is what shows 看板 in the menu).
         off = {"COVEY_PINNED_OVERVIEW": "0"}
         # The butler's workers and menu key, unless the deployment rules it out (docs/butler.md 开不开管家).
-        main, ruled_out = ["main-tools", "main-search"], {"COVEY_BUTLER": "0", **off}
+        main, ruled_out = ["main-tools", "main-search", "turn-index"], {"COVEY_BUTLER": "0", **off}
         # The Feishu app's check (app/panels/app_setup.py), on unless COVEY_APP_CHECK=0; the owner's recalled or edited messages
         # (app/steer/source_watch.py), on unless COVEY_SOURCE_WATCH=0; 等用户的账's 对账 (app/panels/owner_ledger.py Reconcile), on
         # unless COVEY_LEDGER_RECONCILE=0.

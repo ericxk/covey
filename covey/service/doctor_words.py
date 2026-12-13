@@ -14,7 +14,7 @@ core/text.py's ``day_clock`` (standard library only too).
 """
 from __future__ import annotations
 
-from covey.core.text import day_clock as clock
+from covey.core.text import day_clock as clock, stamp
 
 OK, FAULT, NOTE, INFO = "✓", "✗", "!", "·"
 ENTRY = "python3 -B bin/covey_doctor.py"
@@ -121,6 +121,7 @@ def service_rows(row, state, root_arg) -> list:
         rows.append((FAULT, f"机器人 {name} 有问题：{generation}{'；'.join(problems)}", next_step))
     rows += storage_rows(_dict(_dict(row.get("bridge")).get("storage")), state, log)
     rows += live_rows(_dict(_dict(row.get("bridge")).get("live")), log)
+    rows += turn_index_rows(_dict(row.get("turn_index")))
     pairs = [pair for pair in row.get("switches") or () if isinstance(pair, (list, tuple)) and len(pair) == 2]
     if pairs:
         rows.append((INFO, f"设了 {len(pairs)} 项部署参数：" + "、".join(f"{key}={value}" for key, value in pairs),
@@ -345,6 +346,22 @@ def live_rows(channel, log) -> list:
     if stuck:
         rows.append((NOTE, f"本机实时通道的读盘追赶卡住：{'、'.join(stuck)}；在跑的任务照常经通道更新", f"看日志：grep 'live channel' {log}"))
     return rows
+
+
+def turn_index_rows(found) -> list:
+    """The 老对话全文索引's row (service/doctor.py turn_index_row): where it is and how big, still to be built, or why there is
+    none (a state directory on a network disk without COVEY_LOCK_ROOT); [] when the report has nothing of it."""
+    if not found:
+        return []
+    if found.get("where") == "none":
+        return [(NOTE, f"老对话全文索引没建：{found.get('why')}；管家按线索找话题只搜近期的轮次",
+                 "给服务设本机运行锁目录 COVEY_LOCK_ROOT 就会建（docs/runtime-locks.md）")]
+    where = "本机运行锁目录里" if found.get("where") == "lock_root" else "状态目录里（本地盘）"
+    if not found.get("file"):
+        return [(INFO, f"老对话全文索引还没建好：{where}，Bridge 启动两分钟后在后台建", "")]
+    size = int(found.get("bytes") or 0) / 1e6
+    return [(INFO, f"老对话全文索引在{where}：{int(found.get('turns') or 0)} 轮，{size:.0f} MB，{stamp(found.get('built'))} 建好",
+             "")]
 
 
 def web_rows(web) -> list:

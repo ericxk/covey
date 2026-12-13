@@ -114,6 +114,7 @@ NOT_BACKED_UP = {
     "maintenance-status.json": "what the last maintenance of this directory did",
     "backups": "the backups themselves",
     "tmp": "temporary files of the Bridge and its task runners",
+    "turn-index": "the 老对话全文索引 (core/turn_index.py), built again from jobs/ and checkpoints/ when it is not there",
     "runs": "task runners' run directories: a restore starts no task",
     "inbound-messages": "marks against Feishu delivering a message twice, kept 7 days",
     "event-spool": "events taken in and not handled yet, which the next start hands over: a restore hands none over",

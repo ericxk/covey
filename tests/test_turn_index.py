@@ -1,0 +1,486 @@
+"""老对话全文索引 (core/turn_index.py): where it goes (the lock directory, a local state directory, none on a network disk),
+its generations (a build killed half way, a leftover -wal, another schema), what the journal brings and what a reconcile
+finds when the journal cannot say (gone, cut, replaced, RELIST, written while the Bridge was away), and what a search finds,
+on records written into a temporary state directory."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from support.records import state_dir, write_job
+from covey.core import file_lock, job_archive, procfs, store, turn_index
+from covey.core.jobs import job_file, read_job_record
+
+CHAT = "oc_dm"
+OTHER = "oc_other"
+
+
+def plain_env():
+    """This process's environment without COVEY_LOCK_ROOT: the index goes in the state directory."""
+    return mock.patch.dict(os.environ, {key: value for key, value in os.environ.items() if key != file_lock.LOCK_ROOT_ENV},
+                           clear=True)
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.state = state_dir(self)
+        env = plain_env()
+        env.start()
+        self.addCleanup(env.stop)
+        local = mock.patch.object(procfs, "filesystem", return_value="ext4")
+        local.start()
+        self.addCleanup(local.stop)
+        self.folder = self.state / turn_index.DIR
+        self.folder.mkdir()
+        self.number = 0
+
+    def turn(self, words, *, status="done", chat=CHAT, topic="a1" * 16, checkpoint=None, key=None):
+        self.number += 1
+        key = key or f"k{self.number}"
+        fields = {"chat_id": chat, "topic_id": topic, "job_id": self.number, "status": status, "user_text": f"第 {self.number} 轮",
+                  "final_text": words, "sender_id": "ou_owner", "workspace_name": "DataLab"}
+        if checkpoint is not None:
+            path = self.state / "checkpoints" / f"{key}.json"
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(json.dumps(checkpoint, ensure_ascii=False), encoding="utf-8")
+            fields["checkpoint_path"] = str(path)
+        write_job(self.state, key, **fields)
+        store.flush_notes()
+        return key
+
+    def archive(self, key):
+        path = job_file(self.state, key)
+        self.assertTrue(job_archive.archive_one(self.state, path.name, job_archive.month_of(read_job_record(path)),
+                                                lambda current: True))
+        store.flush_notes()
+
+    def built(self):
+        """A generation built from the records now, named by the pointer."""
+        target = turn_index.next_generation(self.folder)
+        counts = turn_index.build(self.state, target)
+        turn_index._point(self.folder, target, counts)
+        return target
+
+    def found(self, *needles, chats=(CHAT,), skip=frozenset()):
+        result = turn_index.older(self.state, needles, chats, skip)
+        self.assertEqual(result.missing, "")
+        return sorted(record["job_id"] for record, _ in result.turns)
+
+    def index(self):
+        index, why = turn_index._open(turn_index.current(self.folder))
+        self.assertEqual(why, "")
+        self.addCleanup(index.close)
+        return index
+
+
+class PlaceTest(unittest.TestCase):
+    """The three places: in COVEY_LOCK_ROOT, in a state directory on a local disk, none on a network disk."""
+
+    def test_in_the_lock_directory_when_it_is_set(self):
+        state = state_dir(self)
+        with tempfile.TemporaryDirectory() as parent:
+            root = Path(parent) / "locks"
+            with mock.patch.dict(os.environ, {file_lock.LOCK_ROOT_ENV: str(root)}), \
+                    mock.patch.object(procfs, "filesystem", return_value="nfs4"):
+                folder, where = turn_index.place(state)
+                self.assertEqual((folder.parent, where), (root, turn_index.LOCK_ROOT))
+                self.assertRegex(folder.name, r"^turn-index-[0-9a-f]{24}$")
+                turn_index.Keeper._make(folder, where)
+                self.assertEqual(oct(folder.stat().st_mode & 0o777), "0o700")
+                # The same for doctor, from the service's manifest rather than its own environment.
+            self.assertEqual(turn_index.place(state, {file_lock.LOCK_ROOT_ENV: str(root)})[0], folder)
+
+    def test_in_the_state_directory_on_a_local_disk(self):
+        state = state_dir(self)
+        with plain_env(), mock.patch.object(procfs, "filesystem", return_value="ext4"):
+            self.assertEqual(turn_index.place(state), (state / "turn-index", turn_index.LOCAL))
+        with plain_env(), mock.patch.object(procfs, "filesystem", return_value=None):  # Unknown (a Mac): local.
+            self.assertEqual(turn_index.place(state), (state / "turn-index", turn_index.LOCAL))
+
+    def test_none_on_a_network_disk_and_the_keeper_says_why(self):
+        state = state_dir(self)
+        logs, shutdown = [], threading.Event()
+        shutdown.set()
+        with plain_env(), mock.patch.object(procfs, "filesystem", return_value="nfs4"):
+            folder, why = turn_index.place(state)
+            self.assertIsNone(folder)
+            self.assertIn("网络盘（nfs4）", why)
+            turn_index.Keeper(state, logs.append).run(shutdown)
+            self.assertEqual(turn_index.older(state, ["任何词"], [CHAT]).missing, why)
+        self.assertEqual(logs, [f"turn index none: {why}"])
+        self.assertFalse((state / "turn-index").exists())
+
+    def test_network_file_systems(self):
+        self.assertTrue(all(procfs.network(kind) for kind in ("nfs", "nfs4", "cifs", "fuse.sshfs")))
+        self.assertFalse(any(procfs.network(kind) for kind in ("ext4", "xfs", "tmpfs", "overlay", "apfs")))
+
+    def test_no_index_without_trigram_search(self):
+        state = state_dir(self)
+        logs, shutdown = [], threading.Event()
+        shutdown.set()
+        with plain_env(), mock.patch.object(procfs, "filesystem", return_value="ext4"), \
+                mock.patch.object(turn_index, "missing_fts", return_value="没有 trigram"):
+            turn_index.Keeper(state, logs.append).run(shutdown)
+        self.assertEqual(logs, ["turn index none: 没有 trigram"])
+        self.assertEqual(turn_index.status(state), "没有 trigram")
+        self.assertEqual(turn_index.missing_fts(), "")  # This Python's SQLite has it.
+
+
+class DoctorTest(Case):
+    """doctor's row: why there is none, still to be built, or where and how big; files only, never degraded."""
+
+    def test_none_then_to_be_built_then_where_and_how_big(self):
+        from covey.service import doctor, doctor_words
+        manifest = {"state_dir": str(self.state), "environment": {}}
+        with mock.patch.object(procfs, "filesystem", return_value="nfs4"):
+            none = doctor.turn_index_row(manifest)
+        why = "状态目录在网络盘（nfs4）上，也没设本机运行锁目录 COVEY_LOCK_ROOT"
+        self.assertEqual(none, {"where": "none", "why": why})
+        self.assertEqual(doctor_words.turn_index_rows(none)[0][:2],
+                         (doctor_words.NOTE, f"老对话全文索引没建：{why}；管家按线索找话题只搜近期的轮次"))
+        waiting = doctor.turn_index_row(manifest)
+        self.assertEqual(waiting, {"where": turn_index.LOCAL, "folder": str(self.folder)})
+        self.assertEqual(doctor_words.turn_index_rows(waiting),
+                         [(doctor_words.INFO, "老对话全文索引还没建好：状态目录里（本地盘），Bridge 启动两分钟后在后台建", "")])
+        self.turn("对过账的一轮")
+        made = self.built()
+        found = doctor.turn_index_row(manifest)
+        self.assertEqual((found["file"], found["turns"], found["indexed"]), (made.name, 1, 1))
+        self.assertGreater(found["bytes"], 0)
+        (line,) = doctor_words.turn_index_rows(found)
+        self.assertEqual(line[0], doctor_words.INFO)
+        self.assertRegex(line[1], r"^老对话全文索引在状态目录里（本地盘）：1 轮，\d+ MB，.+ 建好$")
+        self.assertEqual(doctor_words.turn_index_rows({}), [])
+
+
+class SearchTest(Case):
+    def test_archived_and_hot_turns_by_trigrams_short_words_and_case(self):
+        first = self.turn("把 Revive_Topic 删掉了，写进 /absolute/run/REPORT.md")
+        second = self.turn("归档话题能取回", checkpoint={"artifacts": ["/absolute/data/图.png"], "bridge_preflight": "不搜"})
+        self.turn("别的群里也有 revive_topic", chat=OTHER)
+        running = self.turn("还在跑 revive_topic", status="running")
+        self.archive(first)
+        self.archive(second)
+        self.built()
+        self.assertEqual(self.found("revive_topic"), [1])  # Not #4: a running job has no words in the index yet.
+        self.assertEqual(self.found("revive_topic", chats=(CHAT, OTHER)), [1, 3])
+        self.assertEqual(self.found("归档"), [2])  # Two characters: looked for in the kept words.
+        self.assertEqual(self.found("取"), [2])
+        self.assertEqual(self.found("图.png"), [2])  # In the checkpoint.
+        self.assertEqual(self.found("不搜"), [])  # The Bridge's own checkpoint field.
+        self.assertEqual(self.found("REVIVE"), [1])  # Folded.
+        self.assertEqual(self.found("run/report.md"), [1])
+        self.assertEqual(self.found("没有这个词"), [])
+        # Those the caller has from jobs/ are left out (by file name) before their words are unpacked.
+        self.assertEqual(self.found("revive_topic", "归档", skip={job_file(self.state, first).name}), [2])
+        record, words = turn_index.older(self.state, ["能取回"], [CHAT]).turns[0]
+        self.assertEqual(record, {key: value for key, value in read_job_record(job_file(self.state, second)).items()
+                                  if key in turn_index.RECORD})
+        self.assertEqual(words, [("结果", "归档话题能取回", True), ("检查点产物", "/absolute/data/图.png", True),
+                                 ("用户的话", "第 2 轮", False)])
+        self.assertEqual(self.index().counts(), (4, 3))
+        self.assertEqual(running, "k4")
+
+    def test_a_needle_of_many_trigrams_and_quotes(self):
+        long = "一段很长的结论" * 20 + '带 "引号" 的'
+        self.turn(long)
+        self.built()
+        self.assertEqual(self.found(long), [1])
+        self.assertEqual(self.found('"引号"'), [1])
+        self.assertEqual(self.found(long + "!"), [])  # A trigram it has not.
+
+    def test_final_sigma_folds_both_ways(self):
+        self.turn("ΟΔΟΣ μας")
+        self.built()
+        self.assertEqual(self.found("ΟΔΟΣ"), [1])
+        self.assertEqual(self.found("οδος"), [1])
+        self.assertEqual(self.found("οδοσ"), [1])
+
+    def test_without_a_generation_it_says_so(self):
+        self.turn("x")
+        self.assertEqual(turn_index.older(self.state, ["xyz"], [CHAT]).missing, "本机的老对话全文索引还没建好")
+        turn_index._status[str(self.state)] = "还在建"
+        self.addCleanup(turn_index._status.clear)
+        self.assertEqual(turn_index.older(self.state, ["xyz"], [CHAT]).missing, "还在建")
+
+
+class FollowTest(Case):
+    def test_the_journal_brings_new_turns_and_an_ended_one_gets_its_words(self):
+        self.turn("旧的结论")
+        self.built()
+        index = self.index()
+        key = self.turn("还在跑", status="running")
+        self.assertEqual(index.follow(self.state), 1)
+        self.assertEqual(self.found("还在跑"), [])
+        write_job(self.state, key, status="done", final_text="跑完了：新的结论")
+        store.flush_notes()
+        self.assertEqual(index.follow(self.state), 1)
+        self.assertEqual(self.found("新的结论"), [2])
+        self.assertEqual(index.follow(self.state), 0)  # Nothing noted since.
+
+    def test_words_go_into_the_index_again_only_when_they_changed(self):
+        key = self.turn("一样的结论")
+        self.built()
+        index = self.index()
+        said = []
+        index.conn.set_trace_callback(said.append)
+        write_job(self.state, key, card_sequence=7)  # Written again, its words the same.
+        store.flush_notes()
+        self.assertEqual(index.follow(self.state), 1)
+        self.assertFalse([line for line in said if "INTO words" in line])
+        write_job(self.state, key, final_text="改过的结论")
+        store.flush_notes()
+        index.follow(self.state)
+        self.assertEqual(len([line for line in said if "INTO words" in line]), 2)  # The old words out, the new in.
+        self.assertEqual(self.found("一样的结论"), [])
+        self.assertEqual(self.found("改过的结论"), [1])
+
+    def test_a_move_into_the_archive_is_not_read_again(self):
+        key = self.turn("要归档的结论")
+        self.built()
+        index = self.index()
+        self.archive(key)
+        with mock.patch.object(turn_index, "_read", side_effect=AssertionError("read")):
+            self.assertEqual(index.follow(self.state), 1)
+        month = job_archive.month_of(read_job_record(job_file(self.state, key)))
+        self.assertEqual(index._known()[f"{key}.json"].place, month)
+        self.assertEqual(self.found("要归档的结论"), [1])
+
+    def test_a_record_removed_leaves_the_index(self):
+        key = self.turn("会被删的结论")
+        self.built()
+        index = self.index()
+        job_file(self.state, key).unlink()
+        store.note_change(self.state / "jobs", f"{key}.json")
+        store.flush_notes()
+        self.assertEqual(index.follow(self.state), 1)
+        self.assertEqual(self.found("会被删的结论"), [])
+        self.assertEqual(index.counts(), (0, 0))
+
+    def test_the_cursor_is_committed_with_the_rows(self):
+        self.built()
+        index = self.index()
+        before = index.meta("cursor")
+        self.turn("一轮")
+        with mock.patch.object(turn_index.Index, "_put", side_effect=sqlite3.OperationalError("disk full")):
+            with self.assertRaises(sqlite3.OperationalError):
+                index.follow(self.state)
+        self.assertEqual(index.meta("cursor"), before)  # Rolled back with the row: the name is read again.
+        self.assertEqual(index.follow(self.state), 1)
+        self.assertNotEqual(index.meta("cursor"), before)
+        self.assertEqual(self.found("一轮"), [1])
+
+
+class JournalTest(Case):
+    """When the journal cannot say what changed, a reconcile by fingerprint finds it."""
+
+    def ready(self):
+        self.turn("建库时就有的")
+        self.built()
+        return self.index()
+
+    def test_a_journal_removed_by_maintenance(self):
+        index = self.ready()
+        self.turn("删 journal 前写的")
+        (self.state / "jobs" / store.JOURNAL).unlink()
+        self.assertIsNone(index.follow(self.state))
+        self.assertEqual(index.reconcile(self.state), 1)
+        self.assertEqual(self.found("删 journal 前写的"), [2])
+        self.turn("删了以后写的")  # A new journal: read from its start.
+        self.assertEqual(index.follow(self.state), 1)
+        self.assertEqual(self.found("删了以后写的"), [3])
+
+    def test_a_journal_cut_shorter(self):
+        index = self.ready()
+        self.turn("变短前写的")
+        path = self.state / "jobs" / store.JOURNAL
+        with open(path, "r+b") as handle:
+            handle.truncate(3)
+        self.assertIsNone(index.follow(self.state))
+        index.reconcile(self.state)
+        self.assertEqual(self.found("变短前写的"), [2])
+
+    def test_another_journal_under_the_same_inode(self):
+        index = self.ready()
+        path = self.state / "jobs" / store.JOURNAL
+        offset = index.meta("cursor")[1]
+        self.turn("同一个 inode 的新 journal")
+        with open(path, "r+b") as handle:  # Same inode, as long as before, other lines first.
+            data = handle.read()
+            handle.seek(0)
+            handle.write(b"x" * offset + data[offset:])
+        self.assertIsNone(index.follow(self.state))
+
+    def test_a_relist_line(self):
+        index = self.ready()
+        self.turn("RELIST 前写的")
+        with open(self.state / "jobs" / store.JOURNAL, "ab") as handle:
+            handle.write(f"{store.RELIST}\n".encode())
+        self.assertIsNone(index.follow(self.state))
+
+    def test_a_line_being_appended_is_read_next_time(self):
+        index = self.ready()
+        key = self.turn("半行")
+        path = self.state / "jobs" / store.JOURNAL
+        whole = path.read_bytes()
+        cut = whole[:-3]  # The last line not ended yet.
+        path.write_bytes(cut)
+        self.assertEqual(index.follow(self.state), 0)
+        path.write_bytes(whole)
+        self.assertEqual(index.follow(self.state), 1)
+        self.assertEqual(self.found("半行"), [2])
+        self.assertEqual(key, "k2")
+
+    def test_written_while_the_bridge_was_away(self):
+        """Another process (a task runner) writes a record while no Bridge follows: the next follows from the cursor."""
+        index = self.ready()
+        index.close()
+        script = ("import sys; from pathlib import Path; from covey.core import store; from covey.core.jobs import upsert_job_record;"
+                  "upsert_job_record(Path(sys.argv[1]), 'runner-1', chat_id='oc_dm', topic_id='a1'*16, job_id=9, status='done',"
+                  " final_text='Bridge 不在时任务进程写的'); store.flush_notes()")
+        subprocess.run([sys.executable, "-B", "-c", script, str(self.state)], check=True, cwd=str(turn_index.ROOT),
+                       env={**os.environ, "PYTHONPATH": str(turn_index.ROOT)})
+        index = self.index()
+        self.assertEqual(index.follow(self.state), 1)
+        self.assertEqual(self.found("Bridge 不在时"), [9])
+
+    def test_a_reconcile_mends_rows_changed_behind_its_back(self):
+        index = self.ready()
+        key = self.turn("被改坏的行")
+        index.follow(self.state)
+        with index.conn:
+            index.conn.execute("UPDATE turns SET size=size+1 WHERE name=?", (f"{key}.json",))
+            index.conn.execute("INSERT INTO turns(name, place, chat, job) VALUES('ghost.json', '', ?, 99)", (CHAT,))
+        self.assertEqual(index.reconcile(self.state), 2)
+        self.assertNotIn("ghost.json", index._known())
+        self.assertEqual(self.found("被改坏的行"), [2])
+        self.assertEqual(index.reconcile(self.state), 0)
+
+    def test_a_reconcile_once_due(self):
+        index = self.ready()
+        with index.conn:
+            index._set("reconciled_at", time.time() - turn_index.RECONCILE_SECONDS - 1)
+        keeper, shutdown = turn_index.Keeper(self.state, [].append), threading.Event()
+        shutdown.wait = lambda *a: True  # One round.
+        path = turn_index.current(self.folder)
+        with mock.patch.object(turn_index.Index, "reconcile", return_value=0) as reconcile, \
+                self.assertRaises(turn_index.Stopped):
+            keeper.follow(index, path, self.folder, shutdown, lambda: False)
+        reconcile.assert_called_once()
+
+
+class GenerationTest(Case):
+    def test_a_build_stopped_half_way_is_never_used_and_goes_at_the_next(self):
+        for number in range(1, 2 * turn_index.BATCH + 2):
+            self.turn(f"第 {number} 个结论")
+        good = self.built()
+        partial = turn_index.next_generation(self.folder)
+        asked = iter(range(10))
+        with self.assertRaises(turn_index.Stopped):
+            turn_index.build(self.state, partial, stop=lambda: next(asked) >= 2)
+        self.assertEqual(turn_index._open(partial)[1], "not built")
+        self.assertEqual(turn_index.current(self.folder), good)  # The pointer still names the old one.
+        Path(f"{partial}-wal").write_bytes(b"left over")
+        self.assertGreater(turn_index.next_generation(self.folder).name, partial.name)  # Not the leftover's name.
+        turn_index._sweep(self.folder, turn_index.current(self.folder))
+        self.assertEqual(sorted(path.name for path in self.folder.iterdir()), ["current-v1", good.name])
+
+    def test_a_build_child_killed_half_way(self):
+        for number in range(1, 1501):
+            write_job(self.state, f"k{number}", chat_id=CHAT, topic_id="a1" * 16, job_id=number, status="done",
+                      final_text=f"第 {number} 个结论 " + "长" * 400)
+        store.flush_notes()
+        good = self.built()
+        target = turn_index.next_generation(self.folder)
+        child = subprocess.Popen([sys.executable, "-B", "-m", "covey.core.turn_index", "build", str(self.state), str(target),
+                                  str(os.getpid())], cwd=str(turn_index.ROOT), env={**os.environ, "PYTHONPATH": str(turn_index.ROOT)},
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + 30
+        while not target.exists() and time.monotonic() < deadline and child.poll() is None:
+            time.sleep(0.005)
+        child.send_signal(signal.SIGKILL)
+        child.wait()
+        self.assertEqual(turn_index.current(self.folder), good)  # Only the Bridge names a generation, once built.
+        logs = []
+        keeper = turn_index.Keeper(self.state, logs.append)
+        made = keeper.build(self.folder, threading.Event())
+        self.assertGreater(made.name, target.name)
+        self.assertEqual(turn_index.current(self.folder), made)
+        self.assertEqual(sorted(path.name for path in self.folder.iterdir()), [turn_index.BUILD_LOG, "current-v1", made.name])
+        self.assertEqual(self.found("第 1500 个结论"), [1500])
+        self.assertRegex(logs[-1], rf"^turn index built {made.name} rows=1500 indexed=1500 ms=\d+$")
+
+    def test_a_child_whose_bridge_is_gone_stops(self):
+        self.turn("x")
+        target = turn_index.next_generation(self.folder)
+        with mock.patch.object(os, "nice") as nice:  # Not this test process's priority.
+            code = turn_index.main(["build", str(self.state), str(target), str(os.getppid() + 999999)])
+        nice.assert_called_once_with(turn_index.NICE)
+        self.assertEqual(code, 3)
+        self.assertEqual(turn_index._open(target)[1], "not built")
+
+    def test_another_schema_has_its_own_and_goes_once_this_one_is_built(self):
+        self.turn("x")
+        old = self.folder / "v0-g9999999999999999.sqlite"
+        old.write_bytes(b"old release")
+        Path(f"{old}-shm").write_bytes(b"old")
+        (self.folder / "current-v0").write_text(json.dumps({"file": old.name}))
+        self.assertIsNone(turn_index.current(self.folder))  # Not this schema's pointer.
+        made = turn_index.Keeper(self.state, [].append).build(self.folder, threading.Event())
+        self.assertEqual(made.name, "v1-g10000000000000000.sqlite")  # A number no file there has.
+        self.assertEqual(sorted(path.name for path in self.folder.iterdir()), [turn_index.BUILD_LOG, "current-v1", made.name])
+
+    def test_one_built_before_this_boot_or_unreadable_is_built_again(self):
+        self.turn("x")
+        made = self.built()
+        with mock.patch.object(procfs, "boot_id", return_value="another-boot"):
+            self.assertEqual(turn_index._open(made)[1], "built before this boot")
+        made.write_bytes(b"not a database")
+        self.assertTrue(turn_index._open(made)[1].startswith("unreadable"))
+
+    def test_the_keeper_builds_follows_and_stops(self):
+        """The whole thread: a child builds the first generation, the journal brings a new turn, shutdown stops it."""
+        self.turn("建库前的结论")
+        logs, shutdown = [], threading.Event()
+        keeper = turn_index.Keeper(self.state, logs.append)
+        with mock.patch.multiple(turn_index, BUILD_DELAY=0, FOLLOW_SECONDS=0.05):
+            thread = threading.Thread(target=keeper.run, args=(shutdown,))
+            thread.start()
+            try:
+                deadline = time.monotonic() + 60
+                while turn_index.current(self.folder) is None and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertEqual(self.found("建库前的结论"), [1])
+                self.turn("建库后的结论")
+                while not turn_index.older(self.state, ["建库后的结论"], [CHAT]).turns and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertEqual(self.found("建库后的结论"), [2])
+                self.assertEqual(turn_index.status(self.state), "")
+                # A second keeper of the same index waits: the first holds the lock.
+                other, stopped = turn_index.Keeper(self.state, [].append), threading.Event()
+                with mock.patch.object(turn_index, "RETRY_SECONDS", 0):
+                    stopped.wait = lambda *a: True
+                    other.run(stopped)
+                self.assertEqual(turn_index.status(self.state), "本机的老对话全文索引正由另一个 Bridge 进程维护")
+            finally:
+                shutdown.set()
+                thread.join(30)
+                turn_index._status.clear()
+        self.assertFalse(thread.is_alive())
+        self.assertTrue(any(re.match(r"turn index built v1-g\d+\.sqlite rows=1 indexed=1 ms=", line) for line in logs), logs)
+        self.assertTrue(any(line.startswith("turn index follow changed=1 rows=2 indexed=2") for line in logs), logs)
+
+
+if __name__ == "__main__":
+    unittest.main()

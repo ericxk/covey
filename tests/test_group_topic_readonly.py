@@ -15,7 +15,8 @@ from covey.app import topic_links
 from covey.app.butler import batch_switch, butler_search, butler_tools, butler_topics
 from covey.app.butler.butler_env import ButlerEnv
 from covey.app.project import project_members, project_tools
-from covey.core import butler, butler_requests, groups, projects, spaces
+from covey.core import butler, butler_requests, groups, job_archive, projects, spaces
+from covey.core.jobs import job_file, read_job_record
 from covey.core.history_storage import append_history
 from covey.core.state import utc_now_iso, write_json, write_private_text
 
@@ -329,6 +330,20 @@ class GroupTopicReadonlyTest(UnifiedCase):
         butler_search._checkpoints.clear()
         warmed = butler_search.ButlerSearch(self.env).warm()
         self.assertEqual(warmed, 1)
+
+    def test_topics_search_names_the_starter_from_an_archived_first_turn(self):
+        """The colleague's first two turns went into the archive a month ago: the starter is still theirs, not the owner's
+        who wrote turn #3 (core/jobs.py topic_turns reads in order, the archive too)."""
+        self.seed_realistic_group_topic()
+        for number in (1, 2):
+            path = job_file(self.state, f"job-1885-{number}")
+            self.assertTrue(job_archive.archive_one(self.state, path.name, job_archive.month_of(read_job_record(path)),
+                                                    lambda current: True))
+        found = self.call_tool("topics_search", clues=["HTTP 429"])
+        self.assertTrue(found["ok"], found)
+        self.assertEqual(found["data"]["total"], 1)
+        self.assertIn("发起人 张明（群成员）", found["text"])
+        self.assertNotIn("发起人 李华", found["text"])
 
     def test_private_chat_linkify_links_open_group_topic_and_respects_boundaries(self):
         self.seed_realistic_group_topic()

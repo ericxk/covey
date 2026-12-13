@@ -12,8 +12,9 @@ from unittest import mock
 from support.records import write_job, state_dir, write_topic
 from covey.app.butler import butler_search, butler_tools
 from covey.app.butler.butler_env import ButlerEnv
-from covey.core import butler_requests, butler
+from covey.core import butler_requests, butler, file_lock, job_archive, procfs, store, turn_index
 from covey.core.history_storage import append_history
+from covey.core.jobs import job_file, read_job_record
 
 CHAT = "oc_dm"
 TOKEN = "WikiTokenForTheTest00000000"
@@ -172,6 +173,63 @@ class SearchTest(Fixture, unittest.TestCase):
         self.assertRegex(self.call("topics_search", clues=[LINK])["text"], r"#1 · [^\n]* · 只是提到 · 检查点用户的回答：")
 
 
+class ArchivedTest(Fixture, unittest.TestCase):
+    """Turns 按月归档 put away are searched by the 老对话全文索引 (core/turn_index.py), ranked with those in jobs/."""
+
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ, {key: value for key, value in os.environ.items() if key != file_lock.LOCK_ROOT_ENV},
+                              clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+        local = mock.patch.object(procfs, "filesystem", return_value="ext4")
+        local.start()
+        self.addCleanup(local.stop)
+
+    def archive(self, *numbers):
+        for number in numbers:
+            path = job_file(self.state, f"k{number}")
+            self.assertTrue(job_archive.archive_one(self.state, path.name, job_archive.month_of(read_job_record(path)),
+                                                    lambda current: True))
+        store.flush_notes()
+
+    def index(self):
+        folder = self.state / turn_index.DIR
+        folder.mkdir(exist_ok=True)
+        target = turn_index.next_generation(folder)
+        turn_index._point(folder, target, turn_index.build(self.state, target))
+
+    def test_an_archived_turn_is_found_and_ranked_before_the_later_ones(self):
+        # T1's first turn wrote the doc and went into the archive a month ago; its later turn and T2 carry it along.
+        self.topic("a1" * 16, 1, "画流程图", ("画一个图", f"画好了：{LINK}", None, "done"),
+                   ("改一下", "改好了", {"artifacts": [LINK]}, "done"))
+        self.topic("b2" * 16, 2, "接着改", (f"这是之前话题给的 {LINK}", "在读", None, "done"))
+        self.archive(1)
+        self.index()
+        text = self.call("topics_search", clues=[LINK])["text"]
+        self.assertEqual(text.splitlines()[0], f"线索 token {TOKEN}：3 轮")
+        self.assertRegex(text, r"#1 · [^\n]* · 第一次出现 · 结果：画好了：")  # From the index.
+        self.assertRegex(text, r"#2 · [^\n]* · 后续沿用 · 检查点产物：")
+        self.assertRegex(text, r"#3 · [^\n]* · 只是提到 · 用户的话：")
+        self.assertIn("T1 · 画流程图 · DataLab · " + "a1" * 16, text)
+        self.assertEqual(self.call("topics_search", clues=["改好了"])["data"]["total"], 1)  # In jobs/: once, not twice.
+        self.assertEqual(self.call("topics_search", clues=["流程"])["data"]["total"], 0)  # Two characters, not there.
+        self.assertEqual(self.call("topics_search", clues=["画好"])["data"]["best"]["job"], 1)  # Two, in the archive.
+
+    def test_without_the_index_the_reply_says_the_archived_turns_were_not_searched(self):
+        self.topic("a1" * 16, 1, "画流程图", ("画一个图", f"画好了：{LINK}", None, "done"),
+                   ("改一下", "改好了", {"artifacts": [LINK]}, "done"))
+        found = self.call("topics_search", clues=[LINK])
+        self.assertNotIn("没搜", found["text"])  # Nothing archived: nothing left out.
+        self.archive(1)
+        found = self.call("topics_search", clues=[LINK])
+        self.assertEqual(found["data"]["total"], 1)
+        self.assertEqual(found["text"].splitlines()[1], "已按月归档的老轮次这次没搜：本机的老对话全文索引还没建好")
+        with mock.patch.object(procfs, "filesystem", return_value="nfs4"):
+            found = self.call("topics_search", clues=["没有的词"])
+        self.assertIn("已按月归档的老轮次这次没搜：状态目录在网络盘（nfs4）上", found["text"])
+
+
 class WarmTest(Fixture, unittest.TestCase):
     def test_a_thread_unless_the_switch_is_0(self):
         search = butler_search.ButlerSearch(self.env)
@@ -179,7 +237,7 @@ class WarmTest(Fixture, unittest.TestCase):
             self.assertEqual(search.threads(), ())
         for value in ("1", ""):
             with mock.patch.dict(os.environ, {butler.ENV: value}):
-                self.assertEqual([name for name, _ in search.threads()], ["main-search"])
+                self.assertEqual([name for name, _ in search.threads()], ["main-search", "turn-index"])
 
     def test_it_reads_the_ended_turns_checkpoints_once_then_waits(self):
         self.topic("a1" * 16, 1, "t", ("x", "y", {"phase": "一"}, "done"), ("x", "y", {"phase": "二"}, "running"))

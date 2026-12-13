@@ -1,5 +1,5 @@
-"""A process's /proc/<pid>/stat, whether it waits in a read of a terminal, and this boot's id, read one way for
-every reader in the package. Standard library only. The boot watchdog (service/boot.py), the memory watchdog (service/memguard.py) and an extension's runtime supervisor
+"""A process's /proc/<pid>/stat, whether it waits in a read of a terminal, this boot's id and the file system a path is on,
+read one way for every reader in the package. Standard library only. The boot watchdog (service/boot.py), the memory watchdog (service/memguard.py) and an extension's runtime supervisor
 (an extension's supervisor) keep their own readers: each of them runs without the rest of the package."""
 from __future__ import annotations
 
@@ -85,3 +85,32 @@ def terminal_read(pid, number) -> tuple[str, int] | None:
 def boot_id() -> str:
     """This boot's id. Raises OSError when it cannot be read."""
     return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
+# File system types on another machine: a SQLite file there has no locks it can trust (core/turn_index.py ``place``). The
+# device-side program keeps its own copy (core/device_shim.py NETWORK_FS: it imports nothing of the package).
+NETWORK_FS = frozenset({"nfs", "nfs4", "cifs", "smbfs", "smb3", "afs", "ceph", "lustre", "gpfs", "9p", "beegfs", "glusterfs",
+                        "fuse.sshfs", "fuse.glusterfs", "fuse.cephfs", "fuse.nfs", "fuse.s3fs", "virtiofs"})
+
+
+def filesystem(path, mountinfo="/proc/self/mountinfo"):
+    """The type of the file system ``path`` is on (the longest mount point over it in ``mountinfo``); None when unknown."""
+    target, best, kind = os.path.realpath(path), "", None
+    try:
+        with open(mountinfo, encoding="utf-8", errors="replace") as file:
+            for line in file:
+                left, _, right = line.partition(" - ")
+                fields = left.split()
+                if len(fields) < 5 or not right.split():
+                    continue
+                point = fields[4].replace("\\040", " ")
+                if (target == point or target.startswith(point.rstrip("/") + "/")) and len(point) >= len(best):
+                    best, kind = point, right.split()[0]
+    except OSError:
+        return None
+    return kind
+
+
+def network(kind) -> bool:
+    """Whether the file system type ``kind`` (``filesystem``'s) is on another machine."""
+    return kind in NETWORK_FS or kind.startswith("nfs")

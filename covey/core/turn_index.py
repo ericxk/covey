@@ -1,0 +1,766 @@
+"""老对话全文索引: a SQLite file with full-text search (FTS5, its trigram tokenizer) over the words of every job record, those
+in jobs/ and those 按月归档 put away (core/job_archive.py), so the butler's topics_search (app/butler/butler_search.py) finds a
+turn that left jobs/ long ago without reading the archive. Only the Bridge opens it: ``Keeper`` keeps it up, ``older`` reads
+it; task runners and commands never do.
+
+Where (``place``): ``<COVEY_LOCK_ROOT>/turn-index-<state key>/`` when the lock directory is set (one writing host, usually a
+tmpfs: lost with the container, built again); without one ``<state>/turn-index/`` when the state directory is on a local
+disk; on a network disk nowhere (SQLite's locks and its WAL are not for one), which service/doctor.py says.
+
+Each build is a generation of its own, ``v<SCHEMA>-g<N>.sqlite``, a name no file there has nor had (``next_generation``), so
+no -wal or -shm left of an earlier file is taken up. A child process at low priority writes it (``python3 -B -m covey.core.turn_index build``: it reads
+every record and checkpoint, a minute or so, and the Bridge's threads do not share its interpreter) and marks it built last;
+only then does the pointer ``current-v<SCHEMA>`` name it, and every other generation goes. A build killed half way leaves a
+file no pointer names, deleted when the next build starts. A release with another SCHEMA has its own pointer and builds its
+own; its files go when this one's build is done.
+
+Kept up by the Bridge's thread: jobs/.journal is only a list of the names to look at again, read from the cursor the index
+keeps (the journal's inode, the offset read up to, a digest of what was before it); a name's file is read only when its
+fingerprint (inode, mtime_ns, size) or its folder changed, and the cursor is committed with the rows it brought, in one
+transaction. A journal gone, replaced, shorter than the cursor or with a RELIST line, and every RECONCILE_SECONDS anyway, the
+folders are compared with the index by fingerprint (``reconcile``), which is also how a build fills a new generation: what
+task runners and maintenance wrote while the Bridge was away is found either way.
+
+A turn's words are indexed once its job has ended (its checkpoint changes no more); a running job, whose record is written
+many times a minute, has a row with its fingerprint alone, and a row's words go into the index again only when they changed.
+The words (``words``: what topics_search reads, each with where it is and whether the turn made it) are kept zlib-compressed
+with a few fields of the record (RECORD); the full-text index has them folded to lower case (``fold``) and no copy of them
+(content='', detail=none): a needle is looked for by its trigrams, which finds a superset, and the caller checks the kept
+words. Kept so, the file is about two thirds of one holding the words plain, and a search reads no record again from the
+state directory's disk. Standard library only."""
+from __future__ import annotations
+
+import dataclasses
+import fcntl
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+import zlib
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import covey.core.env as cenv
+from covey.core import file_cache, file_lock, job_archive, procfs
+from covey.core.checkpoint import read_checkpoint
+from covey.core.process import service_key
+from covey.core.statuses import ENDED
+from covey.core.store import JOURNAL, RELIST
+
+SCHEMA = 1  # In each generation's name, its user_version and its pointer's name: a release with another one builds its own.
+DIR = "turn-index"  # <state>/turn-index/ on a local disk, turn-index-<state key>/ in COVEY_LOCK_ROOT.
+LOCK_ROOT, LOCAL = "lock_root", "local"  # Where (``place``).
+LOCK = ".lock"  # Held by the one Bridge that keeps the index (in COVEY_LOCK_ROOT when set, core/file_lock.py).
+BUILD_LOG = "build.log"  # What the last build child said.
+GENERATION = re.compile(r"v(\d+)-g(\d+)\.sqlite(?:-wal|-shm|-journal)?")
+FOLLOW_SECONDS = 30.0  # How often the journal is read. topics_search reads jobs/ itself: only the archive waits on this.
+RECONCILE_SECONDS = 6 * 3600.0  # A reconcile at least this often, for what the journal missed (core/store.py LIST_SECONDS).
+BUILD_DELAY = 120.0  # After the Bridge starts, before a build: its own first reads of every record and checkpoint go first.
+RETRY_SECONDS = 600.0  # After a build that failed, or an index that could not be read.
+BATCH = 200  # Rows one transaction writes: a search waits for none (WAL), and a kill loses at most these.
+NICE = 10
+READ_SECONDS, WRITE_SECONDS = 1.0, 5.0  # How long a search and the keeper wait for SQLite's lock.
+GRAMS_MAX = 32  # Trigrams of one needle asked for at most: any of them finds a superset.
+CHUNK = 500  # Row ids one statement asks for.
+READERS = 8  # Records and checkpoints read at a time (core/store.py SCAN_THREADS).
+# Of a job record, what a turn found in the index carries (app/butler/butler_search.py reads it as it reads a record).
+RECORD = ("key", "topic_id", "chat_id", "sender_id", "job_id", "status", "updated_at", "created_at", "workspace_name")
+SKIPPED = frozenset({"bridge_preflight", "updated_at"})  # The Bridge's own checkpoint fields, not the turn's.
+OWNERS = frozenset({"saved_user_answers"})  # Checkpoint fields with the owner's words: the answers the Bridge keeps.
+CHECKPOINT_NAMES = {"phase": "阶段", "completed": "做完的步骤", "artifacts": "产物", "external_tasks": "外部任务",
+                    "next_step": "下一步", "question": "在问", "questions": "问题", "saved_user_answers": "用户的回答"}
+DDL = """
+CREATE TABLE IF NOT EXISTS turns(rid INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, place TEXT NOT NULL, ino INT, mtime INT,
+  size INT, chat TEXT NOT NULL, job INT NOT NULL, digest TEXT, data BLOB);
+CREATE INDEX IF NOT EXISTS turns_chat ON turns(chat);
+CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(text, content='', detail=none, tokenize='trigram case_sensitive 1');
+CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
+"""
+ROOT = Path(__file__).resolve().parents[2]  # Where ``covey`` is imported from, for the build child.
+
+_status: dict[str, str] = {}  # State directory -> why its index cannot answer now ('' once it can), as its Keeper says.
+
+
+class Stopped(Exception):
+    """A build or reconcile asked to stop (the Bridge stops, or the build child's Bridge is gone)."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Older:
+    """What the index found: ``turns``, each (its record's RECORD fields, its words), or why it could not look (``missing``)."""
+    turns: tuple = ()
+    missing: str = ""
+
+
+@dataclasses.dataclass(frozen=True)
+class Seen:
+    """A record file as a listing or a stat found it: its folder (``place``: '' jobs/, else the archive's month) and fingerprint."""
+    name: str
+    place: str
+    fingerprint: tuple
+
+    def path(self, state) -> Path:
+        jobs = Path(state) / "jobs"
+        return jobs / self.name if not self.place else jobs / job_archive.ARCHIVE / self.place / self.name
+
+
+@dataclasses.dataclass(frozen=True)
+class Row:
+    """What the index keeps of one record: ``digest`` and ``data`` None while its job runs (no words yet), ``text`` its folded words."""
+    chat: str
+    job: int
+    digest: str | None
+    data: bytes | None
+    text: str
+
+
+def place(state_dir, environ=None) -> tuple[Path | None, str]:
+    """(folder, where) of the index of ``state_dir``: LOCK_ROOT, LOCAL, or (None, why not) on a network disk. ``environ``: the
+    service's (doctor reads its manifest's); this process's by default."""
+    root = cenv.get(file_lock.LOCK_ROOT_ENV, None, environ)
+    if root:
+        return Path(root) / f"{DIR}-{service_key(Path(state_dir))}", LOCK_ROOT
+    kind = procfs.filesystem(state_dir)
+    if kind and procfs.network(kind):
+        return None, f"状态目录在网络盘（{kind}）上，也没设本机运行锁目录 COVEY_LOCK_ROOT"
+    return Path(state_dir) / DIR, LOCAL
+
+
+def missing_fts() -> str:
+    """Why this Python's SQLite cannot have the index ('' when it can): FTS5 with the trigram tokenizer, SQLite 3.34 or later."""
+    try:
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.execute("CREATE VIRTUAL TABLE t USING fts5(x, content='', detail=none, tokenize='trigram case_sensitive 1')")
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return f"这台机器 Python 的 SQLite（{sqlite3.sqlite_version}）没有全文索引的 trigram 分词（要 3.34 以上）：{exc}"
+    return ""
+
+
+def fold(text) -> str:
+    """``text`` in lower case, with Σ's two lower forms made one: a needle folded is in a text folded whenever the needle is in
+    the text, as it is or in lower case (str.lower gives Σ the final form by its place in the word)."""
+    return text.lower().replace("ς", "σ")
+
+
+def words(record, checkpoint) -> list[tuple[str, str, bool]]:
+    """(where, text, made) of each field topics_search reads of a turn: its result, each field of its checkpoint but SKIPPED
+    (``checkpoint``: the file's fields), its status line and the owner's words; made is True for what the turn wrote, False
+    for the owner's words (user_text, and the checkpoint's OWNERS)."""
+    found = [("结果", str(record.get("final_text") or ""), True)]
+    for key, value in checkpoint.items():
+        if key in SKIPPED:
+            continue
+        name = "检查点" + CHECKPOINT_NAMES.get(key, key)
+        for item in value if isinstance(value, list) else [value]:
+            if item not in (None, "", [], {}):
+                found.append((name, item if isinstance(item, str) else str(item), key not in OWNERS))
+    found.append(("状态", str(record.get("status_message") or ""), True))
+    found.append(("用户的话", str(record.get("user_text") or record.get("prompt_text") or ""), False))
+    return [(where, text, made) for where, text, made in found if text]
+
+
+def row(record) -> Row:
+    """What the index keeps of ``record``: its words (with its checkpoint, read now) once its job has ended."""
+    chat, job = str(record.get("chat_id") or ""), job_archive.job_number(record)
+    if record.get("status") not in ENDED:
+        return Row(chat, job, None, None, "")
+    path = record.get("checkpoint_path")
+    found = words(record, read_checkpoint(Path(path)) if isinstance(path, str) and path else {})
+    text = "\n".join(fold(text) for _, text, _ in found)
+    data = json.dumps({"record": {key: record[key] for key in RECORD if key in record}, "words": found}, ensure_ascii=False,
+                      separators=(",", ":")).encode()
+    return Row(chat, job, hashlib.sha1(text.encode()).hexdigest(), zlib.compress(data, 6), text)
+
+
+def _stamp(path) -> tuple | None:
+    try:
+        st = file_cache.retry_transient(lambda: os.stat(path, follow_symlinks=False))
+    except OSError:
+        return None
+    return st.st_ino, st.st_mtime_ns, st.st_size
+
+
+def _record_name(name) -> bool:
+    return name.endswith(".json") and not name.startswith(".")
+
+
+def _listed(folder, place_) -> list[Seen]:
+    found = []
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if not _record_name(entry.name):
+                    continue
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:  # Moved or removed since the listing.
+                    continue
+                found.append(Seen(entry.name, place_, (st.st_ino, st.st_mtime_ns, st.st_size)))
+    except FileNotFoundError:
+        return []
+    return found
+
+
+def _read(path) -> dict | None:
+    try:
+        value = json.loads(file_cache.retry_transient(path.read_bytes))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _journal(state) -> Path:
+    return Path(state) / "jobs" / JOURNAL
+
+
+def _first(handle) -> bytes:
+    """The journal's first bytes, whose digest is in the cursor: the same journal still, under a reused inode."""
+    handle.seek(0)
+    return handle.read(256)
+
+
+def _digest(first, length) -> str:
+    return hashlib.sha1(first[:min(length, 256)]).hexdigest()
+
+
+def position(state) -> list:
+    """The cursor at the journal's end now, taken before a listing: what is noted after it is read next. [0, 0, ""] without one."""
+    try:
+        with open(_journal(state), "rb") as handle:
+            stat = os.fstat(handle.fileno())
+            return [stat.st_ino, stat.st_size, _digest(_first(handle), stat.st_size)]
+    except OSError:
+        return [0, 0, ""]
+
+
+def _tail(state, cursor) -> tuple[set, list] | None:
+    """(names noted since ``cursor``, the cursor after them); None when the journal cannot say: another file, cut, or a RELIST."""
+    inode, offset, head = cursor
+    try:
+        with open(_journal(state), "rb") as handle:
+            stat = os.fstat(handle.fileno())
+            if not inode:  # There was none when the cursor was taken: all of this one came after.
+                offset = 0
+            elif stat.st_ino != inode or stat.st_size < offset:
+                return None
+            first = _first(handle)
+            if offset and _digest(first, offset) != head:
+                return None
+            handle.seek(offset)
+            data = handle.read(max(stat.st_size - offset, 0))
+    except FileNotFoundError:
+        return (set(), cursor) if not inode else None
+    except OSError:
+        return None
+    end = data.rfind(b"\n") + 1  # A line still being appended is read next time, whole.
+    lines = data[:end].decode("utf-8", "replace").splitlines()
+    if RELIST in lines:
+        return None
+    moved = offset + end
+    return {name for name in lines if _record_name(name) and "/" not in name}, [stat.st_ino, moved, _digest(first, moved)]
+
+
+def _locate(state, name, hint) -> Seen | None:
+    """Where the record ``name`` is now: jobs/, the month the index had it in (``hint``), else wherever the archive has it."""
+    for month in dict.fromkeys(("", hint)):
+        seen = Seen(name, month, ())
+        stamp = _stamp(seen.path(state))
+        if stamp is not None:
+            return Seen(name, month, stamp)
+    found = job_archive.locate(state, name)
+    stamp = _stamp(found) if found is not None else None
+    return Seen(name, found.parent.name, stamp) if stamp is not None else None
+
+
+class Index:
+    """One generation, open for writing: by a build child (``build``) or by the Bridge's Keeper, never by both."""
+
+    def __init__(self, path, timeout=WRITE_SECONDS):
+        self.path = Path(path)
+        self.conn = sqlite3.connect(str(path), timeout=timeout)
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA synchronous=NORMAL")
+
+    def close(self):
+        self.conn.close()
+
+    def meta(self, key, default=None):
+        found = self.conn.execute("SELECT v FROM meta WHERE k=?", (key,)).fetchone()
+        return json.loads(found[0]) if found else default
+
+    def _set(self, key, value):
+        self.conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES(?, ?)", (key, json.dumps(value)))
+
+    def valid(self) -> str:
+        """Why this generation cannot be used ('' when it can): not built to the end, another SCHEMA, or a boot since (a file
+        on a disk that a crash may have left half written)."""
+        if self.conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA:
+            return "another schema"
+        built, boot = self.meta("built"), self.meta("boot")
+        if not built:
+            return "not built"
+        return "" if boot == _boot() else "built before this boot"
+
+    def counts(self) -> tuple[int, int]:
+        """(rows, rows with words)."""
+        return self.conn.execute("SELECT count(*), count(digest) FROM turns").fetchone()
+
+    def _known(self, names=None) -> dict:
+        """name -> Seen of the rows (of ``names``; all of them by default)."""
+        sql = "SELECT name, place, ino, mtime, size FROM turns"
+        if names is None:
+            rows = self.conn.execute(sql).fetchall()
+        else:
+            rows, names = [], sorted(names)
+            for start in range(0, len(names), CHUNK):
+                part = names[start:start + CHUNK]
+                rows += self.conn.execute(f"{sql} WHERE name IN ({','.join('?' * len(part))})", part).fetchall()
+        return {name: Seen(name, place_, (ino, mtime, size)) for name, place_, ino, mtime, size in rows}
+
+    def _drop(self, name):
+        found = self.conn.execute("SELECT rid, digest, data FROM turns WHERE name=?", (name,)).fetchone()
+        if found is None:
+            return
+        rid, digest, data = found
+        if digest is not None:
+            self.conn.execute("INSERT INTO words(words, rowid, text) VALUES('delete', ?, ?)", (rid, _text(data)))
+        self.conn.execute("DELETE FROM turns WHERE rid=?", (rid,))
+
+    def _put(self, seen: Seen, made: Row | None):
+        """``seen`` as it is now: ``made`` its row read again, None when only its folder changed (a move keeps the file)."""
+        if made is None:
+            self.conn.execute("UPDATE turns SET place=? WHERE name=?", (seen.place, seen.name))
+            return
+        ino, mtime, size = seen.fingerprint
+        found = self.conn.execute("SELECT rid, digest, data FROM turns WHERE name=?", (seen.name,)).fetchone()
+        if found is None:
+            rid = self.conn.execute("INSERT INTO turns(name, place, ino, mtime, size, chat, job, digest, data) "
+                                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)", (seen.name, seen.place, ino, mtime, size, made.chat,
+                                                                           made.job, made.digest, made.data)).lastrowid
+            old = None
+        else:
+            rid, old, old_data = found
+            self.conn.execute("UPDATE turns SET place=?, ino=?, mtime=?, size=?, chat=?, job=?, digest=?, data=? WHERE rid=?",
+                              (seen.place, ino, mtime, size, made.chat, made.job, made.digest, made.data, rid))
+            if old is not None and old != made.digest:
+                self.conn.execute("INSERT INTO words(words, rowid, text) VALUES('delete', ?, ?)", (rid, _text(old_data)))
+        if made.digest is not None and old != made.digest:
+            self.conn.execute("INSERT INTO words(rowid, text) VALUES(?, ?)", (rid, made.text))
+
+    def apply(self, state, seen: list, gone, known, cursor=None, stop=None) -> int:
+        """Bring the rows of ``seen`` (as found now) and ``gone`` (no file any more) up to date, BATCH a transaction, ``cursor``
+        and the time of a reconcile (``cursor`` given with ``known`` whole) committed with the last. ``known``: the rows as the
+        index has them. A record is read only when its fingerprint changed. How many rows changed."""
+        work = [item for item in seen if known.get(item.name) != item] + [name for name in sorted(gone) if name in known]
+        changed = 0
+        for start in range(0, max(len(work), 1), BATCH):
+            if stop is not None and stop():
+                raise Stopped()
+            part = work[start:start + BATCH]
+            # A name gone, or a file moved into the archive or back (the same fingerprint), is not read.
+            moved = [(item, None) for item in part if isinstance(item, str) or (
+                item.name in known and known[item.name].fingerprint == item.fingerprint)]
+            read = [item for item in part if not isinstance(item, str) and not (
+                item.name in known and known[item.name].fingerprint == item.fingerprint)]
+            with ThreadPoolExecutor(READERS) as pool:  # The network disk answers several reads at once.
+                records = list(pool.map(lambda item: _read(item.path(state)), read))
+                rows = list(pool.map(lambda record: row(record) if record is not None else None, records))
+            # One moved or removed since it was found has no row here: it is looked at when that is noted.
+            made = moved + [(item, one) for item, one in zip(read, rows) if one is not None]
+            last = start + BATCH >= len(work)
+            with self.conn:
+                for item, one in made:
+                    if isinstance(item, str):
+                        self._drop(item)
+                    else:
+                        self._put(item, one)
+                if last and cursor is not None:
+                    self._set("cursor", cursor)
+            changed += len(made)
+        return changed
+
+    def reconcile(self, state, stop=None) -> int:
+        """Compare jobs/ and the archive's months with the index by fingerprint and bring the index to them, the cursor at the
+        journal's end before the listing: what is written meanwhile comes by the journal. How many rows changed."""
+        cursor = position(state)
+        jobs = Path(state) / "jobs"
+        found = {}
+        months = sorted(entry for entry in os.listdir(jobs / job_archive.ARCHIVE)
+                        if job_archive.MONTH.fullmatch(entry)) if (jobs / job_archive.ARCHIVE).is_dir() else []
+        for month in months:
+            for seen in _listed(jobs / job_archive.ARCHIVE / month, month):
+                found[seen.name] = seen
+        for seen in _listed(jobs, ""):  # One in both (moved back a moment ago, or a move cut short) is jobs/'s.
+            found[seen.name] = seen
+        known = self._known()
+        changed = self.apply(state, list(found.values()), set(known) - set(found), known, cursor, stop)
+        with self.conn:
+            self._set("reconciled_at", time.time())
+        return changed
+
+    def follow(self, state, stop=None) -> int | None:
+        """The names the journal noted since the cursor, each looked at again; None when the journal cannot say (``reconcile``
+        then). How many rows changed."""
+        cursor = self.meta("cursor")
+        tail = _tail(state, cursor) if isinstance(cursor, list) and len(cursor) == 3 else None
+        if tail is None:
+            return None
+        names, after = tail
+        if not names:
+            if after != cursor:
+                with self.conn:
+                    self._set("cursor", after)
+            return 0
+        known = self._known(names)
+        seen, gone = [], set()
+        for name in sorted(names):
+            if stop is not None and stop():
+                raise Stopped()
+            where = _locate(state, name, known[name].place if name in known else "")
+            if where is None:
+                gone.add(name)
+            else:
+                seen.append(where)
+        return self.apply(state, seen, gone, known, after, stop)
+
+
+def _open(path) -> tuple[Index | None, str]:
+    """(the generation at ``path`` open for writing, ''), or (None, why it cannot be used)."""
+    try:
+        index = Index(path)
+        why = index.valid()
+    except sqlite3.Error as exc:
+        return None, f"unreadable: {exc}"
+    if why:
+        index.close()
+        return None, why
+    return index, ""
+
+
+def _text(data) -> str:
+    return "\n".join(fold(text) for _, text, _ in json.loads(zlib.decompress(data))["words"])
+
+
+def _boot() -> str:
+    try:
+        return procfs.boot_id()
+    except OSError:
+        return ""
+
+
+def build(state, target, stop=None) -> tuple[int, int]:
+    """Fill the new generation ``target`` from the records (``reconcile`` from nothing) and mark it built. (rows, with words)."""
+    target = Path(target)
+    if target.exists():
+        raise FileExistsError(str(target))
+    index = Index(target)
+    try:
+        index.conn.executescript(DDL)
+        index.conn.execute(f"PRAGMA user_version={SCHEMA}")
+        index.reconcile(state, stop)
+        with index.conn:
+            index._set("boot", _boot())
+            index._set("built", time.time())
+        index.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        return index.counts()
+    finally:
+        index.close()
+
+
+def _pointer(folder) -> Path:
+    return Path(folder) / f"current-v{SCHEMA}"
+
+
+def current(folder) -> Path | None:
+    """The generation the pointer names, None without one (or with one gone)."""
+    try:
+        name = json.loads(_pointer(folder).read_text(encoding="utf-8"))["file"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    path = Path(folder) / str(name)
+    return path if GENERATION.fullmatch(path.name) and path.is_file() else None
+
+
+def summary(folder) -> dict:
+    """What the pointer in ``folder`` says (its generation, how many turns, when built) and the size of that generation with its
+    WAL, for service/doctor.py; {} without one. Files only: the index is not opened."""
+    path = current(folder)
+    if path is None:
+        return {}
+    try:
+        said = json.loads(_pointer(folder).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(said, dict):
+        return {}
+    size = sum(part.stat().st_size for part in (path, path.with_name(path.name + "-wal")) if part.exists())
+    return {**said, "bytes": size}
+
+
+def _point(folder, path, counts):
+    pointer = _pointer(folder)
+    temp = pointer.with_name(pointer.name + ".tmp")
+    temp.write_text(json.dumps({"file": Path(path).name, "turns": counts[0], "indexed": counts[1], "built": time.time()}),
+                    encoding="utf-8")
+    os.replace(temp, pointer)
+
+
+def _sweep(folder, keep, others=False):
+    """Delete the files of this SCHEMA's generations but ``keep`` (None: all of them): what builds cut short left. ``others``:
+    those of other schemas too, and their pointers (a release that rolls back builds its own again)."""
+    mine = f"v{SCHEMA}-"
+    for entry in os.listdir(folder):
+        match = GENERATION.fullmatch(entry)
+        if match is not None:
+            stale = (others or entry.startswith(mine)) and not (keep is not None and entry.startswith(Path(keep).name))
+        else:
+            stale = others and entry.startswith("current-v") and entry != _pointer(folder).name
+        if stale:
+            Path(folder, entry).unlink(missing_ok=True)
+
+
+def next_generation(folder) -> Path:
+    """The name of a new generation in ``folder``: no file there has it, nor had it unless the clock went back (its number is
+    the time in microseconds, past every one there). Taken before what a build cut short is deleted: a build child orphaned
+    half way deletes its own -wal by name when it stops, which must never be a newer generation's."""
+    taken = [int(match.group(2)) for entry in os.listdir(folder) if (match := GENERATION.fullmatch(entry))]
+    return Path(folder) / f"v{SCHEMA}-g{max(time.time_ns() // 1000, max(taken, default=0) + 1)}.sqlite"
+
+
+def older(state_dir, needles, chats, skip=frozenset()) -> Older:
+    """The turns of ``chats`` the index has whose words may hold one of ``needles`` (as Clue.find looks for them: a superset,
+    which the caller checks), but those whose record file name is in ``skip`` (the caller read them in jobs/). A needle shorter
+    than a trigram is looked for in the kept words of every turn of ``chats`` instead."""
+    folder, where = place(state_dir)
+    if folder is None:
+        return Older(missing=where)
+    path = current(folder)
+    if path is None:
+        return Older(missing=status(state_dir) or "本机的老对话全文索引还没建好")
+    needles = sorted({fold(needle) for needle in needles if needle})
+    long, short = [needle for needle in needles if len(needle) >= 3], [needle for needle in needles if len(needle) < 3]
+    chats = sorted(chats)
+    marks = ",".join("?" * len(chats))
+    try:
+        conn = sqlite3.connect(str(path), timeout=READ_SECONDS)
+        try:
+            conn.execute("PRAGMA query_only=ON")
+            matched = _matched(conn, long, chats) if long else []
+            every = conn.execute(f"SELECT rid, name, data FROM turns WHERE digest IS NOT NULL AND chat IN ({marks})",
+                                 chats).fetchall() if short else []
+        finally:
+            conn.close()  # Before the words are unpacked: no read transaction is held meanwhile.
+    except sqlite3.Error as exc:
+        return Older(missing=f"本机的老对话全文索引这次没读成（{exc}）")
+    turns, taken = [], set()
+    for rows, checked in ((matched, ()), (every, short)):
+        for rid, name, data in rows:
+            if rid in taken or name in skip:
+                continue
+            kept = json.loads(zlib.decompress(data))
+            found = [tuple(item) for item in kept["words"]]
+            if checked and not any(needle in fold(text) for needle in checked for _, text, _ in found):
+                continue
+            taken.add(rid)
+            turns.append((kept["record"], found))
+    return Older(tuple(turns))
+
+
+def _matched(conn, needles, chats) -> list:
+    """(rid, name, data) of the turns of ``chats`` whose folded words have every trigram of one of ``needles``."""
+    parts = []
+    for needle in needles:
+        grams = sorted({needle[at:at + 3] for at in range(len(needle) - 2)})
+        grams = grams[::len(grams) // GRAMS_MAX + 1]  # Fewer of them find a superset too.
+        parts.append("(" + " AND ".join('"' + gram.replace('"', '""') + '"' for gram in grams) + ")")
+    rids = [rid for (rid,) in conn.execute("SELECT rowid FROM words WHERE words MATCH ?", (" OR ".join(parts),))]
+    rows, marks = [], ",".join("?" * len(chats))
+    for start in range(0, len(rids), CHUNK):
+        part = rids[start:start + CHUNK]
+        rows += conn.execute(f"SELECT rid, name, data FROM turns WHERE rid IN ({','.join('?' * len(part))}) AND chat IN "
+                             f"({marks}) AND digest IS NOT NULL", [*part, *chats]).fetchall()
+    return rows
+
+
+def status(state_dir) -> str:
+    """Why the index of ``state_dir`` cannot answer now, as its Keeper last said; '' when it can or no Keeper said."""
+    return _status.get(str(Path(state_dir)), "")
+
+
+class Keeper:
+    """The Bridge's thread over the index of ``state_dir``: builds a generation when there is none (a child process), then
+    reads the journal every FOLLOW_SECONDS and reconciles when it must. ``log``: a line for the Bridge's log."""
+
+    def __init__(self, state_dir, log):
+        self.state = Path(state_dir)
+        self.log = log
+
+    def say(self, words):
+        _status[str(self.state)] = words
+
+    def run(self, shutdown):
+        """Until ``shutdown``: one Bridge (``LOCK``) keeps the index; any other waits, as does one without a place for it."""
+        folder, where = place(self.state)
+        why = missing_fts() if folder is not None else where
+        if why:
+            self.say(why)
+            self.log(f"turn index none: {why}")
+            shutdown.wait()
+            return
+        try:
+            self._make(folder, where)
+            fd = file_lock.open_lock(folder / LOCK)
+        except (OSError, ValueError) as exc:
+            self.say(f"本机的老对话全文索引的目录用不了（{exc}）")
+            self.log(f"turn index none: {type(exc).__name__}: {exc}"[:300])
+            shutdown.wait()
+            return
+        try:
+            while not shutdown.is_set():
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    self.say("本机的老对话全文索引正由另一个 Bridge 进程维护")
+                    if shutdown.wait(RETRY_SECONDS):
+                        return
+            self.keep(folder, shutdown)
+        finally:
+            os.close(fd)
+
+    @staticmethod
+    def _make(folder, where):
+        if where != LOCK_ROOT:
+            folder.mkdir(mode=0o700, exist_ok=True)
+            return
+        root = file_lock.open_root()  # Checked as every lock file in it is (owner-private, no writable ancestor).
+        try:
+            os.mkdir(folder.name, 0o700, dir_fd=root)
+        except FileExistsError:
+            pass
+        finally:
+            os.close(root)
+
+    def keep(self, folder, shutdown):
+        started = time.monotonic()
+        stop = shutdown.is_set
+        while not shutdown.is_set():
+            path = current(folder)
+            index, why = _open(path) if path is not None else (None, "none")
+            if why:
+                if path is not None:
+                    self.log(f"turn index {path.name} not used: {why}")
+                    _pointer(folder).unlink(missing_ok=True)
+                self.say("本机的老对话全文索引还在建，建好前只搜近期的轮次")
+                if shutdown.wait(max(0.0, BUILD_DELAY - (time.monotonic() - started))):
+                    return
+                if self.build(folder, shutdown) is None and shutdown.wait(RETRY_SECONDS):
+                    return
+                continue
+            self.say("")
+            try:
+                self.follow(index, path, folder, shutdown, stop)
+            except Stopped:
+                return
+            except sqlite3.Error as exc:
+                self.log(f"turn index {path.name} failed: {type(exc).__name__}: {exc}; built again"[:300])
+                _pointer(folder).unlink(missing_ok=True)
+            finally:
+                index.close()
+
+    def follow(self, index, path, folder, shutdown, stop):
+        """Read the journal every FOLLOW_SECONDS, reconcile when it cannot say or once due, while the pointer names ``path``."""
+        while current(folder) == path:
+            started = time.monotonic()
+            due = time.time() - float(index.meta("reconciled_at", 0)) > RECONCILE_SECONDS
+            try:
+                changed = None if due else index.follow(self.state, stop)
+                kind = "follow"
+                if changed is None:
+                    kind, changed = "reconcile", index.reconcile(self.state, stop)
+            except OSError as exc:  # The state directory's disk: the next round tries again.
+                self.log(f"turn index read failed: {type(exc).__name__}: {exc}"[:300])
+                kind, changed = "failed", 0
+            if changed or kind == "reconcile":
+                rows, indexed = index.counts()
+                self.log(f"turn index {kind} changed={changed} rows={rows} indexed={indexed} "
+                         f"ms={int((time.monotonic() - started) * 1000)}")
+            if shutdown.wait(FOLLOW_SECONDS):
+                raise Stopped()
+
+    def build(self, folder, shutdown) -> Path | None:
+        """A new generation, written by a child process at low priority and then named by the pointer; None when it failed."""
+        started = time.monotonic()
+        target = next_generation(folder)
+        _sweep(folder, current(folder))
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT), *[item for item in os.environ.get("PYTHONPATH", "")
+                                                                            .split(os.pathsep) if item]])}
+        with open(folder / BUILD_LOG, "wb") as out:
+            child = subprocess.Popen([sys.executable, "-B", "-m", "covey.core.turn_index", "build", str(self.state),
+                                      str(target), str(os.getpid())], stdin=subprocess.DEVNULL, stdout=out,
+                                     stderr=subprocess.STDOUT, cwd=str(folder), env=env)
+        self.log(f"turn index build {target.name} pid={child.pid}")
+        while child.poll() is None:
+            if shutdown.wait(1.0):
+                child.terminate()
+                try:
+                    child.wait(5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+                return None
+        if child.returncode != 0:
+            self.log(f"turn index build {target.name} failed: exit {child.returncode}: {_last_line(folder / BUILD_LOG)}"[:300])
+            return None
+        index, why = _open(target)
+        if index is not None:
+            counts = index.counts()
+            index.close()
+        if why:
+            self.log(f"turn index build {target.name} not used: {why}")
+            return None
+        _point(folder, target, counts)
+        _sweep(folder, target, others=True)
+        self.log(f"turn index built {target.name} rows={counts[0]} indexed={counts[1]} "
+                 f"ms={int((time.monotonic() - started) * 1000)}")
+        return target
+
+
+def _last_line(path) -> str:
+    try:
+        lines = Path(path).read_text(encoding="utf-8", errors="replace").strip().splitlines()
+    except OSError:
+        return ""
+    return lines[-1] if lines else ""
+
+
+def main(argv=None) -> int:
+    """``build <state> <target> <parent pid>``: the build child (Keeper.build). It stops once its Bridge is gone."""
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 4 or args[0] != "build" or not args[3].isdigit():
+        print("usage: python3 -B -m covey.core.turn_index build <state> <target> <parent pid>", file=sys.stderr)
+        return 2
+    _, state, target, parent = args
+    try:
+        os.nice(NICE)
+    except OSError:
+        pass  # Already as low, or not allowed: the build goes on as it is.
+    started = time.monotonic()
+    try:
+        rows, indexed = build(state, target, stop=lambda: os.getppid() != int(parent))
+    except Stopped:
+        print("stopped: the Bridge that started this build is gone", file=sys.stderr)
+        return 3
+    print(f"built {Path(target).name} rows={rows} indexed={indexed} seconds={time.monotonic() - started:.1f}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

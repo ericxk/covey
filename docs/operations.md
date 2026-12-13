@@ -142,6 +142,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 │  ├─ runs/<任务键>/                任务进程的运行目录，见“任务进程”一节
 │  ├─ turn-ends/                   交给任务进程、Bridge 还没做收尾的任务（任务进程退出时没有 Bridge 在看的，下次启动补做）
 │  ├─ traces/<任务键>.jsonl        执行过程记录
+│  ├─ turn-index/                  老对话全文索引（没设 COVEY_LOCK_ROOT 且状态目录在本地盘时才建在这里，见 runtime-locks.md）
 │  ├─ checkpoints/                 每个任务的检查点（模型写）
 │  ├─ questions/、held-notes/      待答问题；多题待答时暂存的补充
 │  ├─ interaction-deliveries/      补充和回答的送达记录

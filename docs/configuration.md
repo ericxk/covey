@@ -134,7 +134,7 @@ Covey 不向使用者暴露“功能开关”或“演示套餐”，所有部�
 | [直答话题](usage.md#直答话题) | 默认开启 | 不多线程；顶层 `/agent …` 开直答话题（`topic.json` 的 `answer_only`），话题串里认 `/stop` |
 | [别人私聊时回一句](usage.md#基本概念)与[群聊上下文](reference.md#群聊) | 默认开启 | 不多线程；别人私聊每人每天回一句（可配 `COVEY_INVITE_URL`）；群里 @ 机器人开新话题时带上前面的聊天 |
 | [内存看门狗](operations.md#内存看门狗) | `bin/covey_memguard.py enable` | 独立进程；`memguard` 后台线程转发告警 |
-| [本机运行锁](runtime-locks.md)与[本机实时通道](runtime-locks.md#本机实时通道) | `COVEY_LOCK_ROOT`（设了锁根自动开启实时通道） | 同机共用锁；Bridge 多 `live-channel`、`file-cache` 和 `store-follow-*` 线程，锁根里建 socket，网页同步与看板从内存读 |
+| [本机运行锁](runtime-locks.md)与[本机实时通道](runtime-locks.md#本机实时通道) | `COVEY_LOCK_ROOT`（设了锁根自动开启实时通道） | 同机共用锁；Bridge 多 `live-channel`、`file-cache` 和 `store-follow-*` 线程，锁根里建 socket 和[老对话全文索引](runtime-locks.md#老对话全文索引)，网页同步与看板从内存读 |
 | [到点回来看](usage.md#到点回来看)、[条件回看](usage.md#条件回看)与[周期任务](usage.md#周期任务) | 默认开启 | `revisits`、`schedules` 后台线程（带检查命令时各最多 2 个检查短线程）；管家带 `schedules_list`/`schedule_set` 工具 |
 | [多参与者协作](architecture.md#多参与者协作开发中默认关)与[负责人对照目标跟进](projects.md#负责人对照目标跟进) | 默认开启 | `collab` 后台线程、`collab/` 记录与咨询通道、项目简报与目标检查表、忙时快问 |
 | [话题优先](projects.md#话题优先) | 默认开启（专项问题分流默认关，话题选择题直接发给用户） | 不多线程；单线话题自闭环、专项话题支持到点回来看、问题按三档分级 |
@@ -490,7 +490,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_WEB_SELFHOST_TLS_CERT`、`COVEY_WEB_SELFHOST_TLS_KEY` | `service/web_selfhost.py`（`own_tls`、`spec`） | 空：用自动生成的自签证书（`<数据根>/web/tls/`）。两个都写绝对路径才用自己的证书，私钥权限要 600 | 否 |
 | `COVEY_PROXY_PROFILE` | `app/proxy/proxy.py`、`feishu/docs.py` | 空：代答不可用；笔记飞书同步改探默认 profile | 否 |
 | `COVEY_PROXY_GROUP_NAME` | `app/proxy/proxy.py` | `代答`：第一次开启代答时新建的群名 | 否 |
-| `COVEY_LOCK_ROOT` | `core/file_lock.py`、`core/live_channel.py`（配了锁根即自动启用本机实时通道）、`core/lock_root.py`、`service/install.py`、`service/manager.py`、`service/doctor.py`、`backends/codex/appserver.py` | 不设：不用本机运行锁（见[本机运行锁](runtime-locks.md)）；设了后同机服务共用锁目录并自动启用本机实时通道 | 否 |
+| `COVEY_LOCK_ROOT` | `core/file_lock.py`、`core/live_channel.py`（配了锁根即自动启用本机实时通道）、`core/turn_index.py`（老对话全文索引放在锁根里）、`core/lock_root.py`、`service/install.py`、`service/manager.py`、`service/doctor.py`、`backends/codex/appserver.py` | 不设：不用本机运行锁（见[本机运行锁](runtime-locks.md)），老对话全文索引只在状态目录在本地盘时建在状态目录里；设了后同机服务共用锁目录、自动启用本机实时通道，老对话全文索引建在锁目录里 | 否 |
 | `COVEY_MANAGED` | `app/unified.py`、`app/launch/home_switch.py`、`core/lock_root.py` | Manager 启动 Bridge 时设成 `1`，不要手设 | 否 |
 | `COVEY_REQUIRED_MOUNT` | `service/manager.py` | 开机守护设置，不要手设 | 否 |
 | `COVEY_RUNNER_PYTHONPATH` | `app/turns/runner.py` | Bridge 交给任务进程，不要手设 | 否 |
