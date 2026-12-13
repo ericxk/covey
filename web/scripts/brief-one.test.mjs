@@ -740,5 +740,56 @@ test('简报与专项页接线：搜索时按专项和号直查、保留继续�
   const page = readFileSync(join(CV, 'ProjectPage.tsx'), 'utf8');
   assert.equal((page.match(/olderStatus=\{projCatalog\.status\}/gu) ?? []).length, 2, '简报和无负责人列表都拿到首屏状态');
   assert.equal((page.match(/onRetryOlder=\{projCatalog\.retry\}/gu) ?? []).length, 2);
-  assert.match(page, /olderTotal === 0 && olderNote \?/u, '首屏失败、查不到时不说“这个专项还没有话题”');
+  assert.match(page, /olderNote && olderStatus !== 'ready' \?/u, '首屏失败、查不到、刷新失败时给说法，不说“这个专项还没有话题”');
+  assert.match(brief, /!topicQuery\.trim\(\) && olderNote && olderStatus !== 'ready' \?/u, '有旧列表时刷新失败也露出提示和重试');
+});
+
+test('简报近期列表和更早成员同一套拆词：#2086、T 2086 都找得到 T2086，T208 不误中，纯数字照字面找标题', () => {
+  const topics = [
+    topic('k2086', 2086, 'done', { title: '整理发布清单', updated_at: NOW - 100 }),
+    topic('k208', 208, 'done', { title: '回归测试', updated_at: NOW - 200 }),
+    topic('k9', 9, 'done', { title: '第 2086 号工单复盘', updated_at: NOW - 300 }),
+  ];
+  const nums = (q) => O.selectBriefTopics(topics, { now: NOW, live: true, query: q }).filtered.map((x) => x.topic.number);
+  assert.deepEqual(nums('T2086'), [2086]);
+  assert.deepEqual(nums('#2086'), [2086], '#2086 同 T2086');
+  assert.deepEqual(nums('T 2086'), [2086], 'T 和号分开写也认');
+  assert.deepEqual(nums('t2086'), [2086]);
+  assert.deepEqual(nums('T208'), [208], 'T208 只认号，不按字面中 T2086');
+  assert.deepEqual(nums('2086').sort((a, b) => a - b), [9, 2086], '纯数字既认号也照字面找标题');
+  assert.deepEqual(nums('发布'), [2086]);
+  // 近期里找到了号，更早那边按同一套拆词也算查完，不会一边找到一边说没有
+  const recent = topics.map((t) => ({ ...t, project_key: 'p' }));
+  const older = O.briefOlderSearch({
+    query: '#2086', loaded: [], byNumber: { rows: [], settled: false }, projectKey: 'p', recent, hasMore: true, status: 'ready', moreFailed: false,
+  });
+  assert.equal(older.done, true);
+  assert.equal(O.briefLookupNumber('T 2086', recent, []), null, '近期里有就不直查');
+});
+
+test('简报更早成员只认这个专项的行，刷新没成功、翻完对不上总数都不算查完', () => {
+  const row = (n, project_key = 'jia') => ({ key: `k${n}`, number: n, title: `成员${n}`, project_key, essence: '', at: 1_000 - n, chat: '' });
+  const base = { byNumber: { rows: [], settled: false }, projectKey: 'jia', recent: [], hasMore: false, status: 'ready', moreFailed: false };
+  // 缓存里 T8 已核实改归乙（行上的专项键是乙）：甲里搜不到它
+  const moved = O.briefOlderSearch({ ...base, loaded: [row(7), row(8, 'yi')], query: 'T8' });
+  assert.deepEqual([moved.rows, moved.done], [[], true]);
+  assert.deepEqual(O.briefOlderSearch({ ...base, loaded: [row(7), row(8, 'yi')], query: '成员' }).rows.map((r) => r.number), [7]);
+  for (const status of ['stale', 'partial']) {
+    const res = O.briefOlderSearch({ ...base, loaded: [row(7)], status, query: '没有这个词' });
+    assert.equal(res.done, false, `${status}：缓存可能是旧的，只说已载入的里没有`);
+  }
+  assert.deepEqual(O.olderCatalogNote('stale', false), { text: '更早话题没刷新成功，先列上次的', retry: true });
+  assert.deepEqual(O.olderCatalogNote('partial', false), { text: '更早话题可能没列全', retry: true });
+});
+
+test('桌面切走、简报藏在保活池里时：撤掉没到点的直查计时、不发号码请求，输入留着，露出来再查', () => {
+  const brief = readFileSync(join(CV, 'ProjectBriefOne.tsx'), 'utf8');
+  assert.match(brief, /const paneActive: boolean = usePaneActive\(\);/u);
+  assert.match(brief, /useEffect\(\(\) => \{\s*if \(!paneActive\) return undefined;\s*const id: number = window\.setTimeout\(\(\) => setAskedQuery\(topicQuery\), 250\);\s*return \(\) => window\.clearTimeout\(id\);\s*\}, \[topicQuery, paneActive\]\);/u,
+    '藏起来时清掉计时，露出来重新计时');
+  assert.match(brief, /paneActive && askedQuery === topicQuery \? briefLookupNumber\(/u, '藏着时直查的号置空，在途请求随 useCatalogNumber 换号中止');
+  assert.doesNotMatch(brief, /setTopicQuery\(''\)[^\n]*paneActive/u, '不因为藏起来清掉输入');
+  const hook = readFileSync(join(CV, '..', 'hooks', 'use-catalog.ts'), 'utf8');
+  assert.match(hook, /if \(n === null\) \{\s*setState\(\{ key: cacheKey, lookup: NOT_YET \}\);\s*return undefined;/u);
+  assert.match(hook, /return \(\) => ctrl\.abort\(\);\s*\}, \[cacheKey, n, project\]\);/u, '号置空时上一个号的请求在 effect 清理里中止');
 });

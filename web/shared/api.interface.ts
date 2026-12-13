@@ -2052,7 +2052,8 @@ export interface SearchTurnHit {
   snippet: string;
   at: number;
 }
-/** 一个会话（话题、负责人、管家）一组：count 是这个会话里命中的轮数，hits 是最新的至多 SEARCH_TURNS_SHOWN 轮 */
+/** 一个会话（话题、负责人、管家）一组：count 是这个会话里命中的轮数，hits 是最新的至多 SEARCH_TURNS_SHOWN 轮。
+ *  chat 是这个会话的群聊键（私聊为空串），⌘K 限定管家时据它排除群聊，不用等近期快照；旧网页服务端没有这个字段 */
 export interface SearchGroup {
   topic_key: string;
   number: number | null;
@@ -2063,6 +2064,7 @@ export interface SearchGroup {
   count: number;
   hits: SearchTurnHit[];
   at: number;
+  chat?: string;
 }
 /** 专项名或目标命中 */
 export interface SearchProjectHit {

@@ -189,52 +189,42 @@ export function topicInScope(
   return t.project_key === scope;
 }
 
-/** 判定服务端会话命中是否落在所选负责人作用域内（管家范围排除群聊会话） */
+/** 判定服务端会话命中是否落在所选负责人作用域内。管家范围只收管家自己和确定不在群里的私聊话题：群聊归属服务端带了就用，
+ *  旧响应没带时拿近期快照确认，快照还没到的新话题归属不明，不算私聊 */
 function turnInScope(
   g: SearchGroup,
   scope: QuickScope,
   projectIds: ReadonlySet<string>,
-  chatKeys: ReadonlySet<string>,
+  snapTopics: ReadonlyMap<string, SnapshotTopic>,
 ): boolean {
   if (!scope || scope === 'all') return true;
-  if (scope === 'butler') {
-    return g.kind === 'butler'
-      || (g.kind === 'topic' && !chatKeys.has(g.topic_key) && (!g.project_key || !projectIds.has(g.project_key)));
-  }
-  return g.project_key === scope;
+  if (scope !== 'butler') return g.project_key === scope;
+  if (g.kind === 'butler') return true;
+  if (g.kind !== 'topic' || (g.project_key && projectIds.has(g.project_key))) return false;
+  const snap: SnapshotTopic | undefined = snapTopics.get(g.topic_key);
+  const chat: string | undefined = g.chat ?? (snap ? snap.chat?.key ?? '' : undefined);
+  return chat === '';
 }
 
-/** 一条更早话题归属的群聊和专项（话题索引行，或带了这两个字段的服务端搜索结果） */
-interface OlderFacts {
-  chat: string;
-  project_key: string | null;
+/** 一条更早话题归属的群聊（私聊是空串）和专项（没归专项是 null）；哪一项是 undefined 表示不知道 */
+export interface OlderFacts {
+  chat?: string;
+  project_key?: string | null;
 }
 
-/** 更早话题是否落在所选范围内：和近期话题（topicInScope）同一套，管家只认不在群里、也不在现有专项里的 */
+/** 同一个更早话题的归属按 key 逐项合并：本地索引行打底，服务端这次搜索带了哪项就用哪项（比本地预热的新）；两边都没有的那项不知道 */
+function olderFacts(local: TopicCatalogRow | undefined, hit: SearchArchiveHit | undefined): OlderFacts {
+  return {
+    chat: hit?.chat ?? local?.chat,
+    project_key: hit?.project_key !== undefined ? hit.project_key : local?.project_key,
+  };
+}
+
+/** 更早话题是否落在所选范围内：和近期话题（topicInScope）同一套，管家只认确定不在群里、也不在现有专项里的；归属不知道就不放进限定的范围 */
 export function olderInScope(r: OlderFacts, scope: QuickScope, projectIds: ReadonlySet<string>): boolean {
   if (!scope || scope === 'all') return true;
-  if (scope === 'butler') return !r.chat && (!r.project_key || !projectIds.has(r.project_key));
+  if (scope === 'butler') return r.chat === '' && r.project_key !== undefined && (!r.project_key || !projectIds.has(r.project_key));
   return r.project_key === scope;
-}
-
-/** 服务端搜到的更早话题的群聊和专项：带了字段就用；旧响应没带时拿本地同键的索引行核对；都没有是 null */
-function archiveFacts(r: SearchArchiveHit, local: ReadonlyMap<string, TopicCatalogRow>): OlderFacts | null {
-  if (r.chat !== undefined && r.project_key !== undefined) return { chat: r.chat, project_key: r.project_key };
-  return local.get(r.key) ?? null;
-}
-
-/** 服务端搜到的更早话题是否落在所选范围内。归属核对不了时：管家范围不收（宁可少列，不把群聊算成管家私聊），专项范围照旧比专项名 */
-function archiveInScope(
-  r: SearchArchiveHit,
-  scope: QuickScope,
-  projectIds: ReadonlySet<string>,
-  local: ReadonlyMap<string, TopicCatalogRow>,
-  targetProject: SnapshotProject | undefined,
-): boolean {
-  if (!scope || scope === 'all') return true;
-  const facts: OlderFacts | null = archiveFacts(r, local);
-  if (facts) return olderInScope(facts, scope, projectIds);
-  return scope !== 'butler' && Boolean(targetProject && r.project === targetProject.title);
 }
 
 /** 本地话题：只列普通话题（管家是大厅，负责人随专项），复用预建小写索引；号对上的最前，再按标题、统一状态优先级、置顶、最近 */
@@ -390,22 +380,36 @@ export function quickSections(input: QuickInput): QuickSection[] {
   const exactOlderItems: QuickItem[] = [];
   const restOlderItems: QuickItem[] = [];
   const olderCap: number = scoped ? 200 : QUICK_MOST.archive;
-  // 本地索引行和服务端结果共用一套范围规则（olderInScope）；服务端旧响应没带群聊和专项键时拿本地同键的行核对
-  const localOlder = new Map<string, TopicCatalogRow>();
-  if (server?.archived.length) for (const r of (input.catalog ?? [])) localOlder.set(r.key, r);
+  // 本地索引行和服务端结果先按 key 逐项合并归属（服务端这次带的更新），再共用一套范围规则（olderInScope）：
+  // 本地还记着私聊、服务端已归进专项的，只出现在那个专项里，不同时出现在管家下
+  const archived: readonly SearchArchiveHit[] = server?.archived ?? [];
+  const hitByKey = new Map<string, SearchArchiveHit>(archived.map((r: SearchArchiveHit) => [r.key, r]));
+  const localByKey = new Map<string, TopicCatalogRow>();
+  if (archived.length) for (const r of (input.catalog ?? [])) localByKey.set(r.key, r);
+  const catalogFacts = (r: TopicCatalogRow): OlderFacts => olderFacts(r, hitByKey.get(r.key));
+  const hitFacts = (r: SearchArchiveHit): OlderFacts => olderFacts(localByKey.get(r.key), r);
+  // 归属不知道的服务端结果：管家范围不收（宁可少列，不把群聊算成管家私聊）；专项范围只在专项名不和别的专项重时按名字认
+  const sameTitle: boolean = Boolean(targetProject && input.projects.filter((p: SnapshotProject) => p.title === targetProject.title).length > 1);
+  const archiveInScope = (r: SearchArchiveHit): boolean => {
+    if (!scoped) return true;
+    const f: OlderFacts = hitFacts(r);
+    if (scope === 'butler' || f.project_key !== undefined) return olderInScope(f, scope, projectIds);
+    return Boolean(targetProject && !sameTitle && r.project === targetProject.title);
+  };
   const scopedCatalog: readonly TopicCatalogRow[] = scoped
-    ? (input.catalog ?? []).filter((r: TopicCatalogRow) => olderInScope(r, scope, projectIds))
+    ? (input.catalog ?? []).filter((r: TopicCatalogRow) => olderInScope(catalogFacts(r), scope, projectIds))
     : (input.catalog ?? []);
-  // 第二行：专项名，没有就要点；都没有时群聊写“群聊”，私聊才写“管家”（归属核对不了的不写）
-  const olderSub = (projectTitle: string, essence: string, facts: OlderFacts | null): string =>
-    projectTitle || essence || (!facts ? '' : facts.chat ? '群聊' : input.hasButler ? '管家' : '');
+  // 第二行：专项名，没有就要点；都没有时群聊写“群聊”，确定是私聊才写“管家”（归属不知道的不写）
+  const olderSub = (projectTitle: string, essence: string, f: OlderFacts): string =>
+    projectTitle || essence || (f.chat ? '群聊' : f.chat === '' && f.project_key !== undefined && input.hasButler ? '管家' : '');
   const catalogToQuickItem = (r: TopicCatalogRow): QuickItem => {
-    const pTitle: string = r.project_key ? (projectTitles.get(r.project_key) ?? '') : '';
+    const f: OlderFacts = catalogFacts(r);
+    const pTitle: string = f.project_key ? (projectTitles.get(f.project_key) ?? '') : '';
     return {
       id: `t:${r.key}`,
       kind: 'topic',
       title: r.title,
-      sub: olderSub(pTitle, r.essence, r),
+      sub: olderSub(pTitle, r.essence, f),
       meta: daysAgo(r.at, input.now),
       number: r.number,
       to: archivePath(r.key),
@@ -416,7 +420,7 @@ export function quickSections(input: QuickInput): QuickSection[] {
     id: `t:${r.key}`,
     kind: 'topic',
     title: r.title,
-    sub: olderSub(r.project, r.essence, archiveFacts(r, localOlder)),
+    sub: olderSub(r.project, r.essence, hitFacts(r)),
     meta: daysAgo(r.at, input.now),
     number: r.number,
     to: archivePath(r.key),
@@ -433,8 +437,8 @@ export function quickSections(input: QuickInput): QuickSection[] {
       seen.add(r.key);
       exactOlderItems.push(catalogToQuickItem(r));
     }
-    for (const r of (server?.archived ?? [])) {
-      if (olderSeen.has(r.key) || r.number === null || !exactNums.has(r.number) || !archiveInScope(r, scope, projectIds, localOlder, targetProject)) continue;
+    for (const r of archived) {
+      if (olderSeen.has(r.key) || r.number === null || !exactNums.has(r.number) || !archiveInScope(r)) continue;
       const hay: string = `${r.title} ${r.project} ${r.essence}`.toLowerCase();
       if (!termsHitTopic(terms, r.number, hay)) continue;
       olderSeen.add(r.key);
@@ -453,9 +457,9 @@ export function quickSections(input: QuickInput): QuickSection[] {
     seen.add(r.key);
     restOlderItems.push(catalogToQuickItem(r));
   }
-  for (const r of (server?.archived ?? [])) {
+  for (const r of archived) {
     if (restOlderItems.length >= olderCap) break;
-    if (olderSeen.has(r.key) || !archiveInScope(r, scope, projectIds, localOlder, targetProject)) continue;
+    if (olderSeen.has(r.key) || !archiveInScope(r)) continue;
     olderSeen.add(r.key);
     seen.add(r.key);
     restOlderItems.push(archiveToQuickItem(r));
@@ -504,7 +508,7 @@ export function quickSections(input: QuickInput): QuickSection[] {
     key: 'turns', label: '对话里提到',
     hint: '穿透正文',
     items: (server?.groups ?? [])
-      .filter((g: SearchGroup) => g.hits.length && !seen.has(g.topic_key) && turnInScope(g, scope, projectIds, index.chatKeys))
+      .filter((g: SearchGroup) => g.hits.length && !seen.has(g.topic_key) && turnInScope(g, scope, projectIds, index.allTopicsByKey))
       .slice(0, QUICK_MOST.turns)
       .map((g: SearchGroup) => {
         const hitTopic: SnapshotTopic | undefined = index.allTopicsByKey.get(g.topic_key);

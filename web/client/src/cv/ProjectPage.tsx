@@ -264,7 +264,7 @@ const Fallback: React.FC<{
             ) : null}
           </div>
         ) : null}
-        {olderTotal === 0 && olderNote ? (
+        {olderNote && olderStatus !== 'ready' ? (
           <div className="bo-older-note" data-testid="project-older-status"><span>{olderNote.text}</span>{retryBtn}</div>
         ) : !list.length && olderTotal === 0 ? <p className="t3 a-pempty">这个专项还没有话题。</p> : null}
       </div>

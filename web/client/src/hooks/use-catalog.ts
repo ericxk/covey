@@ -3,11 +3,13 @@
  * - 全局索引仓库（catalogStore）：只拉更早话题（older=1，不在近期快照里的；近期话题快照里都有），看板、全部话题页、⌘K、
  *   侧栏筛选、正文 T 号转链和标签页恢复共用；第一页就带准确的更早数和索引总数，计数不随翻页变；
  * - 首份线上快照落地后低优先级预热，自动把所有更早 T 号并进 topicIndexStore，出错时有限退避重试、切回前台自动续拉；
- * - 首页每次到了都按它重新分页、跟缓存对齐（catalogData.ts 的 catalogHead / catalogMore）：补进了历史就接着翻，删了、移走了的
- *   翻完一轮再拿掉；旧一轮迟到的续页按轮次丢掉；
- * - 专项更早成员钩子（useProjectCatalog）：按 project 拉这个专项的更早话题，切专项自动中止旧续载防串行，首屏失败、没有索引、确实为空分开报；
+ * - 首页每次到了都按它重新分页、跟缓存对齐（catalogData.ts 的 catalogHead / catalogMore）：首页没有下一页就照它替换，有下一页就
+ *   按新游标从头翻一轮（首页和总数没变也可能是末页换了人），翻完、回过的行不少于总数才拿掉没见过的行，少了有限次重翻；
+ *   旧一轮迟到的续页按轮次丢掉；
+ * - 专项更早成员（fetchProjectHead / fetchProjectMore / useProjectCatalog）：每个专项的缓存记着自己这一轮是哪次首页起的，
+ *   旧首页、旧续页迟到时按轮次和游标丢掉；首屏失败、没有索引、刷新失败先显示上次的、确实为空分开报；
  * - 按号直查（useCatalogNumber）：⌘K 和专项简报输纯数字或 T 号时直接问这个号，不等预热；
- * - 话题掉出近期快照（adoptDroppedTopics）：先用上一份快照里的信息补成一行更早话题，再找服务端核实。
+ * - 话题掉出近期快照（adoptDroppedTopics）：先用上一份快照里的信息补成一行更早话题，再找服务端核实，核实有结论前对齐不拿掉它。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
@@ -20,6 +22,8 @@ const WARM_MAX_PAGES = 30;
 const WARM_YIELD_MS = 180;
 const WARM_BACKOFF_MS: readonly number[] = [2_000, 4_000, 8_000, 16_000];
 const HEAD_REFRESH_STALE_MS = 60_000;
+/** 一轮翻完回过的行比总数少时，最多再从首页重翻几轮；还少就记 error，等用户点重试或下次刷新 */
+const SHORT_ROUNDS_MOST = 2;
 
 /** 后台预热状态：idle 尚未启动；running 进行中（含退避重试）；complete 已拉齐；abandoned 已放弃（达重试或页数上限，切回前台可再续拉） */
 export type CatalogWarmupStatus = 'idle' | 'running' | 'complete' | 'abandoned';
@@ -71,8 +75,21 @@ let moreRound = 0;
 let warmRunning = false;
 /** 第几轮翻页：每次首页到了加一，旧一轮迟到的续页按它丢掉 */
 let catalogRound = 0;
-/** 这一轮服务端回过的行（catalogHead / catalogMore），翻完按它对齐；null 是没有在翻的一轮 */
+/** 这一轮服务端回过的行和首页说的总数（catalogHead / catalogMore），翻完按它们对齐；roundSeen 为 null 是这一轮已经翻完 */
 let roundSeen: ReadonlySet<string> | null = null;
+let roundTotal: number | null = null;
+/** 连着几轮翻完回过的行比总数少：翻对一轮清零 */
+let shortRounds = 0;
+/** 服务端回了 ready 的首页一共几次：核实掉出近期的话题时据此判断这次首页刷新成没成 */
+let headsApplied = 0;
+
+/** 补进来、还没核实的行（key → 那一行）：在途核对的、上次没核实成等下次刷新再核的都在这里，全局和专项的首页、末页对齐都不拿掉 */
+const unverified = new Map<string, TopicCatalogRow>();
+/** 上次没核实成的（首页没刷新成、单查失败、服务端回降级空页或说不准）：等下一次首页刷新再核，不在同一轮里反复查 */
+const verifyLater = new Set<string>();
+let verifyRunning = false;
+
+const verifyingKeys = (): ReadonlySet<string> => new Set<string>(unverified.keys());
 
 function toByKey(rows: readonly TopicCatalogRow[]): Map<string, TopicCatalogRow> {
   const m = new Map<string, TopicCatalogRow>();
@@ -80,16 +97,23 @@ function toByKey(rows: readonly TopicCatalogRow[]): Map<string, TopicCatalogRow>
   return m;
 }
 
-/** 按号直查的缓存里有拿掉的行就作废那一条，下次输这个号重查 */
-function forgetNumberHits(removed: readonly TopicCatalogRow[]): void {
-  if (!removed.length) return;
-  const gone = new Set<string>(removed.map((r: TopicCatalogRow) => r.key));
+/** 按号直查的缓存里有拿掉或换了归属的行就作废那一条，下次输这个号重查 */
+function forgetNumberHits(changed: readonly TopicCatalogRow[]): void {
+  if (!changed.length) return;
+  const gone = new Set<string>(changed.map((r: TopicCatalogRow) => r.key));
   for (const [k, hit] of numberHits) {
     if (hit.rows.some((r: TopicCatalogRow) => gone.has(r.key))) numberHits.delete(k);
   }
 }
 
-/** 首页到了：按这次首页重新分页（catalogHead）。返回 true 表示之前已拉齐、这次发现对不上要重新翻 */
+/** 这一轮翻完时回过的行比总数少就记一次，翻齐了清零；超过 SHORT_ROUNDS_MOST 轮还少返回 true（记 error，不再自动重翻） */
+function countShort(round: { short: boolean; complete: boolean }): boolean {
+  if (round.complete) shortRounds = 0;
+  if (round.short) shortRounds += 1;
+  return round.short && shortRounds > SHORT_ROUNDS_MOST;
+}
+
+/** 首页到了：按这次首页重新分页（catalogHead）。返回 true 表示要后台接着翻：之前已拉齐、这次要重新翻，或这一页就比总数少 */
 function applyHead(page: TopicCatalogPage): boolean {
   const cur: CatalogState = useCatalogStore.getState();
   catalogRound += 1;
@@ -98,8 +122,11 @@ function applyHead(page: TopicCatalogPage): boolean {
     useCatalogStore.setState({ loading: false, loadingMore: false, fetched: true, complete: false, error: cur.ready, fetchedAt: Date.now() });
     return false;
   }
-  const round = catalogHead({ rows: cur.rows, complete: cur.complete }, page, new Set<string>(unverified.keys()));
+  headsApplied += 1;
+  const round = catalogHead({ rows: cur.rows }, page, verifyingKeys());
   roundSeen = round.seen;
+  roundTotal = round.total;
+  const stuck: boolean = countShort(round);
   if (page.rows.length > 0) mergeCatalogTopicIndex(page.rows);
   if (round.removed.length) dropCatalogTopicIndex(round.removed);
   forgetNumberHits(round.removed);
@@ -117,10 +144,15 @@ function applyHead(page: TopicCatalogPage): boolean {
     warmupStatus: round.complete ? 'complete' : cur.warmupStatus === 'complete' ? 'idle' : cur.warmupStatus,
     loading: false,
     loadingMore: false,
-    error: false,
+    error: stuck,
     fetchedAt: Date.now(),
   });
-  return cur.complete && !round.complete;
+  // 上次没核实成的行，这次首页刷新成了就再核一遍（核实自己发的首页不算，它在核实循环里接着查）
+  if (!verifyRunning && verifyLater.size) {
+    verifyLater.clear();
+    void verifyDropped(true);
+  }
+  return !round.complete && (cur.complete || round.short);
 }
 
 /** 续页到了（catalogMore）。round 是发请求时的轮次：首页已经刷新过的话这一页是旧一轮的，丢掉 */
@@ -132,8 +164,13 @@ function applyMore(page: TopicCatalogPage, round: number): void {
     useCatalogStore.setState({ loadingMore: false, error: true });
     return;
   }
-  const next = catalogMore({ rows: cur.rows, seen: roundSeen }, page, new Set<string>(unverified.keys()));
+  const next = catalogMore({ rows: cur.rows, seen: roundSeen, total: roundTotal }, page, verifyingKeys());
+  if (!next) {
+    useCatalogStore.setState({ loadingMore: false });
+    return;
+  }
   roundSeen = next.seen;
+  const stuck: boolean = countShort(next);
   if (page.rows.length > 0) mergeCatalogTopicIndex(page.rows);
   if (next.removed.length) dropCatalogTopicIndex(next.removed);
   forgetNumberHits(next.removed);
@@ -144,11 +181,11 @@ function applyMore(page: TopicCatalogPage, round: number): void {
     complete: next.complete,
     warmupStatus: next.complete ? 'complete' : cur.warmupStatus,
     loadingMore: false,
-    error: false,
+    error: stuck,
   });
 }
 
-/** 确保第一页已加载（看板、全部话题页、预热共用，去重并发）；之前拉齐了、这次首页发现对不上时后台接着重新拉齐 */
+/** 确保第一页已加载（看板、全部话题页、预热共用，去重并发）；之前拉齐了、这次首页要重新翻时后台接着重新拉齐 */
 export async function ensureCatalogFirstPage(intent: Intent = 'prefetch', force = false): Promise<void> {
   const cur: CatalogState = useCatalogStore.getState();
   if (!force && cur.fetched && !cur.error) {
@@ -246,18 +283,20 @@ export function startCatalogWarmup(): void {
 
         const prevCursor: string | null = before.next;
         const prevRowCount: number = before.rows.length;
-        const needFirst: boolean = !before.fetched || (!before.next && (before.error || !before.ready));
-        if (needFirst) {
-          await ensureCatalogFirstPage('prefetch', before.error || !before.ready);
-        } else if (before.next) {
-          await loadMoreCatalog(CATALOG_PAGE_MOST, 'prefetch');
+        // 没有游标又没拉齐（还没拉过首页、首页没拉成、上一轮翻完回过的行比总数少）就从首页重来，否则接着翻
+        if (!before.fetched || !before.next) {
+          await ensureCatalogFirstPage('prefetch', true);
         } else {
-          break;
+          await loadMoreCatalog(CATALOG_PAGE_MOST, 'prefetch');
         }
 
         const after: CatalogState = useCatalogStore.getState();
         if (after.complete) {
           useCatalogStore.setState({ warmupStatus: 'complete' });
+          return;
+        }
+        if (shortRounds > SHORT_ROUNDS_MOST) {
+          useCatalogStore.setState({ warmupStatus: 'abandoned' });
           return;
         }
         if (after.error || !after.ready) {
@@ -281,10 +320,6 @@ export function startCatalogWarmup(): void {
         }
         retries = 0;
         pagesPulled += 1;
-        if (!after.next) {
-          useCatalogStore.setState({ warmupStatus: 'complete' });
-          return;
-        }
         await sleep(WARM_YIELD_MS);
       }
       const fin: CatalogState = useCatalogStore.getState();
@@ -340,7 +375,7 @@ export interface ProjectCatalogResult {
   /** 这个专项准确的更早成员数；老服务端不认 older 时是 null */
   olderTotal: number | null;
   ready: boolean;
-  /** 首屏是在拉、拿到了、服务端没有索引还是没拉成：页面据此区分“这个专项还没有话题”和“没载入成功” */
+  /** 首屏是在拉、拿到了、服务端没有索引、没拉成、刷新失败先显示上次的，还是翻完了比总数少：页面据此区分“这个专项还没有话题”和“没载入成功” */
   status: ProjectCatalogStatus;
   loading: boolean;
   loadingMore: boolean;
@@ -359,11 +394,18 @@ export interface ProjectCacheEntry {
   ready: boolean;
   /** 首页拿到的时刻：过了 HEAD_REFRESH_STALE_MS 再进这个专项就刷新首页 */
   at: number;
-  /** 这一轮翻页服务端回过的行（catalogHead / catalogMore），翻完按它对齐 */
+  /** 这一轮翻页服务端回过的行和首页说的总数（catalogHead / catalogMore），翻完按它们对齐；seen 为 null 是这一轮翻完了 */
   seen: ReadonlySet<string> | null;
+  total: number | null;
+  /** 这一轮是哪次首页起的（fetchProjectHead 发请求时的号）：续页回来时轮次或游标对不上就丢掉，旧首页迟到也不盖新的 */
+  round: number;
+  /** 这一轮翻完了但回过的行比总数少，可能没列全 */
+  short: boolean;
 }
 
 const projectCatalogCache = new Map<string, ProjectCacheEntry>();
+/** 专项首页发过几次（各专项共用一个递增号，每个专项的缓存记着自己那一轮的号） */
+let projectHeadSeq = 0;
 
 /** 专项缓存里拿掉的行：全局索引已拉齐、里面也没有它（真删了，不是挪去别的专项）才从 T 号小表拿掉 */
 function dropProjectRows(removed: readonly TopicCatalogRow[]): void {
@@ -375,6 +417,8 @@ function dropProjectRows(removed: readonly TopicCatalogRow[]): void {
   if (gone.length) dropCatalogTopicIndex(gone);
 }
 
+const entryStatus = (e: ProjectCacheEntry): ProjectCatalogStatus => (e.short ? 'partial' : 'ready');
+
 /** 一次专项首页的结果：status 给页面分状态；entry 是要显示的缓存（没拉成时是上次的，第一次就没拉成是 null） */
 export interface ProjectHeadResult {
   status: ProjectCatalogStatus;
@@ -382,20 +426,25 @@ export interface ProjectHeadResult {
 }
 
 /**
- * 拉一个专项的更早成员首页并写进缓存：按 catalogHead 跟缓存对齐（成员移出、清空在完整的首页上直接生效，多页的翻完再对齐）。
- * 首页回 ready: false（老服务端、表没建、404/501 降级）是 unavailable；请求失败时有上次的就照旧用，第一次就失败是 failed
+ * 拉一个专项的更早成员首页并写进缓存：按到达时的缓存和还在核实的行对齐（catalogHead；请求途中补进来、核实挪走的都算数），
+ * 成员移出、清空在完整的首页上直接生效，多页的翻完再对齐。后发的首页已经先写了缓存时，这次迟到的不再写。
+ * 首页回 ready: false（老服务端、表没建、404/501 降级）或请求失败：有上次的就照旧显示、报 stale，第一次就这样报 unavailable、failed
  */
 export async function fetchProjectHead(project: string, signal?: AbortSignal): Promise<ProjectHeadResult> {
-  const hit: ProjectCacheEntry | undefined = projectCatalogCache.get(project);
-  let page: TopicCatalogPage;
+  projectHeadSeq += 1;
+  const seq: number = projectHeadSeq;
+  let page: TopicCatalogPage | null;
   try {
     page = await fetchCatalog({ project, limit: CATALOG_PAGE_MOST, older: true, intent: 'user', signal });
   } catch {
-    return { status: hit ? 'ready' : 'failed', entry: hit ?? null };
+    // 503、断网、中止：下面按有没有缓存报 stale 或 failed，页面给重试
+    page = null;
   }
-  if (!page.ready) return { status: 'unavailable', entry: hit ?? null };
-  const base: ProjectCacheEntry = hit ?? { rows: [], olderTotal: null, next: null, ready: true, at: 0, seen: null };
-  const round = catalogHead({ rows: base.rows, complete: base.at > 0 && base.next === null }, page);
+  const cur: ProjectCacheEntry | undefined = projectCatalogCache.get(project);
+  if (cur && cur.round > seq) return { status: entryStatus(cur), entry: cur };
+  if (!page) return { status: cur ? 'stale' : 'failed', entry: cur ?? null };
+  if (!page.ready) return { status: cur ? 'stale' : 'unavailable', entry: cur ?? null };
+  const round = catalogHead({ rows: cur?.rows ?? [] }, page, verifyingKeys());
   if (page.rows.length > 0) mergeCatalogTopicIndex(page.rows);
   dropProjectRows(round.removed);
   const entry: ProjectCacheEntry = {
@@ -405,36 +454,43 @@ export async function fetchProjectHead(project: string, signal?: AbortSignal): P
     ready: true,
     at: Date.now(),
     seen: round.seen,
+    total: round.total,
+    round: seq,
+    short: round.short,
   };
   projectCatalogCache.set(project, entry);
-  return { status: 'ready', entry };
+  return { status: entryStatus(entry), entry };
 }
 
 /**
- * 续拉一个专项的下一页并写进缓存（catalogMore，翻完按这一轮对齐）。续页临时不可用（升级途中接到旧服务回 404/501 降级空页）
- * 或请求失败：游标、总数、已拿到的成员都留着，failed 为真，页面给重试
+ * 续拉一个专项的下一页并写进缓存（catalogMore，翻完按这一轮对齐）。回来时这个专项已经换了一轮（首页刷新过）或游标往后走了
+ * （别的续页先到了），这一页就是旧的：不写缓存，failed 为假，照当前缓存显示。续页临时不可用（升级途中接到旧服务回 404/501
+ * 降级空页）或请求失败：游标、总数、已拿到的成员都留着，failed 为真，页面给重试
  */
 export async function fetchProjectMore(project: string, cursor: string, signal?: AbortSignal): Promise<{ entry: ProjectCacheEntry | null; failed: boolean }> {
-  let page: TopicCatalogPage;
+  const round: number = projectCatalogCache.get(project)?.round ?? -1;
+  let page: TopicCatalogPage | null;
   try {
     page = await fetchCatalog({ project, limit: CATALOG_PAGE_DEFAULT, before: cursor, older: true, intent: 'user', signal });
   } catch {
-    return { entry: projectCatalogCache.get(project) ?? null, failed: true };
+    page = null;
   }
   const cur: ProjectCacheEntry | undefined = projectCatalogCache.get(project);
-  if (!page.ready || !cur) return { entry: cur ?? null, failed: true };
-  const round = catalogMore({ rows: cur.rows, seen: cur.seen }, page);
+  if (!cur || cur.round !== round || cur.next !== cursor) return { entry: cur ?? null, failed: false };
+  if (!page || !page.ready) return { entry: cur, failed: true };
+  const more = catalogMore({ rows: cur.rows, seen: cur.seen, total: cur.total }, page, verifyingKeys());
+  if (!more) return { entry: cur, failed: false };
   if (page.rows.length > 0) mergeCatalogTopicIndex(page.rows);
-  dropProjectRows(round.removed);
-  const entry: ProjectCacheEntry = { ...cur, rows: round.rows, next: round.next, seen: round.seen };
+  dropProjectRows(more.removed);
+  const entry: ProjectCacheEntry = { ...cur, rows: more.rows, next: more.next, seen: more.seen, short: more.short };
   projectCatalogCache.set(project, entry);
   return { entry, failed: false };
 }
 
 /**
  * 单个专项的更早成员（GET /api/catalog?project=...&older=1），首次拿 200 条并支持继续翻页，切换专项时自动中止旧续载防串行。
- * 取数和对齐在 fetchProjectHead / fetchProjectMore，这里只管页面状态：首屏失败、服务端没有索引和确实为空分开报，
- * 续页没拉成时游标和总数都留着，可以重试，不把没翻到的成员吞掉
+ * 取数和对齐在 fetchProjectHead / fetchProjectMore，这里只管页面状态：首屏失败、服务端没有索引、刷新失败和确实为空分开报；
+ * 新首页到了就中止还在途的旧续页（迟到的也会按轮次丢掉）；续页没拉成时游标和总数都留着，可以重试，不把没翻到的成员吞掉
  */
 export function useProjectCatalog(projectKey: string | null | undefined, enabled = true): ProjectCatalogResult {
   const key: string = projectKey ?? '';
@@ -446,17 +502,21 @@ export function useProjectCatalog(projectKey: string | null | undefined, enabled
   const [olderTotal, setOlderTotal] = useState<number | null>(() => cached?.olderTotal ?? null);
   const [next, setNext] = useState<string | null>(() => cached?.next ?? null);
   const [ready, setReady] = useState<boolean>(() => cached?.ready ?? false);
-  const [status, setStatus] = useState<ProjectCatalogStatus>(() => (cached ? 'ready' : 'loading'));
+  const [status, setStatus] = useState<ProjectCatalogStatus>(() => (cached ? entryStatus(cached) : 'loading'));
   const [loading, setLoading] = useState<boolean>(false);
   const [loadingMore, setLoadingMore] = useState<boolean>(false);
   const [moreFailed, setMoreFailed] = useState<boolean>(false);
   const [epoch, setEpoch] = useState<number>(0);
 
-  useEffect(() => {
+  const stopMore = useCallback((): void => {
     moreCtrlRef.current?.abort();
     moreCtrlRef.current = null;
     setLoadingMore(false);
     setMoreFailed(false);
+  }, []);
+
+  useEffect(() => {
+    stopMore();
     if (!key || !enabled) return undefined;
     const show = (e: ProjectCacheEntry | null): void => {
       setRows(e ? e.rows : []);
@@ -466,13 +526,15 @@ export function useProjectCatalog(projectKey: string | null | undefined, enabled
     };
     const hit: ProjectCacheEntry | undefined = projectCatalogCache.get(key);
     show(hit ?? null);
-    setStatus(hit ? 'ready' : 'loading');
+    setStatus(hit ? entryStatus(hit) : 'loading');
     if (hit && epoch === 0 && Date.now() - hit.at < HEAD_REFRESH_STALE_MS) return undefined;
     const reqKey: string = key;
     const ctrl = new AbortController();
     setLoading(!hit);
     void fetchProjectHead(reqKey, ctrl.signal).then((res: ProjectHeadResult) => {
       if (ctrl.signal.aborted || activeKeyRef.current !== reqKey) return;
+      // 新一轮开始了：旧游标上的续页不再等，按新游标重来
+      stopMore();
       setLoading(false);
       show(res.entry);
       setStatus(res.status);
@@ -482,7 +544,7 @@ export function useProjectCatalog(projectKey: string | null | undefined, enabled
       moreCtrlRef.current?.abort();
       moreCtrlRef.current = null;
     };
-  }, [key, enabled, epoch]);
+  }, [key, enabled, epoch, stopMore]);
 
   const loadMore = useCallback((): void => {
     if (!key || !next || loadingMore) return;
@@ -496,9 +558,10 @@ export function useProjectCatalog(projectKey: string | null | undefined, enabled
       if (ctrl.signal.aborted || activeKeyRef.current !== reqKey) return;
       setLoadingMore(false);
       setMoreFailed(res.failed);
-      if (res.failed || !res.entry) return;
+      if (!res.entry) return;
       setRows(res.entry.rows);
       setNext(res.entry.next);
+      if (!res.failed) setStatus(entryStatus(res.entry));
     });
   }, [key, next, loadingMore]);
 
@@ -537,25 +600,26 @@ export function useProjectCatalog(projectKey: string | null | undefined, enabled
  * older=1、页面加载时它还在近期，索引里没有它：外壳会把它开着的签当成已删关掉，话题页页头丢号和标题，正文 T 号断链，/topics
  * 更早段少一条。所以先拿它上一份快照里的信息补成一行，再找服务端核实。 */
 
-/** 补进来、还没核实的行（key → 那一行） */
-const unverified = new Map<string, TopicCatalogRow>();
-let verifyRunning = false;
-
-/** 已缓存的专项更早成员跟着改：add 并进它所在的专项（原来没有才加一个数），gone 从缓存了它的专项拿掉（减一个数），
- *  swap 换成服务端的行（只换缓存里本来有的，不动数） */
-function patchProjectCaches(change: { add?: readonly TopicCatalogRow[]; gone?: ReadonlySet<string>; swap?: readonly TopicCatalogRow[] }): void {
+/** 已缓存的专项更早成员跟着改：add 并进它所在的专项（原来没有才加一个数）；gone 从缓存了它的专项拿掉（减一个数）；
+ *  claim 是核实过的服务端行：归属没变的原地换上，归属变了的从原专项拿掉、并进已缓存的新专项，并记进那个专项这一轮见过的 */
+function patchProjectCaches(change: { add?: readonly TopicCatalogRow[]; gone?: ReadonlySet<string>; claim?: readonly TopicCatalogRow[] }): void {
+  const claim: readonly TopicCatalogRow[] = change.claim ?? [];
   for (const [pk, entry] of projectCatalogCache) {
     const had = new Set<string>(entry.rows.map((r: TopicCatalogRow) => r.key));
-    const gone: string[] = change.gone ? [...change.gone].filter((k: string) => had.has(k)) : [];
-    const add: TopicCatalogRow[] = (change.add ?? []).filter((r: TopicCatalogRow) => r.project_key === pk && !had.has(r.key));
-    const swap: TopicCatalogRow[] = (change.swap ?? []).filter((r: TopicCatalogRow) => had.has(r.key));
-    if (gone.length + add.length + swap.length === 0) continue;
-    const kept: TopicCatalogRow[] = gone.length ? entry.rows.filter((r: TopicCatalogRow) => !change.gone?.has(r.key)) : entry.rows;
-    const delta: number = add.length - gone.length;
+    const out = new Set<string>([
+      ...[...(change.gone ?? [])].filter((k: string) => had.has(k)),
+      ...claim.filter((r: TopicCatalogRow) => had.has(r.key) && r.project_key !== pk).map((r: TopicCatalogRow) => r.key),
+    ]);
+    const ours: TopicCatalogRow[] = claim.filter((r: TopicCatalogRow) => r.project_key === pk);
+    const into: TopicCatalogRow[] = [...(change.add ?? []).filter((r: TopicCatalogRow) => r.project_key === pk && !had.has(r.key)), ...ours];
+    if (!out.size && !into.length) continue;
+    const added: number = into.filter((r: TopicCatalogRow) => !had.has(r.key)).length;
+    const kept: TopicCatalogRow[] = out.size ? entry.rows.filter((r: TopicCatalogRow) => !out.has(r.key)) : entry.rows;
     projectCatalogCache.set(pk, {
       ...entry,
-      rows: mergeCatalogRows(kept, [...add, ...swap]),
-      olderTotal: entry.olderTotal === null ? null : Math.max(0, entry.olderTotal + delta),
+      rows: mergeCatalogRows(kept, into),
+      olderTotal: entry.olderTotal === null ? null : Math.max(0, entry.olderTotal + added - out.size),
+      seen: entry.seen && ours.length ? new Set<string>([...entry.seen, ...ours.map((r: TopicCatalogRow) => r.key)]) : entry.seen,
     });
   }
 }
@@ -581,7 +645,10 @@ export function adoptDroppedTopics(prev: readonly SnapshotTopic[] | undefined, n
       chat: t.chat?.key ?? '',
     }));
   if (rows.length === 0) return;
-  for (const r of rows) unverified.set(r.key, r);
+  for (const r of rows) {
+    unverified.set(r.key, r);
+    verifyLater.delete(r.key);
+  }
   mergeCatalogTopicIndex(rows);
   const merged: TopicCatalogRow[] = mergeCatalogRows(cur.rows, rows);
   patchProjectCaches({ add: rows });
@@ -589,47 +656,71 @@ export function adoptDroppedTopics(prev: readonly SnapshotTopic[] | undefined, n
   void verifyDropped();
 }
 
-/** 核实补进来的行：先等在途的第一页（掉出去之前发的，不算数），再强制重拉一次，拿到服务端新的更早数，多数掉出去的话题也就在
- *  这一页里换成了服务端的行；不在这一页的按号单查，查到就换成服务端的行，查不到（真删了，或又回到近期）就从索引、T 号表和专项
- *  缓存里拿掉，外壳下一次清理就会关掉真删了的话题的签。第一页没拉成、没号、单查失败的先留着，等以后刷新索引。
- *  重拉第一页时这一批还算“在核实”，首页对齐不拿掉它们；核实完换成服务端的行记进这一轮见过的，翻完对齐时也不会被拿掉 */
-async function verifyDropped(): Promise<void> {
+/** 一条补进来的行核实完：found 是服务端的行（换上它、记进这一轮见过的，归属变了跟着挪专项），null 是服务端确认没有（拿掉） */
+function settleVerified(row: TopicCatalogRow, found: TopicCatalogRow | null): void {
+  unverified.delete(row.key);
+  verifyLater.delete(row.key);
+  const st: CatalogState = useCatalogStore.getState();
+  forgetNumberHits([row]);
+  if (found) {
+    if (roundSeen) roundSeen = new Set<string>([...roundSeen, found.key]);
+    mergeCatalogTopicIndex([found]);
+    patchProjectCaches({ claim: [found] });
+    const rows: TopicCatalogRow[] = mergeCatalogRows(st.rows, [found]);
+    useCatalogStore.setState({ rows, byKey: toByKey(rows), droppedSeq: st.droppedSeq + 1 });
+    return;
+  }
+  dropCatalogTopicIndex([row]);
+  patchProjectCaches({ gone: new Set<string>([row.key]) });
+  const rows: TopicCatalogRow[] = st.rows.filter((r: TopicCatalogRow) => r.key !== row.key);
+  useCatalogStore.setState({ rows, byKey: toByKey(rows), droppedSeq: st.droppedSeq + 1 });
+}
+
+/**
+ * 核实补进来的行：先等在途的第一页（掉出去之前发的，不算数），再强制重拉一次，拿到服务端新的更早数，多数掉出去的话题也就在
+ * 这一页里换成了服务端的行；不在这一页的按号单查，查到就换成服务端的行，服务端确认没有（真删了，或又回到近期）才从索引、
+ * T 号表和专项缓存里拿掉，外壳下一次清理就会关掉真删了的话题的签。每一行有结论前都留在 unverified 里，期间的首页、末页对齐
+ * 都不拿掉它；首页没刷新成、单查失败、服务端回降级空页或说不准的，记进 verifyLater 等下一次首页刷新再核（applyHead 里叫回来，
+ * headFresh 为真时不再自己拉首页），不在同一圈里反复查。没号的没法单查，交给之后的首页对齐
+ */
+async function verifyDropped(headFresh = false): Promise<void> {
   if (verifyRunning) return;
   verifyRunning = true;
   try {
-    while (unverified.size > 0) {
-      const batch: TopicCatalogRow[] = [...unverified.values()];
-      if (firstPageFlight) await firstPageFlight;
-      await ensureCatalogFirstPage('prefetch', true);
-      for (const row of batch) if (unverified.get(row.key) === row) unverified.delete(row.key);
-      if (useCatalogStore.getState().error) return;
-      const swapped: TopicCatalogRow[] = [];
-      const gone: TopicCatalogRow[] = [];
+    for (let fresh: boolean = headFresh; ; fresh = false) {
+      if (![...unverified.keys()].some((k: string) => !verifyLater.has(k))) return;
+      if (!fresh) {
+        const applied: number = headsApplied;
+        if (firstPageFlight) await firstPageFlight;
+        await ensureCatalogFirstPage('prefetch', true);
+        if (headsApplied === applied) {
+          for (const k of unverified.keys()) verifyLater.add(k);
+          return;
+        }
+      }
+      const batch: TopicCatalogRow[] = [...unverified.values()].filter((r: TopicCatalogRow) => !verifyLater.has(r.key));
       for (const row of batch) {
+        // 核实途中又补了一次（换成了新的一行）的跳过，下一圈核新的
+        if (unverified.get(row.key) !== row) continue;
         const now: TopicCatalogRow | undefined = useCatalogStore.getState().byKey.get(row.key);
         if (now && now !== row) {
-          swapped.push(now);
+          settleVerified(row, now);
           continue;
         }
-        if (row.number === null) continue;
+        if (row.number === null) {
+          unverified.delete(row.key);
+          continue;
+        }
         const page: TopicCatalogPage | null = await fetchCatalog({ number: row.number, older: true, limit: CATALOG_PAGE_DEFAULT, intent: 'prefetch' })
-          // 单查失败先留着这一行（和以前全量索引时一样），等以后刷新索引
+          // 单查失败（503、断网）：这一行留着，下面记进 verifyLater 等下次刷新
           .catch(() => null);
-        if (!page) continue;
-        const found: TopicCatalogRow | undefined = page.rows.find((r: TopicCatalogRow) => r.key === row.key);
-        if (found) swapped.push(found);
-        else gone.push(row);
+        if (unverified.get(row.key) !== row) continue;
+        const found: TopicCatalogRow | undefined = page?.ready ? page.rows.find((r: TopicCatalogRow) => r.key === row.key) : undefined;
+        // 只有服务端按号查了、确实回了全部（ready 且没有下一页）还没有它，才算确认没有；老服务端不认 number 回的普通第一页说不准
+        if (found) settleVerified(row, found);
+        else if (page?.ready && page.next === null) settleVerified(row, null);
+        else verifyLater.add(row.key);
       }
-      if (gone.length + swapped.length === 0) continue;
-      const st: CatalogState = useCatalogStore.getState();
-      const goneKeys = new Set<string>(gone.map((r: TopicCatalogRow) => r.key));
-      if (gone.length) dropCatalogTopicIndex(gone);
-      forgetNumberHits(gone);
-      if (swapped.length) mergeCatalogTopicIndex(swapped);
-      if (roundSeen && swapped.length) roundSeen = new Set<string>([...roundSeen, ...swapped.map((r: TopicCatalogRow) => r.key)]);
-      const rows: TopicCatalogRow[] = mergeCatalogRows(st.rows.filter((r: TopicCatalogRow) => !goneKeys.has(r.key)), swapped);
-      patchProjectCaches({ gone: goneKeys, swap: swapped });
-      useCatalogStore.setState({ rows, byKey: toByKey(rows), droppedSeq: st.droppedSeq + 1 });
     }
   } finally {
     verifyRunning = false;

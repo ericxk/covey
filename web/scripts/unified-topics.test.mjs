@@ -465,7 +465,8 @@ test('近期话题掉出快照（索引已拉齐、只有更早行）：先拿�
       } else if (!dropped) {
         data = { rows: [cat('o-1', 1, '更早一', 3_000), cat('o-2', 2, '更早二', 2_000)], next: 'c1', total: 3, catalog_total: 7, ready: true };
       } else {
-        data = { rows: [cat('r-11', 11, '服务端十一', 8_000, 'p1'), cat('o-1', 1, '更早一', 3_000)], next: 'c2', total: 5, catalog_total: 6, ready: true };
+        // 服务端数更早数时 T13 还没算进去（4 个），按号单查时已经查得到
+        data = { rows: [cat('r-11', 11, '服务端十一', 8_000, 'p1'), cat('o-1', 1, '更早一', 3_000)], next: 'c2', total: 4, catalog_total: 6, ready: true };
       }
       return { status: 200, statusText: 'OK', headers: {}, config, data };
     };
@@ -491,8 +492,8 @@ test('近期话题掉出快照（索引已拉齐、只有更早行）：先拿�
     assert.equal(countOlder(now.rows, snapKeys, now.olderTotal, now.complete), 6, '/topics 更早段多出这 3 个，不重复');
     assert.equal(now.complete, true);
 
-    // 核实：强制重拉第一页（T11 换成服务端的行，拿到新的更早数 5），T12、T13 按号单查。新首页和缓存对不上（缓存 6 行、服务端 5 个），
-    // 按它的游标重新分页，后台接着翻完 c2 再对齐
+    // 核实：强制重拉第一页（T11 换成服务端的行，拿到新的更早数 4），T12、T13 按号单查。新首页带下一页，按它的游标重新分页，
+    // 后台接着翻完 c2 再对齐；T12、T13 核实有结论前对齐不拿掉它们
     for (let i = 0; i < 120 && (useCatalogStore.getState().byKey.has('r-12') || !useCatalogStore.getState().complete); i += 1) {
       await new Promise((r) => setTimeout(r, 25));
     }
@@ -502,7 +503,7 @@ test('近期话题掉出快照（索引已拉齐、只有更早行）：先拿�
     assert.equal(done.byKey.has('r-12'), false, '真删了的（按号查不到）从索引里拿掉，外壳下次清理就关它的签');
     assert.equal(useTopicIndexStore.getState().byNumber.get(12), undefined, '真删了的 T12 不再转链');
     assert.equal(useTopicIndexStore.getState().byNumber.get(13), 'r-13');
-    assert.deepEqual([done.olderTotal, done.allTotal, done.complete], [5, 6, true], '更早数换成服务端的，重新翻完又拉齐');
+    assert.deepEqual([done.olderTotal, done.allTotal, done.complete], [4, 6, true], '更早数换成服务端的，重新翻完又拉齐');
     assert.deepEqual(done.rows.map((r) => r.key).sort(), ['o-1', 'o-2', 'o-3', 'r-11', 'r-13'], '按号核实过的 T13 翻完对齐时也留着');
     assert.equal(countOlder(done.rows, snapKeys, done.olderTotal, done.complete), 5);
     assert.deepEqual(asked.filter((p) => !p.before).map((p) => (p.number !== undefined ? `number=${p.number}` : `first older=${p.older}`)),
@@ -559,27 +560,39 @@ const resetStore = (useCatalogStore) => useCatalogStore.setState({
   warmupStatus: 'idle', loading: false, loadingMore: false, error: false, fetchedAt: 0, droppedSeq: 0,
 });
 
-test('一轮翻页怎么跟缓存对齐：完整首页照它替换；对不上就按新游标重新分页、旧行先留着，翻完再拿掉；对得上沿用拉齐；核实中的不拿掉', () => {
+test('一轮翻页怎么跟缓存对齐：完整首页照它替换；有下一页就按新游标重新分页、旧行先留着，翻完且行数够数才拿掉；核实中的不拿掉；翻完的轮不再并续页', () => {
   const a = crow('a', 1, 300);
   const b = crow('b', 2, 200);
   const c = crow('c', 3, 100);
   // 首页没有下一页：就是全部，移出、清空直接生效
-  const empty = catalogHead({ rows: [a, b, c], complete: true }, { rows: [], next: null, total: 0 });
-  assert.deepEqual([empty.rows, empty.complete, empty.removed.map((r) => r.key)], [[], true, ['a', 'b', 'c']]);
-  const keepVerifying = catalogHead({ rows: [a, b], complete: true }, { rows: [a], next: null, total: 1 }, new Set(['b']));
+  const empty = catalogHead({ rows: [a, b, c] }, { rows: [], next: null, total: 0 });
+  assert.deepEqual([empty.rows, empty.complete, empty.short, empty.removed.map((r) => r.key)], [[], true, false, ['a', 'b', 'c']]);
+  const keepVerifying = catalogHead({ rows: [a, b] }, { rows: [a], next: null, total: 1 }, new Set(['b']));
   assert.deepEqual(keepVerifying.rows.map((r) => r.key), ['a', 'b'], '还在核实的这次不拿掉');
   // 之前拉齐了只有 1 个，新首页带下一页、总数 301：按新游标重新分页，不沿用旧的“已拉完”
   const page1 = Array.from({ length: 200 }, (_, i) => crow(`n${i}`, 100 + i, 10_000 - i));
-  const grown = catalogHead({ rows: [a], complete: true }, { rows: page1, next: 'c1', total: 301 });
-  assert.deepEqual([grown.next, grown.complete, grown.rows.length, grown.removed.length], ['c1', false, 201, 0], '旧行先留着显示');
+  const grown = catalogHead({ rows: [a] }, { rows: page1, next: 'c1', total: 301 });
+  assert.deepEqual([grown.next, grown.complete, grown.rows.length, grown.removed.length, grown.total], ['c1', false, 201, 0, 301], '旧行先留着显示');
   const rest = Array.from({ length: 101 }, (_, i) => crow(`m${i}`, 400 + i, 5_000 - i));
-  const settled = catalogMore({ rows: grown.rows, seen: grown.seen }, { rows: rest, next: null });
+  const settled = catalogMore({ rows: grown.rows, seen: grown.seen, total: grown.total }, { rows: rest, next: null });
   assert.deepEqual([settled.complete, settled.rows.length, settled.removed.map((r) => r.key)], [true, 301, ['a']], '翻完这一轮，服务端没回过的旧行拿掉');
-  // 对得上：之前拉齐、首页的行都在缓存里、行数等于总数，就沿用拉齐，不再从头翻
-  const same = catalogHead({ rows: settled.rows, complete: true }, { rows: page1, next: 'c1', total: 301 });
-  assert.deepEqual([same.next, same.complete, same.seen], [null, true, null]);
-  // 没有在翻的一轮（seen 为 null）时续页只并不删
-  assert.deepEqual(catalogMore({ rows: [a], seen: null }, { rows: [b], next: null }).rows.map((r) => r.key), ['a', 'b']);
+  // 首页和总数都没变也照样重新翻：末页可能换了人（没有覆盖整个范围的版本号，不翻完认不出来）
+  const same = catalogHead({ rows: settled.rows }, { rows: page1, next: 'c1', total: 301 });
+  assert.deepEqual([same.next, same.complete, same.seen.size], ['c1', false, 200]);
+  const swapped = rest.slice(0, 100).concat(crow('m-new', 999, 4_000));
+  const again = catalogMore({ rows: same.rows, seen: same.seen, total: same.total }, { rows: swapped, next: null });
+  assert.deepEqual([again.complete, again.rows.some((r) => r.key === 'm-new'), again.removed.map((r) => r.key)], [true, true, ['m100']], '末页换的人进来、换走的拿掉');
+  // 翻完了行数比首页说的少（首页说 100、只回了 2 条）：不算拉齐，旧行一条不拿
+  const lying = catalogHead({ rows: [a, b, c] }, { rows: [a], next: 'x1', total: 100 });
+  const shortRound = catalogMore({ rows: lying.rows, seen: lying.seen, total: lying.total }, { rows: [b], next: null });
+  assert.deepEqual([shortRound.complete, shortRound.short, shortRound.removed.length, shortRound.rows.length], [false, true, 0, 3]);
+  const shortHead = catalogHead({ rows: [a, b] }, { rows: [a], next: null, total: 2 });
+  assert.deepEqual([shortHead.complete, shortHead.short, shortHead.rows.length], [false, true, 2], '单页也核对总数');
+  // 多出来的（翻页途中有话题掉进更早）不算对不上
+  const extra = catalogMore({ rows: [a], seen: new Set(['a']), total: 1 }, { rows: [b], next: null });
+  assert.deepEqual([extra.complete, extra.short], [true, false]);
+  // 这一轮已经翻完（seen 为 null）时迟到的续页不并
+  assert.equal(catalogMore({ rows: [a], seen: null, total: 1 }, { rows: [b], next: null }), null);
 });
 
 test('首次同步回填：空表 → 1 条 → 301 条，看板刷新首页按新游标重新分页并在后台拉齐；旧一轮的续页迟到时丢掉', async () => {
@@ -727,7 +740,7 @@ test('专项更早成员：甲乙甲切回后移出的成员不再滞留；首�
     // 有过一份的专项，刷新失败时照旧用上次的
     plan.jia = '503';
     const stale = await fetchProjectHead('jia');
-    assert.deepEqual([stale.status, stale.entry.olderTotal], ['ready', 0]);
+    assert.deepEqual([stale.status, stale.entry.olderTotal], ['stale', 0], '刷新没成功：照旧显示上次的，状态报 stale 给重试');
 
     // 先拿到 200 条、总数 223，续页 501：游标和总数都留着，不吞掉余下 23 个
     const big = await fetchProjectHead('big');
@@ -742,6 +755,292 @@ test('专项更早成员：甲乙甲切回后移出的成员不再滞留；首�
     assert.deepEqual([healed.failed, healed.entry.rows.length, healed.entry.next], [false, 223, null]);
     assert.deepEqual(asked.filter((a) => a.startsWith('big')), ['big', 'big@c200', 'big@c200']);
   } finally {
+    hooks.deregister();
+    delete globalThis.__TEST_AXIOS_BACKEND__;
+    clearCatalogTopicIndex();
+  }
+});
+
+/** 拦下来手动放行的请求：held.get(名字)(data) 让它带着 data 回来 */
+function holdable() {
+  const held = new Map();
+  const hold = (name, config) => new Promise((resolve) => held.set(name, (data) => resolve(ok(config, data))));
+  return { held, hold };
+}
+const fail = (config, status) => ({ status, statusText: String(status), headers: {}, config, data: null });
+
+test('掉出近期的话题核实中：末页先到也不拿掉它，目录和 T 号链接一直在；单查 503、降级空页时留着，下次刷新再核、不在同一圈里反复查；服务端确认没有才拿掉', async () => {
+  const hooks = mockAxios('mock:axios-verify-flight');
+  const { adoptDroppedTopics, ensureCatalogFirstPage, useCatalogStore } = await import('../client/src/hooks/use-catalog.ts');
+  const { held, hold } = holdable();
+  const snap = (key, number) => ({ key, number, title: `近期${number}`, kind: 'topic', project_key: null, updated_at: 9_000 - number });
+  const served = (n) => crow(`r-${n}`, n, 450 - n, { title: `服务端${n}` });
+  const o1 = crow('o1', 1, 500);
+  const o2 = crow('o2', 2, 400);
+  let stage = 'base';
+  let lookup = 'hold';
+  let serverRows = [];
+  const asked = [];
+  globalThis.__TEST_AXIOS_BACKEND__ = async (config) => {
+    const p = { ...config.params };
+    const name = p.number !== undefined ? `n${p.number}` : p.before ? `@${p.before}` : 'head';
+    asked.push(name);
+    if (p.number !== undefined) {
+      if (lookup === 'hold') return hold(name, config);
+      if (lookup === '503') return fail(config, 503);
+      if (lookup === '501') return fail(config, 501);
+      if (lookup === 'found') return ok(config, { rows: [served(Number(p.number))], next: null, total: 1, ready: true });
+      return ok(config, { rows: [], next: null, total: 0, ready: true });
+    }
+    if (stage === 'base') return ok(config, { rows: [o1], next: null, total: 1, catalog_total: 5, ready: true });
+    if (stage === 'paged') return p.before === 'c1' ? hold('c1', config) : ok(config, { rows: [o1], next: 'c1', total: 2, catalog_total: 6, ready: true });
+    return ok(config, { rows: serverRows, next: null, total: serverRows.length, catalog_total: 9, ready: true });
+  };
+  const linked = (n) => useTopicIndexStore.getState().byNumber.get(n);
+  const drop = (n) => {
+    const prev = [snap(`r-${n}`, n)];
+    syncTopicIndex(prev);
+    adoptDroppedTopics(prev, []);
+    syncTopicIndex([]);
+  };
+  const count = (name) => asked.filter((a) => a === name).length;
+  try {
+    clearCatalogTopicIndex();
+    resetStore(useCatalogStore);
+    await ensureCatalogFirstPage('user', true);
+    assert.equal(useCatalogStore.getState().complete, true);
+
+    // T3 掉出近期：核实时首页带下一页（后台续翻 c1），T3 按号单查。末页先回来、单查还在路上
+    stage = 'paged';
+    drop(3);
+    await until(() => held.has('c1') && held.has('n3'));
+    assert.equal(linked(3), 'r-3');
+    held.get('c1')({ rows: [o2], next: null, total: null, ready: true });
+    await until(() => useCatalogStore.getState().complete);
+    const mid = useCatalogStore.getState();
+    assert.deepEqual([mid.complete, mid.byKey.has('r-3'), linked(3)], [true, true, 'r-3'], '末页先到：T3 还在核实，目录和 T 号链接都在');
+    held.get('n3')({ rows: [served(3)], next: null, total: 1, ready: true });
+    await until(() => useCatalogStore.getState().byKey.get('r-3')?.title === '服务端3');
+    assert.equal(linked(3), 'r-3', '核实到了换成服务端的行');
+
+    // T4 掉出近期，单查 503：留着，不在同一圈里反复查；下一次首页刷新再核
+    stage = 'full';
+    serverRows = [o1, o2, served(3)];
+    lookup = '503';
+    drop(4);
+    await until(() => count('n4') > 0);
+    await new Promise((r) => setTimeout(r, 120));
+    assert.deepEqual([useCatalogStore.getState().byKey.has('r-4'), linked(4), count('n4')], [true, 'r-4', 1], '单查 503：留着，只查了一次');
+    lookup = 'found';
+    serverRows = [o1, o2, served(3), served(4)];
+    await ensureCatalogFirstPage('user', true);
+    await until(() => useCatalogStore.getState().byKey.get('r-4')?.title === '服务端4');
+    assert.equal(count('n4'), 1, '首页刷新时已带回 T4，换上服务端的行，不用再单查');
+
+    // T5 掉出近期，单查回降级空页（501）：不当成删了；下次刷新时服务端确认没有才拿掉
+    lookup = '501';
+    drop(5);
+    await until(() => count('n5') > 0);
+    await new Promise((r) => setTimeout(r, 120));
+    assert.deepEqual([useCatalogStore.getState().byKey.has('r-5'), linked(5), count('n5')], [true, 'r-5', 1], '降级空页说不准，留着');
+    lookup = 'gone';
+    await ensureCatalogFirstPage('user', true);
+    await until(() => !useCatalogStore.getState().byKey.has('r-5'));
+    assert.deepEqual([linked(5), count('n5')], [undefined, 2], '下次刷新再核，服务端确认没有才拿掉');
+    assert.equal(useCatalogStore.getState().byKey.has('r-4'), true);
+  } finally {
+    hooks.deregister();
+    delete globalThis.__TEST_AXIOS_BACKEND__;
+    clearCatalogTopicIndex();
+  }
+});
+
+test('专项按轮次写缓存：新首页先回空、旧续页迟到不写回；中止后才回来的续页、迟到的旧首页都丢；请求途中补进来的不被首页盖掉，核实改归乙的从甲挪到乙', async () => {
+  const hooks = mockAxios('mock:axios-project-rounds');
+  const { adoptDroppedTopics, ensureCatalogFirstPage, fetchProjectHead, fetchProjectMore, useCatalogStore } = await import('../client/src/hooks/use-catalog.ts');
+  const { briefOlderSearch } = await import('../client/src/cv/briefOne.ts');
+  const { held, hold } = holdable();
+  let plan = {};
+  globalThis.__TEST_AXIOS_BACKEND__ = async (config) => {
+    const p = { ...config.params };
+    const name = p.number !== undefined ? `n${p.number}` : `${p.project ?? 'all'}${p.before ? `@${p.before}` : ''}`;
+    const how = plan[name] ?? plan[p.project ?? 'all'];
+    if (how === 'hold') return hold(name, config);
+    if (how === '503') return fail(config, 503);
+    return ok(config, how);
+  };
+  const keys = (e) => e.rows.map((r) => r.key);
+  const cached = async (project) => {
+    plan[project] = '503';
+    return (await fetchProjectHead(project)).entry;
+  };
+  try {
+    clearCatalogTopicIndex();
+    resetStore(useCatalogStore);
+    // 新首页先回来说空了，旧游标上的续页才回来：不再把成员写回去；之后刷新 503 也还是空的
+    plan = { ra: { rows: [crow('a1', 1, 500, { project_key: 'ra' })], next: 'c1', total: 2, catalog_total: 9, ready: true } };
+    await fetchProjectHead('ra');
+    plan = { 'ra@c1': 'hold', ra: 'hold' };
+    const late = fetchProjectMore('ra', 'c1');
+    const fresh = fetchProjectHead('ra');
+    await until(() => held.has('ra@c1') && held.has('ra'));
+    held.get('ra')({ rows: [], next: null, total: 0, catalog_total: 8, ready: true });
+    const head = await fresh;
+    held.get('ra@c1')({ rows: [crow('a2', 2, 400, { project_key: 'ra' })], next: null, total: null, ready: true });
+    const stale = await late;
+    assert.deepEqual([keys(head.entry), stale.failed, keys(stale.entry)], [[], false, []], '旧续页不写回');
+    plan.ra = '503';
+    const after503 = await fetchProjectHead('ra');
+    assert.deepEqual([after503.status, keys(after503.entry), after503.entry.olderTotal], ['stale', [], 0], '有缓存时 503：报 stale，缓存还是确认过的空');
+
+    // 续页发出后中止、网络照样回来；先发的首页比后发的晚到：都不写缓存
+    const b1 = crow('b1', 1, 500, { project_key: 'rb' });
+    plan = { rb: { rows: [b1], next: 'c1', total: 2, catalog_total: 9, ready: true } };
+    await fetchProjectHead('rb');
+    plan = { 'rb@c1': 'hold', rb: 'hold' };
+    const ctrl = new AbortController();
+    const aborted = fetchProjectMore('rb', 'c1', ctrl.signal);
+    const slowHead = fetchProjectHead('rb');
+    await until(() => held.has('rb@c1') && held.has('rb'));
+    ctrl.abort();
+    const releaseSlow = held.get('rb');
+    plan = { rb: { rows: [b1], next: 'c9', total: 2, catalog_total: 9, ready: true } };
+    const quick = await fetchProjectHead('rb');
+    releaseSlow({ rows: [crow('ghost', 7, 450, { project_key: 'rb' })], next: null, total: 1, ready: true });
+    const slow = await slowHead;
+    held.get('rb@c1')({ rows: [crow('b2', 2, 400, { project_key: 'rb' })], next: null, total: null, ready: true });
+    const lateMore = await aborted;
+    assert.deepEqual([quick.entry.next, keys(slow.entry), slow.entry.next, keys(lateMore.entry), lateMore.entry.next], ['c9', ['b1'], 'c9', ['b1'], 'c9']);
+
+    // 全局已拉齐（空）。甲（rc）、乙（rd）都缓存了空列表；甲的首页在路上时 T9、T8 掉出近期补进甲，首页回来按到达时的缓存对齐、不盖掉它们
+    plan = { all: { rows: [], next: null, total: 0, catalog_total: 5, ready: true }, rc: { rows: [], next: null, total: 0, catalog_total: 5, ready: true }, rd: { rows: [], next: null, total: 0, catalog_total: 5, ready: true } };
+    await ensureCatalogFirstPage('user', true);
+    await fetchProjectHead('rc');
+    await fetchProjectHead('rd');
+    plan.rc = 'hold';
+    plan.n9 = 'hold';
+    plan.n8 = 'hold';
+    const inflight = fetchProjectHead('rc');
+    await until(() => held.has('rc'));
+    const prev = [
+      { key: 'r-9', number: 9, title: '近期九', kind: 'topic', project_key: 'rc', updated_at: 800 },
+      { key: 'r-8', number: 8, title: '近期八', kind: 'topic', project_key: 'rc', updated_at: 700 },
+    ];
+    syncTopicIndex(prev);
+    adoptDroppedTopics(prev, []);
+    syncTopicIndex([]);
+    await until(() => held.has('n9'));
+    held.get('rc')({ rows: [], next: null, total: 0, catalog_total: 5, ready: true });
+    const arrived = await inflight;
+    assert.deepEqual(keys(arrived.entry).sort(), ['r-8', 'r-9'], '首页按到达时的缓存对齐，还在核实的不拿掉');
+    held.get('n9')({ rows: [crow('r-9', 9, 800, { project_key: 'rc', title: '服务端九' })], next: null, total: 1, ready: true });
+    await until(() => held.has('n8'));
+    held.get('n8')({ rows: [crow('r-8', 8, 700, { project_key: 'rd', title: '服务端八' })], next: null, total: 1, ready: true });
+    await until(() => useCatalogStore.getState().byKey.get('r-8')?.project_key === 'rd');
+    const jia = await cached('rc');
+    const yi = await cached('rd');
+    const shown = (e) => computeProjectTopicCounts([], e.rows, e.olderTotal, Boolean(e.next)).olderTotal;
+    assert.deepEqual([keys(jia), shown(jia), keys(yi), shown(yi)], [['r-9'], 1, ['r-8'], 1], 'T8 核实改归乙：从甲挪到乙，两边显示的更早数跟着变');
+    assert.equal(useCatalogStore.getState().byKey.get('r-9').title, '服务端九', '全局和专项都有 T9');
+    const search = (q, entry, projectKey) => briefOlderSearch({
+      query: q, loaded: entry.rows, byNumber: { rows: [], settled: false }, projectKey, recent: [], hasMore: false, status: 'ready', moreFailed: false,
+    }).rows.map((r) => r.key);
+    assert.deepEqual([search('T8', jia, 'rc'), search('T9', jia, 'rc'), search('T8', yi, 'rd')], [[], ['r-9'], ['r-8']]);
+
+    // 页面接线：新首页到了就停掉旧游标上的续页
+    assert.match(read('hooks/use-catalog.ts'), /if \(ctrl\.signal\.aborted \|\| activeKeyRef\.current !== reqKey\) return;\s*\/\/ 新一轮开始了：旧游标上的续页不再等，按新游标重来\s*stopMore\(\);/u);
+  } finally {
+    hooks.deregister();
+    delete globalThis.__TEST_AXIOS_BACKEND__;
+    clearCatalogTopicIndex();
+  }
+});
+
+test('首页和总数都没变、末页换了人：全局后台按新游标重翻，新成员进来、旧的拿掉；专项留着继续搜索入口，翻完能搜到新成员', async () => {
+  const hooks = mockAxios('mock:axios-tail-swap');
+  const { ensureCatalogFirstPage, fetchProjectHead, fetchProjectMore, loadMoreCatalog, useCatalogStore } = await import('../client/src/hooks/use-catalog.ts');
+  const { briefOlderSearch } = await import('../client/src/cv/briefOne.ts');
+  const head = Array.from({ length: 200 }, (_, i) => crow(`h${i}`, i + 1, 9_000 - i, { project_key: 'tail' }));
+  const oldLast = crow('h200', 201, 100, { project_key: 'tail' });
+  const newLast = crow('h-new', 202, 100, { project_key: 'tail' });
+  let last = oldLast;
+  globalThis.__TEST_AXIOS_BACKEND__ = async (config) => {
+    const p = { ...config.params };
+    if (p.before) return ok(config, { rows: [last], next: null, total: null, ready: true });
+    return ok(config, { rows: head, next: 'c200', total: 201, catalog_total: 300, ready: true });
+  };
+  const find = (entry, q) => briefOlderSearch({
+    query: q, loaded: entry.rows, byNumber: { rows: [], settled: false }, projectKey: 'tail', recent: [], hasMore: Boolean(entry.next), status: 'ready', moreFailed: false,
+  });
+  try {
+    clearCatalogTopicIndex();
+    resetStore(useCatalogStore);
+    await ensureCatalogFirstPage('user', true);
+    await loadMoreCatalog(200, 'user');
+    assert.deepEqual([useCatalogStore.getState().complete, useCatalogStore.getState().rows.length], [true, 201]);
+    last = newLast;
+    await ensureCatalogFirstPage('user', true);
+    assert.equal(useCatalogStore.getState().complete, false, '首页有下一页就重新翻，不沿用旧的拉齐');
+    await until(() => useCatalogStore.getState().complete);
+    const st = useCatalogStore.getState();
+    assert.deepEqual([st.byKey.has('h-new'), st.byKey.has('h200'), st.rows.length], [true, false, 201]);
+    assert.deepEqual([useTopicIndexStore.getState().byNumber.get(202), useTopicIndexStore.getState().byNumber.get(201)], ['h-new', undefined]);
+
+    last = oldLast;
+    const first = await fetchProjectHead('tail');
+    const full = await fetchProjectMore('tail', first.entry.next);
+    assert.deepEqual([full.entry.next, full.entry.rows.length], [null, 201]);
+    last = newLast;
+    const again = await fetchProjectHead('tail');
+    assert.equal(again.entry.next, 'c200', '专项留着继续搜索的游标');
+    const before = find(again.entry, 'T202');
+    assert.deepEqual([before.rows, before.done], [[], false], '还没翻到末页：不说没有 T202');
+    const done = await fetchProjectMore('tail', 'c200');
+    const after = find(done.entry, 'T202');
+    assert.deepEqual([after.rows.map((r) => r.key), after.done, find(done.entry, 'T201').rows], [['h-new'], true, []]);
+  } finally {
+    hooks.deregister();
+    delete globalThis.__TEST_AXIOS_BACKEND__;
+    clearCatalogTopicIndex();
+  }
+});
+
+test('翻完了回来的行比首页说的总数少：不标拉齐、旧行一条不拿，后台最多再重翻两轮就停下记 error，手动重试能恢复', async () => {
+  const hooks = mockAxios('mock:axios-short');
+  const { ensureCatalogFirstPage, retryCatalog, startCatalogWarmup, useCatalogStore } = await import('../client/src/hooks/use-catalog.ts');
+  let mode = 'ok';
+  let calls = 0;
+  globalThis.__TEST_AXIOS_BACKEND__ = async (config) => {
+    const p = { ...config.params };
+    calls += 1;
+    if (mode === 'ok') return ok(config, { rows: [crow('z1', 1, 100)], next: null, total: 1, catalog_total: 3, ready: true });
+    if (p.before) return ok(config, { rows: [crow('z2', 2, 50)], next: null, total: null, ready: true });
+    return ok(config, { rows: [crow('z1', 1, 100)], next: 'c1', total: 100, catalog_total: 120, ready: true });
+  };
+  const realTimeout = globalThis.setTimeout;
+  try {
+    clearCatalogTopicIndex();
+    resetStore(useCatalogStore);
+    await ensureCatalogFirstPage('user', true);
+    assert.equal(useCatalogStore.getState().complete, true);
+    resetStore(useCatalogStore);
+    mode = 'short';
+    calls = 0;
+    // 退避和让步的等待都压成 0，看它会不会停
+    globalThis.setTimeout = (fn, _ms, ...args) => realTimeout(fn, 0, ...args);
+    startCatalogWarmup();
+    for (let i = 0; i < 400 && !['abandoned', 'complete'].includes(useCatalogStore.getState().warmupStatus); i += 1) {
+      await new Promise((r) => realTimeout(r, 5));
+    }
+    globalThis.setTimeout = realTimeout;
+    const st = useCatalogStore.getState();
+    assert.deepEqual([st.warmupStatus, st.complete, st.error, st.rows.map((r) => r.key)], ['abandoned', false, true, ['z1', 'z2']]);
+    assert.equal(calls, 6, '首页加续页，一共翻三轮就停');
+    mode = 'ok';
+    await retryCatalog('user');
+    assert.deepEqual([useCatalogStore.getState().complete, useCatalogStore.getState().error], [true, false]);
+  } finally {
+    globalThis.setTimeout = realTimeout;
     hooks.deregister();
     delete globalThis.__TEST_AXIOS_BACKEND__;
     clearCatalogTopicIndex();

@@ -190,6 +190,23 @@ test('搜索页话题：同名专项下 79、80、81 个只中专项名的新话
   }
 });
 
+test('搜索分组带群聊键：话题级命中和只有正文命中的分组都写 chat（私聊是空串），⌘K 限定管家不用等近期快照', async () => {
+  const { pg, ex } = await db();
+  try {
+    const topic = (key, number, title, data) => pg.query(
+      `insert into topics(key, number, title, data, updated_at) values ($1, $2, $3, $4::jsonb, $5)`, [key, number, title, JSON.stringify(data), NOW]);
+    await topic('g1', 501, '对账群话题', { chat: { key: 'oc_team', name: '对账群' } });
+    await topic('d1', 502, '对账私聊', {});
+    await topic('g2', 503, '周会', { chat: { key: 'oc_week', name: '周会群' } });
+    await pg.query(`insert into turns(key, topic_key, seq, role, body, data) values ('g2-1', 'g2', 1, 'agent', '会上提到对账口径', '{}'::jsonb)`);
+    const found = await new SearchReads(ex).search('对账');
+    const chats = Object.fromEntries(found.groups.map((g) => [g.topic_key, g.chat]));
+    assert.deepEqual(chats, { g1: 'oc_team', d1: '', g2: 'oc_week' });
+  } finally {
+    await pg.close();
+  }
+});
+
 test('表在但还没有行（Covey 还没推过）：搜索照旧读历史话题目录', async () => {
   const { pg, ex } = await db();
   try {

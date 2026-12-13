@@ -49,6 +49,8 @@ const TURN_FIELDS = sql.raw(`cross join lateral (select r.ended_at, r.started_at
           from jsonb_to_record(coalesce(jsonb_path_query_first(u.data, 'strict $ ? (@.type() == "object")'), '{}'::jsonb))
             as r(ended_at jsonb, started_at jsonb, merged text) offset 0) d`);
 const KIND = sql.raw(`coalesce(nullif(t.data->>'kind', ''), 'topic')`);
+/** 话题的群聊键，私聊是空串（快照里 chat.key 那一项） */
+const CHAT = sql.raw(`coalesce(t.data->'chat'->>'key', '')`);
 /** 一个话题最多看几个（话题级的候选）；命中处前面留几个字、一共截几个字 */
 const TOPIC_ROWS = 80;
 const SNIP_BEFORE = 40;
@@ -67,6 +69,7 @@ interface TurnRow {
   at: number;
   n: number;
   last: number;
+  chat: string | null;
 }
 interface TopicRow {
   topic_key: string;
@@ -79,6 +82,7 @@ interface TopicRow {
   lgist: string;
   lproject: string;
   lchat: string;
+  chat: string | null;
 }
 interface ProjectRow {
   key: string;
@@ -209,7 +213,7 @@ export class SearchReads {
         select m.key, m.topic_key, m.at, row_number() over (partition by m.topic_key order by m.at desc, m.seq desc) as rk
         from m join g on g.topic_key = m.topic_key
       )
-      select r.topic_key, t.number, t.title, ${KIND} as kind, t.project_key, u.seq, u.role, u.data->>'by' as by, r.at, g.n, g.last,
+      select r.topic_key, t.number, t.title, ${KIND} as kind, t.project_key, ${CHAT} as chat, u.seq, u.role, u.data->>'by' as by, r.at, g.n, g.last,
         substring(${BODY} from greatest(coalesce(least(${firstAt}), 1) - ${SNIP_BEFORE}, 1) for ${SNIP_CHARS}) as snippet
       from r join g on g.topic_key = r.topic_key join turns u on u.key = r.key join topics t on t.key = r.topic_key
       where r.rk <= ${SEARCH_TURNS_SHOWN}
@@ -235,7 +239,7 @@ export class SearchReads {
     const exact: SQL = numbers.length
       ? sql`coalesce(t.number in (${sql.join(numbers.map((n: number) => sql`${n}`), sql`, `)}), false) desc, `
       : sql``;
-    const res = await this.db.execute(sql`select t.key as topic_key, t.number, t.title, ${KIND} as kind, t.project_key, t.updated_at as at,
+    const res = await this.db.execute(sql`select t.key as topic_key, t.number, t.title, ${KIND} as kind, t.project_key, ${CHAT} as chat, t.updated_at as at,
         y.ltitle, y.lgist, y.lproject, y.lchat
       from topics t left join projects p on p.key = t.project_key
       cross join lateral (select lower(t.title) as ltitle,
@@ -297,13 +301,13 @@ export class SearchReads {
       if (terms.some((t: SearchTerm) => !t.code && r.lproject.includes(t.text))) fields.push('project');
       groups.set(r.topic_key, {
         topic_key: r.topic_key, number: r.number, title: r.title, kind: kindOf(r.kind), project_key: r.project_key || null,
-        fields, count: 0, hits: [], at: num(r.at),
+        fields, count: 0, hits: [], at: num(r.at), chat: str(r.chat),
       });
     }
     for (const r of turnRows) {
       const g: SearchGroup = groups.get(r.topic_key) ?? {
         topic_key: r.topic_key, number: r.number, title: r.title, kind: kindOf(r.kind), project_key: r.project_key || null,
-        fields: [], count: 0, hits: [], at: 0,
+        fields: [], count: 0, hits: [], at: 0, chat: str(r.chat),
       };
       g.count = num(r.n);
       g.at = Math.max(g.at, num(r.last));

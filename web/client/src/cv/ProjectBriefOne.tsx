@@ -31,6 +31,7 @@ import type {
 } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useCatalogNumber, useMemoryIndex, useProjectFull, useSnapshotLive } from '@client/src/hooks/use-workbench';
+import { usePaneActive } from '@client/src/lib/keepAlive';
 import type { ProjectCatalogStatus } from '@client/src/data/catalogData';
 import { rememberTopicHint } from './archiveFetchState';
 import { getDraft, setDraft } from '@client/src/lib/conv-store';
@@ -425,15 +426,18 @@ export const ProjectBriefOne: React.FC<{
       }),
     [topics, qKeys, now, live, topicFilter, topicQuery, topicsOpen, topicPageLimit],
   );
-  // 搜更早成员：已加载的页 + 只输一个号时按专项和号直查（停手 250 毫秒再问，换专项时组件按专项键重建、旧查询随之中止）
+  // 搜更早成员：已加载的页 + 只输一个号时按专项和号直查（停手 250 毫秒再问，换专项时组件按专项键重建、旧查询随之中止）。
+  // 桌面切走时这一页还挂在保活池里：藏着就撤掉没到点的计时、不直查（在途的随之中止），输入框里的字留着，露出来再查
+  const paneActive: boolean = usePaneActive();
   const [askedQuery, setAskedQuery] = useState<string>('');
   useEffect(() => {
+    if (!paneActive) return undefined;
     const id: number = window.setTimeout(() => setAskedQuery(topicQuery), 250);
     return () => window.clearTimeout(id);
-  }, [topicQuery]);
+  }, [topicQuery, paneActive]);
   const lookupNumber: number | null = useMemo(
-    () => (askedQuery === topicQuery ? briefLookupNumber(askedQuery, topics, olderTopics) : null),
-    [askedQuery, topicQuery, topics, olderTopics],
+    () => (paneActive && askedQuery === topicQuery ? briefLookupNumber(askedQuery, topics, olderTopics) : null),
+    [paneActive, askedQuery, topicQuery, topics, olderTopics],
   );
   const byNumber = useCatalogNumber(lookupNumber, p.key);
   const olderFound: BriefOlderSearch = useMemo(
@@ -911,7 +915,7 @@ export const ProjectBriefOne: React.FC<{
                   ) : null}
                 </div>
               ) : null}
-              {!topicQuery.trim() && olderTotal === 0 && olderNote ? (
+              {!topicQuery.trim() && olderNote && olderStatus !== 'ready' ? (
                 <div className="bo-older-note" data-testid="brief-older-status">
                   <span>{olderNote.text}</span>
                   {olderNote.retry && onRetryOlder ? (

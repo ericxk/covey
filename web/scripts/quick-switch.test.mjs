@@ -157,8 +157,8 @@ test('作用域与 @负责人 语法：限定管家或指定专项时同步过�
   const server = {
     terms: ['发布'],
     groups: [
-      { topic_key: 'x1', number: 88, title: '管家正文命中', kind: 'topic', project_key: null, fields: [], count: 1, hits: [{ seq: 2, role: 'agent', by: null, snippet: '管家发布', at: 1 }], at: 1 },
-      { topic_key: 'g_chat', number: 89, title: '群聊正文命中', kind: 'topic', project_key: null, fields: [], count: 1, hits: [{ seq: 3, role: 'agent', by: null, snippet: '群聊发布', at: 1 }], at: 1 },
+      { topic_key: 'x1', number: 88, title: '管家正文命中', kind: 'topic', project_key: null, fields: [], count: 1, hits: [{ seq: 2, role: 'agent', by: null, snippet: '管家发布', at: 1 }], at: 1, chat: '' },
+      { topic_key: 'g_chat', number: 89, title: '群聊正文命中', kind: 'topic', project_key: null, fields: [], count: 1, hits: [{ seq: 3, role: 'agent', by: null, snippet: '群聊发布', at: 1 }], at: 1, chat: 'c_1' },
       { topic_key: 'lead', number: null, title: '负责人', kind: 'lead', project_key: 'p1', fields: [], count: 1, hits: [{ seq: 9, role: 'agent', by: null, snippet: '专项发布', at: 2 }], at: 2 },
     ],
     projects: [],
@@ -217,6 +217,47 @@ test('限定管家：服务端补来的更早群聊话题不混进来，旧响�
   assert.equal(subs['t:g7'], '群聊');
   assert.equal(subs['t:mine'], '管家');
   assert.equal(subs['t:inp'], '产品打磨 Covey');
+});
+
+test('归属按 key 逐项合并再过滤：服务端已归进专项的旧私聊只出现在专项里；只带专项键的也认；同名专项不靠名字猜；正文结果的群聊归属对齐', () => {
+  const row = (key, number, title, extra = {}) => ({ key, number, title, project_key: null, essence: '', at: 900 * 86400, chat: '', ...extra });
+  const hit = (key, number, title, extra = {}) => ({ key, number, title, project: '', essence: '', at: 900 * 86400, ...extra });
+  const ids = (res) => (res.find((x) => x.key === 'topics')?.items ?? []).map((i) => i.id);
+  const ask = (q, scope, archived, catalog = [], projects = PROJECTS) =>
+    quickSections({ ...base, projects, q, scope, server: { terms: [], groups: [], projects: [], archived, more: false }, catalog });
+
+  // 本地预热的索引还记着 K 是私聊，服务端这次说它已归进 p1：只在 p1 里，不同时出现在管家下
+  const local = [row('k_moved', 31, '账单旧私聊')];
+  const fresh = [hit('k_moved', 31, '账单旧私聊', { project: '产品打磨 Covey', chat: '', project_key: 'p1' })];
+  assert.deepEqual(ids(ask('账单', 'butler', fresh, local)), [], '管家下不再列');
+  assert.deepEqual(ids(ask('账单', 'p1', fresh, local)), ['t:k_moved'], '专项里列一次');
+  const subs = Object.fromEntries(ask('账单', 'all', fresh, local).find((x) => x.key === 'topics').items.map((i) => [i.id, i.sub]));
+  assert.equal(subs['t:k_moved'], '产品打磨 Covey', '第二行写合并后的专项名');
+
+  // 只带了 project_key 没带 chat：已知的专项键照样用
+  const halfKnown = [hit('k_half', 32, '账单半新', { project: '产品打磨 Covey', project_key: 'p1' })];
+  assert.deepEqual(ids(ask('账单半新', 'p1', halfKnown)), ['t:k_half']);
+  assert.deepEqual(ids(ask('账单半新', 'butler', halfKnown)), [], '群聊不知道，不算管家私聊');
+
+  // 两个同名专项：旧响应没带归属、本地也没有时，不按名字猜它属于哪一个
+  const twins = [...PROJECTS, { key: 'p2', title: '产品打磨 Covey', goal: '', status: '在做', updated_at: 40, counts: { topics: 1, waiting: 0, running: 0 } }];
+  const legacy = [hit('k_old', 33, '账单老话题', { project: '产品打磨 Covey' })];
+  assert.deepEqual(ids(ask('账单老话题', 'p1', legacy, [], twins)), []);
+  assert.deepEqual(ids(ask('账单老话题', 'p2', legacy, [], twins)), []);
+  assert.deepEqual(ids(ask('账单老话题', 'p1', legacy)), ['t:k_old'], '名字不重时照旧按名字认');
+
+  // 正文结果：服务端带了群聊键就用；旧响应没带时近期快照里有、是私聊才算管家，快照还没到的新话题不算
+  const group = (topic_key, number, extra = {}) => ({
+    topic_key, number, title: `正文${number}`, kind: 'topic', project_key: null, fields: [], count: 1,
+    hits: [{ seq: 1, role: 'agent', by: null, snippet: '提到账单', at: 1 }], at: 1, ...extra,
+  });
+  const turns = (groups, topics = TOPICS) => (quickSections({ ...base, topics, q: '账单', scope: 'butler', server: { terms: [], groups, projects: [], archived: [], more: false } })
+    .find((x) => x.key === 'turns')?.items ?? []).map((i) => i.id);
+  assert.deepEqual(turns([group('n_chat', 41, { chat: 'oc_new' }), group('n_dm', 42, { chat: '' })]), ['g:n_dm']);
+  assert.deepEqual(turns([group('n_unknown', 43)]), [], '快照还没到、旧响应没带群聊键：不算管家私聊');
+  assert.deepEqual(turns([group('a', 514)]), ['g:a'], '快照里有、是私聊');
+  const chatSnap = [...TOPICS, topic('g_new', 44, '群里新话题', { chat: { key: 'oc_new', space: 'team', name: '新群' } })];
+  assert.deepEqual(turns([group('g_new', 44)], chatSnap), [], '快照里是群聊');
 });
 
 test('限定范围空输入与筛选解除 8 条截断：43+ 条专项完整倒序列出、超大专项分批追加，全局 all 保持精简上限', () => {

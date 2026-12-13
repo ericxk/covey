@@ -1,7 +1,7 @@
 /* 专项页的一页简报：按持球方分块——在你手上 / 在负责人手上 / 在跑 / 进展，块里卡得越久越靠前。
  * 只从简报的数据（briefData.ts briefOf）和快照现算，不碰页面；页面在 ProjectBriefOne.tsx，单测在 scripts/brief-one.test.mjs。 */
 import type { ChecklistItem, LibraryItem, QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic, TopicCatalogRow } from '@shared/api.interface';
-import { searchTerms, type SearchTerm } from '@shared/search';
+import { searchTerms, termsHitTopic, type SearchTerm } from '@shared/search';
 import { matchCatalogTopics, mergeCatalogRows, type ProjectCatalogStatus } from '@client/src/data/catalogData';
 import { isDoing, itemName, type ActionView, type Brief, type OwnerRow } from './briefData';
 import { ownerSince, ownerTopic } from './progressData';
@@ -301,6 +301,8 @@ export function selectBriefTopics(
   const doneCount: number = all.length - priorityCount;
   const isSmall: boolean = all.length <= BRIEF_TOPIC_SMALL_LIMIT;
   const query: string = (opts.query ?? '').trim().toLowerCase();
+  // 和更早话题、⌘K 同一套拆词：#2086、T 2086 都认成 T2086，T208 只认号不按字面中 T2086；纯数字既认号也照字面找标题
+  const terms: SearchTerm[] = query ? searchTerms(query) : [];
 
   // 小专项（<= 15）或待看较少（<= 2）默认展示全部（活跃置顶），避免首屏为空
   const defaultFilter: BriefTopicFilter = isSmall || priorityCount <= 2 ? 'all' : 'active';
@@ -314,14 +316,7 @@ export function selectBriefTopics(
         : all;
 
   const filtered: BriefTopicItem[] = query
-    ? byFilter.filter((x: BriefTopicItem) => {
-        const num = String(x.topic.number ?? '');
-        return (
-          `t${num}`.includes(query) ||
-          num.includes(query) ||
-          (x.topic.title || '').toLowerCase().includes(query)
-        );
-      })
+    ? byFilter.filter((x: BriefTopicItem) => termsHitTopic(terms, x.topic.number, (x.topic.title || '').toLowerCase()))
     : byFilter;
 
   const pageLimit: number = opts.pageLimit ?? BRIEF_TOPIC_PAGE;
@@ -395,7 +390,8 @@ export function briefTopicRailState(
   };
 }
 
-/** 专项更早成员没拿全时补的一句（首屏在拉、没拉成、服务端没有索引、续页没拉成），retry 为真时旁边给「再试一次」；正常时是 null */
+/** 专项更早成员没拿全时补的一句（首屏在拉、没拉成、服务端没有索引、刷新没成功、翻完比总数少、续页没拉成），retry 为真时旁边给
+ *  「再试一次」；正常时是 null */
 export interface OlderCatalogNote {
   text: string;
   retry: boolean;
@@ -405,6 +401,8 @@ export function olderCatalogNote(status: ProjectCatalogStatus, moreFailed: boole
   if (status === 'loading') return { text: '正在载入更早话题…', retry: false };
   if (status === 'failed') return { text: '更早话题暂时没加载出来', retry: true };
   if (status === 'unavailable') return { text: '更早话题暂时查不到，先列近期的', retry: false };
+  if (status === 'stale') return { text: '更早话题没刷新成功，先列上次的', retry: true };
+  if (status === 'partial') return { text: '更早话题可能没列全', retry: true };
   if (moreFailed) return { text: '后面的更早话题没加载出来', retry: true };
   return null;
 }
@@ -434,12 +432,13 @@ export interface BriefOlderSearch {
   done: boolean;
 }
 
-/** 简报里搜更早成员：已加载的页加上按号直查到的（只认这个专项的），确认全部查过才算 done */
+/** 简报里搜更早成员：已加载的页加上按号直查到的，都只认专项键是这个专项的（缓存里核实后改归别的专项的行不算），确认全部查过才算 done。
+ *  刷新没成功（stale）、翻完比总数少（partial）时缓存可能是旧的，不算查完 */
 export function briefOlderSearch(input: BriefOlderSearchInput): BriefOlderSearch {
   const terms: SearchTerm[] = searchTerms(input.query);
   if (!terms.length) return { rows: [], cut: 0, done: true };
-  const direct: TopicCatalogRow[] = input.byNumber.rows.filter((r: TopicCatalogRow) => r.project_key === input.projectKey);
-  const pool: TopicCatalogRow[] = direct.length ? mergeCatalogRows(input.loaded, direct) : [...input.loaded];
+  const ours = (r: TopicCatalogRow): boolean => r.project_key === input.projectKey;
+  const pool: TopicCatalogRow[] = mergeCatalogRows(input.loaded.filter(ours), input.byNumber.rows.filter(ours));
   const recentKeys = new Set<string>(input.recent.map((t: SnapshotTopic) => t.key));
   const all: TopicCatalogRow[] = matchCatalogTopics(pool, recentKeys, input.query);
   const rows: TopicCatalogRow[] = all.slice(0, BRIEF_OLDER_MATCH_MOST);
