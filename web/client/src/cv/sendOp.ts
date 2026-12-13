@@ -11,13 +11,15 @@ import { localImage } from './localImageCache';
 import {
   buildIntentFromOutbox,
   isAnswerBubbleOp,
+  isSharedOp,
   pendingOps,
+  scopeLockEnd,
   toOutboxRequest,
   type PendingFile,
   type PendingOp,
 } from '@client/src/data/pendingOps';
 import { isVerdictPhase } from '@client/src/data/opCore';
-import { failSeenSent, flushDrafts, getDraft, setDraft } from '@client/src/lib/conv-store';
+import { bindSeenOp, failSeenSent, flushDrafts, getDraft, setDraft } from '@client/src/lib/conv-store';
 import { errorText } from './format';
 import { AWAITING_CONFIRM_WORD, OP_WAIT_MS, opWords, type OpPhase } from './opWords';
 import { ANSWER_FAILURE_TOAST_OPTIONS } from './toastConfig';
@@ -279,9 +281,10 @@ export function registerPendingOp(
 }
 
 /** 一条 seen 没成：记进 conv-store 的失败退避（蓝点照样回来，但同一版不马上再发）。
- *  只记这个话题眼下那一条：同一话题后发的 seen 会顶掉先发的（opCore.overwriteSlot），被顶掉的那条晚到的失败不算 */
+ *  只记这个话题眼下那一次：本页还留着这条（同一话题后发的 seen 会顶掉先发的，opCore.overwriteSlot），
+ *  conv-store 里这一版结果绑的也是这个 op_id；被顶掉的旧请求晚到的失败不算 */
 function noteSeenFailed(op: PendingOp | undefined): void {
-  if (op?.intent.type === 'seen' && op.topicKey && pendingOps.get(op.opId)) failSeenSent(op.topicKey);
+  if (op?.intent.type === 'seen' && op.topicKey && pendingOps.get(op.opId)) failSeenSent(op.topicKey, op.opId);
 }
 
 /** 回执拒收时本页已没有这条发言的记录（回显先到被收掉了）：按发件请求补一条拒收的发言 */
@@ -384,12 +387,19 @@ export function trackOp(
  */
 export function sendQuiet(qc: QueryClient, body: OutboxRequest): void {
   const op: PendingOp | null = registerPendingOp(qc, body, 'sending');
+  if (body.kind === 'seen' && body.topic_key) bindSeenOp(body.topic_key, body.op_id);
   postOutbox(body).then(
     (posted: OutboxResponse) => {
+      // 回包晚到时本页已经没有这条了（同一话题后发的 seen 顶掉了它，或对账收掉了）：不再登记、不再跟踪，
+      // 不然 trackOp 会把它重新登记进去，按槽位反把新的那条挤掉
+      if (!pendingOps.get(body.op_id)) return;
       const trackedBody: OutboxRequest = posted?.op_id && posted.op_id !== body.op_id
         ? { ...body, op_id: posted.op_id }
         : body;
-      if (trackedBody.op_id !== body.op_id) pendingOps.migrate(body.op_id, trackedBody.op_id);
+      if (trackedBody.op_id !== body.op_id) {
+        pendingOps.migrate(body.op_id, trackedBody.op_id);
+        if (body.kind === 'seen' && body.topic_key) bindSeenOp(body.topic_key, trackedBody.op_id, body.op_id);
+      }
       pendingOps.apply(trackedBody.op_id, 'posted');
       void trackOp(qc, trackedBody, { quiet: true });
     },
@@ -401,28 +411,39 @@ export function sendQuiet(qc: QueryClient, body: OutboxRequest): void {
 }
 
 /** 发出多久以后查无此单才算没送到：再早可能是 POST 还在路上（别的标签页刚记下、刚发） */
-const RESUME_LOST_AFTER_MS = 10_000;
+export const RESUME_LOST_AFTER_MS = 10_000;
+/** 接着等时还没问到网页服务收下这单之前，隔多久再问一次 */
+const RESUME_GAP_MS = 1000;
 
 /**
- * 接着等一条之前发出的操作（页面自己记着发件请求和发出时间的，比如战报发飞书：刷新、重新进页面、别的标签页打开时不新发一单，接着等原来那单）：
- * 先按原 op_id 查一次回执，办好、拒收直接返回；发出 RESUME_LOST_AFTER_MS 以后还查无此单是请求没到网页服务（unsent，可以重发）；
- * 还排着（或 POST 可能还在路上）就接着等，等到从发出算起满 OP_WAIT_MS 为止，过了按超时（等 Covey 确认）返回。不再 POST。
+ * 接着等一条之前发出的操作（页面自己记着发件请求和发出时间的，比如战报发飞书：刷新、重新进页面、别的标签页打开、
+ * 第一次 POST 报 5xx 或断连这类说不准收没收下的时候，不新发一单，接着等原来那单）。不再 POST，只按原 op_id 问回执：
+ * - 办好、拒收直接返回；
+ * - 问到网页服务收下了、还排着：交给 trackOp 等到从发出算起满 OP_WAIT_MS；
+ * - 查无此单：从发出算起满 RESUME_LOST_AFTER_MS 还查不到才算没送到（unsent，可以重发），之前每次都接着问；
+ * - 网络不通、服务出错：接着问，等满 OP_WAIT_MS 按超时（等 Covey 确认）返回。
+ * 已经过了等待期限的（刷新前发的）也先问一次：Covey 有结论就照它，没有才按超时。
  */
 export async function resumeOp(qc: QueryClient, body: OutboxRequest, sentAt: number): Promise<OpResult> {
-  try {
-    const status: OutboxStatus = await fetchOutboxStatus(body.op_id, 0);
-    if (status.state === 'done' || status.state === 'failed') {
-      return { phase: status.state, message: status.message ?? '', ...(status.data ? { data: status.data } : {}) };
+  for (let i = 0; ; i += 1) {
+    if (i > 0) {
+      const left: number = sentAt + OP_WAIT_MS - Date.now();
+      if (left <= 0) return { phase: 'timeout', message: '' };
+      await sleep(Math.min(RESUME_GAP_MS, left));
     }
-  } catch (e) {
-    if (httpStatusOf(e) === 404 && Date.now() - sentAt >= RESUME_LOST_AFTER_MS) {
-      return { phase: 'unsent', message: '刷新前请求没送到，可以重新发', status: 404 };
+    try {
+      const status: OutboxStatus = await fetchOutboxStatus(body.op_id, 0);
+      if (status.state === 'done' || status.state === 'failed') {
+        return { phase: status.state, message: status.message ?? '', ...(status.data ? { data: status.data } : {}) };
+      }
+      const rest: number = sentAt + OP_WAIT_MS - Date.now();
+      return rest > 0 ? trackOp(qc, body, { ms: rest }) : { phase: 'timeout', message: '' };
+    } catch (e) {
+      if (httpStatusOf(e) === 404 && Date.now() - sentAt >= RESUME_LOST_AFTER_MS) {
+        return { phase: 'unsent', message: '请求没送到，可以重新发', status: 404 };
+      }
     }
-    // 网络抖一下，或刚发出、POST 还没到：照常接着等
   }
-  const left: number = sentAt + OP_WAIT_MS - Date.now();
-  if (left <= 0) return { phase: 'timeout', message: '' };
-  return trackOp(qc, body, { ms: left });
 }
 
 /** 发一条操作并等回执；只读 plugin_op 走 POST /api/outbox?wait=5 一跳直返，旧服务端回 state='new' 自动回落轮询 */
@@ -543,6 +564,9 @@ async function recheckSingleOp(qc: QueryClient, op: PendingOp): Promise<void> {
     if (op.error) pendingOps.patch(op.opId, { error: undefined, settled: false });
     void trackOp(qc, req, { quiet: op.kind === 'seen' });
   } catch (e) {
+    // 几个标签页共用的托管档位：这一页查不到结果（查无此单、网络不通、服务出错）不算结束，锁的截止时间没到就保持原样，
+    // 也不告诉别的页（发起的那页可能还在等回执，它的 POST 也可能还在路上）；截止时间一到各页自己放开、显示待确认
+    if (isSharedOp(op) && Date.now() < scopeLockEnd(op)) return;
     if (httpStatusOf(e) === 404) {
       noteSeenFailed(op);
       const msg: string = op.kind === 'say' ? '刷新前未送达，请重试' : '刷新前请求未送达，请重试';

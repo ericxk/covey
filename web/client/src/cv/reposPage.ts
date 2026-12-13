@@ -4,7 +4,7 @@
 import type { SettingsData, SettingsRepoItem, SettingsReposPage, SettingsTab } from '@shared/api.interface';
 
 /** 一次 worktrees_prune 最多带几个路径（服务端上限 50） */
-const PRUNE_MAX = 50;
+export const PRUNE_MAX = 50;
 export const NOTE_MAX = 200;
 export const NAME_MAX = 64;
 export const PATH_MAX = 500;
@@ -199,8 +199,10 @@ export function pruneEmptyText(total: number): string {
 /** 清理实际做的事，和服务端一致（web_settings.prune_worktrees 逐个 git worktree remove，不加 --force、不删分支） */
 const PRUNE_EFFECT = '移除 worktree 目录，保留分支。有未提交改动或锁定的目录会跳过';
 
-/** 二次确认的文案：数量 + 实际后果，单个和全部清理共用；超过一批时提示分批 */
-export function pruneAskText(count: number, rest: number): string {
-  const base = `${count === 1 && rest === 0 ? '清理这个 worktree' : `清理这 ${count} 个 worktree`}？${PRUNE_EFFECT}`;
-  return rest > 0 ? `${base}。一次最多 ${PRUNE_MAX} 个，剩下 ${rest} 个再点一次` : base;
+/** 二次确认的文案：数量 + 实际后果，单个和全部清理共用。
+ *  full：这一批已经满了 PRUNE_MAX 个（服务端列可清理的目录也只列到这么多就停，可能还有没列出来的）：提示清理后刷新再看，
+ *  不报剩几个（服务端给的总数里有在用的目录，减不出还能清理几个） */
+export function pruneAskText(count: number, full: boolean): string {
+  const base = `${count === 1 && !full ? '清理这个 worktree' : `清理这 ${count} 个 worktree`}？${PRUNE_EFFECT}`;
+  return full ? `${base}。每次最多清理 ${PRUNE_MAX} 个，清理后刷新列表查看是否还有可清理的目录` : base;
 }

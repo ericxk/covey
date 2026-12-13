@@ -90,7 +90,7 @@ test('勾选：切换、全选、丢掉已不存在的', () => {
   assert.deepEqual(R.toggleAll(sel, list), []);
   assert.deepEqual(R.keepSelected(['wt/demo-repo-1', 'gone'], list), ['wt/demo-repo-1']);
 });
-test('清理分批：最多 50 个，去重，余数提示', () => {
+test('清理分批：最多 50 个，去重；这一批满了 50 个时提示清理后刷新再看，不报剩几个', () => {
   const list = Array.from({ length: 120 }, (_, i) => wt(i));
   const all = list.map(R.pruneKey);
   const b = R.pruneBatch(all, list);
@@ -98,13 +98,28 @@ test('清理分批：最多 50 个，去重，余数提示', () => {
   assert.equal(b.rest, 70);
   assert.deepEqual(R.pruneBatch(['wt/demo-repo-3', 'wt/demo-repo-3', 'nope'], list), { paths: ['wt/demo-repo-3'], rest: 0 });
   assert.deepEqual(R.prunePayload(['a']), { what: 'worktrees_prune', paths: ['a'] });
-  assert.equal(R.pruneAskText(50, 70), '清理这 50 个 worktree？移除 worktree 目录，保留分支。有未提交改动或锁定的目录会跳过。一次最多 50 个，剩下 70 个再点一次');
-  assert.equal(R.pruneAskText(2, 0), '清理这 2 个 worktree？移除 worktree 目录，保留分支。有未提交改动或锁定的目录会跳过');
-  assert.equal(R.pruneAskText(1, 0), '清理这个 worktree？移除 worktree 目录，保留分支。有未提交改动或锁定的目录会跳过');
+  assert.equal(R.pruneAskText(50, true), '清理这 50 个 worktree？移除 worktree 目录，保留分支。有未提交改动或锁定的目录会跳过。每次最多清理 50 个，清理后刷新列表查看是否还有可清理的目录');
+  assert.equal(R.pruneAskText(2, false), '清理这 2 个 worktree？移除 worktree 目录，保留分支。有未提交改动或锁定的目录会跳过');
+  assert.equal(R.pruneAskText(1, false), '清理这个 worktree？移除 worktree 目录，保留分支。有未提交改动或锁定的目录会跳过');
+});
+
+test('服务端列可清理的目录只列到 50 个就停（总数里还有在用的）：页面拿到满 50 个时确认框提示分批，少于 50 个不提示', () => {
+  const py = readFileSync(new URL('../../covey/app/worktrees.py', import.meta.url), 'utf8');
+  assert.equal(Number(py.match(/^PRUNE_MAX = (\d+)/mu)?.[1]), R.PRUNE_MAX, '网页和服务端的一批一样大');
+  const rows = readFileSync(new URL('../client/src/cv/PathRows.tsx', import.meta.url), 'utf8');
+  assert.match(rows, /RP\.pruneAskText\(all\.paths\.length, all\.paths\.length >= RP\.PRUNE_MAX\)/u, '按这一批满没满判断，不拿总数减');
+  // 照服务端 worktrees_page 的样子：51 个目录都能清理，只列出 50 个
+  const page = { total: 51, prunable: Array.from({ length: R.PRUNE_MAX }, (_, i) => wt(i)) };
+  const batch = R.pruneBatch(page.prunable.map(R.pruneKey), page.prunable);
+  assert.deepEqual([batch.paths.length, batch.rest], [50, 0], '前端自己数不出还有没列出来的');
+  assert.match(R.pruneAskText(batch.paths.length, batch.paths.length >= R.PRUNE_MAX), /清理后刷新列表查看是否还有可清理的目录$/u);
+  const few = page.prunable.slice(0, 7);
+  const fewBatch = R.pruneBatch(few.map(R.pruneKey), few);
+  assert.doesNotMatch(R.pruneAskText(fewBatch.paths.length, fewBatch.paths.length >= R.PRUNE_MAX), /刷新列表|剩下/u);
 });
 
 test('清理确认只说实际会做的（服务端只 git worktree remove，不删分支）：单个和全部清理都不能说删分支', () => {
-  for (const text of [R.pruneAskText(1, 0), R.pruneAskText(3, 0), R.pruneAskText(50, 9)]) {
+  for (const text of [R.pruneAskText(1, false), R.pruneAskText(3, false), R.pruneAskText(50, true)]) {
     assert.doesNotMatch(text, /删除.*分支|目录和分支/u, text);
     assert.match(text, /保留分支/u);
   }

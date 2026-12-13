@@ -31,10 +31,19 @@ registerHooks({
   },
 });
 
-// opTrack 的等待用 window.setTimeout；conv-store 在 window 上听用户点按、恢复联网（放行已读重发），这里记下来好手动触发
+// opTrack 的等待用 window.setTimeout；conv-store 在 window、document 上听断网恢复、前进后退、切回前台（放行已读重发），
+// 这里记下来好手动触发；history.state 是 React Router 每次切页换的那条记录。document 上另给 sonner 插样式要用的几样
 const winListeners = new Map();
-globalThis.window = { setTimeout, clearTimeout, addEventListener: (type, fn) => winListeners.set(type, fn) };
-const { resumeOp, sendOp, sendQuiet } = await import('../client/src/cv/sendOp.ts');
+const docListeners = new Map();
+globalThis.window = { setTimeout, clearTimeout, history: { state: { key: 'nav-0', idx: 0 } }, addEventListener: (type, fn) => winListeners.set(type, fn) };
+globalThis.document = {
+  visibilityState: 'visible',
+  head: { appendChild() {} },
+  createElement: () => ({ appendChild() {}, setAttribute() {} }),
+  createTextNode: () => ({}),
+  addEventListener: (type, fn) => docListeners.set(type, fn),
+};
+const { recheckAwaitingOps, resumeOp, sendOp, sendQuiet } = await import('../client/src/cv/sendOp.ts');
 const PO = await import('../client/src/data/pendingOps.ts');
 const CS = await import('../client/src/lib/conv-store.ts');
 const { seenToken } = await import('../client/src/data/topicSeen.ts');
@@ -155,65 +164,140 @@ const seenPage = (qc, key, sigOf) => () => {
 
 // 假时钟跨用例只往前走：放行记的是时间，倒回去会把上一个用例的放行算进来
 let clock = 5_000_000;
+/** 页面每 100 毫秒重画一次，连着 n 次（比真实的重画还密）；every 是每次重画前做的事（打字、快照里别的字段变了） */
+const redraw = async (page, n, every = () => {}) => {
+  for (let i = 0; i < n; i += 1) {
+    every(i);
+    page();
+    await nextTick();
+    clock += 100;
+  }
+};
+const postsFor = (key) => net.posts.filter((p) => p.body.topic_key === key).length;
+const toggleNet = () => {
+  winListeners.get('offline')();
+  winListeners.get('online')();
+};
+const toggleTab = () => {
+  document.visibilityState = 'hidden';
+  docListeners.get('visibilitychange')();
+  document.visibilityState = 'visible';
+  docListeners.get('visibilitychange')();
+};
+
 for (const c of [
   { kind: 'topic', key: 'seen-storm-topic', sigOf: (t) => seenToken(t) },
   { kind: 'lead', key: 'seen-storm-lead', sigOf: (t) => `${seenToken(t)}:t42:${t.updated_at}` },
 ]) {
-  test(`${c.kind}：同一版结果的已读请求一直 503，自动重发次数有界；恢复联网放行一次，换了新一版结果照常上报`, async () => {
+  test(`${c.kind}：同一版结果的已读请求一直 503，自动重发次数有界；打字、无关字段变化、别的话题都不放行，重新进来、真的断网恢复、切回前台各放行一次，换了新一版结果照常上报`, async () => {
     const realNow = Date.now;
     Date.now = () => clock;
+    const other = `${c.key}-other`;
     try {
       const qc = new QueryClient();
+      const qcOther = new QueryClient();
       qc.setQueryData(['snapshot'], snapWith(unreadTopic(c.key, c.kind, 3)));
+      qcOther.setQueryData(['snapshot'], snapWith(unreadTopic(other, c.kind, 3)));
       const page = seenPage(qc, c.key, c.sigOf);
+      const otherPage = seenPage(qcOther, other, c.sigOf);
       net.post = () => { throw http503(); };
-      // 页面每 100 毫秒重画一次、连续 3 分钟（比真实的重画还密）
-      for (let i = 0; i < 1800; i += 1) {
-        page();
-        await nextTick();
-        clock += 100;
-      }
-      const capped = net.posts.length;
+      assert.equal(winListeners.has('keydown') || winListeners.has('pointerdown'), false, '不在页面上听按键、点按');
+      // 连续 3 分钟：一边打字，一边快照推来同一版结果的新标题（话题对象变了、结果版本没变）
+      await redraw(page, 1800, (i) => {
+        if (i % 7 === 0) qc.setQueryData(['snapshot'], snapWith({ ...unreadTopic(c.key, c.kind, 3), title: `改了标题 ${i}` }));
+      });
+      const capped = postsFor(c.key);
       assert.equal(capped, CS.SEEN_MAX_FAILS, `3 分钟里只发了 ${capped} 次`);
       assert.equal(PO.overlaySnapshot(qc.getQueryData(['snapshot']), PO.pendingOps.snapshotOps()).topics[0].unseen, true, '没发成蓝点照样回来');
-      assert.ok(net.posts.every((p) => p.body.kind === 'seen' && p.body.topic_key === c.key));
+      assert.ok(net.posts.every((p) => p.body.kind === 'seen'));
 
-      // 恢复联网放行一次：还是 503 就又停住
+      // 别的话题在发、在失败：不影响这一个
+      await redraw(otherPage, 50);
+      await redraw(page, 50);
+      assert.equal(postsFor(c.key), capped, '别的话题的动静不放行这一个');
+
+      // 没断过网的 online、没藏到后台过的 visibilitychange：不是真的恢复，不算
       winListeners.get('online')();
-      clock += 1;
-      for (let i = 0; i < 50; i += 1) {
-        page();
-        await nextTick();
-        clock += 100;
-      }
-      assert.equal(net.posts.length, capped + 1, '恢复联网只放行一次');
+      docListeners.get('visibilitychange')();
+      await redraw(page, 50);
+      assert.equal(postsFor(c.key), capped);
+
+      // 真的断网又连上：放行一次；网络来回抖 20 次也只算这一次，恢复后还是 503 就又停住
+      for (let i = 0; i < 20; i += 1) toggleNet();
+      await redraw(page, 100);
+      assert.equal(postsFor(c.key), capped + 1, '断网恢复只放行一次');
+      // 切到后台再切回来（过了合并的时间）：放行一次
+      clock += CS.SEEN_ENV_GAP_MS;
+      toggleTab();
+      toggleTab();
+      await redraw(page, 100);
+      assert.equal(postsFor(c.key), capped + 2, '切回前台只放行一次');
+
+      // 重新进来（切了页，history.state 换了一条）：放行一次；停在这一页不动不再放
+      window.history.state = { key: `${c.key}-back`, idx: 2 };
+      await redraw(page, 100);
+      assert.equal(postsFor(c.key), capped + 3, '重新进来放行一次');
+      // 后退回到失败时的同一条历史记录：也算重新进来
+      winListeners.get('popstate')();
+      await redraw(page, 100);
+      assert.equal(postsFor(c.key), capped + 4, '前进后退放行一次');
 
       // 新一版结果到了，网页服务也好了：照常上报一次，回执办好后不再发
       net.post = (body) => ({ seq: 9, op_id: body.op_id, state: 'new' });
       net.status = (opId) => ({ op_id: opId, kind: 'seen', state: 'done', message: '', created_at: '' });
       qc.setQueryData(['snapshot'], snapWith(unreadTopic(c.key, c.kind, 4)));
-      for (let i = 0; i < 20; i += 1) {
-        page();
-        await nextTick();
-        clock += 100;
-      }
-      assert.equal(net.posts.length, capped + 2, '新一版结果只上报一次');
+      await redraw(page, 20);
+      assert.equal(postsFor(c.key), capped + 5, '新一版结果只上报一次');
       const last = net.posts.at(-1).body.op_id;
       // 安静地问回执，第一次要隔 1.5 秒（opTrack.quietGap）：等它办好再收尾，免得跟踪器在用例之后还在问
       for (let i = 0; i < 100 && PO.pendingOps.get(last)?.phase !== 'done'; i += 1) await new Promise((r) => setTimeout(r, 50));
       assert.equal(PO.pendingOps.get(last)?.phase, 'done');
-      for (let i = 0; i < 20; i += 1) {
-        page();
-        await nextTick();
-        clock += 100;
-      }
-      assert.equal(net.posts.length, capped + 2, '办好以后同一版不再发');
+      await redraw(page, 20);
+      assert.equal(postsFor(c.key), capped + 5, '办好以后同一版不再发');
     } finally {
       Date.now = realNow;
-      for (const op of PO.pendingOps.topicOps(c.key)) PO.pendingOps.remove(op.opId);
+      for (const k of [c.key, other]) for (const op of PO.pendingOps.topicOps(k)) PO.pendingOps.remove(op.opId);
     }
   });
 }
+
+test('旧版的已读请求回包晚到（新一版还在路上）：不重新登记旧单、不挤掉新一版；旧单晚到的失败也不算到新一版头上', async () => {
+  const key = 'seen-late-reply';
+  const qc = new QueryClient();
+  qc.setQueryData(['snapshot'], snapWith(unreadTopic(key, 'topic', 3)));
+  let replyV1;
+  let failV1b;
+  net.post = (body) => {
+    if (body.op_id === `${key}-v1`) return new Promise((r) => { replyV1 = () => r({ seq: 1, op_id: body.op_id, state: 'new' }); });
+    if (body.op_id === `${key}-v1b`) return new Promise((_, j) => { failV1b = () => j(http503()); });
+    return new Promise(() => {}); // 新一版的 POST 一直在路上
+  };
+  net.status = (opId) => ({ op_id: opId, kind: 'seen', state: 'failed', message: '旧版不认', created_at: '' });
+  try {
+    assert.ok(CS.markSeenSent(key, 'v1'));
+    sendQuiet(qc, { op_id: `${key}-v1`, kind: 'seen', topic_key: key, payload: {} });
+    assert.ok(CS.markSeenSent(key, 'v2'));
+    sendQuiet(qc, { op_id: `${key}-v2`, kind: 'seen', topic_key: key, payload: {} });
+    assert.equal(PO.pendingOps.get(`${key}-v1`), undefined, '新一版顶掉了旧的');
+    replyV1();
+    for (let i = 0; i < 5; i += 1) await nextTick();
+    assert.equal(PO.pendingOps.get(`${key}-v1`), undefined, '旧单的回包晚到，不重新登记');
+    assert.equal(PO.pendingOps.get(`${key}-v2`)?.phase, 'sending', '新一版还在');
+    assert.equal(CS.markSeenSent(key, 'v2'), false, '新一版在路上，同一版不再发');
+
+    // 另一条旧请求（同一话题更早发的）POST 晚到报错：只算它自己的，新一版照旧不重发
+    assert.ok(CS.markSeenSent(`${key}-b`, 'v1'));
+    sendQuiet(qc, { op_id: `${key}-v1b`, kind: 'seen', topic_key: `${key}-b`, payload: {} });
+    assert.ok(CS.markSeenSent(`${key}-b`, 'v2'));
+    sendQuiet(qc, { op_id: `${key}-v2b`, kind: 'seen', topic_key: `${key}-b`, payload: {} });
+    failV1b();
+    for (let i = 0; i < 5; i += 1) await nextTick();
+    assert.equal(CS.markSeenSent(`${key}-b`, 'v2'), false, '旧请求的失败不放出新一版的重发');
+    assert.equal(net.gets.length, 0, '旧单不再去问回执');
+  } finally {
+    for (const k of [key, `${key}-b`]) for (const op of PO.pendingOps.topicOps(k)) PO.pendingOps.remove(op.opId);
+  }
+});
 
 /* 页面自己记着的单（战报发飞书）刷新、重新进页面后接着等：按原 op_id 问回执，不再 POST */
 
@@ -260,4 +344,77 @@ test('resumeOp：原来那单查无此单（刷新时 POST 还没到）是没送
   assert.equal(late.phase, 'timeout', '发出超过 1 分钟还没回执：说等确认，不再挂着等');
   assert.equal(net.gets.length, 1, '只查一次');
   assert.equal(net.posts.length, 0);
+});
+
+const http404 = () => Object.assign(new Error('Request failed with status code 404'), { response: { status: 404 } });
+
+test('resumeOp：一直查无此单时按发出时间算满 10 秒才说没送到（不是只看第一次）；一直连不上等满按超时，只查一次也不新发', async () => {
+  net.post = () => assert.fail('不该再 POST');
+  net.status = () => { throw http404(); };
+  const t0 = Date.now();
+  const lost = await resumeOp(new QueryClient(), dmReq('dm-404-edge'), t0 - 9_000);
+  assert.equal(lost.phase, 'unsent');
+  assert.ok(Date.now() - t0 >= 900, '跨过 10 秒以后才判');
+  assert.ok(net.gets.length >= 2 && net.gets.length <= 3, `问了 ${net.gets.length} 次`);
+
+  net.gets.length = 0;
+  net.status = () => { throw http503(); };
+  const late = await resumeOp(new QueryClient(), dmReq('dm-503-late'), Date.now() - 61_000);
+  assert.equal(late.phase, 'timeout');
+  assert.equal(net.gets.length, 1);
+});
+
+test('战报发飞书的第一次 POST 报 503（网页服务其实收下了）：按原 op_id 查回执等到办好，只 POST 一次；明确 4xx 才算没发出去', async () => {
+  const { sendUncertain } = await import('../client/src/cv/usageReportDm.ts');
+  const qc = new QueryClient();
+  const req = dmReq('dm-post-503');
+  net.post = () => { throw http503(); };
+  net.status = (opId) => ({ op_id: opId, kind: 'usage_report_dm', state: 'done', message: '已发到你和机器人的飞书私聊', created_at: '' });
+  const sentAt = Date.now();
+  const first = await sendOp(req, qc);
+  assert.equal(first.phase, 'unsent');
+  assert.equal(sendUncertain(first), true);
+  const final = await resumeOp(qc, req, sentAt);
+  assert.equal(final.phase, 'done');
+  assert.equal(net.posts.length, 1, '只 POST 了一次');
+  assert.ok(net.gets.every((g) => g.opId === 'dm-post-503'));
+  // 连接断开（没有状态码）也说不准；参数、权限这类 4xx 是明确没收
+  assert.equal(sendUncertain({ phase: 'unsent' }), true);
+  assert.equal(sendUncertain({ phase: 'unsent', status: 409 }), true);
+  assert.equal(sendUncertain({ phase: 'unsent', status: 400 }), false);
+  assert.equal(sendUncertain({ phase: 'unsent', status: 413 }), false);
+  assert.equal(sendUncertain({ phase: 'failed', status: 500 }), false);
+  PO.pendingOps.remove('dm-post-503');
+});
+
+test('别的标签页发起的托管档位：这页切回前台查回执遇到 503、查无此单，不当结束，锁照旧到发起时定下的截止时间；过了截止时间才按超时', async () => {
+  const qc = new QueryClient();
+  const op = (opId, createdAt) => ({
+    opId, kind: 'topic_autonomy', outboxKind: 'topic_autonomy', topicKey: 't-scope', phase: 'waiting', message: '',
+    createdAt, updatedAt: createdAt, settled: false, restored: true, intent: { type: 'topic_autonomy', mode: 'manual' },
+  });
+  const scopeNow = () => PO.scopeOpOf(PO.pendingOps.snapshotOps(), 'topic', 't-scope', Date.now());
+  try {
+    PO.pendingOps.upsert(op('scope-recheck', Date.now() - 1_000));
+    net.status = () => { throw http503(); };
+    recheckAwaitingOps(qc);
+    for (let i = 0; i < 10; i += 1) await nextTick();
+    assert.equal(PO.pendingOps.get('scope-recheck').phase, 'waiting', '查不到不改成等确认');
+    assert.equal(scopeNow().state, 'saving', '照旧锁着');
+    net.status = () => { throw http404(); };
+    recheckAwaitingOps(qc);
+    for (let i = 0; i < 10; i += 1) await nextTick();
+    assert.equal(PO.pendingOps.get('scope-recheck').phase, 'waiting', '查无此单也不算没送到（发起页的 POST 可能还在路上）');
+    PO.pendingOps.remove('scope-recheck');
+
+    // 过了截止时间：查不到就按超时，写待确认（不是已生效）
+    PO.pendingOps.upsert(op('scope-old', Date.now() - PO.SCOPE_SAVING_MS - 1_000));
+    net.status = () => { throw http503(); };
+    recheckAwaitingOps(qc);
+    for (let i = 0; i < 10; i += 1) await nextTick();
+    assert.equal(PO.pendingOps.get('scope-old').phase, 'awaiting_confirm');
+    assert.equal(scopeNow().state, 'unconfirmed');
+  } finally {
+    for (const o of PO.pendingOps.topicOps('t-scope')) PO.pendingOps.remove(o.opId);
+  }
 });

@@ -18,7 +18,7 @@ import { overlayFresh } from '@client/src/data/opCore';
 import { TopicBadge } from '../RoleAvatar';
 import { AWAITING_CONFIRM_WORD, opWords, plainReceipt } from '../opWords';
 import { sendOp, type OpResult } from '../sendOp';
-import { savingLine, savingWord, useScopeSaving } from '../AutonomyScopeControl';
+import { savingLine, scopeWord, useScopeSaving, type ScopeSaving } from '../AutonomyScopeControl';
 import { LEVEL_LABEL, describeLevelAllowedTypes, type AutonomyV2State } from '../autonomy';
 import {
   EXPLICIT_OVERRIDE_MODES,
@@ -93,6 +93,8 @@ const ScopeAddDialog: React.FC<{
   allowProject: boolean;
   allowTopic: boolean;
   busy: boolean;
+  /** 选中的目标正在保存（本页别处或别的标签页点的）时不让提交 */
+  scopeOf: (kind: 'project' | 'topic', key: string) => ScopeSaving | null;
   onClose: () => void;
   onCommit: (req: ScopeTargetReq) => void;
 }> = ({
@@ -105,6 +107,7 @@ const ScopeAddDialog: React.FC<{
   allowProject,
   allowTopic,
   busy,
+  scopeOf,
   onClose,
   onCommit,
 }) => {
@@ -172,8 +175,11 @@ const ScopeAddDialog: React.FC<{
     setMode((cur: ExplicitOverrideMode) => nextPickerModeOnCandidate(cur, defaultPickMode, modeTouched, item.existingMode));
   };
 
+  const selScope: ScopeSaving | null = selected ? scopeOf(selected.kind, selected.id) : null;
+  const selSaving: boolean = selScope?.state === 'saving';
+
   const submit = (): void => {
-    if (!selected || busy) return;
+    if (!selected || busy || selSaving) return;
     const label: string = selected.kind === 'project'
       ? `专项「${selected.title}」`
       : selected.number
@@ -293,6 +299,9 @@ const ScopeAddDialog: React.FC<{
               ))}
             </div>
             <div className="aut-dlg-hint">{describePickMode(mode, v2)}</div>
+            {selScope?.state === 'saving' ? (
+              <div className="aut-dlg-hint" role="status" data-testid="autonomy-scope-add-saving">{`这个目标${savingLine(selScope.mode)}`}</div>
+            ) : null}
           </div>
         </div>
         <DialogFooter className="aut-dlg-foot aut-scope-add-foot">
@@ -302,7 +311,7 @@ const ScopeAddDialog: React.FC<{
           <Button
             type="button"
             variant="brand"
-            disabled={busy || !selected}
+            disabled={busy || !selected || selSaving}
             data-testid="autonomy-scope-add-submit"
             onClick={submit}
           >
@@ -325,7 +334,7 @@ export const AutonomyScopePanel: React.FC<{
   const webOps = useWebOps();
   const pendingChanges = usePendingScopeChanges();
   // 正在保存的目标（本页别处或别的标签页点的也算）：那一行锁住，按那条操作的回执放开
-  const savingOf = useScopeSaving();
+  const scopeOf = useScopeSaving();
 
   const allowProject: boolean = canProjectAutonomy(webOps);
   const allowTopic: boolean = canTopicAutonomy(webOps);
@@ -453,9 +462,9 @@ export const AutonomyScopePanel: React.FC<{
 
   /** 同一个目标正在保存时不再发第二条：说一句等它有回执，返回 true */
   const refuseWhileSaving = (req: ScopeTargetReq): boolean => {
-    const saving: AutonomyOverrideMode | null = savingOf(req.kind, req.id);
-    if (!saving) return false;
-    setFeedback({ tone: 'warn', text: `${req.label}${savingLine(saving)}` });
+    const scope: ScopeSaving | null = scopeOf(req.kind, req.id);
+    if (scope?.state !== 'saving') return false;
+    setFeedback({ tone: 'warn', text: `${req.label}${savingLine(scope.mode)}` });
     return true;
   };
 
@@ -651,8 +660,9 @@ export const AutonomyScopePanel: React.FC<{
       {view.projects.length > 0 || view.topics.length > 0 ? (
         <div className="aut-ovr-list" data-testid="autonomy-overrides-list">
           {view.projects.map((p: OverrideProjectRow) => {
-            const saving: AutonomyOverrideMode | null = savingOf('project', p.id);
-            const rowBusy: boolean = busyKey === `project:${p.id}` || p.pending || saving !== null;
+            const scope: ScopeSaving | null = scopeOf('project', p.id);
+            const saving: boolean = scope?.state === 'saving';
+            const rowBusy: boolean = busyKey === `project:${p.id}` || p.pending || saving;
             const rowEditable: boolean = editable && allowProject;
             return (
               <div
@@ -670,8 +680,8 @@ export const AutonomyScopePanel: React.FC<{
                     >
                       <span className="aut-ovr-link-tx">{p.name}</span>
                     </Link>
-                    {saving ? (
-                      <span className="aut-ovr-saving short" data-testid="autonomy-ovr-saving">{savingWord(saving)}</span>
+                    {scope ? (
+                      <span className="aut-ovr-saving short" data-testid="autonomy-ovr-saving" data-state={scope.state}>{scopeWord(scope)}</span>
                     ) : p.pending ? <span className="aut-ovr-saving short">同步中…</span> : null}
                   </div>
                   <div className="aut-ovr-sub">作用于该专项下所有未单独设置的话题</div>
@@ -682,7 +692,7 @@ export const AutonomyScopePanel: React.FC<{
                       <Select
                         value={p.mode}
                         items={projectModeItems}
-                        disabled={Boolean(busyKey) || saving !== null}
+                        disabled={Boolean(busyKey) || saving}
                         onValueChange={(next: string | null) => {
                           if (!next || next === p.mode) return;
                           requestChange({
@@ -709,7 +719,7 @@ export const AutonomyScopePanel: React.FC<{
                         variant="quiet"
                         size="sm"
                         className="aut-ovr-rm"
-                        disabled={Boolean(busyKey) || saving !== null}
+                        disabled={Boolean(busyKey) || saving}
                         aria-label={`移除专项「${p.name}」的单独设置`}
                         title="移除单独设置，恢复跟随全局"
                         data-testid={`autonomy-ovr-project-remove-${p.id}`}
@@ -734,8 +744,9 @@ export const AutonomyScopePanel: React.FC<{
           })}
 
           {view.topics.map((t: OverrideTopicRow) => {
-            const saving: AutonomyOverrideMode | null = savingOf('topic', t.id);
-            const rowBusy: boolean = busyKey === `topic:${t.id}` || t.pending || saving !== null;
+            const scope: ScopeSaving | null = scopeOf('topic', t.id);
+            const saving: boolean = scope?.state === 'saving';
+            const rowBusy: boolean = busyKey === `topic:${t.id}` || t.pending || saving;
             const rowEditable: boolean = editable && allowTopic;
             const items = topicModeItems(Boolean(t.projectId));
             const label: string = t.number ? `T${t.number} ${t.title}` : `话题「${t.title}」`;
@@ -759,8 +770,8 @@ export const AutonomyScopePanel: React.FC<{
                     >
                       <span className="aut-ovr-link-tx">{t.title}</span>
                     </Link>
-                    {saving ? (
-                      <span className="aut-ovr-saving short" data-testid="autonomy-ovr-saving">{savingWord(saving)}</span>
+                    {scope ? (
+                      <span className="aut-ovr-saving short" data-testid="autonomy-ovr-saving" data-state={scope.state}>{scopeWord(scope)}</span>
                     ) : t.pending ? <span className="aut-ovr-saving short">同步中…</span> : null}
                   </div>
                   {t.projectName || !t.inSnapshot ? (
@@ -777,7 +788,7 @@ export const AutonomyScopePanel: React.FC<{
                       <Select
                         value={t.mode}
                         items={items}
-                        disabled={Boolean(busyKey) || saving !== null}
+                        disabled={Boolean(busyKey) || saving}
                         onValueChange={(next: string | null) => {
                           if (!next || next === t.mode) return;
                           requestChange({
@@ -804,7 +815,7 @@ export const AutonomyScopePanel: React.FC<{
                         variant="quiet"
                         size="sm"
                         className="aut-ovr-rm"
-                        disabled={Boolean(busyKey) || saving !== null}
+                        disabled={Boolean(busyKey) || saving}
                         aria-label={`移除${label}的单独设置`}
                         title={t.projectId ? '移除单独设置，恢复跟随专项' : '移除单独设置，恢复跟随全局'}
                         data-testid={`autonomy-ovr-topic-remove-${t.id}`}
@@ -856,6 +867,7 @@ export const AutonomyScopePanel: React.FC<{
         allowProject={allowProject}
         allowTopic={allowTopic}
         busy={Boolean(busyKey)}
+        scopeOf={scopeOf}
         onClose={() => setAddOpen(false)}
         onCommit={requestChange}
       />
@@ -864,10 +876,10 @@ export const AutonomyScopePanel: React.FC<{
         open={pendingTrust !== null}
         actionLabel={pendingTrust ? `将${pendingTrust.label}设为${LEVEL_LABEL.trust}档托管` : ''}
         trustRule={v2.levels.trust}
-        busy={Boolean(busyKey)}
+        busy={Boolean(busyKey) || (pendingTrust !== null && scopeOf(pendingTrust.kind, pendingTrust.id)?.state === 'saving')}
         onCancel={() => setPendingTrust(null)}
         onConfirm={() => {
-          if (!pendingTrust) return;
+          if (!pendingTrust || refuseWhileSaving(pendingTrust)) return;
           const target = pendingTrust;
           setPendingTrust(null);
           void sendOverride(target, true);

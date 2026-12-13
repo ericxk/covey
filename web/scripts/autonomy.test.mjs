@@ -1764,29 +1764,26 @@ const fakeIdb = () => {
 
 const tick = () => new Promise((r) => setImmediate(r));
 
-test('停托跨标签同步：甲在保存时乙也锁住同一个目标、写停托中；按那条操作的回执放开；切回前台从 IndexedDB 补上没收到的', async () => {
+// 几个标签页共用一份 IndexedDB、同站点同账号的频道；document 只为让 pendingOps 开频道（只在页面里开）
+async function withTabs(fn, { channel = FakeChannel } = {}) {
   const PO = await import('../client/src/data/pendingOps.ts');
-  // 只有页面里才开频道（看 document）；Node 自带的 BroadcastChannel 会拖住进程不退，换成假的
   const realChannel = globalThis.BroadcastChannel;
   globalThis.document = {};
-  globalThis.BroadcastChannel = FakeChannel;
+  globalThis.BroadcastChannel = channel;
   try {
     const idb = fakeIdb();
     const site = 'https://covey.example';
-    const tabA = PO.createPendingOpsStore({ storage: () => idb });
-    const tabB = PO.createPendingOpsStore({ storage: () => idb });
-    const otherWho = PO.createPendingOpsStore({ storage: fakeIdb });
-    await tabA.setScope(site, 'who-1');
-    await tabB.setScope(site, 'who-1');
-    await otherWho.setScope(site, 'who-2');
-    assert.deepEqual(tabB.scope(), { site, who: 'who-1' });
-
+    const tab = async (who = 'who-1', storage = () => idb) => {
+      const st = PO.createPendingOpsStore({ storage });
+      await st.setScope(site, who);
+      return st;
+    };
     let now = Date.now() - 10_000;
-    const stopOp = (opId, mode = 'manual') => ({
+    const stopOp = (opId, mode = 'manual', topicKey = 't7') => ({
       opId,
       kind: 'topic_autonomy',
       outboxKind: 'topic_autonomy',
-      topicKey: 't7',
+      topicKey,
       phase: 'sending',
       message: '',
       createdAt: (now += 1000),
@@ -1794,33 +1791,49 @@ test('停托跨标签同步：甲在保存时乙也锁住同一个目标、写�
       settled: false,
       intent: { type: 'topic_autonomy', mode },
     });
-    const saving = (store, at = Date.now()) => PO.savingScopeOp(store.snapshotOps(), 'topic', 't7', at);
+    const scope = (store, at = Date.now(), key = 't7') => PO.scopeOpOf(store.snapshotOps(), 'topic', key, at);
+    await fn({ PO, idb, site, tab, stopOp, scope });
+  } finally {
+    for (const set of FakeChannel.open.values()) set.clear();
+    delete globalThis.document;
+    globalThis.BroadcastChannel = realChannel;
+  }
+}
+
+test('停托跨标签同步：甲在保存时乙也锁住同一个目标、写停托中；按那条操作的回执放开；切回前台从 IndexedDB 补上没收到的', async () => {
+  await withTabs(async ({ PO, idb, site, tab, stopOp, scope }) => {
+    const tabA = await tab();
+    const tabB = await tab();
+    const otherWho = await tab('who-2', fakeIdb);
+    assert.deepEqual(tabB.scope(), { site, who: 'who-1' });
 
     // 甲点“手动停托”：乙马上看到同一个目标在停托，别的账号看不到
     tabA.upsert(stopOp('stop-1'));
     await tick();
-    assert.equal(saving(tabB)?.opId, 'stop-1');
-    assert.equal(saving(tabB).intent.mode, 'manual');
-    assert.equal(saving(otherWho), undefined, '别的账号不同步');
-    assert.equal(PO.savingScopeOp(tabB.snapshotOps(), 'topic', 't8', Date.now()), undefined, '别的话题不锁');
-    assert.equal(tabB.get('stop-1').restored, false, '甲的 POST 还在路上，乙先不查回执');
+    assert.equal(scope(tabB)?.op.opId, 'stop-1');
+    assert.equal(scope(tabB).state, 'saving');
+    assert.equal(scope(tabB).op.intent.mode, 'manual');
+    assert.equal(scope(otherWho), undefined, '别的账号不同步');
+    assert.equal(scope(tabB, Date.now(), 't8'), undefined, '别的话题不锁');
+    assert.equal(tabB.get('stop-1').restored, true, '乙切回前台时也去查（查不到不算结束，见 send-op 的用例）');
 
-    // 网页服务收下了：乙还锁着，记成切回前台要查回执的
+    // 网页服务收下了：乙还锁着
     tabA.apply('stop-1', 'posted');
     await tick();
     assert.equal(tabB.get('stop-1').phase, 'waiting');
-    assert.equal(tabB.get('stop-1').restored, true);
-    assert.ok(saving(tabB));
+    assert.equal(scope(tabB).state, 'saving');
 
-    // 甲那页关了没人报结果：乙最多锁 SCOPE_SAVING_MS
-    assert.equal(saving(tabB, tabB.get('stop-1').updatedAt + PO.SCOPE_SAVING_MS), undefined);
+    // 甲那页关了没人报结果：锁到发起时定下的截止时间为止，之后写待确认、不当成已生效
+    const end = PO.scopeLockEnd(tabB.get('stop-1'));
+    assert.equal(scope(tabB, end - 1).state, 'saving');
+    assert.equal(scope(tabB, end).state, 'unconfirmed');
 
     // Covey 回执办好：两边都放开；晚到的旧消息不会把它拉回去
     tabA.apply('stop-1', 'done', { message: '已停托' });
     await tick();
     assert.equal(tabB.get('stop-1').phase, 'done');
-    assert.equal(saving(tabA), undefined);
-    assert.equal(saving(tabB), undefined);
+    assert.equal(scope(tabA), undefined);
+    assert.equal(scope(tabB), undefined);
     new FakeChannel([...FakeChannel.open.keys()][0]).postMessage({ v: 1, site, who: 'who-1', op: { ...stopOp('stop-1'), phase: 'waiting' } });
     await tick();
     assert.equal(tabB.get('stop-1').phase, 'done', '办好以后不再退回等回执');
@@ -1828,42 +1841,166 @@ test('停托跨标签同步：甲在保存时乙也锁住同一个目标、写�
     // 改回标准档被 Covey 拒收：乙也按这条 op_id 放开，乐观的档位不再叠
     tabA.upsert(stopOp('std-2', 'standard'));
     await tick();
-    assert.equal(saving(tabB)?.opId, 'std-2');
+    assert.equal(scope(tabB)?.op.opId, 'std-2');
     tabA.apply('std-2', 'failed', { message: '话题已经结束' });
     await tick();
     assert.equal(tabB.get('std-2').phase, 'failed');
-    assert.equal(saving(tabB), undefined);
+    assert.equal(scope(tabB), undefined);
 
     // 乙这页没收到广播（比如浏览器把后台页冻住了）：切回前台从 IndexedDB 补上，接着锁、接着查回执
-    const tabC = PO.createPendingOpsStore({ storage: () => idb });
     globalThis.BroadcastChannel = undefined;
-    await tabC.setScope(site, 'who-1');
+    const tabC = await tab();
     globalThis.BroadcastChannel = FakeChannel;
     tabA.upsert(stopOp('stop-3'));
     tabA.apply('stop-3', 'posted');
     await tabA.flush();
     assert.equal(tabC.get('stop-3'), undefined);
     await tabC.pullShared();
-    assert.equal(saving(tabC)?.opId, 'stop-3');
+    assert.equal(scope(tabC)?.op.opId, 'stop-3');
     assert.equal(tabC.get('stop-3').restored, true);
-  } finally {
-    for (const set of FakeChannel.open.values()) set.clear();
-    delete globalThis.document;
-    globalThis.BroadcastChannel = realChannel;
-  }
+    assert.ok(idb);
+  });
 });
 
-test('停托锁接线：话题页、专项页的入口和设置页「托管范围」都按 useScopeSaving 锁住同一个目标，写“停托中…”而不是已生效', () => {
+test('停托跨标签：别的页自己查不到结果、自己等超时都不告诉发起页；只有 Covey 的结论才互相传', async () => {
+  await withTabs(async ({ tab, stopOp, scope }) => {
+    const tabA = await tab();
+    const tabB = await tab();
+    tabA.upsert(stopOp('stop-q'));
+    tabA.apply('stop-q', 'posted');
+    await tick();
+    // 乙这边等满了（或查不到）转成待确认：甲照旧在等回执、照旧锁着，不跟着放开
+    tabB.apply('stop-q', 'timeout');
+    tabB.apply('stop-q', 'lost');
+    await tick();
+    assert.equal(tabA.get('stop-q').phase, 'waiting');
+    assert.equal(scope(tabA).state, 'saving');
+    // 发起页自己等满超时：告诉乙（各页都写待确认）
+    tabA.apply('stop-q', 'timeout');
+    await tick();
+    assert.equal(scope(tabA).state, 'unconfirmed');
+    // 乙从 Covey 那里查到了办好：这是结论，传给甲
+    const tabC = await tab();
+    tabA.upsert(stopOp('stop-r'));
+    tabA.apply('stop-r', 'posted');
+    await tick();
+    tabC.apply('stop-r', 'done', { message: '已停托' });
+    await tick();
+    assert.equal(tabA.get('stop-r').phase, 'done');
+  });
+});
+
+test('停托跨标签：一页已经有了结论，别的页手里的旧副本不再写回 IndexedDB、也不再把锁挂回来', async () => {
+  await withTabs(async ({ tab, stopOp, scope }) => {
+    const tabA = await tab();
+    const tabB = await tab();
+    tabA.upsert(stopOp('stop-x'));
+    tabA.apply('stop-x', 'posted');
+    await tabA.flush();
+    await tabB.pullShared();
+    assert.equal(tabB.get('stop-x').phase, 'waiting');
+    // 甲拒收、落盘（这类没成的操作本身不再存），乙没收到广播、还拿着等回执的旧副本
+    tabA.apply('stop-x', 'failed', { message: '话题已经结束' });
+    await tabA.flush();
+    tabB.upsert(stopOp('pin-other', 'standard', 't9'));
+    await tabB.flush();
+    assert.equal(tabB.get('stop-x').phase, 'failed', '乙落盘时照库里的结束记录收尾');
+    const tabC = await tab();
+    await tabC.pullShared();
+    assert.equal(tabC.get('stop-x'), undefined, '旧副本没写回库里');
+    assert.equal(scope(tabC), undefined, '新开的页不锁');
+
+    // 对账收掉（服务端已经是这个档位）也算结束：旧副本同样不写回
+    tabA.upsert(stopOp('stop-y'));
+    tabA.apply('stop-y', 'posted');
+    await tabA.flush();
+    await tabB.pullShared();
+    tabA.remove('stop-y');
+    await tabA.flush();
+    await tabB.flush();
+    const tabD = await tab();
+    await tabD.pullShared();
+    assert.equal(tabD.get('stop-y'), undefined);
+    assert.equal(tabB.get('stop-y').phase, 'done');
+
+    // 甲发送中直接失败（POST 没出去），乙只见过发送中：切回前台补读时照结束记录放开
+    tabA.upsert(stopOp('stop-z'));
+    await tabA.flush();
+    await tabB.pullShared();
+    assert.equal(scope(tabB)?.op.opId, 'stop-z');
+    tabA.apply('stop-z', 'lost', { message: '网断了' });
+    await tabA.flush();
+    await tabB.pullShared();
+    assert.equal(tabB.get('stop-z').phase, 'unsent');
+    assert.equal(scope(tabB), undefined);
+  }, { channel: undefined });
+});
+
+test('停托跨标签：锁从发起那一刻算，别的页很晚才补读也不续期；几个目标各自到点，没有新数据也能一个个放开', async () => {
+  await withTabs(async ({ PO, tab, stopOp, scope }) => {
+    const tabA = await tab();
+    const op = stopOp('stop-late');
+    tabA.upsert(op);
+    tabA.apply('stop-late', 'posted');
+    await tabA.flush();
+    // 乙 76 秒后才补读到（错过了发送中转等回执那次通知）：这时甲早已放开，乙也不能重新锁上
+    const tabB = await tab();
+    await tabB.pullShared();
+    assert.equal(tabB.get('stop-late').createdAt, op.createdAt, '截止时间随操作带过来');
+    assert.equal(scope(tabB, op.createdAt + 76_000).state, 'unconfirmed');
+    assert.equal(scope(tabB, op.createdAt + PO.SCOPE_SAVING_MS - 1).state, 'saving');
+
+    // 两个目标，截止时间不同：到了第一个再算出第二个，都过了就不用再排
+    const t1 = stopOp('stop-t1', 'manual', 'ta');
+    const t2 = { ...stopOp('stop-t2', 'manual', 'tb'), createdAt: t1.createdAt + 30_000 };
+    const ops = [t1, t2];
+    assert.equal(PO.nextScopeLockEnd(ops, t1.createdAt), PO.scopeLockEnd(t1));
+    assert.equal(PO.nextScopeLockEnd(ops, PO.scopeLockEnd(t1) + 50), PO.scopeLockEnd(t2));
+    assert.equal(PO.nextScopeLockEnd(ops, PO.scopeLockEnd(t2) + 50), Infinity);
+    assert.equal(PO.scopeOpOf(ops, 'topic', 'ta', PO.scopeLockEnd(t1) + 50).state, 'unconfirmed');
+    assert.equal(PO.scopeOpOf(ops, 'topic', 'tb', PO.scopeLockEnd(t1) + 50).state, 'saving');
+  });
+});
+
+test('停托跨标签：浏览器有 BroadcastChannel 却不让建（SecurityError）时照常初始化，切回前台从 IndexedDB 补', async () => {
+  class Denied {
+    constructor() {
+      throw Object.assign(new Error('The operation is insecure.'), { name: 'SecurityError' });
+    }
+  }
+  const realError = console.error;
+  const logged = [];
+  console.error = (...a) => logged.push(a);
+  try {
+    await withTabs(async ({ tab, stopOp, scope }) => {
+      const tabA = await tab();
+      const tabB = await tab();
+      tabA.upsert(stopOp('stop-sec'));
+      tabA.apply('stop-sec', 'posted');
+      await tabA.flush();
+      await tabB.pullShared();
+      assert.equal(scope(tabB)?.op.opId, 'stop-sec');
+    }, { channel: Denied });
+  } finally {
+    console.error = realError;
+  }
+  assert.ok(logged.some((a) => String(a[0]).includes('开不了')), '记一条日志');
+});
+
+test('停托锁接线：话题页、专项页的入口和设置页「托管范围」都按 useScopeSaving 锁住同一个目标，写“停托中…”，没等到确认写待确认', () => {
   const ctl = readSrc('cv', 'AutonomyScopeControl.tsx');
-  assert.match(ctl, /const saving: AutonomyOverrideMode \| null = useScopeSaving\(\)\(opts\.kind, opts\.targetKey\);/u);
-  assert.match(ctl, /const busy: boolean = sending \|\| saving !== null;/u);
-  assert.equal((ctl.match(/saving=\{act\.saving\}/gu) ?? []).length, 5, '五处托管面板都带上正在保存的档位');
-  assert.match(ctl, /\{saving \? savingWord\(saving\) : view\.statusLabel\}/u);
+  assert.match(ctl, /const scope: ScopeSaving \| null = useScopeSaving\(\)\(opts\.kind, opts\.targetKey\);/u);
+  assert.match(ctl, /const busy: boolean = sending \|\| scope\?\.state === 'saving';/u);
+  assert.equal((ctl.match(/scope=\{act\.scope\}/gu) ?? []).length, 5, '五处托管面板都带上还没确认的那条');
+  assert.match(ctl, /\{scope \? scopeWord\(scope\) : view\.statusLabel\}/u);
+  assert.match(ctl, /\}, \[ops, tick\]\);/u, '到点重画后再排下一个目标');
   const panel = readSrc('cv', 'settings', 'AutonomyScopePanel.tsx');
-  assert.match(panel, /const savingOf = useScopeSaving\(\);/u);
+  assert.match(panel, /const scopeOf = useScopeSaving\(\);/u);
   assert.match(panel, /if \(refuseWhileSaving\(req\)\) return;/u, '确认信任档后发出前也再查一次');
   assert.match(panel, /if \(!editable \|\| busyKey \|\| refuseWhileSaving\(req\)\) return;/u);
-  assert.equal((panel.match(/disabled=\{Boolean\(busyKey\) \|\| saving !== null\}/gu) ?? []).length, 4, '专项和话题两行的档位与移除都锁');
+  assert.equal((panel.match(/disabled=\{Boolean\(busyKey\) \|\| saving\}/gu) ?? []).length, 4, '专项和话题两行的档位与移除都锁');
+  assert.match(panel, /disabled=\{busy \|\| !selected \|\| selSaving\}/u, '添加范围弹窗按选中的目标锁');
+  assert.match(panel, /busy=\{Boolean\(busyKey\) \|\| \(pendingTrust !== null && scopeOf\(pendingTrust\.kind, pendingTrust\.id\)\?\.state === 'saving'\)\}/u, '信任确认弹窗按目标锁');
   const send = readSrc('cv', 'sendOp.ts');
   assert.match(send, /void pendingOps\.pullShared\(\)\.then\(\(\) => \{/u, '切回前台先补别的标签页的在途操作再查回执');
 });

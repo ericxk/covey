@@ -115,64 +115,109 @@ export const setScroll = (key: string, s: ScrollState, immediate = false): void 
  *  T1081：放进 composerStore（按话题订阅、合并着写盘），这里转一下，老的调用照旧 */
 export { getDraft, setDraft, useDraft, flushDrafts } from './composerStore';
 
-/* 已读上报（seen）的去重和失败退避，话题页、专项页和双栏共用这一份，按话题键记着这一版结果（token）发到哪了：
+/* 已读上报（seen）的去重和失败退避，话题页、专项页和双栏共用这一份，按话题键记着这一版结果（token）的那一次尝试：
  * - 同一版发出去以后（在路上或已送达）不再发；换了新一版结果照常发；
  * - 发失败了蓝点照样回来，但同一版要等退避时间过了才自动再发（2、4、8 秒……最多 1 分钟），连续失败 SEEN_MAX_FAILS 次就不再自动发；
- * - 失败之后用户在页面上点按或按键（重新点进话题、点回这一格）、切回前台、恢复联网，各放行一次。
+ * - 失败之后只有用户明确重新进来（点了导航、点回这一格、前进后退，地址栏的那条历史记录变了）才放行一次；
+ *   断网恢复、切回前台只认真正的状态变化（断过网、藏到后台过），SEEN_ENV_GAP_MS 里几次算一次。
+ *   页面上的普通点按、打字、快照里别的字段变了，都不算，不然一直 503 时每敲一个字就多发一次。
+ * - 每次尝试绑定它的 op_id（sendOp.sendQuiet 发出时绑上）：只有这一次的失败才记，同一话题被后发的顶掉的旧请求晚到的失败不算。
  * 以前失败就清掉记录：蓝点一回来页面马上再发，一秒能连发十几次。 */
 const SEEN_RETRY_MS = 2000;
 const SEEN_RETRY_MAX_MS = 60_000;
 export const SEEN_MAX_FAILS = 5;
+/** 断网恢复、切回前台这类放行，这么久里只算一次（网络抖动、电脑唤醒时联网和切前台一起来） */
+export const SEEN_ENV_GAP_MS = 30_000;
 const SEEN_KEEP = 200;
 
 interface SeenTry {
   token: string;
+  /** 这一次发出的 op_id；markSeenSent 放行到 sendQuiet 绑上之前是空串 */
+  opId: string;
   /** sent：发出去了，同一版不再发；failed：上一次没成，等退避或放行 */
   state: 'sent' | 'failed';
   /** 这一版连续失败了几次 */
   fails: number;
-  failedAt: number;
   /** 不早于这个时间才自动再发 */
   until: number;
+  /** 失败那一刻的导航记号和环境放行次数：之后变了才算用户重新进来过、网络或前台真的恢复过 */
+  nav: string;
+  env: number;
 }
 const seenTries = new Map<string, SeenTry>();
-/** 最近一次放行的时间：用户点按、按键，页面切回前台，恢复联网 */
-let seenReleasedAt = 0;
+/** 前进、后退的次数：退回到失败时的同一条历史记录，history.state 一样，靠它认出来 */
+let seenPops = 0;
+/** 断网恢复、切回前台放行过几次，和上一次放行的时间 */
+let seenEnv = 0;
+let seenEnvAt = 0;
 
-/** 页面要为话题 key 当前这一版结果（token）发 seen 前问一句：能发就记成已发出、返回 true */
+/** 导航记号：React Router 每次切页（push、replace）给 history.state 一个新 key，前进后退另记一次 */
+const navMark = (): string => {
+  if (typeof window === 'undefined' || !window.history) return `:${seenPops}`;
+  const st = window.history.state as { key?: unknown } | null;
+  return `${typeof st?.key === 'string' ? st.key : ''}:${seenPops}`;
+};
+
+/** 页面要为话题 key 当前这一版结果（token）发 seen 前问一句：能发就记成已发出、返回 true（随后 sendQuiet 绑上 op_id） */
 export const markSeenSent = (key: string, token = ''): boolean => {
   const cur: SeenTry | undefined = seenTries.get(key);
   if (cur && cur.token === token) {
     if (cur.state === 'sent') return false;
-    const released: boolean = seenReleasedAt > cur.failedAt;
+    const released: boolean = navMark() !== cur.nav || seenEnv > cur.env;
     if (!released && (cur.fails >= SEEN_MAX_FAILS || Date.now() < cur.until)) return false;
   }
   seenTries.delete(key);
-  seenTries.set(key, { token, state: 'sent', fails: cur?.token === token ? cur.fails : 0, failedAt: cur?.failedAt ?? 0, until: 0 });
+  seenTries.set(key, { token, opId: '', state: 'sent', fails: cur?.token === token ? cur.fails : 0, until: 0, nav: '', env: 0 });
   if (seenTries.size > SEEN_KEEP) seenTries.delete(seenTries.keys().next().value as string);
   return true;
 };
 
-/** 话题 key 这一次 seen 没成（没发到网页服务、Covey 拒收、刷新后查无此单）：记一次失败，按次数退避 */
-export const failSeenSent = (key: string): void => {
+/** 刚放行的那次 seen 发出去了：绑上它的 op_id（was 是网页服务换号前的旧 op_id，换号时跟着换） */
+export const bindSeenOp = (key: string, opId: string, was = ''): void => {
   const cur: SeenTry | undefined = seenTries.get(key);
-  if (!cur || cur.state !== 'sent') return;
-  const fails: number = cur.fails + 1;
-  const now: number = Date.now();
-  seenTries.set(key, { ...cur, state: 'failed', fails, failedAt: now, until: now + Math.min(SEEN_RETRY_MS * 2 ** (fails - 1), SEEN_RETRY_MAX_MS) });
+  if (cur && cur.state === 'sent' && cur.opId === was) cur.opId = opId;
 };
 
-const releaseSeen = (): void => {
-  seenReleasedAt = Date.now();
+/** 话题 key 的 op_id 这一次 seen 没成（没发到网页服务、Covey 拒收、刷新后查无此单）：是眼下这一次才记失败，按次数退避 */
+export const failSeenSent = (key: string, opId: string): void => {
+  const cur: SeenTry | undefined = seenTries.get(key);
+  if (!cur || cur.state !== 'sent' || !opId || cur.opId !== opId) return;
+  const fails: number = cur.fails + 1;
+  const now: number = Date.now();
+  seenTries.set(key, { ...cur, state: 'failed', fails, until: now + Math.min(SEEN_RETRY_MS * 2 ** (fails - 1), SEEN_RETRY_MAX_MS), nav: navMark(), env: seenEnv });
+};
+
+/** 真的断过网又连上、真的藏到后台又切回来：放行一次，SEEN_ENV_GAP_MS 里几次算一次 */
+const envBack = (): void => {
+  const now: number = Date.now();
+  if (now - seenEnvAt < SEEN_ENV_GAP_MS) return;
+  seenEnvAt = now;
+  seenEnv += 1;
 };
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-  window.addEventListener('pointerdown', releaseSeen, { capture: true, passive: true });
-  window.addEventListener('keydown', releaseSeen, { capture: true, passive: true });
-  window.addEventListener('online', releaseSeen);
+  let offline: boolean = typeof navigator !== 'undefined' && navigator.onLine === false;
+  window.addEventListener('offline', () => {
+    offline = true;
+  });
+  window.addEventListener('online', () => {
+    if (!offline) return;
+    offline = false;
+    envBack();
+  });
+  window.addEventListener('popstate', () => {
+    seenPops += 1;
+  });
 }
 if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  let hidden: boolean = document.visibilityState === 'hidden';
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') releaseSeen();
+    if (document.visibilityState === 'hidden') {
+      hidden = true;
+      return;
+    }
+    if (!hidden) return;
+    hidden = false;
+    envBack();
   });
 }
 

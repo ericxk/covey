@@ -41,6 +41,7 @@ import {
   isFailedPhase,
   isOverlayPhase,
   isUnconfirmedPhase,
+  isVerdictPhase,
   mergeStoredOps,
   nextPhase,
   OP_PHASES,
@@ -288,17 +289,46 @@ const SHARED_PHASE_EVENT: Partial<Record<PendingOpPhase, OpEvent>> = {
 /** 改托管档位等回执最长 60 秒（cv/opWords.ts 的 OP_WAIT_MS），再留 15 秒：发起的那页中途关了，别的页最多锁这么久 */
 export const SCOPE_SAVING_MS = 75_000;
 
-/** 话题（topic）或专项（project）的托管档位眼下正在保存的那条操作（发送中、网页服务已收下等回执）；本页和别的标签页发的都算 */
-export function savingScopeOp(ops: readonly PendingOp[], kind: 'topic' | 'project', key: string, nowMs: number): PendingOp | undefined {
+/** 托管档位的锁从发起那一刻（发起页记的 createdAt，随操作一起传给别的页）算 SCOPE_SAVING_MS：
+ *  别的页补读、改阶段都不续期，几个标签页同一时刻放开 */
+export const scopeLockEnd = (op: Pick<PendingOp, 'createdAt'>): number => op.createdAt + SCOPE_SAVING_MS;
+
+/** 几个标签页要互相看见的操作（托管档位） */
+export const isSharedOp = (op: Pick<PendingOp, 'kind'>): boolean => SHARED_KINDS.has(op.kind);
+
+/** 一个目标的托管档位眼下怎样：saving 是在保存（发送中、网页服务已收下等回执，还没到锁的截止时间），锁住；
+ *  unconfirmed 是没等到 Covey 确认（等满超时，或过了截止时间还没有结论），放开，但档位不能当成已生效 */
+export type ScopeOpState = 'saving' | 'unconfirmed';
+
+/** 下一个要从“在保存”变成“没等到确认”的时间（几个目标里最早的那个截止时间）；没有就是 Infinity。页面到点重画一次，再算下一个 */
+export function nextScopeLockEnd(ops: readonly PendingOp[], nowMs: number): number {
+  let next = Infinity;
+  for (const op of ops) {
+    if (!isSharedOp(op) || (op.phase !== 'sending' && op.phase !== 'waiting')) continue;
+    const end: number = scopeLockEnd(op);
+    if (end > nowMs) next = Math.min(next, end);
+  }
+  return next;
+}
+
+/** 话题（topic）或专项（project）的托管档位最新一条还没确认的操作和它的状态；本页和别的标签页发的都算 */
+export function scopeOpOf(
+  ops: readonly PendingOp[],
+  kind: 'topic' | 'project',
+  key: string,
+  nowMs: number,
+): { op: PendingOp; state: ScopeOpState } | undefined {
   let hit: PendingOp | undefined;
   for (const op of ops) {
-    if ((op.phase !== 'sending' && op.phase !== 'waiting') || nowMs - op.updatedAt >= SCOPE_SAVING_MS) continue;
+    if (!isUnconfirmedPhase(op.phase)) continue;
     const same: boolean = kind === 'topic'
       ? op.intent.type === 'topic_autonomy' && op.topicKey === key
       : op.intent.type === 'project_autonomy' && op.projectKey === key;
     if (same && (!hit || op.createdAt >= hit.createdAt)) hit = op;
   }
-  return hit;
+  if (!hit) return undefined;
+  const saving: boolean = (hit.phase === 'sending' || hit.phase === 'waiting') && nowMs < scopeLockEnd(hit);
+  return { op: hit, state: saving ? 'saving' : 'unconfirmed' };
 }
 
 /** 专项自己的意图：按 projectKey 叠在快照的专项上 */
@@ -1511,6 +1541,32 @@ interface PersistedEnvelope {
   who: string;
   savedAt: number;
   ops: PendingOp[];
+  /** 已经有了结论或收掉了的托管档位操作（SHARED_KINDS），见 EndedOp */
+  ended?: EndedOp[];
+}
+
+/** 一条托管档位操作在某个标签页里有了结论（办好、拒收、没送到）或被收掉了：记进同一份 IndexedDB 记录，
+ *  别的页手里还写着“等回执”的旧副本写回时照它丢掉，补读时照它收尾，不再把锁挂回来 */
+interface EndedOp {
+  opId: string;
+  phase: 'done' | 'failed' | 'unsent';
+  at: number;
+}
+/** 结束记录留多久：和没确认的操作最长留的时间一样，旧副本最晚这时也过期了 */
+const ENDED_KEEP_MS = PENDING_OP_TTL_MS;
+const ENDED_EVENT: Record<EndedOp['phase'], OpEvent> = { done: 'done', failed: 'failed', unsent: 'lost' };
+
+/** 读回 IndexedDB 记录里的结束记录：站点、身份不符、格式不对或过期的丢掉 */
+function parseEndedOps(raw: unknown, site: string, who: string, nowMs: number): EndedOp[] {
+  const env = raw as Partial<PersistedEnvelope> | null;
+  if (!env || typeof env !== 'object' || env.v !== PENDING_OPS_VERSION || env.site !== site || env.who !== who || !Array.isArray(env.ended)) {
+    return [];
+  }
+  return env.ended.filter((e: unknown): e is EndedOp => {
+    const x = e as Partial<EndedOp> | null;
+    return Boolean(x && typeof x.opId === 'string' && x.opId && (x.phase === 'done' || x.phase === 'failed' || x.phase === 'unsent')
+      && typeof x.at === 'number' && Number.isFinite(x.at) && nowMs - x.at < ENDED_KEEP_MS);
+  });
 }
 
 const opsStorageKey = (site: string, who: string): string => `${OPS_PREFIX}${hash(`${site}\u0000${who}`)}`;
@@ -1702,8 +1758,13 @@ export function createPendingOpsStore(opts: {
   /** 跟同站点、同账号的别的标签页互通在途操作（SHARED_KINDS）的频道；浏览器没有 BroadcastChannel 时只靠切回前台的 pullShared */
   let channel: BroadcastChannel | null = null;
   let channelKey = '';
-  /** 正在照别的标签页的消息改：这时的变化不再广播回去 */
+  /** 正在照别的标签页的消息（或 IndexedDB 里的结束记录）改：这时的变化不再广播回去 */
   let receiving = false;
+  /** 这页自己发起的托管档位操作：它们的中间进度（等回执、超时、没送到）才告诉别的页；
+   *  别的页传来的、刷新后读回来的，这页只传 Covey 的结论（自己查不到结果不算结束，免得别的页跟着提前放开） */
+  const mine = new Set<string>();
+  /** 托管档位操作的结束记录（EndedOp）：这页自己见到的和从 IndexedDB 读到的 */
+  const ended = new Map<string, EndedOp>();
 
   const rebuildAll = (): void => {
     allCache = map.size ? [...map.values()] : EMPTY_OPS;
@@ -1788,15 +1849,29 @@ export function createPendingOpsStore(opts: {
     return out.slice(-MAX_PERSISTED_OPS);
   };
 
-  const mergePersistedEnvelope = (prevRaw: unknown, site: string, who: string, localItems: readonly PendingOp[], nowMs: number): PersistedEnvelope | undefined => {
-    const items: PendingOp[] = mergeStoredOps(parsePersistedOps(prevRaw, site, who, nowMs), localItems, localRemoved, MAX_PERSISTED_OPS);
-    if (!items.length) return undefined;
+  /** 把本页要存的并进库里现有的。库里的结束记录和本页的并在一起写回；有结束记录的托管档位操作，
+   *  谁手里还写着没确认（别的页的旧副本）都不再写进去 */
+  const mergePersistedEnvelope = (
+    prevRaw: unknown,
+    site: string,
+    who: string,
+    localItems: readonly PendingOp[],
+    nowMs: number,
+    stored: readonly EndedOp[],
+  ): PersistedEnvelope | undefined => {
+    const allEnded = new Map<string, EndedOp>();
+    for (const e of [...stored, ...ended.values()]) if (nowMs - e.at < ENDED_KEEP_MS) allEnded.set(e.opId, e);
+    const endedList: EndedOp[] = [...allEnded.values()].slice(-MAX_PERSISTED_OPS);
+    const items: PendingOp[] = mergeStoredOps(parsePersistedOps(prevRaw, site, who, nowMs), localItems, localRemoved, MAX_PERSISTED_OPS)
+      .filter((op: PendingOp) => !(isSharedOp(op) && isUnconfirmedPhase(op.phase) && allEnded.has(op.opId)));
+    if (!items.length && !endedList.length) return undefined;
     return {
       v: PENDING_OPS_VERSION,
       site,
       who,
       savedAt: nowMs,
       ops: items,
+      ...(endedList.length ? { ended: endedList } : {}),
     };
   };
 
@@ -1812,16 +1887,23 @@ export function createPendingOpsStore(opts: {
     const key: string = opsStorageKey(site, who);
     const items: PendingOp[] = durableList();
     const nowMs: number = nowFn();
+    // 库里别的页记下的结束记录：写的时候照它丢掉旧副本，写完照它把这页手里的收尾
+    let stored: EndedOp[] = [];
     try {
       if (st.update) {
-        await st.update(key, (prev: unknown) => mergePersistedEnvelope(prev, site, who, items, nowMs));
+        await st.update(key, (prev: unknown) => {
+          stored = parseEndedOps(prev, site, who, nowMs);
+          return mergePersistedEnvelope(prev, site, who, items, nowMs, stored);
+        });
       } else {
         const prev: unknown = await st.get(key);
-        const next: PersistedEnvelope | undefined = mergePersistedEnvelope(prev, site, who, items, nowMs);
+        stored = parseEndedOps(prev, site, who, nowMs);
+        const next: PersistedEnvelope | undefined = mergePersistedEnvelope(prev, site, who, items, nowMs, stored);
         if (next === undefined) await st.del(key);
         else await st.set(key, next);
       }
       memoryFallback = false;
+      if (scopeSite === site && scopeWho === who) applyEnded(stored);
       return true;
     } catch {
       // 无痕模式、浏览器禁用 IndexedDB 或配额满时平滑退回内存，不中断交互
@@ -1854,6 +1936,39 @@ export function createPendingOpsStore(opts: {
     }
   };
 
+  const keepEnded = (e: EndedOp): void => {
+    ended.delete(e.opId);
+    ended.set(e.opId, e);
+    for (const [id, x] of ended) {
+      if (ended.size <= MAX_PERSISTED_OPS && nowFn() - x.at < ENDED_KEEP_MS) break;
+      ended.delete(id);
+    }
+  };
+
+  /** 托管档位操作这一步有了结论或被收掉了（对账对上了算办好）：记一条结束记录，随下一次落盘写进 IndexedDB。
+   *  没送到只认发起这一页说的（POST 没出去）；别的页自己查无此单不算，免得把发起页还在等的那条收掉 */
+  const noteEnded = (prev: PendingOp | undefined, next: PendingOp | undefined): void => {
+    if (!prev || !isSharedOp(prev) || ended.has(prev.opId) || (next && next.opId !== prev.opId)) return;
+    const phase: PendingOpPhase = next ? next.phase : prev.phase;
+    if (next && (isUnconfirmedPhase(phase) || (phase === 'unsent' && !mine.has(prev.opId)))) return;
+    keepEnded({ opId: prev.opId, phase: phase === 'failed' || phase === 'unsent' ? phase : 'done', at: nowFn() });
+  };
+
+  /** 照读到的结束记录收尾：这页手里还没确认的那条照它的结论走（不再广播，结束记录本身已经在库里） */
+  const applyEnded = (list: readonly EndedOp[]): void => {
+    for (const e of list) {
+      if (!ended.has(e.opId)) keepEnded(e);
+      const cur: PendingOp | undefined = map.get(e.opId);
+      if (!cur || !isUnconfirmedPhase(cur.phase)) continue;
+      receiving = true;
+      try {
+        apply(e.opId, ENDED_EVENT[e.phase]);
+      } finally {
+        receiving = false;
+      }
+    }
+  };
+
   const postShared = (op: PendingOp): void => {
     if (!channel) return;
     try {
@@ -1865,6 +1980,7 @@ export function createPendingOpsStore(opts: {
   };
 
   const notifyChange = (prev: PendingOp | undefined, next: PendingOp | undefined, opId: string): void => {
+    noteEnded(prev, next);
     rebuildAll();
     const touchSnap: boolean = Boolean(
       (prev && SNAPSHOT_KINDS.has(prev.kind)) || (next && SNAPSHOT_KINDS.has(next.kind)),
@@ -1879,11 +1995,12 @@ export function createPendingOpsStore(opts: {
     if ((prev && DURABLE_KINDS.has(prev.kind)) || (next && DURABLE_KINDS.has(next.kind))) {
       scheduleFlush();
     }
-    if (!receiving && next && SHARED_KINDS.has(next.kind)) postShared(next);
+    if (!receiving && next && isSharedOp(next) && (mine.has(next.opId) || isVerdictPhase(next.phase))) postShared(next);
   };
 
   const upsert = (op: PendingOp): void => {
     const prev: PendingOp | undefined = map.get(op.opId);
+    if (!prev && !receiving && isSharedOp(op)) mine.add(op.opId);
     let nextOp: PendingOp = op;
     const slot: string = overwriteSlot(op);
     if (slot) {
@@ -1948,6 +2065,7 @@ export function createPendingOpsStore(opts: {
     const prev: PendingOp | undefined = map.get(oldOpId);
     if (!prev) return map.get(newOpId);
     const next: PendingOp = { ...prev, opId: newOpId, updatedAt: nowFn() };
+    if (mine.has(oldOpId)) mine.add(newOpId);
     markLocalRemoved(oldOpId);
     if (isDurableOp(next)) localRemoved.delete(newOpId);
     map.delete(oldOpId);
@@ -1974,6 +2092,7 @@ export function createPendingOpsStore(opts: {
       if (!prev) continue;
       map.delete(id);
       markLocalRemoved(id);
+      noteEnded(prev, undefined);
       removed.push(prev);
     }
     if (!removed.length) return 0;
@@ -2077,10 +2196,12 @@ export function createPendingOpsStore(opts: {
   };
 
   /** 别的标签页的一条在途操作（SHARED_KINDS）：这页没有、还没确认的照着补上，已有的照它的阶段往前走；这页收掉过的、
-   *  同一个目标上这页有更新的操作时不补。补上的发送中那条先不查回执（对面的 POST 可能还没到，一查就成了查无此单），
-   *  网页服务收下以后才记成 restored，切回前台时 sendOp.recheckAwaitingOps 去查 */
+   *  已经有了结论的、同一个目标上这页有更新的操作时不补。补上的都记成 restored，切回前台时 sendOp.recheckAwaitingOps 去查
+   *  （查无此单、查不到在锁的截止时间前都不算结束：对面的 POST 可能还在路上） */
   const mergeShared = (remote: PendingOp): void => {
-    if (!SHARED_KINDS.has(remote.kind) || localRemoved.has(remote.opId)) return;
+    if (!isSharedOp(remote) || localRemoved.has(remote.opId)) return;
+    // 已经有了结论的，晚到的旧消息、旧副本（还写着等回执）不再补回来
+    if (ended.has(remote.opId) && !isVerdictPhase(remote.phase)) return;
     const cur: PendingOp | undefined = map.get(remote.opId);
     if (!cur) {
       if (!isUnconfirmedPhase(remote.phase)) return;
@@ -2090,12 +2211,12 @@ export function createPendingOpsStore(opts: {
     receiving = true;
     try {
       if (!cur) {
-        upsert({ ...remote, restored: remote.phase !== 'sending' });
+        upsert({ ...remote, restored: true });
         return;
       }
       const ev: OpEvent | undefined = SHARED_PHASE_EVENT[remote.phase];
       const next: PendingOp | undefined = ev ? apply(remote.opId, ev, { message: remote.message }) : cur;
-      if (next && remote.phase !== 'sending' && isUnconfirmedPhase(next.phase) && !next.restored) patch(remote.opId, { restored: true });
+      if (next && isUnconfirmedPhase(next.phase) && !next.restored && !mine.has(remote.opId)) patch(remote.opId, { restored: true });
     } finally {
       receiving = false;
     }
@@ -2118,7 +2239,13 @@ export function createPendingOpsStore(opts: {
     channel = null;
     channelKey = key;
     if (!site || !who || typeof BroadcastChannel === 'undefined' || typeof document === 'undefined') return;
-    channel = new BroadcastChannel(key);
+    try {
+      channel = new BroadcastChannel(key);
+    } catch (e) {
+      // 有这个接口却不让用（如 SecurityError）：只靠切回前台时从 IndexedDB 补（pullShared），别的照常
+      console.error('[pendingOps] 开不了跟别的标签页互通的频道', e);
+      return;
+    }
     channel.onmessage = (ev: MessageEvent) => receiveShared(ev.data);
   };
 
@@ -2131,6 +2258,7 @@ export function createPendingOpsStore(opts: {
     try {
       const raw: unknown = await st.get(opsStorageKey(site, who));
       if (scopeSite !== site || scopeWho !== who) return;
+      applyEnded(parseEndedOps(raw, site, who, nowFn()));
       for (const op of parsePersistedOps(raw, site, who, nowFn())) mergeShared(op);
     } catch {
       memoryFallback = true;
@@ -2184,13 +2312,16 @@ export function createPendingOpsStore(opts: {
           if (scopeSite !== site || scopeWho !== who) return;
           const items: PendingOp[] = parsePersistedOps(lateRaw, site, who, nowFn());
           if (items.length) hydrateFromList(items);
+          applyEnded(parseEndedOps(lateRaw, site, who, nowFn()));
         }, () => {
           memoryFallback = true;
         });
         return 0;
       }
       const items: PendingOp[] = parsePersistedOps(got, site, who, nowFn());
-      return hydrateFromList(items);
+      const added: number = hydrateFromList(items);
+      applyEnded(parseEndedOps(got, site, who, nowFn()));
+      return added;
     } catch {
       memoryFallback = true;
       return 0;
@@ -2202,22 +2333,26 @@ export function createPendingOpsStore(opts: {
     scopeSite = site;
     scopeWho = who;
     openShared(site, who);
-    if (changed) localRemoved.clear();
+    if (changed) {
+      localRemoved.clear();
+      ended.clear();
+    }
     const st: PendingOpsStorage | null = getStorage();
     if (!st) {
       memoryFallback = true;
       return;
     }
-    const mine: string = opsStorageKey(site, who);
+    const own: string = opsStorageKey(site, who);
     try {
       if (changed) {
-        const raw: unknown = await st.get(mine);
+        const raw: unknown = await st.get(own);
         const items: PendingOp[] = parsePersistedOps(raw, site, who, nowFn());
         if (items.length) hydrateFromList(items);
+        applyEnded(parseEndedOps(raw, site, who, nowFn()));
       }
       // 清理其他账号或站点留下的待确认记录，保证按当前页与账号严格隔离
       for (const k of await st.keys()) {
-        if (k !== mine) await st.del(String(k));
+        if (k !== own) await st.del(String(k));
       }
       if (durableList().length) await doFlush();
     } catch {
@@ -2227,6 +2362,7 @@ export function createPendingOpsStore(opts: {
 
   const clearStored = async (): Promise<void> => {
     localRemoved.clear();
+    ended.clear();
     clearMemory();
     const st: PendingOpsStorage | null = getStorage();
     if (!st) return;
