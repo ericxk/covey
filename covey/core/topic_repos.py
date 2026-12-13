@@ -156,6 +156,17 @@ def repo_of(workdir, now=None) -> str:
     return found
 
 
+def worktree_repo(tree) -> str:
+    """``repo_of`` of the worktree ``tree`` read now, not kept: the main repository's ``.git`` (a real path) its ``.git``
+    file names; '' when it has none, or one that is broken or cannot be read. For a check under a worktree's lock
+    (core/repomap.py), where what was read minutes ago may be another clone's."""
+    git = Path(tree) / ".git"
+    try:
+        return _linked(git) if git.is_file() else ""
+    except OSError:
+        return ""
+
+
 def is_git_dir(git: Path) -> bool:
     """Whether ``git`` is a valid git metadata directory (contains a ``HEAD`` file)."""
     return git.is_dir() and (git / "HEAD").is_file()

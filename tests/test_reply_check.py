@@ -600,6 +600,90 @@ class FactPreservationTest(unittest.TestCase):
                 found = check(draft, said)
                 self.assertTrue(found.ok, found.detail)
 
+    def test_a_links_words_in_code_a_quoted_definition_a_querys_slash_and_a_file_name_are_read_as_written(self):
+        """Code in a link's words is its words, read from the reply as written (only the Markdown is found with the code
+        blanked): [`a.py`] and [`b.py`] swapping their targets, or the same code words leading elsewhere, is a changed link,
+        while a link written inside code is none. A definition in a block quote is one; a query or a fragment keeps its last
+        slash; a bare address running on into a file's name (A月报.pdf) did not end where the Chinese begins."""
+        filler, tail = ("这里是补充细节说明，交代具体排查背景和验证结果。" * n for n in (6, 4))
+
+        def check(draft, said):
+            return reply_check.check_fact_preservation(f"结论：见下。\n{draft}\n\n{filler}", f"**结论：见下。**\n{said}\n\n{tail}")
+
+        for draft, said in (
+                ("[`a.py`](https://example.org/a.py) 与 [`b.py`](https://example.org/b.py)",
+                 "[`a.py`](https://example.org/b.py) 与 [`b.py`](https://example.org/a.py)"),
+                ("[`a.py`](./a.py) 与 [`b.py`](./b.py)", "[a.py](./b.py) 与 [b.py](./a.py)"),
+                ("[`日志`](https://example.org/a) 与 [`日志`](https://example.org/b)",
+                 "[`日志`](https://example.org/b) 与 [`日志`](https://example.org/a)"),
+                ("[`说明`](./a.md) 和 [`说明`](./b.md)", "[`说明`](./a.md)"),
+                ("> [报告][r]\n>\n> [r]: ./a.md", "> [报告][r]\n>\n> [r]: ./b.md"),
+                ("> [甲][a] [乙][b]\n>\n> [a]: https://example.org/a\n> [b]:\n>   https://example.org/b",
+                 "> [甲][b] [乙][a]\n>\n> [a]: https://example.org/a\n> [b]:\n>   https://example.org/b"),
+                ("[报告](https://example.org/get?path=a/)", "[报告](https://example.org/get?path=a)"),
+                ("[报告](https://example.org/doc#a/)", "[报告](https://example.org/doc#a)"),
+                ("详见 https://example.org/A月报.pdf 。", "详见 [报告](https://example.org/A)。"),
+                ("示例为 `[报告](./a.md)`", "见 [报告](./a.md)"),
+        ):
+            with self.subTest(said=said):
+                found = check(draft, said)
+                self.assertEqual((found.ok, found.reason), (False, "mutated_links"))
+
+        for draft, said in (
+                ("[`a.py`](./a.py) 与 [`b.py`](./b.py)", "参见 [`b.py`](./b.py) 与 [a.py](./a.py)"),
+                ("> [报告][r]\n>\n> [r]: ./a.md", "[报告](./a.md)"),
+                ("[报告](https://example.org/get?path=a/)", "参见[报告](https://example.org/get?path=a/)"),
+                ("[报告](https://example.org/a/)", "[报告](https://example.org/a)"),
+                ("见 https://example.org/a里面的说明", "见[报告](https://example.org/a)"),
+        ):
+            with self.subTest(said=said):
+                found = check(draft, said)
+                self.assertTrue(found.ok, found.detail)
+        self.assertEqual(reply_check.links("[`a.py`](./a.py)"), (("a.py", "./a.py", False),))
+
+    def test_a_count_in_words_a_signed_time_a_percentage_and_a_bold_figure_keep_their_way_and_ranges_their_order(self):
+        """新增三条 is up: it never vouches for 删除 3 条 or 删除三条 (no wayless 3 beside it). -1h2m3s keeps its minus in
+        every part, a percentage or 百分点 its sign or word (+45% is never 减少了 45%, 上升 3 个百分点 never 下降), only turned
+        round: a table's -18.8 pp may be 低 18.8 个百分点, 30%–40% is a range. Both ends of 12 秒到 18 秒 and of 一到五次 are
+        checked, in order; **55** 秒 is 55 秒; a one-character word says the way only right before the number."""
+        filler, tail = ("这里是补充细节说明，交代具体排查背景和验证结果。" * n for n in (6, 4))
+
+        def check(draft, said):
+            return reply_check.check_fact_preservation(f"结论：{draft}\n\n{filler}", f"**结论：{said}**\n\n{tail}")
+
+        for draft, said, named in (
+                ("新增三条。", "删除 3 条。", "减3 个"),
+                ("新增三条。", "删除三条。", "减3 个"),
+                ("耗时变化 -1h2m3s。", "耗时变化 +1h2m3s。", "+1 h"),
+                ("延迟 +45%。", "延迟减少了 45%。", "减45%"),
+                ("错误率上升 3 个百分点。", "错误率下降 3 个百分点。", "减3pp"),
+                ("延迟 **+45** 秒。", "延迟减少了 **45** 秒。", "减45 s"),
+                ("耗时 45 秒。", "耗时 **55** 秒。", "55 s"),
+                ("耗时 12 秒到 18 秒。", "耗时 18 秒到 12 秒。", "18~12 s（原稿两端反过来）"),
+                ("每天一到五次。", "每天一到两次。", "2 个"),
+                ("每天一到五次。", "每天五到一次。", "5~1 个（原稿两端反过来）"),
+                ("改了 three files。", "改了 one file。", "1 个"),
+        ):
+            with self.subTest(said=said):
+                found = check(draft, said)
+                self.assertEqual((found.ok, found.reason), (False, "mutated_quantities"))
+                self.assertIn(named, found.invented)
+
+        for draft, said in (
+                ("新增三条。", "增加了 3 条。"),
+                ("耗时变化 -1h2m3s。", "耗时缩短了 1h2m3s。"),
+                ("准确率 -18.8 pp。", "准确率低 18.8 个百分点。"),
+                ("命中率 97.0%–98.6%。", "命中率 97.0% 到 98.6%。"),
+                ("高档 +18.0 pp。", "高档减无思考档拉开 18.0 个百分点。"),
+                ("耗时 45 秒。", "耗时 **45** 秒。"),
+                ("耗时 12 秒到 18 秒。", "耗时 12 至 18 秒。"),
+                ("耗时 12-18 秒。", "耗时 12 -18 秒。"),
+                ("每天一到五次。", "每天 1 到 5 次。"),
+        ):
+            with self.subTest(said=said):
+                found = check(draft, said)
+                self.assertTrue(found.ok, found.detail)
+
     def test_rejects_large_number_loss_and_missing_rich_blocks(self):
         orig = (
             "结论：通过率 55.6%，拦坏题 60.0%，错杀 4.2%，对照 14/18，提交 ea0e3433。\n"

@@ -11,8 +11,8 @@ One rule for both places that offer them for cleaning: the 网页「常用路径
   done by then, one a read error stopped (``failed``: a directory or a ``.git`` that cannot be read) or one whose thread could
   not start gives the last complete scan marked ``stale``, or before any ``reading`` (or ``failed``), never a partial or empty
   list that reads as a full one. Removals are counted per root (``removals``, the page's prune and 清掉 alike): a scan that
-  began before one is read again, a page made while one happened is made again, and the last complete scan drops what was
-  removed.
+  began before one is read again, a page made while one happened is made again (or, removals going on, offers nothing and
+  says ``reading``), and the last complete scan drops what was removed.
 - Which may go (``topic_ended``): the worktree's topic, by the id8 in its path, has every job ended and the last more than
   PRUNABLE_AFTER ago; one that cannot be told is not offered.
 - Removing one (``prune_worktrees``, the one entry of the page and of 清掉): each path under the lock core/repomap.py
@@ -20,8 +20,10 @@ One rule for both places that offer them for cleaning: the 网页「常用路径
   one held now is skipped, not waited for), then read again under it: still that worktree, its topic as above, no running job with its workdir in it, no
   background command or pending revisit of its topic (``prune_refusal``), no process in it (core/process.py
   ``paths_in_use_report`` read for it now, not once a batch; a process table that cannot be read keeps it, processes whose open
-  files cannot be read are said in the receipt). Only a worktree directory under the root, no link; ``git worktree remove``
-  without --force from its main repository (one with changes, untracked files or a lock stays), its branch untouched.
+  files cannot be read are said in the receipt). What it has checked out (branch, commit) is noted beside its lock
+  (``note_checkout``; one that cannot be noted stays), so core/repomap.py makes it again on that branch. Only a worktree
+  directory under the root, no link; ``git worktree remove`` without --force from its main repository (one with changes,
+  untracked files or a lock stays), its branch untouched.
 """
 from __future__ import annotations
 
@@ -39,8 +41,8 @@ from covey.core import bg, revisits, topic_repos
 from covey.core.file_lock import file_lock, runtime_locks_enabled
 from covey.core.jobs import running_job_records, topic_job_records
 from covey.core.process import paths_in_use_report
-from covey.core.repomap import worktree_lock
-from covey.core.state import epoch_seconds, read_object
+from covey.core.repomap import worktree_lock, worktree_note
+from covey.core.state import epoch_seconds, read_object, write_json
 from covey.core.statuses import ENDED
 from covey.core.workspaces import worktree_root
 
@@ -221,7 +223,8 @@ def worktrees_page(state_dir, now) -> dict:
     (``topic_ended``; one that cannot be told is not), PRUNE_MAX at most. Any other: the last complete scan with ``stale`` and
     ``scanned_at`` (and ``failed``, why, when a read failed or the thread did not start), or before any {total 0, prunable [],
     ``reading`` or ``failed``}. A worktree removed while the page was made is not on it: it is made again from the last
-    complete scan, which no longer lists it. ``tail`` is the path under that root, which ``prune_worktrees`` takes as it is."""
+    complete scan, which no longer lists it, three times at most; past them nothing is offered ({total, prunable [],
+    ``reading``}: the next page reads again). ``tail`` is the path under that root, which ``prune_worktrees`` takes as it is."""
     root = worktree_root()
     deadline = time.monotonic() + WORKTREE_SECONDS
     for _ in range(2):
@@ -244,9 +247,9 @@ def worktrees_page(state_dir, now) -> dict:
         page = {"total": len(found), "prunable": prunable_of(state_dir, found, now), **marks}
         with SCANS_LOCK:
             if REMOVALS.get(str(root), 0) == version:
-                break
+                return page
             version, found = REMOVALS.get(str(root), 0), LAST_SCAN.get(str(root), (0, []))[1]
-    return page
+    return {"total": len(found), "prunable": [], "reading": True}  # Still removing: nothing offered, read again soon.
 
 
 def prunable_of(state_dir, found, now) -> list:
@@ -292,12 +295,13 @@ def prune_one(state_dir, root, text, now) -> Pruned:
     """``text``'s worktree removed when nothing is against it, read under its lock (core/repomap.py ``worktree_lock``, in its
     repository's git directory: the one ``worktree_for`` makes or takes it up under, for either layout; one held now is
     skipped, not waited for, a topic is using it): the path still that worktree (``worktree_target``), ``prune_refusal``, then
-    no process in it now (``paths_in_use_report`` of its directory; one that cannot be told keeps it)."""
+    no process in it now (``paths_in_use_report`` of its directory; one that cannot be told keeps it), then what it has
+    checked out noted (``note_checkout``: one that cannot be noted stays)."""
     try:
         target = worktree_target(root, text)
     except ValueError as exc:
         return Pruned(text, SKIPPED, str(exc))
-    git_dir = topic_repos.repo_of(str(target))
+    git_dir = topic_repos.worktree_repo(target)
     if not git_dir:
         return Pruned(text, SKIPPED, "找不到它的主仓库")
     lock, held = worktree_lock(target, git_dir), contextlib.ExitStack()
@@ -327,7 +331,14 @@ def prune_one(state_dir, root, text, now) -> Pruned:
                 why = "有进程正在这个目录里" if target in used else ""
         if why:
             return Pruned(text, SKIPPED, why)
+        note = worktree_note(target, git_dir)
+        why = note_checkout(target, note, now)
+        if why:
+            return Pruned(text, SKIPPED, why + "，没删")
         why = remove_worktree(target)
+        if why:
+            with contextlib.suppress(OSError):  # It stays: the note would say what it had.
+                note.unlink()
     if why:
         return Pruned(text, KEPT, why)
     with SCANS_LOCK:  # A scan begun before is not kept; the last complete one no longer lists it.
@@ -397,6 +408,24 @@ def worktree_target(root, text):
     except OSError as exc:
         raise ValueError(f"读不了这个目录（{type(exc).__name__}）") from None
     return target
+
+
+def note_checkout(target, note, now) -> str:
+    """``note`` (core/repomap.py ``worktree_note``) of what the worktree ``target`` has checked out, {branch ('' for none),
+    head, at}, written before it is removed: made again, it is on that branch, or from main only when that commit is in it.
+    '' when noted, else why not (it is then not removed)."""
+    try:
+        proc = subprocess.run(["git", "-C", str(target), "rev-parse", "--verify", "-q", "HEAD"], capture_output=True, text=True,
+                              timeout=GIT_SECONDS, check=False, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return "读不出它当前的提交"
+        note.parent.mkdir(exist_ok=True)
+        write_json(note, {"branch": worktree_branch(target), "head": proc.stdout.strip(), "at": now})
+    except subprocess.TimeoutExpired:
+        return f"git 超过 {GIT_SECONDS} 秒没有答复"
+    except OSError as exc:
+        return f"记不下它清理前的分支和提交（{type(exc).__name__}）"
+    return ""
 
 
 def remove_worktree(target) -> str:

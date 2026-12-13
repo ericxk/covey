@@ -218,6 +218,20 @@ class PolishTextTest(unittest.TestCase):
                                            log=self.logs.append)
         self.assertEqual((out.applied, ask.call_count), (True, 1))
 
+    def test_code_named_links_swapped_or_a_count_in_words_turned_round_is_never_taken_first(self):
+        """[`a.py`] and [`b.py`] swapping their targets, or the draft's 新增三条 said 删除 3 条, is sent back once, then the
+        draft goes out as it is: code in a link's words is its words, a count in words keeps its way."""
+        said = "新增三条规则，改动见 [`a.py`](https://example.org/a.py) 与 [`b.py`](https://example.org/b.py)。"
+        raw = _dense_reply() + "\n" + said
+        for wrong in ("新增三条规则，改动见 [`a.py`](https://example.org/b.py) 与 [`b.py`](https://example.org/a.py)。",
+                      "删除 3 条规则，改动见 [`a.py`](https://example.org/a.py) 与 [`b.py`](https://example.org/b.py)。"):
+            with self.subTest(wrong=wrong), mock.patch("covey.app.assist.route", return_value=_route_ready()), \
+                    mock.patch("covey.app.assist.ask", return_value=_envelope(_clean_polished() + "\n" + wrong)) as ask:
+                out = reply_polish.polish_text(raw, owner_request="请汇总", topics=self.topics,
+                                               state_dir=self.state, log=self.logs.append)
+                self.assertEqual((out.applied, out.text, ask.call_count), (False, raw, 2))
+                self.assertIn(out.reason, ("fact_check:mutated_quantities", "fact_check:mutated_links"))
+
     def test_retries_once_with_error_detail_even_after_slow_first_call_and_adopts_fix(self):
         raw = _dense_reply()
         bad_id = _clean_polished().replace("case027", "case250")
