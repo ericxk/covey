@@ -54,6 +54,7 @@ PROJECT_EXEMPT = "所在专项已停托，等你定"
 PROJECT_STOPPED = "专项已停托"  # A project set to 停托, on its own card and page.
 NOT_PICKED = "范围是「只托勾选」，这个话题和它的专项都没勾选"
 UNREADABLE = "话题或专项的记录暂时读不出，先等你定"
+BAD_PROJECT = "话题记录里的专项归属读不出，先等你定"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -140,25 +141,57 @@ def topic_record(path) -> dict | None:
     return found if isinstance(found, dict) else None
 
 
-def reach(state_dir, topic_id, autonomy, data=None) -> Reach:
-    """``resolve`` of the topic ``topic_id`` as its topic.json (``data`` when the caller has read it) and its project's record
-    say now (read without a lock: rule 2). Either there and not readable now, its cards wait (UNREADABLE): 停托 never lapses
-    into going on for a passing read error (the project's only when the topic follows it). Whether it is a lead and which
-    project reaches it are read from that same ``data``, never from a second read of the file that may fail where the first
-    did not (a topic.json missing is a topic of no project; one that cannot be read, UNREADABLE)."""
+@dataclasses.dataclass(frozen=True)
+class Placed:
+    """Where a topic stands in 托管's 范围 whatever the global settings say (``placed``: what ``reach`` reads from the disk):
+    the modes, why the system never lets it go on and its project, as ``resolve`` takes them; ``held``: the Reach its cards
+    wait at whatever they say (UNREADABLE, BAD_PROJECT), None when they may go on."""
+    topic_mode: str = INHERIT
+    project_mode: str = INHERIT
+    excluded: str = ""
+    project_id: str = ""
+    held: Reach | None = None
+
+    def under(self, autonomy) -> Reach:
+        """The topic's ``Reach`` under ``autonomy`` (core/butler_settings.py Autonomy, as it holds at the time decided at)."""
+        if self.held is not None:
+            return self.held
+        return resolve(autonomy, self.topic_mode, self.project_mode, self.excluded, self.project_id)
+
+
+def placed(state_dir, topic_id, data=None) -> Placed:
+    """``Placed`` of the topic ``topic_id`` as its topic.json (``data`` when the caller has read it) and its project's record
+    say now (read without a lock: rule 2), every read done here: a caller that decides at a time (app/questions/questions.py
+    ``_last_word``) reads this first and takes the time after, so a slow disk does not carry its decision past a window's
+    end. Either record there and not readable now, its cards wait (UNREADABLE): 停托 never lapses into going on for a passing
+    read error (the project's only when the topic follows it). A ``project`` field that names no project (a role or id that
+    is not one, not an object) is not taken for no project: its cards wait (BAD_PROJECT) and it is logged, as a project set
+    to 停托 may be the one it was. Whether it is a lead and which project reaches it are read from that same ``data``, never
+    from a second read of the file that may fail where the first did not (a topic.json missing is a topic of no project; one
+    that cannot be read, UNREADABLE)."""
     if not isinstance(topic_id, str) or not projects.TOPIC_RE.fullmatch(topic_id):
-        return resolve(autonomy, excluded=SYSTEM_WORDS["butler"] if topic_id else "")
+        return Placed(excluded=SYSTEM_WORDS["butler"] if topic_id else "")
     if data is None:
         data = topic_record(projects.topic_file(state_dir, topic_id))
         if data is None:
             LOG.warning("topic.json of %s unreadable now: its cards wait", topic_id)
-            return Reach("", TOPIC, True, UNREADABLE)
+            return Placed(held=Reach("", TOPIC, True, UNREADABLE))
     never = excluded(topic_id, data)
-    pid, mode = project_mode(state_dir, projects.project_in(data))
-    if mode is None and not never and mode_of(data) == INHERIT:
+    found, own = projects.project_in(data), mode_of(data)
+    follows = not never and own == INHERIT
+    if found is None and data.get("project") is not None and follows:
+        LOG.warning("project field of %s names no project: its cards wait (%r)", topic_id, data.get("project"))
+        return Placed(held=Reach("", PROJECT, True, BAD_PROJECT))
+    pid, mode = project_mode(state_dir, found)
+    if mode is None and follows:
         LOG.warning("project record %s of %s unreadable now: its cards wait", pid, topic_id)
-        return Reach("", PROJECT, True, UNREADABLE, project_id=pid)
-    return resolve(autonomy, mode_of(data), mode or INHERIT, never, pid)
+        return Placed(held=Reach("", PROJECT, True, UNREADABLE, project_id=pid))
+    return Placed(own, mode or INHERIT, never, pid)
+
+
+def reach(state_dir, topic_id, autonomy, data=None) -> Reach:
+    """``placed`` under ``autonomy``: where the topic ``topic_id`` stands in 托管's 范围 now."""
+    return placed(state_dir, topic_id, data).under(autonomy)
 
 
 def parse_mode(raw, confirm=False) -> str:

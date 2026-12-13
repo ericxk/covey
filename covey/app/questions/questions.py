@@ -396,13 +396,12 @@ class Questions:
     def _take(self, ctx, chat, token, path, fields, event_id, by, member="", past=None) -> tuple:
         """The pending question ``token`` taken for this answer under its card's lock: (its record moved to submitting, who
         gave it in the same write, and the answers). ``past``: a card that goes on by itself (``_auto_take``), its topic's
-        cards that went on, for its last check (``_last_word``)."""
+        cards that went on, for its last check (``_last_word``), made after every check that may wait (a native question's
+        control) and at the time its answer is written with (``answered_at``)."""
         # The card lock first: an answer clicked while its form is still being recorded waits for it.
         with question_card_lock(path), resource_lock("question", path):
             record = scoped_question(ctx, chat, token)
             self._check_not_pending(ctx, chat, record, token)
-            if past is not None:
-                self._last_word(ctx, path, record, past)
             if record.get("native_live_question") is True:
                 active = self.runtime.jobs.by_id.get(record["job_id"])
                 control = active.backend_control if active is not None else None
@@ -410,6 +409,7 @@ class Questions:
                     raise ValueError("原生问题已失去原执行上下文")
                 with control.control_lock:
                     self.native.live_control(ctx, active, record)
+            now = time.time() if past is None else self._last_word(ctx, path, record, past)
             answers, response = submitted_answer(record, fields)
             # Persist intent first, who gave it in the same write (WAVE12 C2). Never retry an ambiguous write as another task.
             given_by = by_fields(by)
@@ -419,7 +419,7 @@ class Questions:
                      if topic_first.enabled() and given_by.get("party") not in (PARTY_LEAD, PARTY_BRIDGE)
                      and response.get("response_kind") not in (DELEGATE, night_auto_advance.KIND) else {})
             record = transition_question(path, {"pending"}, status="submitting", answers=answers, answer_event=event_id,
-                                         answered_at=time.time(),  # For the group card's "张三 · 14:05" (core/by_line.py).
+                                         answered_at=now,  # For the group card's "张三 · 14:05" (core/by_line.py).
                                          **({"answer_by": given_by} if given_by else {}),
                                          **({"answer_by_id": member} if member else {}),
                                          **({CHOSE_RECOMMENDED: picks} if picks else {}), **response)
@@ -427,13 +427,14 @@ class Questions:
         return record, answers
 
     def _auto_take(self, ctx, chat, token, path, fields, event_id, by) -> tuple:
-        """``_take`` of a card that goes on by itself (core/night_auto_advance.py FIELD), one card of a topic at a time, so the
-        count its last check reads and the write that takes its place in the topic's cap are one step: the topic's cards
-        that went on (COUNTED, answers on their way included) are read first, outside the card's lock (no scan of the
-        questions under it). A card refused there (Withdrawn) is painted again as it was left, once the locks are let go."""
-        with resource_lock("auto-answer", ctx.topic_id):
-            past = [row for _, row in directory_store(path.parent).query(
-                topic_id=ctx.topic_id, status=night_auto_advance.COUNTED, readonly=True)]
+        """``_take`` of a card that goes on by itself (core/night_auto_advance.py FIELD), one card of a topic at a time across
+        the Bridge and its task runners (core/locks.py "auto-answer", a file under the topic's directory), so the count its
+        last check reads and the write that takes its place in the topic's cap are one step: the topic's cards that went on
+        (``went_on``) are read first, outside the card's lock (no scan of the questions under it). Held only for that step,
+        never across the answer's delivery. A card refused there (Withdrawn) is painted again as it was left, once the locks
+        are let go."""
+        with resource_lock("auto-answer", Path(ctx.state_dir) / "topics" / ctx.topic_id / "auto-answer"):
+            past = went_on(path, ctx.topic_id)
             try:
                 return self._take(ctx, chat, token, path, fields, event_id, by, past=past)
             except night_auto_advance.Withdrawn as refused:
@@ -448,13 +449,16 @@ class Questions:
         and a while may have passed (the owner went back to 严格手动, ended 忙碌托管, set its topic or project to 停托 or
         lowered its cap; its window ended): all read again here, at the time now. Withdrawn when it may not go on: its
         stamp dropped (FUSED when its cap or 信任's hours stop it, which its card says) unless it is only not yet (WAIT,
-        MOVED: the watcher's next look sees to it)."""
+        MOVED: the watcher's next look sees to it). Everything it needs is read first (the settings, the topic's and its
+        project's records: ``placed``), then the time taken: the time it decides at, which it returns for the answer's
+        ``answered_at``, so a read that hangs past a window's end is not decided at the time before it."""
         loaded = butler_settings.load(ctx.state_dir)
+        where = autonomy_scope.placed(ctx.state_dir, ctx.topic_id)
         now = time.time()
-        scope = autonomy_scope.reach(ctx.state_dir, ctx.topic_id, night_auto_advance.autonomy_of(loaded, now))
+        scope = where.under(night_auto_advance.autonomy_of(loaded, now))
         why, fused = night_auto_advance.last_word(record, loaded, now, scope, past)
         if not why:
-            return
+            return now
         left = None
         if why not in (night_auto_advance.WAIT, night_auto_advance.MOVED):
             left = update_question(path, lambda current: night_auto_advance.withdrawn(current, fused), expected={"pending"})
@@ -938,6 +942,22 @@ class Questions:
 # The follow-up states a settled question's card names (cards/question_cards.py); a follow-up that
 # went on past them (``continued``: it asked and was answered in turn) leaves the last one shown.
 CONTINUATION_STATES = TERMINAL | {"queued", "running", "waiting_user"}
+
+
+def went_on(path, topic) -> list:
+    """The cards of ``topic`` that went on (core/night_auto_advance.py COUNTED: answers on their way too) as the disk has them
+    now, for the card at ``path`` about to go on by itself (``Questions._auto_take``, under its topic's lock): the questions'
+    index in memory (core/store.py) may not have seen yet what another process (the watcher, a task runner) wrote, so each of
+    the topic's other pending cards stamped to go on (the only ones that may have just gone) is read again by name; one that
+    cannot be read now counts as the index has it."""
+    found = []
+    for where, row in directory_store(path.parent).query(topic_id=topic, status=night_auto_advance.COUNTED | {"pending"},
+                                                          readonly=True):
+        if row.get("status") == "pending" and where != path and night_auto_advance.plan(row) is not None:
+            row = read_object(where) or row
+        if row.get("status") in night_auto_advance.COUNTED:
+            found.append(row)
+    return found
 
 
 def with_approvals(state_dir, record, text) -> str:

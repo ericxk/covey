@@ -18,15 +18,13 @@ import hashlib
 import time
 from pathlib import Path
 
-from covey.app.channels.plain_presenter import route_system_notice
+from covey.app.channels.plain_presenter import feishu_outcome, route_system_notice
 from covey.app.panels import pins
 from covey.cards import web_links
 from covey.core import board_read, butler_settings, quiet_hours, wait_remind, web_sync
 from covey.core.channels import SEND_NOT_SENT, SEND_SENT, SEND_UNCERTAIN
 from covey.core.loops import every
 from covey.core.store import directory_store
-from covey.feishu.messenger import unsent_outcome
-from covey.feishu.transport import NOT_SENT
 
 TICK = 30  # Seconds between looks.
 START_WAIT = 45  # Seconds after the Bridge starts before the first.
@@ -124,7 +122,6 @@ class WaitRemind:
         chat = self.runtime.access.notify_chat()
         if not chat:
             return ""
-        if self.messenger.send_message(ctx.profile, chat, text, key, voice=self.voice,
-                                       on_sent=lambda message: pins.remember_notice(ctx.state_dir, chat, message)):
-            return SEND_SENT
-        return SEND_NOT_SENT if unsent_outcome(self.messenger) == NOT_SENT else SEND_UNCERTAIN
+        return feishu_outcome(self.messenger, self.messenger.send_message(
+            ctx.profile, chat, text, key, voice=self.voice,
+            on_sent=lambda message: pins.remember_notice(ctx.state_dir, chat, message)))

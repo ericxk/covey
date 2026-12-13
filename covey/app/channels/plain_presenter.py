@@ -27,6 +27,8 @@ from covey.core.channels import (
 from covey.core.state import read_object
 from covey.core.text import cut
 from covey.core.topics import topic_file, topic_label
+from covey.feishu.messenger import unsent_outcome
+from covey.feishu.transport import NOT_SENT
 
 DEFAULT_MAX_SEGMENTS = 5
 RETRY_BACKOFF_SECONDS = (1.0, 2.0, 4.0)
@@ -749,3 +751,12 @@ def route_system_notice(
         kind="push",
     )
     return adapter.channel_id, report.outcome
+
+
+def feishu_outcome(messenger, sent) -> str:
+    """What became of a notice Feishu's native send (``messenger.send_message``, the ``"feishu"`` of ``route_system_notice``)
+    returned ``sent`` for, in the plain channels' words: SEND_SENT; SEND_NOT_SENT when ``messenger`` says it surely did not
+    go (feishu/messenger.py ``unsent_outcome``: the same key may go again); else SEND_UNCERTAIN, never sent again by itself."""
+    if sent:
+        return SEND_SENT
+    return SEND_NOT_SENT if unsent_outcome(messenger) == NOT_SENT else SEND_UNCERTAIN

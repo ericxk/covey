@@ -14,16 +14,19 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from covey.app import answers
+from covey.app import answers, runner_ipc
 from covey.app.answers import AUTO, AnswerBy, answer_message, continuation_source, submitted_answer
 from covey.app.panels import digest as digest_panel
 from covey.app.panels.autonomy_recap import fuses as recap_fuses
-from covey.app.panels.night_auto_advance import NightAutoAdvance
+from covey.app.panels.night_auto_advance import MAX_TRIES, NightAutoAdvance
 from covey.app.web import web_autonomy, web_ops, web_pairing, web_rules, web_said
 from covey.cards import digest as digest_cards, settings_rows
 from covey.cards.question_cards import (HOLD_AUTO_KIND, OVERRIDE_AUTO_KIND, STOP_AUTO_KIND, question_card,
                                         question_element, settled_buttons, settled_line, settled_summary, settled_title)
-from covey.core import ask_kinds, butler_settings, checkpoint, night_auto_advance as night, quiet_hours, turn_source
+from covey.core import ask_kinds, autonomy_scope, butler_settings, checkpoint, locks, night_auto_advance as night, quiet_hours
+from covey.core import turn_source
+from covey.core import run_dir
+from covey.core.store import directory_store
 from covey.core.state import write_json
 from support.clock import answers_at
 from test_questions import QuestionFixture, text_of
@@ -759,6 +762,114 @@ class BusyBridgeTest(QuestionFixture, unittest.TestCase):
         self.assertNotIn(night.FAILED, saved)  # Not a failed answer: never stamped again only for this.
         paint.assert_called_once()
         self.assertEqual(watcher.tries, {})
+
+    def test_a_read_that_hangs_past_the_windows_end_is_decided_at_the_time_after_it(self):
+        """Its last check began two seconds before 忙碌托管 ended and reading the topic's record (under the card's lock) took
+        four: it is decided at the time that read was done, not the time before it; one done before the end goes, with that
+        time as ``answered_at``."""
+        end = DAY + 305
+        self.settings(busy_until=end, busy_return_mode="manual", night_auto_advance=0)
+        watcher, ctx = self.watcher()
+        read = autonomy_scope.topic_record
+        for done, went in ((end + 2, False), (end - 1, True)):
+            path, saved = self.save()
+            saved[night.RECORD]["until"] = end
+            path.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+            clock = mock.Mock(return_value=end - 2)
+
+            def slow(found, done=done, clock=clock):
+                if locks.holding_shared_file_lock():  # The last check's read, not the look's.
+                    clock.return_value = done
+                return read(found)
+            with self.subTest(done=done - end), mock.patch.object(self.app.questions, "paint_question_state"), \
+                    mock.patch("covey.app.questions.questions.time.time", clock), \
+                    mock.patch("covey.core.autonomy_scope.topic_record", side_effect=slow):
+                self.assertEqual(watcher.tick(ctx, now=end - 2), [self.token] if went else [])
+                saved = json.loads(path.read_text(encoding="utf-8"))
+                if went:
+                    self.assertEqual(saved["answered_at"], end - 1)
+                else:
+                    self.assertEqual(saved["status"], "pending")
+                    self.assertNotIn(night.RECORD, saved)
+
+    def test_a_card_taken_by_another_process_the_index_has_not_seen_counts_in_the_cap(self):
+        """The watcher's index may not have seen yet what a task runner wrote: under the topic's lock, held across processes,
+        the other pending cards stamped to go on are read again by name."""
+        self.settings(max_per_topic=1)
+        first, _ = self.save("a" * 16)
+        path, saved = self.save("c" * 16)
+        topic, store = self.record["topic_id"], directory_store(path.parent)
+        real = store.query
+        stale = real(topic_id=topic, readonly=True)  # As the index has them: both pending.
+
+        def behind(*args, **filters):  # The index has not seen the runner's write: a count of what went on misses it.
+            if filters.get("topic_id") == topic and night.COUNTED <= set(filters.get("status") or ()):
+                return [(where, row) for where, row in stale if row.get("status") in filters["status"]]
+            return real(*args, **filters)
+        taken = {**json.loads(first.read_text(encoding="utf-8")), "status": "submitting", "response_kind": night.KIND,
+                 "answered_at": DAY + 299, "answer_by": {"party": "bridge", "channel": "auto"}}
+        first.write_text(json.dumps(taken, ensure_ascii=False), encoding="utf-8")  # A task runner took it.
+        fields = {**night.picks(saved), night.FIELD: True, night.AT: DAY + 299}
+        with mock.patch.object(store, "query", side_effect=behind), answers_at(DAY + 300), \
+                mock.patch.object(self.app.questions, "paint_question_state"), self.assertRaises(night.Withdrawn):
+            self.app.questions.submit_answer(self.ctx_topic, saved["chat_id"], "c" * 16, fields, "night-auto-c",
+                                             by=AnswerBy(party=turn_source.PARTY_BRIDGE, channel=AUTO))
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((saved["status"], saved[night.FUSED]["why"]), ("pending", "这次忙碌托管已自动推进 1 次，停下来等你把关"))
+        self.assertIsInstance(locks.resource_lock("auto-answer", path.parent / "auto-answer"), locks.SharedFileLock)
+
+    def test_an_answer_a_task_runner_did_not_confirm_holds_its_topics_next_cards_for_the_look(self):
+        """Handed to the task runner that asked it, no receipt in time: it may have gone, so the next card of its topic is not
+        answered in this look (its count would not read it), and the next look sees what that runner wrote."""
+        self.settings(max_per_topic=2)
+        self.save("a" * 16)
+        second, saved = self.save("c" * 16)
+        saved[night.RECORD]["at"] += 2
+        second.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+        watcher, ctx = self.watcher()
+        with mock.patch("covey.app.runner_ipc.runner_for", return_value=self.ctx_topic.state_dir), \
+                mock.patch("covey.app.runner_ipc.write_inbox", return_value="op") as handed, \
+                mock.patch("covey.app.runner_ipc.await_reply", return_value=None), answers_at(DAY + 305):
+            self.assertEqual(watcher.tick(ctx, now=DAY + 305), [])  # Both due, the first ahead.
+        self.assertEqual([call.args[1]["token"] for call in handed.call_args_list], ["a" * 16])
+        self.assertEqual(watcher.tries, {"a" * 16: 1})
+
+    def test_a_card_a_task_runner_withdrew_at_its_last_check_is_not_a_failed_answer(self):
+        """The runner's receipt says it withdrew the card (``withdrawn``): never counted as a try, however often (a card whose
+        settings changed after every look is never marked failed); a receipt of an older runner says only the words."""
+        self.settings()
+        path, _ = self.save()
+        watcher, ctx = self.watcher()
+        receipt = {"ok": False, "error": "这张问题卡现在不能自动推进：托管设置变了", "withdrawn": night.MOVED}
+        with mock.patch("covey.app.runner_ipc.runner_for", return_value=self.ctx_topic.state_dir), \
+                mock.patch("covey.app.runner_ipc.write_inbox", return_value="op"), \
+                mock.patch("covey.app.runner_ipc.await_reply", return_value=receipt):
+            for _ in range(MAX_TRIES + 1):
+                self.assertEqual(watcher.tick(ctx, now=DAY + 300), [])
+        self.assertEqual(watcher.tries, {})
+        self.assertNotIn(night.FAILED, json.loads(path.read_text(encoding="utf-8")))
+        older = {key: value for key, value in receipt.items() if key != "withdrawn"}
+        with mock.patch("covey.app.runner_ipc.runner_for", return_value=self.ctx_topic.state_dir), \
+                mock.patch("covey.app.runner_ipc.write_inbox", return_value="op"), \
+                mock.patch("covey.app.runner_ipc.await_reply", return_value=older):
+            watcher.tick(ctx, now=DAY + 300)
+        self.assertEqual(watcher.tries, {self.token: 1})
+
+    def test_a_task_runner_says_in_its_receipt_that_it_withdrew_a_card(self):
+        """The runner's side of ``withdrawn``: the answer it was handed refused at its last check is acknowledged as not
+        taken, with why apart from the words; any other refusal has none."""
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for refused, said in ((night.Withdrawn(night.MOVED), night.MOVED), (ValueError("问题已结束"), None)):
+                op = run_dir.post(directory / run_dir.INBOX, {"kind": "answer", "chat_id": "oc_chat", "token": self.token,
+                                                              "fields": {}, "event_id": "ev-a"})
+                app = SimpleNamespace(harness=SimpleNamespace(context=self.ctx_topic),
+                                      questions=SimpleNamespace(submit_answer=mock.Mock(side_effect=refused)))
+                gateway = SimpleNamespace(runtime=SimpleNamespace(log=lambda line: None))
+                with mock.patch.object(runner_ipc, "context_for_job", return_value=self.ctx_topic):
+                    runner_ipc.take_inbox(gateway, app, self.job, self.ctx_topic, directory)
+                receipt = json.loads((directory / run_dir.ACKS / (op + ".json")).read_text(encoding="utf-8"))
+                self.assertEqual((receipt["ok"], receipt.get("withdrawn")), (False, said))
 
     def test_a_cap_lowered_after_the_look_chose_a_card_stops_it_as_it_is_written(self):
         self.settings(max_per_topic=2)

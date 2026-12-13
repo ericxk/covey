@@ -26,6 +26,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from covey.app.answers import AUTO, AnswerBy
+from covey.app.runner_ipc import Unconfirmed
 from covey.core import autonomy_scope, butler_settings, night_auto_advance, turn_source, waiting
 from covey.core.loops import every
 from covey.core.store import directory_store, update_question
@@ -67,6 +68,7 @@ class NightAutoAdvance:
             self.tries = {token: n for token, n in self.tries.items() if token in tokens}
         pasts: dict[str, list] = {}  # A topic's answered cards, read once a look; dropped once one of its cards is answered.
         scopes: dict[str, autonomy_scope.Reach] = {}  # A topic's 范围, read once a look.
+        unsure: set[str] = set()  # Topics a card of which a task runner may have taken unconfirmed: the rest wait a look.
         answered = []
         for path, record in sorted(rows, key=lambda row: (night_auto_advance.plan(row[1]) or {"at": now})["at"]):
             if self.runtime.shutdown.is_set():
@@ -100,10 +102,12 @@ class NightAutoAdvance:
             if said != night_auto_advance.DUE:
                 self.drop(path, record, target, said)
                 continue
+            if topic in unsure:
+                continue
             stopped = night_auto_advance.limit(record, current, now, self.past(store, pasts, topic))
             if stopped:
                 self.drop(path, record, target, stopped, fused=night_auto_advance.fuse(stopped, now))
-            elif self.answer(path, record, target, now):
+            elif self.answer(path, record, target, now, unsure):
                 pasts.pop(topic, None)
                 answered.append(record["token"])
         return answered
@@ -194,11 +198,13 @@ class NightAutoAdvance:
             app, ctx = target
             app.questions.paint_question_state(ctx, dropped)
 
-    def answer(self, path, record, target, now) -> bool:
+    def answer(self, path, record, target, now, unsure) -> bool:
         """``record`` answered with its recommended options (app/answers.py submitted_answer, FIELD) as the look at ``now``
         chose it; whether it was. Its last check is made as the answer is written, at the time then (app/questions/
-        questions.py ``_last_word``): a card it refuses (its window ended meanwhile, its cap lowered, 停托 since) is left as
-        that check left it, never counted as a failed answer."""
+        questions.py ``_last_word``, in the Bridge or the task runner it is handed to): a card it refuses (its window ended
+        meanwhile, its cap lowered, 停托 since) is left as that check left it, never counted as a failed answer. One handed to
+        a task runner that did not confirm it (app/runner_ipc.py Unconfirmed) may have gone: its topic goes into ``unsure``,
+        and its other cards wait for the next look, when its count reads what that runner wrote."""
         app, ctx = target
         token = str(record["token"])
         fields = {**night_auto_advance.picks(record), night_auto_advance.FIELD: True, night_auto_advance.AT: now}
@@ -207,10 +213,11 @@ class NightAutoAdvance:
                                         by=AnswerBy(party=turn_source.PARTY_BRIDGE, channel=AUTO))
         except night_auto_advance.Withdrawn as refused:
             self.tries.pop(token, None)
-            self.runtime.log(f"night auto-advance {'dropped' if refused.record is not None else 'held'} at its last check "
-                             f"token={token[:10]}: {refused.why}")
+            self.runtime.log(f"night auto-advance withdrawn at its last check token={token[:10]}: {refused.why}")
             return False
         except Exception as exc:  # noqa: BLE001 - one card's failure is logged and tried again; the others go on
+            if isinstance(exc, Unconfirmed):
+                unsure.add(str(record.get("topic_id") or ""))
             tries = self.tries.get(token, 0) + 1
             self.tries[token] = tries
             self.runtime.log(f"night auto-advance failed token={token[:10]} try={tries}: {type(exc).__name__}: {exc}")

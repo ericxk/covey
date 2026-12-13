@@ -5,15 +5,18 @@ many cards asked meanwhile did not and wait for him, the topics stopped, and 去
 
 - Nothing went on and no topic stopped: nothing is sent (0 笔静默).
 - A recap due in the quiet hours goes when they are over (one due as they end, a night's 托管时段 ending with them, as well:
-  its stretch ends at the window's end, however late the look that finds it over, core/autonomy_recap.py ``step``);
+  its stretch ends at the window's end, however late the look that finds it over, unless a card went on or a topic was
+  stopped after that end, the window made longer unseen: then at that look, core/autonomy_recap.py ``step``);
   when the 早晚汇总 comes within DIGEST_WAIT of then it waits for it,
   and one sent at or after the recap's end lists the same cards: the recap is told as said by it, not sent (合入早报). One that
   did not come by DIGEST_GRACE after its time (off, failed) leaves the recap to go. A recap that names a topic stopped goes
   itself: the digest lists the cards that went on, not which topic stopped and why.
-- A card that failed outright goes again at the next look: its notice's dedup key (app/channels/registry.py claim_push, three
-  minutes) is the try's, so the try after a failure is not taken for one already pushed; Feishu's idempotency key stays the
-  span's. With no channel to send it by (a page-only Bridge, Feishu off and no other channel ready; no chat to send to) it is
-  told all the same, unsent (NOWHERE): given back, it would be claimed and given back again at every look, never to go.
+- A card that surely did not go (Feishu or another channel said so) goes again at the next look: its notice's dedup key
+  (app/channels/registry.py claim_push, three minutes) is the try's, so the try after a failure is not taken for one already
+  pushed; Feishu's idempotency key stays the span's. One that may have gone (no answer, an ambiguous failure) stays told,
+  never sent twice, as the 超时提醒 (app/panels/wait_remind.py, the same ``feishu_outcome``). With no channel to send it by
+  (a page-only Bridge, Feishu off and no other channel ready; no chat to send to) it is told all the same, unsent
+  (NOWHERE): given back, it would be claimed and given back again at every look, never to go.
 - A look reads the pending records of the owner's space from the questions' index in memory (core/store.py), never the disk
   file by file; the ledger is written under its lock before the card goes, outside it (AGENTS.md rule 1).
 """
@@ -22,12 +25,12 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from covey.app.channels.plain_presenter import route_system_notice
+from covey.app.channels.plain_presenter import feishu_outcome, route_system_notice
 from covey.app.panels import digest, pins
 from covey.cards import web_links
 from covey.cards.autonomy_recap import recap_card, recap_text
 from covey.core import autonomy_recap, board_read, butler_settings, night_auto_advance, quiet_hours, wait_remind
-from covey.core.channels import SEND_SENT
+from covey.core.channels import SEND_NOT_SENT, SEND_UNCERTAIN
 from covey.core.jobs import records_dir
 from covey.core.loops import every
 from covey.core.state import read_object
@@ -69,7 +72,11 @@ class AutonomyRecap:
         quiet = quiet_hours.quiet(now, settings=settings)
         pending = [row for _, row in directory_store(state / "questions").query(chat_id=chat, status="pending", readonly=True)]
         ends = night_auto_advance.timed_end(night_auto_advance.autonomy_of(settings, now), now)
-        held = autonomy_recap.advance(state, ends is not None, fuses(pending), now, quiet, ends)
+        stopped = fuses(pending)
+        planned = autonomy_recap.planned_end(state) if ends is None else None
+        late = planned is not None and planned < now and (
+            any(at > planned for at, _ in stopped.values()) or bool(digest.auto_answered_in(state, chat, planned, now)))
+        held = autonomy_recap.advance(state, ends is not None, stopped, now, quiet, ends, late)
         if held is None or quiet:
             return ""
         view = self.view(state, chat, held, pending)
@@ -90,21 +97,24 @@ class AutonomyRecap:
         return self.deliver(ctx, state, held, view, now)
 
     def deliver(self, ctx, state, held, view, now) -> str:
-        """``held`` claimed and its card sent: given back when that failed outright, kept as told when it may have gone or had
+        """``held`` claimed and its card sent: given back when it surely did not go, kept as told when it may have gone or had
         no channel to go by."""
         if not autonomy_recap.claim(state, held, now):
             return ""
         try:
-            sent = self.send(ctx, held, view, now)
+            how = self.send(ctx, held, view, now)
         except Exception as exc:  # noqa: BLE001 - it may have gone out: kept as told (AGENTS.md rule 1), never sent twice
             self.runtime.log(f"autonomy recap uncertain n={len(view['rows'])}: {type(exc).__name__}")
             return "uncertain"
-        if sent is None:
+        if how == SEND_UNCERTAIN:
+            self.runtime.log(f"autonomy recap uncertain n={len(view['rows'])}: kept as told, never sent again")
+            return "uncertain"
+        if not how:
             if not self.failing:
                 self.runtime.log(f"autonomy recap not sent n={len(view['rows'])}: no channel, kept as told")
             self.failing = True
             return NOWHERE
-        if not sent:
+        if how == SEND_NOT_SENT:
             autonomy_recap.release(state, held, now)
             if not self.failing:
                 self.runtime.log(f"autonomy recap not sent n={len(view['rows'])}: failed")
@@ -137,22 +147,24 @@ class AutonomyRecap:
         return {"since": held.since, "until": held.until, "rows": rows, "waiting": waiting, "fuses": stopped,
                 "web": web_links.settings_url("autonomy")}
 
-    def send(self, ctx, held, view, tried):
-        """The card to the owner's private chat (another channel: its Markdown, with that channel's 3-minute dedup): True when
-        sent or deduplicated, False when it failed, None with no channel or chat to send it to. Its key is the span's, so a
-        card sent again after a failure is the same one to Feishu's idempotency; the dedup's is the try's (``tried``: when it
-        was claimed), so the try after a failure is not taken for this one, already pushed."""
+    def send(self, ctx, held, view, tried) -> str:
+        """The card to the owner's private chat (another channel: its Markdown, with that channel's 3-minute dedup): SEND_SENT
+        when sent or deduplicated, SEND_NOT_SENT when it surely did not go, SEND_UNCERTAIN when it may have, '' with no
+        channel or chat to send it to. Its key is the span's, so a card sent again after a failure is the same one to
+        Feishu's idempotency; the dedup's is the try's (``tried``: when it was claimed), so the try after a failure is not
+        taken for this one, already pushed."""
         key = self.voice.safe_key(self.voice.key("autonomy-recap", f"{int(held.since)}-{int(held.until)}"))
         text = recap_text(view)
         channel_used, how = route_system_notice(self.runtime, f"autonomy-recap:{key}:{int(tried)}", text, key,
                                                 preferred=("feishu",))
         if channel_used != "feishu":
-            return (how == SEND_SENT) if how else None
+            return how
         chat = self.runtime.access.owner_chat()
         if not chat:
-            return None
-        return self.messenger.send_message(ctx.profile, chat, text, key, voice=self.voice, card=recap_card(view),
-                                           on_sent=lambda message: pins.remember_notice(ctx.state_dir, chat, message))
+            return ""
+        return feishu_outcome(self.messenger, self.messenger.send_message(
+            ctx.profile, chat, text, key, voice=self.voice, card=recap_card(view),
+            on_sent=lambda message: pins.remember_notice(ctx.state_dir, chat, message)))
 
 
 def fuses(pending) -> dict:

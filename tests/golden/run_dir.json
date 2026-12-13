@@ -218,7 +218,7 @@
    null,
    [
     "raised",
-    "ValueError",
+    "Unconfirmed",
     "回答已转交当前任务，暂未确认送达；请先查看回答状态，不会重复发送"
    ]
   ],

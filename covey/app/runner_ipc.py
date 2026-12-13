@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from covey.core import timing, turn_source
+from covey.core import night_auto_advance, timing, turn_source
 from covey.app.turns import live
 from covey.app.answers import from_fields
 from covey.core.state import read_json, write_json
@@ -284,10 +284,18 @@ def answer_runner(runtime, ctx, token) -> Path | None:
     return runner_for(runtime, ctx.state_dir, job_id=job_id)
 
 
+class Unconfirmed(ValueError):
+    """An answer handed to a task runner that did not say by ANSWER_TIMEOUT whether it took it: it may have (its card goes
+    to submitting there), so nothing goes again in its place (app/panels/night_auto_advance.py holds its topic's next cards
+    for that look)."""
+
+
 def forward_answer(runtime, ctx, chat, token, fields, event_id, *, by=None, answer_by=None) -> bool:
     """Hand a typed answer to the runner that asked the question; False when the bridge answers it. ``by``: the open_id of
     who gave it (the key a runner of every release reads); ``answer_by``: app/answers.py by_fields of its AnswerBy, a key
-    a runner of an older release ignores."""
+    a runner of an older release ignores. Unconfirmed when the runner did not answer in time; night_auto_advance.Withdrawn
+    when it refused a card that goes on by itself at its last check (its receipt's ``withdrawn``: a runner of an older
+    release says only the words, a ValueError as any refusal)."""
     if runtime.in_runner:
         return False
     job_id = _question_job_id(ctx.state_dir, token)
@@ -304,10 +312,12 @@ def forward_answer(runtime, ctx, chat, token, fields, event_id, *, by=None, answ
     result = await_reply(directory / ACKS / (op + ".json"), time.monotonic() + ANSWER_TIMEOUT)
     timing.mark("acked")
     if result is None:
-        raise ValueError("回答已转交当前任务，暂未确认送达；请先查看回答状态，不会重复发送")
+        raise Unconfirmed("回答已转交当前任务，暂未确认送达；请先查看回答状态，不会重复发送")
     if result.get("local"):
         return False  # The runner had no part in it yet: answer here.
     if not result.get("ok"):
+        if isinstance(result.get("withdrawn"), str) and result["withdrawn"]:
+            raise night_auto_advance.Withdrawn(result["withdrawn"])  # The runner left the card as it said, painted.
         raise ValueError(result.get("error") or "回答未送达当前任务")
     return True
 
@@ -475,7 +485,10 @@ def take_inbox(gateway, app, job, ctx, directory: Path) -> None:
         except Exception as exc:  # noqa: BLE001 - one bad request never stops the task
             gateway.runtime.log(f"runner inbox {kind} failed: {type(exc).__name__}")
             if kind in {"steer", "answer", SHOW_QUESTION}:
+                # A card that goes on by itself refused at its last check says why apart (``withdrawn``): the Bridge does
+                # not count it as an answer that failed (forward_answer).
                 ack(directory, payload["id"], False, str(exc) if isinstance(exc, ValueError) else type(exc).__name__,
-                    refused=isinstance(exc, SteerRefused))
+                    refused=isinstance(exc, SteerRefused),
+                    **({"withdrawn": exc.why} if isinstance(exc, night_auto_advance.Withdrawn) else {}))
         finally:
             timing.end(flow)

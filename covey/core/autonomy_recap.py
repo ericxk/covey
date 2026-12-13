@@ -8,7 +8,9 @@ thread (app/panels/autonomy_recap.py) looks every half minute, builds the card a
   It ends at the end it was to have (``ends``, as the last look that found it open read it: a temporary window made longer
   meanwhile included) when that came before the look that finds it over, a few seconds late or after a restart: nothing
   goes on after a window's end, and the 早晚汇总 at that very time lists the same cards. Ended early (全部暂停, the temporary
-  window closed), it ends at that look.
+  window closed), it ends at that look; so it does when a card went on or a topic was stopped after that end (``late``: the
+  window was made longer between two looks, or after the last one, and closed again before the next), so the recap lists
+  what went on then and no 早晚汇总 of that end is taken to have said it.
 - A fuse: a pending card of a topic its cap or 信任's hours stopped (night_auto_advance.py FUSED) since the stretch began
   (``began``, kept apart from ``since``: the watcher writes a card's FUSED with the time its look began, seconds before the
   card is written, so one a recap of the stretch came between is still this stretch's) makes a recap due at once, with
@@ -30,7 +32,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from covey.core.locks import resource_lock
-from covey.core.state import read_for_write, write_json
+from covey.core.state import read_for_write, read_object, write_json
 
 # <state>/: {since, began, open, ends, fused: {topic: at}, held: Held, told: [{since, until, at, how}]}.
 FILE = "autonomy-recap.json"
@@ -80,13 +82,20 @@ def merged(first: Held | None, second: Held) -> Held:
                 first.quiet or second.quiet)
 
 
-def step(data, opened, fuses, now, quiet, ends=None) -> dict:
+def planned_end(state_dir) -> float | None:
+    """The end the last look read for the stretch open (the ledger's ``ends``, read without its lock: only the recap's
+    thread writes it), None for none: where ``step`` ends it unless something went on after it (``late``)."""
+    return number(read_object(path(state_dir)).get("ends"))
+
+
+def step(data, opened, fuses, now, quiet, ends=None, late=False) -> dict:
     """The ledger ``data`` moved on to a look at ``now``: ``opened`` whether a window is open, ``fuses`` {topic: (at, why)} of
     the pending cards a fuse stopped (FUSED), ``quiet`` whether ``now`` is in the quiet hours, ``ends`` when the windows open
-    are to end (core/night_auto_advance.py ``timed_end``; None when not known). A stretch begins (``began``, and ``since``:
-    where the next recap starts), goes on, or ends with a recap due: at the end the last look read for it when that is past,
-    else now (ended early); a fuse since it began of a topic not named yet in it makes one due at once. A recap due is
-    merged into ``held``."""
+    are to end (core/night_auto_advance.py ``timed_end``; None when not known), ``late`` whether a card went on or a topic
+    was stopped after the end the last look read (``planned_end``). A stretch begins (``began``, and ``since``: where the
+    next recap starts), goes on, or ends with a recap due: at the end the last look read for it when that is past and
+    nothing went on after it, else now (ended early, or made longer unseen); a fuse since it began of a topic not named yet
+    in it makes one due at once. A recap due is merged into ``held``."""
     since, began, was_open = number(data.get("since")), number(data.get("began")), data.get("open") is True
     planned = number(data.get("ends"))
     named = dict(data["fused"]) if isinstance(data.get("fused"), Mapping) else {}
@@ -102,7 +111,7 @@ def step(data, opened, fuses, now, quiet, ends=None) -> dict:
         due, since = Held(since, now, tuple(fresh.items()), quiet), now
         named.update(dict.fromkeys(fresh, now))
     elif not opened and (was_open or since is not None):
-        until = planned if planned is not None and since is not None and since <= planned < now else now
+        until = planned if planned is not None and since is not None and since <= planned < now and not late else now
         due, since, began, named = Held(since if since is not None else until, until, tuple(fresh.items()), quiet), None, None, {}
     if due is not None:
         held = merged(held, due)
@@ -110,12 +119,12 @@ def step(data, opened, fuses, now, quiet, ends=None) -> dict:
             "held": held_json(held)}
 
 
-def advance(state_dir, opened, fuses, now, quiet, ends=None) -> Held | None:
+def advance(state_dir, opened, fuses, now, quiet, ends=None, late=False) -> Held | None:
     """``step`` written under the ledger's lock: the recap held now (None for none). core/state.py Unreadable (nothing
     written) when the ledger is there and cannot be read now."""
     with resource_lock("autonomy-recap", str(path(state_dir))):
         data = read_for_write(path(state_dir))
-        after = step(data, opened, fuses, now, quiet, ends)
+        after = step(data, opened, fuses, now, quiet, ends, late)
         if after != data:
             write_json(path(state_dir), after, ensure_ascii=False, indent=1)
     return held_of(after.get("held"))

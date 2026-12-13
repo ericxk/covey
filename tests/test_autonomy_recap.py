@@ -17,6 +17,8 @@ from covey.app.panels.autonomy_recap import AutonomyRecap, digest_says, fuses
 from covey.cards.autonomy_recap import NOT_YOURS, SHOWN, recap_card, recap_text
 from covey.core import autonomy_recap as recap, butler_settings, card_limits, night_auto_advance as night, quiet_hours
 from covey.core.butler_settings import ALL_EXCEPT, Autonomy, TempWindow
+from covey.core.channels import SEND_NOT_SENT, SEND_SENT
+from covey.feishu.transport import NOT_SENT, UNCERTAIN
 from covey.core.state import write_json
 from support.world import QuestionFixture
 
@@ -139,7 +141,7 @@ class TickTest(QuestionFixture, unittest.TestCase):
                          **{night.RECORD: {"at": when, "wait": 600, "until": DAY + 7200, "mode": mode, "level": level,
                                            "label": label}})
 
-    def tick(self, now, sent=True, recap_=None):
+    def tick(self, now, sent=SEND_SENT, recap_=None):
         with mock.patch.object(AutonomyRecap, "send", return_value=sent) as send:
             said = (recap_ or self.recap).tick(self.look, now=now)
         return said, [call.args[2] for call in send.call_args_list]
@@ -234,6 +236,22 @@ class TickTest(QuestionFixture, unittest.TestCase):
         said, views = self.tick(DAY + 8640)
         self.assertEqual((said, views[0]["until"], len(views[0]["rows"])), (recap.SENT, DAY + 8600, 1))
 
+    def test_a_window_made_longer_unseen_ends_at_the_look_that_finds_it_over_with_what_went_on_after_its_first_end(self):
+        """The last look read its end; it was made longer after that look, a card went on after the end first read, and it
+        was closed again before the next look, or no look came until its longer end: the stretch ends at the look that finds
+        it over, that card listed (a 早晚汇总 of the first end did not list it)."""
+        for closed, looked in ((DAY + 7210, DAY + 7220), (DAY + 10800, DAY + 10830)):
+            with self.subTest(looked=looked - DAY):
+                recap.path(self.state).unlink(missing_ok=True)
+                self.on(settings())
+                self.tick(DAY)
+                self.tick(DAY + 7190)  # On, to end at DAY + 7200 as this look reads it.
+                self.on(settings(temp=TempWindow(DAY, DAY + 10800, "开会 2 小时", "standard")))  # Made longer: unseen.
+                self.went_on("c" * 16, DAY + 7205)
+                self.on(settings(temp=None if closed < DAY + 10800 else TempWindow(DAY, closed, "开会 2 小时", "standard")))
+                said, views = self.tick(looked)
+                self.assertEqual((said, views[0]["until"], len(views[0]["rows"])), (recap.SENT, looked, 1))
+
     def test_a_recap_that_names_a_topic_stopped_is_not_left_to_the_digest(self):
         self.on(settings(temp=TempWindow(at(14, 21), at(14, 23), night.BUSY_LABEL, "standard")))
         self.tick(at(14, 21))
@@ -272,7 +290,7 @@ class TickTest(QuestionFixture, unittest.TestCase):
         self.tick(DAY)
         self.went_on("c" * 16, DAY + 1800)
         self.on(settings(temp=None))
-        self.assertEqual(self.tick(DAY + 7230, sent=False)[0], "failed")
+        self.assertEqual(self.tick(DAY + 7230, sent=SEND_NOT_SENT)[0], "failed")
         said, views = self.tick(DAY + 7290)
         self.assertEqual((said, views[0]["until"]), (recap.SENT, DAY + 7200))
         self.on(settings(temp=TempWindow(DAY + 8000, DAY + 9000, night.BUSY_LABEL, "standard")))
@@ -297,6 +315,7 @@ class TickTest(QuestionFixture, unittest.TestCase):
             tries.append(key)
             return len(tries) > 1  # The first fails outright.
         self.app.messenger.send_message.side_effect = send_message
+        self.app.messenger.last_outcome = mock.Mock(return_value=NOT_SENT)  # Feishu refused it: surely not sent.
         with mock.patch.object(self.app.runtime.access, "owner_chat", return_value="oc_dm"), \
                 mock.patch.object(self.app.runtime.access, "channel_enabled", return_value=True, create=True):
             said = [self.recap.tick(self.look, now=DAY + 7230 + 30 * n) for n in range(3)]
@@ -305,6 +324,24 @@ class TickTest(QuestionFixture, unittest.TestCase):
         self.assertEqual(tries[0], tries[1])  # Feishu's idempotency key is the span's.
         told = json.loads(recap.path(self.state).read_text(encoding="utf-8"))["told"]
         self.assertEqual([row["how"] for row in told], [recap.SENT])
+
+    def test_a_card_that_may_have_gone_stays_told_and_is_never_sent_again(self):
+        """Feishu's send returned no message, and the transport cannot say it did not go (a timeout, an unconfirmed answer):
+        as the 超时提醒's, kept as told, past the dedup's three minutes too."""
+        self.tick(DAY)
+        self.went_on("c" * 16, DAY + 1800)
+        self.on(settings(temp=None))
+        self.app.runtime.channels = ChannelRegistry()
+        self.app.messenger.send_message.reset_mock()
+        self.app.messenger.send_message.return_value = False
+        self.app.messenger.last_outcome = mock.Mock(return_value=UNCERTAIN)
+        with mock.patch.object(self.app.runtime.access, "owner_chat", return_value="oc_dm"), \
+                mock.patch.object(self.app.runtime.access, "channel_enabled", return_value=True, create=True), \
+                mock.patch.object(recap, "release", wraps=recap.release) as release:
+            said = [self.recap.tick(self.look, now=DAY + 7230 + 30 * n) for n in (0, 1, 2, 10)]
+        release.assert_not_called()
+        self.assertEqual(self.app.messenger.send_message.call_count, 1)
+        self.assertEqual(said, ["uncertain", "", "", ""])
 
     def test_with_no_channel_to_go_by_a_recap_is_told_unsent_and_the_ledger_left_alone(self):
         """A page-only Bridge: Feishu off, no other channel ready. Given back, the recap was claimed and given back again at

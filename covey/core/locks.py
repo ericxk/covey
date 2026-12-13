@@ -17,7 +17,10 @@ _shared_tls = threading.local()  # Per-thread SharedFileLock depth and callbacks
 # Records the bridge and its task runners both rewrite: held across processes too. "answer-cards"
 # (app/turns/answer_cards.py, app/turns/saved_send.py keep): a task runner keeps its answer's Outgoing and lists its cards while the
 # Bridge writes back an upload's 产物 (refresh); held only around reading and writing that file, never another lock.
-SHARED = {"record", "question", "answer-cards"}
+# "auto-answer" (app/questions/questions.py ``_auto_take``, keyed by a file under the topic's directory): one card of a topic
+# goes on by itself at a time, its cap read and its place taken in one step, whether the watcher or a task runner writes it;
+# taken before the card's own locks, never across a delivery.
+SHARED = {"record", "question", "answer-cards", "auto-answer"}
 # A card's lock orders its writes: each takes its sequence (core/card_sequence.reserve) and goes out under it.
 # Once configure_card_locks names the state directory (the Bridge and its task runners at start), a card's lock
 # is held across processes too, in <state>/cards/.locks/<card id>.lock: the bot and a task runner writing one

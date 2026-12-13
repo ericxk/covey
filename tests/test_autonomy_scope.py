@@ -266,6 +266,28 @@ class ReadFaultTest(StoreCase):
         self.assertIsNone(projects.topic_project(self.state, missing))  # None there: no project, nothing logged.
 
 
+class BadProjectFieldTest(StoreCase):
+    """A topic.json whose ``project`` field names no project (a role or id that is not one, not an object): the project it was
+    in may be set to 停托, so its cards wait for the owner, logged, never going on at the global default. No field at all is
+    a topic of no project; ``project_in`` still says None for both (its other readers)."""
+
+    def test_a_project_field_that_names_no_project_holds_its_cards(self):
+        scope.set_project(self.state, PID, "manual", 100.0)
+        path = projects.topic_file(self.state, MEMBER)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for broken in ({"id": PID}, {"id": PID, "role": "boss"}, {"id": "../x", "role": projects.MEMBER}, PID, [PID]):
+            write_json(path, {**data, "project": broken})
+            with self.subTest(broken=broken), self.assertLogs("covey.core.autonomy_scope", "WARNING"):
+                found = scope.reach(self.state, MEMBER, EVERYONE)
+                self.assertEqual(found.level, "")  # Not the global default's.
+                self.assertEqual(said(found), ("", scope.PROJECT, True, scope.BAD_PROJECT))
+                self.assertIsNone(projects.project_in({**data, "project": broken}))
+        write_json(path, {**data, "project": {"id": PID, "role": "boss"}, "autonomy": {"mode": "light", "updated_at": 1.0}})
+        self.assertEqual(said(scope.reach(self.state, MEMBER, EVERYONE)), ("light", scope.TOPIC, True, ""))  # Its own.
+        write_json(path, {key: value for key, value in data.items() if key != "project"})
+        self.assertEqual(scope.reach(self.state, MEMBER, EVERYONE).level, EVERYONE.default_level)  # No project.
+
+
 class ReadFaultWatcherTest(QuestionFixture, unittest.TestCase):
     """The watcher and the answer's last check under its lock read a project set to 停托 as it is, a read of its topic.json
     failing once included: its stamped card is never answered by the global default."""
