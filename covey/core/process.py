@@ -493,21 +493,17 @@ def stream_subprocess_lines(
         )
     stderr_thread, timer, cancel_thread = _watch_process(proc, stderr_parts, timeout, timed_out, cancel_event,
                                                          cancelled, finished, drained)
+    stdin_thread, stdin_error = None, []
     try:
         if process_observer is not None:
             process_observer(proc)
-        if stdin_text is not None:
+        if stdin_text is not None and not device_of(ctx):
+            stdin_thread = _feed_stdin(proc, stdin_text, stdin_error)
+        elif stdin_text is not None:
+            # A device's input is frames on its link, never a pipe that fills: written here, its failure raised here.
             assert proc.stdin is not None
-            try:
-                proc.stdin.write(stdin_text)
-                proc.stdin.close()
-            except BrokenPipeError:
-                # It exited before reading all of its input, as a CLI refusing its arguments or its login at start
-                # does: why is in its exit code and stderr, read below (subprocess.communicate ignores this too). Only
-                # an input larger than the pipe holds (8 KB on a machine whose user is over its pipe quota) breaks it;
-                # a smaller one waits in the pipe unread.
-                with contextlib.suppress(OSError):
-                    proc.stdin.close()
+            proc.stdin.write(stdin_text)
+            proc.stdin.close()
         elif proc.stdin is not None:
             proc.stdin.close()  # A device's process: no input, said at once.
         assert proc.stdout is not None
@@ -517,14 +513,45 @@ def stream_subprocess_lines(
                 on_line(line)
         drained.set()
         rc = proc.wait()
+        if stdin_thread is not None:
+            stdin_thread.join(timeout=1)
         stderr_thread.join(timeout=1)
         if cancelled.is_set():
             raise JobCancelled("任务已手动停止")
         if timed_out.is_set():
             raise subprocess.TimeoutExpired(argv, timeout)
+        if stdin_error:
+            raise stdin_error[0]
         return rc, "".join(stderr_parts)
     finally:
-        _reap_process(proc, finished, timer, cancel_thread, stderr_thread)
+        _reap_process(proc, finished, timer, cancel_thread, stderr_thread, stdin_thread)
+
+
+def _feed_stdin(proc, text, errors):
+    """Start writing ``text`` to the process's stdin and closing it, in a thread of its own; return the thread. Written
+    while its stdout is read: a pipe holds 8 KB on a machine whose user is over its pipe quota, so a process that says
+    more than that before it reads its input would wait on us as we waited on it. One that exits before reading it all
+    (a CLI refusing its arguments or its login at start) breaks the pipe: why is in its exit code and stderr, as
+    subprocess.communicate has it. Any other failure goes to ``errors`` (raised once the process is reaped) and kills
+    its group, so the read of its stdout ends."""
+    def feed() -> None:
+        try:
+            proc.stdin.write(text)
+            proc.stdin.close()
+        except BrokenPipeError:
+            with contextlib.suppress(OSError):
+                proc.stdin.close()
+        except Exception as exc:  # noqa: BLE001 - raised by stream_subprocess_lines
+            errors.append(exc)
+            signal_group(proc, signal.SIGKILL)
+            kill_leftovers(proc)
+            with contextlib.suppress(OSError):
+                proc.stdin.close()
+
+    assert proc.stdin is not None
+    thread = threading.Thread(target=feed, name="stdin-feed", daemon=True)
+    thread.start()
+    return thread
 
 
 def _watch_process(proc, stderr_parts, timeout, timed_out, cancel_event, cancelled, finished, drained):
@@ -567,7 +594,7 @@ def _watch_process(proc, stderr_parts, timeout, timed_out, cancel_event, cancell
     return stderr_thread, timer, cancel_thread
 
 
-def _reap_process(proc, finished, timer, cancel_thread, stderr_thread):
+def _reap_process(proc, finished, timer, cancel_thread, stderr_thread, stdin_thread):
     """Stop the watchers, kill and reap the command group, and close our pipe ends."""
     finished.set()
     if timer is not None:
@@ -578,9 +605,13 @@ def _reap_process(proc, finished, timer, cancel_thread, stderr_thread):
         proc.wait(timeout=3)
     if cancel_thread is not None:
         cancel_thread.join(timeout=1)
-    # Close our pipe ends; stderr only once its reader is done, never under it.
+    # Close our pipe ends; stdin and stderr only once their threads are done, never under them (stdin's may still
+    # wait on a pipe a command the process started holds).
+    if stdin_thread is not None:
+        stdin_thread.join(timeout=1)
     stderr_thread.join(timeout=1)
-    for stream in (proc.stdin, proc.stdout, None if stderr_thread.is_alive() else proc.stderr):
+    for stream in (None if stdin_thread is not None and stdin_thread.is_alive() else proc.stdin, proc.stdout,
+                   None if stderr_thread.is_alive() else proc.stderr):
         if stream is not None:
             with contextlib.suppress(OSError):
                 stream.close()

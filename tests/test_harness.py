@@ -213,6 +213,31 @@ class HarnessSubprocessTest(unittest.TestCase):
                                              on_line=lines.append)
         self.assertEqual((rc, stderr, lines), (3, "error: invalid model selection\n", ["refusing"]))
 
+    def test_a_command_that_says_more_than_a_pipe_holds_before_reading_a_large_input_does_not_deadlock(self):
+        # The input was written whole before the output was read: with 8 KB pipes (a machine whose user is over its pipe
+        # quota), a process saying 16 KB before it read a 16 KB prompt waited on us as we waited on it, until the time
+        # limit, or for good without one (agy's default).
+        lines = []
+        code = ("import sys\nfor n in range(256): print('o' * 1023, flush=True)\n"
+                "print(len(sys.stdin.read()), flush=True); sys.stderr.write('done\\n')")
+        started = time.monotonic()
+        rc, stderr = stream_subprocess_lines([sys.executable, "-c", code], stdin_text="x" * (256 * 1024), timeout=10,
+                                             on_line=lines.append)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual((rc, stderr, len(lines), lines[-1]), (0, "done\n", 257, str(256 * 1024)))
+
+    def test_an_input_that_cannot_be_written_raises_and_stops_the_command(self) -> None:
+        # Not a broken pipe (a text no encoding takes): raised as it was, the process killed rather than read for good.
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "pid"
+            started = time.monotonic()
+            with self.assertRaises(UnicodeEncodeError):
+                stream_subprocess_lines([sys.executable, "-c", "import time; time.sleep(30)"], stdin_text="\ud800",
+                                        timeout=0, on_line=lambda _line: None,
+                                        process_observer=lambda proc: pid_file.write_text(str(proc.pid)))
+            self.assertLess(time.monotonic() - started, 10)
+            self.assertTrue(wait_gone(pid_file))
+
     def test_a_raising_line_handler_stops_the_command_group(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             marker, pid_file = Path(tmp) / "child-finished", Path(tmp) / "child-pid"

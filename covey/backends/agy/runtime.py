@@ -6,11 +6,12 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 import time
+import traceback
 
 from covey.backends.agy import compaction as agy_compaction
 from covey.backends.agy.control import AgyControl, StallWatch, stall_seconds
-from covey.backends.agy.errors import (LONG_RESET, UNSAID, error_id, error_words, failed_turn, is_transient_model_map,
-                                       lost_midway, outcome, said_words, stderr_lines)
+from covey.backends.agy.errors import (LINE_CHARS, LONG_RESET, UNSAID, error_id, error_words, failed_turn,
+                                       is_transient_model_map, lost_midway, outcome, said_words, stderr_lines)
 from covey.core.limit_reset import reset_after
 from covey.backends.agy.events import AntigravityEventAdapter, StreamRows
 from covey.backends.agy.input_watch import InputWatch
@@ -21,6 +22,7 @@ from covey.backends.agy.words import (LOST_NOTE, LOST_RESUMED, LOST_WHAT, MAP_RE
 from covey.core import home as covey_home, turn_outcome
 from covey.core.process import deadline as turn_deadline, device_of, seconds_left, stream_subprocess_lines
 from covey.core.reply_state import ReplyState
+from covey.core.text import error_reason
 
 # A process that failed as one of these may go on in another environment, when the agy_turn hook gives one (``switch``).
 SWITCHED = ("quota_exhausted", "rate_limited", "authentication_error")
@@ -69,6 +71,9 @@ def run_stream(request, argv, stdin, env, switch=None):
                                                add_usage=lambda usage: adapter.add_usage(usage, context=False),
                                                cancel_event=cancel_event, process_observer=request.observers.process)
         while True:
+            # This process's own: one that fails to start after a retry has no exit code, and the last one's words are
+            # not its (an OSError with an exit code reads as transport_error).
+            rc, stderr = None, ""
             left = seconds_left(deadline)
             # Where this process keeps its conversations (its HOME, the account the agy_turn hook gave it): a tool step's
             # summary is read there (tool_summary); a device's are on the device.
@@ -174,10 +179,13 @@ def run_stream(request, argv, stdin, env, switch=None):
             state.preserve(rows.sid, ("antigravity-stream", rows.sid, state.run_id), ("final:" + state.run_id,), text)
     except Exception as exc:  # A stop or the time limit (raised as before when there is no verified reply), the process failing.
         if turn_outcome.stopped_by(exc) is None:
-            # The card says only the code it maps to (process_exit, protocol_error): the exception and what agy had said
-            # go to the task runner's log, its type and errno to the backend_failure event.
-            logging.getLogger(__name__).warning("agy turn ended by %s; its stderr: %s", type(exc).__name__,
-                                                " | ".join(stderr_lines(stderr)) or "(nothing)", exc_info=True)
+            # The card says only the code it maps to (process_exit, protocol_error): the exception (its words with what
+            # looks like a secret hidden) and what agy had said go to the task runner's log, its type and errno to the
+            # backend_failure event.
+            logging.getLogger(__name__).warning("agy turn ended by %s; its stderr: %s\n%s",
+                                                error_reason(exc, LINE_CHARS),
+                                                " | ".join(stderr_lines(stderr)) or "(nothing)",
+                                                "".join(traceback.format_tb(exc.__traceback__)).rstrip())
             raised = {"exception": type(exc).__name__}
             if isinstance(exc, OSError) and type(exc.errno) is int:
                 raised["errno"] = exc.errno

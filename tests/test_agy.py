@@ -1,5 +1,6 @@
 """Antigravity (agy) over its headless stream-json: argv, events, verified completion and failure codes."""
 import dataclasses
+import errno
 import json
 import logging
 import os
@@ -642,8 +643,38 @@ class AntigravityTests(unittest.TestCase):
         self.assertEqual(result.outcome.error_code, "process_exit")
         failure = [d for k, d in events if k == "backend_failure"][-1]
         self.assertEqual((failure["exception"], failure["errno"]), ("FileNotFoundError", 2))
-        self.assertIn("agy turn ended by FileNotFoundError; its stderr: (nothing)", logged.output[0])
-        self.assertIn("no-such-agy", logged.output[0])
+        self.assertIn("agy turn ended by FileNotFoundError: [Errno 2] No such file or directory", logged.output[0])
+        self.assertIn("no-such-agy'; its stderr: (nothing)", logged.output[0])  # The path whole, up to LINE_CHARS.
+        self.assertIn("in stream_subprocess_lines", logged.output[0])  # Its stack.
+
+    def test_a_retry_that_fails_to_start_says_its_own_failure_not_the_refusal_before_it(self):
+        """The refusal before the conversation is retried; a retry that fails to start (agy gone, its home unreadable)
+        has no exit code and said nothing: it fails as process_exit, not transport_error with the first process's exit
+        code, and neither the failure log nor the card's 技术详情 says the first one's words. What the exception said is
+        logged with what looks like a secret hidden."""
+        from covey.backends.agy import runtime
+        launches, launch = [], runtime.stream_subprocess_lines
+        missing = "/x/agy?token=FAKE_SECRET_123"  # Not on the raising line: the logged stack shows that line's code.
+
+        def second_fails(argv, **kwargs):
+            launches.append(argv)
+            if len(launches) == 2:
+                raise FileNotFoundError(errno.ENOENT, "No such file or directory", missing)
+            return launch(argv, **kwargs)
+
+        with mock.patch("covey.backends.agy.runtime.MAP_RETRY_DELAY", 0.01), \
+                mock.patch("covey.backends.agy.runtime.stream_subprocess_lines", side_effect=second_fails), \
+                self.assertLogs("covey.backends.agy.runtime", logging.WARNING) as logged:
+            result, events, *_rest = self.run_agy("model-gone-unread")
+        self.assertEqual(len(launches), 2)
+        self.assertEqual(result.outcome.error_code, "process_exit")
+        failure = [d for k, d in events if k == "backend_failure"][-1]
+        self.assertEqual((failure["code"], failure["exception"], failure["errno"], failure["stderr"]),
+                         ("process_exit", "FileNotFoundError", 2, []))
+        self.assertNotIn("exit_code", failure)
+        self.assertNotIn("invalid model selection", result.backend_said)
+        self.assertIn("its stderr: (nothing)", logged.output[0])
+        self.assertNotIn("FAKE_SECRET_123", logged.output[0])
 
     def test_a_quota_back_in_days_is_spent_held_and_refused_before_the_next_turn_starts(self):
         """T872, 2026-11-27: "Individual quota reached … Resets in 157h33m41s" was a passing limit, retried every few
