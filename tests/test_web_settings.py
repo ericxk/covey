@@ -949,6 +949,65 @@ class WebSettingsTest(SettingsCase):
         self.assertEqual((made["created"], made["branch"], repomap._oid(tree)), (True, branch, head))
         self.assertEqual(((tree / "draft.txt").read_text(), note.exists()), ("没合进主干的改动\n", False))
 
+    def test_a_checkout_taken_back_keeps_what_was_written_in_it_and_is_not_handed_out_later(self):
+        """A rebuild whose branch moved off the noted commit just as it was checked out is taken back only by a plain ``git
+        worktree remove`` of a clean checkout: one written in, or locked, meanwhile stays with what is in it and the note,
+        saying so, and is not handed out on a later turn until it has the commit. Made again from main because the noted
+        commit went into main, a topic branch still on an older commit is refused before anything is checked out."""
+        state, main, rel, topic = self.ctx.state_dir, self.root / "mains" / "covey", "T18-abab1818/covey", "abab1818-18"
+        tree = self.known_worktree(rel, topic, 18)
+        branch, note = worktrees.worktree_branch(tree), repomap.worktree_note(tree, topic_repos.repo_of(str(main)))
+        (tree / "draft.txt").write_text("没合进主干的改动\n")
+        self.git("add", "draft.txt", cwd=tree)
+        self.git("commit", "-q", "-m", "独有文件", cwd=tree)
+        head = repomap._oid(tree)
+        self.assertEqual(self.op(what="worktrees_prune", paths=[rel])[0], "done")
+        real_git = repomap._git
+
+        def raced(does):
+            def run(args, cwd, *rest, **kw):
+                adding = args[2:4] == ["worktree", "add"]
+                if adding:  # Another command moves the branch just before the checkout, and writes or locks after it.
+                    self.git("branch", "-f", branch, "main", cwd=main)
+                result = real_git(args, cwd, *rest, **kw)
+                if adding and does == "write":
+                    (tree / "local.txt").write_text("还没提交\n")
+                elif adding:
+                    self.git("worktree", "lock", "--reason", "editing", str(tree), cwd=main)
+                return result
+            return run
+
+        for does, said in (("write", "目录里已经有 1 处新内容（local.txt）"), ("lock", "git worktree remove 没成功")):
+            with self.subTest(does=does):
+                with mock.patch.object(repomap, "_git", side_effect=raced(does)):
+                    with self.assertRaises(repomap.RepoError) as refused:
+                        repomap.use({"state": state, "topic": topic}, "covey", write=True)
+                self.assertIn(said, str(refused.exception))
+                self.assertIn("目录留着没删", str(refused.exception))
+                self.assertEqual((tree.is_dir(), read_json(note)["head"]), (True, head))
+                with self.assertRaises(repomap.RepoError) as refused:
+                    repomap.use({"state": state, "topic": topic}, "covey", write=True)
+                self.assertIn(f"里没有清理时的提交 {head[:12]}（上次重建没走完", str(refused.exception))
+                self.assertEqual((tree.is_dir(), (tree / "local.txt").exists()), (True, does == "write"))
+                if does == "lock":
+                    self.git("worktree", "unlock", str(tree), cwd=main)
+                self.git("worktree", "remove", "--force", str(tree), cwd=main)
+                self.git("branch", "-f", branch, head, cwd=main)
+
+        self.git("merge", "-q", "--ff-only", branch, cwd=main)
+        self.git("branch", "-D", branch, cwd=main)
+        default = topic_repos.branch_name(18, topic)
+        self.git("branch", default, "main~1", cwd=main)  # The topic's own branch, behind what went into main.
+        with self.assertRaises(repomap.RepoError) as refused:
+            repomap.use({"state": state, "topic": topic}, "covey", write=True)
+        self.assertIn(f"已经合进主干，但话题分支 {default} 还在", str(refused.exception))
+        self.assertEqual((tree.exists(), read_json(note)["head"]), (False, head))
+
+        self.git("branch", "-f", default, "main", cwd=main)
+        made = repomap.use({"state": state, "topic": topic}, "covey", write=True)
+        self.assertEqual((made["branch"], repomap._oid(tree), note.exists()), (default, head, False))
+        self.assertEqual((tree / "draft.txt").read_text(), "没合进主干的改动\n")
+
     def test_a_topics_worktree_is_never_handed_out_for_another_clone_of_the_same_name(self):
         """``covey repo use /另一份/covey --write`` of a clone sharing the name of the one the topic's worktree is of is
         refused, saying which, before any lock (they would be two locks, and a cleaning holding the other's could remove what

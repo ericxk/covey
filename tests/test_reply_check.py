@@ -751,6 +751,29 @@ class FactPreservationTest(unittest.TestCase):
                 found = check(draft, said)
                 self.assertTrue(found.ok, found.detail)
 
+    def test_a_file_names_underscores_are_its_own_not_italics(self):
+        """A _ at the start of a file's name or two inside it (_config.yml, foo__bar.py) is no emphasis, so a link keeps its
+        name with or without code marks: two such links swapping their targets is a changed link either way round, keeping
+        them is not. A pair around words (_a.py_) is italics, and __init__.py as plain words shows init.py, still the same
+        link as [`__init__.py`]."""
+        filler, tail = ("这里是补充细节说明，交代具体排查背景和验证结果。" * n for n in (6, 4))
+        url = "https://example.org/"
+
+        def check(draft, said):
+            return reply_check.check_fact_preservation(f"结论：见下。\n{draft}\n\n{filler}", f"**结论：见下。**\n{said}\n\n{tail}")
+
+        for one, two in (("_config.yml", "_data.yml"), ("_app.tsx", "_document.tsx"), ("foo__bar.py", "foo__baz.py"),
+                         ("__init__.py", "__main__.py")):
+            for draft_mark, said_mark in (("`", ""), ("", "`")):
+                draft = f"[{draft_mark}{one}{draft_mark}]({url}{one}) 和 [{draft_mark}{two}{draft_mark}]({url}{two})"
+                with self.subTest(one=one, said_mark=said_mark):
+                    found = check(draft, f"[{said_mark}{one}{said_mark}]({url}{two}) 和 [{said_mark}{two}{said_mark}]({url}{one})")
+                    self.assertEqual((found.ok, found.reason), (False, "mutated_links"))
+                    found = check(draft, f"[{said_mark}{one}{said_mark}]({url}{one}) 和 [{said_mark}{two}{said_mark}]({url}{two})")
+                    self.assertTrue(found.ok, found.detail)
+        self.assertEqual([words for words, _, _ in reply_check.links("[_config.yml](/a) [foo__bar.py](/b) [_a.py_](/c) [a_b](/d)")],
+                         ["_config.yml", "foo__bar.py", "a.py", "a_b"])
+
     def test_rejects_large_number_loss_and_missing_rich_blocks(self):
         orig = (
             "结论：通过率 55.6%，拦坏题 60.0%，错杀 4.2%，对照 14/18，提交 ea0e3433。\n"

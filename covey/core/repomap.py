@@ -619,18 +619,22 @@ def worktree_for(repo: Repo, number, topic_id, *, root=None, known=None) -> dict
     there (this topic's earlier turn) is used again. ``known``: the one the topic's record names (core/topic_repos.py
     ``of_topic``), only when it is of ``repo`` (``_same_repo``: two clones may share a name), taken up as it is while it is
     there (``_taken_again``: on the branch it has now, which may not be the record's); one cleaned up meanwhile is made again
-    here on the branch it had (``_branch_again``). Each under its lock (``worktree_lock``), so two commands do not make it
-    twice and a cleaning does not remove it as it is taken up. A ``git worktree add`` that fails takes back the branch it
-    made (it is made before the checkout)."""
+    here on the branch it had (``_branch_again``), its checkout read again for the commit noted at the cleaning before the
+    note goes (``_taken_back`` when it lacks it); one there while that note is still there is handed out only with that
+    commit (``_settled``). Each under its lock (``worktree_lock``), so two commands do not make it twice and a cleaning does
+    not remove it as it is taken up. A ``git worktree add`` that fails takes back the branch it made (it is made before the
+    checkout)."""
     folder = topic_repos.topic_worktrees(number, topic_id, root)
     dest = folder / repo.name
     main_git = topic_repos.repo_of(repo.path) or str(Path(repo.path) / ".git")
     tree = Path(known.worktree) if known is not None else None
+    note = worktree_note(tree, main_git) if tree is not None else None
     if known is not None:
         _same_repo(repo, known, main_git)
     if tree is not None and tree != dest:  # Elsewhere (an older layout): its own lock.
         with _tree_locked(worktree_lock(tree, main_git), f"用不了 worktree {tree}"):
             if (tree / ".git").exists():
+                _settled(repo, tree, note)
                 return _taken_again(repo, known, tree, main_git)
     try:
         folder.mkdir(parents=True, exist_ok=True)
@@ -639,11 +643,13 @@ def worktree_for(repo: Repo, number, topic_id, *, root=None, known=None) -> dict
     branch = topic_repos.branch_name(number, topic_id)
     with _tree_locked(worktree_lock(dest, main_git), f"建不了 worktree 目录 {folder}"):
         if tree == dest and (dest / ".git").exists():
+            _settled(repo, dest, note)
             return _taken_again(repo, known, dest, main_git)
         if (dest / ".git").exists():
             oid = _oid(dest)
             if not oid or topic_repos.worktree_repo(dest) != os.path.realpath(main_git):
                 raise RepoError(f"{dest} 已经在了，但不是 {repo.name} 的可用 worktree；先看一眼再处理")
+            _settled(repo, dest, note)
             code, current, _ = _git(["rev-parse", "--abbrev-ref", "HEAD"], dest)
             return {"worktree": str(dest), "branch": current if code == 0 else branch, "base": "", "base_oid": oid,
                     "created": False}
@@ -652,7 +658,6 @@ def worktree_for(repo: Repo, number, topic_id, *, root=None, known=None) -> dict
         ref, oid = _base(repo)
         if not oid:
             raise RepoError(f"{repo.name} 找不到可以开分支的提交")
-        note = worktree_note(known.worktree, main_git) if known is not None else None
         head = ""
         if known is not None:
             noted = cstate.read_object(note)
@@ -671,10 +676,8 @@ def worktree_for(repo: Repo, number, topic_id, *, root=None, known=None) -> dict
             later = "Read-only file system" in err or "Permission denied" in err
             raise RepoError(f"建 worktree 失败：{(err.splitlines() or ['git 退出码 %d' % code])[-1][:300]}", later=later)
         if head and not _holds(repo.path, head, _oid(dest)):  # The branch moved on since _branch_again looked at it.
-            _git(["worktree", "remove", "--force", str(dest)], repo.path)
-            _undo(repo, dest, branch, had, existed)
-            raise RepoError(f"按分支 {branch} 重建的 {dest} 里没有清理时的提交 {head[:12]}（这个分支刚被改过），已撤回这次检出，"
-                            f"清理记录还在；先看一眼 {branch}，再用一次 covey repo use")
+            raise RepoError(f"按分支 {branch} 检出的 {dest} 里没有清理时的提交 {head[:12]}（检出时这个分支刚被改过），"
+                            f"{_taken_back(repo, dest)}。{_holders(repo, head)}先看一眼 {branch}，再用一次 covey repo use")
         if note is not None:
             with contextlib.suppress(OSError):  # Read: the worktree is back with what was committed there.
                 note.unlink()
@@ -716,9 +719,9 @@ def _branch_again(repo: Repo, known, dest: Path, default: str, note: dict, base:
     there is checked out again (a renamed branch, an old layout's ``bridge/…``); the topic's own ``default`` when the record
     names none for a worktree that was at ``dest`` and it is there. Made again from main (``base``) on ``default`` only when
     the commit noted at the cleaning is in it (merged, then its branch deleted). RepoError when that cannot be told (no
-    note and the branch gone, no branch, a detached HEAD whose commit is not in main) or the branch of that name no longer
-    has the noted commit (renamed, then another made with its name): main or that other branch would lose what was there,
-    and the note stays."""
+    note and the branch gone, no branch, a detached HEAD whose commit is not in main) or the branch to check out is there
+    without the noted commit (renamed, then another made with its name; the topic's own left behind on an older commit while
+    the noted one went into main): main or that other branch would lose what was there, and the note stays."""
     head = str(note.get("head") or "")
     if note:
         name = str(note.get("branch") or "")
@@ -729,7 +732,9 @@ def _branch_again(repo: Repo, known, dest: Path, default: str, note: dict, base:
             return name
         said = f"清理时它在分支 {name}（提交 {head[:12]}），现在的 {name} 里没有这个提交（这个名字给了别的分支，或者分支被重置过）"
     elif head and _holds(repo.path, head, base):
-        return default
+        if not _oid(repo.path, f"refs/heads/{default}") or _holds(repo.path, head, f"refs/heads/{default}"):
+            return default
+        said = f"清理时的提交 {head[:12]} 已经合进主干，但话题分支 {default} 还在，停在不含它的提交上"
     elif note:
         said = (f"清理时它在分支 {name}（提交 {head[:12]}），{repo.name} 里已经没有这个分支" if name else
                 f"清理时它没在分支上（提交 {head[:12]}）") + "，这个提交也不在主干里"
@@ -737,11 +742,48 @@ def _branch_again(repo: Repo, known, dest: Path, default: str, note: dict, base:
         said = f"记录里它在分支 {name}，{repo.name} 里已经没有这个分支，确认不了原来的提交已经合进主干"
     else:
         said = "记录里没写它原来在哪个分支"
-    holders = _git(["branch", "--format=%(refname:short)", "--contains", head], repo.path)[1].split() if head else []
-    found = (f"这个提交现在在分支 {'、'.join(holders[:3])}{' 等' if len(holders) > 3 else ''} 上，" if holders
-             else "先找到原来的分支或提交，")
     raise RepoError(f"话题原来的 worktree {known.worktree} 已经清掉了，{said}，没有自动重建（按主干或别的分支建会丢掉原来的"
-                    f"改动）。{found}用 git -C {repo.path} worktree add {dest} <分支或提交> 建回来，再用一次 covey repo use")
+                    f"改动）。{(head and _holders(repo, head)) or '先找到原来的分支或提交，'}用 git -C {repo.path} worktree add "
+                    f"{dest} <分支或提交> 建回来，再用一次 covey repo use")
+
+
+def _holders(repo: Repo, head: str) -> str:
+    """Where the commit ``head`` is now, as a RepoError says it: "这个提交现在在分支 X 上，", '' when no branch has it."""
+    held = _git(["branch", "--format=%(refname:short)", "--contains", head], repo.path)[1].split()
+    return f"这个提交现在在分支 {'、'.join(held[:3])}{' 等' if len(held) > 3 else ''} 上，" if held else ""
+
+
+def _taken_back(repo: Repo, dest: Path) -> str:
+    """Take back the checkout ``dest`` made just now without the commit it was made for, saying how it went: removed by a
+    plain ``git worktree remove`` only while nothing is in it but what was checked out (nothing new, ignored files too) and git
+    lets it (not locked); else left as it is, with the note, for ``_settled`` to look at again. Never forced, never a
+    recursive delete: what a checkout hook or another process wrote there in the meantime stays."""
+    code, changed, _ = _git(["status", "--porcelain", "--ignored", "--untracked-files=all"], dest)
+    if code != 0 or changed:
+        new = changed.splitlines()
+        state = (f"目录里已经有 {len(new)} 处新内容（{'、'.join(line[3:] for line in new[:3])}{' 等' if len(new) > 3 else ''}）"
+                 if code == 0 else "读不了目录的状态")
+    else:
+        code, _, err = _git(["worktree", "remove", str(dest)], repo.path)
+        if code == 0:
+            return "已撤回这次检出，清理记录还在"
+        state = f"git worktree remove 没成功（{(err.splitlines() or [f'退出码 {code}'])[0]}）"
+    return f"{state}，目录留着没删，清理记录也在，下次用它时会再核对"
+
+
+def _settled(repo: Repo, tree: Path, note) -> None:
+    """RepoError while the worktree ``tree`` to be handed out is one a cleaning noted (``note``, ``worktree_note``) and does not
+    have the commit noted: a rebuild that stopped half way (``_taken_back``), or one made by hand on another branch, is not
+    handed out as the topic's. Once it has the commit, the note goes."""
+    head = str(cstate.read_object(note).get("head") or "") if note is not None else ""
+    if not head:
+        return
+    if not _holds(repo.path, head, _oid(tree)):
+        raise RepoError(f"{tree} 里没有清理时的提交 {head[:12]}（上次重建没走完，或者手动建在了别的分支上），没有交出去。"
+                        f"{_holders(repo, head)}把它切到含这个提交的分支再用一次 covey repo use；确定不要这个提交了，就删掉 {note} "
+                        f"再用")
+    with contextlib.suppress(OSError):
+        note.unlink()
 
 
 def _holds(cwd, commit: str, ref: str) -> bool:

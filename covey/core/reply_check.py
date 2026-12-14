@@ -824,9 +824,11 @@ _LEAN_WORDS = {"+": "+", "-": "-", "down": "减", "up": "增", "": ""}  # How a 
 # (``link_changes``).
 _MD_LABEL_RE = re.compile(r"(!?)\[((?:[^\[\]\n\\]|\\.|\[[^\[\]\n]*\])*)\]")
 _MD_REF_RE = re.compile(r"\[([^\[\]\n]*)\]")
-# A link's words as they show: no marks of bold, italics, strike-through or code, nor a space beside a Chinese character
-# ([打开 `a.py`] shows as [**打开a.py**] does).
-_MD_MARKS_RE = re.compile(r"\*\*|__|~~|\*|(?<![0-9A-Za-z])_|_(?![0-9A-Za-z])")
+# A link's words as they show (``_link_words``): no marks of bold, italics, strike-through or code, nor a space beside a Chinese
+# character ([打开 `a.py`] shows as [**打开a.py**] does). Only a pair of marks around words is one: * and ** may stand inside a
+# word, _ and __ only at its edges, so _config.yml, foo__bar.py and a_b keep theirs while _a.py_ and __init__.py show a.py and
+# init.py, as CommonMark shows them.
+_MD_EMPHASIS_RE = re.compile(r"(\*\*|\*|~~)(?=\S)(.+?)(?<=\S)\1|(?<![0-9A-Za-z_])(__|_)(?=\S)(.+?)(?<=\S)\3(?![0-9A-Za-z_])")
 _CJK_SPACE_RE = re.compile(r"(?<=[\u4e00-\u9fff])\s+|\s+(?=[\u4e00-\u9fff])")
 _MD_QUOTE = r"(?:[ ]{0,3}>[ \t]?)*"  # A block quote's marks before a line: a definition may be in one.
 _MD_DEF_RE = re.compile(rf"^{_MD_QUOTE} {{0,3}}\[([^\[\]\n]+)\]:[ \t]*(?:\n{_MD_QUOTE})?[ \t]*(?:<([^>\n]*)>|(\S+))"
@@ -1159,9 +1161,10 @@ def links(text: str) -> tuple[tuple[str, str, bool], ...]:
     """(words, target, bare) of each link in ``text``, in order: a Markdown link's or image's, inline or by a reference
     (``[甲][a]``, ``[甲][]``, ``[甲]``) to a definition (``[a]: <target>``, the target maybe on the next line, in a block quote
     too), an image in a link's words after it (``[![图](./a.png)](./doc)``), then each bare address (words '', ``bare``). Code
-    is not Markdown: a definition or a link in it is none, a bare address in it is one; a link's words are as they show:
-    code in them is its words, the backticks and marks of bold or italics outside it left out, and a space beside a Chinese
-    character (``[打开 `a.py`](./a.py)`` is 打开a.py's, as ``[**打开a.py**](./a.py)`` is). An inline target is read as CommonMark reads it (parentheses
+    is not Markdown: a definition or a link in it is none, a bare address in it is one; a link's words are as they show
+    (``_link_words``): code in them is its words, the backticks and the pairs of marks of bold or italics outside it left out,
+    and a space beside a Chinese character (``[打开 `a.py`](./a.py)`` is 打开a.py's, as ``[**打开a.py**](./a.py)`` is, while
+    ``[_config.yml]`` keeps its _). An inline target is read as CommonMark reads it (parentheses
     inside balanced, ``<...>`` whole, a title after it left out), a bare one up to a space or a Chinese punctuation mark,
     without the punctuation or the unbalanced bracket after it; a target without its last slash unless it has a query or a
     fragment (``?path=a/`` is not ``?path=a``)."""
@@ -1196,14 +1199,23 @@ def _md_links(body: str, defined: dict, shown: str) -> tuple[list[tuple[str, str
         if target is None:
             pos = label.start() + 1  # Not a link: one may start inside it.
             continue
-        marks = _MD_MARKS_RE.sub(lambda mark: "\0" * len(mark[0]), label[2])  # Outside code only.
-        shown_words = "".join(char for char, mark in zip(words, marks) if mark != "\0" and char != "`")
-        found.append((" ".join(_CJK_SPACE_RE.sub("", shown_words).split()), _no_last_slash(target.strip()), False))
+        found.append((_link_words(words, label[2]), _no_last_slash(target.strip()), False))
         found += _md_links(label[2], defined, words)[0]
         rest.append(body[at:label.start()])
         at = pos = end
     rest.append(body[at:])
     return found, rest
+
+
+def _link_words(words: str, masked: str) -> str:
+    """A link's ``words`` (its code in) as they show, ``masked`` being them with the code blanked: the pairs of marks around
+    words outside code (_MD_EMPHASIS_RE, nested ones too) and the backticks left out, no space beside a Chinese character."""
+    marks = "".join(mark if mark == char else "`" for char, mark in zip(words, masked))  # Code is one run, none of its marks.
+    while (paired := _MD_EMPHASIS_RE.sub(lambda m: "\0" * len(m[1] or m[3]) + (m[2] or m[4]) + "\0" * len(m[1] or m[3]),
+                                         marks)) != marks:
+        marks = paired
+    shown = "".join(char for char, mark in zip(words, marks) if mark != "\0" and char != "`")
+    return " ".join(_CJK_SPACE_RE.sub("", shown).split())
 
 
 def _ref_key(label: str) -> str:
@@ -1264,7 +1276,8 @@ def link_changes(original: str, candidate: str) -> tuple[str, ...]:
     <target>" each, a bare address as itself. A target is the draft's as it is, or one of its bare addresses that ran on into
     Chinese words with no space between: what follows the target there starts with a Chinese character that follows neither a
     slash nor another one (a path's Chinese name is its own) and holds no / ? # = & % (an address goes on) nor a dot (A月报.pdf
-    is a file's name)."""
+    is a file's name). Words the draft does not have are those of the one draft link whose words are theirs but for * _ ~
+    (__init__.py as plain words shows init.py)."""
     allowed = links(original)
     targets = {target for _, target, _ in allowed}
     ran_on = [target for _, target, bare in allowed if bare]
@@ -1272,8 +1285,13 @@ def link_changes(original: str, candidate: str) -> tuple[str, ...]:
     for words, target, _ in allowed:
         if words:
             by_words.setdefault(words, []).append(target)
+    marked: dict[str, list[str]] = {}  # The draft's words by them without * _ ~: one name, its marks read another way.
+    for words in by_words:
+        marked.setdefault(re.sub(r"[*_~]", "", words), []).append(words)
     changed, kept = [], {}
     for words, target, _ in links(candidate):
+        if words not in by_words and len(same := marked.get(re.sub(r"[*_~]", "", words), [])) == 1:
+            words = same[0]  # [__init__.py] shows init.py, [`__init__.py`] __init__.py: the same link.
         known = target if target in targets else next(
             (each for each in ran_on if each.startswith(target) and target[-1:] not in ("", "/")
              and not "\u4e00" <= target[-1] <= "\u9fff" and re.fullmatch(r"[\u4e00-\u9fff][^/?#=&%.]*", each[len(target):])), "")
