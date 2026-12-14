@@ -9,7 +9,7 @@ import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useQueryClient } from '@tanstack/react-query';
 import { isRoomFetched, newOpId, useRoomTurns, useSnapshot, useSnapshotLive, useTurns, useWebContract, useWebOps, type RoomQuerySpec } from '@client/src/hooks/use-workbench';
 import { stableList } from '@client/src/lib/stable';
-import { hasOlder, roomFloorOf, withTurnsConfig } from '../data/feedPage';
+import { hasOlder, roomFloorOf, roomMinAt, withTurnsConfig } from '../data/feedPage';
 import { isOverlayPhase, pendingOps, type PendingOp } from '../data/pendingOps';
 import { seenToken } from '../data/topicSeen';
 import { attachQueueDropRecall, httpStatusOf, sendOp, sendQuiet, useSendOutbox, useTopicOverlayOps, type OpResult } from './sendOp';
@@ -307,7 +307,7 @@ export const Conversation: React.FC<{
       rq.data.collabs ?? NO_COLLABS,
       snap,
       butlerId,
-      hasOlder(rq.data) ? (roomFloorOf(rq.data) ?? built.find((t: RoomTurn) => t.room_at > 0)?.room_at ?? null) : null,
+      hasOlder(rq.data) ? (roomFloorOf(rq.data) ?? roomMinAt(rq.data.turns) ?? null) : null,
     );
     const unfilteredLatest: U.ReadMark | null = U.latestMark(all);
     const out: RoomTurn[] = scopeRoomTurns(all, roomProjection);
@@ -506,15 +506,18 @@ export const Conversation: React.FC<{
   }, [butler, paneActive, paneFocused, pageVisible, topicUnread, topic, seenSig, topicKey, qc]);
 
   // 分组：你说的几句 + 回答（cv/collab.ts groupTurns）
+  const topicHasOlder: boolean = !room && hasOlder(ownData);
+  const floorAt: number | null = useMemo(() => {
+    if (!topicHasOlder) return null;
+    const first: TurnView | undefined = turns.find((t: TurnView) => !failedTurns.get(t.key)?.dismissed && (t.started_at ?? t.ended_at ?? null) !== null);
+    return first ? (first.started_at ?? first.ended_at ?? null) : null;
+  }, [topicHasOlder, turns, failedTurns]);
   const rows: TurnView[] = useMemo(() => {
     const kept: TurnView[] = [...failedTurns.values()].some((f: FailedSay) => f.dismissed)
       ? turns.filter((t: TurnView) => !failedTurns.get(t.key)?.dismissed)
       : turns;
-    if (room) return kept;
-    const first: TurnView | undefined = kept.find((t: TurnView) => (t.started_at ?? t.ended_at ?? null) !== null);
-    const floorAt: number | null = hasOlder(ownData) && first ? (first.started_at ?? first.ended_at ?? null) : null;
-    return topicRows(kept, collabs, topicKey, floorAt);
-  }, [room, turns, failedTurns, collabs, topicKey, ownData]);
+    return room ? kept : topicRows(kept, collabs, topicKey, floorAt);
+  }, [room, turns, failedTurns, collabs, topicKey, floorAt]);
   const prevGroups = useRef<Group[] | null>(null);
   const groups: Group[] = useMemo(() => {
     const st: Group[] = stableList(prevGroups.current, groupTurns(rows), groupKey, 2);

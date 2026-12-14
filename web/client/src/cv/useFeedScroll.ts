@@ -16,6 +16,8 @@ import { usePageVisible } from './ConvBits';
 
 /** 跳到分界线时，它离滚动区上沿留多少（像素） */
 const UNREAD_TOP = 48;
+/** 按下时若目标元素中途卸载，touchend 不会冒泡到 React 或 window：超过该时长无任何 touchmove 兜底复位 touching */
+export const TOUCH_STALE_MS = 2000;
 
 /**
  * 对话的滚动区（从 Conversation.tsx 搬出来，T1171）：跟随到底和总览收起（scrollFollow.ts）、打开时的定位、「回到最新」、
@@ -469,6 +471,47 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
 
   // 你的滚动：最近 800ms 里有滚轮、触摸、按键或按下（滚动条），才算你滚的；程序自己的滚动由 ownTop 认出来
   const touchY = useRef<number | null>(null);
+  const touchGuardTimer = useRef<number>(0);
+  const clearTouch = useCallback((): void => {
+    touching.current = false;
+    touchY.current = null;
+    if (touchGuardTimer.current) {
+      window.clearTimeout(touchGuardTimer.current);
+      touchGuardTimer.current = 0;
+    }
+  }, []);
+  const armTouchGuard = useCallback((): void => {
+    if (touchGuardTimer.current) window.clearTimeout(touchGuardTimer.current);
+    touchGuardTimer.current = window.setTimeout(() => {
+      touchGuardTimer.current = 0;
+      touching.current = false;
+      touchY.current = null;
+    }, TOUCH_STALE_MS);
+  }, []);
+  // 兜底复位 touching：防目标移出滚动区、切后台/失焦或元素卸载吞掉 touchend 后长期卡在触摸态阻塞自动续载
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onWinTouchEnd = (e: TouchEvent): void => {
+      if (touching.current && !e.touches.length) clearTouch();
+    };
+    const onWinCancel = (): void => {
+      if (touching.current) clearTouch();
+    };
+    const onVisChange = (): void => {
+      if (typeof document !== 'undefined' && document.hidden && touching.current) clearTouch();
+    };
+    window.addEventListener('touchend', onWinTouchEnd, true);
+    window.addEventListener('touchcancel', onWinCancel, true);
+    window.addEventListener('blur', onWinCancel);
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisChange);
+    return () => {
+      window.removeEventListener('touchend', onWinTouchEnd, true);
+      window.removeEventListener('touchcancel', onWinCancel, true);
+      window.removeEventListener('blur', onWinCancel);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisChange);
+      clearTouch();
+    };
+  }, [clearTouch]);
   const apply = (st: F.Step): void => {
     fs.current = st.s;
     if (st.overview && onUserScroll) onUserScroll(st.overview === 'compact');
@@ -491,11 +534,13 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   const onTouchStart = (e: React.TouchEvent): void => {
     touched();
     touching.current = true;
+    armTouchGuard();
     touchY.current = e.touches[0]?.clientY ?? null;
   };
   const onTouchMove = (e: React.TouchEvent): void => {
     // 每一下都算你在动：慢慢拖超过 800ms 后的滚动也还是你滚的，不会被当成程序或内容变化
     touched();
+    if (touching.current) armTouchGuard();
     const y: number | undefined = e.touches[0]?.clientY;
     if (y === undefined) return;
     if (touchY.current === null) {
@@ -510,8 +555,7 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   };
   const onTouchEnd = (e: React.TouchEvent): void => {
     if (e.touches.length) return;
-    touching.current = false;
-    touchY.current = null;
+    clearTouch();
     userAt.current = Date.now();
   };
   const onKeyDown = (e: React.KeyboardEvent): void => {
