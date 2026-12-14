@@ -1408,7 +1408,7 @@ def _anthropic_ending(final_resp: dict[str, Any] | None,
     A finished answer is tool_use when a tool call was streamed (``saw_tool_use``) or is in its output."""
     if isinstance(final_resp, dict) and final_resp.get("status") == "incomplete":
         details = final_resp.get("incomplete_details")
-        reason = str(details.get("reason") or "") if isinstance(details, dict) else ""
+        reason = str((details.get("reason") if isinstance(details, dict) else details) or "")
         if "token" in reason.lower():
             return "max_tokens", None
         said = f"Upstream response incomplete ({reason or 'no reason given'})"

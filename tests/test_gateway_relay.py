@@ -554,6 +554,16 @@ class StreamGuardEndTests(unittest.TestCase):
                 expected = before + last + b"\n\n" if finished else (before + last if len(last) > GUARD_PENDING
                                                                      else before)
                 self.assertEqual(out, expected)
+        # A whole last event is read like any other: a content-safety block in it is still an invalid request.
+        said = "The request violates prohibited content guidelines"
+        blocks = [("anthropic", text, ('event: error\ndata: ' + json.dumps(
+                       {"type": "error", "error": {"type": "api_error", "message": said}})).encode()),
+                  ("gemini", gemini_text, ("data: " + json.dumps(
+                      {"error": {"code": 400, "message": said, "status": "PROHIBITED_CONTENT"}})).encode())]
+        for wire, before, last in blocks:
+            with self.subTest(wire=wire, blocked=True):
+                got, out, _ = self.run_guard(wire, before + last, ())
+                self.assertEqual((got, out), (True, before + stream_failure(wire, said, blocked=True)))
 
     def test_an_anthropic_stream_ends_on_message_delta_message_stop_or_an_error(self):
         delta = (b'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,'

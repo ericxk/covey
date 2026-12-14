@@ -749,8 +749,8 @@ class AnthropicStreamEndTests(unittest.TestCase):
         cases = [
             ({"output": [], "incomplete_details": {"reason": "content_filter"}},
              ("invalid_request_error", "Upstream response incomplete (content_filter)"), 400),
-            ({"status": "incomplete", "output": [], "incomplete_details": "content_filter"},
-             ("api_error", "Upstream response incomplete (no reason given)"), 500),
+            ({"status": "incomplete", "output": [], "incomplete_details": "server_shutdown"},  # The reason itself.
+             ("api_error", "Upstream response incomplete (server_shutdown)"), 500),
         ]
         for response, end, status_code in cases:
             with self.subTest(response=response):

@@ -658,8 +658,10 @@ class StreamGuard:
     def close(self) -> bytes:
         """What is left once the upstream closed. A stream that got to its end keeps its partial last event as it came.
         A last event the upstream closed on without its blank line ends the stream only when its data came whole: it
-        gets the blank line, so the client reads it. Anything else was cut off and its partial event dropped (an SSE
-        client drops one too); so is an event too long to hold whose end never came, whatever its head said."""
+        gets the blank line, so the client reads it, and goes through ``event`` like any other (a content-safety block
+        in it still becomes an invalid request). Anything else was cut off and its partial event dropped (an SSE client
+        drops one too); so is an event too long to hold whose end never came, whatever its head said: upstreams end
+        every event with its blank line, and a cut one could not be told from it."""
         rest, self.pending = self.pending, b""
         if self.finished or not rest:
             return rest
@@ -669,10 +671,8 @@ class StreamGuard:
                 json.loads(data)
         except ValueError:
             return b""
-        if not self.ends(rest):
-            return b""
-        self.finished = True
-        return rest + b"\n\n"
+        out = self.event(rest + b"\n\n")
+        return out if self.finished else b""
 
     def dropped(self) -> bytes:
         """The event that ends a stream the upstream broke off. A partial event held back goes with it; one too long to
