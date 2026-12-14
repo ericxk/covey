@@ -413,11 +413,13 @@ def topics_of(state, chats) -> tuple[dict, bool]:
     return found, whole
 
 
-def entries(state) -> dict[str, str]:
-    """name -> month of every record the manifests say is archived, nothing read: the 用量战报 reads each once
-    (``read_entry``) and keeps what it took of it (app/panels/report_data.py archived_runs), as an archived record changes
-    no more (a writer puts it back in jobs/ first)."""
-    return {name: month for name, (month, _) in _index(state).items()}
+def entries(state) -> tuple[dict[str, str], bool]:
+    """(name -> month of every record the manifests say is archived, nothing read; whether every manifest was read now,
+    ``_listing``): the 用量战报 reads each once (``read_entry``) and keeps what it took of it (app/panels/report_data.py
+    archived_runs), as an archived record changes no more (a writer puts it back in jobs/ first); one not whole writes no
+    upgraded ledger (app/panels/report_days.py keep) that would keep the records it left out missing for good."""
+    index, whole = _listing(state)
+    return {name: month for name, (month, _) in index.items()}, whole
 
 
 def unarchive_all(state, say=lambda line: None) -> int:

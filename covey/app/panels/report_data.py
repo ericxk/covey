@@ -130,6 +130,7 @@ class Scan:
     places: tuple = ()  # (话题哈希, Place)：跑过的话题
     ledger: dict | None = None  # 逐日账本（app/panels/report_days.py ``attach``），没接上是 None
     first: str = ""  # 最早一轮后端跑过的轮建立的那天（``2026-10-17``），一轮都没有是 ''
+    archive_whole: bool = True  # 归档清单这次都读到了（core/job_archive.py ``entries``）；没读全时账本不升版本
 
 
 def engine_of(harness) -> str:
@@ -226,13 +227,14 @@ _archived = {}
 _archived_lock = threading.Lock()  # 后台重算和 /report 可能同时扫：一个在删走了的，另一个不能正在数它。
 
 
-def place_of(state_dir, topic_id, chat_id, recheck=True) -> Place:
+def place_of(state_dir, topic_id, chat_id, recheck=True, names=None) -> Place:
     """话题 ``topic_id`` 的 ``Place``：角色和专项照 weekly_usage ``topic_row``（``topic_kind``），仓库是 topic.json 里它真
     用过的那些（core/topic_repos.py ``works_with``：点名用的或写过的，只读过的不算）的短名。topic.json 只读一次，角色、专项和
     仓库都从这一次读到的来（冷启动时跑过的话题有几千个，网络盘上每读一次几毫秒；再读一次失败会把它当成不在专项里）；
     专项名每次从专项记录现取（按文件指纹缓存，没改就不读），改了名下一次出的战报就是新名。topic.json 在、这次查属性却出错（网络盘
     一时出错）时沿用上次读成功的那份，不记新指纹，下次再查；没有上次的就照读一次，不进缓存。``recheck`` 是 False（很久没活的
-    话题）时读过的直接沿用，不再查属性。"""
+    话题）时读过的直接沿用，不再查属性。``names``（专项 id -> 名字）是同一次扫里已经取过的专项名：几千个话题只落在几十个
+    专项里，每个专项取一次，新取的也记进去。"""
     path = topics.topic_file(Path(state_dir), topic_id)
     key = (str(state_dir), topic_id)
     kept, stamp, failed = _places.get(key), None, False
@@ -250,12 +252,15 @@ def place_of(state_dir, topic_id, chat_id, recheck=True) -> Place:
         _, role, project_id, repos = kept  # Unchanged, not looked at now, or changed and its read failed: again next time.
     else:
         role, project_id = topic_kind(topic_id, chat_id, data)
-        names = {repo.name.rsplit("/", 1)[-1] for repo in topic_repos.of_topic(data) if topic_repos.works_with(repo)}
-        repos = tuple(sorted(name for name in names if name))
+        shorts = {repo.name.rsplit("/", 1)[-1] for repo in topic_repos.of_topic(data) if topic_repos.works_with(repo)}
+        repos = tuple(sorted(short for short in shorts if short))
         if stamp is not None and data:  # {}: a read that failed (core/state.py read_object), read again next time.
             _places[key] = (stamp, role, project_id, repos)
-    project = projects.read_record(Path(state_dir), project_id, readonly=True).get("name") if project_id else ""
-    return Place(role=role, project=project.strip() if isinstance(project, str) else "", repos=repos)
+    names = {} if names is None else names
+    if project_id not in names:
+        project = projects.read_record(Path(state_dir), project_id, readonly=True).get("name") if project_id else ""
+        names[project_id] = project.strip() if isinstance(project, str) else ""
+    return Place(role=role, project=names[project_id], repos=repos)
 
 
 def local(at, day=0, hour=0, minute=0) -> float:
@@ -273,26 +278,29 @@ def bounds(period, now) -> tuple:
             "7d": (local(now, -6), now, True), "30d": (local(now, -29), now, True)}[period]
 
 
-def archived_runs(state, hot) -> list:
-    """归档清单上、``hot``（jobs/ 里的文件名）里没有的每条记录：(Run, 话题 id, 会话 id)。归档的记录不再变（写它之前先挪回
-    jobs/，core/job_archive.py），新进清单的读一次、投影好留在 ``_archived`` 里，以后每次重算不再读；读不出的这次不算，
-    下次再读。同一个文件名两边都有时（正挪着）按 jobs/ 里的算，同一轮不算两次。"""
-    key, listed, found = str(state), job_archive.entries(state), []
+def archived_runs(state, hot) -> tuple[list, bool]:
+    """归档清单上、``hot``（jobs/ 里的文件名）里没有的每条记录：(Run, 话题 id, 会话 id)，和清单这次读全了没有
+    （core/job_archive.py ``entries``）。归档的记录不再变（写它之前先挪回 jobs/），新进清单的读一次、投影好留在 ``_archived``
+    里，以后每次重算不再读；读不出的这次不算，下次再读。读盘时不占着锁（冷启动头一次要读上万条，同时来的 /report 不用干等）：
+    锁里只挑出缺的、合进读到的，两边同时读了同一条合进去的也是同一份。同一个文件名两边都有时（正挪着）按 jobs/ 里的算，
+    同一轮不算两次。"""
+    key = str(state)
+    listed, whole = job_archive.entries(state)
     with _archived_lock:
-        for name, month in listed.items():
-            if name in hot:
-                continue
-            kept = _archived.get((key, name))
-            if kept is None or kept[0] != month:
-                record = job_archive.read_entry(state, name, month)
-                if record is None:
-                    continue
-                kept = _archived[(key, name)] = (month, run_of(record), str(record.get("topic_id") or ""),
-                                                 str(record.get("chat_id") or ""))
-            found.append(kept[1:])
+        kept = {name: _archived.get((key, name)) for name in listed if name not in hot}
+    read = {}
+    for name, each in kept.items():
+        if each is None or each[0] != listed[name]:
+            record = job_archive.read_entry(state, name, listed[name])
+            if record is not None:
+                read[name] = (listed[name], run_of(record), str(record.get("topic_id") or ""),
+                              str(record.get("chat_id") or ""))
+    with _archived_lock:
+        _archived.update(((key, name), each) for name, each in read.items())
         for gone in [each for each in _archived if each[0] == key and each[1] not in listed]:
             del _archived[gone]
-    return found
+    latest = {name: read.get(name, each) for name, each in kept.items()}  # 没读出来的旧月份那份不算
+    return [each[1:] for name, each in latest.items() if each is not None and each[0] == listed[name]], whole
 
 
 def scan(state_dir, now, log=None) -> Scan:
@@ -304,7 +312,8 @@ def scan(state_dir, now, log=None) -> Scan:
     hot = directory_store(jobs_dir(state)).query(log=log, readonly=True)
     taken = [(run_of(record), str(record.get("topic_id") or ""), str(record.get("chat_id") or ""))
              for _, record in hot]
-    taken += archived_runs(state, {path.name for path, _ in hot})
+    archived, whole = archived_runs(state, {path.name for path, _ in hot})
+    taken += archived
     seen, recent = {}, set()
     for run, topic_id, chat_id in taken:
         if run.topic and run.start is not None:
@@ -314,9 +323,10 @@ def scan(state_dir, now, log=None) -> Scan:
     runs = tuple(run for run, _, _ in taken)
     days = {time.strftime("%Y-%m-%d", time.localtime(run.created)) for run in runs if run.counted and run.created}
     questions = tuple(question_of(record) for record in asked_records(state, float("-inf"), now))
+    names = {}
     return Scan(runs=runs, asked=tuple(question.at for question in questions), days=frozenset(days),
-                questions=questions, first=min(days, default=""),
-                places=tuple((key, place_of(state, topic_id, chat_id, key in recent))
+                questions=questions, first=min(days, default=""), archive_whole=whole,
+                places=tuple((key, place_of(state, topic_id, chat_id, key in recent, names))
                              for key, (topic_id, chat_id) in seen.items()))
 
 

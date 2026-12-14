@@ -294,7 +294,8 @@ def attach(folder, found, now):
 
 def keep(folder, found, now, log) -> report_data.Scan:
     """``attach`` 并把合好的账本写回 ``folder``。账本在却读不出时不写（不拿现算的盖掉更早的行），记一行日志，这一次
-    只用从记录里整本现算的。"""
+    只用从记录里整本现算的。老版本的账本要整本回补时，归档清单这次没读全（``Scan.archive_whole``，网络盘一时出错）也不写：
+    写下去版本号就升了，以后只算近 WINDOW_DAYS 天，漏掉的那些归档记录的老行再也补不回来；这次只在内存里回补，下次读全了再写。"""
     path = Path(folder) / LEDGER
     with _lock:
         try:
@@ -303,6 +304,9 @@ def keep(folder, found, now, log) -> report_data.Scan:
             log(f"usage report ledger not written: {exc}")
             return dataclasses.replace(found, ledger=merged(parsed({}), fresh(found, now, found.first or None)))
         ledger = merged(stored, fresh(found, now, since_of(stored, found)))
+        if stored["v"] != VERSION and not found.archive_whole:
+            log(f"usage report ledger not upgraded from version {stored['v']}: the job archive was not read whole")
+            return dataclasses.replace(found, ledger=ledger)
         path.parent.mkdir(parents=True, exist_ok=True)
         write_json(path, ledger)
     return dataclasses.replace(found, ledger=ledger)

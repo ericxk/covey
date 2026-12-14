@@ -77,14 +77,16 @@ RECORD_WORDS = {  # 纪录项 → (一期里怎么说, 单位)。
 }
 MARK_WORDS = {"created": ("跨过第 {v} 轮", "轮"), "hours": ("累计跑满 {v} 小时", "小时"),
               "tokens": ("已记的 token 过了 {v}", "")}
+MARK_ORDER = {"created": 3, "hours": 2, "tokens": 1}  # 同一天跨过几样关口时讲哪样：轮数比工时好懂，token 最后。
 FIELD_WORDS = {"repo": "仓库", "project": "专项"}
 OTHER_MODEL = "其他模型"  # 同 app/panels/report_data.py OTHER_MODEL：说不出是哪个模型的工时，不当主力讲。
 
 
 @dataclasses.dataclass(frozen=True)
 class Seen:
-    """一期里看点要用的几样：数、藏起来的键、周期、这一期名义上几天、“今天”“这 7 天”这类说法。"""
+    """一期里看点要用的几样：数、各组数的覆盖率、藏起来的键、周期、这一期名义上几天、“今天”“这 7 天”这类说法。"""
     metrics: Mapping
+    coverage: Mapping
     hidden: frozenset
     period: str
     span: int | None
@@ -236,7 +238,9 @@ def wow(s):
     moved = hours["change"]
     if moved is None or abs(moved) < WOW_FLOOR:
         return None
-    if said["change"] is not None and said["change"] <= -WOW_FLOOR and moved > 0:
+    # 亲口的话两段都按轮次来源认才比（app/panels/report_points.py against_last），这一期本身也得整期都是新认法。
+    alike = s.coverage["leverage"]["level"] == "full"
+    if alike and said["change"] is not None and said["change"] <= -WOW_FLOOR and moved > 0:
         title = f"比上一个 {s.span} 天少说 {pct(-said['change'])} 的话，多跑 {pct(moved)}"
     else:
         title = f"比上一个 {s.span} 天{'多' if moved > 0 else '少'}跑了 {pct(abs(moved))}"
@@ -250,7 +254,7 @@ def pass_streak(s):
     streak = s.metrics["pass_streak"]
     record = streak["record"]
     if s.period == "all":
-        if not record:
+        if not record or record < PASS_FLOOR:
             return None
         sub = f"{streak['record_at'][:5].replace('-', '.')} 创下" if streak["record_at"] else ""
         return streak, (f"最长连着 {count(record)} 轮一次跑通", sub), None, strength(record, PASS_FLOOR * 5)
@@ -343,7 +347,7 @@ def model_shifts(s):
     if turn:
         first = turn["swaps"][0]
         days = (datetime.date.fromisoformat(turn["until"]) - datetime.date.fromisoformat(turn["since"])).days + 1
-        title = f"{first['to']} 和 {first['from']} {days} 天里换了两回第一"
+        title = f"{first['from']} 和 {first['to']} {days} 天里换了两回第一"
         return shifts, (title, f"{dotted(turn['since'])} 到 {dotted(turn['until'])}，{rule}"), None, 2.0
     if current and swaps and swaps[-1]["date"] == current["since"]:
         title = f"从 {dotted(current['since'])} 起，{current['name']} 一直排第一"
@@ -371,7 +375,7 @@ def rhythm(s):
 
 def streak(s):
     days, active, run = s.metrics["days"], s.metrics["active_days"], s.metrics["streak"]
-    if days < FULL_WEEK:
+    if days < FULL_WEEK or not active:
         return None
     values = {"days": days, "active_days": active, "streak": run}
     if s.period == "all" and "streak" not in s.hidden:
@@ -389,7 +393,7 @@ def mark_text(key, value) -> str:
 def milestone(s):
     if not s.shown("milestones") or not s.metrics["milestones"]:
         return None
-    last = max(s.metrics["milestones"], key=lambda each: (each["date"], each["value"]))
+    last = max(s.metrics["milestones"], key=lambda each: (each["date"], MARK_ORDER[each["key"]], each["value"]))
     phrase, unit = MARK_WORDS[last["key"]]
     upcoming = next((each for each in s.metrics["next_milestones"] if each["key"] == last["key"]), None)
     sub = (f"离 {mark_text(last['key'], upcoming['value'])} 还差 {mark_text(last['key'], upcoming['left'])} {unit}".rstrip()
@@ -435,7 +439,8 @@ BUILDERS = {"records": records, "career": career, "sleep": sleep, "record_wall":
 
 def seen_of(figures, period, relation) -> Seen:
     m = figures["metrics"]
-    return Seen(metrics=types.MappingProxyType(m), hidden=frozenset(figures["hidden"]), period=period, span=figures["span_days"],
+    return Seen(metrics=types.MappingProxyType(m), coverage=types.MappingProxyType(figures["coverage"]),
+                hidden=frozenset(figures["hidden"]), period=period, span=figures["span_days"],
                 scope=scope_of(period, relation, m["days"]), until=figures["until"])
 
 
@@ -468,12 +473,12 @@ def leads(found) -> list:
 
 # 称号 ----------------------------------------------------------------------------------------------------------------
 
-def title_checks(s, coverage) -> list:
+def title_checks(s) -> list:
     """每个称号：(key, 称号, 家族, 依据数, 门槛, 依据那句, 匿名版那句)；依据数没有或这组数覆盖率不够照用的不列。"""
     m, found = s.metrics, []
 
     def full(key):
-        return coverage[key]["level"] == "full"
+        return s.coverage[key]["level"] == "full"
 
     if s.shown("delegation") and full("delegation"):
         share = m["delegation"]["lead_share"]
@@ -527,7 +532,7 @@ def titles(figures, period) -> list:
     ``text``、``anon`` 是印在称号下面的那句依据（实数版、匿名版）。"""
     seen = seen_of(figures, period, "")
     passed = sorted(((value / floor, key, name, family, basis, anon)
-                     for key, name, family, value, floor, basis, anon in title_checks(seen, figures["coverage"])
+                     for key, name, family, value, floor, basis, anon in title_checks(seen)
                      if value >= floor), key=lambda each: (-each[0], each[1]))
     shown, families = [], set()
     for ratio, key, name, family, basis, anon in passed:

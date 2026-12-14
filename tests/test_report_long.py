@@ -3,13 +3,14 @@
 （core/report_stories.py）、按看点放行的说法和去 AI 味的禁词（core/report_copy.py），以及跟着主角看点走的回执。"""
 from __future__ import annotations
 
+import dataclasses
 import json
 from unittest import mock
 
 import test_report_points as points
 from test_report_points import Base, D, DAY, H, NOW, T0, V21, V22, turn, words
 from covey.app.panels import report_data, report_days, report_points, report_view, usage_report
-from covey.core import report_copy, report_motifs, report_stories, turn_source
+from covey.core import job_archive, projects, report_copy, report_motifs, report_stories, turn_source
 from covey.core.state import write_json
 
 setUpModule, tearDownModule = points.setUpModule, points.tearDownModule
@@ -82,6 +83,31 @@ class LedgerTest(Base):
         self.assertIn(day_of(40), found.ledger["rows"])
         self.assertEqual(json.loads((folder / report_days.LEDGER).read_text()), {"v": 1, "rows": {}})
 
+    def test_an_archive_not_read_whole_does_not_upgrade_the_ledger(self):
+        """A manifest of the archive not read this time (a network disk's passing error): the older ledger is filled in memory
+        only and keeps its version, so the next scan that reads the archive whole fills it again and writes it; one already
+        up to date is written as usual (only the last 30 days are read again, and the archive holds none of them)."""
+        folder = usage_report.folder(self.state)
+        write_json(folder / report_days.LEDGER, {"v": 1, "rows": {}})
+        self.put(turn(T0 - 40 * DAY + 9 * H, T0 - 40 * DAY + 10 * H))
+        lines = []
+        with mock.patch.object(job_archive, "entries", return_value=({}, False)):
+            found = self.found()
+        self.assertFalse(found.archive_whole)
+        kept = report_days.keep(folder, found, NOW, log=lines.append)
+        self.assertIn(day_of(40), kept.ledger["rows"])
+        self.assertEqual(json.loads((folder / report_days.LEDGER).read_text()), {"v": 1, "rows": {}})
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(self.found().archive_whole)
+        report_days.keep(folder, self.found(), NOW, log=lines.append)
+        written = json.loads((folder / report_days.LEDGER).read_text())
+        self.assertEqual((written["v"], written["filled"]), (report_days.VERSION, day_of(40)))
+        self.put(turn(D + 9 * H, D + 10 * H))
+        with mock.patch.object(job_archive, "entries", return_value=({}, False)):
+            report_days.keep(folder, self.found(), NOW, log=lines.append)
+        self.assertIn(day_of(1), json.loads((folder / report_days.LEDGER).read_text())["rows"])
+        self.assertEqual(len(lines), 1)
+
 
 class ViewsTest(Base):
     """六份视图：v2.1、v2.2 的字段一个不少，加上真实的日期范围、实际天数和覆盖率；只认前三份的旧网页照旧能用。"""
@@ -116,6 +142,34 @@ class ViewsTest(Base):
             self.assertNotIn("weeks", views[key]["series"])
             self.assertNotIn("models", views[key]["series"])
 
+    def test_no_round_yet_has_no_story(self):
+        """Nothing ever ran: every view keeps its nominal days, and none tells a story (not “30 天里 0 天有活”)."""
+        views = usage_report.refresh(self.state, NOW)["views"]
+        for key, view in views.items():
+            self.assertEqual((view["stories"], view["story"], view["titles"]), ([], None, []), key)
+        self.assertEqual(views["rolling_90d"]["actual_days"], 90)
+
+    def test_one_round_is_no_record_and_no_week(self):
+        """One round on the first day: no “最长连着 1 轮一次跑通”, and the record wall has no best 7 days made of empty days
+        before the first."""
+        self.put(turn(T0 + 1 * H, T0 + 3 * H))
+        views = usage_report.refresh(self.state, NOW)["views"]
+        for key, view in views.items():
+            self.assertNotIn("pass_streak", [each["key"] for each in view["stories"]], key)
+            self.assertNotIn("streak", [each["key"] for each in view["stories"]], key)
+        wall = {each["key"] for each in views["all"]["metrics"]["record_wall"]}
+        self.assertTrue({"hours", "created"} <= wall)
+        self.assertFalse({"week_hours", "week_created"} & wall)
+        story = next(each for each in views["all"]["stories"] if each["key"] == "record_wall")
+        self.assertEqual(story["text"]["sub"], "")
+
+    def test_a_quiet_month_says_nothing_of_its_days(self):
+        """Thirty days without a round after earlier ones: no “30 天里 0 天有活”."""
+        self.put(turn(T0 - 50 * DAY + 9 * H, T0 - 50 * DAY + 10 * H))
+        view = self.points("rolling_30d")
+        self.assertEqual((view["metrics"]["days"], view["metrics"]["active_days"]), (30, 0))
+        self.assertNotIn("streak", [each["key"] for each in report_stories.stories(view, "rolling_30d")])
+
     def test_the_report_and_the_butler_tool_stay_on_two_periods(self):
         self.assertEqual(usage_report.tool_ask({"period": "rolling_30d"}).period, "")
         self.assertEqual(usage_report.asked("/report 30天").period, "")
@@ -135,16 +189,39 @@ class CoverageTest(Base):
             self.put(turn(T0 - back * DAY + 9 * H, T0 - back * DAY + 10 * H, model="opus", **tokens, **hands))
         view = self.points("rolling_30d")
         coverage = view["coverage"]
-        # 20 of 30 rounds have tokens; from 11 days before the first of them on, nine in ten have.
-        self.assertEqual(coverage["tokens"], {"share": round(20 / 30, 4), "since": day_of(21), "level": "aux"})
+        # 20 of 30 rounds have tokens, from the first day of them on: that day, not the empty days before it that the full
+        # ones after could carry past nine in ten.
+        self.assertEqual(coverage["tokens"], {"share": round(20 / 30, 4), "since": day_of(19), "level": "aux"})
         self.assertEqual(coverage["hands"]["level"], "off")
         self.assertTrue({"hands", "fiercest"} <= set(view["hidden"]))
         self.assertEqual(coverage["models_by_hours"], {"share": 1.0, "since": None, "level": "full"})
         # No lead ever sent work: the whole period is as it always was, not missing.
         self.assertEqual(coverage["delegation"]["level"], "full")
         story = next(each for each in report_stories.stories(view, "rolling_30d") if each["key"] == "tokens")
-        self.assertEqual((story["role"], story["since"]), ("aux", day_of(21)))
+        self.assertEqual((story["role"], story["since"]), ("aux", day_of(19)))
         self.assertNotIn("tokens", report_stories.leads(report_stories.stories(view, "rolling_30d")))
+
+    def test_since_is_a_day_that_has_them(self):
+        """The full days after cannot carry the empty ones before them into ``since``; a day half without is no start either."""
+        window = [f"2026-10-{n:02d}" for n in range(1, 31)]
+        days = {date: (0.0, 40.0) if n < 20 else (200.0, 200.0) for n, date in enumerate(window)}
+        share, since = report_points.covered(days, window)
+        self.assertEqual((round(share, 4), since), (round(2000 / 2800, 4), "2026-10-21"))
+        days["2026-10-21"] = (40.0, 200.0)  # Under half of its own: the next day starts it.
+        self.assertEqual(report_points.covered(days, window)[1], "2026-10-22")
+        self.assertEqual(report_points.covered({}, window), (None, None))
+
+    def test_a_feature_counts_from_the_day_it_came(self):
+        """Rounds a source was stamped on started on a day: the share and ``since`` go by that day, not by the day before it
+        that the rounds after carry past nine in ten."""
+        lead = turn_source.stamp(turn_source.LEAD, origin={"topic": "1" * 16})
+        for back in range(29, -1, -1):
+            stamped = {"turn_source": lead} if back < 15 else {}
+            self.put(turn(T0 - back * DAY + 9 * H, T0 - back * DAY + 10 * H, model="opus", **stamped))
+        coverage = self.points("rolling_30d")["coverage"]
+        for key in ("leverage", "delegation"):
+            self.assertEqual(coverage[key], {"share": 0.5, "since": day_of(14), "level": "aux"}, key)
+        self.assertEqual(self.points("weekly_7d")["coverage"]["leverage"], {"share": 1.0, "since": None, "level": "full"})
 
     def test_a_short_period_never_turns_aux_out_of_nothing(self):
         for back in range(6, -1, -1):
@@ -186,11 +263,22 @@ class BookTest(Base):
         field = self.points("rolling_30d")["metrics"]["battlefield"]
         self.assertEqual(field["rows"][0]["name"], "老专项")
 
+    def test_each_project_is_named_once_a_scan(self):
+        """Thousands of topics sit in a few dozen projects: each project's name is looked up once a scan."""
+        for n in range(3):
+            self.topic(f"{n:016d}", project=("proj001", "迁移账单"))
+            self.put(turn(D + n * H, D + (n + 1) * H, topic_id=f"{n:016d}", chat_id="oc_fake"))
+        with mock.patch.object(projects, "read_record", wraps=projects.read_record) as named:
+            found = self.found()
+        self.assertEqual([place.project for _, place in found.places], ["迁移账单"] * 3)
+        self.assertEqual([call.args[1] for call in named.call_args_list], ["proj001"])
+
     def test_a_quiet_topic_is_not_read_again(self):
         self.topic("a" * 16, project=("proj001", "一"))
         first = report_data.place_of(self.state, "a" * 16, "oc_fake")
-        # Another size: two writes in the same clock tick keep the stamp (mtime_ns, size) only if the size is the same too.
-        self.topic("a" * 16, project=("proj002", "第二个专项"))
+        # A longer project id makes topic.json another size: two writes in one clock tick of the disk keep the stamp
+        # (mtime_ns, size) when the size stays too.
+        self.topic("a" * 16, project=("proj0002", "第二个专项"))
         self.assertEqual(report_data.place_of(self.state, "a" * 16, "oc_fake", recheck=False), first)
         self.assertNotEqual(report_data.place_of(self.state, "a" * 16, "oc_fake"), first)
 
@@ -213,14 +301,34 @@ class ModelLineTest(Base):
         self.assertEqual(shifts["lead_days"], {"Opus": 29, "GPT-6 Astra": 1})
         self.assertEqual([(each["date"], each["from"], each["to"]) for each in shifts["swaps"]],
                          [(day_of(10), "Opus", "GPT-6 Astra"), (day_of(9), "GPT-6 Astra", "Opus")])
-        self.assertEqual((shifts["alternation"]["since"], shifts["alternation"]["until"]), (day_of(10), day_of(9)))
+        # Opus led the day before it lost the lead: three days from then to the day it had it back.
+        self.assertEqual((shifts["alternation"]["since"], shifts["alternation"]["until"]), (day_of(11), day_of(9)))
         self.assertEqual(shifts["current"], {"name": "Opus", "since": day_of(9), "days": 10})
         self.assertEqual([(each["name"], each["date"]) for each in shifts["first_seen"]],
                          [("Opus", day_of(29)), ("GPT-6 Astra", day_of(29))])
         story = next(each for each in report_stories.stories(view, "rolling_30d") if each["key"] == "model_shifts")
-        self.assertEqual(story["text"]["title"], "GPT-6 Astra 和 Opus 2 天里换了两回第一")
+        self.assertEqual(story["text"], {"title": "Opus 和 GPT-6 Astra 3 天里换了两回第一",
+                                         "sub": f"{day_of(11)[5:].replace('-', '.')} 到 {day_of(9)[5:].replace('-', '.')}，"
+                                                "按每天新开的轮数算"})
         self.assertIn("shift_clerk", [each["key"] for each in report_stories.titles(view, "rolling_30d")])
         self.assertIn("model_shifts", self.points("weekly_7d")["hidden"])  # Seven days are too few for a line.
+
+    def test_only_a_swap_back_right_after_is_a_back_and_forth(self):
+        """A back and forth is A, then B the very next day, then A again within three days of A's last; a tie or a day
+        without models between says nothing of who led, and three models in turn are no back and forth."""
+        lead, tie, gap = {"A": [3, 1.0], "B": [1, 1.0]}, {"A": [2, 1.0], "B": [2, 1.0]}, None
+        other = {"A": [1, 1.0], "B": [3, 1.0]}
+        cases = (([lead, other, lead], ("10-01", "10-03")), ([lead, other, other, lead], ("10-01", "10-04")),
+                 ([lead, other, other, other, lead], None), ([lead, tie, other, lead], None),
+                 ([lead, other, tie, lead], None), ([lead, gap, other, lead], None),
+                 ([lead, other, {"A": [1, 1.0], "B": [1, 1.0], "C": [3, 1.0]}], None))
+        for models, expected in cases:
+            dates = [f"2026-10-{n + 1:02d}" for n in range(len(models))]
+            figures = {"series": {"days": [{"date": date} for date in dates]}}
+            ledger = {"rows": {date: {"models": each} for date, each in zip(dates, models)}}
+            turn_ = report_points.model_lines("rolling_30d", figures, ledger)[1]["model_shifts"]["alternation"]
+            found = turn_ and (turn_["since"][5:], turn_["until"][5:])
+            self.assertEqual(found, expected, models)
 
     def test_a_day_without_models_is_unknown_not_none_run(self):
         figures = {"series": {"days": [{"date": "2026-10-01"}, {"date": "2026-10-02"}]}}
@@ -254,6 +362,29 @@ class MilestoneTest(Base):
         week = self.points("weekly_7d")  # The crossing is in these 7 days too, but not a story for a week.
         self.assertEqual(week["metrics"]["milestones"], view["metrics"]["milestones"])
         self.assertNotIn("milestone", [each["key"] for each in report_stories.stories(week, "weekly_7d")])
+
+    def test_what_is_left_counts_to_the_last_day_of_the_period(self):
+        """Yesterday's report says what was left at the end of yesterday, not with today's rounds in; counts are whole."""
+        rows = {"2026-11-03": {"created": 90, "hours": 10.0, "tokens": {"input": 400, "output": 100}},
+                "2026-11-04": {"created": 20, "hours": 95.0, "tokens": None}}
+        found, hidden = report_points.milestones("daily", {"since": "2026-11-03", "until": "2026-11-03"}, {"rows": rows})
+        self.assertEqual(found["next_milestones"], [{"key": "created", "value": 100, "left": 10},
+                                                    {"key": "hours", "value": 100, "left": 90.0},
+                                                    {"key": "tokens", "value": 100_000_000, "left": 99_999_500}])
+        self.assertEqual([type(each["left"]) for each in found["next_milestones"]], [int, float, int])
+        self.assertEqual(hidden, ["milestones"])
+        today, _ = report_points.milestones("daily", {"since": "2026-11-04", "until": "2026-11-04"}, {"rows": rows})
+        self.assertEqual([(each["key"], each["value"]) for each in today["milestones"]], [("created", 100), ("hours", 100)])
+
+    def test_rounds_before_hours_before_tokens_on_one_day(self):
+        crossed = [{"key": "tokens", "value": 100_000_000_000, "date": "2026-11-03"},
+                   {"key": "created", "value": 10000, "date": "2026-11-03"},
+                   {"key": "hours", "value": 1000, "date": "2026-11-03"}, {"key": "hours", "value": 500, "date": "2026-11-02"}]
+        seen = report_stories.Seen(metrics={"milestones": crossed, "next_milestones": []}, coverage={}, hidden=frozenset(),
+                                   period="all", span=None, scope="这 40 天", until="2026-11-04")
+        self.assertEqual(report_stories.milestone(seen)[1], ("11.03，跨过第 10,000 轮", ""))
+        seen = dataclasses.replace(seen, metrics={"milestones": crossed[2:] + crossed[:1], "next_milestones": []})
+        self.assertEqual(report_stories.milestone(seen)[1], ("11.03，累计跑满 1,000 小时", ""))
 
     def test_all_has_its_first_day_and_its_record_wall(self):
         self.put_days()
@@ -327,6 +458,35 @@ class StoriesTest(Base):
         levels.update({key: {"level": level} for key, level in (coverage or {}).items()})
         return {"metrics": m, "hidden": [], "coverage": levels, "span_days": 7, "until": "2026-11-04"}
 
+    def test_fewer_words_for_more_hours_only_on_one_measure(self):
+        """“少说几成的话，多跑几成” only when the owner's words of both periods were counted the same way (rounds stamped
+        with their source); otherwise the hours alone."""
+        wow = {"hours": {"this": 130.0, "last": 100.0, "change": 0.3}, "created": {"this": 10, "last": 10, "change": 0.0},
+               "inputs": {"this": 40, "last": 50, "change": -0.2}}
+        seen = report_stories.Seen(metrics={"wow": wow}, coverage={"leverage": {"level": "full"}}, hidden=frozenset(),
+                                   period="rolling_30d", span=30, scope="这 30 天", until="2026-11-04")
+        self.assertEqual(report_stories.wow(seen)[1][0], "比上一个 30 天少说 20% 的话，多跑 30%")
+        seen = dataclasses.replace(seen, coverage={"leverage": {"level": "aux"}})
+        self.assertEqual(report_stories.wow(seen)[1][0], "比上一个 30 天多跑了 30%")
+
+    def two_weeks_of_words(self, stamped_days):
+        lead = turn_source.stamp(turn_source.LEAD, origin={"topic": "1" * 16})
+        for back in range(14, -1, -1):
+            stamped = {"turn_source": lead} if back < stamped_days else {}
+            self.put(turn(T0 - back * DAY + 9 * H, T0 - back * DAY + 11 * H, **stamped))
+            self.put(words(T0 - back * DAY + 8 * H, f"om_{back}"))
+        return self.points("weekly_7d")["metrics"]["wow"]
+
+    def test_words_told_apart_two_ways_are_not_compared(self):
+        """The week before has days from before rounds carried their source (the owner's words told apart the old way):
+        hours and rounds are compared, the words are not, even once these 7 days are all on the new way."""
+        wow = self.two_weeks_of_words(10)
+        self.assertEqual((wow["hours"]["change"], wow["created"]["change"], wow["inputs"]["change"]), (0.0, 0.0, None))
+
+    def test_words_told_apart_one_way_are_compared(self):
+        """Rounds carried their source from before the week before began: the words are compared too."""
+        self.assertEqual(self.two_weeks_of_words(15)["inputs"]["change"], 0.0)
+
     def test_two_titles_at_most_by_how_far_past_the_floor(self):
         found = report_stories.titles(self.fake(), "weekly_7d")
         # 话少活多 is 2.0 past its floor; 甩手掌柜 (1.6) is of the same family; 一心多用 and 一口气 tie at 1.25, by key.
@@ -342,8 +502,7 @@ class StoriesTest(Base):
         found = report_stories.titles(lone, "weekly_7d")
         self.assertEqual([(each["name"], each["text"], each["anon"]) for each in found],
                          [("钉子户", "70% 的工时都在 covey", "70% 的工时都在仓库 A")])
-        for name in [each[1] for each in report_stories.title_checks(report_stories.seen_of(self.fake(), "all", ""),
-                                                                     self.fake()["coverage"])]:
+        for name in [each[1] for each in report_stories.title_checks(report_stories.seen_of(self.fake(), "all", ""))]:
             self.assertEqual(report_copy.flagged(name), "", name)
 
     def test_a_hidden_name_gives_the_code(self):
@@ -358,6 +517,11 @@ class StoriesTest(Base):
         field = next(each for each in shown["stories"] if each["key"] == "battlefield")
         self.assertIn("secret-repo", field["text"]["title"])
         self.assertIn("仓库 A", field["anon"]["title"])
+        # The copy bank has no hidden-name version: its words give the share and the count of the battlefield, no name.
+        _, filled = report_copy.facts_words(shown, "weekly_7d")
+        self.assertNotIn("field_name", filled)
+        self.assertNotIn("secret-repo", json.dumps(filled, ensure_ascii=False))
+        self.assertIn("secret-repo", json.dumps(shown["metrics"]["battlefield"], ensure_ascii=False))
 
 
 class CopyTest(Base):

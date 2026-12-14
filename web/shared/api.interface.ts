@@ -2458,11 +2458,12 @@ export type UsageReportViewKey = (typeof USAGE_REPORT_VIEW_KEYS)[number];
  *  要标“自某日起”；别的 off，这组数已进 hidden */
 export interface UsageReportCoverage {
   share: number | null;
+  /** aux 也可能是 null：主战场（battlefield）看的是工时里认得出仓库或专项的占多少，不分日子。只在非空时写“自某日起” */
   since: string | null;
   level: 'full' | 'aux' | 'off';
 }
 /** 一条看点（covey/core/report_stories.py）：family 相同的一张图只讲一次；shape 是画法（big 一个大数、pair 两个数对照、
- *  span 一段时间、rank 排行、grid 格子、record 和纪录比）；role 是能当主角（main）还是只当辅证（aux，带 since）。
+ *  span 一段时间、rank 排行、grid 格子、record 和纪录比）；role 是能当主角（main）还是只当辅证（aux，since 可能是 null，同 UsageReportCoverage）。
  *  text 是实数版，anon 是隐藏姓名时的版本（仓库名、专项名换成代号）；sub 可以是空串 */
 export interface UsageReportStory {
   key: string;

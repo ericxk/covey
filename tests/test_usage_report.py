@@ -159,7 +159,8 @@ class ArchiveTest(Base):
         self.assertTrue(job_archive.archive_one(self.state, job_file(self.state, "k1").name, job_archive.month_of(record),
                                                 lambda _: True))
         self.assertFalse(job_file(self.state, "k1").exists())
-        self.assertEqual(job_archive.entries(self.state), {job_file(self.state, "k1").name: job_archive.month_of(record)})
+        self.assertEqual(job_archive.entries(self.state),
+                         ({job_file(self.state, "k1").name: job_archive.month_of(record)}, True))
         found = report_data.scan(self.state, NOW)
         self.assertEqual(found.first, "2026-11-01")  # Its creation's day, not its last change's.
         self.assertEqual(sorted(run.number for run in found.runs), [1, 2, 3, 4])
@@ -173,6 +174,26 @@ class ArchiveTest(Base):
         self.assertEqual([d["hours"] for d in seven["days"][-4:]], [1.0, 2.0, 1.0, 1.0])
         self.assertEqual((seven["streak"], seven["streak_from"]), (4, "2026-11-01"))
         self.assertEqual(seven["tasks"]["created"], 4)
+
+
+    def test_an_archived_record_is_read_without_the_lock(self):
+        """The first read of the archive takes long on a cold start: it holds no lock a /report at the same time waits on;
+        a listing not read whole says so."""
+        self.put(turn(T0 - 2 * 86400 + 9 * H, T0 - 2 * 86400 + 10 * H))
+        record = json.loads(job_file(self.state, "k1").read_text())
+        self.assertTrue(job_archive.archive_one(self.state, job_file(self.state, "k1").name, job_archive.month_of(record),
+                                                lambda _: True))
+        real = job_archive.read_entry
+
+        def read(*args):
+            self.assertFalse(report_data._archived_lock.locked(), "read under the lock")
+            return real(*args)
+        with mock.patch.object(job_archive, "read_entry", side_effect=read) as reading:
+            found = report_data.scan(self.state, NOW)
+        self.assertEqual((len(found.runs), found.archive_whole, reading.call_count), (1, True, 1))
+        with mock.patch.object(job_archive, "_listing", return_value=({}, False)):
+            self.assertEqual(job_archive.entries(self.state), ({}, False))
+            self.assertFalse(report_data.scan(self.state, NOW).archive_whole)
 
 
 class PrivacyTest(Base):

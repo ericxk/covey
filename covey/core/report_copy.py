@@ -182,7 +182,7 @@ def facts_words(figures, period) -> tuple:
         "sleep_ai_hours": one(night["ai_hours"]) if night else None,
         "away_hours": one(night["away_hours"]) if night else None,
         "book_days": str(shelf["days"]) if shelf else None, "book_rounds": count(shelf["rounds"]) if shelf else None,
-        "field_name": top_field["name"] if top_field else None,
+        # 主战场只给占比和个数，不给名字：文案没有隐藏姓名版，名字只在自带代号的看点和称号里讲（core/report_stories.py）。
         "field_share": percent(top_field["share"]) if top_field else None,
         "field_count": str(field["count"]) if field else None,
         "top_model": models[0]["name"] if models else None,

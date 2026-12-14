@@ -19,7 +19,8 @@
 - ``pass_streak`` {current, best_in_period, record, record_at}：连续跑通（做完的连着数，停住了才断）。
 - ``delegation`` {lead_share, leads, dispatches, topics}：负责人派活的轮占工时的比例、几个负责人、派了几次、派给几个话题。
 - ``wow``（近 7 天、近 30 天）{hours, created, inputs}，每项 {this, last, change}：这一期和再往前同样长的一段比；前一段
-  有一天没记录（刚用不满两期）就不比。
+  有一天没记录（刚用不满两期）就不比。亲口的话在轮次来源有了以后换了认法（见 ``coverage``），前一段里有换之前的日子时
+  ``inputs`` 的 change 是 None。
 - ``deep_think_share``（思考预算 xhigh、max、ultra 的工时占比）、``models_by_hours``（按工时前 3 个模型加其他）、
   ``tokens`` {input, cache_ratio, output, untracked}。
 - ``reply`` {count, median_s, p25_s, p75_s, within5_share, fastest_s, slowest_s}：用户亲自答问题卡用了多久；
@@ -37,7 +38,8 @@
   这一期的数不到 ``RECORD_FLOORS`` 的项不比；前面凑不出一整段的（近 90 天、全部）不比，全部看 ``record_wall``。
 - ``model_shifts``（近 30 天、近 90 天、全部）{lead_days, swaps, alternation, current, first_seen, week_shift}：各公开模型
   按新开轮数的逐日第一（``lead_days`` 每个模型当了几天第一）、第一换人的那几天（``swaps`` [{date, from, to, rounds:
-  [新第一的轮数, 原第一的轮数]}]）、三天里换了两次的那一段（``alternation``）、现在的第一从哪天起没换过（``current``）、
+  [新第一的轮数, 原第一的轮数]}]）、第一从 A 换成 B、不出三天又换回 A 的那一段（``alternation`` {since: 换人前 A
+  领跑的那天, until: 换回来的那天, swaps}，中间隔着并列或没数的日子不算）、现在的第一从哪天起没换过（``current``）、
   每个模型在全部记录里第一次出现的那天和那天的轮数（``first_seen``）、相邻两个整周里份额变得最多的那个模型
   （``week_shift``）；只有一个模型占到一成时藏起来。画图的逐日、逐周轮数在 ``series.models``。
 - ``milestones`` [{key, value, date}]：新开轮数、工时、已记的 Token 的整数关口（``MARKS``）这一期里第一次跨过的那天；
@@ -59,6 +61,7 @@ from __future__ import annotations
 
 import bisect
 import collections
+import datetime
 import string
 import time
 
@@ -263,9 +266,14 @@ def against_last(period, found, start, end, inputs, figures) -> tuple:
     if last_hours < WOW_FLOOR:
         return {"wow": None}, ["wow"]
     last_created = sum(1 for run in found.runs if run.counted and run.created is not None and before <= run.created < until)
+    said = change(report_days.count_in(inputs, start, end), report_days.count_in(inputs, before, until))
+    stamped = min((run.created for run in found.runs if run.counted and run.created is not None
+                   and run.source != turn_source.LEGACY), default=None)
+    if stamped is not None and stamped > before:  # 两段的话不是一个认法：只比工时和轮次
+        said["change"] = None
     m = figures["metrics"]
     return {"wow": {"hours": change(m["hours"], round(last_hours, 1)), "created": change(m["created"], last_created),
-                    "inputs": change(report_days.count_in(inputs, start, end), report_days.count_in(inputs, before, until))}}, []
+                    "inputs": said}}, []
 
 
 def engine(spans, tasks, hours) -> tuple:
@@ -403,8 +411,9 @@ def records(period, figures, ledger) -> tuple:
 
 
 def covered(days, window) -> tuple:
-    """``days``（日期 -> [有数的量, 总量]）在 ``window``（这一期的日期，从早到晚）里的覆盖率和 ``since``：从哪天起往后有数的
-    占到 FULL，比第一天晚才算（就是那天才开始记的）。没有总量是 (None, None)。"""
+    """``days``（日期 -> [有数的量, 总量]）在 ``window``（这一期的日期，从早到晚）里的覆盖率和 ``since``：最早哪天起往后有数的
+    占到 FULL、那天自己也有一半以上有数，比第一天晚才算（就是那天才开始记的）。那天自己没数或没活不当起点：不然前面一两天
+    空着的会被后面的满数摊薄后算进去，“自某日起”就标早了。没有总量是 (None, None)。"""
     have = [days.get(date, (0.0, 0.0)) for date in window]
     total = sum(amount for _, amount in have)
     if not total:
@@ -412,7 +421,7 @@ def covered(days, window) -> tuple:
     since, got, seen = None, 0.0, 0.0
     for date, (part, amount) in reversed(list(zip(window, have))):
         got, seen = got + part, seen + amount
-        if seen and got / seen >= FULL:
+        if amount and part / amount >= PART and got / seen >= FULL:
             since = date
     return sum(part for part, _ in have) / total, since if since != window[0] else None
 
@@ -449,6 +458,9 @@ def coverage(found, tasks, spans, start, end, window, field) -> dict:
     found_coverage = {}
     for key in ("tokens", "models_by_hours", "deep_think_share", "hands", "leverage", "delegation", "answered_by", "agree"):
         share, since = covered(days[key], window)
+        if key in firsts:  # 某天才有的功能从上线那天算起，上线在这一期之前的整期都是新口径
+            began = report_days.date_of(firsts[key])
+            since = began if window[0] < began <= window[-1] else None
         found_coverage[key] = {"share": None if share is None else round(share, 4), "since": since,
                                "level": "off" if share is None else "full" if share >= FULL
                                else "aux" if share >= PART and since else "off"}
@@ -494,18 +506,24 @@ def model_lines(period, figures, ledger) -> tuple:
                          "days": at - max(0, at - 7), "rounds": rounds,
                          "total": sum(rounds.values()) + sum(day["other"] for day in known),
                          "lead": tops[0] if len(tops) == 1 else None})
-    swaps, previous = [], None
+    swaps, after, previous, last = [], [], None, None  # after[n]：第 n 次换人前，被换下的那个最后领跑的一天
     for day, counts in zip(days, per_day):
         lead = day["lead"]
         if lead is None:
             continue
         if previous is not None and lead != previous:
             swaps.append({"date": day["date"], "from": previous, "to": lead, "rounds": [counts[lead], counts.get(previous, 0)]})
-        previous = lead
-    alternation = None  # 最近的一段：两次换人隔不到三天（今天换、后天又换回去）。
-    for older, newer in zip(swaps, swaps[1:]):
-        if report_days.midnight_of(newer["date"]) - report_days.midnight_of(older["date"]) < 3 * 86400 - 3600:
-            alternation = {"since": older["date"], "until": newer["date"], "swaps": [older, newer]}
+            after.append(last)
+        previous, last = lead, day["date"]
+    # 最近的一段来回：A 领跑到某天，第二天换成 B，从 A 领跑的那天算起不出三天又换回 A。两次换人都得紧接着头一天的领跑，
+    # 中间隔着并列或没数的日子看不出是谁在前面，不算；三个模型轮着来（A 换 B、B 换 C）也不算。天数按自然日数。
+    ordinal = {date: datetime.date.fromisoformat(date).toordinal() for date in dates}
+    alternation = None
+    for n in range(1, len(swaps)):
+        older, newer, since = swaps[n - 1], swaps[n], after[n - 1]
+        if (newer["to"] == older["from"] and ordinal[older["date"]] - ordinal[since] == 1
+                and ordinal[newer["date"]] - ordinal[after[n]] == 1 and ordinal[newer["date"]] - ordinal[since] <= 3):
+            alternation = {"since": since, "until": newer["date"], "swaps": [older, newer]}
     current = None
     for day in reversed(days):
         if day["lead"] is None or (current is not None and day["lead"] != current["name"]):
@@ -542,9 +560,12 @@ def next_mark(key, total) -> float:
 
 def milestones(period, figures, ledger) -> tuple:
     """新开轮数、工时、已记 Token 按日期从早到晚加起来，第一次跨过整数关口的那天（逐日账本）：这一期里跨过的（全部是所有
-    跨过的），和每样下一个关口还差多少。没记 Token 的日子不加，所以 Token 的关口说的是“已记的”。"""
+    跨过的），和每样下一个关口截至这一期最后一天还差多少（昨天那份不算进今天的）。没记 Token 的日子不加，所以 Token 的
+    关口说的是“已记的”。"""
     totals, reached = dict.fromkeys(MARKS, 0.0), []
     for date, row in sorted(ledger["rows"].items()):
+        if date > figures["until"]:
+            break
         tokens = row["tokens"]
         for key, amount in (("created", row["created"]), ("hours", row["hours"]),
                             ("tokens", tokens["input"] + tokens["output"] if tokens else 0)):
@@ -554,7 +575,8 @@ def milestones(period, figures, ledger) -> tuple:
                 reached.append({"key": key, "value": int(mark), "date": date})
                 mark = next_mark(key, mark)
     shown = [each for each in reached if period == "all" or figures["since"] <= each["date"] <= figures["until"]]
-    upcoming = [{"key": key, "value": int(next_mark(key, total)), "left": round(next_mark(key, total) - total, 1)}
+    upcoming = [{"key": key, "value": int(next_mark(key, total)),
+                 "left": round(next_mark(key, total) - total, 1) if key == "hours" else int(next_mark(key, total) - total)}
                 for key, total in totals.items() if total]
     return {"milestones": shown, "next_milestones": upcoming}, [] if shown else ["milestones"]
 
@@ -577,7 +599,7 @@ def career(period, ledger) -> tuple:
         if rows[date][key]:
             wall.append({"key": key, "value": round(rows[date][key], 1) if key == "hours" else rows[date][key],
                          "date": date})
-    dates = list(rows)
+    dates = [date for date in rows if date >= first]  # 补出来的空行不算：头一天前面的不凑进最猛的 7 天，不满 7 天不比
     for key in ("hours", "created"):
         sums = [(rolling(rows, dates[n - 6:n + 1], key), dates[n]) for n in range(6, len(dates))]
         if sums:
