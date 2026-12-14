@@ -175,6 +175,7 @@
     "test:answer-files": "node --import ./scripts/alias.mjs --test scripts/answer-files.test.mjs",
     "test:usage-report-dm": "node --import ./scripts/alias.mjs --test scripts/usage-report-dm.test.mjs",
     "test:history-search": "node --import ./scripts/alias.mjs --test scripts/history-search.test.mjs",
+    "test:history-search-ui": "node --import ./scripts/alias.mjs --test scripts/history-search-ui.test.mjs",
     "test:room-split-v83": "node --import ./scripts/alias.mjs --test scripts/room-split-v83.test.mjs",
     "test:room-split-ui": "node --import ./scripts/alias.mjs --test scripts/room-split-ui.test.mjs",
     "test:conv-perf": "node --import ./scripts/alias.mjs --test scripts/conv-perf-d.test.mjs",

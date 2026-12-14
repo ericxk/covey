@@ -233,9 +233,9 @@ function throwIfHttpError(res: { status?: number; data?: unknown }): void {
   }
 }
 
-export async function postOutbox(body: OutboxRequest, wait = 0): Promise<OutboxResponse> {
-  // 带上这一页的构建时刻：没刷新的旧页面发的话服务端拦下（data/webBuild.ts）；只读 plugin_op 可带 wait 一跳直返
-  const res = await axiosForBackend({ url: '/api/outbox', method: 'POST', data: body, params: wait > 0 ? { wait } : undefined, headers: { [INTENT_HEADER]: 'user', ...buildHeader() } });
+export async function postOutbox(body: OutboxRequest, wait = 0, signal?: AbortSignal): Promise<OutboxResponse> {
+  // 带上这一页的构建时刻：没刷新的旧页面发的话服务端拦下（data/webBuild.ts）；只读 plugin_op 与 history_search 可带 wait 一跳直返
+  const res = await axiosForBackend({ url: '/api/outbox', method: 'POST', data: body, params: wait > 0 ? { wait } : undefined, headers: { [INTENT_HEADER]: 'user', ...buildHeader() }, ...(signal ? { signal } : {}) });
   noteServed(res.headers);
   noteDegraded(res.headers);
   throwIfHttpError(res);
@@ -274,9 +274,15 @@ export async function fetchLocate(q: { message_id?: string; question?: string })
   return res.data as LocateResponse;
 }
 
-/** wait（秒，v38）：新服务端还没回执就挂着等，旧服务端不认、马上回 */
-export async function fetchOutboxStatus(opId: string, wait = 0): Promise<OutboxStatusWire> {
-  const res = await axiosForBackend({ url: `/api/outbox/${encodeURIComponent(opId)}`, method: 'GET', params: wait > 0 ? { wait } : undefined, headers: { [INTENT_HEADER]: 'user' } });
+/** wait（秒，v38）：新服务端还没回执就挂着等，旧服务端不认、马上回；支持 AbortSignal 及时中断长轮询 */
+export async function fetchOutboxStatus(opId: string, wait = 0, signal?: AbortSignal): Promise<OutboxStatusWire> {
+  const res = await axiosForBackend({
+    url: `/api/outbox/${encodeURIComponent(opId)}`,
+    method: 'GET',
+    params: wait > 0 ? { wait } : undefined,
+    headers: { [INTENT_HEADER]: 'user' },
+    ...(signal ? { signal } : {}),
+  });
   noteDegraded(res.headers);
   throwIfHttpError(res);
   return res.data as OutboxStatusWire;

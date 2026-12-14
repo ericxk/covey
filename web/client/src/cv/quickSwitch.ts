@@ -2,10 +2,12 @@
  * 怎么筛、怎么排、点了去哪，以及 @负责人 / 作用域范围过滤。纯函数，组件在 QuickSwitch.tsx，单测在 scripts/quick-switch.test.mjs。
  * 说法和服务端一样（shared/search.ts）：几个词都要中；T514 只认号；纯数字号和字面都认；只中专项名的话题不一个个列（专项本身列出来）。 */
 import type {
-  PluginWorkbenchIcon, SearchArchiveHit, SearchGroup, SearchResult, SnapshotProject, SnapshotTopic, TopicCatalogRow, TopicKind,
+  HistorySearchResult, PluginWorkbenchIcon, SearchArchiveHit, SearchGroup, SearchResult, SnapshotProject, SnapshotTopic, TopicCatalogRow,
 } from '@shared/api.interface';
 import { searchTerms, termsHitTopic, type SearchTerm } from '@shared/search';
 import { matchCatalogTopics } from '@client/src/data/catalogData';
+import { archivePath, convPath } from './convPath';
+import { checkHistorySearchQuery, mergeSearchResults, type UnifiedSearchGroup, type UnifiedSearchHit } from './historySearch';
 import { byNumberDesc, type ToneKey } from './lib';
 import {
   getSearchIndex,
@@ -19,7 +21,7 @@ import {
 import { isLeadTopic, selectProjectStatus, selectTopicView } from './topicSelectors';
 import { matchWorkbenchApps, type WorkbenchAppItem } from './workbenchApps';
 
-export type QuickKind = 'topic' | 'project' | 'app' | 'page' | 'memory' | 'turn' | 'all';
+export type QuickKind = 'topic' | 'project' | 'app' | 'page' | 'memory' | 'turn' | 'history' | 'all';
 /** 检索作用域：all 全部负责人，butler 管家名下独立话题，其余为专项 key */
 export type QuickScope = 'all' | 'butler' | string;
 
@@ -36,6 +38,12 @@ export interface QuickItem {
   tone?: ToneKey;
   /** 是否为尚未常驻快照的更早话题（用于跳过悬停 /turns 预取与写入标题提示） */
   older?: boolean;
+  /** 话题 key（用于更早话题正文命中时写入标题提示） */
+  topicKey?: string;
+  /** 摘要高亮词（history_search 返回的 result.terms，缺省时沿用输入框分词） */
+  highlightTerms?: readonly SearchTerm[];
+  /** 无 seq 但在网页上的更早轮次命中时标注“第 N 轮” */
+  roundNote?: number | null;
   /** 工作台应用图标（仅 kind='app'） */
   icon?: PluginWorkbenchIcon;
   /** 安全外链地址（仅 external_link 应用） */
@@ -76,16 +84,7 @@ export const QUICK_SCOPED_RENDER_THRESHOLD = 60;
 /** 超大专项首屏及每次滚底/点行追加渲染条数 */
 export const QUICK_SCOPED_RENDER_BATCH = 40;
 
-/** 一个会话的地址：管家在大厅，负责人在专项页的「对话」，其余是话题页；seq 定位到那一轮 */
-export function convPath(kind: TopicKind, key: string, projectKey: string | null, seq: number | null = null): string {
-  const at: string = seq !== null ? `?seq=${seq}` : '';
-  if (kind === 'butler') return `/butler${at}`;
-  if (kind === 'lead' && projectKey) return `/projects/${encodeURIComponent(projectKey)}/chat${at}`;
-  return `/topics/${encodeURIComponent(key)}${at}`;
-}
-
-/** 更早话题的地址：直接进话题页，由话题页自动载入对话 */
-export const archivePath = (key: string): string => `/topics/${encodeURIComponent(key)}`;
+export { archivePath, convPath };
 
 /** 常用页面：名字和能搜到它的词（中英文都认） */
 export const PAGES: ReadonlyArray<{ title: string; to: string; words: string; sub: string }> = [
@@ -285,6 +284,14 @@ export interface QuickInput {
   apps?: readonly WorkbenchAppItem[];
   /** 可选：/api/catalog 已拉取的全部话题索引行（近期之后直接补齐更早话题） */
   catalog?: readonly TopicCatalogRow[];
+  /** 可选：v105 history_search 返回的更早对话正文结果（与近期正文合并到同一「对话里提到」组） */
+  history?: HistorySearchResult | null;
+  /** 可选：当前设置是否启用了 history_search 入口（来自 settings.ops） */
+  canHistorySearch?: boolean;
+  /** 可选：history_search 是否正在执行 */
+  historyBusy?: boolean;
+  /** 可选：history_search 进行中的文案 */
+  historyPhaseText?: string;
 }
 
 function appToQuickItem(a: WorkbenchAppItem): QuickItem {
@@ -504,30 +511,88 @@ export function quickSections(input: QuickInput): QuickSection[] {
       ? []
       : input.memory.slice(0, QUICK_MOST.memory).map((m) => ({ id: `m:${m.code}`, kind: 'memory' as const, title: m.title, sub: '', meta: m.kind, number: null, to: m.to })),
   };
+  const turnsItems: QuickItem[] = input.history
+    ? (() => {
+        const merged = mergeSearchResults({
+          recent: server?.groups ?? [],
+          history: input.history,
+          scope,
+          projectIds,
+          snapTopics: index.allTopicsByKey,
+          recentTerms: terms,
+        });
+        const cap: number = Math.max(QUICK_MOST.turns, 12);
+        return merged.groups
+          .filter((g: UnifiedSearchGroup) => g.hits.length > 0 && (g.hasHistory || !seen.has(g.topic_key)))
+          .slice(0, cap)
+          .map((g: UnifiedSearchGroup) => {
+            const top: UnifiedSearchHit = g.hits[0];
+            const hitTopic: SnapshotTopic | undefined = index.allTopicsByKey.get(g.topic_key);
+            const view = hitTopic ? selectTopicView(hitTopic, { qKeys: input.qKeys, now: input.now }) : null;
+            return {
+              id: `g:${g.topic_key}`,
+              kind: 'turn' as const,
+              title: isLeadTopic(g) ? `${projectTitle(projects, g.project_key) || '专项'} · 负责人` : g.kind === 'butler' ? '管家' : g.title,
+              sub: top.snippet,
+              meta: g.count > 1 ? `${g.count} 处` : '',
+              number: g.kind === 'topic' ? g.number : null,
+              to: top.to,
+              topicKey: g.topic_key,
+              ...(top.older || g.olderTopic ? { older: true } : {}),
+              ...(top.source === 'history' ? { highlightTerms: merged.historyTerms } : {}),
+              ...(top.roundNote !== null ? { roundNote: top.roundNote } : {}),
+              ...(view ? { tone: view.tone } : {}),
+            };
+          });
+      })()
+    : (server?.groups ?? [])
+        .filter((g: SearchGroup) => g.hits.length && !seen.has(g.topic_key) && turnInScope(g, scope, projectIds, index.allTopicsByKey))
+        .slice(0, QUICK_MOST.turns)
+        .map((g: SearchGroup) => {
+          const hitTopic: SnapshotTopic | undefined = index.allTopicsByKey.get(g.topic_key);
+          const view = hitTopic ? selectTopicView(hitTopic, { qKeys: input.qKeys, now: input.now }) : null;
+          return {
+            id: `g:${g.topic_key}`, kind: 'turn' as const,
+            title: isLeadTopic(g) ? `${projectTitle(projects, g.project_key) || '专项'} · 负责人` : g.kind === 'butler' ? '管家' : g.title,
+            sub: g.hits[0].snippet, meta: g.count > 1 ? `${g.count} 处` : '', number: g.kind === 'topic' ? g.number : null,
+            to: convPath(g.kind, g.topic_key, g.project_key, g.hits[0].seq),
+            ...(view ? { tone: view.tone } : {}),
+          };
+        });
   const turns: QuickSection = {
     key: 'turns', label: '对话里提到',
     hint: '穿透正文',
-    items: (server?.groups ?? [])
-      .filter((g: SearchGroup) => g.hits.length && !seen.has(g.topic_key) && turnInScope(g, scope, projectIds, index.allTopicsByKey))
-      .slice(0, QUICK_MOST.turns)
-      .map((g: SearchGroup) => {
-        const hitTopic: SnapshotTopic | undefined = index.allTopicsByKey.get(g.topic_key);
-        const view = hitTopic ? selectTopicView(hitTopic, { qKeys: input.qKeys, now: input.now }) : null;
-        return {
-          id: `g:${g.topic_key}`, kind: 'turn' as const,
-          title: isLeadTopic(g) ? `${projectTitle(projects, g.project_key) || '专项'} · 负责人` : g.kind === 'butler' ? '管家' : g.title,
-          sub: g.hits[0].snippet, meta: g.count > 1 ? `${g.count} 处` : '', number: g.kind === 'topic' ? g.number : null,
-          to: convPath(g.kind, g.topic_key, g.project_key, g.hits[0].seq),
-          ...(view ? { tone: view.tone } : {}),
-        };
-      }),
+    items: turnsItems,
   };
   const cleanQ: string = queryText.trim();
+  const historyCheck = input.canHistorySearch && cleanQ ? checkHistorySearchQuery(cleanQ) : null;
+  const showHistoryRow: boolean = Boolean(historyCheck && historyCheck.reason !== 'tcode_only');
+  const historySec: QuickSection = {
+    key: 'history',
+    label: '',
+    items: showHistoryRow
+      ? [{
+          id: 'history-search',
+          kind: 'history' as const,
+          title: input.historyBusy ? (input.historyPhaseText || '正在搜更早的对话…') : `搜“${cleanQ}”更早的对话`,
+          sub: input.historyBusy
+            ? '点此或按回车可取消'
+            : input.history
+              ? '已并入上方列表，可再次触发重搜'
+              : scoped && scope !== 'butler' && targetProject
+                ? `在“${targetProject.title}”本机更早的对话正文里找`
+                : '在本机更早的对话正文里找',
+          meta: input.historyBusy ? '取消' : '回车',
+          number: null,
+          to: '',
+        }]
+      : [],
+  };
   const all: QuickSection = {
     key: 'all', label: '',
     items: [{ id: 'all', kind: 'all', title: `在搜索页看“${cleanQ}”的全部结果`, sub: '', meta: '', number: null, to: `/search?q=${encodeURIComponent(cleanQ)}` }],
   };
-  return [topics, projectHits, appHits, pages, memory, turns, all].filter((s: QuickSection) => s.items.length);
+  return [topics, projectHits, appHits, pages, memory, turns, historySec, all].filter((s: QuickSection) => s.items.length);
 }
 
 /** 超大分组渐进渲染切片：单组 ≤ QUICK_SCOPED_RENDER_THRESHOLD 条时直接全量露出；超出时按 limit 分批截断并返回剩余计数 */

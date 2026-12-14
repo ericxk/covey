@@ -1,0 +1,358 @@
+/* 搜更早的对话（数据约定 v105，history_search）：全令牌进层样式（Search.tsx / QuickSwitch.tsx / Conversation.tsx 共用）。
+ * 不写裸色值，不写层外规则；移动端点击区统一 >= --hit（44px）。 */
+@layer ui {
+  /* 搜索页顶部：搜索框 + 「搜更早的对话」触发钮 */
+  .cv .sr-bar {
+    display: flex;
+    align-items: stretch;
+    gap: var(--sp-2);
+    margin: 0 0 var(--sp-3);
+  }
+
+  .cv .sr-bar .sr-in {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+  }
+
+  .cv .hs-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 40px;
+    padding: 0 var(--sp-3);
+    border: 1px solid var(--ui-line-strong);
+    border-radius: var(--r-md);
+    background: var(--ui-surface);
+    color: var(--ui-ink);
+    font-size: var(--fs-sub);
+    font-weight: var(--fw-medium);
+    cursor: pointer;
+    flex: none;
+  }
+
+  .cv .hs-btn:hover:not(:disabled) {
+    background: var(--ui-hover);
+    border-color: var(--ui-brand);
+    color: var(--ui-brand-ink);
+  }
+
+  .cv .hs-btn.is-busy {
+    border-color: var(--ui-brand);
+    background: var(--ui-brand-tint);
+    color: var(--ui-brand-ink);
+  }
+
+  .cv .hs-btn svg {
+    width: 14px;
+    height: 14px;
+    flex: none;
+  }
+
+  /* 搜索页范围筛选胶囊条（全部 / 管家 / 专项） */
+  .cv .sr-scopes {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 0 var(--sp-3);
+    padding: 2px 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .cv .sr-scopes::-webkit-scrollbar {
+    display: none;
+  }
+
+  .cv .sr-scope-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 168px;
+    height: var(--ui-ctl-sm);
+    padding: 0 10px;
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-r-pill);
+    background: var(--ui-surface);
+    color: var(--ui-ink-2);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: none;
+  }
+
+  .cv .sr-scope-btn span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cv .sr-scope-btn:hover {
+    background: var(--ui-hover);
+    color: var(--ui-ink);
+  }
+
+  .cv .sr-scope-btn.on {
+    border-color: var(--ui-brand);
+    background: var(--ui-brand-tint);
+    color: var(--ui-brand-ink);
+  }
+
+  /* 搜更早的对话状态 / 温和提示 / 报错 / 索引说明轻条 */
+  .cv .hs-bar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    margin: 0 0 var(--sp-3);
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-r-ctl);
+    background: var(--ui-surface);
+    color: var(--ui-ink-2);
+    font-size: var(--fs-sub);
+    line-height: var(--lh-sub);
+  }
+
+  .cv .hs-bar.is-busy {
+    border-color: var(--ui-line-strong);
+    background: var(--ui-inset);
+    color: var(--ui-ink);
+  }
+
+  .cv .hs-bar.is-warn {
+    border-color: var(--ui-line-strong);
+    background: var(--ui-warn-tint);
+    color: var(--ui-warn-ink);
+  }
+
+  .cv .hs-bar.is-error {
+    border-color: var(--ui-line-strong);
+    background: var(--ui-err-tint);
+    color: var(--ui-err-ink);
+  }
+
+  .cv .hs-bar-ic {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    color: inherit;
+  }
+
+  .cv .hs-bar-ic svg {
+    width: 14px;
+    height: 14px;
+  }
+
+  .cv .hs-spin {
+    animation: spin-l 120s linear infinite;
+  }
+
+  .cv .hs-bar-tx {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .cv .hs-act {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-height: var(--ui-ctl-sm);
+    padding: 0 10px;
+    border: 1px solid var(--ui-line-strong);
+    border-radius: var(--r-sm);
+    background: var(--ui-surface);
+    color: var(--ui-ink);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    cursor: pointer;
+    flex: none;
+  }
+
+  .cv .hs-act:hover {
+    background: var(--ui-hover);
+  }
+
+  .cv .hs-act svg {
+    width: 12px;
+    height: 12px;
+  }
+
+  /* 命中轮次标注（无 seq 时注明“第 N 轮”） */
+  .cv .hs-turn {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    margin-right: 6px;
+    padding: 0 6px;
+    border-radius: 4px;
+    background: var(--ui-field);
+    color: var(--ui-ink-2);
+    font-family: var(--mono);
+    font-size: var(--fs-badge);
+    font-weight: var(--fw-medium);
+    font-style: normal;
+    line-height: 18px;
+    vertical-align: 1px;
+  }
+
+  /* ⌘K 内的搜更早触发行与底栏上方轻条 */
+  .cv .qs-row.history {
+    color: var(--ui-brand-ink);
+  }
+
+  .cv .qs-row.history .qs-ic > svg {
+    color: var(--ui-brand-ink);
+  }
+
+  .cv .qs-row.history .qs-t b {
+    color: inherit;
+  }
+
+  .cv .qs-hs-bar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-4);
+    border-top: 1px solid var(--ui-line);
+    background: var(--ui-inset);
+    color: var(--ui-ink-2);
+    font-size: var(--fs-xs);
+    line-height: var(--lh-sub);
+    flex: none;
+  }
+
+  .cv .qs-hs-bar.is-warn {
+    background: var(--ui-warn-tint);
+    color: var(--ui-warn-ink);
+  }
+
+  .cv .qs-hs-bar.is-error {
+    background: var(--ui-err-tint);
+    color: var(--ui-err-ink);
+  }
+
+  /* 话题对话顶部的“命中第 N 轮”温和提示条（贴在页头下，不随长对话滚出视口） */
+  .cv .hs-round-dock {
+    flex: none;
+    padding: var(--sp-2) 0 0;
+  }
+
+  .cv .hs-round-note {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-r-ctl);
+    background: var(--ui-inset);
+    color: var(--ui-ink-2);
+    font-size: var(--fs-sub);
+    line-height: var(--lh-sub);
+  }
+
+  .cv .hs-round-note svg {
+    width: 14px;
+    height: 14px;
+    color: var(--ui-brand-ink);
+    flex: none;
+  }
+
+  .cv .hs-round-note-tx {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .cv .hs-round-x {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ui-ink-3);
+    cursor: pointer;
+    flex: none;
+  }
+
+  .cv .hs-round-x:hover {
+    background: var(--ui-hover);
+    color: var(--ui-ink);
+  }
+
+  .cv .hs-round-x svg {
+    width: 14px;
+    height: 14px;
+    color: inherit;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .cv .hs-spin {
+      animation: none;
+    }
+  }
+}
+
+@layer phone {
+  .cv.m .sr-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--hit-gap);
+  }
+
+  .cv.m .hs-btn {
+    min-height: var(--hit);
+    width: 100%;
+    font-size: var(--fs-ui);
+    text-align: center;
+  }
+
+  .cv.m .sr-scopes {
+    gap: var(--hit-gap);
+  }
+
+  .cv.m .sr-scope-btn {
+    height: var(--hit);
+    padding: 0 var(--sp-3);
+    border: 4px solid transparent;
+    border-left-width: 0;
+    border-right-width: 0;
+    background-clip: padding-box;
+    box-shadow: inset 0 0 0 1px var(--ui-line);
+    font-size: var(--fs-sub);
+  }
+
+  .cv.m .sr-scope-btn.on {
+    box-shadow: inset 0 0 0 1px var(--ui-brand);
+  }
+
+  .cv.m .hs-bar {
+    flex-wrap: wrap;
+    padding: var(--sp-2) var(--sp-3);
+  }
+
+  .cv.m .hs-act {
+    min-height: var(--hit);
+    padding: 0 var(--sp-3);
+    font-size: var(--fs-sub);
+  }
+
+  .cv.m .hs-round-x {
+    width: var(--hit);
+    height: var(--hit);
+    margin-right: calc(var(--sp-2) * -1);
+  }
+
+  .cv.m :is(.hs-btn, .sr-scope-btn, .hs-act, .hs-round-x)::after {
+    content: none;
+  }
+}

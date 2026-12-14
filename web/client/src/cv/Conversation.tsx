@@ -1,7 +1,7 @@
 import React, { Suspense, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { usePaneFocused, usePaneNavigate, usePaneRootRef } from './PaneContext';
-import { ArrowDown } from 'lucide-react';
+import { ArrowDown, History, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { CollabView, OutboxView, QuestionView, RoomRoleFilter, RoomScopeKind, SayFile, SnapshotProject, SnapshotTopic, StopPayload, TurnView } from '@shared/api.interface';
 import { UPLOAD_MAX_FILES } from '@shared/api.interface';
@@ -79,6 +79,7 @@ import * as U from './unread';
 import './images.css';
 import './unread.css';
 import './conversation-c.css';
+import './history-search.css';
 import './m/conversation.css';
 import { replyRefs, type ReplyRef } from './replyRef';
 import { activityReplyLabel, buildRoom, filterActivityRows, handoverGoes, onlyLead, roomQuestion, speaker, type HandoverGo, type RoomTurn, type Speaker } from './room';
@@ -87,7 +88,8 @@ import { SelectionToolbar } from './SelectionToolbar';
 import { NoteExcerptCtx, type NoteExcerptRequest } from './noteExcerptCtx';
 import { appendToDraftMarkdown } from './noteModel';
 import { copyText } from '@client/src/lib/clipboard';
-import { answeredElsewhere, olderBannerState, pickQuestion } from './topicSlot';
+import { answeredElsewhere, olderBannerState, pickQuestion, stripOneShotSearchParams } from './topicSlot';
+import { parseRoundParam } from './historySearch';
 import { groupTurns, knownKey, mentionInfo, roomCollabs, topicRows, type Group, type MentionInfo, type QuoteRef } from './collab';
 import { UnreadLine, LivePill, ContextMeter, PendingList, QuestionSlot, chatMarks, usePageVisible } from './ConvBits';
 import { QueuedBubbles } from './QueuedBubbles';
@@ -1020,7 +1022,7 @@ export const Conversation: React.FC<{
   const prevRecentOpsRef = useRef<OutboxView[]>([]);
   const recentOps: OutboxView[] = useMemo(() => {
     const next: OutboxView[] = ownOutbox
-      .filter((o: OutboxView) => o.kind !== 'say' && o.kind !== 'seen' && o.kind !== 'settings' && o.kind !== 'steps_fetch' && o.kind !== 'share_doc' && o.kind !== 'queue_edit' && o.kind !== 'note_op' && o.kind !== 'artifact_fetch' && o.kind !== 'browser_op' && o.kind !== 'topic_fetch')
+      .filter((o: OutboxView) => o.kind !== 'say' && o.kind !== 'seen' && o.kind !== 'settings' && o.kind !== 'steps_fetch' && o.kind !== 'share_doc' && o.kind !== 'queue_edit' && o.kind !== 'note_op' && o.kind !== 'artifact_fetch' && o.kind !== 'browser_op' && o.kind !== 'topic_fetch' && o.kind !== 'history_search')
       .filter((o: OutboxView) => !(o.kind === 'answer' && o.payload?.aside !== true && o.payload?.restore !== true && o.payload?.hold_auto !== true && o.payload?.stop_auto !== true && o.payload?.override_auto !== true))
       .filter((o: OutboxView) => (isOutboxDone(o) ? (ageMs(o.created_at) ?? 0) < 60000 : isOutboxFailed(o) ? (ageMs(o.created_at) ?? 0) < 30 * 60000 : true))
       .slice(0, 3);
@@ -1357,6 +1359,11 @@ export const Conversation: React.FC<{
 
   const turnsCapped: boolean = Boolean(!room && turns.length > 0 && turns[0].seq > 1);
   const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped, seen: olderSeen, capped: turnsCapped });
+  const searchRound: number | null = parseRoundParam(location.search);
+  const dismissSearchRound = (): void => {
+    const clean: string | null = stripOneShotSearchParams(location, ['round']);
+    if (clean) void nav(clean, { replace: true });
+  };
   const livePill: boolean = Boolean(!queueEditing && running && topic && !isActivityRoom
     && shouldShowLivePill({ hasRunningTurn: ownHasRunningTurn, stage, liveCardVisible: liveCardSeen }));
   const showScrollJump: boolean = !askSeen && !queueEditing && (stage === 'unread' || stage === 'latest');
@@ -1368,6 +1375,19 @@ export const Conversation: React.FC<{
     <FoldContext.Provider value={fold}>
     <div className={`conv${sceneCls}`}>
       {head}
+      {searchRound !== null ? (
+        <div className="hs-round-dock" role="status" data-testid="search-round-note">
+          <div className="col">
+            <div className="hs-round-note">
+              <History aria-hidden="true" />
+              <span className="hs-round-note-tx">来自搜索：命中第 {searchRound} 轮（较早轮次未放到网页上，可在飞书原话题里看）</span>
+              <button type="button" className="hs-round-x" aria-label="关闭搜索轮次提示" onClick={dismissSearchRound}>
+                <X aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
       <div className="feedwrap">
       <div
         className={`feed${loaded ? '' : ' wait'}${queueEditing ? ' qedit' : ''}`}

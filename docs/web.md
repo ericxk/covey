@@ -936,7 +936,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 ### 数据约定 v105：搜更早的对话
 
-网页库只有近 30 天的话题和对话，⌘K 和搜索页（`/api/search?v=2`）搜不到更早的对话正文：30 天没动静的话题、长话题里早些的轮次、按月归档收起来的轮次，正文只在跑 Covey 的那台机器上。v105 给网页一个发件操作 `history_search`：页面先照旧搜自己的库，用户回车或点“搜更早的对话”时再发这一条，Covey 在本机搜完把结果放进回执的 `data`。这一版只动 Covey、网页服务端和共用的接口定义（`web/shared/api.interface.ts` 的 `HistorySearch*`），页面由下一步接上；`/api/search?v=2` 的语义不变。
+网页库只有近 30 天的话题和对话，⌘K 和搜索页（`/api/search?v=2`）搜不到更早的对话正文：30 天没动静的话题、长话题里早些的轮次、按月归档收起来的轮次，正文只在跑 Covey 的那台机器上。v105 给网页一个发件操作 `history_search`：页面先照旧搜自己的库，用户回车或点“搜更早的对话”时再发这一条，Covey 在本机搜完把结果放进回执的 `data`；前端搜索页（`/search`）与 ⌘K 已接入该能力，`/api/search?v=2` 的语义不变。
 
 - **形状**：不带 `topic_key`、`project_key`；`payload` 只认 `query`、`project_key`、`limit`（`HistorySearchPayload`）。`query` 照页面的拆词（`web/shared/search.ts` 的 `searchTerms`：NFKC、小写、空格分开、最多 6 个词、每词 64 字、整句 200 字；`T12`、`#12` 是话题号），至少要有一个不是话题号、2 个字以上的词：只写 T 号的页面按号直查，全是单字的会把老对话全文索引整个读一遍。控制字符（Tab、换行除外）和不成对的代理码点回 400“搜的词里有控制字符或不完整的字，删掉再搜”；哪些算空白照 JS 的 `\s`，数字只认 ASCII 的 0–9，两头拆出来的词一样。`project_key` 是专项 id，只搜这个专项的话题和它的负责人；`limit` 是最多几个话题，1 到 50，默认 20。网页服务端 `workbench.outbox-check.ts` 的 `historySearchShape` 核形状、把 `query` 理成拆好的词用空格连起来、补上默认的 `limit` 再存，不对回 400；Covey 一侧 `app/web/web_history_search.py` 的 `request` 再核一遍，说法相同。
 - **搜哪些**：用户的私聊和页面能看到的群（`group_scope`），排除管家自己的会话槽、咨询通道和群里的代答话题，和页面自己画的一样。热的轮次从 `jobs/` 读（任务记录和检查点，读法同管家的 `topics_search`），按月归档收起来的问本机的老对话全文索引（`core/turn_index.py`，拿最长的那个词去问，几个词全是数字时每个都问一遍取并集；三个字以上的词走 trigram，本机实测几毫秒到二十几毫秒；两个字的要把那几个会话的轮次都解压一遍，本机 1.7 万轮约 1.4 秒）。Bridge 搜它留着的每一轮，网页库里已有的也照搜，由网页服务端标出来。
@@ -953,6 +953,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 搜到的结果给页面前对上网页库：Agent 那一轮（同 `topic_key`、`data.job_id`）库里有的在 `hits[].seq` 标上它的 `seq`，页面据此去掉和近期结果重复的、点开直接跳过去；`topics` 表里有的话题标 `on_page`，没有的点开照更早的话题自动载入（`topic_fetch`）。`POST /api/outbox?wait=` 和 `GET /api/outbox/:opId?wait=` 都能挂着等（最多 8 秒）。
   - 结束了的搜索单和 `_data` 照按需回包的规矩清：结果 10 分钟后清掉，行 15 分钟后删；一直停在 new 的 15 分钟后删。
 - **旧网页、旧 Covey**：不到 v105 的网页不发这条操作，网页服务端不认这个 kind 回 400；设置条目的 `ops` 里没有 `history_search`（不到 v105 的 Covey）时页面不画“搜更早的对话”，发了也只回 failed“不认识的操作”。`kind` 列是 `varchar(16)`，`history_search` 14 个字符放得下。
+- **网页前端**（`cv/historySearch.ts`、`hooks/use-history-search.ts`、`cv/Search.tsx`、`cv/QuickSwitch.tsx`、`cv/Conversation.tsx`）：仅在设置条目 `ops` 包含 `history_search` 时展示“搜更早的对话”入口；只在回车或点击按钮时触发（打字不自动发），纯 T 号走按号直查，单字或控制字符在前端先温和提示不发请求；发 `POST /api/outbox?wait=8` 后严格以服务端返回的 `op_id` 轮询 `GET /api/outbox/:opId?wait=8`，拿到 `picked_at` 切到“正在搜更早的对话…”，换词、切范围或离开页面立即取消，遇到 `offline`/`expired`/`timeout` 等 `failed` 立即停轮询并显示服务端文案（旧服务端回 400 `kind 不合法` 时给温和升级提示）。结果与 `/api/search?v=2` 合并成单一列表（按 `(topic_key, seq)` 与 `job_id` 去重），用 `result.terms` 高亮摘要；有 `seq` 直跳 `?seq=`，无 `seq` 且 `on_page` 为真带 `?round=N` 并在对话页顶部注明第 N 轮，无 `seq` 且 `on_page` 为假点开走老话题自动载入；管家/私聊范围按 `chat === ''` 过滤；`archive` 为 `building` 时温和提示并给重试，`unavailable` 时展示 `archive_note`。
 
 ### 数据约定 v104：战报图一键发到飞书私聊
 

@@ -4,11 +4,12 @@
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { ArrowRight, Clock, Columns2, FileText, FolderKanban, LayoutGrid, Search, StickyNote, X } from 'lucide-react';
+import { AlertCircle, ArrowRight, Clock, Columns2, FileText, FolderKanban, History, Info, LayoutGrid, Loader2, RefreshCw, Search, StickyNote, X } from 'lucide-react';
 import type { SearchResult, SnapshotProject, TopicCatalogRow } from '@shared/api.interface';
 import { searchTerms } from '@shared/search';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { hoverPrefetch, useCatalogNumber, useCatalogStore, useMemoryIndex, useSearchResult, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
+import { useHistorySearch, type UseHistorySearchReturn } from '@client/src/hooks/use-history-search';
 import { prefetchTurns } from '@client/src/hooks/use-prefetch';
 import { hoverProject, prefetchProject } from '@client/src/hooks/use-project';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
@@ -32,6 +33,7 @@ import {
   type VisibleQuickSection,
 } from './quickSwitch';
 import { getSearchIndex, searchMemoryIndexed, type IndexedProject, type SnapshotSearchIndex } from './searchIndex';
+import { archiveNoticeOf, historySearchSupported } from './historySearch';
 import { openQuestionKeys } from './topicSelectors';
 import { Marked } from './Marked';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
@@ -40,6 +42,7 @@ import { rememberTopicHint } from './archiveFetchState';
 import { preloadRoute } from './pages';
 import { isMacPlatform } from './workTabs';
 import { focusedPaneOf, MIN_SPLIT_VIEWPORT_W, openTargetBeside, openTargetInGroup, openWorkTabPermanent, paneTargetPath, parsePaneTarget, targetToWorkTab, useSplitViewport } from './splitLayout';
+import './history-search.css';
 
 /* 开关放在模块里：⌘K、侧栏的按钮、手机话题页的搜索都能叫它；支持可选初始作用域 */
 let opened = false;
@@ -73,6 +76,7 @@ const ICONS: Record<QuickItem['kind'], React.ReactNode> = {
   page: <LayoutGrid aria-hidden="true" />,
   memory: <StickyNote aria-hidden="true" />,
   turn: <FileText aria-hidden="true" />,
+  history: <History aria-hidden="true" />,
   all: <Search aria-hidden="true" />,
 };
 
@@ -98,6 +102,8 @@ export interface QuickSwitchSearchState {
   server: SearchResult | null;
   hasButler: boolean;
   projects: readonly SnapshotProject[];
+  canHistory: boolean;
+  historySearch: UseHistorySearchReturn;
   pickScope: (next: QuickScope, focusEl?: HTMLInputElement | null) => void;
   handleInputChange: (val: string, isComposing?: boolean) => void;
   reset: () => void;
@@ -111,6 +117,7 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
   const { data: snap } = useSnapshot();
   const catalog: readonly TopicCatalogRow[] = useCatalogStore((s) => s.rows);
   const ops = useSettings().data?.data?.ops;
+  const canHistory: boolean = historySearchSupported(ops);
   const pluginsIdx = usePluginsIndex(enabled && pluginsSupported(ops), false);
   const appsPrefs = useWorkbenchAppsPrefs();
   const apps: readonly WorkbenchAppItem[] = useMemo(
@@ -135,6 +142,8 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
     [scope, q, projects, hasButler, searchIndex.projects],
   );
   const effectiveQ: string = (scope === 'all' ? parsed.rest : q).trim();
+  const effectiveScope: QuickScope = scope !== 'all' ? scope : (parsed.scope ?? 'all');
+  const historySearch: UseHistorySearchReturn = useHistorySearch(effectiveQ, effectiveScope, enabled && canHistory);
   const deferredParsed = useMemo(
     () => (deferredScope === 'all' ? parseAtScope(deferredQ, projects, hasButler, searchIndex.projects) : { scope: null, rest: deferredQ, prefix: null }),
     [deferredScope, deferredQ, projects, hasButler, searchIndex.projects],
@@ -209,9 +218,13 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
       qKeys,
       apps,
       catalog: catalogRows,
+      history: historySearch.state.result,
+      canHistorySearch: canHistory,
+      historyBusy: historySearch.busy,
+      historyPhaseText: historySearch.phaseText,
       memory: mem.map((m) => ({ code: m.code, title: m.title, kind: KIND_WORD[kindOf(m)], to: m.scope ? hrefIn(m.scope, m.code) : codeHref(m.code) })),
     });
-  }, [enabled, deferredQ, deferredEffectiveQ, deferredScope, topics, projects, hasButler, memIdx, server, now, searchIndex, qKeys, apps, catalogRows]);
+  }, [enabled, deferredQ, deferredEffectiveQ, deferredScope, topics, projects, hasButler, memIdx, server, now, searchIndex, qKeys, apps, catalogRows, historySearch.state.result, historySearch.busy, historySearch.phaseText, canHistory]);
   const items: QuickItem[] = useMemo(() => flatItems(sections), [sections]);
   const terms = useMemo(() => searchTerms(deferredEffectiveQ), [deferredEffectiveQ]);
 
@@ -234,6 +247,7 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
   };
 
   const reset = (): void => {
+    historySearch.cancel();
     setScope('all');
     setQ('');
     setAsked('');
@@ -256,6 +270,8 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
     server,
     hasButler,
     projects,
+    canHistory,
+    historySearch,
     pickScope,
     handleInputChange,
     reset,
@@ -293,16 +309,17 @@ const QuickRow = React.memo<QuickRowProps>(function QuickRow({
     return {};
   }, [qc, it.kind, it.older, it.to, it.id]);
   const canSplit: boolean = useMemo(
-    () => Boolean(desktop && it.kind !== 'all' && !it.externalUrl && parsePaneTarget(it.to)),
+    () => Boolean(desktop && it.kind !== 'all' && it.kind !== 'history' && !it.externalUrl && parsePaneTarget(it.to)),
     [desktop, it.kind, it.externalUrl, it.to],
   );
+  const subTerms = it.highlightTerms ?? terms;
   return (
     <div
       id={`qs-${n}`}
       data-i={n}
       role="option"
       aria-selected={selected}
-      className={`qs-row${selected ? ' on' : ''}${it.kind === 'all' ? ' all' : ''}`}
+      className={`qs-row${selected ? ' on' : ''}${it.kind === 'all' ? ' all' : ''}${it.kind === 'history' ? ' history' : ''}`}
       onMouseMove={() => { if (!selected) onHoverIndex(n); }}
       onClick={() => onGo(it)}
       data-testid={`qs-${it.kind}`}
@@ -313,12 +330,17 @@ const QuickRow = React.memo<QuickRowProps>(function QuickRow({
       </span>
       <span className="qs-t">
         <b><Marked text={it.title} terms={terms} /></b>
-        {it.sub ? <em><Marked text={it.sub} terms={terms} /></em> : null}
+        {it.sub ? (
+          <em>
+            {it.roundNote ? <span className="hs-turn short">第 {it.roundNote} 轮</span> : null}
+            <Marked text={it.sub} terms={subTerms} />
+          </em>
+        ) : null}
       </span>
       <span className="qs-m">
         {it.tone ? <Dot tone={it.tone} /> : null}
         {it.meta}
-        {n < 9 && it.kind !== 'all' ? <kbd className="qs-num">{mac ? `⌘${n + 1}` : `Ctrl+${n + 1}`}</kbd> : null}
+        {n < 9 && it.kind !== 'all' && it.kind !== 'history' ? <kbd className="qs-num">{mac ? `⌘${n + 1}` : `Ctrl+${n + 1}`}</kbd> : null}
       </span>
       {canSplit ? (
         <button
@@ -350,7 +372,7 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
   const { viewportWidth } = useSplitViewport();
   const mac: boolean = useMemo(() => isMacPlatform(), []);
   const qs = useQuickSwitchSearch(startScope, true);
-  const { scope, setScope, q, effectiveQ, parsed, scopeOptions, activeScopeOpt, sections, terms, waiting, server, hasButler, projects } = qs;
+  const { scope, setScope, q, effectiveQ, parsed, scopeOptions, activeScopeOpt, sections, terms, waiting, server, hasButler, projects, canHistory, historySearch } = qs;
   const [active, setActive] = useState<number>(0);
   const [renderLimit, setRenderLimit] = useState<number>(QUICK_SCOPED_RENDER_BATCH);
   const composing = useRef<boolean>(false);
@@ -398,8 +420,15 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
 
   const go = useCallback((it: QuickItem | undefined): void => {
     if (!it) return;
-    if (it.older && it.id.startsWith('t:')) {
-      rememberTopicHint(it.id.slice(2), { number: it.number, title: it.title });
+    if (it.kind === 'history') {
+      if (historySearch.busy) historySearch.cancel();
+      else historySearch.trigger();
+      input.current?.focus();
+      return;
+    }
+    if (it.older) {
+      const hintKey: string = it.topicKey || (it.id.startsWith('t:') || it.id.startsWith('g:') ? it.id.slice(2) : '');
+      if (hintKey) rememberTopicHint(hintKey, { number: it.number, title: it.title });
     }
     onClose(false);
     if (it.externalUrl) {
@@ -418,12 +447,13 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
       }
     }
     nav(it.to);
-  }, [desktop, nav, onClose]);
+  }, [desktop, historySearch, nav, onClose]);
 
   const goSplit = useCallback((it: QuickItem | undefined): void => {
-    if (!it || !desktop) return;
-    if (it.older && it.id.startsWith('t:')) {
-      rememberTopicHint(it.id.slice(2), { number: it.number, title: it.title });
+    if (!it || !desktop || it.kind === 'history') return;
+    if (it.older) {
+      const hintKey: string = it.topicKey || (it.id.startsWith('t:') || it.id.startsWith('g:') ? it.id.slice(2) : '');
+      if (hintKey) rememberTopicHint(hintKey, { number: it.number, title: it.title });
     }
     if (viewportWidth > 0 && viewportWidth < MIN_SPLIT_VIEWPORT_W) {
       go(it);
@@ -454,7 +484,7 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
       e.preventDefault();
       e.stopPropagation();
       const target: QuickItem | undefined = visibleItems[Number(e.key) - 1];
-      if (target && target.kind !== 'all') go(target);
+      if (target && target.kind !== 'all' && target.kind !== 'history') go(target);
     }
   };
 
@@ -626,9 +656,71 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
             ) : null}
           </div>
         ))}
-        {effectiveQ && !visibleItems.some((x: QuickItem) => x.kind !== 'all') && !waiting ? <p className="qs-empty">没有找到。试试别的词，或按 {mac ? '⌘回车' : 'Ctrl+回车'} 去搜索页。</p> : null}
+        {effectiveQ && !visibleItems.some((x: QuickItem) => x.kind !== 'all' && x.kind !== 'history') && !waiting && !historySearch.busy ? (
+          <p className="qs-empty">
+            {canHistory && historySearch.state.phase === 'idle'
+              ? '近期没有找到。可以按回车“搜更早的对话”，或试试别的词。'
+              : `没有找到。试试别的词，或按 ${mac ? '⌘回车' : 'Ctrl+回车'} 去搜索页。`}
+          </p>
+        ) : null}
         {!effectiveQ && scope !== 'all' && !visibleItems.length ? <p className="qs-empty" data-testid="qs-scope-empty">当前范围里还没有话题，输入关键词可继续搜索。</p> : null}
       </div>
+      {(() => {
+        const notice = historySearch.state.phase === 'done' ? archiveNoticeOf(historySearch.state.result) : null;
+        if (historySearch.busy) {
+          return (
+            <div className="qs-hs-bar" role="status" aria-live="polite" data-testid="qs-history-status">
+              <span className="hs-bar-ic"><Loader2 className="hs-spin" aria-hidden="true" /></span>
+              <span className="hs-bar-tx">{historySearch.phaseText}</span>
+              <button type="button" className="hs-act" data-testid="qs-history-cancel" onClick={historySearch.cancel}>
+                取消
+              </button>
+            </div>
+          );
+        }
+        if (historySearch.state.phase === 'hint') {
+          return (
+            <div className="qs-hs-bar is-warn" role="status" aria-live="polite" data-testid="qs-history-hint">
+              <span className="hs-bar-ic"><Info aria-hidden="true" /></span>
+              <span className="hs-bar-tx">{historySearch.state.message}</span>
+            </div>
+          );
+        }
+        if (historySearch.state.phase === 'failed') {
+          return (
+            <div className="qs-hs-bar is-error" role="alert" data-testid="qs-history-error">
+              <span className="hs-bar-ic"><AlertCircle aria-hidden="true" /></span>
+              <span className="hs-bar-tx">{historySearch.state.message}</span>
+              {!historySearch.state.unsupported ? (
+                <button type="button" className="hs-act" data-testid="qs-history-retry" onClick={() => historySearch.trigger()}>
+                  <RefreshCw aria-hidden="true" />
+                  重试
+                </button>
+              ) : null}
+            </div>
+          );
+        }
+        if (notice) {
+          return (
+            <div
+              className={`qs-hs-bar${notice.kind === 'building' ? ' is-warn' : ''}`}
+              role="status"
+              aria-live="polite"
+              data-testid="qs-history-archive-notice"
+            >
+              <span className="hs-bar-ic"><Info aria-hidden="true" /></span>
+              <span className="hs-bar-tx">{notice.text}</span>
+              {notice.canRetry ? (
+                <button type="button" className="hs-act" data-testid="qs-history-retry" onClick={() => historySearch.trigger()}>
+                  <RefreshCw aria-hidden="true" />
+                  重试
+                </button>
+              ) : null}
+            </div>
+          );
+        }
+        return null;
+      })()}
       <div className="qs-foot">
         <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
         <span><kbd>回车</kbd> 打开</span>

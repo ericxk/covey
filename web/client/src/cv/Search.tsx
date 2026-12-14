@@ -1,18 +1,36 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, Search as SearchIcon, X } from 'lucide-react';
-import type { SearchArchiveHit, SearchGroup, SearchProjectHit, SearchTurnHit, SnapshotProject, SnapshotTopic, TopicCatalogRow } from '@shared/api.interface';
+import { AlertCircle, ArrowRight, History, Info, Loader2, RefreshCw, Search as SearchIcon, X } from 'lucide-react';
+import type { SearchArchiveHit, SearchProjectHit, SnapshotProject, SnapshotTopic, TopicCatalogRow } from '@shared/api.interface';
 import { SEARCH_GROUPS_MOST } from '@shared/api.interface';
 import { searchTerms, type SearchTerm } from '@shared/search';
-import { hoverPrefetch, useCatalogStore, useMemoryIndex, useSearchResult, useSettings, useSnapshot, useSnapshotLive } from '@client/src/hooks/use-workbench';
+import {
+  hoverPrefetch,
+  useCatalogNumber,
+  useCatalogStore,
+  useMemoryIndex,
+  useSearchResult,
+  useSettings,
+  useSnapshot,
+  useSnapshotLive,
+  useWebOps,
+} from '@client/src/hooks/use-workbench';
+import { useHistorySearch } from '@client/src/hooks/use-history-search';
 import { matchCatalogTopics } from '@client/src/data/catalogData';
 import { shortWhen } from './format';
 import { Head } from './Shell';
 import { Dot, useTick } from './ui';
-import { TopicBadge } from './RoleAvatar';
+import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { Marked } from './Marked';
-import { archivePath, convPath, daysAgo } from './quickSwitch';
+import { archivePath, convPath, daysAgo, olderInScope, topicInScope, type OlderFacts } from './quickSwitch';
+import {
+  checkHistorySearchQuery,
+  historySearchSupported,
+  mergeSearchResults,
+  type UnifiedSearchGroup,
+  type UnifiedSearchHit,
+} from './historySearch';
 import { rememberTopicHint } from './archiveFetchState';
 import { codeHref, hrefIn, KIND_WORD, kindOf, type TitleHit } from './memoryCenter';
 import { deviceHref, nodesOf, pathHref, reposOf, searchDevices, searchPaths, type DeviceHit, type PathHit } from './pathsDevices';
@@ -20,22 +38,53 @@ import { getSearchIndex, searchMemoryIndexed, snippetText } from './searchIndex'
 import { isLeadTopic, openQuestionKeys, selectTopicView, type SelectedTopicView } from './topicSelectors';
 import { isMacPlatform } from './workTabs';
 import './search.css';
+import './history-search.css';
 import './m/board-settings.css';
 
-/** 一轮是谁说的：你、负责人或管家替你说的；Agent 的回答不写 */
-const whoSaid = (h: SearchTurnHit): string => (h.role !== 'owner' ? '' : h.by === 'auto' ? '夜间自动推进' : h.by === 'lead' ? '负责人' : h.by === 'butler' ? '管家' : '你');
+/** 一轮是谁说的：你、负责人或管家替你说的；更早对话按角色和命中位置写短词 */
+const hitSpeaker = (h: UnifiedSearchHit): string => {
+  if (h.source === 'recent') {
+    if (h.role !== 'owner') return '回答';
+    return h.by === 'auto' ? '夜间自动推进' : h.by === 'lead' ? '负责人' : h.by === 'butler' ? '管家' : '你';
+  }
+  if (h.role === 'owner') return '你';
+  if (h.role === 'agent') return '回答';
+  if (h.where === 'title') return '标题';
+  if (h.where === 'gist') return '要点';
+  return '对话';
+};
 
 const FIELD_WORD: Record<string, string> = { number: '号', title: '标题', gist: '要点', project: '专项名', chat: '群名' };
 
-/** 一个会话一张：头一行是谁、哪里中了、命中几处、最近一次；下面最新的几处，每处点了到那一轮 */
-const GroupCard: React.FC<{ g: SearchGroup; terms: SearchTerm[]; view?: SelectedTopicView; project?: SnapshotProject; now: number }> = React.memo(function GroupCard({ g, terms, view, project, now }) {
+/** 一个会话一张：近期与更早命中合在同一张卡里，按点击去向跳 seq、注第 N 轮或自动载入老话题 */
+const UnifiedGroupCard: React.FC<{
+  g: UnifiedSearchGroup;
+  terms: SearchTerm[];
+  historyTerms: SearchTerm[];
+  view?: SelectedTopicView;
+  project?: SnapshotProject;
+  now: number;
+}> = React.memo(function UnifiedGroupCard({ g, terms, historyTerms, view, project, now }) {
   const qc = useQueryClient();
   const title: string = isLeadTopic(g) ? `${project?.title ?? '专项'} · 负责人对话` : g.kind === 'butler' ? '大厅 · 管家' : g.title;
   const where: string = g.fields.filter((f) => f !== 'number').map((f) => FIELD_WORD[f]).join('、');
   const more: number = g.count - g.hits.length;
+  const hintProps = (older: boolean) => (older ? {
+    state: { topicHint: { number: g.number, title: g.title } },
+    'data-topic-number': g.number ? String(g.number) : undefined,
+    'data-topic-title': g.title || undefined,
+    onClick: () => rememberTopicHint(g.topic_key, { number: g.number, title: g.title }),
+  } : {});
+  const lastSeq: number | null = [...g.hits].reverse().find((h: UnifiedSearchHit) => h.seq !== null)?.seq ?? null;
+  const moreTo: string = g.olderTopic ? archivePath(g.topic_key) : convPath(g.kind, g.topic_key, g.project_key, lastSeq);
   return (
     <section className="sr-g" data-testid="search-group">
-      <Link to={convPath(g.kind, g.topic_key, g.project_key)} className="sr-gh" {...(g.kind === 'topic' ? hoverPrefetch(qc, g.topic_key) : {})}>
+      <Link
+        to={g.to}
+        className="sr-gh"
+        {...(!g.olderTopic && g.kind === 'topic' ? hoverPrefetch(qc, g.topic_key) : {})}
+        {...hintProps(g.olderTopic)}
+      >
         {g.kind === 'topic' ? <TopicBadge number={g.number} /> : null}
         <b><Marked text={title} terms={terms} /></b>
         {g.kind === 'topic' && project ? <span className="sr-tag"><Marked text={project.title} terms={terms} /></span> : null}
@@ -47,14 +96,27 @@ const GroupCard: React.FC<{ g: SearchGroup; terms: SearchTerm[]; view?: Selected
           {g.at ? ` · ${shortWhen(g.at, now)}` : ''}
         </span>
       </Link>
-      {g.hits.map((h: SearchTurnHit) => (
-        <Link key={h.seq} to={convPath(g.kind, g.topic_key, g.project_key, h.seq)} className="sr-hit" data-testid="search-hit">
-          <span className="sr-who">{whoSaid(h) || '回答'}<em>{shortWhen(h.at, now)}</em></span>
-          <span className="sr-snip"><Marked text={snippetText(h.snippet)} terms={terms} /></span>
-        </Link>
-      ))}
+      {g.hits.map((h: UnifiedSearchHit) => {
+        const hitTerms: SearchTerm[] = h.source === 'history' ? historyTerms : terms;
+        return (
+          <Link
+            key={h.id}
+            to={h.to}
+            className="sr-hit"
+            data-testid="search-hit"
+            data-hit-source={h.source}
+            {...hintProps(h.older || g.olderTopic)}
+          >
+            <span className="sr-who">{hitSpeaker(h)}<em>{h.at ? shortWhen(h.at, now) : ''}</em></span>
+            <span className="sr-snip">
+              {h.roundNote !== null && h.seq === null ? <span className="hs-turn short">第 {h.roundNote} 轮</span> : null}
+              <Marked text={snippetText(h.snippet)} terms={hitTerms} />
+            </span>
+          </Link>
+        );
+      })}
       {more > 0 ? (
-        <Link to={convPath(g.kind, g.topic_key, g.project_key, g.hits[g.hits.length - 1]?.seq ?? null)} className="sr-more">
+        <Link to={moreTo} className="sr-more" {...hintProps(g.olderTopic)}>
           还有 {more} 处，打开对话往前翻
         </Link>
       ) : null}
@@ -66,6 +128,7 @@ const GroupCard: React.FC<{ g: SearchGroup; terms: SearchTerm[]; view?: Selected
 const SearchPage: React.FC = () => {
   const [params, setParams] = useSearchParams();
   const term: string = (params.get('q') ?? '').trim();
+  const rawScope: string = (params.get('scope') ?? '').trim();
   const [draft, setDraft] = useState<string>(term);
   const composing = useRef<boolean>(false);
   useEffect(() => setDraft(term), [term]);
@@ -73,6 +136,8 @@ const SearchPage: React.FC = () => {
   const { data, isFetching, isError } = useSearchResult(term);
   const { data: snap } = useSnapshot();
   const catalogRows: readonly TopicCatalogRow[] = useCatalogStore((s) => s.rows);
+  const webOps = useWebOps();
+  const canHistory: boolean = historySearchSupported(webOps);
   const liveOnline: boolean = useSnapshotLive();
   const now: number = useTick(60000);
   const nav = useNavigate();
@@ -82,6 +147,16 @@ const SearchPage: React.FC = () => {
     () => getSearchIndex(snap?.topics ?? [], snap?.projects ?? [], qKeys, now),
     [snap?.topics, snap?.projects, qKeys, now],
   );
+  const hasButler: boolean = Boolean(snap?.butler_key);
+  const scope: string = rawScope === 'butler' && hasButler
+    ? 'butler'
+    : rawScope && searchIndex.projectMap.has(rawScope)
+      ? rawScope
+      : 'all';
+  const scoped: boolean = scope !== 'all';
+  const targetProject: SnapshotProject | undefined = scoped && scope !== 'butler' ? searchIndex.projectMap.get(scope) : undefined;
+  const historySearch = useHistorySearch(term, scope, canHistory);
+
   const projectTitles = useMemo(() => {
     const m = new Map<string, string>();
     for (const p of snap?.projects ?? []) m.set(p.key, p.title);
@@ -89,18 +164,64 @@ const SearchPage: React.FC = () => {
   }, [snap?.projects]);
   const snapKeys = useMemo(() => new Set<string>((snap?.topics ?? []).map((t: SnapshotTopic) => t.key)), [snap?.topics]);
 
-  // 合并服务端更早命中与本地 /api/catalog 索引命中（按 key 去重）
+  // 只有一个号时直接按号查索引（纯 T 号走按号直查，不发 history_search）
+  const num: number | null = terms.length === 1 ? terms[0].number : null;
+  const directCand: SnapshotTopic | undefined = num === null ? undefined : searchIndex.byNumber.get(num)?.topic;
+  const direct: SnapshotTopic | undefined = directCand && topicInScope(directCand, scope, searchIndex.projectIds) ? directCand : undefined;
+  const lookupNumber: number | null = useMemo(() => {
+    if (num === null || direct) return null;
+    return catalogRows.some((r: TopicCatalogRow) => r.number === num) ? null : num;
+  }, [num, direct, catalogRows]);
+  const numberRows: readonly TopicCatalogRow[] = useCatalogNumber(
+    lookupNumber,
+    scope === 'all' || scope === 'butler' ? null : scope,
+  ).rows;
+  const allCatalogRows: readonly TopicCatalogRow[] = useMemo(
+    () => (numberRows.length ? [...numberRows, ...catalogRows] : catalogRows),
+    [numberRows, catalogRows],
+  );
+
+  // 合并服务端更早命中与本地 /api/catalog 索引命中（按 key 去重并遵守当前范围）
   const olderAll: SearchArchiveHit[] = useMemo(() => {
     if (!term) return [];
     const seen = new Set<string>(snapKeys);
     const out: SearchArchiveHit[] = [];
-    for (const r of (data?.archived ?? [])) {
-      if (seen.has(r.key)) continue;
+    const localByKey = new Map<string, TopicCatalogRow>();
+    for (const r of allCatalogRows) localByKey.set(r.key, r);
+    const archived: readonly SearchArchiveHit[] = data?.archived ?? [];
+    const hitByKey = new Map<string, SearchArchiveHit>(archived.map((r: SearchArchiveHit) => [r.key, r]));
+    const sameTitle: boolean = Boolean(
+      targetProject && (snap?.projects ?? []).filter((p: SnapshotProject) => p.title === targetProject.title).length > 1,
+    );
+    const hitInScope = (r: SearchArchiveHit): boolean => {
+      if (!scoped) return true;
+      const local: TopicCatalogRow | undefined = localByKey.get(r.key);
+      const facts: OlderFacts = {
+        chat: r.chat ?? local?.chat,
+        project_key: r.project_key !== undefined ? r.project_key : local?.project_key,
+      };
+      if (scope === 'butler' || facts.project_key !== undefined) return olderInScope(facts, scope, searchIndex.projectIds);
+      return Boolean(targetProject && !sameTitle && r.project === targetProject.title);
+    };
+    const rowInScope = (r: TopicCatalogRow): boolean => {
+      if (!scoped) return true;
+      const hit: SearchArchiveHit | undefined = hitByKey.get(r.key);
+      const facts: OlderFacts = {
+        chat: hit?.chat ?? r.chat,
+        project_key: hit?.project_key !== undefined ? hit.project_key : r.project_key,
+      };
+      return olderInScope(facts, scope, searchIndex.projectIds);
+    };
+
+    for (const r of archived) {
+      if (seen.has(r.key) || !hitInScope(r)) continue;
       seen.add(r.key);
       out.push(r);
     }
-    const localOlder: TopicCatalogRow[] = matchCatalogTopics(catalogRows, seen, term, { projectTitles, limit: 40 });
+    const scopedCatalog: readonly TopicCatalogRow[] = scoped ? allCatalogRows.filter(rowInScope) : allCatalogRows;
+    const localOlder: TopicCatalogRow[] = matchCatalogTopics(scopedCatalog, seen, term, { projectTitles, limit: 40 });
     for (const r of localOlder) {
+      if (seen.has(r.key)) continue;
       seen.add(r.key);
       out.push({
         key: r.key,
@@ -109,50 +230,65 @@ const SearchPage: React.FC = () => {
         project: r.project_key ? (projectTitles.get(r.project_key) ?? '') : '',
         essence: r.essence,
         at: r.at,
+        chat: r.chat,
+        project_key: r.project_key,
       });
     }
     return out;
-  }, [term, data?.archived, catalogRows, snapKeys, projectTitles]);
+  }, [term, data?.archived, allCatalogRows, snapKeys, projectTitles, scoped, scope, targetProject, snap?.projects, searchIndex.projectIds]);
 
-  // 只有一个号时直接提供直达条（无论近期或更早统一写「打开」）
-  const num: number | null = terms.length === 1 ? terms[0].number : null;
-  const direct: SnapshotTopic | undefined = num === null ? undefined : searchIndex.byNumber.get(num)?.topic;
   const directView: SelectedTopicView | null = useMemo(
     () => (direct ? selectTopicView(direct, { qKeys, now, live: liveOnline }) : null),
     [direct, qKeys, now, liveOnline],
   );
   const oldDirect: SearchArchiveHit | undefined = num === null || direct ? undefined : olderAll.find((r: SearchArchiveHit) => r.number === num);
-  const groups: SearchGroup[] = useMemo(
-    () => (data?.groups ?? []).filter((g: SearchGroup) => !(direct && g.topic_key === direct.key && !g.count)),
-    [data?.groups, direct],
+  const exactNumbers = useMemo(
+    () => new Set<number>(terms.flatMap((x: SearchTerm) => (x.number !== null ? [x.number] : []))),
+    [terms],
   );
-  const groupKeys = useMemo(() => new Set<string>(groups.map((g: SearchGroup) => g.topic_key)), [groups]);
+  const merged = useMemo(
+    () => mergeSearchResults({
+      recent: data?.groups ?? [],
+      history: historySearch.state.result,
+      scope,
+      projectIds: searchIndex.projectIds,
+      snapTopics: searchIndex.allTopicsByKey,
+      directKey: direct?.key ?? null,
+      exactNumbers,
+      recentTerms: terms,
+    }),
+    [data?.groups, historySearch.state.result, scope, searchIndex.projectIds, searchIndex.allTopicsByKey, direct?.key, exactNumbers, terms],
+  );
+  const unifiedGroups: UnifiedSearchGroup[] = merged.groups;
+  const groupKeys = useMemo(() => new Set<string>(unifiedGroups.map((g: UnifiedSearchGroup) => g.topic_key)), [unifiedGroups]);
   const olderHits: SearchArchiveHit[] = useMemo(
     () => olderAll.filter((r: SearchArchiveHit) => r !== oldDirect && !groupKeys.has(r.key)),
     [olderAll, oldDirect, groupKeys],
   );
-  const projectHits: SearchProjectHit[] = useMemo(() => data?.projects ?? [], [data?.projects]);
+  const projectHits: SearchProjectHit[] = useMemo(() => (scoped ? [] : (data?.projects ?? [])), [scoped, data?.projects]);
   // v43：记忆的标题表走预建小写索引（searchIndex.ts），草稿输入时不重算
   const memIdx = useMemoryIndex().data?.data;
   const memHits: TitleHit[] = useMemo(
-    () => (memIdx?.on && term ? searchMemoryIndexed(memIdx.titles, term, 8, searchIndex.projectIds) : []),
-    [memIdx, term, searchIndex.projectIds],
+    () => (!scoped && memIdx?.on && term ? searchMemoryIndexed(memIdx.titles, term, 8, searchIndex.projectIds) : []),
+    [scoped, memIdx, term, searchIndex.projectIds],
   );
   const settings = useSettings().data?.data;
-  const pathHits: PathHit[] = useMemo(() => searchPaths(reposOf(settings), term, 8), [settings, term]);
-  const deviceHits: DeviceHit[] = useMemo(() => searchDevices(nodesOf(settings), term, 8), [settings, term]);
+  const pathHits: PathHit[] = useMemo(() => (scoped ? [] : searchPaths(reposOf(settings), term, 8)), [scoped, settings, term]);
+  const deviceHits: DeviceHit[] = useMemo(() => (scoped ? [] : searchDevices(nodesOf(settings), term, 8)), [scoped, settings, term]);
   const groupViews: Map<string, SelectedTopicView> = useMemo(() => {
     const out = new Map<string, SelectedTopicView>();
-    for (const g of groups) {
+    for (const g of unifiedGroups) {
       const t: SnapshotTopic | undefined = searchIndex.allTopicsByKey.get(g.topic_key);
       if (t) out.set(g.topic_key, selectTopicView(t, { qKeys, now, live: liveOnline }));
     }
     return out;
-  }, [groups, searchIndex.allTopicsByKey, qKeys, now, liveOnline]);
-  const hits: number = groups.reduce((n: number, g: SearchGroup) => n + g.count, 0);
-  const convCount: number = groups.length + olderHits.length;
+  }, [unifiedGroups, searchIndex.allTopicsByKey, qKeys, now, liveOnline]);
+  const hits: number = merged.totalHits;
+  const convCount: number = unifiedGroups.length + olderHits.length;
+  const hasMoreConv: boolean = Boolean(data?.more || merged.more);
   const total: number = convCount + projectHits.length + memHits.length + pathHits.length + deviceHits.length + (direct || oldDirect ? 1 : 0);
   const directTo: string | null = direct ? `/topics/${encodeURIComponent(direct.key)}` : oldDirect ? archivePath(oldDirect.key) : null;
+
   // 页面上（不在输入框里）按回车：打开直达的那个话题
   useEffect(() => {
     if (!directTo) return undefined;
@@ -166,40 +302,183 @@ const SearchPage: React.FC = () => {
     window.addEventListener('keydown', on);
     return () => window.removeEventListener('keydown', on);
   }, [directTo, oldDirect, nav]);
-  const submit = (v: string): void => {
-    const q: string = v.trim();
-    setParams(q ? { q } : {}, { replace: true });
+
+  const updateParams = (nextQ: string, nextScope: string): void => {
+    const next: Record<string, string> = {};
+    if (nextQ) next.q = nextQ;
+    if (nextScope && nextScope !== 'all') next.scope = nextScope;
+    setParams(next, { replace: true });
   };
+  const submit = (v: string): void => {
+    updateParams(v.trim(), scope);
+  };
+  const pickScope = (nextScope: string): void => {
+    updateParams(term, nextScope);
+  };
+
+  const draftCheck = useMemo(() => checkHistorySearchQuery(draft), [draft]);
+  const showHistoryBtn: boolean = canHistory && Boolean(draft.trim()) && draftCheck.reason !== 'tcode_only';
+  const onHistoryBtnClick = (): void => {
+    if (historySearch.busy) {
+      historySearch.cancel();
+      return;
+    }
+    const q: string = draft.trim();
+    if (q !== term) submit(q);
+    historySearch.trigger({ query: q, scope });
+  };
+
+  const scopeOptions = useMemo(() => {
+    const out: Array<{ key: string; label: string; avatar?: string }> = [{ key: 'all', label: '全部' }];
+    if (hasButler) out.push({ key: 'butler', label: '管家', avatar: 'butler' });
+    for (const ip of searchIndex.projects) {
+      out.push({ key: ip.key, label: ip.project.title, avatar: ip.project.avatar });
+    }
+    return out;
+  }, [hasButler, searchIndex.projects]);
+
   const sub: string | undefined = term
-    ? `“${term}” · ${isFetching && !data ? '搜索中…' : `${convCount}${data?.more ? '+' : ''} 个会话${hits ? `、${hits} 处` : ''}${projectHits.length ? ` · ${projectHits.length} 个专项` : ''}`}`
+    ? `“${term}” · ${isFetching && !data && !historySearch.state.result
+        ? '搜索中…'
+        : `${convCount}${hasMoreConv ? '+' : ''} 个会话${hits ? `、${hits} 处` : ''}${projectHits.length ? ` · ${projectHits.length} 个专项` : ''}`}`
     : undefined;
+  const archiveNotice = historySearch.state.phase === 'done' ? merged.archiveNotice : null;
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       <Head title="搜索" sub={sub} back="/lobby" />
       <div className="scroll">
         <div className="col sr" style={{ paddingTop: 12 }}>
-          <label className="sr-in">
-            <SearchIcon aria-hidden="true" />
-            <input
-              enterKeyHint="search"
-              value={draft}
-              autoFocus={!term}
-              placeholder="搜全部话题、专项、T 号或对话里的话，空格分开几个词"
-              aria-label="搜索"
-              onCompositionStart={() => { composing.current = true; }}
-              onCompositionEnd={() => { composing.current = false; }}
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setDraft(e.target.value)}
-              onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing && !composing.current) submit(draft);
-              }}
-            />
-            {draft ? (
-              <button type="button" aria-label="清空" onClick={() => { setDraft(''); submit(''); }}>
-                <X aria-hidden="true" />
+          <div className="sr-bar">
+            <label className="sr-in">
+              <SearchIcon aria-hidden="true" />
+              <input
+                enterKeyHint="search"
+                value={draft}
+                autoFocus={!term}
+                placeholder="搜全部话题、专项、T 号或对话里的话，空格分开几个词"
+                aria-label="搜索"
+                onCompositionStart={() => { composing.current = true; }}
+                onCompositionEnd={() => { composing.current = false; }}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                  const val: string = e.target.value;
+                  setDraft(val);
+                  if (historySearch.busy) historySearch.cancel();
+                }}
+                onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && !composing.current && e.keyCode !== 229) {
+                    submit(draft);
+                    if (canHistory && draft.trim()) {
+                      historySearch.trigger({ query: draft, scope, silentTCode: true });
+                    }
+                  }
+                }}
+              />
+              {draft ? (
+                <button
+                  type="button"
+                  aria-label="清空"
+                  onClick={() => {
+                    historySearch.cancel();
+                    setDraft('');
+                    submit('');
+                  }}
+                >
+                  <X aria-hidden="true" />
+                </button>
+              ) : null}
+            </label>
+            {showHistoryBtn ? (
+              <button
+                type="button"
+                className={`hs-btn${historySearch.busy ? ' is-busy' : ''}`}
+                data-testid="history-search-btn"
+                onClick={onHistoryBtnClick}
+              >
+                {historySearch.busy ? <Loader2 className="hs-spin" aria-hidden="true" /> : <History aria-hidden="true" />}
+                <span>{historySearch.busy ? '取消' : '搜更早的对话'}</span>
               </button>
             ) : null}
-          </label>
-          {!term ? <p className="t3 sr-tip">按会话列出：全部话题、负责人和管家的对话里说过的话，专项名和目标，记忆、常用路径与设备。输入 T 号（如 T514）直达；几个词用空格分开，要都中。</p> : null}
+          </div>
+
+          {hasButler || searchIndex.projects.length > 0 ? (
+            <div className="sr-scopes" role="group" aria-label="按范围筛选" data-testid="search-scopes">
+              {scopeOptions.map((opt) => {
+                const on: boolean = scope === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    className={`sr-scope-btn${on ? ' on' : ''}`}
+                    aria-pressed={on}
+                    data-testid={`search-scope-${opt.key === 'all' ? 'all' : opt.key === 'butler' ? 'butler' : opt.key}`}
+                    onClick={() => pickScope(opt.key)}
+                  >
+                    {opt.avatar ? <RoleAvatar name={opt.avatar} size={14} /> : null}
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {historySearch.busy ? (
+            <div className="hs-bar is-busy" role="status" aria-live="polite" data-testid="history-search-status">
+              <span className="hs-bar-ic"><Loader2 className="hs-spin" aria-hidden="true" /></span>
+              <span className="hs-bar-tx">{historySearch.phaseText}</span>
+              <button type="button" className="hs-act" data-testid="history-search-cancel" onClick={historySearch.cancel}>
+                取消
+              </button>
+            </div>
+          ) : historySearch.state.phase === 'hint' ? (
+            <div className="hs-bar is-warn" role="status" aria-live="polite" data-testid="history-search-hint">
+              <span className="hs-bar-ic"><Info aria-hidden="true" /></span>
+              <span className="hs-bar-tx">{historySearch.state.message}</span>
+            </div>
+          ) : historySearch.state.phase === 'failed' ? (
+            <div className="hs-bar is-error" role="alert" data-testid="history-search-error">
+              <span className="hs-bar-ic"><AlertCircle aria-hidden="true" /></span>
+              <span className="hs-bar-tx">{historySearch.state.message}</span>
+              {!historySearch.state.unsupported ? (
+                <button
+                  type="button"
+                  className="hs-act"
+                  data-testid="history-search-retry"
+                  onClick={() => historySearch.trigger({ query: term, scope })}
+                >
+                  <RefreshCw aria-hidden="true" />
+                  重试
+                </button>
+              ) : null}
+            </div>
+          ) : archiveNotice ? (
+            <div
+              className={`hs-bar${archiveNotice.kind === 'building' ? ' is-warn' : ''}`}
+              role="status"
+              aria-live="polite"
+              data-testid="history-search-archive-notice"
+            >
+              <span className="hs-bar-ic"><Info aria-hidden="true" /></span>
+              <span className="hs-bar-tx">{archiveNotice.text}</span>
+              {archiveNotice.canRetry ? (
+                <button
+                  type="button"
+                  className="hs-act"
+                  data-testid="history-search-retry"
+                  onClick={() => historySearch.trigger({ query: term, scope })}
+                >
+                  <RefreshCw aria-hidden="true" />
+                  重试
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {!term ? (
+            <p className="t3 sr-tip">
+              按会话列出：全部话题、负责人和管家的对话里说过的话，专项名和目标，记忆、常用路径与设备。输入 T 号（如 T514）直达；几个词用空格分开，要都中{canHistory ? '；按回车或点“搜更早的对话”可一并查本机更早的对话正文' : ''}。
+            </p>
+          ) : null}
           {direct && directView ? (
             <Link to={directTo ?? '/'} className="a-sdirect" {...hoverPrefetch(qc, direct.key)}>
               <span className="a-sdl">打开</span>
@@ -228,10 +507,24 @@ const SearchPage: React.FC = () => {
             </Link>
           ) : null}
           {isError && !data ? <p className="t3 sr-tip">对话正文没搜到：服务端这会儿没答上来。话题和专项在 {isMacPlatform() ? '⌘K' : 'Ctrl+K'} 里照样能找，过一会儿再搜一次。</p> : null}
-          {data && !total && !isFetching ? <p className="t3 sr-tip">没有找到。少写一个词，或换个说法再试。</p> : null}
-          {convCount > 0 ? <h3 className="a-ssec">会话<em>{convCount}{data?.more ? '+' : ''}</em></h3> : null}
-          {groups.map((g: SearchGroup) => (
-            <GroupCard key={g.topic_key} g={g} terms={terms} view={groupViews.get(g.topic_key)} project={g.project_key ? searchIndex.projectMap.get(g.project_key) : undefined} now={now} />
+          {(data || historySearch.state.phase === 'done') && term && !total && !isFetching && !historySearch.busy ? (
+            <p className="t3 sr-tip">
+              {canHistory && historySearch.state.phase === 'idle' && historySearch.validation.ok
+                ? '近期对话里没有找到。可以点“搜更早的对话”找本机更早的正文，或换个说法再试。'
+                : '没有找到。少写一个词，或换个说法再试。'}
+            </p>
+          ) : null}
+          {convCount > 0 ? <h3 className="a-ssec">会话<em>{convCount}{hasMoreConv ? '+' : ''}</em></h3> : null}
+          {unifiedGroups.map((g: UnifiedSearchGroup) => (
+            <UnifiedGroupCard
+              key={g.topic_key}
+              g={g}
+              terms={terms}
+              historyTerms={merged.historyTerms}
+              view={groupViews.get(g.topic_key)}
+              project={g.project_key ? searchIndex.projectMap.get(g.project_key) : undefined}
+              now={now}
+            />
           ))}
           {olderHits.map((r: SearchArchiveHit) => (
             <Link
@@ -252,7 +545,7 @@ const SearchPage: React.FC = () => {
               {r.project || r.essence ? <p><Marked text={[r.project, r.essence].filter(Boolean).join(' · ')} terms={terms} /></p> : null}
             </Link>
           ))}
-          {data?.more ? <p className="t3 sr-tip">只列了最近的 {SEARCH_GROUPS_MOST} 个会话，多写一个词能找得更准。</p> : null}
+          {hasMoreConv ? <p className="t3 sr-tip">只列了最近的 {SEARCH_GROUPS_MOST} 个会话，多写一个词能找得更准。</p> : null}
           {projectHits.length ? <h3 className="a-ssec">专项<em>{projectHits.length}</em></h3> : null}
           {projectHits.map((p: SearchProjectHit) => (
             <Link key={`p:${p.key}`} to={`/projects/${encodeURIComponent(p.key)}`} className="old a-shit" data-testid="search-project-hit">
