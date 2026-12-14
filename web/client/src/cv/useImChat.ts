@@ -54,6 +54,7 @@ import {
   collectMessageEmojiKeys,
   computeImPollIntervals,
   computeImTabCounts,
+  computeReadStatePollDelayMs,
   createClientMsgId,
   createImMediaScheduler,
   createImPrefetchBudget,
@@ -2386,54 +2387,85 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     if (keys.length) requestEmojis(keys);
   }, [canEmojiAssets, drawerMessages, drawerThread, messages, paneActive, requestEmojis, topicThreads]);
 
-  // 自动节流批量拉取当前会话近期本人消息的已读状态（1–50 条，只读绝不触发已读写入）
+  // 自动节流批量拉取当前会话近期本人消息的已读状态（1–50 条，只读绝不触发已读写入）；
+  // 自带剩余间隔定时器驱动，消息数组引用不变时静置会话也能按最小间隔持续刷新已读人数，全员已读或切走/切后台即自动停止
   useEffect(() => {
     const st = readStatePollRef.current;
     if (!canMessageReadState || !paneActive || !pageVisible || !selectedChatId || isTopicMode || st.off) {
       return undefined;
     }
-    const ids: string[] = selectReadStatePollIds(messages, IM_READ_STATE_MSGS_MAX);
-    if (!ids.length) return undefined;
-    const sig: string = ids.join(',');
-    const now: number = Date.now();
-    if (st.lastChatId === selectedChatId && st.lastSig === sig && now - st.lastAtMs < READ_STATE_POLL_MIN_GAP_MS) {
-      return undefined;
-    }
-    if (st.timer !== null) window.clearTimeout(st.timer);
+    const initialIds: string[] = selectReadStatePollIds(messages, IM_READ_STATE_MSGS_MAX);
+    if (!initialIds.length) return undefined;
     const chatIdAtCall: string = selectedChatId;
     const scopeAtCall: string = activeScopeRef.current;
-    st.timer = window.setTimeout(() => {
-      st.timer = null;
-      if (!aliveRef.current || activeScopeRef.current !== scopeAtCall || selectedChatIdRef.current !== chatIdAtCall) return;
-      if (st.inFlight || st.off) return;
-      st.inFlight = true;
-      st.lastChatId = chatIdAtCall;
-      st.lastSig = sig;
-      st.lastAtMs = Date.now();
-      void runPluginOp(
-        {
-          action: 'im_read_state',
-          plugin_id: pluginId,
-          entry_id: entryId,
-          chat_id: chatIdAtCall,
-          msg_ids: ids,
-        },
-        15_000,
-      ).then((res: OpResult) => {
-        st.inFlight = false;
-        if (!aliveRef.current || activeScopeRef.current !== scopeAtCall || selectedChatIdRef.current !== chatIdAtCall) return;
-        if (res.phase !== 'done') return;
-        const parsed = parseImReadStateResult(res.data as PluginWorkbenchRpcResult | undefined);
-        if (parsed.error) {
-          if (parsed.error.errorCode === 'unsupported') st.off = true;
+    let cancelled = false;
+
+    const scheduleNext = (): void => {
+      if (cancelled || !aliveRef.current || st.off) return;
+      if (activeScopeRef.current !== scopeAtCall || selectedChatIdRef.current !== chatIdAtCall) return;
+      const latestIds: string[] = selectReadStatePollIds(messagesRef.current, IM_READ_STATE_MSGS_MAX);
+      if (!latestIds.length) return;
+      const latestSig: string = latestIds.join(',');
+      const delayMs: number = computeReadStatePollDelayMs({
+        sameChat: st.lastChatId === chatIdAtCall,
+        sameSig: st.lastSig === latestSig,
+        elapsedMs: Date.now() - st.lastAtMs,
+        debounceMs: READ_STATE_POLL_DEBOUNCE_MS,
+        minGapMs: READ_STATE_POLL_MIN_GAP_MS,
+      });
+      if (st.timer !== null) window.clearTimeout(st.timer);
+      st.timer = window.setTimeout(() => {
+        st.timer = null;
+        if (cancelled || !aliveRef.current || st.off) return;
+        if (activeScopeRef.current !== scopeAtCall || selectedChatIdRef.current !== chatIdAtCall) return;
+        if (st.inFlight) {
+          scheduleNext();
           return;
         }
-        if (parsed.states.length) {
-          setMessages((prev: ImMessage[]) => applyReadStatesToMessages(prev, parsed.states));
-        }
-      });
-    }, READ_STATE_POLL_DEBOUNCE_MS);
+        const runIds: string[] = selectReadStatePollIds(messagesRef.current, IM_READ_STATE_MSGS_MAX);
+        if (!runIds.length) return;
+        const runSig: string = runIds.join(',');
+        st.inFlight = true;
+        st.lastChatId = chatIdAtCall;
+        st.lastSig = runSig;
+        st.lastAtMs = Date.now();
+        void runPluginOp(
+          {
+            action: 'im_read_state',
+            plugin_id: pluginId,
+            entry_id: entryId,
+            chat_id: chatIdAtCall,
+            msg_ids: runIds,
+          },
+          15_000,
+        ).then((res: OpResult) => {
+          st.inFlight = false;
+          if (cancelled || !aliveRef.current || activeScopeRef.current !== scopeAtCall || selectedChatIdRef.current !== chatIdAtCall) return;
+          if (res.phase !== 'done') {
+            scheduleNext();
+            return;
+          }
+          const parsed = parseImReadStateResult(res.data as PluginWorkbenchRpcResult | undefined);
+          if (parsed.error) {
+            if (parsed.error.errorCode === 'unsupported') {
+              st.off = true;
+              return;
+            }
+            scheduleNext();
+            return;
+          }
+          if (parsed.states.length) {
+            setMessages((prev: ImMessage[]) => applyReadStatesToMessages(prev, parsed.states));
+          }
+          // 若本次已读数无变化（messages 引用不变），effect 不会重跑，由这里按最小间隔自约下一轮
+          scheduleNext();
+        });
+      }, delayMs);
+    };
+
+    scheduleNext();
     return () => {
+      cancelled = true;
       if (st.timer !== null) {
         window.clearTimeout(st.timer);
         st.timer = null;

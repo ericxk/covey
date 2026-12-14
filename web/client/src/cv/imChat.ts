@@ -7974,12 +7974,8 @@ export interface ImPrependScrollAnchor {
   secondHeadId: string;
   /** 触发时列表长度 */
   listLen: number;
-  /** 触发时滑动渲染窗口首行索引（非窗口化或话题/抽屉为 0） */
-  windowStartIndex: number;
   /** 触发时滚动区 scrollHeight（全部候选 DOM 元素均消失时的兜底参考） */
   scrollHeight: number;
-  /** 触发时滚动区 scrollTop */
-  scrollTop: number;
 }
 
 export type ImPrependAnchorDecision =
@@ -7989,7 +7985,6 @@ export type ImPrependAnchorDecision =
 
 export interface ImPrependRestoreInput {
   anchor: ImPrependScrollAnchor;
-  prependedCount: number;
   currentScrollTop: number;
   currentScrollHeight: number;
   /** 按 itemId 测量该条目当前相对滚动区上沿偏移（elRect.top - feedRect.top），未挂载返回 null */
@@ -8010,6 +8005,49 @@ export interface ImPrependRestorePlan {
 export const IM_OLDER_TOUCH_RETRY_MS = 60;
 /** 不支持原生 overflow-anchor 的老 WebKit 在惯性减速期间的静置等待时长（ms） */
 export const IM_OLDER_INERTIA_SETTLE_MS = 180;
+/** 抬手后短暂回弹护窗（ms）：此窗口内回弹落回 scrollTop=0 派发的 scroll 事件不取消待补位复核 */
+export const IM_TOUCH_RESTORE_SCROLL_SHIELD_MS = 600;
+/** 抬手后待补位复核的最长保留时长（ms），按住期间不计时，松手后才开始倒计时 */
+export const IM_TOUCH_RESTORE_POST_RELEASE_MS = 1200;
+
+export interface ImReadStatePollDelayInput {
+  sameChat: boolean;
+  sameSig: boolean;
+  elapsedMs: number;
+  debounceMs: number;
+  minGapMs: number;
+}
+
+/**
+ * 计算下一次 im_read_state 批量查询的等待毫秒数：
+ * - 新会话或待查本人消息集合变化：按防抖时长立即排期；
+ * - 同会话同集合在最小间隔内：补足剩余等待时间，确保消息数组引用不变时静置会话仍按最小间隔定期刷新已读人数。
+ */
+export function computeReadStatePollDelayMs(input: ImReadStatePollDelayInput): number {
+  const debounce: number = Math.max(0, input.debounceMs);
+  if (!input.sameChat || !input.sameSig) return debounce;
+  const elapsed: number = Math.max(0, input.elapsedMs);
+  if (elapsed >= input.minGapMs) return debounce;
+  return Math.max(debounce, input.minGapMs - elapsed);
+}
+
+/** 判断触屏待补位复核是否已超时：手指仍按着（releasedAt === null）永不超时，松手后才起算 */
+export function isImTouchRestoreExpired(releasedAt: number | null, now: number): boolean {
+  if (releasedAt === null) return false;
+  return now - releasedAt > IM_TOUCH_RESTORE_POST_RELEASE_MS;
+}
+
+/** 判断非程序滚动事件是否应取消待补位复核：按住期、负回弹期以及抬手后 600ms 回弹护窗内均不取消 */
+export function shouldCancelImTouchRestoreOnScroll(input: {
+  touching: boolean;
+  scrollTop: number;
+  releasedAt: number | null;
+  now: number;
+}): boolean {
+  if (input.touching || input.scrollTop < 0) return false;
+  if (input.releasedAt === null) return false;
+  return input.now - input.releasedAt > IM_TOUCH_RESTORE_SCROLL_SHIELD_MS;
+}
 
 export function supportsImNativeScrollAnchor(): boolean {
   return typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('overflow-anchor: auto');
@@ -8034,7 +8072,7 @@ export function computeImOlderDeferMs(input: {
   return 0;
 }
 
-/** 翻页请求在途期间用户继续滚动时，刷新当前可见锚点候选但保留最初的 headId/reqId/scopeKey */
+/** 翻页请求在途期间用户继续滚动或底部发信贴底时，刷新当前可见锚点候选但保留最初的 headId/reqId/scopeKey */
 export function refreshImPrependAnchorSnapshot(
   anchor: ImPrependScrollAnchor,
   next: {
@@ -8042,9 +8080,7 @@ export function refreshImPrependAnchorSnapshot(
     anchorOffsetTop: number;
     anchorIndex: number;
     fallbacks: readonly ImPrependAnchorCandidate[];
-    windowStartIndex: number;
     scrollHeight: number;
-    scrollTop: number;
   },
 ): ImPrependScrollAnchor {
   return {
@@ -8053,9 +8089,7 @@ export function refreshImPrependAnchorSnapshot(
     anchorOffsetTop: next.anchorId ? next.anchorOffsetTop : anchor.anchorOffsetTop,
     anchorIndex: next.anchorId ? next.anchorIndex : anchor.anchorIndex,
     fallbacks: next.anchorId ? next.fallbacks : anchor.fallbacks,
-    windowStartIndex: next.windowStartIndex,
     scrollHeight: next.scrollHeight,
-    scrollTop: next.scrollTop,
   };
 }
 
