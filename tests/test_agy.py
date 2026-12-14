@@ -47,10 +47,10 @@ class AntigravityTests(unittest.TestCase):
         self.ctx = dataclasses.replace(self.app.harnesses["agy"].context, backend_cmd=[sys.executable, "-I", str(FAKE)],
                                        model="gemini-3.8-pro-high", effort="high")
 
-    def run_agy(self, scenario, session=None, cancel=None, ctx=None):
+    def run_agy(self, scenario, session=None, cancel=None, ctx=None, prompt="做个任务"):
         os.environ["FAKE_AGY_SCENARIO"] = scenario
         events, replies, sessions = [], [], []
-        result = self.backend.run(RunRequest(ctx or self.ctx, "做个任务", session_id=session, callbacks=RunCallbacks(
+        result = self.backend.run(RunRequest(ctx or self.ctx, prompt, session_id=session, callbacks=RunCallbacks(
             event=lambda kind, data, control: events.append((kind, data)), session=sessions.append,
             verified_reply=replies.append), inputs=RunInputs(cancel or threading.Event(), run_id=RUN)))
         path = self.root / "record.json"
@@ -594,6 +594,56 @@ class AntigravityTests(unittest.TestCase):
                 self.assertNotIn("PRIVATE_DETAIL", result.text)
                 failure = [d for k, d in events if k == "backend_failure"][-1]
                 self.assertEqual(failure["code"], code)
+
+    def test_agy_refusing_its_effort_before_reading_a_prompt_larger_than_a_pipe_says_why_and_is_retried_once(self):
+        """2026-12-14: agy refused the effort as it resolved its model, before it read a word of a prompt larger than the
+        pipe holds. Writing the prompt broke the pipe and lost agy's exit code and stderr: the turn failed as process_exit
+        with nothing said, and was not retried. Both are read as after a small prompt, and the refusal, before the
+        conversation began, is retried once: a second one fails the turn as model_unavailable."""
+        prompt = "长" * 40000  # 120 KB in UTF-8: more than any pipe holds.
+        with mock.patch("covey.backends.agy.runtime.MAP_RETRY_DELAY", 0.01):
+            result, events, _replies, _sessions, _record = self.run_agy("model-gone-unread", prompt=prompt)
+        self.assertEqual((result.is_error, result.outcome.error_code), (True, "model_unavailable"))
+        self.assertIn("invalid model selection", result.backend_said)
+        failure = [d for k, d in events if k == "backend_failure"][-1]
+        self.assertEqual((failure["code"], failure["exit_code"]), ("model_unavailable", 1))
+        self.assertIn("--effort is not supported", "\n".join(failure["stderr"]))
+        self.assertNotIn("exception", failure)
+        retries = [d["id"] for k, d in events if k == "progress_note" and d.get("id", "").startswith("agy-model-map")]
+        self.assertEqual(retries, ["agy-model-map-1"])
+
+        # Refused once, as on 12-14: the retry takes the whole prompt in and the turn completes.
+        with mock.patch("covey.backends.agy.runtime.MAP_RETRY_DELAY", 0.01):
+            result, events, _replies, _sessions, record = self.run_agy("effort-flaky", prompt=prompt)
+        self.assertFalse(result.is_error, result.text)
+        self.assertEqual(json.loads(record["stdin"])["message"]["content"], prompt)
+        self.assertNotIn("backend_failure", [k for k, _d in events])
+
+    def test_an_effort_refused_is_retried_only_before_the_conversation_began(self):
+        """agy refusing the model or its effort is worth the one short retry before its conversation began (its model
+        catalog may lack the effort for a moment); once under way, an effort the model does not take stays what it was."""
+        from covey.backends.agy.errors import is_transient_model_map
+        refused = 'error: invalid model selection (--model "gemini-4-neon" --effort "xhigh"): --effort is not supported'
+        for words, before, after in ((refused, True, False), ("--effort is not supported by this model", True, False),
+                                     ('invalid model selection (--model "gemini-4-neon")', True, False),
+                                     ("unknown model key MODEL_PLACEHOLDER_M26", True, True),
+                                     ("Failed to resolve model flag gemini-4-neon", True, True),
+                                     ("PRIVATE_DETAIL internal", False, False), ("", False, False)):
+            with self.subTest(words=words):
+                self.assertEqual((is_transient_model_map(words, False), is_transient_model_map(words, True)),
+                                 (before, after))
+
+    def test_a_turn_an_exception_ended_logs_it_and_its_failure_names_it(self):
+        """An exception that ends the turn (here agy missing) is logged with its stack in the task runner's log, and its
+        type and errno go to the backend_failure event: the card only says process_exit."""
+        ctx = dataclasses.replace(self.ctx, backend_cmd=[str(self.root / "no-such-agy")])
+        with self.assertLogs("covey.backends.agy.runtime", logging.WARNING) as logged:
+            result, events, *_rest = self.run_agy("ok", ctx=ctx)
+        self.assertEqual(result.outcome.error_code, "process_exit")
+        failure = [d for k, d in events if k == "backend_failure"][-1]
+        self.assertEqual((failure["exception"], failure["errno"]), ("FileNotFoundError", 2))
+        self.assertIn("agy turn ended by FileNotFoundError; its stderr: (nothing)", logged.output[0])
+        self.assertIn("no-such-agy", logged.output[0])
 
     def test_a_quota_back_in_days_is_spent_held_and_refused_before_the_next_turn_starts(self):
         """T872, 2026-11-27: "Individual quota reached … Resets in 157h33m41s" was a passing limit, retried every few

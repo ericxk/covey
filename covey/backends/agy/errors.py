@@ -88,6 +88,11 @@ MODEL_RE = re.compile(r"invalid model selection|unknown model key|model not foun
 # Transient AGY model-mapping glitches (cold-start or remote catalog race), excluding deterministic effort mismatches.
 TRANSIENT_MODEL_MAP_RE = re.compile(r"unknown model key|MODEL_PLACEHOLDER_\w+|model mapping|failed to resolve model", re.I)
 EFFORT_MISMATCH_RE = re.compile(r"--effort\s+is\s+not\s+supported", re.I)
+# agy refusing the model or its effort before its conversation began: the model catalog it fetched at start may lack the
+# model's efforts for a moment (2026-12-01 and 2026-12-14: gemini-4-neon at xhigh refused on an account that ran it a
+# minute before and after). Covey leaves --effort out for a model its own catalog lists with no efforts
+# (backends/agy/bridge.py run), and a retry before the conversation costs seconds and no quota.
+UNSTARTED_MODEL_MAP_RE = re.compile(r"invalid model selection|--effort\s+is\s+not\s+supported", re.I)
 # What agy's error names, the first row that matches (``error_code``): a login (never retried), a safety block, a model
 # the account cannot use, a spent quota (never retried), a limit or a quota that resets by itself, a passing server fault.
 # agy refusing the account's region or eligibility (accounts.ELIGIBILITY_WORDS) is the account's failure as a login gone
@@ -114,12 +119,14 @@ def error_code(error):
     return CODES.first(error)
 
 
-def is_transient_model_map(words) -> bool:
-    """Whether ``words`` indicates a transient AGY model-mapping lookup miss eligible for automatic short retry."""
+def is_transient_model_map(words, began) -> bool:
+    """Whether ``words`` indicates a transient AGY model-mapping lookup miss eligible for automatic short retry: a lookup
+    that missed, never an effort the model does not take once its conversation ``began``; before it began, agy refusing
+    the model or its effort too (UNSTARTED_MODEL_MAP_RE)."""
     text = str(words or "")
-    if not text or EFFORT_MISMATCH_RE.search(text):
-        return False
-    return bool(TRANSIENT_MODEL_MAP_RE.search(text))
+    if not began and UNSTARTED_MODEL_MAP_RE.search(text):
+        return True
+    return bool(TRANSIENT_MODEL_MAP_RE.search(text)) and not EFFORT_MISMATCH_RE.search(text)
 
 
 def stream_outcome(rows, rc, cancel_event):

@@ -17,6 +17,15 @@ if args[:1] == ["models"]:
     print("gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-low\tGemini 4 Neon (Low)\n"
           "gemini-pro-orchestrator\tOrchestrator (Carbon)\ngemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)")
     sys.exit(0)
+runs_file = os.environ["FAKE_AGY_RECORD"] + ".all"
+if os.environ.get("FAKE_AGY_SCENARIO") == "model-gone-unread" or (
+        os.environ.get("FAKE_AGY_SCENARIO") == "effort-flaky" and not os.path.exists(runs_file)):
+    # agy 1.5.30 (2026-12-14) refusing the effort as it resolved its model, before it read a word of its input: a prompt
+    # larger than the pipe holds is never all written. "effort-flaky": only its first process, the next one goes through.
+    with open(runs_file, "a") as runs:
+        runs.write(json.dumps({"argv": args, "stdin": None}) + "\n")
+    print('error: invalid model selection (--model "gemini-4-neon" --effort "xhigh"): --effort is not supported for '
+          'model "gemini-4-neon"', file=sys.stderr); sys.exit(1)
 record = {"argv": args, "stdin": sys.stdin.read(), "cwd": os.getcwd(), "home": os.environ.get("HOME", ""),
           "spent": os.environ.get("FAKE_AGY_SPENT", ""),
           "cli": os.path.realpath(os.path.join(os.environ.get("HOME", ""), ".gemini", "antigravity-cli")),
@@ -29,7 +38,7 @@ try:  # The MCP servers this run's home gives agy (backends/agy/home.py).
 except (OSError, ValueError):
     pass
 json.dump(record, open(os.environ["FAKE_AGY_RECORD"], "w"))
-with open(os.environ["FAKE_AGY_RECORD"] + ".all", "a") as runs:  # Every process of the turn, in order.
+with open(runs_file, "a") as runs:  # Every process of the turn, in order.
     runs.write(json.dumps(record) + "\n")
 scenario = os.environ.get("FAKE_AGY_SCENARIO", "ok")
 if scenario == "model-gone":

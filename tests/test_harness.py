@@ -203,6 +203,16 @@ class HarnessSubprocessTest(unittest.TestCase):
                 self.assertLess(time.monotonic() - started, 15, case)
                 self.assertTrue(wait_gone(pid_file), case)
 
+    def test_a_command_that_exits_before_reading_an_input_larger_than_a_pipe_still_says_its_exit_code_and_stderr(self):
+        # agy refusing its arguments at start (2026-12-14) never read a prompt larger than the pipe holds: writing it broke
+        # the pipe, and the BrokenPipeError lost the exit code and what agy had said on stderr.
+        lines = []
+        code = ("import sys; print('refusing', flush=True); "
+                "sys.stderr.write('error: invalid model selection\\n'); sys.exit(3)")
+        rc, stderr = stream_subprocess_lines([sys.executable, "-c", code], stdin_text="x" * (256 * 1024), timeout=30,
+                                             on_line=lines.append)
+        self.assertEqual((rc, stderr, lines), (3, "error: invalid model selection\n", ["refusing"]))
+
     def test_a_raising_line_handler_stops_the_command_group(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             marker, pid_file = Path(tmp) / "child-finished", Path(tmp) / "child-pid"

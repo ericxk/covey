@@ -965,8 +965,8 @@ class Region400AndAgyAndUnresumableTests(UnifiedCase):
         self.assertIn("公开回复已保存", turn.final_text)
 
     def test_agy_transient_model_map_retries_once_and_succeeds(self):
-        self.assertTrue(agy_errors.is_transient_model_map("unknown model key MODEL_PLACEHOLDER_M26"))
-        self.assertFalse(agy_errors.is_transient_model_map("--effort is not supported by this model"))
+        self.assertTrue(agy_errors.is_transient_model_map("unknown model key MODEL_PLACEHOLDER_M26", False))
+        self.assertFalse(agy_errors.is_transient_model_map("--effort is not supported by this model", True))
 
         # Spawn a tiny python fake agy CLI that fails with transient model-map error on 1st call, succeeds on 2nd.
         marker = self.ctx.state_dir / "agy-call-count.txt"

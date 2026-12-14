@@ -49,6 +49,7 @@ def run_stream(request, argv, stdin, env, switch=None):
     deadline = turn_deadline(ctx.timeout)
     rows = StreamRows(request, adapter, expected_session, control)
     rc, stderr = None, ""
+    raised = {}  # The exception that ended the turn, if one did, as the backend_failure event says it.
     status, code, text = "failed", "root_incomplete", ""
     switches = 0
     map_retries = 0
@@ -120,7 +121,7 @@ def run_stream(request, argv, stdin, env, switch=None):
             map_words = error_words(rows, stderr) or "\n".join(stderr_lines(stderr))
             if (status == "failed" and code in ("model_unavailable", "process_exit", "root_failed", "root_incomplete")
                     and map_retries < MAX_MAP_RETRIES and not cancel_event.is_set() and not control.closing
-                    and is_transient_model_map(map_words)):
+                    and is_transient_model_map(map_words, rows.sid is not None)):
                 map_retries += 1
                 if cancel_event.wait(MAP_RETRY_DELAY):
                     break
@@ -172,6 +173,14 @@ def run_stream(request, argv, stdin, env, switch=None):
             text = rows.reply()
             state.preserve(rows.sid, ("antigravity-stream", rows.sid, state.run_id), ("final:" + state.run_id,), text)
     except Exception as exc:  # A stop or the time limit (raised as before when there is no verified reply), the process failing.
+        if turn_outcome.stopped_by(exc) is None:
+            # The card says only the code it maps to (process_exit, protocol_error): the exception and what agy had said
+            # go to the task runner's log, its type and errno to the backend_failure event.
+            logging.getLogger(__name__).warning("agy turn ended by %s; its stderr: %s", type(exc).__name__,
+                                                " | ".join(stderr_lines(stderr)) or "(nothing)", exc_info=True)
+            raised = {"exception": type(exc).__name__}
+            if isinstance(exc, OSError) and type(exc.errno) is int:
+                raised["errno"] = exc.errno
         status, code = turn_outcome.ended(exc, state, status, rc=rc, label="agy", timeout=ctx.timeout)
     finally:
         with control.lock:
@@ -185,7 +194,8 @@ def run_stream(request, argv, stdin, env, switch=None):
             pass
     if status != "completed":
         try:
-            request.emit("backend_failure", turn_outcome.failure_data(status, code, rc=rc, stderr=stderr_lines(stderr)), None)
+            request.emit("backend_failure", turn_outcome.failure_data(status, code, rc=rc, stderr=stderr_lines(stderr),
+                                                                      **raised), None)
         except Exception:
             pass
     cleanup = turn_outcome.cleaned_up(process, rc, forced_cleanup)

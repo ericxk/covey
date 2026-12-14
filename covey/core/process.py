@@ -498,8 +498,16 @@ def stream_subprocess_lines(
             process_observer(proc)
         if stdin_text is not None:
             assert proc.stdin is not None
-            proc.stdin.write(stdin_text)
-            proc.stdin.close()
+            try:
+                proc.stdin.write(stdin_text)
+                proc.stdin.close()
+            except BrokenPipeError:
+                # It exited before reading all of its input, as a CLI refusing its arguments or its login at start
+                # does: why is in its exit code and stderr, read below (subprocess.communicate ignores this too). Only
+                # an input larger than the pipe holds (8 KB on a machine whose user is over its pipe quota) breaks it;
+                # a smaller one waits in the pipe unread.
+                with contextlib.suppress(OSError):
+                    proc.stdin.close()
         elif proc.stdin is not None:
             proc.stdin.close()  # A device's process: no input, said at once.
         assert proc.stdout is not None
