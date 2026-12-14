@@ -21,7 +21,9 @@ One rule for both places that offer them for cleaning: the 网页「常用路径
   background command or pending revisit of its topic (``prune_refusal``), no process in it (core/process.py
   ``paths_in_use_report`` read for it now, not once a batch; a process table that cannot be read keeps it, processes whose open
   files cannot be read are said in the receipt). What it has checked out (branch, commit) is noted beside its lock
-  (``note_checkout``; one that cannot be noted stays), so core/repomap.py makes it again on that branch. Only a worktree
+  (``note_checkout``; one that cannot be noted stays), so core/repomap.py makes it again on that branch; one a rebuild left
+  half done (core/repomap.py ``unfinished_rebuild``: that note still there, its commit not in it) is neither offered nor
+  removed, so a second cleaning does not write over the note. Only a worktree
   directory under the root, no link; ``git worktree remove`` without --force from its main repository (one with changes,
   untracked files or a lock stays), its branch untouched.
 """
@@ -41,7 +43,7 @@ from covey.core import bg, revisits, topic_repos
 from covey.core.file_lock import file_lock, runtime_locks_enabled
 from covey.core.jobs import running_job_records, topic_job_records
 from covey.core.process import paths_in_use_report
-from covey.core.repomap import worktree_lock, worktree_note
+from covey.core.repomap import unfinished_rebuild, worktree_lock, worktree_note
 from covey.core.state import epoch_seconds, read_object, write_json
 from covey.core.statuses import ENDED
 from covey.core.workspaces import worktree_root
@@ -153,8 +155,9 @@ def topic_ended(state_dir, topics, id8, now) -> Ended:
 
 
 class Scan:
-    """One scan of a worktree root in a thread of its own (``worktrees_page``): ``scan_worktrees`` and each one's branch
-    (``worktree_branch``), so a page given an older scan reads nothing on that disk. ``done`` once it read everything, ``error``
+    """One scan of a worktree root in a thread of its own (``worktrees_page``): ``scan_worktrees``, each one's branch
+    (``worktree_branch``) and whether a rebuild left it half done (``unfinished``: core/repomap.py ``unfinished_rebuild``, git
+    only for one with a note), so a page given an older scan reads nothing on that disk. ``done`` once it read everything, ``error``
     when a read failed; ``removals`` is the root's (``removals``) when it began. The scan running is SCANS', the last complete
     one LAST_SCAN's (one that began before a removal is not kept), both under SCANS_LOCK; SCANS_DONE counts those kept."""
 
@@ -169,6 +172,8 @@ class Scan:
             scan_worktrees(self.root, self.found)
             for each in self.found:
                 each["branch"] = worktree_branch(each["path"])
+                git_dir = topic_repos.worktree_repo(each["path"])
+                each["unfinished"] = bool(git_dir and unfinished_rebuild(each["path"], git_dir))
             self.done = True
         except OSError as exc:
             self.error = f"读不了 worktree 目录（{type(exc).__name__}）"
@@ -220,7 +225,7 @@ def worktrees_page(state_dir, now) -> dict:
     """``worktrees`` of the repos page: {total, prunable: [{repo, branch, tail, topic_number?, ended_at?}]}: the worktrees under
     core/workspaces.py ``worktree_root()`` (``Scan``: the one running, else a new one; WORKTREE_SECONDS at most, a scan that
     began before a removal read again within them), those whose topic ended over a day ago offered for cleaning
-    (``topic_ended``; one that cannot be told is not), PRUNE_MAX at most. Any other: the last complete scan with ``stale`` and
+    (``topic_ended``; one that cannot be told is not, nor one a rebuild left half done), PRUNE_MAX at most. Any other: the last complete scan with ``stale`` and
     ``scanned_at`` (and ``failed``, why, when a read failed or the thread did not start), or before any {total 0, prunable [],
     ``reading`` or ``failed``}. A worktree removed while the page was made is not on it: it is made again from the last
     complete scan, which no longer lists it, three times at most; past them nothing is offered ({total, prunable [],
@@ -253,7 +258,8 @@ def worktrees_page(state_dir, now) -> dict:
 
 
 def prunable_of(state_dir, found, now) -> list:
-    """Those of the worktrees ``found`` whose topic ended over a day ago (``topic_ended``), as ``worktrees_page`` lists them."""
+    """Those of the worktrees ``found`` whose topic ended over a day ago (``topic_ended``), as ``worktrees_page`` lists them;
+    not one a rebuild left half done (``Scan``'s ``unfinished``: cleaning it would be skipped)."""
     topics = []
     if found:
         try:
@@ -263,7 +269,7 @@ def prunable_of(state_dir, found, now) -> list:
     prunable = []
     for each in found:
         ended = topic_ended(state_dir, topics, each["topic8"], now)
-        if ended.why:
+        if ended.why or each["unfinished"]:
             continue
         number = each["number"] or ended.number
         prunable.append({"repo": each["repo"], "branch": each["branch"], "tail": each["rel"],
@@ -295,8 +301,10 @@ def prune_one(state_dir, root, text, now) -> Pruned:
     """``text``'s worktree removed when nothing is against it, read under its lock (core/repomap.py ``worktree_lock``, in its
     repository's git directory: the one ``worktree_for`` makes or takes it up under, for either layout; one held now is
     skipped, not waited for, a topic is using it): the path still that worktree (``worktree_target``), ``prune_refusal``, then
-    no process in it now (``paths_in_use_report`` of its directory; one that cannot be told keeps it), then what it has
-    checked out noted (``note_checkout``: one that cannot be noted stays)."""
+    no process in it now (``paths_in_use_report`` of its directory; one that cannot be told keeps it), then no note of an
+    earlier cleaning whose commit it lacks (core/repomap.py ``unfinished_rebuild``: a rebuild left half done keeps that note
+    and stays, saying the branch and commit noted), then what it has checked out noted (``note_checkout``: one that cannot be
+    noted stays)."""
     try:
         target = worktree_target(root, text)
     except ValueError as exc:
@@ -332,7 +340,7 @@ def prune_one(state_dir, root, text, now) -> Pruned:
         if why:
             return Pruned(text, SKIPPED, why)
         note = worktree_note(target, git_dir)
-        why = note_checkout(target, note, now)
+        why = unfinished_rebuild(target, git_dir) or note_checkout(target, note, now)
         if why:
             return Pruned(text, SKIPPED, why + "，没删")
         why = remove_worktree(target)

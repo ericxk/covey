@@ -1008,6 +1008,59 @@ class WebSettingsTest(SettingsCase):
         self.assertEqual((made["branch"], repomap._oid(tree), note.exists()), (default, head, False))
         self.assertEqual((tree / "draft.txt").read_text(), "没合进主干的改动\n")
 
+    def test_a_rebuild_left_half_done_is_not_cleaned_again_until_it_has_the_noted_commit(self):
+        """A rebuild whose branch moved off the noted commit as it was checked out, and whose checkout was written in then
+        (`` M report.md``: a tracked file, named whole), stays with the note of the first cleaning. It is not offered for
+        cleaning, and cleaning it anyway skips it, saying the branch and commit noted, the note as it was; nor is it handed
+        out. Switched back to that commit it is handed out, the note goes, and it may be cleaned again."""
+        state, main, rel, topic = self.ctx.state_dir, self.root / "mains" / "covey", "T19-abab1919/covey", "abab1919-19"
+        tree = self.known_worktree(rel, topic, 19)
+        branch, note = worktrees.worktree_branch(tree), repomap.worktree_note(tree, topic_repos.repo_of(str(main)))
+        (tree / "draft.txt").write_text("没合进主干的改动\n")
+        self.git("add", "draft.txt", cwd=tree)
+        self.git("commit", "-q", "-m", "独有文件", cwd=tree)
+        (main / "report.md").write_text("主干上的报告\n")
+        self.git("add", "report.md", cwd=main)
+        self.git("commit", "-q", "-m", "报告", cwd=main)
+        head = repomap._oid(tree)
+        self.assertEqual(self.op(what="worktrees_prune", paths=[rel])[0], "done")
+        real_git = repomap._git
+
+        def raced(args, cwd, *rest, **kw):
+            adding = args[2:4] == ["worktree", "add"]
+            if adding:  # Another command moves the branch just before the checkout, and edits a file after it.
+                self.git("branch", "-f", branch, "main", cwd=main)
+            result = real_git(args, cwd, *rest, **kw)
+            if adding:
+                (tree / "report.md").write_text("改了一半\n")
+            return result
+
+        with mock.patch.object(repomap, "_git", side_effect=raced):
+            with self.assertRaises(repomap.RepoError) as refused:
+                repomap.use({"state": state, "topic": topic}, "covey", write=True)
+        self.assertIn("目录里已经有 1 处新内容（report.md）", str(refused.exception))
+        self.assertEqual((tree.is_dir(), read_json(note)["head"]), (True, head))
+
+        page = worktrees.worktrees_page(state, time.time())
+        self.assertEqual((page["total"], [each["tail"] for each in page["prunable"]]), (1, []))
+        pruned = worktrees.prune_worktrees(state, [rel], time.time())[0]
+        self.assertEqual(pruned.outcome, worktrees.SKIPPED)
+        self.assertIn(f"上次按清理记录重建没走完，目录里没有清理时分支 {branch} 上的提交 {head[:12]}", pruned.why)
+        self.assertEqual((tree.is_dir(), (tree / "report.md").read_text(), read_json(note)["head"]), (True, "改了一半\n", head))
+        with self.assertRaises(repomap.RepoError) as refused:
+            repomap.use({"state": state, "topic": topic}, "covey", write=True)
+        self.assertIn(f"里没有清理时的提交 {head[:12]}（上次重建没走完", str(refused.exception))
+
+        self.git("checkout", "-q", "--", "report.md", cwd=tree)
+        self.git("reset", "-q", "--hard", head, cwd=tree)  # Its branch back on the commit noted.
+        made = repomap.use({"state": state, "topic": topic}, "covey", write=True)
+        self.assertEqual((made["created"], made["branch"], repomap._oid(tree), note.exists()), (False, branch, head, False))
+        self.assertEqual((tree / "draft.txt").read_text(), "没合进主干的改动\n")
+        page = worktrees.worktrees_page(state, time.time())
+        self.assertEqual([each["tail"] for each in page["prunable"]], [rel])
+        self.assertEqual(worktrees.prune_worktrees(state, [rel], time.time())[0].outcome, worktrees.REMOVED)
+        self.assertEqual((tree.exists(), read_json(note)["head"]), (False, head))
+
     def test_a_topics_worktree_is_never_handed_out_for_another_clone_of_the_same_name(self):
         """``covey repo use /另一份/covey --write`` of a clone sharing the name of the one the topic's worktree is of is
         refused, saying which, before any lock (they would be two locks, and a cleaning holding the other's could remove what

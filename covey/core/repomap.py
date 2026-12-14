@@ -452,7 +452,8 @@ def rules_head(directory, rules=("AGENTS.md",), limit=RULES_BYTES) -> tuple[str,
 
 def _git(args, cwd, timeout=GIT_SECONDS) -> tuple[int, str, str]:
     """(exit status, stdout, stderr) of one git command, never asking for a password; at ``timeout`` its whole process
-    group is stopped (a fetch's ssh holds the pipes after git itself is gone), and it answers 124."""
+    group is stopped (a fetch's ssh holds the pipes after git itself is gone), and it answers 124. Stdout loses only its
+    last line breaks: a ``status --porcelain`` line starts with a space (`` M report.md``), and its name is after it."""
     env = {"GIT_SSH_COMMAND": "ssh -o BatchMode=yes", **os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat"}  # A deployer's own ssh command wins.
     try:
         proc = subprocess.Popen(["git", *args], cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -466,7 +467,7 @@ def _git(args, cwd, timeout=GIT_SECONDS) -> tuple[int, str, str]:
         with contextlib.suppress(subprocess.TimeoutExpired, OSError, ValueError):
             proc.communicate(timeout=5)
         return 124, "", f"git {args[0] if args else ''} 超过 {timeout} 秒没有结束"
-    return proc.returncode, (out or "").strip(), (err or "").strip()
+    return proc.returncode, (out or "").rstrip("\n"), (err or "").strip()
 
 
 def _oid(cwd, ref="HEAD") -> str:
@@ -610,6 +611,28 @@ def worktree_note(tree, git_dir) -> Path:
     """Beside the lock of the worktree ``tree`` (``worktree_lock``), what app/worktrees.py ``prune_one`` noted it had checked
     out as it removed it, {branch ('' for none), head (the commit), at}: ``worktree_for`` makes it again on that branch."""
     return worktree_lock(tree, git_dir).with_suffix(".json")
+
+
+def unfinished_rebuild(tree, git_dir) -> str:
+    """Why the worktree ``tree`` is one a rebuild left half done, '' when it is not: the note of its cleaning is still there
+    (``worktree_note``) and what it has checked out lacks the commit noted (``_taken_back`` kept it so, or it was made by hand
+    on another branch), or that cannot be told. app/worktrees.py neither offers such a one for cleaning nor removes it, so a
+    second cleaning does not write over the note that makes it again on its branch; ``worktree_for`` does not hand it out
+    either (``_settled``)."""
+    note = worktree_note(tree, git_dir)
+    if not note.exists():
+        return ""
+    noted = cstate.read_object(note)
+    head, branch = str(noted.get("head") or ""), str(noted.get("branch") or "")
+    if not head:
+        return "清理记录读不出清理时的提交，确认不了它是不是上次重建剩下的，清理记录留着"
+    code, _, err = _git(["merge-base", "--is-ancestor", head, "HEAD"], tree)
+    if code == 0:
+        return ""
+    had = f"清理时分支 {branch} 上的提交 {head[:12]}" if branch else f"清理时的提交 {head[:12]}（当时没在分支上）"
+    if code == 1:
+        return f"上次按清理记录重建没走完，目录里没有{had}，清理记录留着"
+    return f"确认不了目录里有没有{had}（{(err.splitlines() or [f'git 退出码 {code}'])[0]}），清理记录留着"
 
 
 def worktree_for(repo: Repo, number, topic_id, *, root=None, known=None) -> dict:

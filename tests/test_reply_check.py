@@ -639,7 +639,7 @@ class FactPreservationTest(unittest.TestCase):
             with self.subTest(said=said):
                 found = check(draft, said)
                 self.assertTrue(found.ok, found.detail)
-        self.assertEqual(reply_check.links("[`a.py`](./a.py)"), (("a.py", "./a.py", False),))
+        self.assertEqual(reply_check.links("[`a.py`](./a.py)"), (("a.py", "a.py", "./a.py", False),))
 
     def test_a_links_words_are_compared_as_they_show(self):
         """A link's words are compared as they show: bold, italics or code marks put on or taken off, or a space beside a
@@ -663,7 +663,8 @@ class FactPreservationTest(unittest.TestCase):
         found = check("[`a.py`](./a.py) 与 [`b.py`](./b.py)", "[**a.py**](./a.py) 与 [打开 b.py](./b.py)")
         self.assertTrue(found.ok, found.detail)
         self.assertEqual(reply_check.links("[打开 `my_file.py`](./a) 与 [**`__init__.py`**](./b) 与 [_c_](./c)"),
-                         (("打开my_file.py", "./a", False), ("__init__.py", "./b", False), ("c", "./c", False)))
+                         (("打开my_file.py", "打开my_file.py", "./a", False), ("__init__.py", "__init__.py", "./b", False),
+                          ("c", "_c_", "./c", False)))
 
     def test_a_count_in_words_a_signed_time_a_percentage_and_a_bold_figure_keep_their_way_and_ranges_their_order(self):
         """新增三条 is up: it never vouches for 删除 3 条 or 删除三条 (no wayless 3 beside it). -1h2m3s keeps its minus in
@@ -752,10 +753,12 @@ class FactPreservationTest(unittest.TestCase):
                 self.assertTrue(found.ok, found.detail)
 
     def test_a_file_names_underscores_are_its_own_not_italics(self):
-        """A _ at the start of a file's name or two inside it (_config.yml, foo__bar.py) is no emphasis, so a link keeps its
-        name with or without code marks: two such links swapping their targets is a changed link either way round, keeping
-        them is not. A pair around words (_a.py_) is italics, and __init__.py as plain words shows init.py, still the same
-        link as [`__init__.py`]."""
+        """A _ at the start of a file's name or two inside it (_config.yml, foo__bar.py), or beside a letter of any script
+        (train_数据.csv, café__été.md), is no emphasis, so a link keeps its name with or without code marks or italics: two
+        such links swapping their targets is a changed link either way round, keeping them is not. A pair around words
+        (_a.py_) is italics, and __init__.py as plain words shows init.py, still the same link as [`__init__.py`] as it is
+        typed the same. A name only like the draft's (config.yml beside [`_config.yml`]) is another link: it may title the
+        draft's bare address, and two such links swapping their targets is still a changed link."""
         filler, tail = ("这里是补充细节说明，交代具体排查背景和验证结果。" * n for n in (6, 4))
         url = "https://example.org/"
 
@@ -763,16 +766,30 @@ class FactPreservationTest(unittest.TestCase):
             return reply_check.check_fact_preservation(f"结论：见下。\n{draft}\n\n{filler}", f"**结论：见下。**\n{said}\n\n{tail}")
 
         for one, two in (("_config.yml", "_data.yml"), ("_app.tsx", "_document.tsx"), ("foo__bar.py", "foo__baz.py"),
-                         ("__init__.py", "__main__.py")):
-            for draft_mark, said_mark in (("`", ""), ("", "`")):
+                         ("__init__.py", "__main__.py"), ("train_数据.csv", "train__数据.csv"), ("café_été.md", "café__été.md"),
+                         ("a_文件.py", "a文件.py_")):
+            for draft_mark, said_mark in (("`", ""), ("", "`"), ("", "_"), ("_", ""), ("**", "_")):
                 draft = f"[{draft_mark}{one}{draft_mark}]({url}{one}) 和 [{draft_mark}{two}{draft_mark}]({url}{two})"
                 with self.subTest(one=one, said_mark=said_mark):
                     found = check(draft, f"[{said_mark}{one}{said_mark}]({url}{two}) 和 [{said_mark}{two}{said_mark}]({url}{one})")
                     self.assertEqual((found.ok, found.reason), (False, "mutated_links"))
                     found = check(draft, f"[{said_mark}{one}{said_mark}]({url}{one}) 和 [{said_mark}{two}{said_mark}]({url}{two})")
                     self.assertTrue(found.ok, found.detail)
-        self.assertEqual([words for words, _, _ in reply_check.links("[_config.yml](/a) [foo__bar.py](/b) [_a.py_](/c) [a_b](/d)")],
-                         ["_config.yml", "foo__bar.py", "a.py", "a_b"])
+        for name, bare in (("_config.yml", "config.yml"), ("foo__bar.py", "foo_bar.py"), ("__init__.py", "init.py"),
+                           ("my_file.py", "myfile.py"), ("test.py~", "test.py")):
+            for mark in ("", "`", "**"):
+                with self.subTest(name=name, mark=mark):
+                    found = check(f"[`{name}`]({url}{name}) 和 {url}{bare}", f"[`{name}`]({url}{name}) 和 [{mark}{bare}{mark}]({url}{bare})")
+                    self.assertTrue(found.ok, found.detail)
+        for one, two in (("_config.yml", "config.yml"), ("__init__.py", "init.py"), ("train_数据.csv", "train数据.csv")):
+            for mark in ("", "`", "**"):
+                draft = f"[`{one}`]({url}1) 和 [{two}]({url}2)"
+                with self.subTest(one=one, two=two, mark=mark):
+                    found = check(draft, f"[{mark}{one}{mark}]({url}2) 和 [{mark}{two}{mark}]({url}1)")
+                    self.assertEqual((found.ok, found.reason), (False, "mutated_links"))
+        self.assertEqual([words for words, _, _, _ in reply_check.links(
+            "[_config.yml](/a) [foo__bar.py](/b) [_a.py_](/c) [a_b](/d) [_train_数据.csv_](/e) [a_文件.py](/f)")],
+            ["_config.yml", "foo__bar.py", "a.py", "a_b", "train_数据.csv", "a_文件.py"])
 
     def test_rejects_large_number_loss_and_missing_rich_blocks(self):
         orig = (
