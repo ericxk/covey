@@ -613,7 +613,7 @@ test('对话里提到（kind=turn）摘录统一经 snippetText 清洗并保持�
           seq: 5,
           role: 'agent',
           by: null,
-          snippet: '### 二、**熔断** 排查\n- 改动 `quickSwitch.ts` 见 [部署文档](https://example.com/docs/deploy) | 第1列 | 第2列 | [回滚](https://example.com/docs/rol',
+          snippet: '### 二、**熔断** 排查 - [ ] 改动 `quickSwitch.ts` 见 [部署文档](https://example.com/docs/deploy) | 第1列 | 第2列 | [回滚](https://example.com/docs/rol',
           at: 100,
         }],
       },
@@ -631,7 +631,7 @@ test('对话里提到（kind=turn）摘录统一经 snippetText 清洗并保持�
           seq: 2,
           role: 'agent',
           by: null,
-          snippet: '档](https://example.com/docs/deploy) 命中\n- **未闭合熔断 | 状态 | 值 |\n|---|---|\n| 阈值 | `30s` |',
+          snippet: '档](https://example.com/docs/deploy) 命中 * [x] **未闭合熔断 | 状态 | 值 | |---|---| | 阈值 | `30s` | ~~~py',
           at: 90,
         }],
       },
@@ -667,9 +667,9 @@ test('对话里提到（kind=turn）摘录统一经 snippetText 清洗并保持�
   assert.equal(
     turnItems[0].sub,
     '二、熔断 排查 改动 quickSwitch.ts 见 部署文档 第1列 第2列 回滚',
-    '近期对话摘录应去掉 ###、**、反引号、链接/尾截断半截链接、行首 - 与表格竖线',
+    '单行压平的近期对话摘录应去掉 ###、**、句中任务清单框、反引号、链接/尾截断半截链接与表格竖线',
   );
-  assert.equal(turnItems[1].sub, '档 命中 未闭合熔断 状态 值 阈值 30s', '开头半截链接、行首列表符、截断粗体、表格分隔线与反引号一并洗净');
+  assert.equal(turnItems[1].sub, '档 命中 未闭合熔断 状态 值 阈值 30s py', '开头半截链接、句中任务清单框、截断粗体、表格分隔线、反引号与三波浪围栏一并洗净');
 
   // 高亮匹配不受清洗影响
   const terms = searchTerms('熔断 quickSwitch.ts 回滚');

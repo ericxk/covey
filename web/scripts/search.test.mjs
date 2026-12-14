@@ -25,9 +25,24 @@ test('命中片段只留读者看到的字：链接和图片留方括号里的�
   assert.equal(snippetText('步骤 1) 先停服务'), '步骤 1) 先停服务', '不带 / 的不当网址');
   assert.equal(snippetText('数组 a[0] 和 b[1] 不是链接'), '数组 a[0] 和 b[1] 不是链接');
   assert.equal(
+    snippetText('### 二、排查结论 - **核心原因**：`quickSwitch.ts` 漏调 * [x] ~~旧方案~~ 已替换 - [ ] 待补单测'),
+    '二、排查结论 - 核心原因：quickSwitch.ts 漏调 旧方案 已替换 待补单测',
+    '生产单行压平后：句中任务清单框清理干净，句中单个 - 破折号保持原样',
+  );
+  assert.equal(
+    snippetText('…前文说到 熔断 - [ ] 待补熔断单测 - [x] 已开熔断器…'),
+    '…前文说到 熔断 待补熔断单测 已开熔断器…',
+    '更早对话单行片段里的连续句中任务清单框全部清掉',
+  );
+  assert.equal(
+    snippetText('~~~python 熔断 ~~~ 耗时 ~100ms'),
+    'python 熔断 耗时 ~100ms',
+    '三波浪代码块围栏不留单个 ~，单波浪近似值保留',
+  );
+  assert.equal(
     snippetText('### 二、排查结论\n- **核心原因**：`quickSwitch.ts` 漏调\n  * [x] ~~旧方案~~ 已替换\n- [ ] 待补单测'),
     '二、排查结论 核心原因：quickSwitch.ts 漏调 旧方案 已替换 待补单测',
-    '行首无序列表、任务清单、删除线、标题、反引号与多行空白一起洗净',
+    '直接传入多行原文时行首无序列表、任务清单、删除线、标题、反引号与多行空白也能洗净',
   );
   assert.equal(
     snippetText('…- **截断粗体 和 `code` 残留…'),
@@ -262,6 +277,50 @@ test('服务端搜索：轮次 data 不是对象（JSON 的 null、数组、数�
     assert.equal(groups.k1.count, 4, '四条非对象的照常搜到，merged 的照样排除');
     assert.ok(groups.k1.hits.every((h) => Number.isFinite(h.at) && h.at > NOW), '非对象的时刻退回写库时刻');
     assert.deepEqual(groups.k2.hits.map((h) => h.at), [NOW + 1], '对象 data 照旧取结束时刻');
+  } finally {
+    await pg.close();
+  }
+});
+
+test('服务端搜索 + snippetText 真实单行链路：多行任务清单与波浪围栏经服务端压平后仍清洗干净且不误伤句中破折号', async () => {
+  const { pg, ex, put } = await db();
+  try {
+    await put(`insert into topics(key, number, title, data, updated_at) values ($1, $2, $3, '{}', $4)`,
+      ['k_md_task', 2394, '摘录清洗实测', NOW]);
+    await put(`insert into topics(key, number, title, data, updated_at) values ($1, $2, $3, '{}', $4)`,
+      ['k_dash', 2395, '破折号保护', NOW - 10]);
+    const taskBody = [
+      '### 二、熔断核对清单',
+      '- **核心原因**：`quickSwitch.ts` 漏洗',
+      '- [ ] 待补熔断单测',
+      '* [x] ~~旧方案~~ 已开熔断器',
+      '~~~python',
+      'check_circuit()',
+      '~~~',
+    ].join('\n');
+    await put(`insert into turns(key, topic_key, seq, role, body, data) values ($1, $2, 1, 'agent', $3, $4)`,
+      ['t_md_1', 'k_md_task', taskBody, JSON.stringify({ ended_at: NOW })]);
+    await put(`insert into turns(key, topic_key, seq, role, body, data) values ($1, $2, 1, 'agent', $3, $4)`,
+      ['t_dash_1', 'k_dash', '方案 A - 方案 B 熔断阈值 ~100ms', JSON.stringify({ ended_at: NOW - 10 })]);
+
+    const res = await new SearchReads(ex).search('熔断');
+    const gTask = res.groups.find((g) => g.topic_key === 'k_md_task');
+    assert.ok(gTask && gTask.hits.length === 1);
+    const rawSnip = gTask.hits[0].snippet;
+    assert.ok(!rawSnip.includes('\n'), '服务端返回的 snippet 确实已压成单行');
+    const cleaned = snippetText(rawSnip);
+    assert.doesNotMatch(cleaned, /\[[ xX]\]|###|\*\*|`|~/u, `真实单行摘录清洗后不应残留任务框或 Markdown 符号: ${cleaned}`);
+    assert.match(cleaned, /待补熔断单测/u);
+    assert.match(cleaned, /已开熔断器/u);
+    assert.match(cleaned, /python check_circuit\(\)/u);
+    assert.deepEqual(
+      markParts(cleaned, searchTerms('熔断')).filter(([, hit]) => hit).map(([p]) => p),
+      ['熔断', '熔断', '熔断'],
+    );
+
+    const gDash = res.groups.find((g) => g.topic_key === 'k_dash');
+    assert.ok(gDash && gDash.hits.length === 1);
+    assert.equal(snippetText(gDash.hits[0].snippet), '方案 A - 方案 B 熔断阈值 ~100ms', '句中破折号与单波浪号保持原样');
   } finally {
     await pg.close();
   }

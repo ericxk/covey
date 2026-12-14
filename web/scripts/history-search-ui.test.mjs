@@ -818,7 +818,7 @@ test('回归：⌘K 合并更早对话与搜索页渲染均清洗 Markdown 摘�
           turn: 3,
           role: 'agent',
           where: '结果',
-          snippet: '…- **未闭合熔断 并执行 `回滚` 操作…',
+          snippet: '…- **未闭合熔断 - [ ] 待补单测 - [x] 并执行 `回滚` 操作…',
           at: 1_790_000_400,
           archived: true,
         }],
@@ -842,9 +842,9 @@ test('回归：⌘K 合并更早对话与搜索页渲染均清洗 Markdown 摘�
   assert.deepEqual(turnItems.map((i) => i.id), ['g:k_recent_md', 'g:k_old_md', 'g:k_old_list']);
   assert.equal(turnItems[0].sub, '二、熔断 复盘：quickSwitch.ts 列1 列2 回滚手册');
   assert.equal(turnItems[1].sub, '…档 熔断保护 retry 回滚手册…');
-  assert.equal(turnItems[2].sub, '…未闭合熔断 并执行 回滚 操作…');
+  assert.equal(turnItems[2].sub, '…未闭合熔断 待补单测 并执行 回滚 操作…');
   for (const it of turnItems) {
-    assert.doesNotMatch(it.sub, /###|\*\*|`|\||\]\(https?:\/\//u, `⌘K 摘录不得残留原始 Markdown 符号: ${it.sub}`);
+    assert.doesNotMatch(it.sub, /###|\*\*|`|\||\]\(https?:\/\/|\[[ xX]\]/u, `⌘K 摘录不得残留原始 Markdown 符号: ${it.sub}`);
   }
   assert.deepEqual(
     markParts(turnItems[0].sub, searchTerms('熔断')).filter(([, hit]) => hit).map(([p]) => p),
