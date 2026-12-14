@@ -210,7 +210,7 @@
     cursor: not-allowed;
   }
 
-  /* 右侧极简工作台：分层操作按钮组 + 自定义名字与隐私偏好（贴顶紧凑，滚屏轻跟手） */
+  /* 右侧极简工作台：当前看点提示 + 分层操作按钮组 + 自定义名字与隐私偏好（贴顶紧凑，滚屏轻跟手） */
   .cv .ur-desk {
     position: sticky;
     top: var(--sp-5);
@@ -218,6 +218,44 @@
     flex-direction: column;
     gap: var(--sp-4);
     min-width: 0;
+  }
+
+  .cv .ur-story-line {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-bottom: var(--sp-3);
+    border-bottom: 1px solid var(--ui-line);
+    min-width: 0;
+  }
+
+  .cv .ur-story-head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex-wrap: wrap;
+    font-size: var(--fs-badge);
+    color: var(--ui-ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cv .ur-story-tag {
+    font-weight: var(--fw-semibold);
+    color: var(--ui-ink-2);
+  }
+
+  .cv .ur-story-aux {
+    margin-left: auto;
+    color: var(--ui-ink-3);
+  }
+
+  .cv .ur-story-title {
+    margin: 0;
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-medium);
+    line-height: 1.45;
+    color: var(--ui-ink);
+    overflow-wrap: anywhere;
   }
 
   /* 主按钮组：主操作独占满宽，辅助操作两列等宽，窄列下文字不挤断 */
@@ -489,7 +527,27 @@
 
     .cv .ur-period-bar {
       width: 100%;
-      justify-content: space-between;
+      flex-direction: column;
+      align-items: stretch;
+      gap: var(--sp-2);
+    }
+
+    .cv .ur-period-seg {
+      display: flex;
+      width: 100%;
+      max-width: 100%;
+    }
+
+    .cv .ur-period-seg > button {
+      flex: 1 1 0;
+      min-width: 0;
+      min-height: var(--hit);
+      padding-left: var(--sp-2);
+      padding-right: var(--sp-2);
+    }
+
+    .cv .ur-day-mode {
+      align-self: flex-start;
     }
 
     .cv .ur-studio {

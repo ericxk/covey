@@ -116,23 +116,48 @@
       `<rect x="${px}" y="${py}" width="${pw}" height="${ph}" rx="8" fill="${c.plate}" stroke="${c.frame}" stroke-width="2.5"/>`,
     );
     if (!isDaily) {
-      const days = view.series.days || [];
-      const colW = pw / Math.max(1, days.length);
-      let bestDayIdx = 0;
-      days.forEach((d, i) => { if (Number(d.peak || 0) > Number((days[bestDayIdx] && days[bestDayIdx].peak) || -1)) bestDayIdx = i; });
-      days.forEach((d, idx) => {
+      const rawDays = view.series.days || [];
+      const isChunked = rawDays.length > 7;
+      let slots;
+      if (isChunked) {
+        // 30/90/全部周期把逐日峰值压成 7 段每段取最高并发，避免底部数字窗挤叠
+        const n = 7;
+        slots = [];
+        for (let i = 0; i < n; i += 1) {
+          const s0 = Math.floor((i * rawDays.length) / n);
+          const s1 = Math.floor(((i + 1) * rawDays.length) / n);
+          const seg = rawDays.slice(s0, Math.max(s0 + 1, s1));
+          let segPeak = 0;
+          seg.forEach(d => { const p = Number(d.peak || 0); if (p > segPeak) segPeak = p; });
+          const first = seg[0] || {};
+          slots.push({
+            label: k.shortDate(first.date || ''),
+            peak: segPeak,
+            isPartial: Boolean(view.partial && i === n - 1),
+          });
+        }
+      } else {
+        slots = rawDays.map((d, i) => ({
+          label: d.weekday,
+          peak: Number(d.peak || 0),
+          isPartial: Boolean(view.partial && i === rawDays.length - 1),
+        }));
+      }
+      const colW = pw / Math.max(1, slots.length);
+      let bestIdx = 0;
+      slots.forEach((d, i) => { if (d.peak > (slots[bestIdx] ? slots[bestIdx].peak : -1)) bestIdx = i; });
+      slots.forEach((d, idx) => {
         const bx = px + idx * colW;
-        const hi = idx === bestDayIdx && Number(d.peak || 0) > 0;
-        const isLastPartial = Boolean(view.partial && idx === days.length - 1);
+        const hi = idx === bestIdx && d.peak > 0;
         if (hi) {
           out.push(`<rect x="${(bx + 2).toFixed(1)}" y="${py + 2}" width="${(colW - 4).toFixed(1)}" height="${ph - 4}" rx="4" fill="${c.plateHi}"/>`);
         } else if (idx > 0) {
           out.push(`<line x1="${bx.toFixed(1)}" y1="${py + 12}" x2="${bx.toFixed(1)}" y2="${py + ph - 12}" stroke="${c.frame}" stroke-opacity="0.24" stroke-width="1.2"/>`);
         }
-        const wk = isLastPartial ? `${d.weekday}*` : d.weekday;
+        const wk = d.isPartial ? `${d.label}*` : d.label;
         out.push(
-          k.text(wk, (bx + colW / 2).toFixed(1), py + 32, {size: 16, weight: 700, fill: hi ? c.plateHiInk : c.plateInk, opacity: hi ? 0.9 : 0.72, anchor: 'middle'}),
-          k.text(String(Number(d.peak || 0)), (bx + colW / 2).toFixed(1), py + 76, {size: 32, weight: 900, fill: hi ? c.plateHiInk : c.plateInk, anchor: 'middle', num: true}),
+          k.text(wk, (bx + colW / 2).toFixed(1), py + 32, {size: isChunked ? 13 : 16, weight: 700, fill: hi ? c.plateHiInk : c.plateInk, opacity: hi ? 0.9 : 0.72, anchor: 'middle'}),
+          k.text(String(d.peak), (bx + colW / 2).toFixed(1), py + 76, {size: 32, weight: 900, fill: hi ? c.plateHiInk : c.plateInk, anchor: 'middle', num: true}),
         );
       });
     } else {
@@ -155,9 +180,10 @@
     }
 
     // 底部刻字说明
+    const footKind = (view.series.days || []).length > 7 ? '分段峰值' : '每日峰值';
     const footRange = isDaily
       ? `单日峰值记录  /  ${String(view.until || '').replace(/-/g, '.')}`
-      : `每日峰值  /  ${k.shortDate(view.since)} – ${k.shortDate(view.until)}`;
+      : `${footKind}  /  ${k.shortDate(view.since)} – ${k.shortDate(view.until)}`;
     const avgExtra = !isDaily && parallelAvg > 0 ? ` · 平均 ${k.one(parallelAvg)} 路` : '';
     const footTxt = cutTxt ? `${footRange}  * ${cutTxt}` : `${footRange}${avgExtra}`;
     out.push(

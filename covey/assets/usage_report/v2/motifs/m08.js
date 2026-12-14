@@ -136,7 +136,7 @@
       `<line x1="-33" y1="11" x2="33" y2="11" stroke="${c.accent}" stroke-width="1"/>`,
       k.text(topRec ? (recs.length > 1 ? `${recs.length} 项新高` : `${topRec.meta.short}新高`) : 'COVEY 邮戳', 0, -18, {size: 10.5, weight: 800, fill: c.accent, anchor: 'middle'}),
       k.text(pmDate, 0, 5, {size: 13, weight: 800, fill: c.accent, anchor: 'middle', mono: true}),
-      k.text(isDaily ? '24 H 实测' : `${pkItem.label}最忙`, 0, 25, {size: 10.5, weight: 700, fill: c.accent, anchor: 'middle'}),
+      k.text(isDaily ? '24 H 实测' : k.spaced(`${pkItem.label} 最忙`), 0, 25, {size: 10.5, weight: 700, fill: c.accent, anchor: 'middle'}),
       `</g>`,
     );
 

@@ -136,12 +136,19 @@
           isFuture: Boolean(view.partial && hr >= Math.ceil(cut) && cut < 24),
           isPartial: false,
         }))
-      : (view.series.days || []).map((d, idx, arr) => ({
-          lbl: d.weekday,
-          val: Number(d.hours || 0),
-          isFuture: false,
-          isPartial: Boolean(view.partial && idx === arr.length - 1),
-        }));
+      : ((view.series.days || []).length > 7
+        ? k.buckets(view, 7).map(b => ({
+            lbl: b.label,
+            val: Number(b.value || 0),
+            isFuture: false,
+            isPartial: Boolean(b.isPartial),
+          }))
+        : (view.series.days || []).map((d, idx, arr) => ({
+            lbl: d.weekday,
+            val: Number(d.hours || 0),
+            isFuture: false,
+            isPartial: Boolean(view.partial && idx === arr.length - 1),
+          })));
     const validMax = Math.max(...bars.filter(b => !b.isFuture).map(b => b.val), 0);
     const yCap = k.niceCeil(validMax, isDaily ? 2 : 10);
     const pkBar = bars.reduce((best, cur, i) => (!cur.isFuture && cur.val > (bars[best] && !bars[best].isFuture ? bars[best].val : -1) ? i : best), 0);
@@ -220,7 +227,7 @@
     const chartY = sy + 306, baseY = sy + 468, chartH = 112;
     const plotL = lx + 42, plotR = rx, plotW = plotR - plotL;
     out.push(
-      k.text(isDaily ? '逐小时离散分布（小时）' : `近 ${m.days} 天逐日分布（小时）`, lx, chartY + 14, {size: 13, weight: 700, fill: c.scrDim, width: 255}),
+      k.text(isDaily ? '逐小时离散分布（小时）' : ((view.series.days || []).length > 7 ? '分段累计工时（小时）' : `近 ${m.days} 天逐日分布（小时）`), lx, chartY + 14, {size: 13, weight: 700, fill: c.scrDim, width: 255}),
       k.text(`上限 ${k.one(yCap)} 小时`, rx, chartY + 14, {size: 12.5, weight: 700, fill: c.scrDim, anchor: 'end', mono: true}),
       `<line x1="${plotL}" y1="${baseY}" x2="${plotR}" y2="${baseY}" stroke="${c.band_ink}" stroke-opacity="0.55" stroke-width="1.2"/>`,
       `<line x1="${plotL}" y1="${baseY - chartH / 2}" x2="${plotR}" y2="${baseY - chartH / 2}" stroke="${c.scrRule}" stroke-dasharray="3 3"/>`,

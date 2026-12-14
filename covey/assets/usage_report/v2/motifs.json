@@ -1,5 +1,5 @@
 {
- "version": 1,
+ "version": 2,
  "series": [
   {
    "id": "print",
@@ -26,9 +26,14 @@
    "summary": "满版朱红、钴蓝、芥末黄撞色，巨型无衬线数字，24 小时方块节奏条",
    "weights": {
     "daily": 1.4,
-    "weekly_7d": 1.0
+    "weekly_7d": 1.0,
+    "rolling_30d": 1.4,
+    "rolling_90d": 1.5,
+    "all": 1.6
    },
-   "variants": 3
+   "variants": 3,
+   "stories": ["records", "near_records", "wow", "milestone", "career", "hours"],
+   "hero_families": ["hours"]
   },
   {
    "id": "m02",
@@ -37,9 +42,15 @@
    "summary": "细齿热敏小票，付出与换来点线对账、杠杆合计、票尾实测小柱与脱敏条码",
    "weights": {
     "daily": 1.5,
-    "weekly_7d": 1.5
+    "weekly_7d": 1.5,
+    "rolling_30d": 1.4,
+    "rolling_90d": 1.2,
+    "all": 0.6
    },
-   "variants": 2
+   "variants": 2,
+   "requires": ["leverage"],
+   "stories": ["leverage"],
+   "hero_families": ["leverage"]
   },
   {
    "id": "m03",
@@ -48,9 +59,15 @@
    "summary": "硬卡双联航空登机牌，不停机航程起止、半圆撕口与副联完工存根",
    "weights": {
     "daily": 1.45,
-    "weekly_7d": 1.45
+    "weekly_7d": 1.45,
+    "rolling_30d": 1.2,
+    "rolling_90d": 1.0,
+    "all": 1.5
    },
-   "variants": 2
+   "variants": 2,
+   "requires": ["nonstop"],
+   "stories": ["nonstop"],
+   "hero_families": ["continuous"]
   },
   {
    "id": "m04",
@@ -59,9 +76,14 @@
    "summary": "1:1 方形生成式专辑封面（0–24 点 8 段或逐日黑胶色弧）加曲目表",
    "weights": {
     "daily": 1.0,
-    "weekly_7d": 1.4
+    "weekly_7d": 1.4,
+    "rolling_30d": 1.2,
+    "rolling_90d": 1.3,
+    "all": 1.5
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["records", "hours"],
+   "hero_families": ["hours"]
   },
   {
    "id": "m05",
@@ -70,9 +92,14 @@
    "summary": "孔版棉纸双色套印网点，逐柱标数粗柱",
    "weights": {
     "daily": 1.0,
-    "weekly_7d": 1.4
+    "weekly_7d": 1.4,
+    "rolling_30d": 1.4,
+    "rolling_90d": 1.3,
+    "all": 1.2
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["wow", "rhythm", "hours"],
+   "hero_families": ["hours"]
   },
   {
    "id": "m06",
@@ -81,9 +108,14 @@
    "summary": "深石墨底，24 小时辐射时钟环（夜班暖橙、日间薄荷青）",
    "weights": {
     "daily": 1.4,
-    "weekly_7d": 1.0
+    "weekly_7d": 1.0,
+    "rolling_30d": 0.5,
+    "rolling_90d": 0.4,
+    "all": 0.4
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["rhythm", "hours"],
+   "hero_families": ["hours"]
   },
   {
    "id": "m07",
@@ -92,9 +124,14 @@
    "summary": "暖亚麻纸面，宋体头版，山脊波浪画框",
    "weights": {
     "daily": 1.0,
-    "weekly_7d": 1.4
+    "weekly_7d": 1.4,
+    "rolling_30d": 1.5,
+    "rolling_90d": 1.6,
+    "all": 1.7
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["delegation", "career", "milestone", "hours"],
+   "hero_families": ["hours"]
   },
   {
    "id": "m08",
@@ -103,9 +140,14 @@
    "summary": "四周齿孔邮票，倾斜圆形邮政日戳，圆角几何柱",
    "weights": {
     "daily": 1.0,
-    "weekly_7d": 1.0
+    "weekly_7d": 1.0,
+    "rolling_30d": 1.2,
+    "rolling_90d": 1.3,
+    "all": 1.5
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["streak", "milestone", "career"],
+   "hero_families": ["hours"]
   },
   {
    "id": "m09",
@@ -114,9 +156,14 @@
    "summary": "暖杏卡纸，酒红双框，胶片齿孔 24 小时曝光条，撕副券",
    "weights": {
     "daily": 1.4,
-    "weekly_7d": 1.0
+    "weekly_7d": 1.0,
+    "rolling_30d": 0.6,
+    "rolling_90d": 0.5,
+    "all": 0.6
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["records", "hours"],
+   "hero_families": ["hours"]
   },
   {
    "id": "m10",
@@ -125,9 +172,14 @@
    "summary": "薄荷绿底，检票圆缺口，折线里程图",
    "weights": {
     "daily": 1.0,
-    "weekly_7d": 1.4
+    "weekly_7d": 1.4,
+    "rolling_30d": 1.3,
+    "rolling_90d": 1.4,
+    "all": 1.6
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["wow", "streak", "career"],
+   "hero_families": ["hours"]
   },
   {
    "id": "m11",
@@ -136,9 +188,14 @@
    "summary": "盒式磁带，左右卷盘半径按夜班、日班工时变化",
    "weights": {
     "daily": 1.0,
-    "weekly_7d": 1.0
+    "weekly_7d": 1.0,
+    "rolling_30d": 0.9,
+    "rolling_90d": 0.8,
+    "all": 0.9
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["rhythm", "hours"],
+   "hero_families": ["hours"]
   },
   {
    "id": "m12",
@@ -147,9 +204,14 @@
    "summary": "白边拍立得，24 小时昼夜天空色带与出活白柱",
    "weights": {
     "daily": 1.4,
-    "weekly_7d": 1.0
+    "weekly_7d": 1.0,
+    "rolling_30d": 0.5,
+    "rolling_90d": 0.4,
+    "all": 0.4
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["records", "hours"],
+   "hero_families": ["hours"]
   },
   {
    "id": "m13",
@@ -158,9 +220,14 @@
    "summary": "牛皮米黄借阅卡，装订圆孔，全覆盖明细表与绿色圆印",
    "weights": {
     "daily": 1.0,
-    "weekly_7d": 1.4
+    "weekly_7d": 1.4,
+    "rolling_30d": 1.5,
+    "rolling_90d": 1.5,
+    "all": 1.6
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["streak", "career", "record_wall", "hours"],
+   "hero_families": ["hours"]
   },
   {
    "id": "m14",
@@ -169,9 +236,14 @@
    "summary": "咖啡豆包装标贴，真实百分比量尺",
    "weights": {
     "daily": 1.0,
-    "weekly_7d": 1.0
+    "weekly_7d": 1.0,
+    "rolling_30d": 1.1,
+    "rolling_90d": 1.1,
+    "all": 1.1
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["models", "model_shifts"],
+   "hero_families": ["hours"]
   },
   {
    "id": "m15",
@@ -180,9 +252,14 @@
    "summary": "深墨绿金属外壳与四角斜槽螺钉，动态量程机械指针表盘与每日并发刻字底牌",
    "weights": {
     "daily": 1.3,
-    "weekly_7d": 1.7
+    "weekly_7d": 1.7,
+    "rolling_30d": 1.0,
+    "rolling_90d": 0.7,
+    "all": 0.8
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["peak"],
+   "hero_families": ["parallel"]
   },
   {
    "id": "m16",
@@ -191,9 +268,15 @@
    "summary": "双孔工程验收单，实测命令、改文件、帮手与完工核验明细及红章",
    "weights": {
     "daily": 1.45,
-    "weekly_7d": 1.45
+    "weekly_7d": 1.45,
+    "rolling_30d": 1.3,
+    "rolling_90d": 0.8,
+    "all": 0.6
    },
-   "variants": 2
+   "variants": 2,
+   "requires": ["hands"],
+   "stories": ["hands", "fiercest"],
+   "hero_families": ["hands"]
   },
   {
    "id": "m17",
@@ -202,9 +285,14 @@
    "summary": "红底白字金属计数牌、安全警戒带、机械翻牌数字窗与全天 8 段巡检灯",
    "weights": {
     "daily": 1.3,
-    "weekly_7d": 1.7
+    "weekly_7d": 1.7,
+    "rolling_30d": 1.8,
+    "rolling_90d": 1.6,
+    "all": 1.8
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["pass_streak"],
+   "hero_families": ["pass"]
   },
   {
    "id": "m18",
@@ -213,20 +301,30 @@
    "summary": "瓦楞纸箱与封箱带，微倾黑黄面单、每日完成轮次分拣栏、双圈红章与存根条码",
    "weights": {
     "daily": 1.3,
-    "weekly_7d": 1.7
+    "weekly_7d": 1.7,
+    "rolling_30d": 1.1,
+    "rolling_90d": 0.7,
+    "all": 0.7
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["agree", "reply"],
+   "hero_families": ["ask"]
   },
   {
    "id": "m19",
    "series": "art",
    "name": "折叠早报头版",
-   "summary": "中缝折痕新闻纸，睡后交付宋体头条与 24 小时作息气象台气温曲线",
+   "summary": "中缝折痕新闻纸，离席时段交付宋体头条与 24 小时作息气象台气温曲线",
    "weights": {
     "daily": 1.75,
-    "weekly_7d": 1.2
+    "weekly_7d": 1.2,
+    "rolling_30d": 0.7,
+    "rolling_90d": 0.3,
+    "all": 0.3
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["sleep"],
+   "hero_families": ["night"]
   },
   {
    "id": "m20",
@@ -235,9 +333,14 @@
    "summary": "参差书口与靛青书脊，章节排布逐日/八段工时，柿红横腰封转过书脊写本期发现",
    "weights": {
     "daily": 1.0,
-    "weekly_7d": 1.0
+    "weekly_7d": 1.0,
+    "rolling_30d": 1.5,
+    "rolling_90d": 1.6,
+    "all": 1.7
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["records", "milestone", "career", "record_wall"],
+   "hero_families": ["hours"]
   },
   {
    "id": "m21",
@@ -246,9 +349,14 @@
    "summary": "折叠工程晒图，真实量程尺寸线，黄色工程引线标峰与右下标准角签",
    "weights": {
     "daily": 1.0,
-    "weekly_7d": 1.4
+    "weekly_7d": 1.4,
+    "rolling_30d": 1.5,
+    "rolling_90d": 1.6,
+    "all": 1.5
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["records", "milestone", "record_wall", "hours"],
+   "hero_families": ["hours"]
   },
   {
    "id": "m22",
@@ -257,9 +365,14 @@
    "summary": "装订点阵手账页，窄日期签、撕角主便笺与搭接亮色证据短笺手画红圈标记",
    "weights": {
     "daily": 1.0,
-    "weekly_7d": 1.0
+    "weekly_7d": 1.0,
+    "rolling_30d": 1.4,
+    "rolling_90d": 1.4,
+    "all": 1.5
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["records", "near_records", "wow"],
+   "hero_families": ["hours"]
   },
   {
    "id": "m23",
@@ -268,9 +381,15 @@
    "summary": "双侧链孔针式绿条纸，Token 用电量、缓存谷电占比与双模型用电结构明细",
    "weights": {
     "daily": 1.75,
-    "weekly_7d": 1.2
+    "weekly_7d": 1.2,
+    "rolling_30d": 1.9,
+    "rolling_90d": 2.0,
+    "all": 1.8
    },
-   "variants": 2
+   "variants": 2,
+   "requires": ["tokens"],
+   "stories": ["tokens", "models", "model_shifts"],
+   "hero_families": ["scale", "model"]
   },
   {
    "id": "m24",
@@ -279,9 +398,14 @@
    "summary": "摊开双页护照与装订中缝，按主战场或活跃日期加盖出入境印章",
    "weights": {
     "daily": 1.3,
-    "weekly_7d": 1.65
+    "weekly_7d": 1.65,
+    "rolling_30d": 2.0,
+    "rolling_90d": 2.1,
+    "all": 2.2
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["battlefield"],
+   "hero_families": ["field"]
   },
   {
    "id": "m25",
@@ -290,9 +414,14 @@
    "summary": "折叠登山测绘图，等高线纸面底图、前两完整峰旗与时间顺序共尺度海拔剖面",
    "weights": {
     "daily": 1.0,
-    "weekly_7d": 1.4
+    "weekly_7d": 1.4,
+    "rolling_30d": 1.5,
+    "rolling_90d": 1.5,
+    "all": 1.5
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["rhythm", "record_wall", "hours"],
+   "hero_families": ["hours"]
   },
   {
    "id": "m26",
@@ -301,9 +430,14 @@
    "summary": "35mm 电影胶片齿孔印样，全格共尺度逐时柱、未到斜纹与橙红油笔选片圈",
    "weights": {
     "daily": 1.3,
-    "weekly_7d": 1.8
+    "weekly_7d": 1.8,
+    "rolling_30d": 0.4,
+    "rolling_90d": 0.2,
+    "all": 0.2
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["rhythm"],
+   "hero_families": ["hours"]
   },
   {
    "id": "m27",
@@ -312,9 +446,14 @@
    "summary": "金属机壳与遮光罩示波屏，屏外刻单格小时档位，实测折线与峰值游标配双旋钮",
    "weights": {
     "daily": 1.4,
-    "weekly_7d": 1.0
+    "weekly_7d": 1.0,
+    "rolling_30d": 1.2,
+    "rolling_90d": 1.1,
+    "all": 1.1
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["wow", "model_shifts", "hours"],
+   "hero_families": ["hours"]
   },
   {
    "id": "m28",
@@ -323,9 +462,14 @@
    "summary": "暖灰掌机全进屏结算，按真实格值画点阵柱，机壳只留 3D 方向键、A/B 键与扬声器",
    "weights": {
     "daily": 1.0,
-    "weekly_7d": 1.0
+    "weekly_7d": 1.0,
+    "rolling_30d": 1.1,
+    "rolling_90d": 1.1,
+    "all": 1.2
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["milestone", "career", "hours"],
+   "hero_families": ["hours"]
   },
   {
    "id": "m29",
@@ -334,9 +478,14 @@
    "summary": "米色机身与单色荧光终端屏，标清双峰实测对照表与不补全未来的离散柱图",
    "weights": {
     "daily": 1.4,
-    "weekly_7d": 1.0
+    "weekly_7d": 1.0,
+    "rolling_30d": 1.0,
+    "rolling_90d": 0.9,
+    "all": 0.9
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["records", "peak", "hours"],
+   "hero_families": ["hours"]
   },
   {
    "id": "m30",
@@ -345,9 +494,14 @@
    "summary": "车站黑底机械翻牌时刻表，带横缝轴钉按时序对齐工时，醒目浅色行标高峰",
    "weights": {
     "daily": 1.0,
-    "weekly_7d": 1.4
+    "weekly_7d": 1.4,
+    "rolling_30d": 1.5,
+    "rolling_90d": 1.5,
+    "all": 1.5
    },
-   "variants": 3
+   "variants": 3,
+   "stories": ["delegation", "model_shifts", "hours"],
+   "hero_families": ["hours"]
   },
   {
    "id": "m31",
@@ -356,9 +510,14 @@
    "summary": "斜切角透底考勤纸卡，周版 7×24 分档透底打孔、日版 24 列刻度透底柱，未来划线区分",
    "weights": {
     "daily": 1.0,
-    "weekly_7d": 1.4
+    "weekly_7d": 1.4,
+    "rolling_30d": 0.8,
+    "rolling_90d": 0.3,
+    "all": 0.3
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["streak", "hours"],
+   "hero_families": ["hours"]
   },
   {
    "id": "m32",
@@ -367,9 +526,82 @@
    "summary": "多层纸口与单行双装订孔，周报翻到最忙日配小时，虚线撕口与半撕卷角",
    "weights": {
     "daily": 1.4,
-    "weekly_7d": 1.0
+    "weekly_7d": 1.0,
+    "rolling_30d": 1.2,
+    "rolling_90d": 1.2,
+    "all": 1.2
    },
-   "variants": 2
+   "variants": 2,
+   "stories": ["rhythm", "record_wall"],
+   "hero_families": ["hours"]
+  },
+  {
+   "id": "m33",
+   "series": "objects",
+   "name": "话题单行本",
+   "summary": "琥珀与赤陶纸面上的倾斜精装单行本，书页厚度随轮次增厚、配丝带书签，绝不印话题标题",
+   "weights": {
+    "daily": 0.1,
+    "weekly_7d": 2.2,
+    "rolling_30d": 2.6,
+    "rolling_90d": 2.8,
+    "all": 2.4
+   },
+   "variants": 2,
+   "requires": ["book"],
+   "stories": ["book"],
+   "hero_families": ["book"]
+  },
+  {
+   "id": "m34",
+   "series": "data",
+   "name": "周六的红圈",
+   "summary": "按星期对齐的面积比例圆点日历，双色区分跨月，用带星芒的朱红圈标出本期最忙的一天",
+   "weights": {
+    "daily": 0.1,
+    "weekly_7d": 2.2,
+    "rolling_30d": 2.6,
+    "rolling_90d": 2.8,
+    "all": 2.6
+   },
+   "variants": 2,
+   "requires": ["multi_day"],
+   "stories": ["rhythm", "streak", "records", "record_wall"],
+   "hero_families": ["hours"]
+  },
+  {
+   "id": "m35",
+   "series": "art",
+   "name": "杆秤",
+   "summary": "传统提纽杆秤，短臂满载工时秤盘对长臂小铜秤砣，直白称出每说一句话换来的推进分钟",
+   "weights": {
+    "daily": 2.2,
+    "weekly_7d": 2.0,
+    "rolling_30d": 2.0,
+    "rolling_90d": 1.8,
+    "all": 0.5
+   },
+   "variants": 2,
+   "requires": ["leverage"],
+   "stories": ["leverage", "delegation"],
+   "hero_families": ["leverage"]
+  },
+  {
+   "id": "m36",
+   "series": "print",
+   "name": "夜班交接本",
+   "summary": "缝装横格值班账本，记下最后一句到下一句之间的 AI 推进量、逐时/多晚交接索引与红章签收",
+   "weights": {
+    "daily": 2.2,
+    "weekly_7d": 2.0,
+    "rolling_30d": 1.5,
+    "rolling_90d": 0.2,
+    "all": 0.2
+   },
+   "variants": 2,
+   "requires": ["sleep"],
+   "stories": ["sleep"],
+   "hero_families": ["night"]
   }
  ]
 }

@@ -43,17 +43,27 @@ import {
   MAX_CUSTOM_NAME_LEN,
   RECENT_MOTIF_LIMIT,
   activeViewKey,
+  availableV2Periods,
   buildEffectiveV2View,
+  coverageAuxNote,
+  eligibleMotifsForView,
   eligiblePosterLines,
   extractV2Views,
   factsWordsV2,
+  flaggedCopyV2,
   fnv1a32,
+  formatPeriodMetaLine,
+  isMotifEligible,
+  leadStoriesOf,
   loadCustomOwnerName,
   mulberry32,
   pickInitialV2Selection,
+  posterTemplateFamilies,
   rerollCardLocally,
+  resolveInitialV2Card,
   saveCustomOwnerName,
   sealGridForName,
+  storyAuxNote,
   v2ReportFilename,
   v2Seed,
 } from '../client/src/cv/usageReportV2.ts';
@@ -542,10 +552,10 @@ test('画布尺寸校验拒绝 300×150 默认空白图，剪贴板复制同步�
   }
 });
 
-test('v2.1 共享母题镜像与 32 套渲染：与核心资产逐字节一致、FNV-1a32/mulberry32 逐位对齐、避重与配文轮换有效', () => {
+test('v2 共享母题镜像与 36 套渲染：与核心资产逐字节一致、FNV-1a32/mulberry32 逐位对齐、避重与配文轮换有效', () => {
   const v2Src = path.join(ASSET_SRC, 'v2');
   const v2Web = path.join(ASSET_WEB, 'v2');
-  const expectedMotifs = Array.from({ length: 32 }, (_, i) => `m${String(i + 1).padStart(2, '0')}`);
+  const expectedMotifs = Array.from({ length: 36 }, (_, i) => `m${String(i + 1).padStart(2, '0')}`);
 
   if (fs.existsSync(v2Src)) {
     for (const file of ['motifs.json', 'copy_bank.json', 'registry.js']) {
@@ -565,9 +575,9 @@ test('v2.1 共享母题镜像与 32 套渲染：与核心资产逐字节一致�
 
   const catalog = JSON.parse(fs.readFileSync(path.join(v2Web, 'motifs.json'), 'utf8'));
   const bank = JSON.parse(fs.readFileSync(path.join(v2Web, 'copy_bank.json'), 'utf8'));
-  assert.equal(catalog.motifs.length, 32);
-  assert.equal(bank.poster_templates.length, 64);
-  assert.equal(bank.share_captions.length, 64);
+  assert.equal(catalog.motifs.length, 36);
+  assert.equal(bank.poster_templates.length, 96);
+  assert.equal(bank.share_captions.length, 60);
   assert.deepEqual(registeredV2Motifs(), expectedMotifs);
 
   // 与 Python core/report_motifs.py 对拍 FNV-1a32、v2Seed 与 mulberry32
@@ -1004,7 +1014,13 @@ test('v2.1 源码与样式守卫：移除发群配文、接入自定义名字与
   assert.match(page, /<UsageReportStudio\s*\/>/u, 'UsagePage 须直接接入 UsageReportStudio');
   assert.match(studio, /昨日收版/u, '日报须支持昨日收版');
   assert.match(studio, /今日实时/u, '日报须支持今日实时轻切');
-  assert.match(studio, /近 7 天周报/u, '须保留近 7 天周报周期');
+  for (const label of ["'日报'", "'7 天'", "'30 天'", "'90 天'", "'全部'"]) {
+    assert.ok(studio.includes(label), `5 档周期胶囊缺少 ${label}`);
+  }
+  assert.match(studio, /formatPeriodMetaLine\(/u, '顶栏须通过 formatPeriodMetaLine 展示 90 天有记录天数');
+  assert.match(studio, /data-testid="ur-prev-card"/u, '操作区须提供上一张回退按钮');
+  assert.match(studio, /上一张/u, '操作区须保留上一张文案');
+  assert.match(studio, /data-testid="ur-reroll-card"/u, '换一张按钮须有稳定 testid');
   assert.doesNotMatch(studio, /发群配文|换一句|复制配文|ur-caption-box|captionPickId|eligibleShareCaptions|nextShareCaption/u, '右侧发群配文块与相关逻辑须彻底移除');
   assert.doesNotMatch(css, /\.ur-caption-|\.ur-quip-chip/u, 'usageReport.css 不得残留发群配文样式');
   assert.match(studio, /换一张/u, '须保留换一张即时重抽');
@@ -1236,4 +1252,349 @@ test('战报预览区放大、高分屏 SVG 2 倍升格与右侧分层布局守�
 
   const phoneStageCol = rulesByLayer.phone.get('.cv .ur-stage-col') || {};
   assert.equal(phoneStageCol['max-width'], 'none', '手机端海报区须满宽展示，不再限死 332px');
+});
+
+test('5 周期视图、统一脱敏（含 stories/titles/battlefield values.rows）、aux 起始日标注、看点轮换与缺指标移出候选池', () => {
+  const v2Web = path.join(ASSET_WEB, 'v2');
+  const catalog = JSON.parse(fs.readFileSync(path.join(v2Web, 'motifs.json'), 'utf8'));
+  const bank = JSON.parse(fs.readFileSync(path.join(v2Web, 'copy_bank.json'), 'utf8'));
+
+  const makePeriodView = (period, daysCount, opts = {}) => {
+    const days = Array.from({ length: daysCount }, (_, i) => {
+      const dt = new Date(Date.UTC(2026, 9, 17 + i));
+      const iso = dt.toISOString().slice(0, 10);
+      const wd = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][dt.getUTCDay()];
+      return {
+        date: iso,
+        weekday: wd,
+        hours: i === daysCount - 2 ? 185.4 : (i === 2 ? 0 : 42.0 + (i % 5) * 9),
+        done: 120 + i * 3,
+        created: 130 + i * 3,
+        night: 12.0,
+        peak: 10 + (i % 4),
+        weekend: dt.getUTCDay() === 0 || dt.getUTCDay() === 6,
+        inputs: 30,
+      };
+    });
+    const last = days[days.length - 1];
+    const first = days[0];
+    return {
+      v: 2,
+      period,
+      mode: period === 'daily' ? 'complete' : 'live',
+      fallback: '',
+      date_key: last.date,
+      since: first.date,
+      until: last.date,
+      partial: period !== 'daily',
+      cutoff: period === 'daily' ? '24:00' : '15:30',
+      label: period === 'rolling_90d'
+        ? `近 90 天 · 有记录的 ${daysCount} 天 · ${first.date.slice(5).replace('-', '.')}–${last.date.slice(5).replace('-', '.')}*`
+        : `${period} · ${first.date.slice(5).replace('-', '.')}–${last.date.slice(5).replace('-', '.')}`,
+      footnote: period === 'daily' ? '' : '* 12.14 截至 15:30',
+      generated_at: 1797240000,
+      span_days: period === 'daily' ? 1 : period === 'weekly_7d' ? 7 : period === 'rolling_30d' ? 30 : period === 'rolling_90d' ? 90 : null,
+      actual_days: daysCount,
+      first_date: '2026-10-17',
+      coverage: {
+        leverage: { share: 0.77, since: '2026-11-26', level: period === 'rolling_30d' || period === 'rolling_90d' ? 'aux' : 'full' },
+        battlefield: { share: 0.82, since: null, level: 'aux' },
+        sleep: { share: 0.77, since: '2026-11-26', level: period === 'rolling_30d' ? 'aux' : 'full' },
+        hands: { share: 0.95, since: null, level: 'full' },
+        tokens: { share: 0.98, since: null, level: 'full' },
+        ...(opts.coverage || {}),
+      },
+      stories: [
+        {
+          key: 'book', family: 'book', shape: 'span', role: 'main', score: 62, since: null,
+          values: { days: 11, rounds: 65, hours: 113.4, since: '2026-11-20', until: '2026-12-02' },
+          text: { title: '一个话题追了 11 天', sub: '11.20 到 12.02，一共 65 轮' },
+          anon: { title: '一个话题追了 11 天', sub: '11.20 到 12.02，一共 65 轮' },
+        },
+        {
+          key: 'battlefield', family: 'field', shape: 'rank', role: 'main', score: 50, since: null,
+          values: {
+            by: 'repo',
+            count: 5,
+            rows: [
+              { name: 'secret-vault-repo', code: '仓库 A', share: 0.71 },
+              { name: 'private-core', code: '仓库 B', share: 0.19 },
+            ],
+          },
+          text: { title: '碰了 5 个仓库，71% 的工时在 secret-vault-repo', sub: '排第二的 private-core 占 19%' },
+          anon: { title: '碰了 5 个仓库，71% 的工时在 仓库 A', sub: '排第二的 仓库 B 占 19%' },
+        },
+        {
+          key: 'leverage', family: 'leverage', shape: 'big', role: period === 'rolling_30d' ? 'aux' : 'main', score: 66,
+          since: period === 'rolling_30d' ? '2026-11-26' : null,
+          values: { owner_inputs: 180, minutes_per_input: 58.2 },
+          text: { title: '说了 180 句话', sub: '平均一句换来 58 分钟的活' },
+          anon: { title: '说了 180 句话', sub: '平均一句换来 58 分钟的活' },
+        },
+        {
+          key: 'sleep', family: 'night', shape: 'span', role: 'main', score: 80, since: null,
+          values: { date: last.date, from: '02:26', to: '09:19', away_hours: 6.9, ai_hours: 44.7, done: 222, topics: 60 },
+          text: { title: '02:26 说完最后一句，09:19 才再开口', sub: '中间 6.9 小时，AI 跑了 44.7 小时' },
+          anon: { title: '02:26 说完最后一句，09:19 才再开口', sub: '中间 6.9 小时，AI 跑了 44.7 小时' },
+        },
+        {
+          key: 'hours', family: 'hours', shape: 'big', role: 'main', score: 0, since: null,
+          values: { hours: 420.5, workdays: 52.6 },
+          text: { title: 'AI 跑了 420.5 小时', sub: '折合 52.6 个工作日' },
+          anon: { title: 'AI 跑了 420.5 小时', sub: '折合 52.6 个工作日' },
+        },
+      ],
+      story: 'sleep',
+      titles: [
+        { key: 'stay', name: '钉子户', family: 'field', ratio: 1.18, text: '71% 的工时都在 secret-vault-repo', anon: '71% 的工时都在 仓库 A' },
+        { key: 'serial', name: '连载作者', family: 'book', ratio: 1.57, text: '一个话题追了 11 天、65 轮', anon: '一个话题追了 11 天、65 轮' },
+      ],
+      owner: {
+        name: '机密姓名',
+        seed: 'SECRET_OWNER_SEED_99',
+        hidden: false,
+        seal: { shape: 'square', grid: ['10101', '01110', '11011', '01110', '10101'] },
+      },
+      metrics: {
+        hours: 420.5,
+        workdays: 52.6,
+        peak: 14,
+        peak_at: '14:20',
+        night_hours: 96.4,
+        night_days: Math.min(daysCount, 7),
+        created: 1840,
+        done: 1800,
+        stopped: 12,
+        settled: 1812,
+        pass_rate: 0.993,
+        questions: 45,
+        ask_every: 40.2,
+        tools: [{ name: 'Antigravity', share: 0.62 }, { name: 'Claude Code', share: 0.38 }],
+        top_tool: { name: 'Antigravity', share: 0.62 },
+        streak: 59,
+        days: daysCount,
+        active_days: daysCount - (daysCount > 3 ? 1 : 0),
+        best_day: { date: days[Math.max(0, daysCount - 2)].date, weekday: days[Math.max(0, daysCount - 2)].weekday, hours: 185.4 },
+        weekend_hours: 185.4,
+        hot_hour: 14,
+        busy_hours: 48.0,
+        parallel_avg: 6.2,
+        owner_inputs: 180,
+        minutes_per_input: 58.2,
+        rounds_per_input: 6.4,
+        nonstop: { hours: 47.5, from: '12-11 10:50', to: '12-13 10:18', ongoing: false },
+        nonstop_record: { hours: 111.9, from: '11-25 10:08', to: '11-30 02:03' },
+        sleep: { date: last.date, from: '02:26', to: '09:19', away_hours: 6.9, ai_hours: 44.7, done: 222, topics: 60 },
+        sleeps: [
+          { date: first.date, from: '01:10', to: '08:20', away_hours: 7.2, ai_hours: 18.4, done: 64, topics: 18 },
+          { date: last.date, from: '02:26', to: '09:19', away_hours: 6.9, ai_hours: 44.7, done: 222, topics: 60 },
+        ],
+        pass_streak: { current: 200, best_in_period: 660, record: 940, record_at: '12-08 17:25' },
+        delegation: { lead_share: 0.72, leads: 5, dispatches: 120, topics: 90 },
+        wow: period === 'weekly_7d' ? { hours: { this: 420.5, last: 320.0, change: 0.314 }, created: { this: 1840, last: 1400, change: 0.31 }, inputs: { this: 180, last: 210, change: -0.14 } } : null,
+        deep_think_share: 0.96,
+        models_by_hours: [{ name: 'Gemini 4 Neon', share: 0.56 }, { name: 'Opus', share: 0.44 }],
+        tokens: { input: 114_540_000_000, cache_ratio: 0.971, output: 120_000_000, untracked: 0 },
+        hands: { commands: 4200, failed: 180, edits: 1100, files: 360, subagents: 140, untracked: 0 },
+        fiercest: { commands: 466, subagents: 12, tokens: 80_000_000 },
+        battlefield: {
+          by: 'repo',
+          rows: [
+            { name: 'secret-vault-repo', code: '仓库 A', share: 0.71 },
+            { name: 'private-core', code: '仓库 B', share: 0.19 },
+          ],
+          unassigned: 0.1,
+          count: 5,
+          hardest: { days: 11, rounds: 65, hours: 113.4 },
+        },
+        book: period === 'daily' ? null : { rounds: 65, days: 11, hours: 113.4, since: '2026-11-20', until: '2026-12-02' },
+        records: [{ key: 'created', value: 1840, previous: 1500, previous_date: '2026-12-01' }],
+        near_records: [],
+        ...(opts.metrics || {}),
+      },
+      hidden: period === 'daily' ? ['book', 'wow'] : (opts.hidden || []),
+      no_interrupt: false,
+      series: {
+        hourly: Array.from({ length: 24 }, (_, h) => (h === 3 ? 16.2 : h === 14 ? 22.4 : 6.0)),
+        days,
+        matrix: daysCount <= 30 ? days.map(() => Array.from({ length: 24 }, () => 2.0)) : [],
+      },
+      draw: { seed: 42, nonce: 0, motif: 'm01', name: '瑞士国际大字报', series: 'print', series_name: '经典平面与印刷海报', variant: 0 },
+      copy: {
+        poster: { id: 'p25', title: '今天折合 52.6 个工作日', sub: 'AI 合计跑了 420.5 小时。', family: 'hours', prints: ['hours'] },
+        caption: null,
+        quip: null,
+      },
+    };
+  };
+
+  // 1. 5 档视图提取 + 90 天不满 90 天必显“有记录的 N 天” + 导出文件名
+  const vDaily = makePeriodView('daily', 1);
+  const vLive = { ...vDaily, mode: 'live', partial: true, cutoff: '15:30' };
+  const v7 = makePeriodView('weekly_7d', 7);
+  const v30 = makePeriodView('rolling_30d', 30);
+  const v90 = makePeriodView('rolling_90d', 59);
+  const vAll = makePeriodView('all', 59);
+  const extracted = extractV2Views({
+    views: { daily: vDaily, daily_live: vLive, weekly_7d: v7, rolling_30d: v30, rolling_90d: v90, all: vAll },
+  });
+  assert.ok(extracted);
+  assert.deepEqual(availableV2Periods(extracted), ['daily', 'weekly_7d', 'rolling_30d', 'rolling_90d', 'all']);
+  assert.equal(activeViewKey('rolling_30d', true), 'rolling_30d');
+  assert.equal(activeViewKey('rolling_90d', false), 'rolling_90d');
+  assert.equal(activeViewKey('all', false), 'all');
+  assert.match(formatPeriodMetaLine(v90), /有记录的 59 天/u);
+  // 即使上游 label 没写“有记录的”，formatPeriodMetaLine 仍自动补齐且不重复
+  const shortLabel90 = { ...v90, label: '近 90 天 · 10.17–12.14*' };
+  assert.match(formatPeriodMetaLine(shortLabel90), /有记录的 59 天/u);
+  assert.equal((formatPeriodMetaLine(v90).match(/有记录的/gu) || []).length, 1);
+  assert.equal(v2ReportFilename(v30, 'm33'), `covey-用量战报-近30天-${v30.date_key}-m33.png`);
+  assert.equal(v2ReportFilename(v90, 'm34'), `covey-用量战报-近90天-${v90.date_key}-m34.png`);
+  assert.equal(v2ReportFilename(vAll, 'm34'), `covey-用量战报-全部-${vAll.date_key}-m34.png`);
+
+  // 2. 统一脱敏入口（buildEffectiveV2View 与 registry.js renderMotif）双入口拦截且不改原对象
+  const effHidden = buildEffectiveV2View(v30, { hideName: true });
+  assert.equal(effHidden.owner.name, '');
+  assert.equal(effHidden.owner.hidden, true);
+  assert.equal(effHidden.metrics.battlefield.rows[0].name, '仓库 A');
+  assert.equal(effHidden.metrics.battlefield.rows[1].name, '仓库 B');
+  const bfStory = effHidden.stories.find((s) => s.key === 'battlefield');
+  assert.equal(bfStory.text.title, bfStory.anon.title);
+  assert.ok(!bfStory.text.title.includes('secret-vault-repo'));
+  assert.equal(bfStory.values.rows[0].name, '仓库 A');
+  assert.equal(bfStory.values.rows[1].name, '仓库 B');
+  assert.equal(effHidden.titles[0].text, effHidden.titles[0].anon);
+  assert.ok(!effHidden.titles[0].text.includes('secret-vault-repo'));
+  // 原对象丝毫未被修改
+  assert.equal(v30.owner.name, '机密姓名');
+  assert.equal(v30.metrics.battlefield.rows[0].name, 'secret-vault-repo');
+  assert.equal(v30.stories.find((s) => s.key === 'battlefield').values.rows[0].name, 'secret-vault-repo');
+  assert.ok(v30.titles[0].text.includes('secret-vault-repo'));
+
+  // 绕过 buildEffectiveV2View 直接调用 registry.js renderMotif 同样彻底脱敏且不改原对象
+  const rawHidden = { ...v30, owner: { ...v30.owner, hidden: true } };
+  const sanitized = globalThis.CoveyReport.kit.sanitizeViewForPrivacy(rawHidden);
+  assert.equal(sanitized.owner.name, '');
+  assert.equal(sanitized.owner.seed, 'covey-anon');
+  assert.equal(sanitized.metrics.battlefield.rows[0].name, '仓库 A');
+  assert.equal(sanitized.stories.find((s) => s.key === 'battlefield').text.title, sanitized.stories.find((s) => s.key === 'battlefield').anon.title);
+  assert.equal(sanitized.stories.find((s) => s.key === 'battlefield').values.rows[0].name, '仓库 A');
+  assert.equal(sanitized.titles[0].text, sanitized.titles[0].anon);
+  assert.equal(rawHidden.owner.name, '机密姓名');
+  assert.equal(rawHidden.metrics.battlefield.rows[0].name, 'secret-vault-repo');
+  for (const id of registeredV2Motifs()) {
+    const svg = renderV2Motif({ ...rawHidden, draw: { ...rawHidden.draw, motif: id, variant: 0 } });
+    for (const secret of ['机密姓名', 'SECRET_OWNER_SEED_99', 'secret-vault-repo', 'private-core']) {
+      assert.ok(!svg.includes(secret), `${id} 在 registry 入口匿名态泄漏「${secret}」`);
+    }
+  }
+
+  // 3. aux 覆盖率仅在 since 非空时标“自某日起”，battlefield since=null 绝不印空日期
+  assert.equal(coverageAuxNote(v30, 'leverage'), '自 11.26 起');
+  assert.equal(coverageAuxNote(v30, 'battlefield'), '');
+  assert.equal(coverageAuxNote(v30, 'tokens'), '');
+  assert.equal(storyAuxNote(v30.stories.find((s) => s.key === 'leverage')), '自 11.26 起');
+  assert.equal(storyAuxNote(v30.stories.find((s) => s.key === 'battlefield')), '');
+  assert.equal(globalThis.CoveyReport.kit.coverageNote(v30, 'leverage'), '自 11.26 起');
+  assert.equal(globalThis.CoveyReport.kit.coverageNote(v30, 'battlefield'), '');
+  const m35AuxSvg = renderV2Motif({ ...v30, draw: { ...v30.draw, motif: 'm35', variant: 0 } });
+  assert.ok(m35AuxSvg.includes('自 11.26 起'), 'm35 在 leverage 为 aux 且 since 非空时应标自某日起');
+  const m35FullSvg = renderV2Motif({ ...v7, draw: { ...v7.draw, motif: 'm35', variant: 0 } });
+  assert.ok(!m35FullSvg.includes('自 ') && !m35FullSvg.includes('自 起'), 'm35 在 full 档不应误印自某日起');
+
+  // 4. m02/m03/m16/m23（及新专卡）缺指标时彻底移出候选池，不再退回工时
+  const missingView = makePeriodView('weekly_7d', 7, {
+    hidden: ['leverage', 'nonstop', 'hands', 'tokens', 'book', 'sleep'],
+    metrics: { owner_inputs: 0, minutes_per_input: null, nonstop: null, hands: null, tokens: null, book: null, sleep: null, sleeps: [] },
+  });
+  const eligibleIds = new Set(eligibleMotifsForView(missingView, catalog).map((m) => m.id));
+  for (const gated of ['m02', 'm03', 'm16', 'm23', 'm33', 'm35', 'm36']) {
+    assert.equal(eligibleIds.has(gated), false, `${gated} 缺指标时未移出候选池`);
+    assert.equal(isMotifEligible(catalog.motifs.find((m) => m.id === gated), missingView), false);
+  }
+  assert.equal(isMotifEligible(catalog.motifs.find((m) => m.id === 'm34'), vDaily), false, 'm34 日报单日应移出候选池');
+  // 即使后端初始抽到 m16，resolveInitialV2Card 也自动改挑合格母题
+  const initFixed = resolveInitialV2Card({ ...missingView, draw: { ...missingView.draw, motif: 'm16', series: 'objects' } }, catalog, bank);
+  assert.ok(eligibleIds.has(initFixed.draw.motif), `resolveInitialV2Card 未替换不合格初始母题：${initFixed.draw.motif}`);
+  let rollDraw = initFixed.draw;
+  let rollPoster = initFixed.poster?.id ?? null;
+  let rollRecent = [];
+  for (let i = 0; i < 40; i += 1) {
+    const nxt = rerollCardLocally(missingView, rollDraw, rollPoster, rollRecent, catalog, bank);
+    assert.ok(eligibleIds.has(nxt.draw.motif), `第 ${i + 1} 次换一张抽中了缺指标母题 ${nxt.draw.motif}`);
+    rollDraw = nxt.draw;
+    rollPoster = nxt.poster?.id ?? null;
+    rollRecent = nxt.recent;
+  }
+
+  // 5. 「换一张」按看点列表顺序轮换，且标题与母题主体零家族冲突（自动去重测试：5 周期 × 全部合格母题）
+  const leads7 = leadStoriesOf(v7);
+  assert.ok(leads7.length >= 3 && !leads7.includes('hours'), '主角看点应排除兜底工时');
+  let curS = leads7[0];
+  let curD = v7.draw;
+  let curP = v7.copy.poster?.id ?? null;
+  let curR = [];
+  const visitedStories = [curS];
+  for (let i = 0; i < leads7.length; i += 1) {
+    const r = rerollCardLocally(v7, curD, curP, curR, catalog, bank, curS);
+    visitedStories.push(r.story);
+    curS = r.story;
+    curD = r.draw;
+    curP = r.poster?.id ?? null;
+    curR = r.recent;
+  }
+  assert.deepEqual(visitedStories.slice(0, leads7.length), leads7, '换一张应依次轮换全部主角看点');
+  assert.equal(visitedStories[leads7.length], leads7[0], '看点轮完一圈后应回到首位');
+
+  // 同图家族去重自动测试：覆盖 5 周期 × 全部合格母题，标题短句家族与母题 hero_families 零重叠
+  for (const pv of [vDaily, v7, v30, v90, vAll]) {
+    const elig = eligibleMotifsForView(pv, catalog);
+    for (const mEntry of elig) {
+      const heroSet = new Set(mEntry.hero_families ?? []);
+      if (heroSet.size === 0) continue;
+      const resolved = resolveInitialV2Card({ ...pv, draw: { ...pv.draw, motif: mEntry.id, series: mEntry.series } }, catalog, bank);
+      if (resolved.poster) {
+        const pf = posterTemplateFamilies(resolved.poster);
+        for (const hf of heroSet) {
+          assert.equal(pf.has(hf), false, `${pv.period}/${mEntry.id} 初始标题(${resolved.poster.id}) 与主体家族 ${hf} 冲突`);
+        }
+      }
+      // 直接向 registry.renderMotif 塞一条撞工时家族的标题，入口也应自动替换掉原冲突标题
+      if (heroSet.has('hours')) {
+        const clashSvg = renderV2Motif({ ...pv, draw: { ...pv.draw, motif: mEntry.id, variant: 0 } });
+        assert.ok(!clashSvg.includes('今天折合 52.6 个工作日'), `${pv.period}/${mEntry.id} 未在渲染入口拦截撞工时家族标题`);
+      }
+    }
+  }
+
+  // 6. 首图看点对齐与 30/90 天多日母题防叠字回归
+  const initM24 = resolveInitialV2Card({ ...v90, draw: { ...v90.draw, motif: 'm24', series: 'objects' } }, catalog, bank);
+  assert.equal(initM24.story, 'battlefield', '首图为 m24 护照时本张看点应自动对齐 battlefield');
+  const v30Long = {
+    ...v30,
+    series: {
+      ...v30.series,
+      days: Array.from({ length: 30 }, (_, i) => ({
+        date: `2026-11-${String((i % 28) + 1).padStart(2, '0')}`,
+        weekday: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][i % 7],
+        hours: 40 + (i % 9) * 12,
+        night: 8 + (i % 5) * 3,
+        done: 120 + i * 5,
+        peak: 4 + (i % 15),
+      })),
+      matrix: Array.from({ length: 30 }, () => Array.from({ length: 24 }, (_, h) => (h % 3 === 0 ? 4.2 : 1.1))),
+    },
+  };
+  for (const mid of ['m01', 'm15', 'm18', 'm19', 'm26', 'm27', 'm29', 'm31']) {
+    const svg = renderV2Motif({ ...v30Long, draw: { ...v30Long.draw, motif: mid, variant: 0 } });
+    const wkHits = (svg.match(/>周[一二三四五六日]\*?<\/text>/gu) || []).length;
+    assert.ok(wkHits <= 7, `${mid} 在 30 天视图中仍输出了 ${wkHits} 个逐日周几标签，存在叠字风险`);
+  }
+
+  // 7. flaggedCopyV2 与 Python report_copy.py 口径一致（放行 nonstop 的没停过，拦截 AI 味与过头词）
+  assert.equal(flaggedCopyV2('从 08:00 一直转，没停过', 'nonstop', { nonstop: '14.5' }), '');
+  assert.equal(flaggedCopyV2('从 08:00 一直转，没停过', 'hours', { nonstop: '14.5' }), '没停过');
+  for (const bad of ['效率之王', '今天封神了', '稀有度前 1%', '百分位 99%', '效率拉满', '睡后收菜']) {
+    assert.ok(flaggedCopyV2(bad), `未拦截禁词/过头词：${bad}`);
+  }
 });

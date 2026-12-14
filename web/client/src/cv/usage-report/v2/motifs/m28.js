@@ -64,7 +64,7 @@
       rightLine2 = `活跃话题 ${k.comma(topics)} 个`;
     }
     const rightLine3 = pkItem.value > 0
-      ? `${isDaily ? pkItem.spanLabel : pkItem.label}最忙 ${k.one(pkItem.value)} 小时`
+      ? k.spaced(`${isDaily ? pkItem.spanLabel : pkItem.label} 最忙 ${k.one(pkItem.value)} 小时`)
       : (isDaily ? `有活 ${k.activeHours(view)} 个钟点` : `共 ${m.active_days} 天活跃`);
 
     const dateStamp = isDaily

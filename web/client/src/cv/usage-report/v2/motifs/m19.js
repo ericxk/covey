@@ -91,7 +91,7 @@
         const pkAtDay = String(m.peak_at || '').slice(0, 2);
         const splitPeak = k.has(view, 'peak') && pkAtDay && pkAtDay !== m.best_day.weekday;
         headTitle = splitPeak
-          ? `${pkAtDay}同时最多，${m.best_day.weekday}干得最久`
+          ? k.spaced(`${pkAtDay} 同时最多，${m.best_day.weekday}干得最久`)
           : `${m.night_days} 个凌晨有活，0–7 点跑了 ${k.one(m.night_hours)} 小时`;
         headSub = splitPeak
           ? `最高同时运行 ${m.peak} 个（${m.peak_at}），${m.best_day.weekday}单日累计 ${k.one(m.best_day.hours)} 小时；0–7 点占全期 ${k.pct(nightRatio)}。`
@@ -157,8 +157,10 @@
 
     // 左栏底部柱图：周报 7 晚夜间工时 / 日报 0–7 点逐时柱
     const miniY = 604, miniH = 104, miniBase = miniY + miniH;
+    const rawNightDays = view.series.days || [];
+    const clippedNight = rawNightDays.length > 7;
     out.push(
-      k.text(isDaily ? '凌晨 0–7 点逐时工时' : (sleeps && sleeps.length ? '各晚睡后 AI 工时' : `近 ${m.days} 晚 0–7 点工时`), colL, miniY - 8, {size: 13.5, weight: 700, fill: c.ink, width: colLW}),
+      k.text(isDaily ? '凌晨 0–7 点逐时工时' : (sleeps && sleeps.length ? '各晚睡后 AI 工时' : (clippedNight ? '近 7 晚 0–7 点工时' : `近 ${m.days} 晚 0–7 点工时`)), colL, miniY - 8, {size: 13.5, weight: 700, fill: c.ink, width: colLW}),
       `<line x1="${colL}" y1="${miniBase}" x2="${colL + colLW}" y2="${miniBase}" stroke="${c.ink}" stroke-width="1.2"/>`,
     );
     const barItems = isDaily
@@ -169,7 +171,11 @@
             const lbl = ds.length >= 10 ? ds.slice(5) : (ds || `D${i + 1}`);
             return {lbl, val: Number(s.ai_hours || 0), partial: false};
           })
-        : (view.series.days || []).map((d, i, arr) => ({lbl: d.weekday.replace(/^周/, ''), val: Number(d.night || 0), partial: Boolean(view.partial && i === arr.length - 1)})));
+        : rawNightDays.slice(-7).map((d, i, arr) => ({
+            lbl: clippedNight ? k.shortDate(d.date || '') : d.weekday.replace(/^周/, ''),
+            val: Number(d.night || 0),
+            partial: Boolean(view.partial && i === arr.length - 1),
+          })));
     const bMax = Math.max(...barItems.map(x => x.val), 0.001);
     const bPk = barItems.reduce((b, cur, i) => (cur.val > barItems[b].val ? i : b), 0);
     const bStep = colLW / Math.max(1, barItems.length);

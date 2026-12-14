@@ -62,7 +62,7 @@
       coverTitle = `近 ${m.days} 天跑出 ${k.one(m.hours)} 小时新高`;
     } else {
       coverTitle = pkItem.value > 0
-        ? `${pkItem.label}跑了 ${k.one(pkItem.value)} 小时`
+        ? k.spaced(`${pkItem.label} 跑了 ${k.one(pkItem.value)} 小时`)
         : `近 ${m.days} 天累计 ${k.one(m.hours)} 小时`;
     }
 
@@ -156,7 +156,7 @@
     });
     const artCap = isDaily
       ? `0–24 点每 3 小时实测山脊 · ${pkItem.spanLabel}最高`
-      : `近 ${m.days} 天每日实测山脊 · ${pkItem.label}最高`;
+      : k.spaced(`近 ${m.days} 天每日实测山脊 · ${pkItem.label} 最高`);
     out.push(k.text(artCap, 16, 26, {size: 14, weight: 700, fill: c.ink, width: 410, halo: c.sky, haloWidth: 3}));
     out.push(`</g></g><rect x="${fx}" y="${fy}" width="${fw}" height="${fh}" fill="none" stroke="${c.ink}" stroke-width="1.8"/>`);
 

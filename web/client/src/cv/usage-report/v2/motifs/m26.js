@@ -33,19 +33,24 @@
     let headRight = '';
     let subDesc = '';
 
-    if (!isDaily) {
-      const days = view.series.days || [];
-      const mat = view.series.matrix || [];
+    const rawDays = view.series.days || [];
+    const rawMat = view.series.matrix || [];
+    if (!isDaily && rawMat.length > 0 && rawDays.length > 0) {
+      // 超过 7 天时只取最近 7 天底片切片，保证 2×4 接触印相网格不溢出画幅
+      const off = Math.max(0, rawDays.length - 7);
+      const days = rawDays.slice(off);
+      const mat = rawMat.slice(off);
       let maxHourVal = 0;
       days.forEach((d, idx) => {
         const row = Array.isArray(mat[idx]) && mat[idx].length === 24 ? mat[idx] : new Array(24).fill(0);
         row.forEach(v => { if (Number(v || 0) > maxHourVal) maxHourVal = Number(v || 0); });
         const hrs = Number(d.hours || 0);
         if (hrs > Number((days[pkIdx] && days[pkIdx].hours) || -1)) pkIdx = idx;
+        const ttl = off > 0 ? k.shortDate(d.date || '') : d.weekday;
         frames.push({
           type: 'day',
           code: `CV ${k.pad2(idx + 1)}`,
-          title: (view.partial && idx === days.length - 1) ? `${d.weekday}*` : d.weekday,
+          title: (view.partial && idx === days.length - 1) ? `${ttl}*` : ttl,
           totalStr: `${k.one(hrs)} h`,
           hours: row,
           total: hrs,
@@ -58,15 +63,27 @@
       // 不足 7 天时只画真实天数 + 图例格，不造假格
       frames.push({type: 'legend', code: 'CV END'});
       const pkDay = days[pkIdx] || {weekday: '本期', hours: m.hours};
-      headLeft = `${pkDay.weekday}最忙`;
+      headLeft = k.spaced(`${off > 0 ? k.shortDate(pkDay.date || '') : pkDay.weekday}最忙`);
       headRight = `AI 累计 ${k.one(pkDay.hours)} 小时`;
-      subDesc = '按天看，每格从左到右是 0 到 24 点。';
+      subDesc = off > 0 ? '近 7 天底片切片，每格从左到右是 0 到 24 点。' : '按天看，每格从左到右是 0 到 24 点。';
     } else {
       const hourly = view.series.hourly || new Array(24).fill(0);
-      const bkts = k.buckets(view, 8);
+      // 日报或 90 天 / 全部无逐日矩阵时，按全期 24 小时 8 段印相
+      const bkts = isDaily
+        ? k.buckets(view, 8)
+        : Array.from({length: 8}, (_, idx) => {
+            const start = idx * 3, end = start + 3;
+            let val = 0;
+            for (let h = start; h < end; h += 1) val += Number(hourly[h] || 0);
+            return {
+              start, end, value: val,
+              spanLabel: `${k.pad2(start)}–${k.pad2(end)} 点`,
+              isFuture: false, isPartial: false,
+            };
+          });
       let maxHourVal = 0;
       hourly.forEach(v => { if (Number(v || 0) > maxHourVal) maxHourVal = Number(v || 0); });
-      yCap = k.niceCeil(maxHourVal, 2);
+      yCap = k.niceCeil(maxHourVal, isDaily ? 2 : 10);
       bkts.forEach((b, idx) => {
         if (b.value > (bkts[pkIdx] ? bkts[pkIdx].value : -1)) pkIdx = idx;
         const hrs = [];
@@ -74,7 +91,7 @@
           hrs.push({
             hr: h,
             val: Number(hourly[h] || 0),
-            future: Boolean(view.partial && h >= Math.ceil(cut) && cut < 24),
+            future: Boolean(isDaily && view.partial && h >= Math.ceil(cut) && cut < 24),
           });
         }
         frames.push({
@@ -91,7 +108,7 @@
       });
       if (frames[pkIdx] && frames[pkIdx].total > 0) frames[pkIdx].isPeak = true;
       const pkB = bkts[pkIdx] || {spanLabel: '00–03 点', value: m.hours};
-      headLeft = `${pkB.spanLabel}最忙`;
+      headLeft = k.spaced(`${pkB.spanLabel}最忙`);
       headRight = `累计 ${k.one(pkB.value)} 小时`;
       subDesc = '按 8 段覆满 0–24 点，每格 3 根柱对应单个钟点。';
     }

@@ -68,13 +68,15 @@
       `<line x1="${lx}" y1="${py + 102}" x2="${rx}" y2="${py + 102}" stroke="${c.rule}" stroke-width="1"/>`,
     );
 
+    const tokAux = k.coverageNote(view, 'tokens');
     if (tok) {
       // v2.2 完整电费账单视图：总用电（读入）+ 谷电占比（缓存命中）+ 真正产出（写出）+ 双模型用电结构 + 思考档位
       const inStr = k.fmtTokens(tok.input);
       const outStr = k.fmtTokens(tok.output);
       const cacheStr = tok.cache_ratio != null ? k.pct(tok.cache_ratio) : '—';
+      const tokLabel = tokAux ? `本期总用电量（读入 Token · ${tokAux}）` : '本期总用电量（读入 Token）';
       out.push(
-        k.text('本期总用电量（读入 Token）', lx, py + 132, {size: 14.5, weight: 700, fill: c.muted}),
+        k.text(tokLabel, lx, py + 132, {size: 14.5, weight: 700, fill: c.muted, width: span}),
         k.numUnit(inStr, 'Token', lx - 2, py + 194, {
           size: 56, unitSize: 22, weight: 900, unitWeight: 700, fill: c.ink, width: span, track: -1.5, dx: 9,
         }),
@@ -113,7 +115,7 @@
       if (deepThink >= 0.5) {
         billRows.push({k: '计费档位（最高思考档）', v: `占 ${k.pct(deepThink)}`});
       }
-      billRows.push({k: '本期累计 AI 工时', v: `${k.one(m.hours)} 小时（${k.one(m.workdays)} 工作日）`});
+      billRows.push({k: '本期累计 AI 工时', v: `${k.one(m.hours)} 小时`});
       billRows.push({k: '本期完成轮次', v: `${k.comma(m.done)} 轮${k.has(view, 'pass_rate') ? ` · ${k.pct(m.pass_rate)}` : ''}`});
       billRows.slice(0, 3).forEach((br, idx) => {
         const by = sumY + 32 + idx * 34;
@@ -195,5 +197,5 @@
     return out.join('');
   }
 
-  root.CoveyReport.register('m23', render, {palettes: PALETTES});
+  root.CoveyReport.register('m23', render, {palettes: PALETTES, heroFamilies: ['scale', 'model']});
 })(typeof window !== 'undefined' ? window : globalThis);

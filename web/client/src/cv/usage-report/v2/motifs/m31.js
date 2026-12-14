@@ -77,9 +77,12 @@
     );
 
     if (!isDaily && view.series.matrix && view.series.matrix.length) {
-      // 周版：7 × 24 透底考勤打孔矩阵（纸色区分 0 活动，孔大小深浅表工时档，未来格不打孔并划线）
-      const mat = view.series.matrix;
-      const days = view.series.days || [];
+      // 周版：7 × 24 透底考勤打孔矩阵；30 天等超过 7 行时截取最近 7 天，避免行距压扁叠孔
+      const rawMat = view.series.matrix;
+      const rawDays = view.series.days || [];
+      const rowOff = Math.max(0, rawMat.length - 7);
+      const mat = rawMat.slice(rowOff);
+      const days = rawDays.length >= rawMat.length ? rawDays.slice(rowOff) : rawDays;
       let topCell = 0, pkR = 0, pkC = 0;
       mat.forEach((row, r) => {
         const isLastPartial = Boolean(view.partial && r === mat.length - 1);

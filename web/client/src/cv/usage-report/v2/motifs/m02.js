@@ -32,10 +32,11 @@
     const hasNight = k.has(view, 'night_hours') && m.night_hours > 0;
     const dayHours = Math.max(0, Number(m.hours || 0) - (hasNight ? Number(m.night_hours || 0) : 0));
 
-    // 构建可核对明细行（绝不重复连跑或轮次行）
+    const levAux = k.coverageNote(view, 'leverage');
+    // 构建可核对明细行（绝不重复连跑或轮次行，也避免与底部大数重复同一家族）
     const rows = [];
     if (hasLeverage) {
-      rows.push({label: '你亲口说的话', value: `${k.comma(ownerInputs)} 句`, accent: true});
+      rows.push({label: '亲口说的话', value: `${k.comma(ownerInputs)} 句`, accent: true});
       rows.push({label: 'AI 累计干活', value: `${k.one(m.hours)} 小时`});
       if (hasNight) {
         rows.push({label: '其中凌晨 0–7 点', value: `${k.one(m.night_hours)} 小时`});
@@ -131,9 +132,10 @@
     );
     const totY = totTop + 62;
     if (hasLeverage) {
-      const subNote = roundsPer > 0
-        ? `每句约 ${k.one(roundsPer)} 轮 · 折合 ${k.one(m.workdays)} 工作日`
-        : `折合 ${k.one(m.workdays)} 个工作日`;
+      const subParts = [];
+      if (roundsPer > 0) subParts.push(`每句约 ${k.one(roundsPer)} 轮`);
+      if (levAux) subParts.push(levAux);
+      const subNote = subParts.join(' · ') || `亲口 ${k.comma(ownerInputs)} 句带动全期`;
       out.push(
         k.text('每说 1 句换来', lx, totY - 14, {size: 17, weight: 800, fill: c.ink}),
         k.text(subNote, lx, totY + 12, {size: 13.5, fill: c.muted, width: 235}),
@@ -197,9 +199,11 @@
       `<circle cx="${px}" cy="${tearY}" r="9" fill="${c.backdrop}"/>`,
       `<circle cx="${px + pw}" cy="${tearY}" r="9" fill="${c.backdrop}"/>`,
     );
-    const quote = hasLeverage
-      ? `你说 1 句话，AI 替你跑 ${k.one(minsPer)} 分钟`
-      : k.headline(view);
+    const usedFams = hasLeverage ? ['leverage', 'hours'] : ['hours'];
+    if (detailRows.some(r => r.label.includes('轮'))) usedFams.push('pass');
+    if (detailRows.some(r => r.label.includes('同时'))) usedFams.push('parallel');
+    if (detailRows.some(r => r.label.includes('问题卡'))) usedFams.push('ask');
+    const quote = k.dedupCopy(view, usedFams).title;
     out.push(k.text(quote, W / 2, 676, {size: 17, weight: 700, fill: c.ink, anchor: 'middle', width: span}));
 
     const dateCompact = String(view.date_key || '').replace(/-/g, '');
@@ -212,5 +216,5 @@
     return out.join('');
   }
 
-  root.CoveyReport.register('m02', render, {palettes: PALETTES});
+  root.CoveyReport.register('m02', render, {palettes: PALETTES, heroFamilies: ['leverage']});
 })(typeof window !== 'undefined' ? window : globalThis);

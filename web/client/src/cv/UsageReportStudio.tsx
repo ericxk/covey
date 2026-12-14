@@ -1,9 +1,10 @@
 /**
- * 用量战报 v2.1（「设置 › 用量」页首）：
- * - 极简控件：周期胶囊（日报含昨日收版/今日实时轻切｜近 7 天周报）、主图区、操作按钮组
- *   （支持飞书时含「发到飞书」一键发本人私聊 + 保存高清图 / 复制图片 / 换一张）、自定义名字与「隐藏姓名」开关；
- * - 复用 covey/assets/usage_report/v2/ 全部 32 套共享 SVG 母题与文案库，首屏按服务端抽好的底稿绘制；
- *   本页「换一张」用同源算法即时重抽（不写回服务端 picks.json），只记文案 id、刷新时按最新数字重填；
+ * 用量战报 v2（「设置 › 用量」页首）：
+ * - 5 档周期胶囊（日报含昨日收版/今日实时轻切｜7 天｜30 天｜90 天｜全部；不满 90 天照常开放并标“有记录的 N 天”）；
+ * - 主图区、操作按钮组（支持飞书时含「发到飞书」一键发本人私聊 + 保存高清图 / 复制图片 / 上一张 / 换一张）、
+ *   自定义名字与「隐藏姓名」开关（默认真名、极简无额外配文区）；
+ * - 复用 covey/assets/usage_report/v2/ 全部 36 套共享 SVG 母题（含 4 款新图）与 5 周期文案库；
+ *   「换一张」按本期看点轮换、把缺指标母题移出候选池并支持「上一张」回退；
  * - 后台刷新出错时保留当前画布并在原地给一行灰字提示；模板渲染异常打日志并展示独立错误态，不与零工时混用；
  * - 导出、复制与发到飞书均按整图缩放像素校验 2 倍高清（1200 × 1640）非空白 PNG，缓存与 SVG 字符串绑定防隐藏姓名或改名竞态，
  *   复制图片在点击同步栈内发起 clipboard.write 保活 Safari / iOS / 飞书内置浏览器手势。
@@ -17,6 +18,7 @@ import {
   Maximize2,
   RefreshCw,
   Send,
+  Undo2,
   X,
   ZoomIn,
   ZoomOut,
@@ -60,16 +62,23 @@ import {
 } from './usageReportDm';
 import {
   activeViewKey,
+  availableV2Periods,
   buildEffectiveV2View,
+  coverageAuxNote,
   eligiblePosterLines,
   extractV2Views,
+  formatPeriodMetaLine,
+  leadStoriesOf,
   loadCustomOwnerName,
   loadRecentMotifs,
   pickInitialV2Selection,
   rerollCardLocally,
+  resolveInitialV2Card,
   saveCustomOwnerName,
   saveRecentMotifs,
+  storyAuxNote,
   v2ReportFilename,
+  viewForKey,
   type MotifCatalogData,
   type UsageReportV2Draw,
   type UsageReportV2Period,
@@ -96,10 +105,14 @@ import './usageReport.css';
 const MOTIF_CATALOG = rawMotifCatalog as unknown as MotifCatalogData;
 const COPY_BANK = rawCopyBank as unknown as V2CopyBankData;
 
-const PERIOD_ITEMS: readonly { value: UsageReportV2Period; label: string }[] = [
+const ALL_PERIOD_ITEMS: readonly { value: UsageReportV2Period; label: string }[] = [
   { value: 'daily', label: '日报' },
-  { value: 'weekly_7d', label: '近 7 天周报' },
+  { value: 'weekly_7d', label: '7 天' },
+  { value: 'rolling_30d', label: '30 天' },
+  { value: 'rolling_90d', label: '90 天' },
+  { value: 'all', label: '全部' },
 ];
+const MAX_DECK_HISTORY = 30;
 
 interface ActionNotice {
   tone: 'ok' | 'warn' | 'err';
@@ -136,11 +149,18 @@ function trackDm(entry: UsageReportDmPending, run: () => Promise<OpResult | null
   return p;
 }
 
-interface ViewOverride {
-  dateKey: string;
+interface CardSnapshot {
   draw: UsageReportV2Draw;
   /** 只记选中的图上短句 id，后台刷新数据时用最新指标重新填数 */
   posterId: string | null;
+  /** 本张对应的主角看点 key */
+  story: string | null;
+}
+
+interface ViewDeckState {
+  dateKey: string;
+  stack: CardSnapshot[];
+  index: number;
 }
 
 interface CachedPng {
@@ -182,7 +202,7 @@ export const UsageReportStudio: React.FC = () => {
   const [dailyLive, setDailyLive] = useState<boolean>(false);
   const [hideName, setHideName] = useState<boolean>(false);
   const [customName, setCustomName] = useState<string>(() => loadCustomOwnerName());
-  const [overrides, setOverrides] = useState<Partial<Record<UsageReportV2ViewKey, ViewOverride>>>({});
+  const [decks, setDecks] = useState<Partial<Record<UsageReportV2ViewKey, ViewDeckState>>>({});
   const [recentMotifs, setRecentMotifs] = useState<string[]>(() => loadRecentMotifs());
 
   const [svgUrl, setSvgUrl] = useState<string | null>(null);
@@ -246,35 +266,51 @@ export const UsageReportStudio: React.FC = () => {
     setDailyLive(picked.live);
   }, [views]);
 
+  const periodItems = useMemo(() => {
+    if (!views) return ALL_PERIOD_ITEMS;
+    const avail = new Set(availableV2Periods(views));
+    return ALL_PERIOD_ITEMS.filter((it) => avail.has(it.value));
+  }, [views]);
+
   const viewKey: UsageReportV2ViewKey = activeViewKey(tab, dailyLive);
-  const baseView: UsageReportV2View | null = views ? views[viewKey] : null;
-  const activeOverride: ViewOverride | null = useMemo(() => {
-    const ov = overrides[viewKey];
-    if (!ov || !baseView || ov.dateKey !== baseView.date_key) return null;
-    return ov;
-  }, [overrides, viewKey, baseView]);
+  const baseView: UsageReportV2View | null = views ? viewForKey(views, viewKey) : null;
+  const initialCard = useMemo(
+    () => (baseView && baseView.metrics.hours > 0 ? resolveInitialV2Card(baseView, MOTIF_CATALOG, COPY_BANK) : null),
+    [baseView],
+  );
+  const activeDeck: ViewDeckState | null = useMemo(() => {
+    const dk = decks[viewKey];
+    if (!dk || !baseView || dk.dateKey !== baseView.date_key) return null;
+    return dk;
+  }, [decks, viewKey, baseView]);
+  const activeSnap: CardSnapshot | null = activeDeck ? (activeDeck.stack[activeDeck.index] ?? null) : null;
+  const canGoPrev: boolean = Boolean(activeDeck && activeDeck.index > 0);
+  const activeStoryKey: string | null = activeSnap
+    ? activeSnap.story
+    : (initialCard?.story ?? baseView?.story ?? null);
 
   const posterPool = useMemo(
-    () => (baseView && baseView.metrics.hours > 0 ? eligiblePosterLines(baseView, COPY_BANK) : []),
-    [baseView],
+    () => (baseView && baseView.metrics.hours > 0 ? eligiblePosterLines(baseView, COPY_BANK, { story: activeStoryKey }) : []),
+    [baseView, activeStoryKey],
   );
 
   const effectiveCustomName: string = useMemo(() => sanitizeSignature(customName), [customName]);
 
   const effectiveView: UsageReportV2View | null = useMemo(() => {
     if (!baseView) return null;
-    const livePoster = activeOverride
-      ? (activeOverride.posterId
-        ? (posterPool.find((p) => p.id === activeOverride.posterId) ?? baseView.copy.poster)
-        : baseView.copy.poster)
-      : undefined;
+    const targetDraw = activeSnap?.draw ?? initialCard?.draw ?? baseView.draw;
+    const targetPosterId = activeSnap ? activeSnap.posterId : (initialCard?.poster?.id ?? null);
+    const livePoster = targetPosterId
+      ? (posterPool.find((p) => p.id === targetPosterId) ?? initialCard?.poster ?? baseView.copy.poster)
+      : (initialCard?.poster ?? baseView.copy.poster);
     return buildEffectiveV2View(baseView, {
-      draw: activeOverride?.draw ?? null,
+      draw: targetDraw,
       poster: livePoster,
+      story: activeStoryKey,
       hideName,
       customName: effectiveCustomName,
     });
-  }, [baseView, activeOverride, posterPool, hideName, effectiveCustomName]);
+  }, [baseView, activeSnap, initialCard, posterPool, activeStoryKey, hideName, effectiveCustomName]);
 
   const hasHours: boolean = Boolean(effectiveView && effectiveView.metrics.hours > 0);
 
@@ -530,17 +566,52 @@ export const UsageReportStudio: React.FC = () => {
       recentMotifs,
       MOTIF_CATALOG,
       COPY_BANK,
+      activeStoryKey,
     );
-    setOverrides((prev) => ({
-      ...prev,
-      [viewKey]: {
-        dateKey: baseView.date_key,
-        draw: rolled.draw,
-        posterId: rolled.poster?.id ?? null,
-      },
-    }));
+    const seedSnap: CardSnapshot = {
+      draw: initialCard?.draw ?? baseView.draw,
+      posterId: initialCard?.poster?.id ?? baseView.copy.poster?.id ?? null,
+      story: initialCard?.story ?? baseView.story ?? null,
+    };
+    const nextSnap: CardSnapshot = {
+      draw: rolled.draw,
+      posterId: rolled.poster?.id ?? null,
+      story: rolled.story,
+    };
+    setDecks((prev) => {
+      const cur = prev[viewKey];
+      const baseStack = cur && cur.dateKey === baseView.date_key
+        ? cur.stack.slice(0, cur.index + 1)
+        : [seedSnap];
+      const appended = [...baseStack, nextSnap];
+      const trimmed = appended.length > MAX_DECK_HISTORY ? appended.slice(-MAX_DECK_HISTORY) : appended;
+      return {
+        ...prev,
+        [viewKey]: {
+          dateKey: baseView.date_key,
+          stack: trimmed,
+          index: trimmed.length - 1,
+        },
+      };
+    });
     setRecentMotifs(rolled.recent);
     saveRecentMotifs(rolled.recent);
+    setNotice(null);
+  };
+
+  const handlePrevCard = (): void => {
+    if (!baseView || !activeDeck || activeDeck.index <= 0) return;
+    setDecks((prev) => {
+      const cur = prev[viewKey];
+      if (!cur || cur.dateKey !== baseView.date_key || cur.index <= 0) return prev;
+      return {
+        ...prev,
+        [viewKey]: {
+          ...cur,
+          index: cur.index - 1,
+        },
+      };
+    });
     setNotice(null);
   };
 
@@ -732,7 +803,7 @@ export const UsageReportStudio: React.FC = () => {
         <div className="ur-head">
           <div className="ur-head-t">
             <h3>用量战报</h3>
-            <span className="ur-meta">32 套视觉母题 · 飞书与网页共用</span>
+            <span className="ur-meta">36 套视觉母题 · 飞书与网页共用</span>
           </div>
         </div>
         <div className="ur-empty">
@@ -778,7 +849,7 @@ export const UsageReportStudio: React.FC = () => {
         <div className="ur-empty">
           <p className="ur-empty-title">战报还在准备中</p>
           <p className="ur-empty-desc">
-            Covey 每 15 分钟自动汇总日报和近 7 天周报，首次同步后这里会自动显示。
+            Covey 每 15 分钟自动汇总日报、7 天、30 天、90 天和全部战报，首次同步后这里会自动显示。
           </p>
           <Button variant="secondary" size="sm" onClick={() => void reportQ.refetch()}>
             <RefreshCw size={14} aria-hidden="true" />
@@ -791,30 +862,26 @@ export const UsageReportStudio: React.FC = () => {
 
   const alternateSwitch = (() => {
     if (hasHours) return null;
-    if (tab === 'daily' && views.weekly_7d.metrics.hours > 0) {
-      return {
-        label: '先看近 7 天周报',
-        onClick: () => handleSelectPeriod('weekly_7d'),
-      };
-    }
     if (tab === 'daily' && !dailyLive && views.daily_live.metrics.hours > 0) {
-      return {
-        label: '先看今日实时',
-        onClick: () => handleSelectDailyLive(true),
-      };
+      return { label: '先看今日实时', onClick: () => handleSelectDailyLive(true) };
     }
     if (tab === 'daily' && dailyLive && views.daily.metrics.hours > 0) {
-      return {
-        label: '先看昨日收版',
-        onClick: () => handleSelectDailyLive(false),
-      };
+      return { label: '先看昨日收版', onClick: () => handleSelectDailyLive(false) };
     }
-    if (tab === 'weekly_7d' && (views.daily.metrics.hours > 0 || views.daily_live.metrics.hours > 0)) {
+    const candidates: readonly { period: UsageReportV2Period; label: string; view: UsageReportV2View | undefined }[] = [
+      { period: 'weekly_7d', label: '先看 7 天战报', view: views.weekly_7d },
+      { period: 'rolling_30d', label: '先看 30 天战报', view: views.rolling_30d },
+      { period: 'rolling_90d', label: '先看 90 天战报', view: views.rolling_90d },
+      { period: 'all', label: '先看全部战报', view: views.all },
+      { period: 'daily', label: '先看日报', view: views.daily.metrics.hours > 0 ? views.daily : views.daily_live },
+    ];
+    for (const cand of candidates) {
+      if (cand.period === tab || !cand.view || cand.view.metrics.hours <= 0) continue;
       return {
-        label: '先看日报',
+        label: cand.label,
         onClick: () => {
-          handleSelectPeriod('daily');
-          if (views.daily.metrics.hours <= 0 && views.daily_live.metrics.hours > 0) {
+          handleSelectPeriod(cand.period);
+          if (cand.period === 'daily' && views.daily.metrics.hours <= 0 && views.daily_live.metrics.hours > 0) {
             setDailyLive(true);
           }
         },
@@ -823,17 +890,30 @@ export const UsageReportStudio: React.FC = () => {
     return null;
   })();
 
-  const metaLine: string = baseView.footnote
-    ? `${baseView.label} · ${baseView.footnote.replace(/^\*\s*/u, '')}`
-    : baseView.label;
+  const metaLine: string = formatPeriodMetaLine(baseView);
+  const leadStories = leadStoriesOf(effectiveView);
+  const activeStoryObj = effectiveView.stories?.find((s) => s.key === effectiveView.story) ?? null;
+  const activeStoryPos = activeStoryObj && leadStories.length > 1
+    ? leadStories.indexOf(activeStoryObj.key)
+    : -1;
+  const motifEntry = renderedPoster ? MOTIF_CATALOG.motifs.find((m) => m.id === renderedPoster.motifId) : undefined;
+  const auxCoverageNote: string = (() => {
+    const byStory = storyAuxNote(activeStoryObj);
+    if (byStory) return byStory;
+    for (const req of motifEntry?.requires ?? []) {
+      const note = coverageAuxNote(effectiveView, req);
+      if (note) return note;
+    }
+    return '';
+  })();
 
   return (
     <section className="ur-wrap" aria-label="用量战报">
-      {/* 第 1 组控件：顶栏与周期胶囊（日报含昨日收版/今日实时轻切｜近 7 天周报） */}
+      {/* 第 1 组控件：顶栏与 5 档周期胶囊（日报含昨日收版/今日实时轻切｜7 天｜30 天｜90 天｜全部） */}
       <div className="ur-head">
         <div className="ur-head-t">
           <h3>用量战报</h3>
-          <span className="ur-meta">{metaLine}</span>
+          <span className="ur-meta" data-testid="ur-period-meta">{metaLine}</span>
         </div>
         <div className="ur-period-bar">
           <Segmented<UsageReportV2Period>
@@ -841,7 +921,7 @@ export const UsageReportStudio: React.FC = () => {
             label="切换战报周期"
             value={tab}
             onValueChange={handleSelectPeriod}
-            items={PERIOD_ITEMS}
+            items={periodItems}
             className="ur-period-seg"
           />
           {tab === 'daily' ? (
@@ -887,7 +967,7 @@ export const UsageReportStudio: React.FC = () => {
               ? '今天还没有累计工时，跑满 1 小时后会在这里实时更新。'
               : tab === 'daily'
                 ? '最近还没有完整一天的工时记录，跑出记录后会自动生成战报。'
-                : '近 7 天还没有工时记录，等跑出记录后会自动生成战报。'}
+                : '这一段时间还没有工时记录，等跑出记录后会自动生成战报。'}
           </p>
           {alternateSwitch ? (
             <Button variant="secondary" size="sm" onClick={alternateSwitch.onClick}>
@@ -937,6 +1017,7 @@ export const UsageReportStudio: React.FC = () => {
               <span className="ur-stage-meta">
                 {renderedPoster.motifName}
                 {renderedPoster.paletteName ? ` · ${renderedPoster.paletteName}` : ''}
+                {auxCoverageNote ? ` · ${auxCoverageNote}` : ''}
                 {` · ${V2_EXPORT_W} × ${V2_EXPORT_H}`}
               </span>
               <button
@@ -950,9 +1031,24 @@ export const UsageReportStudio: React.FC = () => {
             </div>
           </div>
 
-          {/* 右侧工作区：主按钮组 + 自定义名字与隐私开关 */}
+          {/* 右侧工作区：当前看点提示 + 主按钮组 + 自定义名字与隐私开关 */}
           <div className="ur-desk">
-            {/* 第 2 组控件（右）：操作按钮组（支持飞书时含发到飞书主钮，配保存/复制/换一张） */}
+            {activeStoryObj ? (
+              <div className="ur-story-line" data-testid="ur-story-line">
+                <div className="ur-story-head">
+                  <span className="ur-story-tag">本张看点</span>
+                  {activeStoryPos >= 0 ? (
+                    <span className="ur-story-step">{`${activeStoryPos + 1} / ${leadStories.length}`}</span>
+                  ) : null}
+                  {auxCoverageNote ? (
+                    <span className="ur-story-aux" data-testid="ur-story-aux">{auxCoverageNote}</span>
+                  ) : null}
+                </div>
+                <p className="ur-story-title">{activeStoryObj.text.title}</p>
+              </div>
+            ) : null}
+
+            {/* 第 2 组控件（右）：操作按钮组（支持飞书时含发到飞书主钮，配保存/复制/上一张/换一张） */}
             <div className="ur-actions">
               <div className="ur-actions-row">
                 {canSendFeishu ? (
@@ -991,9 +1087,21 @@ export const UsageReportStudio: React.FC = () => {
                     <Button
                       variant="secondary"
                       size="md"
+                      disabled={!canGoPrev || exportBusy !== null}
+                      onClick={handlePrevCard}
+                      className="ur-act-prev"
+                      data-testid="ur-prev-card"
+                    >
+                      <Undo2 size={15} aria-hidden="true" />
+                      上一张
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="md"
                       disabled={exportBusy !== null}
                       onClick={handleRerollCard}
-                      className="ur-act-reroll ur-act-wide"
+                      className="ur-act-reroll"
+                      data-testid="ur-reroll-card"
                     >
                       <Dices size={15} aria-hidden="true" />
                       换一张
@@ -1001,26 +1109,6 @@ export const UsageReportStudio: React.FC = () => {
                   </>
                 ) : (
                   <>
-                    <Button
-                      variant="secondary"
-                      size="md"
-                      disabled={exportBusy !== null}
-                      onClick={handleRerollCard}
-                      className="ur-act-reroll"
-                    >
-                      <Dices size={15} aria-hidden="true" />
-                      换一张
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="md"
-                      disabled={exportBusy !== null}
-                      onClick={() => void handleCopyPng(false)}
-                      className="ur-act-copy"
-                    >
-                      <Copy size={15} aria-hidden="true" />
-                      {exportBusy === 'copy' ? '正在复制…' : '复制图片'}
-                    </Button>
                     <Button
                       variant="brand"
                       size="lg"
@@ -1030,6 +1118,38 @@ export const UsageReportStudio: React.FC = () => {
                     >
                       <Download size={15} aria-hidden="true" />
                       {exportBusy === 'save' ? '正在导出…' : '保存高清图'}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="md"
+                      disabled={exportBusy !== null}
+                      onClick={() => void handleCopyPng(false)}
+                      className="ur-act-copy ur-act-wide"
+                    >
+                      <Copy size={15} aria-hidden="true" />
+                      {exportBusy === 'copy' ? '正在复制…' : '复制图片'}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="md"
+                      disabled={!canGoPrev || exportBusy !== null}
+                      onClick={handlePrevCard}
+                      className="ur-act-prev"
+                      data-testid="ur-prev-card"
+                    >
+                      <Undo2 size={15} aria-hidden="true" />
+                      上一张
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="md"
+                      disabled={exportBusy !== null}
+                      onClick={handleRerollCard}
+                      className="ur-act-reroll"
+                      data-testid="ur-reroll-card"
+                    >
+                      <Dices size={15} aria-hidden="true" />
+                      换一张
                     </Button>
                   </>
                 )}
