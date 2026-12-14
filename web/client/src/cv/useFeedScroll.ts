@@ -472,9 +472,11 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   // 你的滚动：最近 800ms 里有滚轮、触摸、按键或按下（滚动条），才算你滚的；程序自己的滚动由 ownTop 认出来
   const touchY = useRef<number | null>(null);
   const touchGuardTimer = useRef<number>(0);
+  const touchTarget = useRef<EventTarget | null>(null);
   const clearTouch = useCallback((): void => {
     touching.current = false;
     touchY.current = null;
+    touchTarget.current = null;
     if (touchGuardTimer.current) {
       window.clearTimeout(touchGuardTimer.current);
       touchGuardTimer.current = 0;
@@ -482,11 +484,19 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   }, []);
   const armTouchGuard = useCallback((): void => {
     if (touchGuardTimer.current) window.clearTimeout(touchGuardTimer.current);
-    touchGuardTimer.current = window.setTimeout(() => {
+    // 手指静止按住时一个 touchmove 都没有，不能只按时间复位：按下时的元素还在页面上就继续当按着，
+    // 只有它被卸掉（touchend 冒不上来）才复位
+    const check = (): void => {
+      if ((touchTarget.current as Node | null)?.isConnected) {
+        touchGuardTimer.current = window.setTimeout(check, TOUCH_STALE_MS);
+        return;
+      }
       touchGuardTimer.current = 0;
       touching.current = false;
       touchY.current = null;
-    }, TOUCH_STALE_MS);
+      touchTarget.current = null;
+    };
+    touchGuardTimer.current = window.setTimeout(check, TOUCH_STALE_MS);
   }, []);
   // 兜底复位 touching：防目标移出滚动区、切后台/失焦或元素卸载吞掉 touchend 后长期卡在触摸态阻塞自动续载
   useEffect(() => {
@@ -534,6 +544,7 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   const onTouchStart = (e: React.TouchEvent): void => {
     touched();
     touching.current = true;
+    touchTarget.current = e.target;
     armTouchGuard();
     touchY.current = e.touches[0]?.clientY ?? null;
   };

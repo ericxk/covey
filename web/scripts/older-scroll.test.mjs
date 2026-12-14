@@ -1478,7 +1478,7 @@ test('mountEarlier 延后、分帧步长队列、按钮直挂与手机首窗高�
   }
 });
 
-test('useFeedScroll touching 复位保护：连续 touchmove 续期，目标卸载失联超 2 秒与 window 级结束/失焦/切后台均自动复位', () => {
+test('useFeedScroll touching 复位保护：目标在页静止按住 3 秒保持为真、目标卸载满 2 秒及 window 级结束/失焦/切后台自动复位', () => {
   let now = 0;
   let timerSeq = 0;
   const timers = new Map();
@@ -1611,30 +1611,49 @@ test('useFeedScroll touching 复位保护：连续 touchmove 续期，目标卸�
     for (const eff of effects.splice(0)) slots[eff.idx].cleanup = eff.fn();
 
     // 1) 持续慢拖（每 1000ms 有 touchmove）不断续期，满 3500ms 仍保持 touching=true
-    out.onTouchStart({ touches: [{ clientY: 400 }] });
+    const liveTarget = { isConnected: true };
+    out.onTouchStart({ target: liveTarget, touches: [{ clientY: 400 }] });
     assert.equal(out.touching.current, true);
     for (let i = 1; i <= 3; i += 1) {
       tickTimers(1000);
       out.onTouchMove({ touches: [{ clientY: 400 + i }] });
       assert.equal(out.touching.current, true, `持续拖动第 ${i} 秒 touching 保持为真`);
     }
-    // 2) 目标元素中途卸载吞掉 touchend：无 touchmove 满 2000ms 后自动复位
+    out.onTouchEnd({ touches: [] });
+    assert.equal(out.touching.current, false, '正常松手立即复位 touching');
+
+    // 2a) 手指静止按住且目标元素仍在 DOM（isConnected=true）：3 秒无 touchmove 仍保持 touching=true
+    const stillTarget = { isConnected: true };
+    out.onTouchStart({ target: stillTarget, touches: [{ clientY: 400 }] });
+    assert.equal(out.touching.current, true);
+    tickTimers(2000);
+    assert.equal(out.touching.current, true, '目标元素仍在页面上，满 2000ms 无 touchmove 不得误判松手');
+    tickTimers(1000);
+    assert.equal(out.touching.current, true, '目标元素仍在页面上，静止按住 3000ms 无 touchmove 仍保持 touching=true');
+    out.onTouchEnd({ touches: [] });
+    assert.equal(out.touching.current, false, '静止按住 3 秒后正常松手立即复位');
+
+    // 2b) 按下的目标元素中途卸载（isConnected=false）吞掉 touchend：满 2000ms 后自动复位
+    const detachedTarget = { isConnected: true };
+    out.onTouchStart({ target: detachedTarget, touches: [{ clientY: 400 }] });
+    assert.equal(out.touching.current, true);
+    detachedTarget.isConnected = false;
     tickTimers(1999);
-    assert.equal(out.touching.current, true, '未满 2000ms 仍按触摸态保护');
+    assert.equal(out.touching.current, true, '元素卸载后未满 2000ms 仍保持触摸态保护');
     tickTimers(1);
-    assert.equal(out.touching.current, false, '超过 2000ms 无 touchmove 自动复位 touching');
+    assert.equal(out.touching.current, false, '元素卸载（isConnected=false）满 2000ms 后自动复位 touching');
 
     // 3) window 级捕获 touchend / blur / 切后台立即复位
-    out.onTouchStart({ touches: [{ clientY: 300 }] });
+    out.onTouchStart({ target: { isConnected: true }, touches: [{ clientY: 300 }] });
     assert.equal(out.touching.current, true);
     emit(winListeners, 'touchend', { touches: [] });
     assert.equal(out.touching.current, false, 'window touchend 立即复位');
 
-    out.onTouchStart({ touches: [{ clientY: 300 }] });
+    out.onTouchStart({ target: { isConnected: true }, touches: [{ clientY: 300 }] });
     emit(winListeners, 'blur');
     assert.equal(out.touching.current, false, 'window blur 立即复位');
 
-    out.onTouchStart({ touches: [{ clientY: 300 }] });
+    out.onTouchStart({ target: { isConnected: true }, touches: [{ clientY: 300 }] });
     globalThis.document.hidden = true;
     emit(docListeners, 'visibilitychange');
     assert.equal(out.touching.current, false, '页面隐藏（visibilitychange）立即复位');
