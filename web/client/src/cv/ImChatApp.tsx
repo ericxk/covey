@@ -129,9 +129,12 @@ import {
   canRecallOwnMessage,
   chatPreview,
   classifyBareMedia,
+  classifyImPrependAnchor,
   collectMessagesImageRefs,
   computeActionToolbarPlacement,
   computeChatImageBox,
+  computeImOlderDeferMs,
+  computeImPrependScrollDelta,
   computeMessageGroupFlags,
   computeMessageRenderWindow,
   computePinnedCollapse,
@@ -156,6 +159,7 @@ import {
   IM_FORWARD_MSGS_MAX,
   IM_MEDIA_PRIO,
   IM_MEMBER_VISIBLE_AVATARS,
+  IM_OLDER_TOUCH_RETRY_MS,
   IM_RENDER_WINDOW_DEFAULT_HEIGHT,
   IM_RENDER_WINDOW_THRESHOLD,
   IM_SEARCH_CHAT_PREVIEW_LIMIT,
@@ -174,6 +178,7 @@ import {
   matchChatProxyContact,
   mediaKey,
   messageDayKey,
+  refreshImPrependAnchorSnapshot,
   resolveImSendFormat,
   saveImDraft,
   saveImMessageAlign,
@@ -181,6 +186,7 @@ import {
   shouldImComposerSend,
   sliceSearchSection,
   splitMessageSegments,
+  supportsImNativeScrollAnchor,
   threadActivityDismissKey,
   utf8ByteLength,
   type ImActionToolbarPlacement,
@@ -196,6 +202,7 @@ import {
   type ImEmojiCatalogGroup,
   type ImFolder,
   type ImGalleryPhotoRef,
+  type ImLoadOlderOutcome,
   type ImMediaFile,
   type ImMediaImage,
   type ImMediaPriority,
@@ -203,6 +210,8 @@ import {
   type ImMember,
   type ImMessage,
   type ImMessageAlign,
+  type ImPrependAnchorCandidate,
+  type ImPrependScrollAnchor,
   type ImReaction,
   type ImReplyRef,
   type ImRichBlock,
@@ -220,6 +229,75 @@ import { useImChat, type ImOpenThreadTarget } from './useImChat';
 import './imChat.css';
 
 const NEW_TOPIC_DRAFT_KEY = '__new_topic__';
+const IM_ANCHOR_CANDIDATES_MAX = 3;
+const IM_TOUCH_RESTORE_MAX_MS = 2500;
+
+function escapeImAttrValue(value: string): string {
+  return typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+    ? CSS.escape(value)
+    : value.replace(/["\\]/g, '\\$&');
+}
+
+function measureImAnchorItemOffset(
+  feed: HTMLDivElement,
+  selectorPrefix: string,
+  attrName: 'data-msg-id' | 'data-thread-id',
+  itemId: string,
+): number | null {
+  if (!itemId) return null;
+  const node = feed.querySelector<HTMLElement>(`${selectorPrefix}[${attrName}="${escapeImAttrValue(itemId)}"]`);
+  if (!node) return null;
+  return node.getBoundingClientRect().top - feed.getBoundingClientRect().top;
+}
+
+function collectImVisibleCandidates(
+  feed: HTMLDivElement,
+  selector: string,
+  attr: 'msgId' | 'threadId',
+  indexOfId: (id: string) => number,
+): ImPrependAnchorCandidate[] {
+  const feedTop: number = feed.getBoundingClientRect().top;
+  const nodes = feed.querySelectorAll<HTMLElement>(selector);
+  const out: ImPrependAnchorCandidate[] = [];
+  for (const node of Array.from(nodes)) {
+    const id: string = (attr === 'threadId' ? node.dataset.threadId : node.dataset.msgId) || '';
+    if (!id) continue;
+    const rect: DOMRect = node.getBoundingClientRect();
+    if (rect.bottom > feedTop + 1) {
+      out.push({ itemId: id, offsetTop: rect.top - feedTop, index: indexOfId(id) });
+      if (out.length >= IM_ANCHOR_CANDIDATES_MAX) break;
+    }
+  }
+  return out;
+}
+
+function captureImFeedPrependAnchor(params: {
+  feed: HTMLDivElement;
+  scopeKey: string;
+  reqId: number;
+  ids: readonly string[];
+  selector: string;
+  attr: 'msgId' | 'threadId';
+  indexOfId: (id: string) => number;
+  windowStartIndex: number;
+}): ImPrependScrollAnchor {
+  const visible = collectImVisibleCandidates(params.feed, params.selector, params.attr, params.indexOfId);
+  const first = visible[0];
+  return {
+    scopeKey: params.scopeKey,
+    reqId: params.reqId,
+    anchorId: first?.itemId ?? '',
+    anchorOffsetTop: first?.offsetTop ?? 0,
+    anchorIndex: first?.index ?? -1,
+    fallbacks: visible.slice(1),
+    headId: params.ids[0] ?? '',
+    secondHeadId: params.ids[1] ?? '',
+    listLen: params.ids.length,
+    windowStartIndex: params.windowStartIndex,
+    scrollHeight: params.feed.scrollHeight,
+    scrollTop: params.feed.scrollTop,
+  };
+}
 
 /** 筛选页签：未读、@我 只在插件声明了对应能力时出现 */
 const FILTER_TABS: readonly { key: ImChatFilter; label: string; cap?: string }[] = [
@@ -4017,10 +4095,48 @@ export const ImChatApp: React.FC<{
   const dragDepthRef = useRef<number>(0);
   const drawerComposingRef = useRef<boolean>(false);
   const searchComposingRef = useRef<boolean>(false);
-  const prevScrollAnchorRef = useRef<{ height: number; top: number } | null>(null);
+  const prevScrollAnchorRef = useRef<ImPrependScrollAnchor | null>(null);
   const prevMsgCountRef = useRef<number>(0);
-  const drawerScrollAnchorRef = useRef<{ height: number; top: number } | null>(null);
+  const drawerScrollAnchorRef = useRef<ImPrependScrollAnchor | null>(null);
   const drawerPrevCountRef = useRef<number>(0);
+  const feedAnchorReqSeqRef = useRef<number>(0);
+  const drawerAnchorReqSeqRef = useRef<number>(0);
+  const feedOwnScrollRef = useRef<{ top: number; at: number } | null>(null);
+  const drawerOwnScrollRef = useRef<{ top: number; at: number } | null>(null);
+  const feedTouchingRef = useRef<boolean>(false);
+  const drawerTouchingRef = useRef<boolean>(false);
+  const feedLastScrollAtRef = useRef<number>(0);
+  const drawerLastScrollAtRef = useRef<number>(0);
+  const feedAutoOlderTimerRef = useRef<number | null>(null);
+  const drawerAutoOlderTimerRef = useRef<number | null>(null);
+  const pendingFeedWindowSettleRef = useRef<{
+    scopeKey: string;
+    matched: ImPrependAnchorCandidate;
+    fallbacks: readonly ImPrependAnchorCandidate[];
+    passesLeft: number;
+  } | null>(null);
+  const pendingFeedWindowSettleRafRef = useRef<number | null>(null);
+  const pendingFeedTouchRestoreRef = useRef<{
+    scopeKey: string;
+    matched: ImPrependAnchorCandidate;
+    fallbacks: readonly ImPrependAnchorCandidate[];
+    selectorPrefix: string;
+    attrName: 'data-msg-id' | 'data-thread-id';
+    expiresAt: number;
+  } | null>(null);
+  const pendingDrawerTouchRestoreRef = useRef<{
+    scopeKey: string;
+    matched: ImPrependAnchorCandidate;
+    fallbacks: readonly ImPrependAnchorCandidate[];
+    expiresAt: number;
+  } | null>(null);
+  const feedTouchRestoreTimerRef = useRef<number | null>(null);
+  const drawerTouchRestoreTimerRef = useRef<number | null>(null);
+  const nativeScrollAnchorRef = useRef<boolean>(supportsImNativeScrollAnchor());
+  const activeFeedIdsRef = useRef<readonly string[]>([]);
+  const drawerMessageIdsRef = useRef<readonly string[]>([]);
+  const feedAnchorScopeKeyRef = useRef<string>('');
+  const drawerAnchorScopeKeyRef = useRef<string>('');
   const drawerFocusWantedRef = useRef<boolean>(false);
   const lastHandledAnchorSeqRef = useRef<number>(0);
   const flashTimerRef = useRef<number | null>(null);
@@ -4067,9 +4183,44 @@ export const ImChatApp: React.FC<{
       : 'none';
   const drawerAtts = useAttachments(`im:${app.key}:drawer:${im.drawerThread?.threadId || 'none'}`);
 
+  const clearFeedPrependState = useCallback((): void => {
+    feedAnchorReqSeqRef.current += 1;
+    prevScrollAnchorRef.current = null;
+    pendingFeedWindowSettleRef.current = null;
+    pendingFeedTouchRestoreRef.current = null;
+    if (feedAutoOlderTimerRef.current !== null) {
+      window.clearTimeout(feedAutoOlderTimerRef.current);
+      feedAutoOlderTimerRef.current = null;
+    }
+    if (feedTouchRestoreTimerRef.current !== null) {
+      window.clearTimeout(feedTouchRestoreTimerRef.current);
+      feedTouchRestoreTimerRef.current = null;
+    }
+    if (pendingFeedWindowSettleRafRef.current !== null) {
+      window.cancelAnimationFrame(pendingFeedWindowSettleRafRef.current);
+      pendingFeedWindowSettleRafRef.current = null;
+    }
+  }, []);
+
+  const clearDrawerPrependState = useCallback((): void => {
+    drawerAnchorReqSeqRef.current += 1;
+    drawerScrollAnchorRef.current = null;
+    pendingDrawerTouchRestoreRef.current = null;
+    if (drawerAutoOlderTimerRef.current !== null) {
+      window.clearTimeout(drawerAutoOlderTimerRef.current);
+      drawerAutoOlderTimerRef.current = null;
+    }
+    if (drawerTouchRestoreTimerRef.current !== null) {
+      window.clearTimeout(drawerTouchRestoreTimerRef.current);
+      drawerTouchRestoreTimerRef.current = null;
+    }
+  }, []);
+
   // 桌面与手机首开消息页均停在空态，不自动选中首条会话，避免未经点击就清除未读红点与抢拉消息流
 
   useEffect(() => {
+    clearFeedPrependState();
+    clearDrawerPrependState();
     setActsMsgId('');
     setExpandedTopics({});
     setShowScrollBottom(false);
@@ -4113,7 +4264,21 @@ export const ImChatApp: React.FC<{
     setEditFeedback(null);
     im.setReadingAtBottom(true);
     prevMsgCountRef.current = 0;
-  }, [draftKey]);
+    drawerPrevCountRef.current = 0;
+  }, [clearDrawerPrependState, clearFeedPrependState, draftKey]);
+
+  useEffect(() => {
+    clearFeedPrependState();
+    prevMsgCountRef.current = 0;
+  }, [clearFeedPrependState, im.isTopicMode]);
+
+  useEffect(() => {
+    if (im.messagesLoading || im.topicsLoading) clearFeedPrependState();
+  }, [clearFeedPrependState, im.messagesLoading, im.topicsLoading]);
+
+  useEffect(() => {
+    if (im.drawerLoading) clearDrawerPrependState();
+  }, [clearDrawerPrependState, im.drawerLoading]);
 
   const toggleMsgAlign = useCallback((): void => {
     setMsgAlign((cur: ImMessageAlign) => {
@@ -4570,23 +4735,27 @@ export const ImChatApp: React.FC<{
       );
     }
     const nextKey = im.drawerThread?.threadId ? `drawer:${im.drawerThread.threadId}` : '';
+    const drawerChanged: boolean = prevKey !== nextKey;
     drawerDraftKeyRef.current = nextKey;
-    const restored = nextKey ? sharedDraftsRef.current.get(nextKey) : undefined;
-    setDrawerText(restored?.text ?? '');
-    setDrawerMentions(restored?.mentions ?? []);
-    setDrawerSyncToChat(Boolean(restored?.syncToChat));
-    setDrawerMentionTrigger(null);
-    setDrawerMentionForceOpen(false);
-    setDrawerMentionIdx(0);
-    setDrawerPreviewIdx(null);
-    drawerPrevCountRef.current = 0;
+    if (drawerChanged) {
+      clearDrawerPrependState();
+      const restored = nextKey ? sharedDraftsRef.current.get(nextKey) : undefined;
+      setDrawerText(restored?.text ?? '');
+      setDrawerMentions(restored?.mentions ?? []);
+      setDrawerSyncToChat(Boolean(restored?.syncToChat));
+      setDrawerMentionTrigger(null);
+      setDrawerMentionForceOpen(false);
+      setDrawerMentionIdx(0);
+      setDrawerPreviewIdx(null);
+      drawerPrevCountRef.current = 0;
+    }
     if (!im.drawerThread) return;
-    const shouldFocus: boolean = drawerFocusWantedRef.current || (desktop && im.drawerReplyCount === 0);
+    const shouldFocus: boolean = drawerFocusWantedRef.current || (drawerChanged && desktop && im.drawerReplyCount === 0);
     drawerFocusWantedRef.current = false;
     if (shouldFocus) {
       window.requestAnimationFrame(() => drawerTaRef.current?.focus());
     }
-  }, [desktop, im.cacheScope, im.drawerReplyCount, im.drawerThread?.threadId]);
+  }, [clearDrawerPrependState, desktop, im.cacheScope, im.drawerReplyCount, im.drawerThread?.threadId]);
 
   // 抽屉草稿 350ms 防抖写入共享草稿表
   useEffect(() => {
@@ -4698,49 +4867,21 @@ export const ImChatApp: React.FC<{
   }, [drawerText, desktop, im.drawerThread?.threadId]);
 
   const activeFeedLen: number = im.isTopicMode ? im.topicThreads.length : im.messages.length;
-
-  // 上拉翻页后保持阅读锚点；新消息/新话题到达且原本接近底部时自动贴底，停在上方时累计新消息浮标数
-  useLayoutEffect(() => {
-    const el: HTMLDivElement | null = feedRef.current;
-    if (!el) return;
-    if (prevScrollAnchorRef.current) {
-      const { height, top } = prevScrollAnchorRef.current;
-      prevScrollAnchorRef.current = null;
-      const delta: number = el.scrollHeight - height;
-      if (delta > 0) el.scrollTop = top + delta;
-      setFeedScrollWin({ top: el.scrollTop, height: el.clientHeight || 720 });
-      prevMsgCountRef.current = activeFeedLen;
-      return;
-    }
-    const prevCount: number = prevMsgCountRef.current;
-    prevMsgCountRef.current = activeFeedLen;
-    if (im.anchorMode || im.anchorSeq > lastHandledAnchorSeqRef.current) return;
-    if (activeFeedLen > prevCount) {
-      const nearBottom: boolean = prevCount === 0 || el.scrollHeight - el.clientHeight - el.scrollTop < 140;
-      if (nearBottom) {
-        el.scrollTop = el.scrollHeight;
-        setFeedScrollWin({ top: el.scrollTop, height: el.clientHeight || 720 });
-        // 长会话尾部行挂载并实测高度后可能撑高 scrollHeight，下一帧补齐贴底
-        if (!im.isTopicMode && activeFeedLen > IM_RENDER_WINDOW_THRESHOLD) {
-          window.requestAnimationFrame(() => {
-            const box = feedRef.current;
-            if (!box) return;
-            box.scrollTop = box.scrollHeight;
-            setFeedScrollWin({ top: box.scrollTop, height: box.clientHeight || 720 });
-          });
-        }
-        setNewBelowCount(0);
-        if (showScrollBottomRef.current) setShowScrollBottom(false);
-      } else if (prevCount > 0) {
-        setNewBelowCount((n: number) => n + (activeFeedLen - prevCount));
-      }
-    }
-  }, [activeFeedLen, im.anchorMode, im.anchorSeq, im.isTopicMode, im.messages, im.topicThreads]);
+  const feedAnchorScopeKey: string = im.selectedChatId ? `${im.isTopicMode ? 'topic' : 'msg'}:${im.selectedChatId}` : '';
+  feedAnchorScopeKeyRef.current = feedAnchorScopeKey;
+  const drawerAnchorScopeKey: string = im.drawerThread
+    ? `drawer:${im.drawerThread.chatId}:${im.drawerThread.threadId}`
+    : '';
+  drawerAnchorScopeKeyRef.current = drawerAnchorScopeKey;
+  const topicThreadIds: string[] = useMemo(() => im.topicThreads.map((t: ImThreadSummary) => t.threadId), [im.topicThreads]);
+  const drawerMessageIds: string[] = useMemo(() => im.drawerMessages.map((m: ImMessage) => m.msgId), [im.drawerMessages]);
+  drawerMessageIdsRef.current = drawerMessageIds;
 
   // 搜索定位上下文加载完成后，自动居中滚动并闪动高亮目标消息（兼容长会话滑动窗口）
   useEffect(() => {
     if (!im.anchorSeq || im.anchorSeq === lastHandledAnchorSeqRef.current) return;
     if (!im.anchorMsgId || im.messagesLoading || !im.messages.length) return;
+    clearFeedPrependState();
     const targetId = im.anchorMsgId;
     const feed = feedRef.current;
     if (!feed) return;
@@ -4773,7 +4914,7 @@ export const ImChatApp: React.FC<{
       flashTimerRef.current = null;
       setFlashMsgId((cur) => (cur === targetId ? '' : cur));
     }, 1800);
-  }, [im.anchorMsgId, im.anchorSeq, im.messages, im.messagesLoading]);
+  }, [clearFeedPrependState, im.anchorMsgId, im.anchorSeq, im.messages, im.messagesLoading]);
 
   useEffect(() => () => {
     if (flashTimerRef.current !== null) {
@@ -4784,27 +4925,151 @@ export const ImChatApp: React.FC<{
       window.cancelAnimationFrame(scrollWinRafRef.current);
       scrollWinRafRef.current = null;
     }
+    if (feedAutoOlderTimerRef.current !== null) {
+      window.clearTimeout(feedAutoOlderTimerRef.current);
+      feedAutoOlderTimerRef.current = null;
+    }
+    if (drawerAutoOlderTimerRef.current !== null) {
+      window.clearTimeout(drawerAutoOlderTimerRef.current);
+      drawerAutoOlderTimerRef.current = null;
+    }
+    if (feedTouchRestoreTimerRef.current !== null) {
+      window.clearTimeout(feedTouchRestoreTimerRef.current);
+      feedTouchRestoreTimerRef.current = null;
+    }
+    if (drawerTouchRestoreTimerRef.current !== null) {
+      window.clearTimeout(drawerTouchRestoreTimerRef.current);
+      drawerTouchRestoreTimerRef.current = null;
+    }
+    if (pendingFeedWindowSettleRafRef.current !== null) {
+      window.cancelAnimationFrame(pendingFeedWindowSettleRafRef.current);
+      pendingFeedWindowSettleRafRef.current = null;
+    }
   }, []);
 
-  // 抽屉内分页保持阅读锚点，新回复贴底
-  useLayoutEffect(() => {
-    const el: HTMLDivElement | null = drawerFeedRef.current;
-    if (!el || !im.drawerThread) return;
-    if (drawerScrollAnchorRef.current) {
-      const { height, top } = drawerScrollAnchorRef.current;
-      drawerScrollAnchorRef.current = null;
-      const delta: number = el.scrollHeight - height;
-      if (delta > 0) el.scrollTop = top + delta;
-      drawerPrevCountRef.current = im.drawerMessages.length;
+  const flushPendingFeedTouchRestore = useCallback((): void => {
+    const pending = pendingFeedTouchRestoreRef.current;
+    const el: HTMLDivElement | null = feedRef.current;
+    if (!pending || !el || pending.scopeKey !== feedAnchorScopeKeyRef.current || Date.now() > pending.expiresAt) {
+      pendingFeedTouchRestoreRef.current = null;
       return;
     }
-    const prevCount: number = drawerPrevCountRef.current;
-    drawerPrevCountRef.current = im.drawerMessages.length;
-    if (im.drawerMessages.length > prevCount) {
-      const nearBottom: boolean = prevCount === 0 || el.scrollHeight - el.clientHeight - el.scrollTop < 140;
-      if (nearBottom) el.scrollTop = el.scrollHeight;
+    if (feedTouchingRef.current || el.scrollTop < 0) {
+      if (feedTouchRestoreTimerRef.current === null) {
+        feedTouchRestoreTimerRef.current = window.setTimeout(() => {
+          feedTouchRestoreTimerRef.current = null;
+          flushPendingFeedTouchRestore();
+        }, IM_OLDER_TOUCH_RETRY_MS);
+      }
+      return;
     }
-  }, [im.drawerMessages, im.drawerThread]);
+    pendingFeedTouchRestoreRef.current = null;
+    const cands: ImPrependAnchorCandidate[] = [pending.matched, ...pending.fallbacks];
+    for (const cand of cands) {
+      const nextOffset = measureImAnchorItemOffset(el, pending.selectorPrefix, pending.attrName, cand.itemId);
+      if (nextOffset === null) continue;
+      const drift: number = nextOffset - cand.offsetTop;
+      if (Math.abs(drift) >= 1) {
+        el.scrollTop += drift;
+        feedOwnScrollRef.current = { top: el.scrollTop, at: Date.now() };
+        if (!imStateRef.current.isTopicMode) {
+          setFeedScrollWin({ top: el.scrollTop, height: el.clientHeight || 720 });
+        }
+      }
+      break;
+    }
+  }, []);
+
+  const flushPendingDrawerTouchRestore = useCallback((): void => {
+    const pending = pendingDrawerTouchRestoreRef.current;
+    const el: HTMLDivElement | null = drawerFeedRef.current;
+    if (!pending || !el || pending.scopeKey !== drawerAnchorScopeKeyRef.current || Date.now() > pending.expiresAt) {
+      pendingDrawerTouchRestoreRef.current = null;
+      return;
+    }
+    if (drawerTouchingRef.current || el.scrollTop < 0) {
+      if (drawerTouchRestoreTimerRef.current === null) {
+        drawerTouchRestoreTimerRef.current = window.setTimeout(() => {
+          drawerTouchRestoreTimerRef.current = null;
+          flushPendingDrawerTouchRestore();
+        }, IM_OLDER_TOUCH_RETRY_MS);
+      }
+      return;
+    }
+    pendingDrawerTouchRestoreRef.current = null;
+    const cands: ImPrependAnchorCandidate[] = [pending.matched, ...pending.fallbacks];
+    for (const cand of cands) {
+      const nextOffset = measureImAnchorItemOffset(el, '.im-drawer-reply', 'data-msg-id', cand.itemId);
+      if (nextOffset === null) continue;
+      const drift: number = nextOffset - cand.offsetTop;
+      if (Math.abs(drift) >= 1) {
+        el.scrollTop += drift;
+        drawerOwnScrollRef.current = { top: el.scrollTop, at: Date.now() };
+      }
+      break;
+    }
+  }, []);
+
+  // 抽屉内分页保持阅读锚点（仅在头部真新增更早回复时消费，3 秒轮询与新回复不提前清空），新回复贴底
+  useLayoutEffect(() => {
+    const el: HTMLDivElement | null = drawerFeedRef.current;
+    if (!el || !drawerAnchorScopeKey) return;
+    const anchor = drawerScrollAnchorRef.current;
+    if (anchor) {
+      const decision = classifyImPrependAnchor(anchor, drawerMessageIds, drawerAnchorScopeKey);
+      if (decision.action === 'invalidate') {
+        drawerScrollAnchorRef.current = null;
+      } else if (decision.action === 'apply') {
+        drawerScrollAnchorRef.current = null;
+        const plan = computeImPrependScrollDelta({
+          anchor,
+          prependedCount: decision.prependedCount,
+          currentScrollTop: el.scrollTop,
+          currentScrollHeight: el.scrollHeight,
+          measureItemOffsetTop: (id: string) => measureImAnchorItemOffset(el, '.im-drawer-reply', 'data-msg-id', id),
+        });
+        const beforeTop: number = el.scrollTop;
+        if (plan.kind === 'delta') {
+          el.scrollTop += plan.delta;
+        } else if (plan.kind === 'target') {
+          el.scrollTop = plan.targetTop;
+        }
+        const afterTop: number = el.scrollTop;
+        if (plan.kind !== 'none') {
+          drawerOwnScrollRef.current = { top: afterTop, at: Date.now() };
+        }
+        const expectedApplied: number = plan.kind === 'delta' ? plan.delta : plan.kind === 'target' ? plan.targetTop - beforeTop : 0;
+        const writeDropped: boolean = plan.kind !== 'none' && Math.abs(afterTop - beforeTop - expectedApplied) > 2;
+        if (plan.matched && (drawerTouchingRef.current || beforeTop < 0 || afterTop < 0 || writeDropped)) {
+          pendingDrawerTouchRestoreRef.current = {
+            scopeKey: drawerAnchorScopeKey,
+            matched: plan.matched,
+            fallbacks: anchor.fallbacks,
+            expiresAt: Date.now() + IM_TOUCH_RESTORE_MAX_MS,
+          };
+          if (drawerTouchRestoreTimerRef.current !== null) window.clearTimeout(drawerTouchRestoreTimerRef.current);
+          drawerTouchRestoreTimerRef.current = window.setTimeout(() => {
+            drawerTouchRestoreTimerRef.current = null;
+            flushPendingDrawerTouchRestore();
+          }, IM_OLDER_TOUCH_RETRY_MS);
+        }
+        drawerPrevCountRef.current = drawerMessageIds.length;
+        return;
+      } else {
+        drawerPrevCountRef.current = drawerMessageIds.length;
+        return;
+      }
+    }
+    const prevCount: number = drawerPrevCountRef.current;
+    drawerPrevCountRef.current = drawerMessageIds.length;
+    if (drawerMessageIds.length > prevCount) {
+      const nearBottom: boolean = prevCount === 0 || el.scrollHeight - el.clientHeight - el.scrollTop < 140;
+      if (nearBottom) {
+        el.scrollTop = el.scrollHeight;
+        drawerOwnScrollRef.current = { top: el.scrollTop, at: Date.now() };
+      }
+    }
+  }, [drawerAnchorScopeKey, drawerMessageIds, flushPendingDrawerTouchRestore]);
 
   // 多图灯箱：打开同消息/同会话图片集合并按需补拉当前及相邻图片
   const imStateRef = useRef(im);
@@ -5191,8 +5456,146 @@ export const ImChatApp: React.FC<{
     return () => window.cancelAnimationFrame(raf);
   }, [im.messages.length, syncTopJumpVisibility]);
 
+  const triggerLoadOlderMain = useCallback((manual: boolean): void => {
+    const el: HTMLDivElement | null = feedRef.current;
+    const cur = imStateRef.current;
+    const scopeKey: string = feedAnchorScopeKeyRef.current;
+    if (!el || !scopeKey) return;
+    const canLoad: boolean = cur.isTopicMode
+      ? cur.topicsHasMore && !cur.topicsLoadingOlder && !cur.topicsLoading
+      : cur.messagesHasMore && !cur.loadingOlder && !cur.messagesLoading;
+    if (!canLoad) return;
+    // 长会话滑动窗口从底部一把快滑到顶时，先等渲染窗口切回首行（start === 0）再采集可见锚点，避免抓到旧底部窗口行
+    if (!cur.isTopicMode && renderWinRef.current.windowed && renderWinRef.current.start > 0) {
+      setFeedScrollWin({ top: Math.max(0, el.scrollTop), height: el.clientHeight || 720 });
+      if (feedAutoOlderTimerRef.current !== null) window.clearTimeout(feedAutoOlderTimerRef.current);
+      feedAutoOlderTimerRef.current = window.setTimeout(() => {
+        feedAutoOlderTimerRef.current = null;
+        triggerLoadOlderMain(manual);
+      }, 16);
+      return;
+    }
+    if (!manual) {
+      if (el.scrollTop >= 64) return;
+      const deferMs: number = computeImOlderDeferMs({
+        touching: feedTouchingRef.current,
+        scrollTop: el.scrollTop,
+        quietMs: Date.now() - feedLastScrollAtRef.current,
+        nativeAnchor: nativeScrollAnchorRef.current,
+      });
+      if (deferMs > 0) {
+        if (feedAutoOlderTimerRef.current !== null) window.clearTimeout(feedAutoOlderTimerRef.current);
+        feedAutoOlderTimerRef.current = window.setTimeout(() => {
+          feedAutoOlderTimerRef.current = null;
+          triggerLoadOlderMain(false);
+        }, deferMs);
+        return;
+      }
+    }
+    if (feedAutoOlderTimerRef.current !== null) {
+      window.clearTimeout(feedAutoOlderTimerRef.current);
+      feedAutoOlderTimerRef.current = null;
+    }
+    const ids: readonly string[] = activeFeedIdsRef.current;
+    const reqId: number = ++feedAnchorReqSeqRef.current;
+    prevScrollAnchorRef.current = captureImFeedPrependAnchor({
+      feed: el,
+      scopeKey,
+      reqId,
+      ids,
+      selector: cur.isTopicMode ? '.im-topic-row[data-thread-id]' : '.im-msg-item[data-msg-id], .im-sys-row[data-msg-id]',
+      attr: cur.isTopicMode ? 'threadId' : 'msgId',
+      indexOfId: (id: string) => (cur.isTopicMode ? ids.indexOf(id) : (rowIndexByMsgIdRef.current.get(id) ?? ids.indexOf(id))),
+      windowStartIndex: !cur.isTopicMode && renderWinRef.current.windowed ? renderWinRef.current.start : 0,
+    });
+    const req: Promise<ImLoadOlderOutcome> = cur.isTopicMode ? cur.loadOlderTopics() : cur.loadOlderMessages();
+    void req.then((outcome: ImLoadOlderOutcome) => {
+      if (outcome !== 'prepended' && prevScrollAnchorRef.current?.reqId === reqId) {
+        prevScrollAnchorRef.current = null;
+      }
+    });
+  }, []);
+
+  const triggerLoadOlderDrawer = useCallback((manual: boolean): void => {
+    const el: HTMLDivElement | null = drawerFeedRef.current;
+    const cur = imStateRef.current;
+    const scopeKey: string = drawerAnchorScopeKeyRef.current;
+    if (!el || !scopeKey) return;
+    if (!cur.drawerHasMore || cur.drawerLoadingOlder || cur.drawerLoading) return;
+    if (!manual) {
+      if (el.scrollTop >= 64) return;
+      const deferMs: number = computeImOlderDeferMs({
+        touching: drawerTouchingRef.current,
+        scrollTop: el.scrollTop,
+        quietMs: Date.now() - drawerLastScrollAtRef.current,
+        nativeAnchor: nativeScrollAnchorRef.current,
+      });
+      if (deferMs > 0) {
+        if (drawerAutoOlderTimerRef.current !== null) window.clearTimeout(drawerAutoOlderTimerRef.current);
+        drawerAutoOlderTimerRef.current = window.setTimeout(() => {
+          drawerAutoOlderTimerRef.current = null;
+          triggerLoadOlderDrawer(false);
+        }, deferMs);
+        return;
+      }
+    }
+    if (drawerAutoOlderTimerRef.current !== null) {
+      window.clearTimeout(drawerAutoOlderTimerRef.current);
+      drawerAutoOlderTimerRef.current = null;
+    }
+    const ids: readonly string[] = drawerMessageIdsRef.current;
+    const reqId: number = ++drawerAnchorReqSeqRef.current;
+    drawerScrollAnchorRef.current = captureImFeedPrependAnchor({
+      feed: el,
+      scopeKey,
+      reqId,
+      ids,
+      selector: '.im-drawer-reply[data-msg-id]',
+      attr: 'msgId',
+      indexOfId: (id: string) => ids.indexOf(id),
+      windowStartIndex: 0,
+    });
+    void cur.loadOlderDrawerMessages().then((outcome: ImLoadOlderOutcome) => {
+      if (outcome !== 'prepended' && drawerScrollAnchorRef.current?.reqId === reqId) {
+        drawerScrollAnchorRef.current = null;
+      }
+    });
+  }, []);
+
   const onFeedScroll = (e: React.UIEvent<HTMLDivElement>): void => {
     const el: HTMLDivElement = e.currentTarget;
+    const own = feedOwnScrollRef.current;
+    const isOwnScroll: boolean = Boolean(own && Date.now() - own.at < 120 && Math.abs(el.scrollTop - own.top) <= 2);
+    if (isOwnScroll) {
+      feedOwnScrollRef.current = null;
+    } else {
+      feedLastScrollAtRef.current = Date.now();
+      pendingFeedWindowSettleRef.current = null;
+      if (!feedTouchingRef.current && el.scrollTop >= 0) {
+        pendingFeedTouchRestoreRef.current = null;
+      }
+      // 翻页请求在途期间用户继续滚动时，实时刷新当前阅读行锚点（保留最初 headId 与 reqId）
+      const armed = prevScrollAnchorRef.current;
+      if (armed && armed.scopeKey === feedAnchorScopeKeyRef.current && el.scrollTop >= 0) {
+        const ids: readonly string[] = activeFeedIdsRef.current;
+        const visible = collectImVisibleCandidates(
+          el,
+          im.isTopicMode ? '.im-topic-row[data-thread-id]' : '.im-msg-item[data-msg-id], .im-sys-row[data-msg-id]',
+          im.isTopicMode ? 'threadId' : 'msgId',
+          (id: string) => (im.isTopicMode ? ids.indexOf(id) : (rowIndexByMsgIdRef.current.get(id) ?? ids.indexOf(id))),
+        );
+        const first = visible[0];
+        prevScrollAnchorRef.current = refreshImPrependAnchorSnapshot(armed, {
+          anchorId: first?.itemId ?? '',
+          anchorOffsetTop: first?.offsetTop ?? 0,
+          anchorIndex: first?.index ?? -1,
+          fallbacks: visible.slice(1),
+          windowStartIndex: !im.isTopicMode && renderWinRef.current.windowed ? renderWinRef.current.start : 0,
+          scrollHeight: el.scrollHeight,
+          scrollTop: el.scrollTop,
+        });
+      }
+    }
     const distFromBottom: number = el.scrollHeight - el.clientHeight - el.scrollTop;
     const atBottom: boolean = distFromBottom < 80;
     im.setReadingAtBottom(atBottom);
@@ -5218,33 +5621,56 @@ export const ImChatApp: React.FC<{
       }
     }
     syncTopJumpVisibility(el);
+    if (isOwnScroll) return;
     if (im.isTopicMode) {
-      if (el.scrollTop < 64 && im.topicsHasMore && !im.topicsLoadingOlder && !im.topicsLoading) {
-        prevScrollAnchorRef.current = { height: el.scrollHeight, top: el.scrollTop };
-        void im.loadOlderTopics();
-      }
+      if (el.scrollTop < 64) triggerLoadOlderMain(false);
       return;
     }
     if (im.anchorMode && distFromBottom < 64 && !im.loadingNewer && !im.messagesLoading) {
       void im.loadNewerMessages();
     }
-    if (el.scrollTop < 64 && im.messagesHasMore && !im.loadingOlder && !im.messagesLoading) {
-      prevScrollAnchorRef.current = { height: el.scrollHeight, top: el.scrollTop };
-      void im.loadOlderMessages();
-    }
+    if (el.scrollTop < 64) triggerLoadOlderMain(false);
   };
 
   const onDrawerScroll = (e: React.UIEvent<HTMLDivElement>): void => {
     const el: HTMLDivElement = e.currentTarget;
-    if (el.scrollTop < 64 && im.drawerHasMore && !im.drawerLoadingOlder && !im.drawerLoading) {
-      drawerScrollAnchorRef.current = { height: el.scrollHeight, top: el.scrollTop };
-      void im.loadOlderDrawerMessages();
+    const own = drawerOwnScrollRef.current;
+    const isOwnScroll: boolean = Boolean(own && Date.now() - own.at < 120 && Math.abs(el.scrollTop - own.top) <= 2);
+    if (isOwnScroll) {
+      drawerOwnScrollRef.current = null;
+      return;
     }
+    drawerLastScrollAtRef.current = Date.now();
+    if (!drawerTouchingRef.current && el.scrollTop >= 0) {
+      pendingDrawerTouchRestoreRef.current = null;
+    }
+    const armed = drawerScrollAnchorRef.current;
+    if (armed && armed.scopeKey === drawerAnchorScopeKeyRef.current && el.scrollTop >= 0) {
+      const ids: readonly string[] = drawerMessageIdsRef.current;
+      const visible = collectImVisibleCandidates(
+        el,
+        '.im-drawer-reply[data-msg-id]',
+        'msgId',
+        (id: string) => ids.indexOf(id),
+      );
+      const first = visible[0];
+      drawerScrollAnchorRef.current = refreshImPrependAnchorSnapshot(armed, {
+        anchorId: first?.itemId ?? '',
+        anchorOffsetTop: first?.offsetTop ?? 0,
+        anchorIndex: first?.index ?? -1,
+        fallbacks: visible.slice(1),
+        windowStartIndex: 0,
+        scrollHeight: el.scrollHeight,
+        scrollTop: el.scrollTop,
+      });
+    }
+    if (el.scrollTop < 64) triggerLoadOlderDrawer(false);
   };
 
   const jumpToMessage = useCallback((msgId: string): void => {
     const feed = feedRef.current;
     if (!feed || !msgId) return;
+    clearFeedPrependState();
     const nodes = feed.querySelectorAll<HTMLElement>('[data-msg-id]');
     let target: HTMLElement | null = null;
     for (const node of Array.from(nodes)) {
@@ -5271,7 +5697,7 @@ export const ImChatApp: React.FC<{
     window.setTimeout(() => {
       setFlashMsgId((cur) => (cur === msgId ? '' : cur));
     }, 1500);
-  }, []);
+  }, [clearFeedPrependState]);
 
   const copyMessageText = useCallback((m: ImMessage): void => {
     const parts: string[] = [];
@@ -5698,6 +6124,7 @@ export const ImChatApp: React.FC<{
       const targetMsgId = kind === 'at_me' ? unreadMarkers.atMeMsgId : unreadMarkers.firstUnreadMsgId;
       const targetPos = kind === 'at_me' ? unreadMarkers.atMePos : unreadMarkers.firstUnreadPos;
       if (feed && targetMsgId) {
+        clearFeedPrependState();
         const node = feed.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(targetMsgId)}"]`);
         if (node) {
           node.scrollIntoView({ behavior: 'smooth', block: kind === 'at_me' ? 'center' : 'start' });
@@ -5730,7 +6157,7 @@ export const ImChatApp: React.FC<{
         });
       }
     },
-    [im, unreadMarkers],
+    [clearFeedPrependState, im, unreadMarkers],
   );
 
   const showTopicDrawer: boolean = Boolean(im.drawerThread && hasActivePane);
@@ -5763,6 +6190,12 @@ export const ImChatApp: React.FC<{
   }, [inlineOfflineTarget, im.drawerThread?.threadId, im.selectedChatId]);
 
   const displayRows: ImDisplayRow[] = useMemo(() => groupDisplayMessages(im.messages), [im.messages]);
+  const displayRowIds: string[] = useMemo(
+    () => displayRows.map((row: ImDisplayRow) => (row.kind === 'system' ? row.msgId : row.message.msgId)),
+    [displayRows],
+  );
+  const activeFeedIds: readonly string[] = im.isTopicMode ? topicThreadIds : displayRowIds;
+  activeFeedIdsRef.current = activeFeedIds;
   const displayGroupFlags = useMemo(() => computeMessageGroupFlags(displayRows), [displayRows]);
   const displayRowsLenRef = useRef<number>(displayRows.length);
   displayRowsLenRef.current = displayRows.length;
@@ -5801,6 +6234,146 @@ export const ImChatApp: React.FC<{
   );
   const renderWinRef = useRef(renderWin);
   renderWinRef.current = renderWin;
+
+  // 主消息流/话题流上翻锚点补位（仅当列表头部真新增更早条目时消费，3 秒轮询与已读刷新不提前清空）；新消息贴底
+  useLayoutEffect(() => {
+    const el: HTMLDivElement | null = feedRef.current;
+    if (!el || !feedAnchorScopeKey) return;
+    const anchor = prevScrollAnchorRef.current;
+    if (anchor) {
+      const decision = classifyImPrependAnchor(anchor, activeFeedIds, feedAnchorScopeKey);
+      if (decision.action === 'invalidate') {
+        prevScrollAnchorRef.current = null;
+      } else if (decision.action === 'apply') {
+        prevScrollAnchorRef.current = null;
+        const windowed: boolean = !im.isTopicMode && renderWinRef.current.windowed;
+        const selectorPrefix: string = im.isTopicMode ? '.im-topic-row' : '';
+        const attrName: 'data-msg-id' | 'data-thread-id' = im.isTopicMode ? 'data-thread-id' : 'data-msg-id';
+        const plan = computeImPrependScrollDelta({
+          anchor,
+          prependedCount: decision.prependedCount,
+          currentScrollTop: el.scrollTop,
+          currentScrollHeight: el.scrollHeight,
+          measureItemOffsetTop: (id: string) => measureImAnchorItemOffset(el, selectorPrefix, attrName, id),
+          resolveWindowedTop: windowed
+            ? (id: string) => {
+                const idx = rowIndexByMsgIdRef.current.get(id);
+                if (idx === undefined) return null;
+                return { index: idx, offsetPx: renderWinRef.current.offsetOf(idx) };
+              }
+            : undefined,
+        });
+        const beforeTop: number = el.scrollTop;
+        if (plan.kind === 'delta') {
+          el.scrollTop += plan.delta;
+        } else if (plan.kind === 'target') {
+          el.scrollTop = plan.targetTop;
+        }
+        const afterTop: number = el.scrollTop;
+        if (plan.kind !== 'none') {
+          feedOwnScrollRef.current = { top: afterTop, at: Date.now() };
+        }
+        if (!im.isTopicMode) {
+          setFeedScrollWin({ top: afterTop, height: el.clientHeight || 720 });
+        }
+        if (windowed && plan.needsWindowSettle && plan.matched) {
+          pendingFeedWindowSettleRef.current = {
+            scopeKey: feedAnchorScopeKey,
+            matched: plan.matched,
+            fallbacks: anchor.fallbacks,
+            passesLeft: 3,
+          };
+          if (pendingFeedWindowSettleRafRef.current !== null) {
+            window.cancelAnimationFrame(pendingFeedWindowSettleRafRef.current);
+          }
+          pendingFeedWindowSettleRafRef.current = window.requestAnimationFrame(() => {
+            pendingFeedWindowSettleRafRef.current = null;
+            pendingFeedWindowSettleRef.current = null;
+          });
+        }
+        const expectedApplied: number = plan.kind === 'delta' ? plan.delta : plan.kind === 'target' ? plan.targetTop - beforeTop : 0;
+        const writeDropped: boolean = plan.kind !== 'none' && Math.abs(afterTop - beforeTop - expectedApplied) > 2;
+        if (plan.matched && (feedTouchingRef.current || beforeTop < 0 || afterTop < 0 || writeDropped)) {
+          pendingFeedTouchRestoreRef.current = {
+            scopeKey: feedAnchorScopeKey,
+            matched: plan.matched,
+            fallbacks: anchor.fallbacks,
+            selectorPrefix,
+            attrName,
+            expiresAt: Date.now() + IM_TOUCH_RESTORE_MAX_MS,
+          };
+          if (feedTouchRestoreTimerRef.current !== null) window.clearTimeout(feedTouchRestoreTimerRef.current);
+          feedTouchRestoreTimerRef.current = window.setTimeout(() => {
+            feedTouchRestoreTimerRef.current = null;
+            flushPendingFeedTouchRestore();
+          }, IM_OLDER_TOUCH_RETRY_MS);
+        }
+        prevMsgCountRef.current = activeFeedLen;
+        return;
+      } else {
+        const prevCount: number = prevMsgCountRef.current;
+        prevMsgCountRef.current = activeFeedLen;
+        if (activeFeedLen > prevCount && prevCount > 0) {
+          const dist: number = el.scrollHeight - el.clientHeight - el.scrollTop;
+          if (dist >= 140) setNewBelowCount((n: number) => n + (activeFeedLen - prevCount));
+        }
+        return;
+      }
+    }
+    const prevCount: number = prevMsgCountRef.current;
+    prevMsgCountRef.current = activeFeedLen;
+    if (im.anchorMode || im.anchorSeq > lastHandledAnchorSeqRef.current) return;
+    if (activeFeedLen > prevCount) {
+      const nearBottom: boolean = prevCount === 0 || el.scrollHeight - el.clientHeight - el.scrollTop < 140;
+      if (nearBottom) {
+        el.scrollTop = el.scrollHeight;
+        feedOwnScrollRef.current = { top: el.scrollTop, at: Date.now() };
+        setFeedScrollWin({ top: el.scrollTop, height: el.clientHeight || 720 });
+        // 长会话尾部行挂载并实测高度后可能撑高 scrollHeight，下一帧补齐贴底
+        if (!im.isTopicMode && activeFeedLen > IM_RENDER_WINDOW_THRESHOLD) {
+          window.requestAnimationFrame(() => {
+            const box = feedRef.current;
+            if (!box) return;
+            box.scrollTop = box.scrollHeight;
+            feedOwnScrollRef.current = { top: box.scrollTop, at: Date.now() };
+            setFeedScrollWin({ top: box.scrollTop, height: box.clientHeight || 720 });
+          });
+        }
+        setNewBelowCount(0);
+        if (showScrollBottomRef.current) setShowScrollBottom(false);
+      } else if (prevCount > 0) {
+        setNewBelowCount((n: number) => n + (activeFeedLen - prevCount));
+      }
+    }
+  }, [activeFeedIds, activeFeedLen, feedAnchorScopeKey, flushPendingFeedTouchRestore, im.anchorMode, im.anchorSeq, im.isTopicMode]);
+
+  // 长会话滑动窗口切窗后二次精调：消除 topSpacerPx 估算高度与 flex gap 带来的残余位移
+  useLayoutEffect(() => {
+    const pending = pendingFeedWindowSettleRef.current;
+    const el: HTMLDivElement | null = feedRef.current;
+    if (!pending || !el || im.isTopicMode || pending.scopeKey !== feedAnchorScopeKey) {
+      if (pending && (im.isTopicMode || pending.scopeKey !== feedAnchorScopeKey)) {
+        pendingFeedWindowSettleRef.current = null;
+      }
+      return;
+    }
+    const cands: ImPrependAnchorCandidate[] = [pending.matched, ...pending.fallbacks];
+    for (const cand of cands) {
+      const nextOffset = measureImAnchorItemOffset(el, '', 'data-msg-id', cand.itemId);
+      if (nextOffset === null) continue;
+      const drift: number = nextOffset - cand.offsetTop;
+      if (Math.abs(drift) >= 1) {
+        el.scrollTop += drift;
+        feedOwnScrollRef.current = { top: el.scrollTop, at: Date.now() };
+        setFeedScrollWin({ top: el.scrollTop, height: el.clientHeight || 720 });
+        pending.passesLeft -= 1;
+        if (pending.passesLeft <= 0) pendingFeedWindowSettleRef.current = null;
+      } else {
+        pendingFeedWindowSettleRef.current = null;
+      }
+      return;
+    }
+  }, [feedAnchorScopeKey, im.isTopicMode, renderWin.end, renderWin.start, renderWin.topSpacerPx]);
 
   // 窗口化跨屏跳转落位：目标行挂载入 DOM 后立刻精确定位并闪动高亮
   useLayoutEffect(() => {
@@ -7095,6 +7668,7 @@ export const ImChatApp: React.FC<{
                         type="button"
                         className="im-anchor-btn"
                         onClick={() => {
+                          clearFeedPrependState();
                           setNewBelowCount(0);
                           void im.jumpToLatest();
                         }}
@@ -7111,6 +7685,23 @@ export const ImChatApp: React.FC<{
                     className={`im-msg-feed${im.isTopicMode ? ' is-topic' : ''}`}
                     data-testid="im-msg-feed"
                     onScroll={onFeedScroll}
+                    onTouchStart={() => {
+                      feedTouchingRef.current = true;
+                      feedLastScrollAtRef.current = Date.now();
+                    }}
+                    onTouchEnd={(e) => {
+                      if (e.touches.length) return;
+                      feedTouchingRef.current = false;
+                      feedLastScrollAtRef.current = Date.now();
+                      flushPendingFeedTouchRestore();
+                      if (feedRef.current && feedRef.current.scrollTop < 64) triggerLoadOlderMain(false);
+                    }}
+                    onTouchCancel={() => {
+                      feedTouchingRef.current = false;
+                      feedLastScrollAtRef.current = Date.now();
+                      flushPendingFeedTouchRestore();
+                      if (feedRef.current && feedRef.current.scrollTop < 64) triggerLoadOlderMain(false);
+                    }}
                   >
                     {im.draftDm ? (
                       <div className="im-empty-dm" data-testid="im-empty-dm">
@@ -7160,11 +7751,7 @@ export const ImChatApp: React.FC<{
                                 className="im-older-btn"
                                 disabled={im.topicsLoadingOlder}
                                 data-testid="im-load-older-topics"
-                                onClick={() => {
-                                  const el: HTMLDivElement | null = feedRef.current;
-                                  if (el) prevScrollAnchorRef.current = { height: el.scrollHeight, top: el.scrollTop };
-                                  void im.loadOlderTopics();
-                                }}
+                                onClick={() => triggerLoadOlderMain(true)}
                               >
                                 {im.topicsLoadingOlder ? '正在加载更早话题…' : '加载更早话题'}
                               </button>
@@ -7483,11 +8070,7 @@ export const ImChatApp: React.FC<{
                               className="im-older-btn"
                               disabled={im.loadingOlder}
                               data-testid="im-load-older"
-                              onClick={() => {
-                                const el: HTMLDivElement | null = feedRef.current;
-                                if (el) prevScrollAnchorRef.current = { height: el.scrollHeight, top: el.scrollTop };
-                                void im.loadOlderMessages();
-                              }}
+                              onClick={() => triggerLoadOlderMain(true)}
                             >
                               {im.loadingOlder ? '正在加载更早消息…' : '加载更早消息'}
                             </button>
@@ -7544,7 +8127,7 @@ export const ImChatApp: React.FC<{
                                         <span>{dateDividerLabel(row.createdAt)}</span>
                                       </div>
                                     ) : null}
-                                    <div className="im-sys-row" data-testid="im-sys-row" role="note">
+                                    <div className="im-sys-row" data-testid="im-sys-row" data-msg-id={row.msgId} role="note">
                                       <span className="im-sys-note">
                                         <span>{row.text}</span>
                                         {row.count > 1 ? <span className="im-sys-num short">· 折叠 {row.count} 条</span> : null}
@@ -7703,6 +8286,7 @@ export const ImChatApp: React.FC<{
                         data-testid="im-scroll-bottom-btn"
                         aria-label={im.anchorMode ? '回到最新消息' : '回到底部'}
                         onClick={() => {
+                          clearFeedPrependState();
                           setNewBelowCount(0);
                           if (im.anchorMode) {
                             void im.jumpToLatest();
@@ -8221,6 +8805,23 @@ export const ImChatApp: React.FC<{
                 className="im-drawer-feed"
                 data-testid="im-drawer-feed"
                 onScroll={onDrawerScroll}
+                onTouchStart={() => {
+                  drawerTouchingRef.current = true;
+                  drawerLastScrollAtRef.current = Date.now();
+                }}
+                onTouchEnd={(e) => {
+                  if (e.touches.length) return;
+                  drawerTouchingRef.current = false;
+                  drawerLastScrollAtRef.current = Date.now();
+                  flushPendingDrawerTouchRestore();
+                  if (drawerFeedRef.current && drawerFeedRef.current.scrollTop < 64) triggerLoadOlderDrawer(false);
+                }}
+                onTouchCancel={() => {
+                  drawerTouchingRef.current = false;
+                  drawerLastScrollAtRef.current = Date.now();
+                  flushPendingDrawerTouchRestore();
+                  if (drawerFeedRef.current && drawerFeedRef.current.scrollTop < 64) triggerLoadOlderDrawer(false);
+                }}
               >
                 <div className="im-drawer-root">
                   <div className="im-drawer-root-hd">
@@ -8284,11 +8885,7 @@ export const ImChatApp: React.FC<{
                       className="im-older-btn"
                       disabled={im.drawerLoadingOlder}
                       data-testid="im-drawer-load-older"
-                      onClick={() => {
-                        const el: HTMLDivElement | null = drawerFeedRef.current;
-                        if (el) drawerScrollAnchorRef.current = { height: el.scrollHeight, top: el.scrollTop };
-                        void im.loadOlderDrawerMessages();
-                      }}
+                      onClick={() => triggerLoadOlderDrawer(true)}
                     >
                       {im.drawerLoadingOlder ? '正在加载更早回复…' : '加载更早回复'}
                     </button>

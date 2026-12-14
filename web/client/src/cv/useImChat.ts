@@ -46,6 +46,7 @@ import {
   applyMessageRecalled,
   applyReadStatesToMessages,
   applySentChatSummary,
+  areImValuesEqual,
   buildForwardTargetFromContact,
   buildImMediaPayload,
   buildSearchFilterPayload,
@@ -152,6 +153,7 @@ import {
   type ImEmojiCatalogGroup,
   type ImFolder,
   type ImListCache,
+  type ImLoadOlderOutcome,
   type ImMediaFile,
   type ImMediaImage,
   type ImMediaPriority,
@@ -257,7 +259,7 @@ export interface UseImChatState {
   newSinceAnchor: number;
   openMessageContext: (chatId: string, opts: { pos?: number; msgId: string; chatHint?: ImChatSummary }) => Promise<void>;
   jumpToLatest: () => Promise<void>;
-  loadOlderMessages: () => Promise<void>;
+  loadOlderMessages: () => Promise<ImLoadOlderOutcome>;
   refreshActiveChat: () => Promise<void>;
   refreshChatList: () => Promise<void>;
   members: ImMember[];
@@ -406,7 +408,7 @@ export interface UseImChatState {
   topicsLoadingOlder: boolean;
   topicsHasMore: boolean;
   topicsError: string;
-  loadOlderTopics: () => Promise<void>;
+  loadOlderTopics: () => Promise<ImLoadOlderOutcome>;
   createTopic: (
     topicTitle: string,
     text: string,
@@ -427,7 +429,7 @@ export interface UseImChatState {
   drawerSending: boolean;
   openTopicDrawer: (target: ImOpenThreadTarget, previewReplies?: readonly ImThreadPreviewReply[]) => void;
   closeTopicDrawer: () => void;
-  loadOlderDrawerMessages: () => Promise<void>;
+  loadOlderDrawerMessages: () => Promise<ImLoadOlderOutcome>;
   refreshDrawer: () => Promise<void>;
   sendDrawerReply: (
     text: string,
@@ -701,12 +703,16 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   );
   const messagesRef = useRef<ImMessage[]>(messages);
   messagesRef.current = messages;
+  const topicThreadsRef = useRef<ImThreadSummary[]>(topicThreads);
+  topicThreadsRef.current = topicThreads;
+  const drawerMessagesRef = useRef<ImMessage[]>(drawerMessages);
+  drawerMessagesRef.current = drawerMessages;
   const localReadFloorRef = useRef<Map<string, { readPos: number; readAtMs: number }>>(new Map());
-  const topicInFlightRef = useRef<boolean>(false);
-  const drawerInFlightRef = useRef<boolean>(false);
+  const topicInFlightRef = useRef<number>(0);
+  const drawerInFlightRef = useRef<number>(0);
   const topicIdbPersistTimerRef = useRef<number | null>(null);
   const activeScopeRef = useRef<string>(cacheScope);
-  const msgInFlightRef = useRef<boolean>(false);
+  const msgInFlightRef = useRef<number>(0);
   const listInFlightRef = useRef<boolean>(false);
   // 用户点出来的查询还没回来的条数：后台轮询和预取车道见到就让路，不和点击抢插件
   const userOpsRef = useRef<number>(0);
@@ -986,6 +992,8 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     setExtraSelectedChat(null);
     setDraftDm(null);
     setMessages([]);
+    setMessagesLoading(false);
+    setLoadingOlder(false);
     setMessagesNextCursor('');
     setMessagesHasMore(false);
     setMessagesError('');
@@ -1711,15 +1719,15 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   }, [entryId, pluginId, runPluginOp, schedulePersistMediaMap]);
 
   const fetchMessages = useCallback(
-    async (chatId: string, mode: 'replace' | 'refresh' | 'prepend' | 'append', cursor = ''): Promise<void> => {
-      if (!chatId) return;
-      if (mode === 'append' && (msgInFlightRef.current || anchorModeRef.current)) return;
+    async (chatId: string, mode: 'replace' | 'refresh' | 'prepend' | 'append', cursor = ''): Promise<ImLoadOlderOutcome> => {
+      if (!chatId) return 'noop';
+      if (mode === 'append' && (msgInFlightRef.current > 0 || anchorModeRef.current)) return 'noop';
       if (mode === 'replace' || mode === 'refresh') {
         anchorModeRef.current = false;
         setAnchorMode(false);
         setNewSinceAnchor(0);
       }
-      msgInFlightRef.current = true;
+      msgInFlightRef.current += 1;
       const scopeAtCall: string = activeScopeRef.current;
       if (mode === 'replace') {
         setMessagesLoading(true);
@@ -1737,20 +1745,24 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
         ...(mode === 'prepend' && cursor ? { cursor } : {}),
         ...((mode === 'append' || incrementalRefresh) && latestMsgIdRef.current ? { after_msg_id: latestMsgIdRef.current } : {}),
       };
-      const res: OpResult = mode === 'append' ? await runPluginOp(payload, 20_000) : await runUserOp(payload, 20_000);
-      msgInFlightRef.current = false;
-      if (!aliveRef.current || activeScopeRef.current !== scopeAtCall || selectedChatIdRef.current !== chatId) return;
+      let res: OpResult;
+      try {
+        res = mode === 'append' ? await runPluginOp(payload, 20_000) : await runUserOp(payload, 20_000);
+      } finally {
+        msgInFlightRef.current = Math.max(0, msgInFlightRef.current - 1);
+      }
+      if (!aliveRef.current || activeScopeRef.current !== scopeAtCall || selectedChatIdRef.current !== chatId) return 'noop';
       if (mode === 'replace') setMessagesLoading(false);
       if (mode === 'prepend') setLoadingOlder(false);
       if (res.phase !== 'done') {
         if (mode === 'replace') setMessagesError(res.message || '消息流拉取失败，请重试');
-        return;
+        return 'error';
       }
       const parsed = parseImMessagesResult(res.data as PluginWorkbenchRpcResult | undefined);
       if (parsed.error) {
         handleRpcError(parsed.error);
         if (mode === 'replace') setMessagesError(parsed.error.errorText);
-        return;
+        return 'error';
       }
       setRateLimitNote('');
       const seededMsg = seedInlineMediaFromMessages(scopeAtCall, chatId, parsed.messages);
@@ -1795,13 +1807,24 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
             ? mergeIncrementalRefresh(prev, parsed.messages, 30).messages
             : mergeIncrementalRefresh(prev, parsed.messages, 0).messages,
         );
-        return;
+        return 'noop';
       }
       if (mode !== 'append') {
         setMessagesNextCursor(parsed.nextCursor);
         setMessagesHasMore(parsed.hasMore);
       }
+      if (mode === 'prepend') {
+        const curList: readonly ImMessage[] = messagesRef.current;
+        const preview: ImMessage[] = mergeMessages(curList, parsed.messages, 'prepend');
+        const headShifted: boolean =
+          preview !== curList
+          && preview.length > curList.length
+          && (curList.length === 0 || preview[0]?.msgId !== curList[0]?.msgId);
+        setMessages((prev: ImMessage[]) => mergeMessages(prev, parsed.messages, 'prepend'));
+        return headShifted ? 'prepended' : 'noop';
+      }
       setMessages((prev: ImMessage[]) => mergeMessages(prev, parsed.messages, mode));
+      return 'noop';
     },
     [entryId, handleRpcError, pluginId, runPluginOp, runUserOp],
   );
@@ -1844,7 +1867,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   const fetchAroundMessages = useCallback(
     async (chatId: string, aroundPos: number, targetMsgId: string, threadId?: string): Promise<void> => {
       if (!chatId || aroundPos <= 0) return;
-      msgInFlightRef.current = true;
+      msgInFlightRef.current += 1;
       const scopeAtCall: string = activeScopeRef.current;
       threadChatRef.current = chatId;
       setMessagesLoading(true);
@@ -1861,17 +1884,22 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
           },
           20_000,
         );
-      let res: OpResult = await runWith(false);
-      let parsed = res.phase === 'done' ? parseImMessagesResult(res.data as PluginWorkbenchRpcResult | undefined) : null;
-      const needLegacyFallback: boolean =
-        res.phase === 'failed'
-        || parsed?.error?.errorCode === 'invalid_params'
-        || parsed?.error?.errorCode === 'unsupported';
-      if (needLegacyFallback && aliveRef.current && activeScopeRef.current === scopeAtCall && selectedChatIdRef.current === chatId) {
-        res = await runWith(true);
+      let res: OpResult;
+      let parsed: ReturnType<typeof parseImMessagesResult> | null;
+      try {
+        res = await runWith(false);
         parsed = res.phase === 'done' ? parseImMessagesResult(res.data as PluginWorkbenchRpcResult | undefined) : null;
+        const needLegacyFallback: boolean =
+          res.phase === 'failed'
+          || parsed?.error?.errorCode === 'invalid_params'
+          || parsed?.error?.errorCode === 'unsupported';
+        if (needLegacyFallback && aliveRef.current && activeScopeRef.current === scopeAtCall && selectedChatIdRef.current === chatId) {
+          res = await runWith(true);
+          parsed = res.phase === 'done' ? parseImMessagesResult(res.data as PluginWorkbenchRpcResult | undefined) : null;
+        }
+      } finally {
+        msgInFlightRef.current = Math.max(0, msgInFlightRef.current - 1);
       }
-      msgInFlightRef.current = false;
       if (!aliveRef.current || activeScopeRef.current !== scopeAtCall || selectedChatIdRef.current !== chatId) return;
       setMessagesLoading(false);
       if (res.phase !== 'done' || !parsed) {
@@ -1934,10 +1962,10 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   );
 
   const fetchTopicThreads = useCallback(
-    async (chatId: string, mode: 'replace' | 'refresh' | 'prepend' | 'append', cursor = ''): Promise<void> => {
-      if (!chatId) return;
-      if (mode === 'append' && topicInFlightRef.current) return;
-      topicInFlightRef.current = true;
+    async (chatId: string, mode: 'replace' | 'refresh' | 'prepend' | 'append', cursor = ''): Promise<ImLoadOlderOutcome> => {
+      if (!chatId) return 'noop';
+      if (mode === 'append' && topicInFlightRef.current > 0) return 'noop';
+      topicInFlightRef.current += 1;
       const scopeAtCall: string = activeScopeRef.current;
       if (mode === 'replace') {
         setTopicsLoading(true);
@@ -1957,33 +1985,37 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
           ? { after_thread_pos: latestThreadPosRef.current }
           : {}),
       };
-      const res: OpResult = mode === 'append' ? await runPluginOp(payload, 20_000) : await runUserOp(payload, 20_000);
-      topicInFlightRef.current = false;
-      if (!aliveRef.current || activeScopeRef.current !== scopeAtCall || selectedChatIdRef.current !== chatId) return;
+      let res: OpResult;
+      try {
+        res = mode === 'append' ? await runPluginOp(payload, 20_000) : await runUserOp(payload, 20_000);
+      } finally {
+        topicInFlightRef.current = Math.max(0, topicInFlightRef.current - 1);
+      }
+      if (!aliveRef.current || activeScopeRef.current !== scopeAtCall || selectedChatIdRef.current !== chatId) return 'noop';
       if (mode === 'replace') setTopicsLoading(false);
       if (mode === 'prepend') setTopicsLoadingOlder(false);
       if (res.phase === 'failed') {
         const msg = (res.message || '').toLowerCase();
         if (msg.includes('不合法') || msg.includes('unsupported') || msg.includes('not found') || msg.includes('im_threads')) {
           setTopicThreadsUnsupported(true);
-          return;
+          return 'error';
         }
         if (mode === 'replace') setTopicsError(res.message || '话题列表拉取失败，请重试');
-        return;
+        return 'error';
       }
       if (res.phase !== 'done') {
         if (mode === 'replace') setTopicsError(res.message || '话题列表拉取失败，请重试');
-        return;
+        return 'error';
       }
       const parsed = parseImThreadsResult(res.data as PluginWorkbenchRpcResult | undefined);
       if (parsed.error) {
         if (parsed.error.errorCode === 'unsupported' || parsed.error.errorCode === 'method_not_found') {
           setTopicThreadsUnsupported(true);
-          return;
+          return 'error';
         }
         handleRpcError(parsed.error);
         if (mode === 'replace') setTopicsError(parsed.error.errorText);
-        return;
+        return 'error';
       }
       setRateLimitNote('');
       const seededTopics = seedInlineMediaFromMessages(
@@ -2003,7 +2035,18 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       if (mode === 'replace' || (!incrementalRefresh && mode === 'refresh') || parsed.systemNotices.length > 0) {
         setTopicSystemNotices(parsed.systemNotices);
       }
+      if (mode === 'prepend') {
+        const curList: readonly ImThreadSummary[] = topicThreadsRef.current;
+        const preview: ImThreadSummary[] = mergeTopicThreads(curList, parsed.threads, 'prepend');
+        const headShifted: boolean =
+          preview !== curList
+          && preview.length > curList.length
+          && (curList.length === 0 || preview[0]?.threadId !== curList[0]?.threadId);
+        setTopicThreads((prev: ImThreadSummary[]) => mergeTopicThreads(prev, parsed.threads, 'prepend'));
+        return headShifted ? 'prepended' : 'noop';
+      }
       setTopicThreads((prev: ImThreadSummary[]) => mergeTopicThreads(prev, parsed.threads, mode));
+      return 'noop';
     },
     [entryId, handleRpcError, pluginId, runPluginOp, runUserOp],
   );
@@ -2013,10 +2056,10 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       target: ImOpenThreadTarget,
       mode: 'replace' | 'prepend' | 'append',
       cursor = '',
-    ): Promise<void> => {
-      if (!target.chatId || !target.threadId) return;
-      if (mode === 'append' && drawerInFlightRef.current) return;
-      drawerInFlightRef.current = true;
+    ): Promise<ImLoadOlderOutcome> => {
+      if (!target.chatId || !target.threadId) return 'noop';
+      if (mode === 'append' && drawerInFlightRef.current > 0) return 'noop';
+      drawerInFlightRef.current += 1;
       const scopeAtCall: string = activeScopeRef.current;
       if (mode === 'replace') {
         setDrawerLoading(true);
@@ -2035,26 +2078,30 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
         ...(mode === 'prepend' && cursor ? { cursor } : {}),
         ...(mode === 'append' && drawerLatestPosRef.current > 0 ? { after_thread_pos: drawerLatestPosRef.current } : {}),
       };
-      const res: OpResult = mode === 'append' ? await runPluginOp(payload, 20_000) : await runUserOp(payload, 20_000);
-      drawerInFlightRef.current = false;
+      let res: OpResult;
+      try {
+        res = mode === 'append' ? await runPluginOp(payload, 20_000) : await runUserOp(payload, 20_000);
+      } finally {
+        drawerInFlightRef.current = Math.max(0, drawerInFlightRef.current - 1);
+      }
       if (
         !aliveRef.current
         || activeScopeRef.current !== scopeAtCall
         || drawerThreadRef.current?.threadId !== target.threadId
       ) {
-        return;
+        return 'noop';
       }
       if (mode === 'replace') setDrawerLoading(false);
       if (mode === 'prepend') setDrawerLoadingOlder(false);
       if (res.phase !== 'done') {
         if (mode === 'replace') setDrawerError(res.message || '话题回复拉取失败，请重试');
-        return;
+        return 'error';
       }
       const parsed = parseImThreadMessagesResult(res.data as PluginWorkbenchRpcResult | undefined);
       if (parsed.error) {
         handleRpcError(parsed.error);
         if (mode === 'replace') setDrawerError(parsed.error.errorText);
-        return;
+        return 'error';
       }
       setRateLimitNote('');
       const seededDrawer = seedInlineMediaFromMessages(
@@ -2070,15 +2117,27 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       if (parsed.recallWindowSeconds !== undefined) setRecallWindowSeconds(parsed.recallWindowSeconds);
       if (parsed.editWindowSeconds !== undefined) setEditWindowSeconds(parsed.editWindowSeconds);
       if (parsed.rootMessage) {
-        setDrawerThread((cur) => (cur && cur.threadId === target.threadId ? { ...cur, rootMessage: parsed.rootMessage! } : cur));
+        setDrawerThread((cur) => {
+          if (!cur || cur.threadId !== target.threadId) return cur;
+          if (areImValuesEqual(cur.rootMessage, parsed.rootMessage!)) return cur;
+          return { ...cur, rootMessage: parsed.rootMessage! };
+        });
       }
       if (mode !== 'append') {
         setDrawerNextCursor(parsed.nextCursor);
         setDrawerHasMore(parsed.hasMore);
       }
       setDrawerReplyCount((prev) => Math.max(prev, parsed.replyCount, parsed.messages.length));
+      const prevDrawerList: readonly ImMessage[] = drawerMessagesRef.current;
+      const previewDrawer: ImMessage[] = mode === 'prepend' ? mergeMessages(prevDrawerList, parsed.messages, 'prepend') : prevDrawerList as ImMessage[];
+      const drawerHeadShifted: boolean =
+        mode === 'prepend'
+        && previewDrawer !== prevDrawerList
+        && previewDrawer.length > prevDrawerList.length
+        && (prevDrawerList.length === 0 || previewDrawer[0]?.msgId !== prevDrawerList[0]?.msgId);
       setDrawerMessages((prev: ImMessage[]) => {
         const next = mergeMessages(prev, parsed.messages, mode);
+        if (next === prev && mode === 'append') return prev;
         imChatMemory.putThreadDetail(scopeAtCall, target.threadId, {
           threadId: target.threadId,
           rootMessage: parsed.rootMessage ?? target.rootMessage,
@@ -2090,6 +2149,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
         });
         return next;
       });
+      return mode === 'prepend' && drawerHeadShifted ? 'prepended' : 'noop';
     },
     [entryId, handleRpcError, pluginId, runPluginOp, runUserOp],
   );
@@ -2098,6 +2158,9 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   useEffect(() => {
     mediaSchedulerRef.current.cancelOtherChats(selectedChatId, activeScopeRef.current);
     cancelQueuedImPrefetches();
+    setLoadingOlder(false);
+    setTopicsLoadingOlder(false);
+    setDrawerLoadingOlder(false);
     setRawThreadActivity([]);
     setDismissedActivityKeys(new Set());
     setDrawerThread(null);
@@ -2626,7 +2689,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   /** 历史锚点视图下向下翻页续载更新消息，追平最新页时自动退出锚点态 */
   const loadNewerMessages = useCallback(async (): Promise<void> => {
     const chatId: string = selectedChatIdRef.current;
-    if (!chatId || !anchorModeRef.current || msgInFlightRef.current || loadingNewer) return;
+    if (!chatId || !anchorModeRef.current || msgInFlightRef.current > 0 || loadingNewer) return;
     let maxPos = 0;
     for (const m of messagesRef.current) {
       if (m.pos && m.pos > maxPos) maxPos = m.pos;
@@ -2636,20 +2699,24 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       return;
     }
     const scopeAtCall = activeScopeRef.current;
-    msgInFlightRef.current = true;
+    msgInFlightRef.current += 1;
     setLoadingNewer(true);
-    const res: OpResult = await runUserOp(
-      {
-        action: 'im_messages',
-        plugin_id: pluginId,
-        entry_id: entryId,
-        chat_id: chatId,
-        limit: 30,
-        around_pos: maxPos + 15,
-      },
-      20_000,
-    );
-    msgInFlightRef.current = false;
+    let res: OpResult;
+    try {
+      res = await runUserOp(
+        {
+          action: 'im_messages',
+          plugin_id: pluginId,
+          entry_id: entryId,
+          chat_id: chatId,
+          limit: 30,
+          around_pos: maxPos + 15,
+        },
+        20_000,
+      );
+    } finally {
+      msgInFlightRef.current = Math.max(0, msgInFlightRef.current - 1);
+    }
     if (!aliveRef.current || activeScopeRef.current !== scopeAtCall || selectedChatIdRef.current !== chatId) return;
     setLoadingNewer(false);
     if (res.phase !== 'done') return;
@@ -2688,6 +2755,9 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     setReplyInThread(false);
     setDrawerThread(null);
     setDrawerMessages([]);
+    setLoadingOlder(false);
+    setTopicsLoadingOlder(false);
+    setDrawerLoadingOlder(false);
   }, []);
 
   const openContactDm = useCallback(
@@ -3621,10 +3691,10 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     if (st.running || !aliveRef.current || !paneActiveRef.current || !pageVisibleRef.current) return;
     if (
       userOpsRef.current > 0
-      || msgInFlightRef.current
+      || msgInFlightRef.current > 0
       || listInFlightRef.current
-      || topicInFlightRef.current
-      || drawerInFlightRef.current
+      || topicInFlightRef.current > 0
+      || drawerInFlightRef.current > 0
       || getServerDegraded() !== 'ok'
     ) {
       return;
@@ -4461,6 +4531,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       }
       setDrawerThread(target);
       setDrawerError('');
+      setDrawerLoadingOlder(false);
       const cached = imChatMemory.threadDetail(scopeAtCall, target.threadId);
       if (cached) {
         drawerLatestPosRef.current = cached.latestThreadPos;
@@ -4489,16 +4560,18 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     setDrawerThread(null);
     setDrawerMessages([]);
     setDrawerReplyCount(0);
+    setDrawerLoading(false);
+    setDrawerLoadingOlder(false);
     setDrawerError('');
     setDrawerHasMore(false);
     setDrawerNextCursor('');
     drawerLatestPosRef.current = 0;
   }, []);
 
-  const loadOlderDrawerMessages = useCallback(async (): Promise<void> => {
+  const loadOlderDrawerMessages = useCallback(async (): Promise<ImLoadOlderOutcome> => {
     const cur = drawerThreadRef.current;
-    if (!cur || !drawerNextCursor || drawerLoadingOlder) return;
-    await fetchDrawerMessages(cur, 'prepend', drawerNextCursor);
+    if (!cur || !drawerNextCursor || drawerLoadingOlder) return 'noop';
+    return fetchDrawerMessages(cur, 'prepend', drawerNextCursor);
   }, [drawerLoadingOlder, drawerNextCursor, fetchDrawerMessages]);
 
   const refreshDrawer = useCallback(async (): Promise<void> => {
@@ -4695,14 +4768,14 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     atBottomRef.current = atBottom;
   }, []);
 
-  const loadOlderMessages = useCallback(async (): Promise<void> => {
-    if (!selectedChatId || !messagesNextCursor || loadingOlder) return;
-    await fetchMessages(selectedChatId, 'prepend', messagesNextCursor);
+  const loadOlderMessages = useCallback(async (): Promise<ImLoadOlderOutcome> => {
+    if (!selectedChatId || !messagesNextCursor || loadingOlder) return 'noop';
+    return fetchMessages(selectedChatId, 'prepend', messagesNextCursor);
   }, [fetchMessages, loadingOlder, messagesNextCursor, selectedChatId]);
 
-  const loadOlderTopics = useCallback(async (): Promise<void> => {
-    if (!selectedChatId || !topicsNextCursor || topicsLoadingOlder) return;
-    await fetchTopicThreads(selectedChatId, 'prepend', topicsNextCursor);
+  const loadOlderTopics = useCallback(async (): Promise<ImLoadOlderOutcome> => {
+    if (!selectedChatId || !topicsNextCursor || topicsLoadingOlder) return 'noop';
+    return fetchTopicThreads(selectedChatId, 'prepend', topicsNextCursor);
   }, [fetchTopicThreads, selectedChatId, topicsLoadingOlder, topicsNextCursor]);
 
   const refreshActiveChat = useCallback(async (): Promise<void> => {
