@@ -70,18 +70,20 @@ const mkTurn = (topicKey, seq, role, at, extra = {}) => ({
   ...extra,
 });
 
-test('顶部预载距离 autoLoadTopPx：贴底保持 280px 守首屏与回底裁剪，主动上翻桌面约 1 屏、手机约 0.75 屏且严格低于裁剪安全底线', () => {
+test('顶部预载距离 autoLoadTopPx：贴底保持 280px 守首屏与回底裁剪，主动上翻桌面约 1 屏、手机约 0.55 屏且严格低于裁剪安全底线', () => {
   // 贴底态与未传 follow 时保持 280px
   assert.equal(TS.autoLoadTopPx(900, { desktop: true, follow: true }), TS.AUTO_LOAD_TOP_PX);
   assert.equal(TS.autoLoadTopPx(700, { desktop: false, follow: true }), TS.AUTO_LOAD_TOP_PX);
   assert.equal(TS.autoLoadTopPx(900), TS.AUTO_LOAD_TOP_PX);
   assert.equal(TS.autoLoadTopPx(0, { desktop: true, follow: false }), TS.AUTO_LOAD_TOP_PX);
 
-  // 主动上翻：桌面按 ~1 屏（720..1200），手机按 ~0.75 屏（420..680）
+  // 主动上翻：桌面按 ~1 屏（720..1200），手机按 ~0.55 屏（320..500）
   assert.equal(TS.autoLoadTopPx(900, { desktop: true, follow: false }), 900);
   assert.equal(TS.autoLoadTopPx(1400, { desktop: true, follow: false }), TS.AUTO_LOAD_TOP_MAX_DESKTOP);
   assert.equal(TS.autoLoadTopPx(680, { desktop: true, follow: false }), TS.AUTO_LOAD_TOP_MIN_DESKTOP);
-  assert.equal(TS.autoLoadTopPx(844, { desktop: false, follow: false }), 633);
+  assert.equal(TS.autoLoadTopPx(685, { desktop: false, follow: false }), 377);
+  assert.equal(TS.autoLoadTopPx(844, { desktop: false, follow: false }), 464);
+  assert.equal(TS.autoLoadTopPx(460, { desktop: false, follow: false }), TS.AUTO_LOAD_TOP_MIN_PHONE);
   assert.equal(TS.autoLoadTopPx(1100, { desktop: false, follow: false }), TS.AUTO_LOAD_TOP_MAX_PHONE);
 
   // 任意正常视口下，翻阅态预载距离都严格低于回底裁剪后停底的最小 scrollTop（client + AUTO_LOAD_TOP_PX），留出 >= 120px 离底缓冲
@@ -827,7 +829,7 @@ test('头插与尾加区分、分段上屏步长与全部动态筛选切换竞�
   }
 });
 
-test('FeedAnchor 三候选锚点：顶端单条动作行向上并入动态组被卸载时，自动改用下一条仍连接行零偏移锚定', () => {
+test('FeedAnchor 三候选锚点与 .act-wrap 选择器：协作块/回执可当锚点，顶端动作行并组卸载时自动改用下一行零偏移锚定', () => {
   class FakeComponent {
     constructor(props) { this.props = props; }
   }
@@ -836,21 +838,30 @@ test('FeedAnchor 三候选锚点：顶端单条动作行向上并入动态组被
   });
 
   class FakeElement {
-    constructor(cls, top, height) {
+    constructor(cls, top, height, attrs = {}) {
       this.cls = cls;
       this.top = top;
       this.height = height;
+      this.attrs = attrs;
       this.isConnected = true;
     }
-    matches() { return true; }
+    matches(selector) {
+      const classes = this.cls.split(/\s+/u).filter(Boolean);
+      return selector.split(',').map((s) => s.trim()).some((part) => {
+        if (part.startsWith('.')) return classes.includes(part.slice(1));
+        if (part === '[data-seq]') return 'data-seq' in this.attrs;
+        return false;
+      });
+    }
     getBoundingClientRect() { return { top: this.top, bottom: this.top + this.height }; }
   }
   const prevHTMLElement = globalThis.HTMLElement;
   globalThis.HTMLElement = FakeElement;
   try {
-    const row1 = new FakeElement('act-row', 100, 44); // 顶端单条动作行，重画后会被并入动态组卸载
-    const row2 = new FakeElement('msg', 144, 240);    // 紧挨着下面的对话块，重画后仍在 DOM 中
-    const col = { children: [row1, row2] };
+    const daySep = new FakeElement('daysep', 80, 20);
+    const collabWrap = new FakeElement('act-wrap', 100, 44); // 协作块/回执无 data-seq，靠 .act-wrap 命中
+    const row2 = new FakeElement('msg', 144, 240, { 'data-seq': '12' });
+    const col = { children: [daySep, collabWrap, row2] };
     const feed = {
       firstElementChild: col,
       scrollTop: 0,
@@ -865,28 +876,480 @@ test('FeedAnchor 三候选锚点：顶端单条动作行向上并入动态组被
     });
 
     const snaps = anchor.getSnapshotBeforeUpdate();
-    assert.equal(snaps.length, 2);
+    assert.equal(snaps.length, 2, '跳过非候选 .daysep，采集 .act-wrap 与 [data-seq] 两条候选');
+    assert.equal(snaps[0].el, collabWrap, '协作块 .act-wrap 命中为第一候选锚点');
 
-    // 模拟上方插入 1600px 历史内容，且 row1 因并入动态组被卸载、row2 下移 1600px
-    row1.isConnected = false;
-    row2.top += 1600;
+    // 1) 协作块仍在 DOM 中且被上方插入推下 500px 时，直接以协作块补位
+    collabWrap.top += 500;
+    row2.top += 500;
     anchor.componentDidUpdate(anchor.props, null, snaps);
-    assert.equal(feed.scrollTop, 1600, 'row1 卸载后由 row2 精确补齐 1600px，零偏移不跳顶');
+    assert.equal(feed.scrollTop, 500, '视口顶只有协作块时仍可零偏移锚定');
+
+    // 2) 模拟上方再次插入 1600px，且顶端候选被并组卸载，自动退回下一条仍连接的 row2 精确补齐
+    feed.scrollTop = 0;
+    collabWrap.top = 100;
+    row2.top = 144;
+    const snaps2 = anchor.getSnapshotBeforeUpdate();
+    collabWrap.isConnected = false;
+    row2.top += 1600;
+    anchor.componentDidUpdate(anchor.props, null, snaps2);
+    assert.equal(feed.scrollTop, 1600, '首候选卸载后由 row2 精确补齐 1600px，零偏移不跳顶');
     assert.equal(fs.current.ownTop, 1600);
+
+    // 源码守卫：不再保留不存在的 .act-row
+    const faSrc = readSrc('cv/FeedAnchor.tsx');
+    assert.match(faSrc, /const ROW = '\[data-seq\], \.act-wrap, \.act-cl';/u);
+    assert.doesNotMatch(faSrc, /\.act-row/u);
   } finally {
     globalThis.HTMLElement = prevHTMLElement;
+  }
+});
+
+test('mountEarlier 延后、分帧步长队列、按钮直挂与手机首窗高度自适应', async () => {
+  const fwPure = loadTsModule('cv/useFeedWindow.ts', {
+    react: {
+      default: {},
+      useCallback: (f) => f,
+      useEffect: () => {},
+      useLayoutEffect: () => {},
+      useMemo: (f) => f(),
+      useRef: (v) => ({ current: v }),
+      useState: (v) => [typeof v === 'function' ? v() : v, () => {}],
+    },
+    './feedRows': FR,
+    './feedWindow': FW,
+    './topicSlot': TS,
+    './collab': C,
+    './room': R,
+  });
+
+  // 1) mountDeferMs 纯函数：支持原生锚定只避开手指按着与回弹，老 WebKit 叠加等惯性停稳 220ms
+  assert.equal(fwPure.MOUNT_RETRY_MS, 60);
+  assert.equal(fwPure.MOUNT_SETTLE_MS, 220);
+  assert.equal(fwPure.mountDeferMs({ touching: true, scrollTop: 200, quietMs: 0, nativeAnchor: true }), 60);
+  assert.equal(fwPure.mountDeferMs({ touching: false, scrollTop: -12, quietMs: 500, nativeAnchor: true }), 60);
+  assert.equal(fwPure.mountDeferMs({ touching: false, scrollTop: 120, quietMs: 5, nativeAnchor: true }), 0, '支持原生锚定时惯性中照常挂');
+  assert.equal(fwPure.mountDeferMs({ touching: false, scrollTop: 120, quietMs: 50, nativeAnchor: false }), 170, '老 WebKit 惯性未满 220ms 须等待余量');
+  assert.equal(fwPure.mountDeferMs({ touching: false, scrollTop: 120, quietMs: 215, nativeAnchor: false }), 16, '老 WebKit 剩余不足 16ms 按单帧下限 16ms 等');
+  assert.equal(fwPure.mountDeferMs({ touching: false, scrollTop: 120, quietMs: 220, nativeAnchor: false }), 0, '老 WebKit 停稳满 220ms 放行');
+
+  // 2) computePhoneInitialWindow：短对话按约 4 屏扩到本地已取组，长对话保持 8 组，高折叠动态上限守住 15 对话 / 40 组
+  const topicCtx = { mode: 'topic', topicKey: SUB, snap: SNAP };
+  const baseAt = 1_765_000_000;
+  const shortTurns = [];
+  for (let i = 0; i < 15; i += 1) {
+    shortTurns.push(mkTurn(SUB, i * 2 + 1, 'owner', baseAt + i * 3600, { body: `第 ${i + 1} 件事：看下这个` }));
+    shortTurns.push(mkTurn(SUB, i * 2 + 2, 'agent', baseAt + i * 3600 + 20, { body: `好的，第 ${i + 1} 件事已处理完。` }));
+  }
+  const shortGroups = C.groupTurns(shortTurns);
+  const shortWin = FR.computePhoneInitialWindow({ groups: shortGroups, baseWin: 8, clientHeight: 685, ctx: topicCtx });
+  assert.ok(shortWin >= 12 && shortWin <= 15, `短对话手机首窗应利用本地已取组扩至约 4 屏，实际 ${shortWin}`);
+
+  const longTurns = [];
+  for (let i = 0; i < 15; i += 1) {
+    longTurns.push(mkTurn(SUB, i * 2 + 1, 'owner', baseAt + i * 3600, { body: `第 ${i + 1} 件事：${'背景补充说明。'.repeat(10)}` }));
+    longTurns.push(mkTurn(SUB, i * 2 + 2, 'agent', baseAt + i * 3600 + 20, { body: `详细回复：${'分点核查结果与上下文。'.repeat(30)}` }));
+  }
+  const longGroups = C.groupTurns(longTurns);
+  assert.equal(FR.computePhoneInitialWindow({ groups: longGroups, baseWin: 8, clientHeight: 685, ctx: topicCtx }), 8, '长对话 8 组已超 4 屏，保持 8 组不加重首屏渲染');
+
+  const leadCtx = { mode: 'chat', room: { lead: { key: L, project: PROJ } }, topicKey: L, butlerKey: B, snap: SNAP };
+  const roomShortTurns = [];
+  for (let i = 0; i < 20; i += 1) {
+    roomShortTurns.push(mkTurn(L, i * 2 + 1, 'owner', baseAt + i * 1800, { body: `问 ${i}` }));
+    roomShortTurns.push(mkTurn(L, i * 2 + 2, 'agent', baseAt + i * 1800 + 10, { body: `答 ${i}` }));
+  }
+  const roomShortWin = FR.computePhoneInitialWindow({ groups: C.groupTurns(roomShortTurns), baseWin: 8, clientHeight: 685, ctx: leadCtx });
+  assert.ok(roomShortWin <= FR.PHONE_INIT_MAX_DIALOGS, `手机首窗对话块不得超过 ${FR.PHONE_INIT_MAX_DIALOGS}，实际 ${roomShortWin}`);
+
+  // 3) 真实 useFeedWindow Hook 驱动：验证触摸/回弹延后、老 WebKit 停稳、多步分帧（单帧一步）、队列非空不重发、按钮直挂与切视图清空
+  const createHookEnv = ({ nativeAnchor }) => {
+    let now = 0;
+    let timerSeq = 0;
+    let rafSeq = 0;
+    const timers = new Map();
+    const rafs = new Map();
+    const pendingTurns = [];
+    const slots = [];
+    const effects = [];
+    const layoutEffects = [];
+    let cursor = 0;
+    const depsChanged = (a, b) => !a || !b || a.length !== b.length || a.some((v, i) => !Object.is(v, b[i]));
+    const fakeReact = {
+      default: {},
+      useState(init) {
+        const idx = cursor++;
+        if (idx >= slots.length) slots.push(typeof init === 'function' ? init() : init);
+        return [slots[idx], (v) => { slots[idx] = typeof v === 'function' ? v(slots[idx]) : v; }];
+      },
+      useRef(init) {
+        const idx = cursor++;
+        if (idx >= slots.length) slots.push({ current: init });
+        return slots[idx];
+      },
+      useCallback(fn, deps) {
+        const idx = cursor++;
+        if (idx >= slots.length || depsChanged(slots[idx].deps, deps)) slots[idx] = { fn, deps };
+        return slots[idx].fn;
+      },
+      useMemo(fn, deps) {
+        const idx = cursor++;
+        if (idx >= slots.length || depsChanged(slots[idx].deps, deps)) slots[idx] = { val: fn(), deps };
+        return slots[idx].val;
+      },
+      useEffect(fn, deps) {
+        const idx = cursor++;
+        const prev = slots[idx];
+        if (!prev || depsChanged(prev.deps, deps)) {
+          slots[idx] = { deps, cleanup: prev?.cleanup };
+          effects.push({ idx, fn });
+        }
+      },
+      useLayoutEffect(fn, deps) {
+        const idx = cursor++;
+        const prev = slots[idx];
+        if (!prev || depsChanged(prev.deps, deps)) {
+          slots[idx] = { deps, cleanup: prev?.cleanup };
+          layoutEffects.push({ idx, fn });
+        }
+      },
+    };
+    const prevWin = globalThis.window;
+    const prevCss = globalThis.CSS;
+    globalThis.CSS = { supports: () => nativeAnchor };
+    globalThis.window = {
+      setTimeout: (fn, ms = 0) => {
+        const id = ++timerSeq;
+        timers.set(id, { at: now + ms, fn });
+        return id;
+      },
+      clearTimeout: (id) => { timers.delete(id); },
+      requestAnimationFrame: (fn) => {
+        const id = ++rafSeq;
+        rafs.set(id, fn);
+        return id;
+      },
+      cancelAnimationFrame: (id) => { rafs.delete(id); },
+    };
+    const mod = loadTsModule('cv/useFeedWindow.ts', {
+      react: fakeReact,
+      '@client/src/api/workbench': { ROOM_PAGE: 200, ROOM_PAGE_PHONE: 80, TURNS_PAGE: 140, TURNS_PAGE_PHONE: 60 },
+      '@client/src/hooks/use-workbench': {
+        loadOlderRoom: async () => 'empty',
+        loadOlderTurns: (_qc, _k, _until, opts) => new Promise((resolve) => {
+          pendingTurns.push({ opts, resolve });
+        }),
+        turnsKey: (k) => ['turns', k],
+      },
+      '@client/src/lib/conv-store': { getFeedWin: () => 8, getScroll: () => undefined, setFeedWin: () => {} },
+      './PaneContext': { usePaneNavigate: () => () => {} },
+      './scrollFollow': { NEAR_BOTTOM: 80, distance: () => 500, unfollow: (x) => x },
+      './feedWindow': FW,
+      './unread': { lineBefore: () => -1 },
+      './room': R,
+      './feedRows': FR,
+      './topicSlot': TS,
+      './collab': C,
+    });
+    const render = (props) => {
+      cursor = 0;
+      effects.length = 0;
+      layoutEffects.length = 0;
+      const out = mod.useFeedWindow(props);
+      for (const eff of layoutEffects.splice(0)) {
+        if (typeof slots[eff.idx].cleanup === 'function') slots[eff.idx].cleanup();
+        slots[eff.idx].cleanup = eff.fn();
+      }
+      for (const eff of effects.splice(0)) {
+        if (typeof slots[eff.idx].cleanup === 'function') slots[eff.idx].cleanup();
+        slots[eff.idx].cleanup = eff.fn();
+      }
+      return out;
+    };
+    const unmount = () => {
+      for (const s of slots) {
+        if (s && typeof s.cleanup === 'function') s.cleanup();
+      }
+    };
+    const tickTimers = (delta) => {
+      const end = now + delta;
+      for (;;) {
+        const due = [...timers.entries()].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at || a[0] - b[0]);
+        if (!due.length) break;
+        const [id, entry] = due[0];
+        timers.delete(id);
+        now = entry.at;
+        entry.fn();
+      }
+      now = end;
+    };
+    const flushOneFrame = () => {
+      const batch = [...rafs.entries()];
+      rafs.clear();
+      for (const [, fn] of batch) fn();
+    };
+    const cleanup = () => {
+      unmount();
+      globalThis.window = prevWin;
+      if (prevCss === undefined) delete globalThis.CSS;
+      else globalThis.CSS = prevCss;
+    };
+    return { mod, render, unmount, tickTimers, flushOneFrame, timers, rafs, pendingTurns, cleanup };
+  };
+
+  const gOf = (id, short = false) => ({
+    owner: [mkTurn(SUB, id * 2 + 1, 'owner', 1000 + id * 60, { body: short ? `问${id}` : `问题 ${id}` })],
+    agent: mkTurn(SUB, id * 2 + 2, 'agent', 1020 + id * 60, { body: short ? `答${id}` : `回答 ${id}：${'展开说明。'.repeat(18)}` }),
+    n: 1,
+  });
+
+  // 3a) 支持原生锚定：手指按着 & 回弹延后，松手后惯性里立刻挂；队列非空时不重复起续载
+  {
+    const env = createHookEnv({ nativeAnchor: true });
+    try {
+      const groups = Array.from({ length: 40 }, (_, i) => gOf(i));
+      const box = { current: { scrollTop: 100, scrollHeight: 4000, clientHeight: 685, closest: () => null } };
+      const touching = { current: true };
+      let quietMs = 0;
+      const props = {
+        topicKey: SUB,
+        desktop: false,
+        groups,
+        hall: false,
+        anchor: null,
+        roomTurns: [],
+        room: undefined,
+        roomProject: null,
+        feedRowCtx: topicCtx,
+        older: true,
+        qc: {},
+        box,
+        fs: { current: { follow: false, homing: false, ownTop: null, lastTop: 100 } },
+        scrollCause: { current: 'user' },
+        touching,
+        quietFor: () => quietMs,
+        restored: { current: true },
+        hold: false,
+        loaded: true,
+        paneActive: true,
+        turns: [],
+        location: { key: 'k1', pathname: `/topics/${SUB}`, search: '', hash: '' },
+        syncLatest: () => {},
+        setHl: () => {},
+      };
+      let r = env.render(props);
+      assert.equal(r.start, 32, '初始 40 组显示末尾 8 组');
+
+      // 手指按着滚进预载区 -> 延后挂载，窗口不动
+      r.onFeedScroll();
+      r = env.render(props);
+      assert.equal(r.start, 32, '手指按着期间不得立即挂载');
+      // 队列非空时再次触发 onFeedScroll 不重复入队
+      r.onFeedScroll();
+      env.tickTimers(120);
+      r = env.render(props);
+      assert.equal(r.start, 32, '手指仍按着，经过 2 次 60ms 复查仍不挂');
+
+      // 松手但处于顶部回弹（scrollTop < 0）：继续延后
+      touching.current = false;
+      quietMs = 10;
+      box.current.scrollTop = -15;
+      env.tickTimers(60);
+      r = env.render(props);
+      assert.equal(r.start, 32, 'scrollTop < 0 回弹期不得挂载');
+
+      // 回弹结束（scrollTop >= 0），即便惯性还在走（quietMs=10）也立即挂出 1 步（15 组）
+      box.current.scrollTop = 20;
+      env.tickTimers(60);
+      r = env.render(props);
+      assert.equal(r.start, 17, '支持原生锚定时松手且结束回弹即挂出 15 组（32 -> 17），无需等惯性 220ms');
+      // 模拟 FeedAnchor 补位后 scrollTop 离开预载区，再推进下一帧：确认之前二次 onFeedScroll 未把第二步压进队列
+      box.current.scrollTop = 1800;
+      env.flushOneFrame();
+      r = env.render(props);
+      assert.equal(r.start, 17, '队列非空拦住重复续载，不会多挂第二步');
+    } finally {
+      env.cleanup();
+    }
+  }
+
+  // 3b) 不支持原生锚定的老 WebKit：松手后惯性未停满 220ms 须继续延后，停稳满 220ms 才挂
+  {
+    const env = createHookEnv({ nativeAnchor: false });
+    try {
+      const groups = Array.from({ length: 40 }, (_, i) => gOf(i));
+      const box = { current: { scrollTop: 80, scrollHeight: 4000, clientHeight: 685, closest: () => null } };
+      const touching = { current: false };
+      let quietMs = 40;
+      const props = {
+        topicKey: SUB,
+        desktop: false,
+        groups,
+        hall: false,
+        anchor: null,
+        roomTurns: [],
+        room: undefined,
+        roomProject: null,
+        feedRowCtx: topicCtx,
+        older: true,
+        qc: {},
+        box,
+        fs: { current: { follow: false, homing: false, ownTop: null, lastTop: 80 } },
+        scrollCause: { current: 'user' },
+        touching,
+        quietFor: () => quietMs,
+        restored: { current: true },
+        hold: false,
+        loaded: true,
+        paneActive: true,
+        turns: [],
+        location: { key: 'k2', pathname: `/topics/${SUB}`, search: '', hash: '' },
+        syncLatest: () => {},
+        setHl: () => {},
+      };
+      let r = env.render(props);
+      r.onFeedScroll();
+      r = env.render(props);
+      assert.equal(r.start, 32, '老 WebKit 惯性仅静默 40ms 时延后挂载');
+
+      // 180ms 后若仍刚滚过（quietMs=100 < 220），继续延后
+      quietMs = 100;
+      env.tickTimers(180);
+      r = env.render(props);
+      assert.equal(r.start, 32, '老 WebKit 惯性未满 220ms 继续等待');
+
+      // 惯性彻底停稳（quietMs >= 220），下一轮定时器触发挂载
+      quietMs = 240;
+      env.tickTimers(120);
+      r = env.render(props);
+      assert.equal(r.start, 17, '老 WebKit 停稳满 220ms 后挂载 15 组');
+    } finally {
+      env.cleanup();
+    }
+  }
+
+  // 3c) 攒下两步分帧挂（单帧最多一步）+ 点按钮立即挂 + 切视图清空队列
+  {
+    const env = createHookEnv({ nativeAnchor: true });
+    try {
+      // 本地仅剩 2 组极短尾巴（start=2，localEnough=false）-> 触发本地扩 2 组并直通网络请求
+      let groups = Array.from({ length: 10 }, (_, i) => gOf(i + 50, true));
+      const box = { current: { scrollTop: 50, scrollHeight: 1600, clientHeight: 685, closest: () => null } };
+      const touching = { current: true };
+      const makeProps = (topicKey, curGroups) => ({
+        topicKey,
+        desktop: false,
+        groups: curGroups,
+        hall: false,
+        anchor: null,
+        roomTurns: [],
+        room: undefined,
+        roomProject: null,
+        feedRowCtx: topicCtx,
+        older: true,
+        qc: {},
+        box,
+        fs: { current: { follow: false, homing: false, ownTop: null, lastTop: 50 } },
+        scrollCause: { current: 'user' },
+        touching,
+        quietFor: () => (touching.current ? 0 : 100),
+        restored: { current: true },
+        hold: false,
+        loaded: true,
+        paneActive: true,
+        turns: [],
+        location: { key: 'k3', pathname: `/topics/${topicKey}`, search: '', hash: '' },
+        syncLatest: () => {},
+        setHl: () => {},
+      });
+      let r = env.render(makeProps(SUB, groups));
+      assert.equal(r.start, 2);
+
+      // 手指按着时触发：本地 2 组入队，且网络请求仍提前发出
+      r.onFeedScroll();
+      assert.equal(env.pendingTurns.length, 1, '手指按着延后挂载时，网络请求仍照常提前发出');
+
+      // 网络返回 30 组重型对话（单帧上限 15 组）：此时队列攒下 [2, 15] 两步
+      const fetchedTurns = [];
+      for (let i = 0; i < 30; i += 1) {
+        fetchedTurns.push(mkTurn(SUB, i * 2 + 1, 'owner', 100 + i * 60, { body: `旧问 ${i}` }));
+        fetchedTurns.push(mkTurn(SUB, i * 2 + 2, 'agent', 120 + i * 60, { body: `旧答 ${i}：${'详述。'.repeat(20)}` }));
+      }
+      const prepended = C.groupTurns(fetchedTurns);
+      groups = [...prepended, ...groups];
+      env.pendingTurns[0].opts.shouldContinue(fetchedTurns, 1);
+      r = env.render(makeProps(SUB, groups)); // groups 从 10 变 40，纯头插 30 组 -> start=32
+      assert.equal(r.start, 32);
+      env.pendingTurns[0].resolve('loaded');
+      await Promise.resolve();
+      await Promise.resolve();
+      r = env.render(makeProps(SUB, groups));
+      assert.equal(r.start, 32, '网络回填时手指仍按着，两步均暂存队列不挂载');
+
+      // 松手：第 1 帧只挂第一步（+2 组，start 32 -> 30），绝不把两步合并成 +17 同帧挂
+      touching.current = false;
+      env.tickTimers(60);
+      r = env.render(makeProps(SUB, groups));
+      assert.equal(r.start, 30, '松手后第 1 帧只挂第一步（2 组），守住单帧上限');
+
+      // 第 2 帧（rAF）：再挂第二步（+15 组，start 30 -> 15）
+      env.flushOneFrame();
+      r = env.render(makeProps(SUB, groups));
+      assert.equal(r.start, 15, '下一帧再挂队列第二步（15 组）');
+
+      // 点手动按钮（retryOlder）：即便手指按着且处于回弹（scrollTop < 0），立即挂载不等定时器
+      touching.current = true;
+      box.current.scrollTop = -20;
+      env.flushOneFrame(); // 释放上一帧的 mountRaf
+      r.retryOlder();
+      r = env.render(makeProps(SUB, groups));
+      assert.equal(r.start, 0, '手动点按钮立即挂载，不受触摸或回弹延后阻塞');
+
+      // 切视图时清空未消费的挂载队列与定时器
+      const otherGroups = Array.from({ length: 40 }, (_, i) => gOf(i + 200));
+      box.current.scrollTop = 50;
+      r = env.render(makeProps('sub-a', otherGroups));
+      r = env.render(makeProps('sub-a', otherGroups));
+      assert.equal(r.start, 32);
+      r.onFeedScroll(); // 手指按着，入队并起定时器
+      assert.ok(env.timers.size > 0, '切视图前存在延后挂载定时器');
+      r = env.render(makeProps('sub-b', otherGroups));
+      r = env.render(makeProps('sub-b', otherGroups));
+      assert.equal(env.timers.size, 0, '切视图后立刻清空挂起定时器与队列');
+      touching.current = false;
+      box.current.scrollTop = 1800;
+      env.tickTimers(300);
+      env.flushOneFrame();
+      r = env.render(makeProps('sub-b', otherGroups));
+      assert.equal(r.start, 32, '旧视图队列不得污染新视图窗口');
+
+      // 卸载时清空挂起定时器
+      touching.current = true;
+      box.current.scrollTop = 50;
+      r.onFeedScroll();
+      assert.ok(env.timers.size > 0, '卸载前存在延后挂载定时器');
+      env.unmount();
+      assert.equal(env.timers.size, 0, '卸载后立刻清空延后挂载定时器');
+    } finally {
+      env.cleanup();
+    }
   }
 });
 
 test('useFeedWindow 接线防线：防 grow 死锁、超时兜底唤醒、本地残余直通与筛选切换代际隔离', () => {
   const fw = readSrc('cv/useFeedWindow.ts');
   assert.match(fw, /computeLocalEarlierStep\(/u, '本地扩窗须按折后可见内容跨越折叠动态');
+  assert.match(fw, /computePhoneInitialWindow\(/u, '手机首帧后按高度调整本地展示窗口，不增首屏请求');
   assert.match(fw, /autoLoadTopPx\(/u, '自动续载触发与清零均走统一的 autoLoadTopPx');
+  assert.match(fw, /mountEarlier\(/u, '本地扩窗与网络回填均走 mountEarlier 统一避开触摸/回弹并分帧挂载');
+  assert.match(fw, /mountDeferMs\(/u, '挂载延后时机走纯函数 mountDeferMs');
   assert.match(fw, /if \(grow\.current === null \|\| fetchingOlderRef\.current\) return;/u, '在途拉取期间不得提前清掉 grow，完成后当帧消费');
   assert.match(fw, /\}, \[firstShown, groups\.length, fetchingOlder, clearGrow\]\);/u, 'fetchingOlder 落定后同步释放 grow，避免 firstShown 未变导致死锁');
   assert.match(fw, /grow\.current = null;\s*window\.requestAnimationFrame\(\(\) => checkAutoLoadRef\.current\(\)\);/u, '安全超时释放 grow 后兜底唤醒一次自动续载检查');
   assert.doesNotMatch(fw, /if \(status === 'loaded'\) \{\s*const e:/u, '网络回填后不再在 .then 里重复 armGrow 造成死锁');
   assert.doesNotMatch(fw, /phoneHeavyDialogs/u, '删去不生效的 phoneHeavyDialogs 死分支，统一由头插区分 + computeFetchedExpandStep 生效');
   assert.match(fw, /if \(reqGenRef\.current !== myGen\) return;/u, '旧视图在途请求回调须按代际号丢弃，防切筛选后污染新视图');
-  assert.match(fw, /\}, \[viewScopeId, clearGrow, cancelTrim\]\);/u, '全部动态切换成员或未读筛选须重置在途态、错误态与自动连拉预算');
+  assert.match(fw, /\}, \[viewScopeId, clearGrow, cancelTrim, cancelMount\]\);/u, '全部动态切换成员或未读筛选须重置在途态、错误态、挂载队列与自动连拉预算');
+  assert.match(readSrc('cv/useFeedScroll.ts'), /return \{[^}]*\btouching,/u, 'useFeedScroll 须直接导出手指按着状态 ref');
+  assert.match(readSrc('cv/Conversation.tsx'), /useFeedWindow\(\{[^}]*\btouching,/u, 'Conversation 须把 touching ref 传给 useFeedWindow');
 });

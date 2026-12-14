@@ -841,3 +841,43 @@ export function computeLocalEarlierStep(p: {
 
   return { step: take, gain, reachesStart: take >= start };
 }
+
+/** 手机首帧后本地展示窗口的目标高度（约 4 屏，保底 2600px）与上限：长对话仍守 8 组，短对话或末尾折叠带用已取本地组填满，不增首屏请求 */
+export const PHONE_INIT_MIN_PX = 2600;
+export const PHONE_INIT_SCREENS = 4;
+export const PHONE_INIT_MAX_DIALOGS = 15;
+export const PHONE_INIT_MAX_GROUPS = 40;
+
+export function computePhoneInitialWindow(p: {
+  groups: readonly Group[];
+  baseWin: number;
+  clientHeight: number;
+  ctx?: FeedRowContext;
+}): number {
+  const { groups, baseWin, clientHeight, ctx } = p;
+  if (!ctx || groups.length <= baseWin) return baseWin;
+  const vh: number = clientHeight > 0 ? clientHeight : 700;
+  const targetPx: number = Math.max(PHONE_INIT_MIN_PX, Math.round(vh * PHONE_INIT_SCREENS));
+  const maxTake: number = Math.min(groups.length, PHONE_INIT_MAX_GROUPS);
+  let take: number = Math.min(maxTake, baseWin);
+  let gain: FeedGain = estimateFeedGain(buildFeedRows(groups.slice(groups.length - take), ctx), false);
+  if (gain.height >= targetPx || gain.dialogs >= PHONE_INIT_MAX_DIALOGS) return take;
+  while (take < maxTake) {
+    const nextTake: number = Math.min(maxTake, take + 4);
+    const nextGain: FeedGain = estimateFeedGain(buildFeedRows(groups.slice(groups.length - nextTake), ctx), false);
+    if (nextGain.dialogs > PHONE_INIT_MAX_DIALOGS) {
+      while (take < nextTake) {
+        const one: FeedGain = estimateFeedGain(buildFeedRows(groups.slice(groups.length - (take + 1)), ctx), false);
+        if (one.dialogs > PHONE_INIT_MAX_DIALOGS) break;
+        take += 1;
+        gain = one;
+        if (gain.height >= targetPx) break;
+      }
+      break;
+    }
+    take = nextTake;
+    gain = nextGain;
+    if (gain.height >= targetPx || gain.dialogs >= PHONE_INIT_MAX_DIALOGS) break;
+  }
+  return take;
+}

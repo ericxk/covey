@@ -138,11 +138,11 @@ export function answeredElsewhere(
 
 /** 贴底跟随态与回底裁剪安全线使用的基础顶部预载距离（像素） */
 export const AUTO_LOAD_TOP_PX = 280;
-/** 主动往上翻阅（脱离底部跟随）时的提前静默预载距离范围：桌面约 1 屏、手机约 0.75 屏，减少撞顶停顿 */
+/** 主动往上翻阅（脱离底部跟随）时的提前静默预载距离范围：桌面约 1 屏、手机约 0.55 屏，既防撞顶又避免短对话刚滑一下就触发 */
 export const AUTO_LOAD_TOP_MIN_DESKTOP = 720;
 export const AUTO_LOAD_TOP_MAX_DESKTOP = 1200;
-export const AUTO_LOAD_TOP_MIN_PHONE = 420;
-export const AUTO_LOAD_TOP_MAX_PHONE = 680;
+export const AUTO_LOAD_TOP_MIN_PHONE = 320;
+export const AUTO_LOAD_TOP_MAX_PHONE = 500;
 /** 从回底裁剪留下的安全底线往上离底时预留的最小缓冲（像素），避免刚离底即误触历史预载 */
 const AUTO_LOAD_TRIM_BUFFER_PX = 120;
 /** 单次停在顶部区内最多连续自动续载次数，既允许穿越高折叠动态带，又防止异常空页无限连拉 */
@@ -162,7 +162,7 @@ export function isAutoLoadCapped(autoChain: number, autoTurns = 0, desktop = tru
 /**
  * 计算顶部自动续载触发距离（像素）：
  * - 贴底跟随态（或未声明脱离底部）：维持基础 280px，保证首屏轻快不无故预拉，且与回底裁剪安全线严丝合缝；
- * - 主动向上翻阅态（follow === false）：桌面提前约 1 屏（720–1200px）、手机提前约 0.75 屏（420–680px）静默预载，
+ * - 主动向上翻阅态（follow === false）：桌面提前约 1 屏（720–1200px）、手机提前约 0.55 屏（320–500px）静默预载，
  *   同时受回底裁剪底线缓冲封顶，确保刚离开底部不会立刻误触。
  */
 export function autoLoadTopPx(
@@ -173,7 +173,7 @@ export function autoLoadTopPx(
   const desktop: boolean = opts.desktop !== false;
   const desired: number = desktop
     ? Math.min(AUTO_LOAD_TOP_MAX_DESKTOP, Math.max(AUTO_LOAD_TOP_MIN_DESKTOP, Math.round(clientHeight)))
-    : Math.min(AUTO_LOAD_TOP_MAX_PHONE, Math.max(AUTO_LOAD_TOP_MIN_PHONE, Math.round(clientHeight * 0.75)));
+    : Math.min(AUTO_LOAD_TOP_MAX_PHONE, Math.max(AUTO_LOAD_TOP_MIN_PHONE, Math.round(clientHeight * 0.55)));
   const trimSafeCap: number = Math.max(AUTO_LOAD_TOP_PX, clientHeight + AUTO_LOAD_TOP_PX - AUTO_LOAD_TRIM_BUFFER_PX);
   return Math.min(desired, trimSafeCap);
 }

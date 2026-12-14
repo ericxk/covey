@@ -14,6 +14,7 @@ import { buildRoom, resolveRoomSeqTarget, scopeRoomTurns, type RoomScopeProjecti
 import {
   buildFeedRows,
   computeLocalEarlierStep,
+  computePhoneInitialWindow,
   DESKTOP_LOCAL_MAX_DIALOGS,
   estimateFeedGain,
   isOlderGainEnough,
@@ -63,6 +64,32 @@ export const FEED_STEP_PHONE = 15;
 const TRIM_IDLE_MS = 1500;
 const TRIM_MARGIN_DESKTOP = 16;
 const TRIM_MARGIN_PHONE = 8;
+/**
+ * 往上自动挂载更早内容前避开手指按着与顶部回弹（这两种时机 iOS 会丢掉页面对 scrollTop 的写入，导致 FeedAnchor 补位失效跳到新批最旧条）：
+ * 支持原生 overflow-anchor（Chromium、iOS 27+）仅避开按着与回弹并按 MOUNT_RETRY_MS 复查；
+ * 不支持的老 WebKit（iOS 26 及以前）再叠加等惯性停稳满 MOUNT_SETTLE_MS。
+ */
+export const MOUNT_RETRY_MS = 60;
+export const MOUNT_SETTLE_MS = 220;
+
+export interface MountDeferInput {
+  touching: boolean;
+  scrollTop: number;
+  quietMs: number;
+  nativeAnchor: boolean;
+}
+
+export function supportsNativeScrollAnchor(): boolean {
+  return typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('overflow-anchor: auto');
+}
+
+export function mountDeferMs(p: MountDeferInput): number {
+  if (p.touching || p.scrollTop < 0) return MOUNT_RETRY_MS;
+  if (!p.nativeAnchor && p.quietMs < MOUNT_SETTLE_MS) {
+    return Math.max(16, MOUNT_SETTLE_MS - p.quietMs);
+  }
+  return 0;
+}
 
 export interface TrimWindowInput {
   paneActive: boolean;
@@ -250,7 +277,7 @@ function findSeqElement(root: HTMLElement | null, seq: number, topicKey: string 
  * 对话的末屏窗口：首帧轻绘下一帧扩窗、主动往上翻阅时提前静默预载更早对话并稳稳锚定阅读位置，
  * 对高折叠动态房间按折后可见内容自适应补拉，以及按 ?seq=、?turn=、刻度栏、?collab= 定位到那一轮。
  */
-export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, roomProjection, feedRowCtx, older, qc, box, fs, scrollCause, quietFor, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl }: {
+export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, roomProjection, feedRowCtx, older, qc, box, fs, scrollCause, touching, quietFor, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl }: {
   topicKey: string;
   desktop: boolean;
   groups: Group[];
@@ -271,7 +298,9 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   fs: React.MutableRefObject<F.Follow>;
   /** 最近一次滚动是谁滚的（useFeedScroll 记）：只有你滚的才把自动续载计数清零 */
   scrollCause: React.MutableRefObject<F.Cause>;
-  /** 离你最后一次动手或滚动过了多少毫秒，手指按着是 0（useFeedScroll）：回底裁剪要等停稳 */
+  /** 手指是否正按在滚动区上（useFeedScroll 导出）：自动向上挂载须避开触摸期 */
+  touching?: React.MutableRefObject<boolean>;
+  /** 离你最后一次动手或滚动过了多少毫秒，手指按着是 0（useFeedScroll）：回底裁剪与老 WebKit 挂载停稳判断共用 */
   quietFor: () => number;
   restored: React.MutableRefObject<boolean>;
   hold: boolean;
@@ -371,6 +400,24 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   const reqGenRef = useRef<number>(0);
   const trimTimerRef = useRef<number>(0);
   const trimStickRef = useRef<boolean>(false);
+  /** 待挂载的扩窗步长队列：每帧最多挂一步（守住单帧上限），手指按着/回弹/老 WebKit 惯性期间暂存 */
+  const mountQueueRef = useRef<number[]>([]);
+  const mountTimerRef = useRef<number>(0);
+  const mountRafRef = useRef<number>(0);
+  const touchingRef = useRef<React.MutableRefObject<boolean> | undefined>(touching);
+  touchingRef.current = touching;
+
+  const cancelMount = useCallback((): void => {
+    mountQueueRef.current = [];
+    if (mountTimerRef.current) {
+      window.clearTimeout(mountTimerRef.current);
+      mountTimerRef.current = 0;
+    }
+    if (mountRafRef.current) {
+      window.cancelAnimationFrame(mountRafRef.current);
+      mountRafRef.current = 0;
+    }
+  }, []);
 
   const cancelTrim = useCallback((): void => {
     if (trimTimerRef.current) {
@@ -408,7 +455,8 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     reqGenRef.current += 1;
     clearGrow();
     cancelTrim();
-  }, [clearGrow, cancelTrim]);
+    cancelMount();
+  }, [clearGrow, cancelTrim, cancelMount]);
 
   useEffect(() => {
     reqGenRef.current += 1;
@@ -421,15 +469,26 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     autoTurnsRef.current = 0;
     clearGrow();
     cancelTrim();
-  }, [viewScopeId, clearGrow, cancelTrim]);
+    cancelMount();
+  }, [viewScopeId, clearGrow, cancelTrim, cancelMount]);
 
-  // 第一帧轻绘，画完下一帧桌面扩到 24 组、手机扩到 8 组（记过窗口的话题照记下的画）；
+  const initExpandedScopeRef = useRef<string>('');
+  const hasGroups: boolean = groups.length > 0;
+  // 第一帧轻绘，首份数据就位后的下一帧桌面扩到 24 组、手机按高度扩到约 4 屏（长对话仍守 8 组，记过窗口的话题照记下的画）；
   // 只有扩窗后起始下标真会往前推才记录离底距离，避免未读分界线钉住 start 时残留用不掉的 grow 锁死自动续载
   useEffect(() => {
-    if (saved !== undefined) return undefined;
+    if (saved !== undefined || !hasGroups || initExpandedScopeRef.current === viewScopeId) return undefined;
     const id: number = window.requestAnimationFrame(() => {
+      initExpandedScopeRef.current = viewScopeId;
       const el: HTMLDivElement | null = box.current;
-      const target: number = desktop ? FEED_WINDOW : FEED_WINDOW_PHONE;
+      const target: number = desktopRef.current
+        ? FEED_WINDOW
+        : computePhoneInitialWindow({
+            groups: groupsRef.current,
+            baseWin: FEED_WINDOW_PHONE,
+            clientHeight: el?.clientHeight ?? 0,
+            ctx: feedRowCtxRef.current,
+          });
       if (
         el
         && el.scrollHeight > 0
@@ -442,7 +501,54 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     });
     return () => window.cancelAnimationFrame(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [viewScopeId, hasGroups]);
+
+  const flushMount = (): void => {
+    if (mountRafRef.current || !mountQueueRef.current.length) return;
+    const el: HTMLDivElement | null = box.current;
+    if (!paneActiveRef.current || el?.closest('.kp-off')) {
+      cancelMount();
+      return;
+    }
+    const delay: number = mountDeferMs({
+      touching: Boolean(touchingRef.current?.current),
+      scrollTop: el ? el.scrollTop : 0,
+      quietMs: quietForRef.current(),
+      nativeAnchor: supportsNativeScrollAnchor(),
+    });
+    if (delay > 0) {
+      if (!mountTimerRef.current) {
+        mountTimerRef.current = window.setTimeout(() => {
+          mountTimerRef.current = 0;
+          flushMountRef.current();
+        }, delay);
+      }
+      return;
+    }
+    const step: number = mountQueueRef.current.shift()!;
+    if (el) armGrow(el.scrollHeight - el.scrollTop, !fetchingOlderRef.current);
+    setWin((w: number) => nextWin(w, { t: 'earlier', len: groupsLenRef.current, start: startRef.current, step }));
+    // 每帧最多挂一步，防止攒下的本地扩窗与网络回填在同帧叠挂突破单帧上限
+    mountRafRef.current = window.requestAnimationFrame(() => {
+      mountRafRef.current = 0;
+      if (mountQueueRef.current.length) flushMountRef.current();
+    });
+  };
+  const flushMountRef = useRef<() => void>(flushMount);
+  flushMountRef.current = flushMount;
+
+  const mountEarlier = (step: number, manual: boolean): void => {
+    if (step <= 0) return;
+    if (manual) {
+      cancelMount();
+      const el: HTMLDivElement | null = box.current;
+      if (el) armGrow(el.scrollHeight - el.scrollTop, !fetchingOlderRef.current);
+      setWin((w: number) => nextWin(w, { t: 'earlier', len: groupsLenRef.current, start: startRef.current, step }));
+      return;
+    }
+    mountQueueRef.current.push(step);
+    flushMount();
+  };
 
   const earlier = (manual = false): void => {
     const el: HTMLDivElement | null = box.current;
@@ -475,13 +581,11 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
             ctx: snapFeedRowCtx,
           })
         : { step: Math.min(start, snapBaseStep), gain: { rows: 0, dialogs: 0, height: 0 }, reachesStart: snapBaseStep >= start };
-      // 内容马上在上面长出来：记下离底多远，画完放回去；窗口至少要越过现在的起点（未读分界线钉住的起点也算）
-      if (el) armGrow(el.scrollHeight - el.scrollTop);
       if (!manual) {
         autoChainRef.current += 1;
         countedChain = true;
       }
-      setWin((w: number) => nextWin(w, { t: 'earlier', len: groupsLenRef.current, start, step: local.step }));
+      mountEarlier(local.step, manual);
       const localEnough: boolean = !snapFeedRowCtx || !local.reachesStart || isOlderGainEnough(local.gain, { desktop: snapDesktop, clientHeight: snapClientHeight });
       if (localEnough || !older || fetchingOlderRef.current) return;
       // 本地仅剩一小截折叠尾巴时，顺手直通网络补拉并共享本次续载计数，避免先停一拍再拉
@@ -551,7 +655,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
         ctx: snapFeedRowCtx,
       });
       if (expandStep > 0) {
-        setWin((w: number) => nextWin(w, { t: 'earlier', len: groupsLenRef.current, start: startRef.current, step: expandStep }));
+        mountEarlier(expandStep, manual);
       } else {
         clearGrow();
       }
@@ -635,7 +739,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   checkAutoLoadRef.current = (): void => {
     const el: HTMLDivElement | null = box.current;
     if (!el || !paneActiveRef.current || el.closest('.kp-off')) return;
-    if (grow.current !== null) return;
+    if (grow.current !== null || mountQueueRef.current.length > 0 || mountRafRef.current !== 0) return;
     const isDesktop: boolean = desktopRef.current;
     const isFollow: boolean = fs.current.follow;
     const topPx: number = autoLoadTopPx(el.clientHeight, { desktop: isDesktop, follow: isFollow });
