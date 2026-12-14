@@ -1,4 +1,4 @@
-// m43 球员卡：复古收藏球卡双框版式，以实测称号为正中锦旗大字，附真实数字依据与 4 条实测数据比例条，绝不编造稀有度或百分位。
+// m43 球员卡：复古收藏球卡双框版式，以实测称号为正中锦旗大字，附真实数字依据与最多 4 条真实 0–1 比例条，不设排行与打分。
 (function (root) {
   'use strict';
   const PALETTES = [
@@ -49,16 +49,20 @@
         ratio: Math.min(1, Math.max(0, Number(m.pass_rate))),
       });
     }
+    const tagWithSince = (base, key) => {
+      const note = k.coverageNote(view, key);
+      return note ? k.spaced(`${base}（${note.replace(/起$/, '')}）`) : base;
+    };
     if (k.has(view, 'deep_think_share') && m.deep_think_share != null && Number(m.deep_think_share) > 0) {
       rows.push({
-        label: '高思考档占比',
+        label: tagWithSince('高思考档工时比', 'deep_think_share'),
         val: k.pct(m.deep_think_share),
         ratio: Math.min(1, Math.max(0, Number(m.deep_think_share))),
       });
     }
     if (k.has(view, 'tokens') && m.tokens && m.tokens.cache_ratio != null && Number(m.tokens.input || 0) > 0) {
       rows.push({
-        label: '缓存命中率',
+        label: tagWithSince('缓存命中率', 'tokens'),
         val: k.pct(m.tokens.cache_ratio),
         ratio: Math.min(1, Math.max(0, Number(m.tokens.cache_ratio))),
       });
@@ -66,7 +70,7 @@
     if (rows.length < 4 && k.has(view, 'agree') && m.agree && Number(m.agree.counted || 0) > 0) {
       const r = m.agree.picked / m.agree.counted;
       rows.push({
-        label: '推荐采纳率',
+        label: tagWithSince('推荐采纳率', 'agree'),
         val: k.pct(r),
         ratio: Math.min(1, Math.max(0, r)),
       });
@@ -77,13 +81,6 @@
         label: '0–7 点时段占比',
         val: k.pct(r),
         ratio: Math.min(1, Math.max(0, r)),
-      });
-    }
-    if (rows.length < 4 && k.has(view, 'peak') && Number(m.peak || 0) > 0) {
-      rows.push({
-        label: '最高同时开动',
-        val: k.spaced(`${m.peak} 个 AI`),
-        ratio: Math.min(1, Number(m.peak) / 20),
       });
     }
     return rows.slice(0, 4);
@@ -144,7 +141,7 @@
       `<rect x="18" y="18" width="${W - 36}" height="${H - 36}" rx="14" fill="${c.card_bg}" stroke="${c.band}" stroke-width="3.5"/>`,
       `<rect x="27" y="27" width="${W - 54}" height="${H - 54}" rx="9" fill="none" stroke="${c.rule}" stroke-width="1.4"/>`,
 
-      // 顶栏版次横条（绝不写稀有度或百分位）
+      // 顶栏版次横条
       `<rect x="27" y="27" width="${W - 54}" height="46" rx="8" fill="${c.band}"/>`,
       `<rect x="27" y="55" width="${W - 54}" height="18" fill="${c.band}"/>`,
       k.text(`COVEY 球员卡 · ${view.label}`, lx, 57, {size: 15, weight: 800, fill: c.band_ink, width: 320, num: true}),
@@ -180,7 +177,7 @@
       // 底部去重短句与落款
       `<line x1="${lx}" y1="714" x2="${rx}" y2="714" stroke="${c.rule}" stroke-width="1.4"/>`,
       k.text(footCopy.title || '所有称号均按实测门槛直接触发', lx, 742, {size: 14, weight: 800, fill: c.ink, width: span - 110}),
-      k.text(cutTxt || '不设排行，不估百分位，仅记实测数字', lx, 764, {size: 12, weight: 600, fill: c.muted, width: span - 110}),
+      k.text(cutTxt || '不设排行，不凭空打分，仅记实测数字', lx, 764, {size: 12, weight: 600, fill: c.muted, width: span - 110}),
       k.text('COVEY CARD', rx, 754, {size: 12.5, weight: 800, fill: c.band, anchor: 'end', mono: true}),
       '</svg>',
     ];

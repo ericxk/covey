@@ -56,18 +56,27 @@
     const m = view.metrics || {};
     const crossYear = k.isCrossYear(view.since, view.until);
     const fmtDate = iso => (crossYear ? k.fullDate(iso) : k.shortDate(iso));
+    const fmtMoment = raw => {
+      const s = String(raw || '').trim();
+      if (!s) return '';
+      if (/^\d{4}-\d{2}-\d{2}/.test(s)) return fmtDate(s.slice(0, 10));
+      if (view.period === 'daily' && /^\d{2}-\d{2} \d{2}:\d{2}/.test(s)) return s.slice(6);
+      return s.replace('-', '.');
+    };
+    const span = k.periodSpanDays(view);
+    const spanLabel = (key, meta) => (span > 1 && key === 'hours' ? `${span} 天最高工时`
+      : span > 1 && key === 'created' ? `${span} 天最多新开`
+      : meta.label);
     const plaques = [];
     const seen = new Set();
+    let usedPeriodFallback = false;
 
     // 1. 若有本期刚破的纪录（records），优先挂上朱红绶带
     if (k.has(view, 'records') && Array.isArray(m.records)) {
       for (const r of m.records) {
         if (!r || !r.key || seen.has(r.key)) continue;
         const meta = WALL_META[r.key] || {label: '个人纪录', unit: '', isHours: false};
-        const span = k.periodSpanDays(view);
-        const title = span > 1 && r.key === 'hours' ? `${span} 天最高工时`
-          : span > 1 && r.key === 'created' ? `${span} 天最多新开`
-          : meta.label;
+        const title = spanLabel(r.key, meta);
         const val = meta.isHours ? k.commaHours(r.value) : k.comma(r.value);
         const prev = meta.isHours ? k.commaHours(r.previous) : k.comma(r.previous);
         plaques.push({
@@ -75,7 +84,7 @@
           label: title,
           val,
           unit: meta.unit,
-          sub: k.spaced(`原 ${prev} ${meta.unit}（${k.shortDate(r.previous_date)}）`),
+          sub: k.spaced(`原 ${prev} ${meta.unit}（${fmtDate(r.previous_date)}）`),
           fresh: true,
           near: false,
         });
@@ -83,20 +92,21 @@
       }
     }
 
-    // 2. 差一点未破的纪录（near_records）挂虚线待刷新位
+    // 2. 差一点未破的纪录（near_records）按周期跨度标清 N 天 / 单日，挂虚线待刷新位
     if (k.has(view, 'near_records') && Array.isArray(m.near_records)) {
       for (const nr of m.near_records) {
         if (!nr || !nr.key || seen.has(`near:${nr.key}`)) continue;
         const meta = WALL_META[nr.key] || {label: '个人纪录', unit: '', isHours: false};
+        const title = spanLabel(nr.key, meta);
         const gap = Math.max(0, Number(nr.record || 0) - Number(nr.value || 0));
         const gapStr = meta.isHours ? k.commaHours(gap) : k.comma(gap);
         const recStr = meta.isHours ? k.commaHours(nr.record) : k.comma(nr.record);
         plaques.push({
           key: `near:${nr.key}`,
-          label: `${meta.label} · 差一点`,
+          label: `${title} · 差一点`,
           val: gapStr,
           unit: meta.unit,
-          sub: k.spaced(`原纪录 ${recStr} ${meta.unit}（${k.shortDate(nr.record_date)}）`),
+          sub: k.spaced(`原纪录 ${recStr} ${meta.unit}（${fmtDate(nr.record_date)}）`),
           fresh: false,
           near: true,
         });
@@ -104,19 +114,27 @@
       }
     }
 
-    // 3. 全历史纪录墙（all 档 record_wall）按视觉最丰富的 6 项入墙
+    // 3. 全历史纪录墙（all 档 record_wall）按视觉最丰富的 6 项入墙，尊重后端 hidden 与低基数门槛
+    const hiddenSet = new Set(Array.isArray(view.hidden) ? view.hidden : []);
+    const wallAllowed = (key, item) => {
+      if (hiddenSet.has(key)) return false;
+      if (key === 'peak') return k.has(view, 'peak') && Number(item.value || 0) >= 2;
+      if (key === 'nonstop') return (k.has(view, 'nonstop') || k.has(view, 'nonstop_record')) && Number(item.value || 0) > 0;
+      if (key === 'pass_streak') return k.has(view, 'pass_streak') && Number(item.value || 0) >= 2;
+      return Number(item.value || 0) > 0;
+    };
     if (k.has(view, 'record_wall') && Array.isArray(m.record_wall) && m.record_wall.length) {
       const byKey = Object.create(null);
       m.record_wall.forEach(item => { if (item && item.key) byKey[item.key] = item; });
       for (const key of WALL_ORDER) {
         if (plaques.length >= 6) break;
         const item = byKey[key];
-        if (!item || seen.has(key)) continue;
+        if (!item || seen.has(key) || !wallAllowed(key, item)) continue;
         const meta = WALL_META[key];
         const val = meta.isHours ? k.commaHours(item.value) : k.comma(item.value);
         const dateTxt = item.since && item.until
-          ? k.dateRange(item.since, item.until)
-          : (item.from && item.to ? `${String(item.from).slice(0, 5).replace('-', '.')}–${String(item.to).slice(0, 5).replace('-', '.')}` : fmtDate(item.date));
+          ? k.smartDateRange(item.since, item.until)
+          : (item.from && item.to ? `${fmtMoment(item.from)}–${fmtMoment(item.to)}` : fmtDate(item.date));
         plaques.push({
           key,
           label: meta.label,
@@ -130,7 +148,7 @@
       }
     }
 
-    // 4. 非全历史视图若不足 6 块，只补当前视图真实存在的历史标杆（绝不编造）
+    // 4. 非全历史视图若不足 6 块，只补当前视图真实存在的标杆（绝不编造）
     if (plaques.length < 6 && k.has(view, 'nonstop_record') && m.nonstop_record && Number(m.nonstop_record.hours || 0) > 0 && !seen.has('nonstop')) {
       const nr = m.nonstop_record;
       plaques.push({
@@ -138,11 +156,12 @@
         label: '历史最长连续运转',
         val: k.commaHours(nr.hours),
         unit: '小时',
-        sub: nr.from ? k.spaced(`${String(nr.from).slice(0, 5).replace('-', '.')} 起`) : '全历史标杆',
+        sub: nr.from ? k.spaced(`${fmtMoment(nr.from)} 起`) : '全历史标杆',
         fresh: false,
         near: false,
       });
       seen.add('nonstop');
+      usedPeriodFallback = true;
     }
     if (plaques.length < 6 && k.has(view, 'pass_streak') && m.pass_streak && Number(m.pass_streak.record || 0) > 0 && !seen.has('pass_streak')) {
       const ps = m.pass_streak;
@@ -151,23 +170,25 @@
         label: '历史一次跑通连胜',
         val: k.comma(ps.record),
         unit: '轮',
-        sub: ps.record_at ? k.spaced(`创于 ${String(ps.record_at).slice(0, 5).replace('-', '.')}`) : '全历史标杆',
+        sub: ps.record_at ? k.spaced(`创于 ${fmtMoment(ps.record_at)}`) : '全历史标杆',
         fresh: false,
         near: false,
       });
       seen.add('pass_streak');
+      usedPeriodFallback = true;
     }
-    if (plaques.length < 6 && k.has(view, 'peak') && Number(m.peak || 0) > 1 && !seen.has('peak')) {
+    if (plaques.length < 6 && k.has(view, 'peak') && Number(m.peak || 0) >= 2 && !seen.has('peak')) {
       plaques.push({
         key: 'peak',
         label: '本期最高同时开动',
         val: String(m.peak),
         unit: '个 AI',
-        sub: m.peak_at ? k.spaced(m.peak_at) : '实测峰值',
+        sub: m.peak_at ? k.spaced(fmtMoment(m.peak_at)) : '实测峰值',
         fresh: false,
         near: false,
       });
       seen.add('peak');
+      usedPeriodFallback = true;
     }
     if (plaques.length < 6 && m.best_day && Number(m.best_day.hours || 0) > 0 && !seen.has('hours')) {
       plaques.push({
@@ -175,13 +196,14 @@
         label: '本期最猛单日',
         val: k.commaHours(m.best_day.hours),
         unit: '小时',
-        sub: k.spaced(`${k.shortDate(m.best_day.date)} · ${m.best_day.weekday || ''}`).replace(/ · $/, ''),
+        sub: k.spaced(`${fmtDate(m.best_day.date)} · ${m.best_day.weekday || ''}`).replace(/ · $/, ''),
         fresh: false,
         near: false,
       });
       seen.add('hours');
+      usedPeriodFallback = true;
     }
-    return plaques.slice(0, 6);
+    return {items: plaques.slice(0, 6), usedPeriodFallback};
   }
 
   function render(view, opts) {
@@ -190,7 +212,8 @@
     const cutTxt = k.cutoffText(view);
     const lx = 40, rx = W - 40, span = rx - lx;
 
-    const plaques = buildPlaques(view, k);
+    const built = buildPlaques(view, k);
+    const plaques = built.items;
     const freshCount = plaques.filter(p => p.fresh).length;
     const nearCount = plaques.filter(p => p.near).length;
 
@@ -199,7 +222,9 @@
       : (nearCount > 0 ? '差一点，就能挂新牌。' : '一路跑出来的个人纪录。');
     const headSub = freshCount > 0
       ? '朱红绶带标出本期刚刷新的实测纪录'
-      : k.spaced(`共入墙 ${plaques.length} 项实测纪录 · 全部来自逐日账本`);
+      : built.usedPeriodFallback
+        ? k.spaced(`共入墙 ${plaques.length} 项实测标杆 · 均取自本机账本`)
+        : k.spaced(`共入墙 ${plaques.length} 项实测纪录 · 全部来自逐日账本`);
 
     // 展板木纹/拉丝背景细线
     const boardLines = [];

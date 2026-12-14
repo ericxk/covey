@@ -45,10 +45,11 @@
     const t1x = 28, t1y = 32, t1w = 544, t1h = 312;
     const l1 = 30, r1 = t1w - 30, s1 = r1 - l1;
     const roundLabel = m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`;
-    const midRouteTxt = ns
+    const showNs = ns && (!hero || hero.key !== 'nonstop');
+    const midRouteTxt = showNs
       ? (ns.ongoing ? `已连续运转 ${k.one(ns.hours)} 小时` : `连续不停机 ${k.one(ns.hours)} 小时`)
       : (m.done > 0 && k.has(view, 'pass_rate') && m.pass_rate != null ? `一次跑通率 ${k.pct(m.pass_rate)}` : `累计${roundLabel}`);
-    const nsSpanTxt = ns && typeof ns.from === 'string' && ns.from.trim()
+    const nsSpanTxt = showNs && typeof ns.from === 'string' && ns.from.trim()
       ? `${ns.from.trim()} → ${ns.ongoing ? '运转中' : (typeof ns.to === 'string' && ns.to.trim() ? ns.to.trim() : '结束')}`
       : '';
     const statusBadge = view.partial

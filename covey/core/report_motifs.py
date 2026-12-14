@@ -163,18 +163,23 @@ def eligible(motif, period, figures=None) -> bool:
             if not (isinstance(fd, dict) and bool(fd.get("date"))):
                 return False
         elif req == "checkup":
+            if float(metrics.get("done") or 0) < 10 and float(metrics.get("created") or 0) < 10:
+                return False
             ag = metrics.get("agree")
             ps = metrics.get("pass_streak")
             sl = metrics.get("sleep")
-            has_agree = _has_key("agree", hidden, coverage) and isinstance(ag, dict) and float(ag.get("counted") or 0) > 0
-            has_pass = (_has_key("pass_streak", hidden, coverage) and isinstance(ps, dict)
-                        and (float(ps.get("best_in_period") or 0) > 0 or float(ps.get("record") or 0) > 0))
-            has_sleep = _has_key("sleep", hidden, coverage) and isinstance(sl, dict) and float(sl.get("ai_hours") or 0) > 0
+            has_agree = _has_key("agree", hidden, coverage) and isinstance(ag, dict) and float(ag.get("counted") or 0) >= 3
+            ps_val = 0.0
+            if isinstance(ps, dict):
+                ps_key = "record" if period == "all" else "best_in_period"
+                ps_val = float(ps.get(ps_key) or 0)
+            has_pass = _has_key("pass_streak", hidden, coverage) and ps_val >= 10
+            has_sleep = _has_key("sleep", hidden, coverage) and isinstance(sl, dict) and float(sl.get("ai_hours") or 0) >= 1
             if not (has_agree or has_pass or has_sleep):
                 return False
             rows = int(has_agree) + int(has_pass) + int(has_sleep)
             rp = metrics.get("reply")
-            if _has_key("reply", hidden, coverage) and isinstance(rp, dict) and float(rp.get("count") or 0) > 0:
+            if _has_key("reply", hidden, coverage) and isinstance(rp, dict) and float(rp.get("count") or 0) >= 3:
                 rows += 1
             if _has_key("night_hours", hidden, coverage) and float(metrics.get("night_hours") or 0) > 0:
                 rows += 1
@@ -183,7 +188,7 @@ def eligible(motif, period, figures=None) -> bool:
             if (_has_key("leverage", hidden, coverage) and float(metrics.get("owner_inputs") or 0) >= 3
                     and float(metrics.get("minutes_per_input") or 0) > 0):
                 rows += 1
-            if rows < 2:
+            if rows < 3:
                 return False
         elif req == "titles":
             titles = figures.get("titles")

@@ -351,6 +351,7 @@ class MotifTest(unittest.TestCase):
                 "first_day": {"date": "2026-10-01", "created": 10, "hours": 3.0, "models": ["Opus"]},
                 "agree": {"picked": 16, "counted": 20},
                 "pass_streak": {"best_in_period": 45, "record": 90, "record_at": "11-03 10:00"},
+                "deep_think_share": 0.85,
                 "tokens": {"input": 5_000_000_000, "cache_ratio": 0.95, "output": 20_000_000, "untracked": 0},
             },
             "series": {
@@ -367,6 +368,14 @@ class MotifTest(unittest.TestCase):
         }
         for mid in ("m37", "m38", "m39", "m40", "m41", "m42", "m43", "m44"):
             self.assertTrue(report_motifs.eligible(report_motifs.by_id(mid), "weekly_7d", rich), mid)
+        # m41 化验单拒绝低基数样本（如 1 轮日报）
+        low_daily = {
+            **rich,
+            "metrics": {**rich["metrics"], "days": 1, "done": 1, "created": 1,
+                        "agree": {"picked": 1, "counted": 1},
+                        "pass_streak": {"best_in_period": 1, "record": 1}},
+        }
+        self.assertFalse(report_motifs.eligible(report_motifs.by_id("m41"), "daily", low_daily))
         # 旧 picks.json 含 m20/m22 时，settle() 当场替换成在役母题
         stale = [{"period": "daily", "date_key": "2026-11-04", "nonce": 0, "motif": "m20", "variant": 0,
                   "poster": None, "caption": None, "story": None, "at": 1793721600}]
@@ -804,6 +813,8 @@ class TemplateTest(Base):
 
     def _rich_overlay(self, base):
         extra = {
+            "done": max(int(base["metrics"].get("done") or 0), 24),
+            "created": max(int(base["metrics"].get("created") or 0), 28),
             "owner_inputs": 120, "minutes_per_input": 42.0, "rounds_per_input": 4.2,
             "nonstop": {"hours": 18.5, "from": "11-02 08:00", "to": "11-03 02:30", "ongoing": False},
             "sleep": {"date": "2026-11-03", "from": "01:20", "to": "08:30", "away_hours": 7.2, "ai_hours": 12.4, "done": 36, "topics": 8},
@@ -1032,6 +1043,66 @@ class TemplateTest(Base):
         self.assertTrue(got["longHasEllipsis"])
         # m30 深蓝时刻在长署名 Zhang Xinyu 下须按剩余空间收紧标题字号，避免撞到署名
         self.assertLessEqual(got["m30TitleFs"], 26.5)
+
+    def test_review_regressions_m39_m41_m44_m14_records_and_streak(self):
+        self.busy_week()
+        weekly = self._rich_overlay(self.view("weekly_7d"))
+        weekly["period"] = "rolling_30d"
+        weekly["metrics"]["days"] = 30
+        weekly["metrics"]["active_days"] = 28
+        weekly["metrics"]["records"] = [
+            {"key": "hours", "value": 300.0, "previous": 200.0, "previous_date": "2026-10-20"},
+            {"key": "created", "value": 900, "previous": 200, "previous_date": "2026-10-20"},
+        ]
+        weekly["metrics"]["near_records"] = [
+            {"key": "hours", "value": 277.7, "record": 290.5, "record_date": "2026-10-15"},
+        ]
+        weekly["metrics"]["delegation"] = {"lead_share": 0.731, "leads": 5, "dispatches": 120}
+        weekly["stories"] = [
+            {"key": "delegation", "role": "main", "family": "leverage",
+             "text": {"title": "73% 的工时花在负责人派的活上", "sub": "5 个负责人派活 120 次"}},
+        ]
+        script = (
+            "const k = CoveyReport.kit;"
+            "const base = " + json.dumps(weekly, ensure_ascii=False) + ";"
+            "const m41 = CoveyReport.renderMotif(Object.assign({}, base, {draw: Object.assign({}, base.draw, {motif: 'm41', variant: 0})}), {});"
+            "const m41Plain = m41.replace(/<[^>]+>/g, ' ');"
+            "const m44 = CoveyReport.renderMotif(Object.assign({}, base, {draw: Object.assign({}, base.draw, {motif: 'm44', variant: 0})}), {});"
+            "const m39v = Object.assign({}, base, {hidden: ['peak'], metrics: Object.assign({}, base.metrics, {records: [], record_wall: [{key: 'peak', value: 1, date: '2026-11-01'}]}), draw: Object.assign({}, base.draw, {motif: 'm39', variant: 0})});"
+            "const m39 = CoveyReport.renderMotif(m39v, {});"
+            "const m21 = CoveyReport.renderMotif(Object.assign({}, base, {story: 'delegation', draw: Object.assign({}, base.draw, {motif: 'm21', variant: 0})}), {});"
+            "const m14Tok = CoveyReport.renderMotif(Object.assign({}, base, {story: 'tokens', draw: Object.assign({}, base.draw, {motif: 'm14', variant: 0})}), {});"
+            "const recHero = k.storyHero(Object.assign({}, base, {story: 'records'}));"
+            "const recSer = k.storySeries(Object.assign({}, base, {story: 'records'}), recHero, 7);"
+            "const brokenAll = Object.assign({}, base, {period: 'all', first_date: '2025-12-15', story: 'streak', metrics: Object.assign({}, base.metrics, {days: 365, active_days: 300, streak: 45})});"
+            "const streakHero = k.storyHero(brokenAll);"
+            "console.log(JSON.stringify({"
+            "  m41Comma: /,[^0-9\\s]/.test(m41Plain),"
+            "  m41OldWords: /偏高|偏低|偏快|按有效轮次实测统计/.test(m41Plain),"
+            "  m41HoursRef: m41Plain.includes('按累计工时占比'),"
+            "  m44Clean: !m44.includes('实测规模') && m44.includes('本期读入 Token') && m44.includes('本期做完轮次'),"
+            "  m39SpanLabel: m39.includes('30 天最高工时 · 差一点') && !m39.includes('单日最高工时 · 差一点'),"
+            "  m39NoHiddenPeak: !m39.includes('最高同时开动'),"
+            "  m21NoDupTitle: !m21.includes('的工时花在负责人派的活上') && (m21.match(/73\\.1%/g) || []).length === 1,"
+            "  m14TokOk: m14Tok.includes('本期读入 Token') && m14Tok.includes('亿 Token'),"
+            "  recKey: recHero.metricKey, recSer: recSer.metric,"
+            "  streakSub: streakHero.sub,"
+            "  spacedOk: k.spaced('Opus、GPT-6 Astra 62.2%。') === 'Opus、GPT-6 Astra 62.2%。',"
+            "}));"
+        )
+        got = node(script)
+        self.assertFalse(got["m41Comma"])
+        self.assertFalse(got["m41OldWords"])
+        self.assertTrue(got["m41HoursRef"])
+        self.assertTrue(got["m44Clean"])
+        self.assertTrue(got["m39SpanLabel"])
+        self.assertTrue(got["m39NoHiddenPeak"])
+        self.assertTrue(got["m21NoDupTitle"])
+        self.assertTrue(got["m14TokOk"])
+        self.assertEqual(got["recKey"], "created")
+        self.assertEqual(got["recSer"], "created")
+        self.assertNotIn("2025.12.15", got["streakSub"])
+        self.assertTrue(got["spacedOk"])
 
 
 SHOT_PYTHON = browser_env.playwright_python() or (browser_env.playwright_python(home=Path(INHERITED_DATA_HOME))

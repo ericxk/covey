@@ -137,9 +137,10 @@
     const progressSvg = [];
     const progY = 598;
     if (k.has(view, 'first_day') && m.first_day) {
+      const fdTxt = multiYear ? k.fullDate(m.first_day.date) : k.shortDate(m.first_day.date);
       progressSvg.push(
-        k.text(k.spaced(`首日 ${k.shortDate(m.first_day.date)} 开了 ${k.comma(m.first_day.created)} 轮，如今累计`), lx, progY, {
-          size: 17, weight: 700, fill: c.ink, width: 325, num: true,
+        k.text(k.spaced(`首日 ${fdTxt} 开了 ${k.comma(m.first_day.created)} 轮，如今累计`), lx, progY, {
+          size: 16.5, weight: 700, fill: c.ink, width: 325, num: true,
         }),
         k.text(k.spaced(`${k.comma(m.created)} 轮`), rx, progY + 1, {
           size: 24, weight: 900, fill: c.ink, anchor: 'end', width: 175, num: true,

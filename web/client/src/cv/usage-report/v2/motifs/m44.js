@@ -53,7 +53,9 @@
 
     const heroSvg = [];
     const tableRows = [];
+    const auxCardsSvg = [];
     let tableHeader = [];
+    const tokSince = k.coverageNote(view, 'tokens');
 
     if (hasWow) {
       const wh = m.wow.hours;
@@ -121,24 +123,40 @@
           col: deltaColor(wi.change, c),
         });
       }
-      if (k.has(view, 'tokens') && m.tokens && Number(m.tokens.input || 0) > 0) {
-        tableRows.push({
-          c1: '读入 Token',
-          c2: m.tokens.cache_ratio != null ? `缓存 ${k.pct(m.tokens.cache_ratio)}` : '—',
-          c3: k.fmtTokens(m.tokens.input),
-          c4: '实测规模',
-          col: c.muted,
-        });
-      }
-      if (tableRows.length < 5) {
-        tableRows.push({
-          c1: '做完轮次',
-          c2: k.has(view, 'pass_rate') && m.pass_rate != null ? `跑通 ${k.pct(m.pass_rate)}` : '—',
-          c3: `${k.comma(m.done)} 轮`,
-          c4: `${k.comma(m.active_days)}/${k.comma(m.days)} 天`,
-          col: c.muted,
-        });
-      }
+      // 无同期基数的本期规模指标单独放在表格下方双附记牌，不塞进“前 N 天 / 涨跌”表头下
+      const cardY = 550, cardH = 124, cardW = (span - 14) / 2;
+      const hasTok = k.has(view, 'tokens') && m.tokens && Number(m.tokens.input || 0) > 0;
+      const leftCard = hasTok
+        ? {
+            k: tokSince ? `本期读入 Token · ${tokSince}` : '本期读入 Token',
+            v: k.fmtTokens(m.tokens.input),
+            sub: m.tokens.cache_ratio != null
+              ? k.spaced(`缓存命中 ${k.pct(m.tokens.cache_ratio)} · 写出 ${k.fmtTokens(m.tokens.output)}`)
+              : k.spaced(`写出 ${k.fmtTokens(m.tokens.output)} Token`),
+          }
+        : {
+            k: '本期日均工时',
+            v: `${k.one(Number(m.hours || 0) / Math.max(1, Number(m.days || 1)))} 小时`,
+            sub: k.spaced(`全期累计 ${k.commaHours(m.hours)} 小时`),
+          };
+      const rightCard = {
+        k: '本期做完轮次',
+        v: `${k.comma(m.done)} 轮`,
+        sub: k.has(view, 'pass_rate') && m.pass_rate != null
+          ? k.spaced(`一次跑通 ${k.pct(m.pass_rate)} · 活跃 ${k.comma(m.active_days)}/${k.comma(m.days)} 天`)
+          : k.spaced(`活跃 ${k.comma(m.active_days)}/${k.comma(m.days)} 天`),
+      };
+      [
+        {x: lx, item: leftCard, col: c.ink},
+        {x: lx + cardW + 14, item: rightCard, col: c.down},
+      ].forEach(({x, item, col}) => {
+        auxCardsSvg.push(
+          `<rect x="${x}" y="${cardY}" width="${cardW}" height="${cardH}" rx="6" fill="${c.flap}" stroke="${c.rule}" stroke-width="1.2"/>`,
+          k.text(item.k, x + 14, cardY + 28, {size: 12.5, weight: 700, fill: c.muted, width: cardW - 28}),
+          k.text(item.v, x + 14, cardY + 74, {size: 30, weight: 900, fill: col, width: cardW - 28, num: true, track: -0.6}),
+          k.text(item.sub, x + 14, cardY + 104, {size: 12, weight: 600, fill: c.muted, width: cardW - 28, num: true}),
+        );
+      });
     } else {
       // 无 wow：切换 Token 盘口规模报价板
       const tk = m.tokens || {input: 0, output: 0, cache_ratio: null, untracked: 0};
@@ -146,10 +164,12 @@
       const parts = tokStr.split(' ');
       const leftW = Math.round(span * 0.62);
       const rightW = span - leftW - 14;
+      const cacheNote = [tokSince, tk.untracked > 0 ? `另有 ${k.comma(tk.untracked)} 轮未计入` : '全部轮次已计入']
+        .filter(Boolean).join(' · ');
       heroSvg.push(
         `<rect x="${lx}" y="106" width="${leftW}" height="168" rx="6" fill="${c.flap}" stroke="${c.rule}" stroke-width="1.4"/>`,
         `<line x1="${lx + 6}" y1="190" x2="${lx + leftW - 6}" y2="190" stroke="${c.paper}" stroke-width="1.6"/>`,
-        k.text('本期读入 Token 总量', lx + 18, 136, {size: 13.5, weight: 700, fill: c.muted, width: leftW - 36}),
+        k.text(tokSince ? `本期读入 Token（${tokSince}）` : '本期读入 Token 总量', lx + 18, 136, {size: 13.5, weight: 700, fill: c.muted, width: leftW - 36}),
         k.numUnit(parts[0], parts[1] ? `${parts[1]} Token` : 'Token', lx + 18, 214, {
           size: 48, unitSize: 16, weight: 900, unitWeight: 700, fill: c.ink, width: leftW - 36, track: -1, dx: 6,
         }),
@@ -161,8 +181,8 @@
         k.text(tk.cache_ratio != null ? k.pct(tk.cache_ratio) : '—', lx + leftW + 28, 214, {
           size: 44, weight: 900, fill: c.down, width: rightW - 28, num: true, track: -1,
         }),
-        k.text(tk.untracked > 0 ? k.spaced(`另有 ${k.comma(tk.untracked)} 轮未计入`) : '全部轮次已计入', lx + leftW + 28, 254, {
-          size: 12.5, weight: 600, fill: c.muted, width: rightW - 28, num: true,
+        k.text(k.spaced(cacheNote), lx + leftW + 28, 254, {
+          size: 12, weight: 600, fill: c.muted, width: rightW - 28, num: true,
         }),
         k.text('本期规模盘口一览', lx, 306, {size: 17, weight: 800, fill: c.ink, width: span}),
       );
@@ -219,10 +239,10 @@
       // 顶栏翻牌槽
       `<rect x="0" y="0" width="${W}" height="74" fill="${c.band}"/>`,
       `<line x1="0" y1="74" x2="${W}" y2="74" stroke="${c.rule}" stroke-width="1.5"/>`,
-      k.text('COVEY 实测行情牌', lx, 38, {size: 18, weight: 900, fill: c.band_ink, track: 1}),
-      k.text(hasWow ? `同口径对比 · 涨红跌绿` : '长周期规模报价 · 实测入账', lx, 58, {size: 12.5, weight: 600, fill: c.muted, width: 300}),
-      k.text(view.label, rx, 38, {size: 14.5, weight: 800, fill: c.accent, anchor: 'end', width: 200, num: true}),
-      k.text(cutTxt || '已收齐当日账本', rx, 58, {size: 12, weight: 600, fill: c.muted, anchor: 'end', width: 220}),
+      k.text('COVEY 实测行情牌', lx, 38, {size: 18, weight: 900, fill: c.band_ink, track: 1, width: 220}),
+      k.text(hasWow ? '同口径对比 · 涨红跌绿' : (view.period === 'daily' ? '当日规模报价 · 实测入账' : '本期规模报价 · 实测入账'), lx, 58, {size: 12.5, weight: 600, fill: c.muted, width: 260}),
+      k.text(view.label, rx, 38, {size: 13.5, weight: 800, fill: c.accent, anchor: 'end', width: 280, num: true}),
+      k.text(cutTxt || '已收齐当日账本', rx, 58, {size: 12, weight: 600, fill: c.muted, anchor: 'end', width: 240}),
 
       // 顶大翻牌主视觉
       ...heroSvg,
@@ -233,6 +253,7 @@
       k.text(tableHeader[2], cx3, tTop + 22, {size: 12, weight: 800, fill: c.muted}),
       k.text(tableHeader[3], cx4, tTop + 22, {size: 12, weight: 800, fill: c.muted, anchor: 'end'}),
       ...rowsSvg,
+      ...auxCardsSvg,
 
       // 底栏静态跑马灯条
       `<rect x="${lx}" y="698" width="${span}" height="74" rx="6" fill="${c.band}" stroke="${c.rule}" stroke-width="1.2"/>`,

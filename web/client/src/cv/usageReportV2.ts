@@ -1075,18 +1075,20 @@ export function isMotifEligible(motif: MotifCatalogEntry, view: UsageReportV2Vie
     } else if (req === 'first_day') {
       if (!(m.first_day && m.first_day.date)) return false;
     } else if (req === 'checkup') {
-      const hasAgree = hasMetricKey(view, 'agree', hidden) && Boolean(m.agree && Number(m.agree.counted ?? 0) > 0);
-      const hasPass = hasMetricKey(view, 'pass_streak', hidden) && Boolean(
-        m.pass_streak && (Number(m.pass_streak.best_in_period ?? 0) > 0 || Number(m.pass_streak.record ?? 0) > 0),
-      );
-      const hasSleep = hasMetricKey(view, 'sleep', hidden) && Boolean(m.sleep && Number(m.sleep.ai_hours ?? 0) > 0);
+      if (Number(m.done ?? 0) < 10 && Number(m.created ?? 0) < 10) return false;
+      const hasAgree = hasMetricKey(view, 'agree', hidden) && Boolean(m.agree && Number(m.agree.counted ?? 0) >= 3);
+      const psVal = m.pass_streak
+        ? Number((view.period === 'all' ? m.pass_streak.record : m.pass_streak.best_in_period) || 0)
+        : 0;
+      const hasPass = hasMetricKey(view, 'pass_streak', hidden) && psVal >= 10;
+      const hasSleep = hasMetricKey(view, 'sleep', hidden) && Boolean(m.sleep && Number(m.sleep.ai_hours ?? 0) >= 1);
       if (!hasAgree && !hasPass && !hasSleep) return false;
       let rows = (hasAgree ? 1 : 0) + (hasPass ? 1 : 0) + (hasSleep ? 1 : 0);
-      if (hasMetricKey(view, 'reply', hidden) && m.reply && Number(m.reply.count ?? 0) > 0) rows += 1;
+      if (hasMetricKey(view, 'reply', hidden) && m.reply && Number(m.reply.count ?? 0) >= 3) rows += 1;
       if (hasMetricKey(view, 'night_hours', hidden) && Number(m.night_hours ?? 0) > 0) rows += 1;
       if (hasMetricKey(view, 'deep_think_share', hidden) && Number(m.deep_think_share ?? 0) > 0) rows += 1;
       if (hasMetricKey(view, 'leverage', hidden) && Number(m.owner_inputs ?? 0) >= 3 && Number(m.minutes_per_input ?? 0) > 0) rows += 1;
-      if (rows < 2) return false;
+      if (rows < 3) return false;
     } else if (req === 'titles') {
       if (!Array.isArray(view.titles) || view.titles.length === 0) return false;
     } else if (req === 'ticker') {
@@ -1119,25 +1121,74 @@ const STORY_KEY_FAMILY: Readonly<Record<string, string>> = {
   milestone: 'milestone', career: 'career', rhythm: 'hours',
 };
 
-/** 与 registry.js 的 resolveHeroFamilies 同口径，确保选标题短句时避开换核大主数和动态称号家族 */
+/** 严格对齐 registry.js 的 storyHero 有效条件，确保缺指标时不虚报换核看点家族 */
+function storyHeroFamily(view: UsageReportV2View, story: string | null): string | null {
+  if (!story || story === 'hours') return null;
+  const m = view.metrics;
+  const hidden = new Set(view.hidden ?? []);
+  const ok = (k: string): boolean => hasMetricKey(view, k, hidden);
+  switch (story) {
+    case 'records': return ok('records') && Array.isArray(m.records) && m.records.length > 0 ? 'record' : null;
+    case 'near_records': return ok('near_records') && Array.isArray(m.near_records) && m.near_records.length > 0 ? 'record' : null;
+    case 'sleep': return ok('sleep') && Boolean(m.sleep && Number(m.sleep.ai_hours ?? 0) > 0) ? 'night' : null;
+    case 'nonstop': return ok('nonstop') && Boolean(m.nonstop && Number(m.nonstop.hours ?? 0) > 0) ? 'continuous' : null;
+    case 'leverage': return ok('leverage') && Number(m.owner_inputs ?? 0) >= 3 && Number(m.minutes_per_input ?? 0) > 0 ? 'leverage' : null;
+    case 'delegation': return ok('delegation') && Boolean(m.delegation && Number(m.delegation.lead_share ?? 0) > 0) ? 'leverage' : null;
+    case 'wow': return ok('wow') && Boolean(m.wow?.hours && m.wow.hours.change != null) ? 'change' : null;
+    case 'pass_streak': {
+      if (!ok('pass_streak') || !m.pass_streak) return null;
+      const val = Number((view.period === 'all' ? m.pass_streak.record : m.pass_streak.best_in_period) || 0);
+      return val > 0 ? 'pass' : null;
+    }
+    case 'book': return ok('book') && Boolean(m.book && Number(m.book.rounds ?? 0) > 0) ? 'book' : null;
+    case 'battlefield': return ok('battlefield') && Boolean(m.battlefield?.rows?.some((r) => Number(r?.share ?? 0) > 0)) ? 'field' : null;
+    case 'agree': return ok('agree') && Boolean(m.agree && Number(m.agree.counted ?? 0) > 0) ? 'ask' : null;
+    case 'reply': return ok('reply') && m.reply?.within5_share != null ? 'ask' : null;
+    case 'tokens': return ok('tokens') && Boolean(m.tokens && Number(m.tokens.input ?? 0) > 0) ? 'scale' : null;
+    case 'hands': return ok('hands') && Boolean(m.hands && Number(m.hands.commands ?? 0) > 0) ? 'hands' : null;
+    case 'fiercest': return ok('fiercest') && Boolean(m.fiercest && Number(m.fiercest.commands ?? 0) > 0) ? 'hands' : null;
+    case 'peak': return ok('peak') && Number(m.peak ?? 0) > 0 ? 'parallel' : null;
+    case 'streak': return Number(m.active_days ?? 0) > 0 ? 'continuous' : null;
+    case 'models': return ok('models_by_hours') && Boolean(m.models_by_hours?.some((r) => r?.name && r.name !== '其他模型')) ? 'model' : null;
+    case 'model_shifts': {
+      const ms = m.model_shifts;
+      if (!ok('model_shifts') || !ms) return null;
+      const hasAlt = Boolean(ms.alternation && Array.isArray(ms.alternation.swaps) && ms.alternation.swaps.length >= 2);
+      return hasAlt || Boolean(ms.current) || Boolean(ms.week_shift) ? 'model' : null;
+    }
+    case 'milestone': return ok('milestones') && Array.isArray(m.milestones) && m.milestones.length > 0 ? 'milestone' : null;
+    case 'career': return ok('first_day') && Boolean(m.first_day) ? 'career' : null;
+    case 'record_wall': return ok('record_wall') && Array.isArray(m.record_wall) && m.record_wall.length > 0 ? 'record' : null;
+    case 'rhythm': return m.best_day && Number(m.best_day.hours ?? 0) > 0 ? 'hours' : null;
+    default: return null;
+  }
+}
+
+/** 与 registry.js 的 resolveHeroFamilies 逐分支同口径，确保选标题短句与跨张避重和飞书出图零分叉 */
 function effectiveHeroFamilies(
   motif: MotifCatalogEntry,
   view: UsageReportV2View,
   story: string | null,
 ): string[] {
+  const m = view.metrics;
+  const hidden = new Set(view.hidden ?? []);
+  const ok = (k: string): boolean => hasMetricKey(view, k, hidden);
+  if (motif.id === 'm02' && !(ok('leverage') && Number(m.owner_inputs ?? 0) >= 3 && Number(m.minutes_per_input ?? 0) > 0)) return ['hours'];
+  if (motif.id === 'm03' && !(ok('nonstop') && m.nonstop && Number(m.nonstop.hours ?? 0) >= (view.period === 'daily' ? 6 : 12))) return ['hours'];
+  if (motif.id === 'm16' && !(ok('hands') && m.hands && Number(m.hands.commands ?? 0) > 0)) return ['pass', 'hours'];
+  if (motif.id === 'm23' && !(ok('tokens') && m.tokens && Number(m.tokens.input ?? 0) > 0)) return ['hours'];
   if (motif.id === 'm43') {
     const fams = (view.titles ?? []).map((t) => t?.family).filter((f): f is string => Boolean(f));
     return [...new Set(fams)];
   }
   const base = [...(motif.hero_families ?? [])];
   if (motif.id === 'm18') {
-    const hidden = new Set(view.hidden ?? []);
-    const askHero = (story === 'agree' && hasMetricKey(view, 'agree', hidden) && Boolean(view.metrics.agree?.counted))
-      || (story === 'reply' && hasMetricKey(view, 'reply', hidden) && Boolean(view.metrics.reply?.count));
-    return askHero ? ['ask'] : (view.metrics.done > 0 ? ['pass'] : ['hours']);
+    const matched = storyHeroFamily(view, story);
+    if (matched) return [matched];
+    return m.done > 0 ? ['pass'] : ['hours'];
   }
-  if (RECORE_MOTIF_IDS.has(motif.id) && story && story !== 'hours') {
-    const matched = (view.stories ?? []).find((s) => s?.key === story)?.family ?? STORY_KEY_FAMILY[story];
+  if (RECORE_MOTIF_IDS.has(motif.id)) {
+    const matched = storyHeroFamily(view, story);
     if (matched && !base.includes(matched)) base.push(matched);
   }
   return base;
@@ -1264,9 +1315,10 @@ export function resolveInitialV2Card(
   const leads = leadStoriesOf(view);
   const curEntry = catalog.motifs.find((m) => m.id === view.draw.motif);
   let story = view.story ?? leads[0] ?? null;
-  // 若首图母题本身绑定具体看点（如 m24 主战场、m03 不停机、m15 并发峰值）且当前 story 与之不符，
-  // 优先对齐到本期主角看点，未命中再对齐到本期 aux 看点，确保左图与右栏「本张看点」一致
-  if (curEntry && isMotifEligible(curEntry, view) && curEntry.stories?.length && (!story || !curEntry.stories.includes(story))) {
+  // 仅对固定单一看点专卡（非看点换核旧图）才对齐右栏「本张看点」；
+  // 22 套换核旧图（含 m18）直接跟随后端 view.story，保证网页首屏与飞书 /report 主数 100% 同源一致
+  const isDynamicRecore = Boolean(curEntry && (RECORE_MOTIF_IDS.has(curEntry.id) || curEntry.id === 'm18'));
+  if (!isDynamicRecore && curEntry && isMotifEligible(curEntry, view) && curEntry.stories?.length && (!story || !curEntry.stories.includes(story))) {
     const matchedLead = leads.find((k) => curEntry.stories!.includes(k));
     const matchedAny = matchedLead
       ?? (Array.isArray(view.stories) ? view.stories.find((s) => s && curEntry.stories!.includes(s.key))?.key : undefined);
@@ -1329,10 +1381,30 @@ export function rerollCardLocally(
 
   const leads = leadStoriesOf(view);
   const curStory = currentStory !== undefined ? currentStory : (view.story ?? leads[0] ?? null);
+  const curEntry = catalog.motifs.find((m) => m.id === currentDraw.motif);
+  const storyFamilyOf = (key: string): string | null =>
+    (view.stories ?? []).find((s) => s?.key === key)?.family ?? STORY_KEY_FAMILY[key] ?? null;
+  const rawPrevFams = curEntry ? effectiveHeroFamilies(curEntry, view, curStory) : [];
+  const curStoryFam = curStory ? storyFamilyOf(curStory) : null;
+  const mergedPrev = curStoryFam && !rawPrevFams.includes(curStoryFam) ? [...rawPrevFams, curStoryFam] : rawPrevFams;
+  const nonHoursPrev = mergedPrev.filter((f) => f !== 'hours');
+  // 若上一张有明确非工时主角家族，跨张避重聚焦该核心家族，避免把换核旧图附带的兜底 hours 误杀其余全部看点
+  const prevFamilies = new Set(nonHoursPrev.length > 0 ? nonHoursPrev : mergedPrev);
+
   let nextStory: string | null = curStory;
   if (leads.length > 1) {
     const idx = curStory ? leads.indexOf(curStory) : -1;
-    nextStory = leads[(idx + 1) % leads.length];
+    let picked: string | null = null;
+    for (let step = 1; step <= leads.length; step += 1) {
+      const cand = leads[(idx + step) % leads.length];
+      if (cand === curStory) continue;
+      const fam = storyFamilyOf(cand);
+      if (!fam || !prevFamilies.has(fam)) {
+        picked = cand;
+        break;
+      }
+    }
+    nextStory = picked ?? leads[(idx + 1) % leads.length];
   } else if (leads.length === 1) {
     nextStory = leads[0];
   } else {
@@ -1347,7 +1419,11 @@ export function rerollCardLocally(
   const apart = step1.filter((m) => m.series !== currentDraw.series);
   const step2 = apart.length > 0 ? apart : step1;
   const storyMatched = nextStory ? step2.filter((m) => m.stories?.includes(nextStory)) : [];
-  const candidates = storyMatched.length > 0 ? storyMatched : step2;
+  const step3 = storyMatched.length > 0 ? storyMatched : step2;
+  const familyApart = prevFamilies.size > 0
+    ? step3.filter((m) => !hasFamilyOverlap(new Set(effectiveHeroFamilies(m, view, nextStory)), prevFamilies))
+    : step3;
+  const candidates = familyApart.length > 0 ? familyApart : step3;
 
   const chosen = pickWeightedMotif(candidates, view.period, rnd);
   const variant = Math.min(Math.floor(rnd() * chosen.variants), Math.max(0, chosen.variants - 1));

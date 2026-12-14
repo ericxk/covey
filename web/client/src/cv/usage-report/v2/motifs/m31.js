@@ -222,12 +222,13 @@
       ? `连跑第 ${m.streak} 天`
       : (isDaily ? (view.partial ? '截至目前有活时段' : '全天 24 小时统计') : `共 ${m.days} 天周期`);
 
+    const showDel = del && (!hero || hero.key !== 'delegation');
     const hasPeak = k.has(view, 'peak');
-    const box2K = del ? '派活占工时' : (k.has(view, 'night_hours') ? '凌晨 0–7 点' : (hasPeak ? '同时峰值' : '折合工作日'));
-    const box2V = del
+    const box2K = showDel ? '派活占工时' : (k.has(view, 'night_hours') ? '凌晨 0–7 点' : (hasPeak ? '同时峰值' : '折合工作日'));
+    const box2V = showDel
       ? k.pct(del.lead_share)
       : (k.has(view, 'night_hours') ? `${k.one(m.night_hours)} 小时` : (hasPeak ? `${m.peak} 个 AI` : `${k.one(m.workdays)} 天`));
-    const box2Sub = del
+    const box2Sub = showDel
       ? `${del.leads} 位 · ${k.comma(del.dispatches)} 次`
       : (k.has(view, 'night_hours') ? `占全期 ${k.pct(m.night_hours / Math.max(m.hours, 0.01))}` : (hasPeak ? (m.peak_at || '实测峰值') : '按 8 小时/天算'));
 

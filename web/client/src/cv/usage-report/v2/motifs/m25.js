@@ -71,21 +71,22 @@
     const topics = k.has(view, 'topics_active') && Number(m.topics_active || 0) > 0 ? Math.round(Number(m.topics_active)) : null;
 
     const legendRows = [];
-    if (recs) {
+    if (recs && (!hero || hero.key !== 'records')) {
       const rName = REC_NAME[recs[0].key] || '单期';
       legendRows.push({k: '刷新纪录', v: recs.length > 1 ? `${rName}等 ${recs.length} 项破纪录` : `${rName}创新高`, hi: true});
-    } else if (nearRecs) {
+    } else if (nearRecs && (!hero || hero.key !== 'near_records')) {
       legendRows.push({k: '逼近纪录', v: `${REC_NAME[nearRecs[0].key] || '主力项'}逼近历史最高`, hi: true});
-    } else if (wow) {
+    } else if (wow && (!hero || hero.key !== 'wow')) {
       const prevLbl = k.prevPeriodLabel(view);
       const delta = k.wowDelta(wow.hours.change);
       legendRows.push({k: `较${prevLbl}`, v: `${delta}（${prevLbl} ${k.one(wow.hours.last)} 小时）`, hi: true});
     } else {
       legendRows.push({k: '折合工作日', v: `${k.one(m.workdays)} 天（8 小时/天）`, hi: false});
     }
+    const showDel = del && (!hero || hero.key !== 'delegation');
     if (topics) {
-      legendRows.push({k: '活跃话题', v: `${k.comma(topics)} 个${del ? ` · 派活占工时 ${k.pct(del.lead_share)}` : ''}`, hi: false});
-    } else if (del) {
+      legendRows.push({k: '活跃话题', v: `${k.comma(topics)} 个${showDel ? ` · 派活占工时 ${k.pct(del.lead_share)}` : ''}`, hi: false});
+    } else if (showDel) {
       legendRows.push({k: '负责人派活', v: `占总工时 ${k.pct(del.lead_share)}（${k.comma(del.dispatches)} 次）`, hi: false});
     } else {
       legendRows.push({k: m.done > 0 ? '完成轮次' : '新开轮次', v: `${k.comma(m.done > 0 ? m.done : m.created)} 轮`, hi: false});

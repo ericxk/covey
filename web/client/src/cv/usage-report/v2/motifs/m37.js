@@ -110,6 +110,9 @@
     const modelB = shortModel(focus.modelB);
     const leadDays = ms.lead_days || {};
 
+    const crossYear = k.isCrossYear(view.since, view.until);
+    const fmtDate = iso => (crossYear ? k.fullDate(iso) : k.shortDate(iso));
+
     // 依据真实数据生成大标题（只写实测，不猜测原因）
     let headL1 = `${modelA} 与 ${modelB}，`;
     let headL2 = '这阵子轮流领跑。';
@@ -126,7 +129,7 @@
         headL2 = '换了两回第一。';
       }
     } else if (ms.current && Array.isArray(ms.swaps) && ms.swaps.length && ms.swaps[ms.swaps.length - 1].date === ms.current.since) {
-      headL1 = k.spaced(`从 ${k.shortDate(ms.current.since)} 起，`);
+      headL1 = k.spaced(`从 ${fmtDate(ms.current.since)} 起，`);
       headL2 = k.spaced(`${ms.current.name} 一直排第一。`);
     } else if (ms.week_shift) {
       const ws = ms.week_shift;
@@ -147,7 +150,7 @@
       const rMap = item && item.rounds && typeof item.rounds === 'object' ? item.rounds : null;
       const vA = rMap ? Number(rMap[modelA] || 0) : null;
       const vB = rMap ? Number(rMap[modelB] || 0) : null;
-      const lbl = focus.mode === 'weeks' ? k.shortDate(item.since) : k.shortDate(item.date);
+      const lbl = focus.mode === 'weeks' ? fmtDate(item.since) : fmtDate(item.date);
       let yA = topY, yB = botY, tied = false;
       if (vA != null && vB != null) {
         if (vA > vB) { yA = topY; yB = botY; }
@@ -317,7 +320,7 @@
     // 底部首见信息或去重辅证
     const firstNew = Array.isArray(ms.first_seen) ? ms.first_seen.find(f => f && f.in_period && f.name === modelB) || ms.first_seen.find(f => f && f.in_period) : null;
     const footNote = firstNew
-      ? k.spaced(`${firstNew.name} 首见于 ${k.shortDate(firstNew.date)}（当日 ${k.comma(firstNew.rounds)} 轮）`)
+      ? k.spaced(`${firstNew.name} 首见于 ${fmtDate(firstNew.date)}（当日 ${k.comma(firstNew.rounds)} 轮）`)
       : k.spaced(`全期共发生 ${Array.isArray(ms.swaps) ? ms.swaps.length : 0} 次单日领跑换手`);
 
     const out = [

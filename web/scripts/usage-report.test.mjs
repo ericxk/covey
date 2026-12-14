@@ -2082,4 +2082,116 @@ test('多周期审查回归：入口门控、30/60/90 天标签防叠字与防�
     const svg = renderV2Motif({ ...vRecore, story: 'pass_streak', draw: { ...vRecore.draw, motif: recoreId, variant: 0 } });
     assert.ok(svg.includes('连续一次跑通') && svg.includes('520'), `${recoreId} 选定 pass_streak 看点时未切换主大字与标题`);
   }
+
+  // 7. 独立审查 9 条必改与重点建议回归锁定：
+  // 7a) m41 附注无多余半角逗号、按累计工时口径、去掉自造偏高/偏低判词，且低基数 1 轮日报被拒
+  const m41Svg = renderV2Motif({ ...vRecore, draw: { ...vRecore.draw, motif: 'm41', variant: 0 } });
+  const m41Plain = m41Svg.replace(/<[^>]+>/gu, ' ');
+  assert.doesNotMatch(m41Plain, /,[^0-9\s]/u, 'm41 附注不得经数组拼接多出半角逗号');
+  assert.doesNotMatch(m41Plain, /偏高|偏低|偏快|按有效轮次实测统计/u, 'm41 不得保留自造偏高判词或错误轮次口径');
+  assert.ok(m41Plain.includes('按累计工时占比'), 'm41 高思考档须写明按累计工时占比');
+  const lowDailyCheckup = {
+    ...makeRichLongView('daily', 1, '2026-12-14'),
+    metrics: {
+      ...makeRichLongView('daily', 1, '2026-12-14').metrics,
+      done: 1,
+      created: 1,
+      agree: { picked: 1, counted: 1 },
+      pass_streak: { best_in_period: 1, record: 1 },
+    },
+  };
+  assert.equal(isMotifEligible(catalog.motifs.find((m) => m.id === 'm41'), lowDailyCheckup), false, 'm41 须拦截 1 轮低基数日报');
+
+  // 7b) m44 有环比时严格 3 行同比表 + 下方双附记牌，不把缓存/跑通塞进“前 N 天/涨跌”列，日报不写“长周期规模报价”
+  assert.ok(!m44Wow30.includes('实测规模') && m44Wow30.includes('本期读入 Token') && m44Wow30.includes('本期做完轮次'), 'm44 有环比时须将 Token 与轮次放独立附记牌');
+  const dailyNoWow = { ...makeRichLongView('daily', 1, '2026-12-14'), metrics: { ...makeRichLongView('daily', 1, '2026-12-14').metrics, wow: null } };
+  const m44DailySvg = renderV2Motif({ ...dailyNoWow, draw: { ...dailyNoWow.draw, motif: 'm44', variant: 0 } });
+  assert.ok(!m44DailySvg.includes('长周期规模报价') && m44DailySvg.includes('当日规模报价'), 'm44 日报不得误写长周期规模报价');
+
+  // 7c) m39 near_records 按周期跨度标清“30 天最高工时 · 差一点”且尊重 hidden
+  const m39Near = {
+    ...vRecore,
+    hidden: ['peak'],
+    metrics: {
+      ...vRecore.metrics,
+      records: [],
+      near_records: [{ key: 'hours', value: 277.7, record: 290.5, record_date: '2026-10-15' }],
+      record_wall: [{ key: 'peak', value: 1, date: '2026-11-20' }],
+    },
+    draw: { ...vRecore.draw, motif: 'm39', variant: 0 },
+  };
+  const m39NearSvg = renderV2Motif(m39Near);
+  assert.ok(m39NearSvg.includes('30 天最高工时 · 差一点') && !m39NearSvg.includes('单日最高工时 · 差一点'), 'm39 near_records 须按 periodSpanDays 标清天数');
+  assert.ok(!m39NearSvg.includes('最高同时开动'), 'm39 须尊重 hidden 过滤低基数隐藏项');
+
+  // 7d) m07/m11/m12/m21/m32 不印后端原句 hero.title 避免同数三印；m27 wow 不双印
+  const vDel = {
+    ...vRecore,
+    story: 'delegation',
+    metrics: { ...vRecore.metrics, delegation: { lead_share: 0.731, leads: 5, dispatches: 120 } },
+    stories: [
+      { key: 'delegation', role: 'main', family: 'leverage', text: { title: '73% 的工时花在负责人派的活上', sub: '5 个负责人派活 120 次' } },
+      { key: 'pass_streak', role: 'main', family: 'pass', text: { title: '连着 520 轮一次跑通', sub: '一直没停住' } },
+    ],
+  };
+  for (const mid of ['m07', 'm11', 'm12', 'm21', 'm32']) {
+    const svg = renderV2Motif({ ...vDel, draw: { ...vDel.draw, motif: mid, variant: 0 } });
+    assert.ok(!svg.includes('的工时花在负责人派的活上'), `${mid} 不得直接印后端 hero.title 造成主数重复`);
+  }
+  const m27WowSvg = renderV2Motif({ ...v30PartialWow, story: 'wow', draw: { ...v30PartialWow.draw, motif: 'm27', variant: 0 } });
+  assert.equal((m27WowSvg.match(/\+202\.7%/gu) || []).length, 1, 'm27 选定 wow 看点时不得在底槽重印同一涨跌幅');
+
+  // 7e) records 取 max(strength) 且 storySeries 同步 metricKey
+  const vMultiRec = {
+    ...vRecore,
+    story: 'records',
+    metrics: {
+      ...vRecore.metrics,
+      records: [
+        { key: 'hours', value: 300, previous: 200, previous_date: '2026-10-15' },
+        { key: 'created', value: 900, previous: 200, previous_date: '2026-10-15' },
+      ],
+    },
+  };
+  const bestHero = coveyReport.kit.storyHero(vMultiRec);
+  assert.equal(bestHero.metricKey, 'created', 'storyHero records 须与后端一致取 strength 最大项');
+  assert.equal(coveyReport.kit.storySeries(vMultiRec, bestHero, 7).metric, 'created', 'storySeries 须跟随实际展示的 metricKey');
+  const vHoursRec = { ...vMultiRec, metrics: { ...vMultiRec.metrics, records: [vMultiRec.metrics.records[0]] } };
+  assert.equal(coveyReport.kit.storySeries(vHoursRec, coveyReport.kit.storyHero(vHoursRec), 7).metric, 'hours', '工时纪录主图序列须保持工时');
+
+  // 7f) 网页首屏与飞书同源：22 套换核旧图（含 m18）不把后端 view.story 改回 hours；换一张跨张避开上一张主家族
+  for (const mid of ['m01', 'm06', 'm07', 'm14', 'm18', 'm21', 'm27', 'm32']) {
+    const baseCard = { ...vDel, draw: { ...vDel.draw, motif: mid, variant: 0 } };
+    const init = resolveInitialV2Card(baseCard, catalog, bank);
+    assert.equal(init.story, 'delegation', `网页首屏对动态换核旧图 ${mid} 不得覆盖后端 view.story`);
+  }
+  const vMultiFam = {
+    ...vRecore,
+    story: 'fiercest',
+    metrics: {
+      ...vRecore.metrics,
+      fiercest: { commands: 466, subagents: 3, tokens: 12_000_000 },
+      hands: { commands: 13_813, files: 44, edits: 120, failed: 5, subagents: 10, untracked: 0 },
+    },
+    stories: [
+      { key: 'fiercest', role: 'main', family: 'hands', text: { title: '一轮跑了 466 条命令', sub: '' } },
+      { key: 'hands', role: 'main', family: 'hands', text: { title: '跑了 13,813 条命令', sub: '' } },
+      { key: 'pass_streak', role: 'main', family: 'pass', text: { title: '连着 520 轮一次跑通', sub: '' } },
+    ],
+  };
+  const rNext = rerollCardLocally(vMultiFam, { ...vMultiFam.draw, motif: 'm07' }, null, [], catalog, bank, 'fiercest');
+  assert.equal(rNext.story, 'pass_streak', '换一张须优先跳过同家族 hands 看点（fiercest → hands），切到不同家族');
+
+  // 7g) m14 比例槽仅用于占比型看点；全部周期 streak 不把 first_date 错当连跑起点；spaced 不给顿号句号加空格
+  const m14TokSvg = renderV2Motif({ ...vRecore, story: 'tokens', draw: { ...vRecore.draw, motif: 'm14', variant: 0 } });
+  assert.ok(m14TokSvg.includes('本期读入 Token') && m14TokSvg.includes('亿 Token'), 'm14 Token 看点大字须展示读入总量而非缓存率');
+  const vBrokenStreak = {
+    ...makeRichLongView('all', 365, '2025-12-15'),
+    first_date: '2025-12-15',
+    story: 'streak',
+    metrics: { ...makeRichLongView('all', 365, '2025-12-15').metrics, days: 365, active_days: 300, streak: 45 },
+  };
+  const m14StreakSvg = renderV2Motif({ ...vBrokenStreak, draw: { ...vBrokenStreak.draw, motif: 'm14', variant: 0 } });
+  assert.ok(m14StreakSvg.includes('连续运转未断') && m14StreakSvg.includes('>45<') && !m14StreakSvg.includes('自 2025.12.15 起'), 'streak 全部周期不得错用 first_date 且 m14 须展示真实连跑天数');
+  assert.equal(coveyReport.kit.spaced('Opus、GPT-6 Astra 62.2%。'), 'Opus、GPT-6 Astra 62.2%。', 'spaced 不得在中文顿号与句号前后插入空格');
 });

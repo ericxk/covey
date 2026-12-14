@@ -111,7 +111,7 @@
       `<rect x="374" y="130" width="178" height="74" fill="${c.band}" fill-opacity="0.65" stroke="${c.accent}" stroke-width="1.3"/>`,
       k.text(showBadge, 386, 160, {size: 15, weight: 800, fill: c.accent, width: 154, num: true}),
       k.text(showNote, 386, 188, {size: 13, weight: 600, fill: c.muted, width: 154, num: true}),
-      k.text(hero ? (hero.title || k.headline(view)) : k.headline(view), lx, 236, {size: 20, weight: 700, fill: c.accent, width: span}),
+      k.text(hero ? (k.dedupCopy(view, [hero.family, 'hours']).title || k.headline(view)) : k.headline(view), lx, 236, {size: 20, weight: 700, fill: c.accent, width: span}),
     );
 
     // 立面剖面柱图（左侧留出工程标尺轴槽，中线标值彻底避开所有柱体，仅峰值用黄色工程引线）
@@ -201,7 +201,7 @@
     // 左半：技术说明与 2 条核心实测核对
     const leftFacts = [];
     if (topics) leftFacts.push(`活跃话题：${k.comma(topics)} 个`);
-    if (del) leftFacts.push(`负责人派活：占工时 ${k.pct(del.lead_share)}（${k.comma(del.dispatches)} 次）`);
+    if (del && (!hero || hero.key !== 'delegation')) leftFacts.push(`负责人派活：占工时 ${k.pct(del.lead_share)}（${k.comma(del.dispatches)} 次）`);
     if (leftFacts.length < 2 && k.has(view, 'busy_hours') && k.has(view, 'parallel_avg') && m.busy_hours > 0) {
       leftFacts.push(`有活 ${k.one(m.busy_hours)} 小时 · 平均 ${k.one(m.parallel_avg)} 路并行`);
     }

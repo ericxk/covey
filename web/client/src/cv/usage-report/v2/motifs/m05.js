@@ -56,7 +56,7 @@
         value: pctStr === '0%' ? '持平' : `${ch > 0 ? '+' : '-'}${pctStr}`,
         sub: `${prevLbl}累计 ${k.one(wowH.last)} 小时`,
       };
-    } else if (deleg) {
+    } else if (deleg && (!hero || hero.key !== 'delegation')) {
       colB = {
         label: '负责人派活工时占比',
         value: k.pct(deleg.lead_share),

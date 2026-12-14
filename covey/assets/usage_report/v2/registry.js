@@ -68,9 +68,9 @@
     return dateRange(since, until);
   };
   const spaced = s => String(s == null ? '' : s)
-    .replace(/([\u2e80-\u9fff]) +([\u2e80-\u9fff])/g, '$1$2')
-    .replace(/([\u2e80-\u9fff])([0-9A-Za-z])/g, '$1 $2')
-    .replace(/([0-9A-Za-z%])([\u2e80-\u9fff])/g, '$1 $2');
+    .replace(/([\u4e00-\u9fff\u3400-\u4dbf]) +([\u4e00-\u9fff\u3400-\u4dbf])/g, '$1$2')
+    .replace(/([\u4e00-\u9fff\u3400-\u4dbf])([0-9A-Za-z])/g, '$1 $2')
+    .replace(/([0-9A-Za-z%])([\u4e00-\u9fff\u3400-\u4dbf])/g, '$1 $2');
 
   // 32 位 FNV-1a（UTF-8 字节）和 mulberry32，和 core/report_motifs.py 的 seed、stream 逐位一样。
   function fnv1a32(text) {
@@ -124,11 +124,11 @@
     return Math.ceil(v);
   }
 
-  // Token 与耗时大白话格式化（中英文与数字间统一留空格）。
+  // Token 与耗时大白话格式化（中英文与数字间统一留空格，大数带千分位）。
   function fmtTokens(n) {
     const num = Number(n || 0);
-    if (num >= 1e8) return `${one(num / 1e8)} 亿`;
-    if (num >= 1e4) return `${one(num / 1e4)} 万`;
+    if (num >= 1e8) return `${commaHours(num / 1e8)} 亿`;
+    if (num >= 1e4) return `${commaHours(num / 1e4)} 万`;
     return comma(num);
   }
   function fmtDuration(sec) {
@@ -687,6 +687,7 @@
           night: Number(d.night || 0),
           done: Number(d.done || 0),
           created: Number(d.created != null ? d.created : (d.done || 0)),
+          createdExact: d.created != null,
           inputs: Number(d.inputs || 0),
           peak: Number(d.peak || 0),
           weekend: Boolean(d.weekend),
@@ -711,6 +712,7 @@
           const createdVal = w.created != null
             ? Number(w.created || 0)
             : inWeek.reduce((acc, d) => acc + Number(d.created != null ? d.created : (d.done || 0)), 0);
+          const createdExact = w.created != null || inWeek.some(d => d && d.created != null);
           const inputsVal = w.inputs != null
             ? Number(w.inputs || 0)
             : inWeek.reduce((acc, d) => acc + Number(d.inputs || 0), 0);
@@ -726,6 +728,7 @@
             night: nightVal,
             done: doneVal,
             created: createdVal,
+            createdExact,
             inputs: inputsVal,
             peak: peakVal,
             weekend: false,
@@ -755,6 +758,7 @@
           night: slice.reduce((acc, d) => acc + Number(d.night || 0), 0),
           done: slice.reduce((acc, d) => acc + Number(d.done || 0), 0),
           created: slice.reduce((acc, d) => acc + Number(d.created != null ? d.created : (d.done || 0)), 0),
+          createdExact: slice.some(d => d && d.created != null),
           inputs: slice.reduce((acc, d) => acc + Number(d.inputs || 0), 0),
           peak: slice.reduce((acc, d) => Math.max(acc, Number(d.peak || 0)), 0),
           weekend: false,
@@ -1005,15 +1009,37 @@
   // 缺 view.story 或选定 hours 时返回 null（沿用工时兜底，兼容纯 v2.1/v2.2 视图）。
   const STORY_REC_NAME = {hours: '累计工时', created: '新开轮次', done: '做完轮次', topics: '活跃话题', peak: '同时峰值'};
   const STORY_REC_UNIT = {hours: '小时', created: '轮', done: '轮', topics: '个', peak: '个'};
+  function pickStrongest(list, denomKey) {
+    let best = list[0];
+    let bestScore = -1;
+    for (const item of list) {
+      if (!item) continue;
+      const denom = Number(item[denomKey] || 0);
+      const score = denom > 0 ? Number(item.value || 0) / denom : 1.0;
+      if (score > bestScore) {
+        bestScore = score;
+        best = item;
+      }
+    }
+    return best;
+  }
+  function fmtMoment(moment, period) {
+    const s = String(moment || '').trim();
+    if (!s) return '';
+    if (period === 'daily' && /^\d{2}-\d{2} \d{2}:\d{2}/.test(s)) return s.slice(6);
+    return s.replace('-', '.');
+  }
   function storyHero(view) {
     if (!view || !view.metrics || !view.story || view.story === 'hours') return null;
     const key = String(view.story);
     const m = view.metrics;
+    const crossYear = isCrossYear(view.since, view.until);
+    const fmtDate = iso => (crossYear ? fullDate(iso) : shortDate(iso));
     const stObj = Array.isArray(view.stories) ? view.stories.find(s => s && s.key === key) : null;
     const stTitle = stObj && stObj.text && stObj.text.title ? stObj.text.title : '';
     const stSub = stObj && stObj.text && stObj.text.sub ? stObj.text.sub : '';
     const since = storyNote(stObj) || coverageNote(view, key);
-    const make = (family, num, unit, label, sub, ratio) => ({
+    const make = (family, num, unit, label, sub, ratio, metricKey) => ({
       key,
       family,
       num: String(num),
@@ -1023,22 +1049,25 @@
       title: spaced(stTitle || label || ''),
       since: since || '',
       ratio: ratio != null ? Number(ratio) : null,
+      metricKey: metricKey || '',
     });
     if (key === 'records' && has(view, 'records') && Array.isArray(m.records) && m.records.length) {
-      const r = m.records[0];
+      const r = pickStrongest(m.records, 'previous');
       const valStr = r.key === 'hours' ? commaHours(r.value) : comma(r.value);
       const prevStr = r.key === 'hours' ? commaHours(r.previous) : comma(r.previous);
       const unit = STORY_REC_UNIT[r.key] || '';
-      const nm = STORY_REC_NAME[r.key] || '个人纪录';
-      return make('record', valStr, unit, `刷新${nm}纪录`, `原纪录 ${prevStr} ${unit}（${recordWhenText(view, r.previous_date)}）`);
+      const nm = STORY_REC_NAME[r.key] || '个人';
+      return make('record', valStr, unit, `刷新${nm}纪录`, `原纪录 ${prevStr} ${unit}（${recordWhenText(view, r.previous_date)}）`, null, r.key);
     }
     if (key === 'near_records' && has(view, 'near_records') && Array.isArray(m.near_records) && m.near_records.length) {
-      const nr = m.near_records[0];
+      const nr = pickStrongest(m.near_records, 'record');
       const gap = Math.max(0, Number(nr.record || 0) - Number(nr.value || 0));
       const gapStr = nr.key === 'hours' ? commaHours(gap) : comma(gap);
       const recStr = nr.key === 'hours' ? commaHours(nr.record) : comma(nr.record);
       const unit = STORY_REC_UNIT[nr.key] || '';
-      return make('record', gapStr, unit, `离${STORY_REC_NAME[nr.key] || '纪录'}还差`, `纪录 ${recStr} ${unit}（${recordWhenText(view, nr.record_date)}）`);
+      const nm = STORY_REC_NAME[nr.key];
+      const lbl = nm ? `离${nm}纪录还差` : '离个人纪录还差';
+      return make('record', gapStr, unit, lbl, `纪录 ${recStr} ${unit}（${recordWhenText(view, nr.record_date)}）`, null, nr.key);
     }
     if (key === 'sleep' && has(view, 'sleep') && m.sleep && Number(m.sleep.ai_hours || 0) > 0) {
       const sl = m.sleep;
@@ -1048,7 +1077,19 @@
     }
     if (key === 'nonstop' && has(view, 'nonstop') && m.nonstop && Number(m.nonstop.hours || 0) > 0) {
       const ns = m.nonstop;
-      const sub = ns.ongoing ? '连续运转中' : (ns.from && ns.to ? `${ns.from.replace('-', '.')} 至 ${ns.to.replace('-', '.')}` : '');
+      let sub = '';
+      if (ns.ongoing) {
+        sub = '连续运转中';
+      } else if (ns.from && ns.to) {
+        const begin = fmtMoment(ns.from, view.period);
+        let end = fmtMoment(ns.to, view.period);
+        if (view.period === 'daily' && String(ns.to).slice(0, 5) !== String(ns.from).slice(0, 5)) {
+          end = '24:00';
+        } else if (String(ns.to).slice(0, 5) === String(ns.from).slice(0, 5) && String(ns.to).length > 6) {
+          end = String(ns.to).slice(6);
+        }
+        sub = `${begin} 至 ${end}`;
+      }
       return make('continuous', commaHours(ns.hours), '小时', '最长连续运转', sub);
     }
     if (key === 'leverage' && has(view, 'leverage') && Number(m.owner_inputs || 0) >= 3 && Number(m.minutes_per_input || 0) > 0) {
@@ -1068,15 +1109,15 @@
     }
     if (key === 'pass_streak' && has(view, 'pass_streak') && m.pass_streak) {
       const ps = m.pass_streak;
-      const val = view.period === 'all' ? Number(ps.record || ps.best_in_period || 0) : Number(ps.best_in_period || ps.record || 0);
+      const val = Number((view.period === 'all' ? ps.record : ps.best_in_period) || 0);
       if (val > 0) {
-        const sub = ps.record && ps.record > val ? `历史最长 ${comma(ps.record)} 轮` : (ps.record_at ? `创于 ${String(ps.record_at).replace('-', '.')}` : '');
+        const sub = ps.record && ps.record > val ? `历史最长 ${comma(ps.record)} 轮` : (ps.record_at ? `创于 ${fmtMoment(ps.record_at, view.period)}` : '');
         return make('pass', comma(val), '轮', '连续一次跑通', sub);
       }
     }
     if (key === 'book' && has(view, 'book') && m.book && Number(m.book.rounds || 0) > 0) {
       const bk = m.book;
-      return make('book', comma(bk.rounds), '轮', `单话题追了 ${bk.days} 天`, `${dateRange(bk.since, bk.until)} · 持续连载`);
+      return make('book', comma(bk.rounds), '轮', `单话题追了 ${bk.days} 天`, `${smartDateRange(bk.since, bk.until)} · 持续连载`);
     }
     if (key === 'battlefield') {
       const bf = battlefieldRows(view);
@@ -1100,7 +1141,7 @@
       const formatted = fmtTokens(tk.input);
       const parts = formatted.split(' ');
       const sub = tk.cache_ratio != null ? `其中 ${pct(tk.cache_ratio)} 直接命中缓存` : `写出 ${fmtTokens(tk.output)} Token`;
-      return make('scale', parts[0], parts[1] ? `${parts[1]} Token` : 'Token', '本期读入 Token', sub, tk.cache_ratio);
+      return make('scale', parts[0], parts[1] ? `${parts[1]} Token` : 'Token', '本期读入 Token', sub, null);
     }
     if (key === 'hands' && has(view, 'hands') && m.hands && Number(m.hands.commands || 0) > 0) {
       const hd = m.hands;
@@ -1113,15 +1154,18 @@
       return make('hands', comma(fc.commands), '条命令', '最猛单轮执行', sub);
     }
     if (key === 'peak' && has(view, 'peak') && Number(m.peak || 0) > 0) {
-      const sub = has(view, 'parallel_avg') && m.parallel_avg ? `${m.peak_at || ''} · 平均同时 ${one(m.parallel_avg)} 个`.replace(/^ · /, '') : (m.peak_at || '');
+      const pkAt = m.peak_at ? fmtMoment(m.peak_at, view.period) : '';
+      const sub = has(view, 'parallel_avg') && m.parallel_avg ? `${pkAt} · 平均同时 ${one(m.parallel_avg)} 个`.replace(/^ · /, '') : pkAt;
       return make('parallel', String(m.peak), '个 AI', '最多同时开动', sub);
     }
     if (key === 'streak' && Number(m.active_days || 0) > 0) {
       const useStreak = view.period === 'all' && has(view, 'streak') && Number(m.streak || 0) > 0;
       const val = useStreak ? m.streak : m.active_days;
       const lbl = useStreak ? '连续运转未断' : (m.active_days === m.days ? `${m.days} 天全勤有活` : `共 ${m.days} 天里活跃`);
-      const sub = !useStreak && has(view, 'streak') && m.streak > 1 ? `已连跑到第 ${m.streak} 天` : (view.first_date ? `自 ${fullDate(view.first_date)} 起` : '');
-      return make('continuous', String(val), '天', lbl, sub, m.days > 0 ? m.active_days / m.days : null);
+      const sub = useStreak
+        ? (m.active_days === m.days ? `共 ${comma(m.days)} 天每天都在跑` : `共 ${comma(m.days)} 天里有 ${comma(m.active_days)} 天在跑`)
+        : (has(view, 'streak') && m.streak > 1 ? `已连跑到第 ${comma(m.streak)} 天` : `活跃占比 ${pct(m.active_days / Math.max(1, m.days))}`);
+      return make('continuous', String(val), '天', lbl, sub, null);
     }
     if (key === 'models' && has(view, 'models_by_hours') && Array.isArray(m.models_by_hours)) {
       const rows = m.models_by_hours.filter(r => r && r.name && r.name !== '其他模型');
@@ -1134,10 +1178,10 @@
       const ms = m.model_shifts;
       if (ms.alternation && Array.isArray(ms.alternation.swaps) && ms.alternation.swaps.length >= 2) {
         const sw = ms.alternation.swaps[0];
-        return make('model', String(ms.swaps ? ms.swaps.length : 2), '次换班', `${sw.from} / ${sw.to} 交替领跑`, `${dateRange(ms.alternation.since, ms.alternation.until)} 换了两回第一`);
+        return make('model', String(ms.swaps ? ms.swaps.length : 2), '次换班', `${sw.from} / ${sw.to} 交替领跑`, `${smartDateRange(ms.alternation.since, ms.alternation.until)} 换了两回第一`);
       }
       if (ms.current) {
-        return make('model', String(ms.current.days), '天领跑', `${ms.current.name} 连续排第一`, `自 ${shortDate(ms.current.since)} 起按新开轮次计`);
+        return make('model', String(ms.current.days), '天领跑', `${ms.current.name} 连续排第一`, `自 ${fmtDate(ms.current.since)} 起按新开轮次计`);
       }
       if (ms.week_shift) {
         const ws = ms.week_shift;
@@ -1150,7 +1194,7 @@
       const valStr = last.key === 'tokens' ? fmtTokens(last.value) : (last.key === 'hours' ? commaHours(last.value) : comma(last.value));
       const unit = last.key === 'created' ? '轮' : (last.key === 'hours' ? '小时' : 'Token');
       const parts = last.key === 'tokens' ? valStr.split(' ') : [valStr, ''];
-      return make('milestone', parts[0], parts[1] ? `${parts[1]} ${unit}` : unit, `${shortDate(last.date)} 跨过关口`, stSub);
+      return make('milestone', parts[0], parts[1] ? `${parts[1]} ${unit}` : unit, `${fmtDate(last.date)} 跨过关口`, stSub, null, last.key);
     }
     if (key === 'career' && has(view, 'first_day') && m.first_day) {
       const fd = m.first_day;
@@ -1159,11 +1203,11 @@
     }
     if (key === 'record_wall' && has(view, 'record_wall') && Array.isArray(m.record_wall) && m.record_wall.length) {
       const bestH = m.record_wall.find(w => w && w.key === 'hours');
-      const sub = bestH ? `最猛单日 ${shortDate(bestH.date)} · ${commaHours(bestH.value)} 小时` : stSub;
+      const sub = bestH ? `最猛单日 ${fmtDate(bestH.date)} · ${commaHours(bestH.value)} 小时` : stSub;
       return make('record', String(m.record_wall.length), '项纪录', '个人纪录入墙', sub);
     }
     if (key === 'rhythm' && m.best_day && Number(m.best_day.hours || 0) > 0) {
-      const bd = view.period === 'weekly_7d' ? m.best_day.weekday : shortDate(m.best_day.date);
+      const bd = view.period === 'weekly_7d' ? m.best_day.weekday : fmtDate(m.best_day.date);
       const sub = has(view, 'rhythm') && m.weekday_avg != null && m.weekend_avg != null
         ? `工作日均 ${one(m.weekday_avg)} h · 周末均 ${one(m.weekend_avg)} h`
         : `日均 ${one(m.hours / Math.max(1, m.days))} 小时`;
@@ -1172,7 +1216,7 @@
     return null;
   }
 
-  // 按当前看点自动选择主图序列口径（日报保留逐时工时，多日优先按轮次/句数/峰值/凌晨切换，避免旧图全画工时柱）
+  // 按当前看点实际展示的指标口径选择主图序列（日报保留逐时工时，多日严格跟随 hero.metricKey 与看点真实口径）
   function storySeries(view, hero, dailyCount) {
     const raw = buckets(view, dailyCount || 8);
     if (!hero || view.period === 'daily') {
@@ -1183,12 +1227,30 @@
       const total = mapped.reduce((s, b) => s + b.value, 0);
       return total > 0 ? {items: mapped, unit, unitWord, title, fmt, metric: field} : null;
     };
-    if (['records', 'near_records', 'pass_streak', 'book', 'milestone', 'career', 'hands', 'fiercest', 'tokens', 'agree', 'reply'].includes(hero.key)) {
-      const byRounds = mapMetric('created', '轮', '轮', '各段新开轮次', v => comma(v))
-        || mapMetric('done', '轮', '轮', '各段完成轮次', v => comma(v));
+    const roundsSeries = () => (raw.some(b => b.createdExact)
+      ? mapMetric('created', '轮', '轮', '各段新开轮次', v => comma(v))
+      : null) || mapMetric('done', '轮', '轮', '各段完成轮次', v => comma(v));
+
+    if (hero.key === 'records' || hero.key === 'near_records' || hero.key === 'milestone') {
+      if (hero.metricKey === 'hours') {
+        return {items: raw, unit: 'h', unitWord: '小时', title: '各段工时分布', fmt: v => one(v), metric: 'hours'};
+      }
+      if (hero.metricKey === 'peak') {
+        const byPeak = mapMetric('peak', '个', '个 AI', '各段并发峰值', v => String(Math.round(v)));
+        if (byPeak) return byPeak;
+      }
+      if (hero.metricKey === 'done') {
+        const byDone = mapMetric('done', '轮', '轮', '各段完成轮次', v => comma(v));
+        if (byDone) return byDone;
+      }
+      const byRounds = roundsSeries();
       if (byRounds) return byRounds;
     }
-    if (['leverage', 'delegation'].includes(hero.key)) {
+    if (['pass_streak', 'book', 'career', 'hands', 'fiercest', 'tokens', 'agree', 'reply'].includes(hero.key)) {
+      const byRounds = roundsSeries();
+      if (byRounds) return byRounds;
+    }
+    if (hero.key === 'leverage') {
       const byInputs = mapMetric('inputs', '句', '句', '各段亲口话数', v => comma(v));
       if (byInputs) return byInputs;
     }
@@ -1311,17 +1373,20 @@
       case 'first_day':
         return Boolean(m.first_day && m.first_day.date);
       case 'checkup': {
-        const hasAgree = has(view, 'agree') && m.agree && Number(m.agree.counted || 0) > 0;
-        const hasPass = has(view, 'pass_streak') && m.pass_streak
-          && (Number(m.pass_streak.best_in_period || 0) > 0 || Number(m.pass_streak.record || 0) > 0);
-        const hasSleep = has(view, 'sleep') && m.sleep && Number(m.sleep.ai_hours || 0) > 0;
+        if (Number(m.done || 0) < 10 && Number(m.created || 0) < 10) return false;
+        const hasAgree = has(view, 'agree') && m.agree && Number(m.agree.counted || 0) >= 3;
+        const psVal = m.pass_streak
+          ? Number((view.period === 'all' ? m.pass_streak.record : m.pass_streak.best_in_period) || 0)
+          : 0;
+        const hasPass = has(view, 'pass_streak') && psVal >= 10;
+        const hasSleep = has(view, 'sleep') && m.sleep && Number(m.sleep.ai_hours || 0) >= 1;
         if (!hasAgree && !hasPass && !hasSleep) return false;
         let rows = (hasAgree ? 1 : 0) + (hasPass ? 1 : 0) + (hasSleep ? 1 : 0);
-        if (has(view, 'reply') && m.reply && Number(m.reply.count || 0) > 0) rows += 1;
+        if (has(view, 'reply') && m.reply && Number(m.reply.count || 0) >= 3) rows += 1;
         if (has(view, 'night_hours') && Number(m.night_hours || 0) > 0) rows += 1;
         if (has(view, 'deep_think_share') && Number(m.deep_think_share || 0) > 0) rows += 1;
         if (has(view, 'leverage') && Number(m.owner_inputs || 0) >= 3 && Number(m.minutes_per_input || 0) > 0) rows += 1;
-        return rows >= 2;
+        return rows >= 3;
       }
       case 'titles':
         return Array.isArray(view.titles) && view.titles.length >= 1;
@@ -1369,7 +1434,7 @@
     m01: ['hours'], m02: ['leverage'], m03: ['continuous'], m04: ['hours'],
     m05: ['hours'], m06: ['hours'], m07: ['hours'], m08: ['hours'],
     m09: ['hours'], m10: ['hours'], m11: ['hours'], m12: ['hours'],
-    m13: ['hours'], m14: ['hours'], m15: ['parallel'], m16: ['hands'],
+    m13: ['hours'], m14: ['model'], m15: ['parallel'], m16: ['hands'],
     m17: ['pass'], m18: ['ask'], m19: ['night'], m20: ['hours'],
     m21: ['hours'], m22: ['hours'], m23: ['scale', 'model'], m24: ['field'],
     m25: ['hours'], m26: ['hours'], m27: ['hours'], m28: ['hours'],
@@ -1397,9 +1462,9 @@
       return Array.from(new Set(tf));
     }
     if (id === 'm18') {
-      const askHero = (view.story === 'agree' && has(view, 'agree') && m.agree && m.agree.counted > 0)
-        || (view.story === 'reply' && has(view, 'reply') && m.reply && m.reply.count > 0);
-      return askHero ? ['ask'] : (m.done > 0 ? ['pass'] : ['hours']);
+      const sh = storyHero(view);
+      if (sh && sh.family) return [sh.family];
+      return m.done > 0 ? ['pass'] : ['hours'];
     }
     if (RECORE_IDS.has(id)) {
       const sh = storyHero(view);

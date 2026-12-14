@@ -226,7 +226,13 @@
       ? {label: altFacts[0].label, value: altFacts[0].value, sub: altFacts[2] ? `${altFacts[2].label} ${altFacts[2].value}` : (cutTxt || k.smartDateRange(view.since, view.until))}
       : leftBlock;
     const showRight = hero && altFacts[1]
-      ? {label: altFacts[1].label, value: altFacts[1].value, sub: `累计 ${k.commaHours(m.hours)} 小时 · ${k.comma(m.active_days)}/${k.comma(m.days)} 天`}
+      ? {
+          label: altFacts[1].label,
+          value: altFacts[1].value,
+          sub: hero.key === 'records' && hero.metricKey === 'hours'
+            ? `活跃 ${k.comma(m.active_days)}/${k.comma(m.days)} 天 · 新开 ${k.comma(m.created)} 轮`
+            : `累计 ${k.commaHours(m.hours)} 小时 · ${k.comma(m.active_days)}/${k.comma(m.days)} 天`,
+        }
       : rightBlock;
     out.push(k.text(kicker, 40, 118, {size: 19, weight: 700, fill: c.muted, width: eventBadge ? 320 : 520}));
     if (eventBadge) {
@@ -277,6 +283,9 @@
           `<rect x="346" y="501" width="11" height="11" fill="${c.night}"/>`,
           k.text(isSeg ? '异色柱为峰 · 空心为末段未完结' : '异色柱为峰 · 空心为今日未完结', 560, 511, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end', width: 214}),
         );
+      } else if (ser && ser.metric !== 'hours' && Array.isArray(ser.items) && ser.items.length) {
+        const serPk = ser.items.reduce((best, cur) => (Number(cur.value || 0) > Number(best.value || 0) ? cur : best), ser.items[0]);
+        out.push(k.text(`最高 ${serPk.label} ${ser.fmt(serPk.value)} ${ser.unitWord}`, 560, 511, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end', width: 280, num: true}));
       } else {
         out.push(k.text(`最忙 ${pk.label} ${k.one(pk.hours)} 小时`, 560, 511, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end', width: 280}));
       }

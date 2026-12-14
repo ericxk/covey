@@ -175,7 +175,7 @@
     const topRec = recs && recs[0] && recMeta[recs[0].key] ? {meta: recMeta[recs[0].key], rec: recs[0]} : null;
     let momentLine = '';
     if (hero) {
-      momentLine = hero.title || k.dedupCopy(view, [hero.family, 'hours']).title || k.headline(view);
+      momentLine = k.dedupCopy(view, [hero.family, 'hours']).title || k.headline(view);
     } else if (topRec) {
       momentLine = `刷新${topRec.meta.name}纪录：${topRec.meta.fmt(topRec.rec.value)}${recs.length > 1 ? `（共 ${recs.length} 项）` : ''}`;
     } else if (lastWord) {

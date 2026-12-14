@@ -54,14 +54,22 @@
     let fmtVal = v => k.one(v);
     let chanName = isDaily ? '逐小时实测工时' : '逐日实测工时';
     if (!isDaily && hero && daysArr.length) {
+      const hasExactCreated = daysArr.some(d => d && d.created != null);
       const pickMetric = (field, uWord, fn, title) => {
         const arr = daysArr.map(d => Number(d[field] != null ? d[field] : (field === 'created' ? d.done || 0 : 0)));
         if (arr.some(v => v > 0)) { metricKey = field; unitWord = uWord; fmtVal = fn; chanName = title; return arr; }
         return null;
       };
-      if (['records', 'near_records', 'pass_streak', 'book', 'milestone', 'career', 'hands', 'fiercest', 'tokens', 'agree', 'reply'].includes(hero.key)) {
-        pickMetric('created', '轮', v => k.comma(Math.round(v)), '逐日新开轮次') || pickMetric('done', '轮', v => k.comma(Math.round(v)), '逐日完成轮次');
-      } else if (['leverage', 'delegation'].includes(hero.key)) {
+      const pickRounds = () => (hasExactCreated
+        ? pickMetric('created', '轮', v => k.comma(Math.round(v)), '逐日新开轮次')
+        : null) || pickMetric('done', '轮', v => k.comma(Math.round(v)), '逐日完成轮次');
+      if (hero.key === 'records' || hero.key === 'near_records' || hero.key === 'milestone') {
+        if (hero.metricKey === 'peak') pickMetric('peak', '个', v => String(Math.round(v)), '逐日并发峰值');
+        else if (hero.metricKey === 'done') pickMetric('done', '轮', v => k.comma(Math.round(v)), '逐日完成轮次');
+        else if (hero.metricKey !== 'hours') pickRounds();
+      } else if (['pass_streak', 'book', 'career', 'hands', 'fiercest', 'tokens', 'agree', 'reply'].includes(hero.key)) {
+        pickRounds();
+      } else if (hero.key === 'leverage') {
         pickMetric('inputs', '句', v => k.comma(Math.round(v)), '逐日亲口话数');
       } else if (hero.key === 'peak') {
         pickMetric('peak', '个', v => String(Math.round(v)), '逐日并发峰值');
@@ -130,12 +138,12 @@
     let bay1Sub = m.done > 0
       ? (k.has(view, 'pass_rate') && m.pass_rate != null ? `一次跑通 ${k.pct(m.pass_rate)}` : `新开 ${k.comma(m.created)} 轮`)
       : (view.partial ? '新开任务进行中' : (m.stopped > 0 ? `已停住 ${k.comma(m.stopped)} 轮` : '尚无完成轮次'));
-    if (wow) {
+    if (wow && (!hero || hero.key !== 'wow')) {
       const prevLbl = k.prevPeriodLabel(view);
       bay1K = `较${prevLbl}工时`;
       bay1V = k.wowDelta(wow.hours.change);
       bay1Sub = `${prevLbl} ${k.one(wow.hours.last)} 小时`;
-    } else if (recs) {
+    } else if (recs && (!hero || hero.key !== 'records')) {
       const r0 = recs[0];
       const rName = REC_NAME[r0.key] || '单期';
       const rUnit = REC_UNIT[r0.key] || '';
@@ -147,7 +155,7 @@
       } else {
         bay1Sub = `超 ${k.recordWhenText(view, r0.previous_date)}`;
       }
-    } else if (nearRecs) {
+    } else if (nearRecs && (!hero || hero.key !== 'near_records')) {
       const nr = nearRecs[0];
       const nName = REC_NAME[nr.key] || '主力项';
       const nUnit = REC_UNIT[nr.key] || '';
@@ -167,7 +175,7 @@
     if (topics) {
       bay2K = '活跃通道（话题）';
       bay2V = `${k.comma(topics)} 个`;
-      bay2Sub = del
+      bay2Sub = del && (!hero || hero.key !== 'delegation')
         ? `派活占工时 ${k.pct(del.lead_share)}`
         : (isDaily ? `有活 ${k.activeHours(view)} 个钟点` : `共 ${m.active_days} 天有活`);
     } else if (k.has(view, 'night_hours') && Number(m.night_hours || 0) > 0) {
@@ -280,8 +288,12 @@
         size: 56, unitSize: 21, weight: 900, unitWeight: 700, fill: c.ink, width: 294, track: -2, dx: 8,
       }),
       k.lines(hero ? (hero.sub || k.headline(view)) : k.headline(view), lx, 558, 22, {size: 16.5, weight: 700, fill: c.band, width: 294, maxLines: 2}),
-      // 双物理旋钮（日报隐藏峰值时显示有活钟点，不印无意义的“活跃天数 1 天”）
-      knob(404, 496, 30, -130 + Math.min(1, yDiv / 50) * 220, '纵轴每格', `${fmtVal(yDiv)} ${unitWord}`, c, k),
+      // 双物理旋钮（按通道口径匹配满刻度，避免切换轮次/句数后旋钮顶满；工时保持原 /50 刻度）
+      knob(
+        404, 496, 30,
+        -130 + Math.min(1, yDiv / (metricKey === 'hours' ? 50 : (metricKey === 'peak' ? 10 : (metricKey === 'night' ? 20 : 250)))) * 220,
+        '纵轴每格', `${fmtVal(yDiv)} ${unitWord}`, c, k,
+      ),
       knob(
         504, 496, 30,
         -130 + (k.has(view, 'peak') ? Math.min(1, m.peak / 24) * 220 : (isDaily ? (k.activeHours(view) / 24) * 220 : 110)),

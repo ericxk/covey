@@ -99,7 +99,9 @@
       topics: r => `活跃话题 · ${k.comma(r.value)} 个`,
       peak: r => `最高并行 · ${Math.round(Number(r.value || 0))} 个 AI`,
     };
-    const recLine = recs && recs[0] && recMap[recs[0].key] ? recMap[recs[0].key](recs[0]) : '';
+    const recLine = (!hero || hero.key !== 'records') && recs && recs[0] && recMap[recs[0].key]
+      ? recMap[recs[0].key](recs[0])
+      : '';
     const hypeTop = recLine
       ? (recs.length > 1 ? `破纪录限定 · 共 ${recs.length} 项` : '破纪录限定')
       : '主打曲目';

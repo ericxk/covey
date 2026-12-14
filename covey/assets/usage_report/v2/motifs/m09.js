@@ -114,7 +114,7 @@
 
     // 主票演职双栏注记（替代千篇一律三栏）
     const crY = iy + 414;
-    const rightMeta = deleg
+    const rightMeta = deleg && (!hero || hero.key !== 'delegation')
       ? {k: '负责人排片', v: `占工时 ${k.pct(deleg.lead_share)}`, sub: deleg.leads > 0 ? `${deleg.leads} 位负责人 · ${k.comma(deleg.dispatches)} 次` : `共派活 ${k.comma(deleg.dispatches)} 次`}
       : topicsActive > 0
         ? {k: '同映话题', v: `${k.comma(topicsActive)} 个`, sub: `折合 ${k.one(m.workdays)} 个工作日`}

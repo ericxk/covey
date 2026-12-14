@@ -145,7 +145,7 @@
       k.numUnit(hero ? hero.num : k.one(totalH), hero ? hero.unit : '小时', jl - 2, headY, {
         size: 54, unitSize: 20, weight: 900, unitWeight: 700, fill: c.ink, width: 235, track: -2, dx: 7,
       }),
-      k.text(hero ? (hero.title || k.headline(view)) : k.headline(view), jr, headY - 22, {size: 17, weight: 800, fill: c.band, anchor: 'end', width: 200}),
+      k.text(hero ? (k.dedupCopy(view, [hero.family, 'hours']).title || k.headline(view)) : k.headline(view), jr, headY - 22, {size: 17, weight: 800, fill: c.band, anchor: 'end', width: 200}),
       k.text(hero ? (hero.sub || roundSummary) : `${roundSummary} · 折合 ${k.one(m.workdays)} 工作日`, jr, headY + 2, {size: 13, weight: 600, fill: c.muted, anchor: 'end', width: 205}),
       `<line x1="${jl}" y1="${headY + 18}" x2="${jr}" y2="${headY + 18}" stroke="${c.ink}" stroke-width="1.8"/>`,
     );
@@ -163,11 +163,11 @@
         right: m.done > 0 && k.has(view, 'pass_rate') && m.pass_rate != null ? `一次跑通率 ${k.pct(m.pass_rate)}` : '推进中',
       });
     }
-    if (sleep) {
+    if (sleep && (!hero || hero.key !== 'sleep')) {
       linerRows.push({left: `${k.one(sleep.ai_hours)} 小时`, label: `睡后录制（${sleep.from}–${sleep.to}）`, right: sleep.done > 0 ? `做完 ${k.comma(sleep.done)} 轮` : `离席 ${k.one(sleep.away_hours)} h`});
     } else if (hasRhythm) {
       linerRows.push({left: `${k.one(m.weekday_avg)} h`, label: '近 30 天工作日日均', right: `周末日均 ${k.one(m.weekend_avg)} h`});
-    } else if (deleg) {
+    } else if (deleg && (!hero || hero.key !== 'delegation')) {
       linerRows.push({left: k.pct(deleg.lead_share), label: '负责人派活工时占比', right: deleg.leads > 0 ? `${deleg.leads} 位负责人` : `派活 ${k.comma(deleg.dispatches)} 次`});
     } else {
       linerRows.push({left: `${k.one(pk.hours)} 小时`, label: isDaily ? `最忙钟点 ${pk.spanLabel}` : `最忙一天 ${pk.label}`, right: isDaily ? '单小时峰值' : pk.sub});

@@ -124,8 +124,8 @@
       k.text(cutTxt || '全期收版', rx, 44, {size: 15, weight: 700, fill: c.muted, anchor: 'end', width: 145}),
       `<line x1="${lx}" y1="60" x2="${rx}" y2="60" stroke="${c.rule}" stroke-width="1.5"/>`,
       // 双色主标题（看点换核时大标题聚焦当前选定看点，接触印相底片继续如实记录 24 小时逐时节律）
-      k.text(hero ? hero.label : headLeft, lx, 118, {size: 46, weight: 900, fill: c.ink, width: 280, track: -1}),
-      k.text(hero ? `${hero.num}${hero.unit ? ` ${hero.unit}` : ''}` : headRight, rx, 116, {size: 27, weight: 800, fill: c.band, anchor: 'end', width: 258, num: true}),
+      k.text(hero ? hero.label : headLeft, lx, 118, {size: 46, weight: 900, fill: c.ink, width: hero ? 280 : 270, track: -1}),
+      k.text(hero ? `${hero.num}${hero.unit ? ` ${hero.unit}` : ''}` : headRight, rx, 116, {size: 27, weight: 800, fill: c.band, anchor: 'end', width: hero ? 258 : 268, num: true}),
       k.text(hero ? (hero.sub || subDesc) : subDesc, lx, 152, {size: 16.5, weight: 500, fill: c.muted, width: span}),
     ];
 

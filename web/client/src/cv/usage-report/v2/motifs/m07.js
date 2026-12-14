@@ -56,10 +56,10 @@
       ? (recs.length > 1 ? `特刊 · 刷新 ${recs.length} 项纪录` : `特刊 · 刷新${recShortNames[recs[0].key] || '个人'}纪录`)
       : '';
 
-    // 杂志头版可核对新闻标题与副题（选定非工时看点时以当前看点领衔头版）
+    // 杂志头版可核对新闻标题与副题（选定非工时看点时以去重短句领衔，避免与下方主大数同数重复）
     let coverTitle = '';
     if (hero) {
-      coverTitle = hero.title || hero.label;
+      coverTitle = k.dedupCopy(view, [hero.family, 'hours']).title || hero.label;
     } else if (isDaily) {
       coverTitle = pkItem.value > 0
         ? `${pkItem.spanLabel}累计 ${k.one(pkItem.value)} 小时`
@@ -75,7 +75,7 @@
     const roundPart = m.done > 0 ? `做完 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`;
     let deck = '';
     if (hero) {
-      deck = hero.sub || k.dedupCopy(view, [hero.family, 'hours']).title || `${roundPart}，活跃 ${m.active_days} / ${m.days} 天。`;
+      deck = hero.sub || `全期累计 ${k.commaHours(m.hours)} 小时，${roundPart}，活跃 ${m.active_days} / ${m.days} 天。`;
     } else if (deleg) {
       const leadHead = deleg.leads > 0 ? `其中 ${deleg.leads} 位负责人派活` : '其中负责人派活';
       deck = `全期累计 ${k.one(m.hours)} 小时，${leadHead} ${k.comma(deleg.dispatches)} 次（占工时 ${k.pct(deleg.lead_share)}）${k.has(view, 'peak') ? `，最高 ${m.peak} 个 AI 并行` : ''}。`;

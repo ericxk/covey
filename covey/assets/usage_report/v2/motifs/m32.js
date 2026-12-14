@@ -142,7 +142,7 @@
     // 下半页：实绩摘录 + 带圈注刻度条（日报把峰时圈进当天刻度，多日跟随当前看点序列口径）
     const noteY = tearY + 34;
     out.push(
-      k.text(hero ? (hero.title || k.headline(view)) : k.headline(view), lx, noteY + 8, {size: 21, weight: 800, fill: c.ink, family: k.SERIF, width: span}),
+      k.text(hero ? (k.dedupCopy(view, [hero.family, 'hours']).title || k.headline(view)) : k.headline(view), lx, noteY + 8, {size: 21, weight: 800, fill: c.ink, family: k.SERIF, width: span}),
       k.lines(k.subline(view), lx, noteY + 38, 22, {size: 14.5, fill: c.muted, width: span, maxLines: 2}),
     );
 
@@ -187,8 +187,9 @@
     // 日历双栏宜记（左：节奏/协同；右：完工收口 — 取代通用三栏）
     const almY = baseY + 46;
     const midX = lx + span / 2;
-    const leftTitle = del ? '记 · 协同派活' : (topics ? '记 · 活跃广度' : (k.has(view, 'peak') ? '记 · 并行峰值' : (isDaily ? '记 · 活跃钟点' : '记 · 活跃出勤')));
-    const leftVal = del
+    const showDel = del && (!hero || hero.key !== 'delegation');
+    const leftTitle = showDel ? '记 · 协同派活' : (topics ? '记 · 活跃广度' : (k.has(view, 'peak') ? '记 · 并行峰值' : (isDaily ? '记 · 活跃钟点' : '记 · 活跃出勤')));
+    const leftVal = showDel
       ? `派活占工时 ${k.pct(del.lead_share)}（${k.comma(del.dispatches)} 次）`
       : (topics ? `推进 ${k.comma(topics)} 个活跃话题` : (k.has(view, 'peak') ? `同时最高 ${m.peak} 个 AI` : (isDaily ? `共 ${k.activeHours(view)} 个钟点有活` : `共 ${m.active_days} 天活跃`)));
     const rightTitle = m.done > 0 ? '核 · 完工收口' : '核 · 任务进展';

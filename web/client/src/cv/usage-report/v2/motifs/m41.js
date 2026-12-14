@@ -1,4 +1,4 @@
-// m41 化验单：门诊/档案单页检验报告，用实测数据列清推荐采纳率、连胜、两句间隔推进与高思考档等指标，配克制轻自嘲附注。
+// m41 化验单：门诊/档案单页检验报告，据实列清推荐采纳率、连续跑通、间隔推进与高思考档等指标，配轻松克制的实测附注。
 (function (root) {
   'use strict';
   const PALETTES = [
@@ -36,7 +36,7 @@
       return note ? k.spaced(`${base} · ${note.replace(/起$/, '')}`) : k.spaced(base);
     };
 
-    if (k.has(view, 'agree') && m.agree && Number(m.agree.counted || 0) > 0) {
+    if (k.has(view, 'agree') && m.agree && Number(m.agree.counted || 0) >= 3) {
       const ag = m.agree;
       const ratio = ag.picked / ag.counted;
       rows.push({
@@ -44,18 +44,17 @@
         name: '推荐采纳率',
         val: k.pct(ratio),
         ref: withSince(`${k.comma(ag.picked)}/${k.comma(ag.counted)} 题`, 'agree'),
-        flag: ratio >= 0.8 ? '↑ 偏高' : (ratio <= 0.4 ? '↓ 偏低' : '正常'),
-        alert: ratio >= 0.8 || ratio <= 0.4,
+        tag: '问题卡',
+        picked: Number(ag.picked || 0),
+        counted: Number(ag.counted || 0),
         ratio,
       });
     }
 
     if (k.has(view, 'pass_streak') && m.pass_streak) {
       const ps = m.pass_streak;
-      const val = view.period === 'all'
-        ? Number(ps.record || ps.best_in_period || 0)
-        : Number(ps.best_in_period || ps.record || 0);
-      if (val > 0) {
+      const val = Number((view.period === 'all' ? ps.record : ps.best_in_period) || 0);
+      if (val >= 10) {
         const refBase = ps.record && Number(ps.record) > val
           ? `历史最长 ${k.comma(ps.record)} 轮`
           : (ps.record_at ? `创于 ${String(ps.record_at).slice(0, 5).replace('-', '.')}` : `本期做完 ${k.comma(m.done)} 轮`);
@@ -64,37 +63,33 @@
           name: '连续一次跑通',
           val: k.spaced(`${k.comma(val)} 轮`),
           ref: withSince(refBase, 'pass_streak'),
-          flag: val >= 100 ? '↑ 偏高' : '正常',
-          alert: val >= 100,
+          tag: '连续段',
           raw: val,
         });
       }
     }
 
-    if (k.has(view, 'sleep') && m.sleep && Number(m.sleep.ai_hours || 0) > 0) {
+    if (k.has(view, 'sleep') && m.sleep && Number(m.sleep.ai_hours || 0) >= 1) {
       const sl = m.sleep;
       const spanTxt = sl.from && sl.to ? `${sl.from}–${sl.to}` : '最长空档';
       rows.push({
         key: 'sleep',
         name: '两句间隔推进',
-        val: k.spaced(`${k.one(sl.ai_hours)} 小时`),
+        val: k.spaced(`${k.commaHours(sl.ai_hours)} 小时`),
         ref: withSince(`${spanTxt} 隔 ${k.one(sl.away_hours)} h`, 'sleep'),
-        flag: Number(sl.ai_hours) >= 15 ? '↑ 偏高' : '正常',
-        alert: Number(sl.ai_hours) >= 15,
+        tag: '间隔段',
         raw: sl,
       });
     }
 
-    if (k.has(view, 'reply') && m.reply && Number(m.reply.count || 0) > 0) {
+    if (k.has(view, 'reply') && m.reply && Number(m.reply.count || 0) >= 3) {
       const rp = m.reply;
-      const fast = rp.within5_share != null && rp.within5_share >= 0.7;
       rows.push({
         key: 'reply',
         name: '问题卡回复速度',
         val: k.spaced(`中位 ${k.fmtDuration(rp.median_s)}`),
         ref: withSince(`5 分钟内 ${k.pct(rp.within5_share)}/${k.comma(rp.count)} 题`, 'reply'),
-        flag: fast ? '↑ 偏快' : '正常',
-        alert: fast,
+        tag: '响应',
       });
     }
 
@@ -104,9 +99,8 @@
         key: 'night',
         name: '0–7 点时段占比',
         val: k.pct(share),
-        ref: k.spaced(`凌晨累计 ${k.one(m.night_hours)} 小时`),
-        flag: share >= 0.3 ? '↑ 偏高' : '正常',
-        alert: share >= 0.3,
+        ref: k.spaced(`凌晨累计 ${k.commaHours(m.night_hours)} 小时`),
+        tag: '时段',
         share,
       });
     }
@@ -117,9 +111,8 @@
         key: 'deep_think',
         name: '高思考档占比',
         val: k.pct(dts),
-        ref: '按有效轮次实测统计',
-        flag: dts >= 0.8 ? '↑ 偏高' : '正常',
-        alert: dts >= 0.8,
+        ref: withSince('按累计工时占比', 'deep_think_share'),
+        tag: '工时比',
         share: dts,
       });
     }
@@ -130,9 +123,8 @@
         key: 'leverage',
         name: '每句换来推进',
         val: k.spaced(`${k.one(mins)} 分钟`),
-        ref: k.spaced(`亲口说了 ${k.comma(m.owner_inputs)} 句话`),
-        flag: mins >= 30 ? '↑ 偏高' : '正常',
-        alert: mins >= 30,
+        ref: withSince(`亲口说了 ${k.comma(m.owner_inputs)} 句话`, 'leverage'),
+        tag: '单句均',
       });
     }
 
@@ -143,19 +135,19 @@
     const byKey = Object.create(null);
     rows.forEach(r => { byKey[r.key] = r; });
     if (byKey.agree && byKey.agree.ratio >= 0.8) {
-      return '十道问题卡里有八道多顺着推荐选项走，省心是真的，关键处仍建议多看一眼。';
+      return k.spaced(`问题卡里 ${k.comma(byKey.agree.picked)} / ${k.comma(byKey.agree.counted)} 道选了推荐项，大多时候一拍即合。`);
     }
-    if (byKey.pass_streak && byKey.pass_streak.raw >= 100) {
-      return k.spaced(`连续 ${k.comma(byKey.pass_streak.raw)} 轮一次跑通，手顺的阶段最容易忽略边界回退。`);
+    if (byKey.pass_streak && byKey.pass_streak.raw >= 50) {
+      return k.spaced(`连续 ${k.comma(byKey.pass_streak.raw)} 轮一次跑通，中途没停住也没重来。`);
     }
     if (byKey.sleep && byKey.sleep.raw) {
-      return k.spaced(`两句话中间隔了 ${k.one(byKey.sleep.raw.away_hours)} 小时，机器照样往前拱了 ${k.one(byKey.sleep.raw.ai_hours)} 小时。`);
+      return k.spaced(`两句话中间隔了 ${k.one(byKey.sleep.raw.away_hours)} 小时，机器照样往前推了 ${k.commaHours(byKey.sleep.raw.ai_hours)} 小时。`);
     }
     if (byKey.deep_think && byKey.deep_think.share >= 0.85) {
-      return '绝大部分轮次都开着高思考档，大活小活一律按硬骨头来算。';
+      return k.spaced(`本期 ${k.pct(byKey.deep_think.share)} 的工时都开着高思考档，大活小活一律深算。`);
     }
-    if (byKey.agree && byKey.agree.ratio >= 0.6) {
-      return '多数问题卡采纳了推荐项，分歧主要留在需要人拍板的几道题。';
+    if (byKey.agree && byKey.agree.ratio >= 0.5) {
+      return k.spaced(`本期 ${k.comma(byKey.agree.counted)} 道问题卡里选了 ${k.comma(byKey.agree.picked)} 次推荐项，其余由你另定。`);
     }
     return '以上各项均取自本机实测账本，按本期完整口径逐项核验。';
   }
@@ -166,18 +158,17 @@
     const cutTxt = k.cutoffText(view);
     const lx = 38, rx = W - 38, span = rx - lx;
     const rows = buildRows(view, k);
-    const alertCount = rows.filter(r => r.alert).length;
     const remark = pickRemark(rows, k);
     const specimenNo = `NO.${String(k.fnv1a32(`${view.period}:${view.since}:${view.until}:m41`) % 900000 + 100000)}`;
 
-    // 表格布局（给对照口径列留足 204px，带自 MM.DD 标注也不截断省略号）
+    // 表格布局（给对照口径列留足 206px，带自 MM.DD 标注也不截断省略号）
     const tableTop = 210;
     const headH = 34;
     const rowH = rows.length <= 4 ? 72 : (rows.length === 5 ? 60 : 52);
     const col1 = lx + 12;          // 项目 w=122
     const col2 = lx + 142;         // 实测 w=98
     const col3 = lx + 248;         // 对照 w=206
-    const col4 = rx - 12;          // 提示 anchor=end w=58
+    const col4 = rx - 12;          // 分类 anchor=end w=58
 
     const tableRows = [];
     rows.forEach((r, idx) => {
@@ -188,16 +179,15 @@
       }
       tableRows.push(
         k.text(r.name, col1, midY, {size: 13.5, weight: 800, fill: c.ink, width: 122}),
-        k.text(r.val, col2, midY, {size: 15, weight: 900, fill: r.alert ? c.accent : c.ink, width: 98, num: true}),
+        k.text(r.val, col2, midY, {size: 15, weight: 900, fill: idx === 0 ? c.band : c.ink, width: 98, num: true}),
         k.text(r.ref, col3, midY, {size: 12, weight: 600, fill: c.muted, width: 206, num: true}),
-        k.text(r.flag, col4, midY, {size: 13, weight: 800, fill: r.alert ? c.accent : c.ok, anchor: 'end', width: 58}),
+        k.text(r.tag, col4, midY, {size: 12.5, weight: 700, fill: c.ok, anchor: 'end', width: 58}),
         `<line x1="${lx}" y1="${y + rowH}" x2="${rx}" y2="${y + rowH}" stroke="${c.rule}" stroke-width="1"/>`,
       );
     });
 
     const tableEndY = tableTop + headH + rows.length * rowH;
     const noteY = Math.max(tableEndY + 24, 566);
-    const remarkLines = k.wrap(remark, 14.5, span - 144, 2);
 
     const out = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" data-motif="m41">`,
@@ -207,10 +197,10 @@
 
       // 顶部化验单深色条眉
       `<rect x="0" y="0" width="${W}" height="68" fill="${c.band}"/>`,
-      k.text('COVEY 检验科 · 协作化验报告单', lx, 34, {size: 18, weight: 800, fill: c.band_ink, width: 350}),
-      k.text(k.spaced(`共核验 ${rows.length} 项 · ${alertCount > 0 ? `${alertCount} 项偏高提示` : '全部平稳'}`), lx, 54, {size: 12.5, weight: 600, fill: c.band_ink, width: 350}),
-      k.text(specimenNo, rx, 34, {size: 13.5, weight: 700, fill: c.band_ink, anchor: 'end', mono: true, width: 150}),
-      k.text(view.label, rx, 54, {size: 12.5, weight: 600, fill: c.band_ink, anchor: 'end', width: 150, num: true}),
+      k.text('COVEY 检验科 · 协作化验报告单', lx, 34, {size: 18, weight: 800, fill: c.band_ink, width: 295}),
+      k.text(k.spaced(`共核验 ${rows.length} 项实测指标 · 据实入账`), lx, 54, {size: 12.5, weight: 600, fill: c.band_ink, width: 280}),
+      k.text(specimenNo, rx, 34, {size: 13.5, weight: 700, fill: c.band_ink, anchor: 'end', mono: true, width: 220}),
+      k.text(view.label, rx, 54, {size: 12, weight: 600, fill: c.band_ink, anchor: 'end', width: 235, num: true}),
 
       // 受检人三栏信息条
       `<rect x="${lx}" y="86" width="${span}" height="66" rx="4" fill="${c.tint}" stroke="${c.rule}" stroke-width="1.2"/>`,
@@ -233,15 +223,15 @@
       k.text('检验项目', col1, tableTop + 23, {size: 12.5, weight: 800, fill: c.band}),
       k.text('实测结果', col2, tableTop + 23, {size: 12.5, weight: 800, fill: c.band}),
       k.text('对照口径', col3, tableTop + 23, {size: 12.5, weight: 800, fill: c.band}),
-      k.text('提示', col4, tableTop + 23, {size: 12.5, weight: 800, fill: c.band, anchor: 'end'}),
+      k.text('归类', col4, tableTop + 23, {size: 12.5, weight: 800, fill: c.band, anchor: 'end'}),
       `<line x1="${lx}" y1="${tableTop + headH}" x2="${rx}" y2="${tableTop + headH}" stroke="${c.band}" stroke-width="1.4"/>`,
       ...tableRows,
       `<line x1="${lx}" y1="${tableEndY}" x2="${rx}" y2="${tableEndY}" stroke="${c.band}" stroke-width="2"/>`,
 
-      // 检验科附注 + 椭圆核验红章
+      // 检验科附注 + 椭圆核验红章（传原字符串给 k.lines，按避章宽度 span - 144 换行，杜绝数组拼逗号和压章）
       `<rect x="${lx}" y="${noteY}" width="${span}" height="106" rx="4" fill="${c.tint}" stroke="${c.rule}" stroke-width="1.2"/>`,
       k.text('检验附注', lx + 16, noteY + 26, {size: 12.5, weight: 800, fill: c.band}),
-      k.lines(remarkLines, lx + 16, noteY + 54, 24, {size: 14.5, weight: 700, fill: c.ink, family: k.SERIF}),
+      k.lines(remark, lx + 16, noteY + 54, 24, {size: 14.5, weight: 700, fill: c.ink, family: k.SERIF, width: span - 144, maxLines: 2}),
       `<g transform="translate(${rx - 64}, ${noteY + 54}) rotate(-11)">`
         + `<ellipse cx="0" cy="0" rx="44" ry="26" fill="none" stroke="${c.accent}" stroke-width="2.2"/>`
         + `<ellipse cx="0" cy="0" rx="38" ry="20" fill="none" stroke="${c.accent}" stroke-width="0.9" stroke-dasharray="3 2"/>`

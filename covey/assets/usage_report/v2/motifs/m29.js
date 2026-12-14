@@ -34,7 +34,7 @@
 
     let row3 = null;
     let row3CoversCreated = false;
-    if (recs) {
+    if (recs && (!hero || hero.key !== 'records')) {
       const r0 = recs[0];
       const rName = REC_NAME[r0.key] || '';
       const rUnit = REC_UNIT[r0.key] || '';
@@ -51,14 +51,14 @@
         when: recWhen,
         val: recs.length > 1 ? `${rName}等 ${recs.length} 项` : `${rName} ${rVal} ${rUnit}`.trim(),
       };
-    } else if (wow) {
+    } else if (wow && (!hero || hero.key !== 'wow')) {
       const prevLbl = k.prevPeriodLabel(view);
       row3 = {
         tag: `与${prevLbl}对比`,
         when: `${prevLbl} ${k.one(wow.hours.last)} 小时`,
         val: `工时 ${k.wowDelta(wow.hours.change)}`,
       };
-    } else if (nearRecs) {
+    } else if (nearRecs && (!hero || hero.key !== 'near_records')) {
       const nr = nearRecs[0];
       const nVal = nr.key === 'hours' ? k.one(nr.value) : k.comma(nr.value);
       const nRec = nr.key === 'hours' ? k.one(nr.record) : k.comma(nr.record);
@@ -71,7 +71,7 @@
         when: nrWhen,
         val: `${REC_NAME[nr.key] || ''} ${nVal} ${REC_UNIT[nr.key] || ''}`.trim(),
       };
-    } else if (del) {
+    } else if (del && (!hero || hero.key !== 'delegation')) {
       row3 = {
         tag: '派活占工时',
         when: `${del.leads} 位负责人`,

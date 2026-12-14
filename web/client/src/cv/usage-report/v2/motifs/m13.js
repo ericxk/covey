@@ -69,10 +69,10 @@
     };
     let stampTop = '活跃天数';
     let stampVal = `${m.active_days} / ${m.days} 天`;
-    if (recs && recs.length === 1 && recShort[recs[0].key]) {
+    if (recs && (!hero || hero.key !== 'records') && recs.length === 1 && recShort[recs[0].key]) {
       stampTop = recShort[recs[0].key].top;
       stampVal = recShort[recs[0].key].fmt(recs[0].value);
-    } else if (recs) {
+    } else if (recs && (!hero || hero.key !== 'records')) {
       stampTop = '刷新纪录';
       stampVal = `${recs.length} 项新高`;
     } else if (m.done > 0 && k.has(view, 'pass_rate') && m.pass_rate != null) {

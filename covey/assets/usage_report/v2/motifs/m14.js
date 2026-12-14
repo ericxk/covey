@@ -6,11 +6,17 @@
     {name: '浅焙森绿', backdrop: '#D2DBD4', shadow: '#A8B7AC', bag: '#2D473C', bagShade: '#21362D', bagDark: '#172720', paper: '#FFFDF9', ink: '#1D2B24', muted: '#4A5D54', band: '#1D2B24', band_ink: '#FFFDF9', accent: '#1F6349', track: '#E3ECE6', rule: '#CDD8D1'},
   ];
 
-  // 从真数据中仅挑一个明确定义的真实比例（选定比例型看点时直接展示该看点比例，含 models/model_shifts/delegation/battlefield/agree/reply/tokens/streak）
+  // 仅真正以百分比为主数的看点才进入比例大字槽，Token 总量与连续天数等看点展示对应实测主数
+  const RATIO_HERO_KEYS = new Set(['delegation', 'battlefield', 'agree', 'reply', 'models', 'model_shifts']);
+  function isRatioHero(hero) {
+    return Boolean(hero && RATIO_HERO_KEYS.has(hero.key) && hero.ratio != null && Number.isFinite(hero.ratio));
+  }
+
+  // 从真数据中仅挑一个明确定义的真实比例（比例型看点直显该看点比例，非比例看点则由主大字展示看点数、比例槽独立展示真实比例）
   function primaryRatio(view, k, hero) {
     const m = view.metrics;
     const isDaily = view.period === 'daily';
-    if (hero && hero.ratio != null && Number.isFinite(hero.ratio)) {
+    if (isRatioHero(hero)) {
       const r = Math.max(0, Math.min(1, Number(hero.ratio)));
       return {
         title: hero.label,
@@ -99,7 +105,7 @@
     const cutTxt = k.cutoffText(view);
     const hero = k.storyHero(view);
     const meter = primaryRatio(view, k, hero);
-    const useNonRatioHero = Boolean(hero && hero.ratio == null && hero.key !== 'models' && hero.key !== 'model_shifts');
+    const useNonRatioHero = Boolean(hero && !isRatioHero(hero) && hero.key !== 'models' && hero.key !== 'model_shifts');
 
     // 烘焙度标签
     const roast = k.has(view, 'night_hours') && Number(m.night_hours || 0) >= 10 ? '深焙 · 凌晨在跑'
@@ -112,7 +118,7 @@
 
     const specs = [
       {k: '全期累计', v: `${k.one(m.hours)} 小时 · ${m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`}`},
-      deleg
+      deleg && (!hero || hero.key !== 'delegation')
         ? {k: '负责人派活', v: deleg.leads > 0 ? `占工时 ${k.pct(deleg.lead_share)}（${deleg.leads} 位负责人）` : `占工时 ${k.pct(deleg.lead_share)}（派活 ${k.comma(deleg.dispatches)} 次）`}
         : (deepShare > 0 && meter.title !== '高阶深度思考占比')
           ? {k: '深度思考', v: `占全期 ${k.pct(deepShare)}`}

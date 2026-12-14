@@ -52,9 +52,10 @@
     const blocks = [];
     blocks.push({role: '主演', lines: castLines.slice(0, 3)});
     if (fd.models && fd.models.length) {
+      const fdDate = k.isCrossYear(fd.date, view.until) ? k.fullDate(fd.date) : k.shortDate(fd.date);
       blocks.push({
         role: '首日搭档',
-        lines: [k.spaced(`${fd.models.slice(0, 2).join('、')} · ${k.shortDate(fd.date)}`)],
+        lines: [k.spaced(`${fd.models.slice(0, 2).join('、')} · ${fdDate}`)],
       });
     }
     if (locLines.length) {

@@ -58,29 +58,38 @@
         })),
       };
     }
+    // 对齐后端周切向（从最后一天往前按固定步长切，再按时间正序排），371 天内保持 7 天周章（<=53 枚），更长自动增大步长绝不越界
+    const step = Math.max(7, Math.ceil(days.length / 53));
+    const slices = [];
+    for (let end = days.length; end > 0; end -= step) {
+      slices.push(days.slice(Math.max(0, end - step), end));
+    }
+    slices.reverse();
     const items = [];
     let bestIdx = -1;
     let maxH = 0;
-    for (let i = 0; i < days.length; i += 7) {
-      const slice = days.slice(i, i + 7);
+    slices.forEach((slice, wIdx) => {
       const sumH = slice.reduce((acc, d) => acc + Number(d.hours || 0), 0);
       const act = slice.filter(d => Number(d.hours || 0) > 0).length;
-      const wIdx = items.length;
       if (sumH > maxH) { maxH = sumH; bestIdx = wIdx; }
       items.push({
         hours: sumH,
         active: act > 0,
         activeCount: act,
+        spanLen: slice.length,
         best: false,
-        tag: `W${wIdx + 1}`,
+        tag: step === 7 ? `W${wIdx + 1}` : `S${wIdx + 1}`,
         sub: k.shortDate(slice[0] && slice[0].date),
         idx: wIdx + 1,
       });
-    }
+    });
     if (bestIdx >= 0 && maxH > 0) items[bestIdx].best = true;
+    const firstLen = slices[0] ? slices[0].length : step;
     return {
       mode: 'weekly_agg',
       weekly: true,
+      step,
+      firstLen,
       maxH: Math.max(0.1, maxH),
       items,
     };
@@ -103,7 +112,13 @@
       ? k.spaced(`${k.comma(totalDays)} 天全勤，格格盖满。`)
       : k.spaced(`集满 ${k.comma(activeDays)} / ${k.comma(totalDays)} 个活跃日。`);
     const headSub = grid.weekly
-      ? k.spaced(`长周期按周集章（共 ${grid.items.length} 枚，每枚 7 天）· 实心越深越忙`)
+      ? k.spaced(
+        grid.step === 7
+          ? (grid.firstLen < 7
+            ? `长周期按周集章（共 ${grid.items.length} 枚，首枚 ${grid.firstLen} 天）· 实心越深越忙`
+            : `长周期按周集章（共 ${grid.items.length} 枚，每枚 7 天）· 实心越深越忙`)
+          : `长周期按 ${grid.step} 天合章（共 ${grid.items.length} 枚）· 实心越深越忙`,
+      )
       : '深浅三档墨色对应当日工时 · 朱红双圈标出最忙一天';
 
     // 集章区域（y: 204 .. 634，高度 430）
