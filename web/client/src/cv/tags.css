@@ -30,7 +30,8 @@
     .bt-conn-pill, .bt-kbd,
     .nb-dlv-tag, .nb-subh-alert, .m-del-tag, .m-layer-cnt, .tl-del-tag,
     .nb-lg-alert, .tl-lg-btn, .tl-lg-row-name, .tl-lg-sub, .tl-lg-num,
-    .twk-tag, .twk-cnt, .twk-meta-tag, .twk-head-badge, .twk-turn-tag
+    .twk-tag, .twk-cnt, .twk-meta-tag, .twk-head-badge, .twk-turn-tag,
+    .ur-story-tag
   ) {
     white-space: nowrap;
     flex-shrink: 0;

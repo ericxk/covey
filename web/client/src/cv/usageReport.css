@@ -528,6 +528,7 @@
     .cv .ur-period-bar {
       width: 100%;
       flex-direction: column;
+      flex-wrap: nowrap;
       align-items: stretch;
       gap: var(--sp-2);
     }
