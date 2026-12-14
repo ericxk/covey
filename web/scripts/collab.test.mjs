@@ -347,6 +347,56 @@ test('大厅：协作往返跟在发起它的那句后面，那句写谁汇总�
   assert.deepEqual(own(loose), [`${B}:1`, 'collab-c2', `${B}:2`, 'ob-op1']);
 });
 
+test('协作行下界裁剪（floorAt）：对不上发起句且早于已取下界的协作与回执先不顶在最上面，对得上或无更早历史时照常保留', () => {
+  const earlyCollab = collab({ key: 'c-old', root: { message_id: 'om_old' }, created_at: 500 });
+  const inWindowCollab = collab({ key: 'c-cur', root: { message_id: 'om_cur' }, created_at: 950 });
+  const matchedEarly = collab({ key: 'c-match', root: { message_id: 'om_match' }, created_at: 400 });
+
+  // 1) 话题页汇总方：floorAt=900 时跳过对不上且 created_at<900 的旧协作，保留窗口内协作与对得上发起句的协作
+  const intTurns = [
+    turn('k586', 10, 'owner', 900, { message_id: 'om_match' }),
+    turn('k586', 11, 'agent', 910),
+    turn('k586', 12, 'owner', 980),
+  ];
+  const intCut = C.topicRows(intTurns, [earlyCollab, inWindowCollab, matchedEarly], 'k586', 900);
+  assert.deepEqual(intCut.map((r) => r.key), ['k586:10', 'collab-c-match', 'k586:11', 'collab-c-cur', 'k586:12']);
+  // 已到最早一轮（floorAt=null）：早于首轮的旧协作照常放回
+  const intFull = C.topicRows(intTurns, [earlyCollab, inWindowCollab], 'k586', null);
+  assert.equal(intFull[0].key, 'collab-c-old');
+
+  // 2) 话题页协助方：floorAt=900 时跳过对不上且早于下界的回执，边界 created_at===floorAt 照常保留
+  const helperTurns = [turn('k505', 10, 'owner', 900), turn('k505', 11, 'agent', 960)];
+  const borderCollab = collab({ key: 'c-border', root: { message_id: 'om_b' }, created_at: 900 });
+  const helperCut = C.topicRows(helperTurns, [earlyCollab, borderCollab], 'k505', 900);
+  assert.deepEqual(helperCut.map((r) => r.key), ['k505:10', 'receipt-c-border', 'k505:11']);
+  const helperFull = C.topicRows(helperTurns, [earlyCollab], 'k505', null);
+  assert.equal(helperFull[0].key, 'receipt-c-old');
+
+  // 3) 大厅/房间：floorAt=950 时跳过对不上发件行且早于下界的旧协作，保留对得上发件行或窗口内的协作并从 1 重编号
+  const outbox = [{ seq: 1, op_id: 'op1', kind: 'say', topic_key: 'k586', project_key: null, payload: { text: '一起核对', room: true, to: ['k586', 'k505'] }, state: 'done', message: '', created_at: new Date(990_000).toISOString() }];
+  const baseRows = R.buildRoom({
+    turns: [turn(B, 1, 'owner', 950, { topic_key: B }), turn(B, 2, 'agent', 970, { topic_key: B })],
+    outbox,
+    snap,
+    butler: B,
+    hasOlder: true,
+    floor: 950,
+  });
+  const matchedOutboxOld = collab({ key: 'c-ob-old', root: { message_id: 'web-op1' }, created_at: 400 });
+  const roomCut = C.roomCollabs(baseRows, [earlyCollab, inWindowCollab, matchedOutboxOld], snap, B, 950);
+  const keysCut = roomCut.filter((x) => x.synth !== 'project').map((x) => x.key);
+  assert.deepEqual(keysCut, [`${B}:1`, 'collab-c-cur', `${B}:2`, 'ob-op1', 'collab-c-ob-old']);
+  assert.deepEqual(roomCut.map((x) => x.seq), roomCut.map((_, i) => i + 1));
+  const roomFull = C.roomCollabs(baseRows, [earlyCollab], snap, B, null);
+  assert.equal(roomFull.filter((x) => x.synth !== 'project')[0].key, 'collab-c-old');
+
+  // 4) Conversation.tsx 接线：房间与话题页在 hasOlder 为真时均传入 floorAt 下界
+  const cvDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
+  const convSrc = readFileSync(join(cvDir, 'Conversation.tsx'), 'utf8');
+  assert.match(convSrc, /roomCollabs\(\s*built,\s*rq\.data\.collabs \?\? NO_COLLABS,\s*snap,\s*butlerId,\s*hasOlder\(rq\.data\)/u);
+  assert.match(convSrc, /topicRows\(kept, collabs, topicKey, floorAt\)/u);
+});
+
 test('合并协作：同一条用新的，最近动过的在前', () => {
   const merged = mergeCollabs([collab({ updated_at: 5 }), collab({ key: 'c0', updated_at: 9 })], [collab({ updated_at: 20, state: 'done' })]);
   assert.deepEqual(merged.map((c) => [c.key, c.state]), [['c1', 'done'], ['c0', 'open']]);

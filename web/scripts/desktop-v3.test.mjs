@@ -363,7 +363,7 @@ test('对话顶部自动续载阈值、桌面/手机分层批量与话题页去�
   assert.equal(TS.AUTO_CHAIN_MAX, 6);
   assert.equal(TS.autoLoadTopPx(900, { desktop: true, follow: true }), 280);
   assert.equal(TS.autoLoadTopPx(900, { desktop: true, follow: false }), 900);
-  assert.equal(TS.autoLoadTopPx(720, { desktop: false, follow: false }), 540);
+  assert.equal(TS.autoLoadTopPx(720, { desktop: false, follow: false }), 396);
 
   const base = {
     paneActive: true,
@@ -383,8 +383,8 @@ test('对话顶部自动续载阈值、桌面/手机分层批量与话题页去�
   assert.equal(TS.shouldAutoLoadOlder({ ...base, scrollTop: 281 }), false);
   assert.equal(TS.shouldAutoLoadOlder({ ...base, desktop: true, follow: false, scrollTop: 720 }), true);
   assert.equal(TS.shouldAutoLoadOlder({ ...base, desktop: true, follow: false, scrollTop: 721 }), false);
-  assert.equal(TS.shouldAutoLoadOlder({ ...base, desktop: false, follow: false, scrollTop: 540 }), true);
-  assert.equal(TS.shouldAutoLoadOlder({ ...base, desktop: false, follow: false, scrollTop: 541 }), false);
+  assert.equal(TS.shouldAutoLoadOlder({ ...base, desktop: false, follow: false, scrollTop: 396 }), true);
+  assert.equal(TS.shouldAutoLoadOlder({ ...base, desktop: false, follow: false, scrollTop: 397 }), false);
   assert.equal(TS.shouldAutoLoadOlder({ ...base, restored: false }), false);
   assert.equal(TS.shouldAutoLoadOlder({ ...base, fetchingOlder: true }), false);
   assert.equal(TS.shouldAutoLoadOlder({ ...base, olderError: true }), false);

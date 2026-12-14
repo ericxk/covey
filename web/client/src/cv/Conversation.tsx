@@ -293,19 +293,21 @@ export const Conversation: React.FC<{
   const { roomTurns, unfilteredRoomLatest } = useMemo<{ roomTurns: RoomTurn[]; unfilteredRoomLatest: U.ReadMark | null }>(() => {
     if (!room || !rq.data || !roomProjection) return { roomTurns: [], unfilteredRoomLatest: null };
     const butlerId: string | null = roomProjection.butlerKey;
+    const built: RoomTurn[] = buildRoom({
+      turns: rq.data.turns,
+      outbox: rq.data.outbox,
+      snap,
+      butler: butlerId,
+      wakes: !!room.lead,
+      hasOlder: hasOlder(rq.data),
+      floor: roomFloorOf(rq.data),
+    });
     const all: RoomTurn[] = roomCollabs(
-      buildRoom({
-        turns: rq.data.turns,
-        outbox: rq.data.outbox,
-        snap,
-        butler: butlerId,
-        wakes: !!room.lead,
-        hasOlder: hasOlder(rq.data),
-        floor: roomFloorOf(rq.data),
-      }),
+      built,
       rq.data.collabs ?? NO_COLLABS,
       snap,
       butlerId,
+      hasOlder(rq.data) ? (roomFloorOf(rq.data) ?? built.find((t: RoomTurn) => t.room_at > 0)?.room_at ?? null) : null,
     );
     const unfilteredLatest: U.ReadMark | null = U.latestMark(all);
     const out: RoomTurn[] = scopeRoomTurns(all, roomProjection);
@@ -475,7 +477,7 @@ export const Conversation: React.FC<{
     [isActivityRoom, snap, unfilteredRoomLatest?.at],
   );
   const suspendAutoRead: boolean = Boolean(isActivityRoom && (room?.unreadOnly || room?.memberKey));
-  const { box, restored, askSeen, liveCardSeen, hall, anchor, paneActive, fs, scrollCause, quietFor, steady, syncLatest, unread, lineKey, stage, onScroll: scrolled, onWheel, onTouchStart, onTouchMove, onTouchEnd, onKeyDown, onPointerDown, toUnread, toLatest, markAllRead } = useFeedScroll({
+  const { box, restored, askSeen, liveCardSeen, hall, anchor, paneActive, fs, scrollCause, touching, quietFor, steady, syncLatest, unread, lineKey, stage, onScroll: scrolled, onWheel, onTouchStart, onTouchMove, onTouchEnd, onKeyDown, onPointerDown, toUnread, toLatest, markAllRead } = useFeedScroll({
     topicKey, mode, desktop, hold, loaded, dataReady, hasExplicitTarget, turns, question, running, queuedCount: showQueuedBubbles ? queuedJobs.length : 0, room, butler, roomTurns, rq, errorNoData: isError && !data, onUserScroll, roomReadKey, serverReadMark, homeReads: snap?.room_reads ?? null, homeReadCtx, suspendAutoRead, latestMarkOverride: isActivityRoom ? unfilteredRoomLatest : undefined, markAllReadFloorAt,
   });
   useEffect(() => {
@@ -508,8 +510,11 @@ export const Conversation: React.FC<{
     const kept: TurnView[] = [...failedTurns.values()].some((f: FailedSay) => f.dismissed)
       ? turns.filter((t: TurnView) => !failedTurns.get(t.key)?.dismissed)
       : turns;
-    return room ? kept : topicRows(kept, collabs, topicKey);
-  }, [room, turns, failedTurns, collabs, topicKey]);
+    if (room) return kept;
+    const first: TurnView | undefined = kept.find((t: TurnView) => (t.started_at ?? t.ended_at ?? null) !== null);
+    const floorAt: number | null = hasOlder(ownData) && first ? (first.started_at ?? first.ended_at ?? null) : null;
+    return topicRows(kept, collabs, topicKey, floorAt);
+  }, [room, turns, failedTurns, collabs, topicKey, ownData]);
   const prevGroups = useRef<Group[] | null>(null);
   const groups: Group[] = useMemo(() => {
     const st: Group[] = stableList(prevGroups.current, groupTurns(rows), groupKey, 2);
@@ -526,7 +531,7 @@ export const Conversation: React.FC<{
     [mode, room, topicKey, butlerKey, snap, collabMap, replyMap],
   );
   const { shown, canEarlier, olderSeen, retryOlder, fetchingOlder, olderError, autoCapped, setJump, focusCollab, pendingTarget, onFeedScroll } = useFeedWindow({
-    topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, roomProjection, feedRowCtx, older, qc, box, fs, scrollCause, quietFor, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl,
+    topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, roomProjection, feedRowCtx, older, qc, box, fs, scrollCause, touching, quietFor, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl,
   });
   // 条目三层收拢与动态组自动合并：对话块 / 动作行 / 动态组
   // 动态组沿用上一次的 key（feedRows.keepClusterKeys）：窗口起点后挪、并组边界前后挪时整组不重挂、不折起

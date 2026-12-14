@@ -485,7 +485,12 @@ function insertAt(rows: RoomTurn[], row: RoomTurn, at: number): void {
  * - 这个话题协助的：答咨询的那几行（collab.role = helper，含回执行）收成一行回执，放在第一行的位置，不当它自己的一轮画。
  * 没有协作时原样返回。
  */
-export function topicRows(turns: TurnView[], collabs: readonly CollabView[], here: string): RoomTurn[] {
+export function topicRows(
+  turns: TurnView[],
+  collabs: readonly CollabView[],
+  here: string,
+  floorAt: number | null = null,
+): RoomTurn[] {
   const rows: RoomTurn[] = turns.map((t: TurnView): RoomTurn => ({ ...t, topic_key: t.topic_key ?? here, room_at: timeOf(t) ?? 0 }));
   if (!collabs.length && !turns.some((t: TurnView) => t.collab)) return rows;
   const by = new Map<string, CollabView>(collabs.map((c: CollabView) => [c.key, c]));
@@ -516,6 +521,8 @@ export function topicRows(turns: TurnView[], collabs: readonly CollabView[], her
     out.push(t);
   }
   for (const c of collabs) {
+    // 还有更早的没取到、这次协作开始得比已取到的最早一轮还早：它该在的位置还没取到，先不放（放了就会顶在最上面）
+    if (floorAt !== null && c.created_at < floorAt) continue;
     if (c.integrator === here && !placed.has(c.key)) insertAt(out, pseudo('collab', c.key, here, c.created_at), c.created_at);
     else if (c.integrator !== here && c.helpers.includes(here) && !receipts.has(c.key)) {
       insertAt(out, pseudo('receipt', c.key, here, c.created_at, { rows: [] }), c.created_at);
@@ -528,7 +535,13 @@ export function topicRows(turns: TurnView[], collabs: readonly CollabView[], her
  * 大厅里放进协作往返：在发起它的那句话后面（网页发的按根请求 web-<op_id> 对上发件行，其余按带 collab 或消息 id 的你那一行），
  * 那句话写“→ T5 汇总 · 协助 …”；对不上的按协作开始的时刻放。最后从 1 重新编号（同 buildRoom）。
  */
-export function roomCollabs(rows: RoomTurn[], collabs: readonly CollabView[], snap: SnapshotResponse | undefined, butler: string | null): RoomTurn[] {
+export function roomCollabs(
+  rows: RoomTurn[],
+  collabs: readonly CollabView[],
+  snap: SnapshotResponse | undefined,
+  butler: string | null,
+  floorAt: number | null = null,
+): RoomTurn[] {
   if (!collabs.length) return rows;
   const out: RoomTurn[] = [...rows];
   for (const c of [...collabs].sort((a: CollabView, b: CollabView) => a.created_at - b.created_at)) {
@@ -545,6 +558,8 @@ export function roomCollabs(rows: RoomTurn[], collabs: readonly CollabView[], sn
       out.splice(i + 1, 0, pseudo('collab', c.key, c.integrator, out[i].room_at, { targets }));
       continue;
     }
+    // 对不上发起的那句话、又早于已取到的下界：那句话还在没取到的更早一段里，取到了自然会放在它后面
+    if (floorAt !== null && c.created_at < floorAt) continue;
     const block: RoomTurn = pseudo('collab', c.key, c.integrator, c.created_at, { targets });
     let j: number = out.length;
     while (j > 0 && out[j - 1].room_at > c.created_at) j -= 1;

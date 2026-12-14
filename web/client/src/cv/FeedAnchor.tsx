@@ -1,8 +1,8 @@
 import React from 'react';
 import type * as F from './scrollFollow';
 
-/** 能当锚点的行：一轮对话（用户的话、回答）、动作行、动态组；日期分隔线和未读线会随前后行重建，不拿来锚 */
-const ROW = '[data-seq], .act-row, .act-cl';
+/** 能当锚点的行：一轮对话（用户的话、回答）、动作行与协作块、动态组；日期分隔线和未读线会随前后行重建，不拿来锚 */
+const ROW = '[data-seq], .act-wrap, .act-cl';
 
 interface Props {
   box: React.RefObject<HTMLDivElement>;
