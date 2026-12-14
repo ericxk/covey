@@ -53,8 +53,9 @@
       const rName = REC_NAME[recs[0].key] || '';
       statusPill = recs.length > 1 ? `${rName}等 ${recs.length} 项破纪录` : `${rName}破纪录`;
     } else if (wow) {
+      const prevLbl = k.prevPeriodLabel(view);
       const d = k.wowDelta(wow.hours.change);
-      statusPill = d === '持平' ? '与上周持平' : `较上周 ${d}`;
+      statusPill = d === '持平' ? `与${prevLbl}持平` : `较${prevLbl} ${d}`;
     } else if (nearRecs) {
       statusPill = `逼近${REC_NAME[nearRecs[0].key] || ''}纪录`;
     } else if (topics) {
@@ -111,15 +112,17 @@
     const c2x = c1x + c1w + 8, c2w = 82;
     const c3x = c2x + c2w + 8, c3w = 140;
     const c4x = c3x + c3w + 8, c4w = rx - c4x;
+    const bKind = items[0] && items[0].kind;
+    const isSeg = !isDaily && (bKind === 'weekly' || bKind === 'segment');
     out.push(
       `<line x1="${lx}" y1="${hdrY - 14}" x2="${rx}" y2="${hdrY - 14}" stroke="${c.rule}" stroke-width="1.4"/>`,
-      k.text(isDaily ? '时段区间' : '日期', c1x + 10, hdrY + 6, {size: 13, weight: 700, fill: c.muted}),
-      k.text(isDaily ? '班次' : '星期', c2x + c2w / 2, hdrY + 6, {size: 13, weight: 700, fill: c.muted, anchor: 'middle'}),
+      k.text(isDaily ? '时段区间' : (isSeg ? '时间段' : '日期'), c1x + 10, hdrY + 6, {size: 13, weight: 700, fill: c.muted}),
+      k.text(isDaily ? '班次' : (bKind === 'weekly' ? '周次' : (bKind === 'segment' ? '段次' : '星期')), c2x + c2w / 2, hdrY + 6, {size: 13, weight: 700, fill: c.muted, anchor: 'middle'}),
       k.text('累计工时', c3x + c3w - 10, hdrY + 6, {size: 13, weight: 700, fill: c.muted, anchor: 'end'}),
       k.text(isDaily ? '运行状态' : '完成 / 状态', c4x + c4w - 10, hdrY + 6, {size: 13, weight: 700, fill: c.muted, anchor: 'end'}),
     );
 
-    // 翻牌主体行：周报按日（最多 7 行），日报 8 行（00–03 至 21–24 点），按时间顺序排列
+    // 翻牌主体行：周报按日（最多 7 行），日报 8 行（00–03 至 21–24 点），长周期按周或分段
     const rowsStartY = 224;
     const rowH = items.length <= 7 ? 56 : 50;
     const rowGap = items.length <= 7 ? 10 : 8;
@@ -127,8 +130,8 @@
     items.forEach((it, idx) => {
       const ry = rowsStartY + idx * (rowH + rowGap);
       const hi = idx === pk && !it.isFuture && it.value > 0;
-      const col1 = isDaily ? `${it.date} 点` : it.date;
-      const col2 = isDaily ? shiftWord(it.start) : it.label;
+      const col1 = isDaily ? `${it.date} 点` : (isSeg ? it.spanLabel : it.date);
+      const col2 = isDaily ? shiftWord(it.start) : (bKind === 'weekly' ? `第 ${idx + 1} 周` : (bKind === 'segment' ? `第 ${idx + 1} 段` : it.label));
       const col3 = it.isFuture ? '未到' : `${k.one(it.value)} 小时`;
       let col4 = '';
       if (it.isFuture) col4 = '尚未到来';

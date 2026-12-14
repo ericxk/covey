@@ -491,7 +491,7 @@
     if (/(?:问题卡|打扰|答完|推荐的|信得过|回得快|轮才问)/.test(s)) fams.add('ask');
     if (/(?:单行本|一个话题追了|连载)/.test(s)) fams.add('book');
     if (/(?:纪录|新纪录)/.test(s)) fams.add('record');
-    if (/(?:比上一个|较前\s*7\s*天|较上周)/.test(s)) fams.add('change');
+    if (/(?:比上一个|较前\s*\d+\s*天|较上周)/.test(s)) fams.add('change');
     if (/(?:跨过第|跑满\s*[0-9,]+|还差\s*[0-9,]+)/.test(s)) fams.add('milestone');
     if (/(?:第\s*[0-9,]+\s*天|从第一条记录走到现在)/.test(s)) fams.add('career');
     if (/(?:(?:碰了|走过)\s*[0-9,]+\s*个(?:仓库|专项|地方)|主战场|钉子户|满地跑|留在主线上|落在主线上|在主线上)/.test(s)) fams.add('field');
@@ -517,8 +517,7 @@
       if (meta.family) out.add(meta.family);
       meta.prints.forEach(x => out.add(x));
     }
-    inferFamilies(poster.title).forEach(x => out.add(x));
-    inferFamilies(poster.sub).forEach(x => out.add(x));
+    inferFamilies(`${poster.title || ''} ${poster.sub || ''}`).forEach(x => out.add(x));
     return out;
   }
   function familiesCollide(fams, excludeSet) {
@@ -929,12 +928,32 @@
   }
 
   // 把周报旧纪录末尾日期（YYYY-MM-DD）换算为对应的 7 天窗口起止（MM.DD–MM.DD）
-  function weekSpan(iso) {
+  function windowSpan(iso, spanDays) {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '').trim());
     if (!m) return '';
+    const span = Math.max(1, Math.round(Number(spanDays) || 7));
     const end = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
-    const start = new Date(end.getTime() - 6 * 86400000);
+    const start = new Date(end.getTime() - (span - 1) * 86400000);
     return `${pad2(start.getUTCMonth() + 1)}.${pad2(start.getUTCDate())}–${pad2(end.getUTCMonth() + 1)}.${pad2(end.getUTCDate())}`;
+  }
+  function weekSpan(iso) {
+    return windowSpan(iso, 7);
+  }
+  function periodSpanDays(view) {
+    if (!view) return 7;
+    if (view.period === 'rolling_30d') return 30;
+    if (view.period === 'rolling_90d') return 90;
+    if (view.period === 'daily') return 1;
+    return Number(view.span_days || (view.metrics && view.metrics.days) || 7) || 7;
+  }
+  function prevPeriodLabel(view) {
+    return `前 ${periodSpanDays(view)} 天`;
+  }
+  function recordWhenText(view, iso) {
+    const span = periodSpanDays(view);
+    if (span <= 1) return shortDate(iso) || '此前最好单日';
+    const rng = windowSpan(iso, span);
+    return rng ? `${rng} 那 ${span} 天` : `之前最好 ${span} 天`;
   }
   function dateRange(since, until) {
     const a = shortDate(since), b = shortDate(until);
@@ -961,7 +980,7 @@
   const kit = {
     W, H, SANS, SERIF, MONO,
     esc, fixedHalfEven, one, pct, every, comma, pad2, shortDate, spaced,
-    weekSpan, dateRange, wowDelta, activeHours, isMondayWeek,
+    weekSpan, windowSpan, periodSpanDays, prevPeriodLabel, recordWhenText, dateRange, wowDelta, activeHours, isMondayWeek,
     fnv1a32, seed, stream, deco, isHidden, cutoffHour, cutoffText, niceCeil,
     fmtTokens, fmtDuration, stripTopicIds, battlefieldRows,
     sanitizeViewForPrivacy, formatSinceNote, coverageNote, storyNote,
@@ -970,15 +989,16 @@
     buckets, peakInfo, activeSpan, catmull, barcode, gridMark, badge, seal,
   };
 
+  // 严格与 motifs.json 对齐：m01–m08/m36 print、m09–m16/m33 objects、m17–m24/m35 art、m25–m32/m34 data
   const DEFAULT_SERIES = {
-    m01: 'print', m02: 'print', m03: 'objects', m04: 'objects',
-    m05: 'print', m06: 'data', m07: 'art', m08: 'print',
-    m09: 'objects', m10: 'data', m11: 'objects', m12: 'art',
-    m13: 'objects', m14: 'data', m15: 'objects', m16: 'objects',
-    m17: 'print', m18: 'print', m19: 'print', m20: 'art',
-    m21: 'art', m22: 'objects', m23: 'data', m24: 'art',
-    m25: 'data', m26: 'art', m27: 'data', m28: 'art',
-    m29: 'data', m30: 'data', m31: 'print', m32: 'art',
+    m01: 'print', m02: 'print', m03: 'print', m04: 'print',
+    m05: 'print', m06: 'print', m07: 'print', m08: 'print',
+    m09: 'objects', m10: 'objects', m11: 'objects', m12: 'objects',
+    m13: 'objects', m14: 'objects', m15: 'objects', m16: 'objects',
+    m17: 'art', m18: 'art', m19: 'art', m20: 'art',
+    m21: 'art', m22: 'art', m23: 'art', m24: 'art',
+    m25: 'data', m26: 'data', m27: 'data', m28: 'data',
+    m29: 'data', m30: 'data', m31: 'data', m32: 'data',
     m33: 'objects', m34: 'data', m35: 'art', m36: 'print',
   };
   const DEFAULT_REQUIRES = {
@@ -987,6 +1007,7 @@
     m16: ['hands'],
     m23: ['tokens'],
     m33: ['book'],
+    m34: ['multi_day'],
     m35: ['leverage'],
     m36: ['sleep'],
   };
@@ -1028,6 +1049,10 @@
         return Boolean(m.hands && Number(m.hands.commands || 0) > 0);
       case 'tokens':
         return Boolean(m.tokens && Number(m.tokens.input || 0) > 0);
+      case 'multi_day': {
+        const daysArr = (view.series && view.series.days) || [];
+        return view.period !== 'daily' && Number(m.days || 0) >= 2 && daysArr.length >= 2;
+      }
       default:
         return true;
     }
@@ -1111,8 +1136,7 @@
         const st = activeStory(safeView);
         const ff = new Set();
         if (st && st.family) ff.add(st.family);
-        inferFamilies(fallbackTitle).forEach(x => ff.add(x));
-        inferFamilies(fallbackSub).forEach(x => ff.add(x));
+        inferFamilies(`${fallbackTitle} ${fallbackSub}`).forEach(x => ff.add(x));
         if (familiesCollide(ff, heroSet)) {
           const clean = dedupCopy(safeView, heroFamilies);
           safeView = Object.assign({}, safeView, {

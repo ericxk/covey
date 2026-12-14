@@ -885,10 +885,10 @@ export function inferCopyFamilies(raw: string): Set<string> {
   if (/(?:问题卡|打扰|答完|推荐的|信得过|回得快|轮才问)/u.test(s)) fams.add('ask');
   if (/(?:单行本|一个话题追了|连载)/u.test(s)) fams.add('book');
   if (/(?:纪录|新纪录)/u.test(s)) fams.add('record');
-  if (/(?:比上一个|较前\s*7\s*天|较上周)/u.test(s)) fams.add('change');
+  if (/(?:比上一个|较前\s*\d+\s*天|较上周)/u.test(s)) fams.add('change');
   if (/(?:跨过第|跑满\s*[0-9,]+|还差\s*[0-9,]+)/u.test(s)) fams.add('milestone');
   if (/(?:第\s*(?:\{days\}|[0-9,]+)\s*天|从第一条记录走到现在)/u.test(s)) fams.add('career');
-  if (/(?:(?:碰了|走过)\s*(?:\{field_count\}|[0-9,]+)\s*个(?:仓库|专项|地方)?|主战场|钉子户|满地跑|留在主线上|落在主线上|在主线上)/u.test(s)) fams.add('field');
+  if (/(?:(?:碰了|走过)\s*(?:\{field_count\}|[0-9,]+)\s*个(?:仓库|专项|地方)|主战场|钉子户|满地跑|留在主线上|落在主线上|在主线上)/u.test(s)) fams.add('field');
   if (/(?:换了两回第一|一直排第一|主力(?:工具|引擎|模型|换成了|是|搭档|交给)|最顺手的是?|用得最多的是?|最常搭档|双引擎|高思考档|思考档)/u.test(s)) fams.add('model');
   const stripped = s
     .replace(/(?:凌晨|0\s*[–—-到]\s*7\s*点)[^，。；]*?(?:\{night_hours\}|[0-9.]+)\s*小时/gu, '')
@@ -921,8 +921,7 @@ export function posterTemplateFamilies(
       }
     }
   }
-  for (const f of inferCopyFamilies(entry.title)) out.add(f);
-  for (const f of inferCopyFamilies(entry.sub)) out.add(f);
+  for (const f of inferCopyFamilies(`${entry.title || ''} ${entry.sub || ''}`)) out.add(f);
   return out;
 }
 
@@ -1047,7 +1046,7 @@ export function isMotifEligible(motif: MotifCatalogEntry, view: UsageReportV2Vie
       const hasMany = Array.isArray(m.sleeps) && m.sleeps.some((s) => Number(s?.ai_hours ?? 0) > 0);
       if (!hasOne && !hasMany) return false;
     } else if (req === 'multi_day') {
-      if (view.period === 'daily' || !Array.isArray(view.series.days) || view.series.days.length < 2) return false;
+      if (view.period === 'daily' || Number(m.days ?? 0) < 2 || !Array.isArray(view.series.days) || view.series.days.length < 2) return false;
     }
   }
   return true;
@@ -1215,7 +1214,10 @@ export function resolveInitialV2Card(
     || (storyChanged && chosen != null);
   if (needRepick && chosen) {
     const rnd = mulberry32(draw.seed || 1);
-    const picked = pickPosterForMotif(view, chosen, story, poster?.id ?? null, bank, rnd);
+    const excludeId = poster && heroSet.size > 0 && hasFamilyOverlap(posterTemplateFamilies(poster, bank), heroSet)
+      ? poster.id
+      : null;
+    const picked = pickPosterForMotif(view, chosen, story, excludeId, bank, rnd);
     if (picked) poster = picked;
   }
   return { draw, poster, story };

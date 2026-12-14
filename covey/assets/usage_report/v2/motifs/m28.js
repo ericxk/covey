@@ -58,8 +58,9 @@
     } else if (nearRecs) {
       rightLine2 = `逼近${REC_NAME[nearRecs[0].key] || ''}纪录`;
     } else if (wow) {
+      const prevLbl = k.prevPeriodLabel(view);
       const d = k.wowDelta(wow.hours.change);
-      rightLine2 = d === '持平' ? '较上周持平' : `较上周 ${d}`;
+      rightLine2 = d === '持平' ? `较${prevLbl}持平` : `较${prevLbl} ${d}`;
     } else if (topics) {
       rightLine2 = `活跃话题 ${k.comma(topics)} 个`;
     }

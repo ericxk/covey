@@ -392,7 +392,7 @@
         ]
       ],
       "title": "今天主力是 {top_model}",
-      "sub": "高思考档占了 {deep_share}，大部分轮次跑在高档位。"
+      "sub": "高思考档占了 {deep_share}，大部分工时跑在高档位。"
     },
     {
       "id": "p21",
@@ -1013,7 +1013,7 @@
         ]
       ],
       "title": "近 {days} 天上下文复用 {cache_ratio}",
-      "sub": "一共送进去 {tokens} token，大半直接走缓存。"
+      "sub": "一共送进去 {tokens} token，至少一半直接走缓存。"
     },
     {
       "id": "p54",
@@ -1145,7 +1145,7 @@
         ]
       ],
       "title": "近 {days} 天主力是 {top_model}",
-      "sub": "高思考档占了 {deep_share}，多数轮次都在高档位跑。"
+      "sub": "高思考档占了 {deep_share}，多数工时都在高档位跑。"
     },
     {
       "id": "p61",
@@ -1370,7 +1370,7 @@
         ]
       ],
       "title": "这一段主力是 {top_model}",
-      "sub": "高思考档占了 {deep_share}，长线任务多在高档位推进。"
+      "sub": "高思考档占了 {deep_share}，主力工时都在高档位跑。"
     },
     {
       "id": "p74",
@@ -1871,7 +1871,7 @@
           50
         ]
       ],
-      "text": "今天一共消耗 {tokens} token，有 {cache_ratio} 走了上下文缓存。"
+      "text": "今天一共喂进去 {tokens} token，有 {cache_ratio} 走了上下文缓存。"
     },
     {
       "id": "s07",
@@ -1946,7 +1946,7 @@
           3
         ]
       ],
-      "text": "凌晨 0 到 7 点跑了 {night_hours} 小时，夜里占了不小一块工时。"
+      "text": "凌晨 0 到 7 点跑了 {night_hours} 小时，记了这么一段夜班活。"
     },
     {
       "id": "s12",
@@ -2290,7 +2290,7 @@
           50
         ]
       ],
-      "text": "这 {days} 天累计跑了 {tokens} token，有 {cache_ratio} 走了缓存。"
+      "text": "这 {days} 天累计输入 {tokens} token，有 {cache_ratio} 走了缓存。"
     },
     {
       "id": "s35",
@@ -2435,7 +2435,7 @@
           50
         ]
       ],
-      "text": "有记录的 {days} 天合计 {tokens} token，其中 {cache_ratio} 直接复用缓存。"
+      "text": "有记录的 {days} 天输入了 {tokens} token，其中 {cache_ratio} 直接复用缓存。"
     },
     {
       "id": "s45",
@@ -2575,7 +2575,7 @@
           50
         ]
       ],
-      "text": "从头算起共跑了 {tokens} token，上下文缓存命中 {cache_ratio}。"
+      "text": "从头算起共输入 {tokens} token，有 {cache_ratio} 走了上下文缓存。"
     },
     {
       "id": "s55",

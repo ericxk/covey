@@ -129,15 +129,16 @@
       eventBadge = recs.length > 1 ? `刷新 ${recs.length} 项纪录` : '刷新个人纪录';
       heroLead = formatRecord(recs[0], k, false) || k.headline(view);
     } else if (wowH) {
+      const prevLbl = k.prevPeriodLabel(view);
       const ch = Number(wowH.change);
       const pctStr = k.pct(Math.abs(ch));
       if (pctStr === '0%') {
-        eventBadge = '与前 7 天持平';
-        heroLead = `与前 7 天基本持平（前 7 天 ${k.one(wowH.last)} 小时）`;
+        eventBadge = `与${prevLbl}持平`;
+        heroLead = `与${prevLbl}基本持平（${prevLbl} ${k.one(wowH.last)} 小时）`;
       } else {
         const sign = ch > 0 ? '+' : '-';
-        eventBadge = `较前 7 天 ${sign}${pctStr}`;
-        heroLead = `较前 7 天${ch > 0 ? '多跑' : '少跑'} ${pctStr}（前 7 天 ${k.one(wowH.last)} 小时）`;
+        eventBadge = `较${prevLbl} ${sign}${pctStr}`;
+        heroLead = `较${prevLbl}${ch > 0 ? '多跑' : '少跑'} ${pctStr}（${prevLbl} ${k.one(wowH.last)} 小时）`;
       }
     } else if (nearRecs) {
       eventBadge = '逼近个人纪录';

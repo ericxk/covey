@@ -37,17 +37,18 @@
       const rPrev = r0.key === 'hours' ? k.one(r0.previous) : k.comma(r0.previous);
       const prevScope = isDaily
         ? `${k.shortDate(r0.previous_date)} 的`
-        : (k.weekSpan(r0.previous_date) ? `${k.weekSpan(r0.previous_date)} 那 7 天的` : '之前最好 7 天的');
+        : `${k.recordWhenText(view, r0.previous_date)}的`;
       memoNote = recs.length > 1
         ? `${rName}等 ${recs.length} 项破纪录，${rName}达到 ${rVal} ${rUnit}。`
         : `${rName}冲到 ${rVal} ${rUnit}，超过 ${prevScope} ${rPrev} ${rUnit}。`;
       memoNote = memoNote.replace(/\s+，/g, '，').replace(/\s+。/g, '。');
     } else if (wow) {
+      const prevLbl = k.prevPeriodLabel(view);
       const chg = wow.hours.change;
       const delta = k.wowDelta(chg);
       memoNote = delta === '持平'
-        ? `与上一周同期工时持平，上周同段 ${k.one(wow.hours.last)} 小时。`
-        : `比上一周同期${chg > 0 ? '多跑' : '少跑'} ${k.pct(Math.abs(chg))}，上周同段 ${k.one(wow.hours.last)} 小时。`;
+        ? `与${prevLbl}工时持平，${prevLbl} ${k.one(wow.hours.last)} 小时。`
+        : `比${prevLbl}${chg > 0 ? '多跑' : '少跑'} ${k.pct(Math.abs(chg))}，${prevLbl} ${k.one(wow.hours.last)} 小时。`;
     } else if (del) {
       memoNote = `负责人派活占总工时 ${k.pct(del.lead_share)}，共派发 ${k.comma(del.dispatches)} 次。`;
     } else if (topics) {

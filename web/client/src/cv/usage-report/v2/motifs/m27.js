@@ -107,9 +107,10 @@
       ? (k.has(view, 'pass_rate') && m.pass_rate != null ? `一次跑通 ${k.pct(m.pass_rate)}` : `新开 ${k.comma(m.created)} 轮`)
       : (view.partial ? '新开任务进行中' : (m.stopped > 0 ? `已停住 ${k.comma(m.stopped)} 轮` : '尚无完成轮次'));
     if (wow) {
-      bay1K = '较上周同期工时';
+      const prevLbl = k.prevPeriodLabel(view);
+      bay1K = `较${prevLbl}工时`;
       bay1V = k.wowDelta(wow.hours.change);
-      bay1Sub = `上周同段 ${k.one(wow.hours.last)} 小时`;
+      bay1Sub = `${prevLbl} ${k.one(wow.hours.last)} 小时`;
     } else if (recs) {
       const r0 = recs[0];
       const rName = REC_NAME[r0.key] || '单期';
@@ -120,8 +121,7 @@
       if (isDaily) {
         bay1Sub = `超 ${k.shortDate(r0.previous_date)} 的 ${rPrev} ${rUnit}`.trim();
       } else {
-        const w = k.weekSpan(r0.previous_date);
-        bay1Sub = w ? `超 ${w} 那 7 天` : '超过之前最好的 7 天';
+        bay1Sub = `超 ${k.recordWhenText(view, r0.previous_date)}`;
       }
     } else if (nearRecs) {
       const nr = nearRecs[0];

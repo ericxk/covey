@@ -31,8 +31,9 @@
       const rName = REC_NAME[recs[0].key] || '';
       stampText = recs.length > 1 ? `${rName}等 ${recs.length} 项破纪录` : `${rName}破纪录`;
     } else if (wow) {
+      const prevLbl = k.prevPeriodLabel(view);
       const d = k.wowDelta(wow.hours.change);
-      stampText = d === '持平' ? '与上周持平' : `较上周 ${d}`;
+      stampText = d === '持平' ? `与${prevLbl}持平` : `较${prevLbl} ${d}`;
     } else if (nearRecs) {
       stampText = `逼近${REC_NAME[nearRecs[0].key] || ''}纪录`;
     } else if (topics) {

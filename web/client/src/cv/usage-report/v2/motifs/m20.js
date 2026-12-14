@@ -37,25 +37,26 @@
       const rPrev = r0.key === 'hours' ? k.one(r0.previous) : k.comma(r0.previous);
       const prevScope = isDaily
         ? `${k.shortDate(r0.previous_date)} 的`
-        : (k.weekSpan(r0.previous_date) ? `${k.weekSpan(r0.previous_date)} 那 7 天的` : '之前最好 7 天的');
+        : `${k.recordWhenText(view, r0.previous_date)}的`;
       obiTag = '刷新纪录';
       obiTitle = recs.length > 1
         ? `${rLabel}等 ${recs.length} 项破纪录`
         : `${rLabel}冲上 ${rVal} ${rUnit}`.trim();
       obiSub = `${rLabel} ${rVal} ${rUnit}，超过 ${prevScope} ${rPrev} ${rUnit}。`.replace(/\s+，/g, '，').replace(/\s+。/g, '。');
     } else if (wow) {
+      const prevLbl = k.prevPeriodLabel(view);
       const chg = wow.hours.change;
       const delta = k.wowDelta(chg);
-      obiTag = '周际对照';
-      obiTitle = delta === '持平' ? '与上周同期工时持平' : `较上周同期${chg > 0 ? '多跑' : '少跑'} ${k.pct(Math.abs(chg))}`;
-      obiSub = `本期 ${k.one(wow.hours.this)} 小时，上一周同段 ${k.one(wow.hours.last)} 小时。`;
+      obiTag = '上期对照';
+      obiTitle = delta === '持平' ? `与${prevLbl}工时持平` : `较${prevLbl}${chg > 0 ? '多跑' : '少跑'} ${k.pct(Math.abs(chg))}`;
+      obiSub = `本期 ${k.one(wow.hours.this)} 小时，${prevLbl} ${k.one(wow.hours.last)} 小时。`;
     } else if (nearRecs) {
       const nr = nearRecs[0];
       const nLabel = REC_NAME[nr.key] || '纪录';
       const nUnit = REC_UNIT[nr.key] || '';
       const nVal = nr.key === 'hours' ? k.one(nr.value) : k.comma(nr.value);
       const nRec = nr.key === 'hours' ? k.one(nr.record) : k.comma(nr.record);
-      const recWhen = isDaily ? k.shortDate(nr.record_date) : (k.weekSpan(nr.record_date) || '此前最好 7 天');
+      const recWhen = isDaily ? k.shortDate(nr.record_date) : k.recordWhenText(view, nr.record_date);
       obiTag = '逼近纪录';
       obiTitle = `${nLabel}差一点追平历史最高`;
       obiSub = `本期 ${nVal} ${nUnit}，历史纪录 ${nRec} ${nUnit}（${recWhen}）。`;
@@ -127,11 +128,16 @@
       k.text(`折合 ${k.one(m.workdays)} 个工作日 · ${doneBrief}`, lx, by + 198, {size: 14.5, weight: 600, fill: c.muted, width: span}),
     );
 
-    // 章节目录区（取代旧版重复山脊：周报 7 章按日排，日报 8 章按 00–03 至 21–24 排）
+    // 章节目录区（取代旧版重复山脊：周报 7 章按日排，日报 8 章按 00–03 至 21–24 排，长周期按周或分段）
+    const bKind = items[0] && items[0].kind;
+    const isSeg = !isDaily && (bKind === 'weekly' || bKind === 'segment');
     const tocY = by + 224;
     out.push(
-      k.text(isDaily ? '目次 · 0–24 点八段实录' : `目次 · 近 ${m.days} 天逐日实录`, lx, tocY, {size: 14, weight: 800, fill: c.ink, family: k.SERIF, width: 220}),
-      k.text(isDaily ? `最忙 ${pkItem.spanLabel}` : `最忙 ${pkItem.label}`, rx, tocY, {size: 13.5, weight: 700, fill: c.obi, anchor: 'end', width: 150}),
+      k.text(
+        isDaily ? '目次 · 0–24 点八段实录' : (bKind === 'weekly' ? `目次 · 近 ${m.days} 天按周实录` : (bKind === 'segment' ? `目次 · 近 ${m.days} 天分段实录` : `目次 · 近 ${m.days} 天逐日实录`)),
+        lx, tocY, {size: 14, weight: 800, fill: c.ink, family: k.SERIF, width: 220},
+      ),
+      k.text(isDaily || isSeg ? `最忙 ${pkItem.spanLabel}` : `最忙 ${pkItem.label}`, rx, tocY, {size: 13.5, weight: 700, fill: c.obi, anchor: 'end', width: 150}),
       `<line x1="${lx}" y1="${tocY + 10}" x2="${rx}" y2="${tocY + 10}" stroke="${c.ink}" stroke-width="1.4"/>`,
     );
     const rowStep = items.length <= 7 ? 31 : 27.5;
@@ -141,7 +147,9 @@
       const chWord = CH_NUM[idx] || String(idx + 1);
       const leftTxt = isDaily
         ? `第${chWord}段  ${it.date} 点${it.isPartial ? '*' : ''}`
-        : `第${chWord}章  ${it.label} ${it.date}${it.isPartial ? '*' : ''}`;
+        : (isSeg
+          ? `第${chWord}章  ${it.spanLabel}${it.isPartial ? '*' : ''}`
+          : `第${chWord}章  ${it.label} ${it.date}${it.isPartial ? '*' : ''}`);
       const rightTxt = it.isFuture
         ? '未到'
         : `${k.one(it.value)} 小时`;

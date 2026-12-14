@@ -72,9 +72,10 @@
       const leadHead = deleg.leads > 0 ? `其中 ${deleg.leads} 位负责人派活` : '其中负责人派活';
       deck = `全期累计 ${k.one(m.hours)} 小时，${leadHead} ${k.comma(deleg.dispatches)} 次（占工时 ${k.pct(deleg.lead_share)}）${k.has(view, 'peak') ? `，最高 ${m.peak} 个 AI 并行` : ''}。`;
     } else if (wowH) {
+      const prevLbl = k.prevPeriodLabel(view);
       const ch = Number(wowH.change);
       const pctStr = k.pct(Math.abs(ch));
-      const wowPhrase = pctStr === '0%' ? '与前 7 天持平' : `比前 7 天${ch > 0 ? '多' : '少'}跑 ${pctStr}`;
+      const wowPhrase = pctStr === '0%' ? `与${prevLbl}持平` : `比${prevLbl}${ch > 0 ? '多' : '少'}跑 ${pctStr}`;
       deck = `本期累计 ${k.one(m.hours)} 小时，${wowPhrase}${k.has(view, 'peak') ? `，同时最多 ${m.peak} 个 AI 并行` : ''}。`;
     } else if (k.has(view, 'peak')) {
       deck = `全期累计 ${k.one(m.hours)} 小时，最多 ${m.peak} 个 AI 并行（${m.peak_at || '高并发运转'}），${roundPart}。`;

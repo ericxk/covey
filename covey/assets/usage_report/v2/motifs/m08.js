@@ -131,7 +131,8 @@
 
     // 3) 跨票齿和信封纸的邮政日戳（只压在信封空白区与副票底部纯白边上，零压字）
     const pmx = 248, pmy = 224;
-    const pmDate = isDaily ? k.shortDate(view.until) : (pkItem.date || k.shortDate(view.until));
+    const isPkSeg = !isDaily && (pkItem.kind === 'weekly' || pkItem.kind === 'segment');
+    const pmDate = isDaily ? k.shortDate(view.until) : (isPkSeg ? pkItem.spanLabel : (pkItem.date || k.shortDate(view.until)));
     out.push(
       `<g transform="translate(${pmx},${pmy}) rotate(-8)" opacity="0.88">`,
       `<path d="M 44 -6 Q 56 -11 68 -6 T 92 -6 T 116 -6" fill="none" stroke="${c.accent}" stroke-width="1.3"/>`,
@@ -142,8 +143,8 @@
       `<line x1="-33" y1="-11" x2="33" y2="-11" stroke="${c.accent}" stroke-width="1"/>`,
       `<line x1="-33" y1="11" x2="33" y2="11" stroke="${c.accent}" stroke-width="1"/>`,
       k.text(topRec ? (recs.length > 1 ? `${recs.length} 项新高` : `${topRec.meta.short}新高`) : 'COVEY 邮戳', 0, -18, {size: 10.5, weight: 800, fill: c.accent, anchor: 'middle'}),
-      k.text(pmDate, 0, 5, {size: 13, weight: 800, fill: c.accent, anchor: 'middle', mono: true}),
-      k.text(isDaily ? '24 H 实测' : k.spaced(`${pkItem.label} 最忙`), 0, 25, {size: 10.5, weight: 700, fill: c.accent, anchor: 'middle'}),
+      k.text(pmDate, 0, 5, {size: isPkSeg ? 10 : 13, minSize: 8.5, weight: 800, fill: c.accent, anchor: 'middle', mono: true, width: 64}),
+      k.text(isDaily ? '24 H 实测' : (isPkSeg ? (pkItem.kind === 'weekly' ? '最忙一周' : '最忙一段') : k.spaced(`${pkItem.label} 最忙`)), 0, 25, {size: 10.5, weight: 700, fill: c.accent, anchor: 'middle'}),
       `</g>`,
     );
 
@@ -169,11 +170,12 @@
       const more = recs.length > 1 ? `等 ${recs.length} 项` : '';
       postNote = `刷新${topRec.meta.name}纪录（${topRec.meta.fmt(topRec.rec.value)}）${more} · ${roundNote}`;
     } else if (wowH) {
+      const prevLbl = k.prevPeriodLabel(view);
       const ch = Number(wowH.change);
       const pctStr = k.pct(Math.abs(ch));
       postNote = pctStr === '0%'
-        ? `与前 7 天持平 · ${roundNote}`
-        : `比前 7 天${ch > 0 ? '多' : '少'}跑 ${pctStr} · ${roundNote}`;
+        ? `与${prevLbl}持平 · ${roundNote}`
+        : `比${prevLbl}${ch > 0 ? '多' : '少'}跑 ${pctStr} · ${roundNote}`;
     } else if (topicsActive > 0) {
       postNote = `寄出 ${k.comma(topicsActive)} 个活跃话题 · ${roundNote}`;
     } else {

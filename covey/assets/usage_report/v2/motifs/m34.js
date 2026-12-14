@@ -215,9 +215,15 @@
       peakSub = mainPeak ? k.dateRange(mainPeak.since, mainPeak.until) : k.dateRange(view.since, view.until);
     }
 
-    const monthColor = mo => (monthOrder.indexOf(mo) % 2 === 0
+    const monthNumOf = mk => Number(String(mk).slice(5, 7)) || Number(mk) || 1;
+    const monthColor = mk => (monthNumOf(mk) % 2 === 1
       ? {fill: c.dotA, ink: c.dotA_ink}
       : {fill: c.dotB, ink: c.dotB_ink});
+    const crossYear = monthOrder.length > 1
+      && String(monthOrder[0]).slice(0, 4) !== String(monthOrder[monthOrder.length - 1]).slice(0, 4);
+    const spanYm = crossYear
+      ? `${String(view.since || '').slice(0, 7).replace('-', '.')}–${String(view.until || '').slice(0, 7).replace('-', '.')}`
+      : k.dateRange(view.since, view.until);
 
     const colW = span / numCols;
     // 严格按网格实际高度算行高，绝不把 rowH 钳成大于 gridH/numRows 导致溢出
@@ -260,10 +266,10 @@
         }));
       });
     } else {
-      const unitTxt = stepWeeks > 1 ? `按每 ${stepWeeks} 周合并 · 共 ${weeklyTotalCount} 格` : `按自然周排列 · 共 ${weeklyTotalCount} 周`;
+      const unitTxt = stepWeeks > 1 ? `按每 ${stepWeeks} 周合并 · 共 ${weeklyTotalCount} 格` : `按 7 天一格 · 共 ${weeklyTotalCount} 格`;
       out.push(
         k.text(unitTxt, lx, whY, {size: 13.5, weight: 700, fill: c.muted, width: 300, num: true}),
-        k.text(k.dateRange(view.since, view.until), rx, whY, {size: 13, weight: 600, fill: c.muted, anchor: 'end', mono: true, width: 180}),
+        k.text(spanYm, rx, whY, {size: 13, weight: 600, fill: c.muted, anchor: 'end', mono: true, width: 180}),
       );
     }
     out.push(`<line x1="${lx}" y1="${200}" x2="${rx}" y2="${200}" stroke="${c.rule}" stroke-width="1.2"/>`);
@@ -325,18 +331,32 @@
       }
     });
 
-    // 图例条（月份 + 最忙日/周 + 无记录/未完结按实展示）
+    // 图例条（超过 3 个月或跨年用两色「单月 / 双月」+ 起止年月；3 个月内直标月份）
     const legY = 646;
     let legX = lx;
-    monthOrder.slice(-3).forEach(mk => {
-      const mc = monthColor(mk);
-      const label = `${Number(String(mk).slice(5, 7)) || mk} 月`;
-      out.push(
-        `<circle cx="${legX + 5}" cy="${legY - 4}" r="5" fill="${mc.fill}"/>`,
-        k.text(label, legX + 15, legY, {size: 12.5, weight: 700, fill: c.muted}),
-      );
-      legX += Math.ceil(k.measure(label, 12.5)) + 30;
-    });
+    if (crossYear || monthOrder.length > 3) {
+      for (const [col, label] of [[c.dotA, '单月'], [c.dotB, '双月']]) {
+        out.push(
+          `<circle cx="${legX + 5}" cy="${legY - 4}" r="5" fill="${col}"/>`,
+          k.text(label, legX + 15, legY, {size: 12.5, weight: 700, fill: c.muted}),
+        );
+        legX += Math.ceil(k.measure(label, 12.5)) + 26;
+      }
+      if (!useWeekly && crossYear) {
+        out.push(k.text(spanYm, legX, legY, {size: 12, weight: 600, fill: c.muted, mono: true}));
+        legX += Math.ceil(k.measure(spanYm, 12)) + 16;
+      }
+    } else {
+      monthOrder.forEach(mk => {
+        const mc = monthColor(mk);
+        const label = `${monthNumOf(mk)} 月`;
+        out.push(
+          `<circle cx="${legX + 5}" cy="${legY - 4}" r="5" fill="${mc.fill}"/>`,
+          k.text(label, legX + 15, legY, {size: 12.5, weight: 700, fill: c.muted}),
+        );
+        legX += Math.ceil(k.measure(label, 12.5)) + 30;
+      });
+    }
     out.push(
       `<circle cx="${legX + 5}" cy="${legY - 4}" r="5" fill="${c.peak}"/>`,
       k.text(peakLegend, legX + 15, legY, {size: 12.5, weight: 700, fill: c.accent}),
@@ -372,5 +392,5 @@
     return out.join('');
   }
 
-  root.CoveyReport.register('m34', render, {palettes: PALETTES, heroFamilies: ['hours'], minDays: 2, series: 'data'});
+  root.CoveyReport.register('m34', render, {palettes: PALETTES, heroFamilies: ['hours'], requires: ['multi_day'], minDays: 2, series: 'data'});
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -111,8 +111,14 @@
       `<circle cx="0" cy="${peakPunchY.toFixed(1)}" r="10.5" fill="none" stroke="${c.accent}" stroke-width="1.4" stroke-opacity="0.55"/>`,
 
       // 副票头
-      k.text(isDaily ? '副票 · 0–24 点沿途 8 站工时' : `副票 · 近 ${m.days} 天逐站工时`, l2, 44, {size: 16.5, weight: 800, fill: c.ink, width: 280}),
-      k.text(`最忙站 ${isDaily ? pkItem.spanLabel : pkItem.label}`, r2, 44, {size: 14, weight: 800, fill: c.accent, anchor: 'end', width: 185}),
+      k.text(
+        isDaily ? '副票 · 0–24 点沿途 8 站工时' : (items[0] && items[0].kind === 'weekly' ? `副票 · 近 ${m.days} 天按周工时` : (items[0] && items[0].kind === 'segment' ? `副票 · 近 ${m.days} 天分段工时` : `副票 · 近 ${m.days} 天逐站工时`)),
+        l2, 44, {size: 16.5, weight: 800, fill: c.ink, width: 280},
+      ),
+      k.text(
+        isDaily ? `最忙站 ${pkItem.spanLabel}` : (items[0] && items[0].kind === 'weekly' ? `最忙周 ${pkItem.spanLabel}` : (items[0] && items[0].kind === 'segment' ? `最忙段 ${pkItem.spanLabel}` : `最忙站 ${pkItem.label}`)),
+        r2, 44, {size: 14, weight: 800, fill: c.accent, anchor: 'end', width: 185},
+      ),
       `<line x1="${l2}" y1="58" x2="${r2}" y2="58" stroke="${c.ink}" stroke-width="2"/>`,
       // 垂直铁道主干线
       `<line x1="${l2 + 10}" y1="${listTop - 6}" x2="${l2 + 10}" y2="${listTop + (items.length - 1) * rowH - 6}" stroke="${c.ink}" stroke-width="2.2"/>`,
@@ -138,10 +144,11 @@
         out.push(`<circle cx="${l2 + 10}" cy="${ry - 5}" r="${nearPeak ? 5 : 4}" fill="${c.ink}"/>`);
       }
 
-      const stLabel = isDaily
-        ? it.spanLabel
+      const isSeg = !isDaily && (it.kind === 'weekly' || it.kind === 'segment');
+      const stLabel = isDaily || isSeg
+        ? `${it.spanLabel}${it.isPartial ? '*' : ''}`
         : `${it.isPartial ? `${it.label}*` : it.label}  ${it.date}`;
-      out.push(k.text(stLabel, l2 + 30, ry, {size: 15, weight: hi ? 800 : (nearPeak ? 700 : 600), fill: hi ? c.accent : c.ink, width: 126, mono: isDaily}));
+      out.push(k.text(stLabel, l2 + 30, ry, {size: 15, weight: hi ? 800 : (nearPeak ? 700 : 600), fill: hi ? c.accent : c.ink, width: 126, mono: isDaily || isSeg}));
 
       // 站间工时条
       if (it.isFuture) {
@@ -165,11 +172,12 @@
     if (topicsActive > 0) {
       railNote = `途经 ${k.comma(topicsActive)} 个活跃话题 · ${k.headline(view)}`;
     } else if (wowH) {
+      const prevLbl = k.prevPeriodLabel(view);
       const ch = Number(wowH.change);
       const pctStr = k.pct(Math.abs(ch));
       railNote = pctStr === '0%'
-        ? `与前 7 天持平 · ${k.headline(view)}`
-        : `较前 7 天${ch > 0 ? '多' : '少'}跑 ${pctStr} · ${k.headline(view)}`;
+        ? `与${prevLbl}持平 · ${k.headline(view)}`
+        : `较${prevLbl}${ch > 0 ? '多' : '少'}跑 ${pctStr} · ${k.headline(view)}`;
     } else if (deleg) {
       railNote = `负责人派活占工时 ${k.pct(deleg.lead_share)} · 共派 ${k.comma(deleg.dispatches)} 次`;
     } else {

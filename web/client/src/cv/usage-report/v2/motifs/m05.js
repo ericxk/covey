@@ -41,12 +41,13 @@
     };
     let colB;
     if (wowH) {
+      const prevLbl = k.prevPeriodLabel(view);
       const ch = Number(wowH.change);
       const pctStr = k.pct(Math.abs(ch));
       colB = {
-        label: '较前 7 天变化',
+        label: `较${prevLbl}变化`,
         value: pctStr === '0%' ? '持平' : `${ch > 0 ? '+' : '-'}${pctStr}`,
-        sub: `前 7 天累计 ${k.one(wowH.last)} 小时`,
+        sub: `${prevLbl}累计 ${k.one(wowH.last)} 小时`,
       };
     } else if (deleg) {
       colB = {

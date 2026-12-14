@@ -1612,15 +1612,23 @@ test('5 周期视图、统一脱敏（含 stories/titles/battlefield values.rows
   }
 });
 
-test('T2430 审查回归：入口门控、60/90 天标签防叠字、m34 180/365 天画布边界、服务端形状去重与长周期措辞', () => {
+test('多周期审查回归：入口门控、30/60/90 天标签防叠字与防重字、30 天同比纪录、m34 180/365 天画布边界与系列对齐', () => {
   const v2Dir = path.join(ASSET_WEB, 'v2');
   const catalog = JSON.parse(fs.readFileSync(path.join(v2Dir, 'motifs.json'), 'utf8'));
   const bank = JSON.parse(fs.readFileSync(path.join(v2Dir, 'copy_bank.json'), 'utf8'));
-  registerV2CopyBank(bank);
   const coveyReport = globalThis.CoveyReport;
   assert.ok(coveyReport && coveyReport.kit, 'CoveyReport 共享注册表未挂载');
   assert.equal(coveyReport.kit.cards, undefined, '死代码 kit.cards 应已移除');
   assert.equal(catalog.motifs.find((m) => m.id === 'm34')?.name, '最忙那天的红圈', 'm34 母题名应更新为「最忙那天的红圈」');
+
+  // 0. registry.js 注册表元数据（series / requires / heroFamilies / variants）与 motifs.json 逐套一致
+  for (const mEntry of catalog.motifs) {
+    const meta = coveyReport.info(mEntry.id);
+    assert.ok(meta, `${mEntry.id} 未在 registry.js 注册`);
+    assert.equal(meta.series, mEntry.series, `${mEntry.id} series 与 motifs.json 不一致`);
+    assert.deepEqual([...meta.requires].sort(), [...(mEntry.requires || [])].sort(), `${mEntry.id} requires 与 motifs.json 不一致`);
+    assert.equal(meta.palettes.length, mEntry.variants, `${mEntry.id} 配色变体数与 motifs.json 不一致`);
+  }
 
   const makeLongDays = (count, startIso = '2026-01-01') => {
     const startMs = Date.parse(`${startIso}T00:00:00Z`);
@@ -1664,7 +1672,7 @@ test('T2430 审查回归：入口门控、60/90 天标签防叠字、m34 180/365
         : `${period} · ${first.date.slice(5).replace('-', '.')}–${last.date.slice(5).replace('-', '.')}`,
       footnote: period === 'daily' ? '' : `* ${last.date.slice(5).replace('-', '.')} 截至 14:30`,
       generated_at: 1797240000,
-      owner: { name: '张三', seed: 'seed-t2430', hidden: false, seal: { shape: 'square', grid: ['10101', '01110', '11011', '01110', '10101'] } },
+      owner: { name: '张三', seed: 'seed-multiperiod', hidden: false, seal: { shape: 'square', grid: ['10101', '01110', '11011', '01110', '10101'] } },
       metrics: {
         hours: Number(totalH.toFixed(1)),
         workdays: Number((totalH / 8).toFixed(1)),
@@ -1746,12 +1754,13 @@ test('T2430 审查回归：入口门控、60/90 天标签防叠字、m34 180/365
     }
     return w * fs;
   };
-  for (const count of [60, 90]) {
-    const lv = makeRichLongView('rolling_90d', count, '2026-09-15');
+  for (const [period, count] of [['rolling_30d', 30], ['rolling_90d', 60], ['rolling_90d', 90]]) {
+    const lv = makeRichLongView(period, count, period === 'rolling_30d' ? '2026-11-15' : '2026-09-15');
     for (const mEntry of catalog.motifs) {
       const svg = renderV2Motif({ ...lv, draw: { ...lv.draw, motif: mEntry.id, variant: 0 } });
-      // 跟踪嵌套 <g transform="translate(tx,ty)"> 还原世界坐标，检查全部 36 套母题同行日期刻度零重叠
+      // 跟踪嵌套 <g transform="translate(tx,ty)"> 还原世界坐标，检查全部 36 套母题同行日期刻度零重叠且无重复相同日期
       const items = [];
+      const rowTexts = [];
       const stack = [{ tx: 0, ty: 0, rot: false }];
       for (const match of svg.matchAll(/<(\/?)(g|text)\b([^>]*)>(?:([\s\S]*?)<\/text>)?/gu)) {
         const [, slash, tag, attrs, body] = match;
@@ -1770,13 +1779,19 @@ test('T2430 审查回归：入口门控、60/90 天标签防叠字、m34 180/365
         }
         if (slash || body == null) continue;
         const txt = body.replace(/<[^>]+>/gu, '').trim();
-        if (!/^\d{2}\.\d{2}(?:–\d{2}\.\d{2})?\*?$/u.test(txt)) continue;
+        // 单个 <text> 内禁止出现连续重复相同日期（如 11.25 11.25）
+        const dupInOne = /\b(\d{2}\.\d{2})\s+\1\b/u.exec(txt);
+        assert.equal(dupInOne, null, `${count} 天 ${mEntry.id} 单个文本内出现重复日期：「${txt}」`);
         const cur = stack[stack.length - 1];
         const x = Number((/x="([^"]+)"/u.exec(attrs) || [])[1]) + cur.tx;
         const y = Number((/y="([^"]+)"/u.exec(attrs) || [])[1]) + cur.ty;
         const fs = Number((/font-size="([^"]+)"/u.exec(attrs) || [])[1] || 12);
         const anchor = (/text-anchor="([^"]+)"/u.exec(attrs) || [])[1] || 'start';
         if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        if (/^\d{2}\.\d{2}\*?$/u.test(txt)) {
+          rowTexts.push({ txt: txt.replace(/\*$/u, ''), y, x });
+        }
+        if (!/^\d{2}\.\d{2}(?:–\d{2}\.\d{2})?\*?$/u.test(txt)) continue;
         const w = estWidth(txt, fs);
         const left = anchor === 'middle' ? x - w / 2 : anchor === 'end' ? x - w : x;
         items.push({ txt, y, left, right: left + w });
@@ -1790,6 +1805,14 @@ test('T2430 审查回归：入口门控、60/90 天标签防叠字、m34 180/365
             prev.right <= cur.left + 1,
             `${count} 天 ${mEntry.id} 同行日期标签重叠：「${prev.txt}」右缘 ${prev.right.toFixed(1)} > 「${cur.txt}」左缘 ${cur.left.toFixed(1)}`,
           );
+        }
+      }
+      rowTexts.sort((a, b) => a.y - b.y || a.x - b.x);
+      for (let i = 1; i < rowTexts.length; i += 1) {
+        const prev = rowTexts[i - 1];
+        const cur = rowTexts[i];
+        if (Math.abs(prev.y - cur.y) < 4) {
+          assert.notEqual(prev.txt, cur.txt, `${count} 天 ${mEntry.id} 同行出现两个相同日期：${prev.txt}`);
         }
       }
     }
@@ -1814,7 +1837,25 @@ test('T2430 审查回归：入口门控、60/90 天标签防叠字、m34 180/365
       assert.ok(cy - r >= 200 && cy + r <= 636, `m34 ${spanDays} 天圆点纵向越界压表头或图例: cy=${cy}, r=${r}`);
     }
     assert.ok(circleCount >= 20, `m34 ${spanDays} 天周聚合圆点数异常偏少: ${circleCount}`);
+    if (spanDays === 365) {
+      assert.ok(m34Svg.includes('单月') && m34Svg.includes('双月') && m34Svg.includes('2025.12–2026.12'), 'm34 跨年 365 天应展示单月/双月两色图例与起止年月');
+    }
   }
+
+  // 3b. 近 30 天同比与纪录全部改用前 30 天 / 那 30 天，绝不写死前 7 天/上周/那 7 天
+  const v30Wow = makeRichLongView('rolling_30d', 30, '2026-11-15');
+  v30Wow.metrics.records = [];
+  v30Wow.metrics.wow = { hours: { this: 2200, last: 1008.6, change: 1.181 }, created: { this: 9000, last: 5000, change: 0.8 }, inputs: { this: 400, last: 380, change: 0.05 } };
+  const v30Rec = makeRichLongView('rolling_30d', 30, '2026-11-15');
+  v30Rec.metrics.records = [{ key: 'hours', value: 2200, previous: 1031.1, previous_date: '2026-11-15' }];
+  for (const [tag, v30Case] of [['30d-wow', v30Wow], ['30d-rec', v30Rec]]) {
+    for (const mEntry of catalog.motifs) {
+      const svg = renderV2Motif({ ...v30Case, draw: { ...v30Case.draw, motif: mEntry.id, variant: 0 } });
+      assert.doesNotMatch(svg, /前\s*7\s*天|上周|上一周|那\s*7\s*天|最好\s*7\s*天/u, `${tag} ${mEntry.id} 在近 30 天仍写死 7 天/上周`);
+    }
+  }
+  assert.ok(renderV2Motif({ ...v30Wow, draw: { ...v30Wow.draw, motif: 'm05', variant: 0 } }).includes('前 30 天'), 'm05 近 30 天同比应写前 30 天');
+  assert.ok(renderV2Motif({ ...v30Rec, draw: { ...v30Rec.draw, motif: 'm20', variant: 0 } }).includes('那 30 天'), 'm20 近 30 天纪录应写那 30 天');
 
   // 4. 全量 96 条文案家族识别零漏判、7 条非工时零误判 + 服务端形状 {id, title, sub} 与 poster=null 去重
   const sampleRich = makeRichLongView('weekly_7d', 7, '2026-12-08');
@@ -1834,13 +1875,32 @@ test('T2430 审查回归：入口门控、60/90 天标签防叠字、m34 180/365
     if (nonHoursWatch.has(entry.id)) {
       assert.equal(regFams.has('hours'), false, `${entry.id} 被误判为 hours：${title} / ${sub}`);
     }
-    // 服务端形状只含 {id, title, sub} 时，按 id 查表 + 正则都能拿到完整声明家族
+    // 未注册 copy_bank 时（飞书出图路径）单靠正则也能识别服务端形状声明家族且不误判 p31
     const srvShape = { id: entry.id, title, sub };
-    const srvReg = coveyReport.kit.posterFamilies(srvShape);
+    const bareReg = coveyReport.kit.posterFamilies(srvShape);
+    if (entry.family) {
+      assert.ok(bareReg.has(entry.family), `未注册表时服务端形状 ${entry.id} 未识别家族 ${entry.family}`);
+    }
+    if (nonHoursWatch.has(entry.id)) {
+      assert.equal(bareReg.has('hours'), false, `服务端形状 ${entry.id} 被误判为 hours`);
+    }
     const srvTs = posterTemplateFamilies(srvShape, bank);
     if (entry.family) {
-      assert.ok(srvReg.has(entry.family) && srvTs.has(entry.family), `服务端形状 ${entry.id} 未识别家族 ${entry.family}`);
+      assert.ok(srvTs.has(entry.family), `前端服务端形状 ${entry.id} 未识别家族 ${entry.family}`);
     }
+  }
+  // 注册文案库后同样通过，并在用例末尾重置空表避免污染后续用例
+  registerV2CopyBank(bank);
+  try {
+    const p31Entry = bank.poster_templates.find((e) => e.id === 'p31');
+    const p31Reg = coveyReport.kit.posterFamilies({
+      id: 'p31',
+      title: fillCopyV2(p31Entry.title, fullWords),
+      sub: fillCopyV2(p31Entry.sub, fullWords),
+    });
+    assert.ok(p31Reg.has('night') && !p31Reg.has('hours'), 'p31 注册文案库后应仅归 night 不误判 hours');
+  } finally {
+    registerV2CopyBank({ poster_templates: [] });
   }
   // 服务端形状碰撞：p05(night) 在 m19/m36、p13(parallel) 在 m15 上均被入口自动替换
   const srvCollision = {

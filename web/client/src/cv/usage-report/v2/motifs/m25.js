@@ -53,7 +53,9 @@
       }
     }
 
-    const flagTitle = entry => isDaily
+    const bKind = items[0] && items[0].kind;
+    const isSeg = !isDaily && (bKind === 'weekly' || bKind === 'segment');
+    const flagTitle = entry => isDaily || isSeg
       ? `${entry.it.spanLabel} · ${k.one(entry.it.value)} 小时`
       : `${entry.it.label} ${entry.it.date} · ${k.one(entry.it.value)} 小时`;
 
@@ -71,8 +73,9 @@
     } else if (nearRecs) {
       legendRows.push({k: '逼近纪录', v: `${REC_NAME[nearRecs[0].key] || '主力项'}逼近历史最高`, hi: true});
     } else if (wow) {
+      const prevLbl = k.prevPeriodLabel(view);
       const delta = k.wowDelta(wow.hours.change);
-      legendRows.push({k: '较上周同期', v: `${delta}（上周 ${k.one(wow.hours.last)} 小时）`, hi: true});
+      legendRows.push({k: `较${prevLbl}`, v: `${delta}（${prevLbl} ${k.one(wow.hours.last)} 小时）`, hi: true});
     } else {
       legendRows.push({k: '折合工作日', v: `${k.one(m.workdays)} 天（8 小时/天）`, hi: false});
     }
@@ -123,7 +126,7 @@
       rings.join(''),
       k.text(
         usedComplete
-          ? (isDaily ? '等高线底图 · 完整 3 小时主峰对比' : '等高线底图 · 完整单日主峰对比')
+          ? (isDaily ? '等高线底图 · 完整 3 小时主峰对比' : (bKind === 'weekly' ? '等高线底图 · 按周主峰对比' : (bKind === 'segment' ? '等高线底图 · 分段主峰对比' : '等高线底图 · 完整单日主峰对比')))
           : '等高线底图 · 截至目前最忙时段',
         14, 24, {size: 13, weight: 700, fill: c.band, width: 320},
       ),

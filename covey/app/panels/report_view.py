@@ -78,10 +78,10 @@ def draws_of(data) -> list:
             and all(entry.get(key) is None or isinstance(entry.get(key), str) for key in ("poster", "caption", "story"))]
 
 
-def settle(draws, owner_seed, period, date_key, facts, words, now, reroll="", leads=()) -> tuple:
+def settle(draws, owner_seed, period, date_key, facts, words, now, reroll="", leads=(), figures=None) -> tuple:
     """这一期这一天用哪一条抽签：(条目, 改过的 draws；没改是 None)。``draws`` 从旧到新。``leads`` 是能当主角的看点
     （core/report_stories.py ``leads``，从强到弱）：第 ``nonce`` 次抽轮到第 ``nonce`` 个，所以头一次是最强的、换一张往下
-    轮一个；沿用时原来的主角还在 ``leads`` 里就不变。"""
+    轮一个；沿用时原来的主角还在 ``leads`` 里就不变。``figures`` 给母题门控筛选用；已记的母题不再合格时当场换一套。"""
     mine = [entry for entry in draws if (entry["period"], entry["date_key"]) == (period, date_key)]
     kept = mine[-1] if mine else None
     nonce = 0 if kept is None else kept["nonce"] + (1 if reroll else 0)
@@ -97,8 +97,9 @@ def settle(draws, owner_seed, period, date_key, facts, words, now, reroll="", le
     # 隔开的是眼前这张的系列：看过周报再回日报换一张时，draws 的最后一条是周报的，不能拿它当“上一张”。
     anchor = kept if kept is not None else (before[-1] if before else None)
     last = report_motifs.by_id(anchor["motif"]) if anchor else None
-    motif, variant = report_motifs.draw(period, numbers, recent, last.series if last else "")
-    if kept is not None and reroll != "card" and (same := report_motifs.by_id(kept["motif"])) is not None:
+    motif, variant = report_motifs.draw(period, numbers, recent, last.series if last else "", figures=figures)
+    if (kept is not None and reroll != "card" and (same := report_motifs.by_id(kept["motif"])) is not None
+            and report_motifs.eligible(same, period, figures)):
         motif, variant = same, min(kept["variant"], same.variants - 1)
     window = now - report_copy.repeat_days() * 86400
     lately = [entry for entry in draws if entry is not kept and entry["at"] >= window]
@@ -170,7 +171,7 @@ def build(state_dir, period, now, found, live=False, hide_name=False, reroll="")
     with picks_lock:
         data = read_for_write(path)
         entry, draws = settle(draws_of(data), owner["seed"], period, date_key, facts, words, now, reroll,
-                              report_stories.leads(stories))
+                              report_stories.leads(stories), figures=figures)
         if draws is not None and figures["metrics"]["hours"] > 0:
             path.parent.mkdir(parents=True, exist_ok=True)
             write_json(path, {**data, "draws": draws})

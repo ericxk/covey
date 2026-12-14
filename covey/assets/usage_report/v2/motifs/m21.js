@@ -39,13 +39,13 @@
       if (isDaily) {
         specNote = `超 ${k.shortDate(r0.previous_date)} 的 ${rPrev} ${rUnit}`.trim();
       } else {
-        const w = k.weekSpan(r0.previous_date);
-        specNote = w ? `超 ${w} 那 7 天` : '超过此前最好 7 天';
+        specNote = `超 ${k.recordWhenText(view, r0.previous_date)}`;
       }
     } else if (wow) {
+      const prevLbl = k.prevPeriodLabel(view);
       const delta = k.wowDelta(wow.hours.change);
-      specBadge = delta === '持平' ? '较上周持平' : `较上周 ${delta}`;
-      specNote = `上周同段 ${k.one(wow.hours.last)} 小时`;
+      specBadge = delta === '持平' ? `较${prevLbl}持平` : `较${prevLbl} ${delta}`;
+      specNote = `${prevLbl} ${k.one(wow.hours.last)} 小时`;
     } else if (nearRecs) {
       const nr = nearRecs[0];
       const nUnit = REC_UNIT[nr.key] || '';

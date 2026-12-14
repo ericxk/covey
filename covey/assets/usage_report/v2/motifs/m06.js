@@ -40,7 +40,7 @@
 
     // v2.2 夜间作息字段（最晚收工 / 睡后交付 / 活跃话题，缺失回退 v2.1）
     const lastWord = k.has(view, 'last_word_at') && typeof m.last_word_at === 'string' && m.last_word_at.trim() ? m.last_word_at.trim() : '';
-    const sleep = k.has(view, 'sleep') && m.sleep && Number(m.sleep.ai_hours || 0) > 0 ? m.sleep : null;
+    const sleep = k.has(view, 'sleep') && m.sleep && Number(m.sleep.ai_hours || 0) > 0 && m.sleep.from && m.sleep.to ? m.sleep : null;
     const topicsActive = k.has(view, 'topics_active') && Number(m.topics_active || 0) > 0 ? Math.round(Number(m.topics_active)) : 0;
 
     const out = [

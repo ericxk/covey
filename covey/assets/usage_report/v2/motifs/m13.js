@@ -97,11 +97,12 @@
       `<line x1="${lx}" y1="${cy + 236}" x2="${rx}" y2="${cy + 236}" stroke="${c.red}" stroke-width="1.6"/>`,
     );
 
-    // 借阅明细表：日报合并时间列并画满 8 行（00–24 点），周报画全 7 行；仅峰值与未完结/未到行盖章，其余留白
+    // 借阅明细表：日报合并时间列并画满 8 行（00–24 点），周报画全 7 行，长周期按周/分段合并时间段列
     const thY = cy + 260;
+    const isSegTable = !isDaily && items.some(it => it.kind === 'weekly' || it.kind === 'segment');
     out.push(
-      k.text(isDaily ? '时段区间' : '日期', lx, thY, {size: 13, weight: 800, fill: c.muted}),
-      isDaily ? '' : k.text('星期', lx + 68, thY, {size: 13, weight: 800, fill: c.muted}),
+      k.text(isDaily ? '时段区间' : (isSegTable ? '时间段' : '日期'), lx, thY, {size: 13, weight: 800, fill: c.muted}),
+      isDaily || isSegTable ? '' : k.text('星期', lx + 68, thY, {size: 13, weight: 800, fill: c.muted}),
       k.text('AI 干活', lx + 124, thY, {size: 13, weight: 800, fill: c.muted}),
       k.text('工时对比条', lx + 230, thY, {size: 13, weight: 800, fill: c.muted}),
       k.text('印记', rx, thY, {size: 13, weight: 800, fill: c.muted, anchor: 'end'}),
@@ -124,9 +125,11 @@
           : '';
 
       // 仅在峰值、未完结、未到行盖章（删除逐行“已登记”）
+      const bKind = it.kind;
+      const isSeg = !isDaily && (bKind === 'weekly' || bKind === 'segment');
       let stampCell = '';
       if (hi) {
-        const lbl = isDaily ? '最忙时段' : '最忙日';
+        const lbl = isDaily ? '最忙时段' : (bKind === 'weekly' ? '最忙一周' : (bKind === 'segment' ? '最忙一段' : '最忙日'));
         stampCell = `<g transform="translate(${rx - 38},${ry - 4}) rotate(-2)">`
           + `<rect x="-38" y="-11" width="76" height="21" rx="2" fill="none" stroke="${c.red}" stroke-width="1.5"/>`
           + k.text(lbl, 0, 4, {size: 12, weight: 800, fill: c.red, anchor: 'middle', width: 70})
@@ -141,8 +144,8 @@
       }
 
       out.push(
-        isDaily
-          ? k.text(it.spanLabel, lx, ry, {size: 14, weight: hi ? 800 : 600, fill: hi ? c.red : c.ink, mono: true, width: 116})
+        isDaily || isSeg
+          ? k.text(`${it.spanLabel}${it.isPartial ? '*' : ''}`, lx, ry, {size: 14, weight: hi ? 800 : 600, fill: hi ? c.red : c.ink, mono: true, width: 116})
           : k.text(it.date, lx, ry, {size: 14, fill: c.ink, mono: true, width: 62})
             + k.text(it.isPartial ? `${it.label}*` : it.label, lx + 68, ry, {size: 14, weight: hi ? 800 : 600, fill: hi ? c.red : c.ink, width: 50}),
         k.text(it.isFuture ? '—' : `${k.one(it.value)} 小时`, lx + 124, ry, {size: 14.5, weight: hi ? 800 : 700, fill: it.isFuture ? c.muted : col, num: true, width: 98}),
@@ -165,7 +168,7 @@
       k.text(
         hasRoundDiff
           ? '各行取整之和略有尾差'
-          : (isDaily ? '8 段覆盖 0–24 点' : `近 ${m.days} 天逐日相加`),
+          : (isDaily ? '8 段覆盖 0–24 点' : (items[0] && items[0].kind === 'weekly' ? `近 ${m.days} 天按周相加` : (items[0] && items[0].kind === 'segment' ? `近 ${m.days} 天分段相加` : `近 ${m.days} 天逐日相加`))),
         rx, sumY, {size: 12.5, weight: 700, fill: c.muted, anchor: 'end', width: 200},
       ),
     );

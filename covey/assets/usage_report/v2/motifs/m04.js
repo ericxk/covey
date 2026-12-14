@@ -99,9 +99,11 @@
     const hypeTop = recLine
       ? (recs.length > 1 ? `破纪录限定 · 共 ${recs.length} 项` : '破纪录限定')
       : '主打曲目';
+    const bKind = items[0] && items[0].kind;
+    const isSeg = !isDaily && (bKind === 'weekly' || bKind === 'segment');
     const hypeMain = recLine
       || (pkItem.value > 0
-        ? `${isDaily ? pkItem.spanLabel : pkItem.label} · ${k.one(pkItem.value)} h`
+        ? `${isDaily || isSeg ? pkItem.spanLabel : pkItem.label} · ${k.one(pkItem.value)} h`
         : `共 ${k.one(m.hours)} 小时`);
     out.push(
       `<g transform="translate(${fx + 96},${sy + 242}) rotate(-3)">`,
@@ -124,7 +126,10 @@
       `<rect x="${lx}" y="${ly}" width="${lw}" height="${lh}" fill="${c.paper}" stroke="${c.rule}" stroke-width="1.2"/>`,
       `<rect x="${lx}" y="${ly}" width="${lw}" height="${lh}" fill="url(#m04-grain)"/>`,
       k.text('曲目表  ·  TRACKLIST', innerL, ly + 34, {size: 16.5, weight: 800, fill: c.ink, track: 1}),
-      k.text(isDaily ? '0–24 点全覆盖 8 段' : `近 ${m.days} 天逐日工时`, innerR, ly + 34, {size: 14, weight: 700, fill: c.muted, anchor: 'end'}),
+      k.text(
+        isDaily ? '0–24 点全覆盖 8 段' : (bKind === 'weekly' ? '按周累计工时' : (bKind === 'segment' ? '分段累计工时' : `近 ${m.days} 天逐日工时`)),
+        innerR, ly + 34, {size: 14, weight: 700, fill: c.muted, anchor: 'end'},
+      ),
       `<line x1="${innerL}" y1="${ly + 48}" x2="${innerR}" y2="${ly + 48}" stroke="${c.ink}" stroke-width="2"/>`,
     );
 
@@ -135,8 +140,8 @@
       const ry = startY + idx * rowH;
       const hi = idx === pk && it.value > 0;
       const trackNo = k.pad2(idx + 1);
-      const trackTitle = isDaily
-        ? it.spanLabel
+      const trackTitle = isDaily || isSeg
+        ? `${it.spanLabel}${it.isPartial ? '*' : ''}`
         : `${it.isPartial ? `${it.label}*` : it.label}  ${it.date}`;
       if (hi) {
         out.push(`<rect x="${innerL - 8}" y="${ry - 21}" width="${innerR - innerL + 16}" height="${rowH - 4}" rx="3" fill="${c.accent}" fill-opacity="0.1"/>`);
@@ -146,7 +151,7 @@
       }
       out.push(
         k.text(trackNo, innerL, ry, {size: 13.5, weight: 800, fill: hi ? c.accent : c.muted, mono: true}),
-        k.text(trackTitle, innerL + 30, ry, {size: 15, weight: hi ? 800 : 600, fill: hi ? c.accent : c.ink, width: 132, mono: isDaily}),
+        k.text(trackTitle, innerL + 30, ry, {size: 15, weight: hi ? 800 : 600, fill: hi ? c.accent : c.ink, width: 132, mono: isDaily || isSeg}),
       );
       // 比例音轨条（真实零基线比例，未完结斜纹、未到虚线）
       if (it.isFuture) {
@@ -176,11 +181,12 @@
     if (topicsActive > 0) {
       linerNote = `收录 ${k.comma(topicsActive)} 个活跃话题 · ${roundNote}`;
     } else if (wowH) {
+      const prevLbl = k.prevPeriodLabel(view);
       const ch = Number(wowH.change);
       const pctStr = k.pct(Math.abs(ch));
       linerNote = pctStr === '0%'
-        ? `与前 7 天持平 · ${roundNote}`
-        : `较前 7 天${ch > 0 ? '多' : '少'}跑 ${pctStr} · ${roundNote}`;
+        ? `与${prevLbl}持平 · ${roundNote}`
+        : `较${prevLbl}${ch > 0 ? '多' : '少'}跑 ${pctStr} · ${roundNote}`;
     } else if (deleg) {
       linerNote = `负责人派活占工时 ${k.pct(deleg.lead_share)} · ${roundNote}`;
     } else {

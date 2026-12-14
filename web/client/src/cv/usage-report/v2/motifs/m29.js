@@ -36,27 +36,31 @@
       const rVal = r0.key === 'hours' ? k.one(r0.value) : k.comma(r0.value);
       const rPrev = r0.key === 'hours' ? k.one(r0.previous) : k.comma(r0.previous);
       if (r0.key === 'created') row3CoversCreated = true;
+      const spanDays = k.periodSpanDays(view);
+      const prevSpan = k.windowSpan(r0.previous_date, spanDays);
       const recWhen = isDaily
         ? `原 ${k.shortDate(r0.previous_date)}（${rPrev}）`
-        : (k.weekSpan(r0.previous_date) ? `原 ${k.weekSpan(r0.previous_date)}（${rPrev}）` : `此前最好 7 天（${rPrev}）`);
+        : (prevSpan ? `原 ${prevSpan}（${rPrev}）` : `此前最好 ${spanDays} 天（${rPrev}）`);
       row3 = {
         tag: '刷新纪录',
         when: recWhen,
         val: recs.length > 1 ? `${rName}等 ${recs.length} 项` : `${rName} ${rVal} ${rUnit}`.trim(),
       };
     } else if (wow) {
+      const prevLbl = k.prevPeriodLabel(view);
       row3 = {
-        tag: '与上周对比',
-        when: `上周 ${k.one(wow.hours.last)} 小时`,
+        tag: `与${prevLbl}对比`,
+        when: `${prevLbl} ${k.one(wow.hours.last)} 小时`,
         val: `工时 ${k.wowDelta(wow.hours.change)}`,
       };
     } else if (nearRecs) {
       const nr = nearRecs[0];
       const nVal = nr.key === 'hours' ? k.one(nr.value) : k.comma(nr.value);
       const nRec = nr.key === 'hours' ? k.one(nr.record) : k.comma(nr.record);
+      const spanDays = k.periodSpanDays(view);
       const nrWhen = isDaily
         ? `纪录 ${k.shortDate(nr.record_date)}（${nRec}）`
-        : `纪录 ${k.weekSpan(nr.record_date) || '7 天'}（${nRec}）`;
+        : `纪录 ${k.windowSpan(nr.record_date, spanDays) || `${spanDays} 天`}（${nRec}）`;
       row3 = {
         tag: '逼近纪录',
         when: nrWhen,
@@ -135,6 +139,8 @@
     peakRows.push(row3);
 
     // 离散终端柱图数据（不补全未来时段，周日未完结标空心与截至时刻）
+    const longBuckets = !isDaily && (view.series.days || []).length > 7 ? k.buckets(view, 7) : null;
+    const longKind = longBuckets && longBuckets[0] ? longBuckets[0].kind : '';
     const bars = isDaily
       ? hourly.map((v, hr) => ({
           lbl: k.pad2(hr),
@@ -142,8 +148,8 @@
           isFuture: Boolean(view.partial && hr >= Math.ceil(cut) && cut < 24),
           isPartial: false,
         }))
-      : ((view.series.days || []).length > 7
-        ? k.buckets(view, 7).map(b => ({
+      : (longBuckets
+        ? longBuckets.map(b => ({
             lbl: b.label,
             val: Number(b.value || 0),
             isFuture: false,
@@ -233,7 +239,10 @@
     const chartY = sy + 306, baseY = sy + 468, chartH = 112;
     const plotL = lx + 42, plotR = rx, plotW = plotR - plotL;
     out.push(
-      k.text(isDaily ? '逐小时离散分布（小时）' : ((view.series.days || []).length > 7 ? '分段累计工时（小时）' : `近 ${m.days} 天逐日分布（小时）`), lx, chartY + 14, {size: 13, weight: 700, fill: c.scrDim, width: 255}),
+      k.text(
+        isDaily ? '逐小时离散分布（小时）' : (longKind === 'weekly' ? '按周累计工时（小时）' : (longKind === 'segment' ? '分段累计工时（小时）' : `近 ${m.days} 天逐日分布（小时）`)),
+        lx, chartY + 14, {size: 13, weight: 700, fill: c.scrDim, width: 255},
+      ),
       k.text(`上限 ${k.one(yCap)} 小时`, rx, chartY + 14, {size: 12.5, weight: 700, fill: c.scrDim, anchor: 'end', mono: true}),
       `<line x1="${plotL}" y1="${baseY}" x2="${plotR}" y2="${baseY}" stroke="${c.band_ink}" stroke-opacity="0.55" stroke-width="1.2"/>`,
       `<line x1="${plotL}" y1="${baseY - chartH / 2}" x2="${plotR}" y2="${baseY - chartH / 2}" stroke="${c.scrRule}" stroke-dasharray="3 3"/>`,

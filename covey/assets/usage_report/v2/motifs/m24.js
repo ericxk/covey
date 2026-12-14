@@ -144,7 +144,7 @@
         {cx: 172, cy: 608, rot: 4, shape: 'oct'},
       ];
       const colors = [c.stamp2, c.stamp3, c.stamp4, c.stamp2, c.stamp3, c.stamp4, c.stamp2];
-      const peakLabel = k.isMondayWeek(view) ? '本周最忙日' : '全期最忙日';
+      const peakLabel = k.isMondayWeek(view) ? '本周最忙日' : '本期最忙日';
       shownDays.forEach((d, idx) => {
         const isPeak = d === pkDay;
         const isLastPartial = Boolean(view.partial && d.date === view.until);

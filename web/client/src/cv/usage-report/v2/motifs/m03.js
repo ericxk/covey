@@ -177,5 +177,5 @@
     return out.join('');
   }
 
-  root.CoveyReport.register('m03', render, {palettes: PALETTES, heroFamilies: ['continuous'], requires: ['nonstop'], series: 'objects'});
+  root.CoveyReport.register('m03', render, {palettes: PALETTES, heroFamilies: ['continuous'], requires: ['nonstop'], series: 'print'});
 })(typeof window !== 'undefined' ? window : globalThis);

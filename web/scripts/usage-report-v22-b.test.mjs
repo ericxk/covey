@@ -320,7 +320,7 @@ test('后 10 款关键实物结构与 v2.2 接入检查（m20/m21/m22/m27/m28/m2
 
   // m27 示波器屏外刻单格小时档位与周对比
   const m27Wk = renderV2Motif({ ...wkV22, draw: { ...wkV22.draw, motif: 'm27', variant: 0 } });
-  assert.ok(m27Wk.includes('纵轴 1 格') && m27Wk.includes('较上周同期工时') && m27Wk.includes('+28.7%'), 'm27 缺少单格档位或 wow 接入');
+  assert.ok(m27Wk.includes('纵轴 1 格') && m27Wk.includes('较前 7 天工时') && m27Wk.includes('+28.7%'), 'm27 缺少单格档位或 wow 接入');
 
   // m28 掌机全进屏且带每格小时刻度、方向键与 SELECT/START
   const m28Wk = renderV2Motif({ ...wkV22, draw: { ...wkV22.draw, motif: 'm28', variant: 0 } });
@@ -660,7 +660,7 @@ test('独立审查 8 条必改项与高价值细节回归锁定', () => {
     metrics: { wow: { hours: { this: 836.3, last: 836, change: -0.0001 } } },
   });
   const m22Flat = renderV2Motif({ ...flatWow, draw: { ...flatWow.draw, motif: 'm22', variant: 0 } });
-  assert.ok(m22Flat.includes('上周同段 836 小时') && !m22Flat.includes('同段均为'), 'm22 持平时仍误印“同段均为”');
+  assert.ok(m22Flat.includes('前 7 天 836 小时') && !m22Flat.includes('同段均为'), 'm22 持平时仍误印“同段均为”');
   for (const id of ['m25', 'm27', 'm28', 'm29', 'm30', 'm31', 'm32']) {
     const svg = renderV2Motif({ ...flatWow, draw: { ...flatWow.draw, motif: id, variant: 0 } });
     assert.ok(!svg.includes('+0%') && !svg.includes('-0%'), `${id} 周对比持平时误印 +0% 或 -0%`);

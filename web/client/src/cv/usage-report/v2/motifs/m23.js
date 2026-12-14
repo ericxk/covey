@@ -153,7 +153,9 @@
         const ry = thY + 42 + idx * rowH;
         const hi = idx === pk && it.value > 0;
         const col = hi ? c.accent : c.ink;
-        const leftCol = isDaily ? it.spanLabel : `${it.date} ${it.isPartial ? `${it.label}*` : it.label}`;
+        const leftCol = isDaily || (it.kind === 'weekly' || it.kind === 'segment')
+          ? `${it.spanLabel}${it.isPartial ? '*' : ''}`
+          : `${it.date} ${it.isPartial ? `${it.label}*` : it.label}`;
         const midCol = it.isFuture ? '未到' : `${k.one(it.value)} h`;
         const col3 = isDaily
           ? (it.isFuture ? '—' : k.pct(m.hours > 0 ? it.value / m.hours : 0))
@@ -197,5 +199,5 @@
     return out.join('');
   }
 
-  root.CoveyReport.register('m23', render, {palettes: PALETTES, heroFamilies: ['scale', 'model'], requires: ['tokens'], series: 'data'});
+  root.CoveyReport.register('m23', render, {palettes: PALETTES, heroFamilies: ['scale', 'model'], requires: ['tokens'], series: 'art'});
 })(typeof window !== 'undefined' ? window : globalThis);

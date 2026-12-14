@@ -244,9 +244,23 @@ class MotifTest(unittest.TestCase):
                 for p, other in (("daily", "weekly_7d"), ("weekly_7d", "daily"))}
         self.assertIn("m06", lean["daily"])  # The 24-hour clock ring is a day's picture.
         self.assertIn("m31", lean["weekly_7d"])  # The 7 × 24 dot card is a week's.
-        # 长周期权重按 5 周期独立读取（m33/m34 在 90 天显著高于日报）
+        # 长周期权重按 5 周期独立读取（m33/m34 在 90 天显著高于日报），且缺期权重键读入即报错不静默回退
         self.assertGreater(report_motifs.by_id("m33").weight("rolling_90d"), report_motifs.by_id("m33").weight("daily") * 10)
         self.assertGreater(report_motifs.by_id("m34").weight("rolling_90d"), report_motifs.by_id("m34").weight("daily") * 10)
+        self.assertEqual(report_motifs.by_id("m36").requires, ("sleep",))
+        self.assertEqual(report_motifs.by_id("m34").requires, ("multi_day",))
+        bad_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(bad_dir.cleanup)
+        raw_cat = json.loads((V2 / "motifs.json").read_text(encoding="utf-8"))
+        del raw_cat["motifs"][0]["weights"]["rolling_90d"]
+        (Path(bad_dir.name) / "motifs.json").write_text(json.dumps(raw_cat, ensure_ascii=False), encoding="utf-8")
+        report_motifs.catalog.cache_clear()
+        try:
+            with mock.patch.object(report_motifs, "ASSETS", Path(bad_dir.name)):
+                with self.assertRaises(KeyError):
+                    report_motifs.catalog()
+        finally:
+            report_motifs.catalog.cache_clear()
 
     def test_the_seed_is_four_dimensional_and_fixed(self):
         self.assertEqual(report_motifs.fnv1a32(""), 0x811C9DC5)
@@ -575,6 +589,35 @@ class TrueWordsTest(Base):
             self.assertIn(f"母题 {report_motifs.by_id('m01').name}", answer["text"])
             self.assertNotIn(report_motifs.by_id("m18").name, answer["text"])
             self.assertEqual([report_motifs.painted(motif).id for motif in ("m18", "m01")], ["m01", "m01"])
+        # 缺指标门控：单日缺 sleep/book/leverage/nonstop/hands/tokens 时，Python 抽签直接筛掉不合格母题，
+        # 即便 picks.json 旧记录里记了 m36 也会当场换合格母题，确保管家报的、picks.json 记的、图上实际画的完全同一套
+        sparse = self.view("daily")
+        sparse_gated = {
+            **sparse,
+            "hidden": sorted(set(sparse["hidden"]) | {"nonstop", "sleep", "book", "leverage", "hands", "tokens"}),
+        }
+        gated_ids = {"m02", "m03", "m16", "m23", "m33", "m34", "m35", "m36"}
+        for mid in gated_ids:
+            self.assertFalse(report_motifs.eligible(report_motifs.by_id(mid), "daily", sparse_gated), mid)
+        for seed_i in range(200):
+            drawn, _ = report_motifs.draw("daily", report_motifs.stream(seed_i), figures=sparse_gated)
+            self.assertNotIn(drawn.id, gated_ids)
+        picks_path = report_view.folder(self.state) / report_view.PICKS
+        write_json(picks_path, {"draws": [{
+            "period": "daily", "date_key": sparse["date_key"], "nonce": 0,
+            "motif": "m36", "variant": 0, "poster": None, "caption": None, "story": None, "at": round(NOW),
+        }]})
+        rebuilt = self.view("daily")
+        self.assertNotEqual(rebuilt["draw"]["motif"], "m36")
+        self.assertTrue(report_motifs.eligible(report_motifs.by_id(rebuilt["draw"]["motif"]), "daily", rebuilt))
+        if NODE:
+            resolved = node("const v = " + json.dumps(rebuilt, ensure_ascii=False) + "; console.log(JSON.stringify(CoveyReport.resolve(v)));")
+            self.assertEqual(resolved, rebuilt["draw"]["motif"])
+        with mock.patch.object(usage_report, "make", return_value=(self.state / "y.png", rebuilt)):
+            butler_ans = usage_report.send_tool(env, types.SimpleNamespace(id="r2", args={"period": "daily"}))
+            self.assertTrue(butler_ans["ok"], butler_ans)
+            self.assertIn(f"母题 {rebuilt['draw']['name']}", butler_ans["text"])
+            self.assertNotIn(report_motifs.by_id("m36").name, butler_ans["text"])
 
     def test_each_lines_conditions_fit_its_words(self):
         def usable_ids(figures, period="daily", story=""):
