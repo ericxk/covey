@@ -743,6 +743,29 @@ class AnthropicStreamEndTests(unittest.TestCase):
                     self.assertRegex(logs[0], rf"^anthropic_bridge non_stream_failed model=m1 effort=high "
                                               rf"status={status_code} ms=\d+ error=")
 
+    def test_a_response_incomplete_event_is_read_as_incomplete_whatever_its_response_says(self):
+        """Before, a response.incomplete whose response left out its status ended as end_turn, and one whose
+        incomplete_details was not an object broke the stream off with neither an error nor message_stop."""
+        cases = [
+            ({"output": [], "incomplete_details": {"reason": "content_filter"}},
+             ("invalid_request_error", "Upstream response incomplete (content_filter)"), 400),
+            ({"status": "incomplete", "output": [], "incomplete_details": "content_filter"},
+             ("api_error", "Upstream response incomplete (no reason given)"), 500),
+        ]
+        for response, end, status_code in cases:
+            with self.subTest(response=response):
+                def upstream(handler, body, response=response):
+                    _sse_open(handler)
+                    _sse_write(handler, {"type": "response.created"}, self.TEXT, *self.CALL,
+                               {"type": "response.incomplete", "response": response})
+
+                status, got, reset, _ = self.ask(upstream)
+                self.assertEqual((status, reset), (200, None))
+                self.assertEqual(_anthropic_events(got)[-1],
+                                 ("error", {"type": "error", "error": {"type": end[0], "message": end[1]}}))
+                status, got, _, _ = self.ask(upstream, stream=False)
+                self.assertEqual((status, json.loads(got)["error"]), (status_code, {"type": end[0], "message": end[1]}))
+
     def test_a_tool_call_is_let_go_only_once_the_answer_goes_on_or_ends_whole(self):
         """Claude Code runs a tool once its block stops, before it reads the error after it: before, a call was closed
         as soon as the upstream finished it, so an answer that failed after it had the call run, then run again on the
@@ -765,6 +788,10 @@ class AnthropicStreamEndTests(unittest.TestCase):
             "a second call cut": ([*self.CALL, rest, done, *second, failed], [0, 1], "error"),
             "finished, then completed": ([*self.CALL, rest, done, completed], [0, 1], "message_stop"),
             "whole in its done event, then completed": ([done, completed], [0, 1], "message_stop"),
+            # Arguments after the call was whole are no part of it.
+            "a late delta after it finished": ([*self.CALL, rest, done, {
+                "type": "response.function_call_arguments.delta", "item_id": "fc_1", "delta": '{"p": 1}'}, completed],
+                [0, 1], "message_stop"),
         }
         for name, (after, closed, last) in cases.items():
             with self.subTest(name):

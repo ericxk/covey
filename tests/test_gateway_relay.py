@@ -514,12 +514,46 @@ class StreamGuardEndTests(unittest.TestCase):
         enveloped = chunk({"response": {"candidates": [{"content": {"parts": []}, "finishReason": "STOP"}]}})
         big_call = chunk({"candidates": [{"content": {"parts": [{"functionCall": {"name": "write_file", "args": {
             "content": self.BIG}}}]}, "finishReason": "STOP"}]})
+        # A prompt the upstream blocked has no candidates, only its feedback: a whole answer, not a cut one.
+        prompt_blocked = chunk({"promptFeedback": {"blockReason": "PROHIBITED_CONTENT"}})
+        prompt_blocked_enveloped = chunk({"response": {"promptFeedback": {"blockReason": "SAFETY"}}})
+        unfinished = chunk({"candidates": [{"content": {"parts": [{"text": "a"}]}, "finishReason": None}]})
         for data, finished in [(text + finish, True), (text + enveloped, True), (text, False),
                                (text + chunk({"error": {"code": 500, "message": "boom"}}), False),
-                               (text + big_call, True), (text + big_call[:-3000], False)]:
+                               (text + big_call, True), (text + big_call[:-3000], False),
+                               (prompt_blocked, True), (prompt_blocked_enveloped, True), (text + unfinished, False)]:
             for cuts in self.splits(data, b"\r\n\r\n", b'"finishReason"'):
                 with self.subTest(data=data[-40:], cuts=cuts[:3]):
                     self.assertEqual(self.run_guard("gemini", data, cuts)[0], finished)
+
+    def test_a_last_event_the_upstream_closed_on_ends_the_stream_only_when_its_data_came_whole(self):
+        """Before, a last event closed on without its blank line was read for its name alone: one cut inside its data
+        passed for the stream's end, and the client got neither that event nor an error."""
+        text = (b'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,'
+                b'"delta":{"type":"text_delta","text":"Hel"}}\n\n')
+        gemini_text = b'data: {"candidates": [{"content": {"parts": [{"text": "Let me write it."}]}}]}\r\n\r\n'
+        gemini_last = (b'data: {"candidates": [{"content": {"parts": [{"functionCall": {"name": "write_file", "args": '
+                       b'{"path": "a.py"}}}]}, "finishReason": "STOP"}]}')
+        big = ("event: response.completed\ndata: " + json.dumps({"type": "response.completed", "response": {
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": self.BIG}]}]}})).encode()
+        cases = [
+            # (wire, what came before, the last event as the upstream closed on it, whether it ended the stream)
+            ("anthropic", text, b'event: message_delta\ndata: {"type":"message_del', False),
+            ("anthropic", text, b'event: message_stop\ndata: {"type":"message_stop"}', True),
+            ("openai", b"", b'event: response.completed\ndata: {"type":"response.compl', False),
+            ("openai", b"", b"data: [DONE]", True),
+            ("openai", b"", big[:-5000], False),  # Too long to hold, and cut: its name alone does not end it.
+            ("gemini", gemini_text, gemini_last[:-7], False),  # Cut inside its "finishReason": "STOP".
+            ("gemini", gemini_text, gemini_last, True),
+        ]
+        for wire, before, last, finished in cases:
+            with self.subTest(wire=wire, last=last[-25:]):
+                got, out, _ = self.run_guard(wire, before + last, ())
+                self.assertEqual(got, finished)
+                # The client reads a whole last event; a cut one goes nowhere, as an SSE client would drop it.
+                expected = before + last + b"\n\n" if finished else (before + last if len(last) > GUARD_PENDING
+                                                                     else before)
+                self.assertEqual(out, expected)
 
     def test_an_anthropic_stream_ends_on_message_delta_message_stop_or_an_error(self):
         delta = (b'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,'

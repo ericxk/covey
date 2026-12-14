@@ -1391,6 +1391,12 @@ def _anthropic_usage(usage: dict[str, Any] | None) -> dict[str, int]:
 CONTENT_STOPS = ("content_filter", "safety", "prohibited", "blocklist", "recitation", "spii")
 
 
+def _final_response(etype: str, response: dict[str, Any]) -> dict[str, Any]:
+    """The response a ``response.completed`` or ``response.incomplete`` event ends on; the event's type says whether it
+    is incomplete, whatever status the response itself names, or leaves out."""
+    return response if etype == "response.completed" else {**response, "status": "incomplete"}
+
+
 def _anthropic_ending(final_resp: dict[str, Any] | None,
                       saw_tool_use: bool = False) -> tuple[str, dict[str, Any] | None]:
     """How an answer the upstream ended (``final_resp``) ends for the client: ``(stop_reason, None)``, or ``("", the
@@ -1401,7 +1407,8 @@ def _anthropic_ending(final_resp: dict[str, Any] | None,
     (CONTENT_STOPS) an invalid request, which Claude Code does not send again; any other reason an api_error it does.
     A finished answer is tool_use when a tool call was streamed (``saw_tool_use``) or is in its output."""
     if isinstance(final_resp, dict) and final_resp.get("status") == "incomplete":
-        reason = str((final_resp.get("incomplete_details") or {}).get("reason") or "")
+        details = final_resp.get("incomplete_details")
+        reason = str(details.get("reason") or "") if isinstance(details, dict) else ""
         if "token" in reason.lower():
             return "max_tokens", None
         said = f"Upstream response incomplete ({reason or 'no reason given'})"
@@ -1576,7 +1583,7 @@ class AnthropicResponsesBridge:
         next_index = 0
         open_kind: str | None = None
         open_index: int | None = None
-        open_call_item_id: str | None = None
+        open_call_item_id: str | None = None  # The open tool call while its arguments still come; None once whole.
         open_call_has_delta = False
         emitted_fc_ids: set[str] = set()
         emitted_text_any = False
@@ -1653,7 +1660,7 @@ class AnthropicResponsesBridge:
 
             elif etype == "response.function_call_arguments.delta":
                 delta = ev.get("delta")
-                if open_kind == "tool_use" and isinstance(delta, str) and delta:
+                if open_kind == "tool_use" and open_call_item_id is not None and isinstance(delta, str) and delta:
                     open_call_has_delta = True
                     out.emit("content_block_delta", {
                         "type": "content_block_delta",
@@ -1692,13 +1699,11 @@ class AnthropicResponsesBridge:
                                 "index": open_index,
                                 "delta": {"type": "input_json_delta", "partial_json": args_json},
                             })
-                            open_call_has_delta = True
+                        open_call_item_id = None
                     elif call_id not in emitted_fc_ids:
                         emitted_fc_ids.add(call_id)
                         saw_tool_use = True
                         idx = open_block("tool_use", {"type": "tool_use", "id": call_id, "name": str(item.get("name") or ""), "input": {}})
-                        open_call_item_id = item_id
-                        open_call_has_delta = bool(args_json)
                         if args_json:
                             out.emit("content_block_delta", {
                                 "type": "content_block_delta",
@@ -1710,7 +1715,7 @@ class AnthropicResponsesBridge:
 
             elif etype in ("response.completed", "response.incomplete"):
                 if isinstance(ev.get("response"), dict):
-                    final_resp = ev["response"]
+                    final_resp = _final_response(etype, ev["response"])
 
             elif etype in ("response.failed", "error"):
                 stream_error, blocked = _event_error_text(ev), event_blocked(ev)
@@ -1777,7 +1782,7 @@ class AnthropicResponsesBridge:
             elif etype == "response.output_text.delta" and isinstance(ev.get("delta"), str):
                 text_chunks.append(ev["delta"])
             elif etype in ("response.completed", "response.incomplete") and isinstance(ev.get("response"), dict):
-                final_resp = ev["response"]
+                final_resp = _final_response(etype, ev["response"])
             elif etype in ("response.failed", "error"):
                 stream_error, blocked = _event_error_text(ev), event_blocked(ev)
 

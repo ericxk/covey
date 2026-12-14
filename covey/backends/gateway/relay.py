@@ -84,17 +84,18 @@ DROPPED = "upstream stream ended early"  # The in-stream error's words when the 
 GUARD_PENDING = 256 * 1024  # A partial event StreamGuard holds at most; past it the bytes go on as they came.
 EVENT_END = re.compile(rb"\r?\n\r?\n")
 # The events that end a stream on each wire (an OpenAI-style ``data: [DONE]`` too): a stream that closes before one of
-# them was cut off, however cleanly. A Gemini stream ends on a candidate's ``finishReason`` (FINISH); its error chunks
-# do not end it, agy reads on past them and keeps a stream that then closes cleanly as a whole answer.
+# them was cut off, however cleanly. A Gemini stream ends on a candidate's ``finishReason`` or a prompt's
+# ``promptFeedback.blockReason`` (GEMINI_END: the key with a value); its error chunks do not end it, agy reads on past
+# them and keeps a stream that then closes cleanly as a whole answer.
 STREAM_ENDS = {
     "openai": frozenset({"response.completed", "response.incomplete", "response.failed", "error"}),
     "anthropic": frozenset({"message_delta", "message_stop", "error"}),
 }
-FINISH = b'"finishReason"'
+GEMINI_END = re.compile(rb'"(?:finishReason|blockReason)"\s*:\s*"')
 EVENT_NAME = re.compile(rb"^event:[ \t]*([^\r\n]*)", re.M)
 DATA_TYPE = re.compile(rb'"type"\s*:\s*"([^"\\]*)"')
 # Of an event too long to hold (GUARD_PENDING), the bytes that name it: its first HEAD_BYTES, and the last SPILL_TAIL
-# read so far (the end of a key-sorted event, a FINISH or an event boundary split across two reads).
+# read so far (the end of a key-sorted event, a GEMINI_END or an event boundary split across two reads).
 HEAD_BYTES = 4096
 SPILL_TAIL = 256
 
@@ -579,7 +580,7 @@ class StreamGuard:
         if len(self.pending) > GUARD_PENDING:
             head = self.pending[:HEAD_BYTES]
             if self.wire == "gemini":
-                self.spill_ends = FINISH in self.pending
+                self.spill_ends = bool(GEMINI_END.search(self.pending))
             else:
                 named = EVENT_NAME.search(head) or DATA_TYPE.search(head)
                 self.spill_ends = bool(named) and named.group(1).strip().decode("utf-8", "replace") in self.ends_on
@@ -593,7 +594,7 @@ class StreamGuard:
         seen = self.spill + chunk
         match = EVENT_END.search(seen)
         if self.wire == "gemini":
-            self.spill_ends = self.spill_ends or FINISH in (seen[:match.end()] if match else seen)
+            self.spill_ends = self.spill_ends or bool(GEMINI_END.search(seen[:match.end()] if match else seen))
         if match is None:
             self.spill = seen[-SPILL_TAIL:]
             return chunk
@@ -622,20 +623,23 @@ class StreamGuard:
 
     def ends(self, raw: bytes) -> bool:
         """Whether the event ``raw`` ends the stream: named in STREAM_ENDS (by its ``event:`` line or its data's
-        ``type``), an error object, or ``data: [DONE]``; on the Gemini wire a candidate with a ``finishReason``, also
-        inside Code Assist's ``{"response": ...}`` envelope."""
+        ``type``), an error object, or ``data: [DONE]``; on the Gemini wire a candidate with a ``finishReason`` or a
+        ``promptFeedback.blockReason``, also inside Code Assist's ``{"response": ...}`` envelope."""
         if self.wire == "gemini":
-            if FINISH not in raw:
+            if not GEMINI_END.search(raw):
                 return False
             try:
                 chunk = json.loads(event_data(raw))
             except ValueError:
-                return True  # Says finishReason where only JSON keys can: taken at its word.
+                return True  # A whole event says it where only JSON keys can: taken at its word.
             if isinstance(chunk, dict) and isinstance(chunk.get("response"), dict):
                 chunk = chunk["response"]
-            candidates = chunk.get("candidates") if isinstance(chunk, dict) else None
-            return isinstance(candidates, list) and any(
-                isinstance(candidate, dict) and candidate.get("finishReason") for candidate in candidates)
+            if not isinstance(chunk, dict):
+                return False
+            feedback, candidates = chunk.get("promptFeedback"), chunk.get("candidates")
+            return (isinstance(feedback, dict) and bool(feedback.get("blockReason"))) or (
+                isinstance(candidates, list) and any(
+                    isinstance(candidate, dict) and candidate.get("finishReason") for candidate in candidates))
         named = EVENT_NAME.search(raw)
         if named and named.group(1).strip().decode("utf-8", "replace") in self.ends_on:
             return True
@@ -652,14 +656,23 @@ class StreamGuard:
         return isinstance(obj, dict) and (obj.get("type") in self.ends_on or event_error(obj) is not None)
 
     def close(self) -> bytes:
-        """What is left once the upstream closed: the partial last event of a stream that got to its end, as it came;
-        nothing for a stream cut off."""
+        """What is left once the upstream closed. A stream that got to its end keeps its partial last event as it came.
+        A last event the upstream closed on without its blank line ends the stream only when its data came whole: it
+        gets the blank line, so the client reads it. Anything else was cut off and its partial event dropped (an SSE
+        client drops one too); so is an event too long to hold whose end never came, whatever its head said."""
         rest, self.pending = self.pending, b""
-        if self.spill is not None:
-            self.finished = self.finished or self.spill_ends
-        elif rest:
-            self.finished = self.finished or self.ends(rest)
-        return rest if self.finished else b""
+        if self.finished or not rest:
+            return rest
+        data = event_data(rest)
+        try:
+            if data != b"[DONE]":
+                json.loads(data)
+        except ValueError:
+            return b""
+        if not self.ends(rest):
+            return b""
+        self.finished = True
+        return rest + b"\n\n"
 
     def dropped(self) -> bytes:
         """The event that ends a stream the upstream broke off. A partial event held back goes with it; one too long to
