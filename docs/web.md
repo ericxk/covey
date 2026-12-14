@@ -453,6 +453,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | `topic_autonomy`（v102） | `topic_key`，`payload` 是 `{mode, confirm?}`，只认用户、你私聊里的话题（群里的话题回 failed）：给这个话题单设托管（`inherit` 恢复跟随、`manual` 停托、`light`、`standard`，`trust` 要 `confirm: true`），写在 topic.json 的 `autonomy`（`{mode, updated_at}`）。回执前把话题条目的 `autonomy`、`effective_autonomy` 一起推上去（同 `seen`）；在等的问题卡马上按新设置重看一遍：停托或降档的撤掉倒计时，开了的按设置补标。管家、负责人、代答、已停用和直答话题回 failed |
 | `project_autonomy`（v102） | `project_key`，`payload` 同上，只认用户且开启专项：给专项单设托管，管它里面没单设的话题；写在专项记录的 `autonomy`，不改 `updated_at`（专项的排序不动）。回执前随 K5 推送更新后的专项条目，它的话题马上重建，在等的问题卡马上重看；回执写有几个话题单设过、保留各自的设置。已取消的专项回 failed |
 | `usage_report_dm`（v104） | 不带 `topic_key`、`project_key`，`payload` 只有 `files`（恰好一张经 `/api/uploads` 传完的 `image/png`，不超过 10 MB），只认用户，单走 `usage-report` 车道：把网页画好的用量战报图发到用户和机器人的飞书私聊，不发群、不走代发，见[数据约定 v104](#数据约定-v104战报图一键发到飞书私聊) |
+| `history_search`（v105） | 不带 `topic_key`、`project_key`，`payload` 是 `{query, project_key?, limit?}`，只认用户，单走 `history-search` 车道（同时最多 2 条）：在这台机器留着的每一轮里搜（`jobs/` 和老对话全文索引），按话题聚合经回执 `data` 返回，只读，见[数据约定 v105](#数据约定-v105搜更早的对话) |
 | `project_avatar`（v66） | `project_key`，`payload` 是 `{avatar}`（须来自 `PROJECT_AVATARS` / `avatars.POOL`），只认用户且开启专项：为专项负责人更换头像并写入 `<state>/avatars.json`，网页与飞书卡片共享同一份映射；回执前随 K5 推送更新后的专项条目；已取消专项或非法头像名回 failed |
 | `tidy` | `{scope}`：开始一次整理专项，回 done“已开始整理，进度和结果显示在整理面板上”；正在整理时写进度；整理专项没开时回 failed |
 | `tidy_decide`（v16） | `proposal` 是提议 id，`choice` 是 `ok` 或 `decline`：走那张卡自己的点击，卡原地重画成一样的结果；已经定过的回 failed |
@@ -933,6 +934,26 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 只能看的笔记：退群的话题，以及已结束（完成或取消）的专项的专项总记和负责人笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”；暂停的专项照常能写。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
   - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
 
+### 数据约定 v105：搜更早的对话
+
+网页库只有近 30 天的话题和对话，⌘K 和搜索页（`/api/search?v=2`）搜不到更早的对话正文：30 天没动静的话题、长话题里早些的轮次、按月归档收起来的轮次，正文只在跑 Covey 的那台机器上。v105 给网页一个发件操作 `history_search`：页面先照旧搜自己的库，用户回车或点“搜更早的对话”时再发这一条，Covey 在本机搜完把结果放进回执的 `data`。这一版只动 Covey、网页服务端和共用的接口定义（`web/shared/api.interface.ts` 的 `HistorySearch*`），页面由下一步接上；`/api/search?v=2` 的语义不变。
+
+- **形状**：不带 `topic_key`、`project_key`；`payload` 只认 `query`、`project_key`、`limit`（`HistorySearchPayload`）。`query` 照页面的拆词（`web/shared/search.ts` 的 `searchTerms`：NFKC、小写、空格分开、最多 6 个词、每词 64 字、整句 200 字；`T12`、`#12` 是话题号），至少要有一个不是话题号、2 个字以上的词：只写 T 号的页面按号直查，全是单字的会把老对话全文索引整个读一遍。`project_key` 是专项 id，只搜这个专项的话题和它的负责人；`limit` 是最多几个话题，1 到 50，默认 20。网页服务端 `workbench.outbox-check.ts` 的 `historySearchShape` 核形状、把 `query` 理成拆好的词用空格连起来、补上默认的 `limit` 再存，不对回 400；Covey 一侧 `app/web/web_history_search.py` 的 `request` 再核一遍，说法相同。
+- **搜哪些**：用户的私聊和页面能看到的群（`group_scope`），排除管家自己的会话槽、咨询通道和群里的代答话题，和页面自己画的一样。热的轮次从 `jobs/` 读（任务记录和检查点，读法同管家的 `topics_search`），按月归档收起来的问本机的老对话全文索引（`core/turn_index.py`，拿最长的那个词去问；三个字以上的词走 trigram，本机实测几毫秒到二十几毫秒；两个字的要把那几个会话的轮次都解压一遍，本机 1.7 万轮约 1.4 秒）。Bridge 搜它留着的每一轮，网页库里已有的也照搜，由网页服务端标出来。
+- **怎么算中**：每个词都要在这一轮的文字里（用户的话、结果、检查点各个字段、状态行，不分大小写），且至少一个词在文字里；`T12` 只中 T12 的轮次，纯数字既认文字里的也认话题号。和 `/api/search?v=2` 不同，话题标题、专项名、群名不算这一轮的文字。
+- **回执 `data`**（`HistorySearchResult`）：`terms` 拆出的词；`groups` 一个话题一组，有命中轮次最新的话题在前，最多 `limit` 个，每组带 `topic_key`、`number`、`title`（负责人的是“专项名 · 负责人”，`kind` 为 `lead`）、`project_key`、`chat`（群的页面键，私聊是空串）、`count`（中了几轮）、`at` 和最新 3 轮的 `hits`；每轮带 `job_id`（Agent 那一轮的轮次条目带的同一个任务编号）、`turn`（这个话题的第几轮）、`role`（中得最多的那一处是用户说的话时是 `owner`，否则 `agent`）、`where`（中在哪一处，比如“用户的话”“结果”或检查点的字段名）、`snippet`（命中处前 40 字起截 120 字，截了的两头加“…”）、`at`（Unix 秒）、`archived`（是不是从归档里搜到的）；`total` 一共中了几轮，`more` 说还有没列上的话题，`ms` 搜了多久。
+- **老对话索引的四种状态**（`archive`，`archive_note` 写给人看的一句）：`searched` 搜过了；`building` 还在建（Bridge 刚启动，或另一个 Bridge 进程在维护），建好前只搜近期的轮次；`unavailable` 这台机器用不了（状态目录在网络盘上又没设 `COVEY_LOCK_ROOT`、SQLite 没有 trigram、管家没开所以没人维护索引）；`none` 这台机器从来没归档过。前三种不是错误，`jobs/` 里的轮次照搜，回执照样是 `done`。
+- **Covey 一侧**：只读，回执前不推任何条目，不加锁、不调飞书、不写文件；收件账本只记内存（同只读 `plugin_op`），回执没送到不补发同一份，改回 failed“刚才送搜索结果时网络断了一下，请再搜一次”。单走 `history-search` 车道、同时最多 2 条，不挡同话题的别的操作；同一句、同一个范围 30 秒内再搜直接给上一次的结果（进程内最多留 32 份）。只认用户；日志只记中了几轮，不记搜的词。
+- **网页服务端**（`workbench.history-search.ts`，不建表、不加接口，走 `POST /api/outbox` 和 `GET /api/outbox/:opId`）：
+  - 同一句（理过的 `payload` 相同）在途且发出不到 15 秒的、搜到了且回执不到 30 秒的直接复用旧单，搜到了的 POST 直接带回结果。
+  - Covey 在不在线看取件心跳：这个进程里它最近一次来 `/openapi/sync/inbox` 的时刻，和库里 `sync_state` 的 `last_sync`，都超过 3 分钟就当不在线，这一单当场记成 failed、`data` 是 `{stopped: "offline", last_seen}`，不让页面白等。
+  - 取件只给发出不到 15 秒的搜索，Covey 断线一阵再回来不补跑；给出去时在 `payload._picked_at` 记下第一次取走的时刻（不发给 Covey），状态里带 `picked_at`，页面据此写“正在搜”。
+  - 页面问结果时还是 new 的：没取走过了 15 秒记 `expired`（那时 Covey 也不在线就记 `offline`），取走过了 45 秒记 `timeout`，都是 failed 带 `HistorySearchStopped` 和一句人话。
+  - 回执的 `data` 按 `historySearchResultOf` 严格核（多带的字段不留，哪一组哪一轮不对整份不认），不对的回执记 failed“搜索结果的格式不对，没能显示，请稍后再搜”。
+  - 搜到的结果给页面前对上网页库：Agent 那一轮（同 `topic_key`、`data.job_id`）库里有的在 `hits[].seq` 标上它的 `seq`，页面据此去掉和近期结果重复的、点开直接跳过去；`topics` 表里有的话题标 `on_page`，没有的点开照更早的话题自动载入（`topic_fetch`）。`POST /api/outbox?wait=` 和 `GET /api/outbox/:opId?wait=` 都能挂着等（最多 8 秒）。
+  - 结束了的搜索单和 `_data` 照按需回包的规矩清：结果 10 分钟后清掉，行 15 分钟后删；一直停在 new 的 15 分钟后删。
+- **旧网页、旧 Covey**：不到 v105 的网页不发这条操作，网页服务端不认这个 kind 回 400；设置条目的 `ops` 里没有 `history_search`（不到 v105 的 Covey）时页面不画“搜更早的对话”，发了也只回 failed“不认识的操作”。`kind` 列是 `varchar(16)`，`history_search` 14 个字符放得下。
+
 ### 数据约定 v104：战报图一键发到飞书私聊
 
 网页上的用量战报以前只能截图或下载，要转发还得自己存图再发。v104 给网页一个发件操作 `usage_report_dm`：页面把画好的那张海报先经 `/api/uploads` 传完，再发这条操作，Covey 把它发到用户和机器人的飞书私聊，用户在飞书里长按就能转发。这一版只动 Covey、网页服务端和共用的接口定义，页面上的按钮由下一步接上。
@@ -1279,5 +1300,6 @@ T 号全渠道共用一个计数器（私聊、群、代答联系人、直答话
 | v103 | 话题索引（[数据约定 v103](#数据约定-v103话题索引)）：同步类型多 `catalog`（每个话题一行，近期和更早的都有），网页服务端存进新表 `topic_catalog`，加 `GET /api/catalog` 分页列表，搜索的老话题从它查；说了 v103 的网页不再收 `topic_archive`，旧网页照旧 |
 | v102 | 专项和话题单独设托管（[数据约定 v102](#数据约定-v102专项和话题单独设托管)）：话题条目和专项条目多 `autonomy`、`effective_autonomy`，`config.autonomy_v2` 多 `overrides`，发件多 `topic_autonomy`、`project_autonomy`；旧网页不画、不发，可选 |
 | v104 | 战报图一键发到飞书私聊（[数据约定 v104](#数据约定-v104战报图一键发到飞书私聊)）：发件多 `usage_report_dm`（`files` 恰好一张不超过 10 MB 的 PNG），Covey 只发到用户和机器人的飞书私聊；旧网页不发，可选 |
+| v105 | 搜更早的对话（[数据约定 v105](#数据约定-v105搜更早的对话)）：发件多 `history_search`，Covey 在本机留着的每一轮（`jobs/` 和老对话全文索引）里搜，按话题聚合经回执 `data` 返回，网页服务端标出库里已有的轮次（`seq`）和话题（`on_page`）；不建表、不加接口，旧网页不发，可选 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

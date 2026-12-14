@@ -3,10 +3,14 @@
  * 能不能做由 Covey 定（不行它回 failed），这里只挡形状不对的。纯函数，不碰库；单测在 scripts/recover.test.mjs、v34.test.mjs 等。
  */
 import { BadRequestException } from '@nestjs/common';
+import { searchTerms } from '@shared/search';
 import {
   ARTIFACT_FETCH_MODES,
   ARTIFACT_KEY_RE,
   AUTONOMY_OVERRIDE_MODES,
+  HISTORY_SEARCH_LIMIT,
+  HISTORY_SEARCH_LIMIT_MOST,
+  HISTORY_SEARCH_WORD_CHARS,
   IM_ASSIST_INTENT_MAX_CHARS,
   IM_ASSIST_MESSAGES_MAX,
   IM_ASSIST_MODES,
@@ -27,6 +31,7 @@ import {
   UPLOAD_MAX_FILES,
   USAGE_REPORT_PNG_MAX_BYTES,
   type ArtifactFetchMode,
+  type HistorySearchPayload,
   type ArtifactFetchPayload,
   type AutonomyOverrideMode,
   type ImAssistMessage,
@@ -358,6 +363,34 @@ export function autonomyShape(kind: 'topic_autonomy' | 'project_autonomy', paylo
   if (payload.mode === 'trust' && payload.confirm !== true) return { error: '单独设成信任档要再确认一次（confirm: true）' };
   const mode = payload.mode as AutonomyOverrideMode;
   return typeof payload.confirm === 'boolean' ? { mode, confirm: payload.confirm } : { mode };
+}
+
+/** 专项 key 的写法（Covey 的 core/projects.py ID_RE） */
+const PROJECT_KEY_RE = /^[0-9a-z]{6,32}$/u;
+
+/**
+ * v105：搜更早的对话：不带 topic_key、project_key；payload 只认 query、project_key、limit。query 照页面的 ⌘K 拆词（shared/search.ts searchTerms），
+ * 存进发件箱的是拆好的词用空格连起来（大小写、全角半角、多余空格不同的同一句搜索是同一单，workbench.outbox.ts 据此 30 秒内复用），
+ * limit 不给就填默认值。只写 T 号、或不是话题号的词都不到 HISTORY_SEARCH_WORD_CHARS 个字的打回：前者页面按号直查，后者会把老对话全文索引整个读一遍。
+ * Covey 的 app/web/web_history_search.py request 再核一遍，说法相同
+ */
+export function historySearchShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): HistorySearchPayload | { error: string } {
+  if (topicKey || projectKey) return { error: 'history_search 不带 topic_key、project_key（专项写在 payload 的 project_key）' };
+  const extra = Object.keys(payload).filter((k: string) => k !== 'query' && k !== 'project_key' && k !== 'limit');
+  if (extra.length) return { error: `history_search 不认识 ${extra[0]}` };
+  if (typeof payload.query !== 'string' || payload.query.includes('\0') || !payload.query.trim()) return { error: '搜更早的对话要带要搜的词' };
+  const terms = searchTerms(payload.query);
+  const words = terms.filter((t) => !t.code);
+  if (!words.length || Math.max(...words.map((t) => Array.from(t.text).length)) < HISTORY_SEARCH_WORD_CHARS) {
+    return { error: `搜更早的对话至少要有一个 ${HISTORY_SEARCH_WORD_CHARS} 个字以上的词（只写 T 号的直接按号找）` };
+  }
+  const project: unknown = payload.project_key === undefined ? '' : payload.project_key;
+  if (project !== '' && !(typeof project === 'string' && PROJECT_KEY_RE.test(project))) return { error: 'history_search 的 project_key 不对' };
+  const limit: unknown = payload.limit === undefined ? HISTORY_SEARCH_LIMIT : payload.limit;
+  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > HISTORY_SEARCH_LIMIT_MOST) {
+    return { error: `history_search 的 limit 要是 1 到 ${HISTORY_SEARCH_LIMIT_MOST} 的整数` };
+  }
+  return { query: terms.map((t) => t.text).join(' '), ...(project ? { project_key: project as string } : {}), limit };
 }
 
 /** v104：战报图一键发到飞书私聊：不带 topic_key、project_key，payload 只有 files，恰好一张 image/png、不超过 USAGE_REPORT_PNG_MAX_BYTES。
@@ -705,6 +738,14 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     const shape = usageReportDmShape(payload, str(req.topic_key), str(req.project_key));
     if ('error' in shape) throw new BadRequestException(shape.error);
     payload.files = shape.files;
+    return;
+  }
+  if (kind === 'history_search') {
+    // v105：存进发件箱的是理过的 payload（拆好的词、默认的 limit），同一句搜索才比得出是同一单
+    const shape = historySearchShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    for (const k of Object.keys(payload)) delete payload[k];
+    Object.assign(payload, shape);
     return;
   }
   if (kind === 'topic_fetch') {

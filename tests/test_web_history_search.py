@@ -1,0 +1,329 @@
+"""搜更早的对话 (``history_search``, docs/web.md 数据约定 v105, app/web/web_history_search.py): the page's words split as the page
+splits them, every turn this machine keeps searched (jobs/ and the 老对话全文索引) in what the page shows, grouped by topic, and the
+answer riding the ack in a lane of its own; the same search within 30 seconds is not done twice."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from support.records import state_dir, write_job, write_topic
+from covey.app.butler import butler_search
+from covey.app.web import web_history_search as hs
+from covey.app.web import web_sync as app_web
+from covey.core import butler, collab, file_lock, job_archive, jobs, procfs, projects, store, turn_index, web_sync
+from covey.core.history_storage import append_history
+from covey.core.jobs import job_file, read_job_record
+from covey.core.state import write_json
+from test_web_sync import CHAT as WEB_CHAT, WebCase
+
+CHAT, GROUP, HIDDEN = "oc_dm", "oc_group", "oc_hidden"
+SHOWN = {GROUP: {"key": "c_group00001", "name": "发布群"}}
+PID = "p01hs0001"
+API = Path(__file__).resolve().parents[1] / "web" / "shared" / "api.interface.ts"
+SEARCH_TS = Path(__file__).resolve().parents[1] / "web" / "shared" / "search.ts"
+
+
+def ask(query, **extra):
+    return hs.request({"query": query, **extra})
+
+
+class RequestTest(unittest.TestCase):
+    def test_words_are_split_as_the_page_splits_them(self):
+        terms = hs.terms_of("  Ｓｑｌｉｔｅ  报错 T 514 #12 514 sqlite ")
+        self.assertEqual([(t.text, t.number, t.code) for t in terms],
+                         [("sqlite", None, False), ("报错", None, False), ("t514", 514, True), ("t12", 12, True),
+                          ("514", 514, False)])
+        self.assertEqual(len(hs.terms_of(" ".join(f"w{n}" for n in range(10)))), hs.TERMS_MOST)
+        self.assertEqual(hs.terms_of("x" * 300)[0].text, "x" * hs.TERM_CHARS)
+        # The same limits as web/shared/search.ts.
+        text = SEARCH_TS.read_text(encoding="utf-8")
+        for name, value in (("SEARCH_TERMS_MOST", hs.TERMS_MOST), ("SEARCH_TERM_CHARS", hs.TERM_CHARS),
+                            ("SEARCH_QUERY_CHARS", hs.QUERY_CHARS)):
+            self.assertIn(f"export const {name} = {value};", text)
+
+    def test_a_payload_is_checked_once(self):
+        req = ask("报错 sqlite")
+        self.assertEqual((req.project, req.limit), ("", hs.LIMIT))
+        self.assertEqual(ask("报错", project_key=PID, limit=hs.LIMIT_MOST).limit, hs.LIMIT_MOST)
+        for payload, words in (({"query": "报错", "topic": "x"}, "history_search 不认识 topic"),
+                               ({}, "要带要搜的词"), ({"query": "  "}, "要带要搜的词"), ({"query": 12}, "要带要搜的词"),
+                               ({"query": "a\0b"}, "要带要搜的词"),
+                               ({"query": "T514"}, "至少要有一个 2 个字以上的词"), ({"query": "a b"}, "至少要有一个 2 个字以上的词"),
+                               ({"query": "报错", "project_key": "P/1"}, "project_key 不对"),
+                               ({"query": "报错", "project_key": None}, "project_key 不对"),
+                               ({"query": "报错", "limit": 0}, "limit 要是 1 到 50"), ({"query": "报错", "limit": 51}, "limit 要是 1 到 50"),
+                               ({"query": "报错", "limit": True}, "limit 要是 1 到 50"), ({"query": "报错", "limit": 2.0}, "limit 要是 1 到 50")):
+            with self.subTest(payload=payload), self.assertRaisesRegex(ValueError, words):
+                hs.request(payload)
+
+    def test_the_limits_are_the_pages(self):
+        api = API.read_text(encoding="utf-8")
+        for name, value in (("HISTORY_SEARCH_LIMIT", hs.LIMIT), ("HISTORY_SEARCH_LIMIT_MOST", hs.LIMIT_MOST),
+                            ("HISTORY_SEARCH_HITS_SHOWN", hs.HITS_SHOWN), ("HISTORY_SEARCH_WORD_CHARS", hs.WORD_CHARS)):
+            self.assertIn(f"export const {name} = {value};", api)
+        self.assertIn(f"export const HISTORY_SEARCH_REUSE_MS = {int(hs.REUSE_SECONDS * 1000):_};", api)
+        self.assertEqual(re.findall(r"'(\w+)'", re.search(r"HISTORY_SEARCH_ARCHIVE = \[(.*?)\]", api).group(1)),
+                         [hs.SEARCHED, hs.BUILDING, hs.UNAVAILABLE, hs.NONE])
+
+
+class Fixture:
+    def setUp(self):
+        self.state = state_dir(self)
+        self.env = SimpleNamespace(state_dir=self.state)
+        self.addCleanup(butler_search._checkpoints.clear)
+        self.addCleanup(hs._answers.clear)
+        self.jobs = 0
+
+    def topic(self, topic_id, number, *turns, chat=CHAT, **fields):
+        """A topic and its turns, each (owner's words, result, checkpoint or None, seconds since 2026-11-01); job ids go up in
+        the order written."""
+        write_topic(self.state, topic_id=topic_id, chat_id=chat, topic_number=number, harness_id="claude", **fields)
+        append_history(self.state / "topics" / topic_id / "history.jsonl", "user", f"话题 {number} 的第一句")
+        for user_text, final_text, checkpoint, at in turns:
+            self.jobs += 1
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1793462400 + at))
+            record = {"chat_id": chat, "topic_id": topic_id, "job_id": self.jobs, "status": "done", "user_text": user_text,
+                      "final_text": final_text, "created_at": stamp}
+            if checkpoint is not None:
+                path = self.state / "checkpoints" / f"k{self.jobs}.json"
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(json.dumps(checkpoint, ensure_ascii=False), encoding="utf-8")
+                record["checkpoint_path"] = str(path)
+            with mock.patch.object(jobs, "utc_now_iso", return_value=stamp):  # The record's updated_at: when the turn was.
+                write_job(self.state, f"k{self.jobs}", **record)
+
+    def search(self, query, shown=SHOWN, **extra):
+        return hs.search(self.env, CHAT, shown, ask(query, **extra))
+
+
+class SearchTest(Fixture, unittest.TestCase):
+    def seed(self):
+        self.topic("a1" * 16, 1, ("先看看 sqlite 的报错", "看完了：锁超时", None, 100),
+                   ("再查一次", "Sqlite 的报错是 database is locked", {"next_step": "换 WAL"}, 200))
+        self.topic("b2" * 16, 2, ("整理清单", "清单在本地", {"phase": "整理 SQLite 报错清单"}, 300), origin={"title": "清单"})
+        # The butler's own turn, a 咨询通道's, another chat's and a group the page does not show: never searched.
+        write_job(self.state, "main-1", chat_id=CHAT, topic_id=butler.butler_topic_id(CHAT), job_id=90, status="done",
+                  user_text="sqlite 报错", final_text="sqlite 报错")
+        write_job(self.state, "ch-1", chat_id=CHAT, topic_id=collab.CHANNEL_PREFIX + "x1-abcdef01", job_id=91, status="done",
+                  user_text="sqlite 报错", final_text="sqlite 报错")
+        self.topic("c3" * 16, 3, ("sqlite 报错", "别人的", None, 400), chat="oc_other")
+        self.topic("d4" * 16, 4, ("sqlite 报错", "没展示的群", None, 500), chat=HIDDEN)
+
+    def test_every_word_in_a_turn_of_what_the_page_shows(self):
+        self.seed()
+        found = self.search("SQLite 报错")
+        self.assertEqual(found["terms"], ["sqlite", "报错"])
+        self.assertEqual(found["total"], 3)
+        self.assertEqual((found["archive"], found["archive_note"], found["more"]), (hs.NONE, "", False))
+        self.assertIsInstance(found["ms"], int)
+        # Newest first: T2's turn (in its checkpoint), then T1's two turns, newest first.
+        self.assertEqual([group["topic_key"] for group in found["groups"]], ["b2" * 16, "a1" * 16])
+        t2, t1 = found["groups"]
+        self.assertEqual({key: t2[key] for key in ("number", "title", "kind", "project_key", "chat", "count")},
+                         {"number": 2, "title": "清单", "kind": "topic", "project_key": None, "chat": "", "count": 1})
+        self.assertEqual(t2["hits"], [{"job_id": "3", "turn": 1, "role": "agent", "where": "检查点阶段",
+                                       "snippet": "整理 SQLite 报错清单", "at": t2["at"], "archived": False}])
+        self.assertEqual([(hit["job_id"], hit["turn"], hit["role"], hit["where"]) for hit in t1["hits"]],
+                         [("2", 2, "agent", "结果"), ("1", 1, "owner", "用户的话")])
+        self.assertEqual(t1["hits"][0]["snippet"], "Sqlite 的报错是 database is locked")
+        self.assertEqual(t1["at"], t1["hits"][0]["at"])
+        self.assertGreater(t1["hits"][0]["at"], t1["hits"][1]["at"])
+        # The words may be in different fields of the turn (T1's first: the owner's words and the result), not in two turns.
+        self.assertEqual(self.search("sqlite 锁超时")["total"], 1)
+        self.assertEqual(self.search("database 清单")["total"], 0)
+
+    def test_a_shown_groups_topic_but_not_a_proxy_contacts(self):
+        self.seed()
+        self.topic("e5" * 16, 5, ("群里也有 sqlite 报错", "好", None, 600), chat=GROUP)
+        self.topic("f6" * 16, 6, ("代答 sqlite 报错", "好", None, 700), chat=GROUP, proxy={"contact": "c1", "chat_id": GROUP})
+        found = self.search("sqlite 报错")
+        self.assertEqual([(group["topic_key"], group["chat"]) for group in found["groups"]][0], ("e5" * 16, "c_group00001"))
+        self.assertNotIn("f6" * 16, [group["topic_key"] for group in found["groups"]])
+        self.assertEqual(self.search("sqlite 报错", shown={})["total"], 3)  # The page shows no group: none searched.
+
+    def test_a_long_result_is_cut_around_the_word(self):
+        self.topic("a1" * 16, 1, ("问", "前" * 100 + "关键字" + "后" * 200, None, 100))
+        hit = self.search("关键字")["groups"][0]["hits"][0]
+        self.assertEqual(hit["snippet"], "…" + "前" * 40 + "关键字" + "后" * 77 + "…")
+
+    def test_a_topics_number_as_written_and_as_a_word(self):
+        self.seed()
+        self.assertEqual([group["number"] for group in self.search("T2 报错")["groups"]], [2])
+        self.assertEqual([group["number"] for group in self.search("#1 报错")["groups"]], [1])
+        # A plain number: in the words or the topic's number, with another word in the words.
+        self.assertEqual([group["number"] for group in self.search("2 报错")["groups"]], [2])
+        self.assertEqual(self.search("200 报错")["total"], 0)
+
+    def test_a_project_and_its_lead(self):
+        self.seed()
+        self.topic("e5" * 16, 5, ("专项里的 sqlite 报错", "好", None, 600), project={"id": PID, "role": projects.MEMBER})
+        lead = projects.lead_topic_id(CHAT, PID)
+        write_json(projects.record_path(self.state, PID), {"name": "数据库", "chat_id": CHAT, "lead_topic_id": lead})
+        self.topic(lead, None, ("负责人那里也说 sqlite 报错", "好", None, 650), project={"id": PID, "role": projects.LEAD})
+        found = self.search("sqlite 报错", project_key=PID)
+        self.assertEqual([(g["topic_key"], g["kind"], g["project_key"], g["number"], g["title"]) for g in found["groups"]],
+                         [(lead, "lead", PID, None, "数据库 · 负责人"), ("e5" * 16, "topic", PID, 5, "话题 5 的第一句")])
+        self.assertEqual(found["total"], 2)
+
+    def test_a_limit_of_topics_and_the_newest_turns_of_each(self):
+        self.topic("a1" * 16, 1, *[(f"第 {n} 次 sqlite", "好", None, n) for n in range(5)])
+        for n in range(2, 6):
+            self.topic(f"{n:02d}" * 16, n, ("sqlite", "好", None, 100 + n))
+        found = self.search("sqlite", limit=3)
+        self.assertEqual((found["total"], found["more"]), (9, True))
+        self.assertEqual([group["number"] for group in found["groups"]], [5, 4, 3])
+        with self.assertRaises(ValueError):  # One character alone is not searched for; with a longer word it is.
+            self.search("次")
+        one = self.search("sqlite 次")["groups"][0]
+        self.assertEqual((one["count"], [hit["turn"] for hit in one["hits"]]), (5, [5, 4, 3]))
+
+    def test_the_same_search_within_30_seconds_is_not_done_again(self):
+        req = ask("sqlite 报错")
+        with mock.patch.object(hs, "search", side_effect=lambda *a: {"total": len(hs._answers)}) as search, \
+                mock.patch.object(hs.time, "monotonic", return_value=1000.0) as clock:
+            first = hs.answer(self.env, CHAT, SHOWN, req)
+            self.assertIs(hs.answer(self.env, CHAT, SHOWN, ask("SQLITE  报错")), first)
+            self.assertIsNot(hs.answer(self.env, CHAT, {}, req), first)  # Another scope.
+            self.assertIsNot(hs.answer(self.env, CHAT, SHOWN, ask("sqlite 报错", limit=5)), first)
+            clock.return_value = 1000.0 + hs.REUSE_SECONDS
+            self.assertIsNot(hs.answer(self.env, CHAT, SHOWN, req), first)
+        self.assertEqual(search.call_count, 4)
+        self.assertLessEqual(len(hs._answers), hs.REUSE_KEPT)
+
+
+class ArchivedTest(Fixture, unittest.TestCase):
+    """Turns 按月归档 put away come from the 老对话全文索引; when it cannot answer, ``archive`` says why."""
+
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ, {key: value for key, value in os.environ.items() if key != file_lock.LOCK_ROOT_ENV},
+                              clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+        local = mock.patch.object(procfs, "filesystem", return_value="ext4")
+        local.start()
+        self.addCleanup(local.stop)
+        self.addCleanup(turn_index._status.clear)
+        self.addCleanup(turn_index._waiting.clear)
+
+    def archive(self, *numbers):
+        for number in numbers:
+            path = job_file(self.state, f"k{number}")
+            self.assertTrue(job_archive.archive_one(self.state, path.name, job_archive.month_of(read_job_record(path)),
+                                                    lambda current: True))
+        store.flush_notes()
+
+    def index(self):
+        folder = self.state / turn_index.DIR
+        folder.mkdir(exist_ok=True)
+        target = turn_index.next_generation(folder)
+        turn_index._point(folder, target, turn_index.build(self.state, target))
+
+    def seed(self):
+        self.topic("a1" * 16, 1, ("先看看 sqlite 的报错", "锁超时", None, 100), ("再查", "sqlite 报错还在", None, 200),
+                   ("第三轮", "清单", None, 300))
+        self.archive(1)
+
+    def test_an_archived_turn_is_found_with_its_place_in_the_topic(self):
+        self.seed()
+        self.index()
+        found = self.search("sqlite 报错")
+        self.assertEqual((found["archive"], found["archive_note"], found["total"]), (hs.SEARCHED, "", 2))
+        [group] = found["groups"]
+        self.assertEqual([(hit["job_id"], hit["turn"], hit["archived"], hit["where"]) for hit in group["hits"]],
+                         [("2", 2, False, "结果"), ("1", 1, True, "用户的话")])
+        # Two characters only: every archived turn read, still found; once, not from jobs/ and the index both.
+        self.assertEqual(self.search("报错")["total"], 2)
+        self.assertEqual(self.search("清单")["total"], 1)
+
+    def test_being_built_not_here_or_nothing_archived(self):
+        self.topic("a1" * 16, 1, ("sqlite 报错", "好", None, 100), ("sqlite", "又报错", None, 200))
+        self.assertEqual(self.search("sqlite")["archive"], hs.NONE)
+        self.archive(1)
+        found = self.search("sqlite")  # No Keeper has said anything: it is not kept here.
+        self.assertEqual((found["archive"], found["archive_note"], found["total"]), (hs.UNAVAILABLE, "本机的老对话全文索引还没建好", 1))
+        keeper = turn_index.Keeper(self.state, lambda line: None)
+        keeper.say("本机的老对话全文索引还在建，建好前只搜近期的轮次", waiting=True)
+        found = self.search("sqlite")
+        self.assertEqual((found["archive"], found["archive_note"]), (hs.BUILDING, "本机的老对话全文索引还在建，建好前只搜近期的轮次"))
+        self.assertEqual(turn_index.status(self.state), "本机的老对话全文索引还在建，建好前只搜近期的轮次")
+        keeper.say("没有 trigram")
+        self.assertEqual(self.search("sqlite")["archive"], hs.UNAVAILABLE)
+        with mock.patch.object(procfs, "filesystem", return_value="nfs4"):
+            found = self.search("sqlite")
+        self.assertEqual(found["archive"], hs.UNAVAILABLE)
+        self.assertIn("状态目录在网络盘（nfs4）上", found["archive_note"])
+        self.assertEqual(found["total"], 1)  # The turn in jobs/ is still found.
+
+
+class OpTest(WebCase):
+    def setUp(self):
+        super().setUp()
+        self.runtime.access.is_owner = lambda uid: True
+        self.web.contract = web_sync.CONTRACT_VERSION
+        self.addCleanup(hs._answers.clear)
+        self.addCleanup(butler_search._checkpoints.clear)
+        self.seq = 0
+        self.sync.inbox_once()
+        write_topic(self.state, topic_id="a1" * 16, chat_id=WEB_CHAT, topic_number=7, harness_id="claude")
+        write_job(self.state, "k-a1", topic_id="a1" * 16, chat_id=WEB_CHAT, job_id=7, status="done",
+                  user_text="sqlite 报错怎么办", final_text="换 WAL")
+
+    def run_op(self, payload, **row):
+        self.seq += 1
+        op = {"seq": self.seq, "op_id": f"hs-{self.seq}", "kind": "history_search", "payload": payload, **row}
+        before = len(self.web.acks)
+        self.sync.do_op(op, time.time())
+        self.assertGreater(len(self.web.acks), before)
+        return self.web.acks[-1]
+
+    def test_the_answer_rides_the_ack_in_its_own_lane(self):
+        got = self.run_op({"query": "sqlite 报错"})
+        self.assertEqual((got["state"], got["message"], got["kind"]), ("done", "找到 1 轮（1 个话题）", "history_search"))
+        self.assertEqual([group["number"] for group in got["data"]["groups"]], [7])
+        self.assertEqual(self.run_op({"query": "没有这个词"})["message"], "更早的对话里没有找到")
+        self.assertEqual(self.sync.lane_of({"kind": "history_search"}), "history-search")
+        self.assertEqual(app_web.PLUGIN_LANE_CONCURRENCY["history-search"], 2)
+        self.assertTrue(self.sync.is_memory_only_ledger_op({"kind": "history_search"}))
+        self.assertIn("history_search", web_sync.KINDS)
+        # No item is pushed for it, and the query is in no log line.
+        self.assertFalse([line for line in self.logs if "sqlite" in line])
+
+    def test_what_is_refused(self):
+        got = self.run_op({"query": "sqlite"}, topic_key="a1" * 16)
+        self.assertEqual((got["state"], got["message"]), ("failed", "history_search 不带 topic_key 和 project_key（专项写在 payload 的 project_key）"))
+        self.assertEqual(self.run_op({"query": "x"})["message"], "搜更早的对话至少要有一个 2 个字以上的词（只写 T 号的直接按号找）")
+        self.runtime.access.is_owner = lambda uid: False
+        self.assertEqual(self.run_op({"query": "sqlite"})["message"], "只有机器人的使用者能搜更早的对话")
+
+    def test_an_answer_whose_ack_did_not_arrive_is_searched_again_by_the_page(self):
+        self.sync.inbox_once()
+        self.sync.ledger.take("hs-late", 41, persist=False)
+        self.sync.ledger.finish("hs-late", "done", "找到 1 轮（1 个话题）")
+        self.web.outbox.append({"seq": 41, "op_id": "hs-late", "kind": "history_search", "payload": {"query": "sqlite"}})
+        self.sync.inbox_once()
+        late = [entry for entry in self.web.acks if entry["op_id"] == "hs-late"]
+        self.assertEqual([(entry["state"], entry["message"]) for entry in late], [("failed", "刚才送搜索结果时网络断了一下，请再搜一次")])
+
+
+class ThreadsTest(unittest.TestCase):
+    def test_a_keeper_that_waits_says_so_and_one_ready_does_not(self):
+        state = state_dir(self)
+        self.addCleanup(turn_index._status.clear)
+        self.addCleanup(turn_index._waiting.clear)
+        keeper = turn_index.Keeper(state, lambda line: None)
+        keeper.say("本机的老对话全文索引正由另一个 Bridge 进程维护", waiting=True)
+        self.assertIn(str(state), turn_index._waiting)
+        keeper.say("")
+        self.assertNotIn(str(state), turn_index._waiting)
+        self.assertEqual(turn_index.status(state), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

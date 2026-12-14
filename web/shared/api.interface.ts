@@ -4,10 +4,10 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 104;
+export const CONTRACT_VERSION = 105;
 
-/** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；artifact_fetch（v88）：按需打开一轮的某个产物（payload 是 job_id、key 或旧轮次的 name、mode），Covey 按任务自己的产物清单反查文件、经回执 data 返回 ArtifactFetchResult，见 ArtifactFetchPayload；im_assist（v93）：聊天区的只读 AI 辅助（群或话题摘要、帮拟回复草稿），payload 是页面手上已有的几条消息正文，Covey 用辅助模型答一次、经回执 data 返回 ImAssistResult，不写任何记录、不调插件写接口，见 ImAssistPayload；browser_op（v94）：网页签对话题页面的操作（看进度续约、接管、交还附言、回答确认、点击按键整段发字），要 topic_key，见 BrowserOpPayload；topic_autonomy（v102）：话题单独的托管设置，要 topic_key，见 TopicAutonomyPayload；project_autonomy（v102）：专项单独的托管设置，要 project_key，见 ProjectAutonomyPayload；usage_report_dm（v104）：把网页画好的用量战报图发到用户和机器人的飞书私聊（不发群），不带 topic_key、project_key，见 UsageReportDmPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
-export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist', 'browser_op', 'topic_autonomy', 'project_autonomy', 'usage_report_dm'] as const;
+/** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；artifact_fetch（v88）：按需打开一轮的某个产物（payload 是 job_id、key 或旧轮次的 name、mode），Covey 按任务自己的产物清单反查文件、经回执 data 返回 ArtifactFetchResult，见 ArtifactFetchPayload；im_assist（v93）：聊天区的只读 AI 辅助（群或话题摘要、帮拟回复草稿），payload 是页面手上已有的几条消息正文，Covey 用辅助模型答一次、经回执 data 返回 ImAssistResult，不写任何记录、不调插件写接口，见 ImAssistPayload；browser_op（v94）：网页签对话题页面的操作（看进度续约、接管、交还附言、回答确认、点击按键整段发字），要 topic_key，见 BrowserOpPayload；topic_autonomy（v102）：话题单独的托管设置，要 topic_key，见 TopicAutonomyPayload；project_autonomy（v102）：专项单独的托管设置，要 project_key，见 ProjectAutonomyPayload；usage_report_dm（v104）：把网页画好的用量战报图发到用户和机器人的飞书私聊（不发群），不带 topic_key、project_key，见 UsageReportDmPayload；history_search（v105）：搜更早的对话，Covey 在本机的任务记录和老对话全文索引里按正文搜，经回执 data 返回按话题聚合的 HistorySearchResult，不带 topic_key、project_key（专项写在 payload 里），见 HistorySearchPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
+export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist', 'browser_op', 'topic_autonomy', 'project_autonomy', 'usage_report_dm', 'history_search'] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 export const isOutboxKind = (v: string): v is OutboxKind =>
   (OUTBOX_KINDS as readonly string[]).includes(v);
@@ -1002,6 +1002,82 @@ export interface ImAssistResult {
   error_text?: string;
 }
 
+/* ---- v105：搜更早的对话（发件 history_search；Covey 的 app/web/web_history_search.py，网页服务端 workbench.history-search.ts） ---- */
+/** 一次最多回几个话题（默认、上限）、每个话题带最新的几轮（同 SEARCH_TURNS_SHOWN） */
+export const HISTORY_SEARCH_LIMIT = 20;
+export const HISTORY_SEARCH_LIMIT_MOST = 50;
+export const HISTORY_SEARCH_HITS_SHOWN = 3;
+/** 不是话题号的词里，最长的那个至少几个字（只写 T 号的直接按号找，见 GET /api/catalog?number=） */
+export const HISTORY_SEARCH_WORD_CHARS = 2;
+/** 网页服务端：发出多久还没被 Covey 取走就作废（毫秒）；取走以后多久还没回执算超时；同样的搜索多久之内复用上一次的结果 */
+export const HISTORY_SEARCH_EXPIRE_MS = 15_000;
+export const HISTORY_SEARCH_RUN_MS = 45_000;
+export const HISTORY_SEARCH_REUSE_MS = 30_000;
+/** Covey 这么久既没来取件、也没推过数据，就当它不在线（毫秒），同页面上“3 分钟没同步”的提示 */
+export const HISTORY_SEARCH_OFFLINE_MS = 180_000;
+/** archive：按月归档的老轮次这次搜没搜。searched 搜了；building 本机的老对话全文索引还在建（这次只搜了任务目录里的）；
+ *  unavailable 这台机器上没有这个索引（状态目录在网络盘又没设本机运行锁目录、SQLite 不带 trigram、没开管家），archive_note 写原因；
+ *  none 还没有归档过的轮次，没什么可漏的 */
+export const HISTORY_SEARCH_ARCHIVE = ['searched', 'building', 'unavailable', 'none'] as const;
+export type HistorySearchArchive = (typeof HISTORY_SEARCH_ARCHIVE)[number];
+/** 没搜成（state 是 failed）时网页服务端写的原因：offline Covey 好一阵没连上网页，没发出去；expired 15 秒内没被取走；
+ *  timeout 取走了但 45 秒还没回执 */
+export const HISTORY_SEARCH_STOPS = ['offline', 'expired', 'timeout'] as const;
+export type HistorySearchStop = (typeof HISTORY_SEARCH_STOPS)[number];
+/** history_search 的 payload：不带 topic_key、project_key。query 照 ⌘K 输入框原样给（shared/search.ts 拆词，空格分开的几个词都要中，
+ *  T12、#12 只认话题号），服务端存的是拆好再用空格连起来的词；project_key 只搜这个专项的话题和它的负责人；limit 最多回几个话题 */
+export interface HistorySearchPayload {
+  query: string;
+  project_key?: string;
+  limit?: number;
+}
+/** 命中的一轮（一条任务记录：用户的话和这一轮的结果、检查点、状态行）。job_id 是任务编号，同网页库里 Agent 那一轮 data.job_id；
+ *  turn 是话题里的第几轮（按任务编号数，1 起，含已归档的）；where 是命中的字段（用户的话、结果、检查点阶段……），role 是 owner（用户的话、
+ *  用户的回答）或 agent；snippet 是命中处前后一段（前 40 字、共 120 字，截了带“…”）；at 是这一轮的时间（秒）；archived 是已按月归档的 */
+export interface HistorySearchHit {
+  job_id: string;
+  turn: number;
+  role: 'owner' | 'agent';
+  where: string;
+  snippet: string;
+  at: number;
+  archived: boolean;
+  /** 网页服务端补的：网页库里有这一轮（Agent 那一轮，同 topic_key、job_id）时它的 seq，页面据此去掉和近期结果重复的、点开直接跳过去；没有就不带 */
+  seq?: number;
+}
+/** 一个话题一组（同 SearchGroup 的排法）：kind 是 lead 时是专项负责人，标题写“专项名 · 负责人”；chat 是群话题的群 key（私聊是空串）；
+ *  count 是这个话题命中的轮数，hits 是其中最新的至多 HISTORY_SEARCH_HITS_SHOWN 轮，at 是最新那一轮的时间（秒） */
+export interface HistorySearchGroup {
+  topic_key: string;
+  number: number | null;
+  title: string;
+  kind: 'topic' | 'lead';
+  project_key: string | null;
+  chat: string;
+  count: number;
+  at: number;
+  hits: HistorySearchHit[];
+  /** 网页服务端补的：网页库里有这个话题的完整条目（近期快照里有它）；为假的点开时照更早的话题自动载入 */
+  on_page?: boolean;
+}
+/** history_search 回执 data（state 是 done）：terms 是认下的词（页面拿它高亮）；groups 按最新命中的话题在前，最多 limit 个；total 是命中的轮数，
+ *  more 是话题多于 limit；archive 见 HISTORY_SEARCH_ARCHIVE，不是 searched 时 archive_note 是给人看的一句原因；ms 是 Covey 搜了多久 */
+export interface HistorySearchResult {
+  terms: string[];
+  groups: HistorySearchGroup[];
+  total: number;
+  more: boolean;
+  archive: HistorySearchArchive;
+  archive_note: string;
+  ms: number;
+}
+/** history_search 没搜成（state 是 failed）时网页服务端写进 data 的：为什么（HISTORY_SEARCH_STOPS），Covey 最近一次来取件或推数据的时刻（秒，
+ *  不知道是 null）；message 是给人看的一句。Covey 自己回的 failed（词不对、不是使用者、旧版 Covey 不认）不带 data */
+export interface HistorySearchStopped {
+  stopped: HistorySearchStop;
+  last_seen: number | null;
+}
+
 /** v71：把选中对话导出为飞书云文档的结果（经 share_doc 回执 data 返回） */
 export interface ShareDocResult {
   url: string;
@@ -1421,11 +1497,12 @@ export interface OutboxResponse {
   seq: number;
   op_id: string;
   state: string;
-  /** 回执字段：只读 plugin_op 走 POST /api/outbox?wait=N 一跳直返时，或 steps_fetch、artifact_fetch 复用到已回执的旧单时附带；
-   *  旧服务端、超时未落定或复用到在途旧单时不带 */
+  /** 回执字段：只读 plugin_op、history_search（v105）走 POST /api/outbox?wait=N 一跳直返时，或 steps_fetch、artifact_fetch、history_search
+   *  复用到已回执的旧单时附带；history_search 因 Covey 不在线当场没发出去时也带（state 是 failed）。旧服务端、超时未落定或复用到在途旧单时不带 */
   message?: string;
   patched?: OutboxPatched;
   data?: OutboxStatus['data'];
+  picked_at?: string;
   waited?: boolean;
 }
 /** 按 op_id 读一条发件的结果（看板「整理」这种不属于话题的动作用） */
@@ -1438,8 +1515,10 @@ export interface OutboxStatus {
   /** K5（T1082）：Covey 回执时随带写进库的条目（POST /openapi/sync/ack 的 items）。有它就说明这条操作改到的数据回执前已经在库里：
    *  页面按 items 取一次增量（快照 ?since=、那个话题的轮次），不用再等 Covey 下一次推送；旧服务端、回执没带条目时没有这个键 */
   patched?: OutboxPatched;
-  /** v70/v71/v80/v82/v88/v93：按需拉取或导出操作（steps_fetch、share_doc、plugin_op、note_op、artifact_fetch、im_assist）随回执一次性返回的结果数据，常规列表接口不带此字段 */
-  data?: StepsFetchResult | ShareDocResult | PluginOpResultData | NoteOpResult | ArtifactFetchResult | ImAssistResult;
+  /** v70/v71/v80/v82/v88/v93/v105：按需拉取或导出操作（steps_fetch、share_doc、plugin_op、note_op、artifact_fetch、im_assist、history_search）随回执一次性返回的结果数据，常规列表接口不带此字段 */
+  data?: StepsFetchResult | ShareDocResult | PluginOpResultData | NoteOpResult | ArtifactFetchResult | ImAssistResult | HistorySearchResult | HistorySearchStopped;
+  /** v105：history_search 被 Covey 取走的时刻（ISO）。还是 new 而有它，说明 Covey 在搜，页面接着等；还没取走、别的发件都没有 */
+  picked_at?: string;
 }
 /** K5：回执随带的条目只给 type 和 key（正文已经落库，页面按它取增量）；data_rev 是写完这些条目之后的快照版本（见 SnapshotResponse.data_rev） */
 export interface OutboxPatched {

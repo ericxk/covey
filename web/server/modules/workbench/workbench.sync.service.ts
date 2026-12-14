@@ -25,6 +25,7 @@ import { arr, asRows, clipBody, lastOfEach, missingColumn, missingTable, num, ob
 import { backfillTurnsRoomAt, turnRoomAtOf } from './workbench.room-read';
 import { backfillTopicsLatestSummary } from './workbench.snapshot';
 import { artifactFetchResultOf, imAssistResultOf, stepsFetchResultOf, windowStepsPayload } from './workbench.shapes';
+import { historySearchResultOf, INBOX_FRESH, markPicked, noteInbox } from './workbench.history-search';
 import { ON_DEMAND_KINDS_SQL } from './workbench.outbox';
 import { readRev } from './workbench.rev';
 import { wake, waitForResult } from './workbench.wake';
@@ -38,11 +39,11 @@ const INBOX_STEP_MS = 200;
 export const SYNCED_EMPTY_MS = 30_000;
 /** v70/v80：过期按需回包缓存（payload._data）的异步清理节流间隔（毫秒） */
 const STEPS_DATA_CLEAN_MS = 5 * 60_000;
-/** 只读发件（只读 plugin_op、im_assist）的旧行多久删一次、一次最多删几行 */
+/** 只读发件（只读 plugin_op、im_assist、history_search）的旧行多久删一次、一次最多删几行 */
 const READ_OUTBOX_CLEAN_MS = 5 * 60_000;
 const READ_OUTBOX_CLEAN_BATCH = 2000;
-/** 回执带的 data 要先按页面收的样子核一遍的发件：产物内容（v88）和聊天区 AI 辅助的结果（v93） */
-const CHECKED_DATA_KINDS: readonly string[] = ['artifact_fetch', 'im_assist'];
+/** 回执带的 data 要先按页面收的样子核一遍的发件：产物内容（v88）、聊天区 AI 辅助的结果（v93）和搜更早的对话的结果（v105） */
+const CHECKED_DATA_KINDS: readonly string[] = ['artifact_fetch', 'im_assist', 'history_search'];
 /** v80：敏感插件回包（auth_* / secret_set 的 payload._data）60 秒强擦节流间隔（毫秒） */
 const PLUGIN_SENSITIVE_CLEAN_MS = 15_000;
 /** v76：删除墓碑表过期清理节流间隔（毫秒）与保留天数 */
@@ -1391,6 +1392,7 @@ export class WorkbenchSyncService {
     aborted: () => boolean = () => false,
     skip: number[] | null = null,
   ): Promise<InboxResponse> {
+    noteInbox();  // v105：取件心跳，搜更早的对话据它说 Covey 在不在线（workbench.history-search.ts）
     const { top: rowsTop, ...got } = await this.inboxRows(after, limit, waitMs, aborted, skip ?? []);
     // 取完再给最大 seq：它不会比这次给出去的小。Covey 的 after 比它还大说明这个库重建过或从旧备份恢复过，Covey 据此从头取。
     // 取到发件时它跟着那条查询一起回来（rowsTop），不再为每次取件多查一次库；什么也没给出（等满了、没有新操作）才另查
@@ -1413,12 +1415,14 @@ export class WorkbenchSyncService {
     let top: number | undefined;
     const fetchRows = async (): Promise<OutboxRow[]> => {
       const res = await this.db.execute(
-        sql`select seq::int as seq, op_id, kind, topic_key, project_key, payload, _created_at as created_at,
+        sql`select seq::int as seq, op_id, kind, topic_key, project_key, payload - '_picked_at' as payload, _created_at as created_at,
             (select coalesce(max(seq), 0) from outbox)::bigint as top
-          from outbox where state = 'new' and seq > ${after}${skipped} order by seq asc limit ${limit}`,
+          from outbox where state = 'new' and seq > ${after}${skipped}${INBOX_FRESH} order by seq asc limit ${limit}`,
       );
       const rows = asRows<OutboxRow & { top?: string | number | null }>(res);
       top = rows.length ? Number(rows[0].top) : undefined;
+      // v105：给出去的搜索记下取走的时刻（INBOX_FRESH 已挡掉发出超过 15 秒、没人等了的）；这个时刻是网页服务端自己记的，不给 Covey
+      await markPicked(this.db, rows);
       return rows.map(({ top: _top, ...row }) => row as OutboxRow);
     };
     if (waitMs === null) {
@@ -1488,7 +1492,7 @@ export class WorkbenchSyncService {
         .filter((r: AckResult) => r.data !== undefined && r.data !== null && (r.kind === undefined || CHECKED_DATA_KINDS.includes(r.kind)))
         .map((r: AckResult) => str(r.op_id));
       const checkedKinds = new Map<string, string>(withData.length
-        ? asRows<{ op_id: string; kind: string }>(await this.db.execute(sql`select op_id, kind from outbox where kind in ('artifact_fetch', 'im_assist')
+        ? asRows<{ op_id: string; kind: string }>(await this.db.execute(sql`select op_id, kind from outbox where kind in ('artifact_fetch', 'im_assist', 'history_search')
             and op_id in (${sql.join(withData.map((x: string) => sql`${x}`), sql`, `)})`)).map((x: { op_id: string; kind: string }): [string, string] => [x.op_id, x.kind])
         : []);
       const prepared = results.map((r: AckResult) => {
@@ -1508,6 +1512,16 @@ export class WorkbenchSyncService {
               message = textBytes > ARTIFACT_TEXT_MAX_BYTES
                 ? `这个文件的文本超过网页一次能显示的 ${ARTIFACT_TEXT_MAX_BYTES / 1024} KB，请在飞书云空间打开`
                 : '产物内容格式不对，没能显示，请在飞书云空间打开';
+            } else if (bytes <= ACK_DATA_MAX_BYTES && checkedKind === 'history_search') {
+              // v105：搜更早的对话的结果按页面收的样子核过再存（workbench.history-search.ts historySearchResultOf）
+              const found = historySearchResultOf(rawObj);
+              if (found) {
+                data = found as unknown as Record<string, unknown>;
+              } else {
+                this.logger.warn(`回执 ${str(r.op_id)} 的搜索结果不合约定，置为 failed`);
+                state = 'failed';
+                message = '搜索结果的格式不对，没能显示，请稍后再搜';
+              }
             } else if (bytes <= ACK_DATA_MAX_BYTES && checkedKind === 'im_assist') {
               const assist = imAssistResultOf(rawObj);
               if (assist) {
@@ -1672,7 +1686,7 @@ export class WorkbenchSyncService {
   }
 
   /**
-   * 异步节流删掉只读发件的旧行（只读 plugin_op、v93 起还有 im_assist）：回执带的结果 10 分钟后已清掉，页面不会再按 op_id 问，
+   * 异步节流删掉只读发件的旧行（只读 plugin_op、v93 起还有 im_assist、v105 起还有 history_search）：回执带的结果 10 分钟后已清掉，页面不会再按 op_id 问，
    * 留着只会让发件表越来越大。写操作（发消息、标已读等）的行照旧保留；一次最多删 READ_OUTBOX_CLEAN_BATCH 行，保留最大 seq 防 max_seq 回退。
    */
   private async maybeCleanReadOutbox(): Promise<void> {
@@ -1684,10 +1698,12 @@ export class WorkbenchSyncService {
     try {
       await this.db.execute(sql`delete from outbox where seq in (
           select seq from outbox
-          where ((kind = 'plugin_op' and payload->>'action' in (${actions})) or kind = 'im_assist')
-            and state in ('done', 'failed')
-            and payload->'_data' is null
-            and acked_at < now() - interval '15 minutes'
+          where (((kind = 'plugin_op' and payload->>'action' in (${actions})) or kind in ('im_assist', 'history_search'))
+              and state in ('done', 'failed')
+              and payload->'_data' is null
+              and acked_at < now() - interval '15 minutes'
+            -- v105：页面没再来问、一直停在 new 的搜索（取件早就不给它了）
+            or (kind = 'history_search' and state = 'new' and _created_at < now() - interval '15 minutes'))
             and seq < (select coalesce(max(seq), 0) from outbox)
           limit ${READ_OUTBOX_CLEAN_BATCH})`);
     } catch (e: unknown) {

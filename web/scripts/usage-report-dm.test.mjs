@@ -9,8 +9,8 @@ import { checkOutbox, usageReportDmShape } from '../server/modules/workbench/wor
 const ID = 'a'.repeat(32);
 const picture = (extra = {}) => ({ id: ID, name: 'covey-日报-2026-12-13.png', mime: 'image/png', size: 1_600_000, ...extra });
 
-test('数据约定升到 v104，发件多 usage_report_dm，名字放得进发件表 kind 列（varchar(16)）', () => {
-  assert.equal(CONTRACT_VERSION, 104);
+test('数据约定 v104 起发件多 usage_report_dm，名字放得进发件表 kind 列（varchar(16)）', () => {
+  assert.ok(CONTRACT_VERSION >= 104);
   assert.ok(OUTBOX_KINDS.includes('usage_report_dm'));
   assert.ok('usage_report_dm'.length <= 16);
   assert.equal(USAGE_REPORT_PNG_MAX_BYTES, 10 * 1024 * 1024);

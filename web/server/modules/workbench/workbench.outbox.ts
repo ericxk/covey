@@ -1,8 +1,9 @@
 /** 页面的发件箱（POST /api/outbox、GET /api/outbox/:opId）：收下一条操作（形状校验在 workbench.outbox-check.ts）、查它的结果，和最近的发件 */
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
-import { isOutboxKind, isSyncType, USAGE_REPORT_PNG_MAX_BYTES, type OutboxRequest, type OutboxResponse, type OutboxStatus, type OutboxView, type SayFile, type SyncRef } from '@shared/api.interface';
+import { HISTORY_SEARCH_EXPIRE_MS, HISTORY_SEARCH_REUSE_MS, isOutboxKind, isSyncType, USAGE_REPORT_PNG_MAX_BYTES, type HistorySearchResult, type OutboxRequest, type OutboxResponse, type OutboxStatus, type OutboxView, type SayFile, type SyncRef } from '@shared/api.interface';
 import { Batcher, type Executes } from './workbench.guard';
+import { annotate, historySearchDataOf, offlineNow, stopOf, stopRow } from './workbench.history-search';
 import { checkOutbox, sayFiles } from './workbench.outbox-check';
 import { noteOpResultOf } from './workbench.notes';
 import { isPluginReadAction, isPluginReadDedupeAction, isSensitivePluginDataExpired, pluginOpResultOf } from './workbench.plugins';
@@ -17,11 +18,11 @@ export const PLUGIN_READ_DEDUPE_WINDOW = 512;
 /** 发件的 payload 给页面时去掉内部字段 _patched（K5）和 _data（v70 按需步骤回包、v88 产物内容等），只给 GET /api/outbox/:opId 用 */
 export const OUT_PAYLOAD = sql.raw(`payload - '_patched' - '_data' as payload`);
 /**
- * 按需回包的发件（v70 步骤、v71 分享、v80 插件、v82 笔记、v88 产物、v93 聊天区 AI 辅助）：结果放在回执的一次性 data 里，页面按 op_id 取。
+ * 按需回包的发件（v70 步骤、v71 分享、v80 插件、v82 笔记、v88 产物、v93 聊天区 AI 辅助、v105 搜更早的对话）：结果放在回执的一次性 data 里，页面按 op_id 取。
  * 它们不进话题的最近发件（不然页面会冒出回执气泡、还挤占那 20 条），已消费的 _data 十分钟后清掉。
  * 话题发件列表、话题轮次接口和清理任务都用这一份；以前各写一份，新加的 artifact_fetch 就漏在了轮次接口里。
  */
-export const ON_DEMAND_KINDS = ['steps_fetch', 'share_doc', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist'] as const;
+export const ON_DEMAND_KINDS = ['steps_fetch', 'share_doc', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist', 'history_search'] as const;
 export const ON_DEMAND_KINDS_SQL = sql.raw(`(${ON_DEMAND_KINDS.map((k: string) => `'${k}'`).join(', ')})`);
 
 /** K5：发件 payload 里记的 _patched（{items: [{type, key}], data_rev}）→ OutboxStatus.patched；没有、形状不对是 undefined */
@@ -55,11 +56,24 @@ export class OutboxStore {
   constructor(db: Executes) {
     this.db = db;
     this.acks = new Batcher<string, OutboxStatus>(async (ids: string[]): Promise<Map<string, OutboxStatus>> => {
-      const rows = asRows<OutboxStatus & { patched?: unknown; data?: unknown; action?: string | null; acked_at?: unknown }>(await this.db.execute(sql`select op_id, kind, state, coalesce(message, '') as message,
-          _created_at as created_at, acked_at, payload->>'action' as action, payload->'_patched' as patched, payload->'_data' as data
+      type Row = OutboxStatus & { patched?: unknown; data?: unknown; action?: string | null; acked_at?: unknown; age_ms?: number | null; ran_ms?: number | null };
+      const rows = asRows<Row>(await this.db.execute(sql`select op_id, kind, state, coalesce(message, '') as message,
+          _created_at as created_at, acked_at, payload->>'action' as action, payload->'_patched' as patched, payload->'_data' as data,
+          payload->>'_picked_at' as picked_at,
+          case when kind = 'history_search' and state = 'new' then extract(epoch from now() - _created_at) * 1000 end as age_ms,
+          case when kind = 'history_search' and state = 'new' and payload ? '_picked_at'
+            then extract(epoch from now() - (payload->>'_picked_at')::timestamptz) * 1000 end as ran_ms
         from outbox where op_id in (${sql.join(ids.map((x: string) => sql`${x}`), sql`, `)})`));
+      // v105：还是 new 的搜索，没取走过了 15 秒、取走了过了 45 秒还没回执的，在这里记成没搜成（workbench.history-search.ts）
+      for (const r of rows) {
+        const why = r.kind === 'history_search' && r.state === 'new'
+          ? stopOf(r.age_ms === null || r.age_ms === undefined ? null : Number(r.age_ms), r.ran_ms === null || r.ran_ms === undefined ? null : Number(r.ran_ms))
+          : null;
+        const stopped = why ? await stopRow(this.db, r.op_id, why) : null;
+        if (stopped) Object.assign(r, { state: stopped.state, message: stopped.message, data: stopped.data });
+      }
       const nowMs: number = Date.now();
-      return new Map(rows.map(({ patched, data, action, acked_at, ...r }): [string, OutboxStatus] => {
+      return new Map(rows.map(({ patched, data, action, acked_at, age_ms: _age, ran_ms: _ran, picked_at, ...r }): [string, OutboxStatus] => {
         const p: OutboxStatus['patched'] | undefined = patchedOf(patched);
         const parsedData = data !== undefined && data !== null ? (typeof data === 'string' ? safeJson(data) : data) : null;
         let d: OutboxStatus['data'] | undefined;
@@ -67,6 +81,7 @@ export class OutboxStore {
           if (r.kind === 'share_doc') d = shareDocResultOf(parsedData);
           else if (r.kind === 'artifact_fetch') d = artifactFetchResultOf(parsedData);
           else if (r.kind === 'im_assist') d = imAssistResultOf(parsedData);
+          else if (r.kind === 'history_search') d = historySearchDataOf(parsedData);
           else if (r.kind === 'note_op') d = noteOpResultOf(parsedData);
           else if (r.kind === 'plugin_op') {
             d = isSensitivePluginDataExpired(action, acked_at, nowMs) ? undefined : pluginOpResultOf(parsedData);
@@ -74,7 +89,7 @@ export class OutboxStore {
             d = stepsFetchResultOf(parsedData);
           }
         }
-        return [r.op_id, { ...r, ...(p ? { patched: p } : {}), ...(d ? { data: d } : {}) }];
+        return [r.op_id, { ...r, ...(p ? { patched: p } : {}), ...(d ? { data: d } : {}), ...(picked_at ? { picked_at } : {}) }];
       }));
     });
   }
@@ -140,6 +155,28 @@ export class OutboxStore {
         order by seq desc limit 1`))[0];
       if (reuse) return reuse;
     }
+    // v105：同一句搜索（checkOutbox 理过的 payload 相同）在途且还没过期的、30 秒内搜到了的直接复用，不让 Covey 再搜一遍
+    if (req.kind === 'history_search') {
+      const reuse = asRows<OutboxResponse>(await this.db.execute(sql`select seq::int as seq, op_id, state
+        from outbox
+        where kind = 'history_search'
+          and (payload - '_patched' - '_data' - '_picked_at') = ${JSON.stringify(payload)}::jsonb
+          and (
+            (state = 'new' and _created_at > now() - make_interval(secs => ${HISTORY_SEARCH_EXPIRE_MS / 1000}))
+            or (state = 'done' and payload->'_data' is not null and acked_at > now() - make_interval(secs => ${HISTORY_SEARCH_REUSE_MS / 1000}))
+          )
+        order by seq desc limit 1`))[0];
+      if (reuse) return this.reusedReceipt(reuse);
+      // Covey 好一阵既没来取件也没推数据：这一单当场记成没搜成、说清原因，不让页面白等 15 秒
+      const offline = await offlineNow(this.db);
+      if (offline) {
+        const row = asRows<OutboxResponse>(await this.db.execute(sql`insert into outbox(op_id, kind, payload, state, message, acked_at)
+            values (${opId}, 'history_search', ${JSON.stringify({ ...payload, _data: offline.data })}::jsonb, 'failed', ${offline.message}, now())
+            on conflict (op_id) do nothing returning seq::int as seq, op_id, state`))[0];
+        if (!row) throw new ConflictException('这个操作已经发过了');
+        return { ...row, message: offline.message, data: offline.data };
+      }
+    }
     // 敏感词脱敏已下线：旧页面还带着的 redaction 直接丢掉，不报错也不往下传
     if (req.kind === 'launch' || req.kind === 'switch') delete payload.redaction;
     // v25/v87/v100：say、launch、回答问题卡（answer）以及聊天插件发信（im_send / im_reply）共用 /api/uploads 校验与绑定
@@ -200,6 +237,12 @@ export class OutboxStore {
     };
   }
 
+  /** v105：搜到了的 history_search 对上网页库（workbench.history-search.ts annotate）；别的原样 */
+  private async annotated(status: OutboxStatus): Promise<OutboxStatus> {
+    if (status.kind !== 'history_search' || status.state !== 'done' || !status.data || !('groups' in status.data)) return status;
+    return { ...status, data: await annotate(this.db, status.data as HistorySearchResult) };
+  }
+
   /**
    * 建单并在只读 plugin_op 带 waitMs > 0 时原地等回执一跳直返，省去前端二次 GET /api/outbox/:opId 往返。
    * 写操作或非 plugin_op 忽略 waitMs 立即返回建单结果；等满超时仍未 ack 时返回 state='new' 由前端无缝续轮询。
@@ -211,7 +254,8 @@ export class OutboxStore {
   ): Promise<OutboxResponse> {
     const created: OutboxResponse = await this.addOutbox(req);
     const action: unknown = (req?.payload as Record<string, unknown> | undefined)?.action;
-    if (waitMs <= 0 || req?.kind !== 'plugin_op' || !isPluginReadAction(action)) {
+    const waits: boolean = (req?.kind === 'plugin_op' && isPluginReadAction(action)) || req?.kind === 'history_search';
+    if (waitMs <= 0 || !waits || (created.state !== 'new' && created.state !== 'done')) {
       return created;
     }
     // 刚建（或复用到还在途）的单是 new：第一次查库一定还是 new，直接挂着等 Covey 的回执叫醒，省一次查库和攒批的 15 毫秒
@@ -228,6 +272,7 @@ export class OutboxStore {
       message: status.message,
       ...(status.patched ? { patched: status.patched } : {}),
       ...(status.data ? { data: status.data } : {}),
+      ...(status.picked_at ? { picked_at: status.picked_at } : {}),
       waited: true,
     };
   }
@@ -251,7 +296,7 @@ export class OutboxStore {
       last = row;
       return row;
     };
-    return waitFor<OutboxStatus>(
+    const status: OutboxStatus = await waitFor<OutboxStatus>(
       'ack',
       waitMs,
       OUTBOX_STEP_MS,
@@ -266,5 +311,6 @@ export class OutboxStore {
       () => last as unknown as OutboxStatus,
       aborted,
     );
+    return this.annotated(status);
   }
 }

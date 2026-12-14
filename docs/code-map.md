@@ -325,6 +325,7 @@
 | `app/web/web_catalog.py` | 话题索引: one `catalog` row a topic for the page's list of every topic and its search |
 | `app/web/web_collect.py` | 网页工作台同步的收集: `Collector` reads the records of the owner's chat and makes the items (topics, turns, questions … |
 | `app/web/web_files.py` | 网页上传的附件 |
+| `app/web/web_history_search.py` | 搜更早的对话: the page's search over the words of every turn this machine keeps, for what the page's own database … |
 | `app/web/web_im_assist.py` | 网页聊天区的只读 AI 辅助: a summary of a stretch of a group chat or a thread, or a draft of the owner's reply, from the … |
 | `app/web/web_images.py` | The images of a turn on the web page |
 | `app/web/web_launch.py` | 网页开新话题 |

@@ -83,6 +83,7 @@ Covey 里每个概念只有一个中文名和一个英文名。界面、提示�
 | 产品 | Covey | Covey | — | |
 | 跑在开发机上的服务进程 | Bridge | Bridge | — | 只在内部、日志和文档里用。 |
 | 任务进程写下的记录、执行过程和检查点，经本机的 socket 直接交给 Bridge 的内存，网页和看板不再从网络盘读回来 | 本机实时通道 | live channel（`core/live_channel.py`） | — | `COVEY_LIVE_CHANNEL=1`，要先设本机运行锁；诊断里这样写。见[本机运行锁 · 本机实时通道](runtime-locks.md#本机实时通道)。 |
+| 网页上的搜索在网页库之外，再到跑 Covey 的机器上搜更早的对话正文（30 天没动静的话题、长话题早些的轮次、按月归档收起来的轮次） | 搜更早的对话 | history search（发件 `history_search`，`app/web/web_history_search.py`） | — | 页面先搜自己的库，用户回车或点它才发；网页库里已有的轮次由网页服务端标出来，页面据此去重。 |
 
 ## 状态词
 

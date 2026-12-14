@@ -1199,6 +1199,64 @@ test('数据约定 v88（artifact_fetch）：产物文本按 UTF-8 字节超过�
   assert.match(oddSt.message, /格式不对/u);
 });
 
+test('数据约定 v105（history_search）：搜更早的对话取件只给理过的词、记下取走时刻，回执结果对上网页库，同一句 30 秒内复用，形状不对的回执记 failed', async () => {
+  const cookie = approved.session;
+  await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
+    { type: 'turn', key: 't9:9001', rev: 'hs', data: { topic_key: 't9', seq: 9001, role: 'agent', status: 'done', job_id: '4321', body: 'sqlite 锁超时查完了' } },
+  ] } });
+  assert.equal((await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'hs-bad', kind: 'history_search', payload: { query: 'T9' } } })).status, 400, '只写 T 号的打回');
+  assert.equal((await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'hs-tk', kind: 'history_search', topic_key: 't9', payload: { query: 'sqlite' } } })).status, 400);
+
+  await open('inbox?after=0&limit=1', { key: SECOND_KEY });  // Covey 刚来取过件：在线
+  const post = await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'hs-ok', kind: 'history_search', payload: { query: ' SQLite  锁超时 ' } } });
+  assert.equal(post.status, 201);
+  assert.equal((await post.json()).state, 'new');
+  const take = async () => (await (await open('inbox?after=0&limit=200', { key: SECOND_KEY })).json()).items.find((x) => x.op_id === 'hs-ok');
+  const row = await take();
+  assert.deepEqual(row.payload, { query: 'sqlite 锁超时', limit: 20 });
+  const picked = (await (await api('/api/outbox/hs-ok', { cookie })).json()).picked_at;
+  assert.ok(picked && Number.isFinite(Date.parse(picked)), '取走以后页面看得到取走时刻');
+  assert.deepEqual((await take()).payload, { query: 'sqlite 锁超时', limit: 20 }, '再取一次也不带网页服务端自己记的 _picked_at');
+  assert.equal((await (await api('/api/outbox/hs-ok', { cookie })).json()).picked_at, picked, '取走时刻只记第一次');
+
+  // 换个写法的同一句在途：复用旧单
+  const dup = await (await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'hs-dup', kind: 'history_search', payload: { query: 'sqlite 锁超时', limit: 20 } } })).json();
+  assert.equal(dup.op_id, 'hs-ok');
+
+  const hit = (jobId) => ({ job_id: jobId, turn: 2, role: 'agent', where: '回复', snippet: 'sqlite 锁超时查完了', at: 1_765_000_000, archived: false });
+  const data = {
+    terms: ['sqlite', '锁超时'], total: 2, more: false, archive: 'searched', archive_note: '', ms: 9,
+    groups: [
+      { topic_key: 't9', number: 9, title: '分页话题', kind: 'topic', project_key: null, chat: '', count: 1, at: 1_765_000_000, hits: [{ ...hit('4321'), path: '/abs' }] },
+      { topic_key: 'c_gone', number: 77, title: '老话题', kind: 'topic', project_key: null, chat: '', count: 1, at: 1_764_000_000, hits: [hit('12')] },
+    ],
+  };
+  assert.equal((await open('ack', { method: 'POST', key: SECOND_KEY, body: { results: [{ seq: row.seq, op_id: 'hs-ok', state: 'done', message: '找到 2 轮（2 个话题）', data }] } })).status, 201);
+  const st = await (await api('/api/outbox/hs-ok', { cookie })).json();
+  assert.equal(st.state, 'done');
+  assert.deepEqual(st.data.groups.map((g) => [g.topic_key, g.on_page, g.hits[0].seq]), [['t9', true, 9001], ['c_gone', false, undefined]]);
+  assert.equal('path' in st.data.groups[0].hits[0], false, '只留认得的字段');
+
+  // 搜到了的 30 秒内同一句再搜：POST 带 wait 一跳拿回结果，不再进 inbox
+  const again = await (await api('/api/outbox?wait=2', { method: 'POST', cookie, body: { op_id: 'hs-again', kind: 'history_search', payload: { query: 'SQLITE 锁超时' } } })).json();
+  assert.equal(again.op_id, 'hs-ok');
+  assert.equal(again.data.groups[0].hits[0].seq, 9001);
+  assert.equal((await (await open('inbox?after=0&limit=200', { key: SECOND_KEY })).json()).items.some((x) => x.kind === 'history_search'), false);
+
+  // 回执形状不对：记 failed、不给 data
+  await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'hs-odd', kind: 'history_search', payload: { query: '分页话题' } } });
+  const odd = (await (await open('inbox?after=0&limit=200', { key: SECOND_KEY })).json()).items.find((x) => x.op_id === 'hs-odd');
+  await open('ack', { method: 'POST', key: SECOND_KEY, body: { results: [{ seq: odd.seq, op_id: 'hs-odd', state: 'done', message: '找到 1 轮', data: { ...data, archive: 'maybe' } }] } });
+  const oddSt = await (await api('/api/outbox/hs-odd', { cookie })).json();
+  assert.equal(oddSt.state, 'failed');
+  assert.equal(oddSt.data, undefined);
+  assert.match(oddSt.message, /搜索结果的格式不对/u);
+
+  // 常规话题轮次接口不带搜索单
+  const turnsRes = await (await api('/api/topics/t9/turns', { cookie })).json();
+  assert.equal(turnsRes.outbox.some((o) => o.kind === 'history_search'), false);
+});
+
 test('网页只读分享、飞书文档导出（share_doc）与历史图片复用（reuse_images）（v71）', async () => {
   const cookie = approved.session;
   // 1. 创建网页分享：未登录被拒，登录后成功

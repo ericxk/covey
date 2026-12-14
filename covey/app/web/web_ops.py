@@ -94,6 +94,9 @@ KINDS) as the owner's own and says (state, message) for the ack.
 - ``usage_report_dm`` (data contract v104, the owner's only): the usage report picture the page drew and uploaded (``files``, one PNG)
   sent to the owner's private chat with the bot on Feishu, never a group and never as 代发 (app/web/web_report_dm.py),
   no topic or project. Without Feishu, or before the Bridge knows that chat, it is ``failed`` saying so.
+- ``history_search`` (data contract v105, the owner's only): 搜更早的对话, the words of the turns this machine keeps searched for
+  what the page's database does not have (app/web/web_history_search.py), read-only, no topic or project; in its own lane, the
+  answer rides the ack's data. The 老对话全文索引 being built or not on this machine is said in it (``archive``), not a failure.
 The topic or project has to be the owner's private chat's, known and not over; anything else is ``failed`` with the reason. A topic of
 a group the page shows (data contract v61, app/web/web_sync.py group_scope) is the one exception: every operation on it runs in its
 group (``chat_for``), as the owner's click or message there would (stop and answer update the group's cards, a say is the group topic's
@@ -122,8 +125,8 @@ from covey.app.card_lanes import after_ack
 from covey.app.runtime import job_stage, supplement_target_of
 from covey.app.panels import bg_commands, quota_watch, schedules, self_upgrade
 from covey.app import artifact_policy
-from covey.app.web import (web_artifacts, web_files, web_im_assist, web_memory, web_plugin_images, web_plugins, web_quota,
-                           web_report_dm, web_turns)
+from covey.app.web import (web_artifacts, web_files, web_history_search, web_im_assist, web_memory, web_plugin_images,
+                           web_plugins, web_quota, web_report_dm, web_turns)
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import BACKUP, STOP_AUTO_RETRY
 from covey.core import agent_command, bg, board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
@@ -258,7 +261,7 @@ class Ops:
         # op_id -> topics an operation changed besides its own topic_key (project_autonomy: the project's topics), touched with its
         # ack (app/web/web_sync.py) so their items do not wait for the next full pass.
         self._touched_topics = {}
-        self._op_data = {}  # op_id -> ephemeral read-only payload carried on /sync/ack (steps_fetch, share_doc, plugin_op, note_op, artifact_fetch, im_assist).
+        self._op_data = {}  # op_id -> ephemeral read-only payload carried on /sync/ack (steps_fetch, share_doc, plugin_op, note_op, artifact_fetch, im_assist, history_search).
         self._plugin_push = set()  # op_ids of plugin_op actions that changed state and should K5-refresh plugin:* before ack.
         self._note_patch = {}  # op_id -> (scope, key) of note_op mutations that should K5-refresh topic/project note_meta.
         self.steps_max_bytes = lambda: web_turns.FULL_STEPS_BYTES
@@ -422,7 +425,8 @@ class Ops:
                        "queue_edit": self.queue_edit, "owner_send_act": self.owner_send_act,
                        "plugin_op": self.plugin_op, "note_op": self.note_op,
                        "artifact_fetch": self.artifact_fetch, "im_assist": self.im_assist,
-                       "browser_op": self.browser_op, "usage_report_dm": self.usage_report_dm}.get(kind)
+                       "browser_op": self.browser_op, "usage_report_dm": self.usage_report_dm,
+                       "history_search": self.history_search}.get(kind)
             if handler is None:
                 raise ValueError(f"不认识的操作：{kind[:20]}")
             chat = self.runtime.access.owner_space()
@@ -1252,6 +1256,21 @@ class Ops:
         sent = web_report_dm.send(self.env, self.fetch, str(row["op_id"]), listed)
         self.runtime.log(f"usage report sent from the page message={sent[-8:]}")
         return "已发到你和机器人的飞书私聊"
+
+    # -- history_search (data contract v105) -------------------------------------------------------------------------------
+
+    def history_search(self, state, chat, row, payload) -> str:
+        """搜更早的对话 (app/web/web_history_search.py): read-only, in its own ``history-search`` lane (app/web/web_sync.py), two at a
+        time. Searches the owner's private chat ``chat`` and the groups the page shows; the answer rides the ack's data."""
+        if any(row.get(key) for key in ("topic_key", "project_key")):
+            raise ValueError("history_search 不带 topic_key 和 project_key（专项写在 payload 的 project_key）")
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
+            raise ValueError("只有机器人的使用者能搜更早的对话")
+        req = web_history_search.request(payload)
+        data = web_history_search.answer(self.env, chat, self.shown(), req)
+        self._set_op_data(str(row.get("op_id") or ""), data)
+        topics = len(data["groups"])
+        return f"找到 {data['total']} 轮（{topics} 个话题）" if data["total"] else "更早的对话里没有找到"
 
     # -- artifact_fetch ----------------------------------------------------------------------------------------------------
 

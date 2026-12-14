@@ -543,7 +543,8 @@ export class WorkbenchController {
     // 没刷新的旧页面发来的话不收：它按旧的规则算交给谁，修过的串台会再出现
     const stale: string = body?.kind === 'say' ? staleRefusal(req.headers[WEB_BUILD_HEADER.toLowerCase()], servedBuild()) : '';
     if (stale) throw new ConflictException(stale);
-    const waitMs: number = body?.kind === 'plugin_op' && isPluginReadAction(action)
+    // 只读 plugin_op 和 v105 的搜更早的对话可以带 wait：建单后原地等回执，一跳直返
+    const waitMs: number = (body?.kind === 'plugin_op' && isPluginReadAction(action)) || body?.kind === 'history_search'
       ? waitSeconds(wait, OUTBOX_WAIT_MAX) * 1000
       : 0;
     let closed = false;

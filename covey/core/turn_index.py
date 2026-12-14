@@ -101,6 +101,9 @@ CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
 ROOT = Path(__file__).resolve().parents[2]  # Where ``covey`` is imported from, for the build child.
 
 _status: dict[str, str] = {}  # State directory -> why its index cannot answer now ('' once it can), as its Keeper says.
+# State directories whose index cannot answer now but will without anyone doing anything: being built here, or by the Bridge that
+# holds its lock. Not in it while ``_status`` says why it never will on this machine (no place, no trigram, its folder unusable).
+_waiting: set[str] = set()
 
 
 class Stopped(Exception):
@@ -109,9 +112,11 @@ class Stopped(Exception):
 
 @dataclasses.dataclass(frozen=True)
 class Older:
-    """What the index found: ``turns``, each (its record's RECORD fields, its words), or why it could not look (``missing``)."""
+    """What the index found: ``turns``, each (its record's RECORD fields, its words), or why it could not look (``missing``);
+    ``waiting`` when that is only for now (being built), not for good on this machine."""
     turns: tuple = ()
     missing: str = ""
+    waiting: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -656,7 +661,7 @@ def older(state_dir, needles, chats, skip=frozenset()) -> Older:
         return Older(missing=where)
     path = current(folder)
     if path is None:
-        return Older(missing=status(state_dir) or "本机的老对话全文索引还没建好")
+        return Older(missing=status(state_dir) or "本机的老对话全文索引还没建好", waiting=str(Path(state_dir)) in _waiting)
     needles = sorted({fold(needle) for needle in needles if needle})
     long, short = [needle for needle in needles if len(needle) >= 3], tuple(needle for needle in needles if len(needle) < 3)
     turns = []
@@ -721,8 +726,13 @@ class Keeper:
         self.state = Path(state_dir)
         self.log = log
 
-    def say(self, words):
+    def say(self, words, waiting=False):
+        """Why the index cannot answer now ('' once it can); ``waiting`` when it will once built (``Older.waiting``)."""
         _status[str(self.state)] = words
+        if waiting:
+            _waiting.add(str(self.state))
+        else:
+            _waiting.discard(str(self.state))
 
     def run(self, shutdown):
         """Until ``shutdown``: one Bridge (``LOCK``) keeps the index; any other waits, as does one without a place for it."""
@@ -747,7 +757,7 @@ class Keeper:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     break
                 except OSError:
-                    self.say("本机的老对话全文索引正由另一个 Bridge 进程维护")
+                    self.say("本机的老对话全文索引正由另一个 Bridge 进程维护", waiting=True)
                     if shutdown.wait(RETRY_SECONDS):
                         return
             self.keep(folder, shutdown)
@@ -777,7 +787,7 @@ class Keeper:
                 if path is not None:
                     self.log(f"turn index {path.name} not used: {why}")
                     _pointer(folder).unlink(missing_ok=True)
-                self.say("本机的老对话全文索引还在建，建好前只搜近期的轮次")
+                self.say("本机的老对话全文索引还在建，建好前只搜近期的轮次", waiting=True)
                 if shutdown.wait(max(0.0, BUILD_DELAY - (time.monotonic() - started))):
                     return
                 if self.build(folder, shutdown) is None and shutdown.wait(RETRY_SECONDS):

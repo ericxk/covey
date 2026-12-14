@@ -309,9 +309,10 @@ class ContractTest(WebCase):
         from covey.app.web import web_plugins
         from covey.app.web.web_settings import page_ops
 
-        self.assertEqual(web_sync.CONTRACT_VERSION, 104)
+        self.assertEqual(web_sync.CONTRACT_VERSION, 105)
         self.assertIn("usage_report_dm", web_sync.KINDS)
         self.assertIn("usage_report_dm", page_ops(self.state))
+        self.assertIn("history_search", page_ops(self.state))  # v105 搜更早的对话: every Covey does it, with or without the index.
         self.assertEqual(web_sync.CATALOG_FROM, 103)
         self.assertIn("catalog", web_sync.TYPES)
         self.assertEqual(web_sync.LEDGER_FROM, 98)
