@@ -11,7 +11,11 @@
     const isDaily = view.period === 'daily';
     const hidden = k.isHidden(view);
     const sp = k.activeSpan(view);
-    const items = k.buckets(view, 8);
+    const hero = k.storyHero(view);
+    const ser = k.storySeries(view, hero, 8);
+    const items = ser.items;
+    const fmtVal = ser.fmt;
+    const unitWord = ser.unitWord;
     const maxV = Math.max(...items.map(x => x.value), 0.001);
     const pk = items.reduce((best, cur, i) => (cur.value > items[best].value ? i : best), 0);
     const pkItem = items[pk] || {label: '当日', spanLabel: '00–03 点', value: 0};
@@ -77,13 +81,13 @@
       k.text(sp.to, r1 - 8, 108, {size: 34, weight: 900, fill: c.ink, anchor: 'end', mono: true}),
       k.text(sp.toSub, r1 - 8, 130, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end'}),
 
-      // 中央硬票运程框（合排数字与单位）
+      // 中央硬票运程框（有看点换核时以当前看点为主数字，否则保留累计工时）
       `<rect x="${l1}" y="146" width="${s1 - 12}" height="86" fill="${c.fare}" stroke="${c.ink}" stroke-width="1.8"/>`,
-      k.numUnit(k.one(m.hours), '小时', l1 + 16, 208, {
+      k.numUnit(hero ? hero.num : k.one(m.hours), hero ? hero.unit : '小时', l1 + 16, 208, {
         size: 54, unitSize: 20, weight: 900, unitWeight: 700, fill: c.ink, width: 225, track: -2, dx: 7,
       }),
-      k.text(roundLabel, r1 - 24, 184, {size: 20, weight: 800, fill: c.accent, anchor: 'end', width: 210, num: true}),
-      k.text(`折合 ${k.one(m.workdays)} 个工作日`, r1 - 24, 212, {size: 14, weight: 700, fill: c.muted, anchor: 'end', width: 210}),
+      k.text(hero ? hero.label : roundLabel, r1 - 24, 184, {size: 20, weight: 800, fill: c.accent, anchor: 'end', width: 210, num: true}),
+      k.text(hero ? (hero.sub || roundLabel) : `折合 ${k.one(m.workdays)} 个工作日`, r1 - 24, 212, {size: 14, weight: 700, fill: c.muted, anchor: 'end', width: 210}),
 
       // 主票底部乘车人、日期与核验印（实时态不与右上“截至 HH:MM”重复）
       k.seal(view.owner, l1, 248, 34, c.ink),
@@ -112,7 +116,9 @@
 
       // 副票头
       k.text(
-        isDaily ? '副票 · 0–24 点沿途 8 站工时' : (items[0] && items[0].kind === 'weekly' ? `副票 · 近 ${m.days} 天按周工时` : (items[0] && items[0].kind === 'segment' ? `副票 · 近 ${m.days} 天分段工时` : `副票 · 近 ${m.days} 天逐站工时`)),
+        ser.metric !== 'hours'
+          ? `副票 · ${ser.title}`
+          : (isDaily ? '副票 · 0–24 点沿途 8 站工时' : (items[0] && items[0].kind === 'weekly' ? `副票 · 近 ${m.days} 天按周工时` : (items[0] && items[0].kind === 'segment' ? `副票 · 近 ${m.days} 天分段工时` : `副票 · 近 ${m.days} 天逐站工时`))),
         l2, 44, {size: 16.5, weight: 800, fill: c.ink, width: 280},
       ),
       k.text(
@@ -162,7 +168,7 @@
         }
       }
 
-      const valTxt = it.isFuture ? '未到' : (it.isPartial ? `${k.one(it.value)} 小时*` : `${k.one(it.value)} 小时`);
+      const valTxt = it.isFuture ? '未到' : (it.isPartial ? `${fmtVal(it.value)} ${unitWord}*` : `${fmtVal(it.value)} ${unitWord}`);
       out.push(k.text(valTxt, r2, ry, {size: 15.5, weight: hi ? 800 : 700, fill: it.isFuture ? c.muted : (hi ? c.accent : c.ink), anchor: 'end', width: 100, num: true}));
     });
 

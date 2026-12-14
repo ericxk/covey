@@ -26,7 +26,11 @@
     const k = opts.kit, c = opts.palette, W = opts.width, H = opts.height, m = view.metrics;
     const isDaily = view.period === 'daily';
     const hidden = k.isHidden(view);
-    const items = k.buckets(view, 8);
+    const hero = k.storyHero(view);
+    const ser = k.storySeries(view, hero, 8);
+    const items = ser.items;
+    const fmtVal = ser.fmt;
+    const unitWord = ser.unitWord;
     const maxV = Math.max(...items.map(x => x.value), 0.001);
     const cap = k.niceCeil(maxV, 1);
     const pk = items.reduce((best, cur, i) => (cur.value > items[best].value ? i : best), 0);
@@ -115,7 +119,7 @@
     const mainCx = stMid + 9 + (stX + stW - stMid - 20) / 2;
     out.push(
       k.text('峰值邮资 · PEAK', mainCx.toFixed(1), stY + 38, {size: 11.5, weight: 700, fill: c.band_ink, opacity: 0.82, anchor: 'middle', mono: true}),
-      k.numUnit(k.one(pkItem.value), 'h', mainCx, stY + 98, {
+      k.numUnit(fmtVal(pkItem.value), ser.unit, mainCx, stY + 98, {
         size: 38, unitSize: 16, weight: 900, unitWeight: 700, fill: c.band_ink, anchor: 'middle', width: 96, track: -1.5, dx: 4,
       }),
       `<line x1="${stMid + 24}" y1="${stY + 114}" x2="${stX + stW - 24}" y2="${stY + 114}" stroke="${c.band_ink}" stroke-opacity="0.35" stroke-width="1"/>`,
@@ -157,16 +161,18 @@
       k.text(!hidden && view.owner.name ? view.owner.name : '匿名纪念封', lx + 46, midTop + 52, {size: 23, weight: 800, fill: c.ink, family: k.SERIF, width: 220}),
       k.text(cutTxt || '已核验收版', rx, midTop + 44, {size: 14, weight: 700, fill: c.muted, anchor: 'end', width: 170}),
       `<line x1="${lx}" y1="${midTop + 68}" x2="${rx}" y2="${midTop + 68}" stroke="${c.rule}" stroke-width="1.2"/>`,
-      k.text(isDaily ? '当日累计 AI 工时' : `近 ${m.days} 天累计 AI 工时`, lx, midTop + 98, {size: 15, weight: 700, fill: c.muted}),
-      k.numUnit(k.one(m.hours), '小时', lx - 2, midTop + 174, {
+      k.text(hero ? (hero.since ? `${hero.label} · ${hero.since}` : hero.label) : (isDaily ? '当日累计 AI 工时' : `近 ${m.days} 天累计 AI 工时`), lx, midTop + 98, {size: 15, weight: 700, fill: c.muted, width: span}),
+      k.numUnit(hero ? hero.num : k.one(m.hours), hero ? hero.unit : '小时', lx - 2, midTop + 174, {
         size: 76, unitSize: 26, weight: 900, unitWeight: 700, fill: c.ink, width: span, track: -2.5, dx: 10,
       }),
     );
 
-    // 附邮摘要行（自然接入 v2.2 纪录具体项 / 周对比 / 活跃话题，done=0 不印完成 0 轮）
+    // 附邮摘要行（看点换核时直接印当前看点副说明，否则走原 v2.2 纪录/周对比/话题）
     const roundNote = m.done > 0 ? `累计完成 ${k.comma(m.done)} 轮` : `本期新开 ${k.comma(m.created)} 轮`;
     let postNote = '';
-    if (topRec) {
+    if (hero) {
+      postNote = hero.sub || k.headline(view);
+    } else if (topRec) {
       const more = recs.length > 1 ? `等 ${recs.length} 项` : '';
       postNote = `刷新${topRec.meta.name}纪录（${topRec.meta.fmt(topRec.rec.value)}）${more} · ${roundNote}`;
     } else if (wowH) {
@@ -190,12 +196,14 @@
     const chTop = 534, baseY = 682, chH = 114;
     const bKind = items[0] && items[0].kind;
     const isSeg = !isDaily && (bKind === 'weekly' || bKind === 'segment');
-    const chTitle = isDaily
-      ? '0–24 点每 3 小时投递记录'
-      : (bKind === 'weekly' ? '按周累计投递记录' : (bKind === 'segment' ? '分段累计投递记录' : `近 ${m.days} 天逐日投递记录`));
+    const chTitle = ser.metric !== 'hours'
+      ? `${ser.title}（${unitWord}）`
+      : (isDaily
+        ? '0–24 点每 3 小时投递记录'
+        : (bKind === 'weekly' ? '按周累计投递记录' : (bKind === 'segment' ? '分段累计投递记录' : `近 ${m.days} 天逐日投递记录`)));
     out.push(
       k.text(chTitle, lx, chTop, {size: 14.5, weight: 800, fill: c.ink, width: 290}),
-      k.text(`峰值 ${isDaily || isSeg ? pkItem.spanLabel : pkItem.label} ${k.one(pkItem.value)} 小时`, rx, chTop, {size: 13.5, weight: 700, fill: c.accent, anchor: 'end', width: 205, num: true}),
+      k.text(`峰值 ${isDaily || isSeg ? pkItem.spanLabel : pkItem.label} ${fmtVal(pkItem.value)} ${unitWord}`, rx, chTop, {size: 13.5, weight: 700, fill: c.accent, anchor: 'end', width: 205, num: true}),
       `<line x1="${lx}" y1="${baseY}" x2="${rx}" y2="${baseY}" stroke="${c.ink}" stroke-width="1.6"/>`,
     );
     const step = span / Math.max(1, items.length);
@@ -214,7 +222,7 @@
           out.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="${hi ? c.accent : c.ink}" fill-opacity="${hi ? 1 : 0.72}"/>`);
         }
         if (hi || it.isPartial) {
-          out.push(k.text(k.one(it.value) + (it.isPartial ? '*' : ''), (bx + bw / 2).toFixed(1), (by - 8).toFixed(1), {size: hi ? 14.5 : 13, weight: 800, fill: hi ? c.accent : c.ink, anchor: 'middle', num: true}));
+          out.push(k.text(fmtVal(it.value) + (it.isPartial ? '*' : ''), (bx + bw / 2).toFixed(1), (by - 8).toFixed(1), {size: hi ? 14.5 : 13, weight: 800, fill: hi ? c.accent : c.ink, anchor: 'middle', num: true}));
         }
       }
       const xLbl = isDaily ? it.date : (it.isPartial ? `${it.label}*` : it.label);
@@ -224,7 +232,7 @@
     // 信封底脚（done=0 时即使 pass_rate 不隐藏也不印“完成 0 轮”）
     const footLeft = m.done > 0 && k.has(view, 'pass_rate') && m.pass_rate != null
       ? `完成 ${k.comma(m.done)} 轮 · 一次跑通率 ${k.pct(m.pass_rate)}`
-      : `${m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`} · 折合 ${k.one(m.workdays)} 工作日`;
+      : `${m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`} · ${hero ? `累计 ${k.commaHours(m.hours)} 小时` : `折合 ${k.one(m.workdays)} 工作日`}`;
     out.push(
       `<line x1="${lx}" y1="726" x2="${rx}" y2="726" stroke="${c.rule}" stroke-width="1.2"/>`,
       k.text(footLeft, lx, 756, {size: 14, weight: 700, fill: c.muted, width: 315, num: true}),

@@ -15,6 +15,11 @@
     const hidden = k.isHidden(view);
     const cut = k.cutoffHour(view).decimal;
     const cutTxt = k.cutoffText(view);
+    const hero = k.storyHero(view);
+    const ser = k.storySeries(view, hero, 7);
+    const useSer = !isDaily && ser && ser.metric !== 'hours' && Array.isArray(ser.items) && ser.items.length > 0;
+    const fmtVal = useSer ? ser.fmt : (v => k.one(v));
+    const unitWord = useSer ? ser.unitWord : '小时';
 
     const hourly = view.series.hourly || new Array(24).fill(0);
     const hotHr = m.hot_hour != null ? Number(m.hot_hour) : hourly.reduce((b, v, i) => (v > hourly[b] ? i : b), 0);
@@ -138,7 +143,7 @@
     }
     peakRows.push(row3);
 
-    // 离散终端柱图数据（不补全未来时段，周日未完结标空心与截至时刻）
+    // 离散终端柱图数据（不补全未来时段，看点换核时多日跟随 storySeries 切换口径）
     const longBuckets = !isDaily && (view.series.days || []).length > 7 ? k.buckets(view, 7) : null;
     const longKind = longBuckets && longBuckets[0] ? longBuckets[0].kind : '';
     const bars = isDaily
@@ -148,19 +153,26 @@
           isFuture: Boolean(view.partial && hr >= Math.ceil(cut) && cut < 24),
           isPartial: false,
         }))
-      : (longBuckets
-        ? longBuckets.map(b => ({
+      : (useSer
+        ? ser.items.map(b => ({
             lbl: b.label,
             val: Number(b.value || 0),
             isFuture: false,
             isPartial: Boolean(b.isPartial),
           }))
-        : (view.series.days || []).map((d, idx, arr) => ({
-            lbl: d.weekday,
-            val: Number(d.hours || 0),
-            isFuture: false,
-            isPartial: Boolean(view.partial && idx === arr.length - 1),
-          })));
+        : (longBuckets
+          ? longBuckets.map(b => ({
+              lbl: b.label,
+              val: Number(b.value || 0),
+              isFuture: false,
+              isPartial: Boolean(b.isPartial),
+            }))
+          : (view.series.days || []).map((d, idx, arr) => ({
+              lbl: d.weekday,
+              val: Number(d.hours || 0),
+              isFuture: false,
+              isPartial: Boolean(view.partial && idx === arr.length - 1),
+            }))));
     const validMax = Math.max(...bars.filter(b => !b.isFuture).map(b => b.val), 0);
     const yCap = k.niceCeil(validMax, isDaily ? 2 : 10);
     const pkBar = bars.reduce((best, cur, i) => (!cur.isFuture && cur.val > (bars[best] && !bars[best].isFuture ? bars[best].val : -1) ? i : best), 0);
@@ -201,7 +213,7 @@
       `<line x1="${lx}" y1="${sy + 44}" x2="${rx}" y2="${sy + 44}" stroke="${c.scrRule}" stroke-width="1.4"/>`,
     );
 
-    // 屏内第 2 块：累计总工时主数 + 完工轮次
+    // 屏内第 2 块：选定非工时看点时主数切为该看点，否则保留累计总工时
     const doneTxt = m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`;
     const subMetric = topics
       ? `活跃话题 ${k.comma(topics)} 个`
@@ -209,12 +221,12 @@
         ? `一次跑通 ${k.pct(m.pass_rate)}`
         : (isDaily ? `有活 ${k.activeHours(view)} 个钟点` : `共 ${m.active_days} 天有活`));
     out.push(
-      k.text(isDaily ? '当日实测累计工时' : `近 ${m.days} 天实测累计工时`, lx, sy + 70, {size: 13.5, weight: 700, fill: c.scrDim}),
-      k.numUnit(k.one(m.hours), '小时', lx - 2, sy + 134, {
+      k.text(hero ? (hero.since ? `${hero.label} · ${hero.since}` : hero.label) : (isDaily ? '当日实测累计工时' : `近 ${m.days} 天实测累计工时`), lx, sy + 70, {size: 13.5, weight: 700, fill: c.scrDim, width: span}),
+      k.numUnit(hero ? hero.num : k.one(m.hours), hero ? hero.unit : '小时', lx - 2, sy + 134, {
         size: 62, unitSize: 22, weight: 800, unitWeight: 700, fill: c.band_ink, family: k.MONO, unitFamily: k.SANS, width: 266, track: -2, dx: 8,
       }),
-      k.text(doneTxt, rx, sy + 104, {size: 16, weight: 800, fill: c.scrHi, anchor: 'end', width: 158, num: true}),
-      k.text(subMetric, rx, sy + 132, {size: 13.5, weight: 600, fill: c.scrDim, anchor: 'end', width: 158, num: true}),
+      k.text(hero ? (hero.sub || doneTxt) : doneTxt, rx, sy + 104, {size: 16, weight: 800, fill: c.scrHi, anchor: 'end', width: 158, num: true}),
+      k.text(hero ? `累计 ${k.commaHours(m.hours)} 小时` : subMetric, rx, sy + 132, {size: 13.5, weight: 600, fill: c.scrDim, anchor: 'end', width: 158, num: true}),
     );
 
     // 屏内第 3 块：等宽终端实测对照表（明确列出两条峰值：并发峰 vs 累计峰）
@@ -240,14 +252,16 @@
     const plotL = lx + 42, plotR = rx, plotW = plotR - plotL;
     out.push(
       k.text(
-        isDaily ? '逐小时离散分布（小时）' : (longKind === 'weekly' ? '按周累计工时（小时）' : (longKind === 'segment' ? '分段累计工时（小时）' : `近 ${m.days} 天逐日分布（小时）`)),
+        useSer
+          ? `${ser.title}（${unitWord}）`
+          : (isDaily ? '逐小时离散分布（小时）' : (longKind === 'weekly' ? '按周累计工时（小时）' : (longKind === 'segment' ? '分段累计工时（小时）' : `近 ${m.days} 天逐日分布（小时）`))),
         lx, chartY + 14, {size: 13, weight: 700, fill: c.scrDim, width: 255},
       ),
-      k.text(`上限 ${k.one(yCap)} 小时`, rx, chartY + 14, {size: 12.5, weight: 700, fill: c.scrDim, anchor: 'end', mono: true}),
+      k.text(`上限 ${fmtVal(yCap)} ${unitWord}`, rx, chartY + 14, {size: 12.5, weight: 700, fill: c.scrDim, anchor: 'end', mono: true}),
       `<line x1="${plotL}" y1="${baseY}" x2="${plotR}" y2="${baseY}" stroke="${c.band_ink}" stroke-opacity="0.55" stroke-width="1.2"/>`,
       `<line x1="${plotL}" y1="${baseY - chartH / 2}" x2="${plotR}" y2="${baseY - chartH / 2}" stroke="${c.scrRule}" stroke-dasharray="3 3"/>`,
-      k.text(k.one(yCap), plotL - 8, baseY - chartH + 4, {size: 11, fill: c.scrDim, anchor: 'end', mono: true}),
-      k.text(k.one(yCap / 2), plotL - 8, baseY - chartH / 2 + 4, {size: 11, fill: c.scrDim, anchor: 'end', mono: true}),
+      k.text(fmtVal(yCap), plotL - 8, baseY - chartH + 4, {size: 11, fill: c.scrDim, anchor: 'end', mono: true}),
+      k.text(fmtVal(yCap / 2), plotL - 8, baseY - chartH / 2 + 4, {size: 11, fill: c.scrDim, anchor: 'end', mono: true}),
       k.text('0', plotL - 8, baseY + 4, {size: 11, fill: c.scrDim, anchor: 'end', mono: true}),
     );
 
@@ -267,12 +281,12 @@
         if (b.isPartial) {
           out.push(
             `<rect x="${bx0.toFixed(1)}" y="${by0.toFixed(1)}" width="${bwBar.toFixed(1)}" height="${bhBar.toFixed(1)}" fill="url(#m29-hatch)" stroke="${c.scrHi}" stroke-width="1.5" stroke-dasharray="3 2"/>`,
-            k.text(`${k.one(b.val)}*`, midX.toFixed(1), lblY.toFixed(1), {size: 11, weight: 700, fill: c.scrHi, anchor: 'middle', mono: true, halo: c.band, haloWidth: 4}),
+            k.text(`${fmtVal(b.val)}*`, midX.toFixed(1), lblY.toFixed(1), {size: 11, weight: 700, fill: c.scrHi, anchor: 'middle', mono: true, halo: c.band, haloWidth: 4}),
           );
         } else {
           out.push(`<rect x="${bx0.toFixed(1)}" y="${by0.toFixed(1)}" width="${bwBar.toFixed(1)}" height="${bhBar.toFixed(1)}" fill="${hi ? c.scrHi : c.band_ink}" fill-opacity="${hi ? 1 : 0.72}"/>`);
           if (!isDaily || hi) {
-            out.push(k.text(k.one(b.val), midX.toFixed(1), lblY.toFixed(1), {size: 11, weight: 700, fill: hi ? c.scrHi : c.scrDim, anchor: 'middle', mono: true, halo: c.band, haloWidth: 4}));
+            out.push(k.text(fmtVal(b.val), midX.toFixed(1), lblY.toFixed(1), {size: 11, weight: 700, fill: hi ? c.scrHi : c.scrDim, anchor: 'middle', mono: true, halo: c.band, haloWidth: 4}));
           }
         }
       }

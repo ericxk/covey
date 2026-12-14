@@ -4,10 +4,10 @@
 
 | 文件 | 内容 |
 | --- | --- |
-| `motifs.json` | 36 套视觉母题的元数据：4 个系列各 9 套（含首批 4 款新图 `m33`–`m36`），每套含 5 周期分化权重、必需指标门控（`requires`）、看点映射（`stories`）与主体家族（`hero_families`） |
+| `motifs.json` | 44 套视觉母题的元数据（42 套在役、4 个系列各 11 套；含新图 `m33`–`m44`，`m20`/`m22` 已标记 `retired` 移出抽签池），每套含 5 周期分化权重、必需指标门控（`requires`/`minDays`）、看点映射（`stories`）与主体家族（`hero_families`） |
 | `copy_bank.json` | 5 周期文案库（96 条图上短句、60 条分享短句，按五期指标和看点挑选）、14 天不重复、辅助模型短评提示词与检查规则 |
 | `registry.js` | 模板注册表 `CoveyReport` 和模板共用的小工具 `kit`（入口统一隐藏姓名脱敏、aux 起始日标注、同图家族去重与长周期序列聚合） |
-| `motifs/mNN.js` | 每套母题一个文件，36 套母题（`m01.js`–`m36.js`）全部落地；若遇到未注册母题 id 仍按 `m01` 代画 |
+| `motifs/mNN.js` | 每套母题一个文件，44 套母题（`m01.js`–`m44.js`）全部落地（其中 `m20`/`m22` 移出抽签池、保留文件兼容历史直接渲染）；若遇到未注册母题 id 仍按 `m01` 代画 |
 
 后端代码：基础数在 `covey/app/panels/report_data.py` 的 `figures`，逐日账本在 `covey/app/panels/report_days.py`，v2.2 12 组新看点在 `covey/app/panels/report_points.py` 的 `extend`，一期数据由 `covey/app/panels/report_view.py` 的 `build` 合成，抽签在 `covey/core/report_motifs.py`，文案和过头说法过滤在 `covey/core/report_copy.py`，出图和 `/report` 在 `covey/app/panels/usage_report.py`。
 

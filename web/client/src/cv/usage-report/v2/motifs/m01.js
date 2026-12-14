@@ -28,7 +28,7 @@
     return prev ? `刷新${meta.name}纪录：${cur}（原纪录 ${prev}）` : `刷新${meta.name}纪录：${cur}`;
   }
 
-  function drawChart(view, k, c, x, y, w, h) {
+  function drawChart(view, k, c, x, y, w, h, ser) {
     const out = [
       `<line x1="${x}" y1="${y + h}" x2="${x + w}" y2="${y + h}" stroke="${c.ink}" stroke-opacity="0.55" stroke-width="1.8"/>`,
       `<line x1="${x}" y1="${(y + h * 0.5).toFixed(1)}" x2="${x + w}" y2="${(y + h * 0.5).toFixed(1)}" stroke="${c.ink}" stroke-opacity="0.18" stroke-width="1" stroke-dasharray="4 4"/>`,
@@ -68,10 +68,14 @@
     }
     const days = view.series.days || [];
     if (!days.length) return '';
-    // 30 / 90 / 全部周期超过 7 天时按 7 段聚合，避免 30–60 个周几标签叠成一团
-    const items = days.length > 7
-      ? k.buckets(view, 7).map(b => ({label: b.label, hours: Number(b.value || 0), isPartial: Boolean(b.isPartial)}))
-      : days.map((d, i) => ({label: d.weekday, hours: Number(d.hours || 0), isPartial: Boolean(view.partial && i === days.length - 1)}));
+    // 30 / 90 / 全部周期超过 7 天时按 7 段聚合，避免 30–60 个周几标签叠成一团；看点换核时跟随 storySeries 切换口径
+    const useSer = ser && ser.metric !== 'hours' && Array.isArray(ser.items) && ser.items.length > 0;
+    const fmtVal = useSer ? ser.fmt : (v => k.one(v));
+    const items = useSer
+      ? ser.items.map(b => ({label: b.label, hours: Number(b.value || 0), isPartial: Boolean(b.isPartial)}))
+      : (days.length > 7
+        ? k.buckets(view, 7).map(b => ({label: b.label, hours: Number(b.value || 0), isPartial: Boolean(b.isPartial)}))
+        : days.map((d, i) => ({label: d.weekday, hours: Number(d.hours || 0), isPartial: Boolean(view.partial && i === days.length - 1)})));
     const top = Math.max(...items.map(d => d.hours), 0.001);
     const cap = k.niceCeil(top, 1);
     let pk = 0;
@@ -96,7 +100,7 @@
           out.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="${fill}"/>`);
         }
         if (i === pk || isLastPartial) {
-          const valLbl = isLastPartial ? `${k.one(hrs)}*` : k.one(hrs);
+          const valLbl = isLastPartial ? `${fmtVal(hrs)}*` : fmtVal(hrs);
           out.push(k.text(valLbl, (bx + bw / 2).toFixed(1), (by - 9).toFixed(1), {size: i === pk ? 16 : 14, weight: 800, fill: c.ink, anchor: 'middle', num: true}));
         }
       } else {
@@ -114,6 +118,8 @@
     const hidden = k.isHidden(view);
     const cutTxt = k.cutoffText(view);
     const tools = k.toolsLine(view);
+    const hero = k.storyHero(view);
+    const ser = k.storySeries(view, hero, 7);
 
     // 读取 v2.2 新看点（缺失或被 hidden 时优雅回退 v2.1）
     const recs = k.has(view, 'records') && Array.isArray(m.records) && m.records.length ? m.records : null;
@@ -208,40 +214,54 @@
     }
     out.push(`<rect x="40" y="82" width="520" height="3.5" fill="${c.ink}"/>`);
 
-    // 主角数字区：只承载 AI 累计工时，撤出折算工作日小字，tspan 同基线紧排
-    const kicker = view.fallback || (isDaily ? '这一天，AI 累计干活' : `近 ${m.days} 天，AI 累计干活`);
+    // 主角数字区：有选定非工时看点时换核为当前看点主角，否则回落累计工时
+    const kicker = hero
+      ? (hero.since ? `${hero.label} · ${hero.since}` : hero.label)
+      : (view.fallback || (isDaily ? '这一天，AI 累计干活' : `近 ${m.days} 天，AI 累计干活`));
+    const mainNum = hero ? hero.num : k.one(m.hours);
+    const mainUnit = hero ? hero.unit : '小时';
+    const leadText = hero ? (hero.sub || heroLead) : heroLead;
+    const altFacts = hero ? k.facts(view, [hero.family, 'hours']) : [];
+    const showLeft = hero && altFacts[0]
+      ? {label: altFacts[0].label, value: altFacts[0].value, sub: altFacts[2] ? `${altFacts[2].label} ${altFacts[2].value}` : (cutTxt || k.smartDateRange(view.since, view.until))}
+      : leftBlock;
+    const showRight = hero && altFacts[1]
+      ? {label: altFacts[1].label, value: altFacts[1].value, sub: `累计 ${k.commaHours(m.hours)} 小时 · ${k.comma(m.active_days)}/${k.comma(m.days)} 天`}
+      : rightBlock;
     out.push(k.text(kicker, 40, 118, {size: 19, weight: 700, fill: c.muted, width: eventBadge ? 320 : 520}));
     if (eventBadge) {
       out.push(k.badge(eventBadge, 560, 96, {h: 30, px: 12, size: 13.5, weight: 800, bg: c.band, fg: c.band_ink, align: 'right', maxW: 190, num: true}).svg);
     }
     out.push(
-      k.numUnit(k.one(m.hours), '小时', 36, 250, {
+      k.numUnit(mainNum, mainUnit, 36, 250, {
         size: 122, unitSize: 36, weight: 900, unitWeight: 700, fill: c.ink, width: 524, track: -4, dx: 11,
       }),
-      k.lines(heroLead, 40, 298, 34, {size: 26, weight: 800, fill: c.ink, width: 520, maxLines: 2}),
+      k.lines(leadText, 40, 298, 34, {size: 26, weight: 800, fill: c.ink, width: 520, maxLines: 2}),
     );
 
     // 瑞士双栏索引带（干净竖线分割，字体放大清晰）
     out.push(
       `<rect x="40" y="366" width="520" height="2.5" fill="${c.ink}"/>`,
       `<line x1="308" y1="382" x2="308" y2="462" stroke="${c.ink}" stroke-opacity="0.35" stroke-width="1.5"/>`,
-      k.text(leftBlock.label, 40, 398, {size: 14.5, weight: 700, fill: c.muted, width: 252}),
-      k.text(leftBlock.value, 40, 434, {size: 28, weight: 800, fill: c.ink, width: 252, num: true}),
-      k.text(leftBlock.sub, 40, 460, {size: 14, weight: 600, fill: c.muted, width: 252}),
-      k.text(rightBlock.label, 324, 398, {size: 14.5, weight: 700, fill: c.muted, width: 236}),
-      k.text(rightBlock.value, 324, 434, {size: 28, weight: 800, fill: c.ink, width: 236, num: true}),
-      k.text(rightBlock.sub, 324, 460, {size: 14, weight: 600, fill: c.muted, width: 236}),
+      k.text(showLeft.label, 40, 398, {size: 14.5, weight: 700, fill: c.muted, width: 252}),
+      k.text(showLeft.value, 40, 434, {size: 28, weight: 800, fill: c.ink, width: 252, num: true}),
+      k.text(showLeft.sub, 40, 460, {size: 14, weight: 600, fill: c.muted, width: 252}),
+      k.text(showRight.label, 324, 398, {size: 14.5, weight: 700, fill: c.muted, width: 236}),
+      k.text(showRight.value, 324, 434, {size: 28, weight: 800, fill: c.ink, width: 236, num: true}),
+      k.text(showRight.sub, 324, 460, {size: 14, weight: 600, fill: c.muted, width: 236}),
       `<rect x="40" y="478" width="520" height="2.5" fill="${c.ink}"/>`,
     );
 
-    // 同宽瑞士节奏图（周版峰柱顶标数、今日空心；长周期按周/分段聚合，图题与图例同步切换口径）
+    // 同宽瑞士节奏图（周版峰柱顶标数、今日空心；长周期按周/分段聚合，看点换核时图题同步切口径）
     const dayCount = (view.series.days || []).length;
     const isSeg = !isDaily && dayCount > 7;
     const bktsPreview = isSeg ? k.buckets(view, 7) : [];
     const isWeeklySeg = isSeg && bktsPreview[0] && bktsPreview[0].kind === 'weekly';
-    const chartTitle = isDaily
-      ? '24 小时干活节奏'
-      : (isWeeklySeg ? '按周累计工时（小时）' : (isSeg ? '分段累计工时（小时）' : `近 ${m.days} 天每日工时（小时）`));
+    const chartTitle = ser && ser.metric !== 'hours'
+      ? `${ser.title}（${ser.unitWord}）`
+      : (isDaily
+        ? '24 小时干活节奏'
+        : (isWeeklySeg ? '按周累计工时（小时）' : (isSeg ? '分段累计工时（小时）' : `近 ${m.days} 天每日工时（小时）`)));
     out.push(k.text(chartTitle, 40, 512, {size: 16, weight: 800, fill: c.ink, width: 225}));
     if (isDaily && k.has(view, 'night_hours')) {
       const dayH = Math.max(0, Number(m.hours || 0) - Number(m.night_hours || 0));
@@ -263,7 +283,7 @@
     } else if (pk.hours > 0) {
       out.push(k.text(`最忙 ${pk.spanLabel} ${k.one(pk.hours)} 小时`, 560, 511, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end', width: 280, num: true}));
     }
-    out.push(drawChart(view, k, c, 40, 534, 520, 152));
+    out.push(drawChart(view, k, c, 40, 534, 520, 152, ser));
 
     // 底栏色带
     out.push(`<rect x="0" y="744" width="${W}" height="76" fill="${c.band}"/>`);

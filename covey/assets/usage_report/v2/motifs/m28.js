@@ -27,7 +27,11 @@
     const isDaily = view.period === 'daily';
     const hidden = k.isHidden(view);
     const cutTxt = k.cutoffText(view);
-    const items = k.buckets(view, 8);
+    const hero = k.storyHero(view);
+    const ser = k.storySeries(view, hero, 8);
+    const items = ser.items;
+    const fmtVal = ser.fmt;
+    const unitWord = ser.unitWord;
     const maxV = Math.max(...items.filter(x => !x.isFuture).map(x => x.value), 0);
     const yCap = niceDiv8(maxV, isDaily ? 2.4 : 8);
     const rows = 8;
@@ -35,20 +39,22 @@
     const pk = items.reduce((best, cur, i) => (cur.value > items[best].value ? i : best), 0);
     const pkItem = items[pk] || {label: '', spanLabel: '00–03 点', value: 0};
 
-    // 屏内主结算：完成轮次为主（done === 0 退回累计小时），连跑作存档，绝不编造分数和等级
+    // 屏内主结算：选定非工时看点时以该看点为主数，否则保留完成轮次（done === 0 退回累计小时）
     const showRounds = m.done > 0;
-    const mainLabel = showRounds
-      ? (isDaily ? '本局完成轮次' : `近 ${m.days} 天完成轮次`)
-      : (isDaily ? '本局累计工时' : `近 ${m.days} 天累计工时`);
-    const mainNum = showRounds ? k.comma(m.done) : k.one(m.hours);
-    const mainUnit = showRounds ? '轮' : '小时';
+    const mainLabel = hero
+      ? (hero.since ? `${hero.label} · ${hero.since}` : hero.label)
+      : (showRounds
+        ? (isDaily ? '本局完成轮次' : `近 ${m.days} 天完成轮次`)
+        : (isDaily ? '本局累计工时' : `近 ${m.days} 天累计工时`));
+    const mainNum = hero ? hero.num : (showRounds ? k.comma(m.done) : k.one(m.hours));
+    const mainUnit = hero ? hero.unit : (showRounds ? '轮' : '小时');
 
     const recs = k.has(view, 'records') && Array.isArray(m.records) && m.records.length ? m.records : null;
     const nearRecs = k.has(view, 'near_records') && Array.isArray(m.near_records) && m.near_records.length ? m.near_records : null;
     const wow = k.has(view, 'wow') && m.wow && m.wow.hours && typeof m.wow.hours.change === 'number' ? m.wow : null;
     const topics = k.has(view, 'topics_active') && Number(m.topics_active || 0) > 0 ? Math.round(Number(m.topics_active)) : null;
 
-    const rightLine1 = showRounds ? `累计 ${k.one(m.hours)} 小时` : `新开 ${k.comma(m.created)} 轮`;
+    const rightLine1 = hero ? (hero.sub || (showRounds ? `累计 ${k.one(m.hours)} 小时` : `新开 ${k.comma(m.created)} 轮`)) : (showRounds ? `累计 ${k.one(m.hours)} 小时` : `新开 ${k.comma(m.created)} 轮`);
     let rightLine2 = (m.done > 0 && k.has(view, 'pass_rate') && m.pass_rate != null)
       ? `一次跑通 ${k.pct(m.pass_rate)}`
       : `折合 ${k.one(m.workdays)} 工作日`;
@@ -67,7 +73,7 @@
     const bKind = items[0] && items[0].kind;
     const isSeg = !isDaily && (bKind === 'weekly' || bKind === 'segment');
     const rightLine3 = pkItem.value > 0
-      ? k.spaced(`${isDaily || isSeg ? pkItem.spanLabel : pkItem.label} 最忙 ${k.one(pkItem.value)} 小时`)
+      ? k.spaced(`${isDaily || isSeg ? pkItem.spanLabel : pkItem.label} 最忙 ${fmtVal(pkItem.value)} ${unitWord}`)
       : (isDaily ? `有活 ${k.activeHours(view)} 个钟点` : `共 ${m.active_days} 天活跃`);
 
     const dateStamp = isDaily
@@ -133,12 +139,14 @@
 
     // 屏内第 3 块：按真实范围标格值的像素方块柱图（每格小时数可读可验算）
     const chartTop = lcdY + 174, baseY = lcdY + 354, blockPitch = 19, blockH = 13;
-    const m28ChartTitle = isDaily
-      ? '0–24 点每 3 小时分布'
-      : (bKind === 'weekly' ? '按周累计工时分布' : (bKind === 'segment' ? '分段累计工时分布' : `近 ${m.days} 天每日工时分布`));
+    const m28ChartTitle = ser.metric !== 'hours'
+      ? `${ser.title}分布`
+      : (isDaily
+        ? '0–24 点每 3 小时分布'
+        : (bKind === 'weekly' ? '按周累计工时分布' : (bKind === 'segment' ? '分段累计工时分布' : `近 ${m.days} 天每日工时分布`)));
     out.push(
       k.text(m28ChartTitle, lx, chartTop, {size: 13, weight: 800, fill: c.band_ink, width: 220}),
-      k.text(`每格 = ${k.one(unitPerRow)} 小时`, rx, chartTop, {size: 12.5, weight: 800, fill: c.lcdMid, anchor: 'end', width: 180, num: true}),
+      k.text(`每格 = ${fmtVal(unitPerRow)} ${unitWord}`, rx, chartTop, {size: 12.5, weight: 800, fill: c.lcdMid, anchor: 'end', width: 180, num: true}),
       `<line x1="${lx}" y1="${baseY}" x2="${rx}" y2="${baseY}" stroke="${c.band_ink}" stroke-width="2"/>`,
     );
     const step = span / Math.max(1, items.length);
@@ -163,7 +171,7 @@
           }
         }
         const topY = baseY - 4 - blocks * blockPitch;
-        const vLbl = k.one(it.value) + (it.isPartial ? '*' : '');
+        const vLbl = fmtVal(it.value) + (it.isPartial ? '*' : '');
         out.push(k.text(vLbl, cx.toFixed(1), (topY - 2).toFixed(1), {size: 11, weight: 800, fill: hi ? c.band_ink : c.lcdMid, anchor: 'middle', mono: true}));
       }
       const xLbl = isDaily ? (it.isPartial ? `${it.date}*` : it.date) : (it.isPartial ? `${it.label}*` : it.label);

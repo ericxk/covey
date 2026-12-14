@@ -16,6 +16,7 @@
     const cutTxt = k.cutoffText(view);
     const isDaily = view.period === 'daily';
     const hidden = k.isHidden(view);
+    const hero = k.storyHero(view);
     // 凌晨 0–7 点工时：必须与盘面 00–06 点橙色时针保持严格一致（即使后端因不满 2 小时放进 hidden，也不能说“暂无凌晨工时”）
     const hourlyNight = hourly.slice(0, 7).reduce((acc, v) => acc + Math.max(0, Number(v || 0)), 0);
     const totalH = Math.max(0, Number(m.hours || 0));
@@ -126,15 +127,24 @@
       out.push(k.text(lbl, tx, ty, {size: 13.5, weight: 700, fill: c.muted, anchor: 'middle', mono: true}));
     });
 
-    // 盘心大数字：只写累计小时 + 清晰凌晨占比（不再写省略口径的“约 X 天”）
-    out.push(
-      k.text(isDaily ? '当日累计' : `近 ${m.days} 天累计`, cx, cy - 34, {size: 14, weight: 700, fill: c.muted, anchor: 'middle'}),
-      k.text(k.one(m.hours), cx, cy + 16, {size: 46, weight: 900, fill: c.ink, anchor: 'middle', width: 152, track: -2, num: true}),
-      k.text('小时', cx, cy + 40, {size: 14.5, weight: 700, fill: c.muted, anchor: 'middle'}),
-      hasNight
-        ? k.text(`凌晨占 ${nightPctStr}`, cx, cy + 62, {size: 13.5, weight: 800, fill: c.night, anchor: 'middle', width: 148, num: true})
-        : k.text(m.done > 0 ? `做完 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`, cx, cy + 62, {size: 13.5, weight: 700, fill: c.day, anchor: 'middle', width: 148, num: true}),
-    );
+    // 盘心大数字：有选定非工时看点时换核为看点主角，否则保持累计小时与凌晨占比
+    if (hero) {
+      out.push(
+        k.text(hero.label, cx, cy - 34, {size: 13.5, weight: 700, fill: c.muted, anchor: 'middle', width: 148}),
+        k.text(hero.num, cx, cy + 16, {size: 44, weight: 900, fill: c.ink, anchor: 'middle', width: 152, track: -1.8, num: true}),
+        k.text(hero.unit || '本期焦点', cx, cy + 40, {size: 14, weight: 700, fill: c.day, anchor: 'middle', width: 148}),
+        k.text(hero.since || k.spaced(`共 ${k.commaHours(m.hours)} h`), cx, cy + 62, {size: 12.5, weight: 700, fill: c.muted, anchor: 'middle', width: 148, num: true}),
+      );
+    } else {
+      out.push(
+        k.text(isDaily ? '当日累计' : `近 ${m.days} 天累计`, cx, cy - 34, {size: 14, weight: 700, fill: c.muted, anchor: 'middle'}),
+        k.text(k.one(m.hours), cx, cy + 16, {size: 46, weight: 900, fill: c.ink, anchor: 'middle', width: 152, track: -2, num: true}),
+        k.text('小时', cx, cy + 40, {size: 14.5, weight: 700, fill: c.muted, anchor: 'middle'}),
+        hasNight
+          ? k.text(`凌晨占 ${nightPctStr}`, cx, cy + 62, {size: 13.5, weight: 800, fill: c.night, anchor: 'middle', width: 148, num: true})
+          : k.text(m.done > 0 ? `做完 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`, cx, cy + 62, {size: 13.5, weight: 700, fill: c.day, anchor: 'middle', width: 148, num: true}),
+      );
+    }
 
     // 昼夜分界图例与精准核对行（橙色永远只给凌晨，薄荷青永远只给日间）
     const legY = 578;
@@ -155,10 +165,12 @@
       k.text(`${ratioScope} ${dayPctStr}`, 316, legY + 80, {size: 14, weight: 600, fill: c.muted, width: 244}),
     );
 
-    // 底部作息附记（优先接 v2.2 最晚收工 / 睡后交付 / 活跃话题，颜色克制不用错色）
+    // 底部作息附记（看点换核时优先展示主角副说明，避免与盘心撞车或过头措辞）
     const roundTxt = m.done > 0 ? `累计做完 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`;
     let footLine = '';
-    if (sleep) {
+    if (hero) {
+      footLine = hero.sub || k.dedupCopy(view, [hero.family, 'hours']).title || roundTxt;
+    } else if (sleep) {
       footLine = `睡后交付 ${sleep.from}–${sleep.to} · AI 跑完 ${k.one(sleep.ai_hours)} 小时`;
     } else if (lastWord) {
       footLine = `最晚收工 ${lastWord} · ${roundTxt}`;

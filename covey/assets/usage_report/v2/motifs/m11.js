@@ -17,6 +17,7 @@
     const k = opts.kit, c = opts.palette, W = opts.width, H = opts.height, m = view.metrics;
     const isDaily = view.period === 'daily';
     const hidden = k.isHidden(view);
+    const hero = k.storyHero(view);
     const hasNight = k.has(view, 'night_hours') && Number(m.night_hours || 0) > 0;
     const totalH = Math.max(0, Number(m.hours || 0));
     const nightH = hasNight ? Math.max(0, Number(m.night_hours || 0)) : 0;
@@ -135,17 +136,17 @@
       `</g>`,
     );
 
-    // 3) J-Card 内页正文（完全落在磁带阴影下方，零遮挡 + 行首对齐小时数 + v2.2 夜间作息/派活看点）
+    // 3) J-Card 内页正文（选定非工时看点时以当前看点为主数字，避免满屏工时重复）
     const headY = 516;
     const roundSummary = m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`;
     out.push(
-      k.text('内页记录  ·  J-CARD LINER', jl, 456, {size: 12.5, weight: 800, fill: c.muted, mono: true}),
-      k.text(cutTxt || '双面合计可核对', jr, 456, {size: 13, weight: 700, fill: c.band, anchor: 'end', width: 170}),
-      k.numUnit(k.one(totalH), '小时', jl - 2, headY, {
+      k.text(hero ? `内页焦点  ·  ${hero.label}` : '内页记录  ·  J-CARD LINER', jl, 456, {size: 12.5, weight: 800, fill: c.muted, mono: !hero, width: 260}),
+      k.text(cutTxt || (hero && hero.since ? hero.since : '双面合计可核对'), jr, 456, {size: 13, weight: 700, fill: c.band, anchor: 'end', width: 170}),
+      k.numUnit(hero ? hero.num : k.one(totalH), hero ? hero.unit : '小时', jl - 2, headY, {
         size: 54, unitSize: 20, weight: 900, unitWeight: 700, fill: c.ink, width: 235, track: -2, dx: 7,
       }),
-      k.text(k.headline(view), jr, headY - 22, {size: 17, weight: 800, fill: c.band, anchor: 'end', width: 200}),
-      k.text(`${roundSummary} · 折合 ${k.one(m.workdays)} 工作日`, jr, headY + 2, {size: 13, weight: 600, fill: c.muted, anchor: 'end', width: 205}),
+      k.text(hero ? (hero.title || k.headline(view)) : k.headline(view), jr, headY - 22, {size: 17, weight: 800, fill: c.band, anchor: 'end', width: 200}),
+      k.text(hero ? (hero.sub || roundSummary) : `${roundSummary} · 折合 ${k.one(m.workdays)} 工作日`, jr, headY + 2, {size: 13, weight: 600, fill: c.muted, anchor: 'end', width: 205}),
       `<line x1="${jl}" y1="${headY + 18}" x2="${jr}" y2="${headY + 18}" stroke="${c.ink}" stroke-width="1.8"/>`,
     );
 

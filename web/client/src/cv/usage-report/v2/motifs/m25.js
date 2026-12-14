@@ -13,7 +13,11 @@
     const isDaily = view.period === 'daily';
     const hidden = k.isHidden(view);
     const cutTxt = k.cutoffText(view);
-    const items = k.buckets(view, 8);
+    const hero = k.storyHero(view);
+    const ser = k.storySeries(view, hero, 8);
+    const items = ser.items;
+    const fmtVal = ser.fmt;
+    const unitWord = ser.unitWord;
     const lx = 36, rx = 564, span = rx - lx;
 
     // 严格比较完整日/完整时段：周报比完整日，日报比完整 3 小时段（若全为未完结再退回所有非零项）
@@ -56,8 +60,8 @@
     const bKind = items[0] && items[0].kind;
     const isSeg = !isDaily && (bKind === 'weekly' || bKind === 'segment');
     const flagTitle = entry => isDaily || isSeg
-      ? `${entry.it.spanLabel} · ${k.one(entry.it.value)} 小时`
-      : `${entry.it.label} ${entry.it.date} · ${k.one(entry.it.value)} 小时`;
+      ? `${entry.it.spanLabel} · ${fmtVal(entry.it.value)} ${unitWord}`
+      : `${entry.it.label} ${entry.it.date} · ${fmtVal(entry.it.value)} ${unitWord}`;
 
     // v2.2 测绘图例项
     const recs = k.has(view, 'records') && Array.isArray(m.records) && m.records.length ? m.records : null;
@@ -176,13 +180,13 @@
     out.push(
       `<g transform="translate(${px},${py})">`,
       `<rect width="${pw}" height="${ph}" fill="${c.paper}" stroke="${c.band}" stroke-width="1.5"/>`,
-      k.text(isDaily ? '按时间顺序的工时剖面 · 0–24 点（小时）' : `按时间顺序的工时剖面 · 近 ${m.days} 天（小时）`, 14, 24, {size: 13.5, weight: 800, fill: c.ink, width: 320}),
-      k.text(`量程 0–${k.one(yCap)} 小时`, pw - 14, 24, {size: 12.5, weight: 700, fill: c.muted, anchor: 'end', mono: true}),
+      k.text(ser.metric !== 'hours' ? `按时间顺序的${ser.title.replace(/^各段/, '')}剖面（${unitWord}）` : (isDaily ? '按时间顺序的工时剖面 · 0–24 点（小时）' : `按时间顺序的工时剖面 · 近 ${m.days} 天（小时）`), 14, 24, {size: 13.5, weight: 800, fill: c.ink, width: 320}),
+      k.text(`量程 0–${fmtVal(yCap)} ${unitWord}`, pw - 14, 24, {size: 12.5, weight: 700, fill: c.muted, anchor: 'end', mono: true}),
       `<line x1="${plotL}" y1="${plotB}" x2="${plotR}" y2="${plotB}" stroke="${c.band}" stroke-width="1.4"/>`,
       `<line x1="${plotL}" y1="${(plotT + plotB) / 2}" x2="${plotR}" y2="${(plotT + plotB) / 2}" stroke="${c.rule}" stroke-dasharray="3 3"/>`,
       `<line x1="${plotL}" y1="${plotT}" x2="${plotR}" y2="${plotT}" stroke="${c.rule}" stroke-dasharray="3 3"/>`,
-      k.text(k.one(yCap), plotL - 8, plotT + 4, {size: 11.5, fill: c.muted, anchor: 'end', mono: true}),
-      k.text(yMidTxt, plotL - 8, (plotT + plotB) / 2 + 4, {size: 11.5, fill: c.muted, anchor: 'end', mono: true}),
+      k.text(fmtVal(yCap), plotL - 8, plotT + 4, {size: 11.5, fill: c.muted, anchor: 'end', mono: true}),
+      k.text(ser.metric !== 'hours' ? fmtVal(yCap / 2) : yMidTxt, plotL - 8, (plotT + plotB) / 2 + 4, {size: 11.5, fill: c.muted, anchor: 'end', mono: true}),
       k.text('0', plotL - 8, plotB + 4, {size: 11.5, fill: c.muted, anchor: 'end', mono: true}),
       pArea ? `<path d="${pArea}" fill="${c.band}" fill-opacity="0.14"/>` : '',
       pLine ? `<path d="${pLine}" fill="none" stroke="${c.band}" stroke-width="2.6" stroke-linejoin="round"/>` : '',
@@ -204,14 +208,14 @@
     });
     out.push('</g>');
 
-    // 下部：左侧累计总高程（主数）+ 右侧测绘图例明细栏（替换通用三栏）
+    // 下部：左侧主焦点数（看点换核时以当前看点为主数，否则保留累计工时）+ 右侧测绘图例明细栏
     const footTop = 564;
     out.push(
-      k.text(isDaily ? '当日累计工时' : `近 ${m.days} 天累计工时`, lx, footTop + 14, {size: 14, weight: 700, fill: c.muted}),
-      k.numUnit(k.one(m.hours), '小时', lx - 2, footTop + 82, {
+      k.text(hero ? (hero.since ? `${hero.label} · ${hero.since}` : hero.label) : (isDaily ? '当日累计工时' : `近 ${m.days} 天累计工时`), lx, footTop + 14, {size: 14, weight: 700, fill: c.muted, width: 256}),
+      k.numUnit(hero ? hero.num : k.one(m.hours), hero ? hero.unit : '小时', lx - 2, footTop + 82, {
         size: 56, unitSize: 21, weight: 800, unitWeight: 700, fill: c.ink, width: 256, track: -2, dx: 8,
       }),
-      k.lines(k.headline(view), lx, footTop + 124, 24, {size: 17.5, weight: 700, fill: c.accent, width: 256, maxLines: 2}),
+      k.lines(hero ? (hero.sub || k.headline(view)) : k.headline(view), lx, footTop + 124, 24, {size: 17.5, weight: 700, fill: c.accent, width: 256, maxLines: 2}),
       // 右侧测绘图例框
       `<rect x="316" y="${footTop}" width="248" height="176" fill="${c.mapBg}" stroke="${c.band}" stroke-width="1.3"/>`,
       k.text('测绘图例 · 本期核对', 330, footTop + 26, {size: 13.5, weight: 800, fill: c.band}),

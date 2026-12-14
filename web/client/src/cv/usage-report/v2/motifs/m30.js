@@ -38,7 +38,11 @@
     const isDaily = view.period === 'daily';
     const hidden = k.isHidden(view);
     const cutTxt = k.cutoffText(view);
-    const items = k.buckets(view, 8);
+    const hero = k.storyHero(view);
+    const ser = k.storySeries(view, hero, 8);
+    const items = ser.items;
+    const fmtVal = ser.fmt;
+    const unitWord = ser.unitWord;
     const pk = items.reduce((best, cur, i) => (!cur.isFuture && cur.value > (items[best] && !items[best].isFuture ? items[best].value : -1) ? i : best), 0);
 
     // v2.2 车站公告牌摘录
@@ -96,17 +100,19 @@
       `<line x1="${lx}" y1="84" x2="${rx}" y2="84" stroke="${c.rule}" stroke-width="1.6"/>`,
     ];
 
-    // 第二区：总计主翻牌窗 + 周期与 v2.2 公告牌
+    // 第二区：总计主翻牌窗（有非工时看点时主翻牌展示该看点）+ 周期与公告牌
+    const showPill = hero ? hero.label : statusPill;
+    if (hero && hero.sub) footLeft = hero.sub;
     out.push(
       flapTile(lx, 96, 268, 80, false, c),
-      k.numUnit(k.one(m.hours), '小时', lx + 16, 154, {
+      k.numUnit(hero ? hero.num : k.one(m.hours), hero ? hero.unit : '小时', lx + 16, 154, {
         size: 50, unitSize: 20, weight: 900, unitWeight: 700, fill: c.band, unitFill: c.ink, family: k.MONO, unitFamily: k.SANS, width: 236, track: -2, dx: 8,
       }),
       k.text(view.label, rx, 122, {size: 15, weight: 700, fill: c.ink, anchor: 'end', width: 240, num: true}),
-      k.badge(statusPill, rx, 140, {h: 32, px: 12, size: 14, weight: 800, bg: c.band, fg: c.band_ink, rx: 4, align: 'right', maxW: 240, num: true}).svg,
+      k.badge(showPill, rx, 140, {h: 32, px: 12, size: 14, weight: 800, bg: c.band, fg: c.band_ink, rx: 4, align: 'right', maxW: 240, num: true}).svg,
     );
 
-    // 时刻表列头（日期 / 时段 | 星期 / 班次 | 工时 | 状态）
+    // 时刻表列头（日期 / 时段 | 星期 / 班次 | 主列 | 状态）
     const hdrY = 204;
     const c1x = lx, c1w = 136;
     const c2x = c1x + c1w + 8, c2w = 82;
@@ -118,7 +124,7 @@
       `<line x1="${lx}" y1="${hdrY - 14}" x2="${rx}" y2="${hdrY - 14}" stroke="${c.rule}" stroke-width="1.4"/>`,
       k.text(isDaily ? '时段区间' : (isSeg ? '时间段' : '日期'), c1x + 10, hdrY + 6, {size: 13, weight: 700, fill: c.muted}),
       k.text(isDaily ? '班次' : (bKind === 'weekly' ? '周次' : (bKind === 'segment' ? '段次' : '星期')), c2x + c2w / 2, hdrY + 6, {size: 13, weight: 700, fill: c.muted, anchor: 'middle'}),
-      k.text('累计工时', c3x + c3w - 10, hdrY + 6, {size: 13, weight: 700, fill: c.muted, anchor: 'end'}),
+      k.text(ser.metric !== 'hours' ? ser.title.replace(/^各段/, '') : '累计工时', c3x + c3w - 10, hdrY + 6, {size: 13, weight: 700, fill: c.muted, anchor: 'end'}),
       k.text(isDaily ? '运行状态' : '完成 / 状态', c4x + c4w - 10, hdrY + 6, {size: 13, weight: 700, fill: c.muted, anchor: 'end'}),
     );
 
@@ -132,7 +138,7 @@
       const hi = idx === pk && !it.isFuture && it.value > 0;
       const col1 = isDaily ? `${it.date} 点` : (isSeg ? it.spanLabel : it.date);
       const col2 = isDaily ? shiftWord(it.start) : (bKind === 'weekly' ? `第 ${idx + 1} 周` : (bKind === 'segment' ? `第 ${idx + 1} 段` : it.label));
-      const col3 = it.isFuture ? '未到' : `${k.one(it.value)} 小时`;
+      const col3 = it.isFuture ? '未到' : `${fmtVal(it.value)} ${unitWord}`;
       let col4 = '';
       if (it.isFuture) col4 = '尚未到来';
       else if (it.isPartial) col4 = `截至 ${view.cutoff}`;

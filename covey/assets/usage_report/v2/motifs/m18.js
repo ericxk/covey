@@ -18,13 +18,16 @@
     const lx = 38, rx = 478, span = rx - lx;
     const cw = 516, ch = 720, tearY = 548;
 
-    // 主数优先完成轮次（done === 0 退回累计小时），v2.2 reply 可在日报展示签收时效
+    // 看点换核：当 view.story 选定非工时看点（尤其 agree/reply）时以该看点为主数，否则保留完成轮次
+    const hero = k.storyHero(view);
     const showRounds = m.done > 0;
-    const mainNum = showRounds ? k.comma(m.done) : k.one(m.hours);
-    const mainUnit = showRounds ? '轮' : '小时';
-    const mainLabel = isDaily
-      ? (showRounds ? '当日已完成' : '当日累计干活')
-      : (showRounds ? `近 ${m.days} 天已完成` : `近 ${m.days} 天累计干活`);
+    const mainNum = hero ? hero.num : (showRounds ? k.comma(m.done) : k.one(m.hours));
+    const mainUnit = hero ? hero.unit : (showRounds ? '轮' : '小时');
+    const mainLabel = hero
+      ? (hero.since ? `${hero.label} · ${hero.since}` : hero.label)
+      : (isDaily
+        ? (showRounds ? '当日已完成' : '当日累计干活')
+        : (showRounds ? `近 ${m.days} 天已完成` : `近 ${m.days} 天累计干活`));
 
     const hasReply = Boolean(m.reply && Number(m.reply.median_s || 0) > 0 && k.has(view, 'reply'));
     const hasAgree = Boolean(m.agree && Number(m.agree.counted || 0) >= 10 && k.has(view, 'agree'));
@@ -95,16 +98,23 @@
       `</g>`,
     );
 
-    // 粗黑框双格核对栏：已结束 | 停住
+    // 粗黑框双格核对栏：agree/reply 看点时直显问题卡签收核对，其余保留已结束 | 停住
     const rowY = 296, rowH = 62;
+    const isAgreeHero = Boolean(hero && hero.key === 'agree' && m.agree && Number(m.agree.counted || 0) > 0 && k.has(view, 'agree'));
+    const isReplyHero = Boolean(hero && hero.key === 'reply' && m.reply && Number(m.reply.count || 0) > 0 && k.has(view, 'reply'));
+    const cell1K = isAgreeHero ? '计入问题卡' : (isReplyHero ? '亲自签收' : '已结束');
+    const cell1V = isAgreeHero ? `${k.comma(m.agree.counted)} 题` : (isReplyHero ? `${k.comma(m.reply.count)} 题` : `${k.comma(m.settled)} 轮`);
+    const cell2K = isAgreeHero ? '选了推荐' : (isReplyHero ? '中位耗时' : '停住');
+    const cell2V = isAgreeHero ? `${k.comma(m.agree.picked)} 题` : (isReplyHero ? k.fmtDuration(m.reply.median_s) : `${k.comma(m.stopped)} 轮`);
+    const cell2Hi = isAgreeHero || isReplyHero || m.stopped > 0;
     out.push(
       `<line x1="${lx}" y1="${rowY}" x2="${rx}" y2="${rowY}" stroke="${c.rule}" stroke-width="2.6"/>`,
       `<line x1="${lx}" y1="${rowY + rowH}" x2="${rx}" y2="${rowY + rowH}" stroke="${c.rule}" stroke-width="2.2"/>`,
       `<line x1="274" y1="${rowY}" x2="274" y2="${rowY + rowH}" stroke="${c.rule}" stroke-width="1.8"/>`,
-      k.text('已结束', lx, rowY + 40, {size: 17, weight: 700, fill: c.muted}),
-      k.text(`${k.comma(m.settled)} 轮`, 254, rowY + 42, {size: 24, weight: 800, fill: c.ink, anchor: 'end', width: 148, num: true}),
-      k.text('停住', 292, rowY + 40, {size: 17, weight: 700, fill: c.muted}),
-      k.text(`${k.comma(m.stopped)} 轮`, rx, rowY + 42, {size: 24, weight: 800, fill: m.stopped > 0 ? c.accent : c.ink, anchor: 'end', width: 125, num: true}),
+      k.text(cell1K, lx, rowY + 40, {size: 17, weight: 700, fill: c.muted}),
+      k.text(cell1V, 254, rowY + 42, {size: 24, weight: 800, fill: c.ink, anchor: 'end', width: 148, num: true}),
+      k.text(cell2K, 292, rowY + 40, {size: 17, weight: 700, fill: c.muted}),
+      k.text(cell2V, rx, rowY + 42, {size: 24, weight: 800, fill: cell2Hi ? c.accent : c.ink, anchor: 'end', width: 125, num: true}),
     );
 
     // 中间分拣栏：周报列每日完成轮次（最高日红底白字）；日报不瞎推每小时完成数，展示签收核对或 v2.2 拍板速度

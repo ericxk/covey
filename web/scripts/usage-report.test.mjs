@@ -555,10 +555,10 @@ test('画布尺寸校验拒绝 300×150 默认空白图，剪贴板复制同步�
   }
 });
 
-test('v2 共享母题镜像与 36 套渲染：与核心资产逐字节一致、FNV-1a32/mulberry32 逐位对齐、避重与配文轮换有效', () => {
+test('v2 共享母题镜像与 44 套渲染：与核心资产逐字节一致、FNV-1a32/mulberry32 逐位对齐、避重与配文轮换有效', () => {
   const v2Src = path.join(ASSET_SRC, 'v2');
   const v2Web = path.join(ASSET_WEB, 'v2');
-  const expectedMotifs = Array.from({ length: 36 }, (_, i) => `m${String(i + 1).padStart(2, '0')}`);
+  const expectedMotifs = Array.from({ length: 44 }, (_, i) => `m${String(i + 1).padStart(2, '0')}`);
 
   if (fs.existsSync(v2Src)) {
     for (const file of ['motifs.json', 'copy_bank.json', 'registry.js']) {
@@ -578,7 +578,9 @@ test('v2 共享母题镜像与 36 套渲染：与核心资产逐字节一致、F
 
   const catalog = JSON.parse(fs.readFileSync(path.join(v2Web, 'motifs.json'), 'utf8'));
   const bank = JSON.parse(fs.readFileSync(path.join(v2Web, 'copy_bank.json'), 'utf8'));
-  assert.equal(catalog.motifs.length, 36);
+  assert.equal(catalog.motifs.length, 44);
+  assert.equal(catalog.motifs.filter((m) => !m.retired).length, 42);
+  assert.deepEqual(catalog.motifs.filter((m) => m.retired).map((m) => m.id), ['m20', 'm22']);
   assert.equal(bank.poster_templates.length, 96);
   assert.equal(bank.share_captions.length, 60);
   assert.deepEqual(registeredV2Motifs(), expectedMotifs);
@@ -651,9 +653,31 @@ test('v2 共享母题镜像与 36 套渲染：与核心资产逐字节一致、F
       tokens: { input: 12_800_000_000, cache_ratio: 0.94, output: 18_500_000, untracked: 0 },
       hands: { commands: 840, failed: 24, edits: 210, files: 68, subagents: 32, untracked: 0 },
       book: { days: 4, rounds: 38, hours: 54.2, since: '2026-12-09', until: '2026-12-12' },
+      agree: { picked: 34, counted: 42 },
+      reply: { count: 36, median_s: 150, p25_s: 80, p75_s: 260, within5_share: 0.78, fastest_s: 20, slowest_s: 800 },
+      pass_streak: { current: 64, best_in_period: 128, record: 256, record_at: '12-10 15:00' },
+      deep_think_share: 0.91,
+      models_by_hours: [{ name: 'Gemini 4 Neon', share: 0.56 }, { name: 'Opus', share: 0.44 }],
+      model_shifts: {
+        lead_days: { 'Gemini 4 Neon': 4, Opus: 3 },
+        swaps: [{ date: '2026-12-09', from: 'Opus', to: 'Gemini 4 Neon' }],
+        alternation: null,
+        current: { name: 'Gemini 4 Neon', since: '2026-12-09', days: 4 },
+        first_seen: [{ name: 'Opus', date: '2026-10-17' }, { name: 'Gemini 4 Neon', date: '2026-12-01' }],
+        week_shift: { name: 'Gemini 4 Neon', from: { since: '2026-11-29', until: '2026-12-05', share: 0.3 }, to: { since: '2026-12-06', until: '2026-12-12', share: 0.56 } },
+      },
+      milestones: [{ key: 'created', value: 10000, date: '2026-12-10' }],
+      next_milestones: [{ key: 'created', value: 20000, left: 4200 }],
+      first_day: { date: '2026-10-17', created: 12, hours: 4.2, models: ['Opus'] },
+      record_wall: [{ key: 'hours', value: 128.4, date: '2026-12-10' }, { key: 'created', value: 930, date: '2026-12-10' }],
+      wow: period === 'weekly_7d' ? { hours: { this: 296.5, last: 220.0, change: 0.3477 }, created: { this: 1400, last: 1100, change: 0.2727 }, inputs: { this: 180, last: 210, change: -0.1429 } } : null,
     },
     hidden: [],
     no_interrupt: false,
+    titles: [
+      { key: 'one_breath', name: '一口气', family: 'continuous', ratio: 2.0, text: '最长连着转了 18.4 小时', anon: '最长连着转了 18.4 小时' },
+      { key: 'few_words', name: '话少活多', family: 'leverage', ratio: 1.5, text: '一句话换来 52 分钟的活', anon: '一句话换来 52 分钟的活' },
+    ],
     series: {
       hourly: Array.from({ length: 24 }, (_, h) => (h === 15 ? 6.2 : 1.5)),
       days: ['周一', '周二', '周三', '周四', '周五', '周六', '周日'].map((weekday, i) => ({
@@ -661,11 +685,23 @@ test('v2 共享母题镜像与 36 套渲染：与核心资产逐字节一致、F
         weekday,
         hours: i === 3 ? 61.4 : 28.0,
         done: 120,
+        created: 128,
+        inputs: 24,
         night: 4.0,
         peak: 6,
         weekend: i >= 5,
       })),
       matrix: Array.from({ length: period === 'weekly_7d' ? 7 : 1 }, () => Array.from({ length: 24 }, () => 1.5)),
+      models: {
+        names: ['Gemini 4 Neon', 'Opus'],
+        days: Array.from({ length: 7 }, (_, i) => ({
+          date: `2026-12-${String(6 + i).padStart(2, '0')}`,
+          rounds: { Opus: i < 3 ? 60 : 40, 'Gemini 4 Neon': i < 3 ? 35 : 80 },
+          other: 2,
+          lead: i < 3 ? 'Opus' : 'Gemini 4 Neon',
+        })),
+        weeks: [],
+      },
     },
     draw: {
       seed: v2Seed('3dc2bb2aaf76', period, '2026-12-12', 0),
@@ -695,9 +731,9 @@ test('v2 共享母题镜像与 36 套渲染：与核心资产逐字节一致、F
   assert.equal(activeViewKey('daily', true), 'daily_live');
   assert.equal(activeViewKey('weekly_7d', true), 'weekly_7d');
 
-  // 全部 36 套母题在完整指标多日视图下均可渲染，且隐藏姓名与 XSS 转义生效（m34 需至少 2 天，单日视图自动切离）
+  // 全部 44 套母题在完整指标视图下均可渲染，且隐藏姓名与 XSS 转义生效（m34/m37/m42 需多日，单日视图自动切离）
   for (const id of expectedMotifs) {
-    const base = id === 'm34' ? weekly : daily;
+    const base = (id === 'm34' || id === 'm37' || id === 'm42') ? weekly : daily;
     const view = buildEffectiveV2View(base, { draw: { ...base.draw, motif: id }, hideName: false });
     assert.equal(resolveV2Motif(view), id);
     const svg = renderV2Motif(view);
@@ -709,7 +745,7 @@ test('v2 共享母题镜像与 36 套渲染：与核心资产逐字节一致、F
   }
   assert.equal(resolveV2Motif({ ...daily, draw: { ...daily.draw, motif: 'm99' } }), 'm01');
 
-  // 连续 60 次「换一张」：严守近 10 次避重与同系列避重，覆盖全部 32 套母题
+  // 连续 60 次「换一张」：严守近 10 次避重与同系列避重，且绝不抽到已收起的 m20/m22
   let curDraw = daily.draw;
   let curPoster = daily.copy.poster.id;
   let recent = [];
@@ -720,6 +756,7 @@ test('v2 共享母题镜像与 36 套渲染：与核心资产逐字节一致、F
     const next = rerollCardLocally(daily, curDraw, curPoster, recent, catalog, bank);
     assert.notEqual(next.draw.series, prevSeries, `第 ${i + 1} 次撞同系列`);
     assert.ok(!prevRecent.includes(next.draw.motif), `第 ${i + 1} 次撞近 10 次母题`);
+    assert.ok(next.draw.motif !== 'm20' && next.draw.motif !== 'm22', `第 ${i + 1} 次误抽已收起母题 ${next.draw.motif}`);
     assert.notEqual(next.poster?.id, curPoster, `第 ${i + 1} 次图上短句未变化`);
     curDraw = next.draw;
     curPoster = next.poster?.id ?? null;
@@ -1515,18 +1552,28 @@ test('5 周期视图、统一脱敏（含 stories/titles/battlefield values.rows
   const m35FullSvg = renderV2Motif({ ...v7, draw: { ...v7.draw, motif: 'm35', variant: 0 } });
   assert.ok(!m35FullSvg.includes('自 ') && !m35FullSvg.includes('自 起'), 'm35 在 full 档不应误印自某日起');
 
-  // 4. m02/m03/m16/m23（及新专卡）缺指标时彻底移出候选池，不再退回工时
+  // 4. m02/m03/m16/m23 与全部新专卡（m33–m44）缺指标时彻底移出候选池，m20/m22 已收起永不入池
   const missingView = makePeriodView('weekly_7d', 7, {
-    hidden: ['leverage', 'nonstop', 'hands', 'tokens', 'book', 'sleep'],
-    metrics: { owner_inputs: 0, minutes_per_input: null, nonstop: null, hands: null, tokens: null, book: null, sleep: null, sleeps: [] },
+    hidden: ['leverage', 'nonstop', 'hands', 'tokens', 'book', 'sleep', 'model_shifts', 'milestones', 'record_wall', 'records', 'near_records', 'first_day', 'agree', 'pass_streak', 'wow'],
+    metrics: {
+      owner_inputs: 0, minutes_per_input: null, nonstop: null, hands: null, tokens: null, book: null, sleep: null, sleeps: [],
+      model_shifts: null, milestones: [], record_wall: [], records: [], near_records: [], first_day: null, agree: null, pass_streak: null, wow: null,
+    },
   });
+  missingView.titles = [];
   const eligibleIds = new Set(eligibleMotifsForView(missingView, catalog).map((m) => m.id));
-  for (const gated of ['m02', 'm03', 'm16', 'm23', 'm33', 'm35', 'm36']) {
-    assert.equal(eligibleIds.has(gated), false, `${gated} 缺指标时未移出候选池`);
+  for (const gated of ['m02', 'm03', 'm16', 'm20', 'm22', 'm23', 'm33', 'm35', 'm36', 'm37', 'm38', 'm39', 'm40', 'm41', 'm43', 'm44']) {
+    assert.equal(eligibleIds.has(gated), false, `${gated} 缺指标/已收起时未移出候选池`);
     assert.equal(isMotifEligible(catalog.motifs.find((m) => m.id === gated), missingView), false);
   }
   assert.equal(isMotifEligible(catalog.motifs.find((m) => m.id === 'm34'), vDaily), false, 'm34 日报单日应移出候选池');
-  // 即使后端初始抽到 m16，resolveInitialV2Card 也自动改挑合格母题
+  assert.equal(isMotifEligible(catalog.motifs.find((m) => m.id === 'm37'), vDaily), false, 'm37 日报单日应移出候选池');
+  assert.equal(isMotifEligible(catalog.motifs.find((m) => m.id === 'm42'), vDaily), false, 'm42 日报单日应移出候选池');
+  // 即使后端初始抽到 m16 或已收起的 m20，resolveInitialV2Card 也自动改挑在役合格母题
+  for (const badInit of ['m16', 'm20', 'm22']) {
+    const fixed = resolveInitialV2Card({ ...missingView, draw: { ...missingView.draw, motif: badInit, series: 'objects' } }, catalog, bank);
+    assert.ok(eligibleIds.has(fixed.draw.motif), `resolveInitialV2Card 未替换 ${badInit}：${fixed.draw.motif}`);
+  }
   const initFixed = resolveInitialV2Card({ ...missingView, draw: { ...missingView.draw, motif: 'm16', series: 'objects' } }, catalog, bank);
   assert.ok(eligibleIds.has(initFixed.draw.motif), `resolveInitialV2Card 未替换不合格初始母题：${initFixed.draw.motif}`);
   let rollDraw = initFixed.draw;
@@ -1716,13 +1763,48 @@ test('多周期审查回归：入口门控、30/60/90 天标签防叠字与防�
         book: { days: 9, rounds: 58, hours: 88.4, since: '2026-10-02', until: '2026-10-10' },
         records: [{ key: 'created', value: 4800, previous: 3900, previous_date: '2026-09-01' }],
         near_records: [],
+        agree: { picked: 82, counted: 96 },
+        reply: { count: 80, median_s: 162, p25_s: 90, p75_s: 310, within5_share: 0.72, fastest_s: 15, slowest_s: 2400 },
+        model_shifts: {
+          lead_days: { 'Gemini 4 Neon': Math.max(1, Math.floor(count * 0.55)), Opus: Math.max(1, count - Math.floor(count * 0.55)) },
+          swaps: [
+            { date: days[Math.floor(count * 0.35)]?.date || first.date, from: 'Opus', to: 'Gemini 4 Neon' },
+            { date: days[Math.floor(count * 0.72)]?.date || last.date, from: 'Gemini 4 Neon', to: 'Opus' },
+          ],
+          alternation: null,
+          current: { name: 'Opus', since: days[Math.floor(count * 0.72)]?.date || last.date, days: Math.max(1, count - Math.floor(count * 0.72)) },
+          first_seen: [{ name: 'Opus', date: first.date }, { name: 'Gemini 4 Neon', date: days[Math.min(count - 1, 5)]?.date || first.date }],
+          week_shift: { name: 'Gemini 4 Neon', from: { since: first.date, until: first.date, share: 0.25 }, to: { since: last.date, until: last.date, share: 0.58 } },
+        },
+        milestones: [
+          { key: 'created', value: 10000, date: days[Math.floor(count * 0.6)]?.date || last.date },
+          { key: 'hours', value: 2000, date: days[Math.floor(count * 0.4)]?.date || first.date },
+        ],
+        next_milestones: [{ key: 'created', value: 20000, left: 6200 }],
+        first_day: { date: first.date, created: 16, hours: 4.5, models: ['Opus'] },
+        record_wall: [
+          { key: 'hours', value: best.hours, date: best.date },
+          { key: 'created', value: 930, date: best.date },
+          { key: 'nonstop', value: 36.5, date: last.date },
+          { key: 'pass_streak', value: 720, date: last.date },
+        ],
       },
       hidden: [],
       no_interrupt: false,
       series: {
         hourly: Array.from({ length: 24 }, (_, h) => (h === 14 ? 22.4 : 6.2)),
-        days,
+        days: days.map((d, i) => ({ ...d, created: d.done + 8, inputs: 20 + (i % 9) * 4 })),
         matrix: count <= 30 ? days.map(() => Array.from({ length: 24 }, () => 1.5)) : [],
+        models: {
+          names: ['Gemini 4 Neon', 'Opus'],
+          days: days.map((d, i) => ({
+            date: d.date,
+            rounds: { Opus: i < count * 0.35 || i >= count * 0.72 ? 80 : 40, 'Gemini 4 Neon': i >= count * 0.35 && i < count * 0.72 ? 90 : 35 },
+            other: 2,
+            lead: i >= count * 0.35 && i < count * 0.72 ? 'Gemini 4 Neon' : 'Opus',
+          })),
+          weeks: [],
+        },
       },
       stories: [
         { key: 'book', family: 'book', shape: 'span', role: 'main', score: 80, since: null, values: {}, text: { title: '一个话题追了 9 天', sub: '开了 58 轮' }, anon: { title: '一个话题追了 9 天', sub: '开了 58 轮' } },
@@ -1735,13 +1817,19 @@ test('多周期审查回归：入口门控、30/60/90 天标签防叠字与防�
     };
   };
 
-  // 1. 共享 registry.js 入口统一门控（覆盖飞书 /report 与网页），缺指标切同系列合格母题，绝不编造数据
+  // 1. 共享 registry.js 入口统一门控（覆盖飞书 /report 与网页），缺指标切同系列合格母题，绝不编造数据或切到 m20/m22
   const vDayMissing = makeRichLongView('daily', 1, '2026-12-14');
-  vDayMissing.hidden = ['book', 'leverage', 'nonstop', 'sleep', 'hands', 'tokens'];
-  vDayMissing.metrics = { ...vDayMissing.metrics, book: null, owner_inputs: 0, minutes_per_input: 0, nonstop: null, sleep: null, sleeps: [], hands: null, tokens: null };
-  for (const gated of ['m02', 'm03', 'm16', 'm23', 'm33', 'm34', 'm35', 'm36']) {
+  vDayMissing.hidden = ['book', 'leverage', 'nonstop', 'sleep', 'hands', 'tokens', 'model_shifts', 'milestones', 'record_wall', 'records', 'near_records', 'first_day', 'agree', 'pass_streak', 'wow'];
+  vDayMissing.metrics = {
+    ...vDayMissing.metrics,
+    book: null, owner_inputs: 0, minutes_per_input: 0, nonstop: null, sleep: null, sleeps: [], hands: null, tokens: null,
+    model_shifts: null, milestones: [], record_wall: [], records: [], near_records: [], first_day: null, agree: null, pass_streak: null, wow: null,
+  };
+  vDayMissing.titles = [];
+  for (const gated of ['m02', 'm03', 'm16', 'm23', 'm33', 'm34', 'm35', 'm36', 'm37', 'm38', 'm39', 'm40', 'm41', 'm42', 'm43', 'm44']) {
     const svg = renderV2Motif({ ...vDayMissing, draw: { ...vDayMissing.draw, motif: gated, variant: 0 } });
     assert.ok(!svg.includes(`data-motif="${gated}"`), `${gated} 缺指标/单日未在 registry.js 入口切离`);
+    assert.ok(!svg.includes('data-motif="m20"') && !svg.includes('data-motif="m22"'), `${gated} 门控回落到了已收起母题`);
     assert.ok(!svg.includes('00:00') || !svg.includes('07:00') || !svg.includes('间隔 7 小时'), `${gated} 退回仍编造了 00:00/07:00`);
     assert.ok(!svg.includes('亲口说出的 1 句话'), `${gated} 退回仍编造了 1 句话`);
   }
@@ -1943,4 +2031,55 @@ test('多周期审查回归：入口门控、30/60/90 天标签防叠字与防�
   }
   const studioSrc = fs.readFileSync(path.join(WEB, 'client/src/cv/UsageReportStudio.tsx'), 'utf8');
   assert.ok(studioSrc.includes('const effectiveTab'), 'UsageReportStudio.tsx 缺少选中周期消失后的自动回落保护');
+
+  // 6. 二批 8 款新图（m37–m44）180/365 天跨年防越界/禁词清零/匿名防泄露 + 旧图看点换核验证
+  for (const spanDays of [180, 365]) {
+    const vCross = makeRichLongView('all', spanDays, '2025-12-15');
+    for (const mid of ['m37', 'm38', 'm39', 'm40', 'm41', 'm42', 'm43', 'm44']) {
+      for (let v = 0; v < 2; v += 1) {
+        const svg = renderV2Motif({ ...vCross, draw: { ...vCross.draw, motif: mid, variant: v } });
+        assert.ok(svg.includes(`data-motif="${mid}"`), `${mid} v${v} 在 ${spanDays} 天跨年未渲染自身`);
+        assert.ok(!/\bNaN\b|\bundefined\b/.test(svg), `${mid} v${v} 在 ${spanDays} 天跨年出现 NaN/undefined`);
+        assert.doesNotMatch(svg, /睡|熬夜|通宵|醒来|稀有度|百分位|SSR|之王|封神|拉满|赋能/u, `${mid} 命中禁词或过头措辞`);
+      }
+    }
+    // m42 咖啡集点卡在 180/365 天切按周集章，所有圆章完整落在集章托盘内
+    const m42Svg = renderV2Motif({ ...vCross, draw: { ...vCross.draw, motif: 'm42', variant: 0 } });
+    assert.ok(m42Svg.includes('按周集章'), `m42 在 ${spanDays} 天应切按周集章`);
+    assert.ok(m42Svg.includes('2025.12.15–2026.'), `m42 在 ${spanDays} 天跨年应显示年份起止`);
+    for (const gm of m42Svg.matchAll(/<g transform="translate\(([\d.]+),\s*([\d.]+)\) rotate\([^)]+\)">[\s\S]*?<circle cx="0" cy="0" r="([\d.]+)"/gu)) {
+      const cx = Number(gm[1]);
+      const cy = Number(gm[2]);
+      const r = Number(gm[3]);
+      assert.ok(cx - r >= 36 && cx + r <= 564, `m42 ${spanDays} 天圆章横向越界: cx=${cx}, r=${r}`);
+      assert.ok(cy - r >= 200 && cy + r <= 630, `m42 ${spanDays} 天圆章纵向越界: cy=${cy}, r=${r}`);
+    }
+  }
+  // m44 行情牌在 rolling_30d 下 wow.inputs.change=null 稳定渲染且写“前 30 天”，无 wow 时自动切 Token 规模报价
+  const v30PartialWow = makeRichLongView('rolling_30d', 30, '2026-11-15');
+  v30PartialWow.metrics.wow = {
+    hours: { this: 3057.3, last: 1009.9, change: 2.0273 },
+    created: { this: 13845, last: 4064, change: 2.4067 },
+    inputs: { this: 4299, last: 2886, change: null },
+  };
+  const m44Wow30 = renderV2Motif({ ...v30PartialWow, draw: { ...v30PartialWow.draw, motif: 'm44', variant: 0 } });
+  assert.ok(m44Wow30.includes('前 30 天') && !m44Wow30.includes('前 7 天'), 'm44 在近 30 天同比应写前 30 天');
+  const vAllTok = makeRichLongView('all', 60, '2026-10-17');
+  vAllTok.metrics.wow = null;
+  vAllTok.hidden = ['wow'];
+  const m44Tok = renderV2Motif({ ...vAllTok, draw: { ...vAllTok.draw, motif: 'm44', variant: 1 } });
+  assert.ok(m44Tok.includes('本期读入 Token 总量') && m44Tok.includes('缓存命中率'), 'm44 无 wow 时应切换 Token 规模报价板');
+
+  // 旧图换核回归：选定非工时看点（如 records / nonstop / agree / models）时，改造后的旧图主大字切换为当前看点而非写死工时
+  const vRecore = makeRichLongView('rolling_30d', 30, '2026-11-15');
+  const m01Nonstop = renderV2Motif({ ...vRecore, story: 'nonstop', draw: { ...vRecore.draw, motif: 'm01', variant: 0 } });
+  assert.ok(m01Nonstop.includes('最长连续运转') && m01Nonstop.includes('36.5'), 'm01 选定 nonstop 看点时应以连续运转为主数');
+  const m18Agree = renderV2Motif({ ...vRecore, story: 'agree', draw: { ...vRecore.draw, motif: 'm18', variant: 0 } });
+  assert.ok(m18Agree.includes('选了它推荐的') && m18Agree.includes('85.4%'), 'm18 选定 agree 看点时应以推荐采纳率为主数');
+  const m14Models = renderV2Motif({ ...vRecore, story: 'models', draw: { ...vRecore.draw, motif: 'm14', variant: 0 } });
+  assert.ok(m14Models.includes('Gemini 4 Neon') && m14Models.includes('58'), 'm14 选定 models 看点时应以主力模型份额为主数');
+  for (const recoreId of ['m04', 'm05', 'm06', 'm07', 'm08', 'm09', 'm10', 'm11', 'm12', 'm13', 'm21', 'm25', 'm26', 'm27', 'm28', 'm29', 'm30', 'm31', 'm32']) {
+    const svg = renderV2Motif({ ...vRecore, story: 'pass_streak', draw: { ...vRecore.draw, motif: recoreId, variant: 0 } });
+    assert.ok(svg.includes('连续一次跑通') && svg.includes('520'), `${recoreId} 选定 pass_streak 看点时未切换主大字与标题`);
+  }
 });

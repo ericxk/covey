@@ -1,4 +1,4 @@
-// 用量战报 v2 的海报模板注册表：36 套母题共用的入口和小工具。飞书出图（app/panels/usage_report.py 把本文件、
+// 用量战报 v2 的海报模板注册表：44 套母题（42 套在役 + m20/m22 已收起兼容留档）共用的入口和小工具。飞书出图（app/panels/usage_report.py 把本文件、
 // motifs/mNN.js 和一期数据放进一页，无头 Chromium 截图）和网页用同一份，契约见同目录 README.md。
 //
 // 每套母题一个文件 motifs/mNN.js，调 CoveyReport.register('mNN', render, meta) 注册：render(view, opts) 返回一段
@@ -53,8 +53,20 @@
     return num >= 10 ? fixedHalfEven(num, 0) : fixedHalfEven(num, 1).replace(/\.0$/, '');
   };
   const comma = n => String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  const commaHours = x => {
+    const raw = one(x);
+    const parts = raw.split('.');
+    parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return parts.join('.');
+  };
   const pad2 = n => String(n).padStart(2, '0');
   const shortDate = iso => String(iso || '').slice(5).replace('-', '.');
+  const fullDate = iso => String(iso || '').slice(0, 10).replace(/-/g, '.');
+  const isCrossYear = (since, until) => Boolean(since && until && String(since).slice(0, 4) !== String(until).slice(0, 4));
+  const smartDateRange = (since, until) => {
+    if (isCrossYear(since, until)) return `${fullDate(since)}–${fullDate(until)}`;
+    return dateRange(since, until);
+  };
   const spaced = s => String(s == null ? '' : s)
     .replace(/([\u2e80-\u9fff]) +([\u2e80-\u9fff])/g, '$1$2')
     .replace(/([\u2e80-\u9fff])([0-9A-Za-z])/g, '$1 $2')
@@ -674,6 +686,8 @@
           value: Number(d.hours || 0),
           night: Number(d.night || 0),
           done: Number(d.done || 0),
+          created: Number(d.created != null ? d.created : (d.done || 0)),
+          inputs: Number(d.inputs || 0),
           peak: Number(d.peak || 0),
           weekend: Boolean(d.weekend),
           isNight: false,
@@ -694,6 +708,12 @@
           const doneVal = w.done != null
             ? Number(w.done || 0)
             : inWeek.reduce((acc, d) => acc + Number(d.done || 0), 0);
+          const createdVal = w.created != null
+            ? Number(w.created || 0)
+            : inWeek.reduce((acc, d) => acc + Number(d.created != null ? d.created : (d.done || 0)), 0);
+          const inputsVal = w.inputs != null
+            ? Number(w.inputs || 0)
+            : inWeek.reduce((acc, d) => acc + Number(d.inputs || 0), 0);
           const startTag = shortDate(w.since);
           return {
             index: i,
@@ -705,6 +725,8 @@
             value: Number(w.hours || 0),
             night: nightVal,
             done: doneVal,
+            created: createdVal,
+            inputs: inputsVal,
             peak: peakVal,
             weekend: false,
             isNight: false,
@@ -732,6 +754,8 @@
           value: slice.reduce((acc, d) => acc + Number(d.hours || 0), 0),
           night: slice.reduce((acc, d) => acc + Number(d.night || 0), 0),
           done: slice.reduce((acc, d) => acc + Number(d.done || 0), 0),
+          created: slice.reduce((acc, d) => acc + Number(d.created != null ? d.created : (d.done || 0)), 0),
+          inputs: slice.reduce((acc, d) => acc + Number(d.inputs || 0), 0),
           peak: slice.reduce((acc, d) => Math.max(acc, Number(d.peak || 0)), 0),
           weekend: false,
           isNight: false,
@@ -977,19 +1001,222 @@
     return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))).getUTCDay() === 1;
   }
 
+  // 供旧图换核共用的“当前看点主角”提取器：仅当 view.story 明确选中了非 hours 看点且指标有效时返回主角数据，
+  // 缺 view.story 或选定 hours 时返回 null（沿用工时兜底，兼容纯 v2.1/v2.2 视图）。
+  const STORY_REC_NAME = {hours: '累计工时', created: '新开轮次', done: '做完轮次', topics: '活跃话题', peak: '同时峰值'};
+  const STORY_REC_UNIT = {hours: '小时', created: '轮', done: '轮', topics: '个', peak: '个'};
+  function storyHero(view) {
+    if (!view || !view.metrics || !view.story || view.story === 'hours') return null;
+    const key = String(view.story);
+    const m = view.metrics;
+    const stObj = Array.isArray(view.stories) ? view.stories.find(s => s && s.key === key) : null;
+    const stTitle = stObj && stObj.text && stObj.text.title ? stObj.text.title : '';
+    const stSub = stObj && stObj.text && stObj.text.sub ? stObj.text.sub : '';
+    const since = storyNote(stObj) || coverageNote(view, key);
+    const make = (family, num, unit, label, sub, ratio) => ({
+      key,
+      family,
+      num: String(num),
+      unit: String(unit || ''),
+      label: spaced(label || ''),
+      sub: spaced(sub || stSub || ''),
+      title: spaced(stTitle || label || ''),
+      since: since || '',
+      ratio: ratio != null ? Number(ratio) : null,
+    });
+    if (key === 'records' && has(view, 'records') && Array.isArray(m.records) && m.records.length) {
+      const r = m.records[0];
+      const valStr = r.key === 'hours' ? commaHours(r.value) : comma(r.value);
+      const prevStr = r.key === 'hours' ? commaHours(r.previous) : comma(r.previous);
+      const unit = STORY_REC_UNIT[r.key] || '';
+      const nm = STORY_REC_NAME[r.key] || '个人纪录';
+      return make('record', valStr, unit, `刷新${nm}纪录`, `原纪录 ${prevStr} ${unit}（${recordWhenText(view, r.previous_date)}）`);
+    }
+    if (key === 'near_records' && has(view, 'near_records') && Array.isArray(m.near_records) && m.near_records.length) {
+      const nr = m.near_records[0];
+      const gap = Math.max(0, Number(nr.record || 0) - Number(nr.value || 0));
+      const gapStr = nr.key === 'hours' ? commaHours(gap) : comma(gap);
+      const recStr = nr.key === 'hours' ? commaHours(nr.record) : comma(nr.record);
+      const unit = STORY_REC_UNIT[nr.key] || '';
+      return make('record', gapStr, unit, `离${STORY_REC_NAME[nr.key] || '纪录'}还差`, `纪录 ${recStr} ${unit}（${recordWhenText(view, nr.record_date)}）`);
+    }
+    if (key === 'sleep' && has(view, 'sleep') && m.sleep && Number(m.sleep.ai_hours || 0) > 0) {
+      const sl = m.sleep;
+      const spanTxt = sl.from && sl.to ? `${sl.from}–${sl.to}` : '离席时段';
+      const extra = sl.done > 0 ? ` · 做完 ${comma(sl.done)} 轮` : '';
+      return make('night', one(sl.ai_hours), '小时', `${spanTxt} 离席推进`, `间隔 ${one(sl.away_hours)} 小时${extra}`);
+    }
+    if (key === 'nonstop' && has(view, 'nonstop') && m.nonstop && Number(m.nonstop.hours || 0) > 0) {
+      const ns = m.nonstop;
+      const sub = ns.ongoing ? '连续运转中' : (ns.from && ns.to ? `${ns.from.replace('-', '.')} 至 ${ns.to.replace('-', '.')}` : '');
+      return make('continuous', commaHours(ns.hours), '小时', '最长连续运转', sub);
+    }
+    if (key === 'leverage' && has(view, 'leverage') && Number(m.owner_inputs || 0) >= 3 && Number(m.minutes_per_input || 0) > 0) {
+      const mins = Number(m.minutes_per_input);
+      const numStr = mins >= 10 ? fixedHalfEven(mins, 0) : one(mins);
+      return make('leverage', numStr, '分钟 / 句', '平均每句换来', `亲口说了 ${comma(m.owner_inputs)} 句话`);
+    }
+    if (key === 'delegation' && has(view, 'delegation') && m.delegation && Number(m.delegation.lead_share || 0) > 0) {
+      const dl = m.delegation;
+      const sub = dl.leads > 0 ? `${dl.leads} 个负责人派活 ${comma(dl.dispatches)} 次` : `派活 ${comma(dl.dispatches)} 次`;
+      return make('leverage', pct(dl.lead_share), '', '负责人派活占工时', sub, dl.lead_share);
+    }
+    if (key === 'wow' && has(view, 'wow') && m.wow && m.wow.hours && m.wow.hours.change != null) {
+      const wh = m.wow.hours;
+      const prev = prevPeriodLabel(view);
+      return make('change', wowDelta(wh.change), '', `较${prev}工时`, `${prev} ${commaHours(wh.last)} 小时 → 本期 ${commaHours(wh.this)} 小时`);
+    }
+    if (key === 'pass_streak' && has(view, 'pass_streak') && m.pass_streak) {
+      const ps = m.pass_streak;
+      const val = view.period === 'all' ? Number(ps.record || ps.best_in_period || 0) : Number(ps.best_in_period || ps.record || 0);
+      if (val > 0) {
+        const sub = ps.record && ps.record > val ? `历史最长 ${comma(ps.record)} 轮` : (ps.record_at ? `创于 ${String(ps.record_at).replace('-', '.')}` : '');
+        return make('pass', comma(val), '轮', '连续一次跑通', sub);
+      }
+    }
+    if (key === 'book' && has(view, 'book') && m.book && Number(m.book.rounds || 0) > 0) {
+      const bk = m.book;
+      return make('book', comma(bk.rounds), '轮', `单话题追了 ${bk.days} 天`, `${dateRange(bk.since, bk.until)} · 持续连载`);
+    }
+    if (key === 'battlefield') {
+      const bf = battlefieldRows(view);
+      if (bf && bf.rows.length) {
+        const top = bf.rows[0];
+        const sub = bf.count ? `共碰了 ${bf.count} 个${bf.unit}${bf.rows[1] ? ` · 第二 ${bf.rows[1].name} ${pct(bf.rows[1].share)}` : ''}` : '';
+        return make('field', pct(top.share), '', `主战场 · ${top.name}`, sub, top.share);
+      }
+    }
+    if (key === 'agree' && has(view, 'agree') && m.agree && Number(m.agree.counted || 0) > 0) {
+      const ag = m.agree;
+      const r = ag.picked / ag.counted;
+      return make('ask', pct(r), '', '选了它推荐的', `${comma(ag.counted)} 道题里选了 ${comma(ag.picked)} 道`, r);
+    }
+    if (key === 'reply' && has(view, 'reply') && m.reply && m.reply.within5_share != null) {
+      const rp = m.reply;
+      return make('ask', pct(rp.within5_share), '', '5 分钟内答完', `共 ${rp.count} 题 · 中位 ${fmtDuration(rp.median_s)}`, rp.within5_share);
+    }
+    if (key === 'tokens' && has(view, 'tokens') && m.tokens && Number(m.tokens.input || 0) > 0) {
+      const tk = m.tokens;
+      const formatted = fmtTokens(tk.input);
+      const parts = formatted.split(' ');
+      const sub = tk.cache_ratio != null ? `其中 ${pct(tk.cache_ratio)} 直接命中缓存` : `写出 ${fmtTokens(tk.output)} Token`;
+      return make('scale', parts[0], parts[1] ? `${parts[1]} Token` : 'Token', '本期读入 Token', sub, tk.cache_ratio);
+    }
+    if (key === 'hands' && has(view, 'hands') && m.hands && Number(m.hands.commands || 0) > 0) {
+      const hd = m.hands;
+      const sub = hd.files > 0 ? `改了 ${comma(hd.files)} 个文件 · ${comma(hd.edits)} 处改动` : (hd.failed > 0 ? `其中 ${comma(hd.failed)} 条报错` : '');
+      return make('hands', comma(hd.commands), '条命令', '本期动手执行', sub);
+    }
+    if (key === 'fiercest' && has(view, 'fiercest') && m.fiercest && Number(m.fiercest.commands || 0) > 0) {
+      const fc = m.fiercest;
+      const sub = fc.subagents > 0 ? `中途叫了 ${fc.subagents} 个子 Agent 帮忙` : (fc.tokens ? `消耗 ${fmtTokens(fc.tokens)} Token` : '');
+      return make('hands', comma(fc.commands), '条命令', '最猛单轮执行', sub);
+    }
+    if (key === 'peak' && has(view, 'peak') && Number(m.peak || 0) > 0) {
+      const sub = has(view, 'parallel_avg') && m.parallel_avg ? `${m.peak_at || ''} · 平均同时 ${one(m.parallel_avg)} 个`.replace(/^ · /, '') : (m.peak_at || '');
+      return make('parallel', String(m.peak), '个 AI', '最多同时开动', sub);
+    }
+    if (key === 'streak' && Number(m.active_days || 0) > 0) {
+      const useStreak = view.period === 'all' && has(view, 'streak') && Number(m.streak || 0) > 0;
+      const val = useStreak ? m.streak : m.active_days;
+      const lbl = useStreak ? '连续运转未断' : (m.active_days === m.days ? `${m.days} 天全勤有活` : `共 ${m.days} 天里活跃`);
+      const sub = !useStreak && has(view, 'streak') && m.streak > 1 ? `已连跑到第 ${m.streak} 天` : (view.first_date ? `自 ${fullDate(view.first_date)} 起` : '');
+      return make('continuous', String(val), '天', lbl, sub, m.days > 0 ? m.active_days / m.days : null);
+    }
+    if (key === 'models' && has(view, 'models_by_hours') && Array.isArray(m.models_by_hours)) {
+      const rows = m.models_by_hours.filter(r => r && r.name && r.name !== '其他模型');
+      if (rows.length) {
+        const sub = rows[1] ? `第二 ${rows[1].name} 占 ${pct(rows[1].share)}` : '';
+        return make('model', pct(rows[0].share), '', `主力模型 · ${rows[0].name}`, sub, rows[0].share);
+      }
+    }
+    if (key === 'model_shifts' && has(view, 'model_shifts') && m.model_shifts) {
+      const ms = m.model_shifts;
+      if (ms.alternation && Array.isArray(ms.alternation.swaps) && ms.alternation.swaps.length >= 2) {
+        const sw = ms.alternation.swaps[0];
+        return make('model', String(ms.swaps ? ms.swaps.length : 2), '次换班', `${sw.from} / ${sw.to} 交替领跑`, `${dateRange(ms.alternation.since, ms.alternation.until)} 换了两回第一`);
+      }
+      if (ms.current) {
+        return make('model', String(ms.current.days), '天领跑', `${ms.current.name} 连续排第一`, `自 ${shortDate(ms.current.since)} 起按新开轮次计`);
+      }
+      if (ms.week_shift) {
+        const ws = ms.week_shift;
+        return make('model', pct(ws.to.share), '', `${ws.name} 周份额变化`, `从 ${pct(ws.from.share)} 变到 ${pct(ws.to.share)}`, ws.to.share);
+      }
+    }
+    if (key === 'milestone' && has(view, 'milestones') && Array.isArray(m.milestones) && m.milestones.length) {
+      const order = {created: 3, hours: 2, tokens: 1};
+      const last = m.milestones.slice().sort((a, b) => String(b.date).localeCompare(String(a.date)) || (order[b.key] || 0) - (order[a.key] || 0) || b.value - a.value)[0];
+      const valStr = last.key === 'tokens' ? fmtTokens(last.value) : (last.key === 'hours' ? commaHours(last.value) : comma(last.value));
+      const unit = last.key === 'created' ? '轮' : (last.key === 'hours' ? '小时' : 'Token');
+      const parts = last.key === 'tokens' ? valStr.split(' ') : [valStr, ''];
+      return make('milestone', parts[0], parts[1] ? `${parts[1]} ${unit}` : unit, `${shortDate(last.date)} 跨过关口`, stSub);
+    }
+    if (key === 'career' && has(view, 'first_day') && m.first_day) {
+      const fd = m.first_day;
+      const sub = has(view, 'topics_active') && m.topics_active ? `自 ${fullDate(fd.date)} 起 · ${comma(m.topics_active)} 个话题` : `自 ${fullDate(fd.date)} 起有记录`;
+      return make('career', comma(m.created), '轮', `第 ${comma(m.days)} 天生涯总账`, sub);
+    }
+    if (key === 'record_wall' && has(view, 'record_wall') && Array.isArray(m.record_wall) && m.record_wall.length) {
+      const bestH = m.record_wall.find(w => w && w.key === 'hours');
+      const sub = bestH ? `最猛单日 ${shortDate(bestH.date)} · ${commaHours(bestH.value)} 小时` : stSub;
+      return make('record', String(m.record_wall.length), '项纪录', '个人纪录入墙', sub);
+    }
+    if (key === 'rhythm' && m.best_day && Number(m.best_day.hours || 0) > 0) {
+      const bd = view.period === 'weekly_7d' ? m.best_day.weekday : shortDate(m.best_day.date);
+      const sub = has(view, 'rhythm') && m.weekday_avg != null && m.weekend_avg != null
+        ? `工作日均 ${one(m.weekday_avg)} h · 周末均 ${one(m.weekend_avg)} h`
+        : `日均 ${one(m.hours / Math.max(1, m.days))} 小时`;
+      return make('hours', commaHours(m.best_day.hours), '小时', `最忙一天 · ${bd}`, sub);
+    }
+    return null;
+  }
+
+  // 按当前看点自动选择主图序列口径（日报保留逐时工时，多日优先按轮次/句数/峰值/凌晨切换，避免旧图全画工时柱）
+  function storySeries(view, hero, dailyCount) {
+    const raw = buckets(view, dailyCount || 8);
+    if (!hero || view.period === 'daily') {
+      return {items: raw, unit: 'h', unitWord: '小时', title: view.period === 'daily' ? '0–24 点逐段工时' : '各段工时分布', fmt: v => one(v), metric: 'hours'};
+    }
+    const mapMetric = (field, unit, unitWord, title, fmt) => {
+      const mapped = raw.map(b => Object.assign({}, b, {value: Number(b[field] || 0)}));
+      const total = mapped.reduce((s, b) => s + b.value, 0);
+      return total > 0 ? {items: mapped, unit, unitWord, title, fmt, metric: field} : null;
+    };
+    if (['records', 'near_records', 'pass_streak', 'book', 'milestone', 'career', 'hands', 'fiercest', 'tokens', 'agree', 'reply'].includes(hero.key)) {
+      const byRounds = mapMetric('created', '轮', '轮', '各段新开轮次', v => comma(v))
+        || mapMetric('done', '轮', '轮', '各段完成轮次', v => comma(v));
+      if (byRounds) return byRounds;
+    }
+    if (['leverage', 'delegation'].includes(hero.key)) {
+      const byInputs = mapMetric('inputs', '句', '句', '各段亲口话数', v => comma(v));
+      if (byInputs) return byInputs;
+    }
+    if (hero.key === 'peak') {
+      const byPeak = mapMetric('peak', '个', '个 AI', '各段并发峰值', v => String(Math.round(v)));
+      if (byPeak) return byPeak;
+    }
+    if (hero.key === 'sleep') {
+      const byNight = mapMetric('night', 'h', '小时', '各段凌晨（0–7 点）', v => one(v));
+      if (byNight) return byNight;
+    }
+    return {items: raw, unit: 'h', unitWord: '小时', title: '各段工时分布', fmt: v => one(v), metric: 'hours'};
+  }
+
   const kit = {
     W, H, SANS, SERIF, MONO,
-    esc, fixedHalfEven, one, pct, every, comma, pad2, shortDate, spaced,
+    esc, fixedHalfEven, one, pct, every, comma, commaHours, pad2, shortDate, fullDate, isCrossYear, smartDateRange, spaced,
     weekSpan, windowSpan, periodSpanDays, prevPeriodLabel, recordWhenText, dateRange, wowDelta, activeHours, isMondayWeek,
     fnv1a32, seed, stream, deco, isHidden, cutoffHour, cutoffText, niceCeil,
     fmtTokens, fmtDuration, stripTopicIds, battlefieldRows,
     sanitizeViewForPrivacy, formatSinceNote, coverageNote, storyNote,
     measure, fit, ellipsize, text, numUnit, wrap, lines, hatchDef, grainDef,
     has, inferFamilies, posterFamilies, activeStory, dedupCopy, headline, subline, toolsLine, facts,
+    storyHero, storySeries,
     buckets, peakInfo, activeSpan, catmull, barcode, gridMark, badge, seal,
   };
 
-  // 严格与 motifs.json 对齐：m01–m08/m36 print、m09–m16/m33 objects、m17–m24/m35 art、m25–m32/m34 data
+  // 严格与 motifs.json 对齐（4 系列各 11 套，共 44 套；m20/m22 已从抽签池收起但保留注册兼容直接渲染）
   const DEFAULT_SERIES = {
     m01: 'print', m02: 'print', m03: 'print', m04: 'print',
     m05: 'print', m06: 'print', m07: 'print', m08: 'print',
@@ -1000,6 +1227,8 @@
     m25: 'data', m26: 'data', m27: 'data', m28: 'data',
     m29: 'data', m30: 'data', m31: 'data', m32: 'data',
     m33: 'objects', m34: 'data', m35: 'art', m36: 'print',
+    m37: 'data', m38: 'print', m39: 'objects', m40: 'art',
+    m41: 'objects', m42: 'art', m43: 'print', m44: 'data',
   };
   const DEFAULT_REQUIRES = {
     m02: ['leverage'],
@@ -1010,9 +1239,19 @@
     m34: ['multi_day'],
     m35: ['leverage'],
     m36: ['sleep'],
+    m37: ['model_shifts'],
+    m38: ['milestones'],
+    m39: ['record_board'],
+    m40: ['first_day'],
+    m41: ['checkup'],
+    m42: ['multi_day'],
+    m43: ['titles'],
+    m44: ['ticker'],
   };
   const DEFAULT_MIN_DAYS = {
     m34: 2,
+    m37: 7,
+    m42: 7,
   };
   function register(id, render, meta) {
     if (!ID.test(id) || typeof render !== 'function') throw new Error('母题要写成 mNN，并给一个 render(view, opts)');
@@ -1053,6 +1292,44 @@
         const daysArr = (view.series && view.series.days) || [];
         return view.period !== 'daily' && Number(m.days || 0) >= 2 && daysArr.length >= 2;
       }
+      case 'model_shifts': {
+        const ms = m.model_shifts;
+        const mDays = view.series && view.series.models && view.series.models.days;
+        return Boolean(
+          ms && Array.isArray(mDays) && mDays.length >= 2
+          && ((Array.isArray(ms.swaps) && ms.swaps.length > 0) || ms.week_shift || ms.current),
+        );
+      }
+      case 'milestones':
+        return Array.isArray(m.milestones) && m.milestones.length > 0;
+      case 'record_board':
+        return Boolean(
+          (has(view, 'record_wall') && Array.isArray(m.record_wall) && m.record_wall.length > 0)
+          || (has(view, 'records') && Array.isArray(m.records) && m.records.length > 0)
+          || (has(view, 'near_records') && Array.isArray(m.near_records) && m.near_records.length > 0),
+        );
+      case 'first_day':
+        return Boolean(m.first_day && m.first_day.date);
+      case 'checkup': {
+        const hasAgree = has(view, 'agree') && m.agree && Number(m.agree.counted || 0) > 0;
+        const hasPass = has(view, 'pass_streak') && m.pass_streak
+          && (Number(m.pass_streak.best_in_period || 0) > 0 || Number(m.pass_streak.record || 0) > 0);
+        const hasSleep = has(view, 'sleep') && m.sleep && Number(m.sleep.ai_hours || 0) > 0;
+        if (!hasAgree && !hasPass && !hasSleep) return false;
+        let rows = (hasAgree ? 1 : 0) + (hasPass ? 1 : 0) + (hasSleep ? 1 : 0);
+        if (has(view, 'reply') && m.reply && Number(m.reply.count || 0) > 0) rows += 1;
+        if (has(view, 'night_hours') && Number(m.night_hours || 0) > 0) rows += 1;
+        if (has(view, 'deep_think_share') && Number(m.deep_think_share || 0) > 0) rows += 1;
+        if (has(view, 'leverage') && Number(m.owner_inputs || 0) >= 3 && Number(m.minutes_per_input || 0) > 0) rows += 1;
+        return rows >= 2;
+      }
+      case 'titles':
+        return Array.isArray(view.titles) && view.titles.length >= 1;
+      case 'ticker':
+        return Boolean(
+          (has(view, 'wow') && m.wow && m.wow.hours && m.wow.hours.change != null)
+          || (has(view, 'tokens') && m.tokens && Number(m.tokens.input || 0) > 0),
+        );
       default:
         return true;
     }
@@ -1073,12 +1350,13 @@
     return true;
   }
   // 这一期实际用哪套画：只查自有属性（防原型链穿透），未注册回落 FALLBACK；已注册但不满足 requires/minDays 时确定性改画同系列合格母题或 FALLBACK。
+  const RETIRED_IDS = new Set(['m20', 'm22']);
   function resolve(view) {
     const id = view && view.draw ? view.draw.motif : '';
     if (typeof id !== 'string' || !hasOwn(motifs, id)) return FALLBACK;
     if (isEligible(id, view)) return id;
     const targetSeries = motifs[id].series || (view && view.draw && view.draw.series) || '';
-    const allIds = Object.keys(motifs).sort();
+    const allIds = Object.keys(motifs).filter(k => !RETIRED_IDS.has(k)).sort();
     const sameSeries = targetSeries
       ? allIds.filter(k => k !== id && motifs[k].series === targetSeries && isEligible(k, view))
       : [];
@@ -1097,7 +1375,13 @@
     m25: ['hours'], m26: ['hours'], m27: ['hours'], m28: ['hours'],
     m29: ['hours'], m30: ['hours'], m31: ['hours'], m32: ['hours'],
     m33: ['book'], m34: ['hours'], m35: ['leverage'], m36: ['night'],
+    m37: ['model'], m38: ['milestone'], m39: ['record'], m40: ['career', 'model'],
+    m41: ['ask', 'pass'], m42: ['continuous'], m43: [], m44: ['change', 'scale'],
   };
+  const RECORE_IDS = new Set([
+    'm01', 'm04', 'm05', 'm06', 'm07', 'm08', 'm09', 'm10', 'm11', 'm12', 'm13', 'm14',
+    'm21', 'm25', 'm26', 'm27', 'm28', 'm29', 'm30', 'm31', 'm32',
+  ]);
   function resolveHeroFamilies(id, entry, view) {
     const base = entry.heroFamilies && entry.heroFamilies.length
       ? entry.heroFamilies.slice()
@@ -1108,6 +1392,19 @@
     if (id === 'm03' && !(has(view, 'nonstop') && m.nonstop && Number(m.nonstop.hours || 0) >= (view.period === 'daily' ? 6 : 12))) return ['hours'];
     if (id === 'm16' && !(has(view, 'hands') && m.hands && Number(m.hands.commands || 0) > 0)) return ['pass', 'hours'];
     if (id === 'm23' && !(has(view, 'tokens') && m.tokens && Number(m.tokens.input || 0) > 0)) return ['hours'];
+    if (id === 'm43') {
+      const tf = Array.isArray(view.titles) ? view.titles.map(t => t && t.family).filter(Boolean) : [];
+      return Array.from(new Set(tf));
+    }
+    if (id === 'm18') {
+      const askHero = (view.story === 'agree' && has(view, 'agree') && m.agree && m.agree.counted > 0)
+        || (view.story === 'reply' && has(view, 'reply') && m.reply && m.reply.count > 0);
+      return askHero ? ['ask'] : (m.done > 0 ? ['pass'] : ['hours']);
+    }
+    if (RECORE_IDS.has(id)) {
+      const sh = storyHero(view);
+      if (sh && sh.family && !base.includes(sh.family)) return base.concat([sh.family]);
+    }
     return base;
   }
   function renderMotif(view, opts) {

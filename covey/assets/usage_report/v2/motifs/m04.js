@@ -10,7 +10,11 @@
     const k = opts.kit, c = opts.palette, W = opts.width, H = opts.height, m = view.metrics;
     const isDaily = view.period === 'daily';
     const hidden = k.isHidden(view);
-    const items = k.buckets(view, 8);
+    const hero = k.storyHero(view);
+    const ser = k.storySeries(view, hero, 8);
+    const items = ser.items;
+    const fmtVal = ser.fmt;
+    const unitWord = ser.unitWord;
     const maxV = Math.max(...items.map(x => x.value), 0.001);
     const pk = items.reduce((best, cur, i) => (cur.value > items[best].value ? i : best), 0);
     const pkItem = items[pk] || {label: '当日', spanLabel: '00–03 点', value: 0};
@@ -80,11 +84,11 @@
       k.text('COVEY RECORDS', fx, sy + 36, {size: 13, weight: 800, fill: c.gold, mono: true, track: 1.4}),
       k.text(isDaily ? 'LP · 08 TRACKS' : `LP · 0${items.length} TRACKS`, fr, sy + 36, {size: 12, weight: 700, fill: c.band_ink, opacity: 0.72, anchor: 'end', mono: true}),
       `<line x1="${fx}" y1="${sy + 48}" x2="${fr}" y2="${sy + 48}" stroke="${c.band_ink}" stroke-opacity="0.28" stroke-width="1.2"/>`,
-      k.text(isDaily ? '当日累计收录' : `近 ${m.days} 天收录`, fx, sy + 80, {size: 15, weight: 700, fill: c.band_ink, opacity: 0.8}),
-      k.numUnit(k.one(m.hours), '小时', fx - 2, sy + 156, {
+      k.text(hero ? hero.label : (isDaily ? '当日累计收录' : `近 ${m.days} 天收录`), fx, sy + 80, {size: 15, weight: 700, fill: c.band_ink, opacity: 0.8, width: fw}),
+      k.numUnit(hero ? hero.num : k.one(m.hours), hero ? hero.unit : '小时', fx - 2, sy + 156, {
         size: 72, unitSize: 24, weight: 900, unitWeight: 700, fill: c.band_ink, width: fw, track: -2.5, dx: 8,
       }),
-      k.text(k.headline(view), fx, sy + 194, {size: 18, weight: 700, fill: c.gold, width: fw}),
+      k.text(hero ? (hero.sub || k.headline(view)) : k.headline(view), fx, sy + 194, {size: 18, weight: 700, fill: c.gold, width: fw}),
     );
 
     // 倾斜主打曲 / 破纪录实体贴签（贴在封套下半角；破纪录时明确写出具体破哪一项与对应值，绝不张冠李戴）
@@ -103,7 +107,7 @@
     const isSeg = !isDaily && (bKind === 'weekly' || bKind === 'segment');
     const hypeMain = recLine
       || (pkItem.value > 0
-        ? `${isDaily || isSeg ? pkItem.spanLabel : pkItem.label} · ${k.one(pkItem.value)} h`
+        ? `${isDaily || isSeg ? pkItem.spanLabel : pkItem.label} · ${fmtVal(pkItem.value)} ${ser.unit}`
         : `共 ${k.one(m.hours)} 小时`);
     out.push(
       `<g transform="translate(${fx + 96},${sy + 242}) rotate(-3)">`,
@@ -127,7 +131,9 @@
       `<rect x="${lx}" y="${ly}" width="${lw}" height="${lh}" fill="url(#m04-grain)"/>`,
       k.text('曲目表  ·  TRACKLIST', innerL, ly + 34, {size: 16.5, weight: 800, fill: c.ink, track: 1}),
       k.text(
-        isDaily ? '0–24 点全覆盖 8 段' : (bKind === 'weekly' ? '按周累计工时' : (bKind === 'segment' ? '分段累计工时' : `近 ${m.days} 天逐日工时`)),
+        ser.metric !== 'hours'
+          ? ser.title
+          : (isDaily ? '0–24 点全覆盖 8 段' : (bKind === 'weekly' ? '按周累计工时' : (bKind === 'segment' ? '分段累计工时' : `近 ${m.days} 天逐日工时`))),
         innerR, ly + 34, {size: 14, weight: 700, fill: c.muted, anchor: 'end'},
       ),
       `<line x1="${innerL}" y1="${ly + 48}" x2="${innerR}" y2="${ly + 48}" stroke="${c.ink}" stroke-width="2"/>`,
@@ -166,8 +172,8 @@
       } else {
         out.push(`<line x1="${barX}" y1="${ry - 5}" x2="${barX + 18}" y2="${ry - 5}" stroke="${c.rule}" stroke-width="1.5"/>`);
       }
-      // 主打曲标与右对齐精确工时
-      const valStr = it.isFuture ? '未到' : `${k.one(it.value)} 小时`;
+      // 主打曲标与右对齐精确读数
+      const valStr = it.isFuture ? '未到' : `${fmtVal(it.value)} ${unitWord}`;
       if (hi) {
         out.push(k.badge('主打', innerR - 92, ry - 16, {h: 21, px: 7, size: 11.5, weight: 800, bg: c.accent, fg: c.paper, align: 'right', rx: 2, maxW: 48}).svg);
       }

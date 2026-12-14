@@ -45,14 +45,38 @@
     const hidden = k.isHidden(view);
     const cut = k.cutoffHour(view).decimal;
     const cutTxt = k.cutoffText(view);
+    const hero = k.storyHero(view);
     const lx = 44, rx = 556, span = rx - lx;
 
+    const daysArr = view.series.days || [];
+    let metricKey = 'hours';
+    let unitWord = '小时';
+    let fmtVal = v => k.one(v);
+    let chanName = isDaily ? '逐小时实测工时' : '逐日实测工时';
+    if (!isDaily && hero && daysArr.length) {
+      const pickMetric = (field, uWord, fn, title) => {
+        const arr = daysArr.map(d => Number(d[field] != null ? d[field] : (field === 'created' ? d.done || 0 : 0)));
+        if (arr.some(v => v > 0)) { metricKey = field; unitWord = uWord; fmtVal = fn; chanName = title; return arr; }
+        return null;
+      };
+      if (['records', 'near_records', 'pass_streak', 'book', 'milestone', 'career', 'hands', 'fiercest', 'tokens', 'agree', 'reply'].includes(hero.key)) {
+        pickMetric('created', '轮', v => k.comma(Math.round(v)), '逐日新开轮次') || pickMetric('done', '轮', v => k.comma(Math.round(v)), '逐日完成轮次');
+      } else if (['leverage', 'delegation'].includes(hero.key)) {
+        pickMetric('inputs', '句', v => k.comma(Math.round(v)), '逐日亲口话数');
+      } else if (hero.key === 'peak') {
+        pickMetric('peak', '个', v => String(Math.round(v)), '逐日并发峰值');
+      } else if (hero.key === 'sleep') {
+        pickMetric('night', '小时', v => k.one(v), '逐日凌晨工时');
+      }
+    }
     const rawSeries = isDaily
       ? (view.series.hourly || new Array(24).fill(0))
-      : ((view.series.days || []).length ? view.series.days.map(d => Number(d.hours || 0)) : [0]);
+      : (daysArr.length
+        ? daysArr.map(d => Number(metricKey === 'created' ? (d.created != null ? d.created : d.done || 0) : (d[metricKey] || 0)))
+        : [0]);
     const rawMax = Math.max(...rawSeries, 0);
-    const yCap = niceDiv4(rawMax, isDaily ? 2 : 10);
-    const yDiv = yCap / 4; // 纵轴 4 格，单格小时数与总上限严格 4× 吻合
+    const yCap = niceDiv4(rawMax, isDaily ? 2 : (metricKey === 'peak' ? 4 : 10));
+    const yDiv = yCap / 4; // 纵轴 4 格，单格数值与总上限严格 4× 吻合
     let pkIdx = 0;
     rawSeries.forEach((v, i) => { if (v > rawSeries[pkIdx]) pkIdx = i; });
     const pkVal = Number(rawSeries[pkIdx] || 0);
@@ -88,8 +112,8 @@
     const pkDay = (view.series.days || [])[pkIdx] || {};
     const pkDayTag = (view.series.days || []).length > 7 ? k.shortDate(pkDay.date || '') : (pkDay.weekday || '');
     const pkLbl = isDaily
-      ? `${k.pad2(pkIdx)}–${k.pad2(pkIdx + 1)} 点 · ${k.one(pkVal)} 小时`
-      : `${pkDayTag} · ${k.one(pkVal)} 小时`;
+      ? `${k.pad2(pkIdx)}–${k.pad2(pkIdx + 1)} 点 · ${fmtVal(pkVal)} ${unitWord}`
+      : `${pkDayTag} · ${fmtVal(pkVal)} ${unitWord}`;
     const pkAnc = pkX > sw - 150 ? 'end' : pkX < 150 ? 'start' : 'middle';
     const pkTx = pkAnc === 'end' ? pkX - 8 : pkAnc === 'start' ? pkX + 8 : pkX;
 
@@ -173,23 +197,23 @@
       // 深色凹陷遮光罩（屏外刻横纵档位，读数与挡位一眼分明）
       `<rect x="${hx}" y="${hy}" width="${hw}" height="${hh}" rx="12" fill="${c.hood}" stroke="${c.ink}" stroke-width="2"/>`,
       `<rect x="${sx - 3}" y="${sy - 3}" width="${sw + 6}" height="${sh + 6}" rx="9" fill="#000000" fill-opacity="0.45"/>`,
-      // 屏外底缘刻字：单格小时数与横轴每格跨度
-      k.text(`纵轴 1 格 = ${k.one(yDiv)} 小时`, hx + 22, hy + hh - 16, {size: 13, weight: 700, fill: c.scrMuted, width: 210}),
+      // 屏外底缘刻字：单格档位与横轴每格跨度
+      k.text(`纵轴 1 格 = ${fmtVal(yDiv)} ${unitWord}`, hx + 22, hy + hh - 16, {size: 13, weight: 700, fill: c.scrMuted, width: 210}),
       k.text(isDaily ? '横轴 1 格 = 6 小时' : `横轴共 ${nPts} 天逐日`, hx + hw - 22, hy + hh - 16, {size: 13, weight: 700, fill: c.scrMuted, anchor: 'end', width: 210}),
 
       // CRT 示波屏主体
       `<g transform="translate(${sx},${sy})">`,
       `<rect width="${sw}" height="${sh}" rx="8" fill="${c.screen}" stroke="#394039" stroke-width="1.4"/>`,
-      k.text(isDaily ? '通道 1 · 逐小时实测工时（小时）' : `通道 1 · 逐日实测工时（小时）`, 16, 26, {size: 12.5, weight: 700, fill: c.scrMuted, width: 270}),
-      k.text(`量程 0–${k.one(yCap)} 小时`, sw - 16, 26, {size: 12.5, weight: 700, fill: c.wave, anchor: 'end', num: true}),
-      // 4 等分水平参考线（匹配单格 = yDiv 小时）
+      k.text(`通道 1 · ${chanName}（${unitWord}）`, 16, 26, {size: 12.5, weight: 700, fill: c.scrMuted, width: 270}),
+      k.text(`量程 0–${fmtVal(yCap)} ${unitWord}`, sw - 16, 26, {size: 12.5, weight: 700, fill: c.wave, anchor: 'end', num: true}),
+      // 4 等分水平参考线（匹配单格 = yDiv）
       `<line x1="${plotL}" y1="${plotB}" x2="${plotR}" y2="${plotB}" stroke="#445044" stroke-width="1.4"/>`,
       `<line x1="${plotL}" y1="${(plotB - plotH * 0.25).toFixed(1)}" x2="${plotR}" y2="${(plotB - plotH * 0.25).toFixed(1)}" stroke="${c.scrGrid}" stroke-dasharray="2 4"/>`,
       `<line x1="${plotL}" y1="${(plotB - plotH * 0.5).toFixed(1)}" x2="${plotR}" y2="${(plotB - plotH * 0.5).toFixed(1)}" stroke="${c.scrGrid}" stroke-dasharray="3 4"/>`,
       `<line x1="${plotL}" y1="${(plotB - plotH * 0.75).toFixed(1)}" x2="${plotR}" y2="${(plotB - plotH * 0.75).toFixed(1)}" stroke="${c.scrGrid}" stroke-dasharray="2 4"/>`,
       `<line x1="${plotL}" y1="${plotT}" x2="${plotR}" y2="${plotT}" stroke="${c.scrGrid}" stroke-dasharray="3 4"/>`,
-      k.text(k.one(yCap), plotL - 8, plotT + 4, {size: 11.5, fill: c.scrMuted, anchor: 'end', mono: true}),
-      k.text(k.one(yCap / 2), plotL - 8, (plotT + plotB) / 2 + 4, {size: 11.5, fill: c.scrMuted, anchor: 'end', mono: true}),
+      k.text(fmtVal(yCap), plotL - 8, plotT + 4, {size: 11.5, fill: c.scrMuted, anchor: 'end', mono: true}),
+      k.text(fmtVal(yCap / 2), plotL - 8, (plotT + plotB) / 2 + 4, {size: 11.5, fill: c.scrMuted, anchor: 'end', mono: true}),
       k.text('0', plotL - 8, plotB + 4, {size: 11.5, fill: c.scrMuted, anchor: 'end', mono: true}),
     ];
 
@@ -249,15 +273,15 @@
     }
     out.push('</g>');
 
-    // 下部硬件操控台：左数字读数区 + 右双机械旋钮（纵轴档位 / 峰值或天数）
+    // 下部硬件操控台：左数字读数区（看点换核时以当前看点为主数）+ 右双机械旋钮
     out.push(
-      k.text('实测累计工时', lx, 448, {size: 14, weight: 700, fill: c.muted}),
-      k.numUnit(k.one(m.hours), '小时', lx - 2, 516, {
+      k.text(hero ? (hero.since ? `${hero.label} · ${hero.since}` : hero.label) : '实测累计工时', lx, 448, {size: 14, weight: 700, fill: c.muted, width: 294}),
+      k.numUnit(hero ? hero.num : k.one(m.hours), hero ? hero.unit : '小时', lx - 2, 516, {
         size: 56, unitSize: 21, weight: 900, unitWeight: 700, fill: c.ink, width: 294, track: -2, dx: 8,
       }),
-      k.lines(k.headline(view), lx, 558, 22, {size: 16.5, weight: 700, fill: c.band, width: 294, maxLines: 2}),
+      k.lines(hero ? (hero.sub || k.headline(view)) : k.headline(view), lx, 558, 22, {size: 16.5, weight: 700, fill: c.band, width: 294, maxLines: 2}),
       // 双物理旋钮（日报隐藏峰值时显示有活钟点，不印无意义的“活跃天数 1 天”）
-      knob(404, 496, 30, -130 + Math.min(1, yDiv / 50) * 220, '纵轴每格', `${k.one(yDiv)} 小时`, c, k),
+      knob(404, 496, 30, -130 + Math.min(1, yDiv / 50) * 220, '纵轴每格', `${fmtVal(yDiv)} ${unitWord}`, c, k),
       knob(
         504, 496, 30,
         -130 + (k.has(view, 'peak') ? Math.min(1, m.peak / 24) * 220 : (isDaily ? (k.activeHours(view) / 24) * 220 : 110)),

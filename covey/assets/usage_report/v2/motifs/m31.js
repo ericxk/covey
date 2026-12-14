@@ -18,6 +18,7 @@
     const hidden = k.isHidden(view);
     const cut = k.cutoffHour(view).decimal;
     const cutTxt = k.cutoffText(view);
+    const hero = k.storyHero(view);
 
     // v2.2 考勤卡片附注
     const recs = k.has(view, 'records') && Array.isArray(m.records) && m.records.length ? m.records : null;
@@ -60,12 +61,13 @@
       `<line x1="${lx}" y1="${py + 76}" x2="${rx}" y2="${py + 76}" stroke="${c.ink}" stroke-width="1.8"/>`,
     ];
 
-    // 主数 + 右侧持卡人/盖章
+    // 主数 + 右侧持卡人/盖章（选定非工时看点时主数切为该看点，透底打孔矩阵继续保真刻录 24 小时考勤）
+    const topStamp = hero ? hero.label : stampText;
     out.push(
-      k.numUnit(k.one(m.hours), '小时', lx - 2, py + 150, {
+      k.numUnit(hero ? hero.num : k.one(m.hours), hero ? hero.unit : '小时', lx - 2, py + 150, {
         size: 68, unitSize: 24, weight: 900, unitWeight: 700, fill: c.ink, width: 292, track: -2, dx: 9,
       }),
-      k.badge(stampText, rx, py + 94, {h: 28, px: 11, size: 13.5, weight: 800, bg: c.band, fg: c.band_ink, rx: 3, align: 'right', maxW: 196, num: true}).svg,
+      k.badge(topStamp, rx, py + 94, {h: 28, px: 11, size: 13.5, weight: 800, bg: c.band, fg: c.band_ink, rx: 3, align: 'right', maxW: 196, num: true}).svg,
       k.seal(view.owner, rx - 34, py + 132, 34, c.band),
       !hidden ? k.text(view.owner.name, rx - 44, py + 156, {size: 18, weight: 700, fill: c.ink, anchor: 'end', width: 140}) : k.text('匿名工卡', rx - 44, py + 156, {size: 15, weight: 700, fill: c.muted, anchor: 'end', width: 140}),
       `<line x1="${lx}" y1="${py + 178}" x2="${rx}" y2="${py + 178}" stroke="${c.rule}" stroke-width="1.2"/>`,
@@ -254,7 +256,7 @@
 
     // 卡片底缘签名行
     out.push(
-      k.text(k.headline(view), lx, py + ph - 32, {size: 14, weight: 700, fill: c.ink, width: 315}),
+      k.text(hero ? (hero.sub || k.headline(view)) : k.headline(view), lx, py + ph - 32, {size: 14, weight: 700, fill: c.ink, width: 315}),
       k.text(cutTxt || `${view.date_key} 打孔归档`, rx, py + ph - 32, {size: 13.5, weight: 700, fill: c.band, anchor: 'end', width: 165, mono: !cutTxt}),
       '</svg>',
     );

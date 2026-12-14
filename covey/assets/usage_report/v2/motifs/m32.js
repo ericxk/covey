@@ -25,7 +25,11 @@
       : `${yr} 年 · ${k.dateRange(view.since, view.until)}`;
     const bigGlyph = String(Number(dy));
 
-    const items = k.buckets(view, 8);
+    const hero = k.storyHero(view);
+    const ser = k.storySeries(view, hero, 8);
+    const items = ser.items;
+    const fmtVal = ser.fmt;
+    const unitWord = ser.unitWord;
     const maxV = Math.max(...items.filter(x => !x.isFuture).map(x => x.value), 0.001);
     const pk = items.reduce((best, cur, i) => (!cur.isFuture && cur.value > (items[best] && !items[best].isFuture ? items[best].value : -1) ? i : best), 0);
     const pkItem = items[pk] || {label: '', spanLabel: '00–03 点', value: 0};
@@ -117,11 +121,11 @@
       !isDaily
         ? k.text(`当日 ${k.one(bd.hours)} 小时`, lx, py + 328, {size: 16, weight: 800, fill: c.ink, width: 205})
         : k.text(pkItem.value > 0 ? `最忙 ${pkItem.spanLabel} · ${k.one(pkItem.value)} 小时` : `累计 ${k.one(m.hours)} 小时`, lx, py + 328, {size: 14.5, weight: 700, fill: c.ink, width: 215}),
-      k.text(isDaily ? '当日 AI 累计工时' : `近 ${m.days} 天累计工时`, rx, py + 178, {size: 14, weight: 700, fill: c.muted, anchor: 'end'}),
-      k.numUnit(k.one(m.hours), '小时', rx, py + 240, {
+      k.text(hero ? (hero.since ? `${hero.label} · ${hero.since}` : hero.label) : (isDaily ? '当日 AI 累计工时' : `近 ${m.days} 天累计工时`), rx, py + 178, {size: 14, weight: 700, fill: c.muted, anchor: 'end', width: 245}),
+      k.numUnit(hero ? hero.num : k.one(m.hours), hero ? hero.unit : '小时', rx, py + 240, {
         size: 46, unitSize: 20, weight: 900, unitWeight: 700, fill: c.ink, anchor: 'end', width: 245, track: -1.5, dx: 7,
       }),
-      k.text(v22Tag, rx, py + 282, {size: 16.5, weight: 800, fill: c.band, anchor: 'end', width: 245, num: true}),
+      k.text(hero ? (hero.sub || v22Tag) : v22Tag, rx, py + 282, {size: 16.5, weight: 800, fill: c.band, anchor: 'end', width: 245, num: true}),
       k.text(
         k.has(view, 'streak') ? `连跑第 ${m.streak} 天` : (isDaily ? `有活 ${k.activeHours(view)} 个钟点` : `活跃 ${m.active_days} / ${m.days} 天`),
         rx, py + 312, {size: 14, weight: 600, fill: c.muted, anchor: 'end', width: 245},
@@ -135,21 +139,23 @@
       `<line x1="${px + 16}" y1="${tearY}" x2="${px + pw - 16}" y2="${tearY}" stroke="${c.muted}" stroke-opacity="0.55" stroke-width="1.6" stroke-dasharray="6 5"/>`,
     );
 
-    // 下半页：实绩摘录 + 带圈注刻度条（日报把峰时圈进当天刻度，周报逐日标数）
+    // 下半页：实绩摘录 + 带圈注刻度条（日报把峰时圈进当天刻度，多日跟随当前看点序列口径）
     const noteY = tearY + 34;
     out.push(
-      k.text(k.headline(view), lx, noteY + 8, {size: 21, weight: 800, fill: c.ink, family: k.SERIF, width: span}),
+      k.text(hero ? (hero.title || k.headline(view)) : k.headline(view), lx, noteY + 8, {size: 21, weight: 800, fill: c.ink, family: k.SERIF, width: span}),
       k.lines(k.subline(view), lx, noteY + 38, 22, {size: 14.5, fill: c.muted, width: span, maxLines: 2}),
     );
 
     const chartTop = noteY + 88, baseY = noteY + 178, barMaxH = 62;
     const bKind = items[0] && items[0].kind;
-    const chartTitle = isDaily
-      ? '当天 0–24 点刻度（红圈标峰时）'
-      : (bKind === 'weekly' ? '按周累计工时（小时）' : (bKind === 'segment' ? '分段累计工时（小时）' : `近 ${m.days} 天每日工时（小时）`));
+    const chartTitle = ser.metric !== 'hours'
+      ? `${ser.title}（${unitWord}）`
+      : (isDaily
+        ? '当天 0–24 点刻度（红圈标峰时）'
+        : (bKind === 'weekly' ? '按周累计工时（小时）' : (bKind === 'segment' ? '分段累计工时（小时）' : `近 ${m.days} 天每日工时（小时）`)));
     out.push(
       k.text(chartTitle, lx, chartTop - 6, {size: 13, weight: 700, fill: c.muted, width: 270}),
-      k.text(pkItem.value > 0 ? `最高 ${k.one(pkItem.value)} 小时` : '', rx, chartTop - 6, {size: 13, weight: 800, fill: c.band, anchor: 'end', width: 150}),
+      k.text(pkItem.value > 0 ? `最高 ${fmtVal(pkItem.value)} ${unitWord}` : '', rx, chartTop - 6, {size: 13, weight: 800, fill: c.band, anchor: 'end', width: 150}),
       `<line x1="${lx}" y1="${baseY}" x2="${rx}" y2="${baseY}" stroke="${c.ink}" stroke-width="1.3"/>`,
     );
     const step = span / Math.max(1, items.length);
@@ -168,7 +174,7 @@
         } else {
           out.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="${hi ? c.band : c.ink}" fill-opacity="${hi ? 1 : 0.78}"/>`);
         }
-        out.push(k.text(k.one(it.value), cx.toFixed(1), (by - 6).toFixed(1), {size: 11.5, weight: 700, fill: hi ? c.band : c.muted, anchor: 'middle', mono: true}));
+        out.push(k.text(fmtVal(it.value), cx.toFixed(1), (by - 6).toFixed(1), {size: 11.5, weight: 700, fill: hi ? c.band : c.muted, anchor: 'middle', mono: true}));
       }
       const tick = isDaily ? it.date : (it.isPartial ? `${it.label}*` : it.label);
       // 日报手画红椭圆把峰时直接圈进当天刻度
