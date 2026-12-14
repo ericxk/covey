@@ -28,7 +28,7 @@ from covey.app.proxy import owner_send
 from covey.cards.owner_send import PICKS as DRAFT_PICKS
 from covey.app.project.project_facts import checkpoint_next, progress_line, rebound
 from covey.core import agent_command, bg, board_read, butler_tracks, collab, collab_records, delivery_state, failure, file_cache, history_index, job_archive, look, memory_words, notes, project_actions, project_checklist, project_library, project_memory, project_proposals, projects, revisit_checks, revisits, schedules, store, topic_first, topic_gist, turn_source, turn_words, waiting, web_sync
-from covey.core import butler_settings, owner_send as owner_send_records
+from covey.core import butler_settings, owner_send as owner_send_records, scheduler_failover
 from covey.core import worker_failover as pool_rules
 from covey.core import autonomy_scope, night_auto_advance, topic_pins
 from covey.core import memory as core_memory, memstore
@@ -1962,6 +1962,8 @@ class Collector:
             self._closed_q_stamps.pop(q_key, None)
 
         files = [history_stamp(state, topic), file_stamp(topic_file(state, topic))]
+        if topic == butler_topic_id(chat):
+            files.extend((file_stamp(state / butler_settings.FILE), file_stamp(scheduler_failover.path(state))))
         if notes.TOPIC_KEY_RE.fullmatch(topic):
             files.append(file_stamp(notes.note_path(state, "topic", topic)))
         if self._proposals_on if self._proposals_on is not None else project_proposals.enabled():
@@ -2327,9 +2329,15 @@ class Collector:
         turn_items, count, last_seq, context = self._topic_turn_items(ctx)
         number = int(label[1:]) if label[1:].isdigit() else 0
         # Waiting for 开始, it runs with what its launch card has chosen, not the binding it was given to wait with.
-        # Else its binding's Harness, workspace and model (bound_model).
-        bound = bound_model(data, latest)
-        choice = launch_choice(form) or {"workspace": str(data.get("workspace_name") or ""), "harness": str(data.get("harness_id") or ""),
+        # Else its binding's Harness, workspace and model (bound_model); the butler reads its effective setting directly
+        # so the butler page stays in lockstep with web Settings even before the next turn runs.
+        butler_data = (
+            web_switch.butler_binding(state, getattr(getattr(self.env, "topics", None), "apps", None), data, self.menu())
+            if butler else data
+        )
+        bound = (str(butler_data.get("model") or "") or bound_model(data, latest)) if butler else bound_model(data, latest)
+        choice = launch_choice(form) or {"workspace": str(butler_data.get("workspace_name") or ""),
+                                         "harness": str(butler_data.get("harness_id") or ""),
                                          "model": bound, "model_name": model_name(bound)}
         kind = "butler" if butler else "lead" if project else "topic"
         body = {
@@ -2387,11 +2395,14 @@ class Collector:
             body["outside"] = {"title": cut(ext.get("chat_title"), 120)}
         by_member = (group_meta.get("started_by") or {}).get("by") == "member"
         body["view"] = topic_view(tone, kind=kind, board=board_value, by_member=by_member, unseen=unseen)
-        # What it runs with, for 换配置 on the page (data contract v21, app/web/web_switch.py; a project's lead's too, v36); none while
-        # it waits for 开始, its launch card's to choose (a switch now would bind it to what the card is about to replace), nor for a
-        # permanently frozen front-desk topic.
-        if not (butler or starts) and data.get("retired") != "desk":
-            config = web_switch.topic_config(data, self.menu(), prefix=self._worktree_prefix)
+        # What it runs with, for 换配置 on the page (data contract v21, app/web/web_switch.py; a project's lead's too, v36;
+        # and the butler's too, synced with Settings' 管家和负责人); none while it waits for 开始 or for a retired front-desk topic.
+        if not starts and data.get("retired") != "desk":
+            config = (
+                web_switch.butler_config(state, getattr(getattr(self.env, "topics", None), "apps", None), data, self.menu(),
+                                         prefix=self._worktree_prefix)
+                if butler else web_switch.topic_config(data, self.menu(), prefix=self._worktree_prefix)
+            )
             if config:
                 body["config"] = config
         moved = worker_failover.page_status(data) if not (butler or project) else None

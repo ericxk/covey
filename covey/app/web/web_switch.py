@@ -34,6 +34,8 @@ from types import SimpleNamespace
 WORKTREE_ON_CARD = "新建独立 worktree 需在飞书端操作"
 LEAD_PLACE = "负责人的工作区和运行方式不能换：只能换 Harness、模型和思考预算"
 LEAD_REPOS = "负责人用的仓库跟着专项（只读），不能在这里换"
+BUTLER_CANNOT = "管家只能用能接 Bridge 工具的 Harness（和负责人能选的一样）"
+BUTLER_PLACE = "管家的工作区和运行方式不能换：只能换 Harness、模型和思考预算"
 DEVICE_FIXED = "换配置不能换设备，话题留在原来的机器上；要用别的设备，在话题里用 covey device"
 # A topic here moved onto a device's workspace by an older page's 换配置 (用户 D2Y4T): only a topic already on a device may still
 # switch to one; any other is refused so (core/devices.py START_RETIRED).
@@ -160,7 +162,14 @@ def topic_config(topic, choices=None, prefix=None):
     if not harness:
         return None
     model = str(topic.get("model") or "")
-    key, budget = preset_choice(choices or {}, harness, model) or (f"{harness}:{model}", str(topic.get("effort") or ""))
+    saved_effort = str(topic.get("effort") or "")
+    direct_key = f"{harness}:{model}"
+    # Keep explicit effort when the menu key itself is directly saved (e.g. main-thread.json for a preset model);
+    # otherwise map preset-expanded model ids back to their catalog key + preset budget.
+    if direct_key in (choices or {}) and saved_effort:
+        key, budget = direct_key, saved_effort
+    else:
+        key, budget = preset_choice(choices or {}, harness, model) or (direct_key, saved_effort)
     entry = (choices or {}).get(key)
     if budget and entry and entry.get("levels"):
         budget = plain_budget(entry, budget)
@@ -173,6 +182,138 @@ def topic_config(topic, choices=None, prefix=None):
         out["pending_switch"] = {"label": str(pending.get("label") or f"{pending['harness_id']} · {pending.get('model') or '默认模型'}"),
                                  "force": pending.get("force") is True, "at": float(pending["at"])}
     return out
+
+
+def butler_binding(state_dir, apps, topic=None, choices=None) -> dict:
+    """The butler's effective binding ({harness_id, model, effort, work_mode, workspace_name, workdir}) from
+    ``main-thread.json`` (app/butler_harness.py ``effective``), overlaid onto its topic.json ``topic``.
+
+    Keeps the butler page and the settings page reading the same single source of truth even before the next turn runs.
+    """
+    from covey.app import butler_harness
+    from covey.core.menu_choice import default_entry, explicit, models_of
+
+    base = dict(topic) if isinstance(topic, dict) else {}
+    eff = butler_harness.effective(state_dir, apps) if (state_dir and apps) else {}
+    if eff:
+        harness = str(eff.get("harness") or "")
+        model = str(eff.get("model") or "")
+        effort = str(eff.get("effort") or "")
+    else:
+        harness = str(base.get("harness_id") or "")
+        model = str(base.get("model") or "")
+        effort = str(base.get("effort") or "")
+    if harness and not model and choices:
+        named = explicit(choices)
+        entry = default_entry(choices, harness)
+        if entry is not None:
+            for route_key, item in named.items():
+                if item is entry:
+                    model = route_key.partition(":")[2]
+                    break
+        if not model:
+            model = next(iter(models_of(named, harness)), "")
+    return {
+        **base,
+        "harness_id": harness,
+        "model": model,
+        "effort": effort,
+        "work_mode": "",
+    }
+
+
+def butler_config(state_dir, apps, topic=None, choices=None, prefix=None):
+    """Data contract ``config`` of the butler topic, derived from ``butler_binding`` (single source with Settings).
+
+    Normalizes ``effort`` through ``plain_budget`` when the catalog entry is known so empty saved efforts match Settings'
+    displayed default and no-level models emit ``"default"`` (matching launch catalog budgets).
+    """
+    from covey.core.menu_choice import plain_budget
+
+    cfg = topic_config(butler_binding(state_dir, apps, topic, choices), choices, prefix=prefix)
+    if cfg and choices:
+        entry = choices.get(cfg["model"])
+        if entry is not None:
+            cfg["effort"] = plain_budget(entry, cfg["effort"])
+    return cfg
+
+
+def switch_butler(env, op_id, chat, payload) -> str:
+    """Switch the butler's Harness, model and effort from the butler page by updating ``main-thread.json`` (the same
+    setting as the web Settings page's 管家和负责人 section) and immediately syncing idle butler topic bindings."""
+    from covey.app import butler_harness
+    from covey.app.turns import scheduler_failover as turn_failover
+    from covey.app.web.web_launch import base_app, model_choice
+    from covey.core import butler_settings, butler_tracks, projects, scheduler_failover as core_failover
+    from covey.core.butler import butler_topic_id
+    from covey.core.menu_choice import budget_effort, plain_budget
+    from covey.core.state import Unreadable
+    from covey.core.topics import load_topic
+
+    state = Path(env.state_dir)
+    _, base = base_app(env)
+    ctx = SimpleNamespace(state_dir=state, profile=env.profile, default_workdir=base.default_workdir)
+    harness, key, choice, budget, _mode = model_choice(env, ctx, payload)
+    if not choice.get("bridge_tools") or not butler_harness.takes_tools(env.topics.apps.get(harness)):
+        raise ValueError(BUTLER_CANNOT)
+    try:
+        topic = load_topic(state, butler_topic_id(chat))
+    except (OSError, ValueError):
+        topic = {}
+    from covey.app.launch_models import available_models
+    choices = available_models(env.topics, ctx)
+    current_binding = butler_binding(state, env.topics.apps, topic, choices)
+    current = butler_config(state, env.topics.apps, topic, choices) or {
+        "model": "", "effort": "", "work_mode": "", "workspace": "", "run_mode": "direct", "device": "",
+    }
+    asked_device = str(payload.get("device") or "")
+    if asked_device and asked_device != current["device"]:
+        raise ValueError(DEVICE_FIXED)
+    asked_workspace = str(payload.get("workspace") or "")
+    asked_run_mode = str(payload.get("run_mode") or "")
+    if ((asked_workspace and asked_workspace != current["workspace"])
+            or (asked_run_mode and asked_run_mode != current["run_mode"])):
+        raise ValueError(BUTLER_PLACE)
+    old_primary = butler_harness.configured(state, env.topics.apps)
+    old_backup = butler_harness.backup_configured(state, env.topics.apps)
+    was_failover = core_failover.active(state, old_primary, backup=old_backup) is not None
+    model = key.partition(":")[2]
+    effort = budget_effort(choice, budget) if budget else ""
+    shown_budget = plain_budget(choice, budget)
+    if (key, shown_budget) == (current["model"], current["effort"]) and not was_failover:
+        raise ValueError("配置没有变化")
+    old_harness = str(current_binding.get("harness_id") or "")
+    default = harness == butler_harness.preferred()
+    fields = {
+        "harness": "" if default else harness,
+        "model_harness": harness if default else "",
+        "model": model,
+        "effort": effort,
+    }
+    try:
+        butler_settings.revise(state, lambda _saved: fields)
+    except Unreadable:
+        raise ValueError(butler_settings.UNREADABLE) from None
+    primary = butler_harness.configured(state, env.topics.apps)
+    backup = butler_harness.backup_configured(state, env.topics.apps)
+    if was_failover:
+        cleared = core_failover.clear_if_primary_changed(state, primary, backup=backup)
+        if not cleared:
+            core_failover.restore(state, reason="manual")
+        turn_failover.rebind_failover_topics(state, env.topics.apps, primary, runtime=env.runtime)
+    butler_harness.sync_topic_binding(state, env.topics.apps, chat, runtime=env.runtime)
+    label = str(choice.get("label") or f"{harness} · {model or '默认模型'}")
+    scope = "管家和各专项的负责人" if projects.enabled() else "管家"
+    harness_changed = bool(old_harness and old_harness != harness)
+    jobs = getattr(env.runtime, "jobs", None)
+    busy = bool(jobs is not None and callable(getattr(jobs, "in_topic", None))
+                and any(jobs.in_topic(tid) for tid in butler_tracks.family_ids(chat)))
+    if harness_changed:
+        when = f"{scope}当前轮结束后将各开新会话生效" if (busy and projects.enabled()) else (
+            f"{scope}当前轮结束后将开启新会话生效" if busy else (
+                f"{scope}下一轮起将各开新会话生效" if projects.enabled() else f"{scope}下一轮起开启新会话生效"))
+        return f"已换配置：{label}（已同步到设置页，{when}）"
+    return f"已换配置：{label}（已同步到设置页，{scope}下一轮起生效）"
 
 
 def _label(app, choices, key, topic) -> str:

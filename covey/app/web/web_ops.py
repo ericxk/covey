@@ -806,10 +806,10 @@ class Ops:
     def switch(self, state, chat, row, payload) -> str:
         from covey.app.web import web_switch
         topic = str(row.get("topic_key") or "")
-        if is_butler_root(topic, chat):
-            raise ValueError("管家的配置在设置的「模型」里改")
         if not self.runtime.access.is_owner(self.runtime.access.owner_id()):
             raise ValueError("只有机器人的使用者能换配置")
+        if is_butler_root(topic, chat):
+            return web_switch.switch_butler(self.env, row.get("op_id"), chat, payload)
         return web_switch.switch(self.env, row.get("op_id"), chat, topic, payload)
 
     def lead_app(self, state, record):

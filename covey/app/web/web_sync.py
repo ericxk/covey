@@ -58,10 +58,11 @@ from covey.app.web.web_collect import Collector, Shared, autonomy_fields, topic_
 from covey.app.web.web_ops import TOKEN, Ops
 from covey.app.web.web_push_client import Client, SmoothPacer, WebError
 from covey.app.turns import worker_failover
-from covey.cards.settings_rows import WORKER_BACKUP_RESTORE
+from covey.cards.settings_rows import (BACKUP_EFFORT, BACKUP_HARNESS, BACKUP_MODEL, BACKUP_PROVIDER, BACKUP_RESTORE,
+                                        EFFORT, HARNESS, MODEL, PROVIDER, WORKER_BACKUP_RESTORE)
 from covey.core import (avatars, board_read, file_cache, model_names, night_auto_advance, notes, projects, spaces, store, topic_gist,
                         topic_pins, web_sync)
-from covey.core.butler import butler_topic_id
+from covey.core.butler import butler_topic_id, enabled as butler_on, is_butler_root
 from covey.core.jobs import topic_job_records
 from covey.core.topics import topic_file, topic_files
 from covey.core.loops import Stuck, Worker
@@ -166,6 +167,9 @@ LIGHT_TOPIC_PATCHES = frozenset({"topic_pin", "seen", "topic_rename", "switch", 
 # Operations on a topic's tasks that wait for the topic's answer before them to queue its new turn (``do_op``): that turn
 # is queued after the answer's ack, beside the topic's lane, and a stop or a switch is about it too.
 AFTER_ANSWER = ("stop", "switch")
+# Settings rows that change (or can exit failover for) the butler's effective Harness/model/effort.
+BUTLER_MODEL_SETTINGS_KINDS = frozenset({HARNESS, PROVIDER, MODEL, EFFORT, BACKUP_RESTORE,
+                                         BACKUP_HARNESS, BACKUP_PROVIDER, BACKUP_MODEL, BACKUP_EFFORT})
 ANSWER_WAIT = 120  # Seconds they wait at most (a continuation waited 76 s on the network disk, 2026-12-11), then go on.
 # The operations whose projects (app/web/web_ops.py ``_note_projects``) are put right with the ack (patch_projects).
 PROJECT_PATCHES = ("topic_move", "project_rename", "project_avatar", "launch", "reopen", "project_stop", "project_finish", "project_autonomy")
@@ -3003,6 +3007,22 @@ class WebSync:
                             and payload.get("kind") == WORKER_BACKUP_RESTORE else "")
                 if restored and restored not in touched:
                     touched.append(restored)
+                butler_setting_moved = (
+                    kind == "settings" and state == "done"
+                    and payload.get("kind") in BUTLER_MODEL_SETTINGS_KINDS
+                    and butler_on()
+                )
+                butler_sync_key = ""
+                if butler_setting_moved:
+                    owner_chat = self.runtime.access.owner_space()
+                    if owner_chat:
+                        butler_sync_key = butler_topic_id(owner_chat)
+                        if butler_sync_key not in touched:
+                            touched.append(butler_sync_key)
+                butler_switched = (
+                    kind == "switch" and state == "done" and bool(row.get("topic_key"))
+                    and is_butler_root(str(row["topic_key"]), self.runtime.access.owner_space())
+                )
                 opened = self.ops.opened_topic(row)
                 if opened:  # Else the page waits a minute for the topic it has just opened.
                     touched.append(opened)
@@ -3042,6 +3062,14 @@ class WebSync:
                             self.patch_topic(opened, kind)
                         if kind in PATCHES and state == "done" and row.get("topic_key"):
                             self.patch_topic(str(row["topic_key"]), kind)
+                        if butler_switched:
+                            owner_chat = self.runtime.access.owner_space()
+                            if owner_chat:
+                                self.settings_due = True
+                                self.push_settings(owner_chat, time.time(), wait=SETTINGS_LOCK_WAIT, need=("config",))
+                                self.tidy_stamps, self.memory_stamps = None, None
+                        if butler_sync_key:
+                            self.patch_topic(butler_sync_key, "switch")
                         if restored:
                             self.patch_topic(restored, "switch")  # Its binding and bar as topic.json now says (a light patch).
                         touched_pids = self.ops.pop_touched_projects(op_id)
@@ -3306,18 +3334,20 @@ class WebSync:
                 board_val = body.get("board") if "board" in body else None
                 body["view"] = topic_view(str(body.get("tone") or "idle"), kind=kind_val, board=board_val, by_member=by_member)
             if kind == "switch":
+                from covey.app.launch_models import provider_name
+                menu = self.collector.menu()
+                apps = getattr(getattr(self.env, "topics", None), "apps", None)
+                source = web_switch.butler_binding(state, apps, data, menu) if kind_val == "butler" else data
                 old_harness = str(body.get("harness") or "")
-                harness_id = str(data.get("harness_id") or "") or old_harness
-                bound = str(data.get("model") or "")
-                if not bound and harness_id == old_harness and not data.get("switches"):
+                harness_id = str(source.get("harness_id") or "") or old_harness
+                bound = str(source.get("model") or "")
+                if not bound and harness_id == old_harness and not source.get("switches"):
                     bound = str(body.get("model") or "")
                 body["harness"] = harness_id
                 body["model"] = bound
                 body["model_name"] = model_names.model_name(bound)
-                body["workspace"] = str(data.get("workspace_name") or "")
-                body.update(web_switch.harness_fields(getattr(self.env.topics, "apps", None), harness_id, bound, data.get("workdir")))
-                from covey.app.launch_models import provider_name
-                menu = self.collector.menu()
+                body["workspace"] = str(source.get("workspace_name") or "")
+                body.update(web_switch.harness_fields(apps, harness_id, bound, source.get("workdir")))
                 named = provider_name(menu, harness_id, bound)
                 if named:
                     body["provider_name"] = named
@@ -3325,10 +3355,9 @@ class WebSync:
                     body.pop("provider_name", None)
                 body.pop("repos", None)
                 body.update(web_turns.topic_fields(data))
-                if kind_val != "butler":
-                    cfg = web_switch.topic_config(data, menu)
-                    if cfg:
-                        body["config"] = cfg
+                cfg = web_switch.butler_config(state, apps, data, menu) if kind_val == "butler" else web_switch.topic_config(source, menu)
+                if cfg:
+                    body["config"] = cfg
                 # Any switch ends a move to the 备用池's backup model, 切回原模型 too (app/binding.py switch_topic): the bar goes.
                 moved = worker_failover.page_status(data) if plain else None
                 if moved:

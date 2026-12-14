@@ -14,13 +14,18 @@ order's (core/butler.py HARNESS), as it always was. On another Harness the butle
 (``model_of``)."""
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 from pathlib import Path
 
 from covey.core import butler as contract
-from covey.core import butler_settings, devices, gates, scheduler_failover
+from covey.core import butler_settings, butler_tracks, devices, gates, scheduler_failover
 from covey.core.harness import backend_capabilities
+from covey.core.locks import LOCK, shared_file_lock
 from covey.core.roster import BUTLER_ORDER
+from covey.core.session_state import capture_session_state, compare_and_set_session
+from covey.core.state import Unreadable, read_for_write, write_json
+from covey.core.topics import topic_file
 from covey.core.workspaces import load_config
 
 
@@ -186,3 +191,76 @@ def unwritten_topic(state_dir, apps) -> dict:
     settings = butler_settings.load(state_dir)
     space, workdir = workspace_of(state_dir, app.harness.context.default_workdir, settings)
     return {"harness_id": name, "model": eff["model"], "effort": eff["effort"], "workspace_name": space, "workdir": workdir}
+
+
+def sync_topic_binding(state_dir, apps, chat_id: str, *, runtime=None) -> bool:
+    """Sync the butler's topic.json (and idle parallel tracks on disk) to ``effective`` right after a settings change.
+
+    Same-Harness model/effort updates apply immediately for the next turn without disturbing a running turn; a Harness
+    change rebinds idle topics immediately (incrementing ``binding_revision`` and clearing the new Harness's session
+    pointer) while leaving a busy topic for ``Butler.keep_topic`` once idle. Returns whether the root topic changed.
+    """
+    if not chat_id:
+        return False
+    eff = effective(state_dir, apps)
+    if not eff:
+        return False
+    state = Path(state_dir)
+    target_harness, target_model, target_effort = eff["harness"], eff["model"], eff["effort"]
+    failover_flag = bool(eff.get("backup"))
+    target_app = (apps or {}).get(target_harness)
+    jobs = getattr(runtime, "jobs", None)
+    session_lock = getattr(runtime, "session_lock", None)
+    root_id = contract.butler_topic_id(chat_id)
+    root_changed = False
+    for tid in butler_tracks.family_ids(chat_id):
+        path = topic_file(state, tid)
+        try:
+            saved = read_for_write(path)
+        except Unreadable:
+            continue
+        if not saved or not saved.get("chat_id"):
+            continue
+        busy = bool(jobs is not None and callable(getattr(jobs, "in_topic", None)) and jobs.in_topic(tid))
+        moved = str(saved.get("harness_id") or "") != target_harness
+        failover_changed = bool(saved.get("failover_active")) != failover_flag
+        if (moved or failover_changed) and busy:
+            continue
+        if (not moved and not failover_changed
+                and str(saved.get("model") or "") == target_model
+                and str(saved.get("effort") or "") == target_effort):
+            continue
+        with shared_file_lock(path), LOCK:
+            try:
+                fresh = read_for_write(path)
+            except Unreadable:
+                continue
+            if not fresh or not fresh.get("chat_id"):
+                continue
+            busy = bool(jobs is not None and callable(getattr(jobs, "in_topic", None)) and jobs.in_topic(tid))
+            moved = str(fresh.get("harness_id") or "") != target_harness
+            failover_changed = bool(fresh.get("failover_active")) != failover_flag
+            if (moved or failover_changed) and busy:
+                continue
+            model_changed = str(fresh.get("model") or "") != target_model
+            updated = dict(fresh)
+            updated["model"] = target_model
+            updated["effort"] = target_effort
+            if failover_flag:
+                updated["failover_active"] = True
+            else:
+                updated.pop("failover_active", None)
+            if moved:
+                updated["harness_id"] = target_harness
+                updated["binding_revision"] = int(updated.get("binding_revision", 1)) + 1
+            if (moved or (failover_changed and model_changed)) and target_app is not None:
+                pointer = path.parent / target_app.spec.session_filename
+                with session_lock if session_lock is not None else contextlib.nullcontext():
+                    revision, session = capture_session_state(pointer, target_app.spec.session_pattern)
+                    if session:
+                        compare_and_set_session(pointer, target_app.spec.session_pattern, revision, session, None)
+            if updated != fresh:
+                write_json(path, updated, ensure_ascii=False, indent=2)
+                if tid == root_id:
+                    root_changed = True
+    return root_changed

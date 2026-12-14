@@ -374,10 +374,161 @@ class CardSwitchTest(UpCase):
         (target, text), = replies
         self.assertEqual(target.reply_to_message_id, self.card)  # Said in Feishu as a reply to the 专项卡.
         self.assertIn("专项「迁移订单库」的负责人", text)
-        # The butler's model stays on the 设置 card.
-        with mock.patch.object(self.app.runtime.access, "owner_chat", return_value=CHAT):
-            refused = ops.run({"kind": "switch", "op_id": "op-w4", "topic_key": butler.butler_topic_id(CHAT), "payload": config})
-        self.assertEqual(refused, ("failed", "管家的配置在设置的「模型」里改"))
+        # The butler page's switch writes main-thread.json (shared with Settings) and syncs the butler topic.json.
+        butler_id = butler.butler_topic_id(CHAT)
+        write_json(topic_file(self.state, butler_id), {
+            "topic_id": butler_id, "chat_id": CHAT, "main_thread": True,
+            "harness_id": "claude", "model": "claude-model", "effort": "high",
+            "binding_revision": 1, "workspace_name": "project", "workdir": self.topic()["workdir"],
+        }, ensure_ascii=False, indent=2)
+        with mock.patch.object(self.app.runtime.access, "owner_chat", return_value=CHAT), \
+                mock.patch.object(self.app.topics.runtime.jobs, "in_topic", return_value=False):
+            b_state, b_words = ops.run({"kind": "switch", "op_id": "op-w4", "topic_key": butler_id,
+                                        "payload": {"model": "codex:codex-model",
+                                                    "effort": models["codex:codex-model"]["start_budget"],
+                                                    "work_mode": ""}})
+        self.assertEqual(b_state, "done", b_words)
+        self.assertIn("已同步到设置页", b_words)
+        saved_settings = butler_settings.load(self.state)
+        self.assertEqual((saved_settings.harness, saved_settings.model), ("codex", "codex-model"))
+        butler_topic = json.loads(topic_file(self.state, butler_id).read_text())
+        self.assertEqual((butler_topic["harness_id"], butler_topic["model"], butler_topic["binding_revision"]),
+                         ("codex", "codex-model", 2))
+
+    def test_butler_page_switch_and_settings_stay_in_lockstep(self):
+        """管家页换配置与设置页共用 main-thread.json：互相写入、即时同步空闲 topic.json、运行中不打断当前轮，且自动清掉激活的备用故障切换。"""
+        from covey.app import butler_harness
+        from covey.app.web import web_launch, web_settings
+        from covey.cards import settings_rows
+        from covey.core import scheduler_failover as core_failover
+
+        ops = Ops(self.env)
+        butler_id = butler.butler_topic_id(CHAT)
+        write_json(topic_file(self.state, butler_id), {
+            "topic_id": butler_id, "chat_id": CHAT, "main_thread": True,
+            "harness_id": "claude", "model": "claude-model", "effort": "high",
+            "binding_revision": 1, "workspace_name": "project", "workdir": self.topic()["workdir"],
+        }, ensure_ascii=False, indent=2)
+        butler_settings.save(self.state, butler_settings.Settings(harness="", model_harness="claude", model="claude-model", effort="high"))
+        models = {m["key"]: m for m in web_launch.catalog(self.env, self.app.apps["claude"].harness.context, CHAT)["models"]}
+
+        # 1. 不支持内置工具的模型被拒绝
+        with without_tools(), mock.patch.object(self.app.runtime.access, "owner_chat", return_value=CHAT):
+            bad_state, bad_words = ops.run({"kind": "switch", "op_id": "op-b-bad", "topic_key": butler_id,
+                                            "payload": {"model": "dsh:dsh-model", "effort": models["dsh:dsh-model"]["start_budget"]}})
+        self.assertEqual((bad_state, bad_words), ("failed", web_switch.BUTLER_CANNOT))
+
+        # 2. 管家运行中跨引擎切换：main-thread.json 立刻更新，butler_config 立即与设置页对齐，当前运行中的 topic.json 不被抢改
+        with mock.patch.object(self.app.runtime.access, "owner_chat", return_value=CHAT), \
+                mock.patch.object(self.app.topics.runtime.jobs, "in_topic", return_value=True):
+            state, words = ops.run({"kind": "switch", "op_id": "op-b-busy", "topic_key": butler_id,
+                                    "payload": {"model": "codex:codex-model",
+                                                "effort": models["codex:codex-model"]["start_budget"]}})
+        self.assertEqual(state, "done", words)
+        self.assertIn("当前轮结束后", words)
+        self.assertEqual(butler_settings.load(self.state).harness, "codex")
+        self.assertEqual(json.loads(topic_file(self.state, butler_id).read_text())["harness_id"], "claude")
+        cfg_now = web_switch.butler_config(self.state, self.app.topics.apps,
+                                           json.loads(topic_file(self.state, butler_id).read_text()),
+                                           {k: v for k, v in models.items()})
+        self.assertEqual(cfg_now["model"], "codex:codex-model")
+
+        # 3. 设置页改回 Claude Code：空闲时同步改写 main-thread.json 和 butler topic.json
+        ws = web_settings.WebSettings(self.app.butler_env)
+        with mock.patch.object(self.app.runtime.access, "owner_chat", return_value=CHAT), \
+                mock.patch.object(self.app.topics.runtime.jobs, "in_topic", return_value=False):
+            receipt = ws.change({"what": "row", "kind": settings_rows.HARNESS, "option": "claude"}, owner=True)
+        self.assertIn("已保存", receipt)
+        self.assertEqual(butler_harness.configured(self.state, self.app.topics.apps)["harness"], "claude")
+        self.assertEqual(json.loads(topic_file(self.state, butler_id).read_text())["harness_id"], "claude")
+
+        # 4. 调度故障切换真正激活时（配置了匹配的主备模型），在管家页点选主模型可清除故障切换并切回
+        primary = butler_harness.configured(self.state, self.app.topics.apps)
+        backup = {"harness": "codex", "model": "codex-model", "effort": models["codex:codex-model"]["start_budget"]}
+        butler_settings.revise(self.state, lambda _s: {
+            "fallback": butler_settings.FallbackChoice(harness="codex", model="codex-model", effort=backup["effort"]),
+        })
+        core_failover.activate(self.state, primary=primary, backup=backup, reason_code="rate_limited")
+        self.assertTrue(core_failover.active(self.state, primary, backup=backup))
+        with mock.patch.object(self.app.runtime.access, "owner_chat", return_value=CHAT), \
+                mock.patch.object(self.app.topics.runtime.jobs, "in_topic", return_value=False):
+            f_state, f_words = ops.run({"kind": "switch", "op_id": "op-b-failover", "topic_key": butler_id,
+                                        "payload": {"model": f"claude:{primary['model']}",
+                                                    "effort": primary["effort"] or models[f"claude:{primary['model']}"]["start_budget"]}})
+        self.assertEqual(f_state, "done", f_words)
+        self.assertFalse(core_failover.read(self.state).get("active"))
+
+        # 5. 过期/不匹配当前主备的故障切换文件不会放行无变化提交
+        core_failover.activate(self.state, primary={"harness": "agy", "model": "agy-model", "effort": "high"},
+                               backup=backup, reason_code="rate_limited")
+        with mock.patch.object(self.app.runtime.access, "owner_chat", return_value=CHAT), \
+                mock.patch.object(self.app.topics.runtime.jobs, "in_topic", return_value=False):
+            same_state, same_words = ops.run({"kind": "switch", "op_id": "op-b-stale-fo", "topic_key": butler_id,
+                                              "payload": {"model": f"claude:{primary['model']}",
+                                                          "effort": primary["effort"] or models[f"claude:{primary['model']}"]["start_budget"]}})
+        self.assertEqual((same_state, same_words), ("failed", "配置没有变化"))
+
+        # 6. 并行分叉轨在跑时，跨引擎切管家回执准确提示“当前轮结束后”
+        from covey.core import butler_tracks
+        track1 = butler_tracks.track_topic_id(CHAT, 1)
+        with mock.patch.dict("os.environ", {"COVEY_BUTLER_TRACKS": "1"}), \
+                mock.patch.object(self.app.runtime.access, "owner_chat", return_value=CHAT), \
+                mock.patch.object(self.app.topics.runtime.jobs, "in_topic", side_effect=lambda tid: tid == track1):
+            t_state, t_words = ops.run({"kind": "switch", "op_id": "op-b-track-busy", "topic_key": butler_id,
+                                        "payload": {"model": "codex:codex-model",
+                                                    "effort": models["codex:codex-model"]["start_budget"]}})
+        self.assertEqual(t_state, "done", t_words)
+        self.assertIn("当前轮结束后", t_words)
+
+    def test_butler_config_edge_cases_presets_empty_defaults_and_same_harness_failover(self):
+        """回归独立审查发现的 4 类边界：presets 显式 effort 不被反覆盖、空 model/effort 与无档位模型对齐、同引擎故障切换运行中保 failover_active。"""
+        from covey.app import butler_harness
+
+        butler_id = butler.butler_topic_id(CHAT)
+        # 1. presets 模型显式保存 effort="max" 时，topic_config / butler_config 保留 "max" 不被 preset_choice 覆盖成 "high"
+        preset_menu = {
+            "claude:default": {"harness": "claude", "model": "default", "levels": ("low", "high", "max"), "recommended": "high"},
+            "claude:opus-x": {"harness": "claude", "model": "opus-x", "levels": ("low", "high", "max"), "recommended": "high",
+                              "presets": {"high": "opus-x", "max": "opus-max"}},
+            "codex:plain": {"harness": "codex", "model": "plain", "levels": ()},
+        }
+        butler_settings.save(self.state, butler_settings.Settings(harness="", model_harness="claude", model="opus-x", effort="max"))
+        cfg_preset = web_switch.butler_config(self.state, self.app.topics.apps, {}, preset_menu)
+        self.assertEqual((cfg_preset["model"], cfg_preset["effort"]), ("claude:opus-x", "max"))
+        # 普通话题存 preset 展开后的 model id 且 effort 为空时，仍照旧反推出 preset 对应档位
+        self.assertEqual(web_switch.topic_config({"harness_id": "claude", "model": "opus-max"}, preset_menu)["effort"], "max")
+
+        # 2. 空 model（default_entry 指向 NATIVE）回退到 explicit 首项；空 effort 补成模型默认档位
+        butler_settings.save(self.state, butler_settings.Settings(harness="codex", model="", effort=""))
+        cfg_empty = web_switch.butler_config(self.state, self.app.topics.apps, {}, preset_menu)
+        self.assertEqual((cfg_empty["model"], cfg_empty["effort"]), ("codex:plain", "default"))
+
+        # 3. 同引擎故障切换恢复：运行中必须保留 topic.json 的 failover_active 与旧模型，空闲时同步清会话指针
+        tpath = topic_file(self.state, butler_id)
+        write_json(tpath, {
+            "topic_id": butler_id, "chat_id": CHAT, "main_thread": True,
+            "harness_id": "claude", "model": "sonnet-backup", "effort": "high",
+            "failover_active": True, "binding_revision": 1, "workspace_name": "project",
+            "workdir": self.topic()["workdir"],
+        }, ensure_ascii=False, indent=2)
+        butler_settings.save(self.state, butler_settings.Settings(harness="", model_harness="claude", model="claude-model", effort="high"))
+        claude_app = self.app.topics.apps["claude"]
+        session_file = tpath.parent / claude_app.spec.session_filename
+        session_file.write_text("11111111-1111-4111-8111-111111111111\n", encoding="utf-8")
+
+        with mock.patch.object(self.app.topics.runtime.jobs, "in_topic", return_value=True):
+            butler_harness.sync_topic_binding(self.state, self.app.topics.apps, CHAT, runtime=self.app.topics.runtime)
+        during_busy = json.loads(tpath.read_text())
+        self.assertTrue(during_busy.get("failover_active"), "同引擎故障切换恢复遇到运行中时不得提前抹掉 failover_active")
+        self.assertEqual(during_busy["model"], "sonnet-backup")
+        self.assertTrue(session_file.read_text(encoding="utf-8").strip())
+
+        with mock.patch.object(self.app.topics.runtime.jobs, "in_topic", return_value=False):
+            butler_harness.sync_topic_binding(self.state, self.app.topics.apps, CHAT, runtime=self.app.topics.runtime)
+        after_idle = json.loads(tpath.read_text())
+        self.assertNotIn("failover_active", after_idle)
+        self.assertEqual(after_idle["model"], "claude-model")
+        self.assertFalse(session_file.exists(), "空闲恢复时应清掉备用模型的旧会话指针")
 
     def busy(self, number=19, harness="claude"):
         """The lead with a turn running (its job record): what makes a switch now not a plain rebind."""

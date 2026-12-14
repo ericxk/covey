@@ -1444,6 +1444,28 @@ class InboxTest(WebCase):
         self.assertEqual([r["op_id"] for r in self.web.acks], ["op-s1", "op-s2"])
         self.assertTrue(any(line.startswith("web op settings seq=1 queue=") and " run=" in line and " ack=" in line for line in self.logs))
 
+    def test_butler_switch_and_settings_push_both_sides_before_ack(self):
+        """管家页换配置与设置页改管家模型互推双侧：管家页 switch 回执前补推 settings，设置页改主模型回执前补推管家 topic。"""
+        from covey.cards import settings_rows
+
+        events = []
+        self.butler_topic()
+        self.sync.push_once(T0)
+        with mock.patch.object(self.sync.ops, "run", return_value=("done", "ok")), \
+                mock.patch.object(self.sync, "patch_topic", side_effect=lambda t, k: events.append(("topic", t, k, len(self.web.acks))) or 0), \
+                mock.patch.object(self.sync, "push_settings", side_effect=lambda *a, **k: events.append(("settings", k.get("need"), len(self.web.acks))) or 0):
+            # 1. op-b1 (butler switch): patches butler topic AND pushes settings(config) before ack #0
+            self.web.op("switch", 1, "op-b1", BUTLER, model="claude:opus")
+            self.sync.inbox_once()
+            # 2. op-b2 (settings bridge_main_model): pushes settings AND patches butler topic before ack #1
+            self.web.outbox.append({"seq": 2, "op_id": "op-b2", "kind": "settings", "topic_key": "", "project_key": "",
+                                    "payload": {"what": "row", "kind": settings_rows.MODEL, "option": "opus"}})
+            self.sync.inbox_once()
+        self.assertIn(("topic", BUTLER, "switch", 0), events)
+        self.assertIn(("settings", ("config",), 0), events)
+        self.assertTrue(any(e[0] == "settings" and e[2] == 1 for e in events), events)
+        self.assertIn(("topic", BUTLER, "switch", 1), events)
+
     def test_the_inbox_goes_again_at_once_after_new_operations(self):
         waits = []
         self.sync.runtime.shutdown = SimpleNamespace(is_set=lambda: len(waits) >= 2, wait=lambda s: waits.append(s) or False)
@@ -3325,7 +3347,8 @@ class ExtrasTest(WebCase):
         topics = {item["key"]: item["data"] for item in self.web.items("topic")}
         self.assertEqual(topics[TOPIC]["config"], {"model": "claude:opus", "effort": "high", "work_mode": "", "workspace": "ws1",
                                                    "run_mode": "direct", "device": ""})
-        self.assertNotIn("config", topics[BUTLER])
+        self.assertIn("config", topics[BUTLER])
+        self.assertEqual(topics[BUTLER]["config"]["model"].split(":", 1)[0], topics[BUTLER]["harness"])
         from covey.app.web import web_switch
         # A budget preset is its model with the preset's budget; a Bridge worktree is ``worktree``.
         menu = {"claude:opus-x": {"harness": "claude", "presets": {"max": "opus-max", "high": "opus-x"}}}

@@ -1726,7 +1726,11 @@ class WebSettings:
         if kind in BUTLER_KINDS and not butler.enabled() and not projects.enabled():
             raise ValueError("管家没开，这一项现在不起作用")
         if kind == settings_rows.BACKUP_RESTORE:
-            return turn_failover.restore_primary(ctx.state_dir, self.apps(), runtime=self.env.runtime)
+            receipt = turn_failover.restore_primary(ctx.state_dir, self.apps(), runtime=self.env.runtime)
+            chat = self.env.runtime.access.owner_space()
+            if chat:
+                butler_harness.sync_topic_binding(ctx.state_dir, self.apps(), chat, runtime=self.env.runtime)
+            return receipt
         if kind in settings_rows.WORKER_KINDS:
             return self.apply_worker(ctx, kind, option)
         if kind == settings_rows.DIGEST_TIMES and butler_settings.parse_digest_times(option) is None:
@@ -1757,8 +1761,13 @@ class WebSettings:
             primary = butler_harness.configured(ctx.state_dir, apps)
             backup = butler_harness.backup_configured(ctx.state_dir, apps)
             cleared = core_failover.clear_if_primary_changed(ctx.state_dir, primary, backup=backup)
-            if cleared or (was_failover and core_failover.active(ctx.state_dir, primary, backup=backup) is None):
+            exited_failover = cleared or (was_failover and core_failover.active(ctx.state_dir, primary, backup=backup) is None)
+            if exited_failover:
                 turn_failover.rebind_failover_topics(ctx.state_dir, apps, primary, runtime=self.env.runtime)
+            if kind in (settings_rows.HARNESS, settings_rows.PROVIDER, settings_rows.MODEL, settings_rows.EFFORT) or exited_failover:
+                chat = self.env.runtime.access.owner_space()
+                if chat:
+                    butler_harness.sync_topic_binding(ctx.state_dir, apps, chat, runtime=self.env.runtime)
         return receipt
 
     def change_untrust(self, ctx, payload) -> str:

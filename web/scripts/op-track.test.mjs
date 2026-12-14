@@ -92,6 +92,18 @@ test('回执后拉什么：话题的轮次、大厅和快照各一次，之后�
   for (const k of ['say', 'answer', 'stop', 'recover', 'dismiss', 'switch']) {
     assert.ok(!K.pullPlan({ kind: k, topic_key: 't', payload: {} }).follow.some((p) => p.t === 'snapshot'), k);
   }
+  // 管家页和设置页一处修改两处生效：switch 同时刷新 settings，设置页改管家主模型行同时刷新 snapshot
+  const swActive = K.pullPlan({ kind: 'switch', topic_key: 't1', payload: { model: 'codex:gpt' } }, true);
+  assert.deepEqual(swActive.all.map(K.pullId), ['turns:t1', 'snapshot', 'settings']);
+  assert.deepEqual(swActive.follow.map(K.pullId), ['turns:t1']);
+  assert.deepEqual(swActive.done?.map(K.pullId), ['settings']);
+  const swButler = K.pullPlan({ kind: 'switch', topic_key: 'butler', payload: { model: 'codex:gpt' } }, false);
+  assert.deepEqual(swButler.all.map(K.pullId), ['turns:butler', 'snapshot', 'settings']);
+  assert.deepEqual(swButler.follow.map(K.pullId), ['turns:butler', 'snapshot']);
+  for (const sk of ['bridge_main_harness', 'bridge_main_provider', 'bridge_main_model', 'bridge_main_effort']) {
+    const plan = K.pullPlan({ kind: 'settings', payload: { what: 'row', kind: sk, option: 'x' } });
+    assert.deepEqual(plan.all.map(K.pullId), ['settings', 'snapshot'], sk);
+  }
 });
 
 test('回执后取数的节奏：先取齐一次，没看到预期的新状态就每 500 毫秒取话题轮次，最长 3 秒；看到就停', async () => {

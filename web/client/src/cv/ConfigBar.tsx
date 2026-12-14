@@ -19,6 +19,7 @@ import { sendOp, useTopicOverlayOps, type OpResult } from './sendOp';
 import { onOpenSwitch, type OpenWhy } from './switchOpen';
 import { popPlace, POP_GAP, type PopPlace } from './popPlace';
 import {
+  butlerData,
   changedFields,
   describePendingSwitch,
   fromConfig,
@@ -51,7 +52,8 @@ const leadNext = (): string => '将在负责人下一轮生效（开启新会话
  * 话题带 config（Covey v20）且设置里有开新话题的目录（launch）时，点开是和启动卡同样各行的面板，初值是话题现在的配置，
  * 「确认更换」发 switch，同飞书 🔁 换配置的确认；旧数据没有 config 时只是一行字。
  * 专项负责人（kind=lead，Covey v36 起带 config）也用它，同飞书专项卡上的「换配置」：只列能当负责人的模型（bridge_tools），
- * 不画工作区、运行方式（payload 照带现在的值），从负责人下一轮起生效。管家不用它（管家的配置在设置的「配置」里）。
+ * 不画工作区、运行方式（payload 照带现在的值），从负责人下一轮起生效。
+ * 管家（kind=butler）同样复用它：读写设置页「管家和负责人」同一份配置（main-thread.json），一处修改、两处生效。
  */
 export const ConfigBar: React.FC<{
   topic: SnapshotTopic | undefined;
@@ -68,9 +70,13 @@ export const ConfigBar: React.FC<{
   const switchAwaiting: boolean = topicOps.some((op: PendingOp) => op.kind === 'switch' && op.phase === 'awaiting_confirm');
   const all: LaunchData | undefined = settings?.data?.launch;
   const lead: boolean = topic?.kind === 'lead';
-  const config = topic?.kind === 'topic' || lead ? topic?.config : undefined;
-  // 面板的目录：负责人只列能当负责人的模型（Harness、供应商、模型几行和联动都从它出）；普通话题原样
-  const data: LaunchData | undefined = useMemo(() => (all && lead ? leadData(all) : all), [all, lead]);
+  const butler: boolean = topic?.kind === 'butler';
+  const config = topic?.kind === 'topic' || lead || butler ? topic?.config : undefined;
+  // 面板的目录：负责人与管家只列能接内置工具的模型（管家不展示工作模式，与设置页字段对齐）；普通话题原样
+  const data: LaunchData | undefined = useMemo(
+    () => (all ? (lead ? leadData(all) : butler ? butlerData(all) : all) : all),
+    [all, lead, butler],
+  );
   const qc = useQueryClient();
   const [open, setOpen] = useState<boolean>(false);
   // 怎么打开的（T879）：从「换个模型」（失败卡、看板带 ?switch=1）打开时标题写“换个模型”
@@ -87,8 +93,12 @@ export const ConfigBar: React.FC<{
       alive.current = false;
     };
   }, []);
-  // 初值按整个目录补（负责人现在的模型不在负责人能用的里面时也认得出它，下面说清为什么不能确认）
-  const base: SwitchSel | null = useMemo(() => (all && config ? fromConfig(all, config) : null), [all, config]);
+  // 初值按整个目录补（负责人与管家现在的模型不在可选目录里时也认得出它，下面说清为什么不能确认；管家不带工作模式，与设置页一致）
+  const base: SwitchSel | null = useMemo(() => {
+    if (!all || !config) return null;
+    const got: SwitchSel = fromConfig(all, config);
+    return butler ? { ...got, work_mode: '' } : got;
+  }, [all, config, butler]);
   // 没成功的一轮上的「换个模型」（v33 how=switch）直接展开这里，不再让你去飞书点「换配置」；
   // 从看板点过来的带 ?switch=1，面板能用了就展开一次
   const live: boolean = !!base && !!topic;
@@ -192,8 +202,8 @@ export const ConfigBar: React.FC<{
   }, [open, phase, paneFocused]);
 
   const model: LaunchModel | undefined = all && config ? all.models.find((m: LaunchModel) => m.key === config.model) : undefined;
-  // 话题实际关联仓库时写“仓库 a、b”；去工作区模式下未关联仓库与负责人对话不再回退拼出“主目录 x”，旧 Covey 照旧写工作区
-  const where: string = configWhere(all, topic?.repos, config?.workspace ?? workspace, lead);
+  // 话题实际关联仓库时写“仓库 a、b”；去工作区模式下未关联仓库、负责人与管家对话不再回退拼出“主目录 x”，旧 Covey 照旧写工作区
+  const where: string = configWhere(all, topic?.repos, config?.workspace ?? workspace, lead || butler);
   const rawModel: string = topic?.model_name || model?.label || '';
   const shownModel: string = formatModelName(rawModel) || rawModel;
   // 不在 Harness 自带账号上的模型，中间写供应商（Antigravity · Flux · Gemini 4 Neon）；目录没推这个字段的旧 Covey 看话题自己的
@@ -224,9 +234,11 @@ export const ConfigBar: React.FC<{
 
   const cur: SwitchSel = sel ?? base;
   const changed: string[] = changedFields(base, cur);
-  const blocked: string = switchBlock(all, base, cur, busy, lead);
+  const blocked: string = switchBlock(all, base, cur, busy, butler ? 'butler' : lead);
+  const withLeads: boolean = butler && all.supports_project === true;
   const leadBusy: boolean = lead && busy;
   const sameLeadEngine: boolean = leadBusy && changed.length > 0 && isSameLeadEngine(all, base, cur);
+  const sameButlerEngine: boolean = butler && changed.length > 0 && isSameLeadEngine(all, base, cur);
   const rawPending: PendingSwitchDisplay | null = describePendingSwitch(config?.pending_switch);
   const shownPendingLabel: string = rawPending ? (formatModelSentence(rawPending.label) || rawPending.label) : '';
   const pendingSwitch: PendingSwitchDisplay | null = rawPending && shownPendingLabel !== rawPending.label
@@ -241,7 +253,7 @@ export const ConfigBar: React.FC<{
     data,
     sel: cur,
     edit: (f) => setSel(f(data, cur)),
-    ...(lead ? { fixedPlace: true } : {}),
+    ...(lead || butler ? { fixedPlace: true } : {}),
   };
   const toggle = (): void => {
     if (!open) {
@@ -315,21 +327,29 @@ export const ConfigBar: React.FC<{
       toast.error(opWords(r.phase === 'unsent' ? 'unsent' : 'failed', r.message));
     });
   };
-  const unchangedHint: string = lead
-    ? (pendingSwitch
-      ? '与当前配置一致，修改任意一项可替换当前待切目标'
-      : `与当前配置一致，修改任意一项后可${leadBusy ? '切换' : '更换'}`)
-    : forModel
-      ? '与当前配置一致，选择其他模型后可更换'
-      : '与当前配置一致，修改任意一项后可更换';
-  const changedNames: string = changed.map((k: string) => FIELD_WORD[k] ?? k).join('、');
-  const changedHint: string = leadBusy
-    ? (sameLeadEngine
-      ? `改了${changedNames}：下一轮直接生效，不打断当前轮`
-      : `改了${changedNames}：跨引擎切换，本轮做完自动换或立即停下换`)
+  const unchangedHint: string = butler
+    ? (withLeads
+      ? '与设置页「管家和负责人」共用配置，改后会同步更新设置页和各专项的负责人'
+      : '与设置页「管家」共用配置，改后会同步更新设置页')
     : lead
-      ? `改了${changedNames}：${leadNext()}`
-      : `改了${changedNames}：下一条消息起生效${isRepoMode(all) ? '（更换模型会开启新会话）' : '（更换模型或工作区会开启新会话）'}`;
+      ? (pendingSwitch
+        ? '与当前配置一致，修改任意一项可替换当前待切目标'
+        : `与当前配置一致，修改任意一项后可${leadBusy ? '切换' : '更换'}`)
+      : forModel
+        ? '与当前配置一致，选择其他模型后可更换'
+        : '与当前配置一致，修改任意一项后可更换';
+  const changedNames: string = changed.map((k: string) => FIELD_WORD[k] ?? k).join('、');
+  const changedHint: string = butler
+    ? (sameButlerEngine
+      ? `改了${changedNames}：同步更新设置页，${withLeads ? '管家和各专项的负责人' : '管家'}下一轮起生效`
+      : `改了${changedNames}：同步更新设置页，${busy ? '当前轮结束后' : '下一轮起'}${withLeads ? '管家和各专项的负责人各开新会话' : '管家开新会话'}`)
+    : leadBusy
+      ? (sameLeadEngine
+        ? `改了${changedNames}：下一轮直接生效，不打断当前轮`
+        : `改了${changedNames}：跨引擎切换，本轮做完自动换或立即停下换`)
+      : lead
+        ? `改了${changedNames}：${leadNext()}`
+        : `改了${changedNames}：下一条消息起生效${isRepoMode(all) ? '（更换模型会开启新会话）' : '（更换模型或工作区会开启新会话）'}`;
   const submitDisabled: boolean = !!blocked || !changed.length || phase === 'sending';
   const foot = (
     <div className={`cfg-foot${leadBusy ? ' is-dual' : ''}`}>
@@ -339,7 +359,7 @@ export const ConfigBar: React.FC<{
         ) : phase === 'sending' ? (
           <span>正在换…</span>
         ) : blocked ? (
-          <span className={busy && !lead ? 'warn' : 'bad'}>{blocked}</span>
+          <span className={busy && !lead && !butler ? 'warn' : 'bad'}>{blocked}</span>
         ) : changed.length ? (
           <span>{changedHint}</span>
         ) : (
@@ -386,14 +406,17 @@ export const ConfigBar: React.FC<{
   );
   const busyBarTone: string = pendingSwitch
     ? (pendingSwitch.force ? ' is-force' : ' is-defer')
-    : lead
+    : lead || butler
       ? ' is-lead-busy'
       : '';
-  const busyBarText: string = lead
-    ? (pendingSwitch
-      ? pendingSwitch.text
-      : '负责人正在处理当前轮，可直接切换配置')
-    : '运行中暂不可换配置，请先停止当前任务';
+  const busyBarText: string = butler
+    ? '管家正在处理当前轮，现在更换会同步到设置页并从下一轮起生效'
+    : lead
+      ? (pendingSwitch
+        ? pendingSwitch.text
+        : '负责人正在处理当前轮，可直接切换配置')
+      : '运行中暂不可换配置，请先停止当前任务';
+  const butlerHeadTitle: string = forModel ? '给管家换个模型' : (withLeads ? '换管家和负责人的配置' : '换管家的配置');
   const popNode: React.ReactNode = open && paneActive ? (
     <>
       {sheet ? <div className="cfg-scrim" aria-hidden="true" onClick={() => phase !== 'sending' && setOpen(false)} /> : null}
@@ -402,12 +425,12 @@ export const ConfigBar: React.FC<{
         className={`cfg-pop${sheet ? ' sheet' : place ? ' fixed' : ''}`}
         role="dialog"
         aria-modal={sheet ? 'true' : undefined}
-        aria-label={forModel ? '换个模型' : lead ? '换负责人的配置' : '换配置'}
+        aria-label={butler ? butlerHeadTitle : forModel ? '换个模型' : lead ? '换负责人的配置' : '换配置'}
         style={!sheet && place ? ({ left: place.left, width: place.width, bottom: place.bottom, '--room': `${place.room}px` } as React.CSSProperties) : undefined}
       >
         <div className="cfg-head">
-          <b>{forModel ? (lead ? '给负责人换个模型' : '换个模型') : lead ? '换负责人的配置' : '换配置'}</b>
-          <span className="t3">{forModel ? '其余配置不变' : leadBusy ? '运行中可切换' : '下一轮生效'}</span>
+          <b>{butler ? butlerHeadTitle : forModel ? (lead ? '给负责人换个模型' : '换个模型') : lead ? '换负责人的配置' : '换配置'}</b>
+          <span className="t3">{butler ? '与设置页同步 · 下一轮生效' : forModel ? '其余配置不变' : leadBusy ? '运行中可切换' : '下一轮生效'}</span>
         </div>
         {busy || pendingSwitch ? (
           <div
@@ -419,7 +442,7 @@ export const ConfigBar: React.FC<{
             <span>{busyBarText}</span>
             {busy && onStop ? (
               <button type="button" className="btn sm" disabled={stopping} onClick={onStop} data-testid="config-stop-first">
-                {stopping ? (stopLabel || '正在停…') : lead ? '停止当前轮' : '先停止再换'}
+                {stopping ? (stopLabel || '正在停…') : lead || butler ? '停止当前轮' : '先停止再换'}
               </button>
             ) : null}
           </div>
@@ -431,13 +454,19 @@ export const ConfigBar: React.FC<{
   const cfgSub: string = pendingSwitch
     ? pendingSwitch.text
     : busy
-      ? (lead ? '运行中可切换' : '运行中暂不可换（点开可先停止）')
+      ? (lead || butler ? '运行中可切换' : '运行中暂不可换（点开可先停止）')
       : '';
   const btnTitle: string = `${pendingSwitch
     ? pendingSwitch.text
     : busy
-      ? (lead ? '负责人运行中，点开可选下一轮生效或停止本轮并切换' : '运行中暂不可换配置，请先停止当前任务')
-      : lead ? '更换负责人配置' : '更换话题配置'}${switchAwaiting ? `（${AWAITING_CONFIRM_WORD}）` : ''}`;
+      ? (butler
+        ? '管家运行中，点开可直接更换配置（与设置页同步，下一轮生效）'
+        : lead
+          ? '负责人运行中，点开可选下一轮生效或停止本轮并切换'
+          : '运行中暂不可换配置，请先停止当前任务')
+      : butler
+        ? (withLeads ? '更换管家和负责人配置（与设置页同步）' : '更换管家配置（与设置页同步）')
+        : lead ? '更换负责人配置' : '更换话题配置'}${switchAwaiting ? `（${AWAITING_CONFIRM_WORD}）` : ''}`;
   const mobilePendingNode: React.ReactNode = !desktop && pendingSwitch && mobileNoticeSlot
     ? createPortal(
       <div
@@ -481,7 +510,7 @@ export const ConfigBar: React.FC<{
               </span>
             ) : busy ? (
               <span className="cfg-busy-note" data-testid="config-busy-note">
-                {lead ? '运行中可切换' : '运行中暂不可换'}
+                {lead || butler ? '运行中可切换' : '运行中暂不可换'}
               </span>
             ) : null}
           </>

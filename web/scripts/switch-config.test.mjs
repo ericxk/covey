@@ -180,7 +180,7 @@ test('手机上换配置是整宽贴底的抽屉，窄容器里格子一行一�
   // 只认 .mcfg 的直接子元素：抽屉里的格子组也叫 .st-gr.cfg，写成后代选择器会把它改成 flex、四格挤成一行
   assert.match(mconv, /\.cv\.m \.mcomp \.mcfg\s*>\s*\.cfg\s*\{[^}]*display:\s*flex[^}]*min-width:\s*0/u);
   assert.doesNotMatch(mconv, /\.mcfg\s+\.cfg\s*\{/u);
-  assert.match(bar, /configWhere\(all, topic\?\.repos, config\?\.workspace \?\? workspace, lead\)/u);
+  assert.match(bar, /configWhere\(all, topic\?\.repos, config\?\.workspace \?\? workspace, lead \|\| butler\)/u);
   assert.doesNotMatch(bar, /['"`]主目录['"`]/u, '去工作区模式不再回退拼出“主目录 xxx”');
 });
 
@@ -199,4 +199,34 @@ test('配置栏地点前缀：仓库模式未关联仓库与负责人不回退�
   assert.equal(configWhere(D, undefined, 'covey', false), '工作区 covey');
   assert.equal(configWhere(D, repos, 'covey', false), '仓库 covey');
   assert.equal(configWhere(D, undefined, 'covey', true), '');
+});
+
+test('管家的目录只留能接内置工具的模型且去掉工作模式（与设置页字段完全一致），运行中允许切换', async () => {
+  const withModes = {
+    ...L,
+    models: [
+      m('claude:opus', { bridge_tools: true }),
+      m('codex:gpt', { bridge_tools: true, work_modes: ['auto', 'fast'], start_budget: 'low' }),
+      m('pi:gpt', { work_modes: ['auto'] }),
+    ],
+  };
+  const bd = S.butlerData(withModes);
+  assert.deepEqual(bd.models.map((x) => x.key), ['claude:opus', 'codex:gpt']);
+  assert.deepEqual(bd.models.map((x) => x.work_modes), [[], []], '管家不展示工作模式，与设置页字段一致');
+  assert.deepEqual(withModes.models[1].work_modes, ['auto', 'fast'], '不原地修改原始目录');
+
+  const base = S.fromConfig(withModes, { ...C, work_mode: '' });
+  assert.equal(S.switchBlock(withModes, base, { ...base, effort: 'low' }, false, 'butler'), '');
+  assert.equal(S.switchBlock(withModes, base, { ...base, model: 'codex:gpt', work_mode: '' }, true, 'butler'), '');
+  assert.equal(S.switchBlock(withModes, base, { ...base, model: 'pi:gpt', work_mode: '' }, false, 'butler'), S.BUTLER_ONLY);
+  assert.match(S.switchBlock(withModes, base, { ...base, model: 'gone:x', work_mode: '' }, false, 'butler'), /重新选择/u);
+
+  const { readFileSync } = await import('node:fs');
+  const cv = new URL('../client/src/cv/', import.meta.url);
+  const bar = readFileSync(new URL('ConfigBar.tsx', cv), 'utf8');
+  const conv = readFileSync(new URL('Conversation.tsx', cv), 'utf8');
+  assert.match(bar, /const butler: boolean = topic\?\.kind === 'butler';/u);
+  assert.match(bar, /butlerData\(all\)/u);
+  assert.match(bar, /与设置页同步/u);
+  assert.match(conv, /isPureButlerRoom && butler && topic\?\.kind === 'butler' && topic\.config[\s\S]{0,160}<ConfigBar/u);
 });

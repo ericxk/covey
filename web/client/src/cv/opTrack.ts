@@ -130,6 +130,14 @@ const PLUGIN_NO_PULL_ACTIONS: ReadonlySet<string> = new Set([
   'workbench_action',
 ]);
 
+const BUTLER_MODEL_SETTINGS_KINDS: ReadonlySet<string> = new Set([
+  'bridge_main_harness',
+  'bridge_main_provider',
+  'bridge_main_model',
+  'bridge_main_effort',
+  'bridge_main_backup_restore',
+]);
+
 /**
  * 这条操作回执以后要取的：先一次取齐 all，之后每 500 毫秒只取 follow（话题轮次、大厅，或者设置、整理建议、主记忆）。seen 的操作不用取。
  * turnsActive：这个话题的页面开着。没开着（看板上答题、不管了）取话题轮次没有用，改取快照（增量，很小）看卡片有没有消失。
@@ -155,10 +163,11 @@ export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'paylo
     || (typeof body.payload?.target_room === 'string' && body.payload.target_room.length > 0)
   ) own.push({ t: 'room' });
   if (kind === 'settings') {
-    if (body.payload?.kind === 'bridge_main_backup_restore') {
+    const settingKind: string = typeof body.payload?.kind === 'string' ? body.payload.kind : '';
+    if (BUTLER_MODEL_SETTINGS_KINDS.has(settingKind)) {
       return { all: [{ t: 'settings' }, { t: 'snapshot' }], follow: [] };
     }
-    if (body.payload?.kind === 'bridge_worker_backup_restore') {
+    if (settingKind === 'bridge_worker_backup_restore') {
       const targetKey: string = body.topic_key || bodyOf(body.payload, 'option');
       const topicPulls: Pull[] = targetKey ? [{ t: 'turns', key: targetKey }] : [];
       return {
@@ -222,6 +231,14 @@ export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'paylo
     return { all: [...own, { t: 'snapshot' }], follow: own, done: [{ t: 'snapshot' }] };
   }
   if (kind === 'owner_send_act') return { all: [...own, { t: 'snapshot' }], follow: [...own, { t: 'snapshot' }] };
+  // 换配置（含管家页原地改配置，与设置页「管家和负责人」共用配置源）：同时刷新快照与设置缓存，一处修改两处生效
+  if (kind === 'switch') {
+    return {
+      all: [...own, { t: 'snapshot' }, { t: 'settings' }],
+      follow: turnsActive ? own : [...own, { t: 'snapshot' }],
+      done: [{ t: 'settings' }],
+    };
+  }
   return { all: [...own, { t: 'snapshot' }], follow: turnsActive ? own : [...own, { t: 'snapshot' }] };
 }
 
