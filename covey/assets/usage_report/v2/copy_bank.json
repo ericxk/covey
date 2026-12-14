@@ -1,2019 +1,1464 @@
 {
- "version": 2,
- "voices": [
-  "实话实说",
-  "轻度凡尔赛",
-  "省心摸鱼",
-  "睡后收菜",
-  "周报复盘",
-  "极简一句话"
- ],
- "anti_repeat_window_days": 14,
- "poster_templates": [
-  {
-   "id": "p01",
-   "period": "daily",
-   "angle": "workdays",
-   "when": [
-    [
-     "workdays",
-     ">=",
-     10
-    ]
-   ],
-   "title": "一天跑出 {workdays} 个工作日",
-   "sub": "最多 {peak} 个 AI 同时干活，全天做完 {done} 轮。"
-  },
-  {
-   "id": "p02",
-   "period": "daily",
-   "angle": "workdays",
-   "when": [
-    [
-     "workdays",
-     ">=",
-     5
-    ]
-   ],
-   "title": "一天折合 {workdays} 个工作日",
-   "sub": "AI 合计跑了 {hours} 小时，一次跑通率 {pass_rate}。"
-  },
-  {
-   "id": "p03",
-   "period": "daily",
-   "angle": "workdays",
-   "when": [
-    [
-     "workdays",
-     ">=",
-     15
-    ]
-   ],
-   "title": "单日跑出小团队的量",
-   "sub": "今天 AI 合计跑了 {hours} 小时，折合 {workdays} 个工作日。"
-  },
-  {
-   "id": "p04",
-   "period": "daily",
-   "angle": "workdays",
-   "when": [
-    [
-     "workdays",
-     ">=",
-     3
-    ]
-   ],
-   "title": "这一天顶过去 {workdays} 天",
-   "sub": "全天稳稳做完 {done} 轮，主力搭档是 {top_engine}。"
-  },
-  {
-   "id": "p05",
-   "period": "daily",
-   "angle": "workdays",
-   "when": [
-    [
-     "workdays",
-     ">=",
-     2
-    ],
-    [
-     "pass_num",
-     ">=",
-     80
-    ]
-   ],
-   "title": "今天折合 {workdays} 个工作日",
-   "sub": "已结束的 {settled} 轮里，{pass_rate} 一次跑通。"
-  },
-  {
-   "id": "p06",
-   "period": "daily",
-   "angle": "workdays",
-   "when": [
-    [
-     "workdays",
-     ">=",
-     8
-    ]
-   ],
-   "title": "把一天用成 {workdays} 天",
-   "sub": "最多 {peak} 路齐发，全天合计干了 {hours} 小时。"
-  },
-  {
-   "id": "p07",
-   "period": "daily",
-   "angle": "workdays",
-   "when": [
-    [
-     "workdays",
-     ">=",
-     1
-    ]
-   ],
-   "title": "今天 AI 替你干了 {hours} 小时",
-   "sub": "折合 {workdays} 个工作日，连跑记录来到第 {streak} 天。"
-  },
-  {
-   "id": "p08",
-   "period": "daily",
-   "angle": "workdays",
-   "when": [
-    [
-     "hours",
-     ">=",
-     0.5
-    ]
-   ],
-   "title": "今天把 {done} 轮活收齐了",
-   "sub": "AI 合计跑了 {hours} 小时，节奏干脆利落。"
-  },
-  {
-   "id": "p09",
-   "period": "daily",
-   "angle": "night",
-   "when": [
-    [
-     "night_hours",
-     ">=",
-     15
-    ],
-    [
-     "night_cover",
-     "==",
-     7
-    ]
-   ],
-   "title": "凌晨 7 个钟点每小时都有活",
-   "sub": "0 到 7 点累计跑了 {night_hours} 小时，这一段一直在线。"
-  },
-  {
-   "id": "p10",
-   "period": "daily",
-   "angle": "night",
-   "when": [
-    [
-     "night_hours",
-     ">=",
-     6
-    ]
-   ],
-   "title": "凌晨时段跑了 {night_hours} 小时",
-   "sub": "0 到 7 点实打实跑出这么多，全天累计 {hours} 小时。"
-  },
-  {
-   "id": "p11",
-   "period": "daily",
-   "angle": "night",
-   "when": [
-    [
-     "night_hours",
-     ">=",
-     25
-    ]
-   ],
-   "title": "光 0 到 7 点就有 {night_hours} 小时",
-   "sub": "多路并行在凌晨跑出这么多，全天合计 {hours} 小时。"
-  },
-  {
-   "id": "p12",
-   "period": "daily",
-   "angle": "night",
-   "when": [
-    [
-     "night_hours",
-     ">=",
-     3
-    ]
-   ],
-   "title": "凌晨 0 到 7 点也在出活",
-   "sub": "这一段 AI 累计跑了 {night_hours} 小时，全天共 {hours} 小时。"
-  },
-  {
-   "id": "p13",
-   "period": "daily",
-   "angle": "night",
-   "when": [
-    [
-     "night_hours",
-     ">=",
-     10
-    ]
-   ],
-   "title": "夜场不停，白天更松快",
-   "sub": "凌晨跑出 {night_hours} 小时，全天一次跑通率 {pass_rate}。"
-  },
-  {
-   "id": "p14",
-   "period": "daily",
-   "angle": "night",
-   "when": [
-    [
-     "night_hours",
-     ">=",
-     2
-    ]
-   ],
-   "title": "凌晨也有 AI 帮着看摊",
-   "sub": "0 到 7 点累计推进 {night_hours} 小时，全天做完 {done} 轮。"
-  },
-  {
-   "id": "p15",
-   "period": "daily",
-   "angle": "peak",
-   "when": [
-    [
-     "peak",
-     ">=",
-     10
-    ]
-   ],
-   "title": "最多 {peak} 个 AI 同时开工",
-   "sub": "{peak_at} 冲上全天最忙一刻，合计跑出 {hours} 小时。"
-  },
-  {
-   "id": "p16",
-   "period": "daily",
-   "angle": "peak",
-   "when": [
-    [
-     "peak",
-     ">=",
-     5
-    ]
-   ],
-   "title": "{peak_at}，{peak} 路齐发",
-   "sub": "全天折合 {workdays} 个工作日，稳稳做完 {done} 轮。"
-  },
-  {
-   "id": "p17",
-   "period": "daily",
-   "angle": "peak",
-   "when": [
-    [
-     "peak",
-     ">=",
-     15
-    ]
-   ],
-   "title": "同屏调度 {peak} 路干活",
-   "sub": "像带了一个小工程队，一天做完 {done} 轮。"
-  },
-  {
-   "id": "p18",
-   "period": "daily",
-   "angle": "peak",
-   "when": [
-    [
-     "peak",
-     ">=",
-     3
-    ]
-   ],
-   "title": "多条线并着推更顺手",
-   "sub": "最多 {peak} 个 AI 同时在跑，折合 {workdays} 个工作日。"
-  },
-  {
-   "id": "p19",
-   "period": "daily",
-   "angle": "peak",
-   "when": [
-    [
-     "peak",
-     ">=",
-     8
-    ]
-   ],
-   "title": "{peak_at}，火力拉到 {peak} 路",
-   "sub": "全天稳稳做完 {done} 轮，一次跑通率 {pass_rate}。"
-  },
-  {
-   "id": "p20",
-   "period": "daily",
-   "angle": "peak",
-   "when": [
-    [
-     "peak",
-     ">=",
-     4
-    ]
-   ],
-   "title": "{peak} 个搭档同时在线",
-   "sub": "把繁琐活拆开一起跑，今天累计 {hours} 小时。"
-  },
-  {
-   "id": "p21",
-   "period": "daily",
-   "angle": "autonomy",
-   "when": [
-    [
-     "autonomy",
-     ">=",
-     20
-    ]
-   ],
-   "title": "每 {autonomy} 轮才问我一次",
-   "sub": "交代完不用老盯着，今天折合 {workdays} 个工作日。"
-  },
-  {
-   "id": "p22",
-   "period": "daily",
-   "angle": "autonomy",
-   "when": [
-    [
-     "autonomy",
-     ">=",
-     12
-    ]
-   ],
-   "title": "今天几乎不用盯着看",
-   "sub": "平均 {autonomy} 轮才确认一次，全天做完 {done} 轮。"
-  },
-  {
-   "id": "p23",
-   "period": "daily",
-   "angle": "autonomy",
-   "when": [
-    [
-     "questions",
-     "==",
-     0
-    ],
-    [
-     "done",
-     ">=",
-     5
-    ]
-   ],
-   "title": "今天全程没打扰一次",
-   "sub": "交代下去的 {done} 轮活，AI 自己安静收尾。"
-  },
-  {
-   "id": "p24",
-   "period": "daily",
-   "angle": "autonomy",
-   "when": [
-    [
-     "autonomy",
-     ">=",
-     15
-    ]
-   ],
-   "title": "放手跑完 {done} 轮",
-   "sub": "每 {autonomy} 轮才弹窗问一次，一次跑通率 {pass_rate}。"
-  },
-  {
-   "id": "p25",
-   "period": "daily",
-   "angle": "autonomy",
-   "when": [
-    [
-     "autonomy",
-     ">=",
-     8
-    ]
-   ],
-   "title": "少打扰，照样稳交付",
-   "sub": "今天合计干了 {hours} 小时，基本不用手把手带。"
-  },
-  {
-   "id": "p26",
-   "period": "daily",
-   "angle": "daytime",
-   "when": [
-    [
-     "night_hours",
-     "<",
-     2
-    ],
-    [
-     "hours",
-     ">=",
-     10
-    ],
-    [
-     "hot_hour",
-     ">=",
-     7
-    ],
-    [
-     "hot_hour",
-     "<",
-     20
-    ]
-   ],
-   "title": "白天就跑出 {workdays} 个工作日",
-   "sub": "活主要集中在白班，做完 {done} 轮，最忙在 {hot_window}。"
-  },
-  {
-   "id": "p27",
-   "period": "daily",
-   "angle": "daytime",
-   "when": [
-    [
-     "night_hours",
-     "<",
-     2
-    ],
-    [
-     "done",
-     ">=",
-     20
-    ]
-   ],
-   "title": "主力活都在白班完成",
-   "sub": "全天跑了 {hours} 小时，做完 {done} 轮，一次跑通 {pass_rate}。"
-  },
-  {
-   "id": "p28",
-   "period": "daily",
-   "angle": "daytime",
-   "when": [
-    [
-     "before_noon",
-     ">=",
-     0.5
-    ],
-    [
-     "hours",
-     ">=",
-     10
-    ]
-   ],
-   "title": "午饭前活就干完大半",
-   "sub": "晨间效率拉满，全天合计跑出 {hours} 小时。"
-  },
-  {
-   "id": "p29",
-   "period": "daily",
-   "angle": "streak",
-   "when": [
-    [
-     "streak",
-     ">=",
-     30
-    ]
-   ],
-   "title": "连续不断更第 {streak} 天",
-   "sub": "今天又跑出 {hours} 小时，稳定比爆发更难得。"
-  },
-  {
-   "id": "p30",
-   "period": "daily",
-   "angle": "streak",
-   "when": [
-    [
-     "streak",
-     ">=",
-     7
-    ]
-   ],
-   "title": "打卡连跑第 {streak} 天",
-   "sub": "今天完成 {done} 轮，最多 {peak} 个 AI 并行。"
-  },
-  {
-   "id": "p31",
-   "period": "daily",
-   "angle": "pass",
-   "when": [
-    [
-     "pass_num",
-     ">=",
-     98
-    ],
-    [
-     "done",
-     ">=",
-     30
-    ]
-   ],
-   "title": "做完 {done} 轮，一次跑通率 {pass_rate}",
-   "sub": "停住的轮次很少，今天合计跑了 {hours} 小时。"
-  },
-  {
-   "id": "p32",
-   "period": "daily",
-   "angle": "engine",
-   "when": [
-    [
-     "hours",
-     ">=",
-     5
-    ]
-   ],
-   "title": "今天最顺手是 {top_engine}",
-   "sub": "一块跑完 {done} 轮，折合 {workdays} 个工作日。"
-  },
-  {
-   "id": "p33",
-   "period": "7d",
-   "angle": "workdays",
-   "when": [
-    [
-     "workdays",
-     ">=",
-     88
-    ],
-    [
-     "workdays",
-     "<",
-     110
-    ],
-    [
-     "days",
-     "==",
-     7
-    ]
-   ],
-   "title": "一周干完 4 个多月的活",
-   "sub": "近 7 天跑通 {done} 轮，{best_day} 最猛冲到 {best_hours} 小时。"
-  },
-  {
-   "id": "p34",
-   "period": "7d",
-   "angle": "workdays",
-   "when": [
-    [
-     "workdays",
-     ">=",
-     40
-    ],
-    [
-     "days",
-     "==",
-     7
-    ]
-   ],
-   "title": "7 天折合 {workdays} 个工作日",
-   "sub": "一周累计跑了 {hours} 小时，一次跑通率 {pass_rate}。"
-  },
-  {
-   "id": "p35",
-   "period": "7d",
-   "angle": "workdays",
-   "when": [
-    [
-     "workdays",
-     ">=",
-     22
-    ],
-    [
-     "workdays",
-     "<",
-     44
-    ],
-    [
-     "days",
-     "==",
-     7
-    ]
-   ],
-   "title": "一周折合 {workdays} 个工作日",
-   "sub": "近 7 天合计 {hours} 小时，最多 {peak} 个 AI 同时在跑。"
-  },
-  {
-   "id": "p36",
-   "period": "7d",
-   "angle": "workdays",
-   "when": [
-    [
-     "workdays",
-     ">=",
-     10
-    ],
-    [
-     "days",
-     "==",
-     7
-    ]
-   ],
-   "title": "这一周折合 {workdays} 个工作日",
-   "sub": "7 天做完 {done} 轮，{best_day} 单日最高 {best_hours} 小时。"
-  },
-  {
-   "id": "p37",
-   "period": "7d",
-   "angle": "workdays",
-   "when": [
-    [
-     "workdays",
-     ">=",
-     5
-    ]
-   ],
-   "title": "近 {days} 天合计跑了 {hours} 小时",
-   "sub": "折合 {workdays} 个工作日，连跑记录来到第 {streak} 天。"
-  },
-  {
-   "id": "p38",
-   "period": "7d",
-   "angle": "workdays",
-   "when": [
-    [
-     "hours",
-     ">=",
-     1
-    ],
-    [
-     "active_days",
-     "==",
-     7
-    ]
-   ],
-   "title": "这一周稳稳做完 {done} 轮",
-   "sub": "7 天累计 {hours} 小时，每天都在往前拱。"
-  },
-  {
-   "id": "p39",
-   "period": "7d",
-   "angle": "workdays",
-   "when": [
-    [
-     "workdays",
-     ">=",
-     60
-    ],
-    [
-     "days",
-     "==",
-     7
-    ]
-   ],
-   "title": "七天跑出 {workdays} 个工作日",
-   "sub": "像带了一支全天候研发组，{pass_rate} 一次跑通。"
-  },
-  {
-   "id": "p40",
-   "period": "7d",
-   "angle": "workdays",
-   "when": [
-    [
-     "workdays",
-     ">=",
-     15
-    ],
-    [
-     "days",
-     "==",
-     7
-    ]
-   ],
-   "title": "这 7 天折合 {workdays} 个工作日",
-   "sub": "累计做完 {done} 轮，主力引擎是 {top_engine}。"
-  },
-  {
-   "id": "p41",
-   "period": "7d",
-   "angle": "peak_day",
-   "when": [
-    [
-     "best_hours",
-     ">=",
-     100
-    ]
-   ],
-   "title": "{best_day}单日冲到 {best_hours} 小时",
-   "sub": "这 {days} 天合计 {hours} 小时，全周完成 {done} 轮。"
-  },
-  {
-   "id": "p42",
-   "period": "7d",
-   "angle": "peak_day",
-   "when": [
-    [
-     "best_hours",
-     ">=",
-     40
-    ]
-   ],
-   "title": "本周最猛是{best_day}",
-   "sub": "单日干出 {best_hours} 小时，全周折合 {workdays} 个工作日。"
-  },
-  {
-   "id": "p43",
-   "period": "7d",
-   "angle": "peak_day",
-   "when": [
-    [
-     "best_hours",
-     ">=",
-     15
-    ]
-   ],
-   "title": "{best_day}直接拉出本周高点",
-   "sub": "一天跑了 {best_hours} 小时，{days} 天总共做完 {done} 轮。"
-  },
-  {
-   "id": "p44",
-   "period": "7d",
-   "angle": "peak_day",
-   "when": [
-    [
-     "weekend_hours",
-     ">=",
-     80
-    ]
-   ],
-   "title": "周末也没闲着，跑了 {weekend_hours} 小时",
-   "sub": "近 {days} 天合计 {hours} 小时，连跑第 {streak} 天。"
-  },
-  {
-   "id": "p45",
-   "period": "7d",
-   "angle": "night",
-   "when": [
-    [
-     "night_hours",
-     ">=",
-     100
-    ],
-    [
-     "night_days",
-     "==",
-     7
-    ]
-   ],
-   "title": "7 个凌晨都有活，累计 {night_hours} 小时",
-   "sub": "0 到 7 点连着七晚在线，全周共做完 {done} 轮。"
-  },
-  {
-   "id": "p46",
-   "period": "7d",
-   "angle": "night",
-   "when": [
-    [
-     "night_hours",
-     ">=",
-     20
-    ]
-   ],
-   "title": "凌晨 0 到 7 点累计 {night_hours} 小时",
-   "sub": "这 {days} 天总计 {hours} 小时，夜里推进了不少。"
-  },
-  {
-   "id": "p47",
-   "period": "7d",
-   "angle": "night",
-   "when": [
-    [
-     "night_days",
-     ">=",
-     6
-    ]
-   ],
-   "title": "{night_days} 个凌晨都有任务在跑",
-   "sub": "0 到 7 点合计 {night_hours} 小时，近 {days} 天折合 {workdays} 个工作日。"
-  },
-  {
-   "id": "p48",
-   "period": "7d",
-   "angle": "night",
-   "when": [
-    [
-     "night_hours",
-     ">=",
-     50
-    ],
-    [
-     "night_days",
-     "==",
-     7
-    ]
-   ],
-   "title": "七个凌晨累计跑了 {night_hours} 小时",
-   "sub": "最多 {peak} 个 AI 同时在跑，一次跑通率 {pass_rate}。"
-  },
-  {
-   "id": "p49",
-   "period": "7d",
-   "angle": "peak",
-   "when": [
-    [
-     "peak",
-     ">=",
-     15
-    ]
-   ],
-   "title": "本周最高 {peak} 个 AI 并肩跑",
-   "sub": "{days} 天合计干了 {hours} 小时，做完 {done} 轮。"
-  },
-  {
-   "id": "p50",
-   "period": "7d",
-   "angle": "peak",
-   "when": [
-    [
-     "peak",
-     ">=",
-     8
-    ],
-    [
-     "days",
-     "==",
-     7
-    ]
-   ],
-   "title": "多线并行的一周",
-   "sub": "高峰同时开到 {peak} 路，7 天折合 {workdays} 个工作日。"
-  },
-  {
-   "id": "p51",
-   "period": "7d",
-   "angle": "autonomy",
-   "when": [
-    [
-     "autonomy",
-     ">=",
-     20
-    ],
-    [
-     "days",
-     "==",
-     7
-    ]
-   ],
-   "title": "一周下来，每 {autonomy} 轮才问一次",
-   "sub": "省心跑完 {done} 轮，几乎不打断手上的事。"
-  },
-  {
-   "id": "p52",
-   "period": "7d",
-   "angle": "autonomy",
-   "when": [
-    [
-     "autonomy",
-     ">=",
-     12
-    ],
-    [
-     "days",
-     "==",
-     7
-    ]
-   ],
-   "title": "这一周放手得很顺",
-   "sub": "平均 {autonomy} 轮才问一次，7 天折合 {workdays} 个工作日。"
-  },
-  {
-   "id": "p53",
-   "period": "7d",
-   "angle": "autonomy",
-   "when": [
-    [
-     "pass_num",
-     ">=",
-     98
-    ],
-    [
-     "done",
-     ">=",
-     100
-    ]
-   ],
-   "title": "{done} 轮活，一次跑通率 {pass_rate}",
-   "sub": "近 {days} 天很少停住，累计折合 {workdays} 个工作日。"
-  },
-  {
-   "id": "p54",
-   "period": "7d",
-   "angle": "streak",
-   "when": [
-    [
-     "streak",
-     ">=",
-     50
-    ],
-    [
-     "days",
-     "==",
-     7
-    ]
-   ],
-   "title": "连更第 {streak} 天，一周不停档",
-   "sub": "近 7 天跑出 {hours} 小时，完成 {done} 轮。"
-  },
-  {
-   "id": "p55",
-   "period": "7d",
-   "angle": "streak",
-   "when": [
-    [
-     "streak",
-     ">=",
-     14
-    ]
-   ],
-   "title": "连续活跃 {streak} 天了",
-   "sub": "这 {days} 天干出 {workdays} 个工作日，节奏很稳。"
-  },
-  {
-   "id": "p56",
-   "period": "7d",
-   "angle": "streak",
-   "when": [
-    [
-     "active_days",
-     "==",
-     7
-    ]
-   ],
-   "title": "7 天全勤，一天没断",
-   "sub": "累计干活 {hours} 小时，最忙一天 {best_hours} 小时。"
-  },
-  {
-   "id": "p57",
-   "period": "7d",
-   "angle": "engine",
-   "when": [
-    [
-     "dual_engine",
-     "==",
-     1
-    ],
-    [
-     "days",
-     "==",
-     7
-    ]
-   ],
-   "title": "双引擎配合的一周",
-   "sub": "{engine_summary}，7 天合计跑通 {done} 轮。"
-  },
-  {
-   "id": "p58",
-   "period": "7d",
-   "angle": "engine",
-   "when": [
-    [
-     "hours",
-     ">=",
-     20
-    ],
-    [
-     "days",
-     "==",
-     7
-    ]
-   ],
-   "title": "{top_engine} 挑了本周大梁",
-   "sub": "一周跑完 {hours} 小时，折合 {workdays} 个工作日。"
-  },
-  {
-   "id": "p59",
-   "period": "7d",
-   "angle": "daytime",
-   "when": [
-    [
-     "night_hours",
-     "<",
-     10
-    ],
-    [
-     "hours",
-     ">=",
-     30
-    ],
-    [
-     "days",
-     "==",
-     7
-    ]
-   ],
-   "title": "近 7 天重心都在白班",
-   "sub": "凌晨很少开工，近 7 天做完 {done} 轮，折合 {workdays} 个工作日。"
-  },
-  {
-   "id": "p60",
-   "period": "7d",
-   "angle": "workdays",
-   "when": [
-    [
-     "done",
-     ">=",
-     1000
-    ],
-    [
-     "days",
-     "==",
-     7
-    ]
-   ],
-   "title": "单周跑过 {done} 轮",
-   "sub": "合计干了 {hours} 小时，一次跑通率 {pass_rate}。"
-  },
-  {
-   "id": "p61",
-   "period": "7d",
-   "angle": "workdays",
-   "when": [
-    [
-     "done",
-     ">=",
-     300
-    ],
-    [
-     "days",
-     "==",
-     7
-    ]
-   ],
-   "title": "一周交完 {done} 轮活",
-   "sub": "平均每天 {avg_day_hours} 小时，节奏顺手得很。"
-  },
-  {
-   "id": "p62",
-   "period": "7d",
-   "angle": "workdays",
-   "when": [
-    [
-     "hours",
-     ">=",
-     5
-    ]
-   ],
-   "title": "这 {days} 天 AI 搭把手跑了不少",
-   "sub": "累计 {hours} 小时，折合 {workdays} 个工作日。"
-  },
-  {
-   "id": "p63",
-   "period": "daily",
-   "angle": "workdays",
-   "when": [
-    [
-     "hours",
-     ">=",
-     0.1
-    ]
-   ],
-   "title": "今日份 AI 协作记录",
-   "sub": "AI 合计跑了 {hours} 小时，先记上一笔。"
-  },
-  {
-   "id": "p64",
-   "period": "7d",
-   "angle": "workdays",
-   "when": [
-    [
-     "hours",
-     ">=",
-     0.1
-    ]
-   ],
-   "title": "近 {days} 天协作小结",
-   "sub": "AI 累计干活 {hours} 小时，先记上一笔。"
-  }
- ],
- "share_captions": [
-  {
-   "id": "s01",
-   "voice": "实话实说",
-   "period": "daily",
-   "when": [
-    [
-     "workdays",
-     ">=",
-     8
-    ]
-   ],
-   "text": "昨天让 AI 帮忙跑了 {hours} 小时，折下来够 {workdays} 个工作日，最多同时开了 {peak} 路。"
-  },
-  {
-   "id": "s02",
-   "voice": "实话实说",
-   "period": "daily",
-   "when": [
-    [
-     "night_hours",
-     ">=",
-     10
-    ]
-   ],
-   "text": "昨天总计跑了 {hours} 小时，其中凌晨 0 到 7 点就占了 {night_hours} 小时。"
-  },
-  {
-   "id": "s03",
-   "voice": "实话实说",
-   "period": "daily",
-   "when": [
-    [
-     "done",
-     ">=",
-     50
-    ]
-   ],
-   "text": "看了一眼昨天的账，做完 {done} 轮，一次跑通率 {pass_rate}，比手搓省心太多。"
-  },
-  {
-   "id": "s04",
-   "voice": "实话实说",
-   "period": "daily",
-   "when": [
-    [
-     "hours",
-     ">=",
-     10
-    ]
-   ],
-   "text": "今天 AI 合计干了 {hours} 小时，最忙集中在 {hot_window}，主力是 {top_engine}。"
-  },
-  {
-   "id": "s05",
-   "voice": "实话实说",
-   "period": "daily",
-   "when": [
-    [
-     "hours",
-     ">=",
-     1
-    ]
-   ],
-   "text": "晒一下今天的 Covey 日报：{hours} 小时、{done} 轮，连跑第 {streak} 天。"
-  },
-  {
-   "id": "s06",
-   "voice": "实话实说",
-   "period": "7d",
-   "when": [
-    [
-     "workdays",
-     ">=",
-     30
-    ]
-   ],
-   "text": "这 {days} 天合计跑了 {hours} 小时，折合 {workdays} 个工作日，{best_day} 单日最高冲到 {best_hours} 小时。"
-  },
-  {
-   "id": "s07",
-   "voice": "实话实说",
-   "period": "7d",
-   "when": [
-    [
-     "dual_engine",
-     "==",
-     1
-    ]
-   ],
-   "text": "近 {days} 天周报出来了：{hours} 小时、{done} 轮，{engine_summary}，差不多换着上。"
-  },
-  {
-   "id": "s08",
-   "voice": "实话实说",
-   "period": "7d",
-   "when": [
-    [
-     "done",
-     ">=",
-     200
-    ],
-    [
-     "days",
-     "==",
-     7
-    ]
-   ],
-   "text": "过去一周总共做完 {done} 轮，一次跑通率 {pass_rate}，连更来到第 {streak} 天。"
-  },
-  {
-   "id": "s09",
-   "voice": "实话实说",
-   "period": "7d",
-   "when": [
-    [
-     "night_hours",
-     ">=",
-     20
-    ]
-   ],
-   "text": "近 {days} 天合计 {hours} 小时，凌晨 0 到 7 点跑了 {night_hours} 小时，分担了不少量。"
-  },
-  {
-   "id": "s10",
-   "voice": "实话实说",
-   "period": "7d",
-   "when": [
-    [
-     "hours",
-     ">=",
-     5
-    ]
-   ],
-   "text": "发张近 {days} 天周报，累计 {hours} 小时，按一天 8 小时算折合 {workdays} 个工作日。"
-  },
-  {
-   "id": "s11",
-   "voice": "实话实说",
-   "period": "daily",
-   "when": [
-    [
-     "night_hours",
-     "<",
-     2
-    ],
-    [
-     "hot_hour",
-     ">=",
-     7
-    ],
-    [
-     "hot_hour",
-     "<",
-     20
-    ]
-   ],
-   "text": "今天的活主要集中在白天，跑完 {done} 轮，最忙在 {hot_window}，合计 {hours} 小时。"
-  },
-  {
-   "id": "s12",
-   "voice": "轻度凡尔赛",
-   "period": "daily",
-   "when": [
-    [
-     "workdays",
-     ">=",
-     15
-    ]
-   ],
-   "text": "一天干出 {workdays} 个工作日，最多 {peak} 个 AI 同时在线，感觉自己像带了个小研发组。"
-  },
-  {
-   "id": "s13",
-   "voice": "轻度凡尔赛",
-   "period": "daily",
-   "when": [
-    [
-     "peak",
-     ">=",
-     10
-    ],
-    [
-     "pass_num",
-     ">=",
-     99
-    ]
-   ],
-   "text": "{peak_at} 那会儿同时开了 {peak} 路，全天做完 {done} 轮，99% 以上一次跑通。"
-  },
-  {
-   "id": "s14",
-   "voice": "轻度凡尔赛",
-   "period": "daily",
-   "when": [
-    [
-     "streak",
-     ">=",
-     30
-    ]
-   ],
-   "text": "不知不觉连跑第 {streak} 天了，今天顺手又让 AI 跑了 {hours} 小时。"
-  },
-  {
-   "id": "s15",
-   "voice": "轻度凡尔赛",
-   "period": "daily",
-   "when": [
-    [
-     "workdays",
-     ">=",
-     5
-    ]
-   ],
-   "text": "别人一天 8 小时，我今天加上 AI 凑了 {hours} 小时，晒一张看看群里谁比我猛。"
-  },
-  {
-   "id": "s16",
-   "voice": "轻度凡尔赛",
-   "period": "daily",
-   "when": [
-    [
-     "done",
-     ">=",
-     100
-    ]
-   ],
-   "text": "一天过掉 {done} 轮任务，一次跑通率 {pass_rate}，刚抽的这张海报看着还挺像回事。"
-  },
-  {
-   "id": "s17",
-   "voice": "轻度凡尔赛",
-   "period": "7d",
-   "when": [
-    [
-     "workdays",
-     ">=",
-     88
-    ],
-    [
-     "workdays",
-     "<",
-     110
-    ],
-    [
-     "days",
-     "==",
-     7
-    ]
-   ],
-   "text": "一周累计跑出 {hours} 小时，按 8 小时一天折合 {workdays} 个工作日，群里还有更高的吗？"
-  },
-  {
-   "id": "s18",
-   "voice": "轻度凡尔赛",
-   "period": "7d",
-   "when": [
-    [
-     "done",
-     ">=",
-     1000
-    ]
-   ],
-   "text": "近 {days} 天跑了 {done} 轮，{best_day} 单日直接拉到 {best_hours} 小时，手都不用怎么沾键盘。"
-  },
-  {
-   "id": "s19",
-   "voice": "轻度凡尔赛",
-   "period": "7d",
-   "when": [
-    [
-     "peak",
-     ">=",
-     12
-    ]
-   ],
-   "text": "这周峰值开到 {peak} 个 AI 并行，{days} 天累计 {hours} 小时，今天抽到的海报风格还挺帅。"
-  },
-  {
-   "id": "s20",
-   "voice": "轻度凡尔赛",
-   "period": "7d",
-   "when": [
-    [
-     "streak",
-     ">=",
-     20
-    ]
-   ],
-   "text": "连更第 {streak} 天交周报：{hours} 小时、{done} 轮，每天都有新卡面可晒。"
-  },
-  {
-   "id": "s21",
-   "voice": "轻度凡尔赛",
-   "period": "7d",
-   "when": [
-    [
-     "workdays",
-     ">=",
-     20
-    ]
-   ],
-   "text": "这 {days} 天 AI 累计跑出折合 {workdays} 个工作日的工时，单看数字还真挺可观。"
-  },
-  {
-   "id": "s22",
-   "voice": "轻度凡尔赛",
-   "period": "daily",
-   "when": [
-    [
-     "hours",
-     ">=",
-     20
-    ]
-   ],
-   "text": "刚摇出来这张日报挺好看，顺便汇报下战绩：单日 {hours} 小时，{peak} 路并行。"
-  },
-  {
-   "id": "s23",
-   "voice": "省心摸鱼",
-   "period": "daily",
-   "when": [
-    [
-     "autonomy",
-     ">=",
-     20
-    ]
-   ],
-   "text": "今天平均 {autonomy} 轮才需要确认一次，已经累计做完 {done} 轮。"
-  },
-  {
-   "id": "s24",
-   "voice": "省心摸鱼",
-   "period": "daily",
-   "when": [
-    [
-     "autonomy",
-     ">=",
-     10
-    ]
-   ],
-   "text": "今天平均 {autonomy} 轮才需要拍一次板，全天累计折合 {workdays} 个工作日，少操了不少心。"
-  },
-  {
-   "id": "s25",
-   "voice": "省心摸鱼",
-   "period": "daily",
-   "when": [
-    [
-     "questions",
-     "==",
-     0
-    ],
-    [
-     "done",
-     ">=",
-     1
-    ]
-   ],
-   "text": "今天全程没弹一次问题卡，{done} 轮活安静跑完，这才叫真托管。"
-  },
-  {
-   "id": "s26",
-   "voice": "省心摸鱼",
-   "period": "daily",
-   "when": [
-    [
-     "workdays",
-     ">=",
-     2
-    ]
-   ],
-   "text": "把要求说清楚就放手跑，今天 AI 累计干了 {hours} 小时，折合 {workdays} 个工作日。"
-  },
-  {
-   "id": "s27",
-   "voice": "省心摸鱼",
-   "period": "daily",
-   "when": [
-    [
-     "pass_num",
-     ">=",
-     98
-    ]
-   ],
-   "text": "{done} 轮里 {pass_rate} 一次跑通，省心程度拉满，今天几乎没操什么心。"
-  },
-  {
-   "id": "s28",
-   "voice": "省心摸鱼",
-   "period": "7d",
-   "when": [
-    [
-     "autonomy",
-     ">=",
-     15
-    ],
-    [
-     "days",
-     "==",
-     7
-    ]
-   ],
-   "text": "这一周平均 {autonomy} 轮才问一次，7 天自己跑完 {done} 轮，折合 {workdays} 个工作日。"
-  },
-  {
-   "id": "s29",
-   "voice": "省心摸鱼",
-   "period": "7d",
-   "when": [
-    [
-     "workdays",
-     ">=",
-     10
-    ]
-   ],
-   "text": "交一份偷懒周报：我主要负责提需求，AI 负责干完这 {hours} 小时。"
-  },
-  {
-   "id": "s30",
-   "voice": "省心摸鱼",
-   "period": "7d",
-   "when": [
-    [
-     "pass_num",
-     ">=",
-     98
-    ]
-   ],
-   "text": "近 {days} 天一次跑通率 {pass_rate}，很少卡住，累计工时折合 {workdays} 个工作日。"
-  },
-  {
-   "id": "s31",
-   "voice": "省心摸鱼",
-   "period": "daily",
-   "when": [
-    [
-     "before_noon",
-     ">=",
-     0.5
-    ]
-   ],
-   "text": "早上把活丢进去，午饭前就跑完大半，全天轻松凑出 {hours} 小时。"
-  },
-  {
-   "id": "s32",
-   "voice": "省心摸鱼",
-   "period": "7d",
-   "when": [
-    [
-     "hours",
-     ">=",
-     20
-    ]
-   ],
-   "text": "这周最大的体会：把规则说清，剩下的 {hours} 小时直接交给 Covey 就行。"
-  },
-  {
-   "id": "s33",
-   "voice": "省心摸鱼",
-   "period": "daily",
-   "when": [
-    [
-     "hours",
-     ">=",
-     5
-    ]
-   ],
-   "text": "不知不觉今天又跑了 {hours} 小时，一共做完 {done} 轮，折合 {workdays} 个工作日。"
-  },
-  {
-   "id": "s34",
-   "voice": "睡后收菜",
-   "period": "daily",
-   "when": [
-    [
-     "night_hours",
-     ">=",
-     15
-    ]
-   ],
-   "text": "昨晚 0 到 7 点 AI 累计跑了 {night_hours} 小时，单是夜间就有这么多工时，顺手晒一张。"
-  },
-  {
-   "id": "s35",
-   "voice": "睡后收菜",
-   "period": "daily",
-   "when": [
-    [
-     "night_hours",
-     ">=",
-     5
-    ]
-   ],
-   "text": "夜里挂了一批活，今天一看凌晨 0 到 7 点就跑了 {night_hours} 小时。"
-  },
-  {
-   "id": "s36",
-   "voice": "睡后收菜",
-   "period": "daily",
-   "when": [
-    [
-     "night_hours",
-     ">=",
-     30
-    ]
-   ],
-   "text": "光凌晨 0 到 7 点就累计跑出 {night_hours} 小时，单是这段夜间工时就相当可观。"
-  },
-  {
-   "id": "s37",
-   "voice": "睡后收菜",
-   "period": "daily",
-   "when": [
-    [
-     "night_hours",
-     ">=",
-     2
-    ]
-   ],
-   "text": "昨天 0 到 7 点跑了 {night_hours} 小时，全天累计 {hours} 小时，夜里这段也没空转。"
-  },
-  {
-   "id": "s38",
-   "voice": "睡后收菜",
-   "period": "7d",
-   "when": [
-    [
-     "night_hours",
-     ">=",
-     100
-    ]
-   ],
-   "text": "这 {days} 天光凌晨 0 到 7 点就跑了 {night_hours} 小时，夜里这段也把进度推了一大截。"
-  },
-  {
-   "id": "s39",
-   "voice": "睡后收菜",
-   "period": "7d",
-   "when": [
-    [
-     "night_hours",
-     ">=",
-     20
-    ],
-    [
-     "days",
-     "==",
-     7
-    ]
-   ],
-   "text": "过去一周凌晨 0 到 7 点累计跑了 {night_hours} 小时，不少任务在夜里就推了一截。"
-  },
-  {
-   "id": "s40",
-   "voice": "睡后收菜",
-   "period": "7d",
-   "when": [
-    [
-     "night_days",
-     ">=",
-     5
-    ]
-   ],
-   "text": "{days} 天里有 {night_days} 个凌晨 0 到 7 点都在跑任务，这段合计 {night_hours} 小时。"
-  },
-  {
-   "id": "s41",
-   "voice": "睡后收菜",
-   "period": "daily",
-   "when": [
-    [
-     "night_hours",
-     ">=",
-     10
-    ]
-   ],
-   "text": "把任务排进队列交给 AI 接着跑，凌晨 0 到 7 点累计出了 {night_hours} 小时。"
-  },
-  {
-   "id": "s42",
-   "voice": "睡后收菜",
-   "period": "7d",
-   "when": [
-    [
-     "night_hours",
-     ">=",
-     50
-    ],
-    [
-     "days",
-     "==",
-     7
-    ]
-   ],
-   "text": "一周里 0 到 7 点累计跑了 {night_hours} 小时，全周合计 {hours} 小时，夜里也没闲着。"
-  },
-  {
-   "id": "s43",
-   "voice": "睡后收菜",
-   "period": "daily",
-   "when": [
-    [
-     "night_hours",
-     ">=",
-     8
-    ]
-   ],
-   "text": "昨晚 0 到 7 点后台累计跑了 {night_hours} 小时，全天累计已经到了 {hours} 小时。"
-  },
-  {
-   "id": "s44",
-   "voice": "周报复盘",
-   "period": "7d",
-   "when": [
-    [
-     "best_hours",
-     ">=",
-     40
-    ]
-   ],
-   "text": "复盘下近 {days} 天节奏：总共 {hours} 小时，{best_day} 火力最猛拉到 {best_hours} 小时。"
-  },
-  {
-   "id": "s45",
-   "voice": "周报复盘",
-   "period": "7d",
-   "when": [
-    [
-     "active_days",
-     "==",
-     7
-    ]
-   ],
-   "text": "本周 7 天全勤，每天都在用，合计跑通 {done} 轮，一次跑通率 {pass_rate}。"
-  },
-  {
-   "id": "s46",
-   "voice": "周报复盘",
-   "period": "7d",
-   "when": [
-    [
-     "dual_engine",
-     "==",
-     1
-    ]
-   ],
-   "text": "这周工具配比挺均衡，{engine_summary}，合起来干出 {workdays} 个工作日。"
-  },
-  {
-   "id": "s47",
-   "voice": "周报复盘",
-   "period": "7d",
-   "when": [
-    [
-     "weekend_hours",
-     ">=",
-     50
-    ]
-   ],
-   "text": "一看周报才发现周末跑了 {weekend_hours} 小时，全周拉到 {hours} 小时，下周得悠着点。"
-  },
-  {
-   "id": "s48",
-   "voice": "周报复盘",
-   "period": "7d",
-   "when": [
-    [
-     "workdays",
-     ">=",
-     15
-    ]
-   ],
-   "text": "近 {days} 天交卷：{hours} 小时、{done} 轮、峰值 {peak} 路，{top_engine} 是本周主力。"
-  },
-  {
-   "id": "s49",
-   "voice": "周报复盘",
-   "period": "7d",
-   "when": [
-    [
-     "streak",
-     ">=",
-     10
-    ]
-   ],
-   "text": "连续使用第 {streak} 天，这周跑出 {workdays} 个工作日，越来越顺手了。"
-  },
-  {
-   "id": "s50",
-   "voice": "周报复盘",
-   "period": "7d",
-   "when": [
-    [
-     "hours",
-     ">=",
-     10
-    ]
-   ],
-   "text": "本周小结：{done} 轮任务收齐，累计 {hours} 小时，下周继续保持这个节奏。"
-  },
-  {
-   "id": "s51",
-   "voice": "周报复盘",
-   "period": "daily",
-   "when": [
-    [
-     "hours",
-     ">=",
-     10
-    ]
-   ],
-   "text": "今日复盘：{hours} 小时、{done} 轮，最忙在 {hot_window}，跑通率 {pass_rate}。"
-  },
-  {
-   "id": "s52",
-   "voice": "周报复盘",
-   "period": "daily",
-   "when": [
-    [
-     "peak",
-     ">=",
-     4
-    ]
-   ],
-   "text": "今天同时最多开了 {peak} 路任务，累计工时折合 {workdays} 个工作日。"
-  },
-  {
-   "id": "s53",
-   "voice": "周报复盘",
-   "period": "7d",
-   "when": [
-    [
-     "done",
-     ">=",
-     100
-    ]
-   ],
-   "text": "{days} 天跑完 {done} 轮，平均每天 {avg_day_hours} 小时，顺便晒下今天摇到的新海报。"
-  },
-  {
-   "id": "s54",
-   "voice": "周报复盘",
-   "period": "7d",
-   "when": [
-    [
-     "hours",
-     ">=",
-     1
-    ]
-   ],
-   "text": "近 {days} 天战报记一笔：{hours} 小时、{done} 轮，{best_day} 是最忙的一天。"
-  },
-  {
-   "id": "s55",
-   "voice": "极简一句话",
-   "period": "daily",
-   "when": [
-    [
-     "hours",
-     ">=",
-     1
-    ]
-   ],
-   "text": "{date_short} 日报：{hours} 小时，{peak} 路并行，连更第 {streak} 天。"
-  },
-  {
-   "id": "s56",
-   "voice": "极简一句话",
-   "period": "daily",
-   "when": [
-    [
-     "hours",
-     ">=",
-     1
-    ]
-   ],
-   "text": "今日实绩：{hours} 小时（≈ {workdays} 个工作日），做完 {done} 轮。"
-  },
-  {
-   "id": "s57",
-   "voice": "极简一句话",
-   "period": "daily",
-   "when": [
-    [
-     "night_hours",
-     ">=",
-     5
-    ]
-   ],
-   "text": "{date_short}：{hours} 小时，凌晨 0 到 7 点占 {night_hours} 小时，一次跑通率 {pass_rate}。"
-  },
-  {
-   "id": "s58",
-   "voice": "极简一句话",
-   "period": "daily",
-   "when": [
-    [
-     "autonomy",
-     ">=",
-     15
-    ]
-   ],
-   "text": "今天做完 {done} 轮，平均 {autonomy} 轮问 1 次，折合 {workdays} 个工作日。"
-  },
-  {
-   "id": "s59",
-   "voice": "极简一句话",
-   "period": "daily",
-   "when": [
-    [
-     "hours",
-     ">=",
-     0.1
-    ]
-   ],
-   "text": "今日份 Covey 日报：{hours} 小时，收工。"
-  },
-  {
-   "id": "s60",
-   "voice": "极简一句话",
-   "period": "7d",
-   "when": [
-    [
-     "hours",
-     ">=",
-     1
-    ]
-   ],
-   "text": "近 {days} 天周报：{hours} 小时，{workdays} 个工作日，连跑第 {streak} 天。"
-  },
-  {
-   "id": "s61",
-   "voice": "极简一句话",
-   "period": "7d",
-   "when": [
-    [
-     "hours",
-     ">=",
-     1
-    ]
-   ],
-   "text": "本周账单：{done} 轮、{hours} 小时，{best_day} 最猛（{best_hours} 小时）。"
-  },
-  {
-   "id": "s62",
-   "voice": "极简一句话",
-   "period": "7d",
-   "when": [
-    [
-     "night_hours",
-     ">=",
-     20
-    ]
-   ],
-   "text": "{days} 天 {hours} 小时，凌晨 0 到 7 点占 {night_hours} 小时，峰值 {peak} 路。"
-  },
-  {
-   "id": "s63",
-   "voice": "极简一句话",
-   "period": "7d",
-   "when": [
-    [
-     "hours",
-     ">=",
-     1
-    ]
-   ],
-   "text": "{range_short} 周报：{hours} 小时，一次跑通率 {pass_rate}。"
-  },
-  {
-   "id": "s64",
-   "voice": "极简一句话",
-   "period": "7d",
-   "when": [
-    [
-     "hours",
-     ">=",
-     0.1
-    ]
-   ],
-   "text": "近 {days} 天：{hours} 小时，晒张新抽的卡。"
-  }
- ],
- "assist_live_quip": {
-  "description": "按需调用 Covey 已有 app/assist.py 辅助模型，仅传入脱敏后的统计数字，现写 1 条当日鲜活发群短评并缓存。",
-  "trigger": "默认先 0ms 展示精写库文案；后台静默预热 1 条或用户点「换一句鲜活点评」时触发，按 (owner_seed, period, date_key) 缓存当日最多 3 条。",
-  "input_fields_only": [
-   "period",
-   "date_range",
-   "hours",
-   "workdays",
-   "done",
-   "pass_rate",
-   "peak",
-   "night_hours",
-   "autonomy",
-   "streak",
-   "best_day",
-   "best_hours",
-   "top_engine"
+  "version": 3,
+  "voices": [
+    "实话实说",
+    "顺手聊聊",
+    "省心节奏",
+    "夜班留痕",
+    "周期复盘",
+    "极简一句"
   ],
-  "privacy_guarantee": "绝不传入任何话题标题、聊天正文、仓库名、文件路径或用户真实账号。",
-  "system_prompt": "你在帮同事写一句发到飞书群的 Covey 个人战报配文。只给 1 句话，长度 14 到 32 个汉字，用同事日常闲聊的大白话，带一点克制的幽默或实绩反差。严格遵守：只用给你的真实数字，不编造、不拔高、不卖萌、不用感叹号、不用 emoji；严禁出现“赋能、闭环、满血、收官、暴涨、洪峰、钟上时长、分时负荷、并发脉冲、算力吞吐、颠覆、无缝”等黑话和营销词。中英文和数字之间留一个空格。",
-  "post_validation": {
-   "min_chars": 12,
-   "max_chars": 38,
-   "disallow_exclamation": true,
-   "disallow_emoji": true,
-   "banned_words": [
-    "钟上时长",
-    "墙钟",
-    "分时负荷",
-    "并发脉冲",
-    "算力吞吐",
-    "引擎与模型队列",
-    "运行台账",
-    "值班指挥单",
-    "并行倍率",
-    "缓存命中率",
-    "tok/s",
-    "满血",
-    "闭环",
-    "赋能",
-    "抓手",
-    "收官",
-    "暴涨",
-    "暴跌",
-    "飙升",
-    "洪峰",
-    "护航",
-    "打穿",
-    "排雷",
-    "颠覆",
-    "无缝",
-    "下一代",
-    "短事",
-    "直复",
-    "直引",
-    "双轨",
-    "槽位",
-    "底座",
-    "铁律",
-    "主阵地",
-    "零夜班",
-    "零注水",
-    "零阻塞",
-    "零断裂",
-    "!",
-    "！"
-   ],
-   "on_fail": "自动回退到精写大库（14 天防重队列），不向用户报错。"
+  "anti_repeat_window_days": 14,
+  "poster_templates": [
+    {
+      "id": "p01",
+      "period": "daily",
+      "family": "leverage",
+      "prints": ["leverage"],
+      "when": [["inputs", ">=", 3], ["minutes_per_input", ">=", 30]],
+      "title": "今天说了 {inputs} 句话",
+      "sub": "平均一句换来 {minutes_per_input} 分钟的活。"
+    },
+    {
+      "id": "p02",
+      "period": "daily",
+      "family": "leverage",
+      "prints": ["leverage", "pass"],
+      "when": [["inputs", ">=", 3], ["minutes_per_input", ">=", 10]],
+      "title": "亲口交代了 {inputs} 句",
+      "sub": "每句换来约 {minutes_per_input} 分钟，全天做完 {done} 轮。"
+    },
+    {
+      "id": "p03",
+      "period": "daily",
+      "story": "leverage",
+      "family": "leverage",
+      "prints": ["leverage"],
+      "when": [["inputs", ">=", 5], ["minutes_per_input", ">=", 20]],
+      "title": "话不多，压得住场",
+      "sub": "今天只说了 {inputs} 句，平均每句带动 {minutes_per_input} 分钟。"
+    },
+    {
+      "id": "p04",
+      "period": "daily",
+      "family": "night",
+      "prints": ["night"],
+      "when": [["sleep_ai_hours", ">=", 5]],
+      "title": "{sleep_from} 交完班，{sleep_to} 再回来",
+      "sub": "中间 {away_hours} 小时，AI 推进了 {sleep_ai_hours} 小时。"
+    },
+    {
+      "id": "p05",
+      "period": "daily",
+      "story": "sleep",
+      "family": "night",
+      "prints": ["night"],
+      "when": [["sleep_ai_hours", ">=", 1]],
+      "title": "两句话之间隔了 {away_hours} 小时",
+      "sub": "{sleep_from} 到 {sleep_to} 这段空档，AI 跑了 {sleep_ai_hours} 小时。"
+    },
+    {
+      "id": "p06",
+      "period": "daily",
+      "family": "night",
+      "prints": ["night"],
+      "when": [["night_hours", ">=", 10], ["night_cover", "==", 7]],
+      "title": "凌晨 7 个钟点每小时都有活",
+      "sub": "0 到 7 点累计跑了 {night_hours} 小时，夜班一直在线。"
+    },
+    {
+      "id": "p07",
+      "period": "daily",
+      "family": "night",
+      "prints": ["night", "pass"],
+      "when": [["night_hours", ">=", 3]],
+      "title": "凌晨 0 到 7 点跑了 {night_hours} 小时",
+      "sub": "夜里推完一大截，全天一共做完 {done} 轮。"
+    },
+    {
+      "id": "p08",
+      "period": "daily",
+      "story": "nonstop",
+      "family": "continuous",
+      "prints": ["continuous"],
+      "when": [["nonstop_hours", ">=", 6]],
+      "title": "从 {nonstop_from} 一直转，没停过",
+      "sub": "最长一段连着跑了 {nonstop} 小时，中场没断档。"
+    },
+    {
+      "id": "p09",
+      "period": "daily",
+      "family": "continuous",
+      "prints": ["continuous"],
+      "when": [["nonstop_hours", ">=", 6]],
+      "title": "一口气连转 {nonstop} 小时",
+      "sub": "从 {nonstop_from} 开跑，这一段中间没歇过。"
+    },
+    {
+      "id": "p10",
+      "period": "daily",
+      "family": "hands",
+      "prints": ["hands"],
+      "when": [["commands", ">=", 50]],
+      "title": "今天跑了 {commands} 条命令",
+      "sub": "按轮累计改了 {files} 个文件，都在实打实敲代码。"
+    },
+    {
+      "id": "p11",
+      "period": "daily",
+      "family": "hands",
+      "prints": ["hands"],
+      "when": [["commands", ">=", 200]],
+      "title": "{commands} 条命令落地收口",
+      "sub": "其中 {failed} 条中途报错，改过 {files} 个文件。"
+    },
+    {
+      "id": "p12",
+      "period": "daily",
+      "family": "parallel",
+      "prints": ["parallel"],
+      "when": [["peak", ">=", 4], ["parallel_avg", ">=", 2]],
+      "title": "{peak_at}，{peak} 个 AI 同时开工",
+      "sub": "有活的时候，平均同时开着 {parallel_avg} 路。"
+    },
+    {
+      "id": "p13",
+      "period": "daily",
+      "family": "parallel",
+      "prints": ["parallel", "pass"],
+      "when": [["peak", ">=", 3]],
+      "title": "最多 {peak} 条线并着推",
+      "sub": "高峰落在 {peak_at}，今天稳稳做完 {done} 轮。"
+    },
+    {
+      "id": "p14",
+      "period": "daily",
+      "family": "leverage",
+      "prints": ["leverage", "pass"],
+      "when": [["lead_share", ">=", 30]],
+      "title": "{lead_share} 的活是负责人派出去的",
+      "sub": "拆开交下去之后，今天一共收完 {done} 轮。"
+    },
+    {
+      "id": "p15",
+      "period": "daily",
+      "family": "pass",
+      "prints": ["pass"],
+      "when": [["pass_best", ">=", 20]],
+      "title": "连着 {pass_best} 轮一次跑通",
+      "sub": "顺手的时候，今天一共做完 {done} 轮。"
+    },
+    {
+      "id": "p16",
+      "period": "daily",
+      "family": "pass",
+      "prints": ["pass"],
+      "when": [["pass_num", ">=", 90], ["done", ">=", 10]],
+      "title": "做完 {done} 轮，一次跑通率 {pass_rate}",
+      "sub": "已结束的 {settled} 轮里，中途停住的很少。"
+    },
+    {
+      "id": "p17",
+      "period": "daily",
+      "family": "scale",
+      "prints": ["scale"],
+      "when": [["cache_ratio", ">=", 50]],
+      "title": "今天喂进去 {tokens} token",
+      "sub": "其中 {cache_ratio} 直接命中了缓存。"
+    },
+    {
+      "id": "p18",
+      "period": "daily",
+      "family": "ask",
+      "prints": ["ask", "pass"],
+      "when": [["questions", "==", 0], ["done", ">=", 5]],
+      "title": "今天全程没弹一次问题卡",
+      "sub": "交代下去的 {done} 轮活，自己安静收了尾。"
+    },
+    {
+      "id": "p19",
+      "period": "daily",
+      "family": "ask",
+      "prints": ["ask", "pass"],
+      "when": [["autonomy", ">=", 8]],
+      "title": "平均 {autonomy} 轮才问我一次",
+      "sub": "少打扰，今天照样跑完 {done} 轮。"
+    },
+    {
+      "id": "p20",
+      "period": "daily",
+      "family": "model",
+      "prints": ["model"],
+      "when": [["deep_share", ">=", 60]],
+      "title": "今天主力是 {top_model}",
+      "sub": "高思考档占了 {deep_share}，重活都交给它扛。"
+    },
+    {
+      "id": "p21",
+      "period": "daily",
+      "family": "model",
+      "prints": ["model", "pass"],
+      "when": [["done", ">=", 5]],
+      "title": "今天最顺手是 {top_engine}",
+      "sub": "一块跑完 {done} 轮，一次跑通率 {pass_rate}。"
+    },
+    {
+      "id": "p22",
+      "period": "daily",
+      "family": "field",
+      "prints": ["field"],
+      "when": [["field_share", ">=", 40]],
+      "title": "碰了 {field_count} 个地方，{field_share} 落在主线上",
+      "sub": "今天大部分精力都收在最忙那一块。"
+    },
+    {
+      "id": "p23",
+      "period": "daily",
+      "family": "continuous",
+      "prints": ["continuous", "scale"],
+      "when": [["streak", ">=", 7]],
+      "title": "连跑记录来到第 {streak} 天",
+      "sub": "今天新开 {created} 轮，最忙在 {hot_window}。"
+    },
+    {
+      "id": "p24",
+      "period": "daily",
+      "family": "record",
+      "prints": ["record", "scale"],
+      "when": [["record_count", ">=", 1]],
+      "title": "今天刷出了新的个人纪录",
+      "sub": "单日新开 {created} 轮，节奏明显提了一档。"
+    },
+    {
+      "id": "p25",
+      "period": "daily",
+      "family": "hours",
+      "prints": ["hours"],
+      "when": [["workdays", ">=", 2]],
+      "title": "今天折合 {workdays} 个工作日",
+      "sub": "AI 合计跑了 {hours} 小时，最忙落在 {hot_window}。"
+    },
+    {
+      "id": "p26",
+      "period": "daily",
+      "family": "hours",
+      "prints": ["hours"],
+      "when": [["hours", ">=", 0.1]],
+      "title": "{date_short} 协作小结",
+      "sub": "今天新开 {created} 轮，AI 累计运行 {hours} 小时。"
+    },
+
+    {
+      "id": "p27",
+      "period": "7d",
+      "family": "book",
+      "prints": ["book"],
+      "when": [["book_days", ">=", 3]],
+      "title": "一个话题追了 {book_days} 天",
+      "sub": "前前后后开了 {book_rounds} 轮，聊成了一本连载。"
+    },
+    {
+      "id": "p28",
+      "period": "7d",
+      "story": "book",
+      "family": "book",
+      "prints": ["book"],
+      "when": [["book_days", ">=", 2]],
+      "title": "一件事，追成了单行本",
+      "sub": "同一个话题跑了 {book_days} 天，一共攒下 {book_rounds} 轮。"
+    },
+    {
+      "id": "p29",
+      "period": "7d",
+      "family": "leverage",
+      "prints": ["leverage"],
+      "when": [["inputs", ">=", 5], ["minutes_per_input", ">=", 20]],
+      "title": "这 {days} 天说了 {inputs} 句话",
+      "sub": "平均一句换来 {minutes_per_input} 分钟的活。"
+    },
+    {
+      "id": "p30",
+      "period": "7d",
+      "family": "leverage",
+      "prints": ["leverage", "scale"],
+      "when": [["lead_share", ">=", 30]],
+      "title": "{lead_share} 的活是负责人派出去的",
+      "sub": "这 {days} 天一共新开 {created} 轮，自己少盯不少。"
+    },
+    {
+      "id": "p31",
+      "period": "7d",
+      "family": "night",
+      "prints": ["night"],
+      "when": [["sleep_ai_hours", ">=", 5]],
+      "title": "{sleep_from} 交完班，{sleep_to} 再开口",
+      "sub": "最忙那一晚隔了 {away_hours} 小时，AI 跑了 {sleep_ai_hours} 小时。"
+    },
+    {
+      "id": "p32",
+      "period": "7d",
+      "family": "night",
+      "prints": ["night", "pass"],
+      "when": [["night_days", ">=", 4], ["night_hours", ">=", 15]],
+      "title": "{night_days} 个凌晨都有活在跑",
+      "sub": "0 到 7 点累计 {night_hours} 小时，全期做完 {done} 轮。"
+    },
+    {
+      "id": "p33",
+      "period": "7d",
+      "story": "nonstop",
+      "family": "continuous",
+      "prints": ["continuous"],
+      "when": [["nonstop_hours", ">=", 12]],
+      "title": "最长一段连转 {nonstop} 小时，没停过",
+      "sub": "两轮之间空不到一分钟，整段一气呵成。"
+    },
+    {
+      "id": "p34",
+      "period": "7d",
+      "family": "continuous",
+      "prints": ["continuous"],
+      "when": [["nonstop_hours", ">=", 12]],
+      "title": "一口气连转了 {nonstop} 小时",
+      "sub": "这 {days} 天里最长一段中场没断档。"
+    },
+    {
+      "id": "p35",
+      "period": "7d",
+      "family": "hands",
+      "prints": ["hands"],
+      "when": [["commands", ">=", 100]],
+      "title": "这 {days} 天跑了 {commands} 条命令",
+      "sub": "按轮累计改了 {files} 个文件，实打实把活落了地。"
+    },
+    {
+      "id": "p36",
+      "period": "7d",
+      "family": "change",
+      "prints": ["change", "scale"],
+      "when": [["wow_hours", ">=", 10]],
+      "title": "比上一个 7 天多跑了 {wow_hours}",
+      "sub": "这周一共新开 {created} 轮，节奏明显往上抬。"
+    },
+    {
+      "id": "p37",
+      "period": "7d",
+      "family": "change",
+      "prints": ["change", "pass"],
+      "when": [["wow_hours", "<=", -10]],
+      "title": "比上一个 7 天少了 {wow_hours}",
+      "sub": "节奏松快了一点，照样做完 {done} 轮。"
+    },
+    {
+      "id": "p38",
+      "period": "7d",
+      "family": "pass",
+      "prints": ["pass"],
+      "when": [["pass_best", ">=", 30]],
+      "title": "连着 {pass_best} 轮一次跑通",
+      "sub": "历史最长纪录是 {pass_record} 轮，这周很稳。"
+    },
+    {
+      "id": "p39",
+      "period": "7d",
+      "family": "pass",
+      "prints": ["pass"],
+      "when": [["pass_num", ">=", 92], ["done", ">=", 30]],
+      "title": "近 {days} 天做完 {done} 轮",
+      "sub": "已结束轮次里，一次跑通率 {pass_rate}。"
+    },
+    {
+      "id": "p40",
+      "period": "7d",
+      "family": "scale",
+      "prints": ["scale"],
+      "when": [["cache_ratio", ">=", 50]],
+      "title": "这 {days} 天喂进去 {tokens} token",
+      "sub": "其中 {cache_ratio} 直接命中了缓存。"
+    },
+    {
+      "id": "p41",
+      "period": "7d",
+      "family": "parallel",
+      "prints": ["parallel"],
+      "when": [["peak", ">=", 5], ["parallel_avg", ">=", 2]],
+      "title": "最高 {peak} 个 AI 并肩干活",
+      "sub": "高峰在 {peak_at}，平均同时开着 {parallel_avg} 路。"
+    },
+    {
+      "id": "p42",
+      "period": "7d",
+      "family": "parallel",
+      "prints": ["parallel", "scale"],
+      "when": [["peak", ">=", 4]],
+      "title": "最多 {peak} 路同时推进",
+      "sub": "这 {days} 天新开 {created} 轮，把杂活拆开并行。"
+    },
+    {
+      "id": "p43",
+      "period": "7d",
+      "family": "ask",
+      "prints": ["ask", "pass"],
+      "when": [["autonomy", ">=", 10]],
+      "title": "平均 {autonomy} 轮才问我一次",
+      "sub": "不用一直守着，近 {days} 天收完 {done} 轮。"
+    },
+    {
+      "id": "p44",
+      "period": "7d",
+      "family": "ask",
+      "prints": ["ask", "pass"],
+      "when": [["questions", "==", 0], ["done", ">=", 10]],
+      "title": "这 {days} 天全程没弹问题卡",
+      "sub": "交代下去的 {done} 轮，自己安安静静收了口。"
+    },
+    {
+      "id": "p45",
+      "period": "7d",
+      "family": "model",
+      "prints": ["model"],
+      "when": [["deep_share", ">=", 60]],
+      "title": "这段时间主力是 {top_model}",
+      "sub": "最高几档思考占了 {deep_share}，啃硬骨头够稳。"
+    },
+    {
+      "id": "p46",
+      "period": "7d",
+      "family": "model",
+      "prints": ["model", "pass"],
+      "when": [["dual_engine", "==", 1]],
+      "title": "双引擎轮着上场",
+      "sub": "{engine_summary}，一起做完 {done} 轮。"
+    },
+    {
+      "id": "p47",
+      "period": "7d",
+      "family": "field",
+      "prints": ["field"],
+      "when": [["field_share", ">=", 40]],
+      "title": "碰了 {field_count} 个地方，{field_share} 在最忙那块",
+      "sub": "这一周的主线非常集中。"
+    },
+    {
+      "id": "p48",
+      "period": "7d",
+      "family": "continuous",
+      "prints": ["continuous", "scale"],
+      "when": [["active_days", "==", 7], ["days", "==", 7]],
+      "title": "7 天天天有活，连跑到第 {streak} 天",
+      "sub": "这一周累计新开 {created} 轮，节奏没断过。"
+    },
+    {
+      "id": "p49",
+      "period": "7d",
+      "family": "record",
+      "prints": ["record", "scale"],
+      "when": [["record_count", ">=", 1]],
+      "title": "这 7 天又刷出了新纪录",
+      "sub": "全周新开 {created} 轮，刷新了历史高点。"
+    },
+    {
+      "id": "p50",
+      "period": "7d",
+      "family": "hours",
+      "prints": ["hours"],
+      "when": [["best_hours", ">=", 20], ["days", "==", 7]],
+      "title": "最忙的那天是 {best_day}",
+      "sub": "单日跑出 {best_hours} 小时，近 7 天合计 {hours} 小时。"
+    },
+    {
+      "id": "p51",
+      "period": "7d",
+      "family": "hours",
+      "prints": ["hours"],
+      "when": [["hours", ">=", 0.1]],
+      "title": "近 {days} 天协作小结",
+      "sub": "{range_short} 合计运行 {hours} 小时，折合 {workdays} 个工作日。"
+    },
+
+    {
+      "id": "p52",
+      "period": "30d",
+      "family": "book",
+      "prints": ["book"],
+      "when": [["book_days", ">=", 3]],
+      "title": "一个话题追了 {book_days} 天",
+      "sub": "这 30 天里最长的一本连载，攒下 {book_rounds} 轮。"
+    },
+    {
+      "id": "p53",
+      "period": "30d",
+      "family": "scale",
+      "prints": ["scale"],
+      "when": [["cache_ratio", ">=", 50]],
+      "title": "这 {days} 天喂进去 {tokens} token",
+      "sub": "其中 {cache_ratio} 直接命中了缓存。"
+    },
+    {
+      "id": "p54",
+      "period": "30d",
+      "family": "pass",
+      "prints": ["pass"],
+      "when": [["pass_best", ">=", 30]],
+      "title": "连着 {pass_best} 轮一次跑通",
+      "sub": "这 {days} 天一共做完 {done} 轮，稳得住节奏。"
+    },
+    {
+      "id": "p55",
+      "period": "30d",
+      "family": "continuous",
+      "prints": ["continuous", "scale"],
+      "when": [["active_days", ">=", 25], ["days", ">=", 28]],
+      "title": "30 天里几乎天天在出活",
+      "sub": "连跑记录来到第 {streak} 天，累计新开 {created} 轮。"
+    },
+    {
+      "id": "p56",
+      "period": "30d",
+      "family": "continuous",
+      "prints": ["continuous", "pass"],
+      "when": [["streak", ">=", 7]],
+      "title": "连跑走到第 {streak} 天",
+      "sub": "近 {days} 天稳稳做完 {done} 轮，一次跑通率 {pass_rate}。"
+    },
+    {
+      "id": "p57",
+      "period": "30d",
+      "family": "leverage",
+      "prints": ["leverage"],
+      "when": [["inputs", ">=", 20], ["minutes_per_input", ">=", 15]],
+      "title": "亲口说了 {inputs} 句话",
+      "sub": "平均一句换来 {minutes_per_input} 分钟的活。"
+    },
+    {
+      "id": "p58",
+      "period": "30d",
+      "family": "leverage",
+      "prints": ["leverage", "scale"],
+      "when": [["lead_share", ">=", 30]],
+      "title": "{lead_share} 的工时来自负责人派活",
+      "sub": "这 {days} 天共新开 {created} 轮，大活拆得很顺。"
+    },
+    {
+      "id": "p59",
+      "period": "30d",
+      "family": "field",
+      "prints": ["field"],
+      "when": [["field_share", ">=", 35]],
+      "title": "碰了 {field_count} 个地方，{field_share} 在主线上",
+      "sub": "一个月看下来，重心很清楚。"
+    },
+    {
+      "id": "p60",
+      "period": "30d",
+      "family": "model",
+      "prints": ["model"],
+      "when": [["deep_share", ">=", 60]],
+      "title": "这一个月主力是 {top_model}",
+      "sub": "高思考档占了 {deep_share}，复杂任务一直没降档。"
+    },
+    {
+      "id": "p61",
+      "period": "30d",
+      "family": "model",
+      "prints": ["model", "pass"],
+      "when": [["done", ">=", 20]],
+      "title": "用得最多是 {top_engine}",
+      "sub": "近 {days} 天合力做完 {done} 轮，一次跑通 {pass_rate}。"
+    },
+    {
+      "id": "p62",
+      "period": "30d",
+      "story": "nonstop",
+      "family": "continuous",
+      "prints": ["continuous"],
+      "when": [["nonstop_hours", ">=", 20]],
+      "title": "最长一口气连转 {nonstop} 小时，没停过",
+      "sub": "这 {days} 天里最久的一段不停机记录。"
+    },
+    {
+      "id": "p63",
+      "period": "30d",
+      "family": "hands",
+      "prints": ["hands"],
+      "when": [["commands", ">=", 200]],
+      "title": "这 {days} 天跑了 {commands} 条命令",
+      "sub": "按轮累计改过 {files} 个文件。"
+    },
+    {
+      "id": "p64",
+      "period": "30d",
+      "family": "parallel",
+      "prints": ["parallel"],
+      "when": [["peak", ">=", 5]],
+      "title": "最高同时开动 {peak} 个 AI",
+      "sub": "这 {days} 天高峰落在 {peak_at}。"
+    },
+    {
+      "id": "p65",
+      "period": "30d",
+      "family": "ask",
+      "prints": ["ask", "pass"],
+      "when": [["autonomy", ">=", 10]],
+      "title": "平均 {autonomy} 轮才问一次",
+      "sub": "这 {days} 天一共做完 {done} 轮，少打扰也稳当。"
+    },
+    {
+      "id": "p66",
+      "period": "30d",
+      "family": "scale",
+      "prints": ["scale", "pass"],
+      "when": [["created", ">=", 50]],
+      "title": "近 {days} 天新开 {created} 轮",
+      "sub": "其中 {done} 轮顺利收尾，一次跑通率 {pass_rate}。"
+    },
+    {
+      "id": "p67",
+      "period": "30d",
+      "family": "hours",
+      "prints": ["hours"],
+      "when": [["best_hours", ">=", 15]],
+      "title": "{best_day} 画上了最重的红圈",
+      "sub": "单日跑出 {best_hours} 小时，近 {days} 天合计 {hours} 小时。"
+    },
+    {
+      "id": "p68",
+      "period": "30d",
+      "family": "hours",
+      "prints": ["hours"],
+      "when": [["hours", ">=", 0.1]],
+      "title": "近 {days} 天协作记录",
+      "sub": "{range_short} 合计运行 {hours} 小时，折合 {workdays} 个工作日。"
+    },
+
+    {
+      "id": "p69",
+      "period": "90d",
+      "family": "book",
+      "prints": ["book"],
+      "when": [["book_days", ">=", 3]],
+      "title": "一个话题追了 {book_days} 天",
+      "sub": "前后开了 {book_rounds} 轮，这一季最厚的一本单行本。"
+    },
+    {
+      "id": "p70",
+      "period": "90d",
+      "family": "scale",
+      "prints": ["scale"],
+      "when": [["cache_ratio", ">=", 50]],
+      "title": "有记录的 {days} 天喂进去 {tokens} token",
+      "sub": "其中 {cache_ratio} 直接命中了缓存。"
+    },
+    {
+      "id": "p71",
+      "period": "90d",
+      "family": "continuous",
+      "prints": ["continuous", "scale"],
+      "when": [["streak", ">=", 14]],
+      "title": "连着 {streak} 天，每天都有进展",
+      "sub": "这 {days} 天累计新开 {created} 轮，稳比猛更难得。"
+    },
+    {
+      "id": "p72",
+      "period": "90d",
+      "family": "pass",
+      "prints": ["pass"],
+      "when": [["pass_best", ">=", 30]],
+      "title": "最长连着 {pass_best} 轮一次跑通",
+      "sub": "这 {days} 天累计做完 {done} 轮。"
+    },
+    {
+      "id": "p73",
+      "period": "90d",
+      "family": "model",
+      "prints": ["model"],
+      "when": [["deep_share", ">=", 60]],
+      "title": "这一段主力交给 {top_model}",
+      "sub": "高思考档占了 {deep_share}，长线任务没偷过懒。"
+    },
+    {
+      "id": "p74",
+      "period": "90d",
+      "family": "model",
+      "prints": ["model", "scale"],
+      "when": [["created", ">=", 50]],
+      "title": "最常搭档的是 {top_engine}",
+      "sub": "有记录的 {days} 天里一块开了 {created} 轮。"
+    },
+    {
+      "id": "p75",
+      "period": "90d",
+      "family": "field",
+      "prints": ["field"],
+      "when": [["field_share", ">=", 35]],
+      "title": "碰了 {field_count} 个地方，{field_share} 落在主线上",
+      "sub": "拉长到一季看，精力还是往最核心那块聚。"
+    },
+    {
+      "id": "p76",
+      "period": "90d",
+      "family": "leverage",
+      "prints": ["leverage"],
+      "when": [["inputs", ">=", 20], ["minutes_per_input", ">=", 15]],
+      "title": "说了 {inputs} 句话，撬开一季长活",
+      "sub": "平均一句换来 {minutes_per_input} 分钟的推进。"
+    },
+    {
+      "id": "p77",
+      "period": "90d",
+      "family": "leverage",
+      "prints": ["leverage", "pass"],
+      "when": [["lead_share", ">=", 30]],
+      "title": "{lead_share} 的活由负责人派发",
+      "sub": "这 {days} 天一共收完 {done} 轮。"
+    },
+    {
+      "id": "p78",
+      "period": "90d",
+      "story": "nonstop",
+      "family": "continuous",
+      "prints": ["continuous"],
+      "when": [["nonstop_hours", ">=", 20]],
+      "title": "最长连转 {nonstop} 小时，没停过",
+      "sub": "这一季最耐力的一次连续运转。"
+    },
+    {
+      "id": "p79",
+      "period": "90d",
+      "family": "parallel",
+      "prints": ["parallel"],
+      "when": [["peak", ">=", 5]],
+      "title": "这一季最高 {peak} 个 AI 同时在跑",
+      "sub": "高峰出现在 {peak_at}，平均开着 {parallel_avg} 路。"
+    },
+    {
+      "id": "p80",
+      "period": "90d",
+      "family": "ask",
+      "prints": ["ask", "pass"],
+      "when": [["autonomy", ">=", 10]],
+      "title": "平均 {autonomy} 轮才弹一次问题卡",
+      "sub": "这 {days} 天稳稳做完 {done} 轮。"
+    },
+    {
+      "id": "p81",
+      "period": "90d",
+      "family": "scale",
+      "prints": ["scale", "pass"],
+      "when": [["created", ">=", 30]],
+      "title": "有记录的 {days} 天，开了 {created} 轮",
+      "sub": "顺利做完 {done} 轮，一次跑通率 {pass_rate}。"
+    },
+    {
+      "id": "p82",
+      "period": "90d",
+      "family": "hours",
+      "prints": ["hours"],
+      "when": [["best_hours", ">=", 15]],
+      "title": "最忙的一天是 {best_day}",
+      "sub": "单日跑了 {best_hours} 小时，有记录的 {days} 天合计 {hours} 小时。"
+    },
+    {
+      "id": "p83",
+      "period": "90d",
+      "family": "hours",
+      "prints": ["hours"],
+      "when": [["hours", ">=", 0.1]],
+      "title": "近 90 天里的 {days} 天记录",
+      "sub": "{range_short} 合计运行 {hours} 小时，折合 {workdays} 个工作日。"
+    },
+
+    {
+      "id": "p84",
+      "period": "all",
+      "family": "career",
+      "prints": ["career", "scale"],
+      "when": [["created", ">=", 100]],
+      "title": "第 {days} 天，一共开了 {created} 轮",
+      "sub": "从第一条记录走到现在，做完 {done} 轮。"
+    },
+    {
+      "id": "p85",
+      "period": "all",
+      "family": "book",
+      "prints": ["book"],
+      "when": [["book_days", ">=", 3]],
+      "title": "最长一本单行本追了 {book_days} 天",
+      "sub": "同一个话题来来回回开了 {book_rounds} 轮。"
+    },
+    {
+      "id": "p86",
+      "period": "all",
+      "family": "pass",
+      "prints": ["pass"],
+      "when": [["pass_best", ">=", 30]],
+      "title": "历史最长连着 {pass_record} 轮一次跑通",
+      "sub": "迄今一共做完 {done} 轮，一次跑通率 {pass_rate}。"
+    },
+    {
+      "id": "p87",
+      "period": "all",
+      "family": "continuous",
+      "prints": ["continuous", "scale"],
+      "when": [["streak", ">=", 14]],
+      "title": "连着 {streak} 天没断过档",
+      "sub": "全部 {days} 天里累计新开 {created} 轮。"
+    },
+    {
+      "id": "p88",
+      "period": "all",
+      "story": "nonstop",
+      "family": "continuous",
+      "prints": ["continuous"],
+      "when": [["nonstop_hours", ">=", 20]],
+      "title": "最长一次连转 {nonstop} 小时，没停过",
+      "sub": "到今天为止最久的一段连续运转。"
+    },
+    {
+      "id": "p89",
+      "period": "all",
+      "family": "scale",
+      "prints": ["scale"],
+      "when": [["cache_ratio", ">=", 50]],
+      "title": "累计喂进去 {tokens} token",
+      "sub": "其中 {cache_ratio} 直接从缓存里拿了出来。"
+    },
+    {
+      "id": "p90",
+      "period": "all",
+      "family": "model",
+      "prints": ["model"],
+      "when": [["deep_share", ">=", 60]],
+      "title": "一路用得最多的是 {top_model}",
+      "sub": "高思考档占了 {deep_share}，重活一直交得放心。"
+    },
+    {
+      "id": "p91",
+      "period": "all",
+      "family": "model",
+      "prints": ["model", "pass"],
+      "when": [["done", ">=", 20]],
+      "title": "主力搭档是 {top_engine}",
+      "sub": "全部 {days} 天里一共做完 {done} 轮。"
+    },
+    {
+      "id": "p92",
+      "period": "all",
+      "family": "field",
+      "prints": ["field"],
+      "when": [["field_share", ">=", 35]],
+      "title": "走过 {field_count} 个地方，{field_share} 留在主线上",
+      "sub": "从头翻账本，最常扎根的还是那一块。"
+    },
+    {
+      "id": "p93",
+      "period": "all",
+      "family": "parallel",
+      "prints": ["parallel"],
+      "when": [["peak", ">=", 5]],
+      "title": "最高一次 {peak} 个 AI 同屏干活",
+      "sub": "历史峰值出现在 {peak_at}。"
+    },
+    {
+      "id": "p94",
+      "period": "all",
+      "family": "ask",
+      "prints": ["ask", "pass"],
+      "when": [["autonomy", ">=", 10]],
+      "title": "平均 {autonomy} 轮才问一次",
+      "sub": "全部 {days} 天里已经稳稳收完 {done} 轮。"
+    },
+    {
+      "id": "p95",
+      "period": "all",
+      "family": "hours",
+      "prints": ["hours"],
+      "when": [["best_hours", ">=", 15]],
+      "title": "最猛的一天是 {best_day}",
+      "sub": "单日跑出 {best_hours} 小时，全部 {days} 天累计 {hours} 小时。"
+    },
+    {
+      "id": "p96",
+      "period": "all",
+      "family": "hours",
+      "prints": ["hours"],
+      "when": [["hours", ">=", 0.1]],
+      "title": "全部 {days} 天协作合集",
+      "sub": "{range_short} 合计运行 {hours} 小时，折合 {workdays} 个工作日。"
+    }
+  ],
+  "share_captions": [
+    {
+      "id": "s01",
+      "voice": "实话实说",
+      "period": "daily",
+      "family": "leverage",
+      "when": [["inputs", ">=", 3], ["minutes_per_input", ">=", 15]],
+      "text": "今天亲口说了 {inputs} 句话，平均每句换来 {minutes_per_input} 分钟的活，收完 {done} 轮。"
+    },
+    {
+      "id": "s02",
+      "voice": "实话实说",
+      "period": "daily",
+      "family": "hands",
+      "when": [["commands", ">=", 50]],
+      "text": "今天让 AI 跑了 {commands} 条命令，按轮累计改了 {files} 个文件。"
+    },
+    {
+      "id": "s03",
+      "voice": "实话实说",
+      "period": "daily",
+      "family": "pass",
+      "when": [["done", ">=", 10], ["pass_num", ">=", 85]],
+      "text": "今天做完 {done} 轮，一次跑通率 {pass_rate}，主力搭档是 {top_engine}。"
+    },
+    {
+      "id": "s04",
+      "voice": "顺手聊聊",
+      "period": "daily",
+      "family": "parallel",
+      "when": [["peak", ">=", 4]],
+      "text": "{peak_at} 最多 {peak} 个 AI 同时在跑，杂活拆开推进确实省心。"
+    },
+    {
+      "id": "s05",
+      "voice": "顺手聊聊",
+      "period": "daily",
+      "family": "leverage",
+      "when": [["lead_share", ">=", 30]],
+      "text": "今天 {lead_share} 的活是负责人派出去的，自己只盯关键卡点。"
+    },
+    {
+      "id": "s06",
+      "voice": "顺手聊聊",
+      "period": "daily",
+      "family": "scale",
+      "when": [["cache_ratio", ">=", 50]],
+      "text": "今天喂进去 {tokens} token，其中 {cache_ratio} 直接命中了缓存。"
+    },
+    {
+      "id": "s07",
+      "voice": "省心节奏",
+      "period": "daily",
+      "family": "ask",
+      "when": [["questions", "==", 0], ["done", ">=", 5]],
+      "text": "今天一张问题卡都没弹，交代下去的 {done} 轮自己安安静静收了尾。"
+    },
+    {
+      "id": "s08",
+      "voice": "省心节奏",
+      "period": "daily",
+      "family": "ask",
+      "when": [["autonomy", ">=", 8]],
+      "text": "平均 {autonomy} 轮才问我一次，今天稳稳跑完 {done} 轮。"
+    },
+    {
+      "id": "s09",
+      "voice": "省心节奏",
+      "period": "daily",
+      "family": "pass",
+      "when": [["pass_best", ">=", 20]],
+      "text": "今天连着 {pass_best} 轮一次跑通，几乎没中途救火。"
+    },
+    {
+      "id": "s10",
+      "voice": "夜班留痕",
+      "period": "daily",
+      "family": "night",
+      "when": [["sleep_ai_hours", ">=", 2]],
+      "text": "{sleep_from} 说完最后一句，{sleep_to} 再开口，中间 {away_hours} 小时 AI 推进了 {sleep_ai_hours} 小时。"
+    },
+    {
+      "id": "s11",
+      "voice": "夜班留痕",
+      "period": "daily",
+      "family": "night",
+      "when": [["night_hours", ">=", 3]],
+      "text": "凌晨 0 到 7 点跑了 {night_hours} 小时，白天接手时进度已经推了一大截。"
+    },
+    {
+      "id": "s12",
+      "voice": "夜班留痕",
+      "period": "daily",
+      "story": "nonstop",
+      "family": "continuous",
+      "when": [["nonstop_hours", ">=", 6]],
+      "text": "从 {nonstop_from} 开始连转 {nonstop} 小时没停过，今天节奏咬得很紧。"
+    },
+    {
+      "id": "s13",
+      "voice": "周期复盘",
+      "period": "daily",
+      "family": "model",
+      "when": [["deep_share", ">=", 60]],
+      "text": "{date_short} 主力交给 {top_model}，高思考档占 {deep_share}，做完 {done} 轮。"
+    },
+    {
+      "id": "s14",
+      "voice": "周期复盘",
+      "period": "daily",
+      "family": "continuous",
+      "when": [["streak", ">=", 7]],
+      "text": "连跑来到第 {streak} 天，今天新开 {created} 轮，最忙在 {hot_window}。"
+    },
+    {
+      "id": "s15",
+      "voice": "极简一句",
+      "period": "daily",
+      "family": "hours",
+      "when": [["workdays", ">=", 1]],
+      "text": "{date_short} 日报：{hours} 小时，折合 {workdays} 个工作日，做完 {done} 轮。"
+    },
+    {
+      "id": "s16",
+      "voice": "极简一句",
+      "period": "daily",
+      "family": "hours",
+      "when": [["hours", ">=", 0.1]],
+      "text": "{date_short} 小结：AI 运行 {hours} 小时，新开 {created} 轮。"
+    },
+
+    {
+      "id": "s17",
+      "voice": "实话实说",
+      "period": "7d",
+      "family": "book",
+      "when": [["book_days", ">=", 3]],
+      "text": "这 {days} 天最长一个话题追了 {book_days} 天、开了 {book_rounds} 轮，翻成了一本连载。"
+    },
+    {
+      "id": "s18",
+      "voice": "实话实说",
+      "period": "7d",
+      "family": "leverage",
+      "when": [["inputs", ">=", 5], ["minutes_per_input", ">=", 15]],
+      "text": "近 {days} 天亲口说了 {inputs} 句话，平均每句换来 {minutes_per_input} 分钟的活。"
+    },
+    {
+      "id": "s19",
+      "voice": "实话实说",
+      "period": "7d",
+      "family": "hands",
+      "when": [["commands", ">=", 100]],
+      "text": "近 {days} 天一共跑了 {commands} 条命令，按轮累计改过 {files} 个文件。"
+    },
+    {
+      "id": "s20",
+      "voice": "顺手聊聊",
+      "period": "7d",
+      "family": "change",
+      "when": [["wow_hours", ">=", 10]],
+      "text": "这 7 天比上一周多跑了 {wow_hours}，一共新开 {created} 轮。"
+    },
+    {
+      "id": "s21",
+      "voice": "顺手聊聊",
+      "period": "7d",
+      "family": "leverage",
+      "when": [["lead_share", ">=", 30]],
+      "text": "这一周 {lead_share} 的活都是负责人派出去的，拆开推省心不少。"
+    },
+    {
+      "id": "s22",
+      "voice": "顺手聊聊",
+      "period": "7d",
+      "family": "scale",
+      "when": [["cache_ratio", ">=", 50]],
+      "text": "近 {days} 天喂进去 {tokens} token，{cache_ratio} 直接走缓存。"
+    },
+    {
+      "id": "s23",
+      "voice": "省心节奏",
+      "period": "7d",
+      "family": "pass",
+      "when": [["pass_best", ">=", 30]],
+      "text": "这 {days} 天连着 {pass_best} 轮一次跑通，全期一次跑通率 {pass_rate}。"
+    },
+    {
+      "id": "s24",
+      "voice": "省心节奏",
+      "period": "7d",
+      "family": "ask",
+      "when": [["autonomy", ">=", 10]],
+      "text": "近 {days} 天平均 {autonomy} 轮才弹一次问题卡，一共收完 {done} 轮。"
+    },
+    {
+      "id": "s25",
+      "voice": "夜班留痕",
+      "period": "7d",
+      "family": "night",
+      "when": [["sleep_ai_hours", ">=", 5]],
+      "text": "这周最忙一晚 {sleep_from} 交班、{sleep_to} 接班，中间 AI 推进了 {sleep_ai_hours} 小时。"
+    },
+    {
+      "id": "s26",
+      "voice": "夜班留痕",
+      "period": "7d",
+      "family": "night",
+      "when": [["night_days", ">=", 4], ["night_hours", ">=", 15]],
+      "text": "这周 {night_days} 个凌晨 0 到 7 点都在跑，夜班累计 {night_hours} 小时。"
+    },
+    {
+      "id": "s27",
+      "voice": "夜班留痕",
+      "period": "7d",
+      "story": "nonstop",
+      "family": "continuous",
+      "when": [["nonstop_hours", ">=", 12]],
+      "text": "这一周最长一段连转 {nonstop} 小时没停过，一气呵成。"
+    },
+    {
+      "id": "s28",
+      "voice": "周期复盘",
+      "period": "7d",
+      "family": "field",
+      "when": [["field_share", ">=", 40]],
+      "text": "{range_short} 碰了 {field_count} 个地方，{field_share} 的工时集中在主线上。"
+    },
+    {
+      "id": "s29",
+      "voice": "周期复盘",
+      "period": "7d",
+      "family": "model",
+      "when": [["deep_share", ">=", 60]],
+      "text": "{range_short} 主力是 {top_model}，高思考档占 {deep_share}，做完 {done} 轮。"
+    },
+    {
+      "id": "s30",
+      "voice": "周期复盘",
+      "period": "7d",
+      "family": "continuous",
+      "when": [["active_days", "==", 7], ["days", "==", 7]],
+      "text": "这 7 天每天都在往前拱，连跑走到第 {streak} 天，共新开 {created} 轮。"
+    },
+    {
+      "id": "s31",
+      "voice": "极简一句",
+      "period": "7d",
+      "family": "hours",
+      "when": [["best_hours", ">=", 10]],
+      "text": "{range_short} 周报：{hours} 小时，{best_day} 最忙（{best_hours} 小时）。"
+    },
+    {
+      "id": "s32",
+      "voice": "极简一句",
+      "period": "7d",
+      "family": "hours",
+      "when": [["hours", ">=", 0.1]],
+      "text": "近 {days} 天小结：{hours} 小时，折合 {workdays} 个工作日。"
+    },
+
+    {
+      "id": "s33",
+      "voice": "实话实说",
+      "period": "30d",
+      "family": "book",
+      "when": [["book_days", ">=", 3]],
+      "text": "近 {days} 天最厚一本话题单行本追了 {book_days} 天，前后开了 {book_rounds} 轮。"
+    },
+    {
+      "id": "s34",
+      "voice": "实话实说",
+      "period": "30d",
+      "family": "scale",
+      "when": [["cache_ratio", ">=", 50]],
+      "text": "这 {days} 天喂进去 {tokens} token，其中 {cache_ratio} 直接命中了缓存。"
+    },
+    {
+      "id": "s35",
+      "voice": "顺手聊聊",
+      "period": "30d",
+      "family": "leverage",
+      "when": [["inputs", ">=", 20], ["minutes_per_input", ">=", 15]],
+      "text": "近 {days} 天亲口说了 {inputs} 句话，平均每句带动 {minutes_per_input} 分钟。"
+    },
+    {
+      "id": "s36",
+      "voice": "省心节奏",
+      "period": "30d",
+      "family": "pass",
+      "when": [["pass_best", ">=", 30]],
+      "text": "近 {days} 天最长连着 {pass_best} 轮一次跑通，累计做完 {done} 轮。"
+    },
+    {
+      "id": "s37",
+      "voice": "省心节奏",
+      "period": "30d",
+      "family": "ask",
+      "when": [["autonomy", ">=", 10]],
+      "text": "这一个月平均 {autonomy} 轮才问我一次，一共收完 {done} 轮。"
+    },
+    {
+      "id": "s38",
+      "voice": "夜班留痕",
+      "period": "30d",
+      "story": "nonstop",
+      "family": "continuous",
+      "when": [["nonstop_hours", ">=", 20]],
+      "text": "近 {days} 天最长一口气连转 {nonstop} 小时没停过。"
+    },
+    {
+      "id": "s39",
+      "voice": "周期复盘",
+      "period": "30d",
+      "family": "model",
+      "when": [["deep_share", ">=", 60]],
+      "text": "{range_short} 主力是 {top_model}，高思考档占 {deep_share}，共新开 {created} 轮。"
+    },
+    {
+      "id": "s40",
+      "voice": "周期复盘",
+      "period": "30d",
+      "family": "field",
+      "when": [["field_share", ">=", 35]],
+      "text": "这 {days} 天碰了 {field_count} 个地方，{field_share} 的精力留在主线上。"
+    },
+    {
+      "id": "s41",
+      "voice": "极简一句",
+      "period": "30d",
+      "family": "hours",
+      "when": [["best_hours", ">=", 15]],
+      "text": "近 {days} 天：{hours} 小时，最忙落在 {best_day}（{best_hours} 小时）。"
+    },
+    {
+      "id": "s42",
+      "voice": "极简一句",
+      "period": "30d",
+      "family": "hours",
+      "when": [["hours", ">=", 0.1]],
+      "text": "近 {days} 天小结：{hours} 小时，新开 {created} 轮。"
+    },
+
+    {
+      "id": "s43",
+      "voice": "实话实说",
+      "period": "90d",
+      "family": "book",
+      "when": [["book_days", ">=", 3]],
+      "text": "近 90 天有记录的 {days} 天里，最久一个话题追了 {book_days} 天、{book_rounds} 轮。"
+    },
+    {
+      "id": "s44",
+      "voice": "实话实说",
+      "period": "90d",
+      "family": "scale",
+      "when": [["cache_ratio", ">=", 50]],
+      "text": "这 {days} 天喂进去 {tokens} token，其中 {cache_ratio} 直接命中缓存。"
+    },
+    {
+      "id": "s45",
+      "voice": "顺手聊聊",
+      "period": "90d",
+      "family": "continuous",
+      "when": [["streak", ">=", 14]],
+      "text": "连跑已经走到第 {streak} 天，有记录的 {days} 天里开了 {created} 轮。"
+    },
+    {
+      "id": "s46",
+      "voice": "省心节奏",
+      "period": "90d",
+      "family": "pass",
+      "when": [["pass_best", ">=", 30]],
+      "text": "这 {days} 天最长连着 {pass_best} 轮一次跑通，累计收完 {done} 轮。"
+    },
+    {
+      "id": "s47",
+      "voice": "周期复盘",
+      "period": "90d",
+      "family": "model",
+      "when": [["deep_share", ">=", 60]],
+      "text": "一季复盘：主力交给 {top_model}，高思考档占 {deep_share}。"
+    },
+    {
+      "id": "s48",
+      "voice": "周期复盘",
+      "period": "90d",
+      "family": "field",
+      "when": [["field_share", ">=", 35]],
+      "text": "有记录的 {days} 天碰了 {field_count} 个地方，{field_share} 收在主线上。"
+    },
+    {
+      "id": "s49",
+      "voice": "夜班留痕",
+      "period": "90d",
+      "story": "nonstop",
+      "family": "continuous",
+      "when": [["nonstop_hours", ">=", 20]],
+      "text": "这一季最长一次连转 {nonstop} 小时没停过。"
+    },
+    {
+      "id": "s50",
+      "voice": "极简一句",
+      "period": "90d",
+      "family": "hours",
+      "when": [["best_hours", ">=", 15]],
+      "text": "有记录的 {days} 天：{hours} 小时，最忙是 {best_day}（{best_hours} 小时）。"
+    },
+    {
+      "id": "s51",
+      "voice": "极简一句",
+      "period": "90d",
+      "family": "hours",
+      "when": [["hours", ">=", 0.1]],
+      "text": "近 90 天里有记录的 {days} 天：累计 {hours} 小时，共开 {created} 轮。"
+    },
+
+    {
+      "id": "s52",
+      "voice": "实话实说",
+      "period": "all",
+      "family": "career",
+      "when": [["created", ">=", 50]],
+      "text": "全部 {days} 天一共开了 {created} 轮，做完 {done} 轮，一次跑通率 {pass_rate}。"
+    },
+    {
+      "id": "s53",
+      "voice": "实话实说",
+      "period": "all",
+      "family": "book",
+      "when": [["book_days", ">=", 3]],
+      "text": "从头翻账本，最厚一本单行本追了 {book_days} 天，一共 {book_rounds} 轮。"
+    },
+    {
+      "id": "s54",
+      "voice": "顺手聊聊",
+      "period": "all",
+      "family": "scale",
+      "when": [["cache_ratio", ">=", 50]],
+      "text": "迄今一共喂进去 {tokens} token，其中 {cache_ratio} 直接命中了缓存。"
+    },
+    {
+      "id": "s55",
+      "voice": "省心节奏",
+      "period": "all",
+      "family": "pass",
+      "when": [["pass_best", ">=", 30]],
+      "text": "历史最长连着 {pass_record} 轮一次跑通，全部 {days} 天一共收完 {done} 轮。"
+    },
+    {
+      "id": "s56",
+      "voice": "夜班留痕",
+      "period": "all",
+      "story": "nonstop",
+      "family": "continuous",
+      "when": [["nonstop_hours", ">=", 20]],
+      "text": "全部记录里，最长一次连转 {nonstop} 小时没停过。"
+    },
+    {
+      "id": "s57",
+      "voice": "周期复盘",
+      "period": "all",
+      "family": "model",
+      "when": [["deep_share", ">=", 60]],
+      "text": "全部 {days} 天主力是 {top_model}，高思考档占比 {deep_share}。"
+    },
+    {
+      "id": "s58",
+      "voice": "周期复盘",
+      "period": "all",
+      "family": "field",
+      "when": [["field_share", ">=", 35]],
+      "text": "全部 {days} 天走过 {field_count} 个地方，{field_share} 集中在最核心那块。"
+    },
+    {
+      "id": "s59",
+      "voice": "极简一句",
+      "period": "all",
+      "family": "hours",
+      "when": [["best_hours", ">=", 15]],
+      "text": "全部 {days} 天：{hours} 小时，最忙一天是 {best_day}（{best_hours} 小时）。"
+    },
+    {
+      "id": "s60",
+      "voice": "极简一句",
+      "period": "all",
+      "family": "hours",
+      "when": [["hours", ">=", 0.1]],
+      "text": "全部 {days} 天合集：{hours} 小时，折合 {workdays} 个工作日。"
+    }
+  ],
+  "assist_live_quip": {
+    "description": "按需调用 Covey 已有 app/assist.py 辅助模型，仅传入脱敏后的统计数字，现写 1 条当日鲜活短评并缓存。",
+    "trigger": "默认先 0ms 展示精写库文案；后台静默预热 1 条，按 (owner_seed, period, date_key) 缓存当日最多 3 条。",
+    "input_fields_only": [
+      "period",
+      "date_range",
+      "hours",
+      "workdays",
+      "created",
+      "done",
+      "pass_rate",
+      "peak",
+      "night_hours",
+      "autonomy",
+      "streak",
+      "best_day",
+      "best_hours",
+      "top_engine",
+      "inputs",
+      "minutes_per_input",
+      "nonstop",
+      "commands",
+      "files",
+      "tokens",
+      "cache_ratio",
+      "pass_best",
+      "lead_share",
+      "book_days",
+      "book_rounds",
+      "top_model"
+    ],
+    "privacy_guarantee": "绝不传入任何话题标题、聊天正文、仓库名、文件路径或用户真实账号。",
+    "system_prompt": "你在帮同事写一句 Covey 个人战报短句。只给 1 句话，长度 14 到 32 个汉字，用同事日常闲聊的大白话，平实克制。严格遵守：只用给你的真实数字，不编造、不拔高、不卖萌、不用“你”、不用感叹号、不用 emoji；严禁出现“之王、封神、稀有度、百分位、赋能、闭环、满血、拉满、狂飙、收官、暴涨、洪峰、钟上时长、分时负荷、并发脉冲、算力吞吐、颠覆、无缝”等黑话和营销词。中英文和数字之间留一个空格。",
+    "post_validation": {
+      "min_chars": 12,
+      "max_chars": 38,
+      "disallow_exclamation": true,
+      "disallow_emoji": true,
+      "banned_words": [
+        "钟上时长",
+        "墙钟",
+        "分时负荷",
+        "并发脉冲",
+        "算力吞吐",
+        "引擎与模型队列",
+        "运行台账",
+        "值班指挥单",
+        "并行倍率",
+        "缓存命中率",
+        "tok/s",
+        "满血",
+        "闭环",
+        "赋能",
+        "抓手",
+        "收官",
+        "暴涨",
+        "暴跌",
+        "飙升",
+        "洪峰",
+        "护航",
+        "打穿",
+        "排雷",
+        "颠覆",
+        "无缝",
+        "下一代",
+        "短事",
+        "直复",
+        "直引",
+        "双轨",
+        "槽位",
+        "底座",
+        "铁律",
+        "主阵地",
+        "零夜班",
+        "零注水",
+        "零阻塞",
+        "零断裂",
+        "!",
+        "！"
+      ],
+      "on_fail": "自动回退到精写大库（14 天防重队列），不向用户报错。"
+    }
   }
- }
 }

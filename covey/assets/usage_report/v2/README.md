@@ -4,10 +4,10 @@
 
 | 文件 | 内容 |
 | --- | --- |
-| `motifs.json` | 32 套视觉母题的元数据：4 个系列各 8 套，每套的中文名、一句话说明、日报和周报的抽签权重、配色变体数 |
-| `copy_bank.json` | 128 条精写文案（64 条图上短句、64 条发群配文）、14 天不重复、辅助模型短评的提示词和检查规则 |
-| `registry.js` | 模板注册表 `CoveyReport` 和模板共用的小工具 `kit` |
-| `motifs/mNN.js` | 每套母题一个文件，32 套母题（`m01.js`–`m32.js`）全部落地；若遇到未注册母题 id 仍按 `m01` 代画 |
+| `motifs.json` | 36 套视觉母题的元数据：4 个系列各 9 套（含首批 4 款新图 `m33`–`m36`），每套含 5 周期分化权重、必需指标门控（`requires`）、看点映射（`stories`）与主体家族（`hero_families`） |
+| `copy_bank.json` | 5 周期精写文案库（96 条图上短句、60 条配文，打破满屏工时、零过头词与零 AI 味）、14 天不重复、辅助模型短评提示词与检查规则 |
+| `registry.js` | 模板注册表 `CoveyReport` 和模板共用的小工具 `kit`（入口统一隐藏姓名脱敏、aux 起始日标注、同图家族去重与长周期序列聚合） |
+| `motifs/mNN.js` | 每套母题一个文件，36 套母题（`m01.js`–`m36.js`）全部落地；若遇到未注册母题 id 仍按 `m01` 代画 |
 
 后端代码：基础数在 `covey/app/panels/report_data.py` 的 `figures`，逐日账本在 `covey/app/panels/report_days.py`，v2.2 12 组新看点在 `covey/app/panels/report_points.py` 的 `extend`，一期数据由 `covey/app/panels/report_view.py` 的 `build` 合成，抽签在 `covey/core/report_motifs.py`，文案和过头说法过滤在 `covey/core/report_copy.py`，出图和 `/report` 在 `covey/app/panels/usage_report.py`。
 
@@ -19,7 +19,10 @@ Bridge 每 15 分钟重算一次，写进 `<状态目录>/usage-report/latest.js
 {
   "v": 2,
   "generated_at": 1765590000,
-  "views": {"daily": 一期数据, "daily_live": 一期数据, "weekly_7d": 一期数据},
+  "views": {
+    "daily": 一期数据, "daily_live": 一期数据, "weekly_7d": 一期数据,
+    "rolling_30d": 一期数据, "rolling_90d": 一期数据, "all": 一期数据
+  },
   "periods": {...}            // v1 六期，只给还没换到 v2 的战报工坊；网页换完后后端删掉
 }
 ```
@@ -33,7 +36,14 @@ Bridge 每 15 分钟重算一次，写进 `<状态目录>/usage-report/latest.js
 ```text
 {
   "v": 2,
-  "period": "daily" | "weekly_7d",
+  "period": "daily" | "weekly_7d" | "rolling_30d" | "rolling_90d" | "all",
+  "span_days": 1 | 7 | 30 | 90 | null,
+  "actual_days": 59,
+  "first_date": "2026-10-17",
+  "coverage": {"leverage": {"share": 0.77, "since": "2026-11-26", "level": "aux"}, ...},
+  "stories": [{"key": "book", "family": "book", "shape": "span", "role": "main", "score": 54, "since": null, "values": {}, "text": {"title": "…", "sub": "…"}, "anon": {"title": "…", "sub": "…"}}],
+  "story": "book",
+  "titles": [{"key": "serial", "name": "连载作者", "family": "book", "ratio": 1.57, "text": "…", "anon": "…"}],
   "mode": "complete" | "live",        // live：最后一天还没过完
   "fallback": "",                     // 想看今天实时却退回收版时的一句说明
   "date_key": "2026-12-12",           // 抽签和缓存用的日期：日报是那一天，周报是最后一天
@@ -124,7 +134,8 @@ Bridge 每 15 分钟重算一次，写进 `<状态目录>/usage-report/latest.js
 ```
 
 - 文件名 `motifs/mNN.js`，和 `register` 的 id 一样；放进这个目录就同时对飞书和网页生效，不用改 Python。
-- 入口 `CoveyReport.renderMotif(view, opts)` 返回 SVG 字符串，并在入口统一拦截 `owner.hidden`（为真时自动清空副本里的 `owner.name`，不改动原对象）；`CoveyReport.resolve(view)` 告诉你实际用了哪套（没注册的按 m01）。
+- 入口 `CoveyReport.renderMotif(view, opts)` 返回 SVG 字符串，并在入口统一拦截 `owner.hidden`（克隆视图清空 `owner.name` 与 `owner.seed`、把 `battlefield.rows[*].name` 与 `stories[battlefield].values.rows[*].name` 换为代号、把 `stories`/`titles` 的 `text` 换为 `anon`，不改动原对象）及自动按 `heroFamilies` 规避标题与主体撞家族；`CoveyReport.resolve(view)` 告诉你实际用了哪套（没注册的按 m01）。
+- `kit.coverageNote(view, key)` / `kit.storyNote(story)`：仅在覆盖率为 `aux` 且 `since` 非空时返回“自 MM.DD 起”，`since` 为空（如 `battlefield`）时返回空串。
 - 配色：每组至少有 `paper`（底色）、`ink`（主字），`ink`、`muted` 对 `paper` 和 `band_ink` 对 `band` 都要过 WCAG 4.5:1，单测会逐套核对。
 - 文字一律经 `kit.text`（会转义、按估宽缩字号）或 `kit.esc`；署名可能是空的（隐藏姓名），私章用 `kit.seal(view.owner, x, y, size, color)`。
 - 辅证几行用 `kit.facts(view)`：按周期排好序、降级的已经去掉，每行 `{key, label, value}`，各套写法一致。

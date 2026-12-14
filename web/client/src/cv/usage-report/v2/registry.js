@@ -1,4 +1,4 @@
-// 用量战报 v2 的海报模板注册表：32 套母题共用的入口和小工具。飞书出图（app/panels/usage_report.py 把本文件、
+// 用量战报 v2 的海报模板注册表：36 套母题共用的入口和小工具。飞书出图（app/panels/usage_report.py 把本文件、
 // motifs/mNN.js 和一期数据放进一页，无头 Chromium 截图）和网页用同一份，契约见同目录 README.md。
 //
 // 每套母题一个文件 motifs/mNN.js，调 CoveyReport.register('mNN', render, meta) 注册：render(view, opts) 返回一段
@@ -133,6 +133,71 @@
       .replace(/^[\s._/-]+|[\s._/-]+$/g, '')
       .replace(/\s{2,}/g, ' ')
       .trim();
+  }
+  // 匿名态下把主战场条目里的真实仓库/专项名统一换成代号（不改原对象）。
+  function redactBattlefieldRows(rows, by) {
+    const unit = by === 'project' ? '专项' : '仓库';
+    return rows.map((r, idx) => {
+      if (!r || typeof r !== 'object') return r;
+      const fallbackCode = `${unit} ${String.fromCharCode(65 + (idx % 26))}`;
+      const rawCode = typeof r.code === 'string' ? stripTopicIds(r.code) : '';
+      const alias = rawCode ? spaced(rawCode) : fallbackCode;
+      return Object.assign({}, r, {name: alias, code: alias});
+    });
+  }
+  // 入口统一脱敏：隐藏姓名开启或署名为空时，克隆视图并把署名、种子、主战场名、stories/titles 及 battlefield values.rows 一并替换为匿名版。
+  function sanitizeViewForPrivacy(view) {
+    if (!view || !isHidden(view)) return view;
+    const nextOwner = Object.assign({}, view.owner, {name: '', hidden: true, seed: 'covey-anon'});
+    const bf = view.metrics && view.metrics.battlefield;
+    const nextMetrics = bf && Array.isArray(bf.rows)
+      ? Object.assign({}, view.metrics, {
+          battlefield: Object.assign({}, bf, {rows: redactBattlefieldRows(bf.rows, bf.by)}),
+        })
+      : view.metrics;
+    const nextStories = Array.isArray(view.stories)
+      ? view.stories.map(s => {
+          if (!s || typeof s !== 'object') return s;
+          const nextText = s.anon && typeof s.anon === 'object'
+            ? Object.assign({}, s.anon)
+            : (s.text && typeof s.text === 'object' ? Object.assign({}, s.text) : s.text);
+          let nextValues = s.values;
+          if (s.key === 'battlefield' && s.values && Array.isArray(s.values.rows)) {
+            nextValues = Object.assign({}, s.values, {
+              rows: redactBattlefieldRows(s.values.rows, s.values.by || (bf && bf.by)),
+            });
+          }
+          return Object.assign({}, s, {text: nextText, values: nextValues});
+        })
+      : view.stories;
+    const nextTitles = Array.isArray(view.titles)
+      ? view.titles.map(t => (t && typeof t === 'object'
+          ? Object.assign({}, t, {text: typeof t.anon === 'string' ? t.anon : t.text})
+          : t))
+      : view.titles;
+    return Object.assign({}, view, {
+      owner: nextOwner,
+      metrics: nextMetrics,
+      stories: nextStories,
+      titles: nextTitles,
+    });
+  }
+  // aux 覆盖率起始日注记：仅当 since 非空时输出“自 MM.DD 起”，battlefield 等 since 为 null 时返回空串。
+  function formatSinceNote(since) {
+    const raw = typeof since === 'string' ? since.trim() : '';
+    if (!raw) return '';
+    const m = /^\d{4}-(\d{2})-(\d{2})$/.exec(raw);
+    const d = m ? `${m[1]}.${m[2]}` : (/^\d{2}[.-]\d{2}$/.test(raw) ? raw.replace('-', '.') : '');
+    return d ? `自 ${d} 起` : '';
+  }
+  function coverageNote(view, key) {
+    const cov = view && view.coverage && hasOwn(view.coverage, key) ? view.coverage[key] : null;
+    if (!cov || cov.level !== 'aux') return '';
+    return formatSinceNote(cov.since);
+  }
+  function storyNote(story) {
+    if (!story || story.role !== 'aux') return '';
+    return formatSinceNote(story.since);
   }
   // 主战场脱敏视图：默认取仓库/专项短名，开启「隐藏姓名」时优先用后端 code（缺省回退「仓库 A / 专项 A」），并透传后端 count。
   function battlefieldRows(view) {
@@ -369,11 +434,175 @@
       + `<line x1="21" y1="4" x2="25" y2="4" stroke="${color}" stroke-opacity="${(op * 0.6).toFixed(4)}" stroke-width="0.6"/></pattern>`;
   }
 
-  const has = (view, key) => !(view.hidden || []).includes(key);
-  const headline = view => (view.copy && view.copy.poster && view.copy.poster.title)
-    || spaced(`累计干活 ${one(view.metrics.hours)} 小时`);
-  const subline = view => (view.copy && view.copy.poster && view.copy.poster.sub)
-    || spaced(`约等于 ${one(view.metrics.workdays)} 个工作日`);
+  const has = (view, key) => {
+    if (!view) return false;
+    if (Array.isArray(view.hidden) && view.hidden.includes(key)) return false;
+    const cov = view.coverage && hasOwn(view.coverage, key) ? view.coverage[key] : null;
+    if (cov && cov.level === 'off') return false;
+    return true;
+  };
+  const FACT_FAMILY = {
+    peak: 'parallel',
+    night: 'night',
+    done: 'pass',
+    ask: 'ask',
+    streak: 'continuous',
+    tool: 'model',
+    best: 'hours',
+    workdays: 'hours',
+  };
+  function toFamilySet(list) {
+    const out = new Set();
+    if (!list) return out;
+    for (const item of list) {
+      if (typeof item === 'string' && item) out.add(item);
+    }
+    return out;
+  }
+  // 从一句已渲染文案反推它提到的指标家族，供标题/主体/附注去重使用（与 core/report_stories.py 家族口径一致）。
+  function inferFamilies(raw) {
+    const s = String(raw == null ? '' : raw);
+    const fams = new Set();
+    if (!s) return fams;
+    const isNightPhrase = /(?:凌晨|0\s*[–—-到]\s*7\s*点|夜班|交班|接班|离席时段|说完最后一句|再开口|中间\s*[0-9.]+\s*小时)/.test(s);
+    const isContinuousPhrase = /(?:连转|连着转|不停机|没停过|连跑|连着\s*[0-9,]+\s*天|天天有活|天里\s*[0-9,]+\s*天有活|不断更)/.test(s);
+    if (isNightPhrase) fams.add('night');
+    if (isContinuousPhrase) fams.add('continuous');
+    if (/(?:亲口|每(?:说\s*1\s*)?句|换来\s*[0-9.]+\s*分钟|分钟\s*\/\s*句|负责人派|甩手掌柜|话少活多|说了\s*[0-9,]+\s*句话)/.test(s)) {
+      fams.add('leverage');
+    }
+    if (/(?:条命令|个文件|施工工序|子\s*Agent|协作帮手)/.test(s)) fams.add('hands');
+    if (/(?:同时|并行|路齐发|路同飞|一心多用|开着\s*[0-9.]+\s*个)/.test(s)) fams.add('parallel');
+    if (/(?:一次跑通|连着\s*[0-9,]+\s*轮)/.test(s)) fams.add('pass');
+    if (/(?:[Tt]oken|缓存|谷电)/.test(s)) fams.add('scale');
+    if (/(?:问题卡|打扰|答完|推荐的|信得过|回得快)/.test(s)) fams.add('ask');
+    if (/(?:单行本|一个话题追了|连载)/.test(s)) fams.add('book');
+    if (/(?:纪录|新纪录)/.test(s)) fams.add('record');
+    if (/(?:比上一个|较前\s*7\s*天|较上周)/.test(s)) fams.add('change');
+    if (/(?:跨过第|跑满\s*[0-9,]+|还差\s*[0-9,]+)/.test(s)) fams.add('milestone');
+    if (/(?:碰了\s*[0-9,]+\s*个(?:仓库|专项|地方)|主战场|钉子户|满地跑)/.test(s)) fams.add('field');
+    if (/(?:换了两回第一|一直排第一|主力(?:工具|引擎|模型|换成了)|高思考档|思考档)/.test(s)) fams.add('model');
+    const stripped = s
+      .replace(/(?:凌晨|0\s*[–—-到]\s*7\s*点)[^，。；]*?[0-9.]+\s*小时/g, '')
+      .replace(/(?:中间|离席|间隔|连着?转了?|不停机|历史最长(?:是)?)[^，。；]*?[0-9.]+\s*小时/g, '')
+      .replace(/[0-9.]+\s*小时(?:，还在转|的夜班)/g, '');
+    const explicitTotal = /(?:工作日|全天|全周|全期|累计(?:干活|运行|工时|跑了)|合计(?:干了|跑了|跑出|工时)|总计|最猛|单日(?:冲到|干出|最高|跑出|跑了)|平均一天)/.test(stripped);
+    if (explicitTotal || (!isNightPhrase && !isContinuousPhrase && /[0-9.]+\s*小时/.test(stripped))) {
+      fams.add('hours');
+    }
+    return fams;
+  }
+  function familiesCollide(fams, excludeSet) {
+    if (!excludeSet || !excludeSet.size) return false;
+    for (const f of fams) {
+      if (excludeSet.has(f)) return true;
+    }
+    return false;
+  }
+  function activeStory(view) {
+    const list = Array.isArray(view && view.stories) ? view.stories : [];
+    if (!list.length) return null;
+    if (view.story) {
+      const hit = list.find(s => s && s.key === view.story);
+      if (hit) return hit;
+    }
+    return list.find(s => s && s.role === 'main' && s.key !== 'hours') || list[0] || null;
+  }
+  // 标题/副句家族去重：避开主体已占用的家族，优先用不冲突的 poster，其次挑不冲突的 story/title 或非工时短句。
+  function dedupCopy(view, excludeFamilies) {
+    const exclude = toFamilySet(excludeFamilies);
+    const poster = view && view.copy && view.copy.poster;
+    if (poster && poster.title) {
+      const pf = new Set();
+      if (Array.isArray(poster.prints)) poster.prints.forEach(x => { if (x) pf.add(x); });
+      if (poster.family) pf.add(poster.family);
+      inferFamilies(poster.title).forEach(x => pf.add(x));
+      inferFamilies(poster.sub).forEach(x => pf.add(x));
+      if (!familiesCollide(pf, exclude)) {
+        return {title: poster.title, sub: poster.sub || '', family: poster.family || [...pf][0] || '', since: ''};
+      }
+    }
+    const list = Array.isArray(view && view.stories) ? view.stories : [];
+    if (list.length) {
+      const lead = activeStory(view);
+      const ordered = lead ? [lead, ...list.filter(s => s !== lead)] : list;
+      for (const st of ordered) {
+        if (!st || !st.text || !st.text.title) continue;
+        const sf = new Set();
+        if (st.family) sf.add(st.family);
+        inferFamilies(st.text.title).forEach(x => sf.add(x));
+        inferFamilies(st.text.sub).forEach(x => sf.add(x));
+        if (!familiesCollide(sf, exclude)) {
+          return {title: st.text.title, sub: st.text.sub || '', family: st.family || '', since: storyNote(st)};
+        }
+      }
+    }
+    const tList = Array.isArray(view && view.titles) ? view.titles : [];
+    for (const t of tList) {
+      if (!t || !t.text) continue;
+      const tf = new Set();
+      if (t.family) tf.add(t.family);
+      inferFamilies(t.text).forEach(x => tf.add(x));
+      if (!familiesCollide(tf, exclude)) {
+        return {title: `${t.name} · ${t.text}`, sub: '', family: t.family || '', since: ''};
+      }
+    }
+    const m = (view && view.metrics) || {};
+    if (m.done > 0 && !exclude.has('pass')) {
+      return {
+        title: spaced(`共做完 ${comma(m.done)} 轮`),
+        sub: has(view, 'pass_rate') && m.pass_rate != null ? spaced(`一次跑通率 ${pct(m.pass_rate)}`) : '',
+        family: 'pass',
+        since: '',
+      };
+    }
+    if (m.created > 0 && !exclude.has('scale')) {
+      return {
+        title: spaced(`本期新开 ${comma(m.created)} 轮`),
+        sub: m.active_days > 1 ? spaced(`${m.active_days} 天有产出`) : '',
+        family: 'scale',
+        since: '',
+      };
+    }
+    if (has(view, 'peak') && m.peak > 0 && !exclude.has('parallel')) {
+      return {title: spaced(`最多 ${m.peak} 个 AI 同时在跑`), sub: m.peak_at ? spaced(`${m.peak_at} 冲顶`) : '', family: 'parallel', since: ''};
+    }
+    if (has(view, 'streak') && m.streak > 1 && !exclude.has('continuous')) {
+      return {title: spaced(`连续不断更第 ${m.streak} 天`), sub: m.active_days > 1 ? spaced(`本期 ${m.active_days} 天有活`) : '', family: 'continuous', since: ''};
+    }
+    if (has(view, 'top_tool') && m.top_tool && !exclude.has('model')) {
+      return {title: spaced(`主力搭档 ${m.top_tool.name}`), sub: spaced(`占全期 ${pct(m.top_tool.share)}`), family: 'model', since: ''};
+    }
+    if (view.no_interrupt && !exclude.has('ask')) {
+      return {title: '全程没弹一次问题卡', sub: '', family: 'ask', since: ''};
+    }
+    if (has(view, 'ask_every') && m.ask_every != null && !exclude.has('ask')) {
+      return {title: spaced(`平均 ${every(m.ask_every)} 轮才问一次`), sub: '', family: 'ask', since: ''};
+    }
+    if (poster && poster.title) {
+      return {title: poster.title, sub: poster.sub || '', family: poster.family || '', since: ''};
+    }
+    return {
+      title: spaced(`累计干活 ${one(m.hours)} 小时`),
+      sub: spaced(`约等于 ${one(m.workdays)} 个工作日`),
+      family: 'hours',
+      since: '',
+    };
+  }
+  const headline = (view, excludeFamilies) => {
+    if (excludeFamilies) return dedupCopy(view, excludeFamilies).title;
+    if (view && view.copy && view.copy.poster && view.copy.poster.title) return view.copy.poster.title;
+    const st = activeStory(view);
+    if (st && st.text && st.text.title) return st.text.title;
+    return spaced(`累计干活 ${one(view.metrics.hours)} 小时`);
+  };
+  const subline = (view, excludeFamilies) => {
+    if (excludeFamilies) return dedupCopy(view, excludeFamilies).sub;
+    if (view && view.copy && view.copy.poster && view.copy.poster.sub) return view.copy.poster.sub;
+    const st = activeStory(view);
+    if (st && st.text && st.text.sub) return st.text.sub;
+    return spaced(`约等于 ${one(view.metrics.workdays)} 个工作日`);
+  };
 
   function toolsLine(view) {
     if (!has(view, 'top_tool')) return '';
@@ -381,31 +610,36 @@
     return named.slice(0, 2).map(t => `${t.name} ${pct(t.share)}`).join(' / ');
   }
 
-  // 大白话的辅证几行：[{key, label, value}]，按这一期的叙事顺序，降级藏起来的不出现。
-  function facts(view) {
-    const m = view.metrics, hide = new Set(view.hidden), rows = {};
-    if (!hide.has('peak')) rows.peak = {label: '最多同时开动', value: `${m.peak} 个 AI`};
-    if (!hide.has('night_hours')) rows.night = {label: '睡后加班（0–7 点）', value: `${one(m.night_hours)} 小时`};
-    if (m.done > 0 || !hide.has('pass_rate')) {
-      rows.done = {label: '做完', value: `${m.done} 轮` + (hide.has('pass_rate') ? '' : ` · 一次跑通 ${pct(m.pass_rate)}`)};
+  // 大白话的辅证几行：[{key, family, label, value}]，按这一期的叙事顺序，降级藏起来的或与主体撞家族的不出现。
+  function facts(view, excludeFamilies) {
+    const m = view.metrics, exclude = toFamilySet(excludeFamilies), rows = {};
+    if (has(view, 'peak')) rows.peak = {label: '最多同时开动', value: `${m.peak} 个 AI`};
+    if (has(view, 'night_hours')) rows.night = {label: '凌晨时段（0–7 点）', value: `${one(m.night_hours)} 小时`};
+    if (m.done > 0 || has(view, 'pass_rate')) {
+      rows.done = {label: '做完', value: `${comma(m.done)} 轮` + (!has(view, 'pass_rate') || m.pass_rate == null ? '' : ` · 一次跑通 ${pct(m.pass_rate)}`)};
     } else {
-      rows.done = {label: '新开任务', value: `${m.created} 轮`};
+      rows.done = {label: '新开任务', value: `${comma(m.created)} 轮`};
     }
-    if (view.no_interrupt) rows.ask = {label: '打扰你', value: '全程没打扰'};
-    else if (!hide.has('ask_every')) rows.ask = {label: '打扰你', value: `每 ${every(m.ask_every)} 轮问 1 次`};
-    if (!hide.has('streak')) rows.streak = {label: '连跑', value: `${m.streak} 天`};
-    if (!hide.has('top_tool')) rows.tool = {label: '主力工具', value: `${m.top_tool.name} ${pct(m.top_tool.share)}`};
-    if (view.period === 'weekly_7d') rows.best = {label: '最猛一天', value: `${m.best_day.weekday} ${one(m.best_day.hours)} 小时`};
+    if (view.no_interrupt) rows.ask = {label: '问题卡', value: '全程没打扰'};
+    else if (has(view, 'ask_every') && m.ask_every != null) rows.ask = {label: '问题卡', value: `每 ${every(m.ask_every)} 轮问 1 次`};
+    if (has(view, 'streak')) rows.streak = {label: '连跑', value: `${m.streak} 天`};
+    if (has(view, 'top_tool') && m.top_tool) rows.tool = {label: '主力工具', value: `${m.top_tool.name} ${pct(m.top_tool.share)}`};
+    if (view.period !== 'daily' && m.best_day && m.best_day.hours > 0) {
+      const bd = view.period === 'weekly_7d' ? m.best_day.weekday : shortDate(m.best_day.date);
+      rows.best = {label: '最忙一天', value: `${bd} ${one(m.best_day.hours)} 小时`};
+    }
     const order = view.period === 'daily' ? ['peak', 'night', 'done', 'ask', 'streak', 'tool']
       : ['done', 'best', 'night', 'tool', 'ask', 'streak', 'peak'];
-    return order.filter(key => rows[key]).map(key => Object.assign({key}, rows[key]));
+    return order
+      .filter(key => rows[key] && !exclude.has(FACT_FAMILY[key]))
+      .map(key => Object.assign({key, family: FACT_FAMILY[key]}, rows[key]));
   }
 
-  // 适合三栏信息条的短卡：每条有 label、短 value 和补充说明 sub，严格过滤降级项，绝不写 0 凑数。
-  function cards(view) {
-    const m = view.metrics, hide = new Set(view.hidden), map = {};
+  // 适合三栏信息条的短卡：每条有 label、短 value 和补充说明 sub，严格过滤降级项与撞家族项，绝不写 0 凑数。
+  function cards(view, excludeFamilies) {
+    const m = view.metrics, exclude = toFamilySet(excludeFamilies), map = {};
     const daily = view.period === 'daily';
-    if (!hide.has('peak')) {
+    if (has(view, 'peak')) {
       map.peak = {
         label: '最多同时干活',
         value: `${m.peak} 个 AI`,
@@ -414,66 +648,114 @@
     }
     if (m.done > 0) {
       map.done = {
-        label: daily ? '全天做完' : `近 ${m.days} 天做完`,
+        label: daily ? '全天做完' : `这 ${m.days} 天做完`,
         value: `${comma(m.done)} 轮`,
-        sub: hide.has('pass_rate') ? `新开 ${comma(m.created)} 轮` : `${pct(m.pass_rate)} 一次跑通`,
+        sub: !has(view, 'pass_rate') || m.pass_rate == null ? `新开 ${comma(m.created)} 轮` : `${pct(m.pass_rate)} 一次跑通`,
       };
-    } else if (!hide.has('pass_rate')) {
+    } else if (has(view, 'pass_rate') && m.pass_rate != null) {
       map.done = {label: '一次跑通', value: pct(m.pass_rate), sub: `共 ${comma(m.settled)} 轮`};
     }
-    if (!hide.has('night_hours')) {
+    if (has(view, 'night_hours')) {
       map.night = {
-        label: '睡后加班',
+        label: '凌晨时段',
         value: `${one(m.night_hours)} 小时`,
         sub: daily ? '凌晨 0–7 点在跑' : `${m.night_days} 晚 0–7 点在跑`,
       };
     }
     if (!daily && m.best_day && m.best_day.hours > 0) {
+      const bd = view.period === 'weekly_7d' ? m.best_day.weekday : shortDate(m.best_day.date);
       map.best = {
-        label: '最猛一天',
-        value: `${m.best_day.weekday} ${one(m.best_day.hours)} 小时`,
-        sub: shortDate(m.best_day.date),
+        label: '最忙一天',
+        value: `${bd} ${one(m.best_day.hours)} 小时`,
+        sub: view.period === 'weekly_7d' ? shortDate(m.best_day.date) : m.best_day.weekday,
       };
     }
     if (view.no_interrupt) {
       map.ask = {label: '省心程度', value: '全程没打扰', sub: '没发过问题卡'};
-    } else if (!hide.has('ask_every')) {
+    } else if (has(view, 'ask_every') && m.ask_every != null) {
       map.ask = {label: '省心程度', value: `${every(m.ask_every)} 轮问 1 次`, sub: `仅问 ${m.questions} 次`};
     }
-    if (!hide.has('streak')) {
+    if (has(view, 'streak')) {
       map.streak = {label: '不断更记录', value: `${m.streak} 天`, sub: '连续每天有产出'};
     }
-    if (!hide.has('top_tool') && m.top_tool) {
+    if (has(view, 'top_tool') && m.top_tool) {
       map.tool = {label: '主力工具', value: m.top_tool.name, sub: `占全期 ${pct(m.top_tool.share)}`};
     }
     map.workdays = {label: '折合工作日', value: `${one(m.workdays)} 天`, sub: '按每天 8 小时算'};
     const order = daily
       ? ['peak', 'done', 'night', 'ask', 'streak', 'tool', 'workdays']
       : ['done', 'best', 'night', 'peak', 'tool', 'streak', 'ask', 'workdays'];
-    return order.filter(key => map[key]).map(key => Object.assign({key}, map[key]));
+    return order
+      .filter(key => map[key] && !exclude.has(FACT_FAMILY[key]))
+      .map(key => Object.assign({key, family: FACT_FAMILY[key]}, map[key]));
   }
 
-  // 数据序列聚合：周报返回逐日列表（标记未完结日）；日报严格覆盖 0–24 点无断点无重叠（8 段每段 3 小时，或 12/24 段）。
+  // 数据序列聚合：周报与长周期按日/按周/分 7 段聚合（保证 30/90 天与全部不撑爆旧 7 栏模板）；日报覆盖 0–24 点无断点无重叠。
   function buckets(view, dailyCount) {
-    if (view.period === 'weekly_7d') {
-      const days = view.series.days || [];
-      return days.map((d, i) => ({
-        index: i,
-        label: d.weekday,
-        short: String(d.weekday || '').replace(/^周/, ''),
-        date: shortDate(d.date),
-        spanLabel: d.weekday,
-        value: Number(d.hours || 0),
-        night: Number(d.night || 0),
-        done: Number(d.done || 0),
-        peak: Number(d.peak || 0),
-        weekend: Boolean(d.weekend),
-        isNight: false,
-        isPartial: Boolean(view.partial && i === days.length - 1),
-        isFuture: false,
-      }));
+    if (view.period !== 'daily') {
+      const days = (view.series && view.series.days) || [];
+      if (days.length <= 8) {
+        return days.map((d, i) => ({
+          index: i,
+          label: d.weekday,
+          short: String(d.weekday || '').replace(/^周/, ''),
+          date: shortDate(d.date),
+          spanLabel: d.weekday,
+          value: Number(d.hours || 0),
+          night: Number(d.night || 0),
+          done: Number(d.done || 0),
+          peak: Number(d.peak || 0),
+          weekend: Boolean(d.weekend),
+          isNight: false,
+          isPartial: Boolean(view.partial && i === days.length - 1),
+          isFuture: false,
+        }));
+      }
+      const weeks = (view.series && view.series.weeks) || [];
+      if (weeks.length >= 2 && weeks.length <= 8) {
+        return weeks.map((w, i) => ({
+          index: i,
+          label: dateRange(w.since, w.until),
+          short: shortDate(w.until),
+          date: shortDate(w.since),
+          spanLabel: dateRange(w.since, w.until),
+          value: Number(w.hours || 0),
+          night: Number(w.night || 0),
+          done: Number(w.done || 0),
+          peak: Number(w.peak || 0),
+          weekend: false,
+          isNight: false,
+          isPartial: Boolean(view.partial && i === weeks.length - 1),
+          isFuture: false,
+        }));
+      }
+      const n = 7;
+      const out = [];
+      for (let i = 0; i < n; i += 1) {
+        const s = Math.floor((i * days.length) / n);
+        const e = Math.floor(((i + 1) * days.length) / n);
+        const slice = days.slice(s, Math.max(s + 1, e));
+        const first = slice[0], last = slice[slice.length - 1];
+        const span = dateRange(first && first.date, last && last.date);
+        out.push({
+          index: i,
+          label: span,
+          short: shortDate(last && last.date),
+          date: shortDate(first && first.date),
+          spanLabel: span,
+          value: slice.reduce((acc, d) => acc + Number(d.hours || 0), 0),
+          night: slice.reduce((acc, d) => acc + Number(d.night || 0), 0),
+          done: slice.reduce((acc, d) => acc + Number(d.done || 0), 0),
+          peak: slice.reduce((acc, d) => Math.max(acc, Number(d.peak || 0)), 0),
+          weekend: false,
+          isNight: false,
+          isPartial: Boolean(view.partial && i === n - 1),
+          isFuture: false,
+        });
+      }
+      return out;
     }
-    const hourly = view.series.hourly || new Array(24).fill(0);
+    const hourly = (view.series && view.series.hourly) || new Array(24).fill(0);
     const n = Math.max(1, Math.min(24, Math.round(dailyCount || 8)));
     const cut = cutoffHour(view);
     const out = [];
@@ -508,14 +790,21 @@
   }
 
   function peakInfo(view) {
-    if (view.period === 'weekly_7d') {
-      const days = view.series.days || [];
+    if (view.period !== 'daily') {
+      const days = (view.series && view.series.days) || [];
       let best = 0;
       days.forEach((d, i) => { if (d.hours > (days[best] ? days[best].hours : -1)) best = i; });
       const d = days[best] || {weekday: '当日', date: view.until, hours: 0};
-      return {index: best, label: d.weekday, sub: shortDate(d.date), hours: Number(d.hours || 0), isDaily: false};
+      const isWeek = view.period === 'weekly_7d';
+      return {
+        index: best,
+        label: isWeek ? d.weekday : shortDate(d.date),
+        sub: isWeek ? shortDate(d.date) : d.weekday,
+        hours: Number(d.hours || 0),
+        isDaily: false,
+      };
     }
-    const hourly = view.series.hourly || [];
+    const hourly = (view.series && view.series.hourly) || [];
     let best = 0;
     hourly.forEach((v, i) => { if (v > (hourly[best] || -1)) best = i; });
     return {
@@ -529,8 +818,8 @@
   }
 
   function activeSpan(view) {
-    if (view.period === 'weekly_7d') {
-      const days = view.series.days || [];
+    if (view.period !== 'daily') {
+      const days = (view.series && view.series.days) || [];
       const first = days[0] ? days[0].weekday : '起点';
       const last = days.length ? days[days.length - 1].weekday : '收尾';
       return {
@@ -540,7 +829,7 @@
         toSub: view.partial ? `截至 ${view.cutoff}` : `${last}收版`,
       };
     }
-    const hourly = view.series.hourly || [];
+    const hourly = (view.series && view.series.hourly) || [];
     let first = hourly.findIndex(v => v > 0);
     let last = -1;
     for (let i = hourly.length - 1; i >= 0; i -= 1) { if (hourly[i] > 0) { last = i; break; } }
@@ -687,31 +976,84 @@
     weekSpan, dateRange, wowDelta, activeHours, isMondayWeek,
     fnv1a32, seed, stream, deco, isHidden, cutoffHour, cutoffText, niceCeil,
     fmtTokens, fmtDuration, stripTopicIds, battlefieldRows,
+    sanitizeViewForPrivacy, formatSinceNote, coverageNote, storyNote,
     measure, fit, ellipsize, text, numUnit, wrap, lines, hatchDef, grainDef,
-    has, headline, subline, toolsLine, facts, cards,
+    has, inferFamilies, activeStory, dedupCopy, headline, subline, toolsLine, facts, cards,
     buckets, peakInfo, activeSpan, catmull, barcode, gridMark, badge, seal,
   };
 
   function register(id, render, meta) {
     if (!ID.test(id) || typeof render !== 'function') throw new Error('母题要写成 mNN，并给一个 render(view, opts)');
-    motifs[id] = {render, palettes: (meta && meta.palettes) || []};
+    motifs[id] = {
+      render,
+      palettes: (meta && meta.palettes) || [],
+      heroFamilies: (meta && meta.heroFamilies) || [],
+    };
   }
   // 这一期实际用哪套画：只查自有属性（防 __proto__/constructor 原型链穿透），未注册回落 FALLBACK。
   const resolve = view => {
     const id = view && view.draw ? view.draw.motif : '';
     return typeof id === 'string' && hasOwn(motifs, id) ? id : FALLBACK;
   };
+  const DEFAULT_HERO_FAMILIES = {
+    m01: ['hours'], m02: ['leverage'], m03: ['continuous'], m04: ['hours'],
+    m05: ['hours'], m06: ['hours'], m07: ['hours'], m08: ['hours'],
+    m09: ['hours'], m10: ['hours'], m11: ['hours'], m12: ['hours'],
+    m13: ['hours'], m14: ['hours'], m15: ['parallel'], m16: ['hands'],
+    m17: ['pass'], m18: ['ask'], m19: ['night'], m20: ['hours'],
+    m21: ['hours'], m22: ['hours'], m23: ['scale', 'model'], m24: ['field'],
+    m25: ['hours'], m26: ['hours'], m27: ['hours'], m28: ['hours'],
+    m29: ['hours'], m30: ['hours'], m31: ['hours'], m32: ['hours'],
+    m33: ['book'], m34: ['hours'], m35: ['leverage'], m36: ['night'],
+  };
+  function resolveHeroFamilies(id, entry, view) {
+    const base = entry.heroFamilies && entry.heroFamilies.length
+      ? entry.heroFamilies.slice()
+      : (DEFAULT_HERO_FAMILIES[id] || []).slice();
+    if (!view || !view.metrics) return base;
+    const m = view.metrics;
+    // 仅当专卡的核心指标确实在场时才排除其对应家族，直调退路时按实际主数（hours）去重。
+    if (id === 'm02' && !(has(view, 'leverage') && Number(m.owner_inputs || 0) >= 3 && Number(m.minutes_per_input || 0) > 0)) return ['hours'];
+    if (id === 'm03' && !(has(view, 'nonstop') && m.nonstop && Number(m.nonstop.hours || 0) >= (view.period === 'daily' ? 6 : 12))) return ['hours'];
+    if (id === 'm16' && !(has(view, 'hands') && m.hands && Number(m.hands.commands || 0) > 0)) return ['pass', 'hours'];
+    if (id === 'm23' && !(has(view, 'tokens') && m.tokens && Number(m.tokens.input || 0) > 0)) return ['hours'];
+    return base;
+  }
   function renderMotif(view, opts) {
     const id = resolve(view), entry = motifs[id];
     const maxVar = Math.max(entry.palettes.length - 1, 0);
     const rawVar = view && view.draw ? Number(view.draw.variant) : 0;
     const variant = Number.isFinite(rawVar) ? Math.max(0, Math.min(Math.trunc(rawVar), maxVar)) : 0;
-    const safeView = view && view.owner && view.owner.hidden && view.owner.name
-      ? Object.assign({}, view, {owner: Object.assign({}, view.owner, {name: ''})})
-      : view;
-    return entry.render(safeView, Object.assign({width: W, height: H, kit, palette: entry.palettes[variant], variant}, opts || {}));
+    let safeView = sanitizeViewForPrivacy(view);
+    const heroFamilies = resolveHeroFamilies(id, entry, safeView);
+    if (safeView && heroFamilies.length && safeView.copy && safeView.copy.poster && safeView.copy.poster.title) {
+      const p = safeView.copy.poster;
+      const pf = new Set();
+      if (Array.isArray(p.prints)) p.prints.forEach(x => { if (x) pf.add(x); });
+      if (p.family) pf.add(p.family);
+      inferFamilies(p.title).forEach(x => pf.add(x));
+      inferFamilies(p.sub).forEach(x => pf.add(x));
+      if (familiesCollide(pf, toFamilySet(heroFamilies))) {
+        const clean = dedupCopy(safeView, heroFamilies);
+        safeView = Object.assign({}, safeView, {
+          copy: Object.assign({}, safeView.copy, {
+            poster: Object.assign({}, p, {title: clean.title, sub: clean.sub, family: clean.family}),
+          }),
+        });
+      }
+    }
+    return entry.render(safeView, Object.assign({
+      width: W,
+      height: H,
+      kit,
+      palette: entry.palettes[variant],
+      variant,
+      heroFamilies,
+    }, opts || {}));
   }
-  const info = id => (typeof id === 'string' && hasOwn(motifs, id) ? {palettes: motifs[id].palettes.slice()} : null);
+  const info = id => (typeof id === 'string' && hasOwn(motifs, id)
+    ? {palettes: motifs[id].palettes.slice(), heroFamilies: motifs[id].heroFamilies.slice()}
+    : null);
   const registered = () => Object.keys(motifs).sort();
 
   root.CoveyReport = {W, H, FALLBACK, kit, register, resolve, renderMotif, info, registered};

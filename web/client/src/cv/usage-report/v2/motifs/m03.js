@@ -53,13 +53,13 @@
       heroLabel = '最长连续不停机航程';
       heroNum = k.one(nsHours);
       heroSub = nsRec
-        ? `历史最长 ${k.one(nsRec.hours)} 小时 · 全期累计 ${k.one(m.hours)} 小时`
-        : `全期累计 ${k.one(m.hours)} 小时`;
+        ? `历史最长 ${k.one(nsRec.hours)} 小时`
+        : (ns.ongoing ? '两轮间隔不足 1 分钟，仍在连续运转' : '两轮间隔不足 1 分钟，全程没断档');
     } else if (isDaily && busyHours >= 6) {
       heroLabel = `全天 24 小时里 ${k.one(busyHours)} 小时在转`;
     }
 
-    // 三格航空飞行参数（与主联数据统一，去千篇一律三栏）
+    // 三格航空飞行参数（与主联数据统一，去千篇一律三栏，避免重复工时）
     const flightCells = [
       {
         k: parallelAvg > 0 ? '巡航高度' : '最高并行',
@@ -77,8 +77,8 @@
           ? `${k.one(busyHours)} 小时`
           : (isDaily ? `${k.pad2(m.hot_hour || 0)} 点档` : `${m.active_days} / ${m.days} 天`),
         sub: busyHours > 0
-          ? (isDaily ? `全天 24 小时` : `累计 ${k.one(m.hours)} h`)
-          : (isDaily ? `累计 ${k.one(m.hours)} h` : `最忙 ${m.best_day.weekday}`),
+          ? (isDaily ? '全天 24 小时窗口' : `共 ${m.active_days} / ${m.days} 天有活`)
+          : (isDaily ? `连跑第 ${m.streak} 天` : `最忙 ${view.period === 'weekly_7d' ? m.best_day.weekday : k.shortDate(m.best_day.date)}`),
       },
     ];
 
@@ -96,7 +96,7 @@
       // 窄航司印刷顶栏
       `<path d="M ${cx} ${cy + 6} Q ${cx} ${cy} ${cx + 6} ${cy} H ${cx + cw - 6} Q ${cx + cw} ${cy} ${cx + cw} ${cy + 6} V ${cy + 62} H ${cx} Z" fill="${c.band}"/>`,
       k.text('COVEY AIR  ·  不停机航程登机牌', lx, cy + 40, {size: 18, weight: 800, fill: c.band_ink, width: 310, track: 0.6}),
-      k.text(isDaily ? 'FLT CV-24H' : `FLT CV-0${m.days}D`, rx, cy + 40, {size: 16, weight: 800, fill: c.band_ink, anchor: 'end', mono: true}),
+      k.text(isDaily ? 'FLT CV-24H' : `FLT CV-${k.pad2(m.days)}D`, rx, cy + 40, {size: 16, weight: 800, fill: c.band_ink, anchor: 'end', mono: true}),
     ];
 
     // 共用日期与周期基线（主联与副联统一左对齐基线）
@@ -175,5 +175,5 @@
     return out.join('');
   }
 
-  root.CoveyReport.register('m03', render, {palettes: PALETTES});
+  root.CoveyReport.register('m03', render, {palettes: PALETTES, heroFamilies: ['continuous']});
 })(typeof window !== 'undefined' ? window : globalThis);

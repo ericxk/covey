@@ -17,8 +17,9 @@ const CORE_V2_DIR = path.join(REPO_DIR, 'covey/assets/usage_report/v2');
 const WEB_V2_DIR = path.join(WEB_DIR, 'client/src/cv/usage-report/v2');
 const TARGET_10 = ['m20', 'm21', 'm22', 'm25', 'm27', 'm28', 'm29', 'm30', 'm31', 'm32'];
 
-// 与 covey/core/report_copy.py OVERCLAIM 保持逐项一致
-const OVERCLAIM_RE = /省[出下了]|多赚|攒出|白捡|一个人干|顶了?\s*(?:\{workdays\}|[\d.]+)|完成率|干干净净|[没不零]返工|全收尾|一次过|准点|睡|没熬|熬夜|醒来|睁眼|无人值守|没人盯|整夜|通宵|没停过|收成[品果]/u;
+// 与 covey/core/report_copy.py OVERCLAIM / RELEASED / STALE 保持逐项一致
+const OVERCLAIM_RE = /省[出下了]|多赚|攒出|白捡|一个人干|顶了?\s*(?:\{workdays\}|[\d.]+)|完成率|干干净净|[没不零]返工|全收尾|一次过|准点|睡|没熬|熬夜|醒来|睁眼|无人值守|没人盯|整夜|通宵|没停过|收成[品果]|休假|请假|度假/gu;
+const STALE_RE = /赋能|助力|见证|征程|旅程|陪伴|硬核|狂飙|燃爆|炸裂|封神|王者|之王|天花板|一骑绝尘|拉满|满满|妥妥|默默|兢兢业业|不辞辛劳|生产力怪兽|稀有度|百分位|大神|打败了|击败了|超过了?\s*[\d.]+\s*%\s*的(?:用户|人)/u;
 const CJK_DIGIT_GLUE_RE = /[\u4e00-\u9fff][0-9]|[0-9][\u4e00-\u9fff]/u;
 
 function makeBaseView(period = 'weekly_7d', overrides = {}) {
@@ -176,19 +177,36 @@ function makeV22View(period = 'weekly_7d', overrides = {}) {
   });
 }
 
-test('copy_bank.json 128 条文案 OVERCLAIM 命中为 0，且无禁用词、无中数字紧贴', () => {
+test('copy_bank.json 5 周期文案库过头词/AI 味/禁用词清零，且打破满屏工时', () => {
   const coreBank = JSON.parse(fs.readFileSync(path.join(CORE_V2_DIR, 'copy_bank.json'), 'utf8'));
   const webBank = JSON.parse(fs.readFileSync(path.join(WEB_V2_DIR, 'copy_bank.json'), 'utf8'));
   assert.deepEqual(webBank, coreBank, 'web 镜像 copy_bank.json 与核心资产不一致');
 
   const banned = coreBank.assist_live_quip.post_validation.banned_words;
   const allEntries = [...coreBank.poster_templates, ...coreBank.share_captions];
-  assert.equal(allEntries.length, 128);
+  assert.equal(coreBank.poster_templates.length, 96);
+  assert.equal(coreBank.share_captions.length, 60);
+  // 5 个周期均具备图上短句与配文
+  for (const p of ['daily', '7d', '30d', '90d', 'all']) {
+    assert.ok(coreBank.poster_templates.filter((e) => e.period === p).length >= 10, `poster_templates 缺少 ${p} 周期足够条目`);
+    assert.ok(coreBank.share_captions.filter((e) => e.period === p).length >= 6, `share_captions 缺少 ${p} 周期足够条目`);
+  }
+  // 打破满屏工时：含工时/工作日的图上短句占比严格低于 20%
+  const hoursPosters = coreBank.poster_templates.filter(
+    (e) => (e.prints || []).includes('hours') || /\{hours\}|\{workdays\}/u.test(`${e.title} ${e.sub}`),
+  );
+  assert.ok(hoursPosters.length / coreBank.poster_templates.length < 0.2, `工时类图上短句占比过高：${hoursPosters.length}/${coreBank.poster_templates.length}`);
+
   for (const entry of allEntries) {
     const pieces = [entry.title, entry.sub, entry.text].filter(Boolean);
     for (const piece of pieces) {
-      const over = OVERCLAIM_RE.exec(piece);
-      assert.equal(over, null, `${entry.id} 仍命中过头说法「${over?.[0]}」：${piece}`);
+      OVERCLAIM_RE.lastIndex = 0;
+      for (const hit of piece.matchAll(OVERCLAIM_RE)) {
+        const released = entry.story === 'nonstop' && hit[0] === '没停过';
+        assert.ok(released, `${entry.id} 命中过头说法「${hit[0]}」：${piece}`);
+      }
+      assert.doesNotMatch(piece, STALE_RE, `${entry.id} 命中 AI 味空词：${piece}`);
+      assert.ok(!piece.includes('你'), `${entry.id} 不应使用第二人称“你”：${piece}`);
       for (const word of banned) {
         assert.ok(!piece.includes(word), `${entry.id} 含禁用词「${word}」：${piece}`);
       }
@@ -499,16 +517,90 @@ test('独立审查 8 条必改项与高价值细节回归锁定', () => {
   }));
   assert.ok(m29Sparse0.includes('活跃天数') && m29Sparse0.includes('12.11–12.13') && !m29Sparse0.includes('新开总量'), 'm29 done=0 隐藏峰值仍重复新开或误加合计');
 
-  // #7 copy_bank 必改 p11 及建议项均无与数据矛盾或编造措辞
-  const bank = JSON.parse(fs.readFileSync(path.join(CORE_V2_DIR, 'copy_bank.json'), 'utf8'));
-  const byId = Object.fromEntries([...bank.poster_templates, ...bank.share_captions].map((x) => [x.id, x]));
-  assert.ok(!byId.p11.sub.includes('集中在夜间'), 'p11 仍含与实测矛盾的“集中在夜间”');
-  assert.notEqual(byId.p10.title, byId.p11.title, 'p10 与 p11 标题雷同');
-  assert.ok(!byId.p59.sub.includes('加钟'), 'p59 仍含“加钟”');
-  assert.ok(!byId.s21.text.includes('顶'), 's21 仍含替代式“顶”');
-  assert.ok(!byId.s23.text.includes('一整天') && !byId.s23.text.includes('顺顺利利'), 's23 仍含实时态不成立或无依据说法');
-  assert.ok(!byId.s36.text.includes('比白天还猛') && !byId.s36.text.includes('进账'), 's36 仍有过头比较或“进账”');
-  assert.ok(!byId.s43.text.includes('整整'), 's43 仍含“整整…以上”');
+  // #7 copy_bank 无 AI 味与过头词，且全部 4 款新图（m33–m36）在各周期与边界态稳定渲染、WCAG 达标、零隐私泄漏
+  const srgb = (hex) => {
+    const h = hex.replace('#', '');
+    const lin = (v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * lin(parseInt(h.slice(0, 2), 16) / 255)
+      + 0.7152 * lin(parseInt(h.slice(2, 4), 16) / 255)
+      + 0.0722 * lin(parseInt(h.slice(4, 6), 16) / 255);
+  };
+  const ratioOf = (a, b) => {
+    const la = srgb(a), lb = srgb(b);
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+  };
+  for (const id of ['m33', 'm34', 'm35', 'm36']) {
+    const info = globalThis.CoveyReport.info(id);
+    assert.ok(info && info.palettes.length === 2, `${id} 应注册 2 组配色`);
+    for (const p of info.palettes) {
+      assert.ok(ratioOf(p.ink, p.paper) >= 4.5, `${id}/${p.name} ink/paper 对比度不足`);
+      assert.ok(ratioOf(p.muted, p.paper) >= 4.5, `${id}/${p.name} muted/paper 对比度不足`);
+      assert.ok(ratioOf(p.accent, p.paper) >= 4.5, `${id}/${p.name} accent/paper 对比度不足`);
+      assert.ok(ratioOf(p.band_ink, p.band) >= 4.5, `${id}/${p.name} band_ink/band 对比度不足`);
+    }
+  }
+
+  // m33 话题单行本：支持超大轮次，绝不印话题标题，隐藏姓名零泄漏
+  const bookView = makeV22View('weekly_7d', {
+    metrics: { book: { rounds: 116, days: 5, hours: 14.2, since: '2026-12-08', until: '2026-12-12' } },
+  });
+  for (const v of [0, 1]) {
+    const svg = renderV2Motif({ ...bookView, draw: { ...bookView.draw, motif: 'm33', variant: v } });
+    assert.ok(svg.includes('data-motif="m33"') && svg.includes('话题单行本') && svg.includes('116'));
+    assert.ok(!/\bNaN\b|\bundefined\b|linearGradient|radialGradient|font-style="italic"/i.test(svg));
+    assert.doesNotMatch(svg, CJK_DIGIT_GLUE_RE);
+  }
+  const bigBookSvg = renderV2Motif(makeV22View('rolling_90d', {
+    metrics: { book: { rounds: 520, days: 19, hours: 210.5, since: '2026-11-01', until: '2026-12-02' } },
+    root: { draw: { motif: 'm33', variant: 0 } },
+  }));
+  assert.ok(bigBookSvg.includes('520') && bigBookSvg.includes('连续 19 天'));
+
+  // m34 周六的红圈：7/30/59 天自适应、并列峰值如实标出、0 工时天空心环、跨月双色
+  const m34Wk = renderV2Motif({ ...wkV22, draw: { ...wkV22.draw, motif: 'm34', variant: 0 } });
+  assert.ok(m34Wk.includes('data-motif="m34"') && m34Wk.includes('偏偏是周六') && m34Wk.includes('185.4'));
+  const tiedDays = wkV22.series.days.map((d, i) => (i === 2 ? { ...d, hours: 185.4 } : (i === 0 ? { ...d, hours: 0 } : d)));
+  const m34Tied = renderV2Motif(makeV22View('weekly_7d', {
+    root: { draw: { motif: 'm34', variant: 1 } },
+    series: { days: tiedDays },
+  }));
+  assert.ok(m34Tied.includes('有 2 天并列最忙') && m34Tied.includes('无记录'));
+  const crossMonth59 = Array.from({ length: 59 }, (_, i) => {
+    const dt = new Date(Date.UTC(2026, 9, 17 + i));
+    return {
+      date: dt.toISOString().slice(0, 10),
+      weekday: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][dt.getUTCDay()],
+      hours: i === 56 ? 185.4 : 40 + (i % 7) * 8,
+      done: 100, night: 10, peak: 8, weekend: dt.getUTCDay() === 0 || dt.getUTCDay() === 6,
+    };
+  });
+  const m34Long = renderV2Motif(makeV22View('rolling_90d', {
+    root: { draw: { motif: 'm34', variant: 0 }, label: '近 90 天 · 有记录的 59 天 · 10.17–12.14*' },
+    metrics: { days: 59, active_days: 59 },
+    series: { days: crossMonth59 },
+  }));
+  assert.ok(m34Long.includes('11 月') && m34Long.includes('12 月') && !/\bNaN\b/.test(m34Long));
+
+  // m35 杆秤：秤盘与秤砣比例清晰，aux 带 since 时显“自 MM.DD 起”
+  const m35Svg = renderV2Motif({
+    ...wkV22,
+    coverage: { leverage: { share: 0.77, since: '2026-11-26', level: 'aux' } },
+    draw: { ...wkV22.draw, motif: 'm35', variant: 0 },
+  });
+  assert.ok(m35Svg.includes('data-motif="m35"') && m35Svg.includes('972 句') && m35Svg.includes('分钟 / 句') && m35Svg.includes('自 11.26 起'));
+
+  // m36 夜班交接本：日报逐时与周报多晚索引清晰，严格不含睡/醒来/没人盯等过头词，0 轮/0 话题跳过
+  for (const base of [dayV22, wkV22]) {
+    const svg = renderV2Motif({ ...base, draw: { ...base.draw, motif: 'm36', variant: 0 } });
+    assert.ok(svg.includes('data-motif="m36"') && svg.includes('COVEY 夜班交接本') && svg.includes('02:14') && svg.includes('07:39'));
+    assert.doesNotMatch(svg, /睡|醒来|没人盯|熬夜|通宵/u, 'm36 不得含作息猜测过头词');
+    assert.doesNotMatch(svg, CJK_DIGIT_GLUE_RE);
+  }
+  const m36Zero = renderV2Motif(makeV22View('daily', {
+    root: { draw: { motif: 'm36', variant: 1 } },
+    metrics: { sleep: { date: '2026-12-12', from: '02:14', to: '07:39', away_hours: 5.4, ai_hours: 4.2, done: 0, topics: 0 } },
+  }));
+  assert.ok(!m36Zero.includes('0 轮') && !m36Zero.includes('0 个话题') && m36Zero.includes('离席时段照常运转'));
 
   // #8 m22 今日实时未到时段画虚线空框并标“未到”，未完结柱标 *；周报纪录日期区间不断行、无多余空格
   const dailyLive = makeBaseView('daily', {

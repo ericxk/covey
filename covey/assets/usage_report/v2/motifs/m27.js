@@ -85,9 +85,11 @@
       ? `${lineD} L ${validPts[validPts.length - 1][0].toFixed(1)} ${plotB} L ${validPts[0][0].toFixed(1)} ${plotB} Z`
       : '';
     const pkX = xOf(pkIdx), pkY = yOf(pkVal);
+    const pkDay = (view.series.days || [])[pkIdx] || {};
+    const pkDayTag = (view.series.days || []).length > 7 ? k.shortDate(pkDay.date || '') : (pkDay.weekday || '');
     const pkLbl = isDaily
       ? `${k.pad2(pkIdx)}–${k.pad2(pkIdx + 1)} 点 · ${k.one(pkVal)} 小时`
-      : `${(view.series.days[pkIdx] || {}).weekday || ''} · ${k.one(pkVal)} 小时`;
+      : `${pkDayTag} · ${k.one(pkVal)} 小时`;
     const pkAnc = pkX > sw - 150 ? 'end' : pkX < 150 ? 'start' : 'middle';
     const pkTx = pkAnc === 'end' ? pkX - 8 : pkAnc === 'start' ? pkX + 8 : pkX;
 
@@ -227,11 +229,23 @@
       });
     } else {
       const days = view.series.days || [];
-      days.forEach((d, idx) => {
-        const anc = days.length === 1 ? 'middle' : idx === 0 ? 'start' : idx === days.length - 1 ? 'end' : 'middle';
-        const lbl = view.partial && idx === days.length - 1 ? `${d.weekday}*` : d.weekday;
-        out.push(k.text(lbl, xOf(idx).toFixed(1), sh - 14, {size: 12, weight: 600, fill: c.scrMuted, anchor: anc}));
-      });
+      if (days.length > 7) {
+        // 30 / 90 / 全部多日波形保持原样，横轴等距标 5 个 MM.DD 刻度防叠字
+        const n = days.length;
+        const tickIdxs = [...new Set([0, Math.round((n - 1) / 4), Math.round((n - 1) / 2), Math.round((3 * (n - 1)) / 4), n - 1])];
+        tickIdxs.forEach(idx => {
+          const d = days[idx] || {};
+          const anc = idx === 0 ? 'start' : idx === n - 1 ? 'end' : 'middle';
+          const lbl = view.partial && idx === n - 1 ? `${k.shortDate(d.date || '')}*` : k.shortDate(d.date || '');
+          out.push(k.text(lbl, xOf(idx).toFixed(1), sh - 14, {size: 11.5, weight: 600, fill: c.scrMuted, anchor: anc, mono: true}));
+        });
+      } else {
+        days.forEach((d, idx) => {
+          const anc = days.length === 1 ? 'middle' : idx === 0 ? 'start' : idx === days.length - 1 ? 'end' : 'middle';
+          const lbl = view.partial && idx === days.length - 1 ? `${d.weekday}*` : d.weekday;
+          out.push(k.text(lbl, xOf(idx).toFixed(1), sh - 14, {size: 12, weight: 600, fill: c.scrMuted, anchor: anc}));
+        });
+      }
     }
     out.push('</g>');
 

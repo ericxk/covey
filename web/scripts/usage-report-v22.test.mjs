@@ -433,13 +433,27 @@ test('10 款标杆实物海报：v2.2 富数据与纯 v2.1 退回双态稳定，
   }
 });
 
-test('10 款标杆实物在 motifs.json 中抽签权重适度提升', () => {
+test('10 款标杆实物与 4 款王牌新图在 motifs.json 中分周期权重分化且适度提升', () => {
   const cat = JSON.parse(fs.readFileSync(path.join(WEB_V2_DIR, 'motifs.json'), 'utf8'));
+  const aceSet = new Set(['m33', 'm34', 'm35', 'm36']);
   const topSet = new Set(TOP10_OBJECTS);
   const avg = (arr) => arr.reduce((a, b) => a + b, 0) / arr.length;
   const topAvg = avg(cat.motifs.filter((m) => topSet.has(m.id)).map((m) => (m.weights.daily + m.weights.weekly_7d) / 2));
-  const restAvg = avg(cat.motifs.filter((m) => !topSet.has(m.id)).map((m) => (m.weights.daily + m.weights.weekly_7d) / 2));
-  assert.ok(topAvg > restAvg * 1.25, `10 款标杆实物平均权重 (${topAvg.toFixed(2)}) 相对其余母题 (${restAvg.toFixed(2)}) 提升不足`);
+  const restAvg = avg(cat.motifs.filter((m) => !topSet.has(m.id) && !aceSet.has(m.id)).map((m) => (m.weights.daily + m.weights.weekly_7d) / 2));
+  assert.ok(topAvg > restAvg * 1.25, `10 款标杆实物平均权重 (${topAvg.toFixed(2)}) 相对其余旧母题 (${restAvg.toFixed(2)}) 提升不足`);
+
+  // 全部 36 套均配齐 5 周期权重，且 4 款新图在各自强项周期权重领先
+  const byId = Object.fromEntries(cat.motifs.map((m) => [m.id, m]));
+  for (const m of cat.motifs) {
+    for (const p of ['daily', 'weekly_7d', 'rolling_30d', 'rolling_90d', 'all']) {
+      assert.equal(typeof m.weights[p], 'number', `${m.id} 缺少 ${p} 权重`);
+      assert.ok(m.weights[p] > 0, `${m.id} 的 ${p} 权重应大于 0`);
+    }
+  }
+  assert.ok(byId.m33.weights.rolling_90d > byId.m33.weights.daily * 10, 'm33 应在长周期显著提权');
+  assert.ok(byId.m34.weights.rolling_30d > byId.m34.weights.daily * 10, 'm34 应在多日周期显著提权');
+  assert.ok(byId.m35.weights.daily >= 2.0 && byId.m35.weights.daily > byId.m35.weights.all, 'm35 应在日报/近窗占优');
+  assert.ok(byId.m36.weights.daily >= 2.0 && byId.m36.weights.daily > byId.m36.weights.rolling_90d, 'm36 应在日报/7 天占优');
 });
 
 const BATCH2_TWELVE = ['m01', 'm04', 'm05', 'm06', 'm07', 'm08', 'm09', 'm10', 'm11', 'm12', 'm13', 'm14'];

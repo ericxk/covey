@@ -110,22 +110,45 @@
     // 中间分拣栏：周报列每日完成轮次（最高日红底白字）；日报不瞎推每小时完成数，展示签收核对或 v2.2 拍板速度
     const sortY = 398;
     if (!isDaily) {
-      const days = view.series.days || [];
-      const maxDone = Math.max(...days.map(d => Number(d.done || 0)), 0);
+      const rawDays = view.series.days || [];
+      const isChunked = rawDays.length > 7;
+      let slots;
+      if (isChunked) {
+        const n = 7;
+        slots = [];
+        for (let i = 0; i < n; i += 1) {
+          const s0 = Math.floor((i * rawDays.length) / n);
+          const s1 = Math.floor(((i + 1) * rawDays.length) / n);
+          const seg = rawDays.slice(s0, Math.max(s0 + 1, s1));
+          const segDone = seg.reduce((acc, d) => acc + Number(d.done || 0), 0);
+          slots.push({
+            label: k.shortDate((seg[0] && seg[0].date) || ''),
+            done: segDone,
+            isPartial: Boolean(view.partial && i === n - 1),
+          });
+        }
+      } else {
+        slots = rawDays.map((d, i) => ({
+          label: d.weekday,
+          done: Number(d.done || 0),
+          isPartial: Boolean(view.partial && i === rawDays.length - 1),
+        }));
+      }
+      const maxDone = Math.max(...slots.map(d => d.done), 0);
       let pkIdx = 0;
-      days.forEach((d, i) => { if (Number(d.done || 0) > Number((days[pkIdx] && days[pkIdx].done) || -1)) pkIdx = i; });
-      const lastDay = days[days.length - 1];
+      slots.forEach((d, i) => { if (d.done > (slots[pkIdx] ? slots[pkIdx].done : -1)) pkIdx = i; });
+      const lastDay = rawDays[rawDays.length - 1];
       const partialNote = view.partial && lastDay ? `${lastDay.weekday}只算到 ${view.cutoff}` : `累计 ${k.one(m.hours)} 小时`;
       out.push(
-        k.text('每天完成轮次', lx, sortY, {size: 18, weight: 800, fill: c.ink, width: 210}),
+        k.text(isChunked ? '各段完成轮次' : '每天完成轮次', lx, sortY, {size: 18, weight: 800, fill: c.ink, width: 210}),
         k.text(partialNote, rx, sortY, {size: 14.5, weight: 600, fill: c.muted, anchor: 'end', width: 210}),
       );
-      const colW = span / Math.max(1, days.length);
-      days.forEach((d, idx) => {
+      const colW = span / Math.max(1, slots.length);
+      slots.forEach((d, idx) => {
         const cx = lx + (idx + 0.5) * colW;
         const hi = idx === pkIdx && maxDone > 0;
-        const isLastPartial = Boolean(view.partial && idx === days.length - 1);
-        out.push(k.text(isLastPartial ? `${d.weekday}*` : d.weekday, cx.toFixed(1), sortY + 44, {size: 16, weight: hi ? 800 : 600, fill: hi ? c.accent : c.muted, anchor: 'middle'}));
+        const isLastPartial = d.isPartial;
+        out.push(k.text(isLastPartial ? `${d.label}*` : d.label, cx.toFixed(1), sortY + 44, {size: isChunked ? 13.5 : 16, weight: hi ? 800 : 600, fill: hi ? c.accent : c.muted, anchor: 'middle'}));
         if (hi) {
           out.push(`<rect x="${(cx - Math.min(28, colW * 0.44)).toFixed(1)}" y="${sortY + 60}" width="${(Math.min(56, colW * 0.88)).toFixed(1)}" height="38" rx="3" fill="${c.accent}"/>`);
         } else if (isLastPartial) {

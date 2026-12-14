@@ -1,13 +1,17 @@
 /**
- * 用量战报 v2.1 前端同源引擎（纯函数 + 本地避重）：
- * - 读 latest.json.views（daily / daily_live / weekly_7d），不改动后端与共享协议；
+ * 用量战报 v2 前端同源引擎（5 周期视图、统一脱敏、覆盖率标注、看点轮换与同图家族去重）：
+ * - 读 latest.json.views（daily / daily_live / weekly_7d / rolling_30d / rolling_90d / all），兼容旧版 3 视图；
  * - 抽签算法与 covey/core/report_motifs.py 逐位对齐（UTF-8 FNV-1a32 + mulberry32、近 10 次避重 + 同系列避重）；
- * - 文案筛选与填数与 covey/core/report_copy.py 同口径（四舍六入五成双、when 条件、降级隐藏项、日报日期称呼、中英数字空格）。
+ * - 文案筛选、过头说法/AI 味词过滤与填数与 covey/core/report_copy.py 同口径；
+ * - 入口 buildEffectiveV2View 统一执行隐藏姓名脱敏（署名、主战场 rows、stories/titles 及 battlefield values.rows）；
+ * - 缺关键指标时把 m02/m03/m16/m23 及新专卡移出候选池，不再退回工时凑数。
  */
 import { MAX_SIGNATURE_LEN, fixedHalfEven, sanitizeSignature } from './usageReportStyle';
 
-export type UsageReportV2Period = 'daily' | 'weekly_7d';
-export type UsageReportV2ViewKey = 'daily' | 'daily_live' | 'weekly_7d';
+export type UsageReportV2Period = 'daily' | 'weekly_7d' | 'rolling_30d' | 'rolling_90d' | 'all';
+export type UsageReportV2ViewKey = 'daily' | 'daily_live' | 'weekly_7d' | 'rolling_30d' | 'rolling_90d' | 'all';
+export type UsageReportV2CoverageLevel = 'full' | 'aux' | 'off';
+export type V2CopyPeriod = 'daily' | '7d' | '30d' | '90d' | 'all';
 
 export interface UsageReportV2Seal {
   shape: 'round' | 'square' | 'grid' | string;
@@ -159,6 +163,92 @@ export interface UsageReportV2NearRecord {
   record_date: string;
 }
 
+export interface UsageReportV2Book {
+  rounds: number;
+  days: number;
+  hours: number;
+  since: string;
+  until: string;
+}
+
+export interface UsageReportV2ModelSwap {
+  date: string;
+  from: string;
+  to: string;
+}
+
+export interface UsageReportV2ModelShifts {
+  lead_days: Readonly<Record<string, number>>;
+  swaps: readonly UsageReportV2ModelSwap[];
+  alternation: { since: string; until: string; swaps: readonly UsageReportV2ModelSwap[] } | null;
+  current: { name: string; since: string; days: number } | null;
+  first_seen: readonly { name: string; date: string }[];
+  week_shift: {
+    name: string;
+    from: { since: string; until: string; share: number };
+    to: { since: string; until: string; share: number };
+  } | null;
+}
+
+export interface UsageReportV2Milestone {
+  key: 'created' | 'hours' | 'tokens' | string;
+  value: number;
+  date: string;
+}
+
+export interface UsageReportV2NextMilestone {
+  key: 'created' | 'hours' | 'tokens' | string;
+  value: number;
+  left: number;
+}
+
+export interface UsageReportV2FirstDay {
+  date: string;
+  created: number;
+  hours: number;
+  models: readonly string[];
+}
+
+export interface UsageReportV2RecordWallItem {
+  key: string;
+  value: number;
+  date: string;
+  since?: string;
+  until?: string;
+}
+
+export interface UsageReportV2CoverageItem {
+  share: number | null;
+  since: string | null;
+  level: UsageReportV2CoverageLevel;
+}
+
+export interface UsageReportV2StoryText {
+  title: string;
+  sub: string;
+}
+
+export interface UsageReportV2Story {
+  key: string;
+  family: string;
+  shape: string;
+  role: 'main' | 'aux';
+  score: number;
+  since: string | null;
+  values: Record<string, unknown>;
+  text: UsageReportV2StoryText;
+  anon: UsageReportV2StoryText;
+}
+
+export interface UsageReportV2Title {
+  key: string;
+  name: string;
+  family: string;
+  ratio: number;
+  text: string;
+  anon: string;
+}
+
 export interface UsageReportV2Metrics {
   hours: number;
   workdays: number;
@@ -211,6 +301,13 @@ export interface UsageReportV2Metrics {
   battlefield?: UsageReportV2Battlefield | null;
   records?: readonly UsageReportV2Record[];
   near_records?: readonly UsageReportV2NearRecord[];
+  // 5 周期长窗新增字段
+  book?: UsageReportV2Book | null;
+  model_shifts?: UsageReportV2ModelShifts | null;
+  milestones?: readonly UsageReportV2Milestone[];
+  next_milestones?: readonly UsageReportV2NextMilestone[];
+  first_day?: UsageReportV2FirstDay | null;
+  record_wall?: readonly UsageReportV2RecordWallItem[];
 }
 
 export interface UsageReportV2DayPoint {
@@ -218,15 +315,37 @@ export interface UsageReportV2DayPoint {
   weekday: string;
   hours: number;
   done: number;
+  created?: number;
   night: number;
   peak: number;
   weekend: boolean;
+  inputs?: number;
+}
+
+export interface UsageReportV2WeekPoint {
+  since: string;
+  until: string;
+  days: number;
+  hours: number;
+  created: number;
+  done: number;
+  night: number;
+  peak: number;
+  inputs: number;
+}
+
+export interface UsageReportV2ModelSeries {
+  names: readonly string[];
+  days: readonly { date: string; rounds: Readonly<Record<string, number>> | null; other: number | null; lead: string | null }[];
+  weeks: readonly { since: string; until: string; rounds: Readonly<Record<string, number>> | null; other: number | null; lead: string | null }[];
 }
 
 export interface UsageReportV2Series {
   hourly: readonly number[];
   days: readonly UsageReportV2DayPoint[];
   matrix: readonly (readonly number[])[];
+  weeks?: readonly UsageReportV2WeekPoint[];
+  models?: UsageReportV2ModelSeries;
 }
 
 export interface UsageReportV2Draw {
@@ -243,6 +362,9 @@ export interface UsageReportV2PosterCopy {
   id: string;
   title: string;
   sub: string;
+  story?: string | null;
+  family?: string;
+  prints?: readonly string[];
 }
 
 export interface UsageReportV2CaptionCopy {
@@ -275,6 +397,13 @@ export interface UsageReportV2View {
   label: string;
   footnote: string;
   generated_at: number;
+  span_days?: number | null;
+  actual_days?: number;
+  first_date?: string | null;
+  coverage?: Readonly<Record<string, UsageReportV2CoverageItem>>;
+  stories?: readonly UsageReportV2Story[];
+  story?: string | null;
+  titles?: readonly UsageReportV2Title[];
   owner: UsageReportV2Owner;
   metrics: UsageReportV2Metrics;
   hidden: readonly string[];
@@ -288,6 +417,9 @@ export interface UsageReportV2Views {
   daily: UsageReportV2View;
   daily_live: UsageReportV2View;
   weekly_7d: UsageReportV2View;
+  rolling_30d?: UsageReportV2View;
+  rolling_90d?: UsageReportV2View;
+  all?: UsageReportV2View;
 }
 
 export interface MotifCatalogSeries {
@@ -300,8 +432,11 @@ export interface MotifCatalogEntry {
   series: string;
   name: string;
   summary: string;
-  weights: Record<UsageReportV2Period, number>;
+  weights: Partial<Record<UsageReportV2Period, number>> & { daily: number; weekly_7d: number };
   variants: number;
+  requires?: readonly string[];
+  stories?: readonly string[];
+  hero_families?: readonly string[];
 }
 
 export interface MotifCatalogData {
@@ -315,8 +450,11 @@ export type CopyCond = readonly [string, CopyCondOp, number];
 
 export interface V2PosterTemplate {
   id: string;
-  period: 'daily' | '7d';
+  period: V2CopyPeriod;
   angle?: string;
+  story?: string;
+  family?: string;
+  prints?: readonly string[];
   when: readonly CopyCond[];
   title: string;
   sub: string;
@@ -324,8 +462,10 @@ export interface V2PosterTemplate {
 
 export interface V2ShareCaption {
   id: string;
-  period: 'daily' | '7d';
+  period: V2CopyPeriod;
   voice: string;
+  story?: string;
+  family?: string;
   when: readonly CopyCond[];
   text: string;
 }
@@ -346,18 +486,28 @@ export interface V2InitialSelection {
 export interface V2LocalReroll {
   draw: UsageReportV2Draw;
   poster: UsageReportV2PosterCopy | null;
+  story: string | null;
   recent: string[];
 }
 
 export const RECENT_MOTIF_LIMIT = 10;
 export const MAX_CUSTOM_NAME_LEN = MAX_SIGNATURE_LEN;
 export const CUSTOM_NAME_STORAGE_KEY = 'covey.usageReportV2.customName';
+export const V2_PERIOD_ORDER: readonly UsageReportV2Period[] = ['daily', 'weekly_7d', 'rolling_30d', 'rolling_90d', 'all'];
 const RECENT_STORAGE_KEY = 'covey.usageReportV2.recentMotifs';
 const OTHER_ENGINE = '其他引擎';
+const OTHER_MODEL = '其他模型';
 const DUAL_SHARE = 0.3;
 const NIGHT_HOURS = 7;
 const NOON = 12;
-const PERIOD_OF: Record<'daily' | '7d', UsageReportV2Period> = { daily: 'daily', '7d': 'weekly_7d' };
+const PERIOD_OF: Record<V2CopyPeriod, UsageReportV2Period> = {
+  daily: 'daily',
+  '7d': 'weekly_7d',
+  '30d': 'rolling_30d',
+  '90d': 'rolling_90d',
+  all: 'all',
+};
+const VALID_PERIODS = new Set<string>(V2_PERIOD_ORDER);
 const PLACEHOLDER_RE = /\{(\w+)\}/gu;
 const DAY_WORD_RE = /今天|今日|昨天|昨日|昨晚/gu;
 const DAY_WORDS: Record<'today' | 'yesterday' | 'earlier', Record<string, string>> = {
@@ -365,6 +515,12 @@ const DAY_WORDS: Record<'today' | 'yesterday' | 'earlier', Record<string, string
   yesterday: { 今天: '昨天', 今日: '昨日', 昨晚: '前一晚' },
   earlier: { 今天: '那天', 今日: '当日', 昨天: '那天', 昨日: '当日', 昨晚: '前一晚' },
 };
+// 与 covey/core/report_copy.py 的 OVERCLAIM / RELEASED / STALE 逐项对齐
+const OVERCLAIM_RE = /省[出下了]|多赚|攒出|白捡|一个人干|顶了?\s*(?:\{workdays\}|[\d.]+)|完成率|干干净净|[没不零]返工|全收尾|一次过|准点|睡|没熬|熬夜|醒来|睁眼|无人值守|没人盯|整夜|通宵|没停过|收成[品果]|休假|请假|度假/gu;
+const RELEASED_BY_STORY: Readonly<Record<string, RegExp>> = {
+  nonstop: /^没停过$/u,
+};
+const STALE_RE = /赋能|助力|见证|征程|旅程|陪伴|硬核|狂飙|燃爆|炸裂|封神|王者|之王|天花板|一骑绝尘|拉满|满满|妥妥|默默|兢兢业业|不辞辛劳|生产力怪兽|稀有度|百分位|大神|打败了|击败了|超过了?\s*[\d.]+\s*%\s*的(?:用户|人)/u;
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -373,7 +529,8 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 function isV2View(v: unknown): v is UsageReportV2View {
   return isRecord(v)
     && v.v === 2
-    && (v.period === 'daily' || v.period === 'weekly_7d')
+    && typeof v.period === 'string'
+    && VALID_PERIODS.has(v.period)
     && isRecord(v.metrics)
     && isRecord(v.owner)
     && isRecord(v.series)
@@ -381,25 +538,45 @@ function isV2View(v: unknown): v is UsageReportV2View {
     && isRecord(v.copy);
 }
 
-/** 从 GET /api/usage/report 返回对象中提取 v2 三期视图（不改动 shared 协议声明） */
+/** 从 GET /api/usage/report 返回对象中提取 v2 视图（5 周期 6 视图，向后兼容旧 3 视图） */
 export function extractV2Views(raw: unknown): UsageReportV2Views | null {
   if (!isRecord(raw) || !isRecord(raw.views)) return null;
-  const { daily, daily_live, weekly_7d } = raw.views;
+  const { daily, daily_live, weekly_7d, rolling_30d, rolling_90d, all } = raw.views;
   if (!isV2View(daily) || !isV2View(daily_live) || !isV2View(weekly_7d)) return null;
-  return { daily, daily_live, weekly_7d };
+  const out: UsageReportV2Views = { daily, daily_live, weekly_7d };
+  if (isV2View(rolling_30d)) out.rolling_30d = rolling_30d;
+  if (isV2View(rolling_90d)) out.rolling_90d = rolling_90d;
+  if (isV2View(all)) out.all = all;
+  return out;
 }
 
-/** 首次打开默认落点：有工时优先展示日报收版，否则顺延今日实时或近 7 天周报 */
+/** 当前后端实际返回的可用周期列表（按 5 档顺序） */
+export function availableV2Periods(views: UsageReportV2Views): UsageReportV2Period[] {
+  const out: UsageReportV2Period[] = ['daily', 'weekly_7d'];
+  if (views.rolling_30d) out.push('rolling_30d');
+  if (views.rolling_90d) out.push('rolling_90d');
+  if (views.all) out.push('all');
+  return out;
+}
+
+/** 首次打开默认落点：有工时优先展示日报收版，否则顺延今日实时、7 天、30 天、90 天、全部 */
 export function pickInitialV2Selection(views: UsageReportV2Views): V2InitialSelection {
   if (views.daily.metrics.hours > 0) return { tab: 'daily', live: false };
   if (views.daily_live.metrics.hours > 0) return { tab: 'daily', live: true };
   if (views.weekly_7d.metrics.hours > 0) return { tab: 'weekly_7d', live: false };
+  if (views.rolling_30d && views.rolling_30d.metrics.hours > 0) return { tab: 'rolling_30d', live: false };
+  if (views.rolling_90d && views.rolling_90d.metrics.hours > 0) return { tab: 'rolling_90d', live: false };
+  if (views.all && views.all.metrics.hours > 0) return { tab: 'all', live: false };
   return { tab: 'daily', live: false };
 }
 
 export function activeViewKey(tab: UsageReportV2Period, live: boolean): UsageReportV2ViewKey {
-  if (tab === 'weekly_7d') return 'weekly_7d';
-  return live ? 'daily_live' : 'daily';
+  if (tab === 'daily') return live ? 'daily_live' : 'daily';
+  return tab;
+}
+
+export function viewForKey(views: UsageReportV2Views, key: UsageReportV2ViewKey): UsageReportV2View | null {
+  return views[key] ?? null;
 }
 
 /** 32 位 FNV-1a（UTF-8 字节），与 core/report_motifs.py 和 registry.js 逐位一致 */
@@ -434,6 +611,27 @@ function fmtPercent(value: number): string {
   return `${fixedHalfEven(value * 100, 1).replace(/\.0$/u, '')}%`;
 }
 
+function fmtCount(value: number): string {
+  return String(Math.trunc(Number(value) || 0)).replace(/\B(?=(\d{3})+(?!\d))/gu, ',');
+}
+
+function fmtBig(value: number): string {
+  const num = Number(value || 0);
+  if (num >= 1e8) {
+    const body = fixedHalfEven(num / 1e8, 1).replace(/\.0$/u, '');
+    const [intPart, fracPart] = body.split('.');
+    const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/gu, ',');
+    return `${fracPart ? `${grouped}.${fracPart}` : grouped} 亿`;
+  }
+  if (num >= 1e4) {
+    const body = fixedHalfEven(num / 1e4, 1).replace(/\.0$/u, '');
+    const [intPart, fracPart] = body.split('.');
+    const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/gu, ',');
+    return `${fracPart ? `${grouped}.${fracPart}` : grouped} 万`;
+  }
+  return fmtCount(num);
+}
+
 function dottedDate(iso: string): string {
   return iso.slice(5).replace('-', '.');
 }
@@ -445,12 +643,57 @@ export function spacedChinese(text: string): string {
     .replace(/([0-9A-Za-z%])([\u4e00-\u9fff])/gu, '$1 $2');
 }
 
+function stripTopicIds(raw: string): string {
+  return raw
+    .replace(/T\d{2,}/gu, '')
+    .replace(/([._/-])\1+/gu, '$1')
+    .replace(/^[\s._/-]+|[\s._/-]+$/gu, '')
+    .replace(/\s{2,}/gu, ' ')
+    .trim();
+}
+
+/** aux 覆盖率起始日标注：仅当 since 非空时返回「自 MM.DD 起」，since 为 null/空串时返回空串 */
+export function formatCoverageSince(since: string | null | undefined): string {
+  const raw = typeof since === 'string' ? since.trim() : '';
+  if (!raw) return '';
+  const match = /^\d{4}-(\d{2})-(\d{2})$/u.exec(raw);
+  const d = match ? `${match[1]}.${match[2]}` : (/^\d{2}[.-]\d{2}$/u.test(raw) ? raw.replace('-', '.') : '');
+  return d ? `自 ${d} 起` : '';
+}
+
+export function coverageAuxNote(view: UsageReportV2View, key: string): string {
+  const cov = view.coverage && Object.prototype.hasOwnProperty.call(view.coverage, key) ? view.coverage[key] : undefined;
+  if (!cov || cov.level !== 'aux') return '';
+  return formatCoverageSince(cov.since);
+}
+
+export function storyAuxNote(story: UsageReportV2Story | null | undefined): string {
+  if (!story || story.role !== 'aux') return '';
+  return formatCoverageSince(story.since);
+}
+
+/** 工坊顶栏周期说明：90 天不满 90 天时确保显式标出「有记录的 N 天」，不与 label 重复 */
+export function formatPeriodMetaLine(view: UsageReportV2View): string {
+  let label = view.label;
+  const actual = view.actual_days ?? view.metrics.days;
+  if (
+    view.period === 'rolling_90d'
+    && actual > 0
+    && actual < 90
+    && !label.includes('有记录的')
+  ) {
+    label = `近 90 天 · 有记录的 ${actual} 天 · ${dottedDate(view.since)}–${dottedDate(view.until)}${view.partial ? '*' : ''}`;
+  }
+  const foot = view.footnote ? view.footnote.replace(/^\*\s*/u, '') : '';
+  return foot ? `${label} · ${foot}` : label;
+}
+
 function dayStampOf(iso: string): number {
   const [y, m, d] = iso.split('-').map(Number);
   return Math.floor(Date.UTC(y || 1970, (m || 1) - 1, d || 1) / 86_400_000);
 }
 
-/** 推算日报相对生成时刻的日期称呼（today / yesterday / earlier），周报返回空串 */
+/** 推算日报相对生成时刻的日期称呼（today / yesterday / earlier），多日周期返回空串 */
 export function dayRelationOf(view: UsageReportV2View): '' | 'today' | 'yesterday' | 'earlier' {
   if (view.period !== 'daily') return '';
   if (view.mode === 'live') return 'today';
@@ -467,11 +710,14 @@ export interface V2FactsAndWords {
   words: Record<string, string | null>;
 }
 
-/** 与 covey/core/report_copy.py facts_words 完全对齐 */
+/** 与 covey/core/report_copy.py facts_words 完全对齐（覆盖 5 周期与全部 v2.2/v2.3 指标） */
 export function factsWordsV2(view: UsageReportV2View): V2FactsAndWords {
   const m = view.metrics;
   const hourly = Array.isArray(view.series.hourly) ? view.series.hourly : [];
   const hidden = new Set(Array.isArray(view.hidden) ? view.hidden : []);
+  const later = <T,>(key: string, value: T | null | undefined): T | null => (
+    hidden.has(key) || value === undefined || value === null ? null : value
+  );
   const tools = Array.isArray(m.tools) ? m.tools : [];
   const total = hourly.reduce((acc, v) => acc + v, 0);
   const dual = tools.length > 1
@@ -481,6 +727,24 @@ export function factsWordsV2(view: UsageReportV2View): V2FactsAndWords {
   const weekly = view.period === 'weekly_7d';
   const nightCover = hourly.slice(0, NIGHT_HOURS).filter((h) => h > 0).length;
   const beforeNoonSum = hourly.slice(NIGHT_HOURS, NOON).reduce((acc, v) => acc + v, 0);
+
+  const nonstop = later('nonstop', m.nonstop);
+  const lead = later('delegation', m.delegation);
+  const hands = later('hands', m.hands);
+  const passStreak = later('pass_streak', m.pass_streak);
+  const wow = later('wow', m.wow);
+  const tokens = later('tokens', m.tokens);
+  const night = later('sleep', m.sleep);
+  const shelf = later('book', m.book);
+  const field = later('battlefield', m.battlefield);
+  const deep = later('deep_think_share', m.deep_think_share);
+  const minutes = hidden.has('leverage') ? null : later('minutes_per_input', m.minutes_per_input);
+  const models = (later('models_by_hours', m.models_by_hours) ?? []).filter((row) => row.name !== OTHER_MODEL);
+  const cache = tokens ? tokens.cache_ratio : null;
+  const topField = field && field.rows.length > 0 ? field.rows[0] : null;
+  const parallelAvg = later('parallel_avg', m.parallel_avg);
+  const records = later('records', m.records);
+
   const facts: Record<string, number | null> = {
     hours: m.hours,
     workdays: m.workdays,
@@ -500,7 +764,23 @@ export function factsWordsV2(view: UsageReportV2View): V2FactsAndWords {
     hot_hour: m.hot_hour,
     night_cover: nightCover,
     before_noon: total > 0 ? beforeNoonSum / total : null,
+    created: m.created,
+    nonstop_hours: nonstop ? nonstop.hours : null,
+    inputs: minutes !== null && m.owner_inputs !== undefined ? m.owner_inputs : null,
+    minutes_per_input: minutes,
+    lead_share: lead ? lead.lead_share * 100 : null,
+    commands: hands ? hands.commands : null,
+    parallel_avg: parallelAvg,
+    pass_best: passStreak ? passStreak.best_in_period : null,
+    wow_hours: wow && wow.hours.change !== null ? wow.hours.change * 100 : null,
+    cache_ratio: cache === null ? null : cache * 100,
+    deep_share: deep === null ? null : deep * 100,
+    sleep_ai_hours: night ? night.ai_hours : null,
+    book_days: shelf ? shelf.days : null,
+    field_share: topField ? topField.share * 100 : null,
+    record_count: records ? records.length : 0,
   };
+
   const hot = m.hot_hour;
   const words: Record<string, string | null> = {
     hours: fmtOne(m.hours),
@@ -520,16 +800,121 @@ export function factsWordsV2(view: UsageReportV2View): V2FactsAndWords {
     engine_summary: dual
       ? tools.slice(0, 2).map((t) => `${t.name} 占 ${fmtPercent(t.share)}`).join('、')
       : null,
-    best_day: weekly ? m.best_day.weekday : null,
-    best_hours: weekly ? fmtOne(m.best_day.hours) : null,
+    best_day: view.period === 'daily' ? null : (weekly ? m.best_day.weekday : dottedDate(m.best_day.date)),
+    best_hours: view.period === 'daily' ? null : fmtOne(m.best_day.hours),
     hot_window: hot === null ? null : `${String(hot).padStart(2, '0')}:00–${String(hot + 1).padStart(2, '0')}:00`,
     weekend_hours: fmtOne(m.weekend_hours),
     night_days: String(m.night_days),
     avg_day_hours: fmtOne(m.hours / Math.max(1, m.days)),
     date_short: dottedDate(view.until),
     range_short: `${dottedDate(view.since)}–${dottedDate(view.until)}`,
+    created: m.created ? fmtCount(m.created) : null,
+    nonstop: nonstop ? fmtOne(nonstop.hours) : null,
+    nonstop_from: nonstop && nonstop.from && view.period === 'daily'
+      ? (nonstop.from.length > 6 ? nonstop.from.slice(6) : nonstop.from)
+      : null,
+    inputs: minutes === null || m.owner_inputs === undefined ? null : fmtCount(m.owner_inputs),
+    minutes_per_input: minutes === null ? null : fixedHalfEven(minutes, 0),
+    lead_share: lead ? fmtPercent(lead.lead_share) : null,
+    commands: hands ? fmtCount(hands.commands) : null,
+    failed: hands && hands.failed ? fmtCount(hands.failed) : null,
+    files: hands && hands.files ? fmtCount(hands.files) : null,
+    parallel_avg: parallelAvg === null ? null : fmtOne(parallelAvg),
+    pass_best: passStreak && passStreak.best_in_period ? fmtCount(passStreak.best_in_period) : null,
+    pass_record: passStreak && passStreak.record ? fmtCount(passStreak.record) : null,
+    wow_hours: facts.wow_hours === null || !wow || wow.hours.change === null ? null : fmtPercent(Math.abs(wow.hours.change)),
+    tokens: tokens && tokens.input ? fmtBig(tokens.input) : null,
+    cache_ratio: cache === null ? null : fmtPercent(cache),
+    deep_share: deep === null ? null : fmtPercent(deep),
+    sleep_from: night ? night.from : null,
+    sleep_to: night ? night.to : null,
+    sleep_ai_hours: night ? fmtOne(night.ai_hours) : null,
+    away_hours: night ? fmtOne(night.away_hours) : null,
+    book_days: shelf ? String(shelf.days) : null,
+    book_rounds: shelf ? fmtCount(shelf.rounds) : null,
+    field_share: topField ? fmtPercent(topField.share) : null,
+    field_count: field ? String(field.count) : null,
+    top_model: models.length > 0 ? models[0].name : null,
   };
   return { facts, words };
+}
+
+/** 检查一句文案是否命中过头说法（按看点放行）或 AI 味禁词，返回命中的词或空串 */
+export function flaggedCopyV2(
+  text: string,
+  story?: string | null,
+  words?: Record<string, string | null>,
+): string {
+  const free = story && words && words[story] != null ? RELEASED_BY_STORY[story] : undefined;
+  OVERCLAIM_RE.lastIndex = 0;
+  for (const m of text.matchAll(OVERCLAIM_RE)) {
+    if (!free || !free.test(m[0])) return m[0];
+  }
+  const stale = STALE_RE.exec(text);
+  return stale ? stale[0] : '';
+}
+
+function entryFlaggedV2(
+  texts: readonly string[],
+  story: string | undefined,
+  words: Record<string, string | null>,
+): string {
+  for (const t of texts) {
+    const hit = flaggedCopyV2(t, story, words);
+    if (hit) return hit;
+  }
+  return '';
+}
+
+/** 反推文案或模板提及的指标家族（与 registry.js kit.inferFamilies 同步） */
+export function inferCopyFamilies(raw: string): Set<string> {
+  const s = String(raw ?? '');
+  const fams = new Set<string>();
+  if (!s) return fams;
+  const isNight = /(?:凌晨|0\s*[–—-到]\s*7\s*点|夜班|交班|接班|离席时段|说完最后一句|再开口|中间\s*(?:\{away_hours\}|[0-9.]+)\s*小时)/u.test(s);
+  const isContinuous = /(?:连转|连着转|不停机|没停过|连跑|连着\s*(?:\{streak\}|[0-9,]+)\s*天|天天有活|天里\s*[0-9,]+\s*天有活|不断更)/u.test(s);
+  if (isNight) fams.add('night');
+  if (isContinuous) fams.add('continuous');
+  if (/(?:亲口|每(?:说\s*1\s*)?句|换来\s*(?:\{minutes_per_input\}|[0-9.]+)\s*分钟|分钟\s*\/\s*句|负责人派|甩手掌柜|话少活多|说了\s*(?:\{inputs\}|[0-9,]+)\s*句话)/u.test(s)) {
+    fams.add('leverage');
+  }
+  if (/(?:条命令|个文件|施工工序|子\s*Agent|协作帮手)/u.test(s)) fams.add('hands');
+  if (/(?:同时|并行|路齐发|路同飞|一心多用|开着\s*(?:\{parallel_avg\}|[0-9.]+)\s*个)/u.test(s)) fams.add('parallel');
+  if (/(?:一次跑通|连着\s*(?:\{pass_best\}|\{pass_record\}|[0-9,]+)\s*轮)/u.test(s)) fams.add('pass');
+  if (/(?:[Tt]oken|缓存|谷电)/u.test(s)) fams.add('scale');
+  if (/(?:问题卡|打扰|答完|推荐的|信得过|回得快)/u.test(s)) fams.add('ask');
+  if (/(?:单行本|一个话题追了|连载)/u.test(s)) fams.add('book');
+  if (/(?:纪录|新纪录)/u.test(s)) fams.add('record');
+  if (/(?:比上一个|较前\s*7\s*天|较上周)/u.test(s)) fams.add('change');
+  if (/(?:跨过第|跑满\s*[0-9,]+|还差\s*[0-9,]+)/u.test(s)) fams.add('milestone');
+  if (/(?:碰了\s*(?:\{field_count\}|[0-9,]+)\s*个|主战场|钉子户|满地跑)/u.test(s)) fams.add('field');
+  if (/(?:换了两回第一|一直排第一|主力(?:工具|引擎|模型|换成了)|高思考档|思考档)/u.test(s)) fams.add('model');
+  const stripped = s
+    .replace(/(?:凌晨|0\s*[–—-到]\s*7\s*点)[^，。；]*?(?:\{night_hours\}|[0-9.]+)\s*小时/gu, '')
+    .replace(/(?:中间|离席|间隔|连着?转了?|不停机|历史最长(?:是)?)[^，。；]*?(?:\{away_hours\}|\{nonstop\}|[0-9.]+)\s*小时/gu, '')
+    .replace(/(?:\{hours\}|\{best_hours\}|\{weekend_hours\})/gu, ' 1 小时 ');
+  const explicitTotal = /(?:工作日|全天|全周|全期|累计(?:干活|运行|工时|跑了)|合计(?:干了|跑了|跑出|工时)|总计|最猛|单日(?:冲到|干出|最高|跑出|跑了)|平均一天|\{workdays\})/u.test(stripped);
+  if (explicitTotal || (!isNight && !isContinuous && /[0-9.]+\s*小时/u.test(stripped))) {
+    fams.add('hours');
+  }
+  return fams;
+}
+
+export function posterTemplateFamilies(entry: { family?: string; prints?: readonly string[]; title: string; sub: string }): Set<string> {
+  const out = new Set<string>();
+  if (entry.family) out.add(entry.family);
+  if (Array.isArray(entry.prints)) {
+    for (const f of entry.prints) if (f) out.add(f);
+  }
+  for (const f of inferCopyFamilies(entry.title)) out.add(f);
+  for (const f of inferCopyFamilies(entry.sub)) out.add(f);
+  return out;
+}
+
+function hasFamilyOverlap(a: ReadonlySet<string>, exclude: ReadonlySet<string>): boolean {
+  if (exclude.size === 0) return false;
+  for (const f of a) if (exclude.has(f)) return true;
+  return false;
 }
 
 function compareCond(left: number, op: CopyCondOp, right: number): boolean {
@@ -545,13 +930,15 @@ function isFallbackEntry(entry: { when: readonly CopyCond[] }): boolean {
 }
 
 function entryFits(
-  entry: { period: 'daily' | '7d'; when: readonly CopyCond[] },
+  entry: { period: V2CopyPeriod; when: readonly CopyCond[]; story?: string },
   texts: readonly string[],
   period: UsageReportV2Period,
   facts: Record<string, number | null>,
   words: Record<string, string | null>,
+  story?: string | null,
 ): boolean {
   if (PERIOD_OF[entry.period] !== period) return false;
+  if (entry.story && entry.story !== story) return false;
   for (const [field, op, target] of entry.when) {
     if (!Object.prototype.hasOwnProperty.call(facts, field)) return false;
     const val = facts[field];
@@ -563,6 +950,7 @@ function entryFits(
       if (!Object.prototype.hasOwnProperty.call(words, key) || words[key] === null) return false;
     }
   }
+  if (entryFlaggedV2(texts, entry.story, words)) return false;
   return true;
 }
 
@@ -583,20 +971,85 @@ export function fillCopyV2(
   return spacedChinese(out);
 }
 
-/** 选出当前这一期可用且已填数的全部图上短句（有正经句子时不混入保底句） */
-export function eligiblePosterLines(view: UsageReportV2View, bank: V2CopyBankData): UsageReportV2PosterCopy[] {
+/** 选出当前这一期可用且已填数的全部图上短句（支持按看点筛选与同图家族避重） */
+export function eligiblePosterLines(
+  view: UsageReportV2View,
+  bank: V2CopyBankData,
+  opts?: { story?: string | null; excludeFamilies?: readonly string[] },
+): UsageReportV2PosterCopy[] {
   const { facts, words } = factsWordsV2(view);
   const rel = dayRelationOf(view);
+  const activeStoryKey = opts?.story !== undefined ? opts.story : (view.story ?? null);
+  const excludeSet = new Set(opts?.excludeFamilies ?? []);
   const matched = bank.poster_templates
-    .filter((entry) => entryFits(entry, [entry.title, entry.sub], view.period, facts, words))
+    .filter((entry) => entryFits(entry, [entry.title, entry.sub], view.period, facts, words, activeStoryKey))
     .sort((a, b) => a.id.localeCompare(b.id));
   const nonFallback = matched.filter((entry) => !isFallbackEntry(entry));
-  const pool = nonFallback.length > 0 ? nonFallback : matched;
-  return pool.map((entry) => ({
-    id: entry.id,
-    title: fillCopyV2(entry.title, words, rel),
-    sub: fillCopyV2(entry.sub, words, rel),
-  }));
+  const basePool = nonFallback.length > 0 ? nonFallback : matched;
+  const filled = basePool.map((entry) => {
+    const title = fillCopyV2(entry.title, words, rel);
+    const sub = fillCopyV2(entry.sub, words, rel);
+    const fams = [...posterTemplateFamilies({ ...entry, title, sub })];
+    return {
+      id: entry.id,
+      title,
+      sub,
+      ...(entry.story ? { story: entry.story } : {}),
+      ...(entry.family ? { family: entry.family } : {}),
+      prints: fams,
+    };
+  });
+  if (excludeSet.size === 0) return filled;
+  const deduped = filled.filter((p) => !hasFamilyOverlap(new Set(p.prints ?? []), excludeSet));
+  return deduped.length > 0 ? deduped : filled;
+}
+
+/** 判断某套母题在当前这一期是否具备必要指标（m02/m03/m16/m23 及 4 款新图缺指标时移出候选池，绝不退回工时） */
+export function isMotifEligible(motif: MotifCatalogEntry, view: UsageReportV2View): boolean {
+  const w = motif.weights[view.period] ?? motif.weights.weekly_7d ?? 1;
+  if (w <= 0) return false;
+  const reqs = motif.requires ?? [];
+  if (reqs.length === 0) return true;
+  const hidden = new Set(view.hidden ?? []);
+  const m = view.metrics;
+  for (const req of reqs) {
+    if (hidden.has(req)) return false;
+    const cov = view.coverage && Object.prototype.hasOwnProperty.call(view.coverage, req) ? view.coverage[req] : undefined;
+    if (cov && cov.level === 'off') return false;
+    if (req === 'leverage') {
+      if (!(Number(m.owner_inputs ?? 0) >= 3 && Number(m.minutes_per_input ?? 0) > 0)) return false;
+    } else if (req === 'nonstop') {
+      const floor = view.period === 'daily' ? 6 : 12;
+      if (!(m.nonstop && Number(m.nonstop.hours ?? 0) >= floor)) return false;
+    } else if (req === 'hands') {
+      if (!(m.hands && Number(m.hands.commands ?? 0) > 0)) return false;
+    } else if (req === 'tokens') {
+      if (!(m.tokens && Number(m.tokens.input ?? 0) > 0)) return false;
+    } else if (req === 'book') {
+      if (!(m.book && Number(m.book.days ?? 0) >= 2 && Number(m.book.rounds ?? 0) > 0)) return false;
+    } else if (req === 'sleep') {
+      const hasOne = Boolean(m.sleep && Number(m.sleep.ai_hours ?? 0) > 0);
+      const hasMany = Array.isArray(m.sleeps) && m.sleeps.some((s) => Number(s?.ai_hours ?? 0) > 0);
+      if (!hasOne && !hasMany) return false;
+    } else if (req === 'multi_day') {
+      if (view.period === 'daily' || !Array.isArray(view.series.days) || view.series.days.length < 2) return false;
+    }
+  }
+  return true;
+}
+
+/** 这一期真正可进入抽签候选池的母题集合 */
+export function eligibleMotifsForView(view: UsageReportV2View, catalog: MotifCatalogData): MotifCatalogEntry[] {
+  const ok = catalog.motifs.filter((m) => isMotifEligible(m, view));
+  return ok.length > 0 ? ok : [...catalog.motifs];
+}
+
+/** 这一期可轮换的主角看点顺序（除兜底外排除工时） */
+export function leadStoriesOf(view: UsageReportV2View): string[] {
+  const list = Array.isArray(view.stories) ? view.stories : [];
+  const main = list.filter((s) => s && s.role === 'main').map((s) => s.key);
+  const nonHours = main.filter((key) => key !== 'hours');
+  return nonHours.length > 0 ? nonHours : main;
 }
 
 /** 按自定义名字稳定生成 5×5 左右对称私章格子（与 covey/app/panels/report_view.py seal_of 同结构） */
@@ -662,10 +1115,100 @@ export function saveRecentMotifs(recent: readonly string[]): void {
   }
 }
 
+function pickWeightedMotif(
+  candidates: readonly MotifCatalogEntry[],
+  period: UsageReportV2Period,
+  rnd: () => number,
+): MotifCatalogEntry {
+  const weightOf = (m: MotifCatalogEntry): number => m.weights[period] ?? m.weights.weekly_7d ?? 1;
+  const totalW = candidates.reduce((acc, m) => acc + weightOf(m), 0);
+  let left = rnd() * totalW;
+  let chosen = candidates[candidates.length - 1];
+  for (const m of candidates) {
+    left -= weightOf(m);
+    if (left < 0) {
+      chosen = m;
+      break;
+    }
+  }
+  return chosen;
+}
+
+function pickPosterForMotif(
+  view: UsageReportV2View,
+  motif: MotifCatalogEntry,
+  story: string | null,
+  currentPosterId: string | null,
+  bank: V2CopyBankData,
+  rnd: () => number,
+): UsageReportV2PosterCopy | null {
+  const exclude = motif.hero_families ?? [];
+  const posters = eligiblePosterLines(view, bank, { story, excludeFamilies: exclude });
+  if (posters.length === 0) return view.copy.poster;
+  const storyFirst = story ? posters.filter((p) => p.story === story) : [];
+  const base = storyFirst.length > 0 ? storyFirst : posters;
+  const other = base.filter((p) => p.id !== currentPosterId);
+  const pool = other.length > 0 ? other : posters.filter((p) => p.id !== currentPosterId);
+  const finalPool = pool.length > 0 ? pool : base;
+  return finalPool[Math.min(Math.floor(rnd() * finalPool.length), finalPool.length - 1)];
+}
+
+/**
+ * 解析首屏底稿：若后端抽中的母题对本期缺关键指标（如 hands 为 off 时抽到 m16），
+ * 用同一颗确定性种子改挑本期合格母题；若已合格则原样沿用服务端抽签，同时确保标题不与主体撞家族。
+ */
+export function resolveInitialV2Card(
+  view: UsageReportV2View,
+  catalog: MotifCatalogData,
+  bank: V2CopyBankData,
+): { draw: UsageReportV2Draw; poster: UsageReportV2PosterCopy | null; story: string | null } {
+  const leads = leadStoriesOf(view);
+  const curEntry = catalog.motifs.find((m) => m.id === view.draw.motif);
+  let story = view.story ?? leads[0] ?? null;
+  // 若首图母题本身绑定具体看点（如 m24 主战场、m03 不停机、m15 并发峰值）且当前 story 与之不符，
+  // 优先对齐到本期主角看点，未命中再对齐到本期 aux 看点，确保左图与右栏「本张看点」一致
+  if (curEntry && isMotifEligible(curEntry, view) && curEntry.stories?.length && (!story || !curEntry.stories.includes(story))) {
+    const matchedLead = leads.find((k) => curEntry.stories!.includes(k));
+    const matchedAny = matchedLead
+      ?? (Array.isArray(view.stories) ? view.stories.find((s) => s && curEntry.stories!.includes(s.key))?.key : undefined);
+    if (matchedAny) story = matchedAny;
+  }
+  let draw = view.draw;
+  let chosen = curEntry;
+  if (!curEntry || !isMotifEligible(curEntry, view)) {
+    const eligible = eligibleMotifsForView(view, catalog);
+    const storyMatched = story ? eligible.filter((m) => m.stories?.includes(story)) : [];
+    const pool = storyMatched.length > 0 ? storyMatched : eligible;
+    const rnd = mulberry32(view.draw.seed || v2Seed(view.owner.seed, view.period, view.date_key, view.draw.nonce));
+    chosen = pickWeightedMotif(pool, view.period, rnd);
+    const variant = Math.min(Math.floor(rnd() * chosen.variants), Math.max(0, chosen.variants - 1));
+    const seriesName = catalog.series.find((s) => s.id === chosen?.series)?.name ?? '';
+    draw = {
+      ...view.draw,
+      motif: chosen.id,
+      name: chosen.name,
+      series: chosen.series,
+      series_name: seriesName,
+      variant,
+    };
+  }
+  const heroSet = new Set(chosen?.hero_families ?? []);
+  let poster = view.copy.poster;
+  if (poster && heroSet.size > 0) {
+    const pf = posterTemplateFamilies(poster);
+    if (hasFamilyOverlap(pf, heroSet)) {
+      const rnd = mulberry32(draw.seed || 1);
+      poster = chosen ? pickPosterForMotif(view, chosen, story, poster.id, bank, rnd) : poster;
+    }
+  }
+  return { draw, poster, story };
+}
+
 /**
  * 网页端即时「换一张」：
- * - 用同源 FNV-1a32(owner_seed|period|date_key|nonce) + mulberry32 抽新母题、配色变体与图上短句；
- * - 避开最近 10 次抽过的母题，并避开眼前这张所属系列（和 core/report_motifs.py draw 完全同口径）。
+ * - 按本期看点列表（stories 主角）顺序轮换；
+ * - 先把缺指标母题（m02/m03/m16/m23 及新专卡）移出候选池，再守近 10 次避重与同系列避重，
+ *   并在合规候选里优先挑匹配当前看点的母题、避开与主体撞家族的标题短句。
  */
 export function rerollCardLocally(
   view: UsageReportV2View,
@@ -674,38 +1217,39 @@ export function rerollCardLocally(
   recentMotifs: readonly string[],
   catalog: MotifCatalogData,
   bank: V2CopyBankData,
+  currentStory?: string | null,
 ): V2LocalReroll {
   const nextNonce = currentDraw.nonce + 1;
   const nextSeed = v2Seed(view.owner.seed, view.period, view.date_key, nextNonce);
   const rnd = mulberry32(nextSeed);
 
+  const leads = leadStoriesOf(view);
+  const curStory = currentStory !== undefined ? currentStory : (view.story ?? leads[0] ?? null);
+  let nextStory: string | null = curStory;
+  if (leads.length > 1) {
+    const idx = curStory ? leads.indexOf(curStory) : -1;
+    nextStory = leads[(idx + 1) % leads.length];
+  } else if (leads.length === 1) {
+    nextStory = leads[0];
+  } else {
+    nextStory = null;
+  }
+
   const recentWithCurrent = pushRecentMotif(recentMotifs, currentDraw.motif);
   const recentSet = new Set(recentWithCurrent);
-  const pool = catalog.motifs;
+  const pool = eligibleMotifsForView(view, catalog);
   const fresh = pool.filter((m) => !recentSet.has(m.id));
   const step1 = fresh.length > 0 ? fresh : [...pool];
   const apart = step1.filter((m) => m.series !== currentDraw.series);
-  const candidates = apart.length > 0 ? apart : step1;
+  const step2 = apart.length > 0 ? apart : step1;
+  const storyMatched = nextStory ? step2.filter((m) => m.stories?.includes(nextStory)) : [];
+  const candidates = storyMatched.length > 0 ? storyMatched : step2;
 
-  const totalW = candidates.reduce((acc, m) => acc + (m.weights[view.period] ?? 1), 0);
-  let left = rnd() * totalW;
-  let chosen = candidates[candidates.length - 1];
-  for (const m of candidates) {
-    left -= m.weights[view.period] ?? 1;
-    if (left < 0) {
-      chosen = m;
-      break;
-    }
-  }
+  const chosen = pickWeightedMotif(candidates, view.period, rnd);
   const variant = Math.min(Math.floor(rnd() * chosen.variants), Math.max(0, chosen.variants - 1));
   const seriesName = catalog.series.find((s) => s.id === chosen.series)?.name ?? '';
 
-  const posters = eligiblePosterLines(view, bank);
-  const otherPosters = posters.filter((p) => p.id !== currentPosterId);
-  const posterPool = otherPosters.length > 0 ? otherPosters : posters;
-  const poster = posterPool.length > 0
-    ? posterPool[Math.min(Math.floor(rnd() * posterPool.length), posterPool.length - 1)]
-    : view.copy.poster;
+  const poster = pickPosterForMotif(view, chosen, nextStory, currentPosterId, bank, rnd);
 
   return {
     draw: {
@@ -718,16 +1262,31 @@ export function rerollCardLocally(
       variant,
     },
     poster,
+    story: nextStory,
     recent: pushRecentMotif(recentWithCurrent, chosen.id),
   };
 }
 
-/** 按前端覆写（换一张 / 自定义名字 / 隐藏姓名）合成实际交给 CoveyReport.renderMotif 的视图对象 */
+function redactBattlefieldRows(
+  rows: readonly UsageReportV2BattlefieldRow[],
+  by: string | undefined,
+): UsageReportV2BattlefieldRow[] {
+  const unit = by === 'project' ? '专项' : '仓库';
+  return rows.map((r, idx) => {
+    const fallbackCode = `${unit} ${String.fromCharCode(65 + (idx % 26))}`;
+    const rawCode = typeof r.code === 'string' ? stripTopicIds(r.code) : '';
+    const alias = rawCode ? spacedChinese(rawCode) : fallbackCode;
+    return { ...r, name: alias, code: alias };
+  });
+}
+
+/** 按前端覆写（换一张 / 上一张 / 自定义名字 / 隐藏姓名）合成交给 CoveyReport.renderMotif 的视图对象，入口统一脱敏且不修改原对象 */
 export function buildEffectiveV2View(
   base: UsageReportV2View,
   opts: {
     draw?: UsageReportV2Draw | null;
     poster?: UsageReportV2PosterCopy | null;
+    story?: string | null;
     hideName?: boolean;
     customName?: string | null;
   },
@@ -738,14 +1297,56 @@ export function buildEffectiveV2View(
   const effectiveSeal = !hide && custom && custom !== base.owner.name
     ? { ...base.owner.seal, grid: sealGridForName(custom) }
     : base.owner.seal;
+
+  let nextMetrics = base.metrics;
+  let nextStories = base.stories;
+  let nextTitles = base.titles;
+
+  if (hide) {
+    const bf = base.metrics.battlefield;
+    if (bf && Array.isArray(bf.rows)) {
+      nextMetrics = {
+        ...base.metrics,
+        battlefield: {
+          ...bf,
+          rows: redactBattlefieldRows(bf.rows, bf.by),
+        },
+      };
+    }
+    if (Array.isArray(base.stories)) {
+      nextStories = base.stories.map((s) => {
+        const nextText = s.anon ? { ...s.anon } : { ...s.text };
+        let nextValues = s.values;
+        if (s.key === 'battlefield' && isRecord(s.values) && Array.isArray(s.values.rows)) {
+          const valBy = typeof s.values.by === 'string' ? s.values.by : bf?.by;
+          nextValues = {
+            ...s.values,
+            rows: redactBattlefieldRows(s.values.rows as readonly UsageReportV2BattlefieldRow[], valBy),
+          };
+        }
+        return { ...s, text: nextText, values: nextValues };
+      });
+    }
+    if (Array.isArray(base.titles)) {
+      nextTitles = base.titles.map((t) => ({
+        ...t,
+        text: typeof t.anon === 'string' ? t.anon : t.text,
+      }));
+    }
+  }
+
   return {
     ...base,
+    ...(opts.story !== undefined ? { story: opts.story } : {}),
     owner: {
       ...base.owner,
       name: effectiveName,
       hidden: hide,
       seal: effectiveSeal,
     },
+    metrics: nextMetrics,
+    ...(nextStories !== undefined ? { stories: nextStories } : {}),
+    ...(nextTitles !== undefined ? { titles: nextTitles } : {}),
     draw: opts.draw ?? base.draw,
     copy: {
       ...base.copy,
@@ -755,6 +1356,14 @@ export function buildEffectiveV2View(
 }
 
 export function v2ReportFilename(view: UsageReportV2View, motifId: string): string {
-  const periodWord = view.period === 'daily' ? '日报' : `近${view.metrics.days}天周报`;
+  const periodWord = view.period === 'daily'
+    ? '日报'
+    : view.period === 'weekly_7d'
+      ? `近${view.metrics.days}天周报`
+      : view.period === 'rolling_30d'
+        ? '近30天'
+        : view.period === 'rolling_90d'
+          ? '近90天'
+          : '全部';
   return `covey-用量战报-${periodWord}-${view.date_key}-${motifId}.png`;
 }

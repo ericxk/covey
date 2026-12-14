@@ -24,6 +24,7 @@
     let heroSub = '';
     const rows = [];
 
+    const handsAux = k.coverageNote(view, 'hands');
     if (hands) {
       const cmds = Math.round(Number(hands.commands || 0));
       const failed = Math.round(Number(hands.failed || 0));
@@ -35,9 +36,9 @@
       heroLabel = isDaily ? '当日实测执行终端命令' : `近 ${m.days} 天实测执行命令`;
       heroNum = k.comma(cmds);
       heroUnit = '条';
-      heroSub = subs > 0
-        ? `按轮累计改 ${k.comma(files)} 个文件 · 调派 ${k.comma(subs)} 个帮手`
-        : `按轮累计改 ${k.comma(files)} 个文件 · 累计 ${k.one(m.hours)} 小时`;
+      const subParts = [`报错 ${k.comma(failed)} 条（失败率 ${k.pct(failRate)}）`];
+      if (handsAux) subParts.push(handsAux);
+      heroSub = subParts.join(' · ');
 
       rows.push({
         no: '01',
@@ -207,12 +208,13 @@
     const tblEnd = tblY + 34 + rows.length * rowH;
     out.push(`<rect x="${lx}" y="${tblY}" width="${span}" height="${tblEnd - tblY}" fill="none" stroke="${c.rule}" stroke-width="1.6"/>`);
 
-    // 底部验收意见栏 + 私章 + 微斜双圈红章（只印已核验与日期，不伪造合格阈值）
+    // 底部验收意见栏 + 私章 + 微斜双圈红章（只印已核验与日期，不伪造合格阈值，标题与主体家族去重）
     const footY = tblEnd + 24;
+    const summaryCopy = k.dedupCopy(view, hands ? ['hands', 'hours'] : ['pass', 'hours']);
     out.push(
       k.text('验收纪要', lx, footY + 14, {size: 13.5, weight: 700, fill: c.muted}),
-      k.lines(k.headline(view), lx, footY + 42, 24, {size: 17.5, weight: 800, fill: c.ink, width: 315, maxLines: 2}),
-      k.text(hands ? '* 文件数为各轮改过文件数相加，未跨轮去重' : k.subline(view), lx, by + bh - 44, {size: 12.5, fill: c.muted, width: 320}),
+      k.lines(summaryCopy.title, lx, footY + 42, 24, {size: 17.5, weight: 800, fill: c.ink, width: 315, maxLines: 2}),
+      k.text(hands ? `* 文件数为各轮改过文件数相加，未跨轮去重${handsAux ? ` · ${handsAux}` : ''}` : summaryCopy.sub, lx, by + bh - 44, {size: 12.5, fill: c.muted, width: 320}),
       k.seal(view.owner, lx + 308, footY + 56, 36, c.band),
       // 右侧竣工核验红章（严格避开文字）
       `<g transform="translate(${rx - 52},${footY + 54}) rotate(-9)" opacity="0.9">`,
@@ -229,5 +231,5 @@
     return out.join('');
   }
 
-  root.CoveyReport.register('m16', render, {palettes: PALETTES});
+  root.CoveyReport.register('m16', render, {palettes: PALETTES, heroFamilies: ['hands']});
 })(typeof window !== 'undefined' ? window : globalThis);

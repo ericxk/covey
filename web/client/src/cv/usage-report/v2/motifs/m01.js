@@ -68,15 +68,21 @@
     }
     const days = view.series.days || [];
     if (!days.length) return '';
-    const top = Math.max(...days.map(d => Number(d.hours || 0)), 0.001);
+    // 30 / 90 / 全部周期超过 7 天时按 7 段聚合，避免 30–60 个周几标签叠成一团
+    const items = days.length > 7
+      ? k.buckets(view, 7).map(b => ({label: b.label, hours: Number(b.value || 0), isPartial: Boolean(b.isPartial)}))
+      : days.map((d, i) => ({label: d.weekday, hours: Number(d.hours || 0), isPartial: Boolean(view.partial && i === days.length - 1)}));
+    const top = Math.max(...items.map(d => d.hours), 0.001);
     const cap = k.niceCeil(top, 1);
-    const pk = k.peakInfo(view).index;
-    const step = w / days.length;
+    let pk = 0;
+    items.forEach((d, i) => { if (d.hours > items[pk].hours) pk = i; });
+    const step = w / items.length;
     const bw = Math.min(54, step * 0.62);
-    days.forEach((d, i) => {
+    const lblSize = days.length > 7 ? 12.5 : 14.5;
+    items.forEach((d, i) => {
       const bx = x + i * step + (step - bw) / 2;
-      const hrs = Number(d.hours || 0);
-      const isLastPartial = Boolean(view.partial && i === days.length - 1);
+      const hrs = d.hours;
+      const isLastPartial = d.isPartial;
       if (hrs > 0) {
         const bh = Math.max(10, (hrs / cap) * (h - 26));
         const by = y + h - bh;
@@ -96,8 +102,8 @@
       } else {
         out.push(`<circle cx="${(bx + bw / 2).toFixed(1)}" cy="${(y + h - 3).toFixed(1)}" r="2.2" fill="${c.muted}" fill-opacity="0.5"/>`);
       }
-      const wkLbl = isLastPartial ? `${d.weekday}*` : d.weekday;
-      out.push(k.text(wkLbl, (bx + bw / 2).toFixed(1), y + h + 24, {size: 14.5, weight: i === pk ? 800 : 700, fill: i === pk ? c.ink : c.muted, anchor: 'middle'}));
+      const wkLbl = isLastPartial ? `${d.label}*` : d.label;
+      out.push(k.text(wkLbl, (bx + bw / 2).toFixed(1), y + h + 24, {size: lblSize, weight: i === pk ? 800 : 700, fill: i === pk ? c.ink : c.muted, anchor: 'middle'}));
     });
     return out.join('');
   }
