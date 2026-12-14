@@ -720,7 +720,8 @@ export const OLDER_ADAPTIVE_MAX_PAGES_PHONE = 3;
 export const OLDER_TOPIC_MAX_PAGES_DESKTOP = 3;
 export const OLDER_TOPIC_MAX_PAGES_PHONE = 2;
 
-const PHONE_LOCAL_MAX_DIALOGS = 14;
+export const PHONE_LOCAL_MAX_DIALOGS = 15;
+export const DESKTOP_LOCAL_MAX_DIALOGS = 40;
 const PHONE_LOCAL_MAX_GROUPS = 160;
 const DESKTOP_LOCAL_MAX_GROUPS = 600;
 const DAY_SEP_PX = 36;
@@ -806,9 +807,9 @@ export function isOlderGainEnough(
 }
 
 /**
- * 本地缓存已有未画组（start > 0）时，按折后可见内容计算本次应往前扩多少组：
- * 遇到大段折叠动态（几十条折成 1 个轻量 DOM 行）时一次跨过去，避免原地扩窗只多 0–40px；
- * 手机端同时限制单次新增重型对话块数，防止甩动时卡顿。
+ * 本地缓存已有未画组（start > 0）或刚拉回一大批历史组时，按折后可见内容计算本次应往前扩多少组：
+ * 遇到大段折叠动态（几十条折成 1 个轻量 DOM 行）时按块累加一次跨过去，避免原地扩窗只多 0–40px；
+ * 桌面与手机端同时限制单次新增重型对话块数（40 / 15），防止密集纯对话单帧挂载过多造成卡顿。
  */
 export function computeLocalEarlierStep(p: {
   groups: readonly Group[];
@@ -823,16 +824,17 @@ export function computeLocalEarlierStep(p: {
     return { step: 0, gain: { rows: 0, dialogs: 0, height: 0 }, reachesStart: true };
   }
   const maxGroups: number = Math.min(start, desktop ? DESKTOP_LOCAL_MAX_GROUPS : PHONE_LOCAL_MAX_GROUPS);
+  const maxDialogs: number = desktop ? DESKTOP_LOCAL_MAX_DIALOGS : PHONE_LOCAL_MAX_DIALOGS;
   const chunk: number = Math.max(1, desktop ? baseStep : Math.max(baseStep, 24));
   let take: number = Math.min(maxGroups, Math.max(1, baseStep));
   let gain: FeedGain = estimateFeedGain(buildFeedRows(groups.slice(start - take, start), ctx), desktop);
 
   while (take < maxGroups) {
     if (isOlderGainEnough(gain, { desktop, clientHeight })) break;
-    if (!desktop && gain.dialogs >= PHONE_LOCAL_MAX_DIALOGS) break;
+    if (gain.dialogs >= maxDialogs) break;
     const nextTake: number = Math.min(maxGroups, take + chunk);
     const nextGain: FeedGain = estimateFeedGain(buildFeedRows(groups.slice(start - nextTake, start), ctx), desktop);
-    if (!desktop && gain.dialogs > 0 && nextGain.dialogs > PHONE_LOCAL_MAX_DIALOGS) break;
+    if (gain.dialogs > 0 && nextGain.dialogs > maxDialogs) break;
     take = nextTake;
     gain = nextGain;
   }

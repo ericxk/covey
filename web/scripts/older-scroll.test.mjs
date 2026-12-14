@@ -10,6 +10,7 @@ import * as TS from '../client/src/cv/topicSlot.ts';
 import * as FR from '../client/src/cv/feedRows.ts';
 import * as C from '../client/src/cv/collab.ts';
 import * as R from '../client/src/cv/room.ts';
+import * as FW from '../client/src/cv/feedWindow.ts';
 import * as P from '../client/src/data/feedPage.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -155,7 +156,7 @@ test('computeLocalEarlierStep：手机端遇到大段折叠动态一次跨过不
   assert.ok(stepPhone.step > 70, `手机端本地扩窗须一次跨过 70 条折叠动态，实际 step=${stepPhone.step}`);
   assert.ok(stepPhone.gain.dialogs >= 3 && stepPhone.gain.height >= 900, `跨过折叠动态后应带出足够高度，实际 ${JSON.stringify(stepPhone.gain)}`);
 
-  // 场景 2：100 组全是重型对话，手机端应守住单次最多 14 个 dialog 块（但不低于 baseStep）
+  // 场景 2：100 组全是重型对话，手机端应守住单次最多 15 个 dialog 块（但不低于 baseStep）
   const rawHeavy = [];
   for (let i = 0; i < 60; i += 1) {
     const at = baseAt + i * 120;
@@ -173,6 +174,51 @@ test('computeLocalEarlierStep：手机端遇到大段折叠动态一次跨过不
   });
   assert.equal(heavyPhone.step, 24, '密集对话页手机端保持基础轻量步长，不盲目放大');
   assert.equal(heavyPhone.reachesStart, false);
+
+  // 场景 3：桌面密集纯对话页，FEED_STEP=40 且受 DESKTOP_LOCAL_MAX_DIALOGS=40 上限约束，单帧不挂载 150+ 重型对话块
+  const rawDenseDesktop = [];
+  for (let i = 0; i < 120; i += 1) {
+    const at = baseAt + i * 120;
+    rawDenseDesktop.push(mkTurn(L, i * 2 + 1, 'owner', at, { body: `桌面问题 ${i}` }));
+    rawDenseDesktop.push(mkTurn(L, i * 2 + 2, 'agent', at + 30, { body: `桌面回答 ${i}：${'细节说明。'.repeat(10)}` }));
+  }
+  const denseDesktopGroups = C.groupTurns(rawDenseDesktop);
+  const denseDesktop = FR.computeLocalEarlierStep({
+    groups: denseDesktopGroups,
+    start: denseDesktopGroups.length - 24,
+    desktop: true,
+    clientHeight: 900,
+    baseStep: 40,
+    ctx,
+  });
+  assert.equal(denseDesktop.step, 40, '桌面密集对话本地扩窗守住基础步长 40，单帧不盲目扩到 200');
+  assert.ok(denseDesktop.gain.dialogs <= FR.DESKTOP_LOCAL_MAX_DIALOGS, `桌面单帧对话块上限 <= ${FR.DESKTOP_LOCAL_MAX_DIALOGS}，实际 ${denseDesktop.gain.dialogs}`);
+  assert.equal(denseDesktop.reachesStart, false);
+
+  // 场景 4：桌面高折叠动态房间（160 条同天折叠动态 + 前置 8 轮对话），从 baseStep=40 起按块累加仍一次跨过整段折叠带
+  const rawDesktopFolded = [];
+  for (let i = 0; i < 8; i += 1) {
+    const at = baseAt + i * 120;
+    rawDesktopFolded.push(mkTurn(L, i * 2 + 1, 'owner', at, { body: `早期提问 ${i}` }));
+    rawDesktopFolded.push(mkTurn(L, i * 2 + 2, 'agent', at + 20, { body: `早期详细回复 ${i}：${'展开分析。'.repeat(16)}` }));
+  }
+  for (let i = 0; i < 160; i += 1) {
+    rawDesktopFolded.push(mkTurn(SUB, 1000 + i, 'agent', baseAt + 3000 + i * 15, { relayed_at: baseAt + 3000 + i * 15, body: `子话题交回 ${i}` }));
+  }
+  for (let i = 0; i < 24; i += 1) {
+    rawDesktopFolded.push(mkTurn(L, 2000 + i, 'agent', baseAt + 20000 + i * 60, { body: `末尾汇报 ${i}` }));
+  }
+  const desktopFoldedGroups = C.groupTurns(rawDesktopFolded);
+  const stepDesktopFold = FR.computeLocalEarlierStep({
+    groups: desktopFoldedGroups,
+    start: desktopFoldedGroups.length - 24,
+    desktop: true,
+    clientHeight: 900,
+    baseStep: 40,
+    ctx,
+  });
+  assert.ok(stepDesktopFold.step > 160, `桌面高折叠动态须按块累加一次跨过 160 条折叠动态，实际 step=${stepDesktopFold.step}`);
+  assert.ok(stepDesktopFold.gain.dialogs >= 5 && stepDesktopFold.gain.height >= 1400);
 });
 
 test('loadOlderRoom 与 loadOlderTurns 自适应多页补拉：达标即停、一次性原子并入不丢并发新消息、安全上限与半途出错保护', async () => {
@@ -360,6 +406,425 @@ test('loadOlderRoom 与 loadOlderTurns 自适应多页补拉：达标即停、�
   assert.equal(turnCalls.length, 2, '第 2 页 has_more=false 时自动停止');
   assert.equal(lastTurnBatch, 4, '最后一页到头时仍回调 shouldContinue 同步累计条数');
   assert.deepEqual(qcT.getQueryData(tKey).turns.map((t) => t.seq), [46, 47, 48, 49, 50]);
+
+  // 5) shouldContinue 抛异常时安全停拉并照常合并已取回页，不整批失败
+  const prevErr = console.error;
+  const errors = [];
+  console.error = (...args) => errors.push(args);
+  try {
+    roomCalls.length = 0;
+    let rThrowStep = 0;
+    roomHandler = async ({ before }) => {
+      rThrowStep += 1;
+      return {
+        butler_key: B,
+        turns: [mkTurn(L, 40 - rThrowStep, 'agent', before - 100)],
+        outbox: [],
+        cursor: null,
+        has_more: true,
+        floor: before - 100,
+      };
+    };
+    const rThrowStatus = await turnsMod.loadOlderRoom(qc, { scope: 'lead', project: PROJ }, undefined, {
+      limit: 200,
+      maxPages: 4,
+      shouldContinue: (_added, pages) => {
+        if (pages === 2) throw new Error('estimate boom');
+        return true;
+      },
+    });
+    assert.equal(rThrowStatus, 'loaded', 'loadOlderRoom 在 shouldContinue 抛错时须保留已取回页并返回 loaded');
+    assert.equal(roomCalls.length, 2, '第 2 页估算异常后立刻停拉，不再拉第 3 页');
+    assert.ok(qc.getQueryData(rKey).turns.some((t) => t.seq === 38), '已取回的第 2 页也照常并入缓存');
+
+    turnCalls.length = 0;
+    const qcT2 = makeQc([[tKey, {
+      topic: SNAP.topics[2],
+      turns: [mkTurn(SUB, 40, 'agent', 4000)],
+      question: null,
+      outbox: [],
+      has_more: true,
+    }]]);
+    turnsHandler = async ({ before }) => ({
+      topic: SNAP.topics[2],
+      turns: [mkTurn(SUB, before - 1, 'agent', 3900)],
+      question: null,
+      outbox: [],
+      has_more: true,
+    });
+    const tThrowStatus = await turnsMod.loadOlderTurns(qcT2, SUB, undefined, {
+      limit: 140,
+      maxPages: 3,
+      shouldContinue: () => {
+        throw new Error('turn estimate boom');
+      },
+    });
+    assert.equal(tThrowStatus, 'loaded', 'loadOlderTurns 在 shouldContinue 抛错时照常合并已取回页');
+    assert.equal(turnCalls.length, 1);
+    assert.deepEqual(qcT2.getQueryData(tKey).turns.map((t) => t.seq), [39, 40]);
+    assert.ok(errors.length >= 2, '估算异常须打印错误日志，不静默吞错');
+  } finally {
+    console.error = prevErr;
+  }
+
+  // 6) 补拉期间若缓存被整份替换为更新下界（或切换了管家），丢弃旧批防历史断层
+  const rKeyReplace = ['room', 'butler', ''];
+  const qcRep = makeQc([[rKeyReplace, {
+    butler_key: B,
+    turns: [mkTurn(B, 100, 'agent', 10000)],
+    outbox: [],
+    cursor: null,
+    has_more: true,
+    floor: 10000,
+  }]]);
+  roomHandler = async () => {
+    // 模拟冷启首屏整份替换为更新窗口（floor 从 10000 跳到 20000）
+    qcRep.setQueryData(rKeyReplace, {
+      butler_key: B,
+      turns: [mkTurn(B, 200, 'agent', 20000)],
+      outbox: [],
+      cursor: 'c-new',
+      has_more: true,
+      floor: 20000,
+    });
+    return {
+      butler_key: B,
+      turns: [mkTurn(B, 90, 'agent', 9000)],
+      outbox: [],
+      cursor: null,
+      has_more: true,
+      floor: 9000,
+    };
+  };
+  const repRoomStatus = await turnsMod.loadOlderRoom(qcRep, { scope: 'butler' }, undefined, { limit: 200, maxPages: 2 });
+  assert.equal(repRoomStatus, 'empty', '房间缓存下界更新后须丢弃旧批并返回 empty');
+  assert.deepEqual(qcRep.getQueryData(rKeyReplace).turns.map((t) => t.seq), [200], '不得把旧批 seq=90 拼到 seq=200 形成断层');
+
+  // 切换管家同样丢弃旧批
+  const qcButler = makeQc([[rKeyReplace, {
+    butler_key: B,
+    turns: [mkTurn(B, 100, 'agent', 10000)],
+    outbox: [],
+    cursor: null,
+    has_more: true,
+    floor: 10000,
+  }]]);
+  roomHandler = async () => {
+    qcButler.setQueryData(rKeyReplace, {
+      butler_key: 'butler-2',
+      turns: [mkTurn('butler-2', 1, 'agent', 9500)],
+      outbox: [],
+      cursor: 'c-b2',
+      has_more: false,
+      floor: 9500,
+    });
+    return {
+      butler_key: B,
+      turns: [mkTurn(B, 90, 'agent', 9000)],
+      outbox: [],
+      cursor: null,
+      has_more: true,
+      floor: 9000,
+    };
+  };
+  const butlerSwapStatus = await turnsMod.loadOlderRoom(qcButler, { scope: 'butler' }, undefined, { limit: 200, maxPages: 1 });
+  assert.equal(butlerSwapStatus, 'empty', '补拉期间切换管家须丢弃旧管家历史批');
+  assert.equal(qcButler.getQueryData(rKeyReplace).butler_key, 'butler-2');
+  assert.equal(qcButler.getQueryData(rKeyReplace).turns.length, 1);
+
+  // 单话题 loadOlderTurns 同理：latest 下界 seq 变大时丢弃旧批
+  const qcTRep = makeQc([[tKey, {
+    topic: SNAP.topics[2],
+    turns: [mkTurn(SUB, 50, 'agent', 5000)],
+    question: null,
+    outbox: [],
+    has_more: true,
+  }]]);
+  turnsHandler = async () => {
+    qcTRep.setQueryData(tKey, {
+      topic: SNAP.topics[2],
+      turns: [mkTurn(SUB, 120, 'agent', 12000)],
+      question: null,
+      outbox: [],
+      has_more: true,
+    });
+    return {
+      topic: SNAP.topics[2],
+      turns: [mkTurn(SUB, 40, 'agent', 4000)],
+      question: null,
+      outbox: [],
+      has_more: true,
+    };
+  };
+  const repTurnStatus = await turnsMod.loadOlderTurns(qcTRep, SUB, undefined, { limit: 140, maxPages: 1 });
+  assert.equal(repTurnStatus, 'empty', '单话题缓存整份替换为更新窗口时丢弃旧批防断层');
+  assert.deepEqual(qcTRep.getQueryData(tKey).turns.map((t) => t.seq), [120]);
+});
+
+test('自动连拉总条数预算：单次停在顶部区内超预算（桌面 1600 / 手机 640）即封顶防稀疏筛选静默拉取数千条', () => {
+  const base = {
+    paneActive: true,
+    hold: false,
+    loaded: true,
+    restored: true,
+    canEarlier: true,
+    fetchingOlder: false,
+    olderError: false,
+    scrollTop: 100,
+    clientHeight: 900,
+    autoChain: 2,
+    hasPendingJump: false,
+    desktop: true,
+    follow: false,
+  };
+  assert.equal(TS.shouldAutoLoadOlder({ ...base, autoTurns: 1200 }), true);
+  assert.equal(TS.shouldAutoLoadOlder({ ...base, autoTurns: TS.AUTO_CHAIN_MAX_TURNS_DESKTOP }), false, '桌面达到 1600 条预算即封顶');
+  assert.equal(TS.isAutoLoadCapped(2, TS.AUTO_CHAIN_MAX_TURNS_DESKTOP, true), true);
+
+  assert.equal(TS.shouldAutoLoadOlder({ ...base, desktop: false, autoTurns: 480 }), true);
+  assert.equal(TS.shouldAutoLoadOlder({ ...base, desktop: false, autoTurns: TS.AUTO_CHAIN_MAX_TURNS_PHONE }), false, '手机达到 640 条预算即封顶');
+  assert.equal(TS.isAutoLoadCapped(2, TS.AUTO_CHAIN_MAX_TURNS_PHONE, false), true);
+});
+
+test('头插与尾加区分、分段上屏步长与全部动态筛选切换竞态隔离', async () => {
+  // 1) nextWin groups 事件区分 prepended（头插）与 tail（尾加）
+  assert.equal(FW.nextWin(24, { t: 'groups', lenWas: 30, len: 100, follow: false, lineIdx: -1, prepended: 70 }), 24, '纯头插 70 组不盲目扩窗');
+  assert.equal(FW.nextWin(24, { t: 'groups', lenWas: 30, len: 102, follow: false, lineIdx: -1, prepended: 70 }), 26, '同时头插 70 组 + 尾加 2 组只为尾加的 2 组扩窗');
+  assert.equal(FW.nextWin(24, { t: 'groups', lenWas: 30, len: 35, follow: false, lineIdx: -1, prepended: 0 }), 29, '纯尾加 5 组照旧保住原起点');
+
+  // 2) 加载 useFeedWindow 纯函数核对 countPrependedGroups / feedViewScopeId / computeFetchedExpandStep
+  const fwMod = loadTsModule('cv/useFeedWindow.ts', {
+    react: {
+      default: {},
+      useCallback: (f) => f,
+      useEffect: () => {},
+      useLayoutEffect: () => {},
+      useMemo: (f) => f(),
+      useRef: (v) => ({ current: v }),
+      useState: (v) => [typeof v === 'function' ? v() : v, () => {}],
+    },
+    './feedRows': FR,
+    './feedWindow': FW,
+    './topicSlot': TS,
+    './collab': C,
+    './room': R,
+  });
+
+  assert.equal(fwMod.FEED_STEP, 40);
+  assert.equal(fwMod.FEED_STEP_PHONE, 15);
+
+  const gOf = (id) => ({ owner: [mkTurn(SUB, id, 'owner', id * 10)], agent: mkTurn(SUB, id + 1000, 'agent', id * 10 + 1), n: 1 });
+  const oldGroups = [gOf(10), gOf(11), gOf(12)];
+  const snap = { len: oldGroups.length, head0: fwMod.groupKey(oldGroups[0]), head1: fwMod.groupKey(oldGroups[1]) };
+  assert.equal(fwMod.countPrependedGroups(snap, [...oldGroups, gOf(13), gOf(14)]), 0, '尾加 2 组 -> prepended=0');
+  assert.equal(fwMod.countPrependedGroups(snap, [gOf(7), gOf(8), gOf(9), ...oldGroups]), 3, '头插 3 组 -> prepended=3');
+  assert.equal(fwMod.countPrependedGroups(snap, [gOf(8), gOf(9), ...oldGroups, gOf(13)]), 2, '头插 2 组 + 尾加 1 组 -> prepended=2');
+  // 孤儿 agent 首组与旧页 owner 合并后 head0 变键，靠 head1 仍精确识别头插数
+  const mergedHead0 = { owner: [mkTurn(SUB, 9, 'owner', 90)], agent: oldGroups[0].agent, n: 1 };
+  assert.equal(fwMod.countPrependedGroups(snap, [gOf(7), gOf(8), mergedHead0, oldGroups[1], oldGroups[2]]), 2, '首组合并改键时靠 head1 仍精确识别头插数');
+
+  // 3) computeFetchedExpandStep：密集纯对话按单帧上限分段挂载，高折叠动态整批跨过
+  const ctx = { mode: 'topic', topicKey: SUB, snap: SNAP };
+  const heavyTurns = [];
+  for (let i = 0; i < 70; i += 1) {
+    heavyTurns.push(mkTurn(SUB, i * 2 + 1, 'owner', 1000 + i * 60, { body: `提问 ${i}` }));
+    heavyTurns.push(mkTurn(SUB, i * 2 + 2, 'agent', 1020 + i * 60, { body: `详细回答 ${i}：${'内容。'.repeat(20)}` }));
+  }
+  const heavyGrouped = C.groupTurns(heavyTurns);
+  const heavyBatchDesktop = { groups: heavyGrouped, gain: FR.estimateFeedGain(FR.buildFeedRows(heavyGrouped, ctx), true) };
+  assert.equal(
+    fwMod.computeFetchedExpandStep({ batch: heavyBatchDesktop, desktop: true, clientHeight: 900, baseStep: fwMod.FEED_STEP, ctx }),
+    40,
+    '桌面拉回 70 组密集对话时本帧仅挂载 40 组，余量留本地缓存',
+  );
+  const heavyPhoneGrouped = heavyGrouped.slice(0, 30);
+  const heavyBatchPhone = { groups: heavyPhoneGrouped, gain: FR.estimateFeedGain(FR.buildFeedRows(heavyPhoneGrouped, ctx), false) };
+  assert.equal(
+    fwMod.computeFetchedExpandStep({ batch: heavyBatchPhone, desktop: false, clientHeight: 700, baseStep: fwMod.FEED_STEP_PHONE, ctx }),
+    15,
+    '手机拉回 30 组密集对话时本帧仅挂载 15 组，整分一页消除碎尾巴与整批上屏卡顿',
+  );
+
+  // 高折叠房间拉回 200 条（仅 4 个对话块）-> 一次整批跨过
+  const roomCtx = { mode: 'chat', room: { lead: { key: L, project: PROJ } }, topicKey: L, butlerKey: B, snap: SNAP };
+  const foldedBatchTurns = [];
+  for (let i = 0; i < 180; i += 1) {
+    foldedBatchTurns.push(mkTurn(SUB, 500 + i, 'agent', 20000 + i * 15, { relayed_at: 20000 + i * 15, body: `交回 ${i}` }));
+  }
+  for (let i = 0; i < 4; i += 1) {
+    foldedBatchTurns.push(mkTurn(L, 500 + i * 2, 'owner', 30000 + i * 60, { body: `问题 ${i}` }));
+    foldedBatchTurns.push(mkTurn(L, 501 + i * 2, 'agent', 30020 + i * 60, { body: `回答 ${i}` }));
+  }
+  const foldedGrouped = C.groupTurns(foldedBatchTurns);
+  const foldedBatchPhone = { groups: foldedGrouped, gain: FR.estimateFeedGain(FR.buildFeedRows(foldedGrouped, roomCtx), false) };
+  assert.equal(
+    fwMod.computeFetchedExpandStep({ batch: foldedBatchPhone, desktop: false, clientHeight: 700, baseStep: fwMod.FEED_STEP_PHONE, ctx: roomCtx }),
+    foldedGrouped.length,
+    '高折叠动态批次（dialog <= 15）一次整批跨过不残留未挂动态',
+  );
+
+  // 4) feedViewScopeId：全部动态固定 topicKey='activity' 下切成员、角色或未读筛选均产生不同作用域 ID
+  const idAll = fwMod.feedViewScopeId({ topicKey: 'activity', roomSpec: { scope: 'activity', role: 'all', unreadOnly: false }, memberKey: null });
+  const idUnread = fwMod.feedViewScopeId({ topicKey: 'activity', roomSpec: { scope: 'activity', role: 'all', unreadOnly: true }, memberKey: null });
+  const idButler = fwMod.feedViewScopeId({ topicKey: 'activity', roomSpec: { scope: 'activity', role: 'butler', unreadOnly: false }, memberKey: B });
+  const idLead = fwMod.feedViewScopeId({ topicKey: 'activity', roomSpec: { scope: 'activity', role: 'lead', unreadOnly: false }, memberKey: L });
+  assert.equal(new Set([idAll, idUnread, idButler, idLead]).size, 4, '切换全部动态角色/成员/未读筛选须区分 viewScopeId');
+
+  // 5) 真实异步竞态验证：全部动态页在途拉取期间切换成员筛选，旧请求回调不得污染新视图窗口与加载态
+  const pendingRoomReqs = [];
+  const slots = [];
+  const effects = [];
+  let cursor = 0;
+  const depsChanged = (a, b) => !a || !b || a.length !== b.length || a.some((v, i) => !Object.is(v, b[i]));
+  const fakeReact = {
+    default: {},
+    useState(init) {
+      const idx = cursor++;
+      if (idx >= slots.length) slots.push(typeof init === 'function' ? init() : init);
+      return [slots[idx], (v) => { slots[idx] = typeof v === 'function' ? v(slots[idx]) : v; }];
+    },
+    useRef(init) {
+      const idx = cursor++;
+      if (idx >= slots.length) slots.push({ current: init });
+      return slots[idx];
+    },
+    useCallback(fn, deps) {
+      const idx = cursor++;
+      if (idx >= slots.length || depsChanged(slots[idx].deps, deps)) slots[idx] = { fn, deps };
+      return slots[idx].fn;
+    },
+    useMemo(fn, deps) {
+      const idx = cursor++;
+      if (idx >= slots.length || depsChanged(slots[idx].deps, deps)) slots[idx] = { val: fn(), deps };
+      return slots[idx].val;
+    },
+    useEffect(fn, deps) {
+      const idx = cursor++;
+      const prev = slots[idx];
+      if (!prev || depsChanged(prev.deps, deps)) {
+        slots[idx] = { deps, cleanup: prev?.cleanup };
+        effects.push({ idx, fn });
+      }
+    },
+    useLayoutEffect() {},
+  };
+  const prevWin = globalThis.window;
+  globalThis.window = {
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  };
+  try {
+    const raceMod = loadTsModule('cv/useFeedWindow.ts', {
+      react: fakeReact,
+      '@client/src/api/workbench': { ROOM_PAGE: 200, ROOM_PAGE_PHONE: 80, TURNS_PAGE: 140, TURNS_PAGE_PHONE: 60 },
+      '@client/src/hooks/use-workbench': {
+        loadOlderRoom: (_qc, spec, _until, opts) => new Promise((resolve) => {
+          pendingRoomReqs.push({ spec, opts, resolve });
+        }),
+        loadOlderTurns: async () => 'empty',
+        turnsKey: (k) => ['turns', k],
+      },
+      '@client/src/lib/conv-store': { getFeedWin: () => undefined, getScroll: () => undefined, setFeedWin: () => {} },
+      './PaneContext': { usePaneNavigate: () => () => {} },
+      './scrollFollow': { NEAR_BOTTOM: 80, distance: () => 0, unfollow: (x) => x },
+      './feedWindow': FW,
+      './unread': { lineBefore: () => -1 },
+      './room': R,
+      './feedRows': FR,
+      './topicSlot': TS,
+      './collab': C,
+    });
+
+    const baseGroups = Array.from({ length: 40 }, (_, i) => gOf(i + 1));
+    const renderHook = (props) => {
+      cursor = 0;
+      effects.length = 0;
+      const out = raceMod.useFeedWindow(props);
+      for (const eff of effects.splice(0)) {
+        if (typeof slots[eff.idx].cleanup === 'function') slots[eff.idx].cleanup();
+        slots[eff.idx].cleanup = eff.fn();
+      }
+      return out;
+    };
+    const commonProps = {
+      topicKey: 'activity',
+      desktop: true,
+      groups: baseGroups,
+      hall: false,
+      anchor: null,
+      roomTurns: [],
+      room: {},
+      roomProject: null,
+      older: true,
+      qc: {},
+      box: { current: null },
+      fs: { current: { follow: false, homing: false, ownTop: null, lastTop: 0 } },
+      scrollCause: { current: 'user' },
+      quietFor: () => 0,
+      restored: { current: true },
+      hold: false,
+      loaded: true,
+      paneActive: true,
+      turns: [],
+      location: { key: 'k1', pathname: '/activity', search: '', hash: '' },
+      syncLatest: () => {},
+      setHl: () => {},
+    };
+
+    const propsAll = {
+      ...commonProps,
+      roomSpec: { scope: 'activity', role: 'all', unreadOnly: false },
+      roomProjection: { isActivityRoom: true, role: 'all', memberKey: null, unreadOnly: false, butlerKey: B, snap: SNAP },
+      feedRowCtx: { mode: 'chat', room: { scope: 'activity' }, topicKey: 'activity', butlerKey: B, snap: SNAP },
+    };
+    // 1) 在「全部成员」视图发起一次加载（groups 仅 6 组 <= 首帧 8 组，start=0 直接发起网络请求）
+    const shortGroups = baseGroups.slice(0, 6);
+    let r = renderHook({ ...propsAll, groups: shortGroups });
+    r.retryOlder();
+    assert.equal(pendingRoomReqs.length, 1, '全部成员视图应发起 1 次 loadOlderRoom');
+    r = renderHook({ ...propsAll, groups: shortGroups });
+    assert.equal(r.fetchingOlder, true);
+
+    // 2) 请求仍在途时切换到「只看负责人」成员筛选（固定 topicKey='activity' 不重挂）
+    const propsLead = {
+      ...commonProps,
+      groups: baseGroups,
+      roomSpec: { scope: 'activity', role: 'lead', unreadOnly: false },
+      roomProjection: { isActivityRoom: true, role: 'lead', memberKey: L, unreadOnly: false, butlerKey: B, snap: SNAP },
+      feedRowCtx: { mode: 'chat', room: { scope: 'activity' }, topicKey: 'activity', butlerKey: B, snap: SNAP },
+    };
+    r = renderHook(propsLead);
+    r = renderHook(propsLead);
+    assert.equal(r.fetchingOlder, false, '切筛选后立即解除旧请求的加载中锁死态');
+    assert.equal(r.start, 40 - raceMod.FEED_WINDOW, '切筛选后窗口重置为基线窗口');
+
+    // 3) 新视图发起自己的加载请求，随后旧请求回调触发 shouldContinue + resolve('loaded')
+    const leadShort = baseGroups.slice(0, 6);
+    r = renderHook({ ...propsLead, groups: leadShort });
+    r.retryOlder();
+    assert.equal(pendingRoomReqs.length, 2, '新视图可立即发起自己的加载请求');
+
+    const stale = pendingRoomReqs[0];
+    assert.equal(stale.opts.shouldContinue([mkTurn(L, 1, 'agent', 100)], 1), false, '旧视图的 shouldContinue 检测到代际变化后立即停拉');
+    stale.resolve('loaded');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    r = renderHook({ ...propsLead, groups: baseGroups });
+    assert.equal(r.fetchingOlder, true, '旧请求的 finally 不得清掉新视图正在跑的 fetchingOlder');
+    assert.equal(r.start, 40 - raceMod.FEED_WINDOW, '旧请求的 then 不得扩大新视图的窗口');
+
+    // 4) 新视图请求落定后恢复正常
+    pendingRoomReqs[1].resolve('loaded');
+    await Promise.resolve();
+    await Promise.resolve();
+    r = renderHook({ ...propsLead, groups: baseGroups });
+    assert.equal(r.fetchingOlder, false);
+  } finally {
+    globalThis.window = prevWin;
+  }
 });
 
 test('FeedAnchor 三候选锚点：顶端单条动作行向上并入动态组被卸载时，自动改用下一条仍连接行零偏移锚定', () => {
@@ -413,7 +878,7 @@ test('FeedAnchor 三候选锚点：顶端单条动作行向上并入动态组被
   }
 });
 
-test('useFeedWindow 接线防线：防 grow 死锁、超时兜底唤醒与本地残余直通网络补拉', () => {
+test('useFeedWindow 接线防线：防 grow 死锁、超时兜底唤醒、本地残余直通与筛选切换代际隔离', () => {
   const fw = readSrc('cv/useFeedWindow.ts');
   assert.match(fw, /computeLocalEarlierStep\(/u, '本地扩窗须按折后可见内容跨越折叠动态');
   assert.match(fw, /autoLoadTopPx\(/u, '自动续载触发与清零均走统一的 autoLoadTopPx');
@@ -421,4 +886,7 @@ test('useFeedWindow 接线防线：防 grow 死锁、超时兜底唤醒与本地
   assert.match(fw, /\}, \[firstShown, groups\.length, fetchingOlder, clearGrow\]\);/u, 'fetchingOlder 落定后同步释放 grow，避免 firstShown 未变导致死锁');
   assert.match(fw, /grow\.current = null;\s*window\.requestAnimationFrame\(\(\) => checkAutoLoadRef\.current\(\)\);/u, '安全超时释放 grow 后兜底唤醒一次自动续载检查');
   assert.doesNotMatch(fw, /if \(status === 'loaded'\) \{\s*const e:/u, '网络回填后不再在 .then 里重复 armGrow 造成死锁');
+  assert.doesNotMatch(fw, /phoneHeavyDialogs/u, '删去不生效的 phoneHeavyDialogs 死分支，统一由头插区分 + computeFetchedExpandStep 生效');
+  assert.match(fw, /if \(reqGenRef\.current !== myGen\) return;/u, '旧视图在途请求回调须按代际号丢弃，防切筛选后污染新视图');
+  assert.match(fw, /\}, \[viewScopeId, clearGrow, cancelTrim\]\);/u, '全部动态切换成员或未读筛选须重置在途态、错误态与自动连拉预算');
 });

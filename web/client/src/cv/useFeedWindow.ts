@@ -14,12 +14,14 @@ import { buildRoom, resolveRoomSeqTarget, scopeRoomTurns, type RoomScopeProjecti
 import {
   buildFeedRows,
   computeLocalEarlierStep,
+  DESKTOP_LOCAL_MAX_DIALOGS,
   estimateFeedGain,
   isOlderGainEnough,
   OLDER_ADAPTIVE_MAX_PAGES_DESKTOP,
   OLDER_ADAPTIVE_MAX_PAGES_PHONE,
   OLDER_TOPIC_MAX_PAGES_DESKTOP,
   OLDER_TOPIC_MAX_PAGES_PHONE,
+  PHONE_LOCAL_MAX_DIALOGS,
   type FeedGain,
   type FeedRow,
   type FeedRowContext,
@@ -27,9 +29,11 @@ import {
 import {
   AUTO_CHAIN_MAX,
   AUTO_LOAD_TOP_PX,
+  autoChainMaxTurns,
   autoLoadTopPx,
   canFetchTopicForLocate,
   computeFeedStart,
+  isAutoLoadCapped,
   isLocateTerminal,
   locateAction,
   shouldAutoLoadOlder,
@@ -51,9 +55,10 @@ export const FEED_WINDOW_PHONE = 8;
 const FEED_WINDOW_PHONE_FIRST = 4;
 /** 电脑第一帧画最后这么多组，下一帧扩到 FEED_WINDOW */
 const FEED_WINDOW_FIRST = 8;
-const FEED_STEP = 200;
-/** 手机上往上续一次的基础步长：普通对话保持轻量，遇到连续折叠动态由 computeLocalEarlierStep 按折后可见内容自动跨越 */
-const FEED_STEP_PHONE = 24;
+/** 桌面往上续一次的基础步长：密集对话单帧受 40 块上限约束防卡顿，高折叠动态由 computeLocalEarlierStep 按块累加一次跨过 */
+export const FEED_STEP = 40;
+/** 手机上往上续一次的基础步长：密集对话守住 15 块（整分 60 轮分页防碎尾巴）保流畅，遇到连续折叠动态由 computeLocalEarlierStep 按折后可见内容自动跨越 */
+export const FEED_STEP_PHONE = 15;
 /** 回到最底部、手指离开、滚动停稳超过该时长（ms）后收窄扩大的滑窗，释放视口外历史 DOM；收到哪按留下的像素定（topicSlot.ts trimStartByHeight） */
 const TRIM_IDLE_MS = 1500;
 const TRIM_MARGIN_DESKTOP = 16;
@@ -90,6 +95,112 @@ export function shouldTrimFeedWindow(p: TrimWindowInput): boolean {
 export { AUTO_CHAIN_MAX, AUTO_LOAD_TOP_PX, autoLoadTopPx, shouldAutoLoadOlder };
 /** 一组的稳定 key（分组每次重算都是新对象，按它找回上一次的同一组）：有原话按第一句原话，回答出来以后不换（和 feedRows 对话块的 key 一致） */
 export const groupKey = (g: Group): string => (g.owner.length ? `o:${g.owner[0].key}` : (g.agent?.key ?? ''));
+
+export interface GroupsHeadSnap {
+  scopeId: string;
+  len: number;
+  head0: string;
+  head1: string;
+}
+
+/** 根据前一次渲染头部两组稳定 key 推断本次增长里头插（更早历史）的组数，区分头插与尾加（新消息） */
+export function countPrependedGroups(
+  prev: Pick<GroupsHeadSnap, 'len' | 'head0' | 'head1'>,
+  groups: readonly Group[],
+): number {
+  const d: number = groups.length - prev.len;
+  if (prev.len <= 0 || d <= 0) return 0;
+  const limit: number = Math.min(groups.length - 1, d + 2);
+  if (prev.head0) {
+    for (let i = 0; i <= limit; i += 1) {
+      if (groupKey(groups[i]) === prev.head0) return Math.min(d, i);
+    }
+  }
+  if (prev.head1) {
+    for (let i = 1; i <= limit; i += 1) {
+      if (groupKey(groups[i]) === prev.head1) return Math.max(0, Math.min(d, i - 1));
+    }
+  }
+  return 0;
+}
+
+/** 生成当前对话视图的完整作用域标识（包含全部动态页成员/未读筛选），用于在未重挂组件时隔离旧请求与重置续载态 */
+export function feedViewScopeId(p: {
+  topicKey: string;
+  room?: { lead?: { key: string; project: string } } | undefined;
+  roomProject?: string | null;
+  roomSpec?: RoomQuerySpec;
+  memberKey?: string | null;
+}): string {
+  const scope: string = p.roomSpec?.scope ?? (p.room ? (p.room.lead ? 'lead' : 'butler') : 'topic');
+  const project: string = p.roomSpec?.project ?? p.roomProject ?? '';
+  const role: string = p.roomSpec?.role ?? 'all';
+  const unread: string = p.roomSpec?.unreadOnly ? 'u' : 'a';
+  return `${p.topicKey}|${scope}|${project}|${role}|${unread}|${p.memberKey ?? ''}`;
+}
+
+export interface OlderBatchAnalysis {
+  groups: Group[];
+  gain: FeedGain;
+}
+
+function analyzeOlderBatch(
+  addedTurns: readonly TurnView[],
+  opts: {
+    isRoom: boolean;
+    desktop: boolean;
+    roomProjection?: RoomScopeProjection;
+    feedRowCtx?: FeedRowContext;
+  },
+): OlderBatchAnalysis | null {
+  const ctx: FeedRowContext | undefined = opts.feedRowCtx;
+  if (!ctx) return null;
+  if (opts.isRoom) {
+    const proj: RoomScopeProjection | undefined = opts.roomProjection;
+    if (!proj) return null;
+    // 估算纯历史新增高度时剥离当前待答问题与待发队列，避免把现存元素重复算入新增分量
+    const snapWithoutOpenQuestions = proj.snap ? { ...proj.snap, questions: [] } : undefined;
+    const built: RoomTurn[] = buildRoom({
+      turns: [...addedTurns],
+      outbox: [],
+      snap: snapWithoutOpenQuestions,
+      butler: proj.butlerKey,
+      wakes: Boolean(proj.lead),
+      hasOlder: true,
+    });
+    const scoped: RoomTurn[] = scopeRoomTurns(built, { ...proj, snap: snapWithoutOpenQuestions });
+    const grouped: Group[] = groupTurns(scoped);
+    const rows: FeedRow[] = buildFeedRows(grouped, { ...ctx, snap: snapWithoutOpenQuestions, replyMap: undefined });
+    return { groups: grouped, gain: estimateFeedGain(rows, opts.desktop) };
+  }
+  const grouped: Group[] = groupTurns([...addedTurns]);
+  const rows: FeedRow[] = buildFeedRows(grouped, { ...ctx, replyMap: undefined });
+  return { groups: grouped, gain: estimateFeedGain(rows, opts.desktop) };
+}
+
+/** 计算网络补拉回来的历史批次本帧应挂载多少组：高折叠整批一次跨过，密集纯对话按单帧对话块上限分段挂载 */
+export function computeFetchedExpandStep(p: {
+  batch: OlderBatchAnalysis | null;
+  desktop: boolean;
+  clientHeight: number;
+  baseStep: number;
+  ctx?: FeedRowContext;
+}): number {
+  const { batch, desktop, clientHeight, baseStep, ctx } = p;
+  if (!batch) return baseStep;
+  if (!batch.groups.length) return 0;
+  const maxDialogs: number = desktop ? DESKTOP_LOCAL_MAX_DIALOGS : PHONE_LOCAL_MAX_DIALOGS;
+  if (batch.gain.dialogs <= maxDialogs) return batch.groups.length;
+  if (!ctx) return baseStep;
+  return computeLocalEarlierStep({
+    groups: batch.groups,
+    start: batch.groups.length,
+    desktop,
+    clientHeight,
+    baseStep,
+    ctx,
+  }).step;
+}
 
 export interface HlTarget {
   seq: number;
@@ -186,23 +297,48 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     setFeedWin(topicKey, n);
     return n;
   });
+  const viewScopeId: string = feedViewScopeId({
+    topicKey,
+    room,
+    roomProject,
+    roomSpec,
+    memberKey: roomProjection?.memberKey,
+  });
+  const baseWin: number = desktop ? FEED_WINDOW : FEED_WINDOW_PHONE;
+  const trimAbove: number = baseWin + (desktop ? TRIM_MARGIN_DESKTOP : TRIM_MARGIN_PHONE);
   // 大厅第一次进来停在未读分界线上：分界线所在的那组要在窗口里
   const lineIdx: number = hall && anchor ? groups.findIndex((g: Group) => g.agent?.key === (roomTurns[U.lineBefore(roomTurns, anchor)]?.key ?? '')) : -1;
-  // 你翻在上面看历史时新来了几组：窗口跟着变大，起点不动（不然最上面那组被卸掉，眼前的内容往上跳；首屏异步数据到达 prev===0 不算新消息）。
+  // 你翻在上面看历史时新来了几组（尾加）：窗口跟着变大，起点不动（不然最上面那组被卸掉，眼前的内容往上跳；首屏异步数据到达 prev===0 不算新消息）；
+  // 头插进来的更早历史不直接整批扩窗，交给随后的 earlier 事件按单帧对话块上限分段挂载。
   // 在这次渲染里就补上：放到提交以后的 effect 里补，中间那次提交已经把最上面几组卸掉了，补回来是新挂的，图重取、展开态复位、锚点丢
+  const curHead0: string = groups[0] ? groupKey(groups[0]) : '';
+  const curHead1: string = groups[1] ? groupKey(groups[1]) : '';
+  const [scopeWas, setScopeWas] = useState<string>(viewScopeId);
+  const [headsWas, setHeadsWas] = useState<{ head0: string; head1: string }>(() => ({ head0: curHead0, head1: curHead1 }));
   const [lenWas, setLenWas] = useState<number>(groups.length);
   if (lenWas !== groups.length) {
     setLenWas(groups.length);
-    const grown: number = nextWin(win, { t: 'groups', lenWas, len: groups.length, follow: fs.current.follow, lineIdx });
-    if (grown !== win) setWin(grown);
+    if (scopeWas === viewScopeId) {
+      const prepended: number = countPrependedGroups({ len: lenWas, head0: headsWas.head0, head1: headsWas.head1 }, groups);
+      const grown: number = nextWin(win, { t: 'groups', lenWas, len: groups.length, follow: fs.current.follow, lineIdx, prepended });
+      if (grown !== win) setWin(grown);
+    }
+  }
+  if (scopeWas !== viewScopeId) {
+    setScopeWas(viewScopeId);
+    const resetWin: number = desktop ? FEED_WINDOW : FEED_WINDOW_PHONE;
+    if (win !== resetWin) setWinState(resetWin);
+  }
+  if (headsWas.head0 !== curHead0 || headsWas.head1 !== curHead1) {
+    setHeadsWas({ head0: curHead0, head1: curHead1 });
   }
   const start: number = computeFeedStart(groups.length, win, lineIdx);
   const shown: Group[] = useMemo(() => (start ? groups.slice(start) : groups), [groups, start]);
   const canEarlier: boolean = start > 0 || older;
   // 这一屏里出现过续载条（还有更早的能载）：载到最早一轮时顶上留一条同样高的「已经是最早的对话」，不让下面整段往上跳
   // （topicSlot.ts olderBannerState）
-  const olderSeenRef = useRef<{ key: string; seen: boolean }>({ key: topicKey, seen: false });
-  if (olderSeenRef.current.key !== topicKey) olderSeenRef.current = { key: topicKey, seen: false };
+  const olderSeenRef = useRef<{ key: string; seen: boolean }>({ key: viewScopeId, seen: false });
+  if (olderSeenRef.current.key !== viewScopeId) olderSeenRef.current = { key: viewScopeId, seen: false };
   if (loaded && !hold && canEarlier) olderSeenRef.current.seen = true;
   /** 往上挂一段时记下离底部多远：挂上之前不再自动续载；跟随时挂上以后贴回底部（没跟随时阅读位置由 FeedAnchor 稳住） */
   const grow = useRef<number | null>(null);
@@ -231,10 +367,10 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   const fetchingOlderRef = useRef<boolean>(false);
   const olderErrorRef = useRef<boolean>(false);
   const autoChainRef = useRef<number>(0);
+  const autoTurnsRef = useRef<number>(0);
+  const reqGenRef = useRef<number>(0);
   const trimTimerRef = useRef<number>(0);
   const trimStickRef = useRef<boolean>(false);
-  const baseWin: number = desktop ? FEED_WINDOW : FEED_WINDOW_PHONE;
-  const trimAbove: number = baseWin + (desktop ? TRIM_MARGIN_DESKTOP : TRIM_MARGIN_PHONE);
 
   const cancelTrim = useCallback((): void => {
     if (trimTimerRef.current) {
@@ -269,18 +405,23 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   }, []);
 
   useEffect(() => () => {
+    reqGenRef.current += 1;
     clearGrow();
     cancelTrim();
   }, [clearGrow, cancelTrim]);
 
   useEffect(() => {
+    reqGenRef.current += 1;
+    fetchingOlderRef.current = false;
+    setFetchingOlder(false);
     setOlderError(false);
     olderErrorRef.current = false;
     setAutoCapped(false);
     autoChainRef.current = 0;
+    autoTurnsRef.current = 0;
     clearGrow();
     cancelTrim();
-  }, [topicKey, clearGrow, cancelTrim]);
+  }, [viewScopeId, clearGrow, cancelTrim]);
 
   // 第一帧轻绘，画完下一帧桌面扩到 24 组、手机扩到 8 组（记过窗口的话题照记下的画）；
   // 只有扩窗后起始下标真会往前推才记录离底距离，避免未读分界线钉住 start 时残留用不掉的 grow 锁死自动续载
@@ -305,21 +446,35 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
 
   const earlier = (manual = false): void => {
     const el: HTMLDivElement | null = box.current;
-    const clientHeight: number = el?.clientHeight ?? 0;
-    const baseStep: number = desktop ? FEED_STEP : FEED_STEP_PHONE;
+    const snapDesktop: boolean = desktop;
+    const snapClientHeight: number = el?.clientHeight ?? 0;
+    const snapBaseStep: number = snapDesktop ? FEED_STEP : FEED_STEP_PHONE;
+    const snapRoom = room;
+    const snapRoomProject: string | null = roomProject;
+    const snapRoomSpec: RoomQuerySpec | undefined = roomSpec ? { ...roomSpec } : undefined;
+    const snapRoomProjection: RoomScopeProjection | undefined = roomProjectionRef.current ? { ...roomProjectionRef.current } : undefined;
+    const snapFeedRowCtx: FeedRowContext | undefined = feedRowCtxRef.current ? { ...feedRowCtxRef.current } : undefined;
+    const snapTopicKey: string = topicKey;
     if (manual) {
       olderErrorRef.current = false;
       setOlderError(false);
       autoChainRef.current = 0;
+      autoTurnsRef.current = 0;
       setAutoCapped(false);
     }
     let carriedGain: FeedGain = { rows: 0, dialogs: 0, height: 0 };
     let countedChain = false;
     if (start > 0) {
-      const ctx: FeedRowContext | undefined = feedRowCtxRef.current;
-      const local = ctx
-        ? computeLocalEarlierStep({ groups: groupsRef.current, start, desktop, clientHeight, baseStep, ctx })
-        : { step: Math.min(start, baseStep), gain: { rows: 0, dialogs: 0, height: 0 }, reachesStart: baseStep >= start };
+      const local = snapFeedRowCtx
+        ? computeLocalEarlierStep({
+            groups: groupsRef.current,
+            start,
+            desktop: snapDesktop,
+            clientHeight: snapClientHeight,
+            baseStep: snapBaseStep,
+            ctx: snapFeedRowCtx,
+          })
+        : { step: Math.min(start, snapBaseStep), gain: { rows: 0, dialogs: 0, height: 0 }, reachesStart: snapBaseStep >= start };
       // 内容马上在上面长出来：记下离底多远，画完放回去；窗口至少要越过现在的起点（未读分界线钉住的起点也算）
       if (el) armGrow(el.scrollHeight - el.scrollTop);
       if (!manual) {
@@ -327,12 +482,14 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
         countedChain = true;
       }
       setWin((w: number) => nextWin(w, { t: 'earlier', len: groupsLenRef.current, start, step: local.step }));
-      const localEnough: boolean = !ctx || !local.reachesStart || isOlderGainEnough(local.gain, { desktop, clientHeight });
+      const localEnough: boolean = !snapFeedRowCtx || !local.reachesStart || isOlderGainEnough(local.gain, { desktop: snapDesktop, clientHeight: snapClientHeight });
       if (localEnough || !older || fetchingOlderRef.current) return;
       // 本地仅剩一小截折叠尾巴时，顺手直通网络补拉并共享本次续载计数，避免先停一拍再拉
       carriedGain = local.gain;
     }
     if (!older || fetchingOlderRef.current) return;
+    const myGen: number = reqGenRef.current;
+    const maxAutoTurns: number = autoChainMaxTurns(snapDesktop);
     fetchingOlderRef.current = true;
     setFetchingOlder(true);
     olderErrorRef.current = false;
@@ -340,56 +497,41 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     if (!manual && !countedChain) autoChainRef.current += 1;
     // 在异步请求发出去之前先记离底距离，用户等待期间若继续滚由 onFeedScroll 实时刷新，确保回填当帧即稳稳锚定
     if (el) armGrow(el.scrollHeight - el.scrollTop, false);
-    let addedCount = 0;
-    let lastGain: FeedGain | null = null;
-    const estimateGain = (addedTurns: readonly TurnView[]): FeedGain | null => {
-      const ctx: FeedRowContext | undefined = feedRowCtxRef.current;
-      if (!ctx) return null;
-      if (room) {
-        const proj: RoomScopeProjection | undefined = roomProjectionRef.current;
-        if (!proj) return null;
-        // 估算纯历史新增高度时剥离当前待答问题与待发队列，避免把现存元素重复算入新增分量
-        const snapWithoutOpenQuestions = proj.snap ? { ...proj.snap, questions: [] } : undefined;
-        const built: RoomTurn[] = buildRoom({
-          turns: [...addedTurns],
-          outbox: [],
-          snap: snapWithoutOpenQuestions,
-          butler: proj.butlerKey,
-          wakes: Boolean(proj.lead),
-          hasOlder: true,
-        });
-        const scoped: RoomTurn[] = scopeRoomTurns(built, { ...proj, snap: snapWithoutOpenQuestions });
-        const rows: FeedRow[] = buildFeedRows(groupTurns(scoped), { ...ctx, snap: snapWithoutOpenQuestions, replyMap: undefined });
-        return estimateFeedGain(rows, desktop);
-      }
-      const rows: FeedRow[] = buildFeedRows(groupTurns([...addedTurns]), { ...ctx, replyMap: undefined });
-      return estimateFeedGain(rows, desktop);
-    };
+    let addedTurnsCount = 0;
+    let lastBatch: OlderBatchAnalysis | null = null;
     const shouldContinue = (addedTurns: readonly TurnView[]): boolean => {
-      addedCount = addedTurns.length;
+      addedTurnsCount = addedTurns.length;
+      if (reqGenRef.current !== myGen) return false;
+      const batch: OlderBatchAnalysis | null = analyzeOlderBatch(addedTurns, {
+        isRoom: Boolean(snapRoom),
+        desktop: snapDesktop,
+        roomProjection: snapRoomProjection,
+        feedRowCtx: snapFeedRowCtx,
+      });
+      lastBatch = batch;
+      if (!manual && autoTurnsRef.current + addedTurns.length >= maxAutoTurns) return false;
       if (!addedTurns.length) return true;
-      const gain: FeedGain | null = estimateGain(addedTurns);
-      lastGain = gain;
-      if (!gain) return false;
-      return !isOlderGainEnough(gain, {
-        desktop,
-        clientHeight,
+      if (!batch) return false;
+      return !isOlderGainEnough(batch.gain, {
+        desktop: snapDesktop,
+        clientHeight: snapClientHeight,
         extraHeight: carriedGain.height,
         extraRows: carriedGain.rows,
       });
     };
-    const req: Promise<OlderLoadStatus> = room
-      ? loadOlderRoom(qc, roomSpec ?? roomProject, undefined, {
-          limit: desktop ? ROOM_PAGE : ROOM_PAGE_PHONE,
-          maxPages: desktop ? OLDER_ADAPTIVE_MAX_PAGES_DESKTOP : OLDER_ADAPTIVE_MAX_PAGES_PHONE,
+    const req: Promise<OlderLoadStatus> = snapRoom
+      ? loadOlderRoom(qc, snapRoomSpec ?? snapRoomProject, undefined, {
+          limit: snapDesktop ? ROOM_PAGE : ROOM_PAGE_PHONE,
+          maxPages: snapDesktop ? OLDER_ADAPTIVE_MAX_PAGES_DESKTOP : OLDER_ADAPTIVE_MAX_PAGES_PHONE,
           shouldContinue,
         })
-      : loadOlderTurns(qc, topicKey, undefined, {
-          limit: desktop ? TURNS_PAGE : TURNS_PAGE_PHONE,
-          maxPages: desktop ? OLDER_TOPIC_MAX_PAGES_DESKTOP : OLDER_TOPIC_MAX_PAGES_PHONE,
+      : loadOlderTurns(qc, snapTopicKey, undefined, {
+          limit: snapDesktop ? TURNS_PAGE : TURNS_PAGE_PHONE,
+          maxPages: snapDesktop ? OLDER_TOPIC_MAX_PAGES_DESKTOP : OLDER_TOPIC_MAX_PAGES_PHONE,
           shouldContinue,
         });
     void req.then((status: OlderLoadStatus) => {
+      if (reqGenRef.current !== myGen) return;
       if (status === 'error') {
         olderErrorRef.current = true;
         setOlderError(true);
@@ -400,11 +542,21 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
         clearGrow();
         return;
       }
-      // 桌面直接展开本批全部新增组；手机端遇到高折叠动态也整批跨过，仅在密集纯对话页按轻量步长分段渲染防甩动掉帧
-      const phoneHeavyDialogs: boolean = !desktop && Boolean(lastGain && lastGain.dialogs > 14);
-      const expandStep: number = phoneHeavyDialogs ? baseStep : Math.max(baseStep, addedCount);
-      setWin((w: number) => nextWin(w, { t: 'earlier', len: groupsLenRef.current, start: startRef.current, step: expandStep }));
+      if (!manual) autoTurnsRef.current += addedTurnsCount;
+      const expandStep: number = computeFetchedExpandStep({
+        batch: lastBatch,
+        desktop: snapDesktop,
+        clientHeight: snapClientHeight,
+        baseStep: snapBaseStep,
+        ctx: snapFeedRowCtx,
+      });
+      if (expandStep > 0) {
+        setWin((w: number) => nextWin(w, { t: 'earlier', len: groupsLenRef.current, start: startRef.current, step: expandStep }));
+      } else {
+        clearGrow();
+      }
     }).finally(() => {
+      if (reqGenRef.current !== myGen) return;
       fetchingOlderRef.current = false;
       setFetchingOlder(false);
       // 没长出来（取空了、失败了）已提前清掉；成功路径若当帧尚未由 useLayoutEffect 消费，则挂安全超时防锁死
@@ -498,6 +650,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       scrollTop: el.scrollTop,
       clientHeight: el.clientHeight,
       autoChain: autoChainRef.current,
+      autoTurns: autoTurnsRef.current,
       hasPendingJump: hasPendingJumpRef.current,
       desktop: isDesktop,
       follow: isFollow,
@@ -507,7 +660,8 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     } else if (
       paneActiveRef.current && !hold && loaded && restored.current && canEarlierRef.current
       && !fetchingOlderRef.current && !olderErrorRef.current && !hasPendingJumpRef.current
-      && el.clientHeight > 0 && el.scrollTop <= topPx && autoChainRef.current >= AUTO_CHAIN_MAX
+      && el.clientHeight > 0 && el.scrollTop <= topPx
+      && isAutoLoadCapped(autoChainRef.current, autoTurnsRef.current, isDesktop)
     ) {
       setAutoCapped(true);
     }
@@ -597,6 +751,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       // 只有你滚离了顶部才把续载计数清零：扩窗锚定、回底裁剪这些程序自己的滚动不算，不然 AUTO_CHAIN_MAX 护栏永远拦不住自己和自己来回拉
       if (autoChainRef.current > 0 && scrollCause.current === 'user') {
         autoChainRef.current = 0;
+        autoTurnsRef.current = 0;
         setAutoCapped(false);
       }
       scheduleTrimCheckRef.current();

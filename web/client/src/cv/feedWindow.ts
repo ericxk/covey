@@ -9,9 +9,10 @@
 import { computeFeedStart } from './topicSlot';
 
 export type WinEvent =
-  /** 这次渲染组数从 lenWas 变成 len。你翻在上面看（不跟随）时新来了组，窗口跟着变大、起点不动，最上面那组不被卸掉；
+  /** 这次渲染组数从 lenWas 变成 len（其中 prepended 组是头插进来的更早历史，其余是尾加进来的新消息）。
+   *  你翻在上面看（不跟随）时只为尾加的新组扩大窗口、保住原起点不卸掉已画的组；头插的更早历史由随后的 earlier 事件按单帧上限分段挂载；
    *  跟随时不变（起点跟着往后挪）；首屏数据刚到（lenWas 为 0）不算新来的 */
-  | { t: 'groups'; lenWas: number; len: number; follow: boolean; lineIdx: number }
+  | { t: 'groups'; lenWas: number; len: number; follow: boolean; lineIdx: number; prepended?: number }
   /** 往上续画 step 组：至少越过现在的起点（未读分界线钉住的起点也算） */
   | { t: 'earlier'; len: number; start: number; step: number }
   /** 第一帧轻绘以后扩到整窗 */
@@ -25,7 +26,9 @@ export function nextWin(win: number, ev: WinEvent): number {
   switch (ev.t) {
     case 'groups': {
       const d: number = ev.len - ev.lenWas;
-      return ev.lenWas > 0 && d > 0 && !ev.follow && computeFeedStart(ev.len, win, ev.lineIdx) > 0 ? win + d : win;
+      const head: number = Math.max(0, Math.min(d, ev.prepended ?? 0));
+      const tail: number = d - head;
+      return ev.lenWas > 0 && tail > 0 && !ev.follow && computeFeedStart(ev.len, win, ev.lineIdx) > 0 ? win + tail : win;
     }
     case 'earlier':
       return Math.max(win, ev.len - ev.start) + ev.step;

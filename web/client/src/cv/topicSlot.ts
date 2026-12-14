@@ -147,6 +147,17 @@ export const AUTO_LOAD_TOP_MAX_PHONE = 680;
 const AUTO_LOAD_TRIM_BUFFER_PX = 120;
 /** 单次停在顶部区内最多连续自动续载次数，既允许穿越高折叠动态带，又防止异常空页无限连拉 */
 export const AUTO_CHAIN_MAX = 6;
+/** 单次停在顶部区内连续自动续载的原始轮次总预算：防极稀疏筛选下多次自适应连拉静默拉取数千条 */
+export const AUTO_CHAIN_MAX_TURNS_DESKTOP = 1600;
+export const AUTO_CHAIN_MAX_TURNS_PHONE = 640;
+
+export function autoChainMaxTurns(desktop = true): number {
+  return desktop ? AUTO_CHAIN_MAX_TURNS_DESKTOP : AUTO_CHAIN_MAX_TURNS_PHONE;
+}
+
+export function isAutoLoadCapped(autoChain: number, autoTurns = 0, desktop = true): boolean {
+  return autoChain >= AUTO_CHAIN_MAX || autoTurns >= autoChainMaxTurns(desktop);
+}
 
 /**
  * 计算顶部自动续载触发距离（像素）：
@@ -252,12 +263,13 @@ export function shouldAutoLoadOlder(p: {
   scrollTop: number;
   clientHeight: number;
   autoChain: number;
+  autoTurns?: number;
   hasPendingJump: boolean;
   desktop?: boolean;
   follow?: boolean;
 }): boolean {
   if (!p.paneActive || p.hold || !p.loaded || !p.restored) return false;
   if (!p.canEarlier || p.fetchingOlder || p.olderError || p.hasPendingJump) return false;
-  if (p.clientHeight <= 0 || p.autoChain >= AUTO_CHAIN_MAX) return false;
+  if (p.clientHeight <= 0 || isAutoLoadCapped(p.autoChain, p.autoTurns ?? 0, p.desktop !== false)) return false;
   return p.scrollTop <= autoLoadTopPx(p.clientHeight, { desktop: p.desktop, follow: p.follow });
 }

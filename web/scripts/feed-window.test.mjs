@@ -13,10 +13,10 @@ import { FOLD_MAX, FoldScope } from '../client/src/cv/foldMemory.ts';
 
 /* ---------- 末屏窗口 ---------- */
 
-/** 被测的：useFeedWindow 里窗口那几行的接法（组数变了当次渲染就过一遍 nextWin，起点照 computeFeedStart 算） */
-function render(w) {
+/** 被测的：useFeedWindow 里窗口那几行的接法（组数变了当次渲染就过一遍 nextWin，区分头插与尾加，起点照 computeFeedStart 算） */
+function render(w, prepended = 0) {
   if (w.lenWas !== w.groups.length) {
-    w.win = nextWin(w.win, { t: 'groups', lenWas: w.lenWas, len: w.groups.length, follow: w.follow, lineIdx: lineIdx(w) });
+    w.win = nextWin(w.win, { t: 'groups', lenWas: w.lenWas, len: w.groups.length, follow: w.follow, lineIdx: lineIdx(w), prepended });
     w.lenWas = w.groups.length;
   }
   const start = computeFeedStart(w.groups.length, w.win, lineIdx(w));
@@ -53,13 +53,27 @@ const windowCommands = [
     check: () => true,
     run(w) {
       const before = render(w);
+      const winBefore = w.win;
       w.groups.unshift(...add(w, k).map((id) => -id));
-      const after = render(w);
+      const after = render(w, k);
       assert.ok(covers(after.shown, before.shown), '补到更早的，原来画着的一组都不卸');
-      if (w.follow && before.start > 0) assert.deepEqual(after.shown, before.shown, '跟着最新、窗口画满时补到更早的，画着的不变');
+      assert.equal(w.win, winBefore, '纯头插更早历史时 groups 事件不盲目整批扩窗，留给 earlier 按步长挂载');
+      if (before.start > 0) assert.deepEqual(after.shown, before.shown, '窗口画满时纯头插更早历史，画着的不变');
       always(w, after);
     },
     toString: () => `补到更早的 ${k} 组`,
+  })),
+  fc.record({ head: fc.integer({ min: 1, max: 5 }), tail: fc.integer({ min: 1, max: 4 }) }).map(({ head, tail }) => ({
+    check: () => true,
+    run(w) {
+      const before = render(w);
+      w.groups.unshift(...add(w, head).map((id) => -id));
+      w.groups.push(...add(w, tail));
+      const after = render(w, head);
+      if (!w.follow) assert.ok(covers(after.shown, before.shown), '同时头插更早与尾加新组时，原来画着的一组都不卸');
+      always(w, after);
+    },
+    toString: () => `同时头插 ${head} 组并尾加 ${tail} 组`,
   })),
   fc.constantFrom(16, 100).map((step) => ({
     check: (w) => render(w).start > 0,

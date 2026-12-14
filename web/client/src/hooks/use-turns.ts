@@ -153,6 +153,21 @@ export interface LoadOlderOptions {
 
 const ADAPTIVE_PAGE_HARD_CAP = 8;
 
+/** 调用自适应补拉回调：估算异常时记日志并停止续拉，保证已取回的历史页仍能正常合并 */
+function runShouldContinue(
+  fn: LoadOlderOptions['shouldContinue'],
+  addedTurns: readonly TurnView[],
+  pagesLoaded: number,
+): boolean {
+  if (!fn) return false;
+  try {
+    return Boolean(fn(addedTurns, pagesLoaded));
+  } catch (err: unknown) {
+    console.error('[use-turns] 估算是否继续补拉历史时出错，已停拉并保留已取回页', err);
+    return false;
+  }
+}
+
 /** 往上翻到顶：取更早的一段并进缓存（K2）。untilSeq：一直取到这一轮也在里面（跳到 ?seq= 那一轮）。
  *  非定位模式支持按 shouldContinue 自适应连续补拉并在结束后一次性原子并入最新缓存；旧服务端（没有 has_more）不取 */
 const olderInFlight = new Map<string, Promise<OlderLoadStatus>>();
@@ -167,6 +182,7 @@ export function loadOlderTurns(qc: QueryClient, key: string, untilSeq?: number, 
   const run = async (): Promise<OlderLoadStatus> => {
     let working: TurnsWire | undefined = qc.getQueryData<TurnsWire>(turnsKey(key));
     if (!working || !hasOlder(working)) return 'empty';
+    const startBefore: number | null = olderTurnsBefore(working);
     const seenKeys = new Set<string>(working.turns.map((t: TurnView) => t.key));
     const addedTurns: TurnView[] = [];
     const fetchedPages: TurnsWire[] = [];
@@ -193,17 +209,28 @@ export function loadOlderTurns(qc: QueryClient, key: string, untilSeq?: number, 
         }
       }
       const wantMore: boolean = untilSeq === undefined && res.turns.length > 0
-        && Boolean(opts?.shouldContinue?.(addedTurns, fetchedPages.length));
+        && runShouldContinue(opts?.shouldContinue, addedTurns, fetchedPages.length);
       if (!res.turns.length || !hasOlder(working)) break;
       if (untilSeq === undefined && !wantMore) break;
     }
     if (!fetchedPages.length) return 'empty';
+    let discarded = false;
     qc.setQueryData<TurnsWire>(turnsKey(key), (latest: TurnsWire | undefined) => {
-      if (!latest) return latest;
+      if (!latest) {
+        discarded = true;
+        return latest;
+      }
+      const latestBefore: number | null = olderTurnsBefore(latest);
+      // 补拉期间若缓存被整份替换为更新窗口（如冷启首屏覆盖本地快照），丢弃旧批防历史断层
+      if (startBefore !== null && latestBefore !== null && latestBefore > startBefore) {
+        discarded = true;
+        return latest;
+      }
       let next: TurnsWire = latest;
       for (const page of fetchedPages) next = mergeTurnsOlder(next, page);
       return withCursor(next, cursorOf(latest));
     });
+    if (discarded) return 'empty';
     return fetchedPages.some((p: TurnsWire) => p.turns.length > 0) ? 'loaded' : 'empty';
   };
   const p: Promise<OlderLoadStatus> = run().catch((): OlderLoadStatus => 'error').finally(() => olderInFlight.delete(key));
@@ -412,6 +439,8 @@ export function loadOlderRoom(
     let working: RoomWire | undefined = qc.getQueryData<RoomWire>(key);
     if (!working || !hasOlder(working)) return 'empty';
     if (until && reached(working)) return 'loaded';
+    const startBefore: number | null = olderRoomBefore(working);
+    const startButler: string | null = working.butler_key ?? null;
     const steps: number = until
       ? 12
       : Math.max(1, Math.min(ADAPTIVE_PAGE_HARD_CAP, Math.floor(opts?.maxPages ?? 1)));
@@ -447,7 +476,7 @@ export function loadOlderRoom(
         }
       }
       const wantMore: boolean = !until && res.turns.length > 0
-        && Boolean(opts?.shouldContinue?.(addedTurns, fetchedPages.length));
+        && runShouldContinue(opts?.shouldContinue, addedTurns, fetchedPages.length);
       if (!res.turns.length || !hasOlder(working)) break;
       if (until) {
         if (reached(working)) break;
@@ -455,15 +484,27 @@ export function loadOlderRoom(
         break;
       }
     }
+    let discarded = false;
     if (fetchedPages.length > 0 || markNoMore) {
       qc.setQueryData<RoomWire>(key, (latest: RoomWire | undefined) => {
-        if (!latest) return latest;
+        if (!latest) {
+          discarded = true;
+          return latest;
+        }
+        const latestBefore: number | null = olderRoomBefore(latest);
+        const butlerChanged: boolean = Boolean(startButler && latest.butler_key && latest.butler_key !== startButler);
+        // 并发冷启整份替换或切换管家后，缓存下界比发起时更新（或主体已变），丢弃旧批防历史断层
+        if (butlerChanged || (startBefore !== null && latestBefore !== null && latestBefore > startBefore)) {
+          discarded = true;
+          return latest;
+        }
         let next: RoomWire = latest;
         for (const page of fetchedPages) next = mergeRoomOlder(next, page);
         if (markNoMore) next = { ...next, has_more: false };
         return withCursor(next, cursorOf(latest));
       });
     }
+    if (discarded) return 'empty';
     return fetchedPages.some((p: RoomWire) => p.turns.length > 0) ? 'loaded' : 'empty';
   };
   const p: Promise<OlderLoadStatus> = run().catch((): OlderLoadStatus => 'error').finally(() => roomOlder.delete(id));
