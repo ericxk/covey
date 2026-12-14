@@ -1,7 +1,7 @@
 """The words and argv a turn's next agy process goes on with: after a supplement (RESUMED, BETWEEN_RESUMED), in
 another environment (SWITCH_RESUMED, ``next_words``), after a model request lost to a NOT_FOUND (LOST_RESUMED,
-``next_words``) or after a hung model request (STALL_RESUMED, ``stall_words``), and what the task card and the failure
-card say of a hung one."""
+``next_words``), after a reply cut off on its way (TRUNCATED_RESUMED) or after a hung model request (STALL_RESUMED,
+``stall_words``), and what the task card and the failure card say of a hung one and of a reply cut off."""
 from __future__ import annotations
 
 import json
@@ -22,6 +22,17 @@ LOST_WHAT = {"not_found": "NOT_FOUND（404）", "bare_400": "INVALID_ARGUMENT（
 LOST_RESUMED = ("（刚才那次模型请求被 Antigravity 的服务端回了 {what}，只丢了这一次请求，Bridge 在同一个会话里接着做："
                 f"已经做完的仍然有效，没有命令被打断；上一条回复如果已经写完，把它完整地再写一遍。{WHOLE_REPLY}）")
 LOST_NOTE = "Antigravity 服务端对一次模型请求回了 {what}，在同一个会话里接着做"
+# The root conversation's last reply was cut off on its way though agy took it for whole (backends/agy/events.py
+# StreamRows.truncated): the tool call it was writing never ran. It goes on once in the same conversation. The model is
+# told to write a large file in parts: the replies cut off so far were each writing a whole page in one tool call, minutes
+# of generation, and a shorter one is less likely to meet a stream cut again.
+TRUNCATED_RESUMED = ("（你上一条回复在生成途中被截断了：Bridge 只收到了前面一部分，里面要调的工具一个都没有执行。"
+                     "Bridge 在同一个会话里接着做：已经做完的仍然有效，接着把没做完的做完；要写的大文件分几次写，"
+                     f"先写骨架，再分次追加或编辑，每次不超过约 300 行。{WHOLE_REPLY}）")
+TRUNCATED_NOTE = "模型回复在生成中被截断，在同一个会话里接着做"
+# Cut off again (or after a request lost before it): the turn ends as server_fault, which app/turns/auto_retry.py retries
+# later; agy said nothing of its own, so the failure card's 技术详情 says this.
+TRUNCATED_SAID = "Antigravity 的模型回复在生成途中被截断：只收到前面一部分，没有用量，也没有工具调用"
 # agy missed its model mapping once (backends/agy/errors.py is_transient_model_map) after it had taken the words in.
 MAP_RESUMED = ("（刚才那次模型请求 Antigravity 偶发没找到模型映射，Bridge 在同一个会话里接着做：已经做完的仍然有效，"
                f"没有命令被打断；上一条回复如果已经写完，把它完整地再写一遍。{WHOLE_REPLY}）")

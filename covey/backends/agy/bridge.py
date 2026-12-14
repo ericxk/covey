@@ -117,6 +117,10 @@ FILE_LINKS = ("回复里提到文件照 Covey 的约定写短文件名或仓库�
               "这条优先于 Antigravity 自带的文件链接要求。")
 SUBAGENT_LOST = ("子代理因 NOT_FOUND（code 404）中止，是服务端偶发丢了一次请求：把同一个任务原样重新派一次；"
                  "再失败就自己接着做，并在结论里说明少了哪部分结果。")
+# A whole page written in one tool call takes the model minutes to generate: on 2026-12-14 five requests of a topic writing
+# one so were lost, three to agy's own 5-minute idle timeout and two to a model stream cut off, which agy took for whole
+# (backends/agy/events.py StreamRows.truncated). Only agy's rules say it.
+WRITE_IN_PARTS = "超过约 300 行或 20 KB 的文件，先写骨架，再分几次追加或编辑，不要在一次工具调用里写完。"
 NOT_LOGGED_IN = ("Antigravity 还没有登录：在运行机器人的账号下执行一次 agy，选 Google OAuth 登录"
                  "（远程机器上打开它给的链接、把授权码贴回终端），再重试本轮。")
 
@@ -524,9 +528,10 @@ class AntigravityBackend(BackendRuntime):
             return ("负责人不写检查点；跨轮等待依靠话题回执和下一轮唤醒，不要调用原生 schedule 工具。", FILE_LINKS)
         if topic_wake.bg_hint_allowed(ctx) and not ctx.options.get(COORDINATOR):
             return ("只读并行调研照用 invoke_subagent，派发后不要循环调 manage_subagents 忙轮询，等系统异步唤醒交回结果；"
-                    "本机长命令不要用 run_command 异步后台或 schedule 工具（用 covey bg）。" + SUBAGENT_LOST, FILE_LINKS)
+                    "本机长命令不要用 run_command 异步后台或 schedule 工具（用 covey bg）。" + SUBAGENT_LOST, WRITE_IN_PARTS,
+                    FILE_LINKS)
         return ("调 invoke_subagent 派发只读子代理后，不要循环调 manage_subagents 忙轮询，等系统异步唤醒交回结果；"
-                "不要调用原生 schedule 工具。" + SUBAGENT_LOST, FILE_LINKS)
+                "不要调用原生 schedule 工具。" + SUBAGENT_LOST, WRITE_IN_PARTS, FILE_LINKS)
 
     def startup_lines(self, ctx):
         return [f"agy_cmd={ctx.backend_cmd} model={ctx.model or '(agy default)'} effort={ctx.effort or '(default)'} "

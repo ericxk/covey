@@ -91,6 +91,13 @@ def usage_counts(usage):
     return output, uncached, read
 
 
+def spent_tokens(usage):
+    """Whether agy's ``usage`` counts any token: True, False when every count it has is 0, None when it has none (no
+    usage, or one without counts)."""
+    counts = [value for value in usage.values() if type(value) is int] if isinstance(usage, dict) else []
+    return any(value > 0 for value in counts) if counts else None
+
+
 class AntigravityEventAdapter:
     """``step_update`` rows to public Harness events. Thinking and tool output are never published."""
 
@@ -268,6 +275,7 @@ class StreamRows:
         self.process = None
         self.kinds = {}  # step_index -> step_type, of the root conversation's steps
         self.texts = {}  # step_index -> what an agent_response step wrote
+        self.reply_usage = {}  # step_index -> the usage an agent_response step of the root ended DONE with
         # For StallWatch: when the process last printed a line (time.monotonic), the tool and subagent steps of any
         # conversation under way ((conversation, step_index); a background command's stays under way until it ends,
         # seen on 1.5.20), and until when a timer (schedule) of its waits.
@@ -285,6 +293,25 @@ class StreamRows:
         last = max((index for index, kind in self.kinds.items() if kind != "agent_response"), default=-1)
         answer = "".join(self.texts[index] for index in sorted(self.texts) if index > last).strip()
         return answer if answer and response.endswith(answer) else response
+
+    @property
+    def truncated(self) -> bool:
+        """Whether the root conversation's last reply was cut off on its way: its agent_response step ended DONE with
+        no token counted and no tool or subagent step after it. agy takes a model stream that closed early for one that
+        ended (1.5.30, measured 12-14 against a local fake gateway: an error block then a closed connection, or a closed
+        connection alone): the step says DONE with its usage all 0, the result SUCCESS with the few words that came, and
+        exit 0; the tool call the model was writing is lost. A reply that came whole counts its tokens: of 2154 agy
+        turns in three days (read from their transcripts), 28 ended on a reply with no token and no tool call after it,
+        25 of them stopped by the user, one failed and the two cut off. A step with no usage at all counts only when the
+        result's usage says 0 too (an agy that tells its usage on the result alone)."""
+        if self.result is None or not self.reply_usage:
+            return False
+        last = max(index for index, kind in self.kinds.items() if kind == "agent_response")
+        if last not in self.reply_usage or any(kind in ("tool", "subagent") and index > last
+                                               for index, kind in self.kinds.items()):
+            return False
+        spent = spent_tokens(self.reply_usage[last])
+        return spent is False or (spent is None and spent_tokens(self.result.get("usage")) is False)
 
     def observe(self, p):
         self.process = p
@@ -377,6 +404,8 @@ class StreamRows:
                         self.control.ready = not self.control.closing
                 if self.kinds[index] == "agent_response" and isinstance(step.get("text_delta"), str):
                     self.texts[index] = self.texts.get(index, "") + step["text_delta"]
+                if self.kinds[index] == "agent_response" and step.get("state") == "DONE":
+                    self.reply_usage[index] = step.get("usage")
         try:
             with self.adapter.lock:
                 self.adapter.accept(row, time.time())

@@ -73,6 +73,11 @@ BARE_400_RE = re.compile(r"\bINVALID_ARGUMENT \(code 400\): Request contains an 
 CODE_400_RE = re.compile(r"\(code 400\)")  # Every 400 agy says in Google's words, a bare one or not.
 # Which request a lost one was (``lost_midway``), as backends/agy/words.py LOST_WHAT says it.
 NOT_FOUND, BARE_400 = "not_found", "bare_400"
+# A turn whose last reply was cut off on its way (backends/agy/events.py StreamRows.truncated): agy said SUCCESS, but the
+# model's stream closed early and the tool call it was writing never ran. ``stream_outcome``'s code and ``lost_midway``'s
+# kind; backends/agy/runtime.py goes on once in the same conversation and, cut off again, ends the turn as server_fault.
+# Never a code of the job record.
+STREAM_TRUNCATED = "stream_truncated"
 # agy's AGY_ERROR line names the request that failed ("error_id":"<trajectory>-<step>"): its step number is no status code.
 # A NOT_FOUND at step 401 read as a login (AUTH_RE's 401) stayed root_failed and was never retried (2026-12-09); one at step
 # 429 would read as a limit. What the error says is read without it (``error_words``, ``auth_failure``); the failure
@@ -131,7 +136,7 @@ def is_transient_model_map(words, began) -> bool:
 
 def stream_outcome(rows, rc, cancel_event):
     """(status, code) of a run whose output the reader has drained; ("completed", "") when the result's
-    ``response`` is the reply."""
+    ``response`` is the reply, never when its last reply was cut off (STREAM_TRUNCATED)."""
     result = rows.result or {}
     status, error = result.get("status"), str(result.get("error") or "")
     if rows.invalid:
@@ -152,6 +157,8 @@ def stream_outcome(rows, rc, cancel_event):
         return "failed", "root_failed"
     if cancel_event is not None and cancel_event.is_set():
         return "cancelled", "cancelled"
+    if rows.truncated:
+        return "failed", STREAM_TRUNCATED
     text = result.get("response")
     if not isinstance(text, str) or not text.strip() or len(text.encode("utf-8")) > MAX_REPLY_BYTES:
         return "failed", "output_missing"
@@ -187,12 +194,15 @@ def bare_400(words) -> bool:
 
 def lost_midway(rows, stderr) -> str:
     """Which model request of its conversation under way a failed process lost, '' for none: one answered NOT_FOUND
-    (LOST_MIDWAY_RE) or INVALID_ARGUMENT with no reason (``bare_400``), both of Google's server. The steps before it are
-    done and kept, so backends/agy/runtime.py goes on in the same conversation once; a second one ends the turn, a
-    NOT_FOUND as the server fault ``outcome`` says it, a bare 400 as root_failed, not retried later: each retry would
-    send the whole context again for what may fail on it."""
+    (LOST_MIDWAY_RE) or INVALID_ARGUMENT with no reason (``bare_400``), both of Google's server, or the last one of a
+    turn agy took for whole though its stream was cut off (STREAM_TRUNCATED). The steps before it are done and kept, so
+    backends/agy/runtime.py goes on in the same conversation once; a second one ends the turn, a NOT_FOUND as the server
+    fault ``outcome`` says it, a reply cut off as a server fault too, a bare 400 as root_failed, not retried later: each
+    retry would send the whole context again for what may fail on it."""
     if rows.sid is None:
         return ""
+    if (rows.result or {}).get("status") == "SUCCESS" and rows.truncated:
+        return STREAM_TRUNCATED
     words = error_words(rows, stderr)
     return NOT_FOUND if LOST_MIDWAY_RE.search(words) else BARE_400 if bare_400(words) else ""
 

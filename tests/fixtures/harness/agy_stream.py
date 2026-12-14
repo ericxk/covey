@@ -47,7 +47,8 @@ if scenario == "model-gone":
           'model "gemini-4-neon" PRIVATE_DETAIL', file=sys.stderr); sys.exit(1)
 if scenario == "crash":
     print("panic: runtime error: index out of range [3] with length 3", file=sys.stderr); sys.exit(2)
-if scenario in ("steer", "steer-between", "steer-early", "hang", "lost", "bare-400") and "--conversation" in args:
+if (scenario in ("steer", "steer-between", "steer-early", "hang", "lost", "bare-400", "truncated")
+        and "--conversation" in args):
     scenario = "ok"  # The process after the supplement (or after the hung or lost request): the turn goes on and ends.
 if scenario in ("steer", "steer-between", "steer-early", "hang", "hang-always"):
     import signal
@@ -265,6 +266,14 @@ if scenario == "waits":
     step(6, "ACTIVE", "agent_response", text_delta=text)
     step(6, "DONE", "agent_response", text_delta="\n")
     result("SUCCESS", "先看一下目录正在等待子 Agent。\n" + text + "\n")
+    sys.exit(0)
+if scenario in ("truncated", "truncated-always"):
+    # agy 1.5.30 (2026-12-14) on a model stream that closed early, after an error block or none: the reply ends DONE
+    # with the words that came and its usage all 0, no tool after it; the result SUCCESS, exit 0.
+    nothing = {"input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0, "cache_read_tokens": 0, "total_tokens": 0}
+    step(3, "ACTIVE", "agent_response", text_delta="先补齐核心交付物：直接编写完整")
+    step(3, "DONE", "agent_response", text_delta="\n", duration_seconds=159.8, usage=nothing)
+    result("SUCCESS", "先看一下目录先补齐核心交付物：直接编写完整\n")
     sys.exit(0)
 step(3, "ACTIVE", "agent_response", text_delta=text)
 if scenario in ("hang", "hang-always"):

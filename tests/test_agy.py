@@ -1042,6 +1042,115 @@ class AntigravityTests(unittest.TestCase):
                 self.assertEqual(lost_midway(rows, said), "")
                 self.assertNotEqual(outcome(rows, 0, said, running)[1], "server_fault")
 
+    def replay(self, name):
+        """StreamRows fed what agy 1.5.30 printed against a local fake gateway (2026-12-14), as it printed it but its
+        cwd: ``tests/fixtures/harness/agy_probe/<name>.jsonl``. Each run's first model stream wrote a thought and "接下来开始
+        写文件。", then ended as ``name`` says; the next request was answered whole."""
+        from covey.backends.agy.bridge import StreamRows
+        rows = StreamRows(None, AntigravityEventAdapter(lambda *a: None), None)
+        for line in (FIXTURES / "harness/agy_probe" / f"{name}.jsonl").read_text(encoding="utf-8").splitlines():
+            rows.on_line(line)
+        self.assertFalse(rows.invalid)
+        return rows
+
+    def test_a_reply_agy_took_for_whole_though_its_stream_was_cut_off_is_no_completed_turn(self):
+        """A model stream that ends in an error block and a closed connection (as the gateway's Gemini bridge wrote it),
+        or in a closed connection alone, agy 1.5.30 takes for a whole reply: DONE with its usage all 0, the result
+        SUCCESS with the few words that came, exit 0. Twice on 2026-12-14 a topic's turn whose page was being written
+        in one tool call ended so and was reported done. A stream cut by a reset connection or a SAFETY finish agy
+        retries itself, and the reply that came whole counts its tokens; a stop is a stop."""
+        from covey.backends.agy.errors import STREAM_TRUNCATED, lost_midway, outcome
+        running, stopped = threading.Event(), threading.Event()
+        stopped.set()
+        for name in ("error_block", "eof"):
+            with self.subTest(name=name):
+                rows = self.replay(name)
+                self.assertEqual((rows.result["status"], rows.result["response"]), ("SUCCESS", "接下来开始写文件。\n"))
+                self.assertTrue(rows.truncated)
+                self.assertEqual(outcome(rows, 0, "", running), ("failed", STREAM_TRUNCATED))
+                self.assertEqual(lost_midway(rows, ""), STREAM_TRUNCATED)
+                self.assertEqual(outcome(rows, 0, "", stopped), ("cancelled", "cancelled"))
+        for name in ("rst", "finish_safety", "idle_comment"):
+            with self.subTest(name=name):
+                rows = self.replay(name)
+                self.assertFalse(rows.truncated)
+                self.assertEqual(outcome(rows, 0, "", running), ("completed", ""))
+                self.assertEqual(lost_midway(rows, ""), "")
+
+    def test_only_the_roots_last_reply_ended_with_no_tokens_and_no_tool_after_it_is_cut_off(self):
+        """StreamRows.truncated: the root conversation's last agent_response, ended DONE, counted no token (a step with
+        no usage at all only when the result's counts none either) and no tool or subagent step came after it. A reply
+        of several tool rounds cut off at its last; a subagent's own steps never count, either way."""
+        from covey.backends.agy.bridge import StreamRows
+        nothing = {"input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0, "cache_read_tokens": 0, "total_tokens": 0}
+        spent = {"input_tokens": 10, "output_tokens": 5, "thinking_tokens": 0, "cache_read_tokens": 0, "total_tokens": 15}
+        other = "99999999-2222-4333-8444-555555555555"
+
+        def reply(index, usage, state="DONE", **fields):
+            return {"step_index": index, "step_type": "agent_response", "state": state, "text_delta": "好",
+                    **({"usage": usage} if usage is not None else {}), **fields}
+
+        def tool(index, kind="tool"):
+            return {"step_index": index, "step_type": kind, "state": "DONE", "tool_name": "run_command"}
+
+        user = {"step_index": 0, "step_type": "user_input", "state": "DONE"}
+        cases = {
+            "cut off after tool rounds": ([user, reply(1, spent), tool(2), reply(3, spent), tool(4), reply(5, nothing)],
+                                          spent, True),
+            "cut off at its only request": ([user, reply(1, nothing)], nothing, True),
+            "whole": ([user, reply(1, spent)], spent, False),
+            "whole after one cut off": ([user, reply(1, nothing), tool(2), reply(3, spent)], spent, False),
+            "a tool after it": ([user, reply(1, nothing), tool(2)], spent, False),
+            "a subagent sent after it": ([user, reply(1, nothing), tool(2, "subagent")], spent, False),
+            "a subagent's own reply with none": ([user, reply(1, spent), reply(2, nothing, conversation_id=other)],
+                                                 spent, False),
+            "a subagent's own reply with its tokens": ([user, reply(1, nothing), reply(2, spent, conversation_id=other)],
+                                                       spent, True),
+            "ended in an error": ([user, reply(1, nothing, state="ERROR")], nothing, False),
+            "not ended": ([user, reply(1, nothing, state="ACTIVE")], nothing, False),
+            "no usage on its step, none in the result": ([user, reply(1, None)], nothing, True),
+            "no usage on its step, the result's tokens": ([user, reply(1, None)], spent, False),
+            "no usage anywhere": ([user, reply(1, None)], None, False),
+        }
+        for why, (steps, usage, cut) in cases.items():
+            with self.subTest(why=why):
+                rows = StreamRows(None, AntigravityEventAdapter(lambda *a: None), None)
+                rows.on_line(json.dumps({"event": "init", "conversation_id": SID, "init": {}}))
+                for step in steps:
+                    rows.on_line(json.dumps({"event": "step_update", "step_update": {"conversation_id": SID, **step}}))
+                self.assertFalse(rows.truncated)  # No result yet.
+                rows.on_line(json.dumps({"event": "result", "result": {
+                    "conversation_id": SID, "status": "SUCCESS", "response": "好",
+                    **({"usage": usage} if usage is not None else {})}}))
+                self.assertFalse(rows.invalid)
+                self.assertEqual(rows.truncated, cut)
+
+    def test_a_reply_cut_off_goes_on_once_in_the_same_conversation_then_ends_the_turn_for_a_retry(self):
+        """The turn whose last reply was cut off goes on once in the same conversation: the model is told its reply was
+        cut off, what it did holds, and to write a large file in parts; what came of the reply cut off is a progress
+        note, never the answer. Cut off again, the turn fails as server_fault, which app/turns/auto_retry.py retries
+        later, and its card says what happened."""
+        from covey.backends.agy.words import TRUNCATED_NOTE, TRUNCATED_RESUMED, TRUNCATED_SAID
+        with self.assertLogs("covey.backends.agy.runtime", logging.WARNING) as logged:
+            result, events, runs = self.run_watched("truncated")
+        self.assertFalse(result.is_error, result.text)
+        self.assertEqual((result.text, result.session_id), ("完成", SID))
+        self.assertEqual(len(runs), 2)
+        self.assertEqual(runs[1]["argv"][runs[1]["argv"].index("--conversation") + 1], SID)
+        message = json.loads(runs[1]["stdin"])["message"]["content"]
+        self.assertEqual(message, TRUNCATED_RESUMED)
+        for words in ("被截断", "已经做完的仍然有效", "每次不超过约 300 行", "最后的回复要写完整的结论"):
+            self.assertIn(words, message)
+        notes = [(d.get("id"), d["text"]) for k, d in events if k == "progress_note"]
+        self.assertIn(("agy-lost-1", TRUNCATED_NOTE), notes)
+        self.assertTrue(any("先补齐核心交付物" in text for _id, text in notes), notes)
+        self.assertIn(f"conversation {SID}, its step 3 ended DONE with no usage", "\n".join(logged.output))
+        (self.root / "record.json.all").unlink()
+        result, _events, runs = self.run_watched("truncated-always")
+        self.assertEqual(len(runs), 2)
+        self.assertEqual((result.is_error, result.outcome.error_code), (True, "server_fault"))
+        self.assertEqual(result.backend_said, TRUNCATED_SAID)
+
     def test_an_upstream_error_400_is_no_server_fault(self):
         """2026-12-11: a gateway's "Upstream error (400)" (its upstream refused a .mp4 the model read) was read as a
         server fault for "stream error" in "Upstream error" and queued for an automatic retry that would send it again.
@@ -1078,12 +1187,23 @@ class AntigravityTests(unittest.TestCase):
     def test_a_subagent_lost_to_not_found_is_sent_again_once(self):
         """agy ends a subagent whose request comes back NOT_FOUND and never sends it again (2026-12-11): the turn's rules
         say to send the same task once more, then go on without it and say so."""
-        from covey.backends.agy.bridge import FILE_LINKS, SUBAGENT_LOST
-        note, links = self.backend.prompt_notes(self.ctx)
+        from covey.backends.agy.bridge import FILE_LINKS, SUBAGENT_LOST, WRITE_IN_PARTS
+        note, parts, links = self.backend.prompt_notes(self.ctx)
         self.assertTrue(note.endswith(SUBAGENT_LOST), note)
-        self.assertEqual(links, FILE_LINKS)
+        self.assertEqual((parts, links), (WRITE_IN_PARTS, FILE_LINKS))
         self.assertIn("NOT_FOUND（code 404）", SUBAGENT_LOST)
         self.assertIn("原样重新派一次", SUBAGENT_LOST)
+
+    def test_agys_rules_ask_for_a_large_file_in_parts(self):
+        """A page written in one tool call takes the model minutes and was lost so to a stream cut off (2026-12-14):
+        agy's own rules ask for a large file in parts; a lead's and a 协作 ask's, which write no file, do not."""
+        from covey.backends.agy.bridge import WRITE_IN_PARTS
+        from covey.core.harness import CONSULT, LEAD, TOOL_LIMIT
+        self.assertIn(WRITE_IN_PARTS, self.backend.prompt_notes(self.ctx))
+        self.assertIn("超过约 300 行或 20 KB 的文件，先写骨架，再分几次追加或编辑", WRITE_IN_PARTS)
+        for limit in (LEAD, CONSULT):
+            ctx = dataclasses.replace(self.ctx, options={**self.ctx.options, TOOL_LIMIT: limit})
+            self.assertNotIn(WRITE_IN_PARTS, self.backend.prompt_notes(ctx))
 
     def test_stop_ends_the_process_and_is_not_resumable(self):
         cancel = threading.Event()
