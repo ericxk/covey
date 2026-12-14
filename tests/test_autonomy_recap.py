@@ -129,6 +129,13 @@ class TickTest(QuestionFixture, unittest.TestCase):
         space = mock.patch.object(self.app.runtime.access, "owner_space", return_value="oc_chat")
         space.start()
         self.addCleanup(space.stop)
+        # The test runner keeps its temp files on tmpfs, whose directory mtime moves by the kernel's tick (1 ms) and under
+        # load not even that: a record written here a few ms after a look can leave questions/ with the mtime that look
+        # read, and a catch-up within FRESH_SECONDS of it then skips the disk (core/store.py _check). The NAS the Bridge
+        # keeps its state on stamps each write to the ns. Each look here reads the disk.
+        fresh = mock.patch("covey.core.store.FRESH_SECONDS", 0.0)
+        fresh.start()
+        self.addCleanup(fresh.stop)
         self.on(settings())
 
     def on(self, found):
