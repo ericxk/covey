@@ -502,6 +502,135 @@ class TurnRelayTests(InstalledPlugin):
         self.assertIn("skipped=upstream_unavailable detail=Unavailable", log)
 
 
+START = b'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1"}}\n\n'
+DELTA = (b'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,'
+         b'"delta":{"type":"text_delta","text":"hi"}}\n\n')
+HALF = b'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_d'
+STOP = b'event: message_stop\ndata: {"type":"message_stop"}\n\n'
+SSE_HEADERS = {"Content-Type": "text/event-stream"}
+
+
+class TurnRelayStreamTests(unittest.TestCase):
+    """How a turn relay's answer ends: an upstream that breaks off (a failed read) is told apart from Claude Code hanging
+    up (a failed write), each said so in relay.log; an event stream the upstream broke ends on an Anthropic error event."""
+
+    def forward(self, chunks, headers=SSE_HEADERS, writes=()):
+        """(bytes written to the client, relay.log's lines) of one POST /v1/messages the upstream answers 200 with
+        ``headers`` and ``chunks``, an exception among them raised by that read; ``writes`` the client's side of each
+        write (None: it takes it), then it takes the rest."""
+        chunks, writes = iter(chunks), iter(writes)
+
+        def read1(size):
+            chunk = next(chunks, b"")
+            if isinstance(chunk, BaseException):
+                raise chunk
+            return chunk
+
+        def write(data):
+            failure = next(writes, None)
+            if failure is not None:
+                raise failure
+
+        response = mock.MagicMock(status=200, headers=headers)
+        response.__enter__.return_value = response
+        response.read1.side_effect = read1
+        handler = mock.Mock(headers={}, path="/v1/messages", command="POST")
+        handler.wfile.write.side_effect = write
+        logs = []
+        relay = turn_relay.Relay("http://127.0.0.1:1", normalize=False, name="relay", log=logs.append)
+        self.addCleanup(relay.server.server_close)
+        with mock.patch.object(turn_relay, "send", return_value=(200, response)):
+            relay.forward(handler, b"{}")
+        self.assertTrue(handler.close_connection)
+        return b"".join(call.args[0] for call in handler.wfile.write.call_args_list), logs
+
+    def ended(self, logs):
+        self.assertEqual(len(logs), 1, logs)
+        self.assertRegex(logs[0], r"^POST /v1/messages .+ normalized=0 ms=\d+$")
+        return logs[0].split(" normalized=")[0].removeprefix("POST /v1/messages ")
+
+    def test_an_answer_passed_on_whole_is_its_status(self):
+        written, logs = self.forward([START, DELTA, STOP])
+        self.assertEqual((written, self.ended(logs)), (START + DELTA + STOP, "status=200"))
+
+    def test_an_upstream_that_breaks_off_ends_the_stream_on_an_error_event_and_is_never_logged_as_200(self):
+        import http.client
+        from covey.backends.gateway.relay import DROPPED, stream_failure
+        for failure in (ConnectionResetError(), http.client.IncompleteRead(b""), TimeoutError()):
+            with self.subTest(failure=type(failure).__name__):
+                written, logs = self.forward([START, DELTA + HALF, failure])
+                # The half event is held back: Claude Code reads whole events, then an api_error it tries again.
+                self.assertEqual(written, START + DELTA + stream_failure("anthropic", DROPPED, blocked=False))
+                self.assertIn(b'event: error\ndata: {"type": "error", "error": {"type": "api_error"', written)
+                self.assertEqual(self.ended(logs), f"upstream_dropped={type(failure).__name__}")
+        # An answer that is not an event stream has no event to end it with: cut short, as it came.
+        written, logs = self.forward([b'{"type":"message",', ConnectionResetError()],
+                                     headers={"Content-Type": "application/json"})
+        self.assertEqual((written, self.ended(logs)), (b'{"type":"message",', "upstream_dropped=ConnectionResetError"))
+        # Claude Code gone too by then: still the upstream's break first.
+        written, logs = self.forward([START, ConnectionResetError()], writes=(None, BrokenPipeError()))
+        self.assertEqual(self.ended(logs), "upstream_dropped=ConnectionResetError client_closed=BrokenPipeError")
+
+    def test_claude_code_hanging_up_is_its_own_and_gets_no_error_event(self):
+        from covey.backends.gateway.relay import DROPPED
+        for failure in (BrokenPipeError(), ConnectionResetError()):
+            with self.subTest(failure=type(failure).__name__):
+                written, logs = self.forward([START, DELTA, STOP], writes=(None, failure))
+                self.assertNotIn(DROPPED.encode(), written)
+                self.assertEqual(self.ended(logs), f"client_closed={type(failure).__name__}")
+
+    def test_a_real_reset_mid_stream_reaches_claude_code_as_an_error_event(self):
+        """Over real sockets: the upstream sends an event and half of another, then resets the connection (SO_LINGER 0).
+        The relay used to take that reset for Claude Code hanging up and log status=200."""
+        import re
+        import socket
+        import struct
+        import threading
+        import urllib.request
+        from covey.backends.gateway.relay import DROPPED, stream_failure
+        from covey.core.http_upstream import opener
+
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        self.addCleanup(listener.close)
+        started = threading.Event()
+
+        def serve():
+            conn, _ = listener.accept()
+            with conn:
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    data += conn.recv(65536)
+                head, _, body = data.partition(b"\r\n\r\n")
+                length = int(re.search(rb"content-length: *(\d+)", head, re.I).group(1))
+                while len(body) < length:
+                    body += conn.recv(65536)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n" + START)
+                started.wait(10)
+                conn.sendall(HALF)
+                conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        logs = []
+        target = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        with turn_relay.Relay(target, normalize=False, name="relay", log=logs.append) as relay:
+            request = urllib.request.Request(relay.base_url + "/v1/messages", data=b'{"stream":true}', method="POST",
+                                             headers={"Content-Type": "application/json"})
+            with opener(direct=True).open(request, timeout=10) as answer:
+                self.assertEqual(answer.status, 200)
+                got = b""
+                while len(got) < len(START):
+                    got += answer.read1(65536)
+                started.set()
+                got += answer.read()
+            wait_for(self, lambda: logs, timeout=5)
+        thread.join(5)
+        self.assertEqual(got, START + stream_failure("anthropic", DROPPED, blocked=False))
+        self.assertEqual(self.ended(logs), "upstream_dropped=ConnectionResetError")
+
+
 class QuotaTests(InstalledPlugin):
     def test_absent_is_kept_as_absent_and_claude_pool_marks_the_claude_source(self):
         with self.assertRaises(quota_sources.SourceError) as caught:

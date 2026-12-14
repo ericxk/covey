@@ -39,6 +39,13 @@ SPENT = re.compile(r"quota exceeded|billing details|insufficient_quota|upgrade t
 POLICY = frozenset({"cyberpolicy", "biopolicy", "misalignmentpolicyviolation", "invalidprompt"})
 REFUSED = re.compile(r"\binvalid prompt\b|flagged as potentially violating", re.I)
 MISSING_MODEL = frozenset({"modelnotfound"})  # The model is not this account's (or no longer anyone's).
+# Codex's own retries of a dropped stream ran out: codex-cli 0.177.3 ends the turn with codexErrorInfo "other" (the
+# responseStreamDisconnected variant is only on the willRetry errors before it) and these words before what broke
+# ("… : upstream stream ended early", "… : stream closed before response.completed", "… : Transport error: network
+# error: …"). The same passing fault the variant would have said, unless the words say the answer was cut short or blocked
+# for its content: those come back the same on a retry.
+DISCONNECTED = re.compile(r"^stream disconnected before completion\b", re.I)
+KEPT = re.compile(r"incomplete response|prohibited.?content|content.?filter", re.I)
 # What an error's variant (its name as ``codex_failure_code`` has it), its HTTP status or its words say, the first row that
 # matches: a refused login, a policy block, a missing model, a limit, a passing fault, a connection that failed or dropped.
 CODES = Rules((
@@ -69,9 +76,9 @@ def context_of(usage):
 def codex_failure_code(error):
     """Classify known failures without publishing backend text or request data. A limit (``rate_limited``) and a
     passing server fault (``server_fault``: overloaded, a 500/502/503/504/529, a connection that failed or dropped with
-    no status) are what app/turns/auto_retry.py retries; a refused login, a spent quota, a missing model, a bad request, a
-    policy block and every other variant never are. A connection that failed with another status stays
-    ``transport_error``, as before."""
+    no status, a dropped stream Codex gave up retrying (DISCONNECTED)) are what app/turns/auto_retry.py retries; a refused
+    login, a spent quota, a missing model, a bad request, a policy block and every other variant never are. A connection
+    that failed with another status stays ``transport_error``, as before."""
     if not isinstance(error, dict):
         return "root_failed"
     if error.get("message") == "workspace routing discovery timed out":
@@ -87,6 +94,9 @@ def codex_failure_code(error):
         # A gateway's spent daily quota.
         return "quota_exhausted"
     code = CODES.first(message, name, status)
+    if (not code and name in ("", "other") and (status is None or status in FAULT_STATUSES)
+            and DISCONNECTED.search(message) and not KEPT.search(message)):
+        code = "server_fault"
     if code == "rate_limited":
         return "quota_exhausted" if SPENT.search(message) else code
     if code == "transport_error" and (status is None or status in FAULT_STATUSES):

@@ -8,7 +8,9 @@ SETTINGS_ENV) at a relay on 127.0.0.1 that sends every request on to where it wo
 credentials, the standard Anthropic request normalization when the plugin asks for it (backends/gateway/relay.py
 ``normalize_anthropic_messages``) and every answer passed back at once, 429s included. With none of the signals, or for a
 model another provider serves, the turn is left exactly as it was. The relay fails open: one that cannot start leaves the
-turn as it was and says why in ``<state>/<relay name>/relay.log``; headers and bodies are never logged.
+turn as it was and says why in ``<state>/<relay name>/relay.log``. Each request's line there says how its answer ended:
+``status=`` passed on whole, ``upstream_dropped=`` the upstream broke off mid-answer (an event stream then ends on an
+Anthropic error event), ``client_closed=`` Claude Code hung up; headers and bodies are never logged.
 """
 from __future__ import annotations
 
@@ -20,7 +22,7 @@ from pathlib import Path
 
 from covey.backends.claude import upstream
 from covey.backends.gateway.catalog import with_loopback_no_proxy
-from covey.backends.gateway.relay import is_loopback, normalize_anthropic_messages
+from covey.backends.gateway.relay import Dropping, StreamGuard, UpstreamDropped, is_loopback, normalize_anthropic_messages
 from covey.core import plugin_gateways, quota_sources
 from covey.core.http_upstream import copy_headers, opener, pipe, send
 from covey.core.logs import line_log
@@ -105,6 +107,15 @@ class Relay:
             handler.wfile.write(data)
             handler.close_connection = True
             return
+        # An event stream goes through StreamGuard so that, when the upstream breaks off, the half event it was sending is
+        # held back and the stream ends on a whole Anthropic error event (its ``dropped()``: an api_error Claude Code tries
+        # again), never on a reset: Claude Code met with resets keeps waiting past a minute before it gives up. As through
+        # the gateway's own relays, an upstream error event that blocked the content goes on as an invalid request, which
+        # Claude Code does not send again.
+        stream = status == 200 and "text/event-stream" in (response.headers.get("Content-Type") or "") and (
+            response.headers.get("Content-Encoding") or "identity").strip().lower() == "identity"
+        guard = StreamGuard("anthropic") if stream else None
+        ended = f"status={status}"
         with response:
             try:
                 handler.send_response(status)
@@ -113,10 +124,19 @@ class Relay:
                 handler.end_headers()
                 handler.close_connection = True
                 if handler.command != "HEAD":
-                    pipe(handler, response)
-            except (BrokenPipeError, ConnectionResetError):
-                handler.close_connection = True
-        self.log(f"{handler.command} {path} status={status} normalized={int(changed)} "
+                    pipe(handler, Dropping(response), transform=guard)
+            except UpstreamDropped as exc:
+                # A failed read of the upstream's answer, told apart from the client hanging up (a failed write).
+                ended = f"upstream_dropped={exc}"
+                if guard is not None:
+                    try:
+                        handler.wfile.write(guard.dropped())
+                        handler.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError) as gone:
+                        ended += f" client_closed={type(gone).__name__}"
+            except (BrokenPipeError, ConnectionResetError) as exc:
+                ended = f"client_closed={type(exc).__name__}"
+        self.log(f"{handler.command} {path} {ended} normalized={int(changed)} "
                  f"ms={round((time.monotonic() - started) * 1000)}")
 
 
