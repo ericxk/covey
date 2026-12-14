@@ -1,5 +1,5 @@
 import React, { createContext, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, AtSign, ChevronDown, Code2, ListEnd, Maximize2, Minimize2, Paperclip, Plus, SlidersHorizontal, Square, Type, Undo2, UserPlus } from 'lucide-react';
+import { ArrowUp, AtSign, ChevronDown, Code2, ListEnd, Maximize2, Minimize2, PanelBottom, PanelRight, Paperclip, Plus, SlidersHorizontal, Square, Type, Undo2, UserPlus } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { ErrorBoundary } from 'react-error-boundary';
@@ -15,7 +15,8 @@ import { newOpId, snapshotFetched } from '@client/src/hooks/use-workbench';
 const RICH_PRELOAD_MS = 5000;
 import { errorText } from './format';
 import { localImage, useAttachments, type Attachment } from './attachments';
-import { applyTextPaste, BIG_HINT, composerMaxHeight, ENTER_HINT, htmlLinksToMarkdown, QUEUE_KEY, SEND_KEY } from './composerText';
+import { applyTextPaste, BIG_HINT, composerMaxHeight, ENTER_HINT, htmlLinksToMarkdown, QUEUE_KEY, SEND_KEY, sideEnterHint } from './composerText';
+import { insertMarkdownAtCursor } from './sideComposer';
 import type { LaunchBox } from './launch';
 import { LaunchLine, LaunchNote, LaunchPanel } from './LaunchPanel';
 import { pref, setPref } from './lib';
@@ -110,12 +111,14 @@ export interface KeyLike {
 /** 触屏手机（没有鼠标悬停、指针粗）：屏幕键盘的回车只换行，点发送钮发；窄窗口的电脑仍按电脑算 */
 const touchFirst = (): boolean => typeof window !== 'undefined' && !!window.matchMedia?.('(hover: none) and (pointer: coarse)').matches;
 
-/** 外面能对输入框做的：聚焦、清空、外部填入整段内容、在末尾插字、插 @ 胶囊 */
+/** 外面能对输入框做的：聚焦、清空、外部填入整段内容、在末尾插字、在当前光标处插字、插 @ 胶囊 */
 export interface ComposerHandle {
   focus: () => void;
   clear: () => void;
   setValue: (v: string) => void;
   insert: (s: string) => void;
+  /** 在最近光标处插入内容（右侧并排写作态划词点「引用」使用） */
+  insertAtCursor: (s: string) => void;
   /** 插一枚 @ 胶囊：给了 range（正在打的“@查询词”）就换掉它，没给就插在光标处；源码模式写成 [@T586](covey-mention:…) 记号 */
   mention: (attrs: MentionAttrs, range?: Trigger) => void;
 }
@@ -199,7 +202,17 @@ export const Composer: React.FC<{
   onUpArrowRecall?: () => boolean;
   /** 刚按下一次 Esc 等待第二次确认停并重改 */
   escArmed?: boolean;
-}> = ({ topicKey, maxSeq, placeholder: givenPlaceholder, hint: givenHint, onStop, stopping = false, stopLabel, stopTitle, stopIdleTitle, extra, config, value, onValue, onSubmit, canSubmit: givenCan, canSubmitFor, wordsFor, sendLabel: baseLabel = '发送', inputRef, launch, route, launchOnly = false, queueSend = false, queueDelivery = false, queueAction = false, autoQueue = false, steerOnSend = false, targetJobId, mobileModelLabel, mobileModelTo, onStopAndRecall, canStopAndRecall = false, onUpArrowRecall, escArmed = false }) => {
+  /** 桌面端右侧并排写作栏是否展开 */
+  sideWriting?: boolean;
+  /** 桌面端底栏是否展示「右侧写作」切换入口（四大对话页启用） */
+  sideWritingVisible?: boolean;
+  /** 当前环境无法切到右侧写作时的说明文案（悬停与点击提示，不关闭已有 CUA/分屏） */
+  sideWritingBlockedReason?: string;
+  /** 点击切换右侧写作 / 收到底部 */
+  onToggleSideWriting?: () => void;
+  /** 显式收回底部输入框（点击放大或顶栏「收到底部」时调用） */
+  onCloseSideWriting?: () => void;
+}> = ({ topicKey, maxSeq, placeholder: givenPlaceholder, hint: givenHint, onStop, stopping = false, stopLabel, stopTitle, stopIdleTitle, extra, config, value, onValue, onSubmit, canSubmit: givenCan, canSubmitFor, wordsFor, sendLabel: baseLabel = '发送', inputRef, launch, route, launchOnly = false, queueSend = false, queueDelivery = false, queueAction = false, autoQueue = false, steerOnSend = false, targetJobId, mobileModelLabel, mobileModelTo, onStopAndRecall, canStopAndRecall = false, onUpArrowRecall, escArmed = false, sideWriting = false, sideWritingVisible = false, sideWritingBlockedReason = '', onToggleSideWriting, onCloseSideWriting }) => {
   // 草稿在 lib/composerStore.ts，按话题订阅：打字只有输入框自己（和读它的问题面板）重画
   const draft: string = useDraft(topicKey);
   const text: string = value ?? draft;
@@ -216,8 +229,11 @@ export const Composer: React.FC<{
   const [plusOpen, setPlusOpen] = useState<boolean>(false);
   const [mobileNoticeSlot, setMobileNoticeSlot] = useState<HTMLDivElement | null>(null);
   const cfgHostRef = useRef<HTMLDivElement | null>(null);
-  /** Enter 发送还是换行：收着时发送，放大后、触屏手机上换行 */
-  const sendOnEnter: boolean = !big && !touchFirst();
+  /** Enter 发送还是换行：底部收着时发送，右侧并排写作、放大后、触屏手机上换行 */
+  const sideMode: boolean = Boolean(desktop && sideWriting);
+  const sendOnEnter: boolean = !big && !sideMode && !touchFirst();
+  /** 右侧并排写作态：⌘/Ctrl+Enter 发送 */
+  const modSend: boolean = sideMode && !big && !touchFirst();
   /** 看 Markdown 源码（纯文字框）；默认边写边渲染。记在本机 */
   const [source, setSourceState] = useState<boolean>(() => pref('composer_source', '0') === '1');
   const setSource = (v: boolean): void => {
@@ -246,8 +262,17 @@ export const Composer: React.FC<{
   const rich = useRef<EditHandle | null>(null);
   /** 对话区（.conv）变高变矮时重算输入框的上限 */
   const [room, setRoom] = useState<number>(0);
-  /** 改写后要放回的光标（列表续行、缩进） */
+  /** 改写后要放回的光标（列表续行、缩进、光标处插引用） */
   const caret = useRef<{ start: number; end: number } | null>(null);
+  /** 记住原生文本框失焦前的最近光标/选区，左侧划词点「引用」时插回原位 */
+  const lastCaretRef = useRef<{ start: number; end: number } | null>(null);
+  const rememberAreaCaret = (el: HTMLTextAreaElement | null): void => {
+    if (!el) return;
+    lastCaretRef.current = {
+      start: el.selectionStart ?? el.value.length,
+      end: el.selectionEnd ?? el.value.length,
+    };
+  };
   const composingRef = useRef<boolean>(false);
   const lastTriggerRef = useRef<Trigger | null>(null);
   const syncRafRef = useRef<number>(0);
@@ -329,6 +354,36 @@ export const Composer: React.FC<{
       syncAreaTrigger(el, false);
     });
   };
+  // 在最近光标位置插入（右侧写作态左侧划词点「引用」）：保留现有草稿并在光标处安全插块
+  const insertAtCursor = (s: string): void => {
+    if (!s) return;
+    if (liveRich) {
+      rich.current?.insertAtCursor(s);
+      return;
+    }
+    const base: string = localRef.current ? localRef.current.value : shownText;
+    const saved = lastCaretRef.current;
+    const from: number = saved ? saved.start : base.length;
+    const to: number = saved ? saved.end : from;
+    const edited = insertMarkdownAtCursor(base, from, to, s);
+    composingRef.current = false;
+    change(fromShown(edited.value));
+    emitTrigger(resolveMentionTrigger(edited.value, edited.end, false, null));
+    caret.current = { start: edited.start, end: edited.end };
+    lastCaretRef.current = { start: edited.start, end: edited.end };
+    localRef.current?.focus();
+    if (syncRafRef.current) window.cancelAnimationFrame(syncRafRef.current);
+    syncRafRef.current = window.requestAnimationFrame(() => {
+      syncRafRef.current = 0;
+      const el: HTMLTextAreaElement | null = localRef.current;
+      if (!el) return;
+      if (document.activeElement !== el) el.focus();
+      const pos: number = Math.min(edited.end, el.value.length);
+      el.setSelectionRange(pos, pos);
+      rememberAreaCaret(el);
+      syncAreaTrigger(el, false);
+    });
+  };
   // 文本框：把“@查询词”（或光标处）换成胶囊（源码模式写记号，轻量模式写“@名字”，草稿里存记号）
   const mention = (attrs: MentionAttrs, range?: Trigger): void => {
     if (liveRich) {
@@ -356,6 +411,7 @@ export const Composer: React.FC<{
   const clearInput = (): void => {
     cancelPendingSync();
     composingRef.current = false;
+    lastCaretRef.current = null;
     rich.current?.clear();
     change('');
     emitTrigger(null);
@@ -369,9 +425,10 @@ export const Composer: React.FC<{
     if (!liveRich) {
       const nextShown: string = boxMode === 'lite' ? liteText(v) : v;
       caret.current = { start: nextShown.length, end: nextShown.length };
+      lastCaretRef.current = { start: nextShown.length, end: nextShown.length };
     }
   };
-  useImperativeHandle(inputRef, () => ({ focus, clear: clearInput, setValue: setInputValue, insert, mention }));
+  useImperativeHandle(inputRef, () => ({ focus, clear: clearInput, setValue: setInputValue, insert, insertAtCursor, mention }));
   const box: LaunchBox | null = launch && !onSubmit ? launch : null;
   const fresh: boolean = !!box && (launchOnly || box.mode === 'new');
   const placeholder: string = fresh ? (launchOnly && basePlaceholder ? basePlaceholder : '写下要开的新话题：要做什么') : basePlaceholder;
@@ -406,6 +463,13 @@ export const Composer: React.FC<{
   useLayoutEffect(() => {
     const el: HTMLElement | null = liveRich ? (rich.current?.box() ?? null) : localRef.current;
     if (!el) return;
+    // 右侧通高写作栏：取消底部模式的 maxHeight/height 限制，由 flex 占满整个侧栏高度
+    if (sideMode && !big) {
+      el.style.maxHeight = '';
+      el.style.height = '';
+      el.style.overflowY = 'auto';
+      return;
+    }
     const shell: HTMLElement | null = el.closest('.composer, .mcomp');
     const conv: HTMLElement | null = el.closest('.conv');
     const vh: number = window.innerHeight || 800;
@@ -438,11 +502,11 @@ export const Composer: React.FC<{
     el.style.overflowY = 'auto';
     if (liveRich || fieldSizing) el.style.height = '';
     else fitArea();
-  }, [big, desktop, mode, liveRich, room, att.items.length, richReady]);
+  }, [big, sideMode, desktop, mode, liveRich, room, att.items.length, richReady]);
   // 不支持 field-sizing 的浏览器：文本框按帧量一次自己的高（只量这一个框，不再连带读整页的位置）
   const fitArea = useMemo(() => perFrame(() => {
     const ta: HTMLTextAreaElement | null = localRef.current;
-    if (!ta || fieldSizing || ta.classList.contains('big')) return;
+    if (!ta || fieldSizing || ta.classList.contains('big') || ta.classList.contains('is-side')) return;
     ta.style.height = 'auto';
     const nextH: number = ta.scrollHeight;
     ta.style.height = `${nextH}px`;
@@ -508,10 +572,23 @@ export const Composer: React.FC<{
       caret.current = null;
     }
   }, [text]);
-  // 换话题、发出去以后退出放大
+  // 换话题、进入右侧写作或发出去以后退出放大（发完后不关右侧写作，方便对照长答案继续回复）
   useEffect(() => setBig(false), [topicKey]);
+  useEffect(() => {
+    if (sideMode) setBig(false);
+  }, [sideMode]);
   const toggleBig = (): void => {
+    if (!big && sideMode) onCloseSideWriting?.();
     setBig(!big);
+    window.requestAnimationFrame(focus);
+  };
+  const handleToggleSide = (): void => {
+    if (!sideMode && sideWritingBlockedReason) {
+      toast.message(sideWritingBlockedReason);
+      return;
+    }
+    if (big) setBig(false);
+    onToggleSideWriting?.();
     window.requestAnimationFrame(focus);
   };
 
@@ -576,7 +653,7 @@ export const Composer: React.FC<{
     : fresh
       ? !!text.trim() && box?.phase !== 'sending' && att.ready
       : hasDraft && att.ready && !route?.blocked;
-  const onKeyDown = useComposerKeys({ big, setBig, route, sendOnEnter, modQueue, submit, caret, change, fromShown, onUpArrowRecall });
+  const onKeyDown = useComposerKeys({ big, setBig, route, sendOnEnter, modQueue, modSend, submit, caret, change, fromShown, onUpArrowRecall });
   const richOnKey = (e: KeyboardEvent): boolean => {
     if (route?.keys && route.keys(e)) return true;
     if (
@@ -603,10 +680,11 @@ export const Composer: React.FC<{
       rows={1}
       placeholder={placeholder}
       aria-label={placeholder}
-      className={`${big ? 'big ' : ''}cp-lite`}
+      className={`${big ? 'big ' : ''}${sideMode ? 'is-side ' : ''}cp-lite`}
       data-mode={boxMode}
       onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => {
         const el: HTMLTextAreaElement = e.currentTarget;
+        rememberAreaCaret(el);
         change(fromShown(el.value));
         const isComp: boolean = composingRef.current || Boolean((e.nativeEvent as InputEvent).isComposing);
         syncAreaTrigger(el, isComp);
@@ -635,7 +713,18 @@ export const Composer: React.FC<{
         if (document.activeElement !== e.currentTarget) return;
         syncAreaTrigger(e.currentTarget, composingRef.current);
       } : undefined}
-      onBlur={route?.onTrigger ? (e: React.FocusEvent<HTMLTextAreaElement>) => {
+      onClick={(e: React.MouseEvent<HTMLTextAreaElement>) => {
+        rememberAreaCaret(e.currentTarget);
+      }}
+      onKeyUp={(e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+        rememberAreaCaret(e.currentTarget);
+      }}
+      onMouseUp={(e: React.MouseEvent<HTMLTextAreaElement>) => {
+        rememberAreaCaret(e.currentTarget);
+      }}
+      onBlur={(e: React.FocusEvent<HTMLTextAreaElement>) => {
+        if (!lastCaretRef.current) rememberAreaCaret(e.currentTarget);
+        if (!route?.onTrigger) return;
         const next: EventTarget | null = e.relatedTarget;
         if (next instanceof Element && next.closest('[data-testid="mention-list"]')) return;
         if (isMentionListInteracting()) return;
@@ -645,7 +734,7 @@ export const Composer: React.FC<{
           if (document.activeElement === localRef.current || isMentionListInteracting()) return;
           emitTrigger(null);
         }, 120);
-      } : undefined}
+      }}
       onKeyDown={onKeyDown}
       onPaste={onAreaPaste}
       onFocus={boxMode === 'lite' && wantRich ? upgradeNow : undefined}
@@ -667,10 +756,11 @@ export const Composer: React.FC<{
               onSubmit={submit}
               sendOnEnter={sendOnEnter}
               modQueue={modQueue}
+              modSend={modSend}
               onKey={richOnKey}
               onTrigger={route?.onTrigger}
               onFiles={addFiles}
-              className={big ? 'big' : undefined}
+              className={big ? 'big' : sideMode ? 'is-side' : undefined}
               hidden={!richLive}
               onShown={richShown}
             />
@@ -691,6 +781,7 @@ export const Composer: React.FC<{
       <Plus />
     </button>
   );
+  const sideBlocked: boolean = !sideMode && Boolean(sideWritingBlockedReason);
   const tools = (
     <>
       <button type="button" className={`cp-ic${source ? ' on' : ''}`} onClick={() => { if (!source && liveRich) rich.current?.flush?.(); setSource(!source); if (source) { setUpgraded(true); focusRich.current = true; } window.requestAnimationFrame(() => (source ? rich.current?.focus() : localRef.current?.focus())); }} aria-pressed={source} aria-label="Markdown 源码" title={source ? '切换到富文本预览' : '查看 Markdown 源码'}>
@@ -699,6 +790,21 @@ export const Composer: React.FC<{
       <button type="button" className={`cp-ic${big ? ' on' : ''}`} onClick={toggleBig} aria-pressed={big} aria-label={big ? '收回' : '放大'} title={big ? '收回（Esc）' : '放大编辑'}>
         {big ? <Minimize2 /> : <Maximize2 />}
       </button>
+      {sideWritingVisible ? (
+        <button
+          type="button"
+          className={`cp-ic cp-side-toggle${sideMode ? ' on' : ''}${sideBlocked ? ' is-blocked' : ''}`}
+          onClick={handleToggleSide}
+          aria-pressed={sideMode}
+          aria-disabled={sideBlocked || undefined}
+          data-blocked={sideBlocked ? '1' : '0'}
+          data-testid="composer-side-toggle"
+          aria-label={sideMode ? '收到底部输入框' : '右侧写作'}
+          title={sideMode ? '收到底部输入框' : (sideWritingBlockedReason || '在右侧并排写作')}
+        >
+          {sideMode ? <PanelBottom /> : <PanelRight />}
+        </button>
+      ) : null}
     </>
   );
   const sendMode = resolveComposerSendMode({
@@ -939,13 +1045,36 @@ export const Composer: React.FC<{
     : sendMode.sendActionKind === 'steer'
       ? '补充到当前轮'
       : sendLabel;
+  const desktopSendKeySuffix: string = sendOnEnter ? `（${SEND_KEY}）` : modSend ? `（${QUEUE_KEY}）` : '';
   const desktopSendTitle: string = route?.blocked
-    || `${route?.title ? `${route.title}${sendMode.sendActionKind === 'normal' ? '' : '：'}` : ''}${route?.title && sendMode.sendActionKind === 'normal' ? '' : desktopSendActionTitle}${sendOnEnter ? `（${SEND_KEY}）` : ''}`;
+    || `${route?.title ? `${route.title}${sendMode.sendActionKind === 'normal' ? '' : '：'}` : ''}${route?.title && sendMode.sendActionKind === 'normal' ? '' : desktopSendActionTitle}${desktopSendKeySuffix}`;
+  const sideHintText: string = autoQueue
+    ? `${sideEnterHint()} · 当前轮结束前将排到下一轮`
+    : sideEnterHint();
   return (
-    <div className="d-comp-dock" data-testid="desktop-composer-dock">
+    <div className={`d-comp-dock${sideMode ? ' is-side' : ''}`} data-testid="desktop-composer-dock" data-side-writing={sideMode ? '1' : '0'}>
       {box && fresh && !launchOnly && box.open ? <LaunchPanel box={box} /> : null}
-      <div className={`composer${big ? ' big' : ''}${drag ? ' drag' : ''}${onStop ? ' is-running' : ''}${hasDraft ? ' has-draft' : ''}`} {...dropProps}>
+      <div className={`composer${big ? ' big' : ''}${sideMode ? ' is-side' : ''}${drag ? ' drag' : ''}${onStop ? ' is-running' : ''}${hasDraft ? ' has-draft' : ''}`} {...dropProps}>
         {fileInput}
+        {sideMode ? (
+          <div className="cp-side-hd" data-testid="side-composer-head">
+            <span className="cp-side-title">写作栏</span>
+            <button
+              type="button"
+              className="cp-side-close"
+              onClick={() => {
+                onCloseSideWriting?.();
+                window.requestAnimationFrame(focus);
+              }}
+              aria-label="收到底部输入框"
+              title="收到底部输入框（保留当前草稿与附件）"
+              data-testid="composer-side-close"
+            >
+              <PanelBottom aria-hidden="true" />
+              <span className="short">收到底部</span>
+            </button>
+          </div>
+        ) : null}
         {box && !launchOnly ? <LaunchLine box={box} /> : null}
         {box && fresh && !launchOnly ? <LaunchNote box={box} /> : null}
         {route && !fresh ? route.top : null}
@@ -1017,7 +1146,7 @@ export const Composer: React.FC<{
         </div>
         {drag ? <div className="cp-drop">松开就加进附件</div> : null}
       </div>
-      <div className={`hint${escArmed ? ' is-armed' : ''}`} role={escArmed ? 'status' : undefined} data-testid="composer-hint">{escArmed ? '再按一次 Esc 停止并回填修改' : big ? BIG_HINT : (hint ?? ENTER_HINT)}</div>
+      <div className={`hint${escArmed ? ' is-armed' : ''}${sideMode ? ' is-side' : ''}`} role={escArmed ? 'status' : undefined} data-testid="composer-hint">{escArmed ? '再按一次 Esc 停止并回填修改' : big ? BIG_HINT : sideMode ? sideHintText : (hint ?? ENTER_HINT)}</div>
     </div>
   );
 };

@@ -153,6 +153,8 @@ export function resolveReadSelection(
 export interface SelectionToolbarProps {
   selection: SelectionPopoverState;
   onAsk?: () => void;
+  /** 覆盖默认「追问这段」文案（如右侧并排写作态下显示「引用」） */
+  askLabel?: string;
   onNote?: () => void;
   onCopy?: () => void;
   /** 自定义动作列表（例如精读视图）；传入后按相同按钮样式渲染，不再手写独立工具条 */
@@ -165,6 +167,7 @@ export interface SelectionToolbarProps {
 export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
   selection,
   onAsk,
+  askLabel = '追问这段',
   onNote,
   onCopy,
   actions,
@@ -179,7 +182,7 @@ export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
     ...(onAsk
       ? [{
           id: 'ask',
-          label: '追问这段',
+          label: askLabel,
           icon: <MessageSquarePlus strokeWidth={1.6} aria-hidden="true" />,
           onClick: onAsk,
           testId: 'sel-ask-btn',

@@ -34,6 +34,8 @@ export interface EditHandle {
   box: () => HTMLElement | null;
   /** 在末尾插几个字（和打字一样触发 onChange） */
   insert: (s: string) => void;
+  /** 在最近光标位置插入 Markdown（用于左侧划词引用无缝插入当前写作处） */
+  insertAtCursor: (md: string) => void;
   /** 插一枚 @ 胶囊：给了 range（正在打的“@查询词”）就换掉它，没给就插在光标处（没点过输入框时在末尾） */
   mention: (attrs: MentionAttrs, range?: Trigger) => void;
   /** 马上把编辑器里的字转成 Markdown 交出去（发送前要最新的一份）；返回这份 */
@@ -245,10 +247,12 @@ export const RichText = forwardRef<
     placeholder: string;
     /** Enter 或 ⌘/Ctrl+Enter 发送 */
     onSubmit: (delivery?: SayDelivery) => void;
-    /** 收着时 true：Enter 发送；放大后、手机上 false：Enter 换行 */
+    /** 收着时 true：Enter 发送；放大后、右侧写作态、手机上 false：Enter 换行 */
     sendOnEnter: boolean;
     /** 允许 ⌘/Ctrl+Enter 排到下一轮发送 */
     modQueue?: boolean;
+    /** 右侧并排写作态：Enter 换行、⌘/Ctrl+Enter 发送 */
+    modSend?: boolean;
     onFiles: (files: File[]) => void;
     className?: string;
     /** 大厅（T624）：按键先给它（@ 候选的上下键、回车、Esc），返回 true 就不再往下走 */
@@ -260,17 +264,19 @@ export const RichText = forwardRef<
     /** 编辑器建好、挂进页面了 */
     onShown?: () => void;
   }
->(({ value, onChange, placeholder, onSubmit, sendOnEnter, modQueue = false, onFiles, className, onKey, onTrigger, hidden, onShown }, ref) => {
+>(({ value, onChange, placeholder, onSubmit, sendOnEnter, modQueue = false, modSend = false, onFiles, className, onKey, onTrigger, hidden, onShown }, ref) => {
   const last = useRef<string>(value);
   const box = useRef<HTMLDivElement | null>(null);
   // 编辑器只建一次：回调走 ref，拿到的总是最新的
-  const cb = useRef({ onChange, onSubmit, sendOnEnter, modQueue, onFiles, onKey, onTrigger, onShown });
-  cb.current = { onChange, onSubmit, sendOnEnter, modQueue, onFiles, onKey, onTrigger, onShown };
+  const cb = useRef({ onChange, onSubmit, sendOnEnter, modQueue, modSend, onFiles, onKey, onTrigger, onShown });
+  cb.current = { onChange, onSubmit, sendOnEnter, modQueue, modSend, onFiles, onKey, onTrigger, onShown };
   const edRef = useRef<Editor | null>(null);
   // 占位字也走 ref：TipTap 的 extension.options 每次读都是一份新拷贝，改它不会进插件（T952：题后到时输入框还写着旧的占位）
   const hint = useRef<string>(placeholder);
   hint.current = placeholder;
   const focused = useRef<boolean>(false);
+  /** 记住最近一次光标/选区位置：用户去左侧长答案划词点「引用」时编辑器已失焦，据此插回原光标处 */
+  const lastSel = useRef<{ from: number; to: number } | null>(null);
   /** 最近一次按 Cmd/Ctrl+Shift+V 的截止时间戳：命中时跳过 Markdown 解析，按纯文本粘贴 */
   const plainPasteUntil = useRef<number>(0);
   const compTimers = useRef<number[]>([]);
@@ -337,7 +343,11 @@ export const RichText = forwardRef<
           return false;
         },
         blur: () => {
-          serialize(edRef.current);
+          const cur: Editor | null = edRef.current;
+          if (cur && !cur.isDestroyed && !lastSel.current) {
+            lastSel.current = { from: cur.state.selection.from, to: cur.state.selection.to };
+          }
+          serialize(cur);
           return false;
         },
       },
@@ -347,7 +357,7 @@ export const RichText = forwardRef<
           plainPasteUntil.current = Date.now() + 500;
         }
         if (!e.isComposing && e.keyCode !== 229 && cb.current.onKey?.(e)) return true;
-        const act = enterAction(e, cb.current.sendOnEnter, cb.current.modQueue);
+        const act = enterAction(e, cb.current.sendOnEnter, cb.current.modQueue, cb.current.modSend);
         if (act === 'send' || act === 'queue') {
           e.preventDefault();
           cb.current.onSubmit(act === 'queue' ? 'queue' : 'steer');
@@ -427,7 +437,12 @@ export const RichText = forwardRef<
       }
       if (!timer.current) timer.current = window.setTimeout(() => serialize(edRef.current), SERIALIZE_MS);
     },
-    onSelectionUpdate: ({ editor: ed }: { editor: Editor }) => trig(ed),
+    onSelectionUpdate: ({ editor: ed }: { editor: Editor }) => {
+      if (ed.isFocused) {
+        lastSel.current = { from: ed.state.selection.from, to: ed.state.selection.to };
+      }
+      trig(ed);
+    },
     onBlur: ({ event }) => {
       const next: EventTarget | null = event.relatedTarget;
       if (next instanceof Element && next.closest('[data-testid="mention-list"]')) return;
@@ -467,6 +482,7 @@ export const RichText = forwardRef<
       cancelTimer();
       last.current = '';
       wasEmpty.current = true;
+      lastSel.current = null;
       const ed: Editor | null = live();
       if (ed) ed.commands.clearContent(true);
       cancelTimer();
@@ -476,6 +492,7 @@ export const RichText = forwardRef<
       cancelTimer();
       last.current = md;
       wasEmpty.current = !md;
+      lastSel.current = null;
       const ed: Editor | null = live();
       if (ed) {
         if (md) ed.commands.setContent(md, { contentType: 'markdown', emitUpdate: false });
@@ -499,6 +516,43 @@ export const RichText = forwardRef<
         cur.commands.focus('end');
         trig(cur, true);
       });
+    },
+    // 在最近一次光标处插入 Markdown（如左侧长答案划词点「引用」），解析为合法块并在下方留出新段落方便续写
+    insertAtCursor: (md: string) => {
+      const ed: Editor | null = live();
+      if (!ed || !md) return;
+      let nodes: JSONContent[] | null = null;
+      if (ed.markdown) {
+        try {
+          const parsed: JSONContent = ed.markdown.parse(md);
+          const cleaned: JSONContent = ed.schema ? sanitizeTiptapDoc(parsed, ed.schema) : parsed;
+          const blocks: JSONContent[] = Array.isArray(cleaned.content) ? [...cleaned.content] : [];
+          if (blocks.length > 0) {
+            const tail = blocks[blocks.length - 1];
+            const endsEmptyPara: boolean = tail?.type === 'paragraph' && (!Array.isArray(tail.content) || tail.content.length === 0);
+            if (!endsEmptyPara && /^>(?:\s|$)/u.test(md)) {
+              blocks.push({ type: 'paragraph' });
+            }
+            nodes = blocks;
+          }
+        } catch {
+          nodes = null;
+        }
+      }
+      const docMax: number = ed.state.doc.content.size;
+      const saved = lastSel.current;
+      const from: number = Math.max(0, Math.min(saved ? saved.from : ed.state.selection.from, docMax));
+      const to: number = Math.max(from, Math.min(saved ? saved.to : ed.state.selection.to, docMax));
+      if (ed.isEmpty && nodes) {
+        ed.chain().setContent({ type: 'doc', content: nodes }).focus('end').run();
+      } else if (nodes) {
+        ed.chain().focus().setTextSelection({ from, to }).insertContent(nodes).run();
+      } else {
+        ed.chain().focus().setTextSelection({ from, to }).insertContent(md).run();
+      }
+      lastSel.current = { from: ed.state.selection.from, to: ed.state.selection.to };
+      serialize(ed);
+      trig(ed, true);
     },
     mention: (attrs: MentionAttrs, range?: Trigger) => {
       const ed: Editor | null = live();

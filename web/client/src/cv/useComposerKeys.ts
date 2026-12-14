@@ -8,12 +8,14 @@ import { usePaneFocused } from './PaneContext';
  * 输入框的按键：Enter 发送、⌘/Ctrl+Enter 按需排到下一轮、Shift+Enter 换行，列表里续下一项、Tab 缩进；
  * 放大时 Esc 收回。
  */
-export function useComposerKeys({ big, setBig, route, sendOnEnter, modQueue = false, submit, caret, change, fromShown, onUpArrowRecall }: {
+export function useComposerKeys({ big, setBig, route, sendOnEnter, modQueue = false, modSend = false, submit, caret, change, fromShown, onUpArrowRecall }: {
   big: boolean;
   setBig: (v: boolean) => void;
   route?: ComposerRoute | null;
   sendOnEnter: boolean;
   modQueue?: boolean;
+  /** 右侧并排写作态：Enter 换行、⌘/Ctrl+Enter 发送 */
+  modSend?: boolean;
   submit: (delivery?: SayDelivery) => void;
   caret: React.MutableRefObject<{ start: number; end: number } | null>;
   change: (v: string) => void;
@@ -60,7 +62,7 @@ export function useComposerKeys({ big, setBig, route, sendOnEnter, modQueue = fa
       apply(listIndent(el.value, el.selectionStart, el.selectionEnd, e.shiftKey), e);
       return;
     }
-    const act = enterAction({ key: e.key, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, keyCode: e.keyCode }, sendOnEnter, modQueue);
+    const act = enterAction({ key: e.key, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, keyCode: e.keyCode }, sendOnEnter, modQueue, modSend);
     if (act === 'send' || act === 'queue') {
       e.preventDefault();
       submit(act === 'queue' ? 'queue' : 'steer');
