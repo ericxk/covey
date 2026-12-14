@@ -155,9 +155,13 @@ export const ConfigBar: React.FC<{
       setSheet(true);
       return undefined;
     }
-    const host: HTMLElement | null = wrap.current?.closest<HTMLElement>('.composer, .mcfg') ?? null;
-    if (!host) return undefined;
-    const gap: number = host.classList.contains('composer') ? POP_GAP : 6;
+    const rawHost: HTMLElement | null = wrap.current?.closest<HTMLElement>('.composer, .mcfg') ?? null;
+    if (!rawHost) return undefined;
+    // 右侧通高写作栏下，.composer 上沿贴近视口顶，按底栏 .bar 锚定才能向上留出充足弹层高度
+    const host: HTMLElement = (rawHost.classList.contains('is-side')
+      ? rawHost.querySelector<HTMLElement>(':scope > .bar')
+      : null) ?? rawHost;
+    const gap: number = rawHost.classList.contains('composer') ? POP_GAP : 6;
     const fit = (): void => {
       const next: PopPlace = popPlace(host.getBoundingClientRect(), window.innerHeight, gap);
       setPlace((cur: PopPlace | null) => (cur && cur.left === next.left && cur.width === next.width && cur.bottom === next.bottom && cur.room === next.room ? cur : next));
@@ -173,6 +177,7 @@ export const ConfigBar: React.FC<{
     };
     const ro: ResizeObserver | null = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleFit);
     ro?.observe(host);
+    if (host !== rawHost) ro?.observe(rawHost);
     window.addEventListener('resize', scheduleFit);
     window.addEventListener('scroll', scheduleFit, true);
     return () => {

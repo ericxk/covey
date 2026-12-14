@@ -1,4 +1,4 @@
-import React, { Suspense, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { usePaneFocused, usePaneNavigate, usePaneRootRef } from './PaneContext';
 import { ArrowDown, History, X } from 'lucide-react';
@@ -79,6 +79,7 @@ import * as U from './unread';
 import './images.css';
 import './unread.css';
 import './conversation-c.css';
+import './side-composer.css';
 import './history-search.css';
 import './m/conversation.css';
 import { replyRefs, type ReplyRef } from './replyRef';
@@ -106,6 +107,22 @@ import { FeedAnchor } from './FeedAnchor';
 import { groupKey, isHlMatch, useFeedWindow, type HlTarget } from './useFeedWindow';
 import { useConvRoute } from './useConvRoute';
 import { useConvStop } from './useConvStop';
+import { useGlobalNoteRailState } from './noteStore';
+import { paneViewOf, usePaneLayout, useSplitViewport, visiblePanesOf } from './splitLayout';
+import {
+  clampSideComposerWidth,
+  formatQuotedSelection,
+  resolveSideComposerGate,
+  SIDE_COMPOSER_STEP_PX,
+  sideComposerWidthBounds,
+} from './sideComposer';
+import {
+  closeSideComposer,
+  resetSideComposerWidth,
+  setSideComposerOpen,
+  setSideComposerWidth,
+  useSideComposerStore,
+} from './sideComposerStore';
 import { TurnActionsCtx, syncTopicStatusIndex } from './AnswerFoot';
 import { ExcerptFloat } from './Md';
 import { pairTopicWakeTriggers } from './autoWake';
@@ -571,6 +588,112 @@ export const Conversation: React.FC<{
   }, [askingToken]);
   const chatAside: boolean = Boolean(askingToken && chatAsideToken === askingToken);
   const showQuestionYield: boolean = answering && !chatAside && !questionFolded;
+  const convRef = useRef<HTMLDivElement | null>(null);
+  const wsRef = useRef<HTMLDivElement | null>(null);
+  const [convWidth, setConvWidth] = useState<number>(0);
+  const [sideResizing, setSideResizing] = useState<boolean>(false);
+  const sideRequestedOpen: boolean = useSideComposerStore((s) => s.open);
+  const sideStoredWidth: number = useSideComposerStore((s) => s.widthPx);
+  const noteRailOpen: boolean = useGlobalNoteRailState().open;
+  const paneLayout = usePaneLayout();
+  const { viewportWidth, stageWidth } = useSplitViewport();
+  useLayoutEffect(() => {
+    const el: HTMLDivElement | null = convRef.current;
+    if (!el) return undefined;
+    const syncWidth = (): void => {
+      const w: number = Math.round(el.clientWidth);
+      setConvWidth((cur: number) => (cur === w ? cur : w));
+    };
+    syncWidth();
+    let raf = 0;
+    const schedule = (): void => {
+      if (raf) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        syncWidth();
+      });
+    };
+    const ro: ResizeObserver | null = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule);
+    ro?.observe(el);
+    window.addEventListener('resize', schedule);
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      ro?.disconnect();
+      window.removeEventListener('resize', schedule);
+    };
+  }, [desktop]);
+  const paneView = paneViewOf(paneLayout, viewportWidth);
+  const visPanes = visiblePanesOf(paneLayout, viewportWidth);
+  const hasRightSplit: boolean = paneView === 'split' || visPanes.length > 1;
+  const hasBrowserSplit: boolean = hasRightSplit && visPanes.some((p) => p.target.kind === 'browser');
+  // 开着停靠态笔记/进度栏时，点「右侧写作」会自动收起右侧栏并释放全部 .main 宽度；据此评估可用宽度，避免 1440px 下误报太窄
+  const gateContainerWidth: number = noteRailOpen && !hasRightSplit
+    ? Math.max(convWidth, stageWidth)
+    : (convWidth || stageWidth);
+  const sideGate = resolveSideComposerGate({
+    desktop,
+    requestedOpen: sideRequestedOpen,
+    paneView,
+    hasRightSplit,
+    hasBrowserSplit,
+    containerWidth: gateContainerWidth,
+    readonly: Boolean(readonly),
+    questionYield: showQuestionYield,
+  });
+  const sideActive: boolean = sideGate.effectiveOpen;
+  useEffect(() => {
+    if (sideRequestedOpen && sideGate.shouldAutoClose) {
+      closeSideComposer();
+    }
+  }, [sideRequestedOpen, sideGate.shouldAutoClose]);
+  const effectiveSideWidth: number = clampSideComposerWidth(sideStoredWidth, convWidth);
+  const sideBounds = sideComposerWidthBounds(convWidth);
+  const onSideSashPointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (!sideActive || e.button !== 0) return;
+    e.preventDefault();
+    const startX: number = e.clientX;
+    const boxW: number = Math.round(convRef.current?.clientWidth ?? convWidth);
+    const startW: number = clampSideComposerWidth(sideStoredWidth, boxW);
+    const sashEl: HTMLDivElement = e.currentTarget;
+    let lastW: number = startW;
+    setSideResizing(true);
+    const onMove = (ev: PointerEvent): void => {
+      const nextW: number = clampSideComposerWidth(startW + (startX - ev.clientX), boxW);
+      lastW = nextW;
+      wsRef.current?.style.setProperty('--side-comp-w', `${nextW}px`);
+      sashEl.setAttribute('aria-valuenow', String(nextW));
+    };
+    const onEnd = (): void => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onEnd);
+      window.removeEventListener('pointercancel', onEnd);
+      setSideResizing(false);
+      setSideComposerWidth(lastW, { containerWidth: boxW, persist: true });
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onEnd);
+    window.addEventListener('pointercancel', onEnd);
+  };
+  const onSideSashKeyDown = (e: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (!sideActive) return;
+    const boxW: number = Math.round(convRef.current?.clientWidth ?? convWidth);
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      setSideComposerWidth(effectiveSideWidth + SIDE_COMPOSER_STEP_PX, { containerWidth: boxW, persist: true });
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      setSideComposerWidth(effectiveSideWidth - SIDE_COMPOSER_STEP_PX, { containerWidth: boxW, persist: true });
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      setSideComposerWidth(sideBounds.min, { containerWidth: boxW, persist: true });
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      setSideComposerWidth(sideBounds.max, { containerWidth: boxW, persist: true });
+    } else if (e.key === 'Enter' || e.key === '0') {
+      e.preventDefault();
+      resetSideComposerWidth(boxW);
+    }
+  };
   const yieldStateRef = useRef<{ active: boolean; token: string }>({ active: showQuestionYield, token: askingToken });
   yieldStateRef.current = { active: showQuestionYield, token: askingToken };
   const openComposerAndRun = useCallback((task: () => void): void => {
@@ -1367,8 +1490,15 @@ export const Conversation: React.FC<{
     <TurnActionsCtx.Provider value={turnActions}>
     <NoteExcerptCtx.Provider value={noteExcerptCtxValue}>
     <FoldContext.Provider value={fold}>
-    <div className={`conv${sceneCls}`}>
+    <div className={`conv${sceneCls}${sideActive ? ' is-side-writing' : ''}`} ref={convRef}>
       {head}
+      <div
+        ref={wsRef}
+        className={`conv-workspace${sideActive ? ' is-side-writing' : ''}${sideResizing ? ' is-resizing' : ''}`}
+        style={sideActive ? ({ '--side-comp-w': `${effectiveSideWidth}px` } as React.CSSProperties) : undefined}
+        data-testid="conv-workspace"
+      >
+      <div className="conv-main" data-testid="conv-reading-pane">
       {searchRound !== null ? (
         <div className="hs-round-dock" role="status" data-testid="search-round-note">
           <div className="col">
@@ -1714,11 +1844,27 @@ export const Conversation: React.FC<{
       {sel ? (
         <SelectionToolbar
           selection={sel}
+          askLabel={sideActive ? '引用' : '追问这段'}
           onAsk={!readonly ? () => {
             const target = sel;
             const fallback: string = topicWho;
             setSel(null);
             window.getSelection?.()?.removeAllRanges();
+            if (sideActive) {
+              const quoted: string = formatQuotedSelection(target.text);
+              if (quoted) {
+                openComposerAndRun(() => {
+                  if (input.current) {
+                    input.current.insertAtCursor(quoted);
+                  } else {
+                    const merged: string = appendToDraftMarkdown(getDraft(topicKey), quoted);
+                    setDraft(topicKey, merged);
+                    routeOpsRef.current.onText(merged);
+                  }
+                });
+              }
+              return;
+            }
             openComposerAndRun(() => routeOpsRef.current.askSelection(target, fallback));
           } : undefined}
           onNote={onNoteExcerpt ? () => {
@@ -1766,6 +1912,30 @@ export const Conversation: React.FC<{
         </div>
       ) : null}
       {composerLead}
+      {!readonly && !showQuestionYield && answering && chatAside ? (
+        <QuestionAsideBanner
+          queued={asideQueueChat}
+          onBack={stableAnswerHere}
+        />
+      ) : null}
+      </div>
+      {sideActive ? (
+        <div
+          className="conv-side-sash"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="拖动调节写作栏宽度"
+          aria-valuemin={sideBounds.min}
+          aria-valuemax={sideBounds.max}
+          aria-valuenow={effectiveSideWidth}
+          tabIndex={0}
+          title="拖动调节左右宽度，双击恢复默认"
+          data-testid="side-composer-sash"
+          onPointerDown={onSideSashPointerDown}
+          onKeyDown={onSideSashKeyDown}
+          onDoubleClick={() => resetSideComposerWidth(convWidth)}
+        />
+      ) : null}
       <ReadonlyStopCtx.Provider
         value={{
           stoppable: readonlyStoppable,
@@ -1783,47 +1953,48 @@ export const Conversation: React.FC<{
             }}
           />
         ) : (
-          <>
-            {!readonly && answering && chatAside ? (
-              <QuestionAsideBanner
-                queued={asideQueueChat}
-                onBack={stableAnswerHere}
-              />
-            ) : null}
-            {readonly ?? <Composer
-              key={topicKey}
-              topicKey={topicKey}
-              maxSeq={maxSeq}
-              onValue={onText}
-              inputRef={input}
-              placeholder={asideQueueChat ? '先聊别的（将排在问题卡后面）' : waiting && !butler && !isLeadTopic(topic) ? '写你的回答' : queued ? queued.placeholder : isActivityRoom && activityTargetLabel ? (desktop ? `发消息给 @${activityTargetLabel}，输入 @ 切换对象或发起协作…` : `发消息给 @${activityTargetLabel}…`) : placeholder}
-              hint={queued?.hint ?? (canQueueAction && desktop ? queueEnterHint() : undefined)}
-              launch={launch}
-              route={route}
-              config={hold ? null : (config ?? ownConfig)}
-              mobileModelLabel={mobileModelLabel}
-              mobileModelTo={mobileModelTo}
-              sendLabel="发送"
-              onStop={stoppable ? stop : undefined}
-              stopping={stopping}
-              stopLabel={stopLabel}
-              stopTitle={stopTitle}
-              stopIdleTitle={stopIdleTitle}
-              onStopAndRecall={canStopAndRecall ? stopAndRecall : undefined}
-              canStopAndRecall={canStopAndRecall}
-              onUpArrowRecall={readonly || isActivityRoom ? undefined : handleUpArrowRecall}
-              escArmed={escArmed}
-              queueSend={canQueueSend}
-              queueDelivery={effectiveQueueDelivery}
-              queueAction={canQueueAction}
-              autoQueue={autoQueue}
-              steerOnSend={steerOnSend}
-              targetJobId={steerTargetJobId}
-              extra={extra !== undefined ? extra : topic?.context && !topic.session ? <ContextMeter used={topic.context.used} limit={ctxLimitOk(topic.context) ? topic.context.limit : 0} /> : undefined}
-            />}
-          </>
+          readonly ?? <Composer
+            key={topicKey}
+            topicKey={topicKey}
+            maxSeq={maxSeq}
+            onValue={onText}
+            inputRef={input}
+            placeholder={asideQueueChat ? '先聊别的（将排在问题卡后面）' : waiting && !butler && !isLeadTopic(topic) ? '写你的回答' : queued ? queued.placeholder : isActivityRoom && activityTargetLabel ? (desktop ? `发消息给 @${activityTargetLabel}，输入 @ 切换对象或发起协作…` : `发消息给 @${activityTargetLabel}…`) : placeholder}
+            hint={queued?.hint ?? (canQueueAction && desktop ? queueEnterHint() : undefined)}
+            launch={launch}
+            route={route}
+            config={hold ? null : (config ?? ownConfig)}
+            mobileModelLabel={mobileModelLabel}
+            mobileModelTo={mobileModelTo}
+            sendLabel="发送"
+            onStop={stoppable ? stop : undefined}
+            stopping={stopping}
+            stopLabel={stopLabel}
+            stopTitle={stopTitle}
+            stopIdleTitle={stopIdleTitle}
+            onStopAndRecall={canStopAndRecall ? stopAndRecall : undefined}
+            canStopAndRecall={canStopAndRecall}
+            onUpArrowRecall={readonly || isActivityRoom ? undefined : handleUpArrowRecall}
+            escArmed={escArmed}
+            queueSend={canQueueSend}
+            queueDelivery={effectiveQueueDelivery}
+            queueAction={canQueueAction}
+            autoQueue={autoQueue}
+            steerOnSend={steerOnSend}
+            targetJobId={steerTargetJobId}
+            sideWriting={sideActive}
+            sideWritingVisible={desktop && !readonly && !showQuestionYield}
+            sideWritingBlockedReason={sideGate.allowed ? '' : sideGate.reason}
+            onToggleSideWriting={() => {
+              if (sideActive) closeSideComposer();
+              else if (sideGate.allowed) setSideComposerOpen(true);
+            }}
+            onCloseSideWriting={closeSideComposer}
+            extra={extra !== undefined ? extra : topic?.context && !topic.session ? <ContextMeter used={topic.context.used} limit={ctxLimitOk(topic.context) ? topic.context.limit : 0} /> : undefined}
+          />
         )}
       </ReadonlyStopCtx.Provider>
+      </div>
       {shareKey && shareData?.shareRound ? (
         <Suspense fallback={null}>
           <ShareModalLazy

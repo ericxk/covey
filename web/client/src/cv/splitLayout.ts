@@ -2128,6 +2128,14 @@ function commit(next: PaneLayoutStateV2, scope: EvictScope = 'all'): PaneLayoutS
 
 export const getPaneLayout = (): PaneLayoutStateV2 => paneState;
 
+/** 订阅分屏布局状态变更（供单一右侧槽位等工作区级联动模块同步响应） */
+export function subscribePaneLayout(cb: () => void): () => void {
+  listeners.add(cb);
+  return () => {
+    listeners.delete(cb);
+  };
+}
+
 export function usePaneLayout(): PaneLayoutStateV2 {
   return useSyncExternalStore(
     (cb: () => void) => {
@@ -2728,6 +2736,8 @@ let viewportMetrics: SplitViewportMetrics = {
   stageWidth: typeof window !== 'undefined' ? Math.max(0, window.innerWidth - 260) : 1180,
 };
 const viewportListeners = new Set<() => void>();
+
+export const getSplitViewport = (): SplitViewportMetrics => viewportMetrics;
 
 export function setSplitViewport(viewportWidth: number, stageWidth: number): void {
   if (viewportMetrics.viewportWidth === viewportWidth && viewportMetrics.stageWidth === stageWidth) return;
