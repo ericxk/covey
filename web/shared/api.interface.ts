@@ -1025,13 +1025,15 @@ export type HistorySearchArchive = (typeof HISTORY_SEARCH_ARCHIVE)[number];
 export const HISTORY_SEARCH_STOPS = ['offline', 'expired', 'timeout'] as const;
 export type HistorySearchStop = (typeof HISTORY_SEARCH_STOPS)[number];
 /** history_search 的 payload：不带 topic_key、project_key。query 照 ⌘K 输入框原样给（shared/search.ts 拆词，空格分开的几个词都要中，
- *  T12、#12 只认话题号），服务端存的是拆好再用空格连起来的词；project_key 只搜这个专项的话题和它的负责人；limit 最多回几个话题 */
+ *  T12、#12 只认话题号；控制字符和不成对的代理码点回 400），服务端存的是拆好再用空格连起来的词；project_key 只搜这个专项的话题和它的负责人；
+ *  limit 最多回几个话题 */
 export interface HistorySearchPayload {
   query: string;
   project_key?: string;
   limit?: number;
 }
-/** 命中的一轮（一条任务记录：用户的话和这一轮的结果、检查点、状态行）。job_id 是任务编号，同网页库里 Agent 那一轮 data.job_id；
+/** 命中的一轮（一条任务记录：用户的话和这一轮的结果、检查点、状态行）。job_id 是任务编号，同网页库里 Agent 那一轮 data.job_id
+ *  （没有像样编号的老记录是空串：照常显示，只是对不上网页库、不带 seq）；
  *  turn 是话题里的第几轮（按任务编号数，1 起，含已归档的）；where 是命中的字段（用户的话、结果、检查点阶段……），role 是 owner（用户的话、
  *  用户的回答）或 agent；snippet 是命中处前后一段（前 40 字、共 120 字，截了带“…”）；at 是这一轮的时间（秒）；archived 是已按月归档的 */
 export interface HistorySearchHit {

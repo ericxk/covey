@@ -1,7 +1,7 @@
 /** 页面的发件箱（POST /api/outbox、GET /api/outbox/:opId）：收下一条操作（形状校验在 workbench.outbox-check.ts）、查它的结果，和最近的发件 */
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
-import { HISTORY_SEARCH_EXPIRE_MS, HISTORY_SEARCH_REUSE_MS, isOutboxKind, isSyncType, USAGE_REPORT_PNG_MAX_BYTES, type HistorySearchResult, type OutboxRequest, type OutboxResponse, type OutboxStatus, type OutboxView, type SayFile, type SyncRef } from '@shared/api.interface';
+import { HISTORY_SEARCH_EXPIRE_MS, HISTORY_SEARCH_REUSE_MS, HISTORY_SEARCH_RUN_MS, isOutboxKind, isSyncType, USAGE_REPORT_PNG_MAX_BYTES, type HistorySearchResult, type OutboxRequest, type OutboxResponse, type OutboxStatus, type OutboxView, type SayFile, type SyncRef } from '@shared/api.interface';
 import { Batcher, type Executes } from './workbench.guard';
 import { annotate, historySearchDataOf, offlineNow, stopOf, stopRow } from './workbench.history-search';
 import { checkOutbox, sayFiles } from './workbench.outbox-check';
@@ -23,6 +23,8 @@ export const OUT_PAYLOAD = sql.raw(`payload - '_patched' - '_data' as payload`);
  * 话题发件列表、话题轮次接口和清理任务都用这一份；以前各写一份，新加的 artifact_fetch 就漏在了轮次接口里。
  */
 export const ON_DEMAND_KINDS = ['steps_fetch', 'share_doc', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist', 'history_search'] as const;
+/** v105：还没被取走的搜索，离作废不到这么久就不再复用（毫秒），免得刚复用就记成 expired */
+const HISTORY_SEARCH_REUSE_SLACK_MS = 2000;
 export const ON_DEMAND_KINDS_SQL = sql.raw(`(${ON_DEMAND_KINDS.map((k: string) => `'${k}'`).join(', ')})`);
 
 /** K5：发件 payload 里记的 _patched（{items: [{type, key}], data_rev}）→ OutboxStatus.patched；没有、形状不对是 undefined */
@@ -57,20 +59,24 @@ export class OutboxStore {
     this.db = db;
     this.acks = new Batcher<string, OutboxStatus>(async (ids: string[]): Promise<Map<string, OutboxStatus>> => {
       type Row = OutboxStatus & { patched?: unknown; data?: unknown; action?: string | null; acked_at?: unknown; age_ms?: number | null; ran_ms?: number | null };
-      const rows = asRows<Row>(await this.db.execute(sql`select op_id, kind, state, coalesce(message, '') as message,
+      const read = async (opIds: string[]): Promise<Row[]> => asRows<Row>(await this.db.execute(sql`select op_id, kind, state, coalesce(message, '') as message,
           _created_at as created_at, acked_at, payload->>'action' as action, payload->'_patched' as patched, payload->'_data' as data,
           payload->>'_picked_at' as picked_at,
           case when kind = 'history_search' and state = 'new' then extract(epoch from now() - _created_at) * 1000 end as age_ms,
           case when kind = 'history_search' and state = 'new' and payload ? '_picked_at'
             then extract(epoch from now() - (payload->>'_picked_at')::timestamptz) * 1000 end as ran_ms
-        from outbox where op_id in (${sql.join(ids.map((x: string) => sql`${x}`), sql`, `)})`));
+        from outbox where op_id in (${sql.join(opIds.map((x: string) => sql`${x}`), sql`, `)})`));
+      const rows: Row[] = await read(ids);
       // v105：还是 new 的搜索，没取走过了 15 秒、取走了过了 45 秒还没回执的，在这里记成没搜成（workbench.history-search.ts）
-      for (const r of rows) {
+      for (const [i, r] of rows.entries()) {
         const why = r.kind === 'history_search' && r.state === 'new'
           ? stopOf(r.age_ms === null || r.age_ms === undefined ? null : Number(r.age_ms), r.ran_ms === null || r.ran_ms === undefined ? null : Number(r.ran_ms))
           : null;
-        const stopped = why ? await stopRow(this.db, r.op_id, why) : null;
+        if (!why) continue;
+        const stopped = await stopRow(this.db, r.op_id, why);
         if (stopped) Object.assign(r, { state: stopped.state, message: stopped.message, data: stopped.data });
+        // 读到 new 以后、停单以前 Covey 正好回执了（stopRow 什么都没改）：重读这一行，给页面回执的结果，不给过时的 new
+        else rows[i] = (await read([r.op_id]))[0] ?? r;
       }
       const nowMs: number = Date.now();
       return new Map(rows.map(({ patched, data, action, acked_at, age_ms: _age, ran_ms: _ran, picked_at, ...r }): [string, OutboxStatus] => {
@@ -155,15 +161,21 @@ export class OutboxStore {
         order by seq desc limit 1`))[0];
       if (reuse) return reuse;
     }
-    // v105：同一句搜索（checkOutbox 理过的 payload 相同）在途且还没过期的、30 秒内搜到了的直接复用，不让 Covey 再搜一遍
+    // v105：同一句搜索（checkOutbox 理过的 payload 相同）在途的、30 秒内搜到了的直接复用，不让 Covey 再搜一遍。
+    // 在途照 stopOf 的规矩算：Covey 取走了的在 45 秒内都还在搜；还没取走的留 2 秒余量，快作废的不复用（复用了马上就记成 expired）。
+    // 索引还在建时搜到的（archive 是 building，缺归档的轮次）不复用，下一次照常让 Covey 搜
     if (req.kind === 'history_search') {
       const reuse = asRows<OutboxResponse>(await this.db.execute(sql`select seq::int as seq, op_id, state
         from outbox
         where kind = 'history_search'
           and (payload - '_patched' - '_data' - '_picked_at') = ${JSON.stringify(payload)}::jsonb
           and (
-            (state = 'new' and _created_at > now() - make_interval(secs => ${HISTORY_SEARCH_EXPIRE_MS / 1000}))
-            or (state = 'done' and payload->'_data' is not null and acked_at > now() - make_interval(secs => ${HISTORY_SEARCH_REUSE_MS / 1000}))
+            (state = 'new' and not (payload ? '_picked_at')
+              and _created_at > now() - make_interval(secs => ${(HISTORY_SEARCH_EXPIRE_MS - HISTORY_SEARCH_REUSE_SLACK_MS) / 1000}))
+            or (state = 'new' and payload ? '_picked_at'
+              and (payload->>'_picked_at')::timestamptz > now() - make_interval(secs => ${HISTORY_SEARCH_RUN_MS / 1000}))
+            or (state = 'done' and payload->'_data' is not null and coalesce(payload->'_data'->>'archive', '') <> 'building'
+              and acked_at > now() - make_interval(secs => ${HISTORY_SEARCH_REUSE_MS / 1000}))
           )
         order by seq desc limit 1`))[0];
       if (reuse) return this.reusedReceipt(reuse);
@@ -258,6 +270,8 @@ export class OutboxStore {
     if (waitMs <= 0 || !waits || (created.state !== 'new' && created.state !== 'done')) {
       return created;
     }
+    // 复用到已回执的旧单时 addOutbox 已经带回结果（reusedReceipt，搜索的已对上网页库），不再查一遍
+    if (created.state === 'done' && created.data !== undefined) return { ...created, waited: true };
     // 刚建（或复用到还在途）的单是 new：第一次查库一定还是 new，直接挂着等 Covey 的回执叫醒，省一次查库和攒批的 15 毫秒
     const status: OutboxStatus = await this.outboxStatus(
       created.op_id,

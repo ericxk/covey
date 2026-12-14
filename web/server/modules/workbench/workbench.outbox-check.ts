@@ -367,6 +367,10 @@ export function autonomyShape(kind: 'topic_autonomy' | 'project_autonomy', paylo
 
 /** 专项 key 的写法（Covey 的 core/projects.py ID_RE） */
 const PROJECT_KEY_RE = /^[0-9a-z]{6,32}$/u;
+/** 搜的词里不收的字：控制字符（Tab、换行除外）和不成对的代理码点（库里的 jsonb 存不下，Covey 的老对话全文索引也问不了）。
+ *  Covey 的 app/web/web_history_search.py UNFIT 同一套 */
+// eslint-disable-next-line no-control-regex
+const HISTORY_SEARCH_UNFIT_RE = /[\x00-\x08\x0e-\x1f\x7f-\x9f]|\p{Cs}/u;
 
 /**
  * v105：搜更早的对话：不带 topic_key、project_key；payload 只认 query、project_key、limit。query 照页面的 ⌘K 拆词（shared/search.ts searchTerms），
@@ -378,8 +382,9 @@ export function historySearchShape(payload: Record<string, unknown>, topicKey: s
   if (topicKey || projectKey) return { error: 'history_search 不带 topic_key、project_key（专项写在 payload 的 project_key）' };
   const extra = Object.keys(payload).filter((k: string) => k !== 'query' && k !== 'project_key' && k !== 'limit');
   if (extra.length) return { error: `history_search 不认识 ${extra[0]}` };
-  if (typeof payload.query !== 'string' || payload.query.includes('\0') || !payload.query.trim()) return { error: '搜更早的对话要带要搜的词' };
-  const terms = searchTerms(payload.query);
+  if (typeof payload.query === 'string' && HISTORY_SEARCH_UNFIT_RE.test(payload.query)) return { error: '搜的词里有控制字符或不完整的字，删掉再搜' };
+  const terms = typeof payload.query === 'string' ? searchTerms(payload.query) : [];
+  if (!terms.length) return { error: '搜更早的对话要带要搜的词' };
   const words = terms.filter((t) => !t.code);
   if (!words.length || Math.max(...words.map((t) => Array.from(t.text).length)) < HISTORY_SEARCH_WORD_CHARS) {
     return { error: `搜更早的对话至少要有一个 ${HISTORY_SEARCH_WORD_CHARS} 个字以上的词（只写 T 号的直接按号找）` };

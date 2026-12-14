@@ -47,7 +47,7 @@ async function storeWith(state) {
       if (/^select seq::int as seq, op_id, state from outbox where kind = 'history_search'/u.test(text)) return state.reuse ? [state.reuse] : [];
       if (/^insert into outbox/u.test(text)) return [{ seq: 9, op_id: params[0], state: text.includes(`'failed'`) ? 'failed' : 'new' }];
       if (/^update outbox set state = 'failed'/u.test(text)) return state.stoppable ? [{ op_id: 'x' }] : [];
-      if (/^select op_id, kind, state/u.test(text)) return structuredClone(state.rows ?? []);
+      if (/^select op_id, kind, state/u.test(text)) return structuredClone(state.reads ? state.reads.shift() : state.rows ?? []);
       if (/from turns/u.test(text)) return state.turns ?? [];
       if (/from topics/u.test(text)) return state.topics ?? [];
       return [];
@@ -80,7 +80,7 @@ test('带话题或专项、多带别的键、没词、只写 T 号或全是单�
   assert.throws(check({ query: 'sqlite', chat: 'oc_x' }), /history_search 不认识 chat/u);
   assert.throws(check({}), /要带要搜的词/u);
   assert.throws(check({ query: '   ' }), /要带要搜的词/u);
-  assert.throws(check({ query: 'sql\0ite' }), /要带要搜的词/u);
+  assert.throws(check({ query: 'sql\0ite' }), /搜的词里有控制字符或不完整的字，删掉再搜/u);
   assert.throws(check({ query: 'T514' }), /至少要有一个 2 个字以上的词（只写 T 号的直接按号找）/u);
   assert.throws(check({ query: '#514 锁' }), /至少要有一个 2 个字以上的词/u);
   assert.throws(check({ query: '第 二' }), /至少要有一个 2 个字以上的词/u);
@@ -101,7 +101,7 @@ test('Covey 从没露过面：这一单当场记成 offline 写进发件表（fa
   // 先查过能不能复用：同一句、在途 15 秒内或搜到了 30 秒内
   const reuse = seen.find((x) => x.sql.startsWith(`select seq::int as seq, op_id, state from outbox where kind = 'history_search'`));
   assert.match(reuse.sql, /\(payload - '_patched' - '_data' - '_picked_at'\) = \$1::jsonb/u);
-  assert.deepEqual(reuse.params.slice(1), [15, 30]);
+  assert.deepEqual(reuse.params.slice(1), [13, 45, 30], '没取走的留 2 秒余量、取走的照 45 秒、搜到的 30 秒');
 });
 
 test('库里 last_sync 太久以前：说清多久没连上；last_sync 新鲜就照常建单', async () => {
@@ -169,8 +169,12 @@ test('页面问结果：没取走过了 15 秒记 expired、取走过了 45 秒�
   assert.equal(tt.data.stopped, 'timeout');
   assert.match(tt.message, /接了这次搜索，45 秒还没搜完/u);
 
-  const raced = await storeWith({ stoppable: false, rows: [row({ age_ms: 16_000 })] });
-  assert.equal((await raced.store.outboxStatus('hs-s')).state, 'new');
+  // 读到 new、停单以前 Covey 正好回执了：stopRow 什么都没改，重读这一行给回执的结果，不给过时的 new
+  const raced = await storeWith({ stoppable: false, reads: [[row({ age_ms: 16_000 })], [{ op_id: 'hs-s', kind: 'history_search', state: 'done', message: '找到 1 轮（1 个话题）', data: result() }]] });
+  const rc = await raced.store.outboxStatus('hs-s');
+  assert.equal(rc.state, 'done');
+  assert.equal(rc.data.total, 1);
+  assert.equal(raced.seen.filter((x) => x.sql.startsWith('select op_id, kind, state')).length, 2);
 
   const running = await storeWith({ stoppable: true, rows: [row({ age_ms: 20_000, ran_ms: 10_000, picked_at: '2026-12-14T01:00:00Z' })] });
   const rr = await running.store.outboxStatus('hs-s');
@@ -260,4 +264,102 @@ test('取件只给 15 秒内的搜索；给出去的搜索记下取走时刻，�
   assert.match(seen[0].sql, /payload \|\| jsonb_build_object\('_picked_at', now\(\)\)/u);
   assert.match(seen[0].sql, /where kind = 'history_search' and state = 'new' and not \(payload \? '_picked_at'\)\s+and op_id in \(\$1, \$2\)/u, '只记第一次取走');
   assert.deepEqual(seen[0].params, ['hs1', 'hs2']);
+});
+
+test('拆词和不收的字两边一致（同 tests/test_web_history_search.py 的几种写法）', async () => {
+  const { searchTerms } = await import('../shared/search.ts');
+  const words = (q) => searchTerms(q).map((t) => [t.text, t.number, t.code]);
+  assert.deepEqual(words('t١٢٣ 报错'), [['t١٢٣', null, false], ['报错', null, false]]);
+  assert.deepEqual(words('t ١٢٣ 报错'), [['t', null, false], ['١٢٣', null, false], ['报错', null, false]]);
+  assert.deepEqual(words('ab﻿cd'), [['ab', null, false], ['cd', null, false]]);
+  assert.deepEqual(words('t　 12 锁'), [['t12', 12, true], ['锁', null, false]]);
+  for (const query of ['\x1c\x1c', '\x85\x85', '\ud800\ud800\ud800', '报错\x7f', 'a\x00b']) {
+    assert.deepEqual(historySearchShape({ query }, '', ''), { error: '搜的词里有控制字符或不完整的字，删掉再搜' }, JSON.stringify(query));
+  }
+  assert.deepEqual(historySearchShape({ query: '报错\t锁超时\n' }, '', ''), { query: '报错 锁超时', limit: 20 });
+  assert.deepEqual(historySearchShape({ query: '😀 报错' }, '', ''), { query: '😀 报错', limit: 20 }, '成对的代理码点照收');
+});
+
+test('没有像样任务编号的老记录给空串：整份照收，对网页库时跳过它；一条编号都没有就不查 turns', async () => {
+  const ok = historySearchResultOf(result({ groups: [group({ hits: [hit({ job_id: '' }), hit()] })] }));
+  assert.deepEqual(ok.groups[0].hits.map((h) => h.job_id), ['', '812']);
+  assert.equal(historySearchResultOf(result({ groups: [group({ hits: [hit({ job_id: 'x7' })] })] })), undefined);
+  const { annotate } = await import('../server/modules/workbench/workbench.history-search.ts');
+  const { PgDialect } = await import('drizzle-orm/pg-core');
+  const dialect = new PgDialect();
+  const seen = [];
+  const db = { execute: async (q) => { const x = dialect.sqlToQuery(q); seen.push(x); return /from turns/u.test(x.sql) ? [{ topic_key: 'c_ab12', job_id: '812', seq: 7 }] : []; } };
+  const mixed = await annotate(db, ok);
+  assert.deepEqual(mixed.groups[0].hits.map((h) => h.seq), [undefined, 7]);
+  assert.deepEqual(seen.find((x) => /from turns/u.test(x.sql)).params, ['c_ab12', '812']);
+  seen.length = 0;
+  const none = await annotate(db, result({ groups: [group({ hits: [hit({ job_id: '' })] })] }));
+  assert.equal(none.groups[0].hits[0].seq, undefined);
+  assert.deepEqual(seen.map((x) => /from (\w+)/u.exec(x.sql)[1]), ['topics']);
+});
+
+/** 真 SQL（PGlite）：发件表、轮次、话题和 sync_state，够 OutboxStore 用 */
+async function realStore() {
+  const { PGlite } = await import('@electric-sql/pglite');
+  const { PgDialect } = await import('drizzle-orm/pg-core');
+  const { OutboxStore } = await import('../server/modules/workbench/workbench.outbox.ts');
+  const TS = 'timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP';
+  const pg = new PGlite();
+  await pg.waitReady;
+  await pg.exec(`
+    CREATE TABLE outbox (seq bigserial, op_id varchar(64) PRIMARY KEY, kind varchar(16) NOT NULL, topic_key varchar(128), project_key varchar(128),
+      payload jsonb NOT NULL DEFAULT '{}'::jsonb, state varchar(16) NOT NULL DEFAULT 'new', message text NOT NULL DEFAULT '',
+      acked_at timestamptz(3), _created_at ${TS}, _updated_at ${TS});
+    CREATE TABLE turns (key varchar(160) PRIMARY KEY, topic_key varchar(128) NOT NULL, seq integer NOT NULL DEFAULT 0,
+      role varchar(16) NOT NULL DEFAULT 'agent', data jsonb NOT NULL DEFAULT '{}'::jsonb);
+    CREATE TABLE topics (key varchar(128) PRIMARY KEY);
+    CREATE TABLE sync_state (name varchar(64) PRIMARY KEY, value jsonb NOT NULL DEFAULT '{}'::jsonb);`);
+  const dialect = new PgDialect();
+  const seen = [];
+  const db = { execute: async (q) => { const { sql, params } = dialect.sqlToQuery(q); seen.push(sql); return (await pg.query(sql, params)).rows; } };
+  /** 放一单搜索：发出 ageS 秒前，取走 pickedS 秒前（null 是没取走），done 的带 data、回执 ackedS 秒前 */
+  const put = async (opId, { ageS, pickedS = null, state = 'new', data = null, ackedS = null }) => {
+    const payload = { query: 'sqlite', limit: 20, ...(data ? { _data: data } : {}) };
+    await pg.query(`insert into outbox(op_id, kind, payload, state, _created_at, acked_at) values ($1, 'history_search',
+        $2::jsonb || case when $3::int is null then '{}'::jsonb else jsonb_build_object('_picked_at', now() - make_interval(secs => $3::int)) end,
+        $4, now() - make_interval(secs => $5::int), case when $6::int is null then null else now() - make_interval(secs => $6::int) end)`,
+    [opId, JSON.stringify(payload), pickedS, state, ageS, ackedS]);
+  };
+  return { pg, seen, put, store: new OutboxStore(db) };
+}
+const again = (opId) => ({ op_id: opId, kind: 'history_search', payload: { query: 'SQLite' } });
+
+test('真 SQL：在途复用照 stopOf 算，取走了 45 秒内都复用，没取走的离作废不到 2 秒就另开一单', async () => {
+  noteInbox();
+  const cases = [
+    [{ ageS: 25, pickedS: 20 }, true, '取走 20 秒、还在搜'],
+    [{ ageS: 60, pickedS: 50 }, false, '取走 50 秒，过了 45 秒'],
+    [{ ageS: 5 }, true, '发出 5 秒还没取走'],
+    [{ ageS: 14 }, false, '发出 14 秒还没取走，快作废了'],
+  ];
+  for (const [row, reused, why] of cases) {
+    const { pg, put, store } = await realStore();
+    await put('hs-old', row);
+    const got = await store.addOutbox(again('hs-new'));
+    assert.equal(got.op_id, reused ? 'hs-old' : 'hs-new', why);
+    await pg.close();
+  }
+});
+
+test('真 SQL：索引还在建时搜到的（archive 是 building）不复用；完整的搜到了复用时带回结果，带 wait 也不再查第二遍', async () => {
+  noteInbox();
+  const { pg, put, seen, store } = await realStore();
+  await put('hs-building', { ageS: 5, state: 'done', ackedS: 3, data: result({ archive: 'building', archive_note: '还在建' }) });
+  assert.equal((await store.addOutbox(again('hs-a'))).op_id, 'hs-a');
+  await pg.query(`update outbox set state = 'done', acked_at = now(), payload = payload || jsonb_build_object('_data', $1::jsonb) where op_id = 'hs-a'`,
+    [JSON.stringify(result())]);
+  seen.length = 0;
+  const got = await store.addOutboxAndWait(again('hs-b'), 2000);
+  assert.equal(got.op_id, 'hs-a');
+  assert.equal(got.state, 'done');
+  assert.equal(got.waited, true);
+  assert.equal(got.data.archive, 'searched');
+  assert.equal(seen.filter((x) => /from turns/u.test(x)).length, 1, '对网页库只查一遍');
+  assert.equal(seen.filter((x) => /^select op_id, kind, state/u.test(x.trim())).length, 1, '状态只读一遍');
+  await pg.close();
 });

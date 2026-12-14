@@ -1205,6 +1205,7 @@ test('数据约定 v105（history_search）：搜更早的对话取件只给理�
     { type: 'turn', key: 't9:9001', rev: 'hs', data: { topic_key: 't9', seq: 9001, role: 'agent', status: 'done', job_id: '4321', body: 'sqlite 锁超时查完了' } },
   ] } });
   assert.equal((await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'hs-bad', kind: 'history_search', payload: { query: 'T9' } } })).status, 400, '只写 T 号的打回');
+  assert.equal((await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'hs-cut', kind: 'history_search', payload: { query: '\ud800\ud800\ud800' } } })).status, 400, '不成对的代理码点当场打回，不到 jsonb 那里报 500');
   assert.equal((await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'hs-tk', kind: 'history_search', topic_key: 't9', payload: { query: 'sqlite' } } })).status, 400);
 
   await open('inbox?after=0&limit=1', { key: SECOND_KEY });  // Covey 刚来取过件：在线

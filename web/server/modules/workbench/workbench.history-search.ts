@@ -33,6 +33,7 @@ const TITLE_CHARS = 200;
 const WHERE_CHARS = 40;
 const SNIPPET_CHARS = 200;
 const NOTE_CHARS = 300;
+/** 任务编号（同网页库里 Agent 那一轮的 data.job_id）；没有像样编号的老记录 Covey 给空串，照收、不对网页库 */
 const JOB_ID_RE = /^\d{1,20}$/u;
 const TOPIC_KEY_RE = /^[\w-]{1,128}$/u;
 
@@ -123,7 +124,7 @@ function hitOf(v: unknown): HistorySearchHit | undefined {
   if (!isObj(v)) return undefined;
   const o: Record<string, unknown> = obj(v);
   const jobId: string = str(o.job_id);
-  if (!JOB_ID_RE.test(jobId) || !Number.isInteger(o.turn) || (o.turn as number) < 0) return undefined;
+  if ((jobId !== '' && !JOB_ID_RE.test(jobId)) || !Number.isInteger(o.turn) || (o.turn as number) < 0) return undefined;
   if (o.role !== 'owner' && o.role !== 'agent') return undefined;
   if (typeof o.where !== 'string' || typeof o.snippet !== 'string' || typeof o.archived !== 'boolean') return undefined;
   if (typeof o.at !== 'number' || !Number.isFinite(o.at) || o.at < 0) return undefined;
@@ -204,11 +205,14 @@ export async function annotate(db: Executes, result: HistorySearchResult): Promi
   const keys: string[] = [...new Set(result.groups.map((g) => g.topic_key))];
   if (!keys.length) return result;
   const inKeys = sql.join(keys.map((k: string) => sql`${k}`), sql`, `);
-  const jobs: string[] = [...new Set(result.groups.flatMap((g) => g.hits.map((h) => h.job_id)))];
-  const turns = asRows<{ topic_key: string; job_id: string; seq: number }>(await db.execute(sql`select topic_key, data->>'job_id' as job_id,
-      max(seq)::int as seq from turns
-    where topic_key in (${inKeys}) and role = 'agent' and data->>'job_id' in (${sql.join(jobs.map((j: string) => sql`${j}`), sql`, `)})
-    group by topic_key, data->>'job_id'`));
+  // 没有任务编号的老记录（job_id 是空串）对不上网页库里的轮次，不拿去查；一条都没有就不查 turns
+  const jobs: string[] = [...new Set(result.groups.flatMap((g) => g.hits.map((h) => h.job_id)).filter(Boolean))];
+  const turns = jobs.length
+    ? asRows<{ topic_key: string; job_id: string; seq: number }>(await db.execute(sql`select topic_key, data->>'job_id' as job_id,
+        max(seq)::int as seq from turns
+      where topic_key in (${inKeys}) and role = 'agent' and data->>'job_id' in (${sql.join(jobs.map((j: string) => sql`${j}`), sql`, `)})
+      group by topic_key, data->>'job_id'`))
+    : [];
   const topics = new Set<string>(asRows<{ key: string }>(await db.execute(sql`select key from topics where key in (${inKeys})`)).map((r) => r.key));
   const seqs = new Map<string, number>(turns.map((t): [string, number] => [`${t.topic_key}\n${t.job_id}`, Number(t.seq)]));
   return {
@@ -217,7 +221,7 @@ export async function annotate(db: Executes, result: HistorySearchResult): Promi
       ...g,
       on_page: topics.has(g.topic_key),
       hits: g.hits.map((h: HistorySearchHit) => {
-        const seq: number | undefined = seqs.get(`${g.topic_key}\n${h.job_id}`);
+        const seq: number | undefined = h.job_id ? seqs.get(`${g.topic_key}\n${h.job_id}`) : undefined;
         return seq === undefined ? h : { ...h, seq };
       }),
     })),

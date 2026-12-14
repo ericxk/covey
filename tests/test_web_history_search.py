@@ -16,7 +16,7 @@ from support.records import state_dir, write_job, write_topic
 from covey.app.butler import butler_search
 from covey.app.web import web_history_search as hs
 from covey.app.web import web_sync as app_web
-from covey.core import butler, collab, file_lock, job_archive, jobs, procfs, projects, store, turn_index, web_sync
+from covey.core import butler, butler_tracks, collab, file_lock, job_archive, jobs, procfs, projects, store, turn_index, web_sync
 from covey.core.history_storage import append_history
 from covey.core.jobs import job_file, read_job_record
 from covey.core.state import write_json
@@ -53,7 +53,7 @@ class RequestTest(unittest.TestCase):
         self.assertEqual(ask("报错", project_key=PID, limit=hs.LIMIT_MOST).limit, hs.LIMIT_MOST)
         for payload, words in (({"query": "报错", "topic": "x"}, "history_search 不认识 topic"),
                                ({}, "要带要搜的词"), ({"query": "  "}, "要带要搜的词"), ({"query": 12}, "要带要搜的词"),
-                               ({"query": "a\0b"}, "要带要搜的词"),
+                               ({"query": "a\0b"}, "控制字符或不完整的字"),
                                ({"query": "T514"}, "至少要有一个 2 个字以上的词"), ({"query": "a b"}, "至少要有一个 2 个字以上的词"),
                                ({"query": "报错", "project_key": "P/1"}, "project_key 不对"),
                                ({"query": "报错", "project_key": None}, "project_key 不对"),
@@ -61,6 +61,19 @@ class RequestTest(unittest.TestCase):
                                ({"query": "报错", "limit": True}, "limit 要是 1 到 50"), ({"query": "报错", "limit": 2.0}, "limit 要是 1 到 50")):
             with self.subTest(payload=payload), self.assertRaisesRegex(ValueError, words):
                 hs.request(payload)
+
+    def test_white_space_digits_and_unfit_characters_as_the_page_has_them(self):
+        # The same cases in web/scripts/history-search.test.mjs: the page's server and Covey split them alike.
+        for query, words in (("t١٢٣ 报错", [("t١٢٣", None, False), ("报错", None, False)]),
+                             ("t ١٢٣ 报错", [("t", None, False), ("١٢٣", None, False), ("报错", None, False)]),
+                             ("ab\ufeffcd", [("ab", None, False), ("cd", None, False)]),
+                             ("t\u3000 12 锁", [("t12", 12, True), ("锁", None, False)])):
+            with self.subTest(query=query):
+                self.assertEqual([(t.text, t.number, t.code) for t in hs.terms_of(query)], words)
+        for query in ("\x1c\x1c", "\x85\x85", "\ud800\ud800\ud800", "报错\x7f", "a\x00b"):
+            with self.subTest(query=query), self.assertRaisesRegex(ValueError, "搜的词里有控制字符或不完整的字，删掉再搜"):
+                ask(query)
+        self.assertEqual(ask("报错\t锁超时\n").terms[1].text, "锁超时")
 
     def test_the_limits_are_the_pages(self):
         api = API.read_text(encoding="utf-8")
@@ -185,7 +198,7 @@ class SearchTest(Fixture, unittest.TestCase):
 
     def test_the_same_search_within_30_seconds_is_not_done_again(self):
         req = ask("sqlite 报错")
-        with mock.patch.object(hs, "search", side_effect=lambda *a: {"total": len(hs._answers)}) as search, \
+        with mock.patch.object(hs, "search", side_effect=lambda *a: {"total": len(hs._answers), "archive": hs.SEARCHED}) as search, \
                 mock.patch.object(hs.time, "monotonic", return_value=1000.0) as clock:
             first = hs.answer(self.env, CHAT, SHOWN, req)
             self.assertIs(hs.answer(self.env, CHAT, SHOWN, ask("SQLITE  报错")), first)
@@ -195,6 +208,32 @@ class SearchTest(Fixture, unittest.TestCase):
             self.assertIsNot(hs.answer(self.env, CHAT, SHOWN, req), first)
         self.assertEqual(search.call_count, 4)
         self.assertLessEqual(len(hs._answers), hs.REUSE_KEPT)
+
+
+class EdgeTest(Fixture, unittest.TestCase):
+    def test_the_butlers_slots_stay_out_with_parallel_tracks_switched_off(self):
+        self.topic("a1" * 16, 1, ("sqlite 报错", "好", None, 100))
+        slot = butler_tracks._slots(CHAT)[1]
+        write_job(self.state, "track-1", chat_id=CHAT, topic_id=slot, job_id=80, status="done", user_text="sqlite 报错",
+                  final_text="sqlite 报错")
+        for on in (True, False):
+            with self.subTest(tracks=on), mock.patch.object(butler_tracks, "enabled", return_value=on):
+                self.assertEqual([g["topic_key"] for g in self.search("sqlite 报错")["groups"]], ["a1" * 16])
+
+    def test_a_groups_topic_without_its_topic_json_is_still_the_groups(self):
+        write_job(self.state, "k-g", chat_id=GROUP, topic_id="e5" * 16, job_id=5, status="done", user_text="sqlite 报错",
+                  final_text="好")
+        [group] = self.search("sqlite 报错")["groups"]
+        self.assertEqual((group["topic_key"], group["chat"], group["title"]), ("e5" * 16, "c_group00001", hs.UNTITLED))
+
+    def test_a_record_without_a_sound_task_number_says_none_and_the_rest_stands(self):
+        self.topic("a1" * 16, 1, ("sqlite 报错", "好", None, 100))
+        for key, job in (("k-x", "x7"), ("k-zero", 0), ("k-arabic", "٣")):  # Newer than the topic's turn.
+            write_job(self.state, key, chat_id=CHAT, topic_id="a1" * 16, job_id=job, status="done", user_text="旧记录 sqlite",
+                      final_text="好")
+        [group] = self.search("sqlite")["groups"]
+        self.assertEqual((group["count"], sorted(hit["job_id"] for hit in group["hits"])), (4, ["", "", ""]))
+        self.assertEqual([hit["job_id"] for hit in self.search("sqlite 报错")["groups"][0]["hits"]], ["1"])
 
 
 class ArchivedTest(Fixture, unittest.TestCase):
@@ -242,6 +281,39 @@ class ArchivedTest(Fixture, unittest.TestCase):
         self.assertEqual(self.search("报错")["total"], 2)
         self.assertEqual(self.search("清单")["total"], 1)
 
+    def test_numbers_only_ask_the_index_for_each_of_them(self):
+        # T1234's turns need hold only the other number: 56 in the first, 5 in both.
+        self.topic("a1" * 16, 1234, ("看 56 号机", "好", None, 100), ("看 5 号机", "好", None, 200), ("别的", "好", None, 300))
+        hot = (self.search("1234 56")["total"], self.search("1234 5")["total"])
+        self.archive(1, 2)
+        self.index()
+        found = self.search("1234 56")
+        self.assertEqual((found["archive"], found["total"], hot), (hs.SEARCHED, 1, (1, 2)))
+        self.assertTrue(found["groups"][0]["hits"][0]["archived"])
+        self.assertEqual(self.search("1234 5")["total"], 2)
+        self.assertEqual(hs.needles(hs.terms_of("1234 56")), ["1234", "56"])
+        self.assertEqual(hs.needles(hs.terms_of("1234 sqlite 报错")), ["sqlite"])
+
+    def test_an_answer_while_the_index_is_built_is_not_kept(self):
+        self.topic("a1" * 16, 1, ("sqlite 报错", "好", None, 100), ("sqlite", "又报错", None, 200))
+        self.archive(1)
+        keeper = turn_index.Keeper(self.state, lambda line: None)
+        keeper.say("本机的老对话全文索引还在建，建好前只搜近期的轮次", waiting=True)
+        req = ask("sqlite")
+        self.assertEqual((hs.answer(self.env, CHAT, SHOWN, req)["archive"], len(hs._answers)), (hs.BUILDING, 0))
+        keeper.say("")
+        self.index()
+        found = hs.answer(self.env, CHAT, SHOWN, req)
+        self.assertEqual((found["archive"], found["total"]), (hs.SEARCHED, 2))
+        self.assertIs(hs.answer(self.env, CHAT, SHOWN, req), found)  # A whole answer is kept as before.
+
+    def test_a_needle_sqlite_cannot_take_is_said_not_raised(self):
+        self.topic("a1" * 16, 1, ("sqlite 报错", "好", None, 100))
+        self.archive(1)
+        self.index()
+        older = turn_index.older(self.state, ["\ud800\ud800\ud800"], {CHAT})
+        self.assertEqual((older.turns, older.missing), ((), "要搜的词里有不完整的字，老对话全文索引这次没搜"))
+
     def test_being_built_not_here_or_nothing_archived(self):
         self.topic("a1" * 16, 1, ("sqlite 报错", "好", None, 100), ("sqlite", "又报错", None, 200))
         self.assertEqual(self.search("sqlite")["archive"], hs.NONE)
@@ -263,6 +335,14 @@ class ArchivedTest(Fixture, unittest.TestCase):
 
 
 class OpTest(WebCase):
+    def wait_for(self, check, seconds=3.0):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if check():
+                return True
+            time.sleep(0.02)
+        return check()
+
     def setUp(self):
         super().setUp()
         self.runtime.access.is_owner = lambda uid: True
@@ -301,6 +381,50 @@ class OpTest(WebCase):
         self.assertEqual(self.run_op({"query": "x"})["message"], "搜更早的对话至少要有一个 2 个字以上的词（只写 T 号的直接按号找）")
         self.runtime.access.is_owner = lambda uid: False
         self.assertEqual(self.run_op({"query": "sqlite"})["message"], "只有机器人的使用者能搜更早的对话")
+
+    def test_a_search_whose_ack_did_not_arrive_does_not_hold_the_inbox(self):
+        def settled():
+            return self.wait_for(lambda: not self.sync.op_lanes.lanes)
+
+        self.web.skips = True
+        lost = {"seq": 50, "op_id": "hs-lost", "kind": "history_search", "payload": {"query": "sqlite"}}
+        self.web.outbox.append(lost)
+        with mock.patch.object(self.sync, "ack", return_value=False):  # Its ack does not arrive.
+            self.sync.inbox_once()
+            self.assertTrue(settled())
+        ledger = self.sync.ledger
+        self.assertEqual(ledger.after(), 49)
+        # Handed out again while the page still gives it: acknowledged from the ledger, as failed (the page searches again).
+        self.sync.inbox_once()
+        self.assertEqual([(e["op_id"], e["state"]) for e in self.web.acks if e["op_id"] == "hs-lost"], [("hs-lost", "failed")])
+        self.assertEqual(ledger.after(), 50)
+
+        # Its ack lost again, then the page gives it no more (15 seconds on, workbench.history-search.ts INBOX_FRESH).
+        gone = {"seq": 51, "op_id": "hs-gone", "kind": "history_search", "payload": {"query": "sqlite 报错"}}
+        self.web.outbox.append(gone)
+        with mock.patch.object(self.sync, "ack", return_value=False):
+            self.sync.inbox_once()
+            self.assertTrue(settled())
+        self.assertEqual(ledger.after(), 50)
+        gone["state"] = "failed"
+        self.web.outbox.append({"seq": 52, "op_id": "hs-next", "kind": "history_search", "payload": {"query": "报错"}})
+        self.sync.inbox_once()
+        self.assertTrue(settled())
+        self.assertEqual(ledger.after(), 52)  # Not held below 51 for good.
+        self.assertTrue(ledger.get("hs-gone")["acked"])
+        self.assertEqual([e["op_id"] for e in self.web.acks if e["op_id"] in ("hs-gone", "hs-next")], ["hs-next"])
+        self.assertTrue([line for line in self.logs if "1 searches whose results did not reach the page" in line])
+
+    def test_a_search_still_being_done_is_not_let_go(self):
+        self.web.skips = True
+        self.web.outbox.append({"seq": 60, "op_id": "hs-busy", "kind": "history_search", "payload": {"query": "sqlite"}})
+        with mock.patch.object(self.sync, "do_op"):  # Handed to its lane and not done yet: named in ``skip``.
+            self.sync.inbox_once()
+            self.assertTrue(self.wait_for(lambda: not self.sync.op_lanes.lanes))
+        self.sync.inbox_once()
+        self.sync.inbox_once()
+        self.assertEqual(self.sync.ledger.after(), 59)
+        self.assertFalse(self.sync.ledger.get("hs-busy")["acked"])
 
     def test_an_answer_whose_ack_did_not_arrive_is_searched_again_by_the_page(self):
         self.sync.inbox_once()

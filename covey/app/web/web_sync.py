@@ -124,6 +124,7 @@ CENTER_LOCK_WAIT = 5.0  # A push before the page's ack waits this long for a bui
 # before the new settings drew the old value again until the next push).
 SETTINGS_LOCK_WAIT = 3.0
 PLUGINS_LOCK_WAIT = 3.0
+INBOX_LIMIT = 100  # Operations asked for in one /sync/inbox; fewer back means the page gave all it would give.
 INBOX_WAIT = 8  # Seconds a page that knows ``wait`` holds an empty /sync/inbox (it answers ``waited``); within the client's TIMEOUT.
 # Seconds an inbox step waits for the operations it handed to their lanes before it asks again: none (2026-12-01 T1083, K6: it named
 # them in ``skip`` and asks again at once; up to 5 s here held every next click behind a slow one). A test sets it to read an outcome.
@@ -437,6 +438,9 @@ class WebSync:
         self.op_lanes = OpLanes(runtime.log, PLUGIN_LANE_CONCURRENCY)  # The page's operations (inbox_once, do_op).
         self.inflight, self.inflight_lock = {}, threading.Lock()  # op_id -> monotonic time it was handed to its lane, until it is acknowledged.
         self.inflight_seq = {}  # op_id -> its seq while it is in ``inflight``: named in the next /sync/inbox's ``skip`` (K6).
+        # history_search op_id -> seq, taken and not yet seen acknowledged (the inbox's thread alone): one whose ack did not
+        # arrive is let go once the page no longer hands it out (inbox_once).
+        self.searches = {}
         self.inbox_waited = False  # The page held the last /sync/inbox (it knows ``wait``): the next one goes at once.
         self.inbox_busy = 0  # Asks in a row the page answered with an operation still being done here (``inbox_pause``).
         self.inbox_ack_failed = 0  # Rounds in a row where late or late_steps acks could not be delivered (``inbox_pause``).
@@ -2700,7 +2704,7 @@ class WebSync:
         with self.client.urgent():
             data = self._request_with_429_retry(
                 "GET",
-                f"/sync/inbox?after={after}&limit=100&wait={INBOX_WAIT:g}{web_sync.skip_param(doing)}",
+                f"/sync/inbox?after={after}&limit={INBOX_LIMIT}&wait={INBOX_WAIT:g}{web_sync.skip_param(doing)}",
             )
         fetched = time.time()
         top = data.get("max_seq")
@@ -2711,7 +2715,8 @@ class WebSync:
             self.runtime.log(f"web sync inbox: the page's newest operation is #{top}, below #{after} taken before (its database was "
                              f"rebuilt or restored); {forgot} seqs forgotten, asking from the start")
         late, late_data_ops, handed, fresh, busy = [], [], [], 0, False
-        for row in data.get("items") or ():
+        items = data.get("items") or ()
+        for row in items:
             op_id, seq = str(row.get("op_id") or ""), row.get("seq")
             if not op_id or not isinstance(seq, int) or isinstance(seq, bool):
                 continue
@@ -2732,6 +2737,8 @@ class WebSync:
                         ledger.take(op_id, seq, persist=not mem_only_op)
                         self.inflight[op_id] = time.monotonic()
                         self.inflight_seq[op_id] = seq
+                        if row.get("kind") == "history_search":
+                            self.searches[op_id] = seq
             if known is None:
                 fresh += 1
                 handed.append(self.op_lanes.put(self.lane_of(row), functools.partial(self.do_op, row, fetched)))
@@ -2823,6 +2830,27 @@ class WebSync:
         elif self.inbox_ack_failed:
             self.runtime.log("web sync inbox late ack recovered")
             self.inbox_ack_failed = 0
+        if self.searches and len(items) < INBOX_LIMIT:
+            # A search whose ack did not arrive is handed out again only for a while: the page gives a search for 15 seconds
+            # (workbench.history-search.ts INBOX_FRESH) and stops one nobody waits for. Left unacknowledged in the ledger it would
+            # hold ``after`` below its seq for good, so one missing from a whole batch, and not skipped as being done when it was
+            # asked for, is let go. No clock of this machine's is looked at: the page's handing out is what counts.
+            given = {str(row.get("op_id") or "") for row in items}
+            with self.inflight_lock:
+                running = set(self.inflight)
+            gone = []
+            for op_id, seq in list(self.searches.items()):
+                saved = ledger.get(op_id)
+                if saved is None or saved.get("acked"):
+                    del self.searches[op_id]
+                elif seq not in doing and op_id not in given and op_id not in running:
+                    gone.append(op_id)
+            if gone:
+                ledger.acked(gone)
+                for op_id in gone:
+                    del self.searches[op_id]
+                self.runtime.log(f"web sync inbox: {len(gone)} searches whose results did not reach the page are no longer "
+                                 "handed out by it; let go")
         # Held by the page until an operation came: ask again at once. Not when it answered because of one still being done here
         # or when a late ack could not be delivered (the row stays unacked on the page and would immediately return waited:true).
         self.inbox_waited = data.get("waited") is True and not busy and not late_ack_failed

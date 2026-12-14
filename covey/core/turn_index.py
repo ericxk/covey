@@ -685,6 +685,8 @@ def older(state_dir, needles, chats, skip=frozenset()) -> Older:
             conn.close()
     except sqlite3.Error as exc:
         return Older(missing=f"本机的老对话全文索引这次没读成（{exc}）")
+    except UnicodeEncodeError:  # A needle with a lone surrogate cannot go to SQLite; callers that check their words never send one.
+        return Older(missing="要搜的词里有不完整的字，老对话全文索引这次没搜")
     return Older(tuple(turns))
 
 

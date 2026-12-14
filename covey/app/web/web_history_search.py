@@ -50,10 +50,18 @@ TITLE_CHARS = 120
 UNTITLED = "（话题未知）"  # A topic with neither a number nor a title, as app/web/web_catalog.py names it.
 REUSE_SECONDS = 30.0  # web/shared/api.interface.ts HISTORY_SEARCH_REUSE_MS.
 REUSE_KEPT = 32  # Answers kept for REUSE_SECONDS at most; the oldest goes first.
+JOB_ID = re.compile(r"[1-9][0-9]{0,19}")  # A task number the page's turns carry (workbench.history-search.ts JOB_ID_RE).
 PROJECT_ID = re.compile(r"[0-9a-z]{6,32}")  # As core/web_sync.py MEMORY_KEY_RE's p:<id> (core/projects.py valid_id).
-CODE = re.compile(r"[t#](\d{1,6})")
-DIGITS = re.compile(r"\d{1,6}")
-JOINED = re.compile(r"(^|\s)([t#])\s+(\d{1,6})(?=\s|$)")
+# JavaScript's \s, which web/shared/search.ts splits on, and not str.split's: \x1c-\x1f and \x85 are not white space there, U+FEFF
+# is. Its \d is ASCII digits only: ``t١٢٣`` is a word there, not a topic's number.
+SPACE = "\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+APART = re.compile(f"[{SPACE}]+")
+CODE = re.compile(r"[t#](\d{1,6})", re.ASCII)
+DIGITS = re.compile(r"\d{1,6}", re.ASCII)
+JOINED = re.compile(f"(^|[{SPACE}])([t#])[{SPACE}]+(\\d{{1,6}})(?=[{SPACE}]|$)", re.ASCII)
+# Control characters (but tab and line breaks) and lone surrogates: refused (workbench.outbox-check.ts the same), a lone surrogate
+# can be neither stored by the page's database nor asked of the 老对话全文索引.
+UNFIT = re.compile(r"[\x00-\x08\x0e-\x1f\x7f-\x9f\ud800-\udfff]")
 OWNER_WORDS = "用户的话"
 # What ``archive`` says of the turns 按月归档 put away: searched, being built (a while after a start), not on this machine
 # (a network disk without COVEY_LOCK_ROOT, a SQLite without trigram, no Keeper), or nothing was ever archived.
@@ -84,7 +92,9 @@ def terms_of(query) -> tuple[Term, ...]:
     between white space, each at most TERM_CHARS, the first TERMS_MOST different ones; ``T 12`` is one word."""
     line = unicodedata.normalize("NFKC", str(query)).lower()[:QUERY_CHARS]
     found, seen = [], set()
-    for raw in JOINED.sub(r"\1\2\3", line).split():
+    for raw in APART.split(JOINED.sub(r"\1\2\3", line)):
+        if not raw:
+            continue
         word = raw[:TERM_CHARS]
         code = CODE.fullmatch(word)
         text = f"t{code.group(1)}" if code else word
@@ -105,9 +115,11 @@ def request(payload) -> Request:
     if extra:
         raise ValueError(f"history_search 不认识 {extra[0]}")
     query = payload.get("query")
-    if not isinstance(query, str) or "\0" in query or not query.strip():
+    if isinstance(query, str) and UNFIT.search(query):
+        raise ValueError("搜的词里有控制字符或不完整的字，删掉再搜")
+    terms = terms_of(query) if isinstance(query, str) else ()
+    if not terms:
         raise ValueError("搜更早的对话要带要搜的词")
-    terms = terms_of(query)
     words = [term for term in terms if not term.code]
     if not words or max(len(term.text) for term in words) < WORD_CHARS:
         raise ValueError(f"搜更早的对话至少要有一个 {WORD_CHARS} 个字以上的词（只写 T 号的直接按号找）")
@@ -136,8 +148,8 @@ class Scope:
         topic, chat = record.get("topic_id"), str(record.get("chat_id") or "")
         if not (isinstance(topic, str) and topic and chat in self.chats) or collab.is_channel(topic):
             return False
-        if chat == self.owner:
-            return butler_tracks.track_of(topic, chat) is None
+        if chat == self.owner:  # Every slot of the butler's, also those of parallel tracks switched off since (slot_of, not track_of).
+            return butler_tracks.slot_of(topic, chat) is None
         if topic not in self.kept:  # A group's: read once a search, as topics_search reads it (app/butler/butler_search.py scope).
             self.kept[topic] = not (butler.is_butler_topic(topic, chat) or read_object(topic_file(self.state, topic)).get("proxy"))
         return self.kept[topic]
@@ -196,11 +208,12 @@ def match(terms, number, words, archived, record) -> Found | None:
     return Found(record, where, not made or where == OWNER_WORDS, snippet(shown, at), archived)
 
 
-def needle(terms) -> str:
-    """The word the 老对话全文索引 is asked for (core/turn_index.py ``older``: any turn with it, checked here): the longest of the
-    words that must be in a turn's words, a number one only when there is no other."""
+def needles(terms) -> list[str]:
+    """The words the 老对话全文索引 is asked for (core/turn_index.py ``older``: any turn with one of them, checked here): the longest
+    of those that must be in a turn's words; with numbers only, every one of them, since any of them may be met by the topic's
+    number instead (``12 56``: T12's turns need hold only 56)."""
     words = [term.text for term in terms if not term.code and term.number is None]
-    return max(words or [term.text for term in terms if not term.code], key=len)
+    return [max(words, key=len)] if words else [term.text for term in terms if not term.code]
 
 
 def search(env, owner, shown, req) -> dict:
@@ -230,7 +243,7 @@ def search(env, owner, shown, req) -> dict:
     directory_store(jobs_dir(state)).query(take, chat_id=scope.chats if len(scope.chats) > 1 else owner)
     archive, note = NONE, ""
     if job_archive.max_job_id(state):
-        older = turn_index.older(state, [needle(req.terms)], scope.chats, skip=hot_names)
+        older = turn_index.older(state, needles(req.terms), scope.chats, skip=hot_names)
         archive = SEARCHED if not older.missing else BUILDING if older.waiting else UNAVAILABLE
         note = older.missing
         for record, words in older.turns:
@@ -262,11 +275,16 @@ def grouped(state, scope, found, numbers, limit) -> list[dict]:
     for topic, hits in list(by_topic.items())[:limit]:
         data = read_object(topic_file(state, topic))
         ordinals = ordinals_of(state, topic, numbers.get(topic, {}))
-        groups.append({**heading(state, topic, data, scope), "count": len(hits), "at": when(hits[0].record), "hits": [
-            {"job_id": str(hit.record.get("job_id") or ""), "turn": bisect.bisect_right(ordinals, job_archive.job_number(hit.record)),
-             "role": "owner" if hit.owner else "agent", "where": hit.where, "snippet": hit.snippet, "at": when(hit.record),
-             "archived": hit.archived}
-            for hit in hits[:HITS_SHOWN]]})
+        shown = []
+        for hit in hits[:HITS_SHOWN]:
+            # The page matches a turn by its task number; an old record without a sound one says '' and is not matched.
+            job = str(hit.record.get("job_id") or "")
+            shown.append({"job_id": job if JOB_ID.fullmatch(job) else "",
+                          "turn": bisect.bisect_right(ordinals, job_archive.job_number(hit.record)),
+                          "role": "owner" if hit.owner else "agent", "where": hit.where, "snippet": hit.snippet,
+                          "at": when(hit.record), "archived": hit.archived})
+        groups.append({**heading(state, topic, data, scope, hits[0].record), "count": len(hits), "at": when(hits[0].record),
+                       "hits": shown})
     return groups
 
 
@@ -277,12 +295,13 @@ def ordinals_of(state, topic, hot) -> list[int]:
     return sorted([*hot.values(), *archived])
 
 
-def heading(state, topic, data, scope) -> dict:
+def heading(state, topic, data, scope, record) -> dict:
     """What a group says of its topic (as SearchGroup): number, title, kind (``lead`` for a project's lead, whose title is its
-    project's name), project and the group's key on the page (the private chat's is '')."""
+    project's name), project and the group's key on the page (the private chat's is ''). The chat is that of ``record`` (a turn of
+    it, which Scope.keeps let in by that chat): a group's topic whose topic.json is gone is not taken for one of the private chat."""
     number = data.get("topic_number")
     found = projects.project_in(data)
-    chat = str(data.get("chat_id") or "")
+    chat = record["chat_id"]
     if found is not None and found.role == projects.LEAD:
         name = " ".join(str(projects.read_record(state, found.id).get("name") or "").split()) or "专项"
         title = f"{name} · 负责人"
@@ -299,7 +318,8 @@ def heading(state, topic, data, scope) -> dict:
 
 
 def answer(env, owner, shown, req) -> dict:
-    """``search``'s answer, or the one given for the same request and scope less than REUSE_SECONDS ago."""
+    """``search``'s answer, or the one given for the same request and scope less than REUSE_SECONDS ago (not one made while the
+    老对话全文索引 was still being built)."""
     key = (str(env.state_dir), owner, tuple(sorted(shown)), req)
     now = time.monotonic()
     with _answers_lock:
@@ -307,6 +327,8 @@ def answer(env, owner, shown, req) -> dict:
         if kept is not None and now - kept[0] < REUSE_SECONDS:
             return kept[1]
     data = search(env, owner, shown, req)
+    if data["archive"] == BUILDING:  # Without the archived turns: the next search, once the index is built, searches them.
+        return data
     with _answers_lock:
         for old in [old for old, (at, _) in _answers.items() if now - at >= REUSE_SECONDS]:
             del _answers[old]
