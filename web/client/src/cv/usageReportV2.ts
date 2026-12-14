@@ -432,9 +432,11 @@ export interface MotifCatalogEntry {
   series: string;
   name: string;
   summary: string;
+  retired?: boolean;
   weights: Partial<Record<UsageReportV2Period, number>> & { daily: number; weekly_7d: number };
   variants: number;
   requires?: readonly string[];
+  minDays?: number;
   stories?: readonly string[];
   hero_families?: readonly string[];
 }
@@ -1018,18 +1020,29 @@ export function eligiblePosterLines(
   return deduped.length > 0 ? deduped : filled;
 }
 
-/** 判断某套母题在当前这一期是否具备必要指标（m02/m03/m16/m23 及 4 款新图缺指标时移出候选池，绝不退回工时） */
+function hasMetricKey(view: UsageReportV2View, key: string, hidden: ReadonlySet<string>): boolean {
+  if (hidden.has(key)) return false;
+  const cov = view.coverage && Object.prototype.hasOwnProperty.call(view.coverage, key) ? view.coverage[key] : undefined;
+  return !(cov && cov.level === 'off');
+}
+
+/** 判断某套母题在当前这一期是否具备必要指标（已收起、缺必需指标或不满 minDays 时移出候选池，绝不退回工时） */
 export function isMotifEligible(motif: MotifCatalogEntry, view: UsageReportV2View): boolean {
+  if (motif.retired) return false;
   const w = motif.weights[view.period] ?? motif.weights.weekly_7d ?? 1;
   if (w <= 0) return false;
+  const m = view.metrics;
+  const daysArr = Array.isArray(view.series.days) ? view.series.days : [];
+  if ((motif.minDays ?? 0) > 1) {
+    if (view.period === 'daily' || Number(m.days ?? 0) < (motif.minDays ?? 0) || daysArr.length < (motif.minDays ?? 0)) {
+      return false;
+    }
+  }
   const reqs = motif.requires ?? [];
   if (reqs.length === 0) return true;
   const hidden = new Set(view.hidden ?? []);
-  const m = view.metrics;
   for (const req of reqs) {
-    if (hidden.has(req)) return false;
-    const cov = view.coverage && Object.prototype.hasOwnProperty.call(view.coverage, req) ? view.coverage[req] : undefined;
-    if (cov && cov.level === 'off') return false;
+    if (!hasMetricKey(view, req, hidden)) return false;
     if (req === 'leverage') {
       if (!(Number(m.owner_inputs ?? 0) >= 3 && Number(m.minutes_per_input ?? 0) > 0)) return false;
     } else if (req === 'nonstop') {
@@ -1046,16 +1059,88 @@ export function isMotifEligible(motif: MotifCatalogEntry, view: UsageReportV2Vie
       const hasMany = Array.isArray(m.sleeps) && m.sleeps.some((s) => Number(s?.ai_hours ?? 0) > 0);
       if (!hasOne && !hasMany) return false;
     } else if (req === 'multi_day') {
-      if (view.period === 'daily' || Number(m.days ?? 0) < 2 || !Array.isArray(view.series.days) || view.series.days.length < 2) return false;
+      if (view.period === 'daily' || Number(m.days ?? 0) < 2 || daysArr.length < 2) return false;
+    } else if (req === 'model_shifts') {
+      const ms = m.model_shifts;
+      const mDays = view.series.models?.days;
+      const hasStory = Boolean(ms && ((Array.isArray(ms.swaps) && ms.swaps.length > 0) || ms.week_shift || ms.current));
+      if (!hasStory || !Array.isArray(mDays) || mDays.length < 2) return false;
+    } else if (req === 'milestones') {
+      if (!Array.isArray(m.milestones) || m.milestones.length === 0) return false;
+    } else if (req === 'record_board') {
+      const hasWall = hasMetricKey(view, 'record_wall', hidden) && Array.isArray(m.record_wall) && m.record_wall.length > 0;
+      const hasRec = hasMetricKey(view, 'records', hidden) && Array.isArray(m.records) && m.records.length > 0;
+      const hasNear = hasMetricKey(view, 'near_records', hidden) && Array.isArray(m.near_records) && m.near_records.length > 0;
+      if (!hasWall && !hasRec && !hasNear) return false;
+    } else if (req === 'first_day') {
+      if (!(m.first_day && m.first_day.date)) return false;
+    } else if (req === 'checkup') {
+      const hasAgree = hasMetricKey(view, 'agree', hidden) && Boolean(m.agree && Number(m.agree.counted ?? 0) > 0);
+      const hasPass = hasMetricKey(view, 'pass_streak', hidden) && Boolean(
+        m.pass_streak && (Number(m.pass_streak.best_in_period ?? 0) > 0 || Number(m.pass_streak.record ?? 0) > 0),
+      );
+      const hasSleep = hasMetricKey(view, 'sleep', hidden) && Boolean(m.sleep && Number(m.sleep.ai_hours ?? 0) > 0);
+      if (!hasAgree && !hasPass && !hasSleep) return false;
+      let rows = (hasAgree ? 1 : 0) + (hasPass ? 1 : 0) + (hasSleep ? 1 : 0);
+      if (hasMetricKey(view, 'reply', hidden) && m.reply && Number(m.reply.count ?? 0) > 0) rows += 1;
+      if (hasMetricKey(view, 'night_hours', hidden) && Number(m.night_hours ?? 0) > 0) rows += 1;
+      if (hasMetricKey(view, 'deep_think_share', hidden) && Number(m.deep_think_share ?? 0) > 0) rows += 1;
+      if (hasMetricKey(view, 'leverage', hidden) && Number(m.owner_inputs ?? 0) >= 3 && Number(m.minutes_per_input ?? 0) > 0) rows += 1;
+      if (rows < 2) return false;
+    } else if (req === 'titles') {
+      if (!Array.isArray(view.titles) || view.titles.length === 0) return false;
+    } else if (req === 'ticker') {
+      const hasWow = hasMetricKey(view, 'wow', hidden) && Boolean(m.wow && m.wow.hours && m.wow.hours.change != null);
+      const hasTok = hasMetricKey(view, 'tokens', hidden) && Boolean(m.tokens && Number(m.tokens.input ?? 0) > 0);
+      if (!hasWow && !hasTok) return false;
     }
   }
   return true;
 }
 
-/** 这一期真正可进入抽签候选池的母题集合 */
+/** 这一期真正可进入抽签候选池的母题集合（兜底也避开已收起母题） */
 export function eligibleMotifsForView(view: UsageReportV2View, catalog: MotifCatalogData): MotifCatalogEntry[] {
-  const ok = catalog.motifs.filter((m) => isMotifEligible(m, view));
-  return ok.length > 0 ? ok : [...catalog.motifs];
+  const active = catalog.motifs.filter((m) => !m.retired);
+  const ok = active.filter((m) => isMotifEligible(m, view));
+  return ok.length > 0 ? ok : (active.length > 0 ? active : [...catalog.motifs]);
+}
+
+const RECORE_MOTIF_IDS = new Set([
+  'm01', 'm04', 'm05', 'm06', 'm07', 'm08', 'm09', 'm10', 'm11', 'm12', 'm13', 'm14',
+  'm21', 'm25', 'm26', 'm27', 'm28', 'm29', 'm30', 'm31', 'm32',
+]);
+const STORY_KEY_FAMILY: Readonly<Record<string, string>> = {
+  records: 'record', near_records: 'record', record_wall: 'record',
+  sleep: 'night', nonstop: 'continuous', streak: 'continuous',
+  leverage: 'leverage', delegation: 'leverage', wow: 'change',
+  pass_streak: 'pass', book: 'book', battlefield: 'field',
+  agree: 'ask', reply: 'ask', tokens: 'scale', hands: 'hands',
+  fiercest: 'hands', peak: 'parallel', models: 'model', model_shifts: 'model',
+  milestone: 'milestone', career: 'career', rhythm: 'hours',
+};
+
+/** 与 registry.js 的 resolveHeroFamilies 同口径，确保选标题短句时避开换核大主数和动态称号家族 */
+function effectiveHeroFamilies(
+  motif: MotifCatalogEntry,
+  view: UsageReportV2View,
+  story: string | null,
+): string[] {
+  if (motif.id === 'm43') {
+    const fams = (view.titles ?? []).map((t) => t?.family).filter((f): f is string => Boolean(f));
+    return [...new Set(fams)];
+  }
+  const base = [...(motif.hero_families ?? [])];
+  if (motif.id === 'm18') {
+    const hidden = new Set(view.hidden ?? []);
+    const askHero = (story === 'agree' && hasMetricKey(view, 'agree', hidden) && Boolean(view.metrics.agree?.counted))
+      || (story === 'reply' && hasMetricKey(view, 'reply', hidden) && Boolean(view.metrics.reply?.count));
+    return askHero ? ['ask'] : (view.metrics.done > 0 ? ['pass'] : ['hours']);
+  }
+  if (RECORE_MOTIF_IDS.has(motif.id) && story && story !== 'hours') {
+    const matched = (view.stories ?? []).find((s) => s?.key === story)?.family ?? STORY_KEY_FAMILY[story];
+    if (matched && !base.includes(matched)) base.push(matched);
+  }
+  return base;
 }
 
 /** 这一期可轮换的主角看点顺序（除兜底外排除工时） */
@@ -1156,7 +1241,7 @@ function pickPosterForMotif(
   bank: V2CopyBankData,
   rnd: () => number,
 ): UsageReportV2PosterCopy | null {
-  const exclude = motif.hero_families ?? [];
+  const exclude = effectiveHeroFamilies(motif, view, story);
   const posters = eligiblePosterLines(view, bank, { story, excludeFamilies: exclude });
   if (posters.length === 0) return view.copy.poster;
   const storyFirst = story ? posters.filter((p) => p.story === story) : [];
@@ -1206,7 +1291,7 @@ export function resolveInitialV2Card(
       variant,
     };
   }
-  const heroSet = new Set(chosen?.hero_families ?? []);
+  const heroSet = new Set(chosen ? effectiveHeroFamilies(chosen, view, story) : []);
   let poster = view.copy.poster;
   const storyChanged = story !== (view.story ?? leads[0] ?? null);
   const needRepick = !poster

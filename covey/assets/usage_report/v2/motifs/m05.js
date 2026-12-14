@@ -10,7 +10,11 @@
     const k = opts.kit, c = opts.palette, W = opts.width, H = opts.height, m = view.metrics;
     const isDaily = view.period === 'daily';
     const hidden = k.isHidden(view);
-    const items = k.buckets(view, 8);
+    const hero = k.storyHero(view);
+    const ser = k.storySeries(view, hero, 8);
+    const items = ser.items;
+    const fmtVal = ser.fmt;
+    const unitWord = ser.unitWord;
     const maxRaw = Math.max(...items.map(x => x.value), 0.001);
     const cap = k.niceCeil(maxRaw, 1);
     const pk = items.reduce((best, cur, i) => (cur.value > items[best].value ? i : best), 0);
@@ -25,7 +29,10 @@
     // 底部双栏孔版读数注记（去掉重复三栏，仅留峰值占比与 v2.2/v2.1 核验信息）
     const bKind = items[0] && items[0].kind;
     const isSeg = !isDaily && (bKind === 'weekly' || bKind === 'segment');
-    const pkShare = m.hours > 0 && pkItem.value > 0 ? pkItem.value / m.hours : 0;
+    const totalSer = items.reduce((acc, x) => acc + Number(x.value || 0), 0);
+    const pkShare = ser.metric === 'hours'
+      ? (m.hours > 0 && pkItem.value > 0 ? pkItem.value / m.hours : 0)
+      : (totalSer > 0 && pkItem.value > 0 ? pkItem.value / totalSer : 0);
     const colA = {
       label: isDaily
         ? '最忙 3 小时段'
@@ -35,12 +42,12 @@
             ? '最忙一段'
             : (k.isMondayWeek(view) ? '本周最忙一天' : `近 ${m.days} 天最忙一天`))),
       value: isDaily
-        ? `${pkItem.spanLabel} · ${k.one(pkItem.value)} h`
-        : `${isSeg ? pkItem.spanLabel : pkItem.label} · ${k.one(pkItem.value)} 小时`,
-      sub: pkShare > 0 ? `占本期工时 ${k.pct(pkShare)}` : '本期暂无峰值',
+        ? `${pkItem.spanLabel} · ${fmtVal(pkItem.value)} ${ser.unit}`
+        : `${isSeg ? pkItem.spanLabel : pkItem.label} · ${fmtVal(pkItem.value)} ${unitWord}`,
+      sub: pkShare > 0 ? `占本期${ser.metric === 'hours' ? '工时' : ''} ${k.pct(pkShare)}` : '本期暂无峰值',
     };
     let colB;
-    if (wowH) {
+    if (wowH && (!hero || hero.key !== 'wow')) {
       const prevLbl = k.prevPeriodLabel(view);
       const ch = Number(wowH.change);
       const pctStr = k.pct(Math.abs(ch));
@@ -104,22 +111,27 @@
       out.push(k.text(view.owner.name, 516, 54, {size: 21, weight: 700, fill: c.ink, anchor: 'end', width: 145}));
     }
 
-    // 主角数字区：累计工时作为绝对题眼，去掉抢戏的工作日胶囊
-    const kicker = isDaily ? '这一天，AI 累计干活' : `近 ${m.days} 天，AI 累计干活`;
+    // 主角数字区：有看点换核时以当前看点为主数字，否则保留累计工时
+    const kicker = hero
+      ? (hero.since ? `${hero.label} · ${hero.since}` : hero.label)
+      : (isDaily ? '这一天，AI 累计干活' : `近 ${m.days} 天，AI 累计干活`);
+    const subHeadline = hero ? (hero.sub || k.headline(view)) : k.headline(view);
     out.push(
       k.text(kicker, 38, 102, {size: 17, weight: 700, fill: c.band, width: 340}),
       cutTxt ? k.text(cutTxt, 562, 102, {size: 14.5, weight: 700, fill: c.muted, anchor: 'end', width: 185}) : '',
-      k.numUnit(k.one(m.hours), '小时', 36, 198, {
+      k.numUnit(hero ? hero.num : k.one(m.hours), hero ? hero.unit : '小时', 36, 198, {
         size: 96, unitSize: 30, weight: 900, unitWeight: 700, fill: c.ink, width: 524, track: -3, dx: 10,
       }),
-      k.text(k.headline(view), 38, 236, {size: 19, weight: 700, fill: c.body, width: 524}),
+      k.text(subHeadline, 38, 236, {size: 19, weight: 700, fill: c.body, width: 524}),
       `<line x1="38" y1="256" x2="562" y2="256" stroke="${c.ink}" stroke-width="2.5"/>`,
     );
 
     // 孔版双色逐柱基准图：基线干净无错版毛刺，错版网点缩进柱身上段且距零线留足 6px 空白
-    const chartTitle = isDaily
-      ? '0–24 点每 3 小时累计工时（小时）'
-      : (bKind === 'weekly' ? '按周累计工时（小时）' : (bKind === 'segment' ? '分段累计工时（小时）' : `近 ${m.days} 天每日工时（小时）`));
+    const chartTitle = ser.metric !== 'hours'
+      ? `${ser.title}（${unitWord}）`
+      : (isDaily
+        ? '0–24 点每 3 小时累计工时（小时）'
+        : (bKind === 'weekly' ? '按周累计工时（小时）' : (bKind === 'segment' ? '分段累计工时（小时）' : `近 ${m.days} 天每日工时（小时）`)));
     const chartLeg = isDaily
       ? '专色红为最忙 3 小时段'
       : (isSeg
@@ -160,7 +172,7 @@
           }
           out.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="${hi ? c.band : c.ink}"/>`);
         }
-        const valLbl = k.one(it.value) + (it.isPartial ? '*' : '');
+        const valLbl = fmtVal(it.value) + (it.isPartial ? '*' : '');
         out.push(k.text(valLbl, (bx + bw / 2).toFixed(1), (by - 10).toFixed(1), {size: hi ? 16.5 : 14, weight: 800, fill: hi ? c.band : c.ink, anchor: 'middle', num: true}));
       } else {
         out.push(k.text('0', (bx + bw / 2).toFixed(1), baseY - 8, {size: 12.5, weight: 600, fill: c.muted, anchor: 'middle', mono: true}));
@@ -193,7 +205,7 @@
       k.text(colB.value, 322, footTop + 72, {size: 26, weight: 800, fill: c.ink, width: 240, num: true}),
       k.text(colB.sub, 322, footTop + 98, {size: 14, weight: 600, fill: c.muted, width: 240}),
       `<line x1="38" y1="740" x2="562" y2="740" stroke="${c.ink}" stroke-opacity="0.28" stroke-width="1.2"/>`,
-      k.text(`折合 ${k.one(m.workdays)} 个工作日（8 小时 / 天）`, 38, 778, {size: 14.5, weight: 600, fill: c.muted, width: 340}),
+      k.text(hero ? k.spaced(`全期累计 ${k.commaHours(m.hours)} 小时 · ${k.comma(m.active_days)}/${k.comma(m.days)} 天有活`) : `折合 ${k.one(m.workdays)} 个工作日（8 小时 / 天）`, 38, 778, {size: 14.5, weight: 600, fill: c.muted, width: 340}),
       k.text('Covey 孔版印记', 562, 778, {size: 14, weight: 800, fill: c.ink, anchor: 'end', mono: true}),
       '</svg>',
     );

@@ -11,7 +11,11 @@
     const cx = 40, cy = 26, cw = 520, ch = 768, lx = 72, rx = 528;
     const isDaily = view.period === 'daily';
     const hidden = k.isHidden(view);
-    const items = k.buckets(view, 8);
+    const hero = k.storyHero(view);
+    const ser = k.storySeries(view, hero, 8);
+    const items = ser.items;
+    const fmtVal = ser.fmt;
+    const unitWord = ser.unitWord;
     const maxV = Math.max(...items.map(x => x.value), 0.001);
     const pk = items.reduce((best, cur, i) => (cur.value > items[best].value ? i : best), 0);
     const cutTxt = k.cutoffText(view);
@@ -84,16 +88,21 @@
       `</g>`,
     );
 
-    // 主角数字行（合排工时 + 完成/新开轮次，避免和上方活跃话题栏重复）
-    const rightSummary = topicsActive > 0 && rightLabel !== '活跃话题'
-      ? `活跃 ${k.comma(topicsActive)} 个话题 · ${m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`}`
-      : `${roundLabel} ${roundVal}`;
+    // 主角数字行（看点换核时大数跟随当前选定看点，否则保持累计工时 + 完成/新开轮次）
+    const rightSummary = hero
+      ? hero.label
+      : (topicsActive > 0 && rightLabel !== '活跃话题'
+        ? `活跃 ${k.comma(topicsActive)} 个话题 · ${m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`}`
+        : `${roundLabel} ${roundVal}`);
+    const rightSubLine = hero
+      ? (hero.sub || hero.since || `累计 ${k.commaHours(m.hours)} 小时`)
+      : (k.has(view, 'peak') ? `最多 ${m.peak} 个 AI 并行` : `折合 ${k.one(m.workdays)} 个工作日`);
     out.push(
-      k.numUnit(k.one(m.hours), '小时', lx, cy + 218, {
+      k.numUnit(hero ? hero.num : k.one(m.hours), hero ? hero.unit : '小时', lx, cy + 218, {
         size: 54, unitSize: 20, weight: 900, unitWeight: 700, fill: c.band, width: 230, track: -2, dx: 8,
       }),
       k.text(rightSummary, rx, cy + 204, {size: 15.5, weight: 800, fill: c.red, anchor: 'end', width: 214, num: true}),
-      k.text(k.has(view, 'peak') ? `最多 ${m.peak} 个 AI 并行` : `折合 ${k.one(m.workdays)} 个工作日`, rx, cy + 226, {size: 13.5, weight: 600, fill: c.muted, anchor: 'end', width: 214}),
+      k.text(rightSubLine, rx, cy + 226, {size: 13.5, weight: 600, fill: c.muted, anchor: 'end', width: 214}),
       `<line x1="${lx}" y1="${cy + 236}" x2="${rx}" y2="${cy + 236}" stroke="${c.red}" stroke-width="1.6"/>`,
     );
 
@@ -103,8 +112,8 @@
     out.push(
       k.text(isDaily ? '时段区间' : (isSegTable ? '时间段' : '日期'), lx, thY, {size: 13, weight: 800, fill: c.muted}),
       isDaily || isSegTable ? '' : k.text('星期', lx + 68, thY, {size: 13, weight: 800, fill: c.muted}),
-      k.text('AI 干活', lx + 124, thY, {size: 13, weight: 800, fill: c.muted}),
-      k.text('工时对比条', lx + 230, thY, {size: 13, weight: 800, fill: c.muted}),
+      k.text(ser.metric !== 'hours' ? ser.title.replace(/^各段/, '') : 'AI 干活', lx + 124, thY, {size: 13, weight: 800, fill: c.muted}),
+      k.text(ser.metric !== 'hours' ? '分布对比条' : '工时对比条', lx + 230, thY, {size: 13, weight: 800, fill: c.muted}),
       k.text('印记', rx, thY, {size: 13, weight: 800, fill: c.muted, anchor: 'end'}),
       `<line x1="${lx}" y1="${thY + 10}" x2="${rx}" y2="${thY + 10}" stroke="${c.red}" stroke-width="1.6"/>`,
     );
@@ -148,30 +157,42 @@
           ? k.text(`${it.spanLabel}${it.isPartial ? '*' : ''}`, lx, ry, {size: 14, weight: hi ? 800 : 600, fill: hi ? c.red : c.ink, mono: true, width: 116})
           : k.text(it.date, lx, ry, {size: 14, fill: c.ink, mono: true, width: 62})
             + k.text(it.isPartial ? `${it.label}*` : it.label, lx + 68, ry, {size: 14, weight: hi ? 800 : 600, fill: hi ? c.red : c.ink, width: 50}),
-        k.text(it.isFuture ? '—' : `${k.one(it.value)} 小时`, lx + 124, ry, {size: 14.5, weight: hi ? 800 : 700, fill: it.isFuture ? c.muted : col, num: true, width: 98}),
+        k.text(it.isFuture ? '—' : `${fmtVal(it.value)} ${unitWord}`, lx + 124, ry, {size: 14.5, weight: hi ? 800 : 700, fill: it.isFuture ? c.muted : col, num: true, width: 98}),
         barSvg,
         stampCell,
         `<line x1="${lx}" y1="${ry + 12}" x2="${rx}" y2="${ry + 12}" stroke="${c.line}" stroke-width="1"/>`,
       );
     });
 
-    // 单列原始精度合计行（严格按各行经 k.one 银行家舍入后实际显示的数值之和比对合计显示值）
+    // 单列原始精度合计行（工时口径按银行家舍入校验尾差，换核口径合计各段实测值）
     const sumY = thY + 34 + items.length * rowH + 6;
-    const shownTenths = v => Math.round(Number(String(k.one(v)).replace(/,/g, '')) * 10);
-    const shownSumTenths = items.reduce((acc, it) => acc + (it.isFuture ? 0 : shownTenths(it.value)), 0);
-    const totalShownTenths = shownTenths(m.hours);
-    const hasRoundDiff = shownSumTenths !== totalShownTenths;
-    out.push(
-      `<line x1="${lx}" y1="${sumY - 19}" x2="${rx}" y2="${sumY - 19}" stroke="${c.band}" stroke-width="1.8"/>`,
-      k.text('原始精度合计', lx, sumY, {size: 14.5, weight: 800, fill: c.ink}),
-      k.text(`${k.one(m.hours)} 小时`, lx + 124, sumY, {size: 16, weight: 900, fill: c.band, num: true, width: 110}),
-      k.text(
-        hasRoundDiff
-          ? '各行取整之和略有尾差'
-          : (isDaily ? '8 段覆盖 0–24 点' : (items[0] && items[0].kind === 'weekly' ? `近 ${m.days} 天按周相加` : (items[0] && items[0].kind === 'segment' ? `近 ${m.days} 天分段相加` : `近 ${m.days} 天逐日相加`))),
-        rx, sumY, {size: 12.5, weight: 700, fill: c.muted, anchor: 'end', width: 200},
-      ),
-    );
+    if (ser.metric !== 'hours') {
+      const serTotal = ser.metric === 'peak'
+        ? Math.max(...items.map(it => Number(it.value || 0)), 0)
+        : items.reduce((acc, it) => acc + (it.isFuture ? 0 : Number(it.value || 0)), 0);
+      out.push(
+        `<line x1="${lx}" y1="${sumY - 19}" x2="${rx}" y2="${sumY - 19}" stroke="${c.band}" stroke-width="1.8"/>`,
+        k.text(ser.metric === 'peak' ? '全期最高并发' : '各段实测合计', lx, sumY, {size: 14.5, weight: 800, fill: c.ink}),
+        k.text(`${fmtVal(serTotal)} ${unitWord}`, lx + 124, sumY, {size: 16, weight: 900, fill: c.band, num: true, width: 110}),
+        k.text(`累计工时 ${k.commaHours(m.hours)} 小时`, rx, sumY, {size: 12.5, weight: 700, fill: c.muted, anchor: 'end', width: 200, num: true}),
+      );
+    } else {
+      const shownTenths = v => Math.round(Number(String(k.one(v)).replace(/,/g, '')) * 10);
+      const shownSumTenths = items.reduce((acc, it) => acc + (it.isFuture ? 0 : shownTenths(it.value)), 0);
+      const totalShownTenths = shownTenths(m.hours);
+      const hasRoundDiff = shownSumTenths !== totalShownTenths;
+      out.push(
+        `<line x1="${lx}" y1="${sumY - 19}" x2="${rx}" y2="${sumY - 19}" stroke="${c.band}" stroke-width="1.8"/>`,
+        k.text('原始精度合计', lx, sumY, {size: 14.5, weight: 800, fill: c.ink}),
+        k.text(`${k.one(m.hours)} 小时`, lx + 124, sumY, {size: 16, weight: 900, fill: c.band, num: true, width: 110}),
+        k.text(
+          hasRoundDiff
+            ? '各行取整之和略有尾差'
+            : (isDaily ? '8 段覆盖 0–24 点' : (items[0] && items[0].kind === 'weekly' ? `近 ${m.days} 天按周相加` : (items[0] && items[0].kind === 'segment' ? `近 ${m.days} 天分段相加` : `近 ${m.days} 天逐日相加`))),
+          rx, sumY, {size: 12.5, weight: 700, fill: c.muted, anchor: 'end', width: 200},
+        ),
+      );
+    }
 
     // 底部落款与私章
     const footLineY = cy + ch - 76;

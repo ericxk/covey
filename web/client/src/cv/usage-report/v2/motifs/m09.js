@@ -13,7 +13,11 @@
     const lx = ix + 24, rx = ix + iw - 24, span = rx - lx;
     const isDaily = view.period === 'daily';
     const hidden = k.isHidden(view);
-    const items = k.buckets(view, 8);
+    const hero = k.storyHero(view);
+    const ser = k.storySeries(view, hero, 8);
+    const items = ser.items;
+    const fmtVal = ser.fmt;
+    const unitWord = ser.unitWord;
     const maxV = Math.max(...items.map(x => x.value), 0.001);
     const pk = items.reduce((best, cur, i) => (cur.value > items[best].value ? i : best), 0);
     const pkItem = items[pk] || {label: '当日', spanLabel: '00–03 点', value: 0};
@@ -32,12 +36,16 @@
       peak: {name: '最高并行', fmt: v => `${Math.round(Number(v || 0))} 个 AI`},
     };
     const leadRec = recs && recs[0] && recMeta[recs[0].key] ? {meta: recMeta[recs[0].key], rec: recs[0]} : null;
-    const topKicker = hoursRec
-      ? '特映场 · 累计工时刷新纪录'
-      : (isDaily ? '全天加映 · 累计时长' : `近 ${m.days} 天连映 · 累计时长`);
-    const heroQuote = !hoursRec && leadRec
-      ? `刷新${leadRec.meta.name}纪录：${leadRec.meta.fmt(leadRec.rec.value)}${recs.length > 1 ? `（共 ${recs.length} 项）` : ''}`
-      : `“${k.headline(view)}”`;
+    const topKicker = hero
+      ? (hero.since ? `${hero.label} · ${hero.since}` : hero.label)
+      : (hoursRec
+        ? '特映场 · 累计工时刷新纪录'
+        : (isDaily ? '全天加映 · 累计时长' : `近 ${m.days} 天连映 · 累计时长`));
+    const heroQuote = hero
+      ? (hero.sub || `“${k.headline(view)}”`)
+      : (!hoursRec && leadRec
+        ? `刷新${leadRec.meta.name}纪录：${leadRec.meta.fmt(leadRec.rec.value)}${recs.length > 1 ? `（共 ${recs.length} 项）` : ''}`
+        : `“${k.headline(view)}”`);
 
     const out = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" data-motif="m09">`,
@@ -57,7 +65,7 @@
 
       // 主票大数：仅在工时本身破纪录时上方标工时新高，非工时破纪录在下方明写具体项
       k.text(topKicker, W / 2, iy + 94, {size: 15, weight: 700, fill: c.muted, anchor: 'middle', width: span, track: 1}),
-      k.numUnit(k.one(m.hours), '小时', W / 2, iy + 182, {
+      k.numUnit(hero ? hero.num : k.one(m.hours), hero ? hero.unit : '小时', W / 2, iy + 182, {
         size: 88, unitSize: 28, weight: 900, unitWeight: 700, fill: c.band, anchor: 'middle', width: span, track: -2.5, dx: 10,
       }),
       k.text(heroQuote, W / 2, iy + 222, {size: 21, weight: 700, fill: c.ink, family: k.SERIF, anchor: 'middle', width: span}),
@@ -95,7 +103,7 @@
           out.push(`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="${hi ? c.filmHi : c.filmBar}"/>`);
         }
         if (hi) {
-          out.push(k.text(`${k.one(it.value)} h`, Math.max(fx + 28, Math.min(fx + fw - 28, cx)).toFixed(1), Math.max(fy + 48, by - 7).toFixed(1), {size: 12, weight: 800, fill: c.filmHi, anchor: 'middle', mono: true}));
+          out.push(k.text(`${fmtVal(it.value)} ${ser.unit}`, Math.max(fx + 28, Math.min(fx + fw - 28, cx)).toFixed(1), Math.max(fy + 48, by - 7).toFixed(1), {size: 12, weight: 800, fill: c.filmHi, anchor: 'middle', mono: true}));
         }
       }
       const bKind = items[0] && items[0].kind;
@@ -118,7 +126,7 @@
       `<line x1="${lx}" y1="${crY}" x2="${rx}" y2="${crY}" stroke="${c.rule}" stroke-width="1.5"/>`,
       `<line x1="${W / 2}" y1="${crY + 14}" x2="${W / 2}" y2="${crY + 92}" stroke="${c.rule}" stroke-width="1.3"/>`,
       k.text(peakTitle, lx, crY + 30, {size: 13.5, weight: 700, fill: c.muted, width: span / 2 - 14}),
-      k.text(isDaily || (items[0] && (items[0].kind === 'weekly' || items[0].kind === 'segment')) ? `${pkItem.spanLabel} · ${k.one(pkItem.value)} h` : `${pkItem.label} · ${k.one(pkItem.value)} 小时`, lx, crY + 66, {size: 22, weight: 800, fill: c.band, width: span / 2 - 14, num: true}),
+      k.text(isDaily || (items[0] && (items[0].kind === 'weekly' || items[0].kind === 'segment')) ? `${pkItem.spanLabel} · ${fmtVal(pkItem.value)} ${ser.unit}` : `${pkItem.label} · ${fmtVal(pkItem.value)} ${unitWord}`, lx, crY + 66, {size: 22, weight: 800, fill: c.band, width: span / 2 - 14, num: true}),
       k.text(m.done > 0 && k.has(view, 'pass_rate') && m.pass_rate != null ? `一次跑通率 ${k.pct(m.pass_rate)}` : (m.done > 0 ? `累计完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`), lx, crY + 90, {size: 13.5, weight: 600, fill: c.muted, width: span / 2 - 14}),
 
       k.text(rightMeta.k, W / 2 + 16, crY + 30, {size: 13.5, weight: 700, fill: c.muted, width: span / 2 - 16}),

@@ -242,8 +242,8 @@
     "all": 1.1
    },
    "variants": 2,
-   "stories": ["models", "model_shifts"],
-   "hero_families": ["hours"]
+   "stories": ["models", "model_shifts", "hours"],
+   "hero_families": ["model"]
   },
   {
    "id": "m15",
@@ -331,12 +331,13 @@
    "series": "art",
    "name": "和风文库书腰",
    "summary": "参差书口与靛青书脊，章节排布逐日/八段工时，柿红横腰封转过书脊写本期发现",
+   "retired": true,
    "weights": {
-    "daily": 1.0,
-    "weekly_7d": 1.0,
-    "rolling_30d": 1.5,
-    "rolling_90d": 1.6,
-    "all": 1.7
+    "daily": 0.0,
+    "weekly_7d": 0.0,
+    "rolling_30d": 0.0,
+    "rolling_90d": 0.0,
+    "all": 0.0
    },
    "variants": 2,
    "stories": ["records", "milestone", "career", "record_wall"],
@@ -355,7 +356,7 @@
     "all": 1.5
    },
    "variants": 2,
-   "stories": ["records", "milestone", "record_wall", "hours"],
+   "stories": ["records", "near_records", "milestone", "record_wall", "hours"],
    "hero_families": ["hours"]
   },
   {
@@ -363,12 +364,13 @@
    "series": "art",
    "name": "撕角工作手账",
    "summary": "装订点阵手账页，窄日期签、撕角主便笺与搭接亮色证据短笺手画红圈标记",
+   "retired": true,
    "weights": {
-    "daily": 1.0,
-    "weekly_7d": 1.0,
-    "rolling_30d": 1.4,
-    "rolling_90d": 1.4,
-    "all": 1.5
+    "daily": 0.0,
+    "weekly_7d": 0.0,
+    "rolling_30d": 0.0,
+    "rolling_90d": 0.0,
+    "all": 0.0
    },
    "variants": 2,
    "stories": ["records", "near_records", "wow"],
@@ -484,7 +486,7 @@
     "all": 0.9
    },
    "variants": 2,
-   "stories": ["records", "peak", "hours"],
+   "stories": ["records", "near_records", "peak", "hours"],
    "hero_families": ["hours"]
   },
   {
@@ -566,6 +568,7 @@
    },
    "variants": 2,
    "requires": ["multi_day"],
+   "minDays": 2,
    "stories": ["rhythm", "streak", "records", "record_wall"],
    "hero_families": ["hours"]
   },
@@ -602,6 +605,144 @@
    "requires": ["sleep"],
    "stories": ["sleep"],
    "hero_families": ["night"]
+  },
+  {
+   "id": "m37",
+   "series": "data",
+   "name": "换班线",
+   "summary": "模型排位地铁/河道交接走势图，逐周刻出各模型份额起伏、换班节点标牌与领跑天数底账",
+   "weights": {
+    "daily": 0.1,
+    "weekly_7d": 1.4,
+    "rolling_30d": 2.8,
+    "rolling_90d": 3.0,
+    "all": 2.4
+   },
+   "variants": 2,
+   "requires": ["model_shifts"],
+   "minDays": 7,
+   "stories": ["model_shifts", "models"],
+   "hero_families": ["model"]
+  },
+  {
+   "id": "m38",
+   "series": "print",
+   "name": "万轮纪念页",
+   "summary": "棉纸活版双框纪念证书，大字定格最新跨过的整万轮或千小时关口、已跨里程碑清单与下一关口倒计",
+   "weights": {
+    "daily": 0.3,
+    "weekly_7d": 1.0,
+    "rolling_30d": 2.2,
+    "rolling_90d": 2.6,
+    "all": 3.0
+   },
+   "variants": 2,
+   "requires": ["milestones"],
+   "stories": ["milestone", "career"],
+   "hero_families": ["milestone"]
+  },
+  {
+   "id": "m39",
+   "series": "objects",
+   "name": "纪录奖牌墙",
+   "summary": "胡桃木/深石板展板挂置 2×3 镌刻铜牌，本期刚破纪录挂朱红绶带，差一点未破项留虚线待刷新位",
+   "weights": {
+    "daily": 1.6,
+    "weekly_7d": 1.8,
+    "rolling_30d": 2.2,
+    "rolling_90d": 2.0,
+    "all": 3.0
+   },
+   "variants": 2,
+   "requires": ["record_board"],
+   "stories": ["record_wall", "records", "near_records"],
+   "hero_families": ["record"]
+  },
+  {
+   "id": "m40",
+   "series": "art",
+   "name": "片尾字幕",
+   "summary": "胶片暗底居中演职表，回望第一天开张、生涯总账、一路搭档过的模型名单与最后一行致谢",
+   "weights": {
+    "daily": 0.2,
+    "weekly_7d": 0.6,
+    "rolling_30d": 1.6,
+    "rolling_90d": 2.2,
+    "all": 3.2
+   },
+   "variants": 2,
+   "requires": ["first_day"],
+   "stories": ["career", "milestone"],
+   "hero_families": ["career", "model"]
+  },
+  {
+   "id": "m41",
+   "series": "objects",
+   "name": "化验单",
+   "summary": "门诊/档案单页检验报告，实测列出推荐采纳率、连胜、两句间隔推进与高思考档等指标，配轻自嘲附注",
+   "weights": {
+    "daily": 2.0,
+    "weekly_7d": 2.2,
+    "rolling_30d": 2.2,
+    "rolling_90d": 1.4,
+    "all": 1.2
+   },
+   "variants": 2,
+   "requires": ["checkup"],
+   "stories": ["agree", "reply", "pass_streak", "sleep"],
+   "hero_families": ["ask", "pass"]
+  },
+  {
+   "id": "m42",
+   "series": "art",
+   "name": "咖啡集点卡",
+   "summary": "牛皮/燕麦厚卡纸活跃日集章卡，三档墨色与朱红最忙章，超百天自动按周集章不溢格",
+   "weights": {
+    "daily": 0.1,
+    "weekly_7d": 2.0,
+    "rolling_30d": 2.6,
+    "rolling_90d": 2.8,
+    "all": 2.4
+   },
+   "variants": 2,
+   "requires": ["multi_day"],
+   "minDays": 7,
+   "stories": ["streak", "rhythm"],
+   "hero_families": ["continuous"]
+  },
+  {
+   "id": "m43",
+   "series": "print",
+   "name": "球员卡",
+   "summary": "复古双框收藏球卡，锦旗大字印实测个人称号与依据数字，配四条真实比例数据条，不编造稀有度",
+   "weights": {
+    "daily": 1.6,
+    "weekly_7d": 2.0,
+    "rolling_30d": 2.4,
+    "rolling_90d": 2.6,
+    "all": 2.6
+   },
+   "variants": 2,
+   "requires": ["titles"],
+   "stories": ["career", "nonstop", "delegation", "leverage", "book", "pass_streak", "records"],
+   "hero_families": []
+  },
+  {
+   "id": "m44",
+   "series": "data",
+   "name": "行情牌",
+   "summary": "炭黑/深松机械翻牌行情板，有同口径对比时突出涨跌与少说多跑反差，长窗自动切 Token 规模报价",
+   "weights": {
+    "daily": 1.4,
+    "weekly_7d": 2.4,
+    "rolling_30d": 2.6,
+    "rolling_90d": 1.8,
+    "all": 1.6
+   },
+   "variants": 2,
+   "requires": ["ticker"],
+   "stories": ["wow", "tokens"],
+   "hero_families": ["change", "scale"]
   }
  ]
 }

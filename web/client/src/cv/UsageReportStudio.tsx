@@ -3,7 +3,7 @@
  * - 5 档周期胶囊（日报含昨日收版/今日实时轻切｜7 天｜30 天｜90 天｜全部；不满 90 天照常开放并标“有记录的 N 天”）；
  * - 主图区、操作按钮组（支持飞书时含「发到飞书」一键发本人私聊 + 保存高清图 / 复制图片 / 上一张 / 换一张）、
  *   自定义名字与「隐藏姓名」开关（默认真名、极简无额外配文区）；
- * - 复用 covey/assets/usage_report/v2/ 全部 36 套共享 SVG 母题（含 4 款新图）与 5 周期文案库；
+ * - 复用 covey/assets/usage_report/v2/ 42 套在役共享 SVG 母题（共 44 套，含 12 款新图、m20/m22 已从抽签池收起）与 5 周期文案库；
  *   「换一张」按本期看点轮换、把缺指标母题移出候选池并支持「上一张」回退；
  * - 后台刷新出错时保留当前画布并在原地给一行灰字提示；模板渲染异常打日志并展示独立错误态，不与零工时混用；
  * - 导出、复制与发到飞书均按整图缩放像素校验 2 倍高清（1200 × 1640）非空白 PNG，缓存与 SVG 字符串绑定防隐藏姓名或改名竞态，
@@ -817,7 +817,9 @@ export const UsageReportStudio: React.FC = () => {
         <div className="ur-head">
           <div className="ur-head-t">
             <h3>用量战报</h3>
-            <span className="ur-meta">36 套视觉母题 · 飞书与网页共用</span>
+            <span className="ur-meta">
+              {MOTIF_CATALOG.motifs.filter((m) => !m.retired).length} 套视觉母题 · 飞书与网页共用
+            </span>
           </div>
         </div>
         <div className="ur-empty">

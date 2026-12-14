@@ -225,30 +225,47 @@ class OwnerTest(Base):
 
 
 class MotifTest(unittest.TestCase):
-    """motifs.json: 36 motifs in 4 series of 9, and the draw that never repeats the last 10 nor the last series."""
+    """motifs.json: 44 motifs (42 active + m20/m22 retired) in 4 series of 11, and the draw that never repeats the last 10 nor the last series."""
 
     def test_the_catalog(self):
         motifs = report_motifs.catalog()
-        self.assertEqual([m.id for m in motifs], [f"m{n:02d}" for n in range(1, 37)])
-        self.assertEqual(len({m.name for m in motifs}), 36)
+        self.assertEqual([m.id for m in motifs], [f"m{n:02d}" for n in range(1, 45)])
+        self.assertEqual(len({m.name for m in motifs}), 44)
         series = report_motifs.series_names()
         self.assertEqual(len(series), 4)
         for key in series:
-            self.assertEqual(sum(m.series == key for m in motifs), 9, key)
+            self.assertEqual(sum(m.series == key for m in motifs), 11, key)
+        retired_ids = {m.id for m in motifs if m.retired}
+        self.assertEqual(retired_ids, {"m20", "m22"})
         for motif in motifs:
             self.assertIn(motif.variants, (2, 3), motif.id)
             self.assertTrue(motif.summary, motif.id)
             self.assertEqual(len(motif.weights), len(report_motifs.PERIODS), motif.id)
-            self.assertTrue(all(w > 0 for w in motif.weights), motif.id)
-        lean = {p: [m.id for m in motifs if m.weight(p) > m.weight(other)]
+            if motif.retired:
+                self.assertTrue(all(w == 0 for w in motif.weights), motif.id)
+            else:
+                self.assertTrue(all(w > 0 for w in motif.weights), motif.id)
+        lean = {p: [m.id for m in motifs if not m.retired and m.weight(p) > m.weight(other)]
                 for p, other in (("daily", "weekly_7d"), ("weekly_7d", "daily"))}
         self.assertIn("m06", lean["daily"])  # The 24-hour clock ring is a day's picture.
         self.assertIn("m31", lean["weekly_7d"])  # The 7 × 24 dot card is a week's.
-        # 长周期权重按 5 周期独立读取（m33/m34 在 90 天显著高于日报），且缺期权重键读入即报错不静默回退
+        # 长周期权重按 5 周期独立读取（m33/m34/m37/m42 在长周期显著高于日报），且缺期权重键读入即报错不静默回退
         self.assertGreater(report_motifs.by_id("m33").weight("rolling_90d"), report_motifs.by_id("m33").weight("daily") * 10)
         self.assertGreater(report_motifs.by_id("m34").weight("rolling_90d"), report_motifs.by_id("m34").weight("daily") * 10)
+        self.assertGreater(report_motifs.by_id("m37").weight("rolling_90d"), report_motifs.by_id("m37").weight("daily") * 10)
+        self.assertGreater(report_motifs.by_id("m42").weight("rolling_90d"), report_motifs.by_id("m42").weight("daily") * 10)
         self.assertEqual(report_motifs.by_id("m36").requires, ("sleep",))
         self.assertEqual(report_motifs.by_id("m34").requires, ("multi_day",))
+        self.assertEqual(report_motifs.by_id("m37").requires, ("model_shifts",))
+        self.assertEqual(report_motifs.by_id("m37").min_days, 7)
+        self.assertEqual(report_motifs.by_id("m38").requires, ("milestones",))
+        self.assertEqual(report_motifs.by_id("m39").requires, ("record_board",))
+        self.assertEqual(report_motifs.by_id("m40").requires, ("first_day",))
+        self.assertEqual(report_motifs.by_id("m41").requires, ("checkup",))
+        self.assertEqual(report_motifs.by_id("m42").requires, ("multi_day",))
+        self.assertEqual(report_motifs.by_id("m42").min_days, 7)
+        self.assertEqual(report_motifs.by_id("m43").requires, ("titles",))
+        self.assertEqual(report_motifs.by_id("m44").requires, ("ticker",))
         bad_dir = tempfile.TemporaryDirectory()
         self.addCleanup(bad_dir.cleanup)
         raw_cat = json.loads((V2 / "motifs.json").read_text(encoding="utf-8"))
@@ -290,18 +307,73 @@ class MotifTest(unittest.TestCase):
 
     def test_a_month_of_days_never_repeats_ten_back_nor_the_series_before(self):
         history = []
-        for day in range(60):
+        for day in range(100):
             for period in ("daily", "weekly_7d"):
                 numbers = report_motifs.stream(report_motifs.seed("abc", period, f"d{day}", 0))
                 last = report_motifs.by_id(history[-1]) if history else None
                 motif, variant = report_motifs.draw(period, numbers, history[-report_motifs.RECENT:],
                                                     last.series if last else "")
                 self.assertNotIn(motif.id, history[-report_motifs.RECENT:])
+                self.assertNotIn(motif.id, {"m20", "m22"})
                 if last:
                     self.assertNotEqual(motif.series, last.series)
                 self.assertLess(variant, motif.variants)
                 history.append(motif.id)
-        self.assertEqual(len(set(history)), 36)
+        self.assertEqual(len(set(history)), 42)
+
+    def test_retired_and_new_requires_gates(self):
+        # 收起的 m20/m22 永不进入抽签池，历史 picks.json 残留也会当场替换
+        for rid in ("m20", "m22"):
+            m = report_motifs.by_id(rid)
+            self.assertTrue(m.retired)
+            for p in report_motifs.PERIODS:
+                self.assertFalse(report_motifs.eligible(m, p))
+        bare = {
+            "metrics": {"days": 7, "hours": 40.0, "done": 20, "created": 22},
+            "series": {"days": [{"date": f"2026-11-{i + 1:02d}", "hours": 5.0} for i in range(7)]},
+            "hidden": [],
+            "coverage": {},
+            "titles": [],
+        }
+        for mid in ("m37", "m38", "m39", "m40", "m41", "m43", "m44"):
+            self.assertFalse(report_motifs.eligible(report_motifs.by_id(mid), "weekly_7d", bare), mid)
+        # m42 要求至少 7 天：6 天拒绝、7 天放行
+        six_days = {**bare, "metrics": {**bare["metrics"], "days": 6}, "series": {"days": bare["series"]["days"][:6]}}
+        self.assertFalse(report_motifs.eligible(report_motifs.by_id("m42"), "weekly_7d", six_days))
+        self.assertTrue(report_motifs.eligible(report_motifs.by_id("m42"), "weekly_7d", bare))
+        # 补齐对应字段后全部放行
+        rich = {
+            "metrics": {
+                **bare["metrics"],
+                "model_shifts": {"current": {"name": "Opus", "since": "2026-11-01", "days": 7}, "swaps": [], "lead_days": {"Opus": 7}},
+                "milestones": [{"key": "created", "value": 10000, "date": "2026-11-05"}],
+                "records": [{"key": "hours", "value": 40.0, "previous": 30.0, "previous_date": "2026-10-20"}],
+                "first_day": {"date": "2026-10-01", "created": 10, "hours": 3.0, "models": ["Opus"]},
+                "agree": {"picked": 16, "counted": 20},
+                "pass_streak": {"best_in_period": 45, "record": 90, "record_at": "11-03 10:00"},
+                "tokens": {"input": 5_000_000_000, "cache_ratio": 0.95, "output": 20_000_000, "untracked": 0},
+            },
+            "series": {
+                **bare["series"],
+                "models": {
+                    "names": ["Opus", "Gemini 4 Neon"],
+                    "days": [{"date": f"2026-11-{i + 1:02d}", "rounds": {"Opus": 10, "Gemini 4 Neon": 6}, "other": 0, "lead": "Opus"} for i in range(7)],
+                    "weeks": [],
+                },
+            },
+            "hidden": [],
+            "coverage": {},
+            "titles": [{"key": "one_breath", "name": "一口气", "family": "continuous", "ratio": 2.0, "text": "最长连着转了 24 小时", "anon": "最长连着转了 24 小时"}],
+        }
+        for mid in ("m37", "m38", "m39", "m40", "m41", "m42", "m43", "m44"):
+            self.assertTrue(report_motifs.eligible(report_motifs.by_id(mid), "weekly_7d", rich), mid)
+        # 旧 picks.json 含 m20/m22 时，settle() 当场替换成在役母题
+        stale = [{"period": "daily", "date_key": "2026-11-04", "nonce": 0, "motif": "m20", "variant": 0,
+                  "poster": None, "caption": None, "story": None, "at": 1793721600}]
+        facts, words = report_copy.facts_words(sample(hours=10.0), "daily")
+        entry, draws = report_view.settle(stale, "seed123", "daily", "2026-11-04", facts, words, 1793721600)
+        self.assertNotIn(entry["motif"], {"m20", "m22"})
+        self.assertIsNotNone(draws)
 
     def test_the_period_weights_tilt_the_draw(self):
         daily_lean = {m.id for m in report_motifs.catalog() if m.weight("daily") > m.weight("weekly_7d")}
@@ -728,15 +800,10 @@ class QuipTest(Base):
 
 @unittest.skipUnless(NODE, "no node here")
 class TemplateTest(Base):
-    """registry.js and all 36 motifs (m01–m36): the shared entry the Bridge's picture and the web page both draw with."""
+    """registry.js and all 44 motifs (m01–m44): the shared entry the Bridge's picture and the web page both draw with."""
 
-    def test_all_36_motifs_draw_both_periods_and_m01_stands_in_for_unknown(self):
-        self.busy_week()
-        write_json(self.state / "bot-identity.json", {"owner": "ou_x", "owner_name": "<b>张&三</b>"})
-        daily_base = self.view("daily")
-        weekly_base = self.view("weekly_7d", hide_name=True)
-        # 补齐专卡必需指标，验证全部 36 套母题在数据齐全时都能真实画出自身；同时验证缺指标时入口自动门控切换
-        rich_extra = {
+    def _rich_overlay(self, base):
+        extra = {
             "owner_inputs": 120, "minutes_per_input": 42.0, "rounds_per_input": 4.2,
             "nonstop": {"hours": 18.5, "from": "11-02 08:00", "to": "11-03 02:30", "ongoing": False},
             "sleep": {"date": "2026-11-03", "from": "01:20", "to": "08:30", "away_hours": 7.2, "ai_hours": 12.4, "done": 36, "topics": 8},
@@ -747,15 +814,68 @@ class TemplateTest(Base):
             "hands": {"commands": 320, "failed": 12, "edits": 90, "files": 44, "subagents": 18, "untracked": 0},
             "tokens": {"input": 18_500_000_000, "cache_ratio": 0.94, "output": 24_000_000, "untracked": 0},
             "book": {"days": 5, "rounds": 42, "hours": 38.6, "since": "2026-10-29", "until": "2026-11-03"},
+            "agree": {"picked": 34, "counted": 42},
+            "reply": {"count": 36, "median_s": 145.0, "p25_s": 80.0, "p75_s": 260.0, "within5_share": 0.78, "fastest_s": 22.0, "slowest_s": 900.0},
+            "pass_streak": {"current": 64, "best_in_period": 128, "record": 256, "record_at": "11-02 18:10"},
+            "deep_think_share": 0.91,
+            "models_by_hours": [{"name": "Gemini 4 Neon", "share": 0.56}, {"name": "Opus", "share": 0.44}],
+            "model_shifts": {
+                "lead_days": {"Gemini 4 Neon": 4, "Opus": 3},
+                "swaps": [{"date": "2026-11-01", "from": "Opus", "to": "Gemini 4 Neon"}],
+                "alternation": None,
+                "current": {"name": "Gemini 4 Neon", "since": "2026-11-01", "days": 4},
+                "first_seen": [{"name": "Opus", "date": "2026-10-17"}, {"name": "Gemini 4 Neon", "date": "2026-10-29"}],
+                "week_shift": {"name": "Gemini 4 Neon", "from": {"since": "2026-10-22", "until": "2026-10-28", "share": 0.32}, "to": {"since": "2026-10-29", "until": "2026-11-04", "share": 0.56}},
+            },
+            "milestones": [
+                {"key": "created", "value": 10000, "date": "2026-11-02"},
+                {"key": "hours", "value": 1000, "date": "2026-10-28"},
+            ],
+            "next_milestones": [{"key": "created", "value": 20000, "left": 4800}],
+            "first_day": {"date": "2026-10-17", "created": 18, "hours": 4.5, "models": ["Opus"]},
+            "record_wall": [
+                {"key": "hours", "value": 143.5, "date": "2026-11-03"},
+                {"key": "created", "value": 934, "date": "2026-11-03"},
+                {"key": "nonstop", "value": 47.5, "date": "2026-11-02"},
+                {"key": "pass_streak", "value": 256, "date": "2026-11-02"},
+            ],
+            "wow": {"hours": {"this": 106.0, "last": 82.0, "change": 0.2927}, "created": {"this": 420, "last": 310, "change": 0.3548}, "inputs": {"this": 95, "last": 112, "change": -0.1518}},
         }
-        daily_rich = {**daily_base, "hidden": [], "coverage": {}, "metrics": {**daily_base["metrics"], **rich_extra}}
-        weekly_rich = {**weekly_base, "hidden": [], "coverage": {}, "metrics": {**weekly_base["metrics"], **rich_extra}}
-        expected_ids = [f"m{n:02d}" for n in range(1, 37)]
+        days_list = base["series"]["days"]
+        model_days = [
+            {"date": d["date"], "rounds": {"Opus": 18 if i < 3 else 12, "Gemini 4 Neon": 10 if i < 3 else 22},
+             "other": 1, "lead": "Opus" if i < 3 else "Gemini 4 Neon"}
+            for i, d in enumerate(days_list)
+        ]
+        return {
+            **base,
+            "hidden": [],
+            "coverage": {},
+            "metrics": {**base["metrics"], **extra},
+            "series": {**base["series"], "models": {"names": ["Gemini 4 Neon", "Opus"], "days": model_days, "weeks": []}},
+            "titles": [
+                {"key": "one_breath", "name": "一口气", "family": "continuous", "ratio": 2.4, "text": "最长连着转了 47.5 小时", "anon": "最长连着转了 47.5 小时"},
+                {"key": "few_words", "name": "话少活多", "family": "leverage", "ratio": 1.6, "text": "一句话换来 42 分钟的活", "anon": "一句话换来 42 分钟的活"},
+            ],
+        }
+
+    def test_all_44_motifs_draw_both_periods_and_m01_stands_in_for_unknown(self):
+        self.busy_week()
+        write_json(self.state / "bot-identity.json", {"owner": "ou_x", "owner_name": "<b>张&三</b>"})
+        daily_base = self.view("daily")
+        weekly_base = self.view("weekly_7d", hide_name=True)
+        # 补齐专卡必需指标，验证全部 44 套母题在数据齐全时都能真实画出自身；同时验证缺指标时入口自动门控切换且绝不回落到已收起的 m20/m22
+        daily_rich = self._rich_overlay(daily_base)
+        weekly_rich = self._rich_overlay(weekly_base)
+        expected_ids = [f"m{n:02d}" for n in range(1, 45)]
         probe_views = [
             {**daily_base, "draw": {**daily_base["draw"], "motif": "m17", "variant": 0}},
             {**weekly_base, "draw": {**weekly_base["draw"], "motif": "m99", "variant": 0}},
             {**daily_base, "hidden": ["sleep"], "draw": {**daily_base["draw"], "motif": "m36", "variant": 0}},
             {**daily_base, "draw": {**daily_base["draw"], "motif": "m34", "variant": 0}},
+            {**daily_base, "draw": {**daily_base["draw"], "motif": "m37", "variant": 0}},
+            {**daily_base, "draw": {**daily_base["draw"], "motif": "m42", "variant": 0}},
+            {**daily_base, "titles": [], "draw": {**daily_base["draw"], "motif": "m43", "variant": 0}},
         ]
         script = (
             "const daily = " + json.dumps(daily_rich, ensure_ascii=False) + ";"
@@ -771,13 +891,18 @@ class TemplateTest(Base):
         self.assertEqual(got["used"][:2], ["m17", "m01"])  # Registered draws itself; unknown falls back to m01.
         self.assertNotEqual(got["used"][2], "m36")  # 缺少 sleep 时入口门控自动切走，绝不造假交班时间
         self.assertNotEqual(got["used"][3], "m34")  # 日报单日自动切离多日圆点日历
+        self.assertNotEqual(got["used"][4], "m37")  # 日报不满 7 天自动切离换班线
+        self.assertNotEqual(got["used"][5], "m42")  # 日报不满 7 天自动切离咖啡集点卡
+        self.assertNotEqual(got["used"][6], "m43")  # 无实测称号时自动切离球员卡
+        for resolved_id in got["used"]:
+            self.assertNotIn(resolved_id, {"m20", "m22"})
         for motif_id in expected_ids:
             d_svg = got["dailySvgs"][motif_id]
             w_svg = got["weeklySvgs"][motif_id]
             for tag, svg in (("daily", d_svg), ("weekly", w_svg)):
                 self.assertTrue(svg.startswith("<svg") and svg.endswith("</svg>"), (motif_id, tag))
                 self.assertIn('width="600" height="820"', svg, (motif_id, tag))
-                if not (tag == "daily" and motif_id == "m34"):
+                if not (tag == "daily" and motif_id in ("m34", "m37", "m42")):
                     self.assertIn(f'data-motif="{motif_id}"', svg, (motif_id, tag))
                 self.assertNotIn("NaN", svg, (motif_id, tag))
                 self.assertNotIn("undefined", svg, (motif_id, tag))
@@ -800,7 +925,7 @@ class TemplateTest(Base):
             )
         src_motifs = sorted(p.name for p in (V2 / "motifs").iterdir() if p.is_file())
         web_motifs = sorted(p.name for p in (web_v2 / "motifs").iterdir() if p.is_file())
-        self.assertEqual(src_motifs, [f"m{n:02d}.js" for n in range(1, 37)])
+        self.assertEqual(src_motifs, [f"m{n:02d}.js" for n in range(1, 45)])
         self.assertEqual(web_motifs, src_motifs)
         for name in src_motifs:
             self.assertEqual(
@@ -916,26 +1041,14 @@ BROWSERS = browser_env.browsers_dir().is_dir()
 
 @unittest.skipUnless(SHOT_PYTHON and BROWSERS and Path("/etc/fonts/fonts.conf").exists(), "no Playwright with its browser here")
 class BrowserCanvasTest(Base):
-    """Real Chromium: all 36 motifs × 74 palettes pass the 150×205 export blank check and m30 long names never collide."""
+    """Real Chromium: all 44 motifs × 90 palettes pass the 150×205 export blank check and m30 long names never collide."""
 
-    def test_all_74_palettes_pass_150x205_canvas_check_and_m30_long_names_clear(self):
+    def test_all_90_palettes_pass_150x205_canvas_check_and_m30_long_names_clear(self):
         self.busy_week()
-        rich_extra = {
-            "owner_inputs": 120, "minutes_per_input": 42.0, "rounds_per_input": 4.2,
-            "nonstop": {"hours": 18.5, "from": "11-02 08:00", "to": "11-03 02:30", "ongoing": False},
-            "sleep": {"date": "2026-11-03", "from": "01:20", "to": "08:30", "away_hours": 7.2, "ai_hours": 12.4, "done": 36, "topics": 8},
-            "sleeps": [
-                {"date": "2026-11-02", "from": "01:10", "to": "08:15", "away_hours": 7.1, "ai_hours": 9.2, "done": 28, "topics": 6},
-                {"date": "2026-11-03", "from": "01:20", "to": "08:30", "away_hours": 7.2, "ai_hours": 12.4, "done": 36, "topics": 8},
-            ],
-            "hands": {"commands": 320, "failed": 12, "edits": 90, "files": 44, "subagents": 18, "untracked": 0},
-            "tokens": {"input": 18_500_000_000, "cache_ratio": 0.94, "output": 24_000_000, "untracked": 0},
-            "book": {"days": 5, "rounds": 42, "hours": 38.6, "since": "2026-10-29", "until": "2026-11-03"},
-        }
         daily_raw = self.view("daily")
         weekly_raw = self.view("weekly_7d")
-        daily = {**daily_raw, "hidden": [], "coverage": {}, "metrics": {**daily_raw["metrics"], **rich_extra}}
-        weekly = {**weekly_raw, "hidden": [], "coverage": {}, "metrics": {**weekly_raw["metrics"], **rich_extra}}
+        daily = TemplateTest._rich_overlay(self, daily_raw)
+        weekly = TemplateTest._rich_overlay(self, weekly_raw)
         templates_src = "\n".join(path.read_text(encoding="utf-8") for path in usage_report.templates())
         probe_py = """
 import json, sys
@@ -982,7 +1095,7 @@ js = r'''async ([daily, weekly]) => {
   for (const id of CoveyReport.registered()) {
     const n = CoveyReport.info(id).palettes.length;
     for (let v = 0; v < n; v += 1) {
-      const base = id === 'm34' ? weekly : (v % 2 === 0 ? daily : weekly);
+      const base = (id === 'm34' || id === 'm37' || id === 'm42') ? weekly : (v % 2 === 0 ? daily : weekly);
       const svg = CoveyReport.renderMotif(Object.assign({}, base, {draw: Object.assign({}, base.draw, {motif: id, variant: v})}), {});
       if (!svg.includes(`data-motif="${id}"`)) failed.push(`${id}_v${v}:redirected`);
       checked += 1;
@@ -1051,7 +1164,7 @@ print(json.dumps(res, ensure_ascii=False))
         )
         self.assertEqual(done.returncode, 0, done.stderr)
         got = json.loads(done.stdout)
-        self.assertEqual(got["checked"], 74)
+        self.assertEqual(got["checked"], 90)
         self.assertEqual(got["failed"], [], got["failed"])
         self.assertTrue(got["blankRejected"])
         self.assertEqual(got["m30Hits"], [], got["m30Hits"])

@@ -12,6 +12,7 @@
     const hidden = k.isHidden(view);
     const cut = k.cutoffHour(view).decimal;
     const cutTxt = k.cutoffText(view);
+    const hero = k.storyHero(view);
 
     // 决定唯一一幅真实 24 小时逐时轮廓：日报用当日 hourly；周报提取最忙日的 24 小时 matrix 行并注明日期
     let profile = new Array(24).fill(0);
@@ -138,20 +139,20 @@
       out.push(k.text(lbl, tx.toFixed(1), py + ps - 16, {size: 12.5, weight: 700, fill: '#E8EDF5', anchor: anc, mono: true}));
     });
 
-    // 照片内顶部数字与取景标注
+    // 照片内顶部数字与取景标注（选定非工时看点时以当前看点为主数字，天际线仍保真刻录 24 小时节律）
+    const photoHead = hero ? (hero.since ? `${hero.label} · ${hero.since}` : hero.label) : profileTitle;
+    const photoSub = hero
+      ? (hero.sub || `${profileTitle} · ${k.one(profileHours)} h`)
+      : (isDaily
+        ? `${m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`} · 折合 ${k.one(m.workdays)} 个工作日`
+        : `全期近 ${m.days} 天累计 ${k.one(m.hours)} 小时 · ${m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`}`);
     out.push(
-      k.text(profileTitle, px + 20, py + 34, {size: 14.5, weight: 700, fill: '#D5DFEC', width: 300}),
+      k.text(photoHead, px + 20, py + 34, {size: 14.5, weight: 700, fill: '#D5DFEC', width: 300}),
       k.text(isDaily ? '24 H SKYLINE' : 'PEAK DAY 24 H', px + ps - 20, py + 34, {size: 12.5, weight: 700, fill: c.peakGlow, anchor: 'end', mono: true}),
-      k.numUnit(k.one(profileHours), '小时', px + 18, py + 122, {
+      k.numUnit(hero ? hero.num : k.one(profileHours), hero ? hero.unit : '小时', px + 18, py + 122, {
         size: 76, unitSize: 26, weight: 900, unitWeight: 700, fill: '#FFFDF8', width: 432, track: -2.5, dx: 9,
       }),
-      k.text(
-        isDaily
-          ? `${m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`} · 折合 ${k.one(m.workdays)} 个工作日`
-          : `全期近 ${m.days} 天累计 ${k.one(m.hours)} 小时 · ${m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`}`,
-        px + 20, py + 158,
-        {size: 15.5, weight: 700, fill: '#E4EAF2', width: 428},
-      ),
+      k.text(photoSub, px + 20, py + 158, {size: 15.5, weight: 700, fill: '#E4EAF2', width: 428}),
       `</g>`,
       // 相纸内凹相框边线
       `<rect x="${px}" y="${py}" width="${ps}" height="${ps}" fill="none" stroke="${c.ink}" stroke-opacity="0.22" stroke-width="1.5"/>`,
@@ -173,7 +174,9 @@
     };
     const topRec = recs && recs[0] && recMeta[recs[0].key] ? {meta: recMeta[recs[0].key], rec: recs[0]} : null;
     let momentLine = '';
-    if (topRec) {
+    if (hero) {
+      momentLine = hero.title || k.dedupCopy(view, [hero.family, 'hours']).title || k.headline(view);
+    } else if (topRec) {
       momentLine = `刷新${topRec.meta.name}纪录：${topRec.meta.fmt(topRec.rec.value)}${recs.length > 1 ? `（共 ${recs.length} 项）` : ''}`;
     } else if (lastWord) {
       momentLine = `最晚收工 ${lastWord} · 全天峰时 ${pkSpan}`;

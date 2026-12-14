@@ -166,12 +166,14 @@ def build(state_dir, period, now, found, live=False, hide_name=False, reroll="")
     facts, words = report_copy.facts_words(figures, period)
     relation = relation_of(period, live, day, now)
     stories = report_stories.stories(figures, period, relation)
+    titles = report_stories.titles(figures, period)
+    gate_figures = {**figures, "titles": titles}
     date_key = figures["until"]
     path = folder(state_dir) / PICKS
     with picks_lock:
         data = read_for_write(path)
         entry, draws = settle(draws_of(data), owner["seed"], period, date_key, facts, words, now, reroll,
-                              report_stories.leads(stories), figures=figures)
+                              report_stories.leads(stories), figures=gate_figures)
         if draws is not None and figures["metrics"]["hours"] > 0:
             path.parent.mkdir(parents=True, exist_ok=True)
             write_json(path, {**data, "draws": draws})
@@ -184,7 +186,7 @@ def build(state_dir, period, now, found, live=False, hide_name=False, reroll="")
         "span_days": figures["span_days"], "actual_days": figures["metrics"]["days"], "first_date": figures["first_date"],
         "metrics": figures["metrics"], "hidden": figures["hidden"], "no_interrupt": figures["no_interrupt"],
         "coverage": figures["coverage"], "series": figures["series"],
-        "stories": stories, "story": entry["story"], "titles": report_stories.titles(figures, period),
+        "stories": stories, "story": entry["story"], "titles": titles,
         "draw": {"seed": report_motifs.seed(owner["seed"], period, date_key, entry["nonce"]), "nonce": entry["nonce"],
                  "motif": motif.id, "name": motif.name, "series": motif.series,
                  "series_name": report_motifs.series_names()[motif.series], "variant": entry["variant"]},

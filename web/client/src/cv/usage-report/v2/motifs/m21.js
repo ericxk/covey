@@ -14,7 +14,11 @@
     const sx = 22, sy = 22, sw = 556, sh = 776, lx = 48, rx = 552, span = rx - lx;
     const isDaily = view.period === 'daily';
     const hidden = k.isHidden(view);
-    const items = k.buckets(view, 8);
+    const hero = k.storyHero(view);
+    const ser = k.storySeries(view, hero, 8);
+    const items = ser.items;
+    const fmtVal = ser.fmt;
+    const unitWord = ser.unitWord;
     const maxV = Math.max(...items.map(x => x.value), 0);
     const yCap = k.niceCeil(maxV, isDaily ? 2 : 10);
     const pk = items.reduce((best, cur, i) => (cur.value > items[best].value ? i : best), 0);
@@ -83,8 +87,9 @@
       `<line x1="${lx}" y1="80" x2="${rx}" y2="80" stroke="${c.ink}" stroke-opacity="0.5" stroke-width="1.4"/>`,
     );
 
-    // 真实量程尺寸线（纯中文，只标真实量程与单位）
-    const dimText = `图幅量程 0–${k.one(yCap)} 小时 · 单位：AI 累计小时`;
+    // 真实量程尺寸线（纯中文，随当前看点序列切换单位）
+    const unitTitle = ser.metric !== 'hours' ? `${ser.title.replace(/^各段/, '')}（${unitWord}）` : 'AI 累计小时';
+    const dimText = `图幅量程 0–${fmtVal(yCap)} ${unitWord} · 单位：${unitTitle}`;
     const dimW = k.measure(dimText, 13);
     const midL = Math.max(lx + 16, W / 2 - dimW / 2 - 12);
     const midR = Math.min(rx - 16, W / 2 + dimW / 2 + 12);
@@ -96,15 +101,17 @@
       `<line x1="${rx}" y1="98" x2="${rx}" y2="112" stroke="${c.muted}" stroke-width="1.2"/>`,
     );
 
-    // 主数 + 右侧规格引框
+    // 主数 + 右侧规格引框（有非工时看点时主数切为该看点）
+    const showBadge = hero ? hero.label : specBadge;
+    const showNote = hero ? (hero.sub || hero.since || specNote) : specNote;
     out.push(
-      k.numUnit(k.one(m.hours), '小时', lx - 2, 192, {
+      k.numUnit(hero ? hero.num : k.one(m.hours), hero ? hero.unit : '小时', lx - 2, 192, {
         size: 64, unitSize: 23, weight: 800, unitWeight: 700, fill: c.ink, width: 318, track: -2, dx: 9,
       }),
       `<rect x="374" y="130" width="178" height="74" fill="${c.band}" fill-opacity="0.65" stroke="${c.accent}" stroke-width="1.3"/>`,
-      k.text(specBadge, 386, 160, {size: 15, weight: 800, fill: c.accent, width: 154, num: true}),
-      k.text(specNote, 386, 188, {size: 13, weight: 600, fill: c.muted, width: 154, num: true}),
-      k.text(k.headline(view), lx, 236, {size: 20, weight: 700, fill: c.accent, width: span}),
+      k.text(showBadge, 386, 160, {size: 15, weight: 800, fill: c.accent, width: 154, num: true}),
+      k.text(showNote, 386, 188, {size: 13, weight: 600, fill: c.muted, width: 154, num: true}),
+      k.text(hero ? (hero.title || k.headline(view)) : k.headline(view), lx, 236, {size: 20, weight: 700, fill: c.accent, width: span}),
     );
 
     // 立面剖面柱图（左侧留出工程标尺轴槽，中线标值彻底避开所有柱体，仅峰值用黄色工程引线）
@@ -113,19 +120,21 @@
     const baseY = ey + 252, barMaxH = 152;
     const bKind = items[0] && items[0].kind;
     const isSeg = !isDaily && (bKind === 'weekly' || bKind === 'segment');
-    const elevTitle = isDaily
-      ? '0–24 点每 3 小时立面剖面（小时）'
-      : (bKind === 'weekly' ? '按周累计立面剖面（小时）' : (bKind === 'segment' ? '分段累计立面剖面（小时）' : `近 ${m.days} 天每日立面剖面（小时）`));
+    const elevTitle = ser.metric !== 'hours'
+      ? `${ser.title}立面剖面（${unitWord}）`
+      : (isDaily
+        ? '0–24 点每 3 小时立面剖面（小时）'
+        : (bKind === 'weekly' ? '按周累计立面剖面（小时）' : (bKind === 'segment' ? '分段累计立面剖面（小时）' : `近 ${m.days} 天每日立面剖面（小时）`)));
     out.push(
       `<rect x="${ex}" y="${ey}" width="${ew}" height="${eh}" fill="${c.band}" fill-opacity="0.38" stroke="${c.ink}" stroke-opacity="0.55" stroke-width="1.3"/>`,
       k.text(elevTitle, ex + 14, ey + 26, {size: 13.5, weight: 700, fill: c.muted, width: 290}),
-      k.text(`上限 ${k.one(yCap)} 小时`, ex + ew - 14, ey + 26, {size: 13, weight: 700, fill: c.muted, anchor: 'end', mono: true}),
+      k.text(`上限 ${fmtVal(yCap)} ${unitWord}`, ex + ew - 14, ey + 26, {size: 13, weight: 700, fill: c.muted, anchor: 'end', mono: true}),
       // 零基线与中值参考虚线（标尺刻度放在左侧轴槽外，绝不撞柱体）
       `<line x1="${plotL}" y1="${baseY}" x2="${plotR}" y2="${baseY}" stroke="${c.ink}" stroke-width="1.6"/>`,
       `<line x1="${plotL}" y1="${baseY - barMaxH / 2}" x2="${plotR}" y2="${baseY - barMaxH / 2}" stroke="${c.ink}" stroke-opacity="0.32" stroke-dasharray="4 4"/>`,
       `<line x1="${plotL}" y1="${baseY - barMaxH}" x2="${plotR}" y2="${baseY - barMaxH}" stroke="${c.ink}" stroke-opacity="0.16" stroke-dasharray="2 4"/>`,
-      k.text(k.one(yCap), plotL - 8, baseY - barMaxH + 4, {size: 11, fill: c.muted, anchor: 'end', mono: true}),
-      k.text(`中线 ${k.one(yCap / 2)}`, plotL - 8, baseY - barMaxH / 2 + 4, {size: 11, weight: 700, fill: c.muted, anchor: 'end', mono: false, width: 56}),
+      k.text(fmtVal(yCap), plotL - 8, baseY - barMaxH + 4, {size: 11, fill: c.muted, anchor: 'end', mono: true}),
+      k.text(`中线 ${fmtVal(yCap / 2)}`, plotL - 8, baseY - barMaxH / 2 + 4, {size: 11, weight: 700, fill: c.muted, anchor: 'end', mono: false, width: 56}),
       k.text('0', plotL - 8, baseY + 4, {size: 11, fill: c.muted, anchor: 'end', mono: true}),
     );
 
@@ -154,7 +163,7 @@
         }
         // 峰值柱已由上方黄色工程引线标明精确读数，避免柱顶数字与引线重叠；其余柱顶数字带底色描边防中线虚线穿过
         if (!hi) {
-          const vLbl = k.one(it.value) + (it.isPartial ? '*' : '');
+          const vLbl = fmtVal(it.value) + (it.isPartial ? '*' : '');
           out.push(k.text(vLbl, cx.toFixed(1), (by - 7).toFixed(1), {size: 12, weight: 700, fill: stroke, anchor: 'middle', mono: true, halo: c.paper, haloWidth: 4}));
         }
       } else {
@@ -173,7 +182,7 @@
         : Math.max(ey + 54, pkTopY - 24);
       const elbowX = goLeft ? pkCx - 22 : pkCx + 22;
       const shelfX = goLeft ? Math.max(plotL + 6, elbowX - 165) : Math.min(plotR - 6, elbowX + 165);
-      const callTxt = `${isDaily || isSeg ? pkItem.spanLabel : pkItem.label} 最忙 ${k.one(pkItem.value)} 小时`;
+      const callTxt = `${isDaily || isSeg ? pkItem.spanLabel : pkItem.label} 最忙 ${fmtVal(pkItem.value)} ${unitWord}`;
       out.push(
         `<circle cx="${pkCx.toFixed(1)}" cy="${pkTopY.toFixed(1)}" r="3.5" fill="${c.accent}"/>`,
         `<polyline points="${pkCx.toFixed(1)},${pkTopY.toFixed(1)} ${elbowX.toFixed(1)},${elbowY.toFixed(1)} ${shelfX.toFixed(1)},${elbowY.toFixed(1)}" fill="none" stroke="${c.accent}" stroke-width="1.5"/>`,
@@ -222,7 +231,7 @@
       k.text('工作周期', splitX + 12, ty + 22, {size: 12, fill: c.muted}),
       k.text(view.label, splitX + 12, ty + 44, {size: 14.5, weight: 800, fill: c.ink, width: rx - splitX - 22, num: true}),
       k.text('计量单位', splitX + 12, ty + 76, {size: 12, fill: c.muted}),
-      k.text('AI 累计小时', splitX + 12, ty + 100, {size: 14, weight: 700, fill: c.ink, width: rMid - splitX - 20}),
+      k.text(unitTitle, splitX + 12, ty + 100, {size: 14, weight: 700, fill: c.ink, width: rMid - splitX - 20}),
       k.text('截止时刻', rMid + 12, ty + 76, {size: 12, fill: c.muted}),
       k.text(cutTxt || '已收版', rMid + 12, ty + 100, {size: 14, weight: 700, fill: c.accent, width: rx - rMid - 20}),
       k.text('角签署名', splitX + 12, ty + 134, {size: 12, fill: c.muted}),

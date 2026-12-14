@@ -1,6 +1,6 @@
 /**
- * 用量战报 v2 共享母题注册入口（静态引入全部 36 套共享 SVG 模板）：
- * - 复用 covey/assets/usage_report/v2/ 同步过来的 registry.js 与 motifs/m01.js–m36.js；
+ * 用量战报 v2 共享母题注册入口（静态引入全部 44 套共享 SVG 模板，含 42 套在役与 2 套退场兼容）：
+ * - 复用 covey/assets/usage_report/v2/ 同步过来的 registry.js 与 motifs/m01.js–m44.js；
  * - 供网页工坊实时渲染 SVG 与 2 倍高清 PNG 导出，保证和飞书 /report 100% 同源一致。
  */
 import './usage-report/v2/registry.js';
@@ -40,6 +40,14 @@ import './usage-report/v2/motifs/m33.js';
 import './usage-report/v2/motifs/m34.js';
 import './usage-report/v2/motifs/m35.js';
 import './usage-report/v2/motifs/m36.js';
+import './usage-report/v2/motifs/m37.js';
+import './usage-report/v2/motifs/m38.js';
+import './usage-report/v2/motifs/m39.js';
+import './usage-report/v2/motifs/m40.js';
+import './usage-report/v2/motifs/m41.js';
+import './usage-report/v2/motifs/m42.js';
+import './usage-report/v2/motifs/m43.js';
+import './usage-report/v2/motifs/m44.js';
 import type { UsageReportV2View } from './usageReportV2';
 
 interface CoveyReportPaletteMeta {

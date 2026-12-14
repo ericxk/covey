@@ -34,7 +34,11 @@
     const k = opts.kit, c = opts.palette, W = opts.width, H = opts.height, m = view.metrics;
     const isDaily = view.period === 'daily';
     const hidden = k.isHidden(view);
-    const items = k.buckets(view, 8);
+    const hero = k.storyHero(view);
+    const ser = k.storySeries(view, hero, 8);
+    const items = ser.items;
+    const fmtVal = ser.fmt;
+    const unitWord = ser.unitWord;
     const maxRaw = Math.max(...items.map(x => x.value), 0.001);
     const cap = k.niceCeil(maxRaw, 1);
     const pk = items.reduce((best, cur, i) => (cur.value > items[best].value ? i : best), 0);
@@ -52,9 +56,11 @@
       ? (recs.length > 1 ? `特刊 · 刷新 ${recs.length} 项纪录` : `特刊 · 刷新${recShortNames[recs[0].key] || '个人'}纪录`)
       : '';
 
-    // 杂志头版可核对新闻标题与副题
+    // 杂志头版可核对新闻标题与副题（选定非工时看点时以当前看点领衔头版）
     let coverTitle = '';
-    if (isDaily) {
+    if (hero) {
+      coverTitle = hero.title || hero.label;
+    } else if (isDaily) {
       coverTitle = pkItem.value > 0
         ? `${pkItem.spanLabel}累计 ${k.one(pkItem.value)} 小时`
         : `当日累计跑了 ${k.one(m.hours)} 小时`;
@@ -68,7 +74,9 @@
 
     const roundPart = m.done > 0 ? `做完 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`;
     let deck = '';
-    if (deleg) {
+    if (hero) {
+      deck = hero.sub || k.dedupCopy(view, [hero.family, 'hours']).title || `${roundPart}，活跃 ${m.active_days} / ${m.days} 天。`;
+    } else if (deleg) {
       const leadHead = deleg.leads > 0 ? `其中 ${deleg.leads} 位负责人派活` : '其中负责人派活';
       deck = `全期累计 ${k.one(m.hours)} 小时，${leadHead} ${k.comma(deleg.dispatches)} 次（占工时 ${k.pct(deleg.lead_share)}）${k.has(view, 'peak') ? `，最高 ${m.peak} 个 AI 并行` : ''}。`;
     } else if (wowH) {
@@ -124,7 +132,7 @@
       `<rect width="${fw}" height="${fh}" fill="${c.sky}"/>`,
       `<line x1="16" y1="${baseY}" x2="${fw - 16}" y2="${baseY}" stroke="${c.ink}" stroke-opacity="0.35" stroke-width="1.2"/>`,
       `<line x1="16" y1="${((baseY + topY) / 2).toFixed(1)}" x2="${fw - 16}" y2="${((baseY + topY) / 2).toFixed(1)}" stroke="${c.ink}" stroke-opacity="0.16" stroke-width="1" stroke-dasharray="4 4"/>`,
-      k.text(`${k.one(cap)} h`, capOnLeft ? 18 : fw - 18, topY - 4, {size: 12, weight: 700, fill: c.muted, anchor: capOnLeft ? 'start' : 'end', mono: true}),
+      k.text(`${fmtVal(cap)} ${ser.unit}`, capOnLeft ? 18 : fw - 18, topY - 4, {size: 12, weight: 700, fill: c.muted, anchor: capOnLeft ? 'start' : 'end', mono: true}),
     );
     if (hasPeakSun) {
       out.push(`<circle cx="${sunX.toFixed(1)}" cy="${sunY.toFixed(1)}" r="26" fill="${c.accent}" fill-opacity="0.78"/>`);
@@ -150,7 +158,7 @@
         if (hi) {
           const valX = Math.max(56, Math.min(fw - 56, px));
           const valY = Math.max(52, Math.min(py - 18, sunY - 32));
-          out.push(k.text(`${k.one(it.value)} 小时`, valX.toFixed(1), valY.toFixed(1), {size: 14, weight: 800, fill: c.ink, anchor: 'middle', num: true, halo: c.sky, haloWidth: 4}));
+          out.push(k.text(`${fmtVal(it.value)} ${unitWord}`, valX.toFixed(1), valY.toFixed(1), {size: 14, weight: 800, fill: c.ink, anchor: 'middle', num: true, halo: c.sky, haloWidth: 4}));
         }
       }
       const xLbl = isDaily ? it.date : (it.isPartial ? `${it.label}*` : it.label);
@@ -158,11 +166,13 @@
     });
     const bKind = items[0] && items[0].kind;
     const isSeg = !isDaily && (bKind === 'weekly' || bKind === 'segment');
-    const artCap = isDaily
-      ? `0–24 点每 3 小时实测山脊 · ${pkItem.spanLabel}最高`
-      : (isSeg
-        ? k.spaced(`${bKind === 'weekly' ? '按周累计' : '分段累计'}实测山脊 · ${pkItem.spanLabel} 最高`)
-        : k.spaced(`近 ${m.days} 天每日实测山脊 · ${pkItem.label} 最高`));
+    const artCap = ser.metric !== 'hours'
+      ? k.spaced(`${ser.title}山脊 · ${isSeg ? pkItem.spanLabel : pkItem.label} 最高`)
+      : (isDaily
+        ? `0–24 点每 3 小时实测山脊 · ${pkItem.spanLabel}最高`
+        : (isSeg
+          ? k.spaced(`${bKind === 'weekly' ? '按周累计' : '分段累计'}实测山脊 · ${pkItem.spanLabel} 最高`)
+          : k.spaced(`近 ${m.days} 天每日实测山脊 · ${pkItem.label} 最高`)));
     out.push(k.text(artCap, 16, 26, {size: 14, weight: 700, fill: c.ink, width: 410, halo: c.sky, haloWidth: 3}));
     out.push(`</g></g><rect x="${fx}" y="${fy}" width="${fw}" height="${fh}" fill="none" stroke="${c.ink}" stroke-width="1.8"/>`);
 
@@ -185,11 +195,11 @@
         : `活跃 ${m.active_days} / ${m.days} 天`);
     out.push(
       `<line x1="296" y1="620" x2="296" y2="718" stroke="${c.rule}" stroke-width="1.5"/>`,
-      k.text(isDaily ? '当日 AI 累计工时' : `近 ${m.days} 天累计工时`, 42, 636, {size: 14.5, weight: 700, fill: c.muted}),
-      k.numUnit(k.one(m.hours), '小时', 40, 694, {
+      k.text(hero ? hero.label : (isDaily ? '当日 AI 累计工时' : `近 ${m.days} 天累计工时`), 42, 636, {size: 14.5, weight: 700, fill: c.muted, width: 242}),
+      k.numUnit(hero ? hero.num : k.one(m.hours), hero ? hero.unit : '小时', 40, 694, {
         size: 52, unitSize: 21, weight: 900, unitWeight: 700, fill: c.accent, width: 242, track: -2, dx: 8,
       }),
-      k.text(`折合 ${k.one(m.workdays)} 个工作日`, 42, 720, {size: 14, weight: 600, fill: c.muted, width: 242}),
+      k.text(hero ? (hero.since || k.spaced(`全期 ${k.commaHours(m.hours)} 小时`)) : `折合 ${k.one(m.workdays)} 个工作日`, 42, 720, {size: 14, weight: 600, fill: c.muted, width: 242}),
       k.text(rightTitle, 314, 636, {size: 14.5, weight: 700, fill: c.muted, width: 244}),
       k.text(rightMain, 314, 682, {size: 26, weight: 800, fill: c.ink, width: 244, num: true}),
       k.text(rightSub, 314, 718, {size: 14, weight: 600, fill: c.muted, width: 244}),

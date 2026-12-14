@@ -6,10 +6,33 @@
     {name: '浅焙森绿', backdrop: '#D2DBD4', shadow: '#A8B7AC', bag: '#2D473C', bagShade: '#21362D', bagDark: '#172720', paper: '#FFFDF9', ink: '#1D2B24', muted: '#4A5D54', band: '#1D2B24', band_ink: '#FFFDF9', accent: '#1F6349', track: '#E3ECE6', rule: '#CDD8D1'},
   ];
 
-  // 从真数据中仅挑一个明确定义的真实比例（优先凌晨 0–7 点占比，缺省按深度思考 / 完成占比 / 活跃天数回退）
-  function primaryRatio(view, k) {
+  // 从真数据中仅挑一个明确定义的真实比例（选定比例型看点时直接展示该看点比例，含 models/model_shifts/delegation/battlefield/agree/reply/tokens/streak）
+  function primaryRatio(view, k, hero) {
     const m = view.metrics;
     const isDaily = view.period === 'daily';
+    if (hero && hero.ratio != null && Number.isFinite(hero.ratio)) {
+      const r = Math.max(0, Math.min(1, Number(hero.ratio)));
+      return {
+        title: hero.label,
+        pctText: k.pct(r),
+        detail: hero.sub || k.spaced(`${k.pct(r)} · 本期实测占比`),
+        sub: hero.since || k.spaced(`全期累计 ${k.commaHours(m.hours)} 小时`),
+        ratio: r,
+      };
+    }
+    if (hero && (hero.key === 'models' || hero.key === 'model_shifts') && k.has(view, 'models_by_hours') && Array.isArray(m.models_by_hours)) {
+      const rows = m.models_by_hours.filter(r => r && r.name && r.name !== '其他模型');
+      if (rows.length) {
+        const ratio = Math.max(0, Math.min(1, Number(rows[0].share || 0)));
+        return {
+          title: k.spaced(`主力拼配 · ${rows[0].name}`),
+          pctText: k.pct(ratio),
+          detail: rows[1] ? k.spaced(`第二 ${rows[1].name} 占 ${k.pct(rows[1].share)}`) : k.spaced(`全期工时占 ${k.pct(ratio)}`),
+          sub: hero.sub || k.spaced(`全期累计 ${k.commaHours(m.hours)} 小时`),
+          ratio,
+        };
+      }
+    }
     if (k.has(view, 'night_hours') && Number(m.hours || 0) > 0) {
       const ratio = Math.max(0, Math.min(1, Number(m.night_hours || 0) / Number(m.hours)));
       return {
@@ -74,7 +97,9 @@
     const k = opts.kit, c = opts.palette, W = opts.width, H = opts.height, m = view.metrics;
     const hidden = k.isHidden(view);
     const cutTxt = k.cutoffText(view);
-    const meter = primaryRatio(view, k);
+    const hero = k.storyHero(view);
+    const meter = primaryRatio(view, k, hero);
+    const useNonRatioHero = Boolean(hero && hero.ratio == null && hero.key !== 'models' && hero.key !== 'model_shifts');
 
     // 烘焙度标签
     const roast = k.has(view, 'night_hours') && Number(m.night_hours || 0) >= 10 ? '深焙 · 凌晨在跑'
@@ -174,18 +199,18 @@
       k.badge(roast, rx, py + 80, {h: 26, px: 10, size: 12.5, weight: 700, fg: c.accent, stroke: c.accent, strokeWidth: 1.5, rx: 13, align: 'right', maxW: 158}).svg,
       `<line x1="${lx}" y1="${py + 124}" x2="${rx}" y2="${py + 124}" stroke="${c.rule}" stroke-width="1.3"/>`,
 
-      // 唯一真实比例主焦点区（拆掉假进度条，只留一个明确定义的真实比例）
-      k.text(meter.title, lx, py + 156, {size: 15.5, weight: 800, fill: c.muted, width: span}),
-      k.numUnit(numMain, '%', lx - 2, py + 242, {
+      // 唯一真实比例主焦点区（若当前选定非比例看点则大字展示该看点，比例槽照旧标清真实 meter.title）
+      k.text(useNonRatioHero ? hero.label : meter.title, lx, py + 156, {size: 15.5, weight: 800, fill: c.muted, width: span}),
+      k.numUnit(useNonRatioHero ? hero.num : numMain, useNonRatioHero ? hero.unit : '%', lx - 2, py + 242, {
         size: 86, unitSize: 32, weight: 900, unitWeight: 800, fill: c.accent, width: span, track: -2.5, dx: 6,
       }),
-      k.text(meter.detail, lx, py + 276, {size: 16, weight: 800, fill: c.ink, width: span, num: true}),
+      k.text(useNonRatioHero ? (hero.sub || meter.detail) : meter.detail, lx, py + 276, {size: 16, weight: 800, fill: c.ink, width: span, num: true}),
       // 唯一一条 0–100% 真实比例槽（height=10，精准等于 span × ratio）
       `<rect x="${lx}" y="${py + 292}" width="${span}" height="10" fill="${c.track}"/><rect x="${lx}" y="${py + 292}" width="${barW.toFixed(1)}" height="10" fill="${c.accent}"/>`,
       k.text('0%', lx, py + 318, {size: 11.5, weight: 700, fill: c.muted, mono: true}),
       k.text('50%', (lx + span / 2).toFixed(1), py + 318, {size: 11.5, weight: 700, fill: c.muted, anchor: 'middle', mono: true}),
       k.text('100%', rx, py + 318, {size: 11.5, weight: 700, fill: c.muted, anchor: 'end', mono: true}),
-      k.text(meter.sub, lx, py + 346, {size: 14.5, weight: 700, fill: c.muted, width: span}),
+      k.text(useNonRatioHero ? `${meter.title} ${meter.pctText}` : meter.sub, lx, py + 346, {size: 14.5, weight: 700, fill: c.muted, width: span}),
       `<line x1="${lx}" y1="${py + 366}" x2="${rx}" y2="${py + 366}" stroke="${c.ink}" stroke-width="1.8"/>`,
     );
 
