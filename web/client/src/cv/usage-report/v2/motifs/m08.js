@@ -95,7 +95,8 @@
     const hourly = view.series.hourly || [];
     const hotHr = m.hot_hour != null ? Number(m.hot_hour) : hourly.reduce((b, v, i) => (v > (hourly[b] || -1) ? i : b), 0);
     const hotVal = Number(hourly[hotHr] || 0);
-    const fullWeekActive = m.days >= 7 && Number(m.active_days || 0) >= m.days;
+    const fullActive = Number(m.active_days || 0) >= m.days && m.days > 1;
+    const activeSub = fullActive ? (m.days === 7 ? '全周打卡' : '全期打卡') : '天有产出';
     out.push(
       k.text(isDaily ? '最忙单时' : '活跃天数', subCx.toFixed(1), stY + 38, {size: 12.5, weight: 800, fill: c.muted, anchor: 'middle'}),
       k.text(
@@ -104,7 +105,7 @@
         {size: 30, weight: 900, fill: c.ink, anchor: 'middle', width: 84, num: true},
       ),
       k.text(
-        isDaily ? `${k.one(hotVal)} 小时` : (fullWeekActive ? '全周打卡' : '天有产出'),
+        isDaily ? `${k.one(hotVal)} 小时` : activeSub,
         subCx.toFixed(1), stY + 114,
         {size: 13, weight: 700, fill: c.accent, anchor: 'middle', width: 86, num: true},
       ),
@@ -118,8 +119,14 @@
         size: 38, unitSize: 16, weight: 900, unitWeight: 700, fill: c.band_ink, anchor: 'middle', width: 96, track: -1.5, dx: 4,
       }),
       `<line x1="${stMid + 24}" y1="${stY + 114}" x2="${stX + stW - 24}" y2="${stY + 114}" stroke="${c.band_ink}" stroke-opacity="0.35" stroke-width="1"/>`,
-      k.text(isDaily ? pkItem.spanLabel : pkItem.label, mainCx.toFixed(1), stY + 135, {size: 13.5, weight: 800, fill: c.band_ink, anchor: 'middle', width: 94}),
-      k.text(isDaily ? k.shortDate(view.until) : pkItem.date, mainCx.toFixed(1), stY + 153, {size: 11.5, weight: 600, fill: c.band_ink, opacity: 0.78, anchor: 'middle', mono: true}),
+      k.text(
+        isDaily ? pkItem.spanLabel : (pkItem.kind === 'weekly' ? '最忙一周' : (pkItem.kind === 'segment' ? '最忙一段' : pkItem.label)),
+        mainCx.toFixed(1), stY + 135, {size: 13.5, weight: 800, fill: c.band_ink, anchor: 'middle', width: 94},
+      ),
+      k.text(
+        isDaily ? k.shortDate(view.until) : (pkItem.kind === 'weekly' || pkItem.kind === 'segment' ? pkItem.spanLabel : pkItem.date),
+        mainCx.toFixed(1), stY + 153, {size: 11.5, weight: 600, fill: c.band_ink, opacity: 0.78, anchor: 'middle', mono: true, width: 94},
+      ),
     );
 
     // 3) 跨票齿和信封纸的邮政日戳（只压在信封空白区与副票底部纯白边上，零压字）
@@ -179,9 +186,14 @@
 
     // 5) 下半区实测柱图（删掉无义多色柱：仅普通色 c.ink + 峰值色 c.accent + 未完结斜纹）
     const chTop = 534, baseY = 682, chH = 114;
+    const bKind = items[0] && items[0].kind;
+    const isSeg = !isDaily && (bKind === 'weekly' || bKind === 'segment');
+    const chTitle = isDaily
+      ? '0–24 点每 3 小时投递记录'
+      : (bKind === 'weekly' ? '按周累计投递记录' : (bKind === 'segment' ? '分段累计投递记录' : `近 ${m.days} 天逐日投递记录`));
     out.push(
-      k.text(isDaily ? '0–24 点每 3 小时投递记录' : `近 ${m.days} 天逐日投递记录`, lx, chTop, {size: 14.5, weight: 800, fill: c.ink, width: 290}),
-      k.text(`峰值 ${isDaily ? pkItem.spanLabel : pkItem.label} ${k.one(pkItem.value)} 小时`, rx, chTop, {size: 13.5, weight: 700, fill: c.accent, anchor: 'end', width: 205, num: true}),
+      k.text(chTitle, lx, chTop, {size: 14.5, weight: 800, fill: c.ink, width: 290}),
+      k.text(`峰值 ${isDaily || isSeg ? pkItem.spanLabel : pkItem.label} ${k.one(pkItem.value)} 小时`, rx, chTop, {size: 13.5, weight: 700, fill: c.accent, anchor: 'end', width: 205, num: true}),
       `<line x1="${lx}" y1="${baseY}" x2="${rx}" y2="${baseY}" stroke="${c.ink}" stroke-width="1.6"/>`,
     );
     const step = span / Math.max(1, items.length);
@@ -204,7 +216,7 @@
         }
       }
       const xLbl = isDaily ? it.date : (it.isPartial ? `${it.label}*` : it.label);
-      out.push(k.text(xLbl, (bx + bw / 2).toFixed(1), baseY + 22, {size: isDaily ? 12.5 : 14, weight: hi ? 800 : 700, fill: hi ? c.accent : c.ink, anchor: 'middle', mono: isDaily}));
+      out.push(k.text(xLbl, (bx + bw / 2).toFixed(1), baseY + 22, {size: isDaily || isSeg ? 12.5 : 14, weight: hi ? 800 : 700, fill: hi ? c.accent : c.ink, anchor: 'middle', mono: isDaily || isSeg, width: Math.max(24, step - 6)}));
     });
 
     // 信封底脚（done=0 时即使 pass_rate 不隐藏也不印“完成 0 轮”）

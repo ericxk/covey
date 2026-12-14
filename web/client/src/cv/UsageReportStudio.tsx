@@ -95,6 +95,7 @@ import {
   type V2CopyImageStatus,
 } from './usageReportV2Canvas';
 import {
+  registerV2CopyBank,
   renderV2Motif,
   resolveV2Motif,
   v2MotifPaletteName,
@@ -104,6 +105,7 @@ import './usageReport.css';
 
 const MOTIF_CATALOG = rawMotifCatalog as unknown as MotifCatalogData;
 const COPY_BANK = rawCopyBank as unknown as V2CopyBankData;
+registerV2CopyBank(COPY_BANK);
 
 const ALL_PERIOD_ITEMS: readonly { value: UsageReportV2Period; label: string }[] = [
   { value: 'daily', label: '日报' },
@@ -272,7 +274,19 @@ export const UsageReportStudio: React.FC = () => {
     return ALL_PERIOD_ITEMS.filter((it) => avail.has(it.value));
   }, [views]);
 
-  const viewKey: UsageReportV2ViewKey = activeViewKey(tab, dailyLive);
+  // 后台刷新后若当前选中的周期已不可用（例如老后端回退），自动回落到可用周期，避免停在无切换条的空态页
+  const effectiveTab: UsageReportV2Period = useMemo(() => {
+    if (!views) return tab;
+    const avail = availableV2Periods(views);
+    if (avail.includes(tab)) return tab;
+    return pickInitialV2Selection(views).tab;
+  }, [views, tab]);
+
+  useEffect(() => {
+    if (effectiveTab !== tab) setTab(effectiveTab);
+  }, [effectiveTab, tab]);
+
+  const viewKey: UsageReportV2ViewKey = activeViewKey(effectiveTab, dailyLive);
   const baseView: UsageReportV2View | null = views ? viewForKey(views, viewKey) : null;
   const initialCard = useMemo(
     () => (baseView && baseView.metrics.hours > 0 ? resolveInitialV2Card(baseView, MOTIF_CATALOG, COPY_BANK) : null),
@@ -862,10 +876,10 @@ export const UsageReportStudio: React.FC = () => {
 
   const alternateSwitch = (() => {
     if (hasHours) return null;
-    if (tab === 'daily' && !dailyLive && views.daily_live.metrics.hours > 0) {
+    if (effectiveTab === 'daily' && !dailyLive && views.daily_live.metrics.hours > 0) {
       return { label: '先看今日实时', onClick: () => handleSelectDailyLive(true) };
     }
-    if (tab === 'daily' && dailyLive && views.daily.metrics.hours > 0) {
+    if (effectiveTab === 'daily' && dailyLive && views.daily.metrics.hours > 0) {
       return { label: '先看昨日收版', onClick: () => handleSelectDailyLive(false) };
     }
     const candidates: readonly { period: UsageReportV2Period; label: string; view: UsageReportV2View | undefined }[] = [
@@ -876,7 +890,7 @@ export const UsageReportStudio: React.FC = () => {
       { period: 'daily', label: '先看日报', view: views.daily.metrics.hours > 0 ? views.daily : views.daily_live },
     ];
     for (const cand of candidates) {
-      if (cand.period === tab || !cand.view || cand.view.metrics.hours <= 0) continue;
+      if (cand.period === effectiveTab || !cand.view || cand.view.metrics.hours <= 0) continue;
       return {
         label: cand.label,
         onClick: () => {
@@ -919,12 +933,12 @@ export const UsageReportStudio: React.FC = () => {
           <Segmented<UsageReportV2Period>
             size="sm"
             label="切换战报周期"
-            value={tab}
+            value={effectiveTab}
             onValueChange={handleSelectPeriod}
             items={periodItems}
             className="ur-period-seg"
           />
-          {tab === 'daily' ? (
+          {effectiveTab === 'daily' ? (
             <div className="ur-day-mode" role="group" aria-label="切换日报口径">
               <button
                 type="button"
@@ -947,7 +961,7 @@ export const UsageReportStudio: React.FC = () => {
         </div>
       </div>
 
-      {tab === 'daily' && dailyLive && baseView.fallback ? (
+      {effectiveTab === 'daily' && dailyLive && baseView.fallback ? (
         <p className="ur-fallback-note" role="status">
           {baseView.fallback}
         </p>
@@ -963,9 +977,9 @@ export const UsageReportStudio: React.FC = () => {
         <div className="ur-empty">
           <p className="ur-empty-title">这一期还没有工时记录</p>
           <p className="ur-empty-desc">
-            {tab === 'daily' && dailyLive
+            {effectiveTab === 'daily' && dailyLive
               ? '今天还没有累计工时，跑满 1 小时后会在这里实时更新。'
-              : tab === 'daily'
+              : effectiveTab === 'daily'
                 ? '最近还没有完整一天的工时记录，跑出记录后会自动生成战报。'
                 : '这一段时间还没有工时记录，等跑出记录后会自动生成战报。'}
           </p>

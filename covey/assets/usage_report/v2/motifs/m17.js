@@ -157,8 +157,13 @@
 
     // 底部 0–24 点 8 段 / 近 7 天安全运行状态灯格（彻底修复旧 m17 日报漏 21–24 点）
     const ledY = midY + 144;
+    const bKind = items[0] && items[0].kind;
+    const isSeg = !isDaily && (bKind === 'weekly' || bKind === 'segment');
+    const ledTitle = isDaily
+      ? '0–24 点全天 8 段运行状态'
+      : (bKind === 'weekly' ? '按周累计运行状态' : (bKind === 'segment' ? '分段累计运行状态' : `近 ${m.days} 天每日运行状态`));
     out.push(
-      k.text(isDaily ? '0–24 点全天 8 段运行状态' : `近 ${m.days} 天每日运行状态`, lx, ledY, {size: 15, weight: 800, fill: c.ink, width: 250}),
+      k.text(ledTitle, lx, ledY, {size: 15, weight: 800, fill: c.ink, width: 250}),
       k.text(cutTxt || '全期运行稳定', rx, ledY, {size: 14, weight: 700, fill: c.band, anchor: 'end', width: 205}),
     );
     const barY = ledY + 14, barH = 60, step = span / Math.max(1, items.length), bw = Math.min(48, step - 8);
@@ -179,7 +184,7 @@
       const valTxt = it.isFuture ? '未到' : (it.value > 0 ? k.one(it.value) : '0');
       out.push(
         k.text(valTxt, (bx + bw / 2).toFixed(1), barY + 23, {size: 13.5, weight: 800, fill: (hi && !it.isPartial) ? c.band_ink : c.ink, anchor: 'middle', num: true, width: bw - 4}),
-        k.text(isDaily ? it.date : (it.isPartial ? `${it.label}*` : it.label), (bx + bw / 2).toFixed(1), barY + 56, {size: isDaily ? 11.5 : 13, weight: 700, fill: c.muted, anchor: 'middle', mono: isDaily}),
+        k.text(isDaily ? it.date : (it.isPartial ? `${it.label}*` : it.label), (bx + bw / 2).toFixed(1), barY + 56, {size: isDaily || isSeg ? 11.5 : 13, weight: 700, fill: c.muted, anchor: 'middle', mono: isDaily || isSeg, width: Math.max(24, step - 4)}),
       );
     });
 

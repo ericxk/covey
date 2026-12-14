@@ -68,8 +68,8 @@
       : (m.days === 1 ? (view.partial ? '当日工时*' : '当日工时') : (k.isMondayWeek(view) ? '本周最忙一天' : `近 ${m.days} 天最忙一天`));
     const evidWhen = isDaily
       ? `${k.pad2(hotHr)}–${k.pad2(hotHr + 1)} 点`
-      : `${m.best_day.weekday} ${k.shortDate(m.best_day.date)}`;
-    const evidVal = isDaily ? `${k.one(hotVal)} 小时` : `${k.one(m.best_day.hours)} 小时`;
+      : (m.best_day ? `${m.best_day.weekday} ${k.shortDate(m.best_day.date)}` : k.dateRange(view.since, view.until));
+    const evidVal = isDaily ? `${k.one(hotVal)} 小时` : `${k.one(m.best_day ? m.best_day.hours : m.hours)} 小时`;
     let evidSub = '';
     if (nearRecs) {
       const nr = nearRecs[0];
@@ -164,8 +164,13 @@
     // 手账下方页面：直接画在点阵纸上的节奏小图与标数（彻底告别无标黑胶条）
     const chartX = 82, chartR = 548, chartW = chartR - chartX;
     const baseY = 708, barMaxH = 88;
+    const bKind = items[0] && items[0].kind;
+    const isSeg = !isDaily && (bKind === 'weekly' || bKind === 'segment');
+    const jTitle = isDaily
+      ? '手账刻录 · 0–24 点每 3 小时（小时）'
+      : (bKind === 'weekly' ? '手账刻录 · 按周累计工时（小时）' : (bKind === 'segment' ? '手账刻录 · 分段累计工时（小时）' : `手账刻录 · 近 ${m.days} 天每日工时（小时）`));
     out.push(
-      k.text(isDaily ? '手账刻录 · 0–24 点每 3 小时（小时）' : `手账刻录 · 近 ${m.days} 天每日工时（小时）`, chartX, 586, {size: 14, weight: 800, fill: c.ink, width: 320}),
+      k.text(jTitle, chartX, 586, {size: 14, weight: 800, fill: c.ink, width: 320}),
       k.text(m.done > 0 ? `共完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`, chartR, 586, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end', width: 140}),
       `<line x1="${chartX}" y1="${baseY}" x2="${chartR}" y2="${baseY}" stroke="${c.ink}" stroke-width="1.5"/>`,
     );
@@ -193,7 +198,7 @@
         out.push(k.text(vLbl, cx.toFixed(1), (by - 6).toFixed(1), {size: 12, weight: 700, fill: hi ? c.band : c.muted, anchor: 'middle', mono: true}));
       }
       const xLbl = isDaily ? (it.isPartial ? `${it.date}*` : it.date) : (it.isPartial ? `${it.label}*` : it.label);
-      out.push(k.text(xLbl, cx.toFixed(1), baseY + 20, {size: isDaily ? 11 : 13, weight: hi ? 800 : 600, fill: hi ? c.band : c.muted, anchor: 'middle', mono: isDaily}));
+      out.push(k.text(xLbl, cx.toFixed(1), baseY + 20, {size: isDaily || isSeg ? 11 : 13, weight: hi ? 800 : 600, fill: hi ? c.band : c.muted, anchor: 'middle', mono: isDaily || isSeg, width: Math.max(24, step - 4)}));
     });
 
     // 手账页底边

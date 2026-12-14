@@ -82,7 +82,16 @@
       `<circle cx="${px + pw - 178}" cy="47" r="9.5" fill="${c.grommet}"/>`,
       `<circle cx="${px + pw - 178}" cy="47" r="6.5" fill="${c.backdrop}"/>`,
       `<line x1="${px + 12}" y1="${py + 35}" x2="${px + pw - 12}" y2="${py + 35}" stroke="${c.band_ink}" stroke-opacity="0.3" stroke-width="1.2" stroke-dasharray="4 4"/>`,
-      k.text(isDaily ? 'COVEY 每日一页' : 'COVEY 每周一页', lx, 86, {size: 14.5, weight: 700, fill: c.band_ink, width: 170}),
+      k.text(
+        isDaily
+          ? 'COVEY 每日一页'
+          : (view.period === 'weekly_7d'
+            ? 'COVEY 每周一页'
+            : (view.period === 'rolling_30d'
+              ? 'COVEY 月度一页'
+              : (view.period === 'rolling_90d' ? 'COVEY 季度一页' : 'COVEY 全程一页'))),
+        lx, 86, {size: 14.5, weight: 700, fill: c.band_ink, width: 170},
+      ),
       k.text(view.label, rx, 86, {size: 14.5, weight: 700, fill: c.band_ink, anchor: 'end', width: 255, num: true}),
     ];
 
@@ -98,13 +107,14 @@
     const busyDayHead = m.days === 1
       ? (view.partial ? '当日*' : '当日')
       : (k.isMondayWeek(view) ? '本周最忙日' : `近 ${m.days} 天最忙日`);
+    const bd = m.best_day || {weekday: '', hours: Number(m.hours || 0)};
     out.push(
       !isDaily
-        ? k.text(`${busyDayHead} · ${Number(mo)} 月 ${Number(dy)} 日 ${m.best_day.weekday || ''}`, lx, py + 154, {size: 14, weight: 800, fill: c.band, width: 215})
+        ? k.text(`${busyDayHead} · ${Number(mo)} 月 ${Number(dy)} 日 ${bd.weekday || ''}`.trim(), lx, py + 154, {size: 14, weight: 800, fill: c.band, width: 215})
         : k.text(`${Number(mo)} 月 · 实测日历页`, lx, py + 154, {size: 14, weight: 700, fill: c.muted, width: 215}),
       k.text(bigGlyph, lx - 4, py + 282, {size: 98, weight: 900, fill: c.band, track: -4, num: true, width: 196}),
       !isDaily
-        ? k.text(`当日 ${k.one(m.best_day.hours)} 小时`, lx, py + 328, {size: 16, weight: 800, fill: c.ink, width: 205})
+        ? k.text(`当日 ${k.one(bd.hours)} 小时`, lx, py + 328, {size: 16, weight: 800, fill: c.ink, width: 205})
         : k.text(pkItem.value > 0 ? `最忙 ${pkItem.spanLabel} · ${k.one(pkItem.value)} 小时` : `累计 ${k.one(m.hours)} 小时`, lx, py + 328, {size: 14.5, weight: 700, fill: c.ink, width: 215}),
       k.text(isDaily ? '当日 AI 累计工时' : `近 ${m.days} 天累计工时`, rx, py + 178, {size: 14, weight: 700, fill: c.muted, anchor: 'end'}),
       k.numUnit(k.one(m.hours), '小时', rx, py + 240, {
@@ -132,8 +142,12 @@
     );
 
     const chartTop = noteY + 88, baseY = noteY + 178, barMaxH = 62;
+    const bKind = items[0] && items[0].kind;
+    const chartTitle = isDaily
+      ? '当天 0–24 点刻度（红圈标峰时）'
+      : (bKind === 'weekly' ? '按周累计工时（小时）' : (bKind === 'segment' ? '分段累计工时（小时）' : `近 ${m.days} 天每日工时（小时）`));
     out.push(
-      k.text(isDaily ? '当天 0–24 点刻度（红圈标峰时）' : `近 ${m.days} 天每日工时（小时）`, lx, chartTop - 6, {size: 13, weight: 700, fill: c.muted, width: 270}),
+      k.text(chartTitle, lx, chartTop - 6, {size: 13, weight: 700, fill: c.muted, width: 270}),
       k.text(pkItem.value > 0 ? `最高 ${k.one(pkItem.value)} 小时` : '', rx, chartTop - 6, {size: 13, weight: 800, fill: c.band, anchor: 'end', width: 150}),
       `<line x1="${lx}" y1="${baseY}" x2="${rx}" y2="${baseY}" stroke="${c.ink}" stroke-width="1.3"/>`,
     );
@@ -160,7 +174,7 @@
       if (isDaily && hi) {
         out.push(`<ellipse cx="${cx.toFixed(1)}" cy="${baseY + 15}" rx="${Math.max(22, step * 0.44).toFixed(1)}" ry="11" fill="none" stroke="${c.band}" stroke-width="1.8"/>`);
       }
-      out.push(k.text(tick, cx.toFixed(1), baseY + 20, {size: isDaily ? 10.5 : 13, weight: hi ? 800 : 600, fill: hi ? c.band : c.muted, anchor: 'middle', mono: isDaily}));
+      out.push(k.text(tick, cx.toFixed(1), baseY + 20, {size: isDaily ? 10.5 : (bKind === 'weekly' || bKind === 'segment' ? 12 : 13), weight: hi ? 800 : 600, fill: hi ? c.band : c.muted, anchor: 'middle', mono: isDaily || bKind === 'weekly' || bKind === 'segment', width: Math.max(24, step - 4)}));
     });
 
     // 日历双栏宜记（左：节奏/协同；右：完工收口 — 取代通用三栏）

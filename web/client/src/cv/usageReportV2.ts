@@ -754,7 +754,7 @@ export function factsWordsV2(view: UsageReportV2View): V2FactsAndWords {
     autonomy: m.ask_every,
     streak: m.streak,
     pass_num: m.pass_rate === null ? null : m.pass_rate * 100,
-    best_hours: m.best_day.hours,
+    best_hours: m.best_day ? m.best_day.hours : null,
     dual_engine: dual ? 1 : 0,
     questions: m.questions,
     weekend_hours: m.weekend_hours,
@@ -800,8 +800,8 @@ export function factsWordsV2(view: UsageReportV2View): V2FactsAndWords {
     engine_summary: dual
       ? tools.slice(0, 2).map((t) => `${t.name} 占 ${fmtPercent(t.share)}`).join('、')
       : null,
-    best_day: view.period === 'daily' ? null : (weekly ? m.best_day.weekday : dottedDate(m.best_day.date)),
-    best_hours: view.period === 'daily' ? null : fmtOne(m.best_day.hours),
+    best_day: view.period === 'daily' || !m.best_day ? null : (weekly ? m.best_day.weekday : dottedDate(m.best_day.date)),
+    best_hours: view.period === 'daily' || !m.best_day ? null : fmtOne(m.best_day.hours),
     hot_window: hot === null ? null : `${String(hot).padStart(2, '0')}:00–${String(hot + 1).padStart(2, '0')}:00`,
     weekend_hours: fmtOne(m.weekend_hours),
     night_days: String(m.night_days),
@@ -866,45 +866,60 @@ function entryFlaggedV2(
   return '';
 }
 
-/** 反推文案或模板提及的指标家族（与 registry.js kit.inferFamilies 同步） */
+/** 反推文案或模板提及的指标家族（与 registry.js kit.inferFamilies 规则完全同步） */
 export function inferCopyFamilies(raw: string): Set<string> {
   const s = String(raw ?? '');
   const fams = new Set<string>();
   if (!s) return fams;
-  const isNight = /(?:凌晨|0\s*[–—-到]\s*7\s*点|夜班|交班|接班|离席时段|说完最后一句|再开口|中间\s*(?:\{away_hours\}|[0-9.]+)\s*小时)/u.test(s);
-  const isContinuous = /(?:连转|连着转|不停机|没停过|连跑|连着\s*(?:\{streak\}|[0-9,]+)\s*天|天天有活|天里\s*[0-9,]+\s*天有活|不断更)/u.test(s);
+  const isNight = /(?:凌晨|0\s*[–—-到]\s*7\s*点|夜班|交班|交完班|接班|离席时段|这段空档|两句话之间隔了|说完最后一句|再开口|中间\s*(?:\{away_hours\}|[0-9.]+)\s*小时)/u.test(s);
+  const isContinuous = /(?:连转|连着转|连着跑|不停机|没停过|连跑|连着\s*(?:\{streak\}|[0-9,]+)\s*天|天天有活|天天在出活|天里\s*[0-9,]+\s*天有活|不断更)/u.test(s);
   if (isNight) fams.add('night');
   if (isContinuous) fams.add('continuous');
-  if (/(?:亲口|每(?:说\s*1\s*)?句|换来\s*(?:\{minutes_per_input\}|[0-9.]+)\s*分钟|分钟\s*\/\s*句|负责人派|甩手掌柜|话少活多|说了\s*(?:\{inputs\}|[0-9,]+)\s*句话)/u.test(s)) {
+  if (/(?:亲口|每(?:说\s*1\s*)?句|换来(?:约)?\s*(?:\{minutes_per_input\}|[0-9.]+)\s*分钟|分钟\s*\/\s*句|负责人派|甩手掌柜|话少活多|说了\s*(?:\{inputs\}|[0-9,]+)\s*句话)/u.test(s)) {
     fams.add('leverage');
   }
   if (/(?:条命令|个文件|施工工序|子\s*Agent|协作帮手)/u.test(s)) fams.add('hands');
-  if (/(?:同时|并行|路齐发|路同飞|一心多用|开着\s*(?:\{parallel_avg\}|[0-9.]+)\s*个)/u.test(s)) fams.add('parallel');
+  if (/(?:同时|并行|条线并着推|同屏干活|路齐发|路同飞|一心多用|开着\s*(?:\{parallel_avg\}|[0-9.]+)\s*个)/u.test(s)) fams.add('parallel');
   if (/(?:一次跑通|连着\s*(?:\{pass_best\}|\{pass_record\}|[0-9,]+)\s*轮)/u.test(s)) fams.add('pass');
-  if (/(?:[Tt]oken|缓存|谷电)/u.test(s)) fams.add('scale');
-  if (/(?:问题卡|打扰|答完|推荐的|信得过|回得快)/u.test(s)) fams.add('ask');
+  if (/(?:[Tt]oken|缓存|谷电|新开\s*(?:\{created\}|[0-9,]+)\s*轮|开了\s*(?:\{created\}|[0-9,]+)\s*轮)/u.test(s)) fams.add('scale');
+  if (/(?:问题卡|打扰|答完|推荐的|信得过|回得快|轮才问)/u.test(s)) fams.add('ask');
   if (/(?:单行本|一个话题追了|连载)/u.test(s)) fams.add('book');
   if (/(?:纪录|新纪录)/u.test(s)) fams.add('record');
   if (/(?:比上一个|较前\s*7\s*天|较上周)/u.test(s)) fams.add('change');
   if (/(?:跨过第|跑满\s*[0-9,]+|还差\s*[0-9,]+)/u.test(s)) fams.add('milestone');
-  if (/(?:碰了\s*(?:\{field_count\}|[0-9,]+)\s*个|主战场|钉子户|满地跑)/u.test(s)) fams.add('field');
-  if (/(?:换了两回第一|一直排第一|主力(?:工具|引擎|模型|换成了)|高思考档|思考档)/u.test(s)) fams.add('model');
+  if (/(?:第\s*(?:\{days\}|[0-9,]+)\s*天|从第一条记录走到现在)/u.test(s)) fams.add('career');
+  if (/(?:(?:碰了|走过)\s*(?:\{field_count\}|[0-9,]+)\s*个(?:仓库|专项|地方)?|主战场|钉子户|满地跑|留在主线上|落在主线上|在主线上)/u.test(s)) fams.add('field');
+  if (/(?:换了两回第一|一直排第一|主力(?:工具|引擎|模型|换成了|是|搭档|交给)|最顺手的是?|用得最多的是?|最常搭档|双引擎|高思考档|思考档)/u.test(s)) fams.add('model');
   const stripped = s
     .replace(/(?:凌晨|0\s*[–—-到]\s*7\s*点)[^，。；]*?(?:\{night_hours\}|[0-9.]+)\s*小时/gu, '')
-    .replace(/(?:中间|离席|间隔|连着?转了?|不停机|历史最长(?:是)?)[^，。；]*?(?:\{away_hours\}|\{nonstop\}|[0-9.]+)\s*小时/gu, '')
+    .replace(/(?:中间|离席|间隔|隔了|空档|连着?转了?|连着?跑了?|不停机|历史最长(?:是)?)[^，。；]*?(?:\{away_hours\}|\{nonstop\}|[0-9.]+)\s*小时/gu, '')
+    .replace(/[0-9.]+\s*小时(?:，还在转|的夜班)/gu, '')
     .replace(/(?:\{hours\}|\{best_hours\}|\{weekend_hours\})/gu, ' 1 小时 ');
-  const explicitTotal = /(?:工作日|全天|全周|全期|累计(?:干活|运行|工时|跑了)|合计(?:干了|跑了|跑出|工时)|总计|最猛|单日(?:冲到|干出|最高|跑出|跑了)|平均一天|\{workdays\})/u.test(stripped);
+  const explicitTotal = /(?:工作日|\{workdays\}|(?:全天|全周|全期|单日|累计|合计|总计|平均一天)[^，。；]*?[0-9.]+\s*小时)/u.test(stripped);
   if (explicitTotal || (!isNight && !isContinuous && /[0-9.]+\s*小时/u.test(stripped))) {
     fams.add('hours');
   }
   return fams;
 }
 
-export function posterTemplateFamilies(entry: { family?: string; prints?: readonly string[]; title: string; sub: string }): Set<string> {
+export function posterTemplateFamilies(
+  entry: { id?: string; family?: string; prints?: readonly string[]; title: string; sub: string },
+  bank?: V2CopyBankData,
+): Set<string> {
   const out = new Set<string>();
   if (entry.family) out.add(entry.family);
   if (Array.isArray(entry.prints)) {
     for (const f of entry.prints) if (f) out.add(f);
+  }
+  // 服务端只下发 {id, title, sub} 时，按 id 查文案库补齐声明的 family 与 prints
+  if (bank && entry.id) {
+    const meta = bank.poster_templates.find((p) => p.id === entry.id);
+    if (meta) {
+      if (meta.family) out.add(meta.family);
+      if (Array.isArray(meta.prints)) {
+        for (const f of meta.prints) if (f) out.add(f);
+      }
+    }
   }
   for (const f of inferCopyFamilies(entry.title)) out.add(f);
   for (const f of inferCopyFamilies(entry.sub)) out.add(f);
@@ -1194,12 +1209,14 @@ export function resolveInitialV2Card(
   }
   const heroSet = new Set(chosen?.hero_families ?? []);
   let poster = view.copy.poster;
-  if (poster && heroSet.size > 0) {
-    const pf = posterTemplateFamilies(poster);
-    if (hasFamilyOverlap(pf, heroSet)) {
-      const rnd = mulberry32(draw.seed || 1);
-      poster = chosen ? pickPosterForMotif(view, chosen, story, poster.id, bank, rnd) : poster;
-    }
+  const storyChanged = story !== (view.story ?? leads[0] ?? null);
+  const needRepick = !poster
+    || (heroSet.size > 0 && hasFamilyOverlap(posterTemplateFamilies(poster, bank), heroSet))
+    || (storyChanged && chosen != null);
+  if (needRepick && chosen) {
+    const rnd = mulberry32(draw.seed || 1);
+    const picked = pickPosterForMotif(view, chosen, story, poster?.id ?? null, bank, rnd);
+    if (picked) poster = picked;
   }
   return { draw, poster, story };
 }

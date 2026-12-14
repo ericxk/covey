@@ -50,9 +50,11 @@ import {
   eligiblePosterLines,
   extractV2Views,
   factsWordsV2,
+  fillCopyV2,
   flaggedCopyV2,
   fnv1a32,
   formatPeriodMetaLine,
+  inferCopyFamilies,
   isMotifEligible,
   leadStoriesOf,
   loadCustomOwnerName,
@@ -85,6 +87,7 @@ import {
   upscaleSvgForHiDpi,
 } from '../client/src/cv/usageReportV2Canvas.ts';
 import {
+  registerV2CopyBank,
   registeredV2Motifs,
   renderV2Motif,
   resolveV2Motif,
@@ -639,6 +642,15 @@ test('v2 共享母题镜像与 36 套渲染：与核心资产逐字节一致、F
       best_day: { date: '2026-12-10', weekday: '周四', hours: 61.4 },
       weekend_hours: 20.0,
       hot_hour: 15,
+      owner_inputs: 48,
+      minutes_per_input: 52,
+      rounds_per_input: 4.5,
+      nonstop: { hours: 18.4, from: '12-11 20:00', to: '12-12 14:24', ongoing: false },
+      sleep: { date: '2026-12-12', from: '01:20', to: '08:15', away_hours: 6.9, ai_hours: 14.2, done: 86, topics: 11 },
+      sleeps: [{ date: '2026-12-12', from: '01:20', to: '08:15', away_hours: 6.9, ai_hours: 14.2, done: 86, topics: 11 }],
+      tokens: { input: 12_800_000_000, cache_ratio: 0.94, output: 18_500_000, untracked: 0 },
+      hands: { commands: 840, failed: 24, edits: 210, files: 68, subagents: 32, untracked: 0 },
+      book: { days: 4, rounds: 38, hours: 54.2, since: '2026-12-09', until: '2026-12-12' },
     },
     hidden: [],
     no_interrupt: false,
@@ -683,15 +695,16 @@ test('v2 共享母题镜像与 36 套渲染：与核心资产逐字节一致、F
   assert.equal(activeViewKey('daily', true), 'daily_live');
   assert.equal(activeViewKey('weekly_7d', true), 'weekly_7d');
 
-  // 全部 32 套母题均可渲染，且隐藏姓名与 XSS 转义生效
+  // 全部 36 套母题在完整指标多日视图下均可渲染，且隐藏姓名与 XSS 转义生效（m34 需至少 2 天，单日视图自动切离）
   for (const id of expectedMotifs) {
-    const view = buildEffectiveV2View(daily, { draw: { ...daily.draw, motif: id }, hideName: false });
+    const base = id === 'm34' ? weekly : daily;
+    const view = buildEffectiveV2View(base, { draw: { ...base.draw, motif: id }, hideName: false });
     assert.equal(resolveV2Motif(view), id);
     const svg = renderV2Motif(view);
     assert.ok(svg.startsWith('<svg') && svg.endsWith('</svg>'), id);
     assert.ok(svg.includes(`data-motif="${id}"`), id);
     assert.ok(!svg.includes('<b>'), `${id} 未转义 HTML`);
-    const hiddenSvg = renderV2Motif(buildEffectiveV2View(daily, { draw: { ...daily.draw, motif: id }, hideName: true }));
+    const hiddenSvg = renderV2Motif(buildEffectiveV2View(base, { draw: { ...base.draw, motif: id }, hideName: true }));
     assert.ok(!hiddenSvg.includes('张'), `${id} 隐藏姓名后仍残留人名`);
   }
   assert.equal(resolveV2Motif({ ...daily, draw: { ...daily.draw, motif: 'm99' } }), 'm01');
@@ -1597,4 +1610,277 @@ test('5 周期视图、统一脱敏（含 stories/titles/battlefield values.rows
   for (const bad of ['效率之王', '今天封神了', '稀有度前 1%', '百分位 99%', '效率拉满', '睡后收菜']) {
     assert.ok(flaggedCopyV2(bad), `未拦截禁词/过头词：${bad}`);
   }
+});
+
+test('T2430 审查回归：入口门控、60/90 天标签防叠字、m34 180/365 天画布边界、服务端形状去重与长周期措辞', () => {
+  const v2Dir = path.join(ASSET_WEB, 'v2');
+  const catalog = JSON.parse(fs.readFileSync(path.join(v2Dir, 'motifs.json'), 'utf8'));
+  const bank = JSON.parse(fs.readFileSync(path.join(v2Dir, 'copy_bank.json'), 'utf8'));
+  registerV2CopyBank(bank);
+  const coveyReport = globalThis.CoveyReport;
+  assert.ok(coveyReport && coveyReport.kit, 'CoveyReport 共享注册表未挂载');
+  assert.equal(coveyReport.kit.cards, undefined, '死代码 kit.cards 应已移除');
+  assert.equal(catalog.motifs.find((m) => m.id === 'm34')?.name, '最忙那天的红圈', 'm34 母题名应更新为「最忙那天的红圈」');
+
+  const makeLongDays = (count, startIso = '2026-01-01') => {
+    const startMs = Date.parse(`${startIso}T00:00:00Z`);
+    const wk = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+    return Array.from({ length: count }, (_, i) => {
+      const dt = new Date(startMs + i * 86400000);
+      const iso = dt.toISOString().slice(0, 10);
+      const dow = dt.getUTCDay();
+      return {
+        date: iso,
+        weekday: wk[dow],
+        hours: i % 11 === 0 ? 0 : 12 + (i % 7) * 9.5 + (i === Math.floor(count / 2) ? 90 : 0),
+        night: 2 + (i % 5) * 1.5,
+        done: 40 + (i % 13) * 7,
+        peak: 3 + (i % 14),
+        weekend: dow === 0 || dow === 6,
+      };
+    });
+  };
+  const makeRichLongView = (period, count, startIso = '2026-09-15') => {
+    const days = makeLongDays(count, startIso);
+    const first = days[0];
+    const last = days[days.length - 1];
+    const best = days.reduce((a, b) => (b.hours > a.hours ? b : a), days[0]);
+    const totalH = days.reduce((acc, d) => acc + d.hours, 0);
+    return {
+      v: 2,
+      period,
+      span_days: period === 'daily' ? 1 : period === 'weekly_7d' ? 7 : period === 'rolling_30d' ? 30 : period === 'rolling_90d' ? 90 : null,
+      actual_days: count,
+      first_date: first.date,
+      mode: 'complete',
+      fallback: '',
+      date_key: last.date,
+      since: first.date,
+      until: last.date,
+      partial: period !== 'daily',
+      cutoff: period === 'daily' ? '24:00' : '14:30',
+      label: period === 'rolling_90d'
+        ? `近 90 天 · 有记录的 ${count} 天 · ${first.date.slice(5).replace('-', '.')}–${last.date.slice(5).replace('-', '.')}*`
+        : `${period} · ${first.date.slice(5).replace('-', '.')}–${last.date.slice(5).replace('-', '.')}`,
+      footnote: period === 'daily' ? '' : `* ${last.date.slice(5).replace('-', '.')} 截至 14:30`,
+      generated_at: 1797240000,
+      owner: { name: '张三', seed: 'seed-t2430', hidden: false, seal: { shape: 'square', grid: ['10101', '01110', '11011', '01110', '10101'] } },
+      metrics: {
+        hours: Number(totalH.toFixed(1)),
+        workdays: Number((totalH / 8).toFixed(1)),
+        peak: 18,
+        peak_at: '14:20',
+        night_hours: 120.5,
+        night_days: Math.min(count, 20),
+        created: 4800,
+        done: 4500,
+        stopped: 30,
+        settled: 4530,
+        pass_rate: 0.993,
+        questions: 60,
+        ask_every: 80,
+        tools: [{ name: 'Antigravity', share: 0.6 }, { name: 'Claude Code', share: 0.4 }],
+        top_tool: { name: 'Antigravity', share: 0.6 },
+        streak: Math.min(count, 45),
+        days: count,
+        active_days: days.filter((d) => d.hours > 0).length,
+        best_day: { date: best.date, weekday: best.weekday, hours: best.hours },
+        weekend_hours: 420.5,
+        hot_hour: 14,
+        busy_hours: 96,
+        parallel_avg: 6.1,
+        owner_inputs: 320,
+        minutes_per_input: 45,
+        rounds_per_input: 5.2,
+        nonstop: { hours: 36.5, from: '10-10 08:00', to: '10-11 20:30', ongoing: false },
+        sleep: { date: last.date, from: '01:30', to: '08:40', away_hours: 7.2, ai_hours: 22.4, done: 110, topics: 20 },
+        sleeps: [
+          { date: first.date, from: '01:20', to: '08:10', away_hours: 6.8, ai_hours: 14.5, done: 60, topics: 12 },
+          { date: last.date, from: '01:30', to: '08:40', away_hours: 7.2, ai_hours: 22.4, done: 110, topics: 20 },
+        ],
+        pass_streak: { current: 180, best_in_period: 520, record: 720, record_at: '10-18 16:00' },
+        delegation: { lead_share: 0.62, leads: 4, dispatches: 90, topics: 50 },
+        deep_think_share: 0.92,
+        models_by_hours: [{ name: 'Gemini 4 Neon', share: 0.58 }, { name: 'Opus', share: 0.42 }],
+        tokens: { input: 92_000_000_000, cache_ratio: 0.96, output: 110_000_000, untracked: 0 },
+        hands: { commands: 3600, failed: 120, edits: 880, files: 240, subagents: 96, untracked: 0 },
+        battlefield: { by: 'project', rows: [{ name: '专项甲', code: '专项 A', share: 0.52 }, { name: '专项乙', code: '专项 B', share: 0.28 }], unassigned: 0.2, count: 6, hardest: { days: 9, rounds: 58, hours: 88.4 } },
+        book: { days: 9, rounds: 58, hours: 88.4, since: '2026-10-02', until: '2026-10-10' },
+        records: [{ key: 'created', value: 4800, previous: 3900, previous_date: '2026-09-01' }],
+        near_records: [],
+      },
+      hidden: [],
+      no_interrupt: false,
+      series: {
+        hourly: Array.from({ length: 24 }, (_, h) => (h === 14 ? 22.4 : 6.2)),
+        days,
+        matrix: count <= 30 ? days.map(() => Array.from({ length: 24 }, () => 1.5)) : [],
+      },
+      stories: [
+        { key: 'book', family: 'book', shape: 'span', role: 'main', score: 80, since: null, values: {}, text: { title: '一个话题追了 9 天', sub: '开了 58 轮' }, anon: { title: '一个话题追了 9 天', sub: '开了 58 轮' } },
+        { key: 'tokens', family: 'scale', shape: 'big', role: 'main', score: 70, since: null, values: {}, text: { title: '吃进 920 亿 token', sub: '缓存 96%' }, anon: { title: '吃进 920 亿 token', sub: '缓存 96%' } },
+      ],
+      story: 'book',
+      titles: [{ key: 'serial', name: '连载作者', family: 'book', ratio: 1.5, text: '一个话题追了 9 天', anon: '一个话题追了 9 天' }],
+      draw: { seed: 99, nonce: 0, motif: 'm01', name: '瑞士国际大字报', series: 'print', series_name: '经典平面与印刷海报', variant: 0 },
+      copy: { poster: { id: 'p54', title: '连着 520 轮一次跑通', sub: '稳得住节奏。' }, caption: null, quip: null },
+    };
+  };
+
+  // 1. 共享 registry.js 入口统一门控（覆盖飞书 /report 与网页），缺指标切同系列合格母题，绝不编造数据
+  const vDayMissing = makeRichLongView('daily', 1, '2026-12-14');
+  vDayMissing.hidden = ['book', 'leverage', 'nonstop', 'sleep', 'hands', 'tokens'];
+  vDayMissing.metrics = { ...vDayMissing.metrics, book: null, owner_inputs: 0, minutes_per_input: 0, nonstop: null, sleep: null, sleeps: [], hands: null, tokens: null };
+  for (const gated of ['m02', 'm03', 'm16', 'm23', 'm33', 'm34', 'm35', 'm36']) {
+    const svg = renderV2Motif({ ...vDayMissing, draw: { ...vDayMissing.draw, motif: gated, variant: 0 } });
+    assert.ok(!svg.includes(`data-motif="${gated}"`), `${gated} 缺指标/单日未在 registry.js 入口切离`);
+    assert.ok(!svg.includes('00:00') || !svg.includes('07:00') || !svg.includes('间隔 7 小时'), `${gated} 退回仍编造了 00:00/07:00`);
+    assert.ok(!svg.includes('亲口说出的 1 句话'), `${gated} 退回仍编造了 1 句话`);
+  }
+
+  // 2. 60 天与 90 天视图：全部 36 套母题同行底部刻度标签零重叠（独立估宽校验）
+  const estWidth = (str, fs) => {
+    let w = 0;
+    for (const ch of str) {
+      w += /[\u2e80-\u9fff\uff00-\uffef]/.test(ch) ? 0.98 : /[.,:· ]/.test(ch) ? 0.32 : /[0-9]/.test(ch) ? 0.58 : 0.6;
+    }
+    return w * fs;
+  };
+  for (const count of [60, 90]) {
+    const lv = makeRichLongView('rolling_90d', count, '2026-09-15');
+    for (const mEntry of catalog.motifs) {
+      const svg = renderV2Motif({ ...lv, draw: { ...lv.draw, motif: mEntry.id, variant: 0 } });
+      // 跟踪嵌套 <g transform="translate(tx,ty)"> 还原世界坐标，检查全部 36 套母题同行日期刻度零重叠
+      const items = [];
+      const stack = [{ tx: 0, ty: 0, rot: false }];
+      for (const match of svg.matchAll(/<(\/?)(g|text)\b([^>]*)>(?:([\s\S]*?)<\/text>)?/gu)) {
+        const [, slash, tag, attrs, body] = match;
+        if (tag === 'g') {
+          if (slash) {
+            if (stack.length > 1) stack.pop();
+          } else if (!attrs.trim().endsWith('/')) {
+            const cur = stack[stack.length - 1];
+            const tf = (/transform="([^"]+)"/u.exec(attrs) || [])[1] || '';
+            const tr = /translate\(\s*([-\d.]+)(?:[\s,]+([-\d.]+))?\s*\)/u.exec(tf);
+            const dx = tr ? Number(tr[1]) : 0;
+            const dy = tr && tr[2] != null ? Number(tr[2]) : 0;
+            stack.push({ tx: cur.tx + dx, ty: cur.ty + dy, rot: cur.rot || /rotate\(/u.test(tf) });
+          }
+          continue;
+        }
+        if (slash || body == null) continue;
+        const txt = body.replace(/<[^>]+>/gu, '').trim();
+        if (!/^\d{2}\.\d{2}(?:–\d{2}\.\d{2})?\*?$/u.test(txt)) continue;
+        const cur = stack[stack.length - 1];
+        const x = Number((/x="([^"]+)"/u.exec(attrs) || [])[1]) + cur.tx;
+        const y = Number((/y="([^"]+)"/u.exec(attrs) || [])[1]) + cur.ty;
+        const fs = Number((/font-size="([^"]+)"/u.exec(attrs) || [])[1] || 12);
+        const anchor = (/text-anchor="([^"]+)"/u.exec(attrs) || [])[1] || 'start';
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        const w = estWidth(txt, fs);
+        const left = anchor === 'middle' ? x - w / 2 : anchor === 'end' ? x - w : x;
+        items.push({ txt, y, left, right: left + w });
+      }
+      items.sort((a, b) => a.y - b.y || a.left - b.left);
+      for (let i = 1; i < items.length; i += 1) {
+        const prev = items[i - 1];
+        const cur = items[i];
+        if (Math.abs(prev.y - cur.y) < 4) {
+          assert.ok(
+            prev.right <= cur.left + 1,
+            `${count} 天 ${mEntry.id} 同行日期标签重叠：「${prev.txt}」右缘 ${prev.right.toFixed(1)} > 「${cur.txt}」左缘 ${cur.left.toFixed(1)}`,
+          );
+        }
+      }
+    }
+  }
+
+  // 3. m34 在 180 天与 365 天自动切按周聚合，所有圆心+半径与星芒严格落在画布安全网格 [0,600]×[200,640] 内
+  for (const spanDays of [180, 365]) {
+    const vUltra = makeRichLongView('all', spanDays, '2025-12-15');
+    const m34Svg = renderV2Motif({ ...vUltra, draw: { ...vUltra.draw, motif: 'm34', variant: 0 } });
+    assert.ok(m34Svg.includes('data-motif="m34"'), `m34 ${spanDays} 天未正常渲染`);
+    assert.ok(m34Svg.includes('按每周工时定圆面积') || m34Svg.includes('按每 2 周'), `m34 ${spanDays} 天未切到按周聚合`);
+    let circleCount = 0;
+    const m34Body = m34Svg.replace(/<defs>[\s\S]*?<\/defs>/gu, '');
+    for (const cm of m34Body.matchAll(/<circle\b([^>]*)\/>/gu)) {
+      const attrs = cm[1];
+      const cx = Number((/cx="([^"]+)"/u.exec(attrs) || [])[1]);
+      const cy = Number((/cy="([^"]+)"/u.exec(attrs) || [])[1]);
+      const r = Number((/r="([^"]+)"/u.exec(attrs) || [])[1]);
+      if (cy >= 638) continue; // 底部图例小圆点在 legY=646
+      circleCount += 1;
+      assert.ok(cx - r >= 0 && cx + r <= 600, `m34 ${spanDays} 天圆点横向越界: cx=${cx}, r=${r}`);
+      assert.ok(cy - r >= 200 && cy + r <= 636, `m34 ${spanDays} 天圆点纵向越界压表头或图例: cy=${cy}, r=${r}`);
+    }
+    assert.ok(circleCount >= 20, `m34 ${spanDays} 天周聚合圆点数异常偏少: ${circleCount}`);
+  }
+
+  // 4. 全量 96 条文案家族识别零漏判、7 条非工时零误判 + 服务端形状 {id, title, sub} 与 poster=null 去重
+  const sampleRich = makeRichLongView('weekly_7d', 7, '2026-12-08');
+  sampleRich.metrics.wow = { hours: { this: 420, last: 300, change: 0.4 }, created: { this: 1800, last: 1400, change: 0.28 }, inputs: { this: 180, last: 200, change: -0.1 } };
+  const { words: sampleWords } = factsWordsV2(sampleRich);
+  const fullWords = { ...sampleWords, best_day: '周六', best_hours: '185.4', nonstop_from: '08:00', wow_hours: '40%' };
+  const nonHoursWatch = new Set(['p02', 'p05', 'p07', 'p08', 'p31', 'p32', 'p49']);
+  for (const entry of bank.poster_templates) {
+    const title = fillCopyV2(entry.title, fullWords);
+    const sub = fillCopyV2(entry.sub, fullWords);
+    const regFams = coveyReport.kit.inferFamilies(`${title} ${sub}`);
+    const tsFams = inferCopyFamilies(`${title} ${sub}`);
+    assert.deepEqual([...regFams].sort(), [...tsFams].sort(), `${entry.id} 前后端家族反推不一致`);
+    if (entry.family) {
+      assert.ok(regFams.has(entry.family), `${entry.id} 声明家族 ${entry.family} 未被正则反推命中：${title} / ${sub}`);
+    }
+    if (nonHoursWatch.has(entry.id)) {
+      assert.equal(regFams.has('hours'), false, `${entry.id} 被误判为 hours：${title} / ${sub}`);
+    }
+    // 服务端形状只含 {id, title, sub} 时，按 id 查表 + 正则都能拿到完整声明家族
+    const srvShape = { id: entry.id, title, sub };
+    const srvReg = coveyReport.kit.posterFamilies(srvShape);
+    const srvTs = posterTemplateFamilies(srvShape, bank);
+    if (entry.family) {
+      assert.ok(srvReg.has(entry.family) && srvTs.has(entry.family), `服务端形状 ${entry.id} 未识别家族 ${entry.family}`);
+    }
+  }
+  // 服务端形状碰撞：p05(night) 在 m19/m36、p13(parallel) 在 m15 上均被入口自动替换
+  const srvCollision = {
+    ...sampleRich,
+    draw: { ...sampleRich.draw, motif: 'm36', variant: 0 },
+    copy: { poster: { id: 'p05', title: '两句话之间隔了 6.9 小时', sub: '02:26 到 09:19 这段空档，AI 跑了 40 小时。' }, caption: null, quip: null },
+  };
+  assert.ok(!renderV2Motif(srvCollision).includes('两句话之间隔了 6.9 小时'), '服务端形状 p05 在 m36 上未去重');
+  // poster=null 过渡态：主角看点撞主体家族时 renderMotif 也去重
+  const nullPosterView = {
+    ...sampleRich,
+    draw: { ...sampleRich.draw, motif: 'm33', variant: 0 },
+    story: 'book',
+    copy: { poster: null, caption: null, quip: null },
+  };
+  assert.ok(!renderV2Motif(nullPosterView).includes('>一个话题追了 9 天<'), 'poster=null 时 m33 附注未避开 book 家族');
+  // kit.facts done=0 时归 scale 不归 pass
+  const zeroDoneView = { ...sampleRich, hidden: ['pass_rate'], metrics: { ...sampleRich.metrics, done: 0, pass_rate: null } };
+  const fNoScale = coveyReport.kit.facts(zeroDoneView, ['scale']);
+  assert.equal(fNoScale.some((r) => r.key === 'done'), false, 'done=0 显示新开任务时应归 scale 并被 excludeFamilies 排除');
+
+  // 5. 长周期措辞一致、best_day 缺失不崩溃、工坊周期消失自动回落
+  const v60 = makeRichLongView('rolling_90d', 60, '2026-10-17');
+  for (const mid of ['m01', 'm02', 'm05', 'm07', 'm17', 'm21', 'm22', 'm28', 'm32']) {
+    const svg = renderV2Motif({ ...v60, draw: { ...v60.draw, motif: mid, variant: 0 } });
+    assert.ok(!svg.includes('每日工时') && !svg.includes('每日运行状态') && !svg.includes('每日立面剖面'), `${mid} 在 60 天分段图仍写“每日”`);
+    assert.ok(!svg.includes('本周最忙一天') && !svg.includes('每周一页'), `${mid} 在 60 天仍写“本周/每周”`);
+  }
+  const m24NoBf = renderV2Motif({
+    ...makeRichLongView('rolling_30d', 30, '2026-11-15'),
+    hidden: ['battlefield'],
+    metrics: { ...makeRichLongView('rolling_30d', 30, '2026-11-15').metrics, battlefield: null },
+    draw: { ...v60.draw, motif: 'm24', variant: 0 },
+  });
+  assert.ok(m24NoBf.includes('精选 7 枚足迹章') && !m24NoBf.includes('本周最忙日'), 'm24 长周期无主战场退路措辞与印章数不符');
+  const noBest = { ...v60, metrics: { ...v60.metrics, best_day: null } };
+  assert.doesNotThrow(() => factsWordsV2(noBest), 'factsWordsV2 缺 best_day 不应崩溃');
+  for (const mEntry of catalog.motifs) {
+    assert.doesNotThrow(() => renderV2Motif({ ...noBest, draw: { ...noBest.draw, motif: mEntry.id, variant: 0 } }), `${mEntry.id} 缺 best_day 崩溃`);
+  }
+  const studioSrc = fs.readFileSync(path.join(WEB, 'client/src/cv/UsageReportStudio.tsx'), 'utf8');
+  assert.ok(studioSrc.includes('const effectiveTab'), 'UsageReportStudio.tsx 缺少选中周期消失后的自动回落保护');
 });

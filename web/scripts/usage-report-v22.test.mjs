@@ -372,11 +372,11 @@ test('v2.2 语义细节回归（m02/m23/m19/m16/m03/m17）', () => {
   const m02Svg = renderV2Motif(m02View);
   assert.equal((m02Svg.match(/365 轮/g) || []).length, 1, 'm02 重复打印了完成轮次行');
 
-  // #7 m23：tokens 或 models_by_hours 被 hidden 时走退路
+  // #7 m23：tokens 被 hidden 时入口门控自动切离 m23 不再退回工时，models_by_hours 隐藏时改画工具结构
   const m23HideTok = renderV2Motif(makeV22View('weekly_7d', {
     root: { draw: { motif: 'm23', variant: 0 }, hidden: ['tokens'] },
   }));
-  assert.ok(m23HideTok.includes('COVEY 针式工时流水单') && !m23HideTok.includes('亿'), 'm23 未遵守 tokens hidden');
+  assert.ok(!m23HideTok.includes('data-motif="m23"') && !m23HideTok.includes('亿'), 'm23 缺 tokens 时未在入口切走或仍输出 token');
   const m23HideModels = renderV2Motif(makeV22View('weekly_7d', {
     root: { draw: { motif: 'm23', variant: 0 }, hidden: ['models_by_hours'] },
   }));

@@ -111,9 +111,14 @@
     const ex = lx, ey = 260, ew = span, eh = 304;
     const plotL = ex + 64, plotR = ex + ew - 16, plotW = plotR - plotL;
     const baseY = ey + 252, barMaxH = 152;
+    const bKind = items[0] && items[0].kind;
+    const isSeg = !isDaily && (bKind === 'weekly' || bKind === 'segment');
+    const elevTitle = isDaily
+      ? '0–24 点每 3 小时立面剖面（小时）'
+      : (bKind === 'weekly' ? '按周累计立面剖面（小时）' : (bKind === 'segment' ? '分段累计立面剖面（小时）' : `近 ${m.days} 天每日立面剖面（小时）`));
     out.push(
       `<rect x="${ex}" y="${ey}" width="${ew}" height="${eh}" fill="${c.band}" fill-opacity="0.38" stroke="${c.ink}" stroke-opacity="0.55" stroke-width="1.3"/>`,
-      k.text(isDaily ? '0–24 点每 3 小时立面剖面（小时）' : `近 ${m.days} 天每日立面剖面（小时）`, ex + 14, ey + 26, {size: 13.5, weight: 700, fill: c.muted, width: 290}),
+      k.text(elevTitle, ex + 14, ey + 26, {size: 13.5, weight: 700, fill: c.muted, width: 290}),
       k.text(`上限 ${k.one(yCap)} 小时`, ex + ew - 14, ey + 26, {size: 13, weight: 700, fill: c.muted, anchor: 'end', mono: true}),
       // 零基线与中值参考虚线（标尺刻度放在左侧轴槽外，绝不撞柱体）
       `<line x1="${plotL}" y1="${baseY}" x2="${plotR}" y2="${baseY}" stroke="${c.ink}" stroke-width="1.6"/>`,
@@ -156,7 +161,7 @@
         out.push(k.text('0', cx.toFixed(1), baseY - 6, {size: 11.5, fill: c.muted, anchor: 'middle', mono: true}));
       }
       const xLbl = isDaily ? (it.isPartial ? `${it.date}*` : it.date) : (it.isPartial ? `${it.label}*` : it.label);
-      out.push(k.text(xLbl, cx.toFixed(1), baseY + 24, {size: isDaily ? 11 : 13.5, weight: 700, fill: hi ? c.accent : c.muted, anchor: 'middle', mono: isDaily}));
+      out.push(k.text(xLbl, cx.toFixed(1), baseY + 24, {size: isDaily || isSeg ? 11 : 13.5, weight: 700, fill: hi ? c.accent : c.muted, anchor: 'middle', mono: isDaily || isSeg, width: Math.max(24, step - 4)}));
     });
 
     // 黄色工程引线仅标最忙柱（高柱引线抬到上限虚线上方，绝不被上限虚线穿过）
@@ -168,7 +173,7 @@
         : Math.max(ey + 54, pkTopY - 24);
       const elbowX = goLeft ? pkCx - 22 : pkCx + 22;
       const shelfX = goLeft ? Math.max(plotL + 6, elbowX - 165) : Math.min(plotR - 6, elbowX + 165);
-      const callTxt = `${isDaily ? pkItem.spanLabel : pkItem.label} 最忙 ${k.one(pkItem.value)} 小时`;
+      const callTxt = `${isDaily || isSeg ? pkItem.spanLabel : pkItem.label} 最忙 ${k.one(pkItem.value)} 小时`;
       out.push(
         `<circle cx="${pkCx.toFixed(1)}" cy="${pkTopY.toFixed(1)}" r="3.5" fill="${c.accent}"/>`,
         `<polyline points="${pkCx.toFixed(1)},${pkTopY.toFixed(1)} ${elbowX.toFixed(1)},${elbowY.toFixed(1)} ${shelfX.toFixed(1)},${elbowY.toFixed(1)}" fill="none" stroke="${c.accent}" stroke-width="1.5"/>`,

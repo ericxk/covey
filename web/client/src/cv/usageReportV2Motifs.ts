@@ -51,6 +51,8 @@ interface CoveyReportApi {
   W: number;
   H: number;
   FALLBACK: string;
+  registerCopyBank?: (bank: unknown) => void;
+  isEligible?: (id: string, view: UsageReportV2View) => boolean;
   resolve: (view: UsageReportV2View) => string;
   renderMotif: (view: UsageReportV2View, opts?: Record<string, unknown>) => string;
   info: (id: string) => { palettes: CoveyReportPaletteMeta[] } | null;
@@ -63,6 +65,11 @@ function getRegistry(): CoveyReportApi {
     throw new Error('用量战报共享母题注册表尚未加载');
   }
   return root.CoveyReport;
+}
+
+/** 注册文案库元数据表，供共享 registry.js 按服务端短句 id 反查声明的 family/prints */
+export function registerV2CopyBank(bank: unknown): void {
+  getRegistry().registerCopyBank?.(bank);
 }
 
 export function registeredV2Motifs(): string[] {

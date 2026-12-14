@@ -103,7 +103,7 @@
         out.push(`<circle cx="${(bx + bw / 2).toFixed(1)}" cy="${(y + h - 3).toFixed(1)}" r="2.2" fill="${c.muted}" fill-opacity="0.5"/>`);
       }
       const wkLbl = isLastPartial ? `${d.label}*` : d.label;
-      out.push(k.text(wkLbl, (bx + bw / 2).toFixed(1), y + h + 24, {size: lblSize, weight: i === pk ? 800 : 700, fill: i === pk ? c.ink : c.muted, anchor: 'middle'}));
+      out.push(k.text(wkLbl, (bx + bw / 2).toFixed(1), y + h + 24, {size: lblSize, weight: i === pk ? 800 : 700, fill: i === pk ? c.ink : c.muted, anchor: 'middle', width: Math.max(24, step - 6)}));
     });
     return out.join('');
   }
@@ -155,7 +155,9 @@
           sub: pk.hours > 0 ? `单小时累计 ${k.one(pk.hours)} 小时` : '当日平稳运行',
         }
       : {
-          label: m.days >= 7 ? '本周最忙一天' : `近 ${m.days} 天最忙一天`,
+          label: view.period === 'weekly_7d'
+            ? (k.isMondayWeek(view) ? '本周最忙一天' : `近 ${m.days} 天最忙一天`)
+            : '全期最忙一天',
           value: `${pk.label} ${k.one(pk.hours)} 小时`,
           sub: `${pk.sub}${view.partial ? ` · ${cutTxt || '今日未完结'}` : ''}`,
         };
@@ -231,8 +233,14 @@
       `<rect x="40" y="478" width="520" height="2.5" fill="${c.ink}"/>`,
     );
 
-    // 同宽瑞士节奏图（周版峰柱顶标数、今日空心，日版留 0/6/12/18/24 标尺与昼夜图例）
-    const chartTitle = isDaily ? '24 小时干活节奏' : `近 ${m.days} 天每日工时（小时）`;
+    // 同宽瑞士节奏图（周版峰柱顶标数、今日空心；长周期按周/分段聚合，图题与图例同步切换口径）
+    const dayCount = (view.series.days || []).length;
+    const isSeg = !isDaily && dayCount > 7;
+    const bktsPreview = isSeg ? k.buckets(view, 7) : [];
+    const isWeeklySeg = isSeg && bktsPreview[0] && bktsPreview[0].kind === 'weekly';
+    const chartTitle = isDaily
+      ? '24 小时干活节奏'
+      : (isWeeklySeg ? '按周累计工时（小时）' : (isSeg ? '分段累计工时（小时）' : `近 ${m.days} 天每日工时（小时）`));
     out.push(k.text(chartTitle, 40, 512, {size: 16, weight: 800, fill: c.ink, width: 225}));
     if (isDaily && k.has(view, 'night_hours')) {
       const dayH = Math.max(0, Number(m.hours || 0) - Number(m.night_hours || 0));
@@ -246,7 +254,7 @@
       if (view.partial) {
         out.push(
           `<rect x="346" y="501" width="11" height="11" fill="${c.night}"/>`,
-          k.text('异色柱为峰 · 空心为今日未完结', 560, 511, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end', width: 214}),
+          k.text(isSeg ? '异色柱为峰 · 空心为末段未完结' : '异色柱为峰 · 空心为今日未完结', 560, 511, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end', width: 214}),
         );
       } else {
         out.push(k.text(`最忙 ${pk.label} ${k.one(pk.hours)} 小时`, 560, 511, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end', width: 280}));

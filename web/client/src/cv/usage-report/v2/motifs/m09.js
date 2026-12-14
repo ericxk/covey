@@ -98,8 +98,10 @@
           out.push(k.text(`${k.one(it.value)} h`, Math.max(fx + 28, Math.min(fx + fw - 28, cx)).toFixed(1), Math.max(fy + 48, by - 7).toFixed(1), {size: 12, weight: 800, fill: c.filmHi, anchor: 'middle', mono: true}));
         }
       }
+      const bKind = items[0] && items[0].kind;
+      const isSeg = !isDaily && (bKind === 'weekly' || bKind === 'segment');
       const xLbl = isDaily ? it.date : (it.isPartial ? `${it.label}*` : it.label);
-      out.push(k.text(xLbl, cx.toFixed(1), fy + fh + 20, {size: isDaily ? 12.5 : 14, weight: hi ? 800 : 700, fill: hi ? c.band : c.muted, anchor: 'middle', mono: isDaily}));
+      out.push(k.text(xLbl, cx.toFixed(1), fy + fh + 20, {size: isDaily || isSeg ? 12 : 14, weight: hi ? 800 : 700, fill: hi ? c.band : c.muted, anchor: 'middle', mono: isDaily || isSeg, width: Math.max(24, step - 6)}));
     });
 
     // 主票演职双栏注记（替代千篇一律三栏）
@@ -116,7 +118,7 @@
       `<line x1="${lx}" y1="${crY}" x2="${rx}" y2="${crY}" stroke="${c.rule}" stroke-width="1.5"/>`,
       `<line x1="${W / 2}" y1="${crY + 14}" x2="${W / 2}" y2="${crY + 92}" stroke="${c.rule}" stroke-width="1.3"/>`,
       k.text(peakTitle, lx, crY + 30, {size: 13.5, weight: 700, fill: c.muted, width: span / 2 - 14}),
-      k.text(isDaily ? `${pkItem.spanLabel} · ${k.one(pkItem.value)} h` : `${pkItem.label} · ${k.one(pkItem.value)} 小时`, lx, crY + 66, {size: 22, weight: 800, fill: c.band, width: span / 2 - 14, num: true}),
+      k.text(isDaily || (items[0] && (items[0].kind === 'weekly' || items[0].kind === 'segment')) ? `${pkItem.spanLabel} · ${k.one(pkItem.value)} h` : `${pkItem.label} · ${k.one(pkItem.value)} 小时`, lx, crY + 66, {size: 22, weight: 800, fill: c.band, width: span / 2 - 14, num: true}),
       k.text(m.done > 0 && k.has(view, 'pass_rate') && m.pass_rate != null ? `一次跑通率 ${k.pct(m.pass_rate)}` : (m.done > 0 ? `累计完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`), lx, crY + 90, {size: 13.5, weight: 600, fill: c.muted, width: span / 2 - 14}),
 
       k.text(rightMeta.k, W / 2 + 16, crY + 30, {size: 13.5, weight: 700, fill: c.muted, width: span / 2 - 16}),

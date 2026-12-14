@@ -42,9 +42,10 @@
     const cutTxt = k.cutoffText(view);
     const lx = 44, rx = W - 44, span = rx - lx;
 
-    const ownerInputs = Math.max(1, Math.round(Number(m.owner_inputs || 0)));
-    const minsPer = Number(m.minutes_per_input || 0);
-    const roundsPer = Number(m.rounds_per_input || 0);
+    const hasLeverage = k.has(view, 'leverage') && Number(m.owner_inputs || 0) >= 1 && Number(m.minutes_per_input || 0) > 0;
+    const ownerInputs = hasLeverage ? Math.round(Number(m.owner_inputs || 0)) : 0;
+    const minsPer = hasLeverage ? Number(m.minutes_per_input || 0) : 0;
+    const roundsPer = hasLeverage ? Number(m.rounds_per_input || 0) : 0;
     const levAux = k.coverageNote(view, 'leverage');
     const minsDisplay = minsPer >= 10 ? k.fixedHalfEven(minsPer, 0) : k.one(minsPer);
     const hrsText = Number(m.hours || 0) >= 1000
@@ -56,8 +57,12 @@
         })()
       : k.one(m.hours);
 
-    const headTitle = minsPer >= 45 ? '话不多，压得住场。' : '寥寥几句，撬开长活。';
-    const headSub = k.spaced(`短臂压着全期产出，长臂挂着亲口说出的 ${k.comma(ownerInputs)} 句话。`);
+    const headTitle = !hasLeverage
+      ? '本期未记亲口话数。'
+      : (minsPer >= 45 ? '话不多，压得住场。' : '寥寥几句，撬开长活。');
+    const headSub = hasLeverage
+      ? k.spaced(`短臂压着全期产出，长臂挂着亲口说出的 ${k.comma(ownerInputs)} 句话。`)
+      : '本期缺少亲口输入统计，不估算杠杆比。';
 
     // 杆秤几何：提纽在 x=224，左短臂秤盘在 x=122，右长臂秤砣随分钟/句位置滑动（x=356..498）
     const fx = 224, fy = 226, beamY = 278;
@@ -139,13 +144,15 @@
       `<polygon points="${weightX - 18},362 ${weightX + 18},362 ${weightX + 24},382 ${weightX + 19},406 ${weightX - 19},406 ${weightX - 24},382" fill="${c.brass}" stroke="${c.ink}" stroke-width="1.4" stroke-linejoin="round"/>`,
       k.text('砣', weightX, 391, {size: 16, weight: 800, fill: c.brass_ink, anchor: 'middle', family: k.SERIF}),
       k.text('亲口说了', weightX, 434, {size: 13, weight: 700, fill: c.muted, anchor: 'middle'}),
-      k.text(`${k.comma(ownerInputs)} 句`, weightX, 462, {size: 22, weight: 900, fill: c.accent, anchor: 'middle', num: true, width: 160}),
+      k.text(hasLeverage ? `${k.comma(ownerInputs)} 句` : '暂无记录', weightX, 462, {size: 22, weight: 900, fill: c.accent, anchor: 'middle', num: true, width: 160}),
 
       // 中央焦点大数字：每句换来分钟数
       `<line x1="${lx + 60}" y1="${490}" x2="${rx - 60}" y2="${490}" stroke="${c.rule}" stroke-width="1.2" stroke-dasharray="4 4"/>`,
-      k.numUnit(minsDisplay, '分钟 / 句', W / 2, 560, {
-        size: 68, unitSize: 24, weight: 900, unitWeight: 700, fill: c.accent, anchor: 'middle', width: 470, track: -2, dx: 9,
-      }),
+      hasLeverage
+        ? k.numUnit(minsDisplay, '分钟 / 句', W / 2, 560, {
+            size: 68, unitSize: 24, weight: 900, unitWeight: 700, fill: c.accent, anchor: 'middle', width: 470, track: -2, dx: 9,
+          })
+        : k.text('暂无杠杆数据', W / 2, 554, {size: 32, weight: 800, fill: c.muted, anchor: 'middle'}),
 
       // 底部双栏去重辅证
       `<line x1="${lx}" y1="${594}" x2="${rx}" y2="${594}" stroke="${c.rule}" stroke-width="1.5"/>`,
@@ -170,5 +177,5 @@
     return out.join('');
   }
 
-  root.CoveyReport.register('m35', render, {palettes: PALETTES, heroFamilies: ['leverage']});
+  root.CoveyReport.register('m35', render, {palettes: PALETTES, heroFamilies: ['leverage'], requires: ['leverage'], series: 'art'});
 })(typeof window !== 'undefined' ? window : globalThis);

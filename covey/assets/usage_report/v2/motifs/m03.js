@@ -78,7 +78,9 @@
           : (isDaily ? `${k.pad2(m.hot_hour || 0)} 点档` : `${m.active_days} / ${m.days} 天`),
         sub: busyHours > 0
           ? (isDaily ? '全天 24 小时窗口' : `共 ${m.active_days} / ${m.days} 天有活`)
-          : (isDaily ? `连跑第 ${m.streak} 天` : `最忙 ${view.period === 'weekly_7d' ? m.best_day.weekday : k.shortDate(m.best_day.date)}`),
+          : (isDaily
+            ? `连跑第 ${m.streak} 天`
+            : (m.best_day ? `最忙 ${view.period === 'weekly_7d' ? m.best_day.weekday : k.shortDate(m.best_day.date)}` : `累计 ${k.one(m.hours)} 小时`)),
       },
     ];
 
@@ -175,5 +177,5 @@
     return out.join('');
   }
 
-  root.CoveyReport.register('m03', render, {palettes: PALETTES, heroFamilies: ['continuous']});
+  root.CoveyReport.register('m03', render, {palettes: PALETTES, heroFamilies: ['continuous'], requires: ['nonstop'], series: 'objects'});
 })(typeof window !== 'undefined' ? window : globalThis);
