@@ -7,9 +7,9 @@ import urllib.error
 import urllib.request
 from unittest import mock
 
-from covey.backends.gateway.relay import (BOTH, GAVE_UP, LIMITED, OPENING_BYTES, REASON, RECOVERED,
-                                                  RETRYING, Busy, BusyRelay, blocked_response, busy_detail, limit_wait,
-                                                  stream_failure)
+from covey.backends.gateway.relay import (BOTH, DROPPED, GAVE_UP, GUARD_PENDING, LIMITED, OPENING_BYTES, REASON,
+                                                  RECOVERED, RETRYING, Busy, BusyRelay, StreamGuard, blocked_response,
+                                                  busy_detail, limit_wait, masked, stream_failure)
 from covey.core.serving import LoopbackServer
 
 SUB = {"thread-id": "child-thread-1", "x-openai-subagent": "collab_spawn"}  # A Codex sub-agent's request.
@@ -86,14 +86,14 @@ class RelayTests(unittest.TestCase):
         return upstream
 
     def test_capacity_429s_are_held_and_sent_again_at_once_until_an_answer_comes(self):
-        ok = (200, {"Content-Type": "text/event-stream"}, b"data: one\n\ndata: two\n\n")
+        ok = (200, {"Content-Type": "text/event-stream"}, ANSWER)
         upstream = self.upstream([(429, {}, BUSY)] * 3 + [ok])
         notes, logs = [], []
         started = time.monotonic()
         with relay_for(upstream.url, notify=notes.append, log=logs.append) as relay:
             status, headers, body = post(relay.base_url)
         self.assertLess(time.monotonic() - started, 1.5)  # No backoff between the tries.
-        self.assertEqual((status, body), (200, b"data: one\n\ndata: two\n\n"))  # Codex never saw the 429s.
+        self.assertEqual((status, body), (200, ANSWER))  # Codex never saw the 429s.
         self.assertEqual(headers["Content-Type"], "text/event-stream")
         self.assertEqual(notes, [])  # A burst shorter than SHOW_AFTER is only counted; the card never hears of it.
         self.assertEqual(len(upstream.seen), 4)
@@ -311,12 +311,14 @@ class RelayTests(unittest.TestCase):
         self.assertEqual([line.split(" (")[0] for line in logs], ["acme passing fault, sent again in 0s"] * 2)
         self.assertIn("(1/2) status=502 body=bad gateway", logs[0])
         self.assertIn("(2/2) empty stream", logs[1])
-        # Still failing after two more tries: the last answer goes on as it came, and nothing is sent a fourth time.
-        for last in [(503, {}, b"still down"), (200, SSE, b"")]:
+        # Still failing after two more tries: the last answer goes on, and nothing is sent a fourth time. A 503 as it
+        # came; a stream still empty ends on the error event of a stream the upstream cut off, which Codex tries again.
+        cut_off = stream_failure("openai", DROPPED, blocked=False)
+        for last, passed in [((503, {}, b"still down"), b"still down"), ((200, SSE, b""), cut_off)]:
             upstream = self.upstream([last, last, last])
             with relay_for(upstream.url) as relay:
                 status, _, body = post(relay.base_url)
-            self.assertEqual((status, body, len(upstream.seen)), (last[0], last[2], 3))
+            self.assertEqual((status, body, len(upstream.seen)), (last[0], passed, 3))
         # Not a passing fault: a 501 and a 400 go on at once.
         for other in [(501, {}, b"no"), (400, {}, b"bad")]:
             upstream = self.upstream([other])
@@ -394,6 +396,141 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(written, CREATED + delta + stream_failure("openai", "upstream stream ended early", blocked=False))
         self.assertTrue(handler.close_connection)
         self.assertEqual(logs, ["acme upstream dropped mid-answer: ConnectionResetError"])
+
+    def test_a_stream_closed_before_its_last_event_ends_on_an_error_event(self):
+        # A clean close is no answer's end on its own: only response.completed (or another of STREAM_ENDS) is. Codex
+        # tries a server_error again; the half event the upstream was sending is dropped, as Codex would drop it.
+        delta = b'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"o"}\n\n'
+        half = b'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"k'
+        cut_off = stream_failure("openai", DROPPED, blocked=False)
+        mixed = {"Content-Type": "Text/Event-Stream; charset=utf-8"}  # An event stream in any case.
+        for headers, sent, passed in [(SSE, CREATED + delta, CREATED + delta + cut_off),
+                                      (SSE, CREATED + delta + half, CREATED + delta + cut_off),
+                                      (mixed, CREATED + delta, CREATED + delta + cut_off),
+                                      (mixed, CREATED + delta + BLOCKED_EVENT,
+                                       CREATED + delta + stream_failure("openai", PROHIBITED, blocked=True)),
+                                      (SSE, ANSWER, ANSWER)]:
+            with self.subTest(headers=headers, sent=sent[-60:]):
+                logs = []
+                upstream = self.upstream([(200, headers, sent)])
+                with relay_for(upstream.url, log=logs.append) as relay:
+                    status, _, body = post(relay.base_url)
+                self.assertEqual((status, body, len(upstream.seen)), (200, passed, 1))
+                ended_early = passed.endswith(cut_off)
+                early = "acme upstream ended early: the stream closed before its last event"
+                self.assertEqual(logs, [early] * ended_early)
+
+    def test_an_upstream_that_drops_after_the_last_event_leaves_the_answer_whole(self):
+        chunks = iter([ANSWER, ConnectionResetError()])
+
+        def read1(size):
+            chunk = next(chunks, b"")
+            if isinstance(chunk, Exception):
+                raise chunk
+            return chunk
+
+        response = mock.MagicMock(status=200, headers={"Content-Type": "text/event-stream"})
+        response.__enter__.return_value = response
+        response.read1.side_effect = read1
+        handler = mock.Mock(headers={}, path="/v1/responses", command="POST")
+        handler.close_connection = False
+        logs = []
+        relay = relay_for("http://127.0.0.1:1", log=logs.append)
+        self.addCleanup(relay.server.server_close)
+        with mock.patch("covey.backends.gateway.relay.NO_REDIRECT.open", return_value=response):
+            relay.forward(handler, b"{}")
+        written = b"".join(call.args[0] for call in handler.wfile.write.call_args_list)
+        self.assertEqual(written, ANSWER)  # No error after response.completed: Codex would run a finished turn again.
+        self.assertTrue(handler.close_connection)
+        self.assertEqual(logs, ["acme upstream dropped after the stream's last event: ConnectionResetError"])
+
+    def test_upstream_words_in_the_log_have_credentials_and_emails_hidden(self):
+        said = json.dumps({"error": {"code": "401", "message": "key Bearer sk-live-1234 of ops@example.com, "
+                                                                "token=abc123 refused"}}).encode()
+        line = busy_detail(said)
+        self.assertEqual(line, "code=401 message=key Bearer [已隐藏] of <email>, token=[已隐藏] refused")
+        self.assertEqual(masked("x" * 400, 300), "x" * 299 + "…")
+
+
+class StreamGuardEndTests(unittest.TestCase):
+    """Whether a stream got to its last event, read event by event as it passes, also for an event too long to hold
+    (GUARD_PENDING) and whatever way the reads split it."""
+
+    BIG = "x" * (GUARD_PENDING + 5000)
+
+    def run_guard(self, wire, data, cuts):
+        """``data`` fed in pieces cut at ``cuts``: (finished, bytes passed on, the guard)."""
+        guard, out, start = StreamGuard(wire), b"", 0
+        for cut in [*cuts, len(data)]:
+            out += guard.feed(data[start:cut])
+            start = cut
+        out += guard.close()
+        return guard.finished, out, guard
+
+    def splits(self, data, *marks):
+        """Read cuts to try: none, every 4093 bytes, and one just inside each of ``marks`` (an event boundary or a
+        key split between two reads)."""
+        yield ()
+        yield tuple(range(4093, len(data), 4093))
+        for mark in marks:
+            if mark in data:
+                at = data.rindex(mark)
+                yield tuple(sorted({1000, at + 1, at + len(mark) - 1}))
+
+    def test_an_answer_whose_last_event_is_too_long_to_hold_is_still_whole(self):
+        delta = b'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"o"}\n\n'
+        output = [{"type": "message", "content": [{"type": "output_text", "text": self.BIG}]}]
+        named = ("event: response.completed\ndata: " + json.dumps(
+            {"type": "response.completed", "response": {"output": output}}) + "\n\n").encode()
+        # No event line, keys sorted: its own type comes last, after the nested ones.
+        sorted_keys = ("data: " + json.dumps({"response": {"output": output}, "sequence_number": 9,
+                                             "type": "response.completed"}, sort_keys=True) + "\n\n").encode()
+        for last in (named, sorted_keys):
+            data = delta + last
+            for cuts in self.splits(data, b"\n\n", b'"type": "response.completed"'):
+                with self.subTest(event=last[:20], cuts=cuts[:3]):
+                    finished, out, _ = self.run_guard("openai", data, cuts)
+                    self.assertEqual((finished, out), (True, data))
+
+    def test_an_answer_cut_off_inside_or_after_an_event_too_long_to_hold_is_not(self):
+        call = ("event: response.output_item.done\ndata: " + json.dumps({"type": "response.output_item.done", "item": {
+            "type": "function_call", "arguments": json.dumps({"type": "response.completed", "content": self.BIG})}})
+            + "\n\n").encode()
+        for data in (call, call[:-5000]):
+            for cuts in self.splits(data, b"\n\n"):
+                with self.subTest(whole=data is call, cuts=cuts[:3]):
+                    finished, out, guard = self.run_guard("openai", data, cuts)
+                    self.assertEqual((finished, out), (False, data))
+                    # The error is an event of its own, even after an event passed on half.
+                    self.assertEqual(guard.dropped(), b"\n\n" * (data is not call) + stream_failure(
+                        "openai", DROPPED, blocked=False))
+
+    def test_a_gemini_stream_ends_on_a_finish_reason_not_on_an_error_or_its_words(self):
+        def chunk(obj):
+            return ("data: " + json.dumps(obj) + "\r\n\r\n").encode()
+
+        text = chunk({"candidates": [{"content": {"parts": [{"text": 'it said "finishReason"'}]}}]})
+        finish = chunk({"candidates": [{"content": {"parts": []}, "finishReason": "STOP"}]})
+        enveloped = chunk({"response": {"candidates": [{"content": {"parts": []}, "finishReason": "STOP"}]}})
+        big_call = chunk({"candidates": [{"content": {"parts": [{"functionCall": {"name": "write_file", "args": {
+            "content": self.BIG}}}]}, "finishReason": "STOP"}]})
+        for data, finished in [(text + finish, True), (text + enveloped, True), (text, False),
+                               (text + chunk({"error": {"code": 500, "message": "boom"}}), False),
+                               (text + big_call, True), (text + big_call[:-3000], False)]:
+            for cuts in self.splits(data, b"\r\n\r\n", b'"finishReason"'):
+                with self.subTest(data=data[-40:], cuts=cuts[:3]):
+                    self.assertEqual(self.run_guard("gemini", data, cuts)[0], finished)
+
+    def test_an_anthropic_stream_ends_on_message_delta_message_stop_or_an_error(self):
+        delta = (b'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,'
+                 b'"delta":{"type":"text_delta","text":"message_stop"}}\n\n')
+        for last, finished in [(b'event: message_stop\ndata: {"type":"message_stop"}\n\n', True),
+                               (b'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":'
+                                b'"end_turn"}}\n\n', True),
+                               (b'event: error\ndata: {"type":"error","error":{"type":"api_error"}}\n\n', True),
+                               (b'event: ping\ndata: {"type": "ping"}\n\n', False), (b"", False)]:
+            with self.subTest(last=last[:20]):
+                self.assertEqual(self.run_guard("anthropic", delta + last, ())[0], finished)
 
 
 if __name__ == "__main__":

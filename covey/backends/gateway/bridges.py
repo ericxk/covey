@@ -20,9 +20,9 @@ from typing import Any
 from covey.backends.gateway.relay import (
     AUTH_HEADERS,
     DROPPED,
-    EMAIL,
     GEMINI_BLOCKED,
     HOP,
+    STREAM_ENDS,
     BusyTransport,
     blocked_error,
     blocked_response,
@@ -31,6 +31,7 @@ from covey.backends.gateway.relay import (
     disable_anthropic_thinking,
     event_blocked,
     is_loopback,
+    masked,
     normalize_anthropic_messages,
     pass_stream,
     read_http_body,
@@ -59,6 +60,11 @@ _PASSTHROUGH_HOP = HOP | {"accept-encoding"}
 # KEEPALIVE, an SSE comment: no protocol content, and agy counts it as the stream being alive.
 KEEPALIVE_EVERY = 15.0
 KEEPALIVE = b": keepalive\r\n\r\n"
+# The Anthropic stream's own keepalive, which Anthropic's API sends too and any client of it skips (Claude Code 2.1.346
+# answered whole with one every second through a quiet stretch). An upstream that thinks without a summary, or writes a
+# tool call's arguments only once they are whole, leaves the stream silent, and Claude Code gives up on a stream silent
+# for 10 minutes by default.
+PING = b'event: ping\ndata: {"type": "ping"}\n\n'
 ERROR_CHARS = 300  # Of the upstream's words on a failed stream, in relay.log.
 
 
@@ -190,7 +196,7 @@ class PrefixedStream:
 
 
 # The events that end a Responses stream; one that stops before any of them was cut off.
-FINAL_EVENTS = frozenset({"response.completed", "response.incomplete", "response.failed", "error"})
+FINAL_EVENTS = STREAM_ENDS["openai"]
 
 
 def upstream_events(resp):
@@ -713,32 +719,27 @@ def _event_error_text(ev: dict[str, Any]) -> str:
     return clip_text(json.dumps(err, ensure_ascii=False), 400)
 
 
-class GeminiSse:
-    """One ``streamGenerateContent`` answer on its way to the client: its chunks, and the KEEPALIVE a thread of its own
-    writes whenever KEEPALIVE_EVERY seconds pass with nothing written, under one lock. ``text`` and ``calls`` count
-    the answer's words and tool calls sent, for relay.log. ``stop`` ends the thread; nothing is written after it."""
+class KeptAlive:
+    """An event stream on its way to the client, and a thread of its own that writes ``keepalive`` whenever
+    KEEPALIVE_EVERY seconds pass with nothing written, under one lock. ``text`` and ``calls`` count the answer's words
+    and tool calls sent, for relay.log. ``stop`` ends the thread; nothing is written after it."""
 
-    def __init__(self, handler):
+    def __init__(self, handler, keepalive: bytes, name: str):
         self.handler = handler
+        self.keepalive = keepalive
         self.lock = threading.Lock()
         self.done = threading.Event()
         self.last = time.monotonic()
         self.text = 0
         self.calls = 0
-        self.thread = threading.Thread(target=self.beat, name="gemini-keepalive", daemon=True)
+        self.thread = threading.Thread(target=self.beat, name=name, daemon=True)
         self.thread.start()
 
-    def send(self, chunk: dict[str, Any]) -> None:
-        data = ("data: " + json.dumps(chunk, ensure_ascii=False) + "\n\n").encode("utf-8")
+    def write(self, data: bytes) -> None:
         with self.lock:
             self.handler.wfile.write(data)
             self.handler.wfile.flush()
             self.last = time.monotonic()
-        for part in chunk["candidates"][0]["content"]["parts"]:
-            if "functionCall" in part:
-                self.calls += 1
-            elif not part.get("thought"):
-                self.text += len(part["text"])
 
     def beat(self) -> None:
         wait = KEEPALIVE_EVERY
@@ -749,10 +750,10 @@ class GeminiSse:
                 quiet = time.monotonic() - self.last
                 if quiet >= KEEPALIVE_EVERY:
                     try:
-                        self.handler.wfile.write(KEEPALIVE)
+                        self.handler.wfile.write(self.keepalive)
                         self.handler.wfile.flush()
                     except OSError:
-                        return  # The client hung up; the answer's next chunk meets the same error and logs it.
+                        return  # The client hung up; the answer's next write meets the same error and logs it.
                     self.last, quiet = time.monotonic(), 0.0
             wait = KEEPALIVE_EVERY - quiet
 
@@ -760,6 +761,40 @@ class GeminiSse:
         with self.lock:  # Waits out a keepalive being written; the thread starts none after this.
             self.done.set()
         self.thread.join()
+
+    def facts(self, model: str, effort: str, started: float) -> str:
+        """The answer so far, for its relay.log line."""
+        ms = round((time.monotonic() - started) * 1000)
+        return f"model={model} effort={effort} ms={ms} sent_text={self.text} sent_calls={self.calls}"
+
+
+class GeminiSse(KeptAlive):
+    """A ``streamGenerateContent`` answer, kept alive with KEEPALIVE comments."""
+
+    def __init__(self, handler):
+        super().__init__(handler, KEEPALIVE, "gemini-keepalive")
+
+    def send(self, chunk: dict[str, Any]) -> None:
+        self.write(("data: " + json.dumps(chunk, ensure_ascii=False) + "\n\n").encode("utf-8"))
+        for part in chunk["candidates"][0]["content"]["parts"]:
+            if "functionCall" in part:
+                self.calls += 1
+            elif not part.get("thought"):
+                self.text += len(part["text"])
+
+
+class AnthropicSse(KeptAlive):
+    """A Messages answer, kept alive with PING events."""
+
+    def __init__(self, handler):
+        super().__init__(handler, PING, "anthropic-keepalive")
+
+    def emit(self, event: str, data: dict[str, Any]) -> None:
+        self.write(f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode("utf-8"))
+        if event == "content_block_start" and data["content_block"]["type"] == "tool_use":
+            self.calls += 1
+        elif event == "content_block_delta" and data["delta"]["type"] == "text_delta":
+            self.text += len(data["delta"]["text"])
 
 
 class GeminiResponsesBridge:
@@ -914,23 +949,18 @@ class GeminiResponsesBridge:
         handler.end_headers()
         handler.close_connection = True
         out = GeminiSse(handler)
-
-        def facts() -> str:
-            ms = round((time.monotonic() - started) * 1000)
-            return f"model={model_name} effort={effort} ms={ms} sent_text={out.text} sent_calls={out.calls}"
-
         try:
             finish, error = self._stream_events(out, up_resp, model_name)
         except (BrokenPipeError, ConnectionResetError) as exc:
-            self.log(f"gemini_bridge client_gone {facts()} error={type(exc).__name__}")
+            self.log(f"gemini_bridge client_gone {out.facts(model_name, effort, started)} error={type(exc).__name__}")
             return
         finally:
             out.stop()
+        facts = out.facts(model_name, effort, started)
         if not error:
-            self.log(f"gemini_bridge stream finish={finish} {facts()}")
+            self.log(f"gemini_bridge stream finish={finish} {facts}")
             return
-        said = clip_text(EMAIL.sub("<email>", " ".join(error.split())), ERROR_CHARS)
-        self.log(f"gemini_bridge stream_failed {facts()} end={finish or 'reset'} error={said}")
+        self.log(f"gemini_bridge stream_failed {facts} end={finish or 'reset'} error={masked(error, ERROR_CHARS)}")
         if not finish:
             reset_connection(handler)
 
@@ -1356,14 +1386,31 @@ def _anthropic_usage(usage: dict[str, Any] | None) -> dict[str, int]:
     }
 
 
-def _anthropic_stop_reason(final_resp: dict[str, Any] | None, saw_tool_use: bool) -> str:
-    if saw_tool_use:
-        return "tool_use"
+# Words of an incomplete response's reason saying the upstream stopped it for its content (OpenAI's content_filter, a
+# Gemini model's safety finishes): the same request stops the same way.
+CONTENT_STOPS = ("content_filter", "safety", "prohibited", "blocklist", "recitation", "spii")
+
+
+def _anthropic_ending(final_resp: dict[str, Any] | None,
+                      saw_tool_use: bool = False) -> tuple[str, dict[str, Any] | None]:
+    """How an answer the upstream ended (``final_resp``) ends for the client: ``(stop_reason, None)``, or ``("", the
+    Anthropic error to end on)`` for a response the upstream left incomplete for anything but its token limit.
+
+    The incomplete status is read first: a reply stopped mid tool call is no tool_use, and one stopped for any reason
+    is no end_turn, which Claude Code would keep as the whole turn. Out of tokens is max_tokens; a content stop
+    (CONTENT_STOPS) an invalid request, which Claude Code does not send again; any other reason an api_error it does.
+    A finished answer is tool_use when a tool call was streamed (``saw_tool_use``) or is in its output."""
     if isinstance(final_resp, dict) and final_resp.get("status") == "incomplete":
         reason = str((final_resp.get("incomplete_details") or {}).get("reason") or "")
-        if "token" in reason:
-            return "max_tokens"
-    return "end_turn"
+        if "token" in reason.lower():
+            return "max_tokens", None
+        said = f"Upstream response incomplete ({reason or 'no reason given'})"
+        if any(word in reason.lower() for word in CONTENT_STOPS):
+            return "", blocked_error("anthropic", said)
+        return "", {"type": "api_error", "message": said}
+    output = final_resp.get("output") if isinstance(final_resp, dict) else None
+    calls = saw_tool_use or any(isinstance(item, dict) and item.get("type") == "function_call" for item in output or [])
+    return ("tool_use" if calls else "end_turn"), None
 
 
 def _send_anthropic_error(handler, status: int, message: str) -> None:
@@ -1482,24 +1529,40 @@ class AnthropicResponsesBridge:
             except OSError:
                 pass
 
-    def _emit(self, handler, event: str, data: dict[str, Any]) -> None:
-        chunk = f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode("utf-8")
-        handler.wfile.write(chunk)
-        handler.wfile.flush()
-
     def _stream(self, handler, up_resp, response_model: str, effort: str, started: float) -> None:
+        """The answer as Anthropic events, kept alive while silent (AnthropicSse). An answer the upstream did not
+        finish (it broke off, failed, or left it incomplete for anything but its token limit) ends on an ``error``
+        event, never on message_stop, and is logged (``stream_failed``); so is a client that hangs up
+        (``client_gone``)."""
         handler.send_response(200)
         handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
         handler.send_header("Cache-Control", "no-cache")
         handler.send_header("Connection", "close")
         handler.end_headers()
         handler.close_connection = True
+        out = AnthropicSse(handler)
+        try:
+            end, error = self._stream_events(out, up_resp, response_model)
+        except (BrokenPipeError, ConnectionResetError) as exc:
+            self.log(f"anthropic_bridge client_gone {out.facts(response_model, effort, started)} "
+                     f"error={type(exc).__name__}")
+            return
+        finally:
+            out.stop()
+        facts = out.facts(response_model, effort, started)
+        if not error:
+            self.log(f"anthropic_bridge stream stop={end} {facts}")
+            return
+        self.log(f"anthropic_bridge stream_failed {facts} end={end} error={masked(error, ERROR_CHARS)}")
 
-        msg_id = f"msg_covey_{int(time.time() * 1000)}"
-        self._emit(handler, "message_start", {
+    def _stream_events(self, out: AnthropicSse, up_resp, response_model: str) -> tuple[str, str]:
+        """Pass the upstream's events on as Anthropic events: ``(end, error)``. A finished answer ends on message_delta
+        and message_stop, ``end`` its stop_reason and ``error`` ''; one the upstream did not finish ends on an ``error``
+        event, ``end`` that error's type and ``error`` the upstream's words."""
+        out.emit("message_start", {
             "type": "message_start",
             "message": {
-                "id": msg_id,
+                "id": f"msg_covey_{int(time.time() * 1000)}",
                 "type": "message",
                 "role": "assistant",
                 "model": response_model,
@@ -1525,7 +1588,7 @@ class AnthropicResponsesBridge:
         def close_block() -> None:
             nonlocal open_kind, open_index, open_call_item_id, open_call_has_delta
             if open_index is not None:
-                self._emit(handler, "content_block_stop", {"type": "content_block_stop", "index": open_index})
+                out.emit("content_block_stop", {"type": "content_block_stop", "index": open_index})
             open_kind = None
             open_index = None
             open_call_item_id = None
@@ -1538,8 +1601,18 @@ class AnthropicResponsesBridge:
             next_index += 1
             open_kind = kind
             open_index = idx
-            self._emit(handler, "content_block_start", {"type": "content_block_start", "index": idx, "content_block": content_block})
+            out.emit("content_block_start",
+                     {"type": "content_block_start", "index": idx, "content_block": content_block})
             return idx
+
+        def end_on(error: dict[str, Any], said: str) -> tuple[str, str]:
+            # An open tool call is left open: Claude Code (2.1.346) runs a tool once its block stops, before it reads
+            # the error after it, so closing it would run a call the failed answer never finished, then rerun it on
+            # the retry.
+            if open_kind != "tool_use":
+                close_block()
+            out.emit("error", {"type": "error", "error": error})
+            return error["type"], said
 
         for ev in upstream_events(up_resp):
             etype = ev.get("type")
@@ -1549,7 +1622,7 @@ class AnthropicResponsesBridge:
                 if isinstance(delta, str) and delta:
                     if open_kind != "thinking":
                         open_block("thinking", {"type": "thinking", "thinking": ""})
-                    self._emit(handler, "content_block_delta", {
+                    out.emit("content_block_delta", {
                         "type": "content_block_delta",
                         "index": open_index,
                         "delta": {"type": "thinking_delta", "thinking": delta},
@@ -1561,7 +1634,7 @@ class AnthropicResponsesBridge:
                     if open_kind != "text":
                         open_block("text", {"type": "text", "text": ""})
                     emitted_text_any = True
-                    self._emit(handler, "content_block_delta", {
+                    out.emit("content_block_delta", {
                         "type": "content_block_delta",
                         "index": open_index,
                         "delta": {"type": "text_delta", "text": delta},
@@ -1582,7 +1655,7 @@ class AnthropicResponsesBridge:
                 delta = ev.get("delta")
                 if open_kind == "tool_use" and isinstance(delta, str) and delta:
                     open_call_has_delta = True
-                    self._emit(handler, "content_block_delta", {
+                    out.emit("content_block_delta", {
                         "type": "content_block_delta",
                         "index": open_index,
                         "delta": {"type": "input_json_delta", "partial_json": delta},
@@ -1598,7 +1671,7 @@ class AnthropicResponsesBridge:
                         sig = encode_thought_signature(reasoning=item)
                         if open_kind != "thinking":
                             open_block("thinking", {"type": "thinking", "thinking": ""})
-                        self._emit(handler, "content_block_delta", {
+                        out.emit("content_block_delta", {
                             "type": "content_block_delta",
                             "index": open_index,
                             "delta": {"type": "signature_delta", "signature": sig},
@@ -1606,29 +1679,32 @@ class AnthropicResponsesBridge:
                     if open_kind == "thinking":
                         close_block()
                 elif itype == "function_call":
+                    # The call's block stays open until the next block starts or the answer ends: Claude Code runs a
+                    # tool once its block stops, and an answer that fails after its last call must not have it run.
                     call_id = str(_first_present(item, "call_id", "id") or f"toolu_{next_index}")
                     item_id = str(item.get("id") or call_id)
                     raw_args = item.get("arguments")
                     args_json = raw_args if isinstance(raw_args, str) else json.dumps(raw_args or {}, ensure_ascii=False)
                     if open_kind == "tool_use" and open_call_item_id == item_id:
                         if not open_call_has_delta and args_json:
-                            self._emit(handler, "content_block_delta", {
+                            out.emit("content_block_delta", {
                                 "type": "content_block_delta",
                                 "index": open_index,
                                 "delta": {"type": "input_json_delta", "partial_json": args_json},
                             })
-                        close_block()
+                            open_call_has_delta = True
                     elif call_id not in emitted_fc_ids:
                         emitted_fc_ids.add(call_id)
                         saw_tool_use = True
                         idx = open_block("tool_use", {"type": "tool_use", "id": call_id, "name": str(item.get("name") or ""), "input": {}})
+                        open_call_item_id = item_id
+                        open_call_has_delta = bool(args_json)
                         if args_json:
-                            self._emit(handler, "content_block_delta", {
+                            out.emit("content_block_delta", {
                                 "type": "content_block_delta",
                                 "index": idx,
                                 "delta": {"type": "input_json_delta", "partial_json": args_json},
                             })
-                        close_block()
                 elif itype == "message" and open_kind == "text":
                     close_block()
 
@@ -1640,10 +1716,12 @@ class AnthropicResponsesBridge:
                 stream_error, blocked = _event_error_text(ev), event_blocked(ev)
 
         if stream_error and final_resp is None:
-            close_block()
-            self._emit(handler, "error", {"type": "error", "error": blocked_error("anthropic", blocked) if blocked else {
-                "type": "api_error", "message": f"Upstream stream failed: {stream_error}"}})
-            return
+            return end_on(blocked_error("anthropic", blocked) if blocked else {
+                "type": "api_error", "message": f"Upstream stream failed: {stream_error}"}, stream_error)
+        # Before the output's tool calls not streamed yet are sent: an answer that ends on an error has none run.
+        stop_reason, error = _anthropic_ending(final_resp, saw_tool_use)
+        if error:
+            return end_on(error, error["message"])
 
         if final_resp:
             for item in final_resp.get("output") or []:
@@ -1654,12 +1732,11 @@ class AnthropicResponsesBridge:
                     cid = str(_first_present(item, "call_id", "id") or f"toolu_{next_index}")
                     if cid not in emitted_fc_ids:
                         emitted_fc_ids.add(cid)
-                        saw_tool_use = True
                         raw_args = item.get("arguments")
                         args_json = raw_args if isinstance(raw_args, str) else json.dumps(raw_args or {}, ensure_ascii=False)
                         idx = open_block("tool_use", {"type": "tool_use", "id": cid, "name": str(item.get("name") or ""), "input": {}})
                         if args_json:
-                            self._emit(handler, "content_block_delta", {
+                            out.emit("content_block_delta", {
                                 "type": "content_block_delta",
                                 "index": idx,
                                 "delta": {"type": "input_json_delta", "partial_json": args_json},
@@ -1669,7 +1746,7 @@ class AnthropicResponsesBridge:
                     for blk in item.get("content") or []:
                         if isinstance(blk, dict) and blk.get("type") == "output_text" and blk.get("text"):
                             idx = open_block("text", {"type": "text", "text": ""})
-                            self._emit(handler, "content_block_delta", {
+                            out.emit("content_block_delta", {
                                 "type": "content_block_delta",
                                 "index": idx,
                                 "delta": {"type": "text_delta", "text": blk["text"]},
@@ -1678,15 +1755,13 @@ class AnthropicResponsesBridge:
                             close_block()
 
         close_block()
-        usage = _anthropic_usage(final_resp.get("usage") if final_resp else None)
-        stop_reason = _anthropic_stop_reason(final_resp, saw_tool_use)
-        self._emit(handler, "message_delta", {
+        out.emit("message_delta", {
             "type": "message_delta",
             "delta": {"stop_reason": stop_reason, "stop_sequence": None},
-            "usage": usage,
+            "usage": _anthropic_usage(final_resp.get("usage") if final_resp else None),
         })
-        self._emit(handler, "message_stop", {"type": "message_stop"})
-        self.log(f"anthropic_bridge stream model={response_model} effort={effort} stop={stop_reason} ms={round((time.monotonic() - started) * 1000)}")
+        out.emit("message_stop", {"type": "message_stop"})
+        return stop_reason, ""
 
     def _non_stream(self, handler, up_resp, response_model: str, effort: str, started: float) -> None:
         final_resp: dict[str, Any] | None = None
@@ -1706,15 +1781,18 @@ class AnthropicResponsesBridge:
             elif etype in ("response.failed", "error"):
                 stream_error, blocked = _event_error_text(ev), event_blocked(ev)
 
+        def fail(error: dict[str, Any], said: str) -> None:
+            status = 400 if error["type"] == "invalid_request_error" else 500
+            self.log(f"anthropic_bridge non_stream_failed model={response_model} effort={effort} status={status} "
+                     f"ms={round((time.monotonic() - started) * 1000)} error={masked(said, ERROR_CHARS)}")
+            _send_anthropic_error(handler, status, error["message"])
+
         if stream_error and final_resp is None:
-            if blocked:
-                _send_anthropic_error(handler, 400, blocked)
-            else:
-                _send_anthropic_error(handler, 500, f"Upstream failed: {stream_error}")
+            fail(blocked_error("anthropic", blocked) if blocked else {
+                "type": "api_error", "message": f"Upstream failed: {stream_error}"}, stream_error)
             return
 
         content: list[dict[str, Any]] = []
-        saw_tool_use = False
         if final_resp:
             for item in final_resp.get("output") or []:
                 if not isinstance(item, dict):
@@ -1729,7 +1807,6 @@ class AnthropicResponsesBridge:
                             blk["signature"] = sig
                         content.append(blk)
                 elif itype == "function_call":
-                    saw_tool_use = True
                     content.append({
                         "type": "tool_use",
                         "id": str(_first_present(item, "call_id", "id") or f"toolu_{len(content)}"),
@@ -1746,8 +1823,11 @@ class AnthropicResponsesBridge:
             if text_chunks:
                 content.append({"type": "text", "text": "".join(text_chunks)})
 
+        stop_reason, error = _anthropic_ending(final_resp)
+        if error:
+            fail(error, error["message"])
+            return
         usage = _anthropic_usage(final_resp.get("usage") if final_resp else None)
-        stop_reason = _anthropic_stop_reason(final_resp, saw_tool_use)
         _send_json(handler, 200, {
             "id": f"msg_covey_{int(time.time() * 1000)}",
             "type": "message",

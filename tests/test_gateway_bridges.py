@@ -39,8 +39,8 @@ from covey.backends.gateway.bridges import (
     encode_thought_signature,
 )
 from covey.backends.gateway.catalog import PLACEHOLDER_KEY, gateway_relay
-from covey.backends.gateway.relay import (GEMINI_BLOCKED, BusyTransport, read_http_body, reset_connection, sse_event,
-                                          stream_failure)
+from covey.backends.gateway.relay import (DROPPED, GEMINI_BLOCKED, BusyTransport, read_http_body, reset_connection,
+                                          sse_event, stream_failure)
 from covey.core import gateways, quota_hold
 from covey.core.harness import BridgeContext, RunRequest
 from covey.core.http_upstream import opener as build_opener
@@ -129,8 +129,8 @@ def _stream_post(base_url: str, path: str, payload: dict, *, hang_up_after: byte
         return resp.status, got, None
 
 
-def _keepalive_threads() -> list[threading.Thread]:
-    return [t for t in threading.enumerate() if t.name == "gemini-keepalive" and t.is_alive()]
+def _keepalive_threads(name: str = "gemini-keepalive") -> list[threading.Thread]:
+    return [t for t in threading.enumerate() if t.name == name and t.is_alive()]
 
 
 def _ctx(root: Path, **overrides) -> BridgeContext:
@@ -423,6 +423,45 @@ class ResponsesBridgeCoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             stream_failure("gemini", "dropped", blocked=False)
 
+    def test_passthrough_relay_ends_a_stream_closed_before_its_last_event(self):
+        """A clean close is no answer's end on its own. Claude Code gets an api_error it tries again; agy, which keeps
+        a Gemini stream that closes cleanly as a whole answer, a reset. A stream that got to its last event (on the
+        Anthropic wire message_delta is one, Claude Code keeps its stop_reason) passes as it came."""
+        start = sse_event("message_start", {"type": "message_start", "message": {"id": "msg_1"}})
+        delta = sse_event("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                                  "delta": {"type": "text_delta", "text": "Hel"}})
+        msg_delta = sse_event("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"}})
+        text = b'data: {"candidates": [{"content": {"parts": [{"text": "Hel"}]}}]}\r\n\r\n'
+        finish = b'data: {"candidates": [{"content": {"parts": []}, "finishReason": "STOP"}]}\r\n\r\n'
+        ended_early = "upstream ended early: the stream closed before its last event"
+        cases = [
+            ("anthropic", "/v1/messages", start + delta,
+             start + delta + stream_failure("anthropic", DROPPED, blocked=False)),
+            ("anthropic", "/v1/messages", start + delta + msg_delta, start + delta + msg_delta),
+            ("gemini", GEM_STREAM, text, None),  # Reset after the text.
+            ("gemini", GEM_STREAM, text + finish, text + finish),
+        ]
+        for wire, path, sent, passed in cases:
+            with self.subTest(wire=wire, whole=passed == sent):
+                logs = []
+
+                def upstream(handler, body, sent=sent):
+                    handler.send_response(200)
+                    handler.send_header("Content-Type", "Text/Event-Stream; charset=utf-8")  # Any case is one.
+                    handler.send_header("Connection", "close")
+                    handler.end_headers()
+                    handler.wfile.write(sent)
+
+                with LoopbackServer(upstream, "native-up", read_body=read_http_body, verbs=("POST",)) as up:
+                    relay = PassthroughRelay(up.base_url, spent_format=wire, log=logs.append)
+                    with LoopbackServer(relay.handle, "native-pass", read_body=read_http_body, verbs=("POST",)) as srv:
+                        status, got, reset = _stream_post(srv.base_url, path, {"stream": True})
+                self.assertEqual(status, 200)
+                self.assertEqual(got, sent if passed is None else passed)
+                self.assertEqual(type(reset), ConnectionResetError if passed is None else type(None))
+                early = [line for line in logs if ended_early in line]
+                self.assertEqual(len(early), int(passed != sent), logs)
+
     def test_passthrough_relay_optional_anthropic_normalization_and_model_rewrite(self):
         captured: list[tuple[dict, dict]] = []
 
@@ -568,6 +607,7 @@ class GeminiStreamEndTests(unittest.TestCase):
             _sse_open(handler)
             _sse_write(handler, {"type": "response.created"}, self.TEXT)
             hung_up.wait(5)
+            time.sleep(0.3)  # A keepalive meets the hang-up first: the words written after it are never counted.
             try:
                 for _ in range(40):
                     time.sleep(0.05)
@@ -599,6 +639,242 @@ class GeminiStreamEndTests(unittest.TestCase):
         self.assertTrue(re.match(r"^gemini_bridge client_gone model=m1 effort=high ms=\d+ sent_text=3 sent_calls=0 "
                                  r"error=(BrokenPipeError|ConnectionResetError)$", logs[0]), logs)
         self.assertEqual(_keepalive_threads(), [])
+
+
+    def test_the_logged_upstream_words_have_credentials_and_emails_hidden(self):
+        def upstream(handler, body):
+            _sse_open(handler)
+            _sse_write(handler, self.TEXT, {"type": "response.failed", "response": {"error": {
+                "code": "server_error", "message": "key Bearer sk-live-1234 of ops@example.com refused"}}})
+
+        status, got, reset, logs = self.ask(upstream)
+        self.assertIsInstance(reset, ConnectionResetError)
+        said = logs[0].split(" error=", 1)[1]
+        self.assertEqual(said, '{"code": "server_error", "message": "key Bearer [已隐藏] of <email> refused"}')
+
+
+ANTH_ASK = {"model": "m1", "stream": True, "messages": [{"role": "user", "content": "write it"}]}
+
+
+def _anthropic_events(raw: bytes) -> list[tuple[str, dict]]:
+    """The ``(event, data)`` of an Anthropic stream, its pings left out."""
+    out = []
+    for block in raw.decode().split("\n\n"):
+        if block.strip():
+            fields = dict(line.split(": ", 1) for line in block.split("\n"))
+            if fields["event"] != "ping":
+                out.append((fields["event"], json.loads(fields["data"])))
+    return out
+
+
+class AnthropicStreamEndTests(unittest.TestCase):
+    """Claude Code keeps an answer that ends on message_stop as the whole turn, and gives up on a stream silent for 10
+    minutes: the bridge ends an answer the upstream did not finish on an error event (an invalid request when the
+    upstream stopped it for its content), keeps a quiet answer alive with pings, and logs an answer that went wrong."""
+
+    TEXT = {"type": "response.output_text.delta", "delta": "Hel"}
+    CALL = [{"type": "response.output_item.added",
+             "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "Write"}},
+            {"type": "response.function_call_arguments.delta", "delta": '{"path": "a.'}]
+    USAGE = {"input_tokens": 9, "output_tokens": 3}
+
+    def ask(self, upstream, *, stream=True, **post):
+        """``upstream`` behind an Anthropic bridge, asked one message: ``(status, bytes, reset, logs)``."""
+        logs = []
+        with LoopbackServer(upstream, "anth-up", read_body=read_http_body, verbs=("POST",)) as up:
+            bridge = AnthropicResponsesBridge(ResponsesUpstream(up.base_url, responses_path="/responses"),
+                                              [ModelSpec("m1", "M1")], default_model="m1", log=logs.append)
+            with LoopbackServer(bridge.handle, "anth-bridge", read_body=read_http_body, verbs=("POST",)) as srv:
+                if not stream:
+                    status, got, _ = _http_call(srv.base_url + "/v1/messages", "POST", {**ANTH_ASK, "stream": False})
+                    return status, got, None, logs
+                status, got, reset = _stream_post(srv.base_url, "/v1/messages", ANTH_ASK, **post)
+                return status, got, reset, logs
+
+    def test_an_incomplete_response_is_max_tokens_only_for_its_token_limit(self):
+        """Before, any incomplete response ended on end_turn (tool_use once a tool call had started): Claude Code kept
+        a reply the upstream stopped for its content as the whole turn."""
+        content_stop = ("invalid_request_error", "Upstream response incomplete (content_filter)")
+        cases = [
+            # (events before, the reason): the stream's end, the non-streamed answer's status.
+            ([self.TEXT], "content_filter", content_stop, 400),
+            ([self.TEXT, *self.CALL], "content_filter", content_stop, 400),
+            ([self.TEXT, *self.CALL], None, ("api_error", "Upstream response incomplete (no reason given)"), 500),
+            ([self.TEXT], "server_shutdown", ("api_error", "Upstream response incomplete (server_shutdown)"), 500),
+            ([self.TEXT, *self.CALL], "max_output_tokens", "max_tokens", 200),
+        ]
+        for before, reason, end, status_code in cases:
+            with self.subTest(reason=reason, calls=len(before) > 1):
+                details = {"reason": reason} if reason else None
+
+                def upstream(handler, body, before=before, details=details):
+                    _sse_open(handler)
+                    _sse_write(handler, {"type": "response.created"}, *before, {
+                        "type": "response.incomplete", "response": {
+                            "status": "incomplete", "incomplete_details": details, "output": [], "usage": self.USAGE}})
+
+                status, got, reset, logs = self.ask(upstream)
+                self.assertEqual((status, reset), (200, None))  # Ended on an event, never with a reset.
+                events = _anthropic_events(got)
+                names = [name for name, _ in events]
+                calls = int(len(before) > 1)
+                if end == "max_tokens":
+                    self.assertEqual(names[-3:], ["content_block_stop", "message_delta", "message_stop"])
+                    self.assertEqual(events[-2][1]["delta"]["stop_reason"], "max_tokens")
+                    self.assertRegex(logs[0], rf"^anthropic_bridge stream stop=max_tokens model=m1 effort=high ms=\d+ "
+                                              rf"sent_text=3 sent_calls={calls}$")
+                else:
+                    # The text closed first; a tool call the answer never finished is left open, never run.
+                    self.assertEqual([data["index"] for name, data in events if name == "content_block_stop"], [0])
+                    error = {"type": end[0], "message": end[1]}
+                    self.assertEqual(events[-1], ("error", {"type": "error", "error": error}))
+                    self.assertNotIn("message_stop", names)
+                    self.assertNotIn("message_delta", names)
+                    self.assertEqual(len(logs), 1, logs)
+                    self.assertRegex(logs[0], rf"^anthropic_bridge stream_failed model=m1 effort=high ms=\d+ "
+                                              rf"sent_text=3 sent_calls={calls} end={end[0]} "
+                                              rf"error={re.escape(end[1])}$")
+                status, got, _, logs = self.ask(upstream, stream=False)
+                self.assertEqual(status, status_code)
+                if end == "max_tokens":
+                    self.assertEqual(json.loads(got)["stop_reason"], "max_tokens")
+                else:
+                    self.assertEqual(json.loads(got)["error"], {"type": end[0], "message": end[1]})
+                    self.assertRegex(logs[0], rf"^anthropic_bridge non_stream_failed model=m1 effort=high "
+                                              rf"status={status_code} ms=\d+ error=")
+
+    def test_a_tool_call_is_let_go_only_once_the_answer_goes_on_or_ends_whole(self):
+        """Claude Code runs a tool once its block stops, before it reads the error after it: before, a call was closed
+        as soon as the upstream finished it, so an answer that failed after it had the call run, then run again on the
+        retry; a cut call was closed on the error, and Claude Code tried its half-written arguments."""
+        rest = {"type": "response.function_call_arguments.delta", "delta": 'py"}'}
+        done = {"type": "response.output_item.done", "item": {
+            "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "Write",
+            "arguments": '{"path": "a.py"}'}}
+        second = [{"type": "response.output_item.added",
+                   "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "Write"}},
+                  {"type": "response.function_call_arguments.delta", "delta": '{"path": "b.'}]
+        failed = {"type": "response.failed", "response": {"error": {"code": "server_error", "message": "boom"}}}
+        completed = {"type": "response.completed",
+                     "response": {"status": "completed", "output": [], "usage": self.USAGE}}
+        cases = {
+            # The events after the text: the blocks closed, the stream's last event.
+            "cut": ([*self.CALL, failed], [0], "error"),
+            "finished, then failed": ([*self.CALL, rest, done, failed], [0], "error"),
+            "whole in its done event, then failed": ([done, failed], [0], "error"),
+            "a second call cut": ([*self.CALL, rest, done, *second, failed], [0, 1], "error"),
+            "finished, then completed": ([*self.CALL, rest, done, completed], [0, 1], "message_stop"),
+            "whole in its done event, then completed": ([done, completed], [0, 1], "message_stop"),
+        }
+        for name, (after, closed, last) in cases.items():
+            with self.subTest(name):
+                def upstream(handler, body, after=after):
+                    _sse_open(handler)
+                    _sse_write(handler, {"type": "response.created"}, self.TEXT, *after)
+
+                status, got, reset, _ = self.ask(upstream)
+                self.assertEqual((status, reset), (200, None))
+                events = _anthropic_events(got)
+                self.assertEqual([data["index"] for event, data in events if event == "content_block_stop"], closed)
+                self.assertEqual(events[-1][0], last)
+                arguments = "".join(data["delta"]["partial_json"] for event, data in events
+                                    if event == "content_block_delta" and data["index"] == 1)
+                self.assertEqual(arguments, '{"path": "a.' if name == "cut" else '{"path": "a.py"}')
+                if last == "message_stop":
+                    self.assertEqual(events[-2][1]["delta"]["stop_reason"], "tool_use")
+
+    def test_a_quiet_answer_gets_pings_and_ends_whole(self):
+        def upstream(handler, body):
+            _sse_open(handler)
+            _sse_write(handler, {"type": "response.created"}, self.TEXT, *self.CALL)
+            time.sleep(0.4)  # The rest of a tool call's arguments, or thinking without a summary: nothing to pass on.
+            _sse_write(handler, {"type": "response.output_item.done", "item": {
+                "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "Write",
+                "arguments": '{"path": "a.py"}'}},
+                {"type": "response.completed", "response": {"status": "completed", "output": [], "usage": self.USAGE}})
+
+        with mock.patch("covey.backends.gateway.bridges.KEEPALIVE_EVERY", 0.05):
+            status, got, reset, logs = self.ask(upstream)
+        self.assertEqual((status, reset), (200, None))
+        call_closed = b'event: content_block_stop\ndata: {"type": "content_block_stop", "index": 1}'
+        quiet = got[got.index(b'"partial_json": "{\\"path\\": \\"a."'):got.index(call_closed)]
+        self.assertGreaterEqual(quiet.count(b'\n\nevent: ping\ndata: {"type": "ping"}\n\n'), 2, got)
+        names = [name for name, _ in _anthropic_events(got)]
+        self.assertEqual(names[-2:], ["message_delta", "message_stop"])
+        self.assertEqual(_anthropic_events(got)[-2][1]["delta"]["stop_reason"], "tool_use")
+        self.assertEqual(len(logs), 1, logs)
+        self.assertRegex(logs[0], r"^anthropic_bridge stream stop=tool_use model=m1 effort=high ms=\d+ sent_text=3 "
+                                  r"sent_calls=1$")
+        self.assertEqual(_keepalive_threads("anthropic-keepalive"), [])  # Joined before the connection closed.
+
+    def test_an_answer_the_upstream_broke_off_is_logged_masked_and_ends_on_an_api_error(self):
+        broken = {"type": "response.failed", "response": {"error": {
+            "code": "server_error", "message": "key Bearer sk-live-1234 of ops@example.com refused"}}}
+        ends = {
+            "reset": (reset_connection,
+                      '{"code": "stream_dropped", "message": "upstream stream ended early (ConnectionResetError)"}'),
+            "eof": (lambda handler: None, '{"code": "stream_dropped", "message": "upstream stream ended early"}'),
+            "failed": (lambda handler: _sse_write(handler, broken),
+                       '{"code": "server_error", "message": "key Bearer [已隐藏] of <email> refused"}'),
+        }
+        for name, (end, said) in ends.items():
+            with self.subTest(name):
+                def upstream(handler, body, end=end):
+                    _sse_open(handler)
+                    _sse_write(handler, {"type": "response.created"}, self.TEXT)
+                    end(handler)
+
+                status, got, reset, logs = self.ask(upstream)
+                self.assertEqual((status, reset), (200, None))  # Claude Code, met with resets, waits past a minute.
+                events = _anthropic_events(got)
+                self.assertEqual([n for n, _ in events][-2:], ["content_block_stop", "error"])
+                self.assertEqual(events[-1][1]["error"]["type"], "api_error")
+                self.assertEqual(len(logs), 1, logs)
+                self.assertRegex(logs[0], r"^anthropic_bridge stream_failed model=m1 effort=high ms=\d+ sent_text=3 "
+                                          r"sent_calls=0 end=api_error error=")
+                self.assertEqual(logs[0].split(" error=", 1)[1], said)
+                self.assertNotIn("sk-live", logs[0])
+                self.assertEqual(_keepalive_threads("anthropic-keepalive"), [])
+
+    def test_a_client_that_hangs_up_is_logged_and_its_keepalive_stops(self):
+        hung_up = threading.Event()
+
+        def upstream(handler, body):
+            _sse_open(handler)
+            _sse_write(handler, {"type": "response.created"}, self.TEXT)
+            hung_up.wait(5)
+            time.sleep(0.3)  # A keepalive meets the hang-up first: the words written after it are never counted.
+            try:
+                for _ in range(40):
+                    time.sleep(0.05)
+                    _sse_write(handler, {"type": "response.output_text.delta", "delta": "lo"})
+            except OSError:
+                return  # The bridge stopped reading once its client was gone.
+
+        with mock.patch("covey.backends.gateway.bridges.KEEPALIVE_EVERY", 0.05):
+            logs = []
+            gone = threading.Event()
+
+            def log(line):
+                logs.append(line)
+                if "client_gone" in line:
+                    gone.set()
+
+            with LoopbackServer(upstream, "anth-up", read_body=read_http_body, verbs=("POST",)) as up:
+                bridge = AnthropicResponsesBridge(ResponsesUpstream(up.base_url, responses_path="/responses"),
+                                                  [ModelSpec("m1", "M1")], default_model="m1", log=log)
+                with LoopbackServer(bridge.handle, "anth-bridge", read_body=read_http_body, verbs=("POST",)) as srv:
+                    status, got, _ = _stream_post(srv.base_url, "/v1/messages", ANTH_ASK, hang_up_after=b'"Hel"')
+                    hung_up.set()
+                    self.assertTrue(gone.wait(5), logs)
+                    deadline = time.monotonic() + 5
+                    while _keepalive_threads("anthropic-keepalive") and time.monotonic() < deadline:
+                        time.sleep(0.01)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(logs), 1, logs)
+        self.assertTrue(re.match(r"^anthropic_bridge client_gone model=m1 effort=high ms=\d+ sent_text=3 sent_calls=0 "
+                                 r"error=(BrokenPipeError|ConnectionResetError)$", logs[0]), logs)
+        self.assertEqual(_keepalive_threads("anthropic-keepalive"), [])
 
 
 class FourHarnessUnifiedGatewayTests(unittest.TestCase):

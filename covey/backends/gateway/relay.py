@@ -8,8 +8,9 @@ implementation.
 
 Before the client has a byte, a passing fault (a TRANSIENT 5xx, a stream that ends before its first event, a connection
 dropped before any answer) goes upstream again after a short wait, at most twice (FIRST_BYTE_WAITS); once the client has
-bytes nothing is sent again, and an upstream that breaks off mid-stream ends it with an error event in the client's wire
-format (``StreamGuard``), on the Gemini wire with a TCP reset (``reset_connection``). A content-safety block
+bytes nothing is sent again, and an upstream that breaks off mid-stream (a failed read, or a clean close before the
+stream's last event, STREAM_ENDS) ends it with an error event in the client's wire format (``StreamGuard``), on the
+Gemini wire with a TCP reset (``reset_connection``). A content-safety block
 (PROHIBITED_TEXTS) reaches the client as an invalid request: a 400 before any byte, an in-stream invalid_request_error
 after (on the Gemini wire a SAFETY finish, which agy still sends 4 more times at once), so the client does not keep
 sending the same request.
@@ -37,6 +38,7 @@ import zlib
 
 from covey.backends.gateway.connection import NO_REDIRECT
 from covey.core.http_upstream import copy_headers, opener as build_opener, pipe, send
+from covey.core.text import redact
 
 # Seconds between the card's notes of one run of 429s: the relay tries again at once, so a note per try
 # would redraw the card for every 429.
@@ -81,6 +83,20 @@ BLOCKED_CHARS = 300  # Of the upstream's words on a block, passed to the client.
 DROPPED = "upstream stream ended early"  # The in-stream error's words when the upstream breaks off mid-answer.
 GUARD_PENDING = 256 * 1024  # A partial event StreamGuard holds at most; past it the bytes go on as they came.
 EVENT_END = re.compile(rb"\r?\n\r?\n")
+# The events that end a stream on each wire (an OpenAI-style ``data: [DONE]`` too): a stream that closes before one of
+# them was cut off, however cleanly. A Gemini stream ends on a candidate's ``finishReason`` (FINISH); its error chunks
+# do not end it, agy reads on past them and keeps a stream that then closes cleanly as a whole answer.
+STREAM_ENDS = {
+    "openai": frozenset({"response.completed", "response.incomplete", "response.failed", "error"}),
+    "anthropic": frozenset({"message_delta", "message_stop", "error"}),
+}
+FINISH = b'"finishReason"'
+EVENT_NAME = re.compile(rb"^event:[ \t]*([^\r\n]*)", re.M)
+DATA_TYPE = re.compile(rb'"type"\s*:\s*"([^"\\]*)"')
+# Of an event too long to hold (GUARD_PENDING), the bytes that name it: its first HEAD_BYTES, and the last SPILL_TAIL
+# read so far (the end of a key-sorted event, a FINISH or an event boundary split across two reads).
+HEAD_BYTES = 4096
+SPILL_TAIL = 256
 
 # Optional standard Anthropic POST /v1/messages protocol normalization constants (disabled by default).
 ANTHROPIC_BETA_TAG = "fallback-credit-2026-06-01"
@@ -96,6 +112,13 @@ def clip_text(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     return text[: max(1, limit - 1)] + "…"
+
+
+def masked(text: str, limit: int) -> str:
+    """An upstream's words for a log line or an error passed on: one line, emails and whatever looks like a credential
+    (``covey.core.text.redact``: a Bearer value, ``token=``, ``api_key:``) hidden, at most ``limit`` chars. The gateway
+    never puts a key in them itself; an upstream may echo one back."""
+    return clip_text(redact(EMAIL.sub("<email>", " ".join(str(text).split()))), limit)
 
 
 def is_loopback(url: str) -> bool:
@@ -267,7 +290,7 @@ def plain(payload, encoding):
 
 
 def busy_detail(payload):
-    """The upstream's error code and message for the log, one line, emails masked; never on the card."""
+    """The upstream's error code and message for the log, one line, masked (``masked``); never on the card."""
     try:
         error = json.loads(payload).get("error")
     except (ValueError, AttributeError):
@@ -276,7 +299,7 @@ def busy_detail(payload):
         text = f"code={error.get('code', '')} message={error.get('message', '')}"
     else:
         text = "body=" + clip_text(payload.decode("utf-8", "replace"), 200)
-    return clip_text(EMAIL.sub("<email>", " ".join(text.split())), 300)
+    return masked(text, 300)
 
 
 def event_error(data):
@@ -299,12 +322,12 @@ def stream_error(data):
 
 
 def blocked_words(text, message="") -> str:
-    """``message`` (else ``text``), one line, emails masked, when ``text`` says the upstream blocked the content; ''
-    when it does not."""
+    """``message`` (else ``text``), one line, masked (``masked``), when ``text`` says the upstream blocked the content;
+    '' when it does not."""
     text = str(text or "")
     if not any(marker in text.lower() for marker in PROHIBITED_TEXTS):
         return ""
-    return clip_text(EMAIL.sub("<email>", " ".join(str(message or text).split())), BLOCKED_CHARS)
+    return masked(message or text, BLOCKED_CHARS)
 
 
 def event_blocked(data) -> str:
@@ -313,6 +336,13 @@ def event_blocked(data) -> str:
     if error is None:
         return ""
     return blocked_words(json.dumps(error, ensure_ascii=False), error.get("message"))
+
+
+def plain_stream(status, response) -> bool:
+    """Whether an answer is a 200 event stream as it is (not compressed), the only kind whose events the relay can read.
+    Its Content-Type matches in any case: ``Text/Event-Stream`` is one too."""
+    return status == 200 and "text/event-stream" in (response.headers.get("Content-Type") or "").lower() and (
+        response.headers.get("Content-Encoding") or "identity").strip().lower() == "identity"
 
 
 def stream_opening(response):
@@ -478,7 +508,11 @@ def reset_connection(handler) -> None:
     the answer's end, even after an ``{"error": ...}`` event: a reply cut off upstream was kept as the whole turn. A
     reset is what it reports as a failed read and sends again. ``SO_LINGER`` 0 makes ``close`` send the reset; the
     socket is closed here because the HTTP server would otherwise first shut it down for writing, a FIN the client
-    reads as a clean end before the reset arrives. ``rfile`` holds a reference that would put off the close."""
+    reads as a clean end before the reset arrives. ``rfile`` holds a reference that would put off the close.
+
+    This counts on ``wfile`` holding no reference of its own, as with ``wbufsize == 0`` (``StreamRequestHandler``'s
+    default, which LoopbackServer's handlers keep: its ``wfile`` writes straight to the socket). A buffered ``wfile``
+    would keep the socket open past ``close`` until the server closes it, after flushing what it holds."""
     handler.close_connection = True
     handler.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
     handler.rfile.close()
@@ -510,72 +544,164 @@ class Dropping:
             raise UpstreamDropped(type(exc).__name__) from exc
 
 
+def event_data(raw: bytes) -> bytes:
+    """An SSE event's data: its ``data:`` lines, joined."""
+    lines = raw.replace(b"\r\n", b"\n").split(b"\n")
+    return b"\n".join(line[5:].strip() for line in lines if line.startswith(b"data:"))
+
+
 class StreamGuard:
     """``pipe``'s transform for an event stream the client already reads: whole events pass byte for byte, but an
     upstream error event that is a content-safety block goes on as ``stream_failure``'s invalid request in ``wire``.
-    ``dropped()`` is the event that ends the stream when the upstream breaks off; a partial event is dropped with it."""
+
+    ``finished`` says whether an event that ends the stream (STREAM_ENDS) went by: one that closes before it was cut
+    off, however cleanly, and ``close`` drops its partial last event (an SSE client drops one too). ``dropped()`` is the
+    event that ends a stream the upstream broke off. An event longer than GUARD_PENDING goes on as it comes, unchecked
+    for a block (``spill``); its first bytes and its last say whether it ends the stream."""
 
     def __init__(self, wire: str):
         self.wire = wire
+        self.ends_on = STREAM_ENDS["anthropic" if wire == "anthropic" else "openai"]  # Not read on the Gemini wire.
         self.pending = b""
+        self.finished = False
+        self.spill: bytes | None = None  # While an event too long to hold goes on: its last SPILL_TAIL bytes so far.
+        self.spill_ends = False  # Whether its head (on the Gemini wire, any of it so far) says it ends the stream.
 
     def feed(self, chunk: bytes) -> bytes:
+        if self.spill is not None:
+            return self.spilled(chunk)
         data = self.pending + chunk
-        ends = [match.end() for match in EVENT_END.finditer(data)]
-        if not ends:
-            self.pending = b"" if len(data) > GUARD_PENDING else data
-            return data if len(data) > GUARD_PENDING else b""
         out, start = [], 0
-        for end in ends:
-            out.append(self.event(data[start:end]))
-            start = end
+        for match in EVENT_END.finditer(data):
+            out.append(self.event(data[start:match.end()]))
+            start = match.end()
         self.pending = data[start:]
+        if len(self.pending) > GUARD_PENDING:
+            head = self.pending[:HEAD_BYTES]
+            if self.wire == "gemini":
+                self.spill_ends = FINISH in self.pending
+            else:
+                named = EVENT_NAME.search(head) or DATA_TYPE.search(head)
+                self.spill_ends = bool(named) and named.group(1).strip().decode("utf-8", "replace") in self.ends_on
+            out.append(self.pending)
+            self.spill, self.pending = self.pending[-SPILL_TAIL:], b""
         return b"".join(out)
 
+    def spilled(self, chunk: bytes) -> bytes:
+        """``chunk`` of an event too long to hold, as it came, up to that event's end; what follows is fed as usual.
+        The end is looked for across the last read too: an event boundary may be split between two reads."""
+        seen = self.spill + chunk
+        match = EVENT_END.search(seen)
+        if self.wire == "gemini":
+            self.spill_ends = self.spill_ends or FINISH in (seen[:match.end()] if match else seen)
+        if match is None:
+            self.spill = seen[-SPILL_TAIL:]
+            return chunk
+        cut = match.end() - len(self.spill)
+        # A key-sorted event has its own ``type`` last, after anything nested.
+        types = DATA_TYPE.findall(seen[:match.end()]) if self.wire != "gemini" else []
+        tail_ends = bool(types) and types[-1].decode("utf-8", "replace") in self.ends_on
+        self.finished = self.finished or self.spill_ends or tail_ends
+        self.spill, self.spill_ends = None, False
+        return chunk[:cut] + self.feed(chunk[cut:])
+
     def event(self, raw: bytes) -> bytes:
-        if not any(marker.encode() in raw.lower() for marker in PROHIBITED_TEXTS):
-            return raw
-        lines = [line[5:].strip() for line in raw.replace(b"\r\n", b"\n").split(b"\n") if line.startswith(b"data:")]
+        """A whole event as it goes on; a content-safety block becomes an invalid request, which ends the stream on
+        every wire."""
+        if any(marker.encode() in raw.lower() for marker in PROHIBITED_TEXTS):
+            try:
+                data = json.loads(event_data(raw))
+            except ValueError:
+                data = None
+            said = event_blocked(data) if isinstance(data, dict) else ""
+            if said:
+                self.finished = True
+                return stream_failure(self.wire, said, blocked=True)
+        self.finished = self.finished or self.ends(raw)
+        return raw
+
+    def ends(self, raw: bytes) -> bool:
+        """Whether the event ``raw`` ends the stream: named in STREAM_ENDS (by its ``event:`` line or its data's
+        ``type``), an error object, or ``data: [DONE]``; on the Gemini wire a candidate with a ``finishReason``, also
+        inside Code Assist's ``{"response": ...}`` envelope."""
+        if self.wire == "gemini":
+            if FINISH not in raw:
+                return False
+            try:
+                chunk = json.loads(event_data(raw))
+            except ValueError:
+                return True  # Says finishReason where only JSON keys can: taken at its word.
+            if isinstance(chunk, dict) and isinstance(chunk.get("response"), dict):
+                chunk = chunk["response"]
+            candidates = chunk.get("candidates") if isinstance(chunk, dict) else None
+            return isinstance(candidates, list) and any(
+                isinstance(candidate, dict) and candidate.get("finishReason") for candidate in candidates)
+        named = EVENT_NAME.search(raw)
+        if named and named.group(1).strip().decode("utf-8", "replace") in self.ends_on:
+            return True
+        # Most events name none of STREAM_ENDS anywhere: only the rest have their data read.
+        if b"[DONE]" not in raw and not any(name.encode() in raw for name in self.ends_on):
+            return False
+        data = event_data(raw)
+        if data == b"[DONE]":
+            return True
         try:
-            data = json.loads(b"\n".join(lines))
+            obj = json.loads(data)
         except ValueError:
-            return raw
-        said = event_blocked(data) if isinstance(data, dict) else ""
-        return stream_failure(self.wire, said, blocked=True) if said else raw
+            return False
+        return isinstance(obj, dict) and (obj.get("type") in self.ends_on or event_error(obj) is not None)
 
     def close(self) -> bytes:
+        """What is left once the upstream closed: the partial last event of a stream that got to its end, as it came;
+        nothing for a stream cut off."""
         rest, self.pending = self.pending, b""
-        return rest
+        if self.spill is not None:
+            self.finished = self.finished or self.spill_ends
+        elif rest:
+            self.finished = self.finished or self.ends(rest)
+        return rest if self.finished else b""
 
     def dropped(self) -> bytes:
-        self.pending = b""
-        return stream_failure(self.wire, DROPPED, blocked=False)
+        """The event that ends a stream the upstream broke off. A partial event held back goes with it; one too long to
+        hold, partly passed on already, is ended first, so the error is an event of its own."""
+        cut = b"\n\n" if self.spill is not None else b""
+        self.pending, self.spill = b"", None
+        return cut + stream_failure(self.wire, DROPPED, blocked=False)
 
 
 def pass_stream(handler, status, response, held, wire, log):
     """``held``, then the rest of ``response`` to the client: an event stream through ``StreamGuard``, which ends one the
-    upstream breaks off with an error event; any other answer as it comes. On the Gemini wire a break-off, stream or
-    not, resets the connection (``reset_connection``). A client that hangs up closes it quietly."""
-    stream = status == 200 and "text/event-stream" in (response.headers.get("Content-Type") or "") and (
-        response.headers.get("Content-Encoding") or "identity").strip().lower() == "identity"
-    guard = StreamGuard(wire) if stream else None
+    upstream breaks off (a failed read, or a clean close before the stream's last event) with an error event; any other
+    answer as it comes. On the Gemini wire a break-off resets the connection instead (``reset_connection``): a failed
+    read of any answer, and an event stream closed before a finishReason. A break-off is logged; an upstream that drops
+    after the stream's last event leaves the answer whole, and a client that hangs up closes it quietly."""
+    guard = StreamGuard(wire) if plain_stream(status, response) else None
     try:
         pipe(handler, Dropping(response), held=guard.feed(held) if guard else held, transform=guard)
     except UpstreamDropped as exc:
+        if guard is not None and guard.finished:
+            log(f"upstream dropped after the stream's last event: {exc}")
+            handler.close_connection = True
+            return
         log(f"upstream dropped mid-answer: {exc}")
-        handler.close_connection = True
-        if wire == "gemini":
-            reset_connection(handler)
-            return
-        if guard is None:
-            return
-        try:
-            handler.wfile.write(guard.dropped())
-            handler.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
-            pass
     except (BrokenPipeError, ConnectionResetError):
         handler.close_connection = True
+        return
+    else:
+        if guard is None or guard.finished:
+            return
+        log("upstream ended early: the stream closed before its last event")
+    handler.close_connection = True
+    if wire == "gemini":
+        reset_connection(handler)
+        return
+    if guard is None:
+        return
+    try:
+        handler.wfile.write(guard.dropped())
+        handler.wfile.flush()
+    except (BrokenPipeError, ConnectionResetError):
+        pass
 
 
 class BusyTransport:
@@ -682,8 +808,7 @@ class BusyTransport:
             held, first, empty = b"", None, False
             # Only a stream as it is can be read for its opening: a compressed one has no plain "data:" to find and
             # would always read as empty, so it would be sent again (and billed) for nothing.
-            if check_stream and status == 200 and "text/event-stream" in (response.headers.get("Content-Type") or "") \
-                    and (response.headers.get("Content-Encoding") or "identity").strip().lower() == "identity":
+            if check_stream and plain_stream(status, response):
                 held, first, empty = stream_opening(response)
             failed = stream_error(first) if first is not None else None
             blocked = event_blocked(first) if first is not None and failed is None else ""
