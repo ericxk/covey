@@ -157,13 +157,25 @@ export const ConfigBar: React.FC<{
     }
     const rawHost: HTMLElement | null = wrap.current?.closest<HTMLElement>('.composer, .mcfg') ?? null;
     if (!rawHost) return undefined;
-    // 右侧通高写作栏下，.composer 上沿贴近视口顶，按底栏 .bar 锚定才能向上留出充足弹层高度
-    const host: HTMLElement = (rawHost.classList.contains('is-side')
+    // 右侧通高写作栏下，.composer 上沿贴近视口顶，按底栏 .bar 锚定才能向上留出充足弹层高度；
+    // 写作栏偏窄（<480px）时以右沿对齐向左舒展至 520px，防止 Harness/模型名被截字
+    const isSideComp: boolean = rawHost.classList.contains('is-side');
+    const host: HTMLElement = (isSideComp
       ? rawHost.querySelector<HTMLElement>(':scope > .bar')
       : null) ?? rawHost;
     const gap: number = rawHost.classList.contains('composer') ? POP_GAP : 6;
     const fit = (): void => {
-      const next: PopPlace = popPlace(host.getBoundingClientRect(), window.innerHeight, gap);
+      const basePlace: PopPlace = popPlace(host.getBoundingClientRect(), window.innerHeight, gap);
+      let next: PopPlace = basePlace;
+      if (isSideComp && basePlace.width < 480) {
+        const popW: number = Math.min(520, Math.max(basePlace.width, window.innerWidth - 24));
+        const rightEdge: number = basePlace.left + basePlace.width;
+        next = {
+          ...basePlace,
+          width: Math.round(popW),
+          left: Math.max(8, Math.round(rightEdge - popW)),
+        };
+      }
       setPlace((cur: PopPlace | null) => (cur && cur.left === next.left && cur.width === next.width && cur.bottom === next.bottom && cur.room === next.room ? cur : next));
     };
     fit();

@@ -18,7 +18,7 @@ import {
   stripSentinelFromTiptapDoc,
   tidyMarkdown,
 } from './markdownCjk';
-import { applyMarkdownPaste, revertMarkdownPasteToPlain, sanitizeTiptapDoc } from './richPaste';
+import { applyMarkdownPaste, resolveRichBlockInsertPos, revertMarkdownPasteToPlain, sanitizeTiptapDoc } from './richPaste';
 import { mentionAt, OBJ, type MentionTrigger } from './room';
 import { Mention } from './MentionNode';
 import type { MentionAttrs } from './mention';
@@ -541,14 +541,19 @@ export const RichText = forwardRef<
       }
       const docMax: number = ed.state.doc.content.size;
       const saved = lastSel.current;
-      const from: number = Math.max(0, Math.min(saved ? saved.from : ed.state.selection.from, docMax));
-      const to: number = Math.max(from, Math.min(saved ? saved.to : ed.state.selection.to, docMax));
+      const rawFrom: number = Math.max(0, Math.min(saved ? saved.from : ed.state.selection.from, docMax));
+      const rawTo: number = Math.max(rawFrom, Math.min(saved ? saved.to : ed.state.selection.to, docMax));
+      // 先收成单点（取 to），绝不删改草稿内已有选区；块级引用落在代码块/标题/列表内时移到该块之后不劈块
+      const isBlockQuote: boolean = /^>(?:\s|$)/u.test(md);
+      const insertPos: number = isBlockQuote
+        ? resolveRichBlockInsertPos(ed.state.doc, rawFrom, rawTo)
+        : rawTo;
       if (ed.isEmpty && nodes) {
         ed.chain().setContent({ type: 'doc', content: nodes }).focus('end').run();
       } else if (nodes) {
-        ed.chain().focus().setTextSelection({ from, to }).insertContent(nodes).run();
+        ed.chain().focus().insertContentAt(insertPos, nodes).run();
       } else {
-        ed.chain().focus().setTextSelection({ from, to }).insertContent(md).run();
+        ed.chain().focus().insertContentAt(insertPos, md).run();
       }
       lastSel.current = { from: ed.state.selection.from, to: ed.state.selection.to };
       serialize(ed);

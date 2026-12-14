@@ -50,8 +50,10 @@ import {
   paneViewOf,
   setSplitViewport,
 } from '../client/src/cv/splitLayout.ts';
-import { enterAction, sideEnterHint } from '../client/src/cv/composerText.ts';
+import { enterAction, modShiftEnterKey, sideEnterHint, sideQueueEnterHint } from '../client/src/cv/composerText.ts';
 import { RECALL_BLOCKING_OVERLAY_SELECTOR } from '../client/src/cv/recallState.ts';
+import { resolveRichBlockInsertPos } from '../client/src/cv/richPaste.ts';
+import { Schema } from '@tiptap/pm/model';
 import { getDraft, setDraft } from '../client/src/lib/composerStore.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -346,27 +348,36 @@ test('4. 长文写作按键规则、Esc 不冲突与左侧划词光标处插引�
     ...extra,
   });
 
-  // 右侧写作态（sendOnEnter=false, modSend=true）：Enter/Shift+Enter/Alt+Enter 换行，⌘/Ctrl+Enter 发送
+  // 右侧写作态（sendOnEnter=false, modSend=true）：
+  // Enter/Shift+Enter/Alt+Enter 换行，⌘/Ctrl+Enter 发送/补充当前轮，运行中支持排队时 ⌘⇧/Ctrl+Shift+Enter 排到下一轮
   assert.equal(enterAction(mk(), false, false, true), 'break', '右侧写作态纯 Enter 必须换行');
   assert.equal(enterAction(mk({ shiftKey: true }), false, false, true), 'break');
   assert.equal(enterAction(mk({ altKey: true }), false, false, true), 'break');
   assert.equal(enterAction(mk({ metaKey: true }), false, false, true), 'send', '右侧写作态 ⌘+Enter 必须发送');
   assert.equal(enterAction(mk({ ctrlKey: true }), false, false, true), 'send', '右侧写作态 Ctrl+Enter 必须发送');
-  assert.equal(enterAction(mk({ metaKey: true, shiftKey: true }), false, false, true), 'break', '带 Shift 时仍换行');
-  assert.equal(enterAction(mk({ metaKey: true, isComposing: true }), false, false, true), null, 'IME 组字期不拦截');
-  assert.equal(enterAction(mk({ keyCode: 229 }), false, false, true), null, 'Safari keyCode 229 不拦截');
+  assert.equal(enterAction(mk({ metaKey: true, shiftKey: true }), false, false, true), 'break', '非排队态带 Shift 时仍换行');
+  assert.equal(enterAction(mk({ metaKey: true }), false, true, true), 'send', '右侧运行态 ⌘+Enter 补充当前轮');
+  assert.equal(enterAction(mk({ metaKey: true, shiftKey: true }), false, true, true), 'queue', '右侧运行态 ⌘⇧Enter 排到下一轮');
+  assert.equal(enterAction(mk({ ctrlKey: true, shiftKey: true }), false, true, true), 'queue', '右侧运行态 Ctrl+Shift+Enter 排到下一轮');
+  assert.equal(enterAction(mk({ metaKey: true, shiftKey: true, altKey: true }), false, true, true), 'break');
+  assert.equal(enterAction(mk({ metaKey: true, isComposing: true }), false, true, true), null, 'IME 组字期不拦截');
+  assert.equal(enterAction(mk({ keyCode: 229 }), false, true, true), null, 'Safari keyCode 229 不拦截');
 
   // 放大态与触屏手机（sendOnEnter=false, modSend=false）保持原有全部换行行为
-  assert.equal(enterAction(mk({ metaKey: true }), false, false, false), 'break');
+  assert.equal(enterAction(mk({ metaKey: true }), false, true, false), 'break');
+  assert.equal(enterAction(mk({ metaKey: true, shiftKey: true }), false, true, false), 'break');
+  assert.equal(modShiftEnterKey('MacIntel'), '⌘⇧Enter');
+  assert.equal(modShiftEnterKey('Linux x86_64'), 'Ctrl+Shift+Enter');
   assert.equal(sideEnterHint('⌘+Enter'), 'Enter 换行 · ⌘+Enter 发送');
   assert.equal(sideEnterHint('Ctrl+Enter'), 'Enter 换行 · Ctrl+Enter 发送');
+  assert.equal(sideQueueEnterHint('⌘+Enter', '⌘⇧Enter'), 'Enter 换行 · ⌘+Enter 补充当前轮 · ⌘⇧Enter 排到下一轮');
 
   // Esc 保护：双击 Esc 阻断选择器仅包含 .composer.big，不包含 .composer.is-side
   assert.doesNotMatch(RECALL_BLOCKING_OVERLAY_SELECTOR, /is-side/u, '右侧写作栏不得阻断双击 Esc 停并重改');
   const keysSrc = readCv('useComposerKeys.ts');
   assert.match(keysSrc, /if \(!big \|\| !paneFocused\) return undefined;/u, 'Esc 仅关闭放大态，不绑定关闭右侧写作栏');
 
-  // 划词引用格式化与光标处精准插入（开头、中间、末尾与替换选区）
+  // 划词引用格式化与光标处精准插入（开头、中间、末尾，且有选区时先收拢到 to 只插入绝不删选中草稿）
   const q = formatQuotedSelection('\n第一行结论\n第二行依据\n');
   assert.equal(q, '> 第一行结论\n> 第二行依据\n\n');
   assert.equal(formatQuotedSelection('   \n  '), '');
@@ -380,8 +391,49 @@ test('4. 长文写作按键规则、Esc 不冲突与左侧划词光标处插引�
   assert.equal(emptyIns.value, '> 第一行结论\n> 第二行依据\n\n');
   assert.equal(emptyIns.start, emptyIns.value.length);
 
-  const replaceSel = insertMarkdownAtCursor('A【待换】B', 1, 5, q);
-  assert.equal(replaceSel.value, 'A\n\n> 第一行结论\n> 第二行依据\n\nB');
+  // 必改 3：写作栏里选中“这段草稿”后插引用，只插入不删除选中文字
+  const keepSel = insertMarkdownAtCursor('保留这段草稿不要丢', 2, 6, q);
+  assert.equal(keepSel.value, '保留这段草稿\n\n> 第一行结论\n> 第二行依据\n\n不要丢', '存在选区时必须收拢到末尾 to 插入，绝不覆盖已有选中草稿');
+
+  // 建议 7 + 必改 3：真实 ProseMirror Schema 验证不删选区且不劈开代码块、标题、列表
+  const testSchema = new Schema({
+    nodes: {
+      doc: { content: 'block+' },
+      paragraph: { group: 'block', content: 'text*' },
+      heading: { group: 'block', content: 'text*', attrs: { level: { default: 2 } } },
+      codeBlock: { group: 'block', content: 'text*', code: true },
+      blockquote: { group: 'block', content: 'block+' },
+      bulletList: { group: 'block', content: 'listItem+' },
+      listItem: { content: 'paragraph+' },
+      text: { inline: true },
+    },
+  });
+  const codeDoc = testSchema.node('doc', null, [
+    testSchema.node('codeBlock', null, [testSchema.text('x = 1\ny = 2')]),
+    testSchema.node('paragraph', null, [testSchema.text('收尾')]),
+  ]);
+  const afterCode = codeDoc.child(0).nodeSize;
+  assert.equal(resolveRichBlockInsertPos(codeDoc, 3, 7), afterCode, '光标/选区在代码块中间时须插到代码块之后，不劈开代码块');
+
+  const headingDoc = testSchema.node('doc', null, [
+    testSchema.node('heading', { level: 2 }, [testSchema.text('一节标题')]),
+    testSchema.node('paragraph', null, [testSchema.text('正文')]),
+  ]);
+  assert.equal(resolveRichBlockInsertPos(headingDoc, 2, 4), headingDoc.child(0).nodeSize, '光标在标题中间时须插到标题之后，不劈开标题');
+
+  const listDoc = testSchema.node('doc', null, [
+    testSchema.node('bulletList', null, [
+      testSchema.node('listItem', null, [testSchema.node('paragraph', null, [testSchema.text('第一条')])]),
+      testSchema.node('listItem', null, [testSchema.node('paragraph', null, [testSchema.text('第二条')])]),
+    ]),
+  ]);
+  assert.equal(resolveRichBlockInsertPos(listDoc, 4, 5), listDoc.child(0).nodeSize, '光标在列表项中间时须插到列表之后，不把引用嵌进列表项');
+
+  const paraDoc = testSchema.node('doc', null, [
+    testSchema.node('paragraph', null, [testSchema.text('保留这段草稿不要丢')]),
+  ]);
+  // 段内偏移 1..10，选中“这段草稿”（from=3, to=7）应收到单点 7
+  assert.equal(resolveRichBlockInsertPos(paraDoc, 3, 7), 7, '普通段落内存在选区时须收拢到末尾 to，绝不替换选中文字');
 });
 
 test('5. 架构接线与样式层门禁：四对话页共用 Conversation、浮钮留在左栏、CSS 全进层且零裸色/零裁剪', () => {
@@ -390,24 +442,43 @@ test('5. 架构接线与样式层门禁：四对话页共用 Conversation、浮�
     assert.match(readCv(page), /<Conversation\b/u, `${page} 须通过 Conversation 共享右侧写作栏`);
   }
 
-  // Conversation.tsx：.feed-dock 位于 .conv-main 内部、位于 .conv-side-sash 之前
+  // Conversation.tsx：.feed-dock 位于 .conv-main 内部、位于 .conv-side-sash 之前；
+  // 划词恢复原「追问这段」走 askSelection，且保留 {readonly ?? <Composer 写法、callback ref 与分屏隐藏切换钮
   const convSrc = readCv('Conversation.tsx');
   const mainPos = convSrc.indexOf('className="conv-main"');
   const dockPos = convSrc.indexOf('className="feed-dock"');
   const sashPos = convSrc.indexOf('className="conv-side-sash"');
   assert.ok(mainPos > 0 && dockPos > mainPos && sashPos > dockPos, '.feed-dock（回到最新）必须留在左侧 .conv-main 阅读区内');
-  assert.match(convSrc, /askLabel=\{sideActive \? '引用' : '追问这段'\}/u, '右侧写作态下划词工具条显示「引用」');
-  assert.match(convSrc, /insertAtCursor\(quoted\)/u, '划词引用须插入右侧写作栏光标处');
+  assert.match(convSrc, /\{readonly \?\? <Composer/u, '须保留 {readonly ?? <Composer 写法以满足 UI 规则校验');
+  assert.match(convSrc, /routeOpsRef\.current\.askSelection\(target, fallback\)/u, '划词须保留结构化 askSelection 路径');
+  assert.match(convSrc, /bindConvRef/u, '容器宽度观察须经 callback ref 挂接，避免报错重试后失效');
+  assert.match(convSrc, /sideGate\.blockedBy !== 'split' && sideGate\.blockedBy !== 'cua'/u, '已有右侧分屏或 CUA 网页签时隐藏切换钮');
 
-  // Composer.tsx：发完默认留在右侧（done 不调用 onCloseSideWriting）
+  const routeSrc = readCv('useConvRoute.tsx');
+  assert.match(routeSrc, /input\.current\.insertAtCursor\(quoted\)/u, '纯文本退路引用须插到当前光标处而非末尾覆盖');
+  assert.match(routeSrc, /sidePicks:/u, '右侧态须提供下沉到编辑区下方的 @ 候选槽位');
+
+  // Composer.tsx：发完默认留在右侧；右侧态隐藏底栏重复切换钮与放大钮；运行中排队键与提示同步
   const compSrc = readCv('Composer.tsx');
   const doneBlock = /const done = \(\): void => \{[^}]+\};/u.exec(compSrc)?.[0] ?? '';
   assert.ok(doneBlock.length > 0, 'Composer.tsx 须包含 done 回调');
   assert.doesNotMatch(doneBlock, /onCloseSideWriting|closeSideComposer/u, '发送完成后默认留在右侧写作栏');
+  assert.match(compSrc, /modSend \? `排到下一轮（\$\{SIDE_QUEUE_KEY\}）` : `排到下一轮（\$\{QUEUE_KEY\}）`/u, '右侧态排队钮快捷键须独立于发送键');
+  assert.match(compSrc, /sideQueueEnterHint\(\)/u, '右侧运行态提示行须写明补充与排队双键');
+  assert.match(compSrc, /\{sideWritingVisible && !sideMode \?/u, '右侧态隐藏底栏重复切换钮，唯一保留顶栏「收到底部」');
 
-  // side-composer.css：所有规则须在 @layer 内，零裸 #hex，零 @media，零 .composer 裁剪
+  // ConfigBar.tsx：窄写作栏向左舒展避免截字
+  const cfgSrc = readCv('ConfigBar.tsx');
+  assert.match(cfgSrc, /if \(isSideComp && basePlace\.width < 480\)/u, '窄写作栏须向左舒展换配置弹层防截字');
+
+  // side-composer.css：所有规则须在 @layer 内，零裸 #hex，零 @media，零 .composer 裁剪，
+  // 且不含未定义令牌 --ui-r-sm、左栏设 920px 上限并收起 .jr、双击 Esc 提示静态高亮留在栏内
   const cssSrc = readCv('side-composer.css');
   assert.doesNotMatch(cssSrc, /#[0-9a-fA-F]{3,8}\b/u, 'side-composer.css 禁止裸写 #hex 色值');
+  assert.doesNotMatch(cssSrc, /--ui-r-sm\b/u, 'side-composer.css 不得使用未定义令牌 --ui-r-sm');
+  assert.match(cssSrc, /max-width:\s*min\(100%,\s*920px\)/u, '右侧态左栏正文须限 920px 舒适行宽');
+  assert.match(cssSrc, /\.conv-main \.jr\s*\{\s*display:\s*none;/u, '右侧态须收起左侧跳转刻度条 .jr 防压字');
+  assert.match(cssSrc, /\.d-comp-dock\.is-side \.hint\.is-armed\s*\{[^}]*position:\s*static;/u, '右侧态双击 Esc 确认提示须静态留在写作栏内部不被裁切');
   const root = postcss.parse(cssSrc);
   root.walkAtRules('media', () => {
     assert.fail('side-composer.css 禁止新增 @media 断点');

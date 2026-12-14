@@ -308,3 +308,34 @@ export function revertMarkdownPasteToPlain(
   }
   return 'reverted';
 }
+
+const OUTER_ATOMIC_BLOCKS = new Set(['bulletList', 'orderedList', 'taskList', 'blockquote']);
+const LEAF_ATOMIC_BLOCKS = new Set(['codeBlock', 'heading']);
+
+/**
+ * 计算在 ProseMirror 文档里插入块级引用（blockquote）的安全落点：
+ * 1. 先把选区收成单点（取末尾 to），绝不覆盖或删除用户草稿里已选中的文字；
+ * 2. 若光标位于列表、引用块、代码块或标题内部，落点挪到对应最外层块之后，防止把代码块/标题劈成两半或把引用嵌进列表项；
+ * 3. 若光标位于非空普通段落的段首/段尾，对齐到段落前/后块边界，避免产生多余空白段落。
+ */
+export function resolveRichBlockInsertPos(doc: PmNode, from: number, to: number): number {
+  const docMax: number = doc.content.size;
+  const safeFrom: number = Math.max(0, Math.min(from, docMax));
+  const collapsed: number = Math.max(safeFrom, Math.min(to, docMax));
+  const $pos = doc.resolve(collapsed);
+  for (let d = 1; d <= $pos.depth; d += 1) {
+    const name: string = $pos.node(d).type.name;
+    if (OUTER_ATOMIC_BLOCKS.has(name) || LEAF_ATOMIC_BLOCKS.has(name)) {
+      return $pos.after(d);
+    }
+  }
+  if ($pos.depth >= 1 && $pos.parent.type.name === 'paragraph') {
+    if ($pos.parentOffset === 0 && $pos.parent.content.size > 0) {
+      return $pos.before($pos.depth);
+    }
+    if ($pos.parentOffset === $pos.parent.content.size && $pos.parent.content.size > 0) {
+      return $pos.after($pos.depth);
+    }
+  }
+  return collapsed;
+}

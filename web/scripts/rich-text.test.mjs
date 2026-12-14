@@ -301,7 +301,7 @@ test('外面换的字先写进编辑器；输入框不钉死高度（T1081）：
   assert.doesNotMatch(composer, /el\.style\.height = `\$\{Math\.min\(el\.scrollHeight/u);
   assert.match(composer, /el\.style\.maxHeight = `\$\{max\}px`;/u);
   assert.match(composer, /if \(liveRich \|\| fieldSizing\) el\.style\.height = '';/u);
-  assert.match(composer, /\}, \[big, desktop, mode, liveRich, room, att\.items\.length, richReady\]\);/u, '上限不随每个按键重算');
+  assert.match(composer, /\}, \[big, sideMode, desktop, mode, liveRich, room, att\.items\.length, richReady\]\);/u, '上限不随每个按键重算');
   assert.match(composer, /<RichLazy\b/u, '编辑器按需加载，仍是 Composer 画出来的子组件');
 });
 
