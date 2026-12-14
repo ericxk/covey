@@ -27,6 +27,7 @@ import {
   runHistorySearch,
 } from '../client/src/cv/historySearch.ts';
 import { quickSections } from '../client/src/cv/quickSwitch.ts';
+import { snippetText } from '../client/src/cv/searchIndex.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.resolve(HERE, '..');
@@ -758,6 +759,124 @@ test('⌘K quickSections：门控「搜更早的对话」触发行并将 history
   assert.equal(goneLeadRow?.title, '旧网关专项 · 负责人');
 });
 
+test('回归：⌘K 合并更早对话与搜索页渲染均清洗 Markdown 摘录并保留关键词高亮', () => {
+  const recentGroups = [
+    {
+      topic_key: 'k_recent_md',
+      number: 2383,
+      title: '快捷键摘录复盘',
+      kind: 'topic',
+      project_key: null,
+      chat: '',
+      fields: [],
+      count: 1,
+      at: 1_796_400_800,
+      hits: [{
+        seq: 9,
+        role: 'agent',
+        by: null,
+        snippet: '### 二、**熔断** 复盘：`quickSwitch.ts` | 列1 | 列2 | [回滚手册](https://example.com/docs/rol',
+        at: 1_796_400_800,
+      }],
+    },
+  ];
+  const historyRes = sampleResult({
+    terms: ['熔断', '回滚'],
+    groups: [
+      {
+        topic_key: 'k_old_md',
+        number: 199,
+        title: '老对话里的熔断',
+        kind: 'topic',
+        project_key: null,
+        chat: '',
+        on_page: false,
+        count: 1,
+        at: 1_790_000_500,
+        hits: [{
+          job_id: 'job_md_1',
+          turn: 6,
+          role: 'agent',
+          where: '结果',
+          snippet: '…档](https://example.com/docs/deploy) **熔断保护** | `retry` | [回滚手册](https://example.com/docs/rol…',
+          at: 1_790_000_500,
+          archived: true,
+        }],
+      },
+      {
+        topic_key: 'k_old_list',
+        number: 198,
+        title: '老对话里的列表摘录',
+        kind: 'topic',
+        project_key: null,
+        chat: '',
+        on_page: false,
+        count: 1,
+        at: 1_790_000_400,
+        hits: [{
+          job_id: 'job_md_2',
+          turn: 3,
+          role: 'agent',
+          where: '结果',
+          snippet: '…- **未闭合熔断 并执行 `回滚` 操作…',
+          at: 1_790_000_400,
+          archived: true,
+        }],
+      },
+    ],
+  });
+
+  // 1) ⌘K 合并更早对话路径（recent + history 两条命中）
+  const qsSecs = quickSections({
+    topics: [],
+    projects: [],
+    hasButler: true,
+    memory: [],
+    server: { terms: ['熔断'], groups: recentGroups, projects: [], archived: [], more: false },
+    now: 1_796_401_000,
+    q: '熔断',
+    canHistorySearch: true,
+    history: historyRes,
+  });
+  const turnItems = qsSecs.find((s) => s.key === 'turns')?.items ?? [];
+  assert.deepEqual(turnItems.map((i) => i.id), ['g:k_recent_md', 'g:k_old_md', 'g:k_old_list']);
+  assert.equal(turnItems[0].sub, '二、熔断 复盘：quickSwitch.ts 列1 列2 回滚手册');
+  assert.equal(turnItems[1].sub, '…档 熔断保护 retry 回滚手册…');
+  assert.equal(turnItems[2].sub, '…未闭合熔断 并执行 回滚 操作…');
+  for (const it of turnItems) {
+    assert.doesNotMatch(it.sub, /###|\*\*|`|\||\]\(https?:\/\//u, `⌘K 摘录不得残留原始 Markdown 符号: ${it.sub}`);
+  }
+  assert.deepEqual(
+    markParts(turnItems[0].sub, searchTerms('熔断')).filter(([, hit]) => hit).map(([p]) => p),
+    ['熔断'],
+  );
+  assert.deepEqual(
+    markParts(turnItems[1].sub, turnItems[1].highlightTerms ?? searchTerms('熔断')).filter(([, hit]) => hit).map(([p]) => p),
+    ['熔断', '回滚'],
+  );
+
+  // 2) 搜索页 UnifiedGroupCard 路径（mergeSearchResults -> snippetText -> markParts）
+  const merged = mergeSearchResults({
+    recent: recentGroups,
+    history: historyRes,
+    recentTerms: searchTerms('熔断'),
+  });
+  const recentHit = merged.groups.find((g) => g.topic_key === 'k_recent_md').hits[0];
+  const oldHit = merged.groups.find((g) => g.topic_key === 'k_old_md').hits[0];
+  const cleanedRecent = snippetText(recentHit.snippet);
+  const cleanedOld = snippetText(oldHit.snippet);
+  assert.equal(cleanedRecent, turnItems[0].sub, '搜索页与 ⌘K 对同一条近期摘录的清洗结果一致');
+  assert.equal(cleanedOld, turnItems[1].sub, '搜索页与 ⌘K 对同一条更早摘录的清洗结果一致');
+  assert.deepEqual(
+    markParts(cleanedRecent, searchTerms('熔断 quickSwitch.ts')).filter(([, hit]) => hit).map(([p]) => p),
+    ['熔断', 'quickSwitch.ts'],
+  );
+  assert.deepEqual(
+    markParts(cleanedOld, merged.historyTerms).filter(([, hit]) => hit).map(([p]) => p),
+    ['熔断', '回滚'],
+  );
+});
+
 test('静态源码核查：不打字自动发、全进层样式、不暴露环境变量开关、Conversation 过滤 history_search', () => {
   const searchSrc = fs.readFileSync(path.join(WEB_ROOT, 'client/src/cv/Search.tsx'), 'utf8');
   const qsSrc = fs.readFileSync(path.join(WEB_ROOT, 'client/src/cv/QuickSwitch.tsx'), 'utf8');
@@ -789,8 +908,12 @@ test('静态源码核查：不打字自动发、全进层样式、不暴露环�
   assert.match(apiSrc, /postOutbox\([^)]*signal\?: AbortSignal/);
   assert.match(apiSrc, /fetchOutboxStatus\([^)]*signal\?: AbortSignal/);
 
-  // 5) CSS 全进 @layer，无裸色值，转圈使用 spin-l
+  // 5) CSS 全进 @layer，无裸色值，转圈使用 spin-l；Search 与 quickSwitch 统一经 snippetText 清洗对话摘录
   assert.match(cssSrc, /^[\s\S]*@layer ui \{/);
   assert.doesNotMatch(cssSrc, /#[0-9a-fA-F]{3,8}\b/);
   assert.match(cssSrc, /animation:\s*spin-l\b/);
+  const quickSwitchLogicSrc = fs.readFileSync(path.join(WEB_ROOT, 'client/src/cv/quickSwitch.ts'), 'utf8');
+  assert.match(searchSrc, /<Marked text=\{snippetText\(h\.snippet\)\}/);
+  assert.match(quickSwitchLogicSrc, /sub:\s*snippetText\(top\.snippet\)/);
+  assert.match(quickSwitchLogicSrc, /sub:\s*snippetText\(g\.hits\[0\]\.snippet\)/);
 });

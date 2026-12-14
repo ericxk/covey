@@ -24,6 +24,52 @@ test('命中片段只留读者看到的字：链接和图片留方括号里的�
   assert.equal(snippetText('回退。| 第1列 | 第2列 |\n|---|:---:|'), '回退。 第1列 第2列', '表格的竖线和分隔线');
   assert.equal(snippetText('步骤 1) 先停服务'), '步骤 1) 先停服务', '不带 / 的不当网址');
   assert.equal(snippetText('数组 a[0] 和 b[1] 不是链接'), '数组 a[0] 和 b[1] 不是链接');
+  assert.equal(
+    snippetText('### 二、排查结论\n- **核心原因**：`quickSwitch.ts` 漏调\n  * [x] ~~旧方案~~ 已替换\n- [ ] 待补单测'),
+    '二、排查结论 核心原因：quickSwitch.ts 漏调 旧方案 已替换 待补单测',
+    '行首无序列表、任务清单、删除线、标题、反引号与多行空白一起洗净',
+  );
+  assert.equal(
+    snippetText('…- **截断粗体 和 `code` 残留…'),
+    '…截断粗体 和 code 残留…',
+    '更早对话前导 … 后紧跟列表符与未闭合粗体',
+  );
+  assert.equal(
+    snippetText('…https://example.com/docs/deploy) 走，出事按 [回滚手册](https://example.com/docs/rol…'),
+    '…走，出事按 回滚手册…',
+    '前导/尾随 … 下的截断半截链接保留省略号',
+  );
+  assert.equal(
+    snippetText('看图 ![架构图](https://x.test/a.png "说明…'),
+    '看图 架构图…',
+    '截断在链接标题引号里也能洗掉网址',
+  );
+  assert.equal(
+    snippetText('…| 模块 | 状态 |\n| :-- | --: |\n| 熔断器 | **已开启** |…'),
+    '…模块 状态 熔断器 已开启…',
+    '表格竖线、两横线对齐分隔线与省略号紧邻空格',
+  );
+  assert.equal(
+    snippetText('服务 llm-queue-gateway --write -100 ~100ms 方案 A - 方案 B __init__'),
+    '服务 llm-queue-gateway --write -100 ~100ms 方案 A - 方案 B __init__',
+    '正文连字符、命令选项、负号、单波浪号与双下划线标识符不受误伤',
+  );
+  assert.deepEqual(
+    markParts(
+      snippetText('### 二、**熔断器** 在 `quickSwitch.ts` | [回滚手册](https://example.com/docs/rol…'),
+      searchTerms('熔断器 quickSwitch.ts 回滚手册'),
+    ),
+    [
+      ['二、', false],
+      ['熔断器', true],
+      [' 在 ', false],
+      ['quickSwitch.ts', true],
+      [' ', false],
+      ['回滚手册', true],
+      ['…', false],
+    ],
+    '清洗后关键词高亮切分保持完整准确',
+  );
 });
 
 const words = (q) => searchTerms(q).map((t) => [t.text, t.number, t.code]);

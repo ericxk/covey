@@ -505,18 +505,21 @@ export function searchMemoryIndexed(
 /* 搜索命中片段的纯文本：服务端按命中位置截一段原文，截到的是 Markdown 源码，
  * 链接写成 [文字](网址)、图片写成 ![说明](网址)，片段开头还常常从链接中间截起（“档](https://…) 走”）。
  * 照读者看到的样子只留文字：链接和图片留方括号里的字，截断的半截链接去掉网址那段（片段也可能从网址中间截起：“le.com/docs) 走”）；
- * 表格行的竖线和分隔线换成空格；再去掉强调、代码、标题、引用这几种记号，和字体里没有字形、只会画成豆腐块（▯、□ 一类方框）的字符：
- * 控制字符、零宽字符、私用区、替换字符 U+FFFD、方框本身 U+25AF。 */
+ * 去掉行首无序列表与任务清单前缀、强调/删除线/代码/标题/引用记号，表格行的竖线和分隔线换成空格，
+ * 去掉字体里没有字形、只会画成豆腐块（▯、□ 一类方框）的字符：
+ * 控制字符、零宽字符、私用区、替换字符 U+FFFD、方框本身 U+25AF；最后压平换行与连续空白。 */
 const MD_IMAGE = /!\[([^\]\n]*)\]\([^)\s]*(?:\s+"[^"]*")?\)/gu;
 const MD_LINK = /\[([^\]\n]*)\]\([^)\s]*(?:\s+"[^"]*")?\)/gu;
 /** 片段从链接中间截起：开头没有配对 [ 的“文字](网址)”，留文字 */
-const MD_HEAD_LINK = /^([^[\n]*?)\]\([^)\s]*\)/u;
-/** 片段从网址中间截起：开头一串带 / 的、以 ) 收尾的网址尾巴 */
-const MD_HEAD_URL = /^[^\s()[\]]*\/[^\s()[\]]*\)/u;
-/** 片段截在链接网址中间：结尾“[文字](https://exa”，留文字 */
-const MD_TAIL_LINK = /!?\[([^\]\n]*)\]\([^)\s]*$/u;
-const MD_MARKS = /[*`#>]+/gu;
-const MD_TABLE = /\s*\|\s*|:?-{3,}:?/gu;
+const MD_HEAD_LINK = /^([^[\n]*?)\]\([^)\s]*(?:\s+"[^"]*")?\)/u;
+/** 片段从网址中间截起：开头一串带 / 的、以 ) 收尾的网址尾巴（兼容更早对话前导 …） */
+const MD_HEAD_URL = /^(…)?[ \t]*[^\s()[\]]*\/[^\s()[\]]*\)[ \t]*/u;
+/** 片段截在链接网址或标题中间：结尾“[文字](https://exa”或带尾随 …，留文字 */
+const MD_TAIL_LINK = /!?\[([^\]\n]*)\]\([^)\s…\n]*(?:\s+"[^"…\n]*)?(…)?$/u;
+/** 行首无序列表与任务清单前缀（“- ”、“* ”、“+ ”、“- [ ] ”），含更早对话前导 … 后紧跟的列表符；不动正文里的连字符 */
+const MD_LIST = /(^…?|\n)[ \t]*(?:>[ \t]*)*[-*+][ \t]+(?:\[[ xX]\][ \t]+)?/gu;
+const MD_MARKS = /[*`#>]+|~~/gu;
+const MD_TABLE = /\s*\|\s*|:?-{3,}:?|(?<=^|[\s|])(?::--+|--+:|:-+:)(?=$|[\s|])/gu;
 const TOFU = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200B-\u200F\u2060-\u2064\uFEFF\uE000-\uF8FF\uFFFD\u25AF]/gu;
 
 export function snippetText(raw: string): string {
@@ -524,11 +527,14 @@ export function snippetText(raw: string): string {
     .replace(MD_IMAGE, '$1')
     .replace(MD_LINK, '$1')
     .replace(MD_HEAD_LINK, '$1')
-    .replace(MD_HEAD_URL, '')
-    .replace(MD_TAIL_LINK, '$1')
+    .replace(MD_HEAD_URL, '$1')
+    .replace(MD_TAIL_LINK, '$1$2')
+    .replace(MD_LIST, '$1')
     .replace(MD_MARKS, '')
     .replace(MD_TABLE, ' ')
     .replace(TOFU, '')
-    .replace(/[ \t]{2,}/gu, ' ')
-    .trim();
+    .replace(/\s+/gu, ' ')
+    .trim()
+    .replace(/^… /u, '…')
+    .replace(/ …$/u, '…');
 }

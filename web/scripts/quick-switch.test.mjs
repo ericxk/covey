@@ -22,7 +22,7 @@ import {
   sliceVisibleSections,
   stepQuickSwitchIndex,
 } from '../client/src/cv/quickSwitch.ts';
-import { searchTerms } from '../shared/search.ts';
+import { markParts, searchTerms } from '../shared/search.ts';
 
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
 const src = (f) => readFileSync(join(CV, f), 'utf8');
@@ -593,4 +593,95 @@ test('按号直查（/api/catalog?number=N）回的那一行：服务端搜索�
   assert.match(qs, /const n: number \| null = only\.length === 1 \? only\[0\]\.number : null;/u);
   assert.match(qs, /useCatalogNumber\(\s*enabled \? lookupNumber : null,/u);
   assert.match(qs, /catalog: catalogRows,/u);
+});
+
+test('对话里提到（kind=turn）摘录统一经 snippetText 清洗并保持关键词高亮，不误伤应用与专项副标题', () => {
+  const server = {
+    terms: ['熔断'],
+    groups: [
+      {
+        topic_key: 'turn_md_1',
+        number: 2383,
+        title: '排查记录',
+        kind: 'topic',
+        project_key: null,
+        chat: '',
+        fields: [],
+        count: 2,
+        at: 100,
+        hits: [{
+          seq: 5,
+          role: 'agent',
+          by: null,
+          snippet: '### 二、**熔断** 排查\n- 改动 `quickSwitch.ts` 见 [部署文档](https://example.com/docs/deploy) | 第1列 | 第2列 | [回滚](https://example.com/docs/rol',
+          at: 100,
+        }],
+      },
+      {
+        topic_key: 'turn_md_2',
+        number: 2384,
+        title: '表格与截断粗体',
+        kind: 'topic',
+        project_key: null,
+        chat: '',
+        fields: [],
+        count: 1,
+        at: 90,
+        hits: [{
+          seq: 2,
+          role: 'agent',
+          by: null,
+          snippet: '档](https://example.com/docs/deploy) 命中\n- **未闭合熔断 | 状态 | 值 |\n|---|---|\n| 阈值 | `30s` |',
+          at: 90,
+        }],
+      },
+    ],
+    projects: [],
+    archived: [],
+    more: false,
+  };
+  const apps = [{
+    key: 'app_path',
+    title: '熔断看板应用',
+    description: '路径 /srv/covey/app | **原样说明**',
+    pluginName: '看板插件',
+    route: '/apps/app_path',
+    template: 'iframe',
+    icon: { kind: 'lucide', name: 'layout-grid' },
+    externalUrl: null,
+  }];
+  const projectsWithRawGoal = [
+    ...PROJECTS,
+    { key: 'p_md', title: '熔断专项', goal: '- 保持原样 | 路径 /srv/a/b', status: '在做', updated_at: 60, counts: { topics: 1, waiting: 0, running: 0 } },
+  ];
+
+  const secs = quickSections({
+    ...base,
+    projects: projectsWithRawGoal,
+    apps,
+    q: '熔断',
+    server,
+  });
+  const turnItems = secs.find((s) => s.key === 'turns')?.items ?? [];
+  assert.equal(turnItems.length, 2);
+  assert.equal(
+    turnItems[0].sub,
+    '二、熔断 排查 改动 quickSwitch.ts 见 部署文档 第1列 第2列 回滚',
+    '近期对话摘录应去掉 ###、**、反引号、链接/尾截断半截链接、行首 - 与表格竖线',
+  );
+  assert.equal(turnItems[1].sub, '档 命中 未闭合熔断 状态 值 阈值 30s', '开头半截链接、行首列表符、截断粗体、表格分隔线与反引号一并洗净');
+
+  // 高亮匹配不受清洗影响
+  const terms = searchTerms('熔断 quickSwitch.ts 回滚');
+  const marked = markParts(turnItems[0].sub, terms);
+  assert.deepEqual(
+    marked.filter(([, hit]) => hit).map(([part]) => part),
+    ['熔断', 'quickSwitch.ts', '回滚'],
+  );
+
+  // 非对话正文副标题（应用说明、专项目标）保持原样，不被误伤
+  const appItem = secs.find((s) => s.key === 'apps')?.items.find((i) => i.id === 'app:app_path');
+  assert.equal(appItem?.sub, '路径 /srv/covey/app | **原样说明**');
+  const projItem = secs.find((s) => s.key === 'projects')?.items.find((i) => i.id === 'j:p_md');
+  assert.equal(projItem?.sub, '- 保持原样 | 路径 /srv/a/b');
 });

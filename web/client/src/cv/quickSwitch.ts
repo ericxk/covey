@@ -14,6 +14,7 @@ import {
   indexedTopicInScope,
   searchProjectsIndexed,
   searchTopicsIndexed,
+  snippetText,
   type IndexedProject,
   type IndexedTopic,
   type SnapshotSearchIndex,
@@ -523,7 +524,7 @@ export function quickSections(input: QuickInput): QuickSection[] {
             id: `g:${g.topic_key}`,
             kind: 'turn' as const,
             title: isLeadTopic(g) ? leadTitle(g) : g.kind === 'butler' ? '管家' : g.title,
-            sub: top.snippet,
+            sub: snippetText(top.snippet),
             meta: g.count > 1 ? `${g.count} 处` : '',
             number: g.kind === 'topic' ? g.number : null,
             to: top.to,
@@ -544,7 +545,7 @@ export function quickSections(input: QuickInput): QuickSection[] {
           return {
             id: `g:${g.topic_key}`, kind: 'turn' as const,
             title: isLeadTopic(g) ? leadTitle(g) : g.kind === 'butler' ? '管家' : g.title,
-            sub: g.hits[0].snippet, meta: g.count > 1 ? `${g.count} 处` : '', number: g.kind === 'topic' ? g.number : null,
+            sub: snippetText(g.hits[0].snippet), meta: g.count > 1 ? `${g.count} 处` : '', number: g.kind === 'topic' ? g.number : null,
             to: convPath(g.kind, g.topic_key, g.project_key, g.hits[0].seq),
             ...(view ? { tone: view.tone } : {}),
           };
