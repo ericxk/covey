@@ -13,6 +13,10 @@ Three cells a Harness, the ones layer 2's scripted CLIs cannot show, each asked 
 - 停止整组退出: 停止 while a command of the turn runs: the turn ends cancelled and that command is gone with its group.
 A cell that does not hold, or that a CLI cannot be asked here, is in ``GAPS`` with why. ``BRIDGE_C8_OUT`` names a JSON file
 the evidence of the run is written to.
+
+Outside the matrix, ``AgyGeminiBridgeRealCli`` runs agy on a gateway model, through Covey's Gemini protocol bridge
+(backends/gateway/bridges.py) to a scripted Responses API, for how agy reads the ends of a stream: an answer the upstream
+breaks off is sent again, not kept as the turn's answer; a content block mid-stream ends the turn as a safety refusal.
 """
 from __future__ import annotations
 
@@ -34,8 +38,10 @@ from support import make_context
 
 from covey.app.harnesses import components
 from covey.backends.gateway import connection
+from covey.backends.gateway.relay import read_http_body, reset_connection
 from covey.core import gateways
 from covey.core.harness import LEAD, READ, TOOL_LIMIT, RunCallbacks, RunInputs, RunRequest
+from covey.core.serving import LoopbackServer
 
 ON = os.environ.get("BRIDGE_C8_REAL_CLI") == "1"
 CLI = {name: os.environ.get(f"BRIDGE_C8_{name.upper()}") or shutil.which(name) or ""
@@ -573,6 +579,85 @@ class AgyRealCli(unittest.TestCase):
         self.assertFalse(alive(pid), "the turn's command outlived its stop")
         self.assertTrue(all(group_gone(process.pid) for process in turns.processes))
         self.assertTrue(held(STOPPED, self.name))
+
+
+@unittest.skipUnless(ON and CLI["agy"], "opt-in: BRIDGE_C8_REAL_CLI=1 and an installed Antigravity (agy)")
+class AgyGeminiBridgeRealCli(unittest.TestCase):
+    """A turn on a gateway model (core/gateways.py, a Responses API agy reaches through the Gemini protocol bridge) whose
+    scripted upstream answers each request by ``end(n, handler)`` after a first sentence: agy takes a stream that closes
+    cleanly as whole, so how the bridge ends one decides the turn."""
+
+    HALF, WHOLE = "L3 half of an answer.", "L3 whole answer."
+
+    def turn(self, end):
+        scene = Scene(self, "l3-agy-bridge-")
+        requests = []
+
+        def upstream(handler, body):
+            if handler.command == "GET":
+                data = json.dumps({"data": [{"id": FakeGemini.MODEL, "max_tokens": 1048576}]}).encode()
+                handler.send_response(200)
+                handler.send_header("Content-Type", "application/json")
+                handler.send_header("Content-Length", str(len(data)))
+                handler.end_headers()
+                handler.wfile.write(data)
+                return
+            requests.append(body)
+            handler.send_response(200)
+            handler.send_header("Content-Type", "text/event-stream")
+            handler.send_header("Connection", "close")
+            handler.end_headers()
+            handler.close_connection = True
+            handler.wfile.write(self.sse({"type": "response.output_text.delta", "delta": self.HALF}))
+            handler.wfile.flush()
+            end(len(requests), handler)
+
+        with LoopbackServer(upstream, "l3-responses", read_body=read_http_body, verbs=("GET", "POST")) as up:
+            gateways.configure({"l3gw": {
+                "display": "L3GW", "prefix": "l3gw/", "base_url": up.base_url, "key_env": "L3GW_KEY",
+                "protocols": ["openai-responses"], "models_path": "/models", "allow_bridge": True}})
+            self.addCleanup(gateways.forget)
+            self.addCleanup(gateways.configure, None)
+            home = scene.root / "agy-home"
+            home.mkdir()
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("AGY_", "GEMINI_", "GOOGLE_"))}
+            env.update(LOCAL, HOME=str(home), L3GW_KEY="key-local-l3-only")
+            result = Turns("agy", env).run(scene.ctx(CLI["agy"], "l3gw/" + FakeGemini.MODEL), "Write the file.")
+        log = scene.state / "l3gw" / "relay.log"
+        lines = [line for line in log.read_text().splitlines() if "gemini_bridge" in line] if log.exists() else []
+        return result, len(requests), lines
+
+    @staticmethod
+    def sse(event):
+        return ("data: " + json.dumps(event) + "\n\n").encode()
+
+    def test_an_answer_the_upstream_breaks_off_is_sent_again_not_kept(self):
+        def end(n, handler):
+            if n == 1:
+                reset_connection(handler)
+                return
+            handler.wfile.write(self.sse({"type": "response.output_text.delta", "delta": " " + self.WHOLE}))
+            handler.wfile.write(self.sse({"type": "response.completed", "response": {
+                "status": "completed", "output": [], "usage": {"input_tokens": 10, "output_tokens": 4}}}))
+
+        result, requests, logs = self.turn(end)
+        EVIDENCE["agy:bridge-cut"] = {"requests": requests, "answer": result.text, "logs": logs}
+        self.assertFalse(result.is_error, result.outcome)
+        self.assertIn(self.WHOLE, result.text)
+        self.assertEqual(requests, 2)
+        self.assertIn(" gemini_bridge stream_failed ", " " + logs[0], logs)
+
+    def test_a_block_mid_stream_ends_the_turn_as_a_safety_refusal(self):
+        def end(n, handler):
+            handler.wfile.write(self.sse({"type": "response.failed", "response": {"error": {
+                "code": "PROHIBITED_CONTENT", "message": "Request blocked due to prohibited content guidelines"}}}))
+
+        result, requests, logs = self.turn(end)
+        EVIDENCE["agy:bridge-blocked"] = {"requests": requests, "error": result.outcome and result.outcome.error_code,
+                                          "logs": logs[:1]}
+        self.assertTrue(result.is_error, result.text)
+        self.assertEqual(result.outcome.error_code, "policy_refusal")
+        self.assertTrue(all(" end=SAFETY " in line for line in logs), logs)
 
 
 if __name__ == "__main__":

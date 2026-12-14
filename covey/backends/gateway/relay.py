@@ -9,8 +9,10 @@ implementation.
 Before the client has a byte, a passing fault (a TRANSIENT 5xx, a stream that ends before its first event, a connection
 dropped before any answer) goes upstream again after a short wait, at most twice (FIRST_BYTE_WAITS); once the client has
 bytes nothing is sent again, and an upstream that breaks off mid-stream ends it with an error event in the client's wire
-format (``StreamGuard``). A content-safety block (PROHIBITED_TEXTS) reaches the client as an invalid request: a 400
-before any byte, an in-stream invalid_request_error after, so the client does not send the same request again.
+format (``StreamGuard``), on the Gemini wire with a TCP reset (``reset_connection``). A content-safety block
+(PROHIBITED_TEXTS) reaches the client as an invalid request: a 400 before any byte, an in-stream invalid_request_error
+after (on the Gemini wire a SAFETY finish, which agy still sends 4 more times at once), so the client does not keep
+sending the same request.
 
 Optional request helpers (``normalize_anthropic_messages`` for ``sdk-cli -> cli`` alignment and
 ``rewrite_model_in_body`` for upstream model-id translation) run strictly when explicitly opted in by a gateway.
@@ -27,6 +29,7 @@ import json
 import re
 import select
 import socket
+import struct
 import threading
 import time
 import urllib.parse
@@ -424,6 +427,11 @@ def spent_quota_response(spent_format: str, display: str, said: str) -> tuple[in
     return 429, {"error": {"type": SPENT, "code": SPENT, "message": text}}
 
 
+# The last chunk of a Gemini stream blocked once it was under way. agy (1.5.30) ends the turn on it with "blocked by
+# content safety filters", which Covey reads as a safety refusal; first it sends the request 4 more times at once.
+GEMINI_BLOCKED = {"candidates": [{"content": {"role": "model", "parts": []}, "finishReason": "SAFETY", "index": 0}]}
+
+
 def blocked_error(wire: str, said: str) -> dict:
     """A content-safety block as an invalid request's error in ``wire`` (``openai``, ``anthropic``, ``gemini``): Codex
     ends the turn on ``invalid_prompt``, Claude Code and agy on an invalid request."""
@@ -443,20 +451,38 @@ def blocked_response(wire: str, said: str) -> tuple[int, dict]:
 
 def stream_failure(wire: str, said: str, blocked: bool) -> bytes:
     """The event that ends a stream already going to the client, in ``wire``: an invalid request for a content-safety
-    block (``blocked``), else a server error the client may try again."""
+    block (``blocked``), else a server error the client may try again.
+
+    The Gemini wire is different, because agy takes a stream that closes cleanly as a whole answer, whatever
+    ``{"error": ...}`` event came before: a block ends it with ``GEMINI_BLOCKED``, and a stream the upstream broke off
+    has no event at all, it ends with ``reset_connection`` (``pass_stream``)."""
+    if wire == "gemini":
+        if not blocked:
+            raise ValueError("a Gemini stream broken off upstream ends with reset_connection, not an event")
+        return sse_event("", GEMINI_BLOCKED)
     if blocked:
         error = blocked_error(wire, said)
     elif wire == "anthropic":
         error = {"type": "api_error", "message": said}
-    elif wire == "gemini":
-        error = {"code": 503, "message": said, "status": "UNAVAILABLE"}
     else:
         error = {"type": "server_error", "code": "server_error", "message": said}
     if wire == "anthropic":
         return sse_event("error", {"type": "error", "error": error})
-    if wire == "gemini":
-        return sse_event("", {"error": error})
     return sse_event("response.failed", {"type": "response.failed", "response": {"status": "failed", "error": error}})
+
+
+def reset_connection(handler) -> None:
+    """End the client's connection with a TCP reset rather than a clean close, and write nothing more to it.
+
+    agy (Antigravity, measured on 1.5.30) reads a Gemini stream until the connection closes and takes a clean close as
+    the answer's end, even after an ``{"error": ...}`` event: a reply cut off upstream was kept as the whole turn. A
+    reset is what it reports as a failed read and sends again. ``SO_LINGER`` 0 makes ``close`` send the reset; the
+    socket is closed here because the HTTP server would otherwise first shut it down for writing, a FIN the client
+    reads as a clean end before the reset arrives. ``rfile`` holds a reference that would put off the close."""
+    handler.close_connection = True
+    handler.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    handler.rfile.close()
+    handler.connection.close()
 
 
 def sse_event(name: str, data: dict) -> bytes:
@@ -528,7 +554,8 @@ class StreamGuard:
 
 def pass_stream(handler, status, response, held, wire, log):
     """``held``, then the rest of ``response`` to the client: an event stream through ``StreamGuard``, which ends one the
-    upstream breaks off with an error event; any other answer as it comes. A client that hangs up closes it quietly."""
+    upstream breaks off with an error event; any other answer as it comes. On the Gemini wire a break-off, stream or
+    not, resets the connection (``reset_connection``). A client that hangs up closes it quietly."""
     stream = status == 200 and "text/event-stream" in (response.headers.get("Content-Type") or "") and (
         response.headers.get("Content-Encoding") or "identity").strip().lower() == "identity"
     guard = StreamGuard(wire) if stream else None
@@ -537,6 +564,9 @@ def pass_stream(handler, status, response, held, wire, log):
     except UpstreamDropped as exc:
         log(f"upstream dropped mid-answer: {exc}")
         handler.close_connection = True
+        if wire == "gemini":
+            reset_connection(handler)
+            return
         if guard is None:
             return
         try:

@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import threading
 import time
 import urllib.parse
 from dataclasses import dataclass
@@ -19,6 +20,8 @@ from typing import Any
 from covey.backends.gateway.relay import (
     AUTH_HEADERS,
     DROPPED,
+    EMAIL,
+    GEMINI_BLOCKED,
     HOP,
     BusyTransport,
     blocked_error,
@@ -31,6 +34,7 @@ from covey.backends.gateway.relay import (
     normalize_anthropic_messages,
     pass_stream,
     read_http_body,
+    reset_connection,
     rewrite_model_in_body,
     spent_quota_response,
 )
@@ -50,6 +54,12 @@ _INT_SCHEMA_KEYS = {"minItems", "maxItems", "minLength", "maxLength", "minProper
 _STRIP_SCHEMA_KEYS = {"nullable", "propertyOrdering", "example", "behavior"}
 _RESPONSE_DROP = frozenset({"connection", "keep-alive", "transfer-encoding", "content-length"})
 _PASSTHROUGH_HOP = HOP | {"accept-encoding"}
+# A Gemini stream says nothing while the upstream writes a tool call (it goes out whole) or thinks without a summary,
+# and agy (1.5.30) drops a stream silent for 5 minutes. After this many seconds without a write the bridge sends
+# KEEPALIVE, an SSE comment: no protocol content, and agy counts it as the stream being alive.
+KEEPALIVE_EVERY = 15.0
+KEEPALIVE = b": keepalive\r\n\r\n"
+ERROR_CHARS = 300  # Of the upstream's words on a failed stream, in relay.log.
 
 
 def _first_present(mapping: dict[str, Any], *keys: str) -> Any:
@@ -703,6 +713,55 @@ def _event_error_text(ev: dict[str, Any]) -> str:
     return clip_text(json.dumps(err, ensure_ascii=False), 400)
 
 
+class GeminiSse:
+    """One ``streamGenerateContent`` answer on its way to the client: its chunks, and the KEEPALIVE a thread of its own
+    writes whenever KEEPALIVE_EVERY seconds pass with nothing written, under one lock. ``text`` and ``calls`` count
+    the answer's words and tool calls sent, for relay.log. ``stop`` ends the thread; nothing is written after it."""
+
+    def __init__(self, handler):
+        self.handler = handler
+        self.lock = threading.Lock()
+        self.done = threading.Event()
+        self.last = time.monotonic()
+        self.text = 0
+        self.calls = 0
+        self.thread = threading.Thread(target=self.beat, name="gemini-keepalive", daemon=True)
+        self.thread.start()
+
+    def send(self, chunk: dict[str, Any]) -> None:
+        data = ("data: " + json.dumps(chunk, ensure_ascii=False) + "\n\n").encode("utf-8")
+        with self.lock:
+            self.handler.wfile.write(data)
+            self.handler.wfile.flush()
+            self.last = time.monotonic()
+        for part in chunk["candidates"][0]["content"]["parts"]:
+            if "functionCall" in part:
+                self.calls += 1
+            elif not part.get("thought"):
+                self.text += len(part["text"])
+
+    def beat(self) -> None:
+        wait = KEEPALIVE_EVERY
+        while not self.done.wait(wait):
+            with self.lock:
+                if self.done.is_set():
+                    return
+                quiet = time.monotonic() - self.last
+                if quiet >= KEEPALIVE_EVERY:
+                    try:
+                        self.handler.wfile.write(KEEPALIVE)
+                        self.handler.wfile.flush()
+                    except OSError:
+                        return  # The client hung up; the answer's next chunk meets the same error and logs it.
+                    self.last, quiet = time.monotonic(), 0.0
+            wait = KEEPALIVE_EVERY - quiet
+
+    def stop(self) -> None:
+        with self.lock:  # Waits out a keepalive being written; the thread starts none after this.
+            self.done.set()
+        self.thread.join()
+
+
 class GeminiResponsesBridge:
     """LoopbackServer handler translating Gemini ``v1beta`` requests into OpenAI Responses calls."""
 
@@ -844,18 +903,41 @@ class GeminiResponsesBridge:
             except OSError:
                 pass
 
-    def _write_sse(self, handler, chunk: dict[str, Any]) -> None:
-        handler.wfile.write(("data: " + json.dumps(chunk, ensure_ascii=False) + "\n\n").encode("utf-8"))
-        handler.wfile.flush()
-
     def _stream(self, handler, up_resp, model_name: str, effort: str, started: float) -> None:
+        """The answer as Gemini chunks, kept alive while silent (GeminiSse). An answer the upstream did not finish is
+        logged, then ends with a reset (``reset_connection``), or a SAFETY finish when it was a content block: agy
+        takes a clean close as a whole answer, even after an error chunk."""
         handler.send_response(200)
         handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
         handler.send_header("Cache-Control", "no-cache")
         handler.send_header("Connection", "close")
         handler.end_headers()
         handler.close_connection = True
+        out = GeminiSse(handler)
 
+        def facts() -> str:
+            ms = round((time.monotonic() - started) * 1000)
+            return f"model={model_name} effort={effort} ms={ms} sent_text={out.text} sent_calls={out.calls}"
+
+        try:
+            finish, error = self._stream_events(out, up_resp, model_name)
+        except (BrokenPipeError, ConnectionResetError) as exc:
+            self.log(f"gemini_bridge client_gone {facts()} error={type(exc).__name__}")
+            return
+        finally:
+            out.stop()
+        if not error:
+            self.log(f"gemini_bridge stream finish={finish} {facts()}")
+            return
+        said = clip_text(EMAIL.sub("<email>", " ".join(error.split())), ERROR_CHARS)
+        self.log(f"gemini_bridge stream_failed {facts()} end={finish or 'reset'} error={said}")
+        if not finish:
+            reset_connection(handler)
+
+    def _stream_events(self, out: GeminiSse, up_resp, model_name: str) -> tuple[str, str]:
+        """Pass the upstream's events on as Gemini chunks: ``(finish, error)``. A finished answer has its last chunk
+        sent and ``error`` ''; a content block is ``("SAFETY", error)`` with GEMINI_BLOCKED sent; an answer the
+        upstream broke off is ``("", error)``, nothing more sent."""
         pending_reasoning: dict[str, Any] | None = None
         emitted_fc_ids: set[str] = set()
         emitted_text_any = False
@@ -868,7 +950,7 @@ class GeminiResponsesBridge:
             if etype in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
                 delta = ev.get("delta")
                 if isinstance(delta, str) and delta:
-                    self._write_sse(handler, {
+                    out.send({
                         "candidates": [{"content": {"role": "model", "parts": [{"text": delta, "thought": True}]}, "index": 0}],
                         "modelVersion": model_name,
                     })
@@ -880,7 +962,7 @@ class GeminiResponsesBridge:
                         part["thoughtSignature"] = encode_thought_signature(reasoning=pending_reasoning)
                         pending_reasoning = None
                     emitted_text_any = True
-                    self._write_sse(handler, {
+                    out.send({
                         "candidates": [{"content": {"role": "model", "parts": [part]}, "index": 0}],
                         "modelVersion": model_name,
                     })
@@ -899,7 +981,7 @@ class GeminiResponsesBridge:
                         emitted_fc_ids.add(call_id)
                     sig = encode_thought_signature(reasoning=pending_reasoning, call_id=call_id or None)
                     pending_reasoning = None
-                    self._write_sse(handler, {
+                    out.send({
                         "candidates": [{
                             "content": {"role": "model", "parts": [{
                                 "functionCall": {"id": call_id, "name": item.get("name") or "", "args": parse_fc_args(item.get("arguments"))},
@@ -916,9 +998,10 @@ class GeminiResponsesBridge:
                 stream_error, blocked = _event_error_text(ev), event_blocked(ev)
 
         if stream_error and final_resp is None:
-            self._write_sse(handler, {"error": blocked_error("gemini", blocked) if blocked else {
-                "code": 500, "message": f"Upstream stream failed: {stream_error}", "status": "INTERNAL"}})
-            return
+            if not blocked:
+                return "", stream_error
+            out.send({**GEMINI_BLOCKED, "modelVersion": model_name})
+            return "SAFETY", stream_error
 
         trailing_parts: list[dict[str, Any]] = []
         if final_resp:
@@ -954,8 +1037,8 @@ class GeminiResponsesBridge:
         }
         if usage_meta:
             final_chunk["usageMetadata"] = usage_meta
-        self._write_sse(handler, final_chunk)
-        self.log(f"gemini_bridge stream model={model_name} effort={effort} finish={finish_reason} ms={round((time.monotonic() - started) * 1000)}")
+        out.send(final_chunk)
+        return finish_reason, ""
 
     def _non_stream(self, handler, up_resp, model_name: str, effort: str, started: float) -> None:
         final_resp: dict[str, Any] | None = None

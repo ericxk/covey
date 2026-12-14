@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
+import re
 import sys
 import tempfile
+import threading
+import time
 import types
 import unittest
 import urllib.error
@@ -35,7 +39,8 @@ from covey.backends.gateway.bridges import (
     encode_thought_signature,
 )
 from covey.backends.gateway.catalog import PLACEHOLDER_KEY, gateway_relay
-from covey.backends.gateway.relay import BusyTransport, read_http_body
+from covey.backends.gateway.relay import (GEMINI_BLOCKED, BusyTransport, read_http_body, reset_connection, sse_event,
+                                          stream_failure)
 from covey.core import gateways, quota_hold
 from covey.core.harness import BridgeContext, RunRequest
 from covey.core.http_upstream import opener as build_opener
@@ -105,6 +110,27 @@ def _sample_responses_sse(text: str = "Hello world", thinking: str = "step 1", e
         },
     })
     return _sse_bytes(events)
+
+
+def _stream_post(base_url: str, path: str, payload: dict, *, hang_up_after: bytes = b""):
+    """POST and read the streamed answer to its end: ``(status, bytes read, the reset that ended it or None)``. With
+    ``hang_up_after``, the client closes the connection once it has read those bytes."""
+    conn = http.client.HTTPConnection(base_url.split("//", 1)[1], timeout=10)
+    conn.request("POST", path, body=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
+    got = b""
+    with conn.getresponse() as resp:  # Connection: close hands the socket to the response.
+        try:
+            while chunk := resp.read1(65536):
+                got += chunk
+                if hang_up_after and hang_up_after in got:
+                    break
+        except ConnectionResetError as exc:
+            return resp.status, got, exc
+        return resp.status, got, None
+
+
+def _keepalive_threads() -> list[threading.Thread]:
+    return [t for t in threading.enumerate() if t.name == "gemini-keepalive" and t.is_alive()]
 
 
 def _ctx(root: Path, **overrides) -> BridgeContext:
@@ -354,8 +380,12 @@ class ResponsesBridgeCoreTests(unittest.TestCase):
                               f'"message": "{blocked}"}}}}', raw.decode())
                 status, raw, _ = ask(a_srv, "late", False)
                 self.assertEqual((status, json.loads(raw)["error"]["type"]), (400, "invalid_request_error"))
+                # agy keeps a Gemini stream that closes cleanly as a whole answer even after an error chunk; it ends
+                # the turn as a safety block on a SAFETY finish.
                 status, raw, _ = ask(g_srv, "late", True, gemini=True)
-                self.assertIn(f'"error": {{"code": 400, "message": "{blocked}", "status": "INVALID_ARGUMENT"}}', raw.decode())
+                last = json.loads(raw.decode().strip().split("\n\n")[-1][len("data: "):])
+                self.assertEqual(last, {**GEMINI_BLOCKED, "modelVersion": "m1"})
+                self.assertNotIn('"error"', raw.decode())
                 status, raw, _ = ask(g_srv, "cut", False, gemini=True)
                 self.assertEqual((status, json.loads(raw)["error"]["status"]), (500, "INTERNAL"))
                 calls.clear()
@@ -365,6 +395,33 @@ class ResponsesBridgeCoreTests(unittest.TestCase):
                     self.assertEqual((status, error["message"]), (400, f"Upstream error (400): {blocked}"))
                     self.assertEqual(error["status"] if gem else error["type"], "INVALID_ARGUMENT" if gem else "invalid_request_error")
                 self.assertEqual(calls, ["early", "early"])  # Never sent again.
+
+    def test_passthrough_relay_resets_a_gemini_stream_the_upstream_broke_off(self):
+        logs = []
+
+        def upstream(handler, body):
+            handler.send_response(200)
+            handler.send_header("Content-Type", "text/event-stream")
+            handler.send_header("Connection", "close")
+            handler.end_headers()
+            handler.wfile.write(b'data: {"candidates": [{"content": {"parts": [{"text": "Hel"}]}}]}\n\n')
+            handler.wfile.flush()
+            reset_connection(handler)
+
+        with LoopbackServer(upstream, "gem-native", read_body=read_http_body, verbs=("POST",)) as up:
+            relay = PassthroughRelay(up.base_url, spent_format="gemini", log=logs.append)
+            with LoopbackServer(relay.handle, "gem-pass", read_body=read_http_body, verbs=("POST",)) as srv:
+                status, got, reset = _stream_post(srv.base_url, "/v1beta/models/m1:streamGenerateContent?alt=sse",
+                                                  {"contents": []})
+        self.assertEqual(status, 200)
+        self.assertIsInstance(reset, ConnectionResetError)  # Not a clean close agy would keep as a whole answer.
+        self.assertNotIn(b'"error"', got)
+        self.assertEqual(logs[0], "passthrough POST /v1beta/models/m1:streamGenerateContent "
+                                  "upstream dropped mid-answer: ConnectionResetError")
+        # On the Gemini wire a block is a SAFETY finish; a break-off has no event, only the reset.
+        self.assertEqual(stream_failure("gemini", "blocked", blocked=True), sse_event("", GEMINI_BLOCKED))
+        with self.assertRaises(ValueError):
+            stream_failure("gemini", "dropped", blocked=False)
 
     def test_passthrough_relay_optional_anthropic_normalization_and_model_rewrite(self):
         captured: list[tuple[dict, dict]] = []
@@ -419,6 +476,129 @@ class ResponsesBridgeCoreTests(unittest.TestCase):
                 hdrs, sent = captured[1]
                 self.assertIn("(external, sdk-cli)", hdrs.get("User-Agent", ""))
                 self.assertEqual(sent["system"][0]["text"], "cc_entrypoint=sdk-cli")
+
+
+GEM_STREAM = "/v1beta/models/m1:streamGenerateContent?alt=sse"
+GEM_ASK = {"contents": [{"role": "user", "parts": [{"text": "write it"}]}]}
+
+
+def _sse_open(handler) -> None:
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/event-stream")
+    handler.send_header("Connection", "close")
+    handler.end_headers()
+    handler.close_connection = True
+
+
+def _sse_write(handler, *events: dict) -> None:
+    handler.wfile.write(b"".join(f"data: {json.dumps(ev)}\n\n".encode() for ev in events))
+    handler.wfile.flush()
+
+
+class GeminiStreamEndTests(unittest.TestCase):
+    """agy (1.5.30) drops a Gemini stream silent for 5 minutes and keeps one that closes cleanly as a whole answer: the
+    bridge keeps a quiet answer alive and ends one the upstream broke off with a reset, logged first."""
+
+    TEXT = {"type": "response.output_text.delta", "delta": "Hel"}
+    CALL = {"type": "response.output_item.done",
+            "item": {"type": "function_call", "call_id": "fc_1", "name": "write_file", "arguments": "{}"}}
+
+    def ask(self, upstream, **post):
+        """``upstream`` behind a Gemini bridge, asked one streamGenerateContent: ``(status, bytes, reset, logs)``."""
+        logs = []
+        with LoopbackServer(upstream, "gem-up", read_body=read_http_body, verbs=("POST",)) as up:
+            bridge = GeminiResponsesBridge(ResponsesUpstream(up.base_url, responses_path="/responses"),
+                                           [ModelSpec("m1", "M1")], default_model="m1", log=logs.append)
+            with LoopbackServer(bridge.handle, "gem-bridge", read_body=read_http_body, verbs=("POST",)) as srv:
+                status, got, reset = _stream_post(srv.base_url, GEM_STREAM, GEM_ASK, **post)
+                return status, got, reset, logs
+
+    def test_a_quiet_answer_gets_keepalive_comments_and_ends_whole(self):
+        def upstream(handler, body):
+            _sse_open(handler)
+            _sse_write(handler, {"type": "response.created"}, self.TEXT)
+            for _ in range(4):  # Writing a tool call: events the Gemini wire has nothing to say for.
+                time.sleep(0.1)
+                _sse_write(handler, {"type": "response.function_call_arguments.delta", "delta": "x"})
+            _sse_write(handler, self.CALL, {"type": "response.completed", "response": {
+                "status": "completed", "output": [], "usage": {"input_tokens": 9, "output_tokens": 3}}})
+
+        with mock.patch("covey.backends.gateway.bridges.KEEPALIVE_EVERY", 0.05):
+            status, got, reset, logs = self.ask(upstream)
+        self.assertEqual((status, reset), (200, None))
+        text, call = got.index(b'"text": "Hel"'), got.index(b'"functionCall"')
+        self.assertGreaterEqual(got[text:call].count(b"\n: keepalive\r\n\r\n"), 2, got)
+        self.assertNotIn(b"keepalive", got[call:])
+        self.assertIn(b'"finishReason": "STOP"', got[call:])
+        self.assertEqual(len(logs), 1, logs)
+        self.assertRegex(logs[0], r"^gemini_bridge stream finish=STOP model=m1 effort=high ms=\d+ sent_text=3 sent_calls=1$")
+        self.assertEqual(_keepalive_threads(), [])  # Joined before the connection closed.
+
+    def test_an_answer_the_upstream_broke_off_is_logged_then_reset(self):
+        broken = {"type": "response.failed", "response": {"error": {"code": "server_error", "message": "upstream exploded"}}}
+        ends = {
+            "reset": (lambda handler: reset_connection(handler),
+                      '{"code": "stream_dropped", "message": "upstream stream ended early (ConnectionResetError)"}'),
+            "eof": (lambda handler: None, '{"code": "stream_dropped", "message": "upstream stream ended early"}'),
+            "failed": (lambda handler: _sse_write(handler, broken), json.dumps(broken["response"]["error"])),
+        }
+        for name, (end, said) in ends.items():
+            with self.subTest(name):
+                def upstream(handler, body, end=end):
+                    _sse_open(handler)
+                    _sse_write(handler, {"type": "response.created"}, self.TEXT, self.CALL)
+                    end(handler)
+
+                status, got, reset, logs = self.ask(upstream)
+                self.assertEqual(status, 200)
+                self.assertIsInstance(reset, ConnectionResetError)
+                self.assertIn(b'"functionCall"', got)
+                self.assertNotIn(b"finishReason", got)
+                self.assertNotIn(b'"error"', got)
+                self.assertEqual(len(logs), 1, logs)
+                self.assertRegex(logs[0], r"^gemini_bridge stream_failed model=m1 effort=high ms=\d+ sent_text=3 "
+                                          r"sent_calls=1 end=reset error=")
+                self.assertEqual(logs[0].split(" error=", 1)[1], said)
+                self.assertEqual(_keepalive_threads(), [])
+
+    def test_a_client_that_hangs_up_is_logged_and_its_keepalive_stops(self):
+        hung_up = threading.Event()
+
+        def upstream(handler, body):
+            _sse_open(handler)
+            _sse_write(handler, {"type": "response.created"}, self.TEXT)
+            hung_up.wait(5)
+            try:
+                for _ in range(40):
+                    time.sleep(0.05)
+                    _sse_write(handler, {"type": "response.output_text.delta", "delta": "lo"})
+            except OSError:
+                return  # The bridge stopped reading once its client was gone.
+
+        with mock.patch("covey.backends.gateway.bridges.KEEPALIVE_EVERY", 0.05):
+            logs = []
+            gone = threading.Event()
+
+            def log(line):
+                logs.append(line)
+                if "client_gone" in line:
+                    gone.set()
+
+            with LoopbackServer(upstream, "gem-up", read_body=read_http_body, verbs=("POST",)) as up:
+                bridge = GeminiResponsesBridge(ResponsesUpstream(up.base_url, responses_path="/responses"),
+                                               [ModelSpec("m1", "M1")], default_model="m1", log=log)
+                with LoopbackServer(bridge.handle, "gem-bridge", read_body=read_http_body, verbs=("POST",)) as srv:
+                    status, got, _ = _stream_post(srv.base_url, GEM_STREAM, GEM_ASK, hang_up_after=b'"Hel"')
+                    hung_up.set()
+                    self.assertTrue(gone.wait(5), logs)
+                    deadline = time.monotonic() + 5
+                    while _keepalive_threads() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(logs), 1, logs)
+        self.assertTrue(re.match(r"^gemini_bridge client_gone model=m1 effort=high ms=\d+ sent_text=3 sent_calls=0 "
+                                 r"error=(BrokenPipeError|ConnectionResetError)$", logs[0]), logs)
+        self.assertEqual(_keepalive_threads(), [])
 
 
 class FourHarnessUnifiedGatewayTests(unittest.TestCase):
