@@ -42,7 +42,6 @@ import {
   DM_NO_STORE_TEXT,
   DM_PENDING_KEY,
   DM_UNCONFIRMED_TEXT,
-  DM_UNSAVED_TEXT,
   DM_UPLOAD_CLAIM_MS,
   buildUsageReportDmRequest,
   canSendUsageReportToFeishu,
@@ -113,27 +112,21 @@ type ExportBusyState = 'save' | 'copy' | 'feishu-upload' | 'feishu-wait' | null;
 
 /** 这一页（这次打开）的随机号：认领要发的图时记下，上传完核对还是自己认领的才发 */
 const DM_OWNER: string = newOpId();
-/** 等一单的结果：res 为 null 是发起页已经自己收尾了（跟着别的页等的时候），这一页什么都不用做；
- *  stored 是改记录时存没存进 localStorage（等满没确认的标记存不进时要提示别刷新） */
-interface DmTrack {
-  res: OpResult | null;
-  stored: boolean;
-}
-
 /** 这一页正在等的单（自己发的、接着等的），按 op_id 共用一份：离开战报页不取消、只是不再显示结果，
- *  重新进来接着用同一份，不再另起一份去问；有了结果就删 */
-const dmTracks = new Map<string, Promise<DmTrack>>();
+ *  重新进来接着用同一份，不再另起一份去问；有了结果就删。结果为 null 是发起页已经自己收尾了（跟着别的页等的时候），
+ *  这一页什么都不用做 */
+const dmTracks = new Map<string, Promise<OpResult | null>>();
 
-/** 等一单（同一单只等一份）。有了结果改记录：等满没确认的标成可能已发到，其余删掉；结果怎么显示由还开着的页面决定 */
-function trackDm(entry: UsageReportDmPending, run: () => Promise<OpResult | null>): Promise<DmTrack> {
-  const cur: Promise<DmTrack> | undefined = dmTracks.get(entry.opId);
+/** 等一单（同一单只等一份）。有了结果改记录：等满没确认的标成可能已发到，其余删掉；结果怎么显示由还开着的页面决定。
+ *  改记录存不进 localStorage 时库里那条还带着发件请求，别的页、刷新后的这一页认得出这单，只会接着等，不会再发 */
+function trackDm(entry: UsageReportDmPending, run: () => Promise<OpResult | null>): Promise<OpResult | null> {
+  const cur: Promise<OpResult | null> | undefined = dmTracks.get(entry.opId);
   if (cur) return cur;
-  const p: Promise<DmTrack> = run().then(async (res: OpResult | null): Promise<DmTrack> => {
-    if (!res) return { res, stored: true };
-    const stored: boolean = res.phase === 'timeout'
-      ? await markDmUnconfirmed(entry.site, entry.who, entry.opId)
-      : await forgetDmPending(entry.site, entry.who, entry.opId);
-    return { res, stored };
+  const p: Promise<OpResult | null> = run().then(async (res: OpResult | null): Promise<OpResult | null> => {
+    if (!res) return res;
+    if (res.phase === 'timeout') await markDmUnconfirmed(entry.site, entry.who, entry.opId);
+    else await forgetDmPending(entry.site, entry.who, entry.opId);
+    return res;
   });
   dmTracks.set(entry.opId, p);
   const drop = (): void => {
@@ -445,15 +438,13 @@ export const UsageReportStudio: React.FC = () => {
 
   /** 一单有了结果，这个页面还开着才说（记录在 trackDm 里已经改好）：办好、拒收、没送到的说一句，只在那张图下面显示；
    *  等满还没确认的由「可能已发出」那一行说，大图里另弹一句 */
-  const showDm = useCallback((entry: UsageReportDmPending, { res, stored }: DmTrack, fromLightbox: boolean): void => {
+  const showDm = useCallback((entry: UsageReportDmPending, res: OpResult | null, fromLightbox: boolean): void => {
     watchingDmRef.current.delete(entry.opId);
     if (!mountedRef.current) return;
     reloadDmPending();
     if (!res) return;
     if (res.phase === 'timeout') {
-      // 标成可能已发出却存不进 localStorage：只有这一页记着，刷新后认不出来
-      if (!stored) reportOutcome('warn', DM_UNSAVED_TEXT, fromLightbox, entry.digest);
-      else if (fromLightbox) toast.warning(DM_UNCONFIRMED_TEXT);
+      if (fromLightbox) toast.warning(DM_UNCONFIRMED_TEXT);
       return;
     }
     const outcome = formatUsageReportDmOutcome(res);
@@ -464,7 +455,7 @@ export const UsageReportStudio: React.FC = () => {
   const watchDm = useCallback((entry: UsageReportDmPending, run: () => Promise<OpResult | null>, fromLightbox: boolean): Promise<void> => {
     watchingDmRef.current.add(entry.opId);
     return trackDm(entry, run).then(
-      (track: DmTrack) => showDm(entry, track, fromLightbox),
+      (res: OpResult | null) => showDm(entry, res, fromLightbox),
       (e: unknown) => {
         watchingDmRef.current.delete(entry.opId);
         console.error('[UsageReportStudio] 等战报发飞书的回执出错:', e);
@@ -641,8 +632,6 @@ export const UsageReportStudio: React.FC = () => {
     setNotice(null);
     const opId: string = newOpId();
     let release: () => void = () => undefined;
-    // 浏览器没有 navigator.locks：别的页只能从 localStorage 认出这一单，存不下就不发
-    let needStore = false;
     let posted = false;
     try {
       if (prior) await forgetDmPending(site, who, prior.opId);
@@ -655,20 +644,20 @@ export const UsageReportStudio: React.FC = () => {
           return;
         }
         release = hold.release;
-        needStore = !hold.locked;
         const claim = await claimDmPending({ site, who, digest, opId, owner: DM_OWNER, at: Date.now() });
         reloadDmPending();
         if (!claim.ok) {
           if (mountedRef.current) reportOutcome('warn', DM_BUSY_TEXT, fromLightbox, digest);
           return;
         }
-        if (!claim.stored && needStore) {
+        // 认领存不进 localStorage 就不上传、不发，拿着发送锁也一样：锁只管到这一单有结果，放开后别的页、刷新后的这一页
+        // 只认记录，认不出这张图发过，普通点一下又会再发一次
+        if (!claim.stored) {
           await forgetDmPending(site, who, opId);
           reloadDmPending();
           if (mountedRef.current) reportOutcome('err', DM_NO_STORE_TEXT, fromLightbox, digest);
           return;
         }
-        if (!claim.stored) reportOutcome('warn', DM_UNSAVED_TEXT, fromLightbox, digest);
       }
       const cached = readyBlobRef.current?.svg === targetSvg ? readyBlobRef.current.blob : null;
       const blob = cached ?? (await renderSvgToPngBlob(targetSvg));
@@ -696,14 +685,13 @@ export const UsageReportStudio: React.FC = () => {
           reloadDmPending();
           return;
         }
-        // 发件请求存不进 localStorage：没有锁时别的页认不出这单已经发出，不发；有锁时照发，但刷新后认不出来
-        if (!confirmed.stored && needStore) {
+        // 发件请求存不进 localStorage：同上，POST 前停
+        if (!confirmed.stored) {
           await forgetDmPending(site, who, opId);
           reloadDmPending();
           if (mountedRef.current) reportOutcome('err', DM_NO_STORE_TEXT, fromLightbox, digest);
           return;
         }
-        if (!confirmed.stored && mountedRef.current) reportOutcome('warn', DM_UNSAVED_TEXT, fromLightbox, digest);
       }
       posted = true;
       if (mountedRef.current) setExportBusy('feishu-wait');

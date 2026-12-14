@@ -48,6 +48,7 @@ import {
   overlayFresh,
   overwriteSlot,
   retainOp,
+  startedAfter,
   type OpEvent,
 } from './opCore';
 
@@ -324,7 +325,7 @@ export function scopeOpOf(
     const same: boolean = kind === 'topic'
       ? op.intent.type === 'topic_autonomy' && op.topicKey === key
       : op.intent.type === 'project_autonomy' && op.projectKey === key;
-    if (same && (!hit || op.createdAt >= hit.createdAt)) hit = op;
+    if (same && (!hit || startedAfter(op, hit))) hit = op;
   }
   if (!hit) return undefined;
   const saving: boolean = (hit.phase === 'sending' || hit.phase === 'waiting') && nowMs < scopeLockEnd(hit);
@@ -1720,8 +1721,9 @@ export interface PendingOpsStore {
   scope: () => { site: string; who: string };
   /** 从 IndexedDB 补上别的标签页存下、这页还没有的在途操作（托管档位），已有的照它们的阶段往前走；切回前台时调 */
   pullShared: () => Promise<void>;
-  /** 发新的托管档位前用：先从 IndexedDB 补一次（这页可能漏收了别的页改档的广播），再看这个目标有没有正在保存的操作 */
-  savingScopeOp: (kind: 'topic' | 'project', key: string) => Promise<PendingOp | undefined>;
+  /** 发新的托管档位前抢这个目标（op 是还没登记的那条）：抢到了登记进来、告诉别的页，返回 undefined，接着发；
+   *  同一目标已经有正在保存的（本页、别的页的）返回那一条，本页跟着显示保存中，不发 */
+  claimScopeOp: (op: PendingOp) => Promise<PendingOp | undefined>;
   prime: (site: string, who: string, waitMs?: number) => Promise<number>;
   flush: () => Promise<boolean>;
   clearStored: () => Promise<void>;
@@ -2234,7 +2236,8 @@ export function createPendingOpsStore(opts: {
     if (!cur) {
       if (!isUnconfirmedPhase(remote.phase)) return;
       const slot: string = overwriteSlot(remote);
-      for (const op of map.values()) if (slot && overwriteSlot(op) === slot && op.createdAt > remote.createdAt) return;
+      // 同一毫秒发起的按 opId 定先后（startedAfter）：两页都认同一条，不会各拿对方那条换掉自己的、两条一起被记成“被换掉”
+      for (const op of map.values()) if (slot && overwriteSlot(op) === slot && startedAfter(op, remote)) return;
     }
     receiving = true;
     try {
@@ -2293,10 +2296,63 @@ export function createPendingOpsStore(opts: {
     }
   };
 
-  const savingScopeOp = async (kind: 'topic' | 'project', key: string): Promise<PendingOp | undefined> => {
+  /** 同站点、同账号的几个标签页在 IndexedDB 的同一笔读写事务里看这个目标有没有在保存的操作，没有就把这条记成发送中
+   *  （发起时间按事务里的时间）写进去。读写事务一笔一笔排：几页同时点、库被占着排队时也只有一页抢到，后面的读到它写的那条。
+   *  先读库判断、再在事务外登记不行：两页都读到空，各发一笔。事务前先补读一次（pullShared），本页手里别的页的旧副本
+   *  照库里的进度和结束记录走到最新；事务里库里的和本页手里的（同一条以本页的为准）一起看。
+   *  浏览器存不了（没有 IndexedDB、读写出错）时只看本页手里的（加上广播补来的） */
+  const claimScopeOp = async (op: PendingOp): Promise<PendingOp | undefined> => {
+    const kind: 'topic' | 'project' = op.intent.type === 'project_autonomy' ? 'project' : 'topic';
+    const target: string = (kind === 'project' ? op.projectKey : op.topicKey) ?? '';
+    const savingIn = (ops: readonly PendingOp[], nowMs: number): PendingOp | undefined => {
+      const hit = scopeOpOf(ops, kind, target, nowMs);
+      return hit?.state === 'saving' ? hit.op : undefined;
+    };
     await pullShared();
-    const hit = scopeOpOf([...map.values()], kind, key, nowFn());
-    return hit?.state === 'saving' ? hit.op : undefined;
+    const site: string = scopeSite;
+    const who: string = scopeWho;
+    const st: PendingOpsStorage | null = site && who ? getStorage() : null;
+    let claimed: PendingOp = op;
+    let holder: PendingOp | undefined;
+    let decided = false;
+    if (st) {
+      const key: string = opsStorageKey(site, who);
+      let stored: EndedOp[] = [];
+      const decide = (prev: unknown): unknown => {
+        const nowMs: number = nowFn();
+        decided = true;
+        stored = parseEndedOps(prev, site, who, nowMs);
+        const endedIds = new Set<string>([...stored, ...ended.values()].map((e: EndedOp) => e.opId));
+        const theirs: PendingOp[] = parsePersistedOps(prev, site, who, nowMs)
+          .filter((o: PendingOp) => !map.has(o.opId) && !localRemoved.has(o.opId));
+        holder = savingIn([...theirs, ...map.values()].filter((o: PendingOp) => !endedIds.has(o.opId)), nowMs);
+        if (holder) return prev;
+        claimed = { ...op, createdAt: nowMs, updatedAt: nowMs };
+        return mergePersistedEnvelope(prev, site, who, [...durableList(), serializeForIdb(claimed)], nowMs, stored);
+      };
+      try {
+        if (st.update) {
+          await st.update(key, decide);
+        } else {
+          const next: unknown = decide(await st.get(key));
+          if (next === undefined) await st.del(key);
+          else await st.set(key, next);
+        }
+        memoryFallback = false;
+        if (scopeSite === site && scopeWho === who) applyEnded(stored);
+      } catch (e) {
+        // 存不了：事务里已经读到别的页在保存的照样不发；没读到就只靠本页手里的和广播
+        memoryFallback = true;
+        console.error('[pendingOps] 托管档位没能在库里登记，只按这页知道的判断', e);
+      }
+    }
+    if (!decided) holder = savingIn([...map.values()], nowFn());
+    if (holder) {
+      mergeShared(holder);
+      return holder;
+    }
+    upsert(claimed);
+    return undefined;
   };
 
   const hydrateFromList = (loaded: PendingOp[]): number => {
@@ -2526,7 +2582,7 @@ export function createPendingOpsStore(opts: {
     setScope,
     scope: () => ({ site: scopeSite, who: scopeWho }),
     pullShared,
-    savingScopeOp,
+    claimScopeOp,
     prime,
     flush: async () => {
       flushPromise = flushPromise.then(() => doFlush(), () => doFlush());

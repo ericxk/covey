@@ -1762,6 +1762,36 @@ const fakeIdb = () => {
   };
 };
 
+/** 像浏览器的 IndexedDB 一样一笔一笔排的库：读、写、读改写（update，单笔读写事务）都按发起的先后排队；
+ *  hold() 占着一笔不放（别的页开着一笔长的读写事务），返回放开它的函数 */
+const queuedIdb = () => {
+  const m = new Map();
+  let tail = Promise.resolve();
+  const inTurn = (fn) => {
+    const run = tail.then(fn);
+    tail = run.then(() => undefined, () => undefined);
+    return run;
+  };
+  return {
+    get: (k) => inTurn(() => (m.has(k) ? structuredClone(m.get(k)) : undefined)),
+    set: (k, v) => inTurn(() => void m.set(k, structuredClone(v))),
+    del: (k) => inTurn(() => void m.delete(k)),
+    keys: () => inTurn(() => [...m.keys()]),
+    clear: () => inTurn(() => m.clear()),
+    update: (k, updater) => inTurn(() => {
+      const next = updater(m.has(k) ? structuredClone(m.get(k)) : undefined);
+      if (next === undefined) m.delete(k);
+      else m.set(k, structuredClone(next));
+    }),
+    hold: () => {
+      let release;
+      const gate = new Promise((r) => { release = r; });
+      inTurn(() => gate);
+      return release;
+    },
+  };
+};
+
 const tick = () => new Promise((r) => setImmediate(r));
 
 /** 收不到广播的页（浏览器没把消息送到，或别的页那时还没打开）：频道建得起来，但谁的消息都收不到 */
@@ -2023,7 +2053,7 @@ test('停托跨标签：别的页自己等满 60 秒、发起页还在等（截�
   }, { channel: MuteChannel });
 });
 
-test('停托跨标签：漏收广播的旧页按旧单的状态以为可以改档：发新一档前先补读库，同一目标别的页在保存就不发；旧单在这页晚一步办好，库里的“被换掉”也不改', async () => {
+test('停托跨标签：漏收广播的旧页按旧单的状态以为可以改档：发新一档前在库里抢这个目标，同一目标别的页在保存就不发；旧单在这页晚一步办好，库里的“被换掉”也不改', async () => {
   await withTabs(async ({ idb, tab, stopOp, scope }) => {
     const tabA = await tab();
     const tabB = await tab();
@@ -2038,12 +2068,14 @@ test('停托跨标签：漏收广播的旧页按旧单的状态以为可以改�
     await tabA.flush();
     assert.equal(scope(tabB).op.opId, 'stop-o');
     assert.equal(scope(tabB).state, 'unconfirmed', '乙还以为能改档');
-    // 乙点标准档：发之前补读一次，看到甲在保存轻度，不发
-    const hit = await tabB.savingScopeOp('topic', 't7');
+    // 乙点标准档：发之前在库里抢这个目标，看到甲在保存轻度，不发、不登记
+    const hit = await tabB.claimScopeOp(stopOp('stop-b', 'standard'));
     assert.equal(hit?.opId, 'stop-n');
     assert.equal(tabB.get('stop-o'), undefined, '乙照库里的结束记录收掉旧单');
+    assert.equal(tabB.get('stop-b'), undefined, '没抢到不登记');
     assert.equal(scope(tabB).state, 'saving');
-    assert.equal(await tabB.savingScopeOp('topic', 't-free'), undefined, '别的目标没人在保存，照常发');
+    assert.equal(await tabB.claimScopeOp(stopOp('stop-free', 'standard', 't-free')), undefined, '别的目标没人在保存，照常发');
+    assert.equal(tabB.get('stop-free').phase, 'sending', '抢到的登记成发送中');
 
     // 丁发起的旧单被甲换掉了，丁漏收广播、没先补读就照旧单晚到的回执记了办好：落盘时库里的“被换掉”不改成办好，新单照旧在
     const tabD = await tab();
@@ -2065,6 +2097,91 @@ test('停托跨标签：漏收广播的旧页按旧单的状态以为可以改�
     await tabC.pullShared();
     assert.equal(scope(tabC, Date.now(), 't9')?.op.opId, 'stop-n2', '新开的页锁着新单');
   }, { channel: MuteChannel });
+});
+
+test('停托跨标签：两页同时改同一个目标、库被别的页的长事务占着排队：在同一笔读写事务里抢，只有一页登记并发，另一页接回那一条、不发；第三页跟着锁住，别的目标各自照常发，有了结论再放开', async () => {
+  await withTabs(async ({ tab, stopOp, scope }) => {
+    const q = queuedIdb();
+    const tabA = await tab('who-1', () => q);
+    const tabB = await tab('who-1', () => q);
+    const tabC = await tab('who-1', () => q);
+    const release = q.hold();
+    const pa = tabA.claimScopeOp(stopOp('stop-a', 'manual'));
+    const pb = tabB.claimScopeOp(stopOp('stop-b', 'light'));
+    await tick();
+    assert.equal(tabA.get('stop-a'), undefined, '库排着队：谁都还没登记');
+    assert.equal(tabB.get('stop-b'), undefined);
+    release();
+    const got = await Promise.all([pa, pb]);
+    assert.equal(got.filter((x) => x === undefined).length, 1, '只有一页抢到');
+    const [winTab, loseTab, win, lose] = got[0] === undefined ? [tabA, tabB, 'stop-a', 'stop-b'] : [tabB, tabA, 'stop-b', 'stop-a'];
+    assert.equal(got.find(Boolean).opId, win, '没抢到的那页拿到抢到的那条');
+    assert.equal(winTab.get(win).phase, 'sending');
+    assert.equal(loseTab.get(lose), undefined, '没抢到的不登记自己那条');
+    assert.equal(scope(loseTab).op.opId, win);
+    assert.equal(scope(loseTab).state, 'saving', '没抢到的那页跟着显示保存中');
+    const [key] = await q.keys();
+    assert.deepEqual((await q.get(key)).ops.map((o) => [o.opId, o.phase]), [[win, 'sending']], '库里只有一条');
+    // 第三页没收到广播也锁着；再抢同一目标拿到的还是那一条
+    await tabC.pullShared();
+    assert.equal(scope(tabC).state, 'saving');
+    assert.equal((await tabC.claimScopeOp(stopOp('stop-c', 'standard')))?.opId, win);
+    assert.equal(tabC.get('stop-c'), undefined);
+    // 别的目标各自抢得到
+    assert.equal(await loseTab.claimScopeOp(stopOp('stop-t8', 'light', 't8')), undefined);
+    assert.equal(await tabC.claimScopeOp(stopOp('stop-t9', 'standard', 't9')), undefined);
+    assert.deepEqual((await q.get(key)).ops.map((o) => o.opId).sort(), [win, 'stop-t8', 'stop-t9'].sort());
+    // 抢到的那页有了结论：别的页补读到结束记录，这个目标再抢就抢得到
+    winTab.apply(win, 'posted');
+    winTab.apply(win, 'done');
+    await winTab.flush();
+    assert.equal(await tabC.claimScopeOp(stopOp('stop-c2', 'standard')), undefined, '有了结论放开');
+    assert.equal(tabC.get('stop-c2').phase, 'sending');
+  }, { channel: MuteChannel });
+});
+
+test('停托跨标签：没有 IndexedDB 时只看本页手里的（加上广播补来的）：同一目标在保存就不发，别的目标照常登记', async () => {
+  await withTabs(async ({ tab, stopOp, scope }) => {
+    const tabA = await tab('who-1', () => null);
+    const tabB = await tab('who-1', () => null);
+    assert.equal(await tabA.claimScopeOp(stopOp('stop-a', 'manual')), undefined);
+    await tick();
+    assert.equal(scope(tabB)?.op.opId, 'stop-a', '乙从广播补上');
+    assert.equal((await tabB.claimScopeOp(stopOp('stop-b', 'light')))?.opId, 'stop-a');
+    assert.equal(tabB.get('stop-b'), undefined);
+    assert.equal((await tabA.claimScopeOp(stopOp('stop-a2', 'light')))?.opId, 'stop-a', '本页自己在保存的也挡住');
+    assert.equal(await tabB.claimScopeOp(stopOp('stop-b8', 'light', 't8')), undefined);
+  });
+});
+
+test('停托跨标签：两页同一毫秒各发一条（没在库里抢到一起时）按 opId 定先后，两页都认同一条，不会各拿对方那条换掉自己的、两条一起被记成“被换掉”', async () => {
+  await withTabs(async ({ idb, tab, stopOp, scope }) => {
+    const tabA = await tab();
+    const tabB = await tab();
+    const at = Date.now();
+    const x = { ...stopOp('stop-x', 'manual'), createdAt: at, updatedAt: at };
+    const y = { ...stopOp('stop-y', 'light'), createdAt: at, updatedAt: at };
+    tabA.upsert(x);
+    tabB.upsert(y);
+    await tick();
+    await tick();
+    for (const t of [tabA, tabB]) {
+      assert.equal(scope(t).op.opId, 'stop-y', '同一毫秒 opId 大的算后发起');
+      assert.equal(scope(t).state, 'saving');
+    }
+    assert.equal(tabA.get('stop-x'), undefined, '甲自己那条被换掉');
+    assert.equal(tabB.get('stop-x'), undefined, '乙不收比自己那条早的');
+    await tabA.flush();
+    await tabB.flush();
+    const [key] = await idb.keys();
+    const env = await idb.get(key);
+    assert.deepEqual(env.ops.map((o) => o.opId), ['stop-y'], '库里留下同一条');
+    assert.deepEqual((env.ended ?? []).map((e) => [e.opId, e.phase]), [['stop-x', 'replaced']], '只有一条被换掉');
+    const tabC = await tab();
+    await tabC.pullShared();
+    assert.equal(scope(tabC).op.opId, 'stop-y');
+    assert.equal(scope(tabC).state, 'saving', '新开的页照样锁着');
+  });
 });
 
 test('停托跨标签：锁从发起那一刻算，别的页很晚才补读也不续期；几个目标各自到点，没有新数据也能一个个放开', async () => {
@@ -2142,8 +2259,12 @@ test('停托锁接线：话题页、专项页的入口和设置页「托管范�
   assert.equal((panel.match(/disabled=\{Boolean\(busyKey\) \|\| saving\}/gu) ?? []).length, 4, '专项和话题两行的档位与移除都锁');
   assert.match(panel, /disabled=\{busy \|\| !selected \|\| selSaving\}/u, '添加范围弹窗按选中的目标锁');
   assert.match(panel, /busy=\{Boolean\(busyKey\) \|\| \(pendingTrust !== null && scopeOf\(pendingTrust\.kind, pendingTrust\.id\)\?\.state === 'saving'\)\}/u, '信任确认弹窗按目标锁');
-  assert.match(panel, /const other: ScopeSaving \| null = await savingInStore\(req\.kind, req\.id\);\n\s+if \(other\) \{/u, '设置页发之前也补读一次库');
-  assert.ok(ctl.indexOf('await savingInStore(opts.kind, opts.targetKey)') < ctl.indexOf('const r: OpResult = await sendOp(body, qc);'), '话题页、专项页发之前补读一次库');
+  // 发之前在库里抢这个目标（检查和登记在同一笔事务里），没抢到不发；抢到的那条就是 sendOp 发的那条（同一个 body）
+  assert.match(panel, /const other: ScopeSaving \| null = await claimScopeSend\(qc, body\);\n\s+if \(other\) \{/u, '设置页发之前也抢');
+  assert.ok(panel.indexOf('await claimScopeSend(qc, body)') < panel.indexOf('const r: OpResult = await sendOp(body, qc);'));
+  assert.ok(ctl.indexOf('await claimScopeSend(qc, body)') < ctl.indexOf('const r: OpResult = await sendOp(body, qc);'), '话题页、专项页发之前抢');
+  assert.match(ctl, /await pendingOps\.claimScopeOp\(pendingOpOf\(qc, body\)\)/u);
+  for (const src of [ctl, panel]) assert.doesNotMatch(src, /savingInStore|savingScopeOp/u, '不再先读库判断、再在事务外登记');
   // 手机 ⋯ 面板、窄屏“更多”菜单和专项页的入口行：和胶囊一个说法，还没确认时不说已停托
   assert.equal((ctl.match(/chipLabel: scope \? scopeWord\(scope\) : view\?\.chipLabel \?\? ''/gu) ?? []).length, 2, '话题、专项摘要都先看还没确认的那条');
   for (const [file, want] of [['TopicPage.tsx', '{topicAutonomy.chipLabel}'], ['TopicHeadMore.tsx', '{topicAutonomy.chipLabel}'], ['ProjectOps.tsx', '{projAutonomy.chipLabel}'], ['ProjectPage.tsx', '{projAutonomy.chipLabel}']]) {

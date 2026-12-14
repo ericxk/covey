@@ -4,7 +4,7 @@
  *  - 桌面端挂 Popover（窄屏自动随页头折叠进 ⋯ 菜单子视图），手机端提供 >= 44px 触控热区与底部 Sheet。 */
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Link } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Check, ChevronRight, Shield, ShieldCheck, ShieldOff } from 'lucide-react';
 import { toast } from 'sonner';
 import type {
@@ -22,7 +22,7 @@ import { newOpId, useSettings, useWebOps } from '@client/src/hooks/use-workbench
 import { nextScopeLockEnd, pendingOps, scopeOpOf, type PendingOp, type ScopeOpState } from '@client/src/data/pendingOps';
 import { Sheet } from './m/Sheet';
 import { AWAITING_CONFIRM_WORD, opWords, plainReceipt } from './opWords';
-import { sendOp, type OpResult } from './sendOp';
+import { pendingOpOf, sendOp, type OpResult } from './sendOp';
 import { LEVEL_LABEL, describeLevelAllowedTypes, resolveAutonomyState, type AutonomyV2State } from './autonomy';
 import {
   canProjectAutonomy,
@@ -139,12 +139,14 @@ export function useScopeSaving(): (kind: 'topic' | 'project', key: string) => Sc
   );
 }
 
-/** 发新的托管档位前先从 IndexedDB 补一次别的标签页的在途操作：这页可能漏收了广播（还以为旧单待确认、可以改档），
- *  同一目标库里已经有别的页在保存的就不发，返回它（页面跟着显示保存中），免得旧页再发一笔把新档位盖掉 */
-export async function savingInStore(kind: 'topic' | 'project', key: string): Promise<ScopeSaving | null> {
-  const op: PendingOp | undefined = await pendingOps.savingScopeOp(kind, key);
-  const mode: AutonomyOverrideMode | null = op ? modeOf(op) : null;
-  return mode ? { mode, state: 'saving' } : null;
+/** 发新的托管档位前先抢这个目标（pendingOps.claimScopeOp）：同站点、同账号的几个标签页在 IndexedDB 的同一笔读写事务里
+ *  看有没有别的页在保存、没有就把这条记成发送中。抢到了返回 null，接着 sendOp 发（沿用这里登记的那条）；
+ *  同一目标已经有在保存的（别的页刚抢到的、这页漏收广播不知道的）返回它，页面跟着显示保存中，不发 */
+export async function claimScopeSend(qc: QueryClient, body: OutboxRequest): Promise<ScopeSaving | null> {
+  const holder: PendingOp | undefined = await pendingOps.claimScopeOp(pendingOpOf(qc, body));
+  if (!holder) return null;
+  // scopeOpOf 只挑同一目标的托管档位操作，一定带档位
+  return { mode: modeOf(holder) as AutonomyOverrideMode, state: 'saving' };
 }
 
 /** 发起 topic_autonomy / project_autonomy 的共用 hook（带信任档确认与行内回执） */
@@ -181,14 +183,6 @@ export function useScopeAutonomyAction(opts: {
       const startedSeq: number = opts.openSeqRef?.current ?? 0;
       setSending(true);
       setFeedback(null);
-      const other: ScopeSaving | null = await savingInStore(opts.kind, opts.targetKey);
-      if (other) {
-        if (mountedRef.current) {
-          setSending(false);
-          setFeedback({ tone: 'warn', text: savingLine(other.mode) });
-        }
-        return;
-      }
       const body: OutboxRequest = opts.kind === 'project'
         ? {
             op_id: newOpId(),
@@ -202,6 +196,14 @@ export function useScopeAutonomyAction(opts: {
             topic_key: opts.targetKey,
             payload: topicAutonomyPayload(mode, confirm) as unknown as Record<string, unknown>,
           };
+      const other: ScopeSaving | null = await claimScopeSend(qc, body);
+      if (other) {
+        if (mountedRef.current) {
+          setSending(false);
+          setFeedback({ tone: 'warn', text: savingLine(other.mode) });
+        }
+        return;
+      }
       const r: OpResult = await sendOp(body, qc);
       const mounted: boolean = mountedRef.current;
       if (mounted) setSending(false);

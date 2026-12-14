@@ -218,7 +218,8 @@ function depsFor(qc: QueryClient, body: Pick<OutboxRequest, 'topic_key'>): { dep
   };
 }
 
-/** 发起发件箱操作前，把它的意图写进统一 pendingOps 薄层（视图读取前自动叠加，不再直接改写 React Query 缓存） */
+/** 发起发件箱操作前，把它的意图写进统一 pendingOps 薄层（视图读取前自动叠加，不再直接改写 React Query 缓存）。
+ *  已经登记过的（托管档位先抢目标时登记的，见 pendingOps.claimScopeOp）沿用那一条 */
 export function registerPendingOp(
   qc: QueryClient,
   body: OutboxRequest,
@@ -231,6 +232,13 @@ export function registerPendingOp(
   // 接着等回执（trackOp）时这页已经收掉、换掉了这条：POST 回包、查回执晚到也不重新登记（按现在的时间登记回来，
   // 会把同一目标后发的那条顶掉），只把回执等完交给调用方
   if (phase === 'waiting' && pendingOps.removedHere(body.op_id)) return null;
+  const op: PendingOp = pendingOpOf(qc, body, phase);
+  pendingOps.upsert(op);
+  return op;
+}
+
+/** 照发件请求拼出要登记进 pendingOps 的那一条，发起时间取现在；只拼不登记 */
+export function pendingOpOf(qc: QueryClient, body: OutboxRequest, phase: 'sending' | 'waiting' = 'sending'): PendingOp {
   const nowMs: number = Date.now();
   const snap: SnapshotResponse | undefined = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY);
   const turns: TurnsResponse | undefined = body.topic_key ? qc.getQueryData<TurnsResponse>(turnsKey(body.topic_key)) : undefined;
@@ -265,7 +273,7 @@ export function registerPendingOp(
     ...(body.kind === 'answer' ? { includeAnswerBubble: true, baseSeq, ...(answerFiles?.length ? { files: answerFiles } : {}) } : {}),
     nowMs,
   });
-  const op: PendingOp = {
+  return {
     opId: body.op_id,
     kind: intent.type,
     outboxKind: body.kind,
@@ -279,8 +287,6 @@ export function registerPendingOp(
     settled: false,
     intent,
   };
-  pendingOps.upsert(op);
-  return op;
 }
 
 /** 一条 seen 没成：记进 conv-store 的失败退避（蓝点照样回来，但同一版不马上再发）。

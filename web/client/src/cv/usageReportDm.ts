@@ -197,10 +197,9 @@ const DM_PENDING_MAX = 8;
 export const DM_UNCONFIRMED_TEXT = '还没等到确认，这张图可能已经发到你和机器人的飞书私聊了，先去飞书看一眼；没收到再点「仍要再发一次」';
 /** 这张图另一个页面正在发（抢不到这张图的发送锁，或记录里还有它的一单）：这页不发 */
 export const DM_BUSY_TEXT = '另一个页面正在把这张图发到飞书，等它有结果再看';
-/** 浏览器没有 navigator.locks、又存不下发送记录：认不出别的页是不是也在发这张图，这次不发 */
+/** 认领、写上发件请求时存不进 localStorage（配额满、无痕模式禁用）：这次不发。拿着发送锁也一样，锁只管到这一单有结果，
+ *  放开以后别的页、刷新后的这一页只认记录，认不出这张图发过，普通点一下就会再发一次 */
 export const DM_NO_STORE_TEXT = '这个浏览器存不下发送记录，认不出别的页面是不是也在发这张图，这次没有发。清理一下浏览器的网站数据再试，或者先「保存高清图」';
-/** 浏览器存不下这一单时：这一页照样锁着，但刷新、换页后认不出来 */
-export const DM_UNSAVED_TEXT = '这个浏览器存不下发送记录：这张图有结果之前别刷新或关掉页面，不然回来可能会再发一次';
 
 /** 这张战报图的摘要：按画它的 SVG 算（cyrb53，只用来认出是不是同一张图） */
 export const posterDigest = (svg: string): string => hash(svg);
@@ -221,7 +220,8 @@ const isPending = (x: unknown): x is UsageReportDmPending => {
 /** 还算数的：发出去的留 DM_PENDING_KEEP_MS，还在上传的留 DM_UPLOAD_CLAIM_MS */
 const alive = (e: UsageReportDmPending, nowMs: number): boolean => nowMs - e.at < (e.req ? DM_PENDING_KEEP_MS : DM_UPLOAD_CLAIM_MS);
 
-/** 存不进 localStorage 的（配额满、无痕模式禁用）：这一页内存里记着，照样锁住这一页，按 op_id */
+/** 存不进 localStorage 的（配额满、无痕模式禁用）：这一页内存里记着，照样锁住这一页，按 op_id。认领、写发件请求存不进的
+ *  那一单调用方不发、随即删掉；留下的是有了结果改记录时没存进去的（库里那条带着发件请求，别的页照样认得出、只会接着等） */
 const unsaved = new Map<string, UsageReportDmPending>();
 
 function readStored(): UsageReportDmPending[] {
@@ -242,7 +242,7 @@ function readAll(): UsageReportDmPending[] {
   return [...stored, ...unsaved.values()];
 }
 
-/** 写回 localStorage；写不进去的这一页内存里记着（返回 false，调用方提示别刷新） */
+/** 写回 localStorage；写不进去的这一页内存里记着，返回 false */
 function writeAll(list: readonly UsageReportDmPending[], nowMs: number): boolean {
   const kept: UsageReportDmPending[] = list.filter((e) => alive(e, nowMs)).slice(-DM_PENDING_MAX);
   unsaved.clear();
@@ -279,24 +279,24 @@ async function inStoreLock<T>(fn: () => T | Promise<T>): Promise<T> {
   return locks ? locks.request(STORE_LOCK, async () => fn()) : fn();
 }
 
-/** 拿这张图的发送锁：ok 为 false 是别的页正拿着（这页不发）；locked 为 false 是这个浏览器没有锁可用，
- *  只能靠 localStorage 里的记录认出别的页，存不下记录就不能发 */
-export type DmSendHold = { ok: true; locked: boolean; release: () => void } | { ok: false };
+/** 拿这张图的发送锁：ok 为 false 是别的页正拿着（这页不发）。这个浏览器没有锁可用时 ok 为 true、release 什么都不做，
+ *  只能靠 localStorage 里的记录认出别的页 */
+export type DmSendHold = { ok: true; release: () => void } | { ok: false };
 
 /** 认领前拿这张图的发送锁，抢不到马上返回（不排队，排到了也是那一单已经发完）；拿到的一直拿着，有了结果再 release */
 export function holdDmPicture(p: Pick<UsageReportDmPending, 'site' | 'who' | 'digest'>): Promise<DmSendHold> {
   const locks: LockManager | null = webLocks();
-  if (!locks) return Promise.resolve({ ok: true, locked: false, release: () => undefined });
+  if (!locks) return Promise.resolve({ ok: true, release: () => undefined });
   return new Promise<DmSendHold>((done: (h: DmSendHold) => void) => {
     locks.request(pictureLock(p), { ifAvailable: true }, (lock: Lock | null) => {
       if (!lock) {
         done({ ok: false });
         return undefined;
       }
-      return new Promise<void>((release: () => void) => done({ ok: true, locked: true, release }));
+      return new Promise<void>((release: () => void) => done({ ok: true, release }));
     }).catch((e: unknown) => {
-      console.error('[usageReportDm] 拿不到这张图的发送锁，按没有锁处理（存不下发送记录就不发）', e);
-      done({ ok: true, locked: false, release: () => undefined });
+      console.error('[usageReportDm] 拿不到这张图的发送锁，按没有锁处理（只靠发送记录认出别的页）', e);
+      done({ ok: true, release: () => undefined });
     });
   });
 }
@@ -323,8 +323,8 @@ export type DmClaim = { ok: true; stored: boolean } | { ok: false; holder?: Usag
 
 /**
  * 上传前认领这张图（调用前先 holdDmPicture 拿上这张图的发送锁）：这张图已经有一单（刷新前发的在等回执、可能已发到）就不认领，
- * 返回那一单。认领了返回 stored（有没有存进 localStorage）：有发送锁时存不进照样发（别的页抢不到锁），但要提示别刷新；
- * 没有锁时存不进就不能发（别的页认不出来）。几个标签页排着队认领；没有 navigator.locks 时写完隔一会儿再读一遍，
+ * 返回那一单。认领了返回 stored（有没有存进 localStorage）：存不进就不能发，有没有发送锁都一样（见 DM_NO_STORE_TEXT）。
+ * 几个标签页排着队认领；没有 navigator.locks 时写完隔一会儿再读一遍，
  * 自己那条还在、这张图没有别的页的才算认领到。上传完还要 confirmDmClaim 核对一次。
  */
 export async function claimDmPending(entry: UsageReportDmPending): Promise<DmClaim> {
@@ -346,7 +346,7 @@ export async function claimDmPending(entry: UsageReportDmPending): Promise<DmCla
 
 /** 上传完、发出前核对：这张图那一单还是这一页认领的（op_id 和认领的页面都对得上）才写上发件请求，mine 为 true；
  *  中途被别的页盖掉了（认领过期后别的页认领了）mine 为 false，这一页不发。stored 是写上发件请求时存没存进 localStorage
- *  （存不进时这一页照样锁着，但刷新、别的页认不出这单已经发出，要提示别刷新）。没有 navigator.locks 时写完再读一遍核对 */
+ *  （存不进也不发：刷新、别的页认不出这单已经发出）。没有 navigator.locks 时写完再读一遍核对 */
 export async function confirmDmClaim(
   site: string,
   who: string,
@@ -370,7 +370,7 @@ export async function confirmDmClaim(
   return kept ? res : { mine: false, stored: res.stored };
 }
 
-/** 等满了还没确认：留着记录，标成可能已发到；返回存没存进 localStorage（存不进时调用方提示别刷新） */
+/** 等满了还没确认：留着记录，标成可能已发到；返回存没存进 localStorage（存不进时库里那条还带着发件请求，别的页只会接着等） */
 export async function markDmUnconfirmed(site: string, who: string, opId: string): Promise<boolean> {
   return inStoreLock((): boolean => {
     const list: UsageReportDmPending[] = readAll();

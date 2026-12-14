@@ -18,7 +18,7 @@ import { overlayFresh } from '@client/src/data/opCore';
 import { TopicBadge } from '../RoleAvatar';
 import { AWAITING_CONFIRM_WORD, opWords, plainReceipt } from '../opWords';
 import { sendOp, type OpResult } from '../sendOp';
-import { savingInStore, savingLine, scopeWord, useScopeSaving, type ScopeSaving } from '../AutonomyScopeControl';
+import { claimScopeSend, savingLine, scopeWord, useScopeSaving, type ScopeSaving } from '../AutonomyScopeControl';
 import { LEVEL_LABEL, describeLevelAllowedTypes, type AutonomyV2State } from '../autonomy';
 import {
   EXPLICIT_OVERRIDE_MODES,
@@ -473,7 +473,20 @@ export const AutonomyScopePanel: React.FC<{
     const tag = `${req.kind}:${req.id}`;
     setBusyKey(tag);
     setFeedback(null);
-    const other: ScopeSaving | null = await savingInStore(req.kind, req.id);
+    const body: OutboxRequest = req.kind === 'project'
+      ? {
+          op_id: newOpId(),
+          kind: 'project_autonomy',
+          project_key: req.id,
+          payload: projectAutonomyPayload(req.mode, confirmTrust) as unknown as Record<string, unknown>,
+        }
+      : {
+          op_id: newOpId(),
+          kind: 'topic_autonomy',
+          topic_key: req.id,
+          payload: topicAutonomyPayload(req.mode, confirmTrust) as unknown as Record<string, unknown>,
+        };
+    const other: ScopeSaving | null = await claimScopeSend(qc, body);
     if (other) {
       setBusyKey('');
       setFeedback({ tone: 'warn', text: `${req.label}${savingLine(other.mode)}` });
@@ -500,19 +513,6 @@ export const AutonomyScopePanel: React.FC<{
       next.set(tag, bridgeEntry);
       return next;
     });
-    const body: OutboxRequest = req.kind === 'project'
-      ? {
-          op_id: newOpId(),
-          kind: 'project_autonomy',
-          project_key: req.id,
-          payload: projectAutonomyPayload(req.mode, confirmTrust) as unknown as Record<string, unknown>,
-        }
-      : {
-          op_id: newOpId(),
-          kind: 'topic_autonomy',
-          topic_key: req.id,
-          payload: topicAutonomyPayload(req.mode, confirmTrust) as unknown as Record<string, unknown>,
-        };
     const r: OpResult = await sendOp(body, qc);
     setBusyKey('');
     if (r.phase === 'done') {

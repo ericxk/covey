@@ -115,6 +115,13 @@ export function retainOp(op: Timed, nowMs: number, converged: boolean, extendedH
 }
 
 /**
+ * 同一个槽位上 a 是不是比 b 发起得晚：先比 createdAt，同一毫秒发起的按 opId 定先后。几个标签页同一毫秒各发一条时，
+ * 每页都认同一条是新的；只比 createdAt 的话每页都拿别的页那条换掉自己这条，两条都被记成“被换掉”
+ */
+export const startedAfter = (a: Pick<PendingOp, 'createdAt' | 'opId'>, b: Pick<PendingOp, 'createdAt' | 'opId'>): boolean =>
+  a.createdAt > b.createdAt || (a.createdAt === b.createdAt && a.opId > b.opId);
+
+/**
  * 同一个槽位上的操作后发的盖过先发的（同一话题的置顶、改名、换配置……）。返回空串表示不和别的操作抢槽位。
  */
 export function overwriteSlot(op: Pick<PendingOp, 'intent' | 'topicKey' | 'projectKey'>): string {
@@ -151,7 +158,7 @@ export function overwriteSlot(op: Pick<PendingOp, 'intent' | 'topicKey' | 'proje
  * - 本页明确收掉、删掉、换掉的（removed）不从库里复活；
  * - 同一条按 updatedAt 新的为准，一样新时本页的为准；删掉记号粘住：另一个标签页晚一步把同一条重查成 failed 时，
  *   不把这边的删掉覆盖回去；
- * - 同一槽位的不同操作按发起时间（createdAt）分先后，后发起的换掉先发起的：库里只有别的标签页才有的同槽位操作，
+ * - 同一槽位的不同操作按发起时间（createdAt，同一毫秒再按 opId，见 startedAfter）分先后，后发起的换掉先发起的：库里只有别的标签页才有的同槽位操作，
  *   发起比本页这个槽位的每一条都晚的留下，本页这个槽位的都不再写回；不比本页最新那条晚的拿掉。不按 updatedAt 比：
  *   旧单晚到的回执、超时也会刷新 updatedAt，按它比会让旧单反把新单顶掉。本页自己的几条互不拿掉
  *   （以前按本页的先后互相拿掉，刷新后本页还在等回执的那条就没了）；
@@ -176,18 +183,19 @@ export function mergeStoredOps(
     merged.set(lop.opId, dismissed && !winner.dismissed ? { ...winner, dismissed: true } : winner);
   }
   // 按槽位整体比，不一对一对边比边删：那样结果跟本页几条的先后有关，并完再并一次也可能不一样
-  const newestMine = new Map<string, number>();
+  const newestMine = new Map<string, PendingOp>();
   for (const lop of local) {
     const slot: string = overwriteSlot(lop);
-    if (slot) newestMine.set(slot, Math.max(newestMine.get(slot) ?? -Infinity, lop.createdAt));
+    const top: PendingOp | undefined = slot ? newestMine.get(slot) : undefined;
+    if (slot && (!top || startedAfter(lop, top))) newestMine.set(slot, lop);
   }
   const theirsWin = new Set<string>();
   const drop: string[] = [];
   for (const [id, other] of merged.entries()) {
     const slot: string = mine.has(id) ? '' : overwriteSlot(other);
-    const top: number | undefined = slot ? newestMine.get(slot) : undefined;
-    if (top === undefined) continue;
-    if (other.createdAt > top) theirsWin.add(slot);
+    const top: PendingOp | undefined = slot ? newestMine.get(slot) : undefined;
+    if (!top) continue;
+    if (startedAfter(other, top)) theirsWin.add(slot);
     else drop.push(id);
   }
   for (const lop of local) if (theirsWin.has(overwriteSlot(lop))) drop.push(lop.opId);
