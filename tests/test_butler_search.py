@@ -194,6 +194,20 @@ class SearchTest(Fixture, unittest.TestCase):
         self.topic("a1" * 16, 1, "t", ("x", "y", {"saved_user_answers": {"answers": {"a": [LINK]}}}, "done"))
         self.assertRegex(self.call("topics_search", clues=[LINK])["text"], r"#1 · [^\n]* · 只是提到 · 检查点用户的回答：")
 
+    def test_a_checkpoint_s_dicts_are_searched_by_their_values_not_their_keys(self):
+        checkpoint = {"topic_gist": {"essence": "画流程图", "goal": "流程图进文档", "related": ["T7"]},
+                      "external_tasks": [{"id": "trial-404", "url": LINK, "done": True}],
+                      "show_images": [{"path": ARTIFACT, "note": "流程图截图", "urgent": False}]}
+        self.topic("a1" * 16, 1, "t", ("x", "y", checkpoint, "done"))
+        found = self.call("topics_search", clues=[LINK, ARTIFACT, "流程图进文档"])
+        self.assertEqual(found["data"]["total"], 1)
+        line = next(line for line in found["text"].splitlines() if line.startswith("  #1 · "))
+        self.assertIn(f"[1] 第一次出现 · 检查点外部任务：trial-404 · {LINK}；", line)
+        self.assertIn(f"[2] 第一次出现 · 检查点给用户看的图：{ARTIFACT} · 流程图截图；", line)
+        self.assertIn("[3] 第一次出现 · 检查点话题要点：画流程图 · 流程图进文档 · T7", line)
+        for key in ("essence", "urgent", "true"):  # A key or a flag: in no turn.
+            self.assertEqual(self.call("topics_search", clues=[key])["data"]["total"], 0, key)
+
 
 class ArchivedTest(Fixture, unittest.TestCase):
     """Turns 按月归档 put away are searched by the 老对话全文索引 (core/turn_index.py), ranked with those in jobs/."""

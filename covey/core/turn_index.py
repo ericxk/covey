@@ -64,8 +64,10 @@ from covey.core.text import cut
 
 # In each generation's name, its user_version and its pointer's name: a release with another one builds its own. 2: each row
 # keeps its checkpoint's fingerprint and the names to read again are kept (``retry``); a generation of 1 may hold a row whose
-# checkpoint a passing error kept out, so it is built again.
-SCHEMA = 2
+# checkpoint a passing error kept out, so it is built again. 3: a checkpoint field that is a dict or holds one is kept as its
+# values (``plain``); a generation of 2 kept Python's dict literal of it ("{'essence': …}"), braces, quotes and keys, which a
+# search showed and matched, so it is built again and not read meanwhile.
+SCHEMA = 3
 DIR = "turn-index"  # <state>/turn-index/ on a local disk, turn-index-<state key>/ in COVEY_LOCK_ROOT.
 LOCK_ROOT, LOCAL = "lock_root", "local"  # Where (``place``).
 LOCK = ".lock"  # Held by the one Bridge that keeps the index (in COVEY_LOCK_ROOT when set, core/file_lock.py).
@@ -86,10 +88,16 @@ LOG_CHARS = 300  # A log line of this module at most, "…" at its end when cut.
 CHECKPOINTS = "checkpoints"  # The checkpoints' folder in the state directory (core/jobs.py checkpoint_file).
 # Of a job record, what a turn found in the index carries (app/butler/butler_search.py reads it as it reads a record).
 RECORD = ("key", "topic_id", "chat_id", "sender_id", "job_id", "status", "updated_at", "created_at", "workspace_name")
-SKIPPED = frozenset({"bridge_preflight", "updated_at"})  # The Bridge's own checkpoint fields, not the turn's.
+# The Bridge's own checkpoint fields, not the turn's: ``origin`` marks the questions a lead asked with project_ask
+# (app/project/project_tools.py ASK_ORIGIN).
+SKIPPED = frozenset({"bridge_preflight", "updated_at", "origin"})
 OWNERS = frozenset({"saved_user_answers"})  # Checkpoint fields with the owner's words: the answers the Bridge keeps.
 CHECKPOINT_NAMES = {"phase": "阶段", "completed": "做完的步骤", "artifacts": "产物", "external_tasks": "外部任务",
-                    "next_step": "下一步", "question": "在问", "questions": "问题", "saved_user_answers": "用户的回答"}
+                    "next_step": "下一步", "question": "在问", "questions": "问题", "saved_user_answers": "用户的回答",
+                    "topic_gist": "话题要点", "steps": "步骤", "criteria": "完成标准", "delivery": "交付", "acceptance": "验收",
+                    "revisit": "到点回来看", "show_images": "给用户看的图", "memory_used": "用到的记忆",
+                    "ask_butler": "转给管家", "ask_lead": "要负责人办的事", "collab_ask": "咨询", "send_as_owner": "代发"}
+APART = " · "  # Between the values ``plain`` takes out of a dict or a list.
 DDL = """
 CREATE TABLE IF NOT EXISTS turns(rid INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, place TEXT NOT NULL, ino INT, mtime INT,
   size INT, chat TEXT NOT NULL, job INT NOT NULL, digest TEXT, data BLOB, checkpoint TEXT);
@@ -176,19 +184,31 @@ def fold(text) -> str:
     return text.lower().replace("ς", "σ")
 
 
+def plain(value) -> str:
+    """The words of a checkpoint's value (JSON): a string as it is, a number in digits, the values of a dict and the items of a
+    list, at any depth, in their order with APART between. Not a dict's keys: they name a field ("essence", "id"), which a
+    search would otherwise find in every turn that has one; nor True, False or null, which say nothing without their key."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool) or value is None:  # Before int: True is one.
+        return ""
+    if isinstance(value, (int, float)):
+        return str(value)
+    return APART.join(text for text in map(plain, value.values() if isinstance(value, dict) else value) if text)
+
+
 def words(record, checkpoint) -> list[tuple[str, str, bool]]:
     """(where, text, made) of each field topics_search reads of a turn: its result, each field of its checkpoint but SKIPPED
-    (``checkpoint``: the file's fields), its status line and the owner's words; made is True for what the turn wrote, False
-    for the owner's words (user_text, and the checkpoint's OWNERS). Not prompt_text: that is what the Harness got, the owner's
-    words with what the Bridge put around them."""
+    (``checkpoint``: the file's fields; a list's items one by one, each as ``plain`` has it), its status line and the owner's
+    words; made is True for what the turn wrote, False for the owner's words (user_text, and the checkpoint's OWNERS). Not
+    prompt_text: that is what the Harness got, the owner's words with what the Bridge put around them."""
     found = [("结果", str(record.get("final_text") or ""), True)]
     for key, value in checkpoint.items():
         if key in SKIPPED:
             continue
         name = "检查点" + CHECKPOINT_NAMES.get(key, key)
         for item in value if isinstance(value, list) else [value]:
-            if item not in (None, "", [], {}):
-                found.append((name, item if isinstance(item, str) else str(item), key not in OWNERS))
+            found.append((name, plain(item), key not in OWNERS))
     found.append(("状态", str(record.get("status_message") or ""), True))
     found.append(("用户的话", str(record.get("user_text") or ""), False))
     return [(where, text, made) for where, text, made in found if text]

@@ -27,6 +27,30 @@ from covey.core.jobs import job_file, read_job_record
 
 CHAT = "oc_dm"
 OTHER = "oc_other"
+# A checkpoint with the shapes the Bridge's state directories have (fake values): a dict (topic_gist, revisit), lists of dicts
+# with lists in them (questions), a list of strings and dicts (external_tasks), the answers the Bridge keeps (dicts in dicts),
+# flags, nulls and empty ones.
+CHECKPOINT = {
+    "phase": "改代码",
+    "topic_gist": {"essence": "修网页搜索摘录", "goal": "摘录里不见花括号", "involves": "core/turn_index.py", "related": ["T12", "T34"],
+                   "changed": "第一次"},
+    "questions": [{"id": "deploy_now", "header": "部署", "question": "现在部署吗？", "multiple": True,
+                   "options": [{"label": "部署（推荐）", "description": "改动马上生效"}, {"label": "先不部署", "description": "等合批"}]}],
+    "external_tasks": ["covey bg list", {"id": "trial-404", "query": "https://example.com/runs/QueryToken0000AAAA", "pid": 4242,
+                                         "done": False, "note": None}],
+    "revisit": {"minutes": 30, "look": "看构建", "check": {"run": ["test", "-e", "/absolute/run/done"], "every": 5}},
+    "saved_user_answers": {"questions": [{"id": "answer", "header": "补充信息", "question": "要不要部署？"}],
+                           "answers": {"answer": {"answers": ["部署", "https://example.feishu.cn/wiki/WikiTokenForTheTest0000"]}},
+                           "delivery": "unconfirmed"},
+    "requires_user": False,
+    "unchanged": True,
+    "next_step": None,
+    "steps": [],
+    "acceptance": {},
+    "criteria": [{"item": "", "state": None}],
+    "bridge_preflight": {"artifacts": ["/absolute/not/searched"]},
+    "origin": "project_ask",
+}
 
 
 def plain_env():
@@ -235,6 +259,47 @@ class SearchTest(Case):
         turn_index._status[str(self.state)] = "还在建"
         self.addCleanup(turn_index._status.clear)
         self.assertEqual(turn_index.older(self.state, ["xyz"], [CHAT]).missing, "还在建")
+
+    def test_a_checkpoint_s_dicts_are_kept_as_their_values(self):
+        first = self.turn("改好了", checkpoint=CHECKPOINT)
+        self.archive(first)
+        self.built()
+        self.assertEqual(self.found("摘录里不见花括号"), [1])
+        self.assertEqual(self.found("querytoken0000aaaa"), [1])  # A token in a dict in a list.
+        self.assertEqual(self.found("/absolute/run/done"), [1])  # A path in a list in a dict.
+        self.assertEqual(self.found("WikiToken"), [1])  # The owner's answer, two dicts down.
+        self.assertEqual(self.found("deploy_now · 部署"), [1])
+        for key in ("essence", "options", "true", "false", "'", "{"):  # Keys, flags and Python's dict literal: in no turn.
+            self.assertEqual(self.found(key), [], key)
+        [(_, words)] = turn_index.older(self.state, ["改好了"], [CHAT]).turns
+        self.assertEqual(words, [tuple(item) for item in turn_index.words({"final_text": "改好了", "user_text": "第 1 轮"},
+                                                                          CHECKPOINT)])
+
+
+class WordsTest(unittest.TestCase):
+    """What a turn's checkpoint gives topics_search, the 搜更早的对话 page and the index (``words``): each field's values in
+    their order, a list's items one by one, no key, brace, quote, flag or null."""
+
+    def test_the_values_of_dicts_and_lists_without_their_keys(self):
+        found = turn_index.words({"final_text": "改好了", "status_message": "", "user_text": "修一下"}, CHECKPOINT)
+        self.assertEqual(found, [
+            ("结果", "改好了", True),
+            ("检查点阶段", "改代码", True),
+            ("检查点话题要点", "修网页搜索摘录 · 摘录里不见花括号 · core/turn_index.py · T12 · T34 · 第一次", True),
+            ("检查点问题", "deploy_now · 部署 · 现在部署吗？ · 部署（推荐） · 改动马上生效 · 先不部署 · 等合批", True),
+            ("检查点外部任务", "covey bg list", True),
+            ("检查点外部任务", "trial-404 · https://example.com/runs/QueryToken0000AAAA · 4242", True),
+            ("检查点到点回来看", "30 · 看构建 · test · -e · /absolute/run/done · 5", True),
+            ("检查点用户的回答", "answer · 补充信息 · 要不要部署？ · 部署 · https://example.feishu.cn/wiki/WikiTokenForTheTest0000 · "
+                          "unconfirmed", False),
+            ("用户的话", "修一下", False),
+        ])
+
+    def test_plain(self):
+        self.assertEqual(turn_index.plain("  原样 {'a': 1}  "), "  原样 {'a': 1}  ")  # A string the turn wrote is its own.
+        self.assertEqual([turn_index.plain(value) for value in (0, 2.5, True, False, None, [], {}, [[None], {"a": ""}])],
+                         ["0", "2.5", "", "", "", "", "", ""])
+        self.assertEqual(turn_index.plain({"a": [1, {"b": ["深", {"c": "处"}]}], "d": "尾"}), "1 · 深 · 处 · 尾")
 
 
 class LoneSurrogateTest(Case):

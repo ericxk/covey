@@ -160,6 +160,26 @@ class SearchTest(Fixture, unittest.TestCase):
         self.assertNotIn("f6" * 16, [group["topic_key"] for group in found["groups"]])
         self.assertEqual(self.search("sqlite 报错", shown={})["total"], 3)  # The page shows no group: none searched.
 
+    def test_a_checkpoint_s_dict_is_shown_as_its_values(self):
+        gist = {"essence": "修网页搜索摘录", "goal": "摘录里不见花括号", "involves": "core/turn_index.py", "related": ["T12"]}
+        self.topic("a1" * 16, 1, ("修一下", "改好了", {"topic_gist": gist, "requires_user": False}, 100))
+        [hit] = self.search("摘录 花括号")["groups"][0]["hits"]
+        self.assertEqual((hit["where"], hit["role"], hit["snippet"]),
+                         ("检查点话题要点", "agent", "修网页搜索摘录 · 摘录里不见花括号 · core/turn_index.py · T12"))
+        for key in ("essence", "involves", "false"):  # Keys and flags are no words of a turn.
+            self.assertEqual(self.search(key)["total"], 0, key)
+
+    def test_on_a_tie_what_was_said_is_shown_before_the_checkpoint(self):
+        self.topic("a1" * 16, 1, ("看看 sqlite 部署", "好", {"phase": "sqlite 部署中"}, 100),
+                   ("别的", "sqlite 部署好了", {"phase": "sqlite 部署完"}, 200))
+        hits = self.search("sqlite 部署")["groups"][0]["hits"]
+        self.assertEqual([(hit["job_id"], hit["where"], hit["role"]) for hit in hits],
+                         [("2", "结果", "agent"), ("1", "用户的话", "owner")])
+        # More of the words in the checkpoint: shown there.
+        self.topic("b2" * 16, 2, ("看看 redis", "好", {"phase": "redis 迁移"}, 300))
+        [hit] = self.search("redis 迁移")["groups"][0]["hits"]
+        self.assertEqual((hit["where"], hit["snippet"]), ("检查点阶段", "redis 迁移"))
+
     def test_a_long_result_is_cut_around_the_word(self):
         self.topic("a1" * 16, 1, ("问", "前" * 100 + "关键字" + "后" * 200, None, 100))
         hit = self.search("关键字")["groups"][0]["hits"][0]
@@ -280,6 +300,18 @@ class ArchivedTest(Fixture, unittest.TestCase):
         # Two characters only: every archived turn read, still found; once, not from jobs/ and the index both.
         self.assertEqual(self.search("报错")["total"], 2)
         self.assertEqual(self.search("清单")["total"], 1)
+
+    def test_an_archived_checkpoint_s_dict_is_shown_as_its_values(self):
+        gist = {"essence": "修网页搜索摘录", "goal": "摘录里不见花括号", "related": ["T12"]}
+        self.topic("a1" * 16, 1, ("修一下", "改好了", {"topic_gist": gist}, 100), ("再看", "好", None, 200))
+        self.archive(1)
+        self.index()
+        found = self.search("摘录 花括号")
+        self.assertEqual(found["archive"], hs.SEARCHED)
+        [hit] = found["groups"][0]["hits"]
+        self.assertEqual((hit["archived"], hit["where"], hit["snippet"]),
+                         (True, "检查点话题要点", "修网页搜索摘录 · 摘录里不见花括号 · T12"))
+        self.assertEqual(self.search("essence")["total"], 0)
 
     def test_numbers_only_ask_the_index_for_each_of_them(self):
         # T1234's turns need hold only the other number: 56 in the first, 5 in both.

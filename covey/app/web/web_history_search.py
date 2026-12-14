@@ -63,6 +63,7 @@ JOINED = re.compile(f"(^|[{SPACE}])([t#])[{SPACE}]+(\\d{{1,6}})(?=[{SPACE}]|$)",
 # can be neither stored by the page's database nor asked of the 老对话全文索引.
 UNFIT = re.compile(r"[\x00-\x08\x0e-\x1f\x7f-\x9f\ud800-\udfff]")
 OWNER_WORDS = "用户的话"
+SAID = ("结果", OWNER_WORDS)  # Of a turn's words (core/turn_index.py ``words``), those of its conversation.
 # What ``archive`` says of the turns 按月归档 put away: searched, being built (a while after a start), not on this machine
 # (a network disk without COVEY_LOCK_ROOT, a SQLite without trigram, no Keeper), or nothing was ever archived.
 SEARCHED, BUILDING, UNAVAILABLE, NONE = "searched", "building", "unavailable", "none"
@@ -184,12 +185,14 @@ def snippet(text, at) -> str:
 def match(terms, number, words, archived, record) -> Found | None:
     """The turn of ``record`` (its topic's ``number``, 0 for none) as Found when every term is in it, else None: a code term only
     in its own topic's, a number term in ``words`` or as ``number``, any other in ``words`` ((where, text, made) each); at least
-    one term in ``words``. Where: the field with the most terms, the first of them on a tie."""
+    one term in ``words``. Where: the field with the most terms; on a tie the result or the owner's words (SAID) before a field
+    of the checkpoint or the status line, else the first of them: what was said in the turn is what the page's reader knows it
+    by."""
     if any(term.code and term.number != number for term in terms):
         return None
     folded = [(where, text, made, turn_index.fold(text)) for where, text, made in words]
     best, best_count, in_words = None, 0, False
-    for where, text, made, low in folded:
+    for where, text, made, low in sorted(folded, key=lambda one: one[0] not in SAID):
         count = sum(1 for term in terms if not term.code and term.text in low)
         if count > best_count:
             best, best_count = (where, text, made, low), count
