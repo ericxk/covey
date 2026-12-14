@@ -47,25 +47,7 @@
         until: m.book.until || view.until,
       };
     }
-    const hard = m.battlefield && m.battlefield.hardest && Number(m.battlefield.hardest.rounds || 0) > 0
-      ? m.battlefield.hardest
-      : null;
-    if (hard) {
-      return {
-        rounds: Math.max(1, Math.round(Number(hard.rounds))),
-        days: Math.max(1, Math.round(Number(hard.days || 1))),
-        hours: Number(hard.hours || 0),
-        since: view.since,
-        until: view.until,
-      };
-    }
-    return {
-      rounds: Math.max(1, Math.round(Number(m.created || m.done || 1))),
-      days: Math.max(1, Math.round(Number(m.days || 1))),
-      hours: Number(m.hours || 0),
-      since: view.since,
-      until: view.until,
-    };
+    return null;
   }
 
   function render(view, opts) {
@@ -75,18 +57,23 @@
     const book = resolveBook(view, k);
     const lx = 44, rx = W - 44, span = rx - lx;
 
-    const headTitle = book.days >= 7 ? '一件事，追成了单行本。' : '一件事，聊成了连载。';
-    const spanTxt = k.dateRange(book.since, book.until);
-    const headSub = k.spaced(`同一个话题，前后追了 ${book.days} 天（${spanTxt}）`);
+    const headTitle = !book
+      ? '本期暂无连续单话题。'
+      : (book.days >= 7 ? '一件事，追成了单行本。' : '一件事，聊成了连载。');
+    const spanTxt = book ? k.dateRange(book.since, book.until) : k.dateRange(view.since, view.until);
+    const headSub = book
+      ? k.spaced(`同一个话题，前后追了 ${book.days} 天（${spanTxt}）`)
+      : '本期记录未达到单话题连载门槛';
     const comp = k.dedupCopy(view, ['book', 'hours']);
 
     // 精装书几何：书页厚度随轮次平方根增长，克制在 26–68px，切口细线真实呈现纸页层次
+    const roundsCount = book ? book.rounds : 0;
     const bw = 248, bh = 312;
     const bx = -bw / 2, by = -bh / 2;
-    const depth = Math.max(26, Math.min(68, Math.round(20 + Math.sqrt(book.rounds) * 4.0)));
+    const depth = Math.max(26, Math.min(68, Math.round(20 + Math.sqrt(Math.max(1, roundsCount)) * 4.0)));
     const dx = Math.round(depth * 0.56);
     const dy = Math.round(depth * 0.62);
-    const lineCount = Math.max(8, Math.min(34, Math.round(book.rounds <= 34 ? book.rounds : 18 + Math.sqrt(book.rounds))));
+    const lineCount = Math.max(8, Math.min(34, Math.round(roundsCount <= 34 ? Math.max(8, roundsCount) : 18 + Math.sqrt(roundsCount))));
 
     const pageLines = [];
     for (let i = 1; i < lineCount; i += 1) {
@@ -142,10 +129,12 @@
       `<rect x="${bx + 44}" y="${by + 22}" width="${bw - 60}" height="${bh - 44}" fill="none" stroke="${c.cover_ink}" stroke-opacity="0.38" stroke-width="1.1"/>`,
       k.text('话题单行本', bx + 138, by + 62, {size: 16, weight: 700, fill: c.cover_ink, anchor: 'middle', family: k.SERIF, track: 3}),
       `<line x1="${bx + 76}" y1="${by + 78}" x2="${bx + 200}" y2="${by + 78}" stroke="${c.cover_ink}" stroke-opacity="0.45" stroke-width="1"/>`,
-      k.numUnit(k.comma(book.rounds), '轮', bx + 138, by + 174, {
-        size: 64, unitSize: 22, weight: 900, unitWeight: 700, fill: c.cover_ink, anchor: 'middle', width: 174, track: -2, dx: 7,
-      }),
-      k.text(`连续 ${book.days} 天`, bx + 138, by + 214, {size: 16, weight: 700, fill: c.cover_ink, anchor: 'middle', opacity: 0.9, num: true}),
+      book
+        ? k.numUnit(k.comma(book.rounds), '轮', bx + 138, by + 174, {
+            size: 64, unitSize: 22, weight: 900, unitWeight: 700, fill: c.cover_ink, anchor: 'middle', width: 174, track: -2, dx: 7,
+          })
+        : k.text('暂无单本', bx + 138, by + 170, {size: 28, weight: 800, fill: c.cover_ink, anchor: 'middle'}),
+      k.text(book ? `连续 ${book.days} 天` : '无连载记录', bx + 138, by + 214, {size: 16, weight: 700, fill: c.cover_ink, anchor: 'middle', opacity: 0.9, num: true}),
       k.text(spanTxt, bx + 138, by + 266, {size: 12.5, weight: 600, fill: c.cover_ink, anchor: 'middle', mono: true, opacity: 0.82}),
       `</g>`,
 
@@ -155,7 +144,7 @@
       k.text(comp.title, lx, 682, {size: 14.5, weight: 600, fill: c.muted, width: 340}),
     ];
 
-    if (book.hours > 0) {
+    if (book && book.hours > 0) {
       out.push(
         k.text('这本投入', rx, 644, {size: 13, weight: 700, fill: c.muted, anchor: 'end'}),
         k.numUnit(k.one(book.hours), '小时', rx, 684, {
@@ -175,5 +164,5 @@
     return out.join('');
   }
 
-  root.CoveyReport.register('m33', render, {palettes: PALETTES, heroFamilies: ['book']});
+  root.CoveyReport.register('m33', render, {palettes: PALETTES, heroFamilies: ['book'], requires: ['book'], series: 'objects'});
 })(typeof window !== 'undefined' ? window : globalThis);

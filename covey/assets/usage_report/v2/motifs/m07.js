@@ -84,7 +84,8 @@
 
     const fw = 516, fh = 282, fx = 42, fy = 152;
     const baseY = 236, topY = 82;
-    const xs = items.map((_, i) => (items.length === 1 ? fw / 2 : 38 + (i / (items.length - 1)) * (fw - 76)));
+    const xGap = items.length > 1 ? (fw - 76) / (items.length - 1) : fw - 76;
+    const xs = items.map((_, i) => (items.length === 1 ? fw / 2 : 38 + i * xGap));
     // 只保留实测点（未来时段不连入山脊线）
     const activePts = [];
     const allPts = items.map((it, i) => {
@@ -107,7 +108,7 @@
       `<rect width="${W}" height="${H}" fill="url(#m07-grain)"/>`,
       // 杂志刊头
       `<rect x="42" y="28" width="516" height="3.5" fill="${c.ink}"/>`,
-      k.text(isDaily ? 'COVEY 特刊' : 'COVEY 周刊', 42, 74, {size: 32, weight: 800, fill: c.ink, family: k.SERIF, track: 2}),
+      k.text(isDaily ? 'COVEY 特刊' : (view.period === 'weekly_7d' ? 'COVEY 周刊' : 'COVEY 专刊'), 42, 74, {size: 32, weight: 800, fill: c.ink, family: k.SERIF, track: 2}),
       k.badge(view.label, 558, 44, {h: 32, px: 14, size: 14, weight: 700, bg: c.band, fg: c.band_ink, align: 'right', maxW: 255, num: true}).svg,
       `<line x1="42" y1="90" x2="558" y2="90" stroke="${c.ink}" stroke-width="1.5"/>`,
       // 人物栏（隐藏姓名时用匿名特刊）
@@ -152,11 +153,15 @@
         }
       }
       const xLbl = isDaily ? it.date : (it.isPartial ? `${it.label}*` : it.label);
-      out.push(k.text(xLbl, px.toFixed(1), baseY + 28, {size: isDaily ? 12.5 : 14, weight: hi ? 800 : 700, fill: hi ? c.paper : c.band_ink, opacity: hi ? 1 : 0.85, anchor: 'middle', mono: isDaily}));
+      out.push(k.text(xLbl, px.toFixed(1), baseY + 28, {size: isDaily ? 12.5 : 13.5, weight: hi ? 800 : 700, fill: hi ? c.paper : c.band_ink, opacity: hi ? 1 : 0.85, anchor: 'middle', mono: isDaily, width: Math.max(24, xGap - 8)}));
     });
+    const bKind = items[0] && items[0].kind;
+    const isSeg = !isDaily && (bKind === 'weekly' || bKind === 'segment');
     const artCap = isDaily
       ? `0–24 点每 3 小时实测山脊 · ${pkItem.spanLabel}最高`
-      : k.spaced(`近 ${m.days} 天每日实测山脊 · ${pkItem.label} 最高`);
+      : (isSeg
+        ? k.spaced(`${bKind === 'weekly' ? '按周累计' : '分段累计'}实测山脊 · ${pkItem.spanLabel} 最高`)
+        : k.spaced(`近 ${m.days} 天每日实测山脊 · ${pkItem.label} 最高`));
     out.push(k.text(artCap, 16, 26, {size: 14, weight: 700, fill: c.ink, width: 410, halo: c.sky, haloWidth: 3}));
     out.push(`</g></g><rect x="${fx}" y="${fy}" width="${fw}" height="${fh}" fill="none" stroke="${c.ink}" stroke-width="1.8"/>`);
 

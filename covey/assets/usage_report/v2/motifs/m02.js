@@ -162,9 +162,13 @@
     const pk = items.reduce((best, cur, i) => (cur.value > items[best].value ? i : best), 0);
     const pkItem = items[pk] || {label: '', spanLabel: '00–03 点', value: 0};
     const chY = afterTotY + 28;
-    const chTitle = isDaily ? '0–24 点每 3 小时工时' : `近 ${m.days} 天每日工时`;
+    const bKind = items[0] && items[0].kind;
+    const isSeg = !isDaily && (bKind === 'weekly' || bKind === 'segment');
+    const chTitle = isDaily
+      ? '0–24 点每 3 小时工时'
+      : (bKind === 'weekly' ? '按周累计工时' : (bKind === 'segment' ? '分段累计工时' : `近 ${m.days} 天每日工时`));
     const chPeak = pkItem.value > 0
-      ? `峰值 ${isDaily ? pkItem.spanLabel : pkItem.label} ${k.one(pkItem.value)} 小时`
+      ? `峰值 ${isDaily || isSeg ? pkItem.spanLabel : pkItem.label} ${k.one(pkItem.value)} 小时`
       : '本期暂无峰值';
     out.push(
       k.text(chTitle, lx, chY, {size: 13.5, weight: 700, fill: c.ink, width: 180}),
@@ -216,5 +220,5 @@
     return out.join('');
   }
 
-  root.CoveyReport.register('m02', render, {palettes: PALETTES, heroFamilies: ['leverage']});
+  root.CoveyReport.register('m02', render, {palettes: PALETTES, heroFamilies: ['leverage'], requires: ['leverage'], series: 'print'});
 })(typeof window !== 'undefined' ? window : globalThis);

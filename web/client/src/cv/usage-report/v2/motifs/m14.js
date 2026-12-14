@@ -98,7 +98,9 @@
         ? {k: '活跃话题', v: `${k.comma(topicsActive)} 个话题`}
         : k.has(view, 'peak')
           ? {k: '最高并行', v: `${m.peak} 个 AI（${m.peak_at || '并行高峰'}）`}
-          : {k: '最忙一天', v: `${m.best_day.weekday} ${k.one(m.best_day.hours)} 小时`},
+          : (m.best_day
+            ? {k: '最忙一天', v: `${m.best_day.weekday} ${k.one(m.best_day.hours)} 小时`}
+            : {k: '累计工时', v: `${k.one(m.hours)} 小时`}),
     ];
 
     // 压边咖啡豆纸袋几何

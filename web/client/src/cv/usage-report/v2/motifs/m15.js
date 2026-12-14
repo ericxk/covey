@@ -115,38 +115,14 @@
     out.push(
       `<rect x="${px}" y="${py}" width="${pw}" height="${ph}" rx="8" fill="${c.plate}" stroke="${c.frame}" stroke-width="2.5"/>`,
     );
+    const bkts = isDaily ? [] : k.buckets(view, 7);
+    const bKind = bkts[0] && bkts[0].kind;
+    const isChunked = !isDaily && (bKind === 'weekly' || bKind === 'segment');
     if (!isDaily) {
-      const rawDays = view.series.days || [];
-      const isChunked = rawDays.length > 7;
-      let slots;
-      if (isChunked) {
-        // 30/90/全部周期把逐日峰值压成 7 段每段取最高并发，避免底部数字窗挤叠
-        const n = 7;
-        slots = [];
-        for (let i = 0; i < n; i += 1) {
-          const s0 = Math.floor((i * rawDays.length) / n);
-          const s1 = Math.floor(((i + 1) * rawDays.length) / n);
-          const seg = rawDays.slice(s0, Math.max(s0 + 1, s1));
-          let segPeak = 0;
-          seg.forEach(d => { const p = Number(d.peak || 0); if (p > segPeak) segPeak = p; });
-          const first = seg[0] || {};
-          slots.push({
-            label: k.shortDate(first.date || ''),
-            peak: segPeak,
-            isPartial: Boolean(view.partial && i === n - 1),
-          });
-        }
-      } else {
-        slots = rawDays.map((d, i) => ({
-          label: d.weekday,
-          peak: Number(d.peak || 0),
-          isPartial: Boolean(view.partial && i === rawDays.length - 1),
-        }));
-      }
-      const colW = pw / Math.max(1, slots.length);
+      const colW = pw / Math.max(1, bkts.length);
       let bestIdx = 0;
-      slots.forEach((d, i) => { if (d.peak > (slots[bestIdx] ? slots[bestIdx].peak : -1)) bestIdx = i; });
-      slots.forEach((d, idx) => {
+      bkts.forEach((d, i) => { if (d.peak > (bkts[bestIdx] ? bkts[bestIdx].peak : -1)) bestIdx = i; });
+      bkts.forEach((d, idx) => {
         const bx = px + idx * colW;
         const hi = idx === bestIdx && d.peak > 0;
         if (hi) {
@@ -156,8 +132,8 @@
         }
         const wk = d.isPartial ? `${d.label}*` : d.label;
         out.push(
-          k.text(wk, (bx + colW / 2).toFixed(1), py + 32, {size: isChunked ? 13 : 16, weight: 700, fill: hi ? c.plateHiInk : c.plateInk, opacity: hi ? 0.9 : 0.72, anchor: 'middle'}),
-          k.text(String(d.peak), (bx + colW / 2).toFixed(1), py + 76, {size: 32, weight: 900, fill: hi ? c.plateHiInk : c.plateInk, anchor: 'middle', num: true}),
+          k.text(wk, (bx + colW / 2).toFixed(1), py + 32, {size: isChunked ? 13 : 16, weight: 700, fill: hi ? c.plateHiInk : c.plateInk, opacity: hi ? 0.9 : 0.72, anchor: 'middle', width: Math.max(24, colW - 8)}),
+          k.text(String(d.peak), (bx + colW / 2).toFixed(1), py + 76, {size: 32, weight: 900, fill: hi ? c.plateHiInk : c.plateInk, anchor: 'middle', num: true, width: Math.max(24, colW - 8)}),
         );
       });
     } else {
@@ -180,7 +156,7 @@
     }
 
     // 底部刻字说明
-    const footKind = (view.series.days || []).length > 7 ? '分段峰值' : '每日峰值';
+    const footKind = bKind === 'weekly' ? '每周峰值' : (isChunked ? '分段峰值' : '每日峰值');
     const footRange = isDaily
       ? `单日峰值记录  /  ${String(view.until || '').replace(/-/g, '.')}`
       : `${footKind}  /  ${k.shortDate(view.since)} – ${k.shortDate(view.until)}`;

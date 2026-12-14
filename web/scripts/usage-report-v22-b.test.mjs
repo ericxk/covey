@@ -556,7 +556,7 @@ test('独立审查 8 条必改项与高价值细节回归锁定', () => {
   }));
   assert.ok(bigBookSvg.includes('520') && bigBookSvg.includes('连续 19 天'));
 
-  // m34 周六的红圈：7/30/59 天自适应、并列峰值如实标出、0 工时天空心环、跨月双色
+  // m34 最忙那天的红圈：7/30/59 天自适应、并列峰值如实标出、0 工时天空心环、跨月双色
   const m34Wk = renderV2Motif({ ...wkV22, draw: { ...wkV22.draw, motif: 'm34', variant: 0 } });
   assert.ok(m34Wk.includes('data-motif="m34"') && m34Wk.includes('偏偏是周六') && m34Wk.includes('185.4'));
   const tiedDays = wkV22.series.days.map((d, i) => (i === 2 ? { ...d, hours: 185.4 } : (i === 0 ? { ...d, hours: 0 } : d)));

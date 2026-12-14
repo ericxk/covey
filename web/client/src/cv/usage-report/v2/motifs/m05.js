@@ -23,10 +23,20 @@
     const topicsActive = k.has(view, 'topics_active') && Number(m.topics_active || 0) > 0 ? Math.round(Number(m.topics_active)) : 0;
 
     // 底部双栏孔版读数注记（去掉重复三栏，仅留峰值占比与 v2.2/v2.1 核验信息）
+    const bKind = items[0] && items[0].kind;
+    const isSeg = !isDaily && (bKind === 'weekly' || bKind === 'segment');
     const pkShare = m.hours > 0 && pkItem.value > 0 ? pkItem.value / m.hours : 0;
     const colA = {
-      label: isDaily ? '最忙 3 小时段' : (m.days >= 7 ? '本周最忙一天' : `近 ${m.days} 天最忙一天`),
-      value: isDaily ? `${pkItem.spanLabel} · ${k.one(pkItem.value)} h` : `${pkItem.label} · ${k.one(pkItem.value)} 小时`,
+      label: isDaily
+        ? '最忙 3 小时段'
+        : (bKind === 'weekly'
+          ? '最忙一周'
+          : (bKind === 'segment'
+            ? '最忙一段'
+            : (k.isMondayWeek(view) ? '本周最忙一天' : `近 ${m.days} 天最忙一天`))),
+      value: isDaily
+        ? `${pkItem.spanLabel} · ${k.one(pkItem.value)} h`
+        : `${isSeg ? pkItem.spanLabel : pkItem.label} · ${k.one(pkItem.value)} 小时`,
       sub: pkShare > 0 ? `占本期工时 ${k.pct(pkShare)}` : '本期暂无峰值',
     };
     let colB;
@@ -106,8 +116,14 @@
     );
 
     // 孔版双色逐柱基准图：基线干净无错版毛刺，错版网点缩进柱身上段且距零线留足 6px 空白
-    const chartTitle = isDaily ? '0–24 点每 3 小时累计工时（小时）' : `近 ${m.days} 天每日工时（小时）`;
-    const chartLeg = isDaily ? '专色红为最忙 3 小时段' : (view.partial ? '专色红为最高日 · 斜纹为今日' : '专色红为本周最高日');
+    const chartTitle = isDaily
+      ? '0–24 点每 3 小时累计工时（小时）'
+      : (bKind === 'weekly' ? '按周累计工时（小时）' : (bKind === 'segment' ? '分段累计工时（小时）' : `近 ${m.days} 天每日工时（小时）`));
+    const chartLeg = isDaily
+      ? '专色红为最忙 3 小时段'
+      : (isSeg
+        ? (view.partial ? '专色红为最忙段 · 斜纹为末段未完结' : '专色红为最忙一段')
+        : (view.partial ? '专色红为最高日 · 斜纹为今日' : (k.isMondayWeek(view) ? '专色红为本周最高日' : '专色红为最高日')));
     out.push(
       k.text(chartTitle, 38, 286, {size: 15, weight: 800, fill: c.ink, width: 315}),
       k.text(chartLeg, 562, 286, {size: 13.5, weight: 700, fill: c.band, anchor: 'end', width: 215}),
@@ -148,11 +164,17 @@
       } else {
         out.push(k.text('0', (bx + bw / 2).toFixed(1), baseY - 8, {size: 12.5, weight: 600, fill: c.muted, anchor: 'middle', mono: true}));
       }
-      // 日版清晰标完整区间 00–03 .. 21–24；周版标星期 + 日期
+      // 日版清晰标完整区间 00–03 .. 21–24；周版标星期 + 日期；长周期分段只印段首/段尾防叠字
       const xLbl = isDaily ? it.date : (it.isPartial ? `${it.label}*` : it.label);
-      out.push(k.text(xLbl, (bx + bw / 2).toFixed(1), baseY + 23, {size: isDaily ? 13 : 14.5, weight: hi ? 800 : 700, fill: hi ? c.band : c.body, anchor: 'middle', mono: isDaily}));
+      const cellMaxW = Math.max(24, step - 6);
+      out.push(k.text(xLbl, (bx + bw / 2).toFixed(1), baseY + 23, {size: isDaily || isSeg ? 12.5 : 14.5, weight: hi ? 800 : 700, fill: hi ? c.band : c.body, anchor: 'middle', mono: isDaily || isSeg, width: cellMaxW}));
       if (!isDaily) {
-        out.push(k.text(it.date, (bx + bw / 2).toFixed(1), baseY + 42, {size: 12.5, weight: 600, fill: c.muted, anchor: 'middle', mono: true}));
+        const subDate = isSeg
+          ? (it.spanLabel && it.spanLabel.includes('–') ? `–${it.spanLabel.split('–')[1]}` : '')
+          : it.date;
+        if (subDate) {
+          out.push(k.text(subDate, (bx + bw / 2).toFixed(1), baseY + 42, {size: 11.5, weight: 600, fill: c.muted, anchor: 'middle', mono: true, width: cellMaxW}));
+        }
       }
     });
     // 单版利落零基线（无任何错版红点干扰）

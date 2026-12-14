@@ -646,8 +646,8 @@ class CopyTest(Base):
                     self.assertEqual(report_copy.overclaims(entry), "", entry["id"])
         flagged = {entry["id"] for kind in ("poster_templates", "share_captions") for entry in report_copy.bank()[kind]
                    if report_copy.overclaims(entry)}
-        # 这两条写了“拉满”（去 AI 味的禁词，core/report_copy.py STALE），文案库按看点重写前先不进抽签。
-        self.assertEqual(flagged, {"p28", "s27"})
+        # 这 6 条绑定 story="nonstop" 且写了“没停过”，仅当本期主角是一口气时按 RELEASED 放行，平时不进抽签。
+        self.assertEqual(flagged, {"p08", "p33", "p88", "s12", "s27", "s56"})
         for sample_bad in (
             {"title": "单日省出 10 个工作日", "sub": "合计 80 小时"},
             {"title": "你睡着时它加班 12 小时", "sub": "醒来直接收成品"},

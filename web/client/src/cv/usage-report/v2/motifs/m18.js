@@ -111,36 +111,17 @@
     const sortY = 398;
     if (!isDaily) {
       const rawDays = view.series.days || [];
-      const isChunked = rawDays.length > 7;
-      let slots;
-      if (isChunked) {
-        const n = 7;
-        slots = [];
-        for (let i = 0; i < n; i += 1) {
-          const s0 = Math.floor((i * rawDays.length) / n);
-          const s1 = Math.floor(((i + 1) * rawDays.length) / n);
-          const seg = rawDays.slice(s0, Math.max(s0 + 1, s1));
-          const segDone = seg.reduce((acc, d) => acc + Number(d.done || 0), 0);
-          slots.push({
-            label: k.shortDate((seg[0] && seg[0].date) || ''),
-            done: segDone,
-            isPartial: Boolean(view.partial && i === n - 1),
-          });
-        }
-      } else {
-        slots = rawDays.map((d, i) => ({
-          label: d.weekday,
-          done: Number(d.done || 0),
-          isPartial: Boolean(view.partial && i === rawDays.length - 1),
-        }));
-      }
+      const slots = k.buckets(view, 7);
+      const bKind = slots[0] && slots[0].kind;
+      const isChunked = bKind === 'weekly' || bKind === 'segment';
       const maxDone = Math.max(...slots.map(d => d.done), 0);
       let pkIdx = 0;
       slots.forEach((d, i) => { if (d.done > (slots[pkIdx] ? slots[pkIdx].done : -1)) pkIdx = i; });
       const lastDay = rawDays[rawDays.length - 1];
       const partialNote = view.partial && lastDay ? `${lastDay.weekday}只算到 ${view.cutoff}` : `累计 ${k.one(m.hours)} 小时`;
+      const sortHead = bKind === 'weekly' ? '每周完成轮次' : (isChunked ? '各段完成轮次' : '每天完成轮次');
       out.push(
-        k.text(isChunked ? '各段完成轮次' : '每天完成轮次', lx, sortY, {size: 18, weight: 800, fill: c.ink, width: 210}),
+        k.text(sortHead, lx, sortY, {size: 18, weight: 800, fill: c.ink, width: 210}),
         k.text(partialNote, rx, sortY, {size: 14.5, weight: 600, fill: c.muted, anchor: 'end', width: 210}),
       );
       const colW = span / Math.max(1, slots.length);
@@ -148,13 +129,13 @@
         const cx = lx + (idx + 0.5) * colW;
         const hi = idx === pkIdx && maxDone > 0;
         const isLastPartial = d.isPartial;
-        out.push(k.text(isLastPartial ? `${d.label}*` : d.label, cx.toFixed(1), sortY + 44, {size: isChunked ? 13.5 : 16, weight: hi ? 800 : 600, fill: hi ? c.accent : c.muted, anchor: 'middle'}));
+        out.push(k.text(isLastPartial ? `${d.label}*` : d.label, cx.toFixed(1), sortY + 44, {size: isChunked ? 13 : 16, weight: hi ? 800 : 600, fill: hi ? c.accent : c.muted, anchor: 'middle', width: Math.max(24, colW - 6)}));
         if (hi) {
           out.push(`<rect x="${(cx - Math.min(28, colW * 0.44)).toFixed(1)}" y="${sortY + 60}" width="${(Math.min(56, colW * 0.88)).toFixed(1)}" height="38" rx="3" fill="${c.accent}"/>`);
         } else if (isLastPartial) {
           out.push(`<rect x="${(cx - Math.min(26, colW * 0.42)).toFixed(1)}" y="${sortY + 62}" width="${(Math.min(52, colW * 0.84)).toFixed(1)}" height="34" rx="3" fill="url(#m18-hatch)" stroke="${c.subRule}" stroke-width="1"/>`);
         }
-        out.push(k.text(k.comma(d.done || 0), cx.toFixed(1), sortY + 88, {size: 22, weight: 800, fill: hi ? c.accentInk : c.ink, anchor: 'middle', width: colW - 6, num: true}));
+        out.push(k.text(k.comma(d.done || 0), cx.toFixed(1), sortY + 88, {size: 22, weight: 800, fill: hi ? c.accentInk : c.ink, anchor: 'middle', width: Math.max(24, colW - 8), num: true}));
       });
     } else if (hasReply) {
       // 日报 + v2.2 快递签收时效（问题卡拍板速度）

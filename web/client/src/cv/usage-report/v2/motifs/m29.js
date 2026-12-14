@@ -83,6 +83,7 @@
     }
 
     // 两条核心峰值实测记录（隐藏峰值时不与主数下方“完成/新开 N 轮”及第 3 行重复，也不把整期合计归到单日）
+    const rangeWhen = isDaily ? k.shortDate(view.date_key) : k.dateRange(view.since, view.until);
     const peakRows = [];
     if (k.has(view, 'peak') && Number(m.peak || 0) > 0) {
       peakRows.push({
@@ -91,7 +92,6 @@
         val: `${m.peak} 个 AI`,
       });
     } else {
-      const rangeWhen = isDaily ? k.shortDate(view.date_key) : k.dateRange(view.since, view.until);
       const periodWhen = isDaily
         ? k.shortDate(view.date_key)
         : (m.days === 1 ? k.shortDate(view.since) : `近 ${m.days} 天合计`);
@@ -119,11 +119,17 @@
         when: `${k.pad2(hotHr)}:00–${k.pad2(hotHr + 1)}:00`,
         val: `${k.one(hotVal)} 小时`,
       });
-    } else {
+    } else if (m.best_day) {
       peakRows.push({
         tag: '最久单日',
-        when: `${m.best_day.weekday} ${k.shortDate(m.best_day.date)}`,
+        when: `${m.best_day.weekday || ''} ${k.shortDate(m.best_day.date || '')}`.trim(),
         val: `${k.one(m.best_day.hours)} 小时`,
+      });
+    } else {
+      peakRows.push({
+        tag: '全期累计',
+        when: rangeWhen,
+        val: `${k.one(m.hours)} 小时`,
       });
     }
     peakRows.push(row3);
@@ -262,7 +268,7 @@
         }
       }
       if (!isDaily) {
-        out.push(k.text(b.isPartial ? `${b.lbl}*` : b.lbl, midX.toFixed(1), baseY + 19, {size: 12, weight: hi ? 800 : 600, fill: hi ? c.scrHi : c.scrDim, anchor: 'middle'}));
+        out.push(k.text(b.isPartial ? `${b.lbl}*` : b.lbl, midX.toFixed(1), baseY + 19, {size: 12, weight: hi ? 800 : 600, fill: hi ? c.scrHi : c.scrDim, anchor: 'middle', width: Math.max(24, step - 4)}));
       }
     });
     if (isDaily) {

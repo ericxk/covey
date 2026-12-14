@@ -174,7 +174,8 @@ class ViewsTest(Base):
         self.assertEqual(usage_report.tool_ask({"period": "rolling_30d"}).period, "")
         self.assertEqual(usage_report.asked("/report 30天").period, "")
         self.assertEqual(report_data.ASK_PERIODS, ("daily", "weekly_7d"))
-        self.assertEqual(report_motifs.by_id("m01").weight("all"), report_motifs.by_id("m01").weight("weekly_7d"))
+        self.assertEqual(report_motifs.by_id("m01").weight("unknown_period"), report_motifs.by_id("m01").weight("weekly_7d"))
+        self.assertGreater(report_motifs.by_id("m01").weight("all"), report_motifs.by_id("m01").weight("weekly_7d"))
         motif, variant = report_motifs.draw("rolling_90d", report_motifs.stream(7))
         self.assertLess(variant, motif.variants)
 

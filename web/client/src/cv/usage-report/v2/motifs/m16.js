@@ -231,5 +231,5 @@
     return out.join('');
   }
 
-  root.CoveyReport.register('m16', render, {palettes: PALETTES, heroFamilies: ['hands']});
+  root.CoveyReport.register('m16', render, {palettes: PALETTES, heroFamilies: ['hands'], requires: ['hands'], series: 'objects'});
 })(typeof window !== 'undefined' ? window : globalThis);

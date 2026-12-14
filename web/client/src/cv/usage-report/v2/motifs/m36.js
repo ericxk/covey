@@ -59,22 +59,15 @@
     const validSleeps = k.has(view, 'sleep') && Array.isArray(m.sleeps)
       ? m.sleeps.filter(s => s && Number(s.ai_hours || 0) > 0)
       : [];
-    const night = rawSleep || validSleeps[validSleeps.length - 1] || {
-      date: view.until,
-      from: '00:00',
-      to: '07:00',
-      away_hours: 7,
-      ai_hours: Number(m.night_hours || 0),
-      done: 0,
-      topics: 0,
-    };
+    const night = rawSleep || validSleeps[validSleeps.length - 1] || null;
 
-    const fromStr = validClock(night.from, '00:00');
-    const toStr = validClock(night.to, '07:00');
-    const awayH = Number(night.away_hours || 0);
-    const aiH = Number(night.ai_hours || 0);
-    const doneN = Math.round(Number(night.done || 0));
-    const topicsN = Math.round(Number(night.topics || 0));
+    const fromStr = night ? validClock(night.from, '') : '';
+    const toStr = night ? validClock(night.to, '') : '';
+    const hasClocks = Boolean(fromStr && toStr);
+    const awayH = night ? Number(night.away_hours || 0) : 0;
+    const aiH = night ? Number(night.ai_hours || 0) : 0;
+    const doneN = night ? Math.round(Number(night.done || 0)) : 0;
+    const topicsN = night ? Math.round(Number(night.topics || 0)) : 0;
 
     const nx = 30, ny = 24, nw = 532, nh = 772;
     const spineW = 30;
@@ -124,21 +117,21 @@
       `<line x1="${lx}" y1="${ny + 104}" x2="${rx}" y2="${ny + 104}" stroke="${c.ink}" stroke-width="0.9"/>`,
     );
 
-    // 交班与接班时间轴（只写客观消息时刻，不猜人是否入睡）
+    // 交班与接班时间轴（只写客观消息时刻，不猜人是否入睡，缺记录时绝不造 00:00/07:00）
     const tlY = ny + 186;
     const midX = lx + span / 2;
     out.push(
       k.text('交班 · 最后一句', lx, ny + 134, {size: 13, weight: 700, fill: c.muted}),
       k.text('接班 · 下一句', rx, ny + 134, {size: 13, weight: 700, fill: c.muted, anchor: 'end'}),
-      k.text(fromStr, lx, tlY, {size: 40, weight: 900, fill: c.ink, mono: true, width: 145}),
-      k.text(toStr, rx, tlY, {size: 40, weight: 900, fill: c.accent, anchor: 'end', mono: true, width: 145}),
+      k.text(fromStr || '—', lx, tlY, {size: 40, weight: 900, fill: c.ink, mono: true, width: 145}),
+      k.text(toStr || '—', rx, tlY, {size: 40, weight: 900, fill: c.accent, anchor: 'end', mono: true, width: 145}),
       `<line x1="${lx + 144}" y1="${tlY - 12}" x2="${rx - 144}" y2="${tlY - 12}" stroke="${c.muted}" stroke-width="1.6" stroke-dasharray="4 4"/>`,
       `<polygon points="${rx - 138},${tlY - 12} ${rx - 148},${tlY - 17} ${rx - 148},${tlY - 7}" fill="${c.accent}"/>`,
-      k.badge(`间隔 ${k.one(awayH)} 小时`, midX, tlY - 40, {
+      k.badge(awayH > 0 ? `间隔 ${k.one(awayH)} 小时` : '暂无离席记录', midX, tlY - 40, {
         h: 24, px: 10, size: 12, weight: 700, bg: c.tab, fg: c.ink, stroke: c.line, align: 'center', rx: 12, num: true,
       }).svg,
     );
-    if (!isDaily && night.date) {
+    if (!isDaily && night && night.date) {
       out.push(k.text(`最忙交接 · ${k.shortDate(night.date)} 早班前`, midX, tlY + 18, {
         size: 12.5, weight: 700, fill: c.muted, anchor: 'middle', num: true,
       }));
@@ -191,10 +184,10 @@
       const slice = hourly.slice(0, 12).map(v => Number(v || 0));
       const maxH = Math.max(...slice, 0.1);
       const pkH = slice.reduce((best, cur, i) => (cur > slice[best] ? i : best), 0);
-      const fHr = clockHour(fromStr);
-      const tHr = clockHour(toStr);
-      const winStart = fHr >= 18 ? 0 : Math.max(0, Math.min(12, fHr));
-      const winEnd = Math.max(winStart, Math.min(12, tHr));
+      const fHr = hasClocks ? clockHour(fromStr) : 0;
+      const tHr = hasClocks ? clockHour(toStr) : 0;
+      const winStart = hasClocks ? (fHr >= 18 ? 0 : Math.max(0, Math.min(12, fHr))) : 0;
+      const winEnd = hasClocks ? Math.max(winStart, Math.min(12, tHr)) : 0;
 
       const chartTop = secY + 20, chartH = 148, baseY = chartTop + chartH;
       const step = span / 12;
@@ -250,5 +243,5 @@
     return out.join('');
   }
 
-  root.CoveyReport.register('m36', render, {palettes: PALETTES, heroFamilies: ['night']});
+  root.CoveyReport.register('m36', render, {palettes: PALETTES, heroFamilies: ['night'], requires: ['sleep'], series: 'print'});
 })(typeof window !== 'undefined' ? window : globalThis);

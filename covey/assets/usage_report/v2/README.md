@@ -5,7 +5,7 @@
 | 文件 | 内容 |
 | --- | --- |
 | `motifs.json` | 36 套视觉母题的元数据：4 个系列各 9 套（含首批 4 款新图 `m33`–`m36`），每套含 5 周期分化权重、必需指标门控（`requires`）、看点映射（`stories`）与主体家族（`hero_families`） |
-| `copy_bank.json` | 5 周期精写文案库（96 条图上短句、60 条配文，打破满屏工时、零过头词与零 AI 味）、14 天不重复、辅助模型短评提示词与检查规则 |
+| `copy_bank.json` | 5 周期文案库（96 条图上短句、60 条分享短句，按五期指标和看点挑选）、14 天不重复、辅助模型短评提示词与检查规则 |
 | `registry.js` | 模板注册表 `CoveyReport` 和模板共用的小工具 `kit`（入口统一隐藏姓名脱敏、aux 起始日标注、同图家族去重与长周期序列聚合） |
 | `motifs/mNN.js` | 每套母题一个文件，36 套母题（`m01.js`–`m36.js`）全部落地；若遇到未注册母题 id 仍按 `m01` 代画 |
 
@@ -134,7 +134,7 @@ Bridge 每 15 分钟重算一次，写进 `<状态目录>/usage-report/latest.js
 ```
 
 - 文件名 `motifs/mNN.js`，和 `register` 的 id 一样；放进这个目录就同时对飞书和网页生效，不用改 Python。
-- 入口 `CoveyReport.renderMotif(view, opts)` 返回 SVG 字符串，并在入口统一拦截 `owner.hidden`（克隆视图清空 `owner.name` 与 `owner.seed`、把 `battlefield.rows[*].name` 与 `stories[battlefield].values.rows[*].name` 换为代号、把 `stories`/`titles` 的 `text` 换为 `anon`，不改动原对象）及自动按 `heroFamilies` 规避标题与主体撞家族；`CoveyReport.resolve(view)` 告诉你实际用了哪套（没注册的按 m01）。
+- 入口 `CoveyReport.renderMotif(view, opts)` 返回 SVG 字符串，并在入口统一做三件事：① 拦截 `owner.hidden`（克隆视图将 `owner.name` 置空、`owner.seed` 换为 `'covey-anon'`，把 `battlefield.rows[*].name` 与 `stories[battlefield].values.rows[*].name` 换为代号，把 `stories`/`titles` 的 `text` 换为 `anon`，不改动原对象）；② 按母题登记的 `requires`/`minDays` 检查合格性，缺关键指标或单日抽到多日日历时确定性改画同系列合格母题或 `m01`；③ 按 `heroFamilies` 规避标题与主体撞家族（含服务端 `poster` 为 `null` 时的回退标题）。`CoveyReport.resolve(view)` 返回实际用于渲染的母题 id。
 - `kit.coverageNote(view, key)` / `kit.storyNote(story)`：仅在覆盖率为 `aux` 且 `since` 非空时返回“自 MM.DD 起”，`since` 为空（如 `battlefield`）时返回空串。
 - 配色：每组至少有 `paper`（底色）、`ink`（主字），`ink`、`muted` 对 `paper` 和 `band_ink` 对 `band` 都要过 WCAG 4.5:1，单测会逐套核对。
 - 文字一律经 `kit.text`（会转义、按估宽缩字号）或 `kit.esc`；署名可能是空的（隐藏姓名），私章用 `kit.seal(view.owner, x, y, size, color)`。
@@ -143,7 +143,7 @@ Bridge 每 15 分钟重算一次，写进 `<状态目录>/usage-report/latest.js
 
 ## 前端接线进展与后续计划
 
-1. （已完成）同步这个目录进网页：`web/scripts/sync-usage-report.mjs` 已同步 v1 三件和 v2 全部 35 个文件到 `web/client/src/cv/usage-report/`，Python 与前端单测逐字节核对。
-2. （已完成）网页战报页读取 `latest.json.views`，周期胶囊切 `daily` / `weekly_7d`，日报旁“昨日收版 / 今日实时”切 `daily` / `daily_live`；右下角“隐藏姓名”把 `owner.name` 置空重画。
+1. （已完成）同步这个目录进网页：`web/scripts/sync-usage-report.mjs` 已同步 v1 三件和 v2 全部 39 个文件（`registry.js`、`motifs.json`、`copy_bank.json` 与 `m01.js`–`m36.js`）到 `web/client/src/cv/usage-report/`，Python 与前端单测逐字节核对。
+2. （已完成）网页战报页读取 `latest.json.views`，周期胶囊支持 `daily` / `weekly_7d` / `rolling_30d` / `rolling_90d` / `all` 五档切换，日报旁“昨日收版 / 今日实时”切 `daily` / `daily_live`；右栏“隐藏姓名”经统一脱敏入口重画并同步脱敏右侧看点。
 3. （当前过渡）在不改网页数据约定的前提下，网页端“换一张”与“换一句”在浏览器本地运行同源 FNV-1a32 / mulberry32 抽签（配 `localStorage` 近 10 次与同系列避重），**暂不写回服务端 `picks.json`**，刷新页面后恢复服务端当日底稿，飞书 `/report` 看到的可能是另一张；后续改协议接入 `OUTBOX_KINDS`、`covey/core/web_sync.py` 与 `covey/app/web/web_ops.py` 后再统一写回并支持手动重刷短评。
 4. （后续清理）确认所有旧客户端切到 v2 后，再删掉 `latest.json` 的 `periods`、`report_data.snapshot`、`core/report_style.py` 和 v1 遗留资产。

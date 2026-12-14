@@ -114,12 +114,22 @@
         });
       });
     } else if (!isDaily) {
-      // v2.1 周报退路：按活跃日盖入境章，今天盖虚线半框并标截至，无活动日不盖章
-      const days = (view.series.days || []).filter(d => Number(d.hours || 0) > 0);
-      const pk = days.reduce((b, d, i) => (d.hours > (days[b] ? days[b].hours : -1) ? i : b), 0);
-      const pkDay = days[pk] || {weekday: '本期', hours: m.hours};
-      headLine = `近 ${m.days} 天留下 ${days.length} 枚足迹章`;
-      subLine = `${pkDay.weekday}最忙 ${k.one(pkDay.hours)} 小时 · 全期累计 ${k.one(m.hours)} 小时`;
+      // v2.1 周报/长周期退路：按活跃日盖入境章；超 7 天时精选最忙日 + 最近活跃日共 7 枚并如实标清总数
+      const allDays = (view.series.days || []).filter(d => Number(d.hours || 0) > 0);
+      const pkAll = allDays.reduce((b, d, i) => (d.hours > (allDays[b] ? allDays[b].hours : -1) ? i : b), 0);
+      const pkDay = allDays[pkAll] || {weekday: '本期', date: view.until, hours: m.hours};
+      const shownDays = allDays.length <= 7
+        ? allDays
+        : (() => {
+            const tail = allDays.slice(-7);
+            if (tail.includes(pkDay)) return tail;
+            return [pkDay, ...allDays.slice(-6)].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+          })();
+      headLine = allDays.length > 7
+        ? `近 ${m.days} 天 ${allDays.length} 天有活 · 精选 7 枚足迹章`
+        : `近 ${m.days} 天留下 ${allDays.length} 枚足迹章`;
+      const pkName = allDays.length > 7 ? k.shortDate(pkDay.date) : pkDay.weekday;
+      subLine = k.spaced(`${pkName}最忙 ${k.one(pkDay.hours)} 小时 · 全期累计 ${k.one(m.hours)} 小时`);
       footLeft = k.has(view, 'streak')
         ? `连续打卡第 ${m.streak} 天 · 共做完 ${k.comma(m.done)} 轮`
         : `全期做完 ${k.comma(m.done)} 轮 · 折合 ${k.one(m.workdays)} 工作日`;
@@ -134,15 +144,16 @@
         {cx: 172, cy: 608, rot: 4, shape: 'oct'},
       ];
       const colors = [c.stamp2, c.stamp3, c.stamp4, c.stamp2, c.stamp3, c.stamp4, c.stamp2];
-      days.slice(0, 7).forEach((d, idx) => {
-        const isPeak = idx === pk;
+      const peakLabel = k.isMondayWeek(view) ? '本周最忙日' : '全期最忙日';
+      shownDays.forEach((d, idx) => {
+        const isPeak = d === pkDay;
         const isLastPartial = Boolean(view.partial && d.date === view.until);
         const slot = weekSlots[idx];
         stamps.push({
           ...slot,
           scale: isPeak ? 0.86 : 0.72,
           color: isPeak ? c.band : colors[idx % colors.length],
-          top: isPeak ? '本周最忙日' : (isLastPartial ? `截至 ${view.cutoff}` : '已打卡'),
+          top: isPeak ? peakLabel : (isLastPartial ? `截至 ${view.cutoff}` : '已打卡'),
           main: `${d.weekday} · ${k.one(d.hours)} h`,
           sub: k.shortDate(d.date),
           dashed: isLastPartial,

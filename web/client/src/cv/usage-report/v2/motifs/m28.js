@@ -63,8 +63,10 @@
     } else if (topics) {
       rightLine2 = `活跃话题 ${k.comma(topics)} 个`;
     }
+    const bKind = items[0] && items[0].kind;
+    const isSeg = !isDaily && (bKind === 'weekly' || bKind === 'segment');
     const rightLine3 = pkItem.value > 0
-      ? k.spaced(`${isDaily ? pkItem.spanLabel : pkItem.label} 最忙 ${k.one(pkItem.value)} 小时`)
+      ? k.spaced(`${isDaily || isSeg ? pkItem.spanLabel : pkItem.label} 最忙 ${k.one(pkItem.value)} 小时`)
       : (isDaily ? `有活 ${k.activeHours(view)} 个钟点` : `共 ${m.active_days} 天活跃`);
 
     const dateStamp = isDaily
@@ -130,8 +132,11 @@
 
     // 屏内第 3 块：按真实范围标格值的像素方块柱图（每格小时数可读可验算）
     const chartTop = lcdY + 174, baseY = lcdY + 354, blockPitch = 19, blockH = 13;
+    const m28ChartTitle = isDaily
+      ? '0–24 点每 3 小时分布'
+      : (bKind === 'weekly' ? '按周累计工时分布' : (bKind === 'segment' ? '分段累计工时分布' : `近 ${m.days} 天每日工时分布`));
     out.push(
-      k.text(isDaily ? '0–24 点每 3 小时分布' : `近 ${m.days} 天每日工时分布`, lx, chartTop, {size: 13, weight: 800, fill: c.band_ink, width: 220}),
+      k.text(m28ChartTitle, lx, chartTop, {size: 13, weight: 800, fill: c.band_ink, width: 220}),
       k.text(`每格 = ${k.one(unitPerRow)} 小时`, rx, chartTop, {size: 12.5, weight: 800, fill: c.lcdMid, anchor: 'end', width: 180, num: true}),
       `<line x1="${lx}" y1="${baseY}" x2="${rx}" y2="${baseY}" stroke="${c.band_ink}" stroke-width="2"/>`,
     );
@@ -161,7 +166,7 @@
         out.push(k.text(vLbl, cx.toFixed(1), (topY - 2).toFixed(1), {size: 11, weight: 800, fill: hi ? c.band_ink : c.lcdMid, anchor: 'middle', mono: true}));
       }
       const xLbl = isDaily ? (it.isPartial ? `${it.date}*` : it.date) : (it.isPartial ? `${it.label}*` : it.label);
-      out.push(k.text(xLbl, cx.toFixed(1), baseY + 19, {size: isDaily ? 10.5 : 12.5, weight: 800, fill: c.band_ink, anchor: 'middle', mono: isDaily}));
+      out.push(k.text(xLbl, cx.toFixed(1), baseY + 19, {size: isDaily || isSeg ? 10.5 : 12.5, weight: 800, fill: c.band_ink, anchor: 'middle', mono: isDaily || isSeg, width: Math.max(24, step - 4)}));
     });
 
     // 屏内底栏：玩家身份（含小私章）与截止状态全部收进屏内

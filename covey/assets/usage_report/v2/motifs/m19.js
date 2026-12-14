@@ -80,7 +80,8 @@
       bigSub = `单晚最高 ${k.one(bestS.ai_hours)} 小时 · 全期 ${k.one(m.hours)} 小时`;
       dispatchLines.push(`近 ${m.days} 天里 ${sleeps.length} 晚均有睡后交付，单晚最高 ${k.one(bestS.ai_hours)} 小时（${bestNote}）。`);
       if (k.has(view, 'peak') && m.peak_at) {
-        dispatchLines.push(`同时运行峰值 ${m.peak} 个（${m.peak_at}），累计最久在 ${m.best_day.weekday}（${k.one(m.best_day.hours)} 小时）。`);
+        const bdNote = m.best_day ? `，累计最久在 ${m.best_day.weekday}（${k.one(m.best_day.hours)} 小时）` : '';
+        dispatchLines.push(`同时运行峰值 ${m.peak} 个（${m.peak_at}）${bdNote}。`);
       }
     } else if (hasNight) {
       // v2.1 退路：讲真实可核对的凌晨工时与双峰对比（绝不写“无人值守”）
@@ -88,14 +89,17 @@
         headTitle = `凌晨 0–7 点跑了 ${k.one(m.night_hours)} 小时`;
         headSub = `全天累计 ${k.one(m.hours)} 小时，最忙在 ${k.pad2(hotHr)}–${k.pad2(hotHr + 1)} 点（${k.one(hotVal)} 小时）${k.has(view, 'peak') ? `，${m.peak_at} 同时冲到 ${m.peak} 个 AI` : ''}。`;
       } else {
+        const bd = m.best_day || null;
         const pkAtDay = String(m.peak_at || '').slice(0, 2);
-        const splitPeak = k.has(view, 'peak') && pkAtDay && pkAtDay !== m.best_day.weekday;
+        const splitPeak = Boolean(bd && k.has(view, 'peak') && pkAtDay && pkAtDay !== bd.weekday);
         headTitle = splitPeak
-          ? k.spaced(`${pkAtDay} 同时最多，${m.best_day.weekday}干得最久`)
+          ? k.spaced(`${pkAtDay} 同时最多，${bd.weekday}干得最久`)
           : `${m.night_days} 个凌晨有活，0–7 点跑了 ${k.one(m.night_hours)} 小时`;
         headSub = splitPeak
-          ? `最高同时运行 ${m.peak} 个（${m.peak_at}），${m.best_day.weekday}单日累计 ${k.one(m.best_day.hours)} 小时；0–7 点占全期 ${k.pct(nightRatio)}。`
-          : `全期累计 ${k.one(m.hours)} 小时，${m.best_day.weekday}单日最高 ${k.one(m.best_day.hours)} 小时。`;
+          ? `最高同时运行 ${m.peak} 个（${m.peak_at}），${bd.weekday}单日累计 ${k.one(bd.hours)} 小时；0–7 点占全期 ${k.pct(nightRatio)}。`
+          : (bd
+            ? `全期累计 ${k.one(m.hours)} 小时，${bd.weekday}单日最高 ${k.one(bd.hours)} 小时。`
+            : `全期累计 ${k.one(m.hours)} 小时，0–7 点占全期 ${k.pct(nightRatio)}。`);
       }
       bigLabel = '凌晨 0–7 点累计';
       bigVal = k.one(m.night_hours);

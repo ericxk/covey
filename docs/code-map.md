@@ -600,8 +600,8 @@
 | `core/repo_check.py` | 仓库出口检查: what a turn wrote into repositories that are not Covey's own, read for Covey's inside words |
 | `core/repo_words.py` | Covey's inside words in what is written into a repository: the patterns 仓库出口检查 and its commit guard share |
 | `core/repomap.py` | The repo map: the git repositories and plain directories this deployment works in, on this machine or on a … |
-| `core/report_copy.py` | 用量战报 v2 的文案：128 条精写库（assets/usage_report/v2/copy_bank.json：64 条图上短句、64 条发群配文）怎么挑、 怎么填，辅助模型现写的短评交出去什么、回来怎么验。 |
-| `core/report_motifs.py` | 用量战报 v2 的 32 套视觉母题：元数据（assets/usage_report/v2/motifs.json）、四维确定性种子和防重抽签。 |
+| `core/report_copy.py` | 用量战报 v2 的文案：156 条五周期短句库（assets/usage_report/v2/copy_bank.json：96 条图上短句、60 条分享短句）怎么挑、 怎么填，辅助模型现写的短评交出去什么、回来怎么验。 |
+| `core/report_motifs.py` | 用量战报 v2 的 36 套视觉母题：元数据（assets/usage_report/v2/motifs.json）、四维确定性种子和防重抽签。 |
 | `core/report_stories.py` | 用量战报的看点和称号：一期 v2 的数（app/panels/report_points.py `extend` 之后的结果）里值得单独讲的几件事，排好序 … |
 | `core/report_style.py` | 用量战报的样子：共享色盘与文案库（assets/usage_report 下的 palettes.json、copy.json）怎么读、怎么挑、怎么填。 |
 | `core/result.py` | Validated root reply identity, separate from execution and continuation rights |

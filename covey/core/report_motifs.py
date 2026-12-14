@@ -1,12 +1,12 @@
-"""用量战报 v2 的 32 套视觉母题：元数据（assets/usage_report/v2/motifs.json）、四维确定性种子和防重抽签。
+"""用量战报 v2 的 36 套视觉母题：元数据（assets/usage_report/v2/motifs.json）、四维确定性种子和防重抽签。
 
 种子是 32 位 FNV-1a 按 UTF-8 字节算 ``owner_seed|period|date_key|nonce``（``seed``）：同一个人、同一期、同一天、同一次重抽，
 永远是同一个数。由它起一个 mulberry32 序列（``stream``），依次抽母题、配色变体、图上短句和发群配文；网页照同样的两步
 （assets/usage_report/v2/registry.js 的 ``kit.seed``、``kit.stream``）能算出同样的数。
 
-抽母题（``draw``）按周期加权（天然合这一期的母题权重高一些；近 30 天、近 90 天和全部还没配自己的权重，按近 7 天的抽），
-排开最近 RECENT 次抽过的母题，再排开上一次的同系列；排完一个不剩就放宽（先放宽系列，再放宽最近几次）。32 套里排开 10 套、
-再排开一个系列，至少还剩 14 套可抽。只用标准库。"""
+抽母题（``draw``）按五期分别加权（日报、近 7 天周报、近 30 天、近 90 天和全部各自有权重），
+排开最近 RECENT 次抽过的母题，再排开上一次的同系列；排完一个不剩就放宽（先放宽系列，再放宽最近几次）。36 套里排开 10 套、
+再排开一个系列，至少还剩 17 套可抽。只用标准库。"""
 from __future__ import annotations
 
 import dataclasses
@@ -15,7 +15,7 @@ import json
 from pathlib import Path
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets" / "usage_report" / "v2"
-PERIODS = ("daily", "weekly_7d")
+PERIODS = ("daily", "weekly_7d", "rolling_30d", "rolling_90d", "all")
 RECENT = 10  # 避开最近几次抽过的母题。
 FALLBACK = "m01"  # 同 registry.js 的 FALLBACK：抽中的母题还没有模板时用它画。
 
@@ -26,7 +26,7 @@ class Motif:
     series: str
     name: str
     summary: str
-    weights: tuple  # 按 PERIODS 的顺序：日报、近 7 天周报的抽签权重。
+    weights: tuple  # 按 PERIODS 的顺序：日报、近 7 天周报、近 30 天、近 90 天和全部的抽签权重。
     variants: int  # 配色变体有几组，变体号从 0 数。
 
     def weight(self, period) -> float:
@@ -35,10 +35,11 @@ class Motif:
 
 @functools.lru_cache(maxsize=1)
 def catalog() -> tuple:
-    """32 套母题，按文件里的顺序（m01 到 m32）。"""
+    """36 套母题，按文件里的顺序（m01 到 m36）。"""
     data = json.loads((ASSETS / "motifs.json").read_text(encoding="utf-8"))
     return tuple(Motif(id=m["id"], series=m["series"], name=m["name"], summary=m["summary"],
-                       weights=tuple(float(m["weights"][period]) for period in PERIODS), variants=int(m["variants"]))
+                       weights=tuple(float(m["weights"].get(period, m["weights"]["weekly_7d"])) for period in PERIODS),
+                       variants=int(m["variants"]))
                  for m in data["motifs"])
 
 

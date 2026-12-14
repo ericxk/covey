@@ -197,5 +197,5 @@
     return out.join('');
   }
 
-  root.CoveyReport.register('m23', render, {palettes: PALETTES, heroFamilies: ['scale', 'model']});
+  root.CoveyReport.register('m23', render, {palettes: PALETTES, heroFamilies: ['scale', 'model'], requires: ['tokens'], series: 'data'});
 })(typeof window !== 'undefined' ? window : globalThis);
