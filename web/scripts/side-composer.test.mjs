@@ -464,6 +464,7 @@ test('5. 架构接线与样式层门禁：四对话页共用 Conversation、浮�
   assert.ok(doneBlock.length > 0, 'Composer.tsx 须包含 done 回调');
   assert.doesNotMatch(doneBlock, /onCloseSideWriting|closeSideComposer/u, '发送完成后默认留在右侧写作栏');
   assert.match(compSrc, /modSend \? `排到下一轮（\$\{SIDE_QUEUE_KEY\}）` : `排到下一轮（\$\{QUEUE_KEY\}）`/u, '右侧态排队钮快捷键须独立于发送键');
+  assert.match(compSrc, /const sideHintText:\s*string\s*=\s*queueAction\s*\?\s*sideQueueEnterHint\(\)/u, '右侧运行态提示行须按 queueAction 判定双键，与底部态一致，避免自动排队或停止中误标补充当前轮');
   assert.match(compSrc, /sideQueueEnterHint\(\)/u, '右侧运行态提示行须写明补充与排队双键');
   assert.match(compSrc, /\{sideWritingVisible && !sideMode \?/u, '右侧态隐藏底栏重复切换钮，唯一保留顶栏「收到底部」');
 

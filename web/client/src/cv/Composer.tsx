@@ -1053,7 +1053,7 @@ export const Composer: React.FC<{
   const desktopSendKeySuffix: string = sendOnEnter ? `（${SEND_KEY}）` : modSend ? `（${QUEUE_KEY}）` : '';
   const desktopSendTitle: string = route?.blocked
     || `${route?.title ? `${route.title}${sendMode.sendActionKind === 'normal' ? '' : '：'}` : ''}${route?.title && sendMode.sendActionKind === 'normal' ? '' : desktopSendActionTitle}${desktopSendKeySuffix}`;
-  const sideHintText: string = modQueue
+  const sideHintText: string = queueAction
     ? sideQueueEnterHint()
     : autoQueue
       ? `${sideEnterHint()} · ${typeof hint === 'string' && hint ? hint : '当前轮结束前将排到下一轮'}`
