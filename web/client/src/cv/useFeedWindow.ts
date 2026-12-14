@@ -299,7 +299,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   /** 最近一次滚动是谁滚的（useFeedScroll 记）：只有你滚的才把自动续载计数清零 */
   scrollCause: React.MutableRefObject<F.Cause>;
   /** 手指是否正按在滚动区上（useFeedScroll 导出）：自动向上挂载须避开触摸期 */
-  touching?: React.MutableRefObject<boolean>;
+  touching: React.MutableRefObject<boolean>;
   /** 离你最后一次动手或滚动过了多少毫秒，手指按着是 0（useFeedScroll）：回底裁剪与老 WebKit 挂载停稳判断共用 */
   quietFor: () => number;
   restored: React.MutableRefObject<boolean>;
@@ -333,8 +333,6 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     roomSpec,
     memberKey: roomProjection?.memberKey,
   });
-  const baseWin: number = desktop ? FEED_WINDOW : FEED_WINDOW_PHONE;
-  const trimAbove: number = baseWin + (desktop ? TRIM_MARGIN_DESKTOP : TRIM_MARGIN_PHONE);
   // 大厅第一次进来停在未读分界线上：分界线所在的那组要在窗口里
   const lineIdx: number = hall && anchor ? groups.findIndex((g: Group) => g.agent?.key === (roomTurns[U.lineBefore(roomTurns, anchor)]?.key ?? '')) : -1;
   // 你翻在上面看历史时新来了几组（尾加）：窗口跟着变大，起点不动（不然最上面那组被卸掉，眼前的内容往上跳；首屏异步数据到达 prev===0 不算新消息）；
@@ -404,8 +402,14 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   const mountQueueRef = useRef<number[]>([]);
   const mountTimerRef = useRef<number>(0);
   const mountRafRef = useRef<number>(0);
-  const touchingRef = useRef<React.MutableRefObject<boolean> | undefined>(touching);
+  const touchingRef = useRef<React.MutableRefObject<boolean>>(touching);
   touchingRef.current = touching;
+  const paneActiveRef = useRef<boolean>(paneActive);
+  paneActiveRef.current = paneActive;
+  const quietForRef = useRef<() => number>(quietFor);
+  quietForRef.current = quietFor;
+  /** 按视图记住手机按高度算出的首窗目标组数，供回底裁剪对齐基线（避免首窗超 16 组后停底 1.5 秒被裁） */
+  const initWinRef = useRef<number>(0);
 
   const cancelMount = useCallback((): void => {
     mountQueueRef.current = [];
@@ -467,6 +471,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     setAutoCapped(false);
     autoChainRef.current = 0;
     autoTurnsRef.current = 0;
+    initWinRef.current = 0;
     clearGrow();
     cancelTrim();
     cancelMount();
@@ -475,12 +480,30 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   const initExpandedScopeRef = useRef<string>('');
   const hasGroups: boolean = groups.length > 0;
   // 第一帧轻绘，首份数据就位后的下一帧桌面扩到 24 组、手机按高度扩到约 4 屏（长对话仍守 8 组，记过窗口的话题照记下的画）；
-  // 只有扩窗后起始下标真会往前推才记录离底距离，避免未读分界线钉住 start 时残留用不掉的 grow 锁死自动续载
+  // 遇到手指按着或顶部回弹时同样复用 mountDeferMs 延后到松手再挂；只有扩窗后起始下标真会往前推才记录离底距离
   useEffect(() => {
     if (saved !== undefined || !hasGroups || initExpandedScopeRef.current === viewScopeId) return undefined;
-    const id: number = window.requestAnimationFrame(() => {
-      initExpandedScopeRef.current = viewScopeId;
+    let rafId = 0;
+    let timerId = 0;
+    let cancelled = false;
+    const run = (): void => {
+      if (cancelled) return;
       const el: HTMLDivElement | null = box.current;
+      if (!paneActiveRef.current || el?.closest('.kp-off')) return;
+      const delay: number = mountDeferMs({
+        touching: touchingRef.current.current,
+        scrollTop: el ? el.scrollTop : 0,
+        quietMs: quietForRef.current(),
+        nativeAnchor: supportsNativeScrollAnchor(),
+      });
+      if (delay > 0) {
+        timerId = window.setTimeout(() => {
+          timerId = 0;
+          run();
+        }, delay);
+        return;
+      }
+      initExpandedScopeRef.current = viewScopeId;
       const target: number = desktopRef.current
         ? FEED_WINDOW
         : computePhoneInitialWindow({
@@ -489,6 +512,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
             clientHeight: el?.clientHeight ?? 0,
             ctx: feedRowCtxRef.current,
           });
+      if (!desktopRef.current) initWinRef.current = target;
       if (
         el
         && el.scrollHeight > 0
@@ -497,11 +521,24 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       ) {
         armGrow(el.scrollHeight - el.scrollTop);
       }
-      setWinState((w: number) => nextWin(w, { t: 'expand', target }));
+      // 手机按高度扩得比基线大时记进窗口记忆：读到一半离开、刷新再回来按同样大的窗口落位，不然先按 8 组落下去会偏到下面
+      if (!desktopRef.current && target > FEED_WINDOW_PHONE) {
+        setWin((w: number) => nextWin(w, { t: 'expand', target }));
+      } else {
+        setWinState((w: number) => nextWin(w, { t: 'expand', target }));
+      }
+    };
+    rafId = window.requestAnimationFrame(() => {
+      rafId = 0;
+      run();
     });
-    return () => window.cancelAnimationFrame(id);
+    return () => {
+      cancelled = true;
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (timerId) window.clearTimeout(timerId);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewScopeId, hasGroups]);
+  }, [viewScopeId, hasGroups, paneActive]);
 
   const flushMount = (): void => {
     if (mountRafRef.current || !mountQueueRef.current.length) return;
@@ -511,7 +548,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       return;
     }
     const delay: number = mountDeferMs({
-      touching: Boolean(touchingRef.current?.current),
+      touching: touchingRef.current.current,
       scrollTop: el ? el.scrollTop : 0,
       quietMs: quietForRef.current(),
       nativeAnchor: supportsNativeScrollAnchor(),
@@ -733,8 +770,6 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
 
   const earlierRef = useRef<(manual?: boolean) => void>(earlier);
   earlierRef.current = earlier;
-  const paneActiveRef = useRef<boolean>(paneActive);
-  paneActiveRef.current = paneActive;
   const checkAutoLoadRef = useRef<() => void>(() => undefined);
   checkAutoLoadRef.current = (): void => {
     const el: HTMLDivElement | null = box.current;
@@ -771,13 +806,27 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     }
   };
 
-  const quietForRef = useRef<() => number>(quietFor);
-  quietForRef.current = quietFor;
+  const resolveTrimBounds = (el: HTMLDivElement): { trimBase: number; trimLimit: number } => {
+    if (desktopRef.current) {
+      return { trimBase: FEED_WINDOW, trimLimit: FEED_WINDOW + TRIM_MARGIN_DESKTOP };
+    }
+    if (initWinRef.current === 0 && groupsLenRef.current > FEED_WINDOW_PHONE) {
+      initWinRef.current = computePhoneInitialWindow({
+        groups: groupsRef.current,
+        baseWin: FEED_WINDOW_PHONE,
+        clientHeight: el.clientHeight,
+        ctx: feedRowCtxRef.current,
+      });
+    }
+    const trimBase: number = Math.max(FEED_WINDOW_PHONE, initWinRef.current);
+    return { trimBase, trimLimit: trimBase + TRIM_MARGIN_PHONE };
+  };
   const scheduleTrimCheckRef = useRef<() => void>(() => undefined);
   scheduleTrimCheckRef.current = (): void => {
     const el: HTMLDivElement | null = box.current;
     if (!el) return;
     const dist: number = F.distance({ top: el.scrollTop, height: el.scrollHeight, client: el.clientHeight });
+    const { trimBase, trimLimit } = resolveTrimBounds(el);
     const canTrim: boolean = shouldTrimFeedWindow({
       paneActive: paneActiveRef.current,
       hold,
@@ -790,8 +839,8 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       distanceToBottom: dist,
       groupsLen: groupsLenRef.current,
       start: startRef.current,
-      baseWin,
-      trimAbove,
+      baseWin: trimBase,
+      trimAbove: trimLimit,
       lineIdx: lineIdxRef.current,
     });
     if (!canTrim) {
@@ -810,6 +859,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
         return;
       }
       const curDist: number = F.distance({ top: curEl.scrollTop, height: curEl.scrollHeight, client: curEl.clientHeight });
+      const curBounds = resolveTrimBounds(curEl);
       if (!shouldTrimFeedWindow({
         paneActive: paneActiveRef.current,
         hold,
@@ -822,14 +872,14 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
         distanceToBottom: curDist,
         groupsLen: groupsLenRef.current,
         start: startRef.current,
-        baseWin,
-        trimAbove,
+        baseWin: curBounds.trimBase,
+        trimAbove: curBounds.trimLimit,
         lineIdx: lineIdxRef.current,
       })) return;
       // 按组数裁回基线可能裁得比续载区还矮（几十条动态折成一行），下一帧又自动扩回去：量过每组的上沿，留够高度才裁
       const next: number | null = trimStartByHeight({
         start: startRef.current,
-        baseStart: computeFeedStart(groupsLenRef.current, baseWin, lineIdxRef.current),
+        baseStart: computeFeedStart(groupsLenRef.current, curBounds.trimBase, lineIdxRef.current),
         tops: groupTops(curEl, groupsRef.current, topicKey),
         height: curEl.scrollHeight,
         client: curEl.clientHeight,

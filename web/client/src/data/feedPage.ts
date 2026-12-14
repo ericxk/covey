@@ -174,7 +174,7 @@ export function roomFloorOf(r: object | undefined): number | undefined {
  * 房间未带服务端 floor 时的翻页下界兜底：跳过可能由首屏保底并入的早开工在跑或等用户代理轮，
  * 仅当整页全是这类轮次时回退到全表最早时刻，避免误判为没有起点。
  */
-function roomMinAt(ts: readonly TurnView[]): number | undefined {
+export function roomMinAt(ts: readonly TurnView[]): number | undefined {
   let min = Infinity;
   for (const t of ts) {
     if (isRoomPinnedTurn(t)) continue;

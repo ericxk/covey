@@ -764,6 +764,7 @@ test('头插与尾加区分、分段上屏步长与全部动态筛选切换竞�
       box: { current: null },
       fs: { current: { follow: false, homing: false, ownTop: null, lastTop: 0 } },
       scrollCause: { current: 'user' },
+      touching: { current: false },
       quietFor: () => 0,
       restored: { current: true },
       hold: false,
@@ -963,7 +964,7 @@ test('mountEarlier 延后、分帧步长队列、按钮直挂与手机首窗高�
   assert.ok(roomShortWin <= FR.PHONE_INIT_MAX_DIALOGS, `手机首窗对话块不得超过 ${FR.PHONE_INIT_MAX_DIALOGS}，实际 ${roomShortWin}`);
 
   // 3) 真实 useFeedWindow Hook 驱动：验证触摸/回弹延后、老 WebKit 停稳、多步分帧（单帧一步）、队列非空不重发、按钮直挂与切视图清空
-  const createHookEnv = ({ nativeAnchor }) => {
+  const createHookEnv = ({ nativeAnchor, feedWins = null, distanceFn = null }) => {
     let now = 0;
     let timerSeq = 0;
     let rafSeq = 0;
@@ -1041,9 +1042,11 @@ test('mountEarlier 延后、分帧步长队列、按钮直挂与手机首窗高�
         }),
         turnsKey: (k) => ['turns', k],
       },
-      '@client/src/lib/conv-store': { getFeedWin: () => 8, getScroll: () => undefined, setFeedWin: () => {} },
+      '@client/src/lib/conv-store': feedWins
+        ? { getFeedWin: (k) => feedWins.get(k), getScroll: () => undefined, setFeedWin: (k, n) => { feedWins.set(k, n); } }
+        : { getFeedWin: () => 8, getScroll: () => undefined, setFeedWin: () => {} },
       './PaneContext': { usePaneNavigate: () => () => {} },
-      './scrollFollow': { NEAR_BOTTOM: 80, distance: () => 500, unfollow: (x) => x },
+      './scrollFollow': { NEAR_BOTTOM: 80, distance: distanceFn ?? (() => 500), unfollow: (x) => x },
       './feedWindow': FW,
       './unread': { lineBefore: () => -1 },
       './room': R,
@@ -1334,12 +1337,329 @@ test('mountEarlier 延后、分帧步长队列、按钮直挂与手机首窗高�
       env.cleanup();
     }
   }
+
+  // 3d) 手机首窗按高度扩开记进窗口记忆（防刷新偏位）、扩开避开触摸与回弹、超过 16 组时停底 4 秒不被回底裁剪
+  {
+    const feedWins = new Map();
+    const env = createHookEnv({
+      nativeAnchor: true,
+      feedWins,
+      distanceFn: (m) => Math.max(0, m.height - m.top - m.client),
+    });
+    try {
+      // 3d-1) 短对话首窗扩开到 15 组：触摸中延后，松手后扩开并写入 getFeedWin(topicKey) === 15
+      const touching = { current: true };
+      const box = {
+        current: {
+          scrollTop: 2200,
+          scrollHeight: 3000,
+          clientHeight: 685,
+          closest: () => null,
+          getBoundingClientRect: () => ({ top: 0 }),
+          querySelectorAll: () => [],
+        },
+      };
+      const basePhoneProps = (topicKey, curGroups) => ({
+        topicKey,
+        desktop: false,
+        groups: curGroups,
+        hall: false,
+        anchor: null,
+        roomTurns: [],
+        room: undefined,
+        roomProject: null,
+        feedRowCtx: { mode: 'topic', topicKey, snap: SNAP },
+        older: true,
+        qc: {},
+        box,
+        fs: { current: { follow: true, homing: false, ownTop: null, lastTop: 2200 } },
+        scrollCause: { current: 'other' },
+        touching,
+        quietFor: () => (touching.current ? 0 : 2000),
+        restored: { current: true },
+        hold: false,
+        loaded: true,
+        paneActive: true,
+        turns: [],
+        location: { key: 'k4', pathname: `/topics/${topicKey}`, search: '', hash: '' },
+        syncLatest: () => {},
+        setHl: () => {},
+      });
+      let r = env.render(basePhoneProps('short-topic', shortGroups));
+      assert.equal(r.start, 11, '首帧轻绘仅画 4 组（15 - 4 = 11）');
+      env.flushOneFrame(); // 此时手指仍按着，首窗扩开须延后
+      r = env.render(basePhoneProps('short-topic', shortGroups));
+      assert.equal(r.start, 11, '手指按着期间首窗不得立即扩开');
+      assert.equal(feedWins.get('short-topic'), undefined, '未扩开前不写窗口记忆');
+
+      // 顶部回弹（scrollTop < 0）继续延后
+      touching.current = false;
+      box.current.scrollTop = -10;
+      env.tickTimers(60);
+      r = env.render(basePhoneProps('short-topic', shortGroups));
+      assert.equal(r.start, 11, '顶部回弹期首窗扩开继续延后');
+
+      // 回弹结束后松手：扩到 15 组并写入窗口记忆
+      box.current.scrollTop = 2200;
+      env.tickTimers(60);
+      r = env.render(basePhoneProps('short-topic', shortGroups));
+      assert.equal(r.start, 0, '松手且结束回弹后首窗扩开至全部 15 组');
+      assert.equal(feedWins.get('short-topic'), shortWin, '手机首窗扩开大于基线 8 时须写入窗口记忆 getFeedWin(topicKey)');
+
+      // 3d-2) 短对话夹系统事件首窗 20 组（> 16）：停在底部 4 秒不被回底裁剪收回
+      const mixedTurns = [];
+      for (let i = 0; i < 10; i += 1) {
+        const at = baseAt + i * 3600;
+        mixedTurns.push(mkTurn('mixed-topic', i * 3 + 1, 'owner', at, { body: `第 ${i + 1} 件事：看下` }));
+        mixedTurns.push(mkTurn('mixed-topic', i * 3 + 2, 'agent', at + 20, { body: '好的，处理完了。' }));
+        mixedTurns.push(mkTurn('mixed-topic', i * 3 + 3, 'event', at + 120, { body: `系统动态 ${i + 1}` }));
+      }
+      const mixedGroups = C.groupTurns(mixedTurns);
+      assert.equal(mixedGroups.length, 20);
+      const mixedProps = basePhoneProps('mixed-topic', mixedGroups);
+      box.current.scrollTop = 2315;
+      box.current.scrollHeight = 3000;
+      r = env.render(mixedProps);
+      r = env.render(mixedProps);
+      env.flushOneFrame();
+      r = env.render(mixedProps);
+      assert.equal(r.start, 0, '短对话夹系统事件首窗扩开到 20 组');
+      assert.equal(feedWins.get('mixed-topic'), 20, '20 组首窗写入窗口记忆');
+      r.onFeedScroll(); // 停在底部触发回底裁剪检查
+      env.tickTimers(4000);
+      r = env.render(mixedProps);
+      assert.equal(r.start, 0, '首窗 20 组对齐裁剪基线后，停底 4 秒不被回底裁剪收回');
+    } finally {
+      env.cleanup();
+    }
+  }
+
+  // 3e) 长对话手机首窗仅扩到基线 8 组时，不额外写窗口记忆（保持次日重进首帧 4 组轻绘）
+  {
+    const feedWins = new Map();
+    const env = createHookEnv({ nativeAnchor: true, feedWins });
+    try {
+      const box = { current: { scrollTop: 3000, scrollHeight: 4000, clientHeight: 685, closest: () => null } };
+      const props = {
+        topicKey: 'long-topic',
+        desktop: false,
+        groups: longGroups,
+        hall: false,
+        anchor: null,
+        roomTurns: [],
+        room: undefined,
+        roomProject: null,
+        feedRowCtx: { mode: 'topic', topicKey: 'long-topic', snap: SNAP },
+        older: true,
+        qc: {},
+        box,
+        fs: { current: { follow: true, homing: false, ownTop: null, lastTop: 3000 } },
+        scrollCause: { current: 'other' },
+        touching: { current: false },
+        quietFor: () => 2000,
+        restored: { current: true },
+        hold: false,
+        loaded: true,
+        paneActive: true,
+        turns: [],
+        location: { key: 'k5', pathname: '/topics/long-topic', search: '', hash: '' },
+        syncLatest: () => {},
+        setHl: () => {},
+      };
+      let r = env.render(props);
+      assert.equal(r.start, 11);
+      env.flushOneFrame();
+      r = env.render(props);
+      assert.equal(r.start, 7, '长对话首窗仍守 8 组（15 - 8 = 7）');
+      assert.equal(feedWins.get('long-topic'), undefined, '未超出基线 8 组时不写窗口记忆');
+    } finally {
+      env.cleanup();
+    }
+  }
+});
+
+test('useFeedScroll touching 复位保护：连续 touchmove 续期，目标卸载失联超 2 秒与 window 级结束/失焦/切后台均自动复位', () => {
+  let now = 0;
+  let timerSeq = 0;
+  const timers = new Map();
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const addL = (map, type, fn) => {
+    if (!map.has(type)) map.set(type, new Set());
+    map.get(type).add(fn);
+  };
+  const delL = (map, type, fn) => { map.get(type)?.delete(fn); };
+  const emit = (map, type, ev = {}) => { for (const fn of [...(map.get(type) ?? [])]) fn(ev); };
+
+  const slots = [];
+  const effects = [];
+  let cursor = 0;
+  const depsChanged = (a, b) => !a || !b || a.length !== b.length || a.some((v, i) => !Object.is(v, b[i]));
+  const fakeReact = {
+    default: {},
+    useState(init) {
+      const idx = cursor++;
+      if (idx >= slots.length) slots.push(typeof init === 'function' ? init() : init);
+      return [slots[idx], (v) => { slots[idx] = typeof v === 'function' ? v(slots[idx]) : v; }];
+    },
+    useRef(init) {
+      const idx = cursor++;
+      if (idx >= slots.length) slots.push({ current: init });
+      return slots[idx];
+    },
+    useCallback(fn, deps) {
+      const idx = cursor++;
+      if (idx >= slots.length || depsChanged(slots[idx].deps, deps)) slots[idx] = { fn, deps };
+      return slots[idx].fn;
+    },
+    useMemo(fn, deps) {
+      const idx = cursor++;
+      if (idx >= slots.length || depsChanged(slots[idx].deps, deps)) slots[idx] = { val: fn(), deps };
+      return slots[idx].val;
+    },
+    useEffect(fn, deps) {
+      const idx = cursor++;
+      const prev = slots[idx];
+      if (!prev || depsChanged(prev.deps, deps)) {
+        slots[idx] = { deps, cleanup: prev?.cleanup };
+        effects.push({ idx, fn });
+      }
+    },
+    useLayoutEffect() {},
+  };
+
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  globalThis.window = {
+    setTimeout: (fn, ms = 0) => {
+      const id = ++timerSeq;
+      timers.set(id, { at: now + ms, fn });
+      return id;
+    },
+    clearTimeout: (id) => { timers.delete(id); },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    addEventListener: (type, fn) => addL(winListeners, type, fn),
+    removeEventListener: (type, fn) => delL(winListeners, type, fn),
+    matchMedia: () => ({ matches: false }),
+  };
+  globalThis.document = {
+    hidden: false,
+    addEventListener: (type, fn) => addL(docListeners, type, fn),
+    removeEventListener: (type, fn) => delL(docListeners, type, fn),
+  };
+  const tickTimers = (delta) => {
+    const end = now + delta;
+    for (;;) {
+      const due = [...timers.entries()].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at || a[0] - b[0]);
+      if (!due.length) break;
+      const [id, entry] = due[0];
+      timers.delete(id);
+      now = entry.at;
+      entry.fn();
+    }
+    now = end;
+  };
+  try {
+    const scrollMod = loadTsModule('cv/useFeedScroll.ts', {
+      react: fakeReact,
+      '@tanstack/react-query': { useQueryClient: () => ({}) },
+      '@client/src/lib/idle': { perFrame: (fn) => Object.assign(() => fn(), { cancel: () => {} }) },
+      '@client/src/lib/keepAlive': { usePaneActive: () => true },
+      './PaneContext': { usePaneFocused: () => true },
+      '@client/src/lib/conv-store': { flushScroll: () => {}, getScroll: () => undefined, setScroll: () => {} },
+      '@client/src/api/workbench': { flushRoomReadKeepalive: () => {}, putRoomRead: async () => {} },
+      './scrollFollow': {
+        start: (follow, top = 0) => ({ follow, homing: false, ownTop: null, lastTop: top }),
+        shouldAdvanceReadCursor: () => true,
+        touchDir: () => null,
+        NEAR_BOTTOM: 80,
+        SETTLE_MS: 150,
+        distance: () => 0,
+        followPull: () => 'skip',
+        showLatest: () => false,
+      },
+      './unread': {
+        registerRoomReadTransport: () => {},
+        roomReadKeyOf: () => null,
+        mergeReadMark: () => null,
+        loadRoomMark: () => null,
+        unreadOf: () => ({ first: -1, n: 0 }),
+        lineBefore: () => -1,
+        stageOf: () => 'none',
+      },
+      './ConvBits': { usePageVisible: () => true },
+    });
+
+    assert.equal(scrollMod.TOUCH_STALE_MS, 2000);
+    cursor = 0;
+    const out = scrollMod.useFeedScroll({
+      topicKey: SUB,
+      mode: 'topic',
+      desktop: false,
+      hold: false,
+      loaded: true,
+      turns: [],
+      question: null,
+      running: false,
+      room: undefined,
+      butler: false,
+      roomTurns: [],
+      rq: { isFetchedAfterMount: false },
+      errorNoData: false,
+    });
+    for (const eff of effects.splice(0)) slots[eff.idx].cleanup = eff.fn();
+
+    // 1) 持续慢拖（每 1000ms 有 touchmove）不断续期，满 3500ms 仍保持 touching=true
+    out.onTouchStart({ touches: [{ clientY: 400 }] });
+    assert.equal(out.touching.current, true);
+    for (let i = 1; i <= 3; i += 1) {
+      tickTimers(1000);
+      out.onTouchMove({ touches: [{ clientY: 400 + i }] });
+      assert.equal(out.touching.current, true, `持续拖动第 ${i} 秒 touching 保持为真`);
+    }
+    // 2) 目标元素中途卸载吞掉 touchend：无 touchmove 满 2000ms 后自动复位
+    tickTimers(1999);
+    assert.equal(out.touching.current, true, '未满 2000ms 仍按触摸态保护');
+    tickTimers(1);
+    assert.equal(out.touching.current, false, '超过 2000ms 无 touchmove 自动复位 touching');
+
+    // 3) window 级捕获 touchend / blur / 切后台立即复位
+    out.onTouchStart({ touches: [{ clientY: 300 }] });
+    assert.equal(out.touching.current, true);
+    emit(winListeners, 'touchend', { touches: [] });
+    assert.equal(out.touching.current, false, 'window touchend 立即复位');
+
+    out.onTouchStart({ touches: [{ clientY: 300 }] });
+    emit(winListeners, 'blur');
+    assert.equal(out.touching.current, false, 'window blur 立即复位');
+
+    out.onTouchStart({ touches: [{ clientY: 300 }] });
+    globalThis.document.hidden = true;
+    emit(docListeners, 'visibilitychange');
+    assert.equal(out.touching.current, false, '页面隐藏（visibilitychange）立即复位');
+
+    // 卸载清理所有全局监听与定时器
+    for (const s of slots) if (s && typeof s.cleanup === 'function') s.cleanup();
+    assert.equal(timers.size, 0);
+    assert.equal(winListeners.get('touchend')?.size ?? 0, 0);
+    assert.equal(winListeners.get('blur')?.size ?? 0, 0);
+  } finally {
+    globalThis.window = prevWin;
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+  }
 });
 
 test('useFeedWindow 接线防线：防 grow 死锁、超时兜底唤醒、本地残余直通与筛选切换代际隔离', () => {
   const fw = readSrc('cv/useFeedWindow.ts');
   assert.match(fw, /computeLocalEarlierStep\(/u, '本地扩窗须按折后可见内容跨越折叠动态');
   assert.match(fw, /computePhoneInitialWindow\(/u, '手机首帧后按高度调整本地展示窗口，不增首屏请求');
+  assert.match(fw, /if \(!desktopRef\.current && target > FEED_WINDOW_PHONE\) \{\s*setWin\(/u, '手机首窗扩开超基线时记进窗口记忆防刷新偏位');
+  assert.match(fw, /const initWinRef = useRef<number>\(0\);/u, '按视图记录手机首窗目标以对齐回底裁剪基线');
+  assert.match(fw, /touching: React\.MutableRefObject<boolean>;/u, 'touching 为必传参数，不为测试放宽接口');
+  assert.ok(fw.indexOf('const paneActiveRef =') < fw.indexOf('const flushMount ='), 'paneActiveRef 须声明在 flushMount 之前');
+  assert.ok(fw.indexOf('const quietForRef =') < fw.indexOf('const flushMount ='), 'quietForRef 须声明在 flushMount 之前');
   assert.match(fw, /autoLoadTopPx\(/u, '自动续载触发与清零均走统一的 autoLoadTopPx');
   assert.match(fw, /mountEarlier\(/u, '本地扩窗与网络回填均走 mountEarlier 统一避开触摸/回弹并分帧挂载');
   assert.match(fw, /mountDeferMs\(/u, '挂载延后时机走纯函数 mountDeferMs');

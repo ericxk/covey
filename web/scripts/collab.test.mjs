@@ -9,7 +9,7 @@ import * as K from '../shared/collab.ts';
 import * as C from '../client/src/cv/collab.ts';
 import * as R from '../client/src/cv/room.ts';
 import { firstParagraph, stripMarkdownInline } from '../client/src/cv/topicText.ts';
-import { mergeCollabs } from '../client/src/data/feedPage.ts';
+import { mergeCollabs, roomMinAt } from '../client/src/data/feedPage.ts';
 
 const { BUTLER, LEAD, TOPIC, ROOM, IN_TOPIC, DESK, DIRECT, COLLAB, ROUTER, REFUSED, route } = K;
 const P = (key, role, project = '') => ({ key, role, ...(project ? { project } : {}) });
@@ -390,11 +390,17 @@ test('协作行下界裁剪（floorAt）：对不上发起句且早于已取下�
   const roomFull = C.roomCollabs(baseRows, [earlyCollab], snap, B, null);
   assert.equal(roomFull.filter((x) => x.synth !== 'project')[0].key, 'collab-c-old');
 
-  // 4) Conversation.tsx 接线：房间与话题页在 hasOlder 为真时均传入 floorAt 下界
+  // 4) 无服务端 floor 时 roomMinAt 跳过首屏保底并入的早开工在跑/等你代理轮，避免拉低协作裁剪下界
+  const pinnedEarly = turn(B, 1, 'agent', 200, { topic_key: B, status: 'running' });
+  const normalTurns = [turn(B, 2, 'owner', 950, { topic_key: B }), turn(B, 3, 'agent', 970, { topic_key: B })];
+  assert.equal(roomMinAt([pinnedEarly, ...normalTurns]), 950, 'roomMinAt 跳过早开工在跑代理轮，取常规轮最早时刻');
+
+  // 5) Conversation.tsx 接线：房间复用 roomMinAt 兜底，话题先算 floorAt 再入 useMemo 依赖（不整对象依赖 ownData）
   const cvDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
   const convSrc = readFileSync(join(cvDir, 'Conversation.tsx'), 'utf8');
-  assert.match(convSrc, /roomCollabs\(\s*built,\s*rq\.data\.collabs \?\? NO_COLLABS,\s*snap,\s*butlerId,\s*hasOlder\(rq\.data\)/u);
+  assert.match(convSrc, /roomCollabs\(\s*built,\s*rq\.data\.collabs \?\? NO_COLLABS,\s*snap,\s*butlerId,\s*hasOlder\(rq\.data\) \? \(roomFloorOf\(rq\.data\) \?\? roomMinAt\(rq\.data\.turns\) \?\? null\) : null/u);
   assert.match(convSrc, /topicRows\(kept, collabs, topicKey, floorAt\)/u);
+  assert.match(convSrc, /\}, \[room, turns, failedTurns, collabs, topicKey, floorAt\]\);/u);
 });
 
 test('合并协作：同一条用新的，最近动过的在前', () => {
