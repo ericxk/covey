@@ -1956,9 +1956,14 @@ export function mergeTopicThreads(
   mode: 'replace' | 'prepend' | 'append' | 'refresh',
 ): ImThreadSummary[] {
   if (mode === 'prepend') {
+    if (!incoming.length) return existing as ImThreadSummary[];
     const seen = new Set<string>(existing.map((t) => t.threadId));
     const older = incoming.filter((t) => !seen.has(t.threadId));
+    if (!older.length) return existing as ImThreadSummary[];
     return orderTopicThreads([...older, ...existing]);
+  }
+  if ((mode === 'append' || mode === 'refresh') && !incoming.length) {
+    return existing as ImThreadSummary[];
   }
   const incomingIds = new Set<string>(incoming.map((t) => t.threadId));
   const incomingRootClientIds = new Set<string>(
@@ -1974,9 +1979,20 @@ export function mergeTopicThreads(
     const locals = kept.filter((t) => t.localStatus && !incomingIds.has(t.threadId));
     return orderTopicThreads([...incoming, ...locals]);
   }
+  let changed = kept.length !== existing.length;
   const byId = new Map<string, ImThreadSummary>();
   for (const t of kept) byId.set(t.threadId, t);
-  for (const t of incoming) byId.set(t.threadId, t);
+  for (const t of incoming) {
+    const prev = byId.get(t.threadId);
+    if (!prev) {
+      changed = true;
+      byId.set(t.threadId, t);
+    } else if (!areImValuesEqual(prev, t)) {
+      changed = true;
+      byId.set(t.threadId, t);
+    }
+  }
+  if (!changed) return existing as ImThreadSummary[];
   return orderTopicThreads(Array.from(byId.values()));
 }
 
@@ -2862,29 +2878,65 @@ function preserveKnownReadState(
   });
 }
 
+/** 递归结构等价判定（用于轮询无变化时保持数组/对象引用稳定，避免触发无意义的滚动锚点消耗） */
+export function areImValuesEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!areImValuesEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const recA = a as Record<string, unknown>;
+  const recB = b as Record<string, unknown>;
+  const keysA = Object.keys(recA).filter((k) => recA[k] !== undefined);
+  const keysB = Object.keys(recB).filter((k) => recB[k] !== undefined);
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(recB, k)) return false;
+    if (!areImValuesEqual(recA[k], recB[k])) return false;
+  }
+  return true;
+}
+
 export function mergeMessages(
   existing: readonly ImMessage[],
   incoming: readonly ImMessage[],
   mode: 'replace' | 'prepend' | 'append',
 ): ImMessage[] {
   if (mode === 'prepend') {
+    if (!incoming.length) return existing as ImMessage[];
     const existingIds = new Set<string>(existing.map((m: ImMessage) => m.msgId));
     const older: ImMessage[] = incoming.filter((m: ImMessage) => !existingIds.has(m.msgId));
+    if (!older.length) return existing as ImMessage[];
     return orderMessages([...older, ...existing]);
+  }
+  if (mode === 'append' && !incoming.length) {
+    return existing as ImMessage[];
   }
   const safeIncoming: ImMessage[] = preserveKnownReadState(existing, incoming);
   const claimed: Set<string> = claimedLocals(existing, safeIncoming);
-  const kept: ImMessage[] = existing.filter((m: ImMessage) => !claimed.has(m.msgId));
+  const kept: ImMessage[] = claimed.size > 0 ? existing.filter((m: ImMessage) => !claimed.has(m.msgId)) : (existing as ImMessage[]);
   if (mode === 'replace') {
     const incomingIds = new Set<string>(safeIncoming.map((m: ImMessage) => m.msgId));
     const localKeep: ImMessage[] = kept.filter((m: ImMessage) => m.localStatus && !incomingIds.has(m.msgId));
     return orderMessages(dedupeOrdered([...safeIncoming, ...localKeep]));
   }
-  if (!safeIncoming.length) return kept;
+  if (!safeIncoming.length) return claimed.size === 0 ? (existing as ImMessage[]) : kept;
   const incomingById = new Map<string, ImMessage>(safeIncoming.map((m: ImMessage) => [m.msgId, m]));
-  const updated: ImMessage[] = kept.map((m: ImMessage) => incomingById.get(m.msgId) ?? m);
+  let changed = claimed.size > 0;
+  const updated: ImMessage[] = kept.map((m: ImMessage) => {
+    const inc = incomingById.get(m.msgId);
+    if (!inc) return m;
+    if (areImValuesEqual(m, inc)) return m;
+    changed = true;
+    return inc;
+  });
   const seen = new Set<string>(updated.map((m: ImMessage) => m.msgId));
   const fresh: ImMessage[] = safeIncoming.filter((m: ImMessage) => !seen.has(m.msgId));
+  if (!changed && fresh.length === 0) return existing as ImMessage[];
   // 新消息插到本地临时气泡前面：没认领的临时气泡始终贴在最下面
   return orderMessages([...updated, ...fresh]);
 }
@@ -2897,7 +2949,7 @@ export function mergeRefresh(
   cached: readonly ImMessage[],
   latest: readonly ImMessage[],
 ): { messages: ImMessage[]; keptOlder: boolean } {
-  if (!latest.length) return { messages: [...cached], keptOlder: true };
+  if (!latest.length) return { messages: cached as ImMessage[], keptOlder: true };
   const safeLatest: ImMessage[] = preserveKnownReadState(cached, latest);
   const claimed: Set<string> = claimedLocals(cached, safeLatest);
   const kept: ImMessage[] = cached.filter((m: ImMessage) => !claimed.has(m.msgId));
@@ -2906,7 +2958,11 @@ export function mergeRefresh(
   const latestIds = new Set<string>(safeLatest.map((m: ImMessage) => m.msgId));
   const overlapAt: number = server.findIndex((m: ImMessage) => latestIds.has(m.msgId));
   if (overlapAt === -1) return { messages: orderMessages(dedupeOrdered([...safeLatest, ...locals])), keptOlder: false };
-  return { messages: orderMessages(dedupeOrdered([...server.slice(0, overlapAt), ...safeLatest, ...locals])), keptOlder: true };
+  const merged = orderMessages(dedupeOrdered([...server.slice(0, overlapAt), ...safeLatest, ...locals]));
+  if (merged.length === cached.length && merged.every((m, idx) => areImValuesEqual(m, cached[idx]))) {
+    return { messages: cached as ImMessage[], keptOlder: true };
+  }
+  return { messages: merged, keptOlder: true };
 }
 
 /**
@@ -2921,7 +2977,7 @@ export function mergeIncrementalRefresh(
   incoming: readonly ImMessage[],
   pageLimit = 30,
 ): { messages: ImMessage[]; keptOlder: boolean } {
-  if (!incoming.length) return { messages: [...cached], keptOlder: true };
+  if (!incoming.length) return { messages: cached as ImMessage[], keptOlder: true };
   const incomingIds = new Set<string>(incoming.map((m: ImMessage) => m.msgId));
   const hasOverlap: boolean = cached.some((m: ImMessage) => !m.localStatus && incomingIds.has(m.msgId));
   if (hasOverlap) return mergeRefresh(cached, incoming);
@@ -5958,7 +6014,7 @@ export function applyMessageRecalled(messages: readonly ImMessage[], msgId: stri
       statusNote: undefined,
     };
   });
-  return changed ? next : [...messages];
+  return changed ? next : (messages as ImMessage[]);
 }
 
 /** 原地更新已编辑消息：优先采信服务端返回的标准化消息，否则按提交正文刷新并标 isEdited */
@@ -5993,7 +6049,7 @@ export function applyMessageEdited(
       statusNote: undefined,
     };
   });
-  return changed ? next : [...messages];
+  return changed ? next : (messages as ImMessage[]);
 }
 
 /** 批量合并 im_read_state 拉回的已读人数至消息流（仅就地替换发生变化的条目） */
@@ -6001,7 +6057,7 @@ export function applyReadStatesToMessages(
   messages: readonly ImMessage[],
   states: readonly ImMessageReadState[],
 ): ImMessage[] {
-  if (!states.length) return [...messages];
+  if (!states.length) return messages as ImMessage[];
   const byId = new Map<string, ImReadState>();
   for (const st of states) {
     byId.set(st.msgId, {
@@ -6028,7 +6084,7 @@ export function applyReadStatesToMessages(
     changed = true;
     return { ...m, readState: incoming };
   });
-  return changed ? next : [...messages];
+  return changed ? next : (messages as ImMessage[]);
 }
 
 /** 筛选当前会话可见近期本人消息中需要批量查询已读状态的 msg_id（最多 50 条，已全读不再重复查） */
@@ -7885,4 +7941,236 @@ export function computeMessageRenderWindow(input: MessageRenderWindowInput): Mes
       return Math.round(offsets[clamped]);
     },
   };
+}
+
+/** 上翻加载更早一页的结果：仅 'prepended' 表示头部真的插入了更早条目 */
+export type ImLoadOlderOutcome = 'prepended' | 'noop' | 'error';
+
+export interface ImPrependAnchorCandidate {
+  /** 可见条目的稳定标识（消息流/抽屉为 msgId，话题流为 threadId） */
+  itemId: string;
+  /** 条目上沿相对滚动区视口上沿的偏移（elRect.top - feedRect.top） */
+  offsetTop: number;
+  /** 触发时该条目在完整列表中的索引（未知时为 -1） */
+  index: number;
+}
+
+export interface ImPrependScrollAnchor {
+  /** 锚点归属作用域（主消息流、话题流或话题串抽屉），切会话/模式/抽屉时核对 */
+  scopeKey: string;
+  /** 本次翻页请求序号，用于在失败或无新增时精准清理对应锚点 */
+  reqId: number;
+  /** 触发时视口内第一条可见条目的标识 */
+  anchorId: string;
+  /** 第一条可见条目相对滚动区上沿的偏移（px） */
+  anchorOffsetTop: number;
+  /** 触发时第一条可见条目在完整列表中的索引 */
+  anchorIndex: number;
+  /** 额外备选可见条目（最多再记 2 条，防首条折叠或变更后失去定位） */
+  fallbacks: readonly ImPrependAnchorCandidate[];
+  /** 触发时当前列表首条标识（用于判定头部是否真的新增了更早条目） */
+  headId: string;
+  /** 触发时当前列表次条标识（用于首条系统提示行被折叠合并时的辅助判定） */
+  secondHeadId: string;
+  /** 触发时列表长度 */
+  listLen: number;
+  /** 触发时滑动渲染窗口首行索引（非窗口化或话题/抽屉为 0） */
+  windowStartIndex: number;
+  /** 触发时滚动区 scrollHeight（全部候选 DOM 元素均消失时的兜底参考） */
+  scrollHeight: number;
+  /** 触发时滚动区 scrollTop */
+  scrollTop: number;
+}
+
+export type ImPrependAnchorDecision =
+  | { action: 'wait' }
+  | { action: 'invalidate' }
+  | { action: 'apply'; prependedCount: number };
+
+export interface ImPrependRestoreInput {
+  anchor: ImPrependScrollAnchor;
+  prependedCount: number;
+  currentScrollTop: number;
+  currentScrollHeight: number;
+  /** 按 itemId 测量该条目当前相对滚动区上沿偏移（elRect.top - feedRect.top），未挂载返回 null */
+  measureItemOffsetTop: (itemId: string) => number | null;
+  /** 滑动窗口下按 itemId 映射最新索引与虚拟顶部偏移 px（仅在 DOM 全部未挂载时使用） */
+  resolveWindowedTop?: (itemId: string) => { index: number; offsetPx: number } | null;
+}
+
+export interface ImPrependRestorePlan {
+  kind: 'delta' | 'target' | 'none';
+  delta: number;
+  targetTop: number;
+  matched: ImPrependAnchorCandidate | null;
+  needsWindowSettle: boolean;
+}
+
+/** 移动端触屏按住或顶部橡皮筋回弹期间的自动续载复查间隔（ms） */
+export const IM_OLDER_TOUCH_RETRY_MS = 60;
+/** 不支持原生 overflow-anchor 的老 WebKit 在惯性减速期间的静置等待时长（ms） */
+export const IM_OLDER_INERTIA_SETTLE_MS = 180;
+
+export function supportsImNativeScrollAnchor(): boolean {
+  return typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('overflow-anchor: auto');
+}
+
+/**
+ * 移动端触屏防丢位等待判定：
+ * - 手指按在滚动区上（touching）或处于顶部橡皮筋负回弹（scrollTop < 0）时，
+ *   iOS/移动端会吞掉页面写入的 scrollTop，必须延后触发或待松手回弹结束后补齐；
+ * - 不支持原生 overflow-anchor 的浏览器还需等惯性滚动停稳再触发。
+ */
+export function computeImOlderDeferMs(input: {
+  touching: boolean;
+  scrollTop: number;
+  quietMs: number;
+  nativeAnchor: boolean;
+}): number {
+  if (input.touching || input.scrollTop < 0) return IM_OLDER_TOUCH_RETRY_MS;
+  if (!input.nativeAnchor && input.quietMs < IM_OLDER_INERTIA_SETTLE_MS) {
+    return Math.max(16, IM_OLDER_INERTIA_SETTLE_MS - input.quietMs);
+  }
+  return 0;
+}
+
+/** 翻页请求在途期间用户继续滚动时，刷新当前可见锚点候选但保留最初的 headId/reqId/scopeKey */
+export function refreshImPrependAnchorSnapshot(
+  anchor: ImPrependScrollAnchor,
+  next: {
+    anchorId: string;
+    anchorOffsetTop: number;
+    anchorIndex: number;
+    fallbacks: readonly ImPrependAnchorCandidate[];
+    windowStartIndex: number;
+    scrollHeight: number;
+    scrollTop: number;
+  },
+): ImPrependScrollAnchor {
+  return {
+    ...anchor,
+    anchorId: next.anchorId || anchor.anchorId,
+    anchorOffsetTop: next.anchorId ? next.anchorOffsetTop : anchor.anchorOffsetTop,
+    anchorIndex: next.anchorId ? next.anchorIndex : anchor.anchorIndex,
+    fallbacks: next.anchorId ? next.fallbacks : anchor.fallbacks,
+    windowStartIndex: next.windowStartIndex,
+    scrollHeight: next.scrollHeight,
+    scrollTop: next.scrollTop,
+  };
+}
+
+/**
+ * 判定已武装的上翻锚点在本次列表渲染时应等待、生效补位还是作废：
+ * - 切会话/模式/抽屉或列表清空 -> 作废；
+ * - 头部 id 未变（3 秒轮询、尾部新消息、已读刷新、编辑撤回等）-> 继续等待，绝不提前消耗；
+ * - 仅当列表头部真正新增更早条目（原首条/次条或锚点后移、或原首条系统提示与新更早系统提示合并）-> 生效补位；
+ * - 列表整体换页导致原头部与候选全部消失 -> 作废。
+ */
+export function classifyImPrependAnchor(
+  anchor: ImPrependScrollAnchor | null | undefined,
+  currentIds: readonly string[],
+  currentScopeKey: string,
+): ImPrependAnchorDecision {
+  if (!anchor) return { action: 'invalidate' };
+  if (!currentScopeKey || anchor.scopeKey !== currentScopeKey || currentIds.length === 0) {
+    return { action: 'invalidate' };
+  }
+  if (!anchor.headId) {
+    return currentIds.length > anchor.listLen
+      ? { action: 'apply', prependedCount: currentIds.length - anchor.listLen }
+      : { action: 'wait' };
+  }
+  const headIdx: number = currentIds.indexOf(anchor.headId);
+  if (headIdx === 0) {
+    return { action: 'wait' };
+  }
+  if (headIdx > 0) {
+    return { action: 'apply', prependedCount: headIdx };
+  }
+  if (anchor.secondHeadId) {
+    const secondIdx: number = currentIds.indexOf(anchor.secondHeadId);
+    if (secondIdx === 0) {
+      return { action: 'wait' };
+    }
+    if (secondIdx === 1) {
+      return currentIds[0] !== anchor.headId ? { action: 'apply', prependedCount: 0 } : { action: 'wait' };
+    }
+    if (secondIdx > 1) {
+      return { action: 'apply', prependedCount: secondIdx - 1 };
+    }
+  }
+  if (currentIds[0] !== anchor.headId) {
+    const candidates: ImPrependAnchorCandidate[] = anchor.anchorId
+      ? [{ itemId: anchor.anchorId, offsetTop: anchor.anchorOffsetTop, index: anchor.anchorIndex }, ...anchor.fallbacks]
+      : [...anchor.fallbacks];
+    for (const cand of candidates) {
+      if (!cand.itemId || cand.index < 0) continue;
+      const nextIdx: number = currentIds.indexOf(cand.itemId);
+      if (nextIdx > cand.index) {
+        return { action: 'apply', prependedCount: nextIdx - cand.index };
+      }
+      if (nextIdx >= 0) {
+        return { action: 'wait' };
+      }
+    }
+  }
+  return { action: 'invalidate' };
+}
+
+/**
+ * 计算上翻头插后的滚动补位方案：
+ * 1. 优先按可见锚点元素的真实视口位移差做相对补位（scrollTop += delta），不受滑动窗口垫片估算偏差影响，且兼容原生 overflow-anchor；
+ * 2. 若滑动窗口下大批头插把全部锚点候选推到当前渲染窗口之外，则按虚拟坐标定位并标记 needsWindowSettle，待挂载后再做一次像素精调；
+ * 3. 极端兜底（候选元素全不存在且非窗口化）才退回 scrollHeight 相对增量。
+ */
+export function computeImPrependScrollDelta(input: ImPrependRestoreInput): ImPrependRestorePlan {
+  const { anchor, currentScrollTop, currentScrollHeight, measureItemOffsetTop, resolveWindowedTop } = input;
+  const candidates: ImPrependAnchorCandidate[] = anchor.anchorId
+    ? [{ itemId: anchor.anchorId, offsetTop: anchor.anchorOffsetTop, index: anchor.anchorIndex }, ...anchor.fallbacks]
+    : [...anchor.fallbacks];
+
+  for (const cand of candidates) {
+    if (!cand.itemId) continue;
+    const nextOffset: number | null = measureItemOffsetTop(cand.itemId);
+    if (nextOffset === null || !Number.isFinite(nextOffset)) continue;
+    const delta: number = nextOffset - cand.offsetTop;
+    if (Math.abs(delta) < 0.5) {
+      return { kind: 'none', delta: 0, targetTop: currentScrollTop, matched: cand, needsWindowSettle: false };
+    }
+    return {
+      kind: 'delta',
+      delta,
+      targetTop: Math.max(0, currentScrollTop + delta),
+      matched: cand,
+      needsWindowSettle: Boolean(resolveWindowedTop),
+    };
+  }
+
+  if (resolveWindowedTop) {
+    for (const cand of candidates) {
+      if (!cand.itemId) continue;
+      const winPos = resolveWindowedTop(cand.itemId);
+      if (!winPos || !Number.isFinite(winPos.offsetPx)) continue;
+      const targetTop: number = Math.max(0, winPos.offsetPx - cand.offsetTop);
+      return {
+        kind: 'target',
+        delta: targetTop - currentScrollTop,
+        targetTop,
+        matched: cand,
+        needsWindowSettle: true,
+      };
+    }
+  }
+
+  const heightDelta: number = currentScrollHeight - anchor.scrollHeight;
+  if (heightDelta > 0.5) {
+    return {
+      kind: 'delta',
+      delta: heightDelta,
+      targetTop: Math.max(0, currentScrollTop + heightDelta),
+      matched: null,
+      needsWindowSettle: false,
+    };
+  }
+  return { kind: 'none', delta: 0, targetTop: currentScrollTop, matched: null, needsWindowSettle: false };
 }

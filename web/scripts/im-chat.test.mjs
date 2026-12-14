@@ -4400,3 +4400,343 @@ test('机器人卡片四处视觉残留回归：实心徽章免转链与零嵌�
     '底栏禁用文字按钮须显式设为 opacity: 1 与清晰正文色',
   );
 });
+
+test('上翻加载锚点稳态回归：轮询插入、已读刷新、请求失败、滑动窗口长会话、话题串抽屉与触屏回弹保护', () => {
+  const mkMsg = (id, ts, extra = {}) => ({
+    msgId: id,
+    sender: { id: 'u1', name: '甲', kind: 'user', isSelf: false, avatarKey: '' },
+    msgType: 'text',
+    text: `内容 ${id}`,
+    mentions: [],
+    threadId: '',
+    attachments: [],
+    createdAt: ts,
+    deleted: false,
+    openUrl: null,
+    ...extra,
+  });
+  const mkTopic = (threadId, pos, ts) => ({
+    threadId,
+    threadPos: pos,
+    rootMsgId: `r_${threadId}`,
+    topicTitle: `话题 ${threadId}`,
+    replyCount: 2,
+    lastMsgPos: pos,
+    latestReplyTs: ts,
+    rankTs: ts,
+    rootMessage: mkMsg(`r_${threadId}`, ts, { threadId }),
+    previewReplies: [],
+  });
+
+  // 1) 轮询插入与无变化引用稳定（3 秒轮询空页、旧插件重复页、尾部新消息并发、在途继续滚动）
+  const baseMsgs = [mkMsg('m10', 100), mkMsg('m11', 110), mkMsg('m12', 120)];
+  assert.equal(IM.mergeMessages(baseMsgs, [], 'append'), baseMsgs, '空轮询 append 须返回原数组引用');
+  assert.equal(
+    IM.mergeMessages(baseMsgs, [mkMsg('m10', 100), mkMsg('m11', 110), mkMsg('m12', 120)], 'append'),
+    baseMsgs,
+    '旧插件忽略 after_msg_id 返回完全一致消息页时须保持原数组引用',
+  );
+  const editedPoll = IM.mergeMessages(baseMsgs, [mkMsg('m11', 110, { text: '编辑后', isEdited: true })], 'append');
+  assert.notEqual(editedPoll, baseMsgs);
+  assert.equal(editedPoll[1].text, '编辑后');
+  assert.equal(IM.mergeRefresh(baseMsgs, []).messages, baseMsgs, 'mergeRefresh 空页须保持原数组引用');
+  assert.equal(IM.mergeIncrementalRefresh(baseMsgs, [], 30).messages, baseMsgs, 'mergeIncrementalRefresh 空页须保持原数组引用');
+
+  const baseTopics = [mkTopic('t10', 10, 100), mkTopic('t11', 11, 110)];
+  assert.equal(IM.mergeTopicThreads(baseTopics, [], 'append'), baseTopics, '话题流空轮询 append 须返回原数组引用');
+  assert.equal(
+    IM.mergeTopicThreads(baseTopics, [mkTopic('t10', 10, 100), mkTopic('t11', 11, 110)], 'append'),
+    baseTopics,
+    '话题流无变化轮询须保持原数组引用',
+  );
+
+  let mainAnchor = {
+    scopeKey: 'msg:chat_1',
+    reqId: 1,
+    anchorId: 'm10',
+    anchorOffsetTop: 20,
+    anchorIndex: 0,
+    fallbacks: [
+      { itemId: 'm11', offsetTop: 96, index: 1 },
+      { itemId: 'm12', offsetTop: 172, index: 2 },
+    ],
+    headId: 'm10',
+    secondHeadId: 'm11',
+    listLen: 3,
+    windowStartIndex: 0,
+    scrollHeight: 900,
+    scrollTop: 16,
+  };
+  // 3 秒轮询插入尾部新消息 m13：headId 仍为 m10，不得提前消费锚点
+  const withTailPoll = IM.mergeMessages(baseMsgs, [mkMsg('m13', 130)], 'append');
+  assert.deepEqual(
+    IM.classifyImPrependAnchor(mainAnchor, withTailPoll.map((m) => m.msgId), 'msg:chat_1'),
+    { action: 'wait' },
+    '轮询尾部插入新消息时须保持 wait，不得提前消耗上翻锚点',
+  );
+  // 请求在途期间用户继续微滚至 m11：刷新可见锚点，保留原 headId 与 reqId
+  mainAnchor = IM.refreshImPrependAnchorSnapshot(mainAnchor, {
+    anchorId: 'm11',
+    anchorOffsetTop: 14,
+    anchorIndex: 1,
+    fallbacks: [{ itemId: 'm12', offsetTop: 90, index: 2 }],
+    windowStartIndex: 0,
+    scrollHeight: 980,
+    scrollTop: 92,
+  });
+  assert.equal(mainAnchor.headId, 'm10');
+  assert.equal(mainAnchor.reqId, 1);
+  assert.equal(mainAnchor.anchorId, 'm11');
+  // 随后更早一页 m7..m9 头插到达：准确命中 apply 并按 m11 元素真实位移算相对 delta
+  const withOlder = IM.mergeMessages(withTailPoll, [mkMsg('m7', 70), mkMsg('m8', 80), mkMsg('m9', 90)], 'prepend');
+  assert.deepEqual(
+    IM.classifyImPrependAnchor(mainAnchor, withOlder.map((m) => m.msgId), 'msg:chat_1'),
+    { action: 'apply', prependedCount: 3 },
+  );
+  const mainPlan = IM.computeImPrependScrollDelta({
+    anchor: mainAnchor,
+    prependedCount: 3,
+    currentScrollTop: 92,
+    currentScrollHeight: 1340,
+    measureItemOffsetTop: (id) => (id === 'm11' ? 374 : null),
+  });
+  assert.equal(mainPlan.kind, 'delta');
+  assert.equal(mainPlan.delta, 360);
+  // 若原生 overflow-anchor 已经自行补齐，delta 为 0，不重复叠加
+  const alreadyAnchored = IM.computeImPrependScrollDelta({
+    anchor: mainAnchor,
+    prependedCount: 3,
+    currentScrollTop: 452,
+    currentScrollHeight: 1340,
+    measureItemOffsetTop: (id) => (id === 'm11' ? 14 : null),
+  });
+  assert.equal(alreadyAnchored.kind, 'none');
+  assert.equal(alreadyAnchored.delta, 0);
+
+  // 2) 已读刷新不提前消耗锚点，无变化时保持原数组引用
+  const selfMsgs = [
+    mkMsg('m10', 100, { sender: { id: 'u_me', name: '我', kind: 'user', isSelf: true, avatarKey: '' }, readState: { readCount: 2, unreadCount: 3 } }),
+    mkMsg('m11', 110),
+  ];
+  assert.equal(IM.applyReadStatesToMessages(selfMsgs, []), selfMsgs, '空已读状态数组须返回原引用');
+  assert.equal(
+    IM.applyReadStatesToMessages(selfMsgs, [{ msgId: 'm10', readCount: 2, unreadCount: 3 }]),
+    selfMsgs,
+    '已读计数未变化时须返回原数组引用',
+  );
+  const readUpdated = IM.applyReadStatesToMessages(selfMsgs, [{ msgId: 'm10', readCount: 4, unreadCount: 1 }]);
+  assert.notEqual(readUpdated, selfMsgs);
+  assert.deepEqual(
+    IM.classifyImPrependAnchor(
+      { ...mainAnchor, headId: 'm10', secondHeadId: 'm11', anchorId: 'm10', anchorOffsetTop: 20, anchorIndex: 0 },
+      readUpdated.map((m) => m.msgId),
+      'msg:chat_1',
+    ),
+    { action: 'wait' },
+    '已读刷新返回新数组但头部未变时，绝不得提前消耗锚点',
+  );
+  assert.equal(IM.applyMessageRecalled(selfMsgs, 'not_exists'), selfMsgs, '撤回未命中时保持原数组引用');
+  assert.equal(IM.applyMessageEdited(selfMsgs, 'not_exists', '新字'), selfMsgs, '编辑未命中时保持原数组引用');
+
+  // 3) 请求失败 / 空返回 / 整页替换 / 切会话 / 切模式 / 系统行首行折叠
+  assert.equal(IM.mergeMessages(baseMsgs, [mkMsg('m10', 100)], 'prepend'), baseMsgs, '重复旧页 prepend 无新增时保持原引用');
+  assert.equal(IM.mergeTopicThreads(baseTopics, [mkTopic('t10', 10, 100)], 'prepend'), baseTopics, '重复旧话题 prepend 无新增时保持原引用');
+  assert.deepEqual(
+    IM.classifyImPrependAnchor(mainAnchor, baseMsgs.map((m) => m.msgId), 'msg:chat_2'),
+    { action: 'invalidate' },
+    '切换会话后旧锚点必须作废',
+  );
+  assert.deepEqual(
+    IM.classifyImPrependAnchor(mainAnchor, baseTopics.map((t) => t.threadId), 'topic:chat_1'),
+    { action: 'invalidate' },
+    '消息流切话题模式后旧锚点必须作废',
+  );
+  assert.deepEqual(
+    IM.classifyImPrependAnchor(mainAnchor, [], 'msg:chat_1'),
+    { action: 'invalidate' },
+    '列表清空后旧锚点必须作废',
+  );
+  assert.deepEqual(
+    IM.classifyImPrependAnchor(mainAnchor, ['m90', 'm91', 'm92'], 'msg:chat_1'),
+    { action: 'invalidate' },
+    '整页换新导致原头部与候选全部消失时须作废',
+  );
+  // 首条系统提示行与头插的更早同类系统行折叠合并（原 headId 消失，secondHeadId 留在索引 1 或后移）
+  const sysHeadAnchor = {
+    ...mainAnchor,
+    headId: 'sys_10',
+    secondHeadId: 'm11',
+    anchorId: 'sys_10',
+    anchorOffsetTop: 8,
+    anchorIndex: 0,
+    fallbacks: [{ itemId: 'm11', offsetTop: 48, index: 1 }],
+  };
+  assert.deepEqual(
+    IM.classifyImPrependAnchor(sysHeadAnchor, ['sys_09', 'm11', 'm12'], 'msg:chat_1'),
+    { action: 'apply', prependedCount: 0 },
+    '首条系统行被更早同类系统行折叠替换时仍须安全消费锚点',
+  );
+  const sysFallbackPlan = IM.computeImPrependScrollDelta({
+    anchor: sysHeadAnchor,
+    prependedCount: 2,
+    currentScrollTop: 10,
+    currentScrollHeight: 1000,
+    measureItemOffsetTop: (id) => (id === 'm11' ? 248 : null),
+  });
+  assert.equal(sysFallbackPlan.kind, 'delta');
+  assert.equal(sysFallbackPlan.delta, 200);
+  assert.equal(sysFallbackPlan.matched?.itemId, 'm11');
+
+  // 4) 滑动窗口长会话（> 100 行）：DOM 在窗内忽略底部垫片误差，推到窗外按虚拟坐标落位并标记二次精调
+  const longIdsBefore = Array.from({ length: 120 }, (_, i) => `m_${100 + i}`);
+  const longAnchor = {
+    scopeKey: 'msg:long_chat',
+    reqId: 3,
+    anchorId: 'm_100',
+    anchorOffsetTop: 16,
+    anchorIndex: 0,
+    fallbacks: [{ itemId: 'm_101', offsetTop: 96, index: 1 }],
+    headId: 'm_100',
+    secondHeadId: 'm_101',
+    listLen: 120,
+    windowStartIndex: 0,
+    scrollHeight: 9600,
+    scrollTop: 24,
+  };
+  const longIdsAfter30 = [...Array.from({ length: 30 }, (_, i) => `m_${70 + i}`), ...longIdsBefore];
+  assert.deepEqual(
+    IM.classifyImPrependAnchor(longAnchor, longIdsAfter30, 'msg:long_chat'),
+    { action: 'apply', prependedCount: 30 },
+  );
+  // 底部未挂载行垫片估算多算 420px（scrollHeight 差 2700），但锚点真实位移为 2280px：必须以元素偏移为准
+  const winInDomPlan = IM.computeImPrependScrollDelta({
+    anchor: longAnchor,
+    prependedCount: 30,
+    currentScrollTop: 24,
+    currentScrollHeight: 9600 + 2700,
+    measureItemOffsetTop: (id) => (id === 'm_100' ? 2296 : null),
+    resolveWindowedTop: (id) => (id === 'm_100' ? { index: 30, offsetPx: 2280 } : null),
+  });
+  assert.equal(winInDomPlan.kind, 'delta');
+  assert.equal(winInDomPlan.delta, 2280, '长会话窗口模式下应以元素真实偏移为准，不受底部垫片估算误差干扰');
+  assert.equal(winInDomPlan.needsWindowSettle, true);
+
+  // 大批头插 65 条把原锚点推出当前渲染窗口外（DOM 未挂载），按 computeMessageRenderWindow 虚拟坐标定位
+  const longIdsAfter65 = [...Array.from({ length: 65 }, (_, i) => `m_${35 + i}`), ...longIdsBefore];
+  const winAfter65 = IM.computeMessageRenderWindow({
+    total: longIdsAfter65.length,
+    rowHeightAt: (idx) => (idx % 4 === 0 ? 120 : 80),
+    scrollTop: 24,
+    viewportHeight: 720,
+  });
+  assert.equal(winAfter65.windowed, true);
+  assert.ok(winAfter65.end <= 65, '头插 65 条时原首条位于当前窗口之外');
+  const winOutOfDomPlan = IM.computeImPrependScrollDelta({
+    anchor: longAnchor,
+    prependedCount: 65,
+    currentScrollTop: 24,
+    currentScrollHeight: winAfter65.totalHeight,
+    measureItemOffsetTop: () => null,
+    resolveWindowedTop: (id) => {
+      const idx = longIdsAfter65.indexOf(id);
+      return idx >= 0 ? { index: idx, offsetPx: winAfter65.offsetOf(idx) } : null;
+    },
+  });
+  assert.equal(winOutOfDomPlan.kind, 'target');
+  assert.equal(winOutOfDomPlan.targetTop, Math.max(0, winAfter65.offsetOf(65) - 16));
+  assert.equal(winOutOfDomPlan.needsWindowSettle, true);
+
+  // 5) 话题串抽屉与话题流 + 移动端触屏按住/顶部回弹保护
+  const drawerAnchor = {
+    scopeKey: 'drawer:chat_1:th_1',
+    reqId: 5,
+    anchorId: 'r_20',
+    anchorOffsetTop: 240,
+    anchorIndex: 0,
+    fallbacks: [{ itemId: 'r_21', offsetTop: 316, index: 1 }],
+    headId: 'r_20',
+    secondHeadId: 'r_21',
+    listLen: 2,
+    windowStartIndex: 0,
+    scrollHeight: 820,
+    scrollTop: 20,
+  };
+  // 抽屉 3 秒轮询尾部插入新回复 r_22，不提前消费锚点
+  assert.deepEqual(
+    IM.classifyImPrependAnchor(drawerAnchor, ['r_20', 'r_21', 'r_22'], 'drawer:chat_1:th_1'),
+    { action: 'wait' },
+    '抽屉轮询尾部新增回复时不得提前消费上翻锚点',
+  );
+  // 切换抽屉线程时旧锚点立即作废
+  assert.deepEqual(
+    IM.classifyImPrependAnchor(drawerAnchor, ['r_20', 'r_21'], 'drawer:chat_1:th_2'),
+    { action: 'invalidate' },
+    '切换话题串抽屉后旧锚点必须作废',
+  );
+  // 抽屉更早回复头插到达后按 r_20 相对补位
+  assert.deepEqual(
+    IM.classifyImPrependAnchor(drawerAnchor, ['r_18', 'r_19', 'r_20', 'r_21', 'r_22'], 'drawer:chat_1:th_1'),
+    { action: 'apply', prependedCount: 2 },
+  );
+  const drawerPlan = IM.computeImPrependScrollDelta({
+    anchor: drawerAnchor,
+    prependedCount: 2,
+    currentScrollTop: 20,
+    currentScrollHeight: 1020,
+    measureItemOffsetTop: (id) => (id === 'r_20' ? 440 : null),
+  });
+  assert.equal(drawerPlan.kind, 'delta');
+  assert.equal(drawerPlan.delta, 200);
+  // 抽屉 rootMessage 等价判定：轮询返回相同主贴不制造新对象引用
+  const rootA = mkMsg('root_1', 10, { reactions: [{ emoji: 'THUMBSUP', count: 1, me: true, users: ['甲'] }] });
+  const rootB = mkMsg('root_1', 10, { reactions: [{ emoji: 'THUMBSUP', count: 1, me: true, users: ['甲'] }] });
+  assert.equal(IM.areImValuesEqual(rootA, rootB), true);
+  assert.equal(IM.areImValuesEqual(rootA, { ...rootB, text: '主贴已编辑' }), false);
+
+  // 移动端触屏按住与顶部橡皮筋回弹保护
+  assert.equal(
+    IM.computeImOlderDeferMs({ touching: true, scrollTop: 12, quietMs: 500, nativeAnchor: true }),
+    IM.IM_OLDER_TOUCH_RETRY_MS,
+    '手指按住屏幕期间须延后触发上翻续载',
+  );
+  assert.equal(
+    IM.computeImOlderDeferMs({ touching: false, scrollTop: -18, quietMs: 500, nativeAnchor: true }),
+    IM.IM_OLDER_TOUCH_RETRY_MS,
+    '顶部橡皮筋负回弹期间须延后触发上翻续载',
+  );
+  assert.equal(
+    IM.computeImOlderDeferMs({ touching: false, scrollTop: 12, quietMs: 40, nativeAnchor: false }),
+    IM.IM_OLDER_INERTIA_SETTLE_MS - 40,
+    '不支持原生 overflow-anchor 的浏览器须等待惯性减速停稳',
+  );
+  assert.equal(
+    IM.computeImOlderDeferMs({ touching: false, scrollTop: 12, quietMs: 240, nativeAnchor: false }),
+    0,
+  );
+  assert.equal(
+    IM.computeImOlderDeferMs({ touching: false, scrollTop: 12, quietMs: 0, nativeAnchor: true }),
+    0,
+    '支持原生 overflow-anchor 且未按住非负回弹时须零延迟立即触发',
+  );
+
+  // 6) 源码接线守卫
+  const chatAppSrc = readCv('ImChatApp.tsx');
+  const hookSrc = readCv('useImChat.ts');
+  assert.equal(
+    chatAppSrc.includes('{ height: el.scrollHeight, top: el.scrollTop }'),
+    false,
+    'ImChatApp 不得残留旧的仅记 height/top 盲消费锚点写法',
+  );
+  assert.ok(chatAppSrc.includes('classifyImPrependAnchor('), 'ImChatApp 须通过 classifyImPrependAnchor 门控锚点消费');
+  assert.ok(chatAppSrc.includes('computeImPrependScrollDelta('), 'ImChatApp 须通过 computeImPrependScrollDelta 计算相对补位');
+  assert.ok(chatAppSrc.includes('computeImOlderDeferMs('), 'ImChatApp 须接入移动端触屏按住与顶部回弹延后保护');
+  assert.ok(
+    chatAppSrc.includes('renderWinRef.current.windowed && renderWinRef.current.start > 0'),
+    '长会话滑动窗口快滑到顶时须先同步窗口到 start === 0 再采集可见锚点',
+  );
+  assert.ok(chatAppSrc.includes('data-testid="im-sys-row" data-msg-id={row.msgId}'), '系统提示行须挂 data-msg-id 参与锚点采集');
+  assert.ok(chatAppSrc.includes('if (drawerChanged) {') && chatAppSrc.includes('clearDrawerPrependState();'), '抽屉切换/关闭时须清锚点且不得因 replyCount 变化误重置 drawerPrevCountRef');
+  assert.ok(hookSrc.includes('const msgInFlightRef = useRef<number>(0);'), 'useImChat 主消息流在途锁须用计数防 append/prepend 并发互相清空');
+  assert.ok(hookSrc.includes('const topicInFlightRef = useRef<number>(0);') && hookSrc.includes('const drawerInFlightRef = useRef<number>(0);'), '话题流与抽屉在途锁均须用计数防并发误清');
+  assert.ok(hookSrc.includes('areImValuesEqual(cur.rootMessage, parsed.rootMessage!)'), '抽屉轮询返回未变主贴时须保持 drawerThread 引用稳定');
+});
