@@ -220,13 +220,26 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 const BAD_SHAPE_MSG = '搜索结果的格式不对，没能显示，请稍后再搜';
+const TIMEOUT_MSG = '等电脑上的 Covey 回搜索结果超时了，稍后再搜一次';
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v && typeof v === 'object' && !Array.isArray(v));
+}
+
+const timeoutOutcome = (opId: string | null): HistorySearchRunOutcome => ({
+  kind: 'failed',
+  opId,
+  message: TIMEOUT_MSG,
+  stopped: { stopped: 'timeout', last_seen: null },
+  unsupported: false,
+});
 
 /**
  * 执行一次 history_search：
  * - 发 POST /api/outbox?wait=8，以服务端返回的 op_id 为准（适配 30 秒完成复用和在途复用）；
  * - 遇到 done / failed（含 offline / expired / timeout）立即收尾，不再继续轮询；
  * - 仍是 new 时循环 GET /api/outbox/:opId?wait=8，一旦出现 picked_at 就切到 searching；
- * - 任意时刻 signal 中止立即丢弃后续结果并返回 aborted。
+ * - 入口挂 maxWaitMs 定时器主动中止挂死的单跳请求，任意时刻外部 signal 中止立即丢弃后续结果并返回 aborted。
  */
 export async function runHistorySearch(
   input: {
@@ -254,107 +267,141 @@ export async function runHistorySearch(
   });
   const startedAt: number = now();
 
-  let posted: OutboxResponse;
+  // 内部控制器统一接管外部取消与 maxWaitMs 硬超时，避免某一跳 POST/GET 挂死一直转圈
+  const inner = new AbortController();
+  let timedOut = false;
+  const onOuterAbort = (): void => {
+    inner.abort();
+  };
+  signal.addEventListener('abort', onOuterAbort, { once: true });
+  const deadlineTimer = maxWaitMs > 0 && Number.isFinite(maxWaitMs)
+    ? setTimeout(() => {
+        if (!signal.aborted) {
+          timedOut = true;
+          inner.abort();
+        }
+      }, maxWaitMs)
+    : null;
+
   try {
-    posted = await deps.post(req, waitSec, signal);
-  } catch (err: unknown) {
-    if (signal.aborted || isAbortError(err)) return { kind: 'aborted' };
-    const mapped = historySearchErrorText(err);
-    return { kind: 'failed', opId: null, message: mapped.message, stopped: null, unsupported: mapped.unsupported };
-  }
-  if (signal.aborted) return { kind: 'aborted' };
-
-  // 严格以服务端返回的 op_id 为准（复用 30 秒内已完成或仍在途的旧单时，与 clientOpId 不同）
-  const opId: string = typeof posted.op_id === 'string' && posted.op_id ? posted.op_id : clientOpId;
-
-  if (posted.state === 'failed') {
-    const stopped: HistorySearchStopped | null = isHistorySearchStopped(posted.data) ? posted.data : null;
-    return {
-      kind: 'failed',
-      opId,
-      message: posted.message || '没能搜到更早的对话，稍后再试',
-      stopped,
-      unsupported: false,
-    };
-  }
-
-  if (posted.state === 'done') {
-    if (isHistorySearchResult(posted.data)) {
-      return { kind: 'done', opId, result: posted.data };
-    }
-    // 兜底：若复用回执未随 POST 带 data，补查一次 GET
+    let posted: OutboxResponse;
     try {
-      const st: OutboxStatus = await deps.poll(opId, 0, signal);
-      if (signal.aborted) return { kind: 'aborted' };
-      if (st.state === 'done' && isHistorySearchResult(st.data)) {
-        return { kind: 'done', opId, result: st.data };
-      }
-      if (st.state === 'failed') {
-        return {
-          kind: 'failed',
-          opId,
-          message: st.message || '没能搜到更早的对话，稍后再试',
-          stopped: isHistorySearchStopped(st.data) ? st.data : null,
-          unsupported: false,
-        };
-      }
-      return { kind: 'failed', opId, message: BAD_SHAPE_MSG, stopped: null, unsupported: false };
+      posted = await deps.post(req, waitSec, inner.signal);
     } catch (err: unknown) {
-      if (signal.aborted || isAbortError(err)) return { kind: 'aborted' };
-      const mapped = historySearchErrorText(err);
-      return { kind: 'failed', opId, message: mapped.message, stopped: null, unsupported: mapped.unsupported };
-    }
-  }
-
-  let curPhase: 'connecting' | 'searching' = posted.picked_at ? 'searching' : 'connecting';
-  onPhase?.(curPhase, opId);
-
-  for (let round = 0; !signal.aborted; round += 1) {
-    if (now() - startedAt >= maxWaitMs) {
-      return {
-        kind: 'failed',
-        opId,
-        message: '等电脑上的 Covey 回搜索结果超时了，稍后再搜一次',
-        stopped: { stopped: 'timeout', last_seen: null },
-        unsupported: false,
-      };
-    }
-    if (round > 0 && pollGapMs > 0) {
-      await sleep(pollGapMs, signal);
       if (signal.aborted) return { kind: 'aborted' };
-    }
-    let st: OutboxStatus;
-    try {
-      st = await deps.poll(opId, waitSec, signal);
-    } catch (err: unknown) {
-      if (signal.aborted || isAbortError(err)) return { kind: 'aborted' };
+      if (timedOut) return timeoutOutcome(null);
+      if (isAbortError(err)) return { kind: 'aborted' };
       const mapped = historySearchErrorText(err);
-      return { kind: 'failed', opId, message: mapped.message, stopped: null, unsupported: mapped.unsupported };
+      return { kind: 'failed', opId: null, message: mapped.message, stopped: null, unsupported: mapped.unsupported };
     }
     if (signal.aborted) return { kind: 'aborted' };
-
-    if (st.state === 'done') {
-      if (isHistorySearchResult(st.data)) {
-        return { kind: 'done', opId, result: st.data };
-      }
-      return { kind: 'failed', opId, message: BAD_SHAPE_MSG, stopped: null, unsupported: false };
+    if (timedOut) return timeoutOutcome(null);
+    if (!isPlainObject(posted)) {
+      return { kind: 'failed', opId: null, message: BAD_SHAPE_MSG, stopped: null, unsupported: false };
     }
-    if (st.state === 'failed') {
-      const stopped: HistorySearchStopped | null = isHistorySearchStopped(st.data) ? st.data : null;
+
+    // 严格以服务端返回的 op_id 为准（复用 30 秒内已完成或仍在途的旧单时，与 clientOpId 不同）
+    const opId: string = typeof posted.op_id === 'string' && posted.op_id ? posted.op_id : clientOpId;
+
+    if (posted.state === 'failed') {
+      const stopped: HistorySearchStopped | null = isHistorySearchStopped(posted.data) ? posted.data : null;
       return {
         kind: 'failed',
         opId,
-        message: st.message || '没能搜到更早的对话，稍后再试',
+        message: posted.message || '没能搜到更早的对话，稍后再试',
         stopped,
         unsupported: false,
       };
     }
-    if (st.picked_at && curPhase !== 'searching') {
-      curPhase = 'searching';
-      onPhase?.('searching', opId);
+
+    if (posted.state === 'done') {
+      if (isHistorySearchResult(posted.data)) {
+        return { kind: 'done', opId, result: posted.data };
+      }
+      // 兜底：若复用回执未随 POST 带 data，补查一次 GET
+      try {
+        const st: OutboxStatus = await deps.poll(opId, 0, inner.signal);
+        if (signal.aborted) return { kind: 'aborted' };
+        if (timedOut) return timeoutOutcome(opId);
+        if (!isPlainObject(st)) {
+          return { kind: 'failed', opId, message: BAD_SHAPE_MSG, stopped: null, unsupported: false };
+        }
+        if (st.state === 'done' && isHistorySearchResult(st.data)) {
+          return { kind: 'done', opId, result: st.data };
+        }
+        if (st.state === 'failed') {
+          return {
+            kind: 'failed',
+            opId,
+            message: st.message || '没能搜到更早的对话，稍后再试',
+            stopped: isHistorySearchStopped(st.data) ? st.data : null,
+            unsupported: false,
+          };
+        }
+        return { kind: 'failed', opId, message: BAD_SHAPE_MSG, stopped: null, unsupported: false };
+      } catch (err: unknown) {
+        if (signal.aborted) return { kind: 'aborted' };
+        if (timedOut) return timeoutOutcome(opId);
+        if (isAbortError(err)) return { kind: 'aborted' };
+        const mapped = historySearchErrorText(err);
+        return { kind: 'failed', opId, message: mapped.message, stopped: null, unsupported: mapped.unsupported };
+      }
     }
+
+    let curPhase: 'connecting' | 'searching' = posted.picked_at ? 'searching' : 'connecting';
+    onPhase?.(curPhase, opId);
+
+    for (let round = 0; !signal.aborted; round += 1) {
+      if (timedOut || now() - startedAt >= maxWaitMs) {
+        return timeoutOutcome(opId);
+      }
+      if (round > 0 && pollGapMs > 0) {
+        await sleep(pollGapMs, inner.signal);
+        if (signal.aborted) return { kind: 'aborted' };
+        if (timedOut) return timeoutOutcome(opId);
+      }
+      let st: OutboxStatus;
+      try {
+        st = await deps.poll(opId, waitSec, inner.signal);
+      } catch (err: unknown) {
+        if (signal.aborted) return { kind: 'aborted' };
+        if (timedOut) return timeoutOutcome(opId);
+        if (isAbortError(err)) return { kind: 'aborted' };
+        const mapped = historySearchErrorText(err);
+        return { kind: 'failed', opId, message: mapped.message, stopped: null, unsupported: mapped.unsupported };
+      }
+      if (signal.aborted) return { kind: 'aborted' };
+      if (timedOut) return timeoutOutcome(opId);
+      if (!isPlainObject(st)) {
+        return { kind: 'failed', opId, message: BAD_SHAPE_MSG, stopped: null, unsupported: false };
+      }
+
+      if (st.state === 'done') {
+        if (isHistorySearchResult(st.data)) {
+          return { kind: 'done', opId, result: st.data };
+        }
+        return { kind: 'failed', opId, message: BAD_SHAPE_MSG, stopped: null, unsupported: false };
+      }
+      if (st.state === 'failed') {
+        const stopped: HistorySearchStopped | null = isHistorySearchStopped(st.data) ? st.data : null;
+        return {
+          kind: 'failed',
+          opId,
+          message: st.message || '没能搜到更早的对话，稍后再试',
+          stopped,
+          unsupported: false,
+        };
+      }
+      if (st.picked_at && curPhase !== 'searching') {
+        curPhase = 'searching';
+        onPhase?.('searching', opId);
+      }
+    }
+    return { kind: 'aborted' };
+  } finally {
+    if (deadlineTimer !== null) clearTimeout(deadlineTimer);
+    signal.removeEventListener('abort', onOuterAbort);
   }
-  return { kind: 'aborted' };
 }
 
 /** 用 history_search 回执里的 result.terms 生成高亮词（已折过大小写和全角） */
@@ -529,12 +576,10 @@ export interface MergedSearchView {
   archiveNotice: HistorySearchArchiveNotice | null;
 }
 
-type SearchTurnHitWithOptionalJob = SearchTurnHit & { job_id?: string };
-
 /**
  * 将 /api/search?v=2 的近期会话命中与 history_search 的更早命中合成一个统一列表（不拆“近期 / 较早”两段）：
- * - 同一个 topic_key 并入同一张会话卡，有 seq 的按 (topic_key, seq) 与近期去重，同 job_id 的也去重；
- * - 近期与更早均命中的话题 count 取 max(recent.count, history.count, hits.length)，不重复累加；
+ * - 同一个 topic_key 并入同一张会话卡，有 seq 的按 (topic_key, seq) 去重；近期已有命中的话题里带 seq 的用户轮跳过（避免与近期用户行重复）；更早内部按 job_id 去重；
+ * - 近期与更早均命中的话题 count 保留两边未列条数的较大值，避免“还有 N 处”被藏掉；
  * - 统一按精确 T 号优先、最新命中时间倒序排列。
  */
 export function mergeSearchResults(input: MergeSearchInput): MergedSearchView {
@@ -561,16 +606,14 @@ export function mergeSearchResults(input: MergeSearchInput): MergedSearchView {
     const seenSeqs = new Set<number>();
     const seenJobs = new Set<string>();
     const hits: UnifiedSearchHit[] = [];
-    for (const raw of g.hits as readonly SearchTurnHitWithOptionalJob[]) {
+    for (const raw of g.hits) {
       if (seenSeqs.has(raw.seq)) continue;
       seenSeqs.add(raw.seq);
-      const jid: string = typeof raw.job_id === 'string' ? raw.job_id : '';
-      if (jid) seenJobs.add(jid);
       hits.push({
         id: `r:${raw.seq}`,
         source: 'recent',
         seq: raw.seq,
-        job_id: jid,
+        job_id: '',
         turn: null,
         role: raw.role,
         by: raw.by,
@@ -653,6 +696,8 @@ export function mergeSearchResults(input: MergeSearchInput): MergedSearchView {
     for (let hi = 0; hi < hg.hits.length; hi += 1) {
       const h: HistorySearchHit = hg.hits[hi];
       if (typeof h.seq === 'number' && entry.seenSeqs.has(h.seq)) continue;
+      // 用户那一轮在网页库里是单独一行、不带 job_id，annotate 只能标 Agent 那轮的 seq：这组已有近期命中时跳过，免得同一句话出现两次
+      if (h.role === 'owner' && typeof h.seq === 'number' && entry.group.hasRecent) continue;
       if (h.job_id && entry.seenJobs.has(h.job_id)) continue;
       if (typeof h.seq === 'number') entry.seenSeqs.add(h.seq);
       if (h.job_id) entry.seenJobs.add(h.job_id);
@@ -683,7 +728,9 @@ export function mergeSearchResults(input: MergeSearchInput): MergedSearchView {
       if (bSeq !== aSeq) return bSeq - aSeq;
       return (b.turn ?? 0) - (a.turn ?? 0);
     });
-    entry.group.count = Math.max(entry.recentCount, entry.historyCount, entry.group.hits.length);
+    const recentListed: number = entry.group.hits.filter((x: UnifiedSearchHit) => x.source === 'recent').length;
+    const unseen: number = Math.max(entry.recentCount - recentListed, entry.historyCount - hg.hits.length, 0);
+    entry.group.count = Math.max(entry.recentCount, entry.historyCount, entry.group.hits.length + unseen);
   }
 
   const exactNums: ReadonlySet<number> | undefined = input.exactNumbers;

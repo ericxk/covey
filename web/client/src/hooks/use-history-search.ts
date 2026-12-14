@@ -5,7 +5,7 @@
  * - 以服务端返回的 op_id 为准，出现 picked_at 后自动切到“正在搜更早的对话…”。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { HistorySearchResult, HistorySearchStopped } from '@shared/api.interface';
+import { HISTORY_SEARCH_LIMIT_MOST, type HistorySearchResult, type HistorySearchStopped } from '@shared/api.interface';
 import { fetchOutboxStatus, postOutbox } from '@client/src/api/workbench';
 import { newOpId } from './query-shared';
 import {
@@ -43,8 +43,8 @@ export interface UseHistorySearchReturn {
   busy: boolean;
   phaseText: string;
   validation: HistorySearchValidation;
-  /** 显式触发一次搜更早的对话（回车或点按钮）；silentTCode 为真时纯 T 号不弹提示直接交给按号直查 */
-  trigger: (opts?: { query?: string; scope?: string; silentTCode?: boolean }) => void;
+  /** 显式触发一次搜更早的对话（回车或点按钮）；silentTCode / silentTooShort 为真时对应情况静默不弹提示 */
+  trigger: (opts?: { query?: string; scope?: string; silentTCode?: boolean; silentTooShort?: boolean }) => void;
   /** 中止在途请求并回到空闲 */
   cancel: () => void;
 }
@@ -95,7 +95,7 @@ export function useHistorySearch(query: string, scope: string, enabled: boolean)
     setState(IDLE_STATE);
   }, [abortCurrent]);
 
-  const trigger = useCallback((opts?: { query?: string; scope?: string; silentTCode?: boolean }): void => {
+  const trigger = useCallback((opts?: { query?: string; scope?: string; silentTCode?: boolean; silentTooShort?: boolean }): void => {
     if (!enabled) return;
     const rawQ: string = (opts?.query ?? cleanQuery).trim();
     const targetScope: string = opts?.scope ?? cleanScope;
@@ -104,7 +104,11 @@ export function useHistorySearch(query: string, scope: string, enabled: boolean)
     abortCurrent();
 
     if (!v.ok) {
-      if (v.reason === 'empty' || (v.reason === 'tcode_only' && opts?.silentTCode)) {
+      if (
+        v.reason === 'empty'
+        || (v.reason === 'tcode_only' && opts?.silentTCode)
+        || (v.reason === 'too_short' && opts?.silentTooShort)
+      ) {
         setState(IDLE_STATE);
         return;
       }
@@ -126,6 +130,8 @@ export function useHistorySearch(query: string, scope: string, enabled: boolean)
     ctrlRef.current = ctrl;
     activeReqRef.current = { query: v.query, scope: targetScope };
     const projectKey: string | null = targetScope !== 'all' && targetScope !== 'butler' ? targetScope : null;
+    // 协议暂不支持服务端按管家私聊筛，拉满上限 50 降低被群聊与专项话题挤空的概率
+    const limit: number | undefined = targetScope === 'butler' ? HISTORY_SEARCH_LIMIT_MOST : undefined;
 
     setState({
       phase: 'connecting',
@@ -142,6 +148,7 @@ export function useHistorySearch(query: string, scope: string, enabled: boolean)
       {
         query: rawQ,
         projectKey,
+        limit,
         signal: ctrl.signal,
         onPhase: (phase: 'connecting' | 'searching', opId: string) => {
           if (seqRef.current !== mySeq || ctrl.signal.aborted) return;
@@ -181,6 +188,22 @@ export function useHistorySearch(query: string, scope: string, enabled: boolean)
         message: outcome.message,
         stopped: outcome.stopped,
         unsupported: outcome.unsupported,
+      });
+    }).catch(() => {
+      if (seqRef.current !== mySeq || ctrl.signal.aborted) return;
+      if (ctrlRef.current === ctrl) {
+        ctrlRef.current = null;
+        activeReqRef.current = null;
+      }
+      setState({
+        phase: 'failed',
+        query: v.query,
+        scope: targetScope,
+        opId: null,
+        result: null,
+        message: '搜更早的对话没成功，稍后再试',
+        stopped: null,
+        unsupported: false,
       });
     });
   }, [enabled, cleanQuery, cleanScope, abortCurrent]);

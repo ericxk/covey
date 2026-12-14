@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { markParts, searchTerms } from '../shared/search.ts';
+import { historySearchShape } from '../server/modules/workbench/workbench.outbox-check.ts';
 import {
   archiveNoticeOf,
   buildHistorySearchRequest,
@@ -337,7 +338,8 @@ test('单一列表合并去重、高亮词与三类跳转去向（seq / on_page 
       count: 2,
       at: 1_796_400_500,
       hits: [
-        { seq: 12, role: 'agent', by: null, snippet: '近期第 12 轮提到了熔断保护', at: 1_796_400_500, job_id: 'j12' },
+        // 真实 /api/search?v=2 形状不含 job_id
+        { seq: 12, role: 'agent', by: null, snippet: '近期第 12 轮提到了熔断保护', at: 1_796_400_500 },
         { seq: 10, role: 'owner', by: null, snippet: '近期第 10 轮检查熔断', at: 1_796_400_300 },
       ],
     },
@@ -446,6 +448,187 @@ test('单一列表合并去重、高亮词与三类跳转去向（seq / on_page 
   assert.equal(leadDest.older, false);
 });
 
+test('前后端校验对拍：33 组边界词前端放行结论与标准化查询词和服务端完全一致', () => {
+  const cases = [
+    'T12 报错', '1234 56', 'a 报错', '😀 报错', '😀😀', '😀', 'a b', '锁', '锁 b', 'T12', '#12', 'T 12', 'Ｔ１２', 'ｔ１２ 报错',
+    '12', '1', '12 56', '\uD800 报错', '报错\u0000', '报错\t锁', '\u0085报错', 'ab', 'T12 T13', 'T12 ab', '\u00A0报错', '\uFEFF报错',
+    'x'.repeat(300), `${'报'.repeat(250)}\uDC00`, 'Ａｂ', 'İstanbul 报错', 't١٢٣ 报错', '#0 报错', 'T0',
+  ];
+  const diffs = [];
+  for (const raw of cases) {
+    const q = raw.trim();
+    const front = checkHistorySearchQuery(q);
+    const back = historySearchShape({ query: q }, '', '');
+    const backOk = !('error' in back);
+    if (front.ok !== backOk || (front.ok && front.query !== back.query)) {
+      diffs.push({ raw, front: { ok: front.ok, reason: front.reason, query: front.query }, back });
+    }
+  }
+  assert.deepEqual(diffs, []);
+});
+
+test('回归：近期命中是用户提问轮（seq N），更早同任务标成 Agent 轮（seq N+1）时不重复；无 seq 归档用户轮保留', () => {
+  const recent = [{
+    topic_key: 'tk_owner',
+    number: 7,
+    title: '熔断排查',
+    kind: 'topic',
+    project_key: null,
+    fields: [],
+    count: 1,
+    at: 1_000,
+    chat: '',
+    hits: [{ seq: 41, role: 'owner', by: null, snippet: '帮我查一下熔断保护为什么没生效', at: 1_000 }],
+  }];
+  const history = sampleResult({
+    terms: ['熔断保护'],
+    groups: [
+      {
+        topic_key: 'tk_owner',
+        number: 7,
+        title: '熔断排查',
+        kind: 'topic',
+        project_key: null,
+        chat: '',
+        count: 2,
+        at: 1_010,
+        on_page: true,
+        hits: [
+          // annotate 只能给同任务标 Agent 轮 seq=42：已有近期命中时跳过，避免同一句用户原话同卡重复
+          { job_id: '9001', seq: 42, turn: 15, role: 'owner', where: '用户的话', snippet: '帮我查一下熔断保护为什么没生效', at: 1_010, archived: false },
+          // 无 seq 的更早归档用户轮：不在网页库里，必须保留
+          { job_id: '8001', turn: 2, role: 'owner', where: '用户的话', snippet: '第 2 轮最早提出熔断保护', at: 500, archived: true },
+        ],
+      },
+      {
+        // 没有近期命中的话题：即便 role=owner 带 seq 也应正常保留
+        topic_key: 'tk_hist_only',
+        number: 9,
+        title: '仅更早命中',
+        kind: 'topic',
+        project_key: null,
+        chat: '',
+        count: 1,
+        at: 900,
+        on_page: true,
+        hits: [
+          { job_id: '9002', seq: 18, turn: 6, role: 'owner', where: '用户的话', snippet: '单独搜到熔断保护', at: 900, archived: false },
+        ],
+      },
+    ],
+  });
+
+  const merged = mergeSearchResults({ recent, history, scope: 'all' });
+  const g1 = merged.groups.find((g) => g.topic_key === 'tk_owner');
+  assert.equal(g1.hits.length, 2);
+  assert.deepEqual(g1.hits.map((h) => [h.source, h.seq, h.turn]), [
+    ['recent', 41, null],
+    ['history', null, 2],
+  ]);
+
+  const g2 = merged.groups.find((g) => g.topic_key === 'tk_hist_only');
+  assert.equal(g2.hits.length, 1);
+  assert.equal(g2.hits[0].seq, 18);
+});
+
+test('回归：近期 5 处（列 3 条）+ 更早 4 处（列 3 条，1 条同 seq），合并后“还有 N 处”不被藏掉', () => {
+  const recent = [{
+    topic_key: 'tk_long',
+    number: 8,
+    title: '长话题',
+    kind: 'topic',
+    project_key: null,
+    fields: [],
+    count: 5,
+    at: 2_000,
+    chat: '',
+    hits: [50, 48, 46].map((seq, i) => ({ seq, role: 'agent', by: null, snippet: `近期 ${seq}`, at: 2_000 - i })),
+  }];
+  const history = sampleResult({
+    terms: ['熔断保护'],
+    groups: [{
+      topic_key: 'tk_long',
+      number: 8,
+      title: '长话题',
+      kind: 'topic',
+      project_key: null,
+      chat: '',
+      count: 4,
+      at: 2_000,
+      on_page: true,
+      hits: [
+        { job_id: '50', seq: 50, turn: 25, role: 'agent', where: '结果', snippet: '同 50', at: 2_000, archived: false },
+        { job_id: '10', turn: 10, role: 'agent', where: '结果', snippet: '第 10 轮', at: 900, archived: false },
+        { job_id: '8', turn: 8, role: 'agent', where: '结果', snippet: '第 8 轮', at: 800, archived: true },
+      ],
+    }],
+  });
+
+  const g = mergeSearchResults({ recent, history, scope: 'all' }).groups[0];
+  assert.equal(g.hits.length, 5);
+  assert.equal(g.count, 7);
+  assert.equal(g.count - g.hits.length, 2, '应保留“还有 2 处”而非归零隐藏');
+});
+
+test('防转圈保护：POST/GET 回包非对象回 failed 不抛错；单跳挂死按 maxWaitMs 主动中止并 timeout；异常秒回 new 有安全上限', async () => {
+  // 1) POST 回 null / GET 回非对象均安全收敛为 failed，不抛 TypeError
+  const postNull = await runHistorySearch(
+    { query: '熔断保护', signal: new AbortController().signal },
+    { post: async () => null, poll: async () => ({ state: 'new' }), newOpId: () => 'op_null', sleep: async () => {}, pollGapMs: 0 },
+  );
+  assert.equal(postNull.kind, 'failed');
+
+  const pollNull = await runHistorySearch(
+    { query: '熔断保护', signal: new AbortController().signal },
+    { post: async () => ({ ok: true, op_id: 'op_pnull', state: 'new', message: '' }), poll: async () => null, newOpId: () => 'op_pnull', sleep: async () => {}, pollGapMs: 0 },
+  );
+  assert.equal(pollNull.kind, 'failed');
+
+  // 2) 单次 GET 挂住不回时，maxWaitMs 定时器主动中止内部请求并按 timeout 收尾
+  const ctrl = new AbortController();
+  const hung = runHistorySearch(
+    { query: '熔断保护', signal: ctrl.signal },
+    {
+      post: async () => ({ ok: true, op_id: 'op_hang', state: 'new', message: '' }),
+      poll: (_id, _w, sig) => new Promise((_, rej) => sig.addEventListener('abort', () => rej(Object.assign(new Error('aborted'), { name: 'AbortError' })))),
+      newOpId: () => 'op_hang',
+      maxWaitMs: 50,
+      pollGapMs: 0,
+    },
+  );
+  const winner = await Promise.race([
+    hung,
+    new Promise((r) => setTimeout(() => r('STILL_WAITING'), 300)),
+  ]);
+  assert.notEqual(winner, 'STILL_WAITING', '单跳挂死必须在 maxWaitMs 到点后中止收尾');
+  assert.equal(winner.kind, 'failed');
+  assert.equal(winner.stopped?.stopped, 'timeout');
+  assert.equal(winner.opId, 'op_hang');
+
+  // 3) 异常服务端每次秒回 new 时受 65 秒安全上限保护
+  let clock = 0;
+  let polls = 0;
+  const rapid = await runHistorySearch(
+    { query: '熔断保护', signal: new AbortController().signal },
+    {
+      post: async () => ({ ok: true, op_id: 'op_rapid', state: 'new', message: '' }),
+      poll: async () => {
+        polls += 1;
+        clock += 5;
+        return { op_id: 'op_rapid', kind: 'history_search', state: 'new', message: '' };
+      },
+      newOpId: () => 'op_rapid',
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+      },
+    },
+  );
+  assert.equal(rapid.kind, 'failed');
+  assert.equal(rapid.stopped?.stopped, 'timeout');
+  assert.ok(polls < 300);
+});
+
 test('范围过滤：管家/私聊范围按 chat === "" 过滤，排除群聊、负责人与活跃专项话题', () => {
   const activeProjects = new Set(['p1']);
   const dmTopic = { kind: 'topic', project_key: null, chat: '' };
@@ -539,6 +722,40 @@ test('⌘K quickSections：门控「搜更早的对话」触发行并将 history
   assert.equal(turnItems[1].topicKey, 'k_old');
   assert.equal(turnItems[1].roundNote, 4);
   assert.ok(turnItems[1].highlightTerms?.some((t) => t.text === '熔断'));
+  assert.equal(mergedSecs[1].items[0].sub, '已并入上方列表，可再次触发重搜');
+
+  // 更早搜索 0 组命中时不写“已并入上方列表”
+  const emptyHistorySecs = quickSections({
+    ...base,
+    q: '熔断',
+    canHistorySearch: true,
+    history: sampleResult({ groups: [], total: 0 }),
+  });
+  const emptyHistRow = emptyHistorySecs.find((s) => s.key === 'history')?.items[0];
+  assert.equal(emptyHistRow?.sub, '更早的对话里没有找到，可再次触发重搜');
+
+  // 已删专项的负责人标题优先采用服务端回的 title（“旧专项名 · 负责人”），而非退回“专项 · 负责人”
+  const goneLeadSecs = quickSections({
+    ...base,
+    q: '熔断',
+    canHistorySearch: true,
+    history: sampleResult({
+      groups: [{
+        topic_key: 'lead_gone',
+        number: null,
+        title: '旧网关专项 · 负责人',
+        kind: 'lead',
+        project_key: 'p_deleted',
+        chat: '',
+        on_page: false,
+        count: 1,
+        at: 1_796_400_900,
+        hits: [{ job_id: 'jl1', turn: 3, role: 'agent', where: '结果', snippet: '旧网关熔断纪要', at: 1_796_400_900, archived: true }],
+      }],
+    }),
+  });
+  const goneLeadRow = goneLeadSecs.find((s) => s.key === 'turns')?.items.find((i) => i.id === 'g:lead_gone');
+  assert.equal(goneLeadRow?.title, '旧网关专项 · 负责人');
 });
 
 test('静态源码核查：不打字自动发、全进层样式、不暴露环境变量开关、Conversation 过滤 history_search', () => {
@@ -554,14 +771,19 @@ test('静态源码核查：不打字自动发、全进层样式、不暴露环�
   assert.match(qsSrc, /historySearchSupported\(/);
   assert.doesNotMatch(searchSrc + qsSrc + hookSrc, /VITE_HISTORY_SEARCH|COVEY_HISTORY_SEARCH/);
 
-  // 2) 只在回车（带 IME 防护）或点按钮时触发，onChange 不调用 trigger
+  // 2) 只在回车（带 IME 防护，且对单字 too_short 静默）或点按钮时触发，onChange 不调用 trigger
   assert.match(searchSrc, /!e\.nativeEvent\.isComposing && !composing\.current && e\.keyCode !== 229/);
+  assert.match(searchSrc, /silentTCode: true, silentTooShort: true/);
   assert.match(searchSrc, /data-testid="history-search-btn"/);
   assert.match(searchSrc, /useCatalogNumber\(/);
+  assert.match(searchSrc, /HISTORY_SEARCH_LIMIT_MOST/);
+  assert.match(hookSrc, /targetScope === 'butler' \? HISTORY_SEARCH_LIMIT_MOST : undefined/);
+  assert.match(hookSrc, /\)\.catch\(\(\) => \{/);
 
-  // 3) Conversation 过滤掉 history_search 发件行并展示第 N 轮提示条
+  // 3) Conversation 过滤掉 history_search 发件行并展示第 N 轮提示条（兼容网页新建话题，不写死飞书原话题）
   assert.match(convSrc, /o\.kind !== 'history_search'/);
   assert.match(convSrc, /data-testid="search-round-note"/);
+  assert.doesNotMatch(convSrc, /可在飞书原话题里看/);
 
   // 4) api/workbench.ts 支持 AbortSignal 取消
   assert.match(apiSrc, /postOutbox\([^)]*signal\?: AbortSignal/);

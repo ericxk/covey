@@ -1380,7 +1380,7 @@ export const Conversation: React.FC<{
           <div className="col">
             <div className="hs-round-note">
               <History aria-hidden="true" />
-              <span className="hs-round-note-tx">来自搜索：命中第 {searchRound} 轮（较早轮次未放到网页上，可在飞书原话题里看）</span>
+              <span className="hs-round-note-tx">来自搜索：命中第 {searchRound} 轮（较早轮次未放到网页上）</span>
               <button type="button" className="hs-round-x" aria-label="关闭搜索轮次提示" onClick={dismissSearchRound}>
                 <X aria-hidden="true" />
               </button>

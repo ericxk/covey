@@ -7,7 +7,7 @@ import type {
 import { searchTerms, termsHitTopic, type SearchTerm } from '@shared/search';
 import { matchCatalogTopics } from '@client/src/data/catalogData';
 import { archivePath, convPath } from './convPath';
-import { checkHistorySearchQuery, mergeSearchResults, type UnifiedSearchGroup, type UnifiedSearchHit } from './historySearch';
+import { checkHistorySearchQuery, mergeSearchResults, recentGroupInScope, type UnifiedSearchGroup, type UnifiedSearchHit } from './historySearch';
 import { byNumberDesc, type ToneKey } from './lib';
 import {
   getSearchIndex,
@@ -186,23 +186,6 @@ export function topicInScope(
   if (!scope || scope === 'all') return true;
   if (scope === 'butler') return (!t.project_key || !projectIds.has(t.project_key)) && !t.chat;
   return t.project_key === scope;
-}
-
-/** 判定服务端会话命中是否落在所选负责人作用域内。管家范围只收管家自己和确定不在群里的私聊话题：群聊归属服务端带了就用，
- *  旧响应没带时拿近期快照确认，快照还没到的新话题归属不明，不算私聊 */
-function turnInScope(
-  g: SearchGroup,
-  scope: QuickScope,
-  projectIds: ReadonlySet<string>,
-  snapTopics: ReadonlyMap<string, SnapshotTopic>,
-): boolean {
-  if (!scope || scope === 'all') return true;
-  if (scope !== 'butler') return g.project_key === scope;
-  if (g.kind === 'butler') return true;
-  if (g.kind !== 'topic' || (g.project_key && projectIds.has(g.project_key))) return false;
-  const snap: SnapshotTopic | undefined = snapTopics.get(g.topic_key);
-  const chat: string | undefined = g.chat ?? (snap ? snap.chat?.key ?? '' : undefined);
-  return chat === '';
 }
 
 /** 一条更早话题归属的群聊（私聊是空串）和专项（没归专项是 null）；哪一项是 undefined 表示不知道 */
@@ -511,6 +494,12 @@ export function quickSections(input: QuickInput): QuickSection[] {
       ? []
       : input.memory.slice(0, QUICK_MOST.memory).map((m) => ({ id: `m:${m.code}`, kind: 'memory' as const, title: m.title, sub: '', meta: m.kind, number: null, to: m.to })),
   };
+  const leadTitle = (g: { project_key: string | null; title: string }): string => {
+    const pt: string = projectTitle(projects, g.project_key);
+    if (pt) return `${pt} · 负责人`;
+    return g.title && g.title !== '负责人' ? g.title : '专项 · 负责人';
+  };
+  let historyMatchedCount = 0;
   const turnsItems: QuickItem[] = input.history
     ? (() => {
         const merged = mergeSearchResults({
@@ -522,38 +511,39 @@ export function quickSections(input: QuickInput): QuickSection[] {
           recentTerms: terms,
         });
         const cap: number = Math.max(QUICK_MOST.turns, 12);
-        return merged.groups
+        const kept: UnifiedSearchGroup[] = merged.groups
           .filter((g: UnifiedSearchGroup) => g.hits.length > 0 && (g.hasHistory || !seen.has(g.topic_key)))
-          .slice(0, cap)
-          .map((g: UnifiedSearchGroup) => {
-            const top: UnifiedSearchHit = g.hits[0];
-            const hitTopic: SnapshotTopic | undefined = index.allTopicsByKey.get(g.topic_key);
-            const view = hitTopic ? selectTopicView(hitTopic, { qKeys: input.qKeys, now: input.now }) : null;
-            return {
-              id: `g:${g.topic_key}`,
-              kind: 'turn' as const,
-              title: isLeadTopic(g) ? `${projectTitle(projects, g.project_key) || '专项'} · 负责人` : g.kind === 'butler' ? '管家' : g.title,
-              sub: top.snippet,
-              meta: g.count > 1 ? `${g.count} 处` : '',
-              number: g.kind === 'topic' ? g.number : null,
-              to: top.to,
-              topicKey: g.topic_key,
-              ...(top.older || g.olderTopic ? { older: true } : {}),
-              ...(top.source === 'history' ? { highlightTerms: merged.historyTerms } : {}),
-              ...(top.roundNote !== null ? { roundNote: top.roundNote } : {}),
-              ...(view ? { tone: view.tone } : {}),
-            };
-          });
+          .slice(0, cap);
+        historyMatchedCount = kept.filter((g: UnifiedSearchGroup) => g.hasHistory).length;
+        return kept.map((g: UnifiedSearchGroup) => {
+          const top: UnifiedSearchHit = g.hits[0];
+          const hitTopic: SnapshotTopic | undefined = index.allTopicsByKey.get(g.topic_key);
+          const view = hitTopic ? selectTopicView(hitTopic, { qKeys: input.qKeys, now: input.now }) : null;
+          return {
+            id: `g:${g.topic_key}`,
+            kind: 'turn' as const,
+            title: isLeadTopic(g) ? leadTitle(g) : g.kind === 'butler' ? '管家' : g.title,
+            sub: top.snippet,
+            meta: g.count > 1 ? `${g.count} 处` : '',
+            number: g.kind === 'topic' ? g.number : null,
+            to: top.to,
+            topicKey: g.topic_key,
+            ...(top.older || g.olderTopic ? { older: true } : {}),
+            ...(top.source === 'history' ? { highlightTerms: merged.historyTerms } : {}),
+            ...(top.roundNote !== null ? { roundNote: top.roundNote } : {}),
+            ...(view ? { tone: view.tone } : {}),
+          };
+        });
       })()
     : (server?.groups ?? [])
-        .filter((g: SearchGroup) => g.hits.length && !seen.has(g.topic_key) && turnInScope(g, scope, projectIds, index.allTopicsByKey))
+        .filter((g: SearchGroup) => g.hits.length && !seen.has(g.topic_key) && recentGroupInScope(g, scope, projectIds, index.allTopicsByKey))
         .slice(0, QUICK_MOST.turns)
         .map((g: SearchGroup) => {
           const hitTopic: SnapshotTopic | undefined = index.allTopicsByKey.get(g.topic_key);
           const view = hitTopic ? selectTopicView(hitTopic, { qKeys: input.qKeys, now: input.now }) : null;
           return {
             id: `g:${g.topic_key}`, kind: 'turn' as const,
-            title: isLeadTopic(g) ? `${projectTitle(projects, g.project_key) || '专项'} · 负责人` : g.kind === 'butler' ? '管家' : g.title,
+            title: isLeadTopic(g) ? leadTitle(g) : g.kind === 'butler' ? '管家' : g.title,
             sub: g.hits[0].snippet, meta: g.count > 1 ? `${g.count} 处` : '', number: g.kind === 'topic' ? g.number : null,
             to: convPath(g.kind, g.topic_key, g.project_key, g.hits[0].seq),
             ...(view ? { tone: view.tone } : {}),
@@ -578,7 +568,7 @@ export function quickSections(input: QuickInput): QuickSection[] {
           sub: input.historyBusy
             ? '点此或按回车可取消'
             : input.history
-              ? '已并入上方列表，可再次触发重搜'
+              ? (historyMatchedCount > 0 ? '已并入上方列表，可再次触发重搜' : '更早的对话里没有找到，可再次触发重搜')
               : scoped && scope !== 'butler' && targetProject
                 ? `在“${targetProject.title}”本机更早的对话正文里找`
                 : '在本机更早的对话正文里找',

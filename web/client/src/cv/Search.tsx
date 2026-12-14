@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, ArrowRight, History, Info, Loader2, RefreshCw, Search as SearchIcon, X } from 'lucide-react';
 import type { SearchArchiveHit, SearchProjectHit, SnapshotProject, SnapshotTopic, TopicCatalogRow } from '@shared/api.interface';
-import { SEARCH_GROUPS_MOST } from '@shared/api.interface';
+import { HISTORY_SEARCH_LIMIT, HISTORY_SEARCH_LIMIT_MOST, SEARCH_GROUPS_MOST } from '@shared/api.interface';
 import { searchTerms, type SearchTerm } from '@shared/search';
 import {
   hoverPrefetch,
@@ -66,7 +66,11 @@ const UnifiedGroupCard: React.FC<{
   now: number;
 }> = React.memo(function UnifiedGroupCard({ g, terms, historyTerms, view, project, now }) {
   const qc = useQueryClient();
-  const title: string = isLeadTopic(g) ? `${project?.title ?? '专项'} · 负责人对话` : g.kind === 'butler' ? '大厅 · 管家' : g.title;
+  const title: string = isLeadTopic(g)
+    ? (project ? `${project.title} · 负责人对话` : (g.title && g.title !== '负责人' ? g.title : '专项 · 负责人对话'))
+    : g.kind === 'butler'
+      ? '大厅 · 管家'
+      : g.title;
   const where: string = g.fields.filter((f) => f !== 'number').map((f) => FIELD_WORD[f]).join('、');
   const more: number = g.count - g.hits.length;
   const hintProps = (older: boolean) => (older ? {
@@ -369,7 +373,7 @@ const SearchPage: React.FC = () => {
                   if (e.key === 'Enter' && !e.nativeEvent.isComposing && !composing.current && e.keyCode !== 229) {
                     submit(draft);
                     if (canHistory && draft.trim()) {
-                      historySearch.trigger({ query: draft, scope, silentTCode: true });
+                      historySearch.trigger({ query: draft, scope, silentTCode: true, silentTooShort: true });
                     }
                   }
                 }}
@@ -545,7 +549,15 @@ const SearchPage: React.FC = () => {
               {r.project || r.essence ? <p><Marked text={[r.project, r.essence].filter(Boolean).join(' · ')} terms={terms} /></p> : null}
             </Link>
           ))}
-          {hasMoreConv ? <p className="t3 sr-tip">只列了最近的 {SEARCH_GROUPS_MOST} 个会话，多写一个词能找得更准。</p> : null}
+          {hasMoreConv ? (
+            <p className="t3 sr-tip">
+              {data?.more && merged.more
+                ? '近期和更早的命中会话都超过了单次展示上限，多写一个词能找得更准。'
+                : merged.more
+                  ? `更早的对话还有更多命中话题（本次最多列 ${scope === 'butler' ? HISTORY_SEARCH_LIMIT_MOST : HISTORY_SEARCH_LIMIT} 个），多写一个词能找得更准。`
+                  : `只列了最近的 ${SEARCH_GROUPS_MOST} 个会话，多写一个词能找得更准。`}
+            </p>
+          ) : null}
           {projectHits.length ? <h3 className="a-ssec">专项<em>{projectHits.length}</em></h3> : null}
           {projectHits.map((p: SearchProjectHit) => (
             <Link key={`p:${p.key}`} to={`/projects/${encodeURIComponent(p.key)}`} className="old a-shit" data-testid="search-project-hit">
