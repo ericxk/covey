@@ -94,12 +94,12 @@ export async function fetchSnapshot(since: string | null = null, o: ReqOpts & Sn
   return res.data as SnapshotReply;
 }
 
-/** 首屏和预取只取最近这么多轮（K2）；往上翻再按 before 分段取，手机端保持轻量 */
+/** 首屏和预取只取最近这么多轮；往上翻再按 before 分段取，桌面一次拉足并兼顾手机端轻量 */
 export const TURNS_FIRST = 60;
 export const TURNS_FIRST_PHONE = 30;
 export const TURNS_PREFETCH = 25;
-export const TURNS_PAGE = 80;
-export const TURNS_PAGE_PHONE = 40;
+export const TURNS_PAGE = 140;
+export const TURNS_PAGE_PHONE = 60;
 
 /** after：增量的起点（seq）；since：上一份响应的 cursor，这之后改过的轮次也一起回来（旧服务端不认，照旧只按 after）。
  * 没有 after 时（第一次取、往上翻）可带 limit 和 before（K2）：新服务端只回 seq < before 的最近 limit 轮和 has_more；旧服务端不认，回最近 200 轮 */
@@ -118,11 +118,11 @@ export async function fetchTurns(
   return res.data as TurnsWire;
 }
 
-/** 大厅与专项对话首屏和翻页批量（K3）；首屏收紧到 40 轮减少冷启动载荷与渲染，手机端保持轻量 */
+/** 大厅与专项对话首屏和翻页批量；首屏收紧到 40 轮减少冷启动载荷，向上翻页按服务端 200 上限拉足，手机端保持轻量 */
 export const ROOM_FIRST = 40;
 export const ROOM_FIRST_PHONE = 40;
-export const ROOM_PAGE = 100;
-export const ROOM_PAGE_PHONE = 40;
+export const ROOM_PAGE = 200;
+export const ROOM_PAGE_PHONE = 80;
 
 /** 按轮次键直查单轮完整执行步骤与进展说明（大厅已完成轮次折叠后展开时按需拉取） */
 export async function fetchTurnSteps(turnKey: string, o: ReqOpts = {}): Promise<StepsFetchResult> {

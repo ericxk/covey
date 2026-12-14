@@ -351,15 +351,19 @@ test('对话顶部自动续载阈值、桌面/手机分层批量与话题页去�
 
   assert.match(wbSrc, /export const ROOM_FIRST = 40;/u);
   assert.match(wbSrc, /export const ROOM_FIRST_PHONE = 40;/u);
-  assert.match(wbSrc, /export const ROOM_PAGE = 100;/u);
-  assert.match(wbSrc, /export const ROOM_PAGE_PHONE = 40;/u);
+  assert.match(wbSrc, /export const ROOM_PAGE = 200;/u);
+  assert.match(wbSrc, /export const ROOM_PAGE_PHONE = 80;/u);
   assert.match(wbSrc, /export const TURNS_FIRST = 60;/u);
   assert.match(wbSrc, /export const TURNS_FIRST_PHONE = 30;/u);
-  assert.match(wbSrc, /export const TURNS_PAGE = 80;/u);
-  assert.match(wbSrc, /export const TURNS_PAGE_PHONE = 40;/u);
+  assert.match(wbSrc, /export const TURNS_PAGE = 140;/u);
+  assert.match(wbSrc, /export const TURNS_PAGE_PHONE = 60;/u);
   assert.match(fwSrc, /export const FEED_WINDOW = 24;/u);
   assert.match(fwSrc, /export const FEED_WINDOW_PHONE = 8;/u);
   assert.equal(TS.AUTO_LOAD_TOP_PX, 280);
+  assert.equal(TS.AUTO_CHAIN_MAX, 6);
+  assert.equal(TS.autoLoadTopPx(900, { desktop: true, follow: true }), 280);
+  assert.equal(TS.autoLoadTopPx(900, { desktop: true, follow: false }), 900);
+  assert.equal(TS.autoLoadTopPx(720, { desktop: false, follow: false }), 540);
 
   const base = {
     paneActive: true,
@@ -377,6 +381,10 @@ test('对话顶部自动续载阈值、桌面/手机分层批量与话题页去�
   assert.equal(TS.shouldAutoLoadOlder(base), true);
   assert.equal(TS.shouldAutoLoadOlder({ ...base, scrollTop: 280 }), true);
   assert.equal(TS.shouldAutoLoadOlder({ ...base, scrollTop: 281 }), false);
+  assert.equal(TS.shouldAutoLoadOlder({ ...base, desktop: true, follow: false, scrollTop: 720 }), true);
+  assert.equal(TS.shouldAutoLoadOlder({ ...base, desktop: true, follow: false, scrollTop: 721 }), false);
+  assert.equal(TS.shouldAutoLoadOlder({ ...base, desktop: false, follow: false, scrollTop: 540 }), true);
+  assert.equal(TS.shouldAutoLoadOlder({ ...base, desktop: false, follow: false, scrollTop: 541 }), false);
   assert.equal(TS.shouldAutoLoadOlder({ ...base, restored: false }), false);
   assert.equal(TS.shouldAutoLoadOlder({ ...base, fetchingOlder: true }), false);
   assert.equal(TS.shouldAutoLoadOlder({ ...base, olderError: true }), false);

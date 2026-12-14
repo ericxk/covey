@@ -707,3 +707,135 @@ export function rowHasTurnKey(row: FeedRow, key: string): boolean {
   if (row.kind === 'act') return row.turn.key === key;
   return row.items.some((item: ActRowItem) => item.turn.key === key);
 }
+
+/** 向上载入一次期望拿到的可见行与估算高度目标（约 1.8 屏桌面 / 1.5 屏手机），以及自适应补拉安全上限 */
+export const OLDER_TARGET_ROWS_DESKTOP = 18;
+export const OLDER_TARGET_ROWS_PHONE = 12;
+export const OLDER_TARGET_MIN_PX_DESKTOP = 1400;
+export const OLDER_TARGET_MIN_PX_PHONE = 900;
+export const OLDER_TARGET_SCREENS_DESKTOP = 1.8;
+export const OLDER_TARGET_SCREENS_PHONE = 1.5;
+export const OLDER_ADAPTIVE_MAX_PAGES_DESKTOP = 4;
+export const OLDER_ADAPTIVE_MAX_PAGES_PHONE = 3;
+export const OLDER_TOPIC_MAX_PAGES_DESKTOP = 3;
+export const OLDER_TOPIC_MAX_PAGES_PHONE = 2;
+
+const PHONE_LOCAL_MAX_DIALOGS = 14;
+const PHONE_LOCAL_MAX_GROUPS = 160;
+const DESKTOP_LOCAL_MAX_GROUPS = 600;
+const DAY_SEP_PX = 36;
+
+export interface FeedGain {
+  rows: number;
+  dialogs: number;
+  height: number;
+}
+
+function estimateTextBlockPx(text: string, charsPerLine: number, linePx: number, maxPx: number): number {
+  const trimmed: string = text.trim();
+  if (!trimmed) return 0;
+  let lines = 0;
+  for (const seg of trimmed.split('\n')) {
+    lines += Math.max(1, Math.ceil(seg.length / charsPerLine));
+  }
+  return Math.min(maxPx, lines * linePx);
+}
+
+/** 按正文长度、折叠规则与动态组单行尺寸估算一条 FeedRow 的视觉高度（纯函数，不碰 DOM） */
+export function estimateRowHeight(row: FeedRow, desktop: boolean): number {
+  if (row.kind === 'cluster') return desktop ? 42 : 46;
+  if (row.kind === 'act') {
+    if (row.actKind === 'collab' || row.actKind === 'collab_receipt' || row.actKind === 'question') {
+      return desktop ? 58 : 64;
+    }
+    return desktop ? 46 : 50;
+  }
+  let h = 0;
+  for (const o of row.group.owner) {
+    const text: string = o.display || o.body || '';
+    const textPx: number = estimateTextBlockPx(text, desktop ? 38 : 20, 22, 260);
+    const imgPx: number = o.images?.length ? 180 : 0;
+    h += 48 + textPx + imgPx;
+  }
+  const ag: TurnView | null = row.group.agent;
+  if (ag) {
+    if (row.autoReport) {
+      h += desktop ? 136 : 150;
+    } else {
+      const text: string = ag.body || '';
+      const textPx: number = estimateTextBlockPx(text, desktop ? 42 : 22, 23, desktop ? 440 : 380);
+      const imgPx: number = ag.images?.length ? 180 : 0;
+      h += 84 + textPx + imgPx;
+    }
+  }
+  return Math.max(h, desktop ? 96 : 108);
+}
+
+/** 估算一组折后 FeedRow 带来的总可见行数、对话块数与像素高度（含跨天分隔线） */
+export function estimateFeedGain(rows: readonly FeedRow[], desktop: boolean): FeedGain {
+  let height = 0;
+  let dialogs = 0;
+  let prevDay = '';
+  for (const r of rows) {
+    const curDay: string = r.at ? dayKey(r.at) : '';
+    if (curDay && prevDay && curDay !== prevDay) height += DAY_SEP_PX;
+    if (curDay) prevDay = curDay;
+    if (r.kind === 'dialog') dialogs += 1;
+    height += estimateRowHeight(r, desktop);
+  }
+  return { rows: rows.length, dialogs, height };
+}
+
+/** 计算单次向上载入的目标新增像素高度 */
+export function olderTargetHeight(clientHeight: number, desktop: boolean): number {
+  const vh: number = clientHeight > 0 ? clientHeight : (desktop ? 900 : 700);
+  return desktop
+    ? Math.max(OLDER_TARGET_MIN_PX_DESKTOP, Math.round(vh * OLDER_TARGET_SCREENS_DESKTOP))
+    : Math.max(OLDER_TARGET_MIN_PX_PHONE, Math.round(vh * OLDER_TARGET_SCREENS_PHONE));
+}
+
+/** 判定本次向上载入累计带来的折后内容是否足够翻阅一两屏 */
+export function isOlderGainEnough(
+  gain: Pick<FeedGain, 'rows' | 'height'>,
+  opts: { desktop: boolean; clientHeight: number; extraHeight?: number; extraRows?: number },
+): boolean {
+  const totalHeight: number = gain.height + (opts.extraHeight ?? 0);
+  const totalRows: number = gain.rows + (opts.extraRows ?? 0);
+  const targetRows: number = opts.desktop ? OLDER_TARGET_ROWS_DESKTOP : OLDER_TARGET_ROWS_PHONE;
+  return totalHeight >= olderTargetHeight(opts.clientHeight, opts.desktop) || totalRows >= targetRows;
+}
+
+/**
+ * 本地缓存已有未画组（start > 0）时，按折后可见内容计算本次应往前扩多少组：
+ * 遇到大段折叠动态（几十条折成 1 个轻量 DOM 行）时一次跨过去，避免原地扩窗只多 0–40px；
+ * 手机端同时限制单次新增重型对话块数，防止甩动时卡顿。
+ */
+export function computeLocalEarlierStep(p: {
+  groups: readonly Group[];
+  start: number;
+  desktop: boolean;
+  clientHeight: number;
+  baseStep: number;
+  ctx: FeedRowContext;
+}): { step: number; gain: FeedGain; reachesStart: boolean } {
+  const { groups, start, desktop, clientHeight, baseStep, ctx } = p;
+  if (start <= 0) {
+    return { step: 0, gain: { rows: 0, dialogs: 0, height: 0 }, reachesStart: true };
+  }
+  const maxGroups: number = Math.min(start, desktop ? DESKTOP_LOCAL_MAX_GROUPS : PHONE_LOCAL_MAX_GROUPS);
+  const chunk: number = Math.max(1, desktop ? baseStep : Math.max(baseStep, 24));
+  let take: number = Math.min(maxGroups, Math.max(1, baseStep));
+  let gain: FeedGain = estimateFeedGain(buildFeedRows(groups.slice(start - take, start), ctx), desktop);
+
+  while (take < maxGroups) {
+    if (isOlderGainEnough(gain, { desktop, clientHeight })) break;
+    if (!desktop && gain.dialogs >= PHONE_LOCAL_MAX_DIALOGS) break;
+    const nextTake: number = Math.min(maxGroups, take + chunk);
+    const nextGain: FeedGain = estimateFeedGain(buildFeedRows(groups.slice(start - nextTake, start), ctx), desktop);
+    if (!desktop && gain.dialogs > 0 && nextGain.dialogs > PHONE_LOCAL_MAX_DIALOGS) break;
+    take = nextTake;
+    gain = nextGain;
+  }
+
+  return { step: take, gain, reachesStart: take >= start };
+}

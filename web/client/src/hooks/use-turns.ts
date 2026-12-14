@@ -142,27 +142,69 @@ export function useTurns(key: string, enabled = true) {
 /** 往上翻加载更早一页的结果：已拉到新数据、没有更早了，或请求失败 */
 export type OlderLoadStatus = 'loaded' | 'empty' | 'error';
 
+/** 向上翻页的可选自适应补拉配置：未传 maxPages/shouldContinue 时默认只抓 1 页，与既有行为一致 */
+export interface LoadOlderOptions {
+  limit?: number;
+  /** 非定位模式下最多连续补拉的分页数（安全硬顶 8 页） */
+  maxPages?: number;
+  /** 每补拉一页后按本次累计新增轮次判断是否还需继续补拉（例如高折叠动态房间可见高度尚未达标） */
+  shouldContinue?: (addedTurns: readonly TurnView[], pagesLoaded: number) => boolean;
+}
+
+const ADAPTIVE_PAGE_HARD_CAP = 8;
+
 /** 往上翻到顶：取更早的一段并进缓存（K2）。untilSeq：一直取到这一轮也在里面（跳到 ?seq= 那一轮）。
- *  同一个话题同时只取一份；旧服务端（没有 has_more）不取 */
+ *  非定位模式支持按 shouldContinue 自适应连续补拉并在结束后一次性原子并入最新缓存；旧服务端（没有 has_more）不取 */
 const olderInFlight = new Map<string, Promise<OlderLoadStatus>>();
 
-export function loadOlderTurns(qc: QueryClient, key: string, untilSeq?: number, opts?: { limit?: number }): Promise<OlderLoadStatus> {
+export function loadOlderTurns(qc: QueryClient, key: string, untilSeq?: number, opts?: LoadOlderOptions): Promise<OlderLoadStatus> {
   const busy: Promise<OlderLoadStatus> | undefined = olderInFlight.get(key);
   if (busy) return busy;
   const pageLimit: number = opts?.limit ?? TURNS_PAGE;
+  const maxPages: number = untilSeq !== undefined
+    ? 12
+    : Math.max(1, Math.min(ADAPTIVE_PAGE_HARD_CAP, Math.floor(opts?.maxPages ?? 1)));
   const run = async (): Promise<OlderLoadStatus> => {
-    let got = false;
-    for (let i = 0; i < 12; i += 1) {
-      const cur: TurnsWire | undefined = qc.getQueryData<TurnsWire>(turnsKey(key));
-      const before: number | null = olderTurnsBefore(cur);
-      if (!cur || before === null || !hasOlder(cur)) break;
+    let working: TurnsWire | undefined = qc.getQueryData<TurnsWire>(turnsKey(key));
+    if (!working || !hasOlder(working)) return 'empty';
+    const seenKeys = new Set<string>(working.turns.map((t: TurnView) => t.key));
+    const addedTurns: TurnView[] = [];
+    const fetchedPages: TurnsWire[] = [];
+    let prevBefore: number | null = null;
+    for (let i = 0; i < maxPages; i += 1) {
+      const before: number | null = olderTurnsBefore(working);
+      if (!working || before === null || !hasOlder(working)) break;
+      if (prevBefore !== null && before >= prevBefore) break;
       if (untilSeq !== undefined && before <= untilSeq) break;
-      const res: TurnsWire = await fetchTurns(key, null, null, { limit: untilSeq !== undefined ? 200 : pageLimit, before, intent: 'user' });
-      qc.setQueryData<TurnsWire>(turnsKey(key), (c: TurnsWire | undefined) => (c ? withCursor(mergeTurnsOlder(c, res), cursorOf(c)) : c));
-      got = got || res.turns.length > 0;
-      if (untilSeq === undefined) break;
+      prevBefore = before;
+      let res: TurnsWire;
+      try {
+        res = await fetchTurns(key, null, null, { limit: untilSeq !== undefined ? 200 : pageLimit, before, intent: 'user' });
+      } catch {
+        if (fetchedPages.length > 0) break;
+        return 'error';
+      }
+      fetchedPages.push(res);
+      working = mergeTurnsOlder(working, res);
+      for (const t of res.turns) {
+        if (!seenKeys.has(t.key)) {
+          seenKeys.add(t.key);
+          addedTurns.push(t);
+        }
+      }
+      const wantMore: boolean = untilSeq === undefined && res.turns.length > 0
+        && Boolean(opts?.shouldContinue?.(addedTurns, fetchedPages.length));
+      if (!res.turns.length || !hasOlder(working)) break;
+      if (untilSeq === undefined && !wantMore) break;
     }
-    return got ? 'loaded' : 'empty';
+    if (!fetchedPages.length) return 'empty';
+    qc.setQueryData<TurnsWire>(turnsKey(key), (latest: TurnsWire | undefined) => {
+      if (!latest) return latest;
+      let next: TurnsWire = latest;
+      for (const page of fetchedPages) next = mergeTurnsOlder(next, page);
+      return withCursor(next, cursorOf(latest));
+    });
+    return fetchedPages.some((p: TurnsWire) => p.turns.length > 0) ? 'loaded' : 'empty';
   };
   const p: Promise<OlderLoadStatus> = run().catch((): OlderLoadStatus => 'error').finally(() => olderInFlight.delete(key));
   olderInFlight.set(key, p);
@@ -343,14 +385,15 @@ export function useRoomTurns(
   });
 }
 
-/** 房间往上翻到顶：取更早的一段（K3）；带 until 时循环往回取到目标轮次（最多 12 页） */
+/** 房间往上翻到顶：取更早的一段（K3）；带 until 时循环往回取到目标轮次（最多 12 页），
+ *  非定位模式支持按 shouldContinue 自适应连续补拉并一次性原子并入最新缓存，避免折叠动态房间频繁停顿 */
 const roomOlder = new Map<string, Promise<OlderLoadStatus>>();
 
 export function loadOlderRoom(
   qc: QueryClient,
   projectOrSpec: string | null | RoomQuerySpec = null,
   until?: { topicKey: string; seq: number },
-  opts?: { limit?: number; scope?: RoomScopeKind; role?: RoomRoleFilter; unreadOnly?: boolean },
+  opts?: LoadOlderOptions & RoomTurnsOptions,
 ): Promise<OlderLoadStatus> {
   const spec = resolveRoomSpec(projectOrSpec, opts);
   const { scope, project: roomProject, role, unreadOnly } = spec;
@@ -366,27 +409,62 @@ export function loadOlderRoom(
     return own.length > 0 && own.every((t: TurnView) => t.seq <= until.seq);
   };
   const run = async (): Promise<OlderLoadStatus> => {
-    let loadedAny = false;
-    const steps: number = until ? 12 : 1;
+    let working: RoomWire | undefined = qc.getQueryData<RoomWire>(key);
+    if (!working || !hasOlder(working)) return 'empty';
+    if (until && reached(working)) return 'loaded';
+    const steps: number = until
+      ? 12
+      : Math.max(1, Math.min(ADAPTIVE_PAGE_HARD_CAP, Math.floor(opts?.maxPages ?? 1)));
+    const seenKeys = new Set<string>(working.turns.map((t: TurnView) => t.key));
+    const addedTurns: TurnView[] = [];
+    const fetchedPages: RoomWire[] = [];
+    let prevBefore: number | null = null;
+    let markNoMore = false;
     for (let step = 0; step < steps; step += 1) {
-      const cur: RoomWire | undefined = qc.getQueryData<RoomWire>(key);
-      if (!cur || !hasOlder(cur)) return loadedAny ? 'loaded' : 'empty';
-      if (until && reached(cur)) return 'loaded';
-      const before: number | null = olderRoomBefore(cur);
+      if (!working || !hasOlder(working)) break;
+      if (until && reached(working)) break;
+      const before: number | null = olderRoomBefore(working);
       if (before === null) {
         // 说还有更早的，却找不到起点（轮次都没有时刻）：当没有了，别留一个点不动的按钮
-        qc.setQueryData<RoomWire>(key, (c: RoomWire | undefined) => (c ? withCursor({ ...c, has_more: false }, cursorOf(c)) : c));
-        return loadedAny ? 'loaded' : 'empty';
+        markNoMore = true;
+        break;
       }
-      const res: RoomWire = await fetchRoom(null, { limit: pageLimit, before, intent: 'user', scope, project: roomProject, role, unreadOnly });
-      qc.setQueryData<RoomWire>(key, (c: RoomWire | undefined) => (c ? withCursor(mergeRoomOlder(c, res), cursorOf(c)) : c));
-      if (!res.turns.length) return loadedAny ? 'loaded' : 'empty';
-      loadedAny = true;
-      if (!until) return 'loaded';
-      const after: RoomWire | undefined = qc.getQueryData<RoomWire>(key);
-      if (after && reached(after)) return 'loaded';
+      if (prevBefore !== null && before >= prevBefore) break;
+      prevBefore = before;
+      let res: RoomWire;
+      try {
+        res = await fetchRoom(null, { limit: pageLimit, before, intent: 'user', scope, project: roomProject, role, unreadOnly });
+      } catch {
+        if (fetchedPages.length > 0) break;
+        return 'error';
+      }
+      fetchedPages.push(res);
+      working = mergeRoomOlder(working, res);
+      for (const t of res.turns) {
+        if (!seenKeys.has(t.key)) {
+          seenKeys.add(t.key);
+          addedTurns.push(t);
+        }
+      }
+      const wantMore: boolean = !until && res.turns.length > 0
+        && Boolean(opts?.shouldContinue?.(addedTurns, fetchedPages.length));
+      if (!res.turns.length || !hasOlder(working)) break;
+      if (until) {
+        if (reached(working)) break;
+      } else if (!wantMore) {
+        break;
+      }
     }
-    return loadedAny ? 'loaded' : 'empty';
+    if (fetchedPages.length > 0 || markNoMore) {
+      qc.setQueryData<RoomWire>(key, (latest: RoomWire | undefined) => {
+        if (!latest) return latest;
+        let next: RoomWire = latest;
+        for (const page of fetchedPages) next = mergeRoomOlder(next, page);
+        if (markNoMore) next = { ...next, has_more: false };
+        return withCursor(next, cursorOf(latest));
+      });
+    }
+    return fetchedPages.some((p: RoomWire) => p.turns.length > 0) ? 'loaded' : 'empty';
   };
   const p: Promise<OlderLoadStatus> = run().catch((): OlderLoadStatus => 'error').finally(() => roomOlder.delete(id));
   roomOlder.set(id, p);

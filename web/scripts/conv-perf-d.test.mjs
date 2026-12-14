@@ -442,8 +442,9 @@ test('useFeedWindow 补滑窗回底裁剪、virtual.tsx 消除无依赖 useLayou
       useState: (v) => [typeof v === 'function' ? v() : v, () => {}],
     },
     './topicSlot': {
-      AUTO_CHAIN_MAX: 3,
+      AUTO_CHAIN_MAX: 6,
       AUTO_LOAD_TOP_PX: 280,
+      autoLoadTopPx: () => 280,
       computeFeedStart: (len, win, lineIdx) => Math.max(0, Math.min(len - win, lineIdx >= 0 ? lineIdx - 2 : Infinity)),
       shouldAutoLoadOlder: () => false,
     },

@@ -82,7 +82,7 @@ import './conversation-c.css';
 import './history-search.css';
 import './m/conversation.css';
 import { replyRefs, type ReplyRef } from './replyRef';
-import { activityReplyLabel, buildRoom, filterActivityRows, handoverGoes, onlyLead, roomQuestion, speaker, type HandoverGo, type RoomTurn, type Speaker } from './room';
+import { activityReplyLabel, buildRoom, handoverGoes, roomQuestion, scopeRoomTurns, speaker, type HandoverGo, type RoomScopeProjection, type RoomTurn, type Speaker } from './room';
 import { RoleAvatar, RouteWho, toQuestion } from './RoomBits';
 import { SelectionToolbar } from './SelectionToolbar';
 import { NoteExcerptCtx, type NoteExcerptRequest } from './noteExcerptCtx';
@@ -94,7 +94,7 @@ import { groupTurns, knownKey, mentionInfo, roomCollabs, topicRows, type Group, 
 import { UnreadLine, LivePill, ContextMeter, PendingList, QuestionSlot, chatMarks, usePageVisible } from './ConvBits';
 import { QueuedBubbles } from './QueuedBubbles';
 import { canDo } from './webOps';
-import { buildFeedRows, keepClusterKeys, rowHasTurnKey, rowMatchesTarget, type ActRowItem, type FeedRow } from './feedRows';
+import { buildFeedRows, keepClusterKeys, rowHasTurnKey, rowMatchesTarget, type ActRowItem, type FeedRow, type FeedRowContext } from './feedRows';
 import { FoldContext, foldScope, type FoldScope } from './foldMemory';
 import { ActCluster, ActRow } from './ActRow';
 import { artifactRefKey } from './docRoute';
@@ -256,10 +256,27 @@ export const Conversation: React.FC<{
     () => (roomReadKey ? U.mergeReadMark(snap?.room_reads?.[roomReadKey], rq.data?.room_read ?? null) : null),
     [roomReadKey, snap?.room_reads, rq.data?.room_read],
   );
+  const roomProjection: RoomScopeProjection | undefined = useMemo(() => {
+    if (!room) return undefined;
+    const butlerId: string | null = rq.data?.butler_key ?? snap?.butler_key ?? null;
+    const effectiveActivityMark: U.ReadMark | null = isActivityRoom
+      ? U.mergeReadMark(U.loadRoomMark('activity'), serverReadMark)
+      : null;
+    return {
+      lead: room.lead,
+      isActivityRoom,
+      role: room.role,
+      memberKey: room.memberKey,
+      unreadOnly: room.unreadOnly,
+      activityMark: effectiveActivityMark,
+      butlerKey: butlerId,
+      snap,
+    };
+  }, [room, rq.data?.butler_key, snap, isActivityRoom, serverReadMark]);
   const prevRoom = useRef<RoomTurn[] | null>(null);
   const { roomTurns, unfilteredRoomLatest } = useMemo<{ roomTurns: RoomTurn[]; unfilteredRoomLatest: U.ReadMark | null }>(() => {
-    if (!room || !rq.data) return { roomTurns: [], unfilteredRoomLatest: null };
-    const butlerId: string | null = rq.data.butler_key ?? snap?.butler_key ?? null;
+    if (!room || !rq.data || !roomProjection) return { roomTurns: [], unfilteredRoomLatest: null };
+    const butlerId: string | null = roomProjection.butlerKey;
     const all: RoomTurn[] = roomCollabs(
       buildRoom({
         turns: rq.data.turns,
@@ -275,40 +292,11 @@ export const Conversation: React.FC<{
       butlerId,
     );
     const unfilteredLatest: U.ReadMark | null = U.latestMark(all);
-    let out: RoomTurn[];
-    if (room.lead) {
-      out = onlyLead(all, room.lead.key, room.lead.project, snap, rq.data.butler_key ?? null);
-    } else if (isActivityRoom) {
-      const effectiveActivityMark: U.ReadMark | null = U.mergeReadMark(U.loadRoomMark('activity'), serverReadMark);
-      out = filterActivityRows(all, {
-        role: room.role,
-        memberKey: room.memberKey,
-        butlerKey: butlerId,
-        snap,
-        unreadOnly: room.unreadOnly,
-        activityMark: effectiveActivityMark,
-        homeReads: snap?.room_reads ?? null,
-      });
-    } else {
-      // 纯管家页优先信任后端 v83 写入的 feed_scopes（冻结历史归属不漂移），老数据回退当前独立话题集合
-      const looseKeys = new Set<string>(
-        (snap?.topics ?? []).filter((t: SnapshotTopic) => t.kind === 'topic' && !t.project_key && !t.chat && t.key !== butlerId).map((t: SnapshotTopic) => t.key),
-      );
-      out = all
-        .filter((r: RoomTurn) => {
-          if (r.synth === 'project') return false;
-          if (r.topic_key === butlerId || r.home_room === 'butler') return true;
-          if (r.synth === 'sent') return Boolean(r.ref && (r.ref === butlerId || looseKeys.has(r.ref)));
-          if (r.synth === 'question') return r.topic_key === butlerId || looseKeys.has(r.topic_key);
-          if (Array.isArray(r.feed_scopes)) return r.feed_scopes.includes('butler');
-          return looseKeys.has(r.topic_key);
-        })
-        .map((r: RoomTurn, i: number) => ({ ...r, seq: i + 1 }));
-    }
+    const out: RoomTurn[] = scopeRoomTurns(all, roomProjection);
     const st: RoomTurn[] = stableList(prevRoom.current, out, (t: RoomTurn) => t.key, 3);
     prevRoom.current = st;
     return { roomTurns: st, unfilteredRoomLatest: unfilteredLatest };
-  }, [room, rq.data, snap, isActivityRoom, serverReadMark]);
+  }, [room, rq.data, snap, roomProjection]);
   const collabs: CollabView[] = (room ? rq.data?.collabs : ownData?.collabs) ?? NO_COLLABS;
   const collabMap = useMemo(() => new Map<string, CollabView>(collabs.map((c: CollabView) => [c.key, c])), [collabs]);
   const butlerKey: string | null = rq.data?.butler_key ?? snap?.butler_key ?? null;
@@ -517,17 +505,21 @@ export const Conversation: React.FC<{
     [groups, room, topicKey],
   );
   const older: boolean = room ? hasOlder(rq.data) : hasOlder(ownData);
+  const feedRowCtx: FeedRowContext = useMemo(
+    () => ({ mode, room, topicKey, butlerKey, snap, collabs: collabMap, replyMap }),
+    [mode, room, topicKey, butlerKey, snap, collabMap, replyMap],
+  );
   const { shown, canEarlier, olderSeen, retryOlder, fetchingOlder, olderError, autoCapped, setJump, focusCollab, pendingTarget, onFeedScroll } = useFeedWindow({
-    topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, older, qc, box, fs, scrollCause, quietFor, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl,
+    topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, roomProjection, feedRowCtx, older, qc, box, fs, scrollCause, quietFor, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl,
   });
   // 条目三层收拢与动态组自动合并：对话块 / 动作行 / 动态组
   // 动态组沿用上一次的 key（feedRows.keepClusterKeys）：窗口起点后挪、并组边界前后挪时整组不重挂、不折起
   const prevFeedRows = useRef<FeedRow[] | null>(null);
   const feedRows: FeedRow[] = useMemo(() => {
-    const kept: FeedRow[] = keepClusterKeys(prevFeedRows.current, buildFeedRows(shown, { mode, room, topicKey, butlerKey, snap, collabs: collabMap, replyMap }));
+    const kept: FeedRow[] = keepClusterKeys(prevFeedRows.current, buildFeedRows(shown, feedRowCtx));
     prevFeedRows.current = kept;
     return kept;
-  }, [shown, mode, room, topicKey, butlerKey, snap, collabMap, replyMap]);
+  }, [shown, feedRowCtx]);
   const topicWakePaired = useMemo(
     () => (mode === 'topic'
       ? pairTopicWakeTriggers(feedRows, {

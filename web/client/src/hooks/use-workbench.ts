@@ -10,7 +10,7 @@ export {
 export { useMe, useCompactSnap, snapshotFetched, snapshotTier, snapshotTierOf, useSnapshotLive, useSnapshotTier, seedBootMeta, prefetchBootSnapshot, fetchSnapshotMerged, setPollPath, setPollPages, planStaggeredRefetch, FOREGROUND_STAGGER_MS, useSnapshot, useSnapshotOps, useTopicByNumber, useSearchResult, useStats, useUsage, useUsageDetail, useUsageReport, useReport } from './use-snapshot';
 export type { SnapshotTier } from './use-snapshot';
 export { afterOf, keepCursor, fetchMerged, useTurns, loadOlderTurns, useRoomTurns, loadOlderRoom, isRoomFetched, panePollInterval, UNFOCUSED_POLL_MS } from './use-turns';
-export type { OlderLoadStatus } from './use-turns';
+export type { LoadOlderOptions, OlderLoadStatus } from './use-turns';
 export { topicOfPath, prefetchTurns, hoverPrefetch, useWarmup, abortPrefetch, WARM_STALE_MS } from './use-prefetch';
 export { SETTINGS_KEY, useSettings, TIDY_KEY, LEDGER_KEY, MEMORY_KEY, useTidy, useLedger, useMemory, MEMORY_INDEX_KEY, useMemoryIndex, useMemoryMode, useMemoryKey, UPGRADE_KEY, useUpgrade, QUOTA_KEY, useQuota, SCHEDULES_KEY, useSchedules, HOME_FILES_KEY, useMemoryKeys, useWebOps, useWebContract } from './use-settings-data';
 export type { MemoryMode } from './use-settings-data';

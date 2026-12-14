@@ -294,7 +294,9 @@ test('源码结构守护：纯管家去 MemberMenu、桌面侧栏方案 B 树顶
   const scrollSrc = readSrc('cv/useFeedScroll.ts');
   assert.match(scrollSrc, /suspendAutoRead/u, '过滤态须暂停滚底自动推进全局已读水位');
   const convSrc = readSrc('cv/Conversation.tsx');
-  assert.match(convSrc, /Array\.isArray\(r\.feed_scopes\)\)\s*return\s*r\.feed_scopes\.includes\('butler'\)/u, '纯管家页须优先按冻结的 feed_scopes 保留历史归属');
+  const roomSrc = readSrc('cv/room.ts');
+  assert.match(convSrc, /scopeRoomTurns\(all, roomProjection\)/u, 'Conversation 须复用 scopeRoomTurns 统一过滤房间视图');
+  assert.match(roomSrc, /Array\.isArray\(r\.feed_scopes\)\)\s*return\s*r\.feed_scopes\.includes\('butler'\)/u, '纯管家页须优先按冻结的 feed_scopes 保留历史归属');
   assert.match(convSrc, /const suspendAutoRead: boolean = Boolean\(isActivityRoom/u);
   const actSrc = readSrc('cv/ActivityPage.tsx');
   assert.match(actSrc, /data-testid="activity-empty-unread"/u, '只看未读空态须提供一键切回全部按钮');

@@ -10,10 +10,24 @@ import { usePaneNavigate } from './PaneContext';
 import * as F from './scrollFollow';
 import { nextWin } from './feedWindow';
 import * as U from './unread';
-import { resolveRoomSeqTarget, type RoomTurn } from './room';
+import { buildRoom, resolveRoomSeqTarget, scopeRoomTurns, type RoomScopeProjection, type RoomTurn } from './room';
+import {
+  buildFeedRows,
+  computeLocalEarlierStep,
+  estimateFeedGain,
+  isOlderGainEnough,
+  OLDER_ADAPTIVE_MAX_PAGES_DESKTOP,
+  OLDER_ADAPTIVE_MAX_PAGES_PHONE,
+  OLDER_TOPIC_MAX_PAGES_DESKTOP,
+  OLDER_TOPIC_MAX_PAGES_PHONE,
+  type FeedGain,
+  type FeedRow,
+  type FeedRowContext,
+} from './feedRows';
 import {
   AUTO_CHAIN_MAX,
   AUTO_LOAD_TOP_PX,
+  autoLoadTopPx,
   canFetchTopicForLocate,
   computeFeedStart,
   isLocateTerminal,
@@ -26,7 +40,7 @@ import {
   willWindowExpandStart,
   type LocateAction,
 } from './topicSlot';
-import type { Group } from './collab';
+import { groupTurns, type Group } from './collab';
 
 
 /** 末屏窗口化：首帧轻绘少量组，下一帧桌面扩到 24 组（手机保持 8 组轻量），往上滚近顶部自动续载并锚定阅读位置。
@@ -37,9 +51,9 @@ export const FEED_WINDOW_PHONE = 8;
 const FEED_WINDOW_PHONE_FIRST = 4;
 /** 电脑第一帧画最后这么多组，下一帧扩到 FEED_WINDOW */
 const FEED_WINDOW_FIRST = 8;
-const FEED_STEP = 100;
-/** 手机上往上续一次多画几组：一次画 40 组（不再有 content-visibility 跳过屏外的）在甩动中要卡几百毫秒，分小步画 */
-const FEED_STEP_PHONE = 16;
+const FEED_STEP = 200;
+/** 手机上往上续一次的基础步长：普通对话保持轻量，遇到连续折叠动态由 computeLocalEarlierStep 按折后可见内容自动跨越 */
+const FEED_STEP_PHONE = 24;
 /** 回到最底部、手指离开、滚动停稳超过该时长（ms）后收窄扩大的滑窗，释放视口外历史 DOM；收到哪按留下的像素定（topicSlot.ts trimStartByHeight） */
 const TRIM_IDLE_MS = 1500;
 const TRIM_MARGIN_DESKTOP = 16;
@@ -73,7 +87,7 @@ export function shouldTrimFeedWindow(p: TrimWindowInput): boolean {
   const nextStart: number = computeFeedStart(p.groupsLen, p.baseWin, p.lineIdx);
   return nextStart > p.start;
 }
-export { AUTO_CHAIN_MAX, AUTO_LOAD_TOP_PX, shouldAutoLoadOlder };
+export { AUTO_CHAIN_MAX, AUTO_LOAD_TOP_PX, autoLoadTopPx, shouldAutoLoadOlder };
 /** 一组的稳定 key（分组每次重算都是新对象，按它找回上一次的同一组）：有原话按第一句原话，回答出来以后不换（和 feedRows 对话块的 key 一致） */
 export const groupKey = (g: Group): string => (g.owner.length ? `o:${g.owner[0].key}` : (g.agent?.key ?? ''));
 
@@ -122,10 +136,10 @@ function findSeqElement(root: HTMLElement | null, seq: number, topicKey: string 
 }
 
 /**
- * 对话的末屏窗口：首帧轻绘下一帧扩窗、滚近顶部约 280px 自动续载更早对话并稳稳锚定阅读位置，
- * 以及按 ?seq=、?turn=、刻度栏、?collab= 定位到那一轮（不在窗口里就先把窗口放到它）。
+ * 对话的末屏窗口：首帧轻绘下一帧扩窗、主动往上翻阅时提前静默预载更早对话并稳稳锚定阅读位置，
+ * 对高折叠动态房间按折后可见内容自适应补拉，以及按 ?seq=、?turn=、刻度栏、?collab= 定位到那一轮。
  */
-export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, older, qc, box, fs, scrollCause, quietFor, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl }: {
+export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, roomProjection, feedRowCtx, older, qc, box, fs, scrollCause, quietFor, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl }: {
   topicKey: string;
   desktop: boolean;
   groups: Group[];
@@ -135,6 +149,10 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   room: { lead?: { key: string; project: string } } | undefined;
   roomProject: string | null;
   roomSpec?: RoomQuerySpec;
+  /** 房间投影上下文：供向上翻页自适应补拉按当前视图口径估算折后新增高度 */
+  roomProjection?: RoomScopeProjection;
+  /** 折叠行分类上下文：供本地扩窗与网络补拉按 buildFeedRows 折后结果衡量新增内容 */
+  feedRowCtx?: FeedRowContext;
   /** 服务端说还有更早的（K2/K3 的 has_more） */
   older: boolean;
   qc: QueryClient;
@@ -201,6 +219,12 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   groupsRef.current = groups;
   const canEarlierRef = useRef<boolean>(canEarlier);
   canEarlierRef.current = canEarlier;
+  const desktopRef = useRef<boolean>(desktop);
+  desktopRef.current = desktop;
+  const roomProjectionRef = useRef<RoomScopeProjection | undefined>(roomProjection);
+  roomProjectionRef.current = roomProjection;
+  const feedRowCtxRef = useRef<FeedRowContext | undefined>(feedRowCtx);
+  feedRowCtxRef.current = feedRowCtx;
   const [fetchingOlder, setFetchingOlder] = useState<boolean>(false);
   const [olderError, setOlderError] = useState<boolean>(false);
   const [autoCapped, setAutoCapped] = useState<boolean>(false);
@@ -236,7 +260,10 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     if (withSafetyTimeout) {
       growTimer.current = window.setTimeout(() => {
         growTimer.current = 0;
-        if (!fetchingOlderRef.current) grow.current = null;
+        if (!fetchingOlderRef.current) {
+          grow.current = null;
+          window.requestAnimationFrame(() => checkAutoLoadRef.current());
+        }
       }, 600);
     }
   }, []);
@@ -278,31 +305,90 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
 
   const earlier = (manual = false): void => {
     const el: HTMLDivElement | null = box.current;
-    const step: number = desktop ? FEED_STEP : FEED_STEP_PHONE;
+    const clientHeight: number = el?.clientHeight ?? 0;
+    const baseStep: number = desktop ? FEED_STEP : FEED_STEP_PHONE;
     if (manual) {
       olderErrorRef.current = false;
       setOlderError(false);
       autoChainRef.current = 0;
       setAutoCapped(false);
     }
+    let carriedGain: FeedGain = { rows: 0, dialogs: 0, height: 0 };
+    let countedChain = false;
     if (start > 0) {
+      const ctx: FeedRowContext | undefined = feedRowCtxRef.current;
+      const local = ctx
+        ? computeLocalEarlierStep({ groups: groupsRef.current, start, desktop, clientHeight, baseStep, ctx })
+        : { step: Math.min(start, baseStep), gain: { rows: 0, dialogs: 0, height: 0 }, reachesStart: baseStep >= start };
       // 内容马上在上面长出来：记下离底多远，画完放回去；窗口至少要越过现在的起点（未读分界线钉住的起点也算）
       if (el) armGrow(el.scrollHeight - el.scrollTop);
-      if (!manual) autoChainRef.current += 1;
-      setWin((w: number) => nextWin(w, { t: 'earlier', len: groupsLenRef.current, start, step }));
-      return;
+      if (!manual) {
+        autoChainRef.current += 1;
+        countedChain = true;
+      }
+      setWin((w: number) => nextWin(w, { t: 'earlier', len: groupsLenRef.current, start, step: local.step }));
+      const localEnough: boolean = !ctx || !local.reachesStart || isOlderGainEnough(local.gain, { desktop, clientHeight });
+      if (localEnough || !older || fetchingOlderRef.current) return;
+      // 本地仅剩一小截折叠尾巴时，顺手直通网络补拉并共享本次续载计数，避免先停一拍再拉
+      carriedGain = local.gain;
     }
     if (!older || fetchingOlderRef.current) return;
     fetchingOlderRef.current = true;
     setFetchingOlder(true);
     olderErrorRef.current = false;
     setOlderError(false);
-    if (!manual) autoChainRef.current += 1;
+    if (!manual && !countedChain) autoChainRef.current += 1;
     // 在异步请求发出去之前先记离底距离，用户等待期间若继续滚由 onFeedScroll 实时刷新，确保回填当帧即稳稳锚定
     if (el) armGrow(el.scrollHeight - el.scrollTop, false);
+    let addedCount = 0;
+    let lastGain: FeedGain | null = null;
+    const estimateGain = (addedTurns: readonly TurnView[]): FeedGain | null => {
+      const ctx: FeedRowContext | undefined = feedRowCtxRef.current;
+      if (!ctx) return null;
+      if (room) {
+        const proj: RoomScopeProjection | undefined = roomProjectionRef.current;
+        if (!proj) return null;
+        // 估算纯历史新增高度时剥离当前待答问题与待发队列，避免把现存元素重复算入新增分量
+        const snapWithoutOpenQuestions = proj.snap ? { ...proj.snap, questions: [] } : undefined;
+        const built: RoomTurn[] = buildRoom({
+          turns: [...addedTurns],
+          outbox: [],
+          snap: snapWithoutOpenQuestions,
+          butler: proj.butlerKey,
+          wakes: Boolean(proj.lead),
+          hasOlder: true,
+        });
+        const scoped: RoomTurn[] = scopeRoomTurns(built, { ...proj, snap: snapWithoutOpenQuestions });
+        const rows: FeedRow[] = buildFeedRows(groupTurns(scoped), { ...ctx, snap: snapWithoutOpenQuestions, replyMap: undefined });
+        return estimateFeedGain(rows, desktop);
+      }
+      const rows: FeedRow[] = buildFeedRows(groupTurns([...addedTurns]), { ...ctx, replyMap: undefined });
+      return estimateFeedGain(rows, desktop);
+    };
+    const shouldContinue = (addedTurns: readonly TurnView[]): boolean => {
+      addedCount = addedTurns.length;
+      if (!addedTurns.length) return true;
+      const gain: FeedGain | null = estimateGain(addedTurns);
+      lastGain = gain;
+      if (!gain) return false;
+      return !isOlderGainEnough(gain, {
+        desktop,
+        clientHeight,
+        extraHeight: carriedGain.height,
+        extraRows: carriedGain.rows,
+      });
+    };
     const req: Promise<OlderLoadStatus> = room
-      ? loadOlderRoom(qc, roomSpec ?? roomProject, undefined, { limit: desktop ? ROOM_PAGE : ROOM_PAGE_PHONE })
-      : loadOlderTurns(qc, topicKey, undefined, { limit: desktop ? TURNS_PAGE : TURNS_PAGE_PHONE });
+      ? loadOlderRoom(qc, roomSpec ?? roomProject, undefined, {
+          limit: desktop ? ROOM_PAGE : ROOM_PAGE_PHONE,
+          maxPages: desktop ? OLDER_ADAPTIVE_MAX_PAGES_DESKTOP : OLDER_ADAPTIVE_MAX_PAGES_PHONE,
+          shouldContinue,
+        })
+      : loadOlderTurns(qc, topicKey, undefined, {
+          limit: desktop ? TURNS_PAGE : TURNS_PAGE_PHONE,
+          maxPages: desktop ? OLDER_TOPIC_MAX_PAGES_DESKTOP : OLDER_TOPIC_MAX_PAGES_PHONE,
+          shouldContinue,
+        });
     void req.then((status: OlderLoadStatus) => {
       if (status === 'error') {
         olderErrorRef.current = true;
@@ -310,15 +396,18 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
         clearGrow();
         return;
       }
-      if (status === 'loaded') {
-        const e: HTMLDivElement | null = box.current;
-        if (e) armGrow(e.scrollHeight - e.scrollTop);
-        setWin((w: number) => nextWin(w, { t: 'earlier', len: groupsLenRef.current, start: startRef.current, step }));
+      if (status === 'empty') {
+        clearGrow();
+        return;
       }
+      // 桌面直接展开本批全部新增组；手机端遇到高折叠动态也整批跨过，仅在密集纯对话页按轻量步长分段渲染防甩动掉帧
+      const phoneHeavyDialogs: boolean = !desktop && Boolean(lastGain && lastGain.dialogs > 14);
+      const expandStep: number = phoneHeavyDialogs ? baseStep : Math.max(baseStep, addedCount);
+      setWin((w: number) => nextWin(w, { t: 'earlier', len: groupsLenRef.current, start: startRef.current, step: expandStep }));
     }).finally(() => {
       fetchingOlderRef.current = false;
       setFetchingOlder(false);
-      // 没长出来（取空了、失败了）就别留着，免得以后哪次重排时拽一下
+      // 没长出来（取空了、失败了）已提前清掉；成功路径若当帧尚未由 useLayoutEffect 消费，则挂安全超时防锁死
       if (grow.current !== null) {
         armGrow(grow.current, true);
       }
@@ -335,7 +424,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       fs.current = { ...fs.current, ownTop: el.scrollTop, lastTop: el.scrollTop };
       return;
     }
-    if (grow.current === null) return;
+    if (grow.current === null || fetchingOlderRef.current) return;
     // 跟随时锚到底；没跟随时阅读位置已经在这次提交里稳住了：浏览器自己的滚动锚定，加上 FeedAnchor 补齐它没补的那点。
     // 不再按扩窗前量的离底距离把 scrollTop 写回去：从量到画完之间你的惯性还在走、在跑的一轮也可能把下面撑高，
     // 照旧值写回去会把这段路程抹掉，内容往回跳一截（甩动中扩窗实测倒退 117px）
@@ -344,7 +433,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       fs.current = { ...fs.current, ownTop: el.scrollTop, lastTop: el.scrollTop };
     }
     clearGrow();
-  }, [firstShown, clearGrow]);
+  }, [firstShown, groups.length, fetchingOlder, clearGrow]);
 
   // 刻度导航（JumpRail）点的跳转：和链接里的 ?seq= 走同一条路（展开那一轮、滚过去、闪一下），不改地址；换了地址就以地址为准
   const [jump, setJump] = useState<{ seq: number; topicKey?: string; id: number; at: string } | null>(null);
@@ -395,6 +484,9 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     const el: HTMLDivElement | null = box.current;
     if (!el || !paneActiveRef.current || el.closest('.kp-off')) return;
     if (grow.current !== null) return;
+    const isDesktop: boolean = desktopRef.current;
+    const isFollow: boolean = fs.current.follow;
+    const topPx: number = autoLoadTopPx(el.clientHeight, { desktop: isDesktop, follow: isFollow });
     const canRun: boolean = shouldAutoLoadOlder({
       paneActive: paneActiveRef.current,
       hold,
@@ -407,13 +499,15 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       clientHeight: el.clientHeight,
       autoChain: autoChainRef.current,
       hasPendingJump: hasPendingJumpRef.current,
+      desktop: isDesktop,
+      follow: isFollow,
     });
     if (canRun) {
       earlierRef.current(false);
     } else if (
       paneActiveRef.current && !hold && loaded && restored.current && canEarlierRef.current
       && !fetchingOlderRef.current && !olderErrorRef.current && !hasPendingJumpRef.current
-      && el.clientHeight > 0 && el.scrollTop <= AUTO_LOAD_TOP_PX && autoChainRef.current >= AUTO_CHAIN_MAX
+      && el.clientHeight > 0 && el.scrollTop <= topPx && autoChainRef.current >= AUTO_CHAIN_MAX
     ) {
       setAutoCapped(true);
     }
@@ -498,7 +592,8 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       grow.current = root.scrollHeight - root.scrollTop;
       return;
     }
-    if (root.scrollTop > AUTO_LOAD_TOP_PX) {
+    const topPx: number = autoLoadTopPx(root.clientHeight, { desktop: desktopRef.current, follow: fs.current.follow });
+    if (root.scrollTop > topPx) {
       // 只有你滚离了顶部才把续载计数清零：扩窗锚定、回底裁剪这些程序自己的滚动不算，不然 AUTO_CHAIN_MAX 护栏永远拦不住自己和自己来回拉
       if (autoChainRef.current > 0 && scrollCause.current === 'user') {
         autoChainRef.current = 0;

@@ -542,6 +542,51 @@ export function onlyLead(rows: RoomTurn[], lead: string, project: string, snap: 
   return ordered.map((t: RoomTurn, i: number) => ({ ...t, seq: i + 1 }));
 }
 
+export interface RoomScopeProjection {
+  lead?: { key: string; project: string };
+  isActivityRoom: boolean;
+  role?: RoomRoleFilter;
+  memberKey?: string | null;
+  unreadOnly?: boolean;
+  activityMark?: RoomReadMark | null;
+  butlerKey: string | null;
+  snap: SnapshotResponse | undefined;
+}
+
+/** 按当前房间视图（专项负责人 / 全部动态 / 纯管家）过滤时间线行，供主渲染与向上翻页自适应补拉共用同一口径 */
+export function scopeRoomTurns(all: RoomTurn[], opts: RoomScopeProjection): RoomTurn[] {
+  if (opts.lead) {
+    return onlyLead(all, opts.lead.key, opts.lead.project, opts.snap, opts.butlerKey);
+  }
+  if (opts.isActivityRoom) {
+    return filterActivityRows(all, {
+      role: opts.role,
+      memberKey: opts.memberKey,
+      butlerKey: opts.butlerKey,
+      snap: opts.snap,
+      unreadOnly: opts.unreadOnly,
+      activityMark: opts.activityMark ?? null,
+      homeReads: opts.snap?.room_reads ?? null,
+    });
+  }
+  const butlerId: string | null = opts.butlerKey;
+  const looseKeys = new Set<string>(
+    (opts.snap?.topics ?? [])
+      .filter((t: SnapshotTopic) => t.kind === 'topic' && !t.project_key && !t.chat && t.key !== butlerId)
+      .map((t: SnapshotTopic) => t.key),
+  );
+  return all
+    .filter((r: RoomTurn) => {
+      if (r.synth === 'project') return false;
+      if (r.topic_key === butlerId || r.home_room === 'butler') return true;
+      if (r.synth === 'sent') return Boolean(r.ref && (r.ref === butlerId || looseKeys.has(r.ref)));
+      if (r.synth === 'question') return r.topic_key === butlerId || looseKeys.has(r.topic_key);
+      if (Array.isArray(r.feed_scopes)) return r.feed_scopes.includes('butler');
+      return looseKeys.has(r.topic_key);
+    })
+    .map((r: RoomTurn, i: number) => ({ ...r, seq: i + 1 }));
+}
+
 export interface RoomSeqResolution {
   /** 已在当前 roomTurns 中命中的重编显示序号（供 DOM data-seq 查找、展开窗口与高亮）；尚未加载时为 null */
   displaySeq: number | null;
