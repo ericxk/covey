@@ -56,19 +56,24 @@
     cursor: col-resize;
   }
 
-  /* 左侧长答案区自动左靠并铺满剩余宽度，充分利用左右留白 */
+  /* 左侧长答案区自动左靠并限制舒适阅读最大宽（920px），避免 2560 超宽屏单行过长；
+     同时收起左侧跳转刻度条 .jr（与窄分屏一致），彻底杜绝刻度条压住左靠正文与拦截划词 */
   .cv:not(.m) .conv-workspace.is-side-writing .conv-main .feed .col,
   .cv:not(.m) .a-topic .conv-workspace.is-side-writing .conv-main .feed .col {
-    max-width: none;
+    max-width: min(100%, 920px);
     margin: 0;
     padding: 0 24px;
+  }
+
+  .cv:not(.m) .conv-workspace.is-side-writing .conv-main .jr {
+    display: none;
   }
 
   .cv:not(.m) .conv-workspace.is-side-writing .conv-main .hs-round-dock .col,
   .cv:not(.m) .conv-workspace.is-side-writing .conv-main .g-member-note,
   .cv:not(.m) .conv-workspace.is-side-writing .conv-main .twk-bar,
   .cv:not(.m) .conv-workspace.is-side-writing .conv-main .q-aside-banner {
-    max-width: none;
+    max-width: min(100%, 920px);
     margin-left: 0;
     margin-right: 0;
   }
@@ -131,6 +136,12 @@
     background: var(--ui-surface);
   }
 
+  /* 底栏内弹出换配置或群聊汇总菜单并向左越过中缝时，临时抬高右侧底座叠层盖过中缝分隔线（z-index:4） */
+  .cv:not(.m) .d-comp-dock.is-side:has(.cfg-pop, .rc-menu) {
+    position: relative;
+    z-index: 25;
+  }
+
   .cv:not(.m) .d-comp-dock.is-side .composer.is-side {
     flex: 1 1 0;
     min-height: 0;
@@ -178,7 +189,7 @@
     height: 28px;
     padding: 0 8px;
     border: 0;
-    border-radius: var(--ui-r-sm);
+    border-radius: var(--ui-r-chip);
     background: transparent;
     color: var(--ui-ink-2);
     font-size: 12px;
@@ -214,6 +225,12 @@
     padding-top: 8px;
   }
 
+  /* 右侧态 @ 候选放在编辑区下方、底栏上方，避免打 @ 时把长稿编辑区整体下挤 */
+  .cv:not(.m) .d-comp-dock.is-side .composer.is-side > .rm-top-picks {
+    flex: none;
+    padding: 0 12px 8px;
+  }
+
   .cv:not(.m) .d-comp-dock.is-side .composer.is-side > .cp-atts {
     padding-top: 10px;
     padding-bottom: 4px;
@@ -237,7 +254,8 @@
     min-height: 100%;
   }
 
-  /* 右侧写作栏底栏：贴底留细线，并在窄侧栏（<440px）中仍保留源码、放大与收到底部等工具钮 */
+  /* 右侧写作栏底栏：贴底留细线；默认 460px 宽扣左右 24px 留白后为 436px，
+     略低于 composer.css 的 440px 容器门槛，故在此保留右侧态唯一的源码 .cp-ic 按钮可见 */
   .cv:not(.m) .d-comp-dock.is-side .composer.is-side .bar {
     flex: none;
     margin: 0;
@@ -255,7 +273,7 @@
     border-radius: 0;
   }
 
-  /* 右侧写作态快捷键提示行（标清 Enter 换行与 ⌘/Ctrl+Enter 发送） */
+  /* 右侧写作态快捷键提示行（标清 Enter 换行与 ⌘/Ctrl+Enter 发送 / 排队键） */
   .cv:not(.m) .d-comp-dock.is-side .hint.is-side:not(.is-armed) {
     display: flex;
     align-items: center;
@@ -267,9 +285,29 @@
     background: transparent;
   }
 
+  /* 右侧写作态双击 Esc 停并重改确认提示：留在写作栏内部底栏原地静态高亮，绝不浮出底座上沿被 .conv-workspace 裁掉 */
+  .cv:not(.m) .d-comp-dock.is-side .hint.is-armed {
+    position: static;
+    left: auto;
+    bottom: auto;
+    z-index: auto;
+    display: flex;
+    align-items: center;
+    margin: 0;
+    padding: 6px 12px;
+    border-top: 1px solid color-mix(in srgb, var(--ui-warn) 36%, var(--ui-line));
+    border-radius: 0;
+    background: var(--ui-warn-tint);
+    color: var(--ui-warn-ink);
+    box-shadow: none;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 18px;
+  }
+
   /* 托管角标避让：写作栏处于窗口右下角时，提示行与底栏右侧同步留出水印安全区 */
   .cv:not(.m).has-plat-badge .d-comp-dock.is-side .composer.is-side .bar,
-  .cv:not(.m).has-plat-badge .d-comp-dock.is-side .hint.is-side:not(.is-armed) {
+  .cv:not(.m).has-plat-badge .d-comp-dock.is-side .hint.is-side {
     padding-right: var(--wm-clear);
   }
 }

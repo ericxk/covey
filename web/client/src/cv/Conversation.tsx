@@ -111,7 +111,6 @@ import { useGlobalNoteRailState } from './noteStore';
 import { paneViewOf, usePaneLayout, useSplitViewport, visiblePanesOf } from './splitLayout';
 import {
   clampSideComposerWidth,
-  formatQuotedSelection,
   resolveSideComposerGate,
   SIDE_COMPOSER_STEP_PX,
   sideComposerWidthBounds,
@@ -589,6 +588,11 @@ export const Conversation: React.FC<{
   const chatAside: boolean = Boolean(askingToken && chatAsideToken === askingToken);
   const showQuestionYield: boolean = answering && !chatAside && !questionFolded;
   const convRef = useRef<HTMLDivElement | null>(null);
+  const [convEl, setConvEl] = useState<HTMLDivElement | null>(null);
+  const bindConvRef = useCallback((el: HTMLDivElement | null): void => {
+    convRef.current = el;
+    setConvEl(el);
+  }, []);
   const wsRef = useRef<HTMLDivElement | null>(null);
   const [convWidth, setConvWidth] = useState<number>(0);
   const [sideResizing, setSideResizing] = useState<boolean>(false);
@@ -598,7 +602,7 @@ export const Conversation: React.FC<{
   const paneLayout = usePaneLayout();
   const { viewportWidth, stageWidth } = useSplitViewport();
   useLayoutEffect(() => {
-    const el: HTMLDivElement | null = convRef.current;
+    const el: HTMLDivElement | null = convEl;
     if (!el) return undefined;
     const syncWidth = (): void => {
       const w: number = Math.round(el.clientWidth);
@@ -621,7 +625,7 @@ export const Conversation: React.FC<{
       ro?.disconnect();
       window.removeEventListener('resize', schedule);
     };
-  }, [desktop]);
+  }, [convEl]);
   const paneView = paneViewOf(paneLayout, viewportWidth);
   const visPanes = visiblePanesOf(paneLayout, viewportWidth);
   const hasRightSplit: boolean = paneView === 'split' || visPanes.length > 1;
@@ -1490,7 +1494,7 @@ export const Conversation: React.FC<{
     <TurnActionsCtx.Provider value={turnActions}>
     <NoteExcerptCtx.Provider value={noteExcerptCtxValue}>
     <FoldContext.Provider value={fold}>
-    <div className={`conv${sceneCls}${sideActive ? ' is-side-writing' : ''}`} ref={convRef}>
+    <div className={`conv${sceneCls}${sideActive ? ' is-side-writing' : ''}`} ref={bindConvRef}>
       {head}
       <div
         ref={wsRef}
@@ -1844,27 +1848,11 @@ export const Conversation: React.FC<{
       {sel ? (
         <SelectionToolbar
           selection={sel}
-          askLabel={sideActive ? '引用' : '追问这段'}
           onAsk={!readonly ? () => {
             const target = sel;
             const fallback: string = topicWho;
             setSel(null);
             window.getSelection?.()?.removeAllRanges();
-            if (sideActive) {
-              const quoted: string = formatQuotedSelection(target.text);
-              if (quoted) {
-                openComposerAndRun(() => {
-                  if (input.current) {
-                    input.current.insertAtCursor(quoted);
-                  } else {
-                    const merged: string = appendToDraftMarkdown(getDraft(topicKey), quoted);
-                    setDraft(topicKey, merged);
-                    routeOpsRef.current.onText(merged);
-                  }
-                });
-              }
-              return;
-            }
             openComposerAndRun(() => routeOpsRef.current.askSelection(target, fallback));
           } : undefined}
           onNote={onNoteExcerpt ? () => {
@@ -1953,45 +1941,47 @@ export const Conversation: React.FC<{
             }}
           />
         ) : (
-          readonly ?? <Composer
-            key={topicKey}
-            topicKey={topicKey}
-            maxSeq={maxSeq}
-            onValue={onText}
-            inputRef={input}
-            placeholder={asideQueueChat ? '先聊别的（将排在问题卡后面）' : waiting && !butler && !isLeadTopic(topic) ? '写你的回答' : queued ? queued.placeholder : isActivityRoom && activityTargetLabel ? (desktop ? `发消息给 @${activityTargetLabel}，输入 @ 切换对象或发起协作…` : `发消息给 @${activityTargetLabel}…`) : placeholder}
-            hint={queued?.hint ?? (canQueueAction && desktop ? queueEnterHint() : undefined)}
-            launch={launch}
-            route={route}
-            config={hold ? null : (config ?? ownConfig)}
-            mobileModelLabel={mobileModelLabel}
-            mobileModelTo={mobileModelTo}
-            sendLabel="发送"
-            onStop={stoppable ? stop : undefined}
-            stopping={stopping}
-            stopLabel={stopLabel}
-            stopTitle={stopTitle}
-            stopIdleTitle={stopIdleTitle}
-            onStopAndRecall={canStopAndRecall ? stopAndRecall : undefined}
-            canStopAndRecall={canStopAndRecall}
-            onUpArrowRecall={readonly || isActivityRoom ? undefined : handleUpArrowRecall}
-            escArmed={escArmed}
-            queueSend={canQueueSend}
-            queueDelivery={effectiveQueueDelivery}
-            queueAction={canQueueAction}
-            autoQueue={autoQueue}
-            steerOnSend={steerOnSend}
-            targetJobId={steerTargetJobId}
-            sideWriting={sideActive}
-            sideWritingVisible={desktop && !readonly && !showQuestionYield}
-            sideWritingBlockedReason={sideGate.allowed ? '' : sideGate.reason}
-            onToggleSideWriting={() => {
-              if (sideActive) closeSideComposer();
-              else if (sideGate.allowed) setSideComposerOpen(true);
-            }}
-            onCloseSideWriting={closeSideComposer}
-            extra={extra !== undefined ? extra : topic?.context && !topic.session ? <ContextMeter used={topic.context.used} limit={ctxLimitOk(topic.context) ? topic.context.limit : 0} /> : undefined}
-          />
+          <>
+            {readonly ?? <Composer
+              key={topicKey}
+              topicKey={topicKey}
+              maxSeq={maxSeq}
+              onValue={onText}
+              inputRef={input}
+              placeholder={asideQueueChat ? '先聊别的（将排在问题卡后面）' : waiting && !butler && !isLeadTopic(topic) ? '写你的回答' : queued ? queued.placeholder : isActivityRoom && activityTargetLabel ? (desktop ? `发消息给 @${activityTargetLabel}，输入 @ 切换对象或发起协作…` : `发消息给 @${activityTargetLabel}…`) : placeholder}
+              hint={queued?.hint ?? (canQueueAction && desktop ? queueEnterHint() : undefined)}
+              launch={launch}
+              route={route}
+              config={hold ? null : (config ?? ownConfig)}
+              mobileModelLabel={mobileModelLabel}
+              mobileModelTo={mobileModelTo}
+              sendLabel="发送"
+              onStop={stoppable ? stop : undefined}
+              stopping={stopping}
+              stopLabel={stopLabel}
+              stopTitle={stopTitle}
+              stopIdleTitle={stopIdleTitle}
+              onStopAndRecall={canStopAndRecall ? stopAndRecall : undefined}
+              canStopAndRecall={canStopAndRecall}
+              onUpArrowRecall={readonly || isActivityRoom ? undefined : handleUpArrowRecall}
+              escArmed={escArmed}
+              queueSend={canQueueSend}
+              queueDelivery={effectiveQueueDelivery}
+              queueAction={canQueueAction}
+              autoQueue={autoQueue}
+              steerOnSend={steerOnSend}
+              targetJobId={steerTargetJobId}
+              sideWriting={sideActive}
+              sideWritingVisible={desktop && !readonly && !showQuestionYield && sideGate.blockedBy !== 'split' && sideGate.blockedBy !== 'cua'}
+              sideWritingBlockedReason={sideGate.allowed ? '' : sideGate.reason}
+              onToggleSideWriting={() => {
+                if (sideActive) closeSideComposer();
+                else if (sideGate.allowed) setSideComposerOpen(true);
+              }}
+              onCloseSideWriting={closeSideComposer}
+              extra={extra !== undefined ? extra : topic?.context && !topic.session ? <ContextMeter used={topic.context.used} limit={ctxLimitOk(topic.context) ? topic.context.limit : 0} /> : undefined}
+            />}
+          </>
         )}
       </ReadonlyStopCtx.Provider>
       </div>

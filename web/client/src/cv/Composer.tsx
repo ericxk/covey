@@ -15,7 +15,7 @@ import { newOpId, snapshotFetched } from '@client/src/hooks/use-workbench';
 const RICH_PRELOAD_MS = 5000;
 import { errorText } from './format';
 import { localImage, useAttachments, type Attachment } from './attachments';
-import { applyTextPaste, BIG_HINT, composerMaxHeight, ENTER_HINT, htmlLinksToMarkdown, QUEUE_KEY, SEND_KEY, sideEnterHint } from './composerText';
+import { applyTextPaste, BIG_HINT, composerMaxHeight, ENTER_HINT, htmlLinksToMarkdown, QUEUE_KEY, SEND_KEY, SIDE_QUEUE_KEY, sideEnterHint, sideQueueEnterHint } from './composerText';
 import { insertMarkdownAtCursor } from './sideComposer';
 import type { LaunchBox } from './launch';
 import { LaunchLine, LaunchNote, LaunchPanel } from './LaunchPanel';
@@ -126,6 +126,10 @@ export interface ComposerHandle {
 /** 大厅和话题页的输入框：上沿多一块（点到谁、由谁汇总、引用哪条、@ 候选）；按键先给 keys（@ 候选的上下键、回车、Esc），它返回 true 就不再往下走 */
 export interface ComposerRoute {
   top: React.ReactNode;
+  /** 右侧并排写作态：编辑区上方仅保留目标条、引用条与「请人一起看」 */
+  sideTop?: React.ReactNode;
+  /** 右侧并排写作态：@ 候选列表放在编辑区下方、底栏上方，避免把编辑区正文往下挤 */
+  sidePicks?: React.ReactNode;
   keys?: (e: KeyLike) => boolean;
   send: (text: string, files: SayFile[], delivery?: SayDelivery, reuseImages?: string[]) => boolean;
   /** 光标前正在打 @（查询词和位置）或不在打（null）：@ 候选跟着它；组字（中文输入法）时不会给 */
@@ -354,7 +358,7 @@ export const Composer: React.FC<{
       syncAreaTrigger(el, false);
     });
   };
-  // 在最近光标位置插入（右侧写作态左侧划词点「引用」）：保留现有草稿并在光标处安全插块
+  // 在最近光标位置插入（纯文本引用退路）：先把选区收成单点（取末尾），只插入绝不覆盖用户选中草稿
   const insertAtCursor = (s: string): void => {
     if (!s) return;
     if (liveRich) {
@@ -363,9 +367,8 @@ export const Composer: React.FC<{
     }
     const base: string = localRef.current ? localRef.current.value : shownText;
     const saved = lastCaretRef.current;
-    const from: number = saved ? saved.start : base.length;
-    const to: number = saved ? saved.end : from;
-    const edited = insertMarkdownAtCursor(base, from, to, s);
+    const pos: number = saved ? Math.max(saved.start, saved.end) : base.length;
+    const edited = insertMarkdownAtCursor(base, pos, pos, s);
     composingRef.current = false;
     change(fromShown(edited.value));
     emitTrigger(resolveMentionTrigger(edited.value, edited.end, false, null));
@@ -787,22 +790,24 @@ export const Composer: React.FC<{
       <button type="button" className={`cp-ic${source ? ' on' : ''}`} onClick={() => { if (!source && liveRich) rich.current?.flush?.(); setSource(!source); if (source) { setUpgraded(true); focusRich.current = true; } window.requestAnimationFrame(() => (source ? rich.current?.focus() : localRef.current?.focus())); }} aria-pressed={source} aria-label="Markdown 源码" title={source ? '切换到富文本预览' : '查看 Markdown 源码'}>
         <Code2 />
       </button>
-      <button type="button" className={`cp-ic${big ? ' on' : ''}`} onClick={toggleBig} aria-pressed={big} aria-label={big ? '收回' : '放大'} title={big ? '收回（Esc）' : '放大编辑'}>
-        {big ? <Minimize2 /> : <Maximize2 />}
-      </button>
-      {sideWritingVisible ? (
+      {!sideMode ? (
+        <button type="button" className={`cp-ic${big ? ' on' : ''}`} onClick={toggleBig} aria-pressed={big} aria-label={big ? '收回' : '放大'} title={big ? '收回（Esc）' : '放大编辑'}>
+          {big ? <Minimize2 /> : <Maximize2 />}
+        </button>
+      ) : null}
+      {sideWritingVisible && !sideMode ? (
         <button
           type="button"
-          className={`cp-ic cp-side-toggle${sideMode ? ' on' : ''}${sideBlocked ? ' is-blocked' : ''}`}
+          className={`cp-ic cp-side-toggle${sideBlocked ? ' is-blocked' : ''}`}
           onClick={handleToggleSide}
-          aria-pressed={sideMode}
+          aria-pressed={false}
           aria-disabled={sideBlocked || undefined}
           data-blocked={sideBlocked ? '1' : '0'}
           data-testid="composer-side-toggle"
-          aria-label={sideMode ? '收到底部输入框' : '右侧写作'}
-          title={sideMode ? '收到底部输入框' : (sideWritingBlockedReason || '在右侧并排写作')}
+          aria-label="右侧写作"
+          title={sideWritingBlockedReason || '在右侧并排写作'}
         >
-          {sideMode ? <PanelBottom /> : <PanelRight />}
+          <PanelRight />
         </button>
       ) : null}
     </>
@@ -1048,9 +1053,11 @@ export const Composer: React.FC<{
   const desktopSendKeySuffix: string = sendOnEnter ? `（${SEND_KEY}）` : modSend ? `（${QUEUE_KEY}）` : '';
   const desktopSendTitle: string = route?.blocked
     || `${route?.title ? `${route.title}${sendMode.sendActionKind === 'normal' ? '' : '：'}` : ''}${route?.title && sendMode.sendActionKind === 'normal' ? '' : desktopSendActionTitle}${desktopSendKeySuffix}`;
-  const sideHintText: string = autoQueue
-    ? `${sideEnterHint()} · 当前轮结束前将排到下一轮`
-    : sideEnterHint();
+  const sideHintText: string = modQueue
+    ? sideQueueEnterHint()
+    : autoQueue
+      ? `${sideEnterHint()} · ${typeof hint === 'string' && hint ? hint : '当前轮结束前将排到下一轮'}`
+      : sideEnterHint();
   return (
     <div className={`d-comp-dock${sideMode ? ' is-side' : ''}`} data-testid="desktop-composer-dock" data-side-writing={sideMode ? '1' : '0'}>
       {box && fresh && !launchOnly && box.open ? <LaunchPanel box={box} /> : null}
@@ -1077,9 +1084,10 @@ export const Composer: React.FC<{
         ) : null}
         {box && !launchOnly ? <LaunchLine box={box} /> : null}
         {box && fresh && !launchOnly ? <LaunchNote box={box} /> : null}
-        {route && !fresh ? route.top : null}
+        {route && !fresh ? (sideMode ? (route.sideTop ?? route.top) : route.top) : null}
         {chips}
         {area}
+        {sideMode && route && !fresh ? route.sidePicks : null}
         <div className="bar">
           <div className="cp-left">
             {plus}
@@ -1121,8 +1129,8 @@ export const Composer: React.FC<{
                 className="cp-qicon"
                 onClick={() => submit('queue')}
                 disabled={!sendable}
-                aria-label={`排到下一轮（${QUEUE_KEY}）`}
-                title={route?.blocked || `排到下一轮（${QUEUE_KEY}）`}
+                aria-label={modSend ? `排到下一轮（${SIDE_QUEUE_KEY}）` : `排到下一轮（${QUEUE_KEY}）`}
+                title={route?.blocked || (modSend ? `排到下一轮（${SIDE_QUEUE_KEY}）` : `排到下一轮（${QUEUE_KEY}）`)}
                 data-testid="composer-queue-btn"
               >
                 <ListEnd aria-hidden="true" />

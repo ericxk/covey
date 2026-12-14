@@ -20,6 +20,7 @@ import { clearMentionEnv, clearMentionListInteraction, onMentionRequest, setMent
 import { usePaneId } from './PaneContext';
 import type { Trigger } from './RichText';
 import { resolveFeedSelection, type SelectionPopoverState } from './SelectionToolbar';
+import { formatQuotedSelection } from './sideComposer';
 import { appendToDraftMarkdown } from './noteModel';
 import {
   boxInput,
@@ -100,6 +101,7 @@ const MentionRouteTop = React.memo(function MentionRouteTop({
   onClearQuote,
   onInvite,
   hasPicks,
+  part = 'all',
 }: {
   store: MentionLocalStore;
   canPick: boolean;
@@ -111,6 +113,7 @@ const MentionRouteTop = React.memo(function MentionRouteTop({
   onClearQuote: () => void;
   onInvite?: () => void;
   hasPicks: boolean;
+  part?: 'all' | 'meta' | 'picks';
 }) {
   const local: MentionLocalState = useSyncExternalStore(store.subscribe, store.getState, store.getState);
   const found: Candidate[] | null = useMemo(
@@ -118,7 +121,7 @@ const MentionRouteTop = React.memo(function MentionRouteTop({
     [canPick, cands, local.trigger],
   );
   useEffect(() => {
-    if (!canPick || !local.trigger) return undefined;
+    if (part === 'meta' || !canPick || !local.trigger) return undefined;
     const onOutside = (e: PointerEvent): void => {
       const target: EventTarget | null = e.target;
       if (target instanceof Element && target.closest('[data-testid="mention-list"], .cp-lite, .cp-rich, .cp-richbox')) return;
@@ -127,7 +130,7 @@ const MentionRouteTop = React.memo(function MentionRouteTop({
     };
     document.addEventListener('pointerdown', onOutside, true);
     return () => document.removeEventListener('pointerdown', onOutside, true);
-  }, [canPick, local.trigger, store]);
+  }, [part, canPick, local.trigger, store]);
 
   return (
     <RouteTop
@@ -140,6 +143,7 @@ const MentionRouteTop = React.memo(function MentionRouteTop({
       onClearQuote={onClearQuote}
       onInvite={onInvite}
       hasPicks={hasPicks}
+      part={part}
     />
   );
 });
@@ -448,24 +452,25 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, o
     }
     return false;
   };
+  const activityTargetBarNode: React.ReactNode = isActivity ? (
+    <ActivityTargetBar
+      snap={snap}
+      butlerKey={butlerKey}
+      targetKey={effectiveActivityTarget}
+      onSelect={(k: string) => {
+        activityTargetRef.current = k;
+        const nextQuote: QuoteRef | null = quote && quote.topic_key !== k ? null : quote;
+        planRef.current = buildPlanInput(bodyPicksRef.current, chosenRef.current, nextQuote, k);
+        setActivityTargetKey(k);
+        if (quote && quote.topic_key !== k) setQuote(null);
+        focusInput();
+      }}
+    />
+  ) : null;
   const route: ComposerRoute | null = room || canPick ? {
     top: (
       <>
-        {isActivity ? (
-          <ActivityTargetBar
-            snap={snap}
-            butlerKey={butlerKey}
-            targetKey={effectiveActivityTarget}
-            onSelect={(k: string) => {
-              activityTargetRef.current = k;
-              const nextQuote: QuoteRef | null = quote && quote.topic_key !== k ? null : quote;
-              planRef.current = buildPlanInput(bodyPicksRef.current, chosenRef.current, nextQuote, k);
-              setActivityTargetKey(k);
-              if (quote && quote.topic_key !== k) setQuote(null);
-              focusInput();
-            }}
-          />
-        ) : null}
+        {activityTargetBarNode}
         <MentionRouteTop
           store={mentionStore}
           canPick={canPick}
@@ -477,8 +482,42 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, o
           onClearQuote={() => setQuote(null)}
           onInvite={!room && canPick ? invite : undefined}
           hasPicks={picks.length > 0}
+          part="all"
         />
       </>
+    ),
+    sideTop: (
+      <>
+        {activityTargetBarNode}
+        <MentionRouteTop
+          store={mentionStore}
+          canPick={canPick}
+          cands={cands}
+          plan={sayPlan}
+          quote={quote}
+          info={infoOf}
+          onPick={pickKey}
+          onClearQuote={() => setQuote(null)}
+          onInvite={!room && canPick ? invite : undefined}
+          hasPicks={picks.length > 0}
+          part="meta"
+        />
+      </>
+    ),
+    sidePicks: (
+      <MentionRouteTop
+        store={mentionStore}
+        canPick={canPick}
+        cands={cands}
+        plan={sayPlan}
+        quote={quote}
+        info={infoOf}
+        onPick={pickKey}
+        onClearQuote={() => setQuote(null)}
+        onInvite={!room && canPick ? invite : undefined}
+        hasPicks={picks.length > 0}
+        part="picks"
+      />
     ),
     chip: fixedLead ? null : <RouteChip plan={sayPlan} info={infoOf} here={here} chosen={!!chosen} onIntegrator={(k: string | null) => setChosen(k)} />,
     title: sayPlan.title,
@@ -541,13 +580,15 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, o
       });
       return;
     }
-    const quoted: string = target.text
-      .split('\n')
-      .map((line: string) => `> ${line}`)
-      .join('\n');
-    const merged: string = appendToDraftMarkdown(getDraft(topicKey), `${quoted}\n\n`);
-    if (input.current) input.current.setValue(merged);
-    else setDraft(topicKey, merged);
+    const quoted: string = formatQuotedSelection(target.text);
+    if (quoted) {
+      if (input.current) {
+        input.current.insertAtCursor(quoted);
+      } else {
+        const merged: string = appendToDraftMarkdown(getDraft(topicKey), quoted);
+        setDraft(topicKey, merged);
+      }
+    }
     setSel(null);
     focusInput();
   };

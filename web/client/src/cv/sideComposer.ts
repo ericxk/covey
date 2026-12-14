@@ -155,7 +155,8 @@ export function formatQuotedSelection(raw: string): string {
 }
 
 /**
- * 在纯文本草稿的 [start, end] 光标处插入一段 Markdown（尤其是引用块）：
+ * 在纯文本草稿的光标处插入一段 Markdown（尤其是引用块）：
+ * - 若调用时草稿内存在选区（start !== end），先收拢为单点（取末尾 to），只插入绝不覆盖用户已有选中草稿；
  * - 对以 `>` 开头的块级引用自动处理前后空行，避免把引用符粘进前一段正文里；
  * - 光标停在插入内容之后的新起位置，方便紧接着继续敲字。
  */
@@ -168,15 +169,16 @@ export function insertMarkdownAtCursor(
   const len: number = value.length;
   const from: number = Math.max(0, Math.min(Number.isFinite(start) ? start : len, len));
   const to: number = Math.max(from, Math.min(Number.isFinite(end) ? end : from, len));
-  if (!insertion) return { value, start: from, end: to };
+  const pos: number = to;
+  if (!insertion) return { value, start: pos, end: pos };
 
-  const before: string = value.slice(0, from);
-  const after: string = value.slice(to);
+  const before: string = value.slice(0, pos);
+  const after: string = value.slice(pos);
   const isBlockQuote: boolean = /^>(?:\s|$)/u.test(insertion);
 
   if (!isBlockQuote) {
     const next: string = `${before}${insertion}${after}`;
-    const caret: number = from + insertion.length;
+    const caret: number = pos + insertion.length;
     return { value: next, start: caret, end: caret };
   }
 

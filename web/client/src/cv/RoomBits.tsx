@@ -122,19 +122,23 @@ export const RouteTop: React.FC<{
   onInvite?: () => void;
   /** 正文里已经有人了 */
   hasPicks: boolean;
-}> = ({ plan, quote, found, active, info, onPick, onClearQuote, onInvite, hasPicks }) => {
+  /** 拆分渲染部分：默认 'all' 全画；右侧写作态用 'meta'（顶栏下方画引用/邀请）与 'picks'（编辑区下方画 @ 候选） */
+  part?: 'all' | 'meta' | 'picks';
+}> = ({ plan, quote, found, active, info, onPick, onClearQuote, onInvite, hasPicks, part = 'all' }) => {
   const desktop: boolean = useIsDesktop();
   const touchStart = useRef<{ x: number; y: number; key: string; moved: boolean } | null>(null);
   const lastTouchPickAt = useRef<number>(0);
-  const showInvite: boolean = Boolean(desktop && onInvite && !hasPicks && !found && !quote);
-  if (!found && !quote && !showInvite) return null;
+  const showPicks: boolean = part !== 'meta' && Boolean(found);
+  const showQuote: boolean = part !== 'picks' && Boolean(quote);
+  const showInvite: boolean = part !== 'picks' && Boolean(desktop && onInvite && !hasPicks && !found && !quote);
+  if (!showPicks && !showQuote && !showInvite) return null;
   const commitPick = (key: string): void => {
     clearMentionListInteraction();
     onPick(key);
   };
   return (
-  <div className="rm-top">
-    {found ? (
+  <div className={part === 'picks' ? 'rm-top rm-top-picks' : 'rm-top'}>
+    {showPicks && found ? (
       <div
         className="rm-picks"
         role="listbox"
@@ -194,7 +198,7 @@ export const RouteTop: React.FC<{
         )) : <span className="t3 rm-none">未找到匹配成员或话题</span>}
       </div>
     ) : null}
-    {quote ? (
+    {showQuote && quote ? (
       <div className="rm-quote" data-testid="room-quote">
         <QuoteIcon />
         <span className="rm-qwho">
@@ -204,7 +208,7 @@ export const RouteTop: React.FC<{
         <button type="button" className="rm-x" onClick={onClearQuote} aria-label="取消引用" title="取消引用"><X /></button>
       </div>
     ) : null}
-    {desktop && onInvite && !hasPicks && !found && !quote ? (
+    {showInvite ? (
       <button type="button" className="rm-invite" onClick={onInvite} title="邀请其他成员或话题协作" data-testid="invite">
         <UserPlus />请人一起看
       </button>
