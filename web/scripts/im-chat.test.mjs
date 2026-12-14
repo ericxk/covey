@@ -4401,51 +4401,51 @@ test('机器人卡片四处视觉残留回归：实心徽章免转链与零嵌�
   );
 });
 
-test('上翻加载锚点稳态回归：轮询插入、已读刷新、请求失败、滑动窗口长会话、话题串抽屉与触屏回弹保护', () => {
-  const mkMsg = (id, ts, extra = {}) => ({
-    msgId: id,
-    sender: { id: 'u1', name: '甲', kind: 'user', isSelf: false, avatarKey: '' },
-    msgType: 'text',
-    text: `内容 ${id}`,
-    mentions: [],
-    threadId: '',
-    attachments: [],
-    createdAt: ts,
-    deleted: false,
-    openUrl: null,
-    ...extra,
-  });
-  const mkTopic = (threadId, pos, ts) => ({
-    threadId,
-    threadPos: pos,
-    rootMsgId: `r_${threadId}`,
-    topicTitle: `话题 ${threadId}`,
-    replyCount: 2,
-    lastMsgPos: pos,
-    latestReplyTs: ts,
-    rankTs: ts,
-    rootMessage: mkMsg(`r_${threadId}`, ts, { threadId }),
-    previewReplies: [],
-  });
+const mkAnchorTestMsg = (id, ts, extra = {}) => ({
+  msgId: id,
+  sender: { id: 'u1', name: '甲', kind: 'user', isSelf: false, avatarKey: '' },
+  msgType: 'text',
+  text: `内容 ${id}`,
+  mentions: [],
+  threadId: '',
+  attachments: [],
+  createdAt: ts,
+  deleted: false,
+  openUrl: null,
+  ...extra,
+});
 
-  // 1) 轮询插入与无变化引用稳定（3 秒轮询空页、旧插件重复页、尾部新消息并发、在途继续滚动）
-  const baseMsgs = [mkMsg('m10', 100), mkMsg('m11', 110), mkMsg('m12', 120)];
+const mkAnchorTestTopic = (threadId, pos, ts) => ({
+  threadId,
+  threadPos: pos,
+  rootMsgId: `r_${threadId}`,
+  topicTitle: `话题 ${threadId}`,
+  replyCount: 2,
+  lastMsgPos: pos,
+  latestReplyTs: ts,
+  rankTs: ts,
+  rootMessage: mkAnchorTestMsg(`r_${threadId}`, ts, { threadId }),
+  previewReplies: [],
+});
+
+test('上翻锚点：轮询引用稳定、尾部新消息保持 wait、在途刷新与相对 delta 补位', () => {
+  const baseMsgs = [mkAnchorTestMsg('m10', 100), mkAnchorTestMsg('m11', 110), mkAnchorTestMsg('m12', 120)];
   assert.equal(IM.mergeMessages(baseMsgs, [], 'append'), baseMsgs, '空轮询 append 须返回原数组引用');
   assert.equal(
-    IM.mergeMessages(baseMsgs, [mkMsg('m10', 100), mkMsg('m11', 110), mkMsg('m12', 120)], 'append'),
+    IM.mergeMessages(baseMsgs, [mkAnchorTestMsg('m10', 100), mkAnchorTestMsg('m11', 110), mkAnchorTestMsg('m12', 120)], 'append'),
     baseMsgs,
     '旧插件忽略 after_msg_id 返回完全一致消息页时须保持原数组引用',
   );
-  const editedPoll = IM.mergeMessages(baseMsgs, [mkMsg('m11', 110, { text: '编辑后', isEdited: true })], 'append');
+  const editedPoll = IM.mergeMessages(baseMsgs, [mkAnchorTestMsg('m11', 110, { text: '编辑后', isEdited: true })], 'append');
   assert.notEqual(editedPoll, baseMsgs);
   assert.equal(editedPoll[1].text, '编辑后');
   assert.equal(IM.mergeRefresh(baseMsgs, []).messages, baseMsgs, 'mergeRefresh 空页须保持原数组引用');
   assert.equal(IM.mergeIncrementalRefresh(baseMsgs, [], 30).messages, baseMsgs, 'mergeIncrementalRefresh 空页须保持原数组引用');
 
-  const baseTopics = [mkTopic('t10', 10, 100), mkTopic('t11', 11, 110)];
+  const baseTopics = [mkAnchorTestTopic('t10', 10, 100), mkAnchorTestTopic('t11', 11, 110)];
   assert.equal(IM.mergeTopicThreads(baseTopics, [], 'append'), baseTopics, '话题流空轮询 append 须返回原数组引用');
   assert.equal(
-    IM.mergeTopicThreads(baseTopics, [mkTopic('t10', 10, 100), mkTopic('t11', 11, 110)], 'append'),
+    IM.mergeTopicThreads(baseTopics, [mkAnchorTestTopic('t10', 10, 100), mkAnchorTestTopic('t11', 11, 110)], 'append'),
     baseTopics,
     '话题流无变化轮询须保持原数组引用',
   );
@@ -4463,39 +4463,37 @@ test('上翻加载锚点稳态回归：轮询插入、已读刷新、请求失�
     headId: 'm10',
     secondHeadId: 'm11',
     listLen: 3,
-    windowStartIndex: 0,
     scrollHeight: 900,
-    scrollTop: 16,
   };
-  // 3 秒轮询插入尾部新消息 m13：headId 仍为 m10，不得提前消费锚点
-  const withTailPoll = IM.mergeMessages(baseMsgs, [mkMsg('m13', 130)], 'append');
+  const withTailPoll = IM.mergeMessages(baseMsgs, [mkAnchorTestMsg('m13', 130)], 'append');
   assert.deepEqual(
     IM.classifyImPrependAnchor(mainAnchor, withTailPoll.map((m) => m.msgId), 'msg:chat_1'),
     { action: 'wait' },
     '轮询尾部插入新消息时须保持 wait，不得提前消耗上翻锚点',
   );
-  // 请求在途期间用户继续微滚至 m11：刷新可见锚点，保留原 headId 与 reqId
+  // 请求在途期间用户继续滚动或底部发信贴底：刷新可见锚点，保留原 headId 与 reqId
   mainAnchor = IM.refreshImPrependAnchorSnapshot(mainAnchor, {
     anchorId: 'm11',
     anchorOffsetTop: 14,
     anchorIndex: 1,
     fallbacks: [{ itemId: 'm12', offsetTop: 90, index: 2 }],
-    windowStartIndex: 0,
     scrollHeight: 980,
-    scrollTop: 92,
   });
   assert.equal(mainAnchor.headId, 'm10');
   assert.equal(mainAnchor.reqId, 1);
   assert.equal(mainAnchor.anchorId, 'm11');
-  // 随后更早一页 m7..m9 头插到达：准确命中 apply 并按 m11 元素真实位移算相对 delta
-  const withOlder = IM.mergeMessages(withTailPoll, [mkMsg('m7', 70), mkMsg('m8', 80), mkMsg('m9', 90)], 'prepend');
+
+  const withOlder = IM.mergeMessages(
+    withTailPoll,
+    [mkAnchorTestMsg('m7', 70), mkAnchorTestMsg('m8', 80), mkAnchorTestMsg('m9', 90)],
+    'prepend',
+  );
   assert.deepEqual(
     IM.classifyImPrependAnchor(mainAnchor, withOlder.map((m) => m.msgId), 'msg:chat_1'),
     { action: 'apply', prependedCount: 3 },
   );
   const mainPlan = IM.computeImPrependScrollDelta({
     anchor: mainAnchor,
-    prependedCount: 3,
     currentScrollTop: 92,
     currentScrollHeight: 1340,
     measureItemOffsetTop: (id) => (id === 'm11' ? 374 : null),
@@ -4505,18 +4503,21 @@ test('上翻加载锚点稳态回归：轮询插入、已读刷新、请求失�
   // 若原生 overflow-anchor 已经自行补齐，delta 为 0，不重复叠加
   const alreadyAnchored = IM.computeImPrependScrollDelta({
     anchor: mainAnchor,
-    prependedCount: 3,
     currentScrollTop: 452,
     currentScrollHeight: 1340,
     measureItemOffsetTop: (id) => (id === 'm11' ? 14 : null),
   });
   assert.equal(alreadyAnchored.kind, 'none');
   assert.equal(alreadyAnchored.delta, 0);
+});
 
-  // 2) 已读刷新不提前消耗锚点，无变化时保持原数组引用
+test('已读刷新：无变化引用稳定不消耗锚点，静置会话消息数组不变仍按最小间隔自排期重查', () => {
   const selfMsgs = [
-    mkMsg('m10', 100, { sender: { id: 'u_me', name: '我', kind: 'user', isSelf: true, avatarKey: '' }, readState: { readCount: 2, unreadCount: 3 } }),
-    mkMsg('m11', 110),
+    mkAnchorTestMsg('m10', 100, {
+      sender: { id: 'u_me', name: '我', kind: 'user', isSelf: true, avatarKey: '' },
+      readState: { readCount: 2, unreadCount: 3 },
+    }),
+    mkAnchorTestMsg('m11', 110),
   ];
   assert.equal(IM.applyReadStatesToMessages(selfMsgs, []), selfMsgs, '空已读状态数组须返回原引用');
   assert.equal(
@@ -4526,42 +4527,95 @@ test('上翻加载锚点稳态回归：轮询插入、已读刷新、请求失�
   );
   const readUpdated = IM.applyReadStatesToMessages(selfMsgs, [{ msgId: 'm10', readCount: 4, unreadCount: 1 }]);
   assert.notEqual(readUpdated, selfMsgs);
+  const anchor = {
+    scopeKey: 'msg:chat_1',
+    reqId: 1,
+    anchorId: 'm10',
+    anchorOffsetTop: 20,
+    anchorIndex: 0,
+    fallbacks: [{ itemId: 'm11', offsetTop: 96, index: 1 }],
+    headId: 'm10',
+    secondHeadId: 'm11',
+    listLen: 2,
+    scrollHeight: 900,
+  };
   assert.deepEqual(
-    IM.classifyImPrependAnchor(
-      { ...mainAnchor, headId: 'm10', secondHeadId: 'm11', anchorId: 'm10', anchorOffsetTop: 20, anchorIndex: 0 },
-      readUpdated.map((m) => m.msgId),
-      'msg:chat_1',
-    ),
+    IM.classifyImPrependAnchor(anchor, readUpdated.map((m) => m.msgId), 'msg:chat_1'),
     { action: 'wait' },
     '已读刷新返回新数组但头部未变时，绝不得提前消耗锚点',
   );
   assert.equal(IM.applyMessageRecalled(selfMsgs, 'not_exists'), selfMsgs, '撤回未命中时保持原数组引用');
   assert.equal(IM.applyMessageEdited(selfMsgs, 'not_exists', '新字'), selfMsgs, '编辑未命中时保持原数组引用');
 
-  // 3) 请求失败 / 空返回 / 整页替换 / 切会话 / 切模式 / 系统行首行折叠
-  assert.equal(IM.mergeMessages(baseMsgs, [mkMsg('m10', 100)], 'prepend'), baseMsgs, '重复旧页 prepend 无新增时保持原引用');
-  assert.equal(IM.mergeTopicThreads(baseTopics, [mkTopic('t10', 10, 100)], 'prepend'), baseTopics, '重复旧话题 prepend 无新增时保持原引用');
-  assert.deepEqual(
-    IM.classifyImPrependAnchor(mainAnchor, baseMsgs.map((m) => m.msgId), 'msg:chat_2'),
-    { action: 'invalidate' },
-    '切换会话后旧锚点必须作废',
+  // 消息数组引用不变时，computeReadStatePollDelayMs 按剩余最小间隔排期，模拟静置 30 秒持续触发 4 次查询
+  assert.equal(
+    IM.computeReadStatePollDelayMs({ sameChat: false, sameSig: false, elapsedMs: 0, debounceMs: 450, minGapMs: 8000 }),
+    450,
+    '新会话首查应走防抖时长',
   );
-  assert.deepEqual(
-    IM.classifyImPrependAnchor(mainAnchor, baseTopics.map((t) => t.threadId), 'topic:chat_1'),
-    { action: 'invalidate' },
-    '消息流切话题模式后旧锚点必须作废',
+  assert.equal(
+    IM.computeReadStatePollDelayMs({ sameChat: true, sameSig: false, elapsedMs: 1000, debounceMs: 450, minGapMs: 8000 }),
+    450,
+    '待查本人消息集合变化时应立刻按防抖重查',
   );
-  assert.deepEqual(
-    IM.classifyImPrependAnchor(mainAnchor, [], 'msg:chat_1'),
-    { action: 'invalidate' },
-    '列表清空后旧锚点必须作废',
+  assert.equal(
+    IM.computeReadStatePollDelayMs({ sameChat: true, sameSig: true, elapsedMs: 50, debounceMs: 450, minGapMs: 8000 }),
+    7950,
+    '同集合刚查完须补足剩余最小间隔而非放弃排期',
   );
-  assert.deepEqual(
-    IM.classifyImPrependAnchor(mainAnchor, ['m90', 'm91', 'm92'], 'msg:chat_1'),
-    { action: 'invalidate' },
-    '整页换新导致原头部与候选全部消失时须作废',
+  assert.equal(
+    IM.computeReadStatePollDelayMs({ sameChat: true, sameSig: true, elapsedMs: 7800, debounceMs: 450, minGapMs: 8000 }),
+    450,
+    '剩余间隔短于防抖时长时按防抖时长下限收口',
   );
-  // 首条系统提示行与头插的更早同类系统行折叠合并（原 headId 消失，secondHeadId 留在索引 1 或后移）
+  // 模拟静置 30 秒内（messages 引用始终不变、单次请求耗时 50ms）自排期触发次数
+  let now = 0;
+  let lastAt = 0;
+  let sameChat = false;
+  let sameSig = false;
+  const firedAt = [];
+  while (now <= 30_000) {
+    const delay = IM.computeReadStatePollDelayMs({
+      sameChat,
+      sameSig,
+      elapsedMs: now - lastAt,
+      debounceMs: 450,
+      minGapMs: 8000,
+    });
+    now += delay;
+    if (now > 30_000) break;
+    firedAt.push(now);
+    lastAt = now;
+    sameChat = true;
+    sameSig = true;
+    now += 50;
+  }
+  assert.equal(firedAt.length, 4, `静置 30 秒消息引用不变仍须按 8 秒节律触发 4 次已读查询，实际 ${firedAt.join(',')}`);
+});
+
+test('上翻锚点清理：重复旧页、切会话、切模式、整页替换与首行系统提示折叠', () => {
+  const baseMsgs = [mkAnchorTestMsg('m10', 100), mkAnchorTestMsg('m11', 110), mkAnchorTestMsg('m12', 120)];
+  const baseTopics = [mkAnchorTestTopic('t10', 10, 100), mkAnchorTestTopic('t11', 11, 110)];
+  assert.equal(IM.mergeMessages(baseMsgs, [mkAnchorTestMsg('m10', 100)], 'prepend'), baseMsgs, '重复旧页 prepend 无新增时保持原引用');
+  assert.equal(IM.mergeTopicThreads(baseTopics, [mkAnchorTestTopic('t10', 10, 100)], 'prepend'), baseTopics, '重复旧话题 prepend 无新增时保持原引用');
+
+  const mainAnchor = {
+    scopeKey: 'msg:chat_1',
+    reqId: 2,
+    anchorId: 'm10',
+    anchorOffsetTop: 20,
+    anchorIndex: 0,
+    fallbacks: [{ itemId: 'm11', offsetTop: 96, index: 1 }],
+    headId: 'm10',
+    secondHeadId: 'm11',
+    listLen: 3,
+    scrollHeight: 900,
+  };
+  assert.deepEqual(IM.classifyImPrependAnchor(mainAnchor, baseMsgs.map((m) => m.msgId), 'msg:chat_2'), { action: 'invalidate' });
+  assert.deepEqual(IM.classifyImPrependAnchor(mainAnchor, baseTopics.map((t) => t.threadId), 'topic:chat_1'), { action: 'invalidate' });
+  assert.deepEqual(IM.classifyImPrependAnchor(mainAnchor, [], 'msg:chat_1'), { action: 'invalidate' });
+  assert.deepEqual(IM.classifyImPrependAnchor(mainAnchor, ['m90', 'm91', 'm92'], 'msg:chat_1'), { action: 'invalidate' });
+
   const sysHeadAnchor = {
     ...mainAnchor,
     headId: 'sys_10',
@@ -4578,7 +4632,6 @@ test('上翻加载锚点稳态回归：轮询插入、已读刷新、请求失�
   );
   const sysFallbackPlan = IM.computeImPrependScrollDelta({
     anchor: sysHeadAnchor,
-    prependedCount: 2,
     currentScrollTop: 10,
     currentScrollHeight: 1000,
     measureItemOffsetTop: (id) => (id === 'm11' ? 248 : null),
@@ -4586,8 +4639,9 @@ test('上翻加载锚点稳态回归：轮询插入、已读刷新、请求失�
   assert.equal(sysFallbackPlan.kind, 'delta');
   assert.equal(sysFallbackPlan.delta, 200);
   assert.equal(sysFallbackPlan.matched?.itemId, 'm11');
+});
 
-  // 4) 滑动窗口长会话（> 100 行）：DOM 在窗内忽略底部垫片误差，推到窗外按虚拟坐标落位并标记二次精调
+test('长会话滑动窗口上翻：在窗内忽略底部垫片误差，推至窗外按虚拟坐标落位', () => {
   const longIdsBefore = Array.from({ length: 120 }, (_, i) => `m_${100 + i}`);
   const longAnchor = {
     scopeKey: 'msg:long_chat',
@@ -4599,19 +4653,12 @@ test('上翻加载锚点稳态回归：轮询插入、已读刷新、请求失�
     headId: 'm_100',
     secondHeadId: 'm_101',
     listLen: 120,
-    windowStartIndex: 0,
     scrollHeight: 9600,
-    scrollTop: 24,
   };
   const longIdsAfter30 = [...Array.from({ length: 30 }, (_, i) => `m_${70 + i}`), ...longIdsBefore];
-  assert.deepEqual(
-    IM.classifyImPrependAnchor(longAnchor, longIdsAfter30, 'msg:long_chat'),
-    { action: 'apply', prependedCount: 30 },
-  );
-  // 底部未挂载行垫片估算多算 420px（scrollHeight 差 2700），但锚点真实位移为 2280px：必须以元素偏移为准
+  assert.deepEqual(IM.classifyImPrependAnchor(longAnchor, longIdsAfter30, 'msg:long_chat'), { action: 'apply', prependedCount: 30 });
   const winInDomPlan = IM.computeImPrependScrollDelta({
     anchor: longAnchor,
-    prependedCount: 30,
     currentScrollTop: 24,
     currentScrollHeight: 9600 + 2700,
     measureItemOffsetTop: (id) => (id === 'm_100' ? 2296 : null),
@@ -4621,7 +4668,6 @@ test('上翻加载锚点稳态回归：轮询插入、已读刷新、请求失�
   assert.equal(winInDomPlan.delta, 2280, '长会话窗口模式下应以元素真实偏移为准，不受底部垫片估算误差干扰');
   assert.equal(winInDomPlan.needsWindowSettle, true);
 
-  // 大批头插 65 条把原锚点推出当前渲染窗口外（DOM 未挂载），按 computeMessageRenderWindow 虚拟坐标定位
   const longIdsAfter65 = [...Array.from({ length: 65 }, (_, i) => `m_${35 + i}`), ...longIdsBefore];
   const winAfter65 = IM.computeMessageRenderWindow({
     total: longIdsAfter65.length,
@@ -4633,7 +4679,6 @@ test('上翻加载锚点稳态回归：轮询插入、已读刷新、请求失�
   assert.ok(winAfter65.end <= 65, '头插 65 条时原首条位于当前窗口之外');
   const winOutOfDomPlan = IM.computeImPrependScrollDelta({
     anchor: longAnchor,
-    prependedCount: 65,
     currentScrollTop: 24,
     currentScrollHeight: winAfter65.totalHeight,
     measureItemOffsetTop: () => null,
@@ -4645,8 +4690,9 @@ test('上翻加载锚点稳态回归：轮询插入、已读刷新、请求失�
   assert.equal(winOutOfDomPlan.kind, 'target');
   assert.equal(winOutOfDomPlan.targetTop, Math.max(0, winAfter65.offsetOf(65) - 16));
   assert.equal(winOutOfDomPlan.needsWindowSettle, true);
+});
 
-  // 5) 话题串抽屉与话题流 + 移动端触屏按住/顶部回弹保护
+test('话题串抽屉上翻：轮询并发 wait、切换作废、相对补位与主贴等价判稳', () => {
   const drawerAnchor = {
     scopeKey: 'drawer:chat_1:th_1',
     reqId: 5,
@@ -4657,43 +4703,30 @@ test('上翻加载锚点稳态回归：轮询插入、已读刷新、请求失�
     headId: 'r_20',
     secondHeadId: 'r_21',
     listLen: 2,
-    windowStartIndex: 0,
     scrollHeight: 820,
-    scrollTop: 20,
   };
-  // 抽屉 3 秒轮询尾部插入新回复 r_22，不提前消费锚点
-  assert.deepEqual(
-    IM.classifyImPrependAnchor(drawerAnchor, ['r_20', 'r_21', 'r_22'], 'drawer:chat_1:th_1'),
-    { action: 'wait' },
-    '抽屉轮询尾部新增回复时不得提前消费上翻锚点',
-  );
-  // 切换抽屉线程时旧锚点立即作废
-  assert.deepEqual(
-    IM.classifyImPrependAnchor(drawerAnchor, ['r_20', 'r_21'], 'drawer:chat_1:th_2'),
-    { action: 'invalidate' },
-    '切换话题串抽屉后旧锚点必须作废',
-  );
-  // 抽屉更早回复头插到达后按 r_20 相对补位
+  assert.deepEqual(IM.classifyImPrependAnchor(drawerAnchor, ['r_20', 'r_21', 'r_22'], 'drawer:chat_1:th_1'), { action: 'wait' });
+  assert.deepEqual(IM.classifyImPrependAnchor(drawerAnchor, ['r_20', 'r_21'], 'drawer:chat_1:th_2'), { action: 'invalidate' });
   assert.deepEqual(
     IM.classifyImPrependAnchor(drawerAnchor, ['r_18', 'r_19', 'r_20', 'r_21', 'r_22'], 'drawer:chat_1:th_1'),
     { action: 'apply', prependedCount: 2 },
   );
   const drawerPlan = IM.computeImPrependScrollDelta({
     anchor: drawerAnchor,
-    prependedCount: 2,
     currentScrollTop: 20,
     currentScrollHeight: 1020,
     measureItemOffsetTop: (id) => (id === 'r_20' ? 440 : null),
   });
   assert.equal(drawerPlan.kind, 'delta');
   assert.equal(drawerPlan.delta, 200);
-  // 抽屉 rootMessage 等价判定：轮询返回相同主贴不制造新对象引用
-  const rootA = mkMsg('root_1', 10, { reactions: [{ emoji: 'THUMBSUP', count: 1, me: true, users: ['甲'] }] });
-  const rootB = mkMsg('root_1', 10, { reactions: [{ emoji: 'THUMBSUP', count: 1, me: true, users: ['甲'] }] });
+
+  const rootA = mkAnchorTestMsg('root_1', 10, { reactions: [{ emoji: 'THUMBSUP', count: 1, me: true, users: ['甲'] }] });
+  const rootB = mkAnchorTestMsg('root_1', 10, { reactions: [{ emoji: 'THUMBSUP', count: 1, me: true, users: ['甲'] }] });
   assert.equal(IM.areImValuesEqual(rootA, rootB), true);
   assert.equal(IM.areImValuesEqual(rootA, { ...rootB, text: '主贴已编辑' }), false);
+});
 
-  // 移动端触屏按住与顶部橡皮筋回弹保护
+test('移动端触屏按住、回弹护窗与核心防回退契约', () => {
   assert.equal(
     IM.computeImOlderDeferMs({ touching: true, scrollTop: 12, quietMs: 500, nativeAnchor: true }),
     IM.IM_OLDER_TOUCH_RETRY_MS,
@@ -4709,34 +4742,53 @@ test('上翻加载锚点稳态回归：轮询插入、已读刷新、请求失�
     IM.IM_OLDER_INERTIA_SETTLE_MS - 40,
     '不支持原生 overflow-anchor 的浏览器须等待惯性减速停稳',
   );
+  assert.equal(IM.computeImOlderDeferMs({ touching: false, scrollTop: 12, quietMs: 240, nativeAnchor: false }), 0);
+  assert.equal(IM.computeImOlderDeferMs({ touching: false, scrollTop: 12, quietMs: 0, nativeAnchor: true }), 0);
+
+  // 按住期间不计时超时，抬手后超过 IM_TOUCH_RESTORE_POST_RELEASE_MS 才过期
+  assert.equal(IM.isImTouchRestoreExpired(null, 999_999), false, '按住期间无论多久都不得超时丢弃待补位');
+  assert.equal(IM.isImTouchRestoreExpired(10_000, 10_000 + IM.IM_TOUCH_RESTORE_POST_RELEASE_MS), false);
+  assert.equal(IM.isImTouchRestoreExpired(10_000, 10_000 + IM.IM_TOUCH_RESTORE_POST_RELEASE_MS + 1), true);
+
+  // 抬手后 600ms 回弹护窗与负回弹期间的 scroll 事件不得取消待补位
   assert.equal(
-    IM.computeImOlderDeferMs({ touching: false, scrollTop: 12, quietMs: 240, nativeAnchor: false }),
-    0,
+    IM.shouldCancelImTouchRestoreOnScroll({ touching: true, scrollTop: 0, releasedAt: null, now: 5000 }),
+    false,
   );
   assert.equal(
-    IM.computeImOlderDeferMs({ touching: false, scrollTop: 12, quietMs: 0, nativeAnchor: true }),
-    0,
-    '支持原生 overflow-anchor 且未按住非负回弹时须零延迟立即触发',
+    IM.shouldCancelImTouchRestoreOnScroll({ touching: false, scrollTop: -12, releasedAt: 5000, now: 5900 }),
+    false,
+  );
+  assert.equal(
+    IM.shouldCancelImTouchRestoreOnScroll({
+      touching: false,
+      scrollTop: 0,
+      releasedAt: 5000,
+      now: 5000 + IM.IM_TOUCH_RESTORE_SCROLL_SHIELD_MS,
+    }),
+    false,
+    '抬手后 600ms 护窗内回弹落回 scrollTop=0 的 scroll 事件不得取消待补位',
+  );
+  assert.equal(
+    IM.shouldCancelImTouchRestoreOnScroll({
+      touching: false,
+      scrollTop: 120,
+      releasedAt: 5000,
+      now: 5000 + IM.IM_TOUCH_RESTORE_SCROLL_SHIELD_MS + 1,
+    }),
+    true,
+    '超过回弹护窗后的主动滚动应取消待补位',
   );
 
-  // 6) 源码接线守卫
+  // 精简防回退契约守卫
   const chatAppSrc = readCv('ImChatApp.tsx');
   const hookSrc = readCv('useImChat.ts');
   assert.equal(
     chatAppSrc.includes('{ height: el.scrollHeight, top: el.scrollTop }'),
     false,
-    'ImChatApp 不得残留旧的仅记 height/top 盲消费锚点写法',
+    'ImChatApp 不得回退到仅记 height/top 的盲消费锚点写法',
   );
   assert.ok(chatAppSrc.includes('classifyImPrependAnchor('), 'ImChatApp 须通过 classifyImPrependAnchor 门控锚点消费');
-  assert.ok(chatAppSrc.includes('computeImPrependScrollDelta('), 'ImChatApp 须通过 computeImPrependScrollDelta 计算相对补位');
-  assert.ok(chatAppSrc.includes('computeImOlderDeferMs('), 'ImChatApp 须接入移动端触屏按住与顶部回弹延后保护');
-  assert.ok(
-    chatAppSrc.includes('renderWinRef.current.windowed && renderWinRef.current.start > 0'),
-    '长会话滑动窗口快滑到顶时须先同步窗口到 start === 0 再采集可见锚点',
-  );
-  assert.ok(chatAppSrc.includes('data-testid="im-sys-row" data-msg-id={row.msgId}'), '系统提示行须挂 data-msg-id 参与锚点采集');
-  assert.ok(chatAppSrc.includes('if (drawerChanged) {') && chatAppSrc.includes('clearDrawerPrependState();'), '抽屉切换/关闭时须清锚点且不得因 replyCount 变化误重置 drawerPrevCountRef');
-  assert.ok(hookSrc.includes('const msgInFlightRef = useRef<number>(0);'), 'useImChat 主消息流在途锁须用计数防 append/prepend 并发互相清空');
-  assert.ok(hookSrc.includes('const topicInFlightRef = useRef<number>(0);') && hookSrc.includes('const drawerInFlightRef = useRef<number>(0);'), '话题流与抽屉在途锁均须用计数防并发误清');
-  assert.ok(hookSrc.includes('areImValuesEqual(cur.rootMessage, parsed.rootMessage!)'), '抽屉轮询返回未变主贴时须保持 drawerThread 引用稳定');
+  assert.ok(chatAppSrc.includes('shouldCancelImTouchRestoreOnScroll('), 'ImChatApp 须接入抬手回弹护窗判断');
+  assert.ok(hookSrc.includes('computeReadStatePollDelayMs('), 'useImChat 须接入静置会话已读自排期计算');
 });

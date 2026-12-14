@@ -168,6 +168,7 @@ import {
   highlightQuerySegments,
   isAttachmentPlaceholder,
   isConfirmedImMessage,
+  isImTouchRestoreExpired,
   isMentionSelfOrAll,
   isTopicRootMessage,
   listWhen,
@@ -183,6 +184,7 @@ import {
   saveImDraft,
   saveImMessageAlign,
   saveImSendKeyMode,
+  shouldCancelImTouchRestoreOnScroll,
   shouldImComposerSend,
   sliceSearchSection,
   splitMessageSegments,
@@ -230,7 +232,7 @@ import './imChat.css';
 
 const NEW_TOPIC_DRAFT_KEY = '__new_topic__';
 const IM_ANCHOR_CANDIDATES_MAX = 3;
-const IM_TOUCH_RESTORE_MAX_MS = 2500;
+const IM_WINDOW_TOP_RETRY_MAX = 8;
 
 function escapeImAttrValue(value: string): string {
   return typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
@@ -279,7 +281,6 @@ function captureImFeedPrependAnchor(params: {
   selector: string;
   attr: 'msgId' | 'threadId';
   indexOfId: (id: string) => number;
-  windowStartIndex: number;
 }): ImPrependScrollAnchor {
   const visible = collectImVisibleCandidates(params.feed, params.selector, params.attr, params.indexOfId);
   const first = visible[0];
@@ -293,9 +294,7 @@ function captureImFeedPrependAnchor(params: {
     headId: params.ids[0] ?? '',
     secondHeadId: params.ids[1] ?? '',
     listLen: params.ids.length,
-    windowStartIndex: params.windowStartIndex,
     scrollHeight: params.feed.scrollHeight,
-    scrollTop: params.feed.scrollTop,
   };
 }
 
@@ -4105,6 +4104,9 @@ export const ImChatApp: React.FC<{
   const drawerOwnScrollRef = useRef<{ top: number; at: number } | null>(null);
   const feedTouchingRef = useRef<boolean>(false);
   const drawerTouchingRef = useRef<boolean>(false);
+  const feedTouchCleanupRef = useRef<(() => void) | null>(null);
+  const drawerTouchCleanupRef = useRef<(() => void) | null>(null);
+  const feedWindowRetryCountRef = useRef<number>(0);
   const feedLastScrollAtRef = useRef<number>(0);
   const drawerLastScrollAtRef = useRef<number>(0);
   const feedAutoOlderTimerRef = useRef<number | null>(null);
@@ -4122,13 +4124,13 @@ export const ImChatApp: React.FC<{
     fallbacks: readonly ImPrependAnchorCandidate[];
     selectorPrefix: string;
     attrName: 'data-msg-id' | 'data-thread-id';
-    expiresAt: number;
+    releasedAt: number | null;
   } | null>(null);
   const pendingDrawerTouchRestoreRef = useRef<{
     scopeKey: string;
     matched: ImPrependAnchorCandidate;
     fallbacks: readonly ImPrependAnchorCandidate[];
-    expiresAt: number;
+    releasedAt: number | null;
   } | null>(null);
   const feedTouchRestoreTimerRef = useRef<number | null>(null);
   const drawerTouchRestoreTimerRef = useRef<number | null>(null);
@@ -4188,6 +4190,10 @@ export const ImChatApp: React.FC<{
     prevScrollAnchorRef.current = null;
     pendingFeedWindowSettleRef.current = null;
     pendingFeedTouchRestoreRef.current = null;
+    feedTouchingRef.current = false;
+    feedTouchCleanupRef.current?.();
+    feedTouchCleanupRef.current = null;
+    feedWindowRetryCountRef.current = 0;
     if (feedAutoOlderTimerRef.current !== null) {
       window.clearTimeout(feedAutoOlderTimerRef.current);
       feedAutoOlderTimerRef.current = null;
@@ -4206,6 +4212,9 @@ export const ImChatApp: React.FC<{
     drawerAnchorReqSeqRef.current += 1;
     drawerScrollAnchorRef.current = null;
     pendingDrawerTouchRestoreRef.current = null;
+    drawerTouchingRef.current = false;
+    drawerTouchCleanupRef.current?.();
+    drawerTouchCleanupRef.current = null;
     if (drawerAutoOlderTimerRef.current !== null) {
       window.clearTimeout(drawerAutoOlderTimerRef.current);
       drawerAutoOlderTimerRef.current = null;
@@ -4945,12 +4954,24 @@ export const ImChatApp: React.FC<{
       window.cancelAnimationFrame(pendingFeedWindowSettleRafRef.current);
       pendingFeedWindowSettleRafRef.current = null;
     }
+    feedTouchCleanupRef.current?.();
+    feedTouchCleanupRef.current = null;
+    drawerTouchCleanupRef.current?.();
+    drawerTouchCleanupRef.current = null;
   }, []);
 
   const flushPendingFeedTouchRestore = useCallback((): void => {
     const pending = pendingFeedTouchRestoreRef.current;
     const el: HTMLDivElement | null = feedRef.current;
-    if (!pending || !el || pending.scopeKey !== feedAnchorScopeKeyRef.current || Date.now() > pending.expiresAt) {
+    if (!pending || !el || pending.scopeKey !== feedAnchorScopeKeyRef.current) {
+      pendingFeedTouchRestoreRef.current = null;
+      return;
+    }
+    const now: number = Date.now();
+    if (!feedTouchingRef.current && pending.releasedAt === null) {
+      pending.releasedAt = now;
+    }
+    if (isImTouchRestoreExpired(pending.releasedAt, now)) {
       pendingFeedTouchRestoreRef.current = null;
       return;
     }
@@ -4983,7 +5004,15 @@ export const ImChatApp: React.FC<{
   const flushPendingDrawerTouchRestore = useCallback((): void => {
     const pending = pendingDrawerTouchRestoreRef.current;
     const el: HTMLDivElement | null = drawerFeedRef.current;
-    if (!pending || !el || pending.scopeKey !== drawerAnchorScopeKeyRef.current || Date.now() > pending.expiresAt) {
+    if (!pending || !el || pending.scopeKey !== drawerAnchorScopeKeyRef.current) {
+      pendingDrawerTouchRestoreRef.current = null;
+      return;
+    }
+    const now: number = Date.now();
+    if (!drawerTouchingRef.current && pending.releasedAt === null) {
+      pending.releasedAt = now;
+    }
+    if (isImTouchRestoreExpired(pending.releasedAt, now)) {
       pendingDrawerTouchRestoreRef.current = null;
       return;
     }
@@ -5023,7 +5052,6 @@ export const ImChatApp: React.FC<{
         drawerScrollAnchorRef.current = null;
         const plan = computeImPrependScrollDelta({
           anchor,
-          prependedCount: decision.prependedCount,
           currentScrollTop: el.scrollTop,
           currentScrollHeight: el.scrollHeight,
           measureItemOffsetTop: (id: string) => measureImAnchorItemOffset(el, '.im-drawer-reply', 'data-msg-id', id),
@@ -5045,7 +5073,7 @@ export const ImChatApp: React.FC<{
             scopeKey: drawerAnchorScopeKey,
             matched: plan.matched,
             fallbacks: anchor.fallbacks,
-            expiresAt: Date.now() + IM_TOUCH_RESTORE_MAX_MS,
+            releasedAt: drawerTouchingRef.current ? null : Date.now(),
           };
           if (drawerTouchRestoreTimerRef.current !== null) window.clearTimeout(drawerTouchRestoreTimerRef.current);
           drawerTouchRestoreTimerRef.current = window.setTimeout(() => {
@@ -5056,7 +5084,30 @@ export const ImChatApp: React.FC<{
         drawerPrevCountRef.current = drawerMessageIds.length;
         return;
       } else {
+        const prevCount: number = drawerPrevCountRef.current;
         drawerPrevCountRef.current = drawerMessageIds.length;
+        if (drawerMessageIds.length > prevCount && prevCount > 0) {
+          const dist: number = el.scrollHeight - el.clientHeight - el.scrollTop;
+          const prevDist: number = Math.min(dist, anchor.scrollHeight - el.clientHeight - el.scrollTop);
+          if (prevDist < 140) {
+            el.scrollTop = el.scrollHeight;
+            drawerOwnScrollRef.current = { top: el.scrollTop, at: Date.now() };
+            const visible = collectImVisibleCandidates(
+              el,
+              '.im-drawer-reply[data-msg-id]',
+              'msgId',
+              (id: string) => drawerMessageIds.indexOf(id),
+            );
+            const first = visible[0];
+            drawerScrollAnchorRef.current = refreshImPrependAnchorSnapshot(anchor, {
+              anchorId: first?.itemId ?? '',
+              anchorOffsetTop: first?.offsetTop ?? 0,
+              anchorIndex: first?.index ?? -1,
+              fallbacks: visible.slice(1),
+              scrollHeight: el.scrollHeight,
+            });
+          }
+        }
         return;
       }
     }
@@ -5465,18 +5516,37 @@ export const ImChatApp: React.FC<{
       ? cur.topicsHasMore && !cur.topicsLoadingOlder && !cur.topicsLoading
       : cur.messagesHasMore && !cur.loadingOlder && !cur.messagesLoading;
     if (!canLoad) return;
+    if (!manual && el.scrollTop >= 64) {
+      feedWindowRetryCountRef.current = 0;
+      return;
+    }
     // 长会话滑动窗口从底部一把快滑到顶时，先等渲染窗口切回首行（start === 0）再采集可见锚点，避免抓到旧底部窗口行
-    if (!cur.isTopicMode && renderWinRef.current.windowed && renderWinRef.current.start > 0) {
-      setFeedScrollWin({ top: Math.max(0, el.scrollTop), height: el.clientHeight || 720 });
+    if (
+      !cur.isTopicMode &&
+      renderWinRef.current.windowed &&
+      renderWinRef.current.start > 0 &&
+      feedWindowRetryCountRef.current < IM_WINDOW_TOP_RETRY_MAX
+    ) {
+      feedWindowRetryCountRef.current += 1;
+      const topNow: number = Math.max(0, el.scrollTop);
+      const heightNow: number = el.clientHeight || 720;
+      setFeedScrollWin((prev) =>
+        prev.top === topNow && prev.height === heightNow ? prev : { top: topNow, height: heightNow },
+      );
       if (feedAutoOlderTimerRef.current !== null) window.clearTimeout(feedAutoOlderTimerRef.current);
       feedAutoOlderTimerRef.current = window.setTimeout(() => {
         feedAutoOlderTimerRef.current = null;
+        const box = feedRef.current;
+        if (!box || (!manual && box.scrollTop >= 64)) {
+          feedWindowRetryCountRef.current = 0;
+          return;
+        }
         triggerLoadOlderMain(manual);
       }, 16);
       return;
     }
+    feedWindowRetryCountRef.current = 0;
     if (!manual) {
-      if (el.scrollTop >= 64) return;
       const deferMs: number = computeImOlderDeferMs({
         touching: feedTouchingRef.current,
         scrollTop: el.scrollTop,
@@ -5506,7 +5576,6 @@ export const ImChatApp: React.FC<{
       selector: cur.isTopicMode ? '.im-topic-row[data-thread-id]' : '.im-msg-item[data-msg-id], .im-sys-row[data-msg-id]',
       attr: cur.isTopicMode ? 'threadId' : 'msgId',
       indexOfId: (id: string) => (cur.isTopicMode ? ids.indexOf(id) : (rowIndexByMsgIdRef.current.get(id) ?? ids.indexOf(id))),
-      windowStartIndex: !cur.isTopicMode && renderWinRef.current.windowed ? renderWinRef.current.start : 0,
     });
     const req: Promise<ImLoadOlderOutcome> = cur.isTopicMode ? cur.loadOlderTopics() : cur.loadOlderMessages();
     void req.then((outcome: ImLoadOlderOutcome) => {
@@ -5553,7 +5622,6 @@ export const ImChatApp: React.FC<{
       selector: '.im-drawer-reply[data-msg-id]',
       attr: 'msgId',
       indexOfId: (id: string) => ids.indexOf(id),
-      windowStartIndex: 0,
     });
     void cur.loadOlderDrawerMessages().then((outcome: ImLoadOlderOutcome) => {
       if (outcome !== 'prepended' && drawerScrollAnchorRef.current?.reqId === reqId) {
@@ -5562,17 +5630,82 @@ export const ImChatApp: React.FC<{
     });
   }, []);
 
+  const handleFeedTouchRelease = useCallback((): void => {
+    feedTouchCleanupRef.current?.();
+    feedTouchCleanupRef.current = null;
+    if (!feedTouchingRef.current) return;
+    feedTouchingRef.current = false;
+    const now: number = Date.now();
+    feedLastScrollAtRef.current = now;
+    if (pendingFeedTouchRestoreRef.current && pendingFeedTouchRestoreRef.current.releasedAt === null) {
+      pendingFeedTouchRestoreRef.current.releasedAt = now;
+    }
+    flushPendingFeedTouchRestore();
+    if (feedRef.current && feedRef.current.scrollTop < 64) triggerLoadOlderMain(false);
+  }, [flushPendingFeedTouchRestore, triggerLoadOlderMain]);
+
+  const handleDrawerTouchRelease = useCallback((): void => {
+    drawerTouchCleanupRef.current?.();
+    drawerTouchCleanupRef.current = null;
+    if (!drawerTouchingRef.current) return;
+    drawerTouchingRef.current = false;
+    const now: number = Date.now();
+    drawerLastScrollAtRef.current = now;
+    if (pendingDrawerTouchRestoreRef.current && pendingDrawerTouchRestoreRef.current.releasedAt === null) {
+      pendingDrawerTouchRestoreRef.current.releasedAt = now;
+    }
+    flushPendingDrawerTouchRestore();
+    if (drawerFeedRef.current && drawerFeedRef.current.scrollTop < 64) triggerLoadOlderDrawer(false);
+  }, [flushPendingDrawerTouchRestore, triggerLoadOlderDrawer]);
+
+  // 捕获阶段全局兜底复位触摸态：防手指滑出滚动区、窗口失焦或按下元素卸载导致 touchend 冒泡丢失
+  useEffect(() => {
+    const onWinTouchEnd = (ev: TouchEvent): void => {
+      if (ev.touches.length > 0) return;
+      handleFeedTouchRelease();
+      handleDrawerTouchRelease();
+    };
+    const onWinRelease = (): void => {
+      handleFeedTouchRelease();
+      handleDrawerTouchRelease();
+    };
+    window.addEventListener('touchend', onWinTouchEnd, { capture: true, passive: true });
+    window.addEventListener('touchcancel', onWinRelease, { capture: true, passive: true });
+    window.addEventListener('blur', onWinRelease);
+    return () => {
+      window.removeEventListener('touchend', onWinTouchEnd, { capture: true });
+      window.removeEventListener('touchcancel', onWinRelease, { capture: true });
+      window.removeEventListener('blur', onWinRelease);
+    };
+  }, [handleDrawerTouchRelease, handleFeedTouchRelease]);
+
   const onFeedScroll = (e: React.UIEvent<HTMLDivElement>): void => {
     const el: HTMLDivElement = e.currentTarget;
+    const now: number = Date.now();
     const own = feedOwnScrollRef.current;
-    const isOwnScroll: boolean = Boolean(own && Date.now() - own.at < 120 && Math.abs(el.scrollTop - own.top) <= 2);
+    const isOwnScroll: boolean = Boolean(own && now - own.at < 120 && Math.abs(el.scrollTop - own.top) <= 2);
     if (isOwnScroll) {
       feedOwnScrollRef.current = null;
     } else {
-      feedLastScrollAtRef.current = Date.now();
+      feedLastScrollAtRef.current = now;
       pendingFeedWindowSettleRef.current = null;
-      if (!feedTouchingRef.current && el.scrollTop >= 0) {
-        pendingFeedTouchRestoreRef.current = null;
+      const pendingRestore = pendingFeedTouchRestoreRef.current;
+      if (pendingRestore) {
+        if (!feedTouchingRef.current && pendingRestore.releasedAt === null) {
+          pendingRestore.releasedAt = now;
+        }
+        if (
+          shouldCancelImTouchRestoreOnScroll({
+            touching: feedTouchingRef.current,
+            scrollTop: el.scrollTop,
+            releasedAt: pendingRestore.releasedAt,
+            now,
+          })
+        ) {
+          pendingFeedTouchRestoreRef.current = null;
+        } else if (!feedTouchingRef.current && el.scrollTop >= 0) {
+          flushPendingFeedTouchRestore();
+        }
       }
       // 翻页请求在途期间用户继续滚动时，实时刷新当前阅读行锚点（保留最初 headId 与 reqId）
       const armed = prevScrollAnchorRef.current;
@@ -5590,10 +5723,15 @@ export const ImChatApp: React.FC<{
           anchorOffsetTop: first?.offsetTop ?? 0,
           anchorIndex: first?.index ?? -1,
           fallbacks: visible.slice(1),
-          windowStartIndex: !im.isTopicMode && renderWinRef.current.windowed ? renderWinRef.current.start : 0,
           scrollHeight: el.scrollHeight,
-          scrollTop: el.scrollTop,
         });
+      }
+    }
+    if (el.scrollTop >= 64) {
+      feedWindowRetryCountRef.current = 0;
+      if (feedAutoOlderTimerRef.current !== null) {
+        window.clearTimeout(feedAutoOlderTimerRef.current);
+        feedAutoOlderTimerRef.current = null;
       }
     }
     const distFromBottom: number = el.scrollHeight - el.clientHeight - el.scrollTop;
@@ -5634,15 +5772,35 @@ export const ImChatApp: React.FC<{
 
   const onDrawerScroll = (e: React.UIEvent<HTMLDivElement>): void => {
     const el: HTMLDivElement = e.currentTarget;
+    const now: number = Date.now();
     const own = drawerOwnScrollRef.current;
-    const isOwnScroll: boolean = Boolean(own && Date.now() - own.at < 120 && Math.abs(el.scrollTop - own.top) <= 2);
+    const isOwnScroll: boolean = Boolean(own && now - own.at < 120 && Math.abs(el.scrollTop - own.top) <= 2);
     if (isOwnScroll) {
       drawerOwnScrollRef.current = null;
       return;
     }
-    drawerLastScrollAtRef.current = Date.now();
-    if (!drawerTouchingRef.current && el.scrollTop >= 0) {
-      pendingDrawerTouchRestoreRef.current = null;
+    drawerLastScrollAtRef.current = now;
+    const pendingRestore = pendingDrawerTouchRestoreRef.current;
+    if (pendingRestore) {
+      if (!drawerTouchingRef.current && pendingRestore.releasedAt === null) {
+        pendingRestore.releasedAt = now;
+      }
+      if (
+        shouldCancelImTouchRestoreOnScroll({
+          touching: drawerTouchingRef.current,
+          scrollTop: el.scrollTop,
+          releasedAt: pendingRestore.releasedAt,
+          now,
+        })
+      ) {
+        pendingDrawerTouchRestoreRef.current = null;
+      } else if (!drawerTouchingRef.current && el.scrollTop >= 0) {
+        flushPendingDrawerTouchRestore();
+      }
+    }
+    if (el.scrollTop >= 64 && drawerAutoOlderTimerRef.current !== null) {
+      window.clearTimeout(drawerAutoOlderTimerRef.current);
+      drawerAutoOlderTimerRef.current = null;
     }
     const armed = drawerScrollAnchorRef.current;
     if (armed && armed.scopeKey === drawerAnchorScopeKeyRef.current && el.scrollTop >= 0) {
@@ -5659,9 +5817,7 @@ export const ImChatApp: React.FC<{
         anchorOffsetTop: first?.offsetTop ?? 0,
         anchorIndex: first?.index ?? -1,
         fallbacks: visible.slice(1),
-        windowStartIndex: 0,
         scrollHeight: el.scrollHeight,
-        scrollTop: el.scrollTop,
       });
     }
     if (el.scrollTop < 64) triggerLoadOlderDrawer(false);
@@ -6251,7 +6407,6 @@ export const ImChatApp: React.FC<{
         const attrName: 'data-msg-id' | 'data-thread-id' = im.isTopicMode ? 'data-thread-id' : 'data-msg-id';
         const plan = computeImPrependScrollDelta({
           anchor,
-          prependedCount: decision.prependedCount,
           currentScrollTop: el.scrollTop,
           currentScrollHeight: el.scrollHeight,
           measureItemOffsetTop: (id: string) => measureImAnchorItemOffset(el, selectorPrefix, attrName, id),
@@ -6300,7 +6455,7 @@ export const ImChatApp: React.FC<{
             fallbacks: anchor.fallbacks,
             selectorPrefix,
             attrName,
-            expiresAt: Date.now() + IM_TOUCH_RESTORE_MAX_MS,
+            releasedAt: feedTouchingRef.current ? null : Date.now(),
           };
           if (feedTouchRestoreTimerRef.current !== null) window.clearTimeout(feedTouchRestoreTimerRef.current);
           feedTouchRestoreTimerRef.current = window.setTimeout(() => {
@@ -6315,7 +6470,32 @@ export const ImChatApp: React.FC<{
         prevMsgCountRef.current = activeFeedLen;
         if (activeFeedLen > prevCount && prevCount > 0) {
           const dist: number = el.scrollHeight - el.clientHeight - el.scrollTop;
-          if (dist >= 140) setNewBelowCount((n: number) => n + (activeFeedLen - prevCount));
+          const prevDist: number = Math.min(dist, anchor.scrollHeight - el.clientHeight - el.scrollTop);
+          if (prevDist < 140) {
+            el.scrollTop = el.scrollHeight;
+            feedOwnScrollRef.current = { top: el.scrollTop, at: Date.now() };
+            if (!im.isTopicMode) {
+              setFeedScrollWin({ top: el.scrollTop, height: el.clientHeight || 720 });
+            }
+            setNewBelowCount(0);
+            if (showScrollBottomRef.current) setShowScrollBottom(false);
+            const visible = collectImVisibleCandidates(
+              el,
+              im.isTopicMode ? '.im-topic-row[data-thread-id]' : '.im-msg-item[data-msg-id], .im-sys-row[data-msg-id]',
+              im.isTopicMode ? 'threadId' : 'msgId',
+              (id: string) => (im.isTopicMode ? activeFeedIds.indexOf(id) : (rowIndexByMsgIdRef.current.get(id) ?? activeFeedIds.indexOf(id))),
+            );
+            const first = visible[0];
+            prevScrollAnchorRef.current = refreshImPrependAnchorSnapshot(anchor, {
+              anchorId: first?.itemId ?? '',
+              anchorOffsetTop: first?.offsetTop ?? 0,
+              anchorIndex: first?.index ?? -1,
+              fallbacks: visible.slice(1),
+              scrollHeight: el.scrollHeight,
+            });
+          } else {
+            setNewBelowCount((n: number) => n + (activeFeedLen - prevCount));
+          }
         }
         return;
       }
@@ -7685,22 +7865,37 @@ export const ImChatApp: React.FC<{
                     className={`im-msg-feed${im.isTopicMode ? ' is-topic' : ''}`}
                     data-testid="im-msg-feed"
                     onScroll={onFeedScroll}
-                    onTouchStart={() => {
+                    onTouchStart={(e) => {
+                      pendingFeedTouchRestoreRef.current = null;
+                      if (feedTouchRestoreTimerRef.current !== null) {
+                        window.clearTimeout(feedTouchRestoreTimerRef.current);
+                        feedTouchRestoreTimerRef.current = null;
+                      }
                       feedTouchingRef.current = true;
                       feedLastScrollAtRef.current = Date.now();
+                      const target = e.target;
+                      if (e.touches.length <= 1 && target && typeof target.addEventListener === 'function') {
+                        feedTouchCleanupRef.current?.();
+                        const onEnd = (ev: Event): void => {
+                          const te = ev as TouchEvent;
+                          if (te.touches && te.touches.length > 0) return;
+                          handleFeedTouchRelease();
+                        };
+                        const onCancel = (): void => handleFeedTouchRelease();
+                        target.addEventListener('touchend', onEnd, { passive: true });
+                        target.addEventListener('touchcancel', onCancel, { passive: true });
+                        feedTouchCleanupRef.current = () => {
+                          target.removeEventListener('touchend', onEnd);
+                          target.removeEventListener('touchcancel', onCancel);
+                        };
+                      }
                     }}
                     onTouchEnd={(e) => {
                       if (e.touches.length) return;
-                      feedTouchingRef.current = false;
-                      feedLastScrollAtRef.current = Date.now();
-                      flushPendingFeedTouchRestore();
-                      if (feedRef.current && feedRef.current.scrollTop < 64) triggerLoadOlderMain(false);
+                      handleFeedTouchRelease();
                     }}
                     onTouchCancel={() => {
-                      feedTouchingRef.current = false;
-                      feedLastScrollAtRef.current = Date.now();
-                      flushPendingFeedTouchRestore();
-                      if (feedRef.current && feedRef.current.scrollTop < 64) triggerLoadOlderMain(false);
+                      handleFeedTouchRelease();
                     }}
                   >
                     {im.draftDm ? (
@@ -8805,22 +9000,37 @@ export const ImChatApp: React.FC<{
                 className="im-drawer-feed"
                 data-testid="im-drawer-feed"
                 onScroll={onDrawerScroll}
-                onTouchStart={() => {
+                onTouchStart={(e) => {
+                  pendingDrawerTouchRestoreRef.current = null;
+                  if (drawerTouchRestoreTimerRef.current !== null) {
+                    window.clearTimeout(drawerTouchRestoreTimerRef.current);
+                    drawerTouchRestoreTimerRef.current = null;
+                  }
                   drawerTouchingRef.current = true;
                   drawerLastScrollAtRef.current = Date.now();
+                  const target = e.target;
+                  if (e.touches.length <= 1 && target && typeof target.addEventListener === 'function') {
+                    drawerTouchCleanupRef.current?.();
+                    const onEnd = (ev: Event): void => {
+                      const te = ev as TouchEvent;
+                      if (te.touches && te.touches.length > 0) return;
+                      handleDrawerTouchRelease();
+                    };
+                    const onCancel = (): void => handleDrawerTouchRelease();
+                    target.addEventListener('touchend', onEnd, { passive: true });
+                    target.addEventListener('touchcancel', onCancel, { passive: true });
+                    drawerTouchCleanupRef.current = () => {
+                      target.removeEventListener('touchend', onEnd);
+                      target.removeEventListener('touchcancel', onCancel);
+                    };
+                  }
                 }}
                 onTouchEnd={(e) => {
                   if (e.touches.length) return;
-                  drawerTouchingRef.current = false;
-                  drawerLastScrollAtRef.current = Date.now();
-                  flushPendingDrawerTouchRestore();
-                  if (drawerFeedRef.current && drawerFeedRef.current.scrollTop < 64) triggerLoadOlderDrawer(false);
+                  handleDrawerTouchRelease();
                 }}
                 onTouchCancel={() => {
-                  drawerTouchingRef.current = false;
-                  drawerLastScrollAtRef.current = Date.now();
-                  flushPendingDrawerTouchRestore();
-                  if (drawerFeedRef.current && drawerFeedRef.current.scrollTop < 64) triggerLoadOlderDrawer(false);
+                  handleDrawerTouchRelease();
                 }}
               >
                 <div className="im-drawer-root">
