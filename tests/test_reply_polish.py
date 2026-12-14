@@ -232,6 +232,28 @@ class PolishTextTest(unittest.TestCase):
                 self.assertEqual((out.applied, out.text, ask.call_count), (False, raw, 2))
                 self.assertIn(out.reason, ("fact_check:mutated_quantities", "fact_check:mutated_links"))
 
+    def test_a_measures_minus_a_count_said_with_about_or_bold_link_words_swapped_are_never_taken_first(self):
+        """The draft's P99 -45ms said +45ms, its 删了大约 3 条 said 新增了 3 条, its 新增两条 said 删除两条, or [`a.py`] and
+        [`b.py`] swapping their targets in bold, is sent back once, then the draft goes out as it is."""
+        said = ("延迟 P99 -45ms，删了大约 3 条旧规则，新增两条检查，改动见 [`a.py`](https://example.org/a.py) 与 "
+                "[`b.py`](https://example.org/b.py)。")
+        raw = _dense_reply() + "\n" + said
+        for old, new in (("P99 -45ms", "P99 +45ms"), ("删了大约 3 条", "新增了 3 条"), ("新增两条", "删除两条"),
+                         ("[`a.py`](https://example.org/a.py) 与 [`b.py`](https://example.org/b.py)",
+                          "[**a.py**](https://example.org/b.py) 与 [**b.py**](https://example.org/a.py)")):
+            wrong = said.replace(old, new)
+            with self.subTest(wrong=new), mock.patch("covey.app.assist.route", return_value=_route_ready()), \
+                    mock.patch("covey.app.assist.ask", return_value=_envelope(_clean_polished() + "\n" + wrong)) as ask:
+                out = reply_polish.polish_text(raw, owner_request="请汇总", topics=self.topics,
+                                               state_dir=self.state, log=self.logs.append)
+                self.assertEqual((out.applied, out.text, ask.call_count), (False, raw, 2))
+                self.assertIn(out.reason, ("fact_check:mutated_quantities", "fact_check:mutated_links"))
+        with mock.patch("covey.app.assist.route", return_value=_route_ready()), \
+                mock.patch("covey.app.assist.ask", return_value=_envelope(_clean_polished() + "\n" + said)) as ask:
+            out = reply_polish.polish_text(raw, owner_request="请汇总", topics=self.topics, state_dir=self.state,
+                                           log=self.logs.append)
+        self.assertEqual((out.applied, ask.call_count), (True, 1))
+
     def test_retries_once_with_error_detail_even_after_slow_first_call_and_adopts_fix(self):
         raw = _dense_reply()
         bad_id = _clean_polished().replace("case027", "case250")

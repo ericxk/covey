@@ -653,8 +653,11 @@ def worktree_for(repo: Repo, number, topic_id, *, root=None, known=None) -> dict
         if not oid:
             raise RepoError(f"{repo.name} 找不到可以开分支的提交")
         note = worktree_note(known.worktree, main_git) if known is not None else None
+        head = ""
         if known is not None:
-            branch = _branch_again(repo, known, dest, branch, cstate.read_object(note), oid)
+            noted = cstate.read_object(note)
+            head = str(noted.get("head") or "")
+            branch = _branch_again(repo, known, dest, branch, noted, oid)
         had, existed = bool(_oid(repo.path, f"refs/heads/{branch}")), dest.exists()
         args = ["-c", "checkout.workers=8", "worktree", "add", *(["-b", branch, str(dest), oid] if not had else [str(dest), branch])]
         for attempt in range(2):
@@ -667,8 +670,13 @@ def worktree_for(repo: Repo, number, topic_id, *, root=None, known=None) -> dict
             _undo(repo, dest, branch, had, existed)
             later = "Read-only file system" in err or "Permission denied" in err
             raise RepoError(f"建 worktree 失败：{(err.splitlines() or ['git 退出码 %d' % code])[-1][:300]}", later=later)
+        if head and not _holds(repo.path, head, _oid(dest)):  # The branch moved on since _branch_again looked at it.
+            _git(["worktree", "remove", "--force", str(dest)], repo.path)
+            _undo(repo, dest, branch, had, existed)
+            raise RepoError(f"按分支 {branch} 重建的 {dest} 里没有清理时的提交 {head[:12]}（这个分支刚被改过），已撤回这次检出，"
+                            f"清理记录还在；先看一眼 {branch}，再用一次 covey repo use")
         if note is not None:
-            with contextlib.suppress(OSError):  # Read: the worktree is back on that branch.
+            with contextlib.suppress(OSError):  # Read: the worktree is back with what was committed there.
                 note.unlink()
         base_oid = oid if not had else (_oid(dest) or oid)
         base = known.base if had and known is not None and known.base else f"{ref}@{base_oid[:8]}"
@@ -708,25 +716,37 @@ def _branch_again(repo: Repo, known, dest: Path, default: str, note: dict, base:
     there is checked out again (a renamed branch, an old layout's ``bridge/…``); the topic's own ``default`` when the record
     names none for a worktree that was at ``dest`` and it is there. Made again from main (``base``) on ``default`` only when
     the commit noted at the cleaning is in it (merged, then its branch deleted). RepoError when that cannot be told (no
-    note and the branch gone, no branch, a detached HEAD whose commit is not in main): main would lose what was there."""
+    note and the branch gone, no branch, a detached HEAD whose commit is not in main) or the branch of that name no longer
+    has the noted commit (renamed, then another made with its name): main or that other branch would lose what was there,
+    and the note stays."""
     head = str(note.get("head") or "")
     if note:
         name = str(note.get("branch") or "")
     else:
         name = known.branch or (default if os.path.normpath(known.worktree) == os.path.normpath(dest) else "")
     if name and name != "HEAD" and _oid(repo.path, f"refs/heads/{name}"):
-        return name
-    if head and _git(["merge-base", "--is-ancestor", head, base], repo.path)[0] == 0:
+        if not head or _holds(repo.path, head, f"refs/heads/{name}"):
+            return name
+        said = f"清理时它在分支 {name}（提交 {head[:12]}），现在的 {name} 里没有这个提交（这个名字给了别的分支，或者分支被重置过）"
+    elif head and _holds(repo.path, head, base):
         return default
-    if note:
+    elif note:
         said = (f"清理时它在分支 {name}（提交 {head[:12]}），{repo.name} 里已经没有这个分支" if name else
                 f"清理时它没在分支上（提交 {head[:12]}）") + "，这个提交也不在主干里"
     elif name and name != "HEAD":
         said = f"记录里它在分支 {name}，{repo.name} 里已经没有这个分支，确认不了原来的提交已经合进主干"
     else:
         said = "记录里没写它原来在哪个分支"
-    raise RepoError(f"话题原来的 worktree {known.worktree} 已经清掉了，{said}，就没有按主干重建（那样会丢掉原来的改动）。先找到"
-                    f"原来的分支或提交，git -C {repo.path} worktree add {dest} <分支或提交>，再用一次 covey repo use")
+    holders = _git(["branch", "--format=%(refname:short)", "--contains", head], repo.path)[1].split() if head else []
+    found = (f"这个提交现在在分支 {'、'.join(holders[:3])}{' 等' if len(holders) > 3 else ''} 上，" if holders
+             else "先找到原来的分支或提交，")
+    raise RepoError(f"话题原来的 worktree {known.worktree} 已经清掉了，{said}，没有自动重建（按主干或别的分支建会丢掉原来的"
+                    f"改动）。{found}用 git -C {repo.path} worktree add {dest} <分支或提交> 建回来，再用一次 covey repo use")
+
+
+def _holds(cwd, commit: str, ref: str) -> bool:
+    """Whether ``ref`` (a branch, a commit) of the repository at ``cwd`` has ``commit`` in its history."""
+    return bool(ref) and _git(["merge-base", "--is-ancestor", commit, ref], cwd)[0] == 0
 
 
 def _used_marker(tree) -> Path:

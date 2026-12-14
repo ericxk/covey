@@ -641,6 +641,30 @@ class FactPreservationTest(unittest.TestCase):
                 self.assertTrue(found.ok, found.detail)
         self.assertEqual(reply_check.links("[`a.py`](./a.py)"), (("a.py", "./a.py", False),))
 
+    def test_a_links_words_are_compared_as_they_show(self):
+        """A link's words are compared as they show: bold, italics or code marks put on or taken off, or a space beside a
+        Chinese character, do not make them other words, so [**a.py**] and [打开a.py] swapping their targets is a changed link;
+        a mark inside code stays (my_file.py, __init__.py)."""
+        filler, tail = ("这里是补充细节说明，交代具体排查背景和验证结果。" * n for n in (6, 4))
+
+        def check(draft, said):
+            return reply_check.check_fact_preservation(f"结论：见下。\n{draft}\n\n{filler}", f"**结论：见下。**\n{said}\n\n{tail}")
+
+        for draft, said in (
+                ("[`a.py`](./a.py) 与 [`b.py`](./b.py)", "[**a.py**](./b.py) 与 [**b.py**](./a.py)"),
+                ("[`a.py`](./a.py) 与 [`b.py`](./b.py)", "[*a.py*](./b.py) 与 [_b.py_](./a.py)"),
+                ("[打开`a.py`](./a.py) 与 [打开`b.py`](./b.py)", "[打开a.py](./b.py) 与 [打开b.py](./a.py)"),
+                ("[打开 `a.py`](./a.py) 与 [打开 `b.py`](./b.py)", "[**打开a.py**](./b.py) 与 [**打开b.py**](./a.py)"),
+        ):
+            with self.subTest(said=said):
+                found = check(draft, said)
+                self.assertEqual((found.ok, found.reason), (False, "mutated_links"))
+
+        found = check("[`a.py`](./a.py) 与 [`b.py`](./b.py)", "[**a.py**](./a.py) 与 [打开 b.py](./b.py)")
+        self.assertTrue(found.ok, found.detail)
+        self.assertEqual(reply_check.links("[打开 `my_file.py`](./a) 与 [**`__init__.py`**](./b) 与 [_c_](./c)"),
+                         (("打开my_file.py", "./a", False), ("__init__.py", "./b", False), ("c", "./c", False)))
+
     def test_a_count_in_words_a_signed_time_a_percentage_and_a_bold_figure_keep_their_way_and_ranges_their_order(self):
         """新增三条 is up: it never vouches for 删除 3 条 or 删除三条 (no wayless 3 beside it). -1h2m3s keeps its minus in
         every part, a percentage or 百分点 its sign or word (+45% is never 减少了 45%, 上升 3 个百分点 never 下降), only turned
@@ -679,6 +703,49 @@ class FactPreservationTest(unittest.TestCase):
                 ("耗时 12 秒到 18 秒。", "耗时 12 至 18 秒。"),
                 ("耗时 12-18 秒。", "耗时 12 -18 秒。"),
                 ("每天一到五次。", "每天 1 到 5 次。"),
+        ):
+            with self.subTest(said=said):
+                found = check(draft, said)
+                self.assertTrue(found.ok, found.detail)
+
+    def test_a_measures_name_a_word_with_about_ends_with_units_and_a_small_count_keep_their_way(self):
+        """A minus is a range's join only where a range is read: P99 -45ms keeps its minus (99 is the measure's name), as
+        P99 -45% does, while 12 -18 秒 and 30%-40% are ranges. 删了大约 3 条 and 降了大约 45 秒 are down (了、约、大约 may stand
+        between a one-character word and its number), while 高档减无思考档拉开 is a difference. Both ends of 12 秒 - 18 秒 and of
+        十二秒到十八秒 are checked in order, and 新增两条 is never 删除两条 though 两条 is too small to check as a figure."""
+        filler, tail = ("这里是补充细节说明，交代具体排查背景和验证结果。" * n for n in (6, 4))
+
+        def check(draft, said):
+            return reply_check.check_fact_preservation(f"结论：{draft}\n\n{filler}", f"**结论：{said}**\n\n{tail}")
+
+        for draft, said, named in (
+                ("延迟 P99 -45ms。", "延迟 P99 +45ms。", "+45 ms"),
+                ("延迟 P99 +45ms。", "延迟 P99 -45ms。", "-45 ms"),
+                ("v2 -45 秒。", "v2 +45 秒。", "+45 s"),
+                ("P99 -45%。", "P99 +45%。", "+45%"),
+                ("删了大约 3 条。", "新增了 3 条。", "增3 个"),
+                ("耗时降了大约 45 秒。", "耗时增加了 45 秒。", "增45 s"),
+                ("节约约 45 秒。", "耗时增加了 45 秒。", "增45 s"),
+                ("耗时 12 秒 - 18 秒。", "耗时 18 秒 - 12 秒。", "18~12 s（原稿两端反过来）"),
+                ("耗时 12 秒 到 18 秒。", "耗时 18 秒 到 12 秒。", "18~12 s（原稿两端反过来）"),
+                ("耗时十二秒到十八秒。", "耗时十八秒到十二秒。", "18~12 s（原稿两端反过来）"),
+                ("新增两条。", "删除两条。", "减2 个"),
+                ("新增一条。", "删除一条。", "减1 个"),
+        ):
+            with self.subTest(said=said):
+                found = check(draft, said)
+                self.assertEqual((found.ok, found.reason), (False, "mutated_quantities"))
+                self.assertIn(named, found.invented)
+
+        for draft, said in (
+                ("延迟 P99 -45ms。", "延迟 P99 减少了 45 毫秒。"),
+                ("耗时 12-18 秒。", "耗时 12 -18 秒。"),
+                ("命中率 30%-40%。", "命中率 30% 到 40%。"),
+                ("高档 +18.0 pp。", "高档减无思考档拉开 18.0 个百分点。"),
+                ("删了大约 3 条。", "删掉了 3 条。"),
+                ("耗时 12 秒 - 18 秒。", "耗时 12 到 18 秒。"),
+                ("新增两条。", "新加了两条。"),
+                ("去掉 a.py、b.py 里的重复。", "删掉两处重复。"),
         ):
             with self.subTest(said=said):
                 found = check(draft, said)

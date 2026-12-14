@@ -891,7 +891,7 @@ class WebSettingsTest(SettingsCase):
                 with self.assertRaises(repomap.RepoError) as refused:
                     repomap.use({"state": state, "topic": topic}, "covey", write=True)
                 self.assertIn(said, str(refused.exception))
-                self.assertIn("没有按主干重建", str(refused.exception))
+                self.assertIn("没有自动重建", str(refused.exception))
                 self.assertFalse((topic_repos.topic_worktrees(number, topic, worktrees.worktree_root()) / "covey").exists())
 
         rel = "T16-eeee5555/covey"
@@ -904,6 +904,50 @@ class WebSettingsTest(SettingsCase):
         words = self.op(what="worktrees_prune", paths=[rel])[1]
         self.assertIn("记不下它清理前的分支和提交", words)
         self.assertTrue((tree / ".git").is_file())
+
+    def test_a_worktree_is_not_made_again_on_a_branch_of_its_name_that_lacks_its_commit(self):
+        """A cleaned worktree's branch renamed, then another branch made with its name from main, is no branch to make it
+        again on: refused, naming the commit noted at the cleaning and the branch it is on now, nothing made, the note kept,
+        so once the branch is set right it is made again with what was committed there. A branch moved off that commit just as
+        it was checked out is taken back the same way."""
+        state, main, rel, topic = self.ctx.state_dir, self.root / "mains" / "covey", "T17-ffff6666/covey", "ffff6666-17"
+        tree = self.known_worktree(rel, topic, 17)
+        branch, note = worktrees.worktree_branch(tree), repomap.worktree_note(tree, topic_repos.repo_of(str(main)))
+        (tree / "draft.txt").write_text("没合进主干的改动\n")
+        self.git("add", "draft.txt", cwd=tree)
+        self.git("commit", "-q", "-m", "独有文件", cwd=tree)
+        head = repomap._oid(tree)
+        self.assertEqual(self.op(what="worktrees_prune", paths=[rel])[0], "done")
+        self.git("branch", "-m", branch, "feature/saved", cwd=main)
+        self.git("branch", branch, "main", cwd=main)
+        with self.assertRaises(repomap.RepoError) as refused:
+            repomap.use({"state": state, "topic": topic}, "covey", write=True)
+        self.assertIn(f"现在的 {branch} 里没有这个提交", str(refused.exception))
+        self.assertIn(head[:12], str(refused.exception))
+        self.assertIn("这个提交现在在分支 feature/saved 上", str(refused.exception))
+        self.assertEqual((tree.exists(), read_json(note)["head"]), (False, head))
+
+        made_again = repomap._branch_again
+
+        def moved(*args):
+            name = made_again(*args)
+            self.git("branch", "-f", name, "main", cwd=main)  # Another command moves it before the checkout.
+            return name
+
+        self.git("branch", "-D", branch, cwd=main)
+        self.git("branch", "-m", "feature/saved", branch, cwd=main)
+        with mock.patch.object(repomap, "_branch_again", side_effect=moved):
+            with self.assertRaises(repomap.RepoError) as refused:
+                repomap.use({"state": state, "topic": topic}, "covey", write=True)
+        self.assertIn(f"里没有清理时的提交 {head[:12]}", str(refused.exception))
+        self.assertEqual((tree.exists(), read_json(note)["head"]), (False, head))
+        listed = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=main, capture_output=True, text=True).stdout
+        self.assertNotIn(str(tree), listed)
+
+        self.git("branch", "-f", branch, head, cwd=main)
+        made = repomap.use({"state": state, "topic": topic}, "covey", write=True)
+        self.assertEqual((made["created"], made["branch"], repomap._oid(tree)), (True, branch, head))
+        self.assertEqual(((tree / "draft.txt").read_text(), note.exists()), ("没合进主干的改动\n", False))
 
     def test_a_topics_worktree_is_never_handed_out_for_another_clone_of_the_same_name(self):
         """``covey repo use /另一份/covey --write`` of a clone sharing the name of the one the topic's worktree is of is
