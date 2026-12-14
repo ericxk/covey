@@ -4745,10 +4745,37 @@ test('移动端触屏按住、回弹护窗与核心防回退契约', () => {
   assert.equal(IM.computeImOlderDeferMs({ touching: false, scrollTop: 12, quietMs: 240, nativeAnchor: false }), 0);
   assert.equal(IM.computeImOlderDeferMs({ touching: false, scrollTop: 12, quietMs: 0, nativeAnchor: true }), 0);
 
-  // 按住期间不计时超时，抬手后超过 IM_TOUCH_RESTORE_POST_RELEASE_MS 才过期
-  assert.equal(IM.isImTouchRestoreExpired(null, 999_999), false, '按住期间无论多久都不得超时丢弃待补位');
-  assert.equal(IM.isImTouchRestoreExpired(10_000, 10_000 + IM.IM_TOUCH_RESTORE_POST_RELEASE_MS), false);
-  assert.equal(IM.isImTouchRestoreExpired(10_000, 10_000 + IM.IM_TOUCH_RESTORE_POST_RELEASE_MS + 1), true);
+  // 仅在写入被吞或负回弹时挂起待补位：松手后按抬手计时过期，未松手受兜底上限约束
+  assert.equal(
+    IM.isImTouchRestoreExpired({ armedAt: 10_000, releasedAt: null, now: 14_000 }),
+    false,
+    '写入被吞/负回弹场景按住数秒后仍可等待松手复核',
+  );
+  assert.equal(
+    IM.isImTouchRestoreExpired({
+      armedAt: 10_000,
+      releasedAt: null,
+      now: 10_000 + IM.IM_TOUCH_RESTORE_HOLD_MAX_MS + 1,
+    }),
+    true,
+    '超过按住兜底上限的陈旧待补位应自动作废',
+  );
+  assert.equal(
+    IM.isImTouchRestoreExpired({
+      armedAt: 9_000,
+      releasedAt: 10_000,
+      now: 10_000 + IM.IM_TOUCH_RESTORE_POST_RELEASE_MS,
+    }),
+    false,
+  );
+  assert.equal(
+    IM.isImTouchRestoreExpired({
+      armedAt: 9_000,
+      releasedAt: 10_000,
+      now: 10_000 + IM.IM_TOUCH_RESTORE_POST_RELEASE_MS + 1,
+    }),
+    true,
+  );
 
   // 抬手后 600ms 回弹护窗与负回弹期间的 scroll 事件不得取消待补位
   assert.equal(
@@ -4789,6 +4816,72 @@ test('移动端触屏按住、回弹护窗与核心防回退契约', () => {
     'ImChatApp 不得回退到仅记 height/top 的盲消费锚点写法',
   );
   assert.ok(chatAppSrc.includes('classifyImPrependAnchor('), 'ImChatApp 须通过 classifyImPrependAnchor 门控锚点消费');
+  assert.ok(chatAppSrc.includes('shouldArmImTouchRestore('), 'ImChatApp 须通过 shouldArmImTouchRestore 仅在写入被吞或负回弹时挂待补位');
   assert.ok(chatAppSrc.includes('shouldCancelImTouchRestoreOnScroll('), 'ImChatApp 须接入抬手回弹护窗判断');
   assert.ok(hookSrc.includes('computeReadStatePollDelayMs('), 'useImChat 须接入静置会话已读自排期计算');
+});
+
+test('回包写入生效后按住继续拖动，抬手不得被待补位反向拉回', () => {
+  const anchor = {
+    scopeKey: 'msg:chat_1',
+    reqId: 9,
+    anchorId: 'm_31',
+    anchorOffsetTop: 114,
+    anchorIndex: 0,
+    fallbacks: [{ itemId: 'm_32', offsetTop: 224, index: 1 }],
+    headId: 'm_31',
+    secondHeadId: 'm_32',
+    listLen: 30,
+    scrollHeight: 3200,
+  };
+  const nextIds = [
+    ...Array.from({ length: 30 }, (_, i) => `m_${String(i + 1).padStart(2, '0')}`),
+    ...Array.from({ length: 30 }, (_, i) => `m_${31 + i}`),
+  ];
+  assert.deepEqual(IM.classifyImPrependAnchor(anchor, nextIds, 'msg:chat_1'), { action: 'apply', prependedCount: 30 });
+
+  // 回包时手指正按着，但 scrollTop 写入 0 -> 3336 已生效（writeDropped = false 且非负回弹）
+  let scrollTop = 0;
+  const plan = IM.computeImPrependScrollDelta({
+    anchor,
+    currentScrollTop: scrollTop,
+    currentScrollHeight: 6536,
+    measureItemOffsetTop: (id) => (id === 'm_31' ? 3450 : null),
+  });
+  assert.equal(plan.kind, 'delta');
+  assert.equal(plan.delta, 3336);
+  const beforeTop = scrollTop;
+  scrollTop += plan.delta;
+  const afterTop = scrollTop;
+  const writeDropped = Math.abs(afterTop - (beforeTop + plan.delta)) > 2;
+  assert.equal(writeDropped, false);
+  const pendingRestore = IM.shouldArmImTouchRestore({
+    hasMatchedAnchor: Boolean(plan.matched),
+    beforeTop,
+    afterTop,
+    writeDropped,
+  });
+  assert.equal(pendingRestore, false, 'scrollTop 写入已生效且非负回弹时，就算按着屏幕也不得挂待补位');
+
+  // 补位后用户手指不抬继续拖动 300px 再抬手，由于未挂待补位，scrollTop 稳停在 3036（拉回 0px）
+  scrollTop -= 300;
+  if (pendingRestore) scrollTop = afterTop;
+  assert.equal(scrollTop, 3036, '用户继续拖动 300px 后抬手不得被拉回补位点');
+
+  // 对照：写入确实被吞（writeDropped = true）或处于负回弹（scrollTop < 0）时，才应挂待补位
+  assert.equal(
+    IM.shouldArmImTouchRestore({ hasMatchedAnchor: true, beforeTop: 0, afterTop: 0, writeDropped: true }),
+    true,
+    'scrollTop 写入被浏览器吞掉时须挂待补位',
+  );
+  assert.equal(
+    IM.shouldArmImTouchRestore({ hasMatchedAnchor: true, beforeTop: -18, afterTop: 3318, writeDropped: false }),
+    true,
+    '顶部橡皮筋负回弹期间须挂待补位待回弹落稳复核',
+  );
+  assert.equal(
+    IM.shouldArmImTouchRestore({ hasMatchedAnchor: false, beforeTop: -18, afterTop: 0, writeDropped: true }),
+    false,
+    '无匹配锚点时不得挂空待补位',
+  );
 });

@@ -8007,8 +8007,10 @@ export const IM_OLDER_TOUCH_RETRY_MS = 60;
 export const IM_OLDER_INERTIA_SETTLE_MS = 180;
 /** 抬手后短暂回弹护窗（ms）：此窗口内回弹落回 scrollTop=0 派发的 scroll 事件不取消待补位复核 */
 export const IM_TOUCH_RESTORE_SCROLL_SHIELD_MS = 600;
-/** 抬手后待补位复核的最长保留时长（ms），按住期间不计时，松手后才开始倒计时 */
+/** 抬手后待补位复核的最长保留时长（ms），仅在写入确实被吞或负回弹挂起后从松手起算 */
 export const IM_TOUCH_RESTORE_POST_RELEASE_MS = 1200;
+/** 待补位复核按住期的最长兜底上限（ms），防止异常未释放时无限期挂起 */
+export const IM_TOUCH_RESTORE_HOLD_MAX_MS = 15_000;
 
 export interface ImReadStatePollDelayInput {
   sameChat: boolean;
@@ -8031,10 +8033,32 @@ export function computeReadStatePollDelayMs(input: ImReadStatePollDelayInput): n
   return Math.max(debounce, input.minGapMs - elapsed);
 }
 
-/** 判断触屏待补位复核是否已超时：手指仍按着（releasedAt === null）永不超时，松手后才起算 */
-export function isImTouchRestoreExpired(releasedAt: number | null, now: number): boolean {
-  if (releasedAt === null) return false;
-  return now - releasedAt > IM_TOUCH_RESTORE_POST_RELEASE_MS;
+/**
+ * 判断上翻回包补位后是否需要挂待补位复核：
+ * - 若 scrollTop 写入已生效（!writeDropped）且补位前后均非负回弹（>= 0），
+ *   就算手指正按着也不再挂待补位，避免用户继续拖动后抬手被反向拉回；
+ * - 仅在写入确实被吞（writeDropped）或正处于顶部负回弹（scrollTop < 0）时才挂待补位。
+ */
+export function shouldArmImTouchRestore(input: {
+  hasMatchedAnchor: boolean;
+  beforeTop: number;
+  afterTop: number;
+  writeDropped: boolean;
+}): boolean {
+  if (!input.hasMatchedAnchor) return false;
+  return input.beforeTop < 0 || input.afterTop < 0 || input.writeDropped;
+}
+
+/** 判断触屏待补位复核是否已超时：松手后按抬手计时，未松手仅受最长兜底上限约束 */
+export function isImTouchRestoreExpired(input: {
+  armedAt: number;
+  releasedAt: number | null;
+  now: number;
+}): boolean {
+  if (input.releasedAt !== null) {
+    return input.now - input.releasedAt > IM_TOUCH_RESTORE_POST_RELEASE_MS;
+  }
+  return input.now - input.armedAt > IM_TOUCH_RESTORE_HOLD_MAX_MS;
 }
 
 /** 判断非程序滚动事件是否应取消待补位复核：按住期、负回弹期以及抬手后 600ms 回弹护窗内均不取消 */

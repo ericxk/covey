@@ -184,6 +184,7 @@ import {
   saveImDraft,
   saveImMessageAlign,
   saveImSendKeyMode,
+  shouldArmImTouchRestore,
   shouldCancelImTouchRestoreOnScroll,
   shouldImComposerSend,
   sliceSearchSection,
@@ -4124,12 +4125,14 @@ export const ImChatApp: React.FC<{
     fallbacks: readonly ImPrependAnchorCandidate[];
     selectorPrefix: string;
     attrName: 'data-msg-id' | 'data-thread-id';
+    armedAt: number;
     releasedAt: number | null;
   } | null>(null);
   const pendingDrawerTouchRestoreRef = useRef<{
     scopeKey: string;
     matched: ImPrependAnchorCandidate;
     fallbacks: readonly ImPrependAnchorCandidate[];
+    armedAt: number;
     releasedAt: number | null;
   } | null>(null);
   const feedTouchRestoreTimerRef = useRef<number | null>(null);
@@ -4971,7 +4974,7 @@ export const ImChatApp: React.FC<{
     if (!feedTouchingRef.current && pending.releasedAt === null) {
       pending.releasedAt = now;
     }
-    if (isImTouchRestoreExpired(pending.releasedAt, now)) {
+    if (isImTouchRestoreExpired({ armedAt: pending.armedAt, releasedAt: pending.releasedAt, now })) {
       pendingFeedTouchRestoreRef.current = null;
       return;
     }
@@ -5012,7 +5015,7 @@ export const ImChatApp: React.FC<{
     if (!drawerTouchingRef.current && pending.releasedAt === null) {
       pending.releasedAt = now;
     }
-    if (isImTouchRestoreExpired(pending.releasedAt, now)) {
+    if (isImTouchRestoreExpired({ armedAt: pending.armedAt, releasedAt: pending.releasedAt, now })) {
       pendingDrawerTouchRestoreRef.current = null;
       return;
     }
@@ -5066,14 +5069,22 @@ export const ImChatApp: React.FC<{
         if (plan.kind !== 'none') {
           drawerOwnScrollRef.current = { top: afterTop, at: Date.now() };
         }
-        const expectedApplied: number = plan.kind === 'delta' ? plan.delta : plan.kind === 'target' ? plan.targetTop - beforeTop : 0;
-        const writeDropped: boolean = plan.kind !== 'none' && Math.abs(afterTop - beforeTop - expectedApplied) > 2;
-        if (plan.matched && (drawerTouchingRef.current || beforeTop < 0 || afterTop < 0 || writeDropped)) {
+        const maxTop: number = Math.max(0, el.scrollHeight - el.clientHeight);
+        const rawTarget: number =
+          plan.kind === 'delta' ? beforeTop + plan.delta : plan.kind === 'target' ? plan.targetTop : beforeTop;
+        const clampedTarget: number = Math.min(maxTop, Math.max(0, rawTarget));
+        const writeDropped: boolean = plan.kind !== 'none' && Math.abs(afterTop - clampedTarget) > 2;
+        if (
+          plan.matched &&
+          shouldArmImTouchRestore({ hasMatchedAnchor: true, beforeTop, afterTop, writeDropped })
+        ) {
+          const armedAt: number = Date.now();
           pendingDrawerTouchRestoreRef.current = {
             scopeKey: drawerAnchorScopeKey,
             matched: plan.matched,
             fallbacks: anchor.fallbacks,
-            releasedAt: drawerTouchingRef.current ? null : Date.now(),
+            armedAt,
+            releasedAt: drawerTouchingRef.current ? null : armedAt,
           };
           if (drawerTouchRestoreTimerRef.current !== null) window.clearTimeout(drawerTouchRestoreTimerRef.current);
           drawerTouchRestoreTimerRef.current = window.setTimeout(() => {
@@ -6446,16 +6457,24 @@ export const ImChatApp: React.FC<{
             pendingFeedWindowSettleRef.current = null;
           });
         }
-        const expectedApplied: number = plan.kind === 'delta' ? plan.delta : plan.kind === 'target' ? plan.targetTop - beforeTop : 0;
-        const writeDropped: boolean = plan.kind !== 'none' && Math.abs(afterTop - beforeTop - expectedApplied) > 2;
-        if (plan.matched && (feedTouchingRef.current || beforeTop < 0 || afterTop < 0 || writeDropped)) {
+        const maxTop: number = Math.max(0, el.scrollHeight - el.clientHeight);
+        const rawTarget: number =
+          plan.kind === 'delta' ? beforeTop + plan.delta : plan.kind === 'target' ? plan.targetTop : beforeTop;
+        const clampedTarget: number = Math.min(maxTop, Math.max(0, rawTarget));
+        const writeDropped: boolean = plan.kind !== 'none' && Math.abs(afterTop - clampedTarget) > 2;
+        if (
+          plan.matched &&
+          shouldArmImTouchRestore({ hasMatchedAnchor: true, beforeTop, afterTop, writeDropped })
+        ) {
+          const armedAt: number = Date.now();
           pendingFeedTouchRestoreRef.current = {
             scopeKey: feedAnchorScopeKey,
             matched: plan.matched,
             fallbacks: anchor.fallbacks,
             selectorPrefix,
             attrName,
-            releasedAt: feedTouchingRef.current ? null : Date.now(),
+            armedAt,
+            releasedAt: feedTouchingRef.current ? null : armedAt,
           };
           if (feedTouchRestoreTimerRef.current !== null) window.clearTimeout(feedTouchRestoreTimerRef.current);
           feedTouchRestoreTimerRef.current = window.setTimeout(() => {

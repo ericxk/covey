@@ -2429,37 +2429,46 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
         st.lastChatId = chatIdAtCall;
         st.lastSig = runSig;
         st.lastAtMs = Date.now();
-        void runPluginOp(
-          {
-            action: 'im_read_state',
-            plugin_id: pluginId,
-            entry_id: entryId,
-            chat_id: chatIdAtCall,
-            msg_ids: runIds,
-          },
-          15_000,
-        ).then((res: OpResult) => {
-          st.inFlight = false;
-          if (cancelled || !aliveRef.current || activeScopeRef.current !== scopeAtCall || selectedChatIdRef.current !== chatIdAtCall) return;
-          if (res.phase !== 'done') {
-            scheduleNext();
-            return;
-          }
-          const parsed = parseImReadStateResult(res.data as PluginWorkbenchRpcResult | undefined);
-          if (parsed.error) {
-            if (parsed.error.errorCode === 'unsupported') {
-              st.off = true;
+        void (async () => {
+          let shouldReschedule = false;
+          try {
+            const res: OpResult = await runPluginOp(
+              {
+                action: 'im_read_state',
+                plugin_id: pluginId,
+                entry_id: entryId,
+                chat_id: chatIdAtCall,
+                msg_ids: runIds,
+              },
+              15_000,
+            );
+            if (cancelled || !aliveRef.current || activeScopeRef.current !== scopeAtCall || selectedChatIdRef.current !== chatIdAtCall) return;
+            if (res.phase !== 'done') {
+              shouldReschedule = true;
               return;
             }
-            scheduleNext();
-            return;
+            const parsed = parseImReadStateResult(res.data as PluginWorkbenchRpcResult | undefined);
+            if (parsed.error) {
+              if (parsed.error.errorCode === 'unsupported') {
+                st.off = true;
+                return;
+              }
+              shouldReschedule = true;
+              return;
+            }
+            if (parsed.states.length) {
+              setMessages((prev: ImMessage[]) => applyReadStatesToMessages(prev, parsed.states));
+            }
+            // 若本次已读数无变化（messages 引用不变），effect 不会重跑，由这里按最小间隔自约下一轮
+            shouldReschedule = true;
+          } catch {
+            // 后台已读轮询若遇意外抛错，按最小间隔退让重查，避免 st.inFlight 长期卡死
+            shouldReschedule = true;
+          } finally {
+            st.inFlight = false;
+            if (shouldReschedule) scheduleNext();
           }
-          if (parsed.states.length) {
-            setMessages((prev: ImMessage[]) => applyReadStatesToMessages(prev, parsed.states));
-          }
-          // 若本次已读数无变化（messages 引用不变），effect 不会重跑，由这里按最小间隔自约下一轮
-          scheduleNext();
-        });
+        })();
       }, delayMs);
     };
 
