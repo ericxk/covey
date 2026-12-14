@@ -1,12 +1,15 @@
-"""用量战报 v2 的一期（``build``）：数、署名和私章、抽中的母题、文案和辅助模型的短评，合成网页和飞书出图共用的一份
-脱敏数据（字段见 covey/assets/usage_report/v2/README.md）。
+"""用量战报 v2 的一期（``build``）：数、署名和私章、看点和称号、抽中的母题、文案和辅助模型的短评，合成网页和飞书出图
+共用的一份脱敏数据（字段见 covey/assets/usage_report/v2/README.md，v2.3 加的见 docs/web.md 的 ``usage_report``）。
 
 - 署名（``owner_of``）：bot-identity.json 里的中文名 ``owner_name``，默认展示，隐藏姓名时不放进来；``seed`` 是使用者
   open_id 的 SHA-256 前 12 位，只拿来起抽签种子和画私章，推不回原值。隐藏姓名时主战场的仓库名、专项名也换成代号。
 - v2.2 的新看点（app/panels/report_points.py ``extend``）加在 ``metrics`` 和 ``hidden`` 后面，v2.1 的字段原样。
+- v2.3 起五期（日报、近 7 天、近 30 天、近 90 天、全部）都走这里：``span_days``（名义天数，全部是 None）、``actual_days``
+  （实际算了几天）、``first_date``（最早有记录的那天）、``coverage``（后来才开始记的数有多少）；``stories`` 是排好序的看点
+  （core/report_stories.py），``story`` 是这一张的主角，``titles`` 是最多两个带依据数的称号。
 - 抽签记在 ``<状态目录>/usage-report/picks.json`` 的 ``draws``（同一文件的 ``picks`` 是 v1 的）：每期每天一条，同一期
-  同一天再算沿用它；“换一张”（``reroll="card"``：母题、配色变体和图上短句）、“换一句”（``"caption"``：发群配文）各追加
-  一条，重抽次数加一。新抽排开最近 10 次的母题和上一次的系列（core/report_motifs.py ``draw``）、最近 14 天用过的文案；
+  同一天再算沿用它；“换一张”（``reroll="card"``：主角看点、母题、配色变体和图上短句）、“换一句”（``"caption"``：发群配文）
+  各追加一条，重抽次数加一。主角头一次是最强的那个看点，换一张往下轮一个（``settle``）。新抽排开最近 10 次的母题和上一次的系列（core/report_motifs.py ``draw``）、最近 14 天用过的文案；
   沿用的文案和这一期的数对不上了（周报的数一直在动）就就地重挑。这一期还没有工时时不记。
 - 短评（``quip``）：只把脱敏的几样数交给辅助模型（app/assist.py ``REPORT_QUIP``），过了 core/report_copy.py
   ``quip_checked`` 才存进 ``quips.json``，每期每天最多 QUIPS_KEPT 条，连同当时给的数；数变了的旧短评不再放进数据。
@@ -23,7 +26,7 @@ from covey.app import assist
 from covey.app.butler import track_judge
 from covey.app.butler.track_judge import Failed
 from covey.app.panels import report_data, report_points
-from covey.core import assist as assist_records, report_copy, report_motifs
+from covey.core import assist as assist_records, report_copy, report_motifs, report_stories
 from covey.core.state import read_for_write, read_object, write_json
 
 FOLDER = "usage-report"
@@ -66,20 +69,28 @@ def owner_of(state_dir, hide_name=False) -> dict:
 
 
 def draws_of(data) -> list:
-    """picks.json 里能用的抽签记录：外边界只认字段齐、类型对的，别的不要。"""
+    """picks.json 里能用的抽签记录：外边界只认字段齐、类型对的，别的不要。v2.3 以前的记录没有主角看点，``story`` 补成 None。"""
     found = data.get("draws")
     if not isinstance(found, list):
         return []
-    return [entry for entry in found if isinstance(entry, dict)
+    return [{**entry, "story": entry.get("story")} for entry in found if isinstance(entry, dict)
             and all(type(entry.get(key)) is kind for key, kind in DRAW_FIELDS.items())
-            and all(entry.get(key) is None or isinstance(entry.get(key), str) for key in ("poster", "caption"))]
+            and all(entry.get(key) is None or isinstance(entry.get(key), str) for key in ("poster", "caption", "story"))]
 
 
-def settle(draws, owner_seed, period, date_key, facts, words, now, reroll="") -> tuple:
-    """这一期这一天用哪一条抽签：(条目, 改过的 draws；没改是 None)。``draws`` 从旧到新。"""
+def settle(draws, owner_seed, period, date_key, facts, words, now, reroll="", leads=()) -> tuple:
+    """这一期这一天用哪一条抽签：(条目, 改过的 draws；没改是 None)。``draws`` 从旧到新。``leads`` 是能当主角的看点
+    （core/report_stories.py ``leads``，从强到弱）：第 ``nonce`` 次抽轮到第 ``nonce`` 个，所以头一次是最强的、换一张往下
+    轮一个；沿用时原来的主角还在 ``leads`` 里就不变。"""
     mine = [entry for entry in draws if (entry["period"], entry["date_key"]) == (period, date_key)]
     kept = mine[-1] if mine else None
     nonce = 0 if kept is None else kept["nonce"] + (1 if reroll else 0)
+    if kept is not None and reroll != "card" and kept["story"] in leads:
+        story = kept["story"]
+    else:
+        story = leads[nonce % len(leads)] if leads else None
+        if kept is not None and reroll == "card" and story == kept["story"] and len(leads) > 1:
+            story = leads[(nonce + 1) % len(leads)]
     numbers = report_motifs.stream(report_motifs.seed(owner_seed, period, date_key, nonce))
     before = draws if reroll or kept is None else [entry for entry in draws if entry is not kept]
     recent = [entry["motif"] for entry in before[-report_motifs.RECENT:]]
@@ -93,7 +104,7 @@ def settle(draws, owner_seed, period, date_key, facts, words, now, reroll="") ->
     lately = [entry for entry in draws if entry is not kept and entry["at"] >= window]
     picked = {}
     for field, kind, again in (("poster", "poster_templates", "card"), ("caption", "share_captions", "caption")):
-        entries = report_copy.usable(kind, period, facts, words)
+        entries = report_copy.usable(kind, period, facts, words, story)
         number = next(numbers)
         if kept is not None and reroll != again and kept[field] in {entry["id"] for entry in entries}:
             picked[field] = kept[field]
@@ -104,7 +115,7 @@ def settle(draws, owner_seed, period, date_key, facts, words, now, reroll="") ->
         chosen = report_copy.choose(entries, used, number, kept[field] if kept is not None and reroll == again else None)
         picked[field] = chosen["id"] if chosen else None
     entry = {"period": period, "date_key": date_key, "nonce": nonce, "motif": motif.id, "variant": variant, **picked,
-             "at": round(now) if kept is None or reroll else kept["at"]}
+             "story": story, "at": round(now) if kept is None or reroll else kept["at"]}
     if entry == kept:
         return entry, None
     if kept is None or reroll:
@@ -113,7 +124,7 @@ def settle(draws, owner_seed, period, date_key, facts, words, now, reroll="") ->
 
 
 def relation_of(period, live, day, now) -> str:
-    """日报句子里的“今天”“昨天”该怎么说：today、yesterday、earlier；周报是 ''。"""
+    """日报句子里的“今天”“昨天”该怎么说：today、yesterday、earlier；别的期是 ''。"""
     if period != "daily":
         return ""
     if live:
@@ -122,19 +133,26 @@ def relation_of(period, live, day, now) -> str:
 
 
 def label_of(period, figures) -> tuple:
-    """抬头和脚注：``日报 · 2026.12.12``、``近 7 天周报 · 12.07–12.13*`` 和 ``* 12.13 截至 14:30``（没过完的那天加星号）。"""
-    since, until = figures["since"], figures["until"]
+    """抬头和脚注：``日报 · 2026.12.12``、``近 7 天周报 · 12.07–12.13*``、``近 30 天 · 11.15–12.14``、刚用不满 90 天的
+    ``近 90 天 · 有记录的 59 天 · 10.17–12.14``、``全部 · 2026.10.17 起 · 59 天``，和 ``* 12.13 截至 14:30``（没过完的
+    那天加星号）。"""
+    since, until, days, span = figures["since"], figures["until"], figures["metrics"]["days"], figures["span_days"]
+    stretch = f"{report_copy.dotted(since)}–{report_copy.dotted(until)}"
     if period == "daily":
         head = f"日报 · {until.replace('-', '.')}"
+    elif period == "weekly_7d":
+        head = f"近 {days} 天周报 · {stretch}"
+    elif period == "all":
+        head = f"全部 · {since.replace('-', '.')} 起 · {days} 天"
     else:
-        head = f"近 {figures['metrics']['days']} 天周报 · {report_copy.dotted(since)}–{report_copy.dotted(until)}"
+        head = f"近 {span} 天 · {stretch}" if days == span else f"近 {span} 天 · 有记录的 {days} 天 · {stretch}"
     if not figures["partial"]:
         return head, ""
     return head + "*", f"* {report_copy.dotted(until)} 截至 {figures['cutoff']}"
 
 
 def build(state_dir, period, now, found, live=False, hide_name=False, reroll="") -> dict:
-    """一期 v2 的数据。``period`` 是 daily 或 weekly_7d；``live`` 日报看今天实时（今天不到 1 小时退回收版，``fallback``
+    """一期 v2 的数据。``period`` 是 report_data.V2_PERIODS 里的一期；``live`` 日报看今天实时（今天不到 1 小时退回收版，``fallback``
     说为什么）；``reroll`` 是 card（换一张）或 caption（换一句）。picks.json 读不出抛 Unreadable，不覆盖它。"""
     if period not in report_data.V2_PERIODS or reroll not in ("", *REROLLS):
         raise ValueError(f"没有这一期或这种重抽：{period} {reroll}")
@@ -145,23 +163,27 @@ def build(state_dir, period, now, found, live=False, hide_name=False, reroll="")
     if hide_name and field is not None:  # 隐藏姓名：主战场的仓库名、专项名换成代号，出图和网页拿到的都是代号。
         field["rows"] = [{**row, "name": row["code"]} for row in field["rows"]]
     facts, words = report_copy.facts_words(figures, period)
+    relation = relation_of(period, live, day, now)
+    stories = report_stories.stories(figures, period, relation)
     date_key = figures["until"]
     path = folder(state_dir) / PICKS
     with picks_lock:
         data = read_for_write(path)
-        entry, draws = settle(draws_of(data), owner["seed"], period, date_key, facts, words, now, reroll)
+        entry, draws = settle(draws_of(data), owner["seed"], period, date_key, facts, words, now, reroll,
+                              report_stories.leads(stories))
         if draws is not None and figures["metrics"]["hours"] > 0:
             path.parent.mkdir(parents=True, exist_ok=True)
             write_json(path, {**data, "draws": draws})
     motif = report_motifs.by_id(entry["motif"])
-    relation = relation_of(period, live, day, now)
     head, footnote = label_of(period, figures)
     view = {
         "v": 2, "period": period, "mode": "live" if figures["partial"] else "complete", "fallback": fallback,
         "date_key": date_key, "since": figures["since"], "until": figures["until"], "partial": figures["partial"],
         "cutoff": figures["cutoff"], "label": head, "footnote": footnote, "generated_at": round(now), "owner": owner,
+        "span_days": figures["span_days"], "actual_days": figures["metrics"]["days"], "first_date": figures["first_date"],
         "metrics": figures["metrics"], "hidden": figures["hidden"], "no_interrupt": figures["no_interrupt"],
-        "series": figures["series"],
+        "coverage": figures["coverage"], "series": figures["series"],
+        "stories": stories, "story": entry["story"], "titles": report_stories.titles(figures, period),
         "draw": {"seed": report_motifs.seed(owner["seed"], period, date_key, entry["nonce"]), "nonce": entry["nonce"],
                  "motif": motif.id, "name": motif.name, "series": motif.series,
                  "series_name": report_motifs.series_names()[motif.series], "variant": entry["variant"]},

@@ -413,24 +413,11 @@ def topics_of(state, chats) -> tuple[dict, bool]:
     return found, whole
 
 
-def changed_since(state, since) -> list[dict]:
-    """The archived records whose manifest says they last changed at or after ``since`` (epoch seconds), read whole: what a
-    count over a window that reaches back past jobs/ adds (app/panels/report_data.py). A record moved since the manifests
-    were read, or unreadable, is left out."""
-    found = []
-    for name, (month, fields) in _index(state).items():
-        at = _stamp(fields.get("updated_at"))
-        if at is not None and at >= since:
-            record = _read(folder(state) / month / name)
-            if record is not None:
-                found.append(record)
-    return found
-
-
-def change_days(state) -> set[str]:
-    """The local dates (``2026-11-03``) on which an archived record last changed, from the manifests alone."""
-    stamps = (_stamp(fields.get("updated_at")) for _, fields in _index(state).values())
-    return {datetime.fromtimestamp(at).strftime("%Y-%m-%d") for at in stamps if at is not None}
+def entries(state) -> dict[str, str]:
+    """name -> month of every record the manifests say is archived, nothing read: the 用量战报 reads each once
+    (``read_entry``) and keeps what it took of it (app/panels/report_data.py archived_runs), as an archived record changes
+    no more (a writer puts it back in jobs/ first)."""
+    return {name: month for name, (month, _) in _index(state).items()}
 
 
 def unarchive_all(state, say=lambda line: None) -> int:

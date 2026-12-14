@@ -552,16 +552,18 @@ class TrueWordsTest(Base):
     def test_each_lines_conditions_fit_its_words(self):
         def ids(figures, period="daily", relation=""):
             return set(lines(figures, period, relation))
-        # s27 brags only about a good pass rate.
-        self.assertNotIn("s27", ids(sample(done=9, stopped=1, settled=10, pass_rate=0.9)))
-        good = lines(sample(done=99, stopped=1, settled=100, pass_rate=0.99), "daily")
-        self.assertIn("99 轮里 99% 一次跑通", good["s27"])
         def fitting(figures, period, wanted):
             """Which of ``wanted`` fit ``figures``: lines saying too much (p26, s11, p48) are not drawn, yet their
             conditions, as the page reads them, still hold."""
             facts, words = report_copy.facts_words(figures, period)
             return {entry["id"] for kind in ("poster_templates", "share_captions") for entry in report_copy.bank()[kind]
                     if entry["id"] in wanted and report_copy.fits(entry, period, facts, words)}
+        # s27 brags only about a good pass rate. It also says 拉满 (core/report_copy.py STALE), so it is not drawn at all.
+        self.assertEqual(fitting(sample(done=9, stopped=1, settled=10, pass_rate=0.9), "daily", {"s27"}), set())
+        good = sample(done=99, stopped=1, settled=100, pass_rate=0.99)
+        self.assertEqual(fitting(good, "daily", {"s27"}), {"s27"})
+        self.assertIn("99 轮里 99% 一次跑通", report_copy.caption("s27", report_copy.facts_words(good, "daily")[1])["text"])
+        self.assertNotIn("s27", ids(good))
         # 白天 is 7:00–20:00: the busiest hour at 03:00 is not daytime.
         night_owl = dict(night_hours=1.5, hours=12.0, hot_hour=3)
         self.assertEqual(fitting(sample(**night_owl), "daily", {"p26", "s11"}), set())
@@ -571,7 +573,8 @@ class TrueWordsTest(Base):
         small_hours = [2.0] * 7 + [0.0] * 7 + [1.0] * 4 + [0.0] * 6  # 14 h before 07:00, 4 h in the afternoon.
         self.assertFalse({"p28", "s31"} & ids(sample(small_hours, hours=18.0)))
         morning = [0.0] * 8 + [3.0] * 4 + [1.0] * 2 + [0.0] * 10  # 12 h from 08:00 to noon, 2 h after.
-        self.assertTrue({"p28", "s31"} <= ids(sample(morning, hours=14.0)))
+        self.assertEqual(fitting(sample(morning, hours=14.0), "daily", {"p28", "s31"}), {"p28", "s31"})
+        self.assertIn("s31", ids(sample(morning, hours=14.0)))  # p28 says 拉满: it fits, but is not drawn.
         # 七个深夜 wants seven nights.
         self.assertEqual(fitting(sample(night_hours=60.0, night_days=1), "weekly_7d", {"p48"}), set())
         self.assertEqual(fitting(sample(night_hours=60.0, night_days=7), "weekly_7d", {"p48"}), {"p48"})

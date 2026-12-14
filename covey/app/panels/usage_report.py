@@ -1,14 +1,15 @@
 """用量战报：每 15 分钟静默把各期的脱敏数据算好存起来（网页打开就有，不往飞书发任何东西）；飞书里发 /report（可跟日报、
 今日、周报、换一张、隐藏姓名）或叫管家“发一张周报”时，现出一张 2 倍高清海报发到当前会话，方便转发。
 
-v2 只有日报（默认最近一天收版，可切今日实时）和近 7 天周报两期：数从 app/panels/report_data.py ``figures`` 来，一期的
-完整数据（署名和私章、32 套母题按人按天抽签防重、128 条精写文案、辅助模型短评）由 app/panels/report_view.py ``build``
-合成。海报模板在 assets/usage_report/v2/：``registry.js`` 定 ``CoveyReport.renderMotif(view, opts)``，``motifs/mNN.js``
+v2 有五期：日报（默认最近一天收版，可切今日实时）、近 7 天周报、近 30 天、近 90 天和全部，数从 app/panels/report_data.py
+``figures`` 来，一期的完整数据（署名和私章、看点和称号、32 套母题按人按天抽签防重、128 条精写文案、辅助模型短评）由
+app/panels/report_view.py ``build`` 合成。飞书里的 /report 和管家工具只出日报和近 7 天两期的图（report_data
+``ASK_PERIODS``）：长周期的母题还没按长序列画好，先只进网页的数据。海报模板在 assets/usage_report/v2/：``registry.js`` 定 ``CoveyReport.renderMotif(view, opts)``，``motifs/mNN.js``
 每套母题一个文件、自己注册，还没落地的母题先用 m01 画。Bridge 把这些脚本和这一期的数据放进一页，用图解同一套隔离的
 无头 Chromium（core/figure.py ``shoot``）按 600 宽、2 倍截成 1200 × 1640 的 PNG；网页读同样的数据、同样的模板。
 
 存在 ``<状态目录>/usage-report/``：``latest.json``（网页的 ``usage_report`` 条目原样推它：``views`` 是 v2 的日报收版、
-今日实时、近 7 天周报三份；``periods`` 是 v1 六期，只留给还没换到 v2 的网页工坊）、``picks.json``（v2 的抽签 ``draws``，
+今日实时、近 7 天周报、近 30 天、近 90 天、全部六份；``periods`` 是 v1 六期，只留给还没换到 v2 的网页工坊）、``picks.json``（v2 的抽签 ``draws``，
 v1 的 ``picks``）、``quips.json``（短评）、``days.json``（逐日账本，纪录类看点用，app/panels/report_days.py）、``png/``
 （出过的图，留最近 PNG_KEPT 张）。"""
 from __future__ import annotations
@@ -30,14 +31,15 @@ from covey.core.state import Unreadable, read_for_write, read_object, write_json
 
 FOLDER = report_view.FOLDER
 LATEST, PICKS, PNG = "latest.json", report_view.PICKS, "png"
-TICK = 900  # 十五分钟重算一次：今天的数在动，收版的不动，一次读完各期不到一秒（Bridge 里记录已在内存）。
+TICK = 900  # 十五分钟重算一次：今天的数在动，收版的不动（Bridge 里热记录已在内存，归档的按文件名缓存，不重读）。
 PICKS_KEPT = 120
 PNG_KEPT = 30
 WIDTH, SCALE, HEIGHT = 600, 2, 820  # assets/usage_report/v2/registry.js 的 W、H。
 RENDER_SECONDS = 90
 TEMPLATES = report_motifs.ASSETS
-# latest.json 的 v2 三份：键 → (周期, 是否今日实时)。
-VIEWS = {"daily": ("daily", False), "daily_live": ("daily", True), "weekly_7d": ("weekly_7d", False)}
+# latest.json 的 v2 六份：键 → (周期, 是否今日实时)。只认前三份的旧网页照旧能用，多出来的键它不看。
+VIEWS = {"daily": ("daily", False), "daily_live": ("daily", True), "weekly_7d": ("weekly_7d", False),
+         "rolling_30d": ("rolling_30d", False), "rolling_90d": ("rolling_90d", False), "all": ("all", False)}
 COMMAND = re.compile(r"/(?:report|战报)(?:\s+(.*))?", re.IGNORECASE | re.DOTALL)
 # /report 和管家工具后面能跟的词。旧的写法（today、本周、7天……）照旧认，上周、30 天这些不再有。
 PERIOD_WORDS = {"日报": "daily", "昨日": "daily", "昨天": "daily", "收版": "daily", "daily": "daily", "yesterday": "daily",
@@ -122,7 +124,7 @@ def styled(state_dir, now, found, periods, seed="") -> dict:
 # v2 ----------------------------------------------------------------------------------------------------------------
 
 def views(state_dir, now, found) -> dict:
-    """v2 的三份：日报收版、今日实时（今天不到 1 小时时就是收版，带着 ``fallback``）、近 7 天周报。"""
+    """v2 的六份：日报收版、今日实时（今天不到 1 小时时就是收版，带着 ``fallback``）、近 7 天周报、近 30 天、近 90 天、全部。"""
     return {key: report_view.build(state_dir, period, now, found, live=live) for key, (period, live) in VIEWS.items()}
 
 
@@ -215,8 +217,11 @@ def make(state_dir, ask, log=None) -> tuple:
 
 
 def caption(view) -> str:
-    """管家工具回给模型、出图失败时的一句：抬头和大数字。"""
-    return f"{view['label']}，AI 累计干活 {report_copy.one(view['metrics']['hours'])} 小时"
+    """管家工具回给模型的一句：抬头和这一张主角看点的标题（隐藏姓名时 ``build`` 已经换成代号）；没有主角时退回累计工时。"""
+    lead = next((story for story in view["stories"] if story["key"] == view["story"]), None)
+    if lead is None:
+        return f"{view['label']}，AI 累计干活 {report_copy.one(view['metrics']['hours'])} 小时"
+    return f"{view['label']}：{lead['text']['title']}"
 
 
 class UsageReport:

@@ -8,8 +8,10 @@ None，不说“跑完 0 轮”。周报刚用不满 7 天时，写“七”“�
 按实际天数填。日报的句子按这一期是哪天把“今天”“昨天”换成对的说法（``DAY_WORDS``）。挑的时候排开最近 14 天用过的，
 都用过了挑最久没用的那条（``choose``）。
 
-句子里有数撑不起的说法（``OVERCLAIM``：把折合的工作日说成省下的、把一次跑通率说成完成率或没返工、拿凌晨有活说人睡着了）
-就不挑。短评只把脱敏的几样数交给辅助模型（``quip_input``，字段是文案库 ``input_fields_only`` 列的），提示词后面接上同样的
+句子里有数撑不起的说法（``OVERCLAIM``：把折合的工作日说成省下的、把一次跑通率说成完成率或没返工、拿凌晨有活说人睡着了、
+猜人在休假）或去 AI 味的禁词（``STALE``：赋能、拉满、封神、之王、百分位这类）就不挑。有的说法只有讲那个看点时才说得出口
+（``RELEASED``：“没停过”只放给一口气，也就是最长连续运转），文案库里标了 ``story`` 的条目只在这一期的主角是它时才用
+（``usable``），没标的照旧都能用。短评只把脱敏的几样数交给辅助模型（``quip_input``，字段是文案库 ``input_fields_only`` 列的），提示词后面接上同样的
 口径提醒（``QUIP_RULES``），回来的一句要过字数、emoji、禁用词（含感叹号）、过头说法和“数字都出自给的数”几道检查
 （``quip_checked``），不过就不用。只用标准库。"""
 from __future__ import annotations
@@ -24,10 +26,12 @@ from covey.core.report_motifs import ASSETS
 PLACEHOLDER = re.compile(r"\{(\w+)\}")
 CJK = "一-鿿"
 OPS = {"==": operator.eq, ">=": operator.ge, ">": operator.gt, "<": operator.lt, "<=": operator.le}
-PERIOD_OF = {"daily": "daily", "7d": "weekly_7d"}  # 文案库里的周期写法 → 战报的周期。
+# 文案库里的周期写法 → 战报的周期。
+PERIOD_OF = {"daily": "daily", "7d": "weekly_7d", "30d": "rolling_30d", "90d": "rolling_90d", "all": "all"}
 NIGHT_HOURS = 7  # 凌晨按 0–7 点算，同 app/panels/report_data.py NIGHT_END。
 NOON = 12  # “午饭前”是 7–12 点：凌晨那段算睡后加班，不算上午。
 OTHER_ENGINE = "其他引擎"  # 同 app/panels/report_data.py OTHER_ENGINE：说不出是哪家，不能当主力或双引擎里的一家。
+OTHER_MODEL = "其他模型"  # 同 app/panels/report_data.py OTHER_MODEL：说不出是哪个模型，不当主力讲。
 DUAL_SHARE = 0.3  # 第二个工具的工时占到三成才算“双引擎”。
 # 日报句子里的“今天”“昨天”按这一期是哪天换成对的说法：今天实时、昨天的收版、更早一天的收版（周一早上看上周五）。
 DAY_WORDS = {
@@ -46,10 +50,17 @@ NUMBER = re.compile(r"\d+(?:\.\d+)?")
 # （``quip_checked``）。
 OVERCLAIM = re.compile(r"省[出下了]|多赚|攒出|白捡|一个人干|顶了?\s*(?:\{workdays\}|[\d.]+)"
                        r"|完成率|干干净净|[没不零]返工|全收尾|一次过|准点"
-                       r"|睡|没熬|熬夜|醒来|睁眼|无人值守|没人盯|整夜|通宵|没停过|收成[品果]")
+                       r"|睡|没熬|熬夜|醒来|睁眼|无人值守|没人盯|整夜|通宵|没停过|收成[品果]|休假|请假|度假")
+# 按看点放行：这条讲的就是这个看点、这一期这个数也没藏（``words`` 里有）时，上面的说法里这几个能说。最长连续运转是量出来
+# 的（两轮之间空不到 60 秒不算停），所以一口气能说“没停过”；睡、醒来、没人盯没有任何数能证明，哪个看点都不放。
+RELEASED = {"nonstop": re.compile("没停过")}
+# 去 AI 味：营销空词、给 AI 加人设、拿别人比的说法，精写库和短评都不用。
+STALE = re.compile(r"赋能|助力|见证|征程|旅程|陪伴|硬核|狂飙|燃爆|炸裂|封神|王者|之王|天花板|一骑绝尘|拉满|满满|妥妥|默默"
+                   r"|兢兢业业|不辞辛劳|生产力怪兽|稀有度|百分位|大神|打败了|击败了|超过了?\s*[\d.]+\s*%\s*的(?:用户|人)")
 # 交给辅助模型的口径提醒，接在文案库的提示词后面（文案库在 assets/usage_report/v2/，网页也读同一份）。
 QUIP_RULES = ("口径别说过头：工作日是累计工时除以 8 折出来的，只能说“折合”，不说省出、省下；一次跑通率就叫一次跑通率，"
-              "不说完成率、一次过、没返工；凌晨 0 到 7 点的数只说 AI 那段时间跑了多少，不说睡后、人睡着、熬夜、醒来、没人盯。")
+              "不说完成率、一次过、没返工；凌晨 0 到 7 点的数只说 AI 那段时间跑了多少，不说睡后、人睡着、熬夜、醒来、没人盯。"
+              "也不用赋能、拉满、封神、之王这类空词，不拿别人比。")
 # 短评里不出自给的数也能写的：凌晨 0 到 7 点、问 1 次、一天 8 小时、24 小时。
 PLAIN_NUMBERS = frozenset({"0", "1", "7", "8", "24"})
 
@@ -81,14 +92,39 @@ def dotted(date) -> str:
     return date[5:].replace("-", ".")
 
 
+def count(value) -> str:
+    """整数加千分位：1,089。"""
+    return f"{int(value):,}"
+
+
+def big(value) -> str:
+    """Token 这种大数：过亿写亿，过万写万，留一位小数（整数不带 .0），过千加千分位：1,141.1 亿。"""
+    for unit, size in (("亿", 10 ** 8), ("万", 10 ** 4)):
+        if value >= size:
+            return f"{value / size:,.1f}".removesuffix(".0") + f" {unit}"
+    return count(value)
+
+
+def later(m, hidden, key):
+    """v2.2 起的数（app/panels/report_points.py ``extend`` 加的）：藏起来的、和没过 ``extend`` 的 v2.1 数里没有的，都是 None。"""
+    return None if key in hidden else m.get(key)
+
+
 def facts_words(figures, period) -> tuple:
     """一期的数（app/panels/report_data.py ``figures`` 的结果，或带着同样几个键的 v2 数据）里文案能用的：``facts`` 给条件比，
-    ``words`` 填占位符。降级藏起来的和没有的数在 ``words`` 里是 None。"""
+    ``words`` 填占位符。降级藏起来的和没有的数在 ``words`` 里是 None；v2.2 起的数（``later``）没算时也是 None。最猛的一天
+    近 7 天写周几，更长的期写日期。"""
     m, hourly, hidden = figures["metrics"], figures["series"]["hourly"], set(figures["hidden"])
     tools, total = m["tools"], sum(hourly)
     dual = (len(tools) > 1 and tools[1]["share"] >= DUAL_SHARE
             and OTHER_ENGINE not in (tools[0]["name"], tools[1]["name"]))
-    weekly = period == "weekly_7d"
+    nonstop, lead, hands, streak = (later(m, hidden, key) for key in ("nonstop", "delegation", "hands", "pass_streak"))
+    wow, tokens, night, shelf = (later(m, hidden, key) for key in ("wow", "tokens", "sleep", "book"))
+    field, deep = later(m, hidden, "battlefield"), later(m, hidden, "deep_think_share")
+    minutes = later(m, hidden, "minutes_per_input") if "leverage" not in hidden else None
+    models = [row for row in later(m, hidden, "models_by_hours") or () if row["name"] != OTHER_MODEL]
+    cache = tokens["cache_ratio"] if tokens else None
+    top_field = field["rows"][0] if field and field["rows"] else None
     facts = {
         "hours": m["hours"], "workdays": m["workdays"], "night_hours": m["night_hours"], "peak": m["peak"],
         "done": m["done"], "autonomy": m["ask_every"], "streak": m["streak"],
@@ -98,8 +134,17 @@ def facts_words(figures, period) -> tuple:
         "days": m["days"], "hot_hour": m["hot_hour"],
         "night_cover": sum(1 for hours in hourly[:NIGHT_HOURS] if hours > 0),
         "before_noon": sum(hourly[NIGHT_HOURS:NOON]) / total if total else None,
+        "created": m["created"], "nonstop_hours": nonstop["hours"] if nonstop else None,
+        "inputs": m["owner_inputs"] if minutes is not None else None, "minutes_per_input": minutes,
+        "lead_share": lead["lead_share"] * 100 if lead else None, "commands": hands["commands"] if hands else None,
+        "parallel_avg": later(m, hidden, "parallel_avg"), "pass_best": streak["best_in_period"] if streak else None,
+        "wow_hours": wow["hours"]["change"] * 100 if wow and wow["hours"]["change"] is not None else None,
+        "cache_ratio": None if cache is None else cache * 100, "deep_share": None if deep is None else deep * 100,
+        "sleep_ai_hours": night["ai_hours"] if night else None, "book_days": shelf["days"] if shelf else None,
+        "field_share": top_field["share"] * 100 if top_field else None,
+        "record_count": len(later(m, hidden, "records") or ()),
     }
-    hot = m["hot_hour"]
+    hot, weekly = m["hot_hour"], period == "weekly_7d"
     words = {
         "hours": one(m["hours"]), "workdays": one(m["workdays"]), "done": str(m["done"]) if m["done"] else None,
         "settled": str(m["settled"]) if m["settled"] else None, "days": str(m["days"]),
@@ -111,12 +156,36 @@ def facts_words(figures, period) -> tuple:
         "autonomy": None if "ask_every" in hidden else every(m["ask_every"]),
         "top_engine": None if "top_tool" in hidden else m["top_tool"]["name"],
         "engine_summary": "、".join(f"{tool['name']} 占 {percent(tool['share'])}" for tool in tools[:2]) if dual else None,
-        "best_day": m["best_day"]["weekday"] if weekly else None,
-        "best_hours": one(m["best_day"]["hours"]) if weekly else None,
+        "best_day": None if period == "daily" else m["best_day"]["weekday"] if weekly else dotted(m["best_day"]["date"]),
+        "best_hours": None if period == "daily" else one(m["best_day"]["hours"]),
         "hot_window": None if hot is None else f"{hot:02d}:00–{hot + 1:02d}:00",
         "weekend_hours": one(m["weekend_hours"]), "night_days": str(m["night_days"]),
         "avg_day_hours": one(m["hours"] / m["days"]),
         "date_short": dotted(figures["until"]), "range_short": f"{dotted(figures['since'])}–{dotted(figures['until'])}",
+        "created": count(m["created"]) if m["created"] else None,
+        "nonstop": one(nonstop["hours"]) if nonstop else None,
+        "nonstop_from": nonstop["from"][6:] if nonstop and period == "daily" else None,
+        "inputs": None if minutes is None else count(m["owner_inputs"]),
+        "minutes_per_input": None if minutes is None else str(round(minutes)),
+        "lead_share": percent(lead["lead_share"]) if lead else None,
+        "commands": count(hands["commands"]) if hands else None,
+        "failed": count(hands["failed"]) if hands and hands["failed"] else None,
+        "files": count(hands["files"]) if hands and hands["files"] else None,
+        "parallel_avg": None if later(m, hidden, "parallel_avg") is None else one(m["parallel_avg"]),
+        "pass_best": count(streak["best_in_period"]) if streak and streak["best_in_period"] else None,
+        "pass_record": count(streak["record"]) if streak and streak["record"] else None,
+        "wow_hours": None if facts["wow_hours"] is None else percent(abs(wow["hours"]["change"])),
+        "tokens": big(tokens["input"]) if tokens and tokens["input"] else None,
+        "cache_ratio": None if cache is None else percent(cache),
+        "deep_share": None if deep is None else percent(deep),
+        "sleep_from": night["from"] if night else None, "sleep_to": night["to"] if night else None,
+        "sleep_ai_hours": one(night["ai_hours"]) if night else None,
+        "away_hours": one(night["away_hours"]) if night else None,
+        "book_days": str(shelf["days"]) if shelf else None, "book_rounds": count(shelf["rounds"]) if shelf else None,
+        "field_name": top_field["name"] if top_field else None,
+        "field_share": percent(top_field["share"]) if top_field else None,
+        "field_count": str(field["count"]) if field else None,
+        "top_model": models[0]["name"] if models else None,
     }
     return facts, words
 
@@ -165,16 +234,25 @@ def fallback(entry) -> bool:
     return len(entry["when"]) == 1 and entry["when"][0][:2] == ["hours", ">="] and entry["when"][0][2] < 1
 
 
-def overclaims(entry) -> str:
-    """精写库这一条里数撑不起的说法（``OVERCLAIM``）；没有是 ''。"""
-    found = next((match for text in texts(entry) if (match := OVERCLAIM.search(text))), None)
-    return found[0] if found else ""
+def flagged(text, story=None, words=None) -> str:
+    """一句里数撑不起的说法（``OVERCLAIM``，讲 ``story`` 这个看点、``words`` 里也有它的数时 ``RELEASED`` 放行的除外）或
+    去 AI 味的禁词（``STALE``）；没有是 ''。"""
+    free = RELEASED.get(story) if story and words and words.get(story) is not None else None
+    found = next((match[0] for match in OVERCLAIM.finditer(text) if free is None or not free.fullmatch(match[0])), "")
+    stale = STALE.search(text)
+    return found or (stale[0] if stale else "")
 
 
-def usable(kind, period, facts, words) -> list:
+def overclaims(entry, words=None) -> str:
+    """精写库这一条里说过头的或去 AI 味要去掉的词（``flagged``，按这条标的 ``story`` 放行）；没有是 ''。"""
+    return next((found for text in texts(entry) if (found := flagged(text, entry.get("story"), words))), "")
+
+
+def usable(kind, period, facts, words, story=None) -> list:
     """``kind``（poster_templates 或 share_captions）里这一期能用的，按 id 排；有正经句子时不含保底句，说过头的
-    （``overclaims``）都不含。"""
-    found = sorted((entry for entry in bank()[kind] if fits(entry, period, facts, words) and not overclaims(entry)),
+    （``overclaims``）都不含。标了 ``story`` 的条目只在这一期的主角（``story``）是它时能用，没标的都能用。"""
+    found = sorted((entry for entry in bank()[kind] if fits(entry, period, facts, words)
+                    and entry.get("story") in (None, story) and not overclaims(entry, words)),
                    key=lambda entry: entry["id"])
     return [entry for entry in found if not fallback(entry)] or found
 
@@ -199,12 +277,24 @@ def repeat_days() -> int:
     return int(bank()["anti_repeat_window_days"])
 
 
+def period_name(period, days) -> str:
+    """一期在短评输入里叫什么：日报、近 7 天周报、近 30 天、近 90 天（不满的写有记录的几天）、全部 N 天。"""
+    if period == "daily":
+        return "日报"
+    if period == "weekly_7d":
+        return f"近 {days} 天周报"
+    if period == "all":
+        return f"全部 {days} 天"
+    span = 30 if period == "rolling_30d" else 90
+    return f"近 {span} 天" if days == span else f"近 {span} 天（有记录的 {days} 天）"
+
+
 def quip_input(figures, period) -> dict:
     """交给辅助模型的只有这几样脱敏的数（文案库 ``input_fields_only``）：周期、日期段、工时、轮次这些，降级藏起来的不给；
     没有话题、原话、路径、人名和账号。"""
     _, words = facts_words(figures, period)
     since, until = dotted(figures["since"]), dotted(figures["until"])
-    values = {"period": "日报" if period == "daily" else f"近 {figures['metrics']['days']} 天周报",
+    values = {"period": period_name(period, figures["metrics"]["days"]),
               "date_range": until if since == until else f"{since}–{until}", **words}
     return {key: values[key] for key in bank()["assist_live_quip"]["input_fields_only"] if values[key] is not None}
 
@@ -222,8 +312,8 @@ def quip_checked(raw, basis) -> tuple:
     banned = next((word for word in rules["banned_words"] if word in text), "")
     if banned:
         return text, f"banned:{banned}"
-    if found := OVERCLAIM.search(text):
-        return text, f"overclaim:{found[0]}"
+    if found := flagged(text):
+        return text, f"overclaim:{found}"
     given = set(NUMBER.findall(" ".join(str(value) for value in basis.values()))) | PLAIN_NUMBERS
     made_up = [number for number in NUMBER.findall(text) if number not in given]
     return (text, f"number:{made_up[0]}") if made_up else (text, "")

@@ -132,8 +132,8 @@ class NumbersTest(Base):
         self.assertEqual(tokens["speed"], 50.0)
         self.assertEqual(tokens["untracked"], 3)
         self.assertEqual([e["name"] for e in snap["engines"]], ["Claude Code", "Codex"])
-        # Two dated ids of one model are one name.
-        self.assertEqual([m["name"] for m in snap["models"]], ["Opus 4.5", "GPT-6"])
+        # Two dated ids of one model are one name, a Claude one its family's.
+        self.assertEqual([m["name"] for m in snap["models"]], ["Opus", "GPT-6"])
 
     def test_a_week_has_its_days_and_yesterday_is_whole(self):
         week = self.snap("week")
@@ -147,7 +147,8 @@ class NumbersTest(Base):
 
 
 class ArchiveTest(Base):
-    """Records already moved to jobs/archive/ still count (``changed_since``), and their days keep the streak going."""
+    """Records already moved to jobs/archive/ still count (``archived_runs``: each read once), by the day they were created,
+    and keep the streak going; one both in jobs/ and in the archive counts once."""
 
     def test_archived_records_count_and_keep_the_streak(self):
         for days_ago, hours in ((3, 1), (2, 2), (1, 1)):
@@ -158,10 +159,16 @@ class ArchiveTest(Base):
         self.assertTrue(job_archive.archive_one(self.state, job_file(self.state, "k1").name, job_archive.month_of(record),
                                                 lambda _: True))
         self.assertFalse(job_file(self.state, "k1").exists())
-        self.assertEqual([r["job_id"] for r in job_archive.changed_since(self.state, NOW - 86400 * 400)], [1])
-        self.assertEqual(job_archive.changed_since(self.state, time.time() + 60), [])
-        self.assertEqual(job_archive.change_days(self.state), {time.strftime("%Y-%m-%d", time.localtime(
-            report_data.epoch_seconds(record["updated_at"])))})
+        self.assertEqual(job_archive.entries(self.state), {job_file(self.state, "k1").name: job_archive.month_of(record)})
+        found = report_data.scan(self.state, NOW)
+        self.assertEqual(found.first, "2026-11-01")  # Its creation's day, not its last change's.
+        self.assertEqual(sorted(run.number for run in found.runs), [1, 2, 3, 4])
+        with mock.patch.object(job_archive, "read_entry", side_effect=AssertionError("read again")):
+            self.assertEqual(len(report_data.scan(self.state, NOW).runs), 4, "kept from the first read")
+        # Put back in jobs/ while the manifest still says archived (a move under way): counted once, as jobs/ has it.
+        job_file(self.state, "k1").write_text(json.dumps(record))
+        self.assertEqual(sorted(run.number for run in report_data.scan(self.state, NOW).runs), [1, 2, 3, 4])
+        job_file(self.state, "k1").unlink()
         seven = self.snap("7d")
         self.assertEqual([d["hours"] for d in seven["days"][-4:]], [1.0, 2.0, 1.0, 1.0])
         self.assertEqual((seven["streak"], seven["streak_from"]), (4, "2026-11-01"))
@@ -186,7 +193,7 @@ class PrivacyTest(Base):
             self.assertNotIn(canary, text)
         snap = latest["periods"]["today"]["snap"]
         self.assertEqual({e["name"] for e in snap["engines"]}, {"其他引擎", "Claude Code"})
-        self.assertEqual({m["name"] for m in snap["models"]}, {"其他模型", "Opus 5.5"})
+        self.assertEqual({m["name"] for m in snap["models"]}, {"其他模型", "Opus"})
 
     def test_a_run_keeps_only_its_whitelisted_fields(self):
         self.assertEqual({field.name for field in __import__("dataclasses").fields(report_data.Run)},
@@ -200,8 +207,10 @@ class PrivacyTest(Base):
         self.assertEqual(run.effort, "xhigh")
 
     def test_model_names_are_public_ones_without_dates(self):
-        cases = {"claude-sonnet-4-5-20250929": "Sonnet 4.5", "claude-opus-4-5-20251101[1m]": "Opus 4.5",
-                 "gpt-5-codex-2025-09-15": "GPT-5 Codex", "claude-opus-5-5": "Opus 5.5", "gemini-4-neon": "Gemini 4 Neon",
+        # Claude Code's aliases (opus) name no version, its full ids do: both are the family's name, not two or three rows.
+        cases = {"claude-sonnet-4-5-20250929": "Sonnet", "claude-opus-4-5-20251101[1m]": "Opus", "opus": "Opus",
+                 "claude-opus-5": "Opus", "kiro-shared/claude-opus-5-5": "Opus", "opus[1m]": "Opus", "fable": "Fable",
+                 "gpt-5-codex-2025-09-15": "GPT-5 Codex", "claude-opus-5-5": "Opus", "gemini-4-neon": "Gemini 4 Neon",
                  # A gateway's route ends in a six-figure YYMMDD date; six figures that are no date stay, and are no name.
                  "flux/gemini-4-neon-261118": "Gemini 4 Neon", "gemini-4-neon-261118[1m]": "Gemini 4 Neon",
                  "gpt-6.3-astra-261118": "GPT-6.3 Astra", "gpt-6.3-astra-261399": "其他模型",
@@ -332,7 +341,8 @@ class ReportTest(Base):
     def test_refresh_caches_six_periods_and_keeps_the_days_pick(self):
         latest = usage_report.refresh(self.state, NOW)
         self.assertEqual(set(latest["periods"]), set(report_data.PERIODS))
-        self.assertEqual(set(latest["views"]), {"daily", "daily_live", "weekly_7d"})
+        self.assertEqual(set(latest["views"]), set(usage_report.VIEWS))
+        self.assertEqual(set(usage_report.VIEWS), {"daily", "daily_live", "weekly_7d", "rolling_30d", "rolling_90d", "all"})
         self.assertEqual(latest["views"]["weekly_7d"]["v"], 2)
         today = latest["periods"]["today"]
         self.assertEqual(today["edition"]["palette"]["id"], today["pick"]["palette"])
@@ -421,7 +431,7 @@ class ReportTest(Base):
         self.assertIn("usage_report", {item.key for item in app_manifest.slash_commands()})
         self.assertEqual(app_manifest.slash_key("/战报"), "usage_report")
         spec = next(tool for tool in butler_tool_specs.TOOLS if tool["name"] == "usage_report_send")
-        self.assertEqual(spec["input_schema"]["properties"]["period"]["enum"], list(report_data.V2_PERIODS))
+        self.assertEqual(spec["input_schema"]["properties"]["period"]["enum"], list(report_data.ASK_PERIODS))
         self.assertEqual(set(spec["input_schema"]["properties"]), {"period", "live", "reroll", "hide_name"})
 
 
@@ -505,7 +515,7 @@ class WebItemTest(Base):
         item = sent[0]["items"][0]
         self.assertEqual((item["type"], item["key"]), ("settings", "usage_report"))
         self.assertEqual(set(item["data"]["periods"]), set(report_data.PERIODS))
-        self.assertEqual(set(item["data"]["views"]), {"daily", "daily_live", "weekly_7d"})
+        self.assertEqual(set(item["data"]["views"]), {"daily", "daily_live", "weekly_7d", "rolling_30d", "rolling_90d", "all"})
         self.assertLess(len(json.dumps(sent[0], ensure_ascii=False).encode()), 64 * 1024)
 
     def test_the_key_is_in_both_sides_lists(self):

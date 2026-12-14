@@ -1,7 +1,7 @@
-"""用量战报的数：从任务记录（jobs/ 和按月归档）和问题记录算出一期的脱敏数，一次读完（``scan``）各期共用。
+"""用量战报的数：从任务记录（jobs/ 和按月归档）和问题记录算出一期的脱敏数，一次读完全部历史（``scan``）各期共用。
 
-v2 只有日报和近 7 天周报两期（``figures``、``report_day``，文末一节），只出大白话的数；下面说的六期快照（``snapshot``）
-是 v1 的，只留给网页战报工坊读，网页换到 v2 后连同 core/report_style.py 一起删。
+v2 有五期（``V2_PERIODS``：日报、近 7 天、近 30 天、近 90 天和全部，``figures``、``report_day``，文末一节），只出大白话的
+数；下面说的六期快照（``snapshot``）是 v1 的，只留给网页战报工坊读，网页换到 v2 后连同 core/report_style.py 一起删。
 
 脱敏在源头：每条任务记录进来先投影成 ``Run``，只留时间、状态、步数、token 计数、引擎和模型、思考预算、轮次来源的种类、
 动手计数这几样，话题只留 id 的哈希（数个数、对上它用到的仓库），用户亲口的话只留去重键的哈希，标题、原话、回复、路径和账号一律
@@ -24,8 +24,8 @@ v2 只有日报和近 7 天周报两期（``figures``、``report_day``，文末�
 - 省心放手比：本期新开轮数 ÷ 发给用户的问题卡数（weekly_usage ``asked_times``，同一口径）。
 - Token：主任务加各层子任务（weekly_usage ``job_tokens``），合计是输入（含缓存）加输出，缓存命中率是命中 ÷ 输入，
   均速是主任务计时的输出 ÷ 生成秒数。没报计数的轮单数 ``untracked``，不当成零。
-- 连续活跃天数：到本期最后一天为止，往前每天都有任务记录的天数（今天还没有就从昨天数起）；jobs/ 里的看建立日期，
-  更早的看归档清单上的最后改动日期。
+- 连续活跃天数：到本期最后一天为止，往前每天都有后端跑过的轮的天数（今天还没有就从昨天数起），jobs/ 里的和归档里的
+  都按建立日期算。
 
 只用标准库和 covey 的读记录接口；排名、分数、百分位一概不算。"""
 from __future__ import annotations
@@ -35,6 +35,7 @@ import collections
 import dataclasses
 import hashlib
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -44,7 +45,7 @@ from covey.cards.weekly_usage import total_tokens
 from covey.core import job_archive, metrics, projects, report_style, topic_repos, topics, turn_source
 from covey.core.jobs import jobs_dir
 from covey.core.model_names import model_name
-from covey.core.state import epoch_seconds, read_object
+from covey.core.state import read_object
 from covey.core.statuses import NOT_ENDED
 from covey.core.store import directory_store
 
@@ -67,8 +68,14 @@ MODEL_NAMES = re.compile(r"(?:Opus|Sonnet|Haiku|Fable)(?: \d+(?:\.\d+)?)?"
 DATE_TAIL = re.compile(r"[-_@](?:\d{8}|\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])|\d{4}-\d{2}-\d{2})(?=\[[^\]]*\]$|$)")
 # 重跑一轮时起的消息 id：带着原来那轮的来源，不是用户又说了一句（亲口的话按来源去重，这几种再挡一道）。
 RETRIED = ("auto-retry-", "policy-retry-", "retry-")
-PLACE_DAYS = 8  # 主战场只看日报和近 7 天：这么多天里有活的话题才读它用到的仓库和所在专项。
+# 话题的位置每次重算都看 topic.json 变没变的天数：近这么多天有活的话题还可能改仓库、换专项；更早的读过一次就沿用
+# （长周期的主战场要读全部有活的话题，两千多个每 15 分钟各查一次属性，网络盘上要好几秒）。
+RECHECK_DAYS = 8
 HANDS = ("commands", "failed_commands", "edits", "files", "subagents")  # 任务记录 ``hands`` 的计数（core/trace.py hands）。
+DEEP_EFFORTS = frozenset({"xhigh", "max", "ultra"})  # 算“高思考”的几档思考预算。
+# Claude Code 的别名（opus、sonnet……）记录里不带版本，同一家写全的 id（claude-opus-5-5、claude-opus-5）又带着版本：战报上
+# 并成家名（Opus），不猜别名当时指的是哪一版，也不让同一家在长周期里拆成两三行。别家的 id 都写版本，照原样。
+VERSIONED_ALIAS = re.compile(r"(Opus|Sonnet|Haiku|Fable) \d+(?:\.\d+)?")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -102,6 +109,7 @@ class Question:
     reply: float | None  # 用户亲自答的：从问到答的秒数；别的是 None
     picked: int  # 答了推荐项的单选题数（app/answers.py ``chose_recommended``）
     counted: int  # 有一个推荐项、答了其中一项的单选题数
+    answered: bool = False  # 答了（不管记没记作答方）：作答方的覆盖率用它当分母
 
 
 @dataclasses.dataclass(frozen=True)
@@ -114,13 +122,14 @@ class Place:
 
 @dataclasses.dataclass(frozen=True)
 class Scan:
-    """一次读出来的东西：各轮、问题卡的时刻、有任务记录的日期；问题卡的作答、近几天话题的位置和逐日账本。"""
+    """一次读出来的东西：各轮、问题卡的时刻、有活的日期和最早那天；问题卡的作答、话题的位置和逐日账本。"""
     runs: tuple
     asked: tuple
     days: frozenset
     questions: tuple = ()  # Question，和 ``asked`` 是同一批
-    places: tuple = ()  # (话题哈希, Place)：近 PLACE_DAYS 天有活的话题
+    places: tuple = ()  # (话题哈希, Place)：跑过的话题
     ledger: dict | None = None  # 逐日账本（app/panels/report_days.py ``attach``），没接上是 None
+    first: str = ""  # 最早一轮后端跑过的轮建立的那天（``2026-10-17``），一轮都没有是 ''
 
 
 def engine_of(harness) -> str:
@@ -131,9 +140,13 @@ def engine_of(harness) -> str:
 
 
 def model_of(raw) -> str:
-    """记录里的模型 id 在战报上的名字：公开型号的写法（去掉日期尾巴），认不出的是 OTHER_MODEL。"""
+    """记录里的模型 id 在战报上的名字：公开型号的写法（去掉日期尾巴），Claude 家的并成家名（``VERSIONED_ALIAS``），认不出的
+    是 OTHER_MODEL。"""
     name = model_name(DATE_TAIL.sub("", str(raw or "").strip()))
-    return name if MODEL_NAMES.fullmatch(name) else OTHER_MODEL
+    if not MODEL_NAMES.fullmatch(name):
+        return OTHER_MODEL
+    family = VERSIONED_ALIAS.fullmatch(name)
+    return family[1] if family else name
 
 
 def hashed(value) -> str:
@@ -201,31 +214,37 @@ def question_of(record) -> Question:
              else None)
     picks = record.get("chose_recommended") if isinstance(record.get("chose_recommended"), dict) else {}
     picks = [value for value in picks.values() if isinstance(value, bool)]
-    return Question(at=at, by=party, reply=reply, picked=sum(picks), counted=len(picks))
+    return Question(at=at, by=party, reply=reply, picked=sum(picks), counted=len(picks),
+                    answered=record.get("status") == "answered")
 
 
 # 话题的位置：(状态目录, 话题) -> (topic.json 的 (mtime_ns, size), 角色, 专项 id, 仓库短名)。文件没变就不再读：每 15 分钟
-# 重算一次，近 8 天的话题有几百个。存专项 id 不存名字：改名只改专项记录（core/projects.py set_name），名字每次现取。
+# 重算一次，跑过的话题有几千个。存专项 id 不存名字：改名只改专项记录（core/projects.py set_name），名字每次现取。
 _places = {}
+# 归档里的轮：(状态目录, 文件名) -> (月份, Run, 话题 id, 会话 id)，``archived_runs`` 读过一次就留着。
+_archived = {}
+_archived_lock = threading.Lock()  # 后台重算和 /report 可能同时扫：一个在删走了的，另一个不能正在数它。
 
 
-def place_of(state_dir, topic_id, chat_id) -> Place:
+def place_of(state_dir, topic_id, chat_id, recheck=True) -> Place:
     """话题 ``topic_id`` 的 ``Place``：角色和专项照 weekly_usage ``topic_row``（``topic_kind``），仓库是 topic.json 里它真
     用过的那些（core/topic_repos.py ``works_with``：点名用的或写过的，只读过的不算）的短名。topic.json 只读一次，角色、专项和
-    仓库都从这一次读到的来（冷启动时近 8 天的话题有近千个，网络盘上每读一次几毫秒；再读一次失败会把它当成不在专项里）；
+    仓库都从这一次读到的来（冷启动时跑过的话题有几千个，网络盘上每读一次几毫秒；再读一次失败会把它当成不在专项里）；
     专项名每次从专项记录现取（按文件指纹缓存，没改就不读），改了名下一次出的战报就是新名。topic.json 在、这次查属性却出错（网络盘
-    一时出错）时沿用上次读成功的那份，不记新指纹，下次再查；没有上次的就照读一次，不进缓存。"""
+    一时出错）时沿用上次读成功的那份，不记新指纹，下次再查；没有上次的就照读一次，不进缓存。``recheck`` 是 False（很久没活的
+    话题）时读过的直接沿用，不再查属性。"""
     path = topics.topic_file(Path(state_dir), topic_id)
     key = (str(state_dir), topic_id)
     kept, stamp, failed = _places.get(key), None, False
     try:
-        stat = path.stat()
-        stamp = (stat.st_mtime_ns, stat.st_size)
+        if kept is None or recheck:
+            stat = path.stat()
+            stamp = (stat.st_mtime_ns, stat.st_size)
     except (FileNotFoundError, NotADirectoryError):
         pass  # No topic.json: a topic with nothing in it.
     except OSError:
         failed = True
-    as_was = kept is not None and (failed or kept[0] == stamp)
+    as_was = kept is not None and (not recheck or failed or kept[0] == stamp)
     data = {} if as_was or (stamp is None and not failed) else read_object(path)
     if as_was or (kept is not None and stamp is not None and not data):
         _, role, project_id, repos = kept  # Unchanged, not looked at now, or changed and its read failed: again next time.
@@ -254,36 +273,51 @@ def bounds(period, now) -> tuple:
             "7d": (local(now, -6), now, True), "30d": (local(now, -29), now, True)}[period]
 
 
+def archived_runs(state, hot) -> list:
+    """归档清单上、``hot``（jobs/ 里的文件名）里没有的每条记录：(Run, 话题 id, 会话 id)。归档的记录不再变（写它之前先挪回
+    jobs/，core/job_archive.py），新进清单的读一次、投影好留在 ``_archived`` 里，以后每次重算不再读；读不出的这次不算，
+    下次再读。同一个文件名两边都有时（正挪着）按 jobs/ 里的算，同一轮不算两次。"""
+    key, listed, found = str(state), job_archive.entries(state), []
+    with _archived_lock:
+        for name, month in listed.items():
+            if name in hot:
+                continue
+            kept = _archived.get((key, name))
+            if kept is None or kept[0] != month:
+                record = job_archive.read_entry(state, name, month)
+                if record is None:
+                    continue
+                kept = _archived[(key, name)] = (month, run_of(record), str(record.get("topic_id") or ""),
+                                                 str(record.get("chat_id") or ""))
+            found.append(kept[1:])
+        for gone in [each for each in _archived if each[0] == key and each[1] not in listed]:
+            del _archived[gone]
+    return found
+
+
 def scan(state_dir, now, log=None) -> Scan:
-    """读一遍：近 30 天和上周能碰到的任务记录（jobs/ 里最后改动在最早那期开始之后的，加上归档里同样的），本期能用的
-    问题卡，所有有任务记录的日期（连续天数用），和近 PLACE_DAYS 天有活的话题的位置（``place_of``）。"""
+    """读一遍全部历史：jobs/ 里的任务记录（Bridge 里已在内存）加归档里的（``archived_runs``：读过的不再读），同一任务键只算
+    一次；全部问题卡；后端跑过的轮按建立日期的有活日期（连续天数用）和最早那天；跑过的话题的位置（``place_of``：近
+    RECHECK_DAYS 天有活的每次看 topic.json 变没变，更早的读过一次就沿用）。"""
     state = Path(state_dir)
-    since = min(bounds(period, now)[0] for period in PERIODS)
-    near = local(now, -PLACE_DAYS)
-    days, runs, seen = set(), [], {}
-
-    def recent(fields):  # 只看索引里的最后改动：更早的记录不读，但它那天算有任务。
-        at = epoch_seconds(fields.get("updated_at"))
-        if at is not None:
-            days.add(time.strftime("%Y-%m-%d", time.localtime(at)))
-        return at is None or at >= since
-
-    def take(record):
-        run = run_of(record)
-        runs.append(run)
-        if run.topic and run.start is not None and (run.end is None or run.end >= near):
-            seen.setdefault(run.topic, (str(record.get("topic_id")), str(record.get("chat_id") or "")))
-        return False
-
-    directory_store(jobs_dir(state)).query(take, log=log, narrow=recent, readonly=True)
-    for record in job_archive.changed_since(state, since):
-        take(record)
-    days |= job_archive.change_days(state)
-    days |= {time.strftime("%Y-%m-%d", time.localtime(run.created)) for run in runs if run.counted and run.created}
-    questions = tuple(question_of(record) for record in asked_records(state, since, now))
-    return Scan(runs=tuple(runs), asked=tuple(question.at for question in questions), days=frozenset(days),
-                questions=questions,
-                places=tuple((key, place_of(state, topic_id, chat_id)) for key, (topic_id, chat_id) in seen.items()))
+    near = local(now, -RECHECK_DAYS)
+    hot = directory_store(jobs_dir(state)).query(log=log, readonly=True)
+    taken = [(run_of(record), str(record.get("topic_id") or ""), str(record.get("chat_id") or ""))
+             for _, record in hot]
+    taken += archived_runs(state, {path.name for path, _ in hot})
+    seen, recent = {}, set()
+    for run, topic_id, chat_id in taken:
+        if run.topic and run.start is not None:
+            seen.setdefault(run.topic, (topic_id, chat_id))
+            if run.end is None or run.end >= near:
+                recent.add(run.topic)
+    runs = tuple(run for run, _, _ in taken)
+    days = {time.strftime("%Y-%m-%d", time.localtime(run.created)) for run in runs if run.counted and run.created}
+    questions = tuple(question_of(record) for record in asked_records(state, float("-inf"), now))
+    return Scan(runs=runs, asked=tuple(question.at for question in questions), days=frozenset(days),
+                questions=questions, first=min(days, default=""),
+                places=tuple((key, place_of(state, topic_id, chat_id, key in recent))
+                             for key, (topic_id, chat_id) in seen.items()))
 
 
 def quarter_starts(start, end) -> list:
@@ -423,10 +457,14 @@ def snapshot(period, now, found) -> dict:
     return snap
 
 
-# v2：日报和近 7 天周报 -----------------------------------------------------------------------------------------------
+# v2：日报、近 7 天、近 30 天、近 90 天和全部 ----------------------------------------------------------------------------
 
-V2_PERIODS = ("daily", "weekly_7d")
-WEEK_DAYS = 7
+V2_PERIODS = ("daily", "weekly_7d", "rolling_30d", "rolling_90d", "all")
+# /report 和管家工具能出图的两期：长周期的母题还没按长序列画好，先只进网页的数据。
+ASK_PERIODS = ("daily", "weekly_7d")
+# 滚动几天：到今天为止的近 N 天，刚用不满 N 天的从第一天有记录的那天起；全部是 None，从第一天起。
+SPANS = {"weekly_7d": 7, "rolling_30d": 30, "rolling_90d": 90, "all": None}
+MATRIX_DAYS = 31  # 逐日逐时的工时只给到 30 天这一档：90 天和全部画逐日、逐周，几千格的小时数不往网页推。
 MIN_DAY_HOURS = 1.0  # 日报：一天至少这么多工时才算能看的一期；今天实时不到这个数先看最近一天的收版。
 LOOKBACK_DAYS = 7  # 找最近一天收版最多往回看几天。
 # 极端值降级：凌晨不到 2 小时不提夜班，峰值不到 2 不提并行，连跑不到 2 天不提连跑。
@@ -464,21 +502,24 @@ def report_day(now, found, live) -> tuple:
 
 
 def figures(period, now, found, day=None) -> dict:
-    """v2 一期的数（数据契约见 assets/usage_report/v2/README.md）。``period`` 是 daily 时 ``day`` 是那天零点
-    （``report_day``）；weekly_7d 是到现在为止的近 7 天，刚用不满 7 天的从第一天有任务记录的那天起，少几天就是几天。
+    """v2 一期的数（数据契约见 assets/usage_report/v2/README.md 和 docs/web.md 的 ``usage_report``）。``period`` 是 daily
+    时 ``day`` 是那天零点（``report_day``）；别的是到现在为止的近 N 天（``SPANS``），刚用不满 N 天的从第一天有记录的那天起，
+    少几天就是几天，全部从第一天起。``span_days`` 是这一期名义上的天数（全部是 None），``metrics.days`` 是实际算了几天。
 
     ``metrics`` 只有大白话的数：累计干活小时和折合工作日（8 小时一天）、峰值同时开动数和时刻、0–7 点的工时、完成轮次和
     一次跑通率（做完 ÷（做完 + 停住了），主动停的不算）、每 N 轮问 1 次、主力工具占比（按工时）、连跑天数、最猛的一天；
     v2.2 加了钟表上至少一轮在跑的小时（``busy_hours``）、平均同时在跑几个（``parallel_avg``）和 10 个以上同时跑的小时
     （``over10_hours``），别的新看点在 app/panels/report_points.py。``hidden`` 是降级藏起来不提的几项，``series`` 是画图用的
-    24 小时、逐日和逐日逐时的工时。"""
+    24 小时、逐日和逐日逐时的工时（逐日逐时只给到 30 天：``MATRIX_DAYS``）。峰值时刻日报写 ``14:32``，近 7 天写
+    ``周三 14:32``，更长的写 ``12-11 14:32``（几个周三分不清）。"""
     if period == "daily":
         start, end = day, min(local(day, 1), now)
     else:
-        start, end = local(now, -(WEEK_DAYS - 1)), now
-        first = min(found.days, default="")
-        if first:
-            start = min(max(start, local(time.mktime(time.strptime(first, "%Y-%m-%d")) + 43200)), local(now))
+        span = SPANS[period]
+        start, end = local(now) if span is None else local(now, -(span - 1)), now
+        if found.first:
+            first = local(time.mktime(time.strptime(found.first, "%Y-%m-%d")) + 43200)
+            start = min(first if span is None else max(start, first), local(now))
     midnights = [start]
     while (midnight := local(start, len(midnights))) < end:
         midnights.append(midnight)
@@ -501,13 +542,15 @@ def figures(period, now, found, day=None) -> dict:
     tasks = [run for run in found.runs if run.counted and run.created is not None and start <= run.created < end]
     outcome = collections.Counter(run.ended for run in tasks)
     done_by_day = collections.Counter(bisect.bisect_right(midnights, run.created) - 1 for run in tasks if run.ended == "done")
+    created_by_day = collections.Counter(bisect.bisect_right(midnights, run.created) - 1 for run in tasks)
     matrix = [[round(h, 3) for h in buckets[n * 24:(n + 1) * 24]] for n in range(len(midnights))]
     days = []
     for n, midnight in enumerate(midnights):
         noon = time.localtime(midnight + 43200)
         days.append({"date": time.strftime("%Y-%m-%d", noon), "weekday": "周" + WEEKDAYS[noon.tm_wday],
-                     "hours": round(sum(matrix[n]), 3), "done": done_by_day[n], "night": round(sum(matrix[n][:NIGHT_END]), 3),
-                     "peak": lines["day_peaks"][n], "weekend": noon.tm_wday >= 5})
+                     "hours": round(sum(matrix[n]), 3), "done": done_by_day[n], "created": created_by_day[n],
+                     "night": round(sum(matrix[n][:NIGHT_END]), 3), "peak": lines["day_peaks"][n],
+                     "weekend": noon.tm_wday >= 5})
     hourly = [round(sum(row[hour] for row in matrix), 3) for hour in range(24)]
     hours, night = sum(buckets), sum(sum(row[:NIGHT_END]) for row in matrix)
     busy = lines["busy"] / 3600
@@ -522,7 +565,8 @@ def figures(period, now, found, day=None) -> dict:
         "peak": lines["peak"],
         "peak_at": None if peak_at is None else
         time.strftime("%H:%M", time.localtime(peak_at)) if period == "daily" else
-        days[max(0, bisect.bisect_right(midnights, peak_at) - 1)]["weekday"] + time.strftime(" %H:%M", time.localtime(peak_at)),
+        days[max(0, bisect.bisect_right(midnights, peak_at) - 1)]["weekday"] + time.strftime(" %H:%M", time.localtime(peak_at))
+        if period == "weekly_7d" else time.strftime("%m-%d %H:%M", time.localtime(peak_at)),
         "night_hours": round(night, 1), "night_days": sum(1 for each in days if each["night"] > 0),
         "weekend_hours": round(sum(each["hours"] for each in days if each["weekend"]), 1),
         "created": len(tasks), "done": outcome["done"], "stopped": outcome["stopped"], "settled": settled,
@@ -546,5 +590,6 @@ def figures(period, now, found, day=None) -> dict:
     partial = end >= now
     return {"since": days[0]["date"], "until": days[-1]["date"], "partial": partial,
             "cutoff": time.strftime("%H:%M", time.localtime(end)) if partial else "24:00",
+            "span_days": 1 if period == "daily" else SPANS[period], "first_date": found.first or None,
             "metrics": metrics, "hidden": hidden, "no_interrupt": not questions and bool(tasks),
-            "series": {"hourly": hourly, "days": days, "matrix": matrix}}
+            "series": {"hourly": hourly, "days": days, "matrix": matrix if len(days) <= MATRIX_DAYS else []}}

@@ -2451,10 +2451,63 @@ export interface UsageReportPeriodData {
   pick: UsageReportPick | null;
   edition: UsageReportEdition | null;
 }
+/** v2.3：latest.json.views 的六份。网页 v2 工坊目前只读前三份（web/client/src/cv/usageReportV2.ts），多出来的键它不看 */
+export const USAGE_REPORT_VIEW_KEYS = ['daily', 'daily_live', 'weekly_7d', 'rolling_30d', 'rolling_90d', 'all'] as const;
+export type UsageReportViewKey = (typeof USAGE_REPORT_VIEW_KEYS)[number];
+/** 后来才开始记的一组数在这一期里的覆盖率：九成以上 full 照用；五成到九成又找得到 since（从哪天起往后有数）的 aux，只当辅证、
+ *  要标“自某日起”；别的 off，这组数已进 hidden */
+export interface UsageReportCoverage {
+  share: number | null;
+  since: string | null;
+  level: 'full' | 'aux' | 'off';
+}
+/** 一条看点（covey/core/report_stories.py）：family 相同的一张图只讲一次；shape 是画法（big 一个大数、pair 两个数对照、
+ *  span 一段时间、rank 排行、grid 格子、record 和纪录比）；role 是能当主角（main）还是只当辅证（aux，带 since）。
+ *  text 是实数版，anon 是隐藏姓名时的版本（仓库名、专项名换成代号）；sub 可以是空串 */
+export interface UsageReportStory {
+  key: string;
+  family: string;
+  shape: 'big' | 'pair' | 'span' | 'rank' | 'grid' | 'record';
+  role: 'main' | 'aux';
+  score: number;
+  since: string | null;
+  values: Record<string, unknown>;
+  text: { title: string; sub: string };
+  anon: { title: string; sub: string };
+}
+/** 称号：依据数过了门槛才给，一期最多两个、家族不重复；text / anon 是印在称号下面的那句依据 */
+export interface UsageReportTitle {
+  key: string;
+  name: string;
+  family: string;
+  ratio: number;
+  text: string;
+  anon: string;
+}
+/** v2.3 加在每份视图上的字段（都可选：v2.2 及更早的 Covey 不推）。其余字段见 web/client/src/cv/usageReportV2.ts */
+export interface UsageReportView {
+  period: 'daily' | 'weekly_7d' | 'rolling_30d' | 'rolling_90d' | 'all';
+  label: string;
+  since: string;
+  until: string;
+  /** 名义天数（日报 1、近 7/30/90 天，全部是 null）和实际算了几天（刚用不满时少于名义天数） */
+  span_days?: number | null;
+  actual_days?: number;
+  /** 最早有记录的那天 */
+  first_date?: string | null;
+  coverage?: Record<string, UsageReportCoverage>;
+  /** 排好序的看点，主角在前；story 是这一张抽中的主角（没有可讲的是 null） */
+  stories?: UsageReportStory[];
+  story?: string | null;
+  titles?: UsageReportTitle[];
+  [field: string]: unknown;
+}
 export interface UsageReportResponse {
   v: number;
   generated_at: number;
   periods: Record<UsageReportPeriod, UsageReportPeriodData>;
+  /** v2 的各份视图（v2.3 起六份）；只推 v1 periods 的老 Covey 没有这个键 */
+  views?: Partial<Record<UsageReportViewKey, UsageReportView>>;
 }
 /** v104：一键发到飞书的战报图上限（Covey 的 app/web/web_report_dm.py PNG_BYTES 同值），是普通附件上限 UPLOAD_MAX_BYTES 的一半 */
 export const USAGE_REPORT_PNG_MAX_BYTES = 10 * 1024 * 1024;

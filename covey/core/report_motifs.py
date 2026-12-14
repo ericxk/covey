@@ -4,8 +4,9 @@
 永远是同一个数。由它起一个 mulberry32 序列（``stream``），依次抽母题、配色变体、图上短句和发群配文；网页照同样的两步
 （assets/usage_report/v2/registry.js 的 ``kit.seed``、``kit.stream``）能算出同样的数。
 
-抽母题（``draw``）按周期加权（天然合这一期的母题权重高一些），排开最近 RECENT 次抽过的母题，再排开上一次的同系列；
-排完一个不剩就放宽（先放宽系列，再放宽最近几次）。32 套里排开 10 套、再排开一个系列，至少还剩 14 套可抽。只用标准库。"""
+抽母题（``draw``）按周期加权（天然合这一期的母题权重高一些；近 30 天、近 90 天和全部还没配自己的权重，按近 7 天的抽），
+排开最近 RECENT 次抽过的母题，再排开上一次的同系列；排完一个不剩就放宽（先放宽系列，再放宽最近几次）。32 套里排开 10 套、
+再排开一个系列，至少还剩 14 套可抽。只用标准库。"""
 from __future__ import annotations
 
 import dataclasses
@@ -29,7 +30,7 @@ class Motif:
     variants: int  # 配色变体有几组，变体号从 0 数。
 
     def weight(self, period) -> float:
-        return self.weights[PERIODS.index(period)]
+        return self.weights[PERIODS.index(period if period in PERIODS else "weekly_7d")]
 
 
 @functools.lru_cache(maxsize=1)

@@ -177,10 +177,10 @@
 | `app/panels/quota_notice.py` | 账号与额度's two notices to the owner |
 | `app/panels/quota_return.py` | 额度恢复了的一句话: a turn that failed on a spent quota whose reset is known but further off than … |
 | `app/panels/quota_watch.py` | 账号与额度 at the Bridge: one thread that keeps the quota snapshots current, unless COVEY_QUOTA=0 |
-| `app/panels/report_data.py` | 用量战报的数：从任务记录（jobs/ 和按月归档）和问题记录算出一期的脱敏数，一次读完（`scan`）各期共用。 |
+| `app/panels/report_data.py` | 用量战报的数：从任务记录（jobs/ 和按月归档）和问题记录算出一期的脱敏数，一次读完全部历史（`scan`）各期共用。 |
 | `app/panels/report_days.py` | 用量战报的逐日账本：`<状态目录>/usage-report/days.json` 一天一行，记这一天的工时、峰值、新开和做完的轮次、用户亲口的话、 … |
-| `app/panels/report_points.py` | 用量战报 v2.2 的新看点：在 v2.1 的数（app/panels/report_data.py `figures`）上加 12 组，日报、今日实时和近 7 天周报 都有；v2.1 … |
-| `app/panels/report_view.py` | 用量战报 v2 的一期（`build`）：数、署名和私章、抽中的母题、文案和辅助模型的短评，合成网页和飞书出图共用的一份 脱敏数据（字段见 covey/assets/usage_report/v2/README.md）。 |
+| `app/panels/report_points.py` | 用量战报 v2.2 起的新看点：在 v2.1 的数（app/panels/report_data.py `figures`）上加的几组，五期（日报、今日实时、近 7 天、 近 30 天、近 90 … |
+| `app/panels/report_view.py` | 用量战报 v2 的一期（`build`）：数、署名和私章、看点和称号、抽中的母题、文案和辅助模型的短评，合成网页和飞书出图 共用的一份脱敏数据（字段见 … |
 | `app/panels/revisits.py` | 到点回来看 at the Bridge: a topic that waits on something outside (a training, CI, a deploy) ends its turn with … |
 | `app/panels/schedules.py` | 周期任务 at the Bridge (COVEY_SCHEDULES, on unless 0 |
 | `app/panels/self_upgrade.py` | 网页上点一下就升级: whether this deployment has a newer version, and its upgrade started from the page and carried on … |
@@ -602,6 +602,7 @@
 | `core/repomap.py` | The repo map: the git repositories and plain directories this deployment works in, on this machine or on a … |
 | `core/report_copy.py` | 用量战报 v2 的文案：128 条精写库（assets/usage_report/v2/copy_bank.json：64 条图上短句、64 条发群配文）怎么挑、 怎么填，辅助模型现写的短评交出去什么、回来怎么验。 |
 | `core/report_motifs.py` | 用量战报 v2 的 32 套视觉母题：元数据（assets/usage_report/v2/motifs.json）、四维确定性种子和防重抽签。 |
+| `core/report_stories.py` | 用量战报的看点和称号：一期 v2 的数（app/panels/report_points.py `extend` 之后的结果）里值得单独讲的几件事，排好序 … |
 | `core/report_style.py` | 用量战报的样子：共享色盘与文案库（assets/usage_report 下的 palettes.json、copy.json）怎么读、怎么挑、怎么填。 |
 | `core/result.py` | Validated root reply identity, separate from execution and continuation rights |
 | `core/result_row.py` | A Claude Code result row read alone: what failed and what it said (`result_failure`, `claude_words`) |

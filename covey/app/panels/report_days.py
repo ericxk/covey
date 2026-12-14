@@ -1,15 +1,21 @@
 """用量战报的逐日账本：``<状态目录>/usage-report/days.json`` 一天一行，记这一天的工时、峰值、新开和做完的轮次、用户亲口的话、
 有活的话题数、当天最长不停机的一段和这一天结算的轮连续跑通的样子（``pass``），外加跨天的两项纪录：最长不停机（``nonstop``）
 和最长连续跑通（``streak``，老账本留下的底是 ``streak_floor``），以及按这些行算出的现在连着跑通的轮数（``current``：只是写
-出来看的，读时不用）。
+出来看的，读时不用）。第 2 版每行再记凌晨 0–7 点的工时（``night``）、高思考档的工时（``deep``）、这天新开的轮报了的 Token
+（``tokens``：输入含缓存、其中缓存、输出）和没报的轮数（``untracked``）、各公开模型的新开轮数和工时（``models``：
+{名字: [轮数, 小时]}，名字照 app/panels/report_data.py ``model_of``）、动手计数（``hands``）和没记的轮数
+（``hands_untracked``）。一天里一轮都没报的，``tokens``、``hands`` 是 null，不写 0；第 1 版留下、记录里已经找不回来的老行，
+这几列也是 null，不补不插值。
 
-每 15 分钟重算战报时（app/panels/usage_report.py）从读到的近 30 天记录现算这些天的行（``fresh``），和账本里更早的行合起来
-写回（``merged``）：读到的窗口里的天以现算的为准，窗口外的天原样留着，所以纪录不用每次冷读归档。个人纪录墙、全历史最长
-不停机和连续跑通、工作日和周末的平均都从它来。账本从第一次写它那天的近 30 天记起，更早的不补；数据和战报一样脱敏，只有
-日期和数。
+每 15 分钟重算战报时（app/panels/usage_report.py）从读到的记录现算近 WINDOW_DAYS 天的行（``fresh``），和账本里更早的行
+合起来写回（``merged``）：窗口里的天以现算的为准，窗口外的天原样留着，所以纪录、里程碑、模型换班这些跨几十天的看点不用
+每次把全部历史按天重切。账本是老版本写的（``VERSION`` 变了，或还没有账本）时，从最早有记录的那天起整本重算一次（回补，
+``filled`` 记从哪天补起），以后照旧增量。数据和战报一样脱敏，只有日期、数和公开的模型名。
 
 口径（app/panels/report_points.py 也照这个算）：
 
+- 归属：新开、做完、停住、Token、模型轮数、动手计数按这一轮的建立日期；工时、凌晨、高思考、模型工时、峰值、话题数、
+  不停机按跑的那一段切到各天（跨零点的轮两天各算一截）；连续跑通按执行结束的那天。
 - 不停机：至少一轮在跑算“在转”，两轮之间空不到 GAP 秒不算停（交接常有不到 1 秒的空档，不容忍会把一段切碎）。
 - 连续跑通：后端跑过的轮按执行结束的时刻（同一时刻按任务号）排，做完的连着数，遇到停住了才断；用户主动停的不算断，也不
   算数，还在等回答的轮也先不算。每天一行 ``pass``（``passes``）记这一天结算的轮：第一次停住之前连着做完的、停住过没有、
@@ -32,10 +38,12 @@ from covey.app.panels.report_data import local
 from covey.core.state import Unreadable, read_for_write, read_object, write_json
 
 LEDGER = "days.json"
-VERSION = 1
+VERSION = 2  # 每行多了第 2 版的几列：老账本整本回补一次。
 GAP = 60  # 秒：两轮之间空不到这么久不算停机。
-WINDOW_DAYS = 30  # 现算的天数，同 report_data.PERIODS 里最长的近 30 天。
-ROW_FIELDS = ("hours", "busy", "peak", "created", "done", "stopped", "inputs", "topics", "nonstop")
+WINDOW_DAYS = 30  # 每次现算的天数，同 report_data.PERIODS 里最长的近 30 天。
+ROW_FIELDS = ("hours", "busy", "peak", "created", "done", "stopped", "inputs", "topics", "nonstop")  # 第 1 版起每行都有
+TOKEN_PARTS = ("input", "cache", "output")
+HAND_PARTS = ("commands", "failed", "edits", "files", "subagents")  # report_data.HANDS 的次序，用战报上的叫法
 _lock = threading.Lock()  # 账本的读改写：后台重算和“换一张”可能同时写。
 
 
@@ -63,6 +71,20 @@ def clip(items, start, end) -> list:
         if e > start:
             clipped.append((max(s, start), min(e, end), run))
     return clipped
+
+
+def by_day(items, midnights, now) -> list:
+    """``spans`` 切到 ``midnights``（相邻各天的本地零点）的各天：每天一串 (开始, 结束, Run)，仍按开始排；跨零点的轮两天
+    各算一截，最后一天截到 ``now``。"""
+    found = [[] for _ in midnights]
+    for s, e, run in items:
+        n = max(0, bisect.bisect_right(midnights, s) - 1)
+        while n < len(midnights) and midnights[n] < e:
+            top = midnights[n + 1] if n + 1 < len(midnights) else min(local(midnights[n], 1), now)
+            if min(e, top) > max(s, midnights[n]):
+                found[n].append((max(s, midnights[n]), min(e, top), run))
+            n += 1
+    return found
 
 
 def longest(items, gap=GAP) -> tuple:
@@ -140,42 +162,65 @@ def count_in(times, start, end) -> int:
     return bisect.bisect_left(times, end) - bisect.bisect_left(times, start)
 
 
-def row_of(items, tasks, inputs, midnight, now, ended) -> dict:
-    """``midnight`` 那天的一行（``ROW_FIELDS`` 和 ``pass``）；今天截到 ``now``。``tasks`` 是这天新开、后端跑过的轮，``ended`` 是
-    这天执行结束的轮。"""
-    end = min(local(midnight, 1), now)
-    day = clip(items, midnight, end)
+def row_of(day, tasks, inputs, midnight, end, ended) -> dict:
+    """``midnight`` 那天的一行（``ROW_FIELDS``、第 2 版的几列和 ``pass``），算到 ``end``（今天是现在）。``day`` 是这天跑的
+    那几段（``by_day``），``tasks`` 是这天新开、后端跑过的轮，``ended`` 是这天执行结束的轮。"""
     lines = report_data.sweep([(s, e) for s, e, _ in day], midnight, end, [midnight])
+    dawn = local(midnight, 0, report_data.NIGHT_END)
+    tracked = [run.tokens for run in tasks if run.tokens is not None]
+    handed = [run.hands for run in tasks if run.hands is not None]
+    models = {}
+    for run in tasks:
+        models.setdefault(run.model, [0, 0.0])[0] += 1
+    for s, e, run in day:
+        models.setdefault(run.model, [0, 0.0])[1] += (e - s) / 3600
     return {"hours": round(sum(e - s for s, e, _ in day) / 3600, 3), "busy": round(lines["busy"] / 3600, 3),
             "peak": lines["peak"], "created": len(tasks), "done": sum(run.ended == "done" for run in tasks),
             "stopped": sum(run.ended == "stopped" for run in tasks), "inputs": count_in(inputs, midnight, end),
             "topics": len({run.topic for _, _, run in day if run.topic}), "nonstop": round(longest(day)[0] / 3600, 3),
+            "night": round(sum(min(e, dawn) - s for s, e, _ in day if s < dawn) / 3600, 3),
+            "deep": round(sum(e - s for s, e, run in day if run.effort in report_data.DEEP_EFFORTS) / 3600, 3),
+            "tokens": dict(zip(TOKEN_PARTS, (sum(part) for part in zip(*tracked)))) if tracked else None,
+            "untracked": len(tasks) - len(tracked),
+            "models": {name: [rounds, round(hours, 3)] for name, (rounds, hours) in sorted(models.items())},
+            "hands": dict(zip(HAND_PARTS, (sum(part) for part in zip(*handed)))) if handed else None,
+            "hands_untracked": len(tasks) - len(handed),
             "pass": passes(ended)}
 
 
-def fresh(found, now) -> dict:
-    """读到的近 WINDOW_DAYS 天现算的账本：每天一行，加上这段时间里的最长不停机（纪录要和账本合起来才算：``merged``）。"""
-    items, inputs, by_day, by_end = spans(found, now), said_times(found), {}, {}
+def fresh(found, now, since=None) -> dict:
+    """读到的记录现算的账本：近 WINDOW_DAYS 天每天一行，``since``（``2026-10-17``，回补时是最早有记录的那天）更早时从那天起；
+    加上读到的记录里的最长不停机（纪录要和账本合起来才算：``merged``）。"""
+    items, inputs, by_created, by_end = spans(found, now), said_times(found), {}, {}
     for run in found.runs:
         if run.counted and run.created is not None:
-            by_day.setdefault(date_of(run.created), []).append(run)
+            by_created.setdefault(date_of(run.created), []).append(run)
         if run.end is not None:
             by_end.setdefault(date_of(run.end), []).append(run)
-    rows, midnight = {}, local(now, 1 - WINDOW_DAYS)
-    while midnight < now:
+    first = local(now, 1 - WINDOW_DAYS)
+    if since:
+        first = min(first, midnight_of(since))
+    midnights = [first]
+    while (midnight := local(first, len(midnights))) < now:
+        midnights.append(midnight)
+    rows = {}
+    for midnight, day in zip(midnights, by_day(items, midnights, now)):
         date = date_of(midnight + 43200)
-        rows[date] = row_of(items, by_day.get(date, []), inputs, midnight, now, by_end.get(date, []))
-        midnight = local(midnight, 1)
+        rows[date] = row_of(day, by_created.get(date, []), inputs, midnight, min(local(midnight, 1), now),
+                            by_end.get(date, []))
     seconds, began, reach = longest(items)
     return {"v": VERSION, "rows": rows,
             "nonstop": {"hours": round(seconds / 3600, 3), "from": round(began), "to": round(reach)} if began else None,
-            "since": local(now, 1 - WINDOW_DAYS)}
+            "since": first, "filled": since or None}
+
+
+def number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def numbers(value, keys) -> bool:
     """``value`` 是不是一个 ``keys`` 都是数的 dict。"""
-    return isinstance(value, dict) and all(isinstance(value.get(key), (int, float)) and not isinstance(value.get(key), bool)
-                                           for key in keys)
+    return isinstance(value, dict) and all(number(value.get(key)) for key in keys)
 
 
 def pass_of(value) -> dict | None:
@@ -188,18 +233,34 @@ def pass_of(value) -> dict | None:
     return {key: value.get(key) for key in keys}
 
 
+def stored_row(row) -> dict:
+    """账本里存的一行（``ROW_FIELDS`` 都是数）：第 2 版的几列没有（第 1 版的行）或格式不对时是 None，不当 0；``models`` 里
+    格式不对的那个模型不要。"""
+    models = row.get("models")
+    return {**{key: row[key] for key in ROW_FIELDS},
+            **{key: row[key] if number(row.get(key)) else None for key in ("night", "deep", "untracked", "hands_untracked")},
+            "tokens": {key: row["tokens"][key] for key in TOKEN_PARTS} if numbers(row.get("tokens"), TOKEN_PARTS) else None,
+            "hands": {key: row["hands"][key] for key in HAND_PARTS} if numbers(row.get("hands"), HAND_PARTS) else None,
+            "models": {name: list(pair) for name, pair in models.items()
+                       if isinstance(pair, list) and len(pair) == 2 and all(number(part) for part in pair)}
+            if isinstance(models, dict) else None,
+            "pass": pass_of(row.get("pass"))}
+
+
 def parsed(data) -> dict:
-    """账本 ``data`` 里能用的：字段齐、类型对的行和纪录，别的不要。一本还没有 ``pass`` 的老账本，它的最长连续跑通从行里接不
-    回来，记成 ``streak_floor``，以后一直留作底（不然升级后头一次重算，窗口里接不全的那段会把纪录算小）。"""
+    """账本 ``data`` 里能用的：字段齐、类型对的行和纪录，别的不要；``v`` 是它是哪一版写的（没写是 0）。一本还没有 ``pass`` 的
+    老账本，它的最长连续跑通从行里接不回来，记成 ``streak_floor``，以后一直留作底（不然升级后头一次重算，窗口里接不全的那段
+    会把纪录算小）。"""
     rows = data.get("rows") if isinstance(data.get("rows"), dict) else {}
     nonstop, streak = data.get("nonstop"), data.get("streak")
     streak = streak if numbers(streak, ("count", "at")) else None
     older = not any(isinstance(row, dict) and "pass" in row for row in rows.values())
     floor = streak if older else data.get("streak_floor")
-    return {"v": VERSION, "rows": {date: {**{key: row[key] for key in ROW_FIELDS}, "pass": pass_of(row.get("pass"))}
-                                   for date, row in rows.items() if numbers(row, ROW_FIELDS)},
+    return {"v": data["v"] if type(data.get("v")) is int else 0,
+            "rows": {date: stored_row(row) for date, row in rows.items() if numbers(row, ROW_FIELDS)},
             "nonstop": nonstop if numbers(nonstop, ("hours", "from", "to")) else None,
-            "streak": streak, "streak_floor": floor if numbers(floor, ("count", "at")) else None}
+            "streak": streak, "streak_floor": floor if numbers(floor, ("count", "at")) else None,
+            "filled": data["filled"] if isinstance(data.get("filled"), str) else None}
 
 
 def merged(stored, current) -> dict:
@@ -215,27 +276,33 @@ def merged(stored, current) -> dict:
         if kept is not None and (streak is None or kept["count"] > streak["count"]):
             streak = kept
     return {"v": VERSION, "rows": rows, "nonstop": max(found, key=lambda value: value["hours"]) if found else None,
-            "streak": streak, "streak_floor": stored["streak_floor"], "current": now_on}
+            "streak": streak, "streak_floor": stored["streak_floor"], "current": now_on,
+            "filled": current["filled"] or stored["filled"]}
+
+
+def since_of(stored, found) -> str | None:
+    """这次现算从哪天起：账本是这一版写的只算近 WINDOW_DAYS 天（None）；老版本写的、还没有的，从最早有记录的那天起整本回补。"""
+    return None if stored["v"] == VERSION else found.first or None
 
 
 def attach(folder, found, now):
     """``found`` 带上合好的账本（report_data ``Scan.ledger``）：``folder``（``<状态目录>/usage-report``）里存的加上现算的。
-    只读：读不出就只有现算的近 30 天。"""
+    只读：读不出就只有现算的；账本是老版本的，在内存里回补，不写回。"""
     stored = parsed(read_object(Path(folder) / LEDGER))
-    return dataclasses.replace(found, ledger=merged(stored, fresh(found, now)))
+    return dataclasses.replace(found, ledger=merged(stored, fresh(found, now, since_of(stored, found))))
 
 
 def keep(folder, found, now, log) -> report_data.Scan:
-    """``attach`` 并把合好的账本写回 ``folder``。账本在却读不出时不写（不拿近 30 天盖掉更早的行），记一行日志，这一次
-    只用现算的。"""
+    """``attach`` 并把合好的账本写回 ``folder``。账本在却读不出时不写（不拿现算的盖掉更早的行），记一行日志，这一次
+    只用从记录里整本现算的。"""
     path = Path(folder) / LEDGER
     with _lock:
         try:
             stored = parsed(read_for_write(path))
         except Unreadable as exc:
             log(f"usage report ledger not written: {exc}")
-            return dataclasses.replace(found, ledger=merged(parsed({}), fresh(found, now)))
-        ledger = merged(stored, fresh(found, now))
+            return dataclasses.replace(found, ledger=merged(parsed({}), fresh(found, now, found.first or None)))
+        ledger = merged(stored, fresh(found, now, since_of(stored, found)))
         path.parent.mkdir(parents=True, exist_ok=True)
         write_json(path, ledger)
     return dataclasses.replace(found, ledger=ledger)
