@@ -4,8 +4,9 @@
 
 Every turn of the owner's private chat's topics is searched, the butler's own excepted: the owner's words
 (user_text; saved_user_answers in the checkpoint, the answers the Bridge keeps there, count as the owner's too), the
-result (final_text), the status line and that turn's checkpoint, every field but the Bridge's bridge_preflight and
-updated_at (artifacts, completed, phase …; core/turn_index.py ``words``). The turns in jobs/ come from its cache, only the
+result (final_text), the status line and that turn's checkpoint, every field but the Bridge's own (core/turn_index.py
+SKIPPED: bridge_preflight, updated_at, origin), a dict's or a list's values without their keys (artifacts, completed, phase,
+topic_gist …; core/turn_index.py ``words``). The turns in jobs/ come from its cache, only the
 fields in KEPT taken (turns_of: no copy of whole records); a checkpoint is read once and kept once its job has ended
 (status in ENDED: an ended job's checkpoint is not written again, and a compressed one has a new path, read once more), and
 ButlerSearch reads them all once in the background after the Bridge starts, so that part of a search is a scan in memory.

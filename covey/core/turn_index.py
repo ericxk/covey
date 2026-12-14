@@ -96,7 +96,8 @@ CHECKPOINT_NAMES = {"phase": "阶段", "completed": "做完的步骤", "artifact
                     "next_step": "下一步", "question": "在问", "questions": "问题", "saved_user_answers": "用户的回答",
                     "topic_gist": "话题要点", "steps": "步骤", "criteria": "完成标准", "delivery": "交付", "acceptance": "验收",
                     "revisit": "到点回来看", "show_images": "给用户看的图", "memory_used": "用到的记忆",
-                    "ask_butler": "转给管家", "ask_lead": "要负责人办的事", "collab_ask": "咨询", "send_as_owner": "代发"}
+                    "ask_butler": "转给管家", "ask_lead": "要负责人办的事", "collab_ask": "咨询", "send_as_owner": "代发",
+                    "repo_purposes": "仓库用途"}
 APART = " · "  # Between the values ``plain`` takes out of a dict or a list.
 DDL = """
 CREATE TABLE IF NOT EXISTS turns(rid INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, place TEXT NOT NULL, ino INT, mtime INT,
@@ -187,14 +188,25 @@ def fold(text) -> str:
 def plain(value) -> str:
     """The words of a checkpoint's value (JSON): a string as it is, a number in digits, the values of a dict and the items of a
     list, at any depth, in their order with APART between. Not a dict's keys: they name a field ("essence", "id"), which a
-    search would otherwise find in every turn that has one; nor True, False or null, which say nothing without their key."""
+    search would otherwise find in every turn that has one; nor True, False or null, which say nothing without their key; nor a
+    string of white space in a dict or a list, which would only leave two APART side by side."""
     if isinstance(value, str):
         return value
-    if isinstance(value, bool) or value is None:  # Before int: True is one.
-        return ""
-    if isinstance(value, (int, float)):
-        return str(value)
-    return APART.join(text for text in map(plain, value.values() if isinstance(value, dict) else value) if text)
+    parts, stack = [], [value]
+    # A stack, not a call a level: json.loads takes nesting ten times as deep as Python's recursion limit lets calls go, and
+    # one checkpoint that deep must not stop a build or a search.
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            stack.extend(reversed(item.values()))
+        elif isinstance(item, list):
+            stack.extend(reversed(item))
+        elif isinstance(item, str):
+            if item.strip():
+                parts.append(item)
+        elif isinstance(item, (int, float)) and not isinstance(item, bool):  # True is an int.
+            parts.append(str(item))
+    return APART.join(parts)
 
 
 def words(record, checkpoint) -> list[tuple[str, str, bool]]:

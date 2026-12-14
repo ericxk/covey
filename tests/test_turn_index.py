@@ -300,6 +300,16 @@ class WordsTest(unittest.TestCase):
         self.assertEqual([turn_index.plain(value) for value in (0, 2.5, True, False, None, [], {}, [[None], {"a": ""}])],
                          ["0", "2.5", "", "", "", "", "", ""])
         self.assertEqual(turn_index.plain({"a": [1, {"b": ["深", {"c": "处"}]}], "d": "尾"}), "1 · 深 · 处 · 尾")
+        self.assertEqual(turn_index.plain(["markdown", " ", "\n", " column "]), "markdown ·  column ")  # Blank ones left out.
+
+    def test_nesting_deeper_than_the_recursion_limit(self):
+        # As a checkpoint file parses: json.loads takes this deep, about three times Python's recursion limit.
+        for opening, closing in (('{"a": ', "}"), ("[", "]")):
+            deep = json.loads(opening * 3000 + '"底"' + closing * 3000)
+            self.assertEqual(turn_index.plain(deep), "底")
+            self.assertEqual(turn_index.plain([deep, {"b": deep}, "尾"]), "底 · 底 · 尾")
+            self.assertEqual(turn_index.words({"user_text": "问"}, {"phase": deep}),
+                             [("检查点阶段", "底", True), ("用户的话", "问", False)])
 
 
 class LoneSurrogateTest(Case):
