@@ -1068,8 +1068,11 @@ class AntigravityTests(unittest.TestCase):
                 self.assertEqual((rows.result["status"], rows.result["response"]), ("SUCCESS", "接下来开始写文件。\n"))
                 self.assertTrue(rows.truncated)
                 self.assertEqual(outcome(rows, 0, "", running), ("failed", STREAM_TRUNCATED))
-                self.assertEqual(lost_midway(rows, ""), STREAM_TRUNCATED)
                 self.assertEqual(outcome(rows, 0, "", stopped), ("cancelled", "cancelled"))
+                # A process that exited otherwise is what its exit says, and lost_midway names no request of it
+                # (runtime.py goes on after a reply cut off on outcome's word alone).
+                self.assertEqual(outcome(rows, 3, "", running), ("failed", "root_failed"))
+                self.assertEqual(lost_midway(rows, ""), "")
         for name in ("rst", "finish_safety", "idle_comment"):
             with self.subTest(name=name):
                 rows = self.replay(name)
@@ -1111,6 +1114,9 @@ class AntigravityTests(unittest.TestCase):
             "no usage on its step, none in the result": ([user, reply(1, None)], nothing, True),
             "no usage on its step, the result's tokens": ([user, reply(1, None)], spent, False),
             "no usage anywhere": ([user, reply(1, None)], None, False),
+            # A malformed row that says no step_type for a reply already ended: no reply left to weigh, and no error.
+            "its step said again without a type": ([user, reply(1, nothing), {"step_index": 1, "state": "DONE"}],
+                                                  nothing, False),
         }
         for why, (steps, usage, cut) in cases.items():
             with self.subTest(why=why):
@@ -1150,6 +1156,46 @@ class AntigravityTests(unittest.TestCase):
         self.assertEqual(len(runs), 2)
         self.assertEqual((result.is_error, result.outcome.error_code), (True, "server_fault"))
         self.assertEqual(result.backend_said, TRUNCATED_SAID)
+        # The same reply cut off, but agy exited 3: the exit says the turn, nothing goes on.
+        (self.root / "record.json.all").unlink()
+        result, _events, runs = self.run_watched("truncated-exit")
+        self.assertEqual(len(runs), 1)
+        self.assertEqual((result.is_error, result.outcome.error_code), (True, "root_failed"))
+
+    def test_a_supplement_that_came_as_a_reply_was_cut_off_goes_on_told_of_the_cut(self):
+        """A supplement held while a step ran, whose stop agy read only after it had ended its turn on a reply cut off:
+        the turn goes on with the supplement (no request is counted lost), led by the words that the reply before it
+        was cut off and its tools never ran, and the log says the cut."""
+        from covey.backends.agy.words import TRUNCATED_BEFORE
+        os.environ["FAKE_AGY_SCENARIO"] = "truncated-steer"
+        events, controls, tools = [], [], threading.Event()
+
+        def event(kind, data, control):
+            events.append((kind, data))
+            if kind == "tool" and data.get("status") == "running":
+                tools.set()
+        done = {}
+        request = RunRequest(self.ctx, "做个任务", callbacks=RunCallbacks(
+            event=event, control=controls.append, verified_reply=lambda reply: None),
+            inputs=RunInputs(threading.Event(), run_id=RUN))
+        with self.assertLogs("covey.backends.agy.runtime", logging.WARNING) as logged:
+            worker = threading.Thread(target=lambda: done.update(result=self.backend.run(request)))
+            worker.start()
+            self.assertTrue(tools.wait(20))
+            controls[0].steer("改成 B", "ev-1")
+            (self.root / "record.json.go").write_text("")  # The step ends; its stop comes as agy ends the turn.
+            worker.join(40)
+        result = done["result"]
+        self.assertFalse(result.is_error, result.text)
+        runs = [json.loads(line) for line in (self.root / "record.json.all").read_text().splitlines()]
+        self.assertEqual(len(runs), 2)
+        message = json.loads(runs[1]["stdin"])["message"]["content"]
+        self.assertTrue(message.startswith(TRUNCATED_BEFORE + "用户补充（上一步做完后停下来读这条补充"), message)
+        self.assertTrue(message.endswith("改成 B"), message)
+        self.assertIn("里面要调的工具一个都没有执行", message)
+        self.assertIn("going on with the supplement", "\n".join(logged.output))
+        self.assertNotIn("agy-lost-1", [d.get("id") for k, d in events if k == "progress_note"])
+        self.assertIn(("steer_read", {"event_id": "ev-1"}), events)
 
     def test_an_upstream_error_400_is_no_server_fault(self):
         """2026-12-11: a gateway's "Upstream error (400)" (its upstream refused a .mp4 the model read) was read as a
@@ -1196,14 +1242,20 @@ class AntigravityTests(unittest.TestCase):
 
     def test_agys_rules_ask_for_a_large_file_in_parts(self):
         """A page written in one tool call takes the model minutes and was lost so to a stream cut off (2026-12-14):
-        agy's own rules ask for a large file in parts; a lead's and a 协作 ask's, which write no file, do not."""
+        agy's own rules ask a topic for a large file in parts; the butler, a lead, a 协作 ask, a 代答 and a read-only
+        turn, which write no file, are not asked."""
         from covey.backends.agy.bridge import WRITE_IN_PARTS
-        from covey.core.harness import CONSULT, LEAD, TOOL_LIMIT
+        from covey.core.harness import CONSULT, COORDINATOR, LEAD, PROXY, READ, TOOL_LIMIT
         self.assertIn(WRITE_IN_PARTS, self.backend.prompt_notes(self.ctx))
         self.assertIn("超过约 300 行或 20 KB 的文件，先写骨架，再分几次追加或编辑", WRITE_IN_PARTS)
-        for limit in (LEAD, CONSULT):
-            ctx = dataclasses.replace(self.ctx, options={**self.ctx.options, TOOL_LIMIT: limit})
-            self.assertNotIn(WRITE_IN_PARTS, self.backend.prompt_notes(ctx))
+        for limit in (LEAD, CONSULT, PROXY, READ):
+            with self.subTest(limit=limit):
+                ctx = dataclasses.replace(self.ctx, options={**self.ctx.options, TOOL_LIMIT: limit})
+                self.assertNotIn(WRITE_IN_PARTS, self.backend.prompt_notes(ctx))
+        # The butler's turn, and a local lead's as app/turns/runs.py asks for its rules: COORDINATOR, no TOOL_LIMIT yet.
+        ctx = dataclasses.replace(self.ctx, options={**self.ctx.options, COORDINATOR: True})
+        self.assertNotIn(TOOL_LIMIT, ctx.options)
+        self.assertNotIn(WRITE_IN_PARTS, self.backend.prompt_notes(ctx))
 
     def test_stop_ends_the_process_and_is_not_resumable(self):
         cancel = threading.Event()

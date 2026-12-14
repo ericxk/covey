@@ -47,7 +47,7 @@ if scenario == "model-gone":
           'model "gemini-4-neon" PRIVATE_DETAIL', file=sys.stderr); sys.exit(1)
 if scenario == "crash":
     print("panic: runtime error: index out of range [3] with length 3", file=sys.stderr); sys.exit(2)
-if (scenario in ("steer", "steer-between", "steer-early", "hang", "lost", "bare-400", "truncated")
+if (scenario in ("steer", "steer-between", "steer-early", "hang", "lost", "bare-400", "truncated", "truncated-steer")
         and "--conversation" in args):
     scenario = "ok"  # The process after the supplement (or after the hung or lost request): the turn goes on and ends.
 if scenario in ("steer", "steer-between", "steer-early", "hang", "hang-always"):
@@ -59,6 +59,10 @@ if scenario in ("steer", "steer-between", "steer-early", "hang", "hang-always"):
         result("ERROR", error="interrupted")
         os._exit(1)
     signal.signal(signal.SIGINT, interrupted)
+if scenario == "truncated-steer":
+    # agy that had ended its turn as the supplement's SIGINT came: it reads the stop too late and exits on its own.
+    import signal
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
 SID = "055a398f-db14-4c5f-abbb-1bf03f8120a7"
 sid = args[args.index("--conversation") + 1] if "--conversation" in args else SID
 text = os.environ.get("FAKE_AGY_TEXT", "完成")
@@ -201,7 +205,7 @@ if scenario == "hang-tool":
     time.sleep(5)  # A long command: quiet, but its step is under way.
 if scenario == "steer":
     time.sleep(30)
-if scenario == "steer-between":
+if scenario in ("steer-between", "truncated-steer"):
     # The command runs until the test lets it end (a file): the supplement sent meanwhile must not stop it.
     waited = time.monotonic() + 30
     while not os.path.exists(os.environ["FAKE_AGY_RECORD"] + ".go") and time.monotonic() < waited:
@@ -267,14 +271,15 @@ if scenario == "waits":
     step(6, "DONE", "agent_response", text_delta="\n")
     result("SUCCESS", "先看一下目录正在等待子 Agent。\n" + text + "\n")
     sys.exit(0)
-if scenario in ("truncated", "truncated-always"):
+if scenario in ("truncated", "truncated-always", "truncated-exit", "truncated-steer"):
     # agy 1.5.30 (2026-12-14) on a model stream that closed early, after an error block or none: the reply ends DONE
-    # with the words that came and its usage all 0, no tool after it; the result SUCCESS, exit 0.
+    # with the words that came and its usage all 0, no tool after it; the result SUCCESS, exit 0 (``truncated-exit``:
+    # an exit code all the same).
     nothing = {"input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0, "cache_read_tokens": 0, "total_tokens": 0}
     step(3, "ACTIVE", "agent_response", text_delta="先补齐核心交付物：直接编写完整")
     step(3, "DONE", "agent_response", text_delta="\n", duration_seconds=159.8, usage=nothing)
     result("SUCCESS", "先看一下目录先补齐核心交付物：直接编写完整\n")
-    sys.exit(0)
+    sys.exit(3 if scenario == "truncated-exit" else 0)
 step(3, "ACTIVE", "agent_response", text_delta=text)
 if scenario in ("hang", "hang-always"):
     time.sleep(60)  # Its model's stream stays open with nothing more (T1051): StallWatch stops it.

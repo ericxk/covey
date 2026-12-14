@@ -526,12 +526,15 @@ class AntigravityBackend(BackendRuntime):
             return ()
         if tool_limit(ctx) == LEAD:
             return ("负责人不写检查点；跨轮等待依靠话题回执和下一轮唤醒，不要调用原生 schedule 工具。", FILE_LINKS)
+        # Only a topic's turn writes files. The butler's and a local lead's are COORDINATOR (app/turns/runs.py asks for
+        # a lead's rules before project_lead sets its TOOL_LIMIT), a 代答 or read-only turn has a TOOL_LIMIT of its own.
+        parts = () if ctx.options.get(COORDINATOR) or tool_limit(ctx) else (WRITE_IN_PARTS,)
         if topic_wake.bg_hint_allowed(ctx) and not ctx.options.get(COORDINATOR):
             return ("只读并行调研照用 invoke_subagent，派发后不要循环调 manage_subagents 忙轮询，等系统异步唤醒交回结果；"
-                    "本机长命令不要用 run_command 异步后台或 schedule 工具（用 covey bg）。" + SUBAGENT_LOST, WRITE_IN_PARTS,
+                    "本机长命令不要用 run_command 异步后台或 schedule 工具（用 covey bg）。" + SUBAGENT_LOST, *parts,
                     FILE_LINKS)
         return ("调 invoke_subagent 派发只读子代理后，不要循环调 manage_subagents 忙轮询，等系统异步唤醒交回结果；"
-                "不要调用原生 schedule 工具。" + SUBAGENT_LOST, WRITE_IN_PARTS, FILE_LINKS)
+                "不要调用原生 schedule 工具。" + SUBAGENT_LOST, *parts, FILE_LINKS)
 
     def startup_lines(self, ctx):
         return [f"agy_cmd={ctx.backend_cmd} model={ctx.model or '(agy default)'} effort={ctx.effort or '(default)'} "

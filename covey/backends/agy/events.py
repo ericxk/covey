@@ -306,8 +306,9 @@ class StreamRows:
         result's usage says 0 too (an agy that tells its usage on the result alone)."""
         if self.result is None or not self.reply_usage:
             return False
-        last = max(index for index, kind in self.kinds.items() if kind == "agent_response")
-        if last not in self.reply_usage or any(kind in ("tool", "subagent") and index > last
+        # ``default``: a malformed row may have said another step_type for the step since (``kinds`` keeps the last).
+        last = max((index for index, kind in self.kinds.items() if kind == "agent_response"), default=None)
+        if last is None or last not in self.reply_usage or any(kind in ("tool", "subagent") and index > last
                                                for index, kind in self.kinds.items()):
             return False
         spent = spent_tokens(self.reply_usage[last])

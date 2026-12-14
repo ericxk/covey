@@ -18,8 +18,8 @@ from covey.backends.agy.events import AntigravityEventAdapter, StreamRows
 from covey.backends.agy.input_watch import InputWatch
 from covey.backends.agy.transcript import NoteWatch
 from covey.backends.agy.words import (LOST_NOTE, LOST_RESUMED, LOST_WHAT, MAP_RESUMED, STALL_NOTE, STALL_SAID,
-                                      STALL_SAID_ONCE, SWITCH_NOTE, TRUNCATED_NOTE, TRUNCATED_RESUMED, TRUNCATED_SAID,
-                                      next_words, quiet_words, resume_argv, stall_words, user_line)
+                                      STALL_SAID_ONCE, SWITCH_NOTE, TRUNCATED_BEFORE, TRUNCATED_NOTE, TRUNCATED_RESUMED,
+                                      TRUNCATED_SAID, next_words, quiet_words, resume_argv, stall_words, user_line)
 from covey.core import home as covey_home, turn_outcome
 from covey.core.process import deadline as turn_deadline, device_of, seconds_left, stream_subprocess_lines
 from covey.core.reply_state import ReplyState
@@ -38,6 +38,13 @@ MAX_MAP_RETRIES = 1  # Automatic short retry for transient AGY model-mapping loo
 # went through).
 MAX_LOST = 1
 MAP_RETRY_DELAY = 1.5
+
+
+def said_cut_off(rows, then):
+    """Say in the log that ``rows``' last reply was cut off (StreamRows.truncated) and what the turn does ``then``, whether
+    or not it goes on: a gateway that never tells agy its usage would show here as every turn cut off."""
+    logging.getLogger(__name__).warning("agy reply cut off: conversation %s, its step %s ended DONE with no usage and "
+                                        "no tool after it; %s", rows.sid, max(rows.reply_usage), then)
 
 
 def run_stream(request, argv, stdin, env, switch=None):
@@ -118,7 +125,11 @@ def run_stream(request, argv, stdin, env, switch=None):
             if message and rows.sid is None:
                 break
             if message:
-                # Stopped for a supplement (or one came as it ended): the same conversation goes on with it.
+                # Stopped for a supplement (or one came as it ended): the same conversation goes on with it. One that came
+                # as a reply cut off ended it (agy had exited, nothing was stopped) goes with what happened to the reply.
+                if outcome(rows, rc, stderr, cancel_event)[1] == STREAM_TRUNCATED:
+                    said_cut_off(rows, "going on with the supplement")
+                    message = TRUNCATED_BEFORE + message
                 argv, stdin = resume_argv(argv, rows.sid), user_line(message)
                 rows = StreamRows(request, adapter, rows.sid, control, resumed=True)
                 adapter.stopped(time.time())
@@ -127,11 +138,8 @@ def run_stream(request, argv, stdin, env, switch=None):
                 continue
             status, code = outcome(rows, rc, stderr, cancel_event)
             if code == STREAM_TRUNCATED:
-                # Said in the log whether or not the turn goes on: a gateway that never tells agy its usage would
-                # show here as every turn cut off.
-                logging.getLogger(__name__).warning(
-                    "agy reply cut off: conversation %s, its step %s ended DONE with no usage and no tool after it",
-                    rows.sid, max(rows.reply_usage))
+                said_cut_off(rows, "going on in the same conversation" if lost < MAX_LOST and not control.closing
+                             else "the turn fails as server_fault")
             map_words = error_words(rows, stderr) or "\n".join(stderr_lines(stderr))
             if (status == "failed" and code in ("model_unavailable", "process_exit", "root_failed", "root_incomplete")
                     and map_retries < MAX_MAP_RETRIES and not cancel_event.is_set() and not control.closing
@@ -149,9 +157,10 @@ def run_stream(request, argv, stdin, env, switch=None):
                 adapter.emit("progress_note", {"id": f"agy-model-map-{map_retries}", "received_at": now,
                                                "text": "Antigravity 偶发丢模型映射，正在自动重试一次"})
                 continue
-            what = (lost_midway(rows, stderr) if status == "failed"
-                    and (code in ("server_fault", STREAM_TRUNCATED) or code in UNSAID)
-                    and lost < MAX_LOST and not cancel_event.is_set() and not control.closing else "")
+            # A reply cut off is outcome's own (it weighs the exit code); lost_midway names the requests agy said it lost.
+            what = ("" if status != "failed" or lost >= MAX_LOST or cancel_event.is_set() or control.closing
+                    else STREAM_TRUNCATED if code == STREAM_TRUNCATED
+                    else lost_midway(rows, stderr) if code == "server_fault" or code in UNSAID else "")
             if what:
                 lost += 1
                 if what == STREAM_TRUNCATED:

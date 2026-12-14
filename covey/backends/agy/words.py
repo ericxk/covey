@@ -26,9 +26,12 @@ LOST_NOTE = "Antigravity 服务端对一次模型请求回了 {what}，在同一
 # StreamRows.truncated): the tool call it was writing never ran. It goes on once in the same conversation. The model is
 # told to write a large file in parts: the replies cut off so far were each writing a whole page in one tool call, minutes
 # of generation, and a shorter one is less likely to meet a stream cut again.
-TRUNCATED_RESUMED = ("（你上一条回复在生成途中被截断了：Bridge 只收到了前面一部分，里面要调的工具一个都没有执行。"
-                     "Bridge 在同一个会话里接着做：已经做完的仍然有效，接着把没做完的做完；要写的大文件分几次写，"
-                     f"先写骨架，再分次追加或编辑，每次不超过约 300 行。{WHOLE_REPLY}）")
+TRUNCATED_WHAT = "你上一条回复在生成途中被截断了：Bridge 只收到了前面一部分，里面要调的工具一个都没有执行"
+TRUNCATED_RESUMED = (f"（{TRUNCATED_WHAT}。Bridge 在同一个会话里接着做：已经做完的仍然有效，接着把没做完的做完；"
+                     f"要写的大文件分几次写，先写骨架，再分次追加或编辑，每次不超过约 300 行。{WHOLE_REPLY}）")
+# A supplement that came as a reply cut off ended the process: the supplement's words (AgyControl.take) say the step
+# before it was done, so they are led by what happened to the reply.
+TRUNCATED_BEFORE = f"（{TRUNCATED_WHAT}；要写的大文件分几次写，每次不超过约 300 行。）\n\n"
 TRUNCATED_NOTE = "模型回复在生成中被截断，在同一个会话里接着做"
 # Cut off again (or after a request lost before it): the turn ends as server_fault, which app/turns/auto_retry.py retries
 # later; agy said nothing of its own, so the failure card's 技术详情 says this.
