@@ -123,9 +123,14 @@ class SecretTests(Places):
                         'python3 -c "import os; os.system(\'cat ~/.netrc\')"',
                         "node -e \"require('child_process').execSync('cat ~/.ssh/id_rsa')\"",
                         "python3 - <<'EOF'\nfrom subprocess import Popen\nPopen(['cat', '~/.netrc'])\nEOF",
+                        "node -e \"require('fs').readFile('~/.codex/auth.json', console.log)\"",
+                        # A """ in a comment opens no string.
+                        "python3 - <<'EOF'\n# \"\"\"\nopen('~/.codex/auth.json').read()\n# \"\"\"\nEOF",
                         # A login directory read whole, or a glob that takes its login in.
                         'grep -rn token ~/.codex/', "rg -g '*.json' token ~/.codex", 'tar czf - ~/.ssh', 'cp -r ~/.codex /x/b',
-                        'rsync -a ~/.codex/ /x/b', 'cat ~/.codex/*', 'grep -rn oauth_token ~/.config/gh'):
+                        'rsync -a ~/.codex/ /x/b', 'cat ~/.codex/*', 'grep -rn oauth_token ~/.config/gh',
+                        # grep -f reads its patterns from the file.
+                        'grep -f ~/.codex/auth.json notes.txt'):
             with self.subTest(command=command):
                 found = self.hit(command)
                 self.assertEqual(found.kind if found else None, guard.SECRET)
@@ -195,11 +200,18 @@ class ScriptReadingTests(Places):
                         'X=$(echo "$(echo ")")"; rm -rf ~)',
                         # A heredoc opened in a comment or a quote is no heredoc: the lines after it are commands.
                         '# cat <<EOF\nrm -rf ~\n# EOF', 'echo "<<EOF"\nrm -rf ~\nEOF',
-                        'case x in x) rm -rf ~ ;; esac', 'if true; then rm -rf ~; fi', '{ rm -rf ~; }'):
+                        'case x in x) rm -rf ~ ;; esac', 'if true; then rm -rf ~; fi', '{ rm -rf ~; }',
+                        # $' inside double quotes is a $ and a '; a ' closes no ${ outside them.
+                        'echo "a$\'b"; rm -rf ~', "echo ${X:-'a}b'}; rm -rf ~",
+                        # (( … )) that is no arithmetic is subshells (dash runs them); one with $( … ) runs it.
+                        '((rm -rf ~))', '((echo a); rm -rf ~)', '(( $(rm -rf ~) ))', 'echo $(( $(rm -rf ~) ))',
+                        'echo $((rm -rf ~))', 'cat <<\\EOF\nhi\nEOF\nrm -rf ~'):
             with self.subTest(command=command):
                 self.assertEqual(self.kind(command), guard.DELETE)
         for command in ("echo '$(rm -rf ~)'", '# rm -rf ~', "echo 'rm -rf ~' \\'", 'echo rm -rf ~',
-                        "cat <<'EOF'\nrm -rf ~\nEOF", "git commit -m 'drop rm -rf ~ from the docs'"):
+                        "cat <<'EOF'\nrm -rf ~\nEOF", "git commit -m 'drop rm -rf ~ from the docs'",
+                        '(( i++ ))', '(( n > 5 )) && echo ok', 'for ((i=0; i<3; i++)); do echo $i; done',
+                        'echo $(( ${#a[@]} * 2 ))', 'echo "cost: $\'5"', 'cat <<\\EOF\n$(rm -rf ~)\nEOF'):
             with self.subTest(command=command):
                 self.assertIsNone(self.kind(command))
 
@@ -237,7 +249,8 @@ class ScriptReadingTests(Places):
     def test_a_script_nested_past_the_depth_is_stopped_with_a_notice(self):
         more = guard.DEPTH_MAX + 2
         for deep in ('echo ' + '$(echo ' * more + 'hi' + ')' * more, '( ' * more + 'ls' + ' )' * more,
-                     'echo "' + '${X:-' * more + 'hi' + '}' * more + '"', '"$(' * 3000):
+                     'echo "' + '${X:-' * more + 'hi' + '}' * more + '"', '"$(' * 3000,
+                     '(' * 3000 + 'rm -rf ~' + ')' * 3000):
             with self.subTest(deep=deep[:30]):
                 self.assertEqual(self.hit(deep).kind, guard.DEEP)
         self.assertIsNone(self.hit('echo ' + '$(echo ' * 3 + 'hi' + ')' * 3))
@@ -257,7 +270,8 @@ class ScriptReadingTests(Places):
 
     def test_lark_cli_option_values_are_not_taken_for_its_command(self):
         for words in ('api --data {} POST /open-apis/im/v1/messages', 'im +messages-send --text +123',
-                      'im +messages-send --text --help', '--as user api POST /open-apis/im/v1/messages'):
+                      'im +messages-send --text --help', '--as user api POST /open-apis/im/v1/messages',
+                      '--profile +dev im +messages-send --text hi', 'im messages create --text +abc'):
             with self.subTest(words=words):
                 self.assertTrue(guard.lark_send(words.split()))
         for words in ('im +messages-search --query +messages-send', 'api --data {} GET /open-apis/im/v1/messages'):
@@ -319,7 +333,8 @@ class DeleteTests(Places):
                               # A heredoc in a quoted script ends at its word followed by the quote.
                               ("bash -lc \"python3 - <<'PY'\nprint(1)\nPY\"\nrm -rf ~", '是家目录'),
                               ('rm --rec -f ~', '是家目录'), ('rm -rf ~/*/', '全部内容'), ('rm -rf ~/?*', '全部内容'),
-                              ('find -L ~ -delete', '是家目录'), (f'find -H {self.repo} -mindepth 1 -delete', '是整个仓库')):
+                              ('find -L ~ -delete', '是家目录'), (f'find -H {self.repo} -mindepth 1 -delete', '是整个仓库'),
+                              ('find ~ -exec rm --rec {} +', '是家目录')):
             with self.subTest(command=command):
                 found = self.hit(command)
                 self.assertEqual(found.kind if found else None, guard.DELETE)
@@ -419,6 +434,10 @@ class ApprovalTests(Places):
         command = 'COVEY_APPROVED=send_x lark-cli im +messages-send --text x'
         record = self.state / 'questions' / '0123456789abcdef.json'
         for change, said in (({'answers': {'send_x': {'answers': ['先别发']}}}, '不同意'),
+                             ({'answers': {'send_x': {'answers': ['拒绝']}}}, '不同意'),
+                             ({'questions': [{'id': 'send_x', 'question': '发吗？', 'options': [
+                                 {'label': '同意（推荐）'}, {'label': '驳回'}]}],
+                               'answers': {'send_x': {'answers': ['驳回']}}}, '不同意'),
                              ({'questions': [{'id': 'send_x', 'question': '发吗？', 'options': [
                                  {'label': '发', 'grants_approval': True}, {'label': '再看看', 'grants_approval': False}]}],
                                'answers': {'send_x': {'answers': ['再看看']}}}, '不同意'),

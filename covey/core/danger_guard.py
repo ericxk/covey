@@ -86,13 +86,14 @@ INLINE = (r"(?:\.codex/auth\.json|\.claude/\.credentials\.json|\.lark-cli/config
 # A line of code that reads a file: a credential path on it is read, one elsewhere (a list of names) is not ...
 # ... or hands a command to the shell or a program: os.system, Popen, execSync, execvp, spawnSync (not platform.system,
 # a cursor's execute or exec_module).
-READS_FILE = re.compile(r"open\(|read_text\(|read_bytes\(|expanduser\(|readFileSync|json\.load|\bcat\b|subprocess"
+READS_FILE = re.compile(r"open\(|read_text\(|read_bytes\(|expanduser\(|readFile|json\.load|\bcat\b|subprocess"
                         r"|(?:\bos\.|(?<![\w.]))system\(|\bPopen\(|\bcheck_(?:output|call)\(|\bget(?:status)?output\("
                         r"|\b(?:exec|spawn)(?:Sync|File|FileSync|[lv]p?e?)?\(")
 # ... or a line giving a name the path as its whole value (``P = '~/.codex/auth.json'``) in code that reads a file.
 NAMED_PATH = re.compile(r"\s*(?:(?:const|let|var)\s+)?[A-Za-z_]\w*\s*=\s*[rbf]?['\"]\Z")
-# A string literal of code: a triple-quoted one over its lines, else one on a line.
-LITERAL = re.compile(r'"""[\s\S]*?"""|' + r"'''[\s\S]*?'''|'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"")
+# A string literal of code: a triple-quoted one over its lines, else one on a line; or a comment, a ``#`` after a blank
+# (``# """`` opens no string; ``this.#x`` is no comment).
+LITERAL = re.compile(r'"""[\s\S]*?"""|' + r"'''[\s\S]*?'''|'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|(?<!\S)#[^\n]*")
 # Source and documents: a name with "token" or "credential" in it is code or words about one (``tokens.css``).
 SOURCE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx", ".cjs", ".mjs", ".css", ".scss", ".html", ".md", ".rst", ".sh",
                    ".go", ".rs", ".java", ".rb")
@@ -107,6 +108,7 @@ COPIERS = frozenset({"cp", "install", "rsync", "scp"})
 PACKERS = frozenset({"tar", "zip"})
 PATTERN_FIRST = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "ack", "sed", "awk", "gawk", "mawk"})  # 1st word: no path.
 PATTERN_GIVEN = frozenset({"-e", "-f", "--regexp", "--file", "--expression"})  # ... unless the pattern came with these.
+PATTERN_VALUED = frozenset({"-e", "--regexp", "--expression"})  # A pattern its next word is; -f's is a file it reads.
 TARGET_OPTIONS = frozenset({"-t", "--target-directory"})  # A copy's destination given first: the last word is copied.
 # Options whose value is a pattern of names, not a file read (``diff -x .env``, ``rsync --exclude .env``, ``rg -g '*.key'``).
 PATTERN_OPTIONS = frozenset({"--exclude", "--include", "--exclude-from", "--include-from", "--exclude-dir", "--glob",
@@ -235,7 +237,7 @@ def lark_send(args) -> str:
         path = next((word for word in args if word.startswith("/open-apis/")), "")
         sends = method not in ("", "GET") and API_SEND.search(path)
         return f"lark-cli api {method} {path}" if sends else ""
-    shortcut = next((word for word in args if SHORTCUT.match(word)), "")
+    shortcut = rest[0] if rest and SHORTCUT.match(rest[0]) else ""  # Not an option's value (``--profile +dev``).
     typed = " ".join(rest[:2])
     if domain == "im":
         sends = shortcut in IM_SHORTCUTS if shortcut else len(rest) == 2 and rest[1] in IM_METHODS.get(rest[0], ())
@@ -302,7 +304,8 @@ def secret_words(name, args, where, cwd, variables=None) -> str:
                     return found
                 words_[at + 1] = ""  # Code, not a path.
     valued = (USED_FILES | PATTERN_OPTIONS | NOT_READ.get(name, frozenset())
-              | (KEY_OPTIONS if name in USES_KEY else frozenset()) | (PATTERN_GIVEN if name in PATTERN_FIRST else frozenset())
+              | (KEY_OPTIONS if name in USES_KEY else frozenset())
+              | (PATTERN_VALUED if name in PATTERN_FIRST else frozenset())
               | (TARGET_OPTIONS if name in COPIERS else frozenset()))
     positional, values, here, at = [], [], cwd, 0
     while at < len(words_):
@@ -607,13 +610,18 @@ class Where:
         return ""
 
 
+def rm_recursive(word) -> bool:
+    """Whether rm's ``word`` asks it to delete recursively: -r, -R, a group with one, or what GNU rm takes for
+    --recursive (any unambiguous start of it, --rec)."""
+    return word in ("-r", "-R") or short_has(word, "rR") or (word.startswith("--r") and "--recursive".startswith(word))
+
+
 def delete_targets(name, args):
     """The words of what ``name`` ``args`` delete recursively: rm -r's paths, find's start points when it deletes with
     no test (``-delete``, ``-exec rm -r``); None when it deletes nothing recursively."""
     if name == "rm":
         at = args.index("--") if "--" in args else len(args)
-        if not any(word in ("-r", "-R") or short_has(word, "rR") or (word.startswith("--r") and "--recursive".startswith(word))
-                   for word in args[:at]):  # GNU rm takes any unambiguous start of --recursive (--rec).
+        if not any(rm_recursive(word) for word in args[:at]):
             return None
         return [word for word in args[:at] if not word.startswith("-")] + list(args[at + 1:])
     if name == "find":
@@ -628,7 +636,7 @@ def delete_targets(name, args):
         rest = args[at + len(starts):]
         removes = "-delete" in rest or any(
             word in ("-exec", "-execdir") and rest[at + 1:at + 2] and program(rest[at + 1]) == "rm"
-            and any(short_has(arg, "rR") or arg == "--recursive" for arg in rest[at + 2:]) for at, word in enumerate(rest))
+            and any(rm_recursive(arg) for arg in rest[at + 2:]) for at, word in enumerate(rest))
         if not removes or any(word in FIND_TESTS for word in rest):
             return None
         return starts or ["."]

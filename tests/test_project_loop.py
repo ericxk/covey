@@ -1656,6 +1656,26 @@ class ReceiptTest(Case):
         self.assertIn("；产物：report.md、stress.log", item["text"])  # Their paths left the summary too little room.
         self.assertTrue(item["text"].endswith(f"（全文 {self.state / 'result-files' / (job_key('om_t1', 41) + '.md')}）"))
 
+    def test_at_the_limit_the_summary_goes_first_and_a_path_too_long_cuts_the_fact_check_line_as_a_line(self):
+        self.thread(THREAD, "迁移", 41)
+        found = {"files": {"named": 1, "unfound": ["core/gone.py"]}, "commits": {"named": 0, "unknown": []},
+                 "tests": {"claimed": True, "ran": False}, "cut": False, "ms": 3}
+        record = {"status": "done", "job_id": 41, "final_text": "结论" * 1000, fact_check.FIELD: found}
+        head, checked = "T41 的任务 #41 做完", fact_check.note(found)
+        for room in (2, 1, 0, -1, -40):  # What the head, the 实查 line, the path and the "：" leave of RECEIPT_CHARS.
+            with self.subTest(room=room):
+                size = project_loop.RECEIPT_CHARS - room - 1 - len(head) - len(checked) - len("（全文 ）")
+                whole = "/r/" + "x" * (size - 6) + ".md"
+                item = project_loop.end_receipt(self.state, PID, THREAD, f"k-{room}", record, whole)
+                tail = f"（全文 {whole}）"
+                self.assertLessEqual(len(item["text"]), project_loop.RECEIPT_CHARS)
+                if room >= 2:
+                    self.assertTrue(item["text"].startswith(f"{head}：") and item["text"].endswith(checked + tail))
+                elif room >= -1:
+                    self.assertEqual(item["text"], head + checked + tail)  # No "：…".
+                else:
+                    self.assertEqual(item["text"], head + checked[:len(checked) + room + 1 - 2] + "…）" + tail)
+
     def test_a_long_replys_summary_is_cut_to_300_and_the_path_stays_whole(self):
         self.thread(THREAD, "迁移", 41)
         self.after(self.job(THREAD, final_text="结论" * 1000))

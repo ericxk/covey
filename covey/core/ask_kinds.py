@@ -361,7 +361,8 @@ def high_risk_kinds(questions, extra_questions=()) -> tuple[str, ...]:
 
 
 # An answer that holds back (不、先不、等…) or goes ahead: ``polarity``.
-NO_WORDS = re.compile(r"不|别|先等|再等|暂缓|暂停|停|取消|跳过|保持现状|否|算了")
+NO_WORDS = re.compile(r"不|别|先等|再等|暂缓|暂停|停|取消|跳过|保持现状|否|算了|拒绝|驳回|禁止|放弃"
+                      r"|\b(?:no|deny|reject|cancel|abort)\b", re.I)
 YES_WORDS = re.compile(r"做|开|同意|可以|好|要|合|按推荐|是|继续|直接|照|行|用")
 
 

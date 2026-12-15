@@ -164,6 +164,7 @@ class Redelivery:
                                 )
                     else:
                         plain_text = saved_send.preferred_plain_text(record, text, reply=reply, outcome=outcome)
+                        plain_text = saved_send.with_fact_note(record, plain_text, isolated)
                         plain_key = saved_delivery_key(self.harness.spec.idempotency_prefix, record["key"], reply)
                         sent, answer_message = saved_send.send_plain_saved(
                             self.runtime, delivery_ctx, saved_job, plain_text, plain_key, kind="answer",
@@ -323,12 +324,15 @@ class Redelivery:
         if not sent:
             execution_hint = record.get("execution_status") or "done"
             if is_external_channel(record, delivery_ctx):
-                if is_isolated_external(self.runtime, record, delivery_ctx) and execution_hint != "done":
+                isolated = is_isolated_external(self.runtime, record, delivery_ctx)
+                if isolated and execution_hint != "done":
                     sent = True
                 else:
                     plain_text = saved_send.preferred_plain_text(record, visible)
+                    # Keyed by the reply's text: a 实查 line written after an earlier try is the same message.
                     sent, _ = saved_send.send_plain_saved(
-                        self.runtime, delivery_ctx, saved_job, plain_text, key("redeliver", plain_text), kind="answer",
+                        self.runtime, delivery_ctx, saved_job, saved_send.with_fact_note(record, plain_text, isolated),
+                        key("redeliver", plain_text), kind="answer",
                     )
                     display_only_sent = bool(sent and visible != text)
             else:

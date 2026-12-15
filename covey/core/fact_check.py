@@ -71,7 +71,8 @@ TEST_RUN = re.compile(
     # A package script named test:x, a project's test.sh, a repository's own checks, a test file run as it is, an
     # acceptance or end-to-end script (node's own runner: NODE_TEST).
     rf"|{_W}test:[\w-]+|test\.sh\b|code_taste_check|prompt_eval|formal_check"
-    rf"|{_W}python[\d.]*\s+(?:-\S+\s+)*(?=\S*(?:tests?/|test_))\S*\.py(?!\S)|(?:verify|accept|smoke|e2e)\w{{0,40}}\.(?:py|sh)"
+    rf"|{_W}python[\d.]*\s+(?:-\S+\s+)*[\"']?(?=\S*(?:tests?/|test_))[^\s\"']*\.py(?=$|[\s\"'`;&|)])"
+    rf"|(?:verify|accept|smoke|e2e)\w{{0,40}}\.(?:py|sh)"
     rf"|check_\w{{1,60}}\.py",
     re.I)
 NODE_TEST = (re.compile(rf"{_W}node\b"), re.compile(r"\s--test\b"))  # node, then --test in the same command of a line.
