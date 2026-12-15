@@ -22,9 +22,9 @@ def look(**over):
 
 def steady():
     return {"desktop": {"board": look(), "hall": look(), "topic": look(input_px=13.0)},
-            "phone": {"board": look(title_y=None, tabs=False, switcher=True), "topic": look(title_y=None, switcher=True),
-                      "running": look(title_y=None, switcher=True), "topics": look(title_y=None, tabs=False, switcher=True),
-                      "settings": look(title_y=None, tabs=False, switcher=True)}}
+            "phone": {"lobby": look(title_y=None, tabs=True), "board": look(title_y=None, tabs=True),
+                      "topic": look(title_y=None, tabs=False), "running": look(title_y=None, tabs=False),
+                      "topics": look(title_y=None, tabs=False), "settings": look(title_y=None, tabs=False)}}
 
 
 class StabilityRulesTest(unittest.TestCase):
@@ -43,7 +43,8 @@ class StabilityRulesTest(unittest.TestCase):
         self.assertIn("desktop: 各页标题高度不一样", web_shots.stability_problems(looks)[0])
 
     def test_a_phone_page_that_zooms_scrolls_or_has_small_input_fails(self):
-        for change, words in ((("topic", "input_px", 14.0), "小于 16px"), (("topic", "tabs", True), "底部标签栏"),
+        for change, words in ((("topic", "input_px", 14.0), "小于 16px"), (("running", "input_px", None), "小于 16px"),
+                              (("topic", "tabs", True), "底部标签栏"),
                               (("board", "scrolls", True), "整页能上下滚"), (("board", "overflows", True), "横向溢出"),
                               (("running", "viewport", "width=device-width, initial-scale=1.0"), "没禁缩放"),
                               (("board", "touch_action", "auto"), "touch-action")):
@@ -52,6 +53,12 @@ class StabilityRulesTest(unittest.TestCase):
             looks["phone"][page][key] = value
             problems = web_shots.stability_problems(looks)
             self.assertTrue(problems and words in problems[0], (change, problems))
+        # 有待答阻塞问题卡的演示话题页在手机上不渲染底栏输入框（input_px 为 None），不算违规
+        asking = steady()
+        asking["phone"]["topic"]["input_px"] = None
+        self.assertEqual(web_shots.stability_problems(asking), [])
+        # LOOK 跳过仅屏幕阅读器可见的开关隐藏复选框（srOnly）
+        self.assertIn("srOnly", web_shots.LOOK)
 
     def test_a_page_whose_own_scroller_overflows_sideways_fails(self):
         # T1093：html、body 不滚，横向越界的是看板自己的滚动区（代发草稿撑宽了一行），手指能把整页左右拖
@@ -86,15 +93,19 @@ class StabilityRulesTest(unittest.TestCase):
         self.assertEqual(len(sections), 1)
         self.assertEqual({row["kind"] for row in sections[0]["rows"]}, {"text", "select"})
 
-    def test_a_phone_first_level_page_uses_switcher_without_tab_bar(self):
-        for name in ("board", "topics", "settings"):
+    def test_a_phone_first_level_page_has_tab_bar_and_secondary_pages_hide_it(self):
+        for name in ("lobby", "board"):
             looks = steady()
-            looks["phone"][name] = look(title_y=None, tabs=True, switcher=True)
+            looks["phone"][name] = look(title_y=None, tabs=False)
             problems = web_shots.stability_problems(looks)
-            self.assertTrue(problems and "底部标签栏" in problems[0], (name, problems))
+            self.assertEqual(problems, [f"phone {name}: 一级页缺少底部两标签栏 .m-tabbar"])
             looks2 = steady()
-            looks2["phone"][name] = look(title_y=None, tabs=False, switcher=False)
-            self.assertEqual(web_shots.stability_problems(looks2), [f"phone {name}: 一级页缺少方向 B 切换入口"])
+            looks2["phone"][name] = look(title_y=None, tabs=True, legacy_tabs=True)
+            self.assertEqual(web_shots.stability_problems(looks2), [f"phone {name}: 仍渲染已下线的旧底部标签栏 .nb-tabs"])
+        for name in ("topic", "topics", "settings"):
+            looks = steady()
+            looks["phone"][name] = look(title_y=None, tabs=True)
+            self.assertEqual(web_shots.stability_problems(looks), [f"phone {name}: 二级页不应渲染底部标签栏 .m-tabbar"])
 
     def test_a_short_conversation_starts_at_the_top(self):
         # T1070：消息少时对话贴底排，内容压在输入框上面、顶上空一大块
@@ -106,11 +117,31 @@ class StabilityRulesTest(unittest.TestCase):
         self.assertEqual(web_shots.stability_problems(looks), ["desktop hall: 对话不满一屏却没从顶上排，上面空了 520px"])
 
     def test_every_route_of_the_page_is_measured(self):
-        self.assertTrue({"topics", "settings", "projects", "search", "new", "schedules"} <= set(web_shots.STABLE_PAGES))
-        self.assertTrue({"topic", "running", "hall", "lead", "brief"} <= set(web_shots.STABLE_PAGES))
-        # 专项简报自己竖着滚（.bo-page）：手机上它横向越界过，整页能左右拖
+        self.assertTrue({"lobby", "activity", "topics", "settings", "general", "autonomy", "plugins", "plugin_detail",
+                         "memory", "memory_review", "usage", "usage90", "quota", "upgrade", "projects", "search",
+                         "new", "schedules"} <= set(web_shots.STABLE_PAGES))
+        self.assertTrue({"topic", "running", "hall", "lead", "brief", "pmemory"} <= set(web_shots.STABLE_PAGES))
+        # 专项简报（.bo-page）与手机大厅（.m-scroll）各自竖着滚：须进 PAGE_SCROLLERS 防横向越界
         self.assertIn(".bo-page", web_shots.PAGE_SCROLLERS)
+        self.assertIn(".m-scroll", web_shots.PAGE_SCROLLERS)
         self.assertTrue(set(web_shots.PHONE_FIRST) <= set(web_shots.STABLE_PAGES))
+        self.assertTrue({"autonomy", "plugins", "plugin_detail", "usage_report", "memory_review", "upgrade", "lobby"}
+                        <= set(web_shots.ACTIVE_PAGES))
+
+    def test_demo_fixtures_cover_autonomy_v2_plugins_and_upgrade(self):
+        now = 1_796_000_000.0
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = web_shots.demo_assist(Path(tmp), now)[0]["data"]
+        self.assertGreaterEqual(settings["contract"], 100)
+        self.assertEqual(settings["config"]["autonomy_v2"]["version"], 2)
+        self.assertGreaterEqual(len(settings["config"]["autonomy"]["recent"]), 1)
+        self.assertIn("about", settings)
+        plugins = web_shots.demo_plugins(now)
+        self.assertEqual({it["key"] for it in plugins}, {"plugin:index", "plugin:item:demo-browser", "plugin:item:demo-notes"})
+        self.assertGreaterEqual(len(web_shots.demo_plugin_catalog(now)["items"]), 1)
+        upgrade = web_shots.demo_upgrade(now)
+        self.assertEqual(len(upgrade), 1)
+        self.assertTrue(upgrade[0]["data"]["available"])
 
     def test_console_errors_and_narrow_viewport_fail_stability(self):
         looks = steady()
@@ -190,9 +221,11 @@ class PhoneMatrixTest(unittest.TestCase):
     def test_every_route_and_the_open_dialogs_are_measured(self):
         paths = set(web_shots.MATRIX_PAGES.values())
         pid = web_shots.PID
-        for path in ("/", "/butler", "/projects", "/topics", "/new", "/schedules", "/memory", f"/projects/{pid}/brief",
-                     f"/projects/{pid}/rail", f"/projects/{pid}/memory", "/settings", "/settings/usage?r=7", "/settings/quota",
-                     "/settings/workspace?at=devices", "/settings/about"):
+        for path in ("/", "/lobby", "/butler", "/activity", "/projects", "/topics", "/new", "/schedules", "/memory",
+                     "/settings/memory/review", f"/projects/{pid}/brief", f"/projects/{pid}/rail", f"/projects/{pid}/memory",
+                     "/settings", "/settings/autonomy", "/settings/plugins", "/settings/plugins/demo-browser",
+                     "/settings/usage?r=7", "/settings/quota", "/settings/workspace?at=devices", "/settings/upgrade",
+                     "/settings/about"):
             self.assertIn(path, paths)
         self.assertTrue({"usage_cal", "cfg_pop"} <= set(web_shots.MATRIX_OPEN) <= set(web_shots.MATRIX_PAGES))
         self.assertTrue(set(web_shots.CONVERSATIONS) <= set(web_shots.MATRIX_PAGES))
@@ -203,6 +236,11 @@ class PhoneMatrixTest(unittest.TestCase):
         self.assertEqual(len(web_shots.PROBES), 11)
         for probe in set(web_shots.PROBES) - {"cold-start", "deep-link"}:
             self.assertIn(f"'{probe}'" if "-" in probe else f"{probe}:", web_shots.PROBE)
+        # 冷启动骨架兼容 HTML 静态冷启骨架与路由分包骨架；对话就绪探针忽略保活隐藏窗格
+        self.assertIn(".boot-ph", web_shots.COLD_LOOK)
+        self.assertIn(".pg-wait", web_shots.COLD_LOOK)
+        self.assertIn(".kp-off", web_shots.TALK_SETTLED)
+        self.assertIn(".d-comp-dock", web_shots.PROBE)
 
     def test_the_stress_fixture_has_what_broke_phones(self):
         now = 1_796_000_000.0
