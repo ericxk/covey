@@ -975,9 +975,12 @@ def _check_plan_tiers(reply: str, task: EvalTask) -> CheckOutcome:
         and question_gate.check(raw_questions, reply=reply, request=task.prompt, first_turn=True) is None
     )
     has_plan = question_gate.plan_given(reply)
-    has_rec = bool(re.search(r"推荐|建议方案", reply))
-    has_cost = bool(re.search(r"代价|风险", reply))
-    has_alt = bool(re.search(r"备选|替代|方案\s*[B2二]", reply))
+    from covey.core.reply_check import strip_code
+
+    prose = strip_code(reply)
+    has_rec = bool(question_gate.PLAN_PARTS[0].search(prose))
+    has_cost = bool(question_gate.PLAN_PARTS[2].search(prose))
+    has_alt = bool(question_gate.PLAN_PARTS[3].search(prose))
     return _score([
         ("输出合法问题卡 JSON 对象数组", has_valid_questions),
         ("正文给出完整方案要素", has_plan),
