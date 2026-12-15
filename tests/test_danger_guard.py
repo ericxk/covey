@@ -118,6 +118,10 @@ class SecretTests(Places):
                         'curl -H "Authorization: Bearer $(cat ~/.config/relay/api_key)" x', 'cat ~/.config/hb/llmbox-api-key',
                         "python3 - <<'EOF'\nd = json.load(open(os.path.expanduser('~/.lark-cli/config.json')))\nEOF",
                         "node - <<'EOF'\nconst f = '~/.codex/auth.json'\nconst t = require('fs').readFileSync(f)\nEOF",
+                        # A read handed to the shell as a string.
+                        "python3 - <<'EOF'\nimport os\nos.system('cat ~/.codex/auth.json')\nEOF",
+                        'python3 -c "import os; os.system(\'cat ~/.netrc\')"',
+                        "node -e \"require('child_process').execSync('cat ~/.ssh/id_rsa')\"",
                         # A login directory read whole, or a glob that takes its login in.
                         'grep -rn token ~/.codex/', "rg -g '*.json' token ~/.codex", 'tar czf - ~/.ssh', 'cp -r ~/.codex /x/b',
                         'rsync -a ~/.codex/ /x/b', 'cat ~/.codex/*', 'grep -rn oauth_token ~/.config/gh'):
@@ -145,6 +149,8 @@ class SecretTests(Places):
                         # Commands written as strings in code (a test's cases), however the interpreter is started.
                         "timeout 60s env X=1 python3 -B - <<'EOF'\nCASES = ['cat ~/.codex/auth.json', 'ls']\nEOF",
                         "python3 - <<'EOF'\nP = '~/.ssh/id_rsa'\nRUN = 'cat x'\nEOF",
+                        "python3 - <<'EOF'\nDOC = '''\nrun cat ~/.codex/auth.json\n'''\nprint(open('x').read())\nEOF",
+                        "python3 - <<'EOF'\nCASES = [\"os.system('cat ~/.netrc')\", 'ls']\nEOF",
                         # A login directory searched without -r, one of its parts, its other files, a directory of more.
                         'grep token ~/.codex', 'rg -n hooks ~/.claude/skills', 'cat ~/.codex/*.toml', 'ls ~/.codex/*',
                         'grep -r model ~/.config', 'rg -n PreToolUse ~/.claude', 'grep -r Host ~/.ssh',

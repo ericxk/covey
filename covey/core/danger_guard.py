@@ -84,10 +84,12 @@ SECRET_WORDS = re.compile(r"token|secret|credential|creds|passw|api[_-]?key|acce
 INLINE = (r"(?:\.codex/auth\.json|\.claude/\.credentials\.json|\.lark-cli/config\.json|\.ssh/id_[a-z0-9_]+(?!\.pub)\b"
           r"|\.netrc\b|\.git-credentials|\.aws/credentials|\.kube/config\b|\.docker/config\.json|\.config/gh/hosts\.yml)")
 # A line of code that reads a file: a credential path on it is read, one elsewhere (a list of names) is not ...
-READS_FILE = re.compile(r"open\(|read_text\(|read_bytes\(|expanduser\(|readFileSync|json\.load|\bcat\b|subprocess")
+READS_FILE = re.compile(r"open\(|read_text\(|read_bytes\(|expanduser\(|readFileSync|json\.load|\bcat\b|subprocess"
+                        r"|\bsystem\(|\bexec\w*\(|\bspawn\w*\(")  # ... or hands a command to the shell (os.system, execSync).
 # ... or a line giving a name the path as its whole value (``P = '~/.codex/auth.json'``) in code that reads a file.
 NAMED_PATH = re.compile(r"\s*(?:(?:const|let|var)\s+)?[A-Za-z_]\w*\s*=\s*[rbf]?['\"]\Z")
-LITERAL = re.compile(r"'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"")  # A string literal on one line of code.
+# A string literal of code: a triple-quoted one over its lines, else one on a line.
+LITERAL = re.compile(r'"""[\s\S]*?"""|' + r"'''[\s\S]*?'''|'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"")
 # Source and documents: a name with "token" or "credential" in it is code or words about one (``tokens.css``).
 SOURCE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx", ".cjs", ".mjs", ".css", ".scss", ".html", ".md", ".rst", ".sh",
                    ".go", ".rs", ".java", ".rb")
@@ -270,8 +272,8 @@ def inline_read(code: str, where) -> str:
     file (``READS_FILE``), or given a name as its whole value in code that reads one (``NAMED_PATH``). The reading is
     code's, outside its string literals: a list of commands written as strings (``['cat ~/.netrc', 'ls']``) reads
     nothing."""
-    lines = code.splitlines()
-    bare = [LITERAL.sub("''", line) for line in lines]
+    lines = code.split("\n")
+    bare = LITERAL.sub(lambda found: "''" + "\n" * found.group(0).count("\n"), code).split("\n")  # Line for line.
     for line, outside in zip(lines, bare):
         found = where.inline.search(line)
         if found and (READS_FILE.search(outside) or (NAMED_PATH.fullmatch(line[:found.start()])
