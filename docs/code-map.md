@@ -363,7 +363,7 @@
 | `cards/card_cost.py` | What a card costs CardKit, which refuses one over its size (code 200860) |
 | `cards/cardkit_actions.py` | What a CardKit write says, as plain JSON |
 | `cards/collab_card.py` | The 协作卡: one card in the integrator's thread that says how a collaboration stands, drawn whole from … |
-| `cards/daily_briefing.py` | The 群日报 card: a blue title bar over three parts, what went live yesterday, the hard bugs being fixed today … |
+| `cards/daily_briefing.py` | The 群日报 card: a panel's white title bar over three parts, what went live yesterday, the hard bugs being fixed … |
 | `cards/digest.py` | The digest card: sent at the times the deployer set, at the top level of the owner's private chat |
 | `cards/directory.py` | The directory browser card |
 | `cards/dispatch_card.py` | The 派发卡 |

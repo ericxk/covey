@@ -1,15 +1,16 @@
-"""The 群日报 card (app/panels/daily_briefing.py, docs/usage.md 群日报): a blue title bar over three parts, what went live
-yesterday, the hard bugs being fixed today and today's feature candidates. While it waits for the owner the candidates are a
-form of check boxes and one 确认开工选中项 button (KIND); once he confirmed, or nobody did by its deadline, the whole card is
-drawn again (rule 9) with each candidate picked or skipped, who did it and when, and what came of handing the picks to the
-project's lead. Drawn from a ``View``, which the card's record keeps."""
+"""The 群日报 card (app/panels/daily_briefing.py, docs/usage.md 群日报): a panel's white title bar over three parts, what
+went live yesterday, the hard bugs being fixed today and today's feature candidates. While it waits for the owner the
+candidates are a form of check boxes and one 确认开工选中项 button (KIND); once he confirmed, or nobody did by its deadline,
+the whole card is drawn again (rule 9) with each candidate picked or skipped, who did it and when, and what came of handing
+the picks to the project's lead. Drawn from a ``View``, which the card's record keeps."""
 from __future__ import annotations
 
 import datetime
 from dataclasses import dataclass
 
-from covey.cards.elements import card, grey, md, note, plain, section, tag
+from covey.cards.elements import grey, md, note, panel_header, plain, section, styled_panel, tag
 from covey.core import daily_briefing as briefings
+from covey.core.channel_ids import is_feishu_open_id
 from covey.core.quiet_hours import ZONE
 from covey.core.text import literal
 
@@ -17,7 +18,9 @@ KIND = "bridge_briefing_confirm"
 LABEL = "确认开工选中项"
 FORM = "briefing_form"
 SUBMIT = "briefing_submit"
+ICON = "insert-chart_outlined"
 WEEKDAYS = "一二三四五六日"
+SHIPPED_SHOWN = 10  # What went live yesterday, listed at most: a busy day ships dozens of commits.
 SHIPPED_TAGS = {"bug": ("修复", "green"), "feature": ("新功能", "blue")}
 # What handing the picks to the lead came to (app/project/project_talk.py ``hand_to_lead``'s ``how``; NO_PROJECT when the
 # config's project is not there), said after who confirmed: ``{name}`` the project's, ``{why}`` the refusal's.
@@ -40,13 +43,14 @@ WAKE_WORDS = {
 @dataclass(frozen=True)
 class View:
     """What the card shows. ``offer``: the candidates it lists and those it left out; ``owner``: the owner's open_id, @ on
-    the card ('' leaves the @ out); ``picked``: the slugs he picked; ``decided_at``: when (the deadline for EXPIRED);
-    ``wake``/``why``/``project``: what came of handing the picks to the lead (WAKE_WORDS), the project's name."""
+    the card (anything but a Feishu open_id leaves the @ out); ``picked``: the keys he picked; ``decided_at``: when (the
+    deadline for EXPIRED); ``wake``/``why``/``project``: what came of handing the picks to the lead (WAKE_WORDS), the
+    project's name."""
     briefing: briefings.Briefing
     offer: briefings.Offer
     status: str
     owner: str = ""
-    max_bugs: int = 5
+    max_bugs: int = 2
     cooldown_days: int = 14
     deadline: float = 0.0
     picked: tuple[str, ...] = ()
@@ -66,49 +70,68 @@ def clock(at) -> str:
 
 
 def at_owner(owner) -> str:
-    return f"<at id={owner}></at> " if owner else ""
+    return f"<at id={owner}></at> " if is_feishu_open_id(owner) else ""
 
 
 def header(view) -> dict:
+    """The title bar: white with the panel's blue icon (docs/ui.md U2), the day, and a short state on a phone's 302 px."""
     offered, picked = len(view.offer.features), len(view.picked)
     subtitle, state = {
-        briefings.OPEN: (f"待你勾选 · {clock(view.deadline)} 前没确认按全部跳过", ("等你勾选", "orange")),
+        briefings.OPEN: (f"{clock(view.deadline)} 截止", ("等你确认", "orange")),
         briefings.NOTHING: ("今天没有待选的 feature", None),
-        briefings.CONFIRMED: (f"已确认 · 开工 {picked} 项 · 跳过 {offered - picked} 项", ("已确认", "green")),
+        briefings.CONFIRMED: (f"开工 {picked} 项 · 跳过 {offered - picked} 项", ("已确认", "green")),
         briefings.EXPIRED: ("没人确认 · 已按全部跳过", ("已过期", "neutral")),
     }[view.status]
-    tags = ([("自动修已暂停", "red")] if view.briefing.tripped else []) + ([state] if state else [])
-    head = {"title": plain(f"Covey 日报 · {day_words(view.briefing.date)}"), "subtitle": plain(subtitle)}
-    if tags:
-        head["text_tag_list"] = [{"tag": "text_tag", "text": plain(text), "color": color} for text, color in tags]
-    head["template"] = "blue"
-    return head
+    tags = ([("自动修已暂停", "red")] if view.briefing.paused else []) + ([state] if state else [])
+    day = datetime.date.fromisoformat(view.briefing.date)
+    return panel_header(ICON, f"Covey 日报 · {day:%m-%d} 周{WEEKDAYS[day.weekday()]}", subtitle, tags)
 
 
 def shipped_part(view) -> list:
+    shipped = view.briefing.yesterday
     rows = [f"{tag(*SHIPPED_TAGS[item.kind])} {literal(item.title)}" + (f" {grey(literal(item.ref))}" if item.ref else "")
-            for item in view.briefing.yesterday]
-    return [section("昨天上线了什么"), md("\n".join(rows)) if rows else note("昨天没有上线新东西。")]
+            for item in shipped[:SHIPPED_SHOWN]]
+    part = [section("昨天上线了什么"), md("\n".join(rows)) if rows else note("昨天没有上线新东西。")]
+    if len(shipped) > SHIPPED_SHOWN:
+        part.append(note(f"另有 {len(shipped) - SHIPPED_SHOWN} 条上线记录未列出。"))
+    return part
 
 
 def bugs_part(view) -> list:
-    bugs = view.briefing.bugs
-    shown = bugs[:view.max_bugs]
+    """The hard bugs fixed today without asking (``auto_fix``), at most ``max_bugs``; the scan's other findings are only
+    counted, so a library's reconnects never read as a bug being fixed."""
+    briefing = view.briefing
+    fixing = briefing.fixing
+    shown = fixing[:view.max_bugs]
+    part = [section("今天在修的硬 bug")]
+    if briefing.paused:
+        reasons = "；".join(literal(reason) for reason in briefing.reasons) or "巡检熔断了，等人来看。"
+        part.append({"tag": "markdown", "content": f"**今天不自动修 bug**：{reasons}",
+                     "icon": {"tag": "standard_icon", "token": "warning_outlined", "color": "red"}})
     rows = [f"· {literal(bug.title)}" + (f" {grey(literal(bug.status))}" if bug.status else "") for bug in shown]
-    part = [section("今天在修的硬 bug"), md("\n".join(rows)) if rows else note("今天没有在修的硬 bug。")]
-    if len(bugs) > len(shown):
-        part.append(note(f"另有 {len(bugs) - len(shown)} 个没列出（每天最多列 {view.max_bugs} 个）。"))
+    if rows:
+        part.append(md("\n".join(rows)))
+    elif not briefing.paused:
+        part.append(note("今天没有在修的硬 bug。"))
+    left = []
+    if len(fixing) > len(shown):
+        left.append(f"另有 {len(fixing) - len(shown)} 个在修的没列出（每天最多列 {view.max_bugs} 个）")
+    others = len(briefing.bugs) - len(fixing) + briefing.bugs_more
+    if others:
+        left.append(f"巡检另记了 {others} 个问题，不自动修，没列出")
+    if left:
+        part.append(note("；".join(left) + "。"))
     return part
 
 
 def left_out(view) -> list:
-    """The grey lines on what the card did not list of the 日报's candidates."""
+    """The grey line on what the card did not list of the 日报's candidates."""
     lines = []
     if view.offer.cooling:
-        lines.append(note(f"另有 {view.offer.cooling} 个候选 {view.cooldown_days} 天内跳过或开工过，这次不再推荐。"))
+        lines.append(f"另有 {view.offer.cooling} 个候选 {view.cooldown_days} 天内跳过或开工过，这次不再推荐")
     if view.offer.beyond:
-        lines.append(note(f"另有 {view.offer.beyond} 个候选超过每天的上限，没列出。"))
-    return lines
+        lines.append(f"另有 {view.offer.beyond} 个候选超过每天的上限，没列出")
+    return [note("；".join(lines) + "。")] if lines else []
 
 
 def form(view, briefing_id) -> dict:
@@ -117,7 +140,7 @@ def form(view, briefing_id) -> dict:
         fields.append({"tag": "checker", "name": f"pick_{i}", "checked": False, "text": plain(feature.title)})
         if feature.why:
             fields.append(note(literal(feature.why)))
-    fields.append({"tag": "button", "name": SUBMIT, "form_action_type": "submit", "type": "primary_filled",
+    fields.append({"tag": "button", "name": SUBMIT, "form_action_type": "submit", "type": "primary_filled", "width": "fill",
                    "text": plain(LABEL), "behaviors": [{"type": "callback", "value": {"kind": KIND, "briefing": briefing_id}}]})
     return {"tag": "form", "name": FORM, "vertical_spacing": "6px", "elements": fields}
 
@@ -125,11 +148,15 @@ def form(view, briefing_id) -> dict:
 def outcome_rows(view) -> list:
     rows = []
     for feature in view.offer.features:
-        if feature.slug in view.picked:
+        if feature.key in view.picked:
             rows.append(f"{tag('开工', 'green')} {literal(feature.title)}")
         else:
             rows.append(f"{tag('跳过', 'neutral')} {grey(literal(feature.title))}")
     return [md("\n".join(rows))] if rows else []
+
+
+def wake_words(view, name) -> str:
+    return WAKE_WORDS[view.wake].format(name=name or "专项", why=view.why)
 
 
 def decided_line(view) -> dict:
@@ -137,10 +164,7 @@ def decided_line(view) -> dict:
         return note(f"到 {clock(view.decided_at)} 没人确认，按全部跳过处理，{view.cooldown_days} 天内不再推荐这些。")
     skipped = len(view.offer.features) - len(view.picked)
     after = (f"跳过的 {view.cooldown_days} 天内不再推荐。" if skipped else "")
-    if view.picked:
-        said = WAKE_WORDS[view.wake].format(name=literal(view.project or "专项"), why=literal(view.why))
-    else:
-        said = "全部跳过，没有唤醒负责人。"
+    said = wake_words(view, literal(view.project)) if view.picked else "全部跳过，没有唤醒负责人。"
     return md(f"{at_owner(view.owner)}{grey(clock(view.decided_at) + ' 确认')}：{said}{after}", size="notation")
 
 
@@ -149,29 +173,36 @@ def features_part(view, briefing_id) -> list:
     if view.status == briefings.NOTHING or not view.offer.features:
         return [*part, note("今天没有待选的 feature。"), *left_out(view)]
     if view.status == briefings.OPEN:
-        days = view.cooldown_days
-        hint = (f"勾上要开工的再点确认，选中的交给专项负责人开工；不勾直接确认就是全部跳过，跳过的 {days} 天内不再推荐。"
-                f"{clock(view.deadline)} 前没确认也按全部跳过。只有机器人的使用者本人能确认。")
+        who = "只有你能确认" if at_owner(view.owner) else "只有用户本人能确认"
+        hint = f"{who}；不勾或到点没确认都按全部跳过（{view.cooldown_days} 天内不再推荐）"
         return [*part, form(view, briefing_id), md(at_owner(view.owner) + grey(hint), size="notation"), *left_out(view)]
     return [*part, *outcome_rows(view), decided_line(view), *left_out(view)]
 
 
 def summary(view) -> str:
-    return {briefings.OPEN: f"Covey 日报 · 待你勾选 {len(view.offer.features)} 个 feature",
+    return {briefings.OPEN: f"Covey 日报 · 等你确认 {len(view.offer.features)} 个 feature",
             briefings.NOTHING: "Covey 日报 · 今天没有待选的 feature",
             briefings.CONFIRMED: f"Covey 日报 · 已确认开工 {len(view.picked)} 项",
             briefings.EXPIRED: "Covey 日报 · 没人确认，已按全部跳过"}[view.status]
 
 
+def outcome_text(view, reason) -> str:
+    """The line sent under a decided card CardKit would not draw again (``reason``, transport.py's words): what was
+    decided, so the group need not trust the form still showing."""
+    picked = [feature.title for feature in view.offer.features if feature.key in view.picked]
+    skipped = [feature.title for feature in view.offer.features if feature.key not in view.picked]
+    head = f"{view.briefing.date} 的日报卡没能更新（{reason}），以这条为准："
+    if view.status == briefings.EXPIRED:
+        return f"{head}到 {clock(view.decided_at)} 没人确认，{len(skipped)} 项全部跳过，{view.cooldown_days} 天内不再推荐。"
+    went = f"开工 {'、'.join(picked)}" if picked else "全部跳过"
+    rest = f"；跳过 {'、'.join(skipped)}" if picked and skipped else ""
+    then = wake_words(view, view.project) if picked else "没有唤醒负责人。"
+    return f"{head}{clock(view.decided_at)} 已确认，{went}{rest}。{then}"
+
+
 def briefing_card(view, briefing_id) -> dict:
     """The whole card of ``view`` (the 日报 of ``briefing_id``): sent once, then drawn again whole at each change."""
-    elements = []
-    if view.briefing.tripped:
-        reason = literal(view.briefing.reason) if view.briefing.reason else "巡检熔断了，今天不自动修 bug，等人来看。"
-        elements.append({"tag": "markdown", "content": f"<font color='red'>**自动修已暂停**</font>：{reason}",
-                         "icon": {"tag": "standard_icon", "token": "warning_outlined", "color": "red"}})
-    elements += [*shipped_part(view), *bugs_part(view), *features_part(view, briefing_id)]
+    elements = [*shipped_part(view), *bugs_part(view), *features_part(view, briefing_id)]
     if view.briefing.fleet_note:
         elements.append(note(literal(view.briefing.fleet_note)))
-    return card(elements, summary(view), update_multi=True, padding="12px", spacing="8px", header=header(view),
-                forward=False)
+    return styled_panel(header(view), elements, summary(view), spacing="8px", forward=False)

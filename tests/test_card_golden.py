@@ -1621,7 +1621,7 @@ def welcome_cards():
 
 
 def daily_briefing_cards():
-    """群日报 (cards/daily_briefing.py): waiting for the owner with the breaker tripped and a candidate left out; with no
+    """群日报 (cards/daily_briefing.py): waiting for the owner with the breaker on and a candidate left out; with no
     candidate; confirmed with one picked and handed to the lead, and with none; past its deadline, all skipped."""
     import dataclasses
 
@@ -1629,15 +1629,19 @@ def daily_briefing_cards():
     from covey.core import daily_briefing as briefings
 
     day = briefings.parse({
-        "date": "2026-11-04", "circuit_breaker": {"tripped": True, "reason": "连续 3 次自动修失败"},
+        "version": 1, "date": "2026-11-04",
+        "circuit_breaker": {"paused": True, "reasons": ["自动上线暂停中：回滚了两次", "09:40 自动上线回滚过一次"]},
         "yesterday": [{"kind": "bug", "title": "设置页切换后草稿丢了", "ref": "a1b2c3d"}, {"kind": "feature", "title": "看板能按专项筛"}],
-        "today_bugs": [{"slug": f"bug-{i}", "title": f"硬 bug {i}", "status": "修复中"} for i in range(6)],
-        "today_features": [{"slug": "fold-digest", "title": "汇总按专项折叠", "why": "三个人都说汇总太长"},
-                           {"slug": "web-search", "title": "网页里搜历史"}],
+        "today_bugs": [{"key": f"log-{i}", "title": f"硬 bug {i}", "hard": True, "auto_fix": False,
+                        "why_not": "上线熔断中，自动修暂停"} for i in range(6)], "today_bugs_more": 2,
+        "today_features": [{"key": "fold-digest", "title": "汇总按专项折叠", "why": "三个人都说汇总太长"},
+                           {"key": "web-search", "title": "网页里搜历史"}],
         "fleet_note": "三台开发机都在线"})
     view = cards.View(briefing=day, offer=briefings.Offer(day.features, 1, 0), status=briefings.OPEN, owner="ou_fake_owner",
                       deadline=FROZEN + 54000)
-    calm = dataclasses.replace(day, tripped=False, reason="", features=())
+    fixing = (briefings.Bug("log-0", "硬 bug 0", auto_fix=True, hard=True, status="修复中"),
+              briefings.Bug("log-1", "硬 bug 1", auto_fix=True, hard=True), briefings.Bug("log-2", "硬 bug 2", auto_fix=True))
+    calm = dataclasses.replace(day, paused=False, reasons=(), bugs=fixing + day.bugs, features=())
     return {"open": cards.briefing_card(view, day.date),
             "nothing": cards.briefing_card(dataclasses.replace(view, briefing=calm, offer=briefings.Offer((), 0, 0),
                                                                status=briefings.NOTHING), day.date),

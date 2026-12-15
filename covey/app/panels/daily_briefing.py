@@ -8,14 +8,19 @@ No config.json: no thread work, nothing read but that file, nothing sent. The fi
   ``publishing`` before it goes out; a card surely not sent is tried again after RETRY, SEND_TRIES tries at most; one that may
   have gone (``uncertain``) is never sent again (rule 1). Candidates still in their cooldown are not listed.
 - Confirmed (``claim``, app/unified.py PANELS): the owner's click alone (``owner``: app/access.py is_owner); anyone else's
-  changes nothing and gets one line under the card, once each. Under the card record's lock, a card still open: every
-  candidate written into the cooldown ledger (picked or skipped; none ticked is all skipped), then the record confirmed. A
-  second click, a replayed event or a card already decided changes nothing more. After the acknowledgement the picks are
-  handed to the lead as the owner's words (app/project/project_talk.py ``hand_to_lead``, idempotent by the card's day) and
-  the whole card is drawn again (rule 9) saying who confirmed, when and what came of it.
+  changes nothing and is answered by nothing but the click's toast, as on every other panel. Under the card record's lock,
+  a card still open: every candidate written into the cooldown ledger (approved or skipped; none ticked is all skipped),
+  then the record confirmed. A second click, a replayed event or a card already decided changes nothing more: the record's
+  status is what makes a click count once, so an event replayed after a crash before that write still counts. After the
+  acknowledgement the picks are handed to the lead as the owner's words (app/project/project_talk.py ``hand_to_lead``,
+  idempotent by the card's day) and the whole card is drawn again (rule 9) saying who confirmed, when and what came of it.
 - Expired (the thread): a card still open at its ``deadline`` (the next day's ``send_at``) is all skipped, as a click with
   nothing ticked would be, and drawn again. A confirmed card whose picks were never handed (the Bridge stopped in between)
   is handed after WAKE_AFTER seconds.
+- Drawn again (``redraw``): each change of what the card shows bumps the record's ``rev``; ``shown`` is the one it shows.
+  The record's lock is held only to read it and reserve the CardKit sequence; the write goes out under the card's lock
+  alone (rule 1). One CardKit did not take is tried again by the thread after REDRAW_AFTER seconds, REDRAW_TRIES times
+  at most; then, or at once for a card past CardKit's 14 days (230031), one line under the card says what was decided.
 - ``main``: ``preview`` prints the whole CardKit card of a 日报 and sends nothing; ``send`` asks the running Bridge to send a
   day's card now and waits for what came of it.
 """
@@ -29,13 +34,15 @@ from pathlib import Path
 
 from covey.app.card_actions import form_fields, tell_stale
 from covey.app.card_lanes import after_ack
-from covey.app.form_cards import replace_form_card, save_record
+from covey.app.form_cards import save_record
 from covey.cards import daily_briefing as cards
 from covey.core import daily_briefing as briefings
-from covey.core import projects
-from covey.core.locks import shared_file_lock
+from covey.core import owner_identity, projects
+from covey.core.card_sequence import file_card, reserve
+from covey.core.channel_ids import is_feishu_open_id
+from covey.core.locks import resource_lock, shared_file_lock
 from covey.core.loops import every
-from covey.core.state import Unreadable, claim_once, read_for_write, read_object
+from covey.core.state import Unreadable, read_for_write, read_object
 from covey.feishu.messenger import CardWriteOp, deliver_card
 from covey.feishu.transport import NOT_SENT
 
@@ -43,10 +50,9 @@ TICK = 30
 START_WAIT = 30  # After the Bridge starts: its own recovery goes first.
 SEND_TRIES, RETRY = 3, 120
 WAKE_AFTER = 120  # A confirmed card still handing its picks after this long (the Bridge stopped in between): handed again.
-LOOK_BACK = 7  # Days of card records the thread looks at for one open past its deadline or picks not handed.
-INBOUND = "inbound-messages"  # The click's event id, claimed once (as app/butler/batch_switch.py claims its own).
+REDRAW_AFTER, REDRAW_TRIES = 60, 3  # A redraw CardKit did not take: tried again this long after, this many times in all.
+LOOK_BACK = 7  # Days of card records the thread looks at for one open past its deadline, picks not handed or not drawn.
 REQUEST = "send-now.json"
-OTHERS = "只有机器人的使用者本人能确认这张日报，你这次点击没有改动。"
 UNWRITABLE = "日报没有确认：冷却记录写不进去（{why}）。卡片还开着，过一会儿再点一次。"
 # What the lead reads when the owner's picks reach it, and what its history and the web page show of it.
 HANDED = ("[Bridge 群日报] 用户在 {day} 的群日报卡上勾了要开工的 feature，确认是用户本人点的，不是自动唤醒。{tripped}\n"
@@ -59,18 +65,20 @@ SKIPPED_NOTE = "没勾的 {n} 项 {days} 天内不再推荐：{titles}。\n"
 
 def offered(record) -> tuple:
     """The candidates a card record's card lists, in its order: what its check box ``pick_<i>`` stands for."""
-    slugs = record["features"]
-    found = {feature.slug: feature for feature in briefings.parse(record["briefing"]).features}
-    return tuple(found[slug] for slug in slugs)
+    found = {feature.key: feature for feature in briefings.parse(record["briefing"]).features}
+    return tuple(found[key] for key in record["features"])
 
 
 def view_of(record) -> cards.View:
+    """What the card of ``record`` shows. Until it is decided, a card is OPEN when it lists a candidate and NOTHING when
+    it lists none, whatever its sending came to: the card about to go out is drawn from a record still ``publishing``."""
     briefing = briefings.parse(record["briefing"])
+    status = record["status"]
+    if status not in (briefings.CONFIRMED, briefings.EXPIRED):
+        status = briefings.OPEN if record["features"] else briefings.NOTHING
     return cards.View(
         briefing=briefing, offer=briefings.Offer(offered(record), int(record["cooling"]), int(record["beyond"])),
-        status=record["status"] if record["status"] in (briefings.CONFIRMED, briefings.EXPIRED, briefings.NOTHING)
-        else briefings.OPEN,
-        owner=record["owner"], max_bugs=int(record["max_bugs"]), cooldown_days=int(record["cooldown_days"]),
+        status=status, owner=record["owner"], max_bugs=int(record["max_bugs"]), cooldown_days=int(record["cooldown_days"]),
         deadline=float(record["deadline"]), picked=tuple(record.get("picked") or ()),
         decided_at=float(record.get("decided_at") or 0), wake=str(record.get("wake") or cards.HANDING),
         why=str(record.get("why") or ""), project=str(record.get("project") or ""))
@@ -79,19 +87,24 @@ def view_of(record) -> cards.View:
 def new_record(config, briefing, offer, owner, now) -> dict:
     """The record of a card about to go out for ``briefing``: what it shows, kept to draw it again."""
     return {"version": briefings.VERSION, "date": briefing.date, "chat_id": config.chat_id, "project_id": config.project_id,
-            "briefing": briefings.dump(briefing), "features": [feature.slug for feature in offer.features],
+            "briefing": briefings.dump(briefing), "features": [feature.key for feature in offer.features],
             "cooling": offer.cooling, "beyond": offer.beyond, "max_bugs": config.max_bugs_per_day,
             "cooldown_days": config.cooldown_days, "owner": owner, "deadline": briefings.deadline(config, briefing.date),
-            "status": briefings.PUBLISHING, "created_at": now}
+            "status": briefings.PUBLISHING, "created_at": now, "rev": 0, "shown": 0}
+
+
+def changed(record, now, **fields) -> dict:
+    """``record`` with ``fields`` and what its card shows changed: ``rev`` bumped, the redraw due from ``now``."""
+    return {**record, **fields, "rev": int(record.get("rev") or 0) + 1, "redraw_at": now, "redraw_tries": 0}
 
 
 def handed_words(record, picked) -> tuple:
     """(what the lead's model reads, what its history shows) for the owner's ``picked`` of card ``record``."""
     briefing = briefings.parse(record["briefing"])
     skipped = [feature for feature in offered(record) if feature not in picked]
-    lines = "\n".join(f"{i}. {feature.title}（slug {feature.slug}）" + (f"：{feature.why}" if feature.why else "")
+    lines = "\n".join(f"{i}. {feature.title}（key {feature.key}）" + (f"：{feature.why}" if feature.why else "")
                       for i, feature in enumerate(picked, 1))
-    tripped = TRIPPED.format(reason=briefing.reason or "原因没写") if briefing.tripped else ""
+    tripped = TRIPPED.format(reason="；".join(briefing.reasons) or "原因没写") if briefing.paused else ""
     rest = SKIPPED_NOTE.format(n=len(skipped), days=record["cooldown_days"],
                                titles="、".join(feature.title for feature in skipped)) if skipped else ""
     prompt = HANDED.format(day=cards.day_words(briefing.date), tripped=tripped, n=len(picked), picked=lines, skipped=rest)
@@ -140,7 +153,8 @@ class DailyBriefing:
         for back in range(LOOK_BACK + 1):
             path = briefings.card_path(state, briefings.today(now - back * 86400))
             record = read_object(path)
-            if record.get("status") == briefings.OPEN and now >= float(record["deadline"]):
+            status = record.get("status")
+            if status == briefings.OPEN and now >= float(record["deadline"]):
                 try:
                     expired = self.expire(ctx, path, now)
                 except briefings.Unusable as exc:  # The ledger: the card stays open until it can be written.
@@ -148,9 +162,14 @@ class DailyBriefing:
                     continue
                 if expired:
                     self.redraw(ctx, path)
-            elif (record.get("status") == briefings.CONFIRMED and record.get("picked")
-                  and record.get("wake", cards.HANDING) == cards.HANDING and now - float(record["decided_at"]) >= WAKE_AFTER):
-                self.hand(ctx, path)
+            elif (status == briefings.CONFIRMED and record.get("picked")
+                  and record.get("wake", cards.HANDING) == cards.HANDING):
+                if now - float(record["decided_at"]) >= WAKE_AFTER:
+                    self.hand(ctx, path)
+            elif (status in (briefings.CONFIRMED, briefings.EXPIRED)
+                  and int(record.get("shown") or 0) < int(record.get("rev") or 0)
+                  and now - float(record.get("redraw_at") or 0) >= REDRAW_AFTER):
+                self.redraw(ctx, path)
         request_path = briefings.folder(state) / REQUEST
         request = read_object(request_path)
         if request:
@@ -177,13 +196,17 @@ class DailyBriefing:
             return "waiting"
         try:
             briefing = briefings.read_briefing(briefings.briefing_path(state, date))
-            offer = briefings.offer(briefing, config, briefings.cooling(state, now))
+            cooled = briefings.cooling(state, now)
         except FileNotFoundError:
             return "not_ready"
         except briefings.Unusable as exc:
             return f"unusable: {exc}"
         if briefing.date != date:
             return f"unusable: {date}.json 的 date 是 {briefing.date}"
+        if cooled.unread:
+            self.note("cooldown", f"daily briefing: cooldown.json has {cooled.unread} item(s) without a known status or "
+                                  "expires_at, not counted as cooling")
+        offer = briefings.offer(briefing, config, cooled)
         record = {**new_record(config, briefing, offer, self.runtime.owner_open_id or "", now),
                   "tries": tries + 1, "tried_at": now}
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -214,43 +237,70 @@ class DailyBriefing:
             features = offered(record)
             briefings.cool_down(ctx.state_dir, [(feature, briefings.SKIPPED) for feature in features],
                                 briefing_id=record["date"], now=now, days=int(record["cooldown_days"]))
-            save_record(path, {**record, "status": briefings.EXPIRED, "picked": [], "decided_at": float(record["deadline"]),
-                               "decided_by": "deadline"})
+            save_record(path, changed(record, now, status=briefings.EXPIRED, picked=[],
+                                      decided_at=float(record["deadline"]), decided_by="deadline"))
         self.runtime.log(f"daily briefing {record['date']} expired: {len(features)} skipped")
         return True
 
     # -- the card ----------------------------------------------------------------------------------------------------------
 
-    def redraw(self, ctx, path) -> bool:
-        """The whole card drawn again from its record (form_cards.py ``replace_form_card``), under the record's lock so the
-        sequence it saves goes with what it drew: whether CardKit took it."""
+    def redraw(self, ctx, path, again=False) -> bool:
+        """The whole card drawn again from its record (rule 9): whether it shows the record now. ``again``: drawn even when
+        the record says it shows it already (a click on a card some client still shows open). The record's lock covers
+        reading it and saving the sequence ``reserve`` hands out; the CardKit write goes out under the card's lock alone
+        (``card_lock``'s), so neither a click nor the slow-lock watch waits on CardKit."""
+        card_id = str(read_object(path).get("card_id") or "")
+        if not card_id:
+            return False
+        with resource_lock("card", card_id):
+            with shared_file_lock(path):
+                record = read_for_write(path)
+                rev = int(record.get("rev") or 0)
+                if not again and int(record.get("shown") or 0) >= rev:
+                    return True
+                sequence = reserve(file_card(path, record, shared=False))
+            result = deliver_card(self.messenger, CardWriteOp.PUT, ctx.profile, card_id=card_id,
+                                  card=cards.briefing_card(view_of(record), record["date"]), sequence=sequence,
+                                  key=f"daily-briefing-{record['date']}-{sequence}", timeout=3)
+        return self.settle_redraw(ctx, path, record, result)
+
+    def settle_redraw(self, ctx, path, record, result) -> bool:
+        """What came of a redraw of ``record``'s card saved on its record: shown, to be tried again, or given up on with
+        one line under the card saying what was decided (CardKit's 14 days past, or REDRAW_TRIES failures)."""
+        rev, date = int(record.get("rev") or 0), record["date"]
         with shared_file_lock(path):
-            record = read_for_write(path)
-            if not record.get("card_id"):
-                return False
-            return replace_form_card(ctx, path, record, record, cards.briefing_card(view_of(record), record["date"]),
-                                     self.messenger, "daily-briefing")
+            current = read_for_write(path)
+            if int(current.get("shown") or 0) >= rev:
+                return result.ok  # Drawn by another write since.
+            if result.ok:
+                save_record(path, {**current, "shown": rev, "redraw_tries": 0})
+                return True
+            tries = int(current.get("redraw_tries") or 0) + 1
+            give_up = result.is_expired or tries >= REDRAW_TRIES
+            save_record(path, {**current, "redraw_at": time.time(),
+                               **({"shown": rev, "redraw_tries": 0, "noted": rev} if give_up else {"redraw_tries": tries})})
+        why = result.reason or result.raw_code or result.outcome
+        self.runtime.log(f"daily briefing {date} card not redrawn rev={rev} try={tries} code={result.raw_code or '-'}"
+                         f"{' gave up' if give_up else ''}: {why}")
+        if give_up and current.get("status") in (briefings.CONFIRMED, briefings.EXPIRED):
+            self.messenger.send_message(ctx.profile, current["chat_id"], cards.outcome_text(view_of(current), why),
+                                        self.voice.key("daily-briefing-note", f"{date}-{rev}"),
+                                        reply_to_message_id=current["message_id"], voice=self.voice)
+        return False
 
     @staticmethod
     def matches(raw) -> bool:
         return isinstance(raw, dict) and raw.get("kind") == cards.KIND
 
     def claim(self, ctx, event, raw, owner):
-        """A click on a 群日报 card's 确认开工选中项 (app/unified.py PANELS), else None."""
+        """A click on a 群日报 card's 确认开工选中项 (app/unified.py PANELS), else None. Anyone but the owner: nothing, as on
+        every other panel (the click's toast is all he sees; the card says only the owner confirms)."""
         if not self.matches(raw):
             return None
-        chat, message = str(event.get("chat_id") or ""), str(event.get("message_id") or "")
         if not owner:
-            operator = str(event.get("operator_id") or "")
-            if chat and message and claim_once(Path(ctx.state_dir) / INBOUND,
-                                               self.voice.safe_key(f"daily-briefing-others-{message}-{operator}")):
-                after_ack(lambda: self.messenger.send_message(
-                    ctx.profile, chat, OTHERS, self.voice.key("daily-briefing-others", f"{message}-{operator}"),
-                    reply_to_message_id=message, voice=self.voice))
             return "owner_only"
+        chat, message = str(event.get("chat_id") or ""), str(event.get("message_id") or "")
         event_id = str(event.get("event_id") or "")
-        if not event_id or not claim_once(Path(ctx.state_dir) / INBOUND, "daily-briefing-" + event_id):
-            return "duplicate"
         date = str(raw.get("briefing") or "")
         if briefings.DATE.fullmatch(date) is None:
             after_ack(lambda: tell_stale(self.messenger, ctx.profile, event, self.voice))
@@ -265,12 +315,14 @@ class DailyBriefing:
             said = UNWRITABLE.format(why=exc)
             self.runtime.log(f"daily briefing {date} not confirmed: {exc}")
             after_ack(lambda: self.messenger.send_message(
-                ctx.profile, chat, said, self.voice.key("daily-briefing-unwritable", event_id),
+                ctx.profile, chat, said, self.voice.key("daily-briefing-unwritable", event_id or message),
                 reply_to_message_id=message, voice=self.voice))
             return "daily_briefing_unwritable"
         if outcome == "daily_briefing_confirmed":
             after_ack(lambda: self.hand(ctx, path))
-        elif outcome in ("daily_briefing_done", "daily_briefing_expired"):
+        elif outcome == "daily_briefing_done":
+            after_ack(lambda: self.redraw(ctx, path, again=True))
+        elif outcome == "daily_briefing_expired":
             after_ack(lambda: self.redraw(ctx, path))
         elif outcome == "daily_briefing_stale":
             after_ack(lambda: tell_stale(self.messenger, ctx.profile, event, self.voice))
@@ -291,11 +343,11 @@ class DailyBriefing:
                 expired = False
                 features = offered(record)
                 picked = [feature for i, feature in enumerate(features) if fields.get(f"pick_{i}") in (True, "true")]
-                briefings.cool_down(ctx.state_dir, [(feature, briefings.PICKED if feature in picked else briefings.SKIPPED)
+                briefings.cool_down(ctx.state_dir, [(feature, briefings.APPROVED if feature in picked else briefings.SKIPPED)
                                                     for feature in features],
                                     briefing_id=record["date"], now=now, days=int(record["cooldown_days"]))
-                save_record(path, {**record, "status": briefings.CONFIRMED, "picked": [feature.slug for feature in picked],
-                                   "decided_at": now, "decided_by": "owner", "wake": cards.HANDING})
+                save_record(path, changed(record, now, status=briefings.CONFIRMED, picked=[f.key for f in picked],
+                                          decided_at=now, decided_by="owner", wake=cards.HANDING))
         if expired:
             self.expire(ctx, path, now)
             return "daily_briefing_expired"
@@ -311,7 +363,7 @@ class DailyBriefing:
             record = read_object(path)
             if record.get("status") == briefings.CONFIRMED and record.get("picked") and record.get("wake",
                                                                                                     cards.HANDING) == cards.HANDING:
-                picked = tuple(feature for feature in offered(record) if feature.slug in record["picked"])
+                picked = tuple(feature for feature in offered(record) if feature.key in record["picked"])
                 project = projects.read_record(ctx.state_dir, record["project_id"])
                 if not project:
                     how, why, name = cards.NO_PROJECT, "", ""
@@ -325,12 +377,21 @@ class DailyBriefing:
                 with shared_file_lock(path):
                     current = read_for_write(path)
                     if current.get("status") == briefings.CONFIRMED:
-                        save_record(path, {**current, "wake": how, "why": why, "project": name})
+                        save_record(path, changed(current, time.time(), wake=how, why=why, project=name))
                 self.runtime.log(f"daily briefing {record['date']} handed to the lead: {how}")
         self.redraw(ctx, path)
 
 
 # -- the command line (bin/covey_briefing.py) -----------------------------------------------------------------------------
+
+def owner_of(state) -> str:
+    """The owner's Feishu open_id as the state directory keeps it (owner-identity.json, else the older bot-identity.json),
+    '' without one: the @ on a previewed card."""
+    found = owner_identity.read_identity(state)
+    if found is None:
+        return ""
+    return next((actor for actor in (*found.actors_for("feishu"), found.owner_id) if is_feishu_open_id(actor)), "")
+
 
 def preview(state_dir, date="", file="", now=None) -> dict:
     """The whole card a 日报 would go out as, the way the Bridge would draw it now (its config when there is one, the
@@ -341,10 +402,7 @@ def preview(state_dir, date="", file="", now=None) -> dict:
     path = Path(file) if file else briefings.briefing_path(state, date or briefings.today(now))
     briefing = briefings.read_briefing(path)
     offer = briefings.offer(briefing, config, briefings.cooling(state, now))
-    owner = str(read_object(state / "bot-identity.json").get("owner") or "")
-    record = {**new_record(config, briefing, offer, owner, now),
-              "status": briefings.OPEN if offer.features else briefings.NOTHING}
-    return cards.briefing_card(view_of(record), briefing.date)
+    return cards.briefing_card(view_of(new_record(config, briefing, offer, owner_of(state), now)), briefing.date)
 
 
 def ask_send(state_dir, date, *, wait=90.0, now=None) -> tuple:
@@ -352,9 +410,13 @@ def ask_send(state_dir, date, *, wait=90.0, now=None) -> tuple:
     ``wait`` seconds for what came of it."""
     now = time.time() if now is None else now
     state = Path(state_dir)
+    if briefings.DATE.fullmatch(date) is None:
+        return 2, f"日期要写成 YYYY-MM-DD，不是 {date!r}。"
     if briefings.config(state) is None:
         return 2, f"没有 {briefings.folder(state) / 'config.json'}：先写好群和专项再发。"
-    briefings.read_briefing(briefings.briefing_path(state, date))  # Unusable or FileNotFoundError: told by main.
+    found = briefings.read_briefing(briefings.briefing_path(state, date))  # Unusable or FileNotFoundError: told by main.
+    if found.date != date:
+        return 2, f"{date}.json 里写的 date 是 {found.date}，Bridge 不会发它：先改对再发。"
     path = briefings.card_path(state, date)
     saved = read_object(path)
     if saved and saved.get("status") != briefings.NOT_SENT:

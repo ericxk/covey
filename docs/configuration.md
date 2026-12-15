@@ -184,15 +184,15 @@ Covey 不向使用者暴露“功能开关”或“演示套餐”，所有部�
 有 `<state>/daily-briefings/config.json` 才开（没这个文件就什么都不读、不发），每天到点把巡检写好的当天日报作为一张卡发到配置的群里，使用者本人勾选要开工的 feature 后交给配置的专项负责人（`app/panels/daily_briefing.py`、`cards/daily_briefing.py`、`core/daily_briefing.py`；用户看到什么见[群日报](usage.md#群日报)）。不是功能开关：群号、专项都是部署自己的，放在状态目录里，不进仓库。
 
 ```json
-{"chat_id": "oc_xxx", "project_id": "<专项 id>", "cooldown_days": 14, "max_bugs_per_day": 5, "max_features_per_day": 3, "send_at": "10:00"}
+{"chat_id": "oc_xxx", "project_id": "<专项 id>", "cooldown_days": 14, "max_bugs_per_day": 2, "max_features_per_day": 3, "send_at": "10:00"}
 ```
 
-- `chat_id`、`project_id` 必填；`cooldown_days`（1–365，默认 14）是跳过或开工过的 feature 多少天内不再推荐；`max_bugs_per_day`（0–20，默认 5）、`max_features_per_day`（0–3，默认 3）是卡上最多列几个；`send_at`（`HH:MM`，Asia/Shanghai，默认 `10:00`）。写错了不发，日志一行 `daily briefing off: …`。
-- 当天的日报 `<state>/daily-briefings/<YYYY-MM-DD>.json` 由巡检写（`date`、`circuit_breaker`、`yesterday`、`today_bugs`、`today_features`、`fleet_note`，字段见 `core/daily_briefing.py`）；到 `send_at` 还没有就等，当天写出来就发，一天只发一张。
-- 冷却记录 `<state>/daily-briefings/cooldown.json`：`{"version": 1, "items": {"<slug>": {"title", "status", "updated_at", "expires_at", "briefing_id"}}}`，`status` 是 `picked` 或 `skipped`；巡检和 Bridge 都在它的文件锁里整份读写。卡上不列还没到 `expires_at` 的候选。
-- 卡的记录在 `<state>/daily-briefings/cards/<日期>.json`：先记 `publishing` 再发；确定没发出的 120 秒后用同一个幂等键再试，最多 3 次；可能已发出的不再发。没人确认的卡到第二天 `send_at` 按全部跳过处理。
-- 预览和现在发：`python3 -B bin/covey_briefing.py preview --state-dir "$STATE_DIR" [--date 2026-12-16 | --file 日报.json]` 打印整张 CardKit 2.0 卡片 JSON，不发、不写任何文件；`python3 -B bin/covey_briefing.py send --state-dir "$STATE_DIR" [--date …]` 请正在跑的 Bridge 现在发那天的卡（写 `send-now.json`，Bridge 下一次巡看时取走），等它发完再退出。
-- 日志：`daily briefing <日期>: open|nothing|not_ready|unusable: …`、`daily briefing <日期> confirmed: N picked of M`、`daily briefing <日期> handed to the lead: queued|steered|…`、`daily briefing <日期> expired: N skipped`。
+- `chat_id`、`project_id` 必填；`cooldown_days`（1–365，默认 14）是跳过或开工过的 feature 多少天内不再推荐；`max_bugs_per_day`（0–20，默认 2，和巡检每天最多自动修 2 个对齐）、`max_features_per_day`（0–3，默认 3）是卡上最多列几个；`send_at`（`HH:MM`，Asia/Shanghai，默认 `10:00`）。写错了不发，日志一行 `daily briefing off: …`。
+- 当天的日报 `<state>/daily-briefings/<YYYY-MM-DD>.json` 由每日健康巡检写，Bridge 和巡检按 `core/daily_briefing.py` 开头写的同一份契约读写：`circuit_breaker` 是 `{"paused": true|false, "reasons": ["…"]}`，多一个键、少了 `paused` 都算写错；`yesterday` 是昨天上线的列表 `[{"kind": "bug"|"feature", "title", "ref"}]`（卡上最多列 10 条，多的写“另有 N 条上线记录未列出”），巡检记的“昨天提议后来怎样”放在 `previous_outcomes`；`today_bugs` 是巡检的 bug 候选 `[{"key", "title", "auto_fix", "hard", "why_not", "status"}]`，卡上「今天在修的硬 bug」只列 `auto_fix` 为 `true` 的，其余和 `today_bugs_more` 只计数；`today_features` 是 `[{"key", "title", "why"}]`；`key` 是 1 到 80 个字母、数字、点、横线或下划线。巡检自己的 `cooled`、`health` 等键 Bridge 不读。到 `send_at` 还没有就等，当天写出来就发，一天只发一张；写错了不发，日志里写哪个字段不对。
+- 冷却记录 `<state>/daily-briefings/cooldown.json`：`{"version": 1, "items": {"<key>": {"title", "status", "updated_at", "expires_at", "briefing_id"}}}`，`status` 是 `approved`（勾了开工）或 `skipped`；时间写成带 `+08:00` 的 ISO 8601（如 `2026-12-30T10:05:00+08:00`），读时也认 `Z`、别的时区和秒数。卡上不列还没到 `expires_at` 的候选：`key` 相同，或标题只留字母后（统一 Unicode 写法、转小写、去掉数字空白和标点）一样，都算同一个，和巡检的判法一致。状态或到期时间读不出的条目不算冷却，日志记一行条数。巡检只读，Bridge 在它的文件锁里整份写。
+- 卡的记录在 `<state>/daily-briefings/cards/<日期>.json`：先记 `publishing` 再发；确定没发出的 120 秒后用同一个幂等键再试，最多 3 次；可能已发出的不再发。没人确认的卡到第二天 `send_at` 按全部跳过处理。确认、过期、交给负责人后整卡重画：记录锁只在读记录、预留 CardKit 序号时短暂持有，发 PUT 时不持；没更新成功的 60 秒后由巡看线程再试，最多 3 次，还不行或卡已超过 14 天（`230031`）就不再试，在卡下回一句以哪条为准。
+- 预览和现在发：`python3 -B bin/covey_briefing.py preview --state-dir "$STATE_DIR" [--date 2026-12-16 | --file 日报.json]` 打印整张 CardKit 2.0 卡片 JSON（@ 的是 `owner-identity.json` 里的你，没有时读 `bot-identity.json`），不发、不写任何文件；`python3 -B bin/covey_briefing.py send --state-dir "$STATE_DIR" [--date …]` 先核对日期写法和那天日报里的 `date`，再请正在跑的 Bridge 现在发那天的卡（写 `send-now.json`，Bridge 下一次巡看时取走），等它发完再退出。
+- 日志：`daily briefing <日期>: open|nothing|not_ready|unusable: …`、`daily briefing <日期> confirmed: N picked of M`、`daily briefing <日期> handed to the lead: queued|steered|…`、`daily briefing <日期> expired: N skipped`、`daily briefing <日期> card not redrawn rev=… try=… code=…`。
 
 ### 夜间自动推进
 
