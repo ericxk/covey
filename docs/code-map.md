@@ -497,6 +497,7 @@
 | `core/groups.py` | The group records: one per group, `<state>/groups/<sha256(chat_id)>.json`, with `chat_id`, `active` … |
 | `core/harness.py` | Harness adapter contracts for the Feishu bridge |
 | `core/harness_probe.py` | Harness 能不能真的调通：跑一次最便宜的真实调用（claude -p、codex exec、agy -p），把失败分成几类。 |
+| `core/health_scan.py` | 每日健康巡检: what went wrong on a machine in the last hours, read only and without a model or the network, cleaned … |
 | `core/history_index.py` | 本机历史检索: an index of the owner's own Claude Code and Codex sessions, made by 首次导入 and kept up by `build` … |
 | `core/history_storage.py` | A topic's history: appending a turn's rows (append_history), reading the latest ones and rounds … |
 | `core/home.py` | The deployment's home (主目录): where every topic starts, and where its outputs go |

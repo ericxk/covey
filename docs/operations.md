@@ -401,6 +401,36 @@ ssh <host> python3 - --state /absolute/path/to/state < scripts/owner_metrics.py 
 - 用户在私聊顶层对管家说“T12 不对”不算进 T12（分不清说的是哪个话题）；引用 T12 的卡回复的，消息直接进 T12，算。
 - 只读一层：`jobs/*.json`、`questions/*.json`、`projects/*.json`、`topics/<话题>/topic.json` 和 `history.jsonl`、`owner-chat.json`，外加做完的那一轮检查点（任务记录的 `checkpoint_path`）；最早的时间窗开始前就没改过的文件不打开。总时限 `--seconds`（默认 120），超时没读到的记成“未读”另列，这时的数偏少。
 
+### 每日健康巡检
+
+每天给话题群发日报前，先只读扫一遍这台机器最近 24 小时出了什么问题（`covey/core/health_scan.py`，命令行 `scripts/daily_health_scan.py`）。不调模型、不联网、不改状态目录，只有 `--out` 指定的文件会被写：
+
+```bash
+python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR"                                   # 打印日报 JSON
+python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR" --repo /absolute/covey --out /absolute/today.json
+python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR" --hours 48 --scan-only           # 只要巡检结果
+```
+
+| 看什么 | 从哪读 | 留下什么 |
+| --- | --- | --- |
+| 任务 | `jobs/` 里时间窗内更新过的记录：先用 `jobs/.index` 的 `updated_at` 加上它之后 `.journal` 记下的名字，用不了（没有、journal 换过、有写漏的标记）再逐个看 mtime | 状态、错误码、Harness、模型、各段延迟和实查的计数；原话和回复（`prompt_text`、`final_text` 等）解析完就丢，不进结果。模型服务、额度、安全拒绝这类外部原因只计数，不算 bug；排队、准备、首个输出、投递各有慢的门槛（30 分钟、30 秒、3 分钟、1 分钟），跑多久不算 |
+| bridge.log | 时间窗内改过的 `bridge.log` 和轮转出的旧文件 | 报错行和 traceback 归成签名（数字、id、路径、引号里的词抹平）去重计数，留脱敏后的样例和最内层三帧（文件只留仓库内路径或文件名）；Lark、websockets 这类第三方库的报错合成一条。另数一下磁盘慢操作（`slow 读文件` 等） |
+| 实查和本机高危命令拦截 | 任务记录的 `fact_check` | 实查对不上的轮数和类别。拦截目前只把拒绝告诉模型、不落盘，巡检读不到，结果里明说 |
+| 自动上线 | `<数据根>/auto-release/paused.json`，`deploy-runs/*-autorelease/rollback.log`，`current.json` 的 `rollback` 一步 | 暂停中或时间窗内回滚过，就是上线熔断（`circuit_breaker.paused`） |
+| 内存看门狗 | `<数据根>/bridge-services/memory-guard/events.jsonl` | 按种类和规则计数、最大内存、进程名；不带命令行和现场文件路径 |
+| 仓库 | `--repo` 给的每个检出的 `git log` | 提交号、时间和脱敏后的标题，最多 20 条，多的给条数 |
+
+脱敏统一走 `redact`：链接的参数和登录信息、`Bearer` 和 `password=` 这类键值、常见令牌形状、飞书的 `ou_`/`oc_`/`om_`/`on_`/`cli_` id、邮箱、绝对路径（仓库模块留仓库内路径，文件留文件名，目录整个去掉）、IP 和 24 位以上的混合长串都换成占位。
+
+日报 JSON 在巡检结果（`health`）外面加这几项，和展示日报、收用户勾选的卡片共用 `<状态目录>/daily-briefings/`：
+
+- `date`、`circuit_breaker`（`paused`、`reasons`）、`yesterday`（前一天日报 `<日期>.json` 里提的功能和 bug，各自在 `cooldown.json` 里是 `approved`、`skipped` 还是 `pending`）、`today_bugs`、`today_features`（提案由生成它的那一步写，巡检留空）、`fleet_note`（多台机器时用，单机留空）。
+- `today_bugs` 每条有稳定的 `key`（报错签名或错误码算出来的，天天一样）、`title`、`hard`、`auto_fix`、`why_not`；最多列 10 条，多的记在 `today_bugs_more`。
+- 冷却：`cooldown.json`（`{"version": 1, "items": {"<key>": {"title", "status", "updated_at", "expires_at", "briefing_id"}}}`）里用户点过跳过或同意、14 天没过期的，按 `key` 或标题指纹（去掉数字、空格、标点后的哈希）认出来，不再提，列在 `cooled`。巡检只读这份文件。
+- 自动修的护栏：只有证据指到 Covey 自己代码的 bug（traceback 经过 `covey/`、日志行点名了仓库模块或状态机拒绝了非法转换、错误码是内部故障）才可能自动修；涉及权限、删除、对外发消息、页面布局的交给用户；每天最多 2 个；上线熔断时一个都不修。
+
+读任务记录有总时限（`--seconds`，默认 60），网络盘上卡住的记成未读写进 `notes`。别的机器上用它自己 release 里的这个脚本，指向它的状态目录即可。
+
 ## 日志
 
 | 文件 | 谁写 | 内容与轮转 |
