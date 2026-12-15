@@ -117,7 +117,7 @@ SLASH_COMMANDS = (
     SlashCommand("project_talk_picker", "p", "负责人", "负责人 · 选专项发消息，或 /p 关键词 正文直达",
                  "Talk to project lead", icon_key="chat_outlined"),
     # Not a menu item: app/panels/usage_report.py reads the words after it (/report 周报 换一张) and sends a picture.
-    SlashCommand("usage_report", "report", "战报", "战报 · 出一张用量战报图，可跟今日、周报、换一张、隐藏姓名",
+    SlashCommand("usage_report", "report", "战报", "战报 · 出一张用量战报图，可跟今日、周报、30天、90天、全部、换一张、隐藏姓名",
                  "Usage report picture"),
 )
 

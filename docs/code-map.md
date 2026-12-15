@@ -188,7 +188,7 @@
 | `app/panels/storage_alerts.py` | The state directory's disk at the Bridge |
 | `app/panels/strangers.py` | The one line a person who is not the owner gets for writing to the bot in private |
 | `app/panels/topic_seen.py` | Which topics the owner has seen, from Feishu's read receipts |
-| `app/panels/usage_report.py` | 用量战报：每 15 分钟静默把各期的脱敏数据算好存起来（网页打开就有，不往飞书发任何东西）；飞书里发 /report（可跟日报、 今日、周报、换一张、隐藏姓名）或叫管家“发一张周报”时，现出一张 2 … |
+| `app/panels/usage_report.py` | 用量战报：每 15 分钟静默把各期的脱敏数据算好存起来（网页打开就有，不往飞书发任何东西）；飞书里发 /report（可跟日报、 今日、周报、30天、90天、全部、换一张、隐藏姓名）或叫管家“发一张周报”时，现出一张 … |
 | `app/panels/wait_remind.py` | 超时提醒 at the Bridge: one thread that, every TICK seconds while the owner turned it on, finds the question … |
 | `app/panels/weekly_usage.py` | 本周用量: the bot menu's item answered with a card of the last WINDOW_DAYS days' tasks |
 | `app/panels/welcome.py` | The welcome card: sent once per new deployment to the owner's private chat, its examples taken as his messages |

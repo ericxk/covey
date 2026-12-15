@@ -232,9 +232,9 @@ TOOLS = (
          "basis": {"type": "string", "description": "用户要换配置的原话片段，Bridge 会核对"}}}},
     # 用量战报 (app/panels/usage_report.py): the same picture /report sends.
     {"name": "usage_report_send",
-     "description": "出一张用量战报图（日报或近 7 天周报）发到当前会话；图直接发出，回复里不用再贴数。",
+     "description": "出一张用量战报图（日报、近 7/30/90 天或全部）发到当前会话；图直接发出，回复里不用再贴数。",
      "input_schema": {"type": "object", "properties": {
-         "period": {"type": "string", "enum": ["daily", "weekly_7d"], "description": "默认 daily"},
+         "period": {"type": "string", "enum": ["daily", "weekly_7d", "rolling_30d", "rolling_90d", "all"], "description": "默认 daily"},
          "live": {"type": "boolean", "description": "日报看今天实时"},
          "reroll": {"type": "boolean", "description": "换一张样式"},
          "hide_name": {"type": "boolean", "description": "不署名"}}}},

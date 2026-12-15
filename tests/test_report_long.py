@@ -170,10 +170,10 @@ class ViewsTest(Base):
         self.assertEqual((view["metrics"]["days"], view["metrics"]["active_days"]), (30, 0))
         self.assertNotIn("streak", [each["key"] for each in report_stories.stories(view, "rolling_30d")])
 
-    def test_the_report_and_the_butler_tool_stay_on_two_periods(self):
-        self.assertEqual(usage_report.tool_ask({"period": "rolling_30d"}).period, "")
-        self.assertEqual(usage_report.asked("/report 30天").period, "")
-        self.assertEqual(report_data.ASK_PERIODS, ("daily", "weekly_7d"))
+    def test_the_report_and_the_butler_tool_draw_the_long_periods_too(self):
+        self.assertEqual(usage_report.tool_ask({"period": "rolling_30d"}).period, "rolling_30d")
+        self.assertEqual(usage_report.asked("/report 30天").period, "rolling_30d")
+        self.assertEqual(usage_report.asked("/report 全部").period, "all")
         self.assertEqual(report_motifs.by_id("m01").weight("unknown_period"), report_motifs.by_id("m01").weight("weekly_7d"))
         self.assertGreater(report_motifs.by_id("m01").weight("all"), report_motifs.by_id("m01").weight("weekly_7d"))
         motif, variant = report_motifs.draw("rolling_90d", report_motifs.stream(7))

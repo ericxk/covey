@@ -379,10 +379,36 @@ class ReportTest(Base):
         self.assertEqual(usage_report.asked("/report 本周"), Ask("weekly_7d"))
         self.assertEqual(usage_report.asked("/战报 周报 换一张 隐藏姓名"), Ask("weekly_7d", reroll=True, hide_name=True))
         self.assertEqual(usage_report.asked("/report 匿名 换一张"), Ask("daily", reroll=True, hide_name=True))
-        self.assertEqual(usage_report.asked("/report 上周"), Ask(""))  # Only the day and the last 7 days are left.
-        self.assertEqual(usage_report.asked("/战报 30天"), Ask(""))
+        self.assertEqual(usage_report.asked("/report 上周"), Ask(""))  # No calendar weeks: the rolling periods only.
         self.assertIsNone(usage_report.asked("/reports"))
         self.assertIsNone(usage_report.asked("看看 /report"))
+
+    def test_the_long_periods_by_their_usual_words(self):
+        """近 30 天、近 90 天和全部 by the words people type, spaced around the number or not; 今日 goes with 日报 only."""
+        Ask = usage_report.Ask
+        for words, period in (("30天", "rolling_30d"), ("近 30 天", "rolling_30d"), ("最近30天", "rolling_30d"),
+                              ("月报", "rolling_30d"), ("30d", "rolling_30d"), ("ROLLING_30D", "rolling_30d"),
+                              ("90 天", "rolling_90d"), ("近90天", "rolling_90d"), ("季报", "rolling_90d"),
+                              ("90d", "rolling_90d"), ("全部", "all"), ("全量", "all"), ("历史", "all"),
+                              ("生涯", "all"), ("all", "all"), ("7 天", "weekly_7d"), ("近七天", "weekly_7d")):
+            self.assertEqual(usage_report.asked(f"/report {words}").period, period, words)
+        self.assertEqual(usage_report.asked("/战报 近 90 天 换一张 隐藏姓名"), Ask("rolling_90d", reroll=True, hide_name=True))
+        self.assertEqual(usage_report.asked("/report 今日 30天"), Ask("rolling_30d"))  # The last period word wins, without 今日.
+        self.assertEqual(usage_report.asked("/report 全部 今日"), Ask("daily", live=True))
+        self.assertEqual(usage_report.asked("/report 45天"), Ask(""))
+        for period in report_data.V2_PERIODS:  # Every period the tool and the page know is one /report knows too.
+            self.assertEqual(usage_report.asked(f"/report {period}").period, period)
+        self.assertIn("/report 30天", usage_report.HELP)
+        self.assertIn("/report 全部", usage_report.HELP)
+
+    def test_the_butlers_tool_takes_every_period_and_live_for_the_day_only(self):
+        Ask = usage_report.Ask
+        for period in report_data.V2_PERIODS:
+            self.assertEqual(usage_report.tool_ask({"period": period}), Ask(period))
+        self.assertEqual(usage_report.tool_ask({"period": "rolling_90d", "live": True}), Ask("rolling_90d"))
+        self.assertEqual(usage_report.tool_ask({"period": "近 30 天", "hide_name": True}), Ask("rolling_30d", hide_name=True))
+        self.assertEqual(usage_report.tool_ask({"period": "all", "reroll": True}), Ask("all", reroll=True))
+        self.assertEqual(usage_report.tool_ask({"period": "last_week"}), Ask(""))
 
     def event(self, text, **more):
         return {"chat_id": "oc_owner", "message_id": "om_1", "message_type": "text",
@@ -419,7 +445,7 @@ class ReportTest(Base):
         make.assert_called_once()
         self.assertEqual(messenger.send_image.call_args.args[:3], ("p", "oc_owner", png))
         feature.reply(ctx, "oc_owner", usage_report.Ask(""), "om_2")
-        self.assertIn("日报和近 7 天周报", messenger.send_text.call_args.args[2])
+        self.assertEqual(messenger.send_text.call_args.args[2], usage_report.HELP)
         with mock.patch.object(usage_report, "make", side_effect=usage_report.figure.FigureError("没有浏览器")):
             feature.reply(ctx, "oc_owner", usage_report.Ask("daily", live=True), "om_3")
         self.assertIn("没有浏览器", messenger.send_text.call_args.args[2])
@@ -442,9 +468,9 @@ class ReportTest(Base):
         self.assertEqual(usage_report.tool_ask({"period": "today"}), usage_report.Ask("daily", live=True))
         self.assertEqual(usage_report.tool_ask({"period": "7d", "live": True}), usage_report.Ask("weekly_7d"))
         self.assertEqual(usage_report.tool_ask({"period": "daily", "hide_name": True}), usage_report.Ask("daily", hide_name=True))
-        bad = usage_report.send_tool(env, types.SimpleNamespace(id="r2", args={"period": "30d"}))
+        bad = usage_report.send_tool(env, types.SimpleNamespace(id="r2", args={"period": "last_week"}))
         self.assertFalse(bad["ok"])
-        self.assertIn("日报和近 7 天周报", bad["text"])
+        self.assertEqual(bad["text"], usage_report.HELP)
         self.assertIn("usage_report_send", usage_report.TOOLS)
 
     def test_slash_command_and_tool_are_declared(self):
@@ -452,7 +478,7 @@ class ReportTest(Base):
         self.assertIn("usage_report", {item.key for item in app_manifest.slash_commands()})
         self.assertEqual(app_manifest.slash_key("/战报"), "usage_report")
         spec = next(tool for tool in butler_tool_specs.TOOLS if tool["name"] == "usage_report_send")
-        self.assertEqual(spec["input_schema"]["properties"]["period"]["enum"], list(report_data.ASK_PERIODS))
+        self.assertEqual(spec["input_schema"]["properties"]["period"]["enum"], list(report_data.V2_PERIODS))
         self.assertEqual(set(spec["input_schema"]["properties"]), {"period", "live", "reroll", "hide_name"})
 
 
@@ -482,6 +508,114 @@ class RenderTest(Base):
         self.assertTrue(png.name.startswith(f"daily-{view['date_key']}-"))
         self.assertEqual(usage_report.png_size(weekly), (1200, 1640))
         self.assertNotEqual(weekly, png)
+
+
+def poster_file(path):
+    """A file shaped as the poster: the PNG signature, an IHDR of 1200 × 1640 and the IEND chunk last."""
+    head = b"\x89PNG\r\n\x1a\n" + (13).to_bytes(4, "big") + b"IHDR" + (1200).to_bytes(4, "big") + (1640).to_bytes(4, "big")
+    Path(path).write_bytes(head + bytes(64) + bytes(4) + b"IEND" + b"\xaeB`\x82")
+
+
+class PictureCacheTest(Base):
+    """/report draws a page once (``render``): the same figures asked again send the PNG drawn, with no browser started; figures
+    that moved, 换一张 and 隐藏姓名 are pages of their own."""
+
+    def setUp(self):
+        super().setUp()
+        write_json(self.state / "bot-identity.json", {"owner_name": "张三", "owner": "ou_fake"})
+        for i in range(6):
+            self.put(turn(T0 + i * H, T0 + (i + 2) * H))
+        self.shots = []
+
+        def shoot(pages, *args, **kwargs):
+            self.shots.append(Path(pages[0]["png"]).name)
+            poster_file(pages[0]["png"])
+            return [{"ok": True}]
+        for patch in (mock.patch.object(figure, "shoot", side_effect=shoot),
+                      mock.patch.object(browser_env, "playwright_python", return_value="/absolute/python3"),
+                      mock.patch.object(figure, "font_folder", return_value=None),
+                      mock.patch.object(figure, "system_has_chinese", return_value=True)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def make(self, ask, now=NOW):
+        with mock.patch.object(usage_report.time, "time", return_value=now):
+            return usage_report.make(self.state, ask)
+
+    def test_the_same_figures_again_send_the_picture_drawn_and_moved_ones_draw_anew(self):
+        live = usage_report.Ask("daily", live=True)
+        png, view = self.make(live)
+        again, later = self.make(live, NOW + 30)  # Another second, the same minute and hours: only generated_at moved.
+        self.assertNotEqual(later["generated_at"], view["generated_at"])
+        self.assertEqual((again, len(self.shots)), (png, 1))
+        moved, _ = self.make(live, NOW + 120)  # 截至 15:02 now: the page says so, drawn again.
+        self.assertNotEqual(moved, png)
+        self.assertEqual(len(self.shots), 2)
+        for period in ("weekly_7d", "rolling_30d", "rolling_90d", "all"):
+            drawn, each = self.make(usage_report.Ask(period))
+            self.assertTrue(drawn.name.startswith(f"{period}-{each['date_key']}-"), drawn.name)
+        self.assertEqual(len(self.shots), 6)
+
+    def test_a_reroll_and_a_hidden_name_are_pictures_of_their_own(self):
+        weekly, hidden = usage_report.Ask("weekly_7d"), usage_report.Ask("weekly_7d", hide_name=True)
+        named, view = self.make(weekly)
+        anon, anon_view = self.make(hidden)
+        self.assertEqual((view["owner"]["name"], anon_view["owner"]["name"]), ("张三", ""))
+        self.assertNotEqual(named, anon)
+        self.assertEqual(self.make(hidden, NOW + 5)[0], anon)  # Each asked again is its own, never the other's.
+        self.assertEqual(self.make(weekly, NOW + 5)[0], named)
+        self.assertEqual(len(self.shots), 2)
+        rolled, rolled_view = self.make(usage_report.Ask("weekly_7d", reroll=True), NOW + 10)
+        self.assertNotIn(rolled, (named, anon))
+        self.assertEqual(rolled_view["draw"]["nonce"], view["draw"]["nonce"] + 1)
+        self.assertEqual(len(self.shots), 3)
+        latest = usage_report.cached(self.state)["views"]["weekly_7d"]  # The page sees the one drawn anew.
+        self.assertEqual(latest["draw"], rolled_view["draw"])
+        self.assertEqual(self.make(weekly, NOW + 15)[0], rolled)  # And /report goes on with it, drawn already.
+        self.assertEqual(len(self.shots), 3)
+
+    def test_a_picture_cut_short_is_drawn_again(self):
+        live = usage_report.Ask("daily", live=True)
+        png, _ = self.make(live)
+        png.write_bytes(png.read_bytes()[:-12])  # A browser stopped before the end: the size is right, the end is not there.
+        self.assertEqual(usage_report.png_size(png), (1200, 1640))
+        self.assertEqual(self.make(live)[0], png)
+        self.assertEqual(len(self.shots), 2)
+        self.assertTrue(usage_report.drawn(png))
+
+    def test_the_pictures_kept_are_the_ones_used_last(self):
+        with mock.patch.object(usage_report, "PNG_KEPT", 2):
+            first, _ = self.make(usage_report.Ask("daily", live=True))
+            second, _ = self.make(usage_report.Ask("weekly_7d"))
+            os.utime(first, (time.time() - 60, time.time() - 60))
+            os.utime(second, (time.time() - 30, time.time() - 30))
+            self.assertEqual(self.make(usage_report.Ask("daily", live=True))[0], first)  # Used again: the newest now.
+            third, _ = self.make(usage_report.Ask("all"))
+        self.assertEqual(len(self.shots), 3)
+        self.assertEqual(sorted(path.name for path in third.parent.glob("*.png")), sorted([first.name, third.name]))
+
+    def test_two_asks_of_one_page_at_once_draw_it_once(self):
+        """The second waits for the browser behind the first and then finds the page drawn."""
+        found = report_data.scan(self.state, NOW)
+        view = report_view.build(self.state, "weekly_7d", NOW, found)
+        asked, done = threading.Semaphore(0), []
+
+        def python():
+            asked.release()
+            return "/absolute/python3"
+        with mock.patch.object(browser_env, "playwright_python", side_effect=python):
+            with usage_report._render_lock:
+                threads = [threading.Thread(target=lambda: done.append(usage_report.render(self.state, view)))
+                           for _ in range(2)]
+                for thread in threads:
+                    thread.start()
+                for _ in threads:  # Both looked for the page and are on their way to the lock.
+                    self.assertTrue(asked.acquire(timeout=10))
+            for thread in threads:
+                thread.join(10)
+        self.assertEqual(len(done), 2)
+        self.assertEqual(done[0], done[1])
+        self.assertEqual(len(self.shots), 1)
 
 
 class FontTest(Base):
