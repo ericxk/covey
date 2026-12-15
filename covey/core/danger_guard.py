@@ -87,6 +87,7 @@ INLINE = (r"(?:\.codex/auth\.json|\.claude/\.credentials\.json|\.lark-cli/config
 READS_FILE = re.compile(r"open\(|read_text\(|read_bytes\(|expanduser\(|readFileSync|json\.load|\bcat\b|subprocess")
 # ... or a line giving a name the path as its whole value (``P = '~/.codex/auth.json'``) in code that reads a file.
 NAMED_PATH = re.compile(r"\s*(?:(?:const|let|var)\s+)?[A-Za-z_]\w*\s*=\s*[rbf]?['\"]\Z")
+LITERAL = re.compile(r"'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"")  # A string literal on one line of code.
 # Source and documents: a name with "token" or "credential" in it is code or words about one (``tokens.css``).
 SOURCE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx", ".cjs", ".mjs", ".css", ".scss", ".html", ".md", ".rst", ".sh",
                    ".go", ".rs", ".java", ".rb")
@@ -266,12 +267,16 @@ def secret_file(path: str, user_homes) -> bool:
 
 def inline_read(code: str, where) -> str:
     """The credential path of the user's own home ``code`` (an interpreter's) reads, '' for none: on a line that reads a
-    file (``READS_FILE``), or given a name as its whole value in code that reads one (``NAMED_PATH``)."""
-    for line in code.splitlines():
+    file (``READS_FILE``), or given a name as its whole value in code that reads one (``NAMED_PATH``). The reading is
+    code's, outside its string literals: a list of commands written as strings (``['cat ~/.netrc', 'ls']``) reads
+    nothing."""
+    lines = code.splitlines()
+    bare = [LITERAL.sub("''", line) for line in lines]
+    for line, outside in zip(lines, bare):
         found = where.inline.search(line)
-        if found and (READS_FILE.search(line) or (NAMED_PATH.fullmatch(line[:found.start()])
-                                                  and line[found.end():found.end() + 1] in ("'", '"')
-                                                  and READS_FILE.search(code))):
+        if found and (READS_FILE.search(outside) or (NAMED_PATH.fullmatch(line[:found.start()])
+                                                     and line[found.end():found.end() + 1] in ("'", '"')
+                                                     and any(READS_FILE.search(other) for other in bare))):
             return found.group(0)
     return ""
 

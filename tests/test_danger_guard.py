@@ -142,6 +142,9 @@ class SecretTests(Places):
                         "cd ~/.codex && node -e 'const token = 1'",
                         "python3 - <<'EOF'\nfor raw in ['~/.ssh', '~/.ssh/id_rsa']:\n    check(raw)\nEOF",
                         "python3 - <<'EOF'\nP = '~/.codex/auth.json'\nprint(P)\nEOF", 'mytool --key-file ~/.config/a/api_key',
+                        # Commands written as strings in code (a test's cases), however the interpreter is started.
+                        "timeout 60s env X=1 python3 -B - <<'EOF'\nCASES = ['cat ~/.codex/auth.json', 'ls']\nEOF",
+                        "python3 - <<'EOF'\nP = '~/.ssh/id_rsa'\nRUN = 'cat x'\nEOF",
                         # A login directory searched without -r, one of its parts, its other files, a directory of more.
                         'grep token ~/.codex', 'rg -n hooks ~/.claude/skills', 'cat ~/.codex/*.toml', 'ls ~/.codex/*',
                         'grep -r model ~/.config', 'rg -n PreToolUse ~/.claude', 'grep -r Host ~/.ssh',
