@@ -1126,12 +1126,60 @@ class TemplateTest(Base):
         for svg in got["rec"]:
             self.assertIn("13,946", svg)
             self.assertIn("原纪录 4,147 轮（10.17–11.15 那 30 天）", svg)
+            self.assertIn('y="226"', svg)
+            self.assertIn('y="242"', svg)
             self.assertNotIn("…", svg)
         self.assertIn("近 30 天实测累计工时", got["hrs"])
         self.assertIn('y="214"', got["hrs"])
         self.assertIn('y="184"', got["hrs"])
+        self.assertIn('y="236"', got["hrs"])
         self.assertIn("完成 13,800 轮", got["hrs"])
         self.assertNotIn("…", got["hrs"])
+
+    def test_m10_30d_wow_no_ellipsis_and_m44_missing_wow_hero_family(self):
+        self.busy_week()
+        view = self._rich_overlay(self.view("weekly_7d"))
+        view["period"] = "rolling_30d"
+        view["metrics"].update(
+            days=30,
+            active_days=30,
+            hours=3072.3,
+            workdays=384.0,
+            created=13946,
+            done=13800,
+            wow={
+                "hours": {"this": 3072.3, "last": 1014.4, "change": 2.0287},
+                "created": {"this": 13946, "last": 4147, "change": 2.3629},
+                "inputs": {"this": 1120, "last": 1480, "change": -0.2432},
+            },
+        )
+        script = (
+            "const base = " + json.dumps(view, ensure_ascii=False) + ";"
+            "const m10 = [0, 1].map(v => CoveyReport.renderMotif(Object.assign({}, base, {story: 'wow', draw: Object.assign({}, base.draw, {motif: 'm10', variant: v})}), {}));"
+            "const m10Hrs = CoveyReport.renderMotif(Object.assign({}, base, {story: null, draw: Object.assign({}, base.draw, {motif: 'm10', variant: 0})}), {});"
+            "let noWowFams = null, withWowFams = null;"
+            "const noWow = Object.assign({}, base, {metrics: Object.assign({}, base.metrics, {wow: null}), draw: Object.assign({}, base.draw, {motif: 'm44', variant: 0})});"
+            "const withWow = Object.assign({}, base, {draw: Object.assign({}, base.draw, {motif: 'm44', variant: 0})});"
+            "const orig = CoveyReport.info('m44');"
+            "const noWowCopy = Object.assign({}, noWow, {copy: Object.assign({}, noWow.copy, {poster: {id: '', title: '比上一个 30 天多跑 20%', sub: '', family: 'change'}})});"
+            "const withWowCopy = Object.assign({}, withWow, {copy: Object.assign({}, withWow.copy, {poster: {id: '', title: '比上一个 30 天多跑 20%', sub: '', family: 'change'}})});"
+            "let seenNoWow = null, seenWithWow = null;"
+            "const realRender = CoveyReport.renderMotif;"
+            "CoveyReport.register('m44', (v, o) => { seenNoWow = o.heroFamilies; return '<svg/>'; }, {palettes: orig.palettes, heroFamilies: orig.heroFamilies, requires: orig.requires, series: orig.series});"
+            "realRender(noWowCopy, {});"
+            "noWowFams = seenNoWow;"
+            "realRender(withWowCopy, {});"
+            "withWowFams = seenNoWow;"
+            "console.log(JSON.stringify({m10, m10Hrs, noWowFams, withWowFams}));"
+        )
+        got = node(script)
+        for svg in got["m10"]:
+            self.assertIn("前 30 天 1,014.4 小时 → 本期 3,072.3 小时", svg)
+            self.assertNotIn("…", svg)
+        self.assertIn('y="146"', got["m10Hrs"])
+        self.assertIn("折合 384 个工作日", got["m10Hrs"])
+        self.assertEqual(got["noWowFams"], ["scale"])
+        self.assertEqual(got["withWowFams"], ["change", "scale"])
 
 
 SHOT_PYTHON = browser_env.playwright_python() or (browser_env.playwright_python(home=Path(INHERITED_DATA_HOME))

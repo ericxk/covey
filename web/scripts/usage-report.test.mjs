@@ -42,10 +42,13 @@ import {
   CUSTOM_NAME_STORAGE_KEY,
   MAX_CUSTOM_NAME_LEN,
   RECENT_MOTIF_LIMIT,
+  TITLES_STORY_KEY,
+  activeStoryHeadlineOf,
   activeViewKey,
   availableV2Periods,
   buildEffectiveV2View,
   coverageAuxNote,
+  effectiveHeroFamilies,
   eligibleMotifsForView,
   eligiblePosterLines,
   extractV2Views,
@@ -59,6 +62,7 @@ import {
   leadStoriesOf,
   loadCustomOwnerName,
   mulberry32,
+  pickCardForStory,
   pickInitialV2Selection,
   posterTemplateFamilies,
   rerollCardLocally,
@@ -66,6 +70,8 @@ import {
   saveCustomOwnerName,
   sealGridForName,
   storyAuxNote,
+  storyChipLabel,
+  storyChipsOf,
   v2ReportFilename,
   v2Seed,
 } from '../client/src/cv/usageReportV2.ts';
@@ -2406,6 +2412,7 @@ test('多周期审查回归：入口门控、30/60/90 天标签防叠字与防�
   for (const variant of [0, 1]) {
     const m29Svg = renderV2Motif({ ...vM29Rec30, draw: { ...vM29Rec30.draw, motif: 'm29', variant } });
     assert.ok(m29Svg.includes('13,946') && m29Svg.includes('原纪录 4,147 轮（10.17–11.15 那 30 天）'), `m29 v${variant} 30 天纪录副注应完整呈现`);
+    assert.ok(m29Svg.includes('y="226"') && m29Svg.includes('y="242"'), `m29 v${variant} 看点换核态副注与表格应整体下移 2px`);
     assert.ok(!m29Svg.includes('…'), `m29 v${variant} 30 天纪录副注不应出现省略号截断`);
   }
   const m29PureHoursSvg = renderV2Motif({ ...vM29Rec30, story: null, draw: { ...vM29Rec30.draw, motif: 'm29', variant: 1 } });
@@ -2413,8 +2420,331 @@ test('多周期审查回归：入口门控、30/60/90 天标签防叠字与防�
     m29PureHoursSvg.includes('近 30 天实测累计工时')
       && m29PureHoursSvg.includes('y="214"')
       && m29PureHoursSvg.includes('y="184"')
+      && m29PureHoursSvg.includes('y="236"')
       && m29PureHoursSvg.includes('完成 13,800 轮'),
-    'm29 纯工时态须保持主干原有两栏布局',
+    'm29 纯工时态须保持主干原有两栏布局与表格起点',
   );
   assert.ok(!m29PureHoursSvg.includes('…'), 'm29 纯工时态不应出现省略号截断');
+});
+
+test('自选看点小签（Story Chips）、周期切换重置、隐藏姓名联动与 m44/m29/m10 细节回归', () => {
+  const v2Web = path.join(ASSET_WEB, 'v2');
+  const catalog = JSON.parse(fs.readFileSync(path.join(v2Web, 'motifs.json'), 'utf8'));
+  const bank = JSON.parse(fs.readFileSync(path.join(v2Web, 'copy_bank.json'), 'utf8'));
+  const m44Meta = catalog.motifs.find((m) => m.id === 'm44');
+  assert.ok(m44Meta, 'motifs.json 须存在 m44');
+
+  // 1. 全量 24 个看点键与个人称号均映射为日常中文短签，未知键回退中文且永不暴露英文内部 key
+  const knownKeys = [
+    'records', 'near_records', 'record_wall', 'career', 'sleep', 'nonstop',
+    'model_shifts', 'milestone', 'leverage', 'wow', 'book', 'pass_streak',
+    'delegation', 'fiercest', 'battlefield', 'streak', 'agree', 'tokens',
+    'hands', 'peak', 'rhythm', 'models', 'reply', 'hours', TITLES_STORY_KEY,
+  ];
+  for (const key of knownKeys) {
+    const label = storyChipLabel(key);
+    assert.ok(label.length >= 2 && label.length <= 10, `看点短签 ${key} -> ${label} 长度异常`);
+    assert.doesNotMatch(label, /^[a-z0-9_]+$/iu, `看点短签 ${key} 不得暴露英文内部 key`);
+  }
+  assert.equal(storyChipLabel('records'), '刷新纪录');
+  assert.equal(storyChipLabel('wow'), '环比变化');
+  assert.equal(storyChipLabel('model_shifts'), '模型换班');
+  assert.equal(storyChipLabel('sleep'), '睡后干活');
+  assert.equal(storyChipLabel('leverage'), '人机杠杆');
+  assert.equal(storyChipLabel('battlefield'), '主战场');
+  assert.equal(storyChipLabel('streak'), '连续打卡');
+  assert.equal(storyChipLabel('milestone'), '累计里程碑');
+  assert.equal(storyChipLabel('tokens'), 'Token 规模');
+  assert.equal(storyChipLabel('pass_streak'), '连续跑通');
+  assert.equal(storyChipLabel(TITLES_STORY_KEY), '个人称号');
+  assert.equal(storyChipLabel('future_unregistered_key'), '本期看点');
+
+  // 2. 构造 30 天富数据视图（含真实人名、仓库名、主战场、多看点与个人称号）
+  const days30 = Array.from({ length: 30 }, (_, i) => {
+    const dt = new Date(Date.UTC(2026, 10, 16 + i));
+    const iso = dt.toISOString().slice(0, 10);
+    return {
+      date: iso,
+      weekday: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][dt.getUTCDay()],
+      hours: 80 + (i % 7) * 14,
+      done: 400 + (i % 5) * 40,
+      created: 410 + (i % 5) * 42,
+      night: 20 + (i % 4) * 5,
+      peak: 10 + (i % 8),
+      weekend: dt.getUTCDay() === 0 || dt.getUTCDay() === 6,
+      inputs: 30 + (i % 6) * 5,
+    };
+  });
+  const modelDays = days30.map((d, i) => ({
+    date: d.date,
+    rounds: { Opus: i < 15 ? 240 : 120, 'Gemini 4 Neon': i < 15 ? 110 : 270 },
+    other: 12,
+    lead: i < 15 ? 'Opus' : 'Gemini 4 Neon',
+  }));
+  const rich30 = {
+    v: 2,
+    period: 'rolling_30d',
+    mode: 'complete',
+    fallback: '',
+    date_key: '2026-12-15',
+    since: '2026-11-16',
+    until: '2026-12-15',
+    partial: false,
+    cutoff: '24:00',
+    label: '近 30 天 · 11.16–12.15',
+    footnote: '',
+    generated_at: 1797300000,
+    span_days: 30,
+    actual_days: 30,
+    first_date: '2026-10-17',
+    owner: {
+      name: '张实名',
+      seed: 'SEED_STORY_CHIPS_30D',
+      hidden: false,
+      seal: { shape: 'square', grid: ['10101', '01110', '11011', '01110', '10101'] },
+    },
+    hidden: [],
+    no_interrupt: false,
+    coverage: {
+      tokens: { share: 0.96, since: null, level: 'full' },
+      hands: { share: 0.95, since: null, level: 'full' },
+      leverage: { share: 0.95, since: null, level: 'full' },
+      sleep: { share: 0.9, since: null, level: 'full' },
+      delegation: { share: 0.92, since: null, level: 'full' },
+      agree: { share: 0.9, since: null, level: 'full' },
+      reply: { share: 0.9, since: null, level: 'full' },
+      battlefield: { share: 0.9, since: null, level: 'full' },
+      models_by_hours: { share: 0.96, since: null, level: 'full' },
+      deep_think_share: { share: 0.95, since: null, level: 'full' },
+    },
+    stories: [
+      { key: 'records', family: 'record', shape: 'record', role: 'main', score: 96, since: null, values: {}, text: { title: '这 30 天开了 13,946 轮，新纪录', sub: '之前最多的 30 天是 4,147 轮' }, anon: { title: '这 30 天开了 13,946 轮，新纪录', sub: '之前最多的 30 天是 4,147 轮' } },
+      { key: 'wow', family: 'change', shape: 'pair', role: 'main', score: 78, since: null, values: {}, text: { title: '比上一个 30 天多跑了 203%', sub: '上一个 30 天是 1,014.4 小时' }, anon: { title: '比上一个 30 天多跑了 203%', sub: '上一个 30 天是 1,014.4 小时' } },
+      { key: 'model_shifts', family: 'model', shape: 'pair', role: 'main', score: 75, since: null, values: {}, text: { title: 'Opus 和 Gemini 4 Neon 换了两回第一', sub: '' }, anon: { title: 'Opus 和 Gemini 4 Neon 换了两回第一', sub: '' } },
+      { key: 'leverage', family: 'leverage', shape: 'big', role: 'main', score: 69, since: null, values: {}, text: { title: '这 30 天说了 1,120 句话', sub: '平均一句换来 165 分钟的活' }, anon: { title: '这 30 天说了 1,120 句话', sub: '平均一句换来 165 分钟的活' } },
+      { key: 'battlefield', family: 'field', shape: 'rank', role: 'main', score: 54, since: null, values: { by: 'repo', rows: [{ name: 'secret-core-repo', code: '仓库 A', share: 0.64 }, { name: 'secret-sub-repo', code: '仓库 B', share: 0.21 }] }, text: { title: '碰了 9 个仓库，64% 的工时在 secret-core-repo', sub: '排第二的 secret-sub-repo 占 21%' }, anon: { title: '碰了 9 个仓库，64% 的工时在 仓库 A', sub: '排第二的 仓库 B 占 21%' } },
+      { key: 'milestone', family: 'milestone', shape: 'big', role: 'main', score: 68, since: null, values: {}, text: { title: '12.12，跨过第 10,000 轮', sub: '' }, anon: { title: '12.12，跨过第 10,000 轮', sub: '' } },
+      { key: 'tokens', family: 'scale', shape: 'big', role: 'main', score: 42, since: null, values: {}, text: { title: '这 30 天喂进去 69.8 亿 token', sub: '97% 是从缓存里直接拿的' }, anon: { title: '这 30 天喂进去 69.8 亿 token', sub: '97% 是从缓存里直接拿的' } },
+      { key: 'pass_streak', family: 'pass', shape: 'big', role: 'main', score: 55, since: null, values: {}, text: { title: '连着 663 轮一次跑通', sub: '' }, anon: { title: '连着 663 轮一次跑通', sub: '' } },
+      { key: 'streak', family: 'continuous', shape: 'grid', role: 'main', score: 45, since: null, values: {}, text: { title: '30 天，天天有活', sub: '' }, anon: { title: '30 天，天天有活', sub: '' } },
+      { key: 'sleep', family: 'night', shape: 'span', role: 'aux', score: 80, since: null, values: {}, text: { title: '02:14 说完最后一句，07:39 才再开口', sub: '' }, anon: { title: '02:14 说完最后一句，07:39 才再开口', sub: '' } },
+      { key: 'hours', family: 'hours', shape: 'big', role: 'main', score: 0, since: null, values: {}, text: { title: '这 30 天 AI 跑了 3,072.3 小时', sub: '' }, anon: { title: '这 30 天 AI 跑了 3,072.3 小时', sub: '' } },
+    ],
+    story: 'records',
+    titles: [
+      { key: 'stay', name: '钉子户', family: 'field', ratio: 1.07, text: '64% 的工时都在 secret-core-repo', anon: '64% 的工时都在 仓库 A' },
+      { key: 'few_words', name: '话少活多', family: 'leverage', ratio: 5.5, text: '一句话换来 165 分钟的活', anon: '一句话换来 165 分钟的活' },
+    ],
+    metrics: {
+      days: 30,
+      active_days: 30,
+      hours: 3072.3,
+      workdays: 384.0,
+      created: 13946,
+      done: 13800,
+      stopped: 146,
+      settled: 13946,
+      pass_rate: 0.9895,
+      peak: 20,
+      peak_at: '12-12 00:02',
+      night_hours: 720.4,
+      night_days: 30,
+      weekend_hours: 820.0,
+      questions: 190,
+      ask_every: 73.4,
+      streak: 60,
+      best_day: { date: '2026-12-12', weekday: '周六', hours: 185.4 },
+      hot_hour: 2,
+      tools: [{ name: 'Antigravity', share: 0.62 }, { name: 'Claude Code', share: 0.36 }],
+      top_tool: { name: 'Antigravity', share: 0.62 },
+      parallel_avg: 6.4,
+      topics_active: 980,
+      owner_inputs: 1120,
+      minutes_per_input: 164.6,
+      nonstop: { hours: 47.5, from: '12-11 10:50', to: '12-13 10:18', ongoing: false },
+      sleep: { date: '2026-12-12', from: '02:14', to: '07:39', away_hours: 5.4, ai_hours: 36.1, done: 134, topics: 38 },
+      pass_streak: { current: 320, best_in_period: 663, record: 940, record_at: '12-08 17:25' },
+      delegation: { lead_share: 0.73, leads: 9, dispatches: 865, topics: 675 },
+      wow: {
+        hours: { this: 3072.3, last: 1014.4, change: 2.0287 },
+        created: { this: 13946, last: 4147, change: 2.3629 },
+        inputs: { this: 1120, last: 1480, change: -0.2432 },
+      },
+      deep_think_share: 0.98,
+      models_by_hours: [{ name: 'Gemini 4 Neon', share: 0.61 }, { name: 'Opus', share: 0.37 }],
+      tokens: { input: 6982783138, cache_ratio: 0.9722, output: 35080720, untracked: 0 },
+      reply: { count: 42, median_s: 140, p25_s: 90, p75_s: 300, within5_share: 0.76, fastest_s: 12, slowest_s: 2400 },
+      agree: { picked: 34, counted: 42 },
+      hands: { commands: 18420, failed: 320, edits: 5200, files: 1280, subagents: 610, untracked: 0 },
+      battlefield: {
+        by: 'repo',
+        rows: [
+          { name: 'secret-core-repo', code: '仓库 A', share: 0.64 },
+          { name: 'secret-sub-repo', code: '仓库 B', share: 0.21 },
+        ],
+        unassigned: 0.05,
+        count: 9,
+        hardest: { days: 8, rounds: 210, hours: 32.5 },
+      },
+      records: [{ key: 'created', value: 13946, previous: 4147, previous_date: '2026-11-15' }],
+      near_records: [],
+      book: { rounds: 210, days: 8, hours: 32.5, since: '2026-12-01', until: '2026-12-08' },
+      model_shifts: {
+        lead_days: { Opus: 15, 'Gemini 4 Neon': 15 },
+        swaps: [{ date: '2026-12-01', from: 'Opus', to: 'Gemini 4 Neon' }],
+        alternation: {
+          since: '2026-11-20',
+          until: '2026-12-10',
+          swaps: [
+            { date: '2026-11-28', from: 'Opus', to: 'Gemini 4 Neon' },
+            { date: '2026-12-05', from: 'Gemini 4 Neon', to: 'Opus' },
+          ],
+        },
+        current: { name: 'Gemini 4 Neon', since: '2026-12-01', days: 15 },
+        first_seen: [],
+        week_shift: null,
+      },
+      milestones: [{ key: 'created', value: 10000, date: '2026-12-12' }],
+      next_milestones: [{ key: 'created', value: 20000, left: 6054 }],
+      first_day: { date: '2026-10-17', created: 42, hours: 9.5, models: ['Opus'] },
+      record_wall: [{ key: 'hours', value: 185.4, date: '2026-12-12' }],
+    },
+    series: {
+      hourly: Array.from({ length: 24 }, () => 8),
+      days: days30,
+      matrix: Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => 8)),
+      models: { names: ['Opus', 'Gemini 4 Neon'], days: modelDays, weeks: [] },
+    },
+    draw: { seed: 1, nonce: 0, motif: 'm39', name: '纪录奖牌墙', series: 'objects', series_name: '实体票据与日常器物', variant: 0 },
+    copy: { poster: { id: 'p01', title: '连着 663 轮一次跑通', sub: '' }, caption: null, quip: null },
+  };
+
+  // 3. storyChipsOf 顺序、排除兜底 hours、附带个人称号、无称号时不列个人称号
+  const chips = storyChipsOf(rich30, catalog, 'records');
+  assert.deepEqual(
+    chips.map((c) => c.key),
+    ['records', 'wow', 'model_shifts', 'leverage', 'battlefield', 'milestone', 'tokens', 'pass_streak', 'streak', 'titles'],
+  );
+  assert.ok(!chips.some((c) => c.key === 'hours'), '存在其他主角看点时小签不列兜底 hours');
+  const chipsNoTitles = storyChipsOf({ ...rich30, titles: [] }, catalog, 'records');
+  assert.ok(!chipsNoTitles.some((c) => c.key === TITLES_STORY_KEY), '无实测称号时不显示个人称号小签');
+
+  // 4. 点击每个看点小签：挑适配在役母题（拦截 m20/m22）、标题与主体家族零碰撞、非 titles 看点不落进 m43
+  let curDraw = rich30.draw;
+  let curPosterId = rich30.copy.poster.id;
+  let recent = [];
+  const stack = [{ draw: curDraw, posterId: curPosterId, story: 'records' }];
+  for (const chip of chips) {
+    const picked = pickCardForStory(rich30, chip.key, curDraw, curPosterId, recent, catalog, bank);
+    assert.equal(picked.story, chip.key, `点击 ${chip.label} 后 story 必须切到 ${chip.key}`);
+    assert.notEqual(picked.draw.motif, 'm20', '点击小签不得抽到已退役 m20');
+    assert.notEqual(picked.draw.motif, 'm22', '点击小签不得抽到已退役 m22');
+    const chosenEntry = catalog.motifs.find((m) => m.id === picked.draw.motif);
+    assert.ok(chosenEntry && isMotifEligible(chosenEntry, rich30), `点击 ${chip.label} 须选在役合格母题，实际 ${picked.draw.motif}`);
+    if (chip.key === TITLES_STORY_KEY) {
+      assert.equal(picked.draw.motif, 'm43', '点击「个人称号」应直达 m43 球员卡');
+    } else {
+      assert.notEqual(picked.draw.motif, 'm43', `点击非称号看点 ${chip.key} 不应误落进仅画称号的 m43`);
+      assert.ok(chosenEntry.stories?.includes(chip.key), `点击 ${chip.key} 应选匹配该看点的母题，实际 ${picked.draw.motif}`);
+    }
+    const heroSet = new Set(effectiveHeroFamilies(chosenEntry, rich30, chip.key));
+    if (picked.poster && heroSet.size > 0) {
+      const pf = posterTemplateFamilies(picked.poster, bank);
+      const overlap = [...pf].filter((f) => heroSet.has(f));
+      assert.deepEqual(overlap, [], `点击 ${chip.key} 后标题(${picked.poster.id})不得与主体家族 ${[...heroSet]} 冲突`);
+    }
+    const svg = renderV2Motif(buildEffectiveV2View(rich30, { draw: picked.draw, poster: picked.poster, story: picked.story }));
+    assert.ok(svg.startsWith('<svg') && !/\bNaN\b|\bundefined\b/.test(svg), `点击 ${chip.key} 渲染 SVG 异常`);
+    stack.push({ draw: picked.draw, posterId: picked.poster?.id ?? null, story: picked.story });
+    curDraw = picked.draw;
+    curPosterId = picked.poster?.id ?? null;
+    recent = picked.recent;
+  }
+
+  // 重复点击「个人称号」小签时翻转 m43 配色变体，不出现死点
+  const titleAgain = pickCardForStory(rich30, TITLES_STORY_KEY, curDraw, curPosterId, recent, catalog, bank);
+  assert.equal(titleAgain.draw.motif, 'm43');
+  assert.notEqual(titleAgain.draw.variant, curDraw.variant, '再次点击「个人称号」应切到另一套配色变体');
+
+  // 5. 与「上一张」「换一张」联动：从「个人称号」点「换一张」平滑进入主角轮换且避开称号主家族；从任意小签点「换一张」紧接顺延
+  const afterTitleReroll = rerollCardLocally(rich30, curDraw, curPosterId, recent, catalog, bank, TITLES_STORY_KEY);
+  assert.ok(afterTitleReroll.story && afterTitleReroll.story !== TITLES_STORY_KEY, '从「个人称号」点换一张应平滑回到主角看点轮换');
+  const prevSnap = stack[stack.length - 2];
+  assert.equal(prevSnap.story, 'streak', '历史栈「上一张」应精准回退到点击个人称号前的 streak');
+  const afterStreakReroll = rerollCardLocally(rich30, prevSnap.draw, prevSnap.posterId, recent, catalog, bank, prevSnap.story);
+  assert.ok(afterStreakReroll.story && afterStreakReroll.story !== prevSnap.story, '从回退后的小签点换一张应从当前看点继续轮换');
+
+  // 6. 与「隐藏姓名」联动：小签、本张看点（含主战场与个人称号）及渲染 SVG 均零泄漏真名与仓库名（含缺 anon 兜底）
+  const anonBf = buildEffectiveV2View(rich30, { story: 'battlefield', hideName: true });
+  const anonTitles = buildEffectiveV2View(rich30, { story: TITLES_STORY_KEY, draw: { ...rich30.draw, motif: 'm43', series: 'print', variant: 0 }, hideName: true });
+  const anonChips = storyChipsOf(anonBf, catalog, 'records');
+  for (const c of anonChips) {
+    assert.ok(!c.label.includes('张实名') && !c.label.includes('secret-core-repo'), `隐藏姓名下小签泄漏隐私：${c.label}`);
+  }
+  const anonBfTitle = activeStoryHeadlineOf(anonBf);
+  assert.ok(anonBfTitle.includes('仓库 A') && !anonBfTitle.includes('secret-core-repo') && !anonBfTitle.includes('张实名'), `隐藏姓名下主战场看点泄漏仓库名：${anonBfTitle}`);
+  const anonTitleLine = activeStoryHeadlineOf(anonTitles);
+  assert.ok(anonTitleLine.includes('钉子户') && anonTitleLine.includes('仓库 A') && !anonTitleLine.includes('secret-core-repo'), `隐藏姓名下个人称号看点泄漏仓库名：${anonTitleLine}`);
+  const anonNoAnonField = buildEffectiveV2View({
+    ...rich30,
+    stories: rich30.stories.map((s) => (s.key === 'battlefield' ? { ...s, anon: undefined } : s)),
+  }, { story: 'battlefield', hideName: true });
+  assert.ok(!activeStoryHeadlineOf(anonNoAnonField).includes('secret-core-repo'), '主战场看点缺 anon 字段时隐藏姓名仍须兜底脱敏');
+  const m43AnonSvg = renderV2Motif(anonTitles);
+  assert.ok(!m43AnonSvg.includes('张实名') && !m43AnonSvg.includes('secret-core-repo'), '隐藏姓名下 m43 海报不得泄漏真名或仓库名');
+
+  // 7. m44 缺 wow 主家族两端对齐：usageReportV2.ts 与 registry.js 均按 ['scale'] 计
+  assert.deepEqual(effectiveHeroFamilies(m44Meta, rich30, 'wow'), ['change', 'scale']);
+  const noWowView = { ...rich30, metrics: { ...rich30.metrics, wow: null } };
+  const hiddenWowView = { ...rich30, hidden: ['wow'] };
+  assert.deepEqual(effectiveHeroFamilies(m44Meta, noWowView, 'tokens'), ['scale']);
+  assert.deepEqual(effectiveHeroFamilies(m44Meta, hiddenWowView, 'tokens'), ['scale']);
+  // registry.js 同口径验证：缺 wow 时 change 家族短句不被误替换，scale 家族短句被正常去重；有 wow 时 change 家族短句被去重
+  const m44NoWowChange = renderV2Motif({
+    ...noWowView,
+    draw: { ...noWowView.draw, motif: 'm44', variant: 0 },
+    copy: { ...noWowView.copy, poster: { id: 'p_change_probe', title: '比上一个 30 天多跑 20%', sub: '', family: 'change' } },
+  });
+  assert.ok(m44NoWowChange.includes('本期读入 Token'), 'm44 缺 wow 须切换 Token 盘口');
+  const m44WithWowChange = renderV2Motif({
+    ...rich30,
+    draw: { ...rich30.draw, motif: 'm44', variant: 0 },
+    copy: { ...rich30.copy, poster: { id: 'p_change_probe', title: '比上一个 30 天多跑 20%', sub: '', family: 'change' } },
+  });
+  assert.ok(m44WithWowChange.includes('较前 30 天'), 'm44 有 wow 须呈现环比翻牌');
+  const v2TsSrc = fs.readFileSync(path.join(CV, 'usageReportV2.ts'), 'utf8');
+  assert.doesNotMatch(v2TsSrc, /确保选标题短句与跨张避重和飞书出图零分叉/u, 'effectiveHeroFamilies 上方过时注释须同步清理');
+
+  // 8. m10 30 天环比与刷新纪录长副注零截断，纯工时态保留原两栏运程框
+  for (const variant of [0, 1]) {
+    const m10WowSvg = renderV2Motif({ ...rich30, story: 'wow', draw: { ...rich30.draw, motif: 'm10', variant } });
+    assert.ok(
+      m10WowSvg.includes('前 30 天 1,014.4 小时 → 本期 3,072.3 小时'),
+      `m10 v${variant} 30 天环比副行应完整显示，不得截断`,
+    );
+    assert.ok(!m10WowSvg.includes('…'), `m10 v${variant} 30 天环比不应出现省略号截断`);
+    const m10RecSvg = renderV2Motif({ ...rich30, story: 'records', draw: { ...rich30.draw, motif: 'm10', variant } });
+    assert.ok(
+      m10RecSvg.includes('原纪录 4,147 轮（10.17–11.15 那 30 天）') && !m10RecSvg.includes('…'),
+      `m10 v${variant} 30 天刷新纪录副行应完整无截断`,
+    );
+  }
+  const m10PureHoursSvg = renderV2Motif({ ...rich30, story: null, draw: { ...rich30.draw, motif: 'm10', variant: 0 } });
+  assert.ok(
+    m10PureHoursSvg.includes('y="146"') && m10PureHoursSvg.includes('height="86"') && m10PureHoursSvg.includes('折合 384 个工作日'),
+    'm10 纯工时态须保持原有两栏运程框布局',
+  );
+
+  // 9. UsageReportStudio / usageReport.css / tags.css 接入与规范守卫
+  const studioSrc = fs.readFileSync(path.join(CV, 'UsageReportStudio.tsx'), 'utf8');
+  const urCssSrc = fs.readFileSync(path.join(CV, 'usageReport.css'), 'utf8');
+  const tagsCssSrc = fs.readFileSync(path.join(CV, 'tags.css'), 'utf8');
+  assert.match(studioSrc, /data-testid="ur-story-chips"/u, 'UsageReportStudio 须渲染自选看点小签容器');
+  assert.match(studioSrc, /pickCardForStory\(/u, '点击小签须调用 pickCardForStory');
+  assert.match(studioSrc, /<HScroll\s+className="ur-story-scroll"/u, '手机端自选看点小签须经 HScroll 单行横滑');
+  assert.match(studioSrc, /if \(next !== effectiveTab\) \{\s*setDecks\(\{\}\);/u, '切换周期时须清空旧历史栈重置到新周期首屏');
+  assert.match(studioSrc, /if \(live !== dailyLive\) \{\s*setDecks\(\{\}\);/u, '切换昨日收版/今日实时时须重置到首屏');
+  assert.match(tagsCssSrc, /\.ur-story-chip\b/u, 'tags.css 短标签表须收录 .ur-story-chip');
+  assert.match(urCssSrc, /\.cv \.ur-story-scroll \.ur-story-chips\s*\{[^}]*flex-wrap:\s*nowrap/u, '手机端小签横滑容器须设 flex-wrap: nowrap');
+  assert.match(urCssSrc, /\.cv \.ur-story-chip\s*\{[^}]*min-height:\s*var\(--hit\)/u, '手机端小签须保障 44px 触控热区');
 });

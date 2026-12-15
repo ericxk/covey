@@ -24,6 +24,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { uploadDone, uploadPart, uploadStart } from '@client/src/api/workbench';
 import { newOpId, useSettings, useUsageReport } from '@client/src/hooks/use-workbench';
 import { pendingOps } from '@client/src/data/pendingOps';
@@ -36,6 +37,7 @@ import { isDialogCoveredByHigherModal } from './avatarPicker';
 import { errorText } from './format';
 import { resumeOp, sendOp, type OpResult } from './sendOp';
 import { ZoomStage, type ZoomHandle } from './ZoomStage';
+import { HScroll } from './m/HScroll';
 import rawMotifCatalog from './usage-report/v2/motifs.json';
 import rawCopyBank from './usage-report/v2/copy_bank.json';
 import { MAX_SIGNATURE_LEN, sanitizeSignature } from './usageReportStyle';
@@ -61,6 +63,8 @@ import {
   type UsageReportDmPending,
 } from './usageReportDm';
 import {
+  TITLES_STORY_KEY,
+  activeStoryHeadlineOf,
   activeViewKey,
   availableV2Periods,
   buildEffectiveV2View,
@@ -68,15 +72,16 @@ import {
   eligiblePosterLines,
   extractV2Views,
   formatPeriodMetaLine,
-  leadStoriesOf,
   loadCustomOwnerName,
   loadRecentMotifs,
+  pickCardForStory,
   pickInitialV2Selection,
   rerollCardLocally,
   resolveInitialV2Card,
   saveCustomOwnerName,
   saveRecentMotifs,
   storyAuxNote,
+  storyChipsOf,
   v2ReportFilename,
   viewForKey,
   type MotifCatalogData,
@@ -192,6 +197,7 @@ function useDelayedPending(active: boolean, ms = 180): boolean {
 }
 
 export const UsageReportStudio: React.FC = () => {
+  const desktop: boolean = useIsDesktop();
   const qc = useQueryClient();
   const reportQ = useUsageReport();
   const settingsQ = useSettings();
@@ -227,6 +233,7 @@ export const UsageReportStudio: React.FC = () => {
   const zoomUrlRef = useRef<string | null>(null);
   const zoomDlgRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef<ZoomHandle>(null);
+  const storyChipsRef = useRef<HTMLDivElement>(null);
   const noticeTimerRef = useRef<number | null>(null);
   /** 这个组件已经接上结果的单（自己发的、接着等的），有了结果就删：同一单的结果只说一次 */
   const watchingDmRef = useRef<Set<string>>(new Set());
@@ -543,15 +550,40 @@ export const UsageReportStudio: React.FC = () => {
     return () => window.clearTimeout(id);
   }, [dmPending, reloadDmPending]);
 
+  // 手机横滑看点小签条：切看点或「换一张」时仅在横滑容器内轻滑把高亮签带入视野，不触发整页纵滚
+  useEffect(() => {
+    if (desktop || !activeStoryKey) return;
+    const strip = storyChipsRef.current;
+    const scroller = strip?.parentElement;
+    if (!strip || !scroller || scroller.scrollWidth <= scroller.clientWidth) return;
+    const activeEl = strip.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+    if (!activeEl) return;
+    const pad = 12;
+    const leftEdge = activeEl.offsetLeft;
+    const rightEdge = leftEdge + activeEl.offsetWidth;
+    const viewLeft = scroller.scrollLeft;
+    const viewRight = viewLeft + scroller.clientWidth;
+    if (leftEdge >= viewLeft + pad && rightEdge <= viewRight - pad) return;
+    const targetLeft = Math.max(0, leftEdge - (scroller.clientWidth - activeEl.offsetWidth) / 2);
+    const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    scroller.scrollTo({ left: targetLeft, behavior: reduced ? 'auto' : 'smooth' });
+  }, [desktop, activeStoryKey, viewKey]);
+
   const handleSelectPeriod = (next: UsageReportV2Period): void => {
     userPickedRef.current = true;
-    setTab(next);
+    if (next !== effectiveTab) {
+      setDecks({});
+      setTab(next);
+    }
     setNotice(null);
   };
 
   const handleSelectDailyLive = (live: boolean): void => {
     userPickedRef.current = true;
-    setDailyLive(live);
+    if (live !== dailyLive) {
+      setDecks({});
+      setDailyLive(live);
+    }
     setNotice(null);
   };
 
@@ -571,26 +603,12 @@ export const UsageReportStudio: React.FC = () => {
     saveCustomOwnerName('');
   };
 
-  const handleRerollCard = (): void => {
-    if (!baseView || !effectiveView || !hasHours) return;
-    const rolled = rerollCardLocally(
-      baseView,
-      effectiveView.draw,
-      effectiveView.copy.poster?.id ?? null,
-      recentMotifs,
-      MOTIF_CATALOG,
-      COPY_BANK,
-      activeStoryKey,
-    );
+  const pushDeckSnapshot = (nextSnap: CardSnapshot, nextRecent: string[]): void => {
+    if (!baseView) return;
     const seedSnap: CardSnapshot = {
       draw: initialCard?.draw ?? baseView.draw,
       posterId: initialCard?.poster?.id ?? baseView.copy.poster?.id ?? null,
       story: initialCard?.story ?? baseView.story ?? null,
-    };
-    const nextSnap: CardSnapshot = {
-      draw: rolled.draw,
-      posterId: rolled.poster?.id ?? null,
-      story: rolled.story,
     };
     setDecks((prev) => {
       const cur = prev[viewKey];
@@ -608,9 +626,43 @@ export const UsageReportStudio: React.FC = () => {
         },
       };
     });
-    setRecentMotifs(rolled.recent);
-    saveRecentMotifs(rolled.recent);
+    setRecentMotifs(nextRecent);
+    saveRecentMotifs(nextRecent);
     setNotice(null);
+  };
+
+  const handleRerollCard = (): void => {
+    if (!baseView || !effectiveView || !hasHours) return;
+    const rolled = rerollCardLocally(
+      baseView,
+      effectiveView.draw,
+      effectiveView.copy.poster?.id ?? null,
+      recentMotifs,
+      MOTIF_CATALOG,
+      COPY_BANK,
+      activeStoryKey,
+    );
+    pushDeckSnapshot(
+      { draw: rolled.draw, posterId: rolled.poster?.id ?? null, story: rolled.story },
+      rolled.recent,
+    );
+  };
+
+  const handleSelectStory = (storyKey: string): void => {
+    if (!baseView || !effectiveView || !hasHours) return;
+    const picked = pickCardForStory(
+      baseView,
+      storyKey,
+      effectiveView.draw,
+      effectiveView.copy.poster?.id ?? null,
+      recentMotifs,
+      MOTIF_CATALOG,
+      COPY_BANK,
+    );
+    pushDeckSnapshot(
+      { draw: picked.draw, posterId: picked.poster?.id ?? null, story: picked.story },
+      picked.recent,
+    );
   };
 
   const handlePrevCard = (): void => {
@@ -907,10 +959,14 @@ export const UsageReportStudio: React.FC = () => {
   })();
 
   const metaLine: string = formatPeriodMetaLine(baseView);
-  const leadStories = leadStoriesOf(effectiveView);
-  const activeStoryObj = effectiveView.stories?.find((s) => s.key === effectiveView.story) ?? null;
-  const activeStoryPos = activeStoryObj && leadStories.length > 1
-    ? leadStories.indexOf(activeStoryObj.key)
+  const pinnedStoryKey: string | null = initialCard?.story ?? baseView.story ?? null;
+  const storyChips = storyChipsOf(effectiveView, MOTIF_CATALOG, pinnedStoryKey);
+  const activeStoryObj = effectiveView.story && effectiveView.story !== TITLES_STORY_KEY
+    ? (effectiveView.stories?.find((s) => s.key === effectiveView.story) ?? null)
+    : null;
+  const activeStoryHeadline: string = activeStoryHeadlineOf(effectiveView);
+  const activeStoryPos: number = effectiveView.story && storyChips.length > 1
+    ? storyChips.findIndex((c) => c.key === effectiveView.story)
     : -1;
   const motifEntry = renderedPoster ? MOTIF_CATALOG.motifs.find((m) => m.id === renderedPoster.motifId) : undefined;
   const auxCoverageNote: string = (() => {
@@ -922,6 +978,20 @@ export const UsageReportStudio: React.FC = () => {
     }
     return '';
   })();
+  const storyChipButtons = storyChips.map((chip) => (
+    <button
+      key={chip.key}
+      type="button"
+      className="ur-story-chip"
+      aria-pressed={chip.key === effectiveView.story}
+      disabled={exportBusy !== null}
+      data-story-key={chip.key}
+      data-testid={`ur-story-chip-${chip.key}`}
+      onClick={() => handleSelectStory(chip.key)}
+    >
+      {chip.label}
+    </button>
+  ));
 
   return (
     <section className="ur-wrap" aria-label="用量战报">
@@ -1047,20 +1117,47 @@ export const UsageReportStudio: React.FC = () => {
             </div>
           </div>
 
-          {/* 右侧工作区：当前看点提示 + 主按钮组 + 自定义名字与隐私开关 */}
+          {/* 右侧工作区：当前看点提示 + 自选看点小签 + 主按钮组 + 自定义名字与隐私开关 */}
           <div className="ur-desk">
-            {activeStoryObj ? (
+            {activeStoryHeadline || storyChips.length > 1 ? (
               <div className="ur-story-line" data-testid="ur-story-line">
                 <div className="ur-story-head">
                   <span className="ur-story-tag">本张看点</span>
                   {activeStoryPos >= 0 ? (
-                    <span className="ur-story-step">{`${activeStoryPos + 1} / ${leadStories.length}`}</span>
+                    <span className="ur-story-step">{`${activeStoryPos + 1} / ${storyChips.length}`}</span>
                   ) : null}
                   {auxCoverageNote ? (
                     <span className="ur-story-aux" data-testid="ur-story-aux">{auxCoverageNote}</span>
                   ) : null}
                 </div>
-                <p className="ur-story-title">{activeStoryObj.text.title}</p>
+                {activeStoryHeadline ? (
+                  <p className="ur-story-title" data-testid="ur-story-title">{activeStoryHeadline}</p>
+                ) : null}
+                {storyChips.length > 1 ? (
+                  desktop ? (
+                    <div
+                      ref={storyChipsRef}
+                      className="ur-story-chips"
+                      role="group"
+                      aria-label="自选看点"
+                      data-testid="ur-story-chips"
+                    >
+                      {storyChipButtons}
+                    </div>
+                  ) : (
+                    <HScroll className="ur-story-scroll" label="自选看点">
+                      <div
+                        ref={storyChipsRef}
+                        className="ur-story-chips"
+                        role="group"
+                        aria-label="自选看点"
+                        data-testid="ur-story-chips"
+                      >
+                        {storyChipButtons}
+                      </div>
+                    </HScroll>
+                  )
+                ) : null}
               </div>
             ) : null}
 
@@ -1221,7 +1318,7 @@ export const UsageReportStudio: React.FC = () => {
                   value={customName}
                   maxLength={MAX_SIGNATURE_LEN}
                   disabled={hideName || exportBusy !== null}
-                  placeholder={baseView.owner.name ? `默认：${baseView.owner.name}` : '输入想印在海报上的名字'}
+                  placeholder={hideName ? '已隐藏姓名' : (baseView.owner.name ? `默认：${baseView.owner.name}` : '输入想印在海报上的名字')}
                   autoComplete="off"
                   spellCheck={false}
                   data-testid="ur-custom-name"

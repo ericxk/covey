@@ -94,7 +94,8 @@
 
   .cv .ur-day-btn:focus-visible,
   .cv .ur-inline-btn:focus-visible,
-  .cv .ur-poster-btn:focus-visible {
+  .cv .ur-poster-btn:focus-visible,
+  .cv .ur-story-chip:focus-visible {
     outline: 2px solid var(--ui-ring);
     outline-offset: 2px;
   }
@@ -256,6 +257,60 @@
     line-height: 1.45;
     color: var(--ui-ink);
     overflow-wrap: anywhere;
+  }
+
+  /* 自选看点小签：桌面紧凑折行克制不抢主角，手机通过 HScroll 单行横滑 */
+  .cv .ur-story-chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-1) var(--sp-2);
+    margin-top: var(--sp-2);
+    min-width: 0;
+  }
+
+  .cv .ur-story-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: var(--ui-ctl-sm);
+    max-width: 100%;
+    padding: 0 10px;
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-r-pill);
+    background: transparent;
+    color: var(--ui-ink-2);
+    font: inherit;
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    line-height: 1.3;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+    transition:
+      background-color var(--ui-dur-color) var(--ui-ease),
+      border-color var(--ui-dur-color) var(--ui-ease),
+      color var(--ui-dur-color) var(--ui-ease);
+  }
+
+  @media (hover: hover) {
+    .cv .ur-story-chip:hover:not(:disabled):not([aria-pressed="true"]) {
+      border-color: var(--ui-line-strong);
+      background: var(--ui-hover);
+      color: var(--ui-ink);
+    }
+  }
+
+  .cv .ur-story-chip[aria-pressed="true"] {
+    border-color: var(--ui-brand);
+    background: var(--ui-brand-tint);
+    color: var(--ui-brand-ink);
+    font-weight: var(--fw-semibold);
+  }
+
+  .cv .ur-story-chip:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
 
   /* 主按钮组：主操作独占满宽，辅助操作两列等宽，窄列下文字不挤断 */
@@ -508,7 +563,8 @@
   @media (prefers-reduced-motion: reduce) {
     .cv .ur-day-btn,
     .cv .ur-inline-btn,
-    .cv .ur-poster-btn {
+    .cv .ur-poster-btn,
+    .cv .ur-story-chip {
       transition: none;
     }
   }
@@ -564,6 +620,38 @@
 
     .cv .ur-desk {
       position: static;
+    }
+
+    /* 手机自选看点：HScroll 单行横滑，视觉 36px 轻胶囊 + 上下 4px 透明边凑满 44px 触控热区，零横向溢出 */
+    .cv .ur-story-scroll {
+      display: block;
+      width: 100%;
+      max-width: 100%;
+      margin-top: var(--sp-1);
+    }
+
+    .cv .ur-story-scroll .ur-story-chips {
+      flex-wrap: nowrap;
+      gap: var(--hit-gap);
+      width: max-content;
+      margin-top: 0;
+    }
+
+    .cv .ur-story-chip {
+      height: var(--hit);
+      min-height: var(--hit);
+      padding: 0 var(--sp-3);
+      border: var(--sp-1) solid transparent;
+      border-left-width: 0;
+      border-right-width: 0;
+      border-radius: var(--ui-r-pill);
+      background-clip: padding-box;
+      box-shadow: inset 0 0 0 1px var(--ui-line-strong);
+    }
+
+    .cv .ur-story-chip[aria-pressed="true"] {
+      border-color: transparent;
+      box-shadow: inset 0 0 0 1px var(--ui-brand);
     }
 
     .cv .ur-inline-btn {
@@ -648,7 +736,8 @@
 
   @media (pointer: coarse) {
     .cv .ur-day-btn,
-    .cv .ur-hide-toggle {
+    .cv .ur-hide-toggle,
+    .cv .ur-story-chip {
       min-height: var(--hit);
     }
   }

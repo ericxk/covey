@@ -82,13 +82,27 @@
       k.text(sp.to, r1 - 8, 108, {size: 34, weight: 900, fill: c.ink, anchor: 'end', mono: true}),
       k.text(sp.toSub, r1 - 8, 130, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end'}),
 
-      // 中央硬票运程框（有看点换核时以当前看点为主数字，否则保留累计工时）
-      `<rect x="${l1}" y="146" width="${s1 - 12}" height="86" fill="${c.fare}" stroke="${c.ink}" stroke-width="1.8"/>`,
-      k.numUnit(hero ? hero.num : k.one(m.hours), hero ? hero.unit : '小时', l1 + 16, 208, {
-        size: 54, unitSize: 20, weight: 900, unitWeight: 700, fill: c.ink, width: 225, track: -2, dx: 7,
-      }),
-      k.text(hero ? hero.label : roundLabel, r1 - 24, 184, {size: 20, weight: 800, fill: c.accent, anchor: 'end', width: 210, num: true}),
-      k.text(hero ? (hero.sub || roundLabel) : `折合 ${k.one(m.workdays)} 个工作日`, r1 - 24, 212, {size: 14, weight: 700, fill: c.muted, anchor: 'end', width: 210}),
+      // 中央硬票运程框（看点换核态将副注排在下方通栏防 30 天环比/纪录长文截断，纯工时态保留原两栏布局）
+      ...(hero ? [
+        `<rect x="${l1}" y="144" width="${s1 - 12}" height="92" fill="${c.fare}" stroke="${c.ink}" stroke-width="1.8"/>`,
+        k.numUnit(hero.num, hero.unit, l1 + 16, 193, {
+          size: 46, unitSize: 18, weight: 900, unitWeight: 700, fill: c.ink, width: 228, track: -1.5, dx: 6,
+        }),
+        k.text(hero.since ? `${hero.label} · ${hero.since}` : hero.label, r1 - 24, 188, {
+          size: 19, weight: 800, fill: c.accent, anchor: 'end', width: 204, num: true,
+        }),
+        `<line x1="${l1 + 14}" y1="205" x2="${r1 - 24}" y2="205" stroke="${c.rule}" stroke-opacity="0.55" stroke-width="1"/>`,
+        k.text(hero.sub || roundLabel, l1 + 16, 225, {
+          size: 13.5, weight: 700, fill: c.muted, width: s1 - 44, num: true,
+        }),
+      ] : [
+        `<rect x="${l1}" y="146" width="${s1 - 12}" height="86" fill="${c.fare}" stroke="${c.ink}" stroke-width="1.8"/>`,
+        k.numUnit(k.one(m.hours), '小时', l1 + 16, 208, {
+          size: 54, unitSize: 20, weight: 900, unitWeight: 700, fill: c.ink, width: 225, track: -2, dx: 7,
+        }),
+        k.text(roundLabel, r1 - 24, 184, {size: 20, weight: 800, fill: c.accent, anchor: 'end', width: 210, num: true}),
+        k.text(`折合 ${k.one(m.workdays)} 个工作日`, r1 - 24, 212, {size: 14, weight: 700, fill: c.muted, anchor: 'end', width: 210}),
+      ]),
 
       // 主票底部乘车人、日期与核验印（实时态不与右上“截至 HH:MM”重复）
       k.seal(view.owner, l1, 248, 34, c.ink),
