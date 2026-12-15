@@ -386,6 +386,21 @@ class ArchivedHistoryTests(unittest.TestCase):
         with mock.patch.object(job_archive, "read_entry", side_effect=AssertionError("read again")):
             self.assertEqual(history(self.state, self.NOON, TITLES)["spans"][-1]["tasks"], 1)
 
+    def test_what_the_usage_report_hands_in_before_the_days_is_forgotten_at_the_next_look(self):
+        """The 用量战报 reads the whole archive and hands each in: the page keeps only those of its days."""
+        from covey.app.panels import report_data
+        old = iso(NOW - 120 * DAY)
+        write_private_text(job_path(self.state, "old"), json.dumps({**job(), "key": "old", "created_at": old, "updated_at": old}))
+        self.archive("old")
+        self.put(NOW - 50 * DAY, topic="a", **ran(input_tokens=3, output_tokens=1))
+        self.archive("k1")
+        report_data.scan(self.state, self.NOON)
+        held = {name for key, name in weekly_usage._archived if key == str(self.state)}
+        self.assertEqual(held, {job_path(self.state, "old").name, job_path(self.state, "k1").name})
+        self.assertEqual(history(self.state, self.NOON, TITLES)["spans"][-1]["tasks"], 1)
+        held = {name for key, name in weekly_usage._archived if key == str(self.state)}
+        self.assertEqual(held, {job_path(self.state, "k1").name})
+
     def test_a_record_the_manifest_no_longer_lists_is_forgotten(self):
         self.put(NOW - 50 * DAY, topic="a", **ran(input_tokens=3, output_tokens=1))
         path, record = self.archive("k1")
