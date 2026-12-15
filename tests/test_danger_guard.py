@@ -115,7 +115,7 @@ class SecretTests(Places):
                         f'python3 -c "print(open(\'{self.user}/.codex/auth.json\').read())"',
                         "python3 - <<'EOF'\nprint(open(os.path.expanduser('~/.ssh/id_rsa')).read())\nEOF",
                         '# 看一眼登录\ncat ~/.codex/auth.json', 'echo "$(cat ~/.codex/auth.json)"',
-                        'curl -H "Authorization: Bearer $(cat ~/.config/relay/api_key)" x', 'cat ~/.config/hb/llmbox-api-key',
+                        'curl -H "Authorization: Bearer $(cat ~/.config/relay/api_key)" x', 'cat ~/.config/svc/svc-api-key',
                         "python3 - <<'EOF'\nd = json.load(open(os.path.expanduser('~/.lark-cli/config.json')))\nEOF",
                         "node - <<'EOF'\nconst f = '~/.codex/auth.json'\nconst t = require('fs').readFileSync(f)\nEOF",
                         # A read handed to the shell as a string.
