@@ -45,6 +45,10 @@
     const t1x = 28, t1y = 32, t1w = 544, t1h = 312;
     const l1 = 30, r1 = t1w - 30, s1 = r1 - l1;
     const roundLabel = m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`;
+    const heroSubBase = hero ? (hero.sub || roundLabel) : '';
+    const heroSub = hero && hero.since && !heroSubBase.includes(hero.since)
+      ? `${heroSubBase} · ${hero.since}`
+      : heroSubBase;
     const showNs = ns && (!hero || hero.key !== 'nonstop');
     const midRouteTxt = showNs
       ? (ns.ongoing ? `已连续运转 ${k.one(ns.hours)} 小时` : `连续不停机 ${k.one(ns.hours)} 小时`)
@@ -88,11 +92,11 @@
         k.numUnit(hero.num, hero.unit, l1 + 16, 193, {
           size: 46, unitSize: 18, weight: 900, unitWeight: 700, fill: c.ink, width: 228, track: -1.5, dx: 6,
         }),
-        k.text(hero.since ? `${hero.label} · ${hero.since}` : hero.label, r1 - 24, 188, {
+        k.text(hero.label, r1 - 24, 188, {
           size: 19, weight: 800, fill: c.accent, anchor: 'end', width: 204, num: true,
         }),
         `<line x1="${l1 + 14}" y1="205" x2="${r1 - 24}" y2="205" stroke="${c.rule}" stroke-opacity="0.55" stroke-width="1"/>`,
-        k.text(hero.sub || roundLabel, l1 + 16, 225, {
+        k.text(heroSub, l1 + 16, 225, {
           size: 13.5, weight: 700, fill: c.muted, width: s1 - 44, num: true,
         }),
       ] : [
