@@ -122,6 +122,7 @@ class SecretTests(Places):
                         "python3 - <<'EOF'\nimport os\nos.system('cat ~/.codex/auth.json')\nEOF",
                         'python3 -c "import os; os.system(\'cat ~/.netrc\')"',
                         "node -e \"require('child_process').execSync('cat ~/.ssh/id_rsa')\"",
+                        "python3 - <<'EOF'\nfrom subprocess import Popen\nPopen(['cat', '~/.netrc'])\nEOF",
                         # A login directory read whole, or a glob that takes its login in.
                         'grep -rn token ~/.codex/', "rg -g '*.json' token ~/.codex", 'tar czf - ~/.ssh', 'cp -r ~/.codex /x/b',
                         'rsync -a ~/.codex/ /x/b', 'cat ~/.codex/*', 'grep -rn oauth_token ~/.config/gh'):
@@ -151,6 +152,8 @@ class SecretTests(Places):
                         "python3 - <<'EOF'\nP = '~/.ssh/id_rsa'\nRUN = 'cat x'\nEOF",
                         "python3 - <<'EOF'\nDOC = '''\nrun cat ~/.codex/auth.json\n'''\nprint(open('x').read())\nEOF",
                         "python3 - <<'EOF'\nCASES = [\"os.system('cat ~/.netrc')\", 'ls']\nEOF",
+                        # Calls named like a shell's that are not one.
+                        "python3 - <<'EOF'\nprint(platform.system(), '~/.ssh/id_rsa')\ncur.execute(q)  # ~/.netrc\nEOF",
                         # A login directory searched without -r, one of its parts, its other files, a directory of more.
                         'grep token ~/.codex', 'rg -n hooks ~/.claude/skills', 'cat ~/.codex/*.toml', 'ls ~/.codex/*',
                         'grep -r model ~/.config', 'rg -n PreToolUse ~/.claude', 'grep -r Host ~/.ssh',

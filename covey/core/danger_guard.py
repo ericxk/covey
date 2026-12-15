@@ -84,8 +84,11 @@ SECRET_WORDS = re.compile(r"token|secret|credential|creds|passw|api[_-]?key|acce
 INLINE = (r"(?:\.codex/auth\.json|\.claude/\.credentials\.json|\.lark-cli/config\.json|\.ssh/id_[a-z0-9_]+(?!\.pub)\b"
           r"|\.netrc\b|\.git-credentials|\.aws/credentials|\.kube/config\b|\.docker/config\.json|\.config/gh/hosts\.yml)")
 # A line of code that reads a file: a credential path on it is read, one elsewhere (a list of names) is not ...
+# ... or hands a command to the shell or a program: os.system, Popen, execSync, execvp, spawnSync (not platform.system,
+# a cursor's execute or exec_module).
 READS_FILE = re.compile(r"open\(|read_text\(|read_bytes\(|expanduser\(|readFileSync|json\.load|\bcat\b|subprocess"
-                        r"|\bsystem\(|\bexec\w*\(|\bspawn\w*\(")  # ... or hands a command to the shell (os.system, execSync).
+                        r"|(?:\bos\.|(?<![\w.]))system\(|\bPopen\(|\bcheck_(?:output|call)\(|\bget(?:status)?output\("
+                        r"|\b(?:exec|spawn)(?:Sync|File|FileSync|[lv]p?e?)?\(")
 # ... or a line giving a name the path as its whole value (``P = '~/.codex/auth.json'``) in code that reads a file.
 NAMED_PATH = re.compile(r"\s*(?:(?:const|let|var)\s+)?[A-Za-z_]\w*\s*=\s*[rbf]?['\"]\Z")
 # A string literal of code: a triple-quoted one over its lines, else one on a line.
