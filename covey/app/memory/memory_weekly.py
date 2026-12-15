@@ -582,20 +582,22 @@ def check(state_dir, home, ask, *, now=None) -> int:
         except Failed as exc:
             failed = exc
     by_code = {row["code"]: row["ref"] for row in shown}
-    chosen, taken = [], set()
-    for item in answer:  # Two proposals never put the same entry away, nor one put away the line another keeps.
+    chosen, gone, kept = [], set(), set()
+    # Two proposals never put the same entry away, nor one put away the line another keeps; two may keep the same one.
+    for item in answer:
         row = archived(item, shown, now=now)
         if row is None:
             continue
+        items = set(row["items"])
         keep = by_code[str(item["keep"])] if item["kind"] in ("duplicate", "conflict") else ""
-        named = set(row["items"]) | ({keep} if keep else set())
-        if taken & named:
+        if items & (gone | kept) or keep in gone:
             continue
         chosen.append(row)
-        taken |= named
+        gone |= items
+        kept |= {keep} - {""}
         if len(chosen) == PER_RUN:
             break
-    idle = unused(state_dir, entries, stamp, taken=taken)
+    idle = unused(state_dir, entries, stamp, taken=gone | kept)
     rows = chosen + ([idle] if idle else [])
     put = memstore.review_put_many(state_dir, rows, now=now) if rows else []
     if failed is not None:

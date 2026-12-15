@@ -729,16 +729,18 @@ def reopen(state_dir, token, *, who="owner", now=None) -> tuple[list, list]:
     review_close) open again, as ``undo`` takes their change back: (the keys opened, the keys turned down). A 收起建议
     (type archive) that was taken is turned down instead: its undo put those entries back, which says keep them, and open
     again it would hold the weekly 体检 until it expires, then let the same entries be proposed once more
-    (app/memory/memory_weekly.py)."""
+    (app/memory/memory_weekly.py). The turning down has an undo token of its own: 记录 lists it with 撤销, and that 撤销
+    opens the item again as one of 不要 would."""
     if not token:
         return [], []
     opened, kept = [], []
+    turned = "u-" + secrets.token_hex(6)
     for item in memstore.review_items(state_dir, states=("accepted", "rejected", "expired")):
         if item.get("token") != token:
             continue
         key = str(item["key"])
         if item.get("type") == "archive" and item["state"] == "accepted":
-            memstore.review_set(state_dir, key, "rejected", by=who, now=now, token="", refs=[], action="")
+            memstore.review_set(state_dir, key, "rejected", by=who, now=now, token=turned, refs=[], action="")
             kept.append(key)
         else:
             memstore.review_set(state_dir, key, "open", by=who, now=now, token="", refs=[], action="")
