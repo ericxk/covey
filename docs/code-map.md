@@ -458,6 +458,7 @@
 | `core/completion.py` | One post-root deadline, independent of model-request retry policy |
 | `core/context_breakdown.py` | Estimate how a session's active context window breaks down across tool output, chat, system/tools, rules and … |
 | `core/criteria.py` | A topic's completion criteria (完成标准) |
+| `core/danger_guard.py` | 本机高危命令拦截: four things a topic's own Harness does not do on this machine before the owner said yes, read from … |
 | `core/defaults.py` | Product defaults, separate from provider-native default metadata |
 | `core/deliveries.py` | Supplements sent into a running task: one delivery record each |
 | `core/delivery_pipeline.py` | 交付进度: where the changes are between landing on main and being live on this machine's Bridge and web page, and … |
@@ -477,7 +478,7 @@
 | `core/dropped_config.py` | What a deployment configured that this release no longer uses |
 | `core/env.py` | Environment variable names: `COVEY_<X>` is the name, `LARK_BRIDGE_<X>` the old one that still works |
 | `core/extensions.py` | Optional extension packages: which are enabled, where they are found, the data and features they add |
-| `core/fact_check.py` | A turn's reply looked at against what is there, without a model (实查观测) |
+| `core/fact_check.py` | A turn's reply looked at against what is there, without a model (实查) |
 | `core/failure.py` | Why a turn did not succeed and what can be done next, in plain words |
 | `core/failure_rules.py` | What a failure's words, or the structured code it came with, mean in Covey's failure codes or in a reason of … |
 | `core/figure.py` | `covey figure`: `guide` prints how a figure is drawn and put in a reply |
@@ -622,6 +623,7 @@
 | `core/serving.py` | The thread a local HTTP server serves on |
 | `core/session_guard.py` | Block only the affected native identity |
 | `core/session_state.py` | A topic's native session id in its state file, read (read_session_id) and replaced only from the revision it … |
+| `core/shell_words.py` | How a shell command line falls into the simple commands it runs, read from its words alone (nothing runs) |
 | `core/shown_images.py` | Which files a checkpoint's `show_images` may name |
 | `core/source_book.py` | The owner's messages the Bridge still acts on, kept so a recall or an edit of one is noticed |
 | `core/spaces.py` | Spaces: the chats the Bridge works in, and what each is for |
@@ -834,5 +836,5 @@
 
 ### bin
 
-入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bg.py`、`covey_bridge.py`、`covey_browser.py`、`covey_browser_mcp.py`、`covey_butler_mcp.py`、`covey_checkpoint.py`、`covey_codex_quota.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_figure.py`、`covey_git_guard.py`、`covey_history.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_tool_guard.py`、`covey_ui.py`、`covey_web.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
+入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bg.py`、`covey_bridge.py`、`covey_browser.py`、`covey_browser_mcp.py`、`covey_butler_mcp.py`、`covey_checkpoint.py`、`covey_codex_quota.py`、`covey_danger_guard.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_figure.py`、`covey_git_guard.py`、`covey_history.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_tool_guard.py`、`covey_ui.py`、`covey_web.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
 <!-- code-map:end -->

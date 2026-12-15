@@ -96,8 +96,8 @@ from covey.app.panels import revisits
 from covey.app.turns import auto_retry
 from covey.app.project import lead_harness, project_context, project_end, project_lead, triage as triage_flow
 from covey.app.artifacts import write_result_file
-from covey.core import (avatars, board_read, collab, collab_records, failure, file_cache, project_checklist, projects, quota_hold, topic_first, triage,
-                        turn_source, waiting)
+from covey.core import (avatars, board_read, collab, collab_records, fact_check, failure, file_cache, project_checklist, projects, quota_hold,
+                        topic_first, triage, turn_source, waiting)
 from covey.core.checkpoint import read_checkpoint, turn_summary
 from covey.core.history_storage import append_history
 from covey.core.jobs import (find_job_record, job_field, job_key, job_path, owner_stopped, read_job_record, topic_job_records,
@@ -1268,17 +1268,19 @@ def end_receipt_id(key: str) -> str:
 
 def end_receipt(state_dir, project_id, topic, key, record, whole) -> dict:
     """The ``thread_end`` receipt of the member turn ``key`` (``record``, ended): "T12 的任务 #41 做完：<turn_summary>（全文 <path>）",
-    ``whole`` where its whole reply is kept ('' for none)."""
+    ``whole`` where its whole reply is kept ('' for none). The 实查 line of its reply (core/fact_check.py note) goes before
+    the path, so the lead weighs what the reply says against what was not found."""
     status = str(record.get("status") or "")
     checkpoint = str(record.get("checkpoint_path") or "")
     cp = read_checkpoint(Path(checkpoint)) if checkpoint else {}
     head = f"{topic_label(Path(state_dir), topic) or topic[:8]} 的任务 #{record.get('job_id')} {RESULTS.get(status, status)}"
     artifacts = [str(item) for item in (cp.get("artifacts") or ()) if item][:2] if isinstance(cp, dict) else []
     art_note = f"；产物：{'、'.join(artifacts)}" if artifacts else ""
+    checked = fact_check.note(record.get(fact_check.FIELD) or {})
     tail = f"（全文 {whole}）" if whole else ""
-    room = max(80, min(END_SUMMARY_CHARS, RECEIPT_CHARS - len(head) - len(art_note) - len(tail) - 2))
+    room = max(80, min(END_SUMMARY_CHARS, RECEIPT_CHARS - len(head) - len(art_note) - len(checked) - len(tail) - 2))
     said = turn_summary(record, cp, room)
-    body = head + (f"：{said}" if said else "") + art_note + tail
+    body = head + (f"：{said}" if said else "") + art_note + checked + tail
     return project_lead.add_receipt(state_dir, project_id, "thread_end", body, thread=topic,
                                     relayed=relayed_to_owner(state_dir, key),
                                     receipt_id=end_receipt_id(key), job=key)

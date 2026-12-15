@@ -74,6 +74,8 @@ class BridgeReplyJob:
     # Archived pre-polish reply path and polish flag (app/turns/reply_polish.py); saved only when set.
     raw_reply_artifact_path: str = _state("")
     polished_reply: bool = _state(False)
+    # The 实查 line shown under the reply (core/fact_check.py note), set once the turn has ended; '' for none.
+    fact_note: str = _state("")
     recent_questions: list[str] = field(default_factory=list)
     # History as seen at enqueue time. The worker must build prompts from this
     # snapshot, not from a fresh read: with a queue backlog, re-reading would

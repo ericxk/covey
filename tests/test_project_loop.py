@@ -1630,6 +1630,17 @@ class ReceiptTest(Case):
         self.assertEqual(item["text"], f"T41 的任务 #41 做完：导出好了，12 张表一致（全文 {path}）")
         self.assertEqual(path.read_text(), "## 结论\n\n导出好了，12 张表一致\n\n明细见下")
 
+    def test_the_receipt_says_what_the_reply_named_that_was_not_found(self):
+        self.thread(THREAD, "迁移", 41)
+        found = {"files": {"named": 1, "unfound": ["core/gone.py"]}, "commits": {"named": 0, "unknown": []},
+                 "tests": {"claimed": True, "ran": False}, "cut": False, "ms": 3}
+        self.after(self.job(THREAD, final_text="改好了，测试全部通过", fact_check=found))
+        path = self.state / "result-files" / f"{job_key('om_t1', 41)}.md"
+        [item] = project_loop.unread(self.state, PID)
+        self.assertEqual(item["text"], "T41 的任务 #41 做完：改好了，测试全部通过"
+                         "（实查提醒：提到的 `core/gone.py` 在本机没找到；说测试通过了，但这一轮没跑过测试命令，请再核对一下。）"
+                         f"（全文 {path}）")
+
     def test_a_long_replys_summary_is_cut_to_300_and_the_path_stays_whole(self):
         self.thread(THREAD, "迁移", 41)
         self.after(self.job(THREAD, final_text="结论" * 1000))

@@ -59,19 +59,31 @@ def merge_hooks(*given) -> dict:
     return merged
 
 
-def home_hooks(ctx) -> dict:
-    """The home-search hook (backends/claude/tool_guard.py) of a turn started from the home its topic works from
-    (core/home.py ``of``: the one a topic that started in the home started in, so a service moved to another home keeps
-    it; the service's --workdir for any other): no Bash, Grep or Glob call of it walks the whole home unbounded. Empty
-    for a turn in another directory, or on a device (the hook would run there, where this machine's script is not)."""
+def started_home(ctx) -> str:
+    """The home a turn started from: its topic's (core/home.py ``of``: the one a topic that started in the home started in,
+    so a service moved to another home keeps it; the service's --workdir for any other) when the turn's directory is it;
+    '' for a turn in another directory, or on a device."""
     if getattr(ctx, "device", "") or not getattr(ctx, "default_workdir", None) or not getattr(ctx, "workdir", None):
-        return {}
+        return ""
     home = homes.of(ctx)
     try:
-        started_there = Path(ctx.workdir).resolve() == Path(home).resolve()
+        return str(home) if Path(ctx.workdir).resolve() == Path(home).resolve() else ""
     except (OSError, RuntimeError):
-        return {}
-    return tool_guard.home_search_settings(home) if started_there else {}
+        return ""
+
+
+def home_hooks(ctx) -> dict:
+    """The home-search hook (backends/claude/tool_guard.py) of a turn started from the home (``started_home``): no Bash,
+    Grep or Glob call of it walks the whole home unbounded. Empty for a turn elsewhere, or on a device (the hook would run
+    there, where this machine's script is not)."""
+    home = started_home(ctx)
+    return tool_guard.home_search_settings(home) if home else {}
+
+
+def guard_hooks(ctx) -> dict:
+    """The hook of a turn held to nothing on this machine (core/danger_guard.py, 本机高危命令拦截): Bash, Read and Grep;
+    from the home (``started_home``) the home-search rule rides on it. Empty on a device: the hook would run there."""
+    return {} if getattr(ctx, "device", "") else tool_guard.guard_settings(started_home(ctx))
 
 
 def md_excludes(ctx) -> list:
@@ -188,9 +200,10 @@ def stream_argv(backend, ctx, session_id=None, *, catalog=False, instructions=""
         argv += subagents.argv(ctx)
         # One --settings: a turn an extension's hook gave a relay (backends/claude/upstream.py), its compaction included,
         # talks to the model through it;
-        # a 代答 turn's shell and edit tools go through its PreToolUse hook (backends/claude/tool_guard.py); a turn started
-        # from the home has the home-search hook (home_hooks), ahead of the extensions' (TURN_HOOKS), in any but a CONSULT one; a topic that keeps off this machine's files leaves the home's
-        # instruction files out (``md_excludes``).
+        # a 代答 turn's shell and edit tools go through its PreToolUse hook (backends/claude/tool_guard.py); a turn held to
+        # nothing has the danger guard's (guard_hooks, the home-search rule with it), a READ or LEAD one started from the
+        # home the home-search hook (home_hooks), ahead of the extensions' (TURN_HOOKS); a CONSULT one none; a topic that
+        # keeps off this machine's files leaves the home's instruction files out (``md_excludes``).
         settings = upstream.settings(ctx)
         excluded = md_excludes(ctx)
         if excluded:
@@ -198,7 +211,7 @@ def stream_argv(backend, ctx, session_id=None, *, catalog=False, instructions=""
         if limit == PROXY:
             settings["hooks"] = tool_guard.settings(ctx.options.get(TOOL_NOTES, ""))
         elif limit != CONSULT:
-            hooks = merge_hooks(home_hooks(ctx), ctx.options.get(TURN_HOOKS))
+            hooks = merge_hooks(home_hooks(ctx) if limit else guard_hooks(ctx), ctx.options.get(TURN_HOOKS))
             if hooks:
                 settings["hooks"] = hooks
         argv += ["--settings", json.dumps(settings, ensure_ascii=False)] if settings else []

@@ -169,7 +169,7 @@ class AgyHookTest(unittest.TestCase):
         with home as path:
             self.assertTrue((path / ".gemini" / "config" / HOOKS_FILE).is_symlink())
             self.assertFalse((path / BUDGET_STATE).exists())
-            self.assertIn("tool budget is left out", home.note)
+            self.assertIn("Covey's hooks are left out", home.note)
         for budget in (None, {}, {"calls": 0, "text": "x"}):
             with self.home(budget, "{}") as path:
                 self.assertTrue((path / ".gemini" / "config" / HOOKS_FILE).is_symlink(), budget)

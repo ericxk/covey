@@ -1467,8 +1467,8 @@ class ClaudeHandoffSummaryTests(unittest.TestCase):
             self.assertEqual(self.summarize(run_id="handoff-r3")[1], "写好了")
         self.assertEqual(runs, ["handoff-r3"])
         argv = self.argv()
-        # The relay's env, beside the home-search hook of a turn started from the home (backends/claude/argv.py home_hooks).
-        home = claude_argv.home_hooks(self.context("handoff"))
+        # The relay's env, beside the 本机高危命令拦截 hook of a turn held to nothing (backends/claude/argv.py guard_hooks).
+        home = claude_argv.guard_hooks(self.context("handoff"))
         self.assertEqual(json.loads(argv[argv.index("--settings") + 1]), {"env": settings, "hooks": home})
 
 

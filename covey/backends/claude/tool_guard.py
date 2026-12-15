@@ -18,6 +18,10 @@ Edit, Write, MultiEdit or NotebookEdit call. Anything that goes wrong in here re
 recursive search with no depth limit over the whole home: the home-search rule every Harness's shell gets, in
 core/home_search.py (``search_refusal``), which lets the call run when anything goes wrong in it.
 
+A turn held to nothing (no tool limit) on this machine has core/danger_guard.py's hook instead of the home-search one
+(``guard_settings``, bin/covey_danger_guard.py): 本机高危命令拦截 on Bash, Read and Grep, and from the home the same
+home-search rule in that one process.
+
 ``shim`` (``--mode shim <命令名> <参数…>``): not a hook but what the search shims in ``<数据根>/bin`` (core/home.py
 ``SEARCH_SHIMS``) ask before they run the real program: core/home_search.py ``shim_main``, the same rule. For the shims
 bin/covey_tool_guard.py loads core/home_search.py alone; ``main`` here takes the mode too.
@@ -35,7 +39,8 @@ from covey.core.home_search import (SEARCH_HOOKED, SHIM_REFUSED, bash_refusal, c
 
 # This module's names, and those of the home-search rule that moved to core/home_search.py and stay importable from here.
 __all__ = ["BASH_WORDS", "HOME_SEARCH", "HOOKED", "MODES", "PROXY_MODE", "SEARCH_HOOKED", "SHIM_MODE", "SHIM_REFUSED",
-           "TOOLS", "bash_refusal", "command_refusal", "covers_home", "find_targets", "home_search_settings", "main",
+           "TOOLS", "bash_refusal", "command_refusal", "covers_home", "find_targets", "guard_settings",
+           "home_search_settings", "main",
            "path_refusal", "refusal", "search_refusal", "searcher_targets", "settings", "shim_main", "shim_refusal"]
 
 TOOLS = ("Read", "Grep", "Glob", "Bash", "Edit", "Write")  # What --tools gives a 代答 turn.
@@ -183,6 +188,17 @@ def home_search_settings(home, *, python=None, script=None) -> dict:
         script = entry_script("covey_tool_guard.py")
     command = shlex.join([python or sys.executable, "-B", str(script), "--mode", HOME_SEARCH, "--home", str(home)])
     return {"PreToolUse": [{"matcher": "|".join(SEARCH_HOOKED), "hooks": [{"type": "command", "command": command}]}]}
+
+
+def guard_settings(home="") -> dict:
+    """The ``hooks`` of a turn held to nothing (core/danger_guard.py, 本机高危命令拦截): its ``--hook claude`` before
+    every Bash, Read and Grep call; with the ``home`` the turn started from, Glob too and the home-search rule in the same
+    process (``home_search_settings``'s, one hook instead of two)."""
+    from covey.core.paths import entry_script
+    command = shlex.join([sys.executable, "-B", str(entry_script("covey_danger_guard.py")), "--hook", "claude",
+                          *(["--home", str(home)] if home else [])])
+    tools = ("Bash", "Read", "Grep", *(("Glob",) if home else ()))
+    return {"PreToolUse": [{"matcher": "|".join(tools), "hooks": [{"type": "command", "command": command}]}]}
 
 
 def main(argv=None, stdin=None) -> int:

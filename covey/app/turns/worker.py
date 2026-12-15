@@ -312,7 +312,7 @@ def process_bridge_reply_job(job: Any, ctx: Any, *, harness, runtime, messenger,
     rules_sent.settle(ctx, job, turn.status, runtime.log)
     if turn.status in ("done", "waiting_user"):
         context_summary.settle(ctx, job, harness, runtime.log)
-        fact_check.settle(ctx, job, turn.final_text, runtime.log)  # What the reply names, looked at without a model.
+        job.fact_note = fact_check.settle(ctx, job, turn.final_text, runtime.log)  # What the reply names, looked at without a model.
         project_lead.pack_settle(ctx, job, runtime.log)
     if turn.status != "waiting_user":  # A track of the butler keeps its session a while, or forgets it (app/butler/butler_tracks.py).
         butler_tracks.release_pointer(ctx, job, harness, runtime, status=turn.status)

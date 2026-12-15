@@ -11,7 +11,8 @@ whether the Harness's cache variables point into the run directory; a taken-over
 directory (its own AGENTS.md says where outputs go). ``env`` is what every Harness process gets: ``COVEY_HOME``,
 ``COVEY_TOPIC``, ``COVEY_STATE`` and ``<数据根>/bin`` (where ``ensure_shim`` puts the ``covey`` command) first on
 ``PATH``. Next to it ``ensure_shim`` writes the search shims (``SEARCH_SHIMS``): ``rg``, ``find``, ``du`` ... that refuse a
-recursive search of the whole home for every Harness (docs/harnesses.md 主目录搜索垫片).
+recursive search of the whole home for every Harness (docs/harnesses.md 主目录搜索垫片), and the shims of 本机高危命令拦截
+(``DANGER_SHIMS``: ``lark-cli`` and ``rm``, and the git shim's ``push``; core/danger_guard.py).
 """
 from __future__ import annotations
 
@@ -34,8 +35,12 @@ SEED_MARK = ".covey-home"  # In a home Covey made (seed_home); a taken-over dire
 SHIM = "covey"  # <数据根>/bin/covey: ``covey repo …``, ``covey memory …``, ``covey device …`` and ``covey history …`` (ensure_shim).
 SEARCH_SHIMS = ("rg", "find", "fd", "du", "tree", "grep", "ls")  # <数据根>/bin/<name>: the search shims (SEARCH_SHIM_TEXT).
 SHIM_MARK = "Covey 的搜索垫片"  # In every search shim: ensure_shim never overwrites a file without it.
-GIT_SHIM = "git"  # <数据根>/bin/git: 仓库出口检查's commit guard (GIT_SHIM_TEXT, core/git_guard.py).
+GIT_SHIM = "git"  # <数据根>/bin/git: 仓库出口检查's commit guard (core/git_guard.py) and push's 高危命令拦截 (GIT_SHIM_TEXT).
 GIT_SHIM_MARK = "Covey 的 git 垫片"  # In the git shim: ensure_shim never overwrites a ``git`` without it.
+# <数据根>/bin/<name>: 本机高危命令拦截's shims (DANGER_SHIM_TEXT, core/danger_guard.py): lark-cli sending to Feishu, rm
+# deleting a whole home, repository or the root.
+DANGER_SHIMS = ("lark-cli", "rm")
+DANGER_SHIM_MARK = "Covey 的高危命令垫片"  # In each of them: ensure_shim never overwrites a file without it.
 SLUG_CHARS = 24
 # Each rule of working from the home, word for word, by key and by where it is said: ``agents`` its line in the home's
 # AGENTS.md standard part (RULES), ``turn`` its line in each turn's home block of a topic that uses this machine and
@@ -665,10 +670,12 @@ real "$@"
 """
 
 
-# The git shim: with COVEY_REPO_GUARD on (and COVEY_REPO_GUARD_SKIP not), a Harness process's ``git commit`` asks
-# core/git_guard.py first and is not run when it says no (3); anything else runs the real git at once, in sh alone.
+# The git shim: a Harness process's ``git push`` asks core/danger_guard.py first (本机高危命令拦截: forcing or deleting
+# main or master) and is not run when it says no (3); with COVEY_REPO_GUARD on (and COVEY_REPO_GUARD_SKIP not), its
+# ``git commit`` asks core/git_guard.py the same way; anything else runs the real git at once, in sh alone.
 GIT_SHIM_TEXT = """#!/bin/sh
 # Covey 的 git 垫片（Covey 生成，升级时重写）：Harness 进程的 PATH 里，这个目录在最前。
+# git push 强推或删除 main/master 时，没有用户同意就不推（core/danger_guard.py）；
 # 开了 COVEY_REPO_GUARD 时，git commit 之前查这次要提交的新增行和提交说明，有 Covey 的内部说法就不提交；
 # 别的命令、开关关着、判定出错、解释器起不来，一律原样执行真的 git。
 shimdir=${0%/*}
@@ -687,8 +694,6 @@ IFS=$oifs
 [ -n "$git" ] || { echo "git: command not found" >&2; exit 127; }
 export GIT_PAGER=cat
 [ -n "$COVEY_HOME" ] || exec "$git" "$@"
-case "${COVEY_REPO_GUARD:-$LARK_BRIDGE_REPO_GUARD}" in ""|0|[Oo][Ff][Ff]|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]) exec "$git" "$@" ;; esac
-case "${COVEY_REPO_GUARD_SKIP:-$LARK_BRIDGE_REPO_GUARD_SKIP}" in ""|0|[Oo][Ff][Ff]|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]) ;; *) exec "$git" "$@" ;; esac
 sub=
 next=0
 for a; do
@@ -699,11 +704,55 @@ for a; do
     *) sub=$a; break ;;
   esac
 done
+if [ "$sub" = push ]; then
+  [ -f "{bin}/covey_danger_guard.py" ] || exec "$git" "$@"
+  "{python}" -I -S -B "{bin}/covey_danger_guard.py" --shim git "$git" "$@"
+  [ "$?" = 3 ] && exit 1
+  exec "$git" "$@"
+fi
+case "${COVEY_REPO_GUARD:-$LARK_BRIDGE_REPO_GUARD}" in ""|0|[Oo][Ff][Ff]|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]) exec "$git" "$@" ;; esac
+case "${COVEY_REPO_GUARD_SKIP:-$LARK_BRIDGE_REPO_GUARD_SKIP}" in ""|0|[Oo][Ff][Ff]|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]) ;; *) exec "$git" "$@" ;; esac
 [ "$sub" = commit ] || exec "$git" "$@"
 [ -f "{bin}/covey_git_guard.py" ] || exec "$git" "$@"
 "{python}" -I -S -B "{bin}/covey_git_guard.py" --git "$git" -- "$@"
 [ "$?" = 3 ] && exit 1
 exec "$git" "$@"
+"""
+
+
+# 本机高危命令拦截's shims (DANGER_SHIMS): what can only be a send (lark-cli's im, mail or api) or a recursive delete
+# (rm -r) asks core/danger_guard.py with the arguments the shell expanded and is not run when it says no (3); anything
+# else runs the real program at once, in sh alone.
+DANGER_SHIM_TEXT = """#!/bin/sh
+# Covey 的高危命令垫片（Covey 生成，升级时重写）：Harness 进程的 PATH 里，这个目录在最前。
+# lark-cli 往飞书发消息或文件、rm 递归删除根目录、家目录、主目录或整个仓库时，没有用户同意就不执行（core/danger_guard.py）；
+# 别的命令、不在 Covey 的任务里、判定出错、解释器起不来，一律原样执行真程序。
+name=${0##*/}
+shimdir=${0%/*}
+real=
+oifs=$IFS
+IFS=:
+for d in $PATH; do
+  [ -n "$d" ] || d=.
+  [ "$d" = "$shimdir" ] && continue
+  [ -f "$d/$name" ] && [ -x "$d/$name" ] || continue
+  [ "$d/$name" -ef "$0" ] && continue
+  real=$d/$name
+  break
+done
+IFS=$oifs
+[ -n "$real" ] || { echo "$name: command not found" >&2; exit 127; }
+[ -n "$COVEY_HOME" ] || exec "$real" "$@"
+[ -f "{bin}/covey_danger_guard.py" ] || exec "$real" "$@"
+ask=0
+case "$name" in
+  rm) for a; do case "$a" in --) break ;; --recursive) ask=1 ;; --*) ;; -*[rR]*) ask=1 ;; esac; done ;;
+  lark-cli) for a; do case "$a" in im|mail|api) ask=1 ;; esac; done ;;
+esac
+[ "$ask" = 1 ] || exec "$real" "$@"
+"{python}" -I -S -B "{bin}/covey_danger_guard.py" --shim "$name" "$real" "$@"
+[ "$?" = 3 ] && exit 1
+exec "$real" "$@"
 """
 
 
@@ -731,16 +780,22 @@ def git_shim_text(tool_bin=None, python=None) -> str:
     return GIT_SHIM_TEXT.replace("{python}", python or _python()).replace("{bin}", str(tool_bin or BIN_DIR))
 
 
+def danger_shim_text(tool_bin=None, python=None) -> str:
+    return DANGER_SHIM_TEXT.replace("{python}", python or _python()).replace("{bin}", str(tool_bin or BIN_DIR))
+
+
 def _python() -> str:
     import sys
     return sys.executable or "python3"
 
 
 def ensure_shim(root=None, *, tool_bin=None, force=False) -> Path | None:
-    """Write ``<数据根>/bin/covey`` (``SHIM_TEXT``), the search shims (``SEARCH_SHIMS``, ``SEARCH_SHIM_TEXT``) and the
-    git shim (``GIT_SHIM``, ``GIT_SHIM_TEXT``: it does nothing but run the real git unless COVEY_REPO_GUARD is on)
-    naming this release's bin/ when one is missing, names a bin/ that is gone, or ``force`` (a deploy points them at the
-    new release). A file in bin/ without ``SHIM_MARK`` (``GIT_SHIM_MARK``) that is not ``covey`` is never overwritten.
+    """Write ``<数据根>/bin/covey`` (``SHIM_TEXT``), the search shims (``SEARCH_SHIMS``, ``SEARCH_SHIM_TEXT``), the
+    shims of 本机高危命令拦截 (``DANGER_SHIMS``, ``DANGER_SHIM_TEXT``) and the git shim (``GIT_SHIM``, ``GIT_SHIM_TEXT``:
+    it asks about ``push`` and runs the real git for anything else unless COVEY_REPO_GUARD is on) naming this release's
+    bin/ when one is missing, names a bin/ that is gone, or ``force`` (a deploy points them at the new release); a git
+    shim from before the push question is written again. A file in bin/ without ``SHIM_MARK`` (``GIT_SHIM_MARK``,
+    ``DANGER_SHIM_MARK``) that is not ``covey`` is never overwritten.
     The ``covey`` path; None when it cannot be written (a shim that cannot be is skipped: that check is then just not
     made)."""
     data_root = Path(root).expanduser().resolve() if root is not None else data_home()
@@ -757,9 +812,15 @@ def ensure_shim(root=None, *, tool_bin=None, force=False) -> Path | None:
                         mark=SHIM_MARK)
         except OSError:
             continue
+    for name in DANGER_SHIMS:
+        try:
+            _write_shim(target.parent / name, danger_shim_text(tool_bin), tool_bin, "covey_danger_guard.py", force,
+                        mark=DANGER_SHIM_MARK)
+        except OSError:
+            continue
     try:
         _write_shim(target.parent / GIT_SHIM, git_shim_text(tool_bin), tool_bin, "covey_git_guard.py", force,
-                    mark=GIT_SHIM_MARK)
+                    mark=GIT_SHIM_MARK, require_text="covey_danger_guard.py")
     except OSError:
         pass
     return target
