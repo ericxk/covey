@@ -83,22 +83,30 @@ NO_BASIS = ("{item} 标 dropped 要带用户的依据：evidence 写 msg:<消息
             "或 ask:<问题 token>（用户本人答过的题，Bridge 写在他的回答后面）；没有依据就用 project_ask 问用户哪些不做了，不要自己定")
 # What the ``evidence`` of an item turned done must name, one at least: something a reader who did not watch the work (the
 # owner, an independent reviewer, the lead's next session) can look up without asking. "改好了", "搞定了", "OK" name nothing,
-# and an item met on them is how a project gets finished with its work not done. The forms are those leads write: of 745
-# items done on a deployment in daily use, all but one named one of the first seven, and that one when the owner said it.
-# Loose on purpose: a refusal costs the lead a turn, a vague one let through costs no more than before.
+# and an item met on them is how a project gets finished with its work not done. The forms are those leads write: every one
+# of some 750 items done on a deployment in daily use names at least one. Loose on purpose: a refusal costs the lead a turn,
+# a vague one let through costs no more than before; what it stops is a line that only says the work is done.
+# Each form begins with a lookbehind so that it is tried only where a run of its characters begins: without one a run of
+# 8,000 digits was tried from each of its digits again, and took seconds.
 PROOF = re.compile("|".join((
-    r"(?<![0-9A-Za-z])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}(?![0-9A-Za-z])",  # a commit: 94e5a91d (a digit in it, not a word)
-    r"(?<![0-9A-Za-z_\-])[0-9A-Za-z_\-]+\.[A-Za-z][0-9A-Za-z]{1,7}(?![0-9A-Za-z])",  # a file: report.md, c8.json
-    r"[0-9A-Za-z_.~\-]*/[0-9A-Za-z_.~\-]+/",  # a path two levels deep: r1/mockups/, /absolute/runs
-    r"(?<![0-9A-Za-z])(?:T[0-9]{2,6}|[#!][0-9]{2,7})(?![0-9])",  # a topic T1272, its turn #11486, a merge request !574
+    r"(?<![0-9A-Za-z])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}(?![0-9A-Za-z])",  # a commit: 1a2b3c4d (a digit in it, not a word)
+    # a file: report.md, c8.json, 验收截图.png
+    r"(?<![\u4e00-\u9fff0-9A-Za-z_\-])[\u4e00-\u9fff0-9A-Za-z_\-]+\.[A-Za-z][0-9A-Za-z]{1,7}(?![0-9A-Za-z])",
+    # a path two levels deep with a letter in it: r1/mockups/, /absolute/runs (not a date: 2026/12/15)
+    r"(?<![0-9A-Za-z_.~/\-])(?=[0-9A-Za-z_.~/\-]*[A-Za-z])[0-9A-Za-z_.~\-]*/[0-9A-Za-z_.~\-]+/",
+    r"(?<![0-9A-Za-z])(?:T[0-9]{2,6}|[#!][0-9]{2,7})(?![0-9])",  # a topic T12, its turn #42, a merge request !12
     r"(?<![0-9A-Za-z_])(?:msg|ask):[0-9A-Za-z_\-]{4,128}|https?://[^\s]",  # the owner's word (``BASIS``), a link
     r"test_[0-9A-Za-z_]+|tests/",  # a test named
-    # Measured: 18/18, 82.3%, 全量 5380 项过, 127 passed, 第 279 代, 619 行.
-    r"[0-9]+ ?/ ?[0-9]+|[0-9]+(?:\.[0-9]+)? ?%|[0-9]+ ?(?:项|例|代|行|字节|ms|秒|(?i:passed|failed|errors?|tests?|cases?)\b)",
-    r"[0-9]{1,2} ?[-/月] ?[0-9]{1,2} ?日? ?[0-9]{1,2}:[0-9]{2}",  # when the owner said it: 用户 12-11 12:31 确认
+    r"(?:HTTP|status|状态码|返回) ?[1-5][0-9]{2}(?![0-9])",  # what a check got back: HTTP 200, 返回 200
+    # Measured: 12/12, 8.5%, 全量 120 项过, 12 个用例全过, 0 告警, 120 passed, 0.4s, 312 KB, 第 12 代, 120 行. Not 100% (said of
+    # anything done), not 3 个 or 3 条 alone (做了 3 个).
+    r"(?<![0-9./])(?:[0-9]+ ?/ ?[0-9]+(?![0-9/])|[0-9]+\.[0-9]+ ?%|[0-9]+(?:\.[0-9]+)? ?(?:项|例|代|行|字节|秒|告警|报错"
+    r"|[个条] ?(?:单测|测试|用例|回归|检查|告警|报错)|(?:ms|s|KB|MB|GB|(?i:passed|failed|errors?|tests?|cases?))(?![A-Za-z])))",
+    r"(?<![0-9])[0-9]{1,2} ?[-/月] ?[0-9]{1,2} ?[日号]? ?[0-9]{1,2}:[0-9]{2}",  # when the owner said it: 用户 3-14 09:30 确认
 )))
 NO_PROOF = ("{item} 标 done 的 evidence 要带至少一项能核对的凭据：提交短号、产物或报告路径、交付或审查话题的 T 号、实测数字或测试结果"
-            "（如“全量 5380 项过”“18/18 通过”）、ask:/msg: 依据或链接；“改好了”“搞定了”“OK”这类话不算，没核对就先别标 done")
+            "（如“全量 5380 项过”“18/18 通过”）、ask:/msg: 依据或链接，或用户确认的时间；“改好了”“搞定了”“OK”这类话不算，"
+            "没核对就先别标 done")
 
 
 def clean(text, limit=TEXT) -> str:

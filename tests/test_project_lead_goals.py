@@ -22,6 +22,7 @@ import json
 import os
 import shutil
 import sys
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -118,19 +119,31 @@ class ChecklistTest(unittest.TestCase):
         self.pc.apply(record, [{"criterion": "导出"}], now=NOW)
         before = copy.deepcopy(record)
         for vague in ("已完成", "改好了", "OK", "done", "Done.", "测试通过", "单测全过", "已上线，烟测正常", "见报告", "同 c3",
-                      "话题交付了，已核对检查点", "3 个话题都做完了", "done/ok", "e.g. 都好了"):
+                      "话题交付了，已核对检查点", "3 个话题都做完了", "做了 3 条", "done/ok", "e.g. 都好了", "100%完成",
+                      "进度 100% 已搞定", "2026/12/15 改好了", "有报错已修"):
             with self.subTest(vague=vague), self.assertRaisesRegex(ValueError, "c1 标 done 的 evidence 要带至少一项能核对的凭据"):
                 self.pc.apply(record, [{"id": "c1", "state": "done", "evidence": vague}], now=NOW + 1)
             self.assertEqual(record, before)
         for proof in ("提交 94e5a91d", "commit 0a7119e", "r1/report.md", "/absolute/runs/x/", "T1272 交付，审查话题放行",
                       "#11486 检查点自检", "MR !574 已合入", "ask:f1ddaf6ddb48d0ae", "https://example.com/doc",
                       "test_project_lead_goals 全过", "全量 5380 项过", "18/18 单测通过", "127 passed", "首屏快了 82.3%",
-                      "升到第 279 代", "spec 共 619 行", "用户 12-11 12:31 确认", "用户 12 月 11 日 12:31 确认"):
+                      "升到第 279 代", "spec 共 619 行", "用户 12-11 12:31 确认", "用户 12 月 11 日 12:31 确认",
+                      "用户 12 月 15 号 14:20 确认", "全量 5380 个单测通过", "新增 12 条回归用例全过", "pyflakes 0 告警",
+                      "健康检查返回 200", "HTTP 200 正常", "验收截图.png 已核对", "P99 从 1.2s 降到 0.4s", "包从 820 KB 降到 312 KB"):
             with self.subTest(proof=proof):
                 self.assertTrue(self.pc.checkable(proof))
                 done = copy.deepcopy(record)
                 self.pc.apply(done, [{"id": "c1", "state": "done", "evidence": proof}], now=NOW + 1)
                 self.assertEqual(self.pc.items(done)[0]["state"], "done")
+
+    def test_a_long_run_of_digits_or_letters_is_read_in_linear_time(self):
+        """``checkable`` is public and does not cut what it is given (``apply`` reads 200 characters): each form is tried only
+        where a run of its characters begins. Tried from each digit again, 8,000 digits took seconds and 50,000 never ended."""
+        for text in ("1" * 8000, "a" * 8000, "a" * 4000 + "/" + "a" * 4000, "中" * 8000, "1." * 4000):
+            with self.subTest(head=text[:2], size=len(text)):
+                started = time.perf_counter()
+                self.assertFalse(self.pc.checkable(text))
+                self.assertLess(time.perf_counter() - started, 1.0)
 
     def test_an_item_done_before_keeps_its_evidence_until_it_is_rewritten(self):
         """Like a drop from before: an item done on words written before they were checked is left as it is when the lead
