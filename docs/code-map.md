@@ -164,6 +164,7 @@
 | `app/panels/autonomy_recap.py` | 托管小结 at the Bridge: one thread that every TICK seconds moves the ledger on (a stretch of 托管 begun or over, a … |
 | `app/panels/bg_commands.py` | 长命令 (covey bg) at the Bridge: turn-end claiming, 2 s /proc monitoring, 3 s batched wake-ups and stop controls |
 | `app/panels/bot_menu.py` | The bot's custom menu (机器人自定义菜单): the owner's commands, since typed ones misfired |
+| `app/panels/daily_briefing.py` | 群日报 at the Bridge: once a day the health scan's 日报 goes to the group <state>/daily-briefings/ config.json … |
 | `app/panels/digest.py` | 早晚汇总: at the times of day configured in `main-thread.json`, one card at the top level of the owner's private … |
 | `app/panels/first_import.py` | 首次导入卡 at the Bridge: once the import ./install starts in the background is done, one card at the top of the … |
 | `app/panels/group_boards.py` | 手上的事, the pinned board and 早晚汇总 in each personal group |
@@ -362,6 +363,7 @@
 | `cards/card_cost.py` | What a card costs CardKit, which refuses one over its size (code 200860) |
 | `cards/cardkit_actions.py` | What a CardKit write says, as plain JSON |
 | `cards/collab_card.py` | The 协作卡: one card in the integrator's thread that says how a collaboration stands, drawn whole from … |
+| `cards/daily_briefing.py` | The 群日报 card: a blue title bar over three parts, what went live yesterday, the hard bugs being fixed today … |
 | `cards/digest.py` | The digest card: sent at the times the deployer set, at the top level of the owner's private chat |
 | `cards/directory.py` | The directory browser card |
 | `cards/dispatch_card.py` | The 派发卡 |
@@ -458,6 +460,7 @@
 | `core/completion.py` | One post-root deadline, independent of model-request retry policy |
 | `core/context_breakdown.py` | Estimate how a session's active context window breaks down across tool output, chat, system/tools, rules and … |
 | `core/criteria.py` | A topic's completion criteria (完成标准) |
+| `core/daily_briefing.py` | 群日报's files under <state>/daily-briefings/: what is read once at their edge and kept |
 | `core/danger_guard.py` | 本机高危命令拦截: four things a topic's own Harness does not do on this machine before the owner said yes, read from … |
 | `core/defaults.py` | Product defaults, separate from provider-native default metadata |
 | `core/deliveries.py` | Supplements sent into a running task: one delivery record each |
@@ -836,5 +839,5 @@
 
 ### bin
 
-入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bg.py`、`covey_bridge.py`、`covey_browser.py`、`covey_browser_mcp.py`、`covey_butler_mcp.py`、`covey_checkpoint.py`、`covey_codex_quota.py`、`covey_danger_guard.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_figure.py`、`covey_git_guard.py`、`covey_history.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_tool_guard.py`、`covey_ui.py`、`covey_web.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
+入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bg.py`、`covey_bridge.py`、`covey_briefing.py`、`covey_browser.py`、`covey_browser_mcp.py`、`covey_butler_mcp.py`、`covey_checkpoint.py`、`covey_codex_quota.py`、`covey_danger_guard.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_figure.py`、`covey_git_guard.py`、`covey_history.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_tool_guard.py`、`covey_ui.py`、`covey_web.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
 <!-- code-map:end -->

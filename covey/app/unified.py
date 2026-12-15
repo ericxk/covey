@@ -137,7 +137,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
     EARLY = ('workspace_manager', 'launch_model_picker', 'directory_picker', 'harness_switch', 'rewind')
     PANELS = ('proxy.panel', 'proxy.resend', 'proxy.owner_send', 'memory_accept', 'overview', 'digest', 'app_setup', 'welcome',
               'group_menu', 'project_talk', 'project_slash', 'project_tidy', 'topic_promote', 'collab.cards', 'quick_ask', 'web_login',
-              'fold_close', 'figure_flip', 'ui_input', 'batch_switch', 'first_import')
+              'fold_close', 'figure_flip', 'ui_input', 'batch_switch', 'first_import', 'daily_briefing')
 
     # What only the Bridge uses, built by _build_parts: at once in the Bridge (the default), on first use in a
     # task runner (``task_runner=True``), which rarely meets any of it.
@@ -146,11 +146,11 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
              'topic_seen', 'app_setup', 'dispatch_cards', 'project_cards', 'project_talk', 'project_slash', 'projects', 'project_tidy', 'topic_promote',
              'project_loop', 'devices', 'nodes', 'web_sync', 'web_login', 'source_watch', 'extension_features', 'features', 'menu', 'group_menu', 'group_boards',
              'welcome', 'revisits', 'bg_commands', 'schedules', 'collab', 'quick_ask', 'fold_close', 'figure_flip', 'ui_input', 'owner_ledger', 'quota_watch', 'night_auto_advance', 'wait_remind', 'autonomy_recap',
-             'batch_switch', 'first_import')
+             'batch_switch', 'first_import', 'daily_briefing')
 
     # Feishu-only panels and consumers whose background threads stay off when Feishu is not configured.
     FEISHU_ONLY_FEATURES = ('proxy', 'overview', 'topic_seen', 'digest', 'app_setup', 'welcome', 'first_import',
-                            'dispatch_cards', 'project_cards', 'project_slash', 'source_watch')
+                            'dispatch_cards', 'project_cards', 'project_slash', 'source_watch', 'daily_briefing')
 
     def __init__(self, *, script_path, component_factory=components, task_runner=False):
         self.runtime = Runtime(script_path=script_path)
@@ -350,6 +350,10 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # project and 接着做 messages are taken as the owner's own, through handle_event.
             from covey.app.panels.first_import import FirstImport
             self.first_import = FirstImport(self.runtime, self.messenger, self.voice, self.topics, self.handle_event)
+            # 群日报 (app/panels/daily_briefing.py): with <state>/daily-briefings/config.json, the day's 日报 card in the group it
+            # names at its time, the owner's 确认开工选中项 and the picks handed to the project's lead; without, nothing.
+            from covey.app.panels.daily_briefing import DailyBriefing
+            self.daily_briefing = DailyBriefing(self.runtime, self.topics, self.messenger, self.voice)
             # The 派发卡 (app/project/dispatch_cards.py), when COVEY_DISPATCH_CARD=1: the thread that keeps the cards of
             # the work the butler handed to topics up to date; without the switch it has no thread.
             self.dispatch_cards = DispatchCards(self.runtime, self.messenger, self.voice, self.titles)
@@ -424,7 +428,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                         self.proxy,
                         self.overview, self.topic_seen, self.butler_tools,
                         self.butler_search, self.butler, self.digest, self.memory_tidy, self.app_setup,
-                        self.welcome, self.first_import,
+                        self.welcome, self.first_import, self.daily_briefing,
                         self.dispatch_cards, self.project_cards, self.project_slash, self.projects, self.project_tidy,
                         self.project_loop, self.devices, self.nodes, self.web_sync, self.source_watch,
                         self.revisits, self.bg_commands, self.schedules, self.collab, self.owner_ledger, self.quota_watch,

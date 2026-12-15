@@ -70,6 +70,7 @@ from covey.cards.project_slash import KINDS as PROJECT_SLASH_KINDS
 from covey.cards.review import FOLD_CLOSE_KIND
 from covey.cards.rich_body import FIGURE_KIND
 from covey.cards.ui_card import UI_KIND
+from covey.cards.daily_briefing import KIND as BRIEFING_KIND
 from covey.core.paths import BIN_DIR, entry_script, tool_root
 from covey.core.roster import CORE_HARNESSES, CORE_RETIRED, HARNESSES, LIVE_QUESTIONS, NAMES, PAUSED_QUESTIONS, RETIRED
 
@@ -115,6 +116,7 @@ class CardActionTableTest(unittest.TestCase):
         before_routing |= IMPORT_KINDS  # The 首次导入 card (app/panels/first_import.py).
         before_routing |= {PROJECT_TALK, PROJECT_TALK_SEND}  # Direct talk to a project's lead (app/project/project_talk.py).
         before_routing |= set(PROJECT_SLASH_KINDS)  # /p picker & disambiguation card clicks (app/project/project_slash.py).
+        before_routing |= {BRIEFING_KIND}  # 确认开工选中项 on the 群日报 card (app/panels/daily_briefing.py).
         init = next(node for node in walk(parse(read(PACKAGE / "app" / "app.py")))
                     if isinstance(node, ast.FunctionDef) and node.name == "__init__")
         components = {node.targets[0].attr: getattr(bridge_app, node.value.func.id) for node in walk(init)
@@ -223,6 +225,7 @@ ENTRIES = {
     "covey_import.py": "covey.core.first_import",
     "agy_as.py": "covey.backends.agy.account_homes",
     "covey_ledger.py": "covey.app.panels.owner_ledger",
+    "covey_briefing.py": "covey.app.panels.daily_briefing",
     "covey_inbound.py": "covey.core.inbound_ledger",
     "covey_devices.py": "covey.service.device_check",
     "covey_device.py": "covey.core.device_cli",

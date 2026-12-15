@@ -179,6 +179,21 @@ Covey 不向使用者暴露“功能开关”或“演示套餐”，所有部�
 - 两个时间同时作为[夜里不打扰](usage.md#早晚汇总)的默认时段（网页设置里没单独设 `quiet_hours` 时），整理专项的定时也按它们。[夜间自动推进](usage.md#夜间自动推进)也用这个时段，不另设一套。
 - 日志：`digest sent slot=HH:MM`、`digest not sent: nothing to list`、`digest not sent try=N`、`digest not sent after N tries; given up`、`digest card redrawn message=… cleared=N`、`digest board sent`。
 
+### 群日报
+
+有 `<state>/daily-briefings/config.json` 才开（没这个文件就什么都不读、不发），每天到点把巡检写好的当天日报作为一张卡发到配置的群里，使用者本人勾选要开工的 feature 后交给配置的专项负责人（`app/panels/daily_briefing.py`、`cards/daily_briefing.py`、`core/daily_briefing.py`；用户看到什么见[群日报](usage.md#群日报)）。不是功能开关：群号、专项都是部署自己的，放在状态目录里，不进仓库。
+
+```json
+{"chat_id": "oc_xxx", "project_id": "<专项 id>", "cooldown_days": 14, "max_bugs_per_day": 5, "max_features_per_day": 3, "send_at": "10:00"}
+```
+
+- `chat_id`、`project_id` 必填；`cooldown_days`（1–365，默认 14）是跳过或开工过的 feature 多少天内不再推荐；`max_bugs_per_day`（0–20，默认 5）、`max_features_per_day`（0–3，默认 3）是卡上最多列几个；`send_at`（`HH:MM`，Asia/Shanghai，默认 `10:00`）。写错了不发，日志一行 `daily briefing off: …`。
+- 当天的日报 `<state>/daily-briefings/<YYYY-MM-DD>.json` 由巡检写（`date`、`circuit_breaker`、`yesterday`、`today_bugs`、`today_features`、`fleet_note`，字段见 `core/daily_briefing.py`）；到 `send_at` 还没有就等，当天写出来就发，一天只发一张。
+- 冷却记录 `<state>/daily-briefings/cooldown.json`：`{"version": 1, "items": {"<slug>": {"title", "status", "updated_at", "expires_at", "briefing_id"}}}`，`status` 是 `picked` 或 `skipped`；巡检和 Bridge 都在它的文件锁里整份读写。卡上不列还没到 `expires_at` 的候选。
+- 卡的记录在 `<state>/daily-briefings/cards/<日期>.json`：先记 `publishing` 再发；确定没发出的 120 秒后用同一个幂等键再试，最多 3 次；可能已发出的不再发。没人确认的卡到第二天 `send_at` 按全部跳过处理。
+- 预览和现在发：`python3 -B bin/covey_briefing.py preview --state-dir "$STATE_DIR" [--date 2026-12-16 | --file 日报.json]` 打印整张 CardKit 2.0 卡片 JSON，不发、不写任何文件；`python3 -B bin/covey_briefing.py send --state-dir "$STATE_DIR" [--date …]` 请正在跑的 Bridge 现在发那天的卡（写 `send-now.json`，Bridge 下一次巡看时取走），等它发完再退出。
+- 日志：`daily briefing <日期>: open|nothing|not_ready|unusable: …`、`daily briefing <日期> confirmed: N picked of M`、`daily briefing <日期> handed to the lead: queued|steered|…`、`daily briefing <日期> expired: N skipped`。
+
 ### 夜间自动推进
 
 默认关（托管模式默认严格手动），是每个人在网页设置里自己开的个人偏好，不是环境变量（用户看到什么见[夜间自动推进](usage.md#夜间自动推进)，规则见[使用参考](reference.md#夜间自动推进的规则)）。存在 `main-thread.json`：`autonomy_mode` 是托管模式（`manual`、`night`、`busy`），`night_auto_advance` 是夜间托管等待的分钟数（1–120，`0` 是关掉），忙碌托管开着时另有 `busy_until`、`busy_since`、`busy_return_mode`，`busy_wait_minutes`（忙碌托管等多久）和 `max_per_topic`（单话题每段上限 1–3，默认 2）没设过不写，以后默认值变了也不会被旧文件钉住。没有 `autonomy_mode` 的旧文件按 `night_auto_advance` 读：开着是夜间托管，关着是严格手动。夜间托管只在[夜间免打扰](usage.md#早晚汇总)时段里起作用，免打扰设成 `off` 时不会自动推进；忙碌托管白天也生效，到点回到开之前的档。不是严格手动时话题每一轮的规则里多一段说明，告诉模型哪些题可以标 `night_auto`；严格手动时这段不给。待答卡支持点「先等我」暂停，推进后支持「停下来」「改选」，早晚汇总单列「自动推进」区块查账。
@@ -569,6 +584,7 @@ Bridge 的参数：默认 Harness（Codex）和 Bridge 自己的写在服务命�
 | `--state`、`--topic`、`--workspace`、`--owner`、`--limit`、`--json` | `core/memory_search.py`（`bin/covey_memory.py search`，记忆自己长的查记忆） | 状态目录（必填）、这一轮的话题、按哪个工作区查（默认话题自己的）、带上全局的、最多几条（8）、JSON 输出 | 否 |
 | `--caption`、`--vary`、`--default`、`--theme` | `core/figure.py`（`bin/covey_figure.py render`，图解出图；子命令 `guide`、`render`） | `--caption` 必填；`--vary` 不写是一张图；`--default` 不写是第一档；`--theme` 默认 `light` | 否 |
 | `--json`、`--write`、`--force-concurrent`、`--legacy` | `core/repomap.py`（`bin/covey_repo.py`：子命令 `list`、`use <仓库>`、`status`、`prune-plan`） | `--json` JSON 输出（放在子命令前后都行）；`--write` 是 `use` 的：要改这个仓库（建或复用本话题的 worktree）；`--force-concurrent` 是 `use --write` 的：原地改的目录另一个运行中的话题也在原地改时默认拒绝（退出码 4），问过用户后带它照样登记写；`--legacy` 是 `prune-plan` 的：另看一个目录下一层的旧 worktree，见[主目录与常用路径](#主目录与常用路径) | 否 |
+| `--state-dir`、`--date`、`--file`、`--wait` | `app/panels/daily_briefing.py`（`bin/covey_briefing.py`：群日报，子命令 `preview`、`send`） | 状态目录（必填）；`--date` 哪天的日报（默认今天）；`--file` 是 `preview` 的：直接读这个日报 JSON；`--wait` 是 `send` 的：最多等几秒（90）。见[群日报](#群日报) | 否 |
 | `--state-dir`、`--json` | `app/panels/owner_ledger.py`（`bin/covey_ledger.py`：等用户的账，只读） | 状态目录（必填）；`--json` JSON 输出。见[架构 · 等用户的账](architecture.md#等用户的账) | 否 |
 | `--state`、`--limit`、`--json` | `core/inbound_ledger.py`（`bin/covey_inbound.py`，查用户消息的去向） | 状态目录（必填）、`recent` 最多列几条（10）、JSON 输出；子命令 `where <消息 id>`、`recent` | 否 |
 | `--state-dir`、`--no-probe`、`--json` | `service/device_check.py`（`bin/covey_devices.py`） | 见 `--help`；见[多设备](#多设备)的「自检」 | 否 |

@@ -4,10 +4,12 @@ Feishu panel (看板, 手上的事, 专项卡, 恢复卡, 汇报卡, 整理结�
 Clicking opens a top-level input card (never replying inside a card's thread) pre-routed to the project's lead topic.
 Submitting delivers straight to the lead without going through the butler: it supplements a running lead turn (with a
 requeue fallback if that turn finishes before reading it) or starts a direct owner turn when the lead sits idle, paused,
-folded or done (reopening it through ``owner_turn``)."""
+folded or done (reopening it through ``owner_turn``). ``hand_to_lead`` is that delivery alone, card-free: the 群日报's
+确认开工 (app/panels/daily_briefing.py) hands the owner's picks to a lead through it too."""
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -28,6 +30,85 @@ from covey.core.topics import remember_topic_message, route_message
 from covey.feishu.messenger import CardWriteOp, deliver_card
 
 KINDS = frozenset({TALK_KIND, TALK_SEND_KIND})
+
+# What ``hand_to_lead`` did. Delivered: STEERED (into the lead's running turn), QUEUED (its next turn), each ``again`` when an
+# earlier call with the same message id already did it. Not delivered: CLOSED (the project ended), UNCERTAIN (a supplement
+# may have arrived; never sent again), and the ones a later try may get through: MISSING (the lead's topic cannot be read),
+# PAUSED (its turn waits for the owner's answer), REFUSED (the running turn would not take it), PRECHECK (its next turn
+# would be refused: ``why``), NO_CONFIG (the model settings cannot be confirmed).
+STEERED, QUEUED, CLOSED, UNCERTAIN = "steered", "queued", "closed", "uncertain"
+MISSING, PAUSED, REFUSED, PRECHECK, NO_CONFIG = "missing", "paused", "refused", "precheck", "no_config"
+DELIVERED = frozenset({STEERED, QUEUED})
+# The talk form's notice for each that a later try may get through (``deliver_text``): its words stay in the form.
+RETRY_WORDS = {
+    MISSING: "负责人话题读不到，这次没有发出。内容已保留，可稍后再试。",
+    PAUSED: "负责人正在等你回答问题，先回答问题卡，或直接引用专项卡回复。",
+    REFUSED: "没有发出：{why}。内容已保留，可直接再次提交。",
+    PRECHECK: "没有发出：{why}。内容已保留，改好后可再提交。",
+    NO_CONFIG: "没有发出：模型配置无法确认。内容已保留，可稍后再试。",
+}
+
+
+@dataclass(frozen=True)
+class Handed:
+    how: str
+    why: str = ""  # REFUSED's and PRECHECK's reason, as the steer or the precheck said it.
+    again: bool = False
+
+
+def hand_to_lead(topics, state_dir, record, text, mid, *, source_message, kind="talk", prompt=None) -> Handed:
+    """Deliver ``text`` to ``record``'s lead as the owner's words (turn source OWNER via a card, ``source_message`` the
+    card's message): a supplement to its running turn (requeued as its next turn should that turn end unread), else its
+    next turn. Idempotent by ``mid``: a second call finds the first one's supplement or job and does nothing more.
+    ``prompt``: what the model reads when it differs from ``text``, which the history and the cards show."""
+    from covey.app.butler import butler_handoff, butler_projects, butler_topics
+    from covey.app.project import project_loop
+
+    state = Path(state_dir)
+    pid, chat = str(record["id"]), str(record.get("chat_id") or "")
+    name = cut(record.get("name"), 30) or "专项"
+    if record.get("state") == projects.CANCELLED:
+        return Handed(CLOSED)
+    found = butler_projects.lead_target(SimpleNamespace(state_dir=state, topics=topics), record)
+    if found is None:
+        return Handed(MISSING)
+    app, lead_ctx = found
+    saved = read_delivery(delivery_path(state, str(record.get("lead_topic_id") or ""), mid))
+    if saved is not None and saved.get("status") != "refused":
+        return Handed(STEERED, again=True)
+    if find_job_record(state, mid) or app.runtime.jobs.settling(mid):
+        return Handed(QUEUED, again=True)
+    origin = turn_source.make(turn_source.OWNER, asserted_by=turn_source.PARTY_OWNER,
+                              origin={"message_id": source_message}, via="card")
+    handoff = butler_handoff.build_handoff(kind, by="owner", task_text=text, origin_text=text,
+                                           meta={"project_id": pid, "source_message_id": source_message})
+    job = butler_topics.live_turn(app, lead_ctx, chat)
+    if job is not None and app.steering.steer_stage(job) == "paused":
+        return Handed(PAUSED)
+    if job is not None:
+        again = butler_topics.next_turn(text=text, prompt=prompt or text, title=name, source=origin,
+                                        address=projects.LEAD_ALIAS_PREFIX + pid, handoff=handoff)
+        try:
+            app.steering.deliver_steer(lead_ctx, job, prompt or text, mid, shown=text, requeue=again)
+        except SteerRefused as exc:
+            return Handed(REFUSED, str(exc))
+        except SteerUncertain:
+            return Handed(UNCERTAIN)
+        try:
+            projects.update(state, pid, project_loop.owner_spoke)
+        except (KeyError, ValueError, OSError):
+            pass
+        if record.get("state") == projects.DONE:
+            avatars.reopen_lead(state, chat, pid)
+        return Handed(STEERED)
+    refused = app.submission.precheck(lead_ctx, chat, mid)
+    if refused:
+        return Handed(PRECHECK, refused)
+    append_history(lead_ctx.history_path, "user", text, {"message_id": mid})
+    if app.submission.enqueue_chat_job(lead_ctx, text, chat, mid, title=name, source=origin, handoff=handoff,
+                                       **({"prompt_content": prompt} if prompt else {})) is None:
+        return Handed(NO_CONFIG)
+    return Handed(QUEUED)
 
 
 def card_url_of(state_dir, record, profile=None) -> str:
@@ -202,80 +283,23 @@ class ProjectTalk:
                           event_id=event_id)
 
     def deliver_text(self, ctx, chat, record, source, text, *, on_retry, event_id="") -> None:
-        """Deliver ``text`` from card ``source`` directly to ``record``'s lead (steers running, starts new turn,
-        idempotent by ``source``), calling ``on_retry(notice, running)`` on recoverable refusal or repainting to
+        """Deliver ``text`` from card ``source`` directly to ``record``'s lead (``hand_to_lead``: steers running, starts new
+        turn, idempotent by ``source``), calling ``on_retry(notice, running)`` on recoverable refusal or repainting to
         ``project_talk_sent`` on success/terminal state."""
-        from covey.app.butler import butler_handoff, butler_projects, butler_topics
-        from covey.app.project import project_loop
-
         state = Path(ctx.state_dir)
-        pid, lead = str(record["id"]), str(record.get("lead_topic_id") or "")
         name = cut(record.get("name"), 30) or "专项"
         url = card_url_of(state, record, getattr(ctx, "profile", None))
-        if record.get("state") == projects.CANCELLED:
-            note_text = f"专项「{name}」已结束，这条消息没有发出。"
-            self._repaint(ctx, chat, source, project_talk_sent(name, text, card_url=url, note_text=note_text),
-                          fallback_text=note_text, event_id=event_id)
+        handed = hand_to_lead(self.env.topics, state, record, text, "talk-" + self.voice.safe_key(source),
+                              source_message=source)
+        if handed.how in RETRY_WORDS:
+            on_retry(RETRY_WORDS[handed.how].format(why=handed.why), handed.how in (PAUSED, REFUSED))
             return
-        found = butler_projects.lead_target(SimpleNamespace(state_dir=ctx.state_dir, topics=self.env.topics), record)
-        if found is None:
-            on_retry("负责人话题读不到，这次没有发出。内容已保留，可稍后再试。", False)
-            return
-        app, lead_ctx = found
-        mid = "talk-" + self.voice.safe_key(source)
-        # Idempotency: a double-click on a slow client repaints the receipt without sending a second message.
-        saved = read_delivery(delivery_path(state, lead, mid))
-        if saved is not None and saved.get("status") != "refused":
-            self._repaint(ctx, chat, source, project_talk_sent(name, text, steered=True, card_url=url),
-                          fallback_text=f"已补充给「{name}」负责人。", event_id=event_id)
-            return
-        if find_job_record(state, mid) or app.runtime.jobs.settling(mid):
-            self._repaint(ctx, chat, source, project_talk_sent(name, text, steered=False, card_url=url),
-                          fallback_text=f"已发给「{name}」负责人。", event_id=event_id)
-            return
-        origin = turn_source.make(turn_source.OWNER, asserted_by=turn_source.PARTY_OWNER,
-                                  origin={"message_id": source}, via="card")
-        handoff = butler_handoff.build_handoff(
-            "talk", by="owner", task_text=text, origin_text=text,
-            meta={"project_id": pid, "source_message_id": source},
-        )
-        job = butler_topics.live_turn(app, lead_ctx, chat)
-        if job is not None and app.steering.steer_stage(job) == "paused":
-            on_retry("负责人正在等你回答问题，先回答问题卡，或直接引用专项卡回复。", True)
-            return
-        if job is not None:
-            again = butler_topics.next_turn(text=text, prompt=text, title=name, source=origin,
-                                            address=projects.LEAD_ALIAS_PREFIX + pid, handoff=handoff)
-            try:
-                app.steering.deliver_steer(lead_ctx, job, text, mid, shown=text, requeue=again)
-            except SteerRefused as exc:
-                on_retry(f"没有发出：{exc}。内容已保留，可直接再次提交。", True)
-                return
-            except SteerUncertain:
-                note_text = f"可能已补充给「{name}」负责人，送达未确认，请勿重复提交。"
-                self._repaint(ctx, chat, source, project_talk_sent(name, text, card_url=url, note_text=note_text),
-                              fallback_text=note_text, event_id=event_id)
-                return
-            try:
-                projects.update(state, pid, project_loop.owner_spoke)
-            except (KeyError, ValueError, OSError):
-                pass
-            if record.get("state") == projects.DONE:
-                avatars.reopen_lead(state, str(record.get("chat_id") or chat), pid)
-            self._repaint(ctx, chat, source, project_talk_sent(name, text, steered=True, card_url=url),
-                          fallback_text=f"已补充给「{name}」负责人。", event_id=event_id)
-            return
-        refused = app.submission.precheck(lead_ctx, chat, mid)
-        if refused:
-            on_retry(f"没有发出：{refused}。内容已保留，改好后可再提交。", False)
-            return
-        append_history(lead_ctx.history_path, "user", text, {"message_id": mid})
-        if app.submission.enqueue_chat_job(lead_ctx, text, chat, mid, title=name, source=origin,
-                                           handoff=handoff) is None:
-            on_retry("没有发出：模型配置无法确认。内容已保留，可稍后再试。", False)
-            return
-        self._repaint(ctx, chat, source, project_talk_sent(name, text, steered=False, card_url=url),
-                      fallback_text=f"已发给「{name}」负责人。", event_id=event_id)
+        note_text = {CLOSED: f"专项「{name}」已结束，这条消息没有发出。",
+                     UNCERTAIN: f"可能已补充给「{name}」负责人，送达未确认，请勿重复提交。"}.get(handed.how, "")
+        steered = handed.how == STEERED
+        fallback = note_text or (f"已补充给「{name}」负责人。" if steered else f"已发给「{name}」负责人。")
+        self._repaint(ctx, chat, source, project_talk_sent(name, text, steered=steered, card_url=url, note_text=note_text),
+                      fallback_text=fallback, event_id=event_id)
 
     def _repaint(self, ctx, chat, source, built, *, fallback_text="", event_id="") -> None:
         repaint_card(ctx, self.messenger, self.voice, chat, source, built,

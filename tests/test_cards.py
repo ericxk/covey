@@ -239,6 +239,23 @@ def sample_cards(work=None):
                      "unfinished": [{"repo": "web-app", "branch": "fix-login", "summary": "登录页跳转改了一半，还差回调地址"}],
                      "projects": ["pipeline（分支 cache）"], "knowledge": 2, "rules": 1}}),
                  first_import_undone=import_cards.card({**taken, "state": import_cards.UNDONE, "outcome": "已撤销：去掉了 2 个常用路径、删了历史索引。"}))
+    # 群日报 (cards/daily_briefing.py): open with the breaker tripped, then confirmed and expired.
+    from covey.cards import daily_briefing as briefing_cards
+    from covey.core import daily_briefing as briefings
+    day = briefings.parse({"date": "2026-12-16", "circuit_breaker": {"tripped": True, "reason": "连续 3 次自动修失败"},
+                           "yesterday": [{"kind": "bug", "title": "草稿丢了", "ref": "a1b2c3d"}],
+                           "today_bugs": [{"slug": "b1", "title": "话题页偶发白屏", "status": "修复中"}],
+                           "today_features": [{"slug": "f1", "title": "汇总按专项折叠", "why": "汇总太长"},
+                                              {"slug": "f2", "title": "网页里搜历史"}], "fleet_note": "三台机器在线"})
+    briefing = briefing_cards.View(briefing=day, offer=briefings.Offer(day.features, 1, 0), status=briefings.OPEN,
+                                   owner="ou_fake", deadline=1797472800.0)
+    cards.update(
+        daily_briefing_open=briefing_cards.briefing_card(briefing, day.date),
+        daily_briefing_confirmed=briefing_cards.briefing_card(dataclasses.replace(
+            briefing, status=briefings.CONFIRMED, picked=("f1",), decided_at=1797390000.0, wake="queued", project="体验"),
+            day.date),
+        daily_briefing_expired=briefing_cards.briefing_card(dataclasses.replace(
+            briefing, status=briefings.EXPIRED, decided_at=1797472800.0), day.date))
     # T669: relays at the top level with 换配置 (a row of its own) and a stop with 换个模型, and the switch card there.
     from covey.app.butler import relay_stops
     from covey.cards.relay_card import DONE, STOPPED, relay_card
@@ -1326,7 +1343,8 @@ class CardActionTableTest(unittest.TestCase):
                                     "bridge_job_backup",
                                     "bridge_welcome_try", "bridge_board_project_go",
                                     "bridge_board_recover", "bridge_first_import_all", "bridge_first_import_resume",
-                                    "bridge_project_talk_send", "bridge_project_picker_send", "bridge_project_pick_send"})  # 看看 reads a stuck task; 查原因 and 拆小再试 queue a turn; 复制诊断 reads an ended one. Triage: the correction queues a message in a member topic; the pause card's two wake the lead. The welcome card's example is the owner's message, and so are the 首次导入 card's 全部导入 and 接着做 messages. bridge_project_talk_send / bridge_project_picker_send / bridge_project_pick_send start a lead turn from panel/slash cards.
+                                    "bridge_project_talk_send", "bridge_project_picker_send", "bridge_project_pick_send",
+                                    "bridge_briefing_confirm"})  # 看看 reads a stuck task; 查原因 and 拆小再试 queue a turn; 复制诊断 reads an ended one. Triage: the correction queues a message in a member topic; the pause card's two wake the lead. The welcome card's example is the owner's message, and so are the 首次导入 card's 全部导入 and 接着做 messages. bridge_project_talk_send / bridge_project_picker_send / bridge_project_pick_send start a lead turn from panel/slash cards, and so does the 群日报's 确认开工选中项.
         self.assertFalse(runner_ipc.forward_card_action(Runtime(script_path="unit"), None, {},
                                                      {"kind": "bridge_fork"}))
 

@@ -9,7 +9,8 @@ pickers, the workspace manager, 换配置 (app/launch/harness_switch.py) and 回
 这些都不用回答了, 飞书应用待补's, the welcome card's, a group's menu card and the shared session's control are here but never reach a task, so
 they name no handler: the Bridge handles them before topic routing (app/proxy/proxy_panel.py, app/proxy/proxy_resend.py,
 app/proxy/owner_send.py, app/butler/batch_switch.py, app/memory/memory_collect.py,
-app/panels/overview.py, app/panels/digest.py, app/panels/app_setup.py, app/panels/welcome.py, app/panels/group_menu.py, app/collab/collab_cards.py, app/web/web_login.py). The enabled extensions' kinds (core/extensions.py CARD_KINDS) are
+app/panels/overview.py, app/panels/digest.py, app/panels/app_setup.py, app/panels/welcome.py, app/panels/group_menu.py, app/collab/collab_cards.py, app/web/web_login.py,
+app/panels/daily_briefing.py). The enabled extensions' kinds (core/extensions.py CARD_KINDS) are
 added below, bot_only, their features claiming the clicks.
 """
 from __future__ import annotations
@@ -196,6 +197,9 @@ ACTIONS = {
     "bridge_figure": CardAction("换图解的一档"),
     # A choice on a ui block's input (cards/ui_card.py): the block worked out at it (app/clicks/ui_input.py); starts no task.
     "bridge_ui": CardAction("改交互界面的输入"),
+    # 确认开工选中项 on the 群日报 card (cards/daily_briefing.py KIND): the owner's, taken before topic routing
+    # (app/panels/daily_briefing.py); bot_only: the picks start a turn of the project's lead.
+    "bridge_briefing_confirm": CardAction("确认群日报的开工项", bot_only=True),
 }
 # 整理专项's cards (cards/project_proposal.py KINDS, COVEY_PROJECT_TIDY): the proposal card, its rename form, the 整理专项 card,
 # 移出 on a topic's card and the 看板's 整理专项. The Bridge takes them before topic routing (app/project/project_tidy.py claim).

@@ -1620,6 +1620,36 @@ def welcome_cards():
                                    "notice": f"「{EXAMPLES[2]}」没发出去，再点一次。"})}
 
 
+def daily_briefing_cards():
+    """群日报 (cards/daily_briefing.py): waiting for the owner with the breaker tripped and a candidate left out; with no
+    candidate; confirmed with one picked and handed to the lead, and with none; past its deadline, all skipped."""
+    import dataclasses
+
+    from covey.cards import daily_briefing as cards
+    from covey.core import daily_briefing as briefings
+
+    day = briefings.parse({
+        "date": "2026-11-04", "circuit_breaker": {"tripped": True, "reason": "连续 3 次自动修失败"},
+        "yesterday": [{"kind": "bug", "title": "设置页切换后草稿丢了", "ref": "a1b2c3d"}, {"kind": "feature", "title": "看板能按专项筛"}],
+        "today_bugs": [{"slug": f"bug-{i}", "title": f"硬 bug {i}", "status": "修复中"} for i in range(6)],
+        "today_features": [{"slug": "fold-digest", "title": "汇总按专项折叠", "why": "三个人都说汇总太长"},
+                           {"slug": "web-search", "title": "网页里搜历史"}],
+        "fleet_note": "三台开发机都在线"})
+    view = cards.View(briefing=day, offer=briefings.Offer(day.features, 1, 0), status=briefings.OPEN, owner="ou_fake_owner",
+                      deadline=FROZEN + 54000)
+    calm = dataclasses.replace(day, tripped=False, reason="", features=())
+    return {"open": cards.briefing_card(view, day.date),
+            "nothing": cards.briefing_card(dataclasses.replace(view, briefing=calm, offer=briefings.Offer((), 0, 0),
+                                                               status=briefings.NOTHING), day.date),
+            "confirmed": cards.briefing_card(dataclasses.replace(view, status=briefings.CONFIRMED, picked=("fold-digest",),
+                                                                 decided_at=FROZEN + 600, wake="queued", project="体验打磨"),
+                                             day.date),
+            "skipped_all": cards.briefing_card(dataclasses.replace(view, status=briefings.CONFIRMED, decided_at=FROZEN + 600),
+                                               day.date),
+            "expired": cards.briefing_card(dataclasses.replace(view, status=briefings.EXPIRED, decided_at=FROZEN + 54000),
+                                           day.date)}
+
+
 def web_login_cards():
     """网页登录确认 (cards/web_login.py): the request waiting, with the page's refusal said, decided both ways, void (the page took nothing)
     and past its five minutes."""
@@ -1871,7 +1901,7 @@ GROUPS = {"task": task_cards, "trace": trace_panels, "launch": launch_cards, "qu
           "weekly_usage": usage_cards, "menu": menu_panels, "main_topic": main_topic_cards, "main_task": main_task_cards, "status_card": status_cards_samples,
           "overview": overview_cards, "digest": digest_cards, "app_setup": app_setup_cards, "welcome": welcome_cards, "web_login": web_login_cards,
           "project": project_cards, "project_slash": project_slash_cards, "tidy": tidy_cards, "nodes": node_cards_samples,
-          "pages": paged_cards, "autonomy_recap": autonomy_recap_cards}
+          "pages": paged_cards, "autonomy_recap": autonomy_recap_cards, "daily_briefing": daily_briefing_cards}
 
 
 def render():
