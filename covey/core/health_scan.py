@@ -1,34 +1,37 @@
 """每日健康巡检: what went wrong on a machine in the last hours, read only and without a model or the network, cleaned of
-anything private (``redact``) before it is kept, and the daily briefing (日报) built from it with its 14-day proposal
+anything private (``redact``, ``kept``) before it is kept, and the daily briefing (日报) built from it with its proposal
 cooldown and the guard rails of a hard bug fixed without asking.
 
 What ``scan`` reads, each part on its own (a part that cannot be read says so in ``notes`` and the others go on):
 
 - ``jobs``: the job records changed in the window, found by jobs/.index's ``updated_at`` and the journal written since
-  it (core/store.py), or by each file's mtime when those cannot be used. Only their metadata is kept (``job_of``):
-  status, error code, Harness, model, the stages' latency and 实查's counts; the owner's words and the reply
-  (``prompt_text``, ``user_text``, ``final_text``…) are dropped as each record is parsed.
+  it (core/store.py), or by each file's mtime when those cannot be used. Only their metadata is kept (``job_of``): its
+  status, why it did not succeed (core/failure.py ``failure_code``), Harness, model, the stages' latency and 实查's
+  counts; the owner's words and the reply are never kept.
 - ``log``: bridge.log and its rotated files changed in the window: error lines and tracebacks, each made one signature
   (numbers, ids, paths and quoted words out) and counted, with a cleaned sample and the traceback's last frames; and the
   slow disk operations core/storage_watch.py logged.
 - ``checks``: 实查 (the ``fact_check`` of the job records, core/fact_check.py); 本机高危命令拦截 (core/danger_guard.py)
   keeps no record of what it stopped, which the report says.
-- ``auto_release``: ``<data home>/auto-release/paused.json`` and a rollback in the window (a ``rollback.log`` of a
-  ``deploy-runs/*-autorelease`` run, or the round's ``rollback`` step in current.json).
-- ``memory_guard``: ``<data home>/bridge-services/memory-guard/events.jsonl`` in the window, by kind and rule, without
-  command lines or capture paths.
+- ``auto_release``: ``<data home>/auto-release/``: ``paused.json`` (there at all: paused), ``rollback.json`` (the last
+  rollback, written before it runs) and the ``rollback`` step of ``current.json``; and each ``deploy-runs/*-autorelease``
+  run whose ``rollback.log`` changed in the window. A marker that is there and cannot be read counts as set.
+- ``memory_guard``: ``<data home>/bridge-services/memory-guard/events.jsonl`` (and ``events.1.jsonl``, the one before it)
+  in the window, by kind, rule and result, without command lines or capture paths; a kill counts when it took.
 - ``repos``: ``git log`` of each repository given, in the window: short commit, time and subject.
 
-Standard library only and no Bridge, so the same scan runs for another machine's state directory. The briefing
-(``briefing``) and ``<state>/daily-briefings/cooldown.json`` are shared with the card that shows the briefing and takes
-the owner's picks: this module only reads the cooldown.
+Times are China time (core/quiet_hours.py ``ZONE``), the briefing's date too. The briefing (``briefing``) and
+``<state>/daily-briefings/`` (``config.json``, ``cooldown.json``, a briefing a day) are shared with the card that shows
+the briefing and takes the owner's picks: this module only reads them.
 """
 from __future__ import annotations
 
 import concurrent.futures as cf
 import datetime as dt
 import hashlib
+import ipaddress
 import json
+import math
 import os
 import re
 import subprocess
@@ -38,70 +41,124 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+from covey.core import failure
+from covey.core import text as core_text
+from covey.core.quiet_hours import ZONE
+
 VERSION = 1
 HOURS = 24.0
-BRIEFINGS = "daily-briefings"  # Under the state directory: cooldown.json and one briefing a day (BRIEFING_NAME).
+BRIEFINGS = "daily-briefings"  # Under the state directory: config.json, cooldown.json and one briefing a day.
+CONFIG = "config.json"
 COOLDOWN = "cooldown.json"
 BRIEFING_NAME = "{date}.json"
 COOLDOWN_DAYS = 14  # A proposal the owner skipped or approved is not proposed again for this long.
 AUTO_FIX_PER_DAY = 2  # Hard bugs fixed without asking, at most, in a day.
+# What config.json may set: (default, lowest, highest). max_bugs_per_day is also how many bugs the card lists.
+SETTINGS = {"max_bugs_per_day": (AUTO_FIX_PER_DAY, 0, 20), "cooldown_days": (COOLDOWN_DAYS, 1, 365)}
+KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")  # A proposal's key, in the briefing and in cooldown.json.
+COOLED = ("skipped", "approved")  # The statuses of cooldown.json's items.
+AUTO_FIX_STATUS = "待自动修"
 READ_SECONDS = 60.0  # All job record reads together; a file stuck on a network disk is counted unread, not waited on.
 READ_THREADS = 8  # core/store.py SCAN_THREADS: eight at a time read NFS records about three times faster than one.
 GIT_SECONDS = 10
+LINE_CHARS = 4096  # Of one line before it is cleaned: a longer one is cut (at a space) and says by how much.
 SAMPLE_CHARS = 160
 SIGNATURE_CHARS = 120
-TITLE_CHARS = 60
+TITLE_CHARS = 60  # The card takes titles of 80 at most.
+NOTE_CHARS = 160  # A reason or a why-not; the card takes 160 at most.
 STACK_FRAMES = 3
 ERRORS_SHOWN = 20
 BUGS_SHOWN = 10
 JOBS_SHOWN = 10
 COMMITS_SHOWN = 20
-HEAD_BYTES = 4096  # Of a rollback.log: its first lines say the command and its exit code.
+TAIL_BYTES = 4096  # Of a rollback.log: its last line says the exit code.
 
-# Error codes a turn ends with for a reason outside Covey (the model service, its quota, its policy): health, not a bug.
+# Why a turn did not succeed (core/failure.py failure_code) when the reason is outside Covey's own code: the model
+# service, its quota or policy, the network, the task's own size, a work folder someone removed. Health, not a bug.
 EXTERNAL_CODES = frozenset({"rate_limited", "server_fault", "quota_exhausted", "model_blocked", "authentication_error",
-                            "model_unavailable", "policy_refusal", "policy_fallback", "policy", "read_only_refused"})
-# A limit of the run was reached (core/failure.py LIMITS and the waits that time out).
-TIMEOUT_CODES = frozenset({"timeout", "background_timeout", "settle_timeout", "request_hung", "workspace_routing_timeout",
-                           "max_turns", "budget_exceeded"})
+                            "model_unavailable", "policy_refusal", "policy_fallback", "policy", "read_only_refused",
+                            "workspace_routing_timeout", "request_hung", "workdir_missing", "max_turns",
+                            "budget_exceeded"})
+TIMEOUT_CODES = frozenset({"timeout", "background_timeout", "settle_timeout", "request_hung"})
+LIMIT_CODES = frozenset({"max_turns", "budget_exceeded"})
 # Codes that name a fault of Covey's own machinery: a hard bug when they come up.
 INTERNAL_CODES = frozenset({"protocol_error", "storage_failed", "output_missing", "cleanup_unconfirmed",
-                            "identity_mismatch", "session_guard", "child_unknown", "workdir_missing", "runaway_loop"})
+                            "identity_mismatch", "session_guard", "child_unknown", "undelivered"})
+NOT_WRONG = frozenset({"", "member_stopped"})  # Did not go wrong: it succeeded, or someone stopped it.
+CODE_WORDS = {**failure.BROKE, **failure.UNFINISHED, **failure.LIMITS, "undelivered": "做完了但结果没发出去",
+              "start_failed": "任务进程没能启动", "failed": "记录里没写原因", "incomplete": "没做完"}
 # A stage of a turn slower than this (ms) is slow. The run itself is left out: a long task takes long by design.
 SLOW = {"queue_ms": (30 * 60_000, "排队"), "prepare_ms": (30_000, "准备"), "first_output_ms": (180_000, "首个输出"),
         "delivery_ms": (60_000, "投递")}
-# What a hard bug fixed without asking must not touch: these go to the owner whatever the evidence.
+# The operations core/storage_watch.py names in its "slow <op> <file>" lines.
+SLOW_OPS = frozenset({"等锁", "持锁", "查目录", "列目录", "查文件", "读文件", "读记录", "建目录", "写文件", "等写完"})
+
+
+def _terms(*words: str) -> str:
+    """``words`` (regular expressions) as one, each standing alone among ASCII letters and digits: ``send`` is not in
+    ``sender`` but is in ``proxy_send``."""
+    return r"(?<![A-Za-z0-9])(?:" + "|".join(words) + r")(?![A-Za-z0-9])"
+
+
+# What a hard bug fixed without asking must not touch: these go to the owner whatever the evidence. Read on the bug's
+# whole signature, its code and its stack (module, function), not on its shortened title or its sample.
 NO_GO = (
-    ("权限", re.compile(r"权限|授权|白名单|谁被服务|permission|access|admit|allows|is_owner|owner_only|auth", re.I)),
-    ("删除", re.compile(r"删除|删掉|清理|归档|delete|remove|unlink|rmtree|purge|\brm\b", re.I)),
-    ("对外发消息", re.compile(r"发消息|发送|群发|私聊|推送|投递|通知|send|deliver|outbox|lark-cli|reply|notify", re.I)),
-    ("页面布局", re.compile(r"布局|三栏|骨架|改版|侧栏|样式|layout|sidebar|css|web/", re.I)),
+    ("权限", re.compile(r"权限|授权|白名单|谁被服务|放行|covey/app/access\.py|" + _terms(
+        "admit", "admits", "admitted", "allows?", "is_owner", "owner_only", "danger_guard", "device_access",
+        r"approv\w*", "access_rules?"), re.I)),
+    ("删除", re.compile(r"删除|删掉|清理|归档|" + _terms(
+        r"delete\w*", r"\w*_delete", "rm", "rmtree", r"unlink\w*", r"purge\w*", r"prune\w*", r"cleanup\w*",
+        "maintenance", r"job_archive\w*"), re.I)),
+    ("对外发消息", re.compile(r"发消息|发送|群发|私聊|推送|投递|通知|发出去|covey/feishu/|lark-cli|open-apis/im|" + _terms(
+        r"messenger\w*", r"outbox\w*", "proxy_send", "owner_send", "relay_send", "saved_send", "turn_delivery",
+        r"redeliver\w*", "undelivered", "deliver", "delivered", r"deliver_\w+", r"notify\w*", r"notification\w*"), re.I)),
+    ("页面布局", re.compile(r"布局|三栏|骨架|改版|侧栏|样式|web/client/|covey/cards/|\.tsx\b|\.css\b|" + _terms(
+        "layout", "sidebar"), re.I)),
 )
 
 # -- cleaning ----------------------------------------------------------------------------------------------------------
 
-URL = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s<>\"'`]+", re.I)
-QUERY = re.compile(r"(?<=[\w/.-])\?[\w.%-]+=[^\s<>\"'`]*")  # A query left of a link a log line cut before its scheme.
-BEARER = re.compile(r"\bbearer\s+[A-Za-z0-9._~+/=-]{8,}", re.I)
-SECRET_PAIR = re.compile(r"(?i)\b((?:[a-z]+[_-])?(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|"
-                         r"private[_-]?key|authorization|cookie|credential|session[_-]?id)s?)(\s*[=:]\s*)['\"]?[^\s'\",;&)]+")
-TOKEN = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abpr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}"
-                   r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|[tu]-[A-Za-z0-9]{20,})")
-FEISHU_ID = re.compile(r"\b(ou|oc|om|on|cli)_[0-9A-Za-z]{8,}")
-EMAIL = re.compile(r"[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
-PATH = re.compile(r"(?<![\w/.~:-])(?:~/|/(?=[\w.@+-]+/))(?:[\w.@+-]+/)*[\w.@+-]*")  # Two parts at least, or under ~.
+HIDDEN = "[已隐藏]"  # core/text.py redact's mark: a secret's value is gone.
+SECRET_WORD = (r"(?:pass(?:word|wd|phrase)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key"
+               r"|credentials?|session[_-]?id|auth)(?:[_-]?(?:key|value|id|file))?s?")
+VALUE = r"(\"[^\"\n]*\"?|'[^'\n]*'?|\\{1,2}[\"'][^\"'\\\n]*|[^\s,;&)}\]\"']+)"  # Quoted, escaped-quoted, or a run.
+PEM = re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|\Z)")
+URL = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]{0,15}://[^\s<>\"'`]*")
+# A query or a fragment left of a link a log line cut before its scheme.
+CUT_QUERY = re.compile(r"(?<=[A-Za-z0-9_/.-])[?#][A-Za-z0-9_.%-]{1,64}=[^\s<>\"'`]*")
+HEADER = re.compile(r"(?i)(?<![A-Za-z0-9_-])((?:proxy-)?authorization|(?:set-)?cookie)((?:\\{0,2}[\"'])?\s*[=:]\s*)"
+                    r"(\"[^\"\n]*\"?|'[^'\n]*'?|[^\n]*)")  # Every part of a cookie, a header's scheme and value.
+SCHEME_TOKEN = re.compile(r"(?<![A-Za-z0-9_-])([Bb]earer|BEARER|Basic|Digest)(\s+)[A-Za-z0-9._~+/=-]{8,}")
+FLAG = re.compile(rf"(?i)(?<![A-Za-z0-9_-])(--?[A-Za-z0-9_-]*?{SECRET_WORD})(\s+)(?!-){VALUE}")
+PAIR = re.compile(rf"(?i)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*?{SECRET_WORD})((?:\\{{0,2}}[\"'])?\s*[=:]\s*){VALUE}")
+TOKEN = re.compile(r"(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{16,}|github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,}"
+                   r"|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}"
+                   r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|[tu]-[A-Za-z0-9_-]{20,})")
+# Feishu's ids (core/channel_ids.py, open ids, chats, messages, threads, apps) and resource keys: the kind stays.
+FEISHU_ID = re.compile(r"(?<![A-Za-z0-9])(ou|oc|om|on|omt|os|ot|cli|app)_(?=[A-Za-z0-9_-]{0,80}\d)[A-Za-z0-9_-]{6,}")
+RESOURCE = re.compile(r"(?<![A-Za-z0-9])(img|file|media)_v\d+_[A-Za-z0-9_-]+")
+DOC_TOKEN = re.compile(r"(?<![A-Za-z0-9])(?:dox|dok|doc|wik|bas|sht|fld|box|bmn|vcn)cn[A-Za-z0-9]{10,}")
+CHANNEL = re.compile(r"(?<![A-Za-z0-9])(?:(?:ch_web|u_local)_[A-Za-z0-9_-]+|web-(?=[A-Za-z0-9_-]{0,80}\d)[A-Za-z0-9_-]{8,}"
+                     r"|(?:ch|u|m)_[a-z][a-z0-9-]{0,23}__[A-Za-z0-9-]{1,16}__[A-Za-z0-9_-]{1,64})")
+EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}"
+                   r"\.[A-Za-z]{2,24}(?![A-Za-z0-9-])")
+WINDOWS_PATH = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:\\(?:[^\\\s:*?\"<>|]+\\)*[^\\\s:*?\"<>|]*")
+# Two parts at least, or under ~; a part may hold spaces when a slash follows it ("my docs/plan.md").
+PATH = re.compile(r"(?<![A-Za-z0-9_/.~-])(?:~/|/(?=[\w.@+-]+(?: [\w.@+-]+)*/))(?:[\w.@+-]+(?: [\w.@+-]+)*/)*[\w.@+-]*")
 API_PATHS = ("/open-apis/", "/api/")  # A request's path, not a file's.
 FILE_SUFFIX = re.compile(r"\.(?:py|pyc|js|mjs|ts|tsx|json|jsonl|log|md|sh|txt|toml|ya?ml|html|css|sqlite|db|gz|lock|pid)\Z")
-IPV4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
-IPV6 = re.compile(r"(?<![\w:])(?=[0-9a-f:]*[a-f])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:])", re.I)
-BLOB = re.compile(r"(?<![\w+-])(?=[\w+-]*\d)(?=[\w+-]*[A-Za-z])[\w+-]{24,}={0,2}(?![\w+-])")
+IPV4 = re.compile(r"(?<![A-Za-z0-9_.])(?:\d{1,3}\.){3}\d{1,3}(?![A-Za-z0-9_.])")
+IPV6 = re.compile(r"(?<![A-Za-z0-9_:.])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![A-Za-z0-9_:.])")
+PHONE = re.compile(r"(?<![0-9])1[3-9][0-9]{9}(?![0-9])")
+BLOB = re.compile(r"(?<![A-Za-z0-9_+-])(?=[A-Za-z0-9_+-]{0,4096}\d)(?=[A-Za-z0-9_+-]{0,4096}[A-Za-z])"
+                  r"[A-Za-z0-9_+-]{24,}={0,2}(?![A-Za-z0-9_+=-])")
+BASE64 = re.compile(r"(?<![A-Za-z0-9+/])(?=[A-Za-z0-9+/]{0,4096}[a-z])(?=[A-Za-z0-9+/]{0,4096}[A-Z])"
+                    r"(?=[A-Za-z0-9+/]{0,4096}\d)[A-Za-z0-9+/]{32,}={0,2}(?![A-Za-z0-9+/=])")
 
 
 def short_path(path: str) -> str:
-    """An absolute path as it may be shown: a request's path as it is, a module of a package or of this repository from
-    there, a file's name, and nothing of a folder (its name may be a person's)."""
-    if path.startswith(API_PATHS):
-        return path
+    """An absolute path as it may be shown: a module of a package or of this repository from there, a file's name, and
+    nothing of a folder (its name may be a person's)."""
     for mark in ("/site-packages/", "/covey/"):  # A module of a package or of this repository: the rest says which.
         at = path.rfind(mark)
         if at >= 0:
@@ -113,24 +170,60 @@ def short_path(path: str) -> str:
 def _short_url(match: re.Match) -> str:
     url = match.group(0)
     scheme, rest = url.split("://", 1)
-    rest = rest.split("@", 1)[1] if "@" in rest.split("/", 1)[0] else rest  # user:password@host
-    return f"{scheme}://{rest.split('?', 1)[0]}?…" if "?" in rest else f"{scheme}://{rest}"
+    if scheme.lower() == "file":
+        return f"file://{short_path(rest)}"
+    cut = min((at for at in (rest.find("?"), rest.find("#")) if at >= 0), default=len(rest))
+    rest, tail = rest[:cut], rest[cut:]
+    host, slash, path = rest.partition("/")
+    host = host.rsplit("@", 1)[-1]  # user:password@host; a password may hold an @ of its own.
+    return f"{scheme}://{host}{slash}{path}" + (f"{tail[0]}…" if tail else "")
 
 
-def redact(text: str) -> str:
-    """``text`` with what may be private taken out: a link's query and login (a query after a cut link's path too), keys
-    and tokens, Feishu ids (ou_, oc_, om_, on_, cli_), mail addresses, absolute paths (a repository module keeps its
-    path in the repository, another file its name, a folder nothing), IP addresses and long opaque strings."""
-    text = QUERY.sub("?…", URL.sub(_short_url, str(text)))
-    text = BEARER.sub("Bearer <已去掉>", text)
-    text = SECRET_PAIR.sub(r"\1\2<已去掉>", text)
-    text = TOKEN.sub("<已去掉>", text)
+def _ipv6(match: re.Match) -> str:
+    text = match.group(0)
+    if sum(ch != ":" for ch in text) < 2:  # "::", "::1", a slice: nothing private.
+        return text
+    try:
+        ipaddress.IPv6Address(text)
+    except ValueError:
+        return text
+    return "<ip>"
+
+
+def _cut_line(text: str) -> str:
+    if len(text) <= LINE_CHARS:
+        return text
+    head = text[:LINE_CHARS]
+    space = head.rfind(" ")
+    head = head[:space] if space > LINE_CHARS // 2 else head  # A word cut in two could be half a key.
+    return f"{head}…（后面还有 {len(text) - len(head)} 字）"
+
+
+def redact(text) -> str:
+    """``text`` with what may be private taken out: what core/text.py ``redact`` hides; private keys, a link's login,
+    query and fragment (of a cut link too), authorization headers and cookies, keys and tokens by name (``X_SECRET=``,
+    ``"token": "…"``, ``--app-secret …``) or by shape; Feishu ids and document tokens, chat ids, mail addresses,
+    absolute paths (a repository module keeps its path in the repository, another file its name, a folder nothing), IP
+    addresses, phone numbers and long opaque strings. A line past LINE_CHARS is cut first."""
+    text = core_text.redact(_cut_line(str(text if text is not None else "")))
+    text = PEM.sub("<私钥>", text)
+    text = CUT_QUERY.sub(lambda match: f"{match.group(0)[0]}…", URL.sub(_short_url, text))
+    text = HEADER.sub(rf"\1\2{HIDDEN}", text)
+    text = SCHEME_TOKEN.sub(rf"\1\2{HIDDEN}", text)
+    text = FLAG.sub(rf"\1\2{HIDDEN}", text)
+    text = PAIR.sub(rf"\1\2{HIDDEN}", text)
+    text = TOKEN.sub(HIDDEN, text)
     text = FEISHU_ID.sub(r"\1_…", text)
+    text = RESOURCE.sub(r"\1_v…", text)
+    text = DOC_TOKEN.sub("<文档>", text)
+    text = CHANNEL.sub("<会话>", text)
     text = EMAIL.sub("<邮箱>", text)
-    text = PATH.sub(lambda match: short_path(match.group(0)), text)
-    text = IPV4.sub("<ip>", text)
-    text = IPV6.sub("<ip>", text)
-    return BLOB.sub("<长串>", text)
+    text = WINDOWS_PATH.sub(lambda match: short_path(match.group(0).replace("\\", "/")), text)
+    text = PATH.sub(lambda match: match.group(0) if match.group(0).startswith(API_PATHS) else short_path(match.group(0)),
+                    text)
+    text = IPV6.sub(_ipv6, IPV4.sub("<ip>", text))
+    text = PHONE.sub("<手机号>", text)
+    return BASE64.sub("<长串>", BLOB.sub("<长串>", text))
 
 
 def clip(text: str, limit: int) -> str:
@@ -140,7 +233,23 @@ def clip(text: str, limit: int) -> str:
 
 def clean(text, limit: int = SAMPLE_CHARS) -> str:
     """``redact`` on one line, its spaces folded, cut to ``limit``."""
-    return clip(" ".join(redact(str(text or "")).split()), limit)
+    return clip(" ".join(redact(text or "").split()), limit)
+
+
+# A field kept as it is when it has one of these shapes (and nothing in it ``redact`` would take out).
+WORD = re.compile(r"[a-z][a-z0-9_]{0,39}")  # An error code, a status, a kind, a rule, a result.
+STEP = re.compile(r"[a-z][a-z0-9_-]{0,39}")
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,59}")  # A Harness, a model, a release, a process, a repository.
+TOPIC = re.compile(r"[0-9A-Za-z-]{8,64}")  # A topic id: a hash (64 or 32 hex), never a Feishu id's underscore.
+FUNC = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,60}|<[a-z_]{1,20}>")
+COMMIT = re.compile(r"[0-9a-f]{4,40}")
+
+
+def kept(value, shape: re.Pattern, other: str = "?") -> str:
+    """``value`` as it is when it is text of ``shape`` that ``redact`` leaves alone, '' for no text, ``other`` else."""
+    if not isinstance(value, str) or not value:
+        return ""
+    return value if shape.fullmatch(value) and redact(value) == value else other
 
 
 QUOTED = re.compile(r"'[^']{0,200}'|\"[^\"]{0,200}\"")
@@ -160,8 +269,8 @@ def fingerprint(title: str) -> str:
     """The same 12 characters for two titles of one thing: Unicode-folded, lower case, digits, spaces and punctuation out
     (a count or a date in a title changes from day to day)."""
     folded = unicodedata.normalize("NFKC", str(title or "")).lower()
-    kept = "".join(ch for ch in folded if ch.isalpha())
-    return hashlib.sha1(kept.encode()).hexdigest()[:12]
+    letters = "".join(ch for ch in folded if ch.isalpha())
+    return hashlib.sha1(letters.encode()).hexdigest()[:12]
 
 
 def stable_key(kind: str, title: str) -> str:
@@ -171,22 +280,38 @@ def stable_key(kind: str, title: str) -> str:
 
 # -- time --------------------------------------------------------------------------------------------------------------
 
+def _number(value) -> float:
+    """A finite JSON number, or one written as text (the memory watchdog writes some so); 0 for anything else."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return 0.0
+    try:
+        number = float(value)
+    except (ValueError, OverflowError):
+        return 0.0
+    return number if math.isfinite(number) else 0.0
+
+
 def epoch(value) -> float | None:
-    """Seconds since the epoch of an ISO time (``Z`` or an offset; none is local time) or a number; None otherwise."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
+    """Seconds since the epoch of an ISO time (``Z`` or an offset; none is China time) or a finite number; None else."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        number = _number(value)
+        return number if number or value == 0 else None
     if not isinstance(value, str) or not value.strip():
         return None
     try:
-        return dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00")).timestamp()
+        moment = dt.datetime.fromisoformat(value.strip())
     except ValueError:
         return None
+    return (moment if moment.tzinfo else moment.replace(tzinfo=ZONE)).timestamp()
 
 
 def local_iso(seconds: float) -> str:
-    return dt.datetime.fromtimestamp(seconds).astimezone().isoformat(timespec="seconds")
+    """``seconds`` as an ISO time in China time (+08:00)."""
+    return dt.datetime.fromtimestamp(seconds, ZONE).isoformat(timespec="seconds")
+
+
+def day_of(seconds: float) -> str:
+    return dt.datetime.fromtimestamp(seconds, ZONE).strftime("%Y-%m-%d")
 
 
 # -- reading -----------------------------------------------------------------------------------------------------------
@@ -198,6 +323,18 @@ def read_json(path: Path):
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def there(path: Path) -> bool:
+    """Whether ``path`` is there; True when that cannot be told (its stat refused): a marker that stops something is
+    taken as set rather than missed."""
+    try:
+        os.stat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
 
 
 @dataclass(frozen=True)
@@ -215,8 +352,7 @@ class Job:
     job_id: int
     topic_id: str
     status: str
-    code: str
-    interrupted_by: str
+    code: str  # core/failure.py failure_code: why the turn did not succeed; '' when it did or the owner stopped it
     harness: str
     model: str
     updated_at: float
@@ -225,24 +361,9 @@ class Job:
     fact: tuple | None  # 实查: (files not found, commits not known, tests said passed but not run)
 
 
-def _text(value, limit: int = 80) -> str:
-    return clip(value, limit) if isinstance(value, str) else ""
-
-
-def _number(value) -> float:
-    """A JSON number, or one written as text (the memory watchdog writes some so); 0 for anything else."""
-    if isinstance(value, bool):
-        return 0.0
-    if isinstance(value, (int, float)):
-        return float(value)
-    try:
-        return float(value) if isinstance(value, str) else 0.0
-    except ValueError:
-        return 0.0
-
-
 def job_of(raw: dict) -> Job | None:
-    """The ``Job`` of a parsed job record; None for one without a status or an update time. Reads WANTED's fields alone."""
+    """The ``Job`` of a parsed job record; None for one without a status or an update time. Every text kept is of a
+    known shape (``kept``), or left out."""
     updated = epoch(raw.get("updated_at"))
     if not isinstance(raw.get("status"), str) or updated is None:
         return None
@@ -254,16 +375,18 @@ def job_of(raw: dict) -> Job | None:
                                  for part in ("files", "commits", "tests"))
         counts = (len(files.get("unfound") or ()), len(commits.get("unknown") or ()),
                   bool(tests.get("claimed")) and not tests.get("ran"))
-    return Job(job_id=int(_number(raw.get("job_id"))), topic_id=_text(raw.get("topic_id")), status=raw["status"],
-               code=_text(raw.get("failure_code"), 40), interrupted_by=_text(raw.get("interrupted_by"), 40),
-               harness=_text(raw.get("harness_id"), 40), model=_text(raw.get("model"), 60), updated_at=updated,
+    topic = raw.get("topic_id")
+    return Job(job_id=int(_number(raw.get("job_id"))),
+               topic_id=topic if isinstance(topic, str) and TOPIC.fullmatch(topic) else "",
+               status=kept(raw["status"], WORD, "other"), code=kept(failure.failure_code(raw), WORD, "other"),
+               harness=kept(raw.get("harness_id"), NAME), model=kept(raw.get("model"), NAME), updated_at=updated,
                elapsed=_number(raw.get("elapsed_seconds")),
                latency=tuple((stage, _number(latency[stage])) for stage in SLOW if stage in latency),
                fact=counts)
 
 
-WANTED = ("status", "updated_at", "job_id", "topic_id", "failure_code", "interrupted_by", "harness_id", "model",
-          "elapsed_seconds", "latency_ms", "fact_check")  # The fields ``job_of`` reads; tests hold it to these.
+# The fields of a job record the scan never reads: what the owner and the model wrote (tests hold job_of to it).
+BODY_FIELDS = ("prompt_text", "user_text", "final_text", "polished_final_text", "asked_text", "question_text")
 
 
 def _journal_tail(folder: Path, position) -> set | None:
@@ -276,17 +399,18 @@ def _journal_tail(folder: Path, position) -> set | None:
             if stat.st_ino != inode or stat.st_size < offset:
                 return None
             handle.seek(offset)
-            lines = handle.read().decode("utf-8", "replace").splitlines()
+            data = handle.read()
     except (OSError, TypeError, ValueError, IndexError):
         return None
+    lines = data[:data.rfind(b"\n") + 1].decode("utf-8", "replace").splitlines()  # A note being written is not whole.
     if "!" in lines:
         return None
-    return {line for line in lines if line.endswith(".json") and "/" not in line}
+    return {line for line in lines if line.endswith(".json") and "/" not in line and not line.startswith(".")}
 
 
 def _by_index(folder: Path, since: float) -> list | None:
-    """The names of the job records changed since ``since`` by jobs/.index (core/store.py INDEX: each name's
-    ``updated_at``) and the journal since it; None when the index or the journal cannot say."""
+    """The names of the job records that may have changed since ``since`` by jobs/.index (core/store.py INDEX: each
+    name's ``updated_at``; one with none is read to see) and the journal since it; None when they cannot say."""
     index = read_json(folder / ".index")
     entries = index.get("entries") if index else None
     if not isinstance(entries, dict) or not entries:
@@ -299,17 +423,20 @@ def _by_index(folder: Path, since: float) -> list | None:
         fields = row[1] if isinstance(row, list) and len(row) == 2 and isinstance(row[1], dict) else {}
         at = epoch(fields.get("updated_at"))
         dated += at is not None
-        if at is not None and at >= since:
+        if at is None or at >= since:
             names.add(name)
-    return sorted(names) if dated else None  # An index of a release that kept no update times says nothing.
+    return sorted(name for name in names if not name.startswith(".")) if dated else None  # A release that kept no times.
 
 
 class Reads:
-    """Reads under one time limit: what is not done by then is counted as unread and left to its threads."""
+    """Reads under one time limit: what is not done by then is counted as unread and left to its threads; one that
+    raised is counted as failed, with the first error's kind."""
 
     def __init__(self, seconds: float) -> None:
         self.until = time.monotonic() + seconds
         self.unread = 0
+        self.failed = 0
+        self.error = ""
 
     def run(self, items, work) -> list:
         items = list(items)
@@ -320,25 +447,35 @@ class Reads:
         done, stuck = cf.wait(futures, timeout=max(0.0, self.until - time.monotonic()))
         pool.shutdown(wait=False, cancel_futures=True)
         self.unread += len(stuck)
+        raised = [future.exception() for future in done if future.exception() is not None]
+        self.failed += len(raised)
+        self.error = self.error or (type(raised[0]).__name__ if raised else "")
         results = [future.result() for future in done if future.exception() is None]
         return [result for result in results if result is not None]
 
 
 def read_jobs(folder: Path, since: float, reads: Reads) -> tuple:
-    """(the ``Job`` of each record changed since ``since``, how they were found: ``index`` or ``mtime``, unreadable)."""
+    """(the ``Job`` of each record changed since ``since``, how they were found: ``index``, ``mtime`` or ``none``, what
+    kept some from being read, in words: the folder, records that are not JSON)."""
+    try:
+        os.stat(folder)
+    except FileNotFoundError:
+        return [], "none", ["没有 jobs 目录"]
+    except OSError as exc:
+        return [], "none", [f"jobs 目录读不了（{type(exc).__name__}）"]
     names = _by_index(folder, since)
     how = "index"
     if names is None:
         how = "mtime"
         try:
             listed = [name for name in os.listdir(folder) if name.endswith(".json") and not name.startswith(".")]
-        except OSError:
-            return [], how, 0
+        except OSError as exc:
+            return [], how, [f"jobs 目录列不出（{type(exc).__name__}）"]
 
         def fresh(name):
             try:
                 return name if os.stat(folder / name).st_mtime >= since else None
-            except OSError:
+            except FileNotFoundError:  # Archived since it was listed.
                 return None
         names = reads.run(listed, fresh)
     bad = []
@@ -353,49 +490,52 @@ def read_jobs(folder: Path, since: float, reads: Reads) -> tuple:
             return None
         job = job_of(raw) if isinstance(raw, dict) else None
         return job if job is not None and job.updated_at >= since else None
-    return reads.run(names, one), how, len(bad)
+    jobs = reads.run(names, one)
+    return jobs, how, [f"{len(bad)} 份任务记录读不出"] if bad else []
 
 
 # -- jobs --------------------------------------------------------------------------------------------------------------
 
 def outcome(job: Job) -> str:
-    """How ``job`` went wrong: ``timeout``, ``interrupted``, ``restart`` (the Bridge restarted under it), ``failed``; ''
-    when it did not, or someone stopped it (a cancel with no error code)."""
-    if job.status == "interrupted":
-        return "restart" if job.interrupted_by in ("restart", "sigterm") else "interrupted"
-    if job.status not in ("failed", "cancelled") or (job.status == "cancelled" and not job.code):
+    """How ``job`` went wrong, by its ``code``: ``restart`` (the Bridge restarted under it), ``interrupted``,
+    ``timeout``, ``limit`` (its turns or its budget ran out), ``failed``; '' when it did not, or someone stopped it."""
+    if job.code in NOT_WRONG:
         return ""
-    return "timeout" if job.code in TIMEOUT_CODES else "failed"
+    if job.code in ("restart", "interrupted"):
+        return job.code
+    return "timeout" if job.code in TIMEOUT_CODES else "limit" if job.code in LIMIT_CODES else "failed"
+
+
+WRONG_KINDS = ("failed", "timeout", "limit", "interrupted", "restart")
 
 
 def _job_row(job: Job, **extra) -> dict:
-    return {"job_id": job.job_id, "topic_id": job.topic_id, "status": job.status, "code": job.code or "",
+    return {"job_id": job.job_id, "topic_id": job.topic_id, "status": job.status, "code": job.code,
             "harness": job.harness, "model": job.model, "at": local_iso(job.updated_at), **extra}
 
 
 def jobs_part(jobs: list) -> dict:
     wrong = [(outcome(job), job) for job in jobs if outcome(job)]
     wrong.sort(key=lambda pair: -pair[1].updated_at)
-    by_code = Counter(job.code or kind for kind, job in wrong)
     slow = []
     for job in jobs:
         late = [(stage, ms) for stage, ms in job.latency if ms >= SLOW[stage][0]]
         if late:
             slow.append((max(ms for _, ms in late), job, late))
     slow.sort(key=lambda row: -row[0])
-    slow_by = Counter(stage for _, _, late in slow for stage, _ in late)
     longest = sorted((job for job in jobs if job.elapsed), key=lambda job: -job.elapsed)[:3]
-    part = {"seen": len(jobs), "by_status": dict(Counter(job.status for job in jobs).most_common()),
-            "wrong": {kind: sum(1 for k, _ in wrong if k == kind) for kind in ("failed", "timeout", "interrupted", "restart")},
-            "by_code": dict(by_code.most_common()),
+    return {"seen": len(jobs), "by_status": dict(Counter(job.status for job in jobs).most_common()),
+            "wrong": {kind: sum(1 for k, _ in wrong if k == kind) for kind in WRONG_KINDS},
+            "by_code": dict(Counter(job.code for _, job in wrong).most_common()),
             "external": sum(1 for _, job in wrong if job.code in EXTERNAL_CODES),
             "items": [_job_row(job, outcome=kind) for kind, job in wrong[:JOBS_SHOWN]],
-            "slow": {"count": len(slow), "by_stage": dict(slow_by.most_common()),
+            "more": max(0, len(wrong) - JOBS_SHOWN),
+            "slow": {"count": len(slow),
+                     "by_stage": dict(Counter(stage for _, _, late in slow for stage, _ in late).most_common()),
                      "items": [_job_row(job, stages={stage: round(ms / 1000, 1) for stage, ms in late})
-                               for _, job, late in slow[:JOBS_SHOWN]]},
+                               for _, job, late in slow[:JOBS_SHOWN]],
+                     "more": max(0, len(slow) - JOBS_SHOWN)},
             "longest": [_job_row(job, elapsed_s=round(job.elapsed)) for job in longest]}
-    part["more"] = max(0, len(wrong) - JOBS_SHOWN)
-    return part
 
 
 def checks_part(jobs: list) -> dict:
@@ -405,7 +545,8 @@ def checks_part(jobs: list) -> dict:
                            "files_unfound": sum(job.fact[0] for job in checked),
                            "commits_unknown": sum(job.fact[1] for job in checked),
                            "tests_not_run": sum(1 for job in checked if job.fact[2]),
-                           "jobs": [job.job_id for job in doubtful[:JOBS_SHOWN]]},
+                           "jobs": [job.job_id for job in doubtful[:JOBS_SHOWN]],
+                           "more": max(0, len(doubtful) - JOBS_SHOWN)},
             "danger_guard": {"recorded": False,
                              "note": "本机高危命令拦截只把拒绝告诉模型，不落盘，巡检读不到命中次数"}}
 
@@ -414,26 +555,34 @@ def checks_part(jobs: list) -> dict:
 
 STAMP = re.compile(r"\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?)\] ?")
 QUIET = re.compile(r"\b(?:errors?|failed|failures?)=(?:0|-|none|null)?(?=[\s,;)]|$)", re.I)
-ERROR = re.compile(r"traceback|\[error\]|\w*(?:error|exception)\b|\bfail(?:ed|ure|s)?\b|\brefused\b|\btimed out\b"
+ERROR = re.compile(r"traceback|\[error\]|(?:error|exception)\b|\bfail(?:ed|ure|s)?\b|\brefused\b|\btimed out\b"
                    r"|\brejected\b|\bnot (?:pushed|sent|delivered)\b|\bunhandled\b", re.I)
 FRAME = re.compile(r'\s+File "([^"]+)", line (\d+), in (\S+)')
 CHAINED = ("During handling of the above exception", "The above exception was the direct cause")
-SLOW_IO = re.compile(r"slow (\S+) .*?: ([\d.]+) s so far")
+SLOW_IO = re.compile(r"slow (\S+) [^:]*: (\d+(?:\.\d+)?) s so far")
 OWN_CODE = re.compile(r"\bcovey/[\w/]+\.py\b")
 # Covey's own lines that say one of its rules was about to be broken: a bug of its own whatever the stack.
 INVARIANT = re.compile(r"rejected illegal|invariant|should never|unexpected state", re.I)
 # Lines Python or a library writes before a traceback that says the same again, with its frames: not counted alone.
 LEAD_IN = ("future: <Task", "Task exception was never retrieved", "Exception ignored in")
 LIBRARY_LINE = re.compile(r"\[(?:Lark)\]")  # A library's own log line in the Bridge's output.
+PSEUDO_FILE = re.compile(r"<[\w .-]{1,60}>")  # A frame of no file: <frozen importlib._bootstrap>, <string>.
 
 
-def log_files(state_dir: Path, since: float) -> list:
-    """bridge.log and its rotated copies changed since ``since``, oldest first."""
+def frame_of(path: str, line: str, func: str) -> tuple:
+    """A traceback frame as it may be kept: its file from covey/ or site-packages/ on, or its name alone (a relative
+    path too), cleaned; its function's name when it is one."""
+    name = path if PSEUDO_FILE.fullmatch(path) else redact(short_path("/" + path.replace("\\", "/").lstrip("/")))
+    return name, line, func if FUNC.fullmatch(func) else "?"
+
+
+def log_files(state_dir: Path, since: float) -> tuple:
+    """(bridge.log and its rotated copies changed since ``since``, oldest first; what kept the folder from being read)."""
     found = []
     try:
         names = os.listdir(state_dir)
-    except OSError:
-        return found
+    except OSError as exc:
+        return [], f"状态目录列不出（{type(exc).__name__}）"
     for name in names:
         number = 0 if name == "bridge.log" else (int(name[11:]) if re.fullmatch(r"bridge\.log\.\d+", name) else None)
         if number is None:
@@ -441,9 +590,9 @@ def log_files(state_dir: Path, since: float) -> list:
         try:
             if os.stat(state_dir / name).st_mtime >= since:
                 found.append((number, state_dir / name))
-        except OSError:
+        except FileNotFoundError:  # Rotated away since it was listed.
             continue
-    return [path for _, path in sorted(found, key=lambda row: -row[0])]
+    return [path for _, path in sorted(found, key=lambda row: -row[0])], ""
 
 
 class LogErrors:
@@ -497,8 +646,9 @@ class LogErrors:
             return
         slow = SLOW_IO.match(body)
         if slow:
-            self.slow[slow.group(1)] += 1
-            self.slowest[slow.group(1)] = max(self.slowest.get(slow.group(1), 0.0), float(slow.group(2)))
+            op = slow.group(1) if slow.group(1) in SLOW_OPS else "其他"
+            self.slow[op] += 1
+            self.slowest[op] = max(self.slowest.get(op, 0.0), _number(slow.group(2)))
             return
         if body.startswith(LEAD_IN) or not ERROR.search(QUIET.sub("", body)):
             return
@@ -507,8 +657,7 @@ class LogErrors:
     def _traceback(self, body: str) -> None:
         frame = FRAME.match(body)
         if frame:
-            path, line, func = frame.groups()
-            self.frames.append((short_path(path) if path.startswith(("/", "~")) else path, line, func))
+            self.frames.append(frame_of(*frame.groups()))
         elif body.startswith(CHAINED) or body.startswith("Traceback") or not body.strip():
             return
         elif not body.startswith((" ", "\t")):
@@ -520,17 +669,21 @@ class LogErrors:
 
 
 def log_part(state_dir: Path, since: float) -> dict:
+    """The errors and slow disk operations of bridge.log in the window; a file that cannot be read is named in
+    ``unread`` and the others are read all the same."""
     errors = LogErrors(since)
-    files = log_files(state_dir, since)
+    files, problem = log_files(state_dir, since)
+    unread = [problem] if problem else []
     for path in files:
         try:
             with open(path, encoding="utf-8", errors="replace") as handle:
                 for raw in handle:
                     errors.line(raw)
         except OSError as exc:
-            return {"files": [path.name for path in files], "error": f"{path.name}: {type(exc).__name__}"}
+            unread.append(f"{path.name}（{type(exc).__name__}）")
+        errors.frames = None  # A traceback a file ends in does not go on in the next.
     rows = errors.rows()
-    return {"files": [path.name for path in files], "lines": errors.lines, "distinct": len(rows),
+    return {"files": [path.name for path in files], "unread": unread, "lines": errors.lines, "distinct": len(rows),
             "count": sum(row["count"] for row in rows), "errors": rows[:ERRORS_SHOWN],
             "more": max(0, len(rows) - ERRORS_SHOWN),
             "slow_io": {"count": sum(errors.slow.values()),
@@ -539,104 +692,178 @@ def log_part(state_dir: Path, since: float) -> dict:
 
 # -- auto-release, memory watchdog, repositories -----------------------------------------------------------------------
 
-RUN_NAME = re.compile(r"(\d{8}-\d{6})-.*autorelease\Z")
+RUN_DIR = re.compile(r"\d{8}-\d{6}-.*autorelease\Z")
 EXIT = re.compile(r"^exit=(-?\d+)$", re.M)
+ROLLED_BACK = (0, 4)  # The rollback's exit codes that say the Bridge is back: 0, and 4 (its web page was not undone).
 
 
-def _rollbacks(home: Path, since: float) -> list:
-    """The rollbacks of the automatic release in the window: each run under deploy-runs/ that wrote a rollback.log then."""
+def _rollback_logs(home: Path, since: float, reads: Reads) -> list:
+    """The rollbacks of the automatic release in the window: each ``deploy-runs/*-autorelease`` run whose rollback.log
+    changed then, however long ago the run began, ``ok`` by the log's last ``exit=`` (None: not there yet)."""
+    folder = home / "deploy-runs"
     try:
-        names = os.listdir(home / "deploy-runs")
-    except OSError:
+        names = [name for name in os.listdir(folder) if RUN_DIR.match(name)]
+    except FileNotFoundError:
         return []
-    found = []
-    early = dt.datetime.fromtimestamp(since - 6 * 3600).strftime("%Y%m%d-%H%M%S")  # A round runs for well under that.
-    for name in sorted(names):
-        match = RUN_NAME.match(name)
-        if not match or match.group(1) < early:
-            continue
-        log = home / "deploy-runs" / name / "rollback.log"
+
+    def one(name):
+        log = folder / name / "rollback.log"
         try:
             at = log.stat().st_mtime
+        except FileNotFoundError:
+            return None
+        if at < since:
+            return None
+        try:
             with open(log, "rb") as handle:
-                head = handle.read(HEAD_BYTES).decode("utf-8", "replace")
+                handle.seek(max(0, handle.seek(0, os.SEEK_END) - TAIL_BYTES))
+                codes = EXIT.findall(handle.read().decode("utf-8", "replace"))
         except OSError:
+            codes = []  # Changed in the window and unreadable: a rollback all the same, its end not known.
+        return {"at": at, "run": name[:15], "ok": int(codes[-1]) in ROLLED_BACK if codes else None,
+                "source": "rollback.log"}
+    return reads.run(names, one)
+
+
+def _marked_rollback(folder: Path, since: float) -> list:
+    """The rollback ``auto-release/rollback.json`` says (``{at, run, from, to}``, written before it runs) when it is in
+    the window; one with no time (``at`` None) when the file is there and cannot be read or has no time in it."""
+    path = folder / "rollback.json"
+    if not there(path):
+        return []
+    data = read_json(path)
+    at = epoch(data.get("at")) if data else None
+    if at is None:
+        return [{"at": None, "source": "rollback.json", "ok": None,
+                 "why": "rollback.json 读不出或没写时间，按回滚过算"}]
+    return [{"at": at, "source": "rollback.json", "ok": None, "from": kept(data.get("from"), NAME),
+             "to": kept(data.get("to"), NAME)}] if at >= since else []
+
+
+def _stepped_rollback(current: dict, since: float) -> list:
+    """The ``rollback`` step of the round in current.json when it is in the window (by its end, its start, else the
+    round's), ``ok`` False when it failed; one with no time when nothing in it says when."""
+    rows = []
+    for step in current.get("steps") or ():
+        if not isinstance(step, dict) or step.get("key") != "rollback":
             continue
-        if at >= since:
-            code = EXIT.search(head)
-            found.append({"at": local_iso(at), "run": match.group(1), "ok": bool(code) and code.group(1) == "0"})
-    return found
+        times = (step.get("ended_at"), step.get("started_at"), current.get("ended_at"), current.get("updated_at"),
+                 current.get("started_at"))
+        at = next((moment for moment in map(epoch, times) if moment is not None), None)
+        if at is None:
+            rows.append({"at": None, "source": "current.json", "ok": None,
+                         "why": "current.json 里有回滚步骤但没写时间，按回滚过算"})
+        elif at >= since:
+            rows.append({"at": at, "source": "current.json", "ok": False if step.get("state") == "failed" else None})
+    return rows
 
 
-def auto_release_part(home: Path, since: float) -> dict:
+def auto_release_part(home: Path, since: float, reads: Reads | None = None) -> dict:
     folder = home / "auto-release"
     if not folder.is_dir():
-        return {"present": False, "paused": False, "rollbacks": []}
-    paused = read_json(folder / "paused.json")
+        return {"present": False, "paused": False, "paused_reason": "", "paused_at": "", "rollbacks": [],
+                "last_round": None, "unread": 0}
+    reads = reads or Reads(READ_SECONDS)
+    paused = there(folder / "paused.json")  # dev/auto_release.py: paused while the file is there, whatever it says.
+    marker = read_json(folder / "paused.json") if paused else None
     current = read_json(folder / "current.json") or {}
-    rollbacks = _rollbacks(home, since)
-    steps = [step for step in current.get("steps") or () if isinstance(step, dict)]
-    stepped = [step for step in steps if step.get("key") == "rollback" and (epoch(step.get("started_at")) or 0) >= since]
-    if stepped and not rollbacks:  # The round under way rolled back; its run's log is not there (yet).
-        rollbacks = [{"at": local_iso(epoch(stepped[-1].get("started_at"))), "run": "",
-                      "ok": stepped[-1].get("state") == "done"}]
+    logs = _rollback_logs(home, since, reads)
+    marked = [row for row in _marked_rollback(folder, since)  # The same rollback as a log's that ended after it.
+              if row["at"] is None or not any(row["at"] - 60 <= log["at"] <= row["at"] + 6 * 3600 for log in logs)]
+    rollbacks = logs + marked
+    if not rollbacks:  # The round under way rolled back; its run's log is not there (yet).
+        rollbacks = _stepped_rollback(current, since)
+    rollbacks.sort(key=lambda row: row["at"] or 0)
     result = current.get("result") if isinstance(current.get("result"), dict) else {}
-    last = {"state": _text(current.get("state"), 20), "step": _text(current.get("step"), 40),
+    updated = epoch(current.get("updated_at"))
+    last = {"state": kept(current.get("state"), WORD, "other"), "step": kept(current.get("step"), STEP, "other"),
             "ok": result.get("ok") if isinstance(result.get("ok"), bool) else None,
-            "reason": clean(result.get("reason"), SAMPLE_CHARS),
-            "at": local_iso(epoch(current.get("updated_at"))) if epoch(current.get("updated_at")) else ""}
-    return {"present": True, "paused": paused is not None,
-            "paused_reason": clean(paused.get("reason") or "没写原因", SAMPLE_CHARS) if paused is not None else "",
-            "paused_at": _text(paused.get("at"), 40) if paused is not None else "",
-            "rollbacks": rollbacks, "last_round": last if current else None}
+            "reason": clean(result.get("reason"), SAMPLE_CHARS), "at": local_iso(updated) if updated else ""}
+    paused_at = epoch(marker.get("at")) if marker else None
+    return {"present": True, "paused": paused,
+            "paused_reason": (clean(marker.get("reason") or "没写原因", SAMPLE_CHARS) if marker else
+                              "paused.json 读不出，按暂停算") if paused else "",
+            "paused_at": local_iso(paused_at) if paused_at else "",
+            "rollbacks": [{**row, "at": local_iso(row["at"]) if row["at"] is not None else ""} for row in rollbacks],
+            "last_round": last if current else None, "unread": reads.unread + reads.failed}
+
+
+GUARD_FILES = ("events.1.jsonl", "events.jsonl")  # The watchdog starts a new events.jsonl at 16 MiB: the older first.
+KILLED = ("killed", "kill_pending")  # A kill's results that took (not_enabled, exited_before_kill… did not).
 
 
 def memory_guard_part(home: Path, since: float) -> dict:
-    path = home / "bridge-services" / "memory-guard" / "events.jsonl"
-    try:
-        if path.stat().st_mtime < since:
-            return {"present": True, "events": 0, "by_rule": []}
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except FileNotFoundError:
-        return {"present": False, "events": 0, "by_rule": []}
-    except OSError as exc:
-        return {"present": True, "events": 0, "by_rule": [], "error": type(exc).__name__}
-    groups = {}
-    for line in lines:
+    """The memory watchdog's events in the window by kind, rule and result; ``kills`` the processes it did kill (a
+    group kill's ``killed`` of them)."""
+    folder = home / "bridge-services" / "memory-guard"
+    groups, bad, present, unread = {}, 0, False, []
+    for name in GUARD_FILES:
         try:
-            event = json.loads(line)
-        except ValueError:
+            if (folder / name).stat().st_mtime < since:
+                present = True
+                continue
+            handle = open(folder / name, encoding="utf-8", errors="replace")
+        except FileNotFoundError:
             continue
-        at = epoch(event.get("time")) if isinstance(event, dict) else None
-        if at is None or at < since:
+        except OSError as exc:
+            present = True
+            unread.append(f"{name}（{type(exc).__name__}）")
             continue
-        key = (_text(event.get("kind"), 20), _text(event.get("rule"), 30))
-        group = groups.setdefault(key, {"kind": key[0], "rule": key[1], "count": 0, "max_rss_mib": 0, "comms": Counter(),
-                                        "last": ""})
-        group["count"] += 1
-        group["max_rss_mib"] = max(group["max_rss_mib"], int(_number(event.get("rss_mib"))))
-        if isinstance(event.get("comm"), str):
-            group["comms"][clip(event["comm"], 30)] += 1
-        group["last"] = local_iso(at)
+        present = True
+        with handle:
+            for line in handle:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    bad += 1
+                    continue
+                at = epoch(event.get("time")) if isinstance(event, dict) else None
+                if at is None:
+                    bad += 1
+                    continue
+                if at < since:
+                    continue
+                kind, rule = kept(event.get("kind"), WORD, "other"), kept(event.get("rule"), WORD, "other")
+                result = kept(event.get("result"), WORD, "other")
+                group = groups.setdefault((kind, rule, result), {"kind": kind, "rule": rule, "result": result,
+                                                                 "count": 0, "kills": 0, "max_rss_mib": 0,
+                                                                 "comms": Counter(), "last": ""})
+                group["count"] += 1
+                if kind == "kill" and result in KILLED:
+                    group["kills"] += max(1, int(_number(event.get("killed"))))
+                group["max_rss_mib"] = max(group["max_rss_mib"], int(_number(event.get("rss_mib"))))
+                if event.get("comm"):
+                    group["comms"][kept(event.get("comm"), NAME)] += 1
+                group["last"] = local_iso(at)
     rows = sorted(groups.values(), key=lambda group: -group["count"])
     for group in rows:
         group["comms"] = [name for name, _ in group["comms"].most_common(3)]
-    return {"present": True, "events": sum(group["count"] for group in rows), "by_rule": rows,
-            "kills": sum(group["count"] for group in rows if group["kind"] == "kill")}
+    return {"present": present, "events": sum(group["count"] for group in rows), "by_rule": rows,
+            "kills": sum(group["kills"] for group in rows), "bad_lines": bad, "unread": unread}
+
+
+# The batch landing's and the extension's pin of the core it runs with (scripts/land.py, the install's pin after a
+# landing): no change of anyone's.
+AUTOMATION = ("Test map rebuilt", "Pin core ")
+# A commit's subject that says it mends something; any other is a feature. By its words alone: a rough split.
+MENDS = re.compile(r"修复|修好|修掉|修正|急修|小修|回退|回滚|兜底|漏|崩|报错|出错|误判|卡住|" + _terms(
+    r"fix\w*", r"bugs?", r"revert\w*", "hotfix"), re.I)
 
 
 def repo_part(repo: Path, since: float) -> dict:
-    name = Path(repo).name
+    name = kept(Path(repo).name, NAME, "repo")
     try:
         done = subprocess.run(["git", "-C", str(repo), "log", f"--since=@{int(since)}", "--no-merges",
                                "--format=%h%x1f%ct%x1f%s", "HEAD"], capture_output=True, text=True, timeout=GIT_SECONDS)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return {"name": name, "error": type(exc).__name__, "commits": 0, "items": []}
+        return {"name": name, "error": type(exc).__name__, "commits": 0, "items": [], "more": 0}
     if done.returncode != 0:
-        return {"name": name, "error": clean(done.stderr, 120), "commits": 0, "items": []}
+        return {"name": name, "error": clean(done.stderr, 120), "commits": 0, "items": [], "more": 0}
     rows = [line.split("\x1f", 2) for line in done.stdout.splitlines() if line.count("\x1f") == 2]
-    items = [{"commit": commit, "at": local_iso(float(at)), "subject": clean(subject, 100)}
-             for commit, at, subject in rows[:COMMITS_SHOWN]]
+    rows = [(commit, at, subject) for commit, at, subject in rows
+            if COMMIT.fullmatch(commit) and not subject.startswith(AUTOMATION)]
+    items = [{"commit": commit, "at": local_iso(_number(at)), "subject": clean(subject, 100),
+              "kind": "bug" if MENDS.search(subject) else "feature"} for commit, at, subject in rows[:COMMITS_SHOWN]]
     return {"name": name, "commits": len(rows), "items": items, "more": max(0, len(rows) - COMMITS_SHOWN)}
 
 
@@ -647,34 +874,44 @@ def scan(places: Places, hours: float = HOURS, now: float | None = None, read_se
     now = time.time() if now is None else now
     since = now - hours * 3600
     state_dir = Path(places.state_dir)
-    took, notes = {}, []
+    took = {}
 
     started = time.monotonic()
     reads = Reads(read_seconds)
-    jobs, how, unreadable = read_jobs(state_dir / "jobs", since, reads)
+    jobs, how, notes = read_jobs(state_dir / "jobs", since, reads)
     took["jobs"] = round((time.monotonic() - started) * 1000)
     if reads.unread:
         notes.append(f"{reads.unread} 份任务记录在 {read_seconds:.0f} 秒内没读完，计数偏少")
-    if unreadable:
-        notes.append(f"{unreadable} 份任务记录读不出")
+    if reads.failed:
+        notes.append(f"{reads.failed} 份任务记录读的时候出错（{reads.error}），没算进来")
 
     started = time.monotonic()
     log = log_part(state_dir, since)
     took["log"] = round((time.monotonic() - started) * 1000)
-    if log.get("error"):
-        notes.append(f"bridge.log 没读完：{log['error']}")
+    notes += [f"bridge.log 没读全：{'、'.join(log['unread'])}"] if log["unread"] else []
 
     report = {"version": VERSION, "generated_at": local_iso(now),
               "window": {"since": local_iso(since), "until": local_iso(now), "hours": hours},
-              "jobs": {**jobs_part(jobs), "found_by": how, "unread": reads.unread, "unreadable": unreadable},
+              "jobs": {**jobs_part(jobs), "found_by": how, "unread": reads.unread, "failed": reads.failed},
               "log": log, "checks": checks_part(jobs)}
     home = Path(places.data_home) if places.data_home else None
     started = time.monotonic()
-    report["auto_release"] = auto_release_part(home, since) if home else {"present": False, "paused": False, "rollbacks": []}
-    report["memory_guard"] = memory_guard_part(home, since) if home else {"present": False, "events": 0, "by_rule": []}
-    took["data_home"] = round((time.monotonic() - started) * 1000)
     if home is None:
         notes.append("没给数据根：自动上线、内存看门狗没看")
+        report["auto_release"] = {"present": False, "paused": False, "paused_reason": "", "paused_at": "",
+                                  "rollbacks": [], "last_round": None, "unread": 0}
+        report["memory_guard"] = {"present": False, "events": 0, "by_rule": [], "kills": 0, "bad_lines": 0,
+                                  "unread": []}
+    else:
+        report["auto_release"] = auto_release_part(home, since, Reads(read_seconds))
+        report["memory_guard"] = memory_guard_part(home, since)
+        if report["auto_release"]["unread"]:
+            notes.append(f"{report['auto_release']['unread']} 个自动上线目录没读出来，回滚可能看漏")
+        if report["memory_guard"]["bad_lines"]:
+            notes.append(f"内存看门狗记录有 {report['memory_guard']['bad_lines']} 行读不出")
+        if report["memory_guard"]["unread"]:
+            notes.append(f"内存看门狗记录没读全：{'、'.join(report['memory_guard']['unread'])}")
+    took["data_home"] = round((time.monotonic() - started) * 1000)
     started = time.monotonic()
     report["repos"] = [repo_part(Path(repo), since) for repo in places.repos]
     took["repos"] = round((time.monotonic() - started) * 1000)
@@ -683,7 +920,27 @@ def scan(places: Places, hours: float = HOURS, now: float | None = None, read_se
     return report
 
 
-# -- cooldown, bugs and the briefing -----------------------------------------------------------------------------------
+# -- settings, cooldown, bugs and the briefing -------------------------------------------------------------------------
+
+def load_settings(state_dir: Path) -> tuple:
+    """(SETTINGS' values ``daily-briefings/config.json`` sets, each a whole number in its range, else its default;
+    what was wrong in it, in words)."""
+    values = {name: default for name, (default, _, _) in SETTINGS.items()}
+    path = Path(state_dir) / BRIEFINGS / CONFIG
+    if not there(path):
+        return values, []
+    data = read_json(path)
+    if data is None:
+        return values, [f"{CONFIG} 读不出，用默认设置"]
+    notes = []
+    for name, (default, low, high) in SETTINGS.items():
+        value = data.get(name, default)
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+            notes.append(f"{CONFIG} 的 {name} 要是 {low} 到 {high} 的整数，用默认值 {default}")
+            value = default
+        values[name] = value
+    return values, notes
+
 
 @dataclass(frozen=True)
 class Cooled:
@@ -696,38 +953,47 @@ class Cooled:
     briefing_id: str
 
 
-def load_cooldown(path: Path) -> tuple:
-    """The ``Cooled`` items of a cooldown.json (``{"version": 1, "items": {"<key>": {title, status, updated_at,
-    expires_at, briefing_id}}}``) and what was left out of it, in words: an item with an unknown status or no time is."""
+@dataclass(frozen=True)
+class Ledger:
+    """cooldown.json as read: its ``Cooled`` items and whether it could be read (``loaded``: one that is there and
+    cannot be read is not taken as empty, and nothing is fixed without asking while it is so)."""
+    items: tuple = ()
+    loaded: bool = True
+    notes: tuple = ()
+
+
+def load_cooldown(path: Path, days: int = COOLDOWN_DAYS) -> Ledger:
+    """The ``Ledger`` of a cooldown.json: ``{"version": 1, "items": {"<key>": {title, status: skipped|approved,
+    updated_at, expires_at, briefing_id}}}``, its times ISO text (China time when they name no offset); an item without
+    ``expires_at`` cools ``days`` days. An item of another shape is left out and counted in the notes."""
+    if not there(path):
+        return Ledger()
     data = read_json(path)
     if data is None:
-        return (), ([] if not Path(path).exists() else [f"{Path(path).name} 读不出"])
+        return Ledger(loaded=False, notes=(f"{COOLDOWN} 读不出",))
     if data.get("version") != 1 or not isinstance(data.get("items"), dict):
-        return (), [f"{Path(path).name} 不是第 1 版的格式"]
-    items, skipped = [], []
+        return Ledger(loaded=False, notes=(f"{COOLDOWN} 不是第 1 版的格式",))
+    items, wrong = [], 0
     for key, raw in data["items"].items():
         raw = raw if isinstance(raw, dict) else {}
-        updated = epoch(raw.get("updated_at"))
-        expires = epoch(raw.get("expires_at"))
-        if raw.get("status") not in ("skipped", "approved") or updated is None:
-            skipped.append(str(key))
+        updated = epoch(raw["updated_at"]) if isinstance(raw.get("updated_at"), str) else None
+        expires = epoch(raw["expires_at"]) if isinstance(raw.get("expires_at"), str) else None
+        if (not KEY.fullmatch(key) or raw.get("status") not in COOLED or updated is None
+                or ("expires_at" in raw and expires is None)):
+            wrong += 1
             continue
-        items.append(Cooled(key=str(key), title=_text(raw.get("title"), 200), status=raw["status"], updated_at=updated,
-                            expires_at=expires if expires is not None else updated + COOLDOWN_DAYS * 86400,
-                            briefing_id=_text(raw.get("briefing_id"), 80)))
-    notes = [f"{Path(path).name} 有 {len(skipped)} 条状态或时间不对，没算进冷却"] if skipped else []
-    return tuple(items), notes
-
-
-def expired(item: Cooled, now: float) -> bool:
-    return now >= item.expires_at
+        items.append(Cooled(key=key, title=raw["title"] if isinstance(raw.get("title"), str) else "",
+                            status=raw["status"], updated_at=updated,
+                            expires_at=expires if expires is not None else updated + days * 86400,
+                            briefing_id=kept(raw.get("briefing_id"), NAME)))
+    return Ledger(items=tuple(items), notes=(f"{COOLDOWN} 有 {wrong} 条格式不对，没算进冷却",) if wrong else ())
 
 
 def cooling(cooldown, key: str, title: str, now: float) -> Cooled | None:
     """The unexpired item of ``cooldown`` that is this proposal: the same key, or a title with the same ``fingerprint``."""
     wanted = fingerprint(title)
     for item in cooldown:
-        if not expired(item, now) and (item.key == key or (item.title and fingerprint(item.title) == wanted)):
+        if now < item.expires_at and (item.key == key or (item.title and fingerprint(item.title) == wanted)):
             return item
     return None
 
@@ -741,109 +1007,132 @@ def no_go(*texts: str) -> str:
 def circuit_breaker(report: dict) -> dict:
     """``{paused, reasons}``: the automatic release paused, or rolled back in the window, stops fixing without asking."""
     auto = report["auto_release"]
-    reasons = [f"自动上线暂停中：{auto['paused_reason']}"] if auto["paused"] else []
-    reasons += [f"{row['at'][11:16]} 自动上线回滚过一次{'' if row['ok'] else '（回滚也没成功）'}" for row in auto["rollbacks"]]
+    reasons = [clip(f"自动上线暂停中：{auto['paused_reason']}", NOTE_CHARS)] if auto["paused"] else []
+    for row in auto["rollbacks"]:
+        reasons.append(row.get("why") or f"{row['at'][11:16]} 自动上线回滚过一次" + (
+            "（回滚也没成功）" if row["ok"] is False else ""))
     return {"paused": bool(reasons), "reasons": reasons}
 
 
 def bug_candidates(report: dict) -> list:
-    """The bugs the report points at, each ``{key, title, source, count, hard, evidence, stack}``: bridge.log's error
-    signatures (a library's, which Covey cannot fix, folded into one), turns that failed for a reason of Covey's own (an
-    external one is health, not a bug), the memory watchdog's kills and slow stages; those with ``hard`` first, then by
-    count. ``hard``: the evidence names Covey's own code (a traceback through it, a line naming one of its modules or
-    one of its rules about to be broken, an INTERNAL_CODES failure)."""
+    """The bugs the report points at, each ``{key, title, source, count, hard, signature, evidence, stack}``:
+    bridge.log's error signatures (a library's, which Covey cannot fix, folded into one), turns that went wrong for a
+    reason of Covey's own (an external one is health, not a bug), the memory watchdog's kills and slow stages; those with
+    ``hard`` first, then by count. ``hard``: the evidence names Covey's own code (a traceback through it, a line naming
+    one of its modules or one of its rules about to be broken, an INTERNAL_CODES failure)."""
     bugs = []
-    rows = report["log"].get("errors") or ()
+    rows = report["log"]["errors"]
     for row in rows:
         if row["library"] and not row["own_code"]:
             continue
         bugs.append({"key": row["key"], "title": clip(f"bridge.log 报错：{row['signature']}", TITLE_CHARS),
                      "source": "bridge.log", "count": row["count"], "hard": row["own_code"],
-                     "evidence": row["sample"], "stack": row["stack"]})
+                     "signature": row["signature"], "evidence": row["sample"], "stack": row["stack"]})
     library = [row for row in rows if row["library"] and not row["own_code"]]
     if library:  # Covey cannot fix a library's reconnects: one line of them all, for the health of the day.
         names = sorted({(row["stack"][-1] if row["stack"] else row["signature"]).split(" ", 1)[0] for row in library})
-        bugs.append({"key": "log-library", "title": f"第三方库报错 {sum(row['count'] for row in library)} 次",
-                     "source": "bridge.log", "count": sum(row["count"] for row in library), "hard": False,
-                     "evidence": clip("、".join(names), SAMPLE_CHARS), "stack": []})
+        count = sum(row["count"] for row in library)
+        bugs.append({"key": "log-library", "title": f"第三方库报错 {count} 次", "source": "bridge.log", "count": count,
+                     "hard": False, "signature": "", "evidence": clip("、".join(names), SAMPLE_CHARS), "stack": []})
     jobs = report["jobs"]
     for code, count in jobs["by_code"].items():
         if code in EXTERNAL_CODES:
             continue
-        why = "到了时间上限" if code in TIMEOUT_CODES else code  # docs/glossary.md: a turn that did not succeed 停住了.
+        why = clip(CODE_WORDS.get(code, code), 30)  # docs/glossary.md: a turn that did not succeed 停住了.
         bugs.append({"key": f"job-{code}", "title": f"{count} 轮停住了（{why}）", "source": "jobs", "count": count,
-                     "hard": code in INTERNAL_CODES, "evidence": "、".join(
-                         f"#{item['job_id']}" for item in jobs["items"] if (item["code"] or item["outcome"]) == code),
-                     "stack": []})
-    kills = report["memory_guard"].get("kills") or 0
-    if kills:
-        rules = "、".join(sorted({group["rule"] for group in report["memory_guard"]["by_rule"] if group["kind"] == "kill"}))
-        bugs.append({"key": "memory-guard-kill", "title": f"内存看门狗杀了 {kills} 次进程（{rules}）",
-                     "source": "memory-guard", "count": kills, "hard": False, "evidence": rules, "stack": []})
+                     "hard": code in INTERNAL_CODES, "signature": code, "evidence": "、".join(
+                         f"#{item['job_id']}" for item in jobs["items"] if item["code"] == code), "stack": []})
+    guard = report["memory_guard"]
+    if guard["kills"]:
+        rules = "、".join(sorted({row["rule"] for row in guard["by_rule"] if row["kills"]}))
+        bugs.append({"key": "memory-guard-kill", "title": clip(f"内存看门狗杀了 {guard['kills']} 次进程（{rules}）",
+                                                               TITLE_CHARS),
+                     "source": "memory-guard", "count": guard["kills"], "hard": False, "signature": "",
+                     "evidence": rules, "stack": []})
     for stage, count in jobs["slow"]["by_stage"].items():
         limit, words = SLOW[stage]
         shown = [f"#{item['job_id']}" for item in jobs["slow"]["items"] if stage in item["stages"]]
         bugs.append({"key": f"slow-{stage}", "title": f"{words}慢：{count} 轮超过 {limit // 1000} 秒", "source": "jobs",
-                     "count": count, "hard": False, "evidence": "、".join(shown), "stack": []})
+                     "count": count, "hard": False, "signature": "", "evidence": "、".join(shown), "stack": []})
     return sorted(bugs, key=lambda bug: (not bug["hard"], -bug["count"]))
 
 
-def plan_auto_fix(bugs: list, breaker: dict, fixed_today: int = 0, per_day: int = AUTO_FIX_PER_DAY) -> list:
-    """``bugs`` each with ``auto_fix`` and, when not, ``why_not``: a hard bug outside NO_GO, in order, until ``per_day``
-    less what was fixed today; none while the circuit breaker is open."""
+def plan_auto_fix(bugs: list, breaker: dict, fixed_today: int = 0, per_day: int = AUTO_FIX_PER_DAY,
+                  ledger_loaded: bool = True) -> list:
+    """``bugs`` each with ``auto_fix``, ``why_not`` and ``status`` (AUTO_FIX_STATUS or ''), those to fix first: a hard
+    bug outside NO_GO (read on its title, whole signature and stack, not its sample: a field's name in it says nothing),
+    in order, until ``per_day`` less what was fixed today; none while the circuit breaker is open or the cooldown
+    ledger cannot be read."""
     left = max(0, per_day - fixed_today)
     planned = []
     for bug in bugs:
-        area = no_go(bug["title"], " ".join(bug["stack"]))  # Not the sample: a field's name in it says nothing.
+        area = no_go(bug["title"], bug.get("signature", ""), " ".join(bug.get("stack", ())))  # A bug from elsewhere.
         why = ("上线熔断中，自动修暂停" if breaker["paused"] else
+               "冷却账本读不出，今天不自动修" if not ledger_loaded else
                "证据没指到 Covey 自己的代码" if not bug["hard"] else
                f"涉及{area}，交给你定" if area else
                f"今天自动修已满 {per_day} 个" if left <= 0 else "")
         if not why:
             left -= 1
-        planned.append({**bug, "auto_fix": not why, "why_not": why})
-    return planned
+        planned.append({**bug, "auto_fix": not why, "why_not": why, "status": "" if why else AUTO_FIX_STATUS})
+    return sorted(planned, key=lambda bug: not bug["auto_fix"])
 
 
-def yesterday_of(previous: dict | None, cooldown) -> dict:
-    """What became of the previous briefing's proposals: each ``{key, title, status}``, the status the owner's pick in
-    cooldown.json (approved, skipped) or ``pending``."""
-    picked = {item.key: item.status for item in cooldown}
-    out = {"features": [], "bugs": []}
-    for part, rows in (("features", "today_features"), ("bugs", "today_bugs")):
-        for row in (previous or {}).get(rows) or ():
-            if isinstance(row, dict) and isinstance(row.get("key"), str):
-                out[part].append({"key": row["key"], "title": _text(row.get("title"), 200),
-                                  "status": picked.get(row["key"], "pending")})
+def launches(report: dict) -> list:
+    """What went live in the window, newest first: each repository's commits as ``{kind: bug|feature, title, ref}``
+    (``ref`` ``<repository>@<commit>``); a commit landed on main is live (an install deploys it)."""
+    rows = [(item["at"], {"kind": item["kind"], "title": clip(item["subject"], TITLE_CHARS),
+                          "ref": f"{repo['name']}@{item['commit']}"})
+            for repo in report["repos"] for item in repo["items"]]
+    return [row for _, row in sorted(rows, key=lambda pair: pair[0], reverse=True)]
+
+
+def previous_outcomes(previous: dict | None, cooldown, now: float) -> list:
+    """What became of the previous briefing's proposals: each ``{kind: feature|bug, key, title, status}``, the status
+    the owner's pick in cooldown.json (approved, skipped) or ``pending``."""
+    out = []
+    for kind, part in (("feature", "today_features"), ("bug", "today_bugs")):
+        rows = previous.get(part) if isinstance(previous, dict) else None
+        for row in rows if isinstance(rows, list) else ():
+            if not isinstance(row, dict) or not isinstance(row.get("key"), str) or not KEY.fullmatch(row["key"]):
+                continue
+            title = clean(row.get("title") if isinstance(row.get("title"), str) else "", TITLE_CHARS)
+            item = cooling(cooldown, row["key"], title, now)
+            out.append({"kind": kind, "key": row["key"], "title": title,
+                        "status": item.status if item is not None else "pending"})
     return out
 
 
-def briefing(report: dict, cooldown=(), previous: dict | None = None, now: float | None = None,
-             fixed_today: int = 0) -> dict:
-    """The daily briefing of ``report``: ``date``, ``circuit_breaker``, ``yesterday`` (``yesterday_of`` ``previous``),
-    ``today_bugs`` (``bug_candidates`` less those cooling, planned by ``plan_auto_fix``: the first BUGS_SHOWN and any to
-    fix without asking, ``today_bugs_more`` the rest), ``today_features`` (empty: proposals are written by the step that
-    makes them), ``fleet_note`` (other machines: empty on one), ``cooled`` (the bugs left out for their cooldown) and the
+def briefing(report: dict, ledger: Ledger = Ledger(), previous: dict | None = None, now: float | None = None,
+             fixed_today: int = 0, settings: dict | None = None) -> dict:
+    """The daily briefing of ``report``: ``date``; ``circuit_breaker``; ``yesterday`` (``launches``); ``today_bugs``
+    (``bug_candidates`` less those cooling, planned by ``plan_auto_fix`` with config.json's ``max_bugs_per_day``: the
+    first BUGS_SHOWN, and any to fix without asking, ``today_bugs_more`` the rest); ``today_features`` (empty: proposals
+    are written by the step that makes them); ``fleet_note`` (other machines: empty on one); ``previous_outcomes``;
+    ``cooled`` (the bugs left out for their cooldown); ``cooldown`` (whether the ledger was read); ``settings`` and the
     report itself (``health``)."""
     now = time.time() if now is None else now
+    settings = settings or {name: default for name, (default, _, _) in SETTINGS.items()}
     breaker = circuit_breaker(report)
     fresh, cooled = [], []
     for bug in bug_candidates(report):
-        item = cooling(cooldown, bug["key"], bug["title"], now)
+        item = cooling(ledger.items, bug["key"], bug["title"], now)
         if item is None:
             fresh.append(bug)
         else:
             cooled.append({"key": bug["key"], "title": bug["title"], "status": item.status,
                            "until": local_iso(item.expires_at)})
-    planned = plan_auto_fix(fresh, breaker, fixed_today)
-    shown = planned[:BUGS_SHOWN] + [bug for bug in planned[BUGS_SHOWN:] if bug["auto_fix"]]
-    return {"version": VERSION, "date": dt.datetime.fromtimestamp(now).strftime("%Y-%m-%d"),
-            "circuit_breaker": breaker, "yesterday": yesterday_of(previous, cooldown),
+    planned = plan_auto_fix(fresh, breaker, fixed_today, settings["max_bugs_per_day"], ledger.loaded)
+    shown = planned[:max(BUGS_SHOWN, sum(bug["auto_fix"] for bug in planned))]
+    went_live = launches(report)
+    return {"version": VERSION, "date": day_of(now), "circuit_breaker": breaker,
+            "yesterday": went_live[:COMMITS_SHOWN], "yesterday_more": max(0, len(went_live) - COMMITS_SHOWN),
             "today_bugs": shown, "today_bugs_more": len(planned) - len(shown), "today_features": [], "fleet_note": "",
-            "cooled": cooled, "health": report}
+            "previous_outcomes": previous_outcomes(previous, ledger.items, now), "cooled": cooled,
+            "cooldown": {"loaded": ledger.loaded, "items": len(ledger.items), "notes": list(ledger.notes)},
+            "settings": settings, "health": report}
 
 
 def previous_briefing(state_dir: Path, now: float) -> dict | None:
     """The briefing of the day before ``now`` (BRIEFING_NAME under BRIEFINGS), None when there is none."""
-    day = dt.datetime.fromtimestamp(now - 86400).strftime("%Y-%m-%d")
-    return read_json(Path(state_dir) / BRIEFINGS / BRIEFING_NAME.format(date=day))
+    return read_json(Path(state_dir) / BRIEFINGS / BRIEFING_NAME.format(date=day_of(now - 86400)))
