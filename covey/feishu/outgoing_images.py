@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from covey.core import env as cenv
-from covey.core import rich_md
+from covey.core import rich_md, shown_images
 from covey.core.figure import made as figure_made
 from covey.feishu.transport import CliFailed, cli_json, data_of, lark_argv
 
@@ -23,7 +23,7 @@ _log = logging.getLogger(__name__)
 
 
 MARKDOWN_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+(?:\s+\"[^\"]*\")?)\)")
-IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff", ".tif"}
+IMAGE_SUFFIXES = shown_images.IMAGE_SUFFIXES
 
 
 def parse_markdown_image_target(raw_target: str) -> str:

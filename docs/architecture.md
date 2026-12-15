@@ -535,6 +535,15 @@ read、refused、withdrawn：终态
 
 **回复里留给用户定的事**：模型有时不写 `questions`，只在回复结尾写“你定了我再开工”“定下来我就改”“告诉我选哪套”。这样一轮按做完收尾，不出问题卡、看板不算等你，用户就漏看了。规则这头，`LOW_TIER_TAIL` 不许在正文里留“你定”，“要用户决策时”一条写明这类事都算、要进 `questions`；Bridge 这头兜底：话题的一轮正常结束、检查点不问、也没有还开着的原生问题时，`app/turns/runs.py` 的 `_leave_checkpoint_question` 用 `core/turn_words.py` 的 `left_to_owner` 读回复最后两段，找到这样一句，就用 `core/checkpoint.py` 的 `ask_from_reply` 把检查点改成问这句（一道自由回答题，题头 `REPLY_ASK_HEADER`，背景一行 `REPLY_ASK_CONTEXT` 说明是补的），之后照检查点问题登记、发卡、等你。只认明说要用户定、定了才往下做的句子；代码、引号和括号里的不算，说没有要定的事、以后再请你定的也不算（规则和真实回复的例子在 `left_to_owner` 上面和 `tests/test_questions.py` 的 `ReplyLeftToOwnerTest`）。管家和负责人的轮（`Runs.slim`）、代答话题不补。
 
+### 检查点写入命令
+
+话题用 `covey checkpoint`（`bin/covey_checkpoint.py`，实现在 `core/checkpoint_cli.py`）写本轮检查点，不再手写 JSON。每轮提示词只讲什么时候写和常用的几个字段，其余字段的写法由 `covey checkpoint help <字段>` 现查。
+
+- 认出本轮：和 `covey bg` 共用 `core/turn_cli.py` 的 `resolve_turn`，从 `COVEY_TASK_DIR` 读 `handoff.json` 的任务字段，`COVEY_TOPIC` 对不上就拒绝，再按 `job_key` 推出检查点路径；`core/topic_wake.py` 的 `checkpoint_refusal` 拒掉协作咨询、管家、负责人和代答的轮次。
+- 写之前核对（`core/checkpoint_write.py`）：只核对这次改到的字段，用的是 Bridge 读时那批规则。问题卡的题目规则和负责人的 `project_ask` 共用 `card_errors`；要发的图和 `app/turns/turn_images.py` 共用 `core/shown_images.py` 的 `problem`；回看检查命令用 `core/revisit_checks.py` 的 `parse`；`night_auto` 用 `core/night_auto_advance.py` 的 `question_refusal`。会让 Bridge 读出来和模型本意不一样的算错误：退出码 2，一次列出全部原因，原文件不动。Bridge 读时本来就会截短、整理的只给提示。
+- 四个写操作：`set` 合并（值写 `null` 删字段），`add` 往列表追加，`step` 改步骤状态（设成 doing 时别的 doing 改回 todo），`ask` 写 `questions` 并把 `requires_user` 设为真。Bridge 自己写的 `saved_user_answers`、`origin`、`bridge_preflight` 不许改。落盘先写同目录临时文件再改名。
+- 读的一侧不变：Bridge 照旧宽松地读，旧版本任务进程和手写的检查点照常生效。
+
 ### 记录与状态
 
 用户看到的见[回答模型的问题](usage.md#回答模型的问题)。`questions/<token>.json`，token 是 `sha256(任务消息ID-request_id)` 的前 16 位。`core/statuses.py` 的 `QUESTION_TRANSITIONS`：

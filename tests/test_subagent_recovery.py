@@ -176,7 +176,7 @@ class NoteTest(unittest.TestCase):
         self.assertNotIn("nested.png", note)
 
     def test_the_checkpoint_rule_says_to_note_what_a_subagent_returns(self):
-        self.assertIn("子 Agent 返回后记一句它的结论", CHECKPOINT_RULES)
+        self.assertIn("子 Agent 交回后记一句结论", CHECKPOINT_RULES)
         self.assertIn("登记进 artifacts", CHECKPOINT_RULES)
 
 

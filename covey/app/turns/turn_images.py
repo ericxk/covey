@@ -30,19 +30,18 @@ from covey.app.access import top_level_allowed
 from covey.app.butler.relay_targets import area_target
 from covey.app.nodes import device_files
 from covey.app.artifact_policy import device_policy
-from covey.core import background, placement
+from covey.core import background, placement, shown_images
 from covey.core.jobs import find_job_record, job_key, upsert_job_record
 from covey.core.butler import is_butler_topic
 from covey.core.topics import topic_label
 from covey.feishu.message_parts import is_card_fallback_image_file
-from covey.feishu.outgoing_images import IMAGE_SUFFIXES
 
 FIELD = "show_images"
 SHOWN = "shown_images"  # The job record's digests of the images sent.
 SHOWN_TOP = "shown_images_top"  # Digests mirrored to the chat's top level during this turn.
 SHOWN_TOP_PATHS = "shown_images_top_paths"  # File path keys mirrored to the top level during this turn.
-MOST = 5  # Images taken from one reading of the checkpoint.
-MAX_BYTES = 10 * 1024 * 1024  # Feishu's limit for an image message.
+MOST = shown_images.MOST  # Images taken from one reading of the checkpoint.
+MAX_BYTES = shown_images.MAX_BYTES  # Feishu's limit for an image message.
 NOTE_CHARS = 200
 # A reading of an unchanged checkpoint takes a file written again once it has stood this long, or the reading before
 # saw it the same: one being written may be half there. A changed checkpoint was written after its images.
@@ -65,8 +64,8 @@ class _SendItem:
 
 def wanted(checkpoint) -> list[tuple[Path, str, bool]]:
     """(path, note, urgent) of each image ``checkpoint``'s ``show_images`` lists: a path, or {"path", "note",
-    "urgent"}; only an absolute path to an image file there, at most MAX_BYTES, at most MOST of them, excluding
-    Feishu's legacy card-fallback rocket placeholder image. Never raises."""
+    "urgent"}; only one core/shown_images.py ``problem`` finds nothing wrong with (an absolute path to an image file there,
+    at most MAX_BYTES), at most MOST of them, excluding Feishu's legacy card-fallback rocket placeholder image. Never raises."""
     found = []
     entries = checkpoint.get(FIELD) if isinstance(checkpoint, dict) else None
     for entry in entries if isinstance(entries, list) else []:
@@ -75,12 +74,7 @@ def wanted(checkpoint) -> list[tuple[Path, str, bool]]:
         if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
             continue
         path = Path(entry["path"])
-        try:
-            ok = (path.is_absolute() and path.suffix.lower() in IMAGE_SUFFIXES and path.is_file()
-                  and 0 < path.stat().st_size <= MAX_BYTES and not is_card_fallback_image_file(path))
-        except OSError:
-            ok = False
-        if ok:
+        if not shown_images.problem(entry["path"]) and not is_card_fallback_image_file(path):
             note = " ".join(str(entry.get("note") or "").split())[:NOTE_CHARS]
             found.append((path, note, entry.get("urgent") is True))
         if len(found) >= MOST:
@@ -240,7 +234,7 @@ class TurnImages:
 
     def remote_wanted(self, checkpoint):
         """``wanted`` for a device: (``RemoteImage``, note, urgent), the files looked at on the device (app/nodes/device_files.py)."""
-        return device_files.wanted_images(self.ctx, checkpoint, device_policy(), field=FIELD, suffixes=IMAGE_SUFFIXES,
+        return device_files.wanted_images(self.ctx, checkpoint, device_policy(), field=FIELD, suffixes=shown_images.IMAGE_SUFFIXES,
                                           most=MOST, max_bytes=MAX_BYTES, note_chars=NOTE_CHARS)
 
     def _send_batch(self, batch: list[_SendItem]) -> None:

@@ -194,7 +194,7 @@ __pycache__/
 *.log
 """
 SHIM_TEXT = """#!/bin/sh
-# Covey 的命令入口（Covey 生成，升级时重写）：covey repo …、covey memory …、covey device …、covey bg …、covey history …、covey figure …、covey ui …、covey web …、covey plugins …
+# Covey 的命令入口（Covey 生成，升级时重写）：covey repo …、covey memory …、covey device …、covey bg …、covey checkpoint …、covey history …、covey figure …、covey ui …、covey web …、covey plugins …
 if [ -z "${COVEY_DATA_HOME:-}" ] && [ -z "${LARK_BRIDGE_DATA_HOME:-}" ]; then
   export COVEY_DATA_HOME={data_home}
 fi
@@ -203,12 +203,13 @@ case "$1" in
   memory) shift; exec "{python}" -B "{bin}/covey_memory.py" "$@" ;;
   device) shift; exec "{python}" -B "{bin}/covey_device.py" "$@" ;;
   bg) shift; exec "{python}" -B "{bin}/covey_bg.py" "$@" ;;
+  checkpoint) shift; exec "{python}" -B "{bin}/covey_checkpoint.py" "$@" ;;
   history) shift; exec "{python}" -B "{bin}/covey_history.py" "$@" ;;
   figure) shift; exec "{python}" -B "{bin}/covey_figure.py" "$@" ;;
   ui) shift; exec "{python}" -B "{bin}/covey_ui.py" "$@" ;;
   web) shift; exec "{python}" -B "{bin}/covey_web.py" "$@" ;;
   plugins) shift; exec "{python}" -B "{bin}/covey_plugins.py" "$@" ;;
-  *) echo "用法：covey repo list|use|status|add|set|remove|prune-plan … ；covey memory … ；covey device list|run|ls|stat|get|put|job … ；covey bg start|list|stop|watch … ；covey history --state-dir <状态目录> search|build|stats … ；covey figure guide|render … ；covey ui guide|check … ；covey web approve|deny|pending|login-link … ；covey plugins list|market|preset|install|upgrade|rollback|uninstall|status|logs|login …" >&2; exit 2 ;;
+  *) echo "用法：covey repo list|use|status|add|set|remove|prune-plan … ；covey memory … ；covey device list|run|ls|stat|get|put|job … ；covey bg start|list|stop|watch … ；covey checkpoint set|add|step|ask|show|help … ；covey history --state-dir <状态目录> search|build|stats … ；covey figure guide|render … ；covey ui guide|check … ；covey web approve|deny|pending|login-link … ；covey plugins list|market|preset|install|upgrade|rollback|uninstall|status|logs|login …" >&2; exit 2 ;;
 esac
 """
 

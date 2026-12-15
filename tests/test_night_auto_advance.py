@@ -173,7 +173,9 @@ class PromptTest(unittest.TestCase):
     def test_the_rule_is_given_only_while_the_setting_is_on(self):
         self.assertNotIn(checkpoint.NIGHT_AUTO_HEAD, checkpoint.checkpoint_rules())
         self.assertIn(checkpoint.night_auto_rule(), checkpoint.checkpoint_rules(night_auto=("standard", False, False)))
-        self.assertIn('"night_auto":true', checkpoint.night_auto_rule())
+        # How a question is marked ("night_auto":true with its kind) is covey checkpoint's to check (tests/test_checkpoint_cli.py).
+        self.assertIn("标 night_auto", checkpoint.night_auto_rule())
+        self.assertNotIn('"night_auto":true', checkpoint.night_auto_rule())
 
     def test_a_topics_turn_is_told_once_the_owner_turned_it_on(self):
         from covey.app.turns.runs import Runs

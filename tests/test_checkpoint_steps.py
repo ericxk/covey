@@ -20,6 +20,8 @@ from covey.cards.relay_card import DONE, relay_card
 from covey.core.checkpoint import (ACCEPTANCE_RULE, ASK_KINDS, ASK_RULE, ASK_SHORT, CHECKPOINT_RULES, LOW_TIER_TAIL, PLAN_RULE, DELIVERY_PART, DELIVERY_RULE, IMAGES_RULE, MAX_STEPS,
                                    STEPS_RULE, checked, checkpoint_delivery, checkpoint_rules, checkpoint_steps, change_summary,
                                    clock_steps, delivery_commits, images_note, shows_change, step_words)
+from covey.core import checkpoint_write
+from covey.core.checkpoint_cli import help_text
 from covey.core.longtask import TaskMonitor
 from covey.core.text import stamp
 from covey.core.status_line import Facts, status_summary, step_text
@@ -33,15 +35,17 @@ def steps(*states):
 class RulesTest(unittest.TestCase):
     def test_the_rules_name_both_fields_briefly(self):
         added = STEPS_RULE + DELIVERY_RULE  # The acceptance line (#21) comes after them; AcceptanceTest keeps it short.
-        for words in ('"state":"done|doing|todo"', "同时只有一个 doing", "delivery", '"commit"', '"deployed"',
-                      '"verified"'):
+        for words in ("steps", "delivery", "提交、生效环境、实测结果"):
             self.assertIn(words, added)
-        # Only a turn that changed code writes one, its commits in full.
-        for words in ("改了代码并有提交时才写 delivery", "完整提交号"):
-            self.assertIn(words, added)
+        # Their JSON is covey checkpoint's help, and a second doing is refused as it is written (tests/test_checkpoint_cli.py).
+        for words in ('"state":"done|doing|todo"', "同时只有一个 doing", '"commit"', '"deployed"', '"verified"', "完整提交号"):
+            self.assertNotIn(words, added)
+            self.assertIn(words, help_text("steps") + help_text("delivery"))
+        # Only a turn that changed code writes one.
+        self.assertIn("改了代码并有提交时才写 delivery", added)
         self.assertLessEqual(sum(1 for char in added if "一" <= char <= "鿿"), 150)
         # What ``verified`` and ``deployed`` may claim: only what was run, only what took effect.
-        for words in ("实测检查与结果", "不把推断当已测", "不把提 PR 当已部署"):
+        for words in ("实测结果", "不把推断当已测", "不把提 PR 当已部署"):
             self.assertIn(words, added)
 
     def test_every_turn_carries_a_few_lines_and_the_rest_only_where_it_is_used(self):
@@ -51,10 +55,17 @@ class RulesTest(unittest.TestCase):
         self.assertTrue(all(line.startswith("- ") for line in lines[1:]))
         for words in ("- 何时写：", "- 字段：", "- 什么时候问用户", "- 要用户决策时：", "- 回答处理：", "- 用户要方案"):
             self.assertEqual(sum(line.startswith(words) for line in lines), 1, words)
-        # The JSON is the same: every field it had, under the same name.
+        # The rules name the command and the fields a turn writes most; the JSON of every field, under the same names as
+        # before, is the command's help (and its checks, core/checkpoint_write.py TYPES).
+        for words in ("covey checkpoint set", "covey checkpoint add", "covey checkpoint ask", "covey checkpoint help", "phase",
+                      "next_step", "completed", "artifacts", "requires_user"):
+            self.assertIn(words, CHECKPOINT_RULES)
         for field in ("phase", "completed", "artifacts", "external_tasks", "next_step", "requires_user", "question",
-                      "updated_at", "questions", '"multiple":true', '"header"', '"options"'):
-            self.assertIn(field, CHECKPOINT_RULES)
+                      "updated_at", "questions"):
+            self.assertIn(field, checkpoint_write.TYPES)
+        for words in ('"multiple":true', '"header"', '"options"', "external_tasks", "updated_at"):
+            self.assertNotIn(words, CHECKPOINT_RULES)
+            self.assertIn(words, help_text("") + help_text("ask") + help_text("phase"))
         for part, field in ((STEPS_RULE, "steps"), (DELIVERY_RULE, "delivery"), (IMAGES_RULE, "show_images")):
             self.assertNotIn(field, CHECKPOINT_RULES)
             self.assertIn(field, part)
@@ -62,9 +73,10 @@ class RulesTest(unittest.TestCase):
         self.assertEqual(checkpoint_rules(), "\n".join((CHECKPOINT_RULES, STEPS_RULE, DELIVERY_PART, IMAGES_RULE)))
         self.assertEqual(checkpoint_rules(steps=False, delivery=False, images=False), CHECKPOINT_RULES)
         self.assertEqual(checkpoint_rules(steps=False, images=False), CHECKPOINT_RULES + "\n" + DELIVERY_PART)
-        for words in ("原子改名", "写它不算修改工作区文件", "不写密钥", "不把未答项当成同意", "不编造内容",
+        for words in ("不手写文件", "用户要求不改文件时也照常写", "不写密钥", "不把未答项当成同意", "不编造内容",
                       "保留外部任务查询方式", "重复提交", "发送入口", "lark-cli", "urgent", "保持本轮运行"):
             self.assertIn(words, checkpoint_rules(), words)
+        self.assertNotIn("原子改名", checkpoint_rules())  # The command writes the file whole (core/checkpoint_write.py write).
 
     def test_only_what_the_owner_must_decide_is_asked_and_the_rest_is_done_the_recommended_way(self):
         self.assertIn(ASK_RULE, CHECKPOINT_RULES)
@@ -101,18 +113,20 @@ class RulesTest(unittest.TestCase):
             self.assertEqual(images_note(text), "", text)
 
     def test_images_rule_omits_urgent_from_default_example_and_reserves_it_for_expiring_prompts(self):
-        self.assertIn('show_images：[{"path":"绝对路径","note":"说明"}]', IMAGES_RULE)
-        self.assertNotIn('"note":"说明","urgent":true', IMAGES_RULE)
+        self.assertIn("show_images", IMAGES_RULE)
+        self.assertIn('show_images：[{"path":"绝对路径","note":"说明","urgent":false}]', help_text("show_images"))
+        self.assertNotIn('"urgent":true', IMAGES_RULE + help_text("show_images"))
         self.assertIn("登录二维码", IMAGES_RULE)
         self.assertIn("普通验收截图", IMAGES_RULE)
         self.assertIn("当前话题串", IMAGES_RULE)
 
     def test_the_rules_teach_how_to_mark_the_recommended_option(self):
-        self.assertIn("label 末加“（推荐）”（一题只标一个）", CHECKPOINT_RULES)
+        self.assertIn("label 末加“（推荐）”", CHECKPOINT_RULES)
         self.assertIn("不选它的代价", CHECKPOINT_RULES)
+        self.assertIn("label 末加“（推荐）”且一题只标一个", help_text("ask"))
 
     def test_the_rules_name_the_background_line_the_card_shows(self):
-        self.assertIn('"context"', CHECKPOINT_RULES)
+        self.assertIn('"context"', help_text("ask"))
         self.assertEqual(question_cards.question_context({"question": "端口？", "context": "8080 被网关占了"}),
                          "8080 被网关占了")
 
@@ -477,7 +491,7 @@ class AcceptanceTest(unittest.TestCase):
         self.assertNotIn(ACCEPTANCE_RULE, CHECKPOINT_RULES)
         self.assertIn("改了界面或用户要验收时另写 acceptance", ACCEPTANCE_RULE)
         for words in ('"what"', '"where"', '"how"', "链接", "怎么验"):
-            self.assertIn(words, ACCEPTANCE_RULE)
+            self.assertIn(words, help_text("acceptance"))
         self.assertLessEqual(sum(1 for char in ACCEPTANCE_RULE if "一" <= char <= "鿿"), 70)
 
     def test_it_is_read_and_its_link_must_be_one_the_owner_can_click(self):

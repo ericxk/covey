@@ -494,10 +494,10 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_MANAGED` | `app/unified.py`、`app/launch/home_switch.py`、`core/lock_root.py` | Manager 启动 Bridge 时设成 `1`，不要手设 | 否 |
 | `COVEY_REQUIRED_MOUNT` | `service/manager.py` | 开机守护设置，不要手设 | 否 |
 | `COVEY_RUNNER_PYTHONPATH` | `app/turns/runner.py` | Bridge 交给任务进程，不要手设 | 否 |
-| `COVEY_TASK_DIR` | `app/turns/leftovers.py`、`core/device_link.py`、`core/topic_repos.py`、`core/device_access.py`、`core/bg_cli.py`、`service/manager.py`（有它就是在一轮的 shell 里：拉起的 Manager 不带那一轮自己的标记和中继地址） | 任务进程给本轮命令设置，不要手设 | 否 |
-| `COVEY_STATE` | `core/repomap.py`、`core/device_access.py`、`core/git_guard.py`、`core/bg_cli.py` | Bridge 给每个本机 Harness 进程设成状态目录，不要手设 | 否 |
+| `COVEY_TASK_DIR` | `app/turns/leftovers.py`、`core/device_link.py`、`core/topic_repos.py`、`core/device_access.py`、`core/turn_cli.py`、`service/manager.py`（有它就是在一轮的 shell 里：拉起的 Manager 不带那一轮自己的标记和中继地址） | 任务进程给本轮命令设置，不要手设 | 否 |
+| `COVEY_STATE` | `core/repomap.py`、`core/device_access.py`、`core/git_guard.py`、`core/turn_cli.py` | Bridge 给每个本机 Harness 进程设成状态目录，不要手设 | 否 |
 | `COVEY_HOME` | `core/repomap.py`、`core/home_search.py` | Bridge 给每个本机 Harness 进程设成主目录，不要手设 | 否 |
-| `COVEY_TOPIC` | `core/repomap.py`、`core/device_access.py`、`core/bg_cli.py` | Bridge 给每个本机 Harness 进程设成这一轮的话题 id，不要手设 | 否 |
+| `COVEY_TOPIC` | `core/repomap.py`、`core/device_access.py`、`core/turn_cli.py` | Bridge 给每个本机 Harness 进程设成这一轮的话题 id，不要手设 | 否 |
 | `COVEY_BUTLER_STATE`（旧名 COVEY_MAIN_STATE、LARK_BRIDGE_MAIN_STATE）、`COVEY_BUTLER_JOB`（旧名 COVEY_MAIN_JOB、LARK_BRIDGE_MAIN_JOB） | `core/butler_mcp.py`（管家任务的 MCP 配置写进去） | 运行时注入，不要手设 | 否 |
 | `COVEY_PROJECT_LEAD` | `core/butler_tool_specs.py`（MCP 服务据此只列负责人的工具） | 运行时注入，不要手设 | 否 |
 | `CODEX_HOME` | `core/paths.py`、`core/agent_history.py`、`core/model_settings.py`、`backends/codex/consult.py`、`core/same_account.py` | `~/.codex` | 否 |

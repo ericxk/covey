@@ -296,7 +296,8 @@ class ReplyPreservationTest(unittest.TestCase):
                    if str(e.get("name", "")).startswith("option_")]
         self.assertEqual([e["tag"] for e in selects], ["multi_select_static", "multi_select_static", "select_static"])
         self.assertEqual([q["multiple"] for q in c.question["questions"]], [True, True, False])
-        self.assertIn('"multiple":true', CHECKPOINT_RULES)
+        from covey.core.checkpoint_cli import help_text
+        self.assertIn('"multiple":true', help_text("ask"))  # The question's JSON is covey checkpoint's help, not the rules'.
 
     def test_question_storage_failure_keeps_body_and_can_retry_registration(self):
         c = self.case(question_store_error=True)
@@ -493,7 +494,7 @@ class ReplyPreservationTest(unittest.TestCase):
     def test_prompt_contract_preserves_plan_before_question(self):
         self.assertIn("最终回复先交代完整结论或方案与依据", CHECKPOINT_RULES)
         self.assertIn("不编造内容", CHECKPOINT_RULES)
-        self.assertIn("写它不算修改工作区文件；用户要求不改文件时也照常写检查点", CHECKPOINT_RULES)
+        self.assertIn("用户要求不改文件时也照常写", CHECKPOINT_RULES)
         rules = bridge_rules(backend_name="unit", workspace_name="unit", workdir=Path("."))
         self.assertNotIn("Keep replies concise and useful", rules)
         self.assertIn("完整证据、宽表、逐项清单和长日志写进本地报告", rules)

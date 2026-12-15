@@ -649,7 +649,9 @@ def recommended(question) -> list:
     return marked if marked and (several or len(marked) == 1) else []
 
 
-def _question_refusal(question, blocked=False) -> str:
+def question_refusal(question, blocked=False) -> str:
+    """Why one question may not go on by itself ('' when it may), ``blocked`` when the level takes a blocked one: what
+    ``refusal`` asks of each question of a card, and what ``covey checkpoint`` tells a turn that marks one (core/checkpoint_write.py)."""
     if not isinstance(question, Mapping) or question.get(FLAG) is not True:
         return "提问时没写明允许自动推进"
     if question.get("isSecret"):
@@ -697,7 +699,7 @@ def refusal(record, found=None) -> str:
     stamped = plan(record) or {}
     multi = found.multi if found is not None else stamped.get("multi") is True
     blocked = found.blocked if found is not None else stamped.get("blocked") is True
-    why = next((why for why in (_question_refusal(question, blocked) for question in questions) if why), "")
+    why = next((why for why in (question_refusal(question, blocked) for question in questions) if why), "")
     if why or len(questions) == 1:
         return why
     if not multi:

@@ -1009,9 +1009,9 @@ class WorkspaceReaderTests(unittest.TestCase):
    turn=json.dumps(next(p for name,p in rpc.requests if name=='turn/start'),ensure_ascii=False)
    self.assertIn('本轮消息',turn);self.assertNotIn('Constraints for this bridge',turn)
   self.assertEqual(thread_params(codex_context(self.root,'app-server'),None)[0]['developerInstructions'],CODEX_INSTRUCTIONS)
-  # Blocking questions go through the checkpoint, the rest through request_user_input; the plan-first
-  # rule and the question schema are the checkpoint contract's.
-  self.assertIn('requires_user=true',CODEX_INSTRUCTIONS);self.assertIn('不要使用 request_user_input_async',CODEX_INSTRUCTIONS)
+  # Blocking questions go through the checkpoint (covey checkpoint ask), the rest through request_user_input; the
+  # plan-first rule is the checkpoint contract's and the question schema the command's help.
+  self.assertIn('covey checkpoint ask',CODEX_INSTRUCTIONS);self.assertNotIn('requires_user',CODEX_INSTRUCTIONS);self.assertIn('不要使用 request_user_input_async',CODEX_INSTRUCTIONS)
   self.assertIn('不要把未回答视为同意',CODEX_INSTRUCTIONS);self.assertNotIn('最终回复',CODEX_INSTRUCTIONS)
   self.assertNotIn('优先调用',CODEX_INSTRUCTIONS);self.assertNotIn('id/header',CODEX_INSTRUCTIONS)
 

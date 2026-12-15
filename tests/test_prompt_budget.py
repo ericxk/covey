@@ -37,8 +37,11 @@ CEILINGS = {
     "constraints.lead": 2300,
     "rules.butler": 9000,
     "rules.lead": 9400,
-    "checkpoint.topic": 6700,
-    "checkpoint.slim": 4600,
+    # 6700 and 4600 until a topic's turn wrote its checkpoint with covey checkpoint: the JSON of each field went to the
+    # command's help and its checks (core/checkpoint_cli.py, core/checkpoint_write.py). ``slim`` is now what a 轻量档 turn
+    # carries (话题优先 on, no steps or image rule); it measured a mix no turn had (话题优先 off).
+    "checkpoint.topic": 5700,
+    "checkpoint.slim": 5400,
     # Tool descriptions a turn's Harness loads (Antigravity's up-front room is EAGER_BYTES).
     "tools.butler": 14100,
     "tools.lead": 14000,
@@ -52,7 +55,7 @@ CEILINGS = {
     "tools.lead+devices": EAGER_BYTES,
     # The fixed parts of each role's rules together, as one turn has them (constraints, its own rules, its checkpoint
     # contract, the memory's guide and the home block's command lines): parts that grow one by one add up here.
-    "role.topic": 11900,
+    "role.topic": 10900,  # 11900 until covey checkpoint, as checkpoint.topic.
     "role.butler": 12900,
     "role.lead": 12500,
     # The background model's prompts.
@@ -97,7 +100,7 @@ def texts() -> dict[str, str | tuple[str, ...]]:
             "rules.butler": butler_rules(),
             "rules.lead": lead_rules(None, noted=True),
             "checkpoint.topic": checkpoint_rules(topic_first=True),
-            "checkpoint.slim": checkpoint_rules(steps=False, delivery=False, images=False),
+            "checkpoint.slim": checkpoint_rules(steps=False, images=False, topic_first=True),
             "role.topic": (constraints("Claude Code"), checkpoint_rules(topic_first=True), RULES_GUIDE, HOME_RULES, DEVICE_RULE),
             "role.butler": (constraints("Claude Code", butler=True), butler_rules(), BUTLER_CHECKPOINT_RULE, RULES_GUIDE),
             "role.lead": (constraints("Claude Code", lead=True), lead_rules(None, noted=True), LEAD_RULE, RULES_GUIDE_HEAD,

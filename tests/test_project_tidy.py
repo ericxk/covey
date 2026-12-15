@@ -187,7 +187,8 @@ class GistTest(TidyCase):
         # a topic without a gist or whose goal or scope moved; the Bridge keeps the last one when a turn writes none.
         self.assertNotIn("短任务、问答也写", TOPIC_GIST_RULE)
         self.assertNotIn("每一轮结束前都", TOPIC_GIST_RULE)
-        for words in ("还没有要点，或这一轮让它的目标或涉及的范围变了，才在检查点里写 topic_gist", "没变就不用写，Bridge 沿用上一份"):
+        for words in ("还没有要点，或这一轮让它的目标或涉及的范围变了，才写 topic_gist", "没变就不用写，Bridge 沿用上一份",
+                      "covey checkpoint help topic_gist"):
             self.assertIn(words, TOPIC_GIST_RULE)
         self.assertEqual(gist_note(""), TOPIC_GIST_RULE + "\n" + GIST_NONE)
         self.assertEqual(gist_note("本质：x"), TOPIC_GIST_RULE + "\n" + GIST_BEFORE + "\n本质：x")

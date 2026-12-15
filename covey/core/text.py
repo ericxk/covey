@@ -238,6 +238,9 @@ def _setup(segment):
 # What only_names lets a command do beside naming the checkpoint: nothing outside a directory it makes, no redirection.
 _QUIET = frozenset({"set", "unset", "cd", "pushd", "popd", "umask", "true", ":", "mkdir", "export", "local", "readonly",
                     "declare", "echo", "printf"})
+# A ``covey checkpoint`` command (core/checkpoint_cli.py), the way a topic's turn writes its checkpoint: only_names reads
+# one as naming the checkpoint (``match`` at a command's start), core/trace.py looks for one in a step (``search``).
+CHECKPOINT_COMMAND = re.compile(r"(?:\S*/)?covey\s+checkpoint(?=\s|$)")
 # A here-document's opener (``<<`` not ``<<<``): ``-`` for its tabs stripped, then its delimiter bare, quoted or escaped.
 _OPENER = re.compile(r"<<(-?)\s*(?:\\([\w.-]+)|'([\w.-]+)'|\"([\w.-]+)\"|([\w.-]+))")
 _SHELL_MARKS = re.compile(r"[&|;<>$`'\"\\]")
@@ -330,8 +333,8 @@ def _quiet(command):
 
 def only_names(command, path):
     """Whether a shell ``command`` (a step's detail, ``_sole``) does nothing but what names ``path``: each of its commands
-    names it (``path.tmp`` too, or a variable set to it), opens a here-document whose body names it, or is quiet
-    (``_quiet``), and one does name it. The bridge rules have a checkpoint write ride along with the next command
+    names it (``path.tmp`` too, or a variable set to it), is a ``covey checkpoint`` command (``CHECKPOINT_COMMAND``), opens
+    a here-document whose body names it, or is quiet (``_quiet``), and one does name it. The bridge rules have a checkpoint write ride along with the next command
     (core/checkpoint.py CHECKPOINT_RULES, T1129): that step is the command's, not 更新检查点 (core/trace.py), or the
     status line would hide what runs and a long run read as stuck (core/progress.py running_command). So what it cannot
     read counts as doing more: a wrapper with something after it, a subshell, a substitution, a quote never closed.
@@ -364,7 +367,8 @@ def only_names(command, path):
             at += 1
         for index, part in enumerate(parts):
             named = re.compile("|".join(names))
-            if named.search(part) or any(named.search(body) for body in bodies.get(index, ())):
+            if (named.search(part) or CHECKPOINT_COMMAND.match(part)
+                    or any(named.search(body) for body in bodies.get(index, ()))):
                 seen = True
                 assigned = re.match(r"(?:export\s+)?([A-Za-z_]\w*)=", part)
                 if assigned:
