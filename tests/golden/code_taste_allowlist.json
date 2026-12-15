@@ -202,7 +202,7 @@
     "core/path_ledger.py": 1,
     "core/path_memory.py": 1,
     "core/progress.py": 2,
-    "core/project_checklist.py": 5,
+    "core/project_checklist.py": 4,
     "core/project_gates.py": 2,
     "core/project_memory.py": 1,
     "core/project_proposals.py": 2,
