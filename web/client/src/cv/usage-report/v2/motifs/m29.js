@@ -227,7 +227,7 @@
           size: 56, unitSize: 21, weight: 800, unitWeight: 700, fill: c.band_ink, family: k.MONO, unitFamily: k.SANS, width: 274, track: -2, dx: 8,
         }),
         k.text(`累计 ${k.commaHours(m.hours)} 小时`, rx, sy + 118, {size: 13.5, weight: 600, fill: c.scrDim, anchor: 'end', width: 148, num: true}),
-        k.text(hero.sub || doneTxt, lx, sy + 144, {size: 13.5, weight: 700, fill: c.scrHi, width: span, num: true}),
+        k.text(hero.sub || doneTxt, lx, sy + 146, {size: 13.5, weight: 700, fill: c.scrHi, width: span, num: true}),
       );
     } else {
       out.push(
@@ -241,7 +241,7 @@
     }
 
     // 屏内第 3 块：等宽终端实测对照表（明确列出两条峰值：并发峰 vs 累计峰）
-    const tblY = hero ? sy + 160 : sy + 156;
+    const tblY = hero ? sy + 162 : sy + 156;
     out.push(
       `<rect x="${lx}" y="${tblY}" width="${span}" height="28" fill="${c.scrRule}"/>`,
       k.text('记录项', lx + 10, tblY + 19, {size: 12.5, weight: 700, fill: c.band_ink}),

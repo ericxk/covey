@@ -492,6 +492,13 @@ export interface V2LocalReroll {
   recent: string[];
 }
 
+export interface UsageReportV2StoryChip {
+  key: string;
+  label: string;
+}
+
+export const TITLES_STORY_KEY = 'titles';
+
 export const RECENT_MOTIF_LIMIT = 10;
 export const MAX_CUSTOM_NAME_LEN = MAX_SIGNATURE_LEN;
 export const CUSTOM_NAME_STORAGE_KEY = 'covey.usageReportV2.customName';
@@ -1164,8 +1171,8 @@ function storyHeroFamily(view: UsageReportV2View, story: string | null): string 
   }
 }
 
-/** 与 registry.js 的 resolveHeroFamilies 逐分支同口径，确保选标题短句与跨张避重和飞书出图零分叉 */
-function effectiveHeroFamilies(
+/** 与 registry.js 的 resolveHeroFamilies 逐分支同口径，供同图标题短句去重使用，确保网页与飞书出图零分叉（跨张避重见 rerollPrimaryFamilies） */
+export function effectiveHeroFamilies(
   motif: MotifCatalogEntry,
   view: UsageReportV2View,
   story: string | null,
@@ -1177,6 +1184,7 @@ function effectiveHeroFamilies(
   if (motif.id === 'm03' && !(ok('nonstop') && m.nonstop && Number(m.nonstop.hours ?? 0) >= (view.period === 'daily' ? 6 : 12))) return ['hours'];
   if (motif.id === 'm16' && !(ok('hands') && m.hands && Number(m.hands.commands ?? 0) > 0)) return ['pass', 'hours'];
   if (motif.id === 'm23' && !(ok('tokens') && m.tokens && Number(m.tokens.input ?? 0) > 0)) return ['hours'];
+  if (motif.id === 'm44' && !(ok('wow') && m.wow?.hours && m.wow.hours.change != null)) return ['scale'];
   if (motif.id === 'm43') {
     const fams = (view.titles ?? []).map((t) => t?.family).filter((f): f is string => Boolean(f));
     return [...new Set(fams)];
@@ -1218,12 +1226,86 @@ function rerollPrimaryFamilies(
   return [full[0]];
 }
 
+const STORY_CHIP_LABELS: Readonly<Record<string, string>> = {
+  records: '刷新纪录',
+  near_records: '逼近纪录',
+  record_wall: '纪录墙',
+  career: '生涯总账',
+  sleep: '睡后干活',
+  nonstop: '连续运转',
+  model_shifts: '模型换班',
+  milestone: '累计里程碑',
+  leverage: '人机杠杆',
+  wow: '环比变化',
+  book: '话题连载',
+  pass_streak: '连续跑通',
+  delegation: '负责人派活',
+  fiercest: '最猛单轮',
+  battlefield: '主战场',
+  streak: '连续打卡',
+  agree: '推荐采纳',
+  tokens: 'Token 规模',
+  hands: '动手执行',
+  peak: '并发峰值',
+  rhythm: '最忙一天',
+  models: '主力模型',
+  reply: '答复速度',
+  hours: '累计工时',
+  [TITLES_STORY_KEY]: '个人称号',
+};
+
 /** 这一期可轮换的主角看点顺序（除兜底外排除工时） */
 export function leadStoriesOf(view: UsageReportV2View): string[] {
   const list = Array.isArray(view.stories) ? view.stories : [];
   const main = list.filter((s) => s && s.role === 'main').map((s) => s.key);
   const nonHours = main.filter((key) => key !== 'hours');
   return nonHours.length > 0 ? nonHours : main;
+}
+
+/** 将看点内部 key 转为简洁日常中文短签；未登记 key 一律回退中文通用名，不露英文键 */
+export function storyChipLabel(key: string): string {
+  return Object.prototype.hasOwnProperty.call(STORY_CHIP_LABELS, key)
+    ? STORY_CHIP_LABELS[key]
+    : '本期看点';
+}
+
+/** 当前周期可供用户直点的自选看点小签列表（按主角顺序排列，有实测称号且球员卡合格时附带「个人称号」） */
+export function storyChipsOf(
+  view: UsageReportV2View,
+  catalog: MotifCatalogData,
+  pinnedStory?: string | null,
+): UsageReportV2StoryChip[] {
+  const keys = [...leadStoriesOf(view)];
+  if (
+    pinnedStory
+    && pinnedStory !== TITLES_STORY_KEY
+    && !keys.includes(pinnedStory)
+    && Array.isArray(view.stories)
+    && view.stories.some((s) => s && s.key === pinnedStory)
+  ) {
+    keys.push(pinnedStory);
+  }
+  const hasTitles = Array.isArray(view.titles) && view.titles.some((t) => Boolean(t?.name));
+  const titlesEligible = hasTitles && catalog.motifs.some(
+    (m) => !m.retired && m.requires?.includes('titles') && isMotifEligible(m, view),
+  );
+  if (titlesEligible && !keys.includes(TITLES_STORY_KEY)) {
+    keys.push(TITLES_STORY_KEY);
+  }
+  return keys.map((key) => ({ key, label: storyChipLabel(key) }));
+}
+
+/** 当前选中看点在「本张看点」区展示的标题（匿名态随 buildEffectiveV2View 自动使用脱敏文案） */
+export function activeStoryHeadlineOf(view: UsageReportV2View): string {
+  const key = view.story ?? null;
+  if (!key) return '';
+  if (key === TITLES_STORY_KEY) {
+    const mainTitle = Array.isArray(view.titles) ? view.titles.find((t) => Boolean(t?.name)) : undefined;
+    if (!mainTitle) return '';
+    return mainTitle.text ? `${mainTitle.name} · ${mainTitle.text}` : mainTitle.name;
+  }
+  const story = Array.isArray(view.stories) ? view.stories.find((s) => s && s.key === key) : undefined;
+  return story?.text?.title ?? '';
 }
 
 /** 按自定义名字稳定生成 5×5 左右对称私章格子（与 covey/app/panels/report_view.py seal_of 同结构） */
@@ -1475,7 +1557,14 @@ export function rerollCardLocally(
   if (leads.length > 1) {
     const ordered = orderStoriesForReroll(leads, storyFamilyOf);
     const idx = curStory ? ordered.indexOf(curStory) : -1;
-    nextStory = ordered[(idx + 1) % ordered.length];
+    if (idx >= 0) {
+      nextStory = ordered[(idx + 1) % ordered.length];
+    } else {
+      nextStory = ordered.find((k) => {
+        const fam = storyFamilyOf(k);
+        return !fam || fam === 'hours' || !prevFamilies.has(fam);
+      }) ?? ordered[0];
+    }
   } else if (leads.length === 1) {
     nextStory = leads[0];
   } else {
@@ -1514,6 +1603,76 @@ export function rerollCardLocally(
     },
     poster,
     story: nextStory,
+    recent: pushRecentMotif(recentWithCurrent, chosen.id),
+  };
+}
+
+/**
+ * 点击看点小签直接切到指定看点：
+ * - 复用 eligibleMotifsForView 拦截 m20/m22 退役母题与缺指标专卡；
+ * - 为目标看点优先挑选最适配的在役母题（个人称号直指球员卡，其余看点避开只画称号的 m43，无专属匹配时回落看点换核旧图）；
+ * - 避开当前母题、近期历史与同系列，复用 effectiveHeroFamilies 挑不重复标题短句。
+ */
+export function pickCardForStory(
+  view: UsageReportV2View,
+  storyKey: string,
+  currentDraw: UsageReportV2Draw,
+  currentPosterId: string | null,
+  recentMotifs: readonly string[],
+  catalog: MotifCatalogData,
+  bank: V2CopyBankData,
+): V2LocalReroll {
+  const nextNonce = currentDraw.nonce + 1;
+  const nextSeed = v2Seed(view.owner.seed, view.period, view.date_key, nextNonce);
+  const rnd = mulberry32(nextSeed);
+
+  const pool = eligibleMotifsForView(view, catalog);
+  let matched: MotifCatalogEntry[];
+  if (storyKey === TITLES_STORY_KEY) {
+    const titleMotifs = pool.filter((m) => m.requires?.includes('titles'));
+    matched = titleMotifs.length > 0 ? titleMotifs : [...pool];
+  } else {
+    const rawMatched = pool.filter((m) => m.stories?.includes(storyKey));
+    const nonTitle = rawMatched.filter((m) => m.id !== 'm43');
+    if (nonTitle.length > 0) {
+      matched = nonTitle;
+    } else if (rawMatched.length > 0) {
+      matched = rawMatched;
+    } else {
+      const recore = pool.filter((m) => RECORE_MOTIF_IDS.has(m.id) || m.id === 'm18');
+      matched = recore.length > 0 ? recore : [...pool];
+    }
+  }
+
+  const recentWithCurrent = pushRecentMotif(recentMotifs, currentDraw.motif);
+  const recentSet = new Set(recentWithCurrent);
+  const diffMotif = matched.filter((m) => m.id !== currentDraw.motif);
+  const step1 = diffMotif.length > 0 ? diffMotif : matched;
+  const fresh = step1.filter((m) => !recentSet.has(m.id));
+  const step2 = fresh.length > 0 ? fresh : step1;
+  const apart = step2.filter((m) => m.series !== currentDraw.series);
+  const candidates = apart.length > 0 ? apart : step2;
+
+  const chosen = pickWeightedMotif(candidates, view.period, rnd);
+  const variant = chosen.id === currentDraw.motif && chosen.variants > 1
+    ? (currentDraw.variant + 1) % chosen.variants
+    : Math.min(Math.floor(rnd() * chosen.variants), Math.max(0, chosen.variants - 1));
+  const seriesName = catalog.series.find((s) => s.id === chosen.series)?.name ?? '';
+
+  const poster = pickPosterForMotif(view, chosen, storyKey, currentPosterId, bank, rnd);
+
+  return {
+    draw: {
+      seed: nextSeed,
+      nonce: nextNonce,
+      motif: chosen.id,
+      name: chosen.name,
+      series: chosen.series,
+      series_name: seriesName,
+      variant,
+    },
+    poster,
+    story: storyKey,
     recent: pushRecentMotif(recentWithCurrent, chosen.id),
   };
 }
@@ -1565,8 +1724,21 @@ export function buildEffectiveV2View(
       };
     }
     if (Array.isArray(base.stories)) {
+      const redactedBfRows = bf && Array.isArray(bf.rows) ? redactBattlefieldRows(bf.rows, bf.by) : null;
       nextStories = base.stories.map((s) => {
-        const nextText = s.anon ? { ...s.anon } : { ...s.text };
+        let nextText = s.anon ? { ...s.anon } : { ...s.text };
+        if (!s.anon && s.key === 'battlefield' && bf && Array.isArray(bf.rows) && redactedBfRows) {
+          let title = nextText.title;
+          let sub = nextText.sub;
+          bf.rows.forEach((row, idx) => {
+            const alias = redactedBfRows[idx]?.code;
+            if (row?.name && alias) {
+              title = title.replaceAll(row.name, alias);
+              sub = sub.replaceAll(row.name, alias);
+            }
+          });
+          nextText = { title, sub };
+        }
         let nextValues = s.values;
         if (s.key === 'battlefield' && isRecord(s.values) && Array.isArray(s.values.rows)) {
           const valBy = typeof s.values.by === 'string' ? s.values.by : bf?.by;

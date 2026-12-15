@@ -1457,6 +1457,7 @@
     if (id === 'm03' && !(has(view, 'nonstop') && m.nonstop && Number(m.nonstop.hours || 0) >= (view.period === 'daily' ? 6 : 12))) return ['hours'];
     if (id === 'm16' && !(has(view, 'hands') && m.hands && Number(m.hands.commands || 0) > 0)) return ['pass', 'hours'];
     if (id === 'm23' && !(has(view, 'tokens') && m.tokens && Number(m.tokens.input || 0) > 0)) return ['hours'];
+    if (id === 'm44' && !(has(view, 'wow') && m.wow && m.wow.hours && m.wow.hours.change != null)) return ['scale'];
     if (id === 'm43') {
       const tf = Array.isArray(view.titles) ? view.titles.map(t => t && t.family).filter(Boolean) : [];
       return Array.from(new Set(tf));
