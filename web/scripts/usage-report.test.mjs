@@ -2180,7 +2180,97 @@ test('多周期审查回归：入口门控、30/60/90 天标签防叠字与防�
     ],
   };
   const rNext = rerollCardLocally(vMultiFam, { ...vMultiFam.draw, motif: 'm07' }, null, [], catalog, bank, 'fiercest');
-  assert.equal(rNext.story, 'pass_streak', '换一张须优先跳过同家族 hands 看点（fiercest → hands），切到不同家族');
+  assert.equal(rNext.story, 'pass_streak', '换一张须优先错开同家族 hands 看点（fiercest → hands），切到不同家族');
+  const rThird = rerollCardLocally(vMultiFam, rNext.draw, rNext.poster?.id ?? null, rNext.recent, catalog, bank, rNext.story);
+  assert.equal(rThird.story, 'hands', '被后推的同家族看点 hands 须在后续换图中补上，不得永久跳过');
+
+  // 7f-2) 模拟日报/今日实时 5 与 7 个主角看点（含连续同家族 fiercest + hands），连续换 60 次须 100% 全可达且相邻同家族为 0
+  for (const storySpecs of [
+    [
+      { key: 'records', role: 'main', family: 'record', text: { title: '破纪录', sub: '' } },
+      { key: 'sleep', role: 'main', family: 'night', text: { title: '睡后推进', sub: '' } },
+      { key: 'nonstop', role: 'main', family: 'continuous', text: { title: '连续运转', sub: '' } },
+      { key: 'fiercest', role: 'main', family: 'hands', text: { title: '一轮 466 命令', sub: '' } },
+      { key: 'hands', role: 'main', family: 'hands', text: { title: '共 13,813 命令', sub: '' } },
+    ],
+    [
+      { key: 'records', role: 'main', family: 'record', text: { title: '破纪录', sub: '' } },
+      { key: 'sleep', role: 'main', family: 'night', text: { title: '睡后推进', sub: '' } },
+      { key: 'nonstop', role: 'main', family: 'continuous', text: { title: '连续运转', sub: '' } },
+      { key: 'leverage', role: 'main', family: 'leverage', text: { title: '每句换推进', sub: '' } },
+      { key: 'fiercest', role: 'main', family: 'hands', text: { title: '一轮 466 命令', sub: '' } },
+      { key: 'hands', role: 'main', family: 'hands', text: { title: '共 13,813 命令', sub: '' } },
+      { key: 'peak', role: 'main', family: 'parallel', text: { title: '同时开动', sub: '' } },
+    ],
+  ]) {
+    const vReach = { ...vMultiFam, story: storySpecs[0].key, stories: storySpecs };
+    let draw = { ...vReach.draw, motif: 'm07' };
+    let story = vReach.story;
+    let poster = null;
+    let recent = [];
+    const seen = new Map();
+    let sameFam = 0;
+    const famOf = (k) => storySpecs.find((s) => s.key === k)?.family ?? k;
+    for (let i = 0; i < 60; i += 1) {
+      const r = rerollCardLocally(vReach, draw, poster, recent, catalog, bank, story);
+      if (story && r.story && famOf(story) === famOf(r.story) && famOf(story) !== 'hours') sameFam += 1;
+      draw = r.draw;
+      story = r.story;
+      poster = r.poster?.id ?? null;
+      recent = r.recent;
+      seen.set(story, (seen.get(story) || 0) + 1);
+    }
+    for (const spec of storySpecs) {
+      assert.ok((seen.get(spec.key) || 0) >= 8, `主角看点 ${spec.key} 连换 60 次须均衡可达，实际 ${seen.get(spec.key) || 0}`);
+    }
+    assert.equal(sameFam, 0, `${storySpecs.length} 个主角看点连换 60 次不应出现相邻同家族碰撞`);
+  }
+
+  // 7f-3) 文案与排版小修回归：m41/m43 覆盖率括号无尾空格、m41 无夸张/矛盾附注、m21 5,000 轮中线不截断、m44 右卡不重印起始日
+  const vCovPolish = {
+    ...makeRichLongView('rolling_30d', 30, '2026-11-16'),
+    coverage: {
+      tokens: { level: 'aux', since: '2026-12-14' },
+      agree: { level: 'aux', since: '2026-12-14' },
+      deep_think_share: { level: 'aux', since: '2026-12-14' },
+    },
+    metrics: {
+      ...makeRichLongView('rolling_30d', 30, '2026-11-16').metrics,
+      deep_think_share: 0.9,
+      agree: null,
+      pass_streak: null,
+      sleep: { ai_hours: 12, away_hours: 7, from: '00:20', to: '07:20' },
+      tokens: { input: 20_000_000_000, output: 100_000_000, cache_ratio: 0.965, untracked: 18 },
+      wow: null,
+    },
+  };
+  const m43CovSvg = renderV2Motif({ ...vCovPolish, draw: { ...vCovPolish.draw, motif: 'm43', variant: 0 } });
+  assert.ok(m43CovSvg.includes('自 12.14）') && !m43CovSvg.includes('自 12.14 ）'), 'm43 覆盖率括号内不得有尾空格');
+  const m41CovSvg = renderV2Motif({
+    ...vCovPolish,
+    metrics: {
+      ...vCovPolish.metrics,
+      agree: { picked: 4, counted: 10 },
+      pass_streak: { current: 5, best_in_period: 12, record: 12, record_at: '12-14 10:00' },
+      sleep: null,
+      night_hours: 20,
+      reply: { count: 12, median_s: 40, within5_share: 0.8 },
+    },
+    draw: { ...vCovPolish.draw, motif: 'm41', variant: 0 },
+  });
+  assert.ok(m41CovSvg.includes('自 12.14<') && !m41CovSvg.includes('自 12.14 <'), 'm41 对照列覆盖率不得留尾空格');
+  assert.ok(m41CovSvg.includes('留足了思考空间') && !m41CovSvg.includes('一律深算') && !m41CovSvg.includes('完整口径') && !m41CovSvg.includes('没停住'), 'm41 须清夸张与矛盾附注');
+  const m44NoDupSinceSvg = renderV2Motif({ ...vCovPolish, draw: { ...vCovPolish.draw, motif: 'm44', variant: 0 } });
+  assert.ok(m44NoDupSinceSvg.includes('本期读入 Token（自 12.14 起）'), 'm44 左牌保留覆盖率起始日');
+  assert.ok(m44NoDupSinceSvg.includes('>另有 18 轮未计入<'), 'm44 右牌不得重复拼接起始日导致截断');
+  const vM21Big = {
+    ...vMultiRec,
+    story: 'records',
+    series: { ...vMultiRec.series, days: vMultiRec.series.days.map((d, i) => ({ ...d, created: i === 0 ? 4800 : 0 })) },
+    metrics: { ...vMultiRec.metrics, records: [vMultiRec.metrics.records[1]] },
+  };
+  const m21BigSvg = renderV2Motif({ ...vM21Big, draw: { ...vM21Big.draw, motif: 'm21', variant: 0 } });
+  assert.ok(m21BigSvg.includes('中线 2,500') && !m21BigSvg.includes('中线 2,5…'), 'm21 5,000 轮量程中线标签不得截断');
 
   // 7g) m14 比例槽仅用于占比型看点；全部周期 streak 不把 first_date 错当连跑起点；spaced 不给顿号句号加空格
   const m14TokSvg = renderV2Motif({ ...vRecore, story: 'tokens', draw: { ...vRecore.draw, motif: 'm14', variant: 0 } });

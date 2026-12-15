@@ -116,7 +116,8 @@
 
     // 立面剖面柱图（左侧留出工程标尺轴槽，中线标值彻底避开所有柱体，仅峰值用黄色工程引线）
     const ex = lx, ey = 260, ew = span, eh = 304;
-    const plotL = ex + 64, plotR = ex + ew - 16, plotW = plotR - plotL;
+    const wideAxis = ser.metric !== 'hours' && yCap >= 1000;
+    const plotL = ex + (wideAxis ? 76 : 64), plotR = ex + ew - 16, plotW = plotR - plotL;
     const baseY = ey + 252, barMaxH = 152;
     const bKind = items[0] && items[0].kind;
     const isSeg = !isDaily && (bKind === 'weekly' || bKind === 'segment');
@@ -134,7 +135,7 @@
       `<line x1="${plotL}" y1="${baseY - barMaxH / 2}" x2="${plotR}" y2="${baseY - barMaxH / 2}" stroke="${c.ink}" stroke-opacity="0.32" stroke-dasharray="4 4"/>`,
       `<line x1="${plotL}" y1="${baseY - barMaxH}" x2="${plotR}" y2="${baseY - barMaxH}" stroke="${c.ink}" stroke-opacity="0.16" stroke-dasharray="2 4"/>`,
       k.text(fmtVal(yCap), plotL - 8, baseY - barMaxH + 4, {size: 11, fill: c.muted, anchor: 'end', mono: true}),
-      k.text(`中线 ${fmtVal(yCap / 2)}`, plotL - 8, baseY - barMaxH / 2 + 4, {size: 11, weight: 700, fill: c.muted, anchor: 'end', mono: false, width: 56}),
+      k.text(`中线 ${fmtVal(yCap / 2)}`, plotL - 8, baseY - barMaxH / 2 + 4, {size: 11, weight: 700, fill: c.muted, anchor: 'end', mono: false, width: wideAxis ? 66 : 56}),
       k.text('0', plotL - 8, baseY + 4, {size: 11, fill: c.muted, anchor: 'end', mono: true}),
     );
 

@@ -33,7 +33,7 @@
     const rows = [];
     const withSince = (base, key) => {
       const note = k.coverageNote(view, key);
-      return note ? k.spaced(`${base} · ${note.replace(/起$/, '')}`) : k.spaced(base);
+      return note ? k.spaced(`${base} · ${note.replace(/\s*起$/, '').trim()}`) : k.spaced(base);
     };
 
     if (k.has(view, 'agree') && m.agree && Number(m.agree.counted || 0) >= 3) {
@@ -138,18 +138,18 @@
       return k.spaced(`问题卡里 ${k.comma(byKey.agree.picked)} / ${k.comma(byKey.agree.counted)} 道选了推荐项，大多时候一拍即合。`);
     }
     if (byKey.pass_streak && byKey.pass_streak.raw >= 50) {
-      return k.spaced(`连续 ${k.comma(byKey.pass_streak.raw)} 轮一次跑通，中途没停住也没重来。`);
+      return k.spaced(`连续 ${k.comma(byKey.pass_streak.raw)} 轮一次跑通，中间没有失败重来。`);
     }
     if (byKey.sleep && byKey.sleep.raw) {
       return k.spaced(`两句话中间隔了 ${k.one(byKey.sleep.raw.away_hours)} 小时，机器照样往前推了 ${k.commaHours(byKey.sleep.raw.ai_hours)} 小时。`);
     }
     if (byKey.deep_think && byKey.deep_think.share >= 0.85) {
-      return k.spaced(`本期 ${k.pct(byKey.deep_think.share)} 的工时都开着高思考档，大活小活一律深算。`);
+      return k.spaced(`本期 ${k.pct(byKey.deep_think.share)} 的工时都开着高思考档，大部分活都留足了思考空间。`);
     }
     if (byKey.agree && byKey.agree.ratio >= 0.5) {
       return k.spaced(`本期 ${k.comma(byKey.agree.counted)} 道问题卡里选了 ${k.comma(byKey.agree.picked)} 次推荐项，其余由你另定。`);
     }
-    return '以上各项均取自本机实测账本，按本期完整口径逐项核验。';
+    return '以上各项均取自本机实测账本，起算日较晚的项已在对照列注明。';
   }
 
   function render(view, opts) {

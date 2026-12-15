@@ -1361,8 +1361,64 @@ export function resolveInitialV2Card(
 }
 
 /**
+ * 将本期主角看点排成全可达的循环轮换序列：
+ * 保留首看点在首位，尽量把同非工时家族看点错开而不跳过任何看点，
+ * 避免紧挨同家族看点被永久跳过，也避免长周期轮换分布偏斜。
+ */
+function orderStoriesForReroll(
+  leads: readonly string[],
+  familyOf: (key: string) => string | null,
+): string[] {
+  if (leads.length <= 2) return [...leads];
+  const sameNonHours = (a: string, b: string): boolean => {
+    const fa = familyOf(a);
+    const fb = familyOf(b);
+    return Boolean(fa && fb && fa !== 'hours' && fa === fb);
+  };
+  const countCollisions = (arr: readonly string[]): number => {
+    let n = 0;
+    for (let i = 0; i < arr.length; i += 1) {
+      if (sameNonHours(arr[i], arr[(i + 1) % arr.length])) n += 1;
+    }
+    return n;
+  };
+
+  const out: string[] = [leads[0]];
+  const rest = leads.slice(1);
+  while (rest.length > 0) {
+    const prev = out[out.length - 1];
+    const pickIdx = rest.findIndex((k) => !sameNonHours(prev, k));
+    out.push(rest.splice(pickIdx >= 0 ? pickIdx : 0, 1)[0]);
+  }
+
+  for (let pass = 0; pass < out.length; pass += 1) {
+    const curCols = countCollisions(out);
+    if (curCols === 0) break;
+    let improved = false;
+    for (let i = out.length - 1; i >= 1 && !improved; i -= 1) {
+      const collidesHere = sameNonHours(out[i - 1], out[i])
+        || sameNonHours(out[i], out[(i + 1) % out.length]);
+      if (!collidesHere) continue;
+      const item = out[i];
+      const without = [...out.slice(0, i), ...out.slice(i + 1)];
+      for (let pos = 1; pos <= without.length; pos += 1) {
+        if (pos === i) continue;
+        const cand = [...without.slice(0, pos), item, ...without.slice(pos)];
+        if (countCollisions(cand) < curCols) {
+          out.splice(0, out.length, ...cand);
+          improved = true;
+          break;
+        }
+      }
+    }
+    if (!improved) break;
+  }
+  return out;
+}
+
+/**
  * 网页端即时「换一张」：
- * - 按本期看点列表（stories 主角）顺序轮换；
+ * - 按本期看点列表（stories 主角）全可达错位循环轮换，所有主角看点均能轮到且尽量避免相邻撞家族；
  * - 先把缺指标母题（m02/m03/m16/m23 及新专卡）移出候选池，再守近 10 次避重与同系列避重，
  *   并在合规候选里优先挑匹配当前看点的母题、避开与主体撞家族的标题短句。
  */
@@ -1393,18 +1449,9 @@ export function rerollCardLocally(
 
   let nextStory: string | null = curStory;
   if (leads.length > 1) {
-    const idx = curStory ? leads.indexOf(curStory) : -1;
-    let picked: string | null = null;
-    for (let step = 1; step <= leads.length; step += 1) {
-      const cand = leads[(idx + step) % leads.length];
-      if (cand === curStory) continue;
-      const fam = storyFamilyOf(cand);
-      if (!fam || !prevFamilies.has(fam)) {
-        picked = cand;
-        break;
-      }
-    }
-    nextStory = picked ?? leads[(idx + 1) % leads.length];
+    const ordered = orderStoriesForReroll(leads, storyFamilyOf);
+    const idx = curStory ? ordered.indexOf(curStory) : -1;
+    nextStory = ordered[(idx + 1) % ordered.length];
   } else if (leads.length === 1) {
     nextStory = leads[0];
   } else {

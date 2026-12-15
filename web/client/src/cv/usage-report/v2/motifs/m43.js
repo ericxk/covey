@@ -51,7 +51,7 @@
     }
     const tagWithSince = (base, key) => {
       const note = k.coverageNote(view, key);
-      return note ? k.spaced(`${base}（${note.replace(/起$/, '')}）`) : base;
+      return note ? k.spaced(`${base}（${note.replace(/\s*起$/, '').trim()}）`) : base;
     };
     if (k.has(view, 'deep_think_share') && m.deep_think_share != null && Number(m.deep_think_share) > 0) {
       rows.push({

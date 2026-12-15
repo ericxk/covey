@@ -164,8 +164,7 @@
       const parts = tokStr.split(' ');
       const leftW = Math.round(span * 0.62);
       const rightW = span - leftW - 14;
-      const cacheNote = [tokSince, tk.untracked > 0 ? `另有 ${k.comma(tk.untracked)} 轮未计入` : '全部轮次已计入']
-        .filter(Boolean).join(' · ');
+      const cacheNote = tk.untracked > 0 ? `另有 ${k.comma(tk.untracked)} 轮未计入` : '全部轮次已计入';
       heroSvg.push(
         `<rect x="${lx}" y="106" width="${leftW}" height="168" rx="6" fill="${c.flap}" stroke="${c.rule}" stroke-width="1.4"/>`,
         `<line x1="${lx + 6}" y1="190" x2="${lx + leftW - 6}" y2="190" stroke="${c.paper}" stroke-width="1.6"/>`,
