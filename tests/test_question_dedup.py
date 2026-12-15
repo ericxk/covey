@@ -288,6 +288,8 @@ class OnlyWithTheNewSimilarityTest(Case):
     def test_categories_and_polarity(self):
         self.assertEqual([question_dedup.category(q["question"]) for q in (MERGE, DEPLOY, COLOR)], ["merge", "deploy", "sample"])
         self.assertEqual([question_dedup.polarity(a) for a in ("合进去", "先不合", "随便")], ["yes", "no", ""])
+        self.assertEqual([question_dedup.polarity(a) for a in ("拒绝", "驳回", "放弃", "No", "reject it", "notes ok")],
+                         ["no", "no", "no", "no", "no", ""])
         self.assertTrue(question_dedup.risky(DEPLOY))
         self.assertFalse(question_dedup.risky(MERGE))
 

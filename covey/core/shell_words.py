@@ -33,6 +33,10 @@ SSH_VALUED = frozenset("-B -b -c -D -E -e -F -I -i -J -L -l -m -O -o -p -Q -R -S
 
 DEPTH_MAX = 8  # Shells within shells: deeper than this is taken as one to ask about.
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.S)
+# What arithmetic never holds: a name then a word (``rm -rf``, ``echo hi``), a command's separators, quotes, a path from
+# home, a substitution (``(( $(cmd) ))`` runs cmd) or ``${…}`` (``rm${IFS}-rf``). Arithmetic read as commands is
+# harmless.
+NOT_ARITHMETIC = re.compile(r"(?<![\w.$])[A-Za-z_][\w.]*[ \t]+-?[A-Za-z_./~]|[;\n`'\"]|~/|\$[({]")
 
 
 def short_has(word, letters) -> bool:
@@ -138,13 +142,26 @@ def _quote_end(text, at, depth=0) -> int:
     return min(index + 1, len(text))
 
 
-def _brace_end(text, at) -> int:
-    """The index of the ``}`` that closes the ``${`` whose ``{`` is at ``at``, len(text) when none does."""
+def _arithmetic(text, at, end) -> bool:
+    """Whether the ``((`` at ``at``, its first ``(`` closed at ``end``, is arithmetic (``(( i++ ))``) and not a subshell
+    within a subshell (dash runs ``((rm -rf ~))``): its second ``(`` closes just before, and nothing in it is a
+    command's."""
+    return _closing(text, at + 1) == end - 1 and not NOT_ARITHMETIC.search(text, at + 2, end - 1)
+
+
+def _brace_end(text, at, in_quotes=False) -> int:
+    """The index of the ``}`` that closes the ``${`` whose ``{`` is at ``at``, len(text) when none does. Outside double
+    quotes a single-quoted ``}`` closes nothing (``${X:-'a}b'}``); inside them bash and dash differ, and the first ``}``
+    is taken (dash's: what follows is then read as the script)."""
     level, index = 0, at
     while index < len(text):
         char = text[index]
         if char == "\\":
             index += 2
+            continue
+        if char == "'" and not in_quotes:
+            found = text.find("'", index + 1)
+            index = len(text) if found < 0 else found + 1
             continue
         if text.startswith("$(", index):
             index = _closing(text, index + 1) + 1
@@ -266,27 +283,29 @@ class _Parser:
                 index += 2
                 continue
             if char == "$" or char == "`":
-                index = self.dollar(index) if char == "$" else self.backtick(index)
+                index = self.dollar(index, in_quotes=True) if char == "$" else self.backtick(index)
                 continue
             self.add(char)
             index += 1
         return index
 
-    def dollar(self, at) -> int:
-        """Add what the ``$`` at ``at`` opens: a substitution, arithmetic, ``${…}``, ``$'…'``; where the script goes on."""
+    def dollar(self, at, in_quotes=False) -> int:
+        """Add what the ``$`` at ``at`` opens: a substitution, arithmetic, ``${…}``, ``$'…'`` (not inside double quotes,
+        where it is a ``$`` and a ``'``); where the script goes on."""
         text = self.text
         following = text[at + 1:at + 2]
         if text.startswith("$((", at):
             end = _closing(text, at + 1)
-            self.add(SUBSTITUTED)
-            return end + 1
+            if _arithmetic(text, at + 1, end):
+                self.add(SUBSTITUTED)
+                return end + 1
         if following == "(":
             end = _closing(text, at + 1)
             self.nested(text[at + 2:end])
             self.add(SUBSTITUTED)
             return end + 1
         if following == "{":  # ``${X:-$(…)}``: the substitutions in its word run.
-            end = _brace_end(text, at + 1)
+            end = _brace_end(text, at + 1, in_quotes)
             if self.braces >= DEPTH_MAX:
                 self.too_deep()
                 self.add(SUBSTITUTED)
@@ -298,14 +317,14 @@ class _Parser:
                     index += 2
                 elif text.startswith("$", index) or text[index] == "`":
                     before = len(self.done)
-                    index = self.dollar(index) if text[index] == "$" else self.backtick(index)
+                    index = self.dollar(index, in_quotes) if text[index] == "$" else self.backtick(index)
                     substituted = substituted or len(self.done) > before
                 else:
                     index += 1
             self.word, self.quoted, self.braces = *saved, self.braces - 1
             self.add(SUBSTITUTED if substituted else text[at:end + 1])
             return end + 1
-        if following == "'":
+        if following == "'" and not in_quotes:
             index, chars = at + 2, []
             while index < len(text) and text[index] != "'":
                 if text[index] == "\\" and index + 1 < len(text):
@@ -358,7 +377,8 @@ class _Parser:
                 found = text.find("\n", index)
                 index = len(text) if found < 0 else found
             elif char == "\\":
-                if text[index + 1:index + 2] != "\n":
+                if text[index + 1:index + 2] != "\n":  # A quoted character: ``<<\EOF``'s body is not expanded.
+                    self.quoted = True
                     self.add(text[index + 1:index + 2])
                 index += 2
             elif char == "'":
@@ -383,9 +403,12 @@ class _Parser:
                 self.end_command()
                 index += 2 if text[index:index + 2] in (";;", "&&", "||", "|&", ";&") else 1
             elif char == "(":
-                if text.startswith("((", index) and self.word is None and not self.current.words:
-                    index = _closing(text, index + 1) + 1  # ``(( i++ ))``: arithmetic, no command.
-                    continue
+                if (text.startswith("((", index) and self.word is None and not self.current.words
+                        and len(self.stack) <= DEPTH_MAX):
+                    end = _closing(text, index)
+                    if _arithmetic(text, index, end):
+                        index = end + 1  # ``(( i++ ))``: arithmetic, no command.
+                        continue
                 self.end_command()
                 if len(self.stack) > DEPTH_MAX:  # Subshells within subshells past the depth: asked about, not walked.
                     self.too_deep()

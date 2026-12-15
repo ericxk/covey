@@ -188,7 +188,8 @@ class FactCheckTest(unittest.TestCase):
 
     def test_tests_run_in_more_ways_than_a_test_runner(self):
         for detail in ("node --import ./scripts/alias.mjs --test web/a.test.mjs", "dev/test.sh check", "npm run -s test:quick",
-                       "python3 -B tests/test_x.py", "python3 accept_heads.py --all", "实跑三套单元测试 · python3 -B -m u…"):
+                       "python3 -B tests/test_x.py", "python3 accept_heads.py --all", "实跑三套单元测试 · python3 -B -m u…",
+                       'python3 "tests/test_x.py"', "python3 tests/test_x.py;echo done"):
             with self.subTest(detail=detail):
                 trace = ToolTrace()
                 self.step(trace, detail, 1)
@@ -304,6 +305,10 @@ class FactCheckTest(unittest.TestCase):
         self.assertEqual(details([{"element_id": "answer_change"}, {"element_id": "answer_acceptance"}, element])[0],
                          element)  # Never folded.
         self.assertEqual(answer_cards.notes(self.root, {"fact_note": ""}), [])
+        from_record = {fact_check.FIELD: {"files": {"named": 1, "unfound": ["core/gone.py"]},
+                                          "commits": {"named": 0, "unknown": []},
+                                          "tests": {"claimed": False, "ran": False}}}
+        self.assertEqual(answer_cards.notes(self.root, from_record)[0]["content"], line)  # A record (settle_missing's).
         ctx = make_context(self.root, topic_id="d1")
         plain = saved_send.plan(ctx, 3, "done", mock.Mock(text="答案"), "答案", key="k", file=False, top=False,
                                 tail=[element], head=[], bare=True, files=False, upload_status=None, plain=True)
@@ -332,6 +337,18 @@ class FactCheckTest(unittest.TestCase):
                     mock.patch.object(turn_delivery.saved_send, "send_plain_saved", return_value=(True, "m")) as sent:
                 turn_delivery.TurnDelivery._send_plain(delivery, turn_delivery._Sent(), "显示", "答案", True, False)
             self.assertEqual(sent.call_args.args[3], text)
+
+    def test_the_bridge_sending_for_a_runner_adds_the_records_note_unless_the_conversation_is_someone_elses(self):
+        from covey.app.turns import saved_send
+
+        found = {"files": {"named": 0, "unfound": []}, "commits": {"named": 1, "unknown": ["abc1234"]},
+                 "tests": {"claimed": False, "ran": False}}
+        line = fact_check.note(found)
+        record = {fact_check.FIELD: found}
+        self.assertEqual(saved_send.with_fact_note(record, "答案\n", False), f"答案\n\n{line}")
+        self.assertEqual(saved_send.with_fact_note(record, "答案", True), "答案")
+        self.assertEqual(saved_send.with_fact_note({}, "答案", False), "答案")
+        self.assertEqual(saved_send.with_fact_note(record, "", False), "")
 
 
 if __name__ == "__main__":

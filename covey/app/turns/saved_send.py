@@ -417,6 +417,14 @@ def preferred_plain_text(record, fallback_text, *, reply=None, outcome=None) -> 
     return polished
 
 
+def with_fact_note(record, text, isolated) -> str:
+    """``text`` with the 实查 line the look kept on ``record`` under it (core/fact_check.py ``note``), as an outside
+    plain-text channel shows a reply the Bridge sends for a runner (app/turns/turn_delivery.py ``_send_plain`` does it
+    for its own): not to an outsider's ``isolated`` conversation. What is sent only: the saved text is as it was."""
+    note = "" if isolated else fact_check.note(record.get(fact_check.FIELD) or {})
+    return f"{text.rstrip()}\n\n{note}" if note and text.strip() else text
+
+
 def send_plain_saved(runtime, ctx, job, text, delivery_key, *, kind="answer", web_hint="", artifacts=()):
     """Deliver ``text`` to an external plain-text channel via ``PlainPresenter`` with explicit tri-state handling.
 

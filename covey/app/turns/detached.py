@@ -627,7 +627,7 @@ def settle_plain_turn(gateway, app, job, ctx) -> None:
                     gateway.runtime,
                     dataclasses.replace(target_ctx, reply_to_message_id=reply_to),
                     saved,
-                    text,
+                    saved_send.with_fact_note(record, text, isolated),
                     delivery_key,
                     kind="answer",
                 )

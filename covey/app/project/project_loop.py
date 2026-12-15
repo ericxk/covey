@@ -1272,8 +1272,9 @@ def end_receipt(state_dir, project_id, topic, key, record, whole) -> dict:
     ``whole`` where its whole reply is kept ('' for none). The 实查 line of its reply (core/fact_check.py note) goes before
     the path, so the lead weighs what the reply says against what was not found. Within RECEIPT_CHARS as written
     (project_lead.clip_receipt would cut what is next to the path, the 实查 line, first): the head, the 实查 line and the
-    path whole, the summary in the room they leave, the artifacts by their file names when their paths leave it less
-    than SAID_MIN, and left out when even those do."""
+    path whole, the summary in the room they leave (none when it is under 2), the artifacts by their file names when
+    their paths leave it less than SAID_MIN, and left out when even those do; a path too long for the rest cuts the 实查
+    line."""
     status = str(record.get("status") or "")
     checkpoint = str(record.get("checkpoint_path") or "")
     cp = read_checkpoint(Path(checkpoint)) if checkpoint else {}
@@ -1284,7 +1285,11 @@ def end_receipt(state_dir, project_id, topic, key, record, whole) -> dict:
     fixed = len(head) + len(checked) + len(tail) + 1  # And the "：" before the summary.
     named = (f"；产物：{'、'.join(names)}" for names in (artifacts, [Path(item).name for item in artifacts]) if names)
     art_note = next((text for text in named if fixed + len(text) + SAID_MIN <= RECEIPT_CHARS), "")
-    said = turn_summary(record, cp, max(1, min(END_SUMMARY_CHARS, RECEIPT_CHARS - fixed - len(art_note))))
+    room = min(END_SUMMARY_CHARS, RECEIPT_CHARS - fixed - len(art_note))
+    said = turn_summary(record, cp, room) if room >= 2 else ""  # One of "…" alone says nothing.
+    over = len(head) + len(checked) + len(tail) + (len(said) + 1 + len(art_note) if said else 0) - RECEIPT_CHARS
+    if over > 0:  # A path too long even for the head and the 实查 line: the line cut here, ending as one.
+        checked = checked[:len(checked) - over - 2] + "…）" if len(checked) > over + 2 else ""
     body = head + (f"：{said}" if said else "") + art_note + checked + tail
     return project_lead.add_receipt(state_dir, project_id, "thread_end", body, thread=topic,
                                     relayed=relayed_to_owner(state_dir, key),

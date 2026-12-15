@@ -59,6 +59,11 @@ from covey.core.state import read_json, write_json
 from covey.core.turn_source import PARTY_OWNER
 
 
+# What the look found on a reply that names a file not here (core/fact_check.py), and the line a channel shows.
+UNFOUND = {"files": {"named": 1, "unfound": ["core/gone.py"]}, "commits": {"named": 0, "unknown": []},
+           "tests": {"claimed": False, "ran": False}}
+UNFOUND_NOTE = "（实查提醒：提到的 core/gone.py 在本机没找到，请再核对一下。）"  # A plain-text channel drops the `.
+
 FAKE_CHANNEL_PLUGIN_SCRIPT = textwrap.dedent(
     """\
     import json
@@ -1929,6 +1934,7 @@ class DetachedExternalAgentSettlementTest(UnifiedCase):
             delivery_ok=False,
             delivery_error="channel_unavailable",
             final_text="/ai 这是总结好的认知提炼",
+            fact_check=UNFOUND,
             outbox_version=1,
             outbox_state="pending",
             outbox_attempts=1,
@@ -1962,9 +1968,11 @@ class DetachedExternalAgentSettlementTest(UnifiedCase):
         self.assertEqual(len(self.adapter.sent), 1)
         sent_text = self.adapter.sent[0][2].text
         self.assertIn("这是总结好的认知提炼", sent_text)
+        self.assertIn(UNFOUND_NOTE, sent_text)  # The 实查 line the runner's own send would have shown.
         self.assertIn(AGENT_SIGNATURE, sent_text)
         self.assertTrue(sent_text.startswith("\u2060/ai"))
         saved = find_job_record(self.ctx.state_dir, key)
+        self.assertEqual(saved["final_text"], "/ai 这是总结好的认知提炼")
         self.assertEqual(saved["status"], "done")
         self.assertTrue(saved["delivery_ok"])
         self.assertEqual(saved["outbox_state"], "delivered")
@@ -2009,10 +2017,12 @@ class DetachedExternalAgentSettlementTest(UnifiedCase):
             delivery_ok=False,
             delivery_error="channel_unavailable",
             final_text="模型网关超时了，请稍后重试",
+            fact_check=UNFOUND,
         )
         detached.after_job(self.app, child, job_fail, child.harness.context)
         self.assertEqual(len(self.adapter.sent), 1)
         self.assertIn("模型网关超时了", self.adapter.sent[0][2].text)
+        self.assertIn(UNFOUND_NOTE, self.adapter.sent[0][2].text)
         self.assertTrue(find_job_record(self.ctx.state_dir, job_key(mid_fail, 202))["delivery_ok"])
         self.assertEqual(self.reactions, [("-", mid_fail, "OnIt"), ("+", mid_fail, "CrossMark")])
 
