@@ -79,7 +79,7 @@ bash web/deploy/selfhost/build.sh <数据根>/web/app && python3 -B -m covey.ser
 | 选项 | 含义 |
 | --- | --- |
 | `--reconfigure` | 重来：重新建应用、授权、补配置并重注册服务。不加时，已有的应用、授权、配置、服务都复用，重复运行是安全的：要重新注册时（换了检出目录、服务没在运行），服务清单里已有的部署参数（包括用 `covey_service.py set` 改的）照旧，只有终端里设了的才盖过它 |
-| `--skills` | 同时同步 `skills/` 到 Codex 和 Claude 的 Skills 目录（`harness-bridge-onboarding`、`change-walkthrough`） |
+| `--skills` | 同时同步 `skills/` 到 Codex 和 Claude 的 Skills 目录（`harness-bridge-onboarding`、`change-walkthrough`、`deep-refactor`） |
 | `--non-interactive` | 不提问；缺什么就报什么退出；最后也不等第一个回答 |
 | `--data-home DIR` | 数据根（不给时用 `COVEY_DATA_HOME`，再不然是仓库同级的 `<仓库目录名>-data`） |
 | `--workdir DIR` | 主目录，话题从这里启动；给了就接管这个目录，不往里写文件（不给时：重跑沿用上次注册的，第一次装直接新建 `<数据根>/home`） |

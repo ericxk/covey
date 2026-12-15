@@ -282,7 +282,7 @@ COLLAB_RULES = (
     f"- 目标检查表：第一轮用 project_checklist 拆分完成标准，每条带不超 {project_checklist.SHORT} 字短标题（title）、交付话题、依赖、证据和缺口；"
     "标题、标准和动作名都用平常话写，不拼硬译简称（会反复带进后续每轮），目标变了再改。",
     "- 收到 thread_end 或 collab_gap 时核对检查表：抽查产物、检查跨线冲突与前置依赖；原话题交付有缺口才返工，上一轮已交付要推进下一件事则新开话题补齐，协作缺口处理完用 close_gaps 说明。",
-    "- 核对过证据再标 done（写提交号、产物路径或自检）；未满足或有未关缺口时 project_finish 会拒绝。"
+    "- 核对过证据再标 done（写提交号、产物路径、T 号或实测结果，空话会被拒）；未满足或有未关缺口时 project_finish 会拒绝。"
     "用户说不要了才标 dropped（evidence 写 msg:<id> 或 ask:<token>）；需定范围或取舍用 project_ask。",
     "- 下一步要用户亲自做时写 waiting_on=owner，gap 用动词写清要做什么并同一轮 project_ask 问他；要他去某话题说就把该话题挂到 topic/topics。",
     "- collab_answered 仅供你参考；向用户汇报只说新增判断（说条目内容不说编号），不复述话题或汇总方结论。",

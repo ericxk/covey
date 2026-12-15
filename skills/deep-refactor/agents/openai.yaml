@@ -1,0 +1,4 @@
+interface:
+  display_name: "Deep Refactor"
+  short_description: "Plan, measure, verify and get an independent review of a large refactor or optimization"
+  default_prompt: "Use $deep-refactor to take this refactor or optimization from a baseline through hard checks to an independent read-only review."

@@ -6,9 +6,11 @@
   what is to be true (``criterion``), the member topic that delivers it (``topic``, a topic id; '' before one is named), the
   items it waits on (``needs``, their ids), where the proof is (``evidence``: a commit, a path, the check a topic's checkpoint
   said), what is still missing and who does it next (``gap``), and its state (``STATES``): ``open`` not met yet, ``done`` met,
-  with its evidence, ``blocked`` held up (by ``needs`` or what ``gap`` says), ``dropped`` the owner let it go (``gap`` says
-  why; an item turned dropped names in its ``evidence`` the owner's word for it, ``msg:<his message id>`` or
-  ``ask:<a question he answered>``, which the lead's tool checks: ``bases``, W2-C; one dropped before is left as it is).
+  with its evidence (one that turns done, or whose evidence is rewritten while done, names something another reader can
+  check: ``checkable``; one done before is left as it is), ``blocked`` held up (by ``needs`` or what ``gap`` says),
+  ``dropped`` the owner let it go (``gap`` says why; an item turned dropped names in its ``evidence`` the owner's word for
+  it, ``msg:<his message id>`` or ``ask:<a question he answered>``, which the lead's tool checks: ``bases``, W2-C; one
+  dropped before is left as it is).
   Ids are ``c1``, ``c2`` … in the order written and never given again; MAX_ITEMS of them not met at most, MAX_TOTAL in all.
   ``title``: the short name the web page calls the item by (docs/web.md 专项条目), kept to TITLE characters; a new item the
   lead's tool writes must have one (``apply``'s ``titled``), SHORT characters at most (a longer one is taken, and the tool
@@ -79,6 +81,24 @@ GAP_KIND = collab.RECEIPT_GAP
 BASIS = re.compile(r"(?<![0-9A-Za-z_])((?:msg|ask):[0-9A-Za-z_\-]{4,128})")
 NO_BASIS = ("{item} 标 dropped 要带用户的依据：evidence 写 msg:<消息 id>（用户在专项里说的话，专项状态“用户在专项里说过的话”里的）"
             "或 ask:<问题 token>（用户本人答过的题，Bridge 写在他的回答后面）；没有依据就用 project_ask 问用户哪些不做了，不要自己定")
+# What the ``evidence`` of an item turned done must name, one at least: something a reader who did not watch the work (the
+# owner, an independent reviewer, the lead's next session) can look up without asking. "改好了", "搞定了", "OK" name nothing,
+# and an item met on them is how a project gets finished with its work not done. The forms are those leads write: of 745
+# items done on a deployment in daily use, all but one named one of the first seven, and that one when the owner said it.
+# Loose on purpose: a refusal costs the lead a turn, a vague one let through costs no more than before.
+PROOF = re.compile("|".join((
+    r"(?<![0-9A-Za-z])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}(?![0-9A-Za-z])",  # a commit: 94e5a91d (a digit in it, not a word)
+    r"(?<![0-9A-Za-z_\-])[0-9A-Za-z_\-]+\.[A-Za-z][0-9A-Za-z]{1,7}(?![0-9A-Za-z])",  # a file: report.md, c8.json
+    r"[0-9A-Za-z_.~\-]*/[0-9A-Za-z_.~\-]+/",  # a path two levels deep: r1/mockups/, /absolute/runs
+    r"(?<![0-9A-Za-z])(?:T[0-9]{2,6}|[#!][0-9]{2,7})(?![0-9])",  # a topic T1272, its turn #11486, a merge request !574
+    r"(?<![0-9A-Za-z_])(?:msg|ask):[0-9A-Za-z_\-]{4,128}|https?://[^\s]",  # the owner's word (``BASIS``), a link
+    r"test_[0-9A-Za-z_]+|tests/",  # a test named
+    # Measured: 18/18, 82.3%, 全量 5380 项过, 127 passed, 第 279 代, 619 行.
+    r"[0-9]+ ?/ ?[0-9]+|[0-9]+(?:\.[0-9]+)? ?%|[0-9]+ ?(?:项|例|代|行|字节|ms|秒|(?i:passed|failed|errors?|tests?|cases?)\b)",
+    r"[0-9]{1,2} ?[-/月] ?[0-9]{1,2} ?日? ?[0-9]{1,2}:[0-9]{2}",  # when the owner said it: 用户 12-11 12:31 确认
+)))
+NO_PROOF = ("{item} 标 done 的 evidence 要带至少一项能核对的凭据：提交短号、产物或报告路径、交付或审查话题的 T 号、实测数字或测试结果"
+            "（如“全量 5380 项过”“18/18 通过”）、ask:/msg: 依据或链接；“改好了”“搞定了”“OK”这类话不算，没核对就先别标 done")
 
 
 def clean(text, limit=TEXT) -> str:
@@ -131,6 +151,12 @@ def pause_ref(ask) -> str:
     app/project/project_loop.py): what the 收尾 receipt names as the ground of the drops it asks for; '' for none."""
     at = ask.get("at") if isinstance(ask, dict) else None
     return f"{PAUSE_REF}{int(at)}" if isinstance(at, (int, float)) and not isinstance(at, bool) and at > 0 else ""
+
+
+def checkable(text) -> bool:
+    """Whether ``text`` (an item's ``evidence``) names something a reader can check (``PROOF``) rather than only saying the
+    work is done."""
+    return bool(PROOF.search(str(text or "")))
 
 
 def bases_of(text) -> list:
@@ -281,9 +307,11 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
     checked first: ValueError says what does not fit and nothing is changed. The ids of the items added or changed and of the
     gaps closed, in order. ``bases``: the owner's words the Bridge found to be his (``BASIS`` refs; the lead's tool always
     gives them, app/project/project_tools.py): an item that turns ``dropped`` now must name one of them in its ``evidence``
-    (``NO_BASIS``); None checks none (the record's own tests). ``titled``: a new item must have a short ``title`` (the lead's
-    tool always asks it, app/project/project_tools.py; False asks none, the record's own tests); its length is not refused
-    (``long_titles``: the tool asks to cut one past SHORT), so a lead is not turned back again and again over it."""
+    (``NO_BASIS``); None checks none (the record's own tests). An item that turns ``done``, or is done and gets a new
+    ``evidence``, must name something checkable in it (``checkable``, ``NO_PROOF``). ``titled``: a new item must have a
+    short ``title`` (the lead's tool always asks it, app/project/project_tools.py; False asks none, the record's own tests);
+    its length is not refused (``long_titles``: the tool asks to cut one past SHORT), so a lead is not turned back again
+    and again over it."""
     stamp = time.time() if now is None else now
     current = items(record)
     before = {item["id"]: item["state"] for item in current}
@@ -359,8 +387,11 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
                 problems.append(f"{item_id} 不能依赖自己")
             elif need not in by_id:
                 problems.append(f"{item_id} 依赖的 {need} 不在检查表里")
-        if item["state"] == DONE and not item["evidence"]:
-            problems.append(f"{item_id} 标 done 要写 evidence（证据在哪：提交号、产物路径、检查点里的自检）")
+        # An item done before keeps the evidence this call leaves as it was, checkable or not (as a drop from before is):
+        # a lead retitling an old item is not sent back over words written before they were checked.
+        kept_done = before.get(item_id) == DONE and item["evidence"] and item["evidence"] == prior[item_id]["evidence"]
+        if item["state"] == DONE and not kept_done and not checkable(item["evidence"]):
+            problems.append(NO_PROOF.format(item=item_id))
         if item["state"] == BLOCKED and not (item["needs"] or item["gap"]):
             problems.append(f"{item_id} 标 blocked 要写卡在哪（needs 或 gap）")
         if item["state"] == DROPPED and not item["gap"]:
