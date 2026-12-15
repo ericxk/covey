@@ -288,18 +288,18 @@ def use_of(record) -> Use:
 
 # The archived records' ``Use``: (state, jobs/ file name) -> (month, Use), each read once. An archived record changes no more (a writer
 # puts it back in jobs/ first, core/job_archive.py restore); the 用量战报 hands in each one it reads (app/panels/report_data.py
-# archived_runs), so after a restart the page's first look reads none of those again.
+# archived_runs), so after a restart the page's first look reads none of those again; the next look forgets those before its days.
 _archived = {}
 _archived_lock = threading.Lock()
 
 
-def remember(state, read, listed) -> None:
-    """``read`` (name -> (month, Use)) kept for ``state``'s archive; the names the manifests no longer list (``listed``: every one
-    they list now) forgotten."""
+def remember(state, read, keep) -> None:
+    """``read`` (name -> (month, Use)) kept for ``state``'s archive, and every name not in ``keep`` forgotten: the 用量战报 keeps
+    what the manifests still list, ``archived_uses`` only what is still within the days."""
     key = str(state)
     with _archived_lock:
         _archived.update(((key, name), each) for name, each in read.items())
-        for gone in [each for each in _archived if each[0] == key and each[1] not in listed]:
+        for gone in [each for each in _archived if each[0] == key and each[1] not in keep]:
             del _archived[gone]
 
 
@@ -307,9 +307,11 @@ def archived_uses(state, start, hot) -> tuple[list, bool]:
     """(the ``Use`` of each archived record whose manifest line says it last changed at ``start`` or later, or does not say when,
     less those in ``hot`` (jobs/ file names: one being moved, or put back, counts there and once); whether one last changed before
     ``start``, so the records go further back). Each is read once and kept (``_archived``); none is read under the lock: a cold
-    start's first look reads thousands and holds up no /report meanwhile. One that cannot be read now counts the next time."""
+    start's first look reads thousands and holds up no /report meanwhile. One that cannot be read now counts the next time; one
+    the days have left behind (``start`` only moves on), or the manifests no longer list, is forgotten."""
     listed = job_archive.changed(state)
-    wanted = {name: month for name, (month, at) in listed.items() if name not in hot and (at is None or at >= start)}
+    days = {name: month for name, (month, at) in listed.items() if at is None or at >= start}
+    wanted = {name: month for name, month in days.items() if name not in hot}
     key = str(state)
     with _archived_lock:
         kept = {name: _archived.get((key, name)) for name in wanted}
@@ -319,7 +321,7 @@ def archived_uses(state, start, hot) -> tuple[list, bool]:
             record = job_archive.read_entry(state, name, month)
             if record is not None:
                 read[name] = (month, use_of(record))
-    remember(state, read, listed)
+    remember(state, read, days)
     found = [each[1] for name, month in wanted.items() if (each := read.get(name, kept[name])) is not None and each[0] == month]
     return found, any(at is not None and at < start for _, at in listed.values())
 

@@ -12,7 +12,7 @@ app/panels/report_view.py ``build`` 合成。飞书里的 /report 和管家工�
 存在 ``<状态目录>/usage-report/``：``latest.json``（网页的 ``usage_report`` 条目原样推它：``views`` 是 v2 的日报收版、
 今日实时、近 7 天周报、近 30 天、近 90 天、全部六份；``periods`` 是 v1 六期，只留给还没换到 v2 的网页工坊）、``picks.json``（v2 的抽签 ``draws``，
 v1 的 ``picks``）、``quips.json``（短评）、``days.json``（逐日账本，纪录类看点用，app/panels/report_days.py）、``png/``
-（出过的图，留最近用过的 PNG_KEPT 张）。"""
+（出过的图，留最近用过的 PNG_KEPT 张；画到一半的在 ``png/drawing/``，画完整了才挪出来）。"""
 from __future__ import annotations
 
 import dataclasses
@@ -33,10 +33,14 @@ from covey.core.state import Unreadable, read_for_write, read_object, write_json
 
 FOLDER = report_view.FOLDER
 LATEST, PICKS, PNG = "latest.json", report_view.PICKS, "png"
+DRAWING = "drawing"  # png/ 下的子目录，放画到一半的图：png/*.png 数不到它，清理不算它、复用也找不到它。
 TICK = 900  # 十五分钟重算一次：今天的数在动，收版的不动（Bridge 里热记录已在内存，归档的按文件名缓存，不重读）。
 PICKS_KEPT = 120
 # 五期 × 日报看不看实时 × 署不署名常用的不过十来张，留 30 张够连着换几张再回头用；用过的刷新修改时间，清的是最久没用的。
 PNG_KEPT = 30
+PNG_FRESH = 60  # 比刚画好那张早不到这么多秒（刚复用过、正要发出去）的不清，满了也先留着。
+PNG_HEAD = b"\x89PNG\r\n\x1a\n"
+PNG_END = b"\x00\x00\x00\x00IEND\xaeB`\x82"  # PNG 最后的 IEND 块：长度 0、类型、CRC，一字不差。
 WIDTH, SCALE, HEIGHT = 600, 2, 820  # assets/usage_report/v2/registry.js 的 W、H。
 RENDER_SECONDS = 90
 TEMPLATES = report_motifs.ASSETS
@@ -47,14 +51,18 @@ COMMAND = re.compile(r"/(?:report|战报)(?:\s+(.*))?", re.IGNORECASE | re.DOTAL
 # /report 和管家工具后面能跟的词。旧的写法（today、本周、7天……）照旧认；上周不再有。
 PERIOD_WORDS = {"日报": "daily", "昨日": "daily", "昨天": "daily", "收版": "daily", "daily": "daily", "yesterday": "daily",
                 "周报": "weekly_7d", "本周": "weekly_7d", "这周": "weekly_7d", "七天": "weekly_7d", "近七天": "weekly_7d",
+                "最近七天": "weekly_7d",
                 "近7天": "weekly_7d", "week": "weekly_7d", "7d": "weekly_7d", "weekly_7d": "weekly_7d",
-                "月报": "rolling_30d", "三十天": "rolling_30d", "近三十天": "rolling_30d", "近30天": "rolling_30d",
+                "月报": "rolling_30d", "三十天": "rolling_30d", "近三十天": "rolling_30d", "最近三十天": "rolling_30d",
+                "近30天": "rolling_30d",
                 "30d": "rolling_30d", "month": "rolling_30d", "rolling_30d": "rolling_30d",
-                "季报": "rolling_90d", "九十天": "rolling_90d", "近九十天": "rolling_90d", "近90天": "rolling_90d",
+                "季报": "rolling_90d", "九十天": "rolling_90d", "近九十天": "rolling_90d", "最近九十天": "rolling_90d",
+                "近90天": "rolling_90d",
                 "90d": "rolling_90d", "quarter": "rolling_90d", "rolling_90d": "rolling_90d",
                 "全部": "all", "全量": "all", "历史": "all", "生涯": "all", "总账": "all", "all": "all"}
-# “30天”“近 30 天”“最近30天”都拼成“近30天”再认（数字两边留空格是常见写法）。
-DAYS_WORD = re.compile(r"(?:最?近)?\s*(\d+)\s*天")
+# “30天”“近 30 天”“最近30天”都拼成“近30天”再认（数字两边留空格是常见写法），两边补空格，和后面连写的词
+# （“30天换一张”）分开；照着抬头“近 7 天周报”写成“30天周报”的，周报算在天数里，不另算一期。
+DAYS_WORD = re.compile(r"(?:最?近)?\s*(\d+)\s*天(?:周报)?")
 LIVE_WORDS = frozenset({"今日", "今天", "实时", "today", "live"})
 REROLL_WORDS = frozenset({"换一张", "换张", "reroll"})
 HIDE_WORDS = frozenset({"隐藏姓名", "匿名", "不署名"})
@@ -85,7 +93,7 @@ def asked(text) -> Ask | None:
     if found is None:
         return None
     period, live, reroll, hide = "daily", False, False, False
-    for word in DAYS_WORD.sub(r" 近\1天", found[1] or "").lower().split():
+    for word in DAYS_WORD.sub(r" 近\1天 ", found[1] or "").lower().split():
         if word in PERIOD_WORDS:
             period = PERIOD_WORDS[word]
         elif word in LIVE_WORDS:
@@ -177,36 +185,44 @@ def page(view) -> str:
             "</body></html>")
 
 
-def png_size(path) -> tuple:
-    """PNG 文件头里的宽和高；不是 PNG 是 (0, 0)。"""
-    with open(path, "rb") as file:
-        head = file.read(24)  # The signature and the IHDR chunk's width and height: nothing else of the picture is read.
-    if head[:8] != b"\x89PNG\r\n\x1a\n":
+def head_size(head) -> tuple:
+    """PNG 前 24 字节（签名和 IHDR 块）里的宽和高；不是 PNG 是 (0, 0)。"""
+    if head[:8] != PNG_HEAD:
         return 0, 0
     return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
 
 
+def png_size(path) -> tuple:
+    """PNG 文件头里的宽和高；不是 PNG 是 (0, 0)。"""
+    with open(path, "rb") as file:
+        return head_size(file.read(24))  # The signature and the IHDR chunk's width and height: nothing else of it is read.
+
+
 def drawn(png) -> bool:
-    """``png`` 是一张画完整的海报：尺寸对、文件尾是 PNG 的结束块（画到一半被杀的不算）。是就把它的修改时间刷成现在，
-    清旧图时按最近用过的留。"""
-    if not png.is_file():
+    """``png`` 是一张画完整的海报：一次打开读头尾，至少有头和结束块那么长、头是 1200 × 1640 的 PNG、最后 12 字节是完整的
+    IEND 块（画到一半被杀的不算）。是就把它的修改时间刷成现在，清旧图时按最近用过的留。"""
+    try:
+        with open(png, "rb") as file:
+            if os.fstat(file.fileno()).st_size < 24 + len(PNG_END):
+                return False
+            head = file.read(24)
+            file.seek(-len(PNG_END), os.SEEK_END)
+            tail = file.read(len(PNG_END))
+    except OSError:  # 没有这张、刚被清掉、正被截断或网络盘一时读不到：都当没画过，现画一张，不让回复线程停在这儿。
+        return False
+    if head_size(head) != (WIDTH * SCALE, HEIGHT * SCALE) or tail != PNG_END:
         return False
     try:
-        if png_size(png) != (WIDTH * SCALE, HEIGHT * SCALE):
-            return False
-        with open(png, "rb") as file:
-            file.seek(-12, os.SEEK_END)
-            if file.read(12)[4:8] != b"IEND":
-                return False
         os.utime(png)
-    except FileNotFoundError:  # 刚被别的出图清掉：现画一张。
-        return False
+    except OSError:  # 只影响清旧图的先后，这张照用。
+        return True
     return True
 
 
 def render(state_dir, view, data_root=None) -> Path:
     """把一期画成 PNG，存在 ``png/`` 里，文件名带出图那页的指纹：页面是这一期的数、抽中的样式和署名方式（``UNDRAWN`` 不算），
-    同一页画过就直接用，不起浏览器；数动了、换了一张、隐藏姓名都是另一页，另画一张。出不了图抛 figure.FigureError。"""
+    同一页画过就直接用，不起浏览器；数动了、换了一张、隐藏姓名都是另一页，另画一张。新画的先落在 ``DRAWING`` 里，
+    查过完整才挪成正式名字，没画成的删掉，不留坏图占名额。出不了图抛 figure.FigureError。"""
     from covey.core.paths import data_home
 
     if not view["metrics"]["hours"]:
@@ -228,14 +244,24 @@ def render(state_dir, view, data_root=None) -> Path:
     with _render_lock:
         if drawn(png):  # 排队时前一个人刚画好同一页。
             return png
-        found = figure.shoot([{"html": html, "png": str(png)}], figure.fontconfig(fonts) if fonts else None,
-                             python, RENDER_SECONDS, width=WIDTH, scale=SCALE)
-        if not found or not found[0].get("ok"):
-            raise figure.FigureError(found[0]["error"] if found else "出图的浏览器没有回结果")
-        if not drawn(png):
-            raise figure.FigureError(f"出的图不完整或尺寸不对：{png_size(png) if png.is_file() else '没有文件'}")
-        for old in sorted(out.glob("*.png"), key=lambda p: p.stat().st_mtime, reverse=True)[PNG_KEPT:]:
-            old.unlink(missing_ok=True)
+        stage = out / DRAWING
+        stage.mkdir(exist_ok=True)
+        draft = stage / f"{os.getpid()}-{png.name}"  # 浏览器按后缀定格式：留着 .png。
+        try:
+            found = figure.shoot([{"html": html, "png": str(draft)}], figure.fontconfig(fonts) if fonts else None,
+                                 python, RENDER_SECONDS, width=WIDTH, scale=SCALE)
+            if not found or not found[0].get("ok"):
+                raise figure.FigureError(found[0]["error"] if found else "出图的浏览器没有回结果")
+            if not drawn(draft):
+                raise figure.FigureError("出的图不完整或尺寸不对，没发")
+            os.replace(draft, png)
+        finally:
+            draft.unlink(missing_ok=True)
+        # 拿最新那张（刚画好或刚复用的）的修改时间当“现在”：网络盘的修改时间按服务器的钟记，不跟本机的钟比。
+        ranked = sorted(((each.stat().st_mtime, each) for each in out.glob("*.png")), reverse=True)
+        for at, old in ranked[PNG_KEPT:]:
+            if ranked[0][0] - at >= PNG_FRESH:
+                old.unlink(missing_ok=True)
     return png
 
 
@@ -308,7 +334,7 @@ class UsageReport:
 def tool_ask(args) -> Ask:
     """管家工具的参数：``period``（report_data ``V2_PERIODS`` 五期，旧写法 today、week 和 /report 认的词照认）、``live``（只对
     日报有用）、``reroll``、``hide_name``。"""
-    word = DAYS_WORD.sub(r"近\1天", str(args.get("period") or "daily")).strip().lower()
+    word = DAYS_WORD.sub(r" 近\1天 ", str(args.get("period") or "").strip() or "daily").strip().lower()
     if word not in PERIOD_WORDS and word not in LIVE_WORDS:
         return Ask(period="")
     live = word in LIVE_WORDS or args.get("live") is True

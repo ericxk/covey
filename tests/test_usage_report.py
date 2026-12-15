@@ -390,12 +390,17 @@ class ReportTest(Base):
                               ("月报", "rolling_30d"), ("30d", "rolling_30d"), ("ROLLING_30D", "rolling_30d"),
                               ("90 天", "rolling_90d"), ("近90天", "rolling_90d"), ("季报", "rolling_90d"),
                               ("90d", "rolling_90d"), ("全部", "all"), ("全量", "all"), ("历史", "all"),
-                              ("生涯", "all"), ("all", "all"), ("7 天", "weekly_7d"), ("近七天", "weekly_7d")):
+                              ("生涯", "all"), ("all", "all"), ("7 天", "weekly_7d"), ("近七天", "weekly_7d"),
+                              ("最近七天", "weekly_7d"), ("最近三十天", "rolling_30d"), ("最近九十天", "rolling_90d"),
+                              ("30天周报", "rolling_30d"), ("近 7 天周报", "weekly_7d")):
             self.assertEqual(usage_report.asked(f"/report {words}").period, period, words)
         self.assertEqual(usage_report.asked("/战报 近 90 天 换一张 隐藏姓名"), Ask("rolling_90d", reroll=True, hide_name=True))
         self.assertEqual(usage_report.asked("/report 今日 30天"), Ask("rolling_30d"))  # The last period word wins, without 今日.
         self.assertEqual(usage_report.asked("/report 全部 今日"), Ask("daily", live=True))
         self.assertEqual(usage_report.asked("/report 45天"), Ask(""))
+        self.assertEqual(usage_report.asked("/report 30天换一张"), Ask("rolling_30d", reroll=True))  # Written as one word.
+        self.assertEqual(usage_report.asked("/战报 隐藏姓名90天"), Ask("rolling_90d", hide_name=True))  # Glued before, too.
+        self.assertEqual(usage_report.asked("/战报 换一张 近90天隐藏姓名"), Ask("rolling_90d", reroll=True, hide_name=True))
         for period in report_data.V2_PERIODS:  # Every period the tool and the page know is one /report knows too.
             self.assertEqual(usage_report.asked(f"/report {period}").period, period)
         self.assertIn("/report 30天", usage_report.HELP)
@@ -409,6 +414,9 @@ class ReportTest(Base):
         self.assertEqual(usage_report.tool_ask({"period": "近 30 天", "hide_name": True}), Ask("rolling_30d", hide_name=True))
         self.assertEqual(usage_report.tool_ask({"period": "all", "reroll": True}), Ask("all", reroll=True))
         self.assertEqual(usage_report.tool_ask({"period": "last_week"}), Ask(""))
+        self.assertEqual(usage_report.tool_ask({"period": "  "}), Ask("daily"))  # Blank: the default, not an unknown word.
+        self.assertEqual(usage_report.tool_ask({"period": " rolling_30d "}), Ask("rolling_30d"))
+        self.assertEqual(usage_report.tool_ask({"period": "30天周报"}), Ask("rolling_30d"))
 
     def event(self, text, **more):
         return {"chat_id": "oc_owner", "message_id": "om_1", "message_type": "text",
@@ -531,7 +539,9 @@ class PictureCacheTest(Base):
             self.shots.append(Path(pages[0]["png"]).name)
             poster_file(pages[0]["png"])
             return [{"ok": True}]
-        for patch in (mock.patch.object(figure, "shoot", side_effect=shoot),
+        # The page is this view's JSON: the same view the same page, and no template read from the disk at each ask.
+        for patch in (mock.patch.object(usage_report, "page", side_effect=lambda view: json.dumps(view, sort_keys=True)),
+                      mock.patch.object(figure, "shoot", side_effect=shoot),
                       mock.patch.object(browser_env, "playwright_python", return_value="/absolute/python3"),
                       mock.patch.object(figure, "font_folder", return_value=None),
                       mock.patch.object(figure, "system_has_chinese", return_value=True)):
@@ -583,16 +593,59 @@ class PictureCacheTest(Base):
         self.assertEqual(len(self.shots), 2)
         self.assertTrue(usage_report.drawn(png))
 
+    def test_a_drawing_that_fails_leaves_no_picture_behind(self):
+        """The browser draws into png/drawing/; only a whole poster is moved to its name, a broken one is deleted there."""
+        def cut_short(pages, *args, **kwargs):
+            Path(pages[0]["png"]).write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(40))  # It said ok: the file says otherwise.
+            return [{"ok": True}]
+        out = usage_report.folder(self.state) / usage_report.PNG
+        for shot, said in ((cut_short, "不完整"), (lambda *a, **k: [{"ok": False, "error": "浏览器崩了"}], "浏览器崩了")):
+            with mock.patch.object(figure, "shoot", side_effect=shot), self.assertRaisesRegex(figure.FigureError, said):
+                self.make(usage_report.Ask("daily", live=True))
+            self.assertEqual(list(out.glob("*.png")), [])
+            self.assertEqual(list((out / usage_report.DRAWING).iterdir()), [])
+        png, _ = self.make(usage_report.Ask("daily", live=True))  # The next ask draws it whole.
+        self.assertTrue(usage_report.drawn(png))
+        self.assertEqual(list((out / usage_report.DRAWING).iterdir()), [])
+
+    def test_a_picture_that_cannot_be_read_is_drawn_again_and_never_raises(self):
+        png = self.state / "p.png"
+        self.assertFalse(usage_report.drawn(png))  # None there.
+        png.mkdir()
+        self.assertFalse(usage_report.drawn(png))  # Not a file.
+        png.rmdir()
+        png.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(27))  # Shorter than a head and an IEND chunk.
+        self.assertFalse(usage_report.drawn(png))
+        poster_file(png)
+        with mock.patch("builtins.open", side_effect=OSError(5, "Input/output error")):  # A network disk's passing error.
+            self.assertFalse(usage_report.drawn(png))
+        with mock.patch.object(usage_report.os, "utime", side_effect=PermissionError(1, "not permitted")):
+            self.assertTrue(usage_report.drawn(png))  # Only the clearing's order is off: the picture goes.
+        png.write_bytes(png.read_bytes()[:-1] + b"\0")  # The IEND chunk's CRC wrong.
+        self.assertFalse(usage_report.drawn(png))
+
     def test_the_pictures_kept_are_the_ones_used_last(self):
         with mock.patch.object(usage_report, "PNG_KEPT", 2):
             first, _ = self.make(usage_report.Ask("daily", live=True))
             second, _ = self.make(usage_report.Ask("weekly_7d"))
-            os.utime(first, (time.time() - 60, time.time() - 60))
-            os.utime(second, (time.time() - 30, time.time() - 30))
+            os.utime(first, (time.time() - 600, time.time() - 600))
+            os.utime(second, (time.time() - 300, time.time() - 300))
             self.assertEqual(self.make(usage_report.Ask("daily", live=True))[0], first)  # Used again: the newest now.
             third, _ = self.make(usage_report.Ask("all"))
         self.assertEqual(len(self.shots), 3)
         self.assertEqual(sorted(path.name for path in third.parent.glob("*.png")), sorted([first.name, third.name]))
+
+    def test_a_picture_used_in_the_last_minute_stays_past_the_limit(self):
+        """One just found and about to be sent is not cleared under it by the next drawing: PNG_FRESH, by the disk's own clock."""
+        with mock.patch.object(usage_report, "PNG_KEPT", 1):
+            first, _ = self.make(usage_report.Ask("daily", live=True))
+            second, _ = self.make(usage_report.Ask("weekly_7d"))
+            self.assertTrue(first.exists())  # Past the limit, but used under a minute before the newest.
+            at = second.stat().st_mtime
+            os.utime(first, (at - 120, at - 120))
+            third, _ = self.make(usage_report.Ask("all"))
+        self.assertFalse(first.exists())
+        self.assertEqual(sorted(path.name for path in third.parent.glob("*.png")), sorted([second.name, third.name]))
 
     def test_two_asks_of_one_page_at_once_draw_it_once(self):
         """The second waits for the browser behind the first and then finds the page drawn."""
@@ -603,16 +656,22 @@ class PictureCacheTest(Base):
         def python():
             asked.release()
             return "/absolute/python3"
-        with mock.patch.object(browser_env, "playwright_python", side_effect=python):
-            with usage_report._render_lock:
-                threads = [threading.Thread(target=lambda: done.append(usage_report.render(self.state, view)))
-                           for _ in range(2)]
+        with mock.patch.object(usage_report, "page", return_value="<!doctype html><p>poster</p>"), \
+                mock.patch.object(browser_env, "playwright_python", side_effect=python):
+            threads = [threading.Thread(target=lambda: done.append(usage_report.render(self.state, view)), daemon=True)
+                       for _ in range(2)]
+            usage_report._render_lock.acquire()
+            try:
                 for thread in threads:
                     thread.start()
-                for _ in threads:  # Both looked for the page and are on their way to the lock.
-                    self.assertTrue(asked.acquire(timeout=10))
-            for thread in threads:
-                thread.join(10)
+                # Both looked for the page and are on their way to the lock.
+                reached = [asked.acquire(timeout=10) for _ in threads]
+            finally:
+                usage_report._render_lock.release()
+                for thread in threads:
+                    if thread.ident is not None:
+                        thread.join(10)
+        self.assertEqual(reached, [True, True])
         self.assertEqual(len(done), 2)
         self.assertEqual(done[0], done[1])
         self.assertEqual(len(self.shots), 1)
