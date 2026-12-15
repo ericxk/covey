@@ -1194,6 +1194,30 @@ function effectiveHeroFamilies(
   return base;
 }
 
+/**
+ * 跨张「换一张」避重用的核心主家族（区别于同图标题去重用的全量 effectiveHeroFamilies）：
+ * - 换核旧图（21 套 RECORE 与 m18）在有效看点下主推当前 storyHero 家族，避免附带的兜底 hours 误杀；
+ * - 多家族专卡（m23/m40/m41/m44）与多称号球员卡（m43）优先对焦当前看点家族，未命中时取首主家族，
+ *   避免次家族把匹配当前看点的专卡挡死在候选池外。
+ */
+function rerollPrimaryFamilies(
+  motif: MotifCatalogEntry,
+  view: UsageReportV2View,
+  story: string | null,
+  storyFamilyOf: (key: string) => string | null,
+): string[] {
+  const full = effectiveHeroFamilies(motif, view, story);
+  if (RECORE_MOTIF_IDS.has(motif.id) || motif.id === 'm18') {
+    const heroFam = storyHeroFamily(view, story);
+    if (heroFam) return [heroFam];
+    return full;
+  }
+  if (full.length <= 1) return full;
+  const storyFam = story ? storyFamilyOf(story) : null;
+  if (storyFam && full.includes(storyFam)) return [storyFam];
+  return [full[0]];
+}
+
 /** 这一期可轮换的主角看点顺序（除兜底外排除工时） */
 export function leadStoriesOf(view: UsageReportV2View): string[] {
   const list = Array.isArray(view.stories) ? view.stories : [];
@@ -1440,7 +1464,7 @@ export function rerollCardLocally(
   const curEntry = catalog.motifs.find((m) => m.id === currentDraw.motif);
   const storyFamilyOf = (key: string): string | null =>
     (view.stories ?? []).find((s) => s?.key === key)?.family ?? STORY_KEY_FAMILY[key] ?? null;
-  const rawPrevFams = curEntry ? effectiveHeroFamilies(curEntry, view, curStory) : [];
+  const rawPrevFams = curEntry ? rerollPrimaryFamilies(curEntry, view, curStory, storyFamilyOf) : [];
   const curStoryFam = curStory ? storyFamilyOf(curStory) : null;
   const mergedPrev = curStoryFam && !rawPrevFams.includes(curStoryFam) ? [...rawPrevFams, curStoryFam] : rawPrevFams;
   const nonHoursPrev = mergedPrev.filter((f) => f !== 'hours');
@@ -1468,7 +1492,7 @@ export function rerollCardLocally(
   const storyMatched = nextStory ? step2.filter((m) => m.stories?.includes(nextStory)) : [];
   const step3 = storyMatched.length > 0 ? storyMatched : step2;
   const familyApart = prevFamilies.size > 0
-    ? step3.filter((m) => !hasFamilyOverlap(new Set(effectiveHeroFamilies(m, view, nextStory)), prevFamilies))
+    ? step3.filter((m) => !hasFamilyOverlap(new Set(rerollPrimaryFamilies(m, view, nextStory, storyFamilyOf)), prevFamilies))
     : step3;
   const candidates = familyApart.length > 0 ? familyApart : step3;
 

@@ -213,24 +213,35 @@
       `<line x1="${lx}" y1="${sy + 44}" x2="${rx}" y2="${sy + 44}" stroke="${c.scrRule}" stroke-width="1.4"/>`,
     );
 
-    // 屏内第 2 块：选定非工时看点时主数切为该看点，否则保留累计总工时
+    // 屏内第 2 块：选定非工时看点时主数切为该看点并将副注排在下方通栏防截断，纯工时态保持原两栏布局
     const doneTxt = m.done > 0 ? `完成 ${k.comma(m.done)} 轮` : `新开 ${k.comma(m.created)} 轮`;
     const subMetric = topics
       ? `活跃话题 ${k.comma(topics)} 个`
       : (m.done > 0 && k.has(view, 'pass_rate') && m.pass_rate != null
         ? `一次跑通 ${k.pct(m.pass_rate)}`
         : (isDaily ? `有活 ${k.activeHours(view)} 个钟点` : `共 ${m.active_days} 天有活`));
-    out.push(
-      k.text(hero ? (hero.since ? `${hero.label} · ${hero.since}` : hero.label) : (isDaily ? '当日实测累计工时' : `近 ${m.days} 天实测累计工时`), lx, sy + 70, {size: 13.5, weight: 700, fill: c.scrDim, width: span}),
-      k.numUnit(hero ? hero.num : k.one(m.hours), hero ? hero.unit : '小时', lx - 2, sy + 134, {
-        size: 62, unitSize: 22, weight: 800, unitWeight: 700, fill: c.band_ink, family: k.MONO, unitFamily: k.SANS, width: 266, track: -2, dx: 8,
-      }),
-      k.text(hero ? (hero.sub || doneTxt) : doneTxt, rx, sy + 104, {size: 16, weight: 800, fill: c.scrHi, anchor: 'end', width: 158, num: true}),
-      k.text(hero ? `累计 ${k.commaHours(m.hours)} 小时` : subMetric, rx, sy + 132, {size: 13.5, weight: 600, fill: c.scrDim, anchor: 'end', width: 158, num: true}),
-    );
+    if (hero) {
+      out.push(
+        k.text(hero.since ? `${hero.label} · ${hero.since}` : hero.label, lx, sy + 65, {size: 13.5, weight: 700, fill: c.scrDim, width: span}),
+        k.numUnit(hero.num, hero.unit, lx - 2, sy + 119, {
+          size: 56, unitSize: 21, weight: 800, unitWeight: 700, fill: c.band_ink, family: k.MONO, unitFamily: k.SANS, width: 274, track: -2, dx: 8,
+        }),
+        k.text(`累计 ${k.commaHours(m.hours)} 小时`, rx, sy + 118, {size: 13.5, weight: 600, fill: c.scrDim, anchor: 'end', width: 148, num: true}),
+        k.text(hero.sub || doneTxt, lx, sy + 144, {size: 13.5, weight: 700, fill: c.scrHi, width: span, num: true}),
+      );
+    } else {
+      out.push(
+        k.text(isDaily ? '当日实测累计工时' : `近 ${m.days} 天实测累计工时`, lx, sy + 70, {size: 13.5, weight: 700, fill: c.scrDim, width: span}),
+        k.numUnit(k.one(m.hours), '小时', lx - 2, sy + 134, {
+          size: 62, unitSize: 22, weight: 800, unitWeight: 700, fill: c.band_ink, family: k.MONO, unitFamily: k.SANS, width: 266, track: -2, dx: 8,
+        }),
+        k.text(doneTxt, rx, sy + 104, {size: 16, weight: 800, fill: c.scrHi, anchor: 'end', width: 158, num: true}),
+        k.text(subMetric, rx, sy + 132, {size: 13.5, weight: 600, fill: c.scrDim, anchor: 'end', width: 158, num: true}),
+      );
+    }
 
     // 屏内第 3 块：等宽终端实测对照表（明确列出两条峰值：并发峰 vs 累计峰）
-    const tblY = sy + 156;
+    const tblY = hero ? sy + 160 : sy + 156;
     out.push(
       `<rect x="${lx}" y="${tblY}" width="${span}" height="28" fill="${c.scrRule}"/>`,
       k.text('记录项', lx + 10, tblY + 19, {size: 12.5, weight: 700, fill: c.band_ink}),
