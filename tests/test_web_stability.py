@@ -83,6 +83,7 @@ class StabilityRulesTest(unittest.TestCase):
         self.assertEqual(web_shots.stability_problems(looks), [])
         self.assertIn("config", web_shots.STABLE_PAGES)
         self.assertIn(".st-wrap", web_shots.SETTINGS_CONTROLS)
+        self.assertIn("[role=switch]", web_shots.SETTINGS_CONTROLS)
 
     def test_the_stability_data_has_an_extension_section_in_config(self):
         # 量设置页控件的那份演示数据里要有扩展自己的一节（文字框和下拉都有），不然这条规矩量不到它
@@ -125,23 +126,54 @@ class StabilityRulesTest(unittest.TestCase):
         self.assertIn(".bo-page", web_shots.PAGE_SCROLLERS)
         self.assertIn(".m-scroll", web_shots.PAGE_SCROLLERS)
         self.assertTrue(set(web_shots.PHONE_FIRST) <= set(web_shots.STABLE_PAGES))
-        self.assertTrue({"autonomy", "plugins", "plugin_detail", "usage_report", "memory_review", "upgrade", "lobby"}
+        self.assertTrue({"autonomy", "plugins", "plugin_detail", "usage_report", "memory_review", "memory_log", "upgrade", "lobby"}
                         <= set(web_shots.ACTIVE_PAGES))
+        self.assertEqual(web_shots.PHONE_ONLY_PAGES, frozenset({"lobby"}))
+        self.assertEqual(web_shots.PLUGIN_OUTBOX_PAGES, frozenset({"plugins", "plugin_detail"}))
 
     def test_demo_fixtures_cover_autonomy_v2_plugins_and_upgrade(self):
         now = 1_796_000_000.0
         with tempfile.TemporaryDirectory() as tmp:
             settings = web_shots.demo_assist(Path(tmp), now)[0]["data"]
         self.assertGreaterEqual(settings["contract"], 100)
-        self.assertEqual(settings["config"]["autonomy_v2"]["version"], 2)
+        autonomy_v2 = settings["config"]["autonomy_v2"]
+        self.assertEqual(autonomy_v2["version"], 2)
+        proj_overrides = autonomy_v2["overrides"]["projects"]
+        self.assertEqual(len(proj_overrides), 1)
+        self.assertEqual(proj_overrides[0]["id"], web_shots.PID)
+        self.assertEqual(proj_overrides[0]["name"], "demo-app 账号体系")
+        self.assertEqual(proj_overrides[0]["mode"], "manual")
+        self.assertIsInstance(proj_overrides[0]["updated_at"], int)
         self.assertGreaterEqual(len(settings["config"]["autonomy"]["recent"]), 1)
         self.assertIn("about", settings)
+        self.assertTrue(all(isinstance(g, list) and len(g) == 2 for g in settings["about"]["groups"]))
+        self.assertTrue(all({"name", "group", "good", "on", "line", "switch"} <= set(f) for f in settings["about"]["features"]))
         plugins = web_shots.demo_plugins(now)
         self.assertEqual({it["key"] for it in plugins}, {"plugin:index", "plugin:item:demo-browser", "plugin:item:demo-notes"})
-        self.assertGreaterEqual(len(web_shots.demo_plugin_catalog(now)["items"]), 1)
+        for item in plugins:
+            if item["key"].startswith("plugin:item:"):
+                perms = item["data"]["meta"]["permissions"]
+                self.assertGreaterEqual(len(perms), 1)
+                for perm in perms:
+                    self.assertEqual(set(perm), {"key", "title", "detail"})
+                    self.assertTrue(perm["key"] == "network_hosts" or perm["key"].startswith(("summary_", "grant_", "host_dir_")), perm)
+        catalog = web_shots.demo_plugin_catalog(now)
+        self.assertGreaterEqual(len(catalog["items"]), 1)
+        for item in catalog["items"]:
+            for perm in item["permissions"]:
+                self.assertEqual(set(perm), {"key", "title", "detail"})
+                self.assertTrue(perm["key"] == "network_hosts" or perm["key"].startswith(("summary_", "grant_", "host_dir_")), perm)
         upgrade = web_shots.demo_upgrade(now)
         self.assertEqual(len(upgrade), 1)
-        self.assertTrue(upgrade[0]["data"]["available"])
+        up = upgrade[0]["data"]
+        self.assertTrue(up["available"])
+        self.assertIs(up["bridge"], True)
+        self.assertIs(up["web"]["current"], False)
+        self.assertEqual(up["blocked"], "")
+        self.assertIsNone(up["running"])
+        self.assertEqual(up["last"]["state"], "done")
+        self.assertEqual(up["last"]["message"], "")
+        self.assertIsInstance(up["last"]["at"], int)
 
     def test_console_errors_and_narrow_viewport_fail_stability(self):
         looks = steady()

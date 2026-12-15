@@ -2,6 +2,7 @@
 // 跑：npm run test:sensitivity
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +29,7 @@ import {
 } from '../client/src/cv/topicSlot.ts';
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (rel) => readFileSync(join(SRC, rel), 'utf8');
 /** 递归遍历 web/client/src 下全部样式表（含根目录、components/ui/、cv/ 与 selfhost/） */
 const walkAllCss = (dir = SRC, prefix = '') => {
@@ -38,6 +40,24 @@ const walkAllCss = (dir = SRC, prefix = '') => {
     else if (e.name.endsWith('.css')) out.push(rel);
   }
   return out.sort();
+};
+/** 核对 walkAllCss 未遗漏任何 git 跟踪样式文件，同时避免写死文件数或必存文件名冻结目录结构 */
+const assertAllCssWalked = (files) => {
+  assert.ok(files.some((f) => !f.includes('/')), '全量 CSS 扫描未覆盖 web/client/src 根目录');
+  assert.ok(files.some((f) => f.startsWith('components/ui/')), '全量 CSS 扫描未覆盖 components/ui/');
+  assert.ok(files.some((f) => f.startsWith('cv/')), '全量 CSS 扫描未覆盖 cv/');
+  let tracked = null;
+  try {
+    const raw = execFileSync('git', ['ls-files', '--', 'web/client/src'], { cwd: REPO_ROOT, encoding: 'utf8' });
+    tracked = raw.split(/\r?\n/u).filter((p) => p.endsWith('.css')).map((p) => p.slice('web/client/src/'.length));
+  } catch {
+    tracked = null;
+  }
+  if (tracked && tracked.length > 0) {
+    const seen = new Set(files);
+    const missed = tracked.filter((f) => !seen.has(f));
+    assert.deepEqual(missed, [], `walkAllCss 漏扫已跟踪样式文件：${missed.join(', ')}`);
+  }
 };
 /** 外壳：Shell.tsx 和拆出去的侧栏、手机底栏、页头、共用的导航零件（T1171），接起来读 */
 const SHELL = ['cv/Shell.tsx', 'cv/Sidebar.tsx', 'cv/TabBar.tsx', 'cv/Head.tsx', 'cv/shellNav.tsx'];
@@ -871,10 +891,7 @@ test('T1120 F2/F3：点的就是当前这一页用 replace（不多压历史）�
 
 test('网页工作台体检 A 类（T1253）：链接里的状态、字重、动效、悬停兜底、对比度、断网和冷启动、停止钮', () => {
   const allCss = walkAllCss();
-  assert.ok(allCss.length >= 89, `全量 CSS 应至少 89 份，实际 ${allCss.length}`);
-  for (const req of ['index.css', 'tailwind-theme.css', 'typography.css', 'components/ui/ui.css', 'components/ui/toast.css', 'cv/look.gen.css']) {
-    assert.ok(allCss.includes(req), `全量 CSS 扫描遗漏 ${req}`);
-  }
+  assertAllCssWalked(allCss);
   // 筛选和页签写进链接，刷新、分享、卡片直达回到同一处
   assert.match(read('cv/TopicsPage.tsx'), /params\.get\('f'\)/u, '话题列表筛选 ?f=');
   assert.match(read('cv/TopicOverview.tsx'), /params\.get\('rail'\)/u, '话题页右栏 ?rail=');
@@ -996,7 +1013,7 @@ function insideAtRule(node, nameRe) {
   return false;
 }
 
-/** 从十六进制或 rgb()/rgba() 提取 RGB 三通道，判断是否为紫色/蓝紫/洋红系（H ∈ [245°, 315°], S >= 25%） */
+/** 从十六进制或 rgb()/rgba() 提取 RGB 三通道，判断是否为紫/蓝紫/靛蓝/洋红系（H ∈ [235°, 315°], S >= 25% 或高彩度 oklch 紫） */
 function extractRgbTriples(text) {
   const out = [];
   for (const m of text.matchAll(/#([0-9a-fA-F]{3,8})\b/gu)) {
@@ -1036,12 +1053,15 @@ function isPurpleColor(text) {
   if (PURPLE_NAME_RE.test(text)) return true;
   for (const [r, g, b] of extractRgbTriples(text)) {
     const [h, s] = rgbToHsl(r, g, b);
-    if (s >= 25 && h >= 245 && h <= 315) return true;
+    if (s >= 25 && h >= 235 && h <= 315) return true;
+  }
+  for (const m of text.matchAll(/oklch\(\s*[\d.]+%?\s+([\d.]+)\s+([\d.]+)/giu)) {
+    if (Number(m[1]) > 0.05 && Number(m[2]) >= 260 && Number(m[2]) <= 330) return true;
   }
   for (const m of text.matchAll(/hsla?\(\s*(\d+(?:\.\d+)?)(?:deg)?\s*[,\s]\s*(\d+(?:\.\d+)?)%/gu)) {
     const h = Number(m[1]) % 360;
     const s = Number(m[2]);
-    if (s >= 25 && h >= 245 && h <= 315) return true;
+    if (s >= 25 && h >= 235 && h <= 315) return true;
   }
   return false;
 }
@@ -1052,11 +1072,12 @@ function isNeutralDarkColor(text) {
   if (/hsla?\(\s*0(?:\s+0%\s+0%|\s*,\s*0%\s*,\s*0%)/iu.test(clean)) return true;
   if (/color-mix\([^)]*\b(?:black|#000)\b[^)]*\)/iu.test(clean) && !COLOR_TOKEN_RE.test(clean)) return true;
   if (COLOR_TOKEN_RE.test(clean)) return false;
+  if (/var\(\s*--[\w-]*shadow[\w-]*\s*\)/iu.test(clean) && !/#|rgb|hsl/iu.test(clean)) return true;
   const rgbs = extractRgbTriples(clean);
   if (rgbs.length > 0) {
     return rgbs.every(([r, g, b]) => Math.max(r, g, b) - Math.min(r, g, b) <= 30 && Math.max(r, g, b) <= 65);
   }
-  return !/#|rgb|hsl|var\(/iu.test(clean);
+  return false;
 }
 
 function isColoredValue(text) {
@@ -1204,13 +1225,15 @@ function auditAntiAiTaste(css, file) {
       push('outer-glow', decl, `filter 含彩色 drop-shadow 发光：${val.slice(0, 80)}`);
     }
 
-    // 4. 紫色渐变与非遮罩多色装饰渐变（含 CSS 自定义属性）
+    // 4. 紫/靛蓝渐变与带品牌/状态色令牌的装饰光晕渐变（含 CSS 自定义属性；纯中性面色渐变与 mask 遮罩放过）
     if (/(?:linear|radial|conic)-gradient\(/iu.test(val)) {
-      const isMask = prop === 'mask-image' || prop === '-webkit-mask-image';
-      if (isPurpleColor(val)) {
-        push('purple-gradient', decl, `${prop} 含紫/蓝紫系渐变：${val.slice(0, 90)}`);
-      } else if (!isMask && !/transparent/iu.test(val) && !AVATAR_GRADIENT_WHITELIST.has(sel)) {
-        push('purple-gradient', decl, `${prop} 含非遮罩装饰渐变：${val.slice(0, 90)}`);
+      const isMask = /^-?(?:webkit-)?mask(?:-image)?$/u.test(prop);
+      if (!isMask) {
+        if (isPurpleColor(val)) {
+          push('purple-gradient', decl, `${prop} 含紫/蓝紫系渐变：${val.slice(0, 90)}`);
+        } else if (COLOR_TOKEN_RE.test(val) && !AVATAR_GRADIENT_WHITELIST.has(sel)) {
+          push('purple-gradient', decl, `${prop} 含品牌/状态色装饰渐变：${val.slice(0, 90)}`);
+        }
       }
     }
 
@@ -1260,9 +1283,9 @@ const KNOWN_STYLE_DEBT = {
   'cv/m/shell.css|heavy-blur|.cv.m .sw-btn.float': 2,
 };
 
-test('网页工作台全量 CSS 样式刻度与去 AI 味静态守卫（全量 89 份 CSS，无误报且只减不增）', () => {
+test('网页工作台全量 CSS 样式刻度与去 AI 味静态守卫（全量 CSS，无误报且只减不增）', () => {
   const files = walkAllCss();
-  assert.ok(files.length >= 89, `全量样式表数量不足：${files.length}`);
+  assertAllCssWalked(files);
   const findings = files.flatMap((f) => {
     const css = read(f);
     return [...auditStyleScale(css, f), ...auditAntiAiTaste(css, f)];
@@ -1308,16 +1331,39 @@ test('样式刻度与去 AI 味静态守卫正反例自测：违规写法必拦�
   const okSpace = auditStyleScale('.cv .a{padding:10px 12px calc(8px + var(--sa-b));row-gap:6px;margin-inline:auto}:root{--sp-2:8px}', 'cv/demo.css');
   assert.deepEqual(okSpace, []);
 
-  // 4. 装饰性外发光反例与正例
-  const badGlow = auditAntiAiTaste('.cv{--glow:1}.cv .a{box-shadow:0 0 8px var(--ui-brand)}.cv .b{box-shadow:0 4px 16px rgba(99,102,241,0.35)}.cv .c{filter:drop-shadow(0 0 8px #8b5cf6)}', 'cv/demo.css');
-  assert.equal(badGlow.filter((x) => x.rule === 'outer-glow').length, 4);
-  const okGlow = auditAntiAiTaste('.cv{--glow:0}.cv .a:focus-visible{box-shadow:0 0 0 2px var(--ui-ring)}.cv .b{box-shadow:0 12px 32px rgba(17,19,24,0.12)}', 'cv/demo.css');
+  // 4. 装饰性外发光反例与正例（含具名色、currentColor 必拦，阴影令牌放过）
+  const badGlow = auditAntiAiTaste(
+    '.cv{--glow:1}.cv .a{box-shadow:0 0 8px var(--ui-brand)}.cv .b{box-shadow:0 4px 16px rgba(99,102,241,0.35)}'
+    + '.cv .c{filter:drop-shadow(0 0 8px #8b5cf6)}.cv .d{box-shadow:0 0 16px purple}.cv .e{box-shadow:0 0 12px currentColor}',
+    'cv/demo.css',
+  );
+  assert.equal(badGlow.filter((x) => x.rule === 'outer-glow').length, 6);
+  const okGlow = auditAntiAiTaste(
+    '.cv{--glow:0}.cv .a:focus-visible{box-shadow:0 0 0 2px var(--ui-ring)}'
+    + '.cv .b{box-shadow:0 12px 32px rgba(17,19,24,0.12)}.cv .c{box-shadow:0 8px 24px var(--ui-shadow)}',
+    'cv/demo.css',
+  );
   assert.deepEqual(okGlow, []);
 
-  // 5. 紫色渐变与装饰渐变反例与正例
-  const badGrad = auditAntiAiTaste('.cv .a{--banner:linear-gradient(135deg,rgba(116,170,255,0.24),rgba(167,139,250,0.16))}.cv .b{background:linear-gradient(90deg,#6366f1,#8b5cf6)}.cv .c{background:radial-gradient(circle,purple,transparent)}', 'cv/demo.css');
-  assert.equal(badGrad.filter((x) => x.rule === 'purple-gradient').length, 3);
-  const okGrad = auditAntiAiTaste('.cv .a{background:linear-gradient(90deg,transparent,var(--ui-surface) 20px)}.cv .b{mask-image:linear-gradient(to right,black 80%,transparent)}', 'cv/demo.css');
+  // 5. 紫色/靛蓝/品牌光晕渐变反例与纯中性面色/骨架/遮罩正例
+  const badGrad = auditAntiAiTaste(
+    '.cv .a{--banner:linear-gradient(135deg,rgba(116,170,255,0.24),rgba(167,139,250,0.16))}'
+    + '.cv .b{background:linear-gradient(90deg,#6366f1,#8b5cf6)}'
+    + '.cv .c{background:radial-gradient(circle,purple,transparent)}'
+    + '.cv .d{background:linear-gradient(135deg,#6366f1,transparent)}'
+    + '.cv .main::before{background:radial-gradient(600px circle at 50% 0,color-mix(in srgb,var(--ui-brand) 18%,transparent),transparent 70%)}'
+    + '.cv .e{background:linear-gradient(135deg,oklch(0.6 0.25 290),transparent)}',
+    'cv/demo.css',
+  );
+  assert.equal(badGrad.filter((x) => x.rule === 'purple-gradient').length, 6);
+  const okGrad = auditAntiAiTaste(
+    '.cv .a{background:linear-gradient(90deg,transparent,var(--ui-surface) 20px)}'
+    + '.cv .b{mask-image:linear-gradient(to right,black 80%,transparent)}'
+    + '.cv .c{mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0)}'
+    + '.cv .d{background:linear-gradient(180deg,var(--ui-surface),var(--ui-bg))}'
+    + '.cv .sk{background:linear-gradient(90deg,var(--sk-a) 25%,var(--sk-b) 50%,var(--sk-a) 75%)}',
+    'cv/demo.css',
+  );
   assert.deepEqual(okGrad, []);
 
   // 6. 卡片左侧彩色竖条反例与正例

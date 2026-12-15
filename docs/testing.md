@@ -228,13 +228,13 @@ bash web/deploy/selfhost/build.sh /absolute/covey-web                           
 python3 -B scripts/web_shots.py --out /absolute/shots --install                               # 挑 4 张缩小、压成调色板 PNG 放进 docs/media/screenshots
 ```
 
-- 拍要装了 Playwright 的 Python（演示数据用的是本仓库和 `tests/support`，不要别的包）；`--install` 要 Pillow，按八叉树压成 256 色（中位切分会把等你的橙色压成停住了的红色），每张不到 100 KB。
+- 拍要装了 Playwright 的 Python（演示数据用的是本仓库和 `tests/support`，不要别的包）；加 `--pages active` 可一次拍全 28 个现行常用活跃页（`ACTIVE_PAGES`，其中 `/lobby` 仅在手机档拍）；`--install` 要 Pillow，按八叉树压成 256 色（中位切分会把等你的橙色压成停住了的红色），每张不到 100 KB。
 - 构建目录放在检出之外：检出里留着 `web/dist*` 会让隐私检查报错。
 - 只用演示数据，改数据改脚本里的 `demo_state`；换了图同样核对两份 README 的图注。
 
 ### 网页稳定性检查
 
-`scripts/web_shots.py --stability` 不截图，用同一套自托管网页和演示数据量“页面跑不跑”：电脑和手机上把每个路由各打开一次（看板、专项、大厅、等你的话题、在做的话题、专项页里的负责人对话、话题列表、设置和它的模型、用量两页、专项一览、搜索、新话题、周期任务；`STABLE_PAGES`），量首屏 4 秒里的布局位移，再看几条规矩。有一条不对就列出来、退出码 1，量到的数写在 `--out` 下的 `stability.json`：
+`scripts/web_shots.py --stability` 不截图，用同一套自托管网页和演示数据量“页面跑不跑”：电脑和手机上把常用路由各打开一次（看板、手机消息大厅、管家、全部动态、专项与简报/负责人/记忆、等你的话题、在做的话题、话题列表、设置及通用/模型/托管与等待/代答/工作空间/记忆与审核/插件与详情/用量 7 天与 90 天/额度/更新子页、专项一览、搜索、新话题、周期任务；`STABLE_PAGES`，其中 `/lobby` 仅在手机档量），量首屏 4 秒里的布局位移，再看几条规矩。有一条不对就列出来、退出码 1，量到的数写在 `--out` 下的 `stability.json`：
 
 ```bash
 /absolute/venv/bin/python -B scripts/web_shots.py --build /absolute/covey-web --out /absolute/check --stability [--browser /absolute/headless_shell]
@@ -243,8 +243,8 @@ python3 -B scripts/web_shots.py --out /absolute/shots --install                 
 - 每页首屏的布局位移（CLS）不超过 `MAX_SHIFT`（0.1，超过人就看得出“跳了一下”）；
 - 整页不能上下滚、不横向溢出（工作台自己管滚动）；各页自己竖着滚的滚动区（看板、话题、专项一览、对话、设置这些，`PAGE_SCROLLERS`）也不横向溢出：html、body 不滚，横向越界的是它们，手指能把整页左右拖、露出右边一大块空白（看板的代发草稿在手机上撑宽过一行；演示数据带两条比手机还宽的代发草稿，`demo_drafts`）。手机上这几个滚动区另有 `overflow-x:hidden` 兜底（`mobile.css` 第 8 节），越界照样在这里报；电脑各页标题在同一高度（[UI 规范](ui.md#13-拍板记录) U25）；
 - 对话（话题页、大厅、专项页里的负责人对话）不满一屏时从顶上排：第一块离对话区上沿不超过 `MAX_FEED_GAP`（48px）；
-- 设置各页画出来的输入框、下拉和按钮（`SETTINGS_CONTROLS`）都有宽度，也不被外面 `overflow` 是 `hidden`、`clip` 的盒子横着裁掉（`auto`、`scroll` 的能滚过去，不算）：扩展自己的一节曾把几行套在带 `container-type:inline-size` 的盒子里，放进按内容收缩宽度的一列后量成 0 宽，控件全被裁掉、那一节只剩大片空白。演示数据的「模型」页带一节扩展设置（一个文字框、三个下拉）；
-- 手机上：一级页（看板、大厅、专项、话题、设置；`PHONE_FIRST`）都有底部标签栏（U27）、话题页和专项详情页没有（U24），话题页输入框至少 16px（iOS 对更小的字聚焦时整页放大），`viewport` 禁缩放、`html` 的 `touch-action` 只留滑动。
+- 设置各页画出来的输入框、下拉、按钮和开关本体（`SETTINGS_CONTROLS`，跳过仅屏幕阅读器可见的隐藏复选框）都有宽度，也不被外面 `overflow` 是 `hidden`、`clip` 的盒子横着裁掉（`auto`、`scroll` 的能滚过去，不算）：扩展自己的一节曾把几行套在带 `container-type:inline-size` 的盒子里，放进按内容收缩宽度的一列后量成 0 宽，控件全被裁掉、那一节只剩大片空白。演示数据的「模型」页带一节扩展设置（一个文字框、三个下拉）；
+- 手机上：一级页只有「消息」`/lobby` 与「看板」`/`（`PHONE_FIRST`），共享底部两标签栏 `.m-tabbar`（且不得渲染已下线的旧 `.nb-tabs`），其余对话、列表、设置等均为无底栏二级页；带底部输入栏的对话页输入框至少 16px（iOS 对更小的字聚焦时整页放大），`viewport` 禁缩放、`html` 的 `touch-action` 只留滑动。
 
 量完这几条接着跑第二段[手机矩阵](#手机矩阵)（`--scale` 时不跑），退出码两段一起算。改了网页的样子或外壳（`web/client/src/cv/` 的页面、`Shell.tsx`、`feel.css`、入口 HTML）时，截图验收前跑一次；规则本身的单测在 `tests/test_web_stability.py`。
 
