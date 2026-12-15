@@ -200,6 +200,8 @@ LENGTH_EXEMPT = {  # A button of more than five Chinese characters, kept for now
     "提交反馈，重新讨论": "a question card's feedback submit (beside 提交回答); renaming is the owner's to choose",
     "对话和文件都回退": "the rewind card's choice that says what both rewind; the two choices read side by side",
     "撤销已导入的": "the first import's undo; renaming is the owner's to choose",
+    "确认开工选中项": "the 群日报 card's one submit, named as its spec asked (it says the ticked ones are what starts); "
+                "renaming is the owner's to choose",
 }
 
 
