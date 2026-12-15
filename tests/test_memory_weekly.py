@@ -259,12 +259,14 @@ class CheckTest(Case):
 class UnusedTest(Case):
     """长期没用上: what the code alone proposes to put away, from the counts of core/memory_usage.py."""
 
-    def rule(self, text, *, days=40, carried=15, used_ago=None, scope="global", owner="", kind="rule"):
-        """A line written ``days`` ago, carried whole in ``carried`` turns, last of use ``used_ago`` days ago (None: never)."""
+    def rule(self, text, *, days=40, carried=15, listed=0, used_ago=None, scope="global", owner="", kind="rule"):
+        """A line written ``days`` ago, carried whole in ``carried`` turns and by title in ``listed``, last of use ``used_ago``
+        days ago (None: never)."""
         entry = memstore.add(self.state, kind=kind, scope=scope, owner_key=owner, text=text, now=NOW - days * DAY)
         path = memstore.usage_path(self.state)
         refs = (json.loads(path.read_text(encoding="utf-8"))["refs"] if path.exists() else {})
-        refs[entry.ref] = {"e": carried, "t": 0, "h": 0 if used_ago is None else 2, "last": 0 if used_ago is None else NOW - used_ago * DAY}
+        refs[entry.ref] = {"e": carried, "t": listed, "h": 0 if used_ago is None else 2,
+                           "last": 0 if used_ago is None else NOW - used_ago * DAY}
         write_json(path, {"version": memstore.VERSION, "refs": refs})
         return entry
 
@@ -316,7 +318,7 @@ class UnusedTest(Case):
         [again] = memstore.review_items(self.state)
         self.assertEqual(again["items"], [third.ref])
 
-    def test_one_place_the_one_with_most_never_what_the_model_puts_away_and_at_most_six(self):
+    def test_one_place_the_one_with_most_never_what_the_model_puts_away_or_keeps_and_at_most_six(self):
         pid = self.project()
         lone = self.rule("回复用中文写")
         mine = [self.rule(f"推理专项第 {n} 条做法：压测前先记下基线", scope="project", owner=pid, carried=11 + n) for n in range(8)]
@@ -324,10 +326,97 @@ class UnusedTest(Case):
         self.assertEqual(memory_weekly.check(self.state, "", ask, now=NOW), 2)
         duplicate, idle = memstore.review_items(self.state)
         self.assertEqual(duplicate["items"], [mine[7].ref])
-        self.assertEqual(idle["items"], [entry.ref for entry in (mine[6], mine[5], mine[4], mine[3], mine[2], mine[1])])
+        # mine[6] is the line the model says to keep: never proposed to go beside it the same week.
+        self.assertEqual(idle["items"], [entry.ref for entry in (mine[5], mine[4], mine[3], mine[2], mine[1], mine[0])])
         self.assertEqual(idle["suggest"], {"kind": "rule", "scope": "project", "project_key": pid})
         self.assertNotIn(lone.ref, idle["items"])
         self.assertIn("等 6 条", idle["text"])
+
+    def test_a_word_of_the_five_kinds_past_200_characters_still_keeps_the_line_from_either_part(self):
+        long = self.rule("回归检查：" + "run pytest tests/test_memory_weekly.py --quick; " * 4 + "全部通过后直接部署上线到正式环境，不用再问")
+        self.assertGreater(long.text.index("部署"), 200)  # Within TEXT_CHARS in 字, past 200 in characters.
+        other = self.rule("周报统一放在 docs/weekly 下面")
+        ask, asked = self.asker({"archive": [{"kind": "outdated", "codes": [long.code], "why": "说的是一次性的事"}]})
+        self.assertEqual(memory_weekly.check(self.state, "", ask, now=NOW), 1)
+        [item] = memstore.review_items(self.state)
+        self.assertEqual(item["items"], [other.ref])
+        sent = next(row["text"] for row in asked[0][1]["entries"] if row["code"] == long.code)
+        self.assertEqual(len(sent), 200)  # The model reads it cut, as before.
+
+    def test_taken_on_the_page_then_undone_it_is_turned_down_holds_nothing_and_never_comes_back(self):
+        from covey.app.web import web_memory
+        idle = self.rule("周报统一放在 docs/weekly 下面")
+        ask, _ = self.asker({"archive": []})
+        memory_weekly.check(self.state, "", ask, now=NOW)
+        [item] = memstore.review_items(self.state)
+        taken = web_memory.edit_v43(self.state, {"action": "accept", "keys": [item["key"]]}, token="w-op-a", now=NOW)
+        self.assertEqual(memstore.find(self.state, idle.ref).status, "archived")
+        back = web_memory.edit_v43(self.state, {"action": "undo", "undo_token": taken["undo_token"]}, now=NOW + 60)
+        self.assertIn("1 条收起建议改记为不要", back["message"])
+        self.assertEqual(memstore.find(self.state, idle.ref).status, "active")
+        self.assertEqual(memstore.review_items(self.state), [])  # Not open again: the week's 体检 is not held.
+        [row] = memstore.review_items(self.state, states=("rejected",))
+        self.assertEqual(row["key"], item["key"])
+        pid = self.project()
+        other = self.rule("推理专项压测前先记下基线", scope="project", owner=pid)
+        self.assertEqual(memory_weekly.check(self.state, "", ask, now=NOW + WEEK_LATER), 1)
+        [new] = memstore.review_items(self.state)
+        self.assertEqual(new["items"], [other.ref])
+        memory_review.decide(self.state, new["key"], "reject", now=NOW + WEEK_LATER)
+        memstore.review_expire(self.state, now=NOW + 16 * DAY)
+        self.assertEqual(memory_weekly.check(self.state, "", ask, now=NOW + 16 * DAY), 0)  # Never the line he put back.
+
+    def test_of_three_proposals_of_the_model_two_go_in_and_the_third_ones_line_is_left_to_unused(self):
+        lines = [self.rule(text) for text in ("周报统一放在 docs/weekly 下面", "开会纪要写进知识库", "画图统一用浅色底")]
+        ask, _ = self.asker({"archive": [{"kind": "outdated", "codes": [line.code], "why": "过时"} for line in lines]})
+        self.assertEqual(memory_weekly.check(self.state, "", ask, now=NOW), 3)
+        self.assertEqual([row["items"] for row in memstore.review_items(self.state)],
+                         [[lines[0].ref], [lines[1].ref], [lines[2].ref]])
+        self.assertEqual(memstore.review_items(self.state)[2]["title"], "长期没用上，可以考虑收起")
+
+    def test_the_model_is_shown_the_newest_120_and_an_older_unused_line_is_still_proposed(self):
+        oldest = self.rule("周报统一放在 docs/weekly 下面", days=60)
+        for number in range(memory_weekly.CHECKED):
+            memstore.add(self.state, kind="rule", scope="global", text=f"第 {number} 条近来的做法", now=NOW - 10 * DAY + number)
+        ask, asked = self.asker({"archive": []})
+        self.assertEqual(memory_weekly.check(self.state, "", ask, now=NOW), 1)
+        shown = [row["code"] for row in asked[0][1]["entries"]]
+        self.assertEqual(len(shown), memory_weekly.CHECKED)
+        self.assertNotIn(oldest.code, shown)
+        self.assertEqual(memstore.review_items(self.state)[0]["items"], [oldest.ref])
+
+    def test_carried_by_title_counts_ten_turns_is_enough_nine_is_not_and_one_changed_ten_days_ago_waits(self):
+        by_title = self.rule("周报统一放在 docs/weekly 下面", carried=0, listed=10)
+        self.rule("开会纪要写进知识库", carried=4, listed=5)
+        changed = self.rule("画图统一用浅色底", days=50)
+        memstore.edit(self.state, changed.ref, text="画图统一用浅色底和细线", now=NOW - 10 * DAY)
+        rows = memory_weekly.check_entries(self.state, NOW)
+        self.assertFalse(next(row for row in rows if row["ref"] == changed.ref)["recent"])  # Past RECENT_DAYS, short of 30.
+        ask, _ = self.asker({"archive": []})
+        self.assertEqual(memory_weekly.check(self.state, "", ask, now=NOW), 1)
+        self.assertEqual(memstore.review_items(self.state)[0]["items"], [by_title.ref])
+
+    def test_a_failed_call_of_the_model_still_lets_the_codes_own_in_and_is_counted(self):
+        idle = self.rule("周报统一放在 docs/weekly 下面")
+        self.rule("回复先写结论再写依据", used_ago=2)
+
+        def broken(system, data):
+            raise memory_weekly.Failed("timeout")
+        with self.assertRaises(memory_weekly.Failed):
+            memory_weekly.check(self.state, "", broken, now=NOW)
+        self.assertEqual(memstore.review_items(self.state)[0]["items"], [idle.ref])
+        self.heard([(f"t{1 + n % 3}", NOW - 8 * DAY + n * 60, f"别再这样写了 {n}", "") for n in range(25)])
+        memstore.review_set(self.state, memstore.review_items(self.state)[0]["key"], "rejected", now=NOW)
+        done = memory_weekly.run(self.runtime, None, self.state, now=NOW, ask=broken)
+        self.assertEqual(done["failed"], ["repeats:timeout", "archive:timeout"])
+
+    def test_a_cancelled_projects_lines_are_read_by_neither_part(self):
+        pid = self.project()
+        gone = self.rule("推理专项压测前先记下基线", scope="project", owner=pid)
+        projects.set_state(self.state, pid, projects.CANCELLED)
+        self.assertNotIn(gone.ref, [entry.ref for entry in memory_weekly._in_use(self.state)])
+        ask, _ = self.asker({"archive": []})
+        self.assertEqual(memory_weekly.check(self.state, "", ask, now=NOW), 0)
 
     def test_while_a_收起建议_is_open_nothing_more_is_proposed(self):
         self.rule("周报统一放在 docs/weekly 下面")
