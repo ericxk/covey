@@ -88,10 +88,15 @@ EXTRA = {"pins": "/", "pinlist": "/topics", "assist": "/settings/config", "proxy
          "groups": "/", "grouplist": "/topics", "groupone": "/topics?group=" + GROUP_KEY, "grouptopic": "/topics/" + "b" * 32,
          # 专项简报（时间轴、预计与实际、token 表），和停住的话题（结论带里的恢复按钮）：手机上都出过框、被裁过
          "brief": f"/projects/{PID}/brief", "stopped": "/topics/" + "5" * 32}
-# 现行常用活跃路由巡检集合（--pages active）：主工作区核心页 + 设置核心子页（含托管、插件、战报与明细、新版记忆、工作空间、额度、更新）
+# 现行常用活跃页巡检集合（--pages active）：主工作区核心页 + 设置核心子页（含托管、插件、战报与明细、新版记忆、工作空间、额度、更新）
 ACTIVE_PAGES = ("board", "lobby", "hall", "activity", "project", "brief", "pmemory", "topic", "topics", "projects",
                 "search", "new", "schedules", "general", "assist", "autonomy", "proxy", "devices", "memory",
-                "memory_review", "plugins", "plugin_detail", "usage_report", "usage_table", "quota", "upgrade", "about")
+                "memory_review", "memory_log", "plugins", "plugin_detail", "usage_report", "usage_table",
+                "quota", "upgrade", "about")
+# 仅手机档才渲染的路由（桌面访问 /lobby 会重定向回看板 /）
+PHONE_ONLY_PAGES = frozenset({"lobby"})
+# 仅插件相关页才需挂载 outbox 市场目录拦截，避免给其余页面关闭浏览器 HTTP 缓存
+PLUGIN_OUTBOX_PAGES = frozenset({"plugins", "plugin_detail"})
 FOCUS = {"tidy": ".td-panel", "rail": ".br-del", "usage_table": ".us-table", "rules": "#ws-rules", "turns": "#ws-turns"}  # What of the page is shot (scrolled to).
 # Done on the page before it is shot: 账号与额度 opens the gateway's pool (folded by default) to show its rows under the averages.
 PREPARE = {"quota": "() => { for (const row of document.querySelectorAll('.mq-fold')) { if (row.textContent.includes('Claude 网关')) row.click(); } }",
@@ -428,7 +433,7 @@ def demo_assist(state, now):
         "recent_total": 2,
     }
     overrides = {
-        "projects": [{"key": PID, "title": "demo-app 账号体系", "mode": "exempt", "level": None}],
+        "projects": [{"id": PID, "name": "demo-app 账号体系", "mode": "manual", "updated_at": int(now - 7200)}],
         "topics": [],
         "topics_total": 0,
         "picked": 0,
@@ -453,8 +458,12 @@ def demo_assist(state, now):
         "host": "demo-devbox",
         "harnesses": ["Claude Code", "Codex"],
         "down": [],
-        "groups": [{"name": "评测对齐群", "mode": "team"}],
-        "features": ["管家", "专项", "记忆", "周期任务", "托管与等待", "插件中心"],
+        "groups": [["work", "对话与协作"], ["manage", "记忆与自动推进"]],
+        "features": [
+            {"name": "管家与专项", "group": "work", "good": "把复杂目标拆给负责人持续跟进", "on": True, "line": "已开启", "switch": ""},
+            {"name": "记忆中心", "group": "manage", "good": "沉淀个人规矩与项目上下文", "on": True, "line": "已开启", "switch": ""},
+            {"name": "托管与等待", "group": "manage", "good": "空闲时段按档位自动推进常规问题卡", "on": True, "line": "已开启", "switch": ""},
+        ],
         "extensions": ["demo_anywhere"],
         "state_dir": "/absolute/demo-state",
         "hosting": {"status": "ok", "summary": "本地自托管运行正常", "next": ""},
@@ -519,8 +528,9 @@ def demo_plugins(now):
             "version": "1.4.2", "publisher": "Covey Demo", "source": "official", "market_name": "Covey 演示插件市场",
             "runtime_kind": "process", "capabilities": ["connector", "declarative"],
             "permissions": [
-                {"scope": "network", "label": "仅访问已配置演示域名"},
-                {"scope": "storage", "label": "读写插件独立缓存目录"},
+                {"key": "summary_1", "title": "访问内网文档", "detail": "在后台无头浏览器中打开已配置演示域名并读取正文与截图"},
+                {"key": "network_hosts", "title": "允许访问域名", "detail": "docs.example.com"},
+                {"key": "host_dir_cache", "title": "插件缓存目录", "detail": "读写插件独立缓存与登录态目录"},
             ],
         },
         "updates": {"can_update": True, "auto_upgrade": True, "can_rollback": False, "available_version": "1.5.0"},
@@ -540,7 +550,7 @@ def demo_plugins(now):
         "meta": {
             "version": "0.9.1", "publisher": "Covey Demo", "source": "private", "market_name": "Covey 演示插件市场",
             "runtime_kind": "declarative", "capabilities": ["declarative"],
-            "permissions": [{"scope": "docs", "label": "写入指定演示文档目录"}],
+            "permissions": [{"key": "summary_1", "title": "写入文档目录", "detail": "写入指定演示文档目录并归档周报摘录"}],
         },
         "updates": {"can_update": False, "auto_upgrade": True, "can_rollback": False},
         "danger": {"can_uninstall": True, "has_data_dir": False},
@@ -562,13 +572,13 @@ def demo_plugin_catalog(now):
             "id": "demo-calendar", "name": "日程冲突提醒", "summary": "在早晚汇总里附带今日日程空档与会议冲突提示",
             "version": "1.1.0", "source": "official", "market_id": "official-demo", "market_name": "Covey 演示插件市场",
             "publisher": "Covey Demo", "category": "tool", "capabilities": ["declarative"],
-            "verified": True, "permissions": [{"scope": "calendar", "label": "只读演示日程摘要"}],
+            "verified": True, "permissions": [{"key": "summary_1", "title": "读取日程摘要", "detail": "只读演示日程空档与会议冲突"}],
         },
         {
             "id": "demo-metrics", "name": "研发指标面板", "summary": "聚合构建时长、单测通过率与发布频次趋势",
             "version": "2.0.3", "source": "official", "market_id": "official-demo", "market_name": "Covey 演示插件市场",
             "publisher": "Covey Demo", "category": "connector", "capabilities": ["connector", "workbench"],
-            "verified": True, "permissions": [{"scope": "metrics", "label": "读取演示流水线指标"}],
+            "verified": True, "permissions": [{"key": "summary_1", "title": "读取流水线指标", "detail": "读取演示构建时长与单测通过率"}],
         },
     ]
     return {"markets": markets, "items": items, "fetched_at": int(now), "etag": "demo-catalog-v1"}
@@ -618,8 +628,8 @@ def demo_upgrade(now):
         "latest_version": "2.4.0-beta.4",
         "channel": "beta",
         "available": True,
-        "bridge": {"current": "a1b2c3d", "latest": "d4e5f6a"},
-        "web": {"kind": "selfhost", "current": "a1b2c3d", "manual": False},
+        "bridge": True,
+        "web": {"kind": "selfhost", "current": False, "manual": False},
         "count": 2,
         "changes": [
             {"repo": "covey", "sha": "d4e5f6a1", "subject": "补齐工作台常用路由巡检与战报五周期展示", "at": int(now - 3600)},
@@ -636,10 +646,10 @@ def demo_upgrade(now):
         "checked_at": int(now - 300),
         "checking": False,
         "error": "",
-        "blocked": False,
+        "blocked": "",
         "blockers": [],
-        "running": False,
-        "last": {"ok": True, "at": int(now - 86400), "to": "2.4.0-beta.3"},
+        "running": None,
+        "last": {"state": "done", "message": "", "at": int(now - 86400), "version": "2.4.0-beta.3"},
         "pipeline": {
             "stages": [
                 {"key": "main", "label": "主干代码", "state": "done", "sha": "d4e5f6a"},
@@ -1264,7 +1274,7 @@ def demo_extra(state, now, scratch, names, extra=()):
         extra += demo_quota(state, now)
     if "schedules" in names or "schedule_form" in names:
         extra += demo_schedules(state, now)
-    if any(name in ("plugins", "plugin_detail", "lobby") for name in names):
+    if any(name in PLUGIN_OUTBOX_PAGES for name in names):
         extra += demo_plugins(now)
     if any(name in ("upgrade", "about") for name in names):
         extra += demo_upgrade(now)
@@ -1357,35 +1367,52 @@ def shoot(base, cookie, out, browser, pages, variants=False, now=None):
         chromium = pw.chromium.launch(**({"executable_path": browser} if browser else {}))
         for size, options in SIZES.items():
             for theme in ("dark", "light"):
-                context = chromium.new_context(locale="zh-CN", timezone_id="Asia/Shanghai", **options)
-                context.add_cookies([{"name": cookie[0], "value": cookie[1], "url": base}])
-                context.add_init_script(f"try {{ localStorage.setItem('covey.theme', '{theme}'); localStorage.setItem('covey.lastWorkPath.v1', '/'); }} catch (e) {{}}")
-                install_demo_outbox_routes(context, stamp)
-                page = context.new_page()
-                for name in pages:
-                    looks = [("A", None)] + ([(v, v) for v, sizes in VARIANTS.get(name, {}).items() if size in sizes]
-                                             if variants else [])
-                    for look, sample in looks:
-                        page.goto(base + paths[name], wait_until="networkidle")
-                        page.wait_for_timeout(1500)
-                        if name in PREPARE:
-                            page.evaluate(PREPARE[name])
-                            page.wait_for_timeout(300)
-                        if sample:
-                            key = f"{name}-{sample}"
-                            if key in SAMPLE_CSS:
-                                page.add_style_tag(content=SAMPLE_CSS[key])
-                            if key in SAMPLE_JS:
-                                page.evaluate(SAMPLE_JS[key])
-                            page.wait_for_timeout(300)
-                        tag = f"-{look}" if name in EXTRA else ""
-                        path = out / f"web-{name}{tag}-{size}-{theme}.png"
-                        focus = page.locator(FOCUS[name]).first if name in FOCUS else None
-                        if focus is not None and focus.count() and focus.is_visible():
-                            focus.scroll_into_view_if_needed()
-                        page.screenshot(path=str(path))
-                        print(path)
-                context.close()
+                def _new_ctx(with_outbox=False):
+                    ctx = chromium.new_context(locale="zh-CN", timezone_id="Asia/Shanghai", **options)
+                    ctx.add_cookies([{"name": cookie[0], "value": cookie[1], "url": base}])
+                    ctx.add_init_script(f"try {{ localStorage.setItem('covey.theme', '{theme}'); localStorage.setItem('covey.lastWorkPath.v1', '/'); }} catch (e) {{}}")
+                    if with_outbox:
+                        install_demo_outbox_routes(ctx, stamp)
+                    return ctx, ctx.new_page()
+
+                context, page = _new_ctx(False)
+                plugin_ctx, plugin_page = None, None
+                try:
+                    for name in pages:
+                        if name in PHONE_ONLY_PAGES and size != "phone":
+                            continue
+                        if name in PLUGIN_OUTBOX_PAGES:
+                            if plugin_ctx is None:
+                                plugin_ctx, plugin_page = _new_ctx(True)
+                            cur_page = plugin_page
+                        else:
+                            cur_page = page
+                        looks = [("A", None)] + ([(v, v) for v, sizes in VARIANTS.get(name, {}).items() if size in sizes]
+                                                 if variants else [])
+                        for look, sample in looks:
+                            cur_page.goto(base + paths[name], wait_until="networkidle")
+                            cur_page.wait_for_timeout(1500)
+                            if name in PREPARE:
+                                cur_page.evaluate(PREPARE[name])
+                                cur_page.wait_for_timeout(300)
+                            if sample:
+                                key = f"{name}-{sample}"
+                                if key in SAMPLE_CSS:
+                                    cur_page.add_style_tag(content=SAMPLE_CSS[key])
+                                if key in SAMPLE_JS:
+                                    cur_page.evaluate(SAMPLE_JS[key])
+                                cur_page.wait_for_timeout(300)
+                            tag = f"-{look}" if name in EXTRA else ""
+                            path = out / f"web-{name}{tag}-{size}-{theme}.png"
+                            focus = cur_page.locator(FOCUS[name]).first if name in FOCUS else None
+                            if focus is not None and focus.count() and focus.is_visible():
+                                focus.scroll_into_view_if_needed()
+                            cur_page.screenshot(path=str(path))
+                            print(path)
+                finally:
+                    if plugin_ctx is not None:
+                        plugin_ctx.close()
+                    context.close()
         chromium.close()
 
 
@@ -1446,8 +1473,8 @@ SHIFTS = """(() => { window.__shifts = []; try { new PerformanceObserver((list) 
     ? String(s.node.className).slice(0, 40) : '').slice(0, 3) }); }).observe({ type: 'layout-shift', buffered: true }); } catch (e) {} })();"""
 # 各页自己竖着滚的那个滚动区（html、body 不滚）：横向越界时手指能把整页左右拖，露出右边一大块空白
 PAGE_SCROLLERS = ".cv :is(.nb-scroll, .m-scroll, .tl-page, .pl-page, .feed, .st-wrap, .st-main, .st-gnav, .lx-page, .scroll, .bo-page, .pm-scroll)"
-# 设置页的控件：画出来了的每个控件都要有宽度，也不被外面 overflow 是 hidden、clip 的盒子横着裁掉（auto、scroll 的能滚过去看，不算）
-SETTINGS_CONTROLS = ".cv :is(.st-wrap, .st-shell) :is(input, select, textarea, button)"
+# 设置页的控件：画出来了的每个控件（含开关本体 [role=switch]）都要有宽度，也不被外面 overflow 是 hidden、clip 的盒子横着裁掉
+SETTINGS_CONTROLS = ".cv :is(.st-wrap, .st-shell) :is(input, select, textarea, button, [role=switch])"
 LOOK = """() => { const PAGE_SCROLLERS = '""" + PAGE_SCROLLERS + """'; const de = document.documentElement;
     const h1 = [...document.querySelectorAll('.cv .main .hd h1')].find((e) => !e.closest('.kp-off')) || null;
     const hd = h1 ? h1.closest('.hd') : null;
@@ -1459,10 +1486,8 @@ LOOK = """() => { const PAGE_SCROLLERS = '""" + PAGE_SCROLLERS + """'; const de 
       return Math.min(r1.right, r2.right) - Math.max(r1.left, r2.left) > 1
         && Math.min(r1.bottom, r2.bottom) - Math.max(r1.top, r2.top) > 1;
     };
-    const srOnly = (e) => { const s = getComputedStyle(e); const r = e.getBoundingClientRect();
-      return s.clipPath === 'inset(50%)' || s.clip === 'rect(0px, 0px, 0px, 0px)'
-        || ((s.position === 'absolute' || s.position === 'fixed') && r.width <= 1 && r.height <= 1
-          && (s.overflowX === 'hidden' || s.overflowX === 'clip')); };
+    const srOnly = (e) => { const s = getComputedStyle(e);
+      return s.clipPath === 'inset(50%)' || s.clip === 'rect(0px, 0px, 0px, 0px)'; };
     const cut = (e) => { if (srOnly(e)) return false; const r = e.getBoundingClientRect(); if (r.width < 1) return true;
       for (let p = e.parentElement; p && p !== document.body; p = p.parentElement) { const o = getComputedStyle(p).overflowX;
         if (o !== 'hidden' && o !== 'clip') continue; const q = p.getBoundingClientRect();
@@ -1553,43 +1578,62 @@ def stability(base, cookie, out, browser, *, scale=False, now=None):
     with sync_playwright() as pw:
         chromium = pw.chromium.launch(**({"executable_path": browser} if browser else {}))
         for size, options in sizes.items():
-            context = chromium.new_context(locale="zh-CN", timezone_id="Asia/Shanghai", **options)
-            context.add_cookies([{"name": cookie[0], "value": cookie[1], "url": base}])
-            context.add_init_script("try { localStorage.setItem('covey.theme', 'dark'); localStorage.setItem('covey.lastWorkPath.v1', '/'); } catch (e) {}")
-            context.add_init_script(SHIFTS)
-            install_demo_outbox_routes(context, stamp)
-            page = context.new_page()
             console_errors = []
             def _clip(text):
                 return text[:200] + "…" if len(text) > 200 else text
-            page.on("console", lambda msg: console_errors.append(_clip(msg.text)) if msg.type == "error" else None)
-            page.on("pageerror", lambda err: console_errors.append(_clip(str(err))))
+
+            def _new_ctx(with_outbox=False):
+                ctx = chromium.new_context(locale="zh-CN", timezone_id="Asia/Shanghai", **options)
+                ctx.add_cookies([{"name": cookie[0], "value": cookie[1], "url": base}])
+                ctx.add_init_script("try { localStorage.setItem('covey.theme', 'dark'); localStorage.setItem('covey.lastWorkPath.v1', '/'); } catch (e) {}")
+                ctx.add_init_script(SHIFTS)
+                if with_outbox:
+                    install_demo_outbox_routes(ctx, stamp)
+                p = ctx.new_page()
+                p.on("console", lambda msg: console_errors.append(_clip(msg.text)) if msg.type == "error" else None)
+                p.on("pageerror", lambda err: console_errors.append(_clip(str(err))))
+                return ctx, p
+
+            context, page = _new_ctx(False)
+            plugin_ctx, plugin_page = None, None
             looks[size] = {}
-            for name, path in pages.items():
-                console_errors.clear()
-                page.goto(base + path, wait_until="load")
-                page.wait_for_timeout(4000)
-                measured = page.evaluate(LOOK)
-                if console_errors:
-                    measured["console_errors"] = list(console_errors)
-                looks[size][name] = measured
-            if scale and size in SCALE_SWITCHES:
-                page.goto(base + "/", wait_until="load")
-                page.wait_for_timeout(3000)
-                for step_name, selector, fallback_path in SCALE_SWITCHES[size]:
-                    console_errors.clear()
-                    page.evaluate("() => { window.__shifts = []; }")
-                    loc = page.locator(selector).first
-                    if loc.count() and loc.is_visible():
-                        loc.click()
+            try:
+                for name, path in pages.items():
+                    if name in PHONE_ONLY_PAGES and size != "phone":
+                        continue
+                    if name in PLUGIN_OUTBOX_PAGES:
+                        if plugin_ctx is None:
+                            plugin_ctx, plugin_page = _new_ctx(True)
+                        cur_page = plugin_page
                     else:
-                        page.evaluate("(p) => { window.history.pushState({}, '', p); window.dispatchEvent(new PopStateEvent('popstate')); }", fallback_path)
-                    page.wait_for_timeout(2500)
-                    measured = page.evaluate(LOOK)
+                        cur_page = page
+                    console_errors.clear()
+                    cur_page.goto(base + path, wait_until="load")
+                    cur_page.wait_for_timeout(4000)
+                    measured = cur_page.evaluate(LOOK)
                     if console_errors:
                         measured["console_errors"] = list(console_errors)
-                    looks[size][step_name] = measured
-            context.close()
+                    looks[size][name] = measured
+                if scale and size in SCALE_SWITCHES:
+                    page.goto(base + "/", wait_until="load")
+                    page.wait_for_timeout(3000)
+                    for step_name, selector, fallback_path in SCALE_SWITCHES[size]:
+                        console_errors.clear()
+                        page.evaluate("() => { window.__shifts = []; }")
+                        loc = page.locator(selector).first
+                        if loc.count() and loc.is_visible():
+                            loc.click()
+                        else:
+                            page.evaluate("(p) => { window.history.pushState({}, '', p); window.dispatchEvent(new PopStateEvent('popstate')); }", fallback_path)
+                        page.wait_for_timeout(2500)
+                        measured = page.evaluate(LOOK)
+                        if console_errors:
+                            measured["console_errors"] = list(console_errors)
+                        looks[size][step_name] = measured
+            finally:
+                if plugin_ctx is not None:
+                    plugin_ctx.close()
+                context.close()
         chromium.close()
     bad = stability_problems(looks)
     (out / "stability.json").write_text(json.dumps({"scale": scale, "counts": SCALE_COUNTS if scale else None,
@@ -2042,43 +2086,57 @@ def matrix_run(job):
     with sync_playwright() as pw:
         chromium = pw.chromium.launch(**({"executable_path": browser} if browser else {}))
 
-        def fresh():
+        def fresh(with_outbox=False):
             context = chromium.new_context(locale="zh-CN", timezone_id="Asia/Shanghai", **options)
             context.add_cookies([{"name": cookie[0], "value": cookie[1], "url": base}])
             context.add_init_script(MATRIX_INIT % json.dumps({"theme": theme, "tabs": tabs, "safe": safe}))
             context.clock.set_fixed_time(now)  # 相对时间（“7 分钟前”）每次一样，量出来的数才能和基线比
-            install_demo_outbox_routes(context, now)
+            if with_outbox:
+                install_demo_outbox_routes(context, now)
             page = context.new_page()
             if cover and any(safe):  # env(safe-area-inset-*)：iPhone 上页面开了 viewport-fit=cover 才不是 0
                 context.new_cdp_session(page).send("Emulation.setSafeAreaInsetsOverride",
                                                    {"insets": {"top": safe[0], "bottom": safe[1], "left": 0, "right": 0}})
             return context, page
 
-        context, page = fresh()
-        for name, path in MATRIX_PAGES.items():
-            typing = size == KEYBOARD and name in CONVERSATIONS
-            page.set_viewport_size({"width": width, "height": KEYBOARD_FROM if typing else height})
-            why = visit(page, base + path)
-            if why:  # 这页这次没量成：不算红灯、不和基线比，汇总时列出来，退出码 1
-                found[name] = {"counts": {}, "lists": {}, "error": why}
-                continue
-            settled = settle(page, talk=name in CONVERSATIONS)
-            if name in MATRIX_OPEN:
-                page.evaluate(MATRIX_OPEN[name])
-                page.wait_for_timeout(600)
-            if typing:
-                box = page.locator(COMPOSER).first
-                if box.count() and box.is_visible():
-                    box.focus()
-                    page.keyboard.insert_text(TYPED)
-                page.set_viewport_size({"width": width, "height": height})
-                page.wait_for_timeout(500)
-            page.evaluate(FINISH)
-            found[name] = page.evaluate(PROBE, {"safe": list(safe), "corner": list(CORNER), "minHit": MIN_HIT, "minRead": MIN_READ,
-                                                "conv": name in CONVERSATIONS, "keyboard": size == KEYBOARD})
-            found[name]["settled"] = settled
-            found[name]["shot"] = shot(page, album / f"{name}.png")
-        context.close()
+        context, page = fresh(False)
+        plugin_ctx, plugin_page = None, None
+        try:
+            for name, path in MATRIX_PAGES.items():
+                if name in PHONE_ONLY_PAGES and not options.get("is_mobile"):
+                    continue
+                if name in PLUGIN_OUTBOX_PAGES:
+                    if plugin_ctx is None:
+                        plugin_ctx, plugin_page = fresh(True)
+                    cur_page = plugin_page
+                else:
+                    cur_page = page
+                typing = size == KEYBOARD and name in CONVERSATIONS
+                cur_page.set_viewport_size({"width": width, "height": KEYBOARD_FROM if typing else height})
+                why = visit(cur_page, base + path)
+                if why:  # 这页这次没量成：不算红灯、不和基线比，汇总时列出来，退出码 1
+                    found[name] = {"counts": {}, "lists": {}, "error": why}
+                    continue
+                settled = settle(cur_page, talk=name in CONVERSATIONS)
+                if name in MATRIX_OPEN:
+                    cur_page.evaluate(MATRIX_OPEN[name])
+                    cur_page.wait_for_timeout(600)
+                if typing:
+                    box = cur_page.locator(COMPOSER).first
+                    if box.count() and box.is_visible():
+                        box.focus()
+                        cur_page.keyboard.insert_text(TYPED)
+                    cur_page.set_viewport_size({"width": width, "height": height})
+                    cur_page.wait_for_timeout(500)
+                cur_page.evaluate(FINISH)
+                found[name] = cur_page.evaluate(PROBE, {"safe": list(safe), "corner": list(CORNER), "minHit": MIN_HIT, "minRead": MIN_READ,
+                                                        "conv": name in CONVERSATIONS, "keyboard": size == KEYBOARD})
+                found[name]["settled"] = settled
+                found[name]["shot"] = shot(cur_page, album / f"{name}.png")
+        finally:
+            if plugin_ctx is not None:
+                plugin_ctx.close()
+            context.close()
         if theme == "dark" and size == COLD:
             found["cold"] = cold_start(fresh, base)
         if theme == "dark" and size == LINK:
@@ -2453,26 +2511,30 @@ def compare(base, cookie, out, browser, pages, against, current, now, sizes):
         chromium = pw.chromium.launch(args=["--disable-lcd-text", "--font-render-hinting=none"],
                                       **({"executable_path": browser} if browser else {}))
 
-        def fresh(options, theme, files):
+        def fresh(options, theme, files, with_outbox=False):
             """A page of its own (nothing a page before it left in the browser's storage), files from ``files``."""
             context = chromium.new_context(locale="zh-CN", timezone_id="Asia/Shanghai", **options)
             context.add_cookies([{"name": cookie[0], "value": cookie[1], "url": base}])
             context.add_init_script(f"try {{ localStorage.setItem('covey.theme', '{theme}'); localStorage.setItem('covey.lastWorkPath.v1', '/'); }} catch (e) {{}}")
             context.clock.set_fixed_time(now)  # Seconds: relative times read the same in both.
             context.route("**/*", static_router(files, build))
-            install_demo_outbox_routes(context, now)
+            if with_outbox:
+                install_demo_outbox_routes(context, now)
             return context.new_page()
 
         for size in sizes:
             options = AGAINST_SIZES[size]
             for theme in ("dark", "light"):
                 for name in pages:
+                    if name in PHONE_ONLY_PAGES and not options.get("is_mobile"):
+                        continue
                     key = f"{name}-{size}-{theme}"
                     unsteady, pairs = None, {}
+                    use_outbox = name in PLUGIN_OUTBOX_PAGES
                     for order in (("before", "after"), ("after", "before"), ("before", "after")):
                         for each in pairs.values():
                             each.context.close()
-                        pairs = {"before": fresh(options, theme, against), "after": fresh(options, theme, current)}
+                        pairs = {"before": fresh(options, theme, against, use_outbox), "after": fresh(options, theme, current, use_outbox)}
                         shot = {side: take(pairs[side], name, out / f"{side}-{key}.png") for side in order}
                         seen = picture_change(shot["before"][0], shot["after"][0])
                         added = sorted(shot["after"][1] - shot["before"][1])
