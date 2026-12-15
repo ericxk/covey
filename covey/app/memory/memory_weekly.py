@@ -24,6 +24,11 @@ other topics on other days, it does).
   (``agents``). Never a merge, never words of its own in an entry: 采纳 of the item (type archive) puts those entries away,
   one undo of 记录 puts them back; 不要 keeps the same entries out for good. An entry the owner wrote or changed in the last
   RECENT_DAYS is never proposed. At most PER_RUN; none while one is still open.
+  The code alone adds one more a week (``unused``, title 长期没用上): rules no turn used (core/memory_usage.py ``idle``: a
+  checkpoint's ``memory_used``, ``show``, a question it answered before) in the IDLE_DAYS since they were written or last
+  changed, though carried in IDLE_CARRIED turns at least (one nobody carried costs nothing), of the one place with the most,
+  at most CHECK_CODES of them. Never a line of the five kinds, never one the owner decided on before (an archive item he
+  took or turned down: he has seen it), never a 资料 (整理记忆 puts an unused one away by itself).
 
 ``run`` is called by 整理记忆's worker (app/memory/memory_tidy.py tick) once its own run is done, outside its lock: the week is
 counted here (``weekly.json``), a failed look tried again a day later, with 不用模型 or the memory learning off nothing
@@ -38,7 +43,7 @@ from pathlib import Path
 from covey.app import assist
 from covey.app.butler import track_judge
 from covey.app.butler.track_judge import Failed
-from covey.core import ask_kinds, limits, look, memory, memory_gate, memstore, projects
+from covey.core import ask_kinds, limits, look, memory, memory_gate, memory_usage, memstore, projects
 from covey.core.file_lock import file_lock
 from covey.core.state import read_for_write, read_object, write_json
 from covey.core.text import cut
@@ -69,7 +74,10 @@ CHECK_CODES = 6  # Entries one proposal may put away.
 RECENT_DAYS = 3
 RUNS_KEPT = 8
 SIMILAR = 0.5  # Character-pair overlap with a line in use or turned down past which a proposal is the same one.
-CHECK_KINDS = ("duplicate", "outdated", "conflict", "agents")
+CHECK_KINDS = ("duplicate", "outdated", "conflict", "agents")  # What the model may name; ``unused`` is the code's own.
+IDLE = "idle"
+IDLE_DAYS = memory_usage.IDLE_DAYS  # The same measure that puts an unused 资料 away (app/memory/memory_tidy.py).
+IDLE_CARRIED = 10  # Turns a rule was carried in (whole or by title) before going unused says it takes room for nothing.
 # Words a correction or a wish about the way of working is said with (a wide net: the model and the code decide after).
 MARKERS = ("不要", "别", "不用", "不必", "不需要", "太", "废话", "啰嗦", "冗长", "简洁", "精简", "大白话", "看不懂", "没懂", "没听懂",
            "听不懂", "为什么不", "为啥不", "为啥没", "为什么没", "应该", "不应该", "不对", "怎么又", "又", "还是", "我说的", "我的意思",
@@ -112,7 +120,7 @@ CHECK_SYSTEM = (
     '只回一行 JSON，别的都不要：{"archive":[{"kind":"duplicate","codes":["R12AB"],"keep":"R34CD","why":"…"}]}'
 )
 CHECK_TITLES = {"duplicate": "和另一条说的是同一件事", "outdated": "可能已经过时", "conflict": "和较新的一条说法相反",
-                "agents": "主目录 AGENTS.md 里已经写了"}
+                "agents": "主目录 AGENTS.md 里已经写了", IDLE: "长期没用上，可以考虑收起"}
 
 
 # -------------------------------------------------------------------------------------------------------------- 听到的
@@ -443,7 +451,8 @@ def repeats(state_dir, rows, ask, *, now=None) -> int:
 
 
 def check_entries(state_dir, now) -> list:
-    """The rules and notes in use as 体检 reads them: {code, kind, where, project_state, at, text, recent}, the newest CHECKED."""
+    """The rules and notes in use as 体检 reads them, oldest first: {code, kind, ref, where, project_state, at, text, title,
+    scope, owner_key, since (written or last changed), recent}. The model is shown the newest CHECKED (``check``)."""
     names = _project_names(state_dir)
     recent = now - RECENT_DAYS * 86400
     found = []
@@ -456,9 +465,9 @@ def check_entries(state_dir, now) -> list:
                       "project_state": str(record.get("state") or "") if entry.scope == "project" else "",
                       "at": time.strftime("%Y-%m-%d", time.localtime(entry.at or 0)), "text": cut(entry.text, 200),
                       "title": entry.title, "scope": entry.scope, "owner_key": entry.owner_key,
-                      "recent": max(entry.at, entry.edited_at) >= recent})
-    found.sort(key=lambda row: row["at"])
-    return found[-CHECKED:]
+                      "since": max(entry.at, entry.edited_at), "recent": max(entry.at, entry.edited_at) >= recent})
+    found.sort(key=lambda row: row["since"])
+    return found
 
 
 def agents_text(home) -> str:
@@ -513,22 +522,58 @@ def archived(item, entries, *, now=None) -> dict | None:
             **({"created_at": now} if now is not None else {})}
 
 
+def unused(state_dir, entries, now, *, taken=()) -> dict | None:
+    """The review row (type archive) of the rules in use no turn used for long (the module's docstring), None for none:
+    ``entries`` are ``check_entries``', ``taken`` the refs another proposal of the week puts away already."""
+    usage = memory_usage.idle_view(state_dir)
+    seen = {str(ref) for row in memstore.review_items(state_dir, states=("accepted", "rejected"))
+            if row.get("type") == "archive" for ref in row.get("items") or ()}
+    places = {}
+    for row in entries:
+        if row["kind"] != "rule" or row["recent"] or row["ref"] in taken or row["ref"] in seen:
+            continue
+        use = usage.get(row["ref"])
+        carried = int(use["e"] + use["t"]) if use else 0
+        if carried < IDLE_CARRIED or not memory_usage.idle(usage, row["ref"], row["since"], now=now, days=IDLE_DAYS):
+            continue
+        if memory_gate.grants(row["text"], row["title"]):
+            continue  # A line of the five kinds carries its own bounds: never put away for want of use.
+        places.setdefault((row["scope"], row["owner_key"]), []).append({**row, "carried": carried})
+    if not places:
+        return None
+    rows = max(places.values(), key=lambda rows: (len(rows), sum(row["carried"] for row in rows)))
+    rows = sorted(rows, key=lambda row: -row["carried"])[:CHECK_CODES]
+    named = "、".join(f"「{cut(row['text'], 24)}」" for row in rows[:2]) + (f"等 {len(rows)} 条" if len(rows) > 2 else "")
+    least = min(row["carried"] for row in rows)
+    told = f"累计带进 {least} 轮对话" if len(rows) == 1 else f"每条累计带进至少 {least} 轮对话"
+    first = rows[0]
+    return {"type": "archive", "title": CHECK_TITLES[IDLE],
+            "text": memstore.clean(f"收起{named}。写下已满 {IDLE_DAYS} 天，{told}，近 {IDLE_DAYS} 天没有一轮用上。",
+                                   memstore.DECISION_CHARS),
+            "suggest": {"kind": "rule", "scope": first["scope"],
+                        **({"project_key": first["owner_key"]} if first["scope"] == "project" else {})},
+            "items": [row["ref"] for row in rows], **({"created_at": now} if now is not None else {})}
+
+
 def check(state_dir, home, ask, *, now=None) -> int:
     """体检 (the module's docstring): how many went into 待审核."""
     stamp = time.time() if now is None else now
     if _open(state_dir, "archive"):
         return 0
     entries = check_entries(state_dir, stamp)
-    if len(entries) < 2:
-        return 0
-    data = {"entries": [{key: row[key] for key in ("code", "kind", "where", "project_state", "at", "text")} for row in entries],
-            "agents": agents_text(home)}
-    found = [row for row in (archived(item, entries, now=now) for item in _answer(ask(CHECK_SYSTEM, json.dumps(
-        data, ensure_ascii=False)), "archive")) if row]
+    shown = entries[-CHECKED:]
+    found = []
+    if len(shown) >= 2:
+        data = {"entries": [{key: row[key] for key in ("code", "kind", "where", "project_state", "at", "text")} for row in shown],
+                "agents": agents_text(home)}
+        found = [row for row in (archived(item, shown, now=now) for item in _answer(ask(CHECK_SYSTEM, json.dumps(
+            data, ensure_ascii=False)), "archive")) if row]
     taken, unique = set(), []
     for row in found:  # Two proposals never put the same entry away.
         if not taken & set(row["items"]):
             unique.append(row)
             taken |= set(row["items"])
-    put = memstore.review_put_many(state_dir, unique[:PER_RUN], now=now) if unique else []
+    idle = unused(state_dir, entries, stamp, taken=taken)
+    rows = unique[:PER_RUN] + ([idle] if idle else [])
+    put = memstore.review_put_many(state_dir, rows, now=now) if rows else []
     return sum(1 for _, new in put if new)
