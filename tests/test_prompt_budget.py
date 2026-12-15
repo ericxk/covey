@@ -8,6 +8,7 @@ bytes (Antigravity counts its tool budget in bytes: backends/agy/home.py ``tool_
 the rules in characters (app/memory/rule_layers.py)."""
 from __future__ import annotations
 
+import contextlib
 import os
 import unittest
 from unittest import mock
@@ -73,41 +74,64 @@ def tools_bytes(tools) -> int:
                for tool in tools)
 
 
+@contextlib.contextmanager
+def clean_covey_env():
+    """Temporarily strip COVEY_* and LARK_BRIDGE_* variables so prompt sizes do not depend on host settings."""
+    clean = {name: value for name, value in os.environ.items() if not name.startswith(("COVEY_", "LARK_BRIDGE_"))}
+    with mock.patch.dict(os.environ, clean, clear=True):
+        yield
+
+
+def texts() -> dict[str, str | tuple[str, ...]]:
+    """The live text (or tuple of parts) of every non-tool CEILINGS entry, in a clean environment."""
+    with clean_covey_env():
+        worst = question_gate.Bounce((question_gate.PLAN, question_gate.COST), ("一个写得很长的推荐选项标签",) * 4)
+        bounce = max(
+            (worst.prompt(to) for to in (question_gate.CHECKPOINT, question_gate.LEAD, question_gate.NATIVE)),
+            key=lambda text: len(text.encode("utf-8")),
+        )
+        return {
+            "constraints.topic": constraints("Claude Code"),
+            "constraints.butler": constraints("Claude Code", butler=True),
+            "constraints.lead": constraints("Claude Code", lead=True),
+            "rules.butler": butler_rules(),
+            "rules.lead": lead_rules(None, noted=True),
+            "checkpoint.topic": checkpoint_rules(topic_first=True),
+            "checkpoint.slim": checkpoint_rules(steps=False, delivery=False, images=False),
+            "role.topic": (constraints("Claude Code"), checkpoint_rules(topic_first=True), RULES_GUIDE, HOME_RULES, DEVICE_RULE),
+            "role.butler": (constraints("Claude Code", butler=True), butler_rules(), BUTLER_CHECKPOINT_RULE, RULES_GUIDE),
+            "role.lead": (constraints("Claude Code", lead=True), lead_rules(None, noted=True), LEAD_RULE, RULES_GUIDE_HEAD,
+                          RULES_SEARCH_LEAD, LEAD_DEVICE_RULE),
+            "assist.memory_learn": memory_learn.SYSTEM,
+            "assist.memory_repeat": memory_weekly.REPEAT_SYSTEM,
+            "assist.memory_check": memory_weekly.CHECK_SYSTEM,
+            "assist.reply_polish": reply_polish.POLISH_SYSTEM,
+            "assist.track_judge": track_judge.SYSTEM,
+            "once.question_bounce": bounce,
+            "once.format_reminder": format_reminder(ReplyShape(6000, 6)),
+        }
+
+
 def measured() -> dict:
     """The size of each CEILINGS entry now, in a clean environment (no COVEY_ variable of the machine running the test)."""
-    clean = {name: value for name, value in os.environ.items() if not name.startswith(("COVEY_", "LARK_BRIDGE_"))}
-    size = lambda text: len(text.encode("utf-8"))  # noqa: E731
-    with mock.patch.dict(os.environ, clean, clear=True):
-        worst = question_gate.Bounce((question_gate.PLAN, question_gate.COST), ("一个写得很长的推荐选项标签",) * 4)
+    by_text = texts()
+    with clean_covey_env():
         lead_tools = tools_bytes((*listed(LEAD_ENV), *device_tools.TOOLS))
-        topic = (constraints("Claude Code"), checkpoint_rules(topic_first=True), RULES_GUIDE, HOME_RULES, DEVICE_RULE)
-        butler = (constraints("Claude Code", butler=True), butler_rules(), BUTLER_CHECKPOINT_RULE, RULES_GUIDE)
-        lead = (constraints("Claude Code", lead=True), lead_rules(None, noted=True), LEAD_RULE, RULES_GUIDE_HEAD,
-                RULES_SEARCH_LEAD, LEAD_DEVICE_RULE)
-        return {
-            "constraints.topic": size(constraints("Claude Code")),
-            "constraints.butler": size(constraints("Claude Code", butler=True)),
-            "constraints.lead": size(constraints("Claude Code", lead=True)),
-            "rules.butler": size(butler_rules()),
-            "rules.lead": size(lead_rules(None, noted=True)),
-            "checkpoint.topic": size(checkpoint_rules(topic_first=True)),
-            "checkpoint.slim": size(checkpoint_rules(steps=False, delivery=False, images=False)),
+        tool_sizes = {
             "tools.butler": tools_bytes(listed(BUTLER_ENV)),
             "tools.lead": tools_bytes(listed(LEAD_ENV)),
             "tools.browser": tools_bytes(browser_mcp.TOOLS),
             "tools.devices": tools_bytes(device_tools.TOOLS),
             "tools.lead+devices": lead_tools,
-            "role.topic": sum(size(part) for part in topic),
-            "role.butler": sum(size(part) for part in butler),
-            "role.lead": sum(size(part) for part in lead),
-            "assist.memory_learn": size(memory_learn.SYSTEM),
-            "assist.memory_repeat": size(memory_weekly.REPEAT_SYSTEM),
-            "assist.memory_check": size(memory_weekly.CHECK_SYSTEM),
-            "assist.reply_polish": size(reply_polish.POLISH_SYSTEM),
-            "assist.track_judge": size(track_judge.SYSTEM),
-            "once.question_bounce": max(size(worst.prompt(to)) for to in (question_gate.CHECKPOINT, question_gate.LEAD, question_gate.NATIVE)),
-            "once.format_reminder": size(format_reminder(ReplyShape(6000, 6))),
         }
+    out = {}
+    for name in CEILINGS:
+        if name in tool_sizes:
+            out[name] = tool_sizes[name]
+        else:
+            val = by_text[name]
+            out[name] = len(val.encode("utf-8")) if isinstance(val, str) else sum(len(part.encode("utf-8")) for part in val)
+    return out
 
 
 class PromptBudgetTest(unittest.TestCase):
