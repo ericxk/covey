@@ -2,7 +2,7 @@
 // 跑：npm run test:sensitivity
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import postcss from 'postcss';
@@ -29,6 +29,16 @@ import {
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
 const read = (rel) => readFileSync(join(SRC, rel), 'utf8');
+/** 递归遍历 web/client/src 下全部样式表（含根目录、components/ui/、cv/ 与 selfhost/） */
+const walkAllCss = (dir = SRC, prefix = '') => {
+  const out = [];
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${e.name}` : e.name;
+    if (e.isDirectory()) out.push(...walkAllCss(join(dir, e.name), rel));
+    else if (e.name.endsWith('.css')) out.push(rel);
+  }
+  return out.sort();
+};
 /** 外壳：Shell.tsx 和拆出去的侧栏、手机底栏、页头、共用的导航零件（T1171），接起来读 */
 const SHELL = ['cv/Shell.tsx', 'cv/Sidebar.tsx', 'cv/TabBar.tsx', 'cv/Head.tsx', 'cv/shellNav.tsx'];
 const shellSrc = () => SHELL.map(read).join('\n');
@@ -859,23 +869,17 @@ test('T1120 F2/F3：点的就是当前这一页用 replace（不多压历史）�
   }
 });
 
-test('网页工作台体检 A 类（T1253）：链接里的状态、字重、动效、悬停兜底、对比度、断网和冷启动、停止钮', async () => {
-  const { readdirSync } = await import('node:fs');
-  const walkCss = (dir, prefix) => {
-    const out = [];
-    for (const e of readdirSync(dir, { withFileTypes: true })) {
-      const rel = `${prefix}/${e.name}`;
-      if (e.isDirectory()) out.push(...walkCss(join(dir, e.name), rel));
-      else if (e.name.endsWith('.css') && e.name !== 'look.gen.css') out.push(rel);
-    }
-    return out.sort();
-  };
-  const allCss = [...walkCss(join(SRC, 'cv'), 'cv'), ...walkCss(join(SRC, 'selfhost'), 'selfhost')];
+test('网页工作台体检 A 类（T1253）：链接里的状态、字重、动效、悬停兜底、对比度、断网和冷启动、停止钮', () => {
+  const allCss = walkAllCss();
+  assert.ok(allCss.length >= 89, `全量 CSS 应至少 89 份，实际 ${allCss.length}`);
+  for (const req of ['index.css', 'tailwind-theme.css', 'typography.css', 'components/ui/ui.css', 'components/ui/toast.css', 'cv/look.gen.css']) {
+    assert.ok(allCss.includes(req), `全量 CSS 扫描遗漏 ${req}`);
+  }
   // 筛选和页签写进链接，刷新、分享、卡片直达回到同一处
   assert.match(read('cv/TopicsPage.tsx'), /params\.get\('f'\)/u, '话题列表筛选 ?f=');
   assert.match(read('cv/TopicOverview.tsx'), /params\.get\('rail'\)/u, '话题页右栏 ?rail=');
   assert.match(read('cv/UsagePage.tsx'), /params\.get\('by'\)/u, '用量页签 ?by=');
-  // 中文字重只用 400/500/600（全量扫 cv/ 与 selfhost/ CSS）
+  // 中文字重只用 400/500/600（全量扫 web/client/src/**/*.css）
   for (const f of allCss) {
     const clean = read(f).replace(/\/\*[\s\S]*?\*\//gu, '');
     assert.doesNotMatch(clean, /font-weight:\s*(700|650|550|bold)\b|font:\s*700\b/u, f);
@@ -887,7 +891,7 @@ test('网页工作台体检 A 类（T1253）：链接里的状态、字重、动
   assert.match(read('cv/scrollMotion.ts'), /prefers-reduced-motion: reduce/u);
   for (const f of allCss) {
     const clean = read(f).replace(/\/\*[\s\S]*?\*\//gu, '');
-    assert.doesNotMatch(clean, /transition:\s*all\b/u, f);
+    assert.doesNotMatch(clean, /transition(?:-property)?:\s*all\b/u, f);
   }
   const baseCss = read('cv/base-shell.css');
   assert.match(baseCss, /\.cv\s+\.dot\.wait\s*\{\s*--c:\s*var\(--ui-warn\);\s*\}/u, '等你的点不呼吸（U24）');
@@ -940,40 +944,393 @@ test('网页工作台 B1–B3（T1253，用户 12-04 定）：窄电脑外壳、
   const glow = [];
   postcss.parse(read('cv/tokens.css')).walkDecls('--glow', (d) => glow.push(`${d.parent.selector}{--glow:${d.value}}`));
   assert.deepEqual(glow, ['.cv{--glow:0}'], '光晕透明度归零，深浅都是（只在 .cv 上定义，浅色不另写）');
-  for (const f of ['cv/base-shell.css', 'cv/desktop-v4.css', 'cv/board-v4.css', 'cv/chat-v4.css', 'cv/m/mobile-v4.css']) {
+  for (const f of walkAllCss()) {
     const clean = read(f).replace(/\/\*[\s\S]*?\*\//gu, '');
-    assert.doesNotMatch(clean, /background-clip:\s*text/u, `${f} 看板与正文数字不得用文字渐变`);
+    assert.doesNotMatch(clean, /(?:-webkit-)?background-clip:\s*text\b/u, `${f} 看板与正文数字不得用文字渐变`);
     assert.doesNotMatch(clean, /\.cv\.cv(?![\w-])/u, `${f} 彻底清零 .cv.cv 提权覆盖`);
   }
 });
 
-test('网页工作台 B4（T1253，用户 12-04 定）：字号收到刻度、间距 4 的倍数（2/6/10 是半档，1px 是对齐微调）', async () => {
-  const { readdirSync } = await import('node:fs');
-  const walkCss = (dir, prefix) => {
-    const out = [];
-    for (const e of readdirSync(dir, { withFileTypes: true })) {
-      const rel = `${prefix}/${e.name}`;
-      if (e.isDirectory()) out.push(...walkCss(join(dir, e.name), rel));
-      else if (e.name.endsWith('.css') && e.name !== 'look.gen.css') out.push(rel);
-    }
-    return out.sort();
-  };
-  const files = [...walkCss(join(SRC, 'cv'), 'cv'), ...walkCss(join(SRC, 'selfhost'), 'selfhost')];
-  const sizes = new Set([11, 12, 13, 14, 15, 16, 18, 20, 28, 44, 48, 72]);
-  for (const f of files) {
-    const css = read(f).replace(/\/\*[\s\S]*?\*\//gu, '');
-    for (const m of css.matchAll(/font-size:\s*(\d+(?:\.\d+)?)px|font:\s*(?:(?:italic|normal|oblique)\s+)?(?:(?:\d{3}|bold|normal)\s+)?(\d+(?:\.\d+)?)px/gu)) {
-      const px = Number(m[1] ?? m[2]);
-      assert.ok(sizes.has(px), `${f}：字号 ${px}px 不在刻度里`);
-    }
-    for (const m of css.matchAll(/(?<![\w-])(?:padding|margin|gap|row-gap|column-gap)(?:-[a-z-]+)?\s*:\s*([^;{}]+)/gu)) {
-      const val = m[1].replace(/(?:calc|var|min|max|clamp)\([^()]*(?:\([^()]*\)[^()]*)*\)/gu, '');
-      for (const n of val.matchAll(/(?<![\w.])-?(\d+(?:\.\d+)?)px\b/gu)) {
-        const px = Number(n[1]);
-        assert.ok(Number.isInteger(px) && ([0, 1, 2, 6, 10].includes(px) || px % 4 === 0), `${f}：间距 ${px}px（${m[0].slice(0, 60)}）`);
-      }
+/* ---------- 全量 CSS 样式刻度与去 AI 味静态守卫（PostCSS AST，覆盖 web/client/src 全部样式表） ---------- */
+
+const ALLOWED_FONT_SIZES = new Set([11, 12, 13, 14, 15, 16, 18, 20, 28, 44]);
+const ALLOWED_FONT_WEIGHTS = new Set(['400', '500', '600', 'normal', 'inherit', 'initial', 'unset', 'revert']);
+const SPACING_PROP_RE = /^(?:padding|margin)(?:-(?:top|right|bottom|left|inline|inline-start|inline-end|block|block-start|block-end))?$|^(?:row-|column-)?gap$/u;
+const COLOR_TOKEN_RE = /var\(\s*--(?:ui-brand(?:-[\w-]+)?|ui-ok(?:-[\w-]+)?|ui-warn(?:-[\w-]+)?|ui-err(?:-[\w-]+)?|ui-ring|a[12]|ac|accent(?:-t)?|ok|done|wait|warn|fail|err|run|st-[\w-]+|im-forward-gold|t-badge-[\w-]+)\b/iu;
+const PURPLE_NAME_RE = /\b(?:purple|violet|indigo|fuchsia|magenta|blueviolet|mediumpurple|rebeccapurple|plum|orchid|lavender)\b/iu;
+const STRIPE_EXEMPT_SEL_RE = /\bblockquote\b|\.(?:rm-quote|im-reply-preview|nr-aiedit-quote|im-fwd-body|im-fwd-link|im-msg-quote|um-quote|nr-cmt-quote|im-rich-quote|mdc(?:-warning|-caution)?|uib-callout|qb-bubble|cb-ask|drop-before|drop-after|ad-log-lines|has-conflict|aut-sub-fold|aut-scope-sub|wf-sub-fold|ws-prev|twk-turn-detail|act-body|att-panel)\b/u;
+const AVATAR_GRADIENT_WHITELIST = new Set(['.rm-av.butler', '.rm-av.lead', '.rm-av.topic']);
+
+/** 按顶层逗号切分 CSS 值（忽略括号内逗号） */
+function splitTopLevelCommas(str) {
+  const parts = [];
+  let depth = 0;
+  let cur = '';
+  for (const ch of str) {
+    if (ch === '(') depth += 1;
+    else if (ch === ')' && depth > 0) depth -= 1;
+    if (ch === ',' && depth === 0) {
+      parts.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
     }
   }
+  if (cur.trim()) parts.push(cur.trim());
+  return parts;
+}
+
+/** 展开嵌套规则的完整选择器 */
+function fullRuleSelector(node) {
+  const chain = [];
+  for (let p = node; p && p.type !== 'root'; p = p.parent) {
+    if (p.type === 'rule') chain.unshift(p.selector.replace(/\s+/gu, ' ').trim());
+  }
+  return chain.join(' ');
+}
+
+function insideAtRule(node, nameRe) {
+  for (let p = node.parent; p && p.type !== 'root'; p = p.parent) {
+    if (p.type === 'atrule' && nameRe.test(p.name)) return true;
+  }
+  return false;
+}
+
+/** 从十六进制或 rgb()/rgba() 提取 RGB 三通道，判断是否为紫色/蓝紫/洋红系（H ∈ [245°, 315°], S >= 25%） */
+function extractRgbTriples(text) {
+  const out = [];
+  for (const m of text.matchAll(/#([0-9a-fA-F]{3,8})\b/gu)) {
+    const h = m[1];
+    if (h.length === 3 || h.length === 4) {
+      out.push([parseInt(h[0] + h[0], 16), parseInt(h[1] + h[1], 16), parseInt(h[2] + h[2], 16)]);
+    } else if (h.length === 6 || h.length === 8) {
+      out.push([parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)]);
+    }
+  }
+  for (const m of text.matchAll(/rgba?\(\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)/gu)) {
+    out.push([Number(m[1]), Number(m[2]), Number(m[3])]);
+  }
+  return out;
+}
+
+function rgbToHsl(r, g, b) {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const d = max - min;
+  const l = (max + min) / 2;
+  if (d === 0) return [0, 0, l * 100];
+  const s = d / (1 - Math.abs(2 * l - 1));
+  let h = 0;
+  if (max === rn) h = ((gn - bn) / d) % 6;
+  else if (max === gn) h = (bn - rn) / d + 2;
+  else h = (rn - gn) / d + 4;
+  h *= 60;
+  if (h < 0) h += 360;
+  return [h, s * 100, l * 100];
+}
+
+function isPurpleColor(text) {
+  if (PURPLE_NAME_RE.test(text)) return true;
+  for (const [r, g, b] of extractRgbTriples(text)) {
+    const [h, s] = rgbToHsl(r, g, b);
+    if (s >= 25 && h >= 245 && h <= 315) return true;
+  }
+  for (const m of text.matchAll(/hsla?\(\s*(\d+(?:\.\d+)?)(?:deg)?\s*[,\s]\s*(\d+(?:\.\d+)?)%/gu)) {
+    const h = Number(m[1]) % 360;
+    const s = Number(m[2]);
+    if (s >= 25 && h >= 245 && h <= 315) return true;
+  }
+  return false;
+}
+
+function isNeutralDarkColor(text) {
+  const clean = text.replace(/\binset\b/giu, '').replace(/(?<![\w.-])-?\d+(?:\.\d+)?(?:px|rem|em)\b/gu, '').trim();
+  if (!clean || /^(?:black|transparent|rgba?\(\s*0\s*[,\s]\s*0\s*[,\s]\s*0\b|#000(?:000)?(?:[0-9a-f]{2})?)$/iu.test(clean)) return true;
+  if (/hsla?\(\s*0(?:\s+0%\s+0%|\s*,\s*0%\s*,\s*0%)/iu.test(clean)) return true;
+  if (/color-mix\([^)]*\b(?:black|#000)\b[^)]*\)/iu.test(clean) && !COLOR_TOKEN_RE.test(clean)) return true;
+  if (COLOR_TOKEN_RE.test(clean)) return false;
+  const rgbs = extractRgbTriples(clean);
+  if (rgbs.length > 0) {
+    return rgbs.every(([r, g, b]) => Math.max(r, g, b) - Math.min(r, g, b) <= 30 && Math.max(r, g, b) <= 65);
+  }
+  return !/#|rgb|hsl|var\(/iu.test(clean);
+}
+
+function isColoredValue(text) {
+  if (COLOR_TOKEN_RE.test(text)) return true;
+  for (const [r, g, b] of extractRgbTriples(text)) {
+    if (Math.max(r, g, b) - Math.min(r, g, b) > 30) return true;
+  }
+  return /\b(?:red|blue|green|orange|purple|violet|indigo|amber|cyan|teal|pink|rose|gold)\b/iu.test(text);
+}
+
+function isValidSpacingPx(px) {
+  const n = Math.abs(px);
+  return Number.isInteger(n) && ([0, 1, 2, 6, 10].includes(n) || n % 4 === 0);
+}
+
+/** 审计单份 CSS 的字号、字重与间距刻度（含 --fs-*、--fw-*、--sp-* 令牌定义与 calc() 内 px） */
+function auditStyleScale(css, file) {
+  const out = [];
+  const root = postcss.parse(css, { from: file });
+  const push = (rule, decl, detail) => out.push({
+    rule,
+    file,
+    line: decl.source?.start?.line ?? 0,
+    sel: fullRuleSelector(decl.parent),
+    detail,
+  });
+
+  root.walkDecls((decl) => {
+    const prop = decl.prop.toLowerCase();
+    const val = decl.value.trim();
+    const inFontFace = insideAtRule(decl, /^font-face$/iu);
+
+    // 1. 字号刻度 + --fs-* 令牌
+    if (prop === 'font-size' || prop.startsWith('--fs-')) {
+      if (/\b\d+(?:\.\d+)?rem\b/iu.test(val)) {
+        push('font-size', decl, `${prop}: ${val}（禁用 rem 字号）`);
+      }
+      for (const m of val.matchAll(/(?<![\w.-])(\d+(?:\.\d+)?)px\b/gu)) {
+        const px = Number(m[1]);
+        if (!ALLOWED_FONT_SIZES.has(px)) push('font-size', decl, `${prop}: ${val}（${px}px 不在刻度）`);
+      }
+    } else if (prop === 'font') {
+      const noLh = val.replace(/\/\s*[\d.]+(?:px|rem|em|%)?/gu, '');
+      if (/\b\d+(?:\.\d+)?rem\b/iu.test(noLh)) {
+        push('font-size', decl, `font: ${val}（禁用 rem 字号）`);
+      }
+      for (const m of noLh.matchAll(/(?<![\w.-])(\d+(?:\.\d+)?)px\b/gu)) {
+        const px = Number(m[1]);
+        if (!ALLOWED_FONT_SIZES.has(px)) push('font-size', decl, `font: ${val}（${px}px 不在刻度）`);
+      }
+      if (/(?:^|\s)(?:bold|bolder|lighter|100|200|300|550|650|700|800|900)(?:\s|$)/iu.test(noLh)) {
+        push('font-weight', decl, `font: ${val}（中文字重只允许 400/500/600）`);
+      }
+    }
+
+    // 2. 字重白名单 + --fw-* 令牌（跳过 @font-face 可变字体范围）
+    if (!inFontFace && (prop === 'font-weight' || prop.startsWith('--fw-'))) {
+      const ok = ALLOWED_FONT_WEIGHTS.has(val.toLowerCase()) || /^var\(\s*--fw-[\w-]+(?:\s*,\s*(?:400|500|600))?\s*\)$/u.test(val);
+      if (!ok) push('font-weight', decl, `${prop}: ${val}（只允许 400/500/600 或 --fw-*）`);
+    }
+
+    // 3. 间距刻度 + --sp-* 令牌（包含 calc/min/max/clamp 内部 px 字面量，禁 rem）
+    if (SPACING_PROP_RE.test(prop) || /^--sp-\d+$/u.test(prop)) {
+      if (/\b\d+(?:\.\d+)?rem\b/iu.test(val)) {
+        push('spacing', decl, `${prop}: ${val}（禁用 rem 间距）`);
+      }
+      const noVar = val.replace(/var\([^()]*(?:\([^()]*\)[^()]*)*\)/gu, '');
+      for (const m of noVar.matchAll(/(?<![\w.])-?(\d+(?:\.\d+)?)px\b/gu)) {
+        const px = Number(m[1]);
+        if (!isValidSpacingPx(px)) push('spacing', decl, `${prop}: ${val}（${px}px 不在 4px 刻度/半档内）`);
+      }
+    }
+  });
+  return out;
+}
+
+/** 审计单份 CSS 的去 AI 味装饰性反例 */
+function auditAntiAiTaste(css, file) {
+  const out = [];
+  const root = postcss.parse(css, { from: file });
+  const push = (rule, node, detail) => out.push({
+    rule,
+    file,
+    line: node.source?.start?.line ?? 0,
+    sel: node.type === 'rule' ? fullRuleSelector(node) : fullRuleSelector(node.parent),
+    detail,
+  });
+
+  root.walkRules((rule) => {
+    if (/\.cv\.cv(?![\w-])/u.test(rule.selector)) {
+      push('cv-boost', rule, `禁止 .cv.cv 提权覆盖：${rule.selector}`);
+    }
+    const sel = fullRuleSelector(rule);
+    // 检测靠左窄伪元素彩色装饰竖条（如 .card::before { width: 3px; left: 0; background: var(--ui-brand) }）
+    if (/::?(?:before|after)\b/u.test(sel) && !STRIPE_EXEMPT_SEL_RE.test(sel)) {
+      const decls = {};
+      rule.each((n) => { if (n.type === 'decl') decls[n.prop.toLowerCase()] = n.value.trim(); });
+      const wMatch = /^(\d+(?:\.\d+)?)px$/u.exec(decls.width || '');
+      const w = wMatch ? Number(wMatch[1]) : 0;
+      const bg = decls.background || decls['background-color'] || '';
+      const atLeft = decls.left === '0' || decls.left === '0px' || decls['inset-inline-start'] === '0' || decls['inset-inline-start'] === '0px';
+      const vertical = (decls.top !== undefined && decls.bottom !== undefined) || decls.height === '100%';
+      if (w >= 2 && w <= 6 && atLeft && vertical && isColoredValue(bg)) {
+        push('card-left-stripe', rule, `${sel} 靠左 ${w}px 彩色装饰竖条（${bg}）`);
+      }
+    }
+  });
+
+  root.walkDecls((decl) => {
+    const prop = decl.prop.toLowerCase();
+    const val = decl.value.trim();
+    const sel = fullRuleSelector(decl.parent);
+
+    // 1. transition: all / transition-property: all
+    if ((prop === 'transition' || prop === 'transition-property') && /(?:^|,|\s)all(?:\s|,|$)/iu.test(val)) {
+      push('transition-all', decl, `${prop}: ${val}`);
+    }
+
+    // 2. background-clip: text
+    if ((prop === 'background-clip' || prop === '-webkit-background-clip') && /\btext\b/iu.test(val)) {
+      push('text-gradient', decl, `${prop}: ${val}`);
+    }
+
+    // 3. --glow 非 0 与装饰性外发光（彩色 blur > 0 的 box-shadow / --*shadow* / drop-shadow）
+    if (prop === '--glow' && val !== '0') {
+      push('outer-glow', decl, `--glow 必须归零，实际 ${val}`);
+    }
+    if ((prop === 'box-shadow' || (prop.startsWith('--') && prop.includes('shadow') && prop !== '--tw-prose-kbd-shadows'))
+        && val !== 'none' && !/^var\([^)]+\)$/u.test(val)) {
+      for (const layer of splitTopLevelCommas(val)) {
+        const stripped = layer.replace(/(?:rgba?|hsla?|color-mix|var)\([^()]*(?:\([^()]*\)[^()]*)*\)/gu, ' ');
+        const lens = [...stripped.matchAll(/(?<![\w.-])(-?\d+(?:\.\d+)?)(?:px)?\b/gu)].map((m) => Number(m[1]));
+        const blur = lens.length >= 3 ? lens[2] : 0;
+        if (blur > 0 && !isNeutralDarkColor(layer)) {
+          push('outer-glow', decl, `${prop} 含彩色外发光（blur=${blur}px）：${layer.slice(0, 80)}`);
+        }
+        // 卡片左侧 inset 2px+ 彩条
+        if (/\binset\b/iu.test(layer) && lens.length >= 2 && lens[0] >= 2 && lens[1] === 0 && blur === 0
+            && isColoredValue(layer) && !STRIPE_EXEMPT_SEL_RE.test(sel)) {
+          push('card-left-stripe', decl, `${prop} 含左侧彩色竖条：${layer.slice(0, 80)}`);
+        }
+      }
+    }
+    if (prop === 'filter' && /drop-shadow\(/iu.test(val) && !isNeutralDarkColor(val)) {
+      push('outer-glow', decl, `filter 含彩色 drop-shadow 发光：${val.slice(0, 80)}`);
+    }
+
+    // 4. 紫色渐变与非遮罩多色装饰渐变（含 CSS 自定义属性）
+    if (/(?:linear|radial|conic)-gradient\(/iu.test(val)) {
+      const isMask = prop === 'mask-image' || prop === '-webkit-mask-image';
+      if (isPurpleColor(val)) {
+        push('purple-gradient', decl, `${prop} 含紫/蓝紫系渐变：${val.slice(0, 90)}`);
+      } else if (!isMask && !/transparent/iu.test(val) && !AVATAR_GRADIENT_WHITELIST.has(sel)) {
+        push('purple-gradient', decl, `${prop} 含非遮罩装饰渐变：${val.slice(0, 90)}`);
+      }
+    }
+
+    // 5. 卡片左侧彩色竖条（border-left / border-inline-start >= 2px 彩色）
+    if ((prop === 'border-left' || prop === 'border-inline-start') && !STRIPE_EXEMPT_SEL_RE.test(sel)) {
+      const wMatch = /\b(\d+(?:\.\d+)?)px\b/u.exec(val);
+      const w = wMatch ? Number(wMatch[1]) : 0;
+      if (w >= 2 && isColoredValue(val)) {
+        push('card-left-stripe', decl, `${prop}: ${val}`);
+      }
+    } else if ((prop === 'border-left-color' || prop === 'border-inline-start-color') && !STRIPE_EXEMPT_SEL_RE.test(sel)) {
+      if (isColoredValue(val)) {
+        const siblingWidth = [];
+        decl.parent.each((n) => {
+          if (n.type === 'decl' && (n.prop.toLowerCase() === 'border-left-width' || n.prop.toLowerCase() === 'border-left')) {
+            siblingWidth.push(n.value);
+          }
+        });
+        const thin = siblingWidth.some((w) => /\b1px\b/u.test(w));
+        if (!thin) push('card-left-stripe', decl, `${prop}: ${val}`);
+      }
+    }
+
+    // 6. 重度毛玻璃（blur > 8px）
+    if (prop === 'backdrop-filter' || prop === '-webkit-backdrop-filter') {
+      const bm = /blur\(\s*(\d+(?:\.\d+)?)px\s*\)/iu.exec(val);
+      if (bm && Number(bm[1]) > 8) {
+        push('heavy-blur', decl, `${prop}: ${val}（超过 8px 重度毛玻璃）`);
+      }
+    }
+  });
+  return out;
+}
+
+/**
+ * 现存历史残留只减不增清单（不改业务页面视觉样式的前提下精确锁定，避免误报同时杜绝蔓延；
+ * 后续若清理其中任意一项，本测试会主动提醒把对应条数减 1 收紧）：
+ * 键格式：`${file}|${rule}|${sel}` -> 允许存在的精确条数。
+ */
+const KNOWN_STYLE_DEBT = {
+  'cv/notes.css|font-size|.cv .nr-cmt-dot': 1,
+  'cv/m/mobile-v4.css|spacing|.cv.m .m-tabbar': 1,
+  'cv/secondary-compat.css|outer-glow|.cv .rtl-tick.live': 1,
+  'cv/imChat.css|purple-gradient|.cv .im-shell': 1,
+  'cv/imChat.css|purple-gradient|.cv.light .im-shell': 1,
+  'cv/recover.css|card-left-stripe|.cv .pj-halt': 1,
+  'cv/m/shell.css|heavy-blur|.cv.m .sw-btn.float': 2,
+};
+
+test('网页工作台全量 CSS 样式刻度与去 AI 味静态守卫（全量 89 份 CSS，无误报且只减不增）', () => {
+  const files = walkAllCss();
+  assert.ok(files.length >= 89, `全量样式表数量不足：${files.length}`);
+  const findings = files.flatMap((f) => {
+    const css = read(f);
+    return [...auditStyleScale(css, f), ...auditAntiAiTaste(css, f)];
+  });
+  const counts = new Map();
+  for (const item of findings) {
+    const k = `${item.file}|${item.rule}|${item.sel}`;
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  const extra = [];
+  for (const item of findings) {
+    const k = `${item.file}|${item.rule}|${item.sel}`;
+    const allow = KNOWN_STYLE_DEBT[k] ?? 0;
+    if ((counts.get(k) ?? 0) > allow) {
+      extra.push(`${item.file}:${item.line} [${item.rule}] (${item.sel}) ${item.detail}`);
+    }
+  }
+  assert.deepEqual(extra, [], `发现新增样式刻度或去 AI 味违规：\n${extra.join('\n')}`);
+  const cleaned = [];
+  for (const [k, allow] of Object.entries(KNOWN_STYLE_DEBT)) {
+    const actual = counts.get(k) ?? 0;
+    if (actual < allow) cleaned.push(`${k}：${allow} → ${actual}`);
+  }
+  assert.deepEqual(cleaned, [], `历史残留已减少，请同步收紧 KNOWN_STYLE_DEBT：\n${cleaned.join('\n')}`);
+});
+
+test('样式刻度与去 AI 味静态守卫正反例自测：违规写法必拦、合法功能写法零误报', () => {
+  // 1. 字号刻度反例与正例
+  const badFont = auditStyleScale('.cv .a{font-size:17px}.cv .b{font:var(--fw-semibold) 10px/14px var(--font)}.cv .c{font-size:0.875rem}:root{--fs-bad:72px}', 'cv/demo.css');
+  assert.equal(badFont.filter((x) => x.rule === 'font-size').length, 4);
+  const okFont = auditStyleScale('.cv .a{font-size:14px;font:var(--fw-medium) var(--fs-xs)/19px var(--font)}:root{--fs-sm:14px}', 'cv/demo.css');
+  assert.deepEqual(okFont, []);
+
+  // 2. 字重白名单反例与正例
+  const badWeight = auditStyleScale('.cv .a{font-weight:700}.cv .b{font-weight:800}.cv .c{font:italic bold 14px sans-serif}:root{--fw-bad:700}', 'cv/demo.css');
+  assert.equal(badWeight.filter((x) => x.rule === 'font-weight').length, 4);
+  const okWeight = auditStyleScale('@font-face{font-family:Demo;font-weight:100 900}.cv .a{font-weight:var(--fw-semibold)}.cv .b{font-weight:500}', 'cv/demo.css');
+  assert.deepEqual(okWeight, []);
+
+  // 3. 间距刻度反例与正例（含 calc 内部 px、逻辑属性与 --sp-*）
+  const badSpace = auditStyleScale('.cv .a{padding:8px 12px calc(7px + var(--sa-b))}.cv .b{padding-inline:5px;margin-block:1rem}:root{--sp-9:14px}', 'cv/demo.css');
+  assert.equal(badSpace.filter((x) => x.rule === 'spacing').length, 4);
+  const okSpace = auditStyleScale('.cv .a{padding:10px 12px calc(8px + var(--sa-b));row-gap:6px;margin-inline:auto}:root{--sp-2:8px}', 'cv/demo.css');
+  assert.deepEqual(okSpace, []);
+
+  // 4. 装饰性外发光反例与正例
+  const badGlow = auditAntiAiTaste('.cv{--glow:1}.cv .a{box-shadow:0 0 8px var(--ui-brand)}.cv .b{box-shadow:0 4px 16px rgba(99,102,241,0.35)}.cv .c{filter:drop-shadow(0 0 8px #8b5cf6)}', 'cv/demo.css');
+  assert.equal(badGlow.filter((x) => x.rule === 'outer-glow').length, 4);
+  const okGlow = auditAntiAiTaste('.cv{--glow:0}.cv .a:focus-visible{box-shadow:0 0 0 2px var(--ui-ring)}.cv .b{box-shadow:0 12px 32px rgba(17,19,24,0.12)}', 'cv/demo.css');
+  assert.deepEqual(okGlow, []);
+
+  // 5. 紫色渐变与装饰渐变反例与正例
+  const badGrad = auditAntiAiTaste('.cv .a{--banner:linear-gradient(135deg,rgba(116,170,255,0.24),rgba(167,139,250,0.16))}.cv .b{background:linear-gradient(90deg,#6366f1,#8b5cf6)}.cv .c{background:radial-gradient(circle,purple,transparent)}', 'cv/demo.css');
+  assert.equal(badGrad.filter((x) => x.rule === 'purple-gradient').length, 3);
+  const okGrad = auditAntiAiTaste('.cv .a{background:linear-gradient(90deg,transparent,var(--ui-surface) 20px)}.cv .b{mask-image:linear-gradient(to right,black 80%,transparent)}', 'cv/demo.css');
+  assert.deepEqual(okGrad, []);
+
+  // 6. 卡片左侧彩色竖条反例与正例
+  const badStripe = auditAntiAiTaste('.cv .st-card{border-left:3px solid var(--ui-brand)}.cv .nb-row{border-inline-start:4px solid #3b82f6}.cv .demo-card::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--fail)}.cv .demo-row{box-shadow:inset 3px 0 0 var(--ui-brand)}', 'cv/demo.css');
+  assert.equal(badStripe.filter((x) => x.rule === 'card-left-stripe').length, 4);
+  const okStripe = auditAntiAiTaste('.cv blockquote{border-left:2px solid var(--line2)}.cv .rp{border-left:1px solid var(--ui-line)}.cv .mcv-item.has-conflict{box-shadow:inset 2px 0 0 var(--ui-warn)}.cv .rm-quote{border-left:3px solid var(--accent-t)}', 'cv/demo.css');
+  assert.deepEqual(okStripe, []);
+
+  // 7. transition: all / background-clip: text / .cv.cv / 重度毛玻璃反例与正例
+  const badMisc = auditAntiAiTaste('.cv.cv .a{transition:all .2s;transition-property:all;-webkit-background-clip:text;backdrop-filter:blur(16px)}', 'components/ui/demo.css');
+  assert.deepEqual(badMisc.map((x) => x.rule).sort(), ['cv-boost', 'heavy-blur', 'text-gradient', 'transition-all', 'transition-all']);
+  const okMisc = auditAntiAiTaste('.cv .a{transition:opacity .15s ease;backdrop-filter:blur(4px)}', 'components/ui/demo.css');
+  assert.deepEqual(okMisc, []);
 });
 
 test('看板首屏不再被字体和额度胶囊挤动（T1253）', () => {

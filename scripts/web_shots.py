@@ -70,9 +70,15 @@ GROUP = "oc_demo_group"
 GROUP_KEY = "c_" + __import__("hashlib").sha256(GROUP.encode()).hexdigest()[:10]
 PAGES = {"board": "/", "project": f"/projects/{PID}", "hall": "/butler", "topic": "/topics/" + "7" * 32}
 README_PAGES = ("board", "project", "hall", "topic")  # The default: the README's.
-EXTRA = {"pins": "/", "pinlist": "/topics", "assist": "/settings/config", "proxy": "/settings/proxy", "tidy": "/", "memory": "/memory", "quota": "/settings/quota", "rail": "/",
-         "devices": "/settings/workspace?at=devices", "rules": "/settings/workspace?at=rules", "turns": "/settings/workspace?at=turns", "usage": "/settings/usage?r=today", "usage30": "/settings/usage?r=30",
-         "usage_cal": "/settings/usage?r=7", "usage_table": "/settings/usage?r=7",
+EXTRA = {"pins": "/", "pinlist": "/topics", "assist": "/settings/config", "proxy": "/settings/proxy", "tidy": "/",
+         "memory": "/settings/memory", "memory_review": "/settings/memory/review", "memory_log": "/settings/memory/log",
+         "quota": "/settings/quota", "rail": "/", "lobby": "/lobby", "activity": "/activity",
+         "general": "/settings/general", "autonomy": "/settings/autonomy",
+         "plugins": "/settings/plugins", "plugin_detail": "/settings/plugins/demo-browser",
+         "upgrade": "/settings/upgrade", "about": "/settings/upgrade?at=about", "pmemory": f"/projects/{PID}/memory",
+         "devices": "/settings/workspace?at=devices", "rules": "/settings/workspace?at=rules", "turns": "/settings/workspace?at=turns",
+         "usage": "/settings/usage?r=today", "usage30": "/settings/usage?r=30", "usage90": "/settings/usage?r=90",
+         "usage_report": "/settings/usage?r=90", "usage_cal": "/settings/usage?r=7", "usage_table": "/settings/usage?r=7",
          "schedules": "/schedules", "schedule_form": "/schedules",
          "session": "/butler", "leadsession": f"/projects/{PID}/chat", "topicsession": "/topics/" + "7" * 32,
          # The rest of the page's routes, for --against (a change of styles reaches every page): 专项一览, 搜索, 新话题, 话题.
@@ -82,23 +88,34 @@ EXTRA = {"pins": "/", "pinlist": "/topics", "assist": "/settings/config", "proxy
          "groups": "/", "grouplist": "/topics", "groupone": "/topics?group=" + GROUP_KEY, "grouptopic": "/topics/" + "b" * 32,
          # 专项简报（时间轴、预计与实际、token 表），和停住的话题（结论带里的恢复按钮）：手机上都出过框、被裁过
          "brief": f"/projects/{PID}/brief", "stopped": "/topics/" + "5" * 32}
+# 现行常用活跃路由巡检集合（--pages active）：主工作区核心页 + 设置核心子页（含托管、插件、战报与明细、新版记忆、工作空间、额度、更新）
+ACTIVE_PAGES = ("board", "lobby", "hall", "activity", "project", "brief", "pmemory", "topic", "topics", "projects",
+                "search", "new", "schedules", "general", "assist", "autonomy", "proxy", "devices", "memory",
+                "memory_review", "plugins", "plugin_detail", "usage_report", "usage_table", "quota", "upgrade", "about")
 FOCUS = {"tidy": ".td-panel", "rail": ".br-del", "usage_table": ".us-table", "rules": "#ws-rules", "turns": "#ws-turns"}  # What of the page is shot (scrolled to).
 # Done on the page before it is shot: 账号与额度 opens the gateway's pool (folded by default) to show its rows under the averages.
 PREPARE = {"quota": "() => { for (const row of document.querySelectorAll('.mq-fold')) { if (row.textContent.includes('Claude 网关')) row.click(); } }",
            # 记忆: 展开待确认建议，让截图直接看到推断全局、放行授权与重复收起审查。
-           "memory": "() => { for (const b of document.querySelectorAll('button')) { if (b.textContent.includes('展开逐条处理')) { b.click(); break; } } }",
+           "memory": "() => { const t = document.querySelector('[data-testid=memory-review-toggle]'); if (t) { t.click(); return; }"
+                     " for (const b of document.querySelectorAll('button')) { if (b.textContent.includes('展开逐条处理')) { b.click(); break; } } }",
            # 工作空间与设备: 展开训练机的监控趋势图，直接呈现 CPU/内存/磁盘曲线与常用路径。
            "devices": "() => { const btns = [...document.querySelectorAll('button')].filter(b => b.textContent.includes('展开趋势图')); if (btns[1]) btns[1].click(); else if (btns[0]) btns[0].click(); }",
            # 周期任务's form: 新建 opened, a rule picked, so its preview and the hint under 要做的事 show.
            "schedule_form": "() => { document.querySelector('[data-testid=schedule-new]')?.click(); }",
-           # 用量's calendar opened (T1010), its range the 7 days.
+           # 用量's calendar opened, its range the 7 days.
            "usage_cal": "() => document.querySelector('.us-pick')?.click()",
            # The list with a schedule's 最近 N 次 opened: a time skipped and why, a catch-up that failed.
            "schedules": "() => { for (const b of document.querySelectorAll('button')) { if (b.textContent.includes('最近')) b.click(); } }",
-           # 会话状态 (docs/ui.md U21): the chip on 大厅, 专项对话 and 话题页, opened.
-           "session": "() => document.querySelector('[data-testid=session-chip]')?.click()",
-           "leadsession": "() => document.querySelector('[data-testid=session-chip]')?.click()",
-           "topicsession": "() => document.querySelector('[data-testid=session-chip]')?.click()",
+           # 会话状态 (docs/ui.md U21): 桌面直接点页头胶囊，手机先展开更多抽屉再点。
+           "session": "async () => { const c = document.querySelector('[data-testid=session-chip]'); if (c && c.checkVisibility()) { c.click(); return; }"
+                      " document.querySelector('[data-testid=butler-more-btn]')?.click();"
+                      " await new Promise(r => setTimeout(r, 250)); document.querySelector('[data-testid=session-chip]')?.click(); }",
+           "leadsession": "async () => { const c = document.querySelector('[data-testid=session-chip]'); if (c && c.checkVisibility()) { c.click(); return; }"
+                          " document.querySelector('[data-testid=project-more]')?.click();"
+                          " await new Promise(r => setTimeout(r, 250)); document.querySelector('[data-testid=session-chip]')?.click(); }",
+           "topicsession": "async () => { const c = document.querySelector('[data-testid=session-chip]'); if (c && c.checkVisibility()) { c.click(); return; }"
+                           " document.querySelector('[data-testid=topic-more-btn]')?.click();"
+                           " await new Promise(r => setTimeout(r, 250)); document.querySelector('[data-testid=session-chip]')?.click(); }",
            # 角色规则 (docs/ui.md U31): 负责人 picked and a line added to its addition, so the count before a save shows.
            "rules": """() => { for (const b of document.querySelectorAll('[role=radio]')) { if (b.textContent === '负责人') b.click(); }
                const ta = document.querySelector('[data-testid=role-text-lead]'); if (!ta) return;
@@ -376,20 +393,262 @@ def demo_assist(state, now):
                           choose("Harness", "claude", [("claude", "Claude Code"), ("codex", "Codex")]),
                           choose("模型", "claude-opus-5-5", [("claude-opus-5-5", "Opus 5.5"), ("claude-sonnet-5-5", "Sonnet 5.5")]),
                           choose("思考预算", "xhigh", [("high", "high"), ("xhigh", "xhigh")])]}
+    from covey.app.web import web_rules
+    from covey.core import butler_settings, night_auto_advance
+    schedules_v2 = (
+        butler_settings.Schedule("workday_night", "工作日夜间", True, (1, 2, 3, 4, 5), "22:00", "09:00"),
+        butler_settings.Schedule("lunch_break", "午休", True, (1, 2, 3, 4, 5), "12:00", "13:30", level="light", wait_minutes=10),
+        butler_settings.Schedule("weekend", "周末", False, (6, 7), "10:00", "22:00"),
+    )
+    demo_autonomy = butler_settings.Autonomy(
+        default_level="standard",
+        scope_mode=butler_settings.ALL_EXCEPT,
+        schedules=schedules_v2,
+    )
+    demo_cfg = butler_settings.Settings(
+        digest_times="09:00,21:00",
+        quiet_hours="22:00-09:00",
+        auto_upgrade="04:30",
+        night_auto_advance=10,
+        wait_remind_minutes=15,
+        autonomy_v2=demo_autonomy,
+    )
+    window = night_auto_advance.hours_words(demo_cfg)
+    shown = night_auto_advance.older_view(demo_cfg, now)
+    night_row = cards.night_auto_advance_setting(shown, now)
+    recent_autonomy = {
+        "recent": [
+            {"token": "tokauto001", "topic_key": "8" * 32, "topic_number": 8, "title": "给订单接口补集成测试",
+             "pick": "默认：先补下单与取消用例（推荐）", "mode": "night", "level": "standard", "label": "工作日夜间",
+             "at": round(now - 3 * 3600), "state": "running", "state_label": "继续推进中", "can_stop": True, "can_override": True},
+            {"token": "tokauto002", "topic_key": "6" * 32, "topic_number": 6, "title": "升级依赖并跑回归",
+             "pick": "方案：只升小版本并跑全量回归（推荐）", "mode": "busy", "level": "light", "label": "午休",
+             "at": round(now - 26 * 3600), "state": "done", "state_label": "已做完", "can_stop": False, "can_override": False},
+        ],
+        "recent_total": 2,
+    }
+    overrides = {
+        "projects": [{"key": PID, "title": "demo-app 账号体系", "mode": "exempt", "level": None}],
+        "topics": [],
+        "topics_total": 0,
+        "picked": 0,
+        "exempt": 1,
+    }
     config = {"summary": "新话题 Claude Code · 管家 Opus 5.5", "topic": {"title": "新话题", "rows": [harness], "note": cards.TOPIC_NOTE},
               "next": ahead, "extensions": [extension],
               "main": {"title": "管家和负责人", "on": True, "rows": main, "note": cards.ROLES_NOTE},
               "assist": {"title": cards.SECTIONS[cards.ASSIST_PART], "note": cards.ASSIST_NOTE,
                          "words": "现在：轻的判断用 Codex · gpt-6-luna，整理用 Codex · gpt-6-astra。",
                          "rows": web_settings.rows_of([row]), "recent": assist.recent(state)},
+              "reminders": web_settings.rows_of([cards.digest_times_setting(demo_cfg), cards.quiet_hours_setting(demo_cfg)]),
+              "auto_upgrade": {**web_settings.row(cards.auto_upgrade_setting(demo_cfg), True),
+                               "when": web_rules.takes_effect(cards.AUTO_UPGRADE)},
+              "night_auto_advance": {**web_settings.row(night_row, True),
+                                     "when": web_rules.takes_effect(cards.NIGHT_AUTO_ADVANCE),
+                                     "minutes": 0 if night_row.current == "off" else int(night_row.current), "window": window},
+              "autonomy": web_settings.autonomy(shown, now, window, recent_autonomy),
+              "autonomy_v2": web_settings.autonomy_v2(demo_cfg, now, overrides),
               "more": [], "more_note": "", "locked": ""}
-    settings = {"tabs": [{"key": "config", "label": "模型"}, {"key": "proxy", "label": "代答"}], "feishu": "", "ops": list(web_sync.KINDS),
-                "config": config, "proxy": proxy}
+    about = {
+        "host": "demo-devbox",
+        "harnesses": ["Claude Code", "Codex"],
+        "down": [],
+        "groups": [{"name": "评测对齐群", "mode": "team"}],
+        "features": ["管家", "专项", "记忆", "周期任务", "托管与等待", "插件中心"],
+        "extensions": ["demo_anywhere"],
+        "state_dir": "/absolute/demo-state",
+        "hosting": {"status": "ok", "summary": "本地自托管运行正常", "next": ""},
+    }
+    settings = {"contract": web_sync.CONTRACT_VERSION,
+                "tabs": [{"key": "config", "label": "模型"}, {"key": "proxy", "label": "代答"}],
+                "feishu": "", "ops": list(web_sync.KINDS),
+                "config": config, "proxy": proxy, "about": about}
     tidy = {"proposals": [], "running": None, "updated_at": now,
             "last_run": {"run": "demo-run", "state": "failed", "why": "Codex 登录失效或没有权限", "why_code": "authentication_error",
                          "via": "codex", "model": "gpt-6-astra", "retry": False, "origin": "web", "at": now - 120,
                          "progress": {"done": 0, "total": 0, "current": ""}}}
     return [web_sync.item("settings", web_sync.SETTINGS_KEY, settings), web_sync.item("settings", web_sync.TIDY_KEY, tidy)]
+
+
+def demo_plugins(now):
+    """插件中心演示数据（/settings/plugins 与 /settings/plugins/demo-browser）：两个已安装非内置插件（一个运行正常带配置表单，
+    一个需重新登录展示提醒词），均为虚构演示名称。"""
+    from covey.core import web_sync
+    idx_items = [
+        {
+            "id": "demo-browser", "name": "内网文档浏览", "summary": "在后台无头浏览器中打开内网文档与网页，读取正文并截图",
+            "version": "1.4.2", "source": "official", "capabilities": ["connector", "declarative"],
+            "enabled": True, "status": "running", "auth_state": "signed_in", "attention": False,
+            "auth_account": "demo-user@example.com", "upgradable_to": "1.5.0", "market_id": "official-demo",
+            "updated_at": int(now - 3600),
+        },
+        {
+            "id": "demo-notes", "name": "周报摘录同步", "summary": "将话题结论与待办自动归档至团队文档库",
+            "version": "0.9.1", "source": "private", "capabilities": ["declarative"],
+            "enabled": True, "status": "running", "auth_state": "expired", "attention": True,
+            "attention_note": "授权令牌已过期，需重新扫码登录", "market_id": "official-demo",
+            "updated_at": int(now - 7200),
+        },
+    ]
+    markets = [{"id": "official-demo", "name": "Covey 演示插件市场", "kind": "official", "trusted": True, "status": "ok",
+                "last_synced_at": int(now - 600)}]
+    index_data = {
+        "v": 80, "attention_count": 1, "global_auto_upgrade": True, "items": idx_items,
+        "markets": markets, "active_ops": [], "rev": "demo-plg-idx-1",
+    }
+    browser_detail = {
+        "v": 80, "id": "demo-browser", "name": "内网文档浏览",
+        "summary": "在后台无头浏览器中打开内网文档与网页，读取正文并截图",
+        "enabled": True, "can_toggle": True, "status": "running", "status_note": "运行正常，已保持登录会话",
+        "pid_alive": True, "uptime_sec": 18420,
+        "auth_tracks": [{
+            "track_id": "sso", "label": "内网账号", "state": "signed_in", "account": "demo-user@example.com",
+            "hint": "会话在有效期内，到期前自动提醒续签", "can_login": True, "can_logout": True,
+        }],
+        "config_schema": {
+            "type": "object",
+            "properties": {
+                "timeout_sec": {"type": "integer", "title": "单页加载超时（秒）", "description": "页面首次打开等待上限", "default": 30},
+                "auto_close": {"type": "boolean", "title": "读取后自动关闭标签页", "description": "节省常驻浏览器内存占用", "default": True},
+                "allowed_hosts": {"type": "string", "title": "允许访问域名", "description": "逗号分隔，仅限演示域", "default": "docs.example.com"},
+            },
+        },
+        "config_values": {"timeout_sec": 30, "auto_close": True, "allowed_hosts": "docs.example.com"},
+        "secrets": [],
+        "meta": {
+            "version": "1.4.2", "publisher": "Covey Demo", "source": "official", "market_name": "Covey 演示插件市场",
+            "runtime_kind": "process", "capabilities": ["connector", "declarative"],
+            "permissions": [
+                {"scope": "network", "label": "仅访问已配置演示域名"},
+                {"scope": "storage", "label": "读写插件独立缓存目录"},
+            ],
+        },
+        "updates": {"can_update": True, "auto_upgrade": True, "can_rollback": False, "available_version": "1.5.0"},
+        "danger": {"can_uninstall": True, "has_data_dir": True, "data_size_hint": "14 MB"},
+        "rev": "demo-plg-browser-1",
+    }
+    notes_detail = {
+        "v": 80, "id": "demo-notes", "name": "周报摘录同步",
+        "summary": "将话题结论与待办自动归档至团队文档库",
+        "enabled": True, "can_toggle": True, "status": "running", "status_note": "等待重新授权后继续同步",
+        "auth_tracks": [{
+            "track_id": "oauth", "label": "文档库授权", "state": "expired", "hint": "上次授权已过期，点击扫码重新登录",
+            "login_label": "重新授权", "can_login": True, "can_logout": False,
+        }],
+        "config_values": {},
+        "secrets": [],
+        "meta": {
+            "version": "0.9.1", "publisher": "Covey Demo", "source": "private", "market_name": "Covey 演示插件市场",
+            "runtime_kind": "declarative", "capabilities": ["declarative"],
+            "permissions": [{"scope": "docs", "label": "写入指定演示文档目录"}],
+        },
+        "updates": {"can_update": False, "auto_upgrade": True, "can_rollback": False},
+        "danger": {"can_uninstall": True, "has_data_dir": False},
+        "rev": "demo-plg-notes-1",
+    }
+    return [
+        web_sync.item("settings", "plugin:index", index_data),
+        web_sync.item("settings", "plugin:item:demo-browser", browser_detail),
+        web_sync.item("settings", "plugin:item:demo-notes", notes_detail),
+    ]
+
+
+def demo_plugin_catalog(now):
+    """插件市场目录演示数据：用于本地截图拦截 catalog_fetch / market_sync，避免无 Bridge 时 25 秒超时报错。"""
+    markets = [{"id": "official-demo", "name": "Covey 演示插件市场", "kind": "official", "trusted": True, "status": "ok",
+                "last_synced_at": int(now - 600)}]
+    items = [
+        {
+            "id": "demo-calendar", "name": "日程冲突提醒", "summary": "在早晚汇总里附带今日日程空档与会议冲突提示",
+            "version": "1.1.0", "source": "official", "market_id": "official-demo", "market_name": "Covey 演示插件市场",
+            "publisher": "Covey Demo", "category": "tool", "capabilities": ["declarative"],
+            "verified": True, "permissions": [{"scope": "calendar", "label": "只读演示日程摘要"}],
+        },
+        {
+            "id": "demo-metrics", "name": "研发指标面板", "summary": "聚合构建时长、单测通过率与发布频次趋势",
+            "version": "2.0.3", "source": "official", "market_id": "official-demo", "market_name": "Covey 演示插件市场",
+            "publisher": "Covey Demo", "category": "connector", "capabilities": ["connector", "workbench"],
+            "verified": True, "permissions": [{"scope": "metrics", "label": "读取演示流水线指标"}],
+        },
+    ]
+    return {"markets": markets, "items": items, "fetched_at": int(now), "etag": "demo-catalog-v1"}
+
+
+def install_demo_outbox_routes(context, now):
+    """在自托管本地浏览器上下文拦截插件市场只读拉取（catalog_fetch / market_sync），直接返回演示市场目录。"""
+    catalog = demo_plugin_catalog(now)
+
+    def handle_outbox(route):
+        if route.request.method != "POST":
+            route.continue_()
+            return
+        try:
+            body = json.loads(route.request.post_data or "{}")
+        except (ValueError, TypeError):
+            route.continue_()
+            return
+        payload = body.get("payload") if isinstance(body, dict) else None
+        action = payload.get("action") if isinstance(payload, dict) else ""
+        if isinstance(body, dict) and body.get("kind") == "plugin_op" and action in ("catalog_fetch", "market_sync"):
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({
+                    "seq": 1,
+                    "op_id": str(body.get("op_id") or "demo-catalog"),
+                    "state": "done",
+                    "message": f"已加载 {len(catalog['items'])} 个市场插件",
+                    "data": catalog,
+                    "waited": True,
+                }, ensure_ascii=False),
+            )
+            return
+        route.continue_()
+
+    context.route("**/api/outbox*", handle_outbox)
+
+
+def demo_upgrade(now):
+    """版本与更新页演示数据（/settings/upgrade 与 /settings/upgrade?at=about）：展示可更新状态、提交摘要与交付流水线。"""
+    from covey.core import web_sync
+    data = {
+        "live": "2.4.0-beta.3 (a1b2c3d)",
+        "latest": "2.4.0-beta.4 (d4e5f6a)",
+        "live_version": "2.4.0-beta.3",
+        "latest_version": "2.4.0-beta.4",
+        "channel": "beta",
+        "available": True,
+        "bridge": {"current": "a1b2c3d", "latest": "d4e5f6a"},
+        "web": {"kind": "selfhost", "current": "a1b2c3d", "manual": False},
+        "count": 2,
+        "changes": [
+            {"repo": "covey", "sha": "d4e5f6a1", "subject": "补齐工作台常用路由巡检与战报五周期展示", "at": int(now - 3600)},
+            {"repo": "covey", "sha": "98765432", "subject": "优化移动端消息大厅与托管设置通纸排版", "at": int(now - 9 * 3600)},
+        ],
+        "releases": [
+            {
+                "version": "2.4.0-beta.4",
+                "date": time.strftime("%Y-%m-%d", time.localtime(now)),
+                "title": "工作台多周期战报与插件体验升级",
+                "highlights": ["用量战报补齐 30 天 / 90 天 / 全部五档周期", "插件列表支持市场目录即时检索与单页配置"],
+            },
+        ],
+        "checked_at": int(now - 300),
+        "checking": False,
+        "error": "",
+        "blocked": False,
+        "blockers": [],
+        "running": False,
+        "last": {"ok": True, "at": int(now - 86400), "to": "2.4.0-beta.3"},
+        "pipeline": {
+            "stages": [
+                {"key": "main", "label": "主干代码", "state": "done", "sha": "d4e5f6a"},
+                {"key": "bridge", "label": "本机服务", "state": "done", "sha": "a1b2c3d"},
+                {"key": "web", "label": "网页工作台", "state": "done", "sha": "a1b2c3d"},
+            ],
+        },
+    }
+    return [web_sync.item("settings", web_sync.UPGRADE_KEY, data)]
 
 
 def demo_devices(state, now, scratch):
@@ -506,16 +765,20 @@ def demo_usage(state, now):
            (t3, "codex", "gpt-6", 2), (t2, "claude", "claude-sonnet-5-5", 2)]
     start = time.localtime(now)
     n = 0
-    for back in range(1, 42):
-        day = time.mktime((start.tm_year, start.tm_mon, start.tm_mday - back, 10, 0, 0, 0, 0, -1))
+    for back in range(0, 96):
+        day = time.mktime((start.tm_year, start.tm_mon, start.tm_mday - back, 9, 0, 0, 0, 0, -1))
         busy = 1.0 if time.localtime(day).tm_wday < 5 else 0.35
         for topic, harness, model, weight in who:
             for _ in range(sum(1 for _ in range(weight) if rng.random() < 0.45 * busy)):
                 n += 1
-                at = day + rng.randint(0, 11 * 3600)
+                at = min(now - 600, day + rng.randint(0, 11 * 3600))
+                dur = rng.randint(90, 720)
                 tokens = int(rng.lognormvariate(12.6, 0.8))
                 write_job(state, f"k-u{n}", topic_id=topic, chat_id=CHAT, job_id=1000 + n, status="done", harness_id=harness, model=model,
-                          created_at=time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(at)), input_tokens=tokens,
+                          created_at=time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(at)),
+                          started_at=at, finished_at=at + dur,
+                          timings={"backend_started": at, "execution_finished": at + dur},
+                          input_tokens=tokens,
                           cache_read_tokens=int(tokens * rng.uniform(0.75, 0.93)), output_tokens=int(tokens * 0.03))
     return n
 
@@ -995,12 +1258,16 @@ def demo_extra(state, now, scratch, names, extra=()):
         demo_drafts(state, now)
     if any(name.startswith("usage") for name in names):
         demo_usage(state, now)
-    if "memory" in names:
+    if any(name in ("memory", "smemory", "memory_review", "memory_log") for name in names):
         demo_memory(state, now)
     if "quota" in names or "rail" in names:
         extra += demo_quota(state, now)
     if "schedules" in names or "schedule_form" in names:
         extra += demo_schedules(state, now)
+    if any(name in ("plugins", "plugin_detail", "lobby") for name in names):
+        extra += demo_plugins(now)
+    if any(name in ("upgrade", "about") for name in names):
+        extra += demo_upgrade(now)
     if "devices" in names:  # 工作空间 (路径与设备): its parts go into the 设置 item demo_assist made.
         parts = demo_devices(state, now, scratch)
         extra = [web_sync.item("settings", web_sync.SETTINGS_KEY,
@@ -1018,7 +1285,7 @@ def demo_extra(state, now, scratch, names, extra=()):
 def push(state, base, key_file, now, extra=()):
     """Push the demo with Covey's own sync (two passes: what the first look learned, the lead's project, goes too), and
     本周用量 as app/web/web_settings.py counts it (the Bridge pushes it with its settings, which this demo has none of)."""
-    from covey.app.panels import weekly_usage
+    from covey.app.panels import usage_report, weekly_usage
     from covey.app.web.web_sync import WebSync
     from covey.core import http_upstream, web_sync
     from covey.core.jobs import select_job_records
@@ -1045,8 +1312,10 @@ def push(state, base, key_file, now, extra=()):
              "history": weekly_usage.history(state, now, TITLES)}
     detail = weekly_usage.history(state, now, TITLES, detail=True)  # 用量明细 (v51), as app/web/web_settings.py usage_detail has it.
     detail = {"at": now, **{key: detail[key] for key in ("days", "first", "topics", "models", "projects")}}
+    report = usage_report.refresh(state, now, log=lambda *_: None)
     all_extra = [web_sync.item("settings", web_sync.USAGE_KEY, usage),
-                 web_sync.item("settings", web_sync.USAGE_DETAIL_KEY, detail), *extra]
+                 web_sync.item("settings", web_sync.USAGE_DETAIL_KEY, detail),
+                 web_sync.item("settings", web_sync.REPORT_KEY, report), *extra]
     chunk = 150
     for off in range(0, len(all_extra), chunk):
         sync.client.request("POST", "/sync/upsert", {"items": all_extra[off:off + chunk], "deleted": []})
@@ -1078,11 +1347,12 @@ def login(base, key):
     return name, value
 
 
-def shoot(base, cookie, out, browser, pages, variants=False):
-    """Each page at each size and theme; the T884 pages (EXTRA) as their FOCUS shows them, and with ``variants`` their
+def shoot(base, cookie, out, browser, pages, variants=False, now=None):
+    """Each page at each size and theme; the EXTRA pages as their FOCUS shows them, and with ``variants`` their
     samples (VARIANTS) too."""
     from playwright.sync_api import sync_playwright
     paths = {**PAGES, **EXTRA}
+    stamp = time.time() if now is None else now
     with sync_playwright() as pw:
         chromium = pw.chromium.launch(**({"executable_path": browser} if browser else {}))
         for size, options in SIZES.items():
@@ -1090,6 +1360,7 @@ def shoot(base, cookie, out, browser, pages, variants=False):
                 context = chromium.new_context(locale="zh-CN", timezone_id="Asia/Shanghai", **options)
                 context.add_cookies([{"name": cookie[0], "value": cookie[1], "url": base}])
                 context.add_init_script(f"try {{ localStorage.setItem('covey.theme', '{theme}'); localStorage.setItem('covey.lastWorkPath.v1', '/'); }} catch (e) {{}}")
+                install_demo_outbox_routes(context, stamp)
                 page = context.new_page()
                 for name in pages:
                     looks = [("A", None)] + ([(v, v) for v, sizes in VARIANTS.get(name, {}).items() if size in sizes]
@@ -1122,16 +1393,23 @@ def shoot(base, cookie, out, browser, pages, variants=False):
 MAX_SHIFT = 0.1
 # 对话不满一屏时，第一块离对话区上沿最多这么远（px；对话区自己的上边距 16px，T1070：以前贴底排，上面空一大块）
 MAX_FEED_GAP = 48
-STABLE_PAGES = {**PAGES, "running": "/topics/" + "8" * 32, "lead": f"/projects/{PID}/chat", "brief": f"/projects/{PID}/brief",
-                # Every other route (U27): 话题 as a page, 设置 (a list on a phone) and its pages, 专项一览, 搜索, 新话题, 周期任务
-                "topics": "/topics", "settings": "/settings", "config": "/settings/config", "usage": "/settings/usage?r=7",
+STABLE_PAGES = {**PAGES, "lobby": "/lobby", "activity": "/activity", "running": "/topics/" + "8" * 32,
+                "lead": f"/projects/{PID}/chat", "brief": f"/projects/{PID}/brief", "pmemory": f"/projects/{PID}/memory",
+                # Every active route: 话题列表, 设置及核心子页（通用/模型/托管与等待/代答/工作空间/记忆/插件/用量战报/额度/更新）, 专项一览, 搜索, 新话题, 周期任务
+                "topics": "/topics", "settings": "/settings", "general": "/settings/general", "config": "/settings/config",
+                "autonomy": "/settings/autonomy", "proxy": "/settings/proxy", "workspace": "/settings/workspace?at=devices",
+                "memory": "/settings/memory", "memory_review": "/settings/memory/review",
+                "plugins": "/settings/plugins", "plugin_detail": "/settings/plugins/demo-browser",
+                "usage": "/settings/usage?r=7", "usage90": "/settings/usage?r=90", "quota": "/settings/quota",
+                "upgrade": "/settings/upgrade",
                 "projects": "/projects", "search": "/search", "new": "/new", "schedules": "/schedules"}
 SCALE_PAGES = {
-    "board": "/", "hall": "/butler", "project": f"/projects/{PID}", "topic": "/topics/" + "7" * 32,
+    "board": "/", "lobby": "/lobby", "hall": "/butler", "project": f"/projects/{PID}", "topic": "/topics/" + "7" * 32,
     "running": f"/topics/{SCALE_RUNNING_ID}", "topics": "/topics", "projects": "/projects",
-    "settings": "/settings", "config": "/settings/config", "quota": "/settings/quota", "memory": "/settings/memory",
+    "settings": "/settings", "config": "/settings/config", "autonomy": "/settings/autonomy",
+    "plugins": "/settings/plugins", "quota": "/settings/quota", "memory": "/settings/memory",
 }
-SCALE_DATA = ("assist", "schedules", "usage", "drafts", "quota", "memory")
+SCALE_DATA = ("assist", "schedules", "usage", "drafts", "quota", "memory", "devices", "plugins", "upgrade")
 # 客户端切页路线（SPA 导航不刷新整页）：依次点击站内链接检查切页位移与 0 报错
 SCALE_SWITCHES = {
     "desktop": (
@@ -1150,26 +1428,25 @@ SCALE_SWITCHES = {
         ("switch_quota", '[data-testid="settings-nav-quota"]', "/settings/quota"),
     ),
     "phone": (
-        ("switch_hall", '[data-testid="switcher-butler-row"] a', "/butler"),
-        ("switch_topics", 'a[href="/topics"]', "/topics"),
-        ("switch_projects", 'a[href="/projects"]', "/projects"),
-        ("switch_settings", '[data-testid="switcher-nav-settings"]', "/settings"),
-        ("switch_board", '[data-testid="switcher-nav-board"]', "/"),
+        ("switch_lobby", '[data-testid="tab-lobby"]', "/lobby"),
+        ("switch_settings", '[data-testid="mobile-settings-btn"]', "/settings"),
+        ("switch_back_lobby", '.cv .mtop button[aria-label="返回"]', "/lobby"),
+        ("switch_hall", 'a[href="/butler"]', "/butler"),
+        ("switch_back_lobby_2", '.cv .mtop button[aria-label="返回"]', "/lobby"),
+        ("switch_board", '[data-testid="tab-board"]', "/"),
     ),
 }
-# The demo data those pages read, pushed as for --pages (设置's item, 周期任务, 用量), and 代发 drafts long enough to need
-# more than a phone's width (T1093: the 看板's row of them once made the whole page draggable sideways).
-STABLE_DATA = ("assist", "schedules", "usage", "drafts")
-# A phone's first-level pages: its navigation is only the tab bar at the bottom (U27), so each of them shows it.
-PHONE_FIRST = ("board", "hall", "projects", "topics", "settings")
+# The demo data those pages read, pushed before first-stage stability checks.
+STABLE_DATA = ("assist", "schedules", "usage", "drafts", "memory", "quota", "devices", "plugins", "upgrade")
+# 手机现行一级主屏只有两页（「消息」/lobby 与「看板」/），共享底部两标签栏 .m-tabbar；其余路由为纯净二级全屏页。
+PHONE_FIRST = ("lobby", "board")
 # 页面一载入就记布局位移（PerformanceObserver 的 layout-shift，最近有过输入的不算）
 SHIFTS = """(() => { window.__shifts = []; try { new PerformanceObserver((list) => { for (const e of list.getEntries())
     if (!e.hadRecentInput) window.__shifts.push({ v: e.value, n: (e.sources || []).map((s) => s.node && s.node.className
     ? String(s.node.className).slice(0, 40) : '').slice(0, 3) }); }).observe({ type: 'layout-shift', buffered: true }); } catch (e) {} })();"""
-# 各页自己竖着滚的那个滚动区（html、body 不滚，T1093）：横向越界时手指能把整页左右拖，露出右边一大块空白
-PAGE_SCROLLERS = ".cv :is(.nb-scroll, .tl-page, .pl-page, .feed, .st-wrap, .st-main, .st-gnav, .lx-page, .scroll, .a-prmob, .bo-page, .pm-scroll)"
-# 设置页的控件（T1237：扩展一节的几行套在量成 0 宽的盒子里，控件全被裁掉，那一节只剩大片空白）：画出来了的每个控件都要有宽度，
-# 也不被外面 overflow 是 hidden、clip 的盒子横着裁掉（auto、scroll 的能滚过去看，不算）
+# 各页自己竖着滚的那个滚动区（html、body 不滚）：横向越界时手指能把整页左右拖，露出右边一大块空白
+PAGE_SCROLLERS = ".cv :is(.nb-scroll, .m-scroll, .tl-page, .pl-page, .feed, .st-wrap, .st-main, .st-gnav, .lx-page, .scroll, .bo-page, .pm-scroll)"
+# 设置页的控件：画出来了的每个控件都要有宽度，也不被外面 overflow 是 hidden、clip 的盒子横着裁掉（auto、scroll 的能滚过去看，不算）
 SETTINGS_CONTROLS = ".cv :is(.st-wrap, .st-shell) :is(input, select, textarea, button)"
 LOOK = """() => { const PAGE_SCROLLERS = '""" + PAGE_SCROLLERS + """'; const de = document.documentElement;
     const h1 = [...document.querySelectorAll('.cv .main .hd h1')].find((e) => !e.closest('.kp-off')) || null;
@@ -1182,7 +1459,11 @@ LOOK = """() => { const PAGE_SCROLLERS = '""" + PAGE_SCROLLERS + """'; const de 
       return Math.min(r1.right, r2.right) - Math.max(r1.left, r2.left) > 1
         && Math.min(r1.bottom, r2.bottom) - Math.max(r1.top, r2.top) > 1;
     };
-    const cut = (e) => { const r = e.getBoundingClientRect(); if (r.width < 1) return true;
+    const srOnly = (e) => { const s = getComputedStyle(e); const r = e.getBoundingClientRect();
+      return s.clipPath === 'inset(50%)' || s.clip === 'rect(0px, 0px, 0px, 0px)'
+        || ((s.position === 'absolute' || s.position === 'fixed') && r.width <= 1 && r.height <= 1
+          && (s.overflowX === 'hidden' || s.overflowX === 'clip')); };
+    const cut = (e) => { if (srOnly(e)) return false; const r = e.getBoundingClientRect(); if (r.width < 1) return true;
       for (let p = e.parentElement; p && p !== document.body; p = p.parentElement) { const o = getComputedStyle(p).overflowX;
         if (o !== 'hidden' && o !== 'clip') continue; const q = p.getBoundingClientRect();
         if (Math.min(r.right, q.right) - Math.max(r.left, q.left) < r.width - 1) return true; } return false; };
@@ -1202,8 +1483,8 @@ LOOK = """() => { const PAGE_SCROLLERS = '""" + PAGE_SCROLLERS + """'; const de 
               title_w: h1 ? Math.round(h1.getBoundingClientRect().width) : null,
               title_cut: !!(h1 && h1.scrollWidth > h1.clientWidth + 1 && h1.getBoundingClientRect().width < 120),
               hd_overlap: rectsHit(hdPill, hdGoal) ? 'pill×goal' : '',
-              tabs: !!document.querySelector('.cv .nb-tabs a'),
-             switcher: !!document.querySelector('[data-testid="phone-switch-inline"], [data-testid="phone-switch-float"], [data-testid="mtop-switcher-btn"]'),
+              tabs: !!document.querySelector('.cv .m-tabbar a'),
+              legacy_tabs: !!document.querySelector('.cv .nb-tabs a'),
              input_px: box ? parseFloat(getComputedStyle(box).fontSize) : null,
              viewport: (document.querySelector('meta[name=viewport]') || {}).content || '',
              touch_action: getComputedStyle(de).touchAction }; }"""
@@ -1240,27 +1521,35 @@ def stability_problems(looks):
                     bad.append(f"{size} {name}: 页头状态胶囊与副文重叠（{look['hd_overlap']}）")
         if size == "phone":
             for name, look in pages.items():
-                if look["tabs"]:
-                    bad.append(f"phone {name}: 方向 B 已取消常驻底部标签栏，但页面仍渲染 .nb-tabs")
-            for name in ("topic", "running"):
+                if look.get("legacy_tabs"):
+                    bad.append(f"phone {name}: 仍渲染已下线的旧底部标签栏 .nb-tabs")
+                if name.startswith("switch_"):
+                    continue
+                if name in PHONE_FIRST:
+                    if not look["tabs"]:
+                        bad.append(f"phone {name}: 一级页缺少底部两标签栏 .m-tabbar")
+                elif look["tabs"]:
+                    bad.append(f"phone {name}: 二级页不应渲染底部标签栏 .m-tabbar")
+            for name in ("running", "hall", "activity", "lead"):
                 look = pages.get(name)
                 if look and (look["input_px"] or 0) < 16:
                     bad.append(f"phone {name}: 输入框 {look['input_px']}px，小于 16px（iOS 聚焦会放大整页）")
-            for name in PHONE_FIRST:
-                if pages.get(name) and pages[name].get("switcher") is False:
-                    bad.append(f"phone {name}: 一级页缺少方向 B 切换入口")
+            topic_look = pages.get("topic")
+            if topic_look and topic_look["input_px"] is not None and topic_look["input_px"] < 16:
+                bad.append(f"phone topic: 输入框 {topic_look['input_px']}px，小于 16px（iOS 聚焦会放大整页）")
             if any(look["touch_action"] != "pan-x pan-y" for look in pages.values()):
                 bad.append(f"phone: html 的 touch-action 不是 pan-x pan-y（{[look['touch_action'] for look in pages.values()]}）")
     return bad
 
 
-def stability(base, cookie, out, browser, *, scale=False):
+def stability(base, cookie, out, browser, *, scale=False, now=None):
     """Measure every page of STABLE_PAGES (or SCALE_PAGES + SPA route switches on 1440/1024/390 when ``scale`` is true),
     write stability.json, and return any rule violations."""
     from playwright.sync_api import sync_playwright
     looks = {}
     sizes = SCALE_SIZES if scale else SIZES
     pages = SCALE_PAGES if scale else STABLE_PAGES
+    stamp = time.time() if now is None else now
     with sync_playwright() as pw:
         chromium = pw.chromium.launch(**({"executable_path": browser} if browser else {}))
         for size, options in sizes.items():
@@ -1268,6 +1557,7 @@ def stability(base, cookie, out, browser, *, scale=False):
             context.add_cookies([{"name": cookie[0], "value": cookie[1], "url": base}])
             context.add_init_script("try { localStorage.setItem('covey.theme', 'dark'); localStorage.setItem('covey.lastWorkPath.v1', '/'); } catch (e) {}")
             context.add_init_script(SHIFTS)
+            install_demo_outbox_routes(context, stamp)
             page = context.new_page()
             console_errors = []
             def _clip(text):
@@ -1337,29 +1627,33 @@ SETTLED = "() => !!document.querySelector('.cv') && !document.querySelector('.cv
 # 偶尔不推进动画，刚挂上的淡入（工作空间页的 .ws）卡在第一帧、整块透明度 0，截图发暗、探针当它看不见；改前的构建强制打开模拟也一样
 FINISH = """() => { for (const a of document.getAnimations()) { const t = a.effect && a.effect.getComputedTiming();
   if (t && Number.isFinite(t.endTime) && a.playState !== 'finished') a.finish(); } }"""
-# 对话页另要对话区出来、「载入对话…」收起
-TALK_SETTLED = "() => !!document.querySelector('.cv .feed') && !document.querySelector('.cv .feed.wait, .cv .feed-wait')"
+# 对话页另要对话区出来、「载入对话…」收起（忽略保活隐藏窗格 .kp-off）
+TALK_SETTLED = ("() => [...document.querySelectorAll('.cv .feed')].some((e) => !e.closest('.kp-off')) "
+                "&& ![...document.querySelectorAll('.cv .feed.wait, .cv .feed-wait')].some((e) => !e.closest('.kp-off'))")
 # 各个竖着滚的区域停住了：对话载入后会自己滚到最新，量的时候不能还在滚
 SCROLLS = "() => [...document.querySelectorAll('" + PAGE_SCROLLERS + "')].map((e) => e.scrollTop).join(',')"
 COMPOSER = ".cv .mcomp textarea, .cv .mcomp .ProseMirror, .cv .composer textarea, .cv .composer .ProseMirror"
 MATRIX_PAGES = {
-    "board": "/", "hall": "/butler", "projects": "/projects", "topics": "/topics", "search": "/search?q=回滚手册", "new": "/new",
-    "schedules": "/schedules", "memory": "/memory",
+    "board": "/", "lobby": "/lobby", "hall": "/butler", "activity": "/activity",
+    "projects": "/projects", "topics": "/topics", "search": "/search?q=回滚手册", "new": "/new",
+    "schedules": "/schedules", "memory": "/memory", "memory_review": "/settings/memory/review",
     "project": f"/projects/{PID}", "brief": f"/projects/{PID}/brief", "rail": f"/projects/{PID}/rail", "pmemory": f"/projects/{PID}/memory",
     "project2": f"/projects/{STRESS_PID}", "brief2": f"/projects/{STRESS_PID}/brief",
     "topic": "/topics/" + "7" * 32, "idle": "/topics/" + "6" * 32, "running": "/topics/" + "8" * 32, "stopped": "/topics/" + "5" * 32,
     "answer": f"/topics/{STRESS_ANSWER}", "longcmd": f"/topics/{STRESS_LONG}", "cfg_pop": f"/topics/{STRESS_ANSWER}",
-    "settings": "/settings", "general": "/settings/general", "config": "/settings/config", "proxy": "/settings/proxy",
+    "settings": "/settings", "general": "/settings/general", "config": "/settings/config",
+    "autonomy": "/settings/autonomy", "proxy": "/settings/proxy",
+    "plugins": "/settings/plugins", "plugin_detail": "/settings/plugins/demo-browser",
     "workspace": "/settings/workspace", "devices": "/settings/workspace?at=devices", "rules": "/settings/workspace?at=rules",
     "smemory": "/settings/memory", "usage": "/settings/usage?r=7", "usage_cal": "/settings/usage?r=7", "quota": "/settings/quota",
     "upgrade": "/settings/upgrade", "about": "/settings/about",
 }
 # 打开着的弹窗：用量的日历、话题页的换配置
 MATRIX_OPEN = {"usage_cal": PREPARE["usage_cal"], "cfg_pop": "() => document.querySelector('[data-testid=config-bar]')?.click()"}
-CONVERSATIONS = ("hall", "project", "project2", "topic", "idle", "running", "stopped", "answer", "longcmd")
-# 矩阵另要的演示数据（推在第一段量完之后，第一段的页面照旧）：额度（两个窗口差得很远的账号）、记忆、看板右栏、设备、角色规则
-MATRIX_DATA = ("quota", "memory", "rail", "devices", "rules")
-FIRST_LEVEL = ("/", "/butler", "/projects", "/topics", "/settings")
+CONVERSATIONS = ("hall", "activity", "project", "project2", "topic", "idle", "running", "stopped", "answer", "longcmd")
+# 矩阵另要的演示数据（推在第一段量完之后，第一段的页面照旧）：看板右栏定时回看、角色规则
+MATRIX_DATA = ("rail", "rules")
+FIRST_LEVEL = ("/lobby", "/")
 COLD = "402x768"  # 冷启动在飞书这档量（对话接口压慢 3 秒，看 800ms 时有没有东西）
 LINK = "402x874"  # 深链返回和跨专项切换
 PROBES = {
@@ -1511,7 +1805,7 @@ PROBE = """(o) => {
   const zone = { l: vw - o.corner[0], t: vh - o.corner[1], r: vw, b: vh };
   for (const e of document.querySelectorAll('.btn.pri, button.pri, [data-testid=switch-confirm], button[type=submit], .send')) {
     if (e.closest('.kp-off') || !shown(e)) continue;
-    if (e.classList.contains('send') && e.closest('.mcomp') && !badgeOn) continue;
+    if (e.classList.contains('send') && e.closest('.mcomp, .composer, .d-comp-dock') && !badgeOn) continue;
     const r = R(e.getBoundingClientRect()); const a = area(r); if (!a) continue;
     const cx = (r.l + r.r) / 2, cy = (r.t + r.b) / 2; const covered = area(cap(r, zone)) / a;
     if ((cx >= zone.l && cy >= zone.t && cx <= vw && cy <= vh) || covered >= 0.5) add('corner', name(e) + ' 在右下角浮标区，被盖 ' + Math.round(covered * 100) + '%'); }
@@ -1562,10 +1856,12 @@ PROBE = """(o) => {
   const counts = {}; const lists = {};
   for (const [k, v] of Object.entries(out)) { counts[k] = v.length; lists[k] = v.length > 40 ? [...v.slice(0, 40), '…另 ' + (v.length - 40) + ' 处'] : v; }
   return { counts, lists, read, bars, cover, kb: !!document.querySelector('.cv.kb-open'),
-           coarse, path: location.pathname + location.search, title: ((document.querySelector('.cv .mtop h1, .cv .main .hd h1') || {}).textContent || '').trim().slice(0, 40) };
+           coarse, path: location.pathname + location.search,
+           title: (([...document.querySelectorAll('.cv .mtop h1, .cv .main .hd h1')].find((e) => !e.closest('.kp-off')) || {}).textContent || '').trim().slice(0, 40) };
 }"""
-# 冷启动那几下：对话有几条、有没有骨架、是不是只写着「载入对话…」
-COLD_LOOK = """() => ({ msgs: document.querySelectorAll('.cv .feed .msg').length, skeleton: !!document.querySelector('.cv [class*=skel]'),
+# 冷启动那几下：对话有几条、有没有骨架（含 HTML 静态冷启骨架 .boot-ph、路由分包骨架 .pg-wait 与对话骨架）、是不是只写着「载入对话…」
+COLD_LOOK = """() => ({ msgs: document.querySelectorAll('.cv .feed .msg').length,
+  skeleton: !!document.querySelector('.boot-ph, .cv [class*=skel], .cv .pg-wait'),
   waiting: !!document.querySelector('.cv .feed-wait, .cv .sync-wait'), list: !!document.querySelector('.cv .scroll .rps') })"""
 VISIBLE_LINK = "(h) => [...document.querySelectorAll('a[href]')].some((a) => a.getAttribute('href') === h && a.checkVisibility())"
 CLICK_LINK = "(h) => [...document.querySelectorAll('a[href]')].find((a) => a.getAttribute('href') === h && a.checkVisibility())?.click()"
@@ -1599,14 +1895,14 @@ def shot(page, path):
 
 
 def settle(page, talk=False):
-    """等页面拿到线上快照（SETTLED；对话页 ``talk`` 还等对话载入，TALK_SETTLED），各等最多 8 秒，再等各滚动区停住（最多 3 秒）
+    """等页面拿到线上快照（SETTLED；对话页 ``talk`` 还等对话载入，TALK_SETTLED），各等最多 12 秒，再等各滚动区停住（最多 3 秒）
     和 MATRIX_SETTLE：量的是数据到齐、动画放开、滚到位以后的样子。没等到返回 False（照样往下量，phone.json 里这页记
     settled false，汇总时列出来）。"""
     from playwright.sync_api import TimeoutError as PlaywrightTimeout
     try:
-        page.wait_for_function(SETTLED, timeout=8000)
+        page.wait_for_function(SETTLED, timeout=12000)
         if talk:
-            page.wait_for_function(TALK_SETTLED, timeout=8000)
+            page.wait_for_function(TALK_SETTLED, timeout=12000)
     except PlaywrightTimeout:
         return False
     was = page.evaluate(SCROLLS)
@@ -1632,6 +1928,7 @@ def cold_start(fresh, base):
         held.append(route)
 
     page.route("**/api/topics/*/turns*", hold)
+    page.route("**/api/room*", hold)
     samples = {}
     for run in ("cold", "warm"):
         started = time.monotonic()
@@ -1645,6 +1942,7 @@ def cold_start(fresh, base):
         while held:
             held.pop().continue_()
         page.unroute("**/api/topics/*/turns*")
+        page.unroute("**/api/room*")
         settle(page, talk=True)
         try:  # 放开以后给 10 秒：负责人的轮次要出来
             page.wait_for_function("() => !!document.querySelector('.cv .feed .msg')", timeout=10000)
@@ -1652,6 +1950,7 @@ def cold_start(fresh, base):
             pass  # 没出来照实记在 samples 里，下面算一处红灯
         samples[f"{run}@end"] = page.evaluate(COLD_LOOK)
         page.route("**/api/topics/*/turns*", hold)
+        page.route("**/api/room*", hold)
         at800 = samples[f"{run}@800"]
         if not at800["msgs"] and not at800["skeleton"]:
             found.append("冷启动 800ms 时对话区还空着（没有缓存的上一屏，也没有骨架）" if run == "cold"
@@ -1689,17 +1988,21 @@ def deep_link(fresh, base):
     visit(page, base + home)
     settle(page)
     clicks = 1 if page.evaluate(VISIBLE_LINK, there) else None
-    recent_clicks = None
-    # 方向 B：点可见的切换圆钮或页头标题按钮打开 SwitcherSheet，检查 2 下直达另一专项与最近打开胶囊
+    # 手机两标签一级页：从专项页按页头返回回到消息大厅 /lobby，在「专项」筛选或列表里直达另一专项
     if clicks is None:
-        trigger = page.locator(':is([data-testid="phone-switch-inline"], [data-testid="phone-switch-float"], [data-testid="mtop-switcher-btn"]):visible').first
-        if trigger.count() and trigger.is_visible():
-            trigger.click()
-            page.wait_for_timeout(400)
+        back = page.locator(BACK).first
+        if back.count() and back.is_visible():
+            back.click()
+            page.wait_for_timeout(800)
             if page.evaluate(VISIBLE_LINK, there):
                 clicks = 2
-            if page.locator('[data-testid="switcher-recent-item"]').count() > 0:
-                recent_clicks = 2
+            else:
+                proj_tab = page.locator('[data-lobby-filter="projects"]').first
+                if proj_tab.count() and proj_tab.is_visible():
+                    proj_tab.click()
+                    page.wait_for_timeout(400)
+                    if page.evaluate(VISIBLE_LINK, there):
+                        clicks = 2
     if clicks is None:
         hrefs = page.evaluate("""() => [...new Set([...document.querySelectorAll('a[href]')].filter((a) => { const r = a.getBoundingClientRect();
             return a.checkVisibility() && r.bottom > 0 && r.top < innerHeight && a.getAttribute('href').startsWith('/'); }).map((a) => a.getAttribute('href')))]""")
@@ -1718,11 +2021,9 @@ def deep_link(fresh, base):
                 clicks = 2
                 break
     if clicks is None:
-        found.append("从一个专项到另一个专项，两次点击内到不了")
-    if recent_clicks is None:
-        found.append("通过切换面板点最近打开，两次点击内到不了")
+        found.append("从一个专项到另一个专项，两步内到不了")
     context.close()
-    return {"counts": {"deep-link": len(found)}, "lists": {"deep-link": found}, "steps": {"back": went, "switch_clicks": clicks, "recent_clicks": recent_clicks}}
+    return {"counts": {"deep-link": len(found)}, "lists": {"deep-link": found}, "steps": {"back": went, "switch_clicks": clicks}}
 
 
 def matrix_run(job):
@@ -1746,6 +2047,7 @@ def matrix_run(job):
             context.add_cookies([{"name": cookie[0], "value": cookie[1], "url": base}])
             context.add_init_script(MATRIX_INIT % json.dumps({"theme": theme, "tabs": tabs, "safe": safe}))
             context.clock.set_fixed_time(now)  # 相对时间（“7 分钟前”）每次一样，量出来的数才能和基线比
+            install_demo_outbox_routes(context, now)
             page = context.new_page()
             if cover and any(safe):  # env(safe-area-inset-*)：iPhone 上页面开了 viewport-fit=cover 才不是 0
                 context.new_cdp_session(page).send("Emulation.setSafeAreaInsetsOverride",
@@ -1836,7 +2138,8 @@ def phone_matrix(base, cookie, out, browser, now, sizes, write_known=False):
             *({"type": "topic", "key": key} for key in ("7" * 32, "8" * 32, "5" * 32, "6" * 32, "9" * 32, "4" * 32, STRESS_ANSWER,
                                                         STRESS_LONG, "e" + "0" * 30 + "1"))]
     jobs = [(base, cookie, str(out), browser, size, theme, now, tabs) for size in sizes for theme in ("dark", "light")]
-    with concurrent.futures.ProcessPoolExecutor(max_workers=len(jobs), mp_context=multiprocessing.get_context("spawn")) as pool:
+    # 并发上限设为 4，避免 14 个无头浏览器同时压垮单进程本地自托管服务导致假超时
+    with concurrent.futures.ProcessPoolExecutor(max_workers=min(len(jobs), 4), mp_context=multiprocessing.get_context("spawn")) as pool:
         results = dict(zip([(job[4], job[5]) for job in jobs], pool.map(matrix_run, jobs)))
     counts = matrix_counts(results)
     known = json.loads(PHONE_GOLDEN.read_text(encoding="utf-8"))["lights"] if PHONE_GOLDEN.is_file() else {}
@@ -1859,7 +2162,7 @@ def phone_matrix(base, cookie, out, browser, now, sizes, write_known=False):
     late = sorted(f"{page}@{size}/{theme}" for (size, theme), pages in results.items() for page, got in pages.items()
                   if got.get("settled") is False)
     if late:
-        print(f"这几页 8 秒内没等到线上快照，量的是当时的样子（{len(late)} 页）：" + "、".join(late))
+        print(f"这几页 12 秒内没等到线上快照，量的是当时的样子（{len(late)} 页）：" + "、".join(late))
     unshot = sorted(f"{page}@{size}/{theme}" for (size, theme), pages in results.items() for page, got in pages.items() if got.get("shot"))
     if unshot:
         print(f"这几页没截成图，图册里缺（{len(unshot)} 页）：" + "、".join(unshot))
@@ -1933,6 +2236,9 @@ def hosted_and_header_guards(base, cookie, out, browser, now):
                 page.route("**/api/settings", _with_contract)
                 visit(page, base + "/topics/" + "8" * 32)
                 settle(page, talk=True)
+                box = page.locator(".cv.m .mcomp textarea, .cv.m .mcomp .ProseMirror").first
+                if box.count() and box.is_visible():
+                    box.fill("继续补充说明")
                 page.evaluate("""() => {
                   const host = document.querySelector('#root') || document.body;
                   const el = document.createElement('div');
@@ -1945,9 +2251,9 @@ def hosted_and_header_guards(base, cookie, out, browser, now):
                 row = page.evaluate("""() => {
                   const wm = document.querySelector('[data-custom-element="platform-watermark-mobile"]');
                   const wr = wm ? wm.getBoundingClientRect() : null;
-                  const inp = document.querySelector('.cv.m .mcomp-bar .in');
+                  const inp = document.querySelector('.cv.m .mcomp-row1 .in, .cv.m .mcomp-bar .in');
                   const stop = document.querySelector('.cv.m .stopb');
-                  const queue = document.querySelector('.cv.m [data-testid="composer-queue-send"]');
+                  const queue = document.querySelector('.cv.m [data-testid="composer-queue-btn"], .cv.m [data-testid="composer-queue-send"]');
                   const send = document.querySelector('.cv.m .mcomp .send');
                   const overlaps = [];
                   const hit = (label, el) => {
@@ -2154,6 +2460,7 @@ def compare(base, cookie, out, browser, pages, against, current, now, sizes):
             context.add_init_script(f"try {{ localStorage.setItem('covey.theme', '{theme}'); localStorage.setItem('covey.lastWorkPath.v1', '/'); }} catch (e) {{}}")
             context.clock.set_fixed_time(now)  # Seconds: relative times read the same in both.
             context.route("**/*", static_router(files, build))
+            install_demo_outbox_routes(context, now)
             return context.new_page()
 
         for size in sizes:
@@ -2276,7 +2583,13 @@ def main(argv=None):
             state.mkdir()
             now = time.time()
             demo_state(state, now)
-            pages = [name for name in args.pages.split(",") if name]
+            raw_pages = [name for name in args.pages.split(",") if name]
+            pages = []
+            for name in raw_pages:
+                if name == "active":
+                    pages.extend(p for p in ACTIVE_PAGES if p not in pages)
+                elif name not in pages:
+                    pages.append(name)
             if args.stability:
                 pages = [*pages, *(SCALE_DATA if args.scale else STABLE_DATA)]
             extra = demo_extra(state, now, scratch, pages)
@@ -2291,7 +2604,7 @@ def main(argv=None):
                 print("pushed", push(state, base, key_file, now, extra), "items")
             if args.stability:
                 cookie = login(base, key_file.read_text().strip())
-                bad = stability(base, cookie, out, args.browser, scale=args.scale)
+                bad = stability(base, cookie, out, args.browser, scale=args.scale, now=now)
                 print("\n".join(bad) if bad else "页面稳定：首屏位移、标题高度、整页滚动和缩放、对话从顶上排、设置里的控件、手机输入框和标签栏、控制台报错都在规矩内", out / "stability.json")
                 if args.scale:
                     return 1 if bad else 0
@@ -2327,7 +2640,7 @@ def main(argv=None):
                 print("\n".join(bad) if bad else f"改前改后一样：{len(pages)} 页 × {'、'.join(sizes)} × 深浅色，像素和每个元素的样式都没变",
                       out / "compare.json")
                 return 1 if bad else 0
-            shoot(base, login(base, key_file.read_text().strip()), out, args.browser, pages, args.variants)
+            shoot(base, login(base, key_file.read_text().strip()), out, args.browser, pages, args.variants, now=now)
         finally:
             os.killpg(server.pid, signal.SIGTERM)  # Its whole process group (start_new_session).
             try:
