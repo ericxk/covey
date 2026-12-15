@@ -11,14 +11,15 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from support import REPO
 
-from covey.core import (ask_kinds, checkpoint, checkpoint_cli, checkpoint_write, home, projects, revisit_checks,
-                        shown_images, topic_wake, turn_source)
+from covey.core import (ask_kinds, checkpoint, checkpoint_cli, checkpoint_write, home, night_auto_advance, projects,
+                        question_gate, revisit_checks, shown_images, topic_wake, turn_source)
 from covey.core.jobs import checkpoint_file, job_key
 from covey.core.run_dir import HANDOFF
 from covey.core.state import write_json
@@ -94,6 +95,19 @@ class FindsTheTurnTest(Turn):
         self.assertIn("COVEY_TOPIC", err)
         self.assertEqual(self.data()["phase"], "准备处理本轮请求")
 
+    def test_a_turn_whose_record_names_no_job_writes_no_shared_file(self):
+        for message_id, job_id in (("", 0), ("", "0"), ("", None), ("   ", ""), ("///", 0)):
+            with self.subTest(message_id=message_id, job_id=job_id):
+                write_json(self.task_dir / HANDOFF, {"schema_version": 1, "job": {"fields": {
+                    "job_id": job_id, "topic_id": TOPIC, "chat_id": "oc_owner", "message_id": message_id}}})
+                code, _, err = self.run_cli("set", '{"phase":"ghost"}')
+                self.assertEqual(code, checkpoint_cli.REFUSED, err)
+                self.assertFalse((self.state / "checkpoints" / "job.json").exists())
+        write_json(self.task_dir / HANDOFF, {"schema_version": 1, "job": {"fields": {
+            "job_id": 9, "topic_id": TOPIC, "chat_id": "oc_owner", "message_id": ""}}})
+        self.assertEqual(self.run_cli("set", '{"phase":"按任务号"}')[0], 0)
+        self.assertEqual(json.loads(checkpoint_file(self.state, job_key("", 9)).read_text("utf-8"))["phase"], "按任务号")
+
     def test_turns_that_keep_no_checkpoint_are_refused(self):
         proxy = self.seed("3" * 32, "om_proxy", topic_extra={"proxy": True})
         code, _, err = self.run_cli("show", env=self.env(COVEY_TASK_DIR=str(proxy), COVEY_TOPIC="3" * 32))
@@ -145,6 +159,21 @@ class SetTest(Turn):
         self.assertIn("evidence：Bridge 不读这个字段", out)
         self.assertEqual(self.data()["evidence"], "见报告")
 
+    def test_a_field_the_bridge_reads_elsewhere_is_no_unread_one(self):
+        code, out, _ = self.run_cli("set", '{"collab_gap":"缺另一个话题的接口文档"}')
+        self.assertEqual(code, 0)
+        self.assertNotIn("Bridge 不读", out)
+
+    def test_nan_and_infinity_are_never_written(self):
+        before = self.path.read_bytes()
+        code, _, err = self.run_cli("set", '{"revisit":{"minutes":Infinity,"look":"CI"}}')
+        self.assertEqual(code, checkpoint_cli.BAD)
+        self.assertIn("revisit：minutes 要是分钟数", err)
+        code, _, err = self.run_cli("set", '{"external_tasks":[{"id":"x","progress":NaN}]}')
+        self.assertEqual(code, checkpoint_cli.BAD)
+        self.assertIn("NaN 或 Infinity", err)
+        self.assertEqual(self.path.read_bytes(), before)
+
     def test_the_file_is_replaced_whole_and_no_temporary_file_is_left(self):
         before = os.stat(self.path).st_ino
         self.assertEqual(self.run_cli("set", '{"phase":"x"}')[0], 0)
@@ -192,6 +221,12 @@ class AddAndStepTest(Turn):
         self.assertEqual(code, 0)
         self.assertIn("还不存在", out)
         self.assertEqual(self.run_cli("add", "phase", "x")[0], checkpoint_cli.BAD)
+        spaced = self.root / "my  report.md"
+        spaced.write_text("x", encoding="utf-8")
+        code, out, _ = self.run_cli("add", "artifacts", f"  {spaced} ")
+        self.assertEqual(code, 0)
+        self.assertNotIn(f"{spaced} 现在还不存在", out)
+        self.assertEqual(self.data()["artifacts"][-1], str(spaced))
 
     def test_step_moves_the_one_doing(self):
         steps = [{"title": "读", "state": "doing"}, {"title": "改", "state": "todo"}, {"title": "测", "state": "todo"}]
@@ -207,6 +242,9 @@ class AddAndStepTest(Turn):
         self.assertEqual(code, checkpoint_cli.BAD)
         self.assertIn("1 读；2 改；3 测", err)
         self.assertEqual(self.run_cli("step", "1", "finished")[0], checkpoint_cli.BAD)
+        code, _, err = self.run_cli("step", "²", "done")
+        self.assertEqual(code, checkpoint_cli.BAD)
+        self.assertIn("没有“²”这一步", err)
 
     def test_a_long_title_is_a_note_and_too_many_steps_an_error(self):
         code, out, _ = self.run_cli("set", json.dumps({"steps": [{"title": "很" * 40, "state": "doing"}]}))
@@ -257,6 +295,44 @@ class AskTest(Turn):
         self.assertIn('第 1 题标了 night_auto，但提问时没写明 "kind":"other"', err)
         self.assertEqual(self.run_cli("ask", json.dumps([choice(night_auto=True)]))[0], 0)
         self.assertEqual(self.run_cli("ask", json.dumps([choice(night_auto="yes")]))[0], checkpoint_cli.BAD)
+
+    def test_string_and_aliased_options_are_judged_as_the_bridge_shapes_them(self):
+        for options in (["甲（推荐）", "乙"], [{"text": "甲（推荐）"}, {"title": "乙"}]):
+            with self.subTest(options=options):
+                card = [{"id": "q1", "question": "用哪套？", "kind": "other", "options": options}]
+                self.assertIsNotNone(question_gate.check(checkpoint.normalize_questions(card, "")))
+                code, out, err = self.run_cli("ask", json.dumps(card))
+                self.assertEqual(code, checkpoint_cli.BAD, out)
+                self.assertIn("“甲”的 description 没写不选它的代价", err)
+                self.assertNotIn("没有推荐项", err + out)
+        several = {"id": "m", "question": "要哪几个？", "kind": "other", "multiSelect": True, "options": ["a", "b"]}
+        code, out, _ = self.run_cli("ask", json.dumps([several]))
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("单选题", out)
+
+    def test_night_auto_on_a_card_of_several_follows_the_bridge(self):
+        blocked = choice("q1", kind="blocked", night_auto=True)
+        mixed = [blocked, choice("q2", night_auto=True)]
+        trusted = types.SimpleNamespace(multi=True, blocked=True)  # The level that takes the most.
+        self.assertTrue(night_auto_advance.refusal({"questions": checkpoint.normalize_questions(mixed, "")}, trusted))
+        code, _, err = self.run_cli("ask", json.dumps(mixed))
+        self.assertEqual(code, checkpoint_cli.BAD)
+        self.assertIn("第 1 题标了 night_auto，但卡住才问的题只有单独一张卡时才能标", err)
+        half = [choice("q1", night_auto=True), choice("q2")]
+        self.assertTrue(night_auto_advance.refusal({"questions": checkpoint.normalize_questions(half, "")}, trusted))
+        code, _, err = self.run_cli("ask", json.dumps(half))
+        self.assertEqual(code, checkpoint_cli.BAD)
+        self.assertIn("只有第 1 题标了 night_auto：几道题的卡要每道都标", err)
+        both = [choice("q1", night_auto=True), choice("q2", night_auto=True)]
+        self.assertEqual(night_auto_advance.refusal({"questions": checkpoint.normalize_questions(both, "")}, trusted), "")
+        self.assertEqual(self.run_cli("ask", json.dumps(both))[0], 0)
+        self.assertEqual(self.run_cli("ask", json.dumps([choice("q1", kind="blocked", night_auto=True)]))[0], 0)
+
+    def test_blank_ids_are_left_to_the_bridge_and_are_no_repeat(self):
+        code, out, err = self.run_cli("ask", json.dumps([choice("  "), choice("   ")]))
+        self.assertEqual(code, 0, err)
+        self.assertEqual([q["id"] for q in checkpoint.normalize_questions(self.data()["questions"], "")], ["q1", "q2"])
+        self.assertIn("id 有重复", self.run_cli("ask", json.dumps([choice(" a "), choice("a")]))[2])
 
     def test_a_leads_project_ask_is_judged_by_the_same_checks(self):
         self.assertEqual(checkpoint_write.card_errors([{"id": "a", "question": "a?"}], strict=True)[0],
@@ -336,6 +412,12 @@ class HelpAndShowTest(Turn):
         for number in (revisit_checks.EVERY_MIN, revisit_checks.EVERY_MAX, revisit_checks.EVERY_DEFAULT):
             self.assertIn(str(number), revisit)
 
+    def test_the_rules_ask_the_cost_of_the_recommended_option_only(self):
+        rules = checkpoint.checkpoint_rules(topic_first=True)
+        self.assertIn("推荐项写不选它的代价", rules)
+        self.assertNotIn("每个选项写不选它的代价", rules)
+        self.assertIn("推荐项的 description 要写不选它的代价", checkpoint_cli.help_text("ask"))
+
     def test_show_prints_the_checkpoint_and_where_it_is(self):
         code, out, _ = self.run_cli("show")
         self.assertEqual(code, 0)
@@ -352,6 +434,19 @@ class EntryTest(Turn):
                               input='{"phase":"从入口写"}', env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.data()["phase"], "从入口写")
+
+
+    def test_a_shim_without_the_checkpoint_branch_is_written_again(self):
+        data_root = self.root / "data"
+        release_bin = data_root / "releases" / "rel1" / "bin"
+        release_bin.mkdir(parents=True)
+        (release_bin / "covey_repo.py").write_text("", encoding="utf-8")
+        shim = home.ensure_shim(data_root, tool_bin=release_bin, force=True)
+        text = shim.read_text(encoding="utf-8")
+        shim.write_text("".join(line for line in text.splitlines(keepends=True) if "covey_checkpoint.py" not in line),
+                        encoding="utf-8")
+        home.ensure_shim(data_root, tool_bin=release_bin, force=False)
+        self.assertIn("covey_checkpoint.py", shim.read_text(encoding="utf-8"))
 
 
 class TraceTest(unittest.TestCase):
