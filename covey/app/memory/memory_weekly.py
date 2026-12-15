@@ -28,7 +28,10 @@ other topics on other days, it does).
   checkpoint's ``memory_used``, ``show``, a question it answered before) in the IDLE_DAYS since they were written or last
   changed, though carried in IDLE_CARRIED turns at least (one nobody carried costs nothing), of the one place with the most,
   at most CHECK_CODES of them. Never a line of the five kinds, never one the owner decided on before (an archive item he
-  took or turned down: he has seen it), never a 资料 (整理记忆 puts an unused one away by itself).
+  took or turned down: he has seen it; one he took and then undid on the page is turned down, app/web/web_memory.py
+  reopen), never a line the model's proposals of the week put away or keep, never a 资料 (整理记忆 puts an unused one away
+  by itself). It goes in even when the model's call failed; with 不用模型 there is no weekly look at all (``run``).
+  A cancelled project's lines are read by neither part (``_in_use``).
 
 ``run`` is called by 整理记忆's worker (app/memory/memory_tidy.py tick) once its own run is done, outside its lock: the week is
 counted here (``weekly.json``), a failed look tried again a day later, with 不用模型 or the memory learning off nothing
@@ -309,7 +312,12 @@ def similar(a, b) -> float:
 
 
 def _in_use(state_dir) -> list:
-    return [entry for entry in memstore.entries(state_dir, scope="", kinds=("rule", "note")) if entry.scope != "topic"]
+    """The rules and notes in use of 全局 and of every project not cancelled (its lines are carried nowhere and the page's
+    待审核 cannot list them), each scope read on its own: never every topic's memory read to be thrown away."""
+    gone = {pid for pid, record in _project_names(state_dir).items() if record.get("state") == projects.CANCELLED}
+    kinds = ("rule", "note")
+    return memstore.entries(state_dir, scope="global", kinds=kinds) + [
+        entry for entry in memstore.entries(state_dir, scope="project", kinds=kinds) if entry.owner_key not in gone]
 
 
 def _project_names(state_dir) -> dict:
@@ -452,7 +460,9 @@ def repeats(state_dir, rows, ask, *, now=None) -> int:
 
 def check_entries(state_dir, now) -> list:
     """The rules and notes in use as 体检 reads them, oldest first: {code, kind, ref, where, project_state, at, text, title,
-    scope, owner_key, since (written or last changed), recent}. The model is shown the newest CHECKED (``check``)."""
+    scope, owner_key, since (written or last changed), recent}. ``text`` is the whole of it, for memory_gate.grants: a line
+    of TEXT_CHARS counted in 字 runs past 200 characters, and a word of the five kinds after them must still be read. The
+    model is shown the newest CHECKED, each cut (``check``)."""
     names = _project_names(state_dir)
     recent = now - RECENT_DAYS * 86400
     found = []
@@ -463,7 +473,7 @@ def check_entries(state_dir, now) -> list:
         found.append({"code": entry.code, "kind": entry.kind, "ref": entry.ref,
                       "where": "全局" if entry.scope == "global" else cut(str(record.get("name") or "专项"), 30),
                       "project_state": str(record.get("state") or "") if entry.scope == "project" else "",
-                      "at": time.strftime("%Y-%m-%d", time.localtime(entry.at or 0)), "text": cut(entry.text, 200),
+                      "at": time.strftime("%Y-%m-%d", time.localtime(entry.at or 0)), "text": entry.text,
                       "title": entry.title, "scope": entry.scope, "owner_key": entry.owner_key,
                       "since": max(entry.at, entry.edited_at), "recent": max(entry.at, entry.edited_at) >= recent})
     found.sort(key=lambda row: row["since"])
@@ -556,24 +566,38 @@ def unused(state_dir, entries, now, *, taken=()) -> dict | None:
 
 
 def check(state_dir, home, ask, *, now=None) -> int:
-    """体检 (the module's docstring): how many went into 待审核."""
+    """体检 (the module's docstring): how many went into 待审核. A call of the model that failed (Failed: no answer in time,
+    none of use) still lets the code's own ``unused`` in, and is raised after it for ``run`` to count."""
     stamp = time.time() if now is None else now
     if _open(state_dir, "archive"):
         return 0
     entries = check_entries(state_dir, stamp)
     shown = entries[-CHECKED:]
-    found = []
+    answer, failed = [], None
     if len(shown) >= 2:
-        data = {"entries": [{key: row[key] for key in ("code", "kind", "where", "project_state", "at", "text")} for row in shown],
-                "agents": agents_text(home)}
-        found = [row for row in (archived(item, shown, now=now) for item in _answer(ask(CHECK_SYSTEM, json.dumps(
-            data, ensure_ascii=False)), "archive")) if row]
-    taken, unique = set(), []
-    for row in found:  # Two proposals never put the same entry away.
-        if not taken & set(row["items"]):
-            unique.append(row)
-            taken |= set(row["items"])
+        data = {"entries": [{**{key: row[key] for key in ("code", "kind", "where", "project_state", "at")},
+                             "text": cut(row["text"], 200)} for row in shown], "agents": agents_text(home)}
+        try:
+            answer = _answer(ask(CHECK_SYSTEM, json.dumps(data, ensure_ascii=False)), "archive")
+        except Failed as exc:
+            failed = exc
+    by_code = {row["code"]: row["ref"] for row in shown}
+    chosen, taken = [], set()
+    for item in answer:  # Two proposals never put the same entry away, nor one put away the line another keeps.
+        row = archived(item, shown, now=now)
+        if row is None:
+            continue
+        keep = by_code[str(item["keep"])] if item["kind"] in ("duplicate", "conflict") else ""
+        named = set(row["items"]) | ({keep} if keep else set())
+        if taken & named:
+            continue
+        chosen.append(row)
+        taken |= named
+        if len(chosen) == PER_RUN:
+            break
     idle = unused(state_dir, entries, stamp, taken=taken)
-    rows = unique[:PER_RUN] + ([idle] if idle else [])
+    rows = chosen + ([idle] if idle else [])
     put = memstore.review_put_many(state_dir, rows, now=now) if rows else []
+    if failed is not None:
+        raise failed
     return sum(1 for _, new in put if new)

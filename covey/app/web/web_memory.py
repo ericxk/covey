@@ -724,17 +724,26 @@ def _review_item(state_dir, key) -> dict:
     return item
 
 
-def reopen(state_dir, token, *, who="owner", now=None) -> list:
+def reopen(state_dir, token, *, who="owner", now=None) -> tuple[list, list]:
     """The items of 待审核 decided with ``token`` (or closed by the change it names: their line gone, core/memstore.py
-    review_close) open again, as ``undo`` takes their change back: the keys."""
+    review_close) open again, as ``undo`` takes their change back: (the keys opened, the keys turned down). A 收起建议
+    (type archive) that was taken is turned down instead: its undo put those entries back, which says keep them, and open
+    again it would hold the weekly 体检 until it expires, then let the same entries be proposed once more
+    (app/memory/memory_weekly.py)."""
     if not token:
-        return []
-    done = []
+        return [], []
+    opened, kept = [], []
     for item in memstore.review_items(state_dir, states=("accepted", "rejected", "expired")):
-        if item.get("token") == token:
-            memstore.review_set(state_dir, str(item["key"]), "open", by=who, now=now, token="", refs=[], action="")
-            done.append(str(item["key"]))
-    return done
+        if item.get("token") != token:
+            continue
+        key = str(item["key"])
+        if item.get("type") == "archive" and item["state"] == "accepted":
+            memstore.review_set(state_dir, key, "rejected", by=who, now=now, token="", refs=[], action="")
+            kept.append(key)
+        else:
+            memstore.review_set(state_dir, key, "open", by=who, now=now, token="", refs=[], action="")
+            opened.append(key)
+    return opened, kept
 
 
 def review_decide(state_dir, keys, action, *, edits=None, who="owner", token="", now=None, agents=None) -> dict:
@@ -1159,9 +1168,9 @@ def edit_v43(state_dir, payload, *, token="", now=None, op_id="", home=None, pro
             if not decided or "找不到这一步" not in str(exc):
                 raise  # A change made since, or undone already: nothing is put back, the item stays decided too.
             back = []  # 不要 on 待审核 wrote nothing: its item alone goes back.
-        opened = reopen(state_dir, wanted, who=who, now=stamp)
+        opened, kept = reopen(state_dir, wanted, who=who, now=stamp)
         words = "、".join(part for part in (f"{len(back)} 条放回原样" if back else "", f"{len(opened)} 条回到待审核" if opened else "",
-                                            home_back) if part)
+                                            f"{len(kept)} 条收起建议改记为不要" if kept else "", home_back) if part)
         return {"message": f"已撤销（{words}）" if words else "已撤销", "undo_token": "", "refs": back,
                 **({"home": True} if home_back else {})}
     return {"message": message, "undo_token": token if refs else "", "refs": refs}

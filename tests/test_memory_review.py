@@ -165,7 +165,7 @@ class DecideTest(Case):
         self.assertNotEqual(again, key)
         memstore.review_set(self.state, again, "expired", by="bridge", now=NOW)
         memstore.undo(self.state, "tv", now=NOW + 1)
-        self.assertEqual(web_memory.reopen(self.state, "tv", now=NOW + 1), [key])
+        self.assertEqual(web_memory.reopen(self.state, "tv", now=NOW + 1), ([key], []))
         self.assertEqual([row.key for row in memory_review.items(self.state)], [key])
 
     def test_decided_again_or_unknown_raises(self):
