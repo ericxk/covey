@@ -36,10 +36,11 @@ The rules written here are the turn's bridge rules whole, the home block's inclu
 using another device (app/turns/home_turn.py ``DEVICE_RULE``, ``covey device`` from agy's ``run_command``) is in the private
 home's ``GEMINI.md`` as in every other Harness's rules; an external topic's has none.
 
-The butler's tool budget (``budget``, app/prompts.py ``tool_budget``): the private home's ``config/hooks.json`` is the
-owner's own hooks (when the file reads as a JSON object; else the budget is left out of the turn, never the owner's hooks)
-and a PreToolUse hook of its own, backends/agy/budget_hook.py run by this Python with the home's ``STATE_FILE``; the count
-starts again with each home, so with each turn.
+Covey's hooks: the private home's ``config/hooks.json`` is the owner's own hooks (when the file reads as a JSON object;
+else Covey's are left out of the turn, never the owner's hooks) and Covey's PreToolUse hooks beside them: 本机高危命令拦截
+(``guard``: core/danger_guard.py ``--hook agy`` through bin/covey_danger_guard.py) on a turn held to nothing on this
+machine, and the butler's tool budget (``budget``, app/prompts.py ``tool_budget``): backends/agy/budget_hook.py run by
+this Python with the home's ``STATE_FILE``, whose count starts again with each home, so with each turn.
 
 The rules: agy puts ``~/.gemini/GEMINI.md`` and ``~/.gemini/config/GEMINI.md`` into its system instruction (its
 ``<user_rules>``), read again at every turn, after a ``/compact`` too (agy 1.5.18, measured 11-28 against a local fake
@@ -93,6 +94,7 @@ from covey.core.butler import JOB_ENV, MCP_SERVER
 from covey.core.butler_tool_specs import HANDING, SECONDARY
 from covey.core.file_lock import open_lock, runtime_path
 from covey.core.harness import EXTERNAL
+from covey.core.paths import entry_script
 from covey.core.tool_limits_map import CONSULT, DEVICE_TOOLS, LEAD, limit as tool_limit, reading
 from covey.core.private_home import TempHome, link_entries, write_private
 from covey.core.process import device_of
@@ -112,6 +114,7 @@ BUDGET_STATE, BUDGET_COUNT = budget_hook.STATE_FILE, "covey-tool-budget.count"  
 BUDGET_NAME = budget_hook.HOOK_NAME  # The hook's name in hooks.json.
 CONSULT_HOOK = Path(__file__).with_name("consult_hook.py")
 CONSULT_NAME = consult_hook.HOOK_NAME
+GUARD_NAME = "covey-danger-guard"  # core/danger_guard.py's hook in hooks.json (本机高危命令拦截).
 # agy's own state (its conversations) under ~/.gemini: made in the real home when it is not there yet, so a first turn's
 # conversation goes through the link to where the next turn finds it, not into the private home that goes with the turn.
 STATE_DIR = "antigravity-cli"
@@ -498,7 +501,8 @@ class PrivateHome(TempHome):
     PREFIX = "agy-home-"
 
     def __init__(self, state_dir, home, config, env, key="", rules="", budget=None, *, name_home=None, conversation="",
-                 plugin_meta=None, role_scope="", plugin_skills=(), strip_skills: bool | None = None, workdir=None):
+                 plugin_meta=None, role_scope="", plugin_skills=(), strip_skills: bool | None = None, workdir=None,
+                 guard=False):
         super().__init__(Path(state_dir) / "tmp")
         self.state_dir, self.home, self.config, self.env = Path(state_dir), Path(home), config, env
         self.name_home = Path(name_home) if name_home else self.home
@@ -506,6 +510,7 @@ class PrivateHome(TempHome):
         self.rules = str(rules or "")  # The bridge rules, at the system level (the module's docstring); '' none.
         # The butler's tool budget ({"calls", "text"}, app/prompts.py tool_budget); None: no hook of its own.
         self.budget = budget if isinstance(budget, dict) and type(budget.get("calls")) is int and budget["calls"] > 0 else None
+        self.guard = bool(guard)  # 本机高危命令拦截's hook (the module's docstring).
         self.conversation = str(conversation or "")
         self.plugin_meta = dict(plugin_meta) if isinstance(plugin_meta, dict) else {}
         self.role_scope = str(role_scope or "")
@@ -548,7 +553,7 @@ class PrivateHome(TempHome):
         except OSError:
             pass  # A home that cannot take it: agy makes it where it can, as before.
         first, rest = rules_parts(self.rules)
-        hooks = self.owner_hooks(real / CONFIG / HOOKS_FILE) if self.budget else None
+        hooks = self.owner_hooks(real / CONFIG / HOOKS_FILE) if self.budget or self.guard else None
         skip_top = (GEMINI, AGENTS_DIR) if (self.strip_skills or self.plugin_skills) else GEMINI
         link_entries(self.home, path, skip_top)
         if self.strip_skills:
@@ -574,7 +579,7 @@ class PrivateHome(TempHome):
                       *((HOOKS_FILE,) if hooks is not None else ()),
                       *((CONFIG_FILE,) if gateway_env else ())))
         if hooks is not None:
-            self.write_budget(hooks)
+            self.write_hooks(hooks)
         if self.config:
             self.skill_bytes = home_skill_bytes(path, workdir=self.workdir)
             own = self.owner_servers(real / CONFIG / MCP_FILE)
@@ -651,14 +656,14 @@ class PrivateHome(TempHome):
                 pass  # Another turn of the topic made it just now.
 
     def owner_hooks(self, path: Path):
-        """The owner's own hooks (``config/hooks.json``, {} when there is none) to write beside the budget's; None when
-        the file cannot be read as a JSON object, and the budget is left out of the turn (``note``)."""
+        """The owner's own hooks (``config/hooks.json``, {} when there is none) to write beside Covey's; None when the file
+        cannot be read as a JSON object, and Covey's are left out of the turn (``note``)."""
         try:
             text = path.read_text(encoding="utf-8-sig")
         except FileNotFoundError:
             return {}
         except OSError as exc:
-            self.note = f"hooks.json unreadable: {type(exc).__name__}; the tool budget is left out of this turn"
+            self.note = f"hooks.json unreadable: {type(exc).__name__}; Covey's hooks are left out of this turn"
             return None
         if not text.strip():
             return {}
@@ -667,24 +672,30 @@ class PrivateHome(TempHome):
         except ValueError:
             found = None
         if not isinstance(found, dict):
-            self.note = "hooks.json is not a plain JSON object: the tool budget is left out of this turn"
+            self.note = "hooks.json is not a plain JSON object: Covey's hooks are left out of this turn"
             return None
         return found
 
-    def write_budget(self, hooks: dict) -> None:
-        """The private ``config/hooks.json``: the owner's ``hooks`` and the budget's PreToolUse hook (budget_hook.py),
-        its state at the top of the home and its count beside it, both gone with the home."""
-        state, count = self.path / BUDGET_STATE, self.path / BUDGET_COUNT
-        try:  # The count's lock in COVEY_LOCK_ROOT when set: the hook cannot flock it on a cloud disk without flock.
-            lock = runtime_path(count)
-        except (OSError, ValueError):
-            lock = None
-        write_private(state, json.dumps({**self.budget, "count": str(count), **({"lock": str(lock)} if lock else {})},
-                                        ensure_ascii=False))
-        command = " ".join(shlex.quote(str(part)) for part in (sys.executable, "-I", "-B", BUDGET_HOOK, state))
-        own = {name: spec for name, spec in hooks.items() if name != BUDGET_NAME}
-        data = {**own, BUDGET_NAME: {"PreToolUse": [
-            {"matcher": "*", "hooks": [{"type": "command", "timeout": 10, "command": command}]}]}}
+    def write_hooks(self, hooks: dict) -> None:
+        """The private ``config/hooks.json``: the owner's ``hooks``, then the guard's PreToolUse hook and the budget's
+        (budget_hook.py: its state at the top of the home and its count beside it, both gone with the home)."""
+        data = {name: spec for name, spec in hooks.items() if name not in (BUDGET_NAME, GUARD_NAME)}
+        if self.guard:
+            command = " ".join(shlex.quote(str(part)) for part in (sys.executable, "-B", entry_script("covey_danger_guard.py"),
+                                                                     "--hook", "agy"))
+            data[GUARD_NAME] = {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "timeout": 10,
+                                                                           "command": command}]}]}
+        if self.budget:
+            state, count = self.path / BUDGET_STATE, self.path / BUDGET_COUNT
+            try:  # The count's lock in COVEY_LOCK_ROOT when set: the hook cannot flock it on a cloud disk without flock.
+                lock = runtime_path(count)
+            except (OSError, ValueError):
+                lock = None
+            write_private(state, json.dumps({**self.budget, "count": str(count), **({"lock": str(lock)} if lock else {})},
+                                            ensure_ascii=False))
+            command = " ".join(shlex.quote(str(part)) for part in (sys.executable, "-I", "-B", BUDGET_HOOK, state))
+            data[BUDGET_NAME] = {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "timeout": 10,
+                                                                            "command": command}]}]}
         write_private(self.path / GEMINI / CONFIG / HOOKS_FILE, json.dumps(data, ensure_ascii=False, indent=2))
 
     def owner_servers(self, path: Path) -> dict:
@@ -807,6 +818,7 @@ class Homes:
             plugin_skills=plugin_skills,
             strip_skills=strip_skills,
             workdir=None if device_of(self.ctx) else getattr(self.ctx, "workdir", None),
+            guard=not device_of(self.ctx) and not tool_limit(self.ctx),
         )
         path = home.__enter__()
         self.home = home

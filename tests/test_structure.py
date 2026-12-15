@@ -234,6 +234,7 @@ ENTRIES = {
     "covey_codex_quota.py": "covey.backends.codex.quota",
     "covey_tool_guard.py": "covey.backends.claude.tool_guard",
     "covey_git_guard.py": "covey.core.git_guard",
+    "covey_danger_guard.py": "covey.core.danger_guard",
 }
 
 

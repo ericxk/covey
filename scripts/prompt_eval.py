@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline comparison of the prompts and the code guards around them: 27 cases (tests/golden/prompt_eval.jsonl) taken from
+"""Offline comparison of the prompts and the code guards around them: 34 cases (tests/golden/prompt_eval.jsonl) taken from
 what went wrong in real turns, each run against the code without a model, on this checkout and, with ``--base``, on
 another revision too, so a change to the rules or the guards shows what it fixed and that nothing that held before broke.
 
@@ -8,7 +8,7 @@ another revision too, so a change to the rules or the guards shows what it fixed
     python3 -B scripts/prompt_eval.py --json out.json       # the results as JSON too
 
 Dimensions: ``ask`` (问题卡退回, core/question_gate.py), ``display`` (local file links, cards/elements.py md),
-``format`` (the reminder after a long reply, core/reply_check.py format_reminder), ``fact`` (实查观测, core/fact_check.py),
+``format`` (the reminder after a long reply, core/reply_check.py format_reminder), ``fact`` (实查, core/fact_check.py),
 ``memory`` (what the memory learner refuses, app/memory/memory_learn.py refusal) and ``rules`` (what the rules must still
 say, and their size: tests/test_prompt_budget.py has every ceiling).
 
@@ -94,8 +94,12 @@ def fact(given: dict, expect: dict) -> tuple[bool, dict]:
             trace.accept("tool", {"id": f"s{n}", "name": "bash", "detail": command, "status": "completed",
                                   "started_at": time.time()})
         found = fact_check.check(given["reply"], trace=trace, workdir=root)
-    ok = all(found["files"]["unfound"] == value if key == "unfound" else found[key] == value for key, value in expect.items())
-    return ok, {key: found[key] for key in ("files", "commits", "tests")}
+    # A reply that names nothing looked at has no record ({}): nothing unfound, nothing noted.
+    got = {"unfound": found["files"]["unfound"] if found else [], "unknown": found["commits"]["unknown"] if found else [],
+           "tests": found["tests"] if found else {"claimed": False, "ran": False}}
+    if "noted" in expect:  # A revision before the note (core/fact_check.py note) is n/a for these cases only.
+        got["noted"] = bool(fact_check.note(found))
+    return all(got[key] == value for key, value in expect.items()), got
 
 
 def memory(given: dict, expect: dict) -> tuple[bool, dict]:

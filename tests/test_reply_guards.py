@@ -139,6 +139,64 @@ class FactCheckTest(unittest.TestCase):
         self.assertEqual(found["tests"], {"claimed": True, "ran": True})
         self.assertFalse(fact_check.doubtful(found))
 
+    def test_the_note_says_what_was_not_found_in_a_line_and_nothing_for_a_reply_it_backs(self):
+        found = fact_check.check("改了 core/real.py、core/a.py、core/b.py、core/c.py，提交 0bad0bad1，全量 120 例通过。",
+                                 workdir=str(self.root))
+        self.assertEqual(fact_check.note(found),
+                         "（实查提醒：提到的 `core/a.py`、`core/b.py` 等在本机没找到；提交号 `0bad0bad1` 在相关仓库里查不到；"
+                         "说测试通过了，但这一轮没跑过测试命令，请再核对一下。）")
+        self.assertEqual(fact_check.note(fact_check.check(f"改了 core/real.py，提交 {self.head}。", workdir=str(self.root))), "")
+        self.assertEqual(fact_check.note({}), "")
+
+    def step(self, trace, detail, n):
+        trace.accept("tool", {"id": f"s{n}", "name": "bash", "detail": detail, "status": "completed", "started_at": time.time()})
+
+    def test_what_real_replies_named_that_was_no_missing_file_is_not_held_against_them(self):
+        # Numbers, two names for one file, git's own files, a path relative to a place the reply does not say, one on
+        # another machine, and one a command of the turn made: none is a file the reply got wrong.
+        trace = ToolTrace()
+        self.step(trace, "写图 · python3 - <<'EOF'\nopen('shots/m390.png', 'wb')\nEOF", 1)
+        reply = ("耗时 42.6/60.2ms，比值 14/22.7，版本 3.10/3.11；改了 use-catalog.ts/catalogData.ts，删了 pkg/.git/index.lock；"
+                 "记录在 r4/record.md，截图 shots/m390.png，远端 /opt/elsewhere/serve.sh")
+        found = fact_check.check(reply, trace=trace, workdir=str(self.root))
+        self.assertEqual(found["files"]["unfound"], [])
+        # What is said to be here and is not: a file in a directory that is there, relative or absolute.
+        found = fact_check.check(f"改了 core/gone.py 和 {self.root}/pkg/core/gone2.py", workdir=str(self.root))
+        self.assertEqual(found["files"]["unfound"], ["core/gone.py", f"{self.root}/pkg/core/gone2.py"])
+
+    def test_a_commit_is_unknown_only_when_every_repository_at_hand_was_asked(self):
+        found = fact_check.check(f"镜像 sha256 前缀 ba34f3ec9，话题 3842dbe7a，token=80f170edbf03ba99，提交 {self.head}。",
+                                 workdir=str(self.root))
+        self.assertEqual(found["commits"], {"named": 1, "unknown": []})
+        found = fact_check.check("提交 0bad0bad1", workdir=str(self.root), budget=0)  # No time to ask git.
+        self.assertEqual((found["commits"]["unknown"], found["cut"]), ([], True))
+        self.assertEqual(fact_check.check("提交 0bad0bad1", workdir=str(self.root / "pkg"))["commits"]["unknown"], [])
+        worktree = self.root / "wt"  # Inside the scratch directory, which takes it away.
+        run_git(self.root, "worktree", "add", "-q", str(worktree))
+        self.assertEqual(fact_check._checkouts([worktree, self.root, self.root / "pkg"]), [worktree])  # Asked once.
+
+    def test_a_claim_of_tests_is_one_of_what_was_done(self):
+        for reply in ("若测试通过就合并。", "测试没有通过，先不推。", "已全量下载并通过 SHA-256 校验。", "测试通过后再部署。",
+                      "要求单测全部通过才算完成。", "代码测试若全部通过也直接判挂。", "就算这一份代码改得再好、实现得再干净、测试全过也一样。",
+                      "列出所有空环境即通过的单测。"):
+            with self.subTest(reply=reply):
+                self.assertFalse(fact_check._claims(reply))
+        for reply in ("相关测试全部通过。", "全量 120 例通过。", "测试没有失败。", "跑完了，单测全过，可以合。", "通过了全部单测。"):
+            with self.subTest(reply=reply):
+                self.assertTrue(fact_check._claims(reply))
+        self.assertEqual(fact_check.check("测试全部通过。", relayed=True), {})  # A lead's or a wake-up's: others' results.
+
+    def test_tests_run_in_more_ways_than_a_test_runner(self):
+        for detail in ("node --import ./scripts/alias.mjs --test web/a.test.mjs", "dev/test.sh check", "npm run -s test:quick",
+                       "python3 -B tests/test_x.py", "python3 accept_heads.py --all", "实跑三套单元测试 · python3 -B -m u…"):
+            with self.subTest(detail=detail):
+                trace = ToolTrace()
+                self.step(trace, detail, 1)
+                self.assertTrue(fact_check.check("测试全部通过。", trace=trace)["tests"]["ran"])
+        trace = ToolTrace()
+        self.step(trace, "跑 pytest 前先看看 · ls", 1)  # Only the command says what ran.
+        self.assertFalse(fact_check.check("测试全部通过。", trace=trace)["tests"]["ran"])
+
     def test_a_reply_naming_nothing_is_not_kept_and_a_devices_files_are_not_looked_for_here(self):
         self.assertEqual(fact_check.check("好的，我想想。"), {})
         found = fact_check.check("改了 core/gone.py", workdir=str(self.root), device=True)
@@ -153,12 +211,21 @@ class FactCheckTest(unittest.TestCase):
         upsert_job_record(state, "om_fc", job_id=5, topic_id="t1")
         logs = []
         with mock.patch.object(fact_check, "read_topic", return_value={}):
-            fact_check.settle(ctx, job, "改了 core/gone.py", logs.append)
+            said = fact_check.settle(ctx, job, "改了 core/gone.py", logs.append)
         self.assertEqual(find_job_record(state, "om_fc")[fact_check.FIELD]["files"]["unfound"], ["core/gone.py"])
+        self.assertEqual(said, "（实查提醒：提到的 `core/gone.py` 在本机没找到，请再核对一下。）")
         self.assertTrue(any(line.startswith("fact check job=#5") for line in logs), logs)
         with mock.patch.object(fact_check, "read_topic", return_value={"proxy": True}):
-            fact_check.settle(ctx, make_job(job_id=6, message_id="om_px"), "改了 core/gone.py", logs.append)
+            said = fact_check.settle(ctx, make_job(job_id=6, message_id="om_px"), "改了 core/gone.py", logs.append)
+        self.assertEqual(said, "")
         self.assertIsNone(find_job_record(state, "om_px"))
+        with mock.patch.object(fact_check, "read_topic", side_effect=OSError("x")):  # It never holds the reply back.
+            self.assertEqual(fact_check.settle(ctx, job, "改了 core/gone.py", logs.append), "")
+        self.assertIn("fact check of job #5 skipped: OSError", logs)
+        stuck = mock.patch.object(fact_check, "check", side_effect=lambda *a, **k: time.sleep(1) or {})
+        with mock.patch.object(fact_check, "read_topic", return_value={}), stuck, mock.patch.object(fact_check, "HOLD", 0.05):
+            self.assertEqual(fact_check.settle(ctx, job, "改了 core/gone.py", logs.append), "")  # Git stuck on a disk.
+        self.assertIn("fact check of job #5 still running after 0.05s: the reply goes without its note", logs)
 
 
 if __name__ == "__main__":

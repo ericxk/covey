@@ -1048,6 +1048,11 @@ Codex 话题把可写设备挂成 Codex 自己的执行环境（remote exec 按 
 - **缓存**：命中和写入已含在输入总量里，不能再加。任务详情结束后把输入拆成“普通输入 + 缓存写入 + 缓存命中”。
 - **子任务**：`subtask_usage` 事件（`core/usage.py` 的 `SubtaskReporter`）；`core/trace.py` 的 `turn_usage` 算合计，同一请求只记一次，有缺口写“部分统计”。
 - **平均 token/s**：`core/usage.py` 的 `rate`，输出 token 除以测得的活跃生成时间，是含等待和思考的观测吞吐。工具运行期间的请求不计入分子（`MeasuredOutput`），这时卡上写明分子。
-- **实查观测**（`core/fact_check.py`，结束为 `done`、`waiting_user` 的一轮在 `app/turns/worker.py` 里跑，不调模型，单轮预算 `BUDGET` 0.15 秒）：回复里提到的文件（工作目录、话题用到的仓库或它们下一层目录里没有，本轮也没读写过的）、提交号（本轮命令里没出现、手边仓库 `git cat-file` 也查不到的）、“测试通过”一类说法（本轮没跑过测试命令的）记进任务记录的 `fact_check`，有对不上的在日志里记一行。只观测，不拦、不改回复；设备上的话题只看测试那一项。
+- **实查**（`core/fact_check.py`，结束为 `done`、`waiting_user` 的一轮在 `app/turns/worker.py` 里跑，不调模型，单轮预算 `BUDGET` 0.4 秒，回复最多等它 `HOLD` 1 秒：网络盘上 git 卡住时回复照发、不带提醒，查到的照样记进任务记录）：回复正文里（代码块和反引号里的不看）提到的文件、提交号和“测试通过”一类说法，对不上的记进任务记录的 `fact_check`。三类各自的口径：
+  - 文件：工作目录、话题用到的仓库或它们下一层目录里没有，本轮也没读写过、命令里也没出现的。只看位置在本机的：相对路径的第一级目录得在这些地方，绝对路径的所在目录得存在；数字比值（`14/22.7`、`42.6/60.2ms`）、两个文件名并列（`a.ts/b.ts`）、git 自己的文件不算路径。
+  - 提交号：本轮命令里没出现、手边每个仓库 `git cat-file` 都查不到的（worktree 和它的主仓只问一次）。预算用完没问完所有仓库、或者手边没有仓库时不报；紧跟在 sha256、镜像、话题、job 这类词后面的十六进制串不算提交号。
+  - 测试：说测试通过，本轮的命令步骤里却没有测试命令的（命令先去掉转义，只看命令本身不看说明；node `--test`、`test:xx` 脚本、项目自己的 test.sh 脚本、直接跑 `tests/test_*.py`、验收脚本都算；Antigravity 截断了的命令看用途里写没写跑测试）。条件句、计划句（“若测试通过”“测试通过后再合并”）、没通过、“全量下载并通过校验”不算说测试通过；负责人被叫醒的一轮和 Bridge 叫醒话题的一轮（`core/turn_source.py` 的 `WAKE`、`BRIDGE_WAKE`）转述的是别人的结果，不看这一项。
+
+  有对不上的，日志里记一行，并由 `note` 写成一行“（实查提醒：…，请再核对一下。）”：接在发给用户看的回复末尾（`app/turns/turn_delivery.py` `texts`，只加在显示的文字上，保存的回复原样不动，下一轮的历史里也没有它），专项成员话题的结束回执里也带上（`app/project/project_loop.py` `end_receipt`），文件和提交号各最多点名两个。不拦、不改回复正文，实查自己出错只记日志、不提醒；设备上的话题只看测试那一项。口径按真实轮次里出过的误报调过，回归例子在 `tests/golden/prompt_eval.jsonl` 的 G 组。
 - **TTFT**：本轮主任务第一个模型输出的时刻，不含排队、进程启动、会话恢复和飞书渲染；`ttft_source` 记来源，dsh 没有。第一个输出是工具调用时不写。
 - **阶段与区间**：`core/metrics.py` 的阶段 `received`、`submitted`、`queued`、`dispatched`、`backend_requested`、`backend_started`、`first_output`、`execution_finished`、`delivery_started`、`delivered` 各只记第一次。区间：`selection_ms` received → submitted，`submission_ms` → queued，`queue_ms` → dispatched，`prepare_ms` → backend_requested，`first_output_ms` → first_output，`execution_ms` backend_requested → execution_finished，`delivery_ms` delivery_started → delivered，`total_ms` received → delivered。用时的写法是 `run_seconds`、`took_text`。

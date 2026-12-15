@@ -117,12 +117,15 @@ class ClaudeArgvTests(unittest.TestCase):
         for options in ({}, {TOOL_LIMIT: READ}):
             argv = self.argv(**options, **{claude_argv.TURN_HOOKS: hooks, upstream.SETTINGS_ENV: {'A': 'b'}})
             self.assertEqual(argv.count('--settings'), 1)
-            self.assertEqual(json.loads(self.value(argv, '--settings')), {'env': {'A': 'b'}, 'hooks': hooks})
+            # A turn held to nothing has the 本机高危命令拦截 hook first (backends/claude/argv.py guard_hooks).
+            first = [] if options else tool_guard.guard_settings()['PreToolUse']
+            self.assertEqual(json.loads(self.value(argv, '--settings')),
+                             {'env': {'A': 'b'}, 'hooks': {**hooks, 'PreToolUse': first + hooks['PreToolUse']}})
         settings = json.loads(self.value(self.argv(**{TOOL_LIMIT: PROXY, claude_argv.TURN_HOOKS: hooks}), '--settings'))
         self.assertEqual(list(settings['hooks']), ['PreToolUse'])  # Its tool guard's alone.
         self.assertIn('covey_tool_guard.py', settings['hooks']['PreToolUse'][0]['hooks'][0]['command'])
         self.assertNotIn('--settings', self.argv(**{TOOL_LIMIT: CONSULT, claude_argv.TURN_HOOKS: hooks}))
-        self.assertNotIn('--settings', self.argv(**{claude_argv.TURN_HOOKS: {}}))
+        self.assertNotIn('--settings', self.argv(**{TOOL_LIMIT: READ, claude_argv.TURN_HOOKS: {}}))
 
     def test_hooks_merge_by_event_and_a_table_of_another_shape_is_refused(self):
         first = {'PreToolUse': [{'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '/a'}]}]}
@@ -150,12 +153,14 @@ class ClaudeArgvTests(unittest.TestCase):
         self.assertIn('covey_tool_guard.py', hook['command'])
         self.assertTrue(hook['command'].endswith('--notes /abs/notes'))
 
-    def test_a_turn_without_a_limit_is_as_before(self):
+    def test_a_turn_without_a_limit_is_as_before_but_for_the_danger_hook(self):
         argv = self.argv()
-        for flag in ('--tools', '--disallowedTools', '--strict-mcp-config', '--settings'):
+        for flag in ('--tools', '--disallowedTools', '--strict-mcp-config'):
             self.assertNotIn(flag, argv)
+        guard = tool_guard.guard_settings()
+        self.assertEqual(json.loads(self.value(argv, '--settings')), {'hooks': guard})
         self.assertEqual(json.loads(self.value(self.argv(**{upstream.SETTINGS_ENV: {'A': 'b'}}), '--settings')),
-                         {'env': {'A': 'b'}})
+                         {'env': {'A': 'b'}, 'hooks': guard})
         self.assertNotIn('--tools', self.argv(tools=('Read',)))  # A lead's list of old: LEAD holds it now (ArgvTest).
 
 

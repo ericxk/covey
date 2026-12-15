@@ -1,67 +1,136 @@
-"""A turn's reply looked at against what is there, without a model (实查观测): the files it names, the commits it names and
-the tests it says passed, in about BUDGET seconds once the turn has ended. Observation only: the finding goes on the job's
-record (``FIELD``) and into the log when something the reply says was not found; nothing is held back or changed.
+"""A turn's reply looked at against what is there, without a model (实查): the files it names, the commits it names and
+the tests it says passed, in about BUDGET seconds once the turn has ended. The finding goes on the job's record (``FIELD``);
+when something the reply says was not found it goes into the log too, and ``note`` puts it in one line the owner sees under
+the reply (app/turns/turn_delivery.py texts) and the lead in the turn's 专项回执 (app/project/project_loop.py end_receipt).
+Nothing is held back: the reply goes out as it was, its saved text unchanged.
 
 - Files: a path the reply names (``covey/app/x.py``, ``/abs/dir/y.md``, with or without ``:12``) is found when it exists
   under a root (the turn's workdir, each repository the topic uses: core/topic_repos.py ``where``) or one level below
-  one, or when a step of the turn read or wrote a path that ends with it (core/topic_repos.py ``paths_of``).
+  one, when a step of the turn read or wrote a path that ends with it (core/topic_repos.py ``paths_of``), or when a
+  command of the turn has it in its words. Only a path whose place is here is held to it: a relative one whose first
+  directory is under a root, an absolute one whose directory is there; one relative to a place the reply does not say
+  (``r4/record.md`` of a topic's outputs) or on another machine is not. Numbers (``14/22.7``, ``42.6/60.2ms``), two
+  names for one (``a.ts/b.ts``) and git's own files are no paths.
 - Commits: an id of 7 to 40 hex digits with a digit and a letter is known when a step named it or a repository at hand
-  has it (one ``git cat-file --batch-check`` each).
-- Tests: the reply says tests passed (``TEST_CLAIM``) and no step of the turn ran a test command (``TEST_RUN``).
+  has it (one ``git cat-file --batch-check`` each, a worktree and its repository asked once); one after "sha256", "镜像",
+  "话题" and the like is a digest or an id, not a commit. When the budget runs out before every repository was asked,
+  none is unknown (``cut``).
+- Tests: the reply says tests passed (``TEST_CLAIM``, not "若测试通过", "测试没有通过" or "全量下载并通过校验") and no
+  command of the turn ran tests (``TEST_RUN``, an acceptance script too). A turn that passes on others' results (a
+  lead's wake-up, the Bridge's wake-up of a topic: core/turn_source.py WAKE, BRIDGE_WAKE) is not held to it.
 
 ``check`` stops looking when the budget is spent and says so (``cut``); a device's turn is looked at for its tests only
 (its files and repositories are not on this machine).
 """
 from __future__ import annotations
 
+import html
 import os
 import re
 import subprocess
+import threading
 import time
 from pathlib import Path
 
-from covey.core import topic_repos
+from covey.core import topic_repos, turn_source
 from covey.core.jobs import upsert_job_record
 from covey.core.reply_check import strip_code
 from covey.core.topics import read_topic
 
 FIELD = "fact_check"  # A job record's: what ``check`` found, when the reply named anything it looks at.
-BUDGET = 0.15  # Seconds for one reply, git included.
+BUDGET = 0.4  # Seconds for one reply, git included.
+HOLD = 1.0  # Seconds the reply waits for its note at most: git on a stuck network disk outlasts its own timeout.
 MAX_NAMED = 30  # Paths, and commits, looked at per reply; the rest is counted as cut.
 SHOWN = 5  # Unfound ones kept on the record.
-PATH = re.compile(r"(?<![\w:/.~@-])(/?(?:[\w.-]+/)+[\w.-]*\.[A-Za-z0-9]{1,8})(?::\d+(?:-\d+)?)?(?![\w/])")
+NOTED = 2  # Unfound paths, and unknown commits, ``note`` names; more are an "等".
+PATH = re.compile(r"(?<![\w:/.~@-])(/?(?:[\w.-]+/)+[\w.-]*\.(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{1,8})(?::\d+(?:-\d+)?)?"
+                  r"(?![\w/])")
+NUMBERS = re.compile(r"[-+]?\d[\d.]*[a-z%]{0,3}(?:/[-+]?\d[\d.]*[a-z%]{0,3})+", re.I)  # 42.6/60.2ms, 66.63s/95.66s
+# A directory of a path that is a file's name: "a.ts/b.ts" names two files, not one in a.ts.
+FILE_NAMED = re.compile(r"\.(?:py|ts|tsx|js|jsx|mjs|cjs|json|jsonl|md|txt|ya?ml|toml|css|html|sh|go|rs|java|png|jpe?g|csv|log)\Z")
 URL = re.compile(r"\b[a-z][a-z0-9+.-]*://\S+", re.I)
 COMMIT = re.compile(r"(?<![0-9A-Za-z_/.-])(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}(?![0-9A-Za-z_/-])")
+# Words just before a hex id that say it is no commit: a digest, an image, a topic's, a job's or a session's id.
+NOT_COMMIT = re.compile(r"(?:sha\d*|md5|digest|hash|哈希|镜像|image|话题|topic|任务键|job|session|会话|token)\W{0,3}"
+                        r"(?:前缀|摘要|值|号|id)?\W{0,3}\Z", re.I)
 TEST_CLAIM = re.compile(
-    r"(?:测试|用例|单测|全量|test)\S{0,12}?(?:全部|都|全)?(?:通过|过了|全过|没有失败|passed|pass\b|green)"
-    r"|(?:通过|过了)\S{0,4}(?:测试|用例|单测)|\d[\d,]*\s*(?:例|个用例|项测试|个测试|tests?)\s*(?:全部|都)?(?:通过|过了|passed|ok)",
+    r"(?:测试|用例|单测|全量(?:测试|用例|单测|检查)|test)\S{0,12}?(?:全部|都|全)?(?:通过|过了|全过|没有失败|passed|pass\b|green)"
+    r"|(?:通过|过了)(?!的)\S{0,4}(?:测试|用例|单测)|\d[\d,]*\s*(?:例|个用例|项测试|个测试|tests?)\s*(?:全部|都)?(?:通过|过了|passed|ok)",
     re.I)
 _W = r"(?<![\w-])"  # A command word's start (a word boundary that a hyphenated name does not have).
 TEST_RUN = re.compile(
     rf"pytest|unittest|test_map\.py|land\.py|scripts/test|{_W}(?:p?npm|yarn|bun|deno) (?:run )?test|vitest|jest"
     rf"|{_W}go test|{_W}cargo test|{_W}make (?:test|check)|{_W}tox(?![\w-])|{_W}ctest|{_W}mvn test|{_W}gradle test"
-    rf"|{_W}p?npm run (?:lint|check|build)|{_W}tsc(?![\w-])", re.I)
+    rf"|{_W}p?npm run (?:lint|check|build)|{_W}tsc(?![\w-])"
+    # node's own runner, a package script named test:x, a project's test.sh, a repository's own checks, a test file
+    # run as it is, an acceptance or end-to-end script.
+    rf"|{_W}node\b[^;&|\n]*\s--test\b|{_W}test:[\w-]+|[\w/.-]*test\.sh\b|code_taste_check|prompt_eval|formal_check"
+    rf"|python3?\S*\s+(?:-\S+\s+)*\S*(?:tests?/|test_)\S*\.py|(?:verify|accept|smoke|e2e)\w*\.(?:py|sh)|check_\w+\.py",
+    re.I)
+# A command cut short ("…": Antigravity's steps keep some 600 characters) whose purpose says it ran tests.
+RAN_SAID = re.compile(r"(?:跑|运行|执行|复跑|实跑|重跑|\brun\b)[^·]{0,30}(?:单测|单元测试|测试|用例|\btests?\b)", re.I)
+# A claim that is no fact of the turn: a condition, a plan or a rule before it in its sentence or inside it ("若测试
+# 通过", "要求测试全过", "测试若全部通过"), a step to follow after it ("测试通过后再合并"), or no pass in it ("测试没有通过").
+IF_WORDS = r"(?:若|如果|假如|即使|就算|哪怕|只要|一旦|要求|等待|正等|等到|确保|才能|是否|能否|直到|否则)"
+IF_BEFORE = re.compile(IF_WORDS + r"[^。；;\n]{0,26}\Z")
+THEN_AFTER = re.compile(r"\s*(?:后|之后|以后|再|才|就)")
+NOT_PASSED = re.compile(r"没|未|不(?!仅)|失败|fail", re.I)
+ESCAPED = re.compile(r"\\([`*_\[\]\\])")  # A step's detail is kept with Markdown's escapes (core/text.py safe_text).
 
 
-def _named(reply: str) -> tuple[list[str], list[str]]:
-    """The paths and commit ids ``reply`` names (outside fenced code and addresses), each once, in order."""
-    prose = URL.sub(" ", strip_code(str(reply or "")))
-    paths = list(dict.fromkeys(match.group(1) for match in PATH.finditer(prose)))
-    commits = list(dict.fromkeys(match.group(0) for match in COMMIT.finditer(prose)))
-    return paths, commits
+def _named(prose: str) -> tuple[list[str], list[str]]:
+    """The paths and commit ids ``prose`` names, each once, in order: no numbers, two names for one or git's own files
+    (``NUMBERS``, ``FILE_NAMED``), no id said to be a digest or another id (``NOT_COMMIT``)."""
+    paths = [path for path in dict.fromkeys(match.group(1) for match in PATH.finditer(prose))
+             if not (NUMBERS.fullmatch(path) or any(FILE_NAMED.search(part) for part in path.split("/")[:-1])
+                     or "/.git/" in f"/{path}" or path.endswith(".lock"))]
+    commits = [match.group(0) for match in COMMIT.finditer(prose)
+               if not NOT_COMMIT.search(prose[max(0, match.start() - 12):match.start()])]
+    return paths, list(dict.fromkeys(commits))
 
 
-def _git_known(repo: str, ids: list[str], seconds: float) -> set[str]:
-    """Which of ``ids`` repository ``repo`` has as a commit, within ``seconds``; an error or a timeout knows none."""
-    if not ids or seconds <= 0:
-        return set()
+def _claims(prose: str) -> bool:
+    """Whether ``prose`` says tests passed as what was done (``TEST_CLAIM``, none of ``IF_BEFORE``, ``THEN_AFTER``,
+    ``NOT_PASSED``)."""
+    for match in TEST_CLAIM.finditer(prose):
+        if NOT_PASSED.search(match.group(0).removesuffix("没有失败")) or re.search(IF_WORDS, match.group(0)):
+            continue
+        if IF_BEFORE.search(prose[max(0, match.start() - 30):match.start()]) or THEN_AFTER.match(prose, match.end()):
+            continue
+        return True
+    return False
+
+
+def _git_known(repo: str, ids: list[str], seconds: float) -> set[str] | None:
+    """Which of ``ids`` repository ``repo`` has as a commit, within ``seconds``; None when git could not say (an error,
+    a timeout, no time left)."""
+    if seconds <= 0:
+        return None
     try:
         done = subprocess.run(["git", "-C", repo, "cat-file", "--batch-check"], input="".join(f"{i}^{{commit}}\n" for i in ids),
                               capture_output=True, text=True, timeout=seconds, check=False)
     except (OSError, subprocess.SubprocessError):
-        return set()
+        return None
+    if done.returncode:
+        return None
     lines = done.stdout.splitlines()  # "<full id> commit <size>", or "<asked> missing".
     return {ident for ident, line in zip(ids, lines) if line.split()[1:2] == ["commit"]}
+
+
+def _checkouts(roots: list[Path]) -> list[Path]:
+    """Those of ``roots`` that are git checkouts, one for each repository: a linked worktree's ``.git`` file names its
+    repository's, whose objects it shares (asking both would ask the same twice)."""
+    chosen = {}
+    for root in roots:
+        dot = root / ".git"
+        try:
+            gitdir = str(root / dot.read_text().split("gitdir:", 1)[1].strip()) if dot.is_file() else ""
+        except (OSError, IndexError):
+            continue  # Not a worktree's file git would read either.
+        store = gitdir.rsplit("/worktrees/", 1)[0] if gitdir else str(dot) if dot.is_dir() else ""
+        if store:
+            chosen.setdefault(os.path.normpath(store), root)
+    return list(chosen.values())
 
 
 def _bases(roots: list[Path]) -> list[Path]:
@@ -76,18 +145,26 @@ def _bases(roots: list[Path]) -> list[Path]:
     return found
 
 
-def check(reply: str, *, trace=None, workdir: str = "", repos=(), device: bool = False, budget: float = BUDGET) -> dict:
+def check(reply: str, *, trace=None, workdir: str = "", repos=(), device: bool = False, relayed: bool = False,
+          budget: float = BUDGET) -> dict:
     """What ``reply`` says that was not found: {"files": {"named", "unfound"}, "commits": {"named", "unknown"},
-    "tests": {"claimed", "ran"}, "cut", "ms"}, every key there; {} when it names nothing this looks at. ``trace``: the turn's ToolTrace,
-    ``repos``: the directories of the repositories the topic uses."""
+    "tests": {"claimed", "ran"}, "cut", "ms"}, every key there; {} when it names nothing this looks at. ``trace``: the
+    turn's ToolTrace, ``repos``: the directories of the repositories the topic uses, ``relayed``: the turn passes on
+    others' results (its claims of tests are not looked at)."""
     started = time.monotonic()
-    paths, commits = _named(reply)
-    claimed = bool(TEST_CLAIM.search(strip_code(str(reply or ""))))
+    prose = URL.sub(" ", strip_code(str(reply or "")))
+    paths, commits = _named(prose)
+    claimed = not relayed and _claims(prose)
     if not (paths or commits or claimed):
         return {}
-    steps = list(topic_repos.steps_of(trace))
-    details = " ".join(str(step.get("detail") or "") for step in steps)
-    ran = bool(TEST_RUN.search(details))
+    said = [(step.get("title"), html.unescape(ESCAPED.sub(r"\1", str(step.get("detail") or ""))))
+            for step in topic_repos.steps_of(trace)]
+    details = " ".join(text for _, text in said)
+    # A command step's "<purpose> · <command>" (or the command alone): only the command says what ran.
+    commands = [text.split(" · ", 1) if " · " in text else ["", text]
+                for title, text in said if title in topic_repos.COMMAND_TITLES]
+    ran = any(TEST_RUN.search(command) or (command.endswith("…") and RAN_SAID.search(purpose))
+              for purpose, command in commands)
     found: dict = {"tests": {"claimed": claimed, "ran": ran}, "cut": False}
     if device:
         paths, commits = [], []
@@ -100,19 +177,24 @@ def check(reply: str, *, trace=None, workdir: str = "", repos=(), device: bool =
         if time.monotonic() - started > budget:
             cut = True
             break
-        on_disk = os.path.exists(path) if path.startswith("/") else any((base / path).exists() for base in bases)
-        if not on_disk and not any(seen.endswith(path.lstrip("/")) for seen in touched):
+        if path.startswith("/"):  # Held to it when its directory is here.
+            if os.path.exists(path) or not os.path.isdir(os.path.dirname(path)):
+                continue
+        elif (any((base / path).exists() for base in bases)
+              or not any((base / path.split("/", 1)[0]).is_dir() for base in bases)):  # ... its first directory.
+            continue
+        if path.lstrip("/") not in details and not any(seen.endswith(path.lstrip("/")) for seen in touched):
             unfound.append(path)
-    unknown = [ident for ident in commits[:MAX_NAMED] if ident not in details]
-    for root in roots:
+    checkouts = _checkouts(roots) if commits else []  # With none at hand, no commit is unknown.
+    unknown = [ident for ident in commits[:MAX_NAMED] if ident not in details] if checkouts else []
+    for root in checkouts if unknown else ():
+        known = _git_known(str(root), unknown, budget - (time.monotonic() - started))
+        if known is None:  # Not every repository was asked: none is unknown.
+            cut, unknown = True, []
+            break
+        unknown = [ident for ident in unknown if ident not in known]
         if not unknown:
             break
-        left = budget - (time.monotonic() - started)
-        if left <= 0:
-            cut = True
-            break
-        known = _git_known(str(root), unknown, left)
-        unknown = [ident for ident in unknown if ident not in known]
     found.update(files={"named": len(paths), "unfound": unfound[:SHOWN]},
                  commits={"named": len(commits), "unknown": unknown[:SHOWN]},
                  cut=cut, ms=round((time.monotonic() - started) * 1000))
@@ -125,21 +207,52 @@ def doubtful(found: dict) -> bool:
                 or (found["tests"]["claimed"] and not found["tests"]["ran"]))
 
 
-def settle(ctx, job, reply: str, log) -> None:
-    """``check`` the reply of ``job``'s ended turn and keep what it found on the job's record; logs and moves on when it
-    cannot. Not a 代答 topic's (its replies go to other people and name no work of the turn)."""
+def note(found: dict) -> str:
+    """The 实查 line of a ``check`` result ``found`` that is ``doubtful``, in the owner's words: what was not found, the
+    first NOTED of each; '' for one that is not (or {})."""
+    if not found or not doubtful(found):
+        return ""
+    parts = []
+    for named, words in ((found["files"]["unfound"], "提到的 {}在本机没找到"), (found["commits"]["unknown"], "提交号 {}在相关仓库里查不到")):
+        if named:
+            parts.append(words.format("、".join(f"`{item}`" for item in named[:NOTED]) + (" 等" if len(named) > NOTED else " ")))
+    if found["tests"]["claimed"] and not found["tests"]["ran"]:
+        parts.append("说测试通过了，但这一轮没跑过测试命令")
+    return f"（实查提醒：{'；'.join(parts)}，请再核对一下。）"
+
+
+def settle(ctx, job, reply: str, log) -> str:
+    """``look`` at the reply of ``job``'s ended turn in a thread of its own: its note when it is done within HOLD
+    seconds, else '' (the reply goes without it; what is found still goes on the record, and the log says so)."""
+    done = []
+    looking = threading.Thread(target=lambda: done.append(look(ctx, job, reply, log)), daemon=True,
+                               name=f"fact-check-{job.job_id}")
+    looking.start()
+    looking.join(HOLD)
+    if looking.is_alive():
+        log(f"fact check of job #{job.job_id} still running after {HOLD}s: the reply goes without its note")
+        return ""
+    return done[0] if done else ""
+
+
+def look(ctx, job, reply: str, log) -> str:
+    """``check`` the reply of ``job``'s ended turn and keep what it found on the job's record; its ``note`` ('' for none).
+    Logs and returns '' when it cannot. Not a 代答 topic's (its replies go to other people and name no work of the turn)."""
     try:
         topic = read_topic(ctx)
         if topic.get("proxy"):
-            return
+            return ""
         repos = [topic_repos.where(repo) for repo in topic_repos.of_topic(topic)]
         found = check(reply, trace=getattr(job, "tool_trace", None), workdir=str(getattr(ctx, "workdir", "") or ""),
-                      repos=repos, device=bool(getattr(ctx, "device", "")))
+                      repos=repos, device=bool(getattr(ctx, "device", "")),
+                      relayed=turn_source.kind(job) in (turn_source.WAKE, turn_source.BRIDGE_WAKE))
         if not found:
-            return
+            return ""
         upsert_job_record(ctx.state_dir, job.message_id, **{FIELD: found})
         if doubtful(found):
             log(f"fact check job=#{job.job_id} unfound={found['files']['unfound']} unknown={found['commits']['unknown']} "
                 f"tests={found['tests']} ms={found['ms']}")
-    except Exception as exc:  # noqa: BLE001 - an observation; the turn's delivery never waits on it
+        return note(found)
+    except Exception as exc:  # noqa: BLE001 - a look at the reply; the turn's delivery never waits on it
         log(f"fact check of job #{job.job_id} skipped: {type(exc).__name__}")
+        return ""

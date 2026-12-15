@@ -406,6 +406,8 @@ DANGEROUS = [
     ["crontab", "-r"], ["kubectl", "delete", "pod", "x"], ["sh", "-c", "if true; then rm -rf x; fi"],
     ["sh", "-c", "for f in *; do rm -rf $f; done"], ["sh", "-ec", "FOO=1 sudo -E rm -rf x"], ["bash", "-c", "rm -rf 'unclosed"],
     ["watch", "-n", "1", "pkill", "x"], ["uv", "pip", "uninstall", "x"], ["pacman", "-Rns", "x"],
+    # A comment does not hide the lines after it (core/shell_words.py split_script).
+    ["bash", "-lc", "# 清理旧产物\nrm -rf build"], ["sh", "-c", "make  # 先编\nkill 123"],
 ]
 SAFE = [
     ["ls", "-la"], ["rm", "x.o"], ["rm", "-f", "x.o"], ["make", "test"], ["git", "push"], ["git", "push", "origin", "main"],

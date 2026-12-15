@@ -69,6 +69,8 @@ from covey.core import device_reap, devices
 from covey.core import device_transport as dt
 from covey.core.harness import CONSULT, LEAD, PROXY, READ
 from covey.core.run_dir import DEVICE_TURN, DEVICES
+from covey.core.shell_words import (ASSIGNMENT, DEPTH_MAX, SHELLS, SSH_VALUED, WRAPPERS, program, shell_script, short_has,
+                                     skip_options, split_script, subcommand)
 from covey.core.state import atomic_write_bytes, ensure_private_dir, read_object, write_json
 from covey.core.text import redact
 
@@ -309,30 +311,6 @@ def ssh_env(environ=None) -> dict:
 # ---------------------------------------------------------------- G4 危险命令
 
 
-# A word of a shell script that only joins or opens commands (``danger`` splits a script at these).
-SHELL_JOINS = frozenset({";", ";;", "&", "&&", "|", "||", "|&", "(", ")", "{", "}", "!", "if", "then", "else", "elif",
-                         "fi", "do", "done", "while", "until", "case", "esac", "time"})
-SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish"})
-# A program that runs the command after its own options: name -> (its options that take a value, positional words before
-# the command: timeout's duration, chrt's priority, taskset's mask).
-WRAPPERS = {
-    "sudo": (frozenset({"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "-T", "--user", "--group", "--host",
-                        "--prompt", "--close-from", "--chdir", "--role", "--type", "--other-user", "--command-timeout"}), 0),
-    "doas": (frozenset({"-u", "-C"}), 0),
-    "env": (frozenset({"-u", "-C", "--unset", "--chdir"}), 0),
-    "nohup": (frozenset(), 0), "setsid": (frozenset(), 0), "unbuffer": (frozenset(), 0), "busybox": (frozenset(), 0),
-    "nice": (frozenset({"-n", "--adjustment"}), 0),
-    "ionice": (frozenset({"-c", "-n", "--class", "--classdata"}), 0),
-    "timeout": (frozenset({"-s", "-k", "--signal", "--kill-after"}), 1),
-    "time": (frozenset({"-f", "-o", "--format", "--output"}), 0),
-    "stdbuf": (frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}), 0),
-    "command": (frozenset(), 0), "builtin": (frozenset(), 0), "exec": (frozenset({"-a"}), 0),
-    "xargs": (frozenset({"-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a", "--max-args", "--max-procs", "--max-lines",
-                         "--max-chars", "--delimiter", "--eof", "--arg-file", "--replace"}), 0),
-    "chrt": (frozenset(), 1), "taskset": (frozenset(), 1),
-    "caffeinate": (frozenset({"-t", "-w"}), 0),
-}
-SSH_VALUED = frozenset("-B -b -c -D -E -e -F -I -i -J -L -l -m -O -o -p -Q -R -S -W -w".split())
 SYSTEMCTL_STOPS = frozenset({"stop", "restart", "try-restart", "reload-or-restart", "try-reload-or-restart", "condrestart",
                              "kill", "disable", "mask", "isolate", "reboot", "poweroff", "halt", "kexec", "emergency",
                              "rescue", "suspend", "hibernate", "hybrid-sleep", "soft-reboot"})
@@ -363,86 +341,6 @@ UNINSTALLS = {
 # Only with -g / --global: a project's own packages are its build's business.
 NODE_UNINSTALLS = {"npm": {"uninstall", "remove", "rm", "r", "un", "unlink"}, "pnpm": {"remove", "rm", "uninstall", "un"},
                    "yarn": {"remove"}}
-DEPTH_MAX = 8  # Shells within shells: deeper than this is taken as one to ask about.
-ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.S)
-
-
-def _short_has(word, letters) -> bool:
-    """Whether ``word`` is a cluster of short options (``-rf``) with one of ``letters``."""
-    return word.startswith("-") and not word.startswith("--") and len(word) > 1 and any(c in word[1:] for c in letters)
-
-
-def _program(word) -> str:
-    return posixpath.basename(str(word).lstrip("\\"))
-
-
-def _skip_options(rest, valued, positional=0) -> list:
-    """``rest`` after a wrapper's own options (``valued`` ones with their values, and ``NAME=value`` words for env) and
-    its ``positional`` words: the command it runs, [] when there is none."""
-    at = 0
-    while at < len(rest):
-        word = rest[at]
-        if word == "--":
-            at += 1
-            break
-        if word.startswith("-") and len(word) > 1:
-            at += 2 if (word in valued and "=" not in word) else 1
-            continue
-        if ASSIGNMENT.fullmatch(word):
-            at += 1
-            continue
-        break
-    return rest[at + positional:]
-
-
-def _split_script(script) -> list:
-    """The simple commands of a shell script, each a list of words (quotes gone): split at ``;``, ``&&``, ``|``, newlines,
-    ``$(…)``, backticks and the reserved words, so a command anywhere in it is seen; the word after a redirection is
-    left out. A script shlex cannot read (a quote not closed) is split at blanks and those marks instead."""
-    text = str(script).replace("\\\n", " ").replace("`", " ; ").replace("$(", " ; ( ").replace("\n", " ; ")
-    try:
-        lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>")
-        lexer.whitespace_split = True
-        words = list(lexer)
-    except ValueError:
-        words = [word for word in re.split(r"[\s;&|()<>]+", text) if word]
-    commands, current, redirected = [], [], False
-    for word in words:
-        if word in SHELL_JOINS or (word and set(word) <= set(";&|()")):
-            if current:
-                commands.append(current)
-            current, redirected = [], False
-            continue
-        if word and set(word) <= set("<>&"):
-            redirected = True  # The next word is where the output goes (or comes from), not a command's.
-            continue
-        if redirected:
-            redirected = False
-            continue
-        current.append(word)
-    if current:
-        commands.append(current)
-    return commands
-
-
-def _shell_script(rest):
-    """The script a shell runs with ``-c`` (``bash -lc '…'``), None when it runs a file or reads its input."""
-    at, has_c = 0, False
-    while at < len(rest):
-        word = rest[at]
-        if word == "--":
-            at += 1
-            break
-        if word in ("--rcfile", "--init-file", "-o", "-O", "+O", "+o"):
-            at += 2
-            continue
-        if word.startswith(("-", "+")) and len(word) > 1:
-            if not word.startswith("--") and "c" in word[1:]:
-                has_c = True
-            at += 1
-            continue
-        break
-    return rest[at] if has_c and at < len(rest) else None
 
 
 def danger(argv, depth=0) -> str:
@@ -481,7 +379,7 @@ def _look(argv, depth, plain) -> str:
         return ""
     if depth > DEPTH_MAX:
         return "命令套了太多层，看不清要做什么"
-    name, rest = _program(words[0]), words[1:]
+    name, rest = program(words[0]), words[1:]
     if name in WRAPPERS:
         if name == "command" and any(word in ("-v", "-V") for word in rest):
             return ""  # Only says where a command is.
@@ -496,23 +394,23 @@ def _look(argv, depth, plain) -> str:
                     "-S", "--split-string") else []
                 return _script_look(" ".join([*script, *rest[split + 1:]]), depth + 1, plain)
         valued, positional = WRAPPERS[name]
-        return _look(_skip_options(rest, valued, positional), depth + 1, plain)
+        return _look(skip_options(rest, valued, positional), depth + 1, plain)
     if name in SHELLS:
-        script = _shell_script(rest)
+        script = shell_script(rest)
         if script is not None:
             return _script_look(script, depth + 1, plain)
         if plain is _plain_change:  # ``bash scripts/upgrade.sh``: the file's name says what it is.
-            found = _skip_options(rest, frozenset({"--rcfile", "--init-file", "-o", "-O", "+O", "+o"}))
-            return plain(_program(found[0]), found[1:], depth + 1) if found else ""
+            found = skip_options(rest, frozenset({"--rcfile", "--init-file", "-o", "-O", "+O", "+o"}))
+            return plain(program(found[0]), found[1:], depth + 1) if found else ""
         return ""
     if plain is _plain_change and name.startswith("python") and rest[:1] and not rest[0].startswith("-"):
-        return plain(_program(rest[0]), rest[1:], depth + 1)  # ``python3 scripts/deploy.py``: the same.
+        return plain(program(rest[0]), rest[1:], depth + 1)  # ``python3 scripts/deploy.py``: the same.
     if name == "eval":
         return _script_look(" ".join(rest), depth + 1, plain)
     if name == "watch":
-        return _script_look(" ".join(_skip_options(rest, frozenset({"-n", "--interval"}))), depth + 1, plain)
+        return _script_look(" ".join(skip_options(rest, frozenset({"-n", "--interval"}))), depth + 1, plain)
     if name in ("ssh", "autossh"):
-        found = _skip_options(rest, SSH_VALUED)
+        found = skip_options(rest, SSH_VALUED)
         return _script_look(" ".join(found[1:]), depth + 1, plain) if len(found) > 1 else ""
     if name.startswith("python") and rest[:2] == ["-m", "pip"]:
         name, rest = "pip", rest[2:]
@@ -520,27 +418,17 @@ def _look(argv, depth, plain) -> str:
 
 
 def _script_look(script, depth, plain) -> str:
-    for command in _split_script(script):
+    for command in split_script(script):
         found = _look(command, depth, plain)
         if found:
             return found
     return ""
 
 
-def _sub(rest, valued=frozenset()) -> tuple:
-    """(the first word of ``rest`` that is not an option, the words after it), skipping ``valued`` options' values."""
-    at = 0
-    while at < len(rest):
-        word = rest[at]
-        if word.startswith("-") and len(word) > 1:
-            at += 2 if (word in valued and "=" not in word) else 1
-            continue
-        return word, rest[at + 1:]
-    return "", []
 
 
 def _plain_danger(name, rest, depth) -> str:
-    if name == "rm" and any(word in ("-r", "-R", "--recursive") or _short_has(word, "rR") for word in rest):
+    if name == "rm" and any(word in ("-r", "-R", "--recursive") or short_has(word, "rR") for word in rest):
         return "rm -r（递归删除）"
     if name == "find":
         if "-delete" in rest:
@@ -565,10 +453,10 @@ def _plain_danger(name, rest, depth) -> str:
     if name in KILLERS:
         return "" if all(word in ("-l", "--list", "-V", "--version", "--help") for word in rest) else f"{name}（杀进程）"
     if name == "systemctl":
-        sub, _ = _sub(rest, SYSTEMCTL_VALUED)
+        sub, _ = subcommand(rest, SYSTEMCTL_VALUED)
         return f"systemctl {sub}（停、重启或关掉服务）" if sub in SYSTEMCTL_STOPS else ""
     if name == "launchctl":
-        sub, _ = _sub(rest)
+        sub, _ = subcommand(rest)
         return f"launchctl {sub}（停、卸载或关掉服务）" if sub in LAUNCHCTL_STOPS else ""
     if name == "service":
         return f"service {rest[1]}（停或重启服务）" if len(rest) > 1 and rest[1] in SERVICE_STOPS else ""
@@ -576,18 +464,18 @@ def _plain_danger(name, rest, depth) -> str:
         return "" if any(word in ("--help", "-c") for word in rest) else f"{name}（关机或重启）"
     if name in ("init", "telinit") and rest[:1] and rest[0] in ("0", "1", "6", "s", "S"):
         return f"{name} {rest[0]}（关机、重启或进单用户）"
-    if name == "crontab" and any(word == "-r" or _short_has(word, "r") for word in rest):
+    if name == "crontab" and any(word == "-r" or short_has(word, "r") for word in rest):
         return "crontab -r（删掉定时任务）"
     if name in CONTAINERS or name == "docker-compose":
-        sub, after = _sub(rest, CONTAINER_VALUED)
+        sub, after = subcommand(rest, CONTAINER_VALUED)
         if sub in CONTAINER_STOPS:
             return f"{name} {sub}（删、停容器或镜像）"
         if sub in CONTAINER_GROUPS and name != "docker-compose":
-            second, _ = _sub(after, CONTAINER_VALUED)
+            second, _ = subcommand(after, CONTAINER_VALUED)
             return f"{name} {sub} {second}（删、停容器或镜像）" if second in CONTAINER_STOPS else ""
         return ""
     if name == "kubectl":
-        sub, _ = _sub(rest, frozenset({"-n", "--namespace", "--context", "--kubeconfig", "-s", "--server"}))
+        sub, _ = subcommand(rest, frozenset({"-n", "--namespace", "--context", "--kubeconfig", "-s", "--server"}))
         return f"kubectl {sub}（删资源或腾空节点）" if sub in ("delete", "drain") else ""
     if name == "git":
         return _git_danger(rest)
@@ -596,34 +484,34 @@ def _plain_danger(name, rest, depth) -> str:
     if name == "dpkg" and any(word in ("-r", "-P", "--remove", "--purge") for word in rest):
         return "dpkg 卸载包"
     if name in UNINSTALLS:
-        sub, after = _sub(rest)
+        sub, after = subcommand(rest)
         if name in ("conda", "mamba", "micromamba") and sub == "env":
-            sub, _ = _sub(after)
+            sub, _ = subcommand(after)
         return f"{name} {sub}（卸载或重装包）" if sub in UNINSTALLS[name] else ""
     if name == "uv":
-        sub, after = _sub(rest)
-        return f"uv {sub} uninstall（卸载包）" if sub in ("pip", "tool") and _sub(after)[0] == "uninstall" else ""
+        sub, after = subcommand(rest)
+        return f"uv {sub} uninstall（卸载包）" if sub in ("pip", "tool") and subcommand(after)[0] == "uninstall" else ""
     if name in NODE_UNINSTALLS:
-        sub, after = _sub(rest)
+        sub, after = subcommand(rest)
         if name == "yarn" and sub == "global":
-            return "yarn global remove（卸载全局包）" if _sub(after)[0] == "remove" else ""
+            return "yarn global remove（卸载全局包）" if subcommand(after)[0] == "remove" else ""
         if sub in NODE_UNINSTALLS[name] and any(word in ("-g", "--global") for word in rest):
             return f"{name} {sub} -g（卸载全局包）"
     return ""
 
 
 def _git_danger(rest) -> str:
-    sub, args = _sub(rest, frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"}))
+    sub, args = subcommand(rest, frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"}))
     if sub == "push":
         forced = any(word in ("-f", "--force", "--mirror", "--delete", "-d", "--prune")
-                     or word.startswith(("--force-with-lease", "--force-if-includes")) or _short_has(word, "fd")
+                     or word.startswith(("--force-with-lease", "--force-if-includes")) or short_has(word, "fd")
                      for word in args)
         refs = [word for word in args if not word.startswith("-")][1:]  # After the remote.
         return "git push 强推或删远端分支" if forced or any(ref.startswith(("+", ":")) for ref in refs) else ""
     if sub == "reset" and "--hard" in args:
         return "git reset --hard（丢掉改动）"
-    if sub == "clean" and not any(word in ("-n", "--dry-run") or _short_has(word, "n") for word in args):
-        if any(word in ("-f", "--force") or _short_has(word, "f") for word in args):
+    if sub == "clean" and not any(word in ("-n", "--dry-run") or short_has(word, "n") for word in args):
+        if any(word in ("-f", "--force") or short_has(word, "f") for word in args):
             return "git clean -f（删掉没提交的文件）"
     if sub == "branch" and any(word.startswith("-") and not word.startswith("--") and "D" in word for word in args):
         return "git branch -D（强删分支）"
@@ -660,29 +548,29 @@ def _plain_change(name, rest, depth) -> str:
         return found
     if any(word in ONLY_SAYS for word in rest) or (name in ("apt", "apt-get") and any(word == "-s" for word in rest)):
         return ""  # Says what it would do, does nothing.
-    sub, after = _sub(rest)
+    sub, after = subcommand(rest)
     if name in INSTALLS:
         if name in ("conda", "mamba", "micromamba") and sub == "env":
-            sub, _ = _sub(after)
+            sub, _ = subcommand(after)
         return f"{name} {sub}（装或升级包）" if sub in INSTALLS[name] else ""
     if name == "uv":
-        return f"uv {sub} install（装包）" if sub in ("pip", "tool") and _sub(after)[0] == "install" else ""
+        return f"uv {sub} install（装包）" if sub in ("pip", "tool") and subcommand(after)[0] == "install" else ""
     if name in NODE_UNINSTALLS and sub in ("install", "i", "add", "update", "upgrade", "up") and any(
             word in ("-g", "--global") for word in rest):
         return f"{name} {sub} -g（装或升级全局包）"
     if name == "git":
-        sub, after = _sub(rest, frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"}))
+        sub, after = subcommand(rest, frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"}))
         moved = sub in GIT_MOVES and not (sub == "checkout" and "--" in after)
         return f"git {sub}（更新或切换代码）" if moved else ""
     if name in SERVICE_STARTS:
-        sub, _ = _sub(rest, SYSTEMCTL_VALUED if name == "systemctl" else frozenset())
+        sub, _ = subcommand(rest, SYSTEMCTL_VALUED if name == "systemctl" else frozenset())
         if name == "service" and len(rest) > 1:
             sub = rest[1]
         return f"{name} {sub}（启动或重载服务）" if sub in SERVICE_STARTS[name] else ""
     if name in PROCESS_MANAGERS:
         return f"{name} {sub}（启停、重启或发布服务）" if sub in PROCESS_MANAGERS[name] else ""
     if name in CONTAINERS or name == "docker-compose":
-        second = _sub(after, CONTAINER_VALUED)[0] if sub == "compose" else sub
+        second = subcommand(after, CONTAINER_VALUED)[0] if sub == "compose" else sub
         return f"{name} {'compose ' if sub == 'compose' else ''}{second}（起停容器）" if second in ("up", "start", "restart") else ""
     if name == "nginx" and "-s" in rest:
         return "nginx -s（重载或停服务）"

@@ -48,15 +48,26 @@ class HomeHooksArgvTests(unittest.TestCase):
         self.assertTrue(words[2].endswith('bin/covey_tool_guard.py'), words)
         self.assertEqual(words[3:], ['--mode', 'home-search', '--home', home])
 
+    def assert_danger_hook(self, hooks, home='/x'):
+        """A turn held to nothing: the 本机高危命令拦截 hook (core/danger_guard.py), which looks at a search from the home
+        as well when the turn started there (``home``; '' when not)."""
+        [entry] = hooks['PreToolUse']
+        self.assertEqual(entry['matcher'], 'Bash|Read|Grep|Glob' if home else 'Bash|Read|Grep')
+        [hook] = entry['hooks']
+        words = shlex.split(hook['command'])
+        self.assertTrue(words[2].endswith('bin/covey_danger_guard.py'), words)
+        self.assertEqual(words[3:], ['--hook', 'claude', *(['--home', home] if home else [])])
+
     def test_a_turn_started_from_the_home_has_the_hook_whatever_else_it_is_held_to(self):
         for options in ({}, {TOOL_LIMIT: READ}, {TOOL_LIMIT: LEAD}):
             with self.subTest(options=options):
                 settings = settings_of(self.argv(options=options))
                 self.assertEqual(list(settings), ['hooks'])
-                self.assert_home_hook(settings['hooks'])
+                (self.assert_home_hook if options else self.assert_danger_hook)(settings['hooks'])
 
     def test_a_turn_in_a_repository_a_device_a_proxy_or_a_consult_turn_has_none(self):
-        self.assertIsNone(settings_of(self.argv(workdir=Path('/x/repo'))))  # Started in a repository: as before.
+        self.assert_danger_hook(settings_of(self.argv(workdir=Path('/x/repo')))['hooks'], home='')  # Not the home's search.
+        self.assertIsNone(settings_of(self.argv(workdir=Path('/x/repo'), options={TOOL_LIMIT: READ})))
         self.assertIsNone(settings_of(self.argv(device='box', remote_workdir='~/x')))  # The hook would run on the device.
         self.assertIsNone(settings_of(self.argv(options={TOOL_LIMIT: CONSULT})))
         proxy = settings_of(self.argv(options={TOOL_LIMIT: PROXY, TOOL_NOTES: '/abs/notes'}))
@@ -80,7 +91,7 @@ class HomeHooksArgvTests(unittest.TestCase):
         settings = settings_of(argv)
         self.assertEqual(settings['hooks']['SessionStart'], hooks['SessionStart'])
         home, extension = settings['hooks']['PreToolUse']
-        self.assert_home_hook({'PreToolUse': [home]})
+        self.assert_danger_hook({'PreToolUse': [home]})
         self.assertEqual(extension, hooks['PreToolUse'][0])
 
 
@@ -294,7 +305,7 @@ class SearchShimTests(unittest.TestCase):
 
     def test_the_shims_are_written_for_the_search_commands_and_are_valid_sh(self):
         self.assertEqual(sorted(path.name for path in self.bin.iterdir()),
-                         sorted(['covey', covey_home.GIT_SHIM, *covey_home.SEARCH_SHIMS]))
+                         sorted(['covey', covey_home.GIT_SHIM, *covey_home.SEARCH_SHIMS, *covey_home.DANGER_SHIMS]))
         git = self.bin / covey_home.GIT_SHIM  # The git shim (tests/test_repo_check.py runs it).
         self.assertTrue(git.stat().st_mode & 0o100)
         self.assertEqual(subprocess.run(['/bin/sh', '-n', str(git)], capture_output=True).returncode, 0)

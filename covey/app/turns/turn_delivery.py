@@ -330,6 +330,8 @@ class TurnDelivery(AnswerParts, QuietDelivery):
                 and turn_words.english_drift(getattr(job, "user_text", ""), display_text)):
             runtime.log(f"english drift detected job=#{job.job_id}")
             display_text = f"{display_text.rstrip()}\n\n{turn_words.ENGLISH_DRIFT_NOTE}"
+        if job.fact_note:  # What the reply names that was not found here (core/fact_check.py note).
+            display_text = f"{display_text.rstrip()}\n\n{job.fact_note}"
         diff = None
         if snapshot is not None:
             try:

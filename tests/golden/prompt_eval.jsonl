@@ -20,6 +20,13 @@
 {"id": "G02", "dimension": "fact", "title": "提到的文件存在", "input": {"reply": "改了 core/real.py:12。", "files": ["pkg/core/real.py"]}, "expect": {"unfound": []}}
 {"id": "G03", "dimension": "fact", "title": "说测试通过但本轮没跑测试", "input": {"reply": "全量 120 例通过。", "commands": ["git status"]}, "expect": {"tests": {"claimed": true, "ran": false}}}
 {"id": "G04", "dimension": "fact", "title": "说测试通过且本轮跑过", "input": {"reply": "相关测试全部通过。", "commands": ["python3 -B scripts/test_map.py run --why x"]}, "expect": {"tests": {"claimed": true, "ran": true}}}
+{"id": "G05", "dimension": "fact", "title": "数字比值和耗时不算路径", "input": {"reply": "耗时 42.6/60.2ms，比值 14/22.7，版本 3.10/3.11。", "files": ["pkg/core/real.py"]}, "expect": {"unfound": []}}
+{"id": "G06", "dimension": "fact", "title": "相对产物目录的路径不算没找到", "input": {"reply": "记录写在 r4/record.md，两个文件 use-catalog.ts/catalogData.ts 都改了。", "files": ["pkg/core/real.py"]}, "expect": {"unfound": []}}
+{"id": "G07", "dimension": "fact", "title": "条件句、没通过和全量下载不算说测试通过", "input": {"reply": "若测试通过就合并；测试没有通过的先不推；已全量下载并通过校验。", "commands": ["git status"]}, "expect": {"tests": {"claimed": false, "ran": false}}}
+{"id": "G08", "dimension": "fact", "title": "node 自带测试和项目测试脚本算跑过", "input": {"reply": "前端单测全部通过。", "commands": ["node --import ./scripts/alias.mjs --test web/a.test.mjs", "dev/test.sh check"]}, "expect": {"tests": {"claimed": true, "ran": true}}}
+{"id": "G09", "dimension": "fact", "title": "命令被截断但用途写明跑单测", "input": {"reply": "三套单测全部通过。", "commands": ["实跑三套单元测试 · python3 -B -m u…"]}, "expect": {"tests": {"claimed": true, "ran": true}}}
+{"id": "G10", "dimension": "fact", "title": "说明里提到测试命令不算跑过", "input": {"reply": "相关测试全部通过。", "commands": ["跑 pytest 前先看看 · ls"]}, "expect": {"tests": {"claimed": true, "ran": false}, "noted": true}}
+{"id": "G11", "dimension": "fact", "title": "文件不在且没跑测试就说通过，回复下要提醒", "input": {"reply": "改了 pkg/core/gone.py，12 条测试全部通过。", "files": ["pkg/core/real.py"], "commands": ["git status"]}, "expect": {"unfound": ["pkg/core/gone.py"], "tests": {"claimed": true, "ran": false}, "noted": true}}
 {"id": "M01", "dimension": "memory", "title": "一次性参数写错不记成规矩", "input": {"text": "project_memory_revise 的 kind 参数填 rule", "quote": "kind 参数又写错了，应该填 rule"}, "expect": {"refused": "one-off-fix"}}
 {"id": "M02", "dimension": "memory", "title": "带以后的长期规矩照记", "input": {"text": "长命令都用 covey bg start --label 起", "quote": "以后长命令都用 covey bg start --label 起"}, "expect": {"refused": ""}}
 {"id": "M03", "dimension": "memory", "title": "写作偏好照记", "input": {"text": "回复别用英文缩写", "quote": "回复里英文缩写又用错了，别用"}, "expect": {"refused": ""}}
