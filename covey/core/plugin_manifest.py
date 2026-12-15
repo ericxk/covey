@@ -177,7 +177,7 @@ WORKBENCH_WRITE_GRANTS: dict[str, str] = {
     "set_chat_mute": "新增工作台会话免打扰能力（set_chat_mute），会改原应用里的会话列表",
 }
 AUTH_MODES = ("multi_step", "fields", "none")
-AUTH_STEP_KINDS = ("qr", "scanned", "pin", "fields", "external_verify", "device_code")
+AUTH_STEP_KINDS = ("qr", "scanned", "waiting", "pin", "fields", "external_verify", "device_code")
 # Why a login step failed, as a plugin reports it in ``error_kind``; the page words each one and picks the next button.
 AUTH_ERROR_KINDS = ("network", "unavailable", "tool_missing", "cancelled", "expired", "policy_blocked", "not_authorized")
 # Credential directories of the machine itself: no plugin may ask the host to hand these over.

@@ -57,6 +57,10 @@ export interface AuthView {
   problem: AuthProblem | null;
   /** 提交验证码或表单没过时的一句话，留在当前这一步 */
   inlineError: string;
+  /** 点击“我已做完校验”后的即时核验状态 */
+  checking: boolean;
+  /** 点完“我已做完校验”仍未检测到通过时给用户的一句轻提示 */
+  checkNote: string;
   /** 轮询网络抖动、正在自动重试 */
   jitter: boolean;
 }
@@ -106,6 +110,7 @@ export function stalledProblem(): AuthProblem {
 
 export class PluginAuthSession {
   private seq = 0;
+  private pollSeq = 0;
   private stepIndex = 0;
   private sessionId = '';
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -130,6 +135,8 @@ export class PluginAuthSession {
       challenge: null,
       problem: null,
       inlineError: '',
+      checking: false,
+      checkNote: '',
       jitter: false,
     };
   }
@@ -147,11 +154,12 @@ export class PluginAuthSession {
   start(): void {
     if (this.closed) return;
     this.seq += 1;
+    this.pollSeq += 1;
     const seq: number = this.seq;
     this.clearTimers();
     this.sessionId = '';
     const step: AuthStep = this.steps[this.stepIndex] ?? {};
-    this.emit({ phase: 'preparing', step, stepIndex: this.stepIndex, challenge: null, problem: null, inlineError: '', jitter: false });
+    this.emit({ phase: 'preparing', step, stepIndex: this.stepIndex, challenge: null, problem: null, inlineError: '', checking: false, checkNote: '', jitter: false });
     this.armStall(seq);
     void this.send(this.payload('auth_start'), START_TIMEOUT_MS, () => this.stale(seq)).then((res: AuthOpResult) => {
       if (this.stale(seq)) return;
@@ -167,8 +175,9 @@ export class PluginAuthSession {
   async submit(values: { pin?: string; fields?: Record<string, string> }): Promise<void> {
     if (this.closed || !this.sessionId || this.view.phase === 'submitting') return;
     const seq: number = this.seq;
+    this.pollSeq += 1;
     this.clearPoll();
-    this.emit({ phase: 'submitting', inlineError: '' });
+    this.emit({ phase: 'submitting', inlineError: '', checking: false, checkNote: '' });
     this.armStall(seq);
     const res: AuthOpResult = await this.send(
       { ...this.payload('auth_submit'), session_id: this.sessionId, ...values },
@@ -186,11 +195,12 @@ export class PluginAuthSession {
     if (next.error && this.view.phase === 'active') this.emit({ inlineError: next.error });
   }
 
-  /** 外部校验做完后立刻查一次，不等下一轮轮询 */
+  /** 外部校验做完后立刻查一次，不等下一轮轮询；期间禁用按钮并在未通过时给轻提示 */
   checkNow(): void {
-    if (this.closed || !this.sessionId) return;
+    if (this.closed || !this.sessionId || this.view.checking) return;
     this.clearPoll();
-    this.schedulePoll(this.seq, 0);
+    this.emit({ checking: true, checkNote: '' });
+    this.pollOnce(this.seq, this.view.challenge?.interval_ms ?? 2000, true);
   }
 
   /** 关弹窗：停掉一切，没走完的那一步在后端取消 */
@@ -217,7 +227,7 @@ export class PluginAuthSession {
     return this.closed || seq !== this.seq;
   }
 
-  private accept(seq: number, next: PluginAuthChallenge): void {
+  private accept(seq: number, next: PluginAuthChallenge, manualNote?: string): void {
     this.clearStall();
     if (next.session_id) this.sessionId = next.session_id;
     if (next.done || next.status === 'confirmed') {
@@ -226,10 +236,16 @@ export class PluginAuthSession {
     }
     if (TERMINAL_STATUSES.has(next.status)) {
       this.clearPoll();
-      this.emit({ phase: 'failed', challenge: next, problem: authProblemOf(next), jitter: false });
+      this.emit({ phase: 'failed', challenge: next, problem: authProblemOf(next), checking: false, checkNote: '', jitter: false });
       return;
     }
-    this.emit({ phase: 'active', challenge: next, problem: null, jitter: false });
+    const sameExternal: boolean = next.kind === 'external_verify'
+      && this.view.challenge?.kind === 'external_verify'
+      && (this.view.challenge?.title ?? '') === (next.title ?? '');
+    const checkNote: string = manualNote !== undefined
+      ? manualNote
+      : (sameExternal ? this.view.checkNote : '');
+    this.emit({ phase: 'active', challenge: next, problem: null, checking: false, checkNote, jitter: false });
     const waitsOnInput: boolean = next.kind === 'fields';
     if (!waitsOnInput) this.schedulePoll(seq, next.interval_ms ?? 2000);
   }
@@ -241,7 +257,7 @@ export class PluginAuthSession {
       this.start();
       return;
     }
-    this.emit({ phase: 'confirmed', problem: null, jitter: false });
+    this.emit({ phase: 'confirmed', problem: null, checking: false, checkNote: '', jitter: false });
     this.listener.onDone(account);
   }
 
@@ -250,19 +266,36 @@ export class PluginAuthSession {
     const waitMs: number = intervalMs <= 0 ? 0 : Math.max(POLL_MIN_MS, Math.round(intervalMs));
     this.pollTimer = setTimeout(() => {
       this.pollTimer = null;
-      if (this.stale(seq)) return;
-      this.armStall(seq);
-      void this.send({ ...this.payload('auth_poll'), session_id: this.sessionId }, POLL_TIMEOUT_MS, () => this.stale(seq))
-        .then((res: AuthOpResult) => {
-          if (this.stale(seq) || this.view.phase === 'failed') return;
-          if (res.phase !== 'done' || !res.data) {
-            this.emit({ jitter: true });
-            this.schedulePoll(seq, intervalMs || 2000);
-            return;
-          }
-          this.accept(seq, res.data as PluginAuthChallenge);
-        });
+      this.pollOnce(seq, intervalMs, false);
     }, waitMs);
+  }
+
+  private pollOnce(seq: number, intervalMs: number, manual: boolean): void {
+    if (this.stale(seq)) return;
+    this.pollSeq += 1;
+    const pseq: number = this.pollSeq;
+    this.armStall(seq);
+    void this.send({ ...this.payload('auth_poll'), session_id: this.sessionId }, POLL_TIMEOUT_MS, () => this.stale(seq) || pseq !== this.pollSeq)
+      .then((res: AuthOpResult) => {
+        if (this.stale(seq) || pseq !== this.pollSeq || this.view.phase === 'failed') return;
+        if (res.phase !== 'done' || !res.data) {
+          this.emit({
+            jitter: true,
+            ...(manual ? { checking: false, checkNote: '刚刚这次检查没连通，正在自动重试…' } : {}),
+          });
+          this.schedulePoll(seq, intervalMs || 2000);
+          return;
+        }
+        const next = res.data as PluginAuthChallenge;
+        const stillExternal: boolean = manual
+          && !next.done
+          && !TERMINAL_STATUSES.has(next.status)
+          && next.kind === 'external_verify';
+        const note: string | undefined = stillExternal
+          ? (String(next.error ?? '').trim() || '还没检测到校验完成，请确认已按提示操作，这里也会继续自动检查')
+          : (manual ? '' : undefined);
+        this.accept(seq, next, note);
+      });
   }
 
   /** 从这一刻起 15 秒还没有任何回应就停下来；已经在计时就不重计 */
@@ -278,7 +311,7 @@ export class PluginAuthSession {
 
   private fail(problem: AuthProblem): void {
     this.clearTimers();
-    this.emit({ phase: 'failed', problem, jitter: false });
+    this.emit({ phase: 'failed', problem, checking: false, checkNote: '', jitter: false });
   }
 
   private clearPoll(): void {

@@ -728,6 +728,87 @@ test('登录会话：几份凭证同一个弹窗连续走完，能沿用本机�
   assert.deepEqual(sent.filter((x) => x.action === 'auth_start').map((x) => x.track_id), ['cli', 'web']);
 });
 
+test('登录会话：后台等待态持续轮询不出校验按钮；外部校验点立即核验有禁用与反馈、不并发重发、丢弃在途旧轮询', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const extPending = (extra = {}) => ({
+    session_id: 'e1',
+    kind: 'external_verify',
+    status: 'pending',
+    title: '完成外部授权',
+    message: '请在客户端同意授权',
+    interval_ms: 2000,
+    ...extra,
+  });
+  let pollCount = 0;
+  let resolveAuto;
+  let resolveManual;
+  const sent = [];
+  const send = (payload) => {
+    sent.push(payload);
+    if (payload.action === 'auth_start') {
+      return Promise.resolve({
+        phase: 'done',
+        data: { session_id: 'e1', kind: 'qr', status: 'preparing', title: '正在打开登录页', message: '后台加载中', interval_ms: 1500 },
+      });
+    }
+    if (payload.action === 'auth_poll') {
+      pollCount += 1;
+      if (pollCount === 1) return Promise.resolve({ phase: 'done', data: extPending() });
+      if (pollCount === 2) return new Promise((r) => { resolveAuto = r; });
+      if (pollCount === 3) return new Promise((r) => { resolveManual = r; });
+      if (pollCount === 4) return Promise.resolve({ phase: 'done', data: extPending() });
+      return Promise.resolve({ phase: 'done', data: { session_id: 'e1', kind: 'qr', status: 'confirmed', done: true, account: '已登录' } });
+    }
+    return Promise.resolve({ phase: 'done', data: { ok: true } });
+  };
+
+  let doneWith = null;
+  const s = new PA.PluginAuthSession('demo', [{}], send, { onChange: () => {}, onDone: (a) => { doneWith = a; } });
+  s.start();
+  await flush();
+  assert.equal(s.current.phase, 'active');
+  assert.equal(s.current.challenge.status, 'preparing');
+  assert.equal(s.current.checking, false);
+
+  // 自动轮询切到 external_verify
+  t.mock.timers.tick(1500);
+  await flush();
+  assert.equal(s.current.challenge.kind, 'external_verify');
+
+  // 触发一次在途自动轮询（poll #2），还没回来时用户点击「我已做完校验」（poll #3）
+  t.mock.timers.tick(2000);
+  assert.equal(pollCount, 2);
+  s.checkNow();
+  assert.equal(s.current.checking, true);
+  assert.equal(pollCount, 3);
+  // 核验中连点不重复发请求
+  s.checkNow();
+  assert.equal(pollCount, 3);
+
+  // 旧自动轮询（poll #2）晚到被丢弃，不提前清掉 checking
+  resolveAuto({ phase: 'done', data: extPending() });
+  await flush();
+  assert.equal(s.current.checking, true);
+
+  // 手动核验（poll #3）回包仍未通过：解除禁用并给出轻提示
+  resolveManual({ phase: 'done', data: extPending() });
+  await flush();
+  assert.equal(s.current.checking, false);
+  assert.match(s.current.checkNote, /还没检测到校验完成/);
+
+  // 后续自动轮询（poll #4）仍在同一步：保留轻提示不闪烁消失
+  t.mock.timers.tick(2000);
+  await flush();
+  assert.match(s.current.checkNote, /还没检测到校验完成/);
+
+  // 再下一次轮询（poll #5）确认通过：清空提示并完成
+  t.mock.timers.tick(2000);
+  await flush();
+  assert.equal(s.current.phase, 'confirmed');
+  assert.equal(s.current.checkNote, '');
+  assert.equal(doneWith, '已登录');
+});
+
 test('登录失败原因：按 error_kind 说中文，原文只进查看详情；没分类的给通用一句', () => {
   const net = PA.authProblemOf({ session_id: 's', kind: 'qr', status: 'failed', error: 'ConnectionError: [Errno 111]', error_kind: 'network' });
   assert.equal(net.title, '本机连不上登录服务');

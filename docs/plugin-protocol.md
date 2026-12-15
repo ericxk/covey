@@ -92,7 +92,7 @@
 | `contributes.workbench[].capabilities` | `avatars`、`chat_info`、`chat_resources`、`dirty_hint_realtime`、`edit_own_message`、`emoji_assets`、`emoji_catalog`、`external_open`、`filter_mention`、`filter_unread`、`folders`、`forward_message`、`group_members`、`link_preview`、`local_mark_read`、`media_file_read`、`media_read`、`mention_all`、`mentions`、`merge_forward_detail`、`message_read_state`、`open_dm`、`pinned_expand`、`prefill_draft`、`read_never_marks_read`、`readonly`、`recall_own_message`、`refresh`、`reply`、`reply_in_thread`、`rich_card`、`search_chats`、`search_contacts`、`search_filters`、`search_in_chat`、`search_remote_messages`、`send_file`、`send_image`、`send_markdown`、`send_text`、`set_chat_mute`、`set_chat_pin`、`topic_threads`、`user_profile` | 禁用键：`group`、`html`、`iframe_url`、`order`、`pinned` |
 | `contributes.settings_pages[]` | `description`、`icon`、`id`、`replaces`、`route`、`title` | `replaces` 允许：`''` / `'proxy'` |
 | `contributes.detail_rows[]` | `description`、`fields`、`id`、`title` | 引用 `configuration` 里的叶子字段路径 |
-| `auth` | `connection_provider`、`mode`、`notice`、`requires_login_after_install`、`status_rpc`、`supported_steps`、`title`、`tracks` | `mode`：`multi_step`、`fields`、`none`；步骤：`qr`、`scanned`、`pin`、`fields`、`external_verify`、`device_code` |
+| `auth` | `connection_provider`、`mode`、`notice`、`requires_login_after_install`、`status_rpc`、`supported_steps`、`title`、`tracks` | `mode`：`multi_step`、`fields`、`none`；步骤：`qr`、`scanned`、`waiting`、`pin`、`fields`、`external_verify`、`device_code` |
 | `auth.tracks[]` | `can_login`、`can_logout`、`connection_provider`、`default_state`、`hint`、`id`、`label`、`login_label`、`optional`、`unofficial` | 登录态：`none`、`signed_in`、`signed_out`、`pending`、`expired`、`error`、`unknown`；错因：`network`、`unavailable`、`tool_missing`、`cancelled`、`expired`、`policy_blocked`、`not_authorized` |
 | `secrets[]` | `description`、`key`、`managed_by`、`required`、`title` | `managed_by` 须为 `user` 或 `auth` |
 | `settings_check` | `args`、`command`、`enabled`、`env_from_config`、`timeout_seconds` | 每分钟最多 6 次，结果经脱敏返回 |
@@ -127,7 +127,7 @@
 | `ping` | `covey/app/plugins/supervisor.py` | 宿主每 30 秒心跳探活（超时 5 秒，连续 3 次无响应重拉） |
 | `settings.check` | `covey/app/plugins/supervisor.py` | 校验候选配置与密钥连通性（每分钟上限 6 次，超时上限 15 秒） |
 | `connector.status` | `covey/app/plugins/supervisor.py` | 查询连接器状态与多轨登录态 |
-| `auth.start` | `covey/app/plugins/supervisor.py` | 启动多步登录（返回 qr/pin/fields/external_verify/device_code） |
+| `auth.start` | `covey/app/plugins/supervisor.py` | 启动多步登录（返回 qr/waiting/pin/fields/external_verify/device_code） |
 | `auth.poll` | `covey/app/plugins/supervisor.py` | 轮询当前登录步骤进度 |
 | `auth.submit` | `covey/app/plugins/supervisor.py` | 提交验证码或表单字段 |
 | `auth.cancel` | `covey/app/plugins/supervisor.py` | 取消当前未结束的登录会话 |

@@ -52,7 +52,7 @@ HOST_TO_PLUGIN_RPCS: dict[str, str] = {
     "ping": "宿主每 30 秒心跳探活（超时 5 秒，连续 3 次无响应重拉）",
     "settings.check": "校验候选配置与密钥连通性（每分钟上限 6 次，超时上限 15 秒）",
     "connector.status": "查询连接器状态与多轨登录态",
-    "auth.start": "启动多步登录（返回 qr/pin/fields/external_verify/device_code）",
+    "auth.start": "启动多步登录（返回 qr/waiting/pin/fields/external_verify/device_code）",
     "auth.poll": "轮询当前登录步骤进度",
     "auth.submit": "提交验证码或表单字段",
     "auth.cancel": "取消当前未结束的登录会话",

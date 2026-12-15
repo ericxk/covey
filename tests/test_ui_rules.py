@@ -1998,7 +1998,7 @@ class PluginAccountAndLoginTest(unittest.TestCase):
         self.assertIn("latest.current = { onClose, onSuccess, pluginName, qc, steps };", modals)
         self.assertIn("session.close();", modals)
         for marker in ('data-testid="auth-problem"', "查看详情", 'data-testid="auth-open-logs"', 'data-testid="auth-device-open"',
-                       "在浏览器打开"):
+                       "在浏览器打开", 'data-testid="auth-waiting-step"', 'data-testid="auth-check-now"', 'data-testid="auth-check-note"'):
             with self.subTest(marker=marker):
                 self.assertIn(marker if marker != 'data-testid="auth-problem"' else "AUTH_PROBLEM_TESTID", modals)
         auth = self.read("pluginAuth.ts")

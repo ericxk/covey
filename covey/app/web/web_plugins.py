@@ -1958,7 +1958,7 @@ def _project_auth_challenge(view: dict[str, Any]) -> dict[str, Any]:
     status = "preparing"
     done = False
     mode = ""
-    if raw_state == "starting":
+    if raw_state in ("starting", "waiting"):
         kind, status = "qr", "preparing"
     elif raw_state == "qr":
         kind, status = "qr", "pending"

@@ -25,7 +25,7 @@ python3 -B bin/covey_plugins.py new acme-chat --template channel --name "Acme �
 
 ## 多步登录、单活锁与防脏写
 
-1. **统一登录状态机**：通过 `auth.start` / `auth.poll` / `auth.submit` / `auth.cancel` / `auth.logout` 对接宿主状态机，步骤类型限定为 `qr`、`scanned`、`pin`、`fields`、`external_verify`、`device_code`（所有数字验证码统一归为 `pin`，绝不记入日志）。外跳链接或设备码域名必须写入 `permissions.network_hosts`。
+1. **统一登录状态机**：通过 `auth.start` / `auth.poll` / `auth.submit` / `auth.cancel` / `auth.logout` 对接宿主状态机，步骤类型限定为 `qr`、`scanned`、`waiting`、`pin`、`fields`、`external_verify`、`device_code`（所有数字验证码统一归为 `pin`，绝不记入日志）。外跳链接或设备码域名必须写入 `permissions.network_hosts`。
 2. **单活与让步**：同一账号的长连接或长轮询必须使用非阻塞文件锁（`fcntl.flock`）保证本机单活，避免双连互相顶号或重复消费消息；替代内置渠道时通过 `channel.yields` 声明让步关系，由宿主先停旧再启新。
 3. **登出代际号与清缓存**：退出登录、被顶号或切换账号时，立即递增内存里的代际号（丢弃旧账号仍在途的回调写回），并清空内存热缓存与已下载图片缓存，杜绝跨账号串数据。
 4. **登录失效信号**：遇到不可恢复的会话失效时，发送 `channel.status`（`state: "needs_auth"`）或以退出码 `3`（`EXIT_AUTH`）退出，宿主会暂停退避重拉并提示重新登录。

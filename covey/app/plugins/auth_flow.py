@@ -2,7 +2,8 @@
 
 Drives ``auth.start`` / ``auth.poll`` / ``auth.submit`` / ``auth.cancel`` over the plugin RPC transport and
 normalizes all login steps across web and CLI/chat surfaces: ``qr`` (host renders ``0/1`` matrix and optional PNG
-via pure-stdlib ``core/qr.py`` with up to 3 automatic refreshes), ``scanned``, ``pin`` (unified numeric code step,
+via pure-stdlib ``core/qr.py`` with up to 3 automatic refreshes), ``scanned``, ``waiting`` (plugin is preparing a
+background step such as launching a browser and needs no user click), ``pin`` (unified numeric code step,
 never logged), ``fields``, ``external_verify`` and ``device_code`` (both host-whitelist checked; the device code's
 link is drawn as a QR code too). Seals returned credentials directly into
 ``credentials/connections/<connection_id>.enc``, bumps ``auth_epoch`` and broadcasts recovery.
@@ -455,6 +456,15 @@ class AuthFlowManager:
             with self._lock:
                 session.state = "scanned"
                 session.prompt = session.prompt or "已扫码，请在手机上确认登录"
+            return session.public_view()
+
+        if step == "waiting":
+            with self._lock:
+                session.state = "waiting"
+                session.qr_matrix = None
+                session.fields = []
+                session.action_url = ""
+                session.prompt = session.prompt or "正在准备登录…"
             return session.public_view()
 
         if step == "pin":

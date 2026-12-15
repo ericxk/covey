@@ -568,7 +568,8 @@ export const PluginAuthDialog: React.FC<{
   const verifyHref: string | null = safeHttpsUrl(challenge?.verify_url);
   const problemHref: string | null = safeHttpsUrl(problem?.actionUrl);
   const isErr14: boolean = phase === 'failed' && challenge?.error_code === '-14';
-  const isQr: boolean = Boolean(challenge && challenge.kind === 'qr' && !isPinStep && phase !== 'failed');
+  const isWaiting: boolean = phase === 'preparing' || (phase !== 'failed' && challenge?.status === 'preparing');
+  const isQr: boolean = Boolean(challenge && challenge.kind === 'qr' && !isPinStep && !isWaiting && phase !== 'failed');
   const showPinStepper: boolean = supportsPin && (isQr || isPinStep) && phase !== 'failed';
   const stepCount: number = view?.stepCount ?? Math.max(1, steps.length);
   const stepIndex: number = view?.stepIndex ?? 0;
@@ -583,11 +584,13 @@ export const PluginAuthDialog: React.FC<{
   ) : null;
 
   let body: React.ReactNode;
-  if (phase === 'preparing') {
+  if (isWaiting) {
+    const waitText: string = challenge?.message
+      || (stepCount > 1 && stepIndex > 0 ? '上一步好了，正在接着准备下一步…' : '正在准备登录…');
     body = (
-      <div className="plg-center-box" role="status">
+      <div className="plg-center-box" role="status" data-testid="auth-waiting-step">
         <Loader2 className="plg-spin" aria-hidden="true" />
-        <span>{stepCount > 1 && stepIndex > 0 ? '上一步好了，正在接着准备下一步…' : '正在准备登录…'}</span>
+        <span>{waitText}</span>
       </div>
     );
   } else if (isErr14) {
@@ -693,7 +696,7 @@ export const PluginAuthDialog: React.FC<{
               {challenge?.status === 'scanned' ? (
                 <>
                   <CheckCircle2 aria-hidden="true" />
-                  <span>手机已扫码，请在手机上点确认</span>
+                  <span>{challenge.message || '手机已扫码，请在手机上点确认'}</span>
                 </>
               ) : (
                 <span>{challenge?.message || '请用手机扫描上方二维码'}</span>
@@ -716,13 +719,16 @@ export const PluginAuthDialog: React.FC<{
     );
   } else if (challenge?.kind === 'external_verify') {
     body = (
-      <div className="plg-device-box">
+      <div className="plg-device-box" data-testid="auth-external-verify-step">
         <p className="plg-auth-desc">{challenge.external_hint || challenge.message || '请在个人设备上完成安全校验后点下方按钮继续'}</p>
         {verifyHref ? (
           <a href={verifyHref} target="_blank" rel="noopener noreferrer" className="btn">
             <span>打开校验页面</span>
             <ExternalLink aria-hidden="true" />
           </a>
+        ) : null}
+        {view?.checkNote ? (
+          <p className="plg-auth-hint" role="status" data-testid="auth-check-note">{view.checkNote}</p>
         ) : null}
       </div>
     );
@@ -754,6 +760,13 @@ export const PluginAuthDialog: React.FC<{
         ))}
         {view?.inlineError ? <div className="plg-notice fail" role="alert"><span>{view.inlineError}</span></div> : null}
       </form>
+    );
+  } else if (challenge?.status === 'scanned') {
+    body = (
+      <div className="plg-center-box" role="status">
+        <CheckCircle2 aria-hidden="true" />
+        <span>{challenge.message || '手机已扫码，请在手机上点确认'}</span>
+      </div>
     );
   } else {
     body = (
@@ -809,11 +822,19 @@ export const PluginAuthDialog: React.FC<{
       </>
     );
   } else if (challenge?.kind === 'external_verify') {
+    const checking: boolean = Boolean(view?.checking);
     footer = (
       <>
         <button type="button" className="btn" onClick={onClose}>取消</button>
-        <button type="button" className="btn pri" onClick={() => sessionRef.current?.checkNow()}>
-          我已做完校验
+        <button
+          type="button"
+          className="btn pri"
+          disabled={checking}
+          data-testid="auth-check-now"
+          onClick={() => sessionRef.current?.checkNow()}
+        >
+          {checking ? <Loader2 className="plg-spin" aria-hidden="true" /> : null}
+          <span>{checking ? '核验中…' : '我已做完校验'}</span>
         </button>
       </>
     );

@@ -147,6 +147,19 @@ FAKE_PLUGIN_SCRIPT = textwrap.dedent(
                 send({"jsonrpc": "2.0", "id": rid, "result": {"step": "external_verify", "action_url": "https://evil.invalid/check", "instructions": "bad"}})
             elif flow == "external_ok":
                 send({"jsonrpc": "2.0", "id": rid, "result": {"step": "external_verify", "action_url": "https://api.example.com/verify", "instructions": "请在浏览器完成验证"}})
+            elif flow == "waiting_then_qr":
+                send({
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "result": {
+                        "step": "waiting",
+                        "step_id": "loading",
+                        "title": "正在打开登录页",
+                        "prompt": "正在后台准备二维码",
+                        "poll_interval_ms": 1500,
+                        "expires_in_seconds": 180,
+                    },
+                })
             else:
                 send({
                     "jsonrpc": "2.0",
@@ -163,6 +176,23 @@ FAKE_PLUGIN_SCRIPT = textwrap.dedent(
 
         if method == "auth.poll":
             flow = behavior.get("auth_flow", "wechat_pin")
+            if flow == "waiting_then_qr":
+                auth_polls += 1
+                if auth_polls == 1:
+                    send({
+                        "jsonrpc": "2.0",
+                        "id": rid,
+                        "result": {
+                            "step": "qr",
+                            "step_id": "scan",
+                            "qr_url": "https://example.com/qr/after-wait",
+                            "poll_interval_ms": 1500,
+                            "expires_in_seconds": 180,
+                        },
+                    })
+                else:
+                    send({"jsonrpc": "2.0", "id": rid, "result": {"step": "succeeded", "account_id": "u-wait", "display_name": "已就绪"}})
+                continue
             if flow == "qr_expire_loop":
                 if params.get("refresh_qr"):
                     qr_refreshes += 1
@@ -686,6 +716,19 @@ class SupervisorAuthManagerTests(unittest.TestCase):
         install_fake_plugin(self.paths, "ext-bad", "1.0.0", behavior={"auth_flow": "external_bad"})
         with self.assertRaisesRegex(auth_flow.AuthFlowError, "白名单"):
             flow.start("ext-bad")
+
+        # Waiting step stays credential-free without QR matrix and advances cleanly to QR then succeeded.
+        install_fake_plugin(self.paths, "wait-sim", "1.0.0", behavior={"auth_flow": "waiting_then_qr"})
+        w0 = flow.start("wait-sim", connection_id="demo_proto:wait")
+        self.assertEqual(w0["state"], "waiting")
+        self.assertEqual(w0["title"], "正在打开登录页")
+        self.assertEqual(w0["prompt"], "正在后台准备二维码")
+        self.assertNotIn("qr_matrix", w0)
+        w1 = flow.poll(w0["session_id"])
+        self.assertEqual(w1["state"], "qr")
+        self.assertIn("qr_matrix", w1)
+        w2 = flow.poll(w0["session_id"])
+        self.assertEqual(w2["state"], "succeeded")
 
     def test_manager_static_view_settings_check_and_upgrade_auto_rollback(self):
         # Task runner static view reads manifests with zero subprocess spawns.

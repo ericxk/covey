@@ -668,6 +668,16 @@ class WebPluginsEndToEndTest(WebCase):
         self.assertNotIn("tok-super-secret-value-9999", json.dumps(self.web.upserts))
         self.assertEqual(self._latest_setting("plugin:item:demo-conn")["auth_tracks"][0]["state"], "signed_in")
 
+        waiting = web_plugins._project_auth_challenge({
+            "session_id": "s-wait",
+            "state": "waiting",
+            "title": "正在打开登录页",
+            "prompt": "正在后台准备二维码",
+            "poll_interval_ms": 2000,
+        })
+        self.assertEqual((waiting["kind"], waiting["status"]), ("qr", "preparing"))
+        self.assertEqual((waiting["title"], waiting["message"]), ("正在打开登录页", "正在后台准备二维码"))
+
         # 14. config_save: schema field_errors, settings.check failure, then valid save with SetConfigClearing
         ack_bad_schema = self._run_plugin_op(
             action="config_save", plugin_id="demo-conn", config={"endpoint": "not-a-uri"}, check=True

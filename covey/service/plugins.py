@@ -506,6 +506,11 @@ def _cli_login(paths: plugin_store.PluginPaths, plugin_id: str, as_json: bool = 
                     print(resp.get("prompt") or "已扫码，请在手机上确认登录…")
                 time.sleep(max(1.5, min(5.0, float(resp.get("poll_interval_ms", 2000)) / 1000.0)))
                 resp = client.call("auth.poll", {"session_id": sid})
+            elif step == "waiting":
+                if not as_json:
+                    print(resp.get("prompt") or "正在准备登录…")
+                time.sleep(max(1.5, min(5.0, float(resp.get("poll_interval_ms", 2000)) / 1000.0)))
+                resp = client.call("auth.poll", {"session_id": sid})
             elif step == "pin":
                 prompt = str(resp.get("prompt") or "请输入手机上显示的数字验证码")
                 code = getpass.getpass(f"{prompt}：").strip()
