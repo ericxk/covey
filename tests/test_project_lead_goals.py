@@ -84,10 +84,10 @@ class ChecklistTest(unittest.TestCase):
         self.assertEqual(touched, ["c1", "c2"])
         self.assertEqual([(item["id"], item["state"], item["needs"], item["job"]) for item in self.pc.items(record)],
                          [("c1", "open", [], "j1"), ("c2", "open", ["c1"], "j1")])
-        self.pc.apply(record, [{"id": "c1", "state": "done", "evidence": "提交 abc123"}], job="j2", now=NOW + 1)
+        self.pc.apply(record, [{"id": "c1", "state": "done", "evidence": "提交 abc1234"}], job="j2", now=NOW + 1)
         first, second = self.pc.items(record)
         self.assertEqual((first["state"], first["evidence"], first["criterion"], first["job"], second["state"]),
-                         ("done", "提交 abc123", "导出 2024 年账单", "j2", "open"))
+                         ("done", "提交 abc1234", "导出 2024 年账单", "j2", "open"))
         self.assertEqual(record["checklist"]["next"], "c3")
         self.assertTrue(self.pc.kept(record))
         self.assertFalse(self.pc.kept({"id": PID}))
@@ -96,7 +96,7 @@ class ChecklistTest(unittest.TestCase):
         record = {"id": PID}
         self.pc.apply(record, [{"criterion": "导出"}], now=NOW)
         before = copy.deepcopy(record)
-        for rows, words in (([{"id": "c1", "state": "done"}], "要写 evidence"),
+        for rows, words in (([{"id": "c1", "state": "done"}], "能核对的凭据"),
                             ([{"id": "c1", "state": "blocked"}], "要写卡在哪"),
                             ([{"id": "c1", "state": "dropped"}], "为什么不做了"),
                             ([{"id": "c9", "gap": "x"}], "没有条目 c9"),
@@ -105,25 +105,61 @@ class ChecklistTest(unittest.TestCase):
                             ([{"gap": "没写标准"}], "要写 criterion"),
                             ([{"id": "c1", "state": "finished"}], "state 要是"),
                             ([{"criterion": f"第 {n} 条"} for n in range(self.pc.MAX_ITEMS)], "最多 20 条"),
-                            ([{"criterion": "好的一条"}, {"id": "c1", "state": "done"}], "要写 evidence")):
+                            ([{"criterion": "好的一条"}, {"id": "c1", "state": "done"}], "能核对的凭据")):
             with self.subTest(words=words), self.assertRaisesRegex(ValueError, words):
                 self.pc.apply(record, rows, now=NOW + 1)
             self.assertEqual(record, before)  # The good row of a refused call is not written either.
 
+    def test_an_item_turned_done_names_something_a_reader_can_check(self):
+        """A lead marked items met on "已完成" and the project finished with the work not done: an item that turns done names
+        a commit, a file or path, a topic, its turn or a merge request, the owner's word or a link, a test, a measured result,
+        or when the owner said it. Words that only say it is done are refused and nothing is written."""
+        record = {"id": PID}
+        self.pc.apply(record, [{"criterion": "导出"}], now=NOW)
+        before = copy.deepcopy(record)
+        for vague in ("已完成", "改好了", "OK", "done", "Done.", "测试通过", "单测全过", "已上线，烟测正常", "见报告", "同 c3",
+                      "话题交付了，已核对检查点", "3 个话题都做完了", "done/ok", "e.g. 都好了"):
+            with self.subTest(vague=vague), self.assertRaisesRegex(ValueError, "c1 标 done 的 evidence 要带至少一项能核对的凭据"):
+                self.pc.apply(record, [{"id": "c1", "state": "done", "evidence": vague}], now=NOW + 1)
+            self.assertEqual(record, before)
+        for proof in ("提交 94e5a91d", "commit 0a7119e", "r1/report.md", "/absolute/runs/x/", "T1272 交付，审查话题放行",
+                      "#11486 检查点自检", "MR !574 已合入", "ask:f1ddaf6ddb48d0ae", "https://example.com/doc",
+                      "test_project_lead_goals 全过", "全量 5380 项过", "18/18 单测通过", "127 passed", "首屏快了 82.3%",
+                      "升到第 279 代", "spec 共 619 行", "用户 12-11 12:31 确认", "用户 12 月 11 日 12:31 确认"):
+            with self.subTest(proof=proof):
+                self.assertTrue(self.pc.checkable(proof))
+                done = copy.deepcopy(record)
+                self.pc.apply(done, [{"id": "c1", "state": "done", "evidence": proof}], now=NOW + 1)
+                self.assertEqual(self.pc.items(done)[0]["state"], "done")
+
+    def test_an_item_done_before_keeps_its_evidence_until_it_is_rewritten(self):
+        """Like a drop from before: an item done on words written before they were checked is left as it is when the lead
+        changes something else of it; new evidence, or turning it done again, is checked."""
+        record = {"id": PID, "checklist": copy.deepcopy(CHECKLIST)}  # c2 is done on "对账报告".
+        self.pc.apply(record, [{"id": "c2", "title": "对账", "gap": "补一张截图"}], now=NOW + 1)
+        self.assertEqual(self.pc.items(record)[1]["evidence"], "对账报告")
+        with self.assertRaisesRegex(ValueError, "c2 标 done 的 evidence 要带至少一项能核对的凭据"):
+            self.pc.apply(record, [{"id": "c2", "evidence": "对账报告补齐了"}], now=NOW + 2)
+        self.pc.apply(record, [{"id": "c2", "state": "open"}], now=NOW + 3)
+        with self.assertRaisesRegex(ValueError, "c2 标 done 的 evidence"):
+            self.pc.apply(record, [{"id": "c2", "state": "done"}], now=NOW + 4)
+        self.pc.apply(record, [{"id": "c2", "state": "done", "evidence": "对账报告 r2/reconcile.md"}], now=NOW + 5)
+        self.assertEqual(self.pc.items(record)[1]["state"], "done")
+
     def test_only_the_items_not_met_count_against_the_limit_and_the_whole_list_has_a_ceiling(self):
         """W2-C: twenty items done leave room for twenty more not met; the 21st not met is refused, and so is the 101st item."""
         record = {"id": PID}
-        self.pc.apply(record, [{"criterion": f"做完的 {n}", "state": "done", "evidence": f"提交 {n}"}
+        self.pc.apply(record, [{"criterion": f"做完的 {n}", "state": "done", "evidence": f"提交 {n:07x}"}
                                for n in range(self.pc.MAX_ITEMS)], now=NOW)
         self.pc.apply(record, [{"criterion": f"没做的 {n}"} for n in range(self.pc.MAX_ITEMS)], now=NOW + 1)
         self.assertEqual(len(self.pc.items(record)), 2 * self.pc.MAX_ITEMS)
         with self.assertRaisesRegex(ValueError, "没满足的条目最多 20 条，这次会有 21 条"):
             self.pc.apply(record, [{"criterion": "再一条"}], now=NOW + 2)
         record = {"id": PID}
-        self.pc.apply(record, [{"criterion": f"第 {n} 条", "state": "done", "evidence": "x"} for n in range(self.pc.MAX_TOTAL)],
+        self.pc.apply(record, [{"criterion": f"第 {n} 条", "state": "done", "evidence": "x.md"} for n in range(self.pc.MAX_TOTAL)],
                       now=NOW)
         with self.assertRaisesRegex(ValueError, f"一共最多 {self.pc.MAX_TOTAL} 条，这次会有 {self.pc.MAX_TOTAL + 1} 条"):
-            self.pc.apply(record, [{"criterion": "多一条", "state": "done", "evidence": "x"}], now=NOW + 1)
+            self.pc.apply(record, [{"criterion": "多一条", "state": "done", "evidence": "x.md"}], now=NOW + 1)
 
     def test_an_item_turned_dropped_names_one_of_the_owners_words_the_bridge_found(self):
         """W2-C: ``bases`` (what the lead's tool checked) holds the owner's words; a drop names one of them in its evidence. One
@@ -170,7 +206,7 @@ class ChecklistTest(unittest.TestCase):
     def test_an_item_met_while_what_it_needs_is_not_is_a_conflict_and_what_is_not_met_is_listed(self):
         record = {"id": PID}
         self.pc.apply(record, [{"criterion": "原版基线"},
-                                         {"criterion": "对比报告", "needs": ["c1"], "state": "done", "evidence": "报告"},
+                                         {"criterion": "对比报告", "needs": ["c1"], "state": "done", "evidence": "报告 r1/report.md"},
                                          {"criterion": "旧格式", "state": "dropped", "gap": "用户说不要了"}], now=NOW)
         [(item, waiting)] = self.pc.conflicts(record)
         self.assertEqual((item["id"], waiting), ("c2", ["c1"]))
@@ -207,7 +243,7 @@ class ChecklistItemTest(unittest.TestCase):
         # Read off the gap's words (no waiting_on written) counts the same; met is nobody's.
         self.pc.apply(record, [{"criterion": "验收", "gap": "只差用户试玩"}], now=NOW + 130)
         self.assertEqual(self.pc.items(record)[1]["waiting_since"], NOW + 130)
-        self.pc.apply(record, [{"id": "c2", "state": "done", "evidence": "用户试过了"}], now=NOW + 140)
+        self.pc.apply(record, [{"id": "c2", "state": "done", "evidence": "用户 12-01 08:04 试过了"}], now=NOW + 140)
         self.assertEqual(self.pc.items(record)[1]["waiting_since"], 0)
 
     def test_an_item_already_the_owners_before_waiting_since_was_kept_counts_from_when_it_was_last_written(self):
@@ -219,12 +255,12 @@ class ChecklistItemTest(unittest.TestCase):
 
     def test_done_at_is_written_when_an_item_turns_done_kept_while_it_stays_and_cleared_when_it_turns_back(self):
         record = {"id": PID}
-        self.pc.apply(record, [{"criterion": "导出"}, {"criterion": "对账", "state": "done", "evidence": "报告"}], now=NOW)
+        self.pc.apply(record, [{"criterion": "导出"}, {"criterion": "对账", "state": "done", "evidence": "报告 r1/report.md"}], now=NOW)
         first, second = self.pc.items(record)
         self.assertEqual((first["done_at"], second["done_at"]), (0, NOW))
         self.assertNotIn("done_at", record["checklist"]["items"][0])  # Not kept for an item that has none.
-        self.pc.apply(record, [{"id": "c1", "state": "done", "evidence": "提交 abc"}], now=NOW + 5)
-        self.pc.apply(record, [{"id": "c1", "gap": "补一句"}, {"id": "c2", "evidence": "新报告"}], now=NOW + 9)
+        self.pc.apply(record, [{"id": "c1", "state": "done", "evidence": "提交 abc1234"}], now=NOW + 5)
+        self.pc.apply(record, [{"id": "c1", "gap": "补一句"}, {"id": "c2", "evidence": "新报告 r2/report.md"}], now=NOW + 9)
         first, second = self.pc.items(record)
         self.assertEqual((first["done_at"], first["at"], second["done_at"], second["at"]), (NOW + 5, NOW + 9, NOW, NOW + 9))
         self.pc.apply(record, [{"id": "c1", "state": "open"}, {"id": "c2", "state": "dropped", "gap": "用户说不要了"}], now=NOW + 20)
@@ -249,7 +285,7 @@ class ChecklistItemTest(unittest.TestCase):
         self.assertEqual(record["checklist"]["items"][0]["waiting_on"], "")  # '' is written: it says not the owner's.
         self.pc.apply(record, [{"criterion": "迁移", "waiting_on": "none"}], now=NOW + 2)  # What the tool says now (T839).
         self.assertEqual((record["checklist"]["items"][2]["waiting_on"], self.pc.owners(self.pc.items(record)[2])), ("", (False, False)))
-        self.pc.apply(record, [{"id": "c2", "state": "done", "evidence": "账号给了"}], now=NOW + 3)
+        self.pc.apply(record, [{"id": "c2", "state": "done", "evidence": "账号给了 msg:om_account"}], now=NOW + 3)
         self.assertEqual(self.pc.owners(self.pc.items(record)[1]), (False, False))  # Met: nobody's.
 
     def test_a_gap_read_as_the_owners_says_用户_or_主人_as_gaps_written_before_the_rename_do(self):
@@ -322,7 +358,7 @@ class ChecklistItemTest(unittest.TestCase):
     def test_what_waits_on_an_item_directly_is_read_from_needs(self):
         record = {"id": PID}
         self.pc.apply(record, [{"criterion": "A"}, {"criterion": "B", "needs": ["c1"]}, {"criterion": "C", "needs": ["c1", "c4"]},
-                               {"criterion": "D"}, {"criterion": "E", "needs": ["c1"], "state": "done", "evidence": "x"},
+                               {"criterion": "D"}, {"criterion": "E", "needs": ["c1"], "state": "done", "evidence": "x.md"},
                                {"criterion": "F", "needs": ["c2"]}], now=NOW)
         entries = self.pc.items(record)
         self.assertEqual(self.pc.rev(entries)["c1"], ["c2", "c3", "c5"])
@@ -334,7 +370,7 @@ class ChecklistItemTest(unittest.TestCase):
     def test_the_column_an_item_is_in_and_the_count_of_each(self):
         record = {"id": PID}
         self.pc.apply(record, [
-            {"criterion": "A", "state": "done", "evidence": "x"},
+            {"criterion": "A", "state": "done", "evidence": "x.md"},
             {"criterion": "B", "gap": "只差用户点头"},
             {"criterion": "C", "gap": "只差用户点头", "waiting_on": "", "topic": "t1"},
             {"criterion": "D", "needs": ["c5"]},
@@ -432,7 +468,7 @@ class ActionsTest(unittest.TestCase):
 
     def test_what_an_action_reads_as_from_its_items_and_the_states_of_its_topics(self):
         pa, pc = self.pa, self.pc
-        pc.apply(self.record, [{"id": "c1", "state": "done", "evidence": "x"}, {"id": "c3", "gap": "只差用户点头"}], now=NOW)
+        pc.apply(self.record, [{"id": "c1", "state": "done", "evidence": "x.md"}, {"id": "c3", "gap": "只差用户点头"}], now=NOW)
         entries = pc.items(self.record)
 
         def action(items, topics):
@@ -495,7 +531,7 @@ class ChecklistToolTest(ToolsCase):
         self.ended("b")
         answer = self.tool("project_checklist", items=[
             {"criterion": "新版结果导出", "title": "新版结果导出", "topic": first, "state": "done", "evidence": "/absolute/out.csv"},
-            {"criterion": "新版对比报告", "title": "新版对比报告", "topic": second, "state": "done", "evidence": "提交 abc123"},
+            {"criterion": "新版对比报告", "title": "新版对比报告", "topic": second, "state": "done", "evidence": "提交 abc1234"},
             {"criterion": "和原版基线对照", "title": "基线对照", "gap": "还没有话题做"}])
         self.assertTrue(answer["ok"], answer)
         self.assertEqual(answer["data"]["unmet"], ["c3"])
@@ -593,7 +629,7 @@ class ChecklistToolTest(ToolsCase):
         before = self.reload()
         answer = self.tool("project_checklist", items=[{"criterion": "对账", "title": "对账"}, {"id": "c1", "state": "done"}])
         self.assertFalse(answer["ok"])
-        self.assertIn("目标检查表没有改：c1 标 done 要写 evidence", answer["text"])
+        self.assertIn("目标检查表没有改：c1 标 done 的 evidence 要带至少一项能核对的凭据", answer["text"])
         self.assertEqual(self.reload()["checklist"], before["checklist"])
 
     def test_what_the_owner_let_go_is_named_when_the_project_is_finished(self):
@@ -1048,14 +1084,14 @@ class PackTest(Case):
         checkpoint = "c" * 32
         projects.update(self.state, PID, lambda record: checklist().apply(record, [
             {"criterion": "导出", "topic": THREAD}, {"criterion": "对账", "needs": ["c1"]}, {"criterion": "上线", "needs": ["c1", "c4"]},
-            {"criterion": "审批"}, {"criterion": "归档", "needs": ["c2"]}, {"criterion": "已做", "needs": ["c1"], "state": "done", "evidence": "x"},
+            {"criterion": "审批"}, {"criterion": "归档", "needs": ["c2"]}, {"criterion": "已做", "needs": ["c1"], "state": "done", "evidence": "x.md"},
             {"criterion": "另一个话题的", "topics": [checkpoint]}], now=NOW))
         receipts = [project_lead.add_receipt(self.state, PID, "thread_end", "T41 的任务 #41 做完：导出好了", thread=THREAD),
                     project_lead.add_receipt(self.state, PID, "thread_end", "T9 做完", thread=checkpoint)]
         inbox = project_lead.inbox_block(self.state, receipts, self.reload())
         self.assertIn("（它交付的 c1 还没满足；满足后 c2 可开始、c3 还在等 c4）", inbox)  # c6 is met, c5 lies further on.
         self.assertIn("（它交付的 c7 还没满足）", inbox)  # Nothing waits on c7: as before.
-        projects.update(self.state, PID, lambda record: checklist().apply(record, [{"id": "c1", "state": "done", "evidence": "y"}], now=NOW + 1))
+        projects.update(self.state, PID, lambda record: checklist().apply(record, [{"id": "c1", "state": "done", "evidence": "y.md"}], now=NOW + 1))
         self.assertNotIn("它交付的 c1", project_lead.inbox_block(self.state, receipts, self.reload()))  # Met: no hint.
         mock.patch.dict(os.environ, {turn_source.SWITCH: "0"}).start()
         self.assertEqual(project_lead.inbox_block(self.state, receipts, self.reload()),

@@ -327,6 +327,6 @@ python3 -B "$RELEASE/bin/covey_service_install.py" --root "$SERVICE_ROOT" --mode
 
 托管方式本身见[运维 · 服务托管](operations.md#服务托管)。
 
-**7. 更新 Skills。** 运行 `./scripts/install_skills.sh`，它把本仓库的 Skills 同步到 `${CODEX_HOME:-~/.codex}/skills` 和 `${CLAUDE_HOME:-~/.claude}/skills`，同名目录整个替换。现有两个：`harness-bridge-onboarding`（带新人装机器人）和 `change-walkthrough`（把一批大改动写成一页走读，给同事讲清改了什么、怎么看、怎么验证、从哪接上）。安装 Skills 不会重启机器人。
+**7. 更新 Skills。** 运行 `./scripts/install_skills.sh`，它把本仓库的 Skills 同步到 `${CODEX_HOME:-~/.codex}/skills` 和 `${CLAUDE_HOME:-~/.claude}/skills`，同名目录整个替换。现有三个：`harness-bridge-onboarding`（带新人装机器人）、`change-walkthrough`（把一批大改动写成一页走读，给同事讲清改了什么、怎么看、怎么验证、从哪接上）和 `deep-refactor`（架构重构、性能优化、深度排查这类大改动的做法：先看全链路定目标、改前建基准、自查改动范围、跑通硬验证和回归，再交给没看过过程的人只读审查；日常小修用不上）。Skills 平时只占一行描述，用到时 Harness 才读全文，不进各角色每轮都带的规则。安装 Skills 不会重启机器人。
 
 **8. 需要时更新内存看门狗。** 部署不会更新看门狗的本地副本；要用新代码时从新 release 执行一次 `bin/covey_memguard.py enable`（见[运维 · 内存看门狗](operations.md#内存看门狗)）。
