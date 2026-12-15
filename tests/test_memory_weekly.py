@@ -366,6 +366,21 @@ class UnusedTest(Case):
         memstore.review_expire(self.state, now=NOW + 16 * DAY)
         self.assertEqual(memory_weekly.check(self.state, "", ask, now=NOW + 16 * DAY), 0)  # Never the line he put back.
 
+    def test_the_turning_down_on_the_records_page_has_a_撤销_that_opens_the_item_again(self):
+        from covey.app.web import web_memory
+        self.rule("周报统一放在 docs/weekly 下面")
+        ask, _ = self.asker({"archive": []})
+        memory_weekly.check(self.state, "", ask, now=NOW)
+        [item] = memstore.review_items(self.state)
+        taken = web_memory.edit_v43(self.state, {"action": "accept", "keys": [item["key"]]}, token="w-op-a", now=NOW)
+        web_memory.edit_v43(self.state, {"action": "undo", "undo_token": taken["undo_token"]}, now=NOW + 60)
+        log = web_memory.Center(self.state).build(now=NOW + 120)[web_memory.GLOBAL_KEY]["log"]
+        [turned] = [row for row in log if row["action"] == "reject" and row["refs"] == [item["key"]]]
+        self.assertEqual(memstore.review_items(self.state, states=("rejected",))[0]["token"], turned["undo_token"])
+        again = web_memory.edit_v43(self.state, {"action": "undo", "undo_token": turned["undo_token"]}, now=NOW + 180)
+        self.assertIn("1 条回到待审核", again["message"])  # Not a 撤销 that says done and does nothing.
+        self.assertEqual([row["key"] for row in memstore.review_items(self.state)], [item["key"]])
+
     def test_of_three_proposals_of_the_model_two_go_in_and_the_third_ones_line_is_left_to_unused(self):
         lines = [self.rule(text) for text in ("周报统一放在 docs/weekly 下面", "开会纪要写进知识库", "画图统一用浅色底")]
         ask, _ = self.asker({"archive": [{"kind": "outdated", "codes": [line.code], "why": "过时"} for line in lines]})
@@ -373,6 +388,36 @@ class UnusedTest(Case):
         self.assertEqual([row["items"] for row in memstore.review_items(self.state)],
                          [[lines[0].ref], [lines[1].ref], [lines[2].ref]])
         self.assertEqual(memstore.review_items(self.state)[2]["title"], "长期没用上，可以考虑收起")
+
+    def test_two_projects_lines_said_twice_of_one_global_line_both_go_in_and_it_is_not_proposed_for_want_of_use(self):
+        keep = self.rule("回复先给结论再给依据")
+        first, second = self.project("a1b2c3d4e5f6"), self.project("b1b2c3d4e5f6")
+        mine = self.rule("推理专项回复先给结论", scope="project", owner=first)
+        theirs = self.rule("评测专项回复先给结论", scope="project", owner=second)
+        ask, _ = self.asker({"archive": [{"kind": "duplicate", "codes": [line.code], "keep": keep.code, "why": "和全局那条重复"}
+                                         for line in (mine, theirs)]})
+        self.assertEqual(memory_weekly.check(self.state, "", ask, now=NOW), 2)
+        self.assertEqual([(row["title"], row["items"]) for row in memstore.review_items(self.state)],
+                         [("和另一条说的是同一件事", [mine.ref]), ("和另一条说的是同一件事", [theirs.ref])])  # And nothing of keep's.
+
+    def test_a_global_and_a_projects_line_said_twice_of_one_global_line_both_go_in(self):
+        keep = self.rule("回复先给结论再给依据")
+        same = self.rule("回复的第一句写结论")
+        pid = self.project()
+        mine = self.rule("推理专项回复先给结论", scope="project", owner=pid)
+        ask, _ = self.asker({"archive": [{"kind": "duplicate", "codes": [line.code], "keep": keep.code, "why": "重复"}
+                                         for line in (same, mine)]})
+        self.assertEqual(memory_weekly.check(self.state, "", ask, now=NOW), 2)
+        self.assertEqual([(row["title"], row["items"]) for row in memstore.review_items(self.state)],
+                         [("和另一条说的是同一件事", [same.ref]), ("和另一条说的是同一件事", [mine.ref])])
+
+    def test_a_proposal_that_puts_away_the_line_another_keeps_never_goes_in(self):
+        kept, gone, other = (self.rule(text) for text in ("回复先给结论再给依据", "回复的第一句写结论", "周报统一放在 docs/weekly 下面"))
+        ask, _ = self.asker({"archive": [{"kind": "duplicate", "codes": [gone.code], "keep": kept.code, "why": "重复"},
+                                         {"kind": "duplicate", "codes": [other.code], "keep": gone.code, "why": "留要收的那条"}]})
+        self.assertEqual(memory_weekly.check(self.state, "", ask, now=NOW), 2)
+        duplicate, idle = memstore.review_items(self.state)
+        self.assertEqual((duplicate["items"], idle["items"], idle["title"]), ([gone.ref], [other.ref], "长期没用上，可以考虑收起"))
 
     def test_the_model_is_shown_the_newest_120_and_an_older_unused_line_is_still_proposed(self):
         oldest = self.rule("周报统一放在 docs/weekly 下面", days=60)
