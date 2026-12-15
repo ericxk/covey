@@ -1578,8 +1578,19 @@ export function rerollCardLocally(
   const step1 = fresh.length > 0 ? fresh : [...pool];
   const apart = step1.filter((m) => m.series !== currentDraw.series);
   const step2 = apart.length > 0 ? apart : step1;
-  const storyMatched = nextStory ? step2.filter((m) => m.stories?.includes(nextStory)) : [];
-  const step3 = storyMatched.length > 0 ? storyMatched : step2;
+  const storyMatched = nextStory
+    ? step2.filter((m) => m.id !== 'm43' && m.stories?.includes(nextStory))
+    : [];
+  let step3: MotifCatalogEntry[];
+  if (storyMatched.length > 0) {
+    step3 = storyMatched;
+  } else if (nextStory) {
+    const recore = step2.filter((m) => RECORE_MOTIF_IDS.has(m.id) || m.id === 'm18');
+    const nonM43 = step2.filter((m) => m.id !== 'm43');
+    step3 = recore.length > 0 ? recore : (nonM43.length > 0 ? nonM43 : step2);
+  } else {
+    step3 = step2;
+  }
   const familyApart = prevFamilies.size > 0
     ? step3.filter((m) => !hasFamilyOverlap(new Set(rerollPrimaryFamilies(m, view, nextStory, storyFamilyOf)), prevFamilies))
     : step3;
@@ -1632,15 +1643,13 @@ export function pickCardForStory(
     const titleMotifs = pool.filter((m) => m.requires?.includes('titles'));
     matched = titleMotifs.length > 0 ? titleMotifs : [...pool];
   } else {
-    const rawMatched = pool.filter((m) => m.stories?.includes(storyKey));
-    const nonTitle = rawMatched.filter((m) => m.id !== 'm43');
+    const nonTitle = pool.filter((m) => m.id !== 'm43' && m.stories?.includes(storyKey));
     if (nonTitle.length > 0) {
       matched = nonTitle;
-    } else if (rawMatched.length > 0) {
-      matched = rawMatched;
     } else {
       const recore = pool.filter((m) => RECORE_MOTIF_IDS.has(m.id) || m.id === 'm18');
-      matched = recore.length > 0 ? recore : [...pool];
+      const nonM43 = pool.filter((m) => m.id !== 'm43');
+      matched = recore.length > 0 ? recore : (nonM43.length > 0 ? nonM43 : [...pool]);
     }
   }
 
@@ -1690,6 +1699,32 @@ function redactBattlefieldRows(
   });
 }
 
+function createBattlefieldTextRedactor(
+  pairs: readonly (readonly [string, string])[],
+): (raw: unknown) => string {
+  const aliasByToken = new Map<string, string>();
+  for (const [rawName, alias] of pairs) {
+    if (!rawName || !alias) continue;
+    const trimmed = rawName.trim();
+    const variants = [rawName, trimmed, spacedChinese(rawName), spacedChinese(trimmed)];
+    for (const token of variants) {
+      if (token && !aliasByToken.has(token)) aliasByToken.set(token, alias);
+    }
+  }
+  const tokens = [...aliasByToken.keys()].sort((a, b) => b.length - a.length);
+  if (tokens.length === 0) {
+    return (raw: unknown): string => (typeof raw === 'string' ? raw : '');
+  }
+  const pattern = new RegExp(
+    tokens.map((t) => t.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('|'),
+    'gu',
+  );
+  return (raw: unknown): string => {
+    if (typeof raw !== 'string' || !raw) return '';
+    return raw.replace(pattern, (hit) => aliasByToken.get(hit) ?? hit);
+  };
+}
+
 /** 按前端覆写（换一张 / 上一张 / 自定义名字 / 隐藏姓名）合成交给 CoveyReport.renderMotif 的视图对象，入口统一脱敏且不修改原对象 */
 export function buildEffectiveV2View(
   base: UsageReportV2View,
@@ -1714,30 +1749,48 @@ export function buildEffectiveV2View(
 
   if (hide) {
     const bf = base.metrics.battlefield;
-    if (bf && Array.isArray(bf.rows)) {
+    const redactedBfRows = bf && Array.isArray(bf.rows) ? redactBattlefieldRows(bf.rows, bf.by) : null;
+    const redactionPairs: [string, string][] = [];
+    if (bf && Array.isArray(bf.rows) && redactedBfRows) {
       nextMetrics = {
         ...base.metrics,
         battlefield: {
           ...bf,
-          rows: redactBattlefieldRows(bf.rows, bf.by),
+          rows: redactedBfRows,
         },
       };
+      bf.rows.forEach((row, idx) => {
+        const alias = redactedBfRows[idx]?.code;
+        if (typeof row?.name === 'string' && alias) redactionPairs.push([row.name, alias]);
+      });
     }
     if (Array.isArray(base.stories)) {
-      const redactedBfRows = bf && Array.isArray(bf.rows) ? redactBattlefieldRows(bf.rows, bf.by) : null;
+      for (const s of base.stories) {
+        if (s.key !== 'battlefield' || !isRecord(s.values) || !Array.isArray(s.values.rows)) continue;
+        const valRows = s.values.rows as readonly UsageReportV2BattlefieldRow[];
+        const valBy = typeof s.values.by === 'string' ? s.values.by : bf?.by;
+        const valRedacted = redactBattlefieldRows(valRows, valBy);
+        valRows.forEach((row, idx) => {
+          const alias = valRedacted[idx]?.code;
+          if (typeof row?.name === 'string' && alias) redactionPairs.push([row.name, alias]);
+        });
+      }
+    }
+    const redactBfText = createBattlefieldTextRedactor(redactionPairs);
+    if (Array.isArray(base.stories)) {
       nextStories = base.stories.map((s) => {
-        let nextText = s.anon ? { ...s.anon } : { ...s.text };
-        if (!s.anon && s.key === 'battlefield' && bf && Array.isArray(bf.rows) && redactedBfRows) {
-          let title = nextText.title;
-          let sub = nextText.sub;
-          bf.rows.forEach((row, idx) => {
-            const alias = redactedBfRows[idx]?.code;
-            if (row?.name && alias) {
-              title = title.replaceAll(row.name, alias);
-              sub = sub.replaceAll(row.name, alias);
-            }
-          });
-          nextText = { title, sub };
+        let nextText: { title: string; sub: string };
+        if (s.anon) {
+          nextText = {
+            title: typeof s.anon.title === 'string' ? s.anon.title : '',
+            sub: typeof s.anon.sub === 'string' ? s.anon.sub : '',
+          };
+        } else {
+          const rawTitle = typeof s.text?.title === 'string' ? s.text.title : '';
+          const rawSub = typeof s.text?.sub === 'string' ? s.text.sub : '';
+          nextText = s.key === 'battlefield'
+            ? { title: redactBfText(rawTitle), sub: redactBfText(rawSub) }
+            : { title: rawTitle, sub: rawSub };
         }
         let nextValues = s.values;
         if (s.key === 'battlefield' && isRecord(s.values) && Array.isArray(s.values.rows)) {
@@ -1751,10 +1804,13 @@ export function buildEffectiveV2View(
       });
     }
     if (Array.isArray(base.titles)) {
-      nextTitles = base.titles.map((t) => ({
-        ...t,
-        text: typeof t.anon === 'string' ? t.anon : t.text,
-      }));
+      nextTitles = base.titles.map((t) => {
+        const hasAnon = typeof t.anon === 'string' && (t.anon.length > 0 || !t.text);
+        return {
+          ...t,
+          text: hasAnon ? t.anon! : redactBfText(t.text),
+        };
+      });
     }
   }
 

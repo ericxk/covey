@@ -2666,6 +2666,60 @@ test('自选看点小签（Story Chips）、周期切换重置、隐藏姓名联
   assert.equal(titleAgain.draw.motif, 'm43');
   assert.notEqual(titleAgain.draw.variant, curDraw.variant, '再次点击「个人称号」应切到另一套配色变体');
 
+  // 4b. 专卡不合格且存在个人称号（m43 合格）时，点击该非称号看点或「换一张」轮到该看点，均不落进只画称号的 m43，直接回落换核旧图
+  const recoreIds = new Set([
+    'm01', 'm04', 'm05', 'm06', 'm07', 'm08', 'm09', 'm10', 'm11', 'm12', 'm13', 'm14',
+    'm18', 'm21', 'm25', 'm26', 'm27', 'm28', 'm29', 'm30', 'm31', 'm32',
+  ]);
+  const noBookAceView = {
+    ...rich30,
+    metrics: {
+      ...rich30.metrics,
+      owner_inputs: 0,
+      minutes_per_input: null,
+      book: { days: 1, rounds: 12, hours: 3.2, since: '2026-12-15', until: '2026-12-15' },
+      first_day: null,
+    },
+    stories: [
+      { key: 'book', family: 'book', shape: 'big', role: 'main', score: 82, since: null, values: {}, text: { title: '单话题连载', sub: '' }, anon: { title: '单话题连载', sub: '' } },
+      { key: 'career', family: 'career', shape: 'big', role: 'main', score: 80, since: null, values: {}, text: { title: '生涯总账', sub: '' }, anon: { title: '生涯总账', sub: '' } },
+      { key: 'delegation', family: 'leverage', shape: 'big', role: 'main', score: 76, since: null, values: {}, text: { title: '负责人派活占 73%', sub: '' }, anon: { title: '负责人派活占 73%', sub: '' } },
+    ],
+  };
+  assert.equal(isMotifEligible(catalog.motifs.find((m) => m.id === 'm02'), noBookAceView), false, 'm02 专卡应不合格');
+  assert.equal(isMotifEligible(catalog.motifs.find((m) => m.id === 'm33'), noBookAceView), false, 'm33 专卡应不合格');
+  assert.equal(isMotifEligible(catalog.motifs.find((m) => m.id === 'm35'), noBookAceView), false, 'm35 专卡应不合格');
+  assert.equal(isMotifEligible(catalog.motifs.find((m) => m.id === 'm40'), noBookAceView), false, 'm40 专卡应不合格');
+  assert.equal(isMotifEligible(catalog.motifs.find((m) => m.id === 'm43'), noBookAceView), true, '有称号时 m43 仍在候选池');
+  for (const storyKey of ['book', 'career', 'delegation']) {
+    for (let nonce = 0; nonce < 12; nonce += 1) {
+      const picked = pickCardForStory(
+        noBookAceView,
+        storyKey,
+        { ...noBookAceView.draw, motif: 'm01', series: 'print', nonce },
+        null,
+        [],
+        catalog,
+        bank,
+      );
+      assert.notEqual(picked.draw.motif, 'm43', `专卡不合格时点击 ${storyKey} 不得落到只画称号的 m43`);
+      assert.ok(recoreIds.has(picked.draw.motif), `专卡不合格时点击 ${storyKey} 应回落换核旧图，实际 ${picked.draw.motif}`);
+    }
+  }
+  for (let nonce = 0; nonce < 12; nonce += 1) {
+    const rolled = rerollCardLocally(
+      noBookAceView,
+      { ...noBookAceView.draw, motif: 'm01', series: 'print', nonce },
+      null,
+      [],
+      catalog,
+      bank,
+      'book',
+    );
+    assert.notEqual(rolled.draw.motif, 'm43', '换一张切到专卡不合格的非称号看点时也不得落到 m43');
+    assert.ok(recoreIds.has(rolled.draw.motif), `换一张回落应选中换核旧图，实际 ${rolled.draw.motif}`);
+  }
+
   // 5. 与「上一张」「换一张」联动：从「个人称号」点「换一张」平滑进入主角轮换且避开称号主家族；从任意小签点「换一张」紧接顺延
   const afterTitleReroll = rerollCardLocally(rich30, curDraw, curPosterId, recent, catalog, bank, TITLES_STORY_KEY);
   assert.ok(afterTitleReroll.story && afterTitleReroll.story !== TITLES_STORY_KEY, '从「个人称号」点换一张应平滑回到主角看点轮换');
@@ -2690,6 +2744,103 @@ test('自选看点小签（Story Chips）、周期切换重置、隐藏姓名联
     stories: rich30.stories.map((s) => (s.key === 'battlefield' ? { ...s, anon: undefined } : s)),
   }, { story: 'battlefield', hideName: true });
   assert.ok(!activeStoryHeadlineOf(anonNoAnonField).includes('secret-core-repo'), '主战场看点缺 anon 字段时隐藏姓名仍须兜底脱敏');
+
+  // 6b. 缺 anon 边界脱敏：互为前缀且短名在前、中英混排插空格、缺 sub 不抛错、称号缺 anon 对称脱敏
+  const prefixRepoView = {
+    ...rich30,
+    metrics: {
+      ...rich30.metrics,
+      battlefield: {
+        by: 'repo',
+        rows: [
+          { name: 'covey', code: '仓库 A', share: 0.58 },
+          { name: 'covey-internal', code: '仓库 B', share: 0.27 },
+        ],
+        unassigned: 0.15,
+        count: 2,
+        hardest: null,
+      },
+    },
+    stories: rich30.stories.map((s) => (
+      s.key === 'battlefield'
+        ? {
+            ...s,
+            anon: undefined,
+            values: {
+              by: 'repo',
+              rows: [
+                { name: 'covey', code: '仓库 A', share: 0.58 },
+                { name: 'covey-internal', code: '仓库 B', share: 0.27 },
+              ],
+            },
+            text: { title: '碰了 2 个仓库，58% 的工时在 covey', sub: '排第二的 covey-internal 占 27%' },
+          }
+        : s
+    )),
+  };
+  const prefixAnon = buildEffectiveV2View(prefixRepoView, { story: 'battlefield', hideName: true });
+  const prefixBf = prefixAnon.stories.find((s) => s.key === 'battlefield');
+  assert.equal(prefixBf.text.title, '碰了 2 个仓库，58% 的工时在 仓库 A');
+  assert.equal(prefixBf.text.sub, '排第二的 仓库 B 占 27%', '互为前缀仓库名不得因短名在前残留 -internal 半截名');
+
+  const mixedMissingSubView = {
+    ...rich30,
+    metrics: {
+      ...rich30.metrics,
+      battlefield: {
+        by: 'project',
+        rows: [
+          { name: 'Covey产品体验', code: '专项 A', share: 0.62 },
+          { name: 'Covey产品体验v2', code: '专项 B', share: 0.24 },
+        ],
+        unassigned: 0.14,
+        count: 2,
+        hardest: null,
+      },
+    },
+    stories: rich30.stories.map((s) => (
+      s.key === 'battlefield'
+        ? {
+            ...s,
+            anon: undefined,
+            values: {
+              by: 'project',
+              rows: [
+                { name: 'Covey产品体验', code: '专项 A', share: 0.62 },
+                { name: 'Covey产品体验v2', code: '专项 B', share: 0.24 },
+              ],
+            },
+            // 故意省略 sub 字段验证空值保护，并用 spaced 后的中英混排标题
+            text: { title: '碰了 2 个专项，62% 的工时在 Covey 产品体验，次选 Covey 产品体验 v2' },
+          }
+        : s
+    )),
+    titles: [
+      { key: 'stay', name: '钉子户', family: 'field', ratio: 1.05, text: '62% 的工时都在 Covey 产品体验' },
+    ],
+  };
+  let mixedAnon;
+  assert.doesNotThrow(() => {
+    mixedAnon = buildEffectiveV2View(mixedMissingSubView, { story: 'battlefield', hideName: true });
+  }, '主战场看点缺 anon 且缺 sub 时不得抛 TypeError');
+  const mixedBf = mixedAnon.stories.find((s) => s.key === 'battlefield');
+  assert.equal(mixedBf.text.sub, '');
+  assert.ok(
+    mixedBf.text.title.includes('专项 A')
+      && mixedBf.text.title.includes('专项 B')
+      && !mixedBf.text.title.includes('Covey')
+      && !mixedBf.text.title.includes('产品体验'),
+    `中英混排插空格专项名须完整脱敏，实际：${mixedBf.text.title}`,
+  );
+  const mixedTitlesAnon = buildEffectiveV2View(mixedMissingSubView, {
+    story: TITLES_STORY_KEY,
+    draw: { ...rich30.draw, motif: 'm43', series: 'print', variant: 0 },
+    hideName: true,
+  });
+  const mixedTitleHeadline = activeStoryHeadlineOf(mixedTitlesAnon);
+  assert.equal(mixedTitleHeadline, '钉子户 · 62% 的工时都在 专项 A', '称号缺 anon 时 activeStoryHeadlineOf 须对称脱敏');
+  const mixedM43Svg = renderV2Motif(mixedTitlesAnon);
+  assert.ok(!mixedM43Svg.includes('Covey') && !mixedM43Svg.includes('产品体验'), '称号缺 anon 时 m43 海报也不得泄漏真专项名');
   const m43AnonSvg = renderV2Motif(anonTitles);
   assert.ok(!m43AnonSvg.includes('张实名') && !m43AnonSvg.includes('secret-core-repo'), '隐藏姓名下 m43 海报不得泄漏真名或仓库名');
 
@@ -2729,6 +2880,19 @@ test('自选看点小签（Story Chips）、周期切换重置、隐藏姓名联
       `m10 v${variant} 30 天刷新纪录副行应完整无截断`,
     );
   }
+  const m10SinceSvg = renderV2Motif({
+    ...rich30,
+    story: 'wow',
+    coverage: { ...rich30.coverage, wow: { share: 0.7, since: '2026-12-01', level: 'aux' } },
+    draw: { ...rich30.draw, motif: 'm10', variant: 0 },
+  });
+  assert.ok(
+    m10SinceSvg.includes('>较前 30 天工时<')
+      && !m10SinceSvg.includes('较前 30 天工时 · 自 12.01 起')
+      && m10SinceSvg.includes('前 30 天 1,014.4 小时 → 本期 3,072.3 小时 · 自 12.01 起')
+      && !m10SinceSvg.includes('…'),
+    'm10 换核态有 hero.since 时须拼入下方 440px 通栏副注而非挤进 204px 窄标签',
+  );
   const m10PureHoursSvg = renderV2Motif({ ...rich30, story: null, draw: { ...rich30.draw, motif: 'm10', variant: 0 } });
   assert.ok(
     m10PureHoursSvg.includes('y="146"') && m10PureHoursSvg.includes('height="86"') && m10PureHoursSvg.includes('折合 384 个工作日'),
@@ -2742,6 +2906,9 @@ test('自选看点小签（Story Chips）、周期切换重置、隐藏姓名联
   assert.match(studioSrc, /data-testid="ur-story-chips"/u, 'UsageReportStudio 须渲染自选看点小签容器');
   assert.match(studioSrc, /pickCardForStory\(/u, '点击小签须调用 pickCardForStory');
   assert.match(studioSrc, /<HScroll\s+className="ur-story-scroll"/u, '手机端自选看点小签须经 HScroll 单行横滑');
+  assert.match(studioSrc, /activeRect\.left\s*-\s*scrollerRect\.left\s*\+\s*scroller\.scrollLeft/u, '手机端横滑定位须基于 getBoundingClientRect 差值加 scrollLeft，避免 offsetLeft 坐标系偏移');
+  assert.doesNotMatch(studioSrc, /activeEl\.offsetLeft/u, '不得使用易受祖先 padding 偏移的 activeEl.offsetLeft');
+  assert.equal((studioSrc.match(/aria-label="自选看点"/gu) ?? []).length, 1, '手机端内层 .ur-story-chips 不得与外层 HScroll 重复声明 aria-label="自选看点"');
   assert.match(studioSrc, /if \(next !== effectiveTab\) \{\s*setDecks\(\{\}\);/u, '切换周期时须清空旧历史栈重置到新周期首屏');
   assert.match(studioSrc, /if \(live !== dailyLive\) \{\s*setDecks\(\{\}\);/u, '切换昨日收版/今日实时时须重置到首屏');
   assert.match(tagsCssSrc, /\.ur-story-chip\b/u, 'tags.css 短标签表须收录 .ur-story-chip');

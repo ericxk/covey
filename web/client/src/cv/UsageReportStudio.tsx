@@ -559,12 +559,15 @@ export const UsageReportStudio: React.FC = () => {
     const activeEl = strip.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
     if (!activeEl) return;
     const pad = 12;
-    const leftEdge = activeEl.offsetLeft;
-    const rightEdge = leftEdge + activeEl.offsetWidth;
+    const scrollerRect = scroller.getBoundingClientRect();
+    const activeRect = activeEl.getBoundingClientRect();
+    const leftEdge = activeRect.left - scrollerRect.left + scroller.scrollLeft;
+    const rightEdge = leftEdge + activeRect.width;
     const viewLeft = scroller.scrollLeft;
     const viewRight = viewLeft + scroller.clientWidth;
     if (leftEdge >= viewLeft + pad && rightEdge <= viewRight - pad) return;
-    const targetLeft = Math.max(0, leftEdge - (scroller.clientWidth - activeEl.offsetWidth) / 2);
+    const maxLeft = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+    const targetLeft = Math.min(maxLeft, Math.max(0, leftEdge - (scroller.clientWidth - activeRect.width) / 2));
     const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     scroller.scrollTo({ left: targetLeft, behavior: reduced ? 'auto' : 'smooth' });
   }, [desktop, activeStoryKey, viewKey]);
@@ -1149,8 +1152,6 @@ export const UsageReportStudio: React.FC = () => {
                       <div
                         ref={storyChipsRef}
                         className="ur-story-chips"
-                        role="group"
-                        aria-label="自选看点"
                         data-testid="ur-story-chips"
                       >
                         {storyChipButtons}
