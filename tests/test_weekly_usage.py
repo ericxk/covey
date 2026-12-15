@@ -17,6 +17,7 @@ from covey.app.panels import weekly_usage
 from covey.app.panels.bot_menu import PANELS
 from covey.app.panels.weekly_usage import HISTORY_DAYS, SPANS, created_at, history, job_tokens, local_days, summarize
 from covey.cards.weekly_usage import sections, total_tokens, usage_card, usage_text
+from covey.core import job_archive
 from covey.core.jobs import job_path, upsert_job_record
 from covey.core.state import write_private_text
 
@@ -278,7 +279,7 @@ class HistoryTests(unittest.TestCase):
         old = iso(NOW - 120 * DAY)
         write_private_text(job_path(self.state, "old"), json.dumps({**job(), "key": "old", "created_at": old, "updated_at": old}))
         self.put(NOW - DAY)
-        with mock.patch.object(weekly_usage, "counted", wraps=weekly_usage.counted) as seen:
+        with mock.patch.object(weekly_usage, "use_of", wraps=weekly_usage.use_of) as seen:
             found = history(self.state, self.NOON, TITLES)
         self.assertEqual(seen.call_count, 1)  # The old one was left out by its updated_at alone.
         self.assertIsNone(found["first"])
@@ -331,6 +332,69 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(sum(row[1] for row in day["m"]), day["tasks"])
             self.assertEqual(len(day["t"]), day["topics"])
         json.dumps(found)
+
+class ArchivedHistoryTests(unittest.TestCase):
+    """The days before the last 30 reach the monthly archive (core/job_archive.py takes a record a month after its last change): its
+    records of the days count as they did in jobs/, each job once, each record read once."""
+    NOON, setUp, put = HistoryTests.NOON, HistoryTests.setUp, HistoryTests.put
+
+    def archive(self, key):
+        path = job_path(self.state, key)
+        record = json.loads(path.read_text())
+        self.assertTrue(job_archive.archive_one(self.state, path.name, job_archive.month_of(record), lambda _: True))
+        return path, record
+
+    def test_the_archived_records_of_the_days_count_as_they_did_in_jobs(self):
+        self.put(NOW - 60 * DAY, topic="a", model="claude-opus-5-5", **ran(input_tokens=100, cache_read_tokens=40, output_tokens=5))
+        self.put(NOW - 45 * DAY, topic="b", harness="codex", **ran(input_tokens=10, output_tokens=1))
+        self.put(NOW - 40 * DAY, status="cancelled", never_started=True)  # Cancelled while queued: a record, not a task.
+        self.put(NOW - DAY, topic="a", **ran(input_tokens=1, output_tokens=1))
+        before = history(self.state, self.NOON, TITLES, detail=True)
+        for key in ("k1", "k2", "k3"):
+            self.archive(key)
+        self.assertEqual(len(job_archive.entries(self.state)[0]), 3)
+        after = history(self.state, self.NOON, TITLES, detail=True)
+        self.assertEqual(after, before)
+        self.assertEqual([(s["days"], s["tasks"], s["tokens"]) for s in after["spans"]], [(7, 1, 2), (30, 1, 2), (90, 3, 118)])
+        self.assertEqual(after["first"], "2026-09-04")
+        # Back in jobs/ while the manifest still says archived (a move under way): counted once, as jobs/ has it.
+        name = job_path(self.state, "k1").name
+        write_private_text(job_path(self.state, "k1"), next(job_archive.folder(self.state).glob(f"*/{name}")).read_text())
+        self.assertIn(name, job_archive.entries(self.state)[0])
+        self.assertEqual(history(self.state, self.NOON, TITLES, detail=True), before)
+
+    def test_each_archived_record_is_read_once_and_one_older_than_the_days_never(self):
+        old = iso(NOW - 120 * DAY)
+        write_private_text(job_path(self.state, "old"), json.dumps({**job(), "key": "old", "created_at": old, "updated_at": old}))
+        self.archive("old")
+        self.put(NOW - 50 * DAY, topic="a", **ran(input_tokens=3, output_tokens=1))
+        self.archive("k1")
+        with mock.patch.object(job_archive, "read_entry", wraps=job_archive.read_entry) as reading:
+            found = history(self.state, self.NOON, TITLES)
+        self.assertEqual([call.args[1] for call in reading.call_args_list], [job_path(self.state, "k1").name])
+        self.assertEqual(found["spans"][-1]["tasks"], 1)
+        self.assertIsNone(found["first"])  # The archive goes further back than the days.
+        with mock.patch.object(job_archive, "read_entry", side_effect=AssertionError("read again")):
+            self.assertEqual(history(self.state, self.NOON, TITLES), found)
+
+    def test_the_usage_reports_read_of_the_archive_serves_the_page(self):
+        """The 用量战报's background scan reads every archived record after a restart: the page's first look reads none again."""
+        from covey.app.panels import report_data
+        self.put(NOW - 50 * DAY, topic="a", **ran(input_tokens=3, output_tokens=1))
+        self.archive("k1")
+        report_data.scan(self.state, self.NOON)
+        with mock.patch.object(job_archive, "read_entry", side_effect=AssertionError("read again")):
+            self.assertEqual(history(self.state, self.NOON, TITLES)["spans"][-1]["tasks"], 1)
+
+    def test_a_record_the_manifest_no_longer_lists_is_forgotten(self):
+        self.put(NOW - 50 * DAY, topic="a", **ran(input_tokens=3, output_tokens=1))
+        path, record = self.archive("k1")
+        history(self.state, self.NOON, TITLES)
+        self.assertIn((str(self.state), path.name), weekly_usage._archived)
+        self.assertTrue(job_archive.restore(self.state, path.name))  # Back in jobs/ for a new turn.
+        self.assertEqual(history(self.state, self.NOON, TITLES)["spans"][-1]["tasks"], 1)
+        self.assertNotIn((str(self.state), path.name), weekly_usage._archived)
+
 
 class MenuTests(UnifiedCase):
     def test_the_menu_item_sends_the_card_to_the_private_chat_and_no_task(self):

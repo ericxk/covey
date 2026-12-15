@@ -422,6 +422,13 @@ def entries(state) -> tuple[dict[str, str], bool]:
     return {name: month for name, (month, _) in index.items()}, whole
 
 
+def changed(state) -> dict[str, tuple[str, float | None]]:
+    """name -> (month, its last change in epoch seconds as its manifest line says, None when it does not) of every archived
+    record, nothing read (``_listing``): the web page's 用量 (app/panels/weekly_usage.py archived_uses) reads only the ones
+    changed within its days, as a record last changed before them was created before them too."""
+    return {name: (month, _stamp(fields.get("updated_at"))) for name, (month, fields) in _listing(state)[0].items()}
+
+
 def unarchive_all(state, say=lambda line: None) -> int:
     """Every archived record back in jobs/ (covey_maintenance.py --unarchive), before a release that does not know the archive
     runs here (scripts/deploy_bridge.sh refuses it until then). How many came back; it can be stopped and run again."""

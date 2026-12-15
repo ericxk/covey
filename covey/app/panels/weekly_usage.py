@@ -20,19 +20,23 @@ message, any chat; one a project's lead answered in his place while it was held 
 The web page's 用量 (``history``, docs/web.md key ``usage``): the same tasks by local day, the HISTORY_DAYS that end today, and
 the page's ranges (SPANS) summed, so a day's bar and a range's total are the card's count cut by the calendar. Its 用量明细
 (``history`` with ``detail``, docs/web.md key ``usage_detail``): the same days, each with its tasks by topic and by model, so the page
-sums whichever days it is asked for and ranks the topics, projects, models and Harnesses in them.
+sums whichever days it is asked for and ranks the topics, projects, models and Harnesses in them. Both read the records the monthly
+archive took from jobs/ too (core/job_archive.py takes one a month after its last change, so only the days before the last 30
+reach it), each read once (``archived_uses``); the card's 7 days never reach it.
 """
 from __future__ import annotations
 
 import bisect
 import collections
+import dataclasses
 import re
+import threading
 import time
 from pathlib import Path
 
 from covey.app.menu_panel import MenuPanel
 from covey.cards.weekly_usage import folded_card, total_tokens, usage_card, usage_text
-from covey.core import butler, look, projects, topics, triage
+from covey.core import butler, job_archive, look, projects, topics, triage
 from covey.core.jobs import jobs_dir, never_started, select_job_records
 from covey.core.model_names import model_name
 from covey.core.state import epoch_seconds, read_object
@@ -258,23 +262,95 @@ def add(row, counts, topic=None):
     row["output"] += counts["output_tokens"]
 
 
-def history(state_dir, now, titles=None, log=None, detail=False):
-    """The web page's 用量: the card's tasks (``counted``) by local day, the HISTORY_DAYS that end with ``now``'s (``days``,
-    oldest first, a day without tasks too), and each of SPANS, its last days, summed with its topics and its Harnesses
-    as the card orders them (``spans``). ``first``: the date of the oldest job record when it is one of the days (none was
-    there to count before it), else None. ``titles`` as for ``summarize``. Read where the records are cached: ``take``
-    accepts none, so none is copied (core/store.py query), as this runs at each full look of the page's push.
-    ``detail`` (the page's 用量明细, data contract v51): each day also says its tasks by topic (``t``: [topic, tasks, tokens])
-    and by Harness and model (``m``: [model, tasks, tokens, input, cache]), the indexes into ``topics``, ``models`` and
-    ``projects`` (``detail_of``), so the page sums any of the days, one alone or a range it picks, its topics counted once."""
+@dataclasses.dataclass(frozen=True, slots=True)
+class Use:
+    """What 用量 counts of one job record (``use_of``): an archived one is kept so (``_archived``), as it changes no more."""
+    created: float | None
+    ran: bool  # A backend ran it (core/jobs.py never_started).
+    harness: str
+    topic: str  # "" without one.
+    chat: str
+    model: str  # core/model_names.py model_name.
+    counts: dict | None  # job_tokens.
+
+    def counted(self, since, now, titles) -> bool:
+        """As ``counted`` says of its record."""
+        return (self.ran and self.created is not None and since <= self.created <= now
+                and (titles is None or self.harness in titles))
+
+
+def use_of(record) -> Use:
+    topic = record.get("topic_id")
+    return Use(created=created_at(record), ran=not never_started(record), harness=harness_of(record),
+               topic=topic if isinstance(topic, str) else "", chat=str(record.get("chat_id") or ""),
+               model=model_name(record.get("model")), counts=job_tokens(record))
+
+
+# The archived records' ``Use``: (state, jobs/ file name) -> (month, Use), each read once. An archived record changes no more (a writer
+# puts it back in jobs/ first, core/job_archive.py restore); the 用量战报 hands in each one it reads (app/panels/report_data.py
+# archived_runs), so after a restart the page's first look reads none of those again.
+_archived = {}
+_archived_lock = threading.Lock()
+
+
+def remember(state, read, listed) -> None:
+    """``read`` (name -> (month, Use)) kept for ``state``'s archive; the names the manifests no longer list (``listed``: every one
+    they list now) forgotten."""
+    key = str(state)
+    with _archived_lock:
+        _archived.update(((key, name), each) for name, each in read.items())
+        for gone in [each for each in _archived if each[0] == key and each[1] not in listed]:
+            del _archived[gone]
+
+
+def archived_uses(state, start, hot) -> tuple[list, bool]:
+    """(the ``Use`` of each archived record whose manifest line says it last changed at ``start`` or later, or does not say when,
+    less those in ``hot`` (jobs/ file names: one being moved, or put back, counts there and once); whether one last changed before
+    ``start``, so the records go further back). Each is read once and kept (``_archived``); none is read under the lock: a cold
+    start's first look reads thousands and holds up no /report meanwhile. One that cannot be read now counts the next time."""
+    listed = job_archive.changed(state)
+    wanted = {name: month for name, (month, at) in listed.items() if name not in hot and (at is None or at >= start)}
+    key = str(state)
+    with _archived_lock:
+        kept = {name: _archived.get((key, name)) for name in wanted}
+    read = {}
+    for name, month in wanted.items():
+        if kept[name] is None or kept[name][0] != month:
+            record = job_archive.read_entry(state, name, month)
+            if record is not None:
+                read[name] = (month, use_of(record))
+    remember(state, read, listed)
+    found = [each[1] for name, month in wanted.items() if (each := read.get(name, kept[name])) is not None and each[0] == month]
+    return found, any(at is not None and at < start for _, at in listed.values())
+
+
+@dataclasses.dataclass
+class Tally:
+    """One read of the job records for the web page's 用量 (``tally``): ``days``, ``spans`` and ``first`` as ``history`` gives them;
+    each day's tasks by topic (``by_topic``) and by (Harness, model) (``by_model``), with each topic's chat (``chats``), for
+    ``detail_of``; and ``week``, the jobs/ records created in the WINDOW_DAYS before now for ``summarize`` (the archive takes none
+    that young)."""
+    days: list
+    spans: list
+    first: str | None
+    by_topic: list
+    by_model: list
+    chats: dict
+    week: list
+
+
+def tally(state_dir, now, titles=None, log=None) -> Tally:
+    """``history``'s one read: the jobs/ records changed within the days, read where they are cached (``readonly``: none is
+    copied, core/store.py query), and the archived ones of the days (``archived_uses``), each job once."""
+    state = Path(state_dir)
     labels, starts = zip(*local_days(now, HISTORY_DAYS))
-    start = starts[0]
+    start, week_since = starts[0], now - WINDOW_DAYS * 86400
     days = [figures(date=label, topics=set()) for label in labels]
     spans = [figures(days=n, since=labels[-n], topics=set(), harnesses={}) for n in SPANS]
+    by_topic = [collections.defaultdict(lambda: [0, 0]) for _ in labels]
+    by_model = [collections.defaultdict(lambda: [0, 0, 0, 0]) for _ in labels]
     oldest = {"at": None, "before": False}
-    by_topic = [collections.defaultdict(lambda: [0, 0]) for _ in labels] if detail else None
-    by_model = [collections.defaultdict(lambda: [0, 0, 0, 0]) for _ in labels] if detail else None
-    chats = {}
+    chats, week = {}, []
 
     def recent(fields):  # A record last changed before the first day was created before it too.
         if (at := epoch_seconds(fields.get("updated_at"))) is not None and at < start:
@@ -282,43 +358,61 @@ def history(state_dir, now, titles=None, log=None, detail=False):
             return False
         return True
 
-    def take(record):
-        at = created_at(record)
-        if at is None:
-            return False
-        oldest["at"] = at if oldest["at"] is None else min(oldest["at"], at)
-        oldest["before"] = oldest["before"] or at < start
-        if not counted(record, start, now, titles):
-            return False
-        day = bisect.bisect_right(starts, at) - 1
-        counts, topic = job_tokens(record), record.get("topic_id") if isinstance(record.get("topic_id"), str) else None
-        add(days[day], counts, topic)
+    def count(use):
+        if use.created is None:
+            return
+        oldest["at"] = use.created if oldest["at"] is None else min(oldest["at"], use.created)
+        oldest["before"] = oldest["before"] or use.created < start
+        if not use.counted(start, now, titles):
+            return
+        day = bisect.bisect_right(starts, use.created) - 1
+        add(days[day], use.counts, use.topic)
         for span in spans:
             if day >= HISTORY_DAYS - span["days"]:
-                add(span, counts, topic)
-                add(span["harnesses"].setdefault(harness_of(record), figures()), counts)
-        if detail:
-            tokens = total_tokens(counts) if counts else 0
-            row = by_topic[day][topic or ""]
-            row[0], row[1] = row[0] + 1, row[1] + tokens
-            chats.setdefault(topic or "", str(record.get("chat_id") or ""))
-            row = by_model[day][(harness_of(record), model_name(record.get("model")))]
-            row[0], row[1] = row[0] + 1, row[1] + tokens
-            if counts:
-                row[2], row[3] = row[2] + counts["input_tokens"], row[3] + counts["cache_read_tokens"]
-        return False
+                add(span, use.counts, use.topic)
+                add(span["harnesses"].setdefault(use.harness, figures()), use.counts)
+        tokens = total_tokens(use.counts) if use.counts else 0
+        row = by_topic[day][use.topic]
+        row[0], row[1] = row[0] + 1, row[1] + tokens
+        chats.setdefault(use.topic, use.chat)
+        row = by_model[day][(use.harness, use.model)]
+        row[0], row[1] = row[0] + 1, row[1] + tokens
+        if use.counts:
+            row[2], row[3] = row[2] + use.counts["input_tokens"], row[3] + use.counts["cache_read_tokens"]
 
-    directory_store(jobs_dir(Path(state_dir))).query(take, log=log, narrow=recent)
+    def take(record):  # Every one taken, by reference: their names say which archived ones jobs/ has too.
+        count(use := use_of(record))
+        if use.created is not None and use.created >= week_since:
+            week.append(record)
+        return True
+
+    hot = directory_store(jobs_dir(state)).query(take, log=log, narrow=recent, readonly=True)
+    archived, older = archived_uses(state, start, {path.name for path, _ in hot})
+    for use in archived:
+        count(use)
     for row in days + spans:
         row["topics"] = len(row["topics"])
     for span in spans:
         span["harnesses"] = sorted(({"title": (titles or {}).get(name, name), **row} for name, row in span["harnesses"].items()),
                                    key=lambda row: (-row["tasks"], -row["tokens"], row["title"]))
-    first = None if oldest["before"] or oldest["at"] is None else time.strftime("%Y-%m-%d", time.localtime(oldest["at"]))
-    found = {"days": days, "spans": spans, "first": first}
+    first = (None if oldest["before"] or older or oldest["at"] is None
+             else time.strftime("%Y-%m-%d", time.localtime(oldest["at"])))
+    return Tally(days=days, spans=spans, first=first, by_topic=by_topic, by_model=by_model, chats=chats, week=week)
+
+
+def history(state_dir, now, titles=None, log=None, detail=False):
+    """The web page's 用量: the card's tasks (``counted``) by local day, the HISTORY_DAYS that end with ``now``'s (``days``,
+    oldest first, a day without tasks too), and each of SPANS, its last days, summed with its topics and its Harnesses
+    as the card orders them (``spans``), from jobs/ and the monthly archive (``tally``). ``first``: the date of the oldest job
+    record when it is one of the days (none was there to count before it), else None. ``titles`` as for ``summarize``.
+    ``detail`` (the page's 用量明细, data contract v51): each day also says its tasks by topic (``t``: [topic, tasks, tokens])
+    and by Harness and model (``m``: [model, tasks, tokens, input, cache]), the indexes into ``topics``, ``models`` and
+    ``projects`` (``detail_of``), so the page sums any of the days, one alone or a range it picks, its topics counted once."""
+    found = tally(state_dir, now, titles, log)
+    result = {"days": found.days, "spans": found.spans, "first": found.first}
     if detail:
-        found.update(detail_of(Path(state_dir), days, by_topic, by_model, chats, titles or {}))
-    return found
+        result.update(detail_of(Path(state_dir), found.days, found.by_topic, found.by_model, found.chats, titles or {}))
+    return result
 
 
 DETAIL_TITLE_CHARS = 40  # Of a topic's title in 用量明细: the page cuts it to its row, this keeps the push small.

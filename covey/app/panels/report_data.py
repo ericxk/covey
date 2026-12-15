@@ -40,7 +40,7 @@ import time
 from pathlib import Path
 
 from covey.app.panels.weekly_usage import (asked_at, asked_records, counted, created_at, ended, harness_of, job_tokens,
-                                          topic_kind)
+                                          remember, topic_kind, use_of)
 from covey.cards.weekly_usage import total_tokens
 from covey.core import job_archive, metrics, projects, report_style, topic_repos, topics, turn_source
 from covey.core.jobs import jobs_dir
@@ -283,18 +283,20 @@ def archived_runs(state, hot) -> tuple[list, bool]:
     （core/job_archive.py ``entries``）。归档的记录不再变（写它之前先挪回 jobs/），新进清单的读一次、投影好留在 ``_archived``
     里，以后每次重算不再读；读不出的这次不算，下次再读。读盘时不占着锁（冷启动头一次要读上万条，同时来的 /report 不用干等）：
     锁里只挑出缺的、合进读到的，两边同时读了同一条合进去的也是同一份。同一个文件名两边都有时（正挪着）按 jobs/ 里的算，
-    同一轮不算两次。"""
+    同一轮不算两次。读到的顺手交给网页的用量（weekly_usage ``remember``），它就不用再读一遍。"""
     key = str(state)
     listed, whole = job_archive.entries(state)
     with _archived_lock:
         kept = {name: _archived.get((key, name)) for name in listed if name not in hot}
-    read = {}
+    read, uses = {}, {}
     for name, each in kept.items():
         if each is None or each[0] != listed[name]:
             record = job_archive.read_entry(state, name, listed[name])
             if record is not None:
                 read[name] = (listed[name], run_of(record), str(record.get("topic_id") or ""),
                               str(record.get("chat_id") or ""))
+                uses[name] = (listed[name], use_of(record))
+    remember(state, uses, listed)
     with _archived_lock:
         _archived.update(((key, name), each) for name, each in read.items())
         for gone in [each for each in _archived if each[0] == key and each[1] not in listed]:
@@ -469,9 +471,7 @@ def snapshot(period, now, found) -> dict:
 
 # v2：日报、近 7 天、近 30 天、近 90 天和全部 ----------------------------------------------------------------------------
 
-V2_PERIODS = ("daily", "weekly_7d", "rolling_30d", "rolling_90d", "all")
-# /report 和管家工具能出图的两期：长周期的母题还没按长序列画好，先只进网页的数据。
-ASK_PERIODS = ("daily", "weekly_7d")
+V2_PERIODS = ("daily", "weekly_7d", "rolling_30d", "rolling_90d", "all")  # 网页、/report 和管家工具都是这五期。
 # 滚动几天：到今天为止的近 N 天，刚用不满 N 天的从第一天有记录的那天起；全部是 None，从第一天起。
 SPANS = {"weekly_7d": 7, "rolling_30d": 30, "rolling_90d": 90, "all": None}
 MATRIX_DAYS = 31  # 逐日逐时的工时只给到 30 天这一档：90 天和全部画逐日、逐周，几千格的小时数不往网页推。

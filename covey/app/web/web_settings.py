@@ -59,8 +59,6 @@ showed the same tabs was taken out: the page is the one place the owner changes 
 """
 from __future__ import annotations
 
-import bisect
-import collections
 import contextlib
 import dataclasses
 import json
@@ -1110,88 +1108,20 @@ class WebSettings:
         return self.parts.proxy
 
     def _usage_scan(self, now: float) -> dict:
+        """One read of the job records (app/panels/weekly_usage.py ``tally``: jobs/ and the monthly archive) for ``usage`` and
+        ``usage_detail`` both, kept while jobs/, the Harnesses and ``now`` are the same."""
         from covey.app.panels import weekly_usage
-        from covey.cards.weekly_usage import total_tokens
         from covey.core.jobs import jobs_dir
-        from covey.core.model_names import model_name
-        from covey.core.state import epoch_seconds
         from covey.core.store import directory_store
 
         state = Path(self.env.state_dir)
         titles = {name: harness.spec.title for name, harness in (getattr(self.env.topics, "harnesses", {}) or {}).items()}
-        store = directory_store(jobs_dir(state))
-        cache_key = (str(state), store.stamp(), tuple(sorted(titles.items())), float(now))
+        cache_key = (str(state), directory_store(jobs_dir(state)).stamp(), tuple(sorted(titles.items())), float(now))
         with self.usage_lock:
             cached = self.usage_cache
             if cached is not None and cached[0] == cache_key:
                 return cached[1]
-
-        week_since = now - weekly_usage.WINDOW_DAYS * 86400
-        labels, starts = zip(*weekly_usage.local_days(now, weekly_usage.HISTORY_DAYS))
-        start = starts[0]
-        days = [weekly_usage.figures(date=label, topics=set()) for label in labels]
-        spans = [weekly_usage.figures(days=n, since=labels[-n], topics=set(), harnesses={}) for n in weekly_usage.SPANS]
-        oldest = {"at": None, "before": False}
-        by_topic = [collections.defaultdict(lambda: [0, 0]) for _ in labels]
-        by_model = [collections.defaultdict(lambda: [0, 0, 0, 0]) for _ in labels]
-        chats = {}
-        week_records = []
-
-        def recent(fields):
-            if (at := epoch_seconds(fields.get("updated_at"))) is not None and at < start:
-                oldest["before"] = True
-                return False
-            return True
-
-        def take(record):
-            at = weekly_usage.created_at(record)
-            if at is None:
-                return False
-            oldest["at"] = at if oldest["at"] is None else min(oldest["at"], at)
-            oldest["before"] = oldest["before"] or at < start
-            if at >= week_since:
-                week_records.append(record)
-            if not weekly_usage.counted(record, start, now, titles):
-                return False
-            day = bisect.bisect_right(starts, at) - 1
-            counts = weekly_usage.job_tokens(record)
-            topic = record.get("topic_id") if isinstance(record.get("topic_id"), str) else None
-            weekly_usage.add(days[day], counts, topic)
-            for span in spans:
-                if day >= weekly_usage.HISTORY_DAYS - span["days"]:
-                    weekly_usage.add(span, counts, topic)
-                    weekly_usage.add(span["harnesses"].setdefault(weekly_usage.harness_of(record), weekly_usage.figures()), counts)
-            tokens = total_tokens(counts) if counts else 0
-            t_row = by_topic[day][topic or ""]
-            t_row[0], t_row[1] = t_row[0] + 1, t_row[1] + tokens
-            chats.setdefault(topic or "", str(record.get("chat_id") or ""))
-            m_row = by_model[day][(weekly_usage.harness_of(record), model_name(record.get("model")))]
-            m_row[0], m_row[1] = m_row[0] + 1, m_row[1] + tokens
-            if counts:
-                m_row[2], m_row[3] = m_row[2] + counts["input_tokens"], m_row[3] + counts["cache_read_tokens"]
-            return False
-
-        store.query(take, narrow=recent, readonly=True)
-        for row in days + spans:
-            row["topics"] = len(row["topics"])
-        for span in spans:
-            span["harnesses"] = sorted(
-                ({"title": titles.get(name, name), **row} for name, row in span["harnesses"].items()),
-                key=lambda row: (-row["tasks"], -row["tokens"], row["title"]),
-            )
-        first = None if oldest["before"] or oldest["at"] is None else time.strftime("%Y-%m-%d", time.localtime(oldest["at"]))
-        bundle = {
-            "state": state,
-            "titles": titles,
-            "week_records": week_records,
-            "days": days,
-            "spans": spans,
-            "first": first,
-            "by_topic": by_topic,
-            "by_model": by_model,
-            "chats": chats,
-            "detail": None,
-        }
+        bundle = {"state": state, "titles": titles, "tally": weekly_usage.tally(state, now, titles), "detail": None}
         with self.usage_lock:
             self.usage_cache = (cache_key, bundle)
         return bundle
@@ -1203,13 +1133,10 @@ class WebSettings:
         from covey.app.panels import weekly_usage
         now = time.time() if now is None else now
         bundle = self._usage_scan(now)
-        found = weekly_usage.summarize(bundle["week_records"], now, bundle["titles"])
-        history = {
-            "days": [dict(d) for d in bundle["days"]],
-            "spans": [dict(s) for s in bundle["spans"]],
-            "first": bundle["first"],
-        }
-        return {**found, "outcomes": dict(found["outcomes"]), "ended": dict(found["ended"]), "at": now, "history": history}
+        found = bundle["tally"]
+        week = weekly_usage.summarize(found.week, now, bundle["titles"])
+        history = {"days": [dict(d) for d in found.days], "spans": [dict(s) for s in found.spans], "first": found.first}
+        return {**week, "outcomes": dict(week["outcomes"]), "ended": dict(week["ended"]), "at": now, "history": history}
 
     def usage_detail(self, now=None) -> dict:
         """用量明细 (data contract v51) for the 用量 page: the same days as ``usage``'s ``history`` (weekly_usage.py ``history`` with
@@ -1221,16 +1148,10 @@ class WebSettings:
         with self.usage_lock:
             detail = bundle["detail"]
         if detail is None:
-            detail_days = [dict(d) for d in bundle["days"]]
-            extra = weekly_usage.detail_of(
-                bundle["state"],
-                detail_days,
-                bundle["by_topic"],
-                bundle["by_model"],
-                bundle["chats"],
-                bundle["titles"],
-            )
-            detail = {"days": detail_days, "first": bundle["first"], **extra}
+            found = bundle["tally"]
+            days = [dict(d) for d in found.days]
+            extra = weekly_usage.detail_of(bundle["state"], days, found.by_topic, found.by_model, found.chats, bundle["titles"])
+            detail = {"days": days, "first": found.first, **extra}
             with self.usage_lock:
                 bundle["detail"] = detail
         return {"at": now, **detail}

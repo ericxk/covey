@@ -558,6 +558,25 @@ class WebSettingsAndQuotaPerfTest(UnifiedCase):
         d2 = self.web.usage_detail(now=T0 + 100)
         self.assertEqual(sum(day["tasks"] for day in d2["days"]), 5)
 
+    def test_usage_and_usage_detail_count_the_archived_records_of_their_days(self):
+        """The 用量 page's 90 days reach the monthly archive: a task archived 50 days after it ran counts in both items once."""
+        from covey.core import job_archive
+        from covey.core.jobs import job_file
+        now = T0 + 100
+        for key, ago, number in (("k-old", 50 * 86400, 1), ("k-new", 3600, 2)):
+            write_job(self.state, key, topic_id=TOPIC, chat_id=CHAT, job_id=number, message_id=f"m-{key}", harness_id="claude",
+                      model="claude-opus-4", status="done", created_at=_iso(T0 - ago), updated_at=_iso(T0 - ago + 30),
+                      input_tokens=1000, cache_read_tokens=200, output_tokens=100, timings={"backend_requested": T0 - ago},
+                      session_id="s")
+        before = (self.web.usage(now=now)["history"], self.web.usage_detail(now=now)["days"])
+        path = job_file(self.state, "k-old")
+        self.assertTrue(job_archive.archive_one(self.state, path.name, "2026-01", lambda _: True))
+        u, d = self.web.usage(now=now + 1), self.web.usage_detail(now=now + 1)
+        self.assertEqual(u["history"]["spans"][-1]["tasks"], 2)
+        self.assertEqual(sum(day["tasks"] for day in d["days"]), 2)
+        self.assertEqual((u["history"], d["days"]), before)
+        self.assertEqual(u["tasks"], 1)  # 本周用量's 7 days never reach the archive.
+
     def test_launch_reuses_config_choices_in_snapshot(self):
         from covey.app import launch_models
 
