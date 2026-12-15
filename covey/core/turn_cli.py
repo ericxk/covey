@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from covey.core import env as cenv
-from covey.core.jobs import job_key
+from covey.core.jobs import job_key, safe_slug
 from covey.core.run_dir import HANDOFF
 from covey.core.state import read_object
 from covey.core.task_processes import TASK_DIR_ENV
@@ -71,5 +71,9 @@ def resolve_turn(command: str, refusal, environ=None) -> tuple[TurnContext | Non
     why = refusal(state_dir, topic_id, chat_id, job_record=job_record)
     if why:
         return None, why
-    key = job_key(str(fields.get("message_id") or ""), fields.get("job_id") or "") if fields else ""
+    message_id = str(fields.get("message_id") or "")
+    job_id = fields.get("job_id")
+    named = message_id or ("" if job_id in (None, "", 0, "0") else str(job_id))
+    # job_key falls back to "job" when nothing in it is usable: one file every such turn would share, so no key instead.
+    key = job_key(message_id, job_id) if safe_slug(named, fallback="") else ""
     return TurnContext(state_dir=state_dir, task_dir=task_dir, topic_id=topic_id, chat_id=chat_id, job_key=key), ""

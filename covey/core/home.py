@@ -748,7 +748,7 @@ def ensure_shim(root=None, *, tool_bin=None, force=False) -> Path | None:
     target = bin_dir(data_root) / SHIM
     try:
         _write_shim(target, shim_text(tool_bin, data_root=data_root), tool_bin, "covey_repo.py", force,
-                    require_text="COVEY_DATA_HOME=")
+                    require_text="covey_checkpoint.py")
     except OSError:
         return None
     for name in SEARCH_SHIMS:

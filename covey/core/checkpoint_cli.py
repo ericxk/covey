@@ -50,8 +50,8 @@ HELP = {
         '多选加 "multiple":true；自由回答省 options；缺背景加 "context"；' + KIND_RULE,
         f"最多 {checkpoint_write.ASK_MAX} 题。单选题推荐项排第一、label 末加“（推荐）”且一题只标一个；"
         "低风险单选题推荐项的 description 要写不选它的代价，没写会报错。",
-        f'自动推进：允许的题加 "night_auto":true 并写 "kind":"{ask_kinds.OTHER}"（卡住才问的写 "{ask_kinds.BLOCKED}"），'
-        "且有唯一推荐；不合规会报错。")),
+        f'自动推进：允许的题加 "night_auto":true 并写 "kind":"{ask_kinds.OTHER}"（卡住才问的写 "{ask_kinds.BLOCKED}"，'
+        "只能单独一张卡），且有唯一推荐；几道题的卡每道都要标；不合规会报错。")),
     "delivery": ('delivery：{"commit":"完整提交号","deployed":"生效环境/第几代","verified":"实测检查与结果"}；没做的留空。\n'
                  'acceptance：{"what":"30 字内可见变化","where":"回复里给过的链接","how":"怎么验"}。'),
     "show_images": ('show_images：[{"path":"绝对路径","note":"说明","urgent":false}]；路径要存在、是图片、'

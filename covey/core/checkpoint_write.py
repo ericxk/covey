@@ -27,8 +27,8 @@ from pathlib import Path
 
 from covey.core import ask_kinds, limits, night_auto_advance, question_gate, revisit_checks, revisits, shown_images, topic_gist
 from covey.core.checkpoint import (ACCEPTANCE_CHARS, ACCEPTANCE_FIELDS, DELIVERY_CHARS, DELIVERY_FIELDS, MAX_CHECKPOINT_BYTES,
-                                   MAX_STEPS, STEP_STATES, STEP_TITLE_CHARS, checkpoint_steps, needs_owner, shaped_option,
-                                   step_words)
+                                   MAX_STEPS, STEP_STATES, STEP_TITLE_CHARS, checkpoint_steps, needs_owner, normalize_questions,
+                                   shaped_option, step_words)
 from covey.core.look import is_recommended
 from covey.core.state import atomic_write_bytes, ensure_private_dir
 
@@ -39,7 +39,7 @@ LISTS = ("completed", "artifacts", "external_tasks")  # What ``add`` appends to.
 ASK_MAX = limits.ASK_MAX  # Questions on one card.
 # The fields the Bridge reads and the JSON type each must have (a tuple: any of them). Any other field is kept and noted.
 TYPES = {
-    "phase": str, "next_step": str, "question": str, "updated_at": str,
+    "phase": str, "next_step": str, "question": str, "updated_at": str, "collab_gap": str,
     "completed": list, "artifacts": list, "external_tasks": list, "steps": list, "questions": list, "show_images": list,
     "memory_used": list, "memory": list, "memory_void": list, "remember": list, "criteria": list, "send_as_owner": list,
     "requires_user": bool, "unchanged": bool,
@@ -98,41 +98,49 @@ def card_errors(questions, strict=False) -> list[str]:
         return ["questions 不能为空：至少一题"]
     errors = [f"一次最多问 {ASK_MAX} 题：合并或删掉不急的"] if len(questions) > ASK_MAX else []
     errors += [why for why in (question_error(raw, index, strict=strict) for index, raw in enumerate(questions, 1)) if why]
-    ids = [" ".join(str(raw["id"]).split()) for raw in questions if isinstance(raw, dict) and raw.get("id") not in (None, "")]
+    ids = [" ".join(str(raw["id"]).split()) for raw in questions if isinstance(raw, dict) and raw.get("id") is not None]
+    ids = [given for given in ids if given]  # One left out (or only blanks) gets q<n> from the Bridge, never a repeat.
     if len(set(ids)) != len(ids):
         errors.append("这几题的 id 有重复")
     return errors
 
 
 def _card(questions) -> tuple[list, list]:
-    """(errors, notes) of a checkpoint's ``questions``: ``card_errors``; then what the Bridge would send back or ignore
-    (a small choice whose recommended option says no cost, core/question_gate.py; a ``night_auto`` the 托管 would not
-    take, core/night_auto_advance.py question_refusal); a single choice without exactly one recommended option first is
-    a note."""
+    """(errors, notes) of a checkpoint's ``questions``: ``card_errors``; then, on the card as the Bridge shapes it
+    (core/checkpoint.py normalize_questions: a string option or one with ``text``/``title`` is a ``label`` one), what it
+    would send back or ignore: a small choice whose recommended option says no cost (core/question_gate.py, which
+    app/turns/question_bounce.py runs on the same shaped card); a ``night_auto`` the 托管 would not take
+    (core/night_auto_advance.py refusal: each question marked, a blocked one only alone on its card). A single choice
+    without exactly one recommended option first is a note."""
     errors = card_errors(questions)
     if errors:
         return errors, []
+    shaped = normalize_questions(questions, "")  # card_errors let through only questions it keeps, so none is dropped.
     notes = []
-    bounce = question_gate.check(questions)
+    bounce = question_gate.check(shaped)
     if bounce is not None:
         shown = "、".join(f"“{label}”" for label in bounce.labels)
         errors.append(f"推荐项{shown}的 description 没写不选它的代价：补一句不选它会怎样；能撤回的小事直接按推荐做，从问题里拿掉")
-    for index, question in enumerate(questions, 1):
-        flag = question.get(night_auto_advance.FLAG)
+    flags = [question.get(night_auto_advance.FLAG) for question in shaped]
+    marked = [index for index, flag in enumerate(flags, 1) if flag is True]
+    if marked and len(marked) < len(shaped):
+        errors.append(f"只有第 {'、'.join(map(str, marked))} 题标了 night_auto：几道题的卡要每道都标才会自动推进，补齐或都去掉")
+    for index, (question, flag) in enumerate(zip(shaped, flags), 1):
         if flag not in (None, False, True):
             errors.append(f"第 {index} 题的 night_auto 要是 true")
         elif flag is True:
             blocked = ask_kinds.declared(question) == ask_kinds.BLOCKED
-            why = night_auto_advance.question_refusal(question, blocked)
+            why = ("卡住才问的题只有单独一张卡时才能标" if blocked and len(shaped) > 1
+                   else night_auto_advance.question_refusal(question, blocked))
             if why:
                 errors.append(f"第 {index} 题标了 night_auto，但{why}，不会自动推进：改好或去掉 night_auto")
         options = question.get("options")
         if question.get("multiple") is True or not options:
             continue
-        marked = [number for number, option in enumerate(options) if is_recommended(option)]
-        if len(marked) != 1:
-            notes.append(f"第 {index} 题是单选题，{'没有' if not marked else '有几个'}推荐项：推荐项 label 末加“（推荐）”，一题只标一个")
-        elif marked[0] != 0:
+        recommended = [number for number, option in enumerate(options) if is_recommended(option)]
+        if len(recommended) != 1:
+            notes.append(f"第 {index} 题是单选题，{'没有' if not recommended else '有几个'}推荐项：推荐项 label 末加“（推荐）”，一题只标一个")
+        elif recommended[0] != 0:
             notes.append(f"第 {index} 题的推荐项不在第一个：推荐项排第一")
     return errors, notes
 
@@ -232,7 +240,7 @@ def _revisit(value) -> tuple[list, list]:
         number = float(minutes) if not isinstance(minutes, bool) else math.nan
     except (TypeError, ValueError):
         number = math.nan
-    if math.isnan(number):
+    if not math.isfinite(number):
         errors.append("minutes 要是分钟数")
     elif not revisits.MIN_MINUTES <= number <= revisits.MAX_MINUTES:
         bound = revisits.MIN_MINUTES if number < revisits.MIN_MINUTES else revisits.MAX_MINUTES
@@ -320,8 +328,14 @@ def checked(data, touched, now, errors=()) -> Result:
             and not needs_owner(data) and not found:
         found.append("requires_user：写了 true 但没有要问的：出问题卡用 covey checkpoint ask")
     data = {**data, "updated_at": now}
-    if not found and len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > MAX_CHECKPOINT_BYTES:
-        found.append(f"整份检查点超过 {MAX_CHECKPOINT_BYTES // 1024} KB：长内容写进文件，登记进 artifacts")
+    if not found:
+        try:
+            size = len(json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+        except ValueError:  # NaN or Infinity, which no JSON reader but Python's takes.
+            found.append("检查点里有 NaN 或 Infinity：JSON 里不能写，换成数字或文字")
+        else:
+            if size > MAX_CHECKPOINT_BYTES:
+                found.append(f"整份检查点超过 {MAX_CHECKPOINT_BYTES // 1024} KB：长内容写进文件，登记进 artifacts")
     return Result(data, tuple(dict.fromkeys(found)), tuple(dict.fromkeys(notes)))
 
 
@@ -346,7 +360,8 @@ def added(current, name, item, now) -> Result:
     """``covey checkpoint add``: ``item`` (a line of text) at the end of list ``name`` (one of LISTS) unless it is there."""
     if name not in LISTS:
         return Result(current, (f"add 只能往 {'、'.join(LISTS)} 里加",))
-    item = " ".join(str(item or "").split())
+    # A path keeps its inner spaces (a file may have two in a row); a line of text has its blanks folded.
+    item = str(item or "").strip() if name == "artifacts" else " ".join(str(item or "").split())
     if not item:
         return Result(current, (f"{name}：要加的这一条是空的",))
     rows = current.get(name)
@@ -367,7 +382,7 @@ def stepped(current, which, state, now) -> Result:
         return Result(current, ('steps：还没有步骤，先 covey checkpoint set \'{"steps":[…]}\'',))
     titles = [" ".join(str(step.get("title") or "").split()) if isinstance(step, dict) else "" for step in steps]
     which = " ".join(str(which or "").split())
-    at = int(which) - 1 if which.isdigit() else (titles.index(which) if which in titles else -1)
+    at = int(which) - 1 if which.isascii() and which.isdigit() else (titles.index(which) if which in titles else -1)
     if not 0 <= at < len(steps) or not isinstance(steps[at], dict):
         listed = "；".join(f"{number} {title}" for number, title in enumerate(titles, 1))
         return Result(current, (f"steps：没有“{which}”这一步（现有：{listed}）",))
@@ -457,4 +472,4 @@ def write(path, data) -> None:
     task monitor, the 本机实时通道's watch) sees the old file or the new one. Nobody is told: they read the file."""
     target = Path(path)
     ensure_private_dir(target.parent)
-    atomic_write_bytes(target, json.dumps(data, ensure_ascii=False).encode("utf-8"), notify=False)
+    atomic_write_bytes(target, json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8"), notify=False)
