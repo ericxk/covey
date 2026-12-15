@@ -479,6 +479,15 @@ def repo_check_element(text):
     return {**labelled("仓库检查", literal_text(text)), "element_id": REPO_CHECK_ID}
 
 
+FACT_CHECK_ID = "answer_fact_check"
+
+
+def fact_check_element(text):
+    """实查's line (core/fact_check.py note: what the reply names that was not found here), on the answer card of the
+    turn it is of (FACT_CHECK_ID), as it reads under a reply sent as text. None without one."""
+    return md(text, size="notation", element_id=FACT_CHECK_ID) if text else None
+
+
 UNFINISHED_ID = "answer_unfinished"
 UNFINISHED_WORDS = "上面的回复已保存，也送到了话题"
 
@@ -498,8 +507,9 @@ DETAILS_ID = "relay_details"  # The id the relay's fold had first: one id for th
 DETAIL_WORDS = {"answer_acceptance": "验收说明", "answer_change": "改动"}
 # The parts the owner must see, never folded (T647 P1-A2: folded in grey small print, they went unseen): a commit the
 # workdir's repository does not have (``check_element``), the completion criteria not met (``criteria_element``) and
-# what 仓库出口检查 found (``repo_check_element``), and a run that did not end cleanly after its reply (``unfinished_element``).
-ALERT_IDS = (CHECK_ID, CRITERIA_ID, REPO_CHECK_ID, UNFINISHED_ID)
+# what 仓库出口检查 found (``repo_check_element``), what 实查 did not find (``fact_check_element``), and a run that did not
+# end cleanly after its reply (``unfinished_element``).
+ALERT_IDS = (CHECK_ID, CRITERIA_ID, REPO_CHECK_ID, FACT_CHECK_ID, UNFINISHED_ID)
 
 
 def alerts(change=None, notes=()) -> bool:

@@ -41,15 +41,15 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
-from itertools import islice
+from itertools import count, islice
 from types import MappingProxyType
 
 from covey.core import env as cenv
-from covey.core.shell_words import (ASSIGNMENT, DEPTH_MAX, SHELLS, WRAPPERS, program, shell_script, short_has,
-                                    skip_options, split_script)
+from covey.core.shell_words import (ASSIGNMENT, DEPTH_MAX, SHELLS, TOO_DEEP, WRAPPERS, parse_script, program,
+                                    shell_script, short_has, skip_options)
 
 APPROVED = "COVEY_APPROVED"  # ``COVEY_APPROVED=<question id> <command>``: the owner's yes (module docstring).
-SEND, SECRET, PUSH, DELETE = "send", "secret", "push", "delete"
+SEND, SECRET, PUSH, DELETE, DEEP = "send", "secret", "push", "delete", "deep"
 REFUSED = 3  # ``main``'s code for a shim's command it stopped: the shim exits 1 without running it.
 GIT_SECONDS = 5  # Asking git which branch is checked out.
 GLOB_MAX = 500  # Paths one glob of a deletion or read is expanded to in a hook; the rest is not looked at.
@@ -57,6 +57,9 @@ HOOK_SECONDS = 3  # A hook's decision; past them the call runs (a glob over a la
 
 # ---- send: lark-cli
 GLOBAL_VALUES = frozenset({"--profile", "--as", "--format", "--jq"})  # lark-cli's own flags that take a value.
+LARK_FLAGS = frozenset({"--help", "-h", "--dry-run"})  # Nothing is sent (unless one is an option's value: --text --help).
+API_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
+SHORTCUT = re.compile(r"\+[a-z][\w-]*\Z")  # ``+messages-send``; not a value such as ``--receive-id +123``.
 IM_SHORTCUTS = frozenset({"+messages-send", "+messages-reply", "+messages-edit"})
 IM_METHODS = {"messages": frozenset({"create", "delete", "forward", "merge_forward", "patch", "update", "urgent_app",
                                      "urgent_phone", "urgent_sms"}),
@@ -79,7 +82,7 @@ SECRET_WORDS = re.compile(r"token|secret|credential|creds|passw|api[_-]?key|acce
 # user's own home (``Where.inline``): the same words under a test's made-up home are no read of the user's. A patch to a
 # guard's tests that writes such a read as an example is taken for one: an editing tool writes it.
 INLINE = (r"(?:\.codex/auth\.json|\.claude/\.credentials\.json|\.lark-cli/config\.json|\.ssh/id_[a-z0-9_]+(?!\.pub)\b"
-          r"|\.netrc\b|\.git-credentials|\.aws/credentials|\.kube/config\b|\.docker/config\.json)")
+          r"|\.netrc\b|\.git-credentials|\.aws/credentials|\.kube/config\b|\.docker/config\.json|\.config/gh/hosts\.yml)")
 # A line of code that reads a file: a credential path on it is read, one elsewhere (a list of names) is not ...
 READS_FILE = re.compile(r"open\(|read_text\(|read_bytes\(|expanduser\(|readFileSync|json\.load|\bcat\b|subprocess")
 # ... or a line giving a name the path as its whole value (``P = '~/.codex/auth.json'``) in code that reads a file.
@@ -98,6 +101,7 @@ COPIERS = frozenset({"cp", "install", "rsync", "scp"})
 PACKERS = frozenset({"tar", "zip"})
 PATTERN_FIRST = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "ack", "sed", "awk", "gawk", "mawk"})  # 1st word: no path.
 PATTERN_GIVEN = frozenset({"-e", "-f", "--regexp", "--file", "--expression"})  # ... unless the pattern came with these.
+TARGET_OPTIONS = frozenset({"-t", "--target-directory"})  # A copy's destination given first: the last word is copied.
 # Options whose value is a pattern of names, not a file read (``diff -x .env``, ``rsync --exclude .env``, ``rg -g '*.key'``).
 PATTERN_OPTIONS = frozenset({"--exclude", "--include", "--exclude-from", "--include-from", "--exclude-dir", "--glob",
                              "--iglob"})
@@ -108,14 +112,14 @@ USES_KEY = frozenset({"ssh", "scp", "sftp", "rsync", "ssh-add", "ssh-keygen", "c
 KEY_OPTIONS = frozenset({"-i", "-f", "-F", "--key", "--cert"})
 USED_FILES = frozenset({"--netrc-file", "--identity-file", "--env-file", "--key-file"})
 INTERPRETERS = re.compile(r"(?:python[\d.]*|node|nodejs|ruby|perl|php|bash|sh|zsh|dash|deno|bun)\Z")
-CODE_OPTIONS = frozenset({"-c", "-e", "-E", "--eval", "-p", "--print", "-r"})  # An interpreter's code on its command line.
-HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][\w-]*)\1")
-INPUT = re.compile(r"(?<![<0-9])<(?![<(&])\s*([^\s<>|&;()]+)")
+CODE_OPTIONS = frozenset({"-c", "-e", "-E", "--eval", "-p", "--print", "-r"})  # An interpreter's code on its command line,
+CODE_LAST = "ce"  # ... and a cluster of short options ending in one of these (``python3 -Bc``, ``perl -ne``).
 
 # ---- push
 PROTECTED_BRANCHES = frozenset({"main", "master"})
 GIT_VALUED = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"})
-PUSH_VALUED = frozenset({"-o", "--push-option", "--receive-pack", "--exec", "--repo"})
+PUSH_VALUED = frozenset({"-o", "--push-option", "--receive-pack", "--exec"})
+GIT_DIRS = frozenset({"--git-dir", "--work-tree"})  # Which repository: asked again when git says which branch is out.
 PUSH_FORCE = ("--force", "--force-with-lease", "--force-if-includes")
 
 # ---- delete
@@ -141,6 +145,7 @@ WORDS = {
     SECRET: "不读、不打印凭据和密钥文件；要确认登录状态，用对应工具的状态命令（如 lark-cli auth status、codex login status）。",
     PUSH: "不强推、不删除受保护的主干 main/master；改动推到话题分支，合主干照仓库自己的合入流程走。",
     DELETE: "不整体删除根目录、家目录、主目录、数据目录、登录配置目录或整个仓库；清理请删具体的子目录，本话题产物目录和 /tmp、/dev/shm 下的照常可删。",
+    DEEP: "shell、env 这类包装或命令替换套得太深，看不清最终执行什么；请拆开直接写。",
 }
 ASK = ("确实要做就先用问题卡问用户：检查点写 requires_user 和 questions，给这道题一个 id，写清要执行的命令；用户本人答应后，"
        "在命令前加 COVEY_APPROVED=<那道题的 id> 重跑。")
@@ -163,23 +168,33 @@ def words(hit: Hit, why_not: str = "") -> str:
 
 def approval_refusal(given: str, environ) -> str:
     """Why ``given`` (a ``COVEY_APPROVED``) does not let the call run, '' when it does: a question of this turn's topic the
-    owner answered, not someone on their behalf (core/device_access.py ``approval``)."""
+    owner answered themselves, saying yes (core/device_access.py ``approval``)."""
     from covey.core import device_access
     try:
-        device_access.approval(device_access.turn_from_env(environ), given)
+        device_access.approval(device_access.turn_from_env(environ), given, local=True)
     except device_access.Refused as exc:
         return str(exc)
     return ""
 
 
-def decide(hit: Hit | None, environ) -> str:
-    """The refusal of the call ``hit`` was found in, '' when it runs: no hit, or one the owner said yes to."""
-    if hit is None:
-        return ""
-    if not hit.approval:
-        return words(hit)
-    why_not = approval_refusal(hit.approval, environ)
-    return words(hit, why_not) if why_not else ""
+def decide(found, environ) -> str:
+    """The refusal of a call, '' when it runs: no hit, or every hit (``found``: a Hit, a list of them, or None) one the
+    owner said yes to, each with its own ``COVEY_APPROVED`` (``cat a && cat b`` with a yes for the first is refused)."""
+    hits = [found] if isinstance(found, Hit) else [hit for hit in found or () if hit]
+    checked = {}
+    for hit in hits:
+        if not hit.approval:
+            return words(hit)
+        if hit.approval not in checked:
+            checked[hit.approval] = approval_refusal(hit.approval, environ)
+        if checked[hit.approval]:
+            return words(hit, checked[hit.approval])
+    return ""
+
+
+def deciding(hits) -> Hit | None:
+    """The hit a refusal names first: one with no ``COVEY_APPROVED``, else the first."""
+    return next((hit for hit in hits if not hit.approval), hits[0] if hits else None)
 
 
 # ---------------------------------------------------------------- send
@@ -200,18 +215,21 @@ def lark_words(args, count=3) -> list:
 
 
 def lark_send(args) -> str:
-    """What lark-cli ``args`` (after its name) send to Feishu, '' when they send nothing (module docstring, ``send``)."""
-    if any(word in ("--help", "-h", "--dry-run") for word in args):
+    """What lark-cli ``args`` (after its name) send to Feishu, '' when they send nothing (module docstring, ``send``).
+    ``api``'s method and path are found by their form, whatever options with values come before them."""
+    if any(word in LARK_FLAGS and not (at and args[at - 1].startswith("-") and "=" not in args[at - 1])
+           for at, word in enumerate(args)):
         return ""
     found = lark_words(args)
     if not found:
         return ""
     domain, rest = found[0], found[1:]
     if domain == "api":
-        method, path = (rest + ["", ""])[:2]
-        sends = method.upper() not in ("", "GET") and API_SEND.search(path)
-        return f"lark-cli api {method.upper()} {path}" if sends else ""
-    shortcut = next((word for word in args if word.startswith("+")), "")
+        method = next((word.upper() for word in args if word.upper() in API_METHODS), "")
+        path = next((word for word in args if word.startswith("/open-apis/")), "")
+        sends = method not in ("", "GET") and API_SEND.search(path)
+        return f"lark-cli api {method} {path}" if sends else ""
+    shortcut = next((word for word in args if SHORTCUT.match(word)), "")
     typed = " ".join(rest[:2])
     if domain == "im":
         sends = shortcut in IM_SHORTCUTS if shortcut else len(rest) == 2 and rest[1] in IM_METHODS.get(rest[0], ())
@@ -258,43 +276,55 @@ def inline_read(code: str, where) -> str:
     return ""
 
 
-def secret_words(name, args, where, cwd) -> str:
+def secret_words(name, args, where, cwd, variables=None) -> str:
     """The credential file the command ``name`` ``args`` reads out, '' for none: a path among its words (not a search's
-    pattern, a copy's destination or a key ssh uses), or one named in an interpreter's code (``python3 -c``). A ``.env``
-    copied or packed is not read out."""
+    pattern, a copy's destination, a key ssh uses or another option's value that is no file read), or one named in an
+    interpreter's code (every ``-c``/``-e``, ``python3 -Bc``). A ``.env`` copied or packed is not read out; tar's paths
+    are after its ``-C``. ``variables``: the values its ``$NAME`` words take (``F=~/.netrc; cat "$F"``)."""
     if name in METADATA:
         return ""
     words_ = list(args)
     if INTERPRETERS.match(name):
-        at = next((at + 1 for at, word in enumerate(args[:-1]) if word in CODE_OPTIONS), None)
-        if at is not None:
-            found = inline_read(args[at], where)
-            if found:
-                return found
-            words_[at] = ""  # Code, not a path.
-    positional = [at for at, word in enumerate(words_) if not word.startswith("-")]
-    if name in PATTERN_FIRST and positional and not any(
-            word in PATTERN_GIVEN or word.startswith(("--regexp=", "--file=")) for word in words_):
-        words_[positional[0]] = ""
-    if name in COPIERS and len(positional) > 1:
-        words_[positional[-1]] = ""
+        for at, word in enumerate(args[:-1]):
+            if word in CODE_OPTIONS or (short_has(word, CODE_LAST) and word[-1] in CODE_LAST):
+                found = inline_read(args[at + 1], where)
+                if found:
+                    return found
+                words_[at + 1] = ""  # Code, not a path.
+    valued = (USED_FILES | PATTERN_OPTIONS | NOT_READ.get(name, frozenset())
+              | (KEY_OPTIONS if name in USES_KEY else frozenset()) | (PATTERN_GIVEN if name in PATTERN_FIRST else frozenset())
+              | (TARGET_OPTIONS if name in COPIERS else frozenset()))
+    positional, values, here, at = [], [], cwd, 0
+    while at < len(words_):
+        word, key = words_[at], words_[at].split("=", 1)[0]
+        if word in valued:
+            if name == "tar" and word in ("-C", "--directory") and at + 1 < len(words_):
+                here = where.expand(words_[at + 1], here, variables)
+            at += 2
+            continue
+        if word.startswith("-") and word != "-":
+            if "=" in word and key not in valued:
+                values.append((word.split("=", 1)[1], here))
+            elif name == "tar" and key == "--directory":
+                here = where.expand(word.split("=", 1)[1], here, variables)
+            at += 1
+            continue
+        if word:
+            positional.append((word, here))
+        at += 1
+    if name in PATTERN_FIRST and not any(word in PATTERN_GIVEN or word.startswith(("--regexp=", "--file=", "--expression="))
+                                         for word in args):
+        positional = positional[1:]
+    if name in COPIERS and len(positional) > 1 and not any(
+            word in TARGET_OPTIONS or word.startswith("--target-directory=") for word in args):
+        positional = positional[:-1]
     letters = RECURSIVE_READERS.get(name, "")
     whole = name in WHOLE_READERS or bool(letters) and any(
         word in ("--recursive", "--archive") or short_has(word, letters) for word in args)
     if name in PATTERN_FIRST:
         whole = whole and bool(SOUGHT.search(" ".join(args)))
-    valued = USED_FILES | PATTERN_OPTIONS | NOT_READ.get(name, frozenset())
-    skip = False
-    for word in words_:
-        if skip:
-            skip = False
-            continue
-        if word in valued or (name in USES_KEY and word in KEY_OPTIONS):
-            skip = True
-            continue
-        if not word or (word.startswith("-") and "=" not in word) or word.split("=", 1)[0] in valued:
-            continue
-        found = where.secret_path(word.split("=", 1)[1] if word.startswith("-") else word, cwd, whole)
+    for word, directory in (*positional, *values):
+        found = where.secret_path(word, directory, whole, variables)
         if found and not (name in COPIERS | PACKERS and posixpath.basename(found).startswith(".env")):
             return found
     return ""
@@ -307,14 +337,21 @@ def push_hit(args, cwd: str, git: str = "git") -> str:
     """What ``git`` ``args`` (after ``git``) would force or delete of main or master, '' for none: ``--force`` (and
     ``-f``, ``--force-with-lease``, ``+ref``), ``--delete`` (and ``:ref``) or ``--mirror``; with no branch named, the one
     checked out in ``cwd`` (or ``-C``'s directory)."""
-    at, directory = 0, cwd
+    at, directory, located = 0, cwd, []
     while at < len(args) and args[at].startswith("-"):
-        if args[at] == "-C" and at + 1 < len(args):
+        word = args[at]
+        if word == "-C" and at + 1 < len(args):
             directory = posixpath.join(directory or os.getcwd(), args[at + 1])
-        at += 2 if args[at] in GIT_VALUED else 1
+        elif word.startswith("-C") and len(word) > 2:  # ``-C<dir>``
+            directory = posixpath.join(directory or os.getcwd(), word[2:])
+        elif word in GIT_DIRS and at + 1 < len(args):
+            located += [word, args[at + 1]]
+        elif word.split("=", 1)[0] in GIT_DIRS:
+            located.append(word)
+        at += 2 if word in GIT_VALUED else 1
     if args[at:at + 1] != ["push"]:
         return ""
-    forced = deleted = mirror = every = False
+    forced = deleted = mirror = every = pruned = repo_given = False
     positional, rest = [], list(args[at + 1:])
     if any(word in ("--dry-run", "-n") for word in rest):
         return ""
@@ -324,7 +361,10 @@ def push_hit(args, cwd: str, git: str = "git") -> str:
             positional += rest
             break
         name = word.split("=", 1)[0]
-        if word in PUSH_VALUED:
+        if name == "--repo":  # The remote named by an option: every word after the options is a refspec.
+            repo_given = True
+            rest = rest[1:] if word == "--repo" else rest
+        elif word in PUSH_VALUED:
             rest = rest[1:]
         elif name in PUSH_FORCE:
             forced = True
@@ -334,13 +374,20 @@ def push_hit(args, cwd: str, git: str = "git") -> str:
             mirror = True
         elif name in ("--all", "--branches"):
             every = True
+        elif name == "--prune":
+            pruned = True
         elif short_has(word, "f"):
             forced = True
         elif short_has(word, "d"):
             deleted = True
         elif not word.startswith("-"):
             positional.append(word)
-    refspecs = positional[1:]  # After the remote.
+    refspecs = positional if repo_given else positional[1:]  # After the remote.
+    # --prune deletes the remote's branches its refspecs' destinations match and the local side lacks.
+    ends = [ref.lstrip("+").partition(":")[2] or ref.lstrip("+") for ref in refspecs]
+    if pruned and (not ends or any(fnmatch.fnmatchcase(form, end) for end in ends for branch in PROTECTED_BRANCHES
+                                   for form in (branch, f"refs/heads/{branch}"))):
+        return "git push --prune（会删掉远端多出来的分支，可能包括 main/master）"
     if mirror or (every and forced):
         return "git push " + ("--mirror" if mirror else "--all --force")
     if not (forced or deleted or any(ref.startswith(("+", ":")) for ref in refspecs)):
@@ -350,7 +397,7 @@ def push_hit(args, cwd: str, git: str = "git") -> str:
         source, colon, target = ref.lstrip("+").partition(":")
         branch = target if colon else source
         if branch in ("HEAD", "@", ""):
-            branch = current_branch(git, directory)
+            branch = current_branch(git, directory, located)
         changed = forced or deleted or ref.startswith(("+", ":"))
         name = branch.removeprefix("refs/heads/")
         if changed and name in PROTECTED_BRANCHES:
@@ -360,11 +407,12 @@ def push_hit(args, cwd: str, git: str = "git") -> str:
     return f"git push {'删除' if deleted or any(ref.startswith(':') for ref in refspecs) else '强推'} {targets[0]}"
 
 
-def current_branch(git: str, directory: str) -> str:
-    """The branch checked out in ``directory``, '' when git cannot say (a detached HEAD, no repository, a timeout)."""
+def current_branch(git: str, directory: str, located=()) -> str:
+    """The branch checked out in ``directory`` (``located``: the push's ``--git-dir``/``--work-tree``), '' when git cannot
+    say (a detached HEAD, no repository, a timeout)."""
     try:
-        done = subprocess.run([git, "-C", directory or ".", "symbolic-ref", "--short", "-q", "HEAD"], capture_output=True,
-                              text=True, timeout=GIT_SECONDS, check=False)
+        done = subprocess.run([git, "-C", directory or ".", *located, "symbolic-ref", "--short", "-q", "HEAD"],
+                              capture_output=True, text=True, timeout=GIT_SECONDS, check=False)
     except (OSError, subprocess.SubprocessError):
         return ""
     return done.stdout.strip() if done.returncode == 0 else ""
@@ -446,6 +494,8 @@ class Where:
                 return ""
             return str(values[name])
         word = VARIABLE.sub(value, word)
+        if word == "~" or word.startswith("~/"):  # ``F=~/.netrc``: the shell expanded it when it was assigned.
+            word = self.user_home + word[1:]
         if missing or "$" in word or "`" in word or not word:
             return ""
         if not word.startswith("/"):
@@ -454,10 +504,10 @@ class Where:
             word = posixpath.join(cwd, word)
         return posixpath.normpath(word) + ("/" if word.endswith("/") and word != "/" else "")
 
-    def secret_path(self, word: str, cwd: str, whole: bool = False) -> str:
+    def secret_path(self, word: str, cwd: str, whole: bool = False, variables=None) -> str:
         """The credential file ``word`` names as a path (or a glob, looked up), '' when it names none; ``whole``: a
-        directory is read with all in it, and one of HOME's ``CREDENTIAL_DIRS`` counts."""
-        path = self.expand(word, cwd).rstrip("/")
+        directory is read with all in it, and one of HOME's ``CREDENTIAL_DIRS`` counts; ``variables`` as ``expand``'s."""
+        path = self.expand(word, cwd, variables).rstrip("/")
         if not path:
             return ""
         homes = [home.rstrip("/") + "/" for home in self.user_homes]
@@ -503,8 +553,9 @@ class Where:
         else (a shim) they are what the shell made of them, and all the entries of a directory among them say so."""
         given = []
         for word in targets:
-            entries = word in ("*", ".*") or word.endswith(("/*", "/.*"))
-            base = (posixpath.dirname(word) or ".") if entries else word
+            bare = word.rstrip("/") or word  # ``~/*/``: the directories among them.
+            entries = bare in ("*", ".*") or bare.endswith(("/*", "/.*"))
+            base = (posixpath.dirname(bare) or ".") if entries else word
             path = self.expand(base, cwd, assigned)
             if not path:
                 continue
@@ -515,32 +566,34 @@ class Where:
                     return f"{found}，要删的是它下面的全部内容"
                 continue
             if expand_globs and GLOB_CHARS.search(word):
-                given += sorted(islice(glob.iglob(path), GLOB_MAX))
+                folder = posixpath.dirname(path)
+                if not GLOB_CHARS.search(folder):  # One directory's entries; a deeper glob is the shim's to see.
+                    given += sorted(islice(glob.iglob(path), GLOB_MAX))
             else:
                 given.append(path)
         for path in given:
             found = self.protected(path)
             if found:
                 return found
-        return "" if expand_globs else self.all_entries(given)
+        return self.all_entries(given)
 
     def all_entries(self, paths) -> str:
-        """Whether ``paths`` hold every entry (at least two, dot files aside) of a protected directory: what ``rm -rf
-        D/*`` gave a shim."""
+        """Whether ``paths`` hold every entry, or every directory (at least two, dot files aside), of a protected
+        directory: what ``rm -rf D/*`` or ``D/*/`` gave a shim, or a glob such as ``D/?*`` a hook looked up."""
         parents = {}
         for path in paths:
             parents.setdefault(posixpath.dirname(path), set()).add(posixpath.basename(path))
         for parent, names in parents.items():
-            if len(names) < 2:
+            found = self.protected(parent) if len(names) >= 2 else ""
+            if not found:
                 continue
             try:
                 entries = {name for name in os.listdir(parent) if not name.startswith(".")}
             except OSError:
                 continue
-            if entries and entries <= names:
-                found = self.protected(parent)
-                if found:
-                    return f"{found}，要删的是它下面的全部内容"
+            folders = {name for name in entries if os.path.isdir(posixpath.join(parent, name))}
+            if (entries and entries <= names) or (len(folders) >= 2 and folders <= names):
+                return f"{found}，要删的是它下面的全部内容"
         return ""
 
 
@@ -549,16 +602,20 @@ def delete_targets(name, args):
     no test (``-delete``, ``-exec rm -r``); None when it deletes nothing recursively."""
     if name == "rm":
         at = args.index("--") if "--" in args else len(args)
-        if not any(word in ("-r", "-R", "--recursive") or short_has(word, "rR") for word in args[:at]):
+        if not any(word in ("-r", "-R") or short_has(word, "rR") or (word.startswith("--r") and "--recursive".startswith(word))
+                   for word in args[:at]):  # GNU rm takes any unambiguous start of --recursive (--rec).
             return None
         return [word for word in args[:at] if not word.startswith("-")] + list(args[at + 1:])
     if name == "find":
+        at = 0
+        while at < len(args) and (args[at] in ("-H", "-L", "-P", "-D") or args[at].startswith("-O")):
+            at += 2 if args[at] == "-D" else 1  # Its options before the start points.
         starts = []
-        for word in args:
+        for word in args[at:]:
             if word.startswith(("-", "(", "!")):
                 break
             starts.append(word)
-        rest = args[len(starts):]
+        rest = args[at + len(starts):]
         removes = "-delete" in rest or any(
             word in ("-exec", "-execdir") and rest[at + 1:at + 2] and program(rest[at + 1]) == "rm"
             and any(short_has(arg, "rR") or arg == "--recursive" for arg in rest[at + 2:]) for at, word in enumerate(rest))
@@ -571,105 +628,168 @@ def delete_targets(name, args):
 # ---------------------------------------------------------------- a command line
 
 
-def without_heredocs(script: str) -> tuple[str, list]:
-    """``script`` with its here-documents' bodies taken out, and the bodies an interpreter reads (``python3 - <<'EOF'``):
-    a file a heredoc writes (``cat > notes.md <<EOF``) is not read for credentials."""
-    lines, kept, code = script.split("\n"), [], []
-    at = 0
-    while at < len(lines):
-        line = lines[at]
-        kept.append(line)
-        at += 1
-        for match in HEREDOC.finditer(line):
-            # Its end: the word alone on a line, or followed by what closes a script around it (``bash -lc "…⏎PY"``).
-            ending = re.compile(rf"\s*{re.escape(match.group(2))}([\"'`);]*)\s*")
-            end = next((index for index in range(at, len(lines)) if ending.fullmatch(lines[index])), len(lines))
-            body = "\n".join(lines[at:end])
-            first = next(iter(split_script(line[:match.start()])), [""])
-            if INTERPRETERS.match(program(first[0]) if first else ""):
-                code.append(body)
-            if end < len(lines):
-                kept.append(ending.fullmatch(lines[end]).group(1))
-            at = end + 1 if end < len(lines) else end
-    return "\n".join(kept), code
+@dataclass(frozen=True)
+class Run:
+    """A simple command as it would run: the environment it gets of the script (``NAME=value`` before it and what its
+    shell exported before), the values its ``$NAME`` words take (those and every assignment its shell made before), its
+    working directory ('' when not known), the program's name and arguments, the files it reads on its input and its
+    here-documents' bodies."""
+    environment: Mapping
+    variables: Mapping
+    cwd: str
+    name: str
+    args: tuple
+    inputs: tuple = ()
+    heredocs: tuple = ()
 
 
-def simple_commands(script: str, depth: int = 0):
-    """Each simple command of ``script``: (the environment it gets of the script: ``NAME=value`` before it and what was
-    exported before; the variables its ``$NAME`` words take: those and every assignment before it; the program's name; its
-    arguments), the wrappers (sudo, env, timeout, xargs …), shells' ``-c`` scripts and ``eval`` looked through."""
-    exported, variables = {}, {}
-    for words_ in split_script(script):
-        for assigned, name, args in _unwrap(list(words_), {}, depth):
-            if name == "export":
-                pairs = dict(word.split("=", 1) for word in args if ASSIGNMENT.fullmatch(word))
-                exported.update(pairs)
-                variables.update(pairs)
-            elif not name:
-                variables.update(assigned)  # ``D=/x`` alone: a variable of the script, not of its commands.
-            else:
-                yield {**exported, **assigned}, {**variables, **assigned}, name, args
+@dataclass
+class _Shell:
+    """What a shell (the script's, or a subshell of it) has so far: exported names, variables, working directory."""
+    exported: dict
+    variables: dict
+    cwd: str
 
 
-def _unwrap(words_, assigned, depth):
-    assigned = dict(assigned)
-    while words_ and ASSIGNMENT.fullmatch(words_[0]):
-        key, _, value = words_.pop(0).partition("=")
-        assigned[key] = value
-    if not words_ or depth > DEPTH_MAX:
+class _Walk:
+    """``simple_commands``' state: a subshell (``( … )``, ``$( … )``, ``bash -c``) starts with its parent's state and its
+    ``export``, ``cd`` and assignments end with it; ``eval`` runs in the shell it is in."""
+    SHELL_VALUED = frozenset({"--rcfile", "--init-file", "-o", "-O", "+O", "+o"})
+
+    def __init__(self, where):
+        self.where, self.ids = where, count(1)
+        self.shells = {(): _Shell({}, {}, where.cwd)}
+
+    def shell(self, scope) -> _Shell:
+        if scope not in self.shells:
+            parent = self.shell(scope[:-1])
+            self.shells[scope] = _Shell(dict(parent.exported), dict(parent.variables), parent.cwd)
+        return self.shells[scope]
+
+    def script(self, text, scope, depth):
+        tag = ("parsed", next(self.ids))  # Its subshells' numbers are its own: eval's do not meet its caller's.
+        for command in parse_script(text, scope, depth):
+            inner = command.scope if command.scope == scope else (*scope, tag, *command.scope[len(scope):])
+            yield from self.command(list(command.words), command, inner, {}, depth)
+
+    def command(self, words_, command, scope, assigned, depth):
+        shell, assigned = self.shell(scope), dict(assigned)
+        while words_ and ASSIGNMENT.fullmatch(words_[0]):
+            key, _, value = words_.pop(0).partition("=")
+            assigned[key] = value
         if not words_:
-            yield assigned, "", []
-        return
-    name, rest = program(words_[0]), words_[1:]
-    if name in WRAPPERS:
-        if name == "env":
-            assigned.update(word.split("=", 1) for word in rest if ASSIGNMENT.fullmatch(word))
-        yield from _unwrap(skip_options(rest, *WRAPPERS[name]), assigned, depth + 1)
-    elif name in SHELLS and shell_script(rest) is not None:
-        for inner in split_script(shell_script(rest)):
-            yield from _unwrap(list(inner), assigned, depth + 1)
-    elif name == "eval":
-        for inner in split_script(" ".join(rest)):
-            yield from _unwrap(list(inner), assigned, depth + 1)
-    else:
-        yield assigned, name, rest
+            shell.variables.update(assigned)  # ``D=/x`` alone: a variable of the shell, not of its commands.
+            return
+        environment, variables = {**shell.exported, **assigned}, {**shell.variables, **assigned}
+        if depth > DEPTH_MAX or words_[0] == TOO_DEEP:
+            yield Run(environment, variables, shell.cwd, TOO_DEEP, ())
+            return
+        name, rest = program(words_[0]), words_[1:]
+        if name == "export":
+            pairs = dict(word.split("=", 1) for word in rest if ASSIGNMENT.fullmatch(word))
+            shell.exported.update(pairs)
+            shell.variables.update(pairs)
+        elif name in ("cd", "pushd"):
+            target = [word for word in rest if not word.startswith("-")]
+            shell.cwd = (self.where.expand(target[0], shell.cwd, variables) if len(target) == 1
+                         else "" if rest else self.where.user_home)
+        elif name == "env":
+            yield from self.env(rest, command, scope, assigned, depth)
+        elif name in WRAPPERS:
+            yield from self.command(skip_options(rest, *WRAPPERS[name]), command, scope, assigned, depth + 1)
+        elif name == "eval":
+            yield from self.script(" ".join(rest), scope, depth + 1)
+        else:
+            run = Run(environment, variables, shell.cwd, name, tuple(rest), command.inputs, command.heredocs)
+            if name in SHELLS:
+                yield from self.shells_script(run, scope, depth)
+            yield run
+
+    def shells_script(self, run, scope, depth):
+        """What a shell runs: its ``-c`` script, or (with no script file) the here-documents on its input, in a subshell."""
+        script = shell_script(list(run.args))
+        operands = skip_options(list(run.args), self.SHELL_VALUED)
+        scripts = [script] if script is not None else run.heredocs if not operands or operands[0] == "-" else ()
+        for text in scripts:
+            inner = (*scope, ("sh", next(self.ids)))
+            self.shells[inner] = _Shell(dict(run.environment), dict(run.variables), run.cwd)
+            yield from self.script(text, inner, depth + 1)
+
+    def env(self, rest, command, scope, assigned, depth):
+        """``env``: its options and ``NAME=value`` words up to the command (not after it), and ``-S``'s words split."""
+        at, assigned = 0, dict(assigned)
+        while at < len(rest):
+            word = rest[at]
+            if word == "--":
+                at += 1
+                break
+            if word in ("-S", "--split-string") or word.startswith(("--split-string=", "-S")):
+                alone = word in ("-S", "--split-string")
+                text = rest[at + 1] if alone and at + 1 < len(rest) else word.split("=", 1)[1] if "=" in word else word[2:]
+                split = [part for found in parse_script(text) for part in found.words]
+                yield from self.command(split + rest[at + (2 if alone else 1):], command, scope, assigned, depth + 1)
+                return
+            if ASSIGNMENT.fullmatch(word):
+                key, _, value = word.partition("=")
+                assigned[key] = value
+            elif not word.startswith("-") or word == "-":
+                break
+            at += 2 if word in WRAPPERS["env"][0] else 1
+        yield from self.command(rest[at:], command, scope, assigned, depth + 1)
+
+
+def simple_commands(script: str, where: Where):
+    """Each simple command of ``script`` (core/shell_words.py ``parse_script``) as a ``Run``, the wrappers (sudo, env,
+    timeout, xargs …), shells' ``-c`` scripts and here-documents and ``eval`` looked through; ``cd`` and ``export`` keep
+    to the shell they ran in."""
+    walk = _Walk(where)
+    yield from walk.script(str(script or ""), (), 0)
+
+
+def run_hit(run: Run, where: Where):
+    """(kind, what) of what ``run`` would do that the guard stops, None for nothing."""
+    if run.name == TOO_DEEP:
+        return DEEP, f"命令嵌套超过 {DEPTH_MAX} 层"
+    for body in run.heredocs if INTERPRETERS.match(run.name) else ():
+        found = inline_read(body, where)
+        if found:
+            return SECRET, f"读 {found}"
+    for word in run.inputs:
+        found = where.secret_path(word, run.cwd, variables=run.variables)
+        if found:
+            return SECRET, f"读 {found}"
+    found = lark_send(list(run.args)) if run.name == "lark-cli" else push_hit(list(run.args), run.cwd) if run.name == "git" else ""
+    if found:
+        return (SEND if run.name == "lark-cli" else PUSH), found
+    targets = delete_targets(run.name, list(run.args))
+    found = where.too_wide(targets, run.cwd, run.variables) if targets else ""
+    if found:
+        return DELETE, f"{run.name} 递归删除：{found}"
+    found = secret_words(run.name, list(run.args), where, run.cwd, run.variables)
+    return (SECRET, f"读 {found}") if found else None
+
+
+def command_hits(script: str, where: Where) -> list:
+    """Everything the shell command ``script`` would do that the guard stops (a hook's Bash call, agy's run_command), each
+    with the ``COVEY_APPROVED`` its own command came with."""
+    hits = []
+    for run in simple_commands(script, where):
+        found = run_hit(run, where)
+        if found:
+            hits.append(Hit(*found, str(run.environment.get(APPROVED) or "")))
+    return hits
 
 
 def command_hit(script: str, where: Where) -> Hit | None:
-    """The first thing the shell command ``script`` would do that the guard stops, None for none (a hook's Bash call,
-    agy's run_command)."""
-    text, code = without_heredocs(str(script or ""))
-    for body in code:
-        found = inline_read(body, where)
-        if found:
-            return Hit(SECRET, f"读 {found}")
-    cwd = where.cwd
-    for match in INPUT.finditer(text):
-        found = where.secret_path(match.group(1), cwd)
-        if found:
-            return Hit(SECRET, f"读 {found}")
-    for exported, variables, name, args in simple_commands(text):
-        approval = str(exported.get(APPROVED) or "")
-        if name in ("cd", "pushd"):
-            target = [word for word in args if not word.startswith("-")]
-            cwd = where.expand(target[0], cwd, variables) if len(target) == 1 else ""
-            continue
-        found = lark_send(args) if name == "lark-cli" else push_hit(args, cwd) if name == "git" else ""
-        if found:
-            return Hit(SEND if name == "lark-cli" else PUSH, found, approval)
-        targets = delete_targets(name, args)
-        found = where.too_wide(targets, cwd, variables) if targets else ""
-        if found:
-            return Hit(DELETE, f"{name} 递归删除：{found}", approval)
-        found = secret_words(name, args, where, cwd)
-        if found:
-            return Hit(SECRET, f"读 {found}", approval)
-    return None
+    """The hit of ``script`` a refusal names first (``deciding``), None for none."""
+    return deciding(command_hits(script, where))
 
 
-def path_hit(path, where: Where) -> Hit | None:
-    """A Read, Grep or view_file call of ``path`` that reads a credential file, None for any other."""
-    found = where.secret_path(str(path), where.cwd) if path else ""
+def path_hit(path, where: Where, pattern=None) -> Hit | None:
+    """A Read, Grep or view_file call of ``path`` that reads a credential file, None for any other; a search (``pattern``
+    given) reads a login directory whole when it looks for a login's words (``SOUGHT``)."""
+    whole = pattern is not None and bool(SOUGHT.search(str(pattern)))
+    found = where.secret_path(str(path), where.cwd, whole) if path else ""
     return Hit(SECRET, f"读 {found}") if found else None
 
 
@@ -698,21 +818,25 @@ AGY_COMMANDS = frozenset({"run_command"})
 AGY_READS = frozenset({"view_file", "read_file", "view_file_outline", "view_code_item", "grep_search", "search_directory"})
 # agy's parameters (backends/agy/events.py PARAMETER_KEYS, lower case without "_") by what the guard reads of them.
 AGY_KEYS = {"commandline": "command", "command": "command", "cwd": "cwd", "absolutepath": "path", "targetfile": "path",
-            "file": "path", "path": "path", "searchpath": "path", "directorypath": "path", "searchdirectory": "path"}
+            "file": "path", "path": "path", "searchpath": "path", "directorypath": "path", "searchdirectory": "path",
+            "query": "pattern", "pattern": "pattern"}
+AGY_SEARCHES = frozenset({"grep_search"})
+
+
+def claude_hits(call: dict, where: Where) -> list:
+    """Claude Code's PreToolUse ``call`` (its ``tool_name``, ``tool_input``): every hit."""
+    tool, given = str(call.get("tool_name") or ""), call.get("tool_input")
+    if not isinstance(given, dict):
+        return []
+    if tool == "Bash":
+        return command_hits(str(given.get("command") or ""), where)
+    found = (path_hit(given.get("file_path"), where) if tool == "Read"
+             else path_hit(given.get("path"), where, str(given.get("pattern") or "")) if tool == "Grep" else None)
+    return [found] if found else []
 
 
 def claude_hit(call: dict, where: Where) -> Hit | None:
-    """Claude Code's PreToolUse ``call`` (its ``tool_name``, ``tool_input``)."""
-    tool, given = str(call.get("tool_name") or ""), call.get("tool_input")
-    if not isinstance(given, dict):
-        return None
-    if tool == "Bash":
-        return command_hit(str(given.get("command") or ""), where)
-    if tool == "Read":
-        return path_hit(given.get("file_path"), where)
-    if tool == "Grep":
-        return path_hit(given.get("path"), where)
-    return None
+    return deciding(claude_hits(call, where))
 
 
 def agy_params(call: dict) -> tuple[str, dict]:
@@ -730,14 +854,19 @@ def agy_params(call: dict) -> tuple[str, dict]:
     return str(tool_call.get("name") or ""), found
 
 
-def agy_hit(call: dict, environ) -> Hit | None:
+def agy_hits(call: dict, environ) -> list:
+    """agy's PreToolUse ``call``: every hit."""
     tool, params = agy_params(call)
     where = Where.of(environ, params.get("cwd") or os.getcwd())
     if tool in AGY_COMMANDS:
-        return command_hit(params.get("command", ""), where)
-    if tool in AGY_READS:
-        return path_hit(params.get("path"), where)
-    return None
+        return command_hits(params.get("command", ""), where)
+    found = path_hit(params.get("path"), where, params.get("pattern", "") if tool in AGY_SEARCHES else None) if (
+        tool in AGY_READS) else None
+    return [found] if found else []
+
+
+def agy_hit(call: dict, environ) -> Hit | None:
+    return deciding(agy_hits(call, environ))
 
 
 def hook_main(kind: str, home: str, stdin, environ) -> int:
@@ -751,9 +880,9 @@ def hook_main(kind: str, home: str, stdin, environ) -> int:
         call = json.load(stdin)
         call = call if isinstance(call, dict) else {}
         if kind == AGY:
-            reason = decide(agy_hit(call, environ), environ)
+            reason = decide(agy_hits(call, environ), environ)
         else:
-            reason = decide(claude_hit(call, Where.of(environ, call.get("cwd") or os.getcwd())), environ)
+            reason = decide(claude_hits(call, Where.of(environ, call.get("cwd") or os.getcwd())), environ)
             if not reason and home:
                 from covey.core.home_search import search_refusal
                 reason = search_refusal(call, home)

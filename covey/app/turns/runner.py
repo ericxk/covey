@@ -22,7 +22,7 @@ from covey.app.turns import home_turn, live, runner_spawn
 from covey.feishu import sdk
 from covey.app.unified import UnifiedBridgeApp
 from covey.core import storage_watch, timing
-from covey.core.background import CARD_CLOSE, CARD_UPDATES, RECORDS, RELAY, UPLOAD, WARMUP
+from covey.core.background import CARD_CLOSE, CARD_UPDATES, FACT_CHECK, RECORDS, RELAY, UPLOAD, WARMUP
 from covey.core.harness import backend_capabilities
 from covey.core.jobs import context_for_job, jobs_dir
 from covey.core.locks import configure_card_locks
@@ -34,7 +34,8 @@ from covey.feishu.transport import configure_receipts
 
 UPLOAD_GRACE = 30 * 60
 UPDATE_GRACE = 60
-BACKGROUND = {UPLOAD, CARD_UPDATES, CARD_CLOSE, WARMUP, RELAY}
+FACT_GRACE = 10  # A reply's 实查 is git and a few stats: past this its disk is stuck, and its finding is dropped.
+BACKGROUND = {UPLOAD, CARD_UPDATES, CARD_CLOSE, WARMUP, RELAY, FACT_CHECK}
 RELEASE = Path(__file__).resolve().parents[3]  # covey/app/turns/runner.py -> the release's root
 
 
@@ -81,13 +82,15 @@ def _background(before: set) -> list:
 
 def _wait_background(before: set, *, uploads=True) -> None:
     """Uploads and card updates the job started finish before the process ends; ``uploads`` False:
-    all but the uploads and a relay waiting for others (RELAY), which do not hold the topic."""
+    all but the uploads, a relay waiting for others (RELAY) and the reply's 实查 (FACT_CHECK), which do not hold the
+    topic."""
     started = time.monotonic()
     for thread in _background(before):
-        if not uploads and thread.name in (UPLOAD, RELAY):
+        if not uploads and thread.name in (UPLOAD, RELAY, FACT_CHECK):
             continue
         elapsed = time.monotonic() - started
-        limit = UPLOAD_GRACE if thread.name == UPLOAD else min(UPDATE_GRACE, UPLOAD_GRACE)
+        limit = (UPLOAD_GRACE if thread.name == UPLOAD else FACT_GRACE if thread.name == FACT_CHECK
+                 else min(UPDATE_GRACE, UPLOAD_GRACE))
         thread.join(max(0.0, limit - elapsed))
 
 

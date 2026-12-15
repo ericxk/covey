@@ -462,7 +462,9 @@ class TurnDelivery(AnswerParts, QuietDelivery):
             return False, False
         if standalone_verified and turn.verified_delivery is not None:
             delivery_key = saved_delivery_key(self.prefix, key, turn.verified_delivery)
-            text = delivery_text
+            # The 实查 line under it as under a card's (texts), not to an outside conversation: the saved text is as it was.
+            text = (f"{delivery_text.rstrip()}\n\n{job.fact_note}" if job.fact_note and not self.isolated_external
+                    else delivery_text)
         elif standalone_question and job.paused_question_delivery is not None:
             delivery_key = paused_question_delivery_key(self.prefix, key, job.paused_question_delivery)
             text = self.polished_text or turn.final_text

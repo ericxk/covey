@@ -55,8 +55,8 @@ class HomeHooksArgvTests(unittest.TestCase):
         self.assertEqual(entry['matcher'], 'Bash|Read|Grep|Glob' if home else 'Bash|Read|Grep')
         [hook] = entry['hooks']
         words = shlex.split(hook['command'])
-        self.assertTrue(words[2].endswith('bin/covey_danger_guard.py'), words)
-        self.assertEqual(words[3:], ['--hook', 'claude', *(['--home', home] if home else [])])
+        self.assertTrue(words[3].endswith('bin/covey_danger_guard.py'), words)
+        self.assertEqual(words[4:], ['--hook', 'claude', *(['--home', home] if home else [])])
 
     def test_a_turn_started_from_the_home_has_the_hook_whatever_else_it_is_held_to(self):
         for options in ({}, {TOOL_LIMIT: READ}, {TOOL_LIMIT: LEAD}):
