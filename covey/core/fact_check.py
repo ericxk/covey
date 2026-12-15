@@ -33,9 +33,11 @@ import time
 from pathlib import Path
 
 from covey.core import topic_repos, turn_source
-from covey.core.jobs import upsert_job_record
+from covey.core.background import FACT_CHECK
+from covey.core.jobs import housekeep_job_record, job_key
 from covey.core.reply_check import strip_code
 from covey.core.topics import read_topic
+from covey.core.trace import CHECKPOINT_STEP
 
 FIELD = "fact_check"  # A job record's: what ``check`` found, when the reply named anything it looks at.
 BUDGET = 0.4  # Seconds for one reply, git included.
@@ -43,6 +45,7 @@ HOLD = 1.0  # Seconds the reply waits for its note at most: git on a stuck netwo
 MAX_NAMED = 30  # Paths, and commits, looked at per reply; the rest is counted as cut.
 SHOWN = 5  # Unfound ones kept on the record.
 NOTED = 2  # Unfound paths, and unknown commits, ``note`` names; more are an "等".
+ITEM_CHARS = 60  # Characters of one of them ``note`` shows, its end kept (a file's name is at the end of its path).
 PATH = re.compile(r"(?<![\w:/.~@-])(/?(?:[\w.-]+/)+[\w.-]*\.(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{1,8})(?::\d+(?:-\d+)?)?"
                   r"(?![\w/])")
 NUMBERS = re.compile(r"[-+]?\d[\d.]*[a-z%]{0,3}(?:/[-+]?\d[\d.]*[a-z%]{0,3})+", re.I)  # 42.6/60.2ms, 66.63s/95.66s
@@ -55,18 +58,23 @@ NOT_COMMIT = re.compile(r"(?:sha\d*|md5|digest|hash|哈希|镜像|image|话题|t
                         r"(?:前缀|摘要|值|号|id)?\W{0,3}\Z", re.I)
 TEST_CLAIM = re.compile(
     r"(?:测试|用例|单测|全量(?:测试|用例|单测|检查)|test)\S{0,12}?(?:全部|都|全)?(?:通过|过了|全过|没有失败|passed|pass\b|green)"
-    r"|(?:通过|过了)(?!的)\S{0,4}(?:测试|用例|单测)|\d[\d,]*\s*(?:例|个用例|项测试|个测试|tests?)\s*(?:全部|都)?(?:通过|过了|passed|ok)",
+    r"|(?:通过|过了)(?!的)\S{0,4}(?:测试|用例|单测)|(?<![\d,])\d[\d,]*\s*(?:例|个用例|项测试|个测试|tests?)\s*(?:全部|都)?"
+    r"(?:通过|过了|passed|ok)",
     re.I)
 _W = r"(?<![\w-])"  # A command word's start (a word boundary that a hyphenated name does not have).
+# Each part starts only where a word does and runs a bounded way: no part is tried again at every character of a long
+# word (a 10 KB command took seconds to search).
 TEST_RUN = re.compile(
     rf"pytest|unittest|test_map\.py|land\.py|scripts/test|{_W}(?:p?npm|yarn|bun|deno) (?:run )?test|vitest|jest"
     rf"|{_W}go test|{_W}cargo test|{_W}make (?:test|check)|{_W}tox(?![\w-])|{_W}ctest|{_W}mvn test|{_W}gradle test"
     rf"|{_W}p?npm run (?:lint|check|build)|{_W}tsc(?![\w-])"
-    # node's own runner, a package script named test:x, a project's test.sh, a repository's own checks, a test file
-    # run as it is, an acceptance or end-to-end script.
-    rf"|{_W}node\b[^;&|\n]*\s--test\b|{_W}test:[\w-]+|[\w/.-]*test\.sh\b|code_taste_check|prompt_eval|formal_check"
-    rf"|python3?\S*\s+(?:-\S+\s+)*\S*(?:tests?/|test_)\S*\.py|(?:verify|accept|smoke|e2e)\w*\.(?:py|sh)|check_\w+\.py",
+    # A package script named test:x, a project's test.sh, a repository's own checks, a test file run as it is, an
+    # acceptance or end-to-end script (node's own runner: NODE_TEST).
+    rf"|{_W}test:[\w-]+|test\.sh\b|code_taste_check|prompt_eval|formal_check"
+    rf"|{_W}python[\d.]*\s+(?:-\S+\s+)*(?=\S*(?:tests?/|test_))\S*\.py(?!\S)|(?:verify|accept|smoke|e2e)\w{{0,40}}\.(?:py|sh)"
+    rf"|check_\w{{1,60}}\.py",
     re.I)
+NODE_TEST = (re.compile(rf"{_W}node\b"), re.compile(r"\s--test\b"))  # node, then --test in the same command of a line.
 # A command cut short ("…": Antigravity's steps keep some 600 characters) whose purpose says it ran tests.
 RAN_SAID = re.compile(r"(?:跑|运行|执行|复跑|实跑|重跑|\brun\b)[^·]{0,30}(?:单测|单元测试|测试|用例|\btests?\b)", re.I)
 # A claim that is no fact of the turn: a condition, a plan or a rule before it in its sentence or inside it ("若测试
@@ -101,20 +109,32 @@ def _claims(prose: str) -> bool:
     return False
 
 
+def _node_test(command: str) -> bool:
+    """Whether ``command`` runs node's own test runner: ``node … --test`` within one of its commands (NODE_TEST), each
+    line and command looked at once."""
+    node, flag = NODE_TEST
+    for part in re.split(r"[;&|\n]", command):
+        found = node.search(part)
+        if found and flag.search(part, found.end()):
+            return True
+    return False
+
+
 def _git_known(repo: str, ids: list[str], seconds: float) -> set[str] | None:
     """Which of ``ids`` repository ``repo`` has as a commit, within ``seconds``; None when git could not say (an error,
     a timeout, no time left)."""
     if seconds <= 0:
         return None
     try:
-        done = subprocess.run(["git", "-C", repo, "cat-file", "--batch-check"], input="".join(f"{i}^{{commit}}\n" for i in ids),
+        done = subprocess.run(["git", "-C", repo, "cat-file", "--batch-check"], input="".join(f"{i}\n" for i in ids),
                               capture_output=True, text=True, timeout=seconds, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
-    if done.returncode:
+    lines = done.stdout.splitlines()  # "<full id> <type> <size>", "<asked> ambiguous" or "<asked> missing".
+    if done.returncode or len(lines) != len(ids):
         return None
-    lines = done.stdout.splitlines()  # "<full id> commit <size>", or "<asked> missing".
-    return {ident for ident, line in zip(ids, lines) if line.split()[1:2] == ["commit"]}
+    # A short id several objects share is there (git says "missing" for it when asked for ``<id>^{commit}``).
+    return {ident for ident, line in zip(ids, lines) if line.split()[1:2] in (["commit"], ["ambiguous"])}
 
 
 def _checkouts(roots: list[Path]) -> list[Path]:
@@ -157,13 +177,14 @@ def check(reply: str, *, trace=None, workdir: str = "", repos=(), device: bool =
     claimed = not relayed and _claims(prose)
     if not (paths or commits or claimed):
         return {}
-    said = [(step.get("title"), html.unescape(ESCAPED.sub(r"\1", str(step.get("detail") or ""))))
+    said = [(step.get("title"), step.get("status"), html.unescape(ESCAPED.sub(r"\1", str(step.get("detail") or ""))))
             for step in topic_repos.steps_of(trace)]
-    details = " ".join(text for _, text in said)
-    # A command step's "<purpose> · <command>" (or the command alone): only the command says what ran.
-    commands = [text.split(" · ", 1) if " · " in text else ["", text]
-                for title, text in said if title in topic_repos.COMMAND_TITLES]
-    ran = any(TEST_RUN.search(command) or (command.endswith("…") and RAN_SAID.search(purpose))
+    details = " ".join(text for _, _, text in said)
+    # A command step's "<purpose> · <command>" (or the command alone): only the command says what ran; one that failed
+    # passed no test, and 更新检查点 writes the checkpoint whatever its words.
+    commands = [text.split(" · ", 1) if " · " in text else ["", text] for title, status, text in said
+                if title in topic_repos.COMMAND_TITLES and title != CHECKPOINT_STEP and status != "failed"]
+    ran = any(TEST_RUN.search(command) or _node_test(command) or (command.endswith("…") and RAN_SAID.search(purpose))
               for purpose, command in commands)
     found: dict = {"tests": {"claimed": claimed, "ran": ran}, "cut": False}
     if device:
@@ -215,18 +236,26 @@ def note(found: dict) -> str:
     parts = []
     for named, words in ((found["files"]["unfound"], "提到的 {}在本机没找到"), (found["commits"]["unknown"], "提交号 {}在相关仓库里查不到")):
         if named:
-            parts.append(words.format("、".join(f"`{item}`" for item in named[:NOTED]) + (" 等" if len(named) > NOTED else " ")))
+            shown = (item if len(item) <= ITEM_CHARS else "…" + item[1 - ITEM_CHARS:] for item in named[:NOTED])
+            parts.append(words.format("、".join(f"`{item}`" for item in shown) + (" 等" if len(named) > NOTED else " ")))
     if found["tests"]["claimed"] and not found["tests"]["ran"]:
         parts.append("说测试通过了，但这一轮没跑过测试命令")
     return f"（实查提醒：{'；'.join(parts)}，请再核对一下。）"
 
 
 def settle(ctx, job, reply: str, log) -> str:
-    """``look`` at the reply of ``job``'s ended turn in a thread of its own: its note when it is done within HOLD
-    seconds, else '' (the reply goes without it; what is found still goes on the record, and the log says so)."""
+    """``look`` at the reply of ``job``'s ended turn in a thread of its own (FACT_CHECK, which a task runner waits for a
+    while before it exits: app/turns/runner.py): its note when it is done within HOLD seconds, else '' (the reply goes
+    without it; what is found still goes on the record, and the log says so). The turn's steps are copied here under
+    the trace's lock: its delivery goes on changing them while the thread reads."""
+    try:
+        with job.trace_lock:
+            steps = {"steps": {n: dict(step) for n, step in enumerate(topic_repos.steps_of(getattr(job, "tool_trace", None)))}}
+    except Exception as exc:  # noqa: BLE001 - as ``look``'s: the reply goes all the same
+        log(f"fact check of job #{job.job_id} skipped: {type(exc).__name__}")
+        return ""
     done = []
-    looking = threading.Thread(target=lambda: done.append(look(ctx, job, reply, log)), daemon=True,
-                               name=f"fact-check-{job.job_id}")
+    looking = threading.Thread(target=lambda: done.append(look(ctx, job, reply, log, steps)), daemon=True, name=FACT_CHECK)
     looking.start()
     looking.join(HOLD)
     if looking.is_alive():
@@ -235,20 +264,25 @@ def settle(ctx, job, reply: str, log) -> str:
     return done[0] if done else ""
 
 
-def look(ctx, job, reply: str, log) -> str:
-    """``check`` the reply of ``job``'s ended turn and keep what it found on the job's record; its ``note`` ('' for none).
-    Logs and returns '' when it cannot. Not a 代答 topic's (its replies go to other people and name no work of the turn)."""
+def look(ctx, job, reply: str, log, steps) -> str:
+    """``check`` the reply of ``job``'s ended turn (``steps``: a copy of its trace's, ``settle``) and keep what it found
+    on the job's record, as bookkeeping (its ``updated_at`` stays: core/jobs.py housekeep_job_record); its ``note`` (''
+    for none). The repositories are the topic's and those this turn asked for (``covey repo use``: its task's
+    ``repos.json``, folded into the topic only after its reply is out). Logs and returns '' when it cannot. Not a 代答
+    topic's (its replies go to other people and name no work of the turn)."""
     try:
         topic = read_topic(ctx)
         if topic.get("proxy"):
             return ""
-        repos = [topic_repos.where(repo) for repo in topic_repos.of_topic(topic)]
-        found = check(reply, trace=getattr(job, "tool_trace", None), workdir=str(getattr(ctx, "workdir", "") or ""),
+        task_dir = topic_repos.task_dir_of(ctx.state_dir, job)
+        asked = topic_repos.requests(task_dir) if task_dir else []  # Each with the repository's path and its worktree.
+        repos = [topic_repos.where(repo) for repo in (*topic_repos.of_topic(topic), *map(topic_repos.from_dict, asked)) if repo]
+        found = check(reply, trace=steps, workdir=str(getattr(ctx, "workdir", "") or ""),
                       repos=repos, device=bool(getattr(ctx, "device", "")),
                       relayed=turn_source.kind(job) in (turn_source.WAKE, turn_source.BRIDGE_WAKE))
         if not found:
             return ""
-        upsert_job_record(ctx.state_dir, job.message_id, **{FIELD: found})
+        housekeep_job_record(ctx.state_dir, job_key(job.message_id, job.job_id), **{FIELD: found})
         if doubtful(found):
             log(f"fact check job=#{job.job_id} unfound={found['files']['unfound']} unknown={found['commits']['unknown']} "
                 f"tests={found['tests']} ms={found['ms']}")

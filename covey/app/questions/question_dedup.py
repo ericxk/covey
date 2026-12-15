@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from covey.core import ask_kinds
+from covey.core.ask_kinds import polarity
 
 MAX_REJECTS = 1
 CLASS3_AFTER = 3
@@ -72,8 +73,6 @@ CATEGORIES = (  # The first that matches; ``other`` for none. The five are core/
     ("sample", re.compile(r"样张|样式|外观|配色|颜色|版式|界面")),
 )
 CLASS_WORDS = {"merge": "合进主干", "sample": "选样张"}
-NO_WORDS = re.compile(r"不|别|先等|再等|暂缓|暂停|停|取消|跳过|保持现状|否|算了")
-YES_WORDS = re.compile(r"做|开|同意|可以|好|要|合|按推荐|是|继续|直接|照|行|用")
 
 
 @dataclass(frozen=True)
@@ -121,16 +120,6 @@ def category(text) -> str:
     """The class of what ``text`` asks about (``CATEGORIES``), ``other`` for none."""
     text = str(text or "")
     return next((name for name, words in CATEGORIES if words.search(text)), "other")
-
-
-def polarity(text) -> str:
-    """``no`` for an answer that holds back (不、先不、等…), ``yes`` for one that goes ahead, '' for neither."""
-    text = _words(text)
-    if not text:
-        return ""
-    if NO_WORDS.search(text):
-        return "no"
-    return "yes" if YES_WORDS.search(text) else ""
 
 
 def risky(question) -> bool:

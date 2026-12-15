@@ -142,6 +142,7 @@ RECEIPT_ENDS = ("done", "failed", "cancelled")  # What a member's receipt says; 
 SAID = 600  # Characters of the owner's words in an ``owner_said`` receipt.
 RECEIPT_CHARS = project_lead.RECEIPT_CHARS  # Shared receipt budget so full-text paths are never chopped off.
 END_SUMMARY_CHARS = 600  # Characters of a member's summary kept in a ``thread_end`` receipt.
+SAID_MIN = 80  # ... which its artifacts' paths leave at least (end_receipt).
 RETOLD = ("thread",)  # Only single-topic completion recaps are suppressed when the relay already told the owner.
 ALWAYS_WAKE = ("start", "owner_choice", "question", "member_ask")  # The receipts that wake the lead without COVEY_PROJECT_AUTOWAKE=1.
 CHOICE_RECEIPT = {
@@ -1269,17 +1270,21 @@ def end_receipt_id(key: str) -> str:
 def end_receipt(state_dir, project_id, topic, key, record, whole) -> dict:
     """The ``thread_end`` receipt of the member turn ``key`` (``record``, ended): "T12 的任务 #41 做完：<turn_summary>（全文 <path>）",
     ``whole`` where its whole reply is kept ('' for none). The 实查 line of its reply (core/fact_check.py note) goes before
-    the path, so the lead weighs what the reply says against what was not found."""
+    the path, so the lead weighs what the reply says against what was not found. Within RECEIPT_CHARS as written
+    (project_lead.clip_receipt would cut what is next to the path, the 实查 line, first): the head, the 实查 line and the
+    path whole, the summary in the room they leave, the artifacts by their file names when their paths leave it less
+    than SAID_MIN, and left out when even those do."""
     status = str(record.get("status") or "")
     checkpoint = str(record.get("checkpoint_path") or "")
     cp = read_checkpoint(Path(checkpoint)) if checkpoint else {}
     head = f"{topic_label(Path(state_dir), topic) or topic[:8]} 的任务 #{record.get('job_id')} {RESULTS.get(status, status)}"
     artifacts = [str(item) for item in (cp.get("artifacts") or ()) if item][:2] if isinstance(cp, dict) else []
-    art_note = f"；产物：{'、'.join(artifacts)}" if artifacts else ""
     checked = fact_check.note(record.get(fact_check.FIELD) or {})
     tail = f"（全文 {whole}）" if whole else ""
-    room = max(80, min(END_SUMMARY_CHARS, RECEIPT_CHARS - len(head) - len(art_note) - len(checked) - len(tail) - 2))
-    said = turn_summary(record, cp, room)
+    fixed = len(head) + len(checked) + len(tail) + 1  # And the "：" before the summary.
+    named = (f"；产物：{'、'.join(names)}" for names in (artifacts, [Path(item).name for item in artifacts]) if names)
+    art_note = next((text for text in named if fixed + len(text) + SAID_MIN <= RECEIPT_CHARS), "")
+    said = turn_summary(record, cp, max(1, min(END_SUMMARY_CHARS, RECEIPT_CHARS - fixed - len(art_note))))
     body = head + (f"：{said}" if said else "") + art_note + checked + tail
     return project_lead.add_receipt(state_dir, project_id, "thread_end", body, thread=topic,
                                     relayed=relayed_to_owner(state_dir, key),

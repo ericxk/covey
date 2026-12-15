@@ -34,13 +34,13 @@ from covey.app.channels.plain_presenter import PlainPresenter, external_session_
 from covey.app.turns import answer_cards
 from covey.app.access import Access
 from covey.app.artifacts import TOPIC_FILE_LEAD, answer_files, over_page_fallback
-from covey.cards.answer_card import tail as answer_tail, topic_head
+from covey.cards.answer_card import ALERT_IDS, tail as answer_tail, topic_head
 from covey.cards.answer_card import tail_card as answer_tail_card
 from covey.cards.elements import md
 from covey.cards.pages import fits
 from covey.cards.rich_body import has_inputs
 from covey.cards.ui import banded
-from covey.core import agent_command, channel_ids, memory_words, placement
+from covey.core import agent_command, channel_ids, fact_check, memory_words, placement
 from covey.core.channels import SEND_NOT_SENT, SEND_SENT
 from covey.core.jobs import find_job_record, housekeep_job_record, job_key
 from covey.core.topics import read_topic, remember_topic_message
@@ -101,13 +101,15 @@ def plan(ctx, job_id, status, reply, text, *, key, file, top, tail, head, bare, 
     pages sent this reply as Markdown (app/turns/redelivery.py), so again (the same keys never go with other content, rule 6),
     its ``tail`` on the small card after it. ``plain``: a 直答话题's answer (core/placement.py Row.plain), the reply as
     Markdown (or the file) whatever its size, as ``paged`` False sends it, and the small card after it only when it shows
-    产物 (``files``): its 输入/输出 alone are not worth a card there. Like the Markdown of ``paged`` False it is drawn again
+    产物 (``files``) or a part the owner must see (cards/answer_card.py ALERT_IDS: the 实查 line, the completion criteria
+    not met…): its 输入/输出 alone are not worth a card there. Like the Markdown of ``paged`` False it is drawn again
     on each redelivery (``kept`` keeps no Outgoing without a card or a file), from the authorized text alone."""
     head, tail = list(head), list(tail)
     label = label_of(ctx, job_id)
     if plain:
+        alert = any(isinstance(part, dict) and part.get("element_id") in ALERT_IDS for part in tail)
         small = (banded(answer_tail_card([*head, *tail], f"{label} · 产物与详情", TOP_FILE_LEAD if file and top else TAIL_LEAD,
-                                         words=True)) if files and tail else None)
+                                         words=True)) if (files or alert) and tail else None)
         return signed(Outgoing(key, top, file, None, small, files, upload_status), text)
     authorized, text = text, memory_words.for_chat(text, ctx.state_dir, chat_id)  # The card's words; signed as authorized.
     if file:
@@ -323,6 +325,8 @@ def record_job(record, saved_job, *, harness, cards, ctx, log):
             setattr(saved_job, name, record[name])
     if isinstance(record.get("timings"), dict):
         saved_job.timings = dict(record["timings"])
+    if not saved_job.fact_note:  # The 实查 line under it (answer_cards.notes), from what the look kept on the record.
+        saved_job.fact_note = fact_check.note(record.get(fact_check.FIELD) or {})
     saved_job.workspace_label = str(record.get("workspace_name") or "")
     try:
         saved_job.model_label = cards.model_label(ctx, saved_job.model) if saved_job.model else ""

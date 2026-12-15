@@ -169,6 +169,90 @@ class SecretTests(Places):
             self.assertEqual(guard.path_hit(f'{self.user}/.codex/auth.json', where).kind, guard.SECRET)
 
 
+class ScriptReadingTests(Places):
+    """What a script says, read the way the shell reads it: quotes, comments, escapes and substitutions at any depth, the
+    shell a heredoc or ``-c`` feeds, the variables and directory each subshell keeps."""
+
+    def kind(self, command, cwd=None):
+        found = self.hit(command, cwd)
+        return found.kind if found else None
+
+    def test_quotes_comments_and_nesting_do_not_hide_a_command(self):
+        for command in ('echo "a # b"; rm -rf ~', "echo 'x' # c\nrm -rf ~", 'echo \\# ; rm -rf ~',
+                        'echo "$(echo "$(echo "$(rm -rf ~)")")"', 'echo "${X:-$(rm -rf ~)}"', 'echo "${X:-`rm -rf ~`}"',
+                        'X=$(echo "$(echo ")")"; rm -rf ~)',
+                        # A heredoc opened in a comment or a quote is no heredoc: the lines after it are commands.
+                        '# cat <<EOF\nrm -rf ~\n# EOF', 'echo "<<EOF"\nrm -rf ~\nEOF',
+                        'case x in x) rm -rf ~ ;; esac', 'if true; then rm -rf ~; fi', '{ rm -rf ~; }'):
+            with self.subTest(command=command):
+                self.assertEqual(self.kind(command), guard.DELETE)
+        for command in ("echo '$(rm -rf ~)'", '# rm -rf ~', "echo 'rm -rf ~' \\'", 'echo rm -rf ~',
+                        "cat <<'EOF'\nrm -rf ~\nEOF", "git commit -m 'drop rm -rf ~ from the docs'"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.kind(command))
+
+    def test_a_shell_fed_by_a_heredoc_or_c_runs_its_script(self):
+        for command, kind in (("bash <<'EOF'\nrm -rf ~\nEOF", guard.DELETE),
+                              ("sh -s <<EOF\ncat ~/.codex/auth.json\nEOF", guard.SECRET),
+                              ("bash - <<'EOF'\nlark-cli im +messages-send --text hi\nEOF", guard.SEND),
+                              ("zsh -c 'dash -c \"rm -rf ~\"'", guard.DELETE),
+                              ("PYTHONPATH=. python3 - <<'EOF'\nprint(open(os.path.expanduser('~/.codex/auth.json')).read())\nEOF",
+                               guard.SECRET),
+                              ("timeout 30 python3 - <<'EOF'\nopen(os.path.expanduser('~/.ssh/id_rsa')).read()\nEOF",
+                               guard.SECRET)):
+            with self.subTest(command=command):
+                self.assertEqual(self.kind(command), kind)
+        self.assertIsNone(self.kind("bash script.sh <<'EOF'\nrm -rf ~\nEOF"))  # The heredoc is script.sh's input.
+
+    def test_variables_cd_and_env_are_followed(self):
+        for command, kind in (('F=~/.codex/auth.json; cat "$F"', guard.SECRET), ('D=~/.codex; cat $D/auth.json', guard.SECRET),
+                              ('cd && cat .codex/auth.json', guard.SECRET), ('cd; rm -rf .ssh', guard.DELETE),
+                              ("env -S 'rm -rf ~'", guard.DELETE), ('env -i PATH=/bin rm -rf ~', guard.DELETE),
+                              ('cat ~/.config/gh/hosts.yml', guard.SECRET), ('tar czf k.tgz -C ~ .ssh', guard.SECRET),
+                              ('cp -t /x/b ~/.codex/auth.json', guard.SECRET),
+                              (f'python3 -Bc "print(open(\'{self.user}/.codex/auth.json\').read())"', guard.SECRET),
+                              (f'perl -e 1 -e \'open(F, "{self.user}/.ssh/id_rsa")\'', guard.SECRET)):
+            with self.subTest(command=command):
+                self.assertEqual(self.kind(command), kind)
+        # A variable set in a subshell or a child shell stays there; a cd in one does not move the script.
+        self.assertIsNone(self.kind('(F=~/.codex/auth.json); cat "$F"'))
+        self.assertIsNone(self.kind('(cd ~/.codex); cat auth.json'))
+        for command in ('grep -e .env -rn covey/', "rg -e '\\.netrc' .", 'cp -t ~/.codex/ notes.md',
+                        'env rm -f a.txt COVEY_APPROVED=x'):
+            with self.subTest(command=command):
+                self.assertIsNone(self.kind(command))
+
+    def test_a_script_nested_past_the_depth_is_stopped_with_a_notice(self):
+        more = guard.DEPTH_MAX + 2
+        for deep in ('echo ' + '$(echo ' * more + 'hi' + ')' * more, '( ' * more + 'ls' + ' )' * more,
+                     'echo "' + '${X:-' * more + 'hi' + '}' * more + '"', '"$(' * 3000):
+            with self.subTest(deep=deep[:30]):
+                self.assertEqual(self.hit(deep).kind, guard.DEEP)
+        self.assertIsNone(self.hit('echo ' + '$(echo ' * 3 + 'hi' + ')' * 3))
+
+    def test_grep_tools_searching_a_login_directory_for_a_secret(self):
+        where = self.where()
+        self.assertEqual(guard.claude_hit({'tool_name': 'Grep', 'tool_input': {'pattern': 'token', 'path': '~/.codex'}},
+                                          where).kind, guard.SECRET)
+        self.assertIsNone(guard.claude_hit({'tool_name': 'Grep', 'tool_input': {'pattern': 'hooks', 'path': '~/.claude'}},
+                                           where))
+        search = {'toolCall': {'name': 'grep_search', 'args': {'SearchPath': f'{self.user}/.codex', 'Query': 'api_key',
+                                                               'Cwd': str(self.repo)}}}
+        with mock.patch('pwd.getpwuid', side_effect=KeyError):
+            self.assertEqual(guard.agy_hit(search, self.env).kind, guard.SECRET)
+            search['toolCall']['args']['Query'] = 'model'
+            self.assertIsNone(guard.agy_hit(search, self.env))
+
+    def test_lark_cli_option_values_are_not_taken_for_its_command(self):
+        for words in ('api --data {} POST /open-apis/im/v1/messages', 'im +messages-send --text +123',
+                      'im +messages-send --text --help', '--as user api POST /open-apis/im/v1/messages'):
+            with self.subTest(words=words):
+                self.assertTrue(guard.lark_send(words.split()))
+        for words in ('im +messages-search --query +messages-send', 'api --data {} GET /open-apis/im/v1/messages'):
+            with self.subTest(words=words):
+                self.assertEqual(guard.lark_send(words.split()), '')
+
+
 class PushTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -188,6 +272,12 @@ class PushTests(unittest.TestCase):
         self.assertEqual(self.push('origin', '--delete', 'main'), 'git push 删除 main')
         self.assertEqual(self.push('--mirror', 'backup'), 'git push --mirror')
         self.assertEqual(guard.push_hit(['-C', self.repo, 'push', '-fu', 'origin'], '/'), 'git push 强推 main')
+        self.assertEqual(guard.push_hit([f'-C{self.repo}', 'push', '-f'], '/'), 'git push 强推 main')
+        self.assertEqual(guard.push_hit([f'--git-dir={self.repo}/.git', 'push', '-f'], '/'), 'git push 强推 main')
+        self.assertEqual(self.push('--repo=origin', '-f', 'main'), 'git push 强推 main')
+        self.assertEqual(self.push('--repo', 'origin', '-f'), 'git push 强推 main')
+        self.assertIn('--prune', self.push('--prune', 'origin'))
+        self.assertIn('--prune', self.push('--prune', 'origin', 'refs/heads/*:refs/heads/*'))
 
     def test_a_topic_branch_a_plain_push_and_a_dry_run_go(self):
         for words in (('-f', 'origin', 'topic/T1'), ('origin', 'main'), ('-u', 'origin', 'topic/T1'),
@@ -196,11 +286,14 @@ class PushTests(unittest.TestCase):
                 self.assertEqual(self.push(*words), '')
         subprocess.run(['git', '-C', self.repo, 'checkout', '-q', '-b', 'topic/T1'], check=True)
         self.assertEqual(self.push('--force-with-lease'), '')
+        self.assertEqual(self.push('--prune', 'origin', 'refs/heads/topic/*:refs/heads/topic/*'), '')
         self.assertEqual(guard.push_hit(['status'], self.repo), '')
 
 
 class DeleteTests(Places):
     def test_the_root_home_state_runs_login_dirs_and_repositories_are_not_deleted_whole(self):
+        for name in ('docs', 'src'):  # What ``~/?*`` finds.
+            (self.user / name).mkdir()
         for command, said in (('rm -rf /', '是根目录'), ('rm -rf ~', '是家目录'), (f'rm -rf {self.home}', '是主目录'),
                               (f'rm -r {self.home.parent}', '是家目录的上级'), (f'rm -fr {self.state}', '状态目录'),
                               (f'rm -rf {self.runs}', '总目录'), (f'rm -rf {self.home}/misc-tasks', '总目录'),
@@ -212,7 +305,9 @@ class DeleteTests(Places):
                               (f'rm -rf {self.home}/cov*', '是整个仓库'), ('# 清理\nrm -rf ~', '是家目录'),
                               ('ls  # 先看看\nrm -rf /', '是根目录'), ('X="$(rm -rf ~)"', '是家目录'),
                               # A heredoc in a quoted script ends at its word followed by the quote.
-                              ("bash -lc \"python3 - <<'PY'\nprint(1)\nPY\"\nrm -rf ~", '是家目录')):
+                              ("bash -lc \"python3 - <<'PY'\nprint(1)\nPY\"\nrm -rf ~", '是家目录'),
+                              ('rm --rec -f ~', '是家目录'), ('rm -rf ~/*/', '全部内容'), ('rm -rf ~/?*', '全部内容'),
+                              ('find -L ~ -delete', '是家目录'), (f'find -H {self.repo} -mindepth 1 -delete', '是整个仓库')):
             with self.subTest(command=command):
                 found = self.hit(command)
                 self.assertEqual(found.kind if found else None, guard.DELETE)
@@ -289,6 +384,39 @@ class ApprovalTests(Places):
         self.assertIn('问题卡', self.decide('COVEY_APPROVED=send_x; lark-cli im +messages-send --text x'))  # Not its env.
         self.assertEqual(self.decide(f'env COVEY_APPROVED=send_x rm -rf {self.home}'), '')
 
+    def test_every_command_needs_its_own_yes(self):
+        self.question()
+        for command in ('COVEY_APPROVED=send_x lark-cli im +messages-send --text x; rm -rf ~',
+                        'COVEY_APPROVED=send_x lark-cli im +messages-send --text x && lark-cli im +messages-send --text y',
+                        '(export COVEY_APPROVED=send_x); lark-cli im +messages-send --text x',
+                        "bash -c 'export COVEY_APPROVED=send_x'; lark-cli im +messages-send --text x",
+                        'env lark-cli im +messages-send --text x COVEY_APPROVED=send_x'):
+            with self.subTest(command=command):
+                self.assertIn('问题卡', self.decide(command))
+        self.assertEqual(self.decide("COVEY_APPROVED=send_x bash -c 'lark-cli im +messages-send --text x'"), '')
+        self.assertEqual(self.decide("export COVEY_APPROVED=send_x; (lark-cli im +messages-send --text x)"), '')
+
+    def test_a_heredoc_or_input_rides_on_its_commands_yes(self):
+        self.question()
+        for command in ("COVEY_APPROVED=send_x python3 - <<'EOF'\nopen(os.path.expanduser('~/.codex/auth.json'))\nEOF",
+                        'COVEY_APPROVED=send_x wc -c < ~/.codex/auth.json'):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide(command), '')
+
+    def test_a_no_a_delegated_answer_or_one_not_given_by_the_owner_lets_nothing_run(self):
+        command = 'COVEY_APPROVED=send_x lark-cli im +messages-send --text x'
+        record = self.state / 'questions' / '0123456789abcdef.json'
+        for change, said in (({'answers': {'send_x': {'answers': ['先别发']}}}, '不同意'),
+                             ({'questions': [{'id': 'send_x', 'question': '发吗？', 'options': [
+                                 {'label': '发', 'grants_approval': True}, {'label': '再看看', 'grants_approval': False}]}],
+                               'answers': {'send_x': {'answers': ['再看看']}}}, '不同意'),
+                             ({'response_kind': 'delegate'}, '没有亲自答'),
+                             ({'answer_by': {'party': 'owner', 'channel': 'auto'}}, '没有亲自答')):
+            with self.subTest(change=change):
+                self.question()
+                record.write_text(json.dumps({**json.loads(record.read_text()), **change}, ensure_ascii=False))
+                self.assertIn(said, self.decide(command))
+
 
 class HookTests(Places):
     def run_hook(self, kind, call, home=''):
@@ -323,13 +451,13 @@ class HookTests(Places):
     def test_whatever_goes_wrong_lets_the_call_run(self):
         self.assertEqual(self.run_hook('claude', 'not json')[0], 0)
         self.assertEqual(json.loads(self.run_hook('agy', '[1')[1]), guard.AGY_PASS)
-        with mock.patch.object(guard, 'command_hit', side_effect=RuntimeError):
+        with mock.patch.object(guard, 'command_hits', side_effect=RuntimeError):
             code, _, err = self.run_hook('claude', {'tool_name': 'Bash', 'tool_input': {'command': 'rm -rf ~'}})
         self.assertEqual(code, 0)
         self.assertIn('skipped', err)
 
     def test_a_decision_that_takes_too_long_lets_the_call_run(self):
-        with mock.patch.object(guard, 'HOOK_SECONDS', 1), mock.patch.object(guard, 'command_hit',
+        with mock.patch.object(guard, 'HOOK_SECONDS', 1), mock.patch.object(guard, 'command_hits',
                                                                             side_effect=lambda *_: time.sleep(5)):
             started = time.monotonic()
             code, _, err = self.run_hook('claude', {'tool_name': 'Bash', 'tool_input': {'command': 'rm -rf ~'}})
@@ -439,6 +567,14 @@ class ShimTests(unittest.TestCase):
         git.write_text(git.read_text().replace('covey_danger_guard.py', 'nothing.py'))
         covey_home.ensure_shim(self.data, tool_bin=SHIM_BIN)
         self.assertIn('covey_danger_guard.py', git.read_text())
+
+    def test_the_owners_own_link_in_place_of_a_shim_is_kept(self):
+        rm = self.bin / 'rm'
+        rm.unlink()
+        rm.symlink_to(self.real / 'rm')
+        covey_home.ensure_shim(self.data, tool_bin=SHIM_BIN)
+        self.assertTrue(rm.is_symlink())
+        self.assertEqual(rm.resolve(), (self.real / 'rm').resolve())
 
 
 if __name__ == '__main__':

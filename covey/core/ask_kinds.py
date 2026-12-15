@@ -360,6 +360,22 @@ def high_risk_kinds(questions, extra_questions=()) -> tuple[str, ...]:
     return tuple(key for key in ORDER if key in found)
 
 
+# An answer that holds back (不、先不、等…) or goes ahead: ``polarity``.
+NO_WORDS = re.compile(r"不|别|先等|再等|暂缓|暂停|停|取消|跳过|保持现状|否|算了")
+YES_WORDS = re.compile(r"做|开|同意|可以|好|要|合|按推荐|是|继续|直接|照|行|用")
+
+
+def polarity(text) -> str:
+    """``no`` for an answer that holds back (不、先不、等…), ``yes`` for one that goes ahead, '' for neither: what an
+    option's label or the owner's words say (app/questions/question_dedup.py, core/device_access.py ``approval``)."""
+    text = " ".join(str(text or "").split())
+    if not text:
+        return ""
+    if NO_WORDS.search(text):
+        return "no"
+    return "yes" if YES_WORDS.search(text) else ""
+
+
 def delegate_refusal(questions, extra_questions=()) -> str:
     """Why one-click delegation is refused for ``questions`` ('' when allowed): requires one question with at least two
     options and zero high-risk items across the whole card."""

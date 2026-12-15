@@ -195,7 +195,7 @@ def guard_settings(home="") -> dict:
     every Bash, Read and Grep call; with the ``home`` the turn started from, Glob too and the home-search rule in the same
     process (``home_search_settings``'s, one hook instead of two)."""
     from covey.core.paths import entry_script
-    command = shlex.join([sys.executable, "-B", str(entry_script("covey_danger_guard.py")), "--hook", "claude",
+    command = shlex.join([sys.executable, "-I", "-B", str(entry_script("covey_danger_guard.py")), "--hook", "claude",
                           *(["--home", str(home)] if home else [])])
     tools = ("Bash", "Read", "Grep", *(("Glob",) if home else ()))
     return {"PreToolUse": [{"matcher": "|".join(tools), "hooks": [{"type": "command", "command": command}]}]}

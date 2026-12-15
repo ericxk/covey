@@ -22,7 +22,7 @@ from covey.app.project import project_lead, project_loop
 from covey.app.clicks.cards import Cards
 from covey.app.project.project_facts import facts
 from covey.app.project.project_loop import ProjectLoop
-from covey.core import butler, failure, placement, projects, quota_hold
+from covey.core import butler, fact_check, failure, placement, projects, quota_hold
 from covey.core.jobs import find_job_record, job_key, topic_job_records
 from covey.core.state import write_json
 from covey.core.topics import load_topic
@@ -1640,6 +1640,21 @@ class ReceiptTest(Case):
         self.assertEqual(item["text"], "T41 的任务 #41 做完：改好了，测试全部通过"
                          "（实查提醒：提到的 `core/gone.py` 在本机没找到；说测试通过了，但这一轮没跑过测试命令，请再核对一下。）"
                          f"（全文 {path}）")
+
+    def test_long_paths_shorten_the_summary_and_the_artifacts_never_the_fact_check_line(self):
+        self.thread(THREAD, "迁移", 41)
+        deep = "/m/" + "very-long-directory-name/" * 20
+        checkpoint = self.state / "cp-long.json"
+        checkpoint.write_text(json.dumps({"artifacts": [f"{deep}report.md", f"{deep}stress.log"]}), encoding="utf-8")
+        found = {"files": {"named": 2, "unfound": [f"{deep}a.py", f"{deep}b.py"]},
+                 "commits": {"named": 2, "unknown": ["0bad0bad1", "0bad0bad2"]},
+                 "tests": {"claimed": True, "ran": False}, "cut": False, "ms": 3}
+        self.after(self.job(THREAD, final_text="结论" * 1000, fact_check=found, checkpoint_path=str(checkpoint)))
+        [item] = project_loop.unread(self.state, PID)
+        self.assertLessEqual(len(item["text"]), project_loop.RECEIPT_CHARS)
+        self.assertIn(fact_check.note(found), item["text"])
+        self.assertIn("；产物：report.md、stress.log", item["text"])  # Their paths left the summary too little room.
+        self.assertTrue(item["text"].endswith(f"（全文 {self.state / 'result-files' / (job_key('om_t1', 41) + '.md')}）"))
 
     def test_a_long_replys_summary_is_cut_to_300_and_the_path_stays_whole(self):
         self.thread(THREAD, "迁移", 41)

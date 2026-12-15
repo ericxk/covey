@@ -227,6 +227,112 @@ class FactCheckTest(unittest.TestCase):
             self.assertEqual(fact_check.settle(ctx, job, "改了 core/gone.py", logs.append), "")  # Git stuck on a disk.
         self.assertIn("fact check of job #5 still running after 0.05s: the reply goes without its note", logs)
 
+    def test_a_long_reply_or_command_is_searched_in_linear_time(self):
+        # Inputs that took 0.2-6.9 s before each part of the patterns started only where a word does.
+        for text in ("1" * 10000 + "x", "1,1" * 5000 + "x", "测试" + "1" * 10000):
+            with self.subTest(text=text[:12]):
+                started = time.monotonic()
+                fact_check._claims(text)
+                self.assertLess(time.monotonic() - started, 0.1)
+        for command in ("a" * 10000 + "x", "python3 " + "test_" * 5000 + "x", "python" * 5000, "node " * 2000 + "x",
+                        "python3 " + "-a " * 3000 + "x", "verify" * 5000, "check_" + "a" * 20000, "a/" * 10000 + "b"):
+            with self.subTest(command=command[:12]):
+                trace = ToolTrace()
+                self.step(trace, command, 1)
+                started = time.monotonic()
+                fact_check.check("测试全部通过。", trace=trace)
+                self.assertLess(time.monotonic() - started, 0.1)
+                started = time.monotonic()
+                fact_check._named(command)
+                self.assertLess(time.monotonic() - started, 0.1)
+
+    def test_a_failed_command_or_a_checkpoint_write_ran_no_test(self):
+        for title, status in (("执行命令", "failed"), ("更新检查点", "completed")):
+            with self.subTest(title=title):
+                found = fact_check.check("测试全部通过。", trace={"steps": {1: {"title": title, "status": status,
+                                                                            "detail": "python3 -m pytest tests -q"}}})
+                self.assertFalse(found["tests"]["ran"])
+        for detail, ran in (("node a.js; echo --test", False), ("cd web && node --import x.mjs --test a.test.mjs", True)):
+            with self.subTest(detail=detail):
+                found = fact_check.check("测试全部通过。", trace={"steps": {1: {"title": "执行命令", "detail": detail}}})
+                self.assertEqual(found["tests"]["ran"], ran)
+
+    def test_a_short_id_several_objects_share_is_known_and_a_short_answer_from_git_says_nothing(self):
+        def git(lines):
+            return mock.patch.object(fact_check.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=lines))
+        with git("0bad0bad ambiguous\n0bad0bae missing\n"):
+            self.assertEqual(fact_check._git_known("/r", ["0bad0bad", "0bad0bae"], 1.0), {"0bad0bad"})
+        with git("0bad0bad ambiguous\n"):
+            self.assertIsNone(fact_check._git_known("/r", ["0bad0bad", "0bad0bae"], 1.0))
+        self.assertEqual(fact_check.check(f"提交 {self.head[:7]}", workdir=str(self.root))["commits"]["unknown"], [])
+
+    def test_a_long_path_is_shown_by_its_end(self):
+        name = "a/" * 40 + "gone.py"
+        said = fact_check.note({"files": {"named": 1, "unfound": [name]}, "commits": {"named": 0, "unknown": []},
+                                "tests": {"claimed": False, "ran": False}})
+        self.assertIn(f"`…{name[1 - fact_check.ITEM_CHARS:]}`", said)
+
+    def test_a_repository_this_turn_asked_for_counts_before_it_is_the_topics(self):
+        state, other = self.root / "state", self.root / "other"
+        state.mkdir()
+        other.mkdir()
+        init_git_repo(other)
+        (other / "x.txt").write_text("x")
+        commit_all(other)
+        theirs = run_git(other, "rev-parse", "HEAD").strip()  # Whole: a short one may be digits alone.
+        ctx = mock.Mock(state_dir=state, workdir=str(self.root), device="", topic_id="t1")
+        job = make_job(job_id=7, message_id="", topic_id="t1")
+        job.tool_trace = ToolTrace()
+        upsert_job_record(state, "7", job_id=7, topic_id="t1", status="done")
+        before = find_job_record(state, "7")["updated_at"]
+        with mock.patch.object(fact_check, "read_topic", return_value={}):
+            self.assertIn(theirs, fact_check.settle(ctx, job, f"提交 {theirs}", lambda line: None))
+            fact_check.topic_repos.add_request(fact_check.topic_repos.task_dir_of(state, job),
+                                               {"name": "other", "path": str(other), "mode": "read"})
+            self.assertEqual(fact_check.settle(ctx, job, f"提交 {theirs}", lambda line: None), "")
+        record = find_job_record(state, "7")  # Under the job's key; an ended job's time stays as it was.
+        self.assertEqual((record[fact_check.FIELD]["commits"]["unknown"], record["updated_at"]), ([], before))
+
+    def test_the_note_goes_under_an_answer_card_and_a_direct_answer_shows_it(self):
+        from covey.app.turns import answer_cards, saved_send
+        from covey.cards.answer_card import FACT_CHECK_ID, details
+        from support import make_context
+
+        line = "（实查提醒：提到的 `core/gone.py` 在本机没找到，请再核对一下。）"
+        [element] = answer_cards.notes(self.root, {"fact_note": line})
+        self.assertEqual((element["element_id"], element["content"]), (FACT_CHECK_ID, line))
+        self.assertEqual(details([{"element_id": "answer_change"}, {"element_id": "answer_acceptance"}, element])[0],
+                         element)  # Never folded.
+        self.assertEqual(answer_cards.notes(self.root, {"fact_note": ""}), [])
+        ctx = make_context(self.root, topic_id="d1")
+        plain = saved_send.plan(ctx, 3, "done", mock.Mock(text="答案"), "答案", key="k", file=False, top=False,
+                                tail=[element], head=[], bare=True, files=False, upload_status=None, plain=True)
+        self.assertIn(line, str(plain.tail))
+        found = {"files": {"named": 1, "unfound": ["core/gone.py"]}, "commits": {"named": 0, "unknown": []},
+                 "tests": {"claimed": False, "ran": False}}
+        again = saved_send.record_job({fact_check.FIELD: found}, make_job(job_id=9, message_id="om_r"), harness=None,
+                                      cards=None, ctx=ctx, log=lambda line: None)
+        self.assertEqual(again.fact_note, line)  # A redelivery's card has it from the record.
+
+    def test_an_outside_channels_saved_reply_goes_with_the_note_unless_the_conversation_is_someone_elses(self):
+        from types import SimpleNamespace
+
+        from covey.app.turns import turn_delivery
+
+        line = "（实查提醒：说测试通过了，但这一轮没跑过测试命令，请再核对一下。）"
+        job = make_job(job_id=8, message_id="om_x", topic_id="t1")
+        job.fact_note = line
+        delivery = SimpleNamespace(job=job, ctx=SimpleNamespace(), turn=SimpleNamespace(status="done", verified_delivery=object()),
+                                   prefix="p", isolated_external=False, polished_text=None, answer_message="",
+                                   runtime=SimpleNamespace(in_runner=False, log=lambda line: None))
+        for isolated, text in ((False, f"答案\n\n{line}"), (True, "答案")):
+            delivery.isolated_external = isolated
+            with mock.patch.object(turn_delivery, "saved_delivery_key", return_value="k"), \
+                    mock.patch.object(turn_delivery.web_sync, "page_url", return_value=""), \
+                    mock.patch.object(turn_delivery.saved_send, "send_plain_saved", return_value=(True, "m")) as sent:
+                turn_delivery.TurnDelivery._send_plain(delivery, turn_delivery._Sent(), "显示", "答案", True, False)
+            self.assertEqual(sent.call_args.args[3], text)
+
 
 if __name__ == "__main__":
     unittest.main()

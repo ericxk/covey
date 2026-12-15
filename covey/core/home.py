@@ -682,6 +682,7 @@ shimdir=${0%/*}
 git=
 oifs=$IFS
 IFS=:
+set -f
 for d in $PATH; do
   [ -n "$d" ] || d=.
   [ "$d" = "$shimdir" ] && continue
@@ -690,6 +691,7 @@ for d in $PATH; do
   git=$d/git
   break
 done
+set +f
 IFS=$oifs
 [ -n "$git" ] || { echo "git: command not found" >&2; exit 127; }
 export GIT_PAGER=cat
@@ -732,6 +734,7 @@ shimdir=${0%/*}
 real=
 oifs=$IFS
 IFS=:
+set -f
 for d in $PATH; do
   [ -n "$d" ] || d=.
   [ "$d" = "$shimdir" ] && continue
@@ -740,13 +743,14 @@ for d in $PATH; do
   real=$d/$name
   break
 done
+set +f
 IFS=$oifs
 [ -n "$real" ] || { echo "$name: command not found" >&2; exit 127; }
 [ -n "$COVEY_HOME" ] || exec "$real" "$@"
 [ -f "{bin}/covey_danger_guard.py" ] || exec "$real" "$@"
 ask=0
 case "$name" in
-  rm) for a; do case "$a" in --) break ;; --recursive) ask=1 ;; --*) ;; -*[rR]*) ask=1 ;; esac; done ;;
+  rm) for a; do case "$a" in --) break ;; --r*) case --recursive in "$a"*) ask=1 ;; esac ;; --*) ;; -*[rR]*) ask=1 ;; esac; done ;;
   lark-cli) for a; do case "$a" in im|mail|api) ask=1 ;; esac; done ;;
 esac
 [ "$ask" = 1 ] || exec "$real" "$@"
@@ -827,7 +831,9 @@ def ensure_shim(root=None, *, tool_bin=None, force=False) -> Path | None:
 
 
 def _write_shim(target, text, tool_bin, script, force, mark="", require_text="") -> None:
-    if target.exists() and not target.is_symlink() and mark:
+    if mark and target.is_symlink():
+        return  # The owner's own link (``git -> /custom/git``): Covey's shims are plain files.
+    if target.exists() and mark:
         if mark not in target.read_text(encoding="utf-8", errors="replace"):
             return  # Not ours.
     if not force and target.is_file():

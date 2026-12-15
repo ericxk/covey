@@ -681,7 +681,7 @@ class PrivateHome(TempHome):
         (budget_hook.py: its state at the top of the home and its count beside it, both gone with the home)."""
         data = {name: spec for name, spec in hooks.items() if name not in (BUDGET_NAME, GUARD_NAME)}
         if self.guard:
-            command = " ".join(shlex.quote(str(part)) for part in (sys.executable, "-B", entry_script("covey_danger_guard.py"),
+            command = " ".join(shlex.quote(str(part)) for part in (sys.executable, "-I", "-B", entry_script("covey_danger_guard.py"),
                                                                      "--hook", "agy"))
             data[GUARD_NAME] = {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "timeout": 10,
                                                                            "command": command}]}]}

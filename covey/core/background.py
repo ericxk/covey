@@ -11,6 +11,9 @@ RECORDS = "records-warmup"  # The job and question stores caught up (app/turns/r
 # A 做完了 relay waiting for the others of its chat to go out with them (app/butler/relay_send.py send_merged): waited for after
 # the topic is freed, as the uploads are.
 RELAY = "relay-merge"
+# A turn's reply looked at (core/fact_check.py settle): what it found goes on the job's record, waited for a short while
+# after the topic is freed.
+FACT_CHECK = "fact-check"
 # The Bridge's own, with the 本机实时通道 on (app/turns/live.py); not task runners' work, none waited for: the copy of the files the web
 # page and the boards read, looked at behind them (core/file_cache.py).
 FILE_CACHE = "file-cache"

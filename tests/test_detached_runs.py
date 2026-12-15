@@ -1567,11 +1567,13 @@ class BridgeSideTests(UnifiedCase):
         order = []
         upload = threading.Thread(target=lambda: (time.sleep(0.3), order.append("uploaded")), name="artifact-upload")
         update = threading.Thread(target=lambda: (time.sleep(0.1), order.append("card")), name="card-updates")
-        upload.start(), update.start()
+        # A reply's 实查 writes its finding to the job's record after the topic is freed, as the uploads go on.
+        looked = threading.Thread(target=lambda: (time.sleep(0.2), order.append("looked")), name="fact-check")
+        upload.start(), update.start(), looked.start()
         task_runner._wait_background(before, uploads=False)
         order.append("done")
         task_runner._wait_background(before)
-        self.assertEqual(order, ["card", "done", "uploaded"])
+        self.assertEqual(order, ["card", "done", "looked", "uploaded"])
 
     def test_a_runner_that_ends_after_its_job_began_is_not_started_again(self):
         app, ctx, job = self.unstarted_job()

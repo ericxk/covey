@@ -65,12 +65,12 @@ import time
 from pathlib import Path
 
 import covey.core.env as cenv
-from covey.core import device_reap, devices
+from covey.core import ask_kinds, device_reap, devices
 from covey.core import device_transport as dt
 from covey.core.harness import CONSULT, LEAD, PROXY, READ
 from covey.core.run_dir import DEVICE_TURN, DEVICES
-from covey.core.shell_words import (ASSIGNMENT, DEPTH_MAX, SHELLS, SSH_VALUED, WRAPPERS, program, shell_script, short_has,
-                                     skip_options, split_script, subcommand)
+from covey.core.shell_words import (ASSIGNMENT, DEPTH_MAX, SHELLS, SSH_VALUED, TOO_DEEP, WRAPPERS, program, shell_script,
+                                     short_has, skip_options, split_script, subcommand)
 from covey.core.state import atomic_write_bytes, ensure_private_dir, read_object, write_json
 from covey.core.text import redact
 
@@ -377,7 +377,7 @@ def _look(argv, depth, plain) -> str:
         words = words[1:]  # ``FOO=1 rm -rf x``
     if not words:
         return ""
-    if depth > DEPTH_MAX:
+    if depth > DEPTH_MAX or words[0] == TOO_DEEP:
         return "命令套了太多层，看不清要做什么"
     name, rest = program(words[0]), words[1:]
     if name in WRAPPERS:
@@ -601,6 +601,21 @@ ASK_FIRST = ("这条命令要先问用户（{what}）：先用问题卡问用户
 APPROVAL_SAID = 120  # Characters of the owner's answer an audit line keeps.
 
 
+def _declined(question, words) -> bool:
+    """Whether the owner's ``words`` for ``question`` say no: a picked option whose ``grants_approval`` is False, or
+    (without one) whose label or the words themselves hold back (core/ask_kinds.py ``polarity``)."""
+    options = {str(option.get("label") or "").strip(): option for option in question.get("options") or ()
+               if isinstance(option, dict)}
+    for word in words:
+        option = options.get(word.strip())
+        if option is not None and isinstance(option.get("grants_approval"), bool):
+            if not option["grants_approval"]:
+                return True
+        elif ask_kinds.polarity(word) == "no":
+            return True
+    return False
+
+
 def _answered(record, question) -> list:
     """The owner's choices and words for ``question`` of ``record``, [] when he left it unanswered."""
     found = ((record.get("answers") or {}).get(str(question.get("id") or "")) or {}).get("answers")
@@ -608,7 +623,7 @@ def _answered(record, question) -> list:
     return [] if all(word.startswith(SKIPPED_START) for word in words) else words
 
 
-def _approval_records(turn: Turn, given, token) -> list:
+def _approval_records(turn: Turn, given, token, flag) -> list:
     """The question records ``given`` may name: the one of ``token``, else this topic's with a question of that id, the
     latest answered first. ``Refused`` when there is none, or the token's is another topic's."""
     folder = Path(turn.state_dir) / "questions"
@@ -624,26 +639,29 @@ def _approval_records(turn: Turn, given, token) -> list:
     records = [record for _, record in JsonDirectoryStore(folder).query(topic_id=turn.topic)
                if any(isinstance(q, dict) and str(q.get("id") or "") == given for q in record.get("questions") or ())]
     if not records:
-        raise Refused(f"本话题里没有 id 是「{given}」的问题：--approved 写本话题问题卡里那道题的 id，等用户答了再用")
+        raise Refused(f"本话题里没有 id 是「{given}」的问题：{flag}后面写本话题问题卡里那道题的 id，等用户答了再用")
     return sorted(records, key=lambda item: float(item.get("answered_at") or item.get("created_at") or 0), reverse=True)
 
 
-def approval(turn: Turn, given) -> dict:
+def approval(turn: Turn, given, local=False) -> dict:
     """What lets a dangerous command run (G4): ``given`` (``--approved``) names a question of this turn's topic the owner
     himself answered: the id the topic gave it in its checkpoint's ``questions`` (the latest such answer), its record's
     token, or ``<token>-<n>`` for its n-th question. Read from the Bridge's question records (``<state>/questions/``):
     the record's topic is this turn's, its status ``answered``, its ``answer_by`` the owner's (not the butler's, a
     lead's or a group member's), not answered with feedback alone or set aside, and the question itself answered (not
-    skipped). Its basis, which the audit keeps: ``{answer, question, index, id, answered_at, channel, said}``.
+    skipped), with picks and words that do not say no (``_declined``): only the owner's own answer counts, never their
+    feedback, a question they handed back (交给你定), set aside, or one the night's auto-advance answered. ``local``: asked
+    for 本机高危命令拦截 (core/danger_guard.py), whose refusals name ``COVEY_APPROVED`` instead of ``--approved``.
+    Its basis, which the audit keeps: ``{answer, question, index, id, answered_at, channel, said}``.
     ``Refused`` saying why not. A question record the topic's own Harness forged under the state directory would pass:
     the check is of where the answer came from as the Bridge recorded it, not of a secret."""
     given = str(given or "").strip()
     if turn.task_dir is None or not turn.topic:
-        raise Refused("不在话题的任务里，核对不了用户的回答；要在设备上做这件事，请用户自己 ssh 过去")
+        raise Refused("不在话题的任务里，核对不了用户的回答" + ("" if local else "；要在设备上做这件事，请用户自己 ssh 过去"))
     entry = QUESTION_ENTRY.fullmatch(given)
     token = entry.group(1) if entry else given if QUESTION_TOKEN.fullmatch(given) else ""
     why = ""
-    for record in _approval_records(turn, given, token):
+    for record in _approval_records(turn, given, token, "COVEY_APPROVED=" if local else "--approved "):
         questions = [q for q in record.get("questions") or () if isinstance(q, dict)]
         if entry:
             index = int(entry.group(2))
@@ -656,12 +674,14 @@ def approval(turn: Turn, given) -> dict:
         elif by.get("party") != OWNER_PARTY:
             who = {"butler": "管家", "lead": "负责人", "bridge": "夜间自动推进"}.get(str(by.get("party") or ""), "不是用户的人")
             why = why or f"「{given}」不是用户本人答的（{who}答的），不能放行；要用户自己答"
-        elif record.get("response_kind") in ("feedback", "set_aside"):
-            why = why or f"用户没有答「{given}」（只写了补充说明或点了不处理），不能放行"
+        elif str(record.get("response_kind") or "answer") != "answer" or by.get("channel") == "auto":
+            why = why or f"用户没有亲自答「{given}」（只写了补充说明、交给你定、点了不处理，或是夜间自动推进答的），不能放行"
         else:
             for index, question in chosen:
                 words = _answered(record, question)
-                if words:
+                if words and _declined(question, words):
+                    why = why or f"用户对「{given}」答的是不同意（{redact(' / '.join(words))[:APPROVAL_SAID]}），不能放行"
+                elif words:
                     return {"answer": given, "question": str(record.get("token") or token), "index": index,
                             "id": str(question.get("id") or ""), "answered_at": record.get("answered_at"),
                             "channel": str(by.get("channel") or ""),
