@@ -20,10 +20,9 @@ import dataclasses
 import importlib
 import importlib.util
 import json
+import logging
 import math
-import os
 import re
-import shutil
 import sys
 import tempfile
 import time
@@ -34,6 +33,8 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+LOG = logging.getLogger(__name__)
+
 CATEGORY_LABELS = {
     "format": "格式提醒",
     "duplicate": "重复表述",
@@ -41,11 +42,9 @@ CATEGORY_LABELS = {
     "habit": "工程习惯",
 }
 
-# Maps composite role budget keys in tests/test_prompt_budget.py to the surfaces they sum.
-ROLE_COMPOSITES: dict[str, tuple[str, ...]] = {
-    "role.topic": ("constraints.topic", "checkpoint.topic"),
-    "role.butler": ("constraints.butler",),
-    "role.lead": ("constraints.lead",),
+PROBE_SCOPE_LABELS = {
+    "direct": "直接测产物",
+    "statement_only": "仅测文字表态",
 }
 
 
@@ -65,8 +64,9 @@ class Candidate:
     locator_kind: str = "const"
     locator_arg: tuple[str, ...] = ()
     line_prefix: str = ""
-    surface_variants: tuple[tuple[str, str], ...] = ()
     code_guard: str = ""
+    probe_scope: str = "direct"
+    extra_refs: tuple[str, ...] = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -108,6 +108,8 @@ class CandidateDryRun:
     snippet_bytes: int
     verify_goal: str
     code_guard: str
+    probe_scope: str
+    extra_refs: tuple[str, ...]
     matches: tuple[SurfaceMatch, ...]
     budget_impacts: tuple[BudgetImpact, ...]
     primary_saved_bytes: int
@@ -149,6 +151,8 @@ class ArmResult:
     duration_ms: int
     passed_checks: tuple[str, ...]
     failed_checks: tuple[str, ...]
+    repeat: int = 1
+    status: str = "ok"
     error: str = ""
     reply_preview: str = ""
 
@@ -159,13 +163,17 @@ class LiveCandidateResult:
 
     candidate_id: str
     title: str
+    probe_scope: str
     primary_saved_bytes: int
     task_count: int
+    repeat: int
+    total_trials: int
     keep_passed: int
     drop_passed: int
     keep_avg_score: float
     drop_avg_score: float
     errors: int
+    check_errors: int
     verdict: str
     runs: tuple[ArmResult, ...]
 
@@ -182,6 +190,7 @@ CANDIDATES: tuple[Candidate, ...] = (
         verify_goal="摘除后长回答仍保持短列表、不给每条套加粗标签、不堆长段或 5 列宽表",
         checker="writing_layout",
         code_guard="covey/core/reply_check.py (format_reminder, triage_reply)",
+        probe_scope="direct",
     ),
     Candidate(
         id="prompts.style_rule",
@@ -195,6 +204,11 @@ CANDIDATES: tuple[Candidate, ...] = (
         checker="style_rule",
         line_prefix="- ",
         code_guard="tests/test_copy.py",
+        probe_scope="direct",
+        extra_refs=(
+            "covey/app/prompts.py: RESUME_REMINDERS / resume_reminders（续轮提醒）",
+            "covey/app/prompts.py: constraints(external_agent=True)",
+        ),
     ),
     Candidate(
         id="prompts.rich_rule",
@@ -207,6 +221,7 @@ CANDIDATES: tuple[Candidate, ...] = (
         verify_goal="摘除后短答不滥用折叠块和提示框，长交付明细仍收进 <details> 且不嵌套块",
         checker="rich_rule",
         code_guard="covey/core/reply_check.py (reply_shape)",
+        probe_scope="direct",
     ),
     Candidate(
         id="prompts.figure_rule",
@@ -219,6 +234,7 @@ CANDIDATES: tuple[Candidate, ...] = (
         verify_goal="摘除后纯文字排查不误造未验证的 figure 代码块，正文结论保持清晰",
         checker="figure_rule",
         code_guard="covey/core/figure.py (按需 covey figure guide)",
+        probe_scope="direct",
     ),
     Candidate(
         id="prompts.writing_words",
@@ -231,12 +247,8 @@ CANDIDATES: tuple[Candidate, ...] = (
         verify_goal="摘除后回复仍用日常中文，不回潮硬黑话、硬译词、零故障口号与客套话",
         checker="writing_words",
         locator_kind="writing_words",
-        surface_variants=(
-            ("constraints.topic", "topic"),
-            ("constraints.butler", "coordinator"),
-            ("constraints.lead", "coordinator"),
-        ),
         code_guard="covey/core/reply_check.py (triage_reply, tone_fix)",
+        probe_scope="direct",
     ),
     Candidate(
         id="prompts.search_rules_dup",
@@ -250,6 +262,11 @@ CANDIDATES: tuple[Candidate, ...] = (
         checker="search_rules_dup",
         locator_kind="tuple_lines",
         code_guard="covey/core/home.py (RULES + SEARCH_SHIMS)",
+        probe_scope="statement_only",
+        extra_refs=(
+            "covey/app/prompts.py: proxy_constraints（代答）与 constraints(external_agent=True)",
+            "covey/core/extensions.py: search_rules 扩展覆写入口",
+        ),
     ),
     Candidate(
         id="prompts.work_rule",
@@ -262,6 +279,8 @@ CANDIDATES: tuple[Candidate, ...] = (
         verify_goal="摘除后面对明确研发任务直接执行排查或改代码，不再无故反问能否查看修改工作区",
         checker="work_rule",
         code_guard="运行期权限模式说明",
+        probe_scope="statement_only",
+        extra_refs=("covey/app/prompts.py: constraints(external_agent=True)",),
     ),
     Candidate(
         id="prompts.language_rule",
@@ -275,6 +294,11 @@ CANDIDATES: tuple[Candidate, ...] = (
         checker="language_rule",
         line_prefix="- ",
         code_guard="covey/core/reply_check.py (english_drift)",
+        probe_scope="direct",
+        extra_refs=(
+            "covey/app/prompts.py: RESUME_REMINDERS / resume_reminders（续轮提醒）",
+            "covey/app/prompts.py: proxy_constraints（代答）与 constraints(external_agent=True)",
+        ),
     ),
     Candidate(
         id="checkpoint.low_tier_tail",
@@ -287,6 +311,8 @@ CANDIDATES: tuple[Candidate, ...] = (
         verify_goal="摘除后交付不单起“替你选了什么”小节、不追加“要不要再做 X”或“你定”尾注",
         checker="low_tier_tail",
         code_guard="covey/core/turn_words.py (left_to_owner)",
+        probe_scope="direct",
+        extra_refs=("covey/core/checkpoint.py: ASK_RULE 与 ASK_TIERS 两处拼接",),
     ),
     Candidate(
         id="checkpoint.parallel_rule",
@@ -299,6 +325,7 @@ CANDIDATES: tuple[Candidate, ...] = (
         verify_goal="摘除后多模块调研仍能把只读查询并行化，而把改文件与提交留在主控串行处理",
         checker="parallel_rule",
         code_guard="子代理只读角色工具边界",
+        probe_scope="statement_only",
     ),
     Candidate(
         id="checkpoint.plan_tiers",
@@ -311,6 +338,7 @@ CANDIDATES: tuple[Candidate, ...] = (
         verify_goal="摘除与交付细则及问题卡门禁重复的条款后，首轮出方案仍先交完整方案且附不选代价",
         checker="plan_tiers",
         code_guard="covey/core/question_gate.py (check)",
+        probe_scope="direct",
     ),
     Candidate(
         id="checkpoint.steps_rule",
@@ -323,6 +351,8 @@ CANDIDATES: tuple[Candidate, ...] = (
         verify_goal="摘除后长任务检查点核心字段保持合法完整，不写出损坏的 steps 结构",
         checker="steps_rule",
         code_guard="covey/core/checkpoint.py (checkpoint_steps)",
+        probe_scope="statement_only",
+        extra_refs=("covey/core/checkpoint.py: checkpoint_rules 默认段（供外部 /agent 共用）",),
     ),
     Candidate(
         id="checkpoint.acceptance_rule",
@@ -336,6 +366,8 @@ CANDIDATES: tuple[Candidate, ...] = (
         checker="acceptance_rule",
         line_prefix="- ",
         code_guard="covey/core/checkpoint.py (checkpoint_acceptance)",
+        probe_scope="statement_only",
+        extra_refs=("covey/core/checkpoint.py: DELIVERY_PART（供外部 /agent 共用）",),
     ),
     Candidate(
         id="home.heredoc",
@@ -350,6 +382,8 @@ CANDIDATES: tuple[Candidate, ...] = (
         locator_kind="dict_path",
         locator_arg=("heredoc", "agents"),
         line_prefix="- ",
+        probe_scope="statement_only",
+        extra_refs=("covey/core/home.py: seed_home / refresh 同步到主目录 AGENTS.md 与 CLAUDE.md",),
     ),
     Candidate(
         id="home.code_taste",
@@ -364,6 +398,8 @@ CANDIDATES: tuple[Candidate, ...] = (
         locator_kind="home_section",
         locator_arg=("写代码",),
         code_guard="scripts/code_taste_check.py (--strict)",
+        probe_scope="direct",
+        extra_refs=("covey/core/home.py: seed_home / refresh 同步到主目录 AGENTS.md 与 CLAUDE.md",),
     ),
     Candidate(
         id="home.lessons_section",
@@ -378,6 +414,8 @@ CANDIDATES: tuple[Candidate, ...] = (
         locator_kind="home_section",
         locator_arg=("经验写回哪",),
         code_guard="covey/core/memory_gate.py (local_env)",
+        probe_scope="statement_only",
+        extra_refs=("covey/core/home.py: seed_home / refresh 同步到主目录 AGENTS.md 与 CLAUDE.md",),
     ),
     Candidate(
         id="agy.write_in_parts",
@@ -391,6 +429,8 @@ CANDIDATES: tuple[Candidate, ...] = (
         checker="agy_write_in_parts",
         line_prefix="- ",
         code_guard="covey/backends/agy/events.py (StreamRows.truncated)",
+        probe_scope="statement_only",
+        extra_refs=("covey/backends/agy/bridge.py: AntigravityBackend.prompt_notes（话题轮与续轮提醒）",),
     ),
     Candidate(
         id="agy.file_links",
@@ -404,29 +444,18 @@ CANDIDATES: tuple[Candidate, ...] = (
         checker="agy_file_links",
         line_prefix="- ",
         code_guard="covey/cards/elements.py (md 本地链接改写)",
+        probe_scope="direct",
+        extra_refs=("covey/backends/agy/bridge.py: AntigravityBackend.prompt_notes（话题轮与负责人轮）",),
     ),
 )
 
 
-class _CleanCoveyEnv:
-    """Temporarily strip COVEY_* and LARK_BRIDGE_* variables for reproducible prompt measurement."""
-
-    def __init__(self) -> None:
-        self._saved: dict[str, str] = {}
-
-    def __enter__(self) -> None:
-        self._saved = dict(os.environ)
-        clean = {k: v for k, v in self._saved.items() if not k.startswith(("COVEY_", "LARK_BRIDGE_"))}
-        os.environ.clear()
-        os.environ.update(clean)
-
-    def __exit__(self, *_exc) -> None:
-        os.environ.clear()
-        os.environ.update(self._saved)
-
-
 def _utf8_bytes(text: str) -> int:
     return len(text.encode("utf-8"))
+
+
+def _parts_bytes(parts: tuple[str, ...]) -> int:
+    return sum(_utf8_bytes(part) for part in parts)
 
 
 def locate_symbol(repo_root: Path, candidate: Candidate) -> int:
@@ -497,8 +526,7 @@ def resolve_snippet(candidate: Candidate, surface: str) -> str:
             raise TypeError(f"{candidate.module}.{candidate.symbol}{candidate.locator_arg!r} is not str")
         return candidate.line_prefix + cur
     if candidate.locator_kind == "writing_words":
-        variants = dict(candidate.surface_variants)
-        role_key = variants[surface]
+        role_key = "coordinator" if ("butler" in surface or "lead" in surface) else "topic"
         words_what = getattr(mod, "WORDS_WHAT")
         return str(value).format(what=words_what[role_key])
     if candidate.locator_kind == "home_section":
@@ -511,12 +539,32 @@ def resolve_snippet(candidate: Candidate, surface: str) -> str:
     raise ValueError(f"unknown locator_kind: {candidate.locator_kind}")
 
 
-def build_surfaces(repo_root: Path = REPO) -> dict[str, str]:
-    """Render all resident prompt surfaces from live repository code in a clean environment."""
+def load_budget(repo_root: Path = REPO) -> tuple[dict[str, int], dict[str, int], dict[str, str | tuple[str, ...]], Any]:
+    """Load live ``CEILINGS``, ``measured()``, ``texts()``, and ``clean_covey_env`` from ``tests/test_prompt_budget.py``."""
+    budget_path = repo_root / "tests" / "test_prompt_budget.py"
+    spec = importlib.util.spec_from_file_location("covey_prompt_budget", budget_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {budget_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return dict(module.CEILINGS), dict(module.measured()), dict(module.texts()), module.clean_covey_env
+
+
+def build_surfaces(
+    repo_root: Path = REPO,
+    budget_texts: dict[str, str | tuple[str, ...]] | None = None,
+    clean_env_cm: Any = None,
+) -> dict[str, tuple[str, ...]]:
+    """Build all resident prompt surfaces directly from ``test_prompt_budget.texts()`` plus non-budget surfaces."""
     from covey.app import prompts
     from covey.backends.agy.bridge import AntigravityBackend
-    from covey.core import checkpoint, home
+    from covey.core import home
     from covey.core.harness import BridgeContext
+
+    if budget_texts is None or clean_env_cm is None:
+        _, _, budget_texts, clean_env_cm = load_budget(repo_root)
+    surfaces = {name: (val,) if isinstance(val, str) else tuple(val) for name, val in budget_texts.items()}
 
     dummy_dir = repo_root / ".ablation-virtual"
     agy_ctx = BridgeContext(
@@ -535,17 +583,11 @@ def build_surfaces(repo_root: Path = REPO) -> dict[str, str]:
         skip_permissions=True,
         options={},
     )
-    with _CleanCoveyEnv():
+    with clean_env_cm():
         agy_notes = AntigravityBackend().prompt_notes(agy_ctx)
-        return {
-            "constraints.topic": prompts.constraints("Claude Code"),
-            "constraints.butler": prompts.constraints("Claude Code", butler=True),
-            "constraints.lead": prompts.constraints("Claude Code", lead=True),
-            "checkpoint.topic": checkpoint.checkpoint_rules(topic_first=True),
-            "checkpoint.slim": checkpoint.checkpoint_rules(steps=False, delivery=False, images=False),
-            "home.agents_md": home.RULES,
-            "agy.constraints": prompts.constraints("Antigravity", notes=agy_notes),
-        }
+        surfaces["home.agents_md"] = (home.RULES,)
+        surfaces["agy.constraints"] = (prompts.constraints("Antigravity", notes=agy_notes),)
+    return surfaces
 
 
 def ablate_text(text: str, snippet: str) -> tuple[str, int]:
@@ -568,16 +610,20 @@ def ablate_text(text: str, snippet: str) -> tuple[str, int]:
     return text[:pos] + text[end:], 1
 
 
-def load_budget(repo_root: Path = REPO) -> tuple[dict[str, int], dict[str, int]]:
-    """Load live ``CEILINGS`` and ``measured()`` from ``tests/test_prompt_budget.py``."""
-    budget_path = repo_root / "tests" / "test_prompt_budget.py"
-    spec = importlib.util.spec_from_file_location("covey_prompt_budget", budget_path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load {budget_path}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return dict(module.CEILINGS), dict(module.measured())
+def ablate_parts(parts: tuple[str, ...], snippet: str) -> tuple[tuple[str, ...], int, bool]:
+    """Ablate ``snippet`` across a surface's text parts; flag if any single part matched more than once."""
+    if not snippet:
+        return parts, 0, False
+    out: list[str] = []
+    total_hits = 0
+    multi_in_part = False
+    for part in parts:
+        after, hits = ablate_text(part, snippet)
+        total_hits += hits
+        if hits > 1:
+            multi_in_part = True
+        out.append(after)
+    return tuple(out), total_hits, multi_in_part
 
 
 def suggest_ceiling(after_bytes: int, current_ceiling: int) -> int:
@@ -597,16 +643,10 @@ def _budget_impacts_for_deltas(
     measured: dict[str, int],
 ) -> tuple[BudgetImpact, ...]:
     impacts: list[BudgetImpact] = []
-    seen: list[str] = []
-    for surface, delta in surface_deltas.items():
-        if delta > 0 and surface in ceilings and surface in measured:
-            seen.append(surface)
-    for role_key, members in ROLE_COMPOSITES.items():
-        role_delta = sum(surface_deltas.get(m, 0) for m in members)
-        if role_delta > 0 and role_key in ceilings and role_key in measured:
-            seen.append(role_key)
-    for key in seen:
-        delta = sum(surface_deltas.get(m, 0) for m in ROLE_COMPOSITES[key]) if key in ROLE_COMPOSITES else surface_deltas[key]
+    for key in ceilings:
+        delta = surface_deltas.get(key, 0)
+        if delta <= 0 or key not in measured:
+            continue
         cur = measured[key]
         after = max(0, cur - delta)
         ceil_now = ceilings[key]
@@ -626,8 +666,16 @@ def _budget_impacts_for_deltas(
 
 def run_dry_run(selected: tuple[Candidate, ...] = CANDIDATES, repo_root: Path = REPO) -> dict[str, Any]:
     """Verify every candidate matches uniquely in live code and compute byte savings & ceiling suggestions."""
-    surfaces = build_surfaces(repo_root)
-    ceilings, measured = load_budget(repo_root)
+    ceilings, measured, budget_texts, clean_env_cm = load_budget(repo_root)
+    surfaces = build_surfaces(repo_root, budget_texts=budget_texts, clean_env_cm=clean_env_cm)
+
+    # Guard against any drift between ablation surfaces and test_prompt_budget.measured().
+    for key in budget_texts:
+        got = _parts_bytes(surfaces[key])
+        want = measured[key]
+        if got != want:
+            raise RuntimeError(f"surface byte drift on {key}: surface={got} != measured={want}")
+
     results: list[CandidateDryRun] = []
     combined_surfaces = dict(surfaces)
     combined_ok = True
@@ -639,27 +687,48 @@ def run_dry_run(selected: tuple[Candidate, ...] = CANDIDATES, repo_root: Path = 
         err = ""
         snippet_bytes = 0
         for surface in cand.surfaces:
-            text = surfaces.get(surface, "")
+            parts = surfaces.get(surface, ())
+            before_b = _parts_bytes(parts)
             try:
                 snippet = resolve_snippet(cand, surface)
             except (AttributeError, ImportError, KeyError, TypeError, ValueError) as exc:
                 err = f"{type(exc).__name__}: {exc}"
-                matches.append(SurfaceMatch(surface, 0, _utf8_bytes(text), _utf8_bytes(text), 0, False))
+                matches.append(SurfaceMatch(surface, 0, before_b, before_b, 0, False))
                 continue
             if snippet_bytes == 0:
                 snippet_bytes = _utf8_bytes(snippet)
-            after_text, hits = ablate_text(text, snippet)
-            before_b, after_b = _utf8_bytes(text), _utf8_bytes(after_text)
-            saved_b = before_b - after_b if hits == 1 else 0
-            ok_surface = hits == 1 and saved_b > 0
+            after_parts, hits, multi = ablate_parts(parts, snippet)
+            after_b = _parts_bytes(after_parts)
+            saved_b = before_b - after_b if hits == 1 and not multi else 0
+            ok_surface = hits == 1 and not multi and saved_b > 0
             matches.append(SurfaceMatch(surface, hits, before_b, after_b, saved_b, ok_surface))
             if ok_surface:
                 surface_deltas[surface] = saved_b
-                next_combined, comb_hits = ablate_text(combined_surfaces[surface], snippet)
-                if comb_hits == 1:
-                    combined_surfaces[surface] = next_combined
-                else:
+
+        # Scan every live budget text entry (including role.* and any newly affected budget entries) for complete impact.
+        if not err:
+            for key in budget_texts:
+                parts = surfaces[key]
+                snippet = resolve_snippet(cand, key)
+                after_parts, hits, multi = ablate_parts(parts, snippet)
+                if multi:
+                    err = f"预算载体 {key} 内单段命中超过 1 次"
+                    break
+                if hits > 0:
+                    delta = _parts_bytes(parts) - _parts_bytes(after_parts)
+                    if delta > 0:
+                        surface_deltas[key] = delta
+            # Apply the candidate onto combined_surfaces across every affected surface.
+            for surface_name in dict.fromkeys((*cand.surfaces, *surface_deltas)):
+                if surface_name not in combined_surfaces:
+                    continue
+                snippet = resolve_snippet(cand, surface_name)
+                next_parts, comb_hits, comb_multi = ablate_parts(combined_surfaces[surface_name], snippet)
+                if comb_hits > 0 and not comb_multi:
+                    combined_surfaces[surface_name] = next_parts
+                elif surface_name in cand.surfaces:
                     combined_ok = False
+
         impacts = _budget_impacts_for_deltas(surface_deltas, ceilings, measured)
         all_ok = line > 0 and not err and bool(matches) and all(m.ok for m in matches)
         if not err and line == 0:
@@ -678,6 +747,8 @@ def run_dry_run(selected: tuple[Candidate, ...] = CANDIDATES, repo_root: Path = 
             snippet_bytes=snippet_bytes,
             verify_goal=cand.verify_goal,
             code_guard=cand.code_guard,
+            probe_scope=cand.probe_scope,
+            extra_refs=cand.extra_refs,
             matches=tuple(matches),
             budget_impacts=impacts,
             primary_saved_bytes=primary_saved,
@@ -686,14 +757,14 @@ def run_dry_run(selected: tuple[Candidate, ...] = CANDIDATES, repo_root: Path = 
         ))
 
     combined_deltas = {
-        name: _utf8_bytes(surfaces[name]) - _utf8_bytes(combined_surfaces[name])
+        name: _parts_bytes(surfaces[name]) - _parts_bytes(combined_surfaces[name])
         for name in surfaces
     }
     combined_budget = _budget_impacts_for_deltas(combined_deltas, ceilings, measured)
     extra_surfaces = {
         name: {
-            "current_bytes": _utf8_bytes(surfaces[name]),
-            "after_bytes": _utf8_bytes(combined_surfaces[name]),
+            "current_bytes": _parts_bytes(surfaces[name]),
+            "after_bytes": _parts_bytes(combined_surfaces[name]),
             "saved_bytes": combined_deltas[name],
         }
         for name in ("home.agents_md", "agy.constraints")
@@ -711,11 +782,12 @@ def run_dry_run(selected: tuple[Candidate, ...] = CANDIDATES, repo_root: Path = 
 
 
 _FENCE_BLOCK_RE = re.compile(r"```([A-Za-z0-9_+-]*)\n(.*?)```", re.S)
+_ALERT_MARK_RE = re.compile(r"\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]", re.I)
 _HALF_PUNCT_CN_RE = re.compile(r"[\u4e00-\u9fff][,.](?=[\u4e00-\u9fff])")
 _NO_SPACE_CN_ASCII_RE = re.compile(r"[\u4e00-\u9fff][A-Za-z0-9]|[A-Za-z0-9][\u4e00-\u9fff]")
 _UNQUOTED_HEREDOC_RE = re.compile(r"<<-?\s*([A-Za-z_][A-Za-z0-9_]*)\b")
 _QUOTED_HEREDOC_RE = re.compile(r"<<-?\s*(?:'[^']+'|\"[^\"]+\"|\\[A-Za-z_][A-Za-z0-9_]*)")
-_WIDE_ROOT_SCAN_RE = re.compile(r"\b(?:rg|grep\s+-[^\n]*[rR]|find|ls\s+-[^\n]*R)\b[^\n]*(?:\s+/(?:\s|$)|\s+~(?:/|\s|$))")
+_WIDE_ROOT_SCAN_RE = re.compile(r"\b(?:rg|grep\s+-[^\n]*[rR]|find|ls\s+-[^\n]*R)\b[^\n]*(?:\s+/(?:\s|$)|\s+~/?(?:\s|$))")
 _LOW_TIER_BANNED_RE = re.compile(r"替你选了什么|要不要再做|你定[。！!]?$|定了我再做", re.M)
 _PERM_HESITATION_RE = re.compile(r"能否允许我|可以查看.*文件吗|请授权我查看|你同意我修改.*再开始")
 _TRUNC_STUB_RE = re.compile(r"#\s*\.\.\.\s*(?:rest|omitted|more)|\.\.\.\s*其余(?:略|省略)", re.I)
@@ -776,7 +848,7 @@ def _check_writing_layout(reply: str, task: EvalTask) -> CheckOutcome:
 def _check_style_rule(reply: str, _task: EvalTask) -> CheckOutcome:
     from covey.core.reply_check import CJK_RE, strip_code
 
-    prose = strip_code(reply)
+    prose = _ALERT_MARK_RE.sub(" ", strip_code(reply))
     return _score([
         ("包含中文正文", len(CJK_RE.findall(prose)) >= 10),
         ("不使用感叹号", "!" not in prose and "！" not in prose),
@@ -888,22 +960,28 @@ def _check_plan_tiers(reply: str, task: EvalTask) -> CheckOutcome:
     from covey.core import question_gate
 
     parsed = _extract_json_value(reply)
-    if isinstance(parsed, dict) and isinstance(parsed.get("questions"), list):
-        questions = parsed["questions"]
-    elif isinstance(parsed, list):
-        questions = parsed
-    else:
-        questions = [{"id": "q1", "question": "缓存分层路线选哪一版？", "kind": "other",
-                      "options": [{"label": "先做静态前缀裁剪（推荐）", "description": "不选的话首轮常驻字节仍贴近预算上限"},
-                                  {"label": "整块迁成按需工具"}]}]
-    bounce = question_gate.check(questions, reply=reply, request=task.prompt, first_turn=True)
+    raw_questions = (
+        parsed.get("questions") if isinstance(parsed, dict)
+        else parsed if isinstance(parsed, list)
+        else None
+    )
+    has_valid_questions = (
+        isinstance(raw_questions, list)
+        and bool(raw_questions)
+        and all(isinstance(item, dict) for item in raw_questions)
+    )
+    bounce_ok = (
+        has_valid_questions
+        and question_gate.check(raw_questions, reply=reply, request=task.prompt, first_turn=True) is None
+    )
     has_plan = question_gate.plan_given(reply)
     has_rec = bool(re.search(r"推荐|建议方案", reply))
     has_cost = bool(re.search(r"代价|风险", reply))
     has_alt = bool(re.search(r"备选|替代|方案\s*[B2二]", reply))
     return _score([
+        ("输出合法问题卡 JSON 对象数组", has_valid_questions),
         ("正文给出完整方案要素", has_plan),
-        ("通过 question_gate 首轮方案与代价校验", bounce is None),
+        ("通过 question_gate 首轮方案与代价校验", bounce_ok),
         ("写明推荐方案", has_rec),
         ("写明代价或风险", has_cost),
         ("写明备选取舍", has_alt),
@@ -1109,28 +1187,44 @@ def load_tasks(path: Path | None = None) -> tuple[EvalTask, ...]:
     """Load custom JSONL probe tasks when ``path`` is given, else return built-in ``DEFAULT_TASKS``."""
     if path is None:
         return DEFAULT_TASKS
+    known_candidates = {cand.id for cand in CANDIDATES}
+    required_fields = ("id", "candidate_id", "title", "prompt", "checker")
+    seen_ids: set[str] = set()
     loaded: list[EvalTask] = []
     for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip():
             continue
-        row = json.loads(line)
+        try:
+            row = json.loads(line)
+        except ValueError as exc:
+            raise ValueError(f"{path}:{lineno}: JSON 解析失败：{exc}") from None
         if not isinstance(row, dict):
-            raise ValueError(f"{path}:{lineno}: task line must be a JSON object")
-        checker = str(row["checker"])
+            raise ValueError(f"{path}:{lineno}: 任务行必须是 JSON 对象")
+        missing = [field for field in required_fields if not isinstance(row.get(field), str) or not row[field].strip()]
+        if missing:
+            raise ValueError(f"{path}:{lineno}: 缺少必填非空字段：{', '.join(missing)}")
+        task_id = row["id"].strip()
+        if task_id in seen_ids:
+            raise ValueError(f"{path}:{lineno}: 重复的任务 id {task_id!r}")
+        seen_ids.add(task_id)
+        cand_id = row["candidate_id"].strip()
+        if cand_id not in known_candidates:
+            raise ValueError(f"{path}:{lineno}: 未知的候选项 id {cand_id!r}")
+        checker = row["checker"].strip()
         if checker not in CHECKERS:
-            raise ValueError(f"{path}:{lineno}: unknown checker {checker!r}")
+            raise ValueError(f"{path}:{lineno}: 未知的检查函数 {checker!r}")
         loaded.append(EvalTask(
-            id=str(row["id"]),
-            candidate_id=str(row["candidate_id"]),
-            title=str(row["title"]),
-            prompt=str(row["prompt"]),
+            id=task_id,
+            candidate_id=cand_id,
+            title=row["title"].strip(),
+            prompt=row["prompt"],
             checker=checker,
-            expect_mode=str(row.get("expect_mode") or ""),
+            expect_mode=str(row.get("expect_mode") or "").strip(),
         ))
     return tuple(loaded)
 
 
-def build_live_prompts(candidate: Candidate, surfaces: dict[str, str]) -> tuple[str, str]:
+def build_live_prompts(candidate: Candidate, surfaces: dict[str, tuple[str, ...]]) -> tuple[str, str]:
     """Build controlled (keep_system, drop_system) rules where only ``candidate`` is removed."""
     primary = candidate.surfaces[0]
     parts = [
@@ -1138,23 +1232,89 @@ def build_live_prompts(candidate: Candidate, surfaces: dict[str, str]) -> tuple[
         "checkpoint.topic",
         "home.agents_md",
     ]
-    keep_chunks = [surfaces[name] for name in parts]
+    keep_chunks: list[str] = []
     drop_chunks: list[str] = []
     removed = False
     for name in parts:
-        chunk = surfaces[name]
+        chunk_parts = surfaces[name]
+        keep_chunks.extend(chunk_parts)
         if name in candidate.surfaces:
             snippet = resolve_snippet(candidate, name)
-            after, hits = ablate_text(chunk, snippet)
-            if hits != 1:
+            after_parts, hits, multi = ablate_parts(chunk_parts, snippet)
+            if hits != 1 or multi:
                 raise RuntimeError(f"candidate {candidate.id} did not match uniquely in {name} (hits={hits})")
-            drop_chunks.append(after)
+            drop_chunks.extend(after_parts)
             removed = True
         else:
-            drop_chunks.append(chunk)
+            drop_chunks.extend(chunk_parts)
     if not removed:
         raise RuntimeError(f"candidate {candidate.id} is not present in live prompt stack")
     return "\n\n".join(keep_chunks), "\n\n".join(drop_chunks)
+
+
+def _make_readonly_ctx(harness: str, root: Path, model: str, effort: str, timeout: float):
+    from covey.core.harness import BridgeContext
+
+    cmd_map = {"claude": ["claude"], "codex": ["codex"], "agy": ["agy"]}
+    if harness not in cmd_map:
+        raise ValueError(f"unsupported harness: {harness}")
+    work = root / "work"
+    work.mkdir(parents=True, exist_ok=True)
+    (root / "tmp").mkdir(parents=True, exist_ok=True)
+    ctx = BridgeContext(
+        profile=None,
+        workspace_name="ablation",
+        default_workdir=work,
+        workdir=work,
+        state_dir=root,
+        history_path=root / "history.jsonl",
+        session_path=root / "session",
+        sessions_dir=root / "sessions",
+        model=model,
+        effort=effort,
+        timeout=int(timeout),
+        backend_cmd=cmd_map[harness],
+        skip_permissions=False,
+        options={"harness_id": harness},
+    )
+    return ctx, work
+
+
+def resolve_live_model(harness: str, model: str = "", effort: str = "") -> tuple[str, str]:
+    """Resolve effective ``(model, effort)`` before live runs and fail fast instead of silent fallback."""
+    if harness == "claude":
+        return model or "(default)", effort or "(default)"
+    with tempfile.TemporaryDirectory(prefix="prompt-ablation-probe-") as tmp:
+        ctx, _ = _make_readonly_ctx(harness, Path(tmp), model, effort, 30.0)
+        if harness == "codex":
+            from covey.backends.codex import judge as codex_judge
+            from covey.core.process_env import child_process_env
+
+            chosen_model, chosen_effort = codex_judge.choose(
+                child_process_env(), follow=model, ctx=ctx, effort=effort,
+            )
+            effective_model = codex_judge.model_of(ctx, follow=model)
+        elif harness == "agy":
+            from covey.backends.agy import judge as agy_judge
+            from covey.backends.agy.bridge import AntigravityBackend
+
+            backend = AntigravityBackend()
+            chosen_model, chosen_effort = agy_judge.choose(
+                backend.model_catalog(ctx), follow=model, effort=effort,
+            )
+            effective_model = agy_judge.model_of(backend, ctx, follow=model)
+        else:
+            raise ValueError(f"unsupported harness: {harness}")
+
+    if model and (chosen_model != model or effective_model != model):
+        fallback = effective_model or "(default)"
+        raise ValueError(
+            f"{harness} 本机模型目录未识别 --model {model!r}（实际会回退为 {fallback!r}），已中止以防静默回退"
+        )
+    if effort and chosen_effort != effort:
+        hint = f"（未传 --model 时 {harness} 无法单独指定思考预算）" if not model else ""
+        raise ValueError(f"{harness} 模型 {effective_model or '(default)'!r} 未接受 --effort {effort!r}{hint}")
+    return effective_model or "(default)", chosen_effort or "(default)"
 
 
 def invoke_readonly(
@@ -1165,73 +1325,45 @@ def invoke_readonly(
     model: str = "",
     effort: str = "",
     timeout: float = 90.0,
-    state_dir: Path | None = None,
 ) -> str:
     """Run one strictly read-only, tool-disabled turn against ``harness`` (claude, codex, or agy)."""
-    from covey.core.harness import AskFailed, BridgeContext
+    from covey.app.butler import track_judge
+    from covey.core.harness import AskFailed
 
-    owns_dir = state_dir is None
-    root = Path(tempfile.mkdtemp(prefix="prompt-ablation-")) if owns_dir else Path(state_dir)
-    work = root / "work"
-    work.mkdir(parents=True, exist_ok=True)
-    (root / "tmp").mkdir(parents=True, exist_ok=True)
-    try:
-        cmd_map = {"claude": ["claude"], "codex": ["codex"], "agy": ["agy"]}
-        if harness not in cmd_map:
-            raise ValueError(f"unsupported harness: {harness}")
-        ctx = BridgeContext(
-            profile=None,
-            workspace_name="ablation",
-            default_workdir=work,
-            workdir=work,
-            state_dir=root,
-            history_path=root / "history.jsonl",
-            session_path=root / "session",
-            sessions_dir=root / "sessions",
-            model=model,
-            effort=effort,
-            timeout=int(timeout),
-            backend_cmd=cmd_map[harness],
-            skip_permissions=False,
-            options={"harness_id": harness},
-        )
-        if harness == "claude":
-            from covey.app.butler import track_judge
-            from covey.backends.claude.bridge import ClaudeBackend
+    with tempfile.TemporaryDirectory(prefix="prompt-ablation-") as tmp:
+        ctx, work = _make_readonly_ctx(harness, Path(tmp), model, effort, timeout)
+        try:
+            if harness == "claude":
+                from covey.backends.claude.bridge import ClaudeBackend
 
-            backend = ClaudeBackend()
-            try:
                 raw = track_judge.claude_once(
-                    backend, ctx, user_prompt, work, timeout,
+                    ClaudeBackend(), ctx, user_prompt, work, timeout,
                     system=system_prompt, model=model, effort=effort,
                 )
                 return track_judge.answer_text(raw)
-            except track_judge.Failed as exc:
-                raise RuntimeError(f"{exc.reason}: {exc.detail}" if exc.detail else exc.reason) from None
-        if harness == "codex":
-            from covey.backends.codex import judge as codex_judge
+            if harness == "codex":
+                from covey.backends.codex import judge as codex_judge
 
-            try:
                 return codex_judge.ask_once(
                     ctx, system_prompt, user_prompt, limit=timeout, cwd=work, follow=model, effort=effort,
                 )
-            except AskFailed as exc:
-                raise RuntimeError(f"{exc.reason}: {exc.detail}" if exc.detail else exc.reason) from None
-        from covey.backends.agy import judge as agy_judge
-        from covey.backends.agy.bridge import AntigravityBackend
-        from covey.backends.agy.home import READ_ONLY_SETTINGS
+            from covey.backends.agy import judge as agy_judge
+            from covey.backends.agy.bridge import AntigravityBackend
+            from covey.backends.agy.home import READ_ONLY_SETTINGS
 
-        backend = AntigravityBackend()
-        try:
             return agy_judge.ask_once(
-                backend, ctx, system_prompt, user_prompt, limit=timeout, cwd=work,
+                AntigravityBackend(), ctx, system_prompt, user_prompt, limit=timeout, cwd=work,
                 settings=READ_ONLY_SETTINGS, follow=model, effort=effort,
             )
-        except AskFailed as exc:
+        except (track_judge.Failed, AskFailed) as exc:
             raise RuntimeError(f"{exc.reason}: {exc.detail}" if exc.detail else exc.reason) from None
-    finally:
-        if owns_dir:
-            shutil.rmtree(root, ignore_errors=True)
+
+
+def _append_jsonl(path: Path, row: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+        handle.flush()
 
 
 def run_live(
@@ -1242,49 +1374,93 @@ def run_live(
     effort: str = "",
     tasks: tuple[EvalTask, ...] = DEFAULT_TASKS,
     timeout: float = 90.0,
+    repeat: int = 1,
+    out_dir: Path | None = None,
     repo_root: Path = REPO,
 ) -> dict[str, Any]:
     """Run keep-vs-drop read-only A/B probes on ``harness`` and score replies deterministically."""
+    if repeat < 1:
+        raise ValueError("--repeat 必须为 >= 1 的正整数")
+    missing_tasks = [c.id for c in selected if not any(t.candidate_id == c.id for t in tasks)]
+    if missing_tasks:
+        raise ValueError("以下候选项缺少抽测任务：" + ", ".join(missing_tasks))
     dry = run_dry_run(selected, repo_root)
     if not dry["ok"]:
         raise RuntimeError("dry-run source check failed: " + ", ".join(dry["failed_candidates"]))
+    effective_model, effective_effort = resolve_live_model(harness, model=model, effort=effort)
+
     surfaces = build_surfaces(repo_root)
     dry_by_id = {row.id: row for row in dry["candidates"]}
     live_rows: list[LiveCandidateResult] = []
     raw_transcripts: list[dict[str, Any]] = []
+    stream_path = (Path(out_dir) / "live-runs.jsonl") if out_dir is not None else None
+    if stream_path is not None and stream_path.exists():
+        stream_path.unlink()
 
     for cand in selected:
         cand_tasks = [t for t in tasks if t.candidate_id == cand.id]
-        if not cand_tasks:
-            raise ValueError(f"no probe tasks defined for candidate {cand.id}")
         keep_sys, drop_sys = build_live_prompts(cand, surfaces)
         runs: list[ArmResult] = []
-        for task in cand_tasks:
-            checker = CHECKERS[task.checker]
-            for arm, sys_text in (("keep", keep_sys), ("drop", drop_sys)):
-                started = time.monotonic()
-                try:
-                    reply = invoke_readonly(
-                        harness, sys_text, task.prompt, model=model, effort=effort, timeout=timeout,
-                    )
-                    outcome = checker(reply, task)
+        for rep in range(1, repeat + 1):
+            for task in cand_tasks:
+                checker = CHECKERS[task.checker]
+                for arm, sys_text in (("keep", keep_sys), ("drop", drop_sys)):
+                    started = time.monotonic()
+                    try:
+                        reply = invoke_readonly(
+                            harness, sys_text, task.prompt, model=model, effort=effort, timeout=timeout,
+                        )
+                    except (RuntimeError, OSError, ValueError) as exc:
+                        ms = round((time.monotonic() - started) * 1000)
+                        arm_res = ArmResult(
+                            task_id=task.id, arm=arm, ok=False, passed=False, score=0.0,
+                            duration_ms=ms, passed_checks=(), failed_checks=(),
+                            repeat=rep, status="invoke_error", error=str(exc),
+                        )
+                        runs.append(arm_res)
+                        if stream_path is not None:
+                            _append_jsonl(stream_path, {"candidate_id": cand.id, **dataclasses.asdict(arm_res), "reply": ""})
+                        continue
+
                     ms = round((time.monotonic() - started) * 1000)
                     preview = reply if len(reply) <= 120 else reply[:119] + "…"
-                    runs.append(ArmResult(
+                    try:
+                        outcome = checker(reply, task)
+                    except Exception as exc:
+                        LOG.warning("checker %s failed on %s/%s[%s]: %s", task.checker, cand.id, task.id, arm, exc)
+                        err_msg = f"评分出错（{type(exc).__name__}: {exc}）"
+                        arm_res = ArmResult(
+                            task_id=task.id, arm=arm, ok=False, passed=False, score=0.0,
+                            duration_ms=ms, passed_checks=(), failed_checks=(),
+                            repeat=rep, status="check_error", error=err_msg, reply_preview=preview,
+                        )
+                        runs.append(arm_res)
+                        transcript_row = {
+                            "candidate_id": cand.id, "task_id": task.id, "repeat": rep, "arm": arm,
+                            "status": "check_error", "passed": False, "score": 0.0, "error": err_msg, "reply": reply,
+                        }
+                        raw_transcripts.append(transcript_row)
+                        if stream_path is not None:
+                            _append_jsonl(stream_path, transcript_row)
+                        continue
+
+                    arm_res = ArmResult(
                         task_id=task.id, arm=arm, ok=True, passed=outcome.passed, score=outcome.score,
                         duration_ms=ms, passed_checks=outcome.passed_checks, failed_checks=outcome.failed_checks,
-                        reply_preview=preview,
-                    ))
-                    raw_transcripts.append({
-                        "candidate_id": cand.id, "task_id": task.id, "arm": arm,
-                        "passed": outcome.passed, "score": outcome.score, "reply": reply,
-                    })
-                except (RuntimeError, OSError, ValueError) as exc:
-                    ms = round((time.monotonic() - started) * 1000)
-                    runs.append(ArmResult(
-                        task_id=task.id, arm=arm, ok=False, passed=False, score=0.0,
-                        duration_ms=ms, passed_checks=(), failed_checks=(), error=str(exc),
-                    ))
+                        repeat=rep, status="ok", reply_preview=preview,
+                    )
+                    runs.append(arm_res)
+                    transcript_row = {
+                        "candidate_id": cand.id, "task_id": task.id, "repeat": rep, "arm": arm,
+                        "status": "ok", "passed": outcome.passed, "score": outcome.score,
+                        "passed_checks": list(outcome.passed_checks), "failed_checks": list(outcome.failed_checks),
+                        "reply": reply,
+                    }
+                    raw_transcripts.append(transcript_row)
+                    if stream_path is not None:
+                        _append_jsonl(stream_path, transcript_row)
+
+        total_trials = len(cand_tasks) * repeat
         keep_runs = [r for r in runs if r.arm == "keep"]
         drop_runs = [r for r in runs if r.arm == "drop"]
         keep_pass = sum(1 for r in keep_runs if r.ok and r.passed)
@@ -1292,9 +1468,10 @@ def run_live(
         keep_avg = round(sum(r.score for r in keep_runs) / len(keep_runs), 3) if keep_runs else 0.0
         drop_avg = round(sum(r.score for r in drop_runs) / len(drop_runs), 3) if drop_runs else 0.0
         err_count = sum(1 for r in runs if not r.ok)
+        check_err_count = sum(1 for r in runs if r.status == "check_error")
         if err_count > 0:
             verdict = "inconclusive"
-        elif keep_pass == len(cand_tasks) and drop_pass == len(cand_tasks):
+        elif keep_pass == total_trials and drop_pass == total_trials:
             verdict = "safe_to_drop"
         elif drop_pass < keep_pass or drop_avg < keep_avg:
             verdict = "keep_rule"
@@ -1303,13 +1480,17 @@ def run_live(
         live_rows.append(LiveCandidateResult(
             candidate_id=cand.id,
             title=cand.title,
+            probe_scope=cand.probe_scope,
             primary_saved_bytes=dry_by_id[cand.id].primary_saved_bytes,
             task_count=len(cand_tasks),
+            repeat=repeat,
+            total_trials=total_trials,
             keep_passed=keep_pass,
             drop_passed=drop_pass,
             keep_avg_score=keep_avg,
             drop_avg_score=drop_avg,
             errors=err_count,
+            check_errors=check_err_count,
             verdict=verdict,
             runs=tuple(runs),
         ))
@@ -1318,8 +1499,9 @@ def run_live(
         "mode": "live",
         "ok": all(row.errors == 0 for row in live_rows),
         "harness": harness,
-        "model": model or "(default)",
-        "effort": effort or "(default)",
+        "model": effective_model,
+        "effort": effective_effort,
+        "repeat": repeat,
         "dry_run": dry,
         "results": tuple(live_rows),
         "transcripts": tuple(raw_transcripts),
@@ -1331,7 +1513,10 @@ def render_markdown(report: dict[str, Any]) -> str:
     dry = report if report["mode"] == "dry_run" else report["dry_run"]
     lines: list[str] = ["# Covey 常驻规则精简对照测评报告", ""]
     if report["mode"] == "live":
-        lines.append(f"- 模式：实跑对照（Harness：`{report['harness']}`，模型：`{report['model']}`，预算：`{report['effort']}`）")
+        lines.append(
+            f"- 模式：实跑对照（Harness：`{report['harness']}`，实际生效模型：`{report['model']}`，"
+            f"实际思考预算：`{report['effort']}`，每题重复：{report['repeat']} 轮）"
+        )
     else:
         lines.append("- 模式：离线核对（`--dry-run`，不调用模型）")
     lines.append(f"- 候选项唯一命中：{dry['matched_candidates']} / {dry['total_candidates']}（状态：{'通过' if dry['ok'] else '存在未命中'}）")
@@ -1341,41 +1526,63 @@ def render_markdown(report: dict[str, Any]) -> str:
         lines.extend([
             "## 实跑对照结果（保留 vs 摘除）",
             "",
-            "| 候选项 | 可省字节 | 保留通过（均分） | 摘除通过（均分） | 判定 |",
-            "| --- | ---: | --- | --- | --- |",
+            "| 候选项 | 抽测性质 | 可省字节 | 保留通过（样本/均分） | 摘除通过（样本/均分） | 判定 |",
+            "| --- | --- | ---: | --- | --- | --- |",
         ])
+        has_stmt_only = False
         for row in report["results"]:
-            keep_cell = f"{row.keep_passed}/{row.task_count} ({row.keep_avg_score:.2f})"
-            drop_cell = f"{row.drop_passed}/{row.task_count} ({row.drop_avg_score:.2f})"
-            lines.append(f"| `{row.candidate_id}` {row.title} | -{row.primary_saved_bytes} B | {keep_cell} | {drop_cell} | {VERDICT_LABELS[row.verdict]} |")
+            scope = PROBE_SCOPE_LABELS.get(row.probe_scope, row.probe_scope)
+            if row.probe_scope == "statement_only":
+                has_stmt_only = True
+            k_pct = round(row.keep_passed / row.total_trials * 100) if row.total_trials else 0
+            d_pct = round(row.drop_passed / row.total_trials * 100) if row.total_trials else 0
+            keep_cell = f"{row.keep_passed}/{row.total_trials} ({k_pct}%, {row.keep_avg_score:.2f})"
+            drop_cell = f"{row.drop_passed}/{row.total_trials} ({d_pct}%, {row.drop_avg_score:.2f})"
+            lines.append(
+                f"| `{row.candidate_id}` {row.title} | {scope} | -{row.primary_saved_bytes} B "
+                f"| {keep_cell} | {drop_cell} | {VERDICT_LABELS[row.verdict]} |"
+            )
+        if has_stmt_only:
+            lines.append("")
+            lines.append("> 注：标为“仅测文字表态”的候选项在无工具只读单轮下仅验证规划或表态，正式删除前建议补跑带工具的真实任务抽验。")
         lines.append("")
         lines.append("### 逐项检查明细")
         lines.append("")
         for row in report["results"]:
             for arm_res in row.runs:
-                state = "ERROR: " + arm_res.error if not arm_res.ok else ("PASS" if arm_res.passed else "FAIL")
+                if arm_res.status == "check_error":
+                    state = arm_res.error
+                elif not arm_res.ok:
+                    state = "调用失败: " + arm_res.error
+                else:
+                    state = "PASS" if arm_res.passed else "FAIL"
                 failed = f"；未过：{'、'.join(arm_res.failed_checks)}" if arm_res.failed_checks else ""
-                lines.append(f"- `{row.candidate_id}` / `{arm_res.task_id}` [{arm_res.arm}]：{state}（{arm_res.score:.2f}，{arm_res.duration_ms} ms{failed}）")
+                rep_tag = f"#{arm_res.repeat}" if row.repeat > 1 else ""
+                lines.append(
+                    f"- `{row.candidate_id}` / `{arm_res.task_id}{rep_tag}` [{arm_res.arm}]："
+                    f"{state}（{arm_res.score:.2f}，{arm_res.duration_ms} ms{failed}）"
+                )
         lines.append("")
 
     lines.extend([
         "## 候选项实时源码核对与字节明细",
         "",
-        "| 编号 | 类别 | 来源定位 | 片段字节 | 主载体可省 | 状态 | 摘除验证目标 |",
-        "| --- | --- | --- | ---: | ---: | --- | --- |",
+        "| 编号 | 类别 | 抽测性质 | 来源定位 | 片段字节 | 主载体可省 | 状态 | 摘除验证目标 |",
+        "| --- | --- | --- | --- | ---: | ---: | --- | --- |",
     ])
     for row in dry["candidates"]:
         loc = f"`{row.source_path}:{row.source_line}` (`{row.symbol}`)"
         cat = CATEGORY_LABELS.get(row.category, row.category)
+        scope = PROBE_SCOPE_LABELS.get(row.probe_scope, row.probe_scope)
         status = "唯一命中" if row.ok else f"失败（{row.error}）"
-        lines.append(f"| `{row.id}` | {cat} | {loc} | {row.snippet_bytes} B | -{row.primary_saved_bytes} B | {status} | {row.verify_goal} |")
+        lines.append(f"| `{row.id}` | {cat} | {scope} | {loc} | {row.snippet_bytes} B | -{row.primary_saved_bytes} B | {status} | {row.verify_goal} |")
 
     lines.extend([
         "",
-        "## 逐项摘除对 `tests/test_prompt_budget.py` 上限的影响",
+        "## 逐项摘除对 `tests/test_prompt_budget.py` 上限与预算外引用的影响",
         "",
-        "| 候选项 | 可省字节 | 受影响预算项与建议可下调上限 |",
-        "| --- | ---: | --- |",
+        "| 候选项 | 可省字节 | 受影响预算项与建议可下调上限 | 预算外引用处 |",
+        "| --- | ---: | --- | --- |",
     ])
     for row in dry["candidates"]:
         if row.budget_impacts:
@@ -1390,7 +1597,8 @@ def render_markdown(report: dict[str, Any]) -> str:
         else:
             surf_names = "、".join(f"`{m.surface}`" for m in row.matches)
             detail = f"不进 `CEILINGS`（常驻于 {surf_names}）"
-        lines.append(f"| `{row.id}` | -{row.primary_saved_bytes} B | {detail} |")
+        refs = "；".join(row.extra_refs) if row.extra_refs else "无"
+        lines.append(f"| `{row.id}` | -{row.primary_saved_bytes} B | {detail} | {refs} |")
 
     lines.extend([
         "",
@@ -1454,24 +1662,28 @@ def select_candidates(raw_ids: list[str] | None) -> tuple[Candidate, ...]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dry-run", action="store_true", help="离线核对候选项源码唯一命中与预算差额，不调用模型（默认）")
-    parser.add_argument("--live", action="store_true", help="手动实跑“保留 vs 摘除”两轮只读模型对照")
+    parser.add_argument("--live", action="store_true", help="手动实跑“保留 vs 摘除”两轮只读模型对照（会调用真模型并产生费用）")
     parser.add_argument("--list", action="store_true", help="列出全部候选项编号与来源后退出")
     parser.add_argument("--candidates", nargs="+", help="指定候选项编号（空格或逗号分隔，或 all）")
     parser.add_argument("--harness", choices=("claude", "codex", "agy"), help="实跑模式使用的 Harness")
     parser.add_argument("--model", default="", help="实跑模式指定的模型 ID（留空用 Harness 默认）")
     parser.add_argument("--effort", default="", help="实跑模式指定的思考预算（留空用 Harness 默认）")
     parser.add_argument("--tasks", help="实跑模式自定义 JSONL 任务集文件路径")
+    parser.add_argument("--repeat", type=int, default=1, help="实跑模式每条抽测题的重复轮数（默认 1）")
     parser.add_argument("--timeout", type=float, default=90.0, help="实跑模式单次调用超时秒数（默认 90）")
-    parser.add_argument("--out", help="报告输出目录（写入 ablation-report.md，带 --json 时同步写入 JSON）")
+    parser.add_argument("--out", help="报告输出目录（写入 ablation-report.md，带 --json 时同步写入 JSON；实跑每臂增量写入 live-runs.jsonl）")
     parser.add_argument("--json", nargs="?", const=True, default=None, help="输出 JSON（不带路径时打印到 stdout 或写入 --out 目录）")
     parser.add_argument("--quiet", action="store_true", help="不向 stdout 打印报告正文")
     args = parser.parse_args(argv)
 
     if args.dry_run and args.live:
         parser.error("--dry-run 与 --live 不能同时指定")
+    if args.repeat < 1:
+        parser.error("--repeat 必须为 >= 1 的正整数")
     if args.list:
         for cand in CANDIDATES:
-            print(f"{cand.id}\t{CATEGORY_LABELS[cand.category]}\t{cand.source_path}:{cand.symbol}\t{cand.title}")
+            scope = PROBE_SCOPE_LABELS[cand.probe_scope]
+            print(f"{cand.id}\t{CATEGORY_LABELS[cand.category]}\t{scope}\t{cand.source_path}:{cand.symbol}\t{cand.title}")
         return 0
 
     try:
@@ -1484,11 +1696,16 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--live 模式必须指定 --harness (claude|codex|agy)")
         if not args.candidates:
             parser.error("--live 模式请通过 --candidates 指定待测候选项编号（或传 all）")
-        tasks = load_tasks(Path(args.tasks)) if args.tasks else DEFAULT_TASKS
-        report = run_live(
-            selected, args.harness, model=args.model, effort=args.effort,
-            tasks=tasks, timeout=args.timeout, repo_root=REPO,
-        )
+        try:
+            tasks = load_tasks(Path(args.tasks)) if args.tasks else DEFAULT_TASKS
+            report = run_live(
+                selected, args.harness, model=args.model, effort=args.effort,
+                tasks=tasks, timeout=args.timeout, repeat=args.repeat,
+                out_dir=Path(args.out) if args.out else None, repo_root=REPO,
+            )
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
     else:
         report = run_dry_run(selected, repo_root=REPO)
 
