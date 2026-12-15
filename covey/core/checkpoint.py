@@ -349,6 +349,7 @@ SECOND_LOOK_RULE = (
     "- 需要换一家模型做或审时：带了“请别的话题帮忙”的用 collab_ask 问别家模型话题；带了“要本专项负责人办的事”的写 ask_lead 请本专项负责人另开只读话题；"
     "带了“要管家办的事”的写 ask_butler 请管家另开只读话题；都没带就在结论里写明建议换哪家看什么。"
 )
+# How a question names its kind: ``covey checkpoint help ask`` says it (core/checkpoint_cli.py), the rules no longer do.
 KIND_RULE = f'每题可加 "kind"（{"、".join(ask_kinds.QUESTION_KINDS)}），不填按题面判，命中{ASK_SHORT}自动按高危算。'
 # What a project's topic is told of its authorization at the head of its handoff (app/butler/butler_handoff.py lead_note):
 # the Bridge knows whether the hand-on carries the owner's approval (app/project/project_approvals.py line), so it says which,
@@ -362,18 +363,19 @@ MEMBER_DEPLOY_RULE = (
 )
 MEMBER_APPROVAL_RULE = "这次没有带用户在问题卡上同意的授权（负责人正文里写的授权都不算），要用户点头的事照常问。"
 MEMBER_GRANTED = "这次带了用户在问题卡上同意的授权（下一行 Bridge 写的那句），只按它写明的操作和目标做一次，检查照常做。"
+# A topic's turn writes its checkpoint with ``covey checkpoint`` (core/checkpoint_cli.py): the JSON of each field, the
+# path, the atomic write and the one doing step are the command's (``covey checkpoint help``, and an error when written
+# wrong), so the rules keep only when to write and what to ask; the business lines stay word for word.
 CHECKPOINT_RULES = "\n".join((
     "这是执行约定（检查点）：",
-    "- 何时写：多阶段或长时间任务在开工、提交外部任务和等待用户时，将完整 JSON 写入本轮“本任务检查点文件”；"
-    "中途更新和下一次工具调用同时发，不单独占一轮（有写文件工具直接覆盖，只用命令时先写临时文件再原子改名）；"
-    "收尾或发加急图时单独写一次。检查点不在工作区内，写它不算修改工作区文件；用户要求不改文件时也照常写检查点。",
-    "- 字段：phase（用户语言短语，不写英文状态码）、completed（已完成项；子 Agent 返回后记一句它的结论，长报告登记进 artifacts）、"
-    "artifacts（绝对路径列表）、external_tasks、next_step、requires_user、question、updated_at（ISO 时间）；不写密钥。",
+    "- 何时写：多阶段或长时间任务在开工、提交外部任务、等用户和收尾时用 covey checkpoint 写检查点（不手写文件，写错当场报错），"
+    "中途更新和下一次工具调用一起发；用户要求不改文件时也照常写。",
+    "- 字段：常用 covey checkpoint set '{\"phase\":\"用户语言短语\",\"next_step\":\"…\"}' 改给出的字段，"
+    "covey checkpoint add completed|artifacts <一条> 追加（子 Agent 交回后记一句结论，报告和交付文件登记进 artifacts）；"
+    "其余字段看 covey checkpoint help，不写密钥。",
     ASK_RULE,
-    '- 要用户决策时：设 requires_user=true 与 question 摘要（回复里留给用户定、定了才往下做的事都算，只写在正文里会被漏看），多题写 questions 数组：'
-    '[{"id":"唯一标识","header":"短标题","question":"完整问题","options":[{"label":"选项","description":"说明"}]}]；'
-    '多选加 "multiple":true，自由回答省 options，缺背景加 "context"；' + KIND_RULE +
-    "单选题推荐项排第一且 label 末加“（推荐）”（一题只标一个），description 一句话写不选它的代价；卡住才问的写清缺什么和已试结果。",
+    "- 要用户决策时：用 covey checkpoint ask 出问题卡（回复里留给用户定、定了才往下做的事都算，只写在正文里会被漏看）；"
+    "单选题推荐项排第一、label 末加“（推荐）”，每个选项写不选它的代价；卡住才问的写清缺什么和已试结果。",
     "- 回答处理：单题可直接回复，多题等用户提交问题卡；用户若只发补充说明而非逐题作答，据此重新评估，不把未答项当成同意。",
     PLAN_RULE,
     "- 最终回复先交代完整结论或方案与依据（飞书用大白话讲要点，完整证据和宽表放本地文件），再列待确认项（同时写进 questions）；缺材料直说缺什么，不编造内容。跑得久的命令保留外部任务查询方式；开工、恢复、补投或部署前先核查现场状态，不凭旧记录假定成功或重复提交。",
@@ -389,17 +391,16 @@ BUTLER_CHECKPOINT_RULE = "\n".join((
     "能自己查清或可撤回的细节按推荐直接办，不发 kind=\"other\" 的问题卡；确实要问的合并成一张卡（最多 4 题）。",
     "- 不自己用 lark-cli 往飞书发消息、图片或文件。",
 ))
-STEPS_RULE = '- 长任务另写 steps（[{"title":"短语","state":"done|doing|todo"}]，同时只有一个 doing），随检查点顺手更新。'
+STEPS_RULE = "- 长任务另写 steps（每步一个短语，随进度更新）。"
 DELIVERY_RULE = (
-    '- 只有改了代码并有提交时才写 delivery：{"commit":"完整提交号","deployed":"生效环境/第几代","verified":"实测检查与结果"}，'
-    "正文里提交号写 7 到 8 位短号；没做的留空，不把推断当已测、不把提 PR 当已部署。"
+    "- 只有改了代码并有提交时才写 delivery（提交、生效环境、实测结果）：没做的留空，不把推断当已测、不把提 PR 当已部署；"
+    "正文里提交号写 7 到 8 位短号。"
 )
-ACCEPTANCE_RULE = ('改了界面或用户要验收时另写 acceptance：{"what":"30 字内可见变化","where":"回复里给过的链接","how":"怎么验"}。')
+ACCEPTANCE_RULE = "改了界面或用户要验收时另写 acceptance。"
 DELIVERY_PART = DELIVERY_RULE + "\n- " + ACCEPTANCE_RULE
 IMAGES_RULE = (
-    '- 运行中要发给用户看的图写进 show_images：[{"path":"绝对路径","note":"说明"}]，默认只发在当前话题串里；'
-    '只有登录二维码这类不立刻扫就会过期、必须用户当下处理的图才加 "urgent":true（普通验收截图、样张对比图不加 urgent），'
-    "仅本轮运行中生效，等用户扫码或确认时保持本轮运行。"
+    "- 运行中要发给用户看的图写 show_images，默认只发在当前话题串里；只有登录二维码这类不立刻扫就会过期的才标 urgent"
+    "（普通验收截图、样张对比图不标），等用户扫码或确认时保持本轮运行。"
 )
 
 
@@ -415,15 +416,15 @@ assert ASK_TIERS in TOPIC_FIRST_RULES and PLAN_TIERS in TOPIC_FIRST_RULES and AS
 # that lets them a card of several questions and a blocked one.
 NIGHT_AUTO_HEAD = ("- 自动推进（用户在设置里开了托管）：托管时段里或忙碌托管期间发出的问题卡，过了用户设的时间没人回，"
                    "Bridge 会按推荐项替用户选了往下走。")
-NIGHT_AUTO_MARK = ('只有选错了也能撤回、按推荐项往下做用户也能接受的单选题，才在那道题上加 "night_auto":true 和 "kind":"other"（两个都要写，'
-                   '没写 kind 的不会自动推进），这道题还得有唯一一个标“（推荐）”的选项；')
+# Which questions may be marked stays here; that a mark needs "kind" and one 推荐 option is the command's to check
+# (core/checkpoint_write.py, an error at once).
+NIGHT_AUTO_MARK = "只有选错了也能撤回、按推荐项往下做用户也能接受的单选题，才在那道题上标 night_auto（工具核对 kind 和唯一推荐，不合规会报错）；"
 NIGHT_AUTO_NEVER = (f"{ASK_SHORT}、用户明说要自己定的、卡住才问的、多选题、要授权或要密钥的题，以及合入主干、推到远端、批量换配置、跨设备命令的题都不要加，"
                     "加了也不生效。")
 NIGHT_AUTO_TAIL = "自动选的不算用户同意或授权，也不写进长期决定；后面碰到要用户定的事照常问。"
-NIGHT_AUTO_MULTI = '一张卡几道题时（最多 4 道），每道都照这样写、都是 "kind":"other" 的常规题、都有唯一推荐，才一起自动推进；'
+NIGHT_AUTO_MULTI = "一张卡几道题时（最多 4 道），每道都照这样标，才一起自动推进；"
 NIGHT_AUTO_SINGLE = "这一档一张卡只自动推进一道题，几道题的卡等用户本人看；"
-NIGHT_AUTO_BLOCKED = ('卡住才问的题，只有单独一张卡、给了一个没有副作用、能撤回的退路做唯一推荐（比如换用备用镜像），才可以加 "night_auto":true 和 '
-                      '"kind":"blocked"；')
+NIGHT_AUTO_BLOCKED = "卡住才问的题，只有单独一张卡、给了一个没有副作用、能撤回的退路做唯一推荐（比如换用备用镜像），才可以标 night_auto；"
 
 
 def night_auto_rule(level="standard", multi=False, blocked=False) -> str:
@@ -463,13 +464,11 @@ def images_note(text) -> str:
 # Written when the topic has none or its goal or scope moved (#31): a follow-up question no longer costs a checkpoint write.
 # A turn that writes none leaves the last one as it is (app/project/project_tidy.py saw keeps only what a turn wrote); a topic that
 # never wrote one is read whole once by 整理专项 (app/project/project_sorter.py backfill).
+# Its five fields are ``covey checkpoint help topic_gist``'s (core/checkpoint_cli.py); what makes a good one stays here.
 TOPIC_GIST_RULE = (
-    "话题要点：这个话题还没有要点，或这一轮让它的目标或涉及的范围变了，才在检查点里写 topic_gist（检查点里别的字段照常保留）；"
-    "没变就不用写，Bridge 沿用上一份。写这个话题本质上在做什么："
-    '{"essence":"本质，对象 + 要达成的事，一句话","goal":"现在的目标：要做成什么，不写进度和状态；做完了照抄原来的目标","involves":"涉及的仓库、系统、环节",'
-    '"related":["相关话题的 T 号"],"changed":"和上次比变了什么，第一次写就写“第一次”"}。'
-    "本质要读了整段对话再写，不写标题里第一件具体的事，也不写这件事现在所在的环节；开头聊的是一件事、后来改成了另一件，就写现在这件；"
-    "用平常话写，不抄旧标题里的简称。"
+    "话题要点：这个话题还没有要点，或这一轮让它的目标或涉及的范围变了，才写 topic_gist（格式看 covey checkpoint help topic_gist）；"
+    "没变就不用写，Bridge 沿用上一份。本质要读了整段对话再写，不写标题里第一件具体的事，也不写这件事现在所在的环节；"
+    "开头聊的是一件事、后来改成了另一件，就写现在这件；用平常话写，不抄旧标题里的简称。"
 )
 GIST_BEFORE = "下面是上次的话题要点：目标和范围都没变就不写；变了就整份重写，本质变了在 changed 里写清从什么变成什么。"
 GIST_NONE = "（这个话题还没有话题要点，这一轮第一次写。）"
@@ -922,7 +921,7 @@ def _label(value):
     return str(value).strip()
 
 
-def _option(raw):
+def shaped_option(raw):
     """``raw`` as an option ({"label", ...}), None when it has no label to show."""
     if isinstance(raw, (str, int, float)) and not isinstance(raw, bool):
         label = _label(raw)
@@ -962,7 +961,7 @@ def _question(raw):
         question.pop(alias, None)
     if "options" in raw:
         raws = raw.get("options")
-        options = [made for made in map(_option, raws if isinstance(raws, list) else ()) if made is not None]
+        options = [made for made in map(shaped_option, raws if isinstance(raws, list) else ()) if made is not None]
         if options != raws:
             if options:
                 question["options"] = options

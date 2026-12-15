@@ -227,6 +227,7 @@ ENTRIES = {
     "covey_devices.py": "covey.service.device_check",
     "covey_device.py": "covey.core.device_cli",
     "covey_bg.py": "covey.core.bg_cli",
+    "covey_checkpoint.py": "covey.core.checkpoint_cli",
     "covey_plugins.py": "covey.service.plugins",
     "covey_web.py": "covey.service.web_cli",
     "covey_feishu_web.py": "covey.feishu.web_client",
@@ -1578,11 +1579,11 @@ class PromptSchemaTest(unittest.TestCase):
                             self.assertEqual(wrong, [], match.group(0))
 
     def test_a_checkpoint_questions_kind_is_one_of_the_question_kinds(self):
-        from covey.core import ask_kinds, butler_tool_specs, checkpoint
+        from covey.core import ask_kinds, butler_tool_specs, checkpoint, checkpoint_cli
 
         listed = re.search(r"（([a-z_、]+)）", checkpoint.KIND_RULE)
         self.assertEqual(tuple(listed.group(1).split("、")), ask_kinds.QUESTION_KINDS)
-        self.assertIn(checkpoint.KIND_RULE, checkpoint.CHECKPOINT_RULES)
+        self.assertIn(checkpoint.KIND_RULE, checkpoint_cli.help_text("ask"))  # A question's JSON is covey checkpoint's help.
         tools = (*butler_tool_specs.TOOLS, *butler_tool_specs.PROJECT_TOOLS, *butler_tool_specs.TRIAGE_TOOLS,
                  *butler_tool_specs.CHECKLIST_TOOLS, *butler_tool_specs.BUTLER_PROJECT_TOOLS)
         for tool in tools:  # A tool that asks the owner questions (a lead's question card) takes the same kinds.

@@ -14,15 +14,13 @@ import json
 import os
 import sys
 import time
-from dataclasses import dataclass
 from pathlib import Path
 
-from covey.core import bg, env as cenv, private_home, topic_wake
+from covey.core import bg, private_home, topic_wake
 from covey.core.process import process_identity
-from covey.core.run_dir import HANDOFF
-from covey.core.state import ensure_private_dir, read_object
-from covey.core.task_processes import TASK_DIR_ENV, short_command
-from covey.core.topics import load_topic
+from covey.core.state import ensure_private_dir
+from covey.core.task_processes import short_command
+from covey.core.turn_cli import TurnContext, resolve_turn
 
 BASH_PATH = "/bin/bash"
 REFUSED = 3
@@ -50,16 +48,6 @@ WRAPPER_SCRIPT = (
     "&& mv -f \"$dir/.exit.tmp.$$\" \"$dir/exit.json\"\n"
     "exit 0\n"
 )
-
-
-@dataclass(frozen=True)
-class TurnContext:
-    """Verified turn context resolved from ``COVEY_TASK_DIR`` and ``handoff.json``."""
-
-    state_dir: Path
-    task_dir: Path
-    topic_id: str
-    chat_id: str
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -109,46 +97,6 @@ def build_parser() -> argparse.ArgumentParser:
     unwatch.add_argument("target", nargs="?", default="", help="要取消监听的外部长命令编号（如 bg-3f9a2c）")
     unwatch.add_argument("--all", action="store_true", help="取消当前话题所有外部 watch 监听（不发信号）")
     return top
-
-
-def resolve_turn(environ=None) -> tuple[TurnContext | None, str]:
-    """Resolve and authorize the calling Covey turn from existing turn environment variables."""
-    task_raw = str(cenv.get(TASK_DIR_ENV, "", environ) or "").strip()
-    if not task_raw:
-        return None, "不在 Covey 话题的一轮里（缺少 COVEY_TASK_DIR），无法使用 covey bg。"
-    task_dir = Path(task_raw).absolute()
-    if not task_dir.is_dir():
-        return None, f"当前轮次运行目录不存在（{task_dir}），无法使用 covey bg。"
-
-    handoff = read_object(task_dir / HANDOFF)
-    raw_job = handoff.get("job") if isinstance(handoff, dict) else None
-    fields = raw_job.get("fields") if isinstance(raw_job, dict) and isinstance(raw_job.get("fields"), dict) else {}
-    extras = raw_job.get("extras") if isinstance(raw_job, dict) and isinstance(raw_job.get("extras"), dict) else {}
-    job_record = {**fields, **extras} if (fields or extras) else None
-
-    state_raw = str(cenv.get("COVEY_STATE", "", environ) or "").strip()
-    if state_raw:
-        state_dir = Path(state_raw)
-    elif task_dir.parent.name == "runs":
-        state_dir = task_dir.parents[1]
-    else:
-        return None, "找不到状态目录（缺少 COVEY_STATE），无法核验话题权限。"
-
-    topic_id = str(fields.get("topic_id") or "")
-    if not topic_id:
-        topic_id = str(cenv.get("COVEY_TOPIC", "", environ) or "").strip()
-
-    chat_id = str(fields.get("chat_id") or "")
-    if not chat_id and topic_id:
-        try:
-            chat_id = str(load_topic(state_dir, topic_id).get("chat_id") or "")
-        except (OSError, ValueError):
-            chat_id = ""
-
-    refusal = topic_wake.bg_refusal(state_dir, topic_id, chat_id, job_record=job_record)
-    if refusal:
-        return None, refusal
-    return TurnContext(state_dir=state_dir, task_dir=task_dir, topic_id=topic_id, chat_id=chat_id), ""
 
 
 def _read_all_fd(fd: int) -> bytes:
@@ -729,7 +677,7 @@ def cmd_unwatch(args, turn: TurnContext) -> int:
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     as_json = bool(getattr(args, "json", False))
-    turn, refusal = resolve_turn()
+    turn, refusal = resolve_turn("covey bg", topic_wake.bg_refusal)
     if turn is None:
         return _emit_error(as_json, str(getattr(args, "op", "") or "bg"), refusal, REFUSED)
     if args.op == "start":

@@ -450,6 +450,8 @@
 | `core/channel_ids.py` | Cross-channel entity IDs: legacy prefix-free Feishu IDs and colon-free external namespaces |
 | `core/channels.py` | Channel-agnostic contracts, optional traits, fence-safe text splitting, Markdown cleaning, and option matching |
 | `core/checkpoint.py` | Durable task checkpoints written by the agent and read by the bridge, and the artifacts a task lists in one |
+| `core/checkpoint_cli.py` | `covey checkpoint`: a topic's turn writes its checkpoint with this command instead of by hand |
+| `core/checkpoint_write.py` | Writing a turn's checkpoint for `covey checkpoint` |
 | `core/claude_retention.py` | How long Claude Code keeps its session transcripts, read from its settings (never changed here) |
 | `core/collab.py` | 多参与者协作的契约: who owns the delivery of what the owner said (`route`), the states of a collaboration and of each … |
 | `core/collab_records.py` | 协作记录: one file a collaboration, <state>/collab/<id>.json, written by the Bridge alone, under its lock and … |
@@ -620,6 +622,7 @@
 | `core/serving.py` | The thread a local HTTP server serves on |
 | `core/session_guard.py` | Block only the affected native identity |
 | `core/session_state.py` | A topic's native session id in its state file, read (read_session_id) and replaced only from the revision it … |
+| `core/shown_images.py` | Which files a checkpoint's `show_images` may name |
 | `core/source_book.py` | The owner's messages the Bridge still acts on, kept so a recall or an edit of one is noticed |
 | `core/spaces.py` | Spaces: the chats the Bridge works in, and what each is for |
 | `core/stale.py` | Which waiting jobs and pending questions waited too long (`stale_records`), and the notes they are closed with |
@@ -652,6 +655,7 @@
 | `core/track_route.py` | Where a new butler message goes when the family already has live tasks: the rule layer of the message router |
 | `core/triage.py` | 问题分流的记录和开关: what a question record says about being held for a project's lead, and the switch |
 | `core/ttft.py` | Numeric first-output timing |
+| `core/turn_cli.py` | Which Covey turn a command run from inside it belongs to |
 | `core/turn_index.py` | 老对话全文索引: a SQLite file with full-text search (FTS5, its trigram tokenizer) over the words of every job … |
 | `core/turn_outcome.py` | How a turn that a Harness ran in a process of its own ends, the same for every backend (agy, dsh, ACP, Codex) |
 | `core/turn_source.py` | 轮次来源: what started a turn, as a field only the Bridge writes, so no reader guesses it from a message id or a … |
@@ -830,5 +834,5 @@
 
 ### bin
 
-入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bg.py`、`covey_bridge.py`、`covey_browser.py`、`covey_browser_mcp.py`、`covey_butler_mcp.py`、`covey_codex_quota.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_figure.py`、`covey_git_guard.py`、`covey_history.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_tool_guard.py`、`covey_ui.py`、`covey_web.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
+入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bg.py`、`covey_bridge.py`、`covey_browser.py`、`covey_browser_mcp.py`、`covey_butler_mcp.py`、`covey_checkpoint.py`、`covey_codex_quota.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_figure.py`、`covey_git_guard.py`、`covey_history.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_tool_guard.py`、`covey_ui.py`、`covey_web.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
 <!-- code-map:end -->

@@ -126,8 +126,8 @@ class TopicRulesTest(unittest.TestCase):
                 self.assertIn(text, rules)
             self.assertNotIn(checkpoint.ASK_RULE, rules)
             self.assertNotIn(checkpoint.PLAN_RULE, rules)
-            # The rest of the contract word for word.
-            self.assertIn(checkpoint.KIND_RULE, rules)
+            # The rest of the contract word for word; how a question names its kind is covey checkpoint's help.
+            self.assertNotIn(checkpoint.KIND_RULE, rules)
             self.assertIn(checkpoint.STEPS_RULE, rules)
         self.assertEqual(topic_rules(), checkpoint.checkpoint_rules(topic_first=True))
         self.assertEqual(topic_rules(resumed=True), checkpoint.checkpoint_rules(images=False, topic_first=True))

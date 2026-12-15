@@ -1,4 +1,5 @@
-"""Shared topic eligibility gate for 条件回看 and 长命令 (covey bg): who may schedule local checks or background commands.
+"""Shared topic eligibility gate for 条件回看 and 长命令 (covey bg): who may schedule local checks or background commands,
+and whose turn writes its checkpoint with ``covey checkpoint`` (``checkpoint_refusal``).
 
 A topic may use 条件回看 or 长命令 only when it lives in the owner's private chat, works locally on this machine
 (an absolute ``workdir`` and ``origin.local`` not false), and is an ordinary topic or (with 话题优先 on) a project's
@@ -107,6 +108,23 @@ def bg_refusal(state_dir, topic_id, chat_id, job_record=None) -> str:
         return "代答话题不能用长命令"
     if not may_revisit(state_dir, topic_id, chat_id):
         return "当前话题类型不能用长命令"
+    return ""
+
+
+def checkpoint_refusal(state_dir, topic_id, chat_id, job_record=None) -> str:
+    """'' when the current turn keeps the checkpoint ``covey checkpoint`` (core/checkpoint_cli.py) writes; else a Chinese
+    reason. A 协作 ask and a turn that does not deliver its own result write none (app/turns/runs.py checkpoint_rules); the
+    butler writes its own by its rule and a lead asks with project_ask; a 代答 topic's turns write none."""
+    if job_record is not None and not turn_source.behavior(job_record).own_delivery:
+        return "协作咨询或非本话题交付的轮次不写检查点"
+    if not topic_id:
+        return "缺少当前话题，找不到本轮检查点"
+    if collab.is_channel(topic_id):
+        return "协作咨询通道不写检查点"
+    if _is_butler_or_lead(state_dir, topic_id, chat_id):
+        return "管家照管家的检查点约定写文件，专项负责人要问用户用 project_ask，都不用 covey checkpoint"
+    if _proxy(state_dir, topic_id):
+        return "代答话题不写检查点"
     return ""
 
 

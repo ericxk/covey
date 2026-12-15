@@ -56,7 +56,7 @@ QUESTION_TOOL = "request_user_input"  # Its model's question tool (backends/code
 # asks nobody and writes no checkpoint, a project's lead (LEAD) asks with its Bridge tool and has no checkpoint contract
 # (C4, G7), a turn held to READ (nothing sets it since 群成员只读 was taken out) writes no checkpoint.
 ASK_CHECKPOINT = ("你通过飞书话题与用户交互。问不问、问什么照执行约定里“什么时候问用户”：要问的留到最后合成一次问，"
-                  "按检查点约定写 requires_user=true、question 和可选的 questions；桥接器会先交付完整回复，再创建问题卡片并在回答后续接。")
+                  "用 covey checkpoint ask 写进检查点；桥接器会先交付完整回复，再创建问题卡片并在回答后续接。")
 ASK_TOOL = (f"{QUESTION_TOOL} 也会出问题卡，但它会停下这一轮、等用户回答才接着做，只在不答就做不下去时用"
             f"（不要使用 {QUESTION_TOOL}_async）。不要把未回答视为同意。提问正文支持长文本；避免在普通最终答案中假装等待工具回答。")
 SUBAGENTS = ("子 agent 仅执行明确的子任务；最终由主任务汇总结果。结束主任务前必须等待所有子 agent 达到最终状态并收集结果，"

@@ -105,22 +105,19 @@ WAKE = ("[Bridge 叫醒] 到了上一轮约定的回看时间，要看的是：{
 LAST = ("\n这是连续自动回看的第 {n} 次，也是最后一次：这一轮结束后不会再自动叫醒，再写 revisit 也不会排上。"
         "照常回复用户现在的状态；还要接着盯的，在回复里请用户在话题里说一声，他说了就能接着约。")
 # Put after the checkpoint file in an ordinary topic's turns (app/turns/runs.py _revisit_note), only with the switch on.
-REVISIT_RULE = ("到点回来看：要等外部的事（训练、CI、部署）出结果时，不在这一轮里反复查：在检查点写 "
-                "revisit：{\"minutes\":30,\"look\":\"回来看什么\"}，回复里交代现状和几点回来看，然后结束这一轮，"
-                "不在同一轮里接着守着（回看从这一轮结束才开始计时），Bridge 到点叫醒这个话题一次。"
-                "被叫醒的那一轮没有变化就写 \"unchanged\": true（不打扰用户）；只有用户明说要定期看时，才每次看完再约下一次。")
+# The JSON of ``revisit`` and its ``check`` is ``covey checkpoint help revisit``'s (core/checkpoint_cli.py), which also
+# refuses a wrong one as it is written; the rules keep when to ask for one and what to say.
+REVISIT_RULE = ("到点回来看：要等外部的事（训练、CI、部署）出结果时，不在这一轮里反复查：写 revisit（几分钟后回来、看什么），"
+                "回复里交代现状和几点回来看，然后结束这一轮，不在同一轮里接着守着（回看从这一轮结束才开始计时），Bridge 到点叫醒这个话题一次。"
+                "被叫醒的那一轮没有变化就写 unchanged（不打扰用户）；只有用户明说要定期看时，才每次看完再约下一次。")
 # With 周期任务 on and a butler to hand it to (app/butler/butler_asks.py enabled): where a revisit's row ends and a 周期任务 begins.
 SCHEDULE_HINT = ("用户要按钟点长期反复做的（每天 9 点、每周五）是周期任务，不用回看一次次接力：只有管家能建，"
                  "用户亲自发来的那一轮按“要管家办的事”交给管家，其余的轮在回复里请用户对管家说。")
 
 
 # 条件回看 (on by default), where a check would be taken (``checks_allowed``): after REVISIT_RULE.
-CHECK_RULE = ("要等的事能用一条命令判断时，revisit 里再写 check，如 "
-              "\"check\":{\"run\":[\"ssh\",\"-o\",\"BatchMode=yes\",\"主机\",\"true\"],\"every\":10}："
-              "Bridge 每 every 分钟（默认 5，最短 1）自己跑一次，不经模型；退出码 0 就马上叫醒你，1 是还没有，"
-              "别的退出码或 30 秒没跑完算出错，连着出错 3 次也叫醒你。要看结果有没有变就加 \"when\":\"changed\"（约下时的结果算看过）。"
-              "run 是参数列表，不经 shell：不写 bash -c、管道、分号、重定向；文件用 [\"test\",\"-e\",路径]，网页用 [\"curl\",\"-fsS\",网址]；"
-              "默认在主目录跑，别处写 \"cwd\":绝对路径。到 minutes 分钟还没满足，也会回来看一次。回复里写清盯的是哪条命令。")
+CHECK_RULE = ("要等的事能用一条命令判断时，revisit 里再带 check（Bridge 隔几分钟自己跑，退出码 0 就提前叫醒；"
+              "写法看 covey checkpoint help revisit，不经 shell，写错当场报错）。回复里写清盯的是哪条命令。")
 # A turn of a revisit whose check was met (``wake_text``): what was found, and what to do.
 WAKE_MET = ("[Bridge 叫醒] 你约的条件满足了，提前回来看：{look}\n检查命令：{command}\n它这次的结果：{said}\n"
             "先看现在的状态，照常回复。还要接着等，就再写 revisit。")

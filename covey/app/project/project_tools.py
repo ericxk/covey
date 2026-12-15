@@ -73,7 +73,7 @@ from covey.app.butler.butler_handoff import choice_error
 from covey.app.butler.butler_env import reply
 from covey.core import (ask_kinds, butler, memory, memory_gate, memstore, project_actions, project_memory, projects, question_gate,
                         quota_hold, reply_check, triage)
-from covey.core import topic_first
+from covey.core import checkpoint_write, topic_first
 from covey.core import turn_source
 from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core import project_checklist as checklist
@@ -752,16 +752,10 @@ def _words(value, limit=0) -> str:
 
 
 def ask_question(raw, index) -> dict:
-    """One question of ``project_ask`` as a card takes it (core/checkpoint.py normalize_questions keeps the rest); ValueError
-    saying what is wrong with it."""
+    """One question of ``project_ask`` as a card takes it (core/checkpoint.py normalize_questions keeps the rest), once
+    core/checkpoint_write.py card_errors passed the card; ValueError saying what is wrong with a deploy question's plan."""
     where = f"第 {index} 题"
-    if not isinstance(raw, dict):
-        raise ValueError(f"{where}要是一个对象（id、question、kind…）")
     qid, words, kind = " ".join(str(raw.get("id") or "").split()), _words(raw.get("question"), 500), raw.get("kind")
-    if not qid or not words:
-        raise ValueError(f"{where}要有 id 和 question")
-    if kind not in ask_kinds.QUESTION_KINDS:
-        raise ValueError(f"{where}的 kind 只能是 {'、'.join(ask_kinds.QUESTION_KINDS)} 之一")
     made = {"id": qid, "question": words, "kind": kind}
     for name, limit in (("header", 40), ("context", 300)):
         if _words(raw.get(name)):
@@ -824,13 +818,10 @@ def project_ask(env, request):
     if record.get("state") not in (projects.ACTIVE, projects.PAUSED):
         raise ValueError(ended_words(record, "问用户"))  # Its card would wait on a project that is over (app/project/project_end.py).
     raw = request.args.get("questions")
-    if not isinstance(raw, list) or not raw:
-        raise ValueError("questions 不能为空：至少一题")
-    if len(raw) > ASK_MAX:
-        raise ValueError(f"一次最多问 {ASK_MAX} 题：合并或删掉不急的")
+    wrong = checkpoint_write.card_errors(raw, strict=True)
+    if wrong:
+        raise ValueError(wrong[0])
     asked = [ask_question(question, index) for index, question in enumerate(raw, 1)]
-    if len({question["id"] for question in asked}) != len(asked):
-        raise ValueError("这几题的 id 有重复")
     state = Path(env.state_dir)
     job = find_job_record(state, request.job_key) or {}
     older = pending_asks(state, str(job.get("topic_id") or ""))

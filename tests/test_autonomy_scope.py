@@ -379,7 +379,7 @@ class WindowTest(unittest.TestCase):
         rule = checkpoint.night_auto_rule("trust", True, True)
         self.assertIn("这个话题现在按信任托管。", rule)
         self.assertIn(checkpoint.NIGHT_AUTO_MULTI, rule)
-        self.assertIn('"kind":"blocked"', rule)
+        self.assertIn(checkpoint.NIGHT_AUTO_BLOCKED, rule)
         self.assertNotIn("卡住才问的、", rule)
         rule = checkpoint.night_auto_rule("light")
         self.assertIn("这个话题现在按轻度托管。", rule)
