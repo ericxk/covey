@@ -2284,4 +2284,137 @@ test('多周期审查回归：入口门控、30/60/90 天标签防叠字与防�
   const m14StreakSvg = renderV2Motif({ ...vBrokenStreak, draw: { ...vBrokenStreak.draw, motif: 'm14', variant: 0 } });
   assert.ok(m14StreakSvg.includes('连续运转未断') && m14StreakSvg.includes('>45<') && !m14StreakSvg.includes('自 2025.12.15 起'), 'streak 全部周期不得错用 first_date 且 m14 须展示真实连跑天数');
   assert.equal(coveyReport.kit.spaced('Opus、GPT-6 Astra 62.2%。'), 'Opus、GPT-6 Astra 62.2%。', 'spaced 不得在中文顿号与句号前后插入空格');
+
+  // 7h) 跨张避重区分主/次家族：全部档真实看点循环下 m40 可达、90 天档 model_shifts 槽 m23 可达、
+  //     30 天 rhythm->records 换核旧图不被兜底 hours 误杀，且 m29 30 天纪录副注无省略号截断
+  const allStoriesCycle = [
+    { key: 'career', role: 'main', family: 'career', text: { title: '第 60 天，18,098 轮', sub: '' } },
+    { key: 'nonstop', role: 'main', family: 'continuous', text: { title: '最长连转 47.5 小时', sub: '' } },
+    { key: 'record_wall', role: 'main', family: 'record', text: { title: '单日最高 185.4 小时', sub: '' } },
+    { key: 'model_shifts', role: 'main', family: 'model', text: { title: 'Opus 连续领跑', sub: '' } },
+    { key: 'milestone', role: 'main', family: 'milestone', text: { title: '跨过第 10,000 轮', sub: '' } },
+    { key: 'pass_streak', role: 'main', family: 'pass', text: { title: '连着 720 轮一次跑通', sub: '' } },
+    { key: 'streak', role: 'main', family: 'continuous', text: { title: '连续 60 天有活', sub: '' } },
+    { key: 'models', role: 'main', family: 'model', text: { title: '主力模型 Opus', sub: '' } },
+  ];
+  const vAllReach = {
+    ...makeRichLongView('all', 60, '2026-10-17'),
+    story: 'career',
+    stories: allStoriesCycle,
+  };
+  let allDraw = { ...vAllReach.draw, motif: 'm11', series: 'objects', nonce: 0 };
+  let allStory = 'career';
+  let allPoster = null;
+  let allRecent = [];
+  let m40Hits = 0;
+  let m40OwnSlotHits = 0;
+  let allAdjSameFam = 0;
+  const allFamOf = (k) => allStoriesCycle.find((s) => s.key === k)?.family ?? null;
+  for (let i = 0; i < 120; i += 1) {
+    const r = rerollCardLocally(vAllReach, allDraw, allPoster, allRecent, catalog, bank, allStory);
+    if (allStory && r.story && allFamOf(allStory) === allFamOf(r.story) && allFamOf(allStory) !== 'hours') {
+      allAdjSameFam += 1;
+    }
+    if (r.draw.motif === 'm40') {
+      m40Hits += 1;
+      if (r.story === 'career' || r.story === 'milestone') m40OwnSlotHits += 1;
+      // 同图标题去重仍使用全量 hero_families（career + model），不得因跨张放开次家族而退化
+      if (r.poster) {
+        const pf = posterTemplateFamilies(r.poster, bank);
+        assert.equal(pf.has('career'), false, `m40 图上标题(${r.poster.id}) 不得与 career 冲突`);
+        assert.equal(pf.has('model'), false, `m40 图上标题(${r.poster.id}) 不得与 model 冲突`);
+      }
+    }
+    allDraw = r.draw;
+    allStory = r.story;
+    allPoster = r.poster?.id ?? null;
+    allRecent = r.recent;
+  }
+  assert.ok(m40Hits >= 1 && m40OwnSlotHits >= 1, `全部档真实循环（career 紧跟 models、milestone 紧跟 model_shifts）连换 120 次须在匹配槽位抽中 m40，实际总计 ${m40Hits} / 自有槽 ${m40OwnSlotHits}`);
+  assert.equal(allAdjSameFam, 0, '全部档连换 120 次相邻看点不得撞同一非工时主家族');
+
+  const stories90 = [
+    { key: 'model_shifts', role: 'main', family: 'model', text: { title: '换班领跑', sub: '' } },
+    { key: 'milestone', role: 'main', family: 'milestone', text: { title: '跨过关口', sub: '' } },
+    { key: 'book', role: 'main', family: 'book', text: { title: '单话题连载', sub: '' } },
+    { key: 'streak', role: 'main', family: 'continuous', text: { title: '连续运转', sub: '' } },
+    { key: 'tokens', role: 'main', family: 'scale', text: { title: 'Token 规模', sub: '' } },
+  ];
+  const v90Reach = {
+    ...makeRichLongView('rolling_90d', 60, '2026-10-17'),
+    story: 'tokens',
+    stories: stories90,
+  };
+  let m23ModelShiftHits = 0;
+  let m23TokenHits = 0;
+  let d90 = { ...v90Reach.draw, motif: 'm44', series: 'data', nonce: 0 };
+  let s90 = 'tokens';
+  let p90 = null;
+  let rec90 = [];
+  for (let i = 0; i < 120; i += 1) {
+    const r = rerollCardLocally(v90Reach, d90, p90, rec90, catalog, bank, s90);
+    if (r.draw.motif === 'm23') {
+      if (r.story === 'model_shifts') m23ModelShiftHits += 1;
+      if (r.story === 'tokens') m23TokenHits += 1;
+    }
+    d90 = r.draw;
+    s90 = r.story;
+    p90 = r.poster?.id ?? null;
+    rec90 = r.recent;
+  }
+  assert.ok(m23ModelShiftHits >= 1, `90 天档 tokens -> model_shifts 槽位不得因次家族 scale 挡死 m23，实际命中 ${m23ModelShiftHits}`);
+  assert.ok(m23TokenHits >= 1, `90 天档 tokens 槽位 m23 应正常可达，实际命中 ${m23TokenHits}`);
+
+  // 30 天档 rhythm(hours) -> records(record)：换核旧图不应被上一张纯工时 hours 兜底误杀
+  const v30RhythmToRec = {
+    ...makeRichLongView('rolling_30d', 30, '2026-11-16'),
+    story: 'rhythm',
+    stories: [
+      { key: 'records', role: 'main', family: 'record', text: { title: '刷新纪录', sub: '' } },
+      { key: 'rhythm', role: 'main', family: 'hours', text: { title: '最忙一天', sub: '' } },
+    ],
+  };
+  const recoreOnRecords = new Set(['m01', 'm04', 'm09', 'm12', 'm21', 'm29']);
+  let recorePicked = 0;
+  for (let n = 0; n < 30; n += 1) {
+    const r = rerollCardLocally(
+      v30RhythmToRec,
+      { ...v30RhythmToRec.draw, motif: 'm05', series: 'print', nonce: n },
+      null,
+      [],
+      catalog,
+      bank,
+      'rhythm',
+    );
+    assert.equal(r.story, 'records');
+    if (recoreOnRecords.has(r.draw.motif)) recorePicked += 1;
+  }
+  assert.ok(recorePicked >= 1, '30 天档 rhythm -> records 换核旧图不应因兜底 hours 被全部挡出候选池');
+
+  // m29 30 天刷新新开轮次纪录副注无省略号截断，且纯工时模式保持主干 62px 主大数原布局
+  const vM29Rec30 = {
+    ...makeRichLongView('rolling_30d', 30, '2026-11-16'),
+    story: 'records',
+    metrics: {
+      ...makeRichLongView('rolling_30d', 30, '2026-11-16').metrics,
+      created: 13946,
+      done: 13800,
+      hours: 3067.8,
+      records: [{ key: 'created', value: 13946, previous: 4147, previous_date: '2026-11-15' }],
+    },
+  };
+  for (const variant of [0, 1]) {
+    const m29Svg = renderV2Motif({ ...vM29Rec30, draw: { ...vM29Rec30.draw, motif: 'm29', variant } });
+    assert.ok(m29Svg.includes('13,946') && m29Svg.includes('原纪录 4,147 轮（10.17–11.15 那 30 天）'), `m29 v${variant} 30 天纪录副注应完整呈现`);
+    assert.ok(!m29Svg.includes('…'), `m29 v${variant} 30 天纪录副注不应出现省略号截断`);
+  }
+  const m29PureHoursSvg = renderV2Motif({ ...vM29Rec30, story: null, draw: { ...vM29Rec30.draw, motif: 'm29', variant: 1 } });
+  assert.ok(
+    m29PureHoursSvg.includes('近 30 天实测累计工时')
+      && m29PureHoursSvg.includes('y="214"')
+      && m29PureHoursSvg.includes('y="184"')
+      && m29PureHoursSvg.includes('完成 13,800 轮'),
+    'm29 纯工时态须保持主干原有两栏布局',
+  );
+  assert.ok(!m29PureHoursSvg.includes('…'), 'm29 纯工时态不应出现省略号截断');
 });

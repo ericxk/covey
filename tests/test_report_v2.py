@@ -1104,6 +1104,35 @@ class TemplateTest(Base):
         self.assertNotIn("2025.12.15", got["streakSub"])
         self.assertTrue(got["spacedOk"])
 
+    def test_m29_30d_record_sub_not_truncated_and_hours_layout_kept(self):
+        self.busy_week()
+        view = self._rich_overlay(self.view("weekly_7d"))
+        view["period"] = "rolling_30d"
+        view["metrics"].update(
+            days=30,
+            active_days=30,
+            hours=3067.8,
+            created=13946,
+            done=13800,
+            records=[{"key": "created", "value": 13946, "previous": 4147, "previous_date": "2026-11-15"}],
+        )
+        script = (
+            "const base = " + json.dumps(view, ensure_ascii=False) + ";"
+            "const rec = [0, 1].map(v => CoveyReport.renderMotif(Object.assign({}, base, {story: 'records', draw: Object.assign({}, base.draw, {motif: 'm29', variant: v})}), {}));"
+            "const hrs = CoveyReport.renderMotif(Object.assign({}, base, {story: null, draw: Object.assign({}, base.draw, {motif: 'm29', variant: 1})}), {});"
+            "console.log(JSON.stringify({rec, hrs}));"
+        )
+        got = node(script)
+        for svg in got["rec"]:
+            self.assertIn("13,946", svg)
+            self.assertIn("原纪录 4,147 轮（10.17–11.15 那 30 天）", svg)
+            self.assertNotIn("…", svg)
+        self.assertIn("近 30 天实测累计工时", got["hrs"])
+        self.assertIn('y="214"', got["hrs"])
+        self.assertIn('y="184"', got["hrs"])
+        self.assertIn("完成 13,800 轮", got["hrs"])
+        self.assertNotIn("…", got["hrs"])
+
 
 SHOT_PYTHON = browser_env.playwright_python() or (browser_env.playwright_python(home=Path(INHERITED_DATA_HOME))
                                                    if INHERITED_DATA_HOME else None)
