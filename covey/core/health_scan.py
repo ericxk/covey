@@ -71,7 +71,7 @@ ERRORS_SHOWN = 20
 BUGS_SHOWN = 10
 JOBS_SHOWN = 10
 COMMITS_SHOWN = 20
-TAIL_BYTES = 4096  # Of a rollback.log: its last line says the exit code.
+END_BYTES = 4096  # Of a rollback.log read at its start (its second line says the exit code), then at its end.
 
 # Why a turn did not succeed (core/failure.py failure_code) when the reason is outside Covey's own code: the model
 # service, its quota or policy, the network, the task's own size, a work folder someone removed. Health, not a bug.
@@ -143,8 +143,13 @@ CHANNEL = re.compile(r"(?<![A-Za-z0-9])(?:(?:ch_web|u_local)_[A-Za-z0-9_-]+|web-
 EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}"
                    r"\.[A-Za-z]{2,24}(?![A-Za-z0-9-])")
 WINDOWS_PATH = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:\\(?:[^\\\s:*?\"<>|]+\\)*[^\\\s:*?\"<>|]*")
-# Two parts at least, or under ~; a part may hold spaces when a slash follows it ("my docs/plan.md").
-PATH = re.compile(r"(?<![A-Za-z0-9_/.~-])(?:~/|/(?=[\w.@+-]+(?: [\w.@+-]+)*/))(?:[\w.@+-]+(?: [\w.@+-]+)*/)*[\w.@+-]*")
+# A path in quotes, spaces and all ("/a b/c.py"); two parts at least.
+QUOTED_PATH = re.compile(r"(?<=[\"'])~?/[^\"'\n/]{1,100}/[^\"'\n]{0,300}(?=[\"'])")
+# A path under a person's folder (~, /home, /Users, /mnt, /root): a part followed by a slash may hold up to three words
+# ("my private docs/plan.md"), none of them the start of a module of this repository's ("in covey/core/x.py").
+HOME_PATH = re.compile(r"(?<![A-Za-z0-9_/.~-])(?:~|/(?:home|Users|mnt|root))(?=/)"
+                       r"(?:/[\w.@+-]+(?: (?!covey/)[\w.@+-]+){0,2}(?=/))*(?:/[\w.@+-]*)?")
+PATH = re.compile(r"(?<![A-Za-z0-9_/.~-])/(?=[\w.@+-]+/)(?:[\w.@+-]+/)*[\w.@+-]*")  # Two parts at least, no space.
 API_PATHS = ("/open-apis/", "/api/")  # A request's path, not a file's.
 FILE_SUFFIX = re.compile(r"\.(?:py|pyc|js|mjs|ts|tsx|json|jsonl|log|md|sh|txt|toml|ya?ml|html|css|sqlite|db|gz|lock|pid)\Z")
 IPV4 = re.compile(r"(?<![A-Za-z0-9_.])(?:\d{1,3}\.){3}\d{1,3}(?![A-Za-z0-9_.])")
@@ -219,8 +224,9 @@ def redact(text) -> str:
     text = CHANNEL.sub("<会话>", text)
     text = EMAIL.sub("<邮箱>", text)
     text = WINDOWS_PATH.sub(lambda match: short_path(match.group(0).replace("\\", "/")), text)
-    text = PATH.sub(lambda match: match.group(0) if match.group(0).startswith(API_PATHS) else short_path(match.group(0)),
-                    text)
+    for rule in (QUOTED_PATH, HOME_PATH, PATH):
+        text = rule.sub(lambda match: match.group(0) if match.group(0).startswith(API_PATHS) else
+                        short_path(match.group(0)), text)
     text = IPV6.sub(_ipv6, IPV4.sub("<ip>", text))
     text = PHONE.sub("<手机号>", text)
     return BASE64.sub("<长串>", BLOB.sub("<长串>", text))
@@ -239,7 +245,11 @@ def clean(text, limit: int = SAMPLE_CHARS) -> str:
 # A field kept as it is when it has one of these shapes (and nothing in it ``redact`` would take out).
 WORD = re.compile(r"[a-z][a-z0-9_]{0,39}")  # An error code, a status, a kind, a rule, a result.
 STEP = re.compile(r"[a-z][a-z0-9_-]{0,39}")
-NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,59}")  # A Harness, a model, a release, a process, a repository.
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,59}")  # A release, a process, a repository.
+# A Harness or a model: a name, or a provider's (``flux/gemini-4-neon-261118``), two slashes at most, none first.
+MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,59}(?:/[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,59}){0,2}")
+# What a model's name must not hold, of what ``redact`` takes out: a long run is a model's own name (``-20251101``).
+NOT_A_MODEL = (TOKEN, FEISHU_ID, RESOURCE, DOC_TOKEN, CHANNEL, EMAIL, IPV4, PHONE)
 TOPIC = re.compile(r"[0-9A-Za-z-]{8,64}")  # A topic id: a hash (64 or 32 hex), never a Feishu id's underscore.
 FUNC = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,60}|<[a-z_]{1,20}>")
 COMMIT = re.compile(r"[0-9a-f]{4,40}")
@@ -250,6 +260,14 @@ def kept(value, shape: re.Pattern, other: str = "?") -> str:
     if not isinstance(value, str) or not value:
         return ""
     return value if shape.fullmatch(value) and redact(value) == value else other
+
+
+def model_name(value) -> str:
+    """A Harness's or a model's name as it is when it has MODEL's shape and none of NOT_A_MODEL in it, '' for no text,
+    ``?`` else (``kept`` with a long run allowed)."""
+    if not isinstance(value, str) or not value:
+        return ""
+    return value if MODEL.fullmatch(value) and not any(rule.search(value) for rule in NOT_A_MODEL) else "?"
 
 
 QUOTED = re.compile(r"'[^']{0,200}'|\"[^\"]{0,200}\"")
@@ -267,15 +285,17 @@ def signature(text: str) -> str:
 
 def fingerprint(title: str) -> str:
     """The same 12 characters for two titles of one thing: Unicode-folded, lower case, digits, spaces and punctuation out
-    (a count or a date in a title changes from day to day)."""
+    (a count or a date in a title changes from day to day); '' for a title with no letter, which matches nothing (the
+    card's ``fingerprint`` is the same)."""
     folded = unicodedata.normalize("NFKC", str(title or "")).lower()
     letters = "".join(ch for ch in folded if ch.isalpha())
-    return hashlib.sha1(letters.encode()).hexdigest()[:12]
+    return hashlib.sha1(letters.encode()).hexdigest()[:12] if letters else ""
 
 
 def stable_key(kind: str, title: str) -> str:
-    """A proposal's key that stays the same while its title says the same thing: ``<kind>-<fingerprint>``."""
-    return f"{kind}-{fingerprint(title)}"
+    """A proposal's key that stays the same while its title says the same thing: ``<kind>-<fingerprint>``, or of the
+    title's own text when it has no letter."""
+    return f"{kind}-{fingerprint(title) or hashlib.sha1(str(title or '').encode()).hexdigest()[:12]}"
 
 
 # -- time --------------------------------------------------------------------------------------------------------------
@@ -379,7 +399,7 @@ def job_of(raw: dict) -> Job | None:
     return Job(job_id=int(_number(raw.get("job_id"))),
                topic_id=topic if isinstance(topic, str) and TOPIC.fullmatch(topic) else "",
                status=kept(raw["status"], WORD, "other"), code=kept(failure.failure_code(raw), WORD, "other"),
-               harness=kept(raw.get("harness_id"), NAME), model=kept(raw.get("model"), NAME), updated_at=updated,
+               harness=model_name(raw.get("harness_id")), model=model_name(raw.get("model")), updated_at=updated,
                elapsed=_number(raw.get("elapsed_seconds")),
                latency=tuple((stage, _number(latency[stage])) for stage in SLOW if stage in latency),
                fact=counts)
@@ -577,12 +597,13 @@ def frame_of(path: str, line: str, func: str) -> tuple:
 
 
 def log_files(state_dir: Path, since: float) -> tuple:
-    """(bridge.log and its rotated copies changed since ``since``, oldest first; what kept the folder from being read)."""
-    found = []
+    """(bridge.log and its rotated copies changed since ``since``, oldest first; what kept the folder or a file from
+    being looked at, in words)."""
+    found, problems = [], []
     try:
         names = os.listdir(state_dir)
     except OSError as exc:
-        return [], f"状态目录列不出（{type(exc).__name__}）"
+        return [], [f"状态目录列不出（{type(exc).__name__}）"]
     for name in names:
         number = 0 if name == "bridge.log" else (int(name[11:]) if re.fullmatch(r"bridge\.log\.\d+", name) else None)
         if number is None:
@@ -592,7 +613,9 @@ def log_files(state_dir: Path, since: float) -> tuple:
                 found.append((number, state_dir / name))
         except FileNotFoundError:  # Rotated away since it was listed.
             continue
-    return [path for _, path in sorted(found, key=lambda row: -row[0])], ""
+        except OSError as exc:
+            problems.append(f"{name}（{type(exc).__name__}）")
+    return [path for _, path in sorted(found, key=lambda row: -row[0])], problems
 
 
 class LogErrors:
@@ -672,8 +695,7 @@ def log_part(state_dir: Path, since: float) -> dict:
     """The errors and slow disk operations of bridge.log in the window; a file that cannot be read is named in
     ``unread`` and the others are read all the same."""
     errors = LogErrors(since)
-    files, problem = log_files(state_dir, since)
-    unread = [problem] if problem else []
+    files, unread = log_files(state_dir, since)
     for path in files:
         try:
             with open(path, encoding="utf-8", errors="replace") as handle:
@@ -697,14 +719,29 @@ EXIT = re.compile(r"^exit=(-?\d+)$", re.M)
 ROLLED_BACK = (0, 4)  # The rollback's exit codes that say the Bridge is back: 0, and 4 (its web page was not undone).
 
 
-def _rollback_logs(home: Path, since: float, reads: Reads) -> list:
-    """The rollbacks of the automatic release in the window: each ``deploy-runs/*-autorelease`` run whose rollback.log
-    changed then, however long ago the run began, ``ok`` by the log's last ``exit=`` (None: not there yet)."""
+def _exit_code(log: Path) -> int | None:
+    """The exit code a rollback.log says: dev/auto_release.py writes ``$ <command>``, then ``exit=<code>``, then the
+    command's output; a log of another writer may say it at its end. None when it says none (not there yet)."""
+    with open(log, "rb") as handle:
+        head = EXIT.search(handle.read(END_BYTES).decode("utf-8", "replace"))
+        if head:
+            return int(head.group(1))
+        handle.seek(max(0, handle.seek(0, os.SEEK_END) - END_BYTES))
+        tail = EXIT.findall(handle.read().decode("utf-8", "replace"))
+    return int(tail[-1]) if tail else None
+
+
+def _rollback_logs(home: Path, since: float, reads: Reads) -> tuple:
+    """(the rollbacks of the automatic release in the window: each ``deploy-runs/*-autorelease`` run whose rollback.log
+    changed then, however long ago the run began, ``ok`` by its exit code (None: not there yet); what kept deploy-runs/
+    from being listed, '' when nothing did)."""
     folder = home / "deploy-runs"
     try:
         names = [name for name in os.listdir(folder) if RUN_DIR.match(name)]
     except FileNotFoundError:
-        return []
+        return [], ""
+    except OSError as exc:
+        return [], f"deploy-runs 列不出（{type(exc).__name__}），回滚可能看漏"
 
     def one(name):
         log = folder / name / "rollback.log"
@@ -715,14 +752,12 @@ def _rollback_logs(home: Path, since: float, reads: Reads) -> list:
         if at < since:
             return None
         try:
-            with open(log, "rb") as handle:
-                handle.seek(max(0, handle.seek(0, os.SEEK_END) - TAIL_BYTES))
-                codes = EXIT.findall(handle.read().decode("utf-8", "replace"))
+            code = _exit_code(log)
         except OSError:
-            codes = []  # Changed in the window and unreadable: a rollback all the same, its end not known.
-        return {"at": at, "run": name[:15], "ok": int(codes[-1]) in ROLLED_BACK if codes else None,
+            code = None  # Changed in the window and unreadable: a rollback all the same, its end not known.
+        return {"at": at, "run": name[:15], "ok": code in ROLLED_BACK if code is not None else None,
                 "source": "rollback.log"}
-    return reads.run(names, one)
+    return reads.run(names, one), ""
 
 
 def _marked_rollback(folder: Path, since: float) -> list:
@@ -759,15 +794,20 @@ def _stepped_rollback(current: dict, since: float) -> list:
 
 
 def auto_release_part(home: Path, since: float, reads: Reads | None = None) -> dict:
+    """What the automatic release did in the window; ``problem`` says what kept a folder of it from being looked at."""
     folder = home / "auto-release"
-    if not folder.is_dir():
-        return {"present": False, "paused": False, "paused_reason": "", "paused_at": "", "rollbacks": [],
-                "last_round": None, "unread": 0}
+    absent = {"present": False, "paused": False, "paused_reason": "", "paused_at": "", "rollbacks": [],
+              "last_round": None, "unread": 0, "problem": ""}
+    try:
+        if not folder.is_dir():
+            return absent
+    except OSError as exc:  # Its stat refused: there or not, nothing in it can be read.
+        return {**absent, "problem": f"auto-release 目录看不了（{type(exc).__name__}），回滚可能看漏"}
     reads = reads or Reads(READ_SECONDS)
     paused = there(folder / "paused.json")  # dev/auto_release.py: paused while the file is there, whatever it says.
     marker = read_json(folder / "paused.json") if paused else None
     current = read_json(folder / "current.json") or {}
-    logs = _rollback_logs(home, since, reads)
+    logs, problem = _rollback_logs(home, since, reads)
     marked = [row for row in _marked_rollback(folder, since)  # The same rollback as a log's that ended after it.
               if row["at"] is None or not any(row["at"] - 60 <= log["at"] <= row["at"] + 6 * 3600 for log in logs)]
     rollbacks = logs + marked
@@ -785,7 +825,7 @@ def auto_release_part(home: Path, since: float, reads: Reads | None = None) -> d
                               "paused.json 读不出，按暂停算") if paused else "",
             "paused_at": local_iso(paused_at) if paused_at else "",
             "rollbacks": [{**row, "at": local_iso(row["at"]) if row["at"] is not None else ""} for row in rollbacks],
-            "last_round": last if current else None, "unread": reads.unread + reads.failed}
+            "last_round": last if current else None, "unread": reads.unread + reads.failed, "problem": problem}
 
 
 GUARD_FILES = ("events.1.jsonl", "events.jsonl")  # The watchdog starts a new events.jsonl at 16 MiB: the older first.
@@ -899,7 +939,7 @@ def scan(places: Places, hours: float = HOURS, now: float | None = None, read_se
     if home is None:
         notes.append("没给数据根：自动上线、内存看门狗没看")
         report["auto_release"] = {"present": False, "paused": False, "paused_reason": "", "paused_at": "",
-                                  "rollbacks": [], "last_round": None, "unread": 0}
+                                  "rollbacks": [], "last_round": None, "unread": 0, "problem": ""}
         report["memory_guard"] = {"present": False, "events": 0, "by_rule": [], "kills": 0, "bad_lines": 0,
                                   "unread": []}
     else:
@@ -907,6 +947,8 @@ def scan(places: Places, hours: float = HOURS, now: float | None = None, read_se
         report["memory_guard"] = memory_guard_part(home, since)
         if report["auto_release"]["unread"]:
             notes.append(f"{report['auto_release']['unread']} 个自动上线目录没读出来，回滚可能看漏")
+        if report["auto_release"]["problem"]:
+            notes.append(report["auto_release"]["problem"])
         if report["memory_guard"]["bad_lines"]:
             notes.append(f"内存看门狗记录有 {report['memory_guard']['bad_lines']} 行读不出")
         if report["memory_guard"]["unread"]:
@@ -993,7 +1035,7 @@ def cooling(cooldown, key: str, title: str, now: float) -> Cooled | None:
     """The unexpired item of ``cooldown`` that is this proposal: the same key, or a title with the same ``fingerprint``."""
     wanted = fingerprint(title)
     for item in cooldown:
-        if now < item.expires_at and (item.key == key or (item.title and fingerprint(item.title) == wanted)):
+        if now < item.expires_at and (item.key == key or (wanted and fingerprint(item.title) == wanted)):
             return item
     return None
 
@@ -1080,8 +1122,10 @@ def plan_auto_fix(bugs: list, breaker: dict, fixed_today: int = 0, per_day: int 
 
 def launches(report: dict) -> list:
     """What went live in the window, newest first: each repository's commits as ``{kind: bug|feature, title, ref}``
-    (``ref`` ``<repository>@<commit>``); a commit landed on main is live (an install deploys it)."""
-    rows = [(item["at"], {"kind": item["kind"], "title": clip(item["subject"], TITLE_CHARS),
+    (``ref`` ``<repository>@<commit>``, ``title`` never blank: the card refuses one); a commit landed on main is live
+    (an install deploys it)."""
+    rows = [(item["at"], {"kind": item["kind"],
+                          "title": clip(item["subject"].strip() or f"提交 {item['commit']} 没写说明", TITLE_CHARS),
                           "ref": f"{repo['name']}@{item['commit']}"})
             for repo in report["repos"] for item in repo["items"]]
     return [row for _, row in sorted(rows, key=lambda pair: pair[0], reverse=True)]

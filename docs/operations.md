@@ -415,25 +415,25 @@ python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR" --hours 48 --sc
 
 | 看什么 | 从哪读 | 留下什么 |
 | --- | --- | --- |
-| 任务 | `jobs/` 里时间窗内更新过的记录：先用 `jobs/.index` 的 `updated_at` 加上它之后 `.journal` 记下的名字（索引里没写时间的那几条也读一遍），用不了（没有、journal 换过、有写漏的标记、整份都没时间）再逐个看 mtime | 状态、为什么没成（和卡片同一套判断，`core/failure.py` 的 `failure_code`）、Harness、模型、各段延迟和实查的计数，每个字段只留认得出的形状，认不出的换成 `?` 或 `other`；原话和回复从来不读。模型服务、额度、安全拒绝、网络代理、工作目录被删、轮数和费用上限、成员自己停下这类原因只计数，不算 bug；排队、准备、首个输出、投递各有慢的门槛（30 分钟、30 秒、3 分钟、1 分钟），跑多久不算 |
-| bridge.log | 时间窗内改过的 `bridge.log` 和轮转出的旧文件，读不了的那个记进 `unread`，其他照读 | 报错行和 traceback 归成签名（数字、id、路径、引号里的词抹平）去重计数，留脱敏后的样例和最内层三帧（文件只留仓库内路径或文件名，函数名不像函数名的换成 `?`）；Lark、websockets 这类第三方库的报错合成一条。另数一下磁盘慢操作（`slow 读文件` 等，不认识的操作记成“其他”） |
+| 任务 | `jobs/` 里时间窗内更新过的记录：先用 `jobs/.index` 的 `updated_at` 加上它之后 `.journal` 记下的名字（索引里没写时间的那几条也读一遍），用不了（没有、journal 换过、有写漏的标记、整份都没时间）再逐个看 mtime | 状态、为什么没成（和卡片同一套判断，`core/failure.py` 的 `failure_code`）、Harness、模型、各段延迟和实查的计数，每个字段只留认得出的形状，认不出的换成 `?` 或 `other`（Harness 和模型名允许 `厂商/模型` 这样最多两个斜杠，不能以斜杠开头，带令牌、飞书 id、邮箱、IP 的不留）；原话和回复从来不读。模型服务、额度、安全拒绝、网络代理、工作目录被删、轮数和费用上限、成员自己停下这类原因只计数，不算 bug；排队、准备、首个输出、投递各有慢的门槛（30 分钟、30 秒、3 分钟、1 分钟），跑多久不算 |
+| bridge.log | 时间窗内改过的 `bridge.log` 和轮转出的旧文件，读不了或看不了修改时间的那个记进 `unread`，其他照读 | 报错行和 traceback 归成签名（数字、id、路径、引号里的词抹平）去重计数，留脱敏后的样例和最内层三帧（文件只留仓库内路径或文件名，函数名不像函数名的换成 `?`）；Lark、websockets 这类第三方库的报错合成一条。另数一下磁盘慢操作（`slow 读文件` 等，不认识的操作记成“其他”） |
 | 实查和本机高危命令拦截 | 任务记录的 `fact_check` | 实查对不上的轮数和类别。拦截目前只把拒绝告诉模型、不落盘，巡检读不到，结果里明说 |
-| 自动上线 | `<数据根>/auto-release/` 的 `paused.json`、`rollback.json`、`current.json` 的 `rollback` 一步，和每个 `deploy-runs/*-autorelease/rollback.log` | `paused.json` 在就算暂停，读不出也算；`rollback.json`（回滚前写的那次）、时间窗内改过的 `rollback.log`（不管那一轮多早开始，按最后一行 `exit=` 看回滚成没成，0 和 4 算成）或当前一轮的回滚步骤，任一个就算回滚过；`rollback.json` 和回滚步骤读不出、没写时间时也按回滚过算。暂停中或回滚过就是上线熔断（`circuit_breaker.paused`） |
+| 自动上线 | `<数据根>/auto-release/` 的 `paused.json`、`rollback.json`、`current.json` 的 `rollback` 一步，和每个 `deploy-runs/*-autorelease/rollback.log` | `paused.json` 在就算暂停，读不出也算；`rollback.json`（回滚前写的那次）、时间窗内改过的 `rollback.log`（不管那一轮多早开始，按 `exit=` 看回滚成没成，0 和 4 算成：自动上线写在第二行，先看开头 4 KB，没有再看末尾 4 KB 的最后一个）或当前一轮的回滚步骤，任一个就算回滚过；`rollback.json` 和回滚步骤读不出、没写时间时也按回滚过算。暂停中或回滚过就是上线熔断（`circuit_breaker.paused`）。`auto-release/`、`deploy-runs/` 看不了时写进 `notes`，不让巡检停下 |
 | 内存看门狗 | `<数据根>/bridge-services/memory-guard/events.jsonl` 和轮转出的 `events.1.jsonl` | 按种类、规则和结果计数，最大内存、进程名；只有真杀掉的（`killed`、`kill_pending`，进程群按杀掉的个数）才算进 `kills`。不带命令行和现场文件路径，读不出的行数进 `notes` |
 | 仓库 | `--repo` 给的每个检出的 `git log` | 提交号、时间和脱敏后的标题，按标题里的字眼粗分修 bug 还是加功能；批量合入刷新测试地图、扩展钉核心版本这类自动提交不算，最多 20 条，多的给条数 |
 
-脱敏统一走 `redact`：先过一遍 `core/text.py` 的 `redact`，再去掉私钥、链接的登录信息和参数（`?` 和 `#` 后面，被截断的半截链接也算）、`Authorization` 和 `Cookie` 的整个值、按名字认的密钥（`X_APP_SECRET=`、`"token": "…"`、`--app-secret …` 这类，前面紧挨中文也认）和按形状认的令牌、飞书的各种 id 和文档 token、网页会话 id、邮箱、绝对路径（仓库模块留仓库内路径，文件留文件名，目录整个去掉；冒号后、带空格、Windows 和 `file://` 的也算）、IP、手机号和 24 位以上的混合长串。超过 4096 字的一行先在空格处截断，写明后面还有多少字，再处理。
+脱敏统一走 `redact`：先过一遍 `core/text.py` 的 `redact`，再去掉私钥、链接的登录信息和参数（`?` 和 `#` 后面，被截断的半截链接也算）、`Authorization` 和 `Cookie` 的整个值、按名字认的密钥（`X_APP_SECRET=`、`"token": "…"`、`--app-secret …` 这类，前面紧挨中文也认）和按形状认的令牌、飞书的各种 id 和文档 token、网页会话 id、邮箱、绝对路径（仓库模块留仓库内路径，文件留文件名，目录整个去掉；冒号后、Windows 和 `file://` 的也算；带空格的只认引号里的，和 `~`、`/home`、`/Users`、`/mnt`、`/root` 下一段最多三个词的）、IP、手机号和 24 位以上的混合长串。超过 4096 字的一行先在空格处截断，写明后面还有多少字，再处理。
 
 日报 JSON 在巡检结果（`health`）外面加这几项，和展示日报、收用户勾选的卡片共用 `<状态目录>/daily-briefings/`：
 
 - `date`（北京时间）；`circuit_breaker`：`{"paused": true/false, "reasons": ["…"]}`。
-- `yesterday`：时间窗内上线的改动，`[{"kind": "bug" | "feature", "title", "ref"}]`，`ref` 是 `<仓库>@<提交号>`，最多 20 条，多的记在 `yesterday_more`。
+- `yesterday`：时间窗内上线的改动，`[{"kind": "bug" | "feature", "title", "ref"}]`，`ref` 是 `<仓库>@<提交号>`，没写说明的提交 `title` 写成“提交 <提交号> 没写说明”，最多 20 条，多的记在 `yesterday_more`。
 - `today_bugs`：每条有 `key`（`[A-Za-z0-9][A-Za-z0-9._-]{0,79}`，报错签名或错误码算出来的，天天一样）、`title`、`hard`、`auto_fix`、`why_not`、`status`（要自动修的是“待自动修”，其余为空），另带 `source`、`count`、`signature`、`evidence`、`stack`；要自动修的排最前，至少列 10 条且要自动修的都列出，多的记在 `today_bugs_more`。
 - `today_features`（`[{"key", "title", "why"}]`，提案由生成它的那一步写，巡检留空）、`fleet_note`（多台机器时用，单机留空）。
 - `previous_outcomes`：前一天日报 `<日期>.json` 里提的功能和 bug（按 `key`），各自在 `cooldown.json` 里是 `approved`、`skipped` 还是 `pending`。
 - `cooled`：在冷却里没再提的 bug；`cooldown`：`{"loaded", "items", "notes"}`；`settings`：这次用的设置。
 - 设置：`config.json` 里可选的 `max_bugs_per_day`（0 到 20，默认 2：每天最多自动修几个，也是卡片列几条）和 `cooldown_days`（1 到 365，默认 14），写错的用默认值并写进 `notes`。
-- 冷却：`cooldown.json` 是 `{"version": 1, "items": {"<key>": {"title", "status": "skipped" | "approved", "updated_at", "expires_at", "briefing_id"}}}`，时间是带时区的 ISO 文本（`+08:00`）；没写 `expires_at` 的冷却 `cooldown_days` 天。没过期的按 `key` 或标题指纹（去掉数字、空格、标点后的哈希）认出来，不再提。格式不对的条目不算并计数；整份读不出或版本不对时 `cooldown.loaded` 为 false，当天一个都不自动修。巡检只读这份文件。
+- 冷却：`cooldown.json` 是 `{"version": 1, "items": {"<key>": {"title", "status": "skipped" | "approved", "updated_at", "expires_at", "briefing_id"}}}`，时间是带时区的 ISO 文本（`+08:00`）；没写 `expires_at` 的冷却 `cooldown_days` 天。没过期的按 `key` 或标题指纹（去掉数字、空格、标点后的哈希；标题里一个字母都没有就没有指纹，只按 `key` 认）认出来，不再提。格式不对的条目不算并计数；整份读不出或版本不对时 `cooldown.loaded` 为 false，当天一个都不自动修。巡检只读这份文件。
 - 自动修的护栏：只有证据指到 Covey 自己代码的 bug（traceback 经过 `covey/`、日志行点名了仓库模块或状态机拒绝了非法转换、错误码是内部故障）才可能自动修；看完整签名、错误码和调用栈，涉及权限、删除、对外发消息、页面布局的交给用户；每天最多 `max_bugs_per_day` 个；上线熔断或冷却账本读不出时一个都不修。
 
 读任务记录和上线目录各有总时限（`--seconds`，默认 60），网络盘上卡住的、读的时候出错的都记进 `notes`。别的机器上用它自己 release 里的这个脚本，指向它的状态目录即可。

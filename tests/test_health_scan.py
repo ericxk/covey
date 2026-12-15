@@ -124,6 +124,8 @@ LEAKS = (
     ('cookie="session=aaa111; auth=bbb222"', ["aaa111", "bbb222"]),
     ("lark-cli --token cli_secret_val --app-secret cli_app_sec", ["cli_secret_val", "cli_app_sec"]),
     (f"auth {PAT}", [PAT]),
+    ("open '/home/user/my secret dir/plan.md' failed", ["my secret dir", "/home/user"]),
+    ("copy to /mnt/disk/alice files/x.txt done", ["alice files"]),
     ("-----BEGIN OPENSSH PRIVATE KEY----- b3BlbnNzaC1rZXktdjE= -----END OPENSSH PRIVATE KEY-----",
      ["BEGIN OPENSSH PRIVATE KEY", "b3BlbnNzaC1rZXktdjE="]),
     ("open file:///home/user/private-project/salary.md failed", ["/home/user", "private-project"]),
@@ -155,6 +157,12 @@ class RedactTest(unittest.TestCase):
                          'File "lark_oapi/ws/client.py"')
         self.assertEqual(hs.redact("/opt/x/releases/abc12345/covey/core/jobs.py:12"), "covey/core/jobs.py:12")
         self.assertEqual(hs.redact("read ~/.ssh/config"), "read <路径>")
+        self.assertEqual(hs.redact("open /var/log/a failed because timeout happened in covey/core/jobs.py"),
+                         "open <路径> failed because timeout happened in covey/core/jobs.py")
+        self.assertEqual(hs.redact("cd /home/user/a then open covey/core/x.py"), "cd <路径> then open covey/core/x.py")
+        self.assertEqual(hs.redact("save /Users/me/Library/Application Support/Code/x.json"), "save …/x.json")
+        self.assertEqual(hs.redact('open "/srv/my app/data dir/a b.md" failed'), 'open "…/a b.md" failed')
+        self.assertEqual(hs.redact('call "/open-apis/im/v1/messages" 400'), 'call "/open-apis/im/v1/messages" 400')
 
     def test_nothing_private_is_left_in_any_shape_it_comes_in(self):
         for raw, gone in LEAKS:
@@ -180,7 +188,8 @@ class RedactTest(unittest.TestCase):
         for line in ("Error: " + "/a" * 100_000, "Error: " + "a:" * 100_000, "Error: " + "a1b2c3d4" * 25_000,
                      "Error: " + "'abc' " * 30_000, "Error: " + "::" * 25_000, "x" * 4000 + "@" + "a." * 2000,
                      "Error: https://example.com/" + "a/b/c/" * 15_000 + "?k=v", "Error: " + "token=" * 30_000,
-                     "Error: " + "word " * 819 + "/a b" * 1000):
+                     "Error: " + "word " * 819 + "/a b" * 1000, "Error: /home" + "/a b c d" * 2000,
+                     "Error: '/a/" + "b " * 30_000, "Error: " + "'/a/b" * 30_000 + "'"):
             started = time.monotonic()
             hs.signature(line)
             hs.clean(line)
@@ -197,6 +206,15 @@ class RedactTest(unittest.TestCase):
         self.assertEqual(hs.kept(SHORT_ID, hs.WORD, "other"), "other")
         self.assertEqual(hs.kept("err_alice@example.com", hs.WORD, "other"), "other")
         self.assertEqual(hs.kept(None, hs.WORD), "")
+
+    def test_a_model_s_name_is_kept_as_it_is_and_nothing_private_in_it(self):
+        for name in ("flux/gemini-4-neon-261118", "gemini-4-neon-261118-preview", "anthropic/claude-opus-4-5-20251101",
+                     "claude-opus-5-5[1m]", "agy", "us.anthropic.claude-opus-5-5:0"):
+            self.assertEqual(hs.model_name(name), name)
+        for name in ("m_/home/user/priv", "/abs/x", "~/x", "a/b/c/d", f"x/{API_KEY}", SHORT_ID, "a@example.com",
+                     "192.0.2.1", "a b", "model=x", "x" * 61):
+            self.assertEqual(hs.model_name(name), "?", name)
+        self.assertEqual((hs.model_name(""), hs.model_name(None), hs.model_name(3)), ("", "", ""))
 
     def test_clean_cuts_with_an_ellipsis(self):
         self.assertEqual(hs.clean("x" * 500, 10), "x" * 9 + "…")
@@ -215,6 +233,8 @@ class JobsTest(StateCase):
                                   failure_code="err_alice@example.com", model="m_/home/user/priv",
                                   elapsed_seconds="nan"), "job_id": "inf"})
         self.assertEqual((job.topic_id, job.code, job.model, job.job_id, job.elapsed), ("", "other", "?", 0, 0.0))
+        job = hs.job_of(record(1, harness_id="agy", model="flux/gemini-4-neon-261118"))
+        self.assertEqual((job.harness, job.model), ("agy", "flux/gemini-4-neon-261118"))
         hs.jobs_part([job, hs.job_of(record(2, elapsed_seconds=float("inf")))])
 
     def test_the_index_and_the_journal_find_the_records_changed_in_the_window(self):
@@ -388,6 +408,13 @@ class LogTest(StateCase):
         self.assertEqual(report["log"]["unread"], ["bridge.log（IsADirectoryError）"])
         self.assertIn("bridge.log 没读全：bridge.log（IsADirectoryError）", report["notes"])
 
+    def test_a_log_that_cannot_be_looked_at_is_said_and_the_others_read(self):
+        self.write_log([f"{stamp(NOW - 60)} KeyError in covey/core/jobs.py"])
+        os.symlink("bridge.log.2", self.state / "bridge.log.2")  # Its stat loops.
+        report = self.scan()
+        self.assertEqual(report["log"]["count"], 1)
+        self.assertEqual(report["log"]["unread"], ["bridge.log.2（OSError）"])
+
 
 class AutoReleaseTest(StateCase):
     def setUp(self):
@@ -429,7 +456,9 @@ class AutoReleaseTest(StateCase):
                 self.assertNotIn(SHORT_ID, json.dumps(report["auto_release"]))
 
     def test_a_rollback_in_the_window_opens_it_however_long_ago_its_run_began(self):
-        cases = (("exit=1\n", False), ("exit=4\n", True), ("$ x\n" + "padding " * 900 + "\nexit=0\n", True), ("$ x\n", None))
+        cases = (("exit=1\n", False), ("exit=4\n", True), ("$ x\n" + "padding " * 900 + "\nexit=0\n", True), ("$ x\n", None),
+                 ("$ install upgrade --allow-rollback\nexit=1\n--- stdout\n" + "exit=0\n" + "step ok\n" * 900, False),
+                 ("$ install upgrade --allow-rollback\nexit=0\n--- stderr\n" + "warning\n" * 900, True))
         for text, ok in cases:
             with self.subTest(ok=ok, size=len(text)):
                 shutil.rmtree(self.home / "deploy-runs", ignore_errors=True)
@@ -441,12 +470,22 @@ class AutoReleaseTest(StateCase):
                 self.assertEqual("回滚也没成功" in breaker["reasons"][0], ok is False)
 
     def test_the_window_s_edge(self):
-        since = NOW - 24 * HOUR
-        for at, seen in ((since, True), (since - 0.01, False)):
+        since = float(int(NOW) - 24 * HOUR)  # Whole seconds: a network disk may keep no part of a second.
+        for at, seen in ((since, True), (since - 1, False)):
             with self.subTest(at=at):
                 shutil.rmtree(self.home / "deploy-runs", ignore_errors=True)
                 self.rollback_run(NOW - 2 * HOUR, at)
                 self.assertEqual(bool(hs.auto_release_part(self.home, since)["rollbacks"]), seen)
+
+    def test_folders_that_cannot_be_looked_at_are_said_not_raised(self):
+        (self.home / "deploy-runs").write_text("")  # Listing it raises NotADirectoryError.
+        report = self.scan()
+        self.assertEqual(report["auto_release"]["problem"], "deploy-runs 列不出（NotADirectoryError），回滚可能看漏")
+        self.assertIn(report["auto_release"]["problem"], report["notes"])
+        with mock.patch.object(hs.Path, "is_dir", side_effect=PermissionError):
+            part = hs.auto_release_part(self.home, NOW - 24 * HOUR)
+        self.assertEqual((part["present"], part["problem"]),
+                         (False, "auto-release 目录看不了（PermissionError），回滚可能看漏"))
 
     def test_the_rollback_marker_counts_once_and_when_unreadable(self):
         self.put("rollback.json", {"at": NOW - 3 * HOUR, "run": "/home/user/deploy-runs/x", "from": "/home/user/r2",
@@ -526,6 +565,15 @@ class CooldownTest(StateCase):
         self.assertEqual(hs.fingerprint("3 轮停住了（storage_failed）"), hs.fingerprint("12 轮停住了 storage_failed"))
         self.assertNotEqual(hs.fingerprint("停住了（storage_failed）"), hs.fingerprint("停住了（timeout）"))
         self.assertEqual(hs.stable_key("feature", "网页加日报入口"), hs.stable_key("feature", "网页加日报入口！"))
+
+    def test_a_title_with_no_letter_has_no_fingerprint_and_matches_by_key_only(self):
+        for title in ("12345", "---", "", "!!! 404", None):
+            self.assertEqual(hs.fingerprint(title), "")
+        self.assertNotEqual(hs.stable_key("bug", "404"), hs.stable_key("bug", "500"))
+        self.assertRegex(hs.stable_key("bug", "404"), hs.KEY)
+        ledger = self.write_cooldown({"k1": {"title": "404", "status": "skipped", "updated_at": zone_iso(NOW - HOUR)}})
+        self.assertIsNone(hs.cooling(ledger.items, "k2", "500", NOW))
+        self.assertEqual(hs.cooling(ledger.items, "k1", "500", NOW).key, "k1")
 
     def test_load_keeps_items_of_the_contract_and_counts_the_rest(self):
         ledger = self.write_cooldown({
@@ -630,8 +678,8 @@ class BriefingTest(StateCase):
                "GIT_COMMITTER_EMAIL": "a@example.com"}
         subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=env, capture_output=True)
         for subject in subjects:
-            subprocess.run(["git", "-C", str(repo), "commit", "-q", "--allow-empty", "-m", subject], check=True, env=env,
-                           capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "--allow-empty", "--allow-empty-message", "-m", subject],
+                           check=True, env=env, capture_output=True)
         return repo
 
     def test_the_shape_the_card_reads(self):
@@ -655,6 +703,14 @@ class BriefingTest(StateCase):
             self.assertEqual(bug["status"], "待自动修" if bug["auto_fix"] else "")
             self.assertLessEqual({"key", "title", "hard", "auto_fix", "why_not", "status"}, set(bug))
         self.assertEqual((out["today_features"], out["fleet_note"], out["previous_outcomes"]), ([], "", []))
+
+    def test_a_commit_with_no_subject_still_has_a_title(self):
+        repo = self.commit_repo("   ")
+        report = hs.scan(hs.Places(state_dir=self.state, data_home=self.home, repos=(repo,)), now=NOW)
+        [row] = hs.briefing(report, now=NOW)["yesterday"]
+        self.assertRegex(row["title"], r"\A提交 [0-9a-f]{7,} 没写说明\Z")
+        report["repos"][0]["items"][0]["subject"] = "   "  # However the report says it.
+        self.assertEqual(hs.briefing(report, now=NOW)["yesterday"], [row])
 
     def test_the_date_is_china_s(self):
         at = dt.datetime(2026, 12, 15, 16, 30, tzinfo=dt.timezone.utc).timestamp()  # 2026-12-16 00:30 China time.

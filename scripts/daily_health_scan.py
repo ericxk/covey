@@ -34,7 +34,7 @@ def data_home_of(state_dir: Path) -> Path | None:
     """The data home ``state_dir`` sits in by its marks (core/paths.py data_home_for without COVEY_DATA_HOME, which
     names this machine's); None when no folder above it has one."""
     for folder in Path(state_dir).resolve().parents[:2]:
-        if any((folder / mark).exists() for mark in HOME_MARKS):
+        if any(os.path.exists(folder / mark) for mark in HOME_MARKS):  # A mark it may not look at is not one.
             return folder
     return None
 
