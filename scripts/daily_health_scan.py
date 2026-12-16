@@ -5,6 +5,7 @@ built from it, as JSON.
     python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR"                         # 近 24 小时，打印日报 JSON
     python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR" --repo /absolute/covey --out /absolute/today.json
     python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR" --hours 48 --scan-only  # 只要巡检结果
+    python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR" --attention-only --json # 只要人参与率，一行 JSON
 
 The data home (the automatic release, the memory watchdog) is the folder the state directory sits in when it looks like
 one (install.json, harnesses.json or bridge-services/ in it, two levels up at most), whatever COVEY_DATA_HOME says:
@@ -12,6 +13,8 @@ the scan may look at another machine's state directory. ``--data-home`` names it
 yesterday's briefing are read from ``<state>/daily-briefings/`` (``config.json``, ``cooldown.json``,
 ``<昨天的日期>.json``); nothing there or anywhere else is written but ``--out``. One line on stderr says what was found
 and how long it took. Records stuck on a network disk are left after ``--seconds`` and counted as unread.
+``--attention-only`` prints the 人参与率 part alone (covey/core/attention_scan.py: counts, shares and names of a known
+set, no id and no text), which another machine's probe reads; ``--json`` prints any of them as one compact line.
 """
 from __future__ import annotations
 
@@ -25,7 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from covey.core import health_scan  # noqa: E402
+from covey.core import attention_scan, health_scan  # noqa: E402
 
 HOME_MARKS = ("install.json", "harnesses.json", "bridge-services")  # core/paths.py data_home_for's marks.
 
@@ -52,6 +55,15 @@ def write(path: Path, text: str) -> None:
         temp.unlink(missing_ok=True)
 
 
+def emit(found: dict, args) -> None:
+    """``found`` as JSON (one line with ``--json``) into ``--out``, else on stdout."""
+    text = json.dumps(found, ensure_ascii=False, **({"separators": (",", ":")} if args.json else {"indent": 2})) + "\n"
+    if args.out:
+        write(args.out, text)
+    else:
+        sys.stdout.write(text)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--state-dir", required=True, type=Path, help="the Bridge's state directory")
@@ -60,6 +72,9 @@ def main(argv=None) -> int:
     parser.add_argument("--repo", action="append", type=Path, default=[], help="a repository whose commits to sum up")
     parser.add_argument("--out", type=Path, help="write the JSON here instead of printing it")
     parser.add_argument("--scan-only", action="store_true", help="the scan alone, no briefing")
+    parser.add_argument("--attention-only", action="store_true",
+                        help="the share of tasks the owner stepped into alone (yesterday, last 7 days, 7 before)")
+    parser.add_argument("--json", action="store_true", help="one compact line of JSON instead of indented JSON")
     parser.add_argument("--seconds", type=float, default=health_scan.READ_SECONDS, help="time limit of the record reads")
     parser.add_argument("--fixed-today", type=int, default=0, help="hard bugs already fixed without asking today")
     args = parser.parse_args(argv)
@@ -73,8 +88,17 @@ def main(argv=None) -> int:
         parser.error("--fixed-today must be 0 or more")
 
     now = time.time()
-    home = args.data_home or data_home_of(args.state_dir)
     started = time.monotonic()
+    if args.attention_only:
+        found = attention_scan.scan(args.state_dir, now, args.seconds)
+        emit(found, args)
+        windows, read = found["windows"], found["read"]
+        print(f"daily health scan: attention {time.monotonic() - started:.1f}s turns={read['turns']} "
+              f"({read['found_by']}) yesterday={windows['yesterday']['touched']}/{windows['yesterday']['active']} "
+              f"last7={windows['last7']['touched']}/{windows['last7']['active']} notes={len(found['notes'])}",
+              file=sys.stderr)
+        return 0
+    home = args.data_home or data_home_of(args.state_dir)
     report = health_scan.scan(health_scan.Places(state_dir=args.state_dir, data_home=home, repos=tuple(args.repo)),
                               hours=args.hours, now=now, read_seconds=args.seconds)
     found = report
@@ -85,11 +109,7 @@ def main(argv=None) -> int:
         report["notes"] += notes + list(ledger.notes)
         found = health_scan.briefing(report, ledger, health_scan.previous_briefing(args.state_dir, now), now,
                                      args.fixed_today, settings)
-    text = json.dumps(found, ensure_ascii=False, indent=2) + "\n"
-    if args.out:
-        write(args.out, text)
-    else:
-        sys.stdout.write(text)
+    emit(found, args)
     jobs, log = report["jobs"], report["log"]
     print(f"daily health scan: {time.monotonic() - started:.1f}s jobs={jobs['seen']} ({jobs['found_by']}) "
           f"wrong={sum(jobs['wrong'].values())} log_errors={log['distinct']} "

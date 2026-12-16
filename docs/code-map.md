@@ -426,6 +426,7 @@
 | `core/ask_kinds.py` | 照常要问用户的五类事 (部署、删除、花钱、对外发送、占机器) in one place |
 | `core/assist.py` | 辅助模型: what the background model calls (分流, 整理专项, 看看, 记忆) share across processes, in … |
 | `core/attachments.py` | Image attachments a Harness hands its model itself (Claude Code's stream-json input), and the files a … |
+| `core/attention_scan.py` | 人参与率: of the work topics that moved on a day, how many the owner had to step into after they began, counted … |
 | `core/autonomy_recap.py` | 托管小结: once a stretch of 托管 is over, or a topic's cards stopped going on in it, the owner is told in one … |
 | `core/autonomy_scope.py` | 托管范围: which of 托管's levels a topic's cards go on at, from five layers, the first that says one wins |
 | `core/avatars.py` | The avatars of the private chat's cards: which picture a speaker has, and the image keys Feishu gave them |

@@ -19,6 +19,8 @@ What ``scan`` reads, each part on its own (a part that cannot be read says so in
 - ``memory_guard``: ``<data home>/bridge-services/memory-guard/events.jsonl`` (and ``events.1.jsonl``, the one before it)
   in the window, by kind, rule and result, without command lines or capture paths; a kill counts when it took.
 - ``repos``: ``git log`` of each repository given, in the window: short commit, time and subject.
+- ``attention``: 人参与率 of the whole days before (yesterday, the last seven and the seven before them), whatever the
+  window: core/attention_scan.py, under its own time limit; its notes are the report's too.
 
 Times are China time (core/quiet_hours.py ``ZONE``), the briefing's date too. The briefing (``briefing``) and
 ``<state>/daily-briefings/`` (``config.json``, ``cooldown.json``, a briefing a day) are shared with the card that shows
@@ -428,10 +430,9 @@ def _journal_tail(folder: Path, position) -> set | None:
     return {line for line in lines if line.endswith(".json") and "/" not in line and not line.startswith(".")}
 
 
-def _by_index(folder: Path, since: float) -> list | None:
-    """The names of the job records that may have changed since ``since`` by jobs/.index (core/store.py INDEX: each
-    name's ``updated_at``; one with none is read to see) and the journal since it; None when they cannot say."""
-    index = read_json(folder / ".index")
+def _by_index(folder: Path, index: dict | None, since: float) -> list | None:
+    """The names of the job records that may have changed since ``since`` by ``index`` (jobs/.index as read, core/store.py
+    INDEX: each name's ``updated_at``; one with none is read to see) and the journal since it; None when they cannot say."""
     entries = index.get("entries") if index else None
     if not isinstance(entries, dict) or not entries:
         return None
@@ -474,30 +475,37 @@ class Reads:
         return [result for result in results if result is not None]
 
 
-def read_jobs(folder: Path, since: float, reads: Reads) -> tuple:
-    """(the ``Job`` of each record changed since ``since``, how they were found: ``index``, ``mtime`` or ``none``, what
-    kept some from being read, in words: the folder, records that are not JSON)."""
+def job_names(folder: Path, since: float, reads: Reads, index: dict | None) -> tuple:
+    """(the names of the job records in ``folder`` that may have changed since ``since``: by ``index`` (jobs/.index as
+    read, None when it is not there or not JSON) and the journal since it, else by each file's mtime; how they were
+    found: ``index``, ``mtime`` or ``none``; what kept the folder from being looked at, in words). core/attention_scan.py
+    reads the same names and also the index's other entries, so the index is read once by the caller."""
     try:
         os.stat(folder)
     except FileNotFoundError:
         return [], "none", ["没有 jobs 目录"]
     except OSError as exc:
         return [], "none", [f"jobs 目录读不了（{type(exc).__name__}）"]
-    names = _by_index(folder, since)
-    how = "index"
-    if names is None:
-        how = "mtime"
-        try:
-            listed = [name for name in os.listdir(folder) if name.endswith(".json") and not name.startswith(".")]
-        except OSError as exc:
-            return [], how, [f"jobs 目录列不出（{type(exc).__name__}）"]
+    names = _by_index(folder, index, since)
+    if names is not None:
+        return names, "index", []
+    try:
+        listed = [name for name in os.listdir(folder) if name.endswith(".json") and not name.startswith(".")]
+    except OSError as exc:
+        return [], "mtime", [f"jobs 目录列不出（{type(exc).__name__}）"]
 
-        def fresh(name):
-            try:
-                return name if os.stat(folder / name).st_mtime >= since else None
-            except FileNotFoundError:  # Archived since it was listed.
-                return None
-        names = reads.run(listed, fresh)
+    def fresh(name):
+        try:
+            return name if os.stat(folder / name).st_mtime >= since else None
+        except FileNotFoundError:  # Archived since it was listed.
+            return None
+    return reads.run(listed, fresh), "mtime", []
+
+
+def read_jobs(folder: Path, since: float, reads: Reads) -> tuple:
+    """(the ``Job`` of each record changed since ``since``, how they were found: ``index``, ``mtime`` or ``none``, what
+    kept some from being read, in words: the folder, records that are not JSON)."""
+    names, how, notes = job_names(folder, since, reads, read_json(folder / ".index"))
     bad = []
 
     def one(name):
@@ -511,7 +519,7 @@ def read_jobs(folder: Path, since: float, reads: Reads) -> tuple:
         job = job_of(raw) if isinstance(raw, dict) else None
         return job if job is not None and job.updated_at >= since else None
     jobs = reads.run(names, one)
-    return jobs, how, [f"{len(bad)} 份任务记录读不出"] if bad else []
+    return jobs, how, notes + ([f"{len(bad)} 份任务记录读不出"] if bad else [])
 
 
 # -- jobs --------------------------------------------------------------------------------------------------------------
@@ -957,6 +965,13 @@ def scan(places: Places, hours: float = HOURS, now: float | None = None, read_se
     started = time.monotonic()
     report["repos"] = [repo_part(Path(repo), since) for repo in places.repos]
     took["repos"] = round((time.monotonic() - started) * 1000)
+    # Imported here: core/attention_scan.py reads with this module's readers (Reads, job_names, epoch) at its top.
+    from covey.core import attention_scan
+
+    started = time.monotonic()
+    report["attention"] = attention_scan.scan(state_dir, now, read_seconds)
+    took["attention"] = round((time.monotonic() - started) * 1000)
+    notes += [f"人参与率：{note}" for note in report["attention"]["notes"]]
     report["took_ms"] = took
     report["notes"] = notes
     return report
