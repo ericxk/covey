@@ -19,6 +19,7 @@ from pathlib import Path
 from unittest import mock
 
 from covey.core import health_scan as hs
+from covey.core import scan_io
 
 REPO = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("daily_health_scan_script", REPO / "scripts" / "daily_health_scan.py")
@@ -183,7 +184,7 @@ class RedactTest(unittest.TestCase):
 
     def test_a_long_line_is_cut_where_it_says_so_and_no_line_takes_long(self):
         out = hs.redact("Error: " + "abc123 " * 140_000)
-        self.assertLess(len(out), hs.LINE_CHARS + 40)
+        self.assertLess(len(out), scan_io.LINE_CHARS + 40)
         self.assertIn("后面还有", out)
         for line in ("Error: " + "/a" * 100_000, "Error: " + "a:" * 100_000, "Error: " + "a1b2c3d4" * 25_000,
                      "Error: " + "'abc' " * 30_000, "Error: " + "::" * 25_000, "x" * 4000 + "@" + "a." * 2000,
@@ -237,6 +238,10 @@ class JobsTest(StateCase):
         self.assertEqual((job.harness, job.model), ("agy", "flux/gemini-4-neon-261118"))
         hs.jobs_part([job, hs.job_of(record(2, elapsed_seconds=float("inf")))])
 
+    def read_jobs(self) -> tuple:
+        folder = self.state / "jobs"
+        return hs.read_jobs(folder, NOW - 24 * HOUR, hs.Reads(10), hs.read_json(folder / ".index"))
+
     def test_the_index_and_the_journal_find_the_records_changed_in_the_window(self):
         self.job("old.json", record(1, updated=NOW - 30 * HOUR))
         self.job("new.json", record(2, status="failed", failure_code="storage_failed"))
@@ -244,14 +249,14 @@ class JobsTest(StateCase):
         self.job("half.json", record(4))  # Its note is still being written: not whole, not read.
         self.index({"old.json": iso(NOW - 30 * HOUR), "new.json": iso(NOW - HOUR)}, ["old.json"],
                    "late.json\n.index.tmp\nhalf.js")
-        jobs, how, notes = hs.read_jobs(self.state / "jobs", NOW - 24 * HOUR, hs.Reads(10))
+        jobs, how, notes = self.read_jobs()
         self.assertEqual((sorted(job.job_id for job in jobs), how, notes), ([2, 3], "index", []))
 
     def test_an_index_entry_with_no_time_is_read_to_see(self):
         self.job("a.json", record(1, updated=NOW - 60))
         self.job("b.json", record(2, status="failed", failure_code="storage_failed", updated=NOW - 30))
         self.index({"a.json": iso(NOW - 60), "b.json": None})
-        jobs, how, _ = hs.read_jobs(self.state / "jobs", NOW - 24 * HOUR, hs.Reads(10))
+        jobs, how, _ = self.read_jobs()
         self.assertEqual((sorted(job.job_id for job in jobs), how), ([1, 2], "index"))
 
     def test_without_a_usable_index_each_file_s_mtime_says(self):
@@ -268,7 +273,7 @@ class JobsTest(StateCase):
                     (self.state / "jobs" / ".index").write_text(json.dumps(index))
                 if broken == "no times":
                     self.index({"old.json": None})
-                jobs, how, _ = hs.read_jobs(self.state / "jobs", NOW - 24 * HOUR, hs.Reads(10))
+                jobs, how, _ = self.read_jobs()
                 self.assertEqual(([job.job_id for job in jobs], how), ([2], "mtime"))
 
     def test_a_missing_folder_or_a_record_that_breaks_the_read_is_said(self):
