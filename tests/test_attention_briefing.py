@@ -90,7 +90,7 @@ class Case(unittest.TestCase):
         self.state = self.home / "state"
         (self.state / "jobs").mkdir(parents=True)
 
-    def archive(self, machine_id, name, attention=None, *, kind="merlin_webshell", ok=True, error=None, date=TODAY,
+    def archive(self, machine_id, name, attention=None, *, kind="ssh", ok=True, error=None, date=TODAY,
                 **extra):
         folder = self.home.joinpath(*ab.ARCHIVE, date)
         folder.mkdir(parents=True, exist_ok=True)
@@ -285,9 +285,12 @@ class WhitelistTest(Case):
         (folder / "m-broken.json").write_text("{not json")
         self.archive("m-a", "同事甲", part(last7={"active": 1}))
         (folder / "m-b.json").write_text((folder / "m-a.json").read_text())  # Another file of the same machine.
+        self.archive("m-c", "同事丙", part(last7={"active": 1}), kind="Web Shell")
+        self.archive("m-d", "同事丁", part(last7={"active": 1}), kind="remote_desk")  # A way not known yet: still a way.
         found = ab.summary(part(), self.fleet())
+        self.assertIn(("同事丙", "存档的格式或日期不对"), found.missing)
         self.assertIn(("机器 m-broken", "存档读不出或没写机器"), found.missing)
-        self.assertEqual([machine.name for machine in found.others], ["同事甲"])
+        self.assertEqual([machine.name for machine in found.others], ["同事甲", "同事丁"])
         self.assertIn("同事甲的计数存了不止一份，只算了第一份", found.notes)
 
     def test_a_name_that_is_no_name_is_shown_as_the_machine_s_id(self):

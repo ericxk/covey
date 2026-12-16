@@ -445,7 +445,7 @@ python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR" --attention-onl
 
 出日报时（`covey/core/attention_briefing.py`），本机的人参与率和多机总览插件当天探测带回的同事机器的计数合成全员的数，再按固定规则出提案。没装多机总览、当天还没带回来时，只算本机，日报照出。
 
-- **读哪些文件**：`<数据根>/plugins/data/team-fleet/attention/<今天的日期>/*.json`，一台机器一份：`version`（1）、`date`、`machine_id`、`name`（多机总览里的称呼）、`kind`（`local`、`merlin_webshell`、`ssh`）、`probed_at`、`ok`、`error` 和 `attention`（那台机器 `--attention-only` 的输出）。`kind` 是 `local` 的就是本机，跳过，不重复算。最多读 50 份，多的在 `notes` 里写明。
+- **读哪些文件**：`<数据根>/plugins/data/team-fleet/attention/<今天的日期>/*.json`，一台机器一份：`version`（1）、`date`、`machine_id`、`name`（多机总览里的称呼）、`kind`（多机总览怎么连上那台机器，一个小写英文词，`local` 是本机）、`probed_at`、`ok`、`error` 和 `attention`（那台机器 `--attention-only` 的输出）。`kind` 是 `local` 的就是本机，跳过，不重复算。最多读 50 份，多的在 `notes` 里写明。
 - **怎么复验**：`version` 必须是整数 1（`true`、`1.0` 都不算），`attention` 里的版本同样。只取用到的计数（三个时间窗的活跃话题、人出手、严格口径人出手、各来源次数和话题数、群聊、“其他”和部署题、等待、追话间隔、各 Harness 的轮数和发卡数，以及每天的三个数），逐个查是不是不超过 1000 万的非负整数，比例一律按计数重算，不信文件里写的。几个数之间也要对得上：人出手不超过活跃话题、严格口径不超过人出手；某个来源的话题数不超过它的次数，也不超过人出手（答卡、插话、停止的不超过严格口径）的话题；昨天和每一天的各项计数都不超过近 7 天的；有答了的卡才有等待 P90，P90 超过 30 分钟时等过 30 分钟的卡至少一张；一个时间窗最多 50 个 Harness，名字不像 Harness 的并成 `?`，并完后也不超过 1000 万。
 - **称呼**：多机总览里的称呼 1 到 20 字、能打印、不带 `/`、不叫“你”、脱敏后不变才用；否则显示“机器 <machine_id>”，`machine_id`（或读不出的文件名）脱敏后会变、或拼上前缀超过 40 字的，只显示“某台机器”。
 - **失败原因只认错误码**：`ok` 不是 true 时，只看 `error.code`（或者 `error` 本身就是一个形如 `timeout` 的小写英文码），说明文字（`error.text`）和那台机器的 `notes` 一概不读出来。认得的码换成固定的话：`not_upgraded` 对方还没升级、`old_release` 对方版本较旧、`bad_format` 数据格式对不上、`date_mismatch` 日期对不上、`timeout` 探测超时、`attention_failed` 统计命令没跑完，以及探测连不上时的那些码（`machine_down` 机器连不上、`ssh_unreachable` SSH 连不上、`sso_expired` 本机登录过期等，全表见代码里的 `FAILURES`）；不认得的码写成“探测没成功（<码>）”，没有码就只写“探测没成功”。

@@ -4,13 +4,13 @@ probe brought back from the other machines, added up into everyone's (``summary`
 (``reviewed``). core/health_scan.py ``briefing`` puts them in the day's briefing.
 
 The other machines' counts: ``<data home>/plugins/data/team-fleet/attention/<YYYY-MM-DD>/*.json``, one file a machine
-and a day (``read_fleet``): ``version``, ``date``, ``machine_id``, ``name`` (what the owner calls it), ``kind``
-(``local``, ``merlin_webshell``, ``ssh``), ``probed_at``, ``ok``, ``error`` and ``attention``, that machine's
-``scripts/daily_health_scan.py --attention-only``. Only today's folder is read, and of each file only the counts listed
-below, checked one by one (a share is worked out again, never taken): a file that is not of that shape, or whose days
-are not this machine's, puts its machine in ``missing_machines`` with the reason in ``notes``, never counted as 0. The
-``local`` one is this machine, counted from its own records. No folder for today: this machine alone (``scope``
-``local``), as on a machine without the probe.
+and a day (``read_fleet``): ``version``, ``date``, ``machine_id``, ``name`` (what the owner calls it), ``kind`` (how
+多机总览 reached it, a lower-case word; ``local`` is this one), ``probed_at``, ``ok``, ``error`` and ``attention``, that
+machine's ``scripts/daily_health_scan.py --attention-only``. Only today's folder is read, and of each file only the
+counts listed below, checked one by one (a share is worked out again, never taken): a file that is not of that shape, or
+whose days are not this machine's, puts its machine in ``missing_machines`` with the reason in ``notes``, never counted
+as 0. The ``local`` one is this machine, counted from its own records. No folder for today: this machine alone
+(``scope`` ``local``), as on a machine without the probe.
 
 The proposals, each from the last seven whole days and checked in this order (the first not cooling goes onto the
 card, the rest are left to the step that drafts the others):
@@ -52,10 +52,9 @@ from covey.core.scan_io import read_json, redact
 
 VERSION = 1  # Of an archived machine's file.
 ARCHIVE = ("plugins", "data", "team-fleet", "attention")  # Under the data home, one folder a day.
-KINDS = ("local", "merlin_webshell", "ssh")  # 多机总览's ways to reach a machine; ``local`` is this one.
 MACHINE_ID = re.compile(r"[A-Za-z0-9_-]{1,40}")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
-WORD = re.compile(r"[a-z][a-z0-9_]{0,39}")  # A probe's error code.
+WORD = re.compile(r"[a-z][a-z0-9_]{0,39}")  # A probe's error code, and its way to reach a machine.
 NAME_CHARS = 20  # What the owner calls a machine in 多机总览, at most.
 SHOWN_CHARS = 40  # A machine's name as the briefing shows it, at most (the card cuts what is longer).
 SOME_MACHINE = "某台机器"  # A machine whose id may not be shown either.
@@ -338,8 +337,9 @@ def read_fleet(home: Path | None, date: str) -> Fleet:
         seen.add(machine_id)
         if raw.get("kind") == "local":  # This machine: counted from its own records.
             continue
-        version = raw.get("version")
-        if type(version) is not int or version != VERSION or raw.get("kind") not in KINDS or raw.get("date") != date:
+        version, kind = raw.get("version"), raw.get("kind")
+        if (type(version) is not int or version != VERSION or not isinstance(kind, str) or not WORD.fullmatch(kind)
+                or raw.get("date") != date):
             missing.append((name, "存档的格式或日期不对"))
             continue
         if raw.get("ok") is not True:
