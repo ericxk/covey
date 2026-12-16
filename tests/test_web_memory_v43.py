@@ -259,6 +259,23 @@ class GoldenShapeTest(Case):
         digest = {item["key"]: item for item in web_memory.overview(s, now=NOW)["review"]}
         self.assertEqual(digest[self.archive]["keep"]["key"], self.rule.ref)  # The evening digest's read too.
 
+    def test_a_收起建议_of_a_projects_summary_shows_the_global_line_of_his_it_keeps(self):
+        """Across scopes: a lead's summary in a project put away, the owner's 全局 rule kept: the page's key and the evening
+        digest both carry the kept line whole beside the project's."""
+        self.seed()
+        s = self.state
+        summary = memstore.add(s, kind="rule", scope="project", owner_key=PID, said="summary", by="lead", now=NOW - 30,
+                               text="演示专项里提交前要先把相关测试跑一遍，没过不提交，日志贴到专项卡上。")
+        key, _ = memstore.review_put(s, {"type": "archive", "title": "和另一条说的是同一件事", "text": "收起「…」，留下「…」。重复",
+                                         "suggest": {"kind": "rule", "scope": "project", "project_key": PID},
+                                         "items": [summary.ref], "keep": self.rule.ref, "why": "这条和全局那条说的是同一件事"})
+        for review in (self.build()["memory:global"]["review"], web_memory.overview(s, now=NOW)["review"]):
+            shown = next(item for item in review if item["key"] == key)
+            self.assertEqual([(entry["key"], entry["scope"], entry["said"]) for entry in shown["items"]],
+                             [(summary.ref, "project", "summary")])
+            self.assertEqual((shown["keep"]["key"], shown["keep"]["scope"], shown["keep"]["said"]), (self.rule.ref, "global", "owner"))
+            self.assertEqual(shown["suggest"], {"kind": "rule", "scope": "project", "project_key": PID})
+
     def test_the_migrated_items_are_counted_apart_for_the_badge(self):
         """T870 Wave 3.5 (P1-6): what memory_v2 carried over waits in 待审核 as type migrate; the index and each scope say
         how many, the page's badge and first tab leave them out."""
@@ -886,7 +903,10 @@ class BatchTest(Case):
         self.assertEqual(self.find(trule.ref).status, "archived")
         self.assertEqual(self.find(lead.ref).said, "owner")
         rows = [row for row in memstore.log_read(self.state, limit=500) if row.get("undo_token") == "w-op-b1"]
-        self.assertEqual(len(rows), 5)
+        # The five changes and 待审核's 推断全局 of the line moved, closed with them (as a line put away closes it).
+        self.assertEqual(len(rows), 6)
+        self.assertEqual([row["refs"] for row in rows if all(str(ref).startswith("review:") for ref in row["refs"])], [[self.wider]])
+        self.assertNotIn(self.wider, [item["key"] for item in memstore.review_items(self.state)])
         log = [item for item in self.build()["memory:global"]["log"] if item.get("undo_token") == "w-op-b1"]
         self.assertEqual(len(log), 1, log)  # One line of 记录 for the batch, one 撤销.
         self.assertEqual(log[0]["title"], "回复先给结论。再展开原因，长的放进折叠 等 5 处")
@@ -898,6 +918,7 @@ class BatchTest(Case):
         self.assertEqual(after.pop(moved.ref)["status"], "void")
         self.assertEqual(after, before)
         self.assertEqual(self.find(trule.code).ref, trule.ref)  # The code names the line it was moved from again.
+        self.assertIn(self.wider, [item["key"] for item in memstore.review_items(self.state)])
         self.assertFalse([item for item in self.build()["memory:global"]["log"] if item.get("undo_token") == "w-op-b1"])
         with self.assertRaisesRegex(ValueError, "撤销过了"):
             self.run_op("op-u2", "undo", undo_token="w-op-b1")

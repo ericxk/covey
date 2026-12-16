@@ -1212,7 +1212,8 @@ def move(state_dir, key: str, *, scope: str, owner_key: str = "", base: str = ""
     archived with ``superseded_by`` and an alias of the new one. The new entry. A decision does not move. ``kind``, ``text``
     and ``said`` (only ``owner``: confirmed on the way), given, are what the new entry has instead of the old one's (its
     title made again from new words), in the same one change: the page's 记忆画布 drags a line to another section and
-    retypes it in one step. Logged as one change; ``undo`` puts the old entry, its code and what said the same there back."""
+    retypes it in one step. Logged as one change; ``undo`` puts the old entry, its code and what said the same there back.
+    The open items of 待审核 about the old entry are closed (``review_close``), as when it is put away."""
     stamp = time.time() if now is None else now
     old = _need(state_dir, key)
     if base and base != rev_of(old):
@@ -1251,6 +1252,9 @@ def move(state_dir, key: str, *, scope: str, owner_key: str = "", base: str = ""
     log_change(state_dir, who=who, action="move", refs=[old.ref, new.ref], title=new.title,
                before={old.ref: snapshot(old), new.ref: was}, after={old.ref: snapshot(archived), new.ref: snapshot(new)},
                because=because, token=token, now=stamp, extra=kept)
+    # What 待审核 says of the line where it was (one it keeps, one it puts away) no longer holds there: closed, and opened
+    # again by the move's undo (its token).
+    review_close(state_dir, old.ref, by=who or "bridge", token=token, now=stamp)
     _done(state_dir, stamp, scope=scope, owner_key=owner_key)
     return new
 
@@ -1603,6 +1607,8 @@ def review_close(state_dir, ref: str, *, by: str = "bridge", token: str = "", no
     their ``keep``: the line a 收起建议 keeps, without which taking it would leave neither) closed as expired, the entry being
     gone (voided, put away; T908 M3b): the keys closed. Expired, so the same words said again may be proposed again; ``token``
     the change's that took the entry away, so its undo opens them again (app/web/web_memory.py reopen)."""
+    if not ref:
+        return []
     keys = [str(item["key"]) for item in review_items(state_dir) if ref in (item.get("items") or ()) or item.get("keep") == ref]
     for key in keys:
         review_set(state_dir, key, "expired", by=by, now=now, **({"token": token} if token else {}))

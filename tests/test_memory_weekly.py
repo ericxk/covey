@@ -650,37 +650,104 @@ class OwnerFirstTest(Case):
         self.assertEqual(memstore.find(self.state, lead.ref).status, "active")
 
 
+    def test_the_line_kept_moved_elsewhere_closes_the_proposal_and_the_moves_undo_opens_it_again(self):
+        from covey.app.web import web_memory
+
+        his, lead = self.lines()
+        ask, _ = self.asker({"archive": [{"kind": "duplicate", "codes": [lead.code], "keep": his.code, "why": "两条说的是同一件事"}]})
+        memory_weekly.check(self.state, "", ask, now=NOW)
+        [item] = memstore.review_items(self.state)
+        memstore.move(self.state, his.ref, scope="global", who="owner", token="w-move1", now=NOW + 60)
+        self.assertEqual(memstore.review_items(self.state), [])  # Its line kept is no longer where it was proposed.
+        memstore.undo(self.state, "w-move1")
+        web_memory.reopen(self.state, "w-move1")
+        self.assertEqual([row["key"] for row in memstore.review_items(self.state)], [item["key"]])
+
+    def test_an_item_of_another_type_has_no_empty_keep_or_why_and_no_ref_closes_nothing(self):
+        memory_review.add(self.state, memory_review.ReviewItem(key="", type="learn", title="回复先说结论", text="回复时先给结论。",
+                                                               suggest={"kind": "rule", "scope": "global"}, created_at=NOW))
+        [row] = memstore.review_items(self.state)
+        self.assertFalse({"keep", "why"} & set(row))
+        memstore.review_put(self.state, {"type": "learn", "title": "旧版写的", "text": "空的 keep。", "keep": "", "why": "",
+                                         "suggest": {"kind": "rule", "scope": "global"}})  # As the first cut of this wrote it.
+        self.assertEqual(memstore.review_close(self.state, ""), [])
+        self.assertEqual(len(memstore.review_items(self.state)), 2)
+
+
 class PlainWhyTest(unittest.TestCase):
-    NAMES = {"R14VGA": "这条", "RX0MX": "另一条"}
-    KNOWN = {"R14VGA", "RX0MX", "RRRFB"}
+    NAMES = {"R14VG": "这条", "RX0MX": "另一条"}
+    KNOWN = {"R14VG", "RX0MX", "RRRFB"}
 
     def plain(self, text):
         return memory_weekly.plain_why(text, self.NAMES, self.KNOWN)
 
-    def test_a_code_is_said_as_what_it_is_with_no_blank_or_empty_bracket_left(self):
-        for said, read in (("与同专项的 RX0MX 重复，均要求不守旧配色。", "与同专项的另一条重复，均要求不守旧配色。"),
-                           ("两条说的是同一件事（RX0MX）。", "两条说的是同一件事。"),
-                           ("与「RX0MX」重复", "与另一条重复"),
-                           ("重复，（RX0MX），都说推倒重来", "重复，都说推倒重来"),
-                           ("短码 RX0MX 已经写了", "另一条已经写了"),
-                           ("（见 RX0MX）说的同一件事", "（见另一条）说的同一件事"),
-                           ("R14VGA 与 RX0MX 说的是同一件事", "这两条说的是同一件事"),
-                           ("R14VGA、RRRFB 和 RX0MX 都重复", "这几条都重复"),
-                           ("RRRFB 已包含涉及 frontier llm 的规则", "另一条已包含涉及 frontier llm 的规则"),
-                           ("和 R9ZZ9 说法相反", "和另一条说法相反"),  # One the model made up: a digit in it.
-                           ("see RX0MX first", "see 另一条 first"),
-                           ("（RX0MX）（R14VGA）", "")):
+    def check(self, pairs):
+        for said, read in pairs:
             with self.subTest(said=said):
                 self.assertEqual(self.plain(said), read)
 
-    def test_a_word_that_only_looks_like_a_code_stays(self):
-        self.assertEqual(self.plain("README 和 DRAFT 里写过"), "README 和 DRAFT 里写过")
+    def test_a_code_is_said_as_what_it_is_with_no_blank_or_empty_bracket_left(self):
+        self.check((("与同专项的 RX0MX 重复，均要求不守旧配色。", "与同专项的另一条重复，均要求不守旧配色。"),
+                    ("两条说的是同一件事（RX0MX）。", "两条说的是同一件事。"),  # Round brackets that only point: gone.
+                    ("规则（RX0MX）已包含", "规则已包含"),
+                    ("重复，（RX0MX），都说推倒重来", "重复，都说推倒重来"),
+                    ("与「RX0MX」重复", "与另一条重复"),
+                    ("与 `RX0MX` 重复", "与另一条重复"),
+                    ("短码 RX0MX 已经写了", "另一条已经写了"),
+                    ("（见 RX0MX）说的同一件事", "（见另一条）说的同一件事"),
+                    ("R14VG 与 RX0MX 说的是同一件事", "这两条说的是同一件事"),
+                    ("R14VG、RRRFB 和 RX0MX 都重复", "这几条都重复"),
+                    ("RRRFB 已包含涉及 frontier llm 的规则", "另一条已包含涉及 frontier llm 的规则"),
+                    ("照 R12AB 的写法", "照另一条的写法"),  # Copied from the prompt's example.
+                    ("see RX0MX first", "see 另一条 first"),
+                    ("drop R14VG, RX0MX covers it", "drop 这条, 另一条 covers it")))
 
-    def test_a_why_of_codes_alone_in_brackets_is_no_reason(self):
+    def test_a_comma_parts_two_clauses_and_never_makes_one_run(self):
+        self.check((("建议收起 R14VG，RX0MX 已经覆盖了这条规矩", "建议收起这条，另一条已经覆盖了这条规矩"),
+                    ("重复的是 R14VG，RX0MX 是用户定的", "重复的是这条，另一条是用户定的"),
+                    ("已合并到 RX0MX，R14VG 多余", "已合并到另一条，这条多余")))
+
+    def test_a_code_the_words_stand_on_is_said_in_its_brackets_place(self):
+        self.check((("[R14VG] 与 [RX0MX] 重复", "这条与另一条重复"),
+                    ("与 [RX0MX] 重复", "与另一条重复"),
+                    ("与（RX0MX）重复", "与另一条重复"),
+                    ("与 (RX0MX) 重复", "与另一条重复"),
+                    ("把 [R14VG] 收起，保留 [RX0MX]", "把这条收起，保留另一条"),
+                    ("【R14VG】已包含在【RX0MX】里", "这条已包含在另一条里"),
+                    ("（R14VG 与 RX0MX）都要求先跑测试", "这两条都要求先跑测试"),
+                    ("收起（RX0MX）。", "收起另一条。")))
+
+    def test_a_word_beside_a_code_and_a_word_like_one_stay_and_a_prefix_and_stray_stops_go(self):
+        self.check((("README 和 RX0MX 都写过", "README 和另一条都写过"),
+                    ("DRAFT/RX0MX 重复", "DRAFT/另一条重复"),
+                    ("详见 README，RX0MX 已覆盖", "详见 README，另一条已覆盖"),
+                    ("RESET、R14VG 冲突", "RESET、这条冲突"),
+                    ("RETRY 与 RX0MX 重复", "RETRY 与另一条重复"),
+                    ("NEXTJS 和 R14VG 重复", "NEXTJS 和这条重复"),
+                    ("README 和 DRAFT 里写过", "README 和 DRAFT 里写过"),
+                    ("与短码：[RX0MX] 重复", "与另一条重复"),
+                    ("编号「RX0MX」重复", "另一条重复"),
+                    ("短码：（RX0MX）", ""),
+                    ("重复，（RX0MX）。", "重复。"),
+                    ("（RX0MX）。重复", "重复")))
+
+    def test_only_a_code_the_model_was_shown_is_one(self):
+        for word in ("RTX4090", "REACT19", "RFC9110", "NVME0", "DNS01", "R2026", "R12345", "R9ZZ9"):
+            with self.subTest(word=word):
+                self.assertEqual(self.plain(f"已升级到 {word}，旧做法过时"), f"已升级到 {word}，旧做法过时")
+        self.assertEqual(self.plain("foo_RX0MX 和 RX0MX-v2 已有"), "foo_RX0MX 和 RX0MX-v2 已有")  # Inside an identifier.
+
+    def test_a_why_left_with_no_reason_once_the_codes_are_gone_is_no_proposal(self):
         rows = [{"code": code, "kind": "rule", "ref": f"global:{code}", "where": "全局", "project_state": "", "at": "2026-11-01",
                  "said": "owner", "by": "owner", "text": text, "title": text, "scope": "global", "owner_key": "", "recent": False}
-                for code, text in (("RX0MX", "回复先说结论"), ("R14VGA", "回复第一句写结论"))]
-        self.assertIsNone(memory_weekly.archived({"kind": "duplicate", "codes": ["R14VGA"], "keep": "RX0MX", "why": "（RX0MX）"}, rows))
+                for code, text in (("RX0MX", "回复先说结论"), ("R14VG", "回复第一句写结论"))]
+
+        def one(why):
+            return memory_weekly.archived({"kind": "duplicate", "codes": ["R14VG"], "keep": "RX0MX", "why": why}, rows)
+        for why in ("（RX0MX）", "（RX0MX）和（R14VG）", "短码：（RX0MX）", "与 [RX0MX]", "RX0MX"):
+            with self.subTest(why=why):
+                self.assertIsNone(one(why))
+        self.assertEqual(one("[R14VG] 与 [RX0MX] 重复")["why"], "这条与另一条重复")
 
 
 class AnchorTest(unittest.TestCase):

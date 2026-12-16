@@ -79,6 +79,7 @@ ONE_BY_ONE = ("env", "archive")
 _BY = {"learn": "learn", "migrate": "bridge"}
 _FIELDS = ("key", "type", "title", "text", "suggest", "created_at", "quote", "origin", "conflict_with", "items", "flags",
            "keep", "why")
+_ONLY_GIVEN = ("keep", "why")  # A 收起建议's own: written only when given, never an empty one on an item of another type.
 
 
 def _item(row: dict) -> ReviewItem:
@@ -94,7 +95,8 @@ def add(state_dir, item: ReviewItem) -> tuple[str, bool]:
     """Put ``item`` in the queue (one per proposal, ``memstore.review_fp``): (its key, whether it is new). One that is there
     already (open, turned down or accepted; not one that expired) gives the existing key and False: the caller does not say
     待审核 again for it."""
-    row = {name: getattr(item, name) for name in _FIELDS if name != "key" or item.key}
+    row = {name: getattr(item, name) for name in _FIELDS
+           if (name != "key" or item.key) and (name not in _ONLY_GIVEN or getattr(item, name))}
     return memstore.review_put(state_dir, row)
 
 
