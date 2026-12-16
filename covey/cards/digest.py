@@ -19,7 +19,8 @@ taken off from this card), ``web`` (the web page's address: 打开网页 on the 
 ``progress``: the projects at work, each {id, name, url, and 进度一行: state, lead, text, next, revisit, revisit_fired,
 app/project/project_facts.py progress_line}, 等你 → 停住了 → 可能卡住 → 在做 (app/panels/digest.py progress_view): a part 专项 after 在做, a
 topic row each (``progress_part``: its state, its name, 现在：… and the grey 下一步：… ｜ Covey 将于 23:40 自动回看; the whole row
-opens its card), as many as a part shows, and ``progress_rework`` (本周返工 N 次, ``rework_line``) as its last line when any; a
+opens its card), as many as a part shows, and ``progress_rework`` (本周返工 N 次, ``rework_line``; ``progress_routine``, the
+standing patrols and routine reports that went on as planned, said apart in it) as its last line when any; a
 view without it (话题优先 off, an older release's) has no such part.
 
 The evening digest's own parts (app/panels/digest.py ``daily``), each left out when the view has none: ``reached`` (本周找你 N 次：问题 a
@@ -244,11 +245,15 @@ def progress_part(view, shown):
 
 def rework_line(view) -> str:
     """The 专项 part's last line: how often this week a lead handed a topic the same work again (``progress_rework``); ''
-    for none. Only what the lead marked counts (project_topic_send's reuse): work done over in a new topic is not in it."""
+    for none. Only what the lead marked counts (project_topic_send's reuse): work done over in a new topic is not in it, and
+    a standing patrol or routine report going on as planned (reuse=routine, ``progress_routine``) is said apart, not added."""
     count = view.get("progress_rework")
     if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
         return ""
-    return f"本周返工 {count} 次（负责人把同一件事派回原话题的次数，另开话题重做的不算）"
+    routine = view.get("progress_routine")
+    extra = (f"；按周期接着跑的巡检、汇报 {routine} 次不算在内"
+             if isinstance(routine, int) and not isinstance(routine, bool) and routine > 0 else "")
+    return f"本周返工 {count} 次（负责人把同一件事派回原话题的次数，另开话题重做的不算{extra}）"
 
 
 def progress_text(view):

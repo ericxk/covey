@@ -121,7 +121,7 @@ FINISH_NEXT = ("现在不能收尾。先安排补齐：独立的补做或验收�
                "ask:<问题 token>）；协作缺口处理完用 close_gaps 写怎么处理的。要用户定范围或取舍的，合成一个问题用 project_ask 问他。")
 HANDED = ("start", "send", "fork")  # What of ``acted`` is the lead handing out work (``finish_gate``); a stop, an answer or a question is not.
 SEND_DELIVERIES = ("queue", "steer")
-REUSE_REASONS = ("rework", "fix", "same_change")
+REUSE_REASONS = ("rework", "fix", "same_change", "routine")
 
 
 def lead(env, request) -> tuple:
@@ -418,7 +418,7 @@ def _reuse_guard(env, app, ctx, chat, topic, delivery, reuse) -> str:
     if load["auto_retry"] and not reuse:
         return (f"没有发给 {label}：它刚停住并已排自动重试，现在发消息会顶掉重试。"
                 "要等它自动接着做就先别发；要并行做另一件事用 project_topic_start；"
-                "确定要改由这次接手，补填 reuse（rework / fix / same_change）后再发。")
+                "确定要改由这次接手，补填 reuse（rework / fix / same_change；常驻巡检、例行汇报按周期接着跑的填 routine）后再发。")
     if delivery == "steer" and stage not in ("queued", "paused", "ended") and live is not None:
         if reuse != "fix":
             return (f"没有发给 {label}：任务 #{live.job_id} 正在跑，delivery=steer 会直接打断当前执行（Antigravity 会停掉并重启）。"
@@ -432,7 +432,8 @@ def _reuse_guard(env, app, ctx, chat, topic, delivery, reuse) -> str:
         fork_hint = "（或它停下后用 project_topic_fork 带旧背景分叉）" if live is not None else "，或用 project_topic_fork 带旧背景分叉"
         return (f"没有发给 {label}：这个话题负载较重（{why}），默认不再继续追加，避免不同任务堆进同一话题。"
                 f"另一件独立事请用 project_topic_start 新开并行话题{fork_hint}；"
-                "确属同一件事的返工、纠偏或续改未合入改动，补填 reuse（rework / fix / same_change）后重试（本次未收话题、未消耗授权凭证）。")
+                "确属同一件事的返工、纠偏或续改未合入改动，补填 reuse（rework / fix / same_change）；"
+                "常驻巡检、例行汇报按周期接着跑的填 reuse=routine（不算返工）。补填后重试（本次未收话题、未消耗授权凭证）。")
     return ""
 
 
@@ -452,7 +453,7 @@ def project_topic_send(env, request):
         return reply(False, f"没有转：delivery 只能是 queue 或 steer，收到“{raw_delivery}”。")
     reuse = str(request.args.get("reuse") or "").strip().lower()
     if reuse and reuse not in REUSE_REASONS:
-        return reply(False, f"没有转：reuse 只能是 rework、fix 或 same_change，收到“{reuse}”。")
+        return reply(False, f"没有转：reuse 只能是 rework、fix、same_change 或 routine，收到“{reuse}”。")
     place = place_of(record, request.args)
     chat = env.chat()
     found = butler_topics.find_topic(env, chat, request.args.get("thread"))

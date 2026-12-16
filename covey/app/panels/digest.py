@@ -804,14 +804,18 @@ class Digest:
         in it, nor one whose records cannot be read (a log line). {} with the switch off, with 专项 off or none at
         work: the view is then as before. It never makes a card be sent. ``progress_rework``, with any: how often this week
         (本周, as 本周找你 counts it) a lead of ``chat``'s projects, at work or not, handed a topic the same work again (core/
-        project_checklist.py reworks), for the part's line under its rows."""
+        project_checklist.py reworks), for the part's line under its rows; ``progress_routine``, with any: how often a standing
+        patrol or routine report went on as planned (reuse=routine), not counted in it."""
         if not projects.enabled() or not topic_first.enabled():
             return {}
-        found, reworked = [], 0
+        found, reworked, routine = [], 0, 0
+        since = now - weekly_usage.WINDOW_DAYS * 86400
         for record in projects.records(ctx.state_dir, chat):
             try:
-                reworked += len(project_checklist.reworks(ctx.state_dir, str(record.get("id") or ""),
-                                                          since=now - weekly_usage.WINDOW_DAYS * 86400))
+                rows = project_checklist.reworks(ctx.state_dir, str(record.get("id") or ""),
+                                                 since=since, include_routine=True)
+                reworked += sum(1 for row in rows if project_checklist.is_rework(row))
+                routine += sum(1 for row in rows if not project_checklist.is_rework(row))
             except (OSError, ValueError) as exc:  # The digest goes out without that project's reworks.
                 self.runtime.log(f"digest rework log unreadable project={str(record.get('id') or '')[-6:]}: {type(exc).__name__}")
             if projects.state_of(record) != projects.ACTIVE:
@@ -833,7 +837,9 @@ class Digest:
             entry["url"] = urls.get((entry.pop("_lead"), entry.pop("_card")), "")
         if not found:
             return {}
-        return {"progress": found, **({"progress_rework": reworked} if reworked else {})}
+        return {"progress": found,
+                **({"progress_rework": reworked} if reworked else {}),
+                **({"progress_routine": routine} if routine else {})}
 
     def tidy(self, ctx, chat):
         """The 专项 part (cards/project_proposal.py board_rows): with 整理专项 on, in the owner's private chat (a group's

@@ -341,7 +341,7 @@ PROJECT_TOOLS = (
          "text": {"type": "string"},
          "note": {"type": "string", "description": f"可选，一句背景，{limits.SEND_NOTE_CHARS} 字内"},
          "delivery": {"type": "string", "enum": ["queue", "steer"], "description": "在跑时默认 queue 排下一轮，steer 中途插话"},
-         "reuse": {"type": "string", "enum": ["rework", "fix", "same_change"], "description": "被拦时填：返工、纠偏或续改"},
+         "reuse": {"type": "string", "enum": ["rework", "fix", "same_change", "routine"], "description": "返工/纠偏/续改/常驻"},
          "attachments": LEAD_ATTACHMENTS,
          "memory": MEMORY_ARG,
          "approval": APPROVAL_ARG}}},
@@ -438,6 +438,7 @@ CHECKLIST_ITEM = {"type": "object", "properties": {
     "gap": {"type": "string"},
     # Not "": Gemini refuses a declaration with an empty enum value.
     "waiting_on": {"type": "string", "enum": ["owner", "none"]},
+    "stage": {"type": "string", "enum": ["deployed", "none"]},
     "state": {"type": "string", "enum": ["open", "done", "blocked", "dropped"]}}}
 ACTION_ITEM = {"type": "object", "properties": {
     "id": {"type": "string", "description": "新建不填"},

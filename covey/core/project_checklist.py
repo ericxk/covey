@@ -2,7 +2,7 @@
 协作 gaps it has not dealt with yet, as plain functions of the project record and its inbox. Standard library and core only.
 
 - An item (``items``) is {id, criterion, topic, needs, evidence, gap, state, at, job, title, waiting_on, done_at, topics,
-  waiting_since}:
+  waiting_since, stage}:
   what is to be true (``criterion``), the member topic that delivers it (``topic``, a topic id; '' before one is named), the
   items it waits on (``needs``, their ids), where the proof is (``evidence``: a commit, a path, the check a topic's checkpoint
   said), what is still missing and who does it next (``gap``), and its state (``STATES``): ``open`` not met yet, ``done`` met,
@@ -20,8 +20,9 @@
   by ``apply`` when the item turns done and cleared when it turns back (0 for one done before it was kept); ``topics``, the
   other topics (TOPICS at most) that took part in it beside ``topic`` (``topics_of`` is all of them); ``waiting_since``, written
   by ``apply`` when its next step turns the owner's (``owners``) and kept while it stays so, however often the lead rewrites
-  it (the web page's 已等多久 counts from it), cleared once it is not. A record from before has none of them and reads as
-  before.
+  it (the web page's 已等多久 counts from it), cleared once it is not; ``stage`` ``deployed`` while the work is live but not
+  yet checked on the live service (``STAGE_WORDS``), cleared when the item turns done or dropped. A record from before has
+  none of them and reads as before.
 - The record keeps them in ``checklist``: {items, closed, next, at, job}. ``closed`` is the 协作 gaps the lead dealt with
   (gap id -> {how, at, job}). Only the lead's tool writes it (app/project/project_tools.py project_checklist), under the record's
   lock (core/projects.py update), and ``apply`` is that change: it checks everything before it edits, so a refusal writes
@@ -33,8 +34,9 @@
   item marked met while one it waits on is not.
 
 - The rework log (``REWORK_FILE`` beside the record, ``note_rework``): a line each time the lead hands a topic already at it
-  the same work again (project_topic_send's ``reuse``), never cut; ``rework_counts`` is how often each item came back, worked
-  out from it when asked, kept nowhere else.
+  more work (project_topic_send's ``reuse``), never cut. A ``routine`` line is a standing patrol or routine report going
+  on as planned, not the same work again: ``reworks`` leaves it out unless asked, and ``rework_counts`` (how often each
+  item came back, worked out from the log when asked, kept nowhere else) never counts it.
 
 Not a project manager: no dates, no people but topics, no history but what the record keeps and the rework log."""
 from __future__ import annotations
@@ -68,6 +70,13 @@ WAITING_ON = (OWNER, "")  # What ``waiting_on`` may be: the owner does the next 
 # What the lead may write for it: ``none`` is kept as "" (the web page and older releases read that), and "" itself as
 # before. The tool says ``none`` (core/butler_tool_specs.py): Gemini refuses an empty enum value (T839).
 WAITING_WRITTEN = {OWNER: OWNER, "none": "", "": ""}
+# ``stage``: ``deployed`` says the item's work is merged and live but still waits for a check on the live service (已上线待验真),
+# so the item stays not met; ``none`` (or "") clears it, and turning done or dropped clears it too. Kept only when set, so an
+# older item and an older release read the same.
+STAGE_DEPLOYED = "deployed"
+STAGES = (STAGE_DEPLOYED, "")
+STAGE_WRITTEN = {STAGE_DEPLOYED: STAGE_DEPLOYED, "none": "", "": ""}
+STAGE_WORDS = {STAGE_DEPLOYED: "已上线待验真"}
 # 等你 read off a gap's words where the lead wrote no ``waiting_on``: the lead now calls the owner 用户, and gaps written before
 # the rename say 主人; both are read. The same pattern as the web page's progressData.ts OWNER_GAP.
 OWNER_GAP = re.compile(r"(只差|等|要|需要)(?:用户|主人)")
@@ -133,7 +142,8 @@ def _item(row) -> dict | None:
             "done_at": done_at if isinstance(done_at, (int, float)) and not isinstance(done_at, bool) else 0,
             "topics": list(dict.fromkeys(topic for topic in (clean(each, 64) for each in row.get("topics") or ()
                                                               if isinstance(each, str)) if topic))[:TOPICS],
-            "waiting_since": since if isinstance(since, (int, float)) and not isinstance(since, bool) else 0}
+            "waiting_since": since if isinstance(since, (int, float)) and not isinstance(since, bool) else 0,
+            "stage": row["stage"] if row.get("stage") in STAGES else ""}
 
 
 NO_TITLE = f"新加的条目要写 title（不超过 {SHORT} 字的短标题，网页上就用它叫这一条）"
@@ -176,7 +186,8 @@ def stored(item) -> dict:
     """``item`` as the record keeps it: the optional fields only when they say something (a record stays as before for an
     item that has none; an older release reads it the same)."""
     return {key: value for key, value in item.items()
-            if not (key in ("title", "topics", "done_at", "waiting_since") and not value or key == "waiting_on" and value is None)}
+            if not (key in ("title", "topics", "done_at", "waiting_since", "stage") and not value
+                    or key == "waiting_on" and value is None)}
 
 
 def items(record) -> list:
@@ -350,7 +361,7 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
             item_id = f"c{number}"
             item = by_id[item_id] = {"id": item_id, "criterion": "", "topic": "", "needs": [], "evidence": "", "gap": "",
                                      "state": OPEN, "at": stamp, "job": clean(job, 120), "title": "", "waiting_on": None,
-                                     "done_at": 0, "topics": [], "waiting_since": 0}
+                                     "done_at": 0, "topics": [], "waiting_since": 0, "stage": ""}
             order.append(item_id)
         for key in ("criterion", "evidence", "gap"):
             if key in row:
@@ -367,6 +378,13 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
                 problems.append(f"{item_id} 的 waiting_on 要是 owner（下一步在用户手上）或 none（不在用户手上）")
                 continue
             item["waiting_on"] = waiting
+        if "stage" in row:
+            written = row.get("stage") if row.get("stage") is not None else ""
+            stage = STAGE_WRITTEN.get(written) if isinstance(written, str) else None
+            if stage is None:
+                problems.append(f"{item_id} 的 stage 要是 deployed（已上线待验真）或 none（取消标记）")
+                continue
+            item["stage"] = stage
         if "topic" in row:
             item["topic"] = clean(row.get("topic"), 64)
         if "topics" in row:
@@ -409,6 +427,9 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
             problems.append(NO_BASIS.format(item=item_id))
         if item["waiting_on"] == OWNER and item["state"] not in MET and not item["gap"]:
             problems.append(f"{item_id} 写了 waiting_on=owner，要在 gap 里写要用户做什么")
+        # 已上线待验真 only means something while the item is not met: done or dropped ends it.
+        if item["state"] in MET:
+            item["stage"] = ""
         # 完成时间: when it turns done (kept while it stays done), none once it turns back.
         if item["state"] == DONE:
             if before.get(item_id) != DONE:
@@ -452,19 +473,25 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
 
 # The rework log ------------------------------------------------------------------------------------------------------
 
-REWORK_FILE = "rework.jsonl"  # projects/<id>/rework.jsonl, beside the record: one line a hand-on the lead marked as rework.
+REWORK_FILE = "rework.jsonl"  # projects/<id>/rework.jsonl, beside the record: one line a hand-on the lead marked as reuse.
+ROUTINE_REUSE = "routine"  # A standing patrol or routine report going on as planned: logged, not counted as rework.
 
 
 @dataclass(frozen=True)
 class Rework:
-    """One hand-on of the lead's to a topic already at it that it said is the same work again (project_topic_send's
-    ``reuse``: rework, fix or same_change): when, the topic, the items it is for (the one the call named, else those the
-    topic is on), the reason and the lead's job."""
+    """One hand-on of the lead's to a topic already at it (project_topic_send's ``reuse``: rework, fix, same_change, or
+    routine): when, the topic, the items it is for (the one the call named, else those the topic is on), the reason and
+    the lead's job."""
     at: float
     topic: str
     items: tuple
     reuse: str
     job: str
+
+
+def is_rework(row: Rework) -> bool:
+    """Whether a log line counts as rework: every reason but ``routine`` does, and so does a line from before with none."""
+    return row.reuse != ROUTINE_REUSE
 
 
 def rework_path(state_dir, project_id) -> Path:
@@ -483,8 +510,9 @@ def note_rework(state_dir, project_id, rework: Rework) -> None:
         stream.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 
-def reworks(state_dir, project_id, since=0.0) -> list:
+def reworks(state_dir, project_id, since=0.0, *, include_routine: bool = False) -> list:
     """The project's rework log (``Rework`` each, oldest first) from ``since`` (epoch seconds) on; [] before the first.
+    Routine continuations (``reuse == 'routine'``) are excluded by default so periodic patrols do not inflate rework metrics.
     A line that is not one (torn by a crash mid-write) is skipped."""
     try:
         text = rework_path(state_dir, project_id).read_text(encoding="utf-8")
@@ -498,12 +526,14 @@ def reworks(state_dir, project_id, since=0.0) -> list:
             continue
         if not isinstance(row, dict) or not isinstance(row.get("at"), (int, float)) or row["at"] < since:
             continue
-        found.append(Rework(at=float(row["at"]), topic=str(row.get("topic") or ""),
-                            items=tuple(item for item in row.get("items") or () if isinstance(item, str)),
-                            reuse=str(row.get("reuse") or ""), job=str(row.get("job") or "")))
+        entry = Rework(at=float(row["at"]), topic=str(row.get("topic") or ""),
+                       items=tuple(item for item in row.get("items") or () if isinstance(item, str)),
+                       reuse=str(row.get("reuse") or ""), job=str(row.get("job") or ""))
+        if include_routine or is_rework(entry):
+            found.append(entry)
     return found
 
 
 def rework_counts(rows) -> dict:
-    """Item id -> how many of ``rows`` (``reworks``) were for it, worked out from the log each time it is asked."""
-    return dict(Counter(item for row in rows for item in dict.fromkeys(row.items)))
+    """Item id -> how many real rework rows among ``rows`` were for it, worked out from the log each time it is asked."""
+    return dict(Counter(item for row in rows if is_rework(row) for item in dict.fromkeys(row.items)))
