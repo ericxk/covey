@@ -194,14 +194,35 @@ export const ActRow = React.memo(function ActRow({
         {goes.length ? (
           <div className="chips act-ho-go">
             {goes.map((g: HandoverGo) => (
-              <Link key={g.key} to={g.to} className={`chip${g.tone ? ` ${g.tone}` : ''}`} data-testid="handover-go">
-                <span className="act-ho-go-t">
-                  → {g.tag ? <b>{g.tag}</b> : null}
-                  {g.tag && g.text ? ' ' : ''}
-                  {g.text}
-                </span>
-                {g.state ? <span className="act-ho-go-s short">· {g.state}</span> : null}
-              </Link>
+              g.key.startsWith('lead:') && (g.state || g.summary) ? (
+                <Link key={g.key} to={g.to} className={`act-ho-go-card${g.tone ? ` ${g.tone}` : ''}`} data-testid="handover-go" data-turn-state={g.turnState || undefined}>
+                  <span className="act-ho-go-row">
+                    <span className="act-ho-go-t">
+                      → {g.tag ? <b>{g.tag}</b> : null}
+                      {g.tag && g.text ? ' ' : ''}
+                      {g.text}
+                    </span>
+                    {g.state ? (
+                      <span className={`act-ho-go-st short${g.turnState ? ` is-${g.turnState}` : ''}`} data-testid="handover-go-state">
+                        {g.state}
+                      </span>
+                    ) : null}
+                    <ChevronRight className="act-ho-go-chev" aria-hidden="true" />
+                  </span>
+                  {g.summary ? (
+                    <span className="act-ho-go-sum" data-testid="handover-go-summary">{g.summary}</span>
+                  ) : null}
+                </Link>
+              ) : (
+                <Link key={g.key} to={g.to} className={`chip${g.tone ? ` ${g.tone}` : ''}`} data-testid="handover-go">
+                  <span className="act-ho-go-t">
+                    → {g.tag ? <b>{g.tag}</b> : null}
+                    {g.tag && g.text ? ' ' : ''}
+                    {g.text}
+                  </span>
+                  {g.state ? <span className="act-ho-go-s short">· {g.state}</span> : null}
+                </Link>
+              )
             ))}
           </div>
         ) : null}
@@ -571,9 +592,9 @@ export const ActCluster = React.memo(function ActCluster({
   const matchPending: boolean = Boolean(pendingTarget && rowMatchesTarget(cluster, pendingTarget, null));
   const matchHl: boolean = rowMatchesTarget(cluster, hl, focusCollab);
   const targetSig: string = matchPending && pendingTarget
-    ? `p:${pendingTarget.topicKey ?? ''}:${pendingTarget.seq}`
+    ? `p:${pendingTarget.key ?? `${pendingTarget.topicKey ?? ''}:${pendingTarget.seq}`}`
     : hl && rowMatchesTarget(cluster, hl, null)
-      ? `h:${hl.topicKey ?? ''}:${hl.seq}`
+      ? `h:${hl.key ?? `${hl.topicKey ?? ''}:${hl.seq}`}`
       : focusCollab && rowMatchesTarget(cluster, null, focusCollab)
         ? `c:${focusCollab}`
         : '';

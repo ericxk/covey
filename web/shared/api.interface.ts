@@ -1118,7 +1118,8 @@ export interface StartedTopic {
   title: string;
   harness?: string;
 }
-/** v23：管家交给了谁。kind=topic 是话题（how：start 开的、send 转的、fork 分叉的），kind=lead 是专项的负责人（title 是专项名） */
+/** v23：管家交给了谁。kind=topic 是话题（how：start 开的、send 转的、fork 分叉的），kind=lead 是专项的负责人（title 是专项名）。
+ *  跨专项转交追踪到下游负责人轮次时，kind=lead 另带可选的 turn_state、state、summary、turn_job_id、turn_job_key 与 anchor。 */
 export interface HandedTarget {
   key: string;
   kind: 'topic' | 'lead';
@@ -1126,6 +1127,18 @@ export interface HandedTarget {
   title: string;
   project_key: string;
   how: string;
+  /** 下游负责人轮次状态（仅 kind=lead 且追踪到下游轮次时带） */
+  turn_state?: TurnHandoverPhase;
+  /** 下游状态中文短词（排队中 / 处理中 / 等你确认 / 已回复 / 未完成） */
+  state?: string;
+  /** 下游负责人回复前两行摘要（至多 160 字） */
+  summary?: string;
+  /** 下游负责人任务编号（正整数规范化字符串） */
+  turn_job_id?: string;
+  /** 下游负责人任务键（无数字任务号时可用于定位） */
+  turn_job_key?: string;
+  /** 目标专项轮次相对路径（如 /projects/<pid>/chat?job=<id>） */
+  anchor?: string;
 }
 export interface ContextUse {
   used: number;
@@ -1309,7 +1322,34 @@ export interface TurnQuote {
   text: string;
 }
 
-export type TurnHandoverPhase = 'queued' | 'running' | 'waiting_user' | 'done' | 'failed';
+export const TURN_HANDOVER_PHASES = ['queued', 'running', 'waiting_user', 'done', 'failed'] as const;
+export type TurnHandoverPhase = typeof TURN_HANDOVER_PHASES[number];
+
+/** 跨专项转交下游负责人状态中文短词（与后端 TARGET_STATE_WORDS 一一对应） */
+export const HANDED_LEAD_STATE_WORDS: Readonly<Record<TurnHandoverPhase, string>> = {
+  queued: '排队中',
+  running: '处理中',
+  waiting_user: '等你确认',
+  done: '已回复',
+  failed: '未完成',
+};
+
+const SAFE_LEAD_ANCHOR_RE = /^\/projects\/([A-Za-z0-9_.~%-]+)(?:\/chat)?(?:\?[A-Za-z0-9_.~%&=-]+)?$/u;
+
+/** 校验跨专项转交回执 anchor：解码 /projects/ 后首段并要求严格等于当前 project_key 且非 . / ..，拦截编码路径穿越与跨专项错指 */
+export function isSafeLeadProjectAnchor(rawAnchor: string, projectKey: string): boolean {
+  const pk: string = projectKey.trim();
+  if (!pk || pk === '.' || pk === '..') return false;
+  if (!rawAnchor || rawAnchor.length > 320 || rawAnchor.includes('..')) return false;
+  const m: RegExpExecArray | null = SAFE_LEAD_ANCHOR_RE.exec(rawAnchor);
+  if (!m) return false;
+  try {
+    const decoded: string = decodeURIComponent(m[1]);
+    return Boolean(decoded) && decoded !== '.' && decoded !== '..' && decoded === pk;
+  } catch {
+    return false;
+  }
+}
 
 export interface TurnHandover {
   target: 'butler' | 'lead';

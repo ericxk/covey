@@ -7,9 +7,12 @@ import { sql } from 'drizzle-orm';
 import {
   artifactsOf,
   canvasesOf,
+  HANDED_LEAD_STATE_WORDS,
+  isSafeLeadProjectAnchor,
   HANDOFF_REF_KINDS,
   ROOM_KEY_RE,
   TURN_EVENTS,
+  TURN_HANDOVER_PHASES,
   TURN_SOURCES,
   TURNS_LIMIT_MAX,
   type AutoControl,
@@ -38,6 +41,7 @@ import {
   type TopicKind,
   type TopicView,
   type TurnHandoffRef,
+  type TurnHandoverPhase,
   type TurnImage,
   type TurnEvent,
   type TurnRanWith,
@@ -47,7 +51,7 @@ import {
 } from '@shared/api.interface';
 import { collabOf, turnCollabOf } from '@shared/collab';
 import { deliveryStateOf } from '@shared/deliveries';
-import { countProjectTopics } from '@shared/topicView';
+import { countProjectTopics, normalizeJobId } from '@shared/topicView';
 import type { Executes } from './workbench.guard';
 import { turnMemoryOf } from './workbench.memory-edit';
 import { ON_DEMAND_KINDS_SQL, OUT_PAYLOAD } from './workbench.outbox';
@@ -545,13 +549,54 @@ function handoffRefOf(v: unknown): TurnHandoffRef | undefined {
   };
 }
 
-/** v23：管家这一轮交给了谁，只留认得的字段 */
-function handedOf(v: unknown): HandedTarget[] {
-  return arr<unknown>(v).map((x: unknown) => obj(x)).filter((x: Record<string, unknown>) => typeof x.key === 'string' && x.key
-    && (x.kind === 'topic' || x.kind === 'lead')).slice(0, 8).map((x: Record<string, unknown>): HandedTarget => ({
-    key: str(x.key), kind: x.kind === 'lead' ? 'lead' : 'topic', number: num(x.number), title: str(x.title),
-    project_key: str(x.project_key), how: str(x.how),
-  }));
+const HANDED_LEAD_PHASE_SET: ReadonlySet<string> = new Set<string>(TURN_HANDOVER_PHASES);
+const HANDED_LEAD_STATE_SET: ReadonlySet<string> = new Set<string>(Object.values(HANDED_LEAD_STATE_WORDS));
+const HANDED_JOB_KEY_RE = /^[^\s\u0000-\u001f\u007f]{1,160}$/u;
+const HANDED_SUMMARY_MAX = 160;
+
+/** v23：管家这一轮交给了谁，只留认得的字段；kind=lead 另放行跨专项下游状态、摘要与定位锚点（向后兼容旧快照） */
+export function handedOf(v: unknown): HandedTarget[] {
+  return arr<unknown>(v)
+    .map((x: unknown) => obj(x))
+    .filter((x: Record<string, unknown>) => typeof x.key === 'string' && x.key && (x.kind === 'topic' || x.kind === 'lead'))
+    .slice(0, 8)
+    .map((x: Record<string, unknown>): HandedTarget => {
+      const kind: 'topic' | 'lead' = x.kind === 'lead' ? 'lead' : 'topic';
+      const base: HandedTarget = {
+        key: str(x.key),
+        kind,
+        number: num(x.number),
+        title: str(x.title),
+        project_key: str(x.project_key),
+        how: str(x.how),
+      };
+      if (kind !== 'lead') return base;
+      const rawPhase: string = str(x.turn_state).trim();
+      const rawState: string = str(x.state).trim();
+      if (rawPhase && HANDED_LEAD_PHASE_SET.has(rawPhase)) {
+        const phase = rawPhase as TurnHandoverPhase;
+        base.turn_state = phase;
+        base.state = HANDED_LEAD_STATE_WORDS[phase];
+      } else if (rawState && HANDED_LEAD_STATE_SET.has(rawState)) {
+        base.state = rawState;
+      }
+      const rawSummary: string = str(x.summary).replace(/\r\n?/gu, '\n').trim();
+      if (rawSummary) {
+        const chars: string[] = Array.from(rawSummary);
+        base.summary = chars.length > HANDED_SUMMARY_MAX
+          ? `${chars.slice(0, HANDED_SUMMARY_MAX - 1).join('').trimEnd()}…`
+          : rawSummary;
+      }
+      const turnJobId: string = normalizeJobId(x.turn_job_id);
+      if (turnJobId) base.turn_job_id = turnJobId;
+      const turnJobKey: string = str(x.turn_job_key).trim();
+      if (turnJobKey && HANDED_JOB_KEY_RE.test(turnJobKey)) base.turn_job_key = turnJobKey;
+      const rawAnchor: string = str(x.anchor).trim();
+      if (isSafeLeadProjectAnchor(rawAnchor, base.project_key)) {
+        base.anchor = rawAnchor;
+      }
+      return base;
+    });
 }
 
 /** sync_state 一行设置条目的值 → 它的 data（同 snapshotData：不是对象或空对象是 null） */

@@ -2,7 +2,8 @@
  * 大厅（T624）：你、管家和各专项的负责人在一条时间线上，和飞书私聊顶层一样。
  * 这里是纯函数：把 /api/room 的几路轮次排成一条线、补上专项的进出和等你回答的问题、算出每句话交给了谁、拼出发出去的话。
  */
-import type { HandedTarget, OutboxView, RoomReadMark, RoomRoleFilter, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnHandoverPhase, TurnView } from '@shared/api.interface';
+import { HANDED_LEAD_STATE_WORDS, isSafeLeadProjectAnchor, TURN_HANDOVER_PHASES, type HandedTarget, type OutboxView, type RoomReadMark, type RoomRoleFilter, type SnapshotProject, type SnapshotResponse, type SnapshotTopic, type TurnHandoverPhase, type TurnView } from '@shared/api.interface';
+import { normalizeJobId } from '@shared/topicView';
 import { isRoomPinnedTurn, turnAt } from '../data/feedPage';
 import { turnSourceOp } from '../data/pendingOps';
 import { isRunning, isWaiting, toneOf, toneWord } from './lib';
@@ -165,27 +166,103 @@ export function parseHandoverLine(t: Pick<TurnView, 'body' | 'handover'>): Parse
   return { target, phase, tone, badge, body: stripped || raw };
 }
 
-/** 转交回执下面的一个去向：交给的专项（去专项页），开出、转到的话题（去话题页，带它此刻的状态） */
+/** 转交回执下面的一个去向：交给的专项（去专项页或目标轮次），开出、转到的话题（去话题页，带它此刻的状态） */
 export interface HandoverGo {
   key: string;
   to: string;
   /** 粗体的那个词：专项写“专项”，话题写 T 号（没有编号时为空） */
   tag: string;
   text: string;
-  /** 话题此刻的状态字（在做、等你、有结果……）；专项、快照里找不到的话题为空 */
+  /** 话题此刻的状态字（在做、等你、有结果……）或跨专项下游状态（排队中、处理中、等你确认、已回复、未完成） */
   state: string;
-  tone: 'run' | 'wait' | '';
+  tone: 'run' | 'wait' | 'done' | 'fail' | '';
+  /** 跨专项下游负责人轮次状态（仅 kind=lead 且存在追踪状态时带） */
+  turnState?: TurnHandoverPhase;
+  /** 跨专项下游负责人回复前两行摘要（至多 160 字） */
+  summary?: string;
+  /** 下游负责人任务编号（正整数规范化字符串） */
+  turnJobId?: string;
+  /** 下游负责人任务键 */
+  turnJobKey?: string;
+}
+
+const LEAD_PHASE_SET: ReadonlySet<string> = new Set<string>(TURN_HANDOVER_PHASES);
+const LEAD_STATE_TO_PHASE: Readonly<Record<string, TurnHandoverPhase>> = {
+  排队中: 'queued',
+  处理中: 'running',
+  等你确认: 'waiting_user',
+  已回复: 'done',
+  未完成: 'failed',
+};
+
+function leadPhaseTone(phase: TurnHandoverPhase | undefined): HandoverGo['tone'] {
+  if (phase === 'running') return 'run';
+  if (phase === 'waiting_user') return 'wait';
+  if (phase === 'done') return 'done';
+  if (phase === 'failed') return 'fail';
+  return '';
+}
+
+/** 确保专项去向路径落在 /projects/<key>/chat 且保留查询串与锚点；已含 /chat 时绝不重复拼接 /chat/chat */
+export function ensureProjectChatPath(rawTo: string): string {
+  const s: string = rawTo.trim();
+  if (!s) return s;
+  const hashIdx: number = s.indexOf('#');
+  const beforeHash: string = hashIdx >= 0 ? s.slice(0, hashIdx) : s;
+  const hash: string = hashIdx >= 0 ? s.slice(hashIdx) : '';
+  const queryIdx: number = beforeHash.indexOf('?');
+  const rawPath: string = queryIdx >= 0 ? beforeHash.slice(0, queryIdx) : beforeHash;
+  const search: string = queryIdx >= 0 ? beforeHash.slice(queryIdx) : '';
+  const cleanPath: string = rawPath.length > 1 ? rawPath.replace(/\/+$/u, '') : rawPath;
+  const m: RegExpMatchArray | null = /^(\/projects\/[^/]+)(\/.*)?$/u.exec(cleanPath);
+  if (!m) return s;
+  const base: string = m[1];
+  const rest: string = m[2] ?? '';
+  if (!rest) return `${base}/chat${search}${hash}`;
+  if (rest === '/chat' || rest.startsWith('/chat/')) return `${base}${rest}${search}${hash}`;
+  return `${cleanPath}${search}${hash}`;
 }
 
 /** 转交回执的去向（Covey 推来的 handed：管家或负责人把这件事交给了谁，交给别的专项负责人的，还有负责人接手后开出、转到的话题）。
- * 以前回执只写“已交给某专项负责人”，卡片哪里都点不了，也看不出后来做没做完。专项名、话题标题和状态取快照里最新的。 */
+ * 以前回执只写“已交给某专项负责人”，卡片哪里都点不了，也看不出后来做没做完。专项名、话题标题和状态取快照里最新的；
+ * 跨专项转交追踪到下游负责人轮次时，优先展示其状态、两行摘要与带目标轮次参数的直达锚点。 */
 export function handoverGoes(t: Pick<TurnView, 'handed'>, snap: Pick<SnapshotResponse, 'projects' | 'topics'> | undefined): HandoverGo[] {
   const out: HandoverGo[] = [];
   for (const h of t.handed ?? []) {
     if (h.kind === 'lead') {
       if (!h.project_key) continue;
       const p: SnapshotProject | undefined = snap?.projects.find((x: SnapshotProject) => x.key === h.project_key);
-      out.push({ key: `lead:${h.key}`, to: `/projects/${encodeURIComponent(h.project_key)}`, tag: '专项', text: p?.title || h.title, state: '', tone: '' });
+      const rawPhase: string = typeof h.turn_state === 'string' ? h.turn_state.trim() : '';
+      const rawState: string = typeof h.state === 'string' ? h.state.trim() : '';
+      const turnState: TurnHandoverPhase | undefined = LEAD_PHASE_SET.has(rawPhase)
+        ? (rawPhase as TurnHandoverPhase)
+        : LEAD_STATE_TO_PHASE[rawState];
+      const state: string = turnState ? HANDED_LEAD_STATE_WORDS[turnState] : '';
+      const summary: string = typeof h.summary === 'string' ? h.summary.replace(/\r\n?/gu, '\n').trim() : '';
+      const turnJobId: string = normalizeJobId(h.turn_job_id);
+      const turnJobKey: string = typeof h.turn_job_key === 'string' ? h.turn_job_key.trim() : '';
+      const rawAnchor: string = typeof h.anchor === 'string' ? h.anchor.trim() : '';
+      const basePath: string = `/projects/${encodeURIComponent(h.project_key)}`;
+      const to: string = isSafeLeadProjectAnchor(rawAnchor, h.project_key)
+        ? rawAnchor
+        : turnJobId
+          ? `${basePath}/chat?job=${encodeURIComponent(turnJobId)}`
+          : turnJobKey
+            ? `${basePath}/chat?job_key=${encodeURIComponent(turnJobKey)}`
+            : basePath;
+      const go: HandoverGo = {
+        key: `lead:${h.key}`,
+        to,
+        tag: '专项',
+        text: p?.title || h.title,
+        state,
+        tone: leadPhaseTone(turnState),
+      };
+      if (turnState) go.turnState = turnState;
+      if (summary) go.summary = summary;
+      if (turnJobId) go.turnJobId = turnJobId;
+      if (turnJobKey) go.turnJobKey = turnJobKey;
+      out.push(go);
       continue;
     }
     const topic: SnapshotTopic | undefined = snap?.topics.find((x: SnapshotTopic) => x.key === h.key);
@@ -612,6 +689,117 @@ export function resolveRoomSeqTarget(
   );
   if (hit) return { displaySeq: hit.seq, fetchSeq: rawSeq, loaded: true };
   return { displaySeq: null, fetchSeq: rawSeq, loaded: false };
+}
+
+/** 对齐后端 covey/core/jobs.py 的 safe_slug，把消息号折算为任务键供 ?job_key= 精确匹配 */
+function safeJobSlug(value: string): string {
+  return value.replace(/[^A-Za-z0-9_.-]/gu, '-').replace(/^[.-]+|[.-]+$/gu, '').slice(0, 140);
+}
+
+export interface JobLocateTarget {
+  seq: number;
+  topicKey?: string;
+  turnKey: string;
+}
+
+/**
+ * 解析 URL 查询参数 ?job= 或 ?job_key= 对应的目标轮次：
+ * - ?job= 按正整数任务号匹配 turn.job_id（房间页优先本房主角，优先回答/在跑轮）；
+ * - ?job_key= 依次匹配 turn.job_id（含无数字任务号的在跑轮或纯数字任务键）、turn.key、以及 owner 轮 message_id / safe_slug(message_id)
+ *   （若 owner 轮已有配对回答轮，优先定位到回答轮）；
+ * - 找不到或参数非法时返回 null，调用方平滑忽略。
+ */
+export function resolveJobLocateTarget(
+  turns: readonly TurnView[],
+  opts: { job?: string | null; jobKey?: string | null; preferredTopicKey?: string | null; isRoom?: boolean },
+): JobLocateTarget | null {
+  const real: TurnView[] = turns.filter((t: TurnView) => !(t as RoomTurn).synth);
+  if (!real.length) return null;
+  const preferred: string = (opts.preferredTopicKey ?? '').trim();
+
+  const scoreOf = (t: TurnView): number => {
+    const topicScore: number = preferred && t.topic_key === preferred ? 4 : 0;
+    const roleScore: number = t.role === 'agent' ? 2 : t.role === 'owner' ? 1 : 0;
+    return topicScore + roleScore;
+  };
+
+  const AUTO_REPLY_SOURCES: ReadonlySet<string> = new Set(['wake', 'schedule', 'bridge_wake']);
+
+  const pairedAgentFor = (owner: TurnView, wantKey?: string): TurnView | null => {
+    const wantKeyId: string = wantKey ? normalizeJobId(wantKey) : '';
+    const matchesOwnerJob = (cand: TurnView): boolean => {
+      if (cand.auto === true || (cand.source && AUTO_REPLY_SOURCES.has(cand.source))) return false;
+      if (!wantKey) return true;
+      const jid: string = (cand.job_id ?? '').trim();
+      if (!jid) return true;
+      const candId: string = normalizeJobId(jid);
+      if (candId) return !wantKeyId || candId === wantKeyId;
+      return jid === wantKey || safeJobSlug(jid) === wantKey;
+    };
+    if ('answer_key' in owner) {
+      const ansKey: string = (owner as RoomTurn).answer_key ?? '';
+      if (!ansKey) return null;
+      const byKey: TurnView | undefined = real.find((t: TurnView) => t.key === ansKey && t.role !== 'event');
+      return byKey && matchesOwnerJob(byKey) ? byKey : null;
+    }
+    const idx: number = real.indexOf(owner);
+    if (idx < 0) return null;
+    for (let i = idx + 1; i < real.length; i += 1) {
+      const next: TurnView = real[i];
+      if ((next.topic_key ?? '') !== (owner.topic_key ?? '')) continue;
+      if ((next.track ?? 0) !== (owner.track ?? 0)) continue;
+      if (next.role === 'owner') break;
+      if (next.role === 'agent') return matchesOwnerJob(next) ? next : null;
+    }
+    return null;
+  };
+
+  const pickBest = (matched: readonly TurnView[], wantKey?: string): JobLocateTarget | null => {
+    if (!matched.length) return null;
+    let best: TurnView = matched[0];
+    let bestScore: number = scoreOf(best);
+    for (let i = 1; i < matched.length; i += 1) {
+      const s: number = scoreOf(matched[i]);
+      if (s > bestScore) {
+        best = matched[i];
+        bestScore = s;
+      }
+    }
+    const target: TurnView = best.role === 'owner' ? (pairedAgentFor(best, wantKey) ?? best) : best;
+    return {
+      seq: target.seq,
+      topicKey: opts.isRoom ? (target.topic_key || preferred || undefined) : undefined,
+      turnKey: target.key,
+    };
+  };
+
+  const wantJob: string = normalizeJobId(opts.job);
+  if (wantJob) {
+    const byJob: TurnView[] = real.filter((t: TurnView) => normalizeJobId(t.job_id) === wantJob);
+    const hit: JobLocateTarget | null = pickBest(byJob, wantJob);
+    if (hit) return hit;
+  }
+
+  const wantKey: string = (opts.jobKey ?? '').trim();
+  if (wantKey && wantKey.length <= 160) {
+    const wantKeyId: string = normalizeJobId(wantKey);
+    const direct: TurnView[] = real.filter(
+      (t: TurnView) =>
+        t.job_id === wantKey
+        || (wantKeyId !== '' && normalizeJobId(t.job_id) === wantKeyId)
+        || t.key === wantKey,
+    );
+    const directHit: JobLocateTarget | null = pickBest(direct, wantKey);
+    if (directHit) return directHit;
+
+    const byMessage: TurnView[] = real.filter(
+      (t: TurnView) => Boolean(t.message_id && (t.message_id === wantKey || safeJobSlug(t.message_id) === wantKey)),
+    );
+    const msgHit: JobLocateTarget | null = pickBest(byMessage, wantKey);
+    if (msgHit) return msgHit;
+  }
+
+  return null;
 }
 
 /**

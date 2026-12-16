@@ -4319,3 +4319,154 @@ test('取缩略图（T2048）：传上来的进内存、取时标 img;desc=memor
   // 4) 没有的回 404
   assert.equal((await api('/api/images/e2048000000000000000000000000999?v=thumb', { cookie })).status, 404);
 });
+
+test('跨专项转交回执：handed 白名单放行 6 个下游可选字段、归一化 turn_job_id、拦截非法 anchor 并兼容旧快照', async () => {
+  const lr = await startLogin();
+  const { id: lid } = await lr.json();
+  const loginCookie = cookiePair(cookieOf(lr, 'covey_login'));
+  assert.equal((await decide(lid, 'approved')).status < 300, true);
+  const cookie = cookiePair(cookieOf(await api(`/api/auth/login-requests/${lid}`, { cookie: loginCookie }), 'covey_session'));
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const topicKey = 't-ho-cross';
+  const up = await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        { type: 'topic', key: topicKey, rev: 'ho-t1', data: { title: '跨专项来源话题', state: '做完', number: 120, updated_at: nowSec } },
+        {
+          type: 'turn',
+          key: `${topicKey}:1`,
+          rev: 'ho-u1',
+          data: {
+            topic_key: topicKey,
+            seq: 1,
+            role: 'event',
+            event: 'handover',
+            status: 'done',
+            body: '↩ 管家回复：已转交给目标专项负责人',
+            started_at: nowSec,
+            ended_at: nowSec + 1,
+            handover: { target: 'butler', phase: 'done' },
+            handed: [
+              {
+                key: 'lead-target',
+                kind: 'lead',
+                number: 0,
+                title: '目标专项',
+                project_key: 'proj-target',
+                how: 'send',
+                turn_state: 'done',
+                state: '已回复',
+                summary: '第一行摘要\n第二行细节',
+                turn_job_id: 512,
+                turn_job_key: 'main-cross-512',
+                anchor: '/projects/proj-target/chat?job=512',
+              },
+              {
+                key: 'lead-old',
+                kind: 'lead',
+                number: 0,
+                title: '旧快照专项',
+                project_key: 'proj-old',
+                how: 'send',
+              },
+              {
+                key: 'lead-bad',
+                kind: 'lead',
+                number: 0,
+                title: '脏值专项',
+                project_key: 'proj-bad',
+                how: 'send',
+                turn_state: 'invalid',
+                state: '非法状态',
+                turn_job_id: 0,
+                turn_job_key: 'has space',
+                anchor: 'javascript:alert(1)',
+              },
+              {
+                key: 'lead-norm',
+                kind: 'lead',
+                number: 0,
+                title: '归一与跨专项拦截',
+                project_key: 'proj-norm',
+                how: 'send',
+                turn_state: 'done',
+                state: '排队中',
+                turn_job_id: 618,
+                anchor: '/projects/other-proj/chat?job=618',
+              },
+              {
+                key: 'lead-pct',
+                kind: 'lead',
+                number: 0,
+                title: '编码穿越拦截',
+                project_key: 'proj-pct',
+                how: 'send',
+                turn_state: 'running',
+                anchor: '/projects/%2e%2e/chat?job=1',
+              },
+            ],
+          },
+        },
+      ],
+    },
+  });
+  assert.equal(up.status < 300, true, await up.clone().text());
+
+  const res = await (await api(`/api/topics/${topicKey}/turns`, { cookie })).json();
+  const receipt = res.turns.find((t) => t.key === `${topicKey}:1`);
+  assert.ok(receipt && Array.isArray(receipt.handed) && receipt.handed.length === 5);
+  assert.deepEqual(receipt.handed[0], {
+    key: 'lead-target',
+    kind: 'lead',
+    number: 0,
+    title: '目标专项',
+    project_key: 'proj-target',
+    how: 'send',
+    turn_state: 'done',
+    state: '已回复',
+    summary: '第一行摘要\n第二行细节',
+    turn_job_id: '512',
+    turn_job_key: 'main-cross-512',
+    anchor: '/projects/proj-target/chat?job=512',
+  });
+  assert.deepEqual(receipt.handed[1], {
+    key: 'lead-old',
+    kind: 'lead',
+    number: 0,
+    title: '旧快照专项',
+    project_key: 'proj-old',
+    how: 'send',
+  });
+  assert.deepEqual(receipt.handed[2], {
+    key: 'lead-bad',
+    kind: 'lead',
+    number: 0,
+    title: '脏值专项',
+    project_key: 'proj-bad',
+    how: 'send',
+  });
+  assert.deepEqual(receipt.handed[3], {
+    key: 'lead-norm',
+    kind: 'lead',
+    number: 0,
+    title: '归一与跨专项拦截',
+    project_key: 'proj-norm',
+    how: 'send',
+    turn_state: 'done',
+    state: '已回复',
+    turn_job_id: '618',
+  });
+  assert.deepEqual(receipt.handed[4], {
+    key: 'lead-pct',
+    kind: 'lead',
+    number: 0,
+    title: '编码穿越拦截',
+    project_key: 'proj-pct',
+    how: 'send',
+    turn_state: 'running',
+    state: '处理中',
+  });
+});

@@ -368,6 +368,121 @@
     color: inherit;
   }
 
+  /* 跨专项下游负责人去向行：无套框轻边，承载状态徽标与至多 2 行回复摘要 */
+  .cv .act-ho-go-card {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--sp-1);
+    flex: 1 1 100%;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 36px;
+    padding: 6px 10px;
+    border: 1px solid var(--ui-line);
+    border-radius: var(--r-sm);
+    background: var(--ui-surface);
+    color: var(--ui-ink-2);
+    font-size: var(--fs-note);
+    line-height: var(--lh-note);
+    text-decoration: none;
+    cursor: pointer;
+    transition: border-color var(--ui-dur-color) var(--ui-ease), background-color var(--ui-dur-color) var(--ui-ease);
+  }
+
+  .cv .act-ho-go-card:hover {
+    border-color: color-mix(in srgb, var(--ui-brand) 42%, var(--ui-line));
+    background: var(--ui-hover);
+    color: var(--ui-ink);
+  }
+
+  .cv .act-ho-go-card:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--ui-brand) 70%, transparent);
+    outline-offset: 1px;
+  }
+
+  .cv .act-ho-go-card.wait {
+    border-color: color-mix(in srgb, var(--ui-warn-ink) 32%, var(--ui-line));
+  }
+
+  .cv .act-ho-go-card.fail {
+    border-color: color-mix(in srgb, var(--ui-err-ink) 30%, var(--ui-line));
+  }
+
+  .cv .act-ho-go-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+    width: 100%;
+  }
+
+  .cv .act-ho-go-card .act-ho-go-t {
+    flex: 1 1 auto;
+    color: var(--ui-ink);
+  }
+
+  .cv .act-ho-go-card .act-ho-go-t b {
+    font-weight: var(--fw-semibold);
+    color: var(--ui-ink);
+  }
+
+  .cv .act-ho-go-st {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: var(--r-xs);
+    background: var(--ui-field);
+    color: var(--ui-ink-2);
+    font-size: var(--fs-note);
+    font-weight: var(--fw-medium);
+    line-height: var(--lh-note);
+  }
+
+  .cv .act-ho-go-st.is-queued {
+    background: var(--ui-field);
+    color: var(--ui-ink-2);
+  }
+
+  .cv .act-ho-go-st.is-running {
+    background: var(--ui-brand-tint);
+    color: var(--ui-brand-ink);
+  }
+
+  .cv .act-ho-go-st.is-waiting_user {
+    background: var(--ui-warn-tint);
+    color: var(--ui-warn-ink);
+  }
+
+  .cv .act-ho-go-st.is-done {
+    background: var(--ui-ok-tint);
+    color: var(--ui-ok-ink);
+  }
+
+  .cv .act-ho-go-st.is-failed {
+    background: var(--ui-err-tint);
+    color: var(--ui-err-ink);
+  }
+
+  .cv .act-ho-go-chev {
+    width: 13px;
+    height: 13px;
+    color: var(--ui-ink-3);
+    flex: none;
+  }
+
+  .cv .act-ho-go-sum {
+    color: var(--ui-ink-2);
+    font-size: var(--fs-note);
+    line-height: var(--lh-note);
+    white-space: pre-line;
+    word-break: break-word;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
   /* 动态组：单行可展开摘要 + 细线列表 */
   .cv .act-cl-head {
     color: var(--ui-ink-3);
@@ -701,6 +816,12 @@
     border-radius: var(--r-sm);
   }
 
+  .cv.m .act-ho-go-card {
+    min-height: var(--hit);
+    padding: var(--sp-2) var(--sp-3);
+    justify-content: center;
+  }
+
   /* 附带条芯片：44px 透明热区 + 26px 轻量视觉胶囊分离，兼顾紧凑与易点 */
   .cv.m .turn-atts-row {
     gap: var(--sp-1) var(--sp-2);
@@ -764,7 +885,7 @@
     gap: var(--sp-1);
   }
 
-  .cv.m :is(.act-head, .act-cl-head, .act-go, .act-src, .act-btn, .att-chip, .afoot-proc)::after {
+  .cv.m :is(.act-head, .act-cl-head, .act-go, .act-src, .act-btn, .att-chip, .afoot-proc, .act-ho-go-card)::after {
     content: none;
   }
 }

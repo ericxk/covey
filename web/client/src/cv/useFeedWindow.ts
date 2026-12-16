@@ -10,7 +10,7 @@ import { usePaneNavigate } from './PaneContext';
 import * as F from './scrollFollow';
 import { nextWin } from './feedWindow';
 import * as U from './unread';
-import { buildRoom, resolveRoomSeqTarget, scopeRoomTurns, type RoomScopeProjection, type RoomTurn } from './room';
+import { buildRoom, resolveJobLocateTarget, resolveRoomSeqTarget, scopeRoomTurns, type RoomScopeProjection, type RoomTurn } from './room';
 import {
   buildFeedRows,
   computeLocalEarlierStep,
@@ -35,6 +35,7 @@ import {
   canFetchTopicForLocate,
   computeFeedStart,
   isAutoLoadCapped,
+  isHlMatch,
   isLocateTerminal,
   locateAction,
   shouldAutoLoadOlder,
@@ -43,6 +44,7 @@ import {
   trimStartByHeight,
   trimWait,
   willWindowExpandStart,
+  type HlTarget,
   type LocateAction,
 } from './topicSlot';
 import { groupTurns, type Group } from './collab';
@@ -229,16 +231,7 @@ export function computeFetchedExpandStep(p: {
   }).step;
 }
 
-export interface HlTarget {
-  seq: number;
-  topicKey?: string;
-}
-
-/** 高亮判定：大厅/负责人页混排多说话人时同时校验 topic_key，单话题页按 seq 匹配 */
-export function isHlMatch(hl: HlTarget | null, turn: { seq: number; topic_key?: string }): boolean {
-  if (!hl || hl.seq !== turn.seq) return false;
-  return !hl.topicKey || turn.topic_key === hl.topicKey;
-}
+export { isHlMatch, type HlTarget };
 
 /**
  * 每组在滚动内容里的上沿（像素），按组里各轮画出来的块（data-seq，再对 data-topic-key）找；折进动态组、
@@ -277,7 +270,7 @@ function findSeqElement(root: HTMLElement | null, seq: number, topicKey: string 
  * 对话的末屏窗口：首帧轻绘下一帧扩窗、主动往上翻阅时提前静默预载更早对话并稳稳锚定阅读位置，
  * 对高折叠动态房间按折后可见内容自适应补拉，以及按 ?seq=、?turn=、刻度栏、?collab= 定位到那一轮。
  */
-export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, roomProjection, feedRowCtx, older, qc, box, fs, scrollCause, touching, quietFor, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl }: {
+export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, roomProjection, feedRowCtx, older, qc, box, fs, scrollCause, touching, quietFor, restored, hold, loaded, refreshForLocate, paneActive, turns, location, syncLatest, setHl }: {
   topicKey: string;
   desktop: boolean;
   groups: Group[];
@@ -305,6 +298,8 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   restored: React.MutableRefObject<boolean>;
   hold: boolean;
   loaded: boolean;
+  /** ?job= / ?job_key= 未命中本地缓存时主动触发一次实时刷新（绕过保活缓存与 15s staleTime），返回后仍未命中再静默清理参数 */
+  refreshForLocate?: () => Promise<unknown>;
   paneActive: boolean;
   turns: TurnView[];
   location: Location;
@@ -731,15 +726,28 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   // 刻度导航（JumpRail）点的跳转：和链接里的 ?seq= 走同一条路（展开那一轮、滚过去、闪一下），不改地址；换了地址就以地址为准
   const [jump, setJump] = useState<{ seq: number; topicKey?: string; id: number; at: string } | null>(null);
   const jumpNow: boolean = !!jump && jump.at === location.key;
-  const wantTarget: { seq: number; topicKey?: string; raw: boolean } | null = (() => {
+  const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
+  const jobParam: string | null = searchParams.get('job');
+  const jobKeyParam: string | null = searchParams.get('job_key');
+  const hasJobParam: boolean = searchParams.has('job') || searchParams.has('job_key');
+  const jobLocateId: string = hasJobParam ? `${location.key}:${jobParam ?? ''}:${jobKeyParam ?? ''}` : '';
+  const wantTarget: { seq: number; topicKey?: string; turnKey?: string; raw: boolean } | null = (() => {
     if (jump && jumpNow) return { seq: jump.seq, topicKey: jump.topicKey || (room ? topicKey : undefined), raw: false };
-    const params = new URLSearchParams(location.search);
-    const turnKey: string | null = params.get('turn');
+    const turnKey: string | null = searchParams.get('turn');
     if (turnKey) {
       const hit: TurnView | undefined = turns.find((t: TurnView) => t.key === turnKey);
-      if (hit) return { seq: hit.seq, topicKey: room ? (hit.topic_key || topicKey) : undefined, raw: false };
+      if (hit) return { seq: hit.seq, topicKey: room ? (hit.topic_key || topicKey) : undefined, turnKey: hit.key, raw: false };
     }
-    const v: string | null = params.get('seq');
+    if (jobParam || jobKeyParam) {
+      const hit = resolveJobLocateTarget(turns, {
+        job: jobParam,
+        jobKey: jobKeyParam,
+        preferredTopicKey: room ? topicKey : undefined,
+        isRoom: Boolean(room),
+      });
+      if (hit) return { seq: hit.seq, topicKey: hit.topicKey, turnKey: hit.turnKey, raw: false };
+    }
+    const v: string | null = searchParams.get('seq');
     if (v && Number.isFinite(Number(v))) {
       return { seq: Number(v), topicKey: room ? topicKey : undefined, raw: !!room };
     }
@@ -752,14 +760,22 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   const fetchTopicKey: string = wantTopicKey ?? topicKey;
   const resolved = wantSeq !== null && wantRawRoomSeq ? resolveRoomSeqTarget(roomTurns, fetchTopicKey, wantSeq) : null;
   const targetSeq: number | null = wantSeq !== null ? (resolved ? resolved.displaySeq : wantSeq) : null;
+  const targetTurnKey: string | undefined = wantTarget?.turnKey
+    ?? (targetSeq !== null
+      ? turns.find((t: TurnView) => t.seq === targetSeq && (!wantTopicKey || t.topic_key === wantTopicKey))?.key
+      : undefined);
   const [doneSeqId, setDoneSeqId] = useState<string>('');
   const pendingTarget: HlTarget | null = wantSeq !== null && !hold && loaded && targetSeq !== null && doneSeqId !== seqId
-    ? { seq: targetSeq, topicKey: wantTopicKey ?? undefined }
+    ? { seq: targetSeq, topicKey: wantTopicKey ?? undefined, key: targetTurnKey }
     : null;
   const doneFor = useRef<string>('');
   const roomFetchedFor = useRef<string>('');
   const topicLocateStoppedFor = useRef<string>('');
   const locateFetchingFor = useRef<string>('');
+  const jobRefetchedFor = useRef<string>('');
+  const jobSettledFor = useRef<string>('');
+  const refreshForLocateRef = useRef<(() => Promise<unknown>) | undefined>(refreshForLocate);
+  refreshForLocateRef.current = refreshForLocate;
   const [locateFetchTick, setLocateFetchTick] = useState<number>(0);
   const hlTimer = useRef<number | null>(null);
   const paneNav = usePaneNavigate();
@@ -982,7 +998,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       doneFor.current = id;
       hasPendingJumpRef.current = false;
       setDoneSeqId(id);
-      const cleanUrl: string | null = stripOneShotSearchParams(location, ['seq', 'turn']);
+      const cleanUrl: string | null = stripOneShotSearchParams(location, ['seq', 'turn', 'job', 'job_key']);
       if (cleanUrl) paneNavRef.current(cleanUrl, { replace: true });
       return;
     }
@@ -996,16 +1012,37 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     el.scrollIntoView({ block: tall ? 'start' : 'center' });
     fs.current = F.unfollow(fs.current);
     syncLatest();
-    setHl({ seq: targetSeq, topicKey: wantTopicKey ?? undefined });
+    setHl({ seq: targetSeq, topicKey: wantTopicKey ?? undefined, key: targetTurnKey });
     if (hlTimer.current !== null) window.clearTimeout(hlTimer.current);
     hlTimer.current = window.setTimeout(() => {
       hlTimer.current = null;
       setHl(null);
     }, 3000);
-    const cleanUrl: string | null = stripOneShotSearchParams(location, ['seq', 'turn']);
+    const cleanUrl: string | null = stripOneShotSearchParams(location, ['seq', 'turn', 'job', 'job_key']);
     if (cleanUrl) paneNavRef.current(cleanUrl, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wantSeq, targetSeq, loaded, turns, roomTurns, location.key, jump, start, hold, seqId, locateFetchTick]);
+
+  // ?job= / ?job_key= 未命中本地缓存时：先为本次导航主动刷新一次实时数据（防止保活重入或 15s staleTime 缓存过早清掉参数），
+  // 待本次实时请求落定后仍未命中再平滑忽略、静默清掉一次性参数
+  useLayoutEffect(() => {
+    if (!hasJobParam || !jobLocateId || wantSeq !== null || hold || !loaded || !paneActive) return;
+    const doRefresh = refreshForLocateRef.current;
+    if (doRefresh && jobSettledFor.current !== jobLocateId) {
+      if (jobRefetchedFor.current === jobLocateId) return;
+      jobRefetchedFor.current = jobLocateId;
+      const id: string = jobLocateId;
+      void Promise.resolve(doRefresh())
+        .catch(() => undefined)
+        .finally(() => {
+          jobSettledFor.current = id;
+          setLocateFetchTick((n: number) => n + 1);
+        });
+      return;
+    }
+    const cleanUrl: string | null = stripOneShotSearchParams(location, ['job', 'job_key']);
+    if (cleanUrl) paneNavRef.current(cleanUrl, { replace: true });
+  }, [hasJobParam, jobLocateId, wantSeq, hold, loaded, paneActive, location, locateFetchTick]);
 
   // 链接里的 ?collab=：滚到那次协作的往返（或回执），先展开所在动态组与协作块，消费后静默清掉参数并保留本地高亮态
   const urlCollab: string | null = new URLSearchParams(location.search).get('collab');

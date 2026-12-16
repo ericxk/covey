@@ -84,7 +84,7 @@ import './side-composer.css';
 import './history-search.css';
 import './m/conversation.css';
 import { replyRefs, type ReplyRef } from './replyRef';
-import { activityReplyLabel, buildRoom, handoverGoes, roomQuestion, scopeRoomTurns, speaker, type HandoverGo, type RoomScopeProjection, type RoomTurn, type Speaker } from './room';
+import { activityReplyLabel, buildRoom, ensureProjectChatPath, handoverGoes, resolveJobLocateTarget, roomQuestion, scopeRoomTurns, speaker, type HandoverGo, type RoomScopeProjection, type RoomTurn, type Speaker } from './room';
 import { RoleAvatar, RouteWho, toQuestion } from './RoomBits';
 import { SelectionToolbar } from './SelectionToolbar';
 import { NoteExcerptCtx, type NoteExcerptRequest } from './noteExcerptCtx';
@@ -462,8 +462,21 @@ export const Conversation: React.FC<{
   const dataReady: boolean = !isPlaceholderData && (room ? rq.data !== undefined : ownData !== undefined);
   const hasExplicitTarget: boolean = useMemo(() => {
     const params = new URLSearchParams(location.search);
-    return params.has('seq') || params.has('turn') || params.has('collab');
-  }, [location.search]);
+    if (params.has('seq') || params.has('collab')) return true;
+    const turnKey: string | null = params.get('turn');
+    if (turnKey) return !dataReady || turns.some((t: TurnView) => t.key === turnKey);
+    const jobParam: string | null = params.get('job');
+    const jobKeyParam: string | null = params.get('job_key');
+    if (jobParam || jobKeyParam) {
+      return !dataReady || Boolean(resolveJobLocateTarget(turns, {
+        job: jobParam,
+        jobKey: jobKeyParam,
+        preferredTopicKey: room ? topicKey : undefined,
+        isRoom: Boolean(room),
+      }));
+    }
+    return false;
+  }, [location.search, dataReady, turns, room, topicKey]);
   const input = useRef<ComposerHandle>(null);
   const form = useQuestionForm(topicKey, butler || isActivityRoom ? null : question, roomAsk ? roomAsk.ops : outbox);
   // 纯管家页解绑历史枷锁，与负责人/普通话题一致展示独立排队气泡；仅全部动态多路聚合页不展示单会话排队
@@ -534,8 +547,9 @@ export const Conversation: React.FC<{
     () => ({ mode, room, topicKey, butlerKey, snap, collabs: collabMap, replyMap }),
     [mode, room, topicKey, butlerKey, snap, collabMap, replyMap],
   );
+  const refreshForLocate = useCallback((): Promise<unknown> => Promise.resolve(refetch()), [refetch]);
   const { shown, canEarlier, olderSeen, retryOlder, fetchingOlder, olderError, autoCapped, setJump, focusCollab, pendingTarget, onFeedScroll } = useFeedWindow({
-    topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, roomProjection, feedRowCtx, older, qc, box, fs, scrollCause, touching, quietFor, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl,
+    topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, roomProjection, feedRowCtx, older, qc, box, fs, scrollCause, touching, quietFor, restored, hold, loaded, refreshForLocate, paneActive, turns, location, syncLatest, setHl,
   });
   // 条目三层收拢与动态组自动合并：对话块 / 动作行 / 动态组
   // 动态组沿用上一次的 key（feedRows.keepClusterKeys）：窗口起点后挪、并组边界前后挪时整组不重挂、不折起
@@ -1675,7 +1689,7 @@ export const Conversation: React.FC<{
                     owner={g.owner}
                     agent={g.agent}
                     readOnly={Boolean(readonly)}
-                    hl={hl?.seq ?? null}
+                    hl={hl}
                     who={topicWho}
                     avatar={faceEl(topicFace)}
                     fail={g.agent && isFailedTurn(g.agent.status) ? (() => {
@@ -1730,13 +1744,16 @@ export const Conversation: React.FC<{
                         : [];
                       const handoverCard: React.ReactNode = butlerLeadGoes.length
                         ? keep(
-                            `ho|${oid(ag)}|${butlerLeadGoes.map((go: HandoverGo) => `${go.key}:${go.to}:${go.text}`).join(',')}`,
+                            `ho|${oid(ag)}|${butlerLeadGoes.map((go: HandoverGo) => `${go.key}:${go.to}:${go.text}:${go.turnState ?? ''}:${go.state}:${go.summary ?? ''}`).join(',')}`,
                             () => (
                               <div className="butler-ho-card" data-testid="butler-handover-card">
                                 <span className="butler-ho-label short">已转交</span>
                                 {butlerLeadGoes.map((go: HandoverGo) => (
-                                  <Link key={go.key} to={`${go.to}/chat`} className="butler-ho-link">
-                                    <span>{go.text} 负责人</span>
+                                  <Link key={go.key} to={ensureProjectChatPath(go.to)} className="butler-ho-link">
+                                    <span className="butler-ho-title">{go.text} 负责人</span>
+                                    {go.state ? (
+                                      <span className={`butler-ho-st short${go.turnState ? ` is-${go.turnState}` : ''}`}>{go.state}</span>
+                                    ) : null}
                                     <span className="butler-ho-go short">前往专项 ›</span>
                                   </Link>
                                 ))}
@@ -1789,7 +1806,7 @@ export const Conversation: React.FC<{
                     owner={g.owner}
                     agent={g.agent}
                     readOnly={Boolean(readonly)}
-                    hl={hl?.seq ?? null}
+                    hl={hl}
                     who={who}
                     onEditResend={editResendFn(row.key, plainStoppedRecall)}
                     autoReport={row.autoReport}

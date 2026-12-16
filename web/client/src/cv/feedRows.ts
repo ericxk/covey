@@ -14,6 +14,7 @@ import type { ReplyRef } from './replyRef';
 import { handoverGoes, isHandoverReceipt, parseHandoverLine, type RoomTurn } from './room';
 import { asSystemEvent, isSystemOwner } from './systemTurn';
 import { isFailedTurn, isRunningTurn, isStuckTurn } from './topicSelectors';
+import { isHlMatch, type HlTarget } from './topicSlot';
 
 /** 动作行的细分种类，决定图标、文案与展开后的呈现 */
 export type ActKind =
@@ -681,14 +682,13 @@ export function keepClusterKeys(prev: readonly FeedRow[] | null, next: FeedRow[]
   return changed ? out : next;
 }
 
-/** 判断某行是否包含目标高亮序号或协作 key（用于动态组自动展开） */
+/** 判断某行是否包含目标高亮轮次（带稳定 key 时优先按 key，避免补页重编 seq 后漂移）或协作 key（用于动态组自动展开） */
 export function rowMatchesTarget(
   row: FeedRow,
-  hl: { seq: number; topicKey?: string } | null,
+  hl: HlTarget | null,
   focusCollab: string | null,
 ): boolean {
-  const matchTurn = (t: TurnView): boolean =>
-    Boolean(hl && t.seq === hl.seq && (!hl.topicKey || t.topic_key === hl.topicKey));
+  const matchTurn = (t: TurnView): boolean => isHlMatch(hl, t);
   if (row.kind === 'dialog') {
     return row.group.owner.some(matchTurn) || Boolean(row.group.agent && matchTurn(row.group.agent));
   }

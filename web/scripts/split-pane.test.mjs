@@ -1238,7 +1238,7 @@ test('一次性深链参数（?seq/?turn/?switch/?collab）消费后静默清理
 
   // 接线与预览签不误转正守卫
   const fw = read('cv/useFeedWindow.ts');
-  assert.match(fw, /stripOneShotSearchParams\(location,\s*\['seq',\s*'turn'\]\)/u);
+  assert.match(fw, /stripOneShotSearchParams\(location,\s*\['seq',\s*'turn',\s*'job',\s*'job_key'\]\)/u);
   assert.match(fw, /stripOneShotSearchParams\(location,\s*\['collab'\]\)/u);
   assert.match(fw, /paneNavRef\.current\(cleanUrl,\s*\{\s*replace:\s*true\s*\}\)/u);
   const cfg = read('cv/ConfigBar.tsx');

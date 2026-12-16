@@ -26,6 +26,7 @@ import { Notes } from './turnBits';
 import { opLine, STOPPING_WORD } from './opWords';
 import { useTopicOverlayOps } from './sendOp';
 import { isFailedTurn, isOutboxFailed } from './topicSelectors';
+import { isHlMatch, type HlTarget } from './topicSlot';
 import { SentImages, ShownImages, withoutImageLine, type DrawnImage } from './TurnImages';
 import { isStoppedTemplateTurn } from './recallState';
 import { useLocalImages, type LocalImage } from '@client/src/lib/conv-store';
@@ -627,7 +628,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
 export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, avatar, fail, hideBody, onEditResend, topicKey, liveTopic, replyRef, autoReport, wakeTrigger, opNotes, lastOwnerKey, ownerFails, readOnly }: {
   owner: TurnView[];
   agent: TurnView | null;
-  hl: number | null;
+  hl: HlTarget | null;
   who: string;
   avatar?: React.ReactNode;
   fail?: React.ReactNode;
@@ -651,12 +652,12 @@ export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, 
           key={o.key}
           o={o}
           answers={agent?.answers}
-          hl={hl === o.seq}
+          hl={isHlMatch(hl, o)}
           opNotes={opNotes?.length && o.key === lastOwnerKey ? opNotes : undefined}
           fail={ownerFails?.get(o.key)}
         />
       ))}
-      {agent ? <AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} onEditResend={onEditResend} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} autoReport={autoReport} wakeTrigger={wakeTrigger} readOnly={readOnly} /> : null}
+      {agent ? <AgentTurn turn={agent} hl={isHlMatch(hl, agent)} who={who} avatar={avatar} fail={fail} hideBody={hideBody} onEditResend={onEditResend} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} autoReport={autoReport} wakeTrigger={wakeTrigger} readOnly={readOnly} /> : null}
     </>
   );
 });

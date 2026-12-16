@@ -602,7 +602,7 @@ const ProjectPage: React.FC = () => {
   if (rest.startsWith('/report')) return <Navigate to={{ pathname: `${base}/brief`, hash: `#${TIMELINE_ID}` }} replace />;
   if (rest.startsWith('/rail')) return <Navigate to={{ pathname: `${base}/brief`, hash: `#${RESOURCES_ID}` }} replace />;
   const q = new URLSearchParams(loc.search);
-  const forceChat: boolean = rest === '' && (q.has('turn') || q.has('switch'));
+  const forceChat: boolean = rest === '' && (q.has('turn') || q.has('job') || q.has('job_key') || q.has('switch'));
   const view: View = forceChat || rest.startsWith('/chat') || rest.startsWith('/t/')
     ? 'chat'
     : rest.startsWith('/topics')

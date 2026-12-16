@@ -36,10 +36,25 @@ export function shouldTreatTopicMissing(o: {
 export const hasOpenAsk = (questions: readonly Pick<QuestionView, 'topic_key' | 'state'>[] | undefined, key: string): boolean =>
   !!key && !!questions?.some((q) => q.topic_key === key && q.state === 'open');
 
-/** 地址里带了要定位的那一轮（?seq=、?turn=、?collab=，搜索结果、记忆“查看原文”、协作链接）：进页时不“先只画问题卡”（T1120 F1） */
+/** 地址里带了要定位的那一轮（?seq=、?turn=、?job=、?job_key=、?collab=，搜索结果、记忆“查看原文”、跨专项转交、协作链接）：进页时不“先只画问题卡”（T1120 F1） */
 export function hasDeepLink(search: string): boolean {
   const p = new URLSearchParams(search);
-  return p.has('seq') || p.has('turn') || p.has('collab');
+  return p.has('seq') || p.has('turn') || p.has('job') || p.has('job_key') || p.has('collab');
+}
+
+export interface HlTarget {
+  seq: number;
+  topicKey?: string;
+  /** 稳定轮次键：存在时优先按 key 匹配，避免负责人/大厅补拉更早历史导致 seq 整体后移后高亮漂移 */
+  key?: string;
+}
+
+/** 高亮判定：带稳定轮次 key 时优先按 key 匹配（补页重编 seq 不漂移），否则按 seq（混排页同时校验 topic_key） */
+export function isHlMatch(hl: HlTarget | null, turn: { seq: number; topic_key?: string; key?: string }): boolean {
+  if (!hl) return false;
+  if (hl.key) return turn.key === hl.key;
+  if (hl.seq !== turn.seq) return false;
+  return !hl.topicKey || turn.topic_key === hl.topicKey;
 }
 
 /** 移除 URL 中已消费的一次性深链参数（如 seq、turn、collab、switch），保留其余查询参数与锚点；无需改动时返回 null */

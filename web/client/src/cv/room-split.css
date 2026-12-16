@@ -51,6 +51,8 @@
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
+    max-width: 100%;
+    min-width: 0;
     min-height: 24px;
     padding: 0 var(--sp-2);
     border-radius: var(--ui-r-chip);
@@ -62,6 +64,13 @@
     text-decoration: none;
   }
 
+  .cv .butler-ho-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .cv .butler-ho-link:hover {
     border-color: var(--ui-brand-ink);
     color: var(--ui-brand-ink);
@@ -69,6 +78,38 @@
 
   .cv .butler-ho-go {
     color: var(--ui-brand-ink);
+  }
+
+  .cv .butler-ho-st {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 6px;
+    border-radius: var(--r-xs);
+    background: var(--ui-field);
+    color: var(--ui-ink-2);
+    font-size: var(--fs-note);
+    font-weight: var(--fw-medium);
+    line-height: var(--lh-note);
+  }
+
+  .cv .butler-ho-st.is-running {
+    background: var(--ui-brand-tint);
+    color: var(--ui-brand-ink);
+  }
+
+  .cv .butler-ho-st.is-waiting_user {
+    background: var(--ui-warn-tint);
+    color: var(--ui-warn-ink);
+  }
+
+  .cv .butler-ho-st.is-done {
+    background: var(--ui-ok-tint);
+    color: var(--ui-ok-ink);
+  }
+
+  .cv .butler-ho-st.is-failed {
+    background: var(--ui-err-tint);
+    color: var(--ui-err-ink);
   }
 
   /* ---------------- 全部动态页：页头分段、成员筛选与全部标已读 ---------------- */
