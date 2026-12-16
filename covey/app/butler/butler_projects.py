@@ -124,17 +124,23 @@ def lead_target(env, record):
     return app, app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": alias})
 
 
-def lead_prompt(name, text, owner, items=()) -> str:
+def lead_prompt(name, text, owner, items=(), *, cross_project=None) -> str:
     """What the lead's model gets when the butler hands it the owner's words (the Bridge's note, the butler's task text, the
     owner's own words quoted) and his files (``items``, by the paths the Bridge saved them at, listed as a message sent to
-    it lists them): a turn the owner started, not a wake-up."""
+    it lists them): a turn the owner started, not a wake-up. When ``cross_project`` marks a ``back=True`` consultation,
+    instructs the target lead to answer directly without bouncing back via ``project_ask_butler``."""
     from covey.app.butler import butler_handoff
     from covey.core.attachments import attachment_block
 
-    parts = [f"{butler_handoff.NOTE} 用户在私聊里对专项「{name}」说了话，由管家转给你；这是用户触发的一轮，不是自动唤醒，你的回复会由 Bridge "
-             "发给用户，第一行写结论或去向；只是派活、给话题加话，就一个话题一行（交给谁、做什么、结果回到哪里）。按他的意思调整专项：开话题、给话题加话、记决定或改风格就用 project_* 工具。"
-             "原话里如果还有别的事（别的专项、别的话题的），管家另有安排，你只管这个专项里说明的这一件。",
-             "管家整理的说明：\n" + text]
+    lead_head = (f"{butler_handoff.NOTE} 用户在私聊里对专项「{name}」说了话，由管家转给你；这是用户触发的一轮，不是自动唤醒，你的回复会由 Bridge "
+                 "发给用户，第一行写结论或去向；只是派活、给话题加话，就一个话题一行（交给谁、做什么、结果回到哪里）。按他的意思调整专项：开话题、给话题加话、记决定或改风格就用 project_* 工具。"
+                 "原话里如果还有别的事（别的专项、别的话题的），管家另有安排，你只管这个专项里说明的这一件。")
+    if isinstance(cross_project, dict) and cross_project.get("back"):
+        src_name = str(cross_project.get("source_project_name") or "来源专项")
+        lead_head += (f"\n注意：这次是由专项「{src_name}」发起的跨专项征询（back=true）。请在本轮直接给出明确结论和依据，"
+                      "不要调用 project_ask_butler 反踢回来源专项或管家（防互踢循环）；"
+                      f"你这一轮答完后，Bridge 会自动把你的结论摘要和全文路径写回专项「{src_name}」收件箱并唤醒对方负责人，同时正常回复用户。")
+    parts = [lead_head, "管家整理的说明：\n" + text]
     if owner.words or owner.model_words:
         parts.append("\n".join(butler_handoff.quote_lines(owner)))
     if items:
@@ -174,7 +180,7 @@ def project_send(env, request):
 
 def _send(env, request, chat, state, text, path, token):
     """project_send's work once its arguments are checked and no same call came first."""
-    from covey.app.butler import butler_handoff, butler_topics
+    from covey.app.butler import butler_asks, butler_handoff, butler_topics
     from covey.core.history_storage import append_history, maybe_save_full_text
     from covey.core.jobs import job_key
     from covey.core.steer import SteerRefused, SteerUncertain
@@ -183,6 +189,23 @@ def _send(env, request, chat, state, text, path, token):
     if isinstance(record, str):
         return reply(False, record)
     name, lead, mid = cut(record.get("name"), 30) or "专项", record["lead_topic_id"], "main-" + token
+    origin = butler_asks.cross_project_origin(state, request.job_key)
+    if origin and origin.get("from_lead") and origin.get("source_project_id") == str(record["id"]):
+        return reply(False, f"这件事是专项「{name}」负责人转给管家的本专项外需求，不能用 project_send 弹回原专项；"
+                            "请转给其他目标专项、另开新专项或开独立话题。")
+    cross_ask = None
+    if origin:
+        want_back = bool(origin.get("back") and origin.get("from_lead")
+                         and origin.get("source_project_id") and origin.get("source_project_id") != str(record["id"]))
+        cross_ask = {
+            "ask_key": origin["ask_key"],
+            "source_project_id": origin["source_project_id"],
+            "source_project_name": origin["source_project_name"],
+            "source_topic_id": origin["source_topic_id"],
+            "back": want_back,
+            "request_token": token,
+            "butler_job_key": request.job_key,
+        }
     found = lead_target(env, record)
     if found is None:
         return reply(False, f"专项「{name}」的负责人话题读不到，这次没有转。")
@@ -204,7 +227,8 @@ def _send(env, request, chat, state, text, path, token):
     # the owner's Feishu message for edit merging on the web page.
     note = {"request": request.id, "job_key": request.job_key, "chat_id": chat, "lead_topic_id": lead, "project_id": record["id"],
             "at": time.time(), **said_number(request),
-            **({"origin_message_id": owner.message_id} if owner.message_id else {})}
+            **({"origin_message_id": owner.message_id} if owner.message_id else {}),
+            **({"cross_project_ask": cross_ask} if cross_ask else {})}
     butler_opened.save(path, note)
     # His files go to the lead with his words: it sees them, and by default hands them on to the topics it opens or
     # feeds unless it narrows or suppresses ``attachments``. Those the call names (``attachments``, all by default): one
@@ -223,9 +247,12 @@ def _send(env, request, chat, state, text, path, token):
                                              source="owner_file", topic_id=lead)
             except Exception as exc:  # noqa: BLE001 - handoff continues if archival fails
                 env.runtime.log(f"project_send library archive failed: {type(exc).__name__}")
-    sent = lead_prompt(name, text, owner, items)
+    sent = lead_prompt(name, text, owner, items, cross_project=cross_ask)
     taken = (f"收进专项的话题：{'、'.join(joined)}（不打断它们）。" if joined else "") + (
         f"没收进：{'；'.join(unjoined)}。把这些告诉用户。" if unjoined else "")
+    back_note = (f"这是跨专项征询，专项「{name}」负责人答完这一轮后，Bridge 会自动把它的结论摘要和全文路径交回专项"
+                 f"「{cross_ask['source_project_name']}」并唤醒对方负责人，你不用等，也不用转述。"
+                 if cross_ask and cross_ask.get("back") else "")
     shown = butler_handoff.shown(owner, text, items)
     data = {"project_id": record["id"], "lead_topic_id": lead}
     # The butler's hand-on: the owner's, with his message, when the butler turn answers one of his.
@@ -239,7 +266,8 @@ def _send(env, request, chat, state, text, path, token):
         "project_send", by="butler", task_text=text, owner=owner, items=items,
         meta={"request_id": request.id, "from_job_key": request.job_key,
               "project_id": str(record["id"]), "source_message_id": owner.message_id,
-              **({"handoff_ref": handoff_ref} if handoff_ref else {})},
+              **({"handoff_ref": handoff_ref} if handoff_ref else {}),
+              **({"cross_project_ask": cross_ask} if cross_ask else {})},
     )
     handed_target = {"key": lead, "kind": "lead", "number": 0, "title": str(record.get("name") or ""),
                      "project_key": str(record["id"]), "how": butler_opened.SEND}
@@ -263,10 +291,17 @@ def _send(env, request, chat, state, text, path, token):
         full_path = maybe_save_full_text(ctx.history_path, mid, shown, sent)
         relayed(state, record["id"], owner, mid, steer=True, items=items, request_file=full_path, log=env.runtime.log)
         butler_handoff.record_source_handoff(state, request.job_key, handoff_ref, target=handed_target)
+        steered_key = job_key(job.message_id, job.job_id)
+        if cross_ask:
+            butler_asks.register_target_project(
+                state, cross_ask["ask_key"], cross_ask["source_topic_id"],
+                {"project_id": str(record["id"]), "project_name": name, "lead_topic_id": lead,
+                 "job_key": steered_key, "request_token": token, "steered": True, "at": note["at"], "phase": "running"},
+            )
         # ``job_key``: the running turn that took them, whose topics opened from here on are what came of it (app/web/web_room.py lead_turns).
         return done(path, note, reply(True, f"已转给专项「{name}」的负责人："
-                                          f"{butler_topics.steered_words(job, saved)}。{taken}", **data, steered=True,
-                                      job_key=job_key(job.message_id, job.job_id)))
+                                          f"{butler_topics.steered_words(job, saved)}。{taken}{back_note}", **data, steered=True,
+                                      job_key=steered_key))
     if not (find_job_record(state, mid) or app.runtime.jobs.settling(mid)):
         refused = app.submission.precheck(ctx, chat, mid)
         if refused:
@@ -286,8 +321,14 @@ def _send(env, request, chat, state, text, path, token):
             project_loop.owner_turn(state, lead, chat, mid)
         relayed(state, record["id"], owner, mid, steer=False, items=items, request_file=full_path, log=env.runtime.log)
         butler_handoff.record_source_handoff(state, request.job_key, handoff_ref, target=handed_target)
-    return done(path, note, reply(True, f"已转给专项「{name}」的负责人：它开了新的一轮，结果会由 Bridge 发给用户。{taken}",
-                                **data, steered=False))
+    if cross_ask:
+        butler_asks.register_target_project(
+            state, cross_ask["ask_key"], cross_ask["source_topic_id"],
+            {"project_id": str(record["id"]), "project_name": name, "lead_topic_id": lead,
+             "job_key": mid, "request_token": token, "steered": False, "at": note["at"], "phase": "queued"},
+        )
+    return done(path, note, reply(True, f"已转给专项「{name}」的负责人：它开了新的一轮，结果会由 Bridge 发给用户。{taken}{back_note}",
+                                **data, steered=False, job_key=mid))
 
 
 def said_number(request) -> dict:

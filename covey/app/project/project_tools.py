@@ -900,18 +900,27 @@ def project_ask_close(env, request):
 
 
 def project_ask_butler(env, request):
-    """Hand an out-of-project derived request from a project's lead directly to the butler: only in the owner's own direct
-    turn (Feishu/web/talk/question-card answer, checked by app/butler/butler_asks.py direct), never in a wake-up, butler
-    relay, revisit or automatic retry. Writes ``ask_butler`` into the lead turn's checkpoint under its lock (same pattern as
-    project_ask; the lead keeps its read-only sandbox with no checkpoint contract), and after_job -> butler_asks.collect
-    hands it on once the turn ends well. Phase 1 refuses ``back: true`` (no automatic hand-back)."""
+    """Hand an out-of-project derived request or cross-project consultation from a project's lead directly to the
+    butler: only in the owner's own direct turn (Feishu/web/talk/question-card answer, checked by
+    app/butler/butler_asks.py direct), never in a wake-up, butler relay, revisit or automatic retry. Writes
+    ``ask_butler`` into the lead turn's checkpoint under its lock (same pattern as project_ask; the lead keeps its
+    read-only sandbox with no checkpoint contract), and after_job -> butler_asks.collect hands it on once the turn ends
+    well. ``back=False`` (default) is a one-way handover; ``back=True`` requests automatic cross-project write-back into
+    the source project's inbox once the target lead finishes."""
     pid, record = lead(env, request)
     if not butler_asks.enabled():
         raise ValueError("管家现在没有开，没法转交管家；请让用户直接在私聊里对管家说")
-    if request.args.get("back"):
-        raise ValueError("负责人转交管家首期不支持自动交回（back），请去掉 back 再转交")
+    raw_back = request.args.get("back")
+    if raw_back is not None and not isinstance(raw_back, bool):
+        raise ValueError("back 只能是布尔值 true 或 false")
+    want_back = raw_back is True
     state = Path(env.state_dir)
     job = find_job_record(state, request.job_key) or {}
+    handoff = job.get("handoff") if isinstance(job.get("handoff"), dict) else {}
+    meta = handoff.get("meta") if isinstance(handoff.get("meta"), dict) else {}
+    if isinstance(handoff.get("cross_project_ask"), dict) or isinstance(meta.get("cross_project_ask"), dict):
+        raise ValueError("当前轮次是别的专项经管家转来的跨专项请求，不能反调 project_ask_butler 踢回（防互踢循环）；"
+                         "请直接在本轮给出意见和依据，答完后 Bridge 会自动处理交回")
     access = getattr(getattr(env, "runtime", None), "access", None)
     if not job or access is None or not butler_asks.direct(job, access, state):
         raise ValueError("只有用户亲自发言或答问题卡的这一轮才能转交管家；叫醒轮、话题回执、管家转来或自动重试的轮次不能转交")
@@ -927,12 +936,13 @@ def project_ask_butler(env, request):
         raise ValueError("why 不能为空：一句说明为什么本专项办不了、要转给管家")
     parsed = butler_asks.wanted({butler_asks.FIELD: {
         "ask": raw_ask, "why": raw_why, "background": str(request.args.get("context") or ""),
+        **({"back": True} if want_back else {}),
     }})
     if not parsed:
         raise ValueError("ask 不能为空：用用户的说法写清楚要管家办什么")
-    parsed.pop("back", None)
     if butler_asks.handed_before(state, topic, parsed["ask"], time.time()):
-        return reply(True, "同一件事近期已经转交给管家了，这次不再重复转交。", ask=parsed["ask"], duplicate=True)
+        return reply(True, "同一件事近期已经转交给管家了，这次不再重复转交。", ask=parsed["ask"], duplicate=True,
+                     back=want_back)
     path = checkpoint_file(state, request.job_key)
     with resource_lock("checkpoint", path):
         cp = read_checkpoint(path)
@@ -940,12 +950,15 @@ def project_ask_butler(env, request):
         cp[butler_asks.FIELD] = parsed
         write_private_text(path, json.dumps(cp, ensure_ascii=False))
     acted(env, pid, request, "ask_butler")
-    return reply(
-        True,
-        "已登记转交管家，这一轮结束后 Bridge 会连同用户本轮原话、引用、合并转发和附件一并交给管家，"
-        "管家办完会把回执发回这里（首期不做自动交回）。回复里说一句已转给管家即可。",
-        ask=parsed["ask"], replaced=replaced,
-    )
+    if want_back:
+        msg = ("已登记跨专项征询并转交管家（back=true），这一轮结束后 Bridge 会连同用户本轮原话、引用、合并转发和附件一并交给管家；"
+               "对端负责人答完那一轮后，Bridge 会自动把结论摘要和全文路径写回本专项收件箱并唤醒你，不用干等或反复空搜。"
+               "回复里说一句已转管家请对方给意见、答完会自动交回即可。")
+    else:
+        msg = ("已登记单向转交管家，这一轮结束后 Bridge 会连同用户本轮原话、引用、合并转发和附件一并交给管家。"
+               "这是单向移交：管家和对端负责人的回复会直接发给用户，不会自动回流到本专项收件箱，不要停下来等回执；"
+               "后续进展可在专项状态的近期转交记录查看，或用 topic_read 只读查看关联对端轮次。回复里说一句已转给管家即可。")
+    return reply(True, msg, ask=parsed["ask"], replaced=replaced, back=want_back)
 
 
 def project_goal(env, request):

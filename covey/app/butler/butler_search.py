@@ -320,8 +320,14 @@ def topics_search(env, request):
         heads.insert(0, f"线索一次最多 {MAX_CLUES} 条，只按前 {MAX_CLUES} 条搜了，没用上：{shown_left}（要搜它们再调一次）")
     if missing:
         heads.append(f"已按月归档的老轮次这次没搜：{missing}")
+    lead_scope_note = (
+        "（说明：专项负责人调用 topics_search 不含其他无关专项负责人的对话轮次，查不到不代表跨专项转交落空；"
+        "核对与本专项转交关联的对端轮次，请查看专项状态里的近期转交记录或用 topic_read 只读查看。）"
+        if not include_leads else ""
+    )
     if not hits:
-        return reply(True, "\n".join([*heads, NOTHING]), total=0)
+        tail = [NOTHING, lead_scope_note] if lead_scope_note else [NOTHING]
+        return reply(True, "\n".join([*heads, *tail]), total=0)
     shown = hits[:limit]
     order, by_topic = [], {}
     for hit in shown:
@@ -347,6 +353,8 @@ def topics_search(env, request):
     if len(hits) > len(shown):
         lines.append(f"（共 {len(hits)} 轮命中，只列了最可能的 {len(shown)} 轮；加线索或换更具体的词缩小）")
     lines.append("用 topic_read 的 job 读某一轮的全文。")
+    if lead_scope_note:
+        lines.append(lead_scope_note)
     best = shown[0]
     _, best_ref = _topic_heading(env, best.topic_id)
     return reply(True, "\n".join(lines), total=len(hits), shown=len(shown),

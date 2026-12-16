@@ -14,9 +14,10 @@ import threading
 import time
 from pathlib import Path
 
+from covey.app.butler import butler_asks
 from covey.app.butler.relay_send import RELAYS
 from covey.core import board_read, butler_opened, file_cache, projects
-from covey.core.jobs import job_key
+from covey.core.jobs import find_job_record, job_key
 from covey.core.state import read_object
 
 SENT = "sent"  # A relay record whose message went out (app/butler/relay_send.py): its turn is in the private chat.
@@ -156,14 +157,50 @@ class Room:
                            "how": str(target.get("how") or "")})
         return merged[:HANDED_KEPT]
 
-    def targets(self, state, keys, *, follow=False, label=None, project=None, member=None) -> list:
+    def targets(self, state, keys, *, follow=False, label=None, project=None, member=None, target_info=None) -> list:
         """``handed`` of the turns ``keys``; with ``follow``, after each lead they handed the words to, what that lead's turns on them
-        (``lead_turns``) opened or handed on to. What a 转交回执 links to
-        (app/web/web_collect.py receipt_handed): the receipt says the words went to another project's lead and the lead's topic doing
-        it is where to look: without it the receipt led nowhere, and its asker never heard what came of it."""
+        (``lead_turns``) opened or handed on to, plus optional downstream turn status/summary/anchor fields on ``kind='lead'`` chips
+        from ``target_info`` (persisted ``target_projects`` on ``butler-asks``) or live downstream job records. What a 转交回执
+        links to (app/web/web_collect.py receipt_handed), remaining strictly backward compatible with older web clients."""
         label = label or (lambda topic: board_read.topic_label(state, topic))
         project = project or (lambda pid: projects.read_record(state, pid))
         member = member or (lambda topic: projects.topic_project(state, topic))
+        info_by_pair: dict[tuple[str, str], dict] = {}
+        info_by_lead: dict[str, dict] = {}
+        for item in target_info or ():
+            if not isinstance(item, dict):
+                continue
+            tpid, tlead = str(item.get("project_id") or ""), str(item.get("lead_topic_id") or "")
+            if tpid and tlead:
+                info_by_pair[(tpid, tlead)] = item
+            if tlead:
+                info_by_lead[tlead] = item
+
+        def _lead_extra(pid: str, lead_tid: str, opened_rec: dict | None = None) -> dict:
+            if not follow or not pid:
+                return {}
+            saved = info_by_pair.get((pid, lead_tid))
+            if saved is None:
+                saved = info_by_lead.get(lead_tid)
+            if saved is not None:
+                return butler_asks.target_web_fields(state, saved, resolve_live=True)
+            if opened_rec is None:
+                return {}
+            turns = lead_turns(opened_rec)
+            if not turns:
+                return {}
+            down_key = turns[-1][0]
+            if opened_rec.get("requeued_message_id"):
+                down_key = job_key(str(opened_rec["requeued_message_id"]), opened_rec.get("requeued_job_id") or "")
+            if not find_job_record(state, down_key):
+                return {}
+            return butler_asks.target_web_fields(
+                state,
+                {"project_id": pid, "lead_topic_id": lead_tid, "job_key": down_key,
+                 "steered": bool(((opened_rec.get("answer") or {}).get("data") or {}).get("steered") is True)},
+                resolve_live=True,
+            )
+
         out, seen = [], set()
         todo = [(key, 0.0) for key in dict.fromkeys(keys)]  # (job key, the time its requests count from)
         queued = {key for key, _ in todo}
@@ -186,8 +223,12 @@ class Room:
                         continue
                     seen.add((lead, "lead"))
                     found = project(pid) if pid else {}
-                    out.append({"key": lead, "kind": "lead", "number": 0, "title": str(found.get("name") or ""),
-                                "project_key": pid, "how": butler_opened.SEND})
+                    row = {"key": lead, "kind": "lead", "number": 0, "title": str(found.get("name") or ""),
+                           "project_key": pid, "how": butler_opened.SEND}
+                    extra = _lead_extra(pid, lead, record)
+                    if extra:
+                        row.update(extra)
+                    out.append(row)
                     continue
                 topic = str(butler_opened.topic_of(record) or "")
                 if not topic or (topic, "topic") in seen:
@@ -197,4 +238,23 @@ class Room:
                 found = member(topic)
                 out.append({"key": topic, "kind": "topic", "number": int(number[1:]) if number[1:].isdigit() else 0, "title": title,
                             "project_key": found.id if found is not None else "", "how": butler_opened.kind_of(record)})
+        if follow and target_info:
+            for item in target_info:
+                if not isinstance(item, dict):
+                    continue
+                pid, lead = str(item.get("project_id") or ""), str(item.get("lead_topic_id") or "")
+                if not pid or not lead or (lead, "lead") in seen:
+                    continue
+                seen.add((lead, "lead"))
+                found = project(pid) if pid else {}
+                title_text = str(found.get("name") or "")
+                if not title_text:
+                    title_text = str(item.get("project_name") or "")
+                row = {"key": lead, "kind": "lead", "number": 0,
+                       "title": title_text,
+                       "project_key": pid, "how": butler_opened.SEND}
+                extra = butler_asks.target_web_fields(state, item, resolve_live=True)
+                if extra:
+                    row.update(extra)
+                out.append(row)
         return out[:HANDED_KEPT]

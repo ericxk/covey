@@ -5042,6 +5042,77 @@ class RoomTest(WebCase):
         self.assertEqual([(row["kind"], row["key"]) for row in receipt["handed"]],
                          [("lead", LEAD), ("lead", "lead-new"), ("topic", OTHER), ("topic", third)])
 
+    def test_handover_receipt_lead_chip_exposes_downstream_state_two_line_summary_and_anchor(self):
+        """Handover receipt kind='lead' chips pass through downstream turn_state, Chinese state, two-line summary,
+        turn_job_id/key, and direct anchor, surviving main-thread/opened cleanup and staying backward-compatible."""
+        from covey.app.butler import butler_asks
+        self.topic()
+        self.butler_topic()
+        self.opened("r_run", job_key="om_b10", request="req-lead-10", lead_topic_id=LEAD, project_id=PID, at=T0)
+        down_key = butler_opened.HANDED + butler_opened.id_token("req-lead-10")
+        write_job(self.state, down_key, job_id=71, topic_id=LEAD, chat_id=CHAT, message_id=down_key,
+                  status="running", updated_at=T0 + 1)
+        run_line = "⏳ 管家已转交专项「迁移账单」负责人处理中（T7 转的事）"
+        ask_path = self.state / butler_asks.FOLDER / "ask_web_lead.json"
+        write_json(ask_path, {
+            "job_key": "om_t7_w", "topic_id": TOPIC, "chat_id": CHAT, "target": "butler", "state": "sent",
+            "at": T0, "butler_job": "om_b10", "lifecycle": "running", "lifecycle_at": T0 + 1, "lifecycle_job": "om_b10",
+            "target_projects": [{
+                "project_id": PID, "project_name": "迁移账单", "lead_topic_id": LEAD,
+                "job_key": down_key, "request_token": butler_opened.id_token("req-lead-10"), "phase": "running",
+            }],
+            "status_receipts": [{"at": T0 + 1, "lifecycle": "running", "job": "om_b10", "line": run_line}],
+        })
+        self.sync.push_once(T0 + 2)
+        run_receipt = next(item["data"] for item in self.web.items("turn") if item["data"].get("body") == run_line)
+        chip = next(row for row in run_receipt["handed"] if row["kind"] == "lead" and row["project_key"] == PID)
+        self.assertEqual((chip["key"], chip["title"], chip["how"], chip["number"]), (LEAD, "迁移账单", "send", 0))
+        self.assertEqual((chip["turn_state"], chip["state"], chip["turn_job_id"], chip["turn_job_key"]),
+                         ("running", "处理中", 71, down_key))
+        self.assertEqual(chip["anchor"], f"/projects/{PID}/chat?job=71")
+        self.assertNotIn("summary", chip)
+        # Active target_projects must not be treated as settled merely because butler job om_b10 finished.
+        self.assertFalse(app_collect._ask_settled(read_object(ask_path), T0 + 2, done_jobs={"om_b10"}))
+
+        # Target lead finishes with a 3-line reply; chip exposes state=已回复 and 2-line preview summary.
+        reply_text = "结论：已完成账单迁移核对。\n依据：全量对账差异为 0。\n第三行附表明细不进两行摘要。"
+        write_job(self.state, down_key, job_id=71, topic_id=LEAD, chat_id=CHAT, message_id=down_key,
+                  status="done", final_text=reply_text, updated_at=T0 + 5)
+        done_line = "↩ 专项「迁移账单」负责人已回复（T7 转的事，#71）：结论：已完成账单迁移核对。"
+        write_json(ask_path, {
+            **read_object(ask_path),
+            "lifecycle": "done", "lifecycle_at": T0 + 5, "lifecycle_job": down_key, "answered_line": done_line,
+            "target_projects": [{
+                "project_id": PID, "project_name": "迁移账单", "lead_topic_id": LEAD,
+                "job_key": down_key, "job_id": 71, "phase": "done",
+                "reply_summary": reply_text, "reply_preview": "结论：已完成账单迁移核对。\n依据：全量对账差异为 0。",
+            }],
+            "status_receipts": [
+                {"at": T0 + 1, "lifecycle": "running", "job": "om_b10", "line": run_line},
+                {"at": T0 + 5, "lifecycle": "done", "job": down_key, "line": done_line},
+            ],
+        })
+        self.sync.collector.touch(TOPIC)
+        self.sync.push_once(T0 + 6)
+        done_receipt = next(item["data"] for item in self.web.items("turn") if item["data"].get("body") == done_line)
+        chip_done = next(row for row in done_receipt["handed"] if row["kind"] == "lead" and row["project_key"] == PID)
+        self.assertEqual((chip_done["turn_state"], chip_done["state"], chip_done["anchor"]),
+                         ("done", "已回复", f"/projects/{PID}/chat?job=71"))
+        self.assertEqual(chip_done["summary"], "结论：已完成账单迁移核对。\n依据：全量对账差异为 0。")
+        self.assertNotIn("第三行", chip_done["summary"])
+
+        # Survives 7-day cleanup of main-thread/opened/ via persisted target_projects.
+        for f in (self.state / butler_opened.OPENED).glob("*.json"):
+            f.unlink()
+        self.sync.collector.room.refresh(self.state)
+        self.sync.collector.touch(TOPIC)
+        self.sync.push_once(T0 + 7)
+        after_cleanup = next(item["data"] for item in self.web.items("turn") if item["data"].get("body") == done_line)
+        chip_kept = next(row for row in after_cleanup["handed"] if row["kind"] == "lead" and row["project_key"] == PID)
+        self.assertEqual((chip_kept["turn_state"], chip_kept["state"], chip_kept["summary"], chip_kept["anchor"]),
+                         ("done", "已回复", "结论：已完成账单迁移核对。\n依据：全量对账差异为 0。",
+                          f"/projects/{PID}/chat?job=71"))
+
     def test_a_topic_turn_whose_conclusion_went_to_the_private_chat_says_when(self):
         self.topic()
         self.butler_topic()

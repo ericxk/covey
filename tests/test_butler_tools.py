@@ -662,6 +662,91 @@ class HandlerTest(unittest.TestCase):
         self.assertEqual(" → ".join(names[group] for group in pins.GROUPS), "等你 → 在做 → 有结果")
         self.assertIn("本组内提到最前", note)  # Within its group: the groups' order stays the board's.
 
+    def test_lead_topic_read_allows_only_linked_counterpart_turns_and_blocks_unrelated(self):
+        from covey.app.butler import butler_asks
+        from covey.core import projects
+
+        pid_a, pid_b, pid_c = "aa1100000001", "bb2200000002", "cc3300000003"
+        for pid, name in ((pid_a, "来源专项A"), (pid_b, "对端专项B"), (pid_c, "无关专项C")):
+            rec = projects.create(self.state, projects.new_record(chat_id=CHAT, name=name, project_id=pid))[0]
+            write_topic(self.state, topic_id=rec["lead_topic_id"], chat_id=CHAT, root_id="", thread_id="",
+                        project=projects.project_field(pid, projects.LEAD))
+        lead_a = projects.lead_topic_id(CHAT, pid_a)
+        lead_b = projects.lead_topic_id(CHAT, pid_b)
+        lead_c = projects.lead_topic_id(CHAT, pid_c)
+
+        # Target project B has unrelated turns #10 & #13, linked turn #11, and its answer continuation #12.
+        write_job(self.state, "b-unrel-10", chat_id=CHAT, topic_id=lead_b, job_id=10, status="done",
+                  user_text="无关早期问题", final_text="无关早期结论")
+        write_job(self.state, "main-linked-11", chat_id=CHAT, topic_id=lead_b, job_id=11, status="continued",
+                  user_text="跨专项问题", final_text="先确认一个参数", resumed_by="answer-qlink")
+        write_job(self.state, "answer-qlink", chat_id=CHAT, topic_id=lead_b, job_id=12, status="done",
+                  user_text="用户确认参数为 200", final_text="关联最终结论：配额可放宽至 200")
+        write_job(self.state, "b-unrel-13", chat_id=CHAT, topic_id=lead_b, job_id=13, status="waiting_user",
+                  user_text="无关后续问题", final_text="无关后续结论")
+        write_job(self.state, "c-unrel-20", chat_id=CHAT, topic_id=lead_c, job_id=20, status="done",
+                  user_text="专项C机密", final_text="专项C结论")
+
+        qdir = self.state / "questions"
+        qdir.mkdir(parents=True, exist_ok=True)
+        (qdir / "qlink.json").write_text(json.dumps({
+            "token": "qlink", "topic_id": lead_b, "chat_id": CHAT, "job_key": "main-linked-11",
+            "status": "answered", "questions": [{"header": "关联确认项"}],
+        }, ensure_ascii=False))
+        (qdir / "q_open_link.json").write_text(json.dumps({
+            "token": "q_open_link", "topic_id": lead_b, "chat_id": CHAT, "job_key": "answer-qlink",
+            "status": "pending", "questions": [{"header": "关联待答项", "question": "关联问题正文"}],
+        }, ensure_ascii=False))
+        (qdir / "q_open_unrel.json").write_text(json.dumps({
+            "token": "q_open_unrel", "topic_id": lead_b, "chat_id": CHAT, "job_key": "b-unrel-13",
+            "status": "pending", "questions": [{"header": "无关待答项", "question": "无关问题正文"}],
+        }, ensure_ascii=False))
+
+        butler_asks.write_json(butler_asks.record_path(self.state, "om_a_ask"), {
+            "job_key": "om_a_ask", "topic_id": lead_a, "chat_id": CHAT, "target": "butler",
+            "from_lead": True, "project_id": pid_a, "state": "sent", "at": NOW,
+            "target_projects": [{
+                "project_id": pid_b, "project_name": "对端专项B", "lead_topic_id": lead_b,
+                "job_key": "main-linked-11", "phase": "done",
+            }],
+        })
+
+        with mock.patch.dict(os.environ, {projects.ENV: "1"}), \
+                mock.patch.object(butler_tools.butler_topics, "lead_of", return_value=(pid_a, "来源专项A")):
+            # Allowed: reading linked target project B returns ONLY turns #11 and #12 + linked pending question.
+            read = self.call("topic_read", topic=pid_b, turns=5)
+            self.assertTrue(read["ok"])
+            self.assertTrue(read["data"].get("read_only") and read["data"].get("linked_lead"))
+            self.assertIn("关联转交只读", read["text"])
+            self.assertIn("关联最终结论：配额可放宽至 200", read["text"])
+            self.assertNotIn("无关早期结论", read["text"])
+            self.assertNotIn("无关后续结论", read["text"])
+            self.assertNotIn("无关问题正文", read["text"])
+
+            # Allowed: explicit linked job #12 succeeds; explicit unlinked job #10 or #13 fails.
+            read_job = self.call("topic_read", topic=pid_b, job="#12")
+            self.assertTrue(read_job["ok"])
+            self.assertIn("配额可放宽至 200", read_job["text"])
+            for bad_job in ("#10", "#13"):
+                with self.assertRaises(ValueError):
+                    self.call("topic_read", topic=pid_b, job=bad_job)
+
+            # Refused: unrelated project C cannot be read by lead A.
+            for ref in (pid_c, lead_c, "无关专项C"):
+                with self.assertRaises(ValueError):
+                    self.call("topic_read", topic=ref)
+
+            # Scope note on topics_list for project lead (both empty and non-empty).
+            empty_list = self.call("topics_list")
+            self.assertIn("不含其他无关专项负责人的对话轮次", empty_list["text"])
+            self.topic("a1" * 16, 1, "普通话题", jobs=[(1, {"status": "done"})])
+            non_empty = self.call("topics_list")
+            self.assertIn("不含其他无关专项负责人的对话轮次", non_empty["text"])
+
+        # Non-lead (butler) does not get the lead-only scope note.
+        butler_list = self.call("topics_list")
+        self.assertNotIn("不含其他无关专项负责人的对话轮次", butler_list["text"])
+
 
 class ReposAndMemoryToolsTest(unittest.TestCase):
     """repos_list and the memory tools (docs/butler.md 记忆), each run as the older tools were until their own handlers

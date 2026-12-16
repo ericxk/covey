@@ -33,7 +33,7 @@ from pathlib import Path
 from covey.app.access import group_label, readable_group_chat, speaker_label
 from covey.app.panels import pins
 from covey.app.channels.plain_presenter import external_source_heading, is_external_channel
-from covey.app.butler import butler_topics, config_basis
+from covey.app.butler import butler_asks, butler_topics, config_basis
 from covey.app.project import project_tools
 from covey.core import board_read
 from covey.core.board_read import PRIORITY, TOOLS_AGE, job_number, topic_jobs, topic_questions
@@ -50,7 +50,7 @@ from covey.core import butler_opened
 from covey.core.butler_opened import done, record_path
 from covey.core.checkpoint import (checkpoint_delivery, checkpoint_steps, current_step, step_words, turn_summary)
 from covey.core.checkpoint import current as current_checkpoint
-from covey.core.jobs import job_file, newest_turn, read_job_record, records_dir, topic_job_records, topic_turns, upsert_job_record
+from covey.core.jobs import job_file, job_key, newest_turn, read_job_record, records_dir, topic_job_records, topic_turns, upsert_job_record
 from covey.core.locks import resource_lock
 from covey.core.metrics import step_age
 from covey.core.loops import every
@@ -350,7 +350,7 @@ def resolve(env, chat, ref, records=None, *, allow_lead=False, allow_external=Fa
         elif refusal := _group_readonly_refusal(env, chat, ref, wanted_number=wanted):
             raise ValueError(refusal)
         raise ValueError(f"用户的私聊里没有话题 T{wanted}")
-    if ref in records:
+    if ref in records and (allow_lead or not projects.is_lead_topic(env.state_dir, ref, chat)):
         return ref, with_archived(env, ref, records[ref])
     if allow_lead:
         lead = _lead_resolve(env, chat, ref)
@@ -362,7 +362,11 @@ def resolve(env, chat, ref, records=None, *, allow_lead=False, allow_external=Fa
             return found
     elif refusal := _group_readonly_refusal(env, chat, ref):
         raise ValueError(refusal)
-    found = archived_topic(env, chat, ref) if re.fullmatch("[0-9a-f]{16,128}", ref) else None
+    found = (archived_topic(env, chat, ref)
+             if re.fullmatch("[0-9a-f]{16,128}", ref)
+             and (allow_lead or not projects.is_lead_topic(env.state_dir, ref, chat))
+             and butler_tracks.track_of(ref, chat) is None
+             else None)
     if found is not None:
         return found
     raise ValueError(f"找不到话题“{ref[:40]}”：写 T 号（如 T412）或 topic_id")
@@ -438,7 +442,7 @@ def topics_list(env, request):
     # or it is among those shown.
     rows = []
     for topic_id in (set(records) | set(questions)):
-        if butler.is_butler_topic(topic_id, chat):
+        if butler.is_butler_topic(topic_id, chat) or projects.is_lead_topic(state, topic_id, chat):
             continue
         mine, asked = records.get(topic_id, []), questions.get(topic_id, [])
         group, groups, moved = topic_place(topic_id, mine, asked, unseen, now)
@@ -471,13 +475,17 @@ def topics_list(env, request):
     total = len(rows) + len(archived) + unread
     shown = [row or topic_row(env, topic_id, records.get(topic_id, []), questions.get(topic_id, []), unseen, now)[0]
              for _, _, row, topic_id in rows[:limit]] + archived[:max(0, limit - len(rows))]
+    lead_note = (
+        "\n（说明：本列表不含其他无关专项负责人的对话轮次；核对与本专项转交关联的对端轮次请用 topic_read。）"
+        if butler_topics.lead_of(env, request) else ""
+    )
     if not shown:
-        return reply(True, f"没有{GROUP_NAMES.get(wanted, '')}的话题" + (f"（过滤：{query}）" if query else "") + "。",
+        return reply(True, f"没有{GROUP_NAMES.get(wanted, '')}的话题" + (f"（过滤：{query}）" if query else "") + "。" + lead_note,
                      total=0)
     lines = [f"{row['label']} · {row['title'][:40]} · {GROUP_NAMES[row['group']]} · {row['workspace'] or '—'} · "
              f"{row['harness'] or '—'} · {row['said']} · 更新 {stamp(row['moved'])} · {row['topic_id']}" for row in shown]
     more = f"\n（共 {total} 个，只列了前 {len(shown)} 个）" if total > len(shown) else ""
-    return reply(True, "\n".join(lines) + more, total=total, shown=len(shown))
+    return reply(True, "\n".join(lines) + more + lead_note, total=total, shown=len(shown))
 
 
 def archived_rows(env, chat, listed, query, room, unseen, now) -> tuple[list, int]:
@@ -608,10 +616,13 @@ def topic_read(env, request):
         return reply(False, "还不知道用户的私聊。")
     question_chat = chat
     is_group = False
+    linked_lead = False
+    allowed_job_keys: set[str] | None = None
     group_name, starter_name = "", ""
     access = env.runtime.access
+    caller_lead = butler_topics.lead_of(env, request)
     if str(request.args.get("topic") or "").strip() == BUTLER_REF:
-        if butler_topics.lead_of(env, request):
+        if caller_lead:
             return reply(False, "负责人读不了管家自己的轮次：要管家那边的事，用 project_ask 问用户。")
         if not request.args.get("job"):
             return reply(False, "读管家自己的轮次要给 job：写“另外几件事这段时间答了什么”里那条后面的编号（如 #8773）。")
@@ -619,17 +630,34 @@ def topic_read(env, request):
         shown, result_chars, text_chars = turns_asked(records, request.args)
         lines = [f"管家（同时做几件事的各路合在一起，按编号） · {topic_id}"]
     else:
-        topic_id, records = resolve(env, chat, request.args.get("topic"),
-                                    allow_lead=not butler_topics.lead_of(env, request),
-                                    allow_external=True,
-                                    allow_group=True)
+        try:
+            topic_id, records = resolve(env, chat, request.args.get("topic"),
+                                        allow_lead=not caller_lead,
+                                        allow_external=True,
+                                        allow_group=True)
+        except ValueError:
+            if not caller_lead:
+                raise
+            resolved = _lead_resolve(env, chat, str(request.args.get("topic") or "").strip())
+            if resolved is None:
+                raise
+            cand_tid, cand_records = resolved
+            slot = butler_asks.linked_lead_turns(env.state_dir, caller_lead[0], chat).get(cand_tid)
+            if not slot or not slot.get("job_keys"):
+                raise
+            allowed_job_keys = slot["job_keys"]
+            topic_id = cand_tid
+            records = [rec for rec in cand_records
+                       if str(rec.get("key") or job_key(rec.get("message_id"), rec.get("job_id"))) in allowed_job_keys]
+            linked_lead = True
         shown, result_chars, text_chars = turns_asked(records, request.args)
         data = topic_data(env, topic_id)
         question_chat = str(data.get("chat_id") or chat)
         found_project = projects.topic_project(env.state_dir, topic_id)
         if found_project is not None and found_project.role == projects.LEAD:
             proj = projects.read_record(env.state_dir, found_project.id) or {}
-            lines = [f"专项「{proj.get('name') or '专项'}」负责人（{found_project.id}） · "
+            scope_tag = " · 关联转交只读" if linked_lead else ""
+            lines = [f"专项「{proj.get('name') or '专项'}」负责人（{found_project.id}）{scope_tag} · "
                      f"{harness_title(env, str(data.get('harness_id') or ''))} · {topic_id}"]
         else:
             if is_external_channel(data):
@@ -670,9 +698,16 @@ def topic_read(env, request):
             row for _, row in sorted(rows, key=lambda item: item[1].get("created_at") or 0)
             if not row.get("display_pending")
         ]
+    if linked_lead and allowed_job_keys is not None:
+        asked = [q for q in asked if str(q.get("job_key") or "") in allowed_job_keys]
     for question in asked:
         lines += ["", *question_lines(question)]
-    extra = {"read_only": True, "group": group_name, "starter": starter_name} if is_group else {}
+    if is_group:
+        extra = {"read_only": True, "group": group_name, "starter": starter_name}
+    elif linked_lead:
+        extra = {"read_only": True, "linked_lead": True}
+    else:
+        extra = {}
     return reply(True, "\n".join(lines), topic_id=topic_id, pending_questions=len(asked), **extra)
 
 

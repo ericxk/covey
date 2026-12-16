@@ -1299,6 +1299,65 @@ class ToolTest(UpCase):
         self.assertFalse(answer["ok"])
         self.assertIn("对得上不止一个专项", answer["text"])
 
+    def test_project_send_blocks_bounce_to_source_and_attaches_cross_project_anchor(self):
+        from covey.app.butler import butler_asks
+        from covey.core import butler_opened, turn_source
+        from covey.core.jobs import find_job_record, upsert_job_record
+        from covey.core.state import read_object
+
+        pid_a = self.start("proj-a", project=True, title="后训练评测")["data"]["project_id"]
+        pid_b = self.start("proj-b", project=True, title="算力配额")["data"]["project_id"]
+        rec_a = projects.read_record(self.state, pid_a)
+        lead_a = rec_a["lead_topic_id"]
+        bjob = "om_b_cross"
+        upsert_job_record(self.state, "om_src_ask", job_id=10, topic_id=lead_a, chat_id=CHAT,
+                          message_id="om_src_ask", sender_id="ou_owner", user_text="帮我问下算力配额意见", status="done")
+        butler_asks.write_json(butler_asks.record_path(self.state, "om_src_ask"), {
+            "job_key": "om_src_ask", "topic_id": lead_a, "chat_id": CHAT, "target": "butler",
+            "ask": "征询算力配额意见", "why": "跨专项征询", "back": True, "from_lead": True,
+            "project_id": pid_a, "project_name": rec_a["name"], "state": "sent", "butler_job": bjob,
+            "lifecycle": "queued", "at": time.time(),
+        })
+        upsert_job_record(
+            self.state, bjob, job_id=11, topic_id=butler.butler_topic_id(CHAT), chat_id=CHAT,
+            message_id=bjob, user_text="↪ 专项「后训练评测」负责人 转给管家", status="running",
+            turn_source=turn_source.make(turn_source.HANDOVER, asserted_by=turn_source.PARTY_OWNER,
+                                         origin={"topic": lead_a, "message_id": "om_src_ask"}),
+        )
+
+        # Anti-bounce guard: cannot bounce back to source project A.
+        bounced = butler_projects.TOOLS["project_send"](
+            self.env, Request("bounce-1", "project_send", {"pid": pid_a, "text": "退回后训练评测"}, bjob, 0.0)
+        )
+        self.assertFalse(bounced["ok"])
+        self.assertIn("不能用 project_send 弹回原专项", bounced["text"])
+
+        # Forwarding to target project B succeeds, attaches cross_project_ask anchor, registers target_projects.
+        sent = butler_projects.TOOLS["project_send"](
+            self.env, Request("fwd-b-1", "project_send", {"pid": pid_b, "text": "请给出算力配额建议"}, bjob, 0.0)
+        )
+        self.assertTrue(sent["ok"], sent)
+        self.assertIn("跨专项征询", sent["text"])
+        self.assertIn("唤醒对方负责人", sent["text"])
+        down_key = sent["data"]["job_key"]
+        self.assertTrue(down_key.startswith("main-"))
+
+        down_rec = find_job_record(self.state, down_key)
+        self.assertIsNotNone(down_rec)
+        cross_meta = down_rec["handoff"]["cross_project_ask"]
+        self.assertEqual((cross_meta["ask_key"], cross_meta["source_project_id"], cross_meta["back"]),
+                         ("om_src_ask", pid_a, True))
+        self.assertIn("跨专项征询（back=true）", down_rec["prompt_text"])
+        self.assertIn("防互踢循环", down_rec["prompt_text"])
+
+        opened_rec = butler_opened.by_token(self.state, butler_opened.id_token("fwd-b-1"))
+        self.assertEqual(opened_rec["cross_project_ask"]["source_project_id"], pid_a)
+
+        saved_ask = read_object(butler_asks.record_path(self.state, "om_src_ask"))
+        self.assertEqual(saved_ask["lifecycle"], "running")
+        self.assertEqual(saved_ask["target_projects"][0]["project_id"], pid_b)
+        self.assertEqual(saved_ask["target_projects"][0]["job_key"], down_key)
+
 
 class McpTest(UpCase):
     def test_the_switch_is_handed_on_to_the_server_only_when_it_is_set(self):

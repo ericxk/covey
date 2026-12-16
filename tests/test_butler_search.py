@@ -318,5 +318,38 @@ class TopicReadJobTest(Fixture, unittest.TestCase):
             self.call("topic_read", topic="T2", job="最新")
 
 
+class LeadSearchScopeTest(Fixture, unittest.TestCase):
+    def test_lead_topics_search_includes_scope_note_on_hits_and_misses(self):
+        from covey.app.butler import butler_topics
+        from covey.core import projects
+
+        pid = "ab12cd34ef56"
+        rec = projects.create(self.state, projects.new_record(chat_id=CHAT, name="对端专项", project_id=pid))[0]
+        lead_tid = rec["lead_topic_id"]
+        write_topic(self.state, topic_id=lead_tid, chat_id=CHAT, root_id="", thread_id="",
+                    project=projects.project_field(pid, projects.LEAD))
+        write_job(self.state, "lead-only-1", chat_id=CHAT, topic_id=lead_tid, job_id=30,
+                  status="done", user_text="配额审批", final_text="对端独占线索-QUOTA999")
+        self.topic("c3" * 16, 3, "普通话题", ("检查普通日志", "普通命中-NORM888", None, "done"))
+
+        with mock.patch.dict(os.environ, {projects.ENV: "1"}):
+            # Butler sees lead turns and does not get the lead-only scope note.
+            butler_hit = self.call("topics_search", clues=["QUOTA999"])
+            self.assertEqual(butler_hit["data"]["total"], 1)
+            self.assertNotIn("不含其他无关专项负责人的对话轮次", butler_hit["text"])
+
+            # Project lead excludes other leads and gets clear scope note on both misses and hits.
+            with mock.patch.object(butler_topics, "lead_of", return_value=("src000000001", "来源专项")):
+                lead_miss = self.call("topics_search", clues=["QUOTA999"])
+                self.assertEqual(lead_miss["data"]["total"], 0)
+                self.assertIn("不含其他无关专项负责人的对话轮次", lead_miss["text"])
+                self.assertIn("查不到不代表跨专项转交落空", lead_miss["text"])
+                self.assertIn("topic_read", lead_miss["text"])
+
+                lead_hit = self.call("topics_search", clues=["NORM888"])
+                self.assertEqual(lead_hit["data"]["total"], 1)
+                self.assertIn("不含其他无关专项负责人的对话轮次", lead_hit["text"])
+
+
 if __name__ == "__main__":
     unittest.main()

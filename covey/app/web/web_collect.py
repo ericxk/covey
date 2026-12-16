@@ -1833,12 +1833,18 @@ class Collector:
 
     def receipt_handed(self, state, record) -> list:
         """``handed`` of a 转交 (``record``, its butler-asks record): whom the butler's or the lead's turns on it handed the words to and,
-        past another project's lead, what that lead's turn on them opened (web_room.Room.targets). The page links its receipt to them
-        and shows where each stands, so the asker sees what came of it without a wake-up."""
+        past another project's lead, what that lead's turn on them opened plus its downstream turn status, two-line reply preview,
+        and direct anchor (web_room.Room.targets). Backward-compatible with older web clients."""
         keys = [str(record.get(field) or "") for field in ("butler_job", "lifecycle_job", "answered_by")]
+        target_projects = record.get("target_projects") if isinstance(record.get("target_projects"), list) else None
+        if target_projects:
+            for tp in target_projects:
+                if isinstance(tp, dict) and tp.get("job_key"):
+                    keys.append(str(tp["job_key"]))
         return self.room.targets(state, [key for key in keys if key], follow=True, label=lambda topic: self.label_of(state, topic),
                                  project=lambda pid: self.project_of(state, pid),
-                                 member=lambda topic: project_of(self.kept_json(topic_file(state, topic), readonly=True)[0]))
+                                 member=lambda topic: project_of(self.kept_json(topic_file(state, topic), readonly=True)[0]),
+                                 target_info=target_projects)
 
     def folder(self, path, make) -> dict:
         """``make(the folder's *.json files)``, made again only when the folder changed or FOLDER_SECONDS after it was last made (every
@@ -4610,7 +4616,7 @@ def _ask_settled(record: dict, now: float, done_jobs: set | None = None) -> bool
             break
     if at <= 0 or now - at > butler_asks.SAME_DAYS * 86400:
         return True
-    if done_jobs is not None:
+    if done_jobs is not None and not record.get("target_projects"):
         cur_key = str(record.get("lifecycle_job") or "") or str(record.get("butler_job") or "")
         if cur_key and cur_key in done_jobs:
             return True

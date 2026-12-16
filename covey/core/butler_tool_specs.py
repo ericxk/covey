@@ -128,20 +128,20 @@ SCHEDULE_TOOLS = (
 
 TOOLS = (
     {"name": "topics_list",
-     "description": "列出私聊里的话题（每行 T 号、标题、状态、最后一句）；快照里已有概况。",
+     "description": "列出私聊普通话题（T 号、标题、状态、最后一句；不含其他无关专项负责人轮次）。",
      "input_schema": {"type": "object", "properties": {
          "group": {"type": "string", "enum": ["waiting", "result", "running", "recent", "all"],
                    "description": "result 是有结果没看的，默认 recent（最近 3 天）"},
          "query": {"type": "string", "description": "按 T 号、标题或工作区过滤"},
          "limit": {"type": "integer", "minimum": 1, "maximum": limits.TOPICS_LIST_MAX, "description": f"最多几行，默认 {limits.TOPICS_LIST_DEFAULT}"}}}},
     {"name": "topics_search",
-     "description": "按线索搜私聊和已开放群聊每一轮的用户话、结果和产物：链接、路径比关键词准，wiki 没搜到改搜 docx token 或标题词。",
+     "description": "按线索搜私聊和开放群聊（负责人不含无关专项负责人轮次，关联对端用 topic_read）；链接路径比词准，wiki 搜 docx token。",
      "input_schema": {"type": "object", "required": ["clues"], "properties": {
          "clues": {"type": "array", "minItems": 1, "maxItems": limits.TOPICS_SEARCH_CLUES_MAX, "items": {"type": "string"},
                    "description": "链接、token、路径或关键词"},
          "limit": {"type": "integer", "minimum": 1, "maximum": limits.TOPICS_SEARCH_MAX, "description": f"最多几轮，默认 {limits.TOPICS_SEARCH_DEFAULT}"}}}},
     {"name": "topic_read",
-     "description": "读话题最近几轮（问题、结论、检查点、步骤和待答问题），给 job 读指定轮；别去读原始记录文件。",
+     "description": "读话题近几轮与待答问题（job 读指定轮；负责人可只读查转交关联对端轮次），勿读原文件。",
      "input_schema": {"type": "object", "required": ["topic"], "properties": {
          "topic": TOPIC,
          "job": {"type": "string", "description": "可选，轮次号"},
@@ -368,12 +368,12 @@ PROJECT_TOOLS = (
     PROJECT_ASK,
     PROJECT_ASK_CLOSE,
     {"name": "project_ask_butler",
-     "description": "把本专项外的新需求转给管家（只在用户亲自发言或答问题卡的这一轮）：本轮结束时 Bridge 连同用户原话和附件交给管家，"
-                    "管家办完把回执发回这里，不用等。",
+     "description": "转交本专项外需求或跨专项征询给管家（仅用户亲发/亲答轮）：back=false 单向；back=true 征询，对端答完自动写回收件箱并唤醒。",
      "input_schema": {"type": "object", "required": ["ask", "why"], "properties": {
-         "ask": {"type": "string", "description": "要管家办什么，用用户的说法写清楚"},
-         "why": {"type": "string", "description": "为什么本专项办不了"},
-         "context": {"type": "string", "description": "可选，用户原话里没说全、管家要知道的背景"}}}},
+         "ask": {"type": "string", "description": "办什么（用户说法）"},
+         "why": {"type": "string", "description": "为何转交"},
+         "context": {"type": "string", "description": "补充背景"},
+         "back": {"type": "boolean", "description": "false 单向；true 征询自动交回"}}}},
     {"name": "project_goal",
      "description": "写专项的目标和完成标准：给用户看的一两句，显示在网页的专项标题下；只写目标，不写进度。",
      "input_schema": {"type": "object", "required": ["text"], "properties": {

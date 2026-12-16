@@ -216,9 +216,9 @@ TOOL_RULES = (
     "- 有意义的判断或进展用 project_note 记在专项卡上，定下的决定标 decision；要告诉用户的才标 report（不每步都报）。"
     "标 report 的正文直接给用户看：" + REPORT_RULE,
     "- 要用户定的事用 project_ask（每题写 kind，一次最多 4 题，未答旧题自动合并，任何汇报风格都出卡），不在回复里顺口问。" + CLOSE_ASK,
-    "- 用户亲自发言或答问题卡的这一轮提出本专项外的新需求（另开新专项、转给别的专项、开专项外独立话题、建或改、停周期任务）时，"
-    "用 project_ask_butler 转交管家，回复里说一句已转给管家，不要让用户再去私聊重说；本专项内的拆分和派活照旧自己做，"
-    "叫醒轮和管家转来的轮不能转交。",
+    "- 用户亲发或亲答轮提出本专项外需求或跨专项征询（另开/转专项、独立话题、周期任务）时，用 project_ask_butler 转管家，别让用户重说："
+    "back=false 单向移交不回流，back=true 跨专项征询由 Bridge 自动写回收件箱并唤醒你；叫醒轮和转来轮禁止反调。"
+    "topics_search/topics_list 不含无关专项负责人轮次，查关联对端轮次看近期转交记录或 topic_read。",
     "- 专项目标与完成标准用 project_goal 写成一两句白话给用户看，只写目标不写进度，目标变了再更新。",
     "- " + OWNER_REMEMBER + "用 project_remember 记下（rule 规矩 / note 资料，当场生效，标“负责人记的”）；"
     "用户答过的题 Bridge 已自动记，不用重复记。调整汇报频率用 project_style。",
@@ -1181,7 +1181,8 @@ OWNER_WORDS_HEAD = "用户在专项里说过的话（最近几条，替用户答
 OWNER_PREFIXES = DIRECT_MESSAGE_PREFIXES  # The message ids of the owner's own words: Feishu's, web's, external channels'.
 OWNER_WORDS_SHOWN = 5
 OWNER_WORDS_TEXT = 240
-FIRST_KINDS = (collab.RECEIPT_GAP, "question", "owner_choice", "start", "member_ask", "owner_said")  # The receipts the lead looks at first.
+FIRST_KINDS = (collab.RECEIPT_GAP, "question", "owner_choice", "start", "member_ask",
+               butler_asks.CROSS_PROJECT_REPLY_KIND, "owner_said")  # The receipts the lead looks at first.
 # Never folded into a backlog's digest (``chosen``): each is the lead's to act on (a gap to close, a question to answer, the
 # owner's choice, word or start, a member's ask), and so is a member's question put to the owner (``asked``): with the
 # owner's word they are what app/project/project_loop.py rechecks wakes the lead for and ``asks_block`` reads.
@@ -1638,31 +1639,80 @@ HANDOVER_PHASE_WORDS = {
 }
 
 
+def _format_handover_targets(targets) -> str:
+    """Concise summary of ``project_send`` target project(s), whether each has replied, and core reply excerpts."""
+    parts = []
+    for tp in targets or ():
+        if not isinstance(tp, dict) or not tp.get("project_id"):
+            continue
+        tpid = str(tp["project_id"])
+        tname = str(tp.get("project_name") or "专项")
+        st = str(tp.get("phase") or "queued")
+        st_word = butler_asks.TARGET_STATE_WORDS.get(st, st)
+        jid = int(tp.get("job_id") or 0)
+        head = f"已转专项「{tname}」pid={tpid} · 对端{st_word}"
+        if st == "done":
+            if jid > 0:
+                head += f" #{jid}，可 topic_read 查证"
+            summary = cut(" ".join(str(tp.get("reply_summary") or "").split()), 120)
+            if summary:
+                head += f"：{summary}"
+        elif st == "failed":
+            reason = cut(" ".join(str(tp.get("failure_reason") or "").split()), 48)
+            if reason:
+                head += f"：{reason}"
+        elif st == "waiting_user":
+            wq = tp.get("waiting_question") if isinstance(tp.get("waiting_question"), dict) else {}
+            headers = [str(h) for h in wq.get("headers") or () if h]
+            if headers:
+                head += "：「" + "；".join(headers[:2]) + "」"
+        parts.append(head)
+    return "；".join(parts)
+
+
 def handovers_block(state_dir, record) -> str:
-    """In-flight and recent (24h) butler handovers belonging to this project (lead or member topics), with explicit
-    anti-duplication rules so the lead never opens duplicate question cards or duplicate topics while the butler is
-    still handling or waiting for confirmation."""
+    """In-flight and recent (24h) butler handovers belonging to this project (lead or member topics), with target
+    project forwarding state, counterpart reply summaries, and anti-duplication guidance."""
     rows = butler_asks.project_handovers(state_dir, record)
     if not rows:
         return ""
-    lines = ["本专项近期的转交管家记录（管家正在排队、处理或等用户确认的，不要再发问题卡催促或重复开话题；已开出话题的直接跟进现有话题，确认失败了再按需由本专项接手）："]
+    lines = ["本专项近期的转交管家记录（管家或对端负责人正在排队、处理或等用户确认的，不要再发问题卡催促或重复开话题；"
+             "已转给对端专项的可直接用 topic_read 按对端 pid/job 只读查证该轮次，确认失败了再按需由本专项接手）："]
     for row in rows:
         phase = str(row.get("phase") or "queued")
         detail = row.get("detail") if isinstance(row.get("detail"), dict) else {}
         status_text = HANDOVER_PHASE_WORDS.get(phase, phase)
+        row_targets = row.get("targets")
+        target_text = _format_handover_targets(row_targets if row_targets else detail.get("targets"))
         if phase == "waiting_user":
             headers = [str(h) for h in detail.get("headers") or () if h]
-            if headers:
+            if target_text:
+                status_text += f"（{target_text}）"
+            elif headers:
                 status_text += "：「" + "；".join(headers[:2]) + "」"
+        elif phase == "running":
+            if target_text:
+                status_text += f"（{target_text}）"
         elif phase == "done":
             opened_text = butler_asks.format_opened_topics(detail.get("opened") or ())
-            if opened_text:
-                status_text += f"（{opened_text}）"
+            notes = [item for item in (target_text, opened_text) if item]
+            if not notes:
+                brief = cut(" ".join(str(row.get("butler_reply") or "").split()), 100)
+                if not brief:
+                    raw_ans = str(row.get("answered_line") or "")
+                    if "）：" in raw_ans:
+                        brief = cut(" ".join(raw_ans.split("）：", 1)[1].split()), 100)
+                if brief:
+                    notes.append(brief)
+            if notes:
+                status_text += f"（{'；'.join(notes)}）"
         elif phase == "failed":
             reason = str(detail.get("reason") or "").strip()
-            if reason:
+            if target_text:
+                status_text += f"（{target_text}）"
+            elif reason:
                 status_text += f"（{cut(reason, 48)}）"
-        back_tag = " · 要求交回" if row.get("back") else ""
+        back_tag = " · 跨专项征询（自动交回）" if row.get("back") else ""
         lines.append(f"- {row['source']} · {stamp(row.get('at'))} 转给管家 · {status_text}{back_tag} · {row['ask']}")
     more = getattr(rows, "more", 0)
     if more:

@@ -643,7 +643,7 @@ class AskButlerToolTest(ToolsCase):
 
         key = self.owner_lead_job("om_direct_err")
         for args, words in (
-            ({"ask": "开新专项", "why": "跨专项", "back": True}, "不支持自动交回"),
+            ({"ask": "开新专项", "why": "跨专项", "back": "yes"}, "布尔值"),
             ({"ask": "  ", "why": "跨专项"}, "ask 不能为空"),
             ({"ask": "开新专项", "why": " "}, "why 不能为空"),
         ):
@@ -653,6 +653,18 @@ class AskButlerToolTest(ToolsCase):
             self.assertFalse(ans["ok"], words)
             self.assertIn(words, ans["text"])
         self.assertNotIn("ask_butler", checkpoint.read_checkpoint(checkpoint_file(self.state, key)))
+
+        # Cross-project consultation with back=True succeeds and persists back=True into checkpoint.
+        ok_back = butler_tools.ButlerTools(self.env, butler_tools.TOOLS).execute(
+            Request("rx_back", "project_ask_butler",
+                    {"ask": "征询目标专项关于配额的意见", "why": "跨专项征询", "back": True}, key, 0.0)
+        )
+        self.assertTrue(ok_back["ok"])
+        self.assertTrue(ok_back["data"]["back"])
+        self.assertIn("跨专项征询", ok_back["text"])
+        self.assertIn("写回本专项收件箱", ok_back["text"])
+        saved_cp = checkpoint.read_checkpoint(checkpoint_file(self.state, key))
+        self.assertTrue(saved_cp["ask_butler"]["back"])
 
         with mock.patch.object(butler, "enabled", return_value=False):
             ans = butler_tools.ButlerTools(self.env, butler_tools.TOOLS).execute(
@@ -671,6 +683,31 @@ class AskButlerToolTest(ToolsCase):
         self.assertTrue(ans["ok"] and ans["data"]["duplicate"])
         self.assertNotIn("ask_butler", checkpoint.read_checkpoint(checkpoint_file(self.state, key)))
 
+    def test_refuses_cross_project_ask_bounce_loop_and_distinguishes_one_way_vs_back(self):
+        # Anti-loop guard: a target lead turn carrying handoff.meta.cross_project_ask cannot bounce back.
+        write_job(
+            self.state, "om_from_other_proj", job_id=55, topic_id=LEAD, chat_id=CHAT,
+            message_id="om_from_other_proj", sender_id="ou_owner", status="running",
+            handoff={"kind": "project_send",
+                     "cross_project_ask": {"ask_key": "om_src_1", "source_project_id": "other0000001", "back": True}},
+        )
+        from covey.core.butler_requests import Request
+        blocked = butler_tools.ButlerTools(self.env, butler_tools.TOOLS).execute(
+            Request("r_loop", "project_ask_butler",
+                    {"ask": "反踢回来源专项", "why": "想让对方自己查", "back": True},
+                    "om_from_other_proj", 0.0)
+        )
+        self.assertFalse(blocked["ok"])
+        self.assertIn("防互踢循环", blocked["text"])
+
+        # One-way handover explicitly says it will not return to inbox; back=True says it will auto write-back.
+        key1 = self.owner_lead_job("om_oneway_msg")
+        r_oneway = self.tool("project_ask_butler", job=key1, ask="转交排查告警", why="本专项外")
+        self.assertTrue(r_oneway["ok"])
+        self.assertFalse(r_oneway["data"]["back"])
+        self.assertIn("单向移交", r_oneway["text"])
+        self.assertIn("不会自动回流", r_oneway["text"])
+
 
 class ToolListTest(unittest.TestCase):
     def test_project_ask_is_the_leads_handing_tool_and_goal_remember_stop_are_secondary(self):
@@ -688,7 +725,8 @@ class ToolListTest(unittest.TestCase):
         self.assertNotIn("project_ask_butler", HANDING)
         ask_butler_spec = next(tool for tool in butler_mcp.tool_list({"COVEY_PROJECT_LEAD": PID})
                                if tool["name"] == "project_ask_butler")
-        self.assertNotIn("back", ask_butler_spec["inputSchema"]["properties"])
+        self.assertIn("back", ask_butler_spec["inputSchema"]["properties"])
+        self.assertEqual(ask_butler_spec["inputSchema"]["properties"]["back"]["type"], "boolean")
         note = next(tool for tool in butler_mcp.tool_list({"COVEY_PROJECT_LEAD": PID}) if tool["name"] == "project_note")
         self.assertNotIn("ask", note["inputSchema"]["properties"]["kind"]["enum"])
         self.assertIn("project_ask", butler_tools.TOOLS)

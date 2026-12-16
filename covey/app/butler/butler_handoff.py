@@ -816,6 +816,17 @@ def build_handoff(
     ref = info.get("handoff_ref")
     if isinstance(ref, dict) and ref:
         record["handoff_ref"] = dict(ref)
+    cross = info.get("cross_project_ask")
+    if isinstance(cross, dict) and cross.get("ask_key"):
+        record["cross_project_ask"] = {
+            "ask_key": str(cross["ask_key"]),
+            "source_project_id": str(cross.get("source_project_id") or ""),
+            "source_project_name": str(cross.get("source_project_name") or ""),
+            "source_topic_id": str(cross.get("source_topic_id") or ""),
+            "back": bool(cross.get("back")),
+            "request_token": str(cross.get("request_token") or ""),
+            "butler_job_key": str(cross.get("butler_job_key") or ""),
+        }
     return record
 
 
