@@ -456,7 +456,9 @@ class Store:
 
 
 def review_view(item, views) -> dict:
-    """An open item of 待审核 as the page reads it (MemoryReviewItem); ``views`` ref -> entry view, for a group's entries."""
+    """An open item of 待审核 as the page reads it (MemoryReviewItem); ``views`` ref -> entry view, for a group's entries. A
+    收起建议 (type archive) has the lines it puts away in ``items``, the one it keeps (a line said twice or at odds) whole in
+    ``keep`` and its reason alone in ``why``; one an older release proposed has neither (its ``text`` says them cut)."""
     suggest = item.get("suggest") if isinstance(item.get("suggest"), dict) else {}
     kind = suggest.get("kind") if suggest.get("kind") in memstore.KINDS else "note"
     scope = suggest.get("scope") if suggest.get("scope") in memstore.SCOPES else "global"
@@ -482,6 +484,12 @@ def review_view(item, views) -> dict:
     group = [views[ref] for ref in item.get("items") or () if isinstance(ref, str) and ref in views]
     if group:
         out["items"] = group
+    if item.get("type") == "archive":  # 收起建议: the line it keeps, whole, and its reason alone, to set beside ``items``.
+        keep = item.get("keep")
+        if isinstance(keep, str) and keep in views:
+            out["keep"] = views[keep]
+        if str(item.get("why") or "").strip():
+            out["why"] = memstore.clean(item["why"], memstore.DECISION_CHARS)
     flags = [flag for flag in item.get("flags") or () if flag in FLAGS]
     if flags:
         out["flags"] = flags
@@ -681,7 +689,8 @@ def overview(state_dir, now=None) -> dict:
     """What the evening digest shows of the memory (app/panels/digest.py): {counts (the active
     rules, decisions and notes, ``pending`` the open items of 待审核), rules_by (the active rules of 全局, of the projects and
     of the topics: {global, project, topic}), scopes [{key, title, counts}] (全局, 话题, each project with memory), review: the
-    open items, the oldest first [{key, type, title, text, suggest, items?}] (a 推断全局's held line in ``items``, a 放行类's
+    open items, the oldest first [{key, type, title, text, suggest, items?, keep?, why?}] (a 推断全局's held line in ``items``,
+    a 收起建议's line kept in ``keep``, a 放行类's
     ``suggest.grant``), rules: the active rules [{key, code, title, scope,
     over_cap, project_key, topic_number?}] of 全局, the projects and the topics}."""
     store = Store(state_dir, now)
@@ -701,8 +710,10 @@ def overview(state_dir, now=None) -> dict:
             row["topic_number"] = store.topic(e.owner_key)["number"]
         rules.append(row)
     by = {scope: sum(1 for row in rules if row["scope"] == scope) for scope in memstore.SCOPES}
-    held = {}  # The lines a 推断全局 holds where it was said.
-    for ref in {ref for item in store.review for ref in item.get("items") or () if isinstance(ref, str)}:
+    held = {}  # The lines a 推断全局 holds where it was said, those a 收起建议 puts away and keeps.
+    named = {ref for item in store.review for ref in (*(item.get("items") or ()), item.get("keep"))
+             if isinstance(ref, str) and ref}
+    for ref in named:
         entry = memstore.find(state_dir, ref)
         if entry is not None:
             held[ref] = entry_view(entry)

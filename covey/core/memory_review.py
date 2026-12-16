@@ -24,10 +24,12 @@ everything as it is. ``undecide_env`` puts AGENTS.md back for 撤销.
 
 A fifth is 记忆自己长's weekly 体检 (T1039, type archive, app/memory/memory_weekly.py check): entries in use the small model read as
 said twice, out of date, at odds with a newer one or in AGENTS.md already, or rules the code found no turn used for a month
-(memory_weekly.py unused) (``items``). 采纳 puts those still in use away (``memstore.archive``, one token: 记录's 撤销 puts
-them back, and on the page turns the item down: app/web/web_memory.py reopen); 不要 leaves them, and the same entries are
-never proposed again (core/memstore.py review_fp). It never writes words of its own into an entry. Its other part, 反复说的,
-is of type learn (the ``repeat`` flag): 采纳 writes the owner's rule where the item says.
+(memory_weekly.py unused) (``items``; the line kept by one of a line said twice or at odds in ``keep``, never a
+summary kept for a line the owner said; its reason alone in ``why``). 采纳 puts those still in use away
+(``memstore.archive``, one token: 记录's 撤销 puts them back, and on the page turns the item down: app/web/web_memory.py
+reopen); 不要 leaves them, and the same entries are never proposed again (core/memstore.py review_fp). It never writes
+words of its own into an entry. Its other part, 反复说的, is of type learn (the ``repeat`` flag): 采纳 writes the owner's
+rule where the item says.
 
 不要 always means the same: the proposal is not followed, everything stays as it is. Two one-time sources wait here too: a
 rollback's conflict (two words for one entry: 采纳 the new, 不要 the old) and an older release's workspace line (migrate:
@@ -63,6 +65,8 @@ class ReviewItem:
     conflict_with: str = ""
     items: tuple = ()  # The entries it is about: a 推断全局's line held where it was said, a migrated line.
     flags: tuple = ()  # core/memory_gate.py FLAGS
+    keep: str = ""  # A 收起建议 of a line said twice or at odds (type archive): the ref of the line it keeps.
+    why: str = ""  # A 收起建议's reason alone, no short code in it (the page shows it beside the lines in full).
 
 
 EXPIRE_DAYS = memstore.REVIEW_DAYS  # An open item older than this is ``expired`` (kept, never deleted).
@@ -73,7 +77,8 @@ ACTIONS = ("accept", "reject", "keep_left", "keep_right", "keep_both")
 # (one 一键全采 must not put away his rules on the small model's word, T1039).
 ONE_BY_ONE = ("env", "archive")
 _BY = {"learn": "learn", "migrate": "bridge"}
-_FIELDS = ("key", "type", "title", "text", "suggest", "created_at", "quote", "origin", "conflict_with", "items", "flags")
+_FIELDS = ("key", "type", "title", "text", "suggest", "created_at", "quote", "origin", "conflict_with", "items", "flags",
+           "keep", "why")
 
 
 def _item(row: dict) -> ReviewItem:

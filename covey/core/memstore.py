@@ -303,6 +303,19 @@ def same_key(text) -> str:
     return principles.same_key(text)
 
 
+def _pairs(text) -> set:
+    letters = "".join(ch for ch in str(text or "").casefold() if ch.isalpha())
+    return {letters[at:at + 2] for at in range(len(letters) - 1)}
+
+
+def covered(part, whole) -> float:
+    """How much of ``part`` ``whole`` says again: the share of ``part``'s pairs of letters (Chinese characters and Latin
+    letters, case aside; no digits, blanks or punctuation, so a date or a version shared says nothing) that ``whole`` has.
+    0 for a ``part`` of fewer than two letters."""
+    mine = _pairs(part)
+    return len(mine & _pairs(whole)) / len(mine) if mine else 0.0
+
+
 def rev_of(entry: Entry) -> str:
     """The entry's rev: changes whenever what a reader sees of it changes (the web's ``base`` for an edit)."""
     seen = [entry.code, entry.kind, entry.scope, entry.owner_key, entry.title, entry.text, entry.why, entry.status, entry.said,
@@ -1586,11 +1599,11 @@ def review_set(state_dir, key: str, state: str, *, by: str = "owner", now: float
 
 
 def review_close(state_dir, ref: str, *, by: str = "bridge", token: str = "", now: float | None = None) -> list:
-    """The open items of 待审核 about the entry ``ref`` (their ``items`` name it: the line a 推断全局 holds where it was said)
-    closed as expired, the entry being gone (voided, put away; T908 M3b): the keys closed. Expired, so the same words said
-    again may be proposed again; ``token`` the change's that took the entry away, so its undo opens them again
-    (app/web/web_memory.py reopen)."""
-    keys = [str(item["key"]) for item in review_items(state_dir) if ref in (item.get("items") or ())]
+    """The open items of 待审核 about the entry ``ref`` (their ``items`` name it: the line a 推断全局 holds where it was said; or
+    their ``keep``: the line a 收起建议 keeps, without which taking it would leave neither) closed as expired, the entry being
+    gone (voided, put away; T908 M3b): the keys closed. Expired, so the same words said again may be proposed again; ``token``
+    the change's that took the entry away, so its undo opens them again (app/web/web_memory.py reopen)."""
+    keys = [str(item["key"]) for item in review_items(state_dir) if ref in (item.get("items") or ()) or item.get("keep") == ref]
     for key in keys:
         review_set(state_dir, key, "expired", by=by, now=now, **({"token": token} if token else {}))
     return keys

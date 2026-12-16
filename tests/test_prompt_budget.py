@@ -61,7 +61,9 @@ CEILINGS = {
     # The background model's prompts.
     "assist.memory_learn": 2000,
     "assist.memory_repeat": 2000,
-    "assist.memory_check": 2100,
+    # 2100 until 体检 was told whose each line is (source) and that the owner's outranks any summary of it, and that its why
+    # carries no short code: once a week, one call.
+    "assist.memory_check": 2400,
     # 1700 until the polish became a one-screen digest: its shape in four lines, its length in the request
     # (app/turns/reply_polish.py build_polish_payload).
     "assist.reply_polish": 1550,

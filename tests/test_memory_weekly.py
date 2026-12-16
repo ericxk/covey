@@ -558,9 +558,9 @@ class GuardTest(Case):
         self.assertTrue(memory_weekly.hear(self.state, {"topic_id": "t2"}, "能不能大白话给我介绍一下", now=NOW + 120))
         self.assertEqual(len(memory_weekly.heard(self.state, now=NOW + 180)), 2)
 
-    def entry(self, code, text, scope="global", owner="", state="active", kind="rule"):
+    def entry(self, code, text, scope="global", owner="", state="active", kind="rule", said="owner", by="owner"):
         return {"code": code, "kind": kind, "ref": f"{scope}:{code}", "where": "", "project_state": state, "at": "2026-11-01",
-                "text": text, "title": text[:10], "scope": scope, "owner_key": owner, "recent": False}
+                "said": said, "by": by, "text": text, "title": text[:10], "scope": scope, "owner_key": owner, "recent": False}
 
     def test_a_收起建议_keeps_to_one_place_and_never_touches_a_line_of_the_five_kinds_on_likeness(self):
         rows = [self.entry("RA", "遇到拦截就换 Antigravity", "project", "pa"),
@@ -579,6 +579,108 @@ class GuardTest(Case):
         self.assertIsNone(one(kind="conflict", codes=["RA"], keep="RE"))
         self.assertEqual(one(kind="outdated", codes=["RF"])["items"], ["project:RF"])  # A finished project's grant may go.
         self.assertIn("同一个专项", memory_weekly.CHECK_SYSTEM)
+
+    def test_each_line_put_away_is_checked_against_the_one_kept_and_an_owners_never_goes_for_a_summary(self):
+        rows = [self.entry("RO", "界面不守旧配色", "project", "pa"),
+                self.entry("RP", "界面可以推倒重来", "project", "pa"),
+                self.entry("RL", "界面打磨解除历史约束，多借力 Neon", "project", "pa", said="summary", by="lead"),
+                self.entry("RM", "界面打磨不守配色", "project", "pa", said="summary", by="lead"),
+                self.entry("RB", "回复先给结论", said="summary", by="butler"),
+                self.entry("RG", "回复第一句写结论")]
+
+        def one(**item):
+            return memory_weekly.archived({"why": "重复", **item}, rows)
+        for kind in ("duplicate", "conflict"):
+            self.assertIsNone(one(kind=kind, codes=["RO"], keep="RL"))  # The owner's for a lead's summary.
+            self.assertIsNone(one(kind=kind, codes=["RG"], keep="RB"))  # The owner's for the butler's.
+            self.assertIsNone(one(kind=kind, codes=["RM", "RO"], keep="RL"))  # The second the owner's: each one checked.
+            self.assertEqual(one(kind=kind, codes=["RL", "RM"], keep="RO")["keep"], "project:RO")  # Summaries for his.
+            self.assertEqual(one(kind=kind, codes=["RP"], keep="RO")["items"], ["project:RP"])  # His for his.
+            self.assertEqual(one(kind=kind, codes=["RM"], keep="RL")["items"], ["project:RM"])  # A summary for a summary.
+        self.assertEqual(one(kind="outdated", codes=["RO"])["items"], ["project:RO"])  # Nothing kept: no keep, no check of it.
+        self.assertNotIn("keep", one(kind="outdated", codes=["RO"]))
+        self.assertTrue(memory_weekly.may_keep(rows[0], rows[2]))
+        self.assertFalse(memory_weekly.may_keep(rows[2], rows[0]))
+
+
+class OwnerFirstTest(Case):
+    """体检 never puts away what the owner said for a summary of it (a lead's, the butler's), whatever the model names: the
+    two lines found said twice in one project were his short rule and a lead's long summary that held it, and the model kept
+    the longer one."""
+
+    def lines(self):
+        pid = "a1b2c3d4e5f6"
+        projects.create(self.state, projects.new_record(chat_id=DM, name="产品体验", goal="打磨", project_id=pid, now=NOW - 60 * DAY))
+        his = memstore.add(self.state, kind="rule", scope="project", owner_key=pid, now=NOW - 9 * DAY,
+                           text="优化界面和交互时不守住现有配色和三栏骨架，可以推倒重来。")
+        lead = memstore.add(self.state, kind="rule", scope="project", owner_key=pid, said="summary", by="lead", now=NOW - 8 * DAY,
+                            text="界面打磨解除历史约束：不守现有配色、三栏骨架，可推倒重来；全面清除界面和答复里的 AI 味，多借力 Neon。")
+        return his, lead
+
+    def test_the_model_reads_whose_each_line_is_and_a_summary_kept_for_his_rule_never_goes_in(self):
+        his, lead = self.lines()
+        for kind in ("duplicate", "conflict"):
+            ask, asked = self.asker({"archive": [{"kind": kind, "codes": [his.code], "keep": lead.code,
+                                                  "why": f"与同专项的 {lead.code} 重复"}]})
+            self.assertEqual(memory_weekly.check(self.state, "", ask, now=NOW), 0)
+            self.assertEqual(memstore.review_items(self.state), [])
+        sources = {row["code"]: row["source"] for row in asked[0][1]["entries"]}
+        self.assertEqual((sources[his.code], sources[lead.code]), ("用户定的", "负责人记的"))
+        self.assertIn("用户定的优先", memory_weekly.CHECK_SYSTEM)
+
+    def test_the_summary_goes_his_rule_kept_whole_beside_it_and_the_why_names_no_code(self):
+        his, lead = self.lines()
+        ask, _ = self.asker({"archive": [{"kind": "duplicate", "codes": [lead.code], "keep": his.code,
+                                          "why": f"{lead.code} 与同专项的 {his.code} 重复（{his.code}），都说不守旧配色"}]})
+        self.assertEqual(memory_weekly.check(self.state, "", ask, now=NOW), 1)
+        [item] = memstore.review_items(self.state)
+        self.assertEqual((item["items"], item["keep"]), ([lead.ref], his.ref))
+        self.assertEqual(item["why"], "这条与同专项的另一条重复，都说不守旧配色")
+        for words in (item["why"], item["text"]):
+            self.assertNotRegex(words, r"[RDN][0-9A-HJKMNP-TV-Z]{4,6}")
+        self.assertTrue(item["text"].endswith("。" + item["why"]))
+        self.assertEqual(memory_review.items(self.state)[0].keep, his.ref)  # The queue's own read keeps it too.
+
+    def test_the_line_kept_gone_closes_the_proposal(self):
+        his, lead = self.lines()
+        ask, _ = self.asker({"archive": [{"kind": "duplicate", "codes": [lead.code], "keep": his.code, "why": "两条说的是同一件事"}]})
+        memory_weekly.check(self.state, "", ask, now=NOW)
+        memstore.archive(self.state, his.ref, who="owner", now=NOW + 60)  # Taking it would leave neither line.
+        self.assertEqual(memstore.review_items(self.state), [])
+        self.assertEqual(memstore.find(self.state, lead.ref).status, "active")
+
+
+class PlainWhyTest(unittest.TestCase):
+    NAMES = {"R14VGA": "这条", "RX0MX": "另一条"}
+    KNOWN = {"R14VGA", "RX0MX", "RRRFB"}
+
+    def plain(self, text):
+        return memory_weekly.plain_why(text, self.NAMES, self.KNOWN)
+
+    def test_a_code_is_said_as_what_it_is_with_no_blank_or_empty_bracket_left(self):
+        for said, read in (("与同专项的 RX0MX 重复，均要求不守旧配色。", "与同专项的另一条重复，均要求不守旧配色。"),
+                           ("两条说的是同一件事（RX0MX）。", "两条说的是同一件事。"),
+                           ("与「RX0MX」重复", "与另一条重复"),
+                           ("重复，（RX0MX），都说推倒重来", "重复，都说推倒重来"),
+                           ("短码 RX0MX 已经写了", "另一条已经写了"),
+                           ("（见 RX0MX）说的同一件事", "（见另一条）说的同一件事"),
+                           ("R14VGA 与 RX0MX 说的是同一件事", "这两条说的是同一件事"),
+                           ("R14VGA、RRRFB 和 RX0MX 都重复", "这几条都重复"),
+                           ("RRRFB 已包含涉及 frontier llm 的规则", "另一条已包含涉及 frontier llm 的规则"),
+                           ("和 R9ZZ9 说法相反", "和另一条说法相反"),  # One the model made up: a digit in it.
+                           ("see RX0MX first", "see 另一条 first"),
+                           ("（RX0MX）（R14VGA）", "")):
+            with self.subTest(said=said):
+                self.assertEqual(self.plain(said), read)
+
+    def test_a_word_that_only_looks_like_a_code_stays(self):
+        self.assertEqual(self.plain("README 和 DRAFT 里写过"), "README 和 DRAFT 里写过")
+
+    def test_a_why_of_codes_alone_in_brackets_is_no_reason(self):
+        rows = [{"code": code, "kind": "rule", "ref": f"global:{code}", "where": "全局", "project_state": "", "at": "2026-11-01",
+                 "said": "owner", "by": "owner", "text": text, "title": text, "scope": "global", "owner_key": "", "recent": False}
+                for code, text in (("RX0MX", "回复先说结论"), ("R14VGA", "回复第一句写结论"))]
+        self.assertIsNone(memory_weekly.archived({"kind": "duplicate", "codes": ["R14VGA"], "keep": "RX0MX", "why": "（RX0MX）"}, rows))
 
 
 class AnchorTest(unittest.TestCase):

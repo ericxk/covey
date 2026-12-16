@@ -8,7 +8,7 @@
         "rule": 1,
         "decision": 1,
         "note": 2,
-        "pending": 4,
+        "pending": 5,
         "workspace": 0
       },
       "scopes": [
@@ -19,7 +19,7 @@
             "rule": 1,
             "decision": 0,
             "note": 1,
-            "pending": 3
+            "pending": 4
           },
           "rev": "gv1"
         },
@@ -232,6 +232,54 @@
             "grant": "deploy"
           },
           "created_at": 1794999950
+        },
+        {
+          "key": "review:archive:e5",
+          "type": "archive",
+          "title": "和另一条说的是同一件事",
+          "text": "收起「提交之前把相关测试跑一遍，没过不要…」，留下「提交代码之前先跑相关测试，失败就不…」。这条和另一条说的是同一件事。",
+          "suggest": {
+            "kind": "rule",
+            "scope": "global"
+          },
+          "items": [
+            {
+              "key": "global:g7h8j9",
+              "code": "RQ2W5X",
+              "kind": "rule",
+              "scope": "global",
+              "title": "提交前跑测试",
+              "text": "提交之前把相关测试跑一遍，没过不要提交。",
+              "status": "active",
+              "said": "summary",
+              "by": "butler",
+              "origin": {
+                "at": 1795000100,
+                "topic_number": 12
+              },
+              "rev": "rrq2w5x"
+            }
+          ],
+          "keep": {
+            "key": "global:g1a2b3",
+            "code": "RK7M2Q",
+            "kind": "rule",
+            "scope": "global",
+            "title": "提交前先跑测试",
+            "text": "提交代码之前先跑相关测试，失败就不提交。",
+            "status": "active",
+            "said": "owner",
+            "by": "owner",
+            "origin": {
+              "at": 1795000000,
+              "topic_number": 12,
+              "quote": "提交代码之前先跑相关测试，失败就不提交。"
+            },
+            "rev": "rrk7m2q",
+            "why": "曾经把没跑过的改动合进了主干"
+          },
+          "why": "这条和另一条说的是同一件事。",
+          "created_at": 1794999990
         }
       ],
       "log": [

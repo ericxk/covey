@@ -36,7 +36,7 @@ NOW = time.time()
 EXTRA = {"entry": {"project_key", "topic_key", "topic_number", "why", "repos", "device", "verified_at", "over_cap",
                    "superseded_by", "edited", "in_progress"},
          "origin": {"topic_key", "topic_number", "quote", "message_id", "question", "file", "harness"},
-         "review": {"quote", "from", "conflict_with", "items", "flags"}}
+         "review": {"quote", "from", "conflict_with", "items", "flags", "keep", "why"}}
 
 
 def kind_of(value) -> str:
@@ -115,7 +115,7 @@ def extra_fields(path) -> set:
         return EXTRA["origin"]
     if tail == "review[]":
         return EXTRA["review"]
-    if tail == "items[]" and "review[]" in path:
+    if tail in ("items[]", "keep") and "review[]" in path:  # A 收起建议's lines put away and the one kept: entries.
         return EXTRA["entry"]
     if tail == "topics[]":
         return {"topic_number", "project_key"}
@@ -186,6 +186,14 @@ class Case(unittest.TestCase):
                             because={"topic_number": 12, "quote": "提交之前先跑测试"}, token="u-0002", now=NOW - 10)
         write_job(s, "k-t001", topic_id=TID, chat_id=CHAT, job_id=12, status="done", updated_at=NOW - 5)
 
+    def seed_archive(self):
+        """体检's 收起建议 (type archive) of the 全局 line written twice (``seed``'s twin): it in items, the line kept whole
+        beside it (``keep``), its reason alone (``why``)."""
+        self.archive, _ = memstore.review_put(self.state, {
+            "type": "archive", "title": "和另一条说的是同一件事", "suggest": {"kind": "rule", "scope": "global"},
+            "text": "收起「提交代码之前先跑相关测试，失败就不…」，留下「提交代码之前先跑相关测试，失败就不…」。两条说的是同一件事。",
+            "items": ["global:g9z9z9"], "keep": self.rule.ref, "why": "两条说的是同一件事。"})
+
     def build(self, now=None):
         return web_memory.Center(self.state).build(now=now or NOW)
 
@@ -193,6 +201,7 @@ class Case(unittest.TestCase):
 class GoldenShapeTest(Case):
     def test_every_key_has_the_golden_fields_and_types_and_covers_them(self):
         self.seed()
+        self.seed_archive()
         built = self.build()
         golden = GOLDEN["keys"]
         names = {"memory:p:demo01": f"memory:p:{PID}"}
@@ -212,7 +221,7 @@ class GoldenShapeTest(Case):
         index = built["memory:index"]
         self.assertEqual(index["revs"]["memory:global"], web_sync.rev(built["memory:global"]))
         self.assertEqual(set(index["revs"]), set(built))
-        self.assertEqual(index["counts"]["pending"], 4)
+        self.assertEqual(index["counts"]["pending"], 5)
         self.assertEqual(index["counts"]["migrate"], 0)
         self.assertEqual(index["version"], 45)
         for gone in ("health", "imports"):  # v45: no 体检, no import.
@@ -222,6 +231,33 @@ class GoldenShapeTest(Case):
         self.assertNotIn("carried_next", json.dumps(built, ensure_ascii=False))
         for key, data in built.items():
             self.assertLessEqual(len(json.dumps(data, ensure_ascii=False).encode()), web_memory.KEY_BYTES, key)
+
+    def test_a_收起建议_shows_the_line_it_keeps_whole_and_its_reason_and_an_older_ones_reads_as_before(self):
+        """The page sets the lines a 收起建议 puts away beside the one it keeps (who said each, in full): ``keep`` is that
+        line's entry, ``why`` the reason alone. One an older release proposed has neither and reads as it did; a ``keep``
+        on another type, or of a line not in the memory, is not shown."""
+        self.seed()
+        self.seed_archive()
+        s = self.state
+        older, _ = memstore.review_put(s, {"type": "archive", "title": "可能已经过时", "text": "收起「部署机用的端口」。专项已结束",
+                                           "suggest": {"kind": "note", "scope": "global"}, "items": [self.note.ref]})
+        lost, _ = memstore.review_put(s, {"type": "archive", "title": "和另一条说的是同一件事", "text": "收起「排查结论」。重复",
+                                          "suggest": {"kind": "note", "scope": "topic"}, "items": [self.tnote.ref],
+                                          "keep": "global:gone00", "why": "重复"})
+        stray, _ = memstore.review_put(s, {"type": "learn", "title": "回复短一点", "text": "回复尽量短。", "keep": self.rule.ref,
+                                           "why": "不该出现", "suggest": {"kind": "rule", "scope": "global"}})
+        review = {item["key"]: item for item in self.build()["memory:global"]["review"]}
+        shown = review[self.archive]
+        self.assertEqual((shown["keep"]["key"], shown["keep"]["said"], shown["keep"]["text"]),
+                         (self.rule.ref, "owner", self.rule.text))
+        self.assertEqual(shown["why"], "两条说的是同一件事。")
+        self.assertEqual([entry["key"] for entry in shown["items"]], [memstore.find(s, shown["items"][0]["key"]).ref])
+        self.assertEqual([entry["key"] for entry in review[older]["items"]], [self.note.ref])
+        for key in (older, stray):
+            self.assertFalse({"keep", "why"} & set(review[key]), key)
+        self.assertNotIn("keep", review[lost])
+        digest = {item["key"]: item for item in web_memory.overview(s, now=NOW)["review"]}
+        self.assertEqual(digest[self.archive]["keep"]["key"], self.rule.ref)  # The evening digest's read too.
 
     def test_the_migrated_items_are_counted_apart_for_the_badge(self):
         """T870 Wave 3.5 (P1-6): what memory_v2 carried over waits in 待审核 as type migrate; the index and each scope say

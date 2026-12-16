@@ -94,6 +94,10 @@ OVERLONG_ROWS = limits.OVERLONG_ROWS  # The longest lines a refusal of an overlo
 FORGED = "〔负责人写的〕"  # Before a line of the lead's own words that starts with "[Bridge" (``unforged``).
 APPROVAL = "_approval_line"  # The verified approval line project_topic_start/send hand app/butler/butler_topics.py (never the lead's).
 NEW_KINDS = ("rule", "note")  # core/memstore.py's: a 规矩 and a 资料 of the project (``project_remember`` with a ``title``).
+# Of an owner's rule a lead's new line says again (core/memstore.py covered, either way) past which the lead is told of it
+# (``owner_said``): a paraphrase of his rule in a long summary shares about a third of its pairs of letters, two unrelated lines
+# of one project less than a quarter.
+OWNER_OVERLAP = 0.3
 # The kinds project_memory_revise takes: the two new ones, then the older ones of the lines already there (style is
 # project_style's; practice and pitfall are the older names of constraint). project_remember takes the new two alone.
 MEMORY_KINDS = (*NEW_KINDS, *project_memory.KINDS[:-1], *project_memory.LEGACY_KINDS)
@@ -1043,7 +1047,24 @@ def remember_new(state, pid, kind, text, request):
         return reply(True, f"专项记忆里已有这条「{entry.title}」，没有重复记。", id=entry.code, ref=entry.ref, new=False)
     if kind == "rule":
         card_line(state, request, entry)
-    return reply(True, f"已记进专项{words}「{entry.title}」：{entry.text}。", id=entry.code, ref=entry.ref, new=True)
+    said = owner_said(state, pid, entry)
+    done = f"已记进专项{words}「{entry.title}」：{entry.text}。"
+    if not said:
+        return reply(True, done, id=entry.code, ref=entry.ref, new=True)
+    named = "、".join(f"「{other.title}」（{other.code}）" for other in said)
+    return reply(True, done + f"另外，专项里用户定的规矩{named}和这条说的可能是同一件事：用户亲口定的已经按原话记着，"
+                 "以后不要把他的原话再写进你的总结，总结里只留他没说过的；这条要是只在重复他的话，用 project_memory_revise 收起（retire）。",
+                 id=entry.code, ref=entry.ref, new=True, owner_rules=[other.code for other in said])
+
+
+def owner_said(state, pid, entry) -> list:
+    """The owner's rules in force in the project the lead's new line ``entry`` may say again (``OWNER_OVERLAP`` of one in the
+    other, either way: a long summary that holds his rule, a short line that is his rule cut): told to the lead, never refused
+    or merged. His rule is his words, written as his (app/memory/memory_learn.py, before or after this line), and the weekly
+    look keeps it over any summary of it (app/memory/memory_weekly.py may_keep)."""
+    return [other for other in memstore.entries(state, scope="project", owner_key=pid, kinds=("rule",))
+            if other.said == "owner" and other.ref != entry.ref
+            and max(memstore.covered(other.text, entry.text), memstore.covered(entry.text, other.text)) >= OWNER_OVERLAP]
 
 
 def card_line(state, request, entry) -> None:

@@ -1694,6 +1694,40 @@ class RecordToolsTest(ToolsCase):
                          ("remembered", "lead", "管这个专项", data["ref"], data["id"], "发版先灰度再全量"))
         self.assertEqual(memory_review.items(self.state), [])  # The lead's rule waits for no one.
 
+    HIS = "优化界面和交互时不守住现有配色和三栏骨架，可以推倒重来大力度修改。"
+    SUMMARY = "网页工作台与整体界面打磨解除历史约束：不守现有配色、三栏骨架，可推倒重来、大力度重构；全面清除答复里的 AI 味，多借力 Neon。"
+
+    def test_a_leads_line_that_says_his_rule_again_is_written_and_the_lead_is_told_of_his(self):
+        """Two lines found said twice in one project were the owner's short rule and a lead's long summary holding it: the
+        lead is told of his rule when it writes the summary, never refused (the summary has more in it), his rule untouched."""
+        his = memstore.add(self.state, kind="rule", scope="project", owner_key=PID, text=self.HIS, title="界面推倒重来")
+        answer = self.tool("project_remember", kind="rule", title="界面打磨原则", text=self.SUMMARY)
+        self.assertTrue(answer["ok"] and answer["data"]["new"], answer)
+        self.assertEqual(answer["data"]["owner_rules"], [his.code])
+        self.assertIn("用户定的规矩「界面推倒重来」", answer["text"])
+        self.assertIn("不要把他的原话再写进你的总结", answer["text"])
+        found = memstore.find(self.state, his.ref)
+        self.assertEqual((found.status, found.said, found.text), ("active", "owner", self.HIS))
+        self.assertEqual(memstore.find(self.state, answer["data"]["ref"]).said, "summary")
+        other = self.tool("project_remember", kind="rule", text="发版先灰度再全量，灰度至少观察一小时")
+        self.assertNotIn("owner_rules", other["data"])
+        self.assertNotIn("用户定的规矩", other["text"])
+
+    def test_his_words_noted_after_a_leads_summary_of_them_are_still_written_as_his(self):
+        """The lead summed up the owner's words in the turn he said them; 记忆自己长 notes them minutes later (the gate's one
+        write, as app/memory/memory_learn.py does): his rule is written as his beside the summary, never taken as said already."""
+        from covey.core import memory_gate, turn_source
+        from covey.core.memory_gate import Proof, Proven
+
+        summary = self.tool("project_remember", kind="rule", title="界面打磨原则", text=self.SUMMARY)["data"]
+        self.assertNotIn("owner_rules", summary)  # Nothing of his yet to tell of.
+        written = memory_gate.write(self.state, kind="rule", scope="project", owner_key=PID, text=self.HIS, by="owner",
+                                    proof=Proven(Proof(message_id="om_1", quote=self.HIS), turn_source.LEVEL_OWNER),
+                                    source="learn", learned=True)
+        self.assertEqual((written.entry.said, written.done), ("owner", memstore.NEW))
+        self.assertEqual({(entry.said, entry.text) for entry in memstore.entries(self.state, scope="project", owner_key=PID)},
+                         {("owner", self.HIS), ("summary", self.SUMMARY)})
+
     def test_a_revised_line_the_owner_deleted_is_not_written_back(self):
         one = self.remembered(kind="note", text="甲")
         gone = self.remembered(kind="note", text="乙")
