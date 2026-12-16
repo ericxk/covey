@@ -30,6 +30,7 @@ import {
   PATH_LABEL,
   acceptOp,
   acceptPathOp,
+  archiveReviewOf,
   charCount,
   codeScope,
   decisionHit,
@@ -65,6 +66,8 @@ import {
   undoOp,
   updatedOf,
   voidOp,
+  type ArchiveEntryView,
+  type ArchiveReviewView,
   type Located,
   type Pool,
   type ProjectRow,
@@ -209,10 +212,87 @@ const PathReviewCard: React.FC<{ r: MemoryReviewItem; p: MemoryReviewPath; ctx: 
   );
 };
 
+const ArchiveEntryTags: React.FC<{ item: ArchiveEntryView; crossScope: boolean }> = ({ item, crossScope }) => (
+  <>
+    <span className={`mc-arc-src${item.owner ? ' owner' : ''}`} data-testid="memory-archive-source">{item.source}</span>
+    {item.scopeLabel ? (
+      <span className={`mc-arc-scope${crossScope ? ' cross' : ''}`} data-testid="memory-archive-scope">{item.scopeLabel}</span>
+    ) : null}
+    {item.kindLabel ? <span className="mc-arc-kind">{item.kindLabel}</span> : null}
+  </>
+);
+
+const ArchiveColumn: React.FC<{
+  tone: 'drop' | 'keep';
+  badge: string;
+  entries: ArchiveEntryView[];
+  crossScope: boolean;
+}> = ({ tone, badge, entries, crossScope }) => {
+  const single: boolean = entries.length === 1;
+  return (
+    <div className={`mc-arc-col ${tone}`} data-testid={tone === 'drop' ? 'memory-archive-drop' : 'memory-archive-keep'}>
+      <div className="mc-arc-head">
+        <span className={`mc-arc-badge ${tone}`}>{badge}</span>
+        {single ? (
+          <ArchiveEntryTags item={entries[0]} crossScope={crossScope} />
+        ) : (
+          <span className="mc-arc-count">{entries.length} 条</span>
+        )}
+      </div>
+      {single ? (
+        <p className="mc-arc-text" data-testid="memory-archive-item">{entries[0].text}</p>
+      ) : (
+        <ul className="mc-arc-list">
+          {entries.map((item: ArchiveEntryView) => (
+            <li key={item.key} className="mc-arc-item" data-testid="memory-archive-item">
+              <div className="mc-arc-meta">
+                <ArchiveEntryTags item={item} crossScope={crossScope} />
+              </div>
+              <p className="mc-arc-text">{item.text}</p>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+};
+
+const ArchiveReviewCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx }> = ({ r, ctx }) => {
+  const rc: Receipt | undefined = ctx.receipts[r.key];
+  const busy: boolean = rc?.phase === 'sending';
+  const line: string = reviewLine(r, ctx.pool);
+  const view: ArchiveReviewView = archiveReviewOf(r, ctx.pool);
+  const from: string = r.from?.topic_number ? `T${r.from.topic_number}` : '';
+  const source = from ? (
+    <span className="mc-sub">出处：{r.from?.topic_key ? <Link to={`/topics/${encodeURIComponent(r.from.topic_key)}`}>{from}</Link> : from}</span>
+  ) : null;
+  const hasKeep: boolean = !!view.keep;
+  return (
+    <li className="mc-rv" data-testid="memory-review-archive">
+      <div className="mc-t1"><span className="mc-title wrap">{view.title}</span></div>
+      <div className="mc-meta wrap">{line}</div>
+      {view.why ? <p className="mc-text mc-arc-why" data-testid="memory-archive-why">{view.why}</p> : null}
+      {view.items.length || view.keep ? (
+        <div className={`mc-arc-grid${hasKeep ? ' paired' : ''}`}>
+          {view.items.length ? <ArchiveColumn tone="drop" badge="将收起" entries={view.items} crossScope={view.crossScope} /> : null}
+          {view.keep ? <ArchiveColumn tone="keep" badge="将保留" entries={[view.keep]} crossScope={view.crossScope} /> : null}
+        </div>
+      ) : null}
+      {source}
+      <div className="mc-rv-acts">
+        <button type="button" className="mc-btn pri" disabled={busy} onClick={() => void ctx.run(r.key, acceptOp(r), '已采纳')}>采纳</button>
+        <button type="button" className="mc-btn" disabled={busy} onClick={() => void ctx.run(r.key, rejectOp(r), '已不要')}>不要</button>
+      </div>
+      <ReceiptLine r={rc} />
+    </li>
+  );
+};
+
 /** 待审核的一条。here：画在「工作空间」页上（常用路径建议不再给「去工作空间」） */
 export const ReviewCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx; here?: boolean }> = ({ r, ctx, here }) => {
   const p: MemoryReviewPath | null = pathOf(r);
   if (p) return <PathReviewCard r={r} p={p} ctx={ctx} here={here} />;
+  if (r.type === 'archive') return <ArchiveReviewCard r={r} ctx={ctx} />;
   return <PlainReviewCard r={r} ctx={ctx} />;
 };
 

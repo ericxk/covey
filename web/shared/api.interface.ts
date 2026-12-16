@@ -4428,6 +4428,10 @@ export interface MemoryReviewItem {
   suggest: { kind: MemoryKind; scope: MemoryScope; project_key?: string; grant?: string };  // grant：放行类，涉及要用户点头的哪类事
   conflict_with?: string;
   items?: MemoryEntry[];    // 推断全局：先在原处照做的那一条；迁移项：带过来的那一条；archive（v56）：建议收起的那几条
+  /** type 是 archive 且为重复或相反时：留下的那一条完整条目；旧记录或过时类不带 */
+  keep?: MemoryEntry;
+  /** type 是 archive 时：不含内部短码的单独理由句；旧记录不带（回退读 text） */
+  why?: string;
   created_at: number;
   /** type 是 path 时（T994）：要对哪个常用路径做什么；旧 Covey 不推 */
   path?: MemoryReviewPath;

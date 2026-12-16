@@ -115,11 +115,12 @@ const inUse = (e: Pick<MemoryEntry, 'status'>): boolean => e.status === 'active'
 const isShelved = (e: Pick<MemoryEntry, 'kind' | 'status'>): boolean => e.kind !== 'decision' && (e.status === 'archived' || e.status === 'void');
 
 /* ---------- 每行的小标签 ---------- */
-const BY_WORD: Record<string, string> = {
-  owner: '你定的', lead: '负责人记的', butler: '管家记的', learn: '自动学的', import: '导入的', bridge: 'Covey 记的', web: '你定的',
+const SUMMARY_WORD: Record<string, string> = {
+  lead: '负责人记的', butler: '管家记的', learn: '自动学的', import: '导入的', bridge: 'Covey 记的',
 };
-/** 谁定的：用户原话是“你定的”，别的写谁记的 */
-const saidWord = (e: Pick<MemoryEntry, 'said' | 'by'>): string => (e.said === 'owner' ? '你定的' : BY_WORD[e.by] ?? '它总结的');
+/** 谁定的：用户亲口说或确认过的是“你定的”，其余按记录来源写（负责人记的、管家记的、自动学的……） */
+export const saidWord = (e: Pick<MemoryEntry, 'said' | 'by'>): string =>
+  (e.said === 'owner' ? '你定的' : SUMMARY_WORD[e.by] ?? '助理总结的');
 /** 搜索结果里写它属于哪一组：全局、专项「名」、话题 T12 */
 function groupWord(e: Pick<MemoryEntry, 'scope' | 'project_key' | 'topic_number' | 'topic_key'>, pool: Pick<Pool, 'projects' | 'topics'>): string {
   if (e.scope === 'global') return '全局';
@@ -471,6 +472,51 @@ export function reviewTag(r: Pick<MemoryReviewItem, 'type' | 'suggest'>): { word
 export const isWorkspaceReview = (r: Pick<MemoryReviewItem, 'type'>): boolean => r.type === 'path' || r.type === 'env';
 /** 专项页的待审核：建议的去处是这个专项的那几条（迁移项照旧折成组） */
 export const reviewOf = (rows: MemoryReviewItem[], scope: string): MemoryReviewItem[] => rows.filter((r) => reviewScope(r) === scope);
+
+export interface ArchiveEntryView {
+  key: string;
+  text: string;
+  source: string;
+  owner: boolean;
+  scopeLabel: string;
+  kindLabel: string;
+}
+export interface ArchiveReviewView {
+  title: string;
+  why: string;
+  items: ArchiveEntryView[];
+  keep: ArchiveEntryView | null;
+  crossScope: boolean;
+}
+/** 收起建议（type === 'archive'）的展示模型：理由优先 why（缺省回退 text），
+ *  每条展示完整正文（e.text，空时兜底 e.title）与来源标签，跨范围或非全局时标明范围，不向界面暴露短码 */
+export function archiveReviewOf(
+  r: Pick<MemoryReviewItem, 'title' | 'text' | 'why' | 'items' | 'keep'>,
+  pool: Pick<Pool, 'projects' | 'topics'>,
+): ArchiveReviewView {
+  const items: MemoryEntry[] = r.items ?? [];
+  const keep: MemoryEntry | undefined = r.keep;
+  const scopes = new Set<string>(items.map((e) => scopeOfEntry(e)));
+  if (keep) scopes.add(scopeOfEntry(keep));
+  const crossScope: boolean = scopes.size > 1;
+  const toView = (e: MemoryEntry): ArchiveEntryView => ({
+    key: e.key,
+    text: (e.text ?? '').trim() || (e.title ?? '').trim(),
+    source: saidWord(e),
+    owner: e.said === 'owner',
+    scopeLabel: crossScope || e.scope !== 'global' ? groupWord(e, pool) : '',
+    kindLabel: e.kind === 'rule' ? '' : KIND_WORD[e.kind] ?? '',
+  });
+  const title: string = (r.title ?? '').trim() || '建议收起';
+  const rawWhy: string = (r.why ?? '').trim() || (r.text ?? '').trim();
+  return {
+    title,
+    why: rawWhy && rawWhy !== title ? rawWhy : '',
+    items: items.map(toView),
+    keep: keep ? toView(keep) : null,
+    crossScope,
+  };
+}
 
 /* ---------- 15 个动作 ---------- */
 type Extra = Omit<MemoryEditPayloadV43, 'v' | 'action' | 'keys'>;
