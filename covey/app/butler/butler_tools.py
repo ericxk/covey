@@ -440,9 +440,10 @@ def topics_list(env, request):
     unseen = pins.board_results(state, chat, now, read)[0]
     # (group, moved, its row or None, topic id): a row is made (its topic.json read) only when the query needs its words
     # or it is among those shown.
+    lead_ids = _lead_topic_ids(state, chat)
     rows = []
     for topic_id in (set(records) | set(questions)):
-        if butler.is_butler_topic(topic_id, chat) or projects.is_lead_topic(state, topic_id, chat):
+        if butler.is_butler_topic(topic_id, chat) or topic_id in lead_ids:
             continue
         mine, asked = records.get(topic_id, []), questions.get(topic_id, [])
         group, groups, moved = topic_place(topic_id, mine, asked, unseen, now)
@@ -471,7 +472,8 @@ def topics_list(env, request):
     rows.sort(key=lambda item: (order[item[0]], -item[1]))
     archived, unread = [], 0
     if wanted == "all":
-        archived, unread = archived_rows(env, chat, set(records) | set(questions), query, limit - len(rows), unseen, now)
+        archived, unread = archived_rows(env, chat, set(records) | set(questions), query, limit - len(rows), unseen, now,
+                                         lead_ids=lead_ids)
     total = len(rows) + len(archived) + unread
     shown = [row or topic_row(env, topic_id, records.get(topic_id, []), questions.get(topic_id, []), unseen, now)[0]
              for _, _, row, topic_id in rows[:limit]] + archived[:max(0, limit - len(rows))]
@@ -488,13 +490,31 @@ def topics_list(env, request):
     return reply(True, "\n".join(lines) + more + lead_note, total=total, shown=len(shown))
 
 
-def archived_rows(env, chat, listed, query, room, unseen, now) -> tuple[list, int]:
+def _lead_topic_ids(state: Path, chat: str) -> set[str]:
+    """Lead topic IDs of projects in ``chat`` read once from project records so ``topics_list`` avoids per-topic disk reads."""
+    if not projects.enabled():
+        return set()
+    ids: set[str] = set()
+    for rec in projects.records(state, chat, readonly=True):
+        if not isinstance(rec, dict):
+            continue
+        lid = str(rec.get("lead_topic_id") or "")
+        if lid:
+            ids.add(lid)
+        elif rec.get("id"):
+            ids.add(projects.lead_topic_id(chat, str(rec["id"])))
+    return ids
+
+
+def archived_rows(env, chat, listed, query, room, unseen, now, *, lead_ids=None) -> tuple[list, int]:
     """(rows, how many more) of topics_list's group all for ``chat``'s topics quiet a month whose records all went to
     jobs/archive/ (core/job_archive.py), the newest first, those in ``listed`` left out: the first ``room`` of those that match
     ``query`` as rows, each with its latest turn read where it is, and how many others match (told from topic.json alone)."""
+    if lead_ids is None:
+        lead_ids = _lead_topic_ids(Path(env.state_dir), chat)
     rows, count = [], 0
     for topic_id, _ in sorted(job_archive.topics_of(env.state_dir, {chat})[0].items(), key=lambda item: -item[1][1]):
-        if topic_id in listed or butler.is_butler_topic(topic_id, chat) or projects.is_lead_topic(env.state_dir, topic_id, chat):
+        if topic_id in listed or butler.is_butler_topic(topic_id, chat) or topic_id in lead_ids:
             continue
         if query:  # Its topic.json only to match: its row (``topic_row``) reads it for itself.
             data = topic_data(env, topic_id)

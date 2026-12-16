@@ -1402,6 +1402,8 @@ def _walk_target_job(state: Path, entry: dict) -> tuple[dict, list[str]]:
             if _steered_held_for_question(state, out):
                 # Busy target turn paused on its own unrelated question before reading our steered ask:
                 # keep queued until the held note is claimed by the next turn; never leak unrelated question headers.
+                if walked and walked[-1] == job_k:
+                    walked.pop()
                 out["phase"] = "queued"
                 out.pop("waiting_question", None)
                 return out, walked
@@ -1507,8 +1509,12 @@ def linked_lead_turns(state_dir, source_project_id: str, chat_id: str = "") -> d
             # never retain the unrelated busy turn or walk backward into its private prior history.
             is_steered = bool(resolved.get("steered")) or bool(tp.get("steered"))
             if is_steered:
-                if not walked and resolved_key and _steered_held_for_question(state, resolved):
-                    keys.discard(resolved_key)
+                if _steered_held_for_question(state, tp) or _steered_held_for_question(state, resolved):
+                    orig_key = str(tp.get("job_key") or "")
+                    if orig_key:
+                        keys.discard(orig_key)
+                    if resolved_key and (resolved_key == orig_key or _target_phase(resolved) == "queued"):
+                        keys.discard(resolved_key)
             elif resolved_key:
                 for ck, crecord in _lead_turn_chain(state, resolved_key):
                     keys.add(ck)
