@@ -622,6 +622,7 @@
 | `core/run_dir.py` | The run directory of a job handed to a task runner, `<state>/runs/<job>/` |
 | `core/same_account.py` | Which providers of a Harness are one account |
 | `core/saved_results.py` | Private saved replies |
+| `core/scan_io.py` | What the read-only daily scans of a state directory share |
 | `core/scheduler.py` | Bounded concurrency across topics |
 | `core/scheduler_failover.py` | Runtime failover state and multi-subpool matching for scheduler roles (butler and project leads) |
 | `core/schedules.py` | 周期任务 (COVEY_SCHEDULES, on unless 0 |

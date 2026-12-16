@@ -20,6 +20,7 @@ from unittest import mock
 
 from covey.core import attention_scan as ats
 from covey.core import health_scan as hs
+from covey.core import roster
 from covey.core import turn_source as ts
 
 REPO = Path(__file__).resolve().parents[1]
@@ -34,6 +35,11 @@ SECRETS = ("工资表在哪-PROMPT-7f3a", "私密结论-FINAL-9c2e", "用户原�
 OPEN_ID = "ou_" + "0123456789abcdef" * 2
 OWNER_CHAT = "oc_" + "fedcba9876543210" * 2
 GROUP_CHAT = "oc_" + "1234123412341234" * 2
+OTHER_ACCOUNT_CHAT = "oc_" + "5678567856785678" * 2
+# What a record's harness_id may hold that is no Harness's name: none of it may come out.
+NOT_HARNESSES = ("abcdef0123456789abcdef0123456789", "/home/user/work/x", "bob:hunter2",
+                 "abcdefghijklmnopqrstuvwxyz01234", "lead-77", "answer-q9", "web-m1n2o3p4", "h13912345678",
+                 "abc123def456ghi789jkl0", "Claude", "")
 
 
 def at(month, day, hour=12, minute=0, second=0) -> float:
@@ -223,11 +229,31 @@ class FieldsTest(unittest.TestCase):
         counted = [raw["token"] for raw in STEERS if ats.steer_of(raw)]
         self.assertEqual(counted, ["s1", "s2", "s3", "s7", "s8"])
 
+    def test_a_harness_is_named_only_when_known_or_shaped_like_one(self):
+        for name in (*roster.HARNESSES, *roster.RETIRED, "maso"):  # maso: an extension's, no longer loaded
+            self.assertEqual(ats.harness_of(name), name)
+        for value in (*NOT_HARNESSES, None, 7, ["claude"]):
+            with self.subTest(value):
+                self.assertEqual(ats.harness_of(value), "?")
+        raw, _ = TURNS[0]
+        self.assertEqual(ats.turn_of({**raw, "harness_id": "lead-77"}, frozenset()).harness, "?")
+        self.assertEqual(ats.turn_of({key: value for key, value in raw.items() if key != "harness_id"},
+                                     frozenset()).harness, "?")
+        self.assertEqual(ats.card_of({**CARDS[0], "harness_id": "/home/user/work/x"}).harness, "?")
+
+    def test_a_card_s_kind_is_as_declared_and_a_wait_only_after_it_was_made(self):
+        raw = card("q9", A, at(12, 15, 10), (("k1", " Deploy "), ("k2", "made-up"), ("k3", None)), {},
+                   answered=at(12, 15, 9), party="owner")  # answered before it was made: another machine's clock
+        found = ats.card_of(raw)
+        self.assertEqual([kind for kind, _ in found.items], ["deploy", "unlabeled", "unlabeled"])
+        self.assertIsNone(found.waited)
+        self.assertEqual(ats.card_of({**raw, "answered_at": at(12, 15, 10)}).waited, 0)
+
     def test_how_each_turn_came_about(self):
         chats = frozenset({OWNER_CHAT})
         found = ats.Found(turns=tuple(sorted((turn for raw, _ in TURNS if (turn := ats.turn_of(raw, chats))),
                                              key=lambda turn: turn.job_id)),
-                          before=frozenset({E, J}), cards=(), steers=(), found_by="index", owner_chats=1)
+                          before=frozenset({E, J}), earlier=(), cards=(), steers=(), found_by="index", owner_chats=1)
         tally = ats.Tally(found)
         told = {turn.job_id: tally.source(turn) for turn in found.turns}
         for raw, expected in TURNS:
@@ -268,6 +294,18 @@ class StateCase(unittest.TestCase):
         for raw in STEERS:
             self.write("interaction-deliveries", f"{raw['token']}.json", raw, raw["saved_at"])
 
+    def add_jobs(self, *raws):
+        """Write job records and their index entries."""
+        path = self.state / "jobs" / ".index"
+        index = json.loads(path.read_text())
+        for raw in raws:
+            name = f"{raw['job_id']}.json"
+            self.write("jobs", name, raw, hs.epoch(raw["updated_at"]))
+            index["entries"][name] = [1, {"status": raw["status"], "updated_at": raw["updated_at"],
+                                          "topic_id": raw["topic_id"], "job_id": raw["job_id"],
+                                          "chat_id": raw["chat_id"]}]
+        path.write_text(json.dumps(index))
+
     def write(self, folder, name, raw, mtime):
         path = self.state / folder / name
         path.write_text(json.dumps(raw, ensure_ascii=False))
@@ -301,8 +339,9 @@ class WindowsTest(StateCase):
         self.assertEqual(day["group"], {"active": 1, "touched": 1, "share": 1.0, "strict_touched": 0,
                                         "strict_share": 0.0})
         self.assertEqual(day["rooms"], {"owner_messages": 1, "answers": 1, "steers": 1})
+        # E's follow-up: its turn before is the index's, never read (11-01).
         self.assertEqual(day["followup"], {"total": 3, "topics": 3, "top10_share": 1.0, "topics_10plus": 0, "gap": {
-            "lt2m": 1, "lt15m": 0, "lt2h": 1, "lt24h": 0, "ge1d": 0, "unknown": 1}})
+            "lt2m": 1, "lt15m": 0, "lt2h": 1, "lt24h": 0, "ge1d": 1, "unknown": 0}})
         self.assertEqual(day["by_harness"], {"claude": {"turns": 10, "cards": 1, "topics": 6, "touched": 3},
                                              "codex": {"turns": 3, "cards": 0, "topics": 1, "touched": 1}})
 
@@ -326,11 +365,18 @@ class WindowsTest(StateCase):
         self.assertEqual((last["from"], last["to"], last["days"]), ("2026-12-09", "2026-12-15", 7))
         self.assertEqual((last["active"], last["touched"], last["strict_touched"]), (10, 7, 2))
         self.assertEqual(last["by_source"]["followup"], {"events": 6, "topics": 6})
+        # M's follow-up came while its turn before still changed (12-08 23:59:59, ten minutes): no gap, unknown; so is
+        # J's, its turns before archived.
+        self.assertEqual(last["followup"]["gap"], {"lt2m": 1, "lt15m": 0, "lt2h": 2, "lt24h": 0, "ge1d": 1,
+                                                   "unknown": 2})
         self.assertEqual(last["launches"], {"owner": 1, "relay": 0, "lead": 5})
         self.assertEqual((prev["from"], prev["to"]), ("2026-12-02", "2026-12-08"))
         self.assertEqual((prev["active"], prev["touched"], prev["strict_touched"]), (3, 2, 1))
         self.assertEqual(prev["launches"], {"owner": 0, "relay": 1, "lead": 1})
         self.assertEqual(prev["by_source"]["followup"], {"events": 1, "topics": 1})
+        # N's turn before, made ahead of every window but read, gives the gap of its follow-up on 12-05.
+        self.assertEqual(prev["followup"]["gap"], {"lt2m": 0, "lt15m": 0, "lt2h": 0, "lt24h": 0, "ge1d": 1,
+                                                   "unknown": 0})
         self.assertEqual(out["change"], {"share": round(0.7 - round(2 / 3, 4), 4),
                                          "strict_share": round(0.2 - round(1 / 3, 4), 4)})
         self.assertEqual([row["date"] for row in out["daily"]], [f"2026-12-{day:02d}" for day in range(9, 16)])
@@ -348,6 +394,19 @@ class WindowsTest(StateCase):
         self.assertEqual((out["windows"]["yesterday"]["active"], out["windows"]["yesterday"]["group"]["active"]), (0, 8))
         self.assertIn("没登记你的私聊会话（owner-identity.json、owner-chat.json），话题都算进了群聊", out["notes"])
 
+    def test_the_owner_s_chats_from_old_files_and_his_other_accounts(self):
+        # An old deployment: the bot's identity names the owner, owner-chat.json does not, so the identity it gives
+        # has no chat; owner-chat.json's is still his. His other account's private chat is his too.
+        (self.state / "bot-identity.json").write_text(json.dumps({"owner": OPEN_ID}))
+        (self.state / "owner-chat.json").write_text(json.dumps({"chat_id": OWNER_CHAT}))
+        (self.state / "owner-chats.json").write_text(json.dumps({"owner": OPEN_ID, "chats": {
+            "ou_" + "9" * 32: OTHER_ACCOUNT_CHAT, "ou_" + "8" * 32: "not a chat/id", "ou_" + "7" * 32: 5}}))
+        self.assertEqual(ats.owner_chats(self.state), frozenset({OWNER_CHAT, OTHER_ACCOUNT_CHAT}))
+        self.add_jobs(job(140, work("O"), at(12, 15, 9), key=mid(140), chat=OTHER_ACCOUNT_CHAT))
+        out = self.scan()
+        self.assertTrue(out["owner_chat_known"])
+        self.assertEqual((out["windows"]["yesterday"]["active"], out["windows"]["yesterday"]["group"]["active"]), (8, 1))
+
     def test_without_a_usable_index_the_files_mtime_says_and_the_note_says_so(self):
         (self.state / "jobs" / ".index").unlink()
         out = self.scan()
@@ -362,7 +421,21 @@ class WindowsTest(StateCase):
         with mock.patch.object(ats, "turn_of", side_effect=slow):
             out = self.scan(read_seconds=0.05)
         self.assertGreater(out["read"]["unread"], 0)
-        self.assertTrue(any(note.endswith("秒内没读完，计数偏少") for note in out["notes"]), out["notes"])
+        self.assertIn(f"{out['read']['unread']} 份记录到读取时限还没读完，计数偏少", out["notes"])
+
+    def test_in_the_health_scan_only_its_own_unread_and_failed_are_its(self):
+        reads = hs.Reads(10)
+        reads.unread, reads.failed, reads.error = 5, 2, "OSError"  # the health scan's own, before
+        out = ats.part(self.state, NOW, reads, hs.read_json(self.state / "jobs" / ".index"))
+        self.assertEqual((out["read"]["unread"], out["read"]["failed"], out["notes"]), (0, 0, []))
+        self.assertEqual(out["windows"], self.scan()["windows"])
+
+    def test_without_a_jobs_folder_it_says_so_and_nothing_else_of_jobs(self):
+        shutil.rmtree(self.state / "jobs")
+        out = self.scan()
+        self.assertEqual(out["read"]["found_by"], "none")
+        self.assertIn("没有 jobs 目录", out["notes"])
+        self.assertFalse([note for note in out["notes"] if "jobs/.index" in note], out["notes"])
 
     def test_a_record_that_is_not_json_is_counted_not_raised(self):
         (self.state / "questions" / "bad.json").write_text("{not json")
@@ -384,7 +457,7 @@ SHAPE_KEYS = {"version", "date", "owner_chat_known", "windows", "daily", "change
               "p90_min", "hours", "over_30min", "over_2h", "followup", "total", "top10_share", "topics_10plus", "gap",
               "by_harness", "found_by", "unread", "failed", "seconds",
               *ats.SOURCES, *ats.LAUNCHES, *ats.QUESTION_KINDS, *ats.PARTIES, *(name for name, _ in ats.GAPS), "ge1d",
-              "unknown", "claude", "codex"}
+              "unknown", *roster.HARNESSES, *roster.RETIRED, "?"}
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
@@ -408,6 +481,26 @@ class PrivacyTest(StateCase):
                      "/home/"):
             self.assertNotIn(gone, text)
         self.assertNotRegex(text, r"(?<![A-Za-z])(?:om|oc|ou)_")  # No Feishu message, chat or user id.
+
+    def test_what_a_record_says_its_harness_is_never_comes_out(self):
+        raws = [job(150 + n, work(chr(ord("a") + n)), at(12, 15, 9), PLAIN_LEAD, harness_id=value)
+                for n, value in enumerate(NOT_HARNESSES)]
+        self.add_jobs(*raws)
+        self.write("questions", "q8.json", card("q8", work("a"), at(12, 15, 10), (("v1", "deploy"),), {},
+                                                harness="bob:hunter2"), at(12, 15, 10))
+        out = self.scan()
+        harnesses = out["windows"]["yesterday"]["by_harness"]
+        self.assertEqual(set(harnesses), {"claude", "codex", "?"})
+        self.assertEqual((harnesses["?"]["turns"], harnesses["?"]["cards"]), (len(NOT_HARNESSES), 1))
+        self.walk(out)
+        text = json.dumps(out, ensure_ascii=False)
+        for gone in NOT_HARNESSES[:-1]:
+            self.assertNotIn(gone, text)
+
+    def test_the_health_scan_carries_it_as_the_script_prints_it(self):
+        report = hs.scan(hs.Places(state_dir=self.state, data_home=None, repos=()), now=NOW)
+        self.assertEqual(report["attention"]["windows"], self.scan()["windows"])
+        self.assertIn("attention", report["took_ms"])
 
     def test_the_briefing_carries_it_in_its_health_report_with_its_notes(self):
         (self.state / "owner-chat.json").unlink()
