@@ -19,8 +19,9 @@ What ``scan`` reads, each part on its own (a part that cannot be read says so in
 - ``memory_guard``: ``<data home>/bridge-services/memory-guard/events.jsonl`` (and ``events.1.jsonl``, the one before it)
   in the window, by kind, rule and result, without command lines or capture paths; a kill counts when it took.
 - ``repos``: ``git log`` of each repository given, in the window: short commit, time and subject.
-- ``attention``: 人参与率 of the whole days before (yesterday, the last seven and the seven before them), whatever the
-  window: core/attention_scan.py, under its own time limit; its notes are the report's too.
+
+人参与率 (``attention``, core/attention_scan.py, which reads with this module's readers) is added beside them by
+scripts/daily_health_scan.py.
 
 Times are China time (core/quiet_hours.py ``ZONE``), the briefing's date too. The briefing (``briefing``) and
 ``<state>/daily-briefings/`` (``config.json``, ``cooldown.json``, a briefing a day) are shared with the card that shows
@@ -965,13 +966,6 @@ def scan(places: Places, hours: float = HOURS, now: float | None = None, read_se
     started = time.monotonic()
     report["repos"] = [repo_part(Path(repo), since) for repo in places.repos]
     took["repos"] = round((time.monotonic() - started) * 1000)
-    # Imported here: core/attention_scan.py reads with this module's readers (Reads, job_names, epoch) at its top.
-    from covey.core import attention_scan
-
-    started = time.monotonic()
-    report["attention"] = attention_scan.scan(state_dir, now, read_seconds)
-    took["attention"] = round((time.monotonic() - started) * 1000)
-    notes += [f"人参与率：{note}" for note in report["attention"]["notes"]]
     report["took_ms"] = took
     report["notes"] = notes
     return report
