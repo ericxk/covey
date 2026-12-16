@@ -132,7 +132,7 @@
     width: 320px;
     max-width: calc(100vw - 32px);
     padding: var(--sp-3) var(--sp-4);
-    border: 1px solid var(--ui-line-strong);
+    border: 0;
     font-size: var(--fs-xs);
     line-height: 1.55;
   }
@@ -247,11 +247,30 @@
     color: var(--ui-warn-ink);
   }
 
+  .cv .wf-rank {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 22px;
+    height: 22px;
+    margin-top: 1px;
+    padding: 0 6px;
+    border-radius: var(--ui-r-pill);
+    background: var(--ui-surface);
+    border: 1px solid var(--ui-line);
+    color: var(--ui-ink-2);
+    font-family: var(--mono);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-semibold);
+    font-variant-numeric: tabular-nums;
+    flex: none;
+  }
+
   .cv .wf-rule-route {
     display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
+    align-items: flex-start;
+    flex-wrap: nowrap;
+    gap: 8px;
     min-width: 0;
     flex: 1;
     font-size: var(--fs-sm);
@@ -281,80 +300,24 @@
     flex: none;
   }
 
+  .cv .wf-move-btn {
+    min-width: 28px;
+    padding: 0 6px;
+  }
+
   .cv .wf-del-btn:hover:not(:disabled) {
     background: var(--ui-err-tint);
     color: var(--ui-err-ink);
   }
 
-  /* 内联规则编辑器（使用方案 A v2 凹槽底，不套双层阴影卡片） */
-  .cv .wf-editor {
-    padding: var(--sp-3);
-    border: 1px solid var(--ui-line-strong);
-    border-radius: var(--ui-r-ctl);
-    background: var(--ui-inset);
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-3);
-  }
-
-  .cv .wf-editor-head {
-    font-size: var(--fs-xs);
-    font-weight: var(--fw-semibold);
-    color: var(--ui-ink);
-  }
-
-  .cv .wf-editor-groups {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--sp-3);
-  }
-
-  .cv .wf-editor-group {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-    min-width: 0;
-  }
-
-  .cv .wf-group-lbl {
-    font-size: var(--fs-xs);
-    font-weight: var(--fw-medium);
-    color: var(--ui-ink-2);
-  }
-
-  .cv .wf-field {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
-    min-width: 0;
-  }
-
-  .cv .wf-field-lbl {
-    font-size: var(--fs-xs);
-    color: var(--ui-ink-3);
-  }
-
-  .cv .wf-select-trigger {
-    width: 100%;
-    min-width: 0;
-    background: var(--ui-surface);
-    box-shadow: var(--ui-shadow-hairline);
-  }
-
   .cv .wf-editor-err {
+    margin-top: var(--sp-2);
     padding: var(--sp-2) var(--sp-3);
     border-radius: var(--ui-r-chip);
     background: var(--ui-err-tint);
     color: var(--ui-err-ink);
     font-size: var(--fs-xs);
     line-height: var(--lh-note);
-  }
-
-  .cv .wf-editor-foot {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: var(--sp-2);
   }
 
   /* 冷却中的线路提醒区 */
@@ -468,7 +431,7 @@
 
   .cv.m .wf-add-btn,
   .cv.m .wf-act-btn,
-  .cv.m .wf-select-trigger {
+  .cv.m .wf-move-btn {
     min-height: var(--hit);
   }
 
@@ -480,7 +443,7 @@
 
     .cv .wf-add-btn,
     .cv .wf-act-btn,
-    .cv .wf-select-trigger {
+    .cv .wf-move-btn {
       min-height: var(--hit);
     }
   }
@@ -498,14 +461,6 @@
 
   .cv.m .wf-rule-acts {
     justify-content: flex-end;
-    gap: var(--hit-gap);
-  }
-
-  .cv.m .wf-editor-groups {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .cv.m .wf-editor-foot {
     gap: var(--hit-gap);
   }
 

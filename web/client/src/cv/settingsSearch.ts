@@ -178,7 +178,7 @@ export function searchGroups(
       add('topic', cfg.topic.title, 'topic', cfg.topic.note ?? '', rows(topicRows));
     }
     if (cfg.main) add('main', cfg.main.title, 'main', cfg.main.note ?? '', rows(cfg.main.rows));
-    if (cfg.backup) {
+    if (cfg.backup && !cfg.backup.unified) {
       add(
         'backup',
         cfg.backup.title || '管家与负责人备用',
@@ -192,13 +192,17 @@ export function searchGroups(
     add('more', '子 Agent', 'line', cfg.more_note ?? '', rows(cfg.more));
     if (cfg.worker_failover) {
       const wf = cfg.worker_failover;
+      const priorityMode: boolean = wf.mode === 'priority' || Array.isArray(wf.chain);
+      const wfChain = Array.isArray(wf.chain) ? wf.chain : [];
       const wfRules = Array.isArray(wf.rules) ? wf.rules : [];
-      const wfMax: number = wf.max_rules > 0 ? wf.max_rules : 2;
-      const ruleWords: string = wfRules
-        .map((r) => [r.from.label ?? r.from.model ?? r.from.harness, r.to.label ?? r.to.model ?? r.to.harness].filter(Boolean).join(' '))
-        .join(' ');
+      const wfCount: number = priorityMode ? wfChain.length : wfRules.length;
+      const wfMax: number = priorityMode ? (wf.max_chain && wf.max_chain > 0 ? wf.max_chain : 8) : (wf.max_rules > 0 ? wf.max_rules : 2);
+      const wfUnit: string = priorityMode ? '条顺位' : '条规则';
+      const routeWords: string = priorityMode
+        ? wfChain.map((c) => [c.label, c.model, c.harness].filter(Boolean).join(' ')).join(' ')
+        : wfRules.map((r) => [r.from.label ?? r.from.model ?? r.from.harness, r.to.label ?? r.to.model ?? r.to.harness].filter(Boolean).join(' ')).join(' ');
       const restingWords: string = (wf.resting ?? []).map((x) => x.label || x.model || x.harness).join(' ');
-      const wfTitle: string = wf.title || '普通话题自动备用';
+      const wfTitle: string = wf.title || (priorityMode ? '自动备用' : '普通话题自动备用');
       out.push({
         id: 'config:worker_failover',
         tab: 'config',
@@ -208,8 +212,8 @@ export function searchGroups(
         go: '去模型',
         note: [
           wf.note ?? '',
-          '受限自动备用 普通话题自动备用 干活话题备用池 备用池 自动换用备用模型 备用规则 规则说明 限流 额度 上游出错 切回原模型 冷却 暂时不会被切过去 安全拒答',
-          ruleWords,
+          '受限自动备用 自动备用 备用优先级 优先级 管家与负责人备用 普通话题自动备用 干活话题备用池 备用池 自动换用备用模型 备用规则 规则说明 限流 额度 上游出错 切回原模型 切回原主模型 冷却 暂时不会被切过去 安全拒答',
+          routeWords,
           restingWords,
         ].join(' '),
         items: [
@@ -218,16 +222,16 @@ export function searchGroups(
             key: 'wf:pool',
             label: wfTitle,
             value: wf.enabled
-              ? `已开启 · ${wfRules.length}/${wfMax} 条规则`
-              : wfRules.length > 0
-                ? `已关闭 · 已存 ${wfRules.length} 条规则，开启后生效`
-                : '已关闭 · 受限时按规则自动换用备用模型',
+              ? `已开启 · ${wfCount}/${wfMax} ${wfUnit}`
+              : wfCount > 0
+                ? `已关闭 · 已存 ${wfCount} ${wfUnit}，开启后生效`
+                : '已关闭 · 受限时按优先级自动换用备用模型',
             to: '/settings/config#worker-failover',
             hay: norm([
-              '受限自动备用 普通话题自动备用 干活话题备用池 备用池 备用规则 规则说明 自动换用备用模型 冷却 暂时不会被切过去 限流 额度 上游出错 切回原模型',
+              '受限自动备用 自动备用 备用优先级 优先级 管家与负责人备用 普通话题自动备用 干活话题备用池 备用池 备用规则 规则说明 自动换用备用模型 冷却 暂时不会被切过去 限流 额度 上游出错 切回原模型 切回原主模型',
               wfTitle,
               wf.note ?? '',
-              ruleWords,
+              routeWords,
               restingWords,
             ].join(' ')),
           },

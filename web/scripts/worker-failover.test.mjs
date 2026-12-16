@@ -300,7 +300,7 @@ test('建议 #5 与规则上限：旧规则原 Harness 停用时标出提醒、�
   // WorkerFailoverCard 保存路径仅校验当前编辑项，不调用整表 validateWorkerRules
   const cardSrc = readCv('settings/WorkerFailoverCard.tsx');
   assert.equal(cardSrc.includes('validateWorkerRules('), false);
-  assert.match(cardSrc, /workerRuleIssue\(rule, catalog\)/u);
+  assert.match(cardSrc, /chainItemIssue\(item, catalog\)/u);
 
   // 超 2 条上限、同模型拦截、同 Harness 通配放行、重源与非法预算仍照常拦截
   const r3 = { from: { harness: 'agy', model: 'gemini-4-neon' }, to: { harness: 'claude', model: 'claude-opus-5-5', effort: '' } };
@@ -409,11 +409,12 @@ test('页面接线、平常话文案与样式层/手机压缩/分屏防截断守
   for (const banned of ['切备规则', '已自动切备', '切备续跑', '暂不切入', '暂停切入', '一跳按钮', '原线路']) {
     assert.equal(combined.includes(banned), false, `不应出现自造简称或生硬说法：${banned}`);
   }
-  assert.match(cardSrc, /备用规则/u);
-  assert.match(cardSrc, /暂时不会被切过去/u);
+  assert.match(cardSrc, /备用优先级/u);
+  assert.match(cardSrc, /冷却期内不会被切过去/u);
   assert.match(cardSrc, /自动换用备用模型/u);
+  assert.match(cardSrc, /<ModelFields/u);
 
-  // 方案 A 两分区渐进收拢与减负守卫：默认模型 + 受限自动备用、辅助健康折叠、Base UI Popover 规则说明、关态收起与旧规则轻提示
+  // 方案 A 两分区渐进收拢与减负守卫：默认模型 + 受限自动备用、辅助健康折叠、Base UI Popover 规则说明、关态收起与旧顺位轻提示
   assert.match(configSrc, /<h3 className="st-h">默认模型<\/h3>/u);
   assert.match(configSrc, /<h3 className="st-h">受限自动备用<\/h3>/u);
   assert.match(configSrc, /<WorkerFailoverInfoPopover note=\{p\.worker_failover\.note\} backupTitle=\{backupTitle\} \/>/u);
@@ -429,7 +430,23 @@ test('页面接线、平常话文案与样式层/手机压缩/分屏防截断守
   assert.match(cardSrc, /<Popover>/u);
   assert.match(cardSrc, /<span>规则说明<\/span>/u);
   assert.match(cardSrc, /<Collapsible open=\{shownEnabled\}>/u);
-  assert.match(cardSrc, /已存 \$\{rules\.length\} 条规则，开启后生效/u);
+  assert.match(cardSrc, /已存 \$\{chain\.length\} 条顺位，开启后生效/u);
+
+  // 统一四级选型器与双层聚焦框修复守卫
+  const pluginCtrlSrc = readCv('settings/PluginSettingsControls.tsx');
+  const pluginDetailSrc = readCv('settings/PluginDetail.tsx');
+  const fieldsSrc = readCv('ModelFields.tsx');
+  assert.equal(pluginCtrlSrc.includes('执行引擎'), false, '插件模型选择器统一叫 Harness，不再叫执行引擎');
+  assert.match(pluginCtrlSrc, /<CatalogModelPicker/u);
+  assert.match(pluginCtrlSrc, /hideEffort=\{outputType === 'string'\}/u, '仅存 model 字符串时应隐藏思考预算，避免假可选');
+  assert.match(pluginDetailSrc, /field\.format === 'model'/u, '插件 format=model 字段应走统一模型选型器');
+  assert.match(fieldsSrc, /label="Harness"/u);
+  assert.match(fieldsSrc, /label="供应商"/u);
+  assert.match(fieldsSrc, /label="模型"/u);
+  assert.match(fieldsSrc, /label="思考预算"/u);
+  assert.match(fieldsSrc, /!hideEffort/u);
+  assert.match(configSrc, /const unifiedFailover: boolean = Boolean\(p\.backup\?\.unified \|\| p\.worker_failover\?\.mode === 'priority'\)/u);
+  assert.match(settingsCss, /\.cv \.st-gr\.cfg>\.st-cell \.st-sel:focus-visible\{outline:none\}/u);
 
   // 样式层、零裸色、左侧 2px 引导线、分屏现用模型优先展示与手机 390 44px 触控热区守卫
   assert.match(css, /@layer ui/u);
@@ -442,5 +459,67 @@ test('页面接线、平常话文案与样式层/手机压缩/分屏防截断守
   assert.match(css, /\.cv\.m \.wf-bar\s*\{[^}]*grid-template-areas:/u);
   assert.match(css, /\.cv\.m \.wf-restore-btn\s*\{[^}]*min-height:\s*var\(--hit\)/u);
   assert.match(css, /\.cv\.m \.wf-info-btn\s*\{[^}]*min-height:\s*var\(--hit\)/u);
-  assert.match(css, /\.cv\.m \.wf-add-btn,\s*\.cv\.m \.wf-act-btn,\s*\.cv\.m \.wf-select-trigger\s*\{[^}]*min-height:\s*var\(--hit\)/u);
+  assert.match(css, /\.cv\.m \.wf-add-btn,\s*\.cv\.m \.wf-act-btn,\s*\.cv\.m \.wf-move-btn\s*\{[^}]*min-height:\s*var\(--hit\)/u);
+});
+
+test('统一备用优先级链：默认草稿、防重、调序、目录告警、四级供应商展示与载荷构造', () => {
+  const catalog = [
+    {
+      harness: 'agy',
+      label: 'Antigravity',
+      providers: [
+        {
+          id: 'google',
+          label: 'Antigravity 自带',
+          own: true,
+          models: [{ id: 'gemini-4-neon', label: 'Gemini 4 Neon', default_effort: 'medium', efforts: [{ value: 'medium', label: 'medium' }, { value: 'high', label: 'high' }] }],
+        },
+        {
+          id: 'flux',
+          label: 'Flux',
+          own: false,
+          models: [{ id: 'flux/gemini-4-neon', label: 'Gemini 4 Neon', default_effort: 'medium', efforts: [{ value: 'medium', label: 'medium' }] }],
+        },
+      ],
+    },
+    {
+      harness: 'acp',
+      label: 'ACP',
+      providers: [
+        {
+          id: 'acme',
+          label: 'Acme',
+          own: false,
+          models: [{ id: 'acme/gemini-4-neon', label: 'Gemini 4 Neon', default_effort: 'medium', efforts: [{ value: 'medium', label: 'medium' }] }],
+        },
+      ],
+    },
+  ];
+  const first = WF.pickDefaultChainDraft(catalog, []);
+  assert.deepEqual(first, { harness: 'agy', provider: 'google', model: 'gemini-4-neon', effort: 'medium' });
+  const second = WF.pickDefaultChainDraft(catalog, [first]);
+  assert.deepEqual(second, { harness: 'agy', provider: 'flux', model: 'flux/gemini-4-neon', effort: 'medium' });
+  assert.equal(WF.formatChainItem(first, catalog), 'Antigravity · Gemini 4 Neon · medium');
+  assert.equal(WF.formatChainItem(second, catalog), 'Antigravity · Flux · Gemini 4 Neon · medium');
+  assert.equal(WF.formatChainItem({ harness: 'acp', provider: 'acme', model: 'acme/gemini-4-neon', effort: 'medium' }, catalog), 'ACP · Acme · Gemini 4 Neon · medium');
+
+  assert.equal(WF.validateChainDraft(first, [first], catalog), '该模型已在备用优先级列表中，无需重复添加');
+  assert.equal(WF.validateChainDraft(first, [first], catalog, { editIndex: 0 }), null);
+  assert.equal(WF.validateChainDraft(second, [first], catalog), null);
+
+  const moved = WF.reorderChain([first, second], 1, 0);
+  assert.deepEqual(moved.map((x) => x.model), ['flux/gemini-4-neon', 'gemini-4-neon']);
+  assert.deepEqual(
+    WF.workerChainPayload(moved),
+    {
+      what: 'row',
+      kind: 'bridge_worker_backup_rules',
+      option: JSON.stringify([
+        { harness: 'agy', model: 'flux/gemini-4-neon', effort: 'medium' },
+        { harness: 'agy', model: 'gemini-4-neon', effort: 'medium' },
+      ]),
+    },
+  );
+  assert.match(WF.chainItemIssue({ harness: 'missing', model: 'x', effort: '' }, catalog) ?? '', /当前未启用/u);
+  assert.equal(WF.chainItemIssue(first, catalog), null);
 });

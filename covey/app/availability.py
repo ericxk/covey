@@ -12,7 +12,7 @@ from covey.core.loops import every
 from covey.core.state import read_json, write_json
 from covey.core.roster import HARNESSES
 from covey.core.process import device_of
-from covey.core import gateways
+from covey.core import gateways, providers
 from covey.core.result import ERROR_CODES
 
 # `claude auth status` takes 1.0-2.0 s before every Claude task (S33). A passing one is reused this long:
@@ -116,16 +116,25 @@ NOT_NOW = frozenset({"rate_limited", "server_fault", "quota_exhausted", "model_b
 NOT_NOW_SECONDS = 900
 
 
-def usable(runtime, state, name, now=None) -> bool:
-    """Whether the Harness ``name`` may take a task now, as far as the Bridge knows without asking it: the availability
-    watch's last preflight (runtime.availability_health) does not say it is unavailable, and its latest task did not
-    fail in the last NOT_NOW_SECONDS with a limit or a login error (NOT_NOW; a later answer on it clears that). A
-    Harness never sampled or seen counts as usable."""
+def usable(runtime, state, name, now=None, *, model: str = "") -> bool:
+    """Whether Harness ``name`` (optionally scoped to ``model``'s provider) may take a task now: preflight does not report
+    unavailable, and the latest observed task on that Harness (or that provider when ``model`` is named) did not fail in the
+    last NOT_NOW_SECONDS with a limit or login error (NOT_NOW). Unseen Harnesses/providers count as usable."""
+    target_prov = providers.provider_of(name, model) if model else None
     preflight = ((getattr(runtime, "availability_health", None) or {}).get("preflight") or {}).get(name) or {}
     if preflight.get("status") == "unavailable":
-        return False
+        external_gw = target_prov is not None and bool(target_prov.prefix) and not bool(target_prov.own_login)
+        if not (external_gw and preflight.get("reason") == "authentication"):
+            return False
     now = time.time() if now is None else now
     rows = [row for row in snapshot(state) if row.get("backend") == name and isinstance(row.get("checked_at"), (int, float))]
+    if model and target_prov is not None:
+        table = providers.providers()
+        rows = [
+            row for row in rows
+            if (prov := providers.provider_of(name, str(row.get("model") or ""), table=table)) is not None
+            and prov.key == target_prov.key
+        ]
     latest = max(rows, key=lambda row: row["checked_at"], default=None)
     return not (latest and latest.get("status") == "failed" and latest.get("error") in NOT_NOW
                 and now - latest["checked_at"] < NOT_NOW_SECONDS)

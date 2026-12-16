@@ -262,21 +262,18 @@ const SchemaFieldRow: React.FC<{
       />
     );
   } else if (field.type === 'string' && field.format === 'model') {
-    const cur: string = typeof effectiveVal === 'string' ? effectiveVal : '';
-    const hasCur: boolean = !cur || modelOptions.some((m) => m.value === cur);
     control = (
-      <select
-        className={`plg-select${error ? ' err' : ''}`}
-        value={cur}
+      <PluginModelBindingPicker
+        title={field.title || path}
+        value={effectiveVal}
+        outputType="string"
+        catalog={modelCatalog}
+        fallbackOptions={modelOptions}
         disabled={locked}
-        aria-label={field.title}
-        onChange={(e: React.ChangeEvent<HTMLSelectElement>) => onChange(e.target.value)}
-      >
-        {modelOptions.map((m) => (
-          <option key={m.value || '__default__'} value={m.value}>{m.label}</option>
-        ))}
-        {!hasCur ? <option value={cur}>{cur}</option> : null}
-      </select>
+        hasErr={Boolean(error)}
+        testId={`plugin-field-model-${path}`}
+        onChange={(next) => onChange(next)}
+      />
     );
   } else if (field.type === 'string' && (field.enum?.length || field.oneOf?.length)) {
     const opts: Array<{ value: string; label: string }> = field.oneOf?.length

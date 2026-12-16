@@ -130,16 +130,20 @@
   .cv .st-pickw{position:relative}
   .cv .st-pick{display:inline-flex;align-items:center;gap:6px;max-width:100%;height:32px;padding:0 28px 0 12px;border:1px solid var(--ui-line-strong);border-radius:var(--ui-r-ctl);background:var(--ui-surface) no-repeat right 8px center/12px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%23858d9d' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");color:var(--ui-ink);font-size:13px;white-space:nowrap;cursor:pointer;overflow:hidden;text-overflow:ellipsis}
   .cv .st-pick.on{border-color:var(--ui-brand)}
+  .cv .st-pick.err{border-color:var(--ui-err)}
+  .cv .st-pick:disabled{opacity:.55;cursor:default}
   .cv .st-pick b{font-weight:500;overflow:hidden;text-overflow:ellipsis}
   .cv .st-pick-r{color:var(--ui-ink-3);overflow:hidden;text-overflow:ellipsis}
   .cv .st-pick-r i{font-style:normal;margin:0 4px 0 0}
   .cv .st-pick-s{font-style:normal;font-size:12px;color:var(--ui-ink-3)}
-  .cv .st-popx{width:440px;max-width:calc(100vw - 16px);max-height:min(70dvh,var(--available-height,70dvh));padding:12px;border:1px solid var(--ui-line-strong);border-radius:var(--ui-r-card);background:var(--ui-surface);box-shadow:var(--ui-shadow-overlay);overflow-y:auto}
+  .cv .st-popx{width:440px;max-width:calc(100vw - 16px);max-height:min(70dvh,var(--available-height,70dvh));padding:12px;border:0;border-radius:var(--ui-r-card);background:var(--ui-surface);box-shadow:var(--ui-shadow-overlay);overflow-y:auto}
   .cv .st-popx-h{margin:0 4px 8px;font-size:13px;font-weight:600;color:var(--ui-ink)}
   .cv .st-popx .st-list,.cv .st-pick-sheet .st-list{border:0;border-radius:0;background:none;overflow:visible}
   .cv .st-popx .st-gr.cfg,.cv .st-pick-sheet .st-gr.cfg{grid-template-columns:1fr;padding:0;border-top:0;gap:8px}
   .cv .st-popx .st-gr.cfg>.st-cell,.cv .st-pick-sheet .st-gr.cfg>.st-cell{grid-column:auto;border:1px solid var(--ui-line);border-radius:var(--ui-r-ctl);background:var(--ui-field)}
   .cv .st-popx .st-eff,.cv .st-pick-sheet .st-eff{margin:12px 4px 0;padding-top:12px;border-top:1px solid var(--ui-line)}
+  .cv .st-popx-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid var(--ui-line)}
+  .cv .st-popx-foot.end{justify-content:flex-end}
 
   /* 行内轻回执浮条（不撑高设置行；成功 2.5s 自动收起，失败常驻红框） */
   .cv .st-selc .st-pop,.cv .st-pickw .st-pop,.cv .st-cell .st-pop,.cv .st-line .st-pop{position:absolute;left:auto;right:0;top:calc(100% + 4px);z-index:5;min-width:180px;max-width:320px;padding:6px 10px;border:1px solid var(--ui-err);border-radius:var(--ui-r-ctl);background:var(--ui-surface);color:var(--ui-err-ink);font-size:12px;line-height:1.5;box-shadow:var(--ui-shadow-btn);overflow-wrap:anywhere}
@@ -173,12 +177,13 @@
   .cv .st-gr.cfg>.st-cell .st-l,.cv .st-gr.cfg>.st-cell .lx-l{font-size:12px;line-height:1.2;color:var(--ui-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .cv .st-gr.cfg>.st-cell .st-c>:first-child,.cv .st-gr.cfg>.st-cell .lx-c>:first-child{justify-self:stretch;width:100%}
   .cv .st-gr.cfg>.st-cell .st-c>:not(:first-child),.cv .st-gr.cfg>.st-cell .lx-c>:not(:first-child){padding:0 8px 8px 0}
-  .cv .st-gr.cfg>.st-cell .st-sel{width:100%;height:32px;border:0;background-color:transparent;padding:0 20px 0 0;font-size:13px;background-position:right 6px center}
+  .cv .st-gr.cfg>.st-cell .st-sel{width:100%;height:32px;border:0;outline:none;background-color:transparent;padding:0 20px 0 0;font-size:13px;background-position:right 6px center}
+  .cv .st-gr.cfg>.st-cell .st-sel:focus-visible{outline:none}
   .cv .st-gr.cfg>.st-cell .st-opts{width:100%;height:32px;border:0;background:transparent;padding:2px 0}
   .cv .st-gr.cfg>.st-cell .st-opt{flex:1 1 0;min-width:0;height:26px;line-height:26px;padding:0 8px;font-size:12px}
   .cv .st-gr.cfg>.st-cell .st-opt.on{background:var(--ui-brand-tint)}
   .cv .st-gr.cfg>.st-cell .st-one{display:block;width:100%;line-height:32px;text-align:left;font-size:13px}
-  .cv .st-gr.cfg>.st-cell:focus-within{border-color:var(--ui-brand)}
+  .cv .st-gr.cfg>.st-cell:focus-within{border-color:var(--ui-brand);box-shadow:0 0 0 1px color-mix(in srgb,var(--ui-brand) 30%,transparent)}
   @container (min-width:640px){
     .cv .st-gr.cfg{grid-template-columns:repeat(4,minmax(0,1fr))}
     .cv .st-gr.cfg>.st-cell.wd{grid-column:auto}

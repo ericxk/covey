@@ -113,7 +113,7 @@
 /* 放不下时先截前一段（主目录 x / 仓库 a、b），Harness 和模型名那段留全；只有它自己都放不下才截它 */
 .cv .cfg-where{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .cv .cfg-eng{flex:0 0 auto;max-width:100%;overflow:hidden;text-overflow:ellipsis}
-.cv .cfg-pop{position:absolute;left:0;right:0;bottom:calc(100% + 8px);z-index:30;max-height:min(70vh,620px);overflow-y:auto;border-radius:12px;border:1px solid var(--line2);background:var(--s1);box-shadow:0 18px 48px -12px rgba(0,0,0,.55);padding:10px 12px 0}
+.cv .cfg-pop{position:absolute;left:0;right:0;bottom:calc(100% + 8px);z-index:30;max-height:min(70vh,620px);overflow-y:auto;border-radius:var(--ui-r-card);border:0;background:var(--ui-surface);box-shadow:var(--ui-shadow-overlay);padding:12px 12px 0}
 .cv .cfg-head{display:flex;align-items:baseline;gap:10px;padding:0 0 6px;font-size:13px;color:var(--t1)}
 .cv .cfg-head .t3{font-size:12px}
 .cv .cfg-pop .lx-panel{padding:0;border:0;background:transparent}

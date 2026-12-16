@@ -551,11 +551,12 @@ def proxy_replacement_page(state_dir) -> dict | None:
 
 def build_model_catalog(choices: dict) -> list[dict]:
     """Build a compact 4-level Harness -> provider -> model -> effort tree from ``available_models`` choices (U5: no Default/推荐)."""
-    from covey.core import menu_choice
+    from covey.core import menu_choice, providers as core_providers
 
     named = menu_choice.explicit(choices or {})
     if not named:
         return []
+    table = core_providers.providers()
     harnesses, _, _ = menu_choice.tiers(named, next(iter(named)).partition(":")[0])
     catalog: list[dict] = []
     for harness_id, harness_label in harnesses.items():
@@ -564,9 +565,13 @@ def build_model_catalog(choices: dict) -> list[dict]:
         for prov_id, prov_label in providers.items():
             _, _, models = menu_choice.tiers(named, harness_id, prov_id)
             model_rows: list[dict] = []
+            own_provider = False
             for key, model_label in models.items():
                 entry = named.get(key) or {}
                 model_id = key.partition(":")[2] or key
+                if not model_rows:
+                    prov_meta = core_providers.provider_of(harness_id, model_id, table=table)
+                    own_provider = prov_meta is None or not bool(prov_meta.prefix)
                 efforts = [
                     {"value": val, "label": lbl}
                     for val, lbl in menu_choice.plain_budgets(entry)
@@ -585,7 +590,7 @@ def build_model_catalog(choices: dict) -> list[dict]:
                     **({"runs": runs} if runs else {}),
                 })
             if model_rows:
-                prov_rows.append({"id": prov_id, "label": prov_label, "models": model_rows})
+                prov_rows.append({"id": prov_id, "label": prov_label, "own": own_provider, "models": model_rows})
         if prov_rows:
             catalog.append({"harness": harness_id, "label": harness_label, "providers": prov_rows})
     return catalog
@@ -1332,75 +1337,135 @@ class WebSettings:
         return {"on": True, "rows": rows_of(own)}
 
     def backup(self, ctx, settings, choices) -> dict:
-        """配置's 管家与负责人备用 (optional failover model for butler and project leads) plus active failover status."""
+        """配置's active scheduler failover status plus legacy backup rows (unified into worker_failover priority chain)."""
         status = None
         if core_failover.path(ctx.state_dir).exists():
             apps = self.apps()
             primary = butler_harness.configured(ctx.state_dir, apps)
-            backup = butler_harness.backup_configured(ctx.state_dir, apps)
+            backups = butler_harness.backup_candidates(ctx.state_dir, apps)
             titles = {name: getattr(getattr(app, "spec", None), "title", name) for name, app in apps.items()}
             status = core_failover.status_view(
-                ctx.state_dir, primary, backup=backup, titles=titles, restore_kind=settings_rows.BACKUP_RESTORE,
+                ctx.state_dir, primary, backups=backups, titles=titles, restore_kind=settings_rows.BACKUP_RESTORE,
             )
         own = settings_rows.backup_setting_list(settings, choices, LIMIT)
         return {
             "title": settings_rows.BACKUP_TITLE,
             "note": settings_rows.BACKUP_NOTE,
+            "unified": True,
             "rows": rows_of(own),
             **({"status": status} if status is not None else {}),
         }
 
     def worker_failover(self, ctx, settings) -> dict:
-        """配置's 普通话题自动备用 (core/butler_settings.py WorkerFailover; docs/web.md): its two switches (``enabled``,
-        ``on_refusal``), its ``rules`` ({from, to}, each side with the ``label`` cards name it by), at most ``max_rules``, the
-        row ``kinds`` that change them and 切回原模型, and the routes ``resting`` now (core/worker_failover.py rest). The page
-        picks the models from ``model_catalog``."""
+        """配置's 受限自动备用 (core/butler_settings.py WorkerFailover; unified priority chain for butler, leads and
+        ordinary topics): switches (``enabled``, ``on_refusal``), ordered ``chain`` ({harness, provider, model, effort,
+        label}) up to ``max_chain``, legacy ``rules`` kept for older web pages, row ``kinds``, and routes ``resting``
+        now via ``rests()`` so split ACP family keys stay merged."""
+        from covey.core import providers as core_providers
+
         pool = settings.worker_failover
+        table = core_providers.providers()
+        chain_routes = butler_settings.failover_chain_of(settings)
+        chain = []
+        for route in chain_routes:
+            prov = core_providers.provider_of(route.harness, route.model, table=table)
+            item = {"harness": route.harness, "model": route.model, "effort": route.effort,
+                    "provider": prov.key if prov is not None else ""}
+            item["label"] = worker_failover.label_of(item)
+            chain.append(item)
         rules = [{side: {**route, "label": worker_failover.label_of(route)} for side, route in rule.items()}
                  for rule in butler_settings.worker_rules_json(pool.rules)]
         now = time.time()
         resting = [{"harness": str(entry.get("harness") or ""), "model": str(entry.get("model") or ""),
                     "label": worker_failover.label_of(entry), "code": str(entry.get("code") or ""),
                     "until": float(entry.get("until") or 0)}
-                   for entry in (read_object(worker_failover.pool_rules.path(ctx.state_dir)).get("resting") or {}).values()
-                   if isinstance(entry, dict) and float(entry.get("until") or 0) > now]
-        return {"title": settings_rows.WORKER_TITLE, "note": settings_rows.WORKER_NOTE, "enabled": pool.enabled,
-                "on_refusal": pool.on_refusal, "rules": rules, "max_rules": butler_settings.WORKER_RULES_MAX,
+                   for entry in worker_failover.pool_rules.rests(ctx.state_dir, now=now).values()]
+        return {"title": settings_rows.WORKER_TITLE, "note": settings_rows.WORKER_NOTE, "mode": "priority",
+                "enabled": pool.enabled, "on_refusal": pool.on_refusal,
+                "chain": chain, "max_chain": butler_settings.FAILOVER_CHAIN_MAX,
+                "rules": rules, "max_rules": butler_settings.WORKER_RULES_MAX,
                 "kinds": {"enabled": settings_rows.WORKER_BACKUP, "on_refusal": settings_rows.WORKER_BACKUP_REFUSAL,
                           "rules": settings_rows.WORKER_BACKUP_RULES, "restore": settings_rows.WORKER_BACKUP_RESTORE},
                 "resting": resting}
 
+    def _legacy_fallback_for(self, enabled: bool, chain: tuple) -> butler_settings.FallbackChoice:
+        """Conservative legacy ``fallback`` mirror for rollback safety: first route whose Harness takes Bridge tools
+        while enabled, else cleared so an older release never switches unexpectedly."""
+        if not enabled or not chain:
+            return butler_settings.FallbackChoice()
+        apps = self.apps()
+        for route in chain:
+            if butler_harness.takes_tools(apps.get(route.harness)):
+                return butler_settings.FallbackChoice(route.harness, route.model, route.effort)
+        return butler_settings.FallbackChoice()
+
     def apply_worker(self, ctx, kind, option) -> str:
-        """A row of 干活话题备用池 (settings_rows.WORKER_KINDS): a switch on or off, the whole list of rules as JSON (each
-        target a model on the menu, its budget one that model offers), or 切回原模型 of the topic ``option``; the receipt.
-        ValueError for one that does not read."""
+        """A row of 受限自动备用 (settings_rows.WORKER_KINDS): toggle switch, priority chain JSON (or legacy mapping
+        rules JSON from an older page), or 切回原模型 of topic ``option``; returns the receipt."""
         if kind == settings_rows.WORKER_BACKUP_RESTORE:
             topic = read_object(topic_file(ctx.state_dir, option)) if TOPIC_KEY.fullmatch(option) else {}
             if not topic:
                 raise ValueError("没有这个话题")
             return worker_failover.restore(self.env.topics, ctx.state_dir, option, str(topic.get("chat_id") or ""))
+        sync_fallback = False
         if kind == settings_rows.WORKER_BACKUP_RULES:
             try:
-                rules = butler_settings.worker_rules(json.loads(option))
+                raw = json.loads(option)
             except ValueError:
-                rules = None
-            if rules is None:
-                raise ValueError(f"规则不对：最多 {butler_settings.WORKER_RULES_MAX} 条，每条写原模型的 Harness（模型可空，空是这个 "
-                                 "Harness 的所有模型）和备用模型的 Harness、模型，两边不能是同一个")
-            field = {"rules": self.check_worker_rules(ctx, rules)}
+                raw = None
+            is_legacy = isinstance(raw, list) and any(isinstance(item, dict) and "from" in item for item in raw)
+            if is_legacy:
+                rules = butler_settings.worker_rules(raw)
+                if rules is None:
+                    raise ValueError(f"规则不对：最多 {butler_settings.WORKER_RULES_MAX} 条，每条写原模型的 Harness（模型可空，空是这个 "
+                                     "Harness 的所有模型）和备用模型的 Harness、模型，两边不能是同一个")
+                field = {"rules": self.check_worker_rules(ctx, rules), "chain": ()}
+            else:
+                chain = butler_settings.worker_chain(raw)
+                if chain is None:
+                    raise ValueError(f"备用优先级不对：最多 {butler_settings.FAILOVER_CHAIN_MAX} 条，每条需选定 Harness 和模型且不能重复")
+                field = {"chain": self.check_worker_chain(ctx, chain), "rules": ()}
+                sync_fallback = True
         elif option in ("on", "off"):
             field = {"enabled" if kind == settings_rows.WORKER_BACKUP else "on_refusal": option == "on"}
+            sync_fallback = kind == settings_rows.WORKER_BACKUP
         else:
             raise ValueError("只能是 on 或 off")
 
         def decide(saved):
-            moved = dataclasses.replace(saved.worker_failover, **field)
-            return {} if moved == saved.worker_failover else {"worker_failover": moved}
+            pool = saved.worker_failover
+            if kind == settings_rows.WORKER_BACKUP and field.get("enabled") and not pool.chain and not pool.rules:
+                derived = butler_settings.failover_chain_of(saved)
+                if derived:
+                    pool = dataclasses.replace(pool, chain=derived)
+            moved = dataclasses.replace(pool, **field)
+            changes = {} if moved == saved.worker_failover else {"worker_failover": moved}
+            if sync_fallback and (kind == settings_rows.WORKER_BACKUP_RULES or moved.chain or not moved.enabled):
+                legacy_fb = self._legacy_fallback_for(moved.enabled, moved.chain)
+                if legacy_fb != saved.fallback:
+                    changes["fallback"] = legacy_fb
+            return changes
         try:
             after = butler_settings.revise(ctx.state_dir, decide)
         except Unreadable:
             raise ValueError(butler_settings.UNREADABLE) from None
-        return "没有变化" if after is None else "已保存，下一次失败起按新的备用池处理"
+        return "没有变化" if after is None else "已保存，下一次受限时按新的备用优先级处理"
+
+    def check_worker_chain(self, ctx, chain) -> tuple:
+        """Validate every priority-chain route against enabled Harnesses, available catalog models and effort levels."""
+        apps, choices = self.apps(), self.choices(ctx)
+        saved = []
+        for number, route in enumerate(chain, 1):
+            if route.harness not in apps:
+                raise ValueError(f"第 {number} 顺位的 Harness {route.harness} 没启用")
+            entry = entry_of(choices, route.harness, route.model)
+            if entry is None:
+                raise ValueError(f"第 {number} 顺位的备用模型 {route.model} 不在模型目录里")
+            effort = "" if route.effort == "default" else route.effort
+            if effort and effort not in budgets.of(entry).levels:
+                raise ValueError(f"第 {number} 顺位的备用模型不支持思考预算 {effort}")
+            saved.append(dataclasses.replace(route, effort=effort))
+        return tuple(saved)
 
     def check_worker_rules(self, ctx, rules) -> tuple:
         """``rules`` as they are saved: a target's budget 'default' (模型自动管理, all the page offers for a model without levels,

@@ -123,6 +123,25 @@ def backup_configured(state_dir, apps) -> dict:
     return {"harness": fb.harness, "model": model, "effort": effort}
 
 
+def backup_candidates(state_dir, apps) -> list[dict]:
+    """Ordered backup {harness, model, effort} candidates for butler and project leads.
+
+    When unified failover (``worker_failover.enabled`` with a ``chain``) is active, returns every route of ``chain`` in
+    priority order (aligned with ordinary topics, without hardcoded Harness exclusions); otherwise falls back to the
+    legacy single ``fallback`` setting for configs written before priority chains."""
+    settings = butler_settings.load(state_dir)
+    pool = settings.worker_failover
+    if pool.enabled and pool.chain:
+        out = []
+        for route in pool.chain:
+            app = apps.get(route.harness)
+            model, effort = resolve_model(app, route.model, route.effort, state_dir=state_dir)
+            out.append({"harness": route.harness, "model": model, "effort": effort})
+        return out
+    legacy = backup_configured(state_dir, apps)
+    return [legacy] if legacy else []
+
+
 def effective(state_dir, apps) -> dict:
     """Effective scheduler {harness, model, effort, backup} for the butler and following leads.
 
@@ -132,8 +151,8 @@ def effective(state_dir, apps) -> dict:
     primary = configured(state_dir, apps)
     if not primary:
         return {}
-    backup = backup_configured(state_dir, apps)
-    failover = scheduler_failover.active(state_dir, primary, backup=backup)
+    backups = backup_candidates(state_dir, apps)
+    failover = scheduler_failover.active(state_dir, primary, backups=backups)
     if failover is not None:
         fb = failover.get("backup") if isinstance(failover.get("backup"), dict) else {}
         fb_harness = str(fb.get("harness") or "").strip()

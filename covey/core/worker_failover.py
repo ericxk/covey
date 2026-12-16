@@ -56,8 +56,8 @@ def triple(route) -> dict:
 
 
 def rule_for(pool: WorkerFailover, harness: str, model: str) -> WorkerRule | None:
-    """The first of ``pool``'s rules whose source is ``harness`` with ``model`` (a source with no model: any of its models)
-    and whose target is another route; None when none is."""
+    """The first of ``pool``'s legacy rules whose source is ``harness`` with ``model`` (a source with no model: any of its
+    models) and whose target is another route; None when none is."""
     for rule in pool.rules:
         if rule.source.harness != harness or (rule.source.model and rule.source.model != model):
             continue
@@ -66,18 +66,48 @@ def rule_for(pool: WorkerFailover, harness: str, model: str) -> WorkerRule | Non
     return None
 
 
-def offer(pool: WorkerFailover, record) -> WorkerRoute | None:
-    """The route 用备用模型接着做 moves ``record``'s topic to, or None: the pool is on, the turn failed on a limit or a safety
-    refusal and has not gone on since, its topic can be switched (it names its Harness and binding) and a rule matches the
-    route it ran on."""
+def candidates_for(pool: WorkerFailover, harness: str, model: str, *, state_dir=None) -> tuple:
+    """Ordered backup routes eligible for ``(harness, model)``: when ``pool.chain`` is set, walk the priority list skipping
+    the current route (and any route on the same subpool when ``state_dir`` is given); else collect targets of matching
+    legacy ``pool.rules`` in order."""
+    current_pool = _pool_key(state_dir, harness, model) if state_dir is not None and pool.chain and harness else ""
+    found, seen = [], set()
+    routes = pool.chain if pool.chain else tuple(
+        rule.target for rule in pool.rules
+        if rule.source.harness == harness and (not rule.source.model or rule.source.model == model)
+    )
+    for route in routes:
+        if (route.harness, route.model) == (harness, model) or (route.harness, route.model) in seen:
+            continue
+        if current_pool and _pool_key(state_dir, route.harness, route.model) == current_pool:
+            continue
+        seen.add((route.harness, route.model))
+        found.append(route)
+    return tuple(found)
+
+
+def offers(pool: WorkerFailover, record, state_dir=None) -> tuple:
+    """All candidate backup routes for failed ``record`` in priority order (empty tuple when disabled or ineligible)."""
     if not pool.enabled or not record or record.get("retried_by"):
-        return None
+        return ()
     if failure.failure_code(record) not in LIMITS + REFUSALS:
-        return None
+        return ()
     if not (record.get("topic_id") and record.get("backend") and record.get("binding_revision")):
+        return ()
+    return candidates_for(pool, str(record["backend"]), str(record.get("model") or ""), state_dir=state_dir)
+
+
+def offer(pool: WorkerFailover, record, *, state_dir=None, now=None) -> WorkerRoute | None:
+    """The first candidate route 用备用模型接着做 moves ``record``'s topic to, or None; prefers a non-resting route when
+    ``state_dir`` is supplied."""
+    found = offers(pool, record, state_dir=state_dir)
+    if not found:
         return None
-    rule = rule_for(pool, str(record["backend"]), str(record.get("model") or ""))
-    return rule.target if rule else None
+    if state_dir is not None:
+        awake = next((cand for cand in found if not resting(state_dir, cand.harness, cand.model, now)), None)
+        if awake is not None:
+            return awake
+    return found[0]
 
 
 STALE = "switched since"  # ``unfit``: the topic changed its binding after the turn ran (its card is stale).
@@ -328,10 +358,18 @@ def route_words(harness: str, model: str) -> str:
     return " · ".join(part for part in (failure.HARNESS_NAMES.get(harness, harness), prefix + name) if part)
 
 
-def offered(state_dir, record) -> WorkerRoute | None:
-    """``offer`` by the 备用池 as main-thread.json says it now, to a topic it may move (``unfit``, its topic.json read only
-    once a rule matches): what every way to the move asks, the cards' button, the page's and the click itself."""
-    found = offer(butler_settings.load(state_dir).worker_failover, record)
-    if found is None or unfit(record, read_object(topic_file(state_dir, record["topic_id"]))):
-        return None
+def offered_candidates(state_dir, record) -> tuple:
+    """All candidate routes by main-thread.json's failover pool for ``record`` when its topic is eligible (``unfit``)."""
+    found = offers(butler_settings.load(state_dir).worker_failover, record, state_dir=state_dir)
+    if not found or unfit(record, read_object(topic_file(state_dir, record["topic_id"]))):
+        return ()
     return found
+
+
+def offered(state_dir, record, now=None) -> WorkerRoute | None:
+    """First preferred route (skipping resting routes when another candidate is awake) for ``record``'s eligible topic."""
+    found = offered_candidates(state_dir, record)
+    if not found:
+        return None
+    awake = next((cand for cand in found if not resting(state_dir, cand.harness, cand.model, now)), None)
+    return awake if awake is not None else found[0]

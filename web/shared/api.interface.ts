@@ -2790,6 +2790,8 @@ export interface SettingsBackupStatus {
 }
 export interface SettingsBackupSection extends SettingsConfigSection {
   status?: SettingsBackupStatus;
+  /** 新版 Covey 将管家、负责人与普通话题收口到统一优先级列表（worker_failover.chain），仅保留激活态切回横幅 */
+  unified?: boolean;
 }
 export type AutonomyMode = 'manual' | 'night' | 'busy';
 export type AutoAdvanceMode = 'night' | 'busy';
@@ -2911,7 +2913,16 @@ export interface AutonomyRecentItem extends AutoControl {
   at: number;
 }
 
-/** 干活话题备用池单条规则（from.model 空表示该 Harness 的全部模型；to.effort 空表示模型默认） */
+/** 统一备用优先级列表里的单条模型路由（effort 空表示模型默认） */
+export interface WorkerFailoverChainItem {
+  harness: string;
+  provider?: string;
+  model: string;
+  effort: string;
+  label?: string;
+}
+
+/** 干活话题备用池单条规则（旧版映射表兼容：from.model 空表示该 Harness 的全部模型；to.effort 空表示模型默认） */
 export interface WorkerFailoverRule {
   from: { harness: string; model: string; label?: string };
   to: { harness: string; model: string; effort: string; label?: string };
@@ -2934,12 +2945,15 @@ export interface WorkerFailoverKinds {
   restore: string;
 }
 
-/** 设置页「模型」页签的干活话题备用池配置（默认关闭，普通话题受限时按规则自动换用备用模型） */
+/** 设置页「模型」页签的受限自动备用配置（优先走统一优先级列表 chain，旧 Bridge 回落 rules） */
 export interface SettingsWorkerFailover {
   title: string;
   note?: string;
+  mode?: 'priority' | 'rules';
   enabled: boolean;
   on_refusal: boolean;
+  chain?: WorkerFailoverChainItem[];
+  max_chain?: number;
   rules: WorkerFailoverRule[];
   max_rules: number;
   kinds: WorkerFailoverKinds;
@@ -3002,6 +3016,8 @@ export interface ModelCatalogModel {
 export interface ModelCatalogProvider {
   id: string;
   label: string;
+  /** 是否为该 Harness 自带登录通道（前端在紧凑按钮摘要里省略自带字样） */
+  own?: boolean;
   models: ModelCatalogModel[];
 }
 export interface ModelCatalogHarness {

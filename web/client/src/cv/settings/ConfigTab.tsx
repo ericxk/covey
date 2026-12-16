@@ -124,8 +124,10 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; pr
     s.tab === 'proxy' || (!s.tab && s.key === 'agent_anywhere' && !!hasProxy);
   const configExts: SettingsExtensionSection[] = (p.extensions ?? []).filter((s: SettingsExtensionSection) => !isProxyExt(s));
   const hasProxyExts: boolean = (p.extensions ?? []).some(isProxyExt);
-  const hasBackup: boolean = Boolean(p.backup && p.backup.rows.length > 0);
-  const hasFailoverSec: boolean = hasBackup || Boolean(p.worker_failover);
+  const unifiedFailover: boolean = Boolean(p.backup?.unified || p.worker_failover?.mode === 'priority');
+  const hasBackup: boolean = Boolean(!unifiedFailover && p.backup && p.backup.rows.length > 0);
+  const hasBackupBanner: boolean = Boolean(p.backup?.status?.active);
+  const hasFailoverSec: boolean = hasBackup || hasBackupBanner || Boolean(p.worker_failover);
   const backupTitle: string = p.backup?.title || '管家与负责人备用';
 
   return (
@@ -189,25 +191,23 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; pr
           </div>
           <div className="st-list st-card">
             {hasBackup && p.backup ? (
-              <>
-                <Item
-                  label={backupTitle}
-                  hint={p.backup.note}
-                  desc="撞限流或额度用完时自动切用"
-                >
-                  <ModelPicker
-                    title={backupTitle}
-                    rows={p.backup.rows}
-                    layout={BACKUP_LAYOUT}
-                    ops={ops}
-                    eff={backupEff}
-                    next={p.next?.backup}
-                  />
-                </Item>
-                {p.backup.status?.active ? (
-                  <BackupActiveBanner status={p.backup.status} ops={ops} now={now} />
-                ) : null}
-              </>
+              <Item
+                label={backupTitle}
+                hint={p.backup.note}
+                desc="撞限流或额度用完时自动切用"
+              >
+                <ModelPicker
+                  title={backupTitle}
+                  rows={p.backup.rows}
+                  layout={BACKUP_LAYOUT}
+                  ops={ops}
+                  eff={backupEff}
+                  next={p.next?.backup}
+                />
+              </Item>
+            ) : null}
+            {hasBackupBanner && p.backup?.status ? (
+              <BackupActiveBanner status={p.backup.status} ops={ops} now={now} />
             ) : null}
             {p.worker_failover ? (
               <WorkerFailoverCard

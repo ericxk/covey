@@ -4,25 +4,21 @@
  * - PluginModelBindingPicker：4 级联动模型选择器（Harness → 供应商 → 模型 → 思考预算，守 U5 无模糊推荐项）；
  * - PluginRemoteList：远程搜索 + 可选批量项 + 白名单列表（暂停/恢复/原地确认移除）。
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ChevronDown, Plus, Search, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Plus, Search } from 'lucide-react';
 import type {
   ModelCatalogHarness,
-  ModelCatalogModel,
-  ModelCatalogProvider,
   PluginConfirmOffMeta,
   PluginModelBinding,
   PluginRemoteListAddOption,
   PluginRemoteListCandidate,
   PluginRemoteListItem,
 } from '@shared/api.interface';
-import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { Switch } from '@/components/ui/input';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { RouteCloseGuard } from '@/components/ui/portal';
-import { Sheet } from '../m/Sheet';
 import { Confirm } from '../settingsOps';
-import { formatModelBindingLabel, normalizeModelBinding } from '../plugins';
+import { CatalogModelPicker } from '../ModelFields';
+import type { CatalogSelection } from '../modelCatalog';
+import { normalizeModelBinding } from '../plugins';
 
 /* ---------- 1. confirm_off 二次确认开关 ---------- */
 
@@ -97,44 +93,7 @@ export const ConfirmOffSwitch: React.FC<{
   );
 };
 
-/* ---------- 2. 4 级模型选择器（format: "model_binding"） ---------- */
-
-/** 已存（或换模型前）的思考预算在模型 m 上画成哪一档：m 列着就是它；没列着按 Covey 给的 runs（core/budgets.py 实际跑的那档）；
- *  再没有就是 m 的默认档。档位列表、顺序和换算都以后端为准，页面不自己排、不自己挑。 */
-function effortOn(m: ModelCatalogModel | undefined, effort: string | undefined): string {
-  if (!m) return '';
-  if (effort && m.efforts.some((e) => e.value === effort)) return effort;
-  return (effort ? m.runs?.[effort] : undefined) || m.default_effort || '';
-}
-
-function pickInitialBinding(
-  raw: unknown,
-  catalog: readonly ModelCatalogHarness[],
-): PluginModelBinding {
-  const cur = normalizeModelBinding(raw);
-  if (!catalog.length) return cur;
-  const hEntry: ModelCatalogHarness | undefined = cur.harness
-    ? catalog.find((h) => h.harness === cur.harness)
-    : undefined;
-  if (!hEntry) return cur;
-  let prov: ModelCatalogProvider | undefined = cur.provider
-    ? hEntry.providers.find((p) => p.id === cur.provider)
-    : undefined;
-  if (!prov && cur.model) {
-    prov = hEntry.providers.find((p) => p.models.some((m) => m.id === cur.model));
-  }
-  prov = prov ?? hEntry.providers[0];
-  const model: ModelCatalogModel | undefined = prov
-    ? prov.models.find((m) => m.id === cur.model) ?? prov.models[0]
-    : undefined;
-  const effort = effortOn(model, cur.effort);
-  return {
-    harness: hEntry.harness,
-    provider: prov?.id || '',
-    model: model?.id || '',
-    effort,
-  };
-}
+/* ---------- 2. 4 级模型选择器（format: "model_binding" / "model"，与设置页 ModelPicker 共享 CatalogModelPicker） ---------- */
 
 export const PluginModelBindingPicker: React.FC<{
   title: string;
@@ -157,16 +116,7 @@ export const PluginModelBindingPicker: React.FC<{
   testId,
   onChange,
 }) => {
-  const desktop: boolean = useIsDesktop();
-  const [open, setOpen] = useState<boolean>(false);
-  const close = useCallback(() => setOpen(false), []);
-
-  const curBinding = useMemo(() => pickInitialBinding(value, catalog), [value, catalog]);
-  const [draft, setDraft] = useState<PluginModelBinding>(curBinding);
-
-  useEffect(() => {
-    if (open) setDraft(pickInitialBinding(value, catalog));
-  }, [open, value, catalog]);
+  const curBinding = useMemo(() => normalizeModelBinding(value), [value]);
 
   // 旧 Bridge 尚未推送 model_catalog 时优雅降级为扁平下拉
   if (!catalog.length) {
@@ -195,14 +145,7 @@ export const PluginModelBindingPicker: React.FC<{
     );
   }
 
-  const selHarness: ModelCatalogHarness | undefined = catalog.find((h) => h.harness === draft.harness);
-  const providers: readonly ModelCatalogProvider[] = selHarness?.providers ?? [];
-  const selProvider: ModelCatalogProvider | undefined = providers.find((p) => p.id === draft.provider) ?? providers[0];
-  const models: readonly ModelCatalogModel[] = selProvider?.models ?? [];
-  const selModel: ModelCatalogModel | undefined = models.find((m) => m.id === draft.model) ?? models[0];
-  const efforts = selModel?.efforts ?? [];
-
-  const emit = (next: PluginModelBinding): void => {
+  const emit = (next: Partial<CatalogSelection>): void => {
     if (outputType === 'string') {
       if (!next.harness && !next.model) {
         onChange('');
@@ -219,190 +162,35 @@ export const PluginModelBindingPicker: React.FC<{
     onChange(clean);
   };
 
-  const selectHarness = (harnessId: string): void => {
-    if (!harnessId) {
-      setDraft({});
-      emit({});
-      return;
-    }
-    const h = catalog.find((x) => x.harness === harnessId);
-    const p = h?.providers[0];
-    const m = p?.models[0];
-    const next: PluginModelBinding = { harness: harnessId, provider: p?.id || '', model: m?.id || '', effort: effortOn(m, draft.effort) };
-    setDraft(next);
-    emit(next);
-  };
-
-  const selectProvider = (provId: string): void => {
-    const p = providers.find((x) => x.id === provId);
-    const m = p?.models[0];
-    const next: PluginModelBinding = { harness: draft.harness || '', provider: provId, model: m?.id || '', effort: effortOn(m, draft.effort) };
-    setDraft(next);
-    emit(next);
-  };
-
-  const selectModel = (modelId: string): void => {
-    const m = models.find((x) => x.id === modelId);
-    const next: PluginModelBinding = {
-      harness: draft.harness || '',
-      provider: selProvider?.id || '',
-      model: modelId,
-      effort: effortOn(m, draft.effort),
-    };
-    setDraft(next);
-    emit(next);
-  };
-
-  const selectEffort = (effortVal: string): void => {
-    const next: PluginModelBinding = {
-      harness: draft.harness || '',
-      provider: selProvider?.id || '',
-      model: selModel?.id || '',
-      effort: effortVal,
-    };
-    setDraft(next);
-    emit(next);
-  };
-
-  const summaryLabel: string = formatModelBindingLabel(value, catalog);
-
-  const body = (
-    <div className="plg-mb-body">
-      <div className="plg-mb-row">
-        <label className="plg-mb-lbl" htmlFor="plg-mb-harness">执行引擎</label>
-        <select
-          id="plg-mb-harness"
-          className="st-sel"
-          value={draft.harness || ''}
-          data-testid="model-binding-harness"
-          onChange={(e: React.ChangeEvent<HTMLSelectElement>) => selectHarness(e.target.value)}
-        >
-          <option value="">跟随默认模型</option>
-          {catalog.map((h) => <option key={h.harness} value={h.harness}>{h.label}</option>)}
-        </select>
-      </div>
-
-      {selHarness ? (
-        <>
-          <div className="plg-mb-row">
-            <label className="plg-mb-lbl" htmlFor="plg-mb-provider">供应商</label>
-            <select
-              id="plg-mb-provider"
-              className="st-sel"
-              value={selProvider?.id || ''}
-              data-testid="model-binding-provider"
-              onChange={(e: React.ChangeEvent<HTMLSelectElement>) => selectProvider(e.target.value)}
-            >
-              {providers.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-            </select>
-          </div>
-
-          <div className="plg-mb-row">
-            <label className="plg-mb-lbl" htmlFor="plg-mb-model">模型</label>
-            <select
-              id="plg-mb-model"
-              className="st-sel"
-              value={selModel?.id || ''}
-              data-testid="model-binding-model"
-              onChange={(e: React.ChangeEvent<HTMLSelectElement>) => selectModel(e.target.value)}
-            >
-              {models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-            </select>
-          </div>
-
-          {efforts.length ? (
-            <div className="plg-mb-row">
-              <label className="plg-mb-lbl" htmlFor="plg-mb-effort">思考预算</label>
-              <select
-                id="plg-mb-effort"
-                className="st-sel"
-                value={draft.effort || efforts[0]?.value || ''}
-                data-testid="model-binding-effort"
-                onChange={(e: React.ChangeEvent<HTMLSelectElement>) => selectEffort(e.target.value)}
-              >
-                {efforts.map((ef) => <option key={ef.value} value={ef.value}>{ef.label}</option>)}
-              </select>
-            </div>
-          ) : null}
-        </>
-      ) : null}
-
-      <div className="plg-mb-foot">
-        <button
-          type="button"
-          className="btn sm"
-          onClick={() => {
-            setDraft({});
-            emit({});
-            setOpen(false);
-          }}
-        >
-          恢复默认
-        </button>
-        <button type="button" className="btn sm pri" onClick={() => setOpen(false)}>确定</button>
-      </div>
-    </div>
-  );
-
-  if (desktop) {
-    return (
-      <>
-        <RouteCloseGuard open={open} onClose={close} />
-        <Popover open={open} onOpenChange={setOpen}>
-          <PopoverTrigger
-            render={
-              <button
-                type="button"
-                className={`st-mp plg-mb-btn${open ? ' open' : ''}${hasErr ? ' err' : ''}`}
-                aria-label={title}
-                disabled={disabled}
-                data-testid={testId || 'plugin-model-binding-btn'}
-              >
-                <span className="st-mp-v">{summaryLabel}</span>
-                <ChevronDown className="plg-mb-ico" aria-hidden="true" />
-              </button>
-            }
-          />
-          <PopoverContent
-            side="bottom"
-            align="end"
-            sideOffset={6}
-            aria-label={title}
-            data-testid="plugin-model-binding-pop"
-            className="plg-mb-pop plg-mb-pop-base"
-          >
-            <div className="plg-mb-hd">
-              <span className="plg-mb-t">{title}</span>
-              <button type="button" className="plg-mb-x" aria-label="关闭" onClick={close}>
-                <X aria-hidden="true" />
-              </button>
-            </div>
-            {body}
-          </PopoverContent>
-        </Popover>
-      </>
-    );
-  }
+  const hasCustom: boolean = Boolean(curBinding.harness || curBinding.model);
 
   return (
-    <>
-      <button
-        type="button"
-        className={`st-mp plg-mb-btn${open ? ' open' : ''}${hasErr ? ' err' : ''}`}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-label={title}
-        disabled={disabled}
-        data-testid={testId || 'plugin-model-binding-btn'}
-        onClick={() => setOpen((v) => !v)}
-      >
-        <span className="st-mp-v">{summaryLabel}</span>
-        <ChevronDown className="plg-mb-ico" aria-hidden="true" />
-      </button>
-      <Sheet open={open} onClose={close} title={title} className="plg-mb-sheet">
-        <div data-testid="plugin-model-binding-pop">{body}</div>
-      </Sheet>
-    </>
+    <CatalogModelPicker
+      title={title}
+      catalog={catalog}
+      value={curBinding}
+      onChange={emit}
+      allowEmpty
+      emptyLabel="跟随默认模型"
+      hideEffort={outputType === 'string'}
+      disabled={disabled}
+      hasErr={hasErr}
+      triggerTestId={testId || 'plugin-model-binding-btn'}
+      popoverTestId="plugin-model-binding-pop"
+      fieldTestIdPrefix="model-binding"
+      footer={hasCustom ? (
+        <div className="st-popx-foot end">
+          <button
+            type="button"
+            className="btn sm"
+            disabled={disabled}
+            onClick={() => emit({})}
+          >
+            恢复默认
+          </button>
+        </div>
+      ) : null}
+    />
   );
 };
 

@@ -1808,13 +1808,13 @@ class Ops:
         return f"{RECOVER_DONE[action]}（任务 #{started}）"
 
     def recover_backup(self, state, record, topic) -> str:
-        """``recover``'s 用备用模型接着做: the topic onto the backup model the 备用池 offers on ``record`` (web_turns.failure_of
-        ``backup``) and the turn queued there; done says which task, failed why nothing moved."""
-        target = pool_rules.offered(state, record)
-        if target is None:
+        """``recover``'s 用备用模型接着做: walk priority candidates offered on ``record`` and queue the turn on the first
+        usable backup route; done says which task, failed why nothing moved."""
+        candidates = pool_rules.offered_candidates(state, record)
+        if not candidates:
             raise ValueError(worker_failover.NO_OFFER)
-        why = worker_failover.trouble(self.env.topics, state, record, target)
-        if why:
+        target, why = worker_failover.pick_candidate(self.env.topics, state, record, candidates)
+        if target is None:
             raise ValueError(f"没有换到备用模型：{worker_failover.TROUBLE.get(why, why)}")
         went, said = worker_failover.go_on(self.env.topics, state, record, target, automatic=False,
                                            reason=failure.failure_code(record), trees=pool_rules.unsaved(topic),

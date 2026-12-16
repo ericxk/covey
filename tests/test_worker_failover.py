@@ -547,6 +547,105 @@ class PoolSettingsPageTest(web_base.SettingsCase):
         self.assertEqual(saved, (WorkerRule(WorkerRoute("codex"), WorkerRoute("claude", "claude-model", "")),))
         self.assertEqual(self.snap()["config"]["worker_failover"]["rules"][0]["to"]["label"], "Claude Code · Model")
 
+    def test_priority_chain_roundtrip_legacy_migration_and_merged_acp_rests(self):
+        """New web priority chain saves via bridge_worker_backup_rules, syncs legacy fallback, validates duplicates/cap,
+        and reads resting routes through worker_failover.rests() so legacy ACP keys merge by family."""
+        from covey.core import acp_agents
+
+        section = self.snap()["config"]["worker_failover"]
+        self.assertEqual(section["mode"], "priority")
+        self.assertEqual(section["max_chain"], butler_settings.FAILOVER_CHAIN_MAX)
+        self.assertTrue(self.snap()["config"]["backup"]["unified"])
+
+        chain_wire = [
+            {"harness": "claude", "model": "claude-model", "effort": "high"},
+            {"harness": "codex", "model": "codex-model", "effort": "high"},
+        ]
+        self.assertEqual(self.op(what="row", kind=settings_rows.WORKER_BACKUP_RULES, option=json.dumps(chain_wire))[0], "done")
+        self.assertEqual(self.op(what="row", kind=settings_rows.WORKER_BACKUP, option="on")[0], "done")
+        loaded = butler_settings.load(self.ctx.state_dir)
+        self.assertEqual(
+            loaded.worker_failover.chain,
+            (WorkerRoute("claude", "claude-model", "high"), WorkerRoute("codex", "codex-model", "high")),
+        )
+        self.assertEqual(loaded.worker_failover.rules, ())
+        self.assertEqual(loaded.fallback, butler_settings.FallbackChoice("claude", "claude-model", "high"))
+
+        # Duplicate routes and invalid models are rejected.
+        dup = [chain_wire[0], chain_wire[0]]
+        self.assertEqual(self.op(what="row", kind=settings_rows.WORKER_BACKUP_RULES, option=json.dumps(dup))[0], "failed")
+        bad_model = [{"harness": "claude", "model": "not-on-menu", "effort": ""}]
+        self.assertEqual(self.op(what="row", kind=settings_rows.WORKER_BACKUP_RULES, option=json.dumps(bad_model))[0], "failed")
+
+        # Clearing chain to [] while still enabled must clear legacy fallback mirror so deleted items never resurrect.
+        self.assertEqual(self.op(what="row", kind=settings_rows.WORKER_BACKUP_RULES, option=json.dumps([]))[0], "done")
+        cleared = butler_settings.load(self.ctx.state_dir)
+        self.assertEqual(cleared.worker_failover.enabled, True)
+        self.assertEqual(cleared.worker_failover.chain, ())
+        self.assertEqual(cleared.fallback, butler_settings.FallbackChoice())
+        self.assertEqual(self.snap()["config"]["worker_failover"]["chain"], [])
+
+        # Turning off clears legacy fallback mirror so rolling back never auto-switches unexpectedly.
+        self.assertEqual(self.op(what="row", kind=settings_rows.WORKER_BACKUP_RULES, option=json.dumps(chain_wire))[0], "done")
+        self.assertEqual(self.op(what="row", kind=settings_rows.WORKER_BACKUP, option="off")[0], "done")
+        self.assertEqual(butler_settings.load(self.ctx.state_dir).fallback, butler_settings.FallbackChoice())
+
+        # Merged ACP rests: two entries colliding on acp:provider:maso:gemini appear once with the later until.
+        acp_agents.configure({"maso": {"display": "MASO", "command": ["/absolute/maso-acp"]}})
+        self.addCleanup(acp_agents.configure, {})
+        now = time.time()
+        Path(rules.path(self.ctx.state_dir)).write_text(json.dumps({"schema_version": 1, "resting": {
+            "acp:provider:maso": {"until": now + 3000, "code": "server_fault", "at": now - 10, "harness": "acp", "model": "maso/gemini-4-neon"},
+            "acp:provider:maso:gemini": {"until": now + 600, "code": "rate_limited", "at": now - 5, "harness": "acp", "model": "maso/gemini-4-flash"},
+        }}), encoding="utf-8")
+        resting = self.snap()["config"]["worker_failover"]["resting"]
+        self.assertEqual(len(resting), 1)
+        self.assertEqual(resting[0]["model"], "maso/gemini-4-neon")
+
+
+class PriorityChainAndProviderAvailabilityTest(WorkerFailoverCase):
+    def test_priority_chain_skips_resting_first_candidate_and_lands_on_second(self):
+        from covey.app import availability
+        from covey.core import gateways
+
+        now = 1_700_000_000
+        chain = (
+            WorkerRoute("claude", "claude-model", "high"),
+            WorkerRoute("agy", "agy-model", "high"),
+        )
+        butler_settings.update(self.ctx.state_dir, worker_failover=WorkerFailover(enabled=True, chain=chain))
+        # Candidate #1 (claude) is resting; topic on codex fails -> must fall through to candidate #2 (agy).
+        rules.rest(self.ctx.state_dir, "claude", "claude-model", "quota_exhausted", now=now)
+        _, record = self.failed(code="quota_exhausted")
+        with mock.patch.object(moves, "backup_usable", return_value=(True, "")):
+            # Add a stub agy app on self.app.apps if absent so target harness is enabled.
+            if "agy" not in self.app.apps:
+                self.app.apps["agy"] = self.app.apps["claude"]
+            with mock.patch.object(moves, "switch_topic") as sw, mock.patch.object(self.app.apps["agy"].controls, "requeue", return_value="queued"):
+                # Verify pick_candidate skips resting claude and picks agy.
+                cands = rules.offers(butler_settings.load(self.ctx.state_dir).worker_failover, record, state_dir=self.ctx.state_dir)
+                picked, why = moves.pick_candidate(self.app.topics, self.ctx.state_dir, record, cands, now=now)
+                self.assertEqual((picked, why), (chain[1], ""))
+                self.assertFalse(sw.called)
+
+        # Provider-scoped availability: claude own-login failure must not block healthy claude external gateway route.
+        fake_gw = SimpleNamespace(name="flux", display="Flux", prefix="flux/", harnesses=("claude",), access="")
+        with mock.patch.object(gateways, "all_gateways", return_value=(fake_gw,)):
+            availability.observe(self.ctx, "claude", "claude-opus-4-6", status="failed", error="rate_limited")
+            self.assertFalse(availability.usable(self.app.runtime, self.ctx.state_dir, "claude", model="claude-opus-4-6"))
+            self.assertTrue(availability.usable(self.app.runtime, self.ctx.state_dir, "claude", model="flux/claude-opus-4-6"))
+
+    def test_butler_and_lead_align_to_unified_priority_chain_without_hardcoded_skip(self):
+        from covey.app import butler_harness
+
+        chain = (
+            WorkerRoute("claude", "claude-model", "high"),
+            WorkerRoute("codex", "codex-model", "high"),
+        )
+        butler_settings.update(self.ctx.state_dir, worker_failover=WorkerFailover(enabled=True, chain=chain))
+        cands = butler_harness.backup_candidates(self.ctx.state_dir, self.app.apps)
+        self.assertEqual([(c["harness"], c["model"]) for c in cands], [("claude", "claude-model"), ("codex", "codex-model")])
+
 
 if __name__ == "__main__":
     unittest.main()

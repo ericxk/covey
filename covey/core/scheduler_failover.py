@@ -406,8 +406,9 @@ def should_failover(
     return False, "transient_rate_limit"
 
 
-def active(state_dir, primary: dict, backup: dict | None = None) -> dict | None:
-    """Active failover state when enabled and still matching ``primary`` (and ``backup`` when supplied), else ``None``."""
+def active(state_dir, primary: dict, backup: dict | None = None, *, backups=None) -> dict | None:
+    """Active failover state when enabled and still matching ``primary`` (and ``backup`` or ``backups`` when supplied),
+    else ``None``."""
     saved = read(state_dir)
     if saved.get("active") is not True:
         return None
@@ -416,7 +417,11 @@ def active(state_dir, primary: dict, backup: dict | None = None) -> dict | None:
         return None
     if primary and _triple(saved.get("primary")) != _triple(primary):
         return None
-    if backup is not None:
+    if backups is not None:
+        allowed = [_triple(item) for item in backups if isinstance(item, dict) and _triple(item)["harness"]]
+        if fb not in allowed:
+            return None
+    elif backup is not None:
         cur_fb = _triple(backup)
         if not cur_fb["harness"] or fb != cur_fb:
             return None
@@ -504,8 +509,10 @@ def clear_if_primary_changed(state_dir, primary: dict, backup: dict | None = Non
 
 
 def _on_settings_changed(state_dir, before, after) -> None:
-    """Immediately clear active failover when the owner disables or edits the backup setting."""
-    if before is None or after is None or before.fallback == after.fallback:
+    """Immediately clear active failover when the owner disables or edits the backup setting or unified failover chain."""
+    if before is None or after is None:
+        return
+    if before.fallback == after.fallback and before.worker_failover == after.worker_failover:
         return
     if path(state_dir).exists():
         restore(state_dir, reason="backup_changed")
@@ -527,13 +534,14 @@ def status_view(
     primary: dict,
     *,
     backup: dict | None = None,
+    backups=None,
     titles: dict | None = None,
     restore_kind: str = "",
     now: float | None = None,
 ) -> dict | None:
     """Serializable status block pushed in web settings ``config.backup.status`` (None when not in failover)."""
     now = time.time() if now is None else now
-    cur = active(state_dir, primary, backup=backup)
+    cur = active(state_dir, primary, backup=backup, backups=backups)
     if cur is None:
         return None
     reset_at = cur.get("reset_at")

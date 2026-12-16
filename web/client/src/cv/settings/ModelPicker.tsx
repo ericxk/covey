@@ -69,7 +69,7 @@ export const ModelPicker: React.FC<{ title: string; rows: SettingsRow[]; layout:
             sideOffset={8}
             aria-label={title}
             data-testid="model-picker-pop"
-            className="st-popx st-popx-base"
+            className="st-popx"
           >
             <div className="st-popx-h">{title}</div>
             <Grid rows={rows} layout={layout} ops={ops} mk={mk} ahead={aheadOn} onPicked={picked} />

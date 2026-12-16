@@ -1,63 +1,63 @@
-/** 设置页「模型」页签「受限自动备用」下的普通话题自动备用区与规则说明 Popover：默认关闭收起子区，开启后平滑展开左侧 2px 引导线规则区、安全拒答开关与冷却条。 */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Info, Pencil, Plus, Trash2 } from 'lucide-react';
+/** 设置页「模型」页签「受限自动备用」区：统一对齐管家、专项负责人和普通话题的备用优先级列表，
+ *  新增与编辑复用全站统一的 4 级 ModelFields 弹层（Harness → 供应商 → 模型 → 思考预算）。 */
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, Info, Pencil, Plus, Trash2 } from 'lucide-react';
 import type {
   ModelCatalogHarness,
   SettingsWorkerFailover,
-  WorkerFailoverRule,
+  WorkerFailoverChainItem,
 } from '@shared/api.interface';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsiblePanel } from '@/components/ui/collapsible';
 import { Switch } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select';
+import { RouteCloseGuard } from '@/components/ui/portal';
+import { Sheet } from '../m/Sheet';
+import { ModelFields } from '../ModelFields';
+import type { CatalogSelection } from '../modelCatalog';
 import { Receipt, type Ops } from '../settingsOps';
 import {
-  DEFAULT_MAX_RULES,
+  DEFAULT_MAX_CHAIN,
   activeRestingRoutes,
-  catalogEffortsFor,
-  catalogModelsFor,
-  formatRuleSide,
+  chainItemIssue,
+  formatChainItem,
+  isPriorityFailover,
   normalizeWorkerEffort,
-  pickDefaultRuleDraft,
-  validateWorkerRuleDraft,
+  pickDefaultChainDraft,
+  reorderChain,
+  validateChainDraft,
+  workerChainOf,
+  workerChainPayload,
   workerKindsOf,
-  workerRuleIssue,
-  workerRulesPayload,
   workerSwitchPayload,
-  type CatalogModelChoice,
   type RestingRouteView,
 } from '../workerFailover';
 import { Item } from './parts';
 import '../worker-failover.css';
 
-const ALL_MODELS_SENTINEL = '__all__';
-const DEFAULT_EFFORT_SENTINEL = '__default__';
-
-/** 将后端 worker_failover.note 拆成规则要点，避免前端另写一套容易漂移的说明；旧后端无 note 时回落准确默认要点 */
-function failoverRuleBullets(note: string | undefined, backupTitle: string): string[] {
+/** 将后端 worker_failover.note 拆成规则要点，无 note 时回落默认说明 */
+function failoverRuleBullets(note: string | undefined): string[] {
   const cleaned: string = (note ?? '').trim().replace(/^默认关[。．.]?\s*/u, '');
-  const parts: string[] = cleaned
-    ? cleaned
-        .split(/[。；;]+/u)
-        .map((s: string) => s.trim())
-        .filter(Boolean)
-        .map((s: string) => `${s}。`)
-    : [
-        '开启后，普通话题撞上持续限流、额度用完或上游连续出错（404 / 5xx）时，按规则带交接摘要自动换到备用模型续跑这一轮。',
-        '同一轮最多自动换一次；跨引擎且写仓有未提交改动时不自动换，只在卡上提醒核对。',
-        '开启后，失败卡和安全拒答卡会提供「用备用模型接着做」按钮。',
-      ];
-  parts.push(`管家与专项负责人走上方「${backupTitle}」，不占用下方规则条数。`);
-  return parts;
+  if (cleaned) {
+    return cleaned
+      .split(/[。；;]+/u)
+      .map((s: string) => s.trim())
+      .filter(Boolean)
+      .map((s: string) => `${s}。`);
+  }
+  return [
+    '对管家、专项负责人和普通话题统一生效；开启后按下方优先级顺位切换，自动跳过当前失败池和冷却中的线路。',
+    '撞上持续限流、额度用完或上游连续出错（404 / 5xx）时自动切到第一条可用模型继续处理，同一轮最多换一次。',
+    '普通话题跨引擎切换且写仓有未提交改动时不自动换，只在卡上提醒核对；失败卡和安全拒答卡均提供「用备用模型接着做」。',
+  ];
 }
 
 /** 「受限自动备用」标题右侧点击触发的规则说明气泡（桌面与手机均可点，Esc 或点外部关闭） */
 export const WorkerFailoverInfoPopover: React.FC<{ note?: string; backupTitle?: string }> = ({
   note,
-  backupTitle = '管家与负责人备用',
 }) => {
-  const bullets: string[] = useMemo(() => failoverRuleBullets(note, backupTitle), [note, backupTitle]);
+  const bullets: string[] = useMemo(() => failoverRuleBullets(note), [note]);
   return (
     <Popover>
       <PopoverTrigger
@@ -86,6 +86,103 @@ export const WorkerFailoverInfoPopover: React.FC<{ note?: string; backupTitle?: 
   );
 };
 
+/** 复用统一 4 级 .st-popx 弹层 / 手机 Sheet 的优先级条目编辑器（新增与编辑共用） */
+const ChainItemPopover: React.FC<{
+  title: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  catalog: readonly ModelCatalogHarness[];
+  draft: WorkerFailoverChainItem | null;
+  error: string;
+  busy: boolean;
+  trigger: React.ReactElement<{ onClick?: (e: React.MouseEvent) => void }>;
+  onDraftChange: (next: CatalogSelection) => void;
+  onSave: () => void;
+  onCancel: () => void;
+}> = ({
+  title,
+  open,
+  onOpenChange,
+  catalog,
+  draft,
+  error,
+  busy,
+  trigger,
+  onDraftChange,
+  onSave,
+  onCancel,
+}) => {
+  const desktop: boolean = useIsDesktop();
+  const close = useCallback(() => {
+    if (!busy) onOpenChange(false);
+  }, [busy, onOpenChange]);
+
+  const content = draft ? (
+    <>
+      <ModelFields
+        catalog={catalog}
+        value={draft}
+        onChange={onDraftChange}
+        allowDefaultEffort
+        defaultEffortLabel="模型默认"
+        disabled={busy}
+        testIdPrefix="wf-picker"
+      />
+      {error ? (
+        <div className="wf-editor-err" role="alert" data-testid="wf-editor-err">
+          {error}
+        </div>
+      ) : null}
+      <div className="st-popx-foot end">
+        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onCancel}>
+          取消
+        </Button>
+        <Button type="button" variant="brand" size="sm" disabled={busy} onClick={onSave} data-testid="wf-save-btn">
+          {busy ? '保存中…' : '保存'}
+        </Button>
+      </div>
+    </>
+  ) : null;
+
+  if (desktop) {
+    return (
+      <>
+        <RouteCloseGuard open={open} onClose={close} />
+        <Popover open={open} onOpenChange={(next: boolean) => (!busy ? onOpenChange(next) : undefined)}>
+          <PopoverTrigger render={trigger} />
+          <PopoverContent
+            side="bottom"
+            align="end"
+            sideOffset={8}
+            aria-label={title}
+            data-testid="wf-editor-pop"
+            className="st-popx"
+          >
+            <div className="st-popx-h">{title}</div>
+            {content}
+          </PopoverContent>
+        </Popover>
+      </>
+    );
+  }
+
+  return (
+    <>
+      {React.cloneElement(trigger, {
+        onClick: (e: React.MouseEvent) => {
+          trigger.props.onClick?.(e);
+          if (!busy) onOpenChange(!open);
+        },
+      })}
+      <Sheet open={open} onClose={close} title={title} className="st-pick-sheet">
+        <div className="st-popx-sheet" data-testid="wf-editor-pop">
+          {content}
+        </div>
+      </Sheet>
+    </>
+  );
+};
+
 export const WorkerFailoverCard: React.FC<{
   wf: SettingsWorkerFailover;
   catalog: readonly ModelCatalogHarness[];
@@ -93,8 +190,9 @@ export const WorkerFailoverCard: React.FC<{
   now: number;
 }> = ({ wf, catalog, ops, now }) => {
   const kinds = useMemo(() => workerKindsOf(wf), [wf]);
-  const maxRules: number = wf.max_rules > 0 ? wf.max_rules : DEFAULT_MAX_RULES;
-  const rules: readonly WorkerFailoverRule[] = useMemo(() => (Array.isArray(wf.rules) ? wf.rules : []), [wf.rules]);
+  const priorityMode: boolean = isPriorityFailover(wf);
+  const maxChain: number = wf.max_chain && wf.max_chain > 0 ? wf.max_chain : DEFAULT_MAX_CHAIN;
+  const chain: readonly WorkerFailoverChainItem[] = useMemo(() => workerChainOf(wf), [wf]);
 
   // 乐观开关状态，等回执落盘后再回归服务端快照
   const [wantEnabled, setWantEnabled] = useState<boolean | null>(null);
@@ -115,9 +213,9 @@ export const WorkerFailoverCard: React.FC<{
   const shownRefusal: boolean = wantRefusal ?? wf.on_refusal;
   const rulesBusy: boolean = rulesPhase === 'saving';
 
-  // 规则编辑器状态：editIndex === null 表示关闭，-1 表示新增，>=0 表示编辑已有条目
+  // 弹层编辑态：editIndex === null 关闭，-1 新增，>=0 编辑对应顺位
   const [editIndex, setEditIndex] = useState<number | null>(null);
-  const [draft, setDraft] = useState<WorkerFailoverRule | null>(null);
+  const [draft, setDraft] = useState<WorkerFailoverChainItem | null>(null);
   const [formErr, setFormErr] = useState<string>('');
   const prevRulesPhase = useRef<string | undefined>(rulesPhase);
 
@@ -130,7 +228,6 @@ export const WorkerFailoverCard: React.FC<{
     prevRulesPhase.current = rulesPhase;
   }, [rulesPhase]);
 
-  // 仅在服务端确认关闭后收起编辑器；若关闭总开关保存失败，原样保留正在编辑的草稿与错误提示
   useEffect(() => {
     if (!wf.enabled && enabledPhase !== 'saving') {
       setEditIndex(null);
@@ -139,68 +236,10 @@ export const WorkerFailoverCard: React.FC<{
     }
   }, [wf.enabled, enabledPhase]);
 
-  const restingItems: RestingRouteView[] = useMemo(() => activeRestingRoutes(wf.resting, now, catalog), [wf.resting, now, catalog]);
-
-  const baseHarnessItems = useMemo(
-    () => catalog.map((h: ModelCatalogHarness) => ({ value: h.harness, label: h.label || h.harness })),
-    [catalog],
+  const restingItems: RestingRouteView[] = useMemo(
+    () => activeRestingRoutes(wf.resting, now, catalog),
+    [wf.resting, now, catalog],
   );
-  const fromHarnessItems = useMemo(() => {
-    if (draft?.from.harness && !baseHarnessItems.some((x) => x.value === draft.from.harness)) {
-      return [...baseHarnessItems, { value: draft.from.harness, label: `${draft.from.harness}（未启用）` }];
-    }
-    return baseHarnessItems;
-  }, [baseHarnessItems, draft?.from.harness]);
-  const toHarnessItems = useMemo(() => {
-    if (draft?.to.harness && !baseHarnessItems.some((x) => x.value === draft.to.harness)) {
-      return [...baseHarnessItems, { value: draft.to.harness, label: `${draft.to.harness}（未启用）` }];
-    }
-    return baseHarnessItems;
-  }, [baseHarnessItems, draft?.to.harness]);
-
-  const fromModels: CatalogModelChoice[] = useMemo(
-    () => (draft ? catalogModelsFor(catalog, draft.from.harness) : []),
-    [catalog, draft],
-  );
-  const toModels: CatalogModelChoice[] = useMemo(
-    () => (draft ? catalogModelsFor(catalog, draft.to.harness) : []),
-    [catalog, draft],
-  );
-  const toEfforts = useMemo(
-    () => (draft ? catalogEffortsFor(catalog, draft.to.harness, draft.to.model) : []),
-    [catalog, draft],
-  );
-
-  const fromModelItems = useMemo(() => {
-    const base = [
-      { value: ALL_MODELS_SENTINEL, label: '全部模型' },
-      ...fromModels.map((m) => ({ value: m.id, label: m.label })),
-    ];
-    if (draft?.from.model && !base.some((x) => x.value === draft.from.model)) {
-      base.push({ value: draft.from.model, label: draft.from.model });
-    }
-    return base;
-  }, [fromModels, draft?.from.model]);
-
-  const toModelItems = useMemo(() => {
-    const base = toModels.map((m) => ({ value: m.id, label: m.label }));
-    if (draft?.to.model && !base.some((x) => x.value === draft.to.model)) {
-      base.push({ value: draft.to.model, label: draft.to.model });
-    }
-    return base;
-  }, [toModels, draft?.to.model]);
-
-  const toEffortItems = useMemo(() => {
-    const normalized: string = normalizeWorkerEffort(draft?.to.effort);
-    const base = [
-      { value: DEFAULT_EFFORT_SENTINEL, label: '模型默认' },
-      ...toEfforts.map((e) => ({ value: e.value, label: e.label || e.value })),
-    ];
-    if (normalized && !base.some((x) => x.value === normalized)) {
-      base.push({ value: normalized, label: normalized });
-    }
-    return base;
-  }, [toEfforts, draft?.to.effort]);
 
   const closeEditor = (): void => {
     setEditIndex(null);
@@ -220,7 +259,7 @@ export const WorkerFailoverCard: React.FC<{
   };
 
   const openAdd = (): void => {
-    const init: WorkerFailoverRule | null = pickDefaultRuleDraft(catalog, rules);
+    const init: WorkerFailoverChainItem | null = pickDefaultChainDraft(catalog, chain);
     if (!init) return;
     ops.clear?.('wf_rules');
     setEditIndex(-1);
@@ -229,222 +268,239 @@ export const WorkerFailoverCard: React.FC<{
   };
 
   const openEdit = (idx: number): void => {
-    const target: WorkerFailoverRule | undefined = rules[idx];
+    const target: WorkerFailoverChainItem | undefined = chain[idx];
     if (!target) return;
     ops.clear?.('wf_rules');
     setEditIndex(idx);
     setDraft({
-      from: { harness: target.from.harness, model: target.from.model },
-      to: {
-        harness: target.to.harness,
-        model: target.to.model,
-        effort: normalizeWorkerEffort(target.to.effort),
-      },
+      harness: target.harness,
+      provider: target.provider ?? '',
+      model: target.model,
+      effort: normalizeWorkerEffort(target.effort),
     });
     setFormErr('');
   };
 
-  const onDeleteRule = (idx: number): void => {
+  const saveChain = (next: readonly WorkerFailoverChainItem[]): void => {
     if (rulesBusy) return;
-    const next: WorkerFailoverRule[] = rules.filter((_, i: number) => i !== idx);
+    void ops.run('wf_rules', workerChainPayload(next, kinds.rules));
+  };
+
+  const onDeleteItem = (idx: number): void => {
+    if (rulesBusy) return;
+    const next: WorkerFailoverChainItem[] = chain.filter((_, i: number) => i !== idx);
     if (editIndex === idx) closeEditor();
-    void ops.run('wf_rules', workerRulesPayload(next, kinds.rules));
+    saveChain(next);
+  };
+
+  const onMoveItem = (idx: number, delta: -1 | 1): void => {
+    if (rulesBusy) return;
+    const toIdx: number = idx + delta;
+    if (toIdx < 0 || toIdx >= chain.length) return;
+    if (editIndex !== null) closeEditor();
+    saveChain(reorderChain(chain, idx, toIdx));
   };
 
   const onSaveDraft = (): void => {
     if (!draft || rulesBusy) return;
     const activeIndex: number | null = editIndex !== null && editIndex >= 0 ? editIndex : null;
-    const normalizedDraft: WorkerFailoverRule = {
-      from: { harness: draft.from.harness.trim(), model: draft.from.model.trim() },
-      to: {
-        harness: draft.to.harness.trim(),
-        model: draft.to.model.trim(),
-        effort: normalizeWorkerEffort(draft.to.effort),
-      },
+    const normalized: WorkerFailoverChainItem = {
+      harness: draft.harness.trim(),
+      provider: (draft.provider ?? '').trim(),
+      model: draft.model.trim(),
+      effort: normalizeWorkerEffort(draft.effort),
     };
-    // 仅校验当前正在编辑/新增的这一条，不因其他已存旧规则的原 Harness 停用而挡住保存
-    const err: string | null = validateWorkerRuleDraft(normalizedDraft, rules, catalog, { editIndex: activeIndex, maxRules });
+    const err: string | null = validateChainDraft(normalized, chain, catalog, {
+      editIndex: activeIndex,
+      maxChain,
+    });
     if (err) {
       setFormErr(err);
       return;
     }
-    const next: WorkerFailoverRule[] = activeIndex !== null
-      ? rules.map((r: WorkerFailoverRule, i: number) => (i === activeIndex ? normalizedDraft : r))
-      : [...rules, normalizedDraft];
-    if (next.length > maxRules) {
-      setFormErr(`最多配置 ${maxRules} 条备用规则`);
-      return;
-    }
+    const next: WorkerFailoverChainItem[] = activeIndex !== null
+      ? chain.map((item: WorkerFailoverChainItem, i: number) => (i === activeIndex ? normalized : item))
+      : [...chain, normalized];
     setFormErr('');
-    void ops.run('wf_rules', workerRulesPayload(next, kinds.rules));
+    saveChain(next);
   };
 
-  const updateFromHarness = (nextHarness: string | null): void => {
-    if (!draft || !nextHarness) return;
-    setFormErr('');
-    setDraft({
-      ...draft,
-      from: { harness: nextHarness, model: '' },
-    });
-  };
-
-  const updateFromModel = (nextModel: string | null): void => {
-    if (!draft || nextModel === null) return;
-    setFormErr('');
-    setDraft({
-      ...draft,
-      from: { ...draft.from, model: nextModel === ALL_MODELS_SENTINEL ? '' : nextModel },
-    });
-  };
-
-  const updateToHarness = (nextHarness: string | null): void => {
-    if (!draft || !nextHarness) return;
-    const models = catalogModelsFor(catalog, nextHarness);
-    const firstModel = models[0];
-    const normEffort: string = normalizeWorkerEffort(draft.to.effort);
-    const keepEffort: string = firstModel && normEffort && firstModel.efforts.some((e) => e.value === normEffort)
-      ? normEffort
-      : '';
-    setFormErr('');
-    setDraft({
-      ...draft,
-      to: { harness: nextHarness, model: firstModel?.id ?? '', effort: keepEffort },
-    });
-  };
-
-  const updateToModel = (nextModel: string | null): void => {
-    if (!draft || !nextModel) return;
-    const efforts = catalogEffortsFor(catalog, draft.to.harness, nextModel);
-    const normEffort: string = normalizeWorkerEffort(draft.to.effort);
-    const keepEffort: string = normEffort && efforts.some((e) => e.value === normEffort) ? normEffort : '';
-    setFormErr('');
-    setDraft({
-      ...draft,
-      to: { ...draft.to, model: nextModel, effort: keepEffort },
-    });
-  };
-
-  const updateToEffort = (nextEffort: string | null): void => {
-    if (!draft || nextEffort === null) return;
-    setFormErr('');
-    setDraft({
-      ...draft,
-      to: {
-        ...draft.to,
-        effort: nextEffort === DEFAULT_EFFORT_SENTINEL ? '' : normalizeWorkerEffort(nextEffort),
-      },
-    });
-  };
-
-  const wfTitle: string = wf.title || '普通话题自动备用';
-  const switchDesc: string = shownEnabled
-    ? '受限时按以下规则自动换用备用模型'
-    : rules.length > 0
-      ? `已存 ${rules.length} 条规则，开启后生效`
-      : '受限时按规则自动换用备用模型';
+  const canAdd: boolean = catalog.length > 0 && chain.length < maxChain && !rulesBusy;
+  const title: string = wf.title || (priorityMode ? '自动备用' : '普通话题自动备用');
+  const closedDesc: string = !shownEnabled && chain.length > 0
+    ? `对管家、负责人和普通话题统一生效 · 已存 ${chain.length} 条顺位，开启后生效`
+    : '对管家、负责人和普通话题统一生效；限流、额度用完或上游出错时按优先级切换';
 
   return (
-    <div className="wf-sec" data-testid="settings-worker-failover">
-      <Item
-        label={wfTitle}
-        desc={switchDesc}
-        extra={
-          <>
-            <Receipt s={ops.st['wf_enabled']} />
-            {!shownEnabled && ops.st['wf_rules']?.phase === 'failed' ? <Receipt s={ops.st['wf_rules']} /> : null}
-          </>
-        }
-      >
+    <div data-testid="worker-failover-card">
+      <Item label={title} desc={closedDesc}>
         <Switch
           checked={shownEnabled}
-          disabled={enabledPhase === 'saving' || rulesBusy}
-          aria-label={wfTitle}
+          disabled={rulesBusy || enabledPhase === 'saving'}
+          aria-label={title}
           data-testid="wf-enabled-switch"
           onCheckedChange={onToggleEnabled}
         />
+        <Receipt s={ops.st['wf_enabled']} cell />
       </Item>
 
       <Collapsible open={shownEnabled}>
-        <CollapsiblePanel className="wf-fold-panel" data-testid="wf-sub-fold">
+        <CollapsiblePanel className="wf-fold-panel" data-testid="wf-body">
           <div className="wf-sub-fold">
             <div className="wf-rules-head">
               <div className="wf-rules-title-row">
-                <span className="wf-rules-title">备用规则</span>
-                <span className="wf-rules-count" data-testid="wf-rules-count">
-                  {rules.length}/{maxRules}
+                <span className="wf-rules-title">备用优先级</span>
+                <span className="wf-rules-count" data-testid="wf-rule-count">
+                  {chain.length}/{maxChain}
                 </span>
               </div>
-              {rules.length < maxRules && editIndex === null ? (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  className="wf-add-btn"
-                  disabled={!catalog.length || rulesBusy}
-                  data-testid="wf-add-rule-btn"
-                  onClick={openAdd}
-                >
-                  <Plus aria-hidden="true" />
-                  <span>添加规则</span>
-                </Button>
+              {chain.length < maxChain ? (
+                <ChainItemPopover
+                  title="添加备用模型"
+                  open={editIndex === -1}
+                  onOpenChange={(nextOpen: boolean) => {
+                    if (nextOpen) openAdd();
+                    else closeEditor();
+                  }}
+                  catalog={catalog}
+                  draft={editIndex === -1 ? draft : null}
+                  error={formErr}
+                  busy={rulesBusy}
+                  onDraftChange={(next: CatalogSelection) => {
+                    setFormErr('');
+                    setDraft({
+                      harness: next.harness,
+                      provider: next.provider,
+                      model: next.model,
+                      effort: normalizeWorkerEffort(next.effort),
+                    });
+                  }}
+                  onSave={onSaveDraft}
+                  onCancel={closeEditor}
+                  trigger={
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      className="wf-add-btn"
+                      disabled={!canAdd}
+                      data-testid="wf-add-rule-btn"
+                    >
+                      <Plus size={14} aria-hidden="true" />
+                      添加备用模型
+                    </Button>
+                  }
+                />
               ) : null}
             </div>
 
             {!catalog.length ? (
-              <p className="wf-muted-hint">当前未同步到可用模型目录，稍后刷新即可编辑规则。</p>
+              <p className="wf-muted-hint">模型目录同步中，同步完成后可配置备用优先级。</p>
             ) : null}
 
-            {rules.length === 0 && editIndex === null ? (
-              <div className="wf-empty" data-testid="wf-rules-empty">
-                添加一条“原模型 → 备用模型”规则后生效，最多 {maxRules} 条。
+            {chain.length === 0 ? (
+              <div className="wf-empty" data-testid="wf-empty">
+                还没有配置备用模型，点上方「添加备用模型」按优先顺位加入（第 1 顺位不可用或冷却时自动顺延下一条）。
               </div>
-            ) : null}
-
-            {rules.length > 0 ? (
+            ) : (
               <div className="wf-rule-list" data-testid="wf-rule-list">
-                {rules.map((rule: WorkerFailoverRule, idx: number) => {
-                  const issue: string | null = workerRuleIssue(rule, catalog);
+                {chain.map((item: WorkerFailoverChainItem, idx: number) => {
+                  const issue: string | null = chainItemIssue(item, catalog);
+                  const routeText: string = formatChainItem(item, catalog);
                   return (
                     <div
-                      key={`${rule.from.harness}:${rule.from.model}->${rule.to.harness}:${rule.to.model}:${idx}`}
+                      key={`${item.harness}:${item.model}:${idx}`}
                       className={`wf-rule-row${issue ? ' has-issue' : ''}`}
-                      data-testid={`wf-rule-${idx}`}
+                      data-testid={`wf-rule-row-${idx}`}
                     >
                       <div className="wf-rule-main">
-                        <div className="wf-rule-route">
-                          <span className="wf-route-node">{formatRuleSide(rule.from, catalog, true)}</span>
-                          <ArrowRight size={14} className="wf-arrow" aria-hidden="true" />
-                          <span className="wf-route-node is-to">{formatRuleSide(rule.to, catalog, false)}</span>
+                        <div className="wf-rule-route" title={`第 ${idx + 1} 顺位：${routeText}`}>
+                          <span className="wf-rank" aria-label={`第 ${idx + 1} 顺位`}>{idx + 1}</span>
+                          <span className="wf-route-node is-to">{routeText}</span>
                         </div>
                         <div className="wf-rule-acts">
+                          {chain.length > 1 ? (
+                            <>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="wf-move-btn"
+                                disabled={rulesBusy || idx === 0}
+                                aria-label={`将第 ${idx + 1} 顺位上移`}
+                                title="上移顺位"
+                                data-testid={`wf-up-rule-${idx}`}
+                                onClick={() => onMoveItem(idx, -1)}
+                              >
+                                <ArrowUp size={13} aria-hidden="true" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="wf-move-btn"
+                                disabled={rulesBusy || idx === chain.length - 1}
+                                aria-label={`将第 ${idx + 1} 顺位下移`}
+                                title="下移顺位"
+                                data-testid={`wf-down-rule-${idx}`}
+                                onClick={() => onMoveItem(idx, 1)}
+                              >
+                                <ArrowDown size={13} aria-hidden="true" />
+                              </Button>
+                            </>
+                          ) : null}
+                          <ChainItemPopover
+                            title={`编辑第 ${idx + 1} 顺位`}
+                            open={editIndex === idx}
+                            onOpenChange={(nextOpen: boolean) => {
+                              if (nextOpen) openEdit(idx);
+                              else closeEditor();
+                            }}
+                            catalog={catalog}
+                            draft={editIndex === idx ? draft : null}
+                            error={formErr}
+                            busy={rulesBusy}
+                            onDraftChange={(next: CatalogSelection) => {
+                              setFormErr('');
+                              setDraft({
+                                harness: next.harness,
+                                provider: next.provider,
+                                model: next.model,
+                                effort: normalizeWorkerEffort(next.effort),
+                              });
+                            }}
+                            onSave={onSaveDraft}
+                            onCancel={closeEditor}
+                            trigger={
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="wf-act-btn"
+                                disabled={rulesBusy || !catalog.length}
+                                data-testid={`wf-edit-rule-${idx}`}
+                              >
+                                <Pencil size={13} aria-hidden="true" />
+                                编辑
+                              </Button>
+                            }
+                          />
                           <Button
                             type="button"
-                            variant="quiet"
-                            size="sm"
-                            className="wf-act-btn"
-                            disabled={rulesBusy || !catalog.length}
-                            data-testid={`wf-rule-edit-${idx}`}
-                            onClick={() => openEdit(idx)}
-                          >
-                            <Pencil aria-hidden="true" />
-                            <span>编辑</span>
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="quiet"
+                            variant="ghost"
                             size="sm"
                             className="wf-act-btn wf-del-btn"
                             disabled={rulesBusy}
-                            data-testid={`wf-rule-del-${idx}`}
-                            onClick={() => onDeleteRule(idx)}
+                            data-testid={`wf-del-rule-${idx}`}
+                            onClick={() => onDeleteItem(idx)}
                           >
-                            <Trash2 aria-hidden="true" />
-                            <span>删除</span>
+                            <Trash2 size={13} aria-hidden="true" />
+                            删除
                           </Button>
                         </div>
                       </div>
                       {issue ? (
-                        <div className="wf-rule-issue" role="note" data-testid={`wf-rule-issue-${idx}`}>
+                        <div className="wf-rule-issue" data-testid={`wf-rule-issue-${idx}`}>
                           {issue}
                         </div>
                       ) : null}
@@ -452,127 +508,36 @@ export const WorkerFailoverCard: React.FC<{
                   );
                 })}
               </div>
-            ) : null}
-
-            {editIndex !== null && draft ? (
-              <div className="wf-editor" data-testid="wf-rule-editor">
-                <div className="wf-editor-head">{editIndex >= 0 ? `编辑第 ${editIndex + 1} 条规则` : '添加备用规则'}</div>
-                <div className="wf-editor-groups">
-                  <div className="wf-editor-group">
-                    <div className="wf-group-lbl">原模型（受限时触发）</div>
-                    <div className="wf-field">
-                      <span className="wf-field-lbl">原 Harness</span>
-                      <Select value={draft.from.harness} onValueChange={updateFromHarness} items={fromHarnessItems}>
-                        <SelectTrigger className="wf-select-trigger" aria-label="原 Harness" data-testid="wf-from-harness" placeholder="选择 Harness" />
-                        <SelectContent>
-                          {fromHarnessItems.map((h) => (
-                            <SelectItem key={h.value} value={h.value}>{h.label}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <div className="wf-field">
-                      <span className="wf-field-lbl">原模型</span>
-                      <Select
-                        value={draft.from.model || ALL_MODELS_SENTINEL}
-                        onValueChange={updateFromModel}
-                        items={fromModelItems}
-                      >
-                        <SelectTrigger className="wf-select-trigger" aria-label="原模型" data-testid="wf-from-model" placeholder="全部模型" />
-                        <SelectContent>
-                          {fromModelItems.map((m) => (
-                            <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
-
-                  <div className="wf-editor-group">
-                    <div className="wf-group-lbl">备用模型（换用目标）</div>
-                    <div className="wf-field">
-                      <span className="wf-field-lbl">备用 Harness</span>
-                      <Select value={draft.to.harness} onValueChange={updateToHarness} items={toHarnessItems}>
-                        <SelectTrigger className="wf-select-trigger" aria-label="备用 Harness" data-testid="wf-to-harness" placeholder="选择 Harness" />
-                        <SelectContent>
-                          {toHarnessItems.map((h) => (
-                            <SelectItem key={h.value} value={h.value}>{h.label}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <div className="wf-field">
-                      <span className="wf-field-lbl">备用模型</span>
-                      <Select value={draft.to.model} onValueChange={updateToModel} items={toModelItems}>
-                        <SelectTrigger className="wf-select-trigger" aria-label="备用模型" data-testid="wf-to-model" placeholder="选择备用模型" />
-                        <SelectContent>
-                          {toModelItems.map((m) => (
-                            <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <div className="wf-field">
-                      <span className="wf-field-lbl">思考预算</span>
-                      <Select
-                        value={normalizeWorkerEffort(draft.to.effort) || DEFAULT_EFFORT_SENTINEL}
-                        onValueChange={updateToEffort}
-                        items={toEffortItems}
-                      >
-                        <SelectTrigger className="wf-select-trigger" aria-label="思考预算" data-testid="wf-to-effort" placeholder="模型默认" />
-                        <SelectContent>
-                          {toEffortItems.map((e) => (
-                            <SelectItem key={e.value} value={e.value}>{e.label}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
-                </div>
-
-                {formErr ? (
-                  <div className="wf-editor-err" role="alert" data-testid="wf-rule-error">
-                    {formErr}
-                  </div>
-                ) : null}
-
-                <div className="wf-editor-foot">
-                  <Button type="button" variant="quiet" size="sm" className="wf-act-btn" disabled={rulesBusy} data-testid="wf-rule-cancel" onClick={closeEditor}>
-                    取消
-                  </Button>
-                  <Button type="button" variant="brand" size="sm" className="wf-act-btn" disabled={rulesBusy} data-testid="wf-rule-save" onClick={onSaveDraft}>
-                    {rulesBusy ? '保存中…' : '保存规则'}
-                  </Button>
-                </div>
-              </div>
-            ) : null}
+            )}
 
             <Receipt s={ops.st['wf_rules']} />
 
             <div className="wf-sub-switch">
               <div className="st-item-t">
-                <div className="st-item-l">安全拒答时自动交接</div>
-                <div className="st-item-d">关闭时在失败卡提供手动切换按钮</div>
-                <Receipt s={ops.st['wf_refusal']} />
+                <div className="st-item-l">遇到安全拒答自动交接</div>
+                <div className="st-item-d">普通话题触发内容安全拒答时，按优先级自动交接给下一条备用模型继续</div>
               </div>
-              <Switch
-                checked={shownRefusal}
-                disabled={refusalPhase === 'saving'}
-                aria-label="安全拒答时自动交接"
-                data-testid="wf-refusal-switch"
-                onCheckedChange={onToggleRefusal}
-              />
+              <div className="st-item-c">
+                <Switch
+                  checked={shownRefusal}
+                  disabled={rulesBusy || refusalPhase === 'saving'}
+                  aria-label="遇到安全拒答自动交接"
+                  data-testid="wf-refusal-switch"
+                  onCheckedChange={onToggleRefusal}
+                />
+                <Receipt s={ops.st['wf_refusal']} cell />
+              </div>
             </div>
 
             {restingItems.length > 0 ? (
-              <div className="wf-resting" role="status" data-testid="wf-resting-list">
+              <div className="wf-resting" data-testid="wf-resting">
                 <div className="wf-resting-head">
-                  <i className="wf-dot" aria-hidden="true" />
-                  <span>当前冷却中（{restingItems.length} 条线路暂时不会被切过去）</span>
+                  <span className="wf-dot" aria-hidden="true" />
+                  <span>以下线路刚受限，冷却期内不会被切过去</span>
                 </div>
                 <div className="wf-resting-list">
                   {restingItems.map((item: RestingRouteView) => (
-                    <div key={item.key} className="wf-resting-row" data-testid="wf-resting-item">
+                    <div key={item.key} className="wf-resting-row">
                       <span className="wf-resting-name">{item.label}</span>
                       <span className="wf-resting-meta">
                         {item.reason} · 预计 {item.clock} 恢复{item.left ? `（${item.left}）` : ''}

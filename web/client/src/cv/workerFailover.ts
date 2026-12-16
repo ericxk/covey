@@ -7,10 +7,12 @@ import type {
   SettingsWorkerFailover,
   TopicWorkerFailover,
   TurnFailureBackup,
+  WorkerFailoverChainItem,
   WorkerFailoverKinds,
   WorkerFailoverResting,
   WorkerFailoverRule,
 } from '@shared/api.interface';
+import { formatCatalogRouteLine } from './modelCatalog';
 import { formatModelName } from './modelName';
 import { leftWords, whenWords } from './quota';
 
@@ -22,6 +24,7 @@ export const DEFAULT_WORKER_FAILOVER_KINDS: WorkerFailoverKinds = {
 };
 
 export const DEFAULT_MAX_RULES = 2;
+export const DEFAULT_MAX_CHAIN = 8;
 
 export const WORKER_REASON_LABELS: Readonly<Record<string, string>> = {
   rate_limited: '限流',
@@ -394,6 +397,143 @@ export function activeRestingRoutes(
       left: leftWords(r.until, nowSec),
       until: r.until,
     }));
+}
+
+/** 判断后端推送是否启用统一优先级列表模式（新版 Bridge 带 mode='priority' 或 chain 数组） */
+export function isPriorityFailover(wf: SettingsWorkerFailover | undefined): boolean {
+  return Boolean(wf && (wf.mode === 'priority' || Array.isArray(wf.chain)));
+}
+
+/** 读取统一优先级列表（优先取 wf.chain，缺省从旧 rules 目标去重推导） */
+export function workerChainOf(wf: SettingsWorkerFailover | undefined): WorkerFailoverChainItem[] {
+  if (!wf) return [];
+  if (Array.isArray(wf.chain)) return wf.chain;
+  const out: WorkerFailoverChainItem[] = [];
+  const seen = new Set<string>();
+  for (const rule of wf.rules ?? []) {
+    const key = `${rule.to.harness}\0${rule.to.model}`;
+    if (!rule.to.harness || !rule.to.model || seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      harness: rule.to.harness,
+      model: rule.to.model,
+      effort: normalizeWorkerEffort(rule.to.effort),
+      label: rule.to.label,
+    });
+  }
+  return out;
+}
+
+/** 优先级列表单条展示名：与 ModelPicker 完全一致（Harness · 非自带供应商 · 模型 · 思考预算） */
+export function formatChainItem(
+  item: WorkerFailoverChainItem,
+  catalog: readonly ModelCatalogHarness[] = [],
+): string {
+  if (catalog.length > 0) {
+    const formatted: string = formatCatalogRouteLine(catalog, item, '');
+    if (formatted) return formatted;
+  }
+  return formatWorkerRoute(item, catalog);
+}
+
+/** 整份优先级列表写操作载荷（复用 bridge_worker_backup_rules，仅传 harness/model/effort） */
+export function workerChainPayload(
+  chain: readonly WorkerFailoverChainItem[],
+  kind: string = DEFAULT_WORKER_FAILOVER_KINDS.rules,
+): { what: 'row'; kind: string; option: string } {
+  const wire = chain.map((item: WorkerFailoverChainItem) => ({
+    harness: item.harness.trim(),
+    model: item.model.trim(),
+    effort: normalizeWorkerEffort(item.effort),
+  }));
+  return { what: 'row', kind, option: JSON.stringify(wire) };
+}
+
+/** 新增优先级条目时的默认草稿：从目录里挑第一个尚未加入列表的 (harness, provider, model) */
+export function pickDefaultChainDraft(
+  catalog: readonly ModelCatalogHarness[],
+  existing: readonly WorkerFailoverChainItem[],
+): WorkerFailoverChainItem | null {
+  const used = new Set<string>(existing.map((x: WorkerFailoverChainItem) => `${x.harness.trim()}\0${x.model.trim()}`));
+  let fallback: WorkerFailoverChainItem | null = null;
+  for (const h of catalog) {
+    for (const p of h.providers) {
+      for (const m of p.models) {
+        if (!m.id) continue;
+        const candidate: WorkerFailoverChainItem = {
+          harness: h.harness,
+          provider: p.id,
+          model: m.id,
+          effort: normalizeWorkerEffort(m.default_effort),
+        };
+        if (!fallback) fallback = candidate;
+        if (!used.has(`${h.harness}\0${m.id}`)) return candidate;
+      }
+    }
+  }
+  return fallback;
+}
+
+/** 检测优先级列表单条是否脱离当前可用目录（给行内温和提示，不阻挡编辑或删除其他项） */
+export function chainItemIssue(
+  item: WorkerFailoverChainItem,
+  catalog: readonly ModelCatalogHarness[],
+): string | null {
+  if (!catalog.length) return null;
+  const h: string = item.harness.trim();
+  const m: string = item.model.trim();
+  const e: string = normalizeWorkerEffort(item.effort);
+  if (!catalog.some((x) => x.harness === h)) return `Harness（${h}）当前未启用，建议编辑或删除`;
+  const found = catalogModelsFor(catalog, h).find((x) => x.id === m);
+  if (!found) return `模型（${m}）不在当前可用目录里，建议编辑或删除`;
+  if (e && !found.efforts.some((ef) => ef.value === e)) return `该模型不支持思考预算「${e}」，建议编辑`;
+  return null;
+}
+
+/** 校验单条优先级草稿：检查必填、防重、上限与目录合法性 */
+export function validateChainDraft(
+  draft: WorkerFailoverChainItem,
+  existing: readonly WorkerFailoverChainItem[],
+  catalog: readonly ModelCatalogHarness[],
+  options: { editIndex?: number | null; maxChain?: number } = {},
+): string | null {
+  const editIndex: number | null = options.editIndex ?? null;
+  const maxChain: number = options.maxChain ?? DEFAULT_MAX_CHAIN;
+  if (editIndex === null && existing.length >= maxChain) {
+    return `最多配置 ${maxChain} 条备用优先级，请先编辑或删掉已有项`;
+  }
+  const h: string = draft.harness.trim();
+  const m: string = draft.model.trim();
+  const e: string = normalizeWorkerEffort(draft.effort);
+  if (!h) return '请选择 Harness';
+  if (!m) return '请选择模型';
+  const duplicate: boolean = existing.some(
+    (item: WorkerFailoverChainItem, idx: number) =>
+      idx !== editIndex && item.harness.trim() === h && item.model.trim() === m,
+  );
+  if (duplicate) return '该模型已在备用优先级列表中，无需重复添加';
+  if (catalog.length > 0) {
+    if (!catalog.some((x) => x.harness === h)) return `Harness（${h}）当前未启用`;
+    const found = catalogModelsFor(catalog, h).find((x) => x.id === m);
+    if (!found) return `模型（${m}）不在可用目录里`;
+    if (e && !found.efforts.some((ef) => ef.value === e)) return `该模型不支持思考预算「${e}」`;
+  }
+  return null;
+}
+
+/** 优先级列表不可变移位（供上移 / 下移按钮使用） */
+export function reorderChain(
+  chain: readonly WorkerFailoverChainItem[],
+  fromIndex: number,
+  toIndex: number,
+): WorkerFailoverChainItem[] {
+  if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || fromIndex >= chain.length || toIndex >= chain.length) {
+    return [...chain];
+  }
+  const next: WorkerFailoverChainItem[] = [...chain];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
 }
 
 /** 安全取出设置页推送里的写操作 kind 映射（缺字段时回退默认值） */

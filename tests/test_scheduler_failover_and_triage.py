@@ -664,6 +664,74 @@ class SchedulerFailoverOrchestrationTests(UnifiedCase):
         self.assertTrue(usable)
         self.assertTrue(any("RuntimeError" in line for line in logs), logs)
 
+    def test_unified_priority_chain_steps_and_restores_primary_cleanly(self):
+        from covey.core import providers
+        flux_provider = providers.Provider("flux", "claude", "Flux", "flux/", "Flux")
+        fake_providers = lambda: (*providers.CORE_PROVIDERS, flux_provider)
+        tid = butler_contract.butler_topic_id("oc_dm")
+        self._seed_topic(tid, "oc_dm", {"main_thread": True})
+        butler_settings.update(
+            self.ctx.state_dir,
+            harness="claude",
+            model="claude-opus-4-6",
+            effort="high",
+            worker_failover=butler_settings.WorkerFailover(
+                enabled=True,
+                chain=(
+                    butler_settings.WorkerRoute("claude", "claude-opus-4-6", "high"),
+                    butler_settings.WorkerRoute("codex", "gpt-5.4", "high"),
+                    butler_settings.WorkerRoute("claude", "flux/claude-opus-4-6", "high"),
+                ),
+            ),
+        )
+        t0 = 1_770_000_000.0
+        with mock.patch.object(providers, "providers", side_effect=fake_providers), \
+                mock.patch.object(quota_failure, "own_login", return_value=False):
+            # 1) Primary fails -> switches to #2 codex/gpt-5.4 and cools primary until t0 + 1800.
+            job1, _ = self._seed_failed_job(tid, "oc_dm", "om_chain_1", reset_at=t0 + 1800)
+            codex_enqueued = []
+            with mock.patch.object(self.codex_app.controls, "requeue", side_effect=lambda *a, **kw: codex_enqueued.append(kw) or (True, "ok")):
+                self.assertTrue(turn_failover.after_turn(self.gateway, self.claude_app, job1, self.ctx, now=t0))
+            self.assertEqual(codex_enqueued[0]["model_override"], ("gpt-5.4", "high"))
+            eff1 = butler_harness.effective(self.ctx.state_dir, self.apps)
+            self.assertEqual((eff1["harness"], eff1["model"], eff1["backup"]), ("codex", "gpt-5.4", True))
+
+            # 2) New turn on backup #1 (codex) fails while primary is still resting -> steps to #3 claude/flux/claude-opus-4-6.
+            upsert_job_record(
+                self.ctx.state_dir, "om_chain_2", job_id=12, message_id="om_chain_2", reply_to_message_id="om_chain_2",
+                chat_id="oc_dm", topic_id=tid, sender_id=self.app.runtime.owner_open_id,
+                backend="codex", model="gpt-5.4", effort="high", workspace_name="main", workdir=str(self.work),
+                prompt="再查一下", status="failed", failure_code="quota_exhausted", failure_detail="额度用完了",
+                limit={"reset_at": t0 + 2400}, created_at=t0 + 60, updated_at=t0 + 60,
+            )
+            job2 = SimpleNamespace(job_id=12, message_id="om_chain_2", chat_id="oc_dm", topic_id=tid)
+            claude_enqueued = []
+            with mock.patch.object(self.claude_app.controls, "requeue", side_effect=lambda *a, **kw: claude_enqueued.append(kw) or (True, "ok")):
+                self.assertTrue(turn_failover.after_turn(self.gateway, self.codex_app, job2, self.ctx, now=t0 + 60))
+            self.assertEqual(claude_enqueued[0]["model_override"], ("flux/claude-opus-4-6", "high"))
+            eff2 = butler_harness.effective(self.ctx.state_dir, self.apps)
+            self.assertEqual((eff2["harness"], eff2["model"], eff2["backup"]), ("claude", "flux/claude-opus-4-6", True))
+
+            # 3) Later (primary rest expired), backup #2 fails -> next healthy candidate in chain is primary -> clean restore.
+            upsert_job_record(
+                self.ctx.state_dir, "om_chain_3", job_id=13, message_id="om_chain_3", reply_to_message_id="om_chain_3",
+                chat_id="oc_dm", topic_id=tid, sender_id=self.app.runtime.owner_open_id,
+                backend="claude", model="flux/claude-opus-4-6", effort="high", workspace_name="main", workdir=str(self.work),
+                prompt="切回检查", status="failed", failure_code="quota_exhausted", failure_detail="额度用完了",
+                limit={"reset_at": t0 + 3600}, created_at=t0 + 2000, updated_at=t0 + 2000,
+            )
+            job3 = SimpleNamespace(job_id=13, message_id="om_chain_3", chat_id="oc_dm", topic_id=tid)
+            restore_enqueued = []
+            with mock.patch.object(self.claude_app.controls, "requeue", side_effect=lambda *a, **kw: restore_enqueued.append(kw) or (True, "ok")):
+                self.assertTrue(turn_failover.after_turn(self.gateway, self.claude_app, job3, self.ctx, now=t0 + 2000))
+            self.assertEqual(restore_enqueued[0]["model_override"], ("claude-opus-4-6", "high"))
+            self.assertIn("已自动切回原主模型", restore_enqueued[0]["queued_note"])
+            cfg = butler_harness.configured(self.ctx.state_dir, self.apps)
+            self.assertIsNone(core_failover.active(self.ctx.state_dir, cfg, backups=butler_harness.backup_candidates(self.ctx.state_dir, self.apps)))
+            saved = load_topic(self.ctx.state_dir, tid)
+            self.assertEqual((saved["harness_id"], saved["model"]), ("claude", "claude-opus-4-6"))
+            self.assertNotIn("failover_active", saved)
+
 
 class ClaudeBoundedTailSafetyTests(unittest.TestCase):
     def setUp(self):

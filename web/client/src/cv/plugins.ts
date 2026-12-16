@@ -24,6 +24,7 @@ import type {
 } from '@shared/api.interface';
 import { PLUGIN_ID_RE } from '@shared/api.interface';
 import { TOPIC_COLORS } from './look.gen';
+import { formatCatalogRouteLine } from './modelCatalog';
 import { canDo } from './webOps';
 
 export const PLUGINS_TAB: SettingsTab = { key: 'plugins', label: '插件' };
@@ -839,29 +840,10 @@ export function normalizeModelBinding(raw: unknown): PluginModelBinding {
   return {};
 }
 
-/** 将 4 级模型绑定格式化为按钮可读摘要 */
+/** 将 4 级模型绑定格式化为按钮可读摘要（对齐 ModelPicker：显示非自带供应商，去掉多余路由前缀） */
 export function formatModelBindingLabel(raw: unknown, catalog: readonly ModelCatalogHarness[]): string {
   const binding = normalizeModelBinding(raw);
-  if (!binding.harness && !binding.model) return '跟随默认模型';
-  const hEntry = catalog.find((h) => h.harness === binding.harness);
-  const hLabel = hEntry?.label || binding.harness || '';
-  let mLabel = binding.model || '';
-  let eLabel = binding.effort || '';
-  if (hEntry) {
-    for (const prov of hEntry.providers) {
-      if (binding.provider && prov.id !== binding.provider) continue;
-      const mEntry = prov.models.find((m) => m.id === binding.model);
-      if (mEntry) {
-        mLabel = mEntry.label || mEntry.id;
-        if (binding.effort) {
-          const eEntry = mEntry.efforts.find((ef) => ef.value === binding.effort);
-          eLabel = eEntry?.label || binding.effort;
-        }
-        break;
-      }
-    }
-  }
-  return [hLabel, mLabel, eLabel].filter(Boolean).join(' · ') || '跟随默认模型';
+  return formatCatalogRouteLine(catalog, binding, '跟随默认模型');
 }
 
 const MANAGED_LIST_TONE_MAP: Readonly<Record<string, PluginTone>> = {

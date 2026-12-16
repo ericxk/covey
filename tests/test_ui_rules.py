@@ -614,7 +614,7 @@ class WebSettingsLayoutTest(unittest.TestCase):
         self.assertNotIn("hashchange", card)
         from covey.cards import settings_rows
         self.assertEqual(settings_rows.BACKUP_TITLE, "管家与负责人备用")
-        self.assertEqual(settings_rows.WORKER_TITLE, "普通话题自动备用")
+        self.assertEqual(settings_rows.WORKER_TITLE, "自动备用")
 
     def test_proxy_switch_login_model_and_query_add(self):
         tab = (REPO / "web" / "client" / "src" / "cv" / "settings" / "ProxyTab.tsx").read_text(encoding="utf-8")

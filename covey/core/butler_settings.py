@@ -447,14 +447,15 @@ class FallbackChoice:
     effort: str = ""
 
 
-WORKER_RULES_MAX = 2  # 干活话题备用池: at most this many rules of equivalent models.
+WORKER_RULES_MAX = 2  # Legacy 干活话题备用池 mapping rules limit (compat for pre-priority-chain configs).
+FAILOVER_CHAIN_MAX = 8  # Unified failover priority chain limit (butler, leads and ordinary topics alike).
 ROUTE_TEXT_MAX = 200  # Of a rule's Harness, model or effort, as main-thread.json holds them.
 
 
 @dataclasses.dataclass(frozen=True)
 class WorkerRoute:
-    """One side of a 备用池 rule: a Harness and its model (``model`` "" in a rule's ``source``: any model of that Harness;
-    ``effort`` only on the ``target``, "" the model's own default)."""
+    """One route in a failover priority chain or legacy mapping rule: a Harness, its model (``model`` "" only in a legacy
+    rule's ``source``: any model of that Harness) and optional effort ("" the model's own default)."""
     harness: str = ""
     model: str = ""
     effort: str = ""
@@ -462,25 +463,28 @@ class WorkerRoute:
 
 @dataclasses.dataclass(frozen=True)
 class WorkerRule:
-    """A 备用池 rule: a topic running on ``source`` goes on, when its route is out, on ``target``."""
+    """A legacy 备用池 mapping rule: a topic running on ``source`` goes on, when its route is out, on ``target``."""
     source: WorkerRoute
     target: WorkerRoute
 
 
 @dataclasses.dataclass(frozen=True)
 class WorkerFailover:
-    """干活话题备用池 (core/worker_failover.py, app/turns/worker_failover.py): off unless the owner turns it on in web
-    settings. ``enabled``: a topic whose route hit a lasting limit (rate_limited held on, quota_exhausted, server_fault twice
-    in a row) moves to the first matching rule's target and goes on there, and the failure and safety refusal cards offer
-    用备用模型接着做; ``on_refusal``: a safety refusal moves it too, without a click. ``rules``: WorkerRule, at most
-    WORKER_RULES_MAX, in the owner's order."""
+    """受限自动备用 (core/worker_failover.py, app/turns/worker_failover.py, app/turns/scheduler_failover.py): off unless
+    the owner turns it on in web settings. ``enabled``: when a butler, project lead or ordinary topic's route hits a
+    lasting limit (rate_limited held on, quota_exhausted, server_fault twice in a row), walk ``chain`` in priority order
+    and move to the first healthy candidate on a different pool; failure and safety refusal cards offer 用备用模型接着做.
+    ``on_refusal``: a safety refusal moves an ordinary topic too, without a click. ``chain``: ordered priority tuple of
+    WorkerRoute (at most FAILOVER_CHAIN_MAX). ``rules``: legacy WorkerRule mapping rules kept for configs written before
+    ``chain``."""
     enabled: bool = False
     on_refusal: bool = False
     rules: tuple = ()
+    chain: tuple = ()
 
 
 def _route(raw, target) -> WorkerRoute | None:
-    """A rule's side as main-thread.json or the web page's row holds it ({harness, model, effort}); None when it names no
+    """A route as main-thread.json or the web page's row holds it ({harness, model, effort}); None when it names no
     Harness, a retired one (core/roster.py RETIRED), or a field that is no short string. A target names its model."""
     if not isinstance(raw, dict):
         return None
@@ -493,9 +497,29 @@ def _route(raw, target) -> WorkerRoute | None:
     return WorkerRoute(harness, model, effort if target else "")
 
 
+def worker_chain(raw) -> tuple | None:
+    """Priority chain of ``raw`` (a list of {harness, model, effort}), or None when it is no list, exceeds
+    FAILOVER_CHAIN_MAX, has a bad route (``_route``), or repeats the same (harness, model)."""
+    if not isinstance(raw, list) or len(raw) > FAILOVER_CHAIN_MAX:
+        return None
+    routes, seen = [], set()
+    for item in raw:
+        route = _route(item, True)
+        if route is None or (route.harness, route.model) in seen:
+            return None
+        seen.add((route.harness, route.model))
+        routes.append(route)
+    return tuple(routes)
+
+
+def worker_chain_json(chain) -> list:
+    """WorkerRoute ``chain`` as main-thread.json and the web page hold it: [{harness, model, effort}]."""
+    return [dataclasses.asdict(route) for route in chain]
+
+
 def worker_rules(raw) -> tuple | None:
-    """The 备用池 rules of ``raw`` (a list of {from, to}), or None when it is no list, holds more than WORKER_RULES_MAX or
-    a rule that does not read (``_route``), or one whose target is its own source."""
+    """The legacy 备用池 rules of ``raw`` (a list of {from, to}), or None when it is no list, holds more than
+    WORKER_RULES_MAX or a rule that does not read (``_route``), or one whose target is its own source."""
     if not isinstance(raw, list) or len(raw) > WORKER_RULES_MAX:
         return None
     rules = []
@@ -510,12 +534,14 @@ def worker_rules(raw) -> tuple | None:
 
 
 def worker_failover_of(raw) -> WorkerFailover:
-    """``worker_failover`` of main-thread.json read as WorkerFailover: the default (off) when missing or bad; a bad list of
-    rules reads as none, the switches as they say."""
+    """``worker_failover`` of main-thread.json read as WorkerFailover: the default (off) when missing or bad; a bad list
+    reads as empty, the switches as they say."""
     if not isinstance(raw, dict):
         return WorkerFailover()
+    chain = worker_chain(raw.get("chain")) or ()
+    rules = () if "chain" in raw and isinstance(raw.get("chain"), list) else (worker_rules(raw.get("rules")) or ())
     return WorkerFailover(enabled=raw.get("enabled") is True, on_refusal=raw.get("on_refusal") is True,
-                          rules=worker_rules(raw.get("rules")) or ())
+                          rules=rules, chain=chain)
 
 
 def worker_rules_json(rules) -> list:
@@ -523,6 +549,25 @@ def worker_rules_json(rules) -> list:
     effort}}]."""
     return [{"from": {"harness": rule.source.harness, "model": rule.source.model},
              "to": dataclasses.asdict(rule.target)} for rule in rules]
+
+
+def failover_chain_of(settings: "Settings") -> tuple:
+    """Unified failover priority chain for ``settings``: explicit ``worker_failover.chain`` when configured, else derived
+    in order from legacy ``fallback`` (when it names a model) plus unique targets of legacy ``worker_failover.rules``."""
+    pool = settings.worker_failover
+    if pool.chain:
+        return pool.chain
+    found, seen = [], set()
+    if settings.fallback.harness and settings.fallback.model:
+        key = (settings.fallback.harness, settings.fallback.model)
+        seen.add(key)
+        found.append(WorkerRoute(settings.fallback.harness, settings.fallback.model, settings.fallback.effort))
+    for rule in pool.rules:
+        key = (rule.target.harness, rule.target.model)
+        if key not in seen and len(found) < FAILOVER_CHAIN_MAX:
+            seen.add(key)
+            found.append(rule.target)
+    return tuple(found)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -659,8 +704,12 @@ def to_json(settings: Settings) -> dict:
         data.pop("worker_failover", None)  # Never set or all off: the file stays as an older release wrote it.
     else:
         pool = settings.worker_failover
-        data["worker_failover"] = {"enabled": pool.enabled, "on_refusal": pool.on_refusal,
-                                   "rules": worker_rules_json(pool.rules)}
+        block = {"enabled": pool.enabled, "on_refusal": pool.on_refusal}
+        if pool.chain:
+            block["chain"] = worker_chain_json(pool.chain)
+        if pool.rules or not pool.chain:
+            block["rules"] = worker_rules_json(pool.rules)
+        data["worker_failover"] = block
     if settings.night_auto_advance is None:
         data.pop("night_auto_advance", None)  # Never set: the file keeps no default of its own (off now).
     for key in ("autonomy_mode", "busy_wait_minutes", "max_per_topic", "wait_remind_minutes"):

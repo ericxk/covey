@@ -50,17 +50,30 @@ TROUBLE = {"backup_harness_off": "备用模型的 Harness 现在没启用",
 
 def trouble(topics, state_dir, record, target, now=None) -> str:
     """Why ``target`` cannot take the topic now (a key of TROUBLE, or the backend's refusal), '' when it can: its Harness is
-    enabled, its route does not rest (core/worker_failover.py rest), another Harness is not known unusable now
+    enabled, its route does not rest (core/worker_failover.py rest), another Harness/provider is not known unusable now
     (app/availability.py), its gateway's quota is not held and its backend does not refuse such a turn before it starts."""
     app = topics.apps.get(target.harness)
     if app is None:
         return "backup_harness_off"
     if pool_rules.resting(state_dir, target.harness, target.model, now):
         return "backup_resting"
-    if target.harness != record.get("backend") and not availability.usable(topics.runtime, state_dir, target.harness, now):
+    if (target.harness != record.get("backend")
+            and not availability.usable(topics.runtime, state_dir, target.harness, now, model=target.model)):
         return "backup_unavailable"
     ok, why = backup_usable(state_dir, app, pool_rules.triple(target), log=topics.runtime.log, tools=False)
     return "" if ok else why
+
+
+def pick_candidate(topics, state_dir, record, candidates, now=None) -> tuple:
+    """Walk ``candidates`` in priority order and return ``(first_usable, '')``, else ``(None, first_reason)``."""
+    first_why = ""
+    for candidate in candidates:
+        why = trouble(topics, state_dir, record, candidate, now)
+        if not why:
+            return candidate, ""
+        if not first_why:
+            first_why = why
+    return None, first_why
 
 
 def stamp(state_dir, record, state, note) -> dict | None:
@@ -193,15 +206,15 @@ def _after_turn(gateway, app, job, ctx, now):
         return False
     code = failure.failure_code(record)
     refusal = code in pool_rules.REFUSALS
-    target = pool_rules.offer(pool, record) if code in pool_rules.LIMITS or (refusal and pool.on_refusal) else None
-    if target is None:
+    candidates = pool_rules.offers(pool, record, state_dir=state) if code in pool_rules.LIMITS or (refusal and pool.on_refusal) else ()
+    if not candidates:
         return False
     if refusal and record.get("policy_retry_state") in ("pending", "submitting", "queued"):
         return False  # The built-in retry on an older model goes first (app/turns/policy_retry.py); its own refusal may move.
     topic = read_object(topic_file(state, record["topic_id"]))
     why = pool_rules.unfit(record, topic)
     if why == "not an ordinary topic":
-        return False  # The butler's and a lead's backup is the 备用调度模型 (app/turns/scheduler_failover.py).
+        return False  # The butler's and a lead's backup is handled in app/turns/scheduler_failover.py.
     why = why or ("moved already this round" if pool_rules.switched_in_round(state, record) else "")
     if why:
         stamp(state, record, pool_rules.SKIPPED, why)
@@ -214,7 +227,7 @@ def _after_turn(gateway, app, job, ctx, now):
                 snapshot = quota_failure.snapshot(ctx, now)
             except Exception as exc:  # noqa: BLE001 - judged without it, as the butler's backup is
                 runtime.log(f"worker failover snapshot lookup failed: {type(exc).__name__}")
-        moves, why = pool_rules.decide(state, record, target, claude_snapshot=snapshot, now=now)
+        moves, why = pool_rules.decide(state, record, candidates[0], claude_snapshot=snapshot, now=now)
         if not moves:
             runtime.log(f"worker failover not yet job=#{record.get('job_id')}: {why}")
             return False
@@ -222,8 +235,8 @@ def _after_turn(gateway, app, job, ctx, now):
         if reset_at is None and isinstance(record.get("limit"), dict):
             reset_at = record["limit"].get("reset_at")
         pool_rules.rest(state, str(record.get("backend") or ""), str(record.get("model") or ""), code, reset_at, now)
-    why = trouble(topics, state, record, target, now)
-    if why:
+    target, why = pick_candidate(topics, state, record, candidates, now)
+    if target is None:
         stamp(state, record, pool_rules.SKIPPED, TROUBLE.get(why, why))
         runtime.log(f"worker failover skipped job=#{record.get('job_id')}: {why}")
         return False
@@ -298,11 +311,11 @@ class WorkerFailover:
     def carry(self, ctx, chat, record, operator, click) -> None:
         """The click's move (``go_on``); a reply in the topic only when nothing went on (the cards say the rest)."""
         try:
-            target = pool_rules.offered(ctx.state_dir, record)
-            why = "" if target is None else trouble(self.topics, ctx.state_dir, record, target)
-            if target is None:
+            candidates = pool_rules.offered_candidates(ctx.state_dir, record)
+            target, why = pick_candidate(self.topics, ctx.state_dir, record, candidates) if candidates else (None, "")
+            if not candidates:
                 said = NO_OFFER
-            elif why:
+            elif target is None:
                 said = f"没有换到备用模型：{TROUBLE.get(why, why)}。可以稍后再点，或点“换个模型”自己选。"
             else:
                 topic = read_object(topic_file(ctx.state_dir, record["topic_id"]))
