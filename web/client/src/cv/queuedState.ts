@@ -81,20 +81,49 @@ export function computeStoppingState(opts: {
   outbox: readonly Pick<OutboxView, 'kind' | 'state' | 'payload' | 'topic_key'>[];
   turnStopping: boolean;
   topicStopping?: boolean;
+  /** 快照 progress.job_id：与 liveJob 不一致时说明快照滞后于已切轮的新任务，不锁新按钮 */
+  topicProgressJob?: number | string | null;
+  /** 当前会话是否已有实时运行中轮次：有实时轮次且轮次未标 stopping 时，不被无 job_id 的滞后快照反锁 */
+  hasLiveTurn?: boolean;
   stopOp: { id: string; posted: boolean; job: string } | null;
   stopPhase?: string;
   stopAt?: number;
   nowMs: number;
 }): boolean {
   const stopPending: boolean = opts.outbox.some(
-    (o) =>
-      o.kind === 'stop'
-      && o.state === 'new'
-      && (!opts.topicKey || !o.topic_key || o.topic_key === opts.topicKey)
-      && !o.payload?.job_id
-      && !o.payload?.collab,
+    (o) => {
+      if (
+        o.kind !== 'stop'
+        || o.state !== 'new'
+        || (opts.topicKey && o.topic_key && o.topic_key !== opts.topicKey)
+        || o.payload?.job_id
+        || o.payload?.collab
+      ) {
+        return false;
+      }
+      const rawTarget: unknown = o.payload?.target_job_id;
+      const target: string = typeof rawTarget === 'number' && Number.isInteger(rawTarget) && rawTarget > 0
+        ? String(rawTarget)
+        : typeof rawTarget === 'string'
+          ? rawTarget.trim()
+          : '';
+      return !opts.liveJob || !target || target === opts.liveJob;
+    },
   );
-  const askedStop: boolean = opts.running && (!!opts.topicStopping || opts.turnStopping);
+  const rawProgJob: unknown = opts.topicProgressJob;
+  const progJob: string = typeof rawProgJob === 'number' && Number.isInteger(rawProgJob) && rawProgJob > 0
+    ? String(rawProgJob)
+    : typeof rawProgJob === 'string' && TARGET_JOB_RE.test(rawProgJob.trim())
+      ? rawProgJob.trim()
+      : '';
+  const opSwitchedJob: boolean = Boolean(opts.stopOp?.job && opts.liveJob && opts.stopOp.job !== opts.liveJob);
+  const effectiveTopicStopping: boolean = Boolean(
+    opts.topicStopping
+    && !opSwitchedJob
+    && (!progJob || !opts.liveJob || progJob === opts.liveJob)
+    && (!opts.hasLiveTurn || opts.turnStopping || (Boolean(progJob) && progJob === opts.liveJob)),
+  );
+  const askedStop: boolean = opts.running && (effectiveTopicStopping || opts.turnStopping);
   const opHeld: boolean = !!opts.stopOp
     && (!opts.stopOp.job || opts.stopOp.job === opts.liveJob)
     && (

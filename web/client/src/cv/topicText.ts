@@ -259,6 +259,25 @@ export function liveProgressNote(p: TopicProgress | undefined, now: number, live
   return progressNote(p, now);
 }
 
+/** 对齐实时运行轮次与快照进度：快照 job_id 不匹配当前轮时丢弃过期进度，且停止态始终以 turn.stopping 为准，防止快照过期 progress.stopping 反灌出“正在停…” */
+export function resolveTurnLiveProgress(
+  turn: Pick<TurnView, 'job_id' | 'stopping'>,
+  progress: TopicProgress | undefined,
+): TopicProgress | undefined {
+  if (!progress) return undefined;
+  const turnJob: string = (turn.job_id ?? '').trim();
+  const rawProgJob: unknown = progress.job_id;
+  const progJob: string = typeof rawProgJob === 'number' && Number.isInteger(rawProgJob) && rawProgJob > 0
+    ? String(rawProgJob)
+    : typeof rawProgJob === 'string' && /^[1-9]\d{0,11}$/u.test(rawProgJob.trim())
+      ? rawProgJob.trim()
+      : '';
+  if (turnJob && progJob && progJob !== turnJob) return undefined;
+  const stopping: boolean = Boolean(turn.stopping);
+  if (Boolean(progress.stopping) === stopping) return progress;
+  return { ...progress, stopping };
+}
+
 /** 页面上的状态字：look 的词表（等你、停住了、可能卡住、有结果、在做……） */
 export function stateWord(t: Pick<SnapshotTopic, 'state' | 'unseen' | 'tone'>): string {
   return toneWord(toneOf(t));

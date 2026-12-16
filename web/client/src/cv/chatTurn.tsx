@@ -20,7 +20,7 @@ import { Pill, useTick } from './ui';
 import { canDo } from './webOps';
 import { ctxLimitOk, turnStats } from './lib';
 import { fmtDur, fmtTok, fmtWindow, shortWhen } from './format';
-import { isAnswerBody, liveEtaDisplay, liveProgressNote, quotePreview, saidLabel, shownText } from './topicText';
+import { isAnswerBody, liveEtaDisplay, liveProgressNote, quotePreview, resolveTurnLiveProgress, saidLabel, shownText } from './topicText';
 import { Notes } from './turnBits';
 import { opLine, STOPPING_WORD } from './opWords';
 import { isFailedTurn, isOutboxFailed } from './topicSelectors';
@@ -335,15 +335,16 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
     if (showProcess && !everShownProc) setEverShownProc(true);
   }, [showProcess, everShownProc]);
   const cur: StepView | undefined = live && turn.steps?.length ? ([...turn.steps].reverse().find((s: StepView) => s.status === 'running') ?? turn.steps[turn.steps.length - 1]) : undefined;
-  const liveNote = live && liveTopic ? liveProgressNote(liveTopic.progress, now, snapLive) : null;
-  const liveEta = live && liveTopic ? liveEtaDisplay(liveTopic.progress, { live: snapLive, running: true, stopping: Boolean(turn.stopping) }) : null;
+  const turnProgress = live && liveTopic ? resolveTurnLiveProgress(turn, liveTopic.progress) : undefined;
+  const liveNote = live && turnProgress ? liveProgressNote(turnProgress, now, snapLive) : null;
+  const liveEta = live && turnProgress ? liveEtaDisplay(turnProgress, { live: snapLive, running: true, stopping: Boolean(turn.stopping) }) : null;
   const liveHeadline: string = turn.stopping
     ? STOPPING_WORD
     : cur
       ? liveStepHeadline(cur)
-      : liveNote?.text || liveTopic?.progress?.phase || '正在做';
+      : liveNote?.text || turnProgress?.phase || '正在做';
   const liveWaitSub: string = !turn.stopping && cur && liveNote?.text && liveNote.text !== liveHeadline ? liveNote.text : '';
-  const hasLiveCard: boolean = live && (!!cur || hasLiveNotes || !!liveWaitSub || !!liveNote?.text || !!liveEta?.label || hasFigs);
+  const hasLiveCard: boolean = live && (!!cur || hasLiveNotes || !!liveWaitSub || !!liveNote?.text || !!liveEta?.label || hasFigs || Boolean(turn.stopping));
   const ring: React.CSSProperties = hl ? { boxShadow: JUMP_RING, borderRadius: 10 } : {};
 
   const processLabel: string = st

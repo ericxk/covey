@@ -456,6 +456,16 @@ export function progressOf(v: unknown): TopicProgress | undefined {
   if (!isObj(v)) return undefined;
   const d: Record<string, unknown> = obj(v);
   const p: TopicProgress = {};
+  if ('job_id' in d && d.job_id !== undefined) {
+    const raw: unknown = d.job_id;
+    if (typeof raw === 'number' && Number.isInteger(raw) && raw > 0) {
+      p.job_id = raw;
+    } else if (typeof raw === 'string' && /^[1-9]\d{0,11}$/u.test(raw.trim())) {
+      p.job_id = Number(raw.trim());
+    } else {
+      p.job_id = null;
+    }
+  }
   const phase: string = str(d.phase).trim();
   if (phase) p.phase = phase;
   const done: number | undefined = finite(d.plan_done);

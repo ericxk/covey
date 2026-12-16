@@ -51,26 +51,32 @@ export function useConvStop({ topicKey, room, turns, running, outbox, topic, tar
   }, [topicOps]);
 
   const stopJob: string = latestStop && latestStop.intent.type === 'stop' ? (latestStop.intent.targetJobId ?? '') : '';
+  const switchedJob: boolean = Boolean(stopJob && liveJob && stopJob !== liveJob);
   const activeStop: PendingOp | undefined = latestStop && (!stopJob || stopJob === liveJob) ? latestStop : undefined;
 
-  // 话题停下了，清理不再需要的停止意图（仍在发 POST 的除外）
+  // 话题停下或任务已切到新一轮时，立即清理过期停止意图（仍在发 POST 的除外）
   useEffect(() => {
-    if (!running && latestStop && latestStop.phase !== 'sending') {
-      pendingOps.remove(latestStop.opId);
+    for (const op of topicOps) {
+      if (op.kind !== 'stop' || op.intent.type !== 'stop' || !isOverlayPhase(op.phase) || op.phase === 'sending') continue;
+      const opJob: string = op.intent.targetJobId ?? '';
+      if (!running || (opJob && liveJob && opJob !== liveJob)) {
+        pendingOps.remove(op.opId);
+      }
     }
-  }, [running, latestStop]);
+  }, [running, topicOps, liveJob]);
 
-  // 回执办成后最多锁 15 秒：到点清理并放开，不依赖别的数据变化
+  // 回执办成后最多锁 15 秒：绑定 latestStop 而非 activeStop，避免切轮或 liveJob 短暂抖动时误清定时器
   useEffect(() => {
-    if (!activeStop || activeStop.phase !== 'done') return undefined;
-    const at: number = activeStop.doneAt ?? activeStop.createdAt;
+    if (!latestStop || latestStop.phase !== 'done') return undefined;
+    const opId: string = latestStop.opId;
+    const at: number = latestStop.doneAt ?? latestStop.createdAt;
     const wait: number = Math.max(0, STOP_DONE_HOLD_MS - (Date.now() - at));
     const timer: number = window.setTimeout(() => {
-      const cur: PendingOp | undefined = pendingOps.get(activeStop.opId);
-      if (cur && cur.phase === 'done') pendingOps.remove(activeStop.opId);
+      const cur: PendingOp | undefined = pendingOps.get(opId);
+      if (cur && cur.phase === 'done') pendingOps.remove(opId);
     }, wait);
     return () => window.clearTimeout(timer);
-  }, [activeStop]);
+  }, [latestStop]);
 
   const stop = async (): Promise<OpResult | null> => {
     if (stopClicked.current) return null;
@@ -92,6 +98,9 @@ export function useConvStop({ topicKey, room, turns, running, outbox, topic, tar
     return res;
   };
 
+  const hasLiveTurn: boolean = turns.some(
+    (t: TurnView) => isRunningTurn(t) && (!t.topic_key || t.topic_key === topicKey),
+  );
   const turnStopping: boolean = turns.some(
     (t: TurnView) => isRunningTurn(t) && (!t.topic_key || t.topic_key === topicKey) && !!t.stopping,
   );
@@ -102,7 +111,9 @@ export function useConvStop({ topicKey, room, turns, running, outbox, topic, tar
     liveJob,
     outbox,
     turnStopping,
-    topicStopping: topic?.progress?.stopping,
+    topicStopping: switchedJob ? false : topic?.progress?.stopping,
+    topicProgressJob: topic?.progress?.job_id,
+    hasLiveTurn,
     stopOp: stopOpView,
     stopPhase: activeStop?.phase,
     stopAt: activeStop?.doneAt ?? activeStop?.createdAt,

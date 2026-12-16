@@ -449,6 +449,17 @@ function liveJobIdOf(turns: readonly Pick<TurnView, 'role' | 'status' | 'job_id'
   return '';
 }
 
+/** 规范化快照 progress.job_id 为正整数字符串；缺字段或为 null 时返回空串（兼容旧版 Bridge） */
+function progressJobIdOf(progress: SnapshotTopic['progress']): string {
+  const raw: unknown = progress?.job_id;
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw > 0) return String(raw);
+  if (typeof raw === 'string') {
+    const trimmed: string = raw.trim();
+    if (TARGET_JOB_RE.test(trimmed)) return trimmed;
+  }
+  return '';
+}
+
 const cleanTitle = (v: unknown): string =>
   typeof v === 'string' ? v.split(/\s+/u).filter(Boolean).join(' ') : '';
 
@@ -950,6 +961,8 @@ function applyTopicIntent<T extends SnapshotTopic>(topic: T, op: PendingOp): T {
   if (intent.type === 'stop') {
     const tone: string = topic.view?.tone ?? topic.tone ?? '';
     if (topic.progress?.stopping || (!LIVE_TONES.has(tone) && topic.state !== '在做')) return topic;
+    const progJob: string = progressJobIdOf(topic.progress);
+    if (intent.targetJobId && progJob && progJob !== intent.targetJobId) return topic;
     return { ...topic, progress: { ...(topic.progress ?? {}), stopping: true } };
   }
   if (intent.type === 'answer') {
@@ -1319,6 +1332,8 @@ function isConvergedBySnapshot(op: PendingOp, snap: SnapshotResponse, nowMs: num
       return !t || t.board === '';
     case 'stop': {
       if (!t) return true;
+      const progJob: string = progressJobIdOf(t.progress);
+      if (intent.targetJobId && progJob && progJob !== intent.targetJobId) return true;
       const tone: string = t.view?.tone ?? t.tone ?? '';
       const hasOpenQ: boolean = snap.questions.some((q: QuestionView) => q.topic_key === op.topicKey && q.state === 'open');
       return !LIVE_TONES.has(tone) && t.state !== '在做' && !hasOpenQ;
@@ -1369,6 +1384,33 @@ function isEchoedInRoom(op: PendingOp, data: RoomResponse, nowMs: number): boole
   return (op.phase === 'done' || row?.state === 'done') && nowMs - (op.doneAt ?? op.updatedAt) > ECHO_GRACE_MS;
 }
 
+/** 房间轮次是否已证明某条停止操作收敛：对应 targetJobId 已落为非运行态，或同一话题已被新 job_id 接棒运行 */
+function isStopConvergedInRoom(op: PendingOp, data: RoomResponse): boolean {
+  if (op.phase === 'sending') return false;
+  if (op.superseded && op.phase === 'waiting') return false;
+  if (op.intent.type !== 'stop' || !op.topicKey) return false;
+  const targetJobId: string = op.intent.targetJobId ?? '';
+  if (!targetJobId) return false;
+  const topicKey: string = op.topicKey;
+  let sawTargetRunning = false;
+  let sawTargetEnded = false;
+  let sawOtherRunning = false;
+  for (const t of data.turns) {
+    if ((t as { synth?: string }).synth) continue;
+    if (t.role === 'owner' || t.role === 'event') continue;
+    if (t.topic_key && t.topic_key !== topicKey) continue;
+    const jid: string = (t.job_id ?? '').trim();
+    if (isRunningTurnStatus(t)) {
+      if (jid === targetJobId) sawTargetRunning = true;
+      else if (jid) sawOtherRunning = true;
+    } else if (jid === targetJobId) {
+      sawTargetEnded = true;
+    }
+  }
+  if (sawTargetRunning) return false;
+  return sawTargetEnded || sawOtherRunning;
+}
+
 function isConvergedByTurns(op: PendingOp, data: TurnsResponse, nowMs: number): boolean {
   const intent: PendingIntent = op.intent;
   if (intent.type === 'say') {
@@ -1385,6 +1427,16 @@ function isConvergedByTurns(op: PendingOp, data: TurnsResponse, nowMs: number): 
   switch (intent.type) {
     case 'stop': {
       const liveTurns = data.turns.filter((t: TurnView) => isRunningTurnStatus(t));
+      if (
+        intent.targetJobId
+        && !liveTurns.some((x: TurnView) => x.job_id === intent.targetJobId)
+        && liveTurns.some((x: TurnView) => {
+          const jid: string = (x.job_id ?? '').trim();
+          return Boolean(jid && jid !== intent.targetJobId);
+        })
+      ) {
+        return true;
+      }
       const ended: boolean = intent.targetJobId
         ? !liveTurns.some((x: TurnView) => x.job_id === intent.targetJobId) && (liveTurns.length > 0 || data.topic.state !== '在做')
         : liveTurns.length === 0 && data.topic.state !== '在做';
@@ -2217,9 +2269,17 @@ export function createPendingOpsStore(opts: {
     const keySet: ReadonlySet<string> | null = viewKeys !== undefined ? new Set(viewKeys) : null;
     const gone: string[] = [];
     for (const op of map.values()) {
-      if (!isBubbleOp(op) || isFailedPhase(op.phase)) continue;
-      if (keySet && !keySet.has(op.viewKey ?? op.topicKey ?? '')) continue;
-      if (!retainOp(op, nowMs, isEchoedInRoom(op, data, nowMs))) gone.push(op.opId);
+      if (isFailedPhase(op.phase)) continue;
+      if (isBubbleOp(op)) {
+        if (keySet && !keySet.has(op.viewKey ?? op.topicKey ?? '')) continue;
+        if (!retainOp(op, nowMs, isEchoedInRoom(op, data, nowMs))) gone.push(op.opId);
+        continue;
+      }
+      if (op.intent.type === 'stop') {
+        const opKey: string = op.topicKey ?? '';
+        if (keySet && !keySet.has(opKey) && !(op.viewKey && keySet.has(op.viewKey))) continue;
+        if (!retainOp(op, nowMs, isStopConvergedInRoom(op, data))) gone.push(op.opId);
+      }
     }
     if (gone.length) removeMany(gone);
     return { removed: gone, failed };

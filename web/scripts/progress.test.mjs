@@ -97,3 +97,18 @@ test('专项页：第一期的三栏和旧简报已换成一页简报，三栏�
   assert.match(page, /\['brief', '\/brief', '简报'\]/u);
   assert.doesNotMatch(page, /ProjectProgress/u);
 });
+
+test('服务端 progressOf 透传可选 job_id（正整数或 null），并兼容旧版 Bridge 缺该字段', () => {
+  const legacy = S.progressOf({ phase: '跑单测', stopping: true });
+  assert.deepEqual(legacy, { phase: '跑单测', stopping: true });
+  assert.equal('job_id' in legacy, false, '旧版 Bridge 缺 job_id 时不凭空补键');
+
+  assert.deepEqual(S.progressOf({ job_id: 19167, phase: '排查' }), { job_id: 19167, phase: '排查' });
+  assert.deepEqual(S.progressOf({ job_id: '19169', phase: '接棒' }), { job_id: 19169, phase: '接棒' });
+  assert.deepEqual(S.progressOf({ job_id: null, phase: '排队中' }), { job_id: null, phase: '排队中' });
+
+  for (const bad of [0, -1, 1.5, 'abc', true, {}]) {
+    assert.equal(S.progressOf({ job_id: bad, phase: '坏值' })?.job_id, null, `非法 job_id (${JSON.stringify(bad)}) 归一为 null`);
+  }
+  assert.equal(S.progressOf({ job_id: undefined }), undefined);
+});

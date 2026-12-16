@@ -9,6 +9,7 @@ import * as L from '../client/src/cv/lib.ts';
 import * as P from '../client/src/cv/processStream.ts';
 import * as PO from '../client/src/data/pendingOps.ts';
 import * as TS from '../client/src/cv/topicSelectors.ts';
+import * as TT from '../client/src/cv/topicText.ts';
 import * as W from '../client/src/cv/opWords.ts';
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
@@ -1539,4 +1540,182 @@ test('发件箱 new 行纳入对账、气泡优先认服务端行、网络报错
   assert.match(resendSlice, /isServerRejected[\s\S]*\?\s*newOpId\(\)\s*:\s*p\.id/u, '非服务端拒收的重试必须沿用原 p.id，不生成新 op_id');
   const sendOpSrc = readSrc('cv/sendOp.ts');
   assert.match(sendOpSrc, /httpStatusOf\(e\)\s*===\s*409/u, 'useSendOutbox 遇到 409 冲突须识别为服务端已收下并转去查回执');
+});
+
+test('房间页点停遇排队无缝接棒：reconcileRoom / 快照 job_id 收敛 / 停止按钮不锁死 / 实时过程卡不反灌正在停', () => {
+  const t0 = 1_765_300_000_000;
+  const leadKey = 't-lead-1';
+  const makeStopOp = (opId, targetJobId, over = {}) => ({
+    opId,
+    kind: 'stop',
+    outboxKind: 'stop',
+    topicKey: leadKey,
+    phase: 'done',
+    message: '已请 #19167 停下；后面还有 1 条排着的消息会接着做',
+    createdAt: t0,
+    updatedAt: t0 + 3_000,
+    doneAt: t0 + 3_000,
+    settled: true,
+    intent: PO.buildIntentFromOutbox({
+      op_id: opId,
+      kind: 'stop',
+      topic_key: leadKey,
+      payload: { room: true, ...(targetJobId ? { target_job_id: targetJobId } : {}) },
+    }),
+    ...over,
+  });
+  const makeSnap = (progress) => ({
+    synced_at: 's',
+    butler_key: null,
+    projects: [],
+    topics: [{
+      key: leadKey,
+      title: '负责人',
+      updated_at: Math.floor(t0 / 1000),
+      state: '在做',
+      tone: 'running',
+      kind: 'lead',
+      project_key: 'p-1',
+      unseen: false,
+      board: '',
+      view: { tone: 'running', group: 'running', unseen: false, board: '' },
+      ...(progress !== undefined ? { progress } : {}),
+    }],
+    questions: [],
+  });
+
+  // 1) overlaySnapshot 与 isConvergedBySnapshot 按 progress.job_id 隔离并兼容旧版 Bridge 缺字段
+  const storeSnap = PO.createPendingOpsStore({ storage: () => null, now: () => t0 });
+  storeSnap.upsert(makeStopOp('op-stop-19167', '19167'));
+
+  // 切轮前（progress.job_id=19167）以及旧版 Bridge 缺 job_id：照常叠加 progress.stopping=true 且不提前收敛
+  const sameJobSnap = makeSnap({ job_id: 19167, phase: '还在收尾' });
+  assert.equal(PO.overlaySnapshot(sameJobSnap, storeSnap.snapshotOps(), t0 + 5_000).topics[0].progress?.stopping, true);
+  assert.deepEqual(storeSnap.reconcileSnapshot(sameJobSnap, t0 + 5_000), []);
+  const legacyNoJobSnap = makeSnap({ phase: '旧版 Bridge 无 job_id' });
+  assert.equal(PO.overlaySnapshot(legacyNoJobSnap, storeSnap.snapshotOps(), t0 + 5_000).topics[0].progress?.stopping, true);
+  assert.deepEqual(storeSnap.reconcileSnapshot(legacyNoJobSnap, t0 + 5_000), []);
+  const nullJobSnap = makeSnap({ job_id: null, phase: 'job_id 为 null' });
+  assert.equal(PO.overlaySnapshot(nullJobSnap, storeSnap.snapshotOps(), t0 + 5_000).topics[0].progress?.stopping, true);
+  assert.deepEqual(storeSnap.reconcileSnapshot(nullJobSnap, t0 + 5_000), []);
+
+  // 排队任务 #19169 52ms 接棒，快照全程保持「在做」，但 progress.job_id 已切为 19169：
+  // 叠加阶段绝不给 #19169 叠 stopping，对账阶段立即判定旧 stop 收敛并清除
+  const nextJobSnap = makeSnap({ job_id: 19169, phase: '继续推进新轮' });
+  const overlaidNext = PO.overlaySnapshot(nextJobSnap, storeSnap.snapshotOps(), t0 + 6_000);
+  assert.equal(overlaidNext.topics[0].progress?.stopping, undefined, '快照 progress.job_id 已切新轮时绝不再叠旧 stopping');
+  assert.deepEqual(storeSnap.reconcileSnapshot(nextJobSnap, t0 + 6_000), ['op-stop-19167'], '快照 progress.job_id 切轮时旧 stop 立即收敛');
+  assert.equal(storeSnap.activeStopOf(leadKey), undefined);
+
+  // 2) reconcileRoom 补齐对 stop 操作的对账（负责人/管家房间不拉 /api/topics/<key>）
+  const storeRoom = PO.createPendingOpsStore({ storage: () => null, now: () => t0 });
+  storeRoom.upsert(makeStopOp('op-room-stop-1', '19167'));
+
+  // 目标 #19167 仍在跑（即便同话题有另一并行轨 #19168 在跑、或 owner 气泡带相同 job_id）也不得误收敛
+  const stillRunningRoom = {
+    turns: [
+      { key: 'r:1', topic_key: leadKey, seq: 1, role: 'owner', status: 'done', job_id: '19167', body: '用户发言' },
+      { key: 'r:2', topic_key: leadKey, seq: 2, role: 'agent', status: 'running', job_id: '19167', body: '' },
+      { key: 'r:3', topic_key: leadKey, seq: 3, role: 'agent', status: 'running', job_id: '19168', body: '' },
+    ],
+    outbox: [],
+  };
+  assert.deepEqual(storeRoom.reconcileRoom(stillRunningRoom, [leadKey], t0 + 5_000).removed, []);
+  // viewKeys 不含该话题时不得越权清理
+  const handedOffRoom = {
+    turns: [
+      { key: 'r:4', topic_key: leadKey, seq: 4, role: 'agent', status: 'running', job_id: '19169', stopping: false, body: '' },
+    ],
+    outbox: [],
+  };
+  assert.deepEqual(storeRoom.reconcileRoom(handedOffRoom, ['other-topic'], t0 + 5_500).removed, []);
+  // 同一负责人房拉回新接棒的 #19169（即使 #19167 未出现在 turns 中）：当帧立即收敛旧 stop
+  assert.deepEqual(storeRoom.reconcileRoom(handedOffRoom, [leadKey], t0 + 6_000).removed, ['op-room-stop-1']);
+  assert.equal(storeRoom.activeStopOf(leadKey), undefined);
+
+  // 无排队接棒时，房间轮次看到 targetJobId 落为已停止/失败，同样立即收敛；sending 中不提前收敛
+  storeRoom.upsert(makeStopOp('op-room-stop-2', '19169', { phase: 'sending' }));
+  const endedRoom = {
+    turns: [
+      { key: 'r:4', topic_key: leadKey, seq: 4, role: 'agent', status: 'failed', job_id: '19169', body: '已停止' },
+    ],
+    outbox: [],
+  };
+  assert.deepEqual(storeRoom.reconcileRoom(endedRoom, [leadKey], t0 + 7_000).removed, [], 'sending 阶段不提前收敛');
+  storeRoom.patch('op-room-stop-2', { phase: 'waiting' });
+  assert.deepEqual(storeRoom.reconcileRoom(endedRoom, [leadKey], t0 + 7_500).removed, ['op-room-stop-2']);
+
+  // 3) computeStoppingState 与 useConvStop：切轮后不被滞后快照 topicStopping 或旧 outbox 锁死新任务停止按钮
+  assert.equal(
+    Q.computeStoppingState({
+      running: true,
+      topicKey: leadKey,
+      liveJob: '19169',
+      outbox: [{ kind: 'stop', state: 'new', topic_key: leadKey, payload: { target_job_id: '19167' } }],
+      turnStopping: false,
+      topicStopping: true,
+      topicProgressJob: 19167,
+      hasLiveTurn: true,
+      stopOp: null,
+      nowMs: t0 + 8_000,
+    }),
+    false,
+    '快照 progress.job_id=19167 滞后且旧 stop outbox 目标为 19167 时，绝不锁死新轮 #19169 的停止按钮',
+  );
+  assert.equal(
+    Q.computeStoppingState({
+      running: true,
+      topicKey: leadKey,
+      liveJob: '19169',
+      outbox: [],
+      turnStopping: false,
+      topicStopping: true,
+      topicProgressJob: undefined,
+      hasLiveTurn: true,
+      stopOp: null,
+      nowMs: t0 + 8_000,
+    }),
+    false,
+    '旧版 Bridge 缺 progress.job_id 且已有实时轮次 turnStopping=false 时，滞后快照 topicStopping 不反锁新按钮',
+  );
+  assert.equal(
+    Q.computeStoppingState({
+      running: true,
+      topicKey: leadKey,
+      liveJob: '19169',
+      outbox: [],
+      turnStopping: false,
+      topicStopping: true,
+      topicProgressJob: 19169,
+      hasLiveTurn: true,
+      stopOp: null,
+      nowMs: t0 + 8_000,
+    }),
+    true,
+    '快照明确指向当前新轮 #19169 且 stopping=true（跨端停止先到）时正常锁定停止按钮',
+  );
+
+  // 4) chatTurn / topicText：有实时 turn 时以 turn.stopping 为准，避免快照过期 progress.stopping 反灌“正在停…”
+  const freshTurn = { job_id: '19169', stopping: false };
+  const staleJobProg = TT.resolveTurnLiveProgress(freshTurn, { job_id: 19167, stopping: true, phase: '旧阶段', eta_seconds: 120 });
+  assert.equal(staleJobProg, undefined, '快照 job_id 与实时 turn.job_id 不一致时整份过期进度丢弃');
+  assert.equal(TT.liveProgressNote(staleJobProg, Math.floor(t0 / 1000), true).text, '');
+
+  const legacyStaleProg = TT.resolveTurnLiveProgress(freshTurn, { stopping: true, phase: '新阶段', eta_seconds: 180 });
+  assert.equal(legacyStaleProg?.stopping, false, '缺 progress.job_id 时也以实时 turn.stopping=false 为准');
+  assert.equal(TT.liveProgressNote(legacyStaleProg, Math.floor(t0 / 1000), true).text, '', '不再反灌“正在停…”胶囊');
+  assert.equal(TT.liveEtaDisplay(legacyStaleProg, { live: true, running: true, stopping: false }).short, '约 3 分', '不被过期 progress.stopping 误吞 ETA');
+
+  const realStoppingTurn = { job_id: '19169', stopping: true };
+  const realStoppingProg = TT.resolveTurnLiveProgress(realStoppingTurn, { job_id: 19169, stopping: false, phase: '收尾' });
+  assert.equal(realStoppingProg?.stopping, true, '实时 turn.stopping=true 时维持正在停');
+  assert.equal(TT.liveProgressNote(realStoppingProg, Math.floor(t0 / 1000), true).text, W.STOPPING_WORD);
+
+  // 源码接线守卫：useConvStop 切轮即时清理、15 秒定时器绑定 latestStop、chatTurn 经 resolveTurnLiveProgress 消费快照进度
+  const useStopSrc = readCv('useConvStop.ts');
+  assert.match(useStopSrc, /opJob && liveJob && opJob !== liveJob/u, 'useConvStop 切轮须立即从 pendingOps 清理旧 stop');
+  assert.match(useStopSrc, /if \(!latestStop \|\| latestStop\.phase !== 'done'\) return undefined;[\s\S]*?\}, \[latestStop\]\);/u, '15 秒清理定时器须绑定 latestStop 而非 activeStop');
+  assert.match(useStopSrc, /topicStopping:\s*switchedJob \? false : topic\?\.progress\?\.stopping/u, '切轮当帧不再把旧 topicStopping 传给 computeStoppingState');
+  assert.match(useStopSrc, /topicProgressJob:\s*topic\?\.progress\?\.job_id/u, 'useConvStop 须透传 topic.progress.job_id');
+  assert.match(readCv('chatTurn.tsx'), /resolveTurnLiveProgress\(turn,\s*liveTopic\.progress\)/u, 'chatTurn 须以实时 turn 对齐快照进度');
 });

@@ -1142,6 +1142,8 @@ export interface TopicGist {
   updated_at?: number;
 }
 export interface TopicProgress {
+  /** 当前运行任务号（正整数或 null；旧版 Bridge 缺此字段时为 undefined） */
+  job_id?: number | null;
   /** 检查点的阶段那句话 */
   phase?: string;
   plan_done?: number;
