@@ -357,6 +357,7 @@ def serve_requests(gateway, app, job, ctx, directory: Path) -> None:
             # A retry's continuation keeps its mark (app/turns/policy_retry.py); a runner from before it sends none.
             retried = payload.get("policy_retry") if isinstance(payload.get("policy_retry"), dict) else None
             source = continuation_source(payload)
+            handoff = payload.get("handoff") if isinstance(payload.get("handoff"), dict) else None
             continuation = owner.submission.enqueue_chat_job(target, payload.get("display") or payload["text"],
                                                              payload["chat_id"], payload["message_id"],
                                                              prompt_content=payload["text"],
@@ -366,7 +367,8 @@ def serve_requests(gateway, app, job, ctx, directory: Path) -> None:
                                                              # Who sent the answered task's message; a runner from
                                                              # before it sends none (app/access.py owner_turn).
                                                              sender_id=str(payload.get("sender_id") or ""),
-                                                             **({"source": source} if source else {}))
+                                                             **({"source": source} if source else {}),
+                                                             **({"handoff": handoff} if handoff else {}))
             if continuation is None:
                 raise ValueError("后续任务未能入队")
             ack(directory, payload["id"], True, folder=REPLIES, job_id=continuation.job_id)
@@ -388,7 +390,7 @@ class RunnerLink:
         self.directory = Path(directory)
 
     def enqueue(self, harness, ctx, text, chat, message_id, recovery_context, title="", display="", policy_retry=None,
-                sender_id="", source=None):
+                sender_id="", source=None, handoff=None):
         deadline = time.time() + ENQUEUE_TIMEOUT
         op = post(self.directory / REQUESTS, {
             "kind": "enqueue_answer", "harness": harness, "chat_id": chat, "topic_id": ctx.topic_id,
@@ -400,6 +402,7 @@ class RunnerLink:
             **({"sender_id": sender_id} if sender_id else {}),
             # Whose answer it carries on (app/answers.py continuation_source); a Bridge from before W1-B ignores it.
             **({"turn_source": dict(source)} if source else {}),
+            **({"handoff": dict(handoff)} if isinstance(handoff, dict) and handoff else {}),
             "recovery_context": recovery_context, "deadline": deadline, "title": title, "display": display})
         live.signal(self.directory.name, "request")  # The Bridge serves it now, not at its next look (0.5 s), when on.
         result = await_reply(self.directory / REPLIES / (op + ".json"), time.monotonic() + ENQUEUE_TIMEOUT + 3)

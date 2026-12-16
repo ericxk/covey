@@ -592,9 +592,25 @@ class Questions:
             # Whose answer it carries on (WAVE12 C1): ``answer`` for the owner's (or the butler's on his message), ``answer_for``
             # for a lead's in his place; none (as before) when it is not known.
             source = continuation_source(record)
+            inherited_handoff = None
+            answered_job = find_job_record(ctx.state_dir, str(record.get("job_key") or "")) if record.get("job_key") else None
+            if answered_job is None and record.get("job_id"):
+                answered_job = next(
+                    (j for j in list_job_records(ctx.state_dir)
+                     if j.get("job_id") == record.get("job_id") and j.get("topic_id") == ctx.topic_id),
+                    None,
+                )
+            prior_handoff = (answered_job or {}).get("handoff")
+            if isinstance(prior_handoff, dict):
+                cross = prior_handoff.get("cross_project_ask")
+                if not isinstance(cross, dict) and isinstance(prior_handoff.get("meta"), dict):
+                    cross = prior_handoff["meta"].get("cross_project_ask")
+                if isinstance(cross, dict) and cross.get("ask_key"):
+                    inherited_handoff = {"kind": "continuation", "cross_project_ask": dict(cross)}
             continuation = self.enqueue_continuation(ctx, text, chat, "answer-" + token, prior, title=title,
                                                      display=shown, policy_retry=policy_retry, sender_id=sender_id,
-                                                     **({"top": top} if top else {}), **({"source": source} if source else {}))
+                                                     **({"top": top} if top else {}), **({"source": source} if source else {}),
+                                                     **({"handoff": inherited_handoff} if inherited_handoff else {}))
             if continuation is None:
                 raise ValueError("回答已保存，但后续任务未能入队；请检查模型配置后再核查提交状态")
             record["continuation_job_id"] = continuation.job_id
@@ -872,22 +888,25 @@ class Questions:
             self.runtime.log(f"held notes not settled: {type(exc).__name__}")
 
     def enqueue_continuation(self, ctx, text, chat, message_id, recovery_context, title="", display="",
-                             policy_retry=None, sender_id="", top="", source=None):
+                             policy_retry=None, sender_id="", top="", source=None, handoff=None):
         """Queue the job that carries an answer on; a task runner asks its bridge to do this.
 
         `display` is the request its card shows when `text` carries lines meant only for the model; `policy_retry`
         the answered job's mark of a retry after a safety refusal (core/jobs.py), which the continuation keeps, and
         `sender_id` who sent the answered job's message ('' none known). `top`: the message whose reactions say how it
         stands (app/butler_reactions.py top_message); the Bridge's alone (a task runner's answers are clicks). `source`:
-        its 轮次来源 (app/answers.py continuation_source), none for one of no known party."""
+        its 轮次来源 (app/answers.py continuation_source), none for one of no known party. `handoff`: inherited cross-project
+        anchor carried from the answered turn when present."""
         if self.runtime.runner is not None:
             return self.runtime.runner.enqueue(self.harness.spec.name, ctx, text, chat, message_id, recovery_context,
                                                title=title, display=display, policy_retry=policy_retry,
-                                               sender_id=sender_id, **({"source": source} if source else {}))
+                                               sender_id=sender_id, **({"source": source} if source else {}),
+                                               **({"handoff": handoff} if handoff else {}))
         return self.enqueue_chat_job(ctx, display or text, chat, message_id, prompt_content=text,
                                      recovery_context=recovery_context, title=title, policy_retry=policy_retry,
                                      sender_id=sender_id, **({"top": top} if top else {}),
-                                     **({"source": source} if source else {}))
+                                     **({"source": source} if source else {}),
+                                     **({"handoff": handoff} if handoff else {}))
 
     def retire_orphaned_live_questions(self, ctx, chat):
         """The topic's pending live questions (``native_live_question``) whose task is gone: no task runner or job of this

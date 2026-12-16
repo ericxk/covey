@@ -2330,6 +2330,284 @@ class CrossProjectHandoverTest(Case):
         self.assertEqual([item["kind"] for item in inbox], [asks.CROSS_PROJECT_REPLY_KIND])
         self.assertIn("接口变更已评审通过", inbox[0]["text"])
 
+    def test_multi_target_one_fails_while_other_running_does_not_kill_handover(self):
+        # P0-1 (Probe P2): with targets B (running) and C (failed), C failing + reconcile_waiting must keep handover running.
+        pid_c = "cc3333333333"
+        rec_c = projects.new_record(chat_id=CHAT, name="模型安全评审", project_id=pid_c)
+        projects.create(self.state, rec_c)
+        lead_c = rec_c["lead_topic_id"]
+        write_topic(self.state, topic_id=lead_c, chat_id=CHAT, title="模型安全评审负责人",
+                    project={"id": pid_c, "role": projects.LEAD})
+
+        ask = {"ask": "请同步转给配额与安全两个专项", "why": "多目标转交", "back": False}
+        asks.collect(self.gateway, self._lead_a_turn("om_a_multi", ask=ask), self.ctx_a)
+        for pid, name, lead, key in (
+            (self.PID_B, "基础架构配额", self.lead_b, "main-tokb-m"),
+            (pid_c, "模型安全评审", lead_c, "main-tokc-m"),
+        ):
+            asks.register_target_project(
+                self.state, "om_a_multi", self.lead_a,
+                {"project_id": pid, "project_name": name, "lead_topic_id": lead,
+                 "job_key": key, "phase": "running", "at": time.time()},
+            )
+        upsert_job_record(self.state, "om_handed", status="done", verified_reply_authorized=True,
+                          topic_id=butler.butler_topic_id(CHAT), chat_id=CHAT, message_id="om_handed",
+                          turn_source=turn_source.make(turn_source.HANDOVER, asserted_by=turn_source.PARTY_OWNER,
+                                                       origin={"topic": self.lead_a, "message_id": "om_a_multi"}))
+        upsert_job_record(self.state, "main-tokb-m", status="running", job_id=71,
+                          topic_id=self.lead_b, chat_id=CHAT, message_id="main-tokb-m")
+        upsert_job_record(self.state, "main-tokc-m", status="failed", job_id=72,
+                          topic_id=lead_c, chat_id=CHAT, message_id="main-tokc-m", error="执行失败")
+
+        asks.answered(self.gateway, SimpleNamespace(message_id="main-tokc-m", job_id=72), self.ctx_a)
+        saved = read_object(asks.record_path(self.state, "om_a_multi"))
+        self.assertEqual(saved["lifecycle"], "running")
+        phases = {tp["project_id"]: tp["phase"] for tp in saved["target_projects"]}
+        self.assertEqual(phases, {self.PID_B: "running", pid_c: "failed"})
+
+    def test_reconcile_waiting_closed_target_question_delivers_back_failure_and_updates_target_phase(self):
+        # P0-1 (Probe P3): target B waits on a question card that later expires; reconcile_waiting must update target phase
+        # to failed and deliver back=true failure receipt into source project A's inbox.
+        from covey.app.project import project_loop
+
+        ask = {"ask": "确认配额上线窗口", "why": "跨专项征询", "back": True}
+        asks.collect(self.gateway, self._lead_a_turn("om_a_qexp", ask=ask), self.ctx_a)
+        asks.register_target_project(
+            self.state, "om_a_qexp", self.lead_a,
+            {"project_id": self.PID_B, "project_name": "基础架构配额", "lead_topic_id": self.lead_b,
+             "job_key": "main-tokw", "phase": "running", "at": time.time()},
+        )
+        upsert_job_record(self.state, "om_handed", status="done", verified_reply_authorized=True,
+                          topic_id=butler.butler_topic_id(CHAT), chat_id=CHAT, message_id="om_handed",
+                          turn_source=turn_source.make(turn_source.HANDOVER, asserted_by=turn_source.PARTY_OWNER,
+                                                       origin={"topic": self.lead_a, "message_id": "om_a_qexp"}))
+        qpath = self.state / "questions" / "a1b2c3d4e5f60001.json"
+        qpath.parent.mkdir(parents=True, exist_ok=True)
+        asks.write_json(qpath, {"token": "a1b2c3d4e5f60001", "job_key": "main-tokw", "topic_id": self.lead_b,
+                                "chat_id": CHAT, "status": "pending", "questions": [{"header": "选窗口"}]})
+        upsert_job_record(self.state, "main-tokw", status="waiting_user", job_id=73,
+                          topic_id=self.lead_b, chat_id=CHAT, message_id="main-tokw")
+        asks.answered(self.gateway, SimpleNamespace(message_id="main-tokw", job_id=73), self.ctx_a)
+        self.assertEqual(read_object(asks.record_path(self.state, "om_a_qexp"))["lifecycle"], "waiting_user")
+
+        # Question card expires without answer.
+        asks.write_json(qpath, {"token": "a1b2c3d4e5f60001", "job_key": "main-tokw", "topic_id": self.lead_b,
+                                "chat_id": CHAT, "status": "cancelled", "cancel_reason": "长时间未回答已关闭"})
+        self.send_message.reset_mock()
+        settled = asks.reconcile_waiting(self.gateway, self.ctx_a, target_job="main-tokw")
+        self.assertEqual(settled, 1)
+        saved = read_object(asks.record_path(self.state, "om_a_qexp"))
+        self.assertEqual(saved["lifecycle"], "failed")
+        self.assertEqual(saved["target_projects"][0]["phase"], "failed")
+        inbox = project_loop.unread(self.state, self.PID_A)
+        self.assertEqual([item["kind"] for item in inbox], [asks.CROSS_PROJECT_REPLY_KIND])
+        self.assertIn("未能带回结论", inbox[0]["text"])
+        self.assertIn("基础架构配额", self.send_message.call_args.args[2])
+
+    def test_unauthorized_target_done_never_leaks_reply_via_reconcile_or_answered(self):
+        # P0-2 (Probe P5b): Rule 5 — status=done with verified_reply_authorized=False must never settle done or leak final_text.
+        from covey.app.project import project_loop
+
+        ask = {"ask": "查内部配额草稿", "why": "跨专项征询", "back": True}
+        asks.collect(self.gateway, self._lead_a_turn("om_a_unauth", ask=ask), self.ctx_a)
+        asks.register_target_project(
+            self.state, "om_a_unauth", self.lead_a,
+            {"project_id": self.PID_B, "project_name": "基础架构配额", "lead_topic_id": self.lead_b,
+             "job_key": "main-unauth", "phase": "running", "at": time.time()},
+        )
+        upsert_job_record(self.state, "om_handed", status="done", verified_reply_authorized=True,
+                          topic_id=butler.butler_topic_id(CHAT), chat_id=CHAT, message_id="om_handed",
+                          turn_source=turn_source.make(turn_source.HANDOVER, asserted_by=turn_source.PARTY_OWNER,
+                                                       origin={"topic": self.lead_a, "message_id": "om_a_unauth"}))
+        upsert_job_record(self.state, "main-unauth", status="done", verified_reply_authorized=False, job_id=74,
+                          topic_id=self.lead_b, chat_id=CHAT, message_id="main-unauth",
+                          final_text="未授权草稿内容SECRET")
+        self.send_message.reset_mock()
+        asks.answered(self.gateway, SimpleNamespace(message_id="main-unauth", job_id=74), self.ctx_a)
+        saved = read_object(asks.record_path(self.state, "om_a_unauth"))
+        self.assertNotEqual(saved["lifecycle"], "done")
+        self.assertNotIn("SECRET", json.dumps(saved, ensure_ascii=False))
+        self.assertEqual(project_loop.unread(self.state, self.PID_A), [])
+        for call in self.send_message.call_args_list:
+            self.assertNotIn("SECRET", str(call))
+
+    def test_done_settlement_deduplicates_receipts_and_binds_voice_key_to_ask_key(self):
+        # P1-2 (Probe P1): target finishes first then butler finishes second -> only 1 done status_receipt and 1 Feishu send.
+        ask = {"ask": "请评估升级窗口", "why": "跨专项移交", "back": False}
+        asks.collect(self.gateway, self._lead_a_turn("om_a_dup", ask=ask), self.ctx_a)
+        asks.register_target_project(
+            self.state, "om_a_dup", self.lead_a,
+            {"project_id": self.PID_B, "project_name": "基础架构配额", "lead_topic_id": self.lead_b,
+             "job_key": "main-tokdup", "phase": "running", "at": time.time()},
+        )
+        upsert_job_record(self.state, "om_handed", status="done", verified_reply_authorized=True, job_id=75,
+                          topic_id=butler.butler_topic_id(CHAT), chat_id=CHAT, message_id="om_handed",
+                          turn_source=turn_source.make(turn_source.HANDOVER, asserted_by=turn_source.PARTY_OWNER,
+                                                       origin={"topic": self.lead_a, "message_id": "om_a_dup"}))
+        upsert_job_record(self.state, "main-tokdup", status="done", verified_reply_authorized=True, job_id=76,
+                          topic_id=self.lead_b, chat_id=CHAT, message_id="main-tokdup",
+                          final_text="建议周五晚间灰度升级。")
+
+        self.send_message.reset_mock()
+        with mock.patch.object(asks, "saved_reply", side_effect=lambda _gw, r: str(r.get("final_text") or "已转交")):
+            asks.answered(self.gateway, SimpleNamespace(message_id="main-tokdup", job_id=76), self.ctx_a)
+            asks.answered(self.gateway, SimpleNamespace(message_id="om_handed", job_id=75), self.ctx_a)
+        saved = read_object(asks.record_path(self.state, "om_a_dup"))
+        done_rows = [row for row in saved.get("status_receipts") or () if row.get("lifecycle") == "done"]
+        self.assertEqual(len(done_rows), 1)
+        self.assertEqual(self.send_message.call_count, 1)
+
+    def test_butler_failure_preserves_inflight_target_and_delivers_back_failure_when_unforwarded(self):
+        # P1-3 (Probes P4a & P4b): unforwarded butler failure delivers back=true failure; forwarded butler failure keeps target running.
+        from covey.app.project import project_loop
+
+        # P4a: butler fails before calling project_send -> source A receives back=true failure receipt.
+        ask_a = {"ask": "征询未转出失败场景", "why": "跨专项征询", "back": True}
+        asks.collect(self.gateway, self._lead_a_turn("om_a_bfail1", ask=ask_a), self.ctx_a)
+        upsert_job_record(self.state, "om_handed", status="failed", job_id=77,
+                          topic_id=butler.butler_topic_id(CHAT), chat_id=CHAT, message_id="om_handed", error="工具超时",
+                          turn_source=turn_source.make(turn_source.HANDOVER, asserted_by=turn_source.PARTY_OWNER,
+                                                       origin={"topic": self.lead_a, "message_id": "om_a_bfail1"}))
+        asks.answered(self.gateway, SimpleNamespace(message_id="om_handed", job_id=77), self.ctx_a)
+        self.assertEqual(read_object(asks.record_path(self.state, "om_a_bfail1"))["lifecycle"], "failed")
+        inbox = project_loop.unread(self.state, self.PID_A)
+        self.assertEqual(len(inbox), 1)
+        self.assertEqual(inbox[0]["kind"], asks.CROSS_PROJECT_REPLY_KIND)
+        self.assertIn("管家处理未完成", inbox[0]["text"])
+        self.assertNotIn("pid=）", inbox[0]["text"])
+
+        # P4b: butler already called project_send(B) and then butler fails while B is running -> stays running.
+        ask_b = {"ask": "已转出后管家才失败", "why": "跨专项移交", "back": False}
+        self.enqueue.return_value = SimpleNamespace(job_id=78, message_id="om_handed_2")
+        asks.collect(self.gateway, self._lead_a_turn("om_a_bfail2", ask=ask_b), self.ctx_a)
+        asks.register_target_project(
+            self.state, "om_a_bfail2", self.lead_a,
+            {"project_id": self.PID_B, "project_name": "基础架构配额", "lead_topic_id": self.lead_b,
+             "job_key": "main-tokb-live", "phase": "running", "at": time.time()},
+        )
+        upsert_job_record(self.state, "om_handed_2", status="failed", job_id=78,
+                          topic_id=butler.butler_topic_id(CHAT), chat_id=CHAT, message_id="om_handed_2", error="总结超时",
+                          turn_source=turn_source.make(turn_source.HANDOVER, asserted_by=turn_source.PARTY_OWNER,
+                                                       origin={"topic": self.lead_a, "message_id": "om_a_bfail2"}))
+        upsert_job_record(self.state, "main-tokb-live", status="running", job_id=79,
+                          topic_id=self.lead_b, chat_id=CHAT, message_id="main-tokb-live")
+        asks.answered(self.gateway, SimpleNamespace(message_id="om_handed_2", job_id=78), self.ctx_a)
+        self.assertEqual(read_object(asks.record_path(self.state, "om_a_bfail2"))["lifecycle"], "running")
+
+    def test_reconcile_waiting_done_target_hydrates_full_reply_and_result_file_path(self):
+        # P1-4 (Probe P5a): reconcile_waiting settling a done target must hydrate full reply and preserve result-files path.
+        from covey.app.project import project_loop
+
+        ask = {"ask": "请给完整配额评审报告", "why": "跨专项征询", "back": True}
+        asks.collect(self.gateway, self._lead_a_turn("om_a_full", ask=ask), self.ctx_a)
+        asks.register_target_project(
+            self.state, "om_a_full", self.lead_a,
+            {"project_id": self.PID_B, "project_name": "基础架构配额", "lead_topic_id": self.lead_b,
+             "job_key": "main-tokfull", "phase": "running", "at": time.time()},
+        )
+        upsert_job_record(self.state, "om_handed", status="done", verified_reply_authorized=True,
+                          topic_id=butler.butler_topic_id(CHAT), chat_id=CHAT, message_id="om_handed",
+                          turn_source=turn_source.make(turn_source.HANDOVER, asserted_by=turn_source.PARTY_OWNER,
+                                                       origin={"topic": self.lead_a, "message_id": "om_a_full"}))
+        long_reply = "详细核对结论：" + ("配额余量核查项均通过；" * 35) + "尾部核验标记TAIL_OK。"
+        self.assertGreater(len(long_reply), 400)
+        upsert_job_record(self.state, "main-tokfull", status="done", verified_reply_authorized=True, job_id=81,
+                          topic_id=self.lead_b, chat_id=CHAT, message_id="main-tokfull", final_text=long_reply)
+
+        self.assertEqual(asks.reconcile_waiting(self.gateway, self.ctx_a), 1)
+        inbox = project_loop.unread(self.state, self.PID_A)
+        self.assertEqual(len(inbox), 1)
+        self.assertIn("（全文 ", inbox[0]["text"])
+        self.assertIn("result-files/", inbox[0]["text"])
+        self.assertIn("TAIL_OK", inbox[0]["text"])
+
+    def test_deliver_cross_project_reply_concurrent_threads_bump_once_and_butler_active_follows_continuation(self):
+        # P1-5 (Probe P8): 4 threads racing _deliver_cross_project_reply must bump source project only once;
+        # _butler_still_active must follow continued -> running answer- continuation.
+        from concurrent.futures import ThreadPoolExecutor
+
+        ask = {"ask": "并发去重压测", "why": "跨专项征询", "back": True}
+        asks.collect(self.gateway, self._lead_a_turn("om_a_race", ask=ask), self.ctx_a)
+        ask_path = asks.record_path(self.state, "om_a_race")
+        mine = read_object(ask_path)
+        tp = {"project_id": self.PID_B, "project_name": "基础架构配额", "lead_topic_id": self.lead_b,
+              "job_key": "main-tokrace", "job_id": 82}
+
+        orig_update = projects.update
+        update_calls = []
+
+        def tracked_update(*args, **kwargs):
+            update_calls.append(args[1])
+            return orig_update(*args, **kwargs)
+
+        with mock.patch.object(projects, "update", side_effect=tracked_update):
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                results = list(pool.map(
+                    lambda _: asks._deliver_cross_project_reply(self.gateway, self.state, ask_path, mine, tp, full_reply="唯一结论"),
+                    range(4),
+                ))
+        self.assertEqual(sum(bool(r) for r in results), 1)
+        self.assertEqual(len(update_calls), 1)
+
+        # _butler_still_active follows continued -> running answer- continuation.
+        upsert_job_record(self.state, "om_handed", status="continued", resumed_by="answer-qbutler1",
+                          topic_id=butler.butler_topic_id(CHAT), chat_id=CHAT, message_id="om_handed")
+        upsert_job_record(self.state, "answer-qbutler1", status="running",
+                          topic_id=butler.butler_topic_id(CHAT), chat_id=CHAT, message_id="answer-qbutler1")
+        self.assertTrue(asks._butler_still_active(self.state, mine))
+
+    def test_back_true_independent_topic_opened_delivers_notice_and_steered_held_for_question_stays_queued(self):
+        # P2-2: back=true when butler opens an independent topic delivers an inbox notice to source lead.
+        # P2-3: steered=True target whose busy turn pauses on its own question (requeue_state=held) stays queued without leaking headers.
+        from covey.app.project import project_loop
+        from covey.core import butler_opened, deliveries
+
+        ask = {"ask": "看下外部独立任务进展", "why": "跨专项征询", "back": True}
+        asks.collect(self.gateway, self._lead_a_turn("om_a_indep", ask=ask), self.ctx_a)
+        upsert_job_record(self.state, "om_handed", status="done", verified_reply_authorized=True, job_id=83,
+                          topic_id=butler.butler_topic_id(CHAT), chat_id=CHAT, message_id="om_handed",
+                          turn_source=turn_source.make(turn_source.HANDOVER, asserted_by=turn_source.PARTY_OWNER,
+                                                       origin={"topic": self.lead_a, "message_id": "om_a_indep"}))
+        opened_dir = self.state / butler_opened.OPENED
+        opened_dir.mkdir(parents=True, exist_ok=True)
+        butler_opened.save(opened_dir / "tokindep.json", {
+            "request": "req-indep", "job_key": "om_handed", "chat_id": CHAT,
+            "topic_id": "t_indep_99", "number": 99, "title": "独立核查话题", "kind": "start",
+            "status": "sent", "at": time.time(),
+        })
+        with mock.patch.object(asks, "saved_reply", return_value="已开独立话题 T99 跟进。"):
+            asks.answered(self.gateway, SimpleNamespace(message_id="om_handed", job_id=83), self.ctx_a)
+        inbox = project_loop.unread(self.state, self.PID_A)
+        self.assertEqual([item["kind"] for item in inbox], [asks.CROSS_PROJECT_REPLY_KIND])
+        self.assertIn("独立话题", inbox[0]["text"])
+        self.assertIn("T99", inbox[0]["text"])
+
+        # P2-3: steered=True held_for_question on busy turn -> must not leak busy turn's private waiting question.
+        ask_h = {"ask": "征询繁忙对端问题卡边界", "why": "跨专项征询", "back": False}
+        self.enqueue.return_value = SimpleNamespace(job_id=84, message_id="om_handed_h")
+        asks.collect(self.gateway, self._lead_a_turn("om_a_held", ask=ask_h), self.ctx_a)
+        asks.register_target_project(
+            self.state, "om_a_held", self.lead_a,
+            {"project_id": self.PID_B, "project_name": "基础架构配额", "lead_topic_id": self.lead_b,
+             "job_key": "om_busy_q", "request_token": "tokheld", "steered": True, "phase": "running", "at": time.time()},
+        )
+        upsert_job_record(self.state, "om_busy_q", status="waiting_user", job_id=85,
+                          topic_id=self.lead_b, chat_id=CHAT, message_id="om_busy_q")
+        qpath = self.state / "questions" / "b1b2c3d4e5f60002.json"
+        qpath.parent.mkdir(parents=True, exist_ok=True)
+        asks.write_json(qpath, {"token": "b1b2c3d4e5f60002", "job_key": "om_busy_q", "topic_id": self.lead_b,
+                                "chat_id": CHAT, "status": "pending", "questions": [{"header": "私密无关问题头"}]})
+        dpath = deliveries.delivery_path(self.state, self.lead_b, "main-tokheld")
+        deliveries.save_delivery(dpath, {"mid": "main-tokheld", "topic_id": self.lead_b, "status": "sent",
+                                         "requeue_state": "held", "requeue_next": False})
+        self.send_message.reset_mock()
+        asks.answered(self.gateway, SimpleNamespace(message_id="om_busy_q", job_id=85), self.ctx_a)
+        saved_h = read_object(asks.record_path(self.state, "om_a_held"))
+        self.assertEqual(saved_h["lifecycle"], "running")
+        self.assertEqual(saved_h["target_projects"][0]["phase"], "queued")
+        self.assertNotIn("私密无关问题头", json.dumps(saved_h, ensure_ascii=False))
+        self.send_message.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

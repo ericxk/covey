@@ -494,7 +494,7 @@ def archived_rows(env, chat, listed, query, room, unseen, now) -> tuple[list, in
     ``query`` as rows, each with its latest turn read where it is, and how many others match (told from topic.json alone)."""
     rows, count = [], 0
     for topic_id, _ in sorted(job_archive.topics_of(env.state_dir, {chat})[0].items(), key=lambda item: -item[1][1]):
-        if topic_id in listed or butler.is_butler_topic(topic_id, chat):
+        if topic_id in listed or butler.is_butler_topic(topic_id, chat) or projects.is_lead_topic(env.state_dir, topic_id, chat):
             continue
         if query:  # Its topic.json only to match: its row (``topic_row``) reads it for itself.
             data = topic_data(env, topic_id)

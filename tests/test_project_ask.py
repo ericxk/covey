@@ -708,6 +708,58 @@ class AskButlerToolTest(ToolsCase):
         self.assertIn("单向移交", r_oneway["text"])
         self.assertIn("不会自动回流", r_oneway["text"])
 
+    def test_anti_loop_blocks_answer_continuation_and_steered_turn_and_collect_fallback(self):
+        # P0-3 (Probe P6): question-card continuation (answer-<qtok>) and steered busy turns must be blocked
+        # from calling project_ask_butler AND blocked by butler_asks.collect fallback.
+        from covey.app.butler import butler_asks
+        from covey.core import turn_source
+        from covey.core.state import write_json
+
+        # 1) main-tok6 (with cross_project_ask) -> answered question -> answer-qb6 (no handoff, turn_source=ANSWER/OWNER).
+        qtok = "a6b6c6d6e6f60006"
+        upsert_job_record(
+            self.state, "main-tok6", job_id=61, topic_id=LEAD, chat_id=CHAT,
+            message_id="main-tok6", status="continued", resumed_by=f"answer-{qtok}",
+            handoff={"kind": "send", "cross_project_ask": {
+                "ask_key": "om_src_a6", "source_project_id": "111122223333", "back": True,
+            }},
+        )
+        qpath = self.state / "questions" / f"{qtok}.json"
+        qpath.parent.mkdir(parents=True, exist_ok=True)
+        write_json(qpath, {"token": qtok, "job_key": "main-tok6", "topic_id": LEAD, "chat_id": CHAT, "status": "answered"})
+        cp_path = self.state / "checkpoints" / "answer-qb6.json"
+        cp_path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(cp_path, {"ask_butler": {"ask": "绕过反踢回来源专项", "why": "测试兜底", "back": True}})
+        upsert_job_record(
+            self.state, f"answer-{qtok}", job_id=62, topic_id=LEAD, chat_id=CHAT,
+            message_id=f"answer-{qtok}", status="running", sender_id="ou_owner",
+            checkpoint_path=str(cp_path),
+            turn_source=turn_source.make(turn_source.ANSWER, asserted_by=turn_source.PARTY_OWNER,
+                                         origin={"topic": LEAD, "question": qtok}),
+        )
+        with self.assertRaisesRegex(ValueError, "防互踢循环"):
+            self.tool("project_ask_butler", job=f"answer-{qtok}", ask="反踢回来源专项", why="想踢回", back=True)
+
+        # Fallback in butler_asks.hand_on / collect also rejects even if checkpoint already contains ask_butler.
+        upsert_job_record(self.state, f"answer-{qtok}", status="done", verified_reply_authorized=True)
+        self.assertTrue(bool(butler_asks.cross_project_ask_for_turn(self.state, f"answer-{qtok}", LEAD)))
+        gw = SimpleNamespace(runtime=SimpleNamespace(in_runner=False, access=self.app.runtime.access, log=lambda *_: None))
+        butler_asks.collect(gw, SimpleNamespace(message_id=f"answer-{qtok}", job_id=62),
+                            SimpleNamespace(state_dir=self.state, topic_id=LEAD))
+        self.assertFalse(butler_asks.record_path(self.state, f"answer-{qtok}").exists())
+
+        # 2) Active steered=True cross-project supplement injected into an owner-started busy turn is also blocked.
+        busy_key = self.owner_lead_job("om_busy_steered_turn")
+        butler_asks.write_json(butler_asks.record_path(self.state, "om_src_steer_ask"), {
+            "job_key": "om_src_steer_ask", "topic_id": "t_src_a", "chat_id": CHAT, "target": "butler",
+            "state": "sent", "from_lead": True, "project_id": "111122223333", "project_name": "来源A",
+            "back": True, "lifecycle": "running", "at": time.time(),
+            "target_projects": [{"project_id": PID, "project_name": "迁移", "lead_topic_id": LEAD,
+                                 "job_key": busy_key, "request_token": "tokbusy", "steered": True, "phase": "running"}],
+        })
+        with self.assertRaisesRegex(ValueError, "防互踢循环"):
+            self.tool("project_ask_butler", job=busy_key, ask="steered轮反踢", why="想踢回", back=True)
+
 
 class ToolListTest(unittest.TestCase):
     def test_project_ask_is_the_leads_handing_tool_and_goal_remember_stop_are_secondary(self):

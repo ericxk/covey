@@ -916,10 +916,8 @@ def project_ask_butler(env, request):
     want_back = raw_back is True
     state = Path(env.state_dir)
     job = find_job_record(state, request.job_key) or {}
-    handoff = job.get("handoff") if isinstance(job.get("handoff"), dict) else {}
-    meta = handoff.get("meta") if isinstance(handoff.get("meta"), dict) else {}
-    if isinstance(handoff.get("cross_project_ask"), dict) or isinstance(meta.get("cross_project_ask"), dict):
-        raise ValueError("当前轮次是别的专项经管家转来的跨专项请求，不能反调 project_ask_butler 踢回（防互踢循环）；"
+    if butler_asks.cross_project_ask_for_turn(state, request.job_key, str(job.get("topic_id") or "")):
+        raise ValueError("当前轮次（或其续接轮）是别的专项经管家转来的跨专项请求，不能反调 project_ask_butler 踢回（防互踢循环）；"
                          "请直接在本轮给出意见和依据，答完后 Bridge 会自动处理交回")
     access = getattr(getattr(env, "runtime", None), "access", None)
     if not job or access is None or not butler_asks.direct(job, access, state):

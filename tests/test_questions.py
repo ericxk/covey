@@ -2337,3 +2337,23 @@ class WebAnswerSourceOpAndPaintTest(QuestionFixture, unittest.TestCase):
         paired = list(web_pairing.pair([rows[-1]], [{"job_id": 88, "message_id": "answer-" + self.token, "status": "running"}], [saved_q]))
         self.assertEqual(len(paired), 1)
         self.assertIsNotNone(paired[0][2])
+
+    def test_question_continuation_inherits_cross_project_ask_handoff(self):
+        # P0-3 defense-in-depth: answering a question from a cross-project lead turn forwards cross_project_ask on continuation.
+        from covey.core.jobs import upsert_job_record
+
+        self.app.runtime.jobs.live_job = lambda topic_id, chat_id, job_id=None: None
+        cross = {"ask_key": "om_src_q", "source_project_id": "111122223333", "back": True}
+        upsert_job_record(
+            self.ctx_topic.state_dir, "om_question",
+            status="waiting_user", handoff={"kind": "send", "cross_project_ask": cross},
+        )
+        captured = {}
+
+        def fake_enqueue(ctx, text, chat, msg_id, prior, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(job_id=89)
+
+        self.app.questions.enqueue_continuation = fake_enqueue
+        self.app.questions.submit_answer(self.ctx_topic, "oc_chat", self.token, {"answer_0": "全部"}, "ev-cross-1")
+        self.assertEqual(captured.get("handoff"), {"kind": "continuation", "cross_project_ask": cross})

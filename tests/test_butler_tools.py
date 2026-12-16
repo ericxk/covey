@@ -747,6 +747,98 @@ class HandlerTest(unittest.TestCase):
         butler_list = self.call("topics_list")
         self.assertNotIn("不含其他无关专项负责人的对话轮次", butler_list["text"])
 
+    def test_linked_lead_turns_drops_unrelated_busy_turn_after_steer_requeue_and_blocks_private_history(self):
+        # P0-4 (Probe P7): steered=True onto busy turn #10 (with prior #9 and private question q10), later requeued
+        # to #11 -> linked_lead_turns must keep ONLY #11 and never expose #9, #10, or q10.
+        from covey.app.butler import butler_asks
+        from covey.core import butler_opened, projects
+        from covey.core.state import write_json
+
+        pid_a, pid_b = "aa1100000007", "bb2200000007"
+        for pid, name in ((pid_a, "来源专项A7"), (pid_b, "对端专项B7")):
+            rec = projects.create(self.state, projects.new_record(chat_id=CHAT, name=name, project_id=pid))[0]
+            write_topic(self.state, topic_id=rec["lead_topic_id"], chat_id=CHAT, root_id="", thread_id="",
+                        project=projects.project_field(pid, projects.LEAD))
+        lead_a = projects.lead_topic_id(CHAT, pid_a)
+        lead_b = projects.lead_topic_id(CHAT, pid_b)
+
+        # Private history of B: turn #9 -> question q_priv9 -> turn #10 (with its own pending question q_priv10).
+        q9 = "9999aaaa00000009"
+        q10 = "1010bbbb00000010"
+        (self.state / "questions").mkdir(parents=True, exist_ok=True)
+        write_json(self.state / "questions" / f"{q9}.json", {
+            "token": q9, "job_key": "b-priv-9", "topic_id": lead_b, "chat_id": CHAT, "status": "answered",
+        })
+        write_json(self.state / "questions" / f"{q10}.json", {
+            "token": q10, "job_key": f"answer-{q9}", "topic_id": lead_b, "chat_id": CHAT, "status": "pending",
+            "questions": [{"id": "q10", "question": "B私密待答问题SECRET_Q10"}],
+        })
+        write_job(self.state, "b-priv-9", chat_id=CHAT, topic_id=lead_b, job_id=9, message_id="b-priv-9",
+                  status="continued", resumed_by=f"answer-{q9}", created_at=NOW - 300, ended_at=NOW - 250,
+                  final_text="B私密轮9内容SECRET_9")
+        write_job(self.state, f"answer-{q9}", chat_id=CHAT, topic_id=lead_b, job_id=10, message_id=f"answer-{q9}",
+                  status="done", verified_reply_authorized=True, created_at=NOW - 200, ended_at=NOW - 150,
+                  final_text="B私密轮10内容SECRET_10")
+        write_job(self.state, "requeue-tok7", chat_id=CHAT, topic_id=lead_b, job_id=11, message_id="requeue-tok7",
+                  status="done", verified_reply_authorized=True, created_at=NOW - 100, ended_at=NOW - 50,
+                  final_text="真正给A7的跨专项回复")
+        butler_opened.save(self.state / butler_opened.OPENED / "tok7.json", {
+            "request": "req-7", "job_key": "b-hand-7", "chat_id": CHAT,
+            "lead_topic_id": lead_b, "project_id": pid_b,
+            "requeued_message_id": "requeue-tok7", "requeued_job_id": 11, "at": NOW,
+        })
+        butler_asks.write_json(butler_asks.record_path(self.state, "a-ask-7"), {
+            "job_key": "a-ask-7", "topic_id": lead_a, "chat_id": CHAT, "target": "butler",
+            "state": "sent", "from_lead": True, "project_id": pid_a, "lifecycle": "done", "at": NOW,
+            "target_projects": [{"project_id": pid_b, "project_name": "对端专项B7", "lead_topic_id": lead_b,
+                                 "job_key": f"answer-{q9}", "request_token": "tok7", "steered": True, "phase": "done"}],
+        })
+
+        with mock.patch.dict(os.environ, {projects.ENV: "1"}), \
+                mock.patch.object(butler_tools.butler_topics, "lead_of", return_value=(pid_a, "来源专项A7")):
+            linked = butler_asks.linked_lead_turns(self.state, pid_a, CHAT)
+            self.assertEqual(linked[lead_b]["job_keys"], {"requeue-tok7"})
+            read = self.call("topic_read", topic=pid_b, turns=5)
+            self.assertIn("真正给A7的跨专项回复", read["text"])
+            self.assertNotIn("SECRET_9", read["text"])
+            self.assertNotIn("SECRET_10", read["text"])
+            self.assertNotIn("SECRET_Q10", read["text"])
+            for private_job in ("#9", "#10"):
+                with self.assertRaises(ValueError):
+                    self.call("topic_read", topic=pid_b, job=private_job)
+
+            # Even before requeue (steered=True still on #10), never walk backward into unrelated prior #9.
+            (self.state / butler_opened.OPENED / "tok7.json").unlink()
+            linked_pre = butler_asks.linked_lead_turns(self.state, pid_a, CHAT)
+            self.assertNotIn("b-priv-9", linked_pre[lead_b]["job_keys"])
+            with self.assertRaises(ValueError):
+                self.call("topic_read", topic=pid_b, job="#9")
+
+    def test_topics_list_all_archived_rows_filters_unrelated_lead_topics(self):
+        # P2-1 (Probe P9): archived_rows must filter projects.is_lead_topic even when butler.configure_state is unset.
+        from covey.core import butler, job_archive, projects
+        from covey.core.jobs import job_file, read_job_record
+
+        pid_a, pid_c = "aa1100000009", "cc3300000009"
+        for pid, name in ((pid_a, "来源专项A9"), (pid_c, "归档无关专项C9")):
+            projects.create(self.state, projects.new_record(chat_id=CHAT, name=name, project_id=pid))
+        lead_c = projects.read_record(self.state, pid_c)["lead_topic_id"]
+        write_topic(self.state, topic_id=lead_c, chat_id=CHAT, title="归档无关专项C9负责人", number=0,
+                    project=projects.project_field(pid_c, projects.LEAD))
+        write_job(self.state, "archived-lead-c9", chat_id=CHAT, topic_id=lead_c, job_id=91,
+                  status="done", created_at=NOW - 40 * 86400, ended_at=NOW - 40 * 86400,
+                  final_text="归档无关私密结论")
+        path = job_file(self.state, "archived-lead-c9")
+        self.assertTrue(job_archive.archive_one(self.state, path.name, job_archive.month_of(read_job_record(path)), lambda _: True))
+
+        prev = butler.configure_state(None)
+        self.addCleanup(butler.configure_state, prev)
+        with mock.patch.dict(os.environ, {projects.ENV: "1"}), \
+                mock.patch.object(butler_tools.butler_topics, "lead_of", return_value=(pid_a, "来源专项A9")):
+            listed = self.call("topics_list", group="all")
+            self.assertNotIn(lead_c, listed["text"])
+            self.assertNotIn("归档无关专项C9", listed["text"])
+
 
 class ReposAndMemoryToolsTest(unittest.TestCase):
     """repos_list and the memory tools (docs/butler.md 记忆), each run as the older tools were until their own handlers
