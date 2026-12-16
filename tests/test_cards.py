@@ -250,6 +250,50 @@ def sample_cards(work=None):
                                               {"key": "f2", "title": "网页里搜历史"}], "fleet_note": "三台机器在线"})
     briefing = briefing_cards.View(briefing=day, offer=briefings.Offer(day.features, 1, 0), status=briefings.OPEN,
                                    owner="ou_fake", deadline=1797472800.0)
+    day_att_all = briefings.parse({
+        "date": "2026-12-16", "circuit_breaker": {"paused": False, "reasons": []},
+        "yesterday": [{"kind": "bug", "title": "草稿丢了", "ref": "a1b2c3d"}],
+        "today_bugs": [{"key": "b1", "title": "话题页偶发白屏", "auto_fix": True, "hard": True}],
+        "today_features": [{"key": "f1", "title": "汇总按专项折叠", "why": "汇总太长"}],
+        "attention": {
+            "scope": "all",
+            "yesterday": {"date": "2026-12-15", "active": 15, "touched": 3, "share": 0.2,
+                          "strict_touched": 1, "strict_share": 0.0667},
+            "last7": {"active": 108, "touched": 20, "share": 0.1852, "strict_touched": 9, "strict_share": 0.0833},
+            "prev7": {"active": 97, "touched": 23, "share": 0.2371, "strict_touched": 12, "strict_share": 0.1237},
+            "daily": [], "top_sources": [
+                {"key": "followup", "label": "追话", "events": 14, "topics": 10},
+                {"key": "answer", "label": "答卡", "events": 7, "topics": 6},
+                {"key": "steer", "label": "插话", "events": 3, "topics": 2},
+            ],
+            "members": [
+                {"name": "你", "active": 48, "touched": 8, "share": 0.1667, "prev_share": 0.237},
+                {"name": "同事甲", "active": 30, "touched": 6, "share": 0.2, "prev_share": 0.25},
+                {"name": "同事乙", "active": 12, "touched": 2, "share": 0.1667, "prev_share": None},
+                {"name": "同事丙", "active": 8, "touched": 2, "share": 0.25, "prev_share": 0.2},
+                {"name": "同事丁", "active": 6, "touched": 1, "share": 0.1667, "prev_share": 0.1},
+                {"name": "同事戊", "active": 4, "touched": 1, "share": 0.25, "prev_share": 0.3},
+            ],
+            "idle_members": ["同事己"],
+            "group": {"active": 8, "touched": 2, "share": 0.25, "strict_touched": 1, "strict_share": 0.125},
+            "missing_machines": ["备用机"], "notes": [],
+        },
+    })
+    day_att_local = briefings.parse({
+        "date": "2026-12-16", "circuit_breaker": {"paused": False, "reasons": []},
+        "yesterday": [], "today_bugs": [], "today_features": [],
+        "attention": {
+            "scope": "local",
+            "yesterday": {"date": "2026-12-15", "active": 10, "touched": 2, "share": 0.2,
+                          "strict_touched": 1, "strict_share": 0.1},
+            "last7": {"active": 64, "touched": 11, "share": 0.1719, "strict_touched": 4, "strict_share": 0.0625},
+            "prev7": {"active": 55, "touched": 13, "share": 0.2364, "strict_touched": 6, "strict_share": 0.1091},
+            "daily": [], "top_sources": [{"key": "followup", "label": "追话", "events": 8, "topics": 7}],
+            "members": [], "idle_members": [],
+            "group": {"active": 0, "touched": 0, "share": None, "strict_touched": 0, "strict_share": None},
+            "missing_machines": [], "notes": [],
+        },
+    })
     cards.update(
         daily_briefing_open=briefing_cards.briefing_card(briefing, day.date),
         daily_briefing_nothing=briefing_cards.briefing_card(dataclasses.replace(
@@ -258,7 +302,12 @@ def sample_cards(work=None):
             briefing, status=briefings.CONFIRMED, picked=("f1",), decided_at=1797390000.0, wake="queued", project="体验"),
             day.date),
         daily_briefing_expired=briefing_cards.briefing_card(dataclasses.replace(
-            briefing, status=briefings.EXPIRED, decided_at=1797472800.0), day.date))
+            briefing, status=briefings.EXPIRED, decided_at=1797472800.0), day.date),
+        daily_briefing_attention_all=briefing_cards.briefing_card(dataclasses.replace(
+            briefing, briefing=day_att_all, offer=briefings.Offer(day_att_all.features, 0, 0)), day_att_all.date),
+        daily_briefing_attention_local=briefing_cards.briefing_card(dataclasses.replace(
+            briefing, briefing=day_att_local, offer=briefings.Offer((), 0, 0), status=briefings.NOTHING),
+            day_att_local.date))
     # T669: relays at the top level with 换配置 (a row of its own) and a stop with 换个模型, and the switch card there.
     from covey.app.butler import relay_stops
     from covey.cards.relay_card import DONE, STOPPED, relay_card

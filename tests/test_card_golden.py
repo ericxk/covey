@@ -1642,6 +1642,58 @@ def daily_briefing_cards():
     fixing = (briefings.Bug("log-0", "硬 bug 0", auto_fix=True, hard=True, status="修复中"),
               briefings.Bug("log-1", "硬 bug 1", auto_fix=True, hard=True), briefings.Bug("log-2", "硬 bug 2", auto_fix=True))
     calm = dataclasses.replace(day, paused=False, reasons=(), bugs=fixing + day.bugs, features=())
+    att_all = briefings.parse({
+        "version": 1, "date": "2026-11-04",
+        "circuit_breaker": {"paused": False, "reasons": []},
+        "yesterday": [{"kind": "bug", "title": "设置页切换后草稿丢了", "ref": "a1b2c3d"}],
+        "today_bugs": [{"key": "log-0", "title": "硬 bug 0", "hard": True, "auto_fix": True, "status": "修复中"}],
+        "today_bugs_more": 1,
+        "today_features": [{"key": "fold-digest", "title": "汇总按专项折叠", "why": "三个人都说汇总太长"}],
+        "fleet_note": "三台开发机都在线",
+        "attention": {
+            "scope": "all",
+            "yesterday": {"date": "2026-11-03", "active": 15, "touched": 3, "share": 0.2,
+                          "strict_touched": 1, "strict_share": 0.0667},
+            "last7": {"active": 108, "touched": 20, "share": 0.1852, "strict_touched": 9, "strict_share": 0.0833},
+            "prev7": {"active": 97, "touched": 23, "share": 0.2371, "strict_touched": 12, "strict_share": 0.1237},
+            "daily": [{"date": "2026-11-03", "active": 15, "touched": 3, "share": 0.2}],
+            "top_sources": [
+                {"key": "followup", "label": "追话", "events": 14, "topics": 10},
+                {"key": "answer", "label": "答卡", "events": 7, "topics": 6},
+                {"key": "steer", "label": "插话", "events": 3, "topics": 2},
+            ],
+            "members": [
+                {"name": "你", "active": 48, "touched": 8, "share": 0.1667, "prev_share": 0.237, "strict_share": 0.0625},
+                {"name": "同事甲", "active": 30, "touched": 6, "share": 0.2, "prev_share": 0.25, "strict_share": 0.1},
+                {"name": "同事乙", "active": 12, "touched": 2, "share": 0.1667, "prev_share": None, "strict_share": 0.0833},
+                {"name": "同事丙", "active": 8, "touched": 2, "share": 0.25, "prev_share": 0.2, "strict_share": 0.125},
+                {"name": "同事丁", "active": 6, "touched": 1, "share": 0.1667, "prev_share": 0.1, "strict_share": 0.0},
+                {"name": "同事戊", "active": 4, "touched": 1, "share": 0.25, "prev_share": 0.3, "strict_share": 0.25},
+            ],
+            "idle_members": ["同事己"],
+            "group": {"active": 8, "touched": 2, "share": 0.25, "strict_touched": 1, "strict_share": 0.125},
+            "missing_machines": ["备用机"],
+            "notes": [],
+        },
+    })
+    att_local = briefings.parse({
+        "version": 1, "date": "2026-11-04",
+        "circuit_breaker": {"paused": False, "reasons": []},
+        "yesterday": [], "today_bugs": [], "today_features": [],
+        "attention": {
+            "scope": "local",
+            "yesterday": {"date": "2026-11-03", "active": 10, "touched": 2, "share": 0.2,
+                          "strict_touched": 1, "strict_share": 0.1},
+            "last7": {"active": 64, "touched": 11, "share": 0.1719, "strict_touched": 4, "strict_share": 0.0625},
+            "prev7": {"active": 55, "touched": 13, "share": 0.2364, "strict_touched": 6, "strict_share": 0.1091},
+            "daily": [],
+            "top_sources": [{"key": "followup", "label": "追话", "events": 8, "topics": 7},
+                            {"key": "answer", "label": "答卡", "events": 4, "topics": 4}],
+            "members": [], "idle_members": [],
+            "group": {"active": 0, "touched": 0, "share": None, "strict_touched": 0, "strict_share": None},
+            "missing_machines": [], "notes": [],
+        },
+    })
     return {"open": cards.briefing_card(view, day.date),
             "nothing": cards.briefing_card(dataclasses.replace(view, briefing=calm, offer=briefings.Offer((), 0, 0),
                                                                status=briefings.NOTHING), day.date),
@@ -1651,7 +1703,14 @@ def daily_briefing_cards():
             "skipped_all": cards.briefing_card(dataclasses.replace(view, status=briefings.CONFIRMED, decided_at=FROZEN + 600),
                                                day.date),
             "expired": cards.briefing_card(dataclasses.replace(view, status=briefings.EXPIRED, decided_at=FROZEN + 54000),
-                                           day.date)}
+                                           day.date),
+            "attention_all": cards.briefing_card(dataclasses.replace(view, briefing=att_all,
+                                                                     offer=briefings.Offer(att_all.features, 0, 0)),
+                                                 att_all.date),
+            "attention_local": cards.briefing_card(dataclasses.replace(view, briefing=att_local,
+                                                                       offer=briefings.Offer((), 0, 0),
+                                                                       status=briefings.NOTHING),
+                                                   att_local.date)}
 
 
 def web_login_cards():

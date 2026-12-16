@@ -1,8 +1,8 @@
-"""The 群日报 card (app/panels/daily_briefing.py, docs/usage.md 群日报): a panel's white title bar over three parts, what
-went live yesterday, the hard bugs being fixed today and today's feature candidates. While it waits for the owner the
-candidates are a form of check boxes and one 确认开工选中项 button (KIND); once he confirmed, or nobody did by its deadline,
-the whole card is drawn again (rule 9) with each candidate picked or skipped, who did it and when, and what came of handing
-the picks to the project's lead. Drawn from a ``View``, which the card's record keeps."""
+"""The 群日报 card (app/panels/daily_briefing.py, docs/usage.md 群日报): a panel's white title bar over optional 人参与率
+and three parts — what went live yesterday, the hard bugs being fixed today and today's feature candidates. While it
+waits for the owner the candidates are a form of check boxes and one 确认开工选中项 button (KIND); once he confirmed, or
+nobody did by its deadline, the whole card is drawn again (rule 9) with each candidate picked or skipped, who did it and
+when, and what came of handing the picks to the project's lead. Drawn from a ``View``, which the card's record keeps."""
 from __future__ import annotations
 
 import datetime
@@ -21,6 +21,8 @@ SUBMIT = "briefing_submit"
 ICON = "insert-chart_outlined"
 WEEKDAYS = "一二三四五六日"
 SHIPPED_SHOWN = 10  # What went live yesterday, listed at most: a busy day ships dozens of commits.
+MEMBERS_SHOWN, IDLE_SHOWN, MISSING_SHOWN, NOTES_SHOWN = 5, 5, 5, 2
+ATTENTION_SCOPES = {"all": "全员私聊", "local": "本机私聊"}
 SHIPPED_TAGS = {"bug": ("修复", "green"), "feature": ("新功能", "blue")}
 # What handing the picks to the lead came to (app/project/project_talk.py ``hand_to_lead``'s ``how``; NO_PROJECT when the
 # config's project is not there), said after who confirmed: ``{name}`` the project's, ``{why}`` the refusal's.
@@ -85,6 +87,86 @@ def header(view) -> dict:
     tags = ([("自动修已暂停", "red")] if view.briefing.paused else []) + ([state] if state else [])
     day = datetime.date.fromisoformat(view.briefing.date)
     return panel_header(ICON, f"Covey 日报 · {day:%m-%d} 周{WEEKDAYS[day.weekday()]}", subtitle, tags)
+
+
+def pct(share: float | None) -> str:
+    """A 0..1 share as one-decimal percent, or ``—`` when None."""
+    return f"{share * 100:.1f}%" if share is not None else "—"
+
+
+def _attention_headline(attention: briefings.Attention) -> list:
+    """Scope + yesterday + last7 vs prev7, followed by the grey mid-execution interruption line when any task ran."""
+    scope = ATTENTION_SCOPES[attention.scope]
+    y, last7, prev7 = attention.yesterday, attention.last7, attention.prev7
+    if y.active == 0 and last7.active == 0:
+        prev = grey(f"（前 7 天 {pct(prev7.share)}）") if prev7.active else ""
+        return [md(f"{scope} · 昨日、近 7 天无任务{prev}")]
+    y_text = f"昨日 **{pct(y.share)}**" if y.active else "昨日无任务"
+    prev_text = f"（前 7 天 {pct(prev7.share)}）" if prev7.active else "（前 7 天无任务）"
+    last7_text = (f"近 7 天 **{pct(last7.share)}**{grey(prev_text)}" if last7.active
+                  else f"近 7 天无任务{grey(prev_text) if prev7.active else ''}")
+    lines = [md(f"{scope} · {y_text} · {last7_text}")]
+    strict_parts = []
+    if y.active and y.strict_share is not None:
+        strict_parts.append(f"昨日 {pct(y.strict_share)}")
+    if last7.active and last7.strict_share is not None:
+        strict_parts.append(f"近 7 天 {pct(last7.strict_share)}")
+    if strict_parts:
+        lines.append(note("执行中打断：" + " · ".join(strict_parts)))
+    return lines
+
+
+def _member_row(member: briefings.AttentionMember) -> str:
+    head = f"**{pct(member.share)}**" if member.active else "无任务"
+    if member.prev_share is not None:
+        tail = grey(f"（前 7 天 {pct(member.prev_share)}）")
+    elif member.active:
+        tail = grey("（前 7 天无任务）")
+    else:
+        tail = ""
+    return f"· {literal(member.name)} {head}{tail}"
+
+
+def attention_part(view) -> list:
+    """Optional 人参与率 section placed before 昨天上线了什么; empty when the 日报 carries no ``attention``."""
+    attention = view.briefing.attention
+    if attention is None:
+        return []
+    part = [section("人参与率"), *_attention_headline(attention)]
+    if attention.members:
+        part.append(md("\n".join(_member_row(member) for member in attention.members[:MEMBERS_SHOWN])))
+    member_notes = []
+    if len(attention.members) > MEMBERS_SHOWN:
+        member_notes.append(f"另有 {len(attention.members) - MEMBERS_SHOWN} 人")
+    if attention.idle_members:
+        shown = [literal(name) for name in attention.idle_members[:IDLE_SHOWN]]
+        who = "、".join(shown) + (f" 等 {len(attention.idle_members)} 人" if len(attention.idle_members) > IDLE_SHOWN else "")
+        member_notes.append(f"{who}近 7 天没有任务")
+    if member_notes:
+        part.append(note("；".join(member_notes) + "。"))
+    extra_lines = []
+    sources = [item for item in attention.top_sources if item.events > 0]
+    if sources:
+        listed = "、".join(f"{literal(item.label)} {item.events} 次" for item in sources)
+        extra_lines.append(f"{grey('打断来源：')}{listed}")
+    if attention.group.active > 0:
+        detail = f"{attention.group.touched}/{attention.group.active}"
+        if attention.group.strict_share is not None:
+            detail += f"，打断 {pct(attention.group.strict_share)}"
+        extra_lines.append(f"{grey('群聊：')}近 7 天 **{pct(attention.group.share)}**{grey(f'（{detail}）')}")
+    if extra_lines:
+        part.append(md("\n".join(extra_lines)))
+    caveats = []
+    if attention.missing_machines:
+        shown = [literal(name) for name in attention.missing_machines[:MISSING_SHOWN]]
+        who = "、".join(shown) + (f" 等 {len(attention.missing_machines)} 台" if len(attention.missing_machines) > MISSING_SHOWN else "")
+        caveats.append(f"未拉到数据：{who}（未计入，不当成 0）")
+    caveats.extend(literal(item.rstrip("。") or item) for item in attention.notes[:NOTES_SHOWN])
+    if len(attention.notes) > NOTES_SHOWN:
+        caveats.append(f"另有 {len(attention.notes) - NOTES_SHOWN} 条说明未列出")
+    if caveats:
+        part.append(note("；".join(caveats) + "。"))
+    return part
 
 
 def shipped_part(view) -> list:
@@ -202,7 +284,7 @@ def outcome_text(view, reason) -> str:
 
 def briefing_card(view, briefing_id) -> dict:
     """The whole card of ``view`` (the 日报 of ``briefing_id``): sent once, then drawn again whole at each change."""
-    elements = [*shipped_part(view), *bugs_part(view), *features_part(view, briefing_id)]
+    elements = [*attention_part(view), *shipped_part(view), *bugs_part(view), *features_part(view, briefing_id)]
     if view.briefing.fleet_note:
         elements.append(note(literal(view.briefing.fleet_note)))
     return styled_panel(header(view), elements, summary(view), spacing="8px", forward=False)

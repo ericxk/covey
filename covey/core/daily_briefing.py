@@ -11,7 +11,9 @@ writes the ledger. Both read the two files by this one contract:
   the automatic fixes paused and why, no other key; ``yesterday``, what went live ([{kind: bug|feature, title, ref}]);
   ``today_bugs``, the scan's bug candidates ([{key, title, auto_fix, hard, why_not, status}]: the card lists those with
   ``auto_fix`` as the hard bugs being fixed) and ``today_bugs_more``, how many more it left out; ``today_features``, the
-  candidates the owner picks from ([{key, title, why}]); ``fleet_note``, one optional line. Other keys (the scan's
+  candidates the owner picks from ([{key, title, why}]); ``fleet_note``, one optional line; ``attention``, optional
+  人参与率 summary (``scope`` "all"|"local", ``yesterday``, ``last7``, ``prev7``, ``daily`` <= 7, ``top_sources`` <= 3,
+  ``members``, ``idle_members``, ``group``, ``missing_machines``, ``notes``). Other keys (the scan's
   ``previous_outcomes``, ``cooled``, ``health``) are the scan's own and left alone.
 - ``cooldown.json``: ``{"version": 1, "items": {"<key>": {"title", "status", "updated_at", "expires_at", "briefing_id"}}}``,
   a proposal the owner skipped (``skipped``) or approved (``approved``) stays off the candidates until its ``expires_at``,
@@ -25,6 +27,7 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import math
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -40,9 +43,11 @@ DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 TIME = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 MAX_FEATURES = 3  # What one card offers at most, whatever the config says.
-TITLE_CHARS, NOTE_CHARS = 80, 160
+TITLE_CHARS, NOTE_CHARS, NAME_CHARS = 80, 160, 40
 SHIPPED_KINDS = ("bug", "feature")
 BREAKER_KEYS = {"paused", "reasons"}
+ATTENTION_SCOPES = ("all", "local")
+MAX_DAILY, MAX_TOP_SOURCES = 7, 3
 
 # A card record's ``status``: PUBLISHING while it goes out; then OPEN (waits for the owner), NOTHING (no candidate to pick:
 # nothing to wait for), NOT_SENT (surely not sent: tried again) or UNCERTAIN (may have gone: never sent again). OPEN ends
@@ -93,6 +98,65 @@ class Feature:
 
 
 @dataclass(frozen=True)
+class AttentionWindow:
+    """One window's 人参与率 counts and shares (0..1, or None when ``active`` is 0); ``date`` is set on ``yesterday``."""
+    active: int
+    touched: int
+    share: float | None = None
+    strict_touched: int = 0
+    strict_share: float | None = None
+    date: str = ""
+
+
+@dataclass(frozen=True)
+class AttentionDay:
+    """One day's 人参与率 in ``attention.daily``."""
+    date: str
+    active: int
+    touched: int
+    share: float | None = None
+
+
+@dataclass(frozen=True)
+class AttentionSource:
+    """One interruption source in ``attention.top_sources``."""
+    key: str
+    label: str
+    events: int
+    topics: int
+
+
+@dataclass(frozen=True)
+class AttentionMember:
+    """One colleague's 7-day and yesterday 人参与率 in ``attention.members``."""
+    name: str
+    active: int
+    touched: int
+    share: float | None = None
+    prev_share: float | None = None
+    strict_share: float | None = None
+    yesterday_active: int = 0
+    yesterday_touched: int = 0
+    yesterday_share: float | None = None
+
+
+@dataclass(frozen=True)
+class Attention:
+    """Optional 人参与率 summary attached to a 日报."""
+    scope: str  # ATTENTION_SCOPES
+    yesterday: AttentionWindow
+    last7: AttentionWindow
+    prev7: AttentionWindow
+    daily: tuple[AttentionDay, ...] = ()
+    top_sources: tuple[AttentionSource, ...] = ()
+    members: tuple[AttentionMember, ...] = ()
+    idle_members: tuple[str, ...] = ()
+    group: AttentionWindow = AttentionWindow(0, 0)
+    missing_machines: tuple[str, ...] = ()
+    notes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class Briefing:
     date: str
     paused: bool  # The circuit breaker: the automatic fixes are paused.
@@ -102,6 +166,7 @@ class Briefing:
     features: tuple[Feature, ...]
     bugs_more: int = 0  # Candidates the scan found and left out of ``bugs``.
     fleet_note: str = ""
+    attention: Attention | None = None
 
     @property
     def fixing(self) -> tuple[Bug, ...]:
@@ -242,6 +307,156 @@ def _breaker(value) -> tuple[bool, tuple[str, ...]]:
             tuple(_text(reason, f"circuit_breaker.reasons[{i}]", NOTE_CHARS) for i, reason in enumerate(reasons)))
 
 
+def _date(value, where) -> str:
+    if not isinstance(value, str) or DATE.fullmatch(value) is None:
+        raise Unusable(f"{where} 要写成 YYYY-MM-DD")
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError as exc:
+        raise Unusable(f"{where} 不是有效日期") from exc
+    return value
+
+
+def _nonneg(value, where) -> int:
+    if type(value) is not int or value < 0:
+        raise Unusable(f"{where} 要是不小于 0 的整数")
+    return value
+
+
+def _ratio(value, where) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 1:
+        raise Unusable(f"{where} 要是 0 到 1 之间的数或 null")
+    return float(value)
+
+
+def _records(data, key, where, limit=None) -> list:
+    value = data.get(key, [])
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise Unusable(f"{where} 要是对象的列表")
+    if limit is not None and len(value) > limit:
+        raise Unusable(f"{where} 最多 {limit} 项")
+    return value
+
+
+def _strings(data, key, where, limit) -> tuple[str, ...]:
+    value = data.get(key, [])
+    if not isinstance(value, list):
+        raise Unusable(f"{where} 要是字符串的列表")
+    return tuple(_text(item, f"{where}[{i}]", limit) for i, item in enumerate(value))
+
+
+def _window(value, where, dated=False) -> AttentionWindow:
+    if not isinstance(value, dict):
+        raise Unusable(f"{where} 要是一个 JSON 对象")
+    date = _date(value.get("date"), f"{where}.date") if dated else ""
+    active = _nonneg(value.get("active"), f"{where}.active")
+    touched = _nonneg(value.get("touched"), f"{where}.touched")
+    strict_touched = _nonneg(value.get("strict_touched", 0), f"{where}.strict_touched")
+    if touched > active:
+        raise Unusable(f"{where}.touched 不能大于 active")
+    if strict_touched > touched:
+        raise Unusable(f"{where}.strict_touched 不能大于 touched")
+    share = _ratio(value.get("share"), f"{where}.share")
+    strict_share = _ratio(value.get("strict_share"), f"{where}.strict_share")
+    if active == 0 and (share is not None or strict_share is not None):
+        raise Unusable(f"{where} 没有任务时 share 和 strict_share 要为 null")
+    return AttentionWindow(active=active, touched=touched, share=share,
+                           strict_touched=strict_touched, strict_share=strict_share, date=date)
+
+
+def _attention(value) -> Attention | None:
+    """Optional ``attention`` section of a 日报, checked once at the edge; None when absent."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise Unusable("日报的 attention 要是一个 JSON 对象")
+    scope = value.get("scope")
+    if scope not in ATTENTION_SCOPES:
+        raise Unusable("attention.scope 要是 all 或 local")
+    yesterday = _window(value.get("yesterday"), "attention.yesterday", dated=True)
+    last7 = _window(value.get("last7"), "attention.last7")
+    prev7 = _window(value.get("prev7"), "attention.prev7")
+    daily = []
+    for i, item in enumerate(_records(value, "daily", "attention.daily", MAX_DAILY)):
+        where = f"attention.daily[{i}]"
+        active = _nonneg(item.get("active"), f"{where}.active")
+        touched = _nonneg(item.get("touched"), f"{where}.touched")
+        if touched > active:
+            raise Unusable(f"{where}.touched 不能大于 active")
+        share = _ratio(item.get("share"), f"{where}.share")
+        if active == 0 and share is not None:
+            raise Unusable(f"{where} 没有任务时 share 要为 null")
+        daily.append(AttentionDay(date=_date(item.get("date"), f"{where}.date"), active=active, touched=touched, share=share))
+    top_sources = tuple(
+        AttentionSource(key=_key(item.get("key"), f"attention.top_sources[{i}]"),
+                        label=_text(item.get("label"), f"attention.top_sources[{i}].label", NAME_CHARS),
+                        events=_nonneg(item.get("events"), f"attention.top_sources[{i}].events"),
+                        topics=_nonneg(item.get("topics"), f"attention.top_sources[{i}].topics"))
+        for i, item in enumerate(_records(value, "top_sources", "attention.top_sources", MAX_TOP_SOURCES)))
+    members = []
+    for i, item in enumerate(_records(value, "members", "attention.members")):
+        where = f"attention.members[{i}]"
+        active = _nonneg(item.get("active"), f"{where}.active")
+        touched = _nonneg(item.get("touched"), f"{where}.touched")
+        if touched > active:
+            raise Unusable(f"{where}.touched 不能大于 active")
+        share = _ratio(item.get("share"), f"{where}.share")
+        strict_share = _ratio(item.get("strict_share"), f"{where}.strict_share")
+        if active == 0 and (share is not None or strict_share is not None):
+            raise Unusable(f"{where} 没有任务时 share 和 strict_share 要为 null")
+        y_active = _nonneg(item.get("yesterday_active", 0), f"{where}.yesterday_active")
+        y_touched = _nonneg(item.get("yesterday_touched", 0), f"{where}.yesterday_touched")
+        if y_touched > y_active:
+            raise Unusable(f"{where}.yesterday_touched 不能大于 yesterday_active")
+        y_share = _ratio(item.get("yesterday_share"), f"{where}.yesterday_share")
+        if y_active == 0 and y_share is not None:
+            raise Unusable(f"{where} 昨日没有任务时 yesterday_share 要为 null")
+        members.append(AttentionMember(
+            name=_text(item.get("name"), f"{where}.name", NAME_CHARS),
+            active=active, touched=touched, share=share,
+            prev_share=_ratio(item.get("prev_share"), f"{where}.prev_share"),
+            strict_share=strict_share,
+            yesterday_active=y_active, yesterday_touched=y_touched, yesterday_share=y_share))
+    group_raw = value.get("group")
+    group = AttentionWindow(0, 0) if group_raw is None else _window(group_raw, "attention.group")
+    return Attention(
+        scope=scope, yesterday=yesterday, last7=last7, prev7=prev7,
+        daily=tuple(daily), top_sources=top_sources, members=tuple(members),
+        idle_members=_strings(value, "idle_members", "attention.idle_members", NAME_CHARS),
+        group=group,
+        missing_machines=_strings(value, "missing_machines", "attention.missing_machines", NAME_CHARS),
+        notes=_strings(value, "notes", "attention.notes", NOTE_CHARS))
+
+
+def _dump_window(window: AttentionWindow, dated=False) -> dict:
+    out = {"date": window.date} if dated else {}
+    return {**out, "active": window.active, "touched": window.touched, "share": window.share,
+            "strict_touched": window.strict_touched, "strict_share": window.strict_share}
+
+
+def _dump_attention(attention: Attention) -> dict:
+    return {
+        "scope": attention.scope,
+        "yesterday": _dump_window(attention.yesterday, dated=True),
+        "last7": _dump_window(attention.last7),
+        "prev7": _dump_window(attention.prev7),
+        "daily": [{"date": day.date, "active": day.active, "touched": day.touched, "share": day.share}
+                  for day in attention.daily],
+        "top_sources": [{"key": item.key, "label": item.label, "events": item.events, "topics": item.topics}
+                        for item in attention.top_sources],
+        "members": [{"name": member.name, "active": member.active, "touched": member.touched, "share": member.share,
+                     "prev_share": member.prev_share, "strict_share": member.strict_share,
+                     "yesterday_active": member.yesterday_active, "yesterday_touched": member.yesterday_touched,
+                     "yesterday_share": member.yesterday_share} for member in attention.members],
+        "idle_members": list(attention.idle_members),
+        "group": _dump_window(attention.group),
+        "missing_machines": list(attention.missing_machines),
+        "notes": list(attention.notes),
+    }
+
+
 def parse(data) -> Briefing:
     """A 日报 as the health scan writes it (the module's docstring), checked once; Unusable when it is not of that shape:
     a key twice among the candidates, too."""
@@ -249,9 +464,7 @@ def parse(data) -> Briefing:
         raise Unusable("日报要是一个 JSON 对象")
     if data.get("version", VERSION) != VERSION:
         raise Unusable(f"日报的 version 是 {data.get('version')!r}，这里只认 {VERSION}")
-    date = data.get("date")
-    if not isinstance(date, str) or DATE.fullmatch(date) is None:
-        raise Unusable("日报的 date 要写成 YYYY-MM-DD")
+    date = _date(data.get("date"), "日报的 date")
     paused, reasons = _breaker(data.get("circuit_breaker"))
     yesterday = []
     for i, item in enumerate(_items(data, "yesterday", "昨天上线的列表 [{kind, title, ref}]")):
@@ -266,9 +479,7 @@ def parse(data) -> Briefing:
                      why_not=_text(item.get("why_not"), f"today_bugs[{i}] 的 why_not", NOTE_CHARS, required=False),
                      status=_text(item.get("status"), f"today_bugs[{i}] 的 status", 20, required=False))
                  for i, item in enumerate(_items(data, "today_bugs", "巡检的 bug 候选 [{key, title, auto_fix, …}]")))
-    more = data.get("today_bugs_more", 0)
-    if type(more) is not int or more < 0:
-        raise Unusable("日报的 today_bugs_more 要是不小于 0 的整数")
+    more = _nonneg(data.get("today_bugs_more", 0), "日报的 today_bugs_more")
     features = tuple(Feature(_key(item.get("key"), f"today_features[{i}]"),
                              _text(item.get("title"), f"today_features[{i}] 的 title", TITLE_CHARS),
                              _text(item.get("why"), f"today_features[{i}] 的 why", NOTE_CHARS, required=False))
@@ -276,7 +487,8 @@ def parse(data) -> Briefing:
     if len({feature.key for feature in features}) != len(features):
         raise Unusable("today_features 里有重复的 key")
     return Briefing(date=date, paused=paused, reasons=reasons, yesterday=tuple(yesterday), bugs=bugs, features=features,
-                    bugs_more=more, fleet_note=_text(data.get("fleet_note"), "fleet_note", NOTE_CHARS, required=False))
+                    bugs_more=more, fleet_note=_text(data.get("fleet_note"), "fleet_note", NOTE_CHARS, required=False),
+                    attention=_attention(data.get("attention")))
 
 
 def dump(briefing) -> dict:
@@ -288,7 +500,8 @@ def dump(briefing) -> dict:
                             "why_not": bug.why_not, "status": bug.status} for bug in briefing.bugs],
             "today_bugs_more": briefing.bugs_more,
             "today_features": [{"key": item.key, "title": item.title, "why": item.why} for item in briefing.features],
-            "fleet_note": briefing.fleet_note}
+            "fleet_note": briefing.fleet_note,
+            **({"attention": _dump_attention(briefing.attention)} if briefing.attention is not None else {})}
 
 
 def read_briefing(path) -> Briefing:

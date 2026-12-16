@@ -52,6 +52,45 @@ DAY = {
 }
 PAUSED = {**DAY, "circuit_breaker": {"paused": True, "reasons": ["自动上线暂停中：回滚了两次", "09:40 自动上线回滚过一次"]},
           "today_bugs": [{**bug, "auto_fix": False, "why_not": "上线熔断中，自动修暂停"} for bug in DAY["today_bugs"]]}
+ATTENTION_ALL = {
+    "scope": "all",
+    "yesterday": {"date": "2026-12-15", "active": 15, "touched": 3, "share": 0.2,
+                  "strict_touched": 1, "strict_share": 0.0667},
+    "last7": {"active": 108, "touched": 20, "share": 0.1852, "strict_touched": 9, "strict_share": 0.0833},
+    "prev7": {"active": 97, "touched": 23, "share": 0.2371, "strict_touched": 12, "strict_share": 0.1237},
+    "daily": [{"date": f"2026-12-{9 + i:02d}", "active": 15, "touched": 3, "share": 0.2} for i in range(7)],
+    "top_sources": [
+        {"key": "followup", "label": "追话", "events": 14, "topics": 10},
+        {"key": "answer", "label": "答卡", "events": 7, "topics": 6},
+        {"key": "steer", "label": "插话", "events": 3, "topics": 2},
+    ],
+    "members": [
+        {"name": "你", "active": 48, "touched": 8, "share": 0.1667, "prev_share": 0.237,
+         "strict_share": 0.0625, "yesterday_active": 8, "yesterday_touched": 1, "yesterday_share": 0.125},
+        {"name": "同事甲", "active": 40, "touched": 9, "share": 0.225, "prev_share": 0.25,
+         "strict_share": 0.1, "yesterday_active": 5, "yesterday_touched": 2, "yesterday_share": 0.4},
+        {"name": "同事乙", "active": 20, "touched": 3, "share": 0.15, "prev_share": None,
+         "strict_share": 0.05, "yesterday_active": 2, "yesterday_touched": 0, "yesterday_share": 0.0},
+    ],
+    "idle_members": ["同事丙"],
+    "group": {"active": 8, "touched": 2, "share": 0.25, "strict_touched": 1, "strict_share": 0.125},
+    "missing_machines": ["备用机"],
+    "notes": ["3 份记录到读取时限还没读完，计数偏少"],
+}
+ATTENTION_LOCAL = {
+    "scope": "local",
+    "yesterday": {"date": "2026-12-15", "active": 10, "touched": 2, "share": 0.2,
+                  "strict_touched": 1, "strict_share": 0.1},
+    "last7": {"active": 64, "touched": 11, "share": 0.1719, "strict_touched": 4, "strict_share": 0.0625},
+    "prev7": {"active": 55, "touched": 13, "share": 0.2364, "strict_touched": 6, "strict_share": 0.1091},
+    "daily": [],
+    "top_sources": [{"key": "followup", "label": "追话", "events": 8, "topics": 7}],
+    "members": [],
+    "idle_members": [],
+    "group": {"active": 0, "touched": 0, "share": None, "strict_touched": 0, "strict_share": None},
+    "missing_machines": [],
+    "notes": [],
+}
 # The daily health scan's own output (its ``briefing``, run on a real state directory), cut to three of its bugs
 # and with its ``health`` report left out: every key it writes, as it writes them.
 SCANNED = {
@@ -194,6 +233,66 @@ class FilesTest(unittest.TestCase):
         with self.assertRaises(briefings.Unusable):
             briefings.cooling(self.state, SENT_AT)
 
+    def test_a_briefing_without_attention_keeps_it_none_and_dump_omits_it(self):
+        parsed = briefings.parse(DAY)
+        self.assertIsNone(parsed.attention)
+        self.assertNotIn("attention", briefings.dump(parsed))
+        self.assertIsNone(briefings.parse({**DAY, "attention": None}).attention)
+
+    def test_attention_is_parsed_once_and_dumped_back_the_same(self):
+        enriched = {**DAY, "attention": {**ATTENTION_ALL, "extra_ignored": {"k": 1},
+                                         "last7": {**ATTENTION_ALL["last7"], "from": "2026-12-09"}}}
+        parsed = briefings.parse(enriched)
+        att = parsed.attention
+        self.assertIsNotNone(att)
+        self.assertEqual((att.scope, att.yesterday.date, att.yesterday.share), ("all", "2026-12-15", 0.2))
+        self.assertEqual((att.last7.active, att.last7.strict_touched, att.prev7.share), (108, 9, 0.2371))
+        self.assertEqual((len(att.daily), len(att.top_sources), len(att.members)), (7, 3, 3))
+        self.assertEqual((att.idle_members, att.missing_machines, att.group.active), (("同事丙",), ("备用机",), 8))
+        self.assertEqual(briefings.parse(briefings.dump(parsed)), parsed)
+        minimal = briefings.parse({**DAY, "attention": {
+            "scope": "local",
+            "yesterday": {"date": "2026-12-15", "active": 0, "touched": 0},
+            "last7": {"active": 5, "touched": 1, "share": 0.2},
+            "prev7": {"active": 0, "touched": 0},
+        }})
+        self.assertEqual((minimal.attention.scope, minimal.attention.group.active, minimal.attention.members), ("local", 0, ()))
+        self.assertEqual(briefings.parse(briefings.dump(minimal)), minimal)
+
+    def test_attention_out_of_shape_is_refused(self):
+        bad = {
+            "not dict": "x",
+            "scope": {**ATTENTION_ALL, "scope": "team"},
+            "yesterday missing": {k: v for k, v in ATTENTION_ALL.items() if k != "yesterday"},
+            "yesterday bad date": {**ATTENTION_ALL, "yesterday": {**ATTENTION_ALL["yesterday"], "date": "2026-02-30"}},
+            "touched gt active": {**ATTENTION_ALL, "last7": {**ATTENTION_ALL["last7"], "active": 3, "touched": 4}},
+            "strict gt touched": {**ATTENTION_ALL, "last7": {**ATTENTION_ALL["last7"], "touched": 2, "strict_touched": 3}},
+            "share gt 1": {**ATTENTION_ALL, "last7": {**ATTENTION_ALL["last7"], "share": 18.5}},
+            "share nan": {**ATTENTION_ALL, "last7": {**ATTENTION_ALL["last7"], "share": float("nan")}},
+            "share bool": {**ATTENTION_ALL, "last7": {**ATTENTION_ALL["last7"], "share": True}},
+            "share on zero active": {**ATTENTION_ALL, "prev7": {"active": 0, "touched": 0, "share": 0.0}},
+            "daily over 7": {**ATTENTION_ALL, "daily": ATTENTION_ALL["daily"] + [ATTENTION_ALL["daily"][0]]},
+            "daily bad date": {**ATTENTION_ALL, "daily": [{"date": "12-15", "active": 1, "touched": 0, "share": 0.0}]},
+            "top_sources over 3": {**ATTENTION_ALL, "top_sources": ATTENTION_ALL["top_sources"] + [
+                {"key": "stop", "label": "亲手停", "events": 1, "topics": 1}]},
+            "top_sources bad key": {**ATTENTION_ALL, "top_sources": [
+                {"key": "a b", "label": "追话", "events": 1, "topics": 1}]},
+            "member blank name": {**ATTENTION_ALL, "members": [{"name": " ", "active": 1, "touched": 0}]},
+            "member y_touched gt y_active": {**ATTENTION_ALL, "members": [{
+                "name": "你", "active": 5, "touched": 1, "share": 0.2,
+                "yesterday_active": 1, "yesterday_touched": 2}]},
+            "member y_share on zero": {**ATTENTION_ALL, "members": [{
+                "name": "你", "active": 5, "touched": 1, "share": 0.2,
+                "yesterday_active": 0, "yesterday_touched": 0, "yesterday_share": 0.0}]},
+            "idle not list": {**ATTENTION_ALL, "idle_members": "同事丙"},
+            "missing blank": {**ATTENTION_ALL, "missing_machines": [""]},
+            "notes not str": {**ATTENTION_ALL, "notes": [123]},
+            "group bad": {**ATTENTION_ALL, "group": {"active": -1, "touched": 0}},
+        }
+        for name, att in bad.items():
+            with self.subTest(name), self.assertRaises(briefings.Unusable):
+                briefings.parse({**DAY, "attention": att})
+
     def test_the_card_offers_what_does_not_cool_up_to_the_days_limit(self):
         parsed = briefings.parse(DAY)
         config = briefings.Config(GROUP, "p1", max_features_per_day=1)
@@ -312,6 +411,115 @@ class CardTest(unittest.TestCase):
         self.assertIn(cards.KIND, ACTIONS)
         self.assertIn(cards.KIND, BOT_ONLY)
         self.assertEqual(ACTIONS[cards.KIND].handler, "")
+
+    def test_without_attention_the_card_starts_with_shipped(self):
+        card = cards.briefing_card(self.view(DAY), DATE)
+        self.assertEqual(card["body"]["elements"][0]["content"], "**昨天上线了什么**")
+        self.assertNotIn("人参与率", texts(card))
+
+    def test_attention_section_for_full_team_overflow_idle_group_and_missing(self):
+        from covey.core import card_limits
+
+        members = list(ATTENTION_ALL["members"]) + [
+            {"name": f"同事{i}", "active": 10, "touched": i, "share": i / 10, "prev_share": 0.2}
+            for i in range(1, 5)
+        ]
+        day = {**DAY, "attention": {**ATTENTION_ALL, "members": members, "idle_members": ["同事丙", "同事丁"],
+                                    "missing_machines": ["测试机", "备用机"]}}
+        card = cards.briefing_card(self.view(day), DATE)
+        contents = [el.get("content", "") for el in card["body"]["elements"]]
+        self.assertLess(contents.index("**人参与率**"), contents.index("**昨天上线了什么**"))
+        body = texts(card)
+        for expected in (
+            "全员私聊 · 昨日 **20.0%** · 近 7 天 **18.5%**",
+            "（前 7 天 23.7%）",
+            "执行中打断：昨日 6.7% · 近 7 天 8.3%",
+            "· 你 **16.7%**",
+            "· 同事甲 **22.5%**",
+            "· 同事乙 **15.0%**",
+            "（前 7 天无任务）",
+            "· 同事1 **10.0%**",
+            "· 同事2 **20.0%**",
+            "另有 2 人；同事丙、同事丁近 7 天没有任务。",
+            "打断来源：",
+            "追话 14 次、答卡 7 次、插话 3 次",
+            "群聊：",
+            "近 7 天 **25.0%**",
+            "（2/8，打断 12.5%）",
+            "未拉到数据：测试机、备用机（未计入，不当成 0）",
+            "3 份记录到读取时限还没读完，计数偏少",
+        ):
+            self.assertIn(expected, body)
+        self.assertNotIn("同事3", body)
+        self.assertNotIn("同事4", body)
+        self.assertNotIn("· 同事丙", body)  # idle_members merged into grey sentence, not a row of its own.
+        self.assertEqual(find(card, "img"), [])
+        self.assertIsNone(card_limits.check(card, message=True))
+        self.assertEqual(card_limits.over_target(card, message=True), "")
+
+    def test_attention_local_scope_and_zero_task_states(self):
+        from covey.core import card_limits
+
+        local_view = self.view({**DAY, "attention": ATTENTION_LOCAL})
+        local_card = cards.briefing_card(local_view, DATE)
+        local_body = texts(local_card)
+        att_body = texts(cards.attention_part(local_view))
+        self.assertIn("本机私聊 · 昨日 **20.0%** · 近 7 天 **17.2%**", local_body)
+        self.assertIn("执行中打断：昨日 10.0% · 近 7 天 6.2%", local_body)
+        self.assertIn("追话 8 次", local_body)
+        for absent in ("群聊：", "未拉到数据", "近 7 天没有任务", "另有"):
+            self.assertNotIn(absent, att_body)
+        self.assertIsNone(card_limits.check(local_card, message=True))
+        self.assertEqual(card_limits.over_target(local_card, message=True), "")
+
+        empty_att = {
+            "scope": "all",
+            "yesterday": {"date": "2026-12-15", "active": 0, "touched": 0, "share": None,
+                          "strict_touched": 0, "strict_share": None},
+            "last7": {"active": 0, "touched": 0, "share": None, "strict_touched": 0, "strict_share": None},
+            "prev7": {"active": 0, "touched": 0, "share": None, "strict_touched": 0, "strict_share": None},
+            "daily": [], "top_sources": [], "members": [], "idle_members": ["同事丙"],
+            "group": {"active": 0, "touched": 0, "share": None, "strict_touched": 0, "strict_share": None},
+            "missing_machines": ["测试机"], "notes": [],
+        }
+        empty_body = texts(cards.briefing_card(self.view({**DAY, "attention": empty_att}), DATE))
+        self.assertIn("全员私聊 · 昨日、近 7 天无任务", empty_body)
+        self.assertIn("同事丙近 7 天没有任务。", empty_body)
+        self.assertIn("未拉到数据：测试机（未计入，不当成 0）。", empty_body)
+        self.assertNotIn("0.0%", empty_body)
+        self.assertNotIn("执行中打断", empty_body)
+        self.assertNotIn("打断来源", empty_body)
+
+        first_week = {
+            **ATTENTION_LOCAL,
+            "yesterday": {"date": "2026-12-15", "active": 0, "touched": 0, "share": None,
+                          "strict_touched": 0, "strict_share": None},
+            "prev7": {"active": 0, "touched": 0, "share": None, "strict_touched": 0, "strict_share": None},
+            "top_sources": [{"key": "steer", "label": "插话", "events": 0, "topics": 0}],
+        }
+        fw_body = texts(cards.briefing_card(self.view({**DAY, "attention": first_week}), DATE))
+        self.assertIn("本机私聊 · 昨日无任务 · 近 7 天 **17.2%**", fw_body)
+        self.assertIn("（前 7 天无任务）", fw_body)
+        self.assertIn("执行中打断：近 7 天 6.2%", fw_body)
+        self.assertNotIn("打断来源", fw_body)
+
+    def test_attention_escapes_markdown_in_names_labels_and_notes(self):
+        tricky = {
+            **ATTENTION_ALL,
+            "top_sources": [{"key": "followup", "label": "*追话*<x>", "events": 2, "topics": 1}],
+            "members": [{"name": "a_b*<c>", "active": 4, "touched": 1, "share": 0.25, "prev_share": 0.5}],
+            "idle_members": ["[同事丙]"],
+            "missing_machines": ["m_1*"],
+            "notes": ["<note>已截断。"],
+        }
+        body = texts(cards.briefing_card(self.view({**DAY, "attention": tricky}), DATE))
+        for escaped in ("&#42;追话&#42;&#60;x&#62; 2 次", "a&#95;b&#42;&#60;c&#62;",
+                        "&#91;同事丙&#93;近 7 天没有任务", "m&#95;1&#42;", "&#60;note&#62;已截断"):
+            self.assertIn(escaped, body)
+        self.assertNotIn("<x>", body)
+        self.assertNotIn("<c>", body)
+        self.assertNotIn("<note>", body)
+        self.assertNotIn("。。", body)
 
 
 class BriefingFlowTest(UnifiedCase):
@@ -711,6 +919,23 @@ class BriefingFlowTest(UnifiedCase):
         self.assertIn("date 是 2026-12-16", words)
         self.assertFalse(request.exists())
         slept.assert_not_called()
+
+    def test_attention_survives_send_confirm_redraw_and_preview(self):
+        write_json(briefings.briefing_path(self.state, DATE), {**DAY, "attention": ATTENTION_ALL})
+        self.sent()
+        sent_card = self.created[0]
+        self.assertIn("人参与率", texts(sent_card))
+        self.assertIn("· 你 **16.7%**", texts(sent_card))
+        self.click((0,))
+        redrawn = self.puts()[-1].card
+        self.assertIn("人参与率", texts(redrawn))
+        self.assertIn("群聊：", texts(redrawn))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = panel.main(["preview", "--state-dir", str(self.state), "--date", DATE])
+        self.assertEqual(code, 0)
+        previewed = json.loads(out.getvalue())
+        self.assertIn("全员私聊 · 昨日 **20.0%**", texts(previewed))
 
 
 if __name__ == "__main__":
