@@ -3,7 +3,7 @@ import { Link, Navigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { PaneRedirect, usePaneFocused, usePaneInSplit, usePaneLocation, usePaneNavigate } from './PaneContext';
-import { Brain, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, FileText, Home, ImageIcon, Link2, Lock, MessageSquare, MoreHorizontal, NotebookPen, NotebookText, PanelRight, Pencil, Play, Plus } from 'lucide-react';
+import { Brain, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, FileText, Home, ImageIcon, Link2, List, Lock, MessageSquare, MoreHorizontal, NotebookPen, NotebookText, PanelRight, Pencil, Play, Plus } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic, TopicCatalogRow } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { newOpId, useProjectCatalog, useReport, useRoomTurns, useSnapshot, useSnapshotTier, useWebContract, useWebOps, type SnapshotTier } from '@client/src/hooks/use-workbench';
@@ -16,6 +16,8 @@ import { usePageVisible } from './ConvBits';
 import { whenIdle } from '@client/src/lib/idle';
 import { dayKey, shortWhen } from './format';
 import { Head } from './Shell';
+import { MobileOfflineSlot } from './OfflineBar';
+import { ProjectTopicsView } from './ProjectTopicsView';
 import { Conversation } from './Conversation';
 import { SessionChip } from './SessionChip';
 import { lazyPage } from './pages';
@@ -75,19 +77,20 @@ import './m/project-brief.css';
  *
  * 对话、简报、记忆各自按需载入（React.lazy）：专项页本身很轻，冷启动时页头和骨架先出来，
  * 不等对话、编辑器那几大块一起下载解析完。 */
-type View = 'chat' | 'brief' | 'memory';
+type View = 'topics' | 'chat' | 'brief' | 'memory';
+type DesktopTabView = 'chat' | 'brief' | 'memory';
 
 const ProjectBriefOne = lazyPage(() => import('./ProjectBriefOne'));
 const ProjectMemory = lazyPage(() => import('./ProjectMemory'));
 
 /** 电脑单层 44px 页头内联三分段页签：对话 | 简报 | 记忆（窄档自动收成图标以保标题与右侧菜单） */
 const ProjectTabs: React.FC<{ base: string; view: View }> = ({ base, view }) => {
-  const items: [View, string, string][] = [
+  const items: [DesktopTabView, string, string][] = [
     ['chat', '', '对话'],
     ['brief', '/brief', '简报'],
     ['memory', '/memory', '记忆'],
   ];
-  const icons: Record<View, React.ReactNode> = {
+  const icons: Record<DesktopTabView, React.ReactNode> = {
     chat: <MessageSquare className="pj-tab-ic" strokeWidth={1.7} aria-hidden="true" />,
     brief: <FileText className="pj-tab-ic" strokeWidth={1.7} aria-hidden="true" />,
     memory: <Brain className="pj-tab-ic" strokeWidth={1.7} aria-hidden="true" />,
@@ -286,7 +289,7 @@ const Fallback: React.FC<{
 /** 冷启动时本地缓存里还没有这个专项：保留路由并提示正在同步，等待线上快照 */
 const SyncingPage: React.FC = () => (
   <>
-    <Head title="专项" back="/lobby" />
+    <Head title="专项" back="/projects" />
     <p className="sync-wait" role="status">正在同步最新状态…</p>
   </>
 );
@@ -300,7 +303,7 @@ const BriefStrip: React.FC<{ p: SnapshotProject; snap: SnapshotResponse; base: s
   const words: string = stripWords(b, o);
   if (!words) return null;
   return (
-    <Link to={`${base}/brief`} className="pj-strip" data-testid="project-brief-strip" aria-label={`简报：${words}`}>
+    <Link to={`${base}/brief`} replace className="pj-strip" data-testid="project-brief-strip" aria-label={`简报：${words}`}>
       <span className="pj-strip-in">
         <i className={`pj-dot h-${o.hold}`} aria-hidden="true" />
         <span className="pj-strip-t">{words}</span>
@@ -310,15 +313,17 @@ const BriefStrip: React.FC<{ p: SnapshotProject; snap: SnapshotResponse; base: s
   );
 };
 
-/** 页头右边的轻描边胶囊：对话页是「简报」，简报页是「对话」；外面一圈 44px 见方好点，里面的胶囊 28px 高 */
-const SwitchCap: React.FC<{ to: string; brief: boolean }> = ({ to, brief }) => (
-  <Link to={to} className="pj-cap" data-testid={brief ? 'project-cap-chat' : 'project-cap-brief'}>
-    <span className="pj-cap-in">{brief ? <MessageSquare aria-hidden="true" /> : <NotebookText aria-hidden="true" />}{brief ? '对话' : '简报'}</span>
-  </Link>
-);
-
 /** 一行：图标、字、右边的小字或箭头；Link 或按钮 */
-const SheetRow: React.FC<{ icon: React.ReactNode; label: string; note?: React.ReactNode; to?: string; on?: boolean; onClick?: () => void; testid?: string }> = ({ icon, label, note, to, on, onClick, testid }) => {
+const SheetRow: React.FC<{
+  icon: React.ReactNode;
+  label: string;
+  note?: React.ReactNode;
+  to?: string;
+  replace?: boolean;
+  on?: boolean;
+  onClick?: () => void;
+  testid?: string;
+}> = ({ icon, label, note, to, replace, on, onClick, testid }) => {
   const body = (
     <>
       <span className="pj-sh-ic" aria-hidden="true">{icon}</span>
@@ -328,13 +333,13 @@ const SheetRow: React.FC<{ icon: React.ReactNode; label: string; note?: React.Re
     </>
   );
   return to ? (
-    <Link to={to} className={`pj-sh-row${on ? ' on' : ''}`} aria-current={on ? 'page' : undefined} onClick={onClick} data-testid={testid}>{body}</Link>
+    <Link to={to} replace={replace} className={`pj-sh-row${on ? ' on' : ''}`} aria-current={on ? 'page' : undefined} onClick={onClick} data-testid={testid}>{body}</Link>
   ) : (
     <button type="button" className="pj-sh-row" onClick={onClick} data-testid={testid}>{body}</button>
   );
 };
 
-/** 手机页头 ⋯ 打开的底部面板：目标、三个去处（对话、简报、记忆，当前这一处标出来）、上下文、开新话题、改名、换头像、前往管家，
+/** 手机页头 ⋯ 打开的底部面板：目标、四个去处（话题、对话、简报、记忆，当前这一处标出来）、上下文、开新话题、改名、换头像、前往管家，
  * 最下面是收尾、停止（同电脑标题栏 ⋯ 的那几颗，ProjectOps）。点了去别处的先收起面板 */
 const ProjectSheet: React.FC<{
   open: boolean;
@@ -345,12 +350,13 @@ const ProjectSheet: React.FC<{
   base: string;
   pill: React.ReactNode;
   started: string;
+  allTopicsTotal: number;
   newTo: string | null;
   onRename: (() => void) | undefined;
   onAvatar: (() => void) | undefined;
   onOpenNote?: () => void;
   halted: boolean;
-}> = ({ open, onClose, p, lead, view, base, pill, started, newTo, onRename, onAvatar, onOpenNote, halted }) => {
+}> = ({ open, onClose, p, lead, view, base, pill, started, allTopicsTotal, newTo, onRename, onAvatar, onOpenNote, halted }) => {
   const goal: string = projectNote(p);
   const projAutonomy = useProjectAutonomySummary(p);
   const [autonomyView, setAutonomyView] = useState<boolean>(false);
@@ -387,8 +393,9 @@ const ProjectSheet: React.FC<{
           </div>
           {goal ? <p className="pj-sh-goal">{p.goal ? <b>目标</b> : null}{goal}</p> : null}
           <nav className="pj-sh-list" aria-label="专项里的几处">
-            <SheetRow icon={<MessageSquare />} label="和负责人对话" to={base} on={view === 'chat'} onClick={closeAll} testid="project-sheet-chat" />
-            <SheetRow icon={<NotebookText />} label="简报" to={`${base}/brief`} on={view === 'brief'} onClick={closeAll} testid="project-sheet-brief" />
+            <SheetRow icon={<List />} label={`查看全部话题（${allTopicsTotal}）`} to={`${base}/topics`} replace on={view === 'topics'} onClick={closeAll} testid="project-sheet-topics" />
+            <SheetRow icon={<MessageSquare />} label="和负责人对话" to={base} replace on={view === 'chat'} onClick={closeAll} testid="project-sheet-chat" />
+            <SheetRow icon={<NotebookText />} label="简报" to={`${base}/brief`} replace on={view === 'brief'} onClick={closeAll} testid="project-sheet-brief" />
             <SheetRow icon={<Brain />} label="记忆" to={`${base}/memory`} on={view === 'memory'} onClick={closeAll} testid="project-sheet-memory" />
             {onOpenNote ? <SheetRow icon={<NotebookPen />} label="专项总记" onClick={later(onOpenNote)} testid="project-sheet-note" /> : null}
           </nav>
@@ -572,7 +579,7 @@ const ProjectPage: React.FC = () => {
 
   if (!snap) return desktop ? null : (
     <>
-      <Head title="专项" back="/lobby" />
+      <Head title="专项" back="/projects" />
       <ChatSkel />
     </>
   );
@@ -595,11 +602,18 @@ const ProjectPage: React.FC = () => {
   const forceChat: boolean = rest === '' && (q.has('turn') || q.has('switch'));
   const view: View = forceChat || rest.startsWith('/chat') || rest.startsWith('/t/')
     ? 'chat'
-    : rest.startsWith('/brief')
-      ? 'brief'
-      : rest.startsWith('/memory')
-        ? 'memory'
-        : 'chat';
+    : rest.startsWith('/topics')
+      ? 'topics'
+      : rest.startsWith('/brief')
+        ? 'brief'
+        : rest.startsWith('/memory')
+          ? 'memory'
+          : 'chat';
+  const displayTopicTotal: number = Math.max(
+    projCounts.allTotal,
+    ownTopicsMemo.length + (p.older_topic_count ?? 0),
+  );
+  const leadRoomUnread: number = snap.room_unread?.[`lead:${p.key}`] ?? 0;
   const qKeys: Set<string> = openQuestionKeys(snap);
   const topics: SnapshotTopic[] = ownTopicsMemo;
   const lead: SnapshotTopic | undefined = leadNow;
@@ -659,29 +673,30 @@ const ProjectPage: React.FC = () => {
   const panelWord: string = view === 'memory' ? '记忆' : '';
   const phoneTitle: React.ReactNode = panelWord && !renaming
     ? <>{panelWord}<span className="pj-ttl-p"> · {p.title}</span></>
-    : view === 'brief' && !renaming
-      ? <>{p.title}<span className="pj-ttl-suf"> · 简报</span></>
-      : <ProjectTitleEdit p={p} editing={renaming} onEditingChange={setRenaming} tapToEdit={false} />;
+    : <ProjectTitleEdit p={p} editing={renaming} onEditingChange={setRenaming} tapToEdit={false} />;
   const phoneRight: React.ReactNode = (
     <>
       {noteSupported ? (
         <button
           type="button"
-          className={`m-hdr-note-btn${noteOpen ? ' is-on' : ''}`}
+          className={`m-hdr-note-btn is-icon-only${noteOpen ? ' is-on' : ''}`}
           data-testid="project-mobile-note-btn"
-          aria-label="专项总记"
+          aria-label={projectStashed.length > 0 ? `专项总记（${projectStashed.length} 条暂存）` : '专项总记'}
           aria-pressed={noteOpen}
           onClick={onToggleProjectNote}
         >
           <NotebookPen strokeWidth={1.6} aria-hidden="true" />
-          <span>{projectStashed.length > 0 ? `笔记 ${projectStashed.length}` : '笔记'}</span>
+          {projectStashed.length > 0 ? (
+            <span className="m-hdr-note-cnt short" aria-hidden="true">
+              {projectStashed.length > 99 ? '99+' : projectStashed.length}
+            </span>
+          ) : null}
         </button>
       ) : null}
-      {view === 'chat' || view === 'brief' ? <SwitchCap to={view === 'brief' ? base : `${base}/brief`} brief={view === 'brief'} /> : null}
       <button
         type="button"
         className="ib pj-more"
-        aria-label="专项操作：记忆、上下文、改名、收尾"
+        aria-label="专项操作：话题、记忆、上下文、改名、收尾"
         aria-haspopup="dialog"
         aria-expanded={sheetOpen}
         data-testid="project-more"
@@ -696,7 +711,7 @@ const ProjectPage: React.FC = () => {
   const mobileSub: React.ReactNode = desktop
     ? undefined
     : isEnded
-      ? <span>{projStatus.finished ? '已结束' : '已取消'} · {projCounts.allTotal} 个话题</span>
+      ? <span>{projStatus.finished ? '已结束' : '已取消'} · {displayTopicTotal} 个话题</span>
       : (
         <>
           <span className="short">负责人</span>
@@ -741,7 +756,7 @@ const ProjectPage: React.FC = () => {
         mSub={mobileSub}
         badge={desktop ? pill : undefined}
         tags={avatarTag}
-        back={desktop ? undefined : panelWord ? base : '/lobby'}
+        back={desktop ? undefined : panelWord ? base : '/projects'}
         expand={desktop}
         editing={!desktop && renaming}
         right={
@@ -805,6 +820,52 @@ const ProjectPage: React.FC = () => {
           ) : phoneRight
         }
       />
+      {!desktop && view !== 'memory' ? (
+        <nav
+          className={`m-pj-subtabs${view === 'chat' ? ' is-chat' : ''}`}
+          role="tablist"
+          aria-label="专项视图切换"
+          data-testid="project-mobile-subtabs"
+        >
+          <Link
+            to={`${base}/topics`}
+            replace
+            role="tab"
+            aria-selected={view === 'topics'}
+            className={`m-pj-subtab${view === 'topics' ? ' is-on' : ''}`}
+            data-testid="project-subtab-topics"
+          >
+            <span>话题</span>
+            <span className="m-pj-subtab-n short">{displayTopicTotal}</span>
+          </Link>
+          <Link
+            to={base}
+            replace
+            role="tab"
+            aria-selected={view === 'chat'}
+            className={`m-pj-subtab${view === 'chat' ? ' is-on' : ''}`}
+            data-testid="project-subtab-chat"
+          >
+            <span>负责人</span>
+            {leadRoomUnread > 0 ? (
+              <span className="m-pj-subtab-dot" data-testid="project-subtab-chat-unread" aria-label={`${leadRoomUnread} 条未读`} />
+            ) : null}
+          </Link>
+          <Link
+            to={`${base}/brief`}
+            replace
+            role="tab"
+            aria-selected={view === 'brief'}
+            className={`m-pj-subtab${view === 'brief' ? ' is-on' : ''}`}
+            data-testid="project-subtab-brief"
+            onFocus={() => void ProjectBriefOne.preload().catch(() => undefined)}
+            onTouchStart={() => void ProjectBriefOne.preload().catch(() => undefined)}
+          >
+            <span>简报</span>
+          </Link>
+        </nav>
+      ) : null}
+      {!desktop ? <MobileOfflineSlot /> : null}
       {halted ? <HaltBar key={p.key} p={p} /> : null}
       {lead && !isEnded ? <SchedulerBackupBar role="lead" /> : null}
       {desktop ? null : (
@@ -818,6 +879,7 @@ const ProjectPage: React.FC = () => {
             base={base}
             pill={pill}
             started={started}
+            allTopicsTotal={displayTopicTotal}
             newTo={canNewHere ? newTo : null}
             onRename={startRename}
             onAvatar={canEditAvatar ? () => pickAvatar(document.querySelector('.cv .mtop')?.getBoundingClientRect() ?? new DOMRect(0, 0, 0, 46), true) : undefined}
@@ -844,7 +906,21 @@ const ProjectPage: React.FC = () => {
       )}
       <div className={desktop ? 'pj-body-wrap' : `pj-body-wrap pj-body v-${view}`}>
         <Suspense fallback={view === 'chat' ? <ChatSkel /> : <div className="pj-wait" aria-busy="true" />}>
-          {view === 'brief' ? (
+          {view === 'topics' ? (
+            <ProjectTopicsView
+              key={p.key}
+              project={p}
+              topics={topics}
+              qKeys={qKeys}
+              live={live}
+              desktop={desktop}
+              canNewHere={canNewHere}
+              newTo={newTo}
+              counts={projCounts}
+              displayTopicTotal={displayTopicTotal}
+              catalog={projCatalog}
+            />
+          ) : view === 'brief' ? (
             <ProjectBriefOne key={p.key}
               p={p}
               snap={snap}
@@ -855,7 +931,7 @@ const ProjectPage: React.FC = () => {
               olderTopics={projCounts.olderRows}
               olderTotal={projCounts.olderTotal}
               olderCountSure={projCatalog.countSure}
-              allTopicsTotal={projCounts.allTotal}
+              allTopicsTotal={displayTopicTotal}
               olderHasMore={projCatalog.hasMore}
               olderLoadingMore={projCatalog.loadingMore}
               onLoadMoreOlder={projCatalog.loadMore}

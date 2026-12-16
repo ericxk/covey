@@ -174,3 +174,18 @@ test('话题页三层分层：splitActRows 拆待拍板与报错停住，有结�
   // M3：全量均无 delivery_state 时照旧平铺一节 recent，不硬猜已生效
   assert.deepEqual(view('result').sections.map((s) => [s.key, s.rows.map((r) => r.key)]), [['recent', ['k3']]]);
 });
+
+test('topicsView 支持传入与首页共享的去重 unread 列表，计数严格对齐', () => {
+  const overlap = topic('k-ov', 40, 'waiting', { unseen: true, board: 'result', updated_at: 3000 });
+  const pureRes = topic('k-pr', 41, 'result', { unseen: true, board: 'result', updated_at: 2900 });
+  const snap2 = {
+    projects: [],
+    topics: [overlap, pureRes],
+    questions: [{ key: 'q-ov', topic_key: 'k-ov', token: 'tok', state: 'open', questions: [{ id: 'a', question: '定？', options: [] }] }],
+  };
+  const asks2 = { waiting: [overlap], stopped: [], stuck: [], projects: [], proposals: [] };
+  const unified = topicsView(snap2, asks2, [], 'result', '', toneOf, wordOf, '', { unread: [pureRes] });
+  assert.equal(unified.counts.act, 1);
+  assert.equal(unified.counts.result, 1);
+  assert.deepEqual(unified.sections[0].rows.map((r) => r.key), ['k-pr']);
+});

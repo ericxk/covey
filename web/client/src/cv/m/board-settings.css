@@ -34,9 +34,8 @@
 }
 
 @layer phone {
-  /* ---------- 同步提示（OfflineBar.tsx）：手机上只有这一处，放在页头（46px）下面，不压页头的标题；短的那句不折，断网那句折成两行。
-     左右各留 16px、按字的宽度居中：旧写法 left:50% 加平移，盒子最宽只到半屏，长的那句会被挤成窄窄几行 ---------- */
-  .cv.m .cv-offline{top:calc(var(--sa-t) + 46px + var(--sp-2));left:var(--sp-4);right:var(--sp-4);width:fit-content;max-width:none;margin:0 auto;transform:none}
+  /* ---------- 同步提示（OfflineBar.tsx）：手机核心页优先走流内槽，兜底浮条放在 52px 页头下面，不压页头标题和筛选条 ---------- */
+  .cv.m .cv-offline{top:calc(var(--sa-t) + 52px + var(--sp-2));left:var(--sp-4);right:var(--sp-4);width:fit-content;max-width:none;margin:0 auto;transform:none}
   .cv.m .cv-offline > span{min-width:0}
   .cv.m .cv-offline.cv-syncing > span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
   /* 应用聊天页列表态顶栏下方紧贴搜索框，同步胶囊停在顶栏右空档；进会话详情或全屏抽屉后改为流内贴顶横幅（位于头栏与消息流之间），滚动绝不压消息 */
@@ -119,11 +118,14 @@
     border-radius:22px;background-clip:padding-box;box-shadow:inset 0 0 0 1px var(--line2)}
   .cv.m .tl-fl button.on{box-shadow:inset 0 0 0 1px var(--a1)}
   .cv.m :is(.tl-fl button,.tl-clear,.tl-lay button)::after{content:none}
-  /* 页头右边：其余话题按专项分组还是平铺 */
+  /* 页头右边：其余话题按专项分组还是平铺（真宽与真高均不低于 44px） */
   .cv.m .tl-lay{display:inline-flex;gap:var(--hit-gap);flex:none}
-  .cv.m .tl-lay button{height:var(--hit);padding:0 var(--sp-2);border:6px solid transparent;border-left-width:0;border-right-width:0;
+  .cv.m .tl-lay button{display:inline-flex;align-items:center;justify-content:center;min-width:var(--hit);height:var(--hit);padding:0 var(--sp-2);border:6px solid transparent;border-left-width:0;border-right-width:0;
     border-radius:var(--r-md);background:none;background-clip:padding-box;color:var(--t3);font-size:var(--fs-sub);cursor:pointer}
   .cv.m .tl-lay button.on{background-color:var(--s3);color:var(--t1);font-weight:var(--fw-medium)}
+  .cv.m .tl-empty-box{display:flex;flex-direction:column;align-items:center;gap:var(--sp-3);padding:var(--sp-4)}
+  .cv.m .tl-empty-acts{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:var(--hit-gap)}
+  .cv.m .tl-empty-btn{display:inline-flex;align-items:center;justify-content:center;min-height:var(--hit);min-width:var(--hit);padding:0 var(--sp-4);font-size:var(--fs-ui)}
   /* 一行：状态点单独一列在最左，不再压在 T 号头像右下角盖住末位数字；没有要紧状态时这一列空着 */
   .cv.m .tl-mrow{gap:var(--sp-3);padding-left:var(--sp-2)}
   .cv.m .tl-mrow .tl-st{flex:none;display:grid;place-items:center;width:var(--sp-2)}

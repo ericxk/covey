@@ -390,14 +390,14 @@ test('专项页（对话优先）：「对话」「简报」「记忆」三个�
   assert.match(list, /还没有简报/u);
 });
 
-test('/report 与 /rail 平滑跳回简报对应锚点；统一三页签只亮当前的；手机头部返回去消息大厅（记忆页回对话）', () => {
+test('/report 与 /rail 平滑跳回简报对应锚点；统一三页签只亮当前的；手机头部返回去专项 Tab（记忆页回对话）', () => {
   const page = src('ProjectPage.tsx');
   assert.match(page, /if \(rest\.startsWith\('\/report'\)\) return <Navigate to=\{\{ pathname: `\$\{base\}\/brief`, hash: `#\$\{TIMELINE_ID\}` \}\} replace \/>;/u);
   assert.match(page, /if \(rest\.startsWith\('\/rail'\)\) return <Navigate to=\{\{ pathname: `\$\{base\}\/brief`, hash: `#\$\{RESOURCES_ID\}` \}\} replace \/>;/u);
-  assert.match(page, /type View = 'chat' \| 'brief' \| 'memory';/u);
+  assert.match(page, /type View = 'topics' \| 'chat' \| 'brief' \| 'memory';/u);
   assert.match(page, /const on = \(v: View\): string => \(view === v \? 'on' : ''\);/u);
-  // 手机返回：对话、简报一步回消息大厅；记忆面板回这个专项的对话
-  assert.match(page, /back=\{desktop \? undefined : panelWord \? base : '\/lobby'\}/u);
+  // 手机返回：话题、对话、简报一步回专项 Tab；记忆面板回这个专项的对话
+  assert.match(page, /back=\{desktop \? undefined : panelWord \? base : '\/projects'\}/u);
   assert.doesNotMatch(page, /<ProjectReport\b|view === 'report'|ProjectRail|view === 'rail'/u);
   const brief = src('ProjectBriefOne.tsx');
   // 带着 #resources 或 #bo-timeline 来的平滑滚到对应块；窄容器顶部有直达资源轨锚点

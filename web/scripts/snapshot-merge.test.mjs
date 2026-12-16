@@ -369,3 +369,31 @@ test('离页中止保护：不监听 beforeunload（取消离页不锁死轮询�
     else globalThis.window = prevWin;
   }
 });
+
+test('mergeSnapshot：专项增量透传并剥离 project_older_counts，变更时刷新、归零时移除', () => {
+  const prev = {
+    synced_at: '2026-12-17T00:00:00Z',
+    butler_key: null,
+    projects: [
+      { key: 'p1', title: '一', goal: '', status: '在做', status_reason: '', lead_topic_key: null, started_at: null, topic_keys: [], memory: [], library: [], updated_at: 10, counts: { topics: 2, waiting: 0, running: 0 }, older_topic_count: 5 },
+      { key: 'p2', title: '二', goal: '', status: '在做', status_reason: '', lead_topic_key: null, started_at: null, topic_keys: [], memory: [], library: [], updated_at: 9, counts: { topics: 1, waiting: 0, running: 0 } },
+    ],
+    topics: [],
+    questions: [],
+  };
+  const m1 = S.mergeSnapshot(prev, {
+    synced_at: '2026-12-17T00:01:00Z',
+    butler_key: null,
+    projects: [],
+    topics: [],
+    questions: [],
+    projects_partial: true,
+    project_keys: ['p1', 'p2'],
+    project_counts: { p1: { topics: 2, waiting: 0, running: 0 }, p2: { topics: 1, waiting: 0, running: 0 } },
+    project_older_counts: { p2: 11 },
+  });
+  assert.ok(m1);
+  assert.equal('project_older_counts' in m1, false, '增量线字段不得漏进合并后的快照');
+  assert.equal('older_topic_count' in m1.projects[0], false, 'p1 更早话题归零后移除字段');
+  assert.equal(m1.projects[1].older_topic_count, 11, 'p2 写入新的更早话题数');
+});

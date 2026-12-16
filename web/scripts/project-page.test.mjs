@@ -118,7 +118,7 @@ test('对话最上面那条简报摘要：等你 / 待核对 / 在做 / 做完�
   assert.equal(O.stripWords({ actions: [] }, { you: [], lead: v(1), run: [], open: [], done: [] }), '待核对 1');
 });
 
-test('手机专项卡：动作按要紧排（等你、待核对、在做、将要做、做完），只露 3 条，其余数出来', () => {
+test('手机专项卡：动作排序纯函数保持有效；手机端专项 Tab 改用真实专项直出前 3 子话题卡并接入 VirtualRows', () => {
   const a = (n, state) => ({ n, state, action: { id: `a${n}`, title: `动作${n}` } });
   const b = { actions: [a(1, 'done'), a(2, 'next'), a(3, 'doing'), a(4, 'owner'), a(5, 'check'), a(6, 'doing')] };
   const r = O.phoneActs(b, false);
@@ -126,18 +126,24 @@ test('手机专项卡：动作按要紧排（等你、待核对、在做、将�
   assert.equal(r.rest, 3);
   assert.deepEqual(O.phoneActs(b, true).shown.map((x) => x.n), [4, 5, 3, 6, 2, 1]);
   const list = src('ProjectsPage.tsx');
-  assert.match(list, /desktop \? <BriefBlock b=\{brief\} base=\{base\} \/> : <PhoneBriefBlock b=\{brief\} base=\{base\} \/>/u);
-  const phone = list.slice(list.indexOf('const PhoneBriefBlock'), list.indexOf('/** 管家卡与专项卡共用'));
-  assert.doesNotMatch(phone, /pb-on/u, '手机卡不写动作编号');
-  assert.match(phone, /`其余 \$\{rest\} 条`/u);
+  assert.doesNotMatch(list, /PhoneBriefBlock/u, '手机专项卡删去冗长简报动作墙，回归直接扫读子话题');
+  assert.match(list, /<MobileButlerBar\b/u, '管家独立话题收成 52px 默认折叠条');
+  assert.match(list, /<MobileProjectCard\b/u, '真实专项卡原地展示前 3 条关键子话题');
+  assert.match(list, /<VirtualRows\b/u, '手机专项列表接入虚拟列表');
+  assert.match(list, /data-testid="mobile-projects-search"/u, '手机专项 Tab 提供即时搜索');
 });
 
-test('手机专项页：一行页头（返回 · 专项名 · 简报/对话胶囊 · ⋯），没有三段页签和负责人那一条；⋯ 面板里三个去处、当前那处标出来', () => {
+test('手机专项页：瘦身顶栏（返回 · 44px 头像 · 完整标题 · 纯图标笔记 + ⋯）+ 44px 三段 replace 子页签 + 话题子页', () => {
   const page = src('ProjectPage.tsx');
   assert.match(page, /head=\{desktop \? undefined : room\.data \? null : <div className="pj-skelbox"><ChatSkel \/><\/div>\}/u, '电脑取消二级叠头、手机保留悬浮骨架，拿掉时对话不跳');
   assert.match(page, /lead=\{desktop \? undefined : <BriefStrip p=\{p\} snap=\{snap\} base=\{base\} \/>\}/u, '简报摘要条在对话滚动区最上面，跟着滚走');
-  assert.match(page, /<SwitchCap to=\{view === 'brief' \? base : `\$\{base\}\/brief`\} brief=\{view === 'brief'\} \/>/u);
-  for (const v of ['chat', 'brief', 'memory']) assert.match(page, new RegExp(`on=\\{view === '${v}'\\}`, 'u'), `面板里 ${v} 那一处会标成当前`);
+  assert.doesNotMatch(page, /SwitchCap/u, '手机顶栏去掉占宽的简报/对话胶囊');
+  assert.match(page, /data-testid="project-mobile-subtabs"/u, '顶栏下方提供 44px 三段子页签栏');
+  assert.match(page, /data-testid="project-subtab-topics"/u);
+  assert.match(page, /data-testid="project-subtab-chat"/u);
+  assert.match(page, /data-testid="project-subtab-brief"/u);
+  assert.match(page, /<ProjectTopicsView\b/u, '新增 /projects/:key/topics 子路由展示专项完整话题清单');
+  for (const v of ['topics', 'chat', 'brief', 'memory']) assert.match(page, new RegExp(`on=\\{view === '${v}'\\}`, 'u'), `面板里 ${v} 那一处会标成当前`);
   assert.match(page, /<Sheet open=\{open\} onClose=\{onClose\} title=\{p\.title\} className="pj-sheet">/u);
   assert.match(page, /<ProjectOps p=\{p\} className="pj-sh-ops" \/>/u, '收尾、停止也在面板里');
   // /memory 在手机上有自己的标题，返回回到对话；旧 /rail 跳到简报话题文件区
@@ -145,6 +151,8 @@ test('手机专项页：一行页头（返回 · 专项名 · 简报/对话胶�
   const css = src('m/project-brief.css');
   assert.match(css, /\.cv\.m \.pj-strip-in\{[^}]*height:34px/u, '摘要条 34px');
   assert.match(css, /\.cv\.m \.pj-strip\{[^}]*min-height:var\(--hit\)/u, '整条能点、44px 高');
+  assert.match(css, /\.cv\.m \.m-pj-subtabs\{[^}]*min-height:var\(--hit\)/u, '三段子页签栏 44px 高');
+  assert.match(css, /\.cv\.m\.kb-open \.m-pj-subtabs\.is-chat\{display:none\}/u, '键盘弹起在负责人聊天态自动隐藏三段子页签栏');
   assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//gu, ''), /(?<![\w-])\d+vh\b|env\(safe-area/u);
 });
 

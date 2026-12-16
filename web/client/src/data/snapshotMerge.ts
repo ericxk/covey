@@ -283,6 +283,17 @@ function mergeProjects(prev: readonly SnapshotProject[], res: SnapshotWire, del:
       return { ...p, counts: { topics: c.topics, waiting: c.waiting, running: c.running } };
     });
   }
+  const olderCounts = res.project_older_counts;
+  if (olderCounts) {
+    list = list.map((p: SnapshotProject) => {
+      const next: number = olderCounts[p.key] ?? 0;
+      const cur: number = p.older_topic_count ?? 0;
+      if (next === cur) return p;
+      if (next > 0) return { ...p, older_topic_count: next };
+      const { older_topic_count: _drop, ...rest } = p;
+      return rest;
+    });
+  }
   const same: boolean = list.length === prev.length && list.every((p: SnapshotProject, i: number) => p === prev[i]);
   return same ? (prev as SnapshotProject[]) : list;
 }
@@ -525,10 +536,10 @@ export function isFocusedQueryKey(queryKey: readonly unknown[]): boolean {
 }
 
 /** 去掉增量的记号（partial、keys、专项增量的几项、unchanged、data_rev、deleted），合出来的是一份和整份一样的数据；游标留着（调用方另存） */
-const WIRE_ONLY: readonly string[] = ['partial', 'keys', 'projects_partial', 'project_keys', 'project_counts', 'data_rev', 'keys_hash', 'questions_hash', 'keys_unchanged', 'questions_unchanged', 'deleted'];
+const WIRE_ONLY: readonly string[] = ['partial', 'keys', 'projects_partial', 'project_keys', 'project_counts', 'project_older_counts', 'data_rev', 'keys_hash', 'questions_hash', 'keys_unchanged', 'questions_unchanged', 'deleted'];
 function strip(res: SnapshotWire): SnapshotResponse {
   if (!WIRE_ONLY.some((k: string) => k in res)) return res as SnapshotResponse;
-  const { partial: _p, keys: _k, projects_partial: _pp, project_keys: _pk, project_counts: _pc, data_rev: _r,
+  const { partial: _p, keys: _k, projects_partial: _pp, project_keys: _pk, project_counts: _pc, project_older_counts: _poc, data_rev: _r,
     keys_hash: _kh, questions_hash: _qh, keys_unchanged: _ku, questions_unchanged: _qu, deleted: _d, ...rest } = res;
   return rest as SnapshotResponse;
 }

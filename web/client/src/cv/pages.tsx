@@ -87,7 +87,7 @@ export function preloadRoute(pathname: string): void {
 }
 
 /** 首屏以后空闲时先取的页：常去的在前，一页一页取，不和首屏数据抢（移出设置大包避免看板首屏提前拉取 Settings/MemoryCenter） */
-const WARM: readonly Page[] = [MobileLobbyPage, ButlerPage, ActivityPage, TopicPage, TopicsPage, ProjectsPage, ProjectPage, SearchPage];
+const WARM: readonly Page[] = [MobileLobbyPage, ProjectsPage, ProjectPage, TopicPage, ButlerPage, ActivityPage, TopicsPage, SearchPage];
 let warmed = false;
 export function preloadPages(): void {
   if (warmed) return;

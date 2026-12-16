@@ -1,10 +1,13 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ChevronRight, Plus, Sparkles } from 'lucide-react';
+import { ChevronDown, ChevronRight, MessageSquare, Plus, Search, Settings, Sparkles, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useSettings, useSnapshot, useSnapshotLive, useTidy } from '@client/src/hooks/use-workbench';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { VirtualRows, type RowProps } from '@client/src/lib/virtual';
+import { openPhoneAction } from './actions';
 import { Head } from './Shell';
+import { MobileOfflineSlot } from './OfflineBar';
 import { TidyButton } from './Tidy';
 import { Dot, Pill, useTick } from './ui';
 import { STATES, TONE_KEYS } from './look.gen';
@@ -13,8 +16,8 @@ import { fmtDur, shortWhen } from './format';
 import { asks, isHalted, leadOf, projectNote, projectPill, stoppedSet, toneCounts } from './projectData';
 import { ACT_CLS, ACT_WORD, briefOf, type ActionView, type ActState, type Brief } from './briefData';
 import { cut } from './progressData';
-import { phoneActs } from './briefOne';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
+import { pendingWords, usePending, useUpgradeMark } from './shellNav';
 import { countScopeLive, GROUP_EXPAND_STEP, nextExtraOnRevealCalm, selectGroupTopics } from './sideGroupTopics';
 import {
   compareTopicsByRecent,
@@ -26,6 +29,7 @@ import {
   selectTopicView,
   type SelectedTopicView,
 } from './topicSelectors';
+import { matches } from './topicsList';
 import './projects.css';
 import './brief.css';
 import './m/project-brief.css';
@@ -88,6 +92,7 @@ interface View {
   lead: SnapshotTopic | undefined;
   leadWait: boolean;
   leadLive: boolean;
+  hasUnreadResult: boolean;
   last: number;
   steady: number;
   rank: number;
@@ -116,28 +121,322 @@ const BriefBlock: React.FC<{ b: Brief; base: string }> = ({ b, base }) => {
   );
 };
 
-/** 手机的简报卡：动作按要紧排（等你、待核对、在做、将要做、做完），只露最前面 PHONE_ACTS 条，其余收成一行「其余 N 条」原地展开；
- *  不写动作编号（以前一张卡倒出十来条跳号的动作，超过一屏）。每一行点了进简报（briefOne.ts phoneActs 排序和截取） */
-const PhoneBriefBlock: React.FC<{ b: Brief; base: string }> = ({ b, base }) => {
-  const [all, setAll] = useState<boolean>(false);
-  if (!b.has) {
-    return b.total ? <Link to={base} className="pb-oc pb-ocm"><div className="pb-ocf">检查表 {b.met}/{b.total} 项 · 还没有简报</div></Link> : null;
-  }
-  const { shown, rest } = phoneActs(b, all);
+const MOBILE_SUBTOPIC_CAP = 3;
+const LONG_PRESS_MS = 500;
+const LONG_PRESS_SLOP = 10;
+
+/** 轻高亮搜索命中片段 */
+function renderHighlighted(text: string, query: string): React.ReactNode {
+  const q: string = query.trim();
+  if (!q) return text;
+  const lower: string = text.toLowerCase();
+  const idx: number = lower.indexOf(q.toLowerCase());
+  if (idx < 0) return text;
   return (
-    <div className="pb-oc pb-ocm">
-      {shown.map((v: ActionView) => (
-        <Link key={v.action.id} to={`${base}/brief`} className="pb-orow">
-          <span className="pb-otx">{v.action.title}</span>
-          <ActPill state={v.state} />
+    <>
+      {text.slice(0, idx)}
+      <mark className="m-hl">{text.slice(idx, idx + q.length)}</mark>
+      {text.slice(idx + q.length)}
+    </>
+  );
+}
+
+/** 手机端长按 500ms 打开话题快捷操作抽屉 */
+function useTopicLongPress(topic: SnapshotTopic) {
+  const timer = useRef<number>(0);
+  const start = useRef<{ x: number; y: number } | null>(null);
+  const fired = useRef<boolean>(false);
+  const clear = (): void => {
+    if (timer.current) {
+      window.clearTimeout(timer.current);
+      timer.current = 0;
+    }
+    start.current = null;
+  };
+  return {
+    onTouchStart: (e: React.TouchEvent): void => {
+      const t = e.touches[0];
+      if (!t) return;
+      fired.current = false;
+      start.current = { x: t.clientX, y: t.clientY };
+      timer.current = window.setTimeout(() => {
+        timer.current = 0;
+        fired.current = true;
+        openPhoneAction({ kind: 'topic', topic });
+      }, LONG_PRESS_MS);
+    },
+    onTouchMove: (e: React.TouchEvent): void => {
+      const s = start.current;
+      const t = e.touches[0];
+      if (!s || !t) return;
+      if (Math.abs(t.clientX - s.x) > LONG_PRESS_SLOP || Math.abs(t.clientY - s.y) > LONG_PRESS_SLOP) clear();
+    },
+    onTouchEnd: clear,
+    onTouchCancel: clear,
+    onClick: (e: React.MouseEvent): void => {
+      if (fired.current) {
+        fired.current = false;
+        e.preventDefault();
+      }
+    },
+  };
+}
+
+const MobileSubTopicRow: React.FC<{
+  t: SnapshotTopic;
+  v: SelectedTopicView;
+  calm: boolean;
+  now: number;
+  query: string;
+}> = ({ t, v, calm, now, query }) => {
+  const press = useTopicLongPress(t);
+  const k: ToneKey = v.tone;
+  const sec: number | null = (v.doing || v.stuck) && t.running?.started_at ? Math.max(0, now - t.running.started_at) : null;
+  return (
+    <Link
+      to={`/topics/${encodeURIComponent(t.key)}`}
+      className={`m-pj-trow${calm ? ' is-calm' : ''}`}
+      data-testid={`projects-subtopic-${t.number ? `T${t.number}` : t.key}`}
+      {...press}
+    >
+      <span className="m-pj-tdot" aria-hidden="true">
+        {v.live || v.unreadResult ? <Dot tone={k} /> : null}
+      </span>
+      <TopicBadge number={t.number} />
+      <span className="m-pj-tt">{renderHighlighted(t.title, query)}</span>
+      <span className={`m-pj-tst short tone-${k}`}>
+        {sec ? fmtDur(sec, false) : calm ? shortWhen(t.updated_at, now) : v.word}
+      </span>
+    </Link>
+  );
+};
+
+/** 手机端「管家 · 独立话题」单行 52px 默认折叠条：绝不霸屏，点左侧头像直达 /butler，点右侧展开独立话题 */
+const MobileButlerBar: React.FC<{
+  ordered: SnapshotTopic[];
+  matched: SnapshotTopic[];
+  views: ReadonlyMap<string, SelectedTopicView>;
+  hotKeys: ReadonlySet<string>;
+  qKeys: ReadonlySet<string>;
+  liveOnline: boolean;
+  now: number;
+  query: string;
+  open: boolean;
+  onToggle: () => void;
+}> = ({ ordered, matched, views, hotKeys, qKeys, liveOnline, now, query, open, onToggle }) => {
+  const allTones: ToneKey[] = ordered.map((t: SnapshotTopic) => (views.get(t.key) ?? selectTopicView(t, { qKeys, live: liveOnline })).tone);
+  const counts: [ToneKey, number][] = toneCounts(allTones).filter(([k]) => k !== 'done');
+  const shown: SnapshotTopic[] = query ? matched : ordered;
+  const expanded: boolean = Boolean(query) || open;
+  const summaryCounts: string = counts.slice(0, 2).map(([k, n]) => `${n} ${STATES[k].word}`).join(' · ');
+  return (
+    <section className="m-butler-bar" data-testid="projects-butler-card" aria-label="管家独立话题">
+      <div className="m-butler-bar-top">
+        <Link to="/butler" className="m-butler-av" aria-label="和管家对话" data-testid="projects-butler-chat-link">
+          <RoleAvatar name="butler" size={28} lazy />
         </Link>
-      ))}
-      {rest ? (
-        <button type="button" className="pb-omore" aria-expanded={all} onClick={() => setAll(!all)} data-testid="projects-card-acts-more">
-          {all ? '收起' : `其余 ${rest} 条`}
+        <button
+          type="button"
+          className="m-butler-toggle"
+          aria-expanded={expanded}
+          data-testid="projects-butler-toggle"
+          onClick={onToggle}
+        >
+          <span className="m-butler-sum">
+            <b>管家 · 独立话题</b>
+            <span className="m-butler-meta">
+              {ordered.length > 0 ? `共 ${ordered.length} 个` : '暂无'}
+              {summaryCounts ? `（${summaryCounts}）` : ''}
+            </span>
+          </span>
+          {expanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
         </button>
+      </div>
+      {expanded ? (
+        <div className="m-butler-body" data-testid="projects-butler-list">
+          {shown.length > 0 ? (
+            <div className="m-pj-tlist">
+              {shown.map((t: SnapshotTopic) => (
+                <MobileSubTopicRow
+                  key={t.key}
+                  t={t}
+                  v={views.get(t.key) ?? selectTopicView(t, { qKeys, live: liveOnline })}
+                  calm={!hotKeys.has(t.key)}
+                  now={now}
+                  query={query}
+                />
+              ))}
+            </div>
+          ) : (
+            <p className="m-butler-empty">还没有独立话题</p>
+          )}
+          <div className="m-pj-foot">
+            <Link to="/butler" className="m-pj-foot-link">
+              <span>和管家对话</span>
+              <ChevronRight aria-hidden="true" />
+            </Link>
+          </div>
+        </div>
       ) : null}
-      <Link to={`${base}/brief`} className="pb-ocf">{b.members.length} 个话题（{b.liveN} 在做）{b.total ? ` · 检查表 ${b.met}/${b.total} 项` : ''}<span className="pb-ogo short">查看简报 ›</span></Link>
+    </section>
+  );
+};
+
+/** 手机端专项卡：卡头进 /projects/:key/topics，右侧 44×44 负责人/+ 快捷钮，原地直出前 3 条关键子话题，去掉简报动作墙 */
+const MobileProjectCard: React.FC<{
+  x: View;
+  matchedTopics: SnapshotTopic[];
+  now: number;
+  canNew: boolean;
+  leadUnread: number;
+  query: string;
+  expanded: boolean;
+  onToggleExpand: (key: string) => void;
+  rowProps: RowProps | null;
+}> = ({ x, matchedTopics, now, canNew, leadUnread, query, expanded, onToggleExpand, rowProps }) => {
+  const { p, lead } = x;
+  const base: string = `/projects/${encodeURIComponent(p.key)}`;
+  const tones: ToneKey[] = x.topics.map((t: SnapshotTopic) => (x.views.get(t.key) ?? selectTopicView(t)).tone);
+  const pill = projectPill(p, tones, lead);
+  const counts: [ToneKey, number][] = toneCounts(tones).filter(([k]) => k !== 'done');
+  const canNewHere: boolean = canNew && selectProjectStatus(p).canCreateTopic;
+  const olderCount: number = p.older_topic_count ?? 0;
+  const displayTotal: number = x.topics.length + olderCount;
+  const listSource: SnapshotTopic[] = query ? (matchedTopics.length > 0 ? matchedTopics : x.ordered.slice(0, MOBILE_SUBTOPIC_CAP)) : x.ordered;
+  const shownTopics: SnapshotTopic[] = query || expanded ? listSource : listSource.slice(0, MOBILE_SUBTOPIC_CAP);
+  const restRecent: number = Math.max(0, x.ordered.length - MOBILE_SUBTOPIC_CAP);
+  const hasFooter: boolean = (!query && restRecent > 0) || displayTotal > 0;
+
+  return (
+    <section
+      ref={rowProps?.ref}
+      data-index={rowProps?.['data-index']}
+      className="m-pj-card"
+      data-testid={`mobile-project-card-${p.key}`}
+    >
+      <div className="m-pj-top">
+        <Link to={`${base}/topics`} className="m-pj-head" data-testid={`projects-card-head-${p.key}`}>
+          <span className="m-pj-av"><RoleAvatar name={p.avatar} size={32} lazy /></span>
+          <span className="m-pj-hmain">
+            <span className="m-pj-h1">
+              <b className="m-pj-title">{renderHighlighted(p.title, query)}</b>
+              <Pill tone={pill.tone} text={pill.text} />
+            </span>
+            <span className="m-pj-meta">
+              <ToneBar tones={tones} />
+              <span className="m-pj-counts">
+                {displayTotal > 0 ? `共 ${displayTotal} 个话题` : '还没有话题'}
+                {olderCount > 0 ? `（含更早 ${olderCount}）` : ''}
+                {counts.slice(0, 2).map(([k, n]) => (
+                  <span key={k} className={`pl-n tone-${k}`}> · {n} {STATES[k].word}</span>
+                ))}
+              </span>
+              <span className="pl-when short">{shortWhen(x.last, now)}</span>
+            </span>
+          </span>
+        </Link>
+        <div className="m-pj-acts">
+          <Link
+            to={base}
+            className="m-pj-act-btn"
+            aria-label={`和「${p.title}」负责人对话`}
+            data-testid={`projects-card-lead-btn-${p.key}`}
+          >
+            <MessageSquare aria-hidden="true" />
+            {leadUnread > 0 ? <span className="m-pj-act-dot" aria-label={`${leadUnread} 条未读`} /> : null}
+          </Link>
+          {canNewHere ? (
+            <Link
+              to={`/new?project=${encodeURIComponent(p.key)}`}
+              className="m-pj-act-btn"
+              aria-label={`在专项 ${p.title} 下开新话题`}
+              data-testid="projects-card-new-btn"
+            >
+              <Plus aria-hidden="true" />
+            </Link>
+          ) : null}
+        </div>
+      </div>
+
+      {x.leadWait && lead || shownTopics.length > 0 ? (
+        <div className="m-pj-tlist">
+          {x.leadWait && lead ? (
+            <Link to={base} className="m-pj-trow">
+              <span className="m-pj-tdot" aria-hidden="true"><Sparkles className="pl-lead" /></span>
+              <span className="m-pj-tt">负责人等你回复</span>
+              <span className="m-pj-tst short tone-waiting">{STATES.waiting.word}</span>
+            </Link>
+          ) : null}
+          {shownTopics.map((t: SnapshotTopic) => (
+            <MobileSubTopicRow
+              key={t.key}
+              t={t}
+              v={x.views.get(t.key) ?? selectTopicView(t)}
+              calm={!x.hotKeys.has(t.key)}
+              now={now}
+              query={query}
+            />
+          ))}
+        </div>
+      ) : null}
+
+      {hasFooter ? (
+        <div className="m-pj-foot">
+          {!query && restRecent > 0 ? (
+            <button
+              type="button"
+              className="m-pj-foot-btn"
+              aria-expanded={expanded}
+              data-testid={expanded ? 'projects-card-collapse' : 'projects-card-more'}
+              onClick={() => onToggleExpand(p.key)}
+            >
+              {expanded ? '收起' : `展开其余 ${restRecent} 个`}
+            </button>
+          ) : <span />}
+          <Link to={`${base}/topics`} className="m-pj-foot-link" data-testid={`projects-card-all-topics-${p.key}`}>
+            <span>全部 {displayTotal} 个话题</span>
+            <ChevronRight aria-hidden="true" />
+          </Link>
+        </div>
+      ) : null}
+    </section>
+  );
+};
+
+const MobileHistoryCard: React.FC<{ x: View; now: number; query: string; rowProps: RowProps | null }> = ({ x, now, query, rowProps }) => {
+  const st = selectProjectStatus(x.p);
+  const statusTone: ToneKey = st.finished ? 'done' : st.cancelled || st.ownerStopped ? 'cancelled' : 'idle';
+  const statusText: string = st.closed || st.ownerStopped ? (st.haltText || STATES.idle.word) : STATES.idle.word;
+  const note: string = projectNote(x.p);
+  const olderCount: number = x.p.older_topic_count ?? 0;
+  const displayTotal: number = x.topics.length + olderCount;
+  const base: string = `/projects/${encodeURIComponent(x.p.key)}`;
+  return (
+    <div ref={rowProps?.ref} data-index={rowProps?.['data-index']} className="m-pj-card is-hist" data-testid={`projects-history-row-${x.p.key}`}>
+      <div className="m-pj-top">
+        <Link to={`${base}/topics`} className="m-pj-head">
+          <span className="m-pj-av"><RoleAvatar name={x.p.avatar} size={32} lazy /></span>
+          <span className="m-pj-hmain">
+            <span className="m-pj-h1">
+              <b className="m-pj-title">{renderHighlighted(x.p.title, query)}</b>
+              <Pill tone={statusTone} text={statusText} />
+            </span>
+            {note ? <span className="m-pj-hnote">{note}</span> : null}
+            <span className="m-pj-meta">
+              <span className="m-pj-counts">
+                {displayTotal > 0 ? `共 ${displayTotal} 个话题` : '还没有话题'}
+                {olderCount > 0 ? `（含更早 ${olderCount}）` : ''}
+              </span>
+              <span className="pl-when short">{shortWhen(x.last, now)}</span>
+            </span>
+          </span>
+        </Link>
+        <div className="m-pj-acts">
+          <Link to={base} className="m-pj-act-btn" aria-label={`查看「${x.p.title}」负责人对话`}>
+            <MessageSquare aria-hidden="true" />
+          </Link>
+        </div>
+      </div>
     </div>
   );
 };
@@ -318,7 +617,7 @@ const ButlerCard: React.FC<{
   );
 };
 
-const ProjectCard: React.FC<{ x: View; now: number; snap: SnapshotResponse; canNew: boolean; activeOnly: boolean; desktop: boolean }> = ({ x, now, snap, canNew, activeOnly, desktop }) => {
+const ProjectCard: React.FC<{ x: View; now: number; snap: SnapshotResponse; canNew: boolean; activeOnly: boolean }> = ({ x, now, snap, canNew, activeOnly }) => {
   const { p, lead } = x;
   const brief: Brief = briefOf(p, snap, now);
   const base: string = `/projects/${encodeURIComponent(p.key)}`;
@@ -358,7 +657,7 @@ const ProjectCard: React.FC<{ x: View; now: number; snap: SnapshotResponse; canN
           </Link>
         ) : null}
       </div>
-      {activeOnly ? null : desktop ? <BriefBlock b={brief} base={base} /> : <PhoneBriefBlock b={brief} base={base} />}
+      {activeOnly ? null : <BriefBlock b={brief} base={base} />}
       <CardTopicList
         ordered={x.ordered}
         views={x.views}
@@ -385,17 +684,32 @@ const ProjectsPage: React.FC = () => {
   const canProjectNew: boolean = launchOn && Boolean(launchCfg?.supports_project);
   const tidyData = useTidy().data;
   const tidyOn: boolean = !!tidyData;
+  const pend = usePending();
+  const upMark: string = useUpgradeMark();
   const now: number = useTick(30000);
   const [params, setParams] = useSearchParams();
   const [oldOpen, setOldOpen] = useState<boolean>(() => pref('projects.old', '1') === '1');
+  const [query, setQuery] = useState<string>('');
+  const [butlerOpen, setButlerOpen] = useState<boolean>(false);
+  const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set<string>());
+  const mobileScrollRef = useRef<HTMLDivElement | null>(null);
   const rawTab: string = params.get('tab') ?? 'all';
   const tab: ProjectsTab = rawTab === 'active' || rawTab === 'history' ? rawTab : 'all';
-  const setTab = (next: ProjectsTab): void => {
+  const setTab = useCallback((next: ProjectsTab): void => {
+    if (mobileScrollRef.current) mobileScrollRef.current.scrollTop = 0;
     const sp = new URLSearchParams(params);
     if (next === 'all') sp.delete('tab');
     else sp.set('tab', next);
     setParams(sp, { replace: true });
-  };
+  }, [params, setParams]);
+  const toggleCardExpand = useCallback((key: string): void => {
+    setExpandedKeys((prev: ReadonlySet<string>) => {
+      const next = new Set<string>(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
   const activeOnly: boolean = tab === 'active';
   const historyOnly: boolean = tab === 'history';
   const desktop: boolean = useIsDesktop();
@@ -432,7 +746,9 @@ const ProjectsPage: React.FC = () => {
     const ordered: SnapshotTopic[] = [...hot, ...own.filter((t: SnapshotTopic) => !hotKeys.has(t.key))];
     const lead: SnapshotTopic | undefined = leadOf(snap, p);
     const leadRole = selectRoleActivity(lead, { qKeys, live: liveOnline });
+    const leadView: SelectedTopicView | null = lead ? selectTopicView(lead, viewOpts) : null;
     const waitN: number = hot.filter((t: SnapshotTopic) => vOf(t).pressing).length + (leadRole.waiting ? 1 : 0);
+    const hasUnreadResult: boolean = own.some((t: SnapshotTopic) => vOf(t).unreadResult) || Boolean(leadView?.unreadResult);
     return {
       p,
       topics: own,
@@ -443,20 +759,242 @@ const ProjectsPage: React.FC = () => {
       lead,
       leadWait: leadRole.waiting,
       leadLive: leadRole.live,
+      hasUnreadResult,
       last: Math.max(p.updated_at, lead ? lead.updated_at : 0, ...own.map((t: SnapshotTopic) => t.updated_at)),
       steady: selectProjectSteadyAt(p, lead, own, viewOpts),
       // 护栏停住的专项自己就是一件停住了（要你处理），排最前
-      rank: waitN || isHalted(p) ? 0 : hot.length || leadRole.live ? 1 : 2,
+      rank: waitN || isHalted(p) ? 0 : hot.length || leadRole.live ? 1 : hasUnreadResult ? 2 : 3,
     };
   });
   const quiet = (x: View): boolean => {
     const st = selectProjectStatus(x.p);
-    return x.rank === 2 && (st.closed || st.ownerStopped || now - x.last > QUIET_DAYS * 86400);
+    return x.rank >= 3 && (st.closed || st.ownerStopped || now - x.last > QUIET_DAYS * 86400);
   };
   const live: View[] = views.filter((x: View) => !quiet(x)).sort((a: View, b: View) => a.rank - b.rank || b.steady - a.steady || a.p.key.localeCompare(b.p.key));
   const old: View[] = views.filter(quiet).sort((a: View, b: View) => b.last - a.last || a.p.key.localeCompare(b.p.key));
   const act: number = live.filter((x: View) => x.rank === 0).length;
-  // 与侧栏「只看活跃」同一套计数（含所有活跃普通话题 + 在跑/排队/等你的专项负责人）
+  const mobileNeedsAttn: View[] = live.filter((x: View) => x.rank === 0 || x.hasUnreadResult);
+  const logoChars: number = topics.reduce((most: number, t: SnapshotTopic) => Math.max(most, t.number ? String(t.number).length + 1 : 0), 4);
+
+  // 手机端：一级「专项」Tab（真实专项置顶 + 管家单行折叠 + 即时搜索 + 三段筛选 + VirtualRows 虚拟化）
+  if (!desktop) {
+    const q: string = query.trim();
+    const qLower: string = q.toLowerCase();
+    const matchedLoose: SnapshotTopic[] = q ? looseOrdered.filter((t: SnapshotTopic) => matches(t, q)) : [];
+    const baseList: View[] = historyOnly ? old : activeOnly ? mobileNeedsAttn : live;
+    const filteredList: { view: View; matchedTopics: SnapshotTopic[] }[] = [];
+    for (const x of baseList) {
+      if (!q) {
+        filteredList.push({ view: x, matchedTopics: [] });
+        continue;
+      }
+      const matchedTopics: SnapshotTopic[] = x.ordered.filter((t: SnapshotTopic) => matches(t, q));
+      const titleHit: boolean = x.p.title.toLowerCase().includes(qLower) || projectNote(x.p).toLowerCase().includes(qLower);
+      if (titleHit || matchedTopics.length > 0) {
+        filteredList.push({ view: x, matchedTopics });
+      }
+    }
+    const showButlerBar: boolean = Boolean(snap.butler_key) && !historyOnly && (!q || matchedLoose.length > 0);
+    const hasSettingsDot: boolean = pend.total > 0 || Boolean(upMark);
+    const settingsAria: string = hasSettingsDot
+      ? `设置（${[pendingWords(pend), upMark].filter(Boolean).join('，')}）`
+      : '设置';
+    const estimateCard = (entry: { view: View; matchedTopics: SnapshotTopic[] }): number => {
+      if (historyOnly) return 96;
+      const x = entry.view;
+      const expanded: boolean = Boolean(q) || expandedKeys.has(x.p.key);
+      const count: number = q
+        ? (entry.matchedTopics.length || Math.min(x.ordered.length, MOBILE_SUBTOPIC_CAP))
+        : expanded
+          ? x.ordered.length
+          : Math.min(x.ordered.length, MOBILE_SUBTOPIC_CAP);
+      const leadRow: number = x.leadWait && x.lead ? 48 : 0;
+      const foot: number = ((!q && x.ordered.length > MOBILE_SUBTOPIC_CAP) || x.topics.length + (x.p.older_topic_count ?? 0) > 0) ? 48 : 0;
+      return 84 + leadRow + count * 48 + foot;
+    };
+
+    return (
+      <div
+        className="m-lobby-page m-projects-page"
+        style={{ '--tw': logoChars } as React.CSSProperties}
+        data-screen="mobile-projects"
+        data-testid="mobile-projects"
+      >
+        <header className="m-hdr">
+          <div className="m-hdr-left">
+            <h1 className="m-hdr-title">专项</h1>
+            <span className="m-hdr-sub">
+              {live.length} 活跃{old.length > 0 ? ` · ${old.length} 历史` : ''}
+            </span>
+          </div>
+          <div className="m-hdr-right">
+            {tidyOn ? <TidyButton compact /> : null}
+            {launchOn ? (
+              <Link to="/new" className="m-ico-btn" aria-label="新建话题" data-testid="mobile-projects-new">
+                <Plus aria-hidden="true" />
+              </Link>
+            ) : null}
+            <Link to="/settings" className="m-ico-btn m-settings-btn" aria-label={settingsAria} data-testid="mobile-settings-btn">
+              <Settings aria-hidden="true" />
+              {hasSettingsDot ? (
+                <span className="m-settings-dot" data-testid="mobile-settings-dot" aria-hidden="true">
+                  {pend.total > 0 ? (pend.total > 99 ? '99+' : pend.total) : ''}
+                </span>
+              ) : null}
+            </Link>
+          </div>
+        </header>
+
+        <MobileOfflineSlot />
+
+        <div ref={mobileScrollRef} className="m-scroll m-scroll-with-tabs m-proj-scroll" data-testid="mobile-projects-scroll">
+          <div className="m-proj-ctrl">
+            <div className="m-proj-search">
+              <Search aria-hidden="true" />
+              <input
+                type="search"
+                value={query}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQuery(e.target.value)}
+                placeholder="搜专项名、话题名或 T 号"
+                aria-label="搜索专项或话题"
+                data-testid="mobile-projects-search"
+              />
+              {query ? (
+                <button
+                  type="button"
+                  className="m-proj-search-x"
+                  aria-label="清空搜索"
+                  onClick={() => setQuery('')}
+                >
+                  <X aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
+            <div className="m-proj-segs" role="tablist" aria-label="专项筛选" data-testid="projects-active-toggle">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'all'}
+                className={`m-flt${tab === 'all' ? ' is-on' : ''}`}
+                data-testid="projects-filter-all"
+                onClick={() => setTab('all')}
+              >
+                <span>活跃</span>
+                {live.length > 0 ? <span className="m-flt-n short">{live.length}</span> : null}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeOnly}
+                className={`m-flt${activeOnly ? ' is-on' : ''}${mobileNeedsAttn.length > 0 ? ' is-warn' : ''}`}
+                data-testid="projects-filter-active"
+                onClick={() => setTab('active')}
+              >
+                <span>要处理</span>
+                {mobileNeedsAttn.length > 0 ? <span className="m-flt-n short">{mobileNeedsAttn.length}</span> : null}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={historyOnly}
+                className={`m-flt${historyOnly ? ' is-on' : ''}`}
+                data-testid="projects-filter-history"
+                onClick={() => setTab('history')}
+              >
+                <span>历史</span>
+                {old.length > 0 ? <span className="m-flt-n short">{old.length}</span> : null}
+              </button>
+            </div>
+          </div>
+
+          <div className="m-proj-body">
+            {showButlerBar ? (
+              <MobileButlerBar
+                ordered={looseOrdered}
+                matched={matchedLoose}
+                views={looseViews}
+                hotKeys={looseHotKeys}
+                qKeys={qKeys}
+                liveOnline={liveOnline}
+                now={now}
+                query={q}
+                open={butlerOpen}
+                onToggle={() => setButlerOpen((v: boolean) => !v)}
+              />
+            ) : null}
+
+            {filteredList.length > 0 ? (
+              <VirtualRows
+                items={filteredList}
+                scroller={mobileScrollRef}
+                estimate={estimateCard}
+                keyOf={(entry) => entry.view.p.key}
+                gap={10}
+                className="m-proj-virt"
+                min={12}
+                overscan={4}
+                row={(entry, _i, p) => (
+                  historyOnly ? (
+                    <MobileHistoryCard x={entry.view} now={now} query={q} rowProps={p} />
+                  ) : (
+                    <MobileProjectCard
+                      x={entry.view}
+                      matchedTopics={entry.matchedTopics}
+                      now={now}
+                      canNew={canProjectNew}
+                      leadUnread={snap.room_unread?.[`lead:${entry.view.p.key}`] ?? 0}
+                      query={q}
+                      expanded={expandedKeys.has(entry.view.p.key)}
+                      onToggleExpand={toggleCardExpand}
+                      rowProps={p}
+                    />
+                  )
+                )}
+              />
+            ) : q ? (
+              matchedLoose.length === 0 ? (
+                <div className="m-lobby-empty" data-testid="projects-search-empty">
+                  <b>没有找到匹配的专项或话题</b>
+                  <span>换个关键词或 T 号试试。</span>
+                  <div className="m-empty-acts">
+                    <button type="button" className="btn m-empty-cta" onClick={() => setQuery('')}>清空搜索</button>
+                  </div>
+                </div>
+              ) : null
+            ) : historyOnly ? (
+              <div className="m-lobby-empty" data-testid="projects-history-empty">
+                <b>当前没有历史专项</b>
+                <span>已结束或暂停的专项会归类到这里。</span>
+                <div className="m-empty-acts">
+                  <button type="button" className="btn m-empty-cta" onClick={() => setTab('all')}>查看活跃专项</button>
+                </div>
+              </div>
+            ) : activeOnly ? (
+              <div className="m-lobby-empty" data-testid="projects-active-empty">
+                <b>现在没有要处理的专项</b>
+                <span>有待拍板、停住或新结果的专项会排在这里。</span>
+                <div className="m-empty-acts">
+                  <button type="button" className="btn m-empty-cta" onClick={() => setTab('all')}>查看活跃专项</button>
+                </div>
+              </div>
+            ) : (
+              <div className="m-lobby-empty" data-testid="projects-empty">
+                <b>还没有专项</b>
+                <span>向管家交代长期任务，会自动建立专项并配一位负责人。</span>
+                <div className="m-empty-acts">
+                  <Link to="/butler" className="btn pri m-empty-cta" data-testid="projects-empty-butler">
+                    找管家建专项
+                  </Link>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // 桌面端保持原样：与侧栏「只看活跃」同一套计数（含所有活跃普通话题 + 在跑/排队/等你的专项负责人）
   const totalLiveTopics: number = countScopeLive({
     scope: 'all',
     looseLive: looseHot.length,
@@ -506,22 +1044,17 @@ const ProjectsPage: React.FC = () => {
       ) : null}
     </div>
   );
-  const headRight: React.ReactNode = desktop ? (
+  const headRight: React.ReactNode = (
     <div className="pl-head-acts">
       {segControl}
       {tidyOn ? <TidyButton compact /> : null}
     </div>
-  ) : tidyOn ? (
-    <div className="pl-head-acts">
-      <TidyButton compact />
-    </div>
-  ) : undefined;
+  );
   return (
     <>
-      <Head title="专项" sub={sub || undefined} back={desktop ? undefined : '/lobby'} right={headRight} />
-      <div className="scroll pl-page" style={{ '--tw': topics.reduce((most: number, t: SnapshotTopic) => Math.max(most, t.number ? String(t.number).length + 1 : 0), 4) } as React.CSSProperties}>
+      <Head title="专项" sub={sub || undefined} right={headRight} />
+      <div className="scroll pl-page" style={{ '--tw': logoChars } as React.CSSProperties}>
         <div className="pl-col">
-          {!desktop ? <div className="pl-mob-seg">{segControl}</div> : null}
           {historyOnly ? (
             old.length > 0 ? (
               <section className="pl-old open pl-old-solo" aria-label="历史专项" data-testid="projects-history-list">
@@ -552,7 +1085,7 @@ const ProjectsPage: React.FC = () => {
               {!views.length && !activeOnly ? (
                 <p className="pl-empty">{tidyOn ? '还没有专项。向管家交代长期任务会自动建立专项，也可点击右上角「整理」归类现有话题。' : '还没有专项。向管家交代长期任务会自动建立专项。'}</p>
               ) : null}
-              {visibleLive.map((x: View) => <ProjectCard key={x.p.key} x={x} now={now} snap={snap} canNew={canProjectNew} activeOnly={activeOnly} desktop={desktop} />)}
+              {visibleLive.map((x: View) => <ProjectCard key={x.p.key} x={x} now={now} snap={snap} canNew={canProjectNew} activeOnly={activeOnly} />)}
               {activeEmpty ? (
                 <div className="pl-empty" data-testid="projects-active-empty">
                   <p>当前没有活跃话题</p>

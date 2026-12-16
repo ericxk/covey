@@ -18,25 +18,32 @@ type Motion = 'push' | 'back' | 'fade' | 'none';
 /** 二级页：有返回键的话题页、专项详情、应用页（`/apps/<pluginId>/<entryId>`）与文档页（`/docs/*`） */
 const SECOND = /^\/(?:(?:topics|projects)\/[^/]+|apps\/[^/]+\/[^/]+|docs\/.+)/u;
 
-/** 手机二级全屏页：仅一级「消息」(`/lobby`) 与「看板」(`/`) 展示底部两标签，其余对话（管家、负责人、话题）、
- *  已装应用、文档页、设置、周期任务、搜索、新话题、专项一览与话题列表均为纯净无底栏二级页。 */
-const PHONE_SECOND = /^\/(settings\/[^/]+|settings|butler|activity|topics|projects|apps|docs|schedules|search|new)(?=\/|$)/u;
+/** 手机三级专项记忆页（从专项主页推入、返回推回专项主页） */
+const PHONE_PROJECT_MEMORY = /^\/projects\/[^/]+\/memory(?:\/|$)/u;
+
+/** 手机二级全屏页：仅一级「首页」(`/`) 与「专项」(`/projects`) 展示底部两标签，其余对话（管家、负责人、话题）、
+ *  已装应用、文档页、设置、周期任务、搜索、新话题与话题总表均为纯净无底栏二级页。 */
+const PHONE_SECOND = /^\/(settings\/[^/]+|settings|butler|activity|topics|apps|docs|schedules|search|new)(?=\/|$)/u;
 
 /** 内置网页签详情页（独立正则，与上方固定二级页正则解耦，供手机隐藏底部标签栏与推入转场复用） */
 const BROWSER_SECOND = /^\/browser\/[^/]+/u;
 
-/** 同一页（不动）的判断用的“哪一页”：二级页按到 key 为止，一级页按第一段 */
+/** 同一页（不动）的判断用的“哪一页”：二级页按到 key 为止，专项内 /projects/:key、/topics、/brief、/chat 共用同一键；手机 /memory 归三级 */
 function pageOf(path: string, phone: boolean): string {
+  if (phone && PHONE_PROJECT_MEMORY.test(path)) {
+    const pm: RegExpMatchArray | null = /^\/projects\/[^/]+\/memory/u.exec(path);
+    if (pm) return pm[0];
+  }
   const m: RegExpMatchArray | null = path.match(SECOND) ?? path.match(BROWSER_SECOND) ?? (phone ? path.match(PHONE_SECOND) : null);
   return m ? m[0] : `/${path.split('/')[1] ?? ''}`;
 }
 
 const isSecond = (path: string, phone: boolean): boolean => SECOND.test(path) || BROWSER_SECOND.test(path) || (phone && PHONE_SECOND.test(path));
 
-/** 手机页面层级深度：0 = 一级两标签主屏（`/`、`/lobby`），1 = 二级纯净页（对话、设置首页、搜索、列表），2 = 三级子页（设置分类页、文档页） */
+/** 手机页面层级深度：0 = 一级两标签主屏（`/`、`/projects`，兼容 `/lobby`），1 = 二级纯净页（专项主页、对话、设置首页、搜索、列表），2 = 三级子页（专项记忆、设置分类页、文档页） */
 function phoneDepth(path: string): number {
-  if (path === '/' || path === '/lobby') return 0;
-  if (/^\/(?:settings\/[^/]+|docs\/.+)/u.test(path)) return 2;
+  if (path === '/' || path === '/projects' || path === '/lobby') return 0;
+  if (/^\/(?:settings\/[^/]+|docs\/.+|projects\/[^/]+\/memory(?:\/|$))/u.test(path)) return 2;
   return isSecond(path, true) ? 1 : 0;
 }
 

@@ -76,11 +76,12 @@ export const LAYOUTS: readonly { key: TopicsLayout; label: string }[] = [
   { key: 'flat', label: '平铺' },
 ];
 
-/** 其余话题的摆法和先后。不给 sort 时按最近活动排（旧行为）；projectOrder 是侧栏拖出来的专项顺序 */
+/** 其余话题的摆法和先后。不给 sort 时按最近活动排（旧行为）；projectOrder 是侧栏拖出来的专项顺序；unread 传入后与看板/首页共享同一去重口径 */
 export interface ListShape {
   layout?: TopicsLayout;
   sort?: SideTopicSort;
   projectOrder?: readonly string[];
+  unread?: readonly SnapshotTopic[];
 }
 
 export interface ListSection {
@@ -259,7 +260,9 @@ export function topicsView(
   });
   const loose: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => !listed.has(t.key) && !t.chat);
   const rest: SnapshotTopic[] = shape.sort ? sortSideTopics(loose, shape.sort, { qKeys }) : loose.sort(byRecent);
-  const results: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => (t.kind === 'topic' || isLeadTopic(t)) && unreadOf(t)).sort(byRecent);
+  const results: SnapshotTopic[] = shape.unread
+    ? [...shape.unread].sort(byRecent)
+    : snap.topics.filter((t: SnapshotTopic) => (t.kind === 'topic' || isLeadTopic(t)) && unreadOf(t)).sort(byRecent);
   const counts: Record<TopicFilter, number> = {
     all: topics.length, act: act.length, running: run.length, result: results.length, groups: topics.filter((t: SnapshotTopic) => !!t.chat).length,
   };

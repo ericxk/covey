@@ -1578,6 +1578,8 @@ export interface SnapshotProject {
   autonomy?: AutonomyOverrideMode;
   /** v102：专项里没单设的话题现在按哪一档托管（project_id 只在专项单设时有）；旧 Covey 不推 */
   effective_autonomy?: EffectiveAutonomy;
+  /** 专项在 topic_catalog 里且不在近期 topics 表中的更早话题数（单次 GROUP BY 聚合，旧库或表未建时省略） */
+  older_topic_count?: number;
   /** Bridge 读盘起始时刻分配的单调版本号（防旧数据覆写新数据） */
   ver?: number;
 }
@@ -2019,6 +2021,8 @@ export interface SnapshotResponse {
   project_keys?: string[];
   /** K1：projects_partial 时所有专项的话题计数（专项本身没改、只是话题状态变了也要刷新数字） */
   project_counts?: Record<string, ProjectCounts>;
+  /** K1：projects_partial 时各专项在 topic_catalog 中的更早话题数（仅存在更早话题的专项入表；旧库无表时省略） */
+  project_older_counts?: Record<string, number>;
   /** K1：请求带 compact=1 时为 true：专项的 memory、library 是空数组（没下发，不是真的空），进专项页从 /api/projects/:key 取 */
   compact?: true;
   /** K1：请求带 rev 参数（可以是空串）时才有：库里数据的版本（Covey 每推来真的改动就变）。下次带 ?rev=<它>，没变就回 SnapshotUnchanged */

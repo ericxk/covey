@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation } from 'react-router-dom';
 import { WifiOff } from 'lucide-react';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
+import { usePaneActive } from '@client/src/lib/keepAlive';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { Dot } from './ui';
 
@@ -11,7 +12,7 @@ type SlotListener = () => void;
 let inlineHostEl: HTMLElement | null = null;
 const slotListeners = new Set<SlotListener>();
 
-/** 注册手机端会话详情页 / 全屏抽屉的流内挂载容器：同一时刻全局严格只渲染唯一一条 OfflineBar，不重复挂 DOM、不压消息 */
+/** 注册手机端核心页头栏下的流内挂载容器：同一时刻全局严格只渲染唯一一条 OfflineBar，不重复挂 DOM、不压筛选栏或消息 */
 export function registerInlineOfflineHost(el: HTMLElement | null): void {
   if (inlineHostEl === el) return;
   inlineHostEl = el;
@@ -24,6 +25,23 @@ export function unregisterInlineOfflineHost(el: HTMLElement | null): void {
   inlineHostEl = null;
   for (const fn of slotListeners) fn();
 }
+
+/** 手机核心页头栏下的流内断网/同步条槽位：接入保活可见态，仅当前活跃页持槽，永不遮盖下方筛选条或正文 */
+export const MobileOfflineSlot: React.FC = () => {
+  const desktop: boolean = useIsDesktop();
+  const paneActive: boolean = usePaneActive();
+  const slotRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el: HTMLDivElement | null = slotRef.current;
+    if (desktop || !paneActive || !el) return undefined;
+    registerInlineOfflineHost(el);
+    return () => {
+      unregisterInlineOfflineHost(el);
+    };
+  }, [desktop, paneActive]);
+  if (desktop) return null;
+  return <div ref={slotRef} className="im-offline-slot" data-testid="mobile-offline-slot" />;
+};
 
 function useInlineOfflineHost(): HTMLElement | null {
   const [host, setHost] = useState<HTMLElement | null>(() => inlineHostEl);
@@ -69,7 +87,7 @@ const clock = (iso: string | null): string => {
  * 顶部状态条：
  * - 断网或连不上网页服务超过 5 秒时，温和说明当前展示的是何时的数据；
  * - 缓存态（boot）下在没有工作标签栏的页面（手机端、桌面设置页）温和提示“正在同步最新状态…”，不亮红警；
- * - 手机端进入聊天会话详情页或全屏抽屉时，自动借流内槽位落到头栏与消息流之间，长会话滚动绝不压消息；其余页面保持浮条零 CLS。
+ * - 手机核心页（首页、专项、专项主页、话题、应用会话等）通过流内挂槽落到头栏下方，永不遮盖筛选胶囊或消息流；未挂槽页走兜底浮条。
  */
 export const OfflineBar: React.FC = () => {
   const online: boolean = useOnline();
@@ -80,7 +98,7 @@ export const OfflineBar: React.FC = () => {
   const at: string | null = useSyncedAt();
   const inlineHost: HTMLElement | null = useInlineOfflineHost();
   const isAppRoute: boolean = loc.pathname.startsWith('/apps/');
-  const useInline: boolean = !desktop && isAppRoute && Boolean(inlineHost);
+  const useInline: boolean = !desktop && Boolean(inlineHost);
   const showBootSync: boolean = !desktop || loc.pathname.startsWith('/settings');
   const failing: boolean = isError && !!data;
   const [late, setLate] = useState<boolean>(false);

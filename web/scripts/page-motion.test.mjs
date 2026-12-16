@@ -25,13 +25,20 @@ test('手机：话题之间往前是推入，往回是推回', () => {
   assert.equal(motionOf('/topics/xyz', T, true, true), 'back');
 });
 
-test('手机：底部两标签（消息 / 看板）之间瞬切，进入二级全屏会话为推入', () => {
+test('手机：底部两标签（首页 / 专项）之间瞬切，进入二级全屏会话为推入，专项内三段子页签瞬切', () => {
+  assert.equal(motionOf('/', '/projects', false, true), 'none');
+  assert.equal(motionOf('/projects', '/', false, true), 'none');
   assert.equal(motionOf('/', '/lobby', false, true), 'none');
   assert.equal(motionOf('/lobby', '/', false, true), 'none');
-  assert.equal(motionOf('/lobby', '/butler', false, true), 'push');
-  assert.equal(motionOf('/butler', '/lobby', false, true), 'back');
-  assert.equal(motionOf('/lobby', '/settings', false, true), 'push');
-  assert.equal(motionOf('/settings', '/lobby', true, true), 'back');
+  assert.equal(motionOf('/', '/butler', false, true), 'push');
+  assert.equal(motionOf('/butler', '/', false, true), 'back');
+  assert.equal(motionOf('/', '/settings', false, true), 'push');
+  assert.equal(motionOf('/settings', '/', true, true), 'back');
+  assert.equal(motionOf(`${P}/topics`, P, false, true), 'none');
+  assert.equal(motionOf(P, `${P}/brief`, false, true), 'none');
+  assert.equal(motionOf(`${P}/brief`, `${P}/topics`, false, true), 'none');
+  assert.equal(motionOf(P, `${P}/memory`, false, true), 'push');
+  assert.equal(motionOf(`${P}/memory`, P, true, true), 'back');
 });
 
 test('同一页里换页签不动：电脑上设置的各页、专项的简报和对话、记忆的两段', () => {
@@ -67,15 +74,17 @@ test('动效收短（T1081，二期再收）：二级页推入推回不超过 10
   assert.ok(FADE_MS <= 100);
 });
 
-test('手机二级纯净全屏页隐藏底栏（仅 / 与 /lobby 展示底部两标签），软键盘弹起挂 kb-open 并收紧输入限高', () => {
+test('手机二级纯净全屏页隐藏底栏（仅 /、/projects 及兼容 /lobby 展示底部两标签），软键盘弹起挂 kb-open 并收紧输入限高', () => {
   assert.equal(hidePhoneTabs('/'), false);
+  assert.equal(hidePhoneTabs('/projects'), false);
   assert.equal(hidePhoneTabs('/lobby'), false);
   assert.equal(hidePhoneTabs('/butler'), true);
   assert.equal(hidePhoneTabs('/topics/abc'), true);
   assert.equal(hidePhoneTabs('/projects/p1'), true);
+  assert.equal(hidePhoneTabs('/projects/p1/topics'), true);
   assert.equal(hidePhoneTabs('/projects/p1/chat'), true);
-  // 所有二级页均不画底部两标签：管家、话题、专项、设置首页与子页、周期任务、搜索、新话题
-  for (const p of ['/settings', '/settings/general', '/settings/memory/paths', '/schedules', '/search', '/new', '/topics', '/projects']) {
+  // 所有二级页均不画底部两标签：管家、话题、专项详情、设置首页与子页、周期任务、搜索、新话题、全部话题
+  for (const p of ['/settings', '/settings/general', '/settings/memory/paths', '/schedules', '/search', '/new', '/topics']) {
     assert.equal(hidePhoneTabs(p), true, p);
   }
   for (const p of ['/newer', '/searching']) assert.equal(hidePhoneTabs(p), false, p);

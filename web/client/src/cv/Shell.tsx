@@ -6,7 +6,7 @@ import './tokens.css';
 import './m/primitives.css';
 import './m/shell.css';
 import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Outlet, useLocation, useNavigate, useNavigationType, useMatch, type Location, type NavigateOptions, type To } from 'react-router-dom';
+import { Link, Outlet, useLocation, useNavigate, useNavigationType, useMatch, type Location, type NavigateOptions, type To } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Toaster } from '@/components/ui/sonner';
@@ -18,7 +18,7 @@ import { useBrowser, useBrowserTopicKeysSig } from '@client/src/hooks/use-browse
 import { cancelPendingGo, clearIntent, setNavigator, settleIntent, useNavIntentStore, type NavIntent, type NavOpts } from '@client/src/lib/navIntent';
 import { KeepAlivePool, type KeepDynamicSpec, type KeepSpec, type KeepStageProps, type VisiblePaneSlot } from '@client/src/lib/keepAlive';
 import Board from './Board';
-import { ActivityPage, BrowserTabPage, ButlerPage, DocTabPage, MobileLobbyPage, NewTopicPage, preloadPages, preloadRoute, ProjectPage, TopicPage, WorkbenchAppPage } from './pages';
+import { ActivityPage, BrowserTabPage, ButlerPage, DocTabPage, MobileLobbyPage, NewTopicPage, preloadPages, preloadRoute, ProjectPage, ProjectsPage, TopicPage, WorkbenchAppPage } from './pages';
 import { loadErrorText } from './format';
 import { OfflineBar } from './OfflineBar';
 import { applyChrome, getUi, useCollapsed } from './store';
@@ -276,8 +276,8 @@ const KEEP_DESKTOP: readonly KeepSpec[] = [
 const FULL_BOX: PaneBoxCss = { left: '0%', top: '0%', width: '100%', height: '100%' };
 
 const KEEP_PHONE: readonly KeepSpec[] = [
-  { path: '/lobby', match: (p: string) => p === '/lobby', render: () => <MobileLobbyPage /> },
-  { path: '/', match: (p: string) => p === '/', render: () => <Board /> },
+  { path: '/', match: (p: string) => p === '/', render: () => <MobileLobbyPage /> },
+  { path: '/projects', match: (p: string) => p === '/projects', render: () => <ProjectsPage /> },
 ];
 
 /** 零 DOM 网页签后台同步器：独立承载 /api/browser 轮询、按当前可见页绑定的后台新会话预览签与 ?tab=browser 直达，避免缩略帧每 2 秒触发整个 Shell 重画 */
@@ -468,8 +468,8 @@ const Shell: React.FC = () => {
     return () => window.clearTimeout(t);
   }, [booting, fetched]);
   useScrollMemory(paneState.focusedGroupId);
-  // 手机冷启动：新设备首次打开根路径 `/` 默认进入消息大厅 `/lobby`（上次明确停在看板 `/` 则留在 `/`）；
-  // 须用 useEffect（晚于父级 BrowserRouter 的 useLayoutEffect 注册 history.listen），避免地址变 `/lobby` 而路由状态滞留 `/`
+  // 手机冷启动：兼容旧书签 `/lobby`，统一落到一级「首页」`/`；
+  // 须用 useEffect（晚于父级 BrowserRouter 的 useLayoutEffect 注册 history.listen），避免地址变更后路由状态滞留旧地址
   const initDesktop = useRef<boolean>(desktop);
   const bootRedirecting = useRef<boolean>(false);
   useEffect(() => {
@@ -530,7 +530,7 @@ const Shell: React.FC = () => {
   // 手机端同步写入最近打开（workTabs.ts）与上次停留路由；不在快照也不在已拉索引里的路由不写回 lastWorkPath，避免已删话题成为设置返回目标
   useEffect(() => {
     if (desktop) return;
-    if (bootRedirecting.current && loc.pathname === '/') return;
+    if (bootRedirecting.current && loc.pathname === '/lobby') return;
     bootRedirecting.current = false;
     const parsed: WorkTab | null = parseWorkRoute(loc.pathname);
     if (
@@ -649,7 +649,7 @@ const Shell: React.FC = () => {
   useKeyboardFit(!desktop);
   // 不让整页捏合、双击放大（pageMotion.ts）
   useNoZoom();
-  // 手机端仅一级主屏（消息大厅 /lobby 与看板 /）显示底栏两标签；进入二级纯净全屏会话与设置等页后隐藏底栏
+  // 手机端仅一级主屏（「首页」/ 与「专项」/projects）显示底栏两标签；进入二级纯净全屏会话与设置等页后隐藏底栏
   const hideTabs: boolean = desktop || hidePhoneTabs(loc.pathname);
   const inSettings: boolean = isSettingsPath(loc.pathname);
   const showSide: boolean = desktop && !inSettings;
@@ -947,16 +947,26 @@ const Shell: React.FC = () => {
       </div>
     );
   }
-  if (isError && !data && !isDirectApp) {
+  if (isError && !data && !isDirectApp && !inSettings) {
     return (
       <div className={cls} style={shellStyle}>
-        <div role="alert" style={{ display: 'grid', placeContent: 'center', justifyItems: 'center', height: '100dvh', gap: 10, padding: 24, textAlign: 'center' }}>
+        <div role="alert" style={{ display: 'grid', placeContent: 'center', justifyItems: 'center', height: '100dvh', gap: 12, padding: 24, textAlign: 'center' }}>
           <b style={{ fontSize: 16, color: 'var(--t1)' }}>工作台的数据没读到</b>
           <p style={{ color: 'var(--t2)', maxWidth: 420, margin: 0 }}>{loadErrorText(error)}。看板和话题暂时出不来；飞书里的话题照常，不受影响。</p>
-          <p style={{ color: 'var(--t3)', maxWidth: 420, margin: 0 }}>点“重试”再读一次；一直不行，检查一下本机 Covey 服务是否在运行，或稍后刷新重试。</p>
-          <Button variant="secondary" size="sm" onClick={() => refetch()}>
-            重试
-          </Button>
+          <p style={{ color: 'var(--t3)', maxWidth: 420, margin: 0 }}>点“重试”再读一次；一直不行，检查一下本机 Covey 服务是否在运行，或先打开设置排查连接状态。</p>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <Button variant="secondary" size="sm" style={{ minHeight: 44, minWidth: 88 }} onClick={() => refetch()}>
+              重试
+            </Button>
+            <Link
+              to="/settings"
+              className="btn sm"
+              data-testid="shell-error-settings"
+              style={{ minHeight: 44, minWidth: 88, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: '0 16px' }}
+            >
+              打开设置
+            </Link>
+          </div>
         </div>
         <Toaster />
       </div>

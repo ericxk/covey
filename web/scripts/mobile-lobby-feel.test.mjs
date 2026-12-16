@@ -89,7 +89,7 @@ test('手机筛选栏与底栏触控热区、层级与紧凑排版防右端裁�
   assert.equal(row['z-index'], 'var(--z-sticky)');
   assert.equal(row['overscroll-behavior-x'], 'contain');
   assert.equal(row['touch-action'], 'manipulation');
-  assert.equal(row.gap, '4px');
+  assert.equal(row.gap, 'var(--hit-gap)');
 
   const chip = cssDecls('cv/m/mobile-v4.css', '.cv.m .m-flt');
   assert.equal(chip['min-height'], 'var(--hit)');
@@ -224,9 +224,12 @@ test('mobileLobby 纯函数：行高估算准确、计数同快照复用缓存�
     view = mobileLobby.buildMobileLobby(snap, now, true, 'all', undefined, null);
   }
   const avgMs = (performance.now() - t0) / 5;
-  assert.equal(view.filterCounts.projects, 50);
+  assert.equal(view.filterCounts.waiting, 5);
+  assert.equal(view.filterCounts.running, 13);
+  assert.equal(view.filterCounts.result, 15);
   assert.equal(view.earlierProjects.length, 35);
   assert.equal(view.feed.filter((x) => x.kind === 'topic').length, 500);
+  assert.equal(view.recentTopics.length, 470, '统一首页「最近对话」自动去重待处理/在做/有结果项');
   assert.ok(avgMs < 50, `50 专项 + 500 话题构建应足够快，实测 ${avgMs.toFixed(1)}ms`);
 
   // format.ts UTC+8 算术与 Intl Asia/Shanghai 逐值严格等价（跨零点、跨年、闰日）

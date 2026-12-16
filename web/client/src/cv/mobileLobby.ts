@@ -24,11 +24,10 @@ import {
   type SelectedDeliveryView,
 } from './topicSelectors';
 
-export type LobbyFilter = 'all' | 'projects' | 'waiting' | 'running' | 'result';
+export type LobbyFilter = 'all' | 'waiting' | 'running' | 'result';
 
 export const LOBBY_FILTERS: readonly { key: LobbyFilter; label: string }[] = [
   { key: 'all', label: '全部' },
-  { key: 'projects', label: '专项' },
   { key: 'waiting', label: '要处理' },
   { key: 'running', label: '在做' },
   { key: 'result', label: '有结果' },
@@ -281,7 +280,6 @@ export function partitionLobbyFeed(feed: readonly LobbyFeedItem[], filter: Lobby
 }
 
 export interface LobbyFilterCounts {
-  projects: number;
   waiting: number;
   running: number;
   result: number;
@@ -291,6 +289,10 @@ export interface MobileLobbyView {
   counts: MobileBoardCounts;
   filterCounts: LobbyFilterCounts;
   pinned: LobbyPinnedItem[];
+  butlerItem: LobbyFeedItem | null;
+  activityItem: LobbyFeedItem | null;
+  /** 统一首页「最近对话」：去除置顶及已在要处理/有结果/在做区块展示的话题，按最近活动排 */
+  recentTopics: LobbyFeedItem[];
   feed: LobbyFeedItem[];
   earlierProjects: LobbyFeedItem[];
   groups: SideGroup[];
@@ -312,10 +314,10 @@ export interface LobbyRowsShown {
 
 /** 这一档筛选这一帧画哪些行：allRows（整张列表已放开）之前只画前 LOBBY_FIRST_ROWS 行 */
 export function lobbyRowsShown(view: Pick<MobileLobbyView, 'feed' | 'earlierProjects'>, filter: LobbyFilter, allRows: boolean): LobbyRowsShown {
-  const { feed, earlierProjects } = view;
+  const { feed } = view;
   const allHead: LobbyFeedItem[] = filter === 'all' ? feed.filter((item: LobbyFeedItem) => item.kind !== 'topic') : [];
   const allTopics: LobbyFeedItem[] = filter === 'all' ? feed.filter((item: LobbyFeedItem) => item.kind === 'topic') : [];
-  const total: number = feed.length + (filter === 'projects' ? earlierProjects.length : 0);
+  const total: number = feed.length;
   const truncated: boolean = !allRows && total > LOBBY_FIRST_ROWS;
   const cap: number = truncated ? LOBBY_FIRST_ROWS : Number.POSITIVE_INFINITY;
   return {
@@ -378,13 +380,12 @@ interface LobbyCounted {
  *  专项自己，话题行代表话题本身。子话题有自己的行，专项胶囊上汇总来的卡住、在做不再让专项行进筛选：以前专项行和
  *  子话题行各算一次，筛选标签写「要处理 2」，顶上和底栏「看板」写 1。 */
 function inLobbyFilter(
-  item: Pick<LobbyFeedItem, 'kind'>,
+  _item: Pick<LobbyFeedItem, 'kind'>,
   stands: readonly string[],
   filter: LobbyFilter,
   counted: LobbyCounted,
 ): boolean {
   if (filter === 'all') return true;
-  if (filter === 'projects') return item.kind === 'project';
   const set: ReadonlySet<string> = filter === 'waiting' ? counted.act : filter === 'running' ? counted.running : counted.unread;
   return stands.some((k: string) => set.has(k));
 }
@@ -504,7 +505,6 @@ export function buildMobileLobby(
   // 筛选标签上的数和顶上「N 要处理 · N 在做」、底栏「看板」同一口径，都是 counts 里的事数，不是行数；
   // 每件事在对应筛选里都有一行（专项行代表负责人，整理建议各一行），所以标签上的数也等于点开后的行数
   const filterCounts: LobbyFilterCounts = {
-    projects: snap.projects.length,
     waiting: counts.actTotal,
     running: counts.runningCount,
     result: counts.unreadResults,
@@ -520,6 +520,7 @@ export function buildMobileLobby(
   };
 
   // 1. 管家（方案 B：纯管家自身及直管独立话题摘要，不被无关专项负责人污染；未读数优先用跨端 room_unread.butler）
+  let butlerItem: LobbyFeedItem | null = null;
   if (snap.butler_key) {
     const bt: SnapshotTopic | undefined = butlerTopic;
     if (bt) {
@@ -556,12 +557,14 @@ export function buildMobileLobby(
         topic: bt,
         ...lobbyDeliveryFields(selectTopicDelivery(bt, { tone: bv.tone })),
       };
+      butlerItem = item;
       if (inLobbyFilter(item, [bt.key], filter, counted)) feed.push(item);
     }
   }
 
-  // 1b. 全部动态（方案 B：固定紧贴「管家」下方；全局最新摘要 + 浅灰中性未读数，绝不叠加到底栏「消息」红点）
-  if (filter === 'all') {
+  // 1b. 全部动态（方案 B：固定紧贴「管家」下方；全局最新摘要 + 浅灰中性未读数，绝不叠加到底栏角标）
+  let activityItem: LobbyFeedItem | null = null;
+  {
     const activityUnread: number = snap.room_unread?.activity ?? 0;
     let activityPreview = '查看管家、负责人与话题全部动态';
     if (latestGlobal) {
@@ -576,7 +579,7 @@ export function buildMobileLobby(
         activityPreview = `${code}：${snippet}`;
       }
     }
-    feed.push({
+    activityItem = {
       key: 'activity',
       kind: 'activity',
       to: '/activity',
@@ -587,7 +590,8 @@ export function buildMobileLobby(
       at: latestGlobal?.updated_at ?? 0,
       unread: activityUnread,
       unreadTone: 'muted',
-    });
+    };
+    if (filter === 'all') feed.push(activityItem);
   }
 
   // 2. 专项（活跃/停住的专项进主流，已结束/已收起进底部折叠区「更早的专项」；排位统一用稳定活跃时刻，屏蔽运行中心跳）
@@ -738,7 +742,18 @@ export function buildMobileLobby(
     (t: SnapshotTopic) => selectTopicSteadyAt(t, topicOpts),
   );
 
-  return { counts, filterCounts, pinned, feed, earlierProjects, groups };
+  const recentTopics: LobbyFeedItem[] = filter === 'all'
+    ? topicItems
+        .filter((item: LobbyFeedItem) => {
+          const k: string = item.topic?.key ?? '';
+          return Boolean(k) && !counted.act.has(k) && !counted.unread.has(k) && !counted.running.has(k);
+        })
+        .sort((a: LobbyFeedItem, b: LobbyFeedItem) => (
+          b.at - a.at || (a.topic && b.topic ? byNumberDesc(a.topic, b.topic) : a.key.localeCompare(b.key))
+        ))
+    : [];
+
+  return { counts, filterCounts, pinned, butlerItem, activityItem, recentTopics, feed, earlierProjects, groups };
 }
 
 /** 手机次行模型短签（375px SE3 与 402px 双钮态不截断）：如 "Opus 5.5" / "Neon" / "GPT-5.2" */

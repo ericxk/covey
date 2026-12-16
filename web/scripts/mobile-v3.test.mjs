@@ -96,18 +96,24 @@ test('shortModelLabel：压缩长模型名为短模型签且不丢关键版本',
   assert.equal(shortModelLabel(''), '模型');
 });
 
-test('冷启落页与两标签层级：默认落消息大厅 /lobby，仅 / 与 /lobby 显底栏，二级全屏隐藏底栏', () => {
-  assert.equal(resolvePhoneBootRoute('/', '', '', null), '/lobby');
-  assert.equal(resolvePhoneBootRoute('/', '', '', '/'), null);
+test('冷启落页与两标签层级：默认停留首页 /，/lobby 兼容跳 /，仅 / 与 /projects 显底栏，专项内三段子页签无动效', () => {
+  assert.equal(resolvePhoneBootRoute('/', '', '', null), null);
+  assert.equal(resolvePhoneBootRoute('/lobby', '', '', null), '/');
+  assert.equal(resolvePhoneBootRoute('/lobby', '?f=waiting', '', null), '/?f=waiting');
   assert.equal(resolvePhoneBootRoute('/topics/t1', '', '', null), null);
-  assert.equal(hidePhoneTabs('/lobby'), false);
   assert.equal(hidePhoneTabs('/'), false);
-  for (const p of ['/butler', '/topics/t1', '/projects/p1', '/settings', '/new', '/search']) {
+  assert.equal(hidePhoneTabs('/projects'), false);
+  assert.equal(hidePhoneTabs('/lobby'), false);
+  for (const p of ['/butler', '/topics/t1', '/projects/p1', '/projects/p1/topics', '/settings', '/new', '/search']) {
     assert.equal(hidePhoneTabs(p), true, p);
-    assert.equal(motionOf('/lobby', p, false, true), 'push', p);
-    assert.equal(motionOf(p, '/lobby', false, true), 'back', p);
+    assert.equal(motionOf('/', p, false, true), 'push', p);
+    assert.equal(motionOf(p, '/', false, true), 'back', p);
   }
-  assert.equal(motionOf('/lobby', '/', false, true), 'none');
+  assert.equal(motionOf('/', '/projects', false, true), 'none');
+  assert.equal(motionOf('/projects', '/', false, true), 'none');
+  assert.equal(motionOf('/projects/p1/topics', '/projects/p1', false, true), 'none');
+  assert.equal(motionOf('/projects/p1', '/projects/p1/brief', false, true), 'none');
+  assert.equal(motionOf('/projects/p1', '/projects/p1/memory', false, true), 'push');
   assert.equal(motionOf('/settings/config', '/settings', false, true), 'back');
 });
 
@@ -176,8 +182,8 @@ test('整理建议回流待处理（1A）与「有结果」精准筛选（#25）
   assert.equal(runView.filterCounts.running, runView.feed.length);
 });
 
-test('手机底栏两标签互斥去重与手机端历史专项入口：全状态历史专项不漏不截断、排在普通话题前并直达 /projects', () => {
-  // 1. 仅有 1 件等你处理且无未读新结果：看板挂 1，消息挂 0（彻底消除双 1）
+test('手机两标签去重（首页 + 专项）与统一首页 / 子话题页结构守卫', () => {
+  // 1. 仅有 1 件等你处理且无未读新结果：首页挂 1，互斥未读结果为 0
   const onlyWaitSnap = {
     synced_at: new Date(NOW * 1000).toISOString(),
     butler_key: 'butler-1',
@@ -200,14 +206,12 @@ test('手机底栏两标签互斥去重与手机端历史专项入口：全状�
   const dedup = computeMobileBoardCounts(onlyWaitSnap, NOW, true);
   assert.equal(dedup.actTotal, 1);
   assert.equal(dedup.unreadResults, 0);
-  assert.equal(dedup.lobbyUnread, 0, '仅有待处理事项时消息页签角标必须为 0，不再与看板双挂 1');
+  assert.equal(dedup.lobbyUnread, 0, '仅有待处理事项时互斥未读新结果数必须为 0');
 
-  // 2. 手机「专项」筛选与历史专项：全部 4 类历史状态（做完/收起/已取消/主人停止）完整归入 earlierProjects 且文案准确
-  const projView = buildMobileLobby(onlyWaitSnap, NOW, true, 'projects');
-  assert.equal(projView.filterCounts.projects, 5);
-  assert.deepEqual(projView.feed.map((x) => x.project?.key), ['p-live']);
+  // 2. 全部 4 类历史状态（做完/收起/已取消/主人停止）完整归入 earlierProjects 且文案准确
+  const allView = buildMobileLobby(onlyWaitSnap, NOW, true, 'all');
   assert.deepEqual(
-    projView.earlierProjects.map((x) => [x.project?.key, x.word]),
+    allView.earlierProjects.map((x) => [x.project?.key, x.word]),
     [
       ['p-done', '做完'],
       ['p-folded', '收起'],
@@ -215,20 +219,33 @@ test('手机底栏两标签互斥去重与手机端历史专项入口：全状�
       ['p-stopped', '已停止'],
     ],
   );
+  assert.equal(allView.recentTopics.length, 0, '已在待处理里的话题不在首页最近对话重复出现');
+  assert.equal(allView.butlerItem?.to, '/butler');
+  assert.equal(allView.activityItem?.to, '/activity');
 
-  // 3. 页面排布与样式分工守卫：历史专项入口排在普通话题前，提供 /projects 直达，切筛选标签时复位滚动条，且消息角标使用 is-unread 与看板区分
+  // 3. 统一首页、两标签底栏、离线槽与子话题页关键结构守卫
   const lobbySrc = readCv('MobileLobbyPage.tsx');
-  const histIdx = lobbySrc.indexOf("kind: 'earlier-bar'");
-  const topicIdx = lobbySrc.indexOf('for (const item of topicFeed)');
-  assert.ok(lobbySrc.includes('data-testid="lobby-earlier-projects"'), '消息大厅须保留历史专项入口 testid');
-  assert.ok(histIdx > 0 && topicIdx > 0 && histIdx < topicIdx, '消息大厅全部视图中历史专项入口须排在普通话题流之前');
-  assert.match(lobbySrc, /to="\/projects"[^>]*data-testid="lobby-all-projects-link"/u, '手机大厅须提供直达 /projects 的入口');
-  assert.match(lobbySrc, /ref=\{scrollRef\}[^>]*data-testid="mobile-lobby-scroll"/u, '手机大厅滚动容器须绑定 scrollRef');
-  assert.match(lobbySrc, /if \(scrollRef\.current\) scrollRef\.current\.scrollTop = 0;/u, '手机大厅切筛选标签时须将列表容器 scrollTop 归零，避免吸顶栏半遮顶条');
+  assert.match(lobbySrc, /data-screen="mobile-home"/u);
+  assert.match(lobbySrc, /data-testid="mobile-home-quick-strip"/u);
+  assert.match(lobbySrc, /data-testid="home-rail-btn"/u);
+  assert.match(lobbySrc, /<MobileOfflineSlot \/>/u);
+  assert.doesNotMatch(lobbySrc, /ThemeToggle/u, '手机首页顶栏不保留 ThemeToggle');
+  assert.doesNotMatch(lobbySrc, /lobby-go-board/u, '统一首页去掉黄色「去看板」横幅');
+  assert.match(lobbySrc, /ref=\{scrollRef\}[^>]*data-testid="mobile-lobby-scroll"/u, '首页滚动容器须绑定 scrollRef');
+  assert.match(lobbySrc, /if \(scrollRef\.current\) scrollRef\.current\.scrollTop = 0;/u, '切筛选标签时须将列表容器 scrollTop 归零');
   assert.match(lobbySrc, /useEffect\(\(\) => \{\s*if \(scrollRef\.current\) scrollRef\.current\.scrollTop = 0;\s*\},\s*\[filter\]\)/u, '路由参数 filter 变更时须复位滚动条');
-  assert.match(readCv('TabBar.tsx'), /badgeTone="unread"/u);
-  assert.match(readCv('TabBar.tsx'), /badgeTone="wait"/u);
-  assert.match(readCv('m/lobby-history.css'), /\.cv\.m \.m-tab-badge\.is-unread/u);
+
+  const tabSrc = readCv('TabBar.tsx');
+  assert.match(tabSrc, /label="首页"/u);
+  assert.match(tabSrc, /label="专项"/u);
+  assert.match(tabSrc, /badgeTone="wait"/u);
+  assert.doesNotMatch(tabSrc, /badgeTone="unread"/u, '「专项」Tab 不挂重复角标，仅「首页」保留唯一待处理角标');
+
+  const topicSrc = readCv('TopicPage.tsx');
+  assert.match(topicSrc, /data-testid="mobile-proj-topics-jump"/u, '子话题顶栏展开须提供「同专项话题」胶囊');
+  assert.match(topicSrc, /data-testid="mobile-proj-jump"/u, '子话题顶栏展开须提供「专项负责人」胶囊');
+  assert.match(topicSrc, /data-testid="topic-more-move-open"/u, '子话题 ⋯ 抽屉专项归属收进二级选择器');
+  assert.match(topicSrc, /useV43TopicEntries\(topicKey, !desktop && moreOpen\)/u, '手机端话题规矩改为打开 ⋯ 时按需拉取');
 });
 
 function stuckChildSnap() {
@@ -258,12 +275,12 @@ test('专项行只代表负责人和专项自己：子话题卡住或在做不�
   const counts = computeMobileBoardCounts(snap, NOW, true);
   assert.equal(counts.actTotal, 1, '要处理只有那个可能卡住的话题');
   assert.equal(counts.runningCount, 3, '在做：负责人 1 个 + 话题 2 个');
-  for (const f of ['all', 'projects', 'waiting', 'running', 'result']) {
+  for (const f of ['all', 'waiting', 'running', 'result']) {
     const v = buildMobileLobby(snap, NOW, true, f);
     assert.deepEqual(
       v.filterCounts,
-      { projects: 2, waiting: counts.actTotal, running: counts.runningCount, result: counts.unreadResults },
-      `${f}：筛选标签和顶上副标题、底栏「看板」同一个数`,
+      { waiting: counts.actTotal, running: counts.runningCount, result: counts.unreadResults },
+      `${f}：筛选标签和顶上副标题、底栏「首页」同一个数`,
     );
   }
   const wait = buildMobileLobby(snap, NOW, true, 'waiting');

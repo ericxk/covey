@@ -54,8 +54,8 @@ const actionsMod = loadTsModule(path.join(CV, 'actions.ts'), {
 
 const tabBarMod = loadTsModule(path.join(CV, 'TabBar.tsx'), {
   react: { default: {}, useMemo: (f) => f() },
-  'react-router-dom': { Link: () => null, useLocation: () => ({ pathname: '/lobby', search: '' }) },
-  'lucide-react': { LayoutGrid: () => null, MessageSquare: () => null },
+  'react-router-dom': { Link: () => null, useLocation: () => ({ pathname: '/', search: '' }) },
+  'lucide-react': { Home: () => null, FolderKanban: () => null },
   '@client/src/hooks/use-workbench': {
     useSnapshot: () => ({ data: undefined }),
     useSnapshotLive: () => true,
@@ -139,24 +139,24 @@ test('actions.ts：专项与管家动作遵循状态与权限限制', () => {
   assert.deepEqual(actionsMod.butlerActionFlags({ ...caps, canLaunch: false }), { newTopic: false, copyLink: true });
 });
 
-test('workTabs.ts：手机首开默认落消息大厅 /lobby，停在看板保留 /，带参或深链不劫持', () => {
-  assert.equal(workTabs.resolvePhoneBootRoute('/', '', '', null), '/lobby');
-  assert.equal(workTabs.resolvePhoneBootRoute('/', '', '', '/topics/abc'), '/lobby');
-  assert.equal(workTabs.resolvePhoneBootRoute('/', '', '', '/'), null);
-  assert.equal(workTabs.resolvePhoneBootRoute('/', '?board=1', '', null), null);
+test('workTabs.ts：手机首开直接停留首页 /，旧书签 /lobby 兼容跳 /，深链不劫持', () => {
+  assert.equal(workTabs.resolvePhoneBootRoute('/', '', '', null), null);
+  assert.equal(workTabs.resolvePhoneBootRoute('/', '', '', '/topics/abc'), null);
+  assert.equal(workTabs.resolvePhoneBootRoute('/lobby', '', '', null), '/');
+  assert.equal(workTabs.resolvePhoneBootRoute('/lobby', '?f=waiting', '#top', null), '/?f=waiting#top');
   assert.equal(workTabs.resolvePhoneBootRoute('/topics/abc', '', '', null), null);
   assert.equal(workTabs.isRestorableWorkPath('/settings/general'), false);
   assert.equal(workTabs.isRestorableWorkPath('/new'), false);
-  assert.equal(workTabs.isRestorableWorkPath('/lobby'), true);
+  assert.equal(workTabs.isRestorableWorkPath('/projects'), true);
   assert.equal(workTabs.isRestorableWorkPath('/butler'), true);
   assert.equal(workTabs.isRestorableWorkPath('/'), true);
 });
 
-test('TabBar.tsx：两标签底栏角标格式化（0 隐藏、1–99 原样、超 99 写 99+）', () => {
-  assert.deepEqual(tabBarMod.computeTabBadges(3, 2), { lobbyUnread: 3, boardAct: 2, lobbyText: '3', boardText: '2' });
-  assert.deepEqual(tabBarMod.computeTabBadges(105, 0), { lobbyUnread: 105, boardAct: 0, lobbyText: '99+', boardText: '' });
-  assert.deepEqual(tabBarMod.computeTabBadges(0, 100), { lobbyUnread: 0, boardAct: 100, lobbyText: '', boardText: '99+' });
-  assert.deepEqual(tabBarMod.computeTabBadges(-2, 0), { lobbyUnread: 0, boardAct: 0, lobbyText: '', boardText: '' });
+test('TabBar.tsx：两标签底栏角标格式化（首页唯一待处理角标：0 隐藏、1–99 原样、超 99 写 99+）', () => {
+  assert.deepEqual(tabBarMod.computeTabBadges(3), { homeAct: 3, homeText: '3' });
+  assert.deepEqual(tabBarMod.computeTabBadges(105), { homeAct: 105, homeText: '99+' });
+  assert.deepEqual(tabBarMod.computeTabBadges(0), { homeAct: 0, homeText: '' });
+  assert.deepEqual(tabBarMod.computeTabBadges(-2), { homeAct: 0, homeText: '' });
 });
 
 test('actions.ts：buildActionHref 始终基于当前页面 origin 与 CLIENT_BASE_PATH，不被 CDN 绝对 BASE_URL 污染', () => {

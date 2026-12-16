@@ -1,6 +1,7 @@
 import React from 'react';
-import { Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes } from 'react-router-dom';
 
+import { useIsDesktop } from './hooks/use-breakpoint';
 import Shell from './cv/Shell';
 import Board from './cv/Board';
 // 除外壳和看板（首屏）外，各页按需加载（T1081，cv/pages.tsx：每页自带 Suspense，首屏以后空闲时再先取常去的几页）
@@ -11,22 +12,25 @@ import NotFound from './pages/NotFound/NotFound';
 
 const DESKTOP_MEDIA = '(min-width: 768px)';
 
-/** 手机屏宽（< 768px）下在入口模块加载阶段即并行预加载 /lobby，与首屏数据请求和冷启重定向重叠 */
+/** 手机屏宽（< 768px）下在入口模块加载阶段并行预加载一级「首页」与「专项」分包，与首屏数据请求重叠 */
 function preloadMobileLobbyIfNeeded(): void {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
   if (!window.matchMedia(DESKTOP_MEDIA).matches) {
     void MobileLobbyPage.preload().catch(() => undefined);
+    void ProjectsPage.preload().catch(() => undefined);
   }
 }
 
 preloadMobileLobbyIfNeeded();
 
+const RootHome: React.FC = () => (useIsDesktop() ? <Board /> : <MobileLobbyPage />);
+
 const RoutesComponent = () => {
   return (
     <Routes>
       <Route element={<Shell />}>
-        <Route index element={<Board />} />
-        <Route path="lobby" element={<MobileLobbyPage />} />
+        <Route index element={<RootHome />} />
+        <Route path="lobby" element={<Navigate to="/" replace />} />
         <Route path="new" element={<NewTopicPage />} />
         <Route path="butler" element={<ButlerPage />} />
         <Route path="activity" element={<ActivityPage />} />

@@ -36,12 +36,11 @@ test('大厅短列表不截：总行数不超过 LOBBY_FIRST_ROWS 时第一帧�
   assert.equal(shown.shownFeed.length, 5);
 });
 
-test('大厅「专项」档把历史专项算进总数：活跃少、历史多也先只画前一段，历史专项等补齐了再出', () => {
-  const view = { feed: Array.from({ length: 6 }, (_, i) => row(`project:a${i}`, 'project')),
-    earlierProjects: Array.from({ length: 40 }, (_, i) => row(`project:h${i}`, 'project')) };
-  const shown = lobbyRowsShown(view, 'projects', false);
+test('首页「有结果」档超长时同样先画前 LOBBY_FIRST_ROWS 行，放开后全量呈现', () => {
+  const view = { feed: Array.from({ length: 40 }, (_, i) => row(`topic:r${i}`, 'topic')), earlierProjects: [] };
+  const shown = lobbyRowsShown(view, 'result', false);
   assert.equal(shown.truncated, true);
-  assert.equal(shown.shownFeed.length, 6);
+  assert.equal(shown.shownFeed.length, LOBBY_FIRST_ROWS);
 });
 
 test('大厅行比较：快照刷新后新建的同字段行对象不重画，字段或别的入参变了才重画', () => {

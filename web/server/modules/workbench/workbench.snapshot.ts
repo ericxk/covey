@@ -752,6 +752,7 @@ export class SnapshotReads {
   private readonly readStore: RoomReadStore;
   private noTombstoneTable = false;
   private noCollabTable = false;
+  private noCatalogTable = false;
   private noVerColumn = false;
   private noRoomAtColumn = false;
   private noLatestSummaryColumn = false;
@@ -804,7 +805,7 @@ export class SnapshotReads {
     const agg = (body: ReturnType<typeof sql>, order: string): ReturnType<typeof sql> =>
       sql`(select coalesce(json_agg(x order by ${sql.raw(order)}), '[]'::json) from (${body}) x)`;
     const clientRev: string = wantRev ? String(opts.rev) : '';
-    const runSnap = (withTombstones: boolean, withVer: boolean, withReads: boolean, withRoomAt: boolean, withLatestSummary: boolean): Promise<unknown> => {
+    const runSnap = (withTombstones: boolean, withVer: boolean, withReads: boolean, withRoomAt: boolean, withLatestSummary: boolean, withCatalog: boolean): Promise<unknown> => {
       const revExpr = withReads ? REV_SQL : REV_SQL_NO_READS;
       const deletedCol = since && withTombstones && withVer
         ? agg(sql`select entity_type as type, entity_key as key, topic_key, ver from sync_tombstones
@@ -819,7 +820,19 @@ export class SnapshotReads {
         : sql`select key, topic_key, turn_key, state, data, rev, floor(extract(epoch from _updated_at) * 1000)::bigint as touched
             from questions where state = 'open' and ${gate}`;
       const readCols = snapshotRoomReadSql(gate, withReads, withRoomAt);
-      // 一条语句：版本和游标、话题、轻量话题（算计数和 keys）、专项、开着的问题、asks、删除墓碑与跨端分房水位/未读。版本对上时其余各段整段跳过
+      const olderCountsCol = withCatalog
+        ? sql`(select coalesce(json_agg(json_build_array(oc.project_key, oc.cnt)), '[]'::json)
+            from (
+              select c.project_key, count(*)::int as cnt
+              from topic_catalog c
+              where ${gate}
+                and c.project_key is not null
+                and c.project_key <> ''
+                and not exists (select 1 from topics t where t.key = c.key)
+              group by c.project_key
+            ) oc)`
+        : sql`'[]'::json`;
+      // 一条语句：版本和游标、话题、轻量话题（算计数和 keys）、专项、开着的问题、asks、删除墓碑、更早话题数与跨端分房水位/未读。版本对上时其余各段整段跳过
       return this.db.execute(sql`with head as (
           select now() - make_interval(secs => ${CURSOR_OVERLAP_S}) as c, ${revExpr} as rev,
             (select value from sync_state where name = 'last_sync') as synced,
@@ -837,16 +850,21 @@ export class SnapshotReads {
           ${agg(questionSql, 'x.key')} as questions,
           (select value from sync_state where name = 'asks' and ${gate}) as asks,
           ${deletedCol} as deleted,
+          ${olderCountsCol} as older_counts,
           ${readCols}`);
     };
     let res: unknown;
     for (let attempt = 0; ; attempt += 1) {
       try {
-        res = await runSnap(!this.noTombstoneTable, !this.noVerColumn, !this.readStore.missing, !this.noRoomAtColumn, !this.noLatestSummaryColumn);
+        res = await runSnap(!this.noTombstoneTable, !this.noVerColumn, !this.readStore.missing, !this.noRoomAtColumn, !this.noLatestSummaryColumn, !this.noCatalogTable);
         break;
       } catch (e: unknown) {
         const msg = `${String((e as { message?: unknown })?.message ?? '')} ${String((e as { cause?: { message?: unknown } })?.cause?.message ?? '')}`;
-        if (attempt < 6 && missingTable(e)) {
+        if (attempt < 7 && missingTable(e)) {
+          if (!this.noCatalogTable && msg.includes('topic_catalog')) {
+            this.noCatalogTable = true;
+            continue;
+          }
           if (!this.readStore.missing && (msg.includes('room_read_state') || !since || this.noTombstoneTable)) {
             this.readStore.markMissing();
             continue;
@@ -857,6 +875,10 @@ export class SnapshotReads {
           }
           if (!this.readStore.missing) {
             this.readStore.markMissing();
+            continue;
+          }
+          if (!this.noCatalogTable) {
+            this.noCatalogTable = true;
             continue;
           }
         }
@@ -885,7 +907,14 @@ export class SnapshotReads {
         throw e;
       }
     }
-    const row = asRows<{ c: string | Date; rev: string | null; synced: unknown; hit: boolean; topics: unknown; lights: unknown; projects: unknown; questions: unknown; asks: unknown; deleted: unknown; room_reads: unknown; room_unread_turns: unknown }>(res)[0];
+    const row = asRows<{ c: string | Date; rev: string | null; synced: unknown; hit: boolean; topics: unknown; lights: unknown; projects: unknown; questions: unknown; asks: unknown; deleted: unknown; older_counts?: unknown; room_reads: unknown; room_unread_turns: unknown }>(res)[0];
+    const olderCountsMap = new Map<string, number>();
+    for (const entry of jsonRows<unknown[]>(row?.older_counts)) {
+      if (!Array.isArray(entry) || entry.length < 2) continue;
+      const pk: string = str(entry[0]);
+      const cnt: number = num(entry[1]);
+      if (pk && cnt > 0) olderCountsMap.set(pk, cnt);
+    }
     const rev: string = str(row?.rev) || '0-0';
     const syncedAt: string | null = syncedOf(row?.synced);
     if (row?.hit === true) return { unchanged: true, data_rev: rev, synced_at: syncedAt };
@@ -951,6 +980,7 @@ export class SnapshotReads {
         ...(compact ? { memory_count: num(p.memory_count), library_count: num(p.library_count) } : {}),
         updated_at: num(p.updated_at),
         counts: countsOf(p.key),
+        ...(olderCountsMap.get(p.key) ? { older_topic_count: olderCountsMap.get(p.key) } : {}),
         ...(pver > 0 ? { ver: pver } : {}),
         ...(checklist ? { checklist } : {}),
         ...(milestones ? { milestones } : {}),
@@ -1017,6 +1047,9 @@ export class SnapshotReads {
             projects_partial: true as const,
             project_keys: projectRows.map((p: ProjectSnapRow) => p.key),
             project_counts: Object.fromEntries(projectRows.map((p: ProjectSnapRow) => [p.key, countsOf(p.key)])),
+            ...(!this.noCatalogTable && row?.older_counts !== undefined
+              ? { project_older_counts: Object.fromEntries(olderCountsMap) }
+              : {}),
           }
         : {}),
       ...(compact ? { compact: true as const } : {}),

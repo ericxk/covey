@@ -24,11 +24,12 @@ import { rememberTopicHint } from './archiveFetchState';
 import { deriveBoardLedgerView, formatCount } from './boardLedger';
 import { TopicsLedgerFooter } from './BoardLedger';
 import { Head } from './Shell';
+import { MobileOfflineSlot } from './OfflineBar';
+import { computeMobileBoardCounts } from './mobileLobby';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { Dot, useTick } from './ui';
 import { pref, setPref, topicNumberOf, type ToneKey } from './lib';
-import { asks } from './projectData';
-import { openQuestionKeys, selectRunningTopics, selectTopicView } from './topicSelectors';
+import { openQuestionKeys, selectTopicView } from './topicSelectors';
 import { sinceWords } from './statusGroups';
 import {
   catalogRowToListRow,
@@ -269,19 +270,27 @@ const Section: React.FC<{
         ) : null}
       </div>
       {s.rows.length ? renderRows(s.rows) : (
-        <p className="tl-empty">
-          {emptyText ?? (
-            s.key === 'act'
-              ? '没有要你处理的'
-              : s.key === 'running'
-                ? '现在没有在做的'
-                : s.key === 'found'
-                  ? '没有找到匹配的话题'
-                  : s.key === 'group'
-                    ? '这个群里还没有话题'
-                    : '还没有话题。在大厅跟管家说一句要做的事，或在飞书里发给 Covey'
-          )}
-        </p>
+        <div className="tl-empty-box">
+          <p className="tl-empty">
+            {emptyText ?? (
+              s.key === 'act'
+                ? '没有要你处理的'
+                : s.key === 'running'
+                  ? '现在没有在做的'
+                  : s.key === 'found'
+                    ? '没有找到匹配的话题'
+                    : s.key === 'group'
+                      ? '这个群里还没有话题'
+                      : '还没有话题。发一句要办的事，或找管家聊一聊'
+            )}
+          </p>
+          {s.key === 'recent' || s.key === 'loose' ? (
+            <div className="tl-empty-acts">
+              <Link to="/new" className="btn sm pri tl-empty-btn">新建话题</Link>
+              <Link to="/butler" className="btn sm tl-empty-btn">和管家说</Link>
+            </div>
+          ) : null}
+        </div>
       )}
     </section>
   );
@@ -560,14 +569,16 @@ const TopicsPage: React.FC = () => {
 
   if (!group && scope === 'butler') return <Navigate to="/butler" replace />;
   if (!data) return null;
-  const found = asks(data, now, tidy);
-  const a = live ? found : { ...found, stuck: [] };
+  const mc = computeMobileBoardCounts(data, now, live, tidy);
+  const a = mc.asks;
   const qKeys: Set<string> = openQuestionKeys(data);
-  const running: SnapshotTopic[] = selectRunningTopics(data, { qKeys, now, live });
+  const running: SnapshotTopic[] = mc.running;
   const toneFor = (t: SnapshotTopic): ToneKey => selectTopicView(t, { qKeys, now, live }).tone;
   const wordFor = (t: SnapshotTopic): string => selectTopicView(t, { qKeys, now, live }).word;
-  // 电脑上这一页照旧平铺、按最近（侧栏已经按专项分好了）
-  const shape: ListShape = desktop ? {} : { layout, sort, projectOrder: order.projects };
+  // 电脑上这一页照旧平铺、按最近（侧栏已经按专项分好了）；计数与首页、底栏共享 computeMobileBoardCounts 口径
+  const shape: ListShape = desktop
+    ? { unread: mc.unread }
+    : { layout, sort, projectOrder: order.projects, unread: mc.unread };
   const view = topicsView(data, a, running, filter, query, toneFor, wordFor, group, shape);
   // 搜索态合并近期与更早命中进同一组（近期在前、更早在后，不单列历史分组）
   const sections: ListSection[] = q && view.sections.length === 1 && view.sections[0].key === 'found'
@@ -646,12 +657,13 @@ const TopicsPage: React.FC = () => {
         <Head
           title={`# ${groupName(chat)}`}
           sub={`${(view.sections[0]?.rows.length ?? 0) + olderBrowseRows.length} 个话题${chat?.space === 'external' ? ' · 外部群' : chat?.space === 'personal' ? ' · 个人群' : ''}`}
-          back={desktop ? undefined : '/lobby'}
+          back={desktop ? undefined : '/'}
           right={chat?.open_url ? <a className="btn sm" href={chat.open_url} target="_blank" rel="noreferrer">在飞书打开</a> : undefined}
         />
       ) : (
-        <Head title="全部话题" sub={`${formatCount(allTotal)} 个`} back={desktop ? undefined : '/lobby'} right={laySwitch} />
+        <Head title="全部话题" sub={`${formatCount(allTotal)} 个`} back={desktop ? undefined : '/'} right={laySwitch} />
       )}
+      {!desktop ? <MobileOfflineSlot /> : null}
       <div className="tl-page" ref={scroller}>
         <div className="tl-top">
           <form className="tl-search" role="search" onSubmit={submit}>

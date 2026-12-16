@@ -1,7 +1,7 @@
 import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { BookOpen, ChevronLeft, ChevronRight, ExternalLink, FolderInput, FolderOutput, Globe, Link2, ListOrdered, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Share2, UserPlus } from 'lucide-react';
+import { BookOpen, ChevronLeft, ChevronRight, ExternalLink, FolderInput, FolderOutput, Globe, Link2, ListOrdered, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Search, Share2, UserPlus, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { BrowserControl, SnapshotProject, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useBrowserTopicSession } from '@client/src/hooks/use-browser';
@@ -10,6 +10,7 @@ import { turnsKey, useCatalogRow, useSettings, useSnapshot, useSnapshotLive, use
 import { shortTime } from './format';
 import { Conversation, useReadonlyStop } from './Conversation';
 import { Head } from './Shell';
+import { MobileOfflineSlot } from './OfflineBar';
 import { clearInvalidLastWorkPath, makeWorkTab } from './workTabs';
 import { focusedPaneOf, openBrowserTabBeside, paneTargetPath, setWorkTabTitle } from './splitLayout';
 import { Pill } from './ui';
@@ -62,7 +63,6 @@ import {
   ScopeAutonomyIcon,
   TopicAutonomyChip,
   TopicAutonomyInlinePanel,
-  TopicAutonomyMobileTrigger,
   useTopicAutonomySummary,
 } from './AutonomyScopeControl';
 import { NoteSheet } from './NoteSheet';
@@ -147,20 +147,30 @@ const TopicHead: React.FC<{
   const [renaming, setRenaming] = useState<boolean>(false);
   const [roundsOpen, setRoundsOpen] = useState<boolean>(false);
   const [autonomyInMore, setAutonomyInMore] = useState<boolean>(false);
+  const [moveInMore, setMoveInMore] = useState<boolean>(false);
+  const [moveQuery, setMoveQuery] = useState<string>('');
   const topicKey: string = t?.key ?? '';
   const overlayOps = useTopicOverlayOps(topicKey);
-  const v43 = useV43TopicEntries(topicKey, !desktop);
+  // 手机端按需拉取话题规矩：仅打开「⋯」抽屉时请求，不在每次进入话题页时多发一条接口
+  const v43 = useV43TopicEntries(topicKey, !desktop && moreOpen);
   const ruleCount: number = useMemo(() => (Array.isArray(v43) ? briefOf(v43).total : 0), [v43]);
   const rounds: Round[] = useMemo(() => (moreOpen && !desktop ? groupRounds(turns, t?.round ?? 0).filter((r: Round) => !r.event) : []), [moreOpen, desktop, turns, t?.round]);
   const proj: SnapshotProject | undefined = t?.project_key ? snap?.projects.find((p: SnapshotProject) => p.key === t.project_key) : undefined;
+  const projTopicTotal: number = useMemo(() => {
+    if (!proj || !snap) return 0;
+    const recent: number = snap.topics.filter((x: SnapshotTopic) => x.kind === 'topic' && x.project_key === proj.key).length;
+    return recent + (proj.older_topic_count ?? 0);
+  }, [proj, snap]);
   const topicAutonomy = useTopicAutonomySummary(t, proj);
   useEffect(() => {
     setMoreOpen(false);
     setRenaming(false);
     setRoundsOpen(false);
     setAutonomyInMore(false);
+    setMoveInMore(false);
+    setMoveQuery('');
   }, [topicKey]);
-  if (!t) return <Head title="话题" back="/lobby" />;
+  if (!t) return <Head title="话题" back="/" />;
   // 共用操作判定（cv/actions.ts）：桌面与手机页头 ⋯ 保持同一套可见性与动作集合
   const tFlags = topicActionFlags(t, caps, snap?.projects ?? []);
   const pin = tFlags.pin ? <PinButton t={t} className="btn sm a-hpin" label={desktop} /> : null;
@@ -242,6 +252,14 @@ const TopicHead: React.FC<{
           </span>
         </>
       ) : null}
+      {topicAutonomy.eligible && topicAutonomy.view && topicAutonomy.view.ownMode !== 'inherit' ? (
+        <>
+          <span className="m-conv-sub-sep">·</span>
+          <span className={`aut-m-sub-tag tone-${topicAutonomy.view.tone}`} data-testid="mobile-topic-autonomy-tag">
+            {topicAutonomy.chipLabel}
+          </span>
+        </>
+      ) : null}
       <TopicWakeHeadChip topic={t} compact />
     </>
   );
@@ -258,15 +276,26 @@ const TopicHead: React.FC<{
             {meta ? <span className="m-conv-exp-sub">{meta}</span> : null}
           </div>
           {proj ? (
-            <Link
-              to={`/projects/${encodeURIComponent(proj.key)}`}
-              className="m-conv-proj-link"
-              data-testid="mobile-proj-jump"
-              onClick={close}
-            >
-              <span className="m-conv-proj-link-tx">返回专项：{proj.title}</span>
-              <ChevronRight size={16} aria-hidden="true" />
-            </Link>
+            <div className="m-conv-proj-row">
+              <Link
+                to={`/projects/${encodeURIComponent(proj.key)}/topics`}
+                className="m-conv-proj-link"
+                data-testid="mobile-proj-topics-jump"
+                onClick={close}
+              >
+                <span className="m-conv-proj-link-tx">同专项话题（{projTopicTotal}）</span>
+                <ChevronRight size={16} aria-hidden="true" />
+              </Link>
+              <Link
+                to={`/projects/${encodeURIComponent(proj.key)}`}
+                className="m-conv-proj-link"
+                data-testid="mobile-proj-jump"
+                onClick={close}
+              >
+                <span className="m-conv-proj-link-tx">专项负责人</span>
+                <ChevronRight size={16} aria-hidden="true" />
+              </Link>
+            </div>
           ) : null}
         </>
       );
@@ -282,7 +311,14 @@ const TopicHead: React.FC<{
     setRenaming(false);
     setRoundsOpen(false);
     setAutonomyInMore(false);
+    setMoveInMore(false);
+    setMoveQuery('');
   };
+  const moveQueryTrim: string = moveQuery.trim().toLowerCase();
+  const filteredMoveTargets: SnapshotProject[] = moveQueryTrim
+    ? tFlags.moveTargets.filter((p: SnapshotProject) => p.title.toLowerCase().includes(moveQueryTrim))
+    : tFlags.moveTargets;
+  const mobileBackFallback: string = t.project_key ? `/projects/${encodeURIComponent(t.project_key)}/topics` : '/';
   return (
     <>
       <Head
@@ -290,7 +326,7 @@ const TopicHead: React.FC<{
         mSub={mobileSub}
         mExpand={mobileExpand}
         mExpandLabel={proj ? '展开完整标题与所属专项' : '展开完整标题'}
-        back={desktop ? undefined : '/lobby'}
+        back={desktop ? undefined : mobileBackFallback}
         tags={t.number ? <TopicBadge number={t.number} /> : undefined}
         badge={desktop ? badgeEl : undefined}
         right={
@@ -381,8 +417,6 @@ const TopicHead: React.FC<{
                   <Globe aria-hidden="true" />
                   <span>接手</span>
                 </button>
-              ) : topicAutonomy.eligible ? (
-                <TopicAutonomyMobileTrigger topic={t} project={proj} />
               ) : null}
               <button
                 type="button"
@@ -399,8 +433,21 @@ const TopicHead: React.FC<{
           )
         }
       />
+      {!desktop ? <MobileOfflineSlot /> : null}
       {!desktop ? (
-        <Sheet open={moreOpen} onClose={closeMore} title={autonomyInMore ? '话题托管设置' : t.number ? `T${t.number} ${mobileTitle}` : mobileTitle}>
+        <Sheet
+          open={moreOpen}
+          onClose={closeMore}
+          title={
+            autonomyInMore
+              ? '话题托管设置'
+              : moveInMore
+                ? '更换所属专项'
+                : t.number
+                  ? `T${t.number} ${mobileTitle}`
+                  : mobileTitle
+          }
+        >
           {autonomyInMore && topicAutonomy.eligible ? (
             <div className="aut-sheet-sub" data-testid="topic-more-autonomy-panel">
               <button
@@ -412,6 +459,77 @@ const TopicHead: React.FC<{
                 <span>返回更多操作</span>
               </button>
               <TopicAutonomyInlinePanel topic={t} project={proj} onDone={closeMore} onNavigateSettings={closeMore} />
+            </div>
+          ) : moveInMore && tFlags.move ? (
+            <div className="aut-sheet-sub m-move-sub" data-testid="topic-more-move-panel">
+              <button
+                type="button"
+                className="aut-sheet-back"
+                onClick={() => {
+                  setMoveInMore(false);
+                  setMoveQuery('');
+                }}
+              >
+                <ChevronLeft aria-hidden="true" />
+                <span>返回更多操作</span>
+              </button>
+              {tFlags.moveTargets.length >= 8 ? (
+                <div className="m-proj-search m-move-search">
+                  <Search aria-hidden="true" />
+                  <input
+                    type="search"
+                    value={moveQuery}
+                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => setMoveQuery(e.target.value)}
+                    placeholder="搜目标专项名"
+                    aria-label="搜索目标专项"
+                    data-testid="topic-more-move-search"
+                  />
+                  {moveQuery ? (
+                    <button
+                      type="button"
+                      className="m-proj-search-x"
+                      aria-label="清空搜索"
+                      onClick={() => setMoveQuery('')}
+                    >
+                      <X aria-hidden="true" />
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+              <div className="tm-list">
+                {tFlags.moveOut ? (
+                  <button
+                    type="button"
+                    className="tm-item"
+                    data-testid="topic-more-move-out"
+                    onClick={() => {
+                      moveTopicToProject(qc, t, null);
+                      closeMore();
+                    }}
+                  >
+                    <FolderOutput aria-hidden="true" />
+                    <span className="tm-item-tx"><span>移出专项（转为独立话题）</span></span>
+                  </button>
+                ) : null}
+                {filteredMoveTargets.map((targetProj: SnapshotProject) => (
+                  <button
+                    key={targetProj.key}
+                    type="button"
+                    className="tm-item"
+                    data-testid="topic-more-move-in"
+                    onClick={() => {
+                      moveTopicToProject(qc, t, targetProj.key, targetProj.title);
+                      closeMore();
+                    }}
+                  >
+                    <FolderInput aria-hidden="true" />
+                    <span className="tm-item-tx"><span>归入「{targetProj.title}」</span></span>
+                  </button>
+                ))}
+                {moveQueryTrim && filteredMoveTargets.length === 0 ? (
+                  <p className="m-move-empty">没有找到匹配的专项</p>
+                ) : null}
+              </div>
             </div>
           ) : (
           <>
@@ -533,38 +651,19 @@ const TopicHead: React.FC<{
               </button>
             ) : null}
             {tFlags.move && (tFlags.moveOut || tFlags.moveTargets.length > 0) ? (
-              <>
-                <div className="tm-grp-lbl">调整专项归属</div>
-                {tFlags.moveOut ? (
-                  <button
-                    type="button"
-                    className="tm-item"
-                    data-testid="topic-more-move-out"
-                    onClick={() => {
-                      moveTopicToProject(qc, t, null);
-                      closeMore();
-                    }}
-                  >
-                    <FolderOutput aria-hidden="true" />
-                    <span className="tm-item-tx"><span>移出专项</span></span>
-                  </button>
-                ) : null}
-                {tFlags.moveTargets.map((proj: SnapshotProject) => (
-                  <button
-                    key={proj.key}
-                    type="button"
-                    className="tm-item"
-                    data-testid="topic-more-move-in"
-                    onClick={() => {
-                      moveTopicToProject(qc, t, proj.key, proj.title);
-                      closeMore();
-                    }}
-                  >
-                    <FolderInput aria-hidden="true" />
-                    <span className="tm-item-tx"><span>归入「{proj.title}」</span></span>
-                  </button>
-                ))}
-              </>
+              <button
+                type="button"
+                className="tm-item"
+                data-testid="topic-more-move-open"
+                onClick={() => setMoveInMore(true)}
+              >
+                <FolderInput aria-hidden="true" />
+                <span className="tm-item-tx">
+                  <span>更换所属专项</span>
+                  <span className="tm-item-sub">{proj ? `当前：${proj.title}` : '当前：独立话题'}</span>
+                </span>
+                <ChevronRight className="tm-item-chev" aria-hidden="true" />
+              </button>
             ) : null}
             {tFlags.copyLink ? (
               <button

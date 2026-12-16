@@ -920,7 +920,8 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
   assert.match(scopeControl, /topic-mobile-autonomy-btn/u);
   assert.match(scopeControl, /project-autonomy-chip/u);
   assert.match(topicPage, /TopicAutonomyChip/u);
-  assert.match(topicPage, /TopicAutonomyMobileTrigger/u);
+  assert.doesNotMatch(topicPage, /TopicAutonomyMobileTrigger/u, '手机子话题顶栏去掉冗余盾牌钮，腾出标题宽度');
+  assert.match(topicPage, /mobile-topic-autonomy-tag/u, '非默认托管态在手机子话题副文展示轻标签');
   assert.match(topicPage, /topic-more-autonomy/u);
   assert.match(topicHeadMore, /TopicAutonomyInlinePanel/u);
   assert.match(projectPage, /ProjectAutonomyChip/u);

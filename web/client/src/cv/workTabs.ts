@@ -214,14 +214,13 @@ export function isRestorableWorkPath(path: string): boolean {
   return true;
 }
 
-/** 手机冷启动进入根路径 `/` 时的落页决策（纯函数，供单测）：
- *  - 新设备首次打开或上次停在非看板路由：默认进入手机一级「消息」大厅 `/lobby`；
- *  - 上次明确停在看板 `/` 并刷新：留在看板 `/`；
- *  - 带参数、锚点或深链直接进入具体会话/页面：保持原路由不跳转。 */
-export function resolvePhoneBootRoute(pathname: string, search: string, hash: string, savedPath: string | null): string | null {
-  if (pathname !== '/' || search || hash) return null;
-  if (savedPath === '/') return null;
-  return '/lobby';
+/** 手机冷启动进入根路径或旧路径时的落页决策（纯函数，供单测）：
+ *  - 根路径 `/` 直接停留统一手机「首页」，不再重定向 `/lobby`；
+ *  - 旧书签或外链进入 `/lobby` 时静默归并到 `/`；
+ *  - 其余深链保持原路由不跳转。 */
+export function resolvePhoneBootRoute(pathname: string, search: string, hash: string, _savedPath?: string | null): string | null {
+  if (pathname === '/lobby') return `/${search}${hash}`;
+  return null;
 }
 
 /* ---------- 单个分组内一列标签的纯函数 ---------- */

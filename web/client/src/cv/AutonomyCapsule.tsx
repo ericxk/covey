@@ -55,7 +55,10 @@ const CapsuleIcon: React.FC<{ tone: AutonomyCapsuleView['tone']; v2: boolean; cl
   return <ShieldCheck className={className} aria-hidden="true" />;
 };
 
-export const AutonomyCapsule: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
+export const AutonomyCapsule: React.FC<{ compact?: boolean; hideWhenManual?: boolean }> = ({
+  compact = false,
+  hideWhenManual = false,
+}) => {
   const { data } = useSettings();
   const rawCfg = data?.data?.config;
   const config: SettingsConfigPage | null = isConfigPage(rawCfg) ? rawCfg : null;
@@ -108,6 +111,13 @@ export const AutonomyCapsule: React.FC<{ compact?: boolean }> = ({ compact = fal
   const cap = autonomyCapsuleSummary(state, compact);
   const editable: boolean = !state.modeRow || state.modeRow.editable;
   const v2 = state.v2;
+
+  if (hideWhenManual) {
+    const quietManual: boolean = v2
+      ? !v2.paused && !v2.tempActive && v2.heroKind !== 'schedule' && !v2.allowlistEmpty && v2.enabledSchedules.length === 0
+      : state.mode === 'manual';
+    if (quietManual) return null;
+  }
 
   const pickLegacy = (opt: AutonomyOption): void => {
     if (!editable || saving) return;

@@ -7,7 +7,8 @@ import { backStep } from './pageMotion';
 
 /** 返回键：站内有上一页就后退（回到你来的那一页、那个滚动位置）；从链接直接打开的没有上一页，换成页面给的上一级 */
 function goBack(nav: ReturnType<typeof useNavigate>, fallback: string): void {
-  const step = backStep((window.history.state as { idx?: unknown } | null)?.idx, fallback);
+  const normalized: string = fallback === '/lobby' ? '/' : fallback;
+  const step = backStep((window.history.state as { idx?: unknown } | null)?.idx, normalized);
   if ('delta' in step) nav(step.delta);
   else nav(step.to, { replace: true });
 }
