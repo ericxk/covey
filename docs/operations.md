@@ -409,9 +409,10 @@ ssh <host> python3 - --state /absolute/path/to/state < scripts/owner_metrics.py 
 python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR"                                   # 打印日报 JSON
 python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR" --repo /absolute/covey --out /absolute/today.json
 python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR" --hours 48 --scan-only           # 只要巡检结果
+python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR" --attention-only --json         # 只要人参与率，一行 JSON
 ```
 
-数据根默认取状态目录往上两层里带 `install.json`、`harnesses.json` 或 `bridge-services/` 的那个目录，不看 `COVEY_DATA_HOME`（扫别的机器的状态目录时不会串到本机）；`--data-home` 可以直接指定。`--fixed-today` 是今天已经自动修了几个。
+数据根默认取状态目录往上两层里带 `install.json`、`harnesses.json` 或 `bridge-services/` 的那个目录，不看 `COVEY_DATA_HOME`（扫别的机器的状态目录时不会串到本机）；`--data-home` 可以直接指定。`--fixed-today` 是今天已经自动修了几个。`--attention-only` 只算人参与率这一段（别的机器探测时带回的就是它），`--json` 把输出压成一行。
 
 | 看什么 | 从哪读 | 留下什么 |
 | --- | --- | --- |
@@ -421,6 +422,7 @@ python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR" --hours 48 --sc
 | 自动上线 | `<数据根>/auto-release/` 的 `paused.json`、`rollback.json`、`current.json` 的 `rollback` 一步，和每个 `deploy-runs/*-autorelease/rollback.log` | `paused.json` 在就算暂停，读不出也算；`rollback.json`（回滚前写的那次）、时间窗内改过的 `rollback.log`（不管那一轮多早开始，按 `exit=` 看回滚成没成，0 和 4 算成：自动上线写在第二行，先看开头 4 KB，没有再看末尾 4 KB 的最后一个）或当前一轮的回滚步骤，任一个就算回滚过；`rollback.json` 和回滚步骤读不出、没写时间时也按回滚过算。暂停中或回滚过就是上线熔断（`circuit_breaker.paused`）。`auto-release/`、`deploy-runs/` 看不了时写进 `notes`，不让巡检停下 |
 | 内存看门狗 | `<数据根>/bridge-services/memory-guard/events.jsonl` 和轮转出的 `events.1.jsonl` | 按种类、规则和结果计数，最大内存、进程名；只有真杀掉的（`killed`、`kill_pending`，进程群按杀掉的个数）才算进 `kills`。不带命令行和现场文件路径，读不出的行数进 `notes` |
 | 仓库 | `--repo` 给的每个检出的 `git log` | 提交号、时间和脱敏后的标题，按标题里的字眼粗分修 bug 还是加功能；批量合入刷新测试地图、扩展钉核心版本这类自动提交不算，最多 20 条，多的给条数 |
+| 人参与率（`attention`，`covey/core/attention_scan.py`） | 前 14 个整天里改过的 `jobs/` 记录（和任务一样先用索引找），这段时间写过的 `questions/`、`interaction-deliveries/` 记录，`owner-identity.json` 或 `owner-chat.json` 登记的私聊会话，`jobs/archive/` 的清单 | 不管 `--hours`，按北京时间整天算昨天（`yesterday`）、近 7 整天（`last7`）和再往前 7 整天（`prev7`），外加近 7 天每天一行（`daily`）和两段 7 天的差（`change`）。任务是干活话题（64 位话题 id）；负责人和管家房间（其他话题 id）只单列用户发了几条、答了几张卡、插了几次话（`rooms`）。话题第一轮是正常发起（`launches`：用户自己开、管家转述、负责人派活）；之后用户答问题卡、执行中插话（送达的补充，Bridge 自己发的提醒不算）、亲手停止、做完后追话（自己发的或经管家、负责人转述的原话）都算要用户出手。`touched`/`share` 是主指标，四种都算；`strict_touched`/`strict_share` 只算执行中被打断，不含追话。主指标只算私聊里的话题，群聊单列（`group`，群里说话的可能是同事，巡检不读发送人）。每个窗口另给问题卡（按模型声明的类型数题数、选推荐的比例、谁答的、等用户回答的分位数）、追话离上一轮结束多久和集中度、按 Harness 的轮数、卡数和话题数。只读元数据：任务记录不读原话和回复，问题卡不读题面、选项、背景、补充和答案，补充记录不读正文和预览；输出只有计数、比例、日期和固定枚举，没有话题、会话和消息 id。和读任务记录分开另算一个 `--seconds` 时限，没读完的写进 `notes` 并说计数偏少；没有可用的索引时按修改时间找，开得早的话题可能被算成新开，也写进 `notes` |
 
 脱敏统一走 `redact`：先过一遍 `core/text.py` 的 `redact`，再去掉私钥、链接的登录信息和参数（`?` 和 `#` 后面，被截断的半截链接也算）、`Authorization` 和 `Cookie` 的整个值、按名字认的密钥（`X_APP_SECRET=`、`"token": "…"`、`--app-secret …` 这类，前面紧挨中文也认）和按形状认的令牌、飞书的各种 id 和文档 token、网页会话 id、邮箱、绝对路径（仓库模块留仓库内路径，文件留文件名，目录整个去掉；冒号后、Windows 和 `file://` 的也算；带空格的只认引号里的，和 `~`、`/home`、`/Users`、`/mnt`、`/root` 下一段最多三个词的）、IP、手机号和 24 位以上的混合长串。超过 4096 字的一行先在空格处截断，写明后面还有多少字，再处理。
 
