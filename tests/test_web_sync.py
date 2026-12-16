@@ -4171,12 +4171,16 @@ class ProgressAndAnswersTest(WebCase):
                          ("running", 8, None))
 
     def test_a_progress_without_a_task_number_names_none(self):
-        """A record whose job_id is not a whole number above 0 (a hand-written or broken one) gives no ``job_id``: the
-        page then keeps to the topic's state, as an older Covey's progress has it."""
+        """A record whose job_id is not a whole number from 1 to 999999999999 (a hand-written or broken one; the page reads
+        none past it, web/shared/topicView.ts normalizeJobId) gives no ``job_id``: the page then keeps to the topic's
+        state, as an older Covey's progress has it."""
         self.topic(status="running", lines=(("user", "做一下"),))
-        write_job(self.state, f"k-{TOPIC[:4]}", job_id="7")
-        self.sync.push_once(T0)
-        self.assertNotIn("job_id", self.by()[("topic", TOPIC)]["progress"])
+        for at, job_id in enumerate(("7", 10 ** 12, 2 ** 53 + 1)):
+            with self.subTest(job_id=job_id):
+                write_job(self.state, f"k-{TOPIC[:4]}", job_id=job_id)
+                self.sync.collector.touch(TOPIC)
+                self.sync.push_once(T0 + at)
+                self.assertNotIn("job_id", self.by()[("topic", TOPIC)]["progress"])
 
     def test_a_topic_asked_to_stop_says_so_until_its_task_ended(self):
         """T1130: between the stop asked (cancel_requested) and the task's end, the topic's progress and its running turn say ``stopping``

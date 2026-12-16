@@ -60,9 +60,9 @@ from pathlib import Path
 from covey.app.turns import answer_cards
 from covey.app.butler import relay_stops
 from covey.app.artifacts import answer_files
-from covey.app.butler.relay_send import (QUESTION_RELAYS, SKIPPED, channel_send, merge_seconds, messenger_send, record_only,
-                                           record_unsent, relay_path, send_merged, send_once as _send_once,
-                                           take_left as take_left_pending)
+from covey.app.butler.relay_send import (PENDING, QUESTION_RELAYS, SKIPPED, channel_send, left_submitting, merge_seconds,
+                                           messenger_send, record_only, record_unsent, relay_path, send_merged,
+                                           send_once as _send_once, take_left as take_left_pending)
 from covey.app.channels.plain_presenter import resolve_plain_channel
 from covey.app.butler.relay_targets import areas_of, awaited_target, relay_target
 from covey.cards.answer_card import alerts, unfinished_element
@@ -71,8 +71,8 @@ from covey.cards.topic_actions import alone, relay_switch
 from covey.core import background, butler, failure, placement, recovery, turn_source
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import find_job_record, job_field, job_key, jobs_dir, owner_stopped
-from covey.core.run_dir import DONE as RUN_DONE, EXIT as RUN_EXIT, run_dir
-from covey.core.state import read_object
+from covey.core.run_dir import EXIT as RUN_EXIT, STOP_RELAY, run_dir
+from covey.core.state import read_object, write_json
 from covey.core.store import directory_store
 from covey.core.topics import route_message, topic_title
 from covey.core.message_ref import is_feishu_message_id
@@ -80,9 +80,13 @@ from covey.core.trace import stage_notes, with_stage_notes
 
 STOPPED_STATUSES = frozenset({"failed", "cancelled"})
 LATER = "later"  # ``after_turn``'s state of a stopped turn's relay: it goes on a thread of its own (``_stopped``).
-# How long a relay waits for the stopped turn before it in its topic to relay first (``in_order``), and how often it looks.
+# How long a relay waits for the stops before it in its topic to relay first (``in_order``), and how often it looks.
 ORDER_WAIT = 60.0
 ORDER_POLL = 0.5
+# A run directory's STOP_RELAY older than this is left by a runner nobody settled (its relay thread ends within the runner's
+# RELAY_GRACE of 5 minutes, app/turns/runner.py): no relay waits for it.
+STOP_STALE = 10 * 60
+UNDER_WAY = frozenset({"", "submitting", PENDING})  # A relay record's state while its relay may still go: none yet, or going.
 # What a project member's turn the owner waits for relays (``awaited_target``): its question stays the question flow's
 # (app/project/triage.py may hold it for the lead), the rest is relayed as a topic's of the butler is.
 AWAITED = (DONE, STOPPED)
@@ -292,9 +296,11 @@ def settle_missing(state_dir, record, outcome, *, send, profile, log, text=""):
 
 
 def take_left(state_dir, job, *, send, profile, log):
-    """A 做完了 relay of ``job`` left PENDING (relay_send.send_merged) by a task runner that has exited: its window's thread
-    went with it, so the relays of its chat still pending go now (relay_send.take_left). The Bridge's, once the runner is
-    gone (app/turns/detached.py finish_detached, end_stranded). Never raises: the record's state, None for none."""
+    """What of ``job``'s relay its task runner left when it exited, the Bridge's once the runner is gone
+    (app/turns/detached.py finish_detached, end_stranded): its 停住了 left on its thread (``stop_left``), and a 做完了 left
+    PENDING (relay_send.send_merged) whose window's thread went with it, which goes now with the relays of its chat still
+    pending (relay_send.take_left). Never raises: the 做完了's record's state, None for none."""
+    stop_left(state_dir, job, send=send, profile=profile, log=log)
     try:
         if not butler.available():
             return None
@@ -303,6 +309,32 @@ def take_left(state_dir, job, *, send, profile, log):
     except Exception as exc:  # noqa: BLE001 - it goes with the chat's next merged relay
         if log is not None:
             log(f"main relay pending of job #{job_field(job, 'job_id')} not taken: {type(exc).__name__}")
+        return None
+
+
+def stop_left(state_dir, job, *, send, profile, log):
+    """The 停住了 relay ``job``'s task runner sent on a thread (``after_turn`` LATER) and left unfinished when it exited, its
+    wait for that thread cut short (app/turns/runner.py RELAY_GRACE) or the runner killed: STOP_RELAY is still in its run
+    directory. One with no relay record yet goes now (``settle_missing`` from the job's record: nothing for the owner's own
+    stop), one left ``submitting`` may have gone and says ``uncertain`` (relay_send.left_submitting); then the mark goes.
+    Never raises: the relay's state, None without a mark."""
+    try:
+        state = Path(state_dir)
+        key = job_key(str(job_field(job, "message_id")), job_field(job, "job_id"))
+        mark = run_dir(state, key) / STOP_RELAY
+        if not mark.exists():
+            return None
+        try:
+            if read_object(relay_path(state, key)):
+                return left_submitting(state, key, log)
+            if log is not None:
+                log(f"main relay of job #{job_field(job, 'job_id')} left unsent by its task runner: the Bridge sends it")
+            return settle_missing(state, find_job_record(state, key), STOPPED, send=send, profile=profile, log=log)
+        finally:
+            mark.unlink(missing_ok=True)
+    except Exception as exc:  # noqa: BLE001 - the turn's end stands; only its relay is lost
+        if log is not None:
+            log(f"main relay stop of job #{job_field(job, 'job_id')} not settled: {type(exc).__name__}")
         return None
 
 
@@ -433,7 +465,8 @@ def after_turn(delivery, delivered, execution_status, *, messenger, profile, voi
     """app/turns/turn_delivery.py TurnDelivery.deliver's hook once the task card has its last words: the relay of a turn the butler
      started or handed on. Never raises: a failure is a log line, the turn's delivery stands; one before the
     relay's record said ``submitting`` leaves it ``unsent`` (app/butler/relay_send.py record_unsent), never sent later.
-    The answer's optional parts each go without when they cannot be made (``_part``)."""
+    The answer's optional parts each go without when they cannot be made (``_part``). The relay's state as ``relay``
+    says it, or LATER for a stop that goes on a thread of its own (``_stopped``); the caller reads none of it."""
     job, turn = delivery.job, delivery.turn
     log = getattr(getattr(delivery, "runtime", None), "log", None)
     outcome = None
@@ -456,6 +489,8 @@ def after_turn(delivery, delivered, execution_status, *, messenger, profile, voi
             if outcome == WAITING:
                 return "plain_asked"
             send = channel_send(runtime, plain_route[0], plain_route[1])
+            if outcome == STOPPED and owner_stopped(job):
+                return relay(state_dir, job, outcome, send=send, profile=profile, log=log)  # Skipped at once (``relay``).
             facts = _facts(state_dir, job, turn, outcome, text=getattr(delivery, "polished_text", None))
             if outcome == STOPPED:
                 cp_path = job_field(job, "checkpoint_path")
@@ -474,11 +509,23 @@ def after_turn(delivery, delivered, execution_status, *, messenger, profile, voi
             outcome = None
             return None  # The butler's answer went to the top level itself (app/turns/worker.py); nothing to relay.
         send = messenger_send(messenger, profile, voice)
-        if outcome == STOPPED and execution_status == "cancelled":
+        if outcome == STOPPED and owner_stopped(job):
+            # The owner's own stop: nothing goes (``relay`` records it skipped), so at once, with no thread and no wait for
+            # the stops before it.
+            return relay(state_dir, job, outcome, send=send, profile=profile, log=log)
+        runner = getattr(runtime, "runner", None)
+        if outcome == STOPPED and execution_status == "cancelled" and runner is not None:
+            # In a task runner, on a thread once the topic is freed (``_stopped``); its mark (STOP_RELAY) is written first,
+            # before done.json, so the topic's next turn relays after it.
+            mark = Path(runner.directory) / STOP_RELAY
             try:
-                background.start(background.RELAY, _stopped, delivery, outcome, send, profile, log)
-            except RuntimeError:  # No thread to be had: it goes now, as before.
-                return _stopped(delivery, outcome, send, profile, log)
+                write_json(mark, {"job_key": job_key(str(job_field(job, "message_id")), job_field(job, "job_id")),
+                                  "at": time.time()}, ensure_ascii=False)
+                background.start(background.RELAY, _stopped, delivery, outcome, send, profile, log, mark)
+            except (OSError, RuntimeError) as exc:  # No mark or no thread to be had: it goes now, as before.
+                if log is not None:
+                    log(f"main relay of job #{job_field(job, 'job_id')} goes before its topic is freed: {type(exc).__name__}")
+                return _stopped(delivery, outcome, send, profile, log, mark)
             return LATER
         facts = _facts(state_dir, job, turn, outcome, text=getattr(delivery, "polished_text", None))
         record = None
@@ -526,12 +573,14 @@ def after_turn(delivery, delivered, execution_status, *, messenger, profile, voi
         return None
 
 
-def _stopped(delivery, outcome, send, profile, log):
-    """``after_turn``'s relay of a stopped turn, on a thread of its own (core/background.py RELAY) that the task runner waits
-    for only once its topic is freed (app/turns/runner.py _finish): the card links the T numbers it names, which reads the
-    topic.json of every topic of the chat, and on a slow network disk that took 30 s and more (2026-12) while the topic
-    stayed 在做 and its next turn waited. The task card says 已停止 before; the relay still goes before the next turn's
-    (``in_order``). The record's state; never raises, as ``after_turn``."""
+def _stopped(delivery, outcome, send, profile, log, mark):
+    """``after_turn``'s relay of a stopped turn, in a task runner on a thread of its own (core/background.py RELAY) that the
+    runner waits for only once its topic is freed (app/turns/runner.py _finish): the card links the T numbers it names,
+    which reads the topic.json of every topic of the chat, and on a slow network disk that took 30 s and more (2026-12)
+    while the topic stayed 在做 and its next turn waited. The task card says 已停止 before; the relay still goes after the
+    stops before it and before the next turn's (``in_order``). Its ``mark`` (STOP_RELAY in the run directory) goes once
+    the relay is through, sent or not; one the runner's exit left is the Bridge's (``stop_left``). The record's state;
+    never raises, as ``after_turn``."""
     job, state_dir = delivery.job, delivery.ctx.state_dir
     try:
         in_order(state_dir, job, log)
@@ -541,33 +590,62 @@ def _stopped(delivery, outcome, send, profile, log):
         delivery.runtime.log(f"main thread relay of job #{job_field(job, 'job_id')} failed: {type(exc).__name__}: {exc}")
         _unsent(state_dir, job, outcome, exc, log)
         return None
+    finally:
+        try:
+            mark.unlink(missing_ok=True)
+        except OSError as exc:  # Its record says how it went: the next turns wait for that, not for the mark.
+            if log is not None:
+                log(f"main relay mark of job #{job_field(job, 'job_id')} not removed: {type(exc).__name__}")
+
+
+def turn_number(value) -> int:
+    """A job record's ``job_id`` as a positive number, 0 for anything else (core/jobs.py newest_turn reads it so)."""
+    text = str(value if value is not None else "")
+    return int(text) if text.isascii() and text.isdigit() else 0
+
+
+def stop_under_way(state_dir, key) -> bool:
+    """Whether the stopped turn ``key``'s relay is still on its runner's thread (``_stopped``): its run directory has
+    STOP_RELAY, written less than STOP_STALE ago, its runner has not exited (exit.json: then the Bridge settles it,
+    ``stop_left``), and its relay record says nothing yet or that it is going (UNDER_WAY: ``submitting`` is written before
+    the send, which may still be under way)."""
+    directory = run_dir(Path(state_dir), key)
+    mark = read_object(directory / STOP_RELAY)
+    at = mark.get("at")
+    if not mark or not isinstance(at, (int, float)) or isinstance(at, bool) or time.time() - at > STOP_STALE:
+        return False
+    if (directory / RUN_EXIT).exists():
+        return False
+    return str(read_object(relay_path(state_dir, key)).get("state") or "") in UNDER_WAY
 
 
 def in_order(state_dir, job, log) -> None:
-    """Wait for the turn before ``job``'s in its topic to relay its stop first: that relay goes once its topic is freed
-    (``_stopped``), and on a slow disk this turn may end before it went, its relay then above the stop of the turn before it.
-    Only while that turn was stopped, its relay record is not written yet and its task runner has not exited (done.json, no
-    exit.json); at most ORDER_WAIT seconds, then this one goes and the log says so. A record that cannot be read waits for
+    """Wait for the stops before ``job``'s in its topic whose relays are still on their runners' threads
+    (``stop_under_way``) to go first: on a slow disk this turn may end before they went, its relay then above them. The
+    turns before it are its topic's records of a smaller number, but not a message merged into a turn as its supplement
+    nor a job that never ran (core/jobs.py newest_turn), stopped (``cancelled``), each looked at from the newest; all of
+    them at most ORDER_WAIT seconds, then this one goes and the log says so. A record that cannot be read waits for
     nothing."""
     try:
-        state, mine = Path(state_dir), int(job_field(job, "job_id") or 0)
+        state, mine = Path(state_dir), turn_number(job_field(job, "job_id"))
+        if not mine:
+            return
         rows = directory_store(jobs_dir(state)).query(topic_id=job_field(job, "topic_id"),
                                                       chat_id=job_field(job, "chat_id"), readonly=True)
-        earlier = [record for _, record in rows if 0 < int(record.get("job_id") or 0) < mine]
-        before = max(earlier, key=lambda record: int(record["job_id"]), default=None)
-        if before is None or before.get("status") != "cancelled":
-            return
-        key = job_key(str(before.get("message_id") or ""), before["job_id"])
-        directory = run_dir(state, key)
+        stops = sorted((record for _, record in rows
+                        if record.get("status") == "cancelled" and not record.get("merged_into_job_id")
+                        and not record.get("never_started") and 0 < turn_number(record.get("job_id")) < mine),
+                       key=lambda record: turn_number(record.get("job_id")), reverse=True)
         deadline = time.monotonic() + ORDER_WAIT
-        while (not read_object(relay_path(state, key)) and (directory / RUN_DONE).exists()
-               and not (directory / RUN_EXIT).exists()):
-            if time.monotonic() >= deadline:
-                if log is not None:
-                    log(f"main relay of job #{mine} goes before the stop of job #{before['job_id']}: "
-                        f"waited {ORDER_WAIT:g} s")
-                return
-            time.sleep(ORDER_POLL)
+        for record in stops:
+            key = job_key(str(record.get("message_id") or ""), record.get("job_id"))
+            while stop_under_way(state, key):
+                if time.monotonic() >= deadline:
+                    if log is not None:
+                        log(f"main relay of job #{mine} goes before the stop of job #{record.get('job_id')}: "
+                            f"waited {ORDER_WAIT:g} s")
+                    return
+                time.sleep(ORDER_POLL)
     except (OSError, ValueError, TypeError) as exc:
         if log is not None:
             log(f"main relay order of job #{job_field(job, 'job_id')} not looked at: {type(exc).__name__}")

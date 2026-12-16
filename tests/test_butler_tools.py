@@ -567,6 +567,26 @@ class HandlerTest(unittest.TestCase):
         self.assertNotIn("T6", self.call("topics_list", group="recent")["text"])
         self.assertEqual(job_archive.archived_count(self.state), 1)
 
+    def test_an_archived_topic_not_listed_has_its_topic_json_read_only_to_match_a_query(self):
+        """With no query an archived topic past the limit only counts: its topic.json is read for its row alone."""
+        from covey.core import job_archive
+        from covey.core.jobs import job_file, read_job_record
+        self.topic("f6" * 16, 6, "旧账", jobs=[(1, {"status": "done", "final_text": "对完了"})])
+        self.topic("a7" * 16, 7, "新账", jobs=[(2, {"status": "done", "final_text": "对好了"})])
+        path = job_file(self.state, "f6f6f6-1")
+        self.assertTrue(job_archive.archive_one(self.state, path.name, job_archive.month_of(read_job_record(path)), lambda current: True))
+        read, real = [], butler_tools.topic_data
+
+        def counted(env, topic_id):
+            read.append(topic_id)
+            return real(env, topic_id)
+        with mock.patch.object(butler_tools, "topic_data", counted):
+            self.assertEqual(self.call("topics_list", group="all", limit=1)["data"], {"total": 2, "shown": 1})
+            self.assertNotIn("f6" * 16, read)
+            read.clear()
+            self.assertEqual(self.call("topics_list", group="all", query="旧账")["data"]["total"], 1)
+            self.assertIn("f6" * 16, read)
+
     def test_another_chats_topic_is_not_found(self):
         self.topic("e5" * 16, 5, "别人的", chat="oc_other", jobs=[(1, {"status": "done"})])
         for ref in ("T5", "e5" * 16):

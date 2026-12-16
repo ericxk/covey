@@ -86,15 +86,17 @@ def _background(before: set) -> list:
 def _wait_background(before: set, *, uploads=True) -> None:
     """Uploads and card updates the job started finish before the process ends; ``uploads`` False:
     all but the uploads, a relay waiting for others (RELAY) and the reply's 实查 (FACT_CHECK), which do not hold the
-    topic."""
+    topic. Each for at most its own grace from the start of this wait, the shortest grace first: a thread of a longer one
+    waited for first never leaves one of a shorter one no wait at all."""
+    def grace(thread):
+        return (UPLOAD_GRACE if thread.name == UPLOAD else FACT_GRACE if thread.name == FACT_CHECK
+                else RELAY_GRACE if thread.name == RELAY else min(UPDATE_GRACE, UPLOAD_GRACE))
+
     started = time.monotonic()
-    for thread in _background(before):
+    for thread in sorted(_background(before), key=grace):
         if not uploads and thread.name in (UPLOAD, RELAY, FACT_CHECK):
             continue
-        elapsed = time.monotonic() - started
-        limit = (UPLOAD_GRACE if thread.name == UPLOAD else FACT_GRACE if thread.name == FACT_CHECK
-                 else RELAY_GRACE if thread.name == RELAY else min(UPDATE_GRACE, UPLOAD_GRACE))
-        thread.join(max(0.0, limit - elapsed))
+        thread.join(max(0.0, started + grace(thread) - time.monotonic()))
 
 
 def interrupt(job) -> None:

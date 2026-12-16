@@ -21,7 +21,7 @@ from covey.cards.relay_card import CARD_TEXT_BYTES, DONE, STOPPED, WAITING, rela
 from covey.app.turns.turn_delivery import TurnDelivery
 from covey.core import background
 from covey.core.jobs import find_job_record, job_file, job_key, topic_job_records, upsert_job_record
-from covey.core.run_dir import DONE as RUN_DONE, EXIT as RUN_EXIT, run_dir
+from covey.core.run_dir import DONE as RUN_DONE, EXIT as RUN_EXIT, STOP_RELAY, run_dir
 from covey.core.state import read_object, write_json
 from covey.core.topics import message_topic
 
@@ -629,8 +629,9 @@ class DeliverTest(Case):
         super().setUp()
         self.opened("t1", plan={"start": True}, topic_id=TOPIC)
 
-    def deliver(self, job, *, status="done", retry=None, sent=True, artifacts=None, saved=""):
-        """``saved``: the error code of a failed run whose saved reply had been authorized (it goes out all the same)."""
+    def deliver(self, job, *, status="done", retry=None, sent=True, artifacts=None, saved="", runner=False):
+        """``saved``: the error code of a failed run whose saved reply had been authorized (it goes out all the same).
+        ``runner``: delivered in the job's task runner (its run directory, Runtime.runner), not in the Bridge's own process."""
         cards = mock.Mock()
         cards.render_stream_final = lambda job, text, **kwargs: text
         cards.exceeds_stream_card_limit = lambda text: False
@@ -645,7 +646,11 @@ class DeliverTest(Case):
         messenger = mock.Mock()
         messenger.send_message.side_effect = lambda *args, on_sent=None, **kwargs: (on_sent("om_relay"), True)[1]
         voice = SimpleNamespace(key=lambda tag, mid: f"bot-{tag}-{mid}")
-        delivery = TurnDelivery(job, self.ctx, turn, prefix="p", cards=cards, runtime=mock.Mock(),
+        runtime = mock.Mock(runner=None)
+        if runner:
+            runtime.runner = SimpleNamespace(directory=run_dir(self.state, job_key(job.message_id, job.job_id)))
+            runtime.runner.directory.mkdir(parents=True, exist_ok=True)
+        delivery = TurnDelivery(job, self.ctx, turn, prefix="p", cards=cards, runtime=runtime,
                                 artifacts=artifacts or mock.Mock(), questions=mock.Mock(), steering=mock.Mock(),
                                 record_job_state=mock.Mock(), send_text=mock.Mock(return_value=True), retry=retry,
                                 relay=lambda *args: butler_relay.after_turn(*args, messenger=messenger, profile="unit",
@@ -775,11 +780,13 @@ class DeliverTest(Case):
         self.assertNotIn("relay_actions", json.dumps(card))
 
     def test_a_stopped_turns_relay_goes_on_a_thread_the_runner_waits_for_after_freeing_the_topic(self):
-        """Its card reads the topic.json of every topic of the chat for its links (30 s and more on a slow network disk): it
-        goes on a RELAY thread (app/turns/runner.py _finish waits for those only after done.json frees the topic), while
-        TurnDelivery.deliver returns at once; a done turn's goes as before, on the delivering thread."""
+        """Its card reads the topic.json of every topic of the chat for its links (30 s and more on a slow network disk): in
+        a task runner it goes on a RELAY thread (app/turns/runner.py _finish waits for those only after done.json frees the
+        topic), while TurnDelivery.deliver returns at once, its mark (STOP_RELAY) in the run directory meanwhile; in the
+        Bridge's own process, and a done turn's anywhere, as before, on the delivering thread."""
         gate, names = threading.Event(), []
         real = butler_relay.relay
+        mark = run_dir(self.state, job_key("main-t1", 9)) / STOP_RELAY
 
         def held(*args, **kwargs):
             names.append(threading.current_thread().name)
@@ -789,20 +796,37 @@ class DeliverTest(Case):
         with mock.patch.object(butler_relay, "relay", side_effect=held):
             send = self.deliver_unwaited(self.job(progress=SimpleNamespace()), "cancelled")
             send.assert_not_called()  # deliver is back; the relay still waits on its thread.
+            self.assertEqual(read_object(mark)["job_key"], job_key("main-t1", 9))  # Written before done.json.
             gate.set()
             relays_after(before)
         self.assertEqual(names, [background.RELAY])
         send.assert_called_once()
         self.assertEqual(read_object(relay_send.relay_path(self.state, job_key("main-t1", 9)))["state"], "sent")
+        self.assertFalse(mark.exists())  # Through: the topic's next turns wait for it no more.
         names.clear()
         with mock.patch.object(butler_relay, "relay", side_effect=held):
-            self.deliver(self.job(message_id="main-t2", job_id=10, progress=SimpleNamespace()))
-        self.assertEqual(names, [threading.current_thread().name])
+            self.deliver(self.job(message_id="main-t2", job_id=10, progress=SimpleNamespace()), status="cancelled")
+            self.deliver(self.job(message_id="main-t3", job_id=11, progress=SimpleNamespace()), runner=True)
+        self.assertEqual(names, [threading.current_thread().name] * 2)
 
     def deliver_unwaited(self, job, status):
-        """``deliver`` without waiting for a relay on a thread of its own: the delivering thread's view."""
+        """``deliver`` in a task runner without waiting for a relay on a thread of its own: the delivering thread's view."""
         with mock.patch(__name__ + ".relays_after"):
-            return self.deliver(job, status=status)
+            return self.deliver(job, status=status, runner=True)
+
+    def test_the_owners_own_stop_is_recorded_at_once_with_no_thread_and_no_wait(self):
+        """His own stop relays nothing (``relay`` records it skipped): no thread, no mark, no wait for the stops before it;
+        his web page's 停止 is the most common stop of all."""
+        with mock.patch.object(background, "start", wraps=background.start) as start, \
+                mock.patch.object(butler_relay, "in_order") as order:
+            send = self.deliver(self.job(progress=SimpleNamespace(), cancel_requested_by="web"), status="cancelled",
+                                runner=True)
+        self.assertNotIn(background.RELAY, [call.args[0] for call in start.call_args_list])
+        order.assert_not_called()
+        send.assert_not_called()
+        saved = read_object(relay_send.relay_path(self.state, job_key("main-t1", 9)))
+        self.assertEqual((saved["state"], saved["why"]), ("skipped", "owner_stop"))
+        self.assertFalse((run_dir(self.state, job_key("main-t1", 9)) / STOP_RELAY).exists())
 
     def test_a_failed_turn_whose_saved_reply_went_out_relays_that_reply_not_an_empty_stop(self):
         """A review that wrote its whole verdict (不放行) and then lost its connection to Claude was relayed as a red 停住了
@@ -880,36 +904,52 @@ class DeliverTest(Case):
 
 
 class OrderTest(Case):
-    """A topic's relay goes after the 停住了 of the stopped turn before it, which goes on a thread once its topic is freed
-    (butler_relay._stopped): ``in_order`` waits for that one's relay record while its task runner has not exited."""
+    """A topic's relay goes after the 停住了 of the stopped turns before it, which go on threads once their topic is freed
+    (butler_relay._stopped, STOP_RELAY in their run directory meanwhile): ``in_order`` waits for each until its relay
+    record says how it went, or its task runner has exited."""
 
     def setUp(self):
         super().setUp()
-        self.stopped = job_key("main-t1", 9)
-        upsert_job_record(self.state, self.stopped, job_id=9, message_id="main-t1", chat_id=CHAT, topic_id=TOPIC,
-                          status="cancelled", cancel_requested_by="lead")
+        self.stopped = self.stop(9, "main-t1")
         self.runs = run_dir(self.state, self.stopped)
-        self.runs.mkdir(parents=True)
-        write_json(self.runs / RUN_DONE, {"status": "finished"})  # Its topic is freed; its runner still relays.
 
-    def later(self):
-        """``in_order`` of the topic's next turn on a thread: (the thread, an event set once it returned)."""
+    def stop(self, number, message_id, *, relaying=True, at=None):
+        """Job ``number`` of the topic stopped by its lead, its topic freed (done.json); ``relaying``: its relay on its
+        runner's thread (STOP_RELAY, written ``at``, now by default). Its key."""
+        key = job_key(message_id, number)
+        upsert_job_record(self.state, key, job_id=number, message_id=message_id, chat_id=CHAT, topic_id=TOPIC,
+                          status="cancelled", cancel_requested_by="lead")
+        directory = run_dir(self.state, key)
+        directory.mkdir(parents=True)
+        write_json(directory / RUN_DONE, {"status": "finished"})
+        if relaying:
+            write_json(directory / STOP_RELAY, {"job_key": key, "at": time.time() if at is None else at})
+        return key
+
+    def later(self, number=10):
+        """``in_order`` of the topic's turn ``number`` on a thread: (the thread, an event set once it returned)."""
         back = threading.Event()
-        thread = threading.Thread(target=lambda: (butler_relay.in_order(self.state, self.job("main-t2", 10), None),
+        thread = threading.Thread(target=lambda: (butler_relay.in_order(self.state, self.job("main-t2", number), None),
                                                   back.set()), daemon=True)
         thread.start()
         return thread, back
 
-    def test_the_next_turn_waits_for_the_stop_relay_before_it(self):
+    def relayed(self, key, state="sent"):
+        write_json(relay_send.relay_path(self.state, key), {"state": state, "outcome": STOPPED})
+
+    def test_the_next_turn_waits_for_the_stop_relay_before_it_until_it_went(self):
+        """``submitting`` is written before the send, which may still be under way: not yet."""
         with mock.patch.object(butler_relay, "ORDER_POLL", 0.01):
             thread, back = self.later()
             self.assertFalse(back.wait(0.2))  # The stopped turn's relay record is not written yet.
-            write_json(relay_send.relay_path(self.state, self.stopped), {"state": "sent", "outcome": STOPPED})
+            self.relayed(self.stopped, "submitting")
+            self.assertFalse(back.wait(0.2))
+            self.relayed(self.stopped)
             self.assertTrue(back.wait(5))
             thread.join(5)
 
     def test_nor_once_its_runner_exited(self):
-        """A stopped turn whose relay never came (killed, or nothing to relay): its runner's exit ends the wait."""
+        """A stopped turn whose relay its runner's exit cut off: the Bridge sends it then (``stop_left``)."""
         with mock.patch.object(butler_relay, "ORDER_POLL", 0.01):
             thread, back = self.later()
             self.assertFalse(back.wait(0.2))
@@ -923,13 +963,53 @@ class OrderTest(Case):
             butler_relay.in_order(self.state, self.job("main-t2", 10), log)
         self.assertIn("goes before the stop of job #9", log.call_args.args[0])
 
+    def test_every_stop_before_it_still_relaying_the_newest_first(self):
+        """Two stops in a row, both relaying on their threads: the next turn's waits for both, not the newest alone."""
+        newer = self.stop(10, "main-t3")
+        with mock.patch.object(butler_relay, "ORDER_POLL", 0.01):
+            thread, back = self.later(11)
+            self.assertFalse(back.wait(0.2))
+            self.relayed(newer)
+            self.assertFalse(back.wait(0.2))  # #9's is still on its way.
+            self.relayed(self.stopped)
+            self.assertTrue(back.wait(5))
+            thread.join(5)
+
+    def test_a_supplement_or_a_job_that_never_ran_between_hides_no_stop(self):
+        """#10 a message merged into #9 as its supplement, #11 taken out of the queue: records of the topic numbered after
+        #9 but no turn of it (core/jobs.py newest_turn), so #12 still waits for #9's stop."""
+        upsert_job_record(self.state, job_key("main-s", 10), job_id=10, message_id="main-s", chat_id=CHAT, topic_id=TOPIC,
+                          status="cancelled", never_started=True, merged_into_job_id=9)
+        upsert_job_record(self.state, job_key("main-q", 11), job_id=11, message_id="main-q", chat_id=CHAT, topic_id=TOPIC,
+                          status="cancelled", never_started=True)
+        log = mock.Mock()
+        with mock.patch.object(butler_relay, "ORDER_WAIT", 0.05), mock.patch.object(butler_relay, "ORDER_POLL", 0.01):
+            butler_relay.in_order(self.state, self.job("main-t2", 12), log)
+        self.assertIn("goes before the stop of job #9", log.call_args.args[0])
+
+    def test_a_record_whose_job_number_is_no_number_is_passed_over(self):
+        upsert_job_record(self.state, job_key("main-x", "7a"), job_id="7a", message_id="main-x", chat_id=CHAT,
+                          topic_id=TOPIC, status="cancelled")
+        log = mock.Mock()
+        with mock.patch.object(butler_relay, "ORDER_WAIT", 0.05), mock.patch.object(butler_relay, "ORDER_POLL", 0.01):
+            butler_relay.in_order(self.state, self.job("main-t2", 10), log)
+        self.assertIn("goes before the stop of job #9", log.call_args.args[0])
+        self.assertEqual(butler_relay.turn_number("7a"), 0)
+        self.assertEqual([butler_relay.turn_number(value) for value in (9, "9", True, None, "²", -3)], [9, 9, 0, 0, 0, 0])
+
     def test_nothing_to_wait_for(self):
-        """A turn before it that did not stop, an earlier stop already relayed, or one in another topic: no wait at all."""
+        """A stop that relays nothing (no mark: a topic the butler never touched, a quiet turn), one whose mark is stale,
+        one relayed already, a turn before it that did not stop, one in another topic: no wait at all."""
         sleep = mock.Mock()
-        with mock.patch.object(butler_relay.time, "sleep", sleep):
+        with mock.patch.object(butler_relay.time, "sleep", sleep), mock.patch.object(butler_relay, "ORDER_WAIT", 0.05):
             butler_relay.in_order(self.state, self.job("main-t0", 8), None)  # No turn before it.
             butler_relay.in_order(self.state, self.job("main-t3", 11, topic="cd" * 16), None)
-            write_json(relay_send.relay_path(self.state, self.stopped), {"state": "skipped", "outcome": STOPPED})
+            (self.runs / STOP_RELAY).unlink()
+            butler_relay.in_order(self.state, self.job("main-t2", 10), None)  # Its runner still waits for its uploads.
+            write_json(self.runs / STOP_RELAY, {"job_key": self.stopped, "at": time.time() - butler_relay.STOP_STALE - 1})
+            butler_relay.in_order(self.state, self.job("main-t2", 10), None)
+            write_json(self.runs / STOP_RELAY, {"job_key": self.stopped, "at": time.time()})
+            self.relayed(self.stopped, "skipped")
             butler_relay.in_order(self.state, self.job("main-t2", 10), None)
             other = "ef" * 16
             upsert_job_record(self.state, job_key("main-o1", 20), job_id=20, message_id="main-o1", chat_id=CHAT,
@@ -953,6 +1033,72 @@ class OrderTest(Case):
             relay(self.state, self.job(cancel_requested_by="lead"), STOPPED, send=send, reason="负责人停下了它")
             thread.join(5)
         self.assertEqual(sent, [job_key("main-t1", 9), job_key("main-t2", 10)])
+
+
+class StopLeftTest(Case):
+    """A stopped turn's relay its task runner left on its thread when it exited (its wait cut off at RELAY_GRACE, or the
+    runner killed: STOP_RELAY still in its run directory) is the Bridge's (``take_left``, app/turns/detached.py
+    finish_detached and end_stranded)."""
+
+    def setUp(self):
+        super().setUp()
+        self.opened("t1", plan={"start": True}, topic_id=TOPIC)
+        self.key = job_key("main-t1", 9)
+        self.record(cancel_requested_by="lead")
+        self.mark = run_dir(self.state, self.key) / STOP_RELAY
+        self.mark.parent.mkdir(parents=True)
+        write_json(self.mark, {"job_key": self.key, "at": time.time()})
+        write_json(self.mark.parent / RUN_EXIT, {"status": "finished"})
+
+    def record(self, **fields):
+        upsert_job_record(self.state, self.key, job_id=9, message_id="main-t1", chat_id=CHAT, topic_id=TOPIC,
+                          status="cancelled", **fields)
+
+    def left(self):
+        send, log = self.send(), mock.Mock()
+        butler_relay.take_left(self.state, self.job(), send=send, profile="unit", log=log)
+        return send, log
+
+    def saved(self):
+        return read_object(relay_send.relay_path(self.state, self.key))
+
+    def test_one_with_no_record_goes_now(self):
+        send, log = self.left()
+        send.assert_called_once()
+        self.assertEqual((self.saved()["state"], self.saved()["outcome"]), ("sent", STOPPED))
+        self.assertFalse(self.mark.exists())
+        self.assertIn("left unsent by its task runner", log.call_args_list[0].args[0])
+
+    def test_one_left_submitting_may_have_gone_and_is_never_sent_again(self):
+        """A project's lead reads ``uncertain`` as a relay that may have reached the owner (project_loop RELAY_TOLD), as it
+        read ``submitting``; the record no longer says a send is under way."""
+        write_json(relay_send.relay_path(self.state, self.key), {"state": "submitting", "outcome": STOPPED,
+                                                                 "job_key": self.key})
+        send, log = self.left()
+        send.assert_not_called()
+        self.assertEqual((self.saved()["state"], self.saved()["error"]), ("uncertain", "runner exited"))
+        self.assertIn("left submitting", log.call_args.args[0])
+        self.assertFalse(self.mark.exists())
+
+    def test_one_through_already_stays_as_it_is(self):
+        write_json(relay_send.relay_path(self.state, self.key), {"state": "sent", "outcome": STOPPED, "job_key": self.key})
+        send, _ = self.left()
+        send.assert_not_called()
+        self.assertEqual(self.saved()["state"], "sent")
+        self.assertFalse(self.mark.exists())
+
+    def test_the_owners_own_stop_is_recorded_skipped(self):
+        self.record(cancel_requested_by="web")
+        send, _ = self.left()
+        send.assert_not_called()
+        self.assertEqual((self.saved()["state"], self.saved()["why"]), ("skipped", "owner_stop"))
+
+    def test_without_a_mark_nothing(self):
+        """A stopped turn that relayed nothing by rule, or did before its topic was freed: nothing to settle."""
+        self.mark.unlink()
+        send, _ = self.left()
+        send.assert_not_called()
+        self.assertEqual(self.saved(), {})
 
 
 class BoardTest(Case):

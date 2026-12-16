@@ -42,6 +42,11 @@ REPOS = "repos.json"  # A task's ``covey repo use`` requests (core/topic_repos.p
 # space), and one line per call of it. A Bridge or runner that does not know them leaves them.
 DEVICE_TURN = "device-turn.json"
 DEVICES = "devices.jsonl"
+# A stopped turn's top-level relay its runner sends on a thread once done.json has freed the topic
+# (app/butler/butler_relay.py after_turn): written before done.json, removed once that relay is through. The topic's next
+# turns relay after it (butler_relay.in_order); one still there when the runner has exited is the Bridge's to settle
+# (butler_relay.stop_left). A Bridge or runner that does not know it leaves it.
+STOP_RELAY = "stop-relay.json"
 OP = re.compile(r"[0-9]+-[0-9a-f]+")
 # A read of a run directory's file that fails (OSError, or JSON cut short: ValueError) while the directory is there is
 # made again after each of these pauses (read_steady): on ByteFuse a read of runner.json that met another process

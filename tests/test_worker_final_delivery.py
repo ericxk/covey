@@ -613,9 +613,17 @@ class ChatFinalDeliveryTest(unittest.TestCase):
             self.assertEqual(find_job_record(harness.ctx.state_dir, "om_msg")["status"], "cancelled")
             self.assertIn("后端停下前的最后一条进展", (root / "job-progress.jsonl").read_text(encoding="utf-8"))
 
-    def stopped_after(self, events):
-        """A turn stopped while its backend ran, after ``events`` (tool events of core/trace.py ToolTrace.accept): how
-        many times its delivery made a diff (core/diff.py finalize_job_diff)."""
+    def stopped_after(self, events, how="asked"):
+        """A turn stopped while its backend ran, after ``events`` (tool events of core/trace.py ToolTrace.accept): (how
+        many times its delivery made a diff, core/diff.py finalize_job_diff; how many times it ran the 仓库出口检查, on:
+        core/repo_check.py after_turn). ``how``: "asked", its card's 停止; "unasked", its backend ended it cancelled with
+        no stop asked for; "policy", its card's 停止 on a turn whose outcome is a policy stop's (core/result.py
+        policy_event)."""
+        from covey.app.turns.turn_delivery import TurnDelivery
+        from covey.core import repo_check
+        from covey.core.process import JobCancelled
+        from covey.core.result import ExecutionOutcome
+
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             harness = FinalDeliveryHarness(root, card_update_ok=True, overflow=False)
@@ -625,27 +633,49 @@ class ChatFinalDeliveryTest(unittest.TestCase):
             def generate_reply(_ctx, job, _session_id, _progress):
                 for event in events:
                     job.tool_trace.accept("tool", {"status": "done", "started_at": 1, "ended_at": 2, **event})
+                if how == "unasked":
+                    raise JobCancelled("后端自己报了取消")
                 self.stop(harness, job, record)
                 return RunResult("旧答案不应展示", "sess_new")
 
+            real = TurnDelivery.texts
+
+            def texts(delivery, snapshot):
+                if how == "policy":
+                    delivery.turn.outcome = ExecutionOutcome("cancelled", "policy_refusal", policy_event={
+                        "kind": "refusal", "category": "cyber", "source_model": "", "target_model": "", "scope": "main",
+                        "child_id": "", "response_id": "", "evidence": "refusal_stop"})
+                return real(delivery, snapshot)
+
             harness.app.runs.generate_reply_for_worker = generate_reply
-            with mock.patch("covey.app.turns.turn_delivery.finalize_job_diff") as diffed:
+            with mock.patch("covey.app.turns.turn_delivery.finalize_job_diff") as diffed, \
+                    mock.patch.object(TurnDelivery, "texts", texts), \
+                    mock.patch.object(repo_check, "enabled", return_value=True), \
+                    mock.patch.object(repo_check, "after_turn", return_value="") as checked:
                 harness.run(job)
             self.assertEqual(find_job_record(harness.ctx.state_dir, "om_msg")["status"], "cancelled")
-            return diffed.call_count
+            return diffed.call_count, checked.call_count
 
     def test_a_stop_before_the_turn_did_anything_makes_no_diff(self) -> None:
         """Stopped before its first step, or after reading only (the workspace as it found it): no git for a diff that
-        cannot be there, which held the stop's end and the topic's next turn up seconds on the network disk."""
-        self.assertEqual(self.stopped_after([]), 0)
+        cannot be there, which held the stop's end and the topic's next turn up seconds on the network disk. Nor a
+        仓库出口检查: with no diff it read as nothing written and cleared the topic's hits of before."""
+        self.assertEqual(self.stopped_after([]), (0, 0))
         self.assertEqual(self.stopped_after([{"id": "r1", "name": "read", "detail": "/absolute/a.py"},
-                                             {"id": "g1", "name": "grep", "detail": "TODO"}]), 0)
+                                             {"id": "g1", "name": "grep", "detail": "TODO"}]), (0, 0))
 
     def test_a_stop_after_a_command_or_an_edit_makes_its_diff(self) -> None:
-        self.assertEqual(self.stopped_after([{"id": "e1", "name": "edit", "detail": "/absolute/a.py"}]), 1)
-        self.assertEqual(self.stopped_after([{"id": "b1", "name": "bash", "detail": "make", "exit_code": 0}]), 1)
+        self.assertEqual(self.stopped_after([{"id": "e1", "name": "edit", "detail": "/absolute/a.py"}]), (1, 1))
+        self.assertEqual(self.stopped_after([{"id": "b1", "name": "bash", "detail": "make", "exit_code": 0}]), (1, 1))
         # A tool with no title of its own (an MCP server's) may write anything.
-        self.assertEqual(self.stopped_after([{"id": "m1", "name": "mcp_files_write", "detail": "/absolute/a.py"}]), 1)
+        self.assertEqual(self.stopped_after([{"id": "m1", "name": "mcp_files_write", "detail": "/absolute/a.py"}]), (1, 1))
+
+    def test_only_a_stop_asked_for_and_not_a_policy_stop_skips_the_diff(self) -> None:
+        """A turn its backend ended cancelled with no stop asked for, and a policy stop (it may run again on another model
+        at once, and what it wrote would then be the next run's), still make their diff, though they only read."""
+        reads = [{"id": "r1", "name": "read", "detail": "/absolute/a.py"}]
+        self.assertEqual(self.stopped_after(reads, how="unasked"), (1, 1))
+        self.assertEqual(self.stopped_after(reads, how="policy"), (1, 1))
 
     def test_only_a_stop_asked_for_keeps_cancel_requested_over_running(self) -> None:
         # A SIGTERM or the Bridge's own stop (a hung model request, a loop) records no cancel_requested: a turn they end
@@ -768,6 +798,20 @@ class ChangedNothingTest(unittest.TestCase):
         trace = self.trace()
         trace.agents["a1"] = {"status": "running"}  # A subtask whose steps are not all known here.
         self.assertFalse(changed_nothing(trace))
+
+    def test_a_command_read_as_writing_the_checkpoint_may_write_too(self):
+        """更新检查点 of a command is a reading of its text for the progress line (core/text.py only_names): a redirection or a
+        second command rides along with it unseen."""
+        from covey.core.trace import CHECKPOINT_STEP, changed_nothing, task_trace
+        for command in ("covey checkpoint show > dirty.txt", "mkdir -p new_dir && covey checkpoint add completed x",
+                        "covey checkpoint set '{\"phase\":\"x\"}'"):
+            with self.subTest(command):
+                trace = task_trace()
+                trace.checkpoint = "/state/checkpoints/cp.json"
+                trace.accept("tool", {"status": "done", "started_at": 1, "ended_at": 2, "id": "b", "name": "bash",
+                                      "detail": command})
+                self.assertEqual([step["title"] for step in trace.steps.values()], [CHECKPOINT_STEP])
+                self.assertFalse(changed_nothing(trace))
 
 
 class HandsTest(unittest.TestCase):

@@ -103,6 +103,9 @@ FIRST_SECONDS = 600.0
 PROJECTS_FORCED = 2
 RECEIPT_FILES_KEPT = 8192
 TURNS_KEPT = 100  # The newest turns of a topic that are pushed.
+# The largest task number a progress names (``progress.job_id``): the page reads none past it (web/shared/topicView.ts
+# normalizeJobId).
+MAX_JOB_ID = 999_999_999_999
 KNOWN_RECORD_STATUSES = frozenset({"done", "waiting_user", "cancelled", "failed", "interrupted"})
 # Legacy topic ``state`` text is looked up strictly from the canonical ``tone`` table (core/look.py STATES).
 # ``stuck``/``queued`` map to ``在做`` and ``result`` maps to ``做完`` to stay compatible with older pages and DB queries.
@@ -2300,7 +2303,7 @@ class Collector:
             progress = {**turn_progress.progress(live, now=now or time.time(), history=history_secs),
                         **checkpoint_fields(live, checkpoint=live_cp)}
             job_id = live.get("job_id")
-            if type(job_id) is int and job_id > 0:
+            if type(job_id) is int and 0 < job_id <= MAX_JOB_ID:
                 # Which task the progress is of: a stop asked of one task ends with it, though a queued one takes the topic
                 # over at once and the topic never stops being 在做 (the page keeps its 正在停… to the task it asked).
                 progress["job_id"] = job_id

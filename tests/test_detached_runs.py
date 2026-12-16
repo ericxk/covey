@@ -1597,6 +1597,32 @@ class BridgeSideTests(UnifiedCase):
         self.assertEqual(order, ["done", "relayed"])
         self.assertGreater(dict(joined)["relay-merge"], 60)  # RELAY_GRACE, not UPDATE_GRACE's minute.
 
+    def test_each_background_thread_waits_its_own_grace_the_shortest_first(self):
+        """An upload started first and waited for first (30 minutes) left a stopped turn's relay and a card update no wait
+        at all once it took longer than theirs: each waits until its own grace from the start of the wait is up."""
+        before = set(threading.enumerate())
+        release = threading.Event()
+        threads = [threading.Thread(target=release.wait, args=(10,), name=name, daemon=True)
+                   for name in (background.UPLOAD, background.RELAY, background.CARD_UPDATES)]
+        for thread in threads:
+            thread.start()
+        now, joined = [100.0], []
+
+        def join(thread, timeout=None):  # Each still at work when its wait is up.
+            joined.append((thread.name, timeout))
+            now[0] += timeout
+        try:
+            with mock.patch.object(threading.Thread, "join", join), \
+                    mock.patch.object(task_runner, "time", SimpleNamespace(monotonic=lambda: now[0])):
+                task_runner._wait_background(before)
+        finally:
+            release.set()
+            for thread in threads:
+                thread.join(5)
+        self.assertEqual(joined, [(background.CARD_UPDATES, task_runner.UPDATE_GRACE),
+                                  (background.RELAY, task_runner.RELAY_GRACE - task_runner.UPDATE_GRACE),
+                                  (background.UPLOAD, task_runner.UPLOAD_GRACE - task_runner.RELAY_GRACE)])
+
     def test_a_runner_that_ends_after_its_job_began_is_not_started_again(self):
         app, ctx, job = self.unstarted_job()
         handoffs, recovery, record = self.launches(app, ctx, job, "began")

@@ -32,7 +32,7 @@ from covey.core.channels import SEND_NOT_SENT, SEND_SENT
 from covey.core.failure import HEADLINE_CHARS
 from covey.core.jobs import job_field
 from covey.core.locks import resource_lock
-from covey.core.state import keyed_json_path, read_object, write_json
+from covey.core.state import keyed_json_path, read_for_write, read_object, write_json
 from covey.core.topics import remember_topic_message, route_message
 from covey.feishu.transport import NOT_SENT, SENT, UNCERTAIN
 
@@ -683,6 +683,24 @@ def take_left(state_dir, key, send, profile=None, log=None):
     if log is not None:
         log(f"main relay pending taken job={str(key)[-10:]}: its task runner has exited")
     return take(state_dir, chat, path, key, target, send, made, profile, log)
+
+
+def left_submitting(state_dir, key, log=None):
+    """The relay record of job ``key`` its task runner left ``submitting`` when it exited (killed, or its wait for the
+    relay cut short: app/butler/butler_relay.py stop_left): its send may have gone, so it says ``uncertain`` (never sent
+    again, rule 6) and the log says so; ``submitting`` stays the word of a send under way. The record's state, None
+    without one."""
+    path = relay_path(state_dir, key)
+    with lock(state_dir):
+        saved = read_for_write(path)
+        if saved.get("state") != "submitting":
+            return saved.get("state") or None
+        saved.update(state=UNCERTAIN, error="runner exited", message_id=saved.get("message_id") or "")
+        write_json(path, saved, ensure_ascii=False, indent=1)
+    if log is not None:
+        log(f"main relay state=uncertain outcome={saved.get('outcome')} job={str(key)[-10:]}: "
+            "left submitting by its task runner's exit")
+    return UNCERTAIN
 
 
 def flush_stale(state_dir, send, profile=None, log=None, *, now=None, resolve_send=None):

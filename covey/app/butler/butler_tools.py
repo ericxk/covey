@@ -488,10 +488,11 @@ def archived_rows(env, chat, listed, query, room, unseen, now) -> tuple[list, in
     for topic_id, _ in sorted(job_archive.topics_of(env.state_dir, {chat})[0].items(), key=lambda item: -item[1][1]):
         if topic_id in listed or butler.is_butler_topic(topic_id, chat):
             continue
-        data = topic_data(env, topic_id)
-        if query and query not in " ".join((label(env, topic_id, data), title(env, topic_id),
-                                            str(data.get("workspace_name") or ""))).lower():
-            continue
+        if query:  # Its topic.json only to match: its row (``topic_row``) reads it for itself.
+            data = topic_data(env, topic_id)
+            if query not in " ".join((label(env, topic_id, data), title(env, topic_id),
+                                      str(data.get("workspace_name") or ""))).lower():
+                continue
         count += 1
         if len(rows) < room:
             latest = next(topic_turns(env.state_dir, topic_id), None)

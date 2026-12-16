@@ -334,9 +334,16 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         if job.fact_note:  # What the reply names that was not found here (core/fact_check.py note).
             display_text = f"{display_text.rstrip()}\n\n{job.fact_note}"
         diff = None
-        # A stopped turn that ran nothing able to change a file (core/trace.py changed_nothing) has no diff to show: its git
-        # calls, seconds on a network disk, only held up the stop's end and so the topic's next turn.
-        if snapshot is not None and not (turn.status == "cancelled" and changed_nothing(getattr(job, "tool_trace", None))):
+        # A turn stopped on request (the owner's, a lead's, the guard's: not a policy stop, which may be run again on
+        # another model at once) that ran nothing able to change a file (core/trace.py changed_nothing) has no diff to
+        # show: its git calls, seconds on a network disk, only held up the stop's end and so the topic's next turn. Nor a
+        # 仓库出口检查: with no diff it would read as nothing written and clear the topic's hits of before.
+        if (snapshot is not None and turn.status == "cancelled"
+                and (job.cancel_event.is_set() or job.cancel_requested_by)
+                and getattr(getattr(turn, "outcome", None), "policy_event", None) is None
+                and changed_nothing(getattr(job, "tool_trace", None))):
+            return display_text, delivery_text, question_omitted
+        if snapshot is not None:
             try:
                 # Local artifacts only: diffs are never published to Feishu automatically.
                 diff = finalize_job_diff(snapshot, ctx.state_dir, job)

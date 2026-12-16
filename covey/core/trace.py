@@ -421,10 +421,10 @@ def hands(trace) -> dict:
 
 
 # The steps that change no file (core/protocol.py STEP_TITLES): reading, looking for files and searching them, the web, a
-# question, compacting the context, and writing the checkpoint (the Bridge's own file, never the workspace). A tool with no
-# title here (one of an MCP server, a Harness's own) may write anything.
-READ_ONLY_TITLES = frozenset({"读取文件", "查找文件", "搜索文件", "读取网页", "搜索网页", "等待回答", COMPACT_STEP,
-                              CHECKPOINT_STEP})
+# question, compacting the context. A tool with no title here (one of an MCP server, a Harness's own) may write anything,
+# and so may a command, CHECKPOINT_STEP's too: that title is a reading of its text for the progress line (core/text.py
+# only_names), which a redirection, a second command or a heredoc can hide in.
+READ_ONLY_TITLES = frozenset({"读取文件", "查找文件", "搜索文件", "读取网页", "搜索网页", "等待回答", COMPACT_STEP})
 
 
 def changed_nothing(trace) -> bool:
