@@ -319,7 +319,6 @@
     "core/memory_search.py:_own_weight",
     "core/memory_words.py:_points_only",
     "core/memstore.py:_global_rows",
-    "core/memstore.py:_owner_scope",
     "core/migrate.py:_defaults_files",
     "core/migrate.py:_desk_left",
     "core/migrate.py:_home_left",

@@ -392,6 +392,44 @@ class DecisionTest(Case):
         self.assertTrue(memstore.decisions_path(self.state, "topic", TID).is_file())
 
 
+SHORT_TID = "7a801b44ea877ca86c5028c883edd3cc"  # 32 hex, as the butler's topic: an id a project's could be too.
+
+
+class TopicDecisionTest(Case):
+    """A topic's decision is found and changed by its short code or its ref whatever its topic's id looks like: a topic's id
+    of 32 hex (the butler's) passes core/projects.py valid_id, yet no project has it and the decision is the topic's."""
+
+    def test_found_by_code_or_ref_and_edited_settled_undone_and_superseded_where_it_lives(self):
+        self.assertTrue(projects.valid_id(SHORT_TID))
+        for tid in (SHORT_TID, TID):
+            with self.subTest(len(tid)):
+                made = memstore.add_decision(self.state, scope="topic", owner_key=tid, question="现在部署吗？", answer="先不",
+                                             now=NOW)
+                for key in (made.code, made.code.lower(), made.ref):
+                    self.assertEqual(memstore.find(self.state, key), made, key)
+                edited = memstore.edit(self.state, made.code, title="部署时机", now=NOW + 1)
+                self.assertEqual((edited.ref, edited.scope, edited.owner_key, edited.title), (made.ref, "topic", tid, "部署时机"))
+                token = f"u-settle-{len(tid)}"
+                self.assertEqual(memstore.settle(self.state, made.ref, token=token, now=NOW + 2).status, "done")
+                self.assertEqual(memstore.undo(self.state, token, now=NOW + 3), [made.ref])
+                self.assertEqual(memstore.find(self.state, made.code).status, "active")
+                new = memstore.add_decision(self.state, scope="topic", owner_key=tid, question="现在部署吗？", answer="部署",
+                                            now=NOW + 4)
+                old = memstore.supersede(self.state, made.code, new.code, now=NOW + 5)
+                self.assertEqual((old.status, old.superseded_by), ("done", new.ref))
+                self.assertEqual([e.ref for e in memstore.decisions(self.state, "topic", tid, statuses=("active",))], [new.ref])
+                self.assertFalse(memstore.decisions_path(self.state, "project", tid).exists())  # Nothing went to a project's place.
+
+    def test_a_ref_nobody_has_is_none_and_a_projects_decision_is_still_the_projects(self):
+        memstore.add_decision(self.state, scope="topic", owner_key=SHORT_TID, text="先不部署", now=NOW)
+        for key in (f"decision:{SHORT_TID}:dfffffff", f"project:{SHORT_TID}:dfffffff", f"topic:{SHORT_TID}:dfffffff"):
+            self.assertIsNone(memstore.find(self.state, key), key)
+        mine = memstore.add_decision(self.state, scope="project", owner_key=PID, text="合入 main", now=NOW)
+        self.assertEqual((memstore.find(self.state, mine.code).scope, memstore.find(self.state, mine.ref)), ("project", mine))
+        self.assertEqual(memstore.settle(self.state, mine.code, now=NOW + 1).status, "done")
+        self.assertEqual(memstore.decisions(self.state, "project", PID, statuses=("active",)), [])
+
+
 class QueueTest(Case):
     def test_review_items_once_each_and_their_states(self):
         item = {"type": "learn", "text": "回复先给结论", "suggest": {"kind": "rule", "scope": "global"}, "quote": "先说结论"}

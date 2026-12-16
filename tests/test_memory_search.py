@@ -113,6 +113,23 @@ class ScoreTest(Case):
                                                   "shared"]))
 
 
+class TopicDecisionTest(Case):
+    def test_a_topics_decision_is_the_topics_whatever_its_id_looks_like(self):
+        """A topic's id of 32 hex (the butler's) passes core/projects.py valid_id: its decisions are still the topic's, of the
+        topic's project, and named by their topic ref, as a topic's of 64 hex are."""
+        short = "cd" * 16
+        write_topic(self.state, topic_id=short, topic_number=9, chat_id=CHAT, project=projects.project_field(PID, projects.MEMBER))
+        projects.add_member(self.state, PID, short)
+        for n, (tid, question, query) in enumerate(((TOPIC, "镜像要不要先发预发？", "镜像先发预发吗"),
+                                                    (short, "数据库迁移要不要先停写？", "数据库迁移先停写吗"))):
+            with self.subTest(len(tid)):
+                made = memstore.add_decision(self.state, scope="topic", owner_key=tid, question=question, answer="要",
+                                             now=NOW + n)  # The index is made again when memory/.rev's time moves.
+                [hit] = [hit for hit in self.found(query) if hit["ref"] == made.ref]
+                self.assertEqual((hit["scope"], hit["owner_key"], hit["project"], hit["aliases"]),
+                                 ("topic", tid, PID, [f"topic:{tid}:{made.ref.rsplit(':', 1)[-1]}"]))
+
+
 class ReadersTest(Case):
     def test_who_may_read_what(self):
         self.add("回复主人用中文", kind="rule", scope="global")

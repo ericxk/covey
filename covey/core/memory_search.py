@@ -190,9 +190,9 @@ def build(entries, *, topic_projects=None, usage=None, stamp=()) -> Index:
     topic_projects = topic_projects or {}
     docs = []
     for entry in entries:
-        if entry.scope == "project" or (entry.kind == "decision" and projects.valid_id(entry.owner_key)):
+        if entry.scope == "project":
             project = entry.owner_key
-        elif entry.scope == "topic" or entry.kind == "decision":
+        elif entry.scope == "topic":  # A decision's scope is where it was read from, not a guess from its owner's id.
             project = topic_projects.get(entry.owner_key, "")
         else:
             project = ""
@@ -306,7 +306,7 @@ def _aliases(entry) -> list:
     found = list(entry.aliases)
     if entry.ref.startswith("decision:"):
         _, owner, entry_id = entry.ref.split(":", 2)
-        found.append(f"{'project' if projects.valid_id(owner) else 'topic'}:{owner}:{entry_id}")
+        found.append(f"{entry.scope}:{owner}:{entry_id}")
     return found
 
 

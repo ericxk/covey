@@ -208,6 +208,22 @@ class ReviseTest(Case):
         self.assertTrue(self.revise(key=decision.code, action="retire")["ok"])
         self.assertEqual(memstore.find(self.state, decision.ref).status, "done")
 
+    def test_the_decisions_of_the_butlers_own_topic_are_retired_by_code_or_ref_and_superseded(self):
+        """The butler's topic has an id of 32 hex, one a project's could be (core/projects.py valid_id): its decisions are
+        still found by short code or by ref and settled where they live, in the topic's decisions.jsonl."""
+        butler_topic = "7a801b44ea877ca86c5028c883edd3cc"
+        first, second, third = (memstore.add_decision(self.state, scope="topic", owner_key=butler_topic, text=text)
+                                for text in ("每天定时推送稳定版", "同事机器跟着升级", "插件先不升级"))
+        for entry, key in ((first, first.code), (second, second.ref)):
+            answer = self.revise(key=key, action="retire")
+            self.assertTrue(answer["ok"], answer)
+            self.assertEqual((answer["data"]["code"], memstore.find(self.state, entry.ref).status), (entry.code, "done"))
+        answer = self.revise(key=third.code, action="supersede", text="插件跟着升级")
+        self.assertTrue(answer["ok"], answer)
+        [new] = memstore.decisions(self.state, "topic", butler_topic, statuses=("active",))
+        self.assertEqual((new.text, new.ref, memstore.find(self.state, third.ref).superseded_by), ("插件跟着升级", answer["data"]["ref"],
+                                                                                                    new.ref))
+
     def test_an_unknown_key_a_bad_action_a_missing_text_and_a_refused_text_change_nothing(self):
         self.assertEqual(self.revise(key="ZZZZZ", action="retire")["text"], "没有 ZZZZZ：先用 memory_search 找短码。")
         self.assertFalse(self.revise(key=self.entry.code, action="erase")["ok"])

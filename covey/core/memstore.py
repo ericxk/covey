@@ -802,29 +802,28 @@ def parse_ref(ref) -> tuple[str, str, str]:
     return found.group(1), found.group(2) or "", found.group(3)
 
 
-def _owner_scope(owner_key: str) -> str:
-    """A decision's owner: a project's id (6 to 32 of 0-9a-z), else a topic's."""
-    return "project" if projects.valid_id(owner_key) else "topic"
-
-
 def _exact(state_dir, key: str) -> Entry | None:
-    """The entry whose ref is ``key`` (an answer read as a decision by its project ref too); None for any other key."""
+    """The entry whose ref is ``key`` (an answer read as a decision by its project ref too); None for any other key.
+
+    A decision's ref (``decision:<owner>:<id>``) does not say whether its owner is a project or a topic, and the id alone
+    cannot tell: a topic's id may be one a project's could be (core/projects.py valid_id, 6 to 32 of 0-9a-z; the butler's
+    topic has 32 hex). So it is looked for where it may be, the project of that id first, then the topic: the entry found
+    carries its own ``scope``, what every write after goes by."""
     try:
         store, owner, entry_id = parse_ref(key)
     except ValueError:
         return None
     if store == "global":
-        pool = _global(state_dir)
-    elif store in ("project", "decision") and projects.valid_id(owner):
-        pool = _project(state_dir, owner)
-    elif store in ("topic", "decision"):
-        pool = _topic(state_dir, owner)
-    else:
-        return next((entry for entry in _global(state_dir) if key in entry.aliases), None)
-    if store in ("project", "decision"):  # An answer read as a decision is still found by the project ref a turn named it by.
-        return next((entry for entry in pool if entry.ref == key
-                     or (entry.owner_key == owner and entry.ref.rsplit(":", 1)[-1] == entry_id)), None)
-    return next((entry for entry in pool if entry.ref == key), None)
+        return next((entry for entry in _global(state_dir) if entry.ref == key), None)
+    if store in ("project", "decision") and projects.valid_id(owner):
+        # An answer read as a decision is still found by the project ref a turn named it by.
+        found = next((entry for entry in _project(state_dir, owner) if entry.ref == key
+                      or (entry.owner_key == owner and entry.ref.rsplit(":", 1)[-1] == entry_id)), None)
+        if found is not None or store == "project":
+            return found
+    if store in ("topic", "decision"):
+        return next((entry for entry in _topic(state_dir, owner) if entry.ref == key), None)
+    return next((entry for entry in _global(state_dir) if key in entry.aliases), None)
 
 
 def find(state_dir, key: str) -> Entry | None:
@@ -1070,7 +1069,7 @@ def _update(state_dir, entry: Entry, changes: dict, now: float) -> Entry:
         with shared_file_lock(path):
             _append_line(path, {"v": VERSION, "op": "set", "id": entry_id, "at": now, "fields": fields})
     else:
-        scope = "topic" if store == "topic" or (store == "decision" and _owner_scope(owner) == "topic") else "project"
+        scope = entry.scope  # Where ``find`` found it: a decision's ref alone does not say (``_exact``).
         side, legacy = {}, {}
         for key, value in changes.items():
             if key == "text":
