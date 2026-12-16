@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime
 from dataclasses import dataclass
 
+from covey.cards.answer_card import NBSP, glued
 from covey.cards.elements import grey, md, note, panel_header, plain, section, styled_panel, tag
 from covey.core import daily_briefing as briefings
 from covey.core.channel_ids import is_feishu_open_id
@@ -22,7 +23,7 @@ ICON = "insert-chart_outlined"
 WEEKDAYS = "一二三四五六日"
 SHIPPED_SHOWN = 10  # What went live yesterday, listed at most: a busy day ships dozens of commits.
 MEMBERS_SHOWN, IDLE_SHOWN, MISSING_SHOWN, NOTES_SHOWN = 5, 5, 5, 2
-ATTENTION_SCOPES = {"all": "全员私聊", "local": "本机私聊"}
+ATTENTION_SCOPES = {briefings.SCOPE_ALL: "全员私聊", briefings.SCOPE_LOCAL: "本机私聊"}
 SHIPPED_TAGS = {"bug": ("修复", "green"), "feature": ("新功能", "blue")}
 # What handing the picks to the lead came to (app/project/project_talk.py ``hand_to_lead``'s ``how``; NO_PROJECT when the
 # config's project is not there), said after who confirmed: ``{name}`` the project's, ``{why}`` the refusal's.
@@ -132,28 +133,31 @@ def attention_part(view) -> list:
     attention = view.briefing.attention
     if attention is None:
         return []
-    part = [section("人参与率"), *_attention_headline(attention)]
-    if attention.members:
-        part.append(md("\n".join(_member_row(member) for member in attention.members[:MEMBERS_SHOWN])))
-    member_notes = []
-    if len(attention.members) > MEMBERS_SHOWN:
-        member_notes.append(f"另有 {len(attention.members) - MEMBERS_SHOWN} 人")
-    if attention.idle_members:
-        shown = [literal(name) for name in attention.idle_members[:IDLE_SHOWN]]
-        who = "、".join(shown) + (f" 等 {len(attention.idle_members)} 人" if len(attention.idle_members) > IDLE_SHOWN else "")
-        member_notes.append(f"{who}近 7 天没有任务")
-    if member_notes:
-        part.append(note("；".join(member_notes) + "。"))
+    part = [md(f"**人参与率** {grey('越低越省心')}"), *_attention_headline(attention)]
+    if attention.scope != briefings.SCOPE_LOCAL:
+        if attention.members:
+            part.append(md("\n".join(_member_row(member) for member in attention.members[:MEMBERS_SHOWN])))
+        member_notes = []
+        if len(attention.members) > MEMBERS_SHOWN:
+            member_notes.append(f"另有 {len(attention.members) - MEMBERS_SHOWN} 人")
+        if attention.idle_members:
+            shown = [literal(name) for name in attention.idle_members[:IDLE_SHOWN]]
+            who = "、".join(shown) + (f" 等 {len(attention.idle_members)} 人" if len(attention.idle_members) > IDLE_SHOWN else "")
+            member_notes.append(f"{who}近 7 天没有任务")
+        if member_notes:
+            part.append(note("；".join(member_notes) + "。"))
     extra_lines = []
     sources = [item for item in attention.top_sources if item.events > 0]
     if sources:
-        listed = "、".join(f"{literal(item.label)} {item.events} 次" for item in sources)
+        listed = "、".join(
+            f"{literal(glued(item.label.replace(' ', NBSP)))}{NBSP}{item.events}{NBSP}次"
+            for item in sources)
         extra_lines.append(f"{grey('打断来源：')}{listed}")
     if attention.group.active > 0:
-        detail = f"{attention.group.touched}/{attention.group.active}"
+        detail = f"近 7 天 {attention.group.touched}/{attention.group.active}"
         if attention.group.strict_share is not None:
-            detail += f"，打断 {pct(attention.group.strict_share)}"
-        extra_lines.append(f"{grey('群聊：')}近 7 天 **{pct(attention.group.share)}**{grey(f'（{detail}）')}")
+            detail += f"，{glued('打断')}{NBSP}{pct(attention.group.strict_share)}"
+        extra_lines.append(f"{grey('群聊')} **{pct(attention.group.share)}**{grey(f'（{detail}）')}")
     if extra_lines:
         part.append(md("\n".join(extra_lines)))
     caveats = []
@@ -161,9 +165,13 @@ def attention_part(view) -> list:
         shown = [literal(name) for name in attention.missing_machines[:MISSING_SHOWN]]
         who = "、".join(shown) + (f" 等 {len(attention.missing_machines)} 台" if len(attention.missing_machines) > MISSING_SHOWN else "")
         caveats.append(f"未拉到数据：{who}（未计入，不当成 0）")
-    caveats.extend(literal(item.rstrip("。") or item) for item in attention.notes[:NOTES_SHOWN])
-    if len(attention.notes) > NOTES_SHOWN:
-        caveats.append(f"另有 {len(attention.notes) - NOTES_SHOWN} 条说明未列出")
+    missing_prefixes = tuple(f"{name}的计数没算进来" for name in attention.missing_machines)
+    notes = [cleaned for item in attention.notes
+             if not (missing_prefixes and item.startswith(missing_prefixes))
+             and (cleaned := item.strip().rstrip("。.").strip())]
+    caveats.extend(literal(item) for item in notes[:NOTES_SHOWN])
+    if len(notes) > NOTES_SHOWN:
+        caveats.append(f"另有 {len(notes) - NOTES_SHOWN} 条说明未列出")
     if caveats:
         part.append(note("；".join(caveats) + "。"))
     return part

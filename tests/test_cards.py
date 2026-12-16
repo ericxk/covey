@@ -262,9 +262,9 @@ def sample_cards(work=None):
             "last7": {"active": 108, "touched": 20, "share": 0.1852, "strict_touched": 9, "strict_share": 0.0833},
             "prev7": {"active": 97, "touched": 23, "share": 0.2371, "strict_touched": 12, "strict_share": 0.1237},
             "daily": [], "top_sources": [
-                {"key": "followup", "label": "追话", "events": 14, "topics": 10},
-                {"key": "answer", "label": "答卡", "events": 7, "topics": 6},
-                {"key": "steer", "label": "插话", "events": 3, "topics": 2},
+                {"key": "followup", "label": "做完后追话", "events": 666, "topics": 80},
+                {"key": "answer", "label": "回答问题卡", "events": 324, "topics": 60},
+                {"key": "steer", "label": "执行中插话", "events": 174, "topics": 40},
             ],
             "members": [
                 {"name": "你", "active": 48, "touched": 8, "share": 0.1667, "prev_share": 0.237},
@@ -275,7 +275,7 @@ def sample_cards(work=None):
                 {"name": "同事戊", "active": 4, "touched": 1, "share": 0.25, "prev_share": 0.3},
             ],
             "idle_members": ["同事己"],
-            "group": {"active": 8, "touched": 2, "share": 0.25, "strict_touched": 1, "strict_share": 0.125},
+            "group": {"active": 52, "touched": 36, "share": 0.6923, "strict_touched": 20, "strict_share": 0.3846},
             "missing_machines": ["备用机"], "notes": [],
         },
     })
@@ -288,8 +288,16 @@ def sample_cards(work=None):
                           "strict_touched": 1, "strict_share": 0.1},
             "last7": {"active": 64, "touched": 11, "share": 0.1719, "strict_touched": 4, "strict_share": 0.0625},
             "prev7": {"active": 55, "touched": 13, "share": 0.2364, "strict_touched": 6, "strict_share": 0.1091},
-            "daily": [], "top_sources": [{"key": "followup", "label": "追话", "events": 8, "topics": 7}],
-            "members": [], "idle_members": [],
+            "daily": [], "top_sources": [
+                {"key": "followup", "label": "做完后追话", "events": 333, "topics": 40},
+                {"key": "answer", "label": "回答问题卡", "events": 162, "topics": 30},
+                {"key": "steer", "label": "执行中插话", "events": 87, "topics": 20},
+            ],
+            "members": [
+                {"name": "你", "active": 64, "touched": 11, "share": 0.1719, "prev_share": 0.2364,
+                 "strict_share": 0.0625, "yesterday_active": 10, "yesterday_touched": 2, "yesterday_share": 0.2},
+            ],
+            "idle_members": [],
             "group": {"active": 0, "touched": 0, "share": None, "strict_touched": 0, "strict_share": None},
             "missing_machines": [], "notes": [],
         },

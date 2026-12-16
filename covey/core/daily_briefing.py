@@ -46,7 +46,8 @@ MAX_FEATURES = 3  # What one card offers at most, whatever the config says.
 TITLE_CHARS, NOTE_CHARS, NAME_CHARS = 80, 160, 40
 SHIPPED_KINDS = ("bug", "feature")
 BREAKER_KEYS = {"paused", "reasons"}
-ATTENTION_SCOPES = ("all", "local")
+SCOPE_ALL, SCOPE_LOCAL = "all", "local"
+ATTENTION_SCOPES = (SCOPE_ALL, SCOPE_LOCAL)
 MAX_DAILY, MAX_TOP_SOURCES = 7, 3
 
 # A card record's ``status``: PUBLISHING while it goes out; then OPEN (waits for the owner), NOTHING (no candidate to pick:
