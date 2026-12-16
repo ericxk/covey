@@ -35,6 +35,9 @@ from covey.feishu.transport import configure_receipts
 UPLOAD_GRACE = 30 * 60
 UPDATE_GRACE = 60
 FACT_GRACE = 10  # A reply's 实查 is git and a few stats: past this its disk is stuck, and its finding is dropped.
+# A relay that goes after the topic is freed (a stopped turn's, app/butler/butler_relay.py _stopped): it read every topic of
+# the chat for its links, up to 90 s on a slow disk (2026-12), and one cut off by the exit never goes.
+RELAY_GRACE = 5 * 60
 BACKGROUND = {UPLOAD, CARD_UPDATES, CARD_CLOSE, WARMUP, RELAY, FACT_CHECK}
 RELEASE = Path(__file__).resolve().parents[3]  # covey/app/turns/runner.py -> the release's root
 
@@ -90,7 +93,7 @@ def _wait_background(before: set, *, uploads=True) -> None:
             continue
         elapsed = time.monotonic() - started
         limit = (UPLOAD_GRACE if thread.name == UPLOAD else FACT_GRACE if thread.name == FACT_CHECK
-                 else min(UPDATE_GRACE, UPLOAD_GRACE))
+                 else RELAY_GRACE if thread.name == RELAY else min(UPDATE_GRACE, UPLOAD_GRACE))
         thread.join(max(0.0, limit - elapsed))
 
 

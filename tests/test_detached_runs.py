@@ -1575,6 +1575,28 @@ class BridgeSideTests(UnifiedCase):
         task_runner._wait_background(before)
         self.assertEqual(order, ["card", "done", "looked", "uploaded"])
 
+    def test_a_stopped_turns_relay_neither_holds_the_topic_nor_is_cut_off_at_the_exit(self):
+        """A stopped turn's relay (app/butler/butler_relay.py _stopped, a RELAY thread) took 30-90 s on a slow disk: done.json
+        goes before it (the topic's next turn starts), and the exit waits for it past UPDATE_GRACE, up to RELAY_GRACE."""
+        before = set(threading.enumerate())
+        order, sent = [], threading.Event()
+        relay = threading.Thread(target=lambda: (sent.wait(5), order.append("relayed")), name="relay-merge")
+        relay.start()
+        task_runner._wait_background(before, uploads=False)
+        order.append("done")
+        joined = []
+        real = threading.Thread.join
+
+        def join(thread, timeout=None):
+            joined.append((thread.name, timeout))
+            if thread is relay:
+                sent.set()
+            return real(thread, timeout)
+        with mock.patch.object(threading.Thread, "join", join), mock.patch.object(task_runner, "UPDATE_GRACE", 0.01):
+            task_runner._wait_background(before)
+        self.assertEqual(order, ["done", "relayed"])
+        self.assertGreater(dict(joined)["relay-merge"], 60)  # RELAY_GRACE, not UPDATE_GRACE's minute.
+
     def test_a_runner_that_ends_after_its_job_began_is_not_started_again(self):
         app, ctx, job = self.unstarted_job()
         handoffs, recovery, record = self.launches(app, ctx, job, "began")

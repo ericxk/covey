@@ -21,6 +21,7 @@ from covey.core.jobs import find_job_record, job_key, owner_stopped, quick_held,
 from covey.core import (background, failure, memory_words, placement, projects, repo_check, reply_check, topic_repos,
                         turn_source, turn_words, web_sync)
 from covey.core.metrics import mark
+from covey.core.trace import changed_nothing
 from covey.feishu.outgoing_images import prepare_outgoing_markdown_images
 from covey.core.topics import proxy_topic
 from covey.cards.review import answer_lead, outcome_line
@@ -333,7 +334,9 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         if job.fact_note:  # What the reply names that was not found here (core/fact_check.py note).
             display_text = f"{display_text.rstrip()}\n\n{job.fact_note}"
         diff = None
-        if snapshot is not None:
+        # A stopped turn that ran nothing able to change a file (core/trace.py changed_nothing) has no diff to show: its git
+        # calls, seconds on a network disk, only held up the stop's end and so the topic's next turn.
+        if snapshot is not None and not (turn.status == "cancelled" and changed_nothing(getattr(job, "tool_trace", None))):
             try:
                 # Local artifacts only: diffs are never published to Feishu automatically.
                 diff = finalize_job_diff(snapshot, ctx.state_dir, job)

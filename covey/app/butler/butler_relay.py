@@ -53,6 +53,7 @@ the parts.
 """
 from __future__ import annotations
 
+import time
 from functools import partial
 from pathlib import Path
 
@@ -67,9 +68,10 @@ from covey.app.butler.relay_targets import areas_of, awaited_target, relay_targe
 from covey.cards.answer_card import alerts, unfinished_element
 from covey.cards.relay_card import DONE, STOPPED, WAITING
 from covey.cards.topic_actions import alone, relay_switch
-from covey.core import butler, failure, placement, recovery, turn_source
+from covey.core import background, butler, failure, placement, recovery, turn_source
 from covey.core.checkpoint import read_checkpoint
-from covey.core.jobs import find_job_record, job_field, job_key, owner_stopped
+from covey.core.jobs import find_job_record, job_field, job_key, jobs_dir, owner_stopped
+from covey.core.run_dir import DONE as RUN_DONE, EXIT as RUN_EXIT, run_dir
 from covey.core.state import read_object
 from covey.core.store import directory_store
 from covey.core.topics import route_message, topic_title
@@ -77,6 +79,10 @@ from covey.core.message_ref import is_feishu_message_id
 from covey.core.trace import stage_notes, with_stage_notes
 
 STOPPED_STATUSES = frozenset({"failed", "cancelled"})
+LATER = "later"  # ``after_turn``'s state of a stopped turn's relay: it goes on a thread of its own (``_stopped``).
+# How long a relay waits for the stopped turn before it in its topic to relay first (``in_order``), and how often it looks.
+ORDER_WAIT = 60.0
+ORDER_POLL = 0.5
 # What a project member's turn the owner waits for relays (``awaited_target``): its question stays the question flow's
 # (app/project/triage.py may hold it for the lead), the rest is relayed as a topic's of the butler is.
 AWAITED = (DONE, STOPPED)
@@ -321,6 +327,7 @@ def relay_question(state_dir, job, question, *, send, profile=None, log=None):
     if not words:
         return None
     key = job_key(str(job_field(job, "message_id")), job_field(job, "job_id"))
+    in_order(state_dir, job, log)
     return _send_once(state_dir, job, question_relay_path(state_dir, key, token), f"{key}--{token}", target, WAITING,
                       send, profile=profile, log=log, question=words)
 
@@ -455,15 +462,24 @@ def after_turn(delivery, delivered, execution_status, *, messenger, profile, voi
                 if cp_path:
                     facts["checkpoint"] = read_checkpoint(Path(cp_path))
                 facts["job_id"] = job_field(job, "job_id")
+            in_order(state_dir, job, log)
             return relay(state_dir, job, outcome, send=send, profile=profile, log=log, **facts)
         # A copy that could not be shown is followed by this layout's 等你 relay, which says where to answer: then the
         # copy's own line would say it twice (T889).
-        if outcome == WAITING and row.question_copy and mirror_questions(delivery, quiet=bool(row.conclusion or row.stop)):
-            return "mirrored"  # Its questions are at the top level as cards, the output above them.
+        if outcome == WAITING and row.question_copy:
+            in_order(state_dir, job, log)
+            if mirror_questions(delivery, quiet=bool(row.conclusion or row.stop)):
+                return "mirrored"  # Its questions are at the top level as cards, the output above them.
         if not (row.conclusion or row.stop) and not (outcome in AWAITED and awaited_target(state_dir, job, outcome=outcome)):
             outcome = None
             return None  # The butler's answer went to the top level itself (app/turns/worker.py); nothing to relay.
         send = messenger_send(messenger, profile, voice)
+        if outcome == STOPPED and execution_status == "cancelled":
+            try:
+                background.start(background.RELAY, _stopped, delivery, outcome, send, profile, log)
+            except RuntimeError:  # No thread to be had: it goes now, as before.
+                return _stopped(delivery, outcome, send, profile, log)
+            return LATER
         facts = _facts(state_dir, job, turn, outcome, text=getattr(delivery, "polished_text", None))
         record = None
         if outcome == DONE:
@@ -495,6 +511,7 @@ def after_turn(delivery, delivered, execution_status, *, messenger, profile, voi
                    if record and facts.get("files") and hasattr(delivery.artifacts, "refresh_answer_cards") else None)
         files_now = (partial(_files_now, state_dir, record, job_field(job, "topic_id"), voice)
                      if record and facts.get("files") else None)
+        in_order(state_dir, job, log)
         state = relay(state_dir, job, outcome, send=send, profile=profile, log=log, refresh=refresh, files_now=files_now,
                       **facts)
         if refresh is not None:
@@ -507,6 +524,53 @@ def after_turn(delivery, delivered, execution_status, *, messenger, profile, voi
         if outcome is not None:
             _unsent(delivery.ctx.state_dir, job, outcome, exc, log)
         return None
+
+
+def _stopped(delivery, outcome, send, profile, log):
+    """``after_turn``'s relay of a stopped turn, on a thread of its own (core/background.py RELAY) that the task runner waits
+    for only once its topic is freed (app/turns/runner.py _finish): the card links the T numbers it names, which reads the
+    topic.json of every topic of the chat, and on a slow network disk that took 30 s and more (2026-12) while the topic
+    stayed 在做 and its next turn waited. The task card says 已停止 before; the relay still goes before the next turn's
+    (``in_order``). The record's state; never raises, as ``after_turn``."""
+    job, state_dir = delivery.job, delivery.ctx.state_dir
+    try:
+        in_order(state_dir, job, log)
+        facts = _facts(state_dir, job, delivery.turn, outcome, text=getattr(delivery, "polished_text", None))
+        return relay(state_dir, job, outcome, send=send, profile=profile, log=log, **facts)
+    except Exception as exc:  # noqa: BLE001 - the relay never fails the turn's delivery
+        delivery.runtime.log(f"main thread relay of job #{job_field(job, 'job_id')} failed: {type(exc).__name__}: {exc}")
+        _unsent(state_dir, job, outcome, exc, log)
+        return None
+
+
+def in_order(state_dir, job, log) -> None:
+    """Wait for the turn before ``job``'s in its topic to relay its stop first: that relay goes once its topic is freed
+    (``_stopped``), and on a slow disk this turn may end before it went, its relay then above the stop of the turn before it.
+    Only while that turn was stopped, its relay record is not written yet and its task runner has not exited (done.json, no
+    exit.json); at most ORDER_WAIT seconds, then this one goes and the log says so. A record that cannot be read waits for
+    nothing."""
+    try:
+        state, mine = Path(state_dir), int(job_field(job, "job_id") or 0)
+        rows = directory_store(jobs_dir(state)).query(topic_id=job_field(job, "topic_id"),
+                                                      chat_id=job_field(job, "chat_id"), readonly=True)
+        earlier = [record for _, record in rows if 0 < int(record.get("job_id") or 0) < mine]
+        before = max(earlier, key=lambda record: int(record["job_id"]), default=None)
+        if before is None or before.get("status") != "cancelled":
+            return
+        key = job_key(str(before.get("message_id") or ""), before["job_id"])
+        directory = run_dir(state, key)
+        deadline = time.monotonic() + ORDER_WAIT
+        while (not read_object(relay_path(state, key)) and (directory / RUN_DONE).exists()
+               and not (directory / RUN_EXIT).exists()):
+            if time.monotonic() >= deadline:
+                if log is not None:
+                    log(f"main relay of job #{mine} goes before the stop of job #{before['job_id']}: "
+                        f"waited {ORDER_WAIT:g} s")
+                return
+            time.sleep(ORDER_POLL)
+    except (OSError, ValueError, TypeError) as exc:
+        if log is not None:
+            log(f"main relay order of job #{job_field(job, 'job_id')} not looked at: {type(exc).__name__}")
 
 
 def _unsent(state_dir, job, outcome, exc, log):

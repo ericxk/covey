@@ -4144,12 +4144,39 @@ class ProgressAndAnswersTest(WebCase):
         found = self.by()[("topic", TOPIC)]["progress"]
         self.assertEqual(found, {"phase": "改卡片", "plan_done": 2, "plan_total": 3, "last_activity_at": int(T0 - 120),
                                  "last_activity": "在跑测试", "eta_seconds": 600, "slow_step": None,
-                                 "maybe_stuck": False})
+                                 "maybe_stuck": False, "job_id": 7})
         self.assertEqual(self.sync.push_once(T0 + 1), 0)  # To the minute: not pushed again a second later.
         write_job(self.state, f"k-{TOPIC[:4]}", status="done")
         self.sync.collector.touch(TOPIC)
         self.sync.push_once(T0 + 2)
         self.assertNotIn("progress", [item for item in self.web.items("topic") if item["key"] == TOPIC][-1]["data"])
+
+    def test_the_progress_names_the_task_it_is_of_so_a_stop_stays_with_its_task(self):
+        """A stop of one task, a queued one taking the topic over at once: the topic stays 在做 throughout, only the task
+        its progress is of tells the page the stop it asked is over (``job_id``, the running record's)."""
+        self.topic(status="running", lines=(("user", "做一下"),))
+        self.sync.push_once(T0)
+        self.assertEqual(self.by()[("topic", TOPIC)]["progress"]["job_id"], 7)
+        write_job(self.state, f"k-{TOPIC[:4]}", status="cancel_requested", cancel_requested_by="web")
+        self.sync.collector.touch(TOPIC)
+        self.sync.push_once(T0 + 1)
+        progress = self.by()[("topic", TOPIC)]["progress"]
+        self.assertEqual((progress["job_id"], progress.get("stopping")), (7, True))
+        write_job(self.state, f"k-{TOPIC[:4]}", status="cancelled")
+        write_job(self.state, "k-next", topic_id=TOPIC, chat_id=CHAT, job_id=8, status="running", model="opus")
+        self.sync.collector.touch(TOPIC)
+        self.sync.push_once(T0 + 2)
+        topic = self.by()[("topic", TOPIC)]
+        self.assertEqual((topic["tone"], topic["progress"]["job_id"], topic["progress"].get("stopping")),
+                         ("running", 8, None))
+
+    def test_a_progress_without_a_task_number_names_none(self):
+        """A record whose job_id is not a whole number above 0 (a hand-written or broken one) gives no ``job_id``: the
+        page then keeps to the topic's state, as an older Covey's progress has it."""
+        self.topic(status="running", lines=(("user", "做一下"),))
+        write_job(self.state, f"k-{TOPIC[:4]}", job_id="7")
+        self.sync.push_once(T0)
+        self.assertNotIn("job_id", self.by()[("topic", TOPIC)]["progress"])
 
     def test_a_topic_asked_to_stop_says_so_until_its_task_ended(self):
         """T1130: between the stop asked (cancel_requested) and the task's end, the topic's progress and its running turn say ``stopping``

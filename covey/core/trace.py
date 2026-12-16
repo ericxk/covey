@@ -420,6 +420,21 @@ def hands(trace) -> dict:
             "files": len(files), "subagents": max(len(agents), counts["calls"])}
 
 
+# The steps that change no file (core/protocol.py STEP_TITLES): reading, looking for files and searching them, the web, a
+# question, compacting the context, and writing the checkpoint (the Bridge's own file, never the workspace). A tool with no
+# title here (one of an MCP server, a Harness's own) may write anything.
+READ_ONLY_TITLES = frozenset({"读取文件", "查找文件", "搜索文件", "读取网页", "搜索网页", "等待回答", COMPACT_STEP,
+                              CHECKPOINT_STEP})
+
+
+def changed_nothing(trace) -> bool:
+    """Whether the turn of ``trace`` (a ToolTrace) ran nothing that can change a file: only notes and READ_ONLY_TITLES
+    steps, and no subtask (its steps may not all be known here). False with no trace."""
+    if trace is None or trace.children or trace.agents:
+        return False
+    return all(step.get("status") == "note" or step.get("title") in READ_ONLY_TITLES for step in trace.steps.values())
+
+
 def has_subtasks(usage):
     """Whether a turn's usage (``turn_usage``) has subtasks, reported or not: 主任务 then leads its main
     task's figures."""

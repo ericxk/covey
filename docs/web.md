@@ -222,6 +222,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **置顶**（v59）：用户在网页侧栏「置顶」了的普通话题另带 `pinned_at`：什么时候置顶的（秒），置顶区按它从早到晚排，新置顶的排最后。记录在 `<state>/topic-pins.json`（`core/topic_pins.py`，按会话分，不设数量上限）；置顶的话题不管多久没动都照推（完整推送平常只带 30 天内有任务的话题，更早的会从网页删掉）。管家、负责人、代答和已下线的话题不能置顶，也不带这个字段。和飞书私聊里看板自动 Pin 的话题是两回事。
 - **改名**（v60）：用户给普通话题起了名字（网页话题页改名，或跟管家说“T12 改名 …”，记在 topic.json 的 `custom_title`，`core/topics.py` 的 `set_topic_title`，40 字内）时，`title` 就是这个名字，另带 `title_custom: true`；卡片、看板、早晚汇总和管家也都用这个名字。恢复成自动的标题以后不带 `title_custom`。
 - **进度**（v4）：在跑的话题带 `progress`：`{phase, plan_done, plan_total, last_activity_at, last_activity, eta_seconds, slow_step, maybe_stuck}`，和任务卡、看板同一个函数（`core/progress.py`）。
+  - `job_id`（可选）：这份进度是哪个任务的（正整数，在跑那条任务记录的任务号）。点了停止、后面排着的一条马上接着跑时，话题一直是“在做”，只有任务号变了：网页靠它把“正在停…”和停止钮的锁只留给点停的那个任务，换成新任务就收起。旧网页不认这个键，照旧；网页服务端的 `progressOf` 要放行它才传到浏览器。
 - **正在停**（v58，可选）：已请求停止、任务还没停下（记录是 `cancel_requested`）时，`progress` 多 `stopping: true`，在跑的那一轮条目也带 `stopping: true`。`tone` 照旧是 running，状态词照旧是“在做”（[状态词表](ui.md#3-状态词表)：`cancel_requested` 算在做）；网页在第二层的小字写“正在停…”：在跑那一轮的“现在”一行、看板和话题总览的进度说明、侧栏在做组的小字，输入框旁的停止钮也写“正在停…”并锁着，不管停止是在网页、飞书卡片还是别的窗口点的。停下以后这一轮不再在跑，`progress` 也不推了。旧网页不认就照旧写“在做”。
   - `last_activity` 是“在跑测试”这样的人话。
   - `eta_seconds` 估不出来为 null，到分钟（按这一轮平均每步用时减去当前这步已做的时间）。

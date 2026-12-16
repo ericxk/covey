@@ -2299,6 +2299,11 @@ class Collector:
         if live is not None:  # Its running turn's progress (core/progress.py), from the record the task monitor keeps.
             progress = {**turn_progress.progress(live, now=now or time.time(), history=history_secs),
                         **checkpoint_fields(live, checkpoint=live_cp)}
+            job_id = live.get("job_id")
+            if type(job_id) is int and job_id > 0:
+                # Which task the progress is of: a stop asked of one task ends with it, though a queued one takes the topic
+                # over at once and the topic never stops being 在做 (the page keeps its 正在停… to the task it asked).
+                progress["job_id"] = job_id
             if live.get("status") == "cancel_requested":
                 progress["stopping"] = True  # Asked to stop, not stopped yet; the page says 正在停… where it says 在做.
         raw_unseen = topic in self.unseen and not butler and not project

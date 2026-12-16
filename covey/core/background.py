@@ -8,8 +8,8 @@ CARD_UPDATES = "card-updates"  # Card writes off the event thread: CoalescedUpda
 CARD_CLOSE = "card-close"  # The streaming reply's close (app/turns/turn_delivery.py close_streaming_reply_async).
 WARMUP = "sdk-warmup"  # The SDK client built and warmed (feishu/sdk.py warm_sdk); a task runner waits for it too.
 RECORDS = "records-warmup"  # The job and question stores caught up (app/turns/runner.py warm_records); not waited for.
-# A 做完了 relay waiting for the others of its chat to go out with them (app/butler/relay_send.py send_merged): waited for after
-# the topic is freed, as the uploads are.
+# A relay that goes after the topic is freed, waited for then, as the uploads are: a 做完了 waiting for the others of its chat to
+# go out with them (app/butler/relay_send.py send_merged), a stopped turn's (app/butler/butler_relay.py _stopped).
 RELAY = "relay-merge"
 # A turn's reply looked at (core/fact_check.py settle): what it found goes on the job's record, waited for a short while
 # after the topic is freed.

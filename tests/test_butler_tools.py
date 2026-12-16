@@ -404,6 +404,38 @@ class HandlerTest(unittest.TestCase):
         self.assertEqual(self.call("topics_list", group="all", query="日志")["text"].split(" · ")[0], "T2")
         self.assertEqual(len(self.call("topics_list", group="all", limit=1)["text"].splitlines()), 2)  # And the count.
 
+    def test_topics_list_reads_the_topic_json_only_of_the_topics_it_lists(self):
+        """It grouped and sorted every topic of the chat with its topic.json read first (2000 topics on a busy machine,
+        6-15 s on the network disk, a lead's stop waiting behind it): the group, the order and the count come from the
+        records alone; only the rows shown, or those a query must match by their words, read it."""
+        self.seed()
+        seen = {}
+        for number in range(5, 12):  # Seven more recent topics, done and seen: listed under recent only.
+            topic = f"{number:02d}" * 16
+            self.topic(topic, number, f"杂事{number}", jobs=[(number, {"status": "done", "final_text": "好了"})])
+            seen[topic] = time.time() + 60
+        write_private_text(self.state / SEEN_FILE, json.dumps(seen))
+        read, real = [], butler_tools.topic_data
+
+        def counted(env, topic_id):
+            read.append(topic_id)
+            return real(env, topic_id)
+        with mock.patch.object(butler_tools, "topic_data", counted):
+            listed = self.call("topics_list", limit=3)
+            self.assertEqual(len(listed["text"].splitlines()), 4)  # Three rows and the count.
+            self.assertEqual(listed["data"], {"total": 10, "shown": 3})
+            self.assertEqual(len(read), 3)
+            read.clear()
+            self.assertEqual(self.call("topics_list", group="running")["text"].split(" · ")[0], "T1")
+            self.assertEqual(read, ["a1" * 16])
+            read.clear()
+            found = self.call("topics_list", group="recent", query="杂事7")
+            self.assertEqual(found["text"].split(" · ")[0], "T7")
+            self.assertEqual(len(read), 10)  # A query reads the words of each topic of its group, not of the rest.
+            read.clear()
+            self.assertEqual(self.call("topics_list", group="all", limit=2)["data"], {"total": 11, "shown": 2})
+            self.assertEqual(len(read), 2)
+
     def test_a_result_the_owner_has_seen_is_not_unread(self):
         self.seed()
         # T3 also ended unseen, but it asks a question: a topic is in one group.

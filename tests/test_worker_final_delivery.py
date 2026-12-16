@@ -613,6 +613,40 @@ class ChatFinalDeliveryTest(unittest.TestCase):
             self.assertEqual(find_job_record(harness.ctx.state_dir, "om_msg")["status"], "cancelled")
             self.assertIn("后端停下前的最后一条进展", (root / "job-progress.jsonl").read_text(encoding="utf-8"))
 
+    def stopped_after(self, events):
+        """A turn stopped while its backend ran, after ``events`` (tool events of core/trace.py ToolTrace.accept): how
+        many times its delivery made a diff (core/diff.py finalize_job_diff)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            harness = FinalDeliveryHarness(root, card_update_ok=True, overflow=False)
+            record = self.recorded(harness)
+            job = make_reply_job("chat", root=root, with_progress=True)
+
+            def generate_reply(_ctx, job, _session_id, _progress):
+                for event in events:
+                    job.tool_trace.accept("tool", {"status": "done", "started_at": 1, "ended_at": 2, **event})
+                self.stop(harness, job, record)
+                return RunResult("旧答案不应展示", "sess_new")
+
+            harness.app.runs.generate_reply_for_worker = generate_reply
+            with mock.patch("covey.app.turns.turn_delivery.finalize_job_diff") as diffed:
+                harness.run(job)
+            self.assertEqual(find_job_record(harness.ctx.state_dir, "om_msg")["status"], "cancelled")
+            return diffed.call_count
+
+    def test_a_stop_before_the_turn_did_anything_makes_no_diff(self) -> None:
+        """Stopped before its first step, or after reading only (the workspace as it found it): no git for a diff that
+        cannot be there, which held the stop's end and the topic's next turn up seconds on the network disk."""
+        self.assertEqual(self.stopped_after([]), 0)
+        self.assertEqual(self.stopped_after([{"id": "r1", "name": "read", "detail": "/absolute/a.py"},
+                                             {"id": "g1", "name": "grep", "detail": "TODO"}]), 0)
+
+    def test_a_stop_after_a_command_or_an_edit_makes_its_diff(self) -> None:
+        self.assertEqual(self.stopped_after([{"id": "e1", "name": "edit", "detail": "/absolute/a.py"}]), 1)
+        self.assertEqual(self.stopped_after([{"id": "b1", "name": "bash", "detail": "make", "exit_code": 0}]), 1)
+        # A tool with no title of its own (an MCP server's) may write anything.
+        self.assertEqual(self.stopped_after([{"id": "m1", "name": "mcp_files_write", "detail": "/absolute/a.py"}]), 1)
+
     def test_only_a_stop_asked_for_keeps_cancel_requested_over_running(self) -> None:
         # A SIGTERM or the Bridge's own stop (a hung model request, a loop) records no cancel_requested: a turn they end
         # writes "running" as before (app/turns/worker.py leave_interrupted).
@@ -705,6 +739,35 @@ class FailureTraceTest(unittest.TestCase):
             long = failure_trace(exc, SimpleNamespace(job_id=1))
         self.assertLess(len(long), TRACE_CHARS + 100)
         self.assertTrue(long.endswith("x"))
+
+
+class ChangedNothingTest(unittest.TestCase):
+    """core/trace.py changed_nothing: a turn of only notes and steps that read leaves its workspace as it found it."""
+
+    def trace(self, *events, note=False):
+        from covey.core.trace import task_trace
+        trace = task_trace()
+        for event in events:
+            trace.accept("tool", {"status": "done", "started_at": 1, "ended_at": 2, **event})
+        if note:
+            trace.note("n1", "先看一下现状")
+        return trace
+
+    def test_reads_and_notes_change_nothing(self):
+        from covey.core.trace import changed_nothing
+        self.assertTrue(changed_nothing(self.trace()))
+        self.assertTrue(changed_nothing(self.trace({"id": "r", "name": "read", "detail": "/absolute/a"},
+                                                   {"id": "w", "name": "websearch", "detail": "x"}, note=True)))
+        self.assertFalse(changed_nothing(None))  # No trace: nothing known.
+
+    def test_a_command_an_edit_a_subtask_or_an_unknown_tool_may(self):
+        from covey.core.trace import changed_nothing
+        for name in ("bash", "edit", "write", "task", "mcp_something"):
+            with self.subTest(name):
+                self.assertFalse(changed_nothing(self.trace({"id": "s", "name": name, "detail": "x"})))
+        trace = self.trace()
+        trace.agents["a1"] = {"status": "running"}  # A subtask whose steps are not all known here.
+        self.assertFalse(changed_nothing(trace))
 
 
 class HandsTest(unittest.TestCase):
