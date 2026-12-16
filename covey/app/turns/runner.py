@@ -137,6 +137,11 @@ def runner_main(argv=None) -> int:
     if args.compact_only:  # No job: the butler's session compacted while it is idle, in its own directory.
         from covey.app.butler.compact_runner import compact_main
         return compact_main(args.run_dir)
+    # A Bridge started from a topic's shell passes that turn's home variables on: this process's own lark-cli calls (the
+    # images of ``show_images``) would go through 本机高危命令拦截's shim, refused as the topic's own sends.
+    dropped = home.own_environment(os.environ)
+    if dropped:
+        print_log(f"task runner environment: a turn's {', '.join(dropped)} left out")
     original = cenv.get(runner_spawn.RUNNER_PYTHONPATH)
     for spelling in cenv.spellings(runner_spawn.RUNNER_PYTHONPATH):
         os.environ.pop(spelling, None)

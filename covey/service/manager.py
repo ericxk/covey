@@ -676,6 +676,9 @@ class Manager:
         signal.signal(signal.SIGINT, lambda *_: self.stop.set())
         threading.Thread(target=self.health_server, args=(lock,), daemon=True).start()
         say(f"manager started pid={os.getpid()} release={Path(__file__).resolve().parents[2].name}")
+        dropped = home.own_environment(os.environ)  # Started some other way than ensure_manager (outside_turn): its Bridges too.
+        if dropped:
+            say(f"manager environment: a turn's {', '.join(dropped)} left out")
         try:
             while not self.stop.is_set():
                 required_mount = cenv.get('COVEY_REQUIRED_MOUNT')
@@ -739,18 +742,18 @@ LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 def outside_turn(environ):
-    """``environ`` for a Manager to start from, and so its Bridges: in a shell of a turn (it has a task directory),
-    without what that turn alone had (TURN_ONLY_ENV, AGY_LLM_GATEWAY_*, an ANTHROPIC_BASE_URL on this machine and the
-    keys beside it, and the home's turn variables with ``<数据根>/bin`` on PATH: core/home.py ``own_environment``). Kept,
-    every Harness of every service went on sending to a relay that ended with that turn, and the Bridge's own lark-cli
-    calls went through 本机高危命令拦截's shim. Anywhere else, as it is: the owner's own settings (an upstream
-    ANTHROPIC_BASE_URL) stay."""
-    if TASK_DIR_ENV not in environ:  # A task runner sets both spellings; one of an older release only the old one.
-        return dict(environ)
-    relay = urlsplit(environ.get("ANTHROPIC_BASE_URL") or "").hostname in LOOPBACK_HOSTS
-    kept = {name: value for name, value in environ.items()
-            if name not in TURN_ONLY_ENV and not name.startswith("AGY_LLM_GATEWAY_")
-            and not (relay and name in TURN_RELAY_ENV)}
+    """``environ`` for a Manager to start from, and so its Bridges: in a shell of a turn (it has a task directory, under
+    either spelling: a task runner of an older release set only the old one), without what that turn alone had
+    (TURN_ONLY_ENV, AGY_LLM_GATEWAY_*, an ANTHROPIC_BASE_URL on this machine and the keys beside it). Kept, every Harness
+    of every service went on sending to a relay that ended with that turn. Anywhere else the owner's own settings (an
+    upstream ANTHROPIC_BASE_URL) stay. Either way without the home's turn variables and ``<数据根>/bin`` on PATH
+    (core/home.py ``own_environment``): with them the Bridge's own lark-cli calls went through 本机高危命令拦截's shim."""
+    kept = dict(environ)
+    if TASK_DIR_ENV in environ or OLD_TASK_DIR_ENV in environ:
+        relay = urlsplit(environ.get("ANTHROPIC_BASE_URL") or "").hostname in LOOPBACK_HOSTS
+        kept = {name: value for name, value in environ.items()
+                if name not in TURN_ONLY_ENV and not name.startswith("AGY_LLM_GATEWAY_")
+                and not (relay and name in TURN_RELAY_ENV)}
     home.own_environment(kept)
     return kept
 

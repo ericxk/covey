@@ -664,9 +664,10 @@ class WebImages:
     def want(self, path, topic, expires) -> None:
         """``path`` waits for ``upload``, with the latest expiry a turn asked for (and that turn's topic)."""
         key = str(path)
-        old = self.pending.get(key)
-        if old is None or old[1] < expires:
-            self.pending[key] = (topic, expires)
+        with self.lock:  # ``waiting`` and ``upload_some`` go through ``pending`` from other threads.
+            old = self.pending.get(key)
+            if old is None or old[1] < expires:
+                self.pending[key] = (topic, expires)
 
     def lasts(self, ident, expires, now) -> bool:
         """Whether the page has ``ident`` now and keeps it until ``expires`` (EXTEND_SLACK early is close enough: the same image of
@@ -676,25 +677,27 @@ class WebImages:
 
     def known(self, path, stable=False):
         """The id of the file at ``path`` (hashed once per size and modification time); None for one that is not sent. ``stable``: a
-        received file, never written again, so one hashed before is not even looked at."""
-        if stable and str(path) in self.files:
-            return self.files[str(path)][2]
+        received file, never written again, so one hashed before is not even looked at. The file is read and hashed off ``lock``."""
+        key = str(path)
+        with self.lock:
+            row = self.files.get(key)
+        if stable and row:
+            return row[2]
         try:
             stat = Path(path).stat()
         except OSError:
             return None
-        key = str(path)
         if not 0 < stat.st_size <= MAX_SOURCE:
             return None
-        row = self.files.get(key)
         if row and row[0] == stat.st_size and row[1] == stat.st_mtime_ns:
             return row[2]
         try:
             ident = file_id(path)
         except OSError:
             return None
-        self.files[key] = [stat.st_size, stat.st_mtime_ns, ident]
-        self.changed = True
+        with self.lock:  # The save copies ``files`` from another thread.
+            self.files[key] = [stat.st_size, stat.st_mtime_ns, ident]
+            self.changed = True
         return ident
 
     # -- sending --------------------------------------------------------------------------------------------------------
@@ -1348,7 +1351,7 @@ class WebImages:
         for raw, (topic, expires) in batch:
             if time.monotonic() - began > seconds:
                 break
-            ident = idents.get(raw)
+            ident = took = idents.get(raw)
             need_send = False
             again = False
             with self.lock:
@@ -1385,7 +1388,12 @@ class WebImages:
                     with self.lock:
                         self._record_uploaded(ident, width, height, expires, thumb_only=False)
             with self.lock:
-                self.pending.pop(raw, None)  # Only now: a request that failed leaves it to the next step.
+                # Only now: a request that failed leaves it to the next step. A file written again under the name while this one
+                # went up (another id now) stays, and ``waiting`` names it on its next look.
+                row = self.files.get(raw)
+                if (row[2] if row else None) == took:
+                    self.pending.pop(raw, None)
+                self.handed.pop(raw, None)
             if ident is not None:
                 topics.add(topic)
         self.save(now)

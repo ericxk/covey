@@ -660,8 +660,12 @@ class ServiceTests(unittest.TestCase):
         upstream = {**turn, "ANTHROPIC_BASE_URL": "https://upstream.example", "ANTHROPIC_AUTH_TOKEN": "sk-unit"}
         self.assertEqual(started(upstream), {"ANTHROPIC_BASE_URL": "https://upstream.example",
                                              "ANTHROPIC_AUTH_TOKEN": "sk-unit", "ANTHROPIC_API_KEY": "", **service})
+        # A task runner of an older release set only the old spelling of its task directory.
+        self.assertEqual(started({k: v for k, v in turn.items() if k != "COVEY_TASK_DIR"}), service)
+        # Outside a turn the rest stays, but not the home's turn variables nor <数据根>/bin on PATH.
         shell = {k: v for k, v in turn.items() if not k.endswith("_TASK_DIR")}
-        self.assertEqual(started(shell), shell)
+        self.assertEqual(started(shell), {**{k: v for k, v in shell.items() if k not in ("COVEY_HOME", "COVEY_STATE", "COVEY_TOPIC")},
+                                          "PATH": "/usr/bin"})
 
 
 if __name__ == '__main__':

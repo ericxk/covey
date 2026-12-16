@@ -18,7 +18,7 @@ from support import make_context
 from support.git import commit_all, init_git_repo, run_git
 from covey.app.turns import home_turn, repos_turn, runner
 from covey.backends.codex import appserver
-from covey.core import home, repomap, topic_repos
+from covey.core import home, paths, repomap, topic_repos
 from covey.core.diff import NO_BASE, capture_job_diff_snapshot, finalize_job_diff, missing_in_repos
 from covey.core.task_processes import TASK_DIR_ENV
 from covey.core.trace import ToolTrace
@@ -1454,10 +1454,27 @@ class HomeBlockTest(Sandbox):
         """A Bridge or a Manager started from a topic's shell inherits the turn's variables: taken out of its own environment
         (core/home.py own_environment), every spelling, and <数据根>/bin off PATH; the rest stays."""
         environ = {"COVEY_HOME": str(self.home), "COVEY_TOPIC": TOPIC, "LARK_BRIDGE_STATE": str(self.state),
-                   "PATH": os.pathsep.join([str(self.data / "bin"), "/usr/bin", "/bin"]), "KEEP": "1"}
+                   "COVEY_DATA_HOME": str(self.data), "PATH": os.pathsep.join([str(self.data / "bin"), "/usr/bin", "/bin"]),
+                   "KEEP": "1"}
         self.assertEqual(sorted(home.own_environment(environ)), ["COVEY_HOME", "COVEY_TOPIC", "LARK_BRIDGE_STATE", "PATH"])
-        self.assertEqual(environ, {"PATH": os.pathsep.join(["/usr/bin", "/bin"]), "KEEP": "1"})
+        self.assertEqual(environ, {"COVEY_DATA_HOME": str(self.data), "PATH": os.pathsep.join(["/usr/bin", "/bin"]), "KEEP": "1"})
         self.assertEqual(home.own_environment(environ), [])  # A service's own: nothing to take out.
+
+    def test_the_bin_taken_off_path_is_that_of_the_data_root_the_environment_names_however_it_is_written(self):
+        """The data root is the one the environment given names (either spelling, else the default), not this process's, and
+        a PATH entry with ``~``, a trailing slash or through a symlink is the same directory."""
+        other = self.root / "other-data"
+        (other / "bin").mkdir(parents=True)
+        (self.root / "bin-link").symlink_to(other / "bin")
+        rest = ["/usr/bin", ""]
+        environ = {"LARK_BRIDGE_DATA_HOME": "~/other-data", "COVEY_STATE": str(self.state),
+                   "PATH": os.pathsep.join([str(other / "bin") + os.sep, "~/other-data/bin", str(self.root / "bin-link"), *rest])}
+        with mock.patch.dict(os.environ, {"HOME": str(self.root)}):
+            self.assertEqual(home.own_environment(environ), ["COVEY_STATE", "PATH"])
+        self.assertEqual(environ["PATH"], os.pathsep.join(rest))
+        named = {"PATH": os.pathsep.join([str(paths.data_home(environ={}) / "bin"), "/usr/bin"])}  # None named: the default's.
+        self.assertEqual(home.own_environment(named), ["PATH"])
+        self.assertEqual(named["PATH"], "/usr/bin")
 
 
 class AdoptedMapHeadTest(Sandbox):

@@ -1010,14 +1010,17 @@ def env(ctx) -> dict:
 
 def own_environment(environ) -> list[str]:
     """Take out of ``environ`` what ``env`` adds for a turn's Harness alone: TURN_ENV under every spelling, and ``<数据根>/bin``
-    from ``PATH``; the names taken out. For the environment of a Covey process itself (the Bridge, a Manager started from a
-    topic's shell): with them its own lark-cli, rm and git calls went through 本机高危命令拦截's shims (DANGER_SHIMS) as a
-    topic's would, and a shim stopped the Bridge's own image sent to Feishu."""
+    from ``PATH``; the names taken out. For the environment of a Covey process itself (the Bridge, a Manager, a task runner,
+    started from a topic's shell or not): with them its own lark-cli, rm and git calls went through 本机高危命令拦截's shims
+    (DANGER_SHIMS) as a topic's would, and a shim stopped the Bridge's own image sent to Feishu. The data root is the one
+    ``environ`` names (its COVEY_DATA_HOME, else the default), and a ``PATH`` entry is compared once ``~``, ``..``, a
+    trailing slash and symlinks are resolved: ``~/x/bin/`` is the same directory."""
     taken = [name for base in TURN_ENV for name in cenv.spellings(base) if environ.pop(name, None) is not None]
-    first = str(bin_dir())
+    first = os.path.realpath(bin_dir(data_home(environ=environ)))
     parts = str(environ.get("PATH") or "").split(os.pathsep)
-    if first in parts:
-        environ["PATH"] = os.pathsep.join(part for part in parts if part != first)
+    kept = [part for part in parts if not part or os.path.realpath(os.path.expanduser(part)) != first]
+    if len(kept) < len(parts):
+        environ["PATH"] = os.pathsep.join(kept)
         taken.append("PATH")
     return taken
 

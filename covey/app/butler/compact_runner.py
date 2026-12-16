@@ -9,6 +9,7 @@ Only app/turns/runner.py imports this module.
 from __future__ import annotations
 
 import dataclasses
+import os
 import signal
 import sys
 import threading
@@ -22,7 +23,7 @@ from covey.app.memory import rules_sent
 from covey.app.butler import idle_compaction as idle
 from covey.app.butler.butler import COMPACT_INSTRUCTIONS, RELEASE
 from covey.app.unified import UnifiedBridgeApp
-from covey.core import gates
+from covey.core import gates, home
 from covey.core.harness import RunCallbacks, RunInputs, RunRequest, backend_capabilities
 from covey.core.butler import mcp_config
 from covey.core.jobs import context_for_job, job_key
@@ -35,6 +36,9 @@ from covey.core.topics import topic_file
 def compact_main(directory) -> int:
     """The compaction runner (bin/covey_runner.py --compact-only): compact the session of the turn in
     ``compacting.json`` and settle its request. Its exit status is one of idle.OUTCOMES."""
+    dropped = home.own_environment(os.environ)  # As a task runner (app/turns/runner.py runner_main): its own calls past the shims.
+    if dropped:
+        print(f"compaction runner environment: a turn's {', '.join(dropped)} left out", flush=True)
     cancel = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: cancel.set())
     mark = Path(directory).absolute() / idle.MARK

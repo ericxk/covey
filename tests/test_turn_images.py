@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support import exec_tempdir, make_context, make_job
+from covey.app.butler import compact_runner, idle_compaction
 from covey.app.turns import runner, turn_images
 from covey.app.turns.turn_images import FIELD, MOST, TurnImages, wanted
 from covey.core.jobs import find_job_record, job_key
@@ -533,6 +534,45 @@ class DeliveryTest(Case):
         self.assertTrue(any(f"try {turn_images.TRIES}/{turn_images.TRIES}: left" in line for line in self.logs), self.logs)
         self.assertEqual(self.record().get(turn_images.SHOWN, []), [])
 
+    def test_urgent_images_that_never_reached_the_top_level_leave_its_room_to_the_next(self):
+        qrs = []
+        for n in (1, 2, 3):
+            qrs.append(self.root / f"qr{n}.png")
+            qrs[-1].write_bytes(PNG + f" {n}".encode())
+        self.messenger.send_image.side_effect = lambda profile, chat, path, key, **kwargs: (
+            "om_thread" if kwargs.get("reply_to_message_id") else "")  # The top level refuses them.
+        sender = self.images()
+        for qr in qrs[:2]:
+            sender({FIELD: [{"path": str(qr), "note": "登录码", "urgent": True}]})
+        self.assertNotIn(turn_images.SHOWN_TOP_PATHS, self.record())
+        self.messenger.send_image.side_effect = lambda profile, chat, path, key, **kwargs: "om_img_ok"
+        sender({FIELD: [{"path": str(qrs[2]), "note": "登录码", "urgent": True}]})
+        top = [what for where, what in self.sent() if where == "" and not what.startswith("note: ")]
+        self.assertEqual(top, ["qr1.png", "qr2.png", "qr3.png"])  # Not held back by the two that never got there.
+        self.assertEqual(self.record()[turn_images.SHOWN_TOP_PATHS], [str(qrs[2])])
+        self.assertEqual(self.record()[turn_images.SHOWN_TOP], [turn_images.digest(qrs[2])])
+
+    def test_a_fallback_that_never_reached_the_top_level_leaves_the_waiting_questions_image_its_place(self):
+        from covey.core import butler
+
+        write_json(self.ctx.state_dir / "topics" / "t476" / "topic.json",
+                   {"chat_id": CHAT, "root_id": "om_topic_root", "topic_number": 476,
+                    "origin": {"kind": "main", "request": "req1", "job_key": "k1", "message_id": "om_owner"}})
+        prev = butler.configure_state(self.ctx.state_dir)
+        self.addCleanup(butler.configure_state, prev)
+        confirm = self.root / "confirm.png"
+        confirm.write_bytes(PNG + b" confirm")
+        with mock.patch.dict(os.environ, {butler.ENV: "1"}):
+            self.messenger.send_image.side_effect = lambda profile, chat, path, key, **kwargs: ""  # Thread and fallback fail.
+            sender = self.images()
+            sender({FIELD: [str(self.image)]})
+            self.assertNotIn(turn_images.SHOWN_TOP, self.record())
+            self.messenger.send_image.side_effect = lambda profile, chat, path, key, **kwargs: "om_img_ok"
+            sender({FIELD: [{"path": str(confirm), "note": "确认图"}], "requires_user": True}, final=True)
+        top = [what for where, what in self.sent() if where == "" and not what.startswith("note: ")]
+        self.assertEqual(top, ["qr.png", "confirm.png"])  # The failed fallback, then the promoted confirmation image.
+        self.assertEqual(self.record()[turn_images.SHOWN_TOP], [turn_images.digest(confirm)])
+
     def test_what_a_reading_took_stays_in_the_record_after_the_checkpoint_drops_it(self):
         """The page's turn draws them from here (app/web/web_images.py shown) once the checkpoint asks a question instead."""
         sender = self.images()
@@ -594,6 +634,21 @@ class ShimTest(unittest.TestCase):
     def test_a_bridge_started_from_a_topics_shell_sends_its_images(self):
         os.environ.update(self.turn)
         self.assertEqual(sorted(home.own_environment(os.environ)), ["COVEY_HOME", "COVEY_STATE", "COVEY_TOPIC", "PATH"])
+        self.assertEqual(self.send(), "om_real")
+
+    def test_a_task_runner_started_with_a_turns_variables_sends_its_images(self):
+        """A Bridge started from a topic's shell hands them on to its task runners: taken out as a runner starts."""
+        os.environ.update({**self.turn, "PATH": os.pathsep.join([str(self.data / "bin") + os.sep, os.environ["PATH"]])})
+        (self.root / "run").mkdir()
+        with mock.patch.object(runner.storage_watch, "start"), self.assertRaises(OSError):
+            runner.runner_main(["--run-dir", str(self.root / "run")])  # No handoff here: it stops right after.
+        self.assertNotIn("COVEY_HOME", os.environ)
+        self.assertEqual(self.send(), "om_real")
+
+    def test_a_compaction_runner_takes_them_out_too(self):
+        os.environ.update(self.turn)
+        self.assertEqual(compact_runner.compact_main(self.root), idle_compaction.NOTHING)  # No compaction asked here.
+        self.assertNotIn("COVEY_HOME", os.environ)
         self.assertEqual(self.send(), "om_real")
 
 

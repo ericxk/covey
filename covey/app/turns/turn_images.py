@@ -117,8 +117,10 @@ class TurnImages:
         self.delivered = set()  # Digests that reached the owner: the job record's ``shown_images``.
         self.failed = {}  # Digest -> sends of it that reached nobody this turn (``settle``).
         self.files = []  # (path, note) of the images the readings took: the job record's core/shown_images.py RECORD.
-        self.sent_top = set()  # Digests already sent to the top level during this turn (persisted alongside ``shown_images``).
-        self.top_paths = set()  # File path keys already mirrored to the top level (allows same-path QR refreshes).
+        self.sent_top = set()  # Digests that reached the top level this turn: the job record's SHOWN_TOP.
+        self.top_paths = set()  # File path keys that reached the top level (SHOWN_TOP_PATHS; same-path QR refreshes allowed).
+        # Digest -> path key ('' for none counted) of a top-level send under way: counted with the two above until ``settle_top``.
+        self.top_claims = {}
         self.lock = threading.Lock()
         self._send_lock = threading.Lock()  # Serializes sends so note + image pairs never interleave.
         # The last reading: its checkpoint, the digests of the files it found, and when a device's were looked at.
@@ -183,7 +185,6 @@ class TurnImages:
                     continue  # Maybe still being written: the next reading takes it if it is the same then.
                 ready.append((path, note, urgent, mark))
             batch: list[_SendItem] = []
-            top_changed = False
             with self.lock:
                 sent = self._sent()
                 # A device's images are not on the page (app/web/web_images.py shown): only this machine's are kept.
@@ -191,18 +192,17 @@ class TurnImages:
                 if files is not None:
                     self.files = [(entry["path"], entry["note"]) for entry in files]
                 has_new_urgent = any(urgent and mark not in sent for _, _, urgent, mark in ready)
+                none_top = not (self.sent_top or self.top_claims)  # Nothing at the top level yet: a promotion may go.
                 batch_top = 0
                 throttled_count = 0
                 top_index = -1
                 for path, note, urgent, mark in ready:
                     path_key = f"{path.alias}:{path.real}" if isinstance(path, device_files.RemoteImage) else str(path)
                     if mark in sent:
-                        if not (promote and not self.sent_top and batch_top == 0 and not has_new_urgent
+                        if not (promote and none_top and batch_top == 0 and not has_new_urgent
                                 and not urgent and not main):
                             continue
-                        self.sent_top.add(mark)
-                        self.top_paths.add(path_key)
-                        top_changed = True
+                        self.top_claims[mark] = path_key
                         batch_top += 1
                         top_index = len(batch)
                         batch.append(_SendItem(path, note, False, mark, top_only=True))
@@ -214,33 +214,24 @@ class TurnImages:
                         send_top = True
                     elif top_ok:
                         if urgent:
-                            same_path = path_key in self.top_paths
-                            if batch_top < TOP_URGENT_PER_BATCH and (same_path or len(self.top_paths) < TOP_URGENT_PATHS):
+                            paths = self.top_paths.union(filter(None, self.top_claims.values()))
+                            if batch_top < TOP_URGENT_PER_BATCH and (path_key in paths or len(paths) < TOP_URGENT_PATHS):
                                 send_top = True
                             else:
                                 throttled = True
                                 throttled_count += 1
-                        elif promote and not self.sent_top and batch_top == 0 and not has_new_urgent:
+                        elif promote and none_top and batch_top == 0 and not has_new_urgent:
                             send_top = True
                     if send_top:
-                        self.sent_top.add(mark)
-                        self.top_paths.add(path_key)
-                        top_changed = True
+                        self.top_claims[mark] = path_key  # Counted from now on; recorded once it got there (``settle_top``).
                         batch_top += 1
                         if top_index < 0:
                             top_index = len(batch)
                     batch.append(_SendItem(path, note, send_top and not main, mark, throttled=throttled))
                 if throttled_count and top_index >= 0:
                     batch[top_index] = dataclasses.replace(batch[top_index], more=throttled_count)
-                persist_top = (sorted(self.sent_top), sorted(self.top_paths)) if top_changed else None
-            fields: dict[str, Any] = {}
             if files is not None:
-                fields[shown_images.RECORD] = files
-            if persist_top is not None:
-                fields[SHOWN_TOP] = persist_top[0]
-                fields[SHOWN_TOP_PATHS] = persist_top[1]
-            if fields:
-                self._persist_record(fields)
+                self._persist_record({shown_images.RECORD: files})
             if batch:
                 background.start(background.CARD_UPDATES, self._send_batch, batch)
         except Exception as exc:  # noqa: BLE001 - the turn goes on; its 产物 still list the file
@@ -282,6 +273,24 @@ class TurnImages:
         then = "the next reading sends it again" if tries < TRIES else "left: not sent again this turn"
         self.log(f"turn image not delivered job=#{self.job.job_id} {item.path.name} try {tries}/{TRIES}: {then}")
 
+    def settle_top(self, mark, reached: bool) -> None:
+        """After a send that held a top-level claim on ``mark``: one that reached the top level goes into the job record's
+        SHOWN_TOP (and its path into SHOWN_TOP_PATHS), so a restarted runner keeps the limits; one that did not lets the claim
+        go, so it counts toward neither TOP_URGENT_PATHS nor the promotion of a waiting question's image (2026-12-16: two
+        urgent images refused at the top level kept a third, real one, off it)."""
+        with self.lock:
+            self._sent()  # A send from browser_waits may come before any reading.
+            if mark not in self.top_claims:
+                return
+            path_key = self.top_claims.pop(mark)
+            if not reached:
+                return
+            self.sent_top.add(mark)
+            if path_key:
+                self.top_paths.add(path_key)
+            fields = {SHOWN_TOP: sorted(self.sent_top), SHOWN_TOP_PATHS: sorted(self.top_paths)}
+        self._persist_record(fields)
+
     def send(self, path, note, urgent, mark, top_only=False, *, more=0, throttled=False,
              allow_fallback=True) -> tuple[bool, bool]:
         """One image: in the turn's thread (a topic's), then at the top level when it is urgent, promoted for a
@@ -305,14 +314,8 @@ class TurnImages:
             fallback = not main and not top_only and not thread and allow_fallback
             if main or (top_level_allowed(ctx.state_dir, chat, ctx, self.access) and (urgent or top_only or fallback)):
                 used_fallback = fallback and not (urgent or top_only)
-                persist_top = None
-                with self.lock:
-                    self._sent()
-                    if mark not in self.sent_top:
-                        self.sent_top.add(mark)
-                        persist_top = sorted(self.sent_top)
-                if persist_top is not None:
-                    self._persist_record({SHOWN_TOP: persist_top})
+                with self.lock:  # A reading claimed it with its path; a fallback or a browser wait's image claims it here.
+                    self.top_claims.setdefault(mark, "")
                 label = topic_label(Path(ctx.state_dir), topic) if not main else ""
                 url = self.thread_link(topic) if label else ""
                 extra = f"另有 {more} 张在话题里" if more > 0 and not main else ""
@@ -327,6 +330,7 @@ class TurnImages:
                      f" urgent={urgent}{suffix}")
         except Exception as exc:  # noqa: BLE001 - logged; the checkpoint's file is still there
             self.log(f"turn image failed job=#{job.job_id} {path.name}: {type(exc).__name__}")
+        self.settle_top(mark, bool(top))
         return bool(thread or top), used_fallback
 
     def thread_link(self, topic) -> str:

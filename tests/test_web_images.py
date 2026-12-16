@@ -8,6 +8,7 @@ import base64
 import io
 import json
 import struct
+import sys
 import threading
 import time
 import unittest
@@ -408,6 +409,105 @@ class RunningShownTest(ImagesCase):
         images.pending.clear()
         self.assertEqual(images.waiting({TOPIC}), set())
         self.assertEqual(images.handed, {})
+
+    def test_an_image_written_again_under_its_name_while_the_old_one_goes_up_waits_for_its_own_upload(self):
+        qr = png(self.state / "runs-out" / "qr.png", size=(60, 60))
+        images = web_images.WebImages(self.state)
+        images.refs([(qr, "")], "shown", TOPIC, T0, T0)
+        first = web_images.file_id(qr)
+        self.assertEqual(images.waiting({TOPIC}), {TOPIC})
+
+        class Rewritten(Recorder):  # The task shows a new code under the same name while the first one goes up.
+            def request(inner, method, path, body=None):
+                if path != "/sync/images/have" and not inner.sent:
+                    png(qr, size=(80, 80), color=(200, 30, 30))
+                    images.refs([(qr, "")], "shown", TOPIC, T0, T0)
+                return super().request(method, path, body)
+
+        client = Rewritten()
+        self.assertEqual(images.upload(client, T0, only={TOPIC}), {TOPIC})
+        second = web_images.file_id(qr)
+        self.assertEqual({each for each, _, _ in client.sent}, {first})
+        self.assertIn(str(qr), images.pending)  # Not taken off with the old one's upload.
+        self.assertEqual(images.waiting({TOPIC}), {TOPIC})  # Named at once, not HAND_AGAIN seconds on.
+        images.upload(client, T0, only={TOPIC})
+        self.assertEqual({each for each, _, _ in client.sent}, {first, second})
+        self.assertEqual((images.pending, images.handed), ({}, {}))
+
+    def test_a_new_image_under_a_name_just_sent_is_named_at_once(self):
+        qr = png(self.state / "runs-out" / "qr.png", size=(60, 60))
+        images = web_images.WebImages(self.state)
+        images.refs([(qr, "")], "shown", TOPIC, T0, T0)
+        self.assertEqual(images.waiting({TOPIC}), {TOPIC})
+        self.assertEqual(images.upload(Recorder(), T0, only={TOPIC}), {TOPIC})
+        png(qr, size=(80, 80), color=(200, 30, 30))  # A few seconds on, a new code under the same name.
+        images.refs([(qr, "")], "shown", TOPIC, T0, T0)
+        self.assertEqual(images.waiting({TOPIC}), {TOPIC})
+
+
+class ImageLockTest(ImagesCase):
+    """The quick look (push_hot), the pass and the touch each run on their own thread and share one WebImages: a turn asking for an
+    image changed ``pending`` while ``waiting`` went through it on another thread (RuntimeError: dictionary changed size during
+    iteration), which stopped the quick look's refresh."""
+
+    def test_turns_asking_for_images_while_the_quick_look_names_them_break_nothing(self):
+        images = web_images.WebImages(self.state)
+        for n in range(3000):
+            images.want(f"/runs-out/{n}.png", TOPIC, T0)
+        stop, errors = threading.Event(), []
+
+        def asking():
+            n = 3000
+            while not stop.is_set():
+                images.want(f"/runs-out/{n}.png", TOPIC, T0)
+                n += 1
+
+        switch = sys.getswitchinterval()
+        sys.setswitchinterval(1e-6)
+        worker = threading.Thread(target=asking)
+        try:
+            worker.start()
+            ends = time.monotonic() + 1.0
+            while time.monotonic() < ends and not errors:
+                try:
+                    images.waiting({"other-topic"})
+                except RuntimeError as exc:
+                    errors.append(str(exc))
+        finally:
+            stop.set()
+            worker.join()
+            sys.setswitchinterval(switch)
+        self.assertEqual(errors, [])
+
+    def test_a_file_is_hashed_off_the_lock_and_written_down_under_it(self):
+        path = png(self.state / "runs-out" / "chart.png", size=(60, 60))
+        images = web_images.WebImages(self.state)
+        real, free = web_images.file_id, []
+
+        def take():
+            took = images.lock.acquire(timeout=2)
+            if took:
+                images.lock.release()
+            free.append(took)
+
+        def hashing(each):  # The save or an upload takes the lock meanwhile: never kept waiting on a hash.
+            probe = threading.Thread(target=take)
+            probe.start()
+            probe.join()
+            return real(each)
+
+        with mock.patch.object(web_images, "file_id", side_effect=hashing):
+            self.assertEqual(images.known(path), real(path))
+        self.assertEqual(free, [True])
+        other = png(self.state / "runs-out" / "other.png", size=(70, 70))
+        with images.lock:  # Held elsewhere (the save copying ``files``): the file is written down once it is free.
+            worker = threading.Thread(target=images.known, args=(other,))
+            worker.start()
+            worker.join(0.3)
+            self.assertTrue(worker.is_alive())
+            self.assertNotIn(str(other), images.files)
+        worker.join(5)
+        self.assertEqual(images.files[str(other)][2], real(other))
 
 
 class BackfillTest(ImagesCase):

@@ -53,8 +53,9 @@ def configured_data_home(environ=None) -> Path | None:
     return expanded.resolve() if expanded is not None else None
 
 
-def data_home(repo_root: Path | None = None) -> Path:
-    configured = configured_data_home()
+def data_home(repo_root: Path | None = None, environ=None) -> Path:
+    """COVEY_DATA_HOME of ``environ`` (os.environ when None) when set, else the default beside the tool checkout."""
+    configured = configured_data_home(environ)
     if configured is not None:
         return configured
     root = (repo_root or tool_root()).resolve()
