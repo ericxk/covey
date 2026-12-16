@@ -539,7 +539,8 @@ def plain_why(text, names, known) -> str:
     round brackets it goes with them when it only points from the words before it (an aside: after a word, or alone between
     stops), and is said in their place when the words stand on it (the sentence's start, after 与、把、收起…). No blank is left
     inside a Chinese sentence, nor a stop after a comma or at the start."""
-    codes = sorted({*known, *EXAMPLE_CODES}, key=len, reverse=True)
+    # An empty code in ``known`` would make the pattern match between any two characters.
+    codes = sorted({code for code in (*known, *EXAMPLE_CODES) if code}, key=len, reverse=True)
     word = rf"(?<![0-9A-Za-z_\-.])(?:{'|'.join(map(re.escape, codes))})(?![0-9A-Za-z_\-])"
     found_re = re.compile(rf"\s*{_PREFIX}(?P<open>[（(【\[「“\"`])?\s*{_PREFIX}(?P<run>{word}(?:{_JOIN}{word})*)"
                           r"\s*(?P<close>[）)】\]」”\"`])?\s*")
@@ -551,7 +552,9 @@ def plain_why(text, names, known) -> str:
         start, end = found.span()
         before, after = found.string[:start].rstrip()[-1:], found.string[end:].lstrip()[:1]
         if opened and closed == _PAIRS[opened]:
-            pointing = bool(before) and before not in _ENDS and before not in _LEADS  # “同一件事（R12AB）”
+            # A 的 stands on the code when words follow it (“同专项的（R12AB）重复”), not at the sentence's end (“他定的（R12AB）。”).
+            stands = before in _LEADS or before == "的" and bool(after) and after not in _ENDS
+            pointing = bool(before) and before not in _ENDS and not stands  # “同一件事（R12AB）”
             alone = (not before or before in _ENDS) and (not after or after in _ENDS)  # “重复，（R12AB），都说…”
             words = "" if opened in _ASIDE and (pointing or alone) else words
         else:

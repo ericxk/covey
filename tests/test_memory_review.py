@@ -168,6 +168,46 @@ class DecideTest(Case):
         self.assertEqual(web_memory.reopen(self.state, "tv", now=NOW + 1), ([key], []))
         self.assertEqual([row.key for row in memory_review.items(self.state)], [key])
 
+    def test_a_move_given_no_token_closes_its_items_under_the_logs_token_and_that_undo_opens_them(self):
+        from covey.app.web import web_memory
+        here = memstore.add(self.state, kind="rule", scope="project", owner_key=PID, text="回复都用中文", now=NOW)
+        key = add(self.state, item("learn", here.text, items=(here.ref,)))
+        memstore.move(self.state, here.ref, scope="global", who="owner", now=NOW)  # No token: the log makes one.
+        [moved] = [row for row in memstore.log_read(self.state) if row["action"] == "move"]
+        closed = next(row for row in memstore.review_items(self.state, states=None) if row["key"] == key)
+        self.assertEqual((closed["state"], closed["token"]), ("expired", moved["undo_token"]))
+        memstore.undo(self.state, moved["undo_token"], now=NOW + 1)
+        self.assertEqual(web_memory.reopen(self.state, moved["undo_token"], now=NOW + 1), ([key], []))
+        self.assertEqual([row.key for row in memory_review.items(self.state)], [key])
+
+    def test_taking_a_推断全局_logs_it_once_as_taken_and_the_others_on_its_line_still_close_and_come_back(self):
+        from covey.app.web import web_memory
+        here = memstore.add(self.state, kind="rule", scope="project", owner_key=PID, text="回复都用中文", now=NOW)
+        lead = self.lead_rule("回复一律中文")
+        key = add(self.state, item("learn", here.text, items=(here.ref,)))
+        other = add(self.state, item("archive", "收起「回复一律中文」，留下「回复都用中文」。", items=(lead.ref,), keep=here.ref,
+                                     why="两条说的是同一件事"))
+        memory_review.decide(self.state, key, "accept", token="tp", now=NOW)
+        rows = [row for row in memstore.log_read(self.state) if row.get("undo_token") == "tp"]
+        self.assertEqual([row["action"] for row in rows if row["refs"] == [key]], ["accept"])  # Not closed first as expired.
+        self.assertEqual([row["action"] for row in rows if row["refs"] == [other]], ["archive"])  # Its line kept moved away.
+        self.assertEqual([row["because"] for row in rows if row["action"] == "move"], [{"review": key}])
+        states = {row["key"]: row["state"] for row in memstore.review_items(self.state, states=None)}
+        self.assertEqual((states[key], states[other]), ("accepted", "expired"))
+        memstore.undo(self.state, "tp", now=NOW + 1)
+        opened, kept = web_memory.reopen(self.state, "tp", now=NOW + 1)
+        self.assertEqual((sorted(opened), kept), (sorted([key, other]), []))
+
+    def test_taking_a_收起建议_logs_it_once_as_taken(self):
+        here = memstore.add(self.state, kind="rule", scope="project", owner_key=PID, text="回复都用中文", now=NOW)
+        lead = self.lead_rule("回复一律中文")
+        key = add(self.state, item("archive", "收起「回复一律中文」，留下「回复都用中文」。", items=(lead.ref,), keep=here.ref,
+                                   why="两条说的是同一件事"))
+        memory_review.decide(self.state, key, "accept", token="ta", now=NOW)
+        rows = [row for row in memstore.log_read(self.state) if row.get("undo_token") == "ta"]
+        self.assertEqual(sorted(row["action"] for row in rows), ["accept", "archive"])  # The line put away, the item taken.
+        self.assertEqual([row["refs"] for row in rows if row["action"] == "archive"], [[lead.ref]])
+
     def test_decided_again_or_unknown_raises(self):
         key = add(self.state, item())
         memory_review.decide(self.state, key, "reject", now=NOW)

@@ -690,6 +690,8 @@ class PlainWhyTest(unittest.TestCase):
         self.check((("与同专项的 RX0MX 重复，均要求不守旧配色。", "与同专项的另一条重复，均要求不守旧配色。"),
                     ("两条说的是同一件事（RX0MX）。", "两条说的是同一件事。"),  # Round brackets that only point: gone.
                     ("规则（RX0MX）已包含", "规则已包含"),
+                    ("与同专项的（RX0MX）重复", "与同专项的另一条重复"),  # Words follow the 的: it stands on the code.
+                    ("这条是用户定的（RX0MX）。", "这条是用户定的。"),  # A 的 ending the sentence only points.
                     ("重复，（RX0MX），都说推倒重来", "重复，都说推倒重来"),
                     ("与「RX0MX」重复", "与另一条重复"),
                     ("与 `RX0MX` 重复", "与另一条重复"),
@@ -736,6 +738,7 @@ class PlainWhyTest(unittest.TestCase):
             with self.subTest(word=word):
                 self.assertEqual(self.plain(f"已升级到 {word}，旧做法过时"), f"已升级到 {word}，旧做法过时")
         self.assertEqual(self.plain("foo_RX0MX 和 RX0MX-v2 已有"), "foo_RX0MX 和 RX0MX-v2 已有")  # Inside an identifier.
+        self.assertEqual(memory_weekly.plain_why("两条说的是同一件事", {}, {"", "RX0MX"}), "两条说的是同一件事")  # No empty code.
 
     def test_a_why_left_with_no_reason_once_the_codes_are_gone_is_no_proposal(self):
         rows = [{"code": code, "kind": "rule", "ref": f"global:{code}", "where": "全局", "project_state": "", "at": "2026-11-01",

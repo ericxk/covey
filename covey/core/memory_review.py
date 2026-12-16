@@ -151,15 +151,17 @@ def _written(state_dir, row: dict, action: str, who, token, now) -> list[str]:
     if action == "reject" or kind not in TYPES:
         return []
     if kind == "archive":  # 收起建议: the entries still in use put away, nothing written.
-        return [memstore.archive(state_dir, ref, who=who, because={"source": "weekly"}, token=token, now=now).ref for ref in refs
-                if (found := memstore.find(state_dir, ref)) is not None and found.status == "active"]
+        return [memstore.archive(state_dir, ref, who=who, because={"source": "weekly", "review": row["key"]}, token=token,
+                                 now=now).ref
+                for ref in refs if (found := memstore.find(state_dir, ref)) is not None and found.status == "active"]
     if kind == "migrate" and suggest.get("scope") == "project":  # An older release's guardrail: a lead's line carried as a rule.
         return [memstore.confirm(state_dir, ref, who=who, token=token, now=now).ref for ref in refs
                 if (found := memstore.find(state_dir, ref)) is not None and found.status == "active"]
     if kind == "learn" and refs and suggest.get("scope") == "global":  # 推断全局, held where it was said: moved, not made again.
         here = memstore.find(state_dir, refs[0])
         if here is not None and here.status == "active" and here.scope != "global":
-            return [memstore.promote(state_dir, here.ref, scope="global", who=who, token=token, now=now).ref]
+            return [memstore.promote(state_dir, here.ref, scope="global", who=who, because={"review": row["key"]}, token=token,
+                                     now=now).ref]
         if here is not None and here.status == "active":
             return [here.ref]
     return _add(state_dir, row, who, token, now, by=_BY.get(kind, "bridge"))

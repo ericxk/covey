@@ -1130,7 +1130,9 @@ def change(state_dir, key: str, *, action: str = "edit", base: str = "", who: st
            token: str = "", log: bool = True, now: float | None = None, **fields) -> Entry:
     """The entry ``key`` names with ``fields`` changed (title, text, why, kind, said, status, superseded_by, repos, device,
     verified_at): the one write every other write goes through. ``base``, when given, is the rev the editor started from
-    (``rev_of``): an entry changed meanwhile is left as it is (ValueError). Logged as ``action``."""
+    (``rev_of``): an entry changed meanwhile is left as it is (ValueError). Logged as ``action``. An entry gone closes the
+    items of 待审核 about it (``review_close``) but the one ``because`` names as ``review``: the item whose decision puts it
+    away (core/memory_review.py ``_written``), closed as decided, not as expired."""
     stamp = time.time() if now is None else now
     entry = _need(state_dir, key)
     if base and base != rev_of(entry):
@@ -1152,7 +1154,7 @@ def change(state_dir, key: str, *, action: str = "edit", base: str = "", who: st
                            before={entry.ref: snapshot(entry)}, after={entry.ref: snapshot(after)}, because=because,
                            token=token, now=stamp)
     if after.status in GONE and entry.status not in GONE:  # The line a 推断全局 holds is gone: its item closes (T908 M3b).
-        review_close(state_dir, entry.ref, by=who or "bridge", token=token, now=stamp)
+        review_close(state_dir, entry.ref, by=who or "bridge", token=token, now=stamp, skip=(because or {}).get("review", ""))
     _done(state_dir, stamp, scope=entry.scope, owner_key=entry.owner_key)
     return after
 
@@ -1213,7 +1215,8 @@ def move(state_dir, key: str, *, scope: str, owner_key: str = "", base: str = ""
     and ``said`` (only ``owner``: confirmed on the way), given, are what the new entry has instead of the old one's (its
     title made again from new words), in the same one change: the page's 记忆画布 drags a line to another section and
     retypes it in one step. Logged as one change; ``undo`` puts the old entry, its code and what said the same there back.
-    The open items of 待审核 about the old entry are closed (``review_close``), as when it is put away."""
+    The open items of 待审核 about the old entry are closed (``review_close``), as when it is put away (but the one
+    ``because`` names, as ``change``)."""
     stamp = time.time() if now is None else now
     old = _need(state_dir, key)
     if base and base != rev_of(old):
@@ -1249,12 +1252,13 @@ def move(state_dir, key: str, *, scope: str, owner_key: str = "", base: str = ""
             kept = {"code": {"code": old.code, "from": old.ref, "to": new.ref}}
         except OSError:
             pass
-    log_change(state_dir, who=who, action="move", refs=[old.ref, new.ref], title=new.title,
-               before={old.ref: snapshot(old), new.ref: was}, after={old.ref: snapshot(archived), new.ref: snapshot(new)},
-               because=because, token=token, now=stamp, extra=kept)
+    token = log_change(state_dir, who=who, action="move", refs=[old.ref, new.ref], title=new.title,
+                       before={old.ref: snapshot(old), new.ref: was},
+                       after={old.ref: snapshot(archived), new.ref: snapshot(new)}, because=because, token=token, now=stamp,
+                       extra=kept)
     # What 待审核 says of the line where it was (one it keeps, one it puts away) no longer holds there: closed, and opened
-    # again by the move's undo (its token).
-    review_close(state_dir, old.ref, by=who or "bridge", token=token, now=stamp)
+    # again by the move's undo (its token, the log's when none was given).
+    review_close(state_dir, old.ref, by=who or "bridge", token=token, now=stamp, skip=(because or {}).get("review", ""))
     _done(state_dir, stamp, scope=scope, owner_key=owner_key)
     return new
 
@@ -1602,14 +1606,16 @@ def review_set(state_dir, key: str, state: str, *, by: str = "owner", now: float
     return dict(item)
 
 
-def review_close(state_dir, ref: str, *, by: str = "bridge", token: str = "", now: float | None = None) -> list:
+def review_close(state_dir, ref: str, *, by: str = "bridge", token: str = "", now: float | None = None, skip: str = "") -> list:
     """The open items of 待审核 about the entry ``ref`` (their ``items`` name it: the line a 推断全局 holds where it was said; or
     their ``keep``: the line a 收起建议 keeps, without which taking it would leave neither) closed as expired, the entry being
     gone (voided, put away; T908 M3b): the keys closed. Expired, so the same words said again may be proposed again; ``token``
-    the change's that took the entry away, so its undo opens them again (app/web/web_memory.py reopen)."""
+    the change's that took the entry away, so its undo opens them again (app/web/web_memory.py reopen). ``skip``, the key
+    of the item whose decision takes the entry away, stays as it is: it is closed as decided, not as expired."""
     if not ref:
         return []
-    keys = [str(item["key"]) for item in review_items(state_dir) if ref in (item.get("items") or ()) or item.get("keep") == ref]
+    keys = [str(item["key"]) for item in review_items(state_dir)
+            if item["key"] != skip and (ref in (item.get("items") or ()) or item.get("keep") == ref)]
     for key in keys:
         review_set(state_dir, key, "expired", by=by, now=now, **({"token": token} if token else {}))
     return keys
