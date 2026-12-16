@@ -1,7 +1,12 @@
 """Which files a checkpoint's ``show_images`` may name: an absolute path to an image file there, not empty and within
 Feishu's limit for an image message. The Bridge sends them as the turn runs (app/turns/turn_images.py wanted, which also
 leaves out Feishu's own placeholder image) and ``covey checkpoint`` refuses the others as they are written
-(core/checkpoint_write.py), so both judge a path the same way. Standard library only.
+(core/checkpoint_write.py), so both judge a path the same way.
+
+What a turn showed stays in its job record (``RECORD``, written by app/turns/turn_images.py as it reads the checkpoint):
+a later checkpoint without ``show_images`` (one that asks a question after the QR codes) leaves the web page's turn its
+images all the same (app/web/web_images.py ``shown``). The paths stay in the record on this machine; the page only gets
+each image's id. Standard library only.
 """
 from __future__ import annotations
 
@@ -13,6 +18,29 @@ from pathlib import Path
 IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff", ".tif"})
 MOST = 5  # Images taken from one reading of the checkpoint.
 MAX_BYTES = 10 * 1024 * 1024  # Feishu's limit for an image message.
+RECORD = "shown_image_files"  # The job record's [{"path", "note"}] of the images its turn showed, the first shown first.
+KEPT = 9  # Entries RECORD keeps, the newest: as many as the web page draws under one turn (app/web/web_images.py PER_TURN).
+
+
+def remembered(record) -> list[tuple[str, str]]:
+    """(path, note) of each image the job ``record`` says its turn showed (``RECORD``), the first shown first; [] for a
+    record from before it. An entry that is not {"path": <text>, "note": <text>} is left out."""
+    entries = record.get(RECORD) if isinstance(record, dict) else None
+    if not isinstance(entries, list):
+        return []
+    return [(entry["path"], str(entry.get("note") or "")) for entry in entries
+            if isinstance(entry, dict) and isinstance(entry.get("path"), str) and entry["path"]]
+
+
+def remember(kept, shown) -> list[dict] | None:
+    """``RECORD``'s new value: ``kept`` (``remembered``) with the (path, note) of ``shown`` (one reading's images) after it,
+    a path already there in its place with its latest note, at most KEPT (the oldest go first). None when that is
+    ``kept`` as it was: nothing to write."""
+    notes = dict(kept)
+    for path, note in shown:
+        notes[str(path)] = note
+    entries = list(notes.items())[-KEPT:]
+    return None if entries == list(kept) else [{"path": path, "note": note} for path, note in entries]
 
 
 def problem(raw) -> str:

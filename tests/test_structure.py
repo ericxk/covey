@@ -535,6 +535,7 @@ DYNAMIC_ENV = {
     ("covey/core/extensions.py", "name"),  # unused_env: RETIRED_ENV's, read only to name them.
     ("covey/core/ignored_env.py", "name"),  # ignored_env: IGNORED_ENV's, read only to name them.
     ("covey/service/manager.py", "spelling"),  # adopt_service_lock_root: COVEY_LOCK_ROOT's spellings it put there, taken out.
+    ("covey/core/home.py", "name"),  # own_environment: the spellings of TURN_ENV (each has its row), taken out.
     ("covey/core/switches.py", "spelling"),  # shown: the spellings of KNOWN's names (each has its row), read from a manifest's environment.
     # A model gateway's variables are named by its configuration (core/gateways.py), not by the code.
     ("covey/core/gateways.py", "self.base_url_env"), ("covey/core/gateways.py", "variable"),

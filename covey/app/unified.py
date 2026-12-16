@@ -489,6 +489,12 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             log_to(log)
             threading.Thread(target=keep_log, args=(log, self.runtime.shutdown), name="bridge-log", daemon=True).start()
         self.log_start(ctx)
+        # Before any child starts. One started from a topic's shell (a deploy, a Bridge tried by hand) had what only a turn's
+        # Harness gets: its own lark-cli calls, and its task runners', went through 本机高危命令拦截's shim and were refused.
+        from covey.core.home import own_environment
+        dropped = own_environment(os.environ)
+        if dropped:
+            self.runtime.log(f"bridge environment: a turn's {', '.join(dropped)} left out")
         # A new release takes over by a restart (the Manager's or a deploy's); there is no in-place reload.
         signal.signal(signal.SIGTERM, self.shutdown_handler)
         signal.signal(signal.SIGINT, self.shutdown_handler)

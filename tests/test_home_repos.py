@@ -1433,11 +1433,31 @@ class HomeBlockTest(Sandbox):
         self.assertEqual(home_turn.external(self.ctx()), {})
         self.assertIn("先遵守这里的 AGENTS.md", home_turn.static_block(self.ctx()))
 
-    def test_the_task_runner_puts_the_home_in_its_environment(self):
+    def test_the_task_runner_keeps_the_turns_variables_to_the_harness(self):
+        """2026-12-16: the runner put COVEY_HOME and <数据根>/bin first on PATH in its own environment, so its own lark-cli
+        calls (the images of show_images) went through 本机高危命令拦截's shim and were refused as a topic's sends. The
+        Harness gets them from its backend (core/home.py env); the runner's own environment only the cache variables."""
+        self.topic(home_start=True, started_at=time.mktime((2026, 11, 27, 3, 0, 0, 0, 0, -1)), slug="fix-diff")
+        home.write(self.state, home.HomeConfig(cache_env=True))
+        path = os.environ.get("PATH", "")
         runner.export_home(self.ctx())
-        self.assertEqual((os.environ["COVEY_HOME"], os.environ["COVEY_TOPIC"], os.environ["COVEY_STATE"]),
+        for name in (*home.TURN_ENV, "LARK_BRIDGE_HOME"):
+            self.assertNotIn(name, os.environ)
+        self.assertEqual(os.environ.get("PATH", ""), path)
+        self.assertTrue(os.environ["TMPDIR"].startswith(f"{self.home}/tasks/runs/20261127-T7-fix-diff/"))
+        harness = home.env(self.ctx())  # What every backend adds for its Harness (claude, codex, agy, acp, dsh).
+        self.assertEqual((harness["COVEY_HOME"], harness["COVEY_TOPIC"], harness["COVEY_STATE"]),
                          (str(self.home), TOPIC, str(self.state)))
-        self.assertEqual(os.environ["PATH"].split(os.pathsep)[0], str(self.data / "bin"))
+        self.assertEqual(harness["PATH"].split(os.pathsep)[0], str(self.data / "bin"))
+
+    def test_a_covey_process_leaves_out_what_only_a_turns_harness_gets(self):
+        """A Bridge or a Manager started from a topic's shell inherits the turn's variables: taken out of its own environment
+        (core/home.py own_environment), every spelling, and <数据根>/bin off PATH; the rest stays."""
+        environ = {"COVEY_HOME": str(self.home), "COVEY_TOPIC": TOPIC, "LARK_BRIDGE_STATE": str(self.state),
+                   "PATH": os.pathsep.join([str(self.data / "bin"), "/usr/bin", "/bin"]), "KEEP": "1"}
+        self.assertEqual(sorted(home.own_environment(environ)), ["COVEY_HOME", "COVEY_TOPIC", "LARK_BRIDGE_STATE", "PATH"])
+        self.assertEqual(environ, {"PATH": os.pathsep.join(["/usr/bin", "/bin"]), "KEEP": "1"})
+        self.assertEqual(home.own_environment(environ), [])  # A service's own: nothing to take out.
 
 
 class AdoptedMapHeadTest(Sandbox):

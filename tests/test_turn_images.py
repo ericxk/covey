@@ -13,11 +13,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from support import make_context, make_job
-from covey.app.turns import turn_images
+from support import exec_tempdir, make_context, make_job
+from covey.app.turns import runner, turn_images
 from covey.app.turns.turn_images import FIELD, MOST, TurnImages, wanted
 from covey.core.jobs import find_job_record, job_key
 from covey.core.longtask import TaskMonitor
+from covey.core import home, shown_images
 from covey.core.butler import butler_topic_id
 from covey.core.state import write_json
 from covey.feishu.messenger import Messenger, Voice
@@ -497,6 +498,103 @@ class SendTest(Case):
             fb_restarted({FIELD: [{"path": str(self.image), "note": "普通预览"}], "requires_user": True}, final=True)
             self.assertEqual([where for where, _ in self.sent() if where == ""], [],
                              "persisted sent_top from send() fallback must block duplicate top-level promotion")
+
+
+class DeliveryTest(Case):
+    """2026-12-16: every QR code of a turn was refused by 本机高危命令拦截's shim (``thread=- top=-``), yet each digest was
+    in the job record's shown_images before its send: the failure showed nowhere and the same picture was never tried again."""
+
+    def record(self):
+        return find_job_record(self.ctx.state_dir, job_key("om_turn", 3690)) or {}
+
+    def test_an_image_that_reached_nobody_takes_no_place_and_goes_again_at_the_next_reading(self):
+        self.messenger.send_image.side_effect = lambda profile, chat, path, key, **kwargs: ""
+        sender = self.images()
+        checkpoint = {FIELD: [str(self.image)]}
+        sender(checkpoint)
+        self.assertEqual(self.record().get(turn_images.SHOWN, []), [])
+        self.assertTrue(any("turn image not delivered" in line and f"try 1/{turn_images.TRIES}" in line for line in self.logs),
+                        self.logs)
+        self.messenger.send_image.side_effect = lambda profile, chat, path, key, **kwargs: "om_img_ok"
+        sender(checkpoint)  # The same checkpoint read again: sent again, and this time it went.
+        self.assertEqual(self.record()[turn_images.SHOWN], [turn_images.digest(self.image)])
+        sent = len(self.images_sent())
+        sender(checkpoint)
+        self.images()(checkpoint)  # A restarted runner: the record says it went.
+        self.assertEqual(len(self.images_sent()), sent)
+
+    def test_one_that_never_goes_is_sent_tries_times_then_left(self):
+        self.messenger.send_image.side_effect = lambda profile, chat, path, key, **kwargs: ""
+        sender = self.images()
+        for _ in range(turn_images.TRIES + 2):
+            sender({FIELD: [str(self.image)]})
+        in_thread = [what for where, what in self.sent() if where and what == "qr.png"]
+        self.assertEqual(len(in_thread), turn_images.TRIES)
+        self.assertTrue(any(f"try {turn_images.TRIES}/{turn_images.TRIES}: left" in line for line in self.logs), self.logs)
+        self.assertEqual(self.record().get(turn_images.SHOWN, []), [])
+
+    def test_what_a_reading_took_stays_in_the_record_after_the_checkpoint_drops_it(self):
+        """The page's turn draws them from here (app/web/web_images.py shown) once the checkpoint asks a question instead."""
+        sender = self.images()
+        sender({FIELD: [{"path": str(self.image), "note": "扫码登录"}]})
+        sender({"phase": "等你回答", "requires_user": True})
+        self.assertEqual(self.record()[shown_images.RECORD], [{"path": str(self.image), "note": "扫码登录"}])
+        self.images()({"phase": "等你回答"})  # A restarted runner keeps them too.
+        self.assertEqual(shown_images.remembered(self.record()), [(str(self.image), "扫码登录")])
+
+    def test_the_record_keeps_each_path_once_and_the_newest_kept(self):
+        kept = []
+        for n in range(shown_images.KEPT + 2):
+            kept = [(entry["path"], entry["note"]) for entry in shown_images.remember(kept, [(f"/absolute/{n}.png", str(n))])]
+        self.assertEqual([path for path, _ in kept], [f"/absolute/{n}.png" for n in range(2, shown_images.KEPT + 2)])
+        self.assertIsNone(shown_images.remember(kept, [("/absolute/5.png", "5")]))  # Nothing new: nothing to write.
+        again = shown_images.remember(kept, [("/absolute/5.png", "换了说明")])
+        self.assertEqual(again[3], {"path": "/absolute/5.png", "note": "换了说明"})  # In its place, with its latest note.
+        self.assertEqual(shown_images.remembered({shown_images.RECORD: [{"path": "/absolute/a.png"}, "x", {"note": "n"},
+                                                                         {"path": ""}]}), [("/absolute/a.png", "")])
+        self.assertEqual(shown_images.remembered({shown_images.RECORD: "坏的"}), [])
+
+
+class ShimTest(unittest.TestCase):
+    """2026-12-16: the task runner had COVEY_HOME and <数据根>/bin first on PATH in its own environment, so its lark-cli call
+    for an image went to 本机高危命令拦截's shim, which refused it as a topic's own send (rc=1). The real shim in front of a
+    fake lark-cli here: the Bridge's own image goes, a topic's own send is still stopped."""
+
+    def setUp(self):
+        tmp = exec_tempdir()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(os.path.realpath(tmp.name))
+        self.data, real = self.root / "data", self.root / "real"
+        real.mkdir()
+        fake = real / "lark-cli"
+        fake.write_text("#!/bin/sh\necho '{\"code\": 0, \"data\": {\"message_id\": \"om_real\"}}'\n")
+        fake.chmod(0o755)
+        home.ensure_shim(self.data, tool_bin=Path(__file__).resolve().parents[1] / "bin")
+        self.image = self.root / "qr.png"
+        self.image.write_bytes(PNG)
+        patcher = mock.patch.dict(os.environ, {"PATH": os.pathsep.join([str(real), "/usr/bin", "/bin"]),
+                                               "HOME": str(self.root), "COVEY_DATA_HOME": str(self.data)}, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.turn = {"COVEY_HOME": str(self.root), "COVEY_TOPIC": "t476", "COVEY_STATE": str(self.root / "state"),
+                     "PATH": os.pathsep.join([str(self.data / "bin"), os.environ["PATH"]]), "GIT_PAGER": "cat"}
+
+    def send(self):
+        return Messenger(lambda _: None).send_image("unit", CHAT, self.image, "img-1", voice=Voice("lark", "LARK"),
+                                                    reply_to_message_id="om_root")
+
+    def test_the_task_runners_own_image_goes_past_the_shim(self):
+        with mock.patch.dict(os.environ, self.turn):
+            self.assertEqual(self.send(), "")  # A topic's own lark-cli send: the shim stops it.
+        with mock.patch.object(runner.home_turn, "env", return_value=self.turn):  # What the runner was given for its turn.
+            runner.export_home(make_context(self.root))
+        self.assertNotIn("COVEY_HOME", os.environ)
+        self.assertEqual(self.send(), "om_real")
+
+    def test_a_bridge_started_from_a_topics_shell_sends_its_images(self):
+        os.environ.update(self.turn)
+        self.assertEqual(sorted(home.own_environment(os.environ)), ["COVEY_HOME", "COVEY_STATE", "COVEY_TOPIC", "PATH"])
+        self.assertEqual(self.send(), "om_real")
 
 
 class MonitorTest(Case):

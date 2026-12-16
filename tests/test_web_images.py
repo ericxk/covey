@@ -9,6 +9,7 @@ import io
 import json
 import struct
 import threading
+import time
 import unittest
 import zlib
 from unittest import mock
@@ -23,6 +24,7 @@ needs_pillow = unittest.skipUnless(Image, "needs Pillow (optional): the thumbnai
 from covey.app.answers import SKIPPED, answer_message
 from covey.app.web import web_images
 from covey.app.steer.source_watch import EDIT_HEAD
+from covey.core import shown_images
 from covey.core.attachments import ATTACHMENTS_HEADER, ATTACHMENTS_HINT, FAILED_HEADER, attachment_line
 from covey.core.history_storage import append_history
 from covey.core.state import write_json
@@ -333,6 +335,79 @@ class ShownImageTest(ImagesCase):
         self.assertEqual(images.shown({"checkpoint_path": str(checkpoint), "device": "gpu1"}, TOPIC, T0, T0), [])
         self.assertEqual(images.shown({"checkpoint_path": str(checkpoint)}, TOPIC, T0, T0), [])  # Not on the page yet: pending.
         self.assertEqual(list(images.pending), [str(shot)])
+
+
+    def test_a_checkpoint_written_again_without_its_images_leaves_the_turn_its_images(self):
+        """2026-12-16: a task sent its QR codes, then wrote its checkpoint again for a question card without show_images, and
+        the page's turn lost every image it had shown. What the turn showed stays in its job record (core/shown_images.py)."""
+        qr = png(self.state / "runs-out" / "qr.png", size=(600, 600))
+        checkpoint = self.state / "checkpoints" / "answer-3.json"
+        write_json(checkpoint, {"phase": "等你回答", "requires_user": True})
+        write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="claude", topic_number=7, origin={"title": "登录"},
+                    workspace_name="ws1")
+        write_job(self.state, "k-shown", topic_id=TOPIC, chat_id=CHAT, job_id=7, status="done", model="opus", message_id="om_1",
+                  checkpoint_path=str(checkpoint), **{shown_images.RECORD: [{"path": str(qr), "note": "扫码登录"}]})
+        history = self.state / "topics" / TOPIC / "history.jsonl"
+        append_history(history, "user", "帮我登录", {"message_id": "om_1"})
+        append_history(history, "assistant", "扫了吗", {"message_id": "om_a", "job_id": 7})
+        self.sync.push_once(T0)
+        self.sync.push_once(T0 + 1)
+        agent = [item for item in self.web.items("turn") if item["data"]["role"] == "agent"][-1]["data"]
+        self.assertEqual([(image["id"], image.get("note")) for image in agent["images"]], [(web_images.file_id(qr), "扫码登录")])
+        self.assertNotIn(str(qr), self.pushed_text())
+
+    def test_the_kept_and_the_listed_images_go_together_the_newest_per_turn(self):
+        kept = [png(self.state / "runs-out" / f"kept-{n}.png", color=(n * 20, 10, 10)) for n in range(web_images.PER_TURN)]
+        listed = png(self.state / "runs-out" / "listed.png", color=(10, 200, 10))
+        checkpoint = self.state / "checkpoints" / "answer-4.json"
+        write_json(checkpoint, {"show_images": [{"path": str(kept[-1]), "note": "新说明"}, {"path": str(listed), "note": "刚发"}]})
+        images = web_images.WebImages(self.state)
+        record = {"checkpoint_path": str(checkpoint), shown_images.RECORD: [{"path": str(path), "note": ""} for path in kept]}
+        images.shown(record, TOPIC, T0, T0)  # None on the page yet: they wait, the newest PER_TURN of them.
+        self.assertEqual(list(images.pending), [str(path) for path in [*kept[1:], listed]])
+        images.pending.clear()
+        self.assertEqual(images.shown({"checkpoint_path": str(self.state / "checkpoints" / "gone.json")}, TOPIC, T0, T0), [])
+        self.assertEqual(images.pending, {})  # A record from before (no RECORD) and no checkpoint there: nothing.
+
+
+class RunningShownTest(ImagesCase):
+    """2026-12-16: a running task showed a QR code (it lasts a minute); the quick look put it in ``pending`` every second, but only
+    the pass's step or a touch from the page sent images up, and the code expired first. The quick look has the touch send it."""
+
+    def test_a_running_tasks_new_image_goes_up_with_the_touch_the_quick_look_asks_for(self):
+        qr = png(self.state / "runs-out" / "qr.png", size=(600, 600))
+        checkpoint = self.state / "checkpoints" / "main-run.json"
+        write_json(checkpoint, {"phase": "等你扫码", "show_images": [{"path": str(qr), "note": "扫码登录", "urgent": True}]})
+        write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="claude", topic_number=7, origin={"title": "登录"},
+                    workspace_name="ws1")
+        write_job(self.state, "k-run", topic_id=TOPIC, chat_id=CHAT, job_id=7, status="running", model="opus", message_id="om_1",
+                  checkpoint_path=str(checkpoint))
+        append_history(self.state / "topics" / TOPIC / "history.jsonl", "user", "帮我登录", {"message_id": "om_1"})
+        self.sync.push_hot(T0)
+        self.assertIn(str(qr), self.sync.images.pending)
+        self.assertEqual(self.web.images, {})  # The quick look sends no image itself: its loop never waits on one.
+        self.assertTrue(self.sync.touch_event.is_set())
+        self.assertGreater(self.sync.touch_once(T0), 0)
+        ident = web_images.file_id(qr)
+        self.assertEqual({each for each, _ in self.web.images}, {ident})
+        live = [item["data"] for item in self.web.items("turn") if item["data"]["role"] == "agent"][-1]
+        self.assertEqual((live["status"], [image["id"] for image in live["images"]]), ("running", [ident]))
+        self.assertEqual(self.sync.images.pending, {})
+        self.sync.push_hot(T0 + 1)
+        self.assertFalse(self.sync.touch_event.is_set())  # Up already: no touch for it again.
+
+    def test_an_image_the_touch_could_not_send_is_named_again_only_after_a_while(self):
+        qr = png(self.state / "runs-out" / "qr.png")
+        images = web_images.WebImages(self.state)
+        images.want(qr, TOPIC, T0 + 86400)
+        self.assertEqual(images.waiting({TOPIC}), {TOPIC})
+        self.assertEqual(images.waiting({TOPIC}), set())  # Named once: the touch sends it, or the pass does.
+        self.assertEqual(images.waiting({"other-topic"}), set())
+        with mock.patch.object(web_images.time, "monotonic", return_value=time.monotonic() + web_images.HAND_AGAIN + 1):
+            self.assertEqual(images.waiting({TOPIC}), {TOPIC})  # Still waiting a while on: named again.
+        images.pending.clear()
+        self.assertEqual(images.waiting({TOPIC}), set())
+        self.assertEqual(images.handed, {})
 
 
 class BackfillTest(ImagesCase):

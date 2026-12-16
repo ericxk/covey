@@ -12,11 +12,17 @@ app/access.py ``top_level_allowed``; never in a team, external or proxy group, w
 thread), its line naming the topic and linking its thread (the owner, 23:35: 需要主人马上处理的图片……同时发到私聊聊天区);
 the butler's own go to the top level only (no thread under the owner's message, D1).
 
-Each image is sent once a turn: its digest (path, size, modification time) is kept in the job record's
-``shown_images``, so the same file written again is a new image, and a restart sends none twice. The monitor tells
-each reading of the checkpoint, changed or not: a QR code refreshed into the same file leaves the checkpoint as it was
-(T1124, 2026-12-01: 8 refreshed codes, only the first sent). Sends run on a CARD_UPDATES thread, which a task runner
-waits for before it exits (core/background.py); never under a lock."""
+Each image is sent once a turn: its digest (path, size, modification time) is claimed as a reading takes it, so two
+readings never send it twice, and goes into the job record's ``shown_images`` once it reached the thread or the top level,
+so the same file written again is a new image and a restart sends none twice. One that reached neither is let go: the
+next reading sends it again, TRIES sends in all, each failure a log line (2026-12-16: every QR code refused by a shim of
+本机高危命令拦截 had been recorded as shown, and none was sent again). The monitor tells each reading of the checkpoint,
+changed or not: a QR code refreshed into the same file leaves the checkpoint as it was (2026-12-01: 8 refreshed codes,
+only the first sent). Sends run on a CARD_UPDATES thread, which a task runner waits for before it exits
+(core/background.py); never under a lock.
+
+What each reading takes goes into the job record too (core/shown_images.py ``RECORD``: path and note), so the web page's
+turn keeps the images after a later checkpoint drops its ``show_images``."""
 from __future__ import annotations
 
 import dataclasses
@@ -37,7 +43,7 @@ from covey.core.topics import topic_label
 from covey.feishu.message_parts import is_card_fallback_image_file
 
 FIELD = "show_images"
-SHOWN = "shown_images"  # The job record's digests of the images sent.
+SHOWN = "shown_images"  # The job record's digests of the images that reached the owner.
 SHOWN_TOP = "shown_images_top"  # Digests mirrored to the chat's top level during this turn.
 SHOWN_TOP_PATHS = "shown_images_top_paths"  # File path keys mirrored to the top level during this turn.
 MOST = shown_images.MOST  # Images taken from one reading of the checkpoint.
@@ -49,6 +55,7 @@ SETTLE = 1.0
 DEVICE_EVERY = 10.0  # Seconds between two looks at a device's files while the checkpoint stays the same.
 TOP_URGENT_PER_BATCH = 1  # Non-butler urgent images mirrored to top level from one checkpoint reading.
 TOP_URGENT_PATHS = 2  # Distinct paths a non-butler turn may mirror as urgent (same-path QR refreshes stay allowed).
+TRIES = 3  # Sends of one image a turn, a reading apart, before one that reached nobody is left (``settle``).
 
 
 @dataclasses.dataclass(frozen=True)
@@ -106,7 +113,10 @@ class TurnImages:
         self.wall = wall
         self.access = access
         self.key = job_key(job.message_id, job.job_id)
-        self.sent = None  # Read from the job record at the first checkpoint (``_sent``).
+        self.sent = None  # Claimed digests: delivered, being sent or given up; read from the job record at first (``_sent``).
+        self.delivered = set()  # Digests that reached the owner: the job record's ``shown_images``.
+        self.failed = {}  # Digest -> sends of it that reached nobody this turn (``settle``).
+        self.files = []  # (path, note) of the images the readings took: the job record's core/shown_images.py RECORD.
         self.sent_top = set()  # Digests already sent to the top level during this turn (persisted alongside ``shown_images``).
         self.top_paths = set()  # File path keys already mirrored to the top level (allows same-path QR refreshes).
         self.lock = threading.Lock()
@@ -115,12 +125,14 @@ class TurnImages:
         self.last, self.seen, self.looked = None, set(), float("-inf")
 
     def _sent(self) -> set:
-        """The digests sent this turn, the job record's ``shown_images`` (and top-level mirror state) read once
-        (a restarted or adopted runner's too). The caller holds the lock."""
+        """The digests claimed this turn, the job record's ``shown_images`` (with its top-level mirror state and the files
+        shown, ``RECORD``) read once (a restarted or adopted runner's too). The caller holds the lock."""
         if self.sent is None:
             record = find_job_record(self.ctx.state_dir, self.key) or {}
             kept = record.get(SHOWN)
-            self.sent = set(kept) if isinstance(kept, list) else set()
+            self.delivered = set(kept) if isinstance(kept, list) else set()
+            self.sent = set(self.delivered)
+            self.files = shown_images.remembered(record)
             kept_top = record.get(SHOWN_TOP)
             if isinstance(kept_top, list):
                 self.sent_top.update(kept_top)
@@ -171,10 +183,13 @@ class TurnImages:
                     continue  # Maybe still being written: the next reading takes it if it is the same then.
                 ready.append((path, note, urgent, mark))
             batch: list[_SendItem] = []
-            shown = None
             top_changed = False
             with self.lock:
                 sent = self._sent()
+                # A device's images are not on the page (app/web/web_images.py shown): only this machine's are kept.
+                files = None if device else shown_images.remember(self.files, [(path, note) for path, note, _, _ in ready])
+                if files is not None:
+                    self.files = [(entry["path"], entry["note"]) for entry in files]
                 has_new_urgent = any(urgent and mark not in sent for _, _, urgent, mark in ready)
                 batch_top = 0
                 throttled_count = 0
@@ -192,8 +207,7 @@ class TurnImages:
                         top_index = len(batch)
                         batch.append(_SendItem(path, note, False, mark, top_only=True))
                         continue
-                    sent.add(mark)
-                    shown = sorted(sent)
+                    sent.add(mark)  # Claimed: the send settles it (``settle``).
                     send_top = False
                     throttled = False
                     if main:
@@ -219,13 +233,13 @@ class TurnImages:
                 if throttled_count and top_index >= 0:
                     batch[top_index] = dataclasses.replace(batch[top_index], more=throttled_count)
                 persist_top = (sorted(self.sent_top), sorted(self.top_paths)) if top_changed else None
-            if shown is not None or persist_top is not None:
-                fields: dict[str, Any] = {}
-                if shown is not None:
-                    fields[SHOWN] = shown
-                if persist_top is not None:
-                    fields[SHOWN_TOP] = persist_top[0]
-                    fields[SHOWN_TOP_PATHS] = persist_top[1]
+            fields: dict[str, Any] = {}
+            if files is not None:
+                fields[shown_images.RECORD] = files
+            if persist_top is not None:
+                fields[SHOWN_TOP] = persist_top[0]
+                fields[SHOWN_TOP_PATHS] = persist_top[1]
+            if fields:
                 self._persist_record(fields)
             if batch:
                 background.start(background.CARD_UPDATES, self._send_batch, batch)
@@ -242,33 +256,52 @@ class TurnImages:
         with self._send_lock:
             fallback_used = 0
             for item in batch:
-                did_fallback = self.send(item.path, item.note, item.urgent, item.mark, item.top_only,
-                                         more=item.more, throttled=item.throttled,
-                                         allow_fallback=fallback_used < TOP_URGENT_PER_BATCH)
+                delivered, did_fallback = self.send(item.path, item.note, item.urgent, item.mark, item.top_only,
+                                                    more=item.more, throttled=item.throttled,
+                                                    allow_fallback=fallback_used < TOP_URGENT_PER_BATCH)
                 if did_fallback:
                     fallback_used += 1
+                if not item.top_only:  # A promoted copy's image was delivered before (its thread's).
+                    self.settle(item, delivered)
+
+    def settle(self, item: _SendItem, delivered: bool) -> None:
+        """After ``item``'s send: one that reached the thread or the top level goes into the job record's ``shown_images``
+        (a restarted runner sends it no more); one that reached neither is let go, so the next reading of the checkpoint
+        sends it again, up to TRIES sends a turn. Each failure is a log line."""
+        with self.lock:
+            if delivered:
+                self.delivered.add(item.mark)
+                shown = sorted(self.delivered)
+            else:
+                tries = self.failed[item.mark] = self.failed.get(item.mark, 0) + 1
+                if tries < TRIES:
+                    self.sent.discard(item.mark)
+        if delivered:
+            self._persist_record({SHOWN: shown})
+            return
+        then = "the next reading sends it again" if tries < TRIES else "left: not sent again this turn"
+        self.log(f"turn image not delivered job=#{self.job.job_id} {item.path.name} try {tries}/{TRIES}: {then}")
 
     def send(self, path, note, urgent, mark, top_only=False, *, more=0, throttled=False,
-             allow_fallback=True) -> bool:
+             allow_fallback=True) -> tuple[bool, bool]:
         """One image: in the turn's thread (a topic's), then at the top level when it is urgent, promoted for a
         waiting question (``top_only`` when its thread copy went earlier), the thread send failed (bounded by
-        ``allow_fallback``) or the turn is the butler's. Returns whether a thread-failure top fallback was used.
-        Each step's outcome is one log line. Never raises."""
+        ``allow_fallback``) or the turn is the butler's. Returns (whether the image reached the thread or the top level,
+        whether a thread-failure top fallback was used). Each step's outcome is one log line. Never raises."""
         ctx, job, voice = self.ctx, self.job, self.voice
         chat, topic = str(job.chat_id or ""), str(job.topic_id or "")
         main = is_butler_topic(topic, chat)
         base = f"image-{job.message_id}-{mark}"
         used_fallback = False
+        thread = top = ""
         try:
             if isinstance(path, device_files.RemoteImage):  # The hub's copy of the device's file is what is sent.
                 path = Path(path.fetch(ctx.state_dir, self.key))
-            thread = ""
             if not main and not top_only:
                 self.messenger.send_message(ctx.profile, chat, note or "图片", f"{base}-note", voice=voice,
                                             reply_to_message_id=ctx.reply_to_message_id)
                 thread = self.messenger.send_image(ctx.profile, chat, path, f"{base}-thread", voice=voice,
                                                    reply_to_message_id=ctx.reply_to_message_id)
-            top = ""
             fallback = not main and not top_only and not thread and allow_fallback
             if main or (top_level_allowed(ctx.state_dir, chat, ctx, self.access) and (urgent or top_only or fallback)):
                 used_fallback = fallback and not (urgent or top_only)
@@ -294,7 +327,7 @@ class TurnImages:
                      f" urgent={urgent}{suffix}")
         except Exception as exc:  # noqa: BLE001 - logged; the checkpoint's file is still there
             self.log(f"turn image failed job=#{job.job_id} {path.name}: {type(exc).__name__}")
-        return used_fallback
+        return bool(thread or top), used_fallback
 
     def thread_link(self, topic) -> str:
         if self.link is not None:

@@ -21,7 +21,7 @@ from covey.app import runner_ipc
 from covey.app.turns import home_turn, live, runner_spawn
 from covey.feishu import sdk
 from covey.app.unified import UnifiedBridgeApp
-from covey.core import storage_watch, timing
+from covey.core import home, storage_watch, timing
 from covey.core.background import CARD_CLOSE, CARD_UPDATES, FACT_CHECK, RECORDS, RELAY, UPLOAD, WARMUP
 from covey.core.harness import backend_capabilities
 from covey.core.jobs import context_for_job, jobs_dir
@@ -171,14 +171,17 @@ def runner_main(argv=None) -> int:
 
 
 def export_home(ctx) -> None:
-    """Put the job's home, topic and state directory (``COVEY_HOME``, ``COVEY_TOPIC``, ``COVEY_STATE``) and
-    ``<数据根>/bin`` first on ``PATH`` in this process's environment (app/turns/home_turn.py ``env``), so the Harness and every
-    command it runs find ``covey repo`` (its shim, core/home.py ``ensure_shim``, is written by the install and each
-    deploy). Nothing changes when they cannot be had."""
+    """Put the job's cache variables (app/turns/home_turn.py ``env``: TMPDIR, XDG_CACHE_HOME … in its run directory) in this
+    process's environment, which the Harness and every command it runs inherit. Not what only the turn's Harness gets
+    (core/home.py ``TURN_ENV`` and ``<数据根>/bin`` first on ``PATH``): each backend puts those in its Harness's environment
+    itself (core/home.py ``env``), and here they sent this process's own lark-cli calls through 本机高危命令拦截's shim, which
+    refused every image of ``show_images`` as a topic's own send to Feishu. Nothing changes when they cannot be had."""
     try:
-        os.environ.update(home_turn.env(ctx))
+        found = home_turn.env(ctx)
     except (OSError, ValueError, AttributeError) as exc:
         print_log(f"task runner: home environment not set ({type(exc).__name__})")
+        return
+    os.environ.update({name: value for name, value in found.items() if name not in home.TURN_ENV and name != "PATH"})
 
 
 def _locked(handoff, directory) -> bool:

@@ -640,7 +640,11 @@ class ServiceTests(unittest.TestCase):
                 "COVEY_TOPIC": "T1", "ANTHROPIC_BASE_URL": "http://127.0.0.1:41234",
                 "ANTHROPIC_AUTH_TOKEN": "relay-placeholder", "ANTHROPIC_API_KEY": "",
                 "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "0", "AGY_LLM_GATEWAY_URL": "http://127.0.0.1:41235",
-                "AGY_LLM_GATEWAY_API_KEY": "relay-placeholder", "KEEP_ME": "1"}
+                "AGY_LLM_GATEWAY_API_KEY": "relay-placeholder", "KEEP_ME": "1",
+                # The home's turn variables and <数据根>/bin first on PATH (core/home.py env): with them the Bridge's own
+                # lark-cli calls went through 本机高危命令拦截's shim, which refused its images as a topic's.
+                "COVEY_HOME": "/absolute/home", "COVEY_STATE": "/absolute/data/state", "COVEY_DATA_HOME": "/absolute/data",
+                "PATH": "/absolute/data/bin:/usr/bin"}
 
         def started(environ):
             with mock.patch.dict(os.environ, environ, clear=True), \
@@ -650,11 +654,12 @@ class ServiceTests(unittest.TestCase):
                 self.assertEqual(manager.manager_environment(self.root / "manager-root"), popen.call_args.kwargs["env"])
             return popen.call_args.kwargs["env"]
 
-        self.assertEqual(started(turn), {"KEEP_ME": "1"})  # Before: all of the turn's, so every Harness used its relay.
+        service = {"KEEP_ME": "1", "COVEY_DATA_HOME": "/absolute/data", "PATH": "/usr/bin"}
+        self.assertEqual(started(turn), service)  # Before: all of the turn's, so every Harness used its relay.
         # The owner's own upstream inherited by the turn stays; outside a turn nothing is dropped.
         upstream = {**turn, "ANTHROPIC_BASE_URL": "https://upstream.example", "ANTHROPIC_AUTH_TOKEN": "sk-unit"}
         self.assertEqual(started(upstream), {"ANTHROPIC_BASE_URL": "https://upstream.example",
-                                             "ANTHROPIC_AUTH_TOKEN": "sk-unit", "ANTHROPIC_API_KEY": "", "KEEP_ME": "1"})
+                                             "ANTHROPIC_AUTH_TOKEN": "sk-unit", "ANTHROPIC_API_KEY": "", **service})
         shell = {k: v for k, v in turn.items() if not k.endswith("_TASK_DIR")}
         self.assertEqual(started(shell), shell)
 

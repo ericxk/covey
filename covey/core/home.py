@@ -25,6 +25,7 @@ import time
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
+from covey.core import env as cenv
 from covey.core.paths import BIN_DIR, data_home
 from covey.core.state import read_json, write_private_text
 
@@ -1005,6 +1006,20 @@ def env(ctx) -> dict:
         else:
             result.update(TMPDIR=str(tmp), TMP=str(tmp), TEMP=str(tmp))
     return result
+
+
+def own_environment(environ) -> list[str]:
+    """Take out of ``environ`` what ``env`` adds for a turn's Harness alone: TURN_ENV under every spelling, and ``<数据根>/bin``
+    from ``PATH``; the names taken out. For the environment of a Covey process itself (the Bridge, a Manager started from a
+    topic's shell): with them its own lark-cli, rm and git calls went through 本机高危命令拦截's shims (DANGER_SHIMS) as a
+    topic's would, and a shim stopped the Bridge's own image sent to Feishu."""
+    taken = [name for base in TURN_ENV for name in cenv.spellings(base) if environ.pop(name, None) is not None]
+    first = str(bin_dir())
+    parts = str(environ.get("PATH") or "").split(os.pathsep)
+    if first in parts:
+        environ["PATH"] = os.pathsep.join(part for part in parts if part != first)
+        taken.append("PATH")
+    return taken
 
 
 def migrate_v1(state_dir, workdir) -> str:

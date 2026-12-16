@@ -35,7 +35,7 @@ from typing import Callable
 
 from covey.app.turns.turn_images import wanted
 from covey.app.web.web_push_client import SmoothPacer
-from covey.core import web_sync
+from covey.core import shown_images, web_sync
 from covey.core.attachments import (ATTACHMENT_LINE_RE, ATTACHMENTS_HEADER, ATTACHMENTS_HINT, FAILED_HEADER, attachment_summary,
                                     listed_attachments, strip_topic_root)
 from covey.core.checkpoint import read_checkpoint
@@ -55,6 +55,7 @@ KEEP_DAYS = 90
 EXTEND_SLACK = 86400  # Seconds: a later message's expiry this much past the page's sends the image again (WebImages.lasts).
 UPLOADS_PER_STEP = 8  # Images sent in one push step, and at most UPLOAD_SECONDS of it: a step must keep moving (web_sync STUCK_SECONDS).
 UPLOAD_SECONDS = 20.0
+HAND_AGAIN = 10.0  # Seconds before ``waiting`` names an image still pending again (the touch could not send it: the pass was sending).
 TOUCH_UPLOAD_SECONDS = 8.0  # The touch's upload of what the page just sent (web_sync.WebSync.touch_once): its step is stuck after 15 s.
 PUT_WAIT = 5.0  # Seconds a plugin's chat picture waits for another upload to let go of the images (WebImages.put_bytes).
 PUT_BATCH_WORKERS = 4  # Parallel image encode workers for avatar batches.
@@ -404,6 +405,7 @@ class WebImages:
         self.files = {}  # str(path) -> [size, mtime_ns, id]
         self.bad = {}  # id -> why it is not sent (not an image, too large, refused)
         self.pending = {}  # str(path) -> (topic, expires_at), in the order the turns asked; the latest expiry a turn asked for
+        self.handed = {}  # str(path) in ``pending`` -> when ``waiting`` last named it (time.monotonic)
         self.unextended = set()  # ids on the page the page refused to take again (a later expiry): not asked again in this process
         self.thumb_only_ids = set()  # ids uploaded with thumb_only=True in this process (upgraded if full is requested later)
         self.checkpoints = {}  # (checkpoint path, mtime_ns) -> [(path, note)]
@@ -588,21 +590,44 @@ class WebImages:
         return self.refs(kept, "sent", topic, at, now, stable=True), dropped
 
     def shown(self, record, topic, at, now) -> list:
-        """The refs of the images the task ``record`` showed its owner (its checkpoint's ``show_images``); none of a device's task."""
-        raw = record.get("checkpoint_path") if isinstance(record, dict) else None
-        if not raw or record.get("device"):
+        """The refs of the images the task ``record`` showed its owner: the ones its record kept as the turn ran
+        (core/shown_images.py ``RECORD``, the first shown first) and its checkpoint's ``show_images`` now, the newest PER_TURN
+        of them. A checkpoint written again without them (a question asked after the QR codes) leaves the turn its images.
+        None of a device's task."""
+        if not isinstance(record, dict) or record.get("device"):
             return []
-        path = Path(raw)
+        notes = dict(shown_images.remembered(record))
+        for path, note in self.listed(record.get("checkpoint_path")):
+            notes[str(path)] = note
+        return self.refs([(Path(path), note) for path, note in list(notes.items())[-PER_TURN:]], "shown", topic, at, now)
+
+    def listed(self, raw) -> list:
+        """(path, note) of the images the checkpoint at ``raw`` lists now (``wanted``), read again only when it changed; [] for
+        none there."""
+        if not raw:
+            return []
         try:
-            stamp = path.stat().st_mtime_ns
+            stamp = Path(raw).stat().st_mtime_ns
         except OSError:
             return []
         found = self.checkpoints.get((raw, stamp))
         if found is None:
             if len(self.checkpoints) > 4096:
                 self.checkpoints.clear()
-            found = self.checkpoints[(raw, stamp)] = [(each, note) for each, note, _ in wanted(read_checkpoint(path))]
-        return self.refs(found[:PER_TURN], "shown", topic, at, now)
+            found = self.checkpoints[(raw, stamp)] = [(each, note) for each, note, _ in wanted(read_checkpoint(Path(raw)))]
+        return found
+
+    def waiting(self, topics) -> set:
+        """The topics among ``topics`` (the quick look's running ones) with an image in ``pending`` not named in the last
+        HAND_AGAIN seconds: the caller has the touch send them at once (app/web/web_sync.py push_hot). Left to the pass, a QR code
+        a running task just showed waited behind its step on the network disk and expired before the page had it."""
+        clock = time.monotonic()
+        with self.lock:
+            found = {raw: wants[0] for raw, wants in self.pending.items()
+                     if wants[0] in topics and (raw not in self.handed or clock - self.handed[raw] >= HAND_AGAIN)}
+            self.handed = {raw: when for raw, when in self.handed.items() if raw in self.pending}
+            self.handed.update(dict.fromkeys(found, clock))
+        return set(found.values())
 
     def refs(self, images, kind, topic, at, now, stable=False) -> list:
         """[{id, w, h, kind, note?, gone?}] of the ``images`` ((path, note)) already on the page, or gone with their message (no
