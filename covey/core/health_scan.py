@@ -41,7 +41,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from covey.core import attention_scan, failure
+from covey.core import attention_briefing, attention_scan, failure
 from covey.core.quiet_hours import ZONE
 from covey.core.scan_io import (CHANNEL, DOC_TOKEN, EMAIL, FEISHU_ID, IPV4, PHONE, READ_SECONDS, RESOURCE, TOKEN, Reads,
                                 as_number, epoch, job_names, read_json, redact, short_path)
@@ -917,13 +917,18 @@ def previous_outcomes(previous: dict | None, cooldown, now: float) -> list:
 
 
 def briefing(report: dict, ledger: Ledger = Ledger(), previous: dict | None = None, now: float | None = None,
-             fixed_today: int = 0, settings: dict | None = None) -> dict:
+             fixed_today: int = 0, settings: dict | None = None,
+             fleet: attention_briefing.Fleet = attention_briefing.Fleet(), past: dict | None = None) -> dict:
     """The daily briefing of ``report``: ``date``; ``circuit_breaker``; ``yesterday`` (``launches``); ``today_bugs``
     (``bug_candidates`` less those cooling, planned by ``plan_auto_fix`` with config.json's ``max_bugs_per_day``: the
-    first BUGS_SHOWN, and any to fix without asking, ``today_bugs_more`` the rest); ``today_features`` (empty: proposals
-    are written by the step that makes them); ``fleet_note`` (other machines: empty on one); ``previous_outcomes``;
-    ``cooled`` (the bugs left out for their cooldown); ``cooldown`` (whether the ledger was read); ``settings`` and the
-    report itself (``health``)."""
+    first BUGS_SHOWN, and any to fix without asking, ``today_bugs_more`` the rest); ``today_features`` (the first
+    人参与率 proposal not cooling, if any: the step that drafts the others adds them); ``attention_candidates`` (the
+    other proposals not cooling, for that step to pick from); ``attention`` (人参与率 of this machine and of ``fleet``,
+    the other machines, core/attention_briefing.py ``as_json``); ``fleet_note`` (other machines: empty on one);
+    ``previous_outcomes``, the approved 人参与率 proposals with their ``review`` (``past``: the briefings of the days
+    they were approved on, ``approval_briefings``); ``cooled`` (the bugs and proposals left out for their cooldown);
+    ``cooldown`` (whether the ledger was read); ``settings`` and the report itself (``health``). A report without a
+    usable ``attention`` part makes no proposal and no ``attention``, and says why in its notes."""
     now = time.time() if now is None else now
     settings = settings or {name: default for name, (default, _, _) in SETTINGS.items()}
     breaker = circuit_breaker(report)
@@ -938,12 +943,41 @@ def briefing(report: dict, ledger: Ledger = Ledger(), previous: dict | None = No
     planned = plan_auto_fix(fresh, breaker, fixed_today, settings["max_bugs_per_day"], ledger.loaded)
     shown = planned[:max(BUGS_SHOWN, sum(bug["auto_fix"] for bug in planned))]
     went_live = launches(report)
-    return {"version": VERSION, "date": day_of(now), "circuit_breaker": breaker,
-            "yesterday": went_live[:COMMITS_SHOWN], "yesterday_more": max(0, len(went_live) - COMMITS_SHOWN),
-            "today_bugs": shown, "today_bugs_more": len(planned) - len(shown), "today_features": [], "fleet_note": "",
-            "previous_outcomes": previous_outcomes(previous, ledger.items, now), "cooled": cooled,
-            "cooldown": {"loaded": ledger.loaded, "items": len(ledger.items), "notes": list(ledger.notes)},
-            "settings": settings, "health": report}
+    out = {"version": VERSION, "date": day_of(now), "circuit_breaker": breaker,
+           "yesterday": went_live[:COMMITS_SHOWN], "yesterday_more": max(0, len(went_live) - COMMITS_SHOWN),
+           "today_bugs": shown, "today_bugs_more": len(planned) - len(shown), "today_features": [],
+           "attention_candidates": [], "fleet_note": "",
+           "previous_outcomes": previous_outcomes(previous, ledger.items, now), "cooled": cooled,
+           "cooldown": {"loaded": ledger.loaded, "items": len(ledger.items), "notes": list(ledger.notes)},
+           "settings": settings, "health": report}
+    if "attention" not in report:  # A report of an older scan, or one put together by hand.
+        return out
+    try:
+        found = attention_briefing.summary(report["attention"], fleet)
+    except attention_briefing.Bad as exc:
+        report["notes"].append(f"人参与率的计数格式不对（{exc}），日报没带这一段，也没出提案")
+        return out
+    offered = []
+    for row in attention_briefing.proposals(found):
+        item = cooling(ledger.items, row["key"], row["title"], now)
+        if item is None:
+            offered.append(row)
+        else:
+            cooled.append({"key": row["key"], "title": row["title"], "status": item.status,
+                           "until": local_iso(item.expires_at)})
+    out["today_features"], out["attention_candidates"] = offered[:1], offered[1:]
+    out["previous_outcomes"] = attention_briefing.reviewed(out["previous_outcomes"], ledger.items, past or {}, found,
+                                                           now)
+    out["attention"] = attention_briefing.as_json(found)
+    return out
+
+
+def approval_briefings(state_dir: Path, ledger: Ledger, now: float) -> dict:
+    """The briefings (BRIEFING_NAME under BRIEFINGS) of the days the approved 人参与率 proposals still looked back on
+    were approved on (core/attention_briefing.py ``under_review``), by date; a day without one is left out."""
+    days = {day.isoformat() for _, day in attention_briefing.under_review(ledger.items, now)}
+    found = {day: read_json(Path(state_dir) / BRIEFINGS / BRIEFING_NAME.format(date=day)) for day in sorted(days)}
+    return {day: data for day, data in found.items() if data is not None}
 
 
 def previous_briefing(state_dir: Path, now: float) -> dict | None:

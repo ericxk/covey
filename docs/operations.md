@@ -431,14 +431,36 @@ python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR" --attention-onl
 - `date`（北京时间）；`circuit_breaker`：`{"paused": true/false, "reasons": ["…"]}`。
 - `yesterday`：时间窗内上线的改动，`[{"kind": "bug" | "feature", "title", "ref"}]`，`ref` 是 `<仓库>@<提交号>`，没写说明的提交 `title` 写成“提交 <提交号> 没写说明”，最多 20 条，多的记在 `yesterday_more`。
 - `today_bugs`：每条有 `key`（`[A-Za-z0-9][A-Za-z0-9._-]{0,79}`，报错签名或错误码算出来的，天天一样）、`title`、`hard`、`auto_fix`、`why_not`、`status`（要自动修的是“待自动修”，其余为空），另带 `source`、`count`、`signature`、`evidence`、`stack`；要自动修的排最前，至少列 10 条且要自动修的都列出，多的记在 `today_bugs_more`。
-- `today_features`（`[{"key", "title", "why"}]`，提案由生成它的那一步写，巡检留空）、`fleet_note`（多台机器时用，单机留空）。
-- `previous_outcomes`：前一天日报 `<日期>.json` 里提的功能和 bug（按 `key`），各自在 `cooldown.json` 里是 `approved`、`skipped` 还是 `pending`。
-- `cooled`：在冷却里没再提的 bug；`cooldown`：`{"loaded", "items", "notes"}`；`settings`：这次用的设置。
+- `today_features`（`[{"key", "title", "why"}]`）：巡检按人参与率出的提案里排第一、不在冷却里的那条先放进来（另带 `scope`、`metric`、`value`、`window`，卡片只认前三个），剩下的位置由起草提案的那一步往后加；`attention_candidates`：其余没在冷却里的人参与率提案，同样的字段，给起草那一步挑。`fleet_note`（多台机器时用，单机留空）。
+- `attention`：人参与率的日报段，本机加上多机总览当天带回的同事机器的计数，见下面的[人参与率的汇总和提案](#人参与率的汇总和提案)。
+- `previous_outcomes`：前一天日报 `<日期>.json` 里提的功能和 bug（按 `key`），各自在 `cooldown.json` 里是 `approved`、`skipped` 还是 `pending`；再加上 14 天内开工（`approved`）的人参与率提案，各带一个 `review`（效果回看）。
+- `cooled`：在冷却里没再提的 bug 和人参与率提案；`cooldown`：`{"loaded", "items", "notes"}`；`settings`：这次用的设置。
 - 设置：`config.json` 里可选的 `max_bugs_per_day`（0 到 20，默认 2：每天最多自动修几个，也是卡片列几条）和 `cooldown_days`（1 到 365，默认 14），写错的用默认值并写进 `notes`。
 - 冷却：`cooldown.json` 是 `{"version": 1, "items": {"<key>": {"title", "status": "skipped" | "approved", "updated_at", "expires_at", "briefing_id"}}}`，时间是带时区的 ISO 文本（`+08:00`）；没写 `expires_at` 的冷却 `cooldown_days` 天。没过期的按 `key` 或标题指纹（去掉数字、空格、标点后的哈希；标题里一个字母都没有就没有指纹，只按 `key` 认）认出来，不再提。格式不对的条目不算并计数；整份读不出或版本不对时 `cooldown.loaded` 为 false，当天一个都不自动修。巡检只读这份文件。
 - 自动修的护栏：只有证据指到 Covey 自己代码的 bug（traceback 经过 `covey/`、日志行点名了仓库模块或状态机拒绝了非法转换、错误码是内部故障）才可能自动修；看完整签名、错误码和调用栈，涉及权限、删除、对外发消息、页面布局的交给用户；每天最多 `max_bugs_per_day` 个；上线熔断或冷却账本读不出时一个都不修。
 
 读任务记录和上线目录各有总时限（`--seconds`，默认 60），网络盘上卡住的、读的时候出错的都记进 `notes`。别的机器上用它自己 release 里的这个脚本，指向它的状态目录即可。
+
+#### 人参与率的汇总和提案
+
+出日报时（`covey/core/attention_briefing.py`），本机的人参与率和多机总览插件当天探测带回的同事机器的计数合成全员的数，再按固定规则出提案。没装多机总览、当天还没带回来时，只算本机，日报照出。
+
+- **读哪些文件**：`<数据根>/plugins/data/team-fleet/attention/<今天的日期>/*.json`，一台机器一份：`version`（1）、`date`、`machine_id`、`name`（多机总览里的称呼）、`kind`（`local`、`merlin_webshell`、`ssh`）、`probed_at`、`ok`、`error` 和 `attention`（那台机器 `--attention-only` 的输出）。`kind` 是 `local` 的就是本机，跳过，不重复算。最多读 50 份，多的在 `notes` 里写明。
+- **怎么复验**：只取用到的计数（三个时间窗的活跃话题、人出手、严格口径人出手、各来源次数、群聊、“其他”和部署题、等待、追话间隔、各 Harness 的轮数和发卡数，以及每天的三个数），逐个查是不是不超范围的非负整数、人出手不超过活跃话题，比例一律按计数重算，不信文件里写的；Harness 名不像 Harness 的并成 `?`；称呼超过 20 字、带控制字符或像 id、路径、密钥的，换成“机器 <machine_id>”；别的字段（包括那台机器的 `notes` 和 `error` 的说明文字）一概不读出来，`error` 只留形如 `unreachable` 的错误码。
+- **缺机不算 0**：文件读不出、版本或日期不对、`ok` 不是 true、计数格式不对、统计的日子和本机对不上的，那台机器不进合计，称呼进 `missing_machines`，原因进 `notes`。至少有一台同事机器算进来时 `scope` 是 `all`，否则是 `local`。
+- **`attention` 段**：`scope`；`yesterday`（`date`、`active`、`touched`、`share`、`strict_touched`、`strict_share`）；`last7`、`prev7`（同上去掉 `date`）；`daily`（近 7 天每天一行，同上加 `date`）；`top_sources`（近 7 天人出手次数最多的前 3 个来源，`key`、`label`、`events`、`topics`）；`members`（近 7 天有任务的每台机器一行，本机叫“你”，按和前 7 天比变化大小排：`name`、`active`、`touched`、`share`、`prev_share`、`strict_share`、`yesterday_active`、`yesterday_touched`、`yesterday_share`）；`idle_members`（近 7 天没任务的称呼）；`group`（近 7 天群聊话题，单列）；`missing_machines`（称呼）；`notes`。
+- **提案**：全是要用户勾选的 feature，不进自动修。都看近 7 个整天，按下面的顺序排，排第一且不在冷却里的放进 `today_features`，其余进 `attention_candidates`；`key` 天天一样，冷却照 `cooldown.json`（默认 14 天）按 `key` 或标题指纹认。前五条按全员合计判断，理由里写全员的数和“几人里几人各自也过线”；部署那条是个人设置，只看本机。
+
+| key | 什么时候提 | `metric`（`value` 数的是什么） |
+| --- | --- | --- |
+| `attn-ask-other` | 标成“其他”的题至少 20 道，且选推荐的至少 80% | 标成其他的题数 |
+| `attn-ask-wait` | 用户答的卡至少 10 张且等了 30 分钟以上的至少 10%，或者任一台机器答了至少 10 张、等待 P90 超过 30 分钟 | 等了 30 分钟以上的卡数 |
+| `attn-followup-fast` | 做完后 15 分钟内追话至少 30 次 | 这类追话次数 |
+| `attn-steer-spike` | 昨天执行中插话至少 5 次，且不少于近 7 天日均的 2 倍 | 近 7 天插话次数 |
+| `attn-harness-<名字>` | 某个 Harness 近 7 天至少 200 轮，每 100 轮发的问题卡是全部合起来的 1.3 倍以上 | 它每 100 轮发的卡数 |
+| `attn-ask-deploy` | 本机部署题至少 20 道，且选推荐的至少 90% | 本机部署题数 |
+
+- **效果回看**：`cooldown.json` 里 `approved`、`key` 以 `attn-` 开头、开工不超过 14 天的提案，巡检读开工那天的日报（`briefing_id` 那天的 `<日期>.json`）里这条的 `value` 当“之前”，开工后满 7 个整天（第 8 天起）用最近 7 个整天的同一个数当“之后”，写进 `previous_outcomes` 那一行的 `review`：`metric`、`approved_on`、`days`、`before`、`before_window`、`after`、`after_window`、`note`。还没满 7 天、找不到当时的数、当时和今天一个按全员一个只有本机的，`after` 为空，`note` 说明原因。
 
 ## 日志
 

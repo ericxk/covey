@@ -16,7 +16,9 @@ and how long it took. Records stuck on a network disk are left after ``--seconds
 The scan carries 人参与率 (``attention``) among its parts, its reads under the same time limit, its notes in the
 report's; ``--attention-only`` prints that part alone, under a time limit of its own (covey/core/attention_scan.py:
 counts, shares and names of a known set, no id and no text), which another machine's probe reads; ``--json`` prints
-any of them as one compact line.
+any of them as one compact line. The briefing adds to this machine's 人参与率 the other machines' the 多机总览 probe
+archived under the data home today, makes the proposals they call for and looks back on those approved
+(covey/core/attention_briefing.py), reading the briefings of the days they were approved on.
 """
 from __future__ import annotations
 
@@ -30,7 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from covey.core import attention_scan, health_scan  # noqa: E402
+from covey.core import attention_briefing, attention_scan, health_scan  # noqa: E402
 
 HOME_MARKS = ("install.json", "harnesses.json", "bridge-services")  # core/paths.py data_home_for's marks.
 
@@ -110,7 +112,9 @@ def main(argv=None) -> int:
                                            settings["cooldown_days"])
         report["notes"] += notes + list(ledger.notes)
         found = health_scan.briefing(report, ledger, health_scan.previous_briefing(args.state_dir, now), now,
-                                     args.fixed_today, settings)
+                                     args.fixed_today, settings,
+                                     attention_briefing.read_fleet(home, health_scan.day_of(now)),
+                                     health_scan.approval_briefings(args.state_dir, ledger, now))
     emit(found, args)
     jobs, log = report["jobs"], report["log"]
     print(f"daily health scan: {time.monotonic() - started:.1f}s jobs={jobs['seen']} ({jobs['found_by']}) "
