@@ -85,7 +85,7 @@ import {
   type TurnQuote,
   type TurnWake,
 } from '@shared/api.interface';
-import { isCanonicalTone, isTopicViewGroup, VIEW_SORT_KEYS } from '@shared/topicView';
+import { isCanonicalTone, isTopicViewGroup, normalizeJobId, VIEW_SORT_KEYS } from '@shared/topicView';
 import { finite, isObj, obj, str, unescapeHtml } from './workbench.util';
 
 /** v69：一轮执行过程中的中文进展说明 [{id, at, text}]；形状不对或为空时返回 undefined */
@@ -457,14 +457,8 @@ export function progressOf(v: unknown): TopicProgress | undefined {
   const d: Record<string, unknown> = obj(v);
   const p: TopicProgress = {};
   if ('job_id' in d && d.job_id !== undefined) {
-    const raw: unknown = d.job_id;
-    if (typeof raw === 'number' && Number.isInteger(raw) && raw > 0) {
-      p.job_id = raw;
-    } else if (typeof raw === 'string' && /^[1-9]\d{0,11}$/u.test(raw.trim())) {
-      p.job_id = Number(raw.trim());
-    } else {
-      p.job_id = null;
-    }
+    const jid: string = normalizeJobId(d.job_id);
+    p.job_id = jid ? Number(jid) : null;
   }
   const phase: string = str(d.phase).trim();
   if (phase) p.phase = phase;

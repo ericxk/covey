@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type { OutboxView, SnapshotTopic, TurnView } from '@shared/api.interface';
+import { normalizeJobId } from '@shared/topicView';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { isOverlayPhase, pendingOps, type PendingOp } from '@client/src/data/pendingOps';
 import { sendOp, useTopicOverlayOps, type OpResult } from './sendOp';
@@ -11,7 +12,6 @@ import { buildStopPayload, computeStoppingState, runningTargetJobId } from './qu
 
 export { buildStopPayload, runningTargetJobId } from './queuedState';
 
-const TARGET_JOB_RE = /^[1-9]\d{0,11}$/u;
 const STOP_DONE_HOLD_MS = 15000;
 
 /**
@@ -33,10 +33,7 @@ export function useConvStop({ topicKey, room, turns, running, outbox, topic, tar
   // 同一帧连点防重
   const stopClicked = useRef<string>('');
   const liveJob: string = useMemo(() => {
-    if (targetJobId !== undefined) {
-      const trimmed: string = targetJobId.trim();
-      return TARGET_JOB_RE.test(trimmed) ? trimmed : '';
-    }
+    if (targetJobId !== undefined) return normalizeJobId(targetJobId);
     return runningTargetJobId(turns, topicKey);
   }, [targetJobId, turns, topicKey]);
 

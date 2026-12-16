@@ -5,6 +5,7 @@ import { AUTO_FOLD_MS, prefersReducedMotion } from '@/components/ui/logic';
 import { Fold } from '@/components/ui/motion';
 import type { OutboxView, SnapshotTopic, StepView, TurnAnswer, TurnImage, TurnView } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { hasActiveStopForTurn, type PendingOp } from '@client/src/data/pendingOps';
 import { useSnapshotLive, useWebOps } from '@client/src/hooks/use-workbench';
 import { AnswerFoot, TurnAttachments } from './AnswerFoot';
 import { useFold } from './foldMemory';
@@ -23,6 +24,7 @@ import { fmtDur, fmtTok, fmtWindow, shortWhen } from './format';
 import { isAnswerBody, liveEtaDisplay, liveProgressNote, quotePreview, resolveTurnLiveProgress, saidLabel, shownText } from './topicText';
 import { Notes } from './turnBits';
 import { opLine, STOPPING_WORD } from './opWords';
+import { useTopicOverlayOps } from './sendOp';
 import { isFailedTurn, isOutboxFailed } from './topicSelectors';
 import { SentImages, ShownImages, withoutImageLine, type DrawnImage } from './TurnImages';
 import { isStoppedTemplateTurn } from './recallState';
@@ -308,7 +310,9 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   const progressNotesCount: number = turn.progress_notes?.length ?? turn.progress_notes_count ?? 0;
   const hasProgressNotes: boolean = progressNotesCount > 0;
   const hasLiveNotes: boolean = live && !hideBody && (hasProgressNotes || !!turn.body?.trim());
-  const effectiveTopicKey: string | undefined = turn.topic_key ?? topicKey;
+  const effectiveTopicKey: string | undefined = turn.topic_key ?? topicKey ?? liveTopic?.key;
+  const liveTopicOps: readonly PendingOp[] = useTopicOverlayOps(live ? (effectiveTopicKey ?? '') : '');
+  const turnStopping: boolean = Boolean(turn.stopping) || (live && hasActiveStopForTurn(liveTopicOps, turn.job_id, now * 1000));
   const origSeqNum: number | undefined = (turn as TurnView & { orig_seq?: number }).orig_seq;
   const canvasCtxVal = useMemo(
     () =>
@@ -335,16 +339,16 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
     if (showProcess && !everShownProc) setEverShownProc(true);
   }, [showProcess, everShownProc]);
   const cur: StepView | undefined = live && turn.steps?.length ? ([...turn.steps].reverse().find((s: StepView) => s.status === 'running') ?? turn.steps[turn.steps.length - 1]) : undefined;
-  const turnProgress = live && liveTopic ? resolveTurnLiveProgress(turn, liveTopic.progress) : undefined;
+  const turnProgress = live && liveTopic ? resolveTurnLiveProgress(turn, liveTopic.progress, turnStopping) : undefined;
   const liveNote = live && turnProgress ? liveProgressNote(turnProgress, now, snapLive) : null;
-  const liveEta = live && turnProgress ? liveEtaDisplay(turnProgress, { live: snapLive, running: true, stopping: Boolean(turn.stopping) }) : null;
-  const liveHeadline: string = turn.stopping
+  const liveEta = live && turnProgress ? liveEtaDisplay(turnProgress, { live: snapLive, running: true, stopping: turnStopping }) : null;
+  const liveHeadline: string = turnStopping
     ? STOPPING_WORD
     : cur
       ? liveStepHeadline(cur)
       : liveNote?.text || turnProgress?.phase || '正在做';
-  const liveWaitSub: string = !turn.stopping && cur && liveNote?.text && liveNote.text !== liveHeadline ? liveNote.text : '';
-  const hasLiveCard: boolean = live && (!!cur || hasLiveNotes || !!liveWaitSub || !!liveNote?.text || !!liveEta?.label || hasFigs || Boolean(turn.stopping));
+  const liveWaitSub: string = !turnStopping && cur && liveNote?.text && liveNote.text !== liveHeadline ? liveNote.text : '';
+  const hasLiveCard: boolean = live && (!!cur || hasLiveNotes || !!liveWaitSub || !!liveNote?.text || !!liveEta?.label || hasFigs || turnStopping);
   const ring: React.CSSProperties = hl ? { boxShadow: JUMP_RING, borderRadius: 10 } : {};
 
   const processLabel: string = st

@@ -1,9 +1,9 @@
 import type { OutboxView, QueuedJobView, SayDelivery, StopPayload, TurnView } from '@shared/api.interface';
+import { normalizeJobId } from '@shared/topicView';
 import { ECHO_SKEW_MS, findEchoedTurn, findResidualTurn, pendingMessageId, turnSourceOp, type Pending } from '@client/src/data/pendingOps';
 
 export { ECHO_SKEW_MS, findEchoedTurn, pendingMessageId, turnSourceOp };
 
-const TARGET_JOB_RE = /^[1-9]\d{0,11}$/u;
 /** 停止回执返回 done 后若轮次仍短暂显示在跑，最多继续保持“正在停…”的毫秒数 */
 export const STOP_HOLD_MS = 15_000;
 
@@ -13,18 +13,18 @@ export function runningTargetJobId(turns: readonly Pick<TurnView, 'role' | 'stat
     const t = turns[i];
     if (t.role !== 'agent' || t.status !== 'running') continue;
     if (t.topic_key && t.topic_key !== topicKey) continue;
-    const id: string = (t.job_id ?? '').trim();
-    if (TARGET_JOB_RE.test(id)) return id;
+    const id: string = normalizeJobId(t.job_id);
+    if (id) return id;
   }
   return '';
 }
 
 /** 构造发往 outbox 的停止 payload：有当前运行任务号时附带 target_job_id，防止延迟送达误停下一轮 */
 export function buildStopPayload(roomLead: boolean, targetJobId: string): StopPayload {
-  const id: string = targetJobId.trim();
+  const id: string = normalizeJobId(targetJobId);
   return {
     ...(roomLead ? { room: true } : {}),
-    ...(TARGET_JOB_RE.test(id) ? { target_job_id: id } : {}),
+    ...(id ? { target_job_id: id } : {}),
   };
 }
 
@@ -101,25 +101,13 @@ export function computeStoppingState(opts: {
       ) {
         return false;
       }
-      const rawTarget: unknown = o.payload?.target_job_id;
-      const target: string = typeof rawTarget === 'number' && Number.isInteger(rawTarget) && rawTarget > 0
-        ? String(rawTarget)
-        : typeof rawTarget === 'string'
-          ? rawTarget.trim()
-          : '';
+      const target: string = normalizeJobId(o.payload?.target_job_id);
       return !opts.liveJob || !target || target === opts.liveJob;
     },
   );
-  const rawProgJob: unknown = opts.topicProgressJob;
-  const progJob: string = typeof rawProgJob === 'number' && Number.isInteger(rawProgJob) && rawProgJob > 0
-    ? String(rawProgJob)
-    : typeof rawProgJob === 'string' && TARGET_JOB_RE.test(rawProgJob.trim())
-      ? rawProgJob.trim()
-      : '';
-  const opSwitchedJob: boolean = Boolean(opts.stopOp?.job && opts.liveJob && opts.stopOp.job !== opts.liveJob);
+  const progJob: string = normalizeJobId(opts.topicProgressJob);
   const effectiveTopicStopping: boolean = Boolean(
     opts.topicStopping
-    && !opSwitchedJob
     && (!progJob || !opts.liveJob || progJob === opts.liveJob)
     && (!opts.hasLiveTurn || opts.turnStopping || (Boolean(progJob) && progJob === opts.liveJob)),
   );

@@ -1,5 +1,6 @@
 /* 话题页（样张 A）用的纯函数：把轮次分成“你问 → 结论”，取结论第一段、第一句，概括用户那句话。 */
 import type { SnapshotTopic, TopicProgress, TurnAnswer, TurnFailure, TurnView } from '@shared/api.interface';
+import { normalizeJobId } from '@shared/topicView';
 import { isRunningTone, toneOf, toneWord, type ToneKey } from './lib';
 import { waitText } from './format';
 import { STOPPING_WORD } from './opWords';
@@ -259,21 +260,17 @@ export function liveProgressNote(p: TopicProgress | undefined, now: number, live
   return progressNote(p, now);
 }
 
-/** 对齐实时运行轮次与快照进度：快照 job_id 不匹配当前轮时丢弃过期进度，且停止态始终以 turn.stopping 为准，防止快照过期 progress.stopping 反灌出“正在停…” */
+/** 对齐实时运行轮次与快照进度：快照 job_id 不匹配当前轮时丢弃过期进度，且停止态以实时 turn.stopping 或命中本轮 job_id 的在途停止意图为准 */
 export function resolveTurnLiveProgress(
   turn: Pick<TurnView, 'job_id' | 'stopping'>,
   progress: TopicProgress | undefined,
+  optimisticStopping = false,
 ): TopicProgress | undefined {
   if (!progress) return undefined;
-  const turnJob: string = (turn.job_id ?? '').trim();
-  const rawProgJob: unknown = progress.job_id;
-  const progJob: string = typeof rawProgJob === 'number' && Number.isInteger(rawProgJob) && rawProgJob > 0
-    ? String(rawProgJob)
-    : typeof rawProgJob === 'string' && /^[1-9]\d{0,11}$/u.test(rawProgJob.trim())
-      ? rawProgJob.trim()
-      : '';
+  const turnJob: string = normalizeJobId(turn.job_id);
+  const progJob: string = normalizeJobId(progress.job_id);
   if (turnJob && progJob && progJob !== turnJob) return undefined;
-  const stopping: boolean = Boolean(turn.stopping);
+  const stopping: boolean = Boolean(turn.stopping) || optimisticStopping;
   if (Boolean(progress.stopping) === stopping) return progress;
   return { ...progress, stopping };
 }

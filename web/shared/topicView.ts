@@ -303,3 +303,17 @@ export const isRunningTurnStatus = (t: { role?: string | null; status?: string |
   t.role !== 'event' && t.status === 'running';
 export const isDoneTurn = (status: string | null | undefined): boolean => status === 'done';
 
+const POSITIVE_JOB_ID_RE = /^[1-9]\d{0,11}$/u;
+
+/** 将任务号（1–12 位正整数或对应数字字符串）规范化为字符串；null、undefined 或非法值返回空串 */
+export function normalizeJobId(v: unknown): string {
+  if (typeof v === 'number') {
+    return Number.isInteger(v) && v > 0 && v <= 999_999_999_999 ? String(v) : '';
+  }
+  if (typeof v === 'string') {
+    const s: string = v.trim();
+    return POSITIVE_JOB_ID_RE.test(s) ? s : '';
+  }
+  return '';
+}
+

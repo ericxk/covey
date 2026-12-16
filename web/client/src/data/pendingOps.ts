@@ -27,7 +27,7 @@ import {
   type TurnView,
   type TurnsResponse,
 } from '@shared/api.interface';
-import { OWNER_STOPPED_PROJECT, REOPENED_PROJECT, isRunningTurnStatus, reopenable, resolveProjectStatus } from '@shared/topicView';
+import { OWNER_STOPPED_PROJECT, REOPENED_PROJECT, isRunningTurnStatus, normalizeJobId, reopenable, resolveProjectStatus } from '@shared/topicView';
 import { browserStore } from '@client/src/lib/browserStore';
 import { createSubscribers } from '@client/src/lib/subscribers';
 import { SNAP_WHO, hash, siteOf } from './snapCache';
@@ -75,7 +75,6 @@ export const ECHO_SKEW_MS = 120_000;
 
 const LIVE_TONES: ReadonlySet<string> = new Set(['running', 'stuck', 'queued']);
 const CLOSED_PROJECT_STATUSES: ReadonlySet<string> = new Set(['做完', '收起', '已取消']);
-const TARGET_JOB_RE = /^[1-9]\d{0,11}$/u;
 
 export interface PendingFile {
   id?: string;
@@ -443,21 +442,27 @@ function liveJobIdOf(turns: readonly Pick<TurnView, 'role' | 'status' | 'job_id'
     const t = turns[i];
     if (t.role !== 'agent' || !isRunningTurnStatus(t)) continue;
     if (t.topic_key && t.topic_key !== topicKey) continue;
-    const id: string = (t.job_id ?? '').trim();
-    if (TARGET_JOB_RE.test(id)) return id;
+    const id: string = normalizeJobId(t.job_id);
+    if (id) return id;
   }
   return '';
 }
 
-/** 规范化快照 progress.job_id 为正整数字符串；缺字段或为 null 时返回空串（兼容旧版 Bridge） */
-function progressJobIdOf(progress: SnapshotTopic['progress']): string {
-  const raw: unknown = progress?.job_id;
-  if (typeof raw === 'number' && Number.isInteger(raw) && raw > 0) return String(raw);
-  if (typeof raw === 'string') {
-    const trimmed: string = raw.trim();
-    if (TARGET_JOB_RE.test(trimmed)) return trimmed;
-  }
-  return '';
+/** 判断在途操作中是否存在目标正是本轮 job_id 的生效停止意图（供过程卡立刻展示乐观“正在停…”且不错贴下一轮） */
+export function hasActiveStopForTurn(
+  ops: readonly PendingOp[],
+  jobId: string | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  const turnJob: string = normalizeJobId(jobId);
+  if (!turnJob) return false;
+  return ops.some(
+    (op: PendingOp) =>
+      op.kind === 'stop'
+      && op.intent.type === 'stop'
+      && overlayFresh(op, nowMs)
+      && normalizeJobId(op.intent.targetJobId) === turnJob,
+  );
 }
 
 const cleanTitle = (v: unknown): string =>
@@ -961,8 +966,9 @@ function applyTopicIntent<T extends SnapshotTopic>(topic: T, op: PendingOp): T {
   if (intent.type === 'stop') {
     const tone: string = topic.view?.tone ?? topic.tone ?? '';
     if (topic.progress?.stopping || (!LIVE_TONES.has(tone) && topic.state !== '在做')) return topic;
-    const progJob: string = progressJobIdOf(topic.progress);
-    if (intent.targetJobId && progJob && progJob !== intent.targetJobId) return topic;
+    const progJob: string = normalizeJobId(topic.progress?.job_id);
+    const targetJob: string = normalizeJobId(intent.targetJobId);
+    if (targetJob && progJob && progJob !== targetJob) return topic;
     return { ...topic, progress: { ...(topic.progress ?? {}), stopping: true } };
   }
   if (intent.type === 'answer') {
@@ -1332,8 +1338,10 @@ function isConvergedBySnapshot(op: PendingOp, snap: SnapshotResponse, nowMs: num
       return !t || t.board === '';
     case 'stop': {
       if (!t) return true;
-      const progJob: string = progressJobIdOf(t.progress);
-      if (intent.targetJobId && progJob && progJob !== intent.targetJobId) return true;
+      const progJob: string = normalizeJobId(t.progress?.job_id);
+      const targetJob: string = normalizeJobId(intent.targetJobId);
+      // 仅当快照运行任务号严格大于目标任务号时才判已接棒收敛；快照滞后停在旧任务号时绝不误清刚对新任务点的停
+      if (targetJob && progJob && Number(progJob) > Number(targetJob)) return true;
       const tone: string = t.view?.tone ?? t.tone ?? '';
       const hasOpenQ: boolean = snap.questions.some((q: QuestionView) => q.topic_key === op.topicKey && q.state === 'open');
       return !LIVE_TONES.has(tone) && t.state !== '在做' && !hasOpenQ;
@@ -1389,7 +1397,7 @@ function isStopConvergedInRoom(op: PendingOp, data: RoomResponse): boolean {
   if (op.phase === 'sending') return false;
   if (op.superseded && op.phase === 'waiting') return false;
   if (op.intent.type !== 'stop' || !op.topicKey) return false;
-  const targetJobId: string = op.intent.targetJobId ?? '';
+  const targetJobId: string = normalizeJobId(op.intent.targetJobId);
   if (!targetJobId) return false;
   const topicKey: string = op.topicKey;
   let sawTargetRunning = false;
@@ -1399,7 +1407,7 @@ function isStopConvergedInRoom(op: PendingOp, data: RoomResponse): boolean {
     if ((t as { synth?: string }).synth) continue;
     if (t.role === 'owner' || t.role === 'event') continue;
     if (t.topic_key && t.topic_key !== topicKey) continue;
-    const jid: string = (t.job_id ?? '').trim();
+    const jid: string = normalizeJobId(t.job_id);
     if (isRunningTurnStatus(t)) {
       if (jid === targetJobId) sawTargetRunning = true;
       else if (jid) sawOtherRunning = true;
@@ -1427,18 +1435,17 @@ function isConvergedByTurns(op: PendingOp, data: TurnsResponse, nowMs: number): 
   switch (intent.type) {
     case 'stop': {
       const liveTurns = data.turns.filter((t: TurnView) => isRunningTurnStatus(t));
-      if (
-        intent.targetJobId
-        && !liveTurns.some((x: TurnView) => x.job_id === intent.targetJobId)
-        && liveTurns.some((x: TurnView) => {
-          const jid: string = (x.job_id ?? '').trim();
-          return Boolean(jid && jid !== intent.targetJobId);
-        })
-      ) {
+      const targetJob: string = normalizeJobId(intent.targetJobId);
+      const targetRunning: boolean = Boolean(targetJob && liveTurns.some((x: TurnView) => normalizeJobId(x.job_id) === targetJob));
+      // 目标任务不再运行且已有新任务号接棒时直接收敛（跳过 open question 检查：新轮提出的问题不代表旧 stop 未落地）
+      if (targetJob && !targetRunning && liveTurns.some((x: TurnView) => {
+        const jid: string = normalizeJobId(x.job_id);
+        return Boolean(jid && jid !== targetJob);
+      })) {
         return true;
       }
-      const ended: boolean = intent.targetJobId
-        ? !liveTurns.some((x: TurnView) => x.job_id === intent.targetJobId) && (liveTurns.length > 0 || data.topic.state !== '在做')
+      const ended: boolean = targetJob
+        ? !targetRunning && (liveTurns.length > 0 || data.topic.state !== '在做')
         : liveTurns.length === 0 && data.topic.state !== '在做';
       return ended && data.question?.state !== 'open';
     }
