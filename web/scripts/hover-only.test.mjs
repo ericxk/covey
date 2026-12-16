@@ -64,9 +64,32 @@ test('findBareHoverReveals 识别未包 @media (hover:...) 的触屏悬停显隐
   assert.equal(safe.length, 0);
 });
 
-test('包含非悬停分支的 :is(:hover, .menu-open) 与 :not(:hover) 不被整条包进 hover:hover，避免触屏宽屏设备失效', async () => {
+test(':is(:hover, :focus-visible) 拆分为外部 :focus-visible 与 hover:hover 内 :hover，避免触屏点按粘住悬停底色', async () => {
+  assert.equal(
+    await run('.cv .btn:is(:hover, :focus-visible):not(:disabled){background:red}'),
+    squash('.cv .btn:focus-visible:not(:disabled){background:red} @media (hover:hover){ .cv .btn:hover:not(:disabled){background:red} }'),
+  );
+  assert.equal(
+    await run('.cv :is(.btn, .chip):is(:hover, :focus-visible):not(:disabled){color:blue}'),
+    squash('.cv :is(.btn, .chip):focus-visible:not(:disabled){color:blue} @media (hover:hover){ .cv :is(.btn, .chip):hover:not(:disabled){color:blue} }'),
+  );
+  assert.equal(
+    await run('.cv .btn:where(:hover, :focus-visible){outline:none}'),
+    squash('.cv .btn:where(:focus-visible){outline:none} @media (hover:hover){ .cv .btn:where(:hover){outline:none} }'),
+  );
+});
+
+test('含非悬停状态分支的 :is(:hover, :has(:focus-visible), .menu-open) 只拆 :hover 进 hover:hover，:not(:hover) 原样保留', async () => {
   const mixed = '.cv:not(.m) .a-tpw:is(:hover, :has(:focus-visible), .menu-open) .a-pin-mark{opacity:0;pointer-events:none}';
-  assert.equal(await run(mixed), squash(mixed));
+  assert.equal(
+    await run(mixed),
+    squash(
+      '.cv:not(.m) .a-tpw:is(:has(:focus-visible), .menu-open) .a-pin-mark{opacity:0;pointer-events:none}'
+      + ' @media (hover:hover){ .cv:not(.m) .a-tpw:hover .a-pin-mark{opacity:0;pointer-events:none} }',
+    ),
+  );
   const neg = '.wt-tab:not(:hover)::before{opacity:0.5}';
   assert.equal(await run(neg), squash(neg));
+  const link = '.cv .mc-save .mc-link:not(:hover){color:blue}';
+  assert.equal(await run(link), squash(link));
 });

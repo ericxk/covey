@@ -1221,7 +1221,6 @@
   .cv.m .q-more-confirm-acts {
     display: flex;
     align-items: center;
-    justify-content: stretch;
     gap: var(--hit-gap);
   }
   .cv.m .q-more-confirm-acts .btn {

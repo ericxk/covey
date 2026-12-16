@@ -1049,7 +1049,7 @@ class MemoryCanvasTest(unittest.TestCase):
         self.assertIn("overflow-wrap:anywhere", mcv_text.group(1))
         self.assertNotIn("text-overflow:ellipsis", mcv_text.group(1))
         self.assertRegex(css, r"\.cv \.mcv-tag\{flex-shrink:0;white-space:nowrap")
-        self.assertRegex(css, r"@media \(max-width:767px\)\{[^@]*\.cv \.mcv-mini\{[^}]*height:var\(--hit\)")
+        self.assertRegex(css, r"@media \(max-width:767px\)\{[^@]*\.cv \.mcv-mini\{[^}]*(?<!-)height:var\(--hit\)")
 
     def test_edited_where_it_stands(self):
         # The editor's parts, split out of canvasNodes.ts by node type (T1171), read as one.
