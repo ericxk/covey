@@ -363,6 +363,7 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
         return;
       }
       setCopied(true);
+      toast.success('已复制全文');
       window.setTimeout(() => setCopied(false), 1800);
     });
   }, [result]);
@@ -573,7 +574,7 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
                 {supportsFetch ? (
                   <button
                     type="button"
-                    className="mtop-ic"
+                    className="ib"
                     aria-label="重新拉取产物"
                     title={refreshTitle}
                     disabled={runtime.loading || runtime.sliceLoading}
@@ -585,7 +586,7 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
                 ) : null}
                 <button
                   type="button"
-                  className="mtop-ic"
+                  className="ib"
                   aria-label="文档操作"
                   title="文档操作"
                   aria-expanded={mobileActionsOpen}

@@ -100,7 +100,7 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
 
   const computePos = (): { top: number; left: number } => {
     const r = triggerRef.current?.getBoundingClientRect();
-    const panelW = mobile ? Math.min(344, window.innerWidth - 24) : 332;
+    const panelW = 332;
     if (!r) {
       return { top: 64, left: Math.max(12, window.innerWidth - panelW - 16) };
     }

@@ -1583,7 +1583,7 @@ test('看板等你卡长选项按钮折行、专项记忆页只读隐藏计数�
   assert.equal(declsOf(mcvCss, '.cv .ProseMirror-focused .mcv-item.cur .mcv-count.show').display, 'inline');
   assert.equal(declsOf(mcvCss, '.cv .mcv-item.is-dirty .mcv-count.show').display, 'inline');
   assert.equal(declsOf(mcvCss, '.cv .mcv-foot')['min-height'], '28px');
-  assert.equal(declsOf(mcvCss, '.cv .mcv-foot', true)['min-height'], '42px');
+  assert.equal(declsOf(mcvCss, '.cv .mcv-foot', true)['min-height'], 'var(--hit)');
   assert.equal(declsOf(readCv('memorycenter.css'), '.cv .pm-scroll')['scrollbar-gutter'], 'stable');
   assert.match(readCv('canvasItem.ts'), /body\.append\(this\.contentDOM, this\.tags, this\.count\)/u);
   assert.match(readCv('canvasKeys.ts'), /if \(dirty && V\.chars\(V\.clean\(it\.text\)\) > bus\.limit\) cls\.push\('is-over'\)/u);

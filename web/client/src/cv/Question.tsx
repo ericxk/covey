@@ -426,11 +426,12 @@ export const QuestionPanel: React.FC<{
   const hasAutoTimer: boolean = question?.state === 'open' && typeof question.auto_advance_at === 'number';
   const now: number = useTick(hasAutoTimer ? 15000 : 0);
   const activeToken: string = question?.token ?? '';
+  const questionState: string = question?.state ?? '';
   useEffect(() => {
     clearAdvanceTimer();
     setMobileMoreOpen(false);
     setMobileConfirmStop(false);
-  }, [activeToken, desktop]);
+  }, [activeToken, questionState, desktop]);
   const effectiveTopicKey: string = topicKey || question?.topic_key || '';
   const attachEnabled: boolean = Boolean(canAttach && !readonly && effectiveTopicKey && activeToken && question?.state === 'open');
   const att = useAttachments(attachEnabled ? questionAttKey(effectiveTopicKey, activeToken) : '');
@@ -1098,7 +1099,7 @@ export const QuestionPanel: React.FC<{
                 </button>
                 <button
                   type="button"
-                  className="btn pri"
+                  className="btn qf-danger"
                   disabled={locked || form.pending}
                   data-testid="question-confirm-stop"
                   onClick={() => {

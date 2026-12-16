@@ -76,6 +76,70 @@ function findBareHoverReveals(root) {
   return out;
 }
 
+/** 拆出函数伪类括号内按顶层逗号分隔的分支（支持嵌套括号如 :has(:focus-visible)） */
+function splitTopLevelCommas(argStr) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < argStr.length; i += 1) {
+    const ch = argStr[i];
+    if (ch === '(') depth += 1;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) {
+      parts.push(argStr.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(argStr.slice(start));
+  return parts;
+}
+
+/**
+ * 判断选择器是否“仅在悬停态生效”：
+ * - :not(:hover) 属于非悬停态，不包进 @media (hover:hover)；
+ * - :is(:hover, .menu-open) / :where(:hover, :focus-visible) 含非悬停分支，整条包进 hover:hover 会让触屏宽屏设备失去 .menu-open 样式，故不包。
+ */
+function isPureHoverSelector(sel) {
+  if (!sel.includes(':hover')) return false;
+  let i = 0;
+  let hasPureHover = false;
+  while (i < sel.length) {
+    if (sel.startsWith(':hover', i)) {
+      hasPureHover = true;
+      i += 6;
+      continue;
+    }
+    const fnMatch = /^:(not|is|where)\(/u.exec(sel.slice(i));
+    if (fnMatch) {
+      const fnName = fnMatch[1];
+      const openIdx = i + fnMatch[0].length - 1;
+      let depth = 1;
+      let j = openIdx + 1;
+      while (j < sel.length && depth > 0) {
+        if (sel[j] === '(') depth += 1;
+        else if (sel[j] === ')') depth -= 1;
+        j += 1;
+      }
+      const inner = sel.slice(openIdx + 1, j - 1);
+      if (inner.includes(':hover')) {
+        if (fnName === 'not') {
+          return false;
+        }
+        const branches = splitTopLevelCommas(inner);
+        if (branches.every((b) => isPureHoverSelector(b))) {
+          hasPureHover = true;
+        } else {
+          return false;
+        }
+      }
+      i = j;
+      continue;
+    }
+    i += 1;
+  }
+  return hasPureHover;
+}
+
 /** @type {import('postcss').PluginCreator<void>} */
 const hoverOnly = () => ({
   postcssPlugin: 'covey-hover-only',
@@ -85,11 +149,12 @@ const hoverOnly = () => ({
       if (!rule.selector.includes(':hover')) return;
       if (rule.parent && rule.parent.type === 'atrule' && /keyframes$/u.test(rule.parent.name)) return;
       if (insideHoverMedia(rule) || reveals(rule)) return;
+      if (!rule.selectors.some(isPureHoverSelector)) return;
       todo.push(rule);
     });
     for (const rule of todo) {
-      const hover = rule.selectors.filter((s) => s.includes(':hover'));
-      const rest = rule.selectors.filter((s) => !s.includes(':hover'));
+      const hover = rule.selectors.filter(isPureHoverSelector);
+      const rest = rule.selectors.filter((s) => !isPureHoverSelector(s));
       const media = new AtRule({ name: 'media', params: '(hover:hover)' });
       if (rest.length) {
         const copy = rule.clone({ selectors: hover });
@@ -105,5 +170,6 @@ const hoverOnly = () => ({
 });
 hoverOnly.postcss = true;
 hoverOnly.findBareHoverReveals = findBareHoverReveals;
+hoverOnly.isPureHoverSelector = isPureHoverSelector;
 
 module.exports = hoverOnly;

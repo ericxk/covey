@@ -226,6 +226,8 @@ export const Composer: React.FC<{
   const hint: React.ReactNode = words ? words.hint : givenHint;
   const canSubmit: boolean | undefined = canSubmitFor ? canSubmitFor(text) : givenCan;
   const desktop: boolean = useIsDesktop();
+  const desktopRef = useRef<boolean>(desktop);
+  desktopRef.current = desktop;
   const paneFocused: boolean = usePaneFocused();
   const say = useSay(topicKey);
   const att = useAttachments(topicKey);
@@ -523,9 +525,11 @@ export const Composer: React.FC<{
     ta.style.height = `${nextH}px`;
     const maxH: number = Number.parseFloat(ta.style.maxHeight);
     if (!Number.isFinite(maxH) || nextH <= maxH) ta.scrollTop = 0;
-    const val: string = ta.value;
-    const tall: boolean = Boolean(val) && (val.split('\n').length > 3 || nextH > 80);
-    setMobileLongDraft((cur: boolean) => (cur === tall ? cur : tall));
+    if (!desktopRef.current) {
+      const val: string = ta.value;
+      const tall: boolean = Boolean(val) && (val.split('\n').length > 3 || nextH > 80);
+      setMobileLongDraft((cur: boolean) => (cur === tall ? cur : tall));
+    }
   }), []);
   useEffect(() => () => fitArea.cancel(), [fitArea]);
   useEffect(() => {
@@ -890,12 +894,21 @@ export const Composer: React.FC<{
     const showMobileSend: boolean = sendMode.showSend;
     const showMobileQueueBtn: boolean = sendMode.showQueueBtn;
     const showMobileStopRecall: boolean = sendMode.showStopRecall;
-    // 运行态输入草稿（或将出现 3 个以上动作钮）时，把停止提至输入栏上方轻量状态条，确保底栏右侧最多 2 个 44px 按钮且间距 >= 8px
-    const liftMobileStop: boolean = Boolean(onStop && (hasDraft || showMobileQueueBtn || (showMobileStopRecall && showMobileSend)));
+    // 运行态输入草稿（或将出现排队+发送双动作钮）时，把停止提至输入栏上方轻量状态条，确保底栏右侧最多 2 个 44px 按钮且间距 >= 8px
+    const liftMobileStop: boolean = Boolean(onStop && (hasDraft || showMobileQueueBtn));
     const showRowStop: boolean = Boolean(onStop && !liftMobileStop);
     const mobileRightCount: number = Number(showMobileStopRecall) + Number(showRowStop) + Number(showMobileQueueBtn) + Number(showMobileSend);
     const has2RightActs: boolean = mobileRightCount >= 2;
     const showMobileExpand: boolean = !big && mobileLongDraft;
+    const runStripText: string = stopping
+      ? '正在请求停止当前轮，稍候片刻'
+      : showMobileQueueBtn
+        ? '正在生成，可补充或排队'
+        : sendMode.sendActionKind === 'queue'
+          ? '正在生成，发送将排到下一轮'
+          : sendMode.sendActionKind === 'steer'
+            ? '正在生成，发送将补充到当前轮'
+            : '正在生成，可随时停止当前轮';
     const mobileSendTitle: string = route?.blocked
       || (sendMode.sendActionKind === 'queue'
         ? `${route?.title ? `${route.title}：` : ''}${queueReason}`
@@ -923,10 +936,10 @@ export const Composer: React.FC<{
         {chips ? <div className="mcatts">{chips}</div> : null}
         <div className="mcfg-notice-slot" ref={setMobileNoticeSlot} />
         {liftMobileStop && onStop ? (
-          <div className="mcomp-run-strip" data-testid="mobile-composer-run-strip" role="status">
+          <div className="mcomp-run-strip" data-testid="mobile-composer-run-strip">
             <span className="mcomp-run-dot" aria-hidden="true" />
-            <span className="mcomp-run-tx">
-              {stopping ? (stopLabel || STOPPING_WORD) : showMobileQueueBtn ? '正在生成，可补充或排队' : '正在生成，发送将排到下一轮'}
+            <span className="mcomp-run-tx" role="status">
+              {runStripText}
             </span>
             <button
               type="button"

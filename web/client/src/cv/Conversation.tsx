@@ -73,6 +73,7 @@ import {
   type RecallDraft,
 } from './recallState';
 import { askBand } from './topicText';
+import { isAutoSettledQuestion } from './autonomy';
 import { JumpRail } from './JumpRail';
 import { type Mark } from './jumpMarks';
 import * as U from './unread';
@@ -1804,7 +1805,7 @@ export const Conversation: React.FC<{
               <QuestionSlot topicKey={topicKey} form={form} canAttach={canAttachQuestion} onSubmitted={stableQuestionSubmitted} onFoldChange={setQuestionFolded} readonly={!!readonly} sourceTopic={questionSourceTopic} onJumpToSource={stableJumpToQuestionSource} expandSignal={questionExpandSignal} onExpanded={stableScrollToQuestion} />
             </div>
           ) : null}
-          <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} hasCustomEmpty={Boolean(empty || asking || (question && (hold || (!!data && !isPlaceholderData))))} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} topicRunning={running || Boolean(topicView?.doing)} openQuestionToken={askingToken} onResend={readonly ? undefined : resendPendingAsNew} canResendFor={readonly ? undefined : canResendPending} resendLabelFor={readonly ? undefined : resendLabelFor} onRestore={readonly ? undefined : restorePendingToComposer} canRestoreFor={readonly ? undefined : canRestorePending} fixFor={failFixOf} onFix={runFailFix} />
+          <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} hasCustomEmpty={Boolean(empty || asking || (askMounted && !hold && Boolean(question && (isAutoSettledQuestion(question) || question.restorable))))} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} topicRunning={running || Boolean(topicView?.doing)} openQuestionToken={askingToken} onResend={readonly ? undefined : resendPendingAsNew} canResendFor={readonly ? undefined : canResendPending} resendLabelFor={readonly ? undefined : resendLabelFor} onRestore={readonly ? undefined : restorePendingToComposer} canRestoreFor={readonly ? undefined : canRestorePending} fixFor={failFixOf} onFix={runFailFix} />
           {showQueuedBubbles && dataReady ? (
             <QueuedBubbles
               topicKey={topicKey}

@@ -212,8 +212,9 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
 
   const [iframeLoaded, setIframeLoaded] = useState<boolean>(false);
   const [iframeSlow, setIframeSlow] = useState<boolean>(false);
-  const [loadSlow, setLoadSlow] = useState<boolean>(false);
+  const [loadSlowOwner, setLoadSlowOwner] = useState<string>('');
   const [loadRetrySeq, setLoadRetrySeq] = useState<number>(0);
+  const loadSlow: boolean = loadSlowOwner === titleOwner;
   // 飞书文档是长流式页面，onLoad 常在正文画出来很久以后才到；提示条给个关闭钮，关过的这篇文档不再弹
   const [fallbackClosedUrl, setFallbackClosedUrl] = useState<string>('');
   const [commentsOpen, setCommentsOpen] = useState<boolean>(false);
@@ -268,22 +269,22 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
     el.inert = commentsOpen;
   }, [commentsOpen]);
 
-  // 笔记元信息加载超时降级（5 秒无返回或离线时给出可重试提示与本机已保存草稿/摘录只读视图）
+  // 笔记元信息加载超时降级（5 秒无返回或离线时给出可重试提示与本机已保存草稿/摘录只读视图，按笔记目标隔离防切笔记闪旧态）
   useEffect(() => {
     if (!activeKey || entry.loaded || !entry.loading) {
-      setLoadSlow(false);
+      setLoadSlowOwner((cur: string) => (cur === titleOwner ? '' : cur));
       return undefined;
     }
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      setLoadSlow(true);
+      setLoadSlowOwner(titleOwner);
       return undefined;
     }
-    setLoadSlow(false);
+    setLoadSlowOwner((cur: string) => (cur === titleOwner ? '' : cur));
     const timer: number = window.setTimeout(() => {
-      setLoadSlow(true);
+      setLoadSlowOwner(titleOwner);
     }, NOTE_LOAD_SLOW_MS);
     return () => window.clearTimeout(timer);
-  }, [scope, activeKey, entry.loaded, entry.loading, loadRetrySeq]);
+  }, [titleOwner, activeKey, entry.loaded, entry.loading, loadRetrySeq]);
 
   // iframe 加载超时检测（6 秒无 onLoad 给温和降级条，不阻断渲染）
   useEffect(() => {
@@ -984,9 +985,9 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
           {!entry.loaded && entry.loading ? (
             <div className="nr-empty-wrap" data-testid={loadSlow ? 'note-load-slow' : 'note-loading'}>
               {loadSlow ? (
-                <div className="nr-state-card is-err" role="alert">
-                  <p className="nr-state-tx">
-                    连接笔记服务超过 5 秒未返回，可能是 Bridge 离线或当前较忙。可点击重试，稍后恢复会自动切回正文。
+                <div className="nr-state-card">
+                  <p className="nr-state-tx" role="status">
+                    连接笔记服务超过 5 秒未返回，可能是 Bridge 离线或当前较忙。可点击重试，请求返回后会自动切回正文。
                   </p>
                   <div className="nr-state-acts">
                     <button
@@ -994,7 +995,7 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
                       className="btn sm pri"
                       data-testid="note-load-retry"
                       onClick={() => {
-                        setLoadSlow(false);
+                        setLoadSlowOwner('');
                         setLoadRetrySeq((n: number) => n + 1);
                         void fetchNote(scope, activeKey, qc, { force: true });
                       }}
@@ -1011,8 +1012,8 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
             </div>
           ) : !entry.loaded && entry.loadError ? (
             <div className="nr-empty-wrap" data-testid="note-load-error">
-              <div className="nr-state-card is-err" role="alert">
-                <p className="nr-state-tx">{entry.loadError || '读取笔记状态失败，请稍后重试'}</p>
+              <div className="nr-state-card is-err">
+                <p className="nr-state-tx" role="alert">{entry.loadError || '读取笔记状态失败，请稍后重试'}</p>
                 <div className="nr-state-acts">
                   <button
                     type="button"

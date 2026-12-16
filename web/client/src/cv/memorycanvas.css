@@ -63,9 +63,6 @@
     .cv .ProseMirror-focused .mcv-item.cur:hover .mcv-hov{display:none}
     .cv .mcv-item.is-dirty:hover::after{opacity:0}
   }
-  @media (hover:none){
-    .cv .mcv-hov{display:flex;position:static;justify-content:flex-end;gap:var(--hit-gap);padding:4px 0 0;background:none}
-  }
 
   /* 光标在的那一条下面一行 */
   .cv .mcv-meta{display:none;flex-wrap:wrap;align-items:center;gap:4px 10px;padding:4px 0 2px;font-size:12px;line-height:18px;color:var(--ui-ink-2);user-select:none}
@@ -130,8 +127,7 @@
   @media (max-width:767px){
     .cv .mcv-item{padding:6px 6px 6px 12px}
     .cv .mcv-item+.mcv-item::before{left:14px;right:6px}
-    .cv .mcv-grip{display:none}
-    .cv .mcv-hov{display:flex;position:static;justify-content:flex-end;gap:var(--hit-gap);padding:4px 0 0;background:none}
+    .cv .mcv-grip,.cv .mcv-hov{display:none}
     .cv .ProseMirror-focused .mcv-item.cur .mcv-hov{display:flex}
     .cv .mcv-item.is-dirty::after,.cv .mcv-item.is-sent::after{left:4px;top:14px}
     .cv .mcv-text{font-size:15px;line-height:24px}

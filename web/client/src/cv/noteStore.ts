@@ -979,6 +979,9 @@ export async function fetchNote(
       }
       lastError = '拉取回执缺少笔记状态，请点重试';
     }
+    if (fetchingInFlight.get(id) !== task) {
+      return getEntry(scope, key);
+    }
     return patchEntry(scope, key, {
       loading: false,
       loadError: lastError || '暂时没读到笔记状态',

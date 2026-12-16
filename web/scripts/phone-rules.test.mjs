@@ -156,7 +156,7 @@ function allowedWmInsetDecl(file, decl) {
   }
   if (file === 'cv/notes.css') {
     return sels.every((s) => {
-      if (!/\.has-plat-badge\b/u.test(s) || !/\.nr-body\.is-mobile\b/u.test(s)) return false;
+      if (!/\.has-plat-badge\b/u.test(s) || !/\.note-msheet\b/u.test(s) || !/\.nr-body\.is-mobile\b/u.test(s)) return false;
       const tail = s.trim().split(/\s+/u).pop() || '';
       return WM_NOTE_TARGETS.has(tail);
     });
@@ -684,8 +684,8 @@ test('手机底部安全区单次计入守卫：.cv.m .main 归零不与贴底�
   assert.equal(findRule(noteRows, 'phone', '.cv .note-msheet')?.decls['padding-bottom'], '0');
   assert.match(findRule(noteRows, 'phone', '.cv .nr-body.is-mobile .nr-read-scroll')?.decls.padding ?? '', /var\(--sa-b\)/u);
   assert.match(findRule(noteRows, 'phone', '.cv .nr-body.is-mobile .nr-cmt-foot')?.decls.padding ?? '', /var\(--sa-b\)/u);
-  assert.match(findRule(noteRows, 'phone', '.cv.has-plat-badge .nr-body.is-mobile .nr-read-scroll')?.decls['padding-bottom'] ?? '', /var\(--wm-inset/u);
-  assert.match(findRule(noteRows, 'phone', '.cv.has-plat-badge .nr-body.is-mobile .nr-cmt-foot')?.decls['padding-bottom'] ?? '', /var\(--wm-inset/u);
+  assert.match(findRule(noteRows, 'phone', '.cv.has-plat-badge .note-msheet .nr-body.is-mobile .nr-read-scroll')?.decls['padding-bottom'] ?? '', /var\(--wm-inset/u);
+  assert.match(findRule(noteRows, 'phone', '.cv.has-plat-badge .note-msheet .nr-body.is-mobile .nr-cmt-foot')?.decls['padding-bottom'] ?? '', /var\(--wm-inset/u);
 });
 
 test('手机高频交互与触控精修守卫：输入栏不藏模型且提走停止条、问题卡去自动跳题改 Sheet、笔记超时降级与文档单层页头、触屏零悬停隐藏', () => {
@@ -693,6 +693,11 @@ test('手机高频交互与触控精修守卫：输入栏不藏模型且提走�
   const compTsx = readCv('Composer.tsx');
   const convCss = readCv('m/conversation.css');
   assert.doesNotMatch(convCss, /\.has-3acts\s+\.mcomp\s+\.mcomp-row2\s+\.mcfg/u, '不得再通过 has-3acts 隐藏模型按钮');
+  assert.match(
+    convCss,
+    /\.cv\.m\.has-plat-badge\s+\.lx-newbox\s+\.mdock\.is-big\s+\.mcomp\s+\.mcomp-row2\s*\{[^}]*padding-right:\s*var\(--wm-clear\)/u,
+    '托管态新话题页全屏编辑时次行须恢复 --wm-clear 浮标避让',
+  );
   assert.match(compTsx, /data-testid="mobile-composer-run-strip"/u, '运行态有草稿时须将停止提至输入栏上方轻量状态条');
   assert.match(compTsx, /data-testid="mobile-composer-expand"/u, '超 3 行长草稿须提供全屏展开编辑按钮');
   assert.match(compTsx, /data-testid="mobile-composer-exit-source"/u, '手机端须提供退出 Markdown 源码模式入口');
@@ -704,7 +709,7 @@ test('手机高频交互与触控精修守卫：输入栏不藏模型且提走�
   assert.match(qTsx, /className="q-more-sheet"/u, '手机端问题卡更多操作须改用 Sheet');
 
   const convTsx = readCv('Conversation.tsx');
-  assert.match(convTsx, /hasCustomEmpty=\{Boolean\(empty \|\| asking \|\|/u, '存在活跃问题卡时隐藏「还没有对话。」');
+  assert.match(convTsx, /hasCustomEmpty=\{Boolean\(empty \|\| asking \|\| \(askMounted && !hold/u, '存在活跃问题卡时隐藏「还没有对话。」');
 
   const nfTsx = readCv('NoteFeishuMenu.tsx');
   assert.match(nfTsx, /className="nf-msheet"/u, '手机端飞书关联菜单须改用 Sheet');
@@ -715,11 +720,18 @@ test('手机高频交互与触控精修守卫：输入栏不藏模型且提走�
 
   const adTsx = readCv('ArtifactDocView.tsx');
   assert.match(adTsx, /data-testid="artifact-mobile-more-btn"/u, '手机端文档预览须合并多层页头至单层 Head + Sheet');
+  assert.doesNotMatch(adTsx, /className="mtop-ic"/u, '手机端文档页头按钮须复用 44px 的 ib 类，不得使用未定义的 mtop-ic');
 
   for (const rel of ['act.css', 'conversation-c.css', 'memorycanvas.css']) {
     const css = readCv(rel);
     const hits = hoverOnly.findBareHoverReveals(postcss.parse(css, { from: `cv/${rel}` }));
     assert.equal(hits.length, 0, `${rel} 不得存在裸 :hover 显隐规则`);
+  }
+  for (const rel of ['act.css', 'conversation-c.css']) {
+    const css = readCv(rel);
     assert.match(css, /@media\s*\(hover:\s*none\)/u, `${rel} 须在 @media (hover: none) 明确触屏可见性`);
   }
+  const mcvCss = readCv('memorycanvas.css');
+  assert.match(mcvCss, /\.cv \.mcv-grip,\.cv \.mcv-hov\{display:none\}/u, '手机记忆页不常驻整屏操作行，避免列表拉长和满屏误删');
+  assert.match(mcvCss, /\.cv \.ProseMirror-focused \.mcv-item\.cur \.mcv-hov\{display:flex\}/u, '手机记忆页点击聚焦当前条即显示操作行');
 });

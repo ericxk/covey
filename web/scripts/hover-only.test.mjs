@@ -63,3 +63,10 @@ test('findBareHoverReveals 识别未包 @media (hover:...) 的触屏悬停显隐
   `));
   assert.equal(safe.length, 0);
 });
+
+test('包含非悬停分支的 :is(:hover, .menu-open) 与 :not(:hover) 不被整条包进 hover:hover，避免触屏宽屏设备失效', async () => {
+  const mixed = '.cv:not(.m) .a-tpw:is(:hover, :has(:focus-visible), .menu-open) .a-pin-mark{opacity:0;pointer-events:none}';
+  assert.equal(await run(mixed), squash(mixed));
+  const neg = '.wt-tab:not(:hover)::before{opacity:0.5}';
+  assert.equal(await run(neg), squash(neg));
+});

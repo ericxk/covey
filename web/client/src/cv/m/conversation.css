@@ -439,8 +439,9 @@
     opacity: 0.55;
     cursor: not-allowed;
   }
-  /* 手机全屏编辑长草稿 */
-  .cv.m .mdock.is-big {
+  /* 手机全屏编辑长草稿（同时显式覆盖新话题页 .lx-newbox .mdock，避免依赖样式表加载顺序） */
+  .cv.m .mdock.is-big,
+  .cv.m .lx-newbox .mdock.is-big {
     position: fixed;
     left: 0;
     right: 0;
@@ -559,6 +560,10 @@
   /* 新开话题页输入框居中展示而非贴底，不与右下角托管水印重叠，不吃右侧避让边距 */
   .cv.m.has-plat-badge .lx-newbox .mcomp .mcomp-row2 {
     padding-right: 0;
+  }
+  /* 新开话题页展开全屏编辑时底座贴视口底，需恢复次行右端托管水印避让 */
+  .cv.m.has-plat-badge .lx-newbox .mdock.is-big .mcomp .mcomp-row2 {
+    padding-right: var(--wm-clear);
   }
   /* 托管态次行右侧保留 --wm-clear 避让；当右侧已有 2 个 44px 动作钮时，把 @ 收回「+」抽屉，优先保住常驻可见的模型短签 */
   .cv.m.has-plat-badge .mdock.has-2acts .mcomp .mcomp-row2 [data-testid="btn-mention"] {
@@ -1216,11 +1221,11 @@
   .cv.m .q-more-confirm-acts {
     display: flex;
     align-items: center;
+    justify-content: stretch;
     gap: var(--hit-gap);
   }
   .cv.m .q-more-confirm-acts .btn {
     flex: 1 1 0;
-    min-height: var(--hit);
     justify-content: center;
   }
   .cv.m .conv .mdd > summary {
