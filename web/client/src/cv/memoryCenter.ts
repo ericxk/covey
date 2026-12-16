@@ -20,7 +20,8 @@ import type {
   MemoryReviewPath,
   MemoryTopicsData,
 } from '@shared/api.interface';
-import { byNew, type Place, mmdd, atOf } from './memoryShared';
+import { byNew, type Place, mmdd, atOf, saidWord } from './memoryShared';
+export { saidWord };
 
 export const KIND_WORD: Record<MemoryKind, string> = { rule: '规矩', decision: '决定', note: '资料' };
 
@@ -115,12 +116,6 @@ const inUse = (e: Pick<MemoryEntry, 'status'>): boolean => e.status === 'active'
 const isShelved = (e: Pick<MemoryEntry, 'kind' | 'status'>): boolean => e.kind !== 'decision' && (e.status === 'archived' || e.status === 'void');
 
 /* ---------- 每行的小标签 ---------- */
-const SUMMARY_WORD: Record<string, string> = {
-  lead: '负责人记的', butler: '管家记的', learn: '自动学的', import: '导入的', bridge: 'Covey 记的',
-};
-/** 谁定的：用户亲口说或确认过的是“你定的”，其余按记录来源写（负责人记的、管家记的、自动学的……） */
-export const saidWord = (e: Pick<MemoryEntry, 'said' | 'by'>): string =>
-  (e.said === 'owner' ? '你定的' : SUMMARY_WORD[e.by] ?? '助理总结的');
 /** 搜索结果里写它属于哪一组：全局、专项「名」、话题 T12 */
 function groupWord(e: Pick<MemoryEntry, 'scope' | 'project_key' | 'topic_number' | 'topic_key'>, pool: Pick<Pool, 'projects' | 'topics'>): string {
   if (e.scope === 'global') return '全局';
@@ -483,34 +478,120 @@ export interface ArchiveEntryView {
 }
 export interface ArchiveReviewView {
   title: string;
+  /** 同范围且为非全局（某专项/话题）时的所属范围说明，供设置页卡片头部标一次 */
+  scopeBadge: string;
+  /** 同范围时的范围键（'global' | 'topics' | 'p:<专项>'），跨范围或空列表时为空串 */
+  scopeKey: string;
   why: string;
   items: ArchiveEntryView[];
   keep: ArchiveEntryView | null;
   crossScope: boolean;
 }
-/** 收起建议（type === 'archive'）的展示模型：理由优先 why（缺省回退 text），
- *  每条展示完整正文（e.text，空时兜底 e.title）与来源标签，跨范围或非全局时标明范围，不向界面暴露短码 */
+
+const CODE_PAIRS: Readonly<Record<string, string>> = { '（': '）', '(': ')', '【': '】', '[': ']', '「': '」', '“': '”', '"': '"', '`': '`' };
+const CODE_LEADS = '与和跟同把将在对比按见如及给被让从向于为是起留下含盖代并到入照且或但而因';
+const CODE_ENDS = '。，、；：！？,.;:!?';
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+
+/** 旧版收起建议回退展示 text 时清洗已知记忆短码（只认已知条目与标题表里的真短码，按独立词匹配，不误伤 RTX4090 等普通词） */
+function stripKnownCodes(
+  text: string,
+  itemCodes: ReadonlySet<string>,
+  otherCodes: ReadonlySet<string>,
+): string {
+  const all: string[] = [...new Set([...itemCodes, ...otherCodes].filter(Boolean))].sort((a, b) => b.length - a.length);
+  if (!text || !all.length) return text;
+  const word = `(?<![0-9A-Za-z_.-])(?:${all.map(escapeRe).join('|')})(?![0-9A-Za-z_-])`;
+  const wordRe = new RegExp(word, 'giu');
+  const foundRe = new RegExp(
+    `\\s*(?:(?:短码|编号)\\s*[:：]?\\s*)?(?<open>[（(【\\[「“"\`])?\\s*(?:(?:短码|编号)\\s*[:：]?\\s*)?(?<run>${word}(?:\\s*[、/和与及]\\s*${word})*)\\s*(?<close>[）)】\\]」”"\`])?\\s*`,
+    'giu',
+  );
+  const replaced: string = text.replace(foundRe, (match: string, ...rest: unknown[]) => {
+    const groups = rest[rest.length - 1] as { open?: string; run?: string; close?: string };
+    const offset = rest[rest.length - 3] as number;
+    const src = rest[rest.length - 2] as string;
+    const run: string[] = (groups.run ?? '').match(wordRe) ?? [];
+    if (!run.length) return match;
+    let words: string = run.length === 1
+      ? (itemCodes.has(run[0].toUpperCase()) ? '这条' : '另一条')
+      : run.length === 2 ? '这两条' : '这几条';
+    const opened: string = groups.open ?? '';
+    const closed: string = groups.close ?? '';
+    const before: string = src.slice(0, offset).trimEnd().slice(-1);
+    const after: string = src.slice(offset + match.length).trimStart().slice(0, 1);
+    if (opened && closed === CODE_PAIRS[opened]) {
+      const stands: boolean = !!before && (CODE_LEADS.includes(before) || (before === '的' && !!after && !CODE_ENDS.includes(after)));
+      const pointing: boolean = !!before && !CODE_ENDS.includes(before) && !stands;
+      const alone: boolean = (!before || CODE_ENDS.includes(before)) && (!after || CODE_ENDS.includes(after));
+      if ((opened === '（' || opened === '(') && (pointing || alone)) words = '';
+    } else {
+      words = `${opened}${words}${closed}`;
+    }
+    const edgeBefore: string = offset > 0 ? src[offset - 1] : '';
+    const edgeAfter: string = offset + match.length < src.length ? src[offset + match.length] : '';
+    const padBefore: string = /[0-9A-Za-z,.;:!?]/u.test(edgeBefore) ? ' ' : '';
+    const padAfter: string = /[0-9A-Za-z]/u.test(edgeAfter) ? ' ' : '';
+    return `${padBefore}${words}${padAfter}`;
+  });
+  const cleaned: string = replaced
+    .replace(/\s+/gu, ' ')
+    .replace(/([，、,；;])(?:\s*[，、,；;])+/gu, '$1')
+    .replace(/[，、,；;]\s*([。！？!?])/gu, '$1')
+    .replace(/(?<=[^\x00-\x7f])\s+(?=[^\x00-\x7f])|\s+(?=[，。、；：！？）」”])/gu, '')
+    .replace(/^[ ，、,；;：:。！？!?.]+/u, '')
+    .replace(/[ ，、,；;：:]+$/u, '');
+  return cleaned || text;
+}
+
+/** 收起建议（type === 'archive'）的展示模型：理由优先 why（缺省回退 text 并清洗已知短码），
+ *  每条展示完整正文（e.text，空时兜底 e.title）与来源标签，仅跨范围时每条标各自范围，同范围非全局在卡片头部标一次 */
 export function archiveReviewOf(
   r: Pick<MemoryReviewItem, 'title' | 'text' | 'why' | 'items' | 'keep'>,
-  pool: Pick<Pool, 'projects' | 'topics'>,
+  pool: Pick<Pool, 'projects' | 'topics'> & Partial<Pick<Pool, 'entries'>>,
+  titles?: MemoryIndex['titles'] | null,
 ): ArchiveReviewView {
   const items: MemoryEntry[] = r.items ?? [];
   const keep: MemoryEntry | undefined = r.keep;
   const scopes = new Set<string>(items.map((e) => scopeOfEntry(e)));
   if (keep) scopes.add(scopeOfEntry(keep));
   const crossScope: boolean = scopes.size > 1;
+  const first: MemoryEntry | undefined = items[0] ?? keep;
+  const scopeKey: string = !crossScope && first ? scopeOfEntry(first) : '';
+  const scopeBadge: string = !crossScope && first && first.scope !== 'global' ? groupWord(first, pool) : '';
   const toView = (e: MemoryEntry): ArchiveEntryView => ({
     key: e.key,
     text: (e.text ?? '').trim() || (e.title ?? '').trim(),
     source: saidWord(e),
     owner: e.said === 'owner',
-    scopeLabel: crossScope || e.scope !== 'global' ? groupWord(e, pool) : '',
+    scopeLabel: crossScope ? groupWord(e, pool) : '',
     kindLabel: e.kind === 'rule' ? '' : KIND_WORD[e.kind] ?? '',
   });
   const title: string = (r.title ?? '').trim() || '建议收起';
-  const rawWhy: string = (r.why ?? '').trim() || (r.text ?? '').trim();
+  const givenWhy: string = (r.why ?? '').trim();
+  let rawWhy: string = givenWhy;
+  if (!rawWhy) {
+    const fallbackText: string = (r.text ?? '').trim();
+    if (fallbackText) {
+      const itemCodes = new Set<string>(items.map((e) => (e.code ?? '').trim().toUpperCase()).filter(Boolean));
+      const otherCodes = new Set<string>();
+      const keepCode: string = (keep?.code ?? '').trim().toUpperCase();
+      if (keepCode && !itemCodes.has(keepCode)) otherCodes.add(keepCode);
+      for (const e of pool.entries ?? []) {
+        const c: string = (e.code ?? '').trim().toUpperCase();
+        if (c && !itemCodes.has(c)) otherCodes.add(c);
+      }
+      for (const row of titles ?? []) {
+        const c: string = Array.isArray(row) ? String(row[0] ?? '').trim().toUpperCase() : '';
+        if (c && !itemCodes.has(c)) otherCodes.add(c);
+      }
+      rawWhy = stripKnownCodes(fallbackText, itemCodes, otherCodes);
+    }
+  }
   return {
     title,
+    scopeBadge,
+    scopeKey,
     why: rawWhy && rawWhy !== title ? rawWhy : '',
     items: items.map(toView),
     keep: keep ? toView(keep) : null,

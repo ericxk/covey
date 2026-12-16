@@ -257,19 +257,23 @@ const ArchiveColumn: React.FC<{
   );
 };
 
-const ArchiveReviewCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx }> = ({ r, ctx }) => {
+const ArchiveReviewCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx; scope?: string }> = ({ r, ctx, scope }) => {
   const rc: Receipt | undefined = ctx.receipts[r.key];
   const busy: boolean = rc?.phase === 'sending';
   const line: string = reviewLine(r, ctx.pool);
-  const view: ArchiveReviewView = archiveReviewOf(r, ctx.pool);
+  const view: ArchiveReviewView = archiveReviewOf(r, ctx.pool, ctx.index.titles);
   const from: string = r.from?.topic_number ? `T${r.from.topic_number}` : '';
   const source = from ? (
     <span className="mc-sub">出处：{r.from?.topic_key ? <Link to={`/topics/${encodeURIComponent(r.from.topic_key)}`}>{from}</Link> : from}</span>
   ) : null;
   const hasKeep: boolean = !!view.keep;
+  const showCardScope: boolean = !!view.scopeBadge && view.scopeKey !== scope;
   return (
     <li className="mc-rv" data-testid="memory-review-archive">
-      <div className="mc-t1"><span className="mc-title wrap">{view.title}</span></div>
+      <div className="mc-t1">
+        <span className="mc-title wrap">{view.title}</span>
+        {showCardScope ? <span className="mc-off" data-testid="memory-archive-card-scope">{view.scopeBadge}</span> : null}
+      </div>
       <div className="mc-meta wrap">{line}</div>
       {view.why ? <p className="mc-text mc-arc-why" data-testid="memory-archive-why">{view.why}</p> : null}
       {view.items.length || view.keep ? (
@@ -288,11 +292,11 @@ const ArchiveReviewCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx }> = ({ r, ctx
   );
 };
 
-/** 待审核的一条。here：画在「工作空间」页上（常用路径建议不再给「去工作空间」） */
-export const ReviewCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx; here?: boolean }> = ({ r, ctx, here }) => {
+/** 待审核的一条。here：画在「工作空间」页上（常用路径建议不再给「去工作空间」）；scope：画在专项页时传入对应专项键，避免同范围收起卡重复标专项名 */
+export const ReviewCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx; here?: boolean; scope?: string }> = ({ r, ctx, here, scope }) => {
   const p: MemoryReviewPath | null = pathOf(r);
   if (p) return <PathReviewCard r={r} p={p} ctx={ctx} here={here} />;
-  if (r.type === 'archive') return <ArchiveReviewCard r={r} ctx={ctx} />;
+  if (r.type === 'archive') return <ArchiveReviewCard r={r} ctx={ctx} scope={scope} />;
   return <PlainReviewCard r={r} ctx={ctx} />;
 };
 
@@ -350,7 +354,7 @@ const PlainReviewCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx }> = ({ r, ctx }
 };
 
 /** 迁移项的一个专项组：组头一行，点开逐条处理；组里不放一键批量（90 条负责人约束，闭着眼点不得） */
-const MigrateGroup: React.FC<{ g: ReviewGroup; ctx: Ctx }> = ({ g, ctx }) => {
+const MigrateGroup: React.FC<{ g: ReviewGroup; ctx: Ctx; scope?: string }> = ({ g, ctx, scope }) => {
   const [open, setOpen] = useState<boolean>(false);
   return (
     <section className="mc-grp" data-testid="memory-migrate-group">
@@ -359,13 +363,13 @@ const MigrateGroup: React.FC<{ g: ReviewGroup; ctx: Ctx }> = ({ g, ctx }) => {
         <span>{groupLine(g)}</span>
         <span className="mc-sub">{open ? '收起' : '逐条看'}</span>
       </button>
-      {open ? <ul className="mc-list">{g.rows.map((r: MemoryReviewItem) => <ReviewCard key={r.key} r={r} ctx={ctx} />)}</ul> : null}
+      {open ? <ul className="mc-list">{g.rows.map((r: MemoryReviewItem) => <ReviewCard key={r.key} r={r} ctx={ctx} scope={scope} />)}</ul> : null}
     </section>
   );
 };
 
 /** 待审核块：默认折叠为顶部轻提示条，不抢占首屏在用记忆视图；点击展开逐条处理，访问 /settings/memory/review 时自动展开 */
-export const ReviewBlock: React.FC<{ rows: MemoryReviewItem[]; ctx: Ctx; elsewhere?: number; defaultOpen?: boolean }> = ({ rows: all, ctx, elsewhere = 0, defaultOpen = false }) => {
+export const ReviewBlock: React.FC<{ rows: MemoryReviewItem[]; ctx: Ctx; elsewhere?: number; defaultOpen?: boolean; scope?: string }> = ({ rows: all, ctx, elsewhere = 0, defaultOpen = false, scope }) => {
   const { todo, groups } = useMemo(() => reviewSplit(all, ctx.pool), [all, ctx.pool]);
   const [open, setOpen] = useState<boolean>(defaultOpen);
   useEffect(() => {
@@ -394,8 +398,8 @@ export const ReviewBlock: React.FC<{ rows: MemoryReviewItem[]; ctx: Ctx; elsewhe
       </div>
       {open && totalHere ? (
         <>
-          {todo.length ? <ul className="mc-list">{todo.map((r: MemoryReviewItem) => <ReviewCard key={r.key} r={r} ctx={ctx} />)}</ul> : null}
-          {groups.length ? <div className="mc-grps" aria-label="迁移时带过来的">{groups.map((g: ReviewGroup) => <MigrateGroup key={g.key} g={g} ctx={ctx} />)}</div> : null}
+          {todo.length ? <ul className="mc-list">{todo.map((r: MemoryReviewItem) => <ReviewCard key={r.key} r={r} ctx={ctx} scope={scope} />)}</ul> : null}
+          {groups.length ? <div className="mc-grps" aria-label="迁移时带过来的">{groups.map((g: ReviewGroup) => <MigrateGroup key={g.key} g={g} ctx={ctx} scope={scope} />)}</div> : null}
         </>
       ) : null}
     </section>

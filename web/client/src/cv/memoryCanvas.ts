@@ -9,7 +9,7 @@
  */
 import type { MemoryBatchOp, MemoryEditPayloadV43, MemoryEntry, MemoryIndex } from '@shared/api.interface';
 import type { Pool } from './memoryCenter';
-import { type Place, mmdd, byOld } from './memoryShared';
+import { type Place, mmdd, byOld, saidWord } from './memoryShared';
 
 export type CanvasKind = 'rule' | 'note';
 /** 去处的键：global、p:<专项>、t:<话题> */
@@ -144,10 +144,9 @@ export function blankItem(sec: Pick<CanvasSection, 'kind' | 'place'>, near?: Pic
 }
 
 /** 一条的标签：只给不是你定的（负责人记的、自动学的……），你定的干干净净；话题一节写 T 号；超出名额写“只带标题” */
-const OTHER_WORD: Record<string, string> = { lead: '负责人记的', butler: '管家记的', learn: '自动学的', import: '导入的', bridge: 'Covey 记的' };
 export function tagsOf(it: Pick<CanvasItem, 'said' | 'by' | 'place' | 'topicNumber' | 'overCap'>, sec?: Pick<CanvasSection, 'said'>): string[] {
   const out: string[] = [];
-  if (it.said !== 'owner' && sec?.said !== 'summary') out.push(OTHER_WORD[it.by] ?? '它总结的');
+  if (it.said !== 'owner' && sec?.said !== 'summary') out.push(saidWord(it));
   if (it.place.scope === 'topic' && it.topicNumber) out.push(`T${it.topicNumber}`);
   if (it.overCap) out.push('只带标题');
   return out;

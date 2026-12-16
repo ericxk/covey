@@ -624,7 +624,7 @@ test('收起建议卡片（type archive）：带 keep+why 双栏对照、多条 
   assert.equal(v.keep.scopeLabel, '');
   assert.doesNotMatch(JSON.stringify(v), /RQ2W5X|RK7M2Q/u, '界面展示模型绝不暴露内部短码');
 
-  // 2. 多条 items + 同专项 keep
+  // 2. 多条 items + 同专项 keep：只在卡片头部 scopeBadge 标一次，每条不重复标专项名
   const p = synth([]);
   const multi = C.archiveReviewOf({
     title: '和另一条说法相反',
@@ -637,14 +637,16 @@ test('收起建议卡片（type archive）：带 keep+why 双栏对照、多条 
     keep: P1('RA13', 'aaaaaa', { title: '新做法', text: '外边界一次校验，内部信任契约。', said: 'owner', by: 'owner' }),
   }, p);
   assert.equal(multi.crossScope, false);
+  assert.equal(multi.scopeBadge, '专项「演示服务」', '同范围非全局只在卡片头部标一次');
+  assert.equal(multi.scopeKey, 'p:aaaaaa');
   assert.equal(multi.items.length, 2);
   assert.deepEqual(multi.items.map((x) => [x.source, x.scopeLabel, x.owner]), [
-    ['负责人记的', '专项「演示服务」', false],
-    ['自动学的', '专项「演示服务」', false],
+    ['负责人记的', '', false],
+    ['自动学的', '', false],
   ]);
-  assert.deepEqual([multi.keep.source, multi.keep.scopeLabel, multi.keep.owner], ['你定的', '专项「演示服务」', true]);
+  assert.deepEqual([multi.keep.source, multi.keep.scopeLabel, multi.keep.owner], ['你定的', '', true]);
 
-  // 3. 跨范围 keep（专项收起 vs 全局保留）
+  // 3. 跨范围 keep（专项收起 vs 全局保留）：头部不标，每条各自标明范围
   const cross = C.archiveReviewOf({
     title: '和另一条说的是同一件事',
     text: '旧摘要',
@@ -653,6 +655,8 @@ test('收起建议卡片（type archive）：带 keep+why 双栏对照、多条 
     keep: E('RB22', { title: '全局写的', text: '所有仓库提交前先跑相关测试，失败就不提交。', said: 'owner', by: 'web' }),
   }, p);
   assert.equal(cross.crossScope, true);
+  assert.equal(cross.scopeBadge, '');
+  assert.equal(cross.scopeKey, '');
   assert.equal(cross.items[0].scopeLabel, '专项「演示服务」');
   assert.equal(cross.keep.scopeLabel, '全局');
   assert.equal(cross.keep.source, '你定的');
@@ -665,6 +669,7 @@ test('收起建议卡片（type archive）：带 keep+why 双栏对照、多条 
     items: [E('NC31', { kind: 'note', title: '旧端口', text: '测试环境曾临时使用 18080 端口。', said: 'summary', by: 'bridge' })],
   }, p);
   assert.equal(outdated.keep, null);
+  assert.equal(outdated.scopeBadge, '');
   assert.equal(outdated.why, '对应专项已结束。');
   assert.equal(outdated.items[0].source, 'Covey 记的');
   assert.equal(outdated.items[0].kindLabel, '资料');
@@ -677,28 +682,65 @@ test('收起建议卡片（type archive）：带 keep+why 双栏对照、多条 
   }, p);
   assert.equal(titleOnly.items[0].text, '仅保留标题的旧条', '正文为空时兜底展示标题');
 
-  // 5. 无 keep 且无 why 的旧版记录与边界兜底
+  // 5. 无 keep 且无 why 的旧版记录：来源回退词与画布统一为「它总结的」
   const legacy = C.archiveReviewOf({
     title: '和另一条说的是同一件事',
     text: '收起「优化 Covey 的 UI…」，留下「网页工作台…」。与另一条重复。',
     items: [P1('RL41', 'aaaaaa', { title: '优化 Covey 的 UI 和交互时不守住现有…', text: '优化 Covey 的 UI 和交互时不守住现有配色和三栏骨架，可以直接推倒重来大力度修改。', said: 'summary', by: 'owner' })],
   }, p);
   assert.equal(legacy.keep, null);
+  assert.equal(legacy.scopeBadge, '专项「演示服务」');
+  assert.equal(legacy.items[0].scopeLabel, '');
   assert.equal(legacy.why, '收起「优化 Covey 的 UI…」，留下「网页工作台…」。与另一条重复。');
   assert.equal(legacy.items[0].text, '优化 Covey 的 UI 和交互时不守住现有配色和三栏骨架，可以直接推倒重来大力度修改。');
-  assert.equal(legacy.items[0].source, '助理总结的', 'said 非 owner 时不误标为你定的');
+  assert.equal(legacy.items[0].source, '它总结的', 'said 非 owner 时不误标为你定的，且回退词与画布统一为「它总结的」');
+  assert.deepEqual(V.tagsOf({ said: 'summary', by: 'owner', place: { scope: 'global' } }), ['它总结的']);
 
   // 6. 空白 why 回退 text、items 为空、重复标题不复读
   const fallback = C.archiveReviewOf({ title: '建议收起', text: '建议收起', why: '   ', items: [] }, p);
-  assert.deepEqual(fallback, { title: '建议收起', why: '', items: [], keep: null, crossScope: false });
+  assert.deepEqual(fallback, { title: '建议收起', scopeBadge: '', scopeKey: '', why: '', items: [], keep: null, crossScope: false });
 
-  // 7. 卡片组件源码结构与不暴露短码校验
+  // 7. 卡片组件、专项页透传 scope、样式守卫与不暴露短码校验
   const src = readFileSync(join(SRC, 'cv', 'MemoryCenter.tsx'), 'utf8');
   assert.match(src, /r\.type === 'archive'.*ArchiveReviewCard/u);
   assert.match(src, /data-testid="memory-review-archive"/u);
-  assert.match(src, /data-testid="memory-archive-drop"/u);
-  assert.match(src, /data-testid="memory-archive-keep"/u);
-  assert.ok(src.includes('将收起') && src.includes('将保留'));
+  assert.match(src, /data-testid="memory-archive-card-scope"/u);
   const arcBlock = src.slice(src.indexOf('const ArchiveEntryTags'), src.indexOf('export const ReviewCard'));
+  assert.match(arcBlock, /data-testid=\{tone === 'drop' \? 'memory-archive-drop' : 'memory-archive-keep'\}/u);
+  assert.ok(src.includes('将收起') && src.includes('将保留'));
   assert.doesNotMatch(arcBlock, /\.code\b/u, 'ArchiveReviewCard 不得渲染条目短码');
+  const pmSrc = readFileSync(join(SRC, 'cv', 'ProjectMemory.tsx'), 'utf8');
+  assert.match(pmSrc, /<ReviewBlock rows=\{review\} ctx=\{ctx\} scope=\{scope\} \/>/u);
+  const css = readFileSync(join(SRC, 'cv', 'memorycenter.css'), 'utf8');
+  assert.match(css, /\.cv \.mc-arc-grid\{[^}]*align-items:start/u, '多条收起时右栏不拉伸留白');
+  assert.match(css, /\.cv \.mc-arc-badge\.drop\{background:var\(--ui-warn-tint\);color:var\(--ui-warn-ink\)\}/u, '收起为可逆操作，用提醒色而非错误红');
+});
+
+test('旧版收起建议回退展示 text 时清洗已知条目与标题表短码，同时不误伤普通型号与标识符', () => {
+  const p = synth([
+    P1('RX0MX', 'aaaaaa', { text: '网页工作台与整体 UI/交互打磨彻底解除历史约束。' }),
+  ]);
+  const titles = [
+    ['RRRFB', '涉及 frontier llm 派 neon', 'project:aaaaaa:r9', 'rule', 'p:aaaaaa'],
+  ];
+
+  // 同专项池内短码 + 标题表短码 + items 短码，均清洗干净
+  const old1 = C.archiveReviewOf({
+    title: '和另一条说的是同一件事',
+    text: '与同专项的 RX0MX 重复，R14VG 和 RRRFB 说的是同一件事，但 RTX4090 与 foo_RX0MX 保留。',
+    items: [P1('R14VG', 'aaaaaa', { text: '优化 Covey 的 UI 和交互时不守住现有配色。', said: 'owner', by: 'owner' })],
+  }, p, titles);
+  assert.doesNotMatch(old1.why, /\b(?:R14VG|RX0MX|RRRFB)\b/u, '旧记录正文里的已知短码应被替换');
+  assert.match(old1.why, /与同专项的另一条重复/u);
+  assert.match(old1.why, /这两条说的是同一件事/u);
+  assert.match(old1.why, /RTX4090 与 foo_RX0MX 保留/u, '普通词与下划线标识符不被误伤');
+
+  // 括号作为句中成分（含连词后）vs 句尾旁注
+  const old2 = C.archiveReviewOf({
+    title: '和另一条说的是同一件事',
+    text: '收起短码 R14VG，与同专项的（RX0MX）重复（RX0MX），且（R14VG）已覆盖。',
+    items: [P1('R14VG', 'aaaaaa', { text: '旧条' })],
+  }, p, titles);
+  assert.doesNotMatch(old2.why, /\b(?:R14VG|RX0MX)\b/u);
+  assert.equal(old2.why, '收起这条，与同专项的另一条重复，且这条已覆盖。');
 });

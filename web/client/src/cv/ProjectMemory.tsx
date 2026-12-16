@@ -218,7 +218,7 @@ const Body: React.FC<{ p: SnapshotProject; index: MemoryIndex }> = ({ p, index }
           {dhits.length ? <ul className="mc-list">{dhits.map(hitRow)}</ul> : null}
           {!hits.length ? <p className="mc-empty">这个专项里没有搜到“{q}”</p> : null}
         </section>
-      ) : <ReviewBlock rows={review} ctx={ctx} />}
+      ) : <ReviewBlock rows={review} ctx={ctx} scope={scope} />}
       {!q && !desktop ? <PhonePending project={p.key} entries={mine} run={run} /> : null}
       <MemoryCanvas ref={canvas} pool={pool} stale={got.stale} index={index} order={order} updated={updated} hidden={!!q} onState={onState}
         scope={scope} projects={others} />

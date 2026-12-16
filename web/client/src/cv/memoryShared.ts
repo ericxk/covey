@@ -19,3 +19,16 @@ export const byOld = (a: MemoryEntry, b: MemoryEntry): number => atOf(a) - atOf(
 
 /** 记忆中心按新的在前排 */
 export const byNew = (a: MemoryEntry, b: MemoryEntry): number => atOf(b) - atOf(a) || a.code.localeCompare(b.code);
+
+/** 非用户亲口定/确认时的记录来源标签（记忆画布与记忆中心共用同一张表） */
+export const SUMMARY_SOURCE_WORD: Readonly<Record<string, string>> = {
+  lead: '负责人记的',
+  butler: '管家记的',
+  learn: '自动学的',
+  import: '导入的',
+  bridge: 'Covey 记的',
+};
+export const SUMMARY_FALLBACK_WORD = '它总结的';
+/** 谁定的：只有 said === 'owner' 标「你定的」，其余按记录来源写（兜底「它总结的」） */
+export const saidWord = (e: { said: string; by: string }): string =>
+  (e.said === 'owner' ? '你定的' : SUMMARY_SOURCE_WORD[e.by] ?? SUMMARY_FALLBACK_WORD);
