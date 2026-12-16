@@ -927,8 +927,9 @@ def briefing(report: dict, ledger: Ledger = Ledger(), previous: dict | None = No
     the other machines, core/attention_briefing.py ``as_json``); ``fleet_note`` (other machines: empty on one);
     ``previous_outcomes``, the approved 人参与率 proposals with their ``review`` (``past``: the briefings of the days
     they were approved on, ``approval_briefings``); ``cooled`` (the bugs and proposals left out for their cooldown);
-    ``cooldown`` (whether the ledger was read); ``settings`` and the report itself (``health``). A report without a
-    usable ``attention`` part makes no proposal and no ``attention``, and says why in its notes."""
+    ``cooldown`` (whether the ledger was read: when it was not, no proposal goes into ``today_features``); ``settings``
+    and the report itself (``health``). A report without a usable ``attention`` part makes no proposal and no
+    ``attention``, and says why in its notes."""
     now = time.time() if now is None else now
     settings = settings or {name: default for name, (default, _, _) in SETTINGS.items()}
     breaker = circuit_breaker(report)
@@ -965,10 +966,14 @@ def briefing(report: dict, ledger: Ledger = Ledger(), previous: dict | None = No
         else:
             cooled.append({"key": row["key"], "title": row["title"], "status": item.status,
                            "until": local_iso(item.expires_at)})
-    out["today_features"], out["attention_candidates"] = offered[:1], offered[1:]
+    # Without the ledger nothing tells what cools: as no bug is fixed without asking then, none goes onto the card.
+    placed = 1 if ledger.loaded else 0
+    out["today_features"], out["attention_candidates"] = offered[:placed], offered[placed:]
     out["previous_outcomes"] = attention_briefing.reviewed(out["previous_outcomes"], ledger.items, past or {}, found,
                                                            now)
     out["attention"] = attention_briefing.as_json(found)
+    if not ledger.loaded and offered:
+        out["attention"]["notes"].append("冷却账本读不出，今天的提案都留在候选里，没放上日报")
     return out
 
 

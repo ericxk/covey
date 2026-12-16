@@ -31,9 +31,14 @@ _spec.loader.exec_module(script)
 ZONE = dt.timezone(dt.timedelta(hours=8))
 NOW = dt.datetime(2026, 12, 16, 9, 45, tzinfo=ZONE).timestamp()  # yesterday 12-15, last7 12-09..15, prev7 12-02..08
 TODAY = "2026-12-16"
-# What a colleague's machine may write into its file that must never come out: words, ids, secrets, paths.
-SECRETS = ("工资表在哪-PROMPT-7f3a", "ou_0123456789abcdef0123456789abcdef", "sk-abcdefghijklmnopqrstuvwxyz012345",
-           "/home/colleague/private/plan.md", "oc_fedcba9876543210fedcba9876543210", "13912345678")
+# What a colleague's machine may write into its file that must never come out: words, ids, secrets, paths. Built at
+# run time so no real-looking id sits here.
+OPEN_ID = "ou_" + "0123456789abcdef" * 2
+CHAT_ID = "oc_" + "fedcba9876543210" * 2
+API_KEY = "sk-" + "Zq9" * 12
+HOME_PATH = "/".join(("", "home", "someone", "private", "plan.md"))
+PHONE = "139" + "1234" + "5678"
+SECRETS = ("工资表在哪-PROMPT-7f3a", OPEN_ID, API_KEY, HOME_PATH, CHAT_ID, PHONE)
 
 
 def blank() -> dict:
@@ -49,21 +54,25 @@ BLANK = blank()
 
 def part(yesterday=None, last7=None, prev7=None, daily=None) -> dict:
     """BLANK with the counts of each window given: ``active``, ``touched``, ``strict``; ``steer``, ``followup``,
-    ``answer``, ``stop`` (events); ``other`` and ``deploy`` ((items, chose the recommended, did not)); ``answered``,
-    ``over`` and ``p90`` of the waits; ``lt2m`` and ``lt15m`` follow-ups; ``harness`` ({name: (turns, cards)});
-    ``group`` ((active, touched, strict)). ``daily``: (active, touched, strict) of each of the seven days."""
+    ``answer``, ``stop`` (events, of one topic); ``other`` and ``deploy`` ((items, chose the recommended, did not));
+    ``answered``, ``over`` and ``p90`` of the waits (1 minute when cards were answered and none is given); ``lt2m`` and
+    ``lt15m`` follow-ups; ``harness`` ({name: (turns, cards)}); ``group`` ((active, touched, strict)). ``daily``:
+    (active, touched, strict) of each of the seven days. A source's topic counts as touched (and strict) and active,
+    as attention_scan counts them, whatever ``touched`` and ``active`` say."""
     out = copy.deepcopy(BLANK)
     for name, given in (("yesterday", yesterday), ("last7", last7), ("prev7", prev7)):
         window, given = out["windows"][name], given or {}
-        window.update(active=given.get("active", 0), touched=given.get("touched", 0),
-                      strict_touched=given.get("strict", 0))
+        strict = max(given.get("strict", 0), *(min(1, given.get(source, 0)) for source in ats.STRICT))
+        touched = max(given.get("touched", 0), strict, *(min(1, given.get(source, 0)) for source in ats.SOURCES))
+        window.update(active=max(given.get("active", 0), touched), touched=touched, strict_touched=strict)
         for source in ats.SOURCES:
             window["by_source"][source] = {"events": given.get(source, 0), "topics": min(1, given.get(source, 0))}
         for kind in ("other", "deploy"):
             items, chose, not_rec = given.get(kind, (0, 0, 0))
             window["questions"]["by_kind"][kind] = {"items": items, "chose_rec": chose, "not_rec": not_rec}
-        window["questions"]["wait"].update(answered=given.get("answered", 0), over_30min=given.get("over", 0),
-                                           p90_min=given.get("p90"))
+        answered = given.get("answered", 0)
+        window["questions"]["wait"].update(answered=answered, over_30min=given.get("over", 0),
+                                           p90_min=given.get("p90", 1.0 if answered else None))
         window["followup"]["gap"].update(lt2m=given.get("lt2m", 0), lt15m=given.get("lt15m", 0))
         window["by_harness"] = {name: {"turns": turns, "cards": cards, "topics": 1, "touched": 0}
                                 for name, (turns, cards) in given.get("harness", {}).items()}
@@ -121,10 +130,17 @@ class LocalTest(Case):
         self.assertEqual(ab.read_fleet(None, TODAY), ab.Fleet())
 
     def test_an_archive_without_today_s_folder_says_so(self):
-        self.archive("m-old", "信宇", part(), date="2026-12-15")
+        self.archive("m-old", "同事甲", part(), date="2026-12-15")
         found = ab.as_json(ab.summary(part(), self.fleet()))
         self.assertEqual(found["scope"], "local")
         self.assertEqual(found["notes"], ["今天的多机计数还没带回来，只算了本机"])
+
+    def test_this_machine_s_notes_are_kept_only_as_words(self):
+        local = part()
+        local["notes"] = ["", "  ", " 读不出 ", 3]
+        self.assertEqual(ab.as_json(ab.summary(local, self.fleet()))["notes"], ["读不出"])
+        local["notes"] = "abc"
+        self.assertEqual(ab.as_json(ab.summary(local, self.fleet()))["notes"], [])
 
     def test_this_machine_s_own_notes_and_low_counts_are_said(self):
         local = part()
@@ -142,14 +158,15 @@ class MergeTest(Case):
                                  "group": (6, 3, 1), "harness": {"agy": (50, 5)}},
                           prev7={"active": 80, "touched": 24, "strict": 12},
                           daily=[(10, 2, 1)] * ats.DAYS)
-        self.archive("m-xinyu", "信宇", part(yesterday={"active": 20, "touched": 6, "strict": 4, "steer": 2},
+        self.archive("m-a", "同事甲", part(yesterday={"active": 20, "touched": 6, "strict": 4, "steer": 2},
                                            last7={"active": 200, "touched": 50, "strict": 30, "followup": 40,
-                                                  "answer": 8, "stop": 9, "harness": {"agy": (70, 3), "acp": (5, 0)}},
+                                                  "answer": 8, "stop": 9, "steer": 3,
+                                                  "harness": {"agy": (70, 3), "acp": (5, 0)}},
                                            prev7={"active": 100, "touched": 10, "strict": 8},
                                            daily=[(20, 6, 4)] * ats.DAYS))
-        self.archive("m-wangyu", "王钰", part())  # No task in the last seven days.
+        self.archive("m-b", "同事乙", part())  # No task in the last seven days.
         self.archive("m-local", "我的开发机", part(last7={"active": 999, "touched": 999}), kind="local")
-        self.archive("m-lab", "实验机", ok=False, error={"code": "unreachable", "message": f"ssh 失败 {SECRETS[3]}"})
+        self.archive("m-lab", "实验机", ok=False, error={"code": "ssh_unreachable", "text": f"ssh 失败 {HOME_PATH}"})
 
     def test_everyone_s_counts_add_up_and_the_shares_are_worked_out_again(self):
         found = ab.as_json(ab.summary(self.local, self.fleet()))
@@ -170,16 +187,16 @@ class MergeTest(Case):
     def test_each_member_most_changed_first_and_the_idle_apart(self):
         found = ab.as_json(ab.summary(self.local, self.fleet()))
         self.assertEqual([(m["name"], m["share"], m["prev_share"]) for m in found["members"]],
-                         [("信宇", 0.25, 0.1), ("你", 0.2, 0.3)])
-        self.assertEqual(found["members"][0], {"name": "信宇", "active": 200, "touched": 50, "share": 0.25,
+                         [("同事甲", 0.25, 0.1), ("你", 0.2, 0.3)])
+        self.assertEqual(found["members"][0], {"name": "同事甲", "active": 200, "touched": 50, "share": 0.25,
                                                "prev_share": 0.1, "strict_share": 0.15, "yesterday_active": 20,
                                                "yesterday_touched": 6, "yesterday_share": 0.3})
-        self.assertEqual(found["idle_members"], ["王钰"])
+        self.assertEqual(found["idle_members"], ["同事乙"])
 
     def test_a_machine_that_failed_is_left_out_not_counted_as_nothing_and_this_one_is_not_counted_twice(self):
         found = ab.as_json(ab.summary(self.local, self.fleet()))
         self.assertEqual(found["missing_machines"], ["实验机"])
-        self.assertIn("实验机的计数没算进来：探测没成功（unreachable）", found["notes"])
+        self.assertIn("实验机的计数没算进来：SSH 连不上", found["notes"])
         self.assertNotIn("实验机", found["idle_members"])
         self.assertNotIn("我的开发机", json.dumps(found, ensure_ascii=False))
         self.assertNotIn(SECRETS[3], json.dumps(found, ensure_ascii=False))
@@ -201,6 +218,34 @@ class MergeTest(Case):
         self.assertEqual(found["last7"]["active"], 100)
 
 
+class FailureTest(Case):
+    def test_a_failed_probe_says_why_by_its_code_alone(self):
+        errors = {
+            "m-a": ({"code": "not_upgraded", "text": f"对方 {HOME_PATH} 没升级"}, "对方还没升级"),
+            "m-b": ({"code": "old_release", "text": ""}, "对方版本较旧"),
+            "m-c": ({"code": "bad_format"}, "数据格式对不上"),
+            "m-d": ({"code": "date_mismatch"}, "日期对不上"),
+            "m-e": ({"code": "timeout"}, "探测超时"),
+            "m-f": ({"code": "attention_failed"}, "统计命令没跑完"),
+            "m-g": ({"code": "machine_down", "text": PHONE}, "机器连不上"),
+            "m-h": ("sso_expired", "本机登录过期"),
+            "m-i": ({"code": "some_new_code"}, "探测没成功（some_new_code）"),
+            "m-j": ("这次没探到：连不上这台开发机", "探测没成功"),  # Words of the probe's: never read.
+            "m-k": ({"code": "Timeout", "text": "x"}, "探测没成功"),
+            "m-l": ({"text": f"{OPEN_ID} 连不上"}, "探测没成功"),
+            "m-m": ({"code": API_KEY}, "探测没成功"),
+            "m-n": (None, "探测没成功"),
+        }
+        for machine_id, (error, _) in errors.items():
+            self.archive(machine_id, f"同事{machine_id[-1]}", ok=False, error=error)
+        found = ab.summary(part(), self.fleet())
+        self.assertEqual(dict(found.missing), {f"同事{machine_id[-1]}": why for machine_id, (_, why) in errors.items()})
+        out = json.dumps(ab.as_json(found), ensure_ascii=False)
+        for gone in (HOME_PATH, PHONE, OPEN_ID, API_KEY, "这次没探到"):
+            self.assertNotIn(gone, out)
+        self.assertEqual(sorted(ab.FAILURES)[:3], ["attention_failed", "bad_format", "date_mismatch"])
+
+
 class WhitelistTest(Case):
     def test_only_the_listed_counts_are_taken_and_nothing_else_comes_out(self):
         other = part(last7={"active": 10, "touched": 4, "harness": {"agy": (10, 1)}})
@@ -209,7 +254,7 @@ class WhitelistTest(Case):
         other["windows"]["last7"]["topic_ids"] = [SECRETS[1]]
         other["notes"] = [f"读 {SECRETS[3]} 出错"]
         other["prompt"] = SECRETS[0]
-        self.archive("m-x", "信宇", other, chat_id=SECRETS[4], phone=SECRETS[5])
+        self.archive("m-x", "同事甲", other, chat_id=SECRETS[4], phone=SECRETS[5])
         found = ab.summary(part(), self.fleet())
         out = json.dumps([ab.as_json(found), ab.proposals(found)], ensure_ascii=False)
         self.assertEqual(ab.as_json(found)["last7"]["share"], 0.4)
@@ -238,18 +283,81 @@ class WhitelistTest(Case):
         folder = self.home.joinpath(*ab.ARCHIVE, TODAY)
         folder.mkdir(parents=True)
         (folder / "m-broken.json").write_text("{not json")
-        self.archive("m-a", "信宇", part(last7={"active": 1}))
+        self.archive("m-a", "同事甲", part(last7={"active": 1}))
         (folder / "m-b.json").write_text((folder / "m-a.json").read_text())  # Another file of the same machine.
         found = ab.summary(part(), self.fleet())
         self.assertIn(("机器 m-broken", "存档读不出或没写机器"), found.missing)
-        self.assertEqual([machine.name for machine in found.others], ["信宇"])
-        self.assertIn("信宇的计数存了不止一份，只算了第一份", found.notes)
+        self.assertEqual([machine.name for machine in found.others], ["同事甲"])
+        self.assertIn("同事甲的计数存了不止一份，只算了第一份", found.notes)
 
     def test_a_name_that_is_no_name_is_shown_as_the_machine_s_id(self):
-        for at, name in enumerate((f"名字 {SECRETS[1]}", "x" * 21, "换\n行", "")):
+        names = (f"名字 {OPEN_ID}", "x" * 21, "换\n行", "", "/api/x", "a/b", "你", f"{PHONE}")
+        for at, name in enumerate(names):
             self.archive(f"m-{at}", name, part(last7={"active": 1}))
         self.assertEqual([m.name for m in ab.summary(part(), self.fleet()).others],
-                         ["机器 m-0", "机器 m-1", "机器 m-2", "机器 m-3"])
+                         [f"机器 m-{at}" for at in range(len(names))])
+
+    def test_an_id_that_may_not_be_shown_either_is_some_machine(self):
+        fine = "m-" + "a" * 35  # "机器 " and it: SHOWN_CHARS exactly.
+        ids = (OPEN_ID, "cli_" + "a1b2c3d4" * 2, PHONE, "m-" + "a" * 36, fine)
+        for machine_id in ids:
+            self.archive(machine_id, "", part(last7={"active": 1}))
+        folder = self.home.joinpath(*ab.ARCHIVE, TODAY)
+        (folder / f"{API_KEY}.json").write_text("{not json")
+        (folder / f"{CHAT_ID}.json").write_text(json.dumps({"machine_id": None}))
+        found = ab.summary(part(), self.fleet())
+        self.assertEqual(sorted(m.name for m in found.others), sorted([f"机器 {fine}", *["某台机器"] * 4]))
+        self.assertEqual([name for name, _ in found.missing], ["某台机器", "某台机器"])
+        self.assertTrue(all(len(m.name) <= ab.SHOWN_CHARS for m in found.others))
+        out = json.dumps(ab.as_json(found), ensure_ascii=False)
+        for gone in (OPEN_ID, PHONE, API_KEY, CHAT_ID, "cli_"):
+            self.assertNotIn(gone, out)
+
+    def test_a_version_that_only_equals_one_is_not_one(self):
+        for at, version in enumerate((True, 1.0)):
+            self.archive(f"m-top{at}", f"顶层{at}", part(), version=version)
+            self.archive(f"m-in{at}", f"里层{at}", {**part(), "version": version})
+        found = ab.summary(part(), self.fleet())
+        self.assertEqual(found.others, ())
+        self.assertEqual(sorted(found.missing), sorted([
+            ("顶层0", "存档的格式或日期不对"), ("顶层1", "存档的格式或日期不对"),
+            ("里层0", "计数格式不对（人参与率的版本不对）"), ("里层1", "计数格式不对（人参与率的版本不对）")]))
+
+    def test_counts_that_cannot_all_be_true_together_leave_the_machine_out(self):
+        def broken(change):
+            other = part(yesterday={"active": 5, "steer": 2},
+                         last7={"active": 10, "steer": 3, "answered": 12, "over": 2, "p90": 40.0,
+                                "harness": {"agy": (20, 2)}})
+            change(other["windows"])
+            return other
+
+        cases = {
+            "yesterday over the seven days": lambda w: w["yesterday"].update(active=50),
+            "yesterday's supplements over the seven days'": lambda w: w["yesterday"]["by_source"]["steer"].update(
+                events=20),
+            "a day over the seven days": lambda w: None,
+            "P90 over 30 minutes and none waited that long": lambda w: w["last7"]["questions"]["wait"].update(
+                over_30min=0, p90_min=999),
+            "no P90 of answered cards": lambda w: w["last7"]["questions"]["wait"].update(p90_min=None),
+            "a P90 of none answered": lambda w: w["prev7"]["questions"]["wait"].update(p90_min=3.0),
+            "a source's topics over those touched": lambda w: w["last7"]["by_source"]["followup"].update(
+                events=5000, topics=5000),
+            "a source's topics over its events": lambda w: w["last7"]["by_source"]["steer"].update(events=0),
+            "too many Harnesses": lambda w: w["last7"]["by_harness"].update(
+                {f"h{at}": {"turns": 1, "cards": 0} for at in range(ab.HARNESSES)}),
+            "folded past the most": lambda w: w["last7"]["by_harness"].update(
+                {f"/x/{at}": {"turns": ab.MOST, "cards": 0} for at in range(2)}),
+        }
+        for at, (what, change) in enumerate(cases.items()):
+            other = broken(change)
+            if what == "a day over the seven days":
+                other["daily"][3].update(active=11, touched=0, strict_touched=0)
+            self.archive(f"m-{at}", f"机器{at}", other)
+        self.archive("m-fine", "好的", broken(lambda w: None))
+        found = ab.summary(part(yesterday={"active": 5}, last7={"active": 10}), self.fleet())
+        self.assertEqual([m.name for m in found.others], ["好的"])
+        self.assertEqual(len(found.missing), len(cases))
+        self.assertTrue(all(why.startswith("计数格式不对") for _, why in found.missing))
 
     def test_more_files_than_it_reads_are_said(self):
         with mock.patch.object(ab, "MACHINES", 2):
@@ -268,19 +376,31 @@ class ProposalTest(Case):
 
     def test_each_rule_at_its_line_and_just_under_it(self):
         rules = {
-            "attn-ask-other": ({"other": (20, 16, 4)}, {"other": (19, 16, 3)}),
-            "attn-ask-other ": ({"other": (20, 16, 4)}, {"other": (20, 15, 4)}),
+            "attn-ask-other": ({"other": (20, 16, 4)}, {"other": (20, 15, 4)}),
+            "attn-ask-other ": ({"other": (40, 16, 4)}, {"other": (40, 16, 3)}),  # 20 that say, not 19.
             "attn-ask-wait": ({"answered": 10, "over": 1}, {"answered": 9, "over": 1}),
-            "attn-ask-wait ": ({"answered": 10, "p90": 30.1}, {"answered": 10, "p90": 30.0}),
+            "attn-ask-wait ": ({"answered": 20, "over": 1, "p90": 30.1}, {"answered": 20, "over": 1, "p90": 30.0}),
             "attn-followup-fast": ({"lt2m": 10, "lt15m": 20}, {"lt2m": 10, "lt15m": 19}),
             "attn-harness-agy": ({"harness": {"agy": (200, 26), "claude": (800, 40)}},
                                  {"harness": {"agy": (199, 26), "claude": (800, 40)}}),
+            "attn-harness-agy ": ({"harness": {"agy": (1000, 39), "claude": (1000, 21)}},  # 1.3 times exactly.
+                                  {"harness": {"agy": (1000, 38), "claude": (1000, 22)}}),
             "attn-ask-deploy": ({"deploy": (20, 18, 2)}, {"deploy": (20, 17, 3)}),
+            "attn-ask-deploy ": ({"deploy": (30, 18, 2)}, {"deploy": (30, 18, 1)}),
         }
         for key, (hit, under) in rules.items():
             with self.subTest(key):
                 self.assertEqual(self.keys(part(last7=hit)), [key.strip()])
                 self.assertEqual(self.keys(part(last7=under)), [])
+
+    def test_few_that_say_whether_the_recommended_was_picked_is_no_share(self):
+        self.assertEqual(self.keys(part(last7={"other": (20, 1, 0), "deploy": (20, 1, 0)})), [])
+        self.assertEqual(self.keys(part(last7={"other": (40, 19, 0)})), [])
+
+    def test_a_harness_line_with_all_cards_on_one_of_them(self):
+        self.assertEqual(self.keys(part(last7={"harness": {"agy": (200, 1), "claude": (10000, 0)}})),
+                         ["attn-harness-agy"])
+        self.assertEqual(self.keys(part(last7={"harness": {"agy": (5000, 0), "claude": (5000, 0)}})), [])
 
     def test_a_spike_of_supplements_against_the_seven_days(self):
         self.assertEqual(self.keys(part(yesterday={"steer": 5}, last7={"steer": 14})), ["attn-steer-spike"])
@@ -294,7 +414,8 @@ class ProposalTest(Case):
         self.assertEqual(rows, [])
         self.assertEqual(self.keys(mine, theirs), ["attn-ask-other"])
         [row] = ab.proposals(ab.summary(mine, self.fleet()))
-        self.assertEqual(row["why"], "近 7 天全员标成“其他”的问题 37 道，100% 选了推荐项；2 人里 1 人各自也过线")
+        self.assertEqual(row["why"], "近 7 天全员标成“其他”的问题 37 道，看得出选没选推荐的 37 道里 100% 选了推荐项；"
+                                     "2 人里 1 人各自也过线")
         self.assertEqual((row["scope"], row["value"], row["window"]), ("all", 37, {"from": "2026-12-09",
                                                                                    "to": "2026-12-15"}))
 
@@ -306,6 +427,16 @@ class ProposalTest(Case):
         why = ab.proposals(ab.summary(mine, self.fleet()))[0]["why"]
         self.assertIn("同事0那边等待 P90 41.5 分钟", why)
 
+    def test_when_this_machine_is_the_slowest_it_is_said_so_and_those_answering_are_counted(self):
+        mine = part(last7={"active": 5, "answered": 12, "over": 2, "p90": 45.4})
+        rooms_only = part(last7={"answered": 10, "over": 0, "p90": 3.0})  # Cards of its rooms alone, no task.
+        self.archive("m-a", "同事甲", rooms_only)
+        [row] = ab.proposals(ab.summary(mine, self.fleet()))
+        self.assertIn("你这边等待 P90 45.4 分钟", row["why"])
+        self.assertTrue(row["why"].endswith("；2 人里 1 人各自也过线"))
+        [row] = ab.proposals(ab.summary(mine, ab.Fleet()))
+        self.assertIn("（17%）；等待 P90 45.4 分钟", row["why"])
+
     def test_the_deploy_setting_is_this_machine_s_alone(self):
         theirs = part(last7={"active": 5, "deploy": (100, 100, 0)})
         self.assertEqual(self.keys(part(last7={"active": 5}), theirs), [])
@@ -315,7 +446,8 @@ class ProposalTest(Case):
 
     def test_all_six_in_order_each_a_feature_the_card_takes(self):
         local = part(yesterday={"steer": 9},
-                     last7={"active": 50, "other": (30, 30, 0), "answered": 20, "over": 5, "lt2m": 40, "steer": 14,
+                     last7={"active": 50, "other": (30, 30, 0), "answered": 20, "over": 5, "p90": 40.0, "lt2m": 40,
+                            "steer": 14,
                             "harness": {"agy": (300, 60), "claude": (900, 30)}, "deploy": (25, 25, 0)})
         rows = ab.proposals(ab.summary(local, ab.Fleet()))
         self.assertEqual([row["key"] for row in rows], ["attn-ask-other", "attn-ask-wait", "attn-followup-fast",
@@ -359,6 +491,13 @@ class BriefingTest(Case):
                                              briefing_id="2026-12-01"),))
         self.assertEqual(hs.briefing(self.report, expired, now=NOW)["today_features"][0]["key"], "attn-ask-other")
 
+    def test_without_the_ledger_none_goes_onto_the_card(self):
+        out = hs.briefing(self.report, hs.Ledger(loaded=False, notes=("cooldown.json 读不出",)), now=NOW)
+        self.assertEqual(out["today_features"], [])
+        self.assertEqual([row["key"] for row in out["attention_candidates"]],
+                         ["attn-ask-other", "attn-followup-fast", "attn-steer-spike"])
+        self.assertIn("冷却账本读不出，今天的提案都留在候选里，没放上日报", out["attention"]["notes"])
+
     def test_nothing_to_propose_leaves_the_features_to_the_drafting_step(self):
         self.report["attention"] = part()
         out = hs.briefing(self.report, now=NOW)
@@ -374,7 +513,7 @@ class BriefingTest(Case):
         self.assertIn("人参与率的计数格式不对（人参与率的版本不对），日报没带这一段，也没出提案", out["health"]["notes"])
 
     def test_the_other_machines_are_in_everyone_s(self):
-        self.archive("m-x", "信宇", part(last7={"active": 50, "touched": 10}))
+        self.archive("m-x", "同事甲", part(last7={"active": 50, "touched": 10}))
         out = hs.briefing(self.report, now=NOW, fleet=self.fleet())
         self.assertEqual((out["attention"]["scope"], out["attention"]["last7"]["active"]), ("all", 100))
 
@@ -439,9 +578,32 @@ class ReviewTest(Case):
         review = self.outcomes(self.approved("attn-ask-other", "2026-12-07"))["attn-ask-other"]["review"]
         self.assertEqual((review["before"], review["after"], review["note"]), (68, None, "当时按全员算、今天只有本机"))
 
+    def test_a_proposal_of_another_s_or_a_rule_to_come_is_left_alone(self):
+        keys = ("attn-custom-agent-proposal", "attn-future-rule", "attn-harness-", "attn-harness-?", "attn-harness-A/B")
+        for key in keys:
+            self.proposed("2026-12-07", key, 5)
+        rows = self.outcomes(*(self.approved(key, "2026-12-07") for key in keys))
+        self.assertEqual(rows, {})
+        found = ab.summary(part(), ab.Fleet())
+        self.assertEqual([ab.measure(key, found) for key in keys], [None] * len(keys))
+        self.assertEqual([ab.known(key) for key in (*keys, "attn-harness-agy", "attn-ask-other")],
+                         [False] * len(keys) + [True, True])
+
+    def test_a_number_that_is_none_is_no_number_and_a_harness_not_run_says_so(self):
+        for at, value in enumerate((float("nan"), float("inf"), None, True, "3")):
+            with self.subTest(value):
+                self.proposed("2026-12-07", "attn-ask-other", value)
+                review = self.outcomes(self.approved("attn-ask-other", "2026-12-07"))["attn-ask-other"]["review"]
+                self.assertEqual((review["before"], review["note"]), (None, "开工那天的日报里没找到当时的数"))
+        self.proposed("2026-12-07", "attn-harness-agy", 9.5)
+        review = self.outcomes(self.approved("attn-harness-agy", "2026-12-07"))["attn-harness-agy"]["review"]
+        self.assertEqual((review["before"], review["after"], review["note"]),
+                         (9.5, None, "近 7 天没跑这个 Harness，没法对比"))
+        self.assertNotIn("NaN", json.dumps(self.outcomes(self.approved("attn-ask-other", "2026-12-07"))))
+
     def test_the_deploy_setting_is_compared_on_this_machine_whatever_the_scope(self):
         self.proposed("2026-12-07", "attn-ask-deploy", 30, scope="local")
-        self.archive("m-x", "信宇", part(last7={"active": 1, "deploy": (40, 40, 0)}))
+        self.archive("m-x", "同事甲", part(last7={"active": 1, "deploy": (40, 40, 0)}))
         ledger = hs.Ledger(items=(self.approved("attn-ask-deploy", "2026-12-07"),))
         report = hs.scan(hs.Places(state_dir=self.state), now=NOW)
         report["attention"] = part(last7={"active": 1, "deploy": (6, 6, 0)})
@@ -453,13 +615,13 @@ class ReviewTest(Case):
 
 class ScriptTest(Case):
     def test_the_briefing_reads_the_archive_under_the_data_home_and_the_day_it_was_approved(self):
-        self.archive("m-x", "信宇", part(last7={"active": 5, "touched": 1}))
+        self.archive("m-x", "同事甲", part(last7={"active": 5, "touched": 1}))
         out = io.StringIO()
         with mock.patch.object(script.time, "time", return_value=NOW), contextlib.redirect_stdout(out), \
                 contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(script.main(["--state-dir", str(self.state), "--data-home", str(self.home), "--json"]), 0)
         found = json.loads(out.getvalue())
-        self.assertEqual((found["attention"]["scope"], found["attention"]["members"][0]["name"]), ("all", "信宇"))
+        self.assertEqual((found["attention"]["scope"], found["attention"]["members"][0]["name"]), ("all", "同事甲"))
         self.assertEqual(found["attention_candidates"], [])
 
 

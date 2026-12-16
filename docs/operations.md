@@ -446,21 +446,23 @@ python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR" --attention-onl
 出日报时（`covey/core/attention_briefing.py`），本机的人参与率和多机总览插件当天探测带回的同事机器的计数合成全员的数，再按固定规则出提案。没装多机总览、当天还没带回来时，只算本机，日报照出。
 
 - **读哪些文件**：`<数据根>/plugins/data/team-fleet/attention/<今天的日期>/*.json`，一台机器一份：`version`（1）、`date`、`machine_id`、`name`（多机总览里的称呼）、`kind`（`local`、`merlin_webshell`、`ssh`）、`probed_at`、`ok`、`error` 和 `attention`（那台机器 `--attention-only` 的输出）。`kind` 是 `local` 的就是本机，跳过，不重复算。最多读 50 份，多的在 `notes` 里写明。
-- **怎么复验**：只取用到的计数（三个时间窗的活跃话题、人出手、严格口径人出手、各来源次数、群聊、“其他”和部署题、等待、追话间隔、各 Harness 的轮数和发卡数，以及每天的三个数），逐个查是不是不超范围的非负整数、人出手不超过活跃话题，比例一律按计数重算，不信文件里写的；Harness 名不像 Harness 的并成 `?`；称呼超过 20 字、带控制字符或像 id、路径、密钥的，换成“机器 <machine_id>”；别的字段（包括那台机器的 `notes` 和 `error` 的说明文字）一概不读出来，`error` 只留形如 `unreachable` 的错误码。
+- **怎么复验**：`version` 必须是整数 1（`true`、`1.0` 都不算），`attention` 里的版本同样。只取用到的计数（三个时间窗的活跃话题、人出手、严格口径人出手、各来源次数和话题数、群聊、“其他”和部署题、等待、追话间隔、各 Harness 的轮数和发卡数，以及每天的三个数），逐个查是不是不超过 1000 万的非负整数，比例一律按计数重算，不信文件里写的。几个数之间也要对得上：人出手不超过活跃话题、严格口径不超过人出手；某个来源的话题数不超过它的次数，也不超过人出手（答卡、插话、停止的不超过严格口径）的话题；昨天和每一天的各项计数都不超过近 7 天的；有答了的卡才有等待 P90，P90 超过 30 分钟时等过 30 分钟的卡至少一张；一个时间窗最多 50 个 Harness，名字不像 Harness 的并成 `?`，并完后也不超过 1000 万。
+- **称呼**：多机总览里的称呼 1 到 20 字、能打印、不带 `/`、不叫“你”、脱敏后不变才用；否则显示“机器 <machine_id>”，`machine_id`（或读不出的文件名）脱敏后会变、或拼上前缀超过 40 字的，只显示“某台机器”。
+- **失败原因只认错误码**：`ok` 不是 true 时，只看 `error.code`（或者 `error` 本身就是一个形如 `timeout` 的小写英文码），说明文字（`error.text`）和那台机器的 `notes` 一概不读出来。认得的码换成固定的话：`not_upgraded` 对方还没升级、`old_release` 对方版本较旧、`bad_format` 数据格式对不上、`date_mismatch` 日期对不上、`timeout` 探测超时、`attention_failed` 统计命令没跑完，以及探测连不上时的那些码（`machine_down` 机器连不上、`ssh_unreachable` SSH 连不上、`sso_expired` 本机登录过期等，全表见代码里的 `FAILURES`）；不认得的码写成“探测没成功（<码>）”，没有码就只写“探测没成功”。
 - **缺机不算 0**：文件读不出、版本或日期不对、`ok` 不是 true、计数格式不对、统计的日子和本机对不上的，那台机器不进合计，称呼进 `missing_machines`，原因进 `notes`。至少有一台同事机器算进来时 `scope` 是 `all`，否则是 `local`。
 - **`attention` 段**：`scope`；`yesterday`（`date`、`active`、`touched`、`share`、`strict_touched`、`strict_share`）；`last7`、`prev7`（同上去掉 `date`）；`daily`（近 7 天每天一行，同上加 `date`）；`top_sources`（近 7 天人出手次数最多的前 3 个来源，`key`、`label`、`events`、`topics`）；`members`（近 7 天有任务的每台机器一行，本机叫“你”，按和前 7 天比变化大小排：`name`、`active`、`touched`、`share`、`prev_share`、`strict_share`、`yesterday_active`、`yesterday_touched`、`yesterday_share`）；`idle_members`（近 7 天没任务的称呼）；`group`（近 7 天群聊话题，单列）；`missing_machines`（称呼）；`notes`。
-- **提案**：全是要用户勾选的 feature，不进自动修。都看近 7 个整天，按下面的顺序排，排第一且不在冷却里的放进 `today_features`，其余进 `attention_candidates`；`key` 天天一样，冷却照 `cooldown.json`（默认 14 天）按 `key` 或标题指纹认。前五条按全员合计判断，理由里写全员的数和“几人里几人各自也过线”；部署那条是个人设置，只看本机。
+- **提案**：全是要用户勾选的 feature，不进自动修。都看近 7 个整天，按下面的顺序排，排第一且不在冷却里的放进 `today_features`，其余进 `attention_candidates`；`key` 天天一样，冷却照 `cooldown.json`（默认 14 天）按 `key` 或标题指纹认。`cooldown.json` 读不出时和 bug 一样保守：一条也不放进 `today_features`，全部留在候选里，`attention.notes` 写明。前五条按全员合计判断，理由里写全员的数和“几人里几人各自也过线”（等待那条数的是答过卡的人，其余数的是近 7 天有任务的人）；部署那条是个人设置，只看本机。比例一律用整数交叉相乘比（如 `选推荐数 × 10 ≥ 8 × 看得出选没选的题数`），正好压线的算过线。
 
 | key | 什么时候提 | `metric`（`value` 数的是什么） |
 | --- | --- | --- |
-| `attn-ask-other` | 标成“其他”的题至少 20 道，且选推荐的至少 80% | 标成其他的题数 |
+| `attn-ask-other` | 标成“其他”的题里，看得出选没选推荐项的至少 20 道，其中选推荐的至少 80% | 标成其他的题数 |
 | `attn-ask-wait` | 用户答的卡至少 10 张且等了 30 分钟以上的至少 10%，或者任一台机器答了至少 10 张、等待 P90 超过 30 分钟 | 等了 30 分钟以上的卡数 |
 | `attn-followup-fast` | 做完后 15 分钟内追话至少 30 次 | 这类追话次数 |
 | `attn-steer-spike` | 昨天执行中插话至少 5 次，且不少于近 7 天日均的 2 倍 | 近 7 天插话次数 |
 | `attn-harness-<名字>` | 某个 Harness 近 7 天至少 200 轮，每 100 轮发的问题卡是全部合起来的 1.3 倍以上 | 它每 100 轮发的卡数 |
-| `attn-ask-deploy` | 本机部署题至少 20 道，且选推荐的至少 90% | 本机部署题数 |
+| `attn-ask-deploy` | 本机部署题里，看得出选没选推荐项的至少 20 道，其中选推荐的至少 90% | 本机部署题数 |
 
-- **效果回看**：`cooldown.json` 里 `approved`、`key` 以 `attn-` 开头、开工不超过 14 天的提案，巡检读开工那天的日报（`briefing_id` 那天的 `<日期>.json`）里这条的 `value` 当“之前”，开工后满 7 个整天（第 8 天起）用最近 7 个整天的同一个数当“之后”，写进 `previous_outcomes` 那一行的 `review`：`metric`、`approved_on`、`days`、`before`、`before_window`、`after`、`after_window`、`note`。还没满 7 天、找不到当时的数、当时和今天一个按全员一个只有本机的，`after` 为空，`note` 说明原因。
+- **效果回看**：`cooldown.json` 里 `approved`、开工不超过 14 天、`key` 是上表这几条的提案（`attn-` 开头但不是这里出的，比如别处写的或以后加的规则，不管），巡检读开工那天的日报（`briefing_id` 那天的 `<日期>.json`）里这条的 `value`（必须是有限的数）当“之前”，开工后满 7 个整天（第 8 天起）用最近 7 个整天的同一个数当“之后”，写进 `previous_outcomes` 那一行的 `review`：`metric`、`approved_on`、`days`、`before`、`before_window`、`after`、`after_window`、`note`。还没满 7 天、找不到当时的数、当时和今天一个按全员一个只有本机、近 7 天没跑那个 Harness 的，`after` 为空，`note` 说明原因。
 
 ## 日志
 
