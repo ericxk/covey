@@ -63,6 +63,9 @@
     .cv .ProseMirror-focused .mcv-item.cur:hover .mcv-hov{display:none}
     .cv .mcv-item.is-dirty:hover::after{opacity:0}
   }
+  @media (hover:none){
+    .cv .mcv-hov{display:flex;position:static;justify-content:flex-end;gap:var(--hit-gap);padding:4px 0 0;background:none}
+  }
 
   /* 光标在的那一条下面一行 */
   .cv .mcv-meta{display:none;flex-wrap:wrap;align-items:center;gap:4px 10px;padding:4px 0 2px;font-size:12px;line-height:18px;color:var(--ui-ink-2);user-select:none}
@@ -127,19 +130,20 @@
   @media (max-width:767px){
     .cv .mcv-item{padding:6px 6px 6px 12px}
     .cv .mcv-item+.mcv-item::before{left:14px;right:6px}
-    .cv .mcv-grip,.cv .mcv-hov{display:none}
+    .cv .mcv-grip{display:none}
+    .cv .mcv-hov{display:flex;position:static;justify-content:flex-end;gap:var(--hit-gap);padding:4px 0 0;background:none}
     .cv .ProseMirror-focused .mcv-item.cur .mcv-hov{display:flex}
     .cv .mcv-item.is-dirty::after,.cv .mcv-item.is-sent::after{left:4px;top:14px}
     .cv .mcv-text{font-size:15px;line-height:24px}
     .cv .mcv-meta{gap:6px 8px;padding-top:6px}
-    .cv .mcv-mini{height:40px;min-width:40px;padding:0 12px;font-size:13px}
-    .cv .mcv-gh,.cv .mcv-sh{min-height:40px}
-    .cv .mcv-foot{min-height:42px}
-    .cv .mcv-add{min-height:40px;padding-left:12px}
-    .cv .mcv-shelf summary{padding:10px 2px 10px 12px}
+    .cv .mcv-mini{min-height:var(--hit);height:var(--hit);min-width:var(--hit);padding:0 12px;font-size:13px}
+    .cv .mcv-gh,.cv .mcv-sh{min-height:var(--hit)}
+    .cv .mcv-foot{min-height:var(--hit)}
+    .cv .mcv-add{min-height:var(--hit);padding-left:12px}
+    .cv .mcv-shelf summary{min-height:var(--hit);display:flex;align-items:center;padding:8px 2px 8px 12px}
     .cv .mcv-shelf li{padding-left:12px}
-    .cv .mcv-menu button{min-height:44px}
+    .cv .mcv-menu button{min-height:var(--hit)}
     .cv .mc-save{font-size:12px}
-    .cv .mc-save .mc-link{min-height:32px;padding:0 6px}
+    .cv .mc-save .mc-link{min-height:var(--hit);min-width:var(--hit);display:inline-flex;align-items:center;padding:0 8px}
   }
 }

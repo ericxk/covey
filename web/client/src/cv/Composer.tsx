@@ -232,6 +232,14 @@ export const Composer: React.FC<{
   const [big, setBig] = useState<boolean>(false);
   const [plusOpen, setPlusOpen] = useState<boolean>(false);
   const [mobileNoticeSlot, setMobileNoticeSlot] = useState<HTMLDivElement | null>(null);
+  const [mobileLongDraft, setMobileLongDraft] = useState<boolean>(false);
+  const [cfgMeta, setCfgMeta] = useState<{ hasBtn: boolean; label: string; sub: string; busy: boolean; roWhy: string }>({
+    hasBtn: false,
+    label: '',
+    sub: '',
+    busy: false,
+    roWhy: '',
+  });
   const cfgHostRef = useRef<HTMLDivElement | null>(null);
   /** Enter 发送还是换行：底部收着时发送，右侧并排写作、放大后、触屏手机上换行 */
   const sideMode: boolean = Boolean(desktop && sideWriting);
@@ -497,7 +505,7 @@ export const Composer: React.FC<{
     const max: number = !desktop && !big ? Math.min(kbOpen ? 92 : 112, rawMax) : rawMax;
     if (big) {
       el.style.maxHeight = '';
-      el.style.height = `${max}px`;
+      el.style.height = desktop ? `${max}px` : '';
       el.style.overflowY = 'auto';
       return;
     }
@@ -515,11 +523,59 @@ export const Composer: React.FC<{
     ta.style.height = `${nextH}px`;
     const maxH: number = Number.parseFloat(ta.style.maxHeight);
     if (!Number.isFinite(maxH) || nextH <= maxH) ta.scrollTop = 0;
+    const val: string = ta.value;
+    const tall: boolean = Boolean(val) && (val.split('\n').length > 3 || nextH > 80);
+    setMobileLongDraft((cur: boolean) => (cur === tall ? cur : tall));
   }), []);
   useEffect(() => () => fitArea.cancel(), [fitArea]);
   useEffect(() => {
     if (!liveRich && !fieldSizing) fitArea();
   }, [shownText, liveRich, fitArea]);
+  useEffect(() => {
+    if (desktop || big) {
+      setMobileLongDraft(false);
+      return;
+    }
+    const lineCount: number = shownText ? shownText.split('\n').length : 0;
+    const el: HTMLElement | null = liveRich ? (rich.current?.box() ?? null) : localRef.current;
+    const tall: boolean = Boolean(shownText) && (lineCount > 3 || Boolean(el && el.scrollHeight > 80));
+    setMobileLongDraft((cur: boolean) => (cur === tall ? cur : tall));
+  }, [desktop, big, shownText, liveRich, room]);
+  useEffect(() => {
+    if (desktop || !config) {
+      setCfgMeta((cur) => (cur.hasBtn || cur.label || cur.sub || cur.busy || cur.roWhy
+        ? { hasBtn: false, label: '', sub: '', busy: false, roWhy: '' }
+        : cur));
+      return undefined;
+    }
+    const host: HTMLDivElement | null = cfgHostRef.current;
+    if (!host) return undefined;
+    const syncCfgMeta = (): void => {
+      const cfgBtn = host.querySelector<HTMLButtonElement>('[data-testid="config-bar"]');
+      const cfgRo = host.querySelector<HTMLElement>('.cfg-ro');
+      const next = {
+        hasBtn: Boolean(cfgBtn),
+        label: (cfgBtn?.querySelector('.cfg-short, .cfg-tx')?.textContent || cfgRo?.textContent || '').trim(),
+        sub: (cfgBtn?.getAttribute('data-cfg-sub') || '').trim(),
+        busy: Boolean(cfgBtn?.classList.contains('is-busy')),
+        roWhy: (cfgRo?.getAttribute('data-ro-why') || cfgRo?.getAttribute('title') || '').trim(),
+      };
+      setCfgMeta((cur) => (
+        cur.hasBtn === next.hasBtn
+        && cur.label === next.label
+        && cur.sub === next.sub
+        && cur.busy === next.busy
+        && cur.roWhy === next.roWhy
+          ? cur
+          : next
+      ));
+    };
+    syncCfgMeta();
+    if (typeof MutationObserver === 'undefined') return undefined;
+    const mo = new MutationObserver(syncCfgMeta);
+    mo.observe(host, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class', 'data-cfg-sub', 'data-ro-why', 'title'] });
+    return () => mo.disconnect();
+  }, [desktop, config, plusOpen, onStop, stopping]);
   useEffect(() => {
     const conv: Element | null | undefined = (liveRich ? rich.current?.box() : localRef.current)?.closest('.conv');
     let raf = 0;
@@ -830,27 +886,35 @@ export const Composer: React.FC<{
   const stopHover: string = stopping ? (stopTitle || stopLabel || STOPPING_WORD) : (stopIdleTitle || '停止当前任务');
   const queueReason: string = stopping && queueSend ? '排到下一轮执行（当前轮正在停止）' : '排到下一轮执行';
   if (!desktop) {
-    const cfgBtn = cfgHostRef.current?.querySelector<HTMLButtonElement>('[data-testid="config-bar"]') ?? null;
-    const cfgRo = cfgHostRef.current?.querySelector<HTMLElement>('.cfg-ro') ?? null;
-    const cfgLabel: string = (cfgBtn?.querySelector('.cfg-short, .cfg-tx')?.textContent || cfgRo?.textContent || '').trim();
-    const cfgSub: string = (cfgBtn?.getAttribute('data-cfg-sub') || '').trim();
-    const cfgBusy: boolean = !!cfgBtn?.classList.contains('is-busy');
     const allowMention: boolean = Boolean(route?.onTrigger);
     const showMobileSend: boolean = sendMode.showSend;
     const showMobileQueueBtn: boolean = sendMode.showQueueBtn;
     const showMobileStopRecall: boolean = sendMode.showStopRecall;
-    const has3RightActs: boolean = Boolean(onStop && showMobileSend && showMobileQueueBtn);
+    // 运行态输入草稿（或将出现 3 个以上动作钮）时，把停止提至输入栏上方轻量状态条，确保底栏右侧最多 2 个 44px 按钮且间距 >= 8px
+    const liftMobileStop: boolean = Boolean(onStop && (hasDraft || showMobileQueueBtn || (showMobileStopRecall && showMobileSend)));
+    const showRowStop: boolean = Boolean(onStop && !liftMobileStop);
+    const mobileRightCount: number = Number(showMobileStopRecall) + Number(showRowStop) + Number(showMobileQueueBtn) + Number(showMobileSend);
+    const has2RightActs: boolean = mobileRightCount >= 2;
+    const showMobileExpand: boolean = !big && mobileLongDraft;
     const mobileSendTitle: string = route?.blocked
       || (sendMode.sendActionKind === 'queue'
         ? `${route?.title ? `${route.title}：` : ''}${queueReason}`
         : sendMode.sendActionKind === 'steer'
           ? '补充到当前轮'
           : (route?.title || sendLabel));
-    // 手机 16px 两行满宽无字纯图标输入栏：首行 100% 满宽，次行左放 + / @（负责人零 @）/ 可点短模型签，右放纯图标停止/排队/发送钮；
-    // 托管态仅次行右端局部避让水印，不设底部托槽。
+    const handleMobileConfigTap = (e: React.MouseEvent<HTMLDivElement>): void => {
+      const target = e.target as HTMLElement | null;
+      if (!target || target.closest('button, a, .cfg-pop, .cfg-scrim')) return;
+      const ro = target.closest<HTMLElement>('.cfg-ro');
+      if (!ro) return;
+      const why: string = (ro.getAttribute('data-ro-why') || ro.getAttribute('title') || cfgMeta.roWhy).trim();
+      toast.message(why || '当前话题已锁定配置，无法切换模型');
+    };
+    // 手机 16px 两行满宽无字纯图标输入栏：首行 100% 满宽（超 3 行长草稿提供全屏展开），次行左放 + / @（负责人零 @）/ 常驻可见短模型签，
+    // 右放最多 2 个纯图标动作钮（间距 >= 8px）；托管态仅次行右端局部避让水印。
     return (
       <MobileConfigNoticeSlotCtx.Provider value={mobileNoticeSlot}>
-      <div className={`mdock${onStop ? ' is-running' : ''}${hasDraft ? ' has-draft' : ''}${has3RightActs ? ' has-3acts' : ''}`}>
+      <div className={`mdock${onStop ? ' is-running' : ''}${hasDraft ? ' has-draft' : ''}${has2RightActs ? ' has-2acts' : ''}${big ? ' is-big' : ''}`}>
         {box && !launchOnly ? <LaunchLine box={box} /> : null}
         {box && fresh && !launchOnly && box.open ? <LaunchPanel box={box} /> : null}
         {box && fresh && !launchOnly ? <LaunchNote box={box} /> : null}
@@ -858,6 +922,27 @@ export const Composer: React.FC<{
         {route?.chip && !fresh ? <div className="mcchip">{route.chip}</div> : null}
         {chips ? <div className="mcatts">{chips}</div> : null}
         <div className="mcfg-notice-slot" ref={setMobileNoticeSlot} />
+        {liftMobileStop && onStop ? (
+          <div className="mcomp-run-strip" data-testid="mobile-composer-run-strip" role="status">
+            <span className="mcomp-run-dot" aria-hidden="true" />
+            <span className="mcomp-run-tx">
+              {stopping ? (stopLabel || STOPPING_WORD) : showMobileQueueBtn ? '正在生成，可补充或排队' : '正在生成，发送将排到下一轮'}
+            </span>
+            <button
+              type="button"
+              className={`mcomp-run-stop short${stopping ? ' is-busy' : ''}`}
+              onClick={onStop}
+              disabled={stopping}
+              aria-busy={stopping || undefined}
+              aria-label={stopAria}
+              title={stopHover}
+              data-testid="composer-stop-btn"
+            >
+              <Square aria-hidden="true" />
+              <span>{stopping ? (stopLabel || '正在停') : '停止'}</span>
+            </button>
+          </div>
+        ) : null}
         <div
           className={`mcomp${drag ? ' drag' : ''}`}
           data-testid="mobile-composer"
@@ -866,8 +951,36 @@ export const Composer: React.FC<{
           {...dropProps}
         >
           {fileInput}
+          {big ? (
+            <div className="mcomp-big-hd" data-testid="mobile-composer-big-head">
+              <span className="mcomp-big-title">全屏编辑</span>
+              {shownText.length > 0 ? <span className="mcomp-big-count">{shownText.length} 字</span> : null}
+              <button
+                type="button"
+                className="mcomp-big-close"
+                data-testid="mobile-composer-collapse"
+                aria-label="收起全屏编辑"
+                onClick={toggleBig}
+              >
+                <Minimize2 strokeWidth={1.6} aria-hidden="true" />
+                <span>收起</span>
+              </button>
+            </div>
+          ) : null}
           <div className="mcomp-row1" data-testid="mobile-composer-row1">
             <div className="in">{area}</div>
+            {showMobileExpand ? (
+              <button
+                type="button"
+                className="mcomp-expand-btn"
+                data-testid="mobile-composer-expand"
+                aria-label="全屏编辑草稿"
+                title="全屏编辑长草稿"
+                onClick={toggleBig}
+              >
+                <Maximize2 strokeWidth={1.6} aria-hidden="true" />
+              </button>
+            ) : null}
           </div>
           <div className="mcomp-row2" data-testid="mobile-composer-bar">
             <div className="mcomp-tools" ref={cfgHostRef}>
@@ -895,7 +1008,7 @@ export const Composer: React.FC<{
                 </button>
               ) : null}
               {config ? (
-                <div className="mcfg">{config}</div>
+                <div className="mcfg" onClick={handleMobileConfigTap}>{config}</div>
               ) : mobileModelLabel && mobileModelTo ? (
                 <Link to={mobileModelTo} className="m-model-btn" data-testid="mobile-model-btn" aria-label={`当前模型 ${mobileModelLabel}，点此修改`}>
                   <span className="m-model-txt">{mobileModelLabel}</span>
@@ -916,7 +1029,7 @@ export const Composer: React.FC<{
                   <Undo2 strokeWidth={1.6} aria-hidden="true" />
                 </button>
               ) : null}
-              {onStop ? (
+              {showRowStop && onStop ? (
                 <button
                   type="button"
                   className={`comp-action stopb${showMobileSend ? ' is-subtle' : ' is-solid'}${stopping ? ' is-busy' : ''}`}
@@ -998,28 +1111,65 @@ export const Composer: React.FC<{
               <button
                 type="button"
                 className="tm-item"
-                disabled={!cfgBtn}
+                data-testid="mobile-composer-switch-config"
                 onClick={() => {
                   setPlusOpen(false);
-                  cfgHostRef.current?.querySelector<HTMLButtonElement>('[data-testid="config-bar"]')?.click();
+                  const btn = cfgHostRef.current?.querySelector<HTMLButtonElement>('[data-testid="config-bar"]');
+                  if (btn) {
+                    btn.click();
+                  } else {
+                    toast.message(cfgMeta.roWhy || '当前话题已锁定配置，无法切换模型');
+                  }
                 }}
               >
                 <SlidersHorizontal aria-hidden="true" />
                 <span className="tm-item-tx">
                   <span>换配置</span>
                   <span className="tm-item-sub">
-                    {!cfgBtn
-                      ? `${cfgLabel || '当前配置'} · 暂不可切换`
-                      : cfgSub
-                        ? `${cfgLabel || '当前配置'} · ${cfgSub}`
-                        : cfgBusy
-                          ? `${cfgLabel || '当前配置'} · 运行中暂不可换（点开可先停止）`
-                          : cfgLabel || '切换 Harness、模型或思考预算'}
+                    {!cfgMeta.hasBtn
+                      ? `${cfgMeta.label || '当前配置'} · ${cfgMeta.roWhy || '暂不可切换（点此查看说明）'}`
+                      : cfgMeta.sub
+                        ? `${cfgMeta.label || '当前配置'} · ${cfgMeta.sub}`
+                        : cfgMeta.busy
+                          ? `${cfgMeta.label || '当前配置'} · 运行中暂不可换（点开可先停止）`
+                          : cfgMeta.label || '切换 Harness、模型或思考预算'}
                   </span>
                 </span>
               </button>
             ) : null}
-            {source ? null : (
+            <button
+              type="button"
+              className="tm-item"
+              data-testid="mobile-composer-fullscreen-item"
+              onClick={() => {
+                setPlusOpen(false);
+                toggleBig();
+              }}
+            >
+              {big ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
+              <span className="tm-item-tx">
+                <span>{big ? '收起全屏编辑' : '全屏编辑长草稿'}</span>
+                <span className="tm-item-sub">{big ? '回到常规两行输入框' : '展开更大编辑区，适合编写多段说明'}</span>
+              </span>
+            </button>
+            {source ? (
+              <button
+                type="button"
+                className="tm-item"
+                data-testid="mobile-composer-exit-source"
+                onClick={() => {
+                  setSource(false);
+                  setPlusOpen(false);
+                  window.requestAnimationFrame(focus);
+                }}
+              >
+                <Code2 aria-hidden="true" />
+                <span className="tm-item-tx">
+                  <span>退出 Markdown 源码模式</span>
+                  <span className="tm-item-sub">切回常规输入模式</span>
+                </span>
+              </button>
+            ) : (
               <button
                 type="button"
                 className="tm-item"

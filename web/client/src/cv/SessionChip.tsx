@@ -130,6 +130,13 @@ export const SessionPanelBody: React.FC<{ topic: SnapshotTopic; onClose: () => v
  * 电脑点击展开分层仪表盘浮层（水位与构成条、分类构成、实测效率、压缩/会话/下一轮），手机展开统一贴底抽屉与遮罩。
  * Covey 未推 session（旧版本、尚未跑过一轮）时不画。
  */
+const DESKTOP_POP_MAX_WIDTH = 376;
+
+function desktopPopWidth(): number {
+  if (typeof window === 'undefined') return DESKTOP_POP_MAX_WIDTH;
+  return Math.min(DESKTOP_POP_MAX_WIDTH, Math.max(280, window.innerWidth - 16));
+}
+
 export const SessionChip: React.FC<{ topic: SnapshotTopic | undefined }> = ({ topic }) => {
   const desktop: boolean = useIsDesktop();
   const paneActive: boolean = usePaneActive();
@@ -143,11 +150,12 @@ export const SessionChip: React.FC<{ topic: SnapshotTopic | undefined }> = ({ to
   // “今天 11:22”“昨天 22:14”跟着钟走：一分钟重算一次就够
   const now: number = useTick(60_000);
   const close = useCallback(() => setOpen(false), []);
+  const popW: number = desktopPopWidth();
   const popStyle = useFloatingPop({
     open: open && desktop,
     triggerRef: box,
     popRef: pop,
-    width: 376,
+    width: popW,
     estHeight: 390,
     align: 'right',
     enabled: desktop,
@@ -196,7 +204,7 @@ export const SessionChip: React.FC<{ topic: SnapshotTopic | undefined }> = ({ to
                 role="dialog"
                 aria-label={v.head}
                 data-testid="session-pop"
-                style={popStyle ?? { position: 'fixed', left: 8, top: 8, width: 376, zIndex: 'var(--z-modal)' as unknown as number, visibility: 'hidden' }}
+                style={popStyle ?? { position: 'fixed', left: 8, top: 8, width: popW, maxWidth: 'calc(100vw - 16px)', zIndex: 'var(--z-modal)' as unknown as number, visibility: 'hidden' }}
               >
                 <PanelBody v={v} eng={eng} mobile={false} onClose={close} />
               </div>

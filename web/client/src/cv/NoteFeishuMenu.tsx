@@ -26,6 +26,7 @@ import { shortTime } from './format';
 import { usePaneFocused } from './PaneContext';
 import { watchPopDismiss } from './popDismiss';
 import { portalRoot } from './useFloatingPop';
+import { Sheet } from './m/Sheet';
 import { validateFeishuDocUrl } from './noteModel';
 import {
   bindFeishuNoteDoc,
@@ -108,8 +109,13 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
     return { top, left };
   };
 
+  const closeMenu = (): void => {
+    setOpen(false);
+    setConfirmUnbind(false);
+  };
+
   const openAtTrigger = (): void => {
-    setPos(computePos());
+    if (!mobile) setPos(computePos());
     setOpen(true);
   };
 
@@ -118,7 +124,7 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
   paneFocusedRef.current = paneFocused;
 
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open || mobile) return undefined;
     const offDismiss = watchPopDismiss({
       triggerRef,
       popRef: panelRef,
@@ -299,6 +305,214 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
     </div>
   );
 
+  const panelBody: React.ReactNode = feishu && !rebindMode ? (
+    <div className="nf-linked" data-testid="note-feishu-linked">
+      <div className="nf-doc-row">
+        <div className="nf-doc-info">
+          <div className="nf-doc-name" title={feishu.doc_title || feishu.doc_token}>
+            {feishu.doc_title || '飞书云文档'}
+          </div>
+          <div className="nf-doc-meta">
+            <span>{feishu.doc_type === 'wiki' ? '知识库文档' : '云文档'}</span>
+            {feishu.synced_at ? <span>更新于 {shortTime(feishu.synced_at)}</span> : null}
+            {feishu.last_revision_id !== undefined ? <span>v{feishu.last_revision_id}</span> : null}
+          </div>
+        </div>
+        {safeFeishuUrl ? (
+          <a
+            className="nf-open-link"
+            href={safeFeishuUrl}
+            target="_blank"
+            rel="noreferrer"
+            aria-label="在飞书打开文档"
+            title="在飞书打开文档"
+            data-testid="note-feishu-open-external"
+          >
+            <ExternalLink strokeWidth={1.6} aria-hidden="true" />
+          </a>
+        ) : null}
+      </div>
+
+      {entry.feishuError ? (
+        <div className="nf-err" role="alert">{entry.feishuError}</div>
+      ) : null}
+
+      {confirmUnbind ? (
+        <div className="nf-guard" data-testid="note-feishu-unbind-guard" role="alert">
+          <p className="nf-guard-msg">
+            仅解除当前绑定关系，飞书云空间里的原文档和评论都会完整保留，后续可随时重新关联。
+          </p>
+          <div className="nf-row-end">
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => setConfirmUnbind(false)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn sm nf-danger-btn"
+              data-testid="note-feishu-unbind-confirm"
+              disabled={actionsLocked}
+              onClick={() => void handleUnbind()}
+            >
+              {entry.feishuBusy ? '解除中…' : '确认解除关联'}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="nf-sync-acts">
+          <button
+            type="button"
+            className="btn sm"
+            data-testid="note-feishu-refresh-btn"
+            disabled={refreshing || entry.feishuBusy}
+            onClick={() => void handleRefreshAll()}
+          >
+            <RefreshCw strokeWidth={1.6} aria-hidden="true" />
+            <span>{refreshing ? '刷新中…' : '刷新精读正文与评论'}</span>
+          </button>
+          {!readOnly ? (
+            <div className="nf-sub-acts">
+              <button
+                type="button"
+                className="btn sm"
+                data-testid="note-feishu-rebind-btn"
+                disabled={actionsLocked}
+                onClick={() => setRebindMode(true)}
+              >
+                <Link2 strokeWidth={1.6} aria-hidden="true" />
+                <span>更换文档</span>
+              </button>
+              <button
+                type="button"
+                className="btn sm"
+                data-testid="note-feishu-unbind-btn"
+                disabled={actionsLocked}
+                onClick={() => setConfirmUnbind(true)}
+              >
+                <Unlink strokeWidth={1.6} aria-hidden="true" />
+                <span>解除关联</span>
+              </button>
+            </div>
+          ) : (
+            <div className="nf-hint">当前为只读状态，支持查阅、刷新与去飞书打开。</div>
+          )}
+        </div>
+      )}
+    </div>
+  ) : feishu && rebindMode ? (
+    renderBindForm()
+  ) : entry.feishuReady === false ? (
+    <div className="nf-unauth" data-testid="note-feishu-unauth">
+      <p className="nf-unauth-tx">
+        本机尚未完成飞书用户态授权，请先在终端运行下方命令登录，再回来创建或关联文档。
+      </p>
+      <div className="nf-cmd-box">
+        <code className="nf-cmd">{loginCmd}</code>
+        <button
+          type="button"
+          className="nf-copy-btn"
+          data-testid="note-feishu-copy-cmd"
+          onClick={handleCopyCmd}
+          aria-label="复制登录命令"
+        >
+          {copiedCmd ? <Check strokeWidth={1.7} aria-hidden="true" /> : <Copy strokeWidth={1.6} aria-hidden="true" />}
+          <span>{copiedCmd ? '已复制' : '复制'}</span>
+        </button>
+      </div>
+      <div className="nf-row-end">
+        <button
+          type="button"
+          className="btn sm pri"
+          data-testid="note-feishu-recheck"
+          disabled={entry.loading}
+          onClick={() => void handleRecheck()}
+        >
+          <RefreshCw strokeWidth={1.6} aria-hidden="true" />
+          <span>重新检测</span>
+        </button>
+      </div>
+      {entry.feishuError ? <div className="nf-err" role="alert">{entry.feishuError}</div> : null}
+    </div>
+  ) : (
+    <div className="nf-setup" data-testid="note-feishu-setup">
+      <div className="nf-tabs" role="tablist" aria-label="飞书文档连接方式">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'create'}
+          className={`nf-tab short${tab === 'create' ? ' is-on' : ''}`}
+          data-testid="note-feishu-tab-create"
+          onClick={() => setTab('create')}
+        >
+          创建飞书文档
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'bind'}
+          className={`nf-tab short${tab === 'bind' ? ' is-on' : ''}`}
+          data-testid="note-feishu-tab-bind"
+          onClick={() => setTab('bind')}
+        >
+          关联已有文档
+        </button>
+      </div>
+
+      {tab === 'create' ? (
+        <div className="nf-form" data-testid="note-feishu-create-form">
+          <label className="nf-lbl" htmlFor={`nf-ttl-${scope}-${targetKey}`}>
+            文档标题
+          </label>
+          <input
+            id={`nf-ttl-${scope}-${targetKey}`}
+            type="text"
+            className="nf-input"
+            data-testid="note-feishu-title-input"
+            maxLength={100}
+            value={titleInput}
+            disabled={actionsLocked}
+            onChange={(e: React.ChangeEvent<HTMLInputElement>) => setTitleEdit({ owner: titleOwner, text: e.target.value })}
+          />
+          <button
+            type="button"
+            className="nf-opt-toggle"
+            onClick={() => setShowParent((v: boolean) => !v)}
+          >
+            {showParent ? '收起目标目录选项' : '指定文件夹或知识库节点（可选）'}
+          </button>
+          {showParent ? (
+            <input
+              type="text"
+              className="nf-input"
+              placeholder="留空默认创建在「我的空间」"
+              value={parentToken}
+              disabled={actionsLocked}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setParentToken(e.target.value)}
+            />
+          ) : null}
+          {entry.feishuError ? <div className="nf-err" role="alert">{entry.feishuError}</div> : null}
+          <div className="nf-row-end">
+            <button
+              type="button"
+              className="btn sm pri"
+              data-testid="note-feishu-create-submit"
+              disabled={actionsLocked}
+              onClick={() => void handleCreate()}
+            >
+              <FilePlus2 strokeWidth={1.6} aria-hidden="true" />
+              <span>{entry.feishuBusy ? '创建中…' : '创建并关联'}</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        renderBindForm()
+      )}
+    </div>
+  );
+
   return (
     <>
       <button
@@ -315,8 +529,7 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
         }
         onClick={() => {
           if (open) {
-            setOpen(false);
-            setConfirmUnbind(false);
+            closeMenu();
           } else {
             openAtTrigger();
           }
@@ -330,11 +543,22 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
         <span>{capsuleText}</span>
       </button>
 
-      {open && pos
+      {mobile ? (
+        <Sheet
+          open={open}
+          onClose={closeMenu}
+          title="飞书文档设置"
+          className="nf-msheet"
+        >
+          <div className="nf-msheet-body" data-testid="note-feishu-panel" data-note-ui="1">
+            {panelBody}
+          </div>
+        </Sheet>
+      ) : open && pos
         ? createPortal(
             <div
               ref={panelRef}
-              className={`nf-pop${mobile ? ' is-mobile' : ''}`}
+              className="nf-pop"
               role="dialog"
               aria-label="飞书云文档管理"
               data-testid="note-feishu-panel"
@@ -347,222 +571,12 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
                   type="button"
                   className="nf-close"
                   aria-label="关闭飞书面板"
-                  onClick={() => {
-                    setOpen(false);
-                    setConfirmUnbind(false);
-                  }}
+                  onClick={closeMenu}
                 >
                   <X strokeWidth={1.6} aria-hidden="true" />
                 </button>
               </div>
-
-              {feishu && !rebindMode ? (
-                <div className="nf-linked" data-testid="note-feishu-linked">
-                  <div className="nf-doc-row">
-                    <div className="nf-doc-info">
-                      <div className="nf-doc-name" title={feishu.doc_title || feishu.doc_token}>
-                        {feishu.doc_title || '飞书云文档'}
-                      </div>
-                      <div className="nf-doc-meta">
-                        <span>{feishu.doc_type === 'wiki' ? '知识库文档' : '云文档'}</span>
-                        {feishu.synced_at ? <span>更新于 {shortTime(feishu.synced_at)}</span> : null}
-                        {feishu.last_revision_id !== undefined ? <span>v{feishu.last_revision_id}</span> : null}
-                      </div>
-                    </div>
-                    {safeFeishuUrl ? (
-                      <a
-                        className="nf-open-link"
-                        href={safeFeishuUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        aria-label="在飞书打开文档"
-                        title="在飞书打开文档"
-                        data-testid="note-feishu-open-external"
-                      >
-                        <ExternalLink strokeWidth={1.6} aria-hidden="true" />
-                      </a>
-                    ) : null}
-                  </div>
-
-                  {entry.feishuError ? (
-                    <div className="nf-err" role="alert">{entry.feishuError}</div>
-                  ) : null}
-
-                  {confirmUnbind ? (
-                    <div className="nf-guard" data-testid="note-feishu-unbind-guard" role="alert">
-                      <p className="nf-guard-msg">
-                        仅解除当前绑定关系，飞书云空间里的原文档和评论都会完整保留，后续可随时重新关联。
-                      </p>
-                      <div className="nf-row-end">
-                        <button
-                          type="button"
-                          className="btn sm"
-                          onClick={() => setConfirmUnbind(false)}
-                        >
-                          取消
-                        </button>
-                        <button
-                          type="button"
-                          className="btn sm nf-danger-btn"
-                          data-testid="note-feishu-unbind-confirm"
-                          disabled={actionsLocked}
-                          onClick={() => void handleUnbind()}
-                        >
-                          {entry.feishuBusy ? '解除中…' : '确认解除关联'}
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="nf-sync-acts">
-                      <button
-                        type="button"
-                        className="btn sm"
-                        data-testid="note-feishu-refresh-btn"
-                        disabled={refreshing || entry.feishuBusy}
-                        onClick={() => void handleRefreshAll()}
-                      >
-                        <RefreshCw strokeWidth={1.6} aria-hidden="true" />
-                        <span>{refreshing ? '刷新中…' : '刷新精读正文与评论'}</span>
-                      </button>
-                      {!readOnly ? (
-                        <div className="nf-sub-acts">
-                          <button
-                            type="button"
-                            className="btn sm"
-                            data-testid="note-feishu-rebind-btn"
-                            disabled={actionsLocked}
-                            onClick={() => setRebindMode(true)}
-                          >
-                            <Link2 strokeWidth={1.6} aria-hidden="true" />
-                            <span>更换文档</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="btn sm"
-                            data-testid="note-feishu-unbind-btn"
-                            disabled={actionsLocked}
-                            onClick={() => setConfirmUnbind(true)}
-                          >
-                            <Unlink strokeWidth={1.6} aria-hidden="true" />
-                            <span>解除关联</span>
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="nf-hint">当前为只读状态，支持查阅、刷新与去飞书打开。</div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              ) : feishu && rebindMode ? (
-                renderBindForm()
-              ) : entry.feishuReady === false ? (
-                <div className="nf-unauth" data-testid="note-feishu-unauth">
-                  <p className="nf-unauth-tx">
-                    本机尚未完成飞书用户态授权，请先在终端运行下方命令登录，再回来创建或关联文档。
-                  </p>
-                  <div className="nf-cmd-box">
-                    <code className="nf-cmd">{loginCmd}</code>
-                    <button
-                      type="button"
-                      className="nf-copy-btn"
-                      data-testid="note-feishu-copy-cmd"
-                      onClick={handleCopyCmd}
-                      aria-label="复制登录命令"
-                    >
-                      {copiedCmd ? <Check strokeWidth={1.7} aria-hidden="true" /> : <Copy strokeWidth={1.6} aria-hidden="true" />}
-                      <span>{copiedCmd ? '已复制' : '复制'}</span>
-                    </button>
-                  </div>
-                  <div className="nf-row-end">
-                    <button
-                      type="button"
-                      className="btn sm pri"
-                      data-testid="note-feishu-recheck"
-                      disabled={entry.loading}
-                      onClick={() => void handleRecheck()}
-                    >
-                      <RefreshCw strokeWidth={1.6} aria-hidden="true" />
-                      <span>重新检测</span>
-                    </button>
-                  </div>
-                  {entry.feishuError ? <div className="nf-err" role="alert">{entry.feishuError}</div> : null}
-                </div>
-              ) : (
-                <div className="nf-setup" data-testid="note-feishu-setup">
-                  <div className="nf-tabs" role="tablist" aria-label="飞书文档连接方式">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={tab === 'create'}
-                      className={`nf-tab short${tab === 'create' ? ' is-on' : ''}`}
-                      data-testid="note-feishu-tab-create"
-                      onClick={() => setTab('create')}
-                    >
-                      创建飞书文档
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={tab === 'bind'}
-                      className={`nf-tab short${tab === 'bind' ? ' is-on' : ''}`}
-                      data-testid="note-feishu-tab-bind"
-                      onClick={() => setTab('bind')}
-                    >
-                      关联已有文档
-                    </button>
-                  </div>
-
-                  {tab === 'create' ? (
-                    <div className="nf-form" data-testid="note-feishu-create-form">
-                      <label className="nf-lbl" htmlFor={`nf-ttl-${scope}-${targetKey}`}>
-                        文档标题
-                      </label>
-                      <input
-                        id={`nf-ttl-${scope}-${targetKey}`}
-                        type="text"
-                        className="nf-input"
-                        data-testid="note-feishu-title-input"
-                        maxLength={100}
-                        value={titleInput}
-                        disabled={actionsLocked}
-                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setTitleEdit({ owner: titleOwner, text: e.target.value })}
-                      />
-                      <button
-                        type="button"
-                        className="nf-opt-toggle"
-                        onClick={() => setShowParent((v: boolean) => !v)}
-                      >
-                        {showParent ? '收起目标目录选项' : '指定文件夹或知识库节点（可选）'}
-                      </button>
-                      {showParent ? (
-                        <input
-                          type="text"
-                          className="nf-input"
-                          placeholder="留空默认创建在「我的空间」"
-                          value={parentToken}
-                          disabled={actionsLocked}
-                          onChange={(e: React.ChangeEvent<HTMLInputElement>) => setParentToken(e.target.value)}
-                        />
-                      ) : null}
-                      {entry.feishuError ? <div className="nf-err" role="alert">{entry.feishuError}</div> : null}
-                      <div className="nf-row-end">
-                        <button
-                          type="button"
-                          className="btn sm pri"
-                          data-testid="note-feishu-create-submit"
-                          disabled={actionsLocked}
-                          onClick={() => void handleCreate()}
-                        >
-                          <FilePlus2 strokeWidth={1.6} aria-hidden="true" />
-                          <span>{entry.feishuBusy ? '创建中…' : '创建并关联'}</span>
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    renderBindForm()
-                  )}
-                </div>
-              )}
+              {panelBody}
             </div>,
             portalRoot(),
           )

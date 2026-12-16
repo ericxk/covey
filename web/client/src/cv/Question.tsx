@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, FileText, Paperclip, Plus } from 'lucide-react';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, FileText, MoreHorizontal, OctagonX, Paperclip, Plus, SkipForward, Sparkles, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { GlideMenu, Odometer, SlideSwap } from '@/components/ui/motion';
 import { UPLOAD_MAX_FILES, type OutboxView, type QuestionItem, type QuestionOption, type QuestionView, type SettingsConfigPage, type SettingsError } from '@shared/api.interface';
@@ -20,6 +20,7 @@ import { AutoControlActions } from './AutoControlActions';
 import { clearDraftAttachments, useAttachments } from './attachments';
 import { useComposerFiles } from './ComposerFiles';
 import { QuestionEditor, QuestionMoreMenu } from './QuestionInput';
+import { Sheet } from './m/Sheet';
 import {
   NONE_CHOICE,
   buildAnswerSubmitPayload,
@@ -403,6 +404,8 @@ export const QuestionPanel: React.FC<{
   const [noteOpenToken, setNoteOpenToken] = useState<string>('');
   const [stepState, setStepState] = useState<{ token: string; index: number; showAll: boolean }>({ token: '', index: 0, showAll: false });
   const [ctxOpen, setCtxOpen] = useState<Record<string, boolean>>({});
+  const [mobileMoreOpen, setMobileMoreOpen] = useState<boolean>(false);
+  const [mobileConfirmStop, setMobileConfirmStop] = useState<boolean>(false);
   const lastExpandRef = useRef<number>(expandSignal);
   const pendingScrollRef = useRef<number>(0);
   const onExpandedRef = useRef<(() => void) | undefined>(onExpanded);
@@ -412,13 +415,22 @@ export const QuestionPanel: React.FC<{
   const itemEditorRef = useRef<HTMLTextAreaElement | null>(null);
   const noteEditorRef = useRef<HTMLTextAreaElement | null>(null);
   const advanceTimerRef = useRef<number | null>(null);
-  useEffect(() => () => {
-    if (advanceTimerRef.current !== null) window.clearTimeout(advanceTimerRef.current);
-  }, []);
+  const clearAdvanceTimer = (): void => {
+    if (advanceTimerRef.current !== null) {
+      window.clearTimeout(advanceTimerRef.current);
+      advanceTimerRef.current = null;
+    }
+  };
+  useEffect(() => () => clearAdvanceTimer(), []);
   const question: QuestionView | null = form.question;
   const hasAutoTimer: boolean = question?.state === 'open' && typeof question.auto_advance_at === 'number';
   const now: number = useTick(hasAutoTimer ? 15000 : 0);
   const activeToken: string = question?.token ?? '';
+  useEffect(() => {
+    clearAdvanceTimer();
+    setMobileMoreOpen(false);
+    setMobileConfirmStop(false);
+  }, [activeToken, desktop]);
   const effectiveTopicKey: string = topicKey || question?.topic_key || '';
   const attachEnabled: boolean = Boolean(canAttach && !readonly && effectiveTopicKey && activeToken && question?.state === 'open');
   const att = useAttachments(attachEnabled ? questionAttKey(effectiveTopicKey, activeToken) : '');
@@ -572,10 +584,14 @@ export const QuestionPanel: React.FC<{
       </button>
     );
   }
-  const setStep = (next: number): void =>
+  const setStep = (next: number): void => {
+    clearAdvanceTimer();
     setStepState({ token: activeToken, index: Math.max(0, Math.min(next, totalQ - 1)), showAll: false });
-  const toggleShowAll = (): void =>
+  };
+  const toggleShowAll = (): void => {
+    clearAdvanceTimer();
     setStepState({ token: activeToken, index: stepIdx, showAll: !showAll });
+  };
   const renderQuestionItem = (q: QuestionItem, qi: number): React.ReactElement => {
     const c: Choice = form.choice(q);
     const flag: boolean = form.nudged && !form.single && !form.answered(q);
@@ -658,13 +674,14 @@ export const QuestionPanel: React.FC<{
                   onClick={() => {
                     form.pick(q, o);
                     if (form.single) return;
-                    if (!q.multiple && !on && multiQ && !showAll && qi < totalQ - 1) {
-                      if (advanceTimerRef.current !== null) window.clearTimeout(advanceTimerRef.current);
+                    // 手机端关闭 180ms 自动跳题，防止误触跳走丢失上下文；桌面保留自动步进
+                    if (desktop && !q.multiple && !on && multiQ && !showAll && qi < totalQ - 1) {
+                      clearAdvanceTimer();
                       advanceTimerRef.current = window.setTimeout(() => {
                         advanceTimerRef.current = null;
                         setStepState((cur) => (
-                          cur.token === activeToken && !cur.showAll && cur.index === qi
-                            ? { ...cur, index: qi + 1 }
+                          (cur.token === activeToken || cur.token === '') && !cur.showAll && cur.index === qi
+                            ? { token: activeToken, index: qi + 1, showAll: false }
                             : cur
                         ));
                       }, 180);
@@ -691,6 +708,7 @@ export const QuestionPanel: React.FC<{
                 label={OWN_LABEL}
                 disabled={locked}
                 onClick={() => {
+                  clearAdvanceTimer();
                   const willOpen: boolean = !c.other;
                   form.writeOwn(q);
                   if (willOpen) {
@@ -705,7 +723,10 @@ export const QuestionPanel: React.FC<{
                 on={c.skip}
                 label={SKIP_LABEL}
                 disabled={locked}
-                onClick={() => form.skipOne(q)}
+                onClick={() => {
+                  clearAdvanceTimer();
+                  form.skipOne(q);
+                }}
               />
             )}
           </div>
@@ -989,7 +1010,7 @@ export const QuestionPanel: React.FC<{
       <div className="qf">
         <button
           type="button"
-          className={`btn pri${!can ? ' is-incomplete' : ''}`}
+          className={`btn pri${!desktop ? ' qf-m-pri' : ''}${!can ? ' is-incomplete' : ''}`}
           disabled={locked || !attsReady || (form.single && !can)}
           aria-disabled={!can || undefined}
           data-testid="question-submit-btn"
@@ -997,43 +1018,172 @@ export const QuestionPanel: React.FC<{
         >
           提交回答
         </button>
-        {canDelegateQuestion(question) && !readonly ? (
+        {desktop ? (
+          <>
+            {canDelegateQuestion(question) && !readonly ? (
+              <button
+                type="button"
+                className="btn"
+                disabled={locked || !attsReady}
+                data-testid="question-delegate"
+                title="交由模型按推荐或稳妥做法自行决定并继续推进"
+                onClick={doDelegate}
+              >
+                交给你定
+              </button>
+            ) : null}
+            {!form.single && !readonly ? (
+              <button
+                type="button"
+                className="btn"
+                disabled={locked || !attsReady}
+                data-testid="question-skip-all"
+                onClick={doSkipAll}
+              >
+                跳过题目，只发补充说明
+              </button>
+            ) : null}
+            {question.extras ? (
+              <button type="button" className="btn" disabled={locked} onClick={() => form.aside()} title={ASIDE_TIP}>
+                不处理
+              </button>
+            ) : null}
+            <span className="qh-grow" />
+            {!readonly ? (
+              <QuestionMoreMenu
+                disabled={locked}
+                stopPending={form.pending}
+                onStop={() => form.stop()}
+              />
+            ) : null}
+          </>
+        ) : !readonly ? (
           <button
             type="button"
-            className="btn"
-            disabled={locked || !attsReady}
-            data-testid="question-delegate"
-            title="交由模型按推荐或稳妥做法自行决定并继续推进"
-            onClick={doDelegate}
-          >
-            交给你定
-          </button>
-        ) : null}
-        {!form.single && !readonly ? (
-          <button
-            type="button"
-            className="btn"
-            disabled={locked || !attsReady}
-            data-testid="question-skip-all"
-            onClick={doSkipAll}
-          >
-            跳过题目，只发补充说明
-          </button>
-        ) : null}
-        {question.extras ? (
-          <button type="button" className="btn" disabled={locked} onClick={() => form.aside()} title={ASIDE_TIP}>
-            不处理
-          </button>
-        ) : null}
-        <span className="qh-grow" />
-        {!readonly ? (
-          <QuestionMoreMenu
+            className="btn qf-m-more"
             disabled={locked}
-            stopPending={form.pending}
-            onStop={() => form.stop()}
-          />
+            aria-label="更多答题操作"
+            aria-expanded={mobileMoreOpen}
+            aria-haspopup="dialog"
+            data-testid="question-more-btn"
+            onClick={() => {
+              setMobileConfirmStop(false);
+              setMobileMoreOpen(true);
+            }}
+          >
+            <MoreHorizontal aria-hidden="true" />
+          </button>
         ) : null}
       </div>
+      {!desktop && !readonly ? (
+        <Sheet
+          open={mobileMoreOpen}
+          onClose={() => {
+            setMobileMoreOpen(false);
+            setMobileConfirmStop(false);
+          }}
+          title="更多操作"
+          className="q-more-sheet"
+        >
+          {mobileConfirmStop ? (
+            <div className="q-more-confirm" data-testid="question-confirm-stop-panel" role="alert">
+              <p className="q-more-confirm-tx">停止当前话题并一并收掉这道问题，确认继续吗？</p>
+              <div className="q-more-confirm-acts">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setMobileConfirmStop(false)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="btn pri"
+                  disabled={locked || form.pending}
+                  data-testid="question-confirm-stop"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    setMobileConfirmStop(false);
+                    form.stop();
+                  }}
+                >
+                  确认停止
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="tm-list" data-testid="question-more-sheet-list">
+              {canDelegateQuestion(question) ? (
+                <button
+                  type="button"
+                  className="tm-item"
+                  disabled={locked || !attsReady}
+                  data-testid="question-delegate"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    doDelegate();
+                  }}
+                >
+                  <Sparkles aria-hidden="true" />
+                  <span className="tm-item-tx">
+                    <span>交给你定</span>
+                    <span className="tm-item-sub">交由模型按推荐或稳妥做法自行决定并继续推进</span>
+                  </span>
+                </button>
+              ) : null}
+              {!form.single ? (
+                <button
+                  type="button"
+                  className="tm-item"
+                  disabled={locked || !attsReady}
+                  data-testid="question-skip-all"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    doSkipAll();
+                  }}
+                >
+                  <SkipForward aria-hidden="true" />
+                  <span className="tm-item-tx">
+                    <span>跳过题目，只发补充说明</span>
+                    <span className="tm-item-sub">不逐题选择，直接把补充说明发给模型</span>
+                  </span>
+                </button>
+              ) : null}
+              {question.extras ? (
+                <button
+                  type="button"
+                  className="tm-item"
+                  disabled={locked}
+                  data-testid="question-aside"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    form.aside();
+                  }}
+                >
+                  <XCircle aria-hidden="true" />
+                  <span className="tm-item-tx">
+                    <span>不处理</span>
+                    <span className="tm-item-sub">{ASIDE_TIP}</span>
+                  </span>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="tm-item"
+                disabled={locked || form.pending}
+                data-testid="question-stop-item"
+                onClick={() => setMobileConfirmStop(true)}
+              >
+                <OctagonX aria-hidden="true" />
+                <span className="tm-item-tx">
+                  <span>停止话题</span>
+                  <span className="tm-item-sub">停掉当前轮并一并收起这道问题</span>
+                </span>
+              </button>
+            </div>
+          )}
+        </Sheet>
+      ) : null}
       <PhaseLine form={form} />
       {drag && attachEnabled && !singleEditorOpen && !noteOpen ? (
         <div className="cp-drop">松开就加进附件</div>

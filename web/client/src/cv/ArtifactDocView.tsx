@@ -16,6 +16,7 @@ import {
   ExternalLink,
   Filter,
   ListTree,
+  MoreHorizontal,
   RefreshCw,
   WrapText,
 } from 'lucide-react';
@@ -76,6 +77,7 @@ import { artifactDocKey, artifactRefKey, parseArtifactRef } from './docRoute';
 import { shortWhen } from './format';
 import { topicAllows } from './groups';
 import { Head } from './Shell';
+import { Sheet } from './m/Sheet';
 import { useSplitViewport } from './splitLayout';
 import { canDo } from './webOps';
 import { setWorkTabTitle, useWorkTabs } from './splitLayout';
@@ -219,6 +221,7 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
   const [wrap, setWrap] = useState<boolean>(false);
   const [copied, setCopied] = useState<boolean>(false);
   const [forcePlainText, setForcePlainText] = useState<boolean>(false);
+  const [mobileActionsOpen, setMobileActionsOpen] = useState<boolean>(false);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const result: ArtifactFetchResult | undefined = cached?.result;
@@ -234,6 +237,7 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
     setWrap(false);
     setCopied(false);
     setForcePlainText(false);
+    setMobileActionsOpen(false);
     setTocOpen(desktop && !inSplit);
     setDiffTreeOpen(desktop && !inSplit);
   }, [topicKey, jobId, artifactKey, desktop, inSplit]);
@@ -545,209 +549,435 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
     );
   }
 
+  const mobileSingleHeader: boolean = !inSplit && !desktop;
+  const mobileSub: string = [
+    displaySize !== undefined ? fileSize(displaySize) : '',
+    rendererKind === 'svg-source' ? 'SVG 源码' : '',
+    siblings.length > 1 ? `同轮 ${siblings.length} 个产物` : '',
+  ].filter(Boolean).join(' · ');
+
   return (
     <div
       className={`doc-tab-page ad-page${inSplit ? ' is-split' : ''}`}
       data-testid="artifact-doc-page"
       data-artifact-kind={result?.kind ?? (runtime.errorKind || settingsFailed ? 'error' : 'loading')}
     >
-      {!inSplit && !desktop ? (
-        <Head
-          title={displayName}
-          back={backPath}
-          right={feishuLink ? (
-            <a className="btn sm" href={feishuLink} target="_blank" rel="noreferrer">
-              <ExternalLink strokeWidth={1.6} aria-hidden="true" />
-              <span>云空间</span>
-            </a>
-          ) : undefined}
-        />
-      ) : null}
-
-      <div className="ad-head">
-        <div className="ad-head-l">
-          {desktop || inSplit ? (
-            <>
-              <ArtifactFileIcon name={displayName} ext={displayExt} className="ad-head-ic" />
-              <span className="ad-head-name" title={displayName}>{displayName}</span>
-            </>
-          ) : null}
-          {displaySize !== undefined ? (
-            <span className="ad-head-sz short">{fileSize(displaySize)}</span>
-          ) : null}
-          {rendererKind === 'svg-source' ? (
-            <span className="ad-meta-lbl short" data-testid="artifact-svg-pill">SVG 源码</span>
-          ) : null}
-          {!forcePlainText && rendererKind === 'markdown' && !mdShowingRaw && mdToc.headings.length > 0 ? (
-            <button
-              type="button"
-              className={`ad-act-btn short${tocOpen ? ' is-on' : ''}`}
-              aria-pressed={tocOpen}
-              data-testid="artifact-toc-toggle"
-              onClick={() => setTocOpen((v: boolean) => !v)}
-            >
-              <ListTree strokeWidth={1.6} aria-hidden="true" />
-              <span>目录</span>
-            </button>
-          ) : null}
-          {!forcePlainText && rendererKind === 'diff' && diffMode === 'diff' ? (
-            <button
-              type="button"
-              className={`ad-act-btn short${diffTreeOpen ? ' is-on' : ''}`}
-              aria-pressed={diffTreeOpen}
-              data-testid="artifact-diff-tree-toggle"
-              onClick={() => setDiffTreeOpen((v: boolean) => !v)}
-            >
-              <ListTree strokeWidth={1.6} aria-hidden="true" />
-              <span>文件树</span>
-            </button>
-          ) : null}
-        </div>
-
-        <div className="ad-head-r">
-          {!forcePlainText && rendererKind === 'diff' ? (
-            <div className="ad-seg" role="tablist" aria-label="Diff 展示方式" data-testid="diff-mode-switch">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={diffMode === 'diff'}
-                className={`ad-seg-btn short${diffMode === 'diff' ? ' is-on' : ''}`}
-                onClick={() => setDiffMode('diff')}
-              >
-                逐行 Diff
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={diffMode === 'raw'}
-                className={`ad-seg-btn short${diffMode === 'raw' ? ' is-on' : ''}`}
-                onClick={() => setDiffMode('raw')}
-              >
-                纯文本
-              </button>
-            </div>
-          ) : null}
-
-          {!forcePlainText && rendererKind === 'log' ? (
-            <button
-              type="button"
-              className={`ad-act-btn short${logErrorOnly ? ' is-on' : ''}`}
-              aria-pressed={logErrorOnly}
-              data-testid="log-error-only"
-              onClick={() => setLogErrorOnly((v: boolean) => !v)}
-            >
-              <Filter strokeWidth={1.6} aria-hidden="true" />
-              <span>只看 ERROR{parsedLog.errorCount > 0 ? ` (${parsedLog.errorCount})` : ''}</span>
-            </button>
-          ) : null}
-
-          {!forcePlainText && rendererKind === 'json' && jsonTreeReady ? (
-            <>
-              <div className="ad-seg" role="tablist" aria-label="JSON 展示方式" data-testid="json-view-switch">
+      {mobileSingleHeader ? (
+        <>
+          <Head
+            title={displayName}
+            mSub={mobileSub || undefined}
+            back={backPath}
+            right={(
+              <>
+                {supportsFetch ? (
+                  <button
+                    type="button"
+                    className="mtop-ic"
+                    aria-label="重新拉取产物"
+                    title={refreshTitle}
+                    disabled={runtime.loading || runtime.sliceLoading}
+                    data-testid="artifact-refresh-btn"
+                    onClick={handleRefresh}
+                  >
+                    <RefreshCw className={busyFetching ? 'spin' : undefined} strokeWidth={1.6} aria-hidden="true" />
+                  </button>
+                ) : null}
                 <button
                   type="button"
-                  role="tab"
-                  aria-selected={jsonMode === 'tree'}
-                  className={`ad-seg-btn short${jsonMode === 'tree' ? ' is-on' : ''}`}
-                  onClick={() => setJsonMode('tree')}
+                  className="mtop-ic"
+                  aria-label="文档操作"
+                  title="文档操作"
+                  aria-expanded={mobileActionsOpen}
+                  aria-haspopup="dialog"
+                  data-testid="artifact-mobile-more-btn"
+                  onClick={() => setMobileActionsOpen(true)}
                 >
-                  结构树
+                  <MoreHorizontal strokeWidth={1.6} aria-hidden="true" />
                 </button>
+              </>
+            )}
+          />
+          <Sheet
+            open={mobileActionsOpen}
+            onClose={() => setMobileActionsOpen(false)}
+            title={displayName}
+          >
+            <div className="tm-list" data-testid="artifact-mobile-actions-sheet">
+              {!forcePlainText && rendererKind === 'markdown' && !mdShowingRaw && mdToc.headings.length > 0 ? (
                 <button
                   type="button"
-                  role="tab"
-                  aria-selected={jsonMode === 'raw'}
-                  className={`ad-seg-btn short${jsonMode === 'raw' ? ' is-on' : ''}`}
-                  onClick={() => setJsonMode('raw')}
+                  className="tm-item"
+                  data-testid="artifact-toc-toggle"
+                  aria-pressed={tocOpen}
+                  onClick={() => {
+                    setTocOpen((v: boolean) => !v);
+                    setMobileActionsOpen(false);
+                  }}
                 >
-                  源码
-                </button>
-              </div>
-              {jsonMode === 'tree' ? (
-                <button
-                  type="button"
-                  className="ad-act-btn short"
-                  onClick={() => setJsonExpandGen((g) => ({ mode: g.mode === 'all' ? 'none' : 'all', seq: g.seq + 1 }))}
-                >
-                  <span>{jsonExpandGen.mode === 'all' ? '全部折叠' : '全部展开'}</span>
+                  <ListTree strokeWidth={1.6} aria-hidden="true" />
+                  <span className="tm-item-tx">
+                    <span>{tocOpen ? '隐藏文档目录' : '展开文档目录'}</span>
+                    <span className="tm-item-sub">共 {mdToc.headings.length} 个章节标题</span>
+                  </span>
                 </button>
               ) : null}
-            </>
-          ) : null}
 
-          {showWrapControl ? (
-            <button
-              type="button"
-              className={`ad-act-btn short${wrap ? ' is-on' : ''}`}
-              aria-pressed={wrap}
-              title={wrap ? '切换为横向滚动' : '切换为自动换行'}
-              onClick={() => setWrap((v: boolean) => !v)}
-            >
-              <WrapText strokeWidth={1.6} aria-hidden="true" />
-              <span>{wrap ? '横滑' : '换行'}</span>
-            </button>
-          ) : null}
+              {!forcePlainText && rendererKind === 'diff' ? (
+                <>
+                  <button
+                    type="button"
+                    className="tm-item"
+                    data-testid="diff-mode-switch"
+                    onClick={() => {
+                      setDiffMode((m: 'diff' | 'raw') => (m === 'diff' ? 'raw' : 'diff'));
+                      setMobileActionsOpen(false);
+                    }}
+                  >
+                    <Filter strokeWidth={1.6} aria-hidden="true" />
+                    <span className="tm-item-tx">
+                      <span>{diffMode === 'diff' ? '切换为纯文本查看' : '切换为逐行 Diff'}</span>
+                      <span className="tm-item-sub">当前：{diffMode === 'diff' ? '逐行 Diff' : '纯文本'}</span>
+                    </span>
+                  </button>
+                  {diffMode === 'diff' ? (
+                    <button
+                      type="button"
+                      className="tm-item"
+                      data-testid="artifact-diff-tree-toggle"
+                      aria-pressed={diffTreeOpen}
+                      onClick={() => {
+                        setDiffTreeOpen((v: boolean) => !v);
+                        setMobileActionsOpen(false);
+                      }}
+                    >
+                      <ListTree strokeWidth={1.6} aria-hidden="true" />
+                      <span className="tm-item-tx">
+                        <span>{diffTreeOpen ? '隐藏文件树' : '展开文件树'}</span>
+                      </span>
+                    </button>
+                  ) : null}
+                </>
+              ) : null}
 
-          {result?.kind === 'text' ? (
-            <button
-              type="button"
-              className="ad-act-btn short"
-              data-testid="artifact-copy-btn"
-              onClick={handleCopyAll}
-            >
-              {copied ? <Check strokeWidth={1.6} aria-hidden="true" /> : <Copy strokeWidth={1.6} aria-hidden="true" />}
-              <span>{copied ? '已复制' : '复制'}</span>
-            </button>
-          ) : null}
+              {!forcePlainText && rendererKind === 'log' ? (
+                <button
+                  type="button"
+                  className="tm-item"
+                  data-testid="log-error-only"
+                  aria-pressed={logErrorOnly}
+                  onClick={() => {
+                    setLogErrorOnly((v: boolean) => !v);
+                    setMobileActionsOpen(false);
+                  }}
+                >
+                  <Filter strokeWidth={1.6} aria-hidden="true" />
+                  <span className="tm-item-tx">
+                    <span>{logErrorOnly ? '显示全部日志行' : `只看 ERROR${parsedLog.errorCount > 0 ? ` (${parsedLog.errorCount})` : ''}`}</span>
+                  </span>
+                </button>
+              ) : null}
 
-          {desktop && !inSplit ? (
-            <>
+              {!forcePlainText && rendererKind === 'json' && jsonTreeReady ? (
+                <>
+                  <button
+                    type="button"
+                    className="tm-item"
+                    data-testid="json-view-switch"
+                    onClick={() => {
+                      setJsonMode((m: 'tree' | 'raw') => (m === 'tree' ? 'raw' : 'tree'));
+                      setMobileActionsOpen(false);
+                    }}
+                  >
+                    <ListTree strokeWidth={1.6} aria-hidden="true" />
+                    <span className="tm-item-tx">
+                      <span>{jsonMode === 'tree' ? '切换为 JSON 源码' : '切换为 JSON 结构树'}</span>
+                    </span>
+                  </button>
+                  {jsonMode === 'tree' ? (
+                    <button
+                      type="button"
+                      className="tm-item"
+                      onClick={() => {
+                        setJsonExpandGen((g) => ({ mode: g.mode === 'all' ? 'none' : 'all', seq: g.seq + 1 }));
+                        setMobileActionsOpen(false);
+                      }}
+                    >
+                      <ListTree strokeWidth={1.6} aria-hidden="true" />
+                      <span className="tm-item-tx">
+                        <span>{jsonExpandGen.mode === 'all' ? '全部折叠节点' : '全部展开节点'}</span>
+                      </span>
+                    </button>
+                  ) : null}
+                </>
+              ) : null}
+
+              {showWrapControl ? (
+                <button
+                  type="button"
+                  className="tm-item"
+                  aria-pressed={wrap}
+                  onClick={() => {
+                    setWrap((v: boolean) => !v);
+                    setMobileActionsOpen(false);
+                  }}
+                >
+                  <WrapText strokeWidth={1.6} aria-hidden="true" />
+                  <span className="tm-item-tx">
+                    <span>{wrap ? '切换为横向滚动' : '切换为自动换行'}</span>
+                  </span>
+                </button>
+              ) : null}
+
+              {result?.kind === 'text' ? (
+                <button
+                  type="button"
+                  className="tm-item"
+                  data-testid="artifact-copy-btn"
+                  onClick={() => {
+                    handleCopyAll();
+                    setMobileActionsOpen(false);
+                  }}
+                >
+                  {copied ? <Check strokeWidth={1.6} aria-hidden="true" /> : <Copy strokeWidth={1.6} aria-hidden="true" />}
+                  <span className="tm-item-tx">
+                    <span>{copied ? '已复制全文' : '复制全文'}</span>
+                  </span>
+                </button>
+              ) : null}
+
+              {feishuLink ? (
+                <a
+                  className="tm-item"
+                  href={feishuLink}
+                  target="_blank"
+                  rel="noreferrer"
+                  data-testid="artifact-head-feishu"
+                  onClick={() => setMobileActionsOpen(false)}
+                >
+                  <ExternalLink strokeWidth={1.6} aria-hidden="true" />
+                  <span className="tm-item-tx">
+                    <span>在飞书云空间打开</span>
+                    <span className="tm-item-sub">查看原文件或下载到本地</span>
+                  </span>
+                </a>
+              ) : null}
+
+              {supportsFetch ? (
+                <button
+                  type="button"
+                  className="tm-item"
+                  disabled={runtime.loading || runtime.sliceLoading}
+                  data-testid="artifact-sheet-refresh-btn"
+                  onClick={() => {
+                    handleRefresh();
+                    setMobileActionsOpen(false);
+                  }}
+                >
+                  <RefreshCw className={busyFetching ? 'spin' : undefined} strokeWidth={1.6} aria-hidden="true" />
+                  <span className="tm-item-tx">
+                    <span>重新拉取产物</span>
+                    <span className="tm-item-sub">{refreshTitle}</span>
+                  </span>
+                </button>
+              ) : null}
+
+              <Link
+                className="tm-item"
+                to={backPath}
+                data-testid="artifact-sheet-back-topic"
+                onClick={() => setMobileActionsOpen(false)}
+              >
+                <ArrowLeft strokeWidth={1.6} aria-hidden="true" />
+                <span className="tm-item-tx">
+                  <span>返回{topic?.number ? ` T${topic.number}` : '原话题'}</span>
+                </span>
+              </Link>
+            </div>
+          </Sheet>
+        </>
+      ) : (
+        <div className="ad-head">
+          <div className="ad-head-l">
+            <ArtifactFileIcon name={displayName} ext={displayExt} className="ad-head-ic" />
+            <span className="ad-head-name" title={displayName}>{displayName}</span>
+            {displaySize !== undefined ? (
+              <span className="ad-head-sz short">{fileSize(displaySize)}</span>
+            ) : null}
+            {rendererKind === 'svg-source' ? (
+              <span className="ad-meta-lbl short" data-testid="artifact-svg-pill">SVG 源码</span>
+            ) : null}
+            {!forcePlainText && rendererKind === 'markdown' && !mdShowingRaw && mdToc.headings.length > 0 ? (
+              <button
+                type="button"
+                className={`ad-act-btn short${tocOpen ? ' is-on' : ''}`}
+                aria-pressed={tocOpen}
+                data-testid="artifact-toc-toggle"
+                onClick={() => setTocOpen((v: boolean) => !v)}
+              >
+                <ListTree strokeWidth={1.6} aria-hidden="true" />
+                <span>目录</span>
+              </button>
+            ) : null}
+            {!forcePlainText && rendererKind === 'diff' && diffMode === 'diff' ? (
+              <button
+                type="button"
+                className={`ad-act-btn short${diffTreeOpen ? ' is-on' : ''}`}
+                aria-pressed={diffTreeOpen}
+                data-testid="artifact-diff-tree-toggle"
+                onClick={() => setDiffTreeOpen((v: boolean) => !v)}
+              >
+                <ListTree strokeWidth={1.6} aria-hidden="true" />
+                <span>文件树</span>
+              </button>
+            ) : null}
+          </div>
+
+          <div className="ad-head-r">
+            {!forcePlainText && rendererKind === 'diff' ? (
+              <div className="ad-seg" role="tablist" aria-label="Diff 展示方式" data-testid="diff-mode-switch">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={diffMode === 'diff'}
+                  className={`ad-seg-btn short${diffMode === 'diff' ? ' is-on' : ''}`}
+                  onClick={() => setDiffMode('diff')}
+                >
+                  逐行 Diff
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={diffMode === 'raw'}
+                  className={`ad-seg-btn short${diffMode === 'raw' ? ' is-on' : ''}`}
+                  onClick={() => setDiffMode('raw')}
+                >
+                  纯文本
+                </button>
+              </div>
+            ) : null}
+
+            {!forcePlainText && rendererKind === 'log' ? (
+              <button
+                type="button"
+                className={`ad-act-btn short${logErrorOnly ? ' is-on' : ''}`}
+                aria-pressed={logErrorOnly}
+                data-testid="log-error-only"
+                onClick={() => setLogErrorOnly((v: boolean) => !v)}
+              >
+                <Filter strokeWidth={1.6} aria-hidden="true" />
+                <span>只看 ERROR{parsedLog.errorCount > 0 ? ` (${parsedLog.errorCount})` : ''}</span>
+              </button>
+            ) : null}
+
+            {!forcePlainText && rendererKind === 'json' && jsonTreeReady ? (
+              <>
+                <div className="ad-seg" role="tablist" aria-label="JSON 展示方式" data-testid="json-view-switch">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={jsonMode === 'tree'}
+                    className={`ad-seg-btn short${jsonMode === 'tree' ? ' is-on' : ''}`}
+                    onClick={() => setJsonMode('tree')}
+                  >
+                    结构树
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={jsonMode === 'raw'}
+                    className={`ad-seg-btn short${jsonMode === 'raw' ? ' is-on' : ''}`}
+                    onClick={() => setJsonMode('raw')}
+                  >
+                    源码
+                  </button>
+                </div>
+                {jsonMode === 'tree' ? (
+                  <button
+                    type="button"
+                    className="ad-act-btn short"
+                    onClick={() => setJsonExpandGen((g) => ({ mode: g.mode === 'all' ? 'none' : 'all', seq: g.seq + 1 }))}
+                  >
+                    <span>{jsonExpandGen.mode === 'all' ? '全部折叠' : '全部展开'}</span>
+                  </button>
+                ) : null}
+              </>
+            ) : null}
+
+            {showWrapControl ? (
+              <button
+                type="button"
+                className={`ad-act-btn short${wrap ? ' is-on' : ''}`}
+                aria-pressed={wrap}
+                title={wrap ? '切换为横向滚动' : '切换为自动换行'}
+                onClick={() => setWrap((v: boolean) => !v)}
+              >
+                <WrapText strokeWidth={1.6} aria-hidden="true" />
+                <span>{wrap ? '横滑' : '换行'}</span>
+              </button>
+            ) : null}
+
+            {result?.kind === 'text' ? (
               <button
                 type="button"
                 className="ad-act-btn short"
-                title="与原话题左右分屏对照"
-                data-testid="artifact-split-with-topic"
-                onClick={() => openArtifactBesideTopic({ topicKey, jobId, artifactKey, title: displayName, viewportWidth, navigate: topNav })}
+                data-testid="artifact-copy-btn"
+                onClick={handleCopyAll}
               >
-                <Columns2 strokeWidth={1.6} aria-hidden="true" />
-                <span>分屏对照</span>
+                {copied ? <Check strokeWidth={1.6} aria-hidden="true" /> : <Copy strokeWidth={1.6} aria-hidden="true" />}
+                <span>{copied ? '已复制' : '复制'}</span>
               </button>
-              <Link className="ad-act-btn short" to={backPath} title="返回原话题">
-                <ArrowLeft strokeWidth={1.6} aria-hidden="true" />
-                <span>{topic?.number ? `T${topic.number}` : '原话题'}</span>
-              </Link>
-            </>
-          ) : null}
+            ) : null}
 
-          {feishuLink && (desktop || inSplit) ? (
-            <a
-              className="ad-ic-btn"
-              href={feishuLink}
-              target="_blank"
-              rel="noreferrer"
-              aria-label="在飞书云空间打开"
-              title="在飞书云空间打开"
-              data-testid="artifact-head-feishu"
-            >
-              <ExternalLink strokeWidth={1.6} aria-hidden="true" />
-            </a>
-          ) : null}
+            {desktop && !inSplit ? (
+              <>
+                <button
+                  type="button"
+                  className="ad-act-btn short"
+                  title="与原话题左右分屏对照"
+                  data-testid="artifact-split-with-topic"
+                  onClick={() => openArtifactBesideTopic({ topicKey, jobId, artifactKey, title: displayName, viewportWidth, navigate: topNav })}
+                >
+                  <Columns2 strokeWidth={1.6} aria-hidden="true" />
+                  <span>分屏对照</span>
+                </button>
+                <Link className="ad-act-btn short" to={backPath} title="返回原话题">
+                  <ArrowLeft strokeWidth={1.6} aria-hidden="true" />
+                  <span>{topic?.number ? `T${topic.number}` : '原话题'}</span>
+                </Link>
+              </>
+            ) : null}
 
-          {supportsFetch ? (
-            <button
-              type="button"
-              className="ad-ic-btn"
-              aria-label="重新拉取产物"
-              title={refreshTitle}
-              disabled={runtime.loading || runtime.sliceLoading}
-              data-testid="artifact-refresh-btn"
-              onClick={handleRefresh}
-            >
-              <RefreshCw className={busyFetching ? 'spin' : undefined} strokeWidth={1.6} aria-hidden="true" />
-            </button>
-          ) : null}
+            {feishuLink && (desktop || inSplit) ? (
+              <a
+                className="ad-ic-btn"
+                href={feishuLink}
+                target="_blank"
+                rel="noreferrer"
+                aria-label="在飞书云空间打开"
+                title="在飞书云空间打开"
+                data-testid="artifact-head-feishu"
+              >
+                <ExternalLink strokeWidth={1.6} aria-hidden="true" />
+              </a>
+            ) : null}
+
+            {supportsFetch ? (
+              <button
+                type="button"
+                className="ad-ic-btn"
+                aria-label="重新拉取产物"
+                title={refreshTitle}
+                disabled={runtime.loading || runtime.sliceLoading}
+                data-testid="artifact-refresh-btn"
+                onClick={handleRefresh}
+              >
+                <RefreshCw className={busyFetching ? 'spin' : undefined} strokeWidth={1.6} aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
         </div>
-      </div>
+      )}
 
       {siblings.length > 1 ? (
         <div

@@ -32,14 +32,26 @@ interface HomeMarks {
   autonomyBusy?: boolean;
 }
 
-/** 外观一行：三选一和「通用」页是同一个组件，选了当场换 */
-const Looks: React.FC = () => (
-  <div className="shome-row shome-look" data-testid="settings-home-look">
-    <Palette aria-hidden />
-    <span className="shome-t">外观</span>
-    <ThemeSeg className="shome-seg" />
-  </div>
-);
+/** 外观一行：三选一和「通用」页是同一个组件，选了当场换；手机端确保深色/浅色等短项触控宽度 >= 44px 且间距 >= 8px */
+const Looks: React.FC = () => {
+  const rowRef = React.useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    const seg = rowRef.current?.querySelector<HTMLElement>('.shome-seg');
+    if (!seg) return;
+    seg.style.gap = 'var(--hit-gap)';
+    for (const btn of seg.querySelectorAll<HTMLButtonElement>('button')) {
+      btn.style.minWidth = 'var(--hit)';
+      btn.style.minHeight = 'var(--hit)';
+    }
+  }, []);
+  return (
+    <div ref={rowRef} className="shome-row shome-look" data-testid="settings-home-look">
+      <Palette aria-hidden />
+      <span className="shome-t">外观</span>
+      <ThemeSeg className="shome-seg" />
+    </div>
+  );
+};
 
 export const SettingsHome: React.FC<{
   groups: SettingsNavGroup[];

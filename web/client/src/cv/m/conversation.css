@@ -352,7 +352,162 @@
   .cv.m .mcomp .mcomp-row1 {
     width: 100%;
     display: flex;
+    align-items: flex-start;
+    gap: var(--sp-1);
+  }
+  .cv.m .mcomp .mcomp-expand-btn {
+    width: var(--hit);
+    height: var(--hit);
+    min-width: var(--hit);
+    min-height: var(--hit);
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    color: var(--ink-3);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    cursor: pointer;
+  }
+  .cv.m .mcomp .mcomp-expand-btn:active {
+    background: var(--bg-hover);
+    color: var(--ink);
+  }
+  .cv.m .mcomp .mcomp-expand-btn svg {
+    width: 16px;
+    height: 16px;
+    flex: none;
+  }
+  /* 运行态输入草稿时提至输入栏上方的轻量停止条：与底栏排队/发送物理分离，防误点且不吃水印右距 */
+  .cv.m .mcomp-run-strip {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: var(--hit);
+    padding: 0 var(--sp-1) 0 var(--sp-3);
+    border-radius: var(--r-md);
+    background: var(--bg-subtle);
+    border: 1px solid var(--hairline);
+    box-sizing: border-box;
+  }
+  .cv.m .mcomp-run-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ui-brand);
+    flex: none;
+  }
+  .cv.m .mcomp-run-tx {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: var(--fs-xs);
+    color: var(--ink-2);
+  }
+  .cv.m .mcomp-run-stop {
+    flex: none;
+    min-height: var(--hit);
+    min-width: var(--hit);
+    padding: 0 var(--sp-3);
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    color: var(--ink);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-1);
+    cursor: pointer;
+  }
+  .cv.m .mcomp-run-stop svg {
+    width: 13px;
+    height: 13px;
+    fill: currentColor;
+    flex: none;
+  }
+  .cv.m .mcomp-run-stop:active {
+    background: var(--bg-hover);
+  }
+  .cv.m .mcomp-run-stop.is-busy,
+  .cv.m .mcomp-run-stop:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  /* 手机全屏编辑长草稿 */
+  .cv.m .mdock.is-big {
+    position: fixed;
+    left: 0;
+    right: 0;
+    top: var(--app-top, 0px);
+    height: var(--app-h, 100dvh);
+    z-index: var(--z-modal);
+    padding: calc(var(--sa-t) + var(--sp-2)) var(--sp-3) calc(var(--sa-b) + var(--sp-2));
+    background: var(--bg);
+    box-sizing: border-box;
+  }
+  .cv.m .mdock.is-big .mcomp {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+  .cv.m .mdock.is-big .mcomp .mcomp-row1 {
+    flex: 1 1 auto;
+    min-height: 0;
     align-items: stretch;
+  }
+  .cv.m .mdock.is-big .mcomp .mcomp-row1 .in {
+    height: 100%;
+    align-items: stretch;
+  }
+  .cv.m .mdock.is-big .mcomp .mcomp-row1 .in textarea,
+  .cv.m .mdock.is-big .mcomp .mcomp-row1 .in .cp-richbox {
+    height: 100%;
+    max-height: none;
+  }
+  .cv.m .mcomp-big-hd {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: var(--hit);
+    padding: 0 0 var(--sp-1) var(--sp-1);
+    border-bottom: 1px solid var(--hairline);
+    flex: none;
+  }
+  .cv.m .mcomp-big-title {
+    font-size: var(--fs-sub);
+    font-weight: var(--fw-semibold);
+    color: var(--ink);
+  }
+  .cv.m .mcomp-big-count {
+    font-size: var(--fs-xs);
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .cv.m .mcomp-big-close {
+    margin-left: auto;
+    min-height: var(--hit);
+    min-width: var(--hit);
+    padding: 0 var(--sp-2);
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    color: var(--ink-2);
+    font-size: var(--fs-sub);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-1);
+    cursor: pointer;
+  }
+  .cv.m .mcomp-big-close svg {
+    width: 16px;
+    height: 16px;
+    flex: none;
   }
   .cv.m .mcomp .mcomp-row1 .in {
     flex: 1 1 auto;
@@ -405,8 +560,8 @@
   .cv.m.has-plat-badge .lx-newbox .mcomp .mcomp-row2 {
     padding-right: 0;
   }
-  .cv.m.has-plat-badge .mdock.has-3acts .mcomp .mcomp-row2 .mcfg,
-  .cv.m.has-plat-badge .mdock.has-3acts .mcomp .mcomp-row2 .m-model-btn {
+  /* 托管态次行右侧保留 --wm-clear 避让；当右侧已有 2 个 44px 动作钮时，把 @ 收回「+」抽屉，优先保住常驻可见的模型短签 */
+  .cv.m.has-plat-badge .mdock.has-2acts .mcomp .mcomp-row2 [data-testid="btn-mention"] {
     display: none;
   }
   .cv.m .mcomp .mcomp-tools {
@@ -444,7 +599,7 @@
   .cv.m .mcomp .mcfg {
     margin: 0;
     flex: 0 1 auto;
-    min-width: 0;
+    min-width: var(--hit);
     max-width: 148px;
   }
   .cv.m .mcomp .mcfg > .cfg {
@@ -455,8 +610,9 @@
   .cv.m .mcomp .mcfg .cfg-btn,
   .cv.m .mcomp .m-model-btn {
     min-height: var(--hit);
+    min-width: var(--hit);
     height: var(--hit);
-    max-width: 148px;
+    max-width: 100%;
     padding: 0 var(--sp-1);
     border: 0;
     border-radius: var(--r-md);
@@ -493,21 +649,21 @@
     display: inline-flex;
     align-items: center;
     min-height: var(--hit);
+    min-width: var(--hit);
+    max-width: 100%;
     padding: 0 var(--sp-1);
     color: var(--ink-3);
     font-size: var(--fs-xs);
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
+    cursor: pointer;
   }
   .cv.m .mcomp .mcomp-right {
     display: flex;
     align-items: center;
     gap: var(--hit-gap);
     flex: none;
-  }
-  .cv.m .mdock.has-3acts .mcomp .mcomp-right {
-    gap: var(--sp-1);
   }
   /* 纯图标停止 / 停并重改 / 排队 / 发送按钮：统一 44×44 真实热区 + 36×36 内圆，无文字、无红底红字 */
   .cv.m .mcomp .comp-action {
@@ -1022,8 +1178,65 @@
     padding: 0 12px;
   }
   .cv.m .qc .qf {
-    gap: 8px;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: var(--hit-gap);
     margin-top: 12px;
+  }
+  .cv.m .qc .qf .qf-m-pri {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+  .cv.m .qc .qf .qf-m-more {
+    flex: none;
+    width: var(--hit);
+    min-width: var(--hit);
+    padding: 0;
+    justify-content: center;
+  }
+  .cv.m .qc .q-note-close {
+    min-height: var(--hit);
+    min-width: var(--hit);
+    padding: 0 var(--sp-2);
+  }
+  .cv.m .q-more-confirm {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+    padding: var(--sp-3);
+    border-radius: var(--r-md);
+    background: var(--stop-bg);
+  }
+  .cv.m .q-more-confirm-tx {
+    margin: 0;
+    font-size: var(--fs-sub);
+    line-height: 1.5;
+    color: var(--ink);
+  }
+  .cv.m .q-more-confirm-acts {
+    display: flex;
+    align-items: center;
+    gap: var(--hit-gap);
+  }
+  .cv.m .q-more-confirm-acts .btn {
+    flex: 1 1 0;
+    min-height: var(--hit);
+    justify-content: center;
+  }
+  .cv.m .conv .mdd > summary {
+    min-height: var(--hit);
+    display: flex;
+    align-items: center;
+  }
+  .cv.m .conv .mdf-seg,
+  .cv.m .conv .uib-seg {
+    gap: var(--hit-gap);
+  }
+  .cv.m .conv .mdf-seg button,
+  .cv.m .conv .uib-seg button {
+    min-height: var(--hit);
+    min-width: var(--hit);
+    padding: 0 var(--sp-3);
   }
   .cv.m .qc .qa {
     font-size: var(--fs-input);
@@ -1504,6 +1717,10 @@
   .cv.m.kb-open .lx-newbox .mdock {
     padding: 0;
   }
+  .cv.m.kb-open .mdock.is-big,
+  .cv.m.kb-open .lx-newbox .mdock.is-big {
+    padding: calc(var(--sa-t) + var(--sp-1)) var(--sp-2) var(--sp-1);
+  }
   .cv.m.kb-open .mcomp {
     margin-bottom: 0;
     padding: 2px var(--sp-2) 0;
@@ -1517,6 +1734,10 @@
     min-height: 32px;
     padding: var(--sp-1);
     max-height: 84px;
+  }
+  .cv.m.kb-open .mdock.is-big .mcomp .mcomp-row1 .in textarea,
+  .cv.m.kb-open .mdock.is-big .mcomp .mcomp-row1 .in .cp-richbox {
+    max-height: none;
   }
   .cv.m.kb-open .conv .feed {
     padding-bottom: var(--sp-3);

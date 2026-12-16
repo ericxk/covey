@@ -16,6 +16,7 @@ import { specificity } from './css-specificity.mjs';
 
 const require = createRequire(import.meta.url);
 const { LEGACY, wrapLegacy } = require('./wrap-legacy-layer.cjs');
+const hoverOnly = require('./hover-only.cjs');
 const LEGACY_FILES = new Set(LEGACY);
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -30,13 +31,14 @@ export const RULES = {
   'safe-area': 'env(safe-area-inset-*) 只在 cv/tokens.css 里读一次，别处用它定义的变量',
   vh: '手机上生效的样式不用裸 vh（飞书和 Safari 的工具栏一伸一缩，vh 比看得见的高），用 dvh 或 --app-h',
   'fixed-width': '手机上生效的样式不写没有上限的 360px 以上固定宽（375 宽的手机直接出框），要配 max-width',
-  'badge-lift': '不为右下角平台浮标抬高整页、底部固定区或常驻留空带（禁 --badge-lift、--badge-safe、usePlatformBadge）；--wm-inset 仅许用于无底栏手机列表的末尾 padding-bottom 与底部弹层 .m-sheet 的 padding-bottom',
+  'badge-lift': '不为右下角平台浮标抬高整页、底部固定区或常驻留空带（禁 --badge-lift、--badge-safe、usePlatformBadge）；--wm-inset 仅许用于无底栏手机列表的末尾 padding-bottom、底部弹层 .m-sheet 与 .note-msheet 内滚动/评论底栏的 padding-bottom',
   'global-svg': '不对所有 svg 写死宽高和描边（.cv svg{width;stroke}）：会把显式给了尺寸的图标和图表里的 svg 一起改掉',
   nowrap: 'white-space:nowrap 要配省略号（text-overflow:ellipsis），或者是 tags.css 短标签表里的类、HScroll 横滑框里的东西',
   actions: 'cv/actions.ts 里每个动作写明手机上从哪进（phone），或者写明只在电脑上有和理由（desktopOnly）',
   tokens: 'cv/tokens.css 里有的变量别处不在同一处再定义一份（含在 .cv* 根上重定义 :root 令牌）：旧样式表的层或根上覆写会把令牌盖了',
   'raw-hex': '新进层样式表（非 legacy、非 cv/tokens.css）不写裸十六进制色值（#xxx），颜色只在 cv/tokens.css 定义令牌并用 var(--…) 读',
   'column-align': '手机上竖过来的 flex 行要在竖过来的那条规则里自己定横向对齐：更早的 align-items:center、text-align:center（多半是它横排时的旧写法）会让整块内容居中、长行顶出屏幕；<button> 竖过来还要写 text-align，不然字跟着按钮默认居中',
+  'hover-reveal': '触屏上可命中的控件不得裸写 :hover 显隐（须把悬停隐藏收进 @media (hover: hover) 并在 @media (hover: none)/.cv.m 默认可见）',
 };
 
 const ALLOWED_WIDTHS = { max: new Set([767, 767.98, 1023, 1023.98]), min: new Set([768, 1024]) };
@@ -131,6 +133,7 @@ export function badWidths(params) {
 
 const WM_LIST_FILES = new Set(['cv/m/shell.css', 'cv/m/project-brief.css']);
 const WM_LIST_TARGETS = new Set(['.tl-page', '.pl-page', '.pm-scroll', '.scroll', '.st-wrap', '.bo-grid']);
+const WM_NOTE_TARGETS = new Set(['.nr-read-scroll', '.nr-empty-wrap', '.nr-cmt-foot']);
 
 /** 展开单层 :is(...) 便于核对 --wm-inset 仅落在批准的选择器上 */
 function expandSimpleIs(sel) {
@@ -150,6 +153,13 @@ function allowedWmInsetDecl(file, decl) {
   if (sels.length === 0) return false;
   if (file === 'cv/m/primitives.css') {
     return sels.every((s) => /\.has-plat-badge\b/u.test(s) && /\.m-sheet$/u.test(s));
+  }
+  if (file === 'cv/notes.css') {
+    return sels.every((s) => {
+      if (!/\.has-plat-badge\b/u.test(s) || !/\.nr-body\.is-mobile\b/u.test(s)) return false;
+      const tail = s.trim().split(/\s+/u).pop() || '';
+      return WM_NOTE_TARGETS.has(tail);
+    });
   }
   if (WM_LIST_FILES.has(file)) {
     return sels.every((s) => {
@@ -233,6 +243,9 @@ export function cssFindings(files) {
         if (!fine) out.push(finding('nowrap', name, rule, sel));
       }
     });
+    for (const hit of hoverOnly.findBareHoverReveals(root)) {
+      out.push(finding('hover-reveal', name, hit.rule, `${hit.selectors.join(', ')} { ${hit.props.join('; ')} }`));
+    }
   }
   return out;
 }
@@ -666,9 +679,47 @@ test('手机底部安全区单次计入守卫：.cv.m .main 归零不与贴底�
   assert.match(findRule(briefRows, 'phone', '.cv.m .a-prmob')?.decls['padding-bottom'] ?? '', /var\(--sa-b\)/u);
   assert.match(findRule(imRows, 'phone', '.cv.m .im-list-scroll')?.decls['padding-bottom'] ?? '', /var\(--sa-b\)/u);
 
-  // 5. 抽屉：Sheet 自身带单份 --sa-b；NoteSheet 清零外层 padding-bottom 并由内部滚动区与评论底栏承接单份 --sa-b
+  // 5. 抽屉：Sheet 自身带单份 --sa-b；NoteSheet 清零外层 padding-bottom 并由内部滚动区与评论底栏承接单份 --sa-b 及托管 --wm-inset 避让
   assert.match(findRule(primRows, 'ui', '.cv .m-sheet')?.decls.padding ?? '', /var\(--sa-b\)/u);
   assert.equal(findRule(noteRows, 'phone', '.cv .note-msheet')?.decls['padding-bottom'], '0');
   assert.match(findRule(noteRows, 'phone', '.cv .nr-body.is-mobile .nr-read-scroll')?.decls.padding ?? '', /var\(--sa-b\)/u);
   assert.match(findRule(noteRows, 'phone', '.cv .nr-body.is-mobile .nr-cmt-foot')?.decls.padding ?? '', /var\(--sa-b\)/u);
+  assert.match(findRule(noteRows, 'phone', '.cv.has-plat-badge .nr-body.is-mobile .nr-read-scroll')?.decls['padding-bottom'] ?? '', /var\(--wm-inset/u);
+  assert.match(findRule(noteRows, 'phone', '.cv.has-plat-badge .nr-body.is-mobile .nr-cmt-foot')?.decls['padding-bottom'] ?? '', /var\(--wm-inset/u);
+});
+
+test('手机高频交互与触控精修守卫：输入栏不藏模型且提走停止条、问题卡去自动跳题改 Sheet、笔记超时降级与文档单层页头、触屏零悬停隐藏', () => {
+  const readCv = (rel) => fs.readFileSync(path.join(CV, rel), 'utf8');
+  const compTsx = readCv('Composer.tsx');
+  const convCss = readCv('m/conversation.css');
+  assert.doesNotMatch(convCss, /\.has-3acts\s+\.mcomp\s+\.mcomp-row2\s+\.mcfg/u, '不得再通过 has-3acts 隐藏模型按钮');
+  assert.match(compTsx, /data-testid="mobile-composer-run-strip"/u, '运行态有草稿时须将停止提至输入栏上方轻量状态条');
+  assert.match(compTsx, /data-testid="mobile-composer-expand"/u, '超 3 行长草稿须提供全屏展开编辑按钮');
+  assert.match(compTsx, /data-testid="mobile-composer-exit-source"/u, '手机端须提供退出 Markdown 源码模式入口');
+  assert.match(compTsx, /const mobileRightCount: number = Number\(showMobileStopRecall\)/u, '右侧动作计数须包含 showMobileStopRecall');
+
+  const qTsx = readCv('Question.tsx');
+  assert.match(qTsx, /if \(desktop && !q\.multiple && !on && multiQ && !showAll && qi < totalQ - 1\)/u, '手机端须关闭 180ms 自动跳题');
+  assert.match(qTsx, /data-testid="question-more-btn"/u, '手机端问题卡底栏收拢为主按钮 + ⋯ 抽屉');
+  assert.match(qTsx, /className="q-more-sheet"/u, '手机端问题卡更多操作须改用 Sheet');
+
+  const convTsx = readCv('Conversation.tsx');
+  assert.match(convTsx, /hasCustomEmpty=\{Boolean\(empty \|\| asking \|\|/u, '存在活跃问题卡时隐藏「还没有对话。」');
+
+  const nfTsx = readCv('NoteFeishuMenu.tsx');
+  assert.match(nfTsx, /className="nf-msheet"/u, '手机端飞书关联菜单须改用 Sheet');
+
+  const nbTsx = readCv('NoteBody.tsx');
+  assert.match(nbTsx, /const NOTE_LOAD_SLOW_MS = 5000;/u, '笔记加载须提供 5 秒超时降级');
+  assert.match(nbTsx, /data-testid="note-load-retry"/u, '笔记加载超时降级须提供重试按钮');
+
+  const adTsx = readCv('ArtifactDocView.tsx');
+  assert.match(adTsx, /data-testid="artifact-mobile-more-btn"/u, '手机端文档预览须合并多层页头至单层 Head + Sheet');
+
+  for (const rel of ['act.css', 'conversation-c.css', 'memorycanvas.css']) {
+    const css = readCv(rel);
+    const hits = hoverOnly.findBareHoverReveals(postcss.parse(css, { from: `cv/${rel}` }));
+    assert.equal(hits.length, 0, `${rel} 不得存在裸 :hover 显隐规则`);
+    assert.match(css, /@media\s*\(hover:\s*none\)/u, `${rel} 须在 @media (hover: none) 明确触屏可见性`);
+  }
 });

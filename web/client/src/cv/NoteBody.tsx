@@ -105,6 +105,7 @@ import './notes.css';
 export { buildSendTargetOptions, type NoteSendTargetKind, type NoteSendTargetOption };
 
 const IFRAME_SLOW_MS = 6000;
+const NOTE_LOAD_SLOW_MS = 5000;
 
 export interface NoteBodyProps {
   topic?: SnapshotTopic;
@@ -211,6 +212,8 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
 
   const [iframeLoaded, setIframeLoaded] = useState<boolean>(false);
   const [iframeSlow, setIframeSlow] = useState<boolean>(false);
+  const [loadSlow, setLoadSlow] = useState<boolean>(false);
+  const [loadRetrySeq, setLoadRetrySeq] = useState<number>(0);
   // 飞书文档是长流式页面，onLoad 常在正文画出来很久以后才到；提示条给个关闭钮，关过的这篇文档不再弹
   const [fallbackClosedUrl, setFallbackClosedUrl] = useState<string>('');
   const [commentsOpen, setCommentsOpen] = useState<boolean>(false);
@@ -264,6 +267,23 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
     if (!el) return;
     el.inert = commentsOpen;
   }, [commentsOpen]);
+
+  // 笔记元信息加载超时降级（5 秒无返回或离线时给出可重试提示与本机已保存草稿/摘录只读视图）
+  useEffect(() => {
+    if (!activeKey || entry.loaded || !entry.loading) {
+      setLoadSlow(false);
+      return undefined;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setLoadSlow(true);
+      return undefined;
+    }
+    setLoadSlow(false);
+    const timer: number = window.setTimeout(() => {
+      setLoadSlow(true);
+    }, NOTE_LOAD_SLOW_MS);
+    return () => window.clearTimeout(timer);
+  }, [scope, activeKey, entry.loaded, entry.loading, loadRetrySeq]);
 
   // iframe 加载超时检测（6 秒无 onLoad 给温和降级条，不阻断渲染）
   useEffect(() => {
@@ -800,6 +820,23 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
   const hasLegacyMarkdown: boolean = Boolean(entry.legacyMarkdown.trim());
   const unresolvedCount: number = cachedDoc?.comments?.unresolved.length ?? 0;
   const loginCmd: string = entry.feishuHint || DEFAULT_FEISHU_LOGIN_CMD;
+  const localCachePreview: React.ReactNode = (legacyDraft || stashed.length > 0) ? (
+    <div className="nr-load-local" data-testid="note-load-local-preview">
+      <div className="nr-load-local-hd">本机已有缓存内容（只读预览）</div>
+      {stashed.length > 0 ? (
+        <ul className="nr-stash-ul">
+          {stashed.map((item: StashedFeishuExcerpt) => (
+            <li key={item.id} className="nr-stash-item">
+              <span className="nr-stash-tx">{item.heading ? `${item.heading} · ` : ''}{item.excerpt}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {legacyDraft ? (
+        <pre className="nr-load-local-pre">{legacyDraft.markdown}</pre>
+      ) : null}
+    </div>
+  ) : null;
 
   return (
     <div
@@ -945,8 +982,32 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
           aria-hidden={commentsOpen || undefined}
         >
           {!entry.loaded && entry.loading ? (
-            <div className="nr-empty-wrap" data-testid="note-loading">
-              <div className="nr-state-card" role="status">正在载入笔记关联状态…</div>
+            <div className="nr-empty-wrap" data-testid={loadSlow ? 'note-load-slow' : 'note-loading'}>
+              {loadSlow ? (
+                <div className="nr-state-card is-err" role="alert">
+                  <p className="nr-state-tx">
+                    连接笔记服务超过 5 秒未返回，可能是 Bridge 离线或当前较忙。可点击重试，稍后恢复会自动切回正文。
+                  </p>
+                  <div className="nr-state-acts">
+                    <button
+                      type="button"
+                      className="btn sm pri"
+                      data-testid="note-load-retry"
+                      onClick={() => {
+                        setLoadSlow(false);
+                        setLoadRetrySeq((n: number) => n + 1);
+                        void fetchNote(scope, activeKey, qc, { force: true });
+                      }}
+                    >
+                      <RefreshCw strokeWidth={1.6} aria-hidden="true" />
+                      <span>重试连接</span>
+                    </button>
+                  </div>
+                  {localCachePreview}
+                </div>
+              ) : (
+                <div className="nr-state-card" role="status">正在载入笔记关联状态…</div>
+              )}
             </div>
           ) : !entry.loaded && entry.loadError ? (
             <div className="nr-empty-wrap" data-testid="note-load-error">
@@ -962,6 +1023,7 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
                     <span>重新加载</span>
                   </button>
                 </div>
+                {localCachePreview}
               </div>
             </div>
           ) : !feishu ? (

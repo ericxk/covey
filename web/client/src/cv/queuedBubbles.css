@@ -101,7 +101,7 @@
 .cv .qbe-scrim{position:fixed;inset:0;z-index:70;display:grid;place-items:center;padding:24px;overscroll-behavior:contain;
   background:rgba(0,0,0,.62);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}
 .cv.light .qbe-scrim{background:rgba(15,18,30,.28)}
-.cv .qbe.expanded{width:100%;height:min(76vh,680px);max-height:calc(var(--app-h,100dvh) - 48px);padding:16px 20px;border-radius:16px;background:var(--s1);border:1px solid var(--line2);box-shadow:var(--shadow)}
+.cv .qbe.expanded{width:100%;height:min(76dvh,680px);max-height:calc(var(--app-h,100dvh) - 48px);padding:16px 20px;border-radius:16px;background:var(--s1);border:1px solid var(--line2);box-shadow:var(--shadow)}
 .cv .qbe.expanded .qbe-hd{padding-bottom:8px;border-bottom:1px solid var(--line)}
 .cv .qbe.expanded .qbe-title{font-size:14px;color:var(--t1)}
 .cv .qbe.expanded .qbe-body{flex:1 1 auto;min-height:0;max-height:none;padding:4px 0}
@@ -121,6 +121,7 @@
   .cv .qbe.expanded .qbe-foot{flex:none;padding-top:12px}
   .cv .qbe.expanded .qbe-btns{width:100%;justify-content:flex-end;gap:10px}
   .cv .qbe.expanded .qbe-btn{min-height:44px;height:44px;padding:0 20px;font-size:14px;border-radius:10px}
-  .cv .qbe-btn{height:40px;padding:0 16px;font-size:13px}
-  .cv .qbe-ic{width:36px;height:36px}
+  .cv .qbe-btn{min-height:var(--hit);height:var(--hit);padding:0 16px;font-size:13px}
+  .cv .qbe-ic{width:var(--hit);height:var(--hit)}
+  .cv .qbe-mini{min-height:var(--hit);height:var(--hit);padding:0 12px}
 }

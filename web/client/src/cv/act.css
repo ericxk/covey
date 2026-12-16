@@ -157,7 +157,7 @@
     font-size: var(--fs-note);
   }
 
-  /* 桌面动作行悬停显现快捷操作（引用 / 打开） */
+  /* 桌面动作行悬停显现快捷操作（引用 / 打开）；触屏无悬停设备默认可见，不藏在 :hover 后 */
   .cv .act-acts {
     position: absolute;
     right: var(--sp-2);
@@ -168,7 +168,7 @@
     gap: 2px;
     padding-left: var(--sp-5);
     background: linear-gradient(90deg, transparent, var(--ui-canvas) 20px);
-    opacity: 0;
+    opacity: 1;
     transition: opacity 0.12s ease;
   }
 
@@ -176,9 +176,25 @@
     background: linear-gradient(90deg, transparent, var(--ui-inset) 20px);
   }
 
-  .cv .act-turn:hover .act-acts,
-  .cv .act-turn:focus-within .act-acts {
-    opacity: 1;
+  @media (hover: hover) {
+    .cv .act-acts {
+      opacity: 0;
+    }
+
+    .cv .act-turn:hover .act-acts,
+    .cv .act-turn:focus-within .act-acts {
+      opacity: 1;
+    }
+  }
+
+  @media (hover: none) {
+    .cv .act-acts {
+      position: static;
+      transform: none;
+      padding-left: 0;
+      background: none;
+      opacity: 1;
+    }
   }
 
   .cv .act-btn,
@@ -653,12 +669,26 @@
     -webkit-box-orient: vertical;
   }
 
+  .cv.m .act-acts {
+    position: static;
+    transform: none;
+    padding-left: 0;
+    background: none;
+    opacity: 1;
+    gap: var(--hit-gap);
+  }
+
   .cv.m .act-go,
   .cv.m .act-src,
   .cv.m .act-btn {
     min-height: var(--hit);
     min-width: var(--hit);
     padding: 0 10px;
+  }
+
+  .cv.m .conv .um-quote-toggle {
+    min-height: var(--hit);
+    min-width: var(--hit);
   }
 
   .cv.m .act-ho-go {

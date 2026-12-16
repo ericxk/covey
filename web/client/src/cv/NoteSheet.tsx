@@ -1,7 +1,7 @@
 /**
- * 手机端（390px）飞书直连笔记半屏抽屉：
+ * 手机端飞书直连笔记半屏抽屉：
  * - 复用 cv/m/Sheet.tsx，默认 65dvh 半屏高度露出上方对话原文；按 Esc 不关（closeOnEscape={false}），点遮罩或往下拉才关；
- * - 默认打开暖石「精读」视图，支持一键展开至 92dvh 与滚顶下拉手势关闭，全部交互触控区 >= 44px。
+ * - 默认打开暖石「精读」视图，支持一键展开至 92dvh 与滚顶下拉手势关闭，底部滚动与评论栏自动避让安全区及托管浮标，全部触控区 >= 44px。
  */
 import React, { useEffect, useState } from 'react';
 import type { NoteScope, SnapshotProject, SnapshotTopic } from '@shared/api.interface';

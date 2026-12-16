@@ -907,7 +907,6 @@
   .cv .ex-act-lbl::after {
     content: attr(data-label);
   }
-  .cv .ex-act:hover,
   .cv .ex-act:focus-visible,
   .cv .ex-blk.is-armed .ex-act {
     opacity: 1;
@@ -920,15 +919,29 @@
     height: 12px;
     flex: none;
   }
-  .cv .ex-blk.is-p .ex-act {
-    opacity: 0;
-    pointer-events: none;
+  @media (hover: hover) {
+    .cv .ex-act:hover {
+      opacity: 1;
+      background: var(--bg-subtle);
+      border-color: var(--hairline);
+      color: var(--t1);
+    }
+    .cv .ex-blk.is-p .ex-act {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .cv .ex-blk.is-p:hover .ex-act,
+    .cv .ex-blk.is-p:focus-within .ex-act,
+    .cv .ex-blk.is-p.is-armed .ex-act {
+      opacity: 1;
+      pointer-events: auto;
+    }
   }
-  .cv .ex-blk.is-p:hover .ex-act,
-  .cv .ex-blk.is-p:focus-within .ex-act,
-  .cv .ex-blk.is-p.is-armed .ex-act {
-    opacity: 1;
-    pointer-events: auto;
+  @media (hover: none) {
+    .cv .ex-blk.is-p .ex-act {
+      opacity: 1;
+      pointer-events: auto;
+    }
   }
   .cv .mdt-excerpt {
     display: inline-flex;
@@ -1023,5 +1036,16 @@
     min-width: var(--hit);
     padding: 0 10px;
     font-size: var(--fs-sm);
+  }
+  .cv.m .ex-act {
+    min-height: var(--hit);
+    min-width: var(--hit);
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .cv.m .mdt-excerpt {
+    min-height: var(--hit);
+    min-width: var(--hit);
+    padding: 0 var(--sp-3);
   }
 }

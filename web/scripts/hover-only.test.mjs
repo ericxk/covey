@@ -43,3 +43,23 @@ test('嵌套写法（.cv{ & .row:hover{} }）里的也包', async () => {
 test('没有悬停的规则不动', async () => {
   assert.equal(await run('.a{color:red}.b:active{color:blue}'), squash('.a{color:red}.b:active{color:blue}'));
 });
+
+test('按钮悬停微暗（opacity < 1）照常包进 hover:hover，避免触屏点按粘住变灰', async () => {
+  assert.equal(
+    await run('.btn:hover{opacity:0.9}'),
+    squash('@media (hover:hover){ .btn:hover{opacity:0.9} }'),
+  );
+});
+
+test('findBareHoverReveals 识别未包 @media (hover:...) 的触屏悬停显隐，放行桌面限定与 hover:hover 包裹', () => {
+  const bare = hoverOnly.findBareHoverReveals(postcss.parse('.cv .act-turn:hover .act-acts{opacity:1}'));
+  assert.equal(bare.length, 1);
+  assert.deepEqual(bare[0].props, ['opacity:1']);
+
+  const safe = hoverOnly.findBareHoverReveals(postcss.parse(`
+    @media (hover: hover) { .cv .act-turn:hover .act-acts { opacity: 1 } }
+    .cv:not(.m) .row:hover .more { opacity: 1 }
+    .btn:hover { opacity: 0.92 }
+  `));
+  assert.equal(safe.length, 0);
+});

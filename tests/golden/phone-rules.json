@@ -4,14 +4,8 @@
   "breakpoint": {},
   "layer": {},
   "safe-area": {},
-  "vh": {
-   "cv/composer.css": 8,
-   "cv/launch.css": 1,
-   "cv/queuedBubbles.css": 1
-  },
-  "fixed-width": {
-   "cv/SessionChip.tsx": 2
-  },
+  "vh": {},
+  "fixed-width": {},
   "badge-lift": {},
   "global-svg": {},
   "nowrap": {
@@ -29,6 +23,11 @@
   "actions": {},
   "tokens": {},
   "raw-hex": {},
-  "column-align": {}
+  "column-align": {},
+  "hover-reveal": {
+   "cv/imChat.css": 5,
+   "cv/mainmemory.css": 1,
+   "cv/secondary-compat.css": 1
+  }
  }
 }
