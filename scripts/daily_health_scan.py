@@ -13,7 +13,8 @@ the scan may look at another machine's state directory. ``--data-home`` names it
 yesterday's briefing are read from ``<state>/daily-briefings/`` (``config.json``, ``cooldown.json``,
 ``<昨天的日期>.json``); nothing there or anywhere else is written but ``--out``. One line on stderr says what was found
 and how long it took. Records stuck on a network disk are left after ``--seconds`` and counted as unread.
-``--attention-only`` prints the 人参与率 part alone (covey/core/attention_scan.py: counts, shares and names of a known
+The scan carries 人参与率 (``attention``) beside its parts, under a time limit of its own, its notes in the report's;
+``--attention-only`` prints that part alone (covey/core/attention_scan.py: counts, shares and names of a known
 set, no id and no text), which another machine's probe reads; ``--json`` prints any of them as one compact line.
 """
 from __future__ import annotations
@@ -101,6 +102,10 @@ def main(argv=None) -> int:
     home = args.data_home or data_home_of(args.state_dir)
     report = health_scan.scan(health_scan.Places(state_dir=args.state_dir, data_home=home, repos=tuple(args.repo)),
                               hours=args.hours, now=now, read_seconds=args.seconds)
+    took = time.monotonic()
+    report["attention"] = attention_scan.scan(args.state_dir, now, args.seconds)
+    report["took_ms"]["attention"] = round((time.monotonic() - took) * 1000)
+    report["notes"] += [f"人参与率：{note}" for note in report["attention"]["notes"]]
     found = report
     if not args.scan_only:
         settings, notes = health_scan.load_settings(args.state_dir)

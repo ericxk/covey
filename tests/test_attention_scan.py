@@ -346,7 +346,7 @@ class WindowsTest(StateCase):
         out = self.scan()
         self.assertFalse(out["owner_chat_known"])
         self.assertEqual((out["windows"]["yesterday"]["active"], out["windows"]["yesterday"]["group"]["active"]), (0, 8))
-        self.assertIn("没登记主人的私聊会话（owner-identity.json、owner-chat.json），话题都算进了群聊", out["notes"])
+        self.assertIn("没登记你的私聊会话（owner-identity.json、owner-chat.json），话题都算进了群聊", out["notes"])
 
     def test_without_a_usable_index_the_files_mtime_says_and_the_note_says_so(self):
         (self.state / "jobs" / ".index").unlink()
@@ -409,16 +409,19 @@ class PrivacyTest(StateCase):
             self.assertNotIn(gone, text)
         self.assertNotRegex(text, r"(?<![A-Za-z])(?:om|oc|ou)_")  # No Feishu message, chat or user id.
 
-    def test_the_health_report_carries_it_and_its_notes(self):
+    def test_the_briefing_carries_it_in_its_health_report_with_its_notes(self):
         (self.state / "owner-chat.json").unlink()
-        report = hs.scan(hs.Places(state_dir=self.state), now=NOW)
+        out = io.StringIO()
+        with mock.patch.object(script.time, "time", return_value=NOW), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.StringIO()):
+            script.main(["--state-dir", str(self.state), "--data-home", str(self.root)])
+        report = json.loads(out.getvalue())["health"]
         self.assertEqual(report["attention"]["windows"]["yesterday"]["group"]["active"], 8)
-        self.assertIn("人参与率：没登记主人的私聊会话（owner-identity.json、owner-chat.json），话题都算进了群聊",
+        self.assertIn("人参与率：没登记你的私聊会话（owner-identity.json、owner-chat.json），话题都算进了群聊",
                       report["notes"])
         self.assertIn("attention", report["took_ms"])
-        text = json.dumps(hs.briefing(report, now=NOW), ensure_ascii=False)
         for gone in (*SECRETS, *TOPICS, OPEN_ID, OWNER_CHAT, GROUP_CHAT):
-            self.assertNotIn(gone, text)
+            self.assertNotIn(gone, out.getvalue())
 
     def test_attention_only_prints_one_line_and_writes_nothing(self):
         before = sorted(str(path.relative_to(self.root)) for path in self.root.rglob("*"))

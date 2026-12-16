@@ -259,7 +259,7 @@ def read(state_dir: Path, since: float, reads: health_scan.Reads) -> tuple:
     if how != "index":
         notes.append("jobs/.index 用不了，按修改时间找的记录：近两周又动过的老话题可能被算成新开")
     if not chats:
-        notes.append("没登记主人的私聊会话（owner-identity.json、owner-chat.json），话题都算进了群聊")
+        notes.append("没登记你的私聊会话（owner-identity.json、owner-chat.json），话题都算进了群聊")
     found = {}
     for part, parse, what in (("questions", card_of, "问题卡"), ("interaction-deliveries", steer_of, "补充")):
         written, problems = _written(state_dir / part, since, reads)
