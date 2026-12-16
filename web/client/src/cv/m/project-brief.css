@@ -43,7 +43,10 @@
   /* 专项「话题」子页（/projects/:key/topics） */
   .cv.m .m-pjt-page{flex:1 1 auto;min-height:0;padding:var(--sp-3) var(--sp-3) var(--sp-8);background:var(--ui-canvas);display:flex;flex-direction:column;gap:var(--sp-3)}
   .cv.m .m-pjt-ctrl{display:flex;flex-direction:column;gap:var(--sp-2)}
-  .cv.m .m-pjt-bar{display:flex;align-items:center;gap:var(--hit-gap);min-width:0}
+  .cv.m .m-pjt-toprow{display:flex;align-items:center;gap:var(--hit-gap);min-width:0}
+  .cv.m .m-pjt-toprow.is-btn-only{justify-content:flex-end}
+  .cv.m .m-pjt-search{flex:1 1 auto;min-width:0}
+  .cv.m .m-pjt-bar{display:flex;align-items:center;min-width:0}
   .cv.m .m-pjt-filters{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:var(--hit-gap);overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}
   .cv.m .m-pjt-filters::-webkit-scrollbar{display:none}
   .cv.m .m-pjt-new{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:var(--hit);height:var(--hit);padding:0 var(--sp-3);border-radius:var(--ui-r-pill);font-size:13px;font-weight:500;text-decoration:none}

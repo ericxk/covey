@@ -776,3 +776,34 @@ export function shortModelLabel(raw: string | null | undefined): string {
   if (gemini) return gemini[1].replace(/^gemini/iu, 'Gemini');
   return tail.replace(/^Claude\s+/iu, '').trim() || '模型';
 }
+
+export type MobileProjectsEmptyKind =
+  | 'none'
+  | 'search'
+  | 'history'
+  | 'attention'
+  | 'quiet-only'
+  | 'truly-empty';
+
+/** 手机端「专项」Tab 空态分流：有历史/安静专项但近 3 天无活跃时，明确区分并给出切看历史专项，不误报“还没有专项” */
+export function resolveMobileProjectsEmptyState(args: {
+  shownCount: number;
+  query: string;
+  matchedLooseCount: number;
+  tab: 'all' | 'active' | 'history';
+  totalProjects: number;
+  historyCount: number;
+}): MobileProjectsEmptyKind {
+  if (args.shownCount > 0) return 'none';
+  if (args.query.trim()) return args.matchedLooseCount === 0 ? 'search' : 'none';
+  if (args.tab === 'history') return 'history';
+  if (args.tab === 'active') return 'attention';
+  if (args.totalProjects > 0 && args.historyCount > 0) return 'quiet-only';
+  return 'truly-empty';
+}
+
+/** 子话题页「⋯」抽屉里“这个话题的规矩”副文案：拉取中显示“读取中…”，避免数据到达前先闪现“还没有规矩” */
+export function formatTopicRulesSub(entries: readonly unknown[] | null | undefined, ruleCount: number): string {
+  if (entries === undefined) return '读取中…';
+  return ruleCount > 0 ? `已生效 ${ruleCount} 条` : '当前还没有针对这个话题记下的规矩';
+}

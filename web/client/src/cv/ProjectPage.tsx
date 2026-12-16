@@ -22,7 +22,7 @@ import { Conversation } from './Conversation';
 import { SessionChip } from './SessionChip';
 import { lazyPage } from './pages';
 import { Pill, useTick } from './ui';
-import { haltWords, isHalted, leadOf, metrics, ownTopics, projectKeyOfPath, projectNote, projectPill, projectResultTopic, type ProjectMetrics } from './projectData';
+import { asks, haltWords, isHalted, leadOf, metrics, ownTopics, projectKeyOfPath, projectNote, projectPill, projectResultTopic, stoppedSet, type ProjectMetrics } from './projectData';
 import { pictureUrl, RoleAvatar, TopicBadge } from './RoleAvatar';
 import { openAvatarZoom } from './AvatarLightbox';
 import { SchedulerBackupBar } from './SchedulerBackupBar';
@@ -595,6 +595,9 @@ const ProjectPage: React.FC = () => {
     if (rest.startsWith('/rail')) return <PaneRedirect to={{ pathname: `${base}/brief`, hash: `#${RESOURCES_ID}` }} replace />;
   }
   // compat(旧地址跳转，L8)：旧书签和已发出的飞书卡片、文档里的旧链接跳到简报对应锚点或对话；/chat 始终进对话，/brief 始终进简报
+  if (desktop && rest.startsWith('/topics')) {
+    return inSplit && !paneFocused ? <PaneRedirect to={base} replace /> : <Navigate to={base} replace />;
+  }
   if (rest.startsWith('/progress') || rest.startsWith('/graph')) return <Navigate to={`${base}/brief`} replace />;
   if (rest.startsWith('/report')) return <Navigate to={{ pathname: `${base}/brief`, hash: `#${TIMELINE_ID}` }} replace />;
   if (rest.startsWith('/rail')) return <Navigate to={{ pathname: `${base}/brief`, hash: `#${RESOURCES_ID}` }} replace />;
@@ -615,6 +618,7 @@ const ProjectPage: React.FC = () => {
   );
   const leadRoomUnread: number = snap.room_unread?.[`lead:${p.key}`] ?? 0;
   const qKeys: Set<string> = openQuestionKeys(snap);
+  const stoppedKeys: Set<string> = stoppedSet(asks(snap, Date.now() / 1000));
   const topics: SnapshotTopic[] = ownTopicsMemo;
   const lead: SnapshotTopic | undefined = leadNow;
   const projStatus = selectProjectStatus(p);
@@ -906,12 +910,13 @@ const ProjectPage: React.FC = () => {
       )}
       <div className={desktop ? 'pj-body-wrap' : `pj-body-wrap pj-body v-${view}`}>
         <Suspense fallback={view === 'chat' ? <ChatSkel /> : <div className="pj-wait" aria-busy="true" />}>
-          {view === 'topics' ? (
+          {view === 'topics' && !desktop ? (
             <ProjectTopicsView
               key={p.key}
               project={p}
               topics={topics}
               qKeys={qKeys}
+              stoppedKeys={stoppedKeys}
               live={live}
               desktop={desktop}
               canNewHere={canNewHere}

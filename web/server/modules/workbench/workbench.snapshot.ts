@@ -2,7 +2,7 @@
  * 页面的快照和话题的轮次（GET /api/snapshot、/api/topics/:key/turns）：侧栏、看板、专项页的列表一条 SQL 取齐，话题页的轮次增量取和往前翻。
  * 话题、轮次、问题的一行怎么理成页面要的形状（snapTopic、turnView、questionView）也在这里，大厅（workbench.room.ts）和门面类（workbench.query.service.ts）共用。
  */
-import { NotFoundException } from '@nestjs/common';
+import { Logger, NotFoundException } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import {
   artifactsOf,
@@ -747,15 +747,22 @@ export function snapTopic(r: SnapTopicRow): SnapshotTopic {
 }
 
 /** 快照和话题轮次的读：门面类（workbench.query.service.ts）转过来 */
+const CATALOG_RETRY_MS = 10 * 60_000;
+
 export class SnapshotReads {
+  private readonly logger = new Logger(SnapshotReads.name);
   private readonly db: Executes;
   private readonly readStore: RoomReadStore;
   private noTombstoneTable = false;
   private noCollabTable = false;
-  private noCatalogTable = false;
+  private catalogMissingAt = 0;
   private noVerColumn = false;
   private noRoomAtColumn = false;
   private noLatestSummaryColumn = false;
+
+  private catalogAvailable(): boolean {
+    return !this.catalogMissingAt || Date.now() - this.catalogMissingAt >= CATALOG_RETRY_MS;
+  }
 
   constructor(db: Executes, readStore?: RoomReadStore) {
     this.db = db;
@@ -854,15 +861,19 @@ export class SnapshotReads {
           ${readCols}`);
     };
     let res: unknown;
+    let usedCatalog = false;
     for (let attempt = 0; ; attempt += 1) {
+      usedCatalog = this.catalogAvailable();
       try {
-        res = await runSnap(!this.noTombstoneTable, !this.noVerColumn, !this.readStore.missing, !this.noRoomAtColumn, !this.noLatestSummaryColumn, !this.noCatalogTable);
+        res = await runSnap(!this.noTombstoneTable, !this.noVerColumn, !this.readStore.missing, !this.noRoomAtColumn, !this.noLatestSummaryColumn, usedCatalog);
+        if (usedCatalog && this.catalogMissingAt) this.catalogMissingAt = 0;
         break;
       } catch (e: unknown) {
         const msg = `${String((e as { message?: unknown })?.message ?? '')} ${String((e as { cause?: { message?: unknown } })?.cause?.message ?? '')}`;
         if (attempt < 7 && missingTable(e)) {
-          if (!this.noCatalogTable && msg.includes('topic_catalog')) {
-            this.noCatalogTable = true;
+          if (usedCatalog && msg.includes('topic_catalog')) {
+            this.catalogMissingAt = Date.now();
+            this.logger.warn('topic_catalog table missing; skipping older_topic_count for 10m');
             continue;
           }
           if (!this.readStore.missing && (msg.includes('room_read_state') || !since || this.noTombstoneTable)) {
@@ -875,10 +886,6 @@ export class SnapshotReads {
           }
           if (!this.readStore.missing) {
             this.readStore.markMissing();
-            continue;
-          }
-          if (!this.noCatalogTable) {
-            this.noCatalogTable = true;
             continue;
           }
         }
@@ -1047,7 +1054,7 @@ export class SnapshotReads {
             projects_partial: true as const,
             project_keys: projectRows.map((p: ProjectSnapRow) => p.key),
             project_counts: Object.fromEntries(projectRows.map((p: ProjectSnapRow) => [p.key, countsOf(p.key)])),
-            ...(!this.noCatalogTable && row?.older_counts !== undefined
+            ...(usedCatalog && row?.older_counts !== undefined
               ? { project_older_counts: Object.fromEntries(olderCountsMap) }
               : {}),
           }

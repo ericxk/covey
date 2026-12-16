@@ -497,7 +497,7 @@ export const ProjectBriefOne: React.FC<{
     },
     lead: (quote: string) => {
       if (lead) setDraft(lead.key, withQuote(quote, getDraft(lead.key)));
-      nav(`${base}/chat`);
+      nav(`${base}/chat`, { replace: true });
     },
   };
 
@@ -1139,7 +1139,7 @@ export const ProjectBriefOne: React.FC<{
 
             {/* C. 一行直达对话与记忆 */}
             <nav className="bo-rlinks" aria-label="快捷入口">
-              <Link to={`${base}/chat`} className="bo-rlink" data-testid="brief-chat-link">
+              <Link to={`${base}/chat`} replace className="bo-rlink" data-testid="brief-chat-link">
                 <MessageSquare aria-hidden="true" />
                 <span className="bo-rlink-lbl">去和负责人对话</span>
                 {lead?.updated_at ? <small className="short">{shortWhen(lead.updated_at, now)}</small> : null}

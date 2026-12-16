@@ -5,7 +5,14 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildMobileLobby, computeMobileBoardCounts, partitionLobbyFeed, shortModelLabel } from '../client/src/cv/mobileLobby.ts';
+import {
+  buildMobileLobby,
+  computeMobileBoardCounts,
+  formatTopicRulesSub,
+  partitionLobbyFeed,
+  resolveMobileProjectsEmptyState,
+  shortModelLabel,
+} from '../client/src/cv/mobileLobby.ts';
 import { TOPIC_COLORS } from '../client/src/cv/look.gen.ts';
 import { asks } from '../client/src/cv/projectData.ts';
 import { hidePhoneTabs, motionOf } from '../client/src/cv/pageMotion.ts';
@@ -245,7 +252,7 @@ test('手机两标签去重（首页 + 专项）与统一首页 / 子话题页�
   assert.match(topicSrc, /data-testid="mobile-proj-topics-jump"/u, '子话题顶栏展开须提供「同专项话题」胶囊');
   assert.match(topicSrc, /data-testid="mobile-proj-jump"/u, '子话题顶栏展开须提供「专项负责人」胶囊');
   assert.match(topicSrc, /data-testid="topic-more-move-open"/u, '子话题 ⋯ 抽屉专项归属收进二级选择器');
-  assert.match(topicSrc, /useV43TopicEntries\(topicKey, !desktop && moreOpen\)/u, '手机端话题规矩改为打开 ⋯ 时按需拉取');
+  assert.match(topicSrc, /useV43TopicEntries\(topicKey, !desktop\)/u, '手机端进入子话题页即拉取话题规矩以保 ⋯ 角标计数');
 });
 
 function stuckChildSnap() {
@@ -496,4 +503,95 @@ test('手机消息页三层分层：要处理拆待拍板/报错停住，有结�
   // M3：旧后端整份快照都缺 delivery_state 时，partitionLobbyFeed('result') 返回空数组供页面照旧平铺，不硬猜已生效
   const legacyRes = buildMobileLobby(sampleSnap(), NOW, true, 'result');
   assert.deepEqual(partitionLobbyFeed(legacyRes.feed, 'result'), []);
+});
+
+test('专项「活跃」空态防误报（P1-1）与子话题「⋯」规矩读取态（P1-2）及体验对齐回归', () => {
+  // P1-1：确实有专项但全部安静/已结束时，走 quiet-only 提示并提供切看历史专项，不误报 truly-empty
+  assert.equal(
+    resolveMobileProjectsEmptyState({
+      shownCount: 0,
+      query: '',
+      matchedLooseCount: 0,
+      tab: 'all',
+      totalProjects: 3,
+      historyCount: 3,
+    }),
+    'quiet-only',
+  );
+  assert.equal(
+    resolveMobileProjectsEmptyState({
+      shownCount: 0,
+      query: '',
+      matchedLooseCount: 0,
+      tab: 'all',
+      totalProjects: 0,
+      historyCount: 0,
+    }),
+    'truly-empty',
+  );
+  assert.equal(
+    resolveMobileProjectsEmptyState({
+      shownCount: 0,
+      query: '找不到',
+      matchedLooseCount: 0,
+      tab: 'all',
+      totalProjects: 3,
+      historyCount: 3,
+    }),
+    'search',
+  );
+  assert.equal(
+    resolveMobileProjectsEmptyState({
+      shownCount: 0,
+      query: '管家命中',
+      matchedLooseCount: 2,
+      tab: 'all',
+      totalProjects: 3,
+      historyCount: 3,
+    }),
+    'none',
+  );
+  assert.equal(
+    resolveMobileProjectsEmptyState({
+      shownCount: 0,
+      query: '',
+      matchedLooseCount: 0,
+      tab: 'active',
+      totalProjects: 3,
+      historyCount: 1,
+    }),
+    'attention',
+  );
+  assert.equal(
+    resolveMobileProjectsEmptyState({
+      shownCount: 0,
+      query: '',
+      matchedLooseCount: 0,
+      tab: 'history',
+      totalProjects: 2,
+      historyCount: 0,
+    }),
+    'history',
+  );
+
+  // P1-2：规矩拉取中返回「读取中…」，到达后才显示条数或空文案；TopicPage 恢复进页拉取以保 ⋯ 角标计入规矩数
+  assert.equal(formatTopicRulesSub(undefined, 0), '读取中…');
+  assert.equal(formatTopicRulesSub([], 0), '当前还没有针对这个话题记下的规矩');
+  assert.equal(formatTopicRulesSub([{ id: 'r1' }], 2), '已生效 2 条');
+
+  const topicTsx = readCv('TopicPage.tsx');
+  assert.match(topicTsx, /useV43TopicEntries\(topicKey,\s*!desktop\)/u, '子话题页须在进入时即拉取话题规矩以保留 ⋯ 角标计数');
+  assert.match(topicTsx, /formatTopicRulesSub\(v43,\s*ruleCount\)/u, '子话题页 ⋯ 规矩副文须区分加载态与空态');
+
+  const projectsTsx = readCv('ProjectsPage.tsx');
+  assert.match(projectsTsx, /data-testid="projects-quiet-empty"/u, '专项页须渲染安静空态分支');
+  assert.match(projectsTsx, /data-testid="projects-empty-view-history"/u, '专项页安静空态须提供一键切看历史专项');
+  assert.doesNotMatch(projectsTsx, /:\s*'暂无'/u, '专项页管家折叠条不写“暂无”');
+
+  const briefTsx = readCv('ProjectBriefOne.tsx');
+  assert.match(briefTsx, /nav\(`\$\{base\}\/chat`,\s*\{\s*replace:\s*true\s*\}\)/u, '简报跳转负责人对话须用 replace');
+  assert.match(briefTsx, /to=\{`\$\{base\}\/chat`\}\s+replace\s+className="bo-rlink"/u, '简报“去和负责人对话”链接须带 replace');
+
+  const lobbyTsx = readCv('MobileLobbyPage.tsx');
+  assert.match(lobbyTsx, /data-testid="home-tidy-section"/u, '手机首页无待办时仍须展示整理专项进行中或失败提示');
 });

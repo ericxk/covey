@@ -28,6 +28,7 @@ import { BoardRail } from './BoardRail';
 import { AutonomyCapsule } from './AutonomyCapsule';
 import { MobileOfflineSlot } from './OfflineBar';
 import { TidyPanel } from './Tidy';
+import { failedRun, look as tidyLook } from './tidyData';
 import { OwnerSendBoardPanel } from './OwnerSendCard';
 import { useStoppedBg, visibleBg } from './BgCommandBits';
 import { useCancelled } from './LaterBits';
@@ -761,9 +762,14 @@ const MobileLobbyPage: React.FC = () => {
     ledger: null,
   });
 
+  const tidyView = tidy ? tidyLook(tidy) : null;
+  const tidyActive: boolean = Boolean(
+    tidyView && (tidyView.running || Boolean(failedRun(tidyView)) || tidyView.open.length > 0 || tidyView.settled.length > 0),
+  );
   const isTrulyEmpty: boolean = filter === 'all'
     && counts.actTotal === 0
     && !hasOwnerSendDrafts
+    && !tidyActive
     && counts.unreadResults === 0
     && counts.runningCount === 0
     && pinned.length === 0
@@ -896,6 +902,10 @@ const MobileLobbyPage: React.FC = () => {
                     <ChevronRight aria-hidden="true" />
                   </button>
                 ) : null}
+              </section>
+            ) : tidyActive ? (
+              <section className="m-home-sec" aria-label="整理专项" data-testid="home-tidy-section">
+                <TidyPanel />
               </section>
             ) : null}
 
@@ -1036,7 +1046,7 @@ const MobileLobbyPage: React.FC = () => {
           </>
         ) : filter === 'waiting' ? (
           <div className="m-home-filter-body" data-testid="lobby-feed">
-            {counts.actTotal > 0 || hasOwnerSendDrafts ? (
+            {counts.actTotal > 0 || hasOwnerSendDrafts || tidyActive ? (
               <>
                 {counts.waiting.length > 0 ? (
                   <section className="m-home-sec" aria-label="待拍板" data-testid="board-decide-section">

@@ -8,6 +8,7 @@ import { VirtualRows, type RowProps } from '@client/src/lib/virtual';
 import { openPhoneAction } from './actions';
 import { Head } from './Shell';
 import { MobileOfflineSlot } from './OfflineBar';
+import { resolveMobileProjectsEmptyState, type MobileProjectsEmptyKind } from './mobileLobby';
 import { TidyButton } from './Tidy';
 import { Dot, Pill, useTick } from './ui';
 import { STATES, TONE_KEYS } from './look.gen';
@@ -228,7 +229,8 @@ const MobileButlerBar: React.FC<{
   const counts: [ToneKey, number][] = toneCounts(allTones).filter(([k]) => k !== 'done');
   const shown: SnapshotTopic[] = query ? matched : ordered;
   const expanded: boolean = Boolean(query) || open;
-  const summaryCounts: string = counts.slice(0, 2).map(([k, n]) => `${n} ${STATES[k].word}`).join(' · ');
+  const summaryBase: string = counts.slice(0, 2).map(([k, n]) => `${n} ${STATES[k].word}`).join(' · ');
+  const summaryCounts: string = counts.length > 2 ? `${summaryBase} · +${counts.length - 2} 项` : summaryBase;
   return (
     <section className="m-butler-bar" data-testid="projects-butler-card" aria-label="管家独立话题">
       <div className="m-butler-bar-top">
@@ -245,7 +247,7 @@ const MobileButlerBar: React.FC<{
           <span className="m-butler-sum">
             <b>管家 · 独立话题</b>
             <span className="m-butler-meta">
-              {ordered.length > 0 ? `共 ${ordered.length} 个` : '暂无'}
+              {ordered.length > 0 ? `共 ${ordered.length} 个` : '还没有独立话题'}
               {summaryCounts ? `（${summaryCounts}）` : ''}
             </span>
           </span>
@@ -320,9 +322,9 @@ const MobileProjectCard: React.FC<{
           <span className="m-pj-hmain">
             <span className="m-pj-h1">
               <b className="m-pj-title">{renderHighlighted(p.title, query)}</b>
-              <Pill tone={pill.tone} text={pill.text} />
             </span>
             <span className="m-pj-meta">
+              <Pill tone={pill.tone} text={pill.text} />
               <ToneBar tones={tones} />
               <span className="m-pj-counts">
                 {displayTotal > 0 ? `共 ${displayTotal} 个话题` : '还没有话题'}
@@ -330,6 +332,7 @@ const MobileProjectCard: React.FC<{
                 {counts.slice(0, 2).map(([k, n]) => (
                   <span key={k} className={`pl-n tone-${k}`}> · {n} {STATES[k].word}</span>
                 ))}
+                {counts.length > 2 ? <span className="pl-n"> · +{counts.length - 2} 项</span> : null}
               </span>
               <span className="pl-when short">{shortWhen(x.last, now)}</span>
             </span>
@@ -762,13 +765,13 @@ const ProjectsPage: React.FC = () => {
       hasUnreadResult,
       last: Math.max(p.updated_at, lead ? lead.updated_at : 0, ...own.map((t: SnapshotTopic) => t.updated_at)),
       steady: selectProjectSteadyAt(p, lead, own, viewOpts),
-      // 护栏停住的专项自己就是一件停住了（要你处理），排最前
-      rank: waitN || isHalted(p) ? 0 : hot.length || leadRole.live ? 1 : hasUnreadResult ? 2 : 3,
+      // 护栏停住的专项自己就是一件停住了（要你处理），排最前；保持与桌面基线完全一致的三档口径
+      rank: waitN || isHalted(p) ? 0 : hot.length || leadRole.live ? 1 : 2,
     };
   });
   const quiet = (x: View): boolean => {
     const st = selectProjectStatus(x.p);
-    return x.rank >= 3 && (st.closed || st.ownerStopped || now - x.last > QUIET_DAYS * 86400);
+    return x.rank === 2 && (st.closed || st.ownerStopped || now - x.last > QUIET_DAYS * 86400);
   };
   const live: View[] = views.filter((x: View) => !quiet(x)).sort((a: View, b: View) => a.rank - b.rank || b.steady - a.steady || a.p.key.localeCompare(b.p.key));
   const old: View[] = views.filter(quiet).sort((a: View, b: View) => b.last - a.last || a.p.key.localeCompare(b.p.key));
@@ -794,6 +797,14 @@ const ProjectsPage: React.FC = () => {
         filteredList.push({ view: x, matchedTopics });
       }
     }
+    const emptyKind: MobileProjectsEmptyKind = resolveMobileProjectsEmptyState({
+      shownCount: filteredList.length,
+      query: q,
+      matchedLooseCount: matchedLoose.length,
+      tab,
+      totalProjects: views.length,
+      historyCount: old.length,
+    });
     const showButlerBar: boolean = Boolean(snap.butler_key) && !historyOnly && (!q || matchedLoose.length > 0);
     const hasSettingsDot: boolean = pend.total > 0 || Boolean(upMark);
     const settingsAria: string = hasSettingsDot
@@ -929,7 +940,7 @@ const ProjectsPage: React.FC = () => {
                 scroller={mobileScrollRef}
                 estimate={estimateCard}
                 keyOf={(entry) => entry.view.p.key}
-                gap={10}
+                gap={12}
                 className="m-proj-virt"
                 min={12}
                 overscan={4}
@@ -951,17 +962,15 @@ const ProjectsPage: React.FC = () => {
                   )
                 )}
               />
-            ) : q ? (
-              matchedLoose.length === 0 ? (
-                <div className="m-lobby-empty" data-testid="projects-search-empty">
-                  <b>没有找到匹配的专项或话题</b>
-                  <span>换个关键词或 T 号试试。</span>
-                  <div className="m-empty-acts">
-                    <button type="button" className="btn m-empty-cta" onClick={() => setQuery('')}>清空搜索</button>
-                  </div>
+            ) : emptyKind === 'search' ? (
+              <div className="m-lobby-empty" data-testid="projects-search-empty">
+                <b>没有找到匹配的专项或话题</b>
+                <span>换个关键词或 T 号试试。</span>
+                <div className="m-empty-acts">
+                  <button type="button" className="btn m-empty-cta" onClick={() => setQuery('')}>清空搜索</button>
                 </div>
-              ) : null
-            ) : historyOnly ? (
+              </div>
+            ) : emptyKind === 'history' ? (
               <div className="m-lobby-empty" data-testid="projects-history-empty">
                 <b>当前没有历史专项</b>
                 <span>已结束或暂停的专项会归类到这里。</span>
@@ -969,7 +978,7 @@ const ProjectsPage: React.FC = () => {
                   <button type="button" className="btn m-empty-cta" onClick={() => setTab('all')}>查看活跃专项</button>
                 </div>
               </div>
-            ) : activeOnly ? (
+            ) : emptyKind === 'attention' ? (
               <div className="m-lobby-empty" data-testid="projects-active-empty">
                 <b>现在没有要处理的专项</b>
                 <span>有待拍板、停住或新结果的专项会排在这里。</span>
@@ -977,7 +986,25 @@ const ProjectsPage: React.FC = () => {
                   <button type="button" className="btn m-empty-cta" onClick={() => setTab('all')}>查看活跃专项</button>
                 </div>
               </div>
-            ) : (
+            ) : emptyKind === 'quiet-only' ? (
+              <div className="m-lobby-empty" data-testid="projects-quiet-empty">
+                <b>近 {QUIET_DAYS} 天没有活跃的专项</b>
+                <span>已有 {old.length} 个专项已结束或超过 {QUIET_DAYS} 天未活动，都收在「历史」里。</span>
+                <div className="m-empty-acts">
+                  <button
+                    type="button"
+                    className="btn pri m-empty-cta"
+                    data-testid="projects-empty-view-history"
+                    onClick={() => setTab('history')}
+                  >
+                    查看历史专项（{old.length}）
+                  </button>
+                  <Link to="/butler" className="btn m-empty-cta" data-testid="projects-empty-butler">
+                    找管家建专项
+                  </Link>
+                </div>
+              </div>
+            ) : emptyKind === 'truly-empty' ? (
               <div className="m-lobby-empty" data-testid="projects-empty">
                 <b>还没有专项</b>
                 <span>向管家交代长期任务，会自动建立专项并配一位负责人。</span>
@@ -987,7 +1014,7 @@ const ProjectsPage: React.FC = () => {
                   </Link>
                 </div>
               </div>
-            )}
+            ) : null}
           </div>
         </div>
       </div>

@@ -29,7 +29,8 @@ import { computeMobileBoardCounts } from './mobileLobby';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { Dot, useTick } from './ui';
 import { pref, setPref, topicNumberOf, type ToneKey } from './lib';
-import { openQuestionKeys, selectTopicView } from './topicSelectors';
+import { asks } from './projectData';
+import { openQuestionKeys, selectRunningTopics, selectTopicView } from './topicSelectors';
 import { sinceWords } from './statusGroups';
 import {
   catalogRowToListRow,
@@ -269,7 +270,7 @@ const Section: React.FC<{
           </span>
         ) : null}
       </div>
-      {s.rows.length ? renderRows(s.rows) : (
+      {s.rows.length ? renderRows(s.rows) : phone ? (
         <div className="tl-empty-box">
           <p className="tl-empty">
             {emptyText ?? (
@@ -291,6 +292,20 @@ const Section: React.FC<{
             </div>
           ) : null}
         </div>
+      ) : (
+        <p className="tl-empty">
+          {emptyText ?? (
+            s.key === 'act'
+              ? '没有要你处理的'
+              : s.key === 'running'
+                ? '现在没有在做的'
+                : s.key === 'found'
+                  ? '没有找到匹配的话题'
+                  : s.key === 'group'
+                    ? '这个群里还没有话题'
+                    : '还没有话题。在大厅跟管家说一句要做的事，或在飞书里发给 Covey'
+          )}
+        </p>
       )}
     </section>
   );
@@ -569,16 +584,17 @@ const TopicsPage: React.FC = () => {
 
   if (!group && scope === 'butler') return <Navigate to="/butler" replace />;
   if (!data) return null;
-  const mc = computeMobileBoardCounts(data, now, live, tidy);
-  const a = mc.asks;
   const qKeys: Set<string> = openQuestionKeys(data);
-  const running: SnapshotTopic[] = mc.running;
+  const mc = desktop ? null : computeMobileBoardCounts(data, now, live, tidy);
+  const foundDesktop = desktop ? asks(data, now, tidy) : null;
+  const a = mc ? mc.asks : (live ? foundDesktop! : { ...foundDesktop!, stuck: [] });
+  const running: SnapshotTopic[] = mc ? mc.running : selectRunningTopics(data, { qKeys, now, live });
   const toneFor = (t: SnapshotTopic): ToneKey => selectTopicView(t, { qKeys, now, live }).tone;
   const wordFor = (t: SnapshotTopic): string => selectTopicView(t, { qKeys, now, live }).word;
-  // 电脑上这一页照旧平铺、按最近（侧栏已经按专项分好了）；计数与首页、底栏共享 computeMobileBoardCounts 口径
+  // 电脑上这一页保持原有平铺与口径不变；手机端与首页、底栏共享 computeMobileBoardCounts 口径
   const shape: ListShape = desktop
-    ? { unread: mc.unread }
-    : { layout, sort, projectOrder: order.projects, unread: mc.unread };
+    ? {}
+    : { layout, sort, projectOrder: order.projects, unread: mc!.unread };
   const view = topicsView(data, a, running, filter, query, toneFor, wordFor, group, shape);
   // 搜索态合并近期与更早命中进同一组（近期在前、更早在后，不单列历史分组）
   const sections: ListSection[] = q && view.sections.length === 1 && view.sections[0].key === 'found'

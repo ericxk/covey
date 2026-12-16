@@ -427,3 +427,46 @@ test('删除 butlerToLeadCte 后：现网规模大过程文本下 scope=lead 不
     await pg.close();
   }
 });
+
+test('SnapshotReads：topic_catalog 缺表降级后不永久锁死，建表且过重试窗自动恢复 older_topic_count', async () => {
+  const { pg, db } = await makeLegacyDb();
+  try {
+    const nowS = Math.floor(Date.now() / 1000);
+    await pg.query("INSERT INTO sync_state(name, value) VALUES ('last_sync', to_jsonb($1::double precision))", [nowS]);
+    await pg.query(
+      "INSERT INTO projects(key, title, status, updated_at, data) VALUES ('p1', '老库专项', '在做', $1, $2::jsonb)",
+      [nowS, JSON.stringify({ title: '老库专项', status: '在做', goal: '', topic_keys: ['t1'], memory: [], library: [] })],
+    );
+    await pg.query(
+      "INSERT INTO topics(key, project_key, title, state, updated_at, data) VALUES ('t1', 'p1', '近期话题', '在做', $1, $2::jsonb)",
+      [nowS, JSON.stringify({ title: '近期话题', state: '在做', kind: 'topic', number: 10 })],
+    );
+
+    const snaps = new SnapshotReads(db);
+    // 1. 缺 topic_catalog 时平滑降级，不报错且无 older_topic_count
+    const before = await snaps.snapshotFor(null, { compact: true });
+    assert.equal(before.projects[0]?.older_topic_count, undefined);
+
+    // 2. 迁移建表后，模拟重试窗口已过（不重启服务）即自动恢复统计 older_topic_count
+    await pg.exec(`
+      CREATE TABLE topic_catalog (
+        key TEXT PRIMARY KEY,
+        project_key TEXT,
+        number INTEGER,
+        title TEXT NOT NULL,
+        essence TEXT NOT NULL DEFAULT '',
+        at DOUBLE PRECISION NOT NULL,
+        chat TEXT NOT NULL DEFAULT ''
+      );
+    `);
+    await pg.query(
+      "INSERT INTO topic_catalog(key, project_key, number, title, at) VALUES ('old-1', 'p1', 1, '更早话题一', $1), ('old-2', 'p1', 2, '更早话题二', $2), ('t1', 'p1', 10, '近期话题', $3)",
+      [nowS - 99999, nowS - 88888, nowS],
+    );
+    snaps.catalogMissingAt = Date.now() - 11 * 60_000;
+    const after = await snaps.snapshotFor(null, { compact: true });
+    assert.equal(after.projects[0]?.older_topic_count, 2, '过重试窗后同一进程自动恢复更早话题计数，且不重复计入已在 topics 表里的 t1');
+  } finally {
+    await pg.close();
+  }
+});

@@ -1135,13 +1135,13 @@ class AppFeelTest(unittest.TestCase):
 
     def test_a_topic_page_on_a_phone_has_no_tab_bar(self):
         shell = shell_tsx()
-        # 手机端仅一级「消息」(`/lobby`) 与「看板」(`/`) 展示底部两标签，二级会话页纯净全屏无底栏
+        # 手机端仅一级「首页」(`/`) 与「专项」(`/projects`) 展示底部两标签，二级会话与话题页纯净全屏无底栏
         self.assertNotIn("nb-tabs", shell)
         self.assertIn("const hideTabs: boolean = desktop || hidePhoneTabs(loc.pathname);", shell)
         self.assertIn("{!desktop && !hideTabs ? <TabBar /> : null}", shell)
         motion = (self.WEB_CV / "pageMotion.ts").read_text(encoding="utf-8")
         self.assertIn("export const hidePhoneTabs = (pathname: string): boolean => isSecond(pathname, true);", motion)
-        self.assertIn("const PHONE_SECOND = /^\\/(settings\\/[^/]+|settings|butler|activity|topics|projects|apps|docs|schedules|search|new)(?=\\/|$)/u;", motion)
+        self.assertIn("const PHONE_SECOND = /^\\/(settings\\/[^/]+|settings|butler|activity|topics|apps|docs|schedules|search|new)(?=\\/|$)/u;", motion)
         for name in ("Shell.tsx", "TabBar.tsx", "base-shell.css", "m/mobile-v4.css"):
             text = (self.WEB_CV / name).read_text(encoding="utf-8")
             for gone in ("--badge-lift", "usePlatformBadge", "paddingRight"):
@@ -1237,12 +1237,12 @@ class PhoneNavTest(unittest.TestCase):
             self.assertNotIn(".nb-tabs", self.read(css_name), css_name)
         tab_bar = self.read("TabBar.tsx")
         self.assertIn('data-testid="mobile-tabbar"', tab_bar)
-        self.assertIn('testId="tab-lobby"', tab_bar)
-        self.assertIn('testId="tab-board"', tab_bar)
+        self.assertIn('testId="tab-home"', tab_bar)
+        self.assertIn('testId="tab-projects"', tab_bar)
         self.assertIn("computeMobileBoardCounts", tab_bar)
         lobby = self.read("MobileLobbyPage.tsx")
         for marker in ('data-testid="mobile-lobby"', 'data-testid="mobile-new-topic"', 'data-testid="mobile-settings-btn"',
-                       'data-testid="lobby-go-board"', 'data-testid="lobby-pinned"', 'data-testid="lobby-feed"'):
+                       'data-testid="mobile-home-quick-strip"', 'data-testid="lobby-pinned"', 'data-testid="lobby-feed"'):
             with self.subTest(marker=marker):
                 self.assertIn(marker, lobby)
         self.assertNotIn("<kbd>Esc</kbd>", lobby)
@@ -1815,7 +1815,8 @@ class ProjectBriefSchemeATest(unittest.TestCase):
 
     def test_unified_three_tabs_and_rail_redirect(self):
         project = self.read("ProjectPage.tsx")
-        self.assertIn("type View = 'chat' | 'brief' | 'memory';", project)
+        self.assertIn("type View = 'topics' | 'chat' | 'brief' | 'memory';", project)
+        self.assertIn("type DesktopTabView = 'chat' | 'brief' | 'memory';", project)
         self.assertIn("['chat', '', '对话']", project)
         self.assertIn("['brief', '/brief', '简报']", project)
         self.assertIn("['memory', '/memory', '记忆']", project)
@@ -2121,7 +2122,7 @@ class WorkbenchAppsChatTest(unittest.TestCase):
             self.assertIn(marker, sidebar)
 
         lobby = self.read("MobileLobbyPage.tsx")
-        for marker in ("<MobileAppsStrip />", 'data-testid="mobile-apps-strip"', 'data-testid="mobile-apps-all-btn"', 'data-testid="mobile-apps-sheet"'):
+        for marker in ("<HomeQuickStrip", 'data-testid="mobile-home-quick-strip"', 'data-testid="mobile-apps-all-btn"', 'data-testid="mobile-apps-sheet"'):
             self.assertIn(marker, lobby)
 
         # U47 手机底栏严格保持两标签

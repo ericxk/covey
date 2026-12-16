@@ -45,6 +45,7 @@ export const ProjectTopicsView: React.FC<{
   project: SnapshotProject;
   topics: readonly SnapshotTopic[];
   qKeys: ReadonlySet<string>;
+  stoppedKeys: ReadonlySet<string>;
   live: boolean;
   desktop: boolean;
   canNewHere: boolean;
@@ -56,6 +57,7 @@ export const ProjectTopicsView: React.FC<{
   project,
   topics,
   qKeys,
+  stoppedKeys,
   live,
   desktop,
   canNewHere,
@@ -70,7 +72,7 @@ export const ProjectTopicsView: React.FC<{
   const [query, setQuery] = useState<string>('');
 
   const items: ProjTopicItem[] = useMemo(() => {
-    const opts = { qKeys, now, live };
+    const opts = { qKeys, stoppedKeys, now, live };
     const sorted: SnapshotTopic[] = [...topics].sort((a: SnapshotTopic, b: SnapshotTopic) => (
       compareTopicsByViewStatus(a, b, opts) || compareTopicsByRecent(a, b, opts)
     ));
@@ -81,7 +83,7 @@ export const ProjectTopicsView: React.FC<{
       const preview: string = [gt, body].filter(Boolean).join(' · ');
       return { topic, view, preview };
     });
-  }, [topics, qKeys, now, live]);
+  }, [topics, qKeys, stoppedKeys, now, live]);
 
   const filterCounts = useMemo(() => {
     let act = 0;
@@ -172,26 +174,36 @@ export const ProjectTopicsView: React.FC<{
   return (
     <div ref={scrollerRef} className="scroll m-pjt-page" data-testid="project-topics-page">
       <div className="m-pjt-ctrl">
-        {showSearch ? (
-          <div className="m-proj-search">
-            <Search aria-hidden="true" />
-            <input
-              type="search"
-              value={query}
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQuery(e.target.value)}
-              placeholder="搜本专项话题或 T 号"
-              aria-label="搜索本专项话题"
-              data-testid="project-topics-search"
-            />
-            {query ? (
-              <button
-                type="button"
-                className="m-proj-search-x"
-                aria-label="清空搜索"
-                onClick={() => setQuery('')}
-              >
-                <X aria-hidden="true" />
-              </button>
+        {showSearch || canNewHere ? (
+          <div className={`m-pjt-toprow${showSearch ? '' : ' is-btn-only'}`}>
+            {showSearch ? (
+              <div className="m-proj-search m-pjt-search">
+                <Search aria-hidden="true" />
+                <input
+                  type="search"
+                  value={query}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQuery(e.target.value)}
+                  placeholder="搜本专项话题或 T 号"
+                  aria-label="搜索本专项话题"
+                  data-testid="project-topics-search"
+                />
+                {query ? (
+                  <button
+                    type="button"
+                    className="m-proj-search-x"
+                    aria-label="清空搜索"
+                    onClick={() => setQuery('')}
+                  >
+                    <X aria-hidden="true" />
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+            {canNewHere ? (
+              <Link to={newTo} className="btn pri m-pjt-new" data-testid="project-topics-new-btn">
+                <Plus aria-hidden="true" />
+                <span>开新话题</span>
+              </Link>
             ) : null}
           </div>
         ) : null}
@@ -216,12 +228,6 @@ export const ProjectTopicsView: React.FC<{
               );
             })}
           </div>
-          {canNewHere ? (
-            <Link to={newTo} className="btn pri m-pjt-new" data-testid="project-topics-new-btn">
-              <Plus aria-hidden="true" />
-              <span>开新话题</span>
-            </Link>
-          ) : null}
         </div>
       </div>
 
@@ -238,7 +244,7 @@ export const ProjectTopicsView: React.FC<{
             overscan={6}
             row={renderTopicRow}
           />
-        ) : !showOlderBlock || olderRows.length === 0 ? (
+        ) : !showOlderBlock || (olderKnownTotal === 0 && olderRows.length === 0) ? (
           <div className="m-lobby-empty" data-testid="project-topics-empty">
             <b>{trimmedQuery ? '没有找到匹配的话题' : filter === 'all' ? '这个专项还没有话题' : '当前筛选下没有话题'}</b>
             <span>

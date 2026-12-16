@@ -11,6 +11,7 @@ import { shortTime } from './format';
 import { Conversation, useReadonlyStop } from './Conversation';
 import { Head } from './Shell';
 import { MobileOfflineSlot } from './OfflineBar';
+import { formatTopicRulesSub } from './mobileLobby';
 import { clearInvalidLastWorkPath, makeWorkTab } from './workTabs';
 import { focusedPaneOf, openBrowserTabBeside, paneTargetPath, setWorkTabTitle } from './splitLayout';
 import { Pill } from './ui';
@@ -151,8 +152,8 @@ const TopicHead: React.FC<{
   const [moveQuery, setMoveQuery] = useState<string>('');
   const topicKey: string = t?.key ?? '';
   const overlayOps = useTopicOverlayOps(topicKey);
-  // 手机端按需拉取话题规矩：仅打开「⋯」抽屉时请求，不在每次进入话题页时多发一条接口
-  const v43 = useV43TopicEntries(topicKey, !desktop && moreOpen);
+  // 手机端进入话题即拉取话题规矩（接口带缓存），保证页头「⋯」角标与桌面口径一致计入规矩数
+  const v43 = useV43TopicEntries(topicKey, !desktop);
   const ruleCount: number = useMemo(() => (Array.isArray(v43) ? briefOf(v43).total : 0), [v43]);
   const rounds: Round[] = useMemo(() => (moreOpen && !desktop ? groupRounds(turns, t?.round ?? 0).filter((r: Round) => !r.event) : []), [moreOpen, desktop, turns, t?.round]);
   const proj: SnapshotProject | undefined = t?.project_key ? snap?.projects.find((p: SnapshotProject) => p.key === t.project_key) : undefined;
@@ -706,7 +707,7 @@ const TopicHead: React.FC<{
               <BookOpen aria-hidden="true" />
               <span className="tm-item-tx">
                 <span>这个话题的规矩</span>
-                <span className="tm-item-sub">{ruleCount > 0 ? `已生效 ${ruleCount} 条` : '当前还没有针对这个话题记下的规矩'}</span>
+                <span className="tm-item-sub" data-testid="topic-more-rules-sub">{formatTopicRulesSub(v43, ruleCount)}</span>
               </span>
               {ruleCount > 0 ? <span className="tm-item-val short">{ruleCount}</span> : null}
             </Link>
