@@ -18,7 +18,7 @@ from covey.app.channels.plain_presenter import (
 from covey.app.turns import answer_cards, saved_send
 from covey.app.turns.outbox import PAUSED_REASON, needs_question, record_attempt
 from covey.cards.relay_card import STOPPED
-from covey.core import placement
+from covey.core import agent_command, placement
 from covey.core.checkpoint import (checkpoint_reply_display, normalize_questions, question_summary, read_checkpoint,
                                   release_user_wait)
 from covey.core.jobs import saved_job as rebuilt_job
@@ -122,7 +122,7 @@ class Redelivery:
     def _start_missing_artifacts(self, ctx, saved_job, record) -> None:
         """Start cloud-space artifact upload after redelivery if the failed initial delivery never started one."""
         artifacts = getattr(self, "artifacts", None)
-        if artifacts is None or not drive_paths(record):
+        if artifacts is None or not drive_paths(record) or agent_command.web_reply(record) == agent_command.PAGE:
             return
         voice = getattr(artifacts, "voice", None)
         if voice is not None and answer_cards.ledger_of(ctx.state_dir, record, voice) is not None:
@@ -148,6 +148,8 @@ class Redelivery:
                 waiting = needs_question(record)
                 if record.get('delivery_ok') is True:
                     sent = True
+                elif agent_command.web_reply(record) == agent_command.PAGE:
+                    sent = True  # A page's turn on a 直答话题 opened outside: its reply is on the page, never sent to that chat.
                 elif is_external_channel(record, delivery_ctx):
                     if isolated and (waiting or outcome.job_status != "done"):
                         # Isolated external sessions never send intermediate drafts, questions, or failure text back.
@@ -228,7 +230,9 @@ class Redelivery:
                     paused_key = paused_question_delivery_key(
                         self.harness.spec.idempotency_prefix, current["key"], current["paused_question_delivery"]
                     )
-                    if is_external_channel(current, delivery_ctx):
+                    if agent_command.web_reply(current) == agent_command.PAGE:
+                        sent = True  # On the page alone (redeliver_verified_result).
+                    elif is_external_channel(current, delivery_ctx):
                         if is_isolated_external(self.runtime, current, delivery_ctx):
                             sent = True
                         else:
@@ -323,7 +327,9 @@ class Redelivery:
         set_failure(None)
         if not sent:
             execution_hint = record.get("execution_status") or "done"
-            if is_external_channel(record, delivery_ctx):
+            if agent_command.web_reply(record) == agent_command.PAGE:
+                sent = True  # On the page alone (redeliver_verified_result).
+            elif is_external_channel(record, delivery_ctx):
                 isolated = is_isolated_external(self.runtime, record, delivery_ctx)
                 if isolated and execution_hint != "done":
                     sent = True

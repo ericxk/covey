@@ -67,7 +67,7 @@ from covey.app.panels import group_context
 from covey.app.project import project_context, project_loop
 from covey.app.nodes import devices as device_turns
 from covey.app.steer import source_watch
-from covey.core import device_reap, inbound_ledger, placement, storage_watch, turn_words
+from covey.core import agent_command, device_reap, inbound_ledger, placement, storage_watch, turn_words
 from covey.core.run_dir import run_dir
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 from covey.core.jobs import context_for_job, find_job_record, job_key, record_bridge_job_state, recover_stale_jobs
@@ -242,7 +242,8 @@ class BridgeApp:
                                          self.key("unexpected", job.message_id), voice=self.voice)
                 from covey.app.turns import saved_send
                 saved_send.settle_plain_reaction(self.runtime, target, job, status="failed")
-            elif not is_external_channel(job, target):
+            elif not is_external_channel(job, target) and agent_command.web_reply(job) != agent_command.PAGE:
+                # Not into the chat of a 直答话题 opened outside for a page's turn there (v106): the page shows it.
                 self.messenger.reply(reply_ctx, job.chat_id, message,
                                      self.key("unexpected", job.message_id), voice=self.voice)
             self.controls.settle_relay(target, find_job_record(target.state_dir, job_key(job.message_id, job.job_id)) or {},

@@ -68,6 +68,7 @@ import {
   type TopicConfig,
   type TopicChat,
   type TopicGist,
+  type TopicOutside,
   type TopicProgress,
   type TopicRepo,
   type TurnHandover,
@@ -1006,10 +1007,15 @@ export function opsOf(v: unknown): string[] | undefined {
   return v.filter((x: unknown): x is string => typeof x === 'string' && x.length > 0 && x.length <= 40).slice(0, 40);
 }
 
-/** v95 插件会话里开的直答话题：那个会话的名字（最多 120 字）；不是对象就当没给 */
-export function outsideOf(v: unknown): { title: string } | undefined {
+/** v95 插件会话里开的直答话题：那个会话的名字（最多 120 字）；v106 多是群还是私聊（chat_type，只认 group、p2p）和那个会话此刻
+ * 能不能发回去（can_reply_external，只认布尔）；认不得的键不带。不是对象就当没给 */
+export function outsideOf(v: unknown): TopicOutside | undefined {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
-  return { title: Array.from(str((v as Record<string, unknown>).title)).slice(0, 120).join('') };
+  const d: Record<string, unknown> = v as Record<string, unknown>;
+  const out: TopicOutside = { title: Array.from(str(d.title)).slice(0, 120).join('') };
+  if (d.chat_type === 'group' || d.chat_type === 'p2p') out.chat_type = d.chat_type;
+  if (typeof d.can_reply_external === 'boolean') out.can_reply_external = d.can_reply_external;
+  return out;
 }
 
 /** v62 话题的 Harness 能做什么：只留 HARNESS_ACTIONS 里认得的键（新 Covey 多出来的新功能这一版不认，不画），去重、照原顺序；

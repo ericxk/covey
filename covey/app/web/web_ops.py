@@ -129,7 +129,7 @@ from covey.app.web import (web_artifacts, web_files, web_history_search, web_im_
                            web_plugins, web_quota, web_report_dm, web_turns)
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import BACKUP, STOP_AUTO_RETRY
-from covey.core import agent_command, bg, board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
+from covey.core import agent_command, bg, board_read, by_line, channel_ids, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
 from covey.core import autonomy_scope, avatars, night_auto_advance, spaces, timing, topic_pins
 from covey.core import worker_failover as pool_rules
 from covey.core.attachments import message_words, parse_attachment_block, split_message_words
@@ -448,19 +448,22 @@ class Ops:
 
     def chat_for(self, state, chat, kind, row) -> str:
         """The chat the operation ``kind`` on ``row``'s topic runs in: the private chat ``chat``, or the group of a group's topic the page
-        shows (data contract v61, ``shown``), where every operation runs as it would on one of the chat's, or, for the few kinds of
-        OUTSIDE_TOPIC_OPS (core/web_sync.py), the chat of a 直答话题 opened outside the owner's chats (v95). ``chat`` for a row without a
-        topic, a topic of the chat, or one of a group the page does not show (the operation then refuses it as ever). With no group
-        shown its topic.json is read here only for those few kinds on a topic the page fetched (or is fetching)."""
+        shows (data contract v61, ``shown``), where every operation runs as it would on one of the chat's, or, for the kinds of
+        OUTSIDE_TOPIC_OPS (core/web_sync.py), the chat of a 直答话题 opened outside the owner's chats (v95, all but two kinds since
+        v106). ``chat`` for a row without a topic, a topic of the chat, or one of a group the page does not show (the operation then
+        refuses it as ever). With no group shown its topic.json is read here only for those kinds on a topic the page keeps
+        (core/web_sync.py on_page) or is fetching."""
         topic = str(row.get("topic_key") or "")
+        target_room = ""
         if kind == "say" and isinstance(row.get("payload"), dict):
             target_room = str(row["payload"].get("target_room") or "").strip()
             if target_room.startswith("topic:"):
                 topic = target_room[len("topic:"):]
         if (kind in web_sync.OUTSIDE_TOPIC_OPS and TOPIC_ID.fullmatch(topic)
-                and (kind == "topic_fetch" or topic in web_sync.fetched(state, time.time()))):
-            # A 直答话题 opened outside the owner's chats, which the page only shows once fetched: looked at and stopped in its
-            # own chat; every other op stays in ``chat``, where it does not find the topic and refuses.
+                and (not target_room or target_room.startswith("topic:"))
+                and (kind == "topic_fetch" or topic in web_sync.on_page(state, time.time()))):
+            # A 直答话题 opened outside the owner's chats, which the page only shows once fetched (or pinned there): every op the
+            # page has on it runs in its own chat (v106). A say to the butler or a lead from its page stays in ``chat``.
             outside = agent_command.outside_chat(read_object(topic_file(state, topic)))
             if outside:
                 return outside
@@ -543,10 +546,19 @@ class Ops:
             raise ValueError("话是空的")
         if len(text) > SAY_CHARS:
             raise ValueError(f"话太长（超过 {SAY_CHARS} 字）")
+        reply_external = payload.get("reply_external", False)
+        if not isinstance(reply_external, bool):
+            raise ValueError("reply_external 要是布尔")
+        # A 直答话题 opened outside the owner's chats (chat_for gave its chat, data contract v106): a turn the page starts there keeps
+        # its reply on the page unless the owner asked for it to go back (core/agent_command.py WEB_REPLY).
+        web_reply = ((agent_command.EXTERNAL if reply_external else agent_command.PAGE)
+                     if channel_ids.EXTERNAL_CHAT_ID.fullmatch(chat) else "")
         resolved_room = self._resolve_target_room(state, chat, payload)
         if resolved_room is not None:
             topic = resolved_room
         if self.collaborating(topic, payload):
+            if web_reply:
+                raise ValueError("插件会话里开的直答话题不能拉别人一起协作，直接对它说")
             return self.say_collab(state, chat, {**row, "topic_key": topic}, payload)
         if resolved_room is None:
             topic = self.aimed(topic, payload)
@@ -587,6 +599,10 @@ class Ops:
         live = target_live if target_live is not None else supplement_target_of(
             self.runtime.jobs.topic_jobs(topic, chat), steering.steer_stage)
         steers = delivery != "queue" and live is not None and steering.steer_stage(live) != "paused"
+        # Words whose reply goes elsewhere than the running task's (kept on the page, or sent back to that chat) are a turn of
+        # their own after it: merged in, the owner's words would go out with an answer he kept on the page, or his answer stay on it.
+        apart = steers and bool(web_reply) and (agent_command.web_reply(live) == agent_command.PAGE) != (web_reply == agent_command.PAGE)
+        steers = steers and not apart
         # Words that will be a turn of their own are checked before anything is done for them: a turn the topic's model
         # settings refuse fails here with why (the model, the budget, the budgets it has), and leaves no history line, no
         # project receipt and no attachment in the project's library behind. Not said in Feishu (Submission.refuse).
@@ -616,6 +632,7 @@ class Ops:
                     "topic": True,
                     **({"sender_id": owner} if owner else {}),
                     **({"address": projects.LEAD_ALIAS_PREFIX + str(lead["id"])} if lead else {}),
+                    **({agent_command.WEB_REPLY: web_reply} if web_reply else {}),
                 }
                 saved = steering.deliver_steer(where, live, prompt, message, shown=text,
                                                asked=message_words(text), requeue=requeue)
@@ -639,7 +656,8 @@ class Ops:
             **({"sender_id": owner} if owner else {}),
             **({"source_op": op_id} if op_id else {}),
         })
-        queued = app.submission.enqueue_chat_job(where, text, chat, message, prompt_content=prompt, sender_id=owner)
+        queued = app.submission.enqueue_chat_job(where, text, chat, message, prompt_content=prompt, sender_id=owner,
+                                                 web_reply=web_reply)
         if queued is not None:
             _stamp_job_source_op(state, message, op_id)
         inbound_ledger.note(state, message, "job" if queued is not None else "not_queued", topic_id=topic,
@@ -648,6 +666,10 @@ class Ops:
             raise ValueError("话题现在排不上这一轮，话已记进历史但没有开始")
         if delivery == "queue" and asking:
             return "话题正在等你回答问题，已排到待执行队列，将在答完问题后按顺序执行"
+        if apart:
+            return (f"在做的任务 #{live.job_id} 的回复会发回原会话，这条只留在网页，没有并进去，排在它后面单独执行"
+                    if web_reply == agent_command.PAGE else
+                    f"在做的任务 #{live.job_id} 的回复只留在网页，这条要发回原会话，没有并进去，排在它后面单独执行")
         if delivery == "queue" and live is not None and steering.steer_stage(live) != "ended":
             ahead = getattr(queued, "steer_target_job_id", 0) or getattr(live, "job_id", 0)
             return f"已排到下一轮，将在 #{ahead} 结束后执行" if ahead else "已排到下一轮"
@@ -1428,15 +1450,16 @@ class Ops:
     def topic_autonomy(self, state, chat, row, payload) -> str:
         """话题的托管设置 (v102): ``mode`` 跟随 (inherit), 停托 (manual) or a level of its own (``confirm`` true for 信任), by the
         owner on one of the topics of the private chat (as ``topic_move``: a group's topic ``chat`` is the group's) that 托管
-        may take (not the butler's, a lead's, 代答, retired or a 直答话题)."""
+        may take (not the butler's, a lead's, 代答, retired or a 直答话题: one opened outside the owner's chats, in its own chat since
+        v106, is told so as the owner's own are)."""
         if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
             raise ValueError("只有机器人的使用者能改话题的托管设置")
         topic = str(row.get("topic_key") or "")
         if not TOPIC_ID.fullmatch(topic):
             raise ValueError("没有话题编号")
-        if chat != self.runtime.access.owner_space():
-            raise ValueError("群里的话题不能单独设托管")
         data = read_object(topic_file(state, topic))
+        if chat != self.runtime.access.owner_space() and agent_command.outside_chat(data) != chat:
+            raise ValueError("群里的话题不能单独设托管")
         if not data or data.get("chat_id") != chat:
             raise ValueError("这个话题不认识，或不在你的私聊里")
         never = autonomy_scope.excluded(topic, data)
@@ -2874,7 +2897,8 @@ class Ops:
         if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
             raise ValueError("只有机器人的使用者能停掉长命令")
         owner = self.runtime.access.owner_space()
-        if not owner or chat != owner:
+        # A 直答话题 opened outside the owner's chats runs its 长命令 as the owner's do (v106: in its own chat, Ops.chat_for).
+        if not owner or (chat != owner and agent_command.outside_chat(read_object(topic_file(state, topic))) != chat):
             raise ValueError("只有用户私聊里的话题能停掉长命令")
         self.topic(state, chat, topic)
         result = bg_commands.stop_command(state, topic, bg_id, log=self.runtime.log)

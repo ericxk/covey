@@ -10,7 +10,7 @@ import threading
 import time
 from typing import Any, Literal
 
-from covey.core import ask_kinds, channel_ids
+from covey.core import agent_command, ask_kinds, channel_ids
 from covey.core.channels import (
     ChannelAdapter,
     ChannelCapabilities,
@@ -432,7 +432,11 @@ def _read_attr(obj: Any, name: str) -> str:
 
 
 def is_external_channel(target_obj: Any, ctx: Any = None) -> str:
-    """Return the external plain-text channel slug for ``target_obj``/``ctx``, or '' for Feishu/web."""
+    """Return the external plain-text channel slug for ``target_obj``/``ctx``, or '' for Feishu/web. '' too for a turn the web
+    page started in an outside 直答话题 whose reply stays on the page (core/agent_command.py PAGE): it is delivered as a pure-web
+    turn is, its saved reply and the topic's history alone, nothing sent to that chat."""
+    if agent_command.web_reply(target_obj) == agent_command.PAGE:
+        return ""
     explicit = _read_attr(target_obj, "reply_channel")
     if not explicit and ctx is not None:
         ctx_ch = _read_attr(ctx, "channel")
@@ -543,7 +547,13 @@ def external_session_meta(
 
 
 def is_isolated_external(runtime: Any, target_obj: Any = None, ctx: Any = None) -> bool:
-    """Return True when ``target_obj``/``ctx`` belongs to an isolated external channel conversation."""
+    """Return True when ``target_obj``/``ctx`` belongs to an isolated external channel conversation. A turn the web page
+    started whose reply goes back to that chat (core/agent_command.py EXTERNAL) always does, whatever the session: only its
+    finished answer goes there, its failure, stop or question to the owner alone. One whose reply stays on the page never
+    does (it is not delivered there at all, ``is_external_channel``)."""
+    found = agent_command.web_reply(target_obj)
+    if found:
+        return found == agent_command.EXTERNAL
     meta = external_session_meta(getattr(ctx, "state_dir", None), target_obj, ctx, runtime)
     return bool(meta.get("isolated"))
 
@@ -648,7 +658,10 @@ def resolve_plain_channel(
     target_obj: Any,
     ctx: Any = None,
 ) -> tuple[ChannelAdapter, ChannelTarget] | None:
-    """Resolve ``(adapter, target)`` when ``target_obj``/``ctx`` targets a registered plain-text channel."""
+    """Resolve ``(adapter, target)`` when ``target_obj``/``ctx`` targets a registered plain-text channel. None for a page's turn
+    on a 直答话题 opened outside whose reply stays on the page (core/agent_command.py PAGE): nothing of it goes to that chat."""
+    if agent_command.web_reply(target_obj) == agent_command.PAGE:
+        return None
     saved = _topic_external_session(getattr(ctx, "state_dir", None), target_obj, ctx)
     channel_id = is_external_channel(target_obj, ctx) or str(saved.get("channel") or "").strip()
     if not channel_id or channel_id in (channel_ids.FEISHU, channel_ids.WEB):
@@ -682,6 +695,8 @@ def resolve_plain_channel(
         if not account:
             account = cached_acct
     reply_to = _read_attr(target_obj, "reply_to_message_id") or _read_attr(ctx, "reply_to_message_id")
+    if channel_ids.WEB_MESSAGE_ID.fullmatch(reply_to):
+        reply_to = ""  # The web page's words (a turn it started): no message of the plugin's chat to quote; sent as a new one.
     target = ChannelTarget(
         channel=channel_id,
         account_id=account,

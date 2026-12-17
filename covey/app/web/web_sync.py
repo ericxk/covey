@@ -60,8 +60,8 @@ from covey.app.web.web_push_client import Client, SmoothPacer, WebError
 from covey.app.turns import worker_failover
 from covey.cards.settings_rows import (BACKUP_EFFORT, BACKUP_HARNESS, BACKUP_MODEL, BACKUP_PROVIDER, BACKUP_RESTORE,
                                         EFFORT, HARNESS, MODEL, PROVIDER, WORKER_BACKUP_RESTORE)
-from covey.core import (avatars, board_read, file_cache, model_names, night_auto_advance, notes, projects, spaces, store, topic_gist,
-                        topic_pins, web_sync)
+from covey.core import (agent_command, avatars, board_read, channel_ids, file_cache, model_names, night_auto_advance, notes, projects,
+                        spaces, store, topic_gist, topic_pins, web_sync)
 from covey.core.butler import butler_topic_id, enabled as butler_on, is_butler_root
 from covey.core.jobs import topic_job_records
 from covey.core.topics import topic_file, topic_files
@@ -1337,16 +1337,27 @@ class WebSync:
             self.runtime.log(f"web op {kind} seq={seq} follow_up={took * 1000:.0f}ms next={(clock - ran) * 1000:.0f}ms")
 
     def asked_topics(self, tokens, chat) -> set:
-        """The topics of the owner's chat or shown groups the question records ``tokens`` belong to (``heard``)."""
+        """The topics of the owner's chat, shown groups or the outside 直答话题 the page keeps (``kept_outside``) the question records
+        ``tokens`` belong to (``heard``)."""
         state, out = Path(self.env.state_dir), set()
         allowed = {chat, *self.shown_groups()}
         for token in sorted(tokens):
             if not TOKEN.fullmatch(token):
                 continue
             record = read_object(state / "questions" / (token + ".json"))
-            if record.get("chat_id") in allowed and record.get("topic_id"):
+            if record.get("topic_id") and (record.get("chat_id") in allowed or self.kept_outside(record)):
                 out.add(str(record["topic_id"]))
         return out
+
+    def kept_outside(self, record) -> bool:
+        """Whether the question or job ``record`` is of a 直答话题 opened outside the owner's chats that the page keeps (core/web_sync.py
+        on_page), in that topic's own chat: since data contract v106 the page answers and goes on with it as with the owner's."""
+        chat, topic = str(record.get("chat_id") or ""), str(record.get("topic_id") or "")
+        if not channel_ids.EXTERNAL_CHAT_ID.fullmatch(chat) or not topic:
+            return False
+        state = Path(self.env.state_dir)
+        return (topic in web_sync.on_page(state, time.time())
+                and agent_command.outside_chat(read_object(topic_file(state, topic))) == chat)
 
     def touch_hung_now(self) -> set:
         """The topics a touch's read is stuck on (start_over_touch), while the thread of that read lives."""
@@ -3506,7 +3517,8 @@ class WebSync:
             if rec_topic:
                 topic = rec_topic
             allowed = {chat, *self.shown_groups()}
-            if record.get("chat_id") in allowed and rec_topic and (is_restore or record.get("status", "pending") != "pending"):
+            if ((record.get("chat_id") in allowed or self.kept_outside(record)) and rec_topic
+                    and (is_restore or record.get("status", "pending") != "pending")):
                 # Its topic's number and project as Collector.topic_items gives them: a project's lead has no number.
                 found = projects.topic_project(state, rec_topic)
                 lead = found is not None and found.role == projects.LEAD and projects.enabled()

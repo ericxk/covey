@@ -32,11 +32,15 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from covey.core import env as cenv, file_cache
+from covey.core import channel_ids, env as cenv, file_cache, topic_pins
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v105: 发件多 ``history_search``（不带 topic_key、project_key，
+# The data contract this Covey speaks (docs/web.md 数据约定 v106: 插件会话里开的直答话题在网页上能接着说（``OUTSIDE_TOPIC_OPS`` 放开补充、
+# 回答、换配置、恢复、改排队、置顶、改名、托管、笔记、导出和停回看、停长命令），``say`` 多可选布尔 ``reply_external``（缺省 false：
+# 这一轮按私聊的规则跑、回复只留在网页；true：做完了才把回复发回那个会话，失败、停止和问题照旧只给用户本人），话题条目的
+# ``outside`` 多 ``chat_type``（group / p2p）和 ``can_reply_external``（那个渠道此刻能不能发回去）；
+# v105: 发件多 ``history_search``（不带 topic_key、project_key，
 # payload ``{query, project_key?, limit?}``）：搜更早的对话，Bridge 在本机的任务记录和老对话全文索引里按正文搜它留着的每一轮（网页服务端标出库里已有的），
 # 按话题聚合，经回执 ``data`` 返回，带上老轮次搜没搜（``archive``：searched / building / unavailable / none）；单走 ``history-search``
 # 车道、同时最多两条，网页服务端 15 秒没被取走的作废、30 秒内同样的搜索复用；v104: 发件多 ``usage_report_dm``（不带 topic_key、project_key，
@@ -115,7 +119,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 105
+CONTRACT_VERSION = 106
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
@@ -158,9 +162,13 @@ REPORT_FROM = 99
 CATALOG_FROM = 103
 # A group the bot has left (``chat.left``): only local read/organization ops stay allowed on the page.
 LEFT_GROUP_OPS = ("seen", "dismiss", "topic_pin", "topic_rename", "steps_fetch", "share_doc", "note_op", "artifact_fetch")
-# What the page may do on a 直答话题 a channel plugin opened outside the owner's own chats (core/agent_command.py outside_chat): look
-# at it and stop it. Nothing that writes into it, which would run a turn as the owner whose answer goes back to that chat.
-OUTSIDE_TOPIC_OPS = ("topic_fetch", "seen", "steps_fetch", "artifact_fetch", "stop")
+# What the page may do on a 直答话题 a channel plugin opened outside the owner's own chats (core/agent_command.py outside_chat), in
+# that chat (app/web/web_ops.py chat_for): all it does on a topic of his own (data contract v106), save moving it into a project
+# (``topic_move``) and asking several at once (a ``say`` with ``to``). A ``say`` there is a turn of its own whose reply stays on the
+# page unless it says ``reply_external`` (core/agent_command.py WEB_REPLY).
+OUTSIDE_TOPIC_OPS = ("topic_fetch", "seen", "steps_fetch", "artifact_fetch", "stop", "say", "answer", "switch", "recover",
+                     "queue_edit", "topic_pin", "topic_rename", "topic_autonomy", "note_op", "share_doc", "revisit_cancel",
+                     "bg_stop")
 CONFIG_ENV = "COVEY_WEB_CONFIG"  # The JSON file of the config.
 FOLDER = "web"
 LEDGER = "inbox.json"
@@ -694,6 +702,16 @@ def fetched(state_dir, now) -> dict:
     return {topic: float(at) for topic, at in found.items()
             if isinstance(topic, str) and topic and isinstance(at, (int, float)) and not isinstance(at, bool)
             and at >= now - FETCH_DAYS * 86400}
+
+
+def on_page(state_dir, now) -> dict:
+    """{topic_id: at} of the topics the page keeps whatever their age beside the owner's pinned ones: those it fetched back
+    (``fetched``) and those pinned in a chat that is no chat of the owner's nor a group's, a 直答话题 opened outside them (data
+    contract v106: pinned there, as every operation on it runs there, app/web/web_ops.py chat_for), kept while pinned. Whoever
+    reads them checks what each is (core/agent_command.py outside_chat)."""
+    pinned = {topic: at for chat, pins in topic_pins.by_chat(state_dir).items() if channel_ids.EXTERNAL_CHAT_ID.fullmatch(chat)
+              for topic, at in pins.items()}
+    return {**pinned, **fetched(state_dir, now)}
 
 
 def fetch(state_dir, topic, now) -> bool:

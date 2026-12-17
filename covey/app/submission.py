@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from covey.core import gates
-from covey.core import agent_command, background, devices, failure, home, placement, timing, turn_source, web_sync
+from covey.core import agent_command, background, channel_ids, devices, failure, home, placement, timing, turn_source, web_sync
 from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core.jobs import BridgeReplyJob, carry_device, find_job_record
 from covey.core.message_ref import is_feishu_message_id
@@ -374,9 +374,13 @@ class Submission:
         earlier = next((r for r in records if r.get("user_text") == content and r.get("job_id") != job_id), None)
         if earlier is not None:
             return Submission.FOLLOWED_AGAIN[name].format(earlier.get("job_id") or "?"), None
-        # Still the task of whoever sent its message (app/access.py owner_turn), whoever clicked.
+        # Still the task of whoever sent its message (app/access.py owner_turn), whoever clicked. On a 直答话题 opened outside the
+        # owner's chats: 拆小再试 goes back where its turn's reply was to go, 看原因 is the owner's and stays on the page (v106).
+        outside = (channel_ids.EXTERNAL_CHAT_ID.fullmatch(chat_id)
+                   and agent_command.outside_chat(read_object(ctx.history_path.parent / "topic.json")) == chat_id)
+        reply = (agent_command.PAGE if name == failure.DIAGNOSE else agent_command.web_reply(record)) if outside else ""
         job = self.enqueue_chat_job(ctx, content, chat_id, message_id, prompt_content=prompt,
-                                    sender_id=str(record.get("sender_id") or ""))
+                                    sender_id=str(record.get("sender_id") or ""), web_reply=reply)
         return "", (getattr(job, "job_id", None) if job is not None else None)
 
     def show_follow_up(self, ctx, chat_id, job_id, name, started):
@@ -737,6 +741,7 @@ class Submission:
         carry_device(job, ctx)
         job.turn_source = r.get(turn_source.FIELD) or {}  # A source it was made with goes on with it (app/turns/job_dispatch.py).
         job.handoff = dict(r["handoff"]) if isinstance(r.get("handoff"), dict) else {}
+        job.web_reply = agent_command.web_reply(r)  # A page's turn on a 直答话题 opened outside: where its reply goes (v106).
         job.top_message = str(r.get("top_message") or "")  # Its reactions too, once it is queued (publish_submission).
         job.harness_id = r.get('harness_id') or r.get('backend') or self.harness.spec.name
         job.binding_revision = int(r.get('binding_revision') or ctx.options.get('binding_revision', 1))
@@ -864,6 +869,7 @@ class Submission:
         *, prompt_content: str | None = None, recovery_context: dict | None = None, received_at=None, title: str = "",
         sender_id: str = "", hold: float = 0, policy_retry: dict | None = None, steer: bool = False,
         source: dict | None = None, top: str = "", handoff: dict | None = None, handoff_ref: dict | None = None,
+        web_reply: str = "",
     ) -> BridgeReplyJob | None:
         """Submit one message of ctx's topic as a new job of this Harness; ``sender_id`` is who sent it.
         ``hold``: seconds it waits before it starts (the butler's, app/butler/butler.py). ``policy_retry``: an
@@ -874,8 +880,10 @@ class Submission:
         (core/turn_source.py make), none for the owner's and every message as before; a source whose words are not the
         owner's starts no owner turn of a lead and never goes into a running task. ``top``: the message whose reactions
         say how the job stands, because its card is not under it (app/butler_reactions.py top_message: a message
-        quoted from outside the topic's thread, or the answer, held note or supplement of one). In a task runner it
-        raises RuntimeError before anything is written or sent (Runtime.refuse_new_job): a runner never starts a job."""
+        quoted from outside the topic's thread, or the answer, held note or supplement of one). ``web_reply``: where the
+        reply of a turn the web page started in an outside 直答话题 goes (core/agent_command.py WEB_REPLY), '' for any other.
+        In a task runner it raises RuntimeError before anything is written or sent (Runtime.refuse_new_job): a runner never
+        starts a job."""
         self.runtime.refuse_new_job()
         try:
             ctx = self.models.prepare_submission_context(ctx)
@@ -920,6 +928,7 @@ class Submission:
             if opts.get("raw_message_id"):
                 job.raw_message_id = str(opts["raw_message_id"])
         from covey.app.channels.plain_presenter import external_session_meta
+        job.web_reply = web_reply
         # Inherit persisted external session routing on answer-* continuations and follow-ups triggered from Feishu/web.
         ext_meta = external_session_meta(ctx.state_dir, job, ctx, self.runtime)
         if ext_meta:
@@ -931,7 +940,8 @@ class Submission:
                 job.reply_chat_id = str(ext_meta["chat_id"])
             if not job.reply_peer_id and ext_meta.get("raw_peer_id"):
                 job.reply_peer_id = str(ext_meta["raw_peer_id"])
-            if not job.raw_message_id and ext_meta.get("source_raw_message_id"):
+            if not job.raw_message_id and not web_reply and ext_meta.get("source_raw_message_id"):
+                # Not for a turn the web page started: it answers no message of that chat, whose reactions stay as they are.
                 job.raw_message_id = str(ext_meta["source_raw_message_id"])
         mark(job, 'received', received_at)
         if policy_retry:

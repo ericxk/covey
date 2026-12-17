@@ -10,7 +10,7 @@ from collections import deque
 from pathlib import Path
 
 from covey.cards.steer_receipts import INTERRUPT_KIND, REQUEUE_KIND, receipt_card, requeuing, stage_line
-from covey.core import butler_opened
+from covey.core import agent_command, butler_opened
 from covey.core.deliveries import QUEUED_STEER, REQUEUE, offers, on_arrival, read_delivery, reconcile, update_delivery
 from covey.core.history_storage import append_history, history_lines
 from covey.core.jobs import find_job_record
@@ -178,7 +178,9 @@ class SteerReceiptFlow:
                                         **({"sender_id": again["sender_id"]} if again.get("sender_id") else {}),
                                         **({"top": top} if top else {}), **({"source": source} if source else {}),
                                         **({"handoff": handoff} if handoff else {}),
-                                        **({"title": again["title"]} if again.get("title") else {}))
+                                        **({"title": again["title"]} if again.get("title") else {}),
+                                        # The page's words on a 直答话题 opened outside keep where their reply goes (v106).
+                                        **({"web_reply": again["web_reply"]} if agent_command.web_reply(again) else {}))
         except HarnessChanged:
             update_delivery(path, requeue_state="")
             raise

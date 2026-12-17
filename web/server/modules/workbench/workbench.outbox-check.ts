@@ -911,6 +911,11 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     if (payload.delivery !== undefined && payload.delivery !== 'steer' && payload.delivery !== 'queue') {
       throw new BadRequestException('say 的 delivery 只能是 steer 或 queue');
     }
+    // v106：只对插件会话里开的直答话题有意义（同时发回原会话）；不是布尔就拒，false 和缺省一样，去掉不带给 Covey
+    if (payload.reply_external !== undefined && typeof payload.reply_external !== 'boolean') {
+      throw new BadRequestException('reply_external 要是布尔');
+    }
+    if (payload.reply_external === false) delete payload.reply_external;
     checkTargetJobId('say', payload);
     sayRouting(payload, str(req.topic_key));
     return;

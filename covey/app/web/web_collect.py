@@ -27,7 +27,7 @@ from covey.app.project import project_lead, project_loop
 from covey.app.proxy import owner_send
 from covey.cards.owner_send import PICKS as DRAFT_PICKS
 from covey.app.project.project_facts import checkpoint_next, progress_line, rebound
-from covey.core import agent_command, bg, board_read, butler_tracks, collab, collab_records, delivery_state, failure, file_cache, history_index, job_archive, look, memory_words, notes, project_actions, project_checklist, project_library, project_memory, project_proposals, projects, revisit_checks, revisits, schedules, store, topic_first, topic_gist, turn_source, turn_words, waiting, web_sync
+from covey.core import agent_command, bg, board_read, butler_tracks, channel_ids, collab, collab_records, delivery_state, failure, file_cache, history_index, job_archive, look, memory_words, notes, project_actions, project_checklist, project_library, project_memory, project_proposals, projects, revisit_checks, revisits, schedules, store, topic_first, topic_gist, turn_source, turn_words, waiting, web_sync
 from covey.core import butler_settings, owner_send as owner_send_records, scheduler_failover
 from covey.core import worker_failover as pool_rules
 from covey.core import autonomy_scope, night_auto_advance, topic_pins
@@ -1423,6 +1423,24 @@ class Collector:
             return ""
         return agent_command.outside_chat(self.kept_json(topic_file(Path(self.env.state_dir), topic), readonly=True)[0])
 
+    def reply_ready(self, chat) -> bool | None:
+        """Whether a reply can go back to the outside chat ``chat`` now (data contract v106 ``can_reply_external``): its plugin's
+        adapter registered, a plain-text one (app/channels/plain_presenter.py resolve_plain_channel), and connected. None for a chat
+        that is no plugin's. In a topic's ``inputs``: the plugin coming and going builds its item again."""
+        slug = channel_ids.parse_channel(chat) if channel_ids.EXTERNAL_CHAT_ID.fullmatch(str(chat or "")) else ""
+        if not slug:
+            return None
+        channels = getattr(getattr(self.env, "runtime", None), "channels", None)
+        adapter = channels.get(slug) if channels is not None else None
+        if adapter is None or getattr(adapter.capabilities, "rich_cards", False) is True:
+            return False
+        try:
+            return adapter.status().ready is True
+        except Exception as exc:  # noqa: BLE001 - a plugin's status that cannot be read is one that cannot send
+            if self.log is not None:
+                self.log(f"web collect channel status failed channel={slug}: {type(exc).__name__}")
+            return False
+
     def group_hot(self, state) -> tuple:
         """(the groups' topics that run, ask or wait for 开始, their ``board_marks``): the three index queries of the chat's, for each
         group shown (in memory: core/store.py). Each topic found is noted as its group's (``chat_of``)."""
@@ -1439,6 +1457,23 @@ class Collector:
             with self.shared.lock:
                 self.shared.chat_of.update(found)
         return set(found), marks
+
+    def outside_hot(self, state) -> tuple:
+        """(the 直答话题 opened outside the owner's chats the page keeps that run, ask or wait for 开始, their ``board_marks``): as
+        ``group_hot``, the three index queries in each one's own chat (data contract v106: the page goes on with them, so it follows
+        them as it follows the chat's), only for the chats of those topics and keeping only them (a plugin's chat has others)."""
+        by_chat = {}
+        for topic in self.fetched:
+            if outside := self.outside_of(topic):
+                by_chat.setdefault(outside, set()).add(topic)
+        found, marks = set(), frozenset()
+        for outside, mine in sorted(by_chat.items()):
+            running = [row for row in board_read.running_jobs(state, outside) if row.get("topic_id") in mine]
+            asking = [row for row in board_read.pending_questions(state, outside) if row.get("topic_id") in mine]
+            starting = {topic: value for topic, value in board_read.starts(state, outside).items() if topic in mine}
+            found |= {row.get("topic_id") for row in (*running, *asking)} | set(starting)
+            marks |= board_marks(running, asking, starting)
+        return found, marks
 
     board_due = True  # The quick look reads the board before its first build (a pass reads it when it starts).
 
@@ -1532,8 +1567,9 @@ class Collector:
         hot |= live  # A turn of one runs or asks (the board does not list them).
         marks = board_marks(running, asking, starting) | family_marks
         group_hot, group_marks = self.group_hot(state)  # The groups shown (data contract v61): their topics are built as the chat's.
-        hot |= group_hot
-        marks |= group_marks
+        outside_hot, outside_marks = self.outside_hot(state)  # And the 直答话题 opened outside the page keeps (v106).
+        hot |= group_hot | outside_hot
+        marks |= group_marks | outside_marks
         with self.shared.lock:
             asked = set(self.shared.dirty)  # Taken off once this look went through: one given up leaves them to the next.
         touched = asked | back
@@ -1764,13 +1800,17 @@ class Collector:
     def look_inputs(self, state, chat=None) -> None:
         """What this look of the pass reads once for every topic's ``inputs``: the switches a build reads and the model menu (its share,
         ``look_rev``), the 到点回来看 by topic and the 代发 drafts by topic (``folder``: each folder listed again only when it changed),
-        the 干活话题备用池 (``pool``: main-thread.json read again only when it changed) and ``chat``'s 置顶 (core/topic_pins.py: one
-        small file; without ``chat``, as the last look read them)."""
+        the 干活话题备用池 (``pool``: main-thread.json read again only when it changed), ``chat``'s 置顶 (core/topic_pins.py: one
+        small file; without ``chat``, as the last look read them), its groups' and those of the 直答话题 opened outside it the page
+        keeps, and which those are (core/web_sync.py on_page)."""
         if chat is not None:
+            self.fetched = web_sync.on_page(state, time.time())  # Before the pins: ``outside_of`` reads it.
             self.pinned = topic_pins.read(state, chat)
             for group in self.scope:  # A group's topic is pinned under its group (Ops.run gives the op that chat).
                 self.pinned.update(topic_pins.read(state, group))
-            self.fetched = web_sync.fetched(state, time.time())
+            for each, theirs in topic_pins.by_chat(state).items():  # A 直答话题 opened outside: pinned in its own chat (v106).
+                if channel_ids.EXTERNAL_CHAT_ID.fullmatch(each):
+                    self.pinned.update({topic: at for topic, at in theirs.items() if self.outside_of(topic) == each})
         revisits_on = revisits.enabled()
         schedules_on = schedules.enabled()
         owner_send_on = owner_send.enabled()
@@ -2021,6 +2061,7 @@ class Collector:
             tuple(filter(None, (pool_rules.offer(self.pool, record) for record in records))),
             # The global 范围 a topic without its own 托管 follows (``autonomy_fields``).
             (self.autonomy_now(state).scope_mode, self.autonomy_now(state).default_level),
+            self.reply_ready(chat),  # An outside 直答话题's ``can_reply_external``.
         )
 
     def hot_inputs(self, state, chat, topic, records):
@@ -2074,7 +2115,7 @@ class Collector:
                              self.drafts.get(topic),
                              self._handover_rev(topic),
                              self.pinned.get(topic), self.look_rev,
-                             self._scope_rev(chat),
+                             self._scope_rev(chat), self.reply_ready(chat),
                              self.delivery_print(state, chat, topic, records)])
 
     def delivery_print(self, state, chat, topic, records) -> tuple | None:
@@ -2402,11 +2443,14 @@ class Collector:
         group_meta = self.group_fields(state, chat, topic) if (chat in self.scope and not (butler or project)) else {}
         if group_meta:
             body.update(group_meta)  # v61: the group it is in, who started it, what the page may do on it.
-        elif not (butler or project) and self.outside_of(topic):
-            # v95: a 直答话题 opened outside the owner's chats, fetched from a plugin's chat: the page may look at it and stop it.
+        elif not (butler or project) and (outside := self.outside_of(topic)):
+            # v95: a 直答话题 opened outside the owner's chats, fetched from a plugin's chat; v106: the page goes on with it there,
+            # its reply kept on the page unless sent back (``can_reply_external``: whether that chat's plugin can take it now).
             body["ops"] = list(web_sync.OUTSIDE_TOPIC_OPS)
             ext = data.get("external_session") if isinstance(data.get("external_session"), dict) else {}
-            body["outside"] = {"title": cut(ext.get("chat_title"), 120)}
+            body["outside"] = {"title": cut(ext.get("chat_title"), 120),
+                               "chat_type": "group" if ext.get("chat_type") == "group" else "p2p",
+                               "can_reply_external": self.reply_ready(outside) is True}
         by_member = (group_meta.get("started_by") or {}).get("by") == "member"
         body["view"] = topic_view(tone, kind=kind, board=board_value, by_member=by_member, unseen=unseen)
         # What it runs with, for 换配置 on the page (data contract v21, app/web/web_switch.py; a project's lead's too, v36;

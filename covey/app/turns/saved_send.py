@@ -432,6 +432,11 @@ def send_plain_saved(runtime, ctx, job, text, delivery_key, *, kind="answer", we
     and ``outbox.record_attempt`` share one stop-loss path: retryable ``NOT_SENT`` stays ``pending`` in the outbox,
     while non-retryable ``reply_window_expired`` and ``UNCERTAIN`` pause immediately without infinite retries.
     """
+    if agent_command.web_reply(job) == agent_command.PAGE:
+        # Its reply stays on the page (core/agent_command.py PAGE): never sent to that chat, whoever asks.
+        runtime.log(f"plain send refused job=#{getattr(job, 'job_id', '')}: its reply stays on the web page")
+        set_failure(Failure("web_only", retryable=False, ambiguous=False))
+        return False, ""
     route = resolve_plain_channel(runtime, job, ctx)
     if route is None:
         set_failure(Failure("channel_unavailable", retryable=True, ambiguous=False))
@@ -537,8 +542,12 @@ def settle_plain_reaction(runtime, ctx, job_or_record, *, status="", refused=Fal
     """Replace ``OnIt`` with ``DONE`` / ``CrossMark`` (or remove ``OnIt``) once for an external-channel ``/agent`` turn.
 
     Keeps ``OnIt`` intact while waiting for user input (``waiting_user``), and refuses to mark settled
-    when ``adapter.unreact`` reports failure so a later retry or continuation can still clear it.
+    when ``adapter.unreact`` reports failure so a later retry or continuation can still clear it. A turn the web page
+    started (core/agent_command.py WEB_REPLY) answers no message of that chat: nothing to settle, the reactions there
+    (the ``/agent`` message's own) stay as they are.
     """
+    if agent_command.web_reply(job_or_record):
+        return True
     plain_route = resolve_plain_channel(runtime, job_or_record, ctx)
     if plain_route is None or not getattr(plain_route[0].capabilities, "reactions", False):
         return False

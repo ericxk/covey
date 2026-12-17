@@ -36,7 +36,7 @@ from covey.app.turns.recovery_cards import paint_answered
 from covey.app.launch.switch_handoff import RECENT_HISTORY_BUDGET_BYTES, capped, relay_handoff, transcript_path_of
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.attachments import TOPIC_ROOT_HEAD, drop_topic_root, encoded_size, fit_images, native_image_attachments
-from covey.core import agy_tools, autonomy_scope, browser_client, butler_settings, context_breakdown, criteria, devices, gateways, job_archive, night_auto_advance, plugin_inject, quota_hold, reply_check, topic_first, turn_source, turn_words
+from covey.core import agent_command, agy_tools, autonomy_scope, browser_client, butler_settings, context_breakdown, criteria, devices, gateways, job_archive, night_auto_advance, plugin_inject, quota_hold, reply_check, topic_first, turn_source, turn_words
 from covey.core.checkpoint import (BUTLER_CHECKPOINT_RULE, LEAD_RULE, TOPIC_GIST_RULE, ask_from_reply, audit_recovery,
                                             checkpoint_note, checkpoint_rules, gist_note, images_note, needs_owner, night_auto_rule,
                                             normalize_questions, question_summary, read_checkpoint, release_user_wait)
@@ -214,7 +214,10 @@ class Runs:
         is_lead = self.lead_turn(ctx, job)
         is_butler = self.slim(ctx, job) and not is_lead
         ext_meta = external_session_meta(ctx.state_dir, job, ctx, getattr(self, "runtime", None))
-        is_external_agent = bool(ext_meta.get("isolated")) and not is_lead and not is_butler and not proxy_topic(ctx)
+        # A turn the web page started whose reply stays on the page is the owner's alone: his own rules, as in his chat. One
+        # whose reply goes back keeps the topic's (the same text as its own turns, one cacheable prefix).
+        is_external_agent = (bool(ext_meta.get("isolated")) and not is_lead and not is_butler and not proxy_topic(ctx)
+                             and agent_command.web_reply(job) != agent_command.PAGE)
         owner = lambda: self.owner_turn(ctx, job)  # noqa: E731
         principles = self.principles(ctx, job)
         project = project_context.block(ctx, job, resumed=not library)
@@ -1007,7 +1010,8 @@ class Runs:
             where = home_section(ctx.workspace_name, ctx.workdir, ctx.device, ctx.remote_workdir,
                                  home=home_turn.static_block(ctx, lead=is_lead))
             from covey.app.channels.plain_presenter import is_isolated_external
-            is_external_agent = bool(is_isolated_external(getattr(self, "runtime", None), job, ctx)) and not is_lead and not is_butler
+            is_external_agent = (bool(is_isolated_external(getattr(self, "runtime", None), job, ctx)) and not is_lead and not is_butler
+                                 and agent_command.web_reply(job) != agent_command.PAGE)  # As ``_rules_text``.
             prompt += "\n\n" + resume_reminders(
                 self.backend_notes(ctx, is_lead or is_butler), lead=is_lead, butler=is_butler,
                 external_agent=is_external_agent,

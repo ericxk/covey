@@ -944,6 +944,22 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 只能看的笔记：退群的话题，以及已结束（完成或取消）的专项的专项总记和负责人笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”；暂停的专项照常能写。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
   - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
 
+### 数据约定 v106：插件会话里开的直答话题在网页上接着说
+
+v95 起，在别人私聊或群里用 `/agent` 开的直答话题能在网页上取回来看、停下，但不能接着说：补充、回答问题、换配置都回 `failed`。用户在飞书群聊、私聊里 @ 机器人开的话题都能在网页上接着说，这类话题也该一样。v106 放开它们，同时让用户决定每一句的回复去哪：默认只留在网页上，勾上「同时发回原会话」才发回那个会话。
+
+- **能做的操作**：话题条目的 `ops`（`OUTSIDE_TOPIC_OPS`）在 v95 的 `topic_fetch`、`seen`、`steps_fetch`、`artifact_fetch`、`stop` 之外多了 `say`、`answer`、`switch`、`recover`、`queue_edit`、`topic_pin`、`topic_rename`、`topic_autonomy`、`note_op`、`share_doc`、`revisit_cancel`、`bg_stop`，和私聊里的话题一样做。没有 `topic_move`（不移进专项）；`say` 带 `to` 拉几位一起协作回 `failed`；`say` 发给管家或负责人（`target_room` 不是 `topic:`）照旧在用户私聊里。这些操作在那个会话里执行（`app/web/web_ops.py` 的 `chat_for`），话题要在网页上（`core/web_sync.py` 的 `on_page`）：已被取回（`<state>/web/fetched.json`，Covey 开这类话题和它每来一轮时自己记一次），或在那个会话下置顶了（置顶的不过期）。`topic_autonomy` 走到托管设置那一步，回“直答话题不用单独设置”，和用户自己的直答话题一样；`bg_stop` 能停这个话题的长命令。网页上换配置不往那个会话写提示（`app/web/web_switch.py`），回执在网页上。
+- **`say` 的 `reply_external`**（可选布尔，缺省 `false`，只对带 `outside` 的话题有意义，别的话题 Covey 不看它）：
+  - `false`：这一轮按用户私聊的规则跑（不套“最终回复给外部会话的对方看”的那一段），回复只写进话题历史、推给网页；不往那个会话发任何东西，不发“正在输入”，不动那边消息的表情（`app/channels/plain_presenter.py` 不给它解析出插件会话，`app/turns/saved_send.py` 的 `send_plain_saved` 拒发）。它问的问题只在网页上（不发飞书问题卡）。任务记录和问题记录上记 `web_reply: "page"`（`core/agent_command.py` 的 `WEB_REPLY`），没有开关、不按环境变量变。
+  - `true`：照那个会话自己的规则跑（和对方 `/agent` 来的轮次同一份规则），只有做完了（`done`）才把回复经聊天插件发回那个会话（新发一条，不引用网页那句，不改最初那条 `/agent` 消息和它的表情）；失败、停止、要你回答的问题照旧只给用户本人（问题卡发到用户私聊），不进那个会话。记录上记 `web_reply: "external"`。插件那时不在线：回复照常留在网页，这一轮记成没送达，可以在网页上「重新投递」。
+  - 话题有任务在跑时：只有回复去向相同的才并进去当补充；去向不同（比如在跑的是对方 `/agent` 来的那一轮，这句只留网页）就排到它后面单独跑，回执里写明；补充被拒、改排成单独一轮时也带着自己的去向（`app/steer/steer_receipts_flow.py`）。直答话题本来不收那个会话里来的补充（对方再发 `/agent` 只排队），不会并进一轮只留网页的任务。话题在等你答题时，这句话照旧是那道题的回答，接着跑的那一轮延续问问题那一轮的去向（任务进程里答的经 `runs/` 的请求带过去，旧 Bridge 不认这个键）。
+- **恢复**（`recover`）：重试、检查并继续、自动重试、换备用模型、拆小再试延续原来那一轮的去向；重新投递不会把只留网页的一轮发出去（它的回复本来就在网页上，`app/turns/redelivery.py`）；看原因这一轮只给用户本人看，在这类话题里一律只留网页。
+- **置顶和实时跟进**：置顶记在那个会话下（`topic-pins.json`），网页读用户私聊、显示的群和这类话题各自会话下的置顶（`core/topic_pins.py` 的 `by_chat`）。快看（`collect_hot`）也在这类话题各自的会话里查在跑、在问、等开始的任务（`app/web/web_collect.py` 的 `outside_hot`），和私聊里的话题一样实时刷新；它们的问题回答、撤销后也照样先推给网页（`app/web/web_sync.py` 的 `kept_outside`）。
+- **话题条目的 `outside`**：v95 的 `{title}` 多两项：`chat_type`（`group` 群、`p2p` 私聊）和 `can_reply_external`（那个会话的聊天插件此刻在线、能发文字：注册了、不是富卡片渠道、状态是 `connected`）。插件上下线后，话题在下一次全量（一分钟内）重建。
+- **网页服务端**：`say` 的 `reply_external` 不是布尔回 400，`false` 去掉不带给 Covey；`outside` 只留认得的键（`workbench.shapes.ts` 的 `outsideOf`）。不建表、不加接口。
+- **旧网页、旧 Covey**：旧网页不发 `reply_external`，在这类话题里说的话只留网页；不到 v106 的 Covey 推的 `ops` 只有 v95 那几样，页面照旧只给看和停，发了也回 `failed`。
+- **已知限制**：只留网页的轮次和发回那个会话的轮次共用一个会话（同一个 Harness 会话），后面发回去的一轮看得到前面只留网页那几轮说过的话；发回去的那一轮照旧只按外部会话的规则写给对方看，但模型可能引用前面的内容。不想让对方看到的事，在网页上另开话题说。
+
 ### 数据约定 v105：搜更早的对话
 
 网页库只有近 30 天的话题和对话，⌘K 和搜索页（`/api/search?v=2`）搜不到更早的对话正文：30 天没动静的话题、长话题里早些的轮次、按月归档收起来的轮次，正文只在跑 Covey 的那台机器上。v105 给网页一个发件操作 `history_search`：页面先照旧搜自己的库，用户回车或点“搜更早的对话”时再发这一条，Covey 在本机搜完把结果放进回执的 `data`；前端搜索页（`/search`）与 ⌘K 已接入该能力，`/api/search?v=2` 的语义不变。
@@ -1063,7 +1079,7 @@ T 号全渠道共用一个计数器（私聊、群、代答联系人、直答话
 全部可选：插件不给、不声明，Covey 不推，页面照 v94 的样子画。插件该回什么见 [聊天插件指南 · Markdown 发送、撤回时限、资源筛选与卡片版式](plugin-guides/channel-im.md#markdown-发送撤回时限资源筛选与卡片版式)。
 
 - **消息下的直答话题状态**：`im_messages`、`im_thread_messages` 回执里，使用者自己发的、在插件会话里开了直答话题（`/agent …`）或是它答复的消息，多一个 `covey_topic`：`{key, number, state, tone, can_open}`。`key` 是话题编号，`number` 是 T 号（0 是没有），`state` 是 [名词表](glossary.md#状态词) 的状态词，`tone` 是它的颜色键；答复就在会话里，做完了的算看过（做完，不说有结果）。Covey 只按这条消息的别名读一个小文件（不持锁），插件渠道没在跑时不叠。插件渠道发出的答复，Covey 发完就登记它的别名（和飞书那边发出的一样），之后引用这条答复接着说也回到这个话题。
-- **打开插件会话里的直答话题**：`can_open` 为 `true` 时，页面发 `topic_fetch`（`topic_key` 是 `covey_topic.key`）取回它，Covey 当它是取回的话题推上来（`FETCH_DAYS` 天）。Covey 开这样的话题和它每来一轮时也自己记一次取回（`app/clicks/agent_command.py`），不用先在聊天区点开，它开工就在话题列表里：这类话题没有任务卡，又不在使用者自己的会话里，不这样网页上看不到它在做。话题条目多 `outside: {title}`（那个会话的名字）和 `ops`（`OUTSIDE_TOPIC_OPS`：`topic_fetch`、`seen`、`steps_fetch`、`artifact_fetch`、`stop`）。只能看过程、产物和停下它；补充、回答问题、换配置等往里写的操作照旧回 `failed`：从网页往里写，会以使用者身份跑一轮、答复回到那个会话，还会读进不该给外部会话的个人记忆。
+- **打开插件会话里的直答话题**：`can_open` 为 `true` 时，页面发 `topic_fetch`（`topic_key` 是 `covey_topic.key`）取回它，Covey 当它是取回的话题推上来（`FETCH_DAYS` 天）。Covey 开这样的话题和它每来一轮时也自己记一次取回（`app/clicks/agent_command.py`），不用先在聊天区点开，它开工就在话题列表里：这类话题没有任务卡，又不在使用者自己的会话里，不这样网页上看不到它在做。话题条目多 `outside: {title}`（那个会话的名字）和 `ops`（`OUTSIDE_TOPIC_OPS`：`topic_fetch`、`seen`、`steps_fetch`、`artifact_fetch`、`stop`）。v95 只能看过程、产物和停下它；v106 起也能接着说，回复默认只留网页，见[数据约定 v106](#数据约定-v106插件会话里开的直答话题在网页上接着说)。
 - **代发草稿就地提示**：话题条目的 `owner_send` 每条多 `target_chat_id`、`target_open_id`（解析出收件人后才有，平台上的会话和人的编号），聊天区拿它和当前会话比，在会话顶上提示有一条待确认的代发草稿，确认仍走 `owner_send_act`。
 - **代答就地提示**：设置的 `proxy` 页，`contacts` 每个联系人多 `target_chat_id`、`target_open_id`，和代答拦下、还没发出去的建议回复 `held`（`[{id, text, at, reason?}]`，最新的在前，最多 3 条，`held_more` 是还有几条，正文超过 2000 字截断加省略号）。聊天区据此在开着代答的会话顶上标代答中或已暂停（暂停照旧走 `settings` 的 `proxy` `pause`），建议回复只能填进输入框，由使用者改了自己发。`<proxy>/batches` 有变化时这页重推。有启用的插件用自己的设置页接管了代答（设置快照带 `proxy_redirect`）时，`tabs` 里没有代答这一页，但只要部署有代答，`proxy` 照推，聊天区照样读得到。
 - **Markdown 发送**：`im_send`、`im_reply`、`im_edit` 的 `payload` 可带 `format`（`plain` 默认、`markdown`）。入口没声明 `send_markdown` 时，发送回 `NOT_SENT`、编辑回 `ok: false`，`error_code` 都是 `unsupported`，什么也没发出去。`plain` 不往插件传。
@@ -1312,5 +1328,6 @@ T 号全渠道共用一个计数器（私聊、群、代答联系人、直答话
 | v102 | 专项和话题单独设托管（[数据约定 v102](#数据约定-v102专项和话题单独设托管)）：话题条目和专项条目多 `autonomy`、`effective_autonomy`，`config.autonomy_v2` 多 `overrides`，发件多 `topic_autonomy`、`project_autonomy`；旧网页不画、不发，可选 |
 | v104 | 战报图一键发到飞书私聊（[数据约定 v104](#数据约定-v104战报图一键发到飞书私聊)）：发件多 `usage_report_dm`（`files` 恰好一张不超过 10 MB 的 PNG），Covey 只发到用户和机器人的飞书私聊；旧网页不发，可选 |
 | v105 | 搜更早的对话（[数据约定 v105](#数据约定-v105搜更早的对话)）：发件多 `history_search`，Covey 在本机留着的每一轮（`jobs/` 和老对话全文索引）里搜，按话题聚合经回执 `data` 返回，网页服务端标出库里已有的轮次（`seq`）和话题（`on_page`）；不建表、不加接口，旧网页不发，可选 |
+| v106 | 插件会话里开的直答话题在网页上接着说（[数据约定 v106](#数据约定-v106插件会话里开的直答话题在网页上接着说)）：`OUTSIDE_TOPIC_OPS` 放开补充、回答、换配置、恢复、改排队、置顶、改名、托管、笔记、导出、停回看和停长命令；`say` 多可选 `reply_external`（缺省只留网页，`true` 做完才发回那个会话）；`outside` 多 `chat_type`、`can_reply_external`；旧网页不发，可选 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

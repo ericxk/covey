@@ -29,8 +29,8 @@ from covey.core.turn_words import retry_hint
 from covey.app.turns.outbox import AUDIT_REFUSED_NOTE
 from covey.core.jobs import (find_job_record, list_job_records, settle_ended_job_questions,
                              transition_job_record, upsert_job_record)
-from covey.core import (autonomy_scope, background, butler_settings, night_auto_advance, project_checklist, topic_first, triage,
-                        turn_source, waiting)
+from covey.core import (agent_command, autonomy_scope, background, butler_settings, night_auto_advance, project_checklist, topic_first,
+                        triage, turn_source, waiting)
 from covey.core.locks import resource_lock, topic_lock
 from covey.core.run_dir import run_dir, runner_alive
 from covey.cards.elements import md
@@ -607,10 +607,13 @@ class Questions:
                     cross = prior_handoff["meta"].get("cross_project_ask")
                 if isinstance(cross, dict) and cross.get("ask_key"):
                     inherited_handoff = {"kind": "continuation", "cross_project_ask": dict(cross)}
+            # A page's turn on a 直答话题 opened outside (v106) goes on where its reply was to go.
+            reply = agent_command.web_reply(record) or agent_command.web_reply(answered_job or {})
             continuation = self.enqueue_continuation(ctx, text, chat, "answer-" + token, prior, title=title,
                                                      display=shown, policy_retry=policy_retry, sender_id=sender_id,
                                                      **({"top": top} if top else {}), **({"source": source} if source else {}),
-                                                     **({"handoff": inherited_handoff} if inherited_handoff else {}))
+                                                     **({"handoff": inherited_handoff} if inherited_handoff else {}),
+                                                     **({"web_reply": reply} if reply else {}))
             if continuation is None:
                 raise ValueError("回答已保存，但后续任务未能入队；请检查模型配置后再核查提交状态")
             record["continuation_job_id"] = continuation.job_id
@@ -823,6 +826,7 @@ class Questions:
             "job_key": record.get("job_key", ""),
             "topic_id": record["topic_id"],
             "chat_id": record["chat_id"],
+            **({agent_command.WEB_REPLY: record[agent_command.WEB_REPLY]} if agent_command.web_reply(record) else {}),
             "request_id": f"override-{token}",
             "questions": copy.deepcopy(record["questions"]),
             "blocking": True,
@@ -888,7 +892,7 @@ class Questions:
             self.runtime.log(f"held notes not settled: {type(exc).__name__}")
 
     def enqueue_continuation(self, ctx, text, chat, message_id, recovery_context, title="", display="",
-                             policy_retry=None, sender_id="", top="", source=None, handoff=None):
+                             policy_retry=None, sender_id="", top="", source=None, handoff=None, web_reply=""):
         """Queue the job that carries an answer on; a task runner asks its bridge to do this.
 
         `display` is the request its card shows when `text` carries lines meant only for the model; `policy_retry`
@@ -896,17 +900,19 @@ class Questions:
         `sender_id` who sent the answered job's message ('' none known). `top`: the message whose reactions say how it
         stands (app/butler_reactions.py top_message); the Bridge's alone (a task runner's answers are clicks). `source`:
         its 轮次来源 (app/answers.py continuation_source), none for one of no known party. `handoff`: inherited cross-project
-        anchor carried from the answered turn when present."""
+        anchor carried from the answered turn when present. `web_reply`: where the answered page's turn on a 直答话题 opened
+        outside was to send its reply (core/agent_command.py WEB_REPLY), '' for any other."""
         if self.runtime.runner is not None:
             return self.runtime.runner.enqueue(self.harness.spec.name, ctx, text, chat, message_id, recovery_context,
                                                title=title, display=display, policy_retry=policy_retry,
                                                sender_id=sender_id, **({"source": source} if source else {}),
-                                               **({"handoff": handoff} if handoff else {}))
+                                               **({"handoff": handoff} if handoff else {}),
+                                               **({"web_reply": web_reply} if web_reply else {}))
         return self.enqueue_chat_job(ctx, display or text, chat, message_id, prompt_content=text,
                                      recovery_context=recovery_context, title=title, policy_retry=policy_retry,
                                      sender_id=sender_id, **({"top": top} if top else {}),
                                      **({"source": source} if source else {}),
-                                     **({"handoff": handoff} if handoff else {}))
+                                     **({"handoff": handoff} if handoff else {}), web_reply=web_reply)
 
     def retire_orphaned_live_questions(self, ctx, chat):
         """The topic's pending live questions (``native_live_question``) whose task is gone: no task runner or job of this

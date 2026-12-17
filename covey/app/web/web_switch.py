@@ -472,7 +472,10 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
 
 
 def _note(env, app, target, chat, text, op_id, topic_id) -> None:
-    """The line a switch from the page leaves in the topic's Feishu thread (after its ack). Never raises."""
+    """The line a switch from the page leaves in the topic's Feishu thread (after its ack). Never raises. None in a chat that is
+    no Feishu one (a 直答话题 opened outside the owner's chats, v106): the page's receipt says it, that chat is told nothing."""
+    if not env.runtime.access.feishu_deliverable(chat):
+        return
     try:
         app.messenger.reply(target, chat, text, app.key("switch-web", str(op_id)), voice=app.voice)
     except Exception as exc:  # noqa: BLE001 - the page has its receipt

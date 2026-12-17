@@ -12,7 +12,7 @@ import json
 import time
 from pathlib import Path
 
-from covey.core import autonomy_scope, butler, butler_settings, memory_words, night_auto_advance, question_gate
+from covey.core import agent_command, autonomy_scope, butler, butler_settings, memory_words, night_auto_advance, question_gate
 from covey.core.butler import is_lead, traits
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import find_job_record, upsert_job_record
@@ -217,6 +217,8 @@ class NativeQuestions:
             "status": "pending",
             "created_at": time.time(),
             **({"origin": data["origin"]} if isinstance(data.get("origin"), str) and data["origin"] else {}),
+            # A page's turn on a 直答话题 opened outside (v106): asked on the page alone, or privately as that chat's turns are.
+            **({agent_command.WEB_REPLY: job.web_reply} if agent_command.web_reply(job) else {}),
             **(marks or {}),
         }
         if (any(isinstance(q, dict) and q.get(night_auto_advance.FLAG) is True for q in record["questions"])
@@ -361,6 +363,8 @@ class NativeQuestions:
                         shown = bool(self.questions.display.publish_private_external(ctx, record, visible=visible, job=job))
                     elif is_external_channel(job, ctx) or is_external_channel(record, ctx):
                         shown = bool(self.questions.display.publish_plain(ctx, record, visible=visible))
+                    elif not self.runtime.access.feishu_deliverable(job.chat_id):
+                        shown = True  # The page's alone (a chat no card goes to): it reads the record.
                     else:
                         shown = bool(self.questions.publish_question_card(ctx, record, visible=visible))
                     if not shown or job.cancel_event.is_set():

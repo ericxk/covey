@@ -129,6 +129,10 @@ class BridgeReplyJob:
     reply_chat_id: str = _state("")
     reply_peer_id: str = _state("")
     raw_message_id: str = _state("")
+    # Where the reply of a turn the web page started in a 直答话题 opened outside the owner's chats goes (core/agent_command.py
+    # WEB_REPLY: ``page`` or ``external``); '' for every other turn. Saved, and in a record, only when set: its task runner and
+    # a redelivery read it; an older release reads it as nothing.
+    web_reply: str = _state("")
     # Persisted polished reply text and source fingerprint so out-of-process redelivery preserves polish.
     polished_final_text: str = _state("")
     polished_source_fingerprint: str = _state("")
@@ -335,7 +339,7 @@ def saved_job(record, chat_id, topic_id, reply_to_message_id, **fields):
     """The finished job of `record`, rebuilt only to redeliver what it saved; it never runs."""
     job = BridgeReplyJob(job_id=record["job_id"], user_text="", chat_id=chat_id, message_id=record["key"], timeout=0,
                          topic_id=topic_id, reply_to_message_id=reply_to_message_id)
-    for ch_field in ("reply_channel", "reply_account", "reply_chat_id", "reply_peer_id", "raw_message_id"):
+    for ch_field in ("reply_channel", "reply_account", "reply_chat_id", "reply_peer_id", "raw_message_id", "web_reply"):
         if record.get(ch_field):
             setattr(job, ch_field, str(record[ch_field]))
     for name, value in fields.items():
@@ -667,7 +671,7 @@ def record_bridge_job_state(
         payload["polished_final_text"] = str(job.polished_final_text)
     if getattr(job, "polished_source_fingerprint", ""):
         payload["polished_source_fingerprint"] = str(job.polished_source_fingerprint)
-    for ch_field in ("reply_channel", "reply_account", "reply_chat_id", "reply_peer_id", "raw_message_id"):
+    for ch_field in ("reply_channel", "reply_account", "reply_chat_id", "reply_peer_id", "raw_message_id", "web_reply"):
         val = str(getattr(job, ch_field, "") or "").strip()
         if val:
             payload[ch_field] = val

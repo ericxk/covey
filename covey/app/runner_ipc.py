@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from covey.core import night_auto_advance, timing, turn_source
+from covey.core import agent_command, night_auto_advance, timing, turn_source
 from covey.app.turns import live
 from covey.app.answers import from_fields
 from covey.core.state import read_json, write_json
@@ -368,7 +368,8 @@ def serve_requests(gateway, app, job, ctx, directory: Path) -> None:
                                                              # before it sends none (app/access.py owner_turn).
                                                              sender_id=str(payload.get("sender_id") or ""),
                                                              **({"source": source} if source else {}),
-                                                             **({"handoff": handoff} if handoff else {}))
+                                                             **({"handoff": handoff} if handoff else {}),
+                                                             web_reply=agent_command.web_reply(payload))
             if continuation is None:
                 raise ValueError("后续任务未能入队")
             ack(directory, payload["id"], True, folder=REPLIES, job_id=continuation.job_id)
@@ -390,7 +391,7 @@ class RunnerLink:
         self.directory = Path(directory)
 
     def enqueue(self, harness, ctx, text, chat, message_id, recovery_context, title="", display="", policy_retry=None,
-                sender_id="", source=None, handoff=None):
+                sender_id="", source=None, handoff=None, web_reply=""):
         deadline = time.time() + ENQUEUE_TIMEOUT
         op = post(self.directory / REQUESTS, {
             "kind": "enqueue_answer", "harness": harness, "chat_id": chat, "topic_id": ctx.topic_id,
@@ -403,6 +404,9 @@ class RunnerLink:
             # Whose answer it carries on (app/answers.py continuation_source); a Bridge from before W1-B ignores it.
             **({"turn_source": dict(source)} if source else {}),
             **({"handoff": dict(handoff)} if isinstance(handoff, dict) and handoff else {}),
+            # Where a page's turn on a 直答话题 opened outside sends its reply (core/agent_command.py WEB_REPLY); a Bridge from
+            # before it ignores it (it never started such a turn).
+            **({"web_reply": web_reply} if web_reply else {}),
             "recovery_context": recovery_context, "deadline": deadline, "title": title, "display": display})
         live.signal(self.directory.name, "request")  # The Bridge serves it now, not at its next look (0.5 s), when on.
         result = await_reply(self.directory / REPLIES / (op + ".json"), time.monotonic() + ENQUEUE_TIMEOUT + 3)

@@ -408,8 +408,10 @@ class WebPluginImCollabTest(WebCase):
         remember_topic_message(self.state, AGENT_TOPIC, SPACE, channel_ids.make_message_id("chat-im", ACCOUNT, "9001"))
         saved_send._remember_sent(self.runtime, SimpleNamespace(state_dir=self.state, topic_id=AGENT_TOPIC),
                                   ChannelTarget(channel="chat-im", account_id=ACCOUNT, chat_id=SPACE), ["9002"])
-        adapter = SimpleNamespace(plugin_id="chat-im", channel_id="chat-im", status=lambda: SimpleNamespace(account_id=ACCOUNT))
-        self.runtime.channels = SimpleNamespace(list_channels=lambda: [adapter])
+        adapter = SimpleNamespace(plugin_id="chat-im", channel_id="chat-im", capabilities=SimpleNamespace(rich_cards=False),
+                                  status=lambda: SimpleNamespace(account_id=ACCOUNT, ready=True))
+        self.runtime.channels = SimpleNamespace(list_channels=lambda: [adapter],
+                                                get=lambda slug: adapter if slug == "chat-im" else None)
 
     def test_the_owners_messages_of_a_direct_answer_topic_carry_its_state(self):
         self._agent_topic()
@@ -440,7 +442,9 @@ class WebPluginImCollabTest(WebCase):
         self.assertEqual([msg["msg_id"] for msg in data["messages"]], ["9001", "9002", "9003", "9004"])
         self.assertNotIn("covey_topic", json.dumps(data, ensure_ascii=False))
 
-    def test_the_page_fetches_such_a_topic_looks_at_it_and_may_stop_it_but_never_write_into_it(self):
+    def test_the_page_fetches_such_a_topic_and_goes_on_with_it_in_its_own_chat(self):
+        # v106: what the page does on it runs in its chat (app/web/web_ops.py chat_for); before, a write stayed in the owner's chat,
+        # where it is no topic, and failed.
         self._agent_topic(status="done")
         self.sync.push_once(T0)
         self.web.op("topic_fetch", 900, "op-fetch", AGENT_TOPIC)
@@ -449,11 +453,17 @@ class WebPluginImCollabTest(WebCase):
         self.sync.touch_once(T0 + 10)
         item = [row for row in self.web.items("topic") if row["key"] == AGENT_TOPIC][-1]["data"]
         self.assertEqual(item["number"], 2047)
-        self.assertEqual(item["outside"], {"title": "项目群"})
+        self.assertEqual(item["outside"], {"title": "项目群", "chat_type": "p2p", "can_reply_external": True})
         self.assertEqual(item["ops"], list(web_sync.OUTSIDE_TOPIC_OPS))
+        found = []
+
+        def target(state, topic, chat):
+            found.append(chat)
+            return None  # The fake topics know none: it refuses there (tests/test_web_outside_reply.py goes on with it).
+        self.env.topics.target = target
         self.web.op("say", 901, "op-say", AGENT_TOPIC, text="接着做")
         self.assertEqual(self.sync.inbox_once(), 1)
-        self.assertEqual(self.web.acks[-1]["state"], "failed", "a write into it stays in the owner's chat, where it is no topic")
+        self.assertEqual(found, [SPACE], "a write into it is looked up in its own chat")
         self.web.op("seen", 902, "op-seen", AGENT_TOPIC)
         self.assertEqual(self.sync.inbox_once(), 1)
         self.assertEqual(self.web.acks[-1]["state"], "done", self.web.acks[-1])

@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+from collections.abc import Mapping
 from pathlib import Path
 
 from covey.core import channel_ids, file_cache
@@ -82,11 +83,26 @@ def without_command(content) -> str:
     return _ANYWHERE.sub("", content, count=1)
 
 
+# A turn the web page started in a 直答话题 opened outside the owner's chats (data contract v106, app/web/web_ops.py say): where its
+# reply goes, on the job and in its record (core/jobs.py ``web_reply``). ``PAGE``: the page alone. The turn runs by the owner's own
+# rules (app/turns/runs.py), and nothing of it is sent to that chat, nor any reaction there touched (app/turns/turn_delivery.py).
+# ``EXTERNAL``: by the topic's own rules, its reply sent back to that chat once done; its failure, stop or question goes to the owner
+# alone, and the reactions on the messages there are left as they are (the turn answers none of them). '' for every other turn.
+WEB_REPLY = "web_reply"
+PAGE, EXTERNAL = "page", "external"
+
+
+def web_reply(job_or_record) -> str:
+    """``PAGE`` or ``EXTERNAL`` for a turn the web page started in an outside 直答话题 (a job or its record), '' for any other."""
+    value = job_or_record.get(WEB_REPLY) if isinstance(job_or_record, Mapping) else getattr(job_or_record, WEB_REPLY, "")
+    return value if value in (PAGE, EXTERNAL) else ""
+
+
 def outside_chat(data) -> str:
     """The chat of a 直答话题 that a channel plugin opened outside the owner's own chats (``/agent …`` the owner typed in someone's
     private chat or in a group the plugin mirrors), from its topic.json ``data``; '' for any other topic. The web page may fetch
-    such a topic and show it, read only beside stopping it (app/web/web_ops.py OUTSIDE_OPS): writing into it from the page would
-    run a turn as the owner in a session whose answers go back to that chat, with the owner's memory it must not read."""
+    such a topic and go on with it there (core/web_sync.py OUTSIDE_TOPIC_OPS, app/web/web_ops.py chat_for): a turn it starts keeps
+    its reply on the page unless the owner asked for it to go back to that chat (``WEB_REPLY``)."""
     chat = str(data.get("chat_id") or "") if isinstance(data, dict) else ""
     if not chat or data.get(FIELD) is not True or data.get("proxy") or not isinstance(data.get("external_session"), dict):
         return ""

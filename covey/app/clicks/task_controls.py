@@ -11,7 +11,7 @@ import time
 from types import SimpleNamespace
 from pathlib import Path
 
-from covey.core import by_line, placement, recovery, timing, topic_repos, turn_source, waiting
+from covey.core import agent_command, by_line, placement, recovery, timing, topic_repos, turn_source, waiting
 from covey.core.butler import traits, worded
 from covey.core.checkpoint import read_checkpoint
 from covey.core.harness import BridgeContext
@@ -931,6 +931,8 @@ class TaskControls(Redelivery):
         for ch_field in ("reply_channel", "reply_account", "reply_chat_id", "reply_peer_id", "raw_message_id"):
             if record.get(ch_field):
                 setattr(job, ch_field, str(record[ch_field]))
+        # A page's turn on a 直答话题 opened outside goes on where its reply was to go (v106): retried, continued, on a backup model.
+        job.web_reply = agent_command.web_reply(record)
         ext_meta = external_session_meta(ctx.state_dir, job, ctx, self.runtime)
         if ext_meta:
             if not job.reply_channel and ext_meta.get("channel"):
@@ -941,8 +943,8 @@ class TaskControls(Redelivery):
                 job.reply_chat_id = str(ext_meta["chat_id"])
             if not job.reply_peer_id and ext_meta.get("raw_peer_id"):
                 job.reply_peer_id = str(ext_meta["raw_peer_id"])
-            if not job.raw_message_id and ext_meta.get("source_raw_message_id"):
-                job.raw_message_id = str(ext_meta["source_raw_message_id"])
+            if not job.raw_message_id and not job.web_reply and ext_meta.get("source_raw_message_id"):
+                job.raw_message_id = str(ext_meta["source_raw_message_id"])  # Not a page's: it never quotes the /agent message.
         if record.get(turn_source.FIELD):
             # The same turn again keeps where it came from (a 协作 continuation stays one: its words are not the owner's).
             job.turn_source = dict(record[turn_source.FIELD])

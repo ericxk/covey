@@ -55,6 +55,15 @@ def read(state_dir, chat) -> dict:
     return dict(sorted(pins.items(), key=lambda item: (item[1], item[0])))
 
 
+def by_chat(state_dir) -> dict:
+    """{chat_id: {topic_id: at}} of every chat's pinned topics (one read); {} when there are none or the file cannot be read."""
+    if not state_dir:
+        return {}
+    record = read_object(path(state_dir))
+    chats = record.get("chats") if isinstance(record.get("chats"), dict) else {}
+    return {chat: pins for chat in chats if isinstance(chat, str) and (pins := _chat_pins(record, chat))}
+
+
 def all_pinned(state_dir, strict: bool = False) -> set[str]:
     """Every pinned topic id across all chats in ``topic-pins.json``.
 
