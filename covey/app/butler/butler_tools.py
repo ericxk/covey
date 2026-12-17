@@ -439,11 +439,12 @@ def topics_list(env, request):
     read = board_read.read(state, chat, now, keep=pins.kept(state, chat) if pins.laid() else ())
     unseen = pins.board_results(state, chat, now, read)[0]
     # (group, moved, its row or None, topic id): a row is made (its topic.json read) only when the query needs its words
-    # or it is among those shown.
-    lead_ids = _lead_topic_ids(state, chat)
+    # or it is among those shown. A lead's list leaves out the other projects' topics as well (``lead_hidden``).
+    caller_lead = butler_topics.lead_of(env, request)
+    skip = _lead_topic_ids(state, chat) | (lead_hidden(state, chat, caller_lead[0]) if caller_lead else frozenset())
     rows = []
     for topic_id in (set(records) | set(questions)):
-        if butler.is_butler_topic(topic_id, chat) or topic_id in lead_ids:
+        if butler.is_butler_topic(topic_id, chat) or topic_id in skip:
             continue
         mine, asked = records.get(topic_id, []), questions.get(topic_id, [])
         group, groups, moved = topic_place(topic_id, mine, asked, unseen, now)
@@ -459,7 +460,7 @@ def topics_list(env, request):
     # 看板 and the web page list it; its thread is in the rows above as a topic of its own, not under result.
     for lead, record in (unseen.items() if wanted in ("result", "all") else ()):
         member = str(record.get("topic_id") or "")
-        if member == lead or member not in records:
+        if member == lead or member not in records or member in skip:
             continue
         row, _ = topic_row(env, member, records[member], [], {member}, now)
         name = projects.lead_record(state, lead, chat, readonly=True).get("name") or title(env, lead)
@@ -473,13 +474,14 @@ def topics_list(env, request):
     archived, unread = [], 0
     if wanted == "all":
         archived, unread = archived_rows(env, chat, set(records) | set(questions), query, limit - len(rows), unseen, now,
-                                         lead_ids=lead_ids)
+                                         skip=skip)
     total = len(rows) + len(archived) + unread
     shown = [row or topic_row(env, topic_id, records.get(topic_id, []), questions.get(topic_id, []), unseen, now)[0]
              for _, _, row, topic_id in rows[:limit]] + archived[:max(0, limit - len(rows))]
     lead_note = (
-        "\n（说明：本列表不含其他无关专项负责人的对话轮次；核对与本专项转交关联的对端轮次请用 topic_read。）"
-        if butler_topics.lead_of(env, request) else ""
+        "\n（说明：本列表只含本专项和没归专项的话题，不含其他无关专项的子话题，也不含其他无关专项负责人的对话轮次；"
+        "核对与本专项转交关联的对端轮次请用 topic_read。）"
+        if caller_lead else ""
     )
     if not shown:
         return reply(True, f"没有{GROUP_NAMES.get(wanted, '')}的话题" + (f"（过滤：{query}）" if query else "") + "。" + lead_note,
@@ -506,15 +508,34 @@ def _lead_topic_ids(state: Path, chat: str) -> set[str]:
     return ids
 
 
-def archived_rows(env, chat, listed, query, room, unseen, now, *, lead_ids=None) -> tuple[list, int]:
+def lead_hidden(state, chat, project) -> frozenset:
+    """The topics the lead of ``project`` does not see in topics_list and topics_search: each other project of ``chat``'s
+    lead and member topics (its record's ``threads``, read once from the cached records: no topic.json read a topic), those
+    of its own project left in. A project the owner turned back (不要专项, ``DOWNGRADED``) keeps its ``threads`` for 撤销
+    while they are ordinary topics again, so only its lead is left out. topic_read tells the same from the topic's own
+    topic.json (``lead_view``)."""
+    found = projects.records(state, chat, readonly=True) if projects.enabled() else []
+    own = {topic for record in found if record.get("id") == project for topic in record.get("threads") or ()}
+    other = set()
+    for record in found:
+        if record.get("id") == project:
+            continue
+        other.add(record.get("lead_topic_id"))
+        if record.get("state_reason") != projects.DOWNGRADED:
+            other.update(record.get("threads") or ())
+    return frozenset(topic for topic in other - own if isinstance(topic, str) and topic)
+
+
+def archived_rows(env, chat, listed, query, room, unseen, now, *, skip=None) -> tuple[list, int]:
     """(rows, how many more) of topics_list's group all for ``chat``'s topics quiet a month whose records all went to
-    jobs/archive/ (core/job_archive.py), the newest first, those in ``listed`` left out: the first ``room`` of those that match
-    ``query`` as rows, each with its latest turn read where it is, and how many others match (told from topic.json alone)."""
-    if lead_ids is None:
-        lead_ids = _lead_topic_ids(Path(env.state_dir), chat)
+    jobs/archive/ (core/job_archive.py), the newest first, those in ``listed`` and ``skip`` (the leads' topics by default,
+    ``_lead_topic_ids``) left out: the first ``room`` of those that match ``query`` as rows, each with its latest turn read
+    where it is, and how many others match (told from topic.json alone)."""
+    if skip is None:
+        skip = _lead_topic_ids(Path(env.state_dir), chat)
     rows, count = [], 0
     for topic_id, _ in sorted(job_archive.topics_of(env.state_dir, {chat})[0].items(), key=lambda item: -item[1][1]):
-        if topic_id in listed or butler.is_butler_topic(topic_id, chat) or topic_id in lead_ids:
+        if topic_id in listed or butler.is_butler_topic(topic_id, chat) or topic_id in skip:
             continue
         if query:  # Its topic.json only to match: its row (``topic_row``) reads it for itself.
             data = topic_data(env, topic_id)
@@ -630,6 +651,34 @@ def butler_records(env, chat):
     return family[0], sorted(rows, key=job_number)
 
 
+LEAD_OTHER_TOPIC = ("{label} 是专项「{name}」的话题：负责人只读本专项和没归专项的话题；"
+                    "要那边的情况，用 project_peer_send 问它的负责人")
+LEAD_UNLINKED = ("专项「{name}」的负责人轮次和本专项的转交没有关联：负责人只读本专项转过去的那几轮；"
+                 "要那边的情况，用 project_peer_send 问它的负责人")
+LEAD_OWN = "这是本专项自己的负责人话题：本专项的情况以状态包为准，细节读它的子话题"
+
+
+def lead_view(env, chat, project, topic_id, records) -> tuple[list, set | None]:
+    """(the records of ``topic_id`` the lead of ``project`` reads with topic_read, the job keys it is held to or None):
+    a topic of its own project or of none whole; another project's lead (its own too) only the turns this project's
+    handovers went to (app/butler/butler_asks.py linked_lead_turns); another project's topic none (ValueError). From the
+    topic's topic.json, as ``lead_hidden`` tells it from the records for topics_list and topics_search."""
+    found = projects.topic_project(env.state_dir, topic_id)
+    if found is None or (found.role == projects.MEMBER and found.id == project):
+        return records, None
+    if found.id == project:
+        raise ValueError(LEAD_OWN)
+    name = projects.read_record(env.state_dir, found.id, readonly=True).get("name") or found.id
+    if found.role == projects.MEMBER:
+        raise ValueError(LEAD_OTHER_TOPIC.format(label=label(env, topic_id), name=name))
+    slot = butler_asks.linked_lead_turns(env.state_dir, project, chat).get(topic_id) or {}
+    keys = slot.get("job_keys")
+    if not keys:
+        raise ValueError(LEAD_UNLINKED.format(name=name))
+    return [record for record in records
+            if str(record.get("key") or job_key(record.get("message_id"), record.get("job_id"))) in keys], keys
+
+
 def topic_read(env, request):
     chat = env.chat()
     if not chat:
@@ -661,15 +710,10 @@ def topic_read(env, request):
             resolved = _lead_resolve(env, chat, str(request.args.get("topic") or "").strip())
             if resolved is None:
                 raise
-            cand_tid, cand_records = resolved
-            slot = butler_asks.linked_lead_turns(env.state_dir, caller_lead[0], chat).get(cand_tid)
-            if not slot or not slot.get("job_keys"):
-                raise
-            allowed_job_keys = slot["job_keys"]
-            topic_id = cand_tid
-            records = [rec for rec in cand_records
-                       if str(rec.get("key") or job_key(rec.get("message_id"), rec.get("job_id"))) in allowed_job_keys]
-            linked_lead = True
+            topic_id, records = resolved
+        if caller_lead:
+            records, allowed_job_keys = lead_view(env, chat, caller_lead[0], topic_id, records)
+            linked_lead = allowed_job_keys is not None
         shown, result_chars, text_chars = turns_asked(records, request.args)
         data = topic_data(env, topic_id)
         question_chat = str(data.get("chat_id") or chat)

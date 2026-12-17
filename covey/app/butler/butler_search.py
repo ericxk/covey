@@ -2,7 +2,8 @@
 (docs/butler.md 按线索找话题): a Feishu link or its token, a path, a keyword. Only for the butler
 (app/butler/butler_tools.py ButlerTools runs it; ButlerSearch's thread warms its reads).
 
-Every turn of the owner's private chat's topics is searched, the butler's own excepted: the owner's words
+Every turn of the owner's private chat's topics is searched, the butler's own excepted (a project's lead's search
+leaves out every lead and the other projects' topics as well, ``scope``): the owner's words
 (user_text; saved_user_answers in the checkpoint, the answers the Bridge keeps there, count as the owner's too), the
 result (final_text), the status line and that turn's checkpoint, every field but the Bridge's own (core/turn_index.py
 SKIPPED: bridge_preflight, updated_at, origin), a dict's or a list's values without their keys (artifacts, completed, phase,
@@ -34,7 +35,7 @@ from pathlib import Path
 
 from covey.app.access import group_label, readable_group_chats, speaker_label
 from covey.app.butler.butler_env import reply
-from covey.app.butler.butler_tools import label, title, topic_starter, when
+from covey.app.butler.butler_tools import label, lead_hidden, title, topic_starter, when
 from covey.core.board_read import job_number
 from covey.core import butler, butler_tracks, collab, limits, projects
 from covey.core import job_archive, turn_index
@@ -182,12 +183,13 @@ class Hit:
     score: int = 0
 
 
-def scope(env, chat, include_leads=True):
+def scope(env, chat, lead=""):
     """(chats, keep): the chats searched, the owner's (``chat``) and the registered open groups' (read only), and whether a
-    turn's topic is: not the butler's own slots nor a 咨询通道, a project lead's only when ``include_leads`` (the butler's
-    search, not a lead's), a group's not a 代答 contact's."""
+    turn's topic is: not the butler's own slots nor a 咨询通道, a group's not a 代答 contact's; for the lead of project
+    ``lead`` (the butler's search: '') no project's lead and no other project's topic (butler_tools.py ``lead_hidden``)."""
     group_chats = readable_group_chats(env.state_dir, access=env.runtime.access) - {chat}
     allowed = frozenset({chat, *group_chats})
+    hidden = lead_hidden(env.state_dir, chat, lead) if lead else frozenset()
     proxy_cache: dict[str, bool] = {}
 
     def keep(record):
@@ -195,9 +197,11 @@ def scope(env, chat, include_leads=True):
         record_chat = str(record.get("chat_id") or "")
         if not (isinstance(topic_id, str) and topic_id and record_chat in allowed) or collab.is_channel(topic_id):
             return False
+        if topic_id in hidden:
+            return False
         if record_chat == chat:
             return (butler_tracks.track_of(topic_id, chat) is None
-                    and (include_leads or not projects.is_lead_topic(env.state_dir, topic_id, chat)))
+                    and not (lead and projects.is_lead_topic(env.state_dir, topic_id, chat)))
         if butler.is_butler_topic(topic_id, record_chat):
             return False
         if topic_id not in proxy_cache:
@@ -206,10 +210,10 @@ def scope(env, chat, include_leads=True):
     return allowed, keep
 
 
-def turns_of(env, chat, include_leads=True, names=None):
+def turns_of(env, chat, lead="", names=None):
     """Each turn in jobs/ of the topics ``scope`` searches, oldest first: its KEPT fields, taken from the jobs/ cache.
     ``names``, when given, gets the file name of every record of those chats there."""
-    allowed, keep = scope(env, chat, include_leads)
+    allowed, keep = scope(env, chat, lead)
     kept = []
 
     def take(record):
@@ -222,26 +226,26 @@ def turns_of(env, chat, include_leads=True, names=None):
     return sorted(kept, key=job_number)
 
 
-def older_turns(env, chat, clues, hot, include_leads=True):
+def older_turns(env, chat, clues, hot, lead=""):
     """(turns, why not): the 按月归档 turns of ``scope``'s topics whose words may hold one of ``clues``, each (KEPT fields of its
     record, its words), from the 老对话全文索引 (core/turn_index.py), those jobs/ has (``hot``: their file names) left out;
     why the index could not answer ('' when it did, or when nothing was ever archived)."""
     if not job_archive.max_job_id(env.state_dir):
         return [], ""
-    allowed, keep = scope(env, chat, include_leads)
+    allowed, keep = scope(env, chat, lead)
     found = turn_index.older(env.state_dir, [needle for one in clues for needle in one.needles()], allowed, skip=hot)
     return [(record, words) for record, words in found.turns if keep(record)], found.missing
 
 
-def search(env, chat, clues, include_leads=True):
+def search(env, chat, clues, lead=""):
     """The turns that have any of ``clues``, ranked, how many turns each clue is in, and why the archived ones were not
     searched ('' when they were). A turn that has none of them changes nothing of how the others rank: only the turns the
     index may hold a clue in are read of the archive."""
     seen, counts, hits = [False] * len(clues), [0] * len(clues), []
     had = [set() for _ in clues]  # Per clue: the topics with a turn that had it in its result or checkpoint.
     hot = set()
-    turns = [(record, None) for record in turns_of(env, chat, include_leads=include_leads, names=hot)]
-    archived, missing = older_turns(env, chat, clues, hot, include_leads)
+    turns = [(record, None) for record in turns_of(env, chat, lead=lead, names=hot)]
+    archived, missing = older_turns(env, chat, clues, hot, lead)
     turns = sorted([*turns, *archived], key=lambda turn: job_number(turn[0]))
     for record, kept in turns:
         topic_id = record["topic_id"]
@@ -310,8 +314,8 @@ def topics_search(env, request):
     clues, left = clues_of(request.args)
     limit = request.args.get("limit") if type(request.args.get("limit")) is int else LIMIT
     limit = max(1, min(MAX_LIMIT, limit))
-    include_leads = not butler_topics.lead_of(env, request)
-    hits, counts, missing = search(env, chat, clues, include_leads=include_leads)
+    caller_lead = butler_topics.lead_of(env, request)
+    hits, counts, missing = search(env, chat, clues, lead=caller_lead[0] if caller_lead else "")
     many = len(clues) > 1
     heads = [f"{f'[{i + 1}] ' if many else ''}线索 {KIND_NAMES[one.kind]} "
              f"{one.needle if one.kind != 'keyword' else one.given}：{counts[i]} 轮" for i, one in enumerate(clues)]
@@ -321,9 +325,10 @@ def topics_search(env, request):
     if missing:
         heads.append(f"已按月归档的老轮次这次没搜：{missing}")
     lead_scope_note = (
-        "（说明：专项负责人调用 topics_search 不含其他无关专项负责人的对话轮次，查不到不代表跨专项转交落空；"
+        "（说明：专项负责人调用 topics_search 只搜本专项和没归专项的话题，不含其他无关专项的子话题，"
+        "也不含其他无关专项负责人的对话轮次，查不到不代表跨专项转交落空；"
         "核对与本专项转交关联的对端轮次，请查看专项状态里的近期转交记录或用 topic_read 只读查看。）"
-        if not include_leads else ""
+        if caller_lead else ""
     )
     if not hits:
         tail = [NOTHING, lead_scope_note] if lead_scope_note else [NOTHING]

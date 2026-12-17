@@ -350,6 +350,85 @@ class LeadSearchScopeTest(Fixture, unittest.TestCase):
                 self.assertEqual(lead_hit["data"]["total"], 1)
                 self.assertIn("不含其他无关专项负责人的对话轮次", lead_hit["text"])
 
+    def projects_and_topics(self):
+        """Project A (the lead reading), project B (another), project C the owner turned back (不要专项): A's member, B's member,
+        C's former member (in C's threads for 撤销, ordinary again), an ordinary topic; each turn says SHARED7."""
+        from covey.core import projects
+
+        self.pid_a, self.pid_b, self.pid_c = "aa0000000a01", "bb0000000b02", "cc0000000c03"
+        for pid, name in ((self.pid_a, "来源专项A"), (self.pid_b, "无关专项B"), (self.pid_c, "撤销专项C")):
+            rec = projects.create(self.state, projects.new_record(chat_id=CHAT, name=name, project_id=pid))[0]
+            write_topic(self.state, topic_id=rec["lead_topic_id"], chat_id=CHAT, root_id="", thread_id="",
+                        project=projects.project_field(pid, projects.LEAD))
+        self.mine, self.other, self.former, self.plain = "a1" * 16, "b2" * 16, "c3" * 16, "d4" * 16
+        self.topic(self.mine, 1, "本专项子话题", ("本专项的活", "本专项结论 SHARED7", None, "done"))
+        self.topic(self.other, 2, "别的专项子话题", ("别的专项的活", "别的专项私密结论 SHARED7", None, "done"))
+        self.topic(self.former, 3, "撤销后的普通话题", ("撤销前的活", "撤销后结论 SHARED7", None, "done"))
+        self.topic(self.plain, 4, "普通话题", ("普通的活", "普通结论 SHARED7", None, "done"))
+        for topic, pid in ((self.mine, self.pid_a), (self.other, self.pid_b), (self.former, self.pid_c)):
+            projects.add_member(self.state, pid, topic)
+        for topic, pid in ((self.mine, self.pid_a), (self.other, self.pid_b)):
+            data = json.loads((self.state / "topics" / topic / "topic.json").read_text())
+            write_topic(self.state, {**data, "project": projects.project_field(pid, projects.MEMBER)}, topic_id=topic)
+        projects.update(self.state, self.pid_c, lambda record: record.update(state=projects.CANCELLED,
+                                                                             state_reason=projects.DOWNGRADED))
+
+    def test_a_lead_lists_searches_and_reads_its_own_projects_and_ordinary_topics_never_another_projects(self):
+        from covey.app.butler import butler_topics
+        from covey.core import projects
+
+        self.projects_and_topics()
+        with mock.patch.dict(os.environ, {projects.ENV: "1"}):
+            # The butler sees every topic, another project's too.
+            self.assertEqual(self.call("topics_search", clues=["SHARED7"])["data"]["total"], 4)
+            self.assertIn("T2", self.call("topics_list", group="all")["text"])
+            self.assertIn("别的专项私密结论", self.call("topic_read", topic="T2")["text"])
+            with mock.patch.object(butler_topics, "lead_of", return_value=(self.pid_a, "来源专项A")):
+                found = self.call("topics_search", clues=["SHARED7"])
+                self.assertEqual(found["data"]["total"], 3)
+                self.assertNotIn(self.other, found["text"])
+                self.assertNotIn("别的专项私密结论", found["text"])
+                for topic in (self.mine, self.former, self.plain):
+                    self.assertIn(topic, found["text"])
+                self.assertIn("不含其他无关专项的子话题", found["text"])
+
+                listed = self.call("topics_list", group="all")
+                self.assertEqual(listed["data"]["total"], 3)
+                self.assertNotIn(self.other, listed["text"])
+                self.assertIn("只含本专项和没归专项的话题", listed["text"])
+                self.assertEqual(self.call("topics_list", group="all", query="别的专项")["data"]["total"], 0)
+
+                for ref in ("T2", self.other):
+                    with self.assertRaisesRegex(ValueError, "是专项「无关专项B」的话题"):
+                        self.call("topic_read", topic=ref)
+                for ref, said in (("T1", "本专项结论"), ("T3", "撤销后结论"), ("T4", "普通结论")):
+                    self.assertIn(said, self.call("topic_read", topic=ref)["text"])
+                with self.assertRaisesRegex(ValueError, "本专项自己的负责人话题"):
+                    self.call("topic_read", topic=self.pid_a)
+
+    def test_a_lead_does_not_see_another_projects_topic_in_an_open_group(self):
+        """A registered open group's topic stays readable to a lead (read only) unless it is another project's."""
+        from covey.app.butler import butler_topics
+        from covey.core import projects
+
+        self.projects_and_topics()
+        group = "oc_open_group"
+        self.topic("e5" * 16, 5, "群里的普通话题", ("群里问", "群里结论 GROUP9", None, "done"), chat=group)
+        self.topic("f6" * 16, 6, "群里的别的专项话题", ("群里问", "群里别的专项 GROUP9", None, "done"), chat=group)
+        projects.add_member(self.state, self.pid_b, "f6" * 16)
+        data = json.loads((self.state / "topics" / ("f6" * 16) / "topic.json").read_text())
+        write_topic(self.state, {**data, "project": projects.project_field(self.pid_b, projects.MEMBER)}, topic_id="f6" * 16)
+        with mock.patch.dict(os.environ, {projects.ENV: "1"}), \
+                mock.patch.object(butler_search, "readable_group_chats", return_value={group}), \
+                mock.patch.object(butler_tools, "readable_group_chat", return_value=True), \
+                mock.patch.object(butler_topics, "lead_of", return_value=(self.pid_a, "来源专项A")):
+            found = self.call("topics_search", clues=["GROUP9"])
+            self.assertEqual(found["data"]["total"], 1)
+            self.assertIn("e5" * 16, found["text"])
+            self.assertIn("群里结论", self.call("topic_read", topic="e5" * 16)["text"])
+            with self.assertRaisesRegex(ValueError, "是专项「无关专项B」的话题"):
+                self.call("topic_read", topic="f6" * 16)
+
 
 if __name__ == "__main__":
     unittest.main()

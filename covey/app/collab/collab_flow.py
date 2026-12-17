@@ -85,11 +85,13 @@ PENDING = (collab.CHECKING, collab.QUEUED, collab.TAKEN)
 ENDED_WELL = ("done", "waiting_user")
 
 # Put after the checkpoint file in the owner's own turn of a topic that may ask (``turn_note``).
-RULE = ("请别的话题帮忙：用户要你问问别的话题（他点了 T 号），或你需要另一个话题自己会话里的结论时，在检查点写 "
-        "collab_ask：[{\"to\":\"T5\",\"question\":\"要它回答什么，背景写清楚\"}]（用户点名的最多 3 位，没点名的最多 2 位），"
+RULE = ("请别的话题帮忙：用户要你问问别的话题（他点了 T 号）或别的专项（他点了专项名），或你需要另一个话题自己会话里的结论时，"
+        "在检查点写 collab_ask：[{\"to\":\"T5\",\"question\":\"要它回答什么，背景写清楚\"}]（问专项负责人 to 写 \"专项:名字或 id\"；"
+        "用户点名的最多 3 位，没点名的最多 2 位），"
         "回复里说去问了谁。本轮结束后 Bridge 让对方只读地回答（在它会话的只读分叉里，或读它的话题记录和会话轨迹；"
         "它的会话和手上的事都不动），答复齐了你接着做、把结论交给用户，写明哪些来自谁。能自己查到的不要问。"
-        "问不了的：代答话题、已下线的、在别的设备上跑的、别的专项的（用户没点名时）、所用 Harness 不支持只读咨询的；"
+        "问不了的：代答话题、已下线的、在别的设备上跑的、别的专项的（用户没点它的 T 号或专项名时）、结束或取消了的专项、"
+        "所用 Harness 不支持只读咨询的；"
         "要问的都问不了时 Bridge 不发起，只在话题里说一句，也不会叫你接着做，所以回复里先把自己查得到的写全，"
         "不要只留一句“等答复”。")
 REPLY_HEAD = ("[Bridge 协作答复] 你在任务 #{job} 里请别的参与者协助（协作 {short}），{why}。用户不在场：先核对答复，"
@@ -778,7 +780,8 @@ class Collaboration:
                 self.gap_receipt(ctx, records.read(state, cid), gap, key)
             for item in asks:
                 helper = checks.resolve(state, chat, item["to"], topic)
-                found = self.clarify(ctx, cid, helper, item["question"]) if helper else {"refused": checks.NOT_FOUND.format(name=item["to"])}
+                found = (self.clarify(ctx, cid, helper, item["question"]) if helper
+                         else {"refused": checks.why_unresolved(state, chat, item["to"])})
                 if found.get("refused") and not found.get("again"):
                     self.runtime.log(f"collab clarification refused collab={cid[:8]}: {found['refused']}")
                     self.tell(ctx, chat, topic, REFUSED_LINE.format(reason=found["refused"]), f"{key}-{item['to']}")
@@ -791,11 +794,12 @@ class Collaboration:
         for item in asks:
             helper = checks.resolve(state, chat, item["to"], topic)
             (resolved if helper else unknown).append({**item, "to": helper or item["to"]})
-        named = [item["to"] for item in resolved
-                 if (who := checks.participant(state, chat, item["to"])) is not None and checks.named(words, state, chat, who)]
+        mine = checks.participant(state, chat, topic)
+        named = [item["to"] for item in resolved if (who := checks.participant(state, chat, item["to"])) is not None
+                 and checks.named(words, state, chat, who, mine.project if mine is not None else "")]
         if not resolved:
             self.tell(ctx, chat, topic, REFUSED_LINE.format(reason="；".join(
-                checks.NOT_FOUND.format(name=item["to"]) for item in unknown) or "没有要请的协助方"), key)
+                checks.why_unresolved(state, chat, item["to"]) for item in unknown) or "没有要请的协助方"), key)
             return
         root = {"message_id": str(record.get("message_id") or ""), "job_key": key, "job_id": int(record.get("job_id") or 0),
                 "words": words}
@@ -804,7 +808,7 @@ class Collaboration:
             self.tell(ctx, chat, topic, REFUSED_LINE.format(reason=found["refused"]), key)
         elif unknown:
             self.tell(ctx, chat, topic, REFUSED_LINE.format(reason="；".join(
-                checks.NOT_FOUND.format(name=item["to"]) for item in unknown)), key + "-unknown")
+                checks.why_unresolved(state, chat, item["to"]) for item in unknown)), key + "-unknown")
 
     def follow(self, ctx, cid, ask_id, now=None) -> None:
         """A topic ask (交回) still taken: the helper's own turns after the ask's ``after`` (its own deliveries, not a

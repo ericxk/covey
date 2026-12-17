@@ -218,7 +218,7 @@ TOOL_RULES = (
     "- 要用户定的事用 project_ask（每题写 kind，一次最多 4 题，未答旧题自动合并，任何汇报风格都出卡），不在回复里顺口问。" + CLOSE_ASK,
     "- 要别的专项负责人给意见或接手，用 project_peer_send 直接找它（projects_list 查 id）：back=true 征询，答完自动交回收件箱；"
     "back=false 单向移交，仅用户在场轮；转来的轮不再转。归属不明、建专项、独立话题、周期任务才用 project_ask_butler（仅用户亲发或亲答轮），别让用户重说。"
-    "topics_search/topics_list 不含无关专项负责人轮次，查关联对端轮次看近期转交记录或 topic_read。",
+    "topics_search/topics_list/topic_read 只看本专项和没归专项的话题，关联对端轮次看近期转交记录或 topic_read。",
     "- 专项目标与完成标准用 project_goal 写成一两句白话给用户看，只写目标不写进度，目标变了再更新。",
     "- " + OWNER_REMEMBER + "用 project_remember 记下（rule 规矩 / note 资料，当场生效，标“负责人记的”）；"
     "用户答过的题 Bridge 已自动记，不用重复记。调整汇报频率用 project_style。",

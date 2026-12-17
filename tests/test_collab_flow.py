@@ -635,6 +635,135 @@ class ParticipantsTest(Case):
         self.assertEqual(path.read_bytes(), before)
 
 
+class CrossProjectTest(Case):
+    """A topic asks another project's lead read only by the project's name or id (``专项:<名或id>``): only when the owner
+    named that project (or its lead's T number) in his own words, through the same channel, held to CONSULT with no
+    checkpoint and the lead's read_only_pack, in the same 30-minute window; a done or cancelled project, a name two live
+    projects share and 负责人 alone (another project's lead) are not taken."""
+
+    def setUp(self):
+        super().setUp()
+        from covey.core import butler
+
+        self.enterContext(mock.patch.dict(os.environ, {projects.ENV: "1"}))
+        self.addCleanup(butler.configure_state, butler.configure_state(self.state))
+        self.turns = 900
+
+    def lead(self, pid, name, state=projects.ACTIVE):
+        """Project ``pid`` named ``name`` in ``state``; its lead's topic on Claude Code with a session and one turn of the
+        owner's words: the lead topic id."""
+        record = projects.create(self.state, projects.new_record(chat_id="chat", name=name, project_id=pid))[0]
+        lead = record["lead_topic_id"]
+        bound = {key: value for key, value in load_topic(self.state, self.topic("om_seed_" + pid)).items()
+                 if key != "topic_number"}
+        write_json(topic_file(self.state, lead), {**bound, "topic_id": lead,
+                                                  "project": projects.project_field(pid, projects.LEAD)}, ensure_ascii=False)
+        (topic_file(self.state, lead).parent / "claude_session_id").write_text(SESSION)
+        self.turns += 1
+        upsert_job_record(self.state, f"om_lead_{pid}", status="done", job_id=self.turns, topic_id=lead, chat_id="chat",
+                          message_id=f"om_lead_{pid}", sender_id="owner", user_text="配额怎么定", final_text="定 200",
+                          backend="claude", harness_id="claude", prompt_session=SESSION)
+        if state != projects.ACTIVE:
+            projects.update(self.state, pid, lambda data: data.update(state=state))
+        return lead
+
+    def test_named_by_the_project_name_it_is_asked_read_only_with_the_leads_pack(self):
+        from covey.app.collab import collab_checks as checks
+        from covey.app.project import project_lead
+
+        lead, integrator = self.lead("quota1", "算力 配额"), self.topic("om_i")
+        with mock.patch.object(project_lead, "read_only_pack", return_value="专项状态包（只读）") as pack:
+            self.end(self.root_turn(integrator, [{"to": "专项:算力配额", "question": "配额定了多少？"}],
+                                    text="问问算力配额专项那边定了多少"))
+        self.assertEqual(pack.call_args.args[1]["id"], "quota1")  # The lead's pack as a consult reads it: receipts not taken.
+        record = self.record()
+        [ask], [helper] = record["asks"], record["helpers"]
+        self.assertEqual((ask["to"], ask["state"]), (lead, collab.TAKEN))
+        self.assertEqual((helper["role"], helper["project"], helper["named"]), (collab.LEAD, "quota1", True))
+        self.assertEqual(helper["label"], "负责人（算力 配额）")
+        self.assertEqual(round(record["deadline"] - record["created_at"]), collab.WINDOW_SECONDS)
+        [job] = self.queued()
+        channel = collab.channel_id(record["id"], lead)
+        self.assertEqual((job.topic_id, turn_source.kind(job)), (channel, turn_source.ASK))
+        # Its turn cannot ask on: no rule offered, and a channel is no participant.
+        self.assertEqual(collab_flow.turn_note(self.app.runtime.access, None, self.ctx, job), "")
+        self.assertIsNone(checks.participant(self.state, "chat", channel))
+        app = self.app.apps["claude"]
+        seen = []
+
+        def run(request):
+            seen.append(request)
+            raise JobCancelled("stop here")
+        with mock.patch.object(app.backend, "run", side_effect=run), \
+                mock.patch.object(collab_channel, "_transcript", return_value=True):
+            try:
+                app.runs.generate_reply_for_worker(context_for_job(app.harness.context, job), job, None, None)
+            except JobCancelled:
+                pass
+        [request] = seen
+        self.assertEqual(request.context.options[TOOL_LIMIT], CONSULT)
+        self.assertIn("专项状态包（只读）", request.prompt)
+        self.assertIn("配额定了多少？", request.prompt)
+        self.assertNotIn("checkpoints", request.prompt)
+
+    def test_by_id_too_and_an_unnamed_project_or_a_turn_not_the_owners_starts_nothing(self):
+        from covey.app.collab import collab_checks as checks
+
+        lead, integrator = self.lead("quota1", "算力配额"), self.topic("om_i")
+        self.assertEqual(checks.resolve(self.state, "chat", "专项: quota1"), lead)
+        self.assertEqual(checks.resolve(self.state, "chat", "专项：算力配额"), lead)
+        self.end(self.root_turn(integrator, [{"to": "专项:算力配额", "question": "?"}], text="帮我问问那边定了多少"))
+        self.assertEqual(records.records(self.state), [])
+        self.assertEqual(self.queued(), [])
+        [line] = [text for text in self.said() if "没有发起协作" in text]
+        self.assertIn("跨专项只在用户这次点了它的 T 号或专项名时才问", line)
+        self.end(self.root_turn(integrator, [{"to": "专项:quota1", "question": "?"}], key="om_other", job_id=60,
+                                text="问问算力配额那边", sender_id="ou_x"))
+        self.assertEqual(records.records(self.state), [])
+        self.end(self.root_turn(integrator, [{"to": "专项:quota1", "question": "?"}], key="om_id", job_id=61,
+                                text="问问 quota1 那边"))
+        self.assertEqual(self.record()["asks"][0]["state"], collab.TAKEN)
+
+    def test_only_the_project_name_or_id_names_another_projects_lead_and_lead_alone_names_its_own(self):
+        from covey.app.collab import collab_checks as checks
+
+        other, own = self.lead("quota1", "算力配额"), self.lead("mine01", "迁移")
+        who, mine = checks.participant(self.state, "chat", other), checks.participant(self.state, "chat", own)
+        self.assertFalse(checks.named("问问负责人", self.state, "chat", who))
+        self.assertFalse(checks.named("问问负责人", self.state, "chat", who, "mine01"))
+        self.assertTrue(checks.named("问问负责人", self.state, "chat", mine, "mine01"))
+        self.assertTrue(checks.named("问问算力 配额", self.state, "chat", who))
+        self.assertTrue(checks.named("问 QUOTA1", self.state, "chat", who))
+
+    def test_the_same_project_needs_no_name_a_done_or_cancelled_one_and_two_of_a_name_are_not_taken(self):
+        from covey.app.collab import collab_checks as checks
+
+        own = self.lead("mine01", "迁移")
+        member = self.topic("om_m")
+        write_json(topic_file(self.state, member), {**load_topic(self.state, member),
+                                                    "project": projects.project_field("mine01", projects.MEMBER)},
+                   ensure_ascii=False)
+        who = checks.participant(self.state, "chat", member)
+        self.assertEqual(checks.resolve(self.state, "chat", "专项:迁移", member), own)
+        self.assertEqual(checks.helper_refusal(self.app.topics, self.state, "chat", who, own, owner_named=False), "")
+        for pid, state in (("done01", projects.DONE), ("gone01", projects.CANCELLED)):
+            with self.subTest(state):
+                ended = self.lead(pid, "结束的" + pid, state)
+                self.assertEqual(checks.resolve(self.state, "chat", "专项:" + pid), ended)
+                self.assertEqual(checks.helper_refusal(self.app.topics, self.state, "chat", who, ended, owner_named=True),
+                                 checks.PROJECT_ENDED.format(label=f"负责人（结束的{pid}）"))
+        first, second = self.lead("same01", "同名"), self.lead("same02", "同名")
+        self.assertEqual(checks.resolve(self.state, "chat", "专项:同名"), "")
+        self.assertEqual(checks.why_unresolved(self.state, "chat", "专项:同名"), checks.SAME_NAME.format(count=2, name="同名"))
+        self.assertEqual(checks.resolve(self.state, "chat", "专项:same02"), second)
+        projects.update(self.state, "same01", lambda data: data.update(state=projects.CANCELLED))  # The live one counts first.
+        self.assertEqual(checks.resolve(self.state, "chat", "专项:同名"), second)
+        self.assertNotEqual(first, second)
+        self.assertEqual(checks.why_unresolved(self.state, "chat", "专项:没有这个"), checks.NO_PROJECT.format(name="没有这个"))
+        self.end(self.root_turn(member, [{"to": "专项:没有这个", "question": "?"}], text="问问没有这个专项"))
+        self.assertTrue(any(checks.NO_PROJECT.format(name="没有这个") in text for text in self.said()))
+
+
 class ReceiptTest(Case):
     """Package D's receipts: an answer goes into the lead's inbox and wakes nobody; a gap the integrator cannot close wakes."""
 

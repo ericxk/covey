@@ -4,12 +4,14 @@ sends nothing (app/collab/collab_flow.py writes what it decided, outside any loc
 
 - ``participant``: a topic id as a participant (core/collab.py Participant): the butler (slot 0), a project's lead, or a
   topic (an ordinary one or a project's); a track slot of the butler, a 代答 topic and a 咨询通道 are none.
-- ``resolve``: a name a checkpoint gives (T5, 管家, 负责人) as a topic id of the chat.
+- ``resolve``: a name a checkpoint gives (T5, 管家, 负责人, 专项:<名或id> for that project's lead) as a topic id of the chat;
+  ``why_unresolved`` says why one names none (no such project, two of that name).
 - ``admission``: the integrator's side (rule 11's ``agent_chat``: the owner's private chat only, no group, no 代答 chat;
   the switch; not on a device). Its Harness need declare nothing: its continuation is a turn of its own session (T1142).
 - ``helper_refusal``: what never changes while the collaboration lives (not the integrator itself, same chat, not 代答,
   not retired, not on a device, its Harness declares ``collab`` and ``read_only``, 敏感词脱敏 on both sides or on
-  neither, another project only when the owner named it himself).
+  neither, a lead of a project not done or cancelled, another project only when the owner named it himself: its T number,
+  or for its lead the project's name or id, ``named``).
 - ``receiver_now``: the helper as it is now: ``BUSY`` (a task queued or running: the ask waits, a supplement never
   takes it), ``IDLE`` (it may be asked), or why it is not taken (it waits for the owner's answer, it never started, the
   owner stopped its latest task: core/jobs.py stopped_by_owner, the one reading a project's lead is held to as well).
@@ -41,7 +43,10 @@ PROXY = "{label} 是代答话题，不参与协作"
 RETIRED = "{label} 已经下线"
 DEVICE = "远端设备上的话题暂不支持只读咨询"
 HARNESS = "{label} 使用的 {title} 暂不支持只读咨询"
-OTHER_PROJECT = "{label} 在别的专项里：跨专项只在用户这次亲自点名时才问"
+OTHER_PROJECT = "{label} 在别的专项里：跨专项只在用户这次点了它的 T 号或专项名时才问"
+PROJECT_ENDED = "{label} 的专项已经结束或取消，不再咨询"
+NO_PROJECT = "找不到专项“{name}”：写 projects 里的专项名或 id"
+SAME_NAME = "有 {count} 个专项叫“{name}”：写专项 id"
 NOT_PARTICIPANT = "{label} 不能当协助方"
 WAITING_OWNER = "对方正在等待你回答问题，未接手"
 NEVER_RAN = "对方尚未开始"
@@ -82,17 +87,42 @@ def label(state, chat, who) -> str:
 
 
 NUMBER = re.compile(r"[Tt](\d{1,7})")
+PROJECT = re.compile(r"专项[:：](.+)")  # ``专项:<名或id>``: that project's lead (a topic asking another project's).
+LIVE = (projects.ACTIVE, projects.PAUSED)
+
+
+def _flat(text) -> str:
+    """``text`` as a project's name is matched: no whitespace, case folded."""
+    return "".join(str(text or "").split()).casefold()
+
+
+def project_target(state, chat, ref) -> tuple[str, str]:
+    """(the lead topic id, '') of the project of ``chat`` ``ref`` names (its id, or its name: whole, else the only one
+    whose name holds it), or ('', why not). Of several of one name the live ones (in work or paused) count first."""
+    wanted = _flat(ref)
+    found = projects.records(state, chat, readonly=True) if wanted and projects.enabled() else []
+    same = [record for record in found if str(record.get("id") or "") == wanted or _flat(record.get("name")) == wanted]
+    same = same or [record for record in found if wanted in _flat(record.get("name"))]
+    same = [record for record in same if record.get("state") in LIVE] or same
+    if not same:
+        return "", NO_PROJECT.format(name=ref)
+    if len(same) > 1:
+        return "", SAME_NAME.format(count=len(same), name=ref)
+    return str(same[0].get("lead_topic_id") or projects.lead_topic_id(chat, same[0]["id"])), ""
 
 
 def resolve(state, chat, name, here="") -> str:
     """The topic id ``name`` names in ``chat`` (``T5``, ``管家``/``butler``, ``负责人``/``lead``: the lead of the project of
-    ``here``), '' when none does."""
+    ``here``; ``专项:<名或id>``: that project's lead, ``project_target``), '' when none does."""
     text = "".join(str(name or "").split())
     if text in ("管家", "butler"):
         return butler.butler_topic_id(chat)
     if text in ("负责人", "lead"):
         found = projects.topic_project(state, here) if here else None
         return projects.lead_topic_id(chat, found.id) if found is not None else ""
+    project = PROJECT.fullmatch(text)
+    if project:
+        return project_target(state, chat, project.group(1))[0]
     number = NUMBER.fullmatch(text)
     if not number:
         return ""
@@ -105,16 +135,29 @@ def resolve(state, chat, name, here="") -> str:
     return ""
 
 
-def named(words, state, chat, who) -> bool:
-    """Whether the owner named ``who`` himself in ``words`` (his own message): its T number standing alone, or 管家 /
-    负责人 for those."""
+def why_unresolved(state, chat, name) -> str:
+    """Why ``resolve`` found no topic for ``name``: ``project_target``'s reason for a project, NOT_FOUND otherwise."""
+    project = PROJECT.fullmatch("".join(str(name or "").split()))
+    return project_target(state, chat, project.group(1))[1] if project else NOT_FOUND.format(name=name)
+
+
+def named(words, state, chat, who, project="") -> bool:
+    """Whether the owner named ``who`` himself in ``words`` (his own message): its T number standing alone; 管家 for the
+    butler; for a project's lead its project's name or id, or 负责人 when it is the lead of ``project`` (the asking
+    topic's own: 负责人 alone names no other project's lead)."""
     words = str(words or "")
     if who.role == collab.BUTLER:
         return "管家" in words
-    if who.role == collab.LEAD:
-        return "负责人" in words
     found = topic_label(Path(state), who.key)
-    return bool(found) and re.search(rf"(?<![A-Za-z0-9]){re.escape(found)}(?![0-9])", words, flags=re.IGNORECASE) is not None
+    if found and re.search(rf"(?<![A-Za-z0-9]){re.escape(found)}(?![0-9])", words, flags=re.IGNORECASE):
+        return True
+    if who.role != collab.LEAD or not who.project:
+        return False
+    if who.project == project and "负责人" in words:
+        return True
+    flat = _flat(words)
+    name = _flat((projects.read_record(state, who.project, readonly=True) or {}).get("name"))
+    return (len(name) >= 2 and name in flat) or who.project in flat
 
 
 def capabilities(topics, state, topic):
@@ -172,6 +215,9 @@ def helper_refusal(topics, state, chat, integrator, helper_key, *, owner_named) 
     if app is None or not gates.allows(caps, gates.CONSULT):
         return HARNESS.format(label=shown, title=app.harness.spec.title if app is not None else
                               (_harness_of(state, helper_key) or "Harness"))
+    if who.role == collab.LEAD and projects.read_record(state, who.project, readonly=True).get("state") in (
+            projects.DONE, projects.CANCELLED):
+        return PROJECT_ENDED.format(label=shown)
     if (who.project or integrator.project) and who.project != integrator.project and not owner_named:
         return OTHER_PROJECT.format(label=shown)
     return ""
