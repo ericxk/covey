@@ -1,10 +1,11 @@
-// 数据约定 v106：插件会话里开的直答话题在网页上接着说。服务端只把关两处：say 的 reply_external（不是布尔就拒，false 和缺省一样
-// 去掉不带给 Covey），话题条目 outside 多出的 chat_type、can_reply_external（认不得的值不带，旧 Covey 没有时照旧只有名字）。
+// 数据约定 v106：插件会话里开的直答话题在网页上接着说。
+// 覆盖服务端载荷校验、前端外发开关纯逻辑、发件箱/待发队列/失败重发往返、协作与全部动态候选过滤及乐观层守卫。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..');
@@ -80,7 +81,7 @@ test('前端外发开关显示条件：仅 v106+ 外部直答话题显示，普�
   );
 });
 
-test('外发目标元信息与去向文案：区分群聊/私聊/无名/长名与插件离线状态', async () => {
+test('外发目标元信息、文案与边界：群/私聊/缺失 chat_type 保守警示、离线「重新投递结果」、长名完整展示', async () => {
   const O = await import(resolve(root, 'client/src/cv/outsideReply.ts'));
 
   assert.equal(O.outsideTargetMeta({ outside: undefined }), null);
@@ -91,65 +92,140 @@ test('外发目标元信息与去向文案：区分群聊/私聊/无名/长名�
     chatType: 'group',
     chatKindLabel: '群聊',
     displayTarget: '外部群「研发联调群」',
+    shortTarget: '「研发联调群」',
     pluginOffline: false,
   });
   const grpCopy = O.outsideReplyCopy(grp);
   assert.equal(grpCopy.switchLabel, '同时发回原会话');
-  assert.equal(grpCopy.onBadge, '将发回群聊');
+  assert.equal(grpCopy.onSummary, '已开启');
   assert.match(grpCopy.onLead, /外部群「研发联调群」.*群内成员可见/u);
-  assert.match(grpCopy.onSub, /自动关闭开关/u);
+  assert.match(grpCopy.onLeadMobile, /外部群「研发联调群」.*发后自动关闭/u);
+  assert.equal(O.outsidePendingLabel(grp), '将发回「研发联调群」');
+  assert.equal(O.outsideResendLabel(grp), '重试并发回「研发联调群」');
 
   const p2p = O.outsideTargetMeta({ outside: { title: '王工', chat_type: 'p2p', can_reply_external: true } });
   assert.equal(p2p.displayTarget, '外部私聊「王工」');
-  assert.equal(p2p.pluginOffline, false);
   const p2pCopy = O.outsideReplyCopy(p2p);
-  assert.equal(p2pCopy.onBadge, '将发回原会话');
   assert.match(p2pCopy.onLead, /外部私聊「王工」/u);
   assert.doesNotMatch(p2pCopy.onLead, /群内成员可见/u);
+
+  const unknown = O.outsideTargetMeta({ outside: { title: '神秘会话' } });
+  assert.equal(unknown.chatType, 'unknown');
+  const unknownCopy = O.outsideReplyCopy(unknown);
+  assert.match(unknownCopy.onLead, /对方或群内成员可见/u, 'chat_type 缺失时按保守群聊口径提示可见范围');
+  assert.match(unknownCopy.onLeadMobile, /对方或群内成员可见/u);
 
   const offline = O.outsideTargetMeta({ outside: { title: '外部客户群', chat_type: 'group', can_reply_external: false } });
   assert.equal(offline.pluginOffline, true);
   const offlineCopy = O.outsideReplyCopy(offline);
-  assert.match(offlineCopy.onBadge, /离线/u);
+  assert.equal(offlineCopy.onSummary, '待补发');
   assert.match(offlineCopy.onLead, /离线.*先留在网页.*外部群「外部客户群」/u);
-  assert.match(offlineCopy.onSub, /重新投递/u);
+  assert.match(offlineCopy.onSub, /重新投递结果/u, '离线说明引用真实按钮名「重新投递结果」');
+  assert.match(offlineCopy.onLeadMobile, /重新投递结果/u);
 
   const untitled = O.outsideTargetMeta({ outside: { title: '   ', chat_type: 'group' } });
   assert.equal(untitled.displayTarget, '原外部群聊');
-  assert.equal(untitled.pluginOffline, false, '未下发 can_reply_external 时不误报离线');
+  assert.equal(untitled.shortTarget, '原外部群聊');
+  assert.equal(O.outsidePendingLabel(null), '将发回原会话');
+  assert.equal(O.outsideResendLabel(null), '重试并发回原会话');
 
   const longTitle = '这是一个非常长的外部联合项目沟通讨论群名称'.repeat(5);
   const longMeta = O.outsideTargetMeta({ outside: { title: longTitle, chat_type: 'group', can_reply_external: true } });
   assert.equal(O.outsideReplyCopy(longMeta).onLead.includes(longTitle), true, '横幅保留完整目标名防误发');
-  const mobilePh = O.outsideReplyPlaceholder(longMeta, true, { running: false, desktop: false, fallback: '发消息…' });
-  assert.ok(Array.from(mobilePh).length <= 24 && mobilePh.includes('…'), '手机占位符适度收短防撑破一行');
-  assert.equal(
-    O.outsideReplyPlaceholder(longMeta, false, { running: false, desktop: true, fallback: '默认占位' }),
-    '默认占位',
-    '关闭时保持默认占位文案不变',
-  );
 });
 
-test('外发载荷构造、发后自动复位、拦截不复位与跨话题不串状态', async () => {
+test('占位符与运行态/等回答态/排队语境边界、去向不同回执识别', async () => {
   const O = await import(resolve(root, 'client/src/cv/outsideReply.ts'));
+  const grp = O.outsideTargetMeta({ outside: { title: '跨团队联调群', chat_type: 'group', can_reply_external: true } });
 
-  assert.deepEqual(O.buildSayReplyExternal(false), {}, '默认关闭时不携带 reply_external');
-  assert.equal('reply_external' in O.buildSayReplyExternal(false), false);
-  assert.deepEqual(O.buildSayReplyExternal(true), { reply_external: true }, '开启时显式携带 reply_external: true');
+  // 关闭时保持默认占位
+  assert.equal(
+    O.outsideReplyPlaceholder(grp, false, { running: false, desktop: true, fallback: '默认占位' }),
+    '默认占位',
+  );
+  // 等待回答锁定时保持「写你的回答」不被覆盖
+  assert.equal(
+    O.outsideReplyPlaceholder(grp, true, { running: false, desktop: true, fallback: '写你的回答', lockedForAnswer: true }),
+    '写你的回答',
+  );
+  // 在跑态不误断“补充到当前轮”，写明去向不同排在后面单独跑
+  const runPh = O.outsideReplyPlaceholder(grp, true, { running: true, desktop: true, fallback: '默认' });
+  assert.match(runPh, /去向不同将排在后面单独跑/u);
+  assert.doesNotMatch(runPh, /本轮完成后将发回/u);
+  // 先聊别的 / 排队上下文前缀与发回目标拼接，不整句抹掉上下文
+  const asidePh = O.outsideReplyPlaceholder(grp, true, {
+    running: false,
+    desktop: true,
+    fallback: '先聊别的（将排在问题卡后面）',
+    contextPrefix: '先聊别的（排在问题卡后面）',
+  });
+  assert.match(asidePh, /先聊别的（排在问题卡后面）.*跨团队联调群/u);
 
-  assert.equal(O.nextReplyExternalAfterSend(true, true), false, '发送完成后自动复位为关闭');
-  assert.equal(O.nextReplyExternalAfterSend(true, false), false);
-  assert.equal(O.nextReplyExternalAfterSend(false, true), true, '发送被拦截（未真正发出）时保留开启态');
+  // 后端“没有并进去”回执识别
+  const apartMsg = '在做的任务 #12 的回复会发回原会话，这条只留在网页，没有并进去，排在它后面单独执行';
+  assert.equal(O.apartReceiptNotice('say', apartMsg), apartMsg);
+  assert.equal(O.apartReceiptNotice('say', '已作为补充交给在做的任务 #12'), '');
+  assert.equal(O.apartReceiptNotice('stop', apartMsg), '', '非 say 操作不触发补充转排队提示');
 
-  assert.equal(O.nextReplyExternalOnTopicChange('t_ext_1', 't_ext_1', true), true, '同一话题内保持当前态');
-  assert.equal(O.nextReplyExternalOnTopicChange('t_ext_1', 't_ext_2', true), false, '切换话题立即复位为关闭，不串状态');
-  assert.equal(O.nextReplyExternalOnTopicChange('t_ext_1', 't_plain', true), false);
+  // 载荷构造与跨话题复位
+  assert.deepEqual(O.buildSayReplyExternal(false), {});
+  assert.deepEqual(O.buildSayReplyExternal(true), { reply_external: true });
+  assert.equal(O.nextReplyExternalOnTopicChange('t_ext_1', 't_ext_1', true), true);
+  assert.equal(O.nextReplyExternalOnTopicChange('t_ext_1', 't_ext_2', true), false);
 });
 
-test('失败消息重发计划：保留原 replyExternal，未开启时不带 reply_external', async () => {
+test('pendingOps 与 failedSay 真实载荷往返：reply_external 在待发/刷新恢复/跨设备还原与重发全链路不丢不串', async () => {
+  const P = await import(resolve(root, 'client/src/data/pendingOps.ts'));
+  const FS = await import(resolve(root, 'client/src/cv/failedSay.ts'));
   const R = await import(resolve(root, 'client/src/cv/recallState.ts'));
+
+  // 1. pendingOps: OutboxRequest -> PendingIntent -> PendingOp -> Pending -> OutboxRequest 全往返
+  const reqExt = { op_id: 'op-ext-1', kind: 'say', topic_key: 't_ext', payload: { text: '同步给外群', reply_external: true } };
+  const intentExt = P.buildIntentFromOutbox(reqExt, { baseSeq: 2 });
+  assert.equal(intentExt.type, 'say');
+  assert.equal(intentExt.replyExternal, true);
+  const opExt = {
+    opId: 'op-ext-1',
+    kind: 'say',
+    outboxKind: 'say',
+    topicKey: 't_ext',
+    viewKey: 't_ext',
+    phase: 'failed',
+    message: '网关超时',
+    error: '网关超时',
+    createdAt: 1000,
+    updatedAt: 1000,
+    settled: true,
+    intent: intentExt,
+  };
+  const pendingExt = P.opToPending(opExt);
+  assert.equal(pendingExt.replyExternal, true);
+  const wireExt = P.toOutboxRequest(opExt);
+  assert.equal(wireExt.payload.reply_external, true);
+
+  const reqWeb = { op_id: 'op-web-1', kind: 'say', topic_key: 't_ext', payload: { text: '仅留网页' } };
+  const intentWeb = P.buildIntentFromOutbox(reqWeb, { baseSeq: 2 });
+  assert.equal(intentWeb.replyExternal, undefined);
+  const wireWeb = P.toOutboxRequest({ ...opExt, opId: 'op-web-1', intent: intentWeb });
+  assert.equal('reply_external' in wireWeb.payload, false);
+
+  // 2. failedSay.pendingFromOutbox：跨设备从发件箱还原不丢 reply_external
+  const fromRow = FS.pendingFromOutbox({
+    seq: 1,
+    op_id: 'op-remote-ext',
+    kind: 'say',
+    topic_key: 't_ext',
+    project_key: null,
+    payload: { text: '远程设备外发失败', reply_external: true },
+    state: 'failed',
+    message: '插件离线',
+    created_at: '2026-12-17T12:00:00.000Z',
+  });
+  assert.equal(fromRow.replyExternal, true);
+
+  // 3. buildResendPlan：重发保留原 replyExternal，未开启时不带键
   const ctx = {
-    viewTopicKey: 't_ext_1',
+    viewTopicKey: 't_ext',
     inRoom: false,
     roomLead: false,
     running: false,
@@ -158,23 +234,101 @@ test('失败消息重发计划：保留原 replyExternal，未开启时不带 re
     queuedJobsCount: 0,
     canQueueSend: true,
   };
-  const planExt = R.buildResendPlan(
-    { id: 'op-1', text: '发回原群的结论', at: 1000, baseSeq: 1, phase: 'failed', replyExternal: true },
-    ctx,
-  );
+  const planExt = R.buildResendPlan(fromRow, ctx);
   assert.equal(planExt.replyExternal, true);
   assert.equal(planExt.payload.reply_external, true);
 
-  const planWeb = R.buildResendPlan(
-    { id: 'op-2', text: '仅留网页的跟进', at: 1000, baseSeq: 1, phase: 'failed' },
-    ctx,
-  );
+  const planWeb = R.buildResendPlan({ id: 'op-2', text: '仅留网页的跟进', at: 1000, baseSeq: 1, phase: 'failed' }, ctx);
   assert.equal(planWeb.replyExternal, undefined);
   assert.equal('reply_external' in planWeb.payload, false);
 });
 
-test('多人协作候选列表排除外部直答话题', async () => {
+test('乐观层守卫（opTrack / pendingOps）：禁止对外部话题叠加 topic_move，旧版无 topic_autonomy 权限不叠加托管', async () => {
+  const OT = await import(resolve(root, 'client/src/cv/opTrack.ts'));
+  const P = await import(resolve(root, 'client/src/data/pendingOps.ts'));
+
+  const extV95 = {
+    key: 't_v95',
+    kind: 'topic',
+    number: 88,
+    title: '旧版外群',
+    project_key: '',
+    outside: { title: '老外群' },
+    ops: V95_OUTSIDE_OPS,
+    updated_at: 1000,
+  };
+  const extV106Open = {
+    key: 't_v106',
+    kind: 'topic',
+    number: 89,
+    title: '外部可托',
+    project_key: '',
+    outside: { title: '私聊', chat_type: 'p2p', can_reply_external: true },
+    ops: V106_OUTSIDE_OPS,
+    updated_at: 1001,
+  };
+  const extV106Sys = {
+    ...extV106Open,
+    key: 't_v106_sys',
+    effective_autonomy: { level: '', from: 'system', explicit: false, why: '直答话题不自动推进', project_id: '', words: '直答话题不自动推进' },
+  };
+
+  // opTrack.optimisticTopic（参数顺序为 body, topic, now）
+  assert.equal(OT.optimisticTopic({ kind: 'topic_move', payload: { project_key: 'p1' } }, extV106Open, 2000), null, '外部话题禁止乐观叠加 topic_move');
+  assert.equal(OT.optimisticTopic({ kind: 'topic_autonomy', payload: { mode: 'manual' } }, extV95, 2000), null, '旧版无 topic_autonomy 权限禁止乐观叠加');
+  assert.equal(OT.optimisticTopic({ kind: 'topic_autonomy', payload: { mode: 'manual' } }, extV106Sys, 2000), null, '系统排除直答话题禁止乐观叠加');
+  assert.equal(OT.optimisticTopic({ kind: 'topic_autonomy', payload: { mode: 'manual' } }, extV106Open, 2000)?.autonomy, 'manual', 'ops 放开且非系统排除时允许乐观叠加');
+
+  // pendingOps.overlaySnapshot
+  const snap = { synced_at: '2026-12-17T12:00:00Z', butler_key: 'b1', projects: [], topics: [extV95, extV106Open, extV106Sys], questions: [] };
+  const mkOp = (opId, topicKey, intent) => ({
+    opId,
+    kind: intent.type,
+    outboxKind: intent.type,
+    topicKey,
+    phase: 'waiting',
+    message: '',
+    createdAt: 2000,
+    updatedAt: 2000,
+    settled: false,
+    intent,
+  });
+  const overlaid = P.overlaySnapshot(snap, [
+    mkOp('om1', extV106Open.key, { type: 'topic_move', projectKey: 'p1' }),
+    mkOp('oa1', extV95.key, { type: 'topic_autonomy', mode: 'manual' }),
+    mkOp('oa2', extV106Sys.key, { type: 'topic_autonomy', mode: 'manual' }),
+    mkOp('oa3', extV106Open.key, { type: 'topic_autonomy', mode: 'light' }),
+  ], 2500);
+  assert.equal(overlaid.topics.find((t) => t.key === extV106Open.key).project_key, '', 'overlaySnapshot 拦住外部话题 topic_move');
+  assert.equal(overlaid.topics.find((t) => t.key === extV95.key).autonomy, undefined, 'overlaySnapshot 拦住旧版外部话题 topic_autonomy');
+  assert.equal(overlaid.topics.find((t) => t.key === extV106Sys.key).autonomy, undefined, 'overlaySnapshot 拦住系统排除直答话题');
+  assert.equal(overlaid.topics.find((t) => t.key === extV106Open.key).autonomy, 'light', 'overlaySnapshot 放行合规 topic_autonomy');
+});
+
+test('多人协作候选与全部动态发话对象均排除外部直答话题', async () => {
   const C = await import(resolve(root, 'client/src/cv/collab.ts'));
+  const TS = await import(resolve(root, 'client/src/cv/topicSelectors.ts'));
+  const actSrc = fs.readFileSync(resolve(root, 'client/src/cv/ActivityTargetBar.tsx'), 'utf8');
+  const { outputText } = ts.transpileModule(actSrc, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
+  });
+  const actMod = { exports: {} };
+  const stubs = {
+    react: { default: {}, useCallback: (f) => f, useMemo: (f) => f(), useState: (v) => [v, () => {}] },
+    'lucide-react': { Check: () => null, ChevronDown: () => null },
+    '@/components/ui/popover': { Popover: () => null, PopoverContent: () => null, PopoverTrigger: () => null },
+    '@/components/ui/portal': { RouteCloseGuard: () => null },
+    './room': { leadName: (p) => `${p.title}负责人` },
+    './collab': { mentionInfo: C.mentionInfo },
+    './RoleAvatar': { RoleAvatar: () => null, TopicBadge: () => null },
+    './topicSelectors': { selectProjectStatus: TS.selectProjectStatus },
+  };
+  new Function('require', 'module', 'exports', outputText)((id) => {
+    if (id in stubs) return stubs[id];
+    throw new Error(`未提供 stub 的依赖：${id}`);
+  }, actMod, actMod.exports);
+  const A = actMod.exports;
+
   const snap = {
     butler_key: 'butler_1',
     projects: [],
@@ -184,36 +338,12 @@ test('多人协作候选列表排除外部直答话题', async () => {
       { key: 't_ext', kind: 'topic', number: 102, title: '外部直答', outside: { title: '外群', chat_type: 'group' }, ops: V106_OUTSIDE_OPS, state: '在做', updated_at: 300 },
     ],
   };
-  const list = C.candidates(snap);
-  assert.ok(list.some((x) => x.key === 't_plain'));
-  assert.equal(list.some((x) => x.key === 't_ext'), false, '外部直答话题不进入 @ 协作候选');
-});
+  const cands = C.candidates(snap);
+  assert.ok(cands.some((x) => x.key === 't_plain'));
+  assert.equal(cands.some((x) => x.key === 't_ext'), false, '外部直答话题不进入 @ 协作候选');
 
-test('关键组件接线与守卫：放开笔记/上下文/长命令/回看/云文档，保留禁止移入专项与禁止 @ 协作', () => {
-  const read = (rel) => fs.readFileSync(resolve(root, rel), 'utf8');
-  const topicPage = read('client/src/cv/TopicPage.tsx');
-  const noteRail = read('client/src/cv/GlobalNoteRail.tsx');
-  const splitMore = read('client/src/cv/SplitPaneMoreMenu.tsx');
-  const convRoute = read('client/src/cv/useConvRoute.tsx');
-  const sidebar = read('client/src/cv/Sidebar.tsx');
-  const conv = read('client/src/cv/Conversation.tsx');
-  const composer = read('client/src/cv/Composer.tsx');
-
-  // 旁栏笔记按 topicAllows(note_op) 放开，不再硬编码 !outsideTopic / !topicObj?.outside
-  assert.doesNotMatch(topicPage, /!outsideTopic\s*&&\s*topicAllows/u);
-  assert.doesNotMatch(noteRail, /!topicObj\?\.outside\s*&&\s*topicAllows/u);
-  // SessionChip 对放开 say 的外部直答话题可见
-  assert.match(topicPage, /!isOutsideTopic\(t\)\s*\|\|\s*topicAllows\(t,\s*'say'\)/u);
-  assert.match(splitMore, /!isOutsideTopic\(topic\)\s*\|\|\s*topicAllows\(topic,\s*'say'\)/u);
-  // 「请人一起看」与 @ 协作在外部直答话题保持禁用
-  assert.match(convRoute, /!isOutsideTopic\(topic\)/u);
-  assert.match(splitMore, /activeTopicActions\?\.onInvite/u);
-  // 侧栏拖拽禁止把外部直答话题拖入/拖出专项
-  assert.match(sidebar, /src\.outside\s*\|\|\s*!topicAllows\(src,\s*'topic_move'\)/u);
-  // 对话页和输入框完成外发开关、发后自动复位与保活失活复位接线
-  assert.match(conv, /canUseOutsideReply\(topic\)/u);
-  assert.match(conv, /nextReplyExternalOnTopicChange/u);
-  assert.match(conv, /if \(!paneActive\)\s*\{\s*setReplyExtState/u);
-  assert.match(composer, /<OutsideReplyBar/u);
-  assert.match(composer, /outsideReply\?\.onReset\(\)/u);
+  const actOpts = A.buildActivityTargetOptions(snap, 'butler_1');
+  assert.ok(actOpts.all.some((x) => x.key === 't_plain'));
+  assert.equal(actOpts.all.some((x) => x.key === 't_ext'), false, '外部直答话题不进入全部动态发话对象列表');
+  assert.equal(actOpts.quick.some((x) => x.key === 't_ext'), false, '外部直答话题不进入全部动态快捷芯片');
 });

@@ -1,5 +1,5 @@
-/* 外部直答话题（v106）「同时发回原会话」开关与外发去向提示条。
- * 全量声明在 @layer ui / @layer phone，零裸 hex、零裁剪 .composer/.mcomp 浮层、桌面/手机与深/浅色统一语义。 */
+/* 外部直答话题（v106）「同时发回原会话」开关、外发去向提示条与待发/失败气泡去向标记。
+ * 全量声明在 @layer ui / @layer phone，严格遵循 4px 间距刻度、零裸 hex、零裁剪浮层。 */
 @layer ui {
   .cv .oxr-bar {
     flex: none;
@@ -35,7 +35,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 8px;
     min-width: 0;
   }
 
@@ -71,19 +71,22 @@
     font-weight: 600;
   }
 
-  .cv .oxr-badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    height: 20px;
-    padding: 0 7px;
-    border-radius: var(--r-pill);
-    background: var(--badge-wait-bg);
-    color: var(--badge-wait-fg);
-    font-size: 11px;
-    font-weight: 600;
-    line-height: 1;
-    flex: none;
+  .cv .oxr-target {
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--t3);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cv .oxr-lock-tx {
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--t2);
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .cv .oxr-switch {
@@ -199,6 +202,53 @@
     overflow-wrap: anywhere;
   }
 
+  /* 待发与失败气泡上的外发去向标记：明确标明该条消息发回哪个外部会话，避免重试误发群聊 */
+  .cv .um-ext-note {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    margin-bottom: 4px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--cv-tone-warn-line);
+    background: var(--wait-bg);
+    color: var(--wait);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 18px;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .cv .um-ext-note svg {
+    width: 12px;
+    height: 12px;
+    flex: none;
+  }
+
+  .cv .um-fail-ext {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--cv-tone-warn-line);
+    background: var(--wait-bg);
+    color: var(--wait);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 18px;
+    justify-self: start;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .cv .um-fail-ext svg {
+    width: 12px;
+    height: 12px;
+    flex: none;
+  }
+
   /* 桌面端外发开启态：输入卡轮廓与主发送按钮切至暖琥珀色，防误发外部群 */
   .cv:not(.m) .d-comp-dock .composer.is-ext-reply:not(.is-side) {
     box-shadow:
@@ -242,17 +292,21 @@
 }
 
 @layer phone {
-  /* 手机端外发开关条：贴合 .mcomp 上沿停靠在 .mdock 内，热区满足 44px 且不挤占首行满宽输入框与次行双钮 */
+  /* 手机端外发开关条：紧贴 .mcomp 上沿停靠在 .mdock 内，热区满足 44px，开启态收紧单块横幅保对话可视高度 */
   .cv.m .oxr-bar.is-mobile {
     border: 1px solid var(--hairline-strong);
     border-radius: var(--r-md);
-    padding: 2px 6px 2px 10px;
-    gap: 6px;
+    padding: 0 6px 0 10px;
+    gap: 4px;
+  }
+
+  .cv.m .oxr-bar.is-mobile.is-locked {
+    padding: 8px 10px;
   }
 
   .cv.m .oxr-bar.is-mobile.is-on {
     border-color: var(--cv-tone-warn-line);
-    padding: 4px 8px 8px 10px;
+    padding: 2px 8px 8px 10px;
   }
 
   .cv.m .oxr-bar.is-mobile .oxr-switch {
@@ -265,11 +319,10 @@
   }
 
   .cv.m .oxr-bar.is-mobile .oxr-banner {
-    padding: 8px 10px;
+    padding: 6px 8px;
   }
 
-  .cv.m .oxr-bar.is-mobile .oxr-banner-lead,
-  .cv.m .oxr-bar.is-mobile .oxr-banner-sub {
+  .cv.m .oxr-bar.is-mobile .oxr-banner-lead {
     font-size: 12px;
     line-height: 18px;
   }

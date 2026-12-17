@@ -20,7 +20,14 @@ import { openSwitch } from './switchOpen';
 import { afterSend } from '@client/src/lib/idle';
 import { ageMs, dateDividerLabel, dayKey, errorText, loadErrorText } from './format';
 import { byMember, starterWords, topicAllows } from './groups';
-import { canUseOutsideReply, nextReplyExternalOnTopicChange, outsideTargetMeta } from './outsideReply';
+import {
+  canUseOutsideReply,
+  nextReplyExternalOnTopicChange,
+  outsidePendingLabel,
+  outsideResendLabel,
+  outsideTargetMeta,
+  type OutsideTargetMeta,
+} from './outsideReply';
 import { Dot, useTick } from './ui';
 import type { LaunchBox } from './launch';
 import { Composer, type ComposerHandle } from './Composer';
@@ -417,6 +424,10 @@ export const Conversation: React.FC<{
   const topic: SnapshotTopic | undefined = useMemo(
     () => withTurnsConfig(snapTopic, fullTopic) ?? (fullTopic as SnapshotTopic | undefined),
     [snapTopic, fullTopic],
+  );
+  const outsideTarget: OutsideTargetMeta | null = useMemo(
+    () => (topic?.outside ? outsideTargetMeta(topic) : null),
+    [topic],
   );
   const turns: TurnView[] = useMemo(() => (isPlaceholderData ? [] : (data?.turns ?? [])), [data, isPlaceholderData]);
   const outbox: OutboxView[] = data?.outbox ?? [];
@@ -858,6 +869,9 @@ export const Conversation: React.FC<{
           fix={fix}
           onFix={fix ? () => failActRef.current.fix(fix) : undefined}
           onResend={readonly || !hasBody ? undefined : () => failActRef.current.resend(p)}
+          resendLabel={p.replyExternal ? outsideResendLabel(outsideTarget) : undefined}
+          resendTitle={p.replyExternal ? `重发并同步发回${outsideTarget?.displayTarget ?? '原会话'}` : undefined}
+          externalNote={p.replyExternal ? outsidePendingLabel(outsideTarget) : undefined}
           onRestore={readonly || !hasBody ? undefined : () => failActRef.current.restore(p)}
           onDelete={() => dismissFailedSay(topicKey, f.pending)}
         />
@@ -865,7 +879,7 @@ export const Conversation: React.FC<{
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [failedTurns, readonly, topicKey, butlerKey, snap?.topics, topic]);
+  }, [failedTurns, readonly, topicKey, butlerKey, snap?.topics, topic, outsideTarget]);
   const roomLast: Map<string, string> = useMemo(() => {
     const m = new Map<string, string>();
     if (room) for (const t of roomTurns) if (t.role !== 'owner' && t.role !== 'event' && !t.synth && t.topic_key) m.set(t.topic_key, t.key);
@@ -1256,13 +1270,17 @@ export const Conversation: React.FC<{
       setQuestionExpandSignal((n: number) => n + 1);
       return !keepFailedBubble;
     }
-    return fillRecallToComposer({
+    const restoredOk: boolean = fillRecallToComposer({
       source: 'failed',
       text: restorePendingDraftText(p),
       ...(p.files?.length ? { files: p.files } : {}),
       ...(p.reuseImages?.length ? { reuseImages: p.reuseImages } : {}),
       pendingId: p.id,
     });
+    if (restoredOk && p.replyExternal) {
+      toast.message(`原消息开启了「同时发回原会话」（${outsideTarget?.displayTarget ?? '原会话'}），开关已默认关闭，如需外发请重新打开`);
+    }
+    return restoredOk;
   };
   const canRetryAnswer = (p: Pending): boolean =>
     p.kind === 'answer' && !!p.answerPayload && !!question && question.token === p.answerToken && isOpenQuestion(question);
@@ -1282,8 +1300,13 @@ export const Conversation: React.FC<{
   const canResendPending = (p: Pending): boolean => canRetryAnswer(p) || Boolean(resendPlanOf(p));
   const canRestorePending = (p: Pending): boolean =>
     p.kind !== 'answer' || restorePendingDraftText(p).length > 0 || Boolean(p.files?.length || p.reuseImages?.length);
-  const resendLabelFor = (p: Pending): string =>
-    canRetryAnswer(p) ? '重新提交' : (resendPlanOf(p)?.mode === 'steer' ? '作为补充再发' : '按新一轮发送');
+  const resendLabelFor = (p: Pending): string => {
+    const base: string = canRetryAnswer(p) ? '重新提交' : (resendPlanOf(p)?.mode === 'steer' ? '作为补充再发' : '按新一轮发送');
+    if (p.replyExternal && !canRetryAnswer(p)) {
+      return `${base}（回复完成后将发回${outsideTarget?.displayTarget ?? '原会话'}）`;
+    }
+    return base;
+  };
   /** 重发失败的这句；网络报错未确认时沿用原 op_id 防重复执行，明确被服务端拒收时才换新 op_id；返回真的发出去了没有 */
   const resendPendingAsNew = (p: Pending): boolean => {
     if (readonly) return false;
@@ -1836,7 +1859,7 @@ export const Conversation: React.FC<{
               <QuestionSlot topicKey={topicKey} form={form} canAttach={canAttachQuestion} onSubmitted={stableQuestionSubmitted} onFoldChange={setQuestionFolded} readonly={askReadOnly} sourceTopic={questionSourceTopic} onJumpToSource={stableJumpToQuestionSource} expandSignal={questionExpandSignal} onExpanded={stableScrollToQuestion} />
             </div>
           ) : null}
-          <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} hasCustomEmpty={Boolean(empty || asking || (askMounted && !hold && Boolean(question && (isAutoSettledQuestion(question) || question.restorable))))} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} topicRunning={running || Boolean(topicView?.doing)} openQuestionToken={askingToken} onResend={readonly ? undefined : resendPendingAsNew} canResendFor={readonly ? undefined : canResendPending} resendLabelFor={readonly ? undefined : resendLabelFor} onRestore={readonly ? undefined : restorePendingToComposer} canRestoreFor={readonly ? undefined : canRestorePending} fixFor={failFixOf} onFix={runFailFix} />
+          <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} hasCustomEmpty={Boolean(empty || asking || (askMounted && !hold && Boolean(question && (isAutoSettledQuestion(question) || question.restorable))))} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} topicRunning={running || Boolean(topicView?.doing)} openQuestionToken={askingToken} outsideTarget={outsideTarget} onResend={readonly ? undefined : resendPendingAsNew} canResendFor={readonly ? undefined : canResendPending} resendLabelFor={readonly ? undefined : resendLabelFor} onRestore={readonly ? undefined : restorePendingToComposer} canRestoreFor={readonly ? undefined : canRestorePending} fixFor={failFixOf} onFix={runFailFix} />
           {showQueuedBubbles && dataReady ? (
             <QueuedBubbles
               topicKey={topicKey}
@@ -2020,17 +2043,19 @@ export const Conversation: React.FC<{
               }}
               onCloseSideWriting={closeSideComposer}
               outsideReply={
-                !readonly && mode === 'topic' && !room && !butler && canUseOutsideReply(topic)
-                  ? (() => {
-                      const target = outsideTargetMeta(topic);
-                      if (!target) return null;
-                      return {
-                        target,
-                        enabled: nextReplyExternalOnTopicChange(replyExtState.topicKey, topicKey, replyExtState.enabled),
-                        onToggle: (next: boolean) => setReplyExtState({ topicKey, enabled: next }),
-                        onReset: () => setReplyExtState({ topicKey, enabled: false }),
-                      };
-                    })()
+                !readonly && mode === 'topic' && !room && !butler && canUseOutsideReply(topic) && outsideTarget
+                  ? {
+                      target: outsideTarget,
+                      enabled: nextReplyExternalOnTopicChange(replyExtState.topicKey, topicKey, replyExtState.enabled),
+                      lockedForAnswer: Boolean(waiting && !answering && !asideQueueChat),
+                      contextPrefix: asideQueueChat
+                        ? '先聊别的（排在问题卡后面）'
+                        : queued
+                          ? '当前轮结束后自动执行'
+                          : undefined,
+                      onToggle: (next: boolean) => setReplyExtState({ topicKey, enabled: next }),
+                      onReset: () => setReplyExtState({ topicKey, enabled: false }),
+                    }
                   : null
               }
               extra={extra !== undefined ? extra : topic?.context && !topic.session ? <ContextMeter used={topic.context.used} limit={ctxLimitOk(topic.context) ? topic.context.limit : 0} /> : undefined}

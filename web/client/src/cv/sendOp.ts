@@ -24,6 +24,7 @@ import { errorText } from './format';
 import { AWAITING_CONFIRM_WORD, OP_WAIT_MS, opWords, type OpPhase } from './opWords';
 import { ANSWER_FAILURE_TOAST_OPTIONS } from './toastConfig';
 import { flushDoneQueueDropRecalls } from './recallState';
+import { apartReceiptNotice } from './outsideReply';
 import {
   ANY_PROJECT,
   expectation,
@@ -49,6 +50,16 @@ import {
 const PLUGIN_READ_ACTION_SET = new Set<string>(PLUGIN_READ_ACTIONS);
 /** 结果随回执一起返回、页面要拿着数据用的按需拉取操作 */
 const RECEIPT_DATA_KINDS = new Set<OutboxKind>(['artifact_fetch', 'steps_fetch', 'note_op', 'share_doc']);
+/** 已用轻提示告知用户“没有并进去、排在后面单独执行”的 op_id 去重表 */
+const apartNoticedOps = new Set<string>();
+
+function notifyApartReceipt(opId: string, kind: OutboxKind, message: string): void {
+  const notice: string = apartReceiptNotice(kind, message);
+  if (!notice || !opId || apartNoticedOps.has(opId)) return;
+  if (apartNoticedOps.size >= 120) apartNoticedOps.clear();
+  apartNoticedOps.add(opId);
+  toast.message(notice);
+}
 
 function isReadPluginOp(body: OutboxRequest): boolean {
   if (body.kind !== 'plugin_op') return false;
@@ -351,6 +362,9 @@ function finalizeTrackedResult(
   }
   if (r.phase === 'done') {
     pendingOps.apply(body.op_id, 'done', { message: r.message });
+    if (!o.quiet && !o.gone?.()) {
+      notifyApartReceipt(body.op_id, body.kind, r.message);
+    }
   }
   const turnsActive: boolean = !body.topic_key || !!qc.getQueryCache().find({ queryKey: turnsKey(body.topic_key), type: 'active' });
   const plan = pullPlan(body, turnsActive);
@@ -587,7 +601,9 @@ async function recheckSingleOp(qc: QueryClient, op: PendingOp): Promise<void> {
     }
     const req: OutboxRequest = toOutboxRequest(op);
     if (status.state === 'done') {
-      pendingOps.apply(op.opId, 'done', { message: status.message ?? '' });
+      const doneMsg: string = status.message ?? '';
+      pendingOps.apply(op.opId, 'done', { message: doneMsg });
+      notifyApartReceipt(op.opId, req.kind, doneMsg);
       const turnsActive: boolean = !req.topic_key || !!qc.getQueryCache().find({ queryKey: turnsKey(req.topic_key), type: 'active' });
       const plan = pullPlan(req, turnsActive);
       const pulls: Pull[] = plan.all.length ? plan.all : [{ t: 'snapshot' }];

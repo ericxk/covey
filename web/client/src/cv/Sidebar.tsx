@@ -777,7 +777,8 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retire
   const qc = useQueryClient();
   const [rerunning, setRerunning] = useState<boolean>(false);
   const v = selectTopicView(t);
-  const browserControl = useBrowserTopicControl(t.key);
+  const rawBrowserControl = useBrowserTopicControl(t.key);
+  const browserControl = topicAllows(t, 'browser_op') ? rawBrowserControl : null;
   const baseTn: ToneKey = stopped ? 'stopped' : v.tone;
   const tn: ToneKey = browserControl === 'need_human' && baseTn !== 'waiting' && baseTn !== 'stopped' ? 'waiting' : baseTn;
   const unread: boolean = !stopped && v.unreadResult;
@@ -844,7 +845,7 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retire
       targetKey: t.key,
       targetZone: zoneInfo.zone,
       targetProjectKey: zoneInfo.projectKey,
-      canPin: !!pin,
+      canPin: Boolean(pin && src && topicAllows(src, 'topic_pin')),
       canMoveTopic: drag.canMoveTopic(),
       canDropIntoProject: drag.canDropIntoProject,
       canReorderProject: drag.canReorderProject(),
@@ -880,7 +881,7 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retire
     </Link>
   );
   const hasRerun: boolean = Boolean(rerun);
-  const hasPin: boolean = !!(pin && t.kind === 'topic');
+  const hasPin: boolean = !!(pin && t.kind === 'topic' && topicAllows(t, 'topic_pin'));
   const hasMore: boolean = t.kind === 'topic';
   const actCount: number = (hasRerun ? 1 : 0) + (hasPin ? 1 : 0) + (hasMore ? 1 : 0);
   const actions: boolean = actCount > 0;
@@ -2702,7 +2703,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                 }
               }
             }
-          } else if (targetZone.zone === 'pinned' && src && d.canPin) {
+          } else if (targetZone.zone === 'pinned' && src && d.canPin && topicAllows(src, 'topic_pin')) {
             if (!isPinned(src)) d.pinTopic(src, true);
             const pinKeys: string[] = d.pins.map((t: SnapshotTopic) => t.key);
             const withNew: string[] = pinKeys.includes(src.key) ? pinKeys : [...pinKeys, src.key];
@@ -2727,7 +2728,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
         const d = dragDepsRef.current;
         if (cur?.kind === 'topic' && cur.zone !== 'pinned' && d.canPin) {
           const src: SnapshotTopic | undefined = dragSnap.topic ?? d.topics.find((t: SnapshotTopic) => t.key === cur.key);
-          if (src && !isPinned(src)) d.pinTopic(src, true);
+          if (src && !isPinned(src) && topicAllows(src, 'topic_pin')) d.pinTopic(src, true);
         }
         clear();
       },

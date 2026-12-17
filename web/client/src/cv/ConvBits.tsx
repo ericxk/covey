@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Paperclip } from 'lucide-react';
+import { CornerUpLeft, Paperclip } from 'lucide-react';
 import type { OutboxView, QueuedJobView, SnapshotTopic, TurnAnswer, TurnView } from '@shared/api.interface';
 import { useSnapshotLive } from '@client/src/hooks/use-workbench';
 import { useTrackedOp } from './sendOp';
@@ -17,6 +17,7 @@ import { SentImages, withoutImageLine, type DrawnImage } from './TurnImages';
 import { findEchoedTurn, pendingMessageId, visiblePendingItems } from './queuedState';
 import type { Group } from './collab';
 import { failReason, type FailFix } from './failedSay';
+import { outsidePendingLabel, outsideResendLabel, type OutsideTargetMeta } from './outsideReply';
 import { SayFail } from './SayFail';
 
 /** 标签页现在看得见吗（大厅的已读位置只在看着的时候往前推，T992） */
@@ -80,13 +81,14 @@ export const ContextMeter: React.FC<{ used: number; limit: number }> = ({ used, 
 const PendingBubble: React.FC<{
   p: Pending;
   row: OutboxView | undefined;
+  outsideTarget?: OutsideTargetMeta | null;
   onDelete: () => void;
   onResend?: () => void;
   resendTitle?: string;
   onRestore?: () => void;
   fixFor?: (p: Pending, reason: string) => FailFix | null;
   onFix?: (fix: FailFix) => void;
-}> = ({ p, row, onDelete, onResend, resendTitle, onRestore, fixFor, onFix }) => {
+}> = ({ p, row, outsideTarget, onDelete, onResend, resendTitle, onRestore, fixFor, onFix }) => {
   const tr = useTrackedOp(p.id);
   const w = bubbleWords(p, row, tr);
   const failed: boolean = w.tone === 'bad';
@@ -102,13 +104,22 @@ const PendingBubble: React.FC<{
   const imgs: DrawnImage[] = localImgs.length
     ? localImgs
     : (p.reuseImages ?? []).map((id: string): DrawnImage => ({ id, kind: 'sent' }));
+  const extTargetLabel: string = p.replyExternal ? outsidePendingLabel(outsideTarget ?? null) : '';
+  const extResendLabel: string | undefined = p.replyExternal ? outsideResendLabel(outsideTarget ?? null) : undefined;
   return (
     <div
       className={`um${imgs.length ? ' has-img' : ''}${qa ? ' has-qa' : ''}${failed ? ' is-failed' : ''}`}
       data-testid={failed ? 'pending-failed-bubble' : qa ? 'pending-answer-bubble' : undefined}
+      data-ext-reply={p.replyExternal ? '1' : undefined}
       style={{ opacity: w.faded ? 0.8 : 1 }}
     >
       <div className="um-tx">
+        {extTargetLabel ? (
+          <div className="um-ext-note" title={outsideTarget?.displayTarget || '原会话'} data-testid="pending-ext-target">
+            <CornerUpLeft aria-hidden="true" />
+            <span>{extTargetLabel}</span>
+          </div>
+        ) : null}
         {qa ? (
           <>
             <span className="a-who">你的回答</span>
@@ -140,6 +151,7 @@ const PendingBubble: React.FC<{
           fix={fix}
           onFix={fix && onFix ? () => onFix(fix) : undefined}
           onResend={onResend}
+          resendLabel={extResendLabel}
           resendTitle={resendTitle}
           onRestore={onRestore}
           onDelete={onDelete}
@@ -164,6 +176,7 @@ export const PendingList: React.FC<{
   queuedJobs?: readonly QueuedJobView[];
   topicRunning?: boolean;
   openQuestionToken?: string;
+  outsideTarget?: OutsideTargetMeta | null;
   onResend?: (p: Pending) => void;
   canResendFor?: (p: Pending) => boolean;
   resendLabelFor?: (p: Pending) => string;
@@ -174,7 +187,7 @@ export const PendingList: React.FC<{
   onFix?: (fix: FailFix) => void;
   /** 删掉失败气泡；不给时照旧从本页收掉 */
   onDelete?: (p: Pending) => void;
-}> = React.memo(function PendingList({ topicKey, turns, outbox, loaded, room, hasCustomEmpty = false, queueBubbleOn = false, queuedJobs, topicRunning = false, openQuestionToken = '', onResend, canResendFor, resendLabelFor, onRestore, canRestoreFor, fixFor, onFix, onDelete }) {
+}> = React.memo(function PendingList({ topicKey, turns, outbox, loaded, room, hasCustomEmpty = false, queueBubbleOn = false, queuedJobs, topicRunning = false, openQuestionToken = '', outsideTarget = null, onResend, canResendFor, resendLabelFor, onRestore, canRestoreFor, fixFor, onFix, onDelete }) {
   const pending: Pending[] = usePending(topicKey);
   useEffect(() => {
     if (!pending.length || !loaded) return;
@@ -208,6 +221,7 @@ export const PendingList: React.FC<{
           key={p.id}
           p={p}
           row={outbox.find((o: OutboxView) => o.op_id === p.id)}
+          outsideTarget={outsideTarget}
           onDelete={() => (onDelete ? onDelete(p) : removePending(topicKey, [p.id]))}
           onResend={onResend && (!canResendFor || canResendFor(p)) ? () => onResend(p) : undefined}
           resendTitle={resendLabelFor ? resendLabelFor(p) : undefined}

@@ -1,6 +1,6 @@
 /**
  * 外部直答话题（数据约定 v106）「同时发回原会话」外发开关的纯逻辑与文案构造。
- * 零 DOM / React 依赖，供 Composer / Conversation / OutsideReplyBar 与单测共用。
+ * 零 DOM / React 依赖，供 Composer / Conversation / OutsideReplyBar / ConvBits / sendOp 与单测共用。
  */
 import type { SnapshotTopic } from '@shared/api.interface';
 import { outsideTopicTitle, topicAllows } from './groups';
@@ -16,6 +16,8 @@ export interface OutsideTargetMeta {
   chatKindLabel: string;
   /** 面向用户的完整去向称呼（如 外部群「项目讨论群」 / 原外部群聊） */
   displayTarget: string;
+  /** 简短去向称呼（如 「项目讨论群」 / 原外部群聊，用于关闭态旁注与气泡/重试按钮） */
+  shortTarget: string;
   /** 对应聊天插件此刻是否明确离线（仅 can_reply_external === false 为 true） */
   pluginOffline: boolean;
 }
@@ -23,12 +25,20 @@ export interface OutsideTargetMeta {
 export interface OutsideReplyCopy {
   switchLabel: string;
   offSummary: string;
-  offTooltip: string;
-  onBadge: string;
+  onSummary: string;
   onLead: string;
+  onLeadMobile: string;
   onSub: string;
   sendTitle: string;
   sendAriaLabel: string;
+}
+
+export const OUTSIDE_ANSWER_LOCK_TEXT = '这句会作为问题的回答，回复去向跟提问那一轮';
+
+function clipText(text: string, maxChars: number): string {
+  const chars: string[] = Array.from(text);
+  if (chars.length <= maxChars) return text;
+  return maxChars > 1 ? `${chars.slice(0, maxChars - 1).join('')}…` : '…';
 }
 
 /** 该话题是否应展示「同时发回原会话」开关：仅带 outside 且允许 say 的 v106+ 外部直答话题显示；普通私聊、普通群和旧版只读外部话题不显示 */
@@ -58,72 +68,93 @@ export function outsideTargetMeta(
       : chatType === 'p2p'
         ? '原外部私聊'
         : '原外部会话';
+  const shortTarget: string = title ? `「${clipText(title, 18)}」` : displayTarget;
   const pluginOffline: boolean = t.outside.can_reply_external === false;
-  return { title, chatType, chatKindLabel, displayTarget, pluginOffline };
+  return { title, chatType, chatKindLabel, displayTarget, shortTarget, pluginOffline };
 }
 
-function clipForPlaceholder(text: string, maxChars: number): string {
-  const chars: string[] = Array.from(text);
-  if (chars.length <= maxChars) return text;
-  return maxChars > 1 ? `${chars.slice(0, maxChars - 1).join('')}…` : '…';
-}
-
-/** 生成外发开关与醒目去向提示的全部面向用户文案 */
+/** 生成外发开关与去向提示文案（未知 chat_type 按保守群聊口径提示，离线引用真实按钮名「重新投递结果」） */
 export function outsideReplyCopy(meta: OutsideTargetMeta): OutsideReplyCopy {
-  const offTooltip: string = meta.title
-    ? `来自${meta.chatKindLabel}「${meta.title}」，关闭时新回复只留在网页工作台`
-    : '关闭时新回复只留在网页工作台，不发回原会话';
-  const onBadge: string = meta.pluginOffline
-    ? '插件离线 · 待补发'
-    : meta.chatType === 'group'
-      ? '将发回群聊'
-      : '将发回原会话';
+  const onSummary: string = meta.pluginOffline ? '待补发' : '已开启';
   const onLead: string = meta.pluginOffline
-    ? `原会话插件当前离线，本轮完成后先留在网页，待插件上线自动补发到${meta.displayTarget}`
+    ? `原会话插件离线，本轮先留在网页，待插件上线自动补发到${meta.displayTarget}`
     : meta.chatType === 'group'
-      ? `本轮回复完成后将发回${meta.displayTarget}，群内成员可见`
-      : `本轮回复完成后将发回${meta.displayTarget}`;
+      ? `本轮完成后将发回${meta.displayTarget}，群内成员可见`
+      : meta.chatType === 'p2p'
+        ? `本轮完成后将发回${meta.displayTarget}`
+        : `本轮完成后将发回${meta.displayTarget}，对方或群内成员可见`;
+  const onLeadMobile: string = meta.pluginOffline
+    ? `插件离线，完成后先留网页，上线自动补发到${meta.displayTarget}（可点「重新投递结果」），发后自动关闭`
+    : meta.chatType === 'group'
+      ? `完成后将发回${meta.displayTarget}，群内成员可见；发后自动关闭`
+      : meta.chatType === 'p2p'
+        ? `完成后将发回${meta.displayTarget}；发后自动关闭`
+        : `完成后将发回${meta.displayTarget}，对方或群内成员可见；发后自动关闭`;
   const onSub: string = meta.pluginOffline
-    ? '也可在完成后点「重新投递」补发；本次发送后自动关闭开关'
-    : '失败、停止与待答问题仍仅自己可见；本次发送后自动关闭开关';
+    ? '也可在完成后点「重新投递结果」补发；发后自动关闭'
+    : '失败、停止与待答问题仍仅自己可见；发后自动关闭';
   return {
     switchLabel: '同时发回原会话',
     offSummary: '仅留网页',
-    offTooltip,
-    onBadge,
+    onSummary,
     onLead,
+    onLeadMobile,
     onSub,
-    sendTitle: `发送并同时发回${meta.displayTarget}`,
-    sendAriaLabel: `发送并同时发回${meta.displayTarget}`,
+    sendTitle: `发送并发回${meta.displayTarget}`,
+    sendAriaLabel: `发送并发回${meta.displayTarget}`,
   };
 }
 
-/** 开启外发时的输入框占位提示；关闭时原样返回默认占位文案 */
+/** 开启外发时的输入框占位提示；关闭或答题锁定时原样保留默认占位；排队/先聊别的等语境保留前置说明不整句覆盖 */
 export function outsideReplyPlaceholder(
   meta: OutsideTargetMeta | null,
   enabled: boolean,
-  opts: { running: boolean; desktop: boolean; fallback: string },
+  opts: {
+    running: boolean;
+    desktop: boolean;
+    fallback: string;
+    lockedForAnswer?: boolean;
+    contextPrefix?: string;
+  },
 ): string {
-  if (!enabled || !meta) return opts.fallback;
+  if (!enabled || !meta || opts.lockedForAnswer) return opts.fallback;
   const shortTarget: string = meta.title
-    ? `「${clipForPlaceholder(meta.title, opts.desktop ? 18 : 10)}」`
+    ? `「${clipText(meta.title, opts.desktop ? 16 : 10)}」`
     : meta.displayTarget;
+  const prefix: string = (opts.contextPrefix || '').trim();
+  if (prefix) {
+    return opts.desktop
+      ? `${prefix} · 完成后发回${shortTarget}`
+      : `${prefix}（发回${shortTarget}）`;
+  }
   if (!opts.desktop) {
-    return `回复将发回${shortTarget}…`;
+    return `发消息，完成后发回${shortTarget}…`;
   }
   return opts.running
-    ? `写补充说明，本轮完成后将发回${shortTarget}`
-    : `发消息，本轮回复完成后将发回${shortTarget}`;
+    ? `写后续内容，完成后发回${shortTarget}（去向不同将排在后面单独跑）`
+    : `发消息，完成后发回${shortTarget}`;
+}
+
+/** 待发 / 失败气泡上的外发去向标记文案 */
+export function outsidePendingLabel(meta: OutsideTargetMeta | null): string {
+  return meta ? `将发回${meta.shortTarget}` : '将发回原会话';
+}
+
+/** 失败气泡重试按钮文案（明确标出重发会送往原会话，防隔日误发外部群） */
+export function outsideResendLabel(meta: OutsideTargetMeta | null): string {
+  return meta ? `重试并发回${meta.shortTarget}` : '重试并发回原会话';
+}
+
+/** 识别后端 v106 补充去向不同转排队的回执（包含“没有并进去”），供前端轻提示展示给用户 */
+export function apartReceiptNotice(kind: string, message: string): string {
+  if (kind !== 'say') return '';
+  const clean: string = message.trim();
+  return clean.includes('没有并进去') ? clean : '';
 }
 
 /** 构造 say 载荷的外发字段：关闭时不携带 reply_external，开启时显式带 reply_external: true */
 export function buildSayReplyExternal(enabled: boolean): { reply_external: true } | Record<string, never> {
   return enabled ? { reply_external: true } : {};
-}
-
-/** 发送完成后自动复位为关闭；发送被拦截（未真正发出）时保留当前开关态 */
-export function nextReplyExternalAfterSend(sent: boolean, current: boolean): boolean {
-  return sent ? false : current;
 }
 
 /** 切换话题时强制复位为关闭，绝不跨话题串状态 */

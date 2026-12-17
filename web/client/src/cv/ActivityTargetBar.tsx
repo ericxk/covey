@@ -59,7 +59,7 @@ export function buildActivityTargetOptions(
     );
   });
   const looseTopics: SnapshotTopic[] = [...(snap?.topics ?? [])]
-    .filter((t: SnapshotTopic) => t.kind === 'topic' && !t.chat)
+    .filter((t: SnapshotTopic) => t.kind === 'topic' && !t.chat && !t.outside)
     .sort((a: SnapshotTopic, b: SnapshotTopic) => b.updated_at - a.updated_at);
   looseTopics.slice(0, 12).forEach((t: SnapshotTopic, idx: number) => {
     const code: string = t.number ? `T${t.number}` : t.title.slice(0, 8);

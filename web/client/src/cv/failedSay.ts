@@ -80,6 +80,7 @@ export function pendingFromOutbox(row: OutboxView): Pending {
     ...(quote ? { quote } : {}),
     ...(reuse.length ? { reuseImages: reuse } : {}),
     ...(files.length ? { files } : {}),
+    ...(p.reply_external === true ? { replyExternal: true } : {}),
   };
 }
 

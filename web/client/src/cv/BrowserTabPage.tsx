@@ -56,6 +56,7 @@ import { dispatchNoteComposerInsert } from './noteStore';
 import { usePaneLocation, usePaneNavigate } from './PaneContext';
 import { backStep } from './pageMotion';
 import { sendOp } from './sendOp';
+import { topicAllows } from './groups';
 import { patchBrowserTabMeta } from './splitLayout';
 import { isEditableElement, isInModalOverlay } from './workTabs';
 import {
@@ -180,6 +181,7 @@ export const BrowserTabPage: React.FC = () => {
     () => snapQuery.data?.topics.find((t: SnapshotTopic) => t.key === topicKey),
     [snapQuery.data?.topics, topicKey],
   );
+  const canBrowserOp: boolean = topicAllows(topic, 'browser_op');
   const browserQuery = useBrowser(true);
   const browserData = browserQuery.data?.data ?? null;
   const liveInfo = browserData?.live ?? null;
@@ -526,7 +528,7 @@ export const BrowserTabPage: React.FC = () => {
 
   // 3. 看进度降级档：每 28 秒静默续约 watch，并按 frame.image_id 拉取鉴权缩略图绘制到画布
   useEffect(() => {
-    if (!paneActive || !topicKey || !session || effectiveTier === 'live') return undefined;
+    if (!paneActive || !topicKey || !session || !canBrowserOp || effectiveTier === 'live') return undefined;
     const sendWatch = (): void => {
       void postOutbox({
         op_id: makeOpId('bw'),
@@ -538,7 +540,7 @@ export const BrowserTabPage: React.FC = () => {
     sendWatch();
     const timer: number = window.setInterval(sendWatch, WATCH_RENEW_MS);
     return () => window.clearInterval(timer);
-  }, [paneActive, topicKey, Boolean(session), effectiveTier]);
+  }, [paneActive, topicKey, Boolean(session), canBrowserOp, effectiveTier]);
 
   useEffect(() => {
     if (!paneActive || effectiveTier === 'live') return undefined;
@@ -583,7 +585,7 @@ export const BrowserTabPage: React.FC = () => {
     events: BrowserInputEvent[],
     opts: { takeoverIfWatching?: boolean; silent?: boolean } = {},
   ): Promise<boolean> => {
-    if (!topicKey || !session || events.length === 0) return false;
+    if (!topicKey || !session || !canBrowserOp || events.length === 0) return false;
     if (control === 'agent') {
       showNudge();
       return false;
@@ -623,10 +625,10 @@ export const BrowserTabPage: React.FC = () => {
       return false;
     }
     return true;
-  }, [topicKey, session, control, controlCopy.isConfirm, qc, showNudge]);
+  }, [topicKey, session, canBrowserOp, control, controlCopy.isConfirm, qc, showNudge]);
 
   const handleTakeover = useCallback(async () => {
-    if (!topicKey || !session || actionLockRef.current || busyAction) return;
+    if (!topicKey || !session || !canBrowserOp || actionLockRef.current || busyAction) return;
     actionLockRef.current = true;
     setBusyAction('takeover');
     try {
@@ -651,10 +653,10 @@ export const BrowserTabPage: React.FC = () => {
       actionLockRef.current = false;
       setBusyAction('');
     }
-  }, [topicKey, session, busyAction, qc, desktop]);
+  }, [topicKey, session, canBrowserOp, busyAction, qc, desktop]);
 
   const handleRelease = useCallback(async (overrideNote?: string) => {
-    if (!topicKey || !session || actionLockRef.current || releaseLockFromRef.current !== null || busyAction) return;
+    if (!topicKey || !session || !canBrowserOp || actionLockRef.current || releaseLockFromRef.current !== null || busyAction) return;
     const note: string = (overrideNote ?? releaseNote).trim().slice(0, 500);
     const fromControl: BrowserControl = control;
     actionLockRef.current = true;
@@ -705,10 +707,10 @@ export const BrowserTabPage: React.FC = () => {
         setBusyAction('');
       }
     }
-  }, [topicKey, session, control, busyAction, releaseNote, qc, clearReleaseLock]);
+  }, [topicKey, session, canBrowserOp, control, busyAction, releaseNote, qc, clearReleaseLock]);
 
   const handleAnswer = useCallback(async (decision: 'approve' | 'deny' | 'done') => {
-    if (!topicKey || !session || !activeRequest || actionLockRef.current || busyAction) return;
+    if (!topicKey || !session || !canBrowserOp || !activeRequest || actionLockRef.current || busyAction) return;
     const note: string = releaseNote.trim().slice(0, 500);
     actionLockRef.current = true;
     setBusyAction(`answer:${decision}`);
@@ -751,7 +753,7 @@ export const BrowserTabPage: React.FC = () => {
       actionLockRef.current = false;
       setBusyAction('');
     }
-  }, [topicKey, session, activeRequest, busyAction, releaseNote, qc]);
+  }, [topicKey, session, canBrowserOp, activeRequest, busyAction, releaseNote, qc]);
 
   // 全局 Esc 接管（仅桌面真正聚焦的网页窗格响应，避开重复键、已被拦截事件、输入法 229、弹层与输入框）
   useEffect(() => {

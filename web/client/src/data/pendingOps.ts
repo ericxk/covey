@@ -941,7 +941,7 @@ function applyTopicIntent<T extends SnapshotTopic>(topic: T, op: PendingOp): T {
     return { ...topic, project_key: intent.projectKey };
   }
   if (intent.type === 'topic_autonomy') {
-    if (topic.kind !== 'topic' || topic.chat || topic.effective_autonomy?.from === 'system') return topic;
+    if (topic.kind !== 'topic' || topic.chat || topic.effective_autonomy?.from === 'system' || (topic.ops && !topic.ops.includes('topic_autonomy'))) return topic;
     if ((topic.autonomy ?? 'inherit') === intent.mode) return topic;
     const pid: string = topic.effective_autonomy?.project_id ?? topic.project_key ?? '';
     const eff: EffectiveAutonomy | undefined = intent.mode === 'manual'

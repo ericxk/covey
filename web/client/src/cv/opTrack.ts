@@ -13,6 +13,7 @@ import { turnSourceOp } from '@client/src/data/pendingOps';
 import { reopenable, resolveProjectStatus } from '@shared/topicView';
 import { OP_WAIT_MS } from './opWords';
 import { isRunningTurn } from './lib';
+import { topicAllows } from './groups';
 
 /** 带给服务端的 wait（秒）：新服务端最多挂这么久等回执，旧服务端不认、马上回 */
 export const SERVER_WAIT_S = 5;
@@ -554,7 +555,7 @@ export function optimisticTopic(body: Pick<OutboxRequest, 'kind'> & Partial<Pick
   }
   if (body.kind === 'topic_autonomy') {
     const mode: unknown = (body.payload ?? {}).mode;
-    if (t.kind !== 'topic' || t.chat || t.effective_autonomy?.from === 'system' || typeof mode !== 'string' || !(AUTONOMY_OVERRIDE_MODES as readonly string[]).includes(mode)) return null;
+    if (t.kind !== 'topic' || t.chat || t.effective_autonomy?.from === 'system' || !topicAllows(t, 'topic_autonomy') || typeof mode !== 'string' || !(AUTONOMY_OVERRIDE_MODES as readonly string[]).includes(mode)) return null;
     if ((t.autonomy ?? 'inherit') === mode) return null;
     return { ...t, autonomy: mode as AutonomyOverrideMode };
   }

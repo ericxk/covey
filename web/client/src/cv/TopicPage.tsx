@@ -907,7 +907,9 @@ const TopicPage: React.FC = () => {
   const workspace: string = data?.topic?.workspace ?? '';
   const hn: string = harnessTitle(t) || '它';
   const placeholder: string = running
-    ? desktop ? `补充说明，${hn}${/[A-Za-z0-9]$/u.test(hn) ? ' ' : ''}将在本轮看到` : '补充说明…'
+    ? isOutsideTopic(t)
+      ? desktop ? '写后续说明（与当前轮去向不同将排在后面单独跑）' : '写后续说明…'
+      : desktop ? `补充说明，${hn}${/[A-Za-z0-9]$/u.test(hn) ? ' ' : ''}将在本轮看到` : '补充说明…'
     : desktop ? `发消息给 ${hn}，开启新一轮` : '发消息…';
   const drawerCount: string = t?.progress?.plan_total
     ? `${t.progress.plan_done ?? 0}/${t.progress.plan_total}`

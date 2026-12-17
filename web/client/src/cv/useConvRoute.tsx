@@ -342,7 +342,7 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, o
   }, [canPick, paneActive, infoMap, summarizer, canSet, setIntegrator, stableDropKey, paneId]);
   useEffect(() => () => clearMentionEnv(paneId), [paneId]);
   const isDirectHere = (p: Plan): boolean => p.chip === '' && (!p.topicKey || p.topicKey === topicKey);
-  const routeSend = (raw: string, files: SayFile[], delivery?: SayDelivery, reuseImages: string[] = [], replyExternal = false): boolean => {
+  const routeSend = (raw: string, files: SayFile[], delivery?: SayDelivery, reuseImages: string[] = []): boolean => {
     // 正文里的胶囊记号发出去是纯文字 @T586、@管家：模型读得到谁做什么
     const value: string = plainMentions(raw);
     // 名单读最新的（planRef）：输入框发之前刚把编辑器里的字交出来（RichText flush → onText），这一帧的 picks 可能还是旧的
@@ -367,7 +367,7 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, o
     const directTargetJob: string | undefined = effectiveDelivery !== 'queue' && !isActivity && isDirectHere(curPlan) ? targetJobId : undefined;
     // 话题页没点人也没引用：和原来一样，就是对这个话题说
     if (!room && !cur.picks.length && !cur.quote) {
-      say(value, maxSeq, files, effectiveDelivery, directTargetJob, reuseImages, replyExternal);
+      say(value, maxSeq, files, effectiveDelivery, directTargetJob, reuseImages);
       return true;
     }
     // 纯管家页 @ 专项负责人/专项子话题走管家转达：正文保留 @对象 文字，但不带 to/integrator，确保后端落盘到纯管家会话并由管家转交

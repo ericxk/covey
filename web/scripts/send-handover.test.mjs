@@ -1108,6 +1108,10 @@ test('failedSay：发件箱被拒的行和本页失败气泡合成一张表，�
   assert.deepEqual(p.reuseImages, ['abc']);
   const withFile = FS.pendingFromOutbox({ ...row, payload: { text: '', files: [{ id: 'f1', name: 'a.png', mime: 'image/png', size: 12 }, { name: '没 id 的丢掉' }] } });
   assert.deepEqual(withFile.files, [{ id: 'f1', name: 'a.png', mime: 'image/png', size: 12 }], '附件一起还原，重试时照原样带上');
+  const withExt = FS.pendingFromOutbox({ ...row, payload: { text: '发回外群的结论', reply_external: true } });
+  assert.equal(withExt.replyExternal, true, '发件箱里的 reply_external: true 还原到失败气泡，跨设备重试不丢去向');
+  const webOnly = FS.pendingFromOutbox({ ...row, payload: { text: '仅留网页', reply_external: false } });
+  assert.equal(webOnly.replyExternal, undefined, 'reply_external 为 false 或缺省时不标外发');
   assert.equal(FS.failHead('话题现在排不上这一轮，话已记进历史但没有开始'), '没开始', '话已记进历史的不写未发送');
   assert.equal(FS.failHead(REJECT_MSG), '未发送');
   assert.equal(FS.failedSayIndex([okRow], []), FS.failedSayIndex([], []), '没有失败时复用同一个空表');
