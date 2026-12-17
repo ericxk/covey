@@ -15,7 +15,9 @@ app/butler/butler_projects.py lead_directory).
   queued so an answer never comes before the link; butler_asks ``_deliver_back``).
 - The record is written ``sending`` (with the turn's message id and target) before the turn is queued and becomes ``sent``
   once it is (butler_asks peer_sent): a Bridge that stopped in between leaves it for reconcile_waiting, which makes it
-  ``sent`` when the turn was queued and removes it when none was after butler_asks.SENDING_SECONDS.
+  ``sent`` when the turn was queued and removes it when none was after butler_asks.SENDING_SECONDS; the same turn calling
+  again finds the same: its turn queued (said once), still in that time (not sent twice), or past it (sent anew, onto
+  the hand-back linked for it).
 - Guards, under the asking project's lock so concurrent calls count each other: a one-way handover (``back`` false) only
   in a turn the owner is in; a turn he is not in may reach one project, and his absent turns RATE_MAX in RATE_SECONDS;
   the same words to the same project the same way (``back``) go once in SAME_DAYS days unless that one failed or was
@@ -31,7 +33,7 @@ from covey.app.butler import butler_asks, butler_projects, butler_topics
 from covey.app.butler.butler_env import reply
 from covey.app.butler.butler_handoff import build_handoff
 from covey.app.project import project_loop
-from covey.core import projects, turn_source
+from covey.core import collab_records, projects, turn_source
 from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core.history_storage import append_history, maybe_save_full_text
 from covey.core.jobs import find_job_record
@@ -55,6 +57,8 @@ HANDOVER_WORDS = ("这是单向移交：用户说这件事归你的专项，你�
 AWAY_WORDS = "用户不在场：这一轮是对方负责人自己发起的，别替用户拍板，要用户定的用 project_ask 问。"
 SHOWN = "↪ 专项「{name}」负责人直接转来（{how}）：{ask}"
 NOT_LINKED = "本轮接了几个成员话题的求助，分不清这次替谁问，不自动交回它们：结论写进本专项收件箱并叫醒你，你再转给对应话题。"
+UNLINKED = "没能约好把结论直接交回话题 {label}：结论写进本专项收件箱并叫醒你，你再转给那个话题。"
+INBOX = "对方答完，Bridge 会把结论摘要和全文路径写进本专项收件箱并叫醒你，不用干等。"
 
 
 def send(env, request, pid, record, *, owner) -> dict:
@@ -133,25 +137,35 @@ def send(env, request, pid, record, *, owner) -> dict:
         outcome, current = butler_asks.peer_sent(state, path, now=now)
         if outcome == "sent":
             return reply(True, f"这一轮已经直接转给专项「{name}」负责人了，不再重复转。", duplicate=True, project_id=target["id"])
-        if current.get("state") == "sending":
+        if outcome != "expired" and current.get("state") == "sending":
             return reply(True, f"这一轮刚才直接转给专项「{name}」负责人的那次还在排对方那一轮，不再重复转；"
                          f"{butler_asks.SENDING_SECONDS // 60} 分钟后还没有回执再调一次。", duplicate=True, project_id=target["id"])
+        # ``expired``: a Bridge that stopped left this call's record ``sending`` past SENDING_SECONDS with no turn queued, and
+        # peer_sent removed it. This call sends it now, onto the hand-back linked for it then (hand_back's ``again``); one it
+        # does not send ends that hand-back below, as reconcile_waiting would have.
+        stale = outcome == "expired"
         rows = [row for row in butler_asks.peer_records(state) if row.get("state") in ("sending", "sent")]
         words = butler_asks.same_words(ask)
-        if any(row.get("topic_id") == topic and row.get("peer_project_id") == target["id"]
-               and bool(row.get("back")) == back and row.get("lifecycle") not in ("failed", "skipped")
-               and butler_asks.same_words(row.get("ask")) == words
-               and now - float(row.get("at") or 0) < butler_asks.SAME_DAYS * 86400 for row in rows):
-            return reply(True, f"同一件事 {butler_asks.SAME_DAYS} 天内已经直接转给专项「{name}」负责人了，这次不再重复转。",
-                         duplicate=True, project_id=target["id"])
-        if not owner:
-            if any(row.get("lead_job") == request.job_key for row in rows):
-                raise ValueError("用户不在场的一轮最多直接找一个专项：先等这一个的结论交回。")
-            if sum(1 for row in rows if row.get("project_id") == pid and not row.get("owner_present")
-                   and now - float(row.get("at") or 0) < RATE_SECONDS) >= RATE_MAX:
-                raise ValueError(f"用户不在场时，本专项 {RATE_SECONDS // 60} 分钟内最多直接找别的专项 {RATE_MAX} 次：先等已转的结论交回。")
-        with resource_lock("butler-ask", str(path)):
-            write_json(path, mine, ensure_ascii=False, indent=2)
+        refusal = ""
+        duplicate = any(row.get("topic_id") == topic and row.get("peer_project_id") == target["id"]
+                        and bool(row.get("back")) == back and row.get("lifecycle") not in ("failed", "skipped")
+                        and butler_asks.same_words(row.get("ask")) == words
+                        and now - float(row.get("at") or 0) < butler_asks.SAME_DAYS * 86400 for row in rows)
+        if not duplicate and not owner and any(row.get("lead_job") == request.job_key for row in rows):
+            refusal = "用户不在场的一轮最多直接找一个专项：先等这一个的结论交回。"
+        elif not duplicate and not owner and sum(1 for row in rows if row.get("project_id") == pid and not row.get("owner_present")
+                                                 and now - float(row.get("at") or 0) < RATE_SECONDS) >= RATE_MAX:
+            refusal = f"用户不在场时，本专项 {RATE_SECONDS // 60} 分钟内最多直接找别的专项 {RATE_MAX} 次：先等已转的结论交回。"
+        elif not duplicate:
+            with resource_lock("butler-ask", str(path)):
+                write_json(path, mine, ensure_ascii=False, indent=2)
+    if duplicate or refusal:
+        if stale and getattr(env, "collab", None) is not None:  # Outside the lock: it may tell the topic.
+            env.collab.handover_settled(ctx, chat, handover=key, helper=lead_topic, reason="没有提交给对方")
+        if refusal:
+            raise ValueError(refusal)
+        return reply(True, f"同一件事 {butler_asks.SAME_DAYS} 天内已经直接转给专项「{name}」负责人了，这次不再重复转。",
+                     duplicate=True, project_id=target["id"])
     refused = app.submission.precheck(ctx, chat, mid)
     linked = ""
     if not refused and member:
@@ -171,7 +185,7 @@ def send(env, request, pid, record, *, owner) -> dict:
         # member topic's hand-back linked for it ends with why.
         with resource_lock("butler-ask", str(path)):
             path.unlink(missing_ok=True)
-        if linked and getattr(env, "collab", None) is not None:
+        if (linked or stale) and getattr(env, "collab", None) is not None:
             env.collab.handover_settled(ctx, chat, handover=key, helper=lead_topic, reason="没有提交给对方")
         raise ValueError(f"专项「{name}」负责人的下一轮没有提交：{refused or '模型配置无法确认'}。这次没有转。")
     outcome, _ = butler_asks.peer_sent(state, path)
@@ -183,11 +197,18 @@ def send(env, request, pid, record, *, owner) -> dict:
     if not back:
         return reply(True, f"已直接移交给专项「{name}」负责人（它开了新的一轮）：它的回复直接发给用户，不交回这里，不用等。"
                      f"回复里一句话说已移交给专项「{name}」。", project_id=target["id"], back=False, job_key=mid)
-    if linked:
+    # Whether the member topic's hand-back is linked is what the 协作 records say: link_back's words also come when it was
+    # refused (an ended hand-back), and then the answer comes to this project's inbox instead.
+    handing = any(ask.get("handover") == key for rec in collab_records.records(state, chat=chat, open_only=True)
+                  for ask in rec.get("asks") or ())
+    if handing:
         went = f"{linked}。"
     elif len(asked) > 1:
         went = NOT_LINKED
+    elif member:
+        went = UNLINKED.format(label=topic_label(state, member) or member[:8])
     else:
-        went = "对方答完，Bridge 会把结论摘要和全文路径写进本专项收件箱并叫醒你，不用干等。"
-    return reply(True, f"已直接转给专项「{name}」负责人（它开了新的一轮）：{went}回复里一句话说已直接找专项「{name}」负责人、"
-                 "答完会自动交回。", project_id=target["id"], back=True, job_key=mid)
+        went = INBOX
+    told = "答完会自动交回。" if handing or not asked else "结论回来由你转给发起的话题。"
+    return reply(True, f"已直接转给专项「{name}」负责人（它开了新的一轮）：{went}回复里一句话说已直接找专项「{name}」负责人、{told}",
+                 project_id=target["id"], back=True, job_key=mid)

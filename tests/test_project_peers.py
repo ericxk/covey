@@ -467,6 +467,59 @@ class HandBackTest(PeerCase):
     def said_to(self, topic):
         return [call.args[2] for call in self.app.messenger.send_message.call_args_list]
 
+    def stopped_before_queueing(self, key):
+        """A Bridge that stopped after the call of ``key`` linked its member topic's hand-back and before the other lead's turn
+        was queued, longer than butler_asks.SENDING_SECONDS ago, with no turn's end reconciling it since."""
+        app = butler_projects.lead_target(self.env, projects.read_record(self.state, self.pid_b))[0]
+        with mock.patch.object(app.submission, "enqueue_chat_job", side_effect=SystemExit("stopped")):
+            with self.assertRaises(SystemExit):
+                self.peer(key, ask="配额上限能给多少？", back=True)
+        record = self.ask_record(key)
+        self.assertEqual(record["state"], "sending")
+        write_json(butler_asks.record_path(self.state, record["job_key"]),
+                   {**record, "at": time.time() - butler_asks.SENDING_SECONDS - 1})
+        [linked] = records.records(self.state)
+        self.assertEqual((linked["state"], [ask["handover"] for ask in linked["asks"]]), (collab.OPEN, [f"{key}:peer:{self.pid_b}"]))
+
+    def test_the_same_turn_calling_again_past_a_stopped_bridges_time_sends_it_onto_the_same_hand_back(self):
+        key = self.lead_turn("om_a19")
+        member = self.member_asked(key)
+        self.stopped_before_queueing(key)
+        again = self.peer(key, ask="配额上限能给多少？", back=True)
+        self.assertNotIn("duplicate", again["data"], again)
+        self.assertIn("交回 T31", again["text"])
+        mid = again["data"]["job_key"]
+        self.assertEqual([job.message_id for job in self.queued()], [mid])
+        self.assertEqual(self.ask_record(key)["state"], "sent")
+        [linked] = records.records(self.state)  # The one linked before the Bridge stopped, not a second.
+        self.assertEqual((linked["state"], len(linked["asks"])), (collab.OPEN, 1))
+        self.finish(mid)
+        self.assertIn("200 QPS", self.continuation(member).user_text)
+
+    def test_the_same_turn_calling_again_past_its_time_and_not_sending_ends_that_hand_back(self):
+        key = self.lead_turn("om_a20")
+        member = self.member_asked(key)
+        self.stopped_before_queueing(key)
+        app = butler_projects.lead_target(self.env, projects.read_record(self.state, self.pid_b))[0]
+        with mock.patch.object(app.submission, "precheck", return_value="模型额度用完了"):
+            with self.assertRaisesRegex(ValueError, "没有提交：模型额度用完了"):
+                self.peer(key, ask="配额上限能给多少？", back=True)
+        self.assertEqual(self.ask_record(key), {})
+        self.assertEqual(records.records(self.state)[0]["state"], collab.CANCELLED)
+        self.assertTrue(any("没有提交给对方" in text for text in self.said_to(member)))
+
+    def test_a_hand_back_that_ended_is_not_promised_to_the_lead(self):
+        """The member topic's hand-back ended (the first lead's turn failed): a second lead's answer comes to the inbox, and
+        the tool's answer says so all through."""
+        key = self.lead_turn("om_a21")
+        self.member_asked(key)
+        self.finish(self.peer(key, ask="配额上限能给多少？", back=True)["data"]["job_key"], text="", status="failed")
+        pid_c = self.start("proj-c", project=True, title="数据平台")["data"]["project_id"]
+        answer = self.peer(key, pid=pid_c, ask="数据平台那边的口径？", back=True)
+        self.assertIn("没能约好把结论直接交回话题 T31", answer["text"])
+        self.assertNotIn("自动交回", answer["text"])
+        self.assertNotIn("要到这个话题里看", answer["text"])
+
     def test_stopping_another_turn_of_the_other_lead_leaves_the_hand_back_waiting(self):
         key = self.lead_turn("om_a16")
         member = self.member_asked(key)
