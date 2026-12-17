@@ -508,6 +508,38 @@ class HandBackTest(PeerCase):
         self.assertEqual(records.records(self.state)[0]["state"], collab.CANCELLED)
         self.assertTrue(any("没有提交给对方" in text for text in self.said_to(member)))
 
+    def retried_after_its_hand_back_ended(self, key, member):
+        """The same turn calls again for the same project after its first call's hand-back ended: not linked, the answer
+        promised to the inbox; the other lead answers. The cross-project replies in A's inbox then."""
+        again = self.peer(key, ask="配额上限能给多少？", back=True)
+        self.assertIn("没能约好把结论直接交回话题 T31", again["text"])
+        self.finish(again["data"]["job_key"])
+        self.assertEqual([job for job in self.queued() if job.topic_id == member], [])
+        replies = self.replies()
+        self.assertEqual(len(replies), 1, "the answer came neither to the member topic nor to the inbox")
+        self.assertIs(self.ask_record(key)["hand_back"]["linked"], False)
+        return replies
+
+    def test_the_same_project_again_after_a_turn_that_was_not_queued_answers_into_the_inbox(self):
+        key = self.lead_turn("om_a22")
+        member = self.member_asked(key)
+        app = butler_projects.lead_target(self.env, projects.read_record(self.state, self.pid_b))[0]
+        with mock.patch.object(app.submission, "enqueue_chat_job", side_effect=RuntimeError("队列写不进")):
+            with self.assertRaisesRegex(ValueError, "没有提交"):
+                self.peer(key, ask="配额上限能给多少？", back=True)
+        self.assertEqual(records.records(self.state)[0]["state"], collab.CANCELLED)
+        [reply] = self.retried_after_its_hand_back_ended(key, member)
+        self.assertIn("200 QPS", reply["text"])
+
+    def test_the_same_project_again_after_reconciling_ended_its_hand_back_answers_into_the_inbox(self):
+        key = self.lead_turn("om_a23")
+        member = self.member_asked(key)
+        self.stopped_before_queueing(key)
+        butler_asks.reconcile_waiting(self.app, self.ctx, kinds=butler_asks.CROSS_TARGETS)  # Before the turn calls again.
+        self.assertEqual(records.records(self.state)[0]["state"], collab.CANCELLED)
+        [reply] = self.retried_after_its_hand_back_ended(key, member)
+        self.assertIn("200 QPS", reply["text"])
+
     def test_a_hand_back_that_ended_is_not_promised_to_the_lead(self):
         """The member topic's hand-back ended (the first lead's turn failed): a second lead's answer comes to the inbox, and
         the tool's answer says so all through."""

@@ -170,6 +170,15 @@ def send(env, request, pid, record, *, owner) -> dict:
     linked = ""
     if not refused and member:
         linked = butler_topics.link_back(env, request, ctx, lead_topic, text=ask, handover=key)
+    # Whether the member topic's hand-back is linked is what the 协作 records say: link_back's words also come when it was
+    # refused (an ended hand-back: an earlier call of this key that did not go, or reconcile_waiting ended it).
+    handing = any(ask.get("handover") == key for rec in collab_records.records(state, chat=chat, open_only=True)
+                  for ask in rec.get("asks") or ())
+    if member and not handing:
+        # Not linked: the answer comes to this project's inbox, never through the ended hand-back of this key (_deliver_back);
+        # the record says so before the turn is queued, which may answer at once.
+        with resource_lock("butler-ask", str(path)):
+            write_json(path, {**mine, "hand_back": {**mine["hand_back"], "linked": False}}, ensure_ascii=False, indent=2)
     queued = None
     if not refused:
         try:
@@ -197,10 +206,6 @@ def send(env, request, pid, record, *, owner) -> dict:
     if not back:
         return reply(True, f"已直接移交给专项「{name}」负责人（它开了新的一轮）：它的回复直接发给用户，不交回这里，不用等。"
                      f"回复里一句话说已移交给专项「{name}」。", project_id=target["id"], back=False, job_key=mid)
-    # Whether the member topic's hand-back is linked is what the 协作 records say: link_back's words also come when it was
-    # refused (an ended hand-back), and then the answer comes to this project's inbox instead.
-    handing = any(ask.get("handover") == key for rec in collab_records.records(state, chat=chat, open_only=True)
-                  for ask in rec.get("asks") or ())
     if handing:
         went = f"{linked}。"
     elif len(asked) > 1:

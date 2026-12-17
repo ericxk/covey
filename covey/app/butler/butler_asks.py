@@ -2135,7 +2135,8 @@ def reconcile_waiting(gateway, ctx, *, target_job: str = "", kinds: tuple = ()) 
             # 负责人直连 left between its record and its turn (the Bridge stopped there): ``sent`` once the turn is queued,
             # settled below as any; gone when it never was, and a member topic's hand-back waiting on it ends.
             outcome, rec = peer_sent(state, path, now=now)
-            if outcome == "expired" and isinstance(rec.get("hand_back"), dict) and getattr(gateway, "collab", None) is not None:
+            if (outcome == "expired" and isinstance(rec.get("hand_back"), dict) and rec["hand_back"].get("linked") is not False
+                    and getattr(gateway, "collab", None) is not None):
                 for tp in rec.get("target_projects") or ():
                     gateway.collab.handover_settled(ctx, str(rec.get("chat_id") or ""), handover=str(rec.get("job_key") or ""),
                                                     helper=str(tp.get("lead_topic_id") or ""), reason="没有提交给对方")
@@ -2496,6 +2497,10 @@ def _deliver_back(gateway, ctx, ask_path: Path, mine: dict, target: dict, *,
     feature = getattr(gateway, "collab", None)
     helper = str(target.get("lead_topic_id") or "")
     asking = mine.get("hand_back") if isinstance(mine.get("hand_back"), dict) else {}
+    if asking.get("linked") is False:
+        # A member topic's hand-back that was not linked (project_peers: an ended one refused it): the answer comes to the
+        # asking lead, never through an ended hand-back of the same key, which handover_settled finds and takes as settled.
+        asking = {}
     topic = str(asking.get("topic") or "") or ("" if mine.get("from_lead") else str(mine.get("topic_id") or ""))
     if topic and helper and feature is not None:
         # The line in the topic names the lead (the 协作's helper); the reason is what its turn came to.
