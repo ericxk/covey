@@ -709,6 +709,18 @@ class RenewedCardTest(CardCase):
         self.assertEqual(ids(card)[:2], ["speaker_row", "pj_renew"])
 
 
+class FoundedWordsTest(unittest.TestCase):
+    def test_the_dated_sentence_has_no_space_before_it(self):
+        from covey.cards import answer_card
+
+        self.assertEqual(answer_card.says(answer_card.FOUNDED, "founded", "11-23 15:22"), "11-23 15:22 立项")
+        self.assertEqual(answer_card.says(answer_card.FOUNDED, "founded", ""), "立项")
+        self.assertEqual(answer_card.says("你问", "running", "15:22"), "在处理你 15:22 问的事")
+        block = answer_card.ask_block("迁库", verb=answer_card.FOUNDED, at="11-23 15:22", who=look.speaker("lead", name="迁库"),
+                                      doing="founded", meta=False)
+        self.assertNotIn("<font color='grey'> ", text(block))
+
+
 class MemberWindowTest(CardCase):
     """``threads`` grows oldest first: a project of hundreds of topics read its first MEMBER_CAP, weeks old, said 话题 40, and
     what stopped long ago stood in front of what runs now (原因：…). The card and 进度一行 read the ones at work and then the
@@ -757,6 +769,48 @@ class MemberWindowTest(CardCase):
 
     def test_a_small_project_reads_every_member_in_order(self):
         projects.update(self.state, PID, lambda record: record.update(threads=self.topics[:3]))
+        self.assertEqual(project_facts.member_topics(self.state, self.record()), (self.topics[:3], 3))
+
+    def question(self, topic, status, number):
+        write_json(self.state / "questions" / f"q{number}.json", {
+            "token": f"q{number}", "topic_id": topic, "chat_id": CHAT, "status": status, "created_at": 1000.0 + number,
+            "question_message_id": f"om_q{number}", "questions": [{"header": "确认", "question": "继续吗？"}]})
+
+    def test_topics_whose_questions_were_set_aside_take_no_place(self):
+        """暂不处理 leaves the job at waiting_user (app/questions/questions.py set_aside) and the card draws it 做完: forty of them
+        piled up in a long project took the whole window, and what waited and ran now was left out."""
+        cap = project_facts.MEMBER_CAP
+        self.job(self.topics[0], 901, "waiting_user")
+        self.question(self.topics[0], "pending", 0)  # Waits for the owner indeed.
+        self.job(self.topics[1], 902, "running")
+        aside = self.topics[2:2 + cap]
+        for number, topic in enumerate(aside, 1000):
+            self.job(topic, number, "waiting_user")
+            self.question(topic, "set_aside", number)
+        self.question(aside[0], "pending", 2000)  # Set one aside, then asked again: it waits.
+        topics, total = project_facts.member_topics(self.state, self.record())
+        self.assertEqual(total, len(self.topics))
+        self.assertEqual(len(topics), cap)
+        for kept in (self.topics[0], self.topics[1], aside[0], self.topics[-1]):
+            self.assertIn(kept, topics)
+        self.assertEqual(topics[3:], self.topics[-(cap - 3):])  # The rest the newest: no topic set aside took a place.
+
+    def test_an_older_wait_is_not_crowded_out_by_forty_newer_at_work(self):
+        cap = project_facts.MEMBER_CAP
+        self.job(self.topics[0], 901, "waiting_user")
+        for number, topic in enumerate(self.topics[-cap:], 1000):
+            self.job(topic, number, "running")
+        topics = project_facts.member_topics(self.state, self.record())[0]
+        self.assertEqual(topics, [self.topics[0], *self.topics[-(cap - 1):]])
+        shown = project_facts.facts(self.state, self.record(), 1100.0, {})
+        self.assertEqual(shown.status, view.WAITING)  # Its band stays (was 在做 with no 要你定).
+
+    def test_a_repeated_or_empty_thread_is_read_once(self):
+        cap = project_facts.MEMBER_CAP
+        projects.update(self.state, PID, lambda record: record.update(threads=[*self.topics, *self.topics[-3:], ""]))
+        topics, total = project_facts.member_topics(self.state, self.record())
+        self.assertEqual((topics, total), (self.topics[-cap:], len(self.topics)))
+        projects.update(self.state, PID, lambda record: record.update(threads=[*self.topics[:3], self.topics[0], ""]))
         self.assertEqual(project_facts.member_topics(self.state, self.record()), (self.topics[:3], 3))
 
     def test_only_the_links_of_the_topics_drawn_are_read(self):

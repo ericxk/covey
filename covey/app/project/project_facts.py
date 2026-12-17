@@ -30,7 +30,7 @@ from covey.core.checkpoint import current as current_checkpoint
 from covey.core.jobs import newest_turn, records_dir, topic_job_records
 from covey.core.metrics import run_seconds, timings_of
 from covey.core.state import epoch_seconds
-from covey.core.statuses import NOT_ENDED
+from covey.core import statuses
 from covey.core.store import directory_store
 from covey.core.topics import topic_file, topic_label, topic_title
 
@@ -121,21 +121,38 @@ def member_state(job, status, now) -> str:
 
 
 def member_topics(state_dir, record) -> tuple[list, int]:
-    """(the member topics of the project ``record`` its card and 进度一行 read, how many it has in all): every one up to
-    MEMBER_CAP; past it, those whose newest task has not ended (queued, running, waiting for the owner: core/statuses.py
-    NOT_ENDED, read from the job store's index, no record opened) and then the newest, MEMBER_CAP in all, in the order they
-    came in. ``threads`` grows oldest first: a project of hundreds of topics read its first forty, weeks old, and its card
-    said 话题 40 with what stopped long ago in front of what runs now. Each topic read costs a few opens on the network disk,
-    so the cap stays."""
-    topics = [topic for topic in (record.get("threads") or ()) if isinstance(topic, str)]
+    """(the member topics of the project ``record`` its card and 进度一行 read, how many it has in all), each once (``threads``
+    with no empty id, a repeated one dropped: a card naming a topic twice repeats an element ID, which Feishu refuses).
+    Every one up to MEMBER_CAP; past it MEMBER_CAP of them, in the order they came in, picked by the job and question stores'
+    indexes (topic id, status: no record opened), the newest of each group first:
+
+    1. those waiting for the owner: a job at waiting_workspace, or at waiting_user unless all its topic's questions were set
+       aside (暂不处理, app/questions/questions.py set_aside: its job waits on at waiting_user until the topic is spoken to
+       again, and the card draws it 做完, app/project/dispatch_cards.py status_of; one of those piling up in a long project
+       took the cap and left out what runs and what asks now);
+    2. those at work (core/statuses.py RUNNING: queued, running, being stopped);
+    3. the newest of the rest.
+
+    It looks at any job of a topic not ended, not only its newest turn (the index has no "newest"): a topic whose older job
+    was left unended is taken as one at work. ``threads`` grows oldest first: a project of hundreds of topics read its first
+    forty, weeks old, and its card said 话题 40 with what stopped long ago in front of what runs now. Each topic read costs a
+    few opens on the network disk, so the cap stays."""
+    topics = list(dict.fromkeys(topic for topic in (record.get("threads") or ()) if isinstance(topic, str) and topic))
     if len(topics) <= MEMBER_CAP:
         return topics, len(topics)
-    live = directory_store(records_dir(Path(state_dir))).field_values("topic_id", status=NOT_ENDED)
-    kept = set([topic for topic in topics if topic in live][-MEMBER_CAP:])
-    for topic in reversed(topics):
-        if len(kept) >= MEMBER_CAP:
-            break
-        kept.add(topic)
+    state = Path(state_dir)
+    jobs, questions = directory_store(records_dir(state)), directory_store(state / "questions")
+    aside = (questions.field_values("topic_id", status="set_aside")
+             - questions.field_values("topic_id", status=statuses.OPEN_QUESTIONS))
+    waiting = (jobs.field_values("topic_id", status=statuses.WAITING - {"waiting_user"})
+               | (jobs.field_values("topic_id", status="waiting_user") - aside))
+    kept = set()
+    for group in (waiting, jobs.field_values("topic_id", status=statuses.RUNNING), None):
+        for topic in reversed(topics):
+            if len(kept) >= MEMBER_CAP:
+                break
+            if group is None or topic in group:
+                kept.add(topic)
     return [topic for topic in topics if topic in kept], len(topics)
 
 

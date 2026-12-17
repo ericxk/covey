@@ -642,7 +642,7 @@ def says(verb, doing, at) -> str:
     if doing == "report":
         return ALONE.format(at=f" · {at}" if at else "")
     template = SAYS.get((verb, doing)) or SAYS.get((verb, "answer")) or SAYS[("你问", "answer")]
-    return template.format(at=f" {at} " if at else "")
+    return template.format(at=f" {at} " if at else "").strip()  # "{at}立项" opens with the time: no space before it.
 
 
 def ask_block(text, *, verb="你问", at="", url="", who="", doing="answer", meta=True, avatar="", full="", parts=(),
