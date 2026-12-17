@@ -287,21 +287,21 @@ const TopicHead: React.FC<{
           {proj ? (
             <div className="m-conv-proj-row">
               <Link
-                to={`/projects/${encodeURIComponent(proj.key)}/topics`}
-                className="m-conv-proj-link"
-                data-testid="mobile-proj-topics-jump"
-                onClick={close}
-              >
-                <span className="m-conv-proj-link-tx">同专项话题（{projTopicTotal}）</span>
-                <ChevronRight size={16} aria-hidden="true" />
-              </Link>
-              <Link
                 to={`/projects/${encodeURIComponent(proj.key)}`}
                 className="m-conv-proj-link"
                 data-testid="mobile-proj-jump"
                 onClick={close}
               >
                 <span className="m-conv-proj-link-tx">专项负责人</span>
+                <ChevronRight size={16} aria-hidden="true" />
+              </Link>
+              <Link
+                to={`/projects/${encodeURIComponent(proj.key)}/topics`}
+                className="m-conv-proj-link"
+                data-testid="mobile-proj-topics-jump"
+                onClick={close}
+              >
+                <span className="m-conv-proj-link-tx">同专项话题（{projTopicTotal}）</span>
                 <ChevronRight size={16} aria-hidden="true" />
               </Link>
             </div>
@@ -327,7 +327,7 @@ const TopicHead: React.FC<{
   const filteredMoveTargets: SnapshotProject[] = moveQueryTrim
     ? tFlags.moveTargets.filter((p: SnapshotProject) => p.title.toLowerCase().includes(moveQueryTrim))
     : tFlags.moveTargets;
-  const mobileBackFallback: string = t.project_key ? `/projects/${encodeURIComponent(t.project_key)}/topics` : '/';
+  const mobileBackFallback: string = t.project_key ? `/projects/${encodeURIComponent(t.project_key)}` : '/';
   return (
     <>
       <Head

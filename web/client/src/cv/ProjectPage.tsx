@@ -832,17 +832,6 @@ const ProjectPage: React.FC = () => {
           data-testid="project-mobile-subtabs"
         >
           <Link
-            to={`${base}/topics`}
-            replace
-            role="tab"
-            aria-selected={view === 'topics'}
-            className={`m-pj-subtab${view === 'topics' ? ' is-on' : ''}`}
-            data-testid="project-subtab-topics"
-          >
-            <span>话题</span>
-            <span className="m-pj-subtab-n short">{displayTopicTotal}</span>
-          </Link>
-          <Link
             to={base}
             replace
             role="tab"
@@ -854,6 +843,17 @@ const ProjectPage: React.FC = () => {
             {leadRoomUnread > 0 ? (
               <span className="m-pj-subtab-dot" data-testid="project-subtab-chat-unread" aria-label={`${leadRoomUnread} 条未读`} />
             ) : null}
+          </Link>
+          <Link
+            to={`${base}/topics`}
+            replace
+            role="tab"
+            aria-selected={view === 'topics'}
+            className={`m-pj-subtab${view === 'topics' ? ' is-on' : ''}`}
+            data-testid="project-subtab-topics"
+          >
+            <span>话题</span>
+            <span className="m-pj-subtab-n short">{displayTopicTotal}</span>
           </Link>
           <Link
             to={`${base}/brief`}

@@ -127,8 +127,9 @@ test('手机专项卡：动作排序纯函数保持有效；手机端专项 Tab 
   assert.deepEqual(O.phoneActs(b, true).shown.map((x) => x.n), [4, 5, 3, 6, 2, 1]);
   const list = src('ProjectsPage.tsx');
   assert.doesNotMatch(list, /PhoneBriefBlock/u, '手机专项卡删去冗长简报动作墙，回归直接扫读子话题');
-  assert.match(list, /<MobileButlerBar\b/u, '管家独立话题收成 52px 默认折叠条');
-  assert.match(list, /<MobileProjectCard\b/u, '真实专项卡原地展示前 3 条关键子话题');
+  assert.match(list, /<MobileButlerTreeCard\b/u, '手机专项页使用共享管家树卡并置于专项列表下方');
+  assert.match(list, /<MobileProjectTreeCard\b/u, '手机专项页使用共享专项树卡，点专项头直达负责人对话并按 selectGroupTopics 折叠子话题');
+  assert.ok(list.indexOf('<MobileProjectTreeCard') < list.indexOf('<MobileButlerTreeCard'), '手机专项页中管家树卡排在专项列表下方，对齐电脑版结构');
   assert.match(list, /<VirtualRows\b/u, '手机专项列表接入虚拟列表');
   assert.match(list, /data-testid="mobile-projects-search"/u, '手机专项 Tab 提供即时搜索');
 });

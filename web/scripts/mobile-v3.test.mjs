@@ -18,6 +18,7 @@ import { asks } from '../client/src/cv/projectData.ts';
 import { hidePhoneTabs, motionOf } from '../client/src/cv/pageMotion.ts';
 import { ANSWER_FAILURE_TOAST_OPTIONS, buildStaleToastOptions, MOBILE_TOAST_TOP_OFFSET, resolveToasterOffsets } from '../client/src/cv/toastConfig.ts';
 import { resolvePhoneBootRoute } from '../client/src/cv/workTabs.ts';
+import { applySideStoppedRetire, sideView } from '../client/src/cv/sideTree.ts';
 import postcss from 'postcss';
 
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
@@ -230,17 +231,42 @@ test('手机两标签去重（首页 + 专项）与统一首页 / 子话题页�
   assert.equal(allView.butlerItem?.to, '/butler');
   assert.equal(allView.activityItem?.to, '/activity');
 
-  // 3. 统一首页、两标签底栏、离线槽与子话题页关键结构守卫
+  // 3. 对齐电脑端层级的新手机首页、两标签底栏、离线槽与子话题/专项页关键结构守卫
   const lobbySrc = readCv('MobileLobbyPage.tsx');
   assert.match(lobbySrc, /data-screen="mobile-home"/u);
-  assert.match(lobbySrc, /data-testid="mobile-home-quick-strip"/u);
-  assert.match(lobbySrc, /data-testid="home-rail-btn"/u);
+  assert.match(lobbySrc, /data-testid="home-rail-btn"/u, '运行状态收敛为顶栏按需图标按钮');
+  assert.doesNotMatch(lobbySrc, /data-testid="mobile-home-quick-strip"/u, '去掉首页外露快捷条');
+  assert.doesNotMatch(lobbySrc, /data-testid="home-running-section"/u, '首页默认视图不再外露大块「在做」卡片区');
+  assert.doesNotMatch(lobbySrc, /view\.recentTopics/u, '首页不再平铺全量 recentTopics 历史墙');
+  assert.match(lobbySrc, /data-testid="home-projects-section"/u, '首页按电脑端层级展示活跃专项树');
+  assert.match(lobbySrc, /data-testid="home-butler-section"/u, '首页在专项下方展示管家与独立话题树');
+  assert.match(lobbySrc, /data-testid="home-archive-section"/u, '群聊/历史专项/全部动态/全部话题收进底部折叠归档区');
+  assert.ok(
+    lobbySrc.indexOf('data-testid="lobby-pinned"') < lobbySrc.indexOf('data-testid="home-projects-section"')
+      && lobbySrc.indexOf('data-testid="home-projects-section"') < lobbySrc.indexOf('data-testid="home-butler-section"')
+      && lobbySrc.indexOf('data-testid="home-butler-section"') < lobbySrc.indexOf('data-testid="home-archive-section"'),
+    '手机首页顺序须为：置顶 → 专项 → 管家 → 更多归档',
+  );
   assert.match(lobbySrc, /<MobileOfflineSlot \/>/u);
   assert.doesNotMatch(lobbySrc, /ThemeToggle/u, '手机首页顶栏不保留 ThemeToggle');
   assert.doesNotMatch(lobbySrc, /lobby-go-board/u, '统一首页去掉黄色「去看板」横幅');
   assert.match(lobbySrc, /ref=\{scrollRef\}[^>]*data-testid="mobile-lobby-scroll"/u, '首页滚动容器须绑定 scrollRef');
   assert.match(lobbySrc, /if \(scrollRef\.current\) scrollRef\.current\.scrollTop = 0;/u, '切筛选标签时须将列表容器 scrollTop 归零');
   assert.match(lobbySrc, /useEffect\(\(\) => \{\s*if \(scrollRef\.current\) scrollRef\.current\.scrollTop = 0;\s*\},\s*\[filter\]\)/u, '路由参数 filter 变更时须复位滚动条');
+
+  const treeSrc = readCv('MobileTreeGroup.tsx');
+  assert.match(treeSrc, /to=\{base\}[\s\S]{0,120}data-testid=\{`projects-card-head-\$\{p\.key\}`\}/u, '点专项卡头直达负责人对话 /projects/:key，不落进话题列表');
+  assert.doesNotMatch(treeSrc, /to=\{`\$\{base\}\/topics`\}[\s\S]{0,120}projects-card-head-/u, '专项卡头绝不再跳 /projects/:key/topics');
+  assert.match(treeSrc, /to="\/butler"[\s\S]{0,120}data-testid="projects-butler-chat-link"/u, '点管家头直达 /butler 对话');
+  assert.match(treeSrc, /to=\{`\/topics\/\$\{encodeURIComponent\(topic\.key\)\}`\}/u, '点任意子话题直达 /topics/:key 对话');
+  assert.match(treeSrc, /selectGroupTopics\(\{/u, '手机树形分组复用电脑端 selectGroupTopics 折叠上限');
+
+  const projPageSrc = readCv('ProjectPage.tsx');
+  assert.ok(
+    projPageSrc.indexOf('data-testid="project-subtab-chat"') < projPageSrc.indexOf('data-testid="project-subtab-topics"')
+      && projPageSrc.indexOf('data-testid="project-subtab-topics"') < projPageSrc.indexOf('data-testid="project-subtab-brief"'),
+    '手机专项详情三段栏须为对话优先：负责人 | 话题 | 简报',
+  );
 
   const tabSrc = readCv('TabBar.tsx');
   assert.match(tabSrc, /label="首页"/u);
@@ -251,6 +277,11 @@ test('手机两标签去重（首页 + 专项）与统一首页 / 子话题页�
   const topicSrc = readCv('TopicPage.tsx');
   assert.match(topicSrc, /data-testid="mobile-proj-topics-jump"/u, '子话题顶栏展开须提供「同专项话题」胶囊');
   assert.match(topicSrc, /data-testid="mobile-proj-jump"/u, '子话题顶栏展开须提供「专项负责人」胶囊');
+  assert.ok(
+    topicSrc.indexOf('data-testid="mobile-proj-jump"') < topicSrc.indexOf('data-testid="mobile-proj-topics-jump"'),
+    '子话题展开区须把「专项负责人」排在「同专项话题」之前',
+  );
+  assert.match(topicSrc, /const mobileBackFallback: string = t\.project_key \? `\/projects\/\$\{encodeURIComponent\(t\.project_key\)\}` : '\/';/u, '子话题直达外链返回兜底直进专项负责人对话而非话题列表');
   assert.match(topicSrc, /data-testid="topic-more-move-open"/u, '子话题 ⋯ 抽屉专项归属收进二级选择器');
   assert.match(topicSrc, /useV43TopicEntries\(topicKey, !desktop\)/u, '手机端进入子话题页即拉取话题规矩以保 ⋯ 角标计数');
 });
@@ -594,4 +625,40 @@ test('专项「活跃」空态防误报（P1-1）与子话题「⋯」规矩读�
 
   const lobbyTsx = readCv('MobileLobbyPage.tsx');
   assert.match(lobbyTsx, /data-testid="home-tidy-section"/u, '手机首页无待办时仍须展示整理专项进行中或失败提示');
+});
+
+test('双端共享 sideTree：活跃/历史专项、管家独立话题、未编号、置顶与群聊切分与电脑侧栏 100% 同源', () => {
+  const now = 1_780_000_000;
+  const snap = {
+    synced_at: new Date(now * 1000).toISOString(),
+    butler_key: 'b-main',
+    projects: [
+      { key: 'p-live', title: '活跃专项', status: '进行中', avatar: 'fox', updated_at: now - 120, lead_topic_key: 'l-live' },
+      { key: 'p-quiet', title: '四天未动专项', status: '进行中', avatar: 'cat', updated_at: now - 4 * 86400, lead_topic_key: 'l-quiet' },
+      { key: 'p-done', title: '已结束专项', status: '做完', avatar: 'dog', updated_at: now - 60, lead_topic_key: 'l-done' },
+    ],
+    topics: [
+      { key: 'b-main', kind: 'butler', number: null, title: '管家', tone: 'idle', updated_at: now - 30 },
+      { key: 'l-live', kind: 'lead', number: null, project_key: 'p-live', title: '活跃负责人', tone: 'done', updated_at: now - 100 },
+      { key: 'l-quiet', kind: 'lead', number: null, project_key: 'p-quiet', title: '静默负责人', tone: 'done', updated_at: now - 4 * 86400 },
+      { key: 'l-done', kind: 'lead', number: null, project_key: 'p-done', title: '已结束负责人', tone: 'done', updated_at: now - 60 },
+      { key: 't-wait', kind: 'topic', number: 201, project_key: 'p-live', title: '等你拍板', tone: 'waiting', state: '等你', updated_at: now - 50, pinned_at: now - 500 },
+      { key: 't-loose-1', kind: 'topic', number: 202, title: '管家独立话题', tone: 'done', state: '做完', updated_at: now - 80 },
+      { key: 't-unnum', kind: 'topic', number: null, title: '无编号散落', tone: 'done', state: '做完', updated_at: now - 90 },
+      { key: 't-grp', kind: 'topic', number: 203, title: '群聊话题', tone: 'running', state: '在做', updated_at: now - 40, chat: { key: 'c_demo', name: '核心群' } },
+    ],
+    questions: [
+      { key: 'q-1', topic_key: 't-wait', token: 'tok-1', state: 'open', questions: [{ id: 'a', question: '确认？' }] },
+    ],
+  };
+  const base = sideView(snap, now, null, true);
+  const tree = applySideStoppedRetire(base, now, true, {});
+  assert.deepEqual(tree.live.map((g) => g.p.key), ['p-live']);
+  assert.deepEqual(tree.old.map((g) => g.p.key), ['p-done', 'p-quiet']);
+  assert.deepEqual(tree.pins.map((t) => t.key), ['t-wait']);
+  assert.deepEqual(tree.looseMain.map((t) => t.key), ['t-loose-1']);
+  assert.deepEqual(tree.looseUnnumbered.map((t) => t.key), ['t-unnum']);
+  assert.equal(tree.chats.length, 1);
+  assert.equal(tree.chats[0].name, '核心群');
+  assert.equal(tree.chats[0].topics[0].key, 't-grp');
 });

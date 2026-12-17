@@ -514,7 +514,8 @@ test('桌面侧栏与专项一览结构守卫（方案 B）：管家置顶于对
   assert.ok(butlerIdx > 0 && liveIdx > 0 && histIdx > 0, '侧栏须同时存在树顶管家、活跃专项与历史专项区');
   assert.ok(butlerIdx < liveIdx && liveIdx < histIdx, '方案 B 桌面侧栏顺序须为：管家树顶分组 → 活跃专项 → 历史专项折叠区');
   assert.match(side, /data-testid="side-projects-all-link"/u, '侧栏专项标题旁须提供清晰可辨的 /projects 全部入口');
-  assert.match(side, /st\.closed \|\| st\.ownerStopped \|\| quietLong/u, 'p2done 须将手动停止的空闲专项归入历史专项');
+  const sideTree = read('cv/sideTree.ts');
+  assert.match(sideTree, /st\.closed \|\| st\.ownerStopped \|\| quietLong/u, 'p2done 须将手动停止的空闲专项归入历史专项');
   assert.match(side, /const historyProjects: SideProject\[\] = effectiveScope === 'all' \? old : \[\];/u, '开启只看活跃时仍保留历史专项折叠入口');
   assert.match(side, /const filteredOld = filtering[\s\S]*?matchQuery\(t, x\.p\.title\)[\s\S]*?\.filter\(\(it\) => it\.kids\.length > 0 \|\| it\.projHit\)/u, '侧栏搜索命中历史专项名、目标或其话题时不受只看活跃遮挡');
 
@@ -847,11 +848,12 @@ test('useHeld 冻结控制器仅在快照真变化时触发刷新，无变化零
 test('侧栏渲染减负与悬停防回流守卫（单遍分桶、分组 memo、去内部 useLocation、折叠跳过排序、RelTime 拆分、遮罩不改盒模型）', () => {
   const side = read('cv/Sidebar.tsx');
 
-  // 1. sideView 单遍 O(T) 分桶，不再对每个专项全表 filter
-  const svStart = side.indexOf('function sideView(');
-  const svEnd = side.indexOf('function applySideStoppedRetire(');
+  // 1. sideView 单遍 O(T) 分桶，不再对每个专项全表 filter（已抽至共享模块 sideTree.ts）
+  const sideTree = read('cv/sideTree.ts');
+  const svStart = sideTree.indexOf('export function sideView(');
+  const svEnd = sideTree.indexOf('export function applySideStoppedRetire(');
   assert.ok(svStart > 0 && svEnd > svStart);
-  const svBody = side.slice(svStart, svEnd);
+  const svBody = sideTree.slice(svStart, svEnd);
   assert.match(svBody, /new Map<string,\s*SnapshotTopic\[\]>\(\)/u, 'sideView 须按 project_key 单遍建桶 Map');
   assert.doesNotMatch(svBody, /topics\s*\.\s*filter\(\(t: SnapshotTopic\) => t\.project_key === p\.key\)/u, 'sideView 不得按专项 O(P×T) 重复过滤 topics');
 
@@ -861,7 +863,7 @@ test('侧栏渲染减负与悬停防回流守卫（单遍分桶、分组 memo、
   }
   const pgBody = side.slice(side.indexOf('const ProjectGroup = React.memo('), side.indexOf('const ButlerGroup = React.memo('));
   const bgBody = side.slice(side.indexOf('const ButlerGroup = React.memo('), side.indexOf('const ChatGroup = React.memo('));
-  const cgBody = side.slice(side.indexOf('const ChatGroup = React.memo('), side.indexOf('const QUIET_DAYS'));
+  const cgBody = side.slice(side.indexOf('const ChatGroup = React.memo('), side.indexOf('const LOOSE_PAGE'));
   for (const [label, body] of [['ProjectGroup', pgBody], ['ButlerGroup', bgBody], ['ChatGroup', cgBody]]) {
     assert.ok(body.length > 0, `应能截取 ${label} 定义体`);
     assert.doesNotMatch(body, /\buseLocation\s*\(/u, `${label} 内部不得调用 useLocation()`);

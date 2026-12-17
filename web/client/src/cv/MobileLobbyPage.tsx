@@ -1,6 +1,23 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
-import { Activity, CheckCheck, ChevronDown, ChevronRight, ExternalLink, Gauge, LayoutGrid, Link2, MoreHorizontal, Pin, Plus, Search, Settings } from 'lucide-react';
+import {
+  Activity,
+  Archive,
+  CheckCheck,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  Gauge,
+  Hash,
+  LayoutGrid,
+  Link2,
+  ListFilter,
+  MoreHorizontal,
+  Pin,
+  Plus,
+  Search,
+  Settings,
+} from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type { QuestionView, SettingsDeviceRow, SettingsNodesPage, SnapshotProject, SnapshotTopic } from '@shared/api.interface';
@@ -10,34 +27,57 @@ import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { putRoomRead } from '@client/src/api/workbench';
-import { Fold } from '@/components/ui/motion';
-import { activityHref, copyActionLink, openPhoneAction, useActionCaps } from './actions';
-import { Sheet } from './m/Sheet';
-import * as U from './unread';
-import { shortWhen, staleWords } from './format';
-import { groupTo } from './groups';
-import { buildMobileLobby, estimateLobbyRowHeight, LOBBY_FILTERS, sameLobbyRow, type LobbyFeedItem, type LobbyFilter, type LobbyPinnedItem } from './mobileLobby';
+import { pinsShown } from '@client/src/data/topicPins';
+import { computeAllTopicsTotal } from '@client/src/data/catalogData';
 import { VirtualRows, type RowProps } from '@client/src/lib/virtual';
-import { pluginsSupported } from './plugins';
-import { RoleAvatar, TopicBadge } from './RoleAvatar';
-import { pendingWords, usePending, useUpgradeMark } from './shellNav';
-import { Dot, useTick } from './ui';
-import { STATES } from './look.gen';
-import { ActCard, HaltCard, ResultRow, RunRow } from './Board';
-import { BoardRail } from './BoardRail';
+import { activityHref, copyActionLink, openPhoneAction, useActionCaps } from './actions';
 import { AutonomyCapsule } from './AutonomyCapsule';
-import { MobileOfflineSlot } from './OfflineBar';
-import { TidyPanel } from './Tidy';
-import { failedRun, look as tidyLook } from './tidyData';
-import { OwnerSendBoardPanel } from './OwnerSendCard';
 import { useStoppedBg, visibleBg } from './BgCommandBits';
+import { ActCard, HaltCard, ResultRow, RunRow } from './Board';
+import { formatCount } from './boardLedger';
+import { BoardRail } from './BoardRail';
+import { staleWords } from './format';
 import { useCancelled } from './LaterBits';
 import { revisitMark } from './laterWords';
+import { STATES } from './look.gen';
+import { Sheet } from './m/Sheet';
+import {
+  buildMobileLobby,
+  LOBBY_FILTERS,
+  sameLobbyRow,
+  type LobbyFilter,
+  type LobbyPinnedItem,
+} from './mobileLobby';
+import {
+  MobileButlerTreeCard,
+  MobileGroupChatList,
+  MobileProjectTreeCard,
+  MobileTopicTreeRow,
+  useTouchLongPress,
+} from './MobileTreeGroup';
+import { MobileOfflineSlot } from './OfflineBar';
+import { OwnerSendBoardPanel } from './OwnerSendCard';
+import { pluginsSupported } from './plugins';
+import { isHalted, projectResultTopic } from './projectData';
 import { machineRows } from './railData';
-import { projectResultTopic } from './projectData';
-import { isLeadTopic, openQuestionKeys, openQuestionMap, partitionResultTopics, selectTopicDelivery, type SelectedDeliveryView } from './topicSelectors';
-import { formatCount } from './boardLedger';
-import { computeAllTopicsTotal } from '@client/src/data/catalogData';
+import { TopicBadge } from './RoleAvatar';
+import { pendingWords, usePending, useUpgradeMark } from './shellNav';
+import { GROUP_EXPAND_STEP, useStoppedSeenMap } from './sideGroupTopics';
+import { applySavedOrder, useSideOrder } from './sidePrefs';
+import { applySideStoppedRetire, sideView, type SideProject } from './sideTree';
+import { TidyPanel } from './Tidy';
+import { failedRun, look as tidyLook } from './tidyData';
+import {
+  isLeadTopic,
+  openQuestionKeys,
+  openQuestionMap,
+  partitionResultTopics,
+  selectTopicDelivery,
+  selectTopicView,
+  type SelectedDeliveryView,
+} from './topicSelectors';
+import { Dot, useTick } from './ui';
+import * as U from './unread';
 import {
   SIDEBAR_APPS_CAP,
   collectWorkbenchApps,
@@ -50,16 +90,16 @@ import {
 import { WorkbenchIcon } from './WorkbenchIcon';
 import './m/lobby-history.css';
 
-const LONG_PRESS_MS = 500;
-const LONG_PRESS_SLOP = 10;
 const LOBBY_ROW_GAP = 8;
 const LAYER_HD_HEIGHT = 30;
 const LAYER_HD_ERROR_HEIGHT = 40;
 const RESULT_ROW_HEIGHT = 76;
 const RUN_ROW_HEIGHT = 76;
-const HOME_ACT_PREVIEW_CAP = 3;
-const HOME_RESULT_PREVIEW_CAP = 4;
-const HOME_RUN_PREVIEW_CAP = 5;
+const HOME_ACT_PREVIEW_CAP = 2;
+const HOME_RESULT_PREVIEW_CAP = 3;
+const HOME_PROJECTS_CAP = 6;
+const HOME_HIST_PREVIEW_CAP = 5;
+const HOME_UNNUMBERED_CAP = 5;
 
 interface HomeLayerSection {
   key: 'live' | 'shipping' | 'other';
@@ -71,7 +111,6 @@ interface HomeLayerSection {
 }
 
 type HomeListEntry =
-  | { kind: 'row'; key: string; item: LobbyFeedItem }
   | { kind: 'result'; key: string; topic: SnapshotTopic; delivery: SelectedDeliveryView }
   | { kind: 'run'; key: string; topic: SnapshotTopic; project?: SnapshotProject }
   | { kind: 'layer-hd'; key: string; section: HomeLayerSection };
@@ -82,52 +121,11 @@ type HomeActPreviewItem =
   | { kind: 'topic'; key: string; topic: SnapshotTopic; tone: 'waiting' | 'stopped' | 'stuck'; q?: QuestionView }
   | { kind: 'halted'; key: string; project: SnapshotProject };
 
-/** 长按 500ms 唤起手机公共操作面板（与桌面右键菜单共享 cv/actions.ts） */
-function useRowLongPress(onFire: (() => void) | null) {
-  const timer = useRef<number>(0);
-  const start = useRef<{ x: number; y: number } | null>(null);
-  const fired = useRef<boolean>(false);
-  const clear = (): void => {
-    if (timer.current) {
-      window.clearTimeout(timer.current);
-      timer.current = 0;
-    }
-    start.current = null;
-  };
-  return {
-    onTouchStart: (e: React.TouchEvent): void => {
-      if (!onFire) return;
-      const t = e.touches[0];
-      if (!t) return;
-      fired.current = false;
-      start.current = { x: t.clientX, y: t.clientY };
-      timer.current = window.setTimeout(() => {
-        timer.current = 0;
-        fired.current = true;
-        onFire();
-      }, LONG_PRESS_MS);
-    },
-    onTouchMove: (e: React.TouchEvent): void => {
-      const s = start.current;
-      const t = e.touches[0];
-      if (!s || !t) return;
-      if (Math.abs(t.clientX - s.x) > LONG_PRESS_SLOP || Math.abs(t.clientY - s.y) > LONG_PRESS_SLOP) clear();
-    },
-    onTouchEnd: clear,
-    onTouchCancel: clear,
-    onClick: (e: React.MouseEvent): void => {
-      if (fired.current) {
-        fired.current = false;
-        e.preventDefault();
-      }
-    },
-  };
-}
-
-// 行都包 memo（sameLobbyRow）：大厅在保活池里藏起、露出（PaneActiveContext 变了）、外壳重画、快照刷新时，这一行没变就不跟着重画
+// 置顶行包 memo（sameLobbyRow）：保活池露出或快照刷新时未变化的行不重画
 const PinnedRow = React.memo(function PinnedRow({ item }: { item: LobbyPinnedItem }) {
-  const press = useRowLongPress(() => openPhoneAction({ kind: 'topic', topic: item.topic }));
+  const press = useTouchLongPress(() => openPhoneAction({ kind: 'topic', topic: item.topic }));
   const replaceWord: boolean = Boolean(item.deliveryPhase) && (item.tone === 'result' || item.tone === 'done');
+  const showDot: boolean = item.tone !== 'done' && item.tone !== 'idle' && item.tone !== 'cancelled';
   return (
     <Link
       to={item.to}
@@ -135,6 +133,9 @@ const PinnedRow = React.memo(function PinnedRow({ item }: { item: LobbyPinnedIte
       data-testid={`pin-row-${item.number ? `T${item.number}` : item.key}`}
       {...press}
     >
+      <span className="m-tree-tdot" aria-hidden="true">
+        {showDot ? <Dot tone={item.tone} /> : null}
+      </span>
       {item.number ? <TopicBadge number={item.number} /> : null}
       <span className="m-pin-title">{item.title}</span>
       {item.deliveryPhase ? (
@@ -154,130 +155,23 @@ const PinnedRow = React.memo(function PinnedRow({ item }: { item: LobbyPinnedIte
   );
 }, sameLobbyRow);
 
-const FeedRow = React.memo(function FeedRow({
-  item,
-  timeText,
-  onActivityAction,
-  rowProps,
-  errorCard,
-  layerKey,
-}: {
-  item: LobbyFeedItem;
-  timeText: string;
-  onActivityAction?: () => void;
-  rowProps?: RowProps | null;
-  errorCard?: boolean;
-  layerKey?: string;
-}) {
-  const openAction: (() => void) | null = item.kind === 'butler'
-    ? () => openPhoneAction({ kind: 'butler' })
-    : item.kind === 'activity' && onActivityAction
-      ? onActivityAction
-      : item.kind === 'project' && item.project
-        ? () => openPhoneAction({ kind: 'project', project: item.project! })
-        : item.kind === 'topic' && item.topic
-          ? () => openPhoneAction({ kind: 'topic', topic: item.topic! })
-          : null;
-  const press = useRowLongPress(openAction);
-  const cardClass = `m-feed-card${errorCard ? ' is-error-card' : ''}${item.deliveryHeld ? ' is-held-card' : ''}`;
-  return (
-    <div ref={rowProps?.ref} data-index={rowProps?.['data-index']} className={cardClass} data-lobby-layer={layerKey}>
-      <Link
-        to={item.to}
-        className="m-feed-row"
-        data-testid={`lobby-row-${item.kind === 'topic' && item.number ? `T${item.number}` : item.key}`}
-        {...press}
-      >
-        {item.kind === 'activity' ? (
-          <span className="m-av-activity-mark" aria-hidden="true">
-            <Activity strokeWidth={1.8} />
-          </span>
-        ) : item.avatar ? (
-          <span className="m-av-wrap">
-            <RoleAvatar name={item.avatar} size={40} lazy />
-          </span>
-        ) : (
-          <span className="m-av-topic-mark" aria-hidden="true">
-            <Dot tone={item.tone} />
-            {item.number ? <TopicBadge number={item.number} /> : null}
-          </span>
-        )}
-        <div className="m-row-body">
-          <div className="m-row-top">
-            <div className="m-row-title">{item.name}</div>
-            {timeText ? <span className="m-row-time short">{timeText}</span> : null}
-          </div>
-          <div className="m-row-sub">
-            <span className="m-row-preview">{item.preview}</span>
-            <span className="m-row-tail">
-              {item.deliveryPhase ? (
-                <span
-                  className={`m-del-tag short tone-${item.deliveryPhaseTone ?? 'neutral'}${item.deliveryHeld ? ' is-held' : ''}${item.deliveryMeasured === false ? ' is-unmeasured' : ''}`}
-                  title={item.deliveryTip || undefined}
-                  aria-label={item.deliveryTip || item.deliveryPhase}
-                  data-testid="lobby-delivery-tag"
-                  data-held={item.deliveryHeld ? '1' : undefined}
-                  data-measured={item.deliveryMeasured === false ? '0' : undefined}
-                >
-                  {item.deliveryPhase}
-                </span>
-              ) : null}
-              {item.word && !(Boolean(item.deliveryPhase) && (item.tone === 'result' || item.tone === 'done')) ? (
-                <span className={`m-st-word short tone-${item.tone}`}>{item.word}</span>
-              ) : null}
-              {item.unread > 0 ? (
-                <span
-                  className={`m-unread short${item.unreadTone === 'muted' ? ' is-muted' : ''}`}
-                  data-testid={item.kind === 'activity' ? 'lobby-activity-unread' : item.kind === 'butler' ? 'lobby-butler-unread' : undefined}
-                  aria-label={`${item.unread} 条待看`}
-                >
-                  {item.unread > 99 ? '99+' : item.unread}
-                </span>
-              ) : null}
-            </span>
-          </div>
-        </div>
-      </Link>
-      {openAction ? (
-        <button
-          type="button"
-          className="m-row-more"
-          aria-label={`${item.name} 更多操作`}
-          onClick={(e: React.MouseEvent<HTMLButtonElement>) => {
-            e.preventDefault();
-            e.stopPropagation();
-            openAction();
-          }}
-        >
-          <MoreHorizontal aria-hidden="true" />
-        </button>
-      ) : null}
-    </div>
-  );
-}, sameLobbyRow);
-
-/** 手机首页页头副文案：保活隐藏时停订同步时刻，平时展示摘要或停推提醒 */
-const HomeMobileSyncLive: React.FC<{ live: boolean; summary: string }> = ({ live, summary }) => {
+/** 手机首页页头同步提醒：正常在线时保持干净，仅同步中或停推超时才显轻量文案 */
+const HomeMobileSyncLive: React.FC<{ live: boolean }> = ({ live }) => {
   const syncedAtIso: string | null = useSyncedAt();
   const now: number = useTick(30000);
   const stale: string = live ? staleWords(syncedAtIso, now * 1000) : '';
-  const text: string = !live ? '正在同步…' : (stale || summary);
+  const text: string = !live ? '正在同步…' : stale;
+  if (!text) return null;
   return <span className={`m-hdr-sub${stale ? ' is-stale' : ''}`}>{text}</span>;
 };
 
-const HomeMobileSync: React.FC<{ live: boolean; summary: string }> = ({ live, summary }) => {
+const HomeMobileSync: React.FC<{ live: boolean }> = ({ live }) => {
   const paneActive: boolean = usePaneActive();
-  return paneActive ? <HomeMobileSyncLive live={live} summary={summary} /> : <span className="m-hdr-sub" aria-hidden="true" />;
+  return paneActive ? <HomeMobileSyncLive live={live} /> : null;
 };
 
-/** 手机首页 44px 快捷条（随正文滚动，不占固定头）：管家 / 全部动态 / 已装应用 / 运行状态 */
-const HomeQuickStrip: React.FC<{
-  butlerItem: LobbyFeedItem | null;
-  activityItem: LobbyFeedItem | null;
-  onActivityLongPress: () => void;
-  railDotTone: 'err' | 'brand' | null;
-  onOpenRail: () => void;
-}> = ({ butlerItem, activityItem, onActivityLongPress, railDotTone, onOpenRail }) => {
+/** 仅当已装插件提供工作台应用时渲染的底部轻分组（保留低频 ambient 索引订阅） */
+const HomeAppsArchiveRow: React.FC = () => {
   const ops = useSettings().data?.data?.ops;
   const supported: boolean = pluginsSupported(ops);
   const idx = usePluginsIndex(supported, 'ambient');
@@ -294,8 +188,7 @@ const HomeQuickStrip: React.FC<{
     [ordered],
   );
 
-  const butlerPress = useRowLongPress(butlerItem ? () => openPhoneAction({ kind: 'butler' }) : null);
-  const activityPress = useRowLongPress(onActivityLongPress);
+  if (ordered.length === 0) return null;
 
   const renderBadge = (app: WorkbenchAppItem): React.ReactNode => {
     const resolved = resolveAppBadge(app);
@@ -313,142 +206,48 @@ const HomeQuickStrip: React.FC<{
 
   return (
     <>
-      <div className="m-quick-bar" role="region" aria-label="快捷入口" data-testid="mobile-home-quick-strip">
-        <div className="m-quick-strip" data-hscroll="">
-          {butlerItem ? (
-            <Link
-              to="/butler"
-              className="m-quick-chip"
-              data-testid="home-quick-butler"
-              {...butlerPress}
-            >
-              <RoleAvatar name="butler" size={20} lazy />
-              <span>管家</span>
-              {butlerItem.unread > 0 ? (
-                <span className="m-unread short" data-testid="lobby-butler-unread" aria-label={`${butlerItem.unread} 条待看`}>
-                  {butlerItem.unread > 99 ? '99+' : butlerItem.unread}
-                </span>
-              ) : null}
-            </Link>
-          ) : null}
-          {activityItem ? (
-            <Link
-              to="/activity"
-              className="m-quick-chip"
-              data-testid="home-quick-activity"
-              {...activityPress}
-            >
-              <Activity aria-hidden="true" />
-              <span>全部动态</span>
-              {activityItem.unread > 0 ? (
-                <span className="m-unread short is-muted" data-testid="lobby-activity-unread" aria-label={`${activityItem.unread} 条动态`}>
-                  {activityItem.unread > 99 ? '99+' : activityItem.unread}
-                </span>
-              ) : null}
-            </Link>
-          ) : null}
-          {part.top.map((app: WorkbenchAppItem) => {
-            if (app.template === 'external_link' && app.externalUrl) {
-              return (
-                <a
-                  key={app.key}
-                  href={app.externalUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="m-quick-chip"
-                  data-testid={`mobile-app-chip-${app.pluginId}-${app.entryId}`}
-                >
-                  <WorkbenchIcon name={app.icon} />
-                  <span>{app.shortTitle}</span>
-                  {renderBadge(app)}
-                  <ExternalLink aria-hidden="true" />
-                </a>
-              );
-            }
-            return (
-              <Link
-                key={app.key}
-                to={app.route}
-                className="m-quick-chip"
-                data-testid={`mobile-app-chip-${app.pluginId}-${app.entryId}`}
-              >
-                <WorkbenchIcon name={app.icon} />
-                <span>{app.shortTitle}</span>
-                {renderBadge(app)}
-              </Link>
-            );
-          })}
-          {part.hidden.length > 0 ? (
-            <button
-              type="button"
-              className="m-quick-chip"
-              aria-haspopup="dialog"
-              aria-expanded={sheetOpen}
-              data-testid="mobile-apps-all-btn"
-              onClick={() => setSheetOpen(true)}
-            >
-              <LayoutGrid aria-hidden="true" />
-              <span>全部应用 {ordered.length}</span>
-              {part.bubbledBadge ? (
-                <span
-                  className={`side-apps-bubble tone-${part.bubbledBadge.tone}`}
-                  title={part.bubbledBadge.summary}
-                  aria-label={part.bubbledBadge.summary}
-                />
-              ) : null}
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="m-quick-chip"
-            aria-haspopup="dialog"
-            data-testid="home-rail-btn"
-            onClick={onOpenRail}
-          >
-            <Gauge aria-hidden="true" />
-            <span>运行状态</span>
-            {railDotTone ? <span className={`m-quick-dot tone-${railDotTone}`} aria-hidden="true" /> : null}
-          </button>
-        </div>
-      </div>
+      <button
+        type="button"
+        className="m-arch-row"
+        aria-haspopup="dialog"
+        aria-expanded={sheetOpen}
+        data-testid="mobile-apps-all-btn"
+        onClick={() => setSheetOpen(true)}
+      >
+        <LayoutGrid className="m-arch-ico" aria-hidden="true" />
+        <span className="m-arch-lbl">已装应用</span>
+        <span className="m-arch-val short">{ordered.length} 个</span>
+        {part.bubbledBadge ? (
+          <span
+            className={`side-apps-bubble tone-${part.bubbledBadge.tone}`}
+            title={part.bubbledBadge.summary}
+            aria-label={part.bubbledBadge.summary}
+          />
+        ) : null}
+        <ChevronRight className="m-arch-chev" aria-hidden="true" />
+      </button>
 
-      {part.hidden.length > 0 ? (
-        <Sheet open={sheetOpen} onClose={() => setSheetOpen(false)} title={`已装应用（${ordered.length}）`} className="m-apps-sheet">
-          <div data-testid="mobile-apps-sheet">
-            <div className="m-apps-sheet-hd">
-              <Link
-                to="/settings/plugins"
-                className="m-apps-sheet-manage"
-                onClick={() => setSheetOpen(false)}
-              >
-                管理插件
-              </Link>
-            </div>
-            <div className="m-apps-grid">
-              {ordered.map((app: WorkbenchAppItem) => {
-                const b = renderBadge(app);
-                if (app.template === 'external_link' && app.externalUrl) {
-                  return (
-                    <a
-                      key={app.key}
-                      href={app.externalUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="m-app-tile"
-                      onClick={() => setSheetOpen(false)}
-                    >
-                      <span className="m-app-tile-ico">
-                        <WorkbenchIcon name={app.icon} />
-                      </span>
-                      <span className="m-app-tile-lbl">{app.shortTitle}</span>
-                      {b ? <span className="m-app-tile-b">{b}</span> : null}
-                    </a>
-                  );
-                }
+      <Sheet open={sheetOpen} onClose={() => setSheetOpen(false)} title={`已装应用（${ordered.length}）`} className="m-apps-sheet">
+        <div data-testid="mobile-apps-sheet">
+          <div className="m-apps-sheet-hd">
+            <Link
+              to="/settings/plugins"
+              className="m-apps-sheet-manage"
+              onClick={() => setSheetOpen(false)}
+            >
+              管理插件
+            </Link>
+          </div>
+          <div className="m-apps-grid">
+            {ordered.map((app: WorkbenchAppItem) => {
+              const b = renderBadge(app);
+              if (app.template === 'external_link' && app.externalUrl) {
                 return (
-                  <Link
+                  <a
                     key={app.key}
-                    to={app.route}
+                    href={app.externalUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
                     className="m-app-tile"
                     onClick={() => setSheetOpen(false)}
                   >
@@ -457,28 +256,49 @@ const HomeQuickStrip: React.FC<{
                     </span>
                     <span className="m-app-tile-lbl">{app.shortTitle}</span>
                     {b ? <span className="m-app-tile-b">{b}</span> : null}
-                  </Link>
+                    <ExternalLink aria-hidden="true" />
+                  </a>
                 );
-              })}
-            </div>
+              }
+              return (
+                <Link
+                  key={app.key}
+                  to={app.route}
+                  className="m-app-tile"
+                  onClick={() => setSheetOpen(false)}
+                >
+                  <span className="m-app-tile-ico">
+                    <WorkbenchIcon name={app.icon} />
+                  </span>
+                  <span className="m-app-tile-lbl">{app.shortTitle}</span>
+                  {b ? <span className="m-app-tile-b">{b}</span> : null}
+                </Link>
+              );
+            })}
           </div>
-        </Sheet>
-      ) : null}
+        </div>
+      </Sheet>
     </>
   );
 };
 
-/** 仅在打开「运行状态」底抽屉时挂载，避免首页冷启多发 /api/stats 与额度轮询 */
+/** 仅在点开顶栏「运行状态」图标时挂载，内置自主托管开关与 BoardRail 完整详情，首页零外露 */
 const HomeRailSheetBody: React.FC<{ topics: SnapshotTopic[] }> = ({ topics }) => {
   const { data: st } = useStats();
   return (
     <div className="m-rail-sheet-body" data-testid="home-rail-sheet-body">
+      <div className="m-rail-autonomy">
+        <span className="m-rail-autonomy-lbl">自动托管</span>
+        <AutonomyCapsule compact />
+      </div>
       <BoardRail st={st} topics={topics} />
     </div>
   );
 };
 
-/** 手机一级「首页」（合并原看板就地操作与消息大厅）：顶栏 + 4 状态胶囊 + 行内离线槽 + 44px 快捷条 + 要处理/有结果/在做/最近对话 + 运行状态底抽屉 */
+/** 手机一级「首页」（对齐电脑端层级）：
+ *  干净顶栏（运行状态按需收进图标抽屉）+ 4 状态筛选 + 待处理/有结果精简预览 + 置顶（默认展开）+
+ *  活跃专项树（点专项直进负责人对话，默认露 3 条子话题）+ 管家与独立话题树 + 折叠归档（群聊/历史专项/未编号/全部动态/全部话题）。 */
 const MobileLobbyPage: React.FC = () => {
   const desktop: boolean = useIsDesktop();
   const qc = useQueryClient();
@@ -492,13 +312,25 @@ const MobileLobbyPage: React.FC = () => {
   const upMark: string = useUpgradeMark();
   const goneBg = useStoppedBg();
   const cancelledRev = useCancelled();
+  const stoppedSeen = useStoppedSeenMap();
+  const sideOrder = useSideOrder();
   const now: number = useTick(30000);
   const [params, setParams] = useSearchParams();
+
+  const [pinsExpanded, setPinsExpanded] = useState<boolean>(false);
+  const [allProjectsShown, setAllProjectsShown] = useState<boolean>(false);
+  const [projOpenOverrides, setProjOpenOverrides] = useState<Record<string, boolean>>({});
+  const [projExtra, setProjExtra] = useState<Record<string, number>>({});
+  const [butlerOpen, setButlerOpen] = useState<boolean>(true);
+  const [butlerExtra, setButlerExtra] = useState<number>(0);
   const [groupsOpen, setGroupsOpen] = useState<boolean>(false);
-  const [pinnedOpen, setPinnedOpen] = useState<boolean>(false);
+  const [histOpen, setHistOpen] = useState<boolean>(false);
+  const [histOpenMap, setHistOpenMap] = useState<Record<string, boolean>>({});
+  const [unnumberedOpen, setUnnumberedOpen] = useState<boolean>(false);
+  const [unnumberedCap, setUnnumberedCap] = useState<number>(HOME_UNNUMBERED_CAP);
   const [activitySheetOpen, setActivitySheetOpen] = useState<boolean>(false);
   const [railOpen, setRailOpen] = useState<boolean>(false);
-  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = React.useRef<HTMLDivElement | null>(null);
 
   const rawFilter: string = params.get('f') ?? 'all';
   const filter: LobbyFilter = LOBBY_FILTERS.some((f) => f.key === rawFilter) ? (rawFilter as LobbyFilter) : 'all';
@@ -518,8 +350,18 @@ const MobileLobbyPage: React.FC = () => {
     () => (snap ? buildMobileLobby(snap, now, live, filter, undefined, tidy) : null),
     [snap, now, live, filter, tidy],
   );
+  const baseTree = useMemo(
+    () => (snap ? sideView(snap, now, tidy, live) : null),
+    [snap, now, tidy, live],
+  );
+  const tree = useMemo(
+    () => (baseTree ? applySideStoppedRetire(baseTree, now, live, stoppedSeen) : null),
+    [baseTree, now, live, stoppedSeen],
+  );
+
   const openActivitySheet = useCallback((): void => setActivitySheetOpen(true), []);
   const openRailSheet = useCallback((): void => setRailOpen(true), []);
+  const activityPress = useTouchLongPress(openActivitySheet);
 
   const allTopics: SnapshotTopic[] = useMemo(
     () => (snap ? snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic') : []),
@@ -531,12 +373,9 @@ const MobileLobbyPage: React.FC = () => {
     () => new Map<string, SnapshotProject>((snap?.projects ?? []).map((p: SnapshotProject) => [p.key, p])),
     [snap?.projects],
   );
-  const logoChars: number = useMemo(
-    () => allTopics.reduce((most: number, t: SnapshotTopic) => Math.max(most, t.number ? String(t.number).length + 1 : 0), 4),
-    [allTopics],
-  );
+  const logoChars: number = tree?.logoChars ?? 4;
 
-  // 运行状态红/蓝小点：仅读已缓存的快照与设置，零额外请求
+  // 顶栏运行状态小圆点：仅读已缓存快照与设置，机器异常亮红点，活跃后台/回看亮微蓝点
   const railDotTone: 'err' | 'brand' | null = useMemo(() => {
     const rawNodes = settings?.data?.nodes;
     const nodesPage = rawNodes && !('error' in rawNodes) ? (rawNodes as SettingsNodesPage) : null;
@@ -547,7 +386,6 @@ const MobileLobbyPage: React.FC = () => {
     return hasBg || hasRevisit ? 'brand' : null;
   }, [settings?.data?.nodes, allTopics, goneBg, cancelledRev]);
 
-  // 有结果条目与三层分桶（全部预览与「有结果」全量共用同一口径）
   const resultBuckets = useMemo(() => {
     if (!snap || !view) return null;
     const entries = view.counts.unread.map((t: SnapshotTopic) => {
@@ -567,12 +405,9 @@ const MobileLobbyPage: React.FC = () => {
       : resultBuckets.other;
   }, [resultBuckets]);
 
-  // 单 VirtualRows 列表条目（最近对话 / 在做 / 有结果共用，不按分区挂多个虚拟列表）
+  // 筛选视图（在做 / 有结果）共用单 VirtualRows
   const allEntries: HomeListEntry[] = useMemo(() => {
     if (!view) return [];
-    if (filter === 'all') {
-      return view.recentTopics.map((item: LobbyFeedItem): HomeListEntry => ({ kind: 'row', key: item.key, item }));
-    }
     if (filter === 'running') {
       return view.counts.running.map((topic: SnapshotTopic): HomeListEntry => ({
         kind: 'run',
@@ -633,15 +468,11 @@ const MobileLobbyPage: React.FC = () => {
     return [];
   }, [view, filter, projectMap, resultBuckets]);
 
-  const estimateAllEntry = useCallback(
-    (entry: HomeListEntry): number => {
-      if (entry.kind === 'layer-hd') return entry.section.heldCount > 0 ? LAYER_HD_ERROR_HEIGHT : LAYER_HD_HEIGHT;
-      if (entry.kind === 'result') return RESULT_ROW_HEIGHT;
-      if (entry.kind === 'run') return RUN_ROW_HEIGHT;
-      return estimateLobbyRowHeight(entry.item, now);
-    },
-    [now],
-  );
+  const estimateAllEntry = useCallback((entry: HomeListEntry): number => {
+    if (entry.kind === 'layer-hd') return entry.section.heldCount > 0 ? LAYER_HD_ERROR_HEIGHT : LAYER_HD_HEIGHT;
+    if (entry.kind === 'result') return RESULT_ROW_HEIGHT;
+    return RUN_ROW_HEIGHT;
+  }, []);
 
   const renderAllEntry = useCallback(
     (entry: HomeListEntry, _i: number, p: RowProps | null): React.ReactNode => {
@@ -681,37 +512,52 @@ const MobileLobbyPage: React.FC = () => {
           </div>
         );
       }
-      if (entry.kind === 'row') {
-        return (
-          <FeedRow
-            item={entry.item}
-            timeText={entry.item.at ? shortWhen(entry.item.at, now) : ''}
-            onActivityAction={entry.item.kind === 'activity' ? openActivitySheet : undefined}
-            rowProps={p}
-          />
-        );
-      }
       return null;
     },
-    [snap, qKeys, now, openActivitySheet],
+    [snap, qKeys],
   );
+
+  const orderedLiveProjects: SideProject[] = useMemo(
+    () => (tree ? applySavedOrder(tree.live, (g: SideProject) => g.p.key, sideOrder.projects, { newFirst: true }) : []),
+    [tree, sideOrder.projects],
+  );
+
+  const orderedPinned: LobbyPinnedItem[] = useMemo(
+    () => (view ? applySavedOrder(view.pinned, (item: LobbyPinnedItem) => item.key, sideOrder.pins, { newFirst: false }) : []),
+    [view, sideOrder.pins],
+  );
+
+  const toggleProjectOpen = useCallback((key: string, defaultOpen: boolean): void => {
+    setProjOpenOverrides((prev) => ({
+      ...prev,
+      [key]: !(key in prev ? prev[key] : defaultOpen),
+    }));
+  }, []);
+
+  const expandProjectMore = useCallback((key: string): void => {
+    setProjExtra((prev) => ({ ...prev, [key]: (prev[key] ?? 0) + GROUP_EXPAND_STEP }));
+  }, []);
+
+  const collapseProjectMore = useCallback((key: string): void => {
+    setProjExtra((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }, []);
 
   // 桌面访问 /lobby 直接回到主工作台看板
   if (desktop) return <Navigate to="/" replace />;
-  if (!snap || !view) return null;
+  if (!snap || !view || !tree) return null;
 
-  const { counts, filterCounts, pinned, butlerItem, activityItem, recentTopics, groups } = view;
+  const { counts, filterCounts, butlerItem, activityItem } = view;
   const showNew: boolean = settings?.data ? caps.canLaunch : true;
+  const canProjectNew: boolean = showNew && Boolean(settings?.data?.launch?.supports_project);
   const hasSettingsDot: boolean = pend.total > 0 || Boolean(upMark);
   const settingsAria: string = hasSettingsDot
     ? `设置（${[pendingWords(pend), upMark].filter(Boolean).join('，')}）`
     : '设置';
-
-  const headerSub: string = counts.actTotal || counts.runningCount
-    ? `${counts.actTotal} 要处理 · ${counts.runningCount} 在做`
-    : counts.unreadResults
-      ? `${counts.unreadResults} 个有结果`
-      : '暂无待处理';
 
   const filterCount = (k: LobbyFilter): number => {
     if (k === 'waiting') return filterCounts.waiting;
@@ -750,7 +596,6 @@ const MobileLobbyPage: React.FC = () => {
   const actPreview: HomeActPreviewItem[] = allActCards.slice(0, HOME_ACT_PREVIEW_CAP);
   const extraActCount: number = Math.max(0, allActCards.length - actPreview.length);
   const resultPreview = orderedResultEntries.slice(0, HOME_RESULT_PREVIEW_CAP);
-  const runPreview: SnapshotTopic[] = counts.running.slice(0, HOME_RUN_PREVIEW_CAP);
 
   const allTopicsTotal: number = computeAllTopicsTotal({
     catalogReady: catalog.ready,
@@ -766,14 +611,30 @@ const MobileLobbyPage: React.FC = () => {
   const tidyActive: boolean = Boolean(
     tidyView && (tidyView.running || Boolean(failedRun(tidyView)) || tidyView.open.length > 0 || tidyView.settled.length > 0),
   );
+
+  // 置顶（常用）默认展开，规则与电脑侧栏 pinsShown 一致（默认前 5 条，不折叠孤立 1 条）
+  const pinCount: number = pinsShown(orderedPinned.length, pinsExpanded);
+  const shownPins: LobbyPinnedItem[] = orderedPinned.slice(0, pinCount);
+  const hiddenPinsCount: number = Math.max(0, orderedPinned.length - pinCount);
+
+  // 活跃专项默认最多展前 6 个（不折叠孤立 1 个），防止大工作区首页过长
+  const projectTruncated: boolean = !allProjectsShown && orderedLiveProjects.length > HOME_PROJECTS_CAP + 1;
+  const shownLiveProjects: SideProject[] = projectTruncated
+    ? orderedLiveProjects.slice(0, HOME_PROJECTS_CAP)
+    : orderedLiveProjects;
+  const hiddenProjectsCount: number = orderedLiveProjects.length - shownLiveProjects.length;
+
   const isTrulyEmpty: boolean = filter === 'all'
     && counts.actTotal === 0
     && !hasOwnerSendDrafts
     && !tidyActive
     && counts.unreadResults === 0
-    && counts.runningCount === 0
-    && pinned.length === 0
-    && recentTopics.length === 0;
+    && orderedPinned.length === 0
+    && orderedLiveProjects.length === 0
+    && tree.old.length === 0
+    && tree.looseMain.length === 0
+    && tree.chats.length === 0
+    && tree.looseUnnumbered.length === 0;
 
   return (
     <div
@@ -785,10 +646,20 @@ const MobileLobbyPage: React.FC = () => {
       <header className="m-hdr">
         <div className="m-hdr-left">
           <h1 className="m-hdr-title">首页</h1>
-          <AutonomyCapsule compact hideWhenManual />
-          <HomeMobileSync live={live} summary={headerSub} />
+          <HomeMobileSync live={live} />
         </div>
         <div className="m-hdr-right">
+          <button
+            type="button"
+            className="m-ico-btn"
+            aria-label={railDotTone === 'err' ? '运行状态（有机器告警）' : '运行状态与托管'}
+            aria-haspopup="dialog"
+            data-testid="home-rail-btn"
+            onClick={openRailSheet}
+          >
+            <Gauge aria-hidden="true" />
+            {railDotTone ? <span className={`m-ico-dot tone-${railDotTone}`} aria-hidden="true" /> : null}
+          </button>
           <Link to="/search" className="m-ico-btn" aria-label="搜索" data-testid="mobile-lobby-search">
             <Search aria-hidden="true" />
           </Link>
@@ -832,218 +703,369 @@ const MobileLobbyPage: React.FC = () => {
       <MobileOfflineSlot />
 
       <div ref={scrollRef} className="m-scroll m-scroll-with-tabs" data-testid="mobile-lobby-scroll">
-        <HomeQuickStrip
-          butlerItem={butlerItem}
-          activityItem={activityItem}
-          onActivityLongPress={openActivitySheet}
-          railDotTone={railDotTone}
-          onOpenRail={openRailSheet}
-        />
-
         {filter === 'all' ? (
-          <>
-            {pinned.length > 0 ? (
-              <section className="m-pinned-stack" aria-label="置顶" data-testid="lobby-pinned">
-                <button
-                  type="button"
-                  className="m-sec-hd m-pin-toggle"
-                  aria-expanded={pinnedOpen || pinned.length <= 1}
-                  onClick={() => setPinnedOpen((v: boolean) => !v)}
-                >
-                  <Pin aria-hidden="true" />
-                  <span>置顶</span>
-                  <span>{pinned.length}</span>
-                  {pinned.length > 1 ? (
-                    <ChevronRight className={`m-pin-chev${pinnedOpen ? ' is-open' : ''}`} aria-hidden="true" />
-                  ) : null}
-                </button>
-                <Fold open={pinnedOpen || pinned.length <= 1}>
-                  <div className="m-pin-list">
-                    {pinned.map((p: LobbyPinnedItem) => (
-                      <PinnedRow key={p.key} item={p} />
-                    ))}
-                  </div>
-                </Fold>
-              </section>
-            ) : null}
-
-            {counts.actTotal > 0 || hasOwnerSendDrafts ? (
-              <section className="m-home-sec" aria-label="要处理" data-testid="home-act-section">
-                <div className="m-home-sech">
-                  <span className="m-home-sec-dot tone-waiting" aria-hidden="true" />
-                  <h2>要处理</h2>
-                  {counts.actTotal > 0 ? <em className="m-home-sec-n short">{counts.actTotal}</em> : null}
-                  {extraActCount > 0 ? (
-                    <button type="button" className="m-home-sec-all short" onClick={() => setFilter('waiting')}>
-                      全部
-                      <ChevronRight aria-hidden="true" />
-                    </button>
-                  ) : null}
-                </div>
-                {actPreview.length > 0 ? (
-                  <div className="nb-actgrid m-home-cards">
-                    {actPreview.map((item: HomeActPreviewItem) => (
-                      item.kind === 'halted'
-                        ? <HaltCard key={item.key} p={item.project} />
-                        : <ActCard key={item.key} t={item.topic} tone={item.tone} q={item.q} snap={snap} />
-                    ))}
-                  </div>
-                ) : null}
-                <TidyPanel />
-                <OwnerSendBoardPanel topics={allTopics} />
-                {extraActCount > 0 ? (
-                  <button
-                    type="button"
-                    className="m-home-more-btn"
-                    data-testid="home-act-more"
-                    onClick={() => setFilter('waiting')}
-                  >
-                    <span>查看其余 {extraActCount} 项待处理</span>
-                    <ChevronRight aria-hidden="true" />
-                  </button>
-                ) : null}
-              </section>
-            ) : tidyActive ? (
-              <section className="m-home-sec" aria-label="整理专项" data-testid="home-tidy-section">
-                <TidyPanel />
-              </section>
-            ) : null}
-
-            {resultPreview.length > 0 ? (
-              <section className="m-home-sec" aria-label="有结果没看" data-testid="home-result-section">
-                <div className="m-home-sech">
-                  <span className="m-home-sec-dot tone-result" aria-hidden="true" />
-                  <h2>{STATES.result.heading}</h2>
-                  <em className="m-home-sec-n short">{counts.unreadResults}</em>
-                  {counts.unreadResults > resultPreview.length ? (
-                    <button type="button" className="m-home-sec-all short" onClick={() => setFilter('result')}>
-                      全部
-                      <ChevronRight aria-hidden="true" />
-                    </button>
-                  ) : null}
-                </div>
-                <div className="nb-rows m-home-cards">
-                  {resultPreview.map(({ topic, delivery }) => (
-                    <ResultRow key={topic.key} t={topic} snap={snap} delivery={delivery} />
-                  ))}
-                </div>
-                {counts.unreadResults > resultPreview.length ? (
-                  <button
-                    type="button"
-                    className="m-home-more-btn"
-                    data-testid="home-result-more"
-                    onClick={() => setFilter('result')}
-                  >
-                    <span>查看全部 {counts.unreadResults} 个结果</span>
-                    <ChevronRight aria-hidden="true" />
-                  </button>
-                ) : null}
-              </section>
-            ) : null}
-
-            {runPreview.length > 0 ? (
-              <section className="m-home-sec" aria-label="在做" data-testid="home-running-section">
-                <div className="m-home-sech">
-                  <span className="m-home-sec-dot tone-running" aria-hidden="true" />
-                  <h2>{STATES.running.heading}</h2>
-                  <em className="m-home-sec-n short">{counts.runningCount}</em>
-                  {counts.runningCount > runPreview.length ? (
-                    <button type="button" className="m-home-sec-all short" onClick={() => setFilter('running')}>
-                      全部
-                      <ChevronRight aria-hidden="true" />
-                    </button>
-                  ) : null}
-                </div>
-                <div className="nb-rows m-home-cards">
-                  {runPreview.map((t: SnapshotTopic) => (
-                    <RunRow key={t.key} t={t} p={t.project_key ? projectMap.get(t.project_key) : undefined} qKeys={qKeys} />
-                  ))}
-                </div>
-                {counts.runningCount > runPreview.length ? (
-                  <button
-                    type="button"
-                    className="m-home-more-btn"
-                    data-testid="home-running-more"
-                    onClick={() => setFilter('running')}
-                  >
-                    <span>查看全部 {counts.runningCount} 个在做</span>
-                    <ChevronRight aria-hidden="true" />
-                  </button>
-                ) : null}
-              </section>
-            ) : null}
-
-            {isTrulyEmpty ? (
-              <div className="m-lobby-empty" data-testid="home-empty-state">
-                <b>还没有对话</b>
-                <span>发一句要办的事，或先找管家聊一聊。</span>
-                <div className="m-empty-acts">
-                  {showNew ? (
-                    <Link to="/new" className="btn pri m-empty-cta" data-testid="home-empty-new">
-                      <Plus aria-hidden="true" />
-                      <span>新建话题</span>
-                    </Link>
-                  ) : null}
-                  <Link to="/butler" className="btn m-empty-cta" data-testid="home-empty-butler">
-                    和管家说
+          isTrulyEmpty ? (
+            <div className="m-lobby-empty" data-testid="home-empty-state">
+              <b>还没有对话</b>
+              <span>发一句要办的事，或先找管家聊一聊。</span>
+              <div className="m-empty-acts">
+                {showNew ? (
+                  <Link to="/new" className="btn pri m-empty-cta" data-testid="home-empty-new">
+                    <Plus aria-hidden="true" />
+                    <span>新建话题</span>
                   </Link>
-                </div>
-              </div>
-            ) : recentTopics.length > 0 ? (
-              <section className="m-feed m-home-recent" aria-label="最近对话" data-testid="lobby-feed">
-                <div className="m-home-sech m-home-sech-in">
-                  <h2>最近对话</h2>
-                  <em className="m-home-sec-n short">{recentTopics.length}</em>
-                </div>
-                <VirtualRows
-                  items={allEntries}
-                  scroller={scrollRef}
-                  estimate={estimateAllEntry}
-                  keyOf={homeEntryKey}
-                  gap={LOBBY_ROW_GAP}
-                  className="m-feed-virt"
-                  min={20}
-                  overscan={6}
-                  row={renderAllEntry}
-                />
-              </section>
-            ) : null}
-
-            {groups.length > 0 ? (
-              <section className="m-fold-sec" aria-label="群聊" data-testid="lobby-groups">
-                <button
-                  type="button"
-                  className="m-fold-hd"
-                  aria-expanded={groupsOpen}
-                  data-testid="lobby-toggle-groups"
-                  onClick={() => setGroupsOpen((v: boolean) => !v)}
-                >
-                  <span>群聊（{groups.length}）</span>
-                  {groupsOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
-                </button>
-                {groupsOpen ? (
-                  <div className="m-feed">
-                    {groups.map((g) => (
-                      <Link key={g.key} to={groupTo(g.key)} className="m-pin-row">
-                        <span className="m-tcode short">#</span>
-                        <span className="m-pin-title">{g.name}</span>
-                        <span className="m-row-time short">{g.topics.length} 个话题</span>
-                      </Link>
-                    ))}
-                  </div>
                 ) : null}
-              </section>
-            ) : null}
-
-            {allTopicsTotal > 0 ? (
-              <div className="m-lobby-foot-link">
-                <Link to="/topics" className="m-foot-go" data-testid="home-all-topics-link">
-                  <span>全部话题 {formatCount(allTopicsTotal)} 个</span>
-                  <ChevronRight aria-hidden="true" />
+                <Link to="/butler" className="btn m-empty-cta" data-testid="home-empty-butler">
+                  和管家说
                 </Link>
               </div>
-            ) : null}
-          </>
+            </div>
+          ) : (
+            <div className="m-home-stack">
+              {counts.actTotal > 0 || hasOwnerSendDrafts ? (
+                <section className="m-home-sec" aria-label="要处理" data-testid="home-act-section">
+                  <div className="m-home-sech">
+                    <span className="m-home-sec-dot tone-waiting" aria-hidden="true" />
+                    <h2>要处理</h2>
+                    {counts.actTotal > 0 ? <em className="m-home-sec-n short">{counts.actTotal}</em> : null}
+                    {extraActCount > 0 ? (
+                      <button type="button" className="m-home-sec-all short" onClick={() => setFilter('waiting')}>
+                        全部
+                        <ChevronRight aria-hidden="true" />
+                      </button>
+                    ) : null}
+                  </div>
+                  {actPreview.length > 0 ? (
+                    <div className="nb-actgrid m-home-cards">
+                      {actPreview.map((item: HomeActPreviewItem) => (
+                        item.kind === 'halted'
+                          ? <HaltCard key={item.key} p={item.project} />
+                          : <ActCard key={item.key} t={item.topic} tone={item.tone} q={item.q} snap={snap} />
+                      ))}
+                    </div>
+                  ) : null}
+                  <TidyPanel />
+                  <OwnerSendBoardPanel topics={allTopics} />
+                  {extraActCount > 0 ? (
+                    <button
+                      type="button"
+                      className="m-home-more-btn"
+                      data-testid="home-act-more"
+                      onClick={() => setFilter('waiting')}
+                    >
+                      <span>查看其余 {extraActCount} 项待处理</span>
+                      <ChevronRight aria-hidden="true" />
+                    </button>
+                  ) : null}
+                </section>
+              ) : tidyActive ? (
+                <section className="m-home-sec" aria-label="整理专项" data-testid="home-tidy-section">
+                  <TidyPanel />
+                </section>
+              ) : null}
+
+              {resultPreview.length > 0 ? (
+                <section className="m-home-sec" aria-label="有结果没看" data-testid="home-result-section">
+                  <div className="m-home-sech">
+                    <span className="m-home-sec-dot tone-result" aria-hidden="true" />
+                    <h2>{STATES.result.heading}</h2>
+                    <em className="m-home-sec-n short">{counts.unreadResults}</em>
+                    {counts.unreadResults > resultPreview.length ? (
+                      <button type="button" className="m-home-sec-all short" onClick={() => setFilter('result')}>
+                        全部
+                        <ChevronRight aria-hidden="true" />
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="nb-rows m-home-cards">
+                    {resultPreview.map(({ topic, delivery }) => (
+                      <ResultRow key={topic.key} t={topic} snap={snap} delivery={delivery} />
+                    ))}
+                  </div>
+                  {counts.unreadResults > resultPreview.length ? (
+                    <button
+                      type="button"
+                      className="m-home-more-btn"
+                      data-testid="home-result-more"
+                      onClick={() => setFilter('result')}
+                    >
+                      <span>查看全部 {counts.unreadResults} 个结果</span>
+                      <ChevronRight aria-hidden="true" />
+                    </button>
+                  ) : null}
+                </section>
+              ) : null}
+
+              {orderedPinned.length > 0 ? (
+                <section className="m-home-sec" aria-label="常用与置顶" data-testid="lobby-pinned">
+                  <div className="m-home-sech">
+                    <Pin className="m-home-sec-ico" aria-hidden="true" />
+                    <h2>置顶</h2>
+                    <em className="m-home-sec-n short">{orderedPinned.length}</em>
+                  </div>
+                  <div className="m-tree-card">
+                    <div className="m-pin-list">
+                      {shownPins.map((p: LobbyPinnedItem) => (
+                        <PinnedRow key={p.key} item={p} />
+                      ))}
+                    </div>
+                    {hiddenPinsCount > 0 || pinsExpanded ? (
+                      <button
+                        type="button"
+                        className="m-tree-more"
+                        data-testid="home-pins-toggle"
+                        onClick={() => setPinsExpanded((v: boolean) => !v)}
+                      >
+                        <span>{pinsExpanded ? '收起置顶' : `其余 ${hiddenPinsCount} 个置顶`}</span>
+                        {pinsExpanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+                      </button>
+                    ) : null}
+                  </div>
+                </section>
+              ) : null}
+
+              {orderedLiveProjects.length > 0 ? (
+                <section className="m-home-sec" aria-label="专项对话" data-testid="home-projects-section">
+                  <div className="m-home-sech">
+                    <h2>专项</h2>
+                    <em className="m-home-sec-n short">{orderedLiveProjects.length}</em>
+                    <Link to="/projects" className="m-home-sec-all short" data-testid="home-all-projects-link">
+                      全部专项
+                      <ChevronRight aria-hidden="true" />
+                    </Link>
+                  </div>
+                  <div className="m-tree-stack">
+                    {shownLiveProjects.map((g: SideProject, idx: number) => {
+                      const urgent: boolean = g.waiting > 0 || g.stopped > 0 || g.stuck > 0 || g.running > 0 || isHalted(g.p);
+                      const defaultOpen: boolean = g.topics.length > 0 && (urgent || idx < 3);
+                      const isOpen: boolean = g.p.key in projOpenOverrides ? projOpenOverrides[g.p.key] : defaultOpen;
+                      return (
+                        <MobileProjectTreeCard
+                          key={g.p.key}
+                          group={g}
+                          qKeys={qKeys}
+                          stoppedKeys={tree.alertStoppedKeys}
+                          retiredStoppedKeys={tree.retiredStoppedKeys}
+                          liveOnline={live}
+                          now={now}
+                          open={isOpen}
+                          onToggleOpen={(k: string) => toggleProjectOpen(k, defaultOpen)}
+                          extraShown={projExtra[g.p.key] ?? 0}
+                          onExpandMore={expandProjectMore}
+                          onCollapseMore={collapseProjectMore}
+                          leadUnread={snap.room_unread?.[`lead:${g.p.key}`] ?? 0}
+                          canNew={canProjectNew}
+                        />
+                      );
+                    })}
+                    {hiddenProjectsCount > 0 ? (
+                      <button
+                        type="button"
+                        className="m-home-more-btn"
+                        data-testid="home-projects-more"
+                        onClick={() => setAllProjectsShown(true)}
+                      >
+                        <span>展开其余 {hiddenProjectsCount} 个活跃专项</span>
+                        <ChevronDown aria-hidden="true" />
+                      </button>
+                    ) : allProjectsShown && orderedLiveProjects.length > HOME_PROJECTS_CAP + 1 ? (
+                      <button
+                        type="button"
+                        className="m-home-more-btn"
+                        onClick={() => setAllProjectsShown(false)}
+                      >
+                        <span>收起活跃专项</span>
+                      </button>
+                    ) : null}
+                  </div>
+                </section>
+              ) : null}
+
+              {snap.butler_key ? (
+                <section className="m-home-sec" aria-label="管家" data-testid="home-butler-section">
+                  <div className="m-home-sech">
+                    <h2>管家</h2>
+                    {tree.looseMain.length > 0 ? <em className="m-home-sec-n short">{tree.looseMain.length}</em> : null}
+                  </div>
+                  <MobileButlerTreeCard
+                    topics={tree.looseMain}
+                    qKeys={qKeys}
+                    stoppedKeys={tree.alertStoppedKeys}
+                    retiredStoppedKeys={tree.retiredStoppedKeys}
+                    liveOnline={live}
+                    now={now}
+                    open={butlerOpen}
+                    onToggleOpen={() => setButlerOpen((v: boolean) => !v)}
+                    extraShown={butlerExtra}
+                    onExpandMore={() => setButlerExtra((n: number) => n + GROUP_EXPAND_STEP)}
+                    onCollapseMore={() => setButlerExtra(0)}
+                    butlerUnread={butlerItem?.unread ?? 0}
+                    urgentCount={tree.looseWaiting + tree.looseStopped + tree.looseStuck}
+                    runningCount={tree.looseRunning}
+                    canNew={showNew}
+                  />
+                </section>
+              ) : null}
+
+              <section className="m-home-sec" aria-label="更多与历史" data-testid="home-archive-section">
+                <div className="m-home-sech">
+                  <h2>更多</h2>
+                </div>
+                <div className="m-arch-card">
+                  {tree.chats.length > 0 ? (
+                    <div className="m-arch-block" data-testid="lobby-groups">
+                      <button
+                        type="button"
+                        className="m-arch-row"
+                        aria-expanded={groupsOpen}
+                        data-testid="lobby-toggle-groups"
+                        onClick={() => setGroupsOpen((v: boolean) => !v)}
+                      >
+                        <Hash className="m-arch-ico" aria-hidden="true" />
+                        <span className="m-arch-lbl">群聊</span>
+                        <span className="m-arch-val short">{tree.chats.length} 个</span>
+                        {groupsOpen ? <ChevronDown className="m-arch-chev" aria-hidden="true" /> : <ChevronRight className="m-arch-chev" aria-hidden="true" />}
+                      </button>
+                      {groupsOpen ? (
+                        <div className="m-arch-body">
+                          <MobileGroupChatList
+                            groups={tree.chats}
+                            qKeys={qKeys}
+                            stoppedKeys={tree.alertStoppedKeys}
+                            retiredStoppedKeys={tree.retiredStoppedKeys}
+                            liveOnline={live}
+                            now={now}
+                          />
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {tree.old.length > 0 ? (
+                    <div className="m-arch-block" data-testid="home-history-projects">
+                      <button
+                        type="button"
+                        className="m-arch-row"
+                        aria-expanded={histOpen}
+                        data-testid="home-toggle-history-projects"
+                        onClick={() => setHistOpen((v: boolean) => !v)}
+                      >
+                        <Archive className="m-arch-ico" aria-hidden="true" />
+                        <span className="m-arch-lbl">历史专项</span>
+                        <span className="m-arch-val short">{tree.old.length} 个</span>
+                        {histOpen ? <ChevronDown className="m-arch-chev" aria-hidden="true" /> : <ChevronRight className="m-arch-chev" aria-hidden="true" />}
+                      </button>
+                      {histOpen ? (
+                        <div className="m-arch-body m-arch-hist-list">
+                          {tree.old.slice(0, HOME_HIST_PREVIEW_CAP).map((g: SideProject) => (
+                            <MobileProjectTreeCard
+                              key={g.p.key}
+                              group={g}
+                              qKeys={qKeys}
+                              stoppedKeys={tree.alertStoppedKeys}
+                              retiredStoppedKeys={tree.retiredStoppedKeys}
+                              liveOnline={live}
+                              now={now}
+                              open={Boolean(histOpenMap[g.p.key])}
+                              onToggleOpen={(k: string) => setHistOpenMap((prev) => ({ ...prev, [k]: !prev[k] }))}
+                              extraShown={0}
+                              onExpandMore={() => undefined}
+                              onCollapseMore={() => undefined}
+                              historical
+                            />
+                          ))}
+                          {tree.old.length > HOME_HIST_PREVIEW_CAP ? (
+                            <Link to="/projects?tab=history" className="m-tree-more">
+                              <span>查看全部 {tree.old.length} 个历史专项</span>
+                              <ChevronRight aria-hidden="true" />
+                            </Link>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {tree.looseUnnumbered.length > 0 ? (
+                    <div className="m-arch-block" data-testid="home-unnumbered">
+                      <button
+                        type="button"
+                        className="m-arch-row"
+                        aria-expanded={unnumberedOpen}
+                        onClick={() => setUnnumberedOpen((v: boolean) => !v)}
+                      >
+                        <ListFilter className="m-arch-ico" aria-hidden="true" />
+                        <span className="m-arch-lbl">其他未编号话题</span>
+                        <span className="m-arch-val short">{tree.looseUnnumbered.length} 个</span>
+                        {unnumberedOpen ? <ChevronDown className="m-arch-chev" aria-hidden="true" /> : <ChevronRight className="m-arch-chev" aria-hidden="true" />}
+                      </button>
+                      {unnumberedOpen ? (
+                        <div className="m-arch-body">
+                          {tree.looseUnnumbered.slice(0, unnumberedCap).map((t: SnapshotTopic) => (
+                            <MobileTopicTreeRow
+                              key={t.key}
+                              topic={t}
+                              view={selectTopicView(t, { qKeys, stoppedKeys: tree.alertStoppedKeys, now, live })}
+                              calm
+                              now={now}
+                              testIdPrefix="unnumbered-topic"
+                            />
+                          ))}
+                          {tree.looseUnnumbered.length > unnumberedCap ? (
+                            <button
+                              type="button"
+                              className="m-tree-more"
+                              onClick={() => setUnnumberedCap((n: number) => n + GROUP_EXPAND_STEP)}
+                            >
+                              <span>展开其余 {tree.looseUnnumbered.length - unnumberedCap} 个</span>
+                              <ChevronDown aria-hidden="true" />
+                            </button>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  <HomeAppsArchiveRow />
+
+                  {activityItem ? (
+                    <div className="m-arch-row-split" data-testid="home-activity-row">
+                      <Link
+                        to="/activity"
+                        className="m-arch-row-main"
+                        data-testid="home-quick-activity"
+                        {...activityPress}
+                      >
+                        <Activity className="m-arch-ico" aria-hidden="true" />
+                        <span className="m-arch-lbl">全部动态</span>
+                        {activityItem.unread > 0 ? (
+                          <span className="m-unread short is-muted" data-testid="lobby-activity-unread" aria-label={`${activityItem.unread} 条动态`}>
+                            {activityItem.unread > 99 ? '99+' : activityItem.unread}
+                          </span>
+                        ) : null}
+                      </Link>
+                      <button
+                        type="button"
+                        className="m-tree-ico"
+                        aria-label="全部动态操作"
+                        onClick={openActivitySheet}
+                      >
+                        <MoreHorizontal aria-hidden="true" />
+                      </button>
+                    </div>
+                  ) : null}
+
+                  {allTopicsTotal > 0 ? (
+                    <Link to="/topics" className="m-arch-row" data-testid="home-all-topics-link">
+                      <Search className="m-arch-ico" aria-hidden="true" />
+                      <span className="m-arch-lbl">全部话题</span>
+                      <span className="m-arch-val short">{formatCount(allTopicsTotal)} 个</span>
+                      <ChevronRight className="m-arch-chev" aria-hidden="true" />
+                    </Link>
+                  ) : null}
+                </div>
+              </section>
+            </div>
+          )
         ) : filter === 'waiting' ? (
           <div className="m-home-filter-body" data-testid="lobby-feed">
             {counts.actTotal > 0 || hasOwnerSendDrafts || tidyActive ? (
@@ -1112,7 +1134,7 @@ const MobileLobbyPage: React.FC = () => {
             ) : (
               <div className="m-lobby-empty">
                 <b>{filter === 'running' ? '现在没有在做的任务' : '还没有没看的新结果'}</b>
-                <span>切回「全部」可查看所有对话与进度。</span>
+                <span>切回「全部」可查看分组对话与全部进度。</span>
                 <div className="m-empty-acts">
                   <button type="button" className="btn m-empty-cta" onClick={() => setFilter('all')}>
                     回到全部

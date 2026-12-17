@@ -72,7 +72,7 @@ test('整理专项要你定的建议算进等你，定过的不算；答完的�
 
 test('看板、侧栏、消息大厅与手机底栏都同源经 projectData.ts 的 asks 计数，不再各数各的', () => {
   const src = (f) => readFileSync(join(CV, f), 'utf8');
-  const shell = ['Shell.tsx', 'Sidebar.tsx', 'TabBar.tsx', 'Head.tsx', 'shellNav.tsx'].map(src).join('\n');
+  const shell = ['Shell.tsx', 'Sidebar.tsx', 'sideTree.ts', 'TabBar.tsx', 'Head.tsx', 'shellNav.tsx'].map(src).join('\n');
   assert.match(src('mobileLobby.ts'), /\basks\(/u, 'mobileLobby.ts 没用 projectData.ts 的 asks');
   assert.match(src('Board.tsx'), /\bcomputeMobileBoardCounts\(/u, 'Board.tsx 应复用同源计数 computeMobileBoardCounts');
   assert.match(src('TabBar.tsx'), /\bcomputeMobileBoardCounts\(/u, 'TabBar.tsx 应复用同源计数 computeMobileBoardCounts');

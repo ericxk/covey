@@ -255,7 +255,7 @@ test('专项页对话优先（无冗余开关与对话态停 report）、侧栏�
   assert.match(proj, /data-testid="project-ended-readonly-bar"/u);
   const st = readCv('Settings.tsx');
   assert.doesNotMatch(st, /settings-project-default-view/u);
-  const side = readCv('Sidebar.tsx');
+  const side = `${readCv('Sidebar.tsx')}\n${readCv('sideTree.ts')}`;
   assert.doesNotMatch(side, /data-testid="side-rename-btn"|data-testid="side-project-rename-btn"/u);
   assert.doesNotMatch(side, /startRename\(/u);
   assert.match(side, /openWorkTabPermanent\(tab\)/u);
@@ -881,7 +881,7 @@ test('侧栏最近话题不因历史拖拽缓存冻结：自动丢弃 loose 脏�
   assert.deepEqual([...sample].sort(byRecent).map((t) => t.number), [1325, 1320, 1177, 1289, 1286]);
 
   // 6. Sidebar.tsx 源码守卫：最近话题不再套 sideOrder.topics.loose；不写 saveTopicOrder('loose')；专项热态前置且新话题排前；跨区拖入不冻结未手排专项
-  const side = readCv('Sidebar.tsx');
+  const side = `${readCv('Sidebar.tsx')}\n${readCv('sideTree.ts')}`;
   assert.doesNotMatch(side, /sideOrder\.topics\.loose/u);
   assert.doesNotMatch(side, /saveTopicOrder\('loose'/u);
   assert.match(side, /applySavedOrder\(calmTopics,\s*\(t: SnapshotTopic\) => t\.key,\s*topicOrder,\s*\{\s*newFirst:\s*true\s*\}\)/u);
@@ -1009,7 +1009,7 @@ test('侧栏四档话题排序（状态优先 / 最近活动 / 编号倒序 / �
   assert.deepEqual(P.getSideOrder().topics, {});
 
   // 7. 源码守卫：筛选条旁排序按钮、浮层菜单、四档项、清除手排与样式均到位
-  const side = readCv('Sidebar.tsx');
+  const side = `${readCv('Sidebar.tsx')}\n${readCv('sideTree.ts')}`;
   assert.match(side, /data-testid="side-sort-btn"/u);
   assert.match(side, /data-testid="side-sort-menu"/u);
   assert.match(side, /data-testid=\{`side-sort-opt-\$\{opt\.key\}`\}/u);
@@ -1273,7 +1273,7 @@ test('管家与全部分组统一减法规则（默认露 max(3, 动态数)、�
   assert.match(shell, /parsed && parsed\.type !== 'board' && parsed\.type !== 'butler' && parsed\.type !== 'activity' \? tabId\(parsed\) : null/u);
 
   // 9. 关键界面接线：统一分组、去除 /topics?scope=butler 跳转、保留管家页头与新话题草稿、补齐范围筛选与一键折叠
-  const side = readCv('Sidebar.tsx');
+  const side = `${readCv('Sidebar.tsx')}\n${readCv('sideTree.ts')}`;
   assert.doesNotMatch(side, /side-butler-all-link|scope=butler|butlerSide/u);
   assert.match(side, /data-testid="side-scope-btn"/u);
   assert.match(side, /data-testid="side-collapse-all-btn"/u);
@@ -1489,7 +1489,7 @@ test('桌面侧栏只看活跃与分组计数纳入有待答或运行中的专�
   assert.equal(SG.countScopeLive({ scope: 'butler', looseLive: 2, allTopicLive: 4, projects }), 2);
 
   // Sidebar.tsx 源码守卫：qKeys 统一经 openQuestionKeys 只算 open，分组计数/只看活跃/搜索过滤均接上 leadLive
-  const side = readCv('Sidebar.tsx');
+  const side = `${readCv('Sidebar.tsx')}\n${readCv('sideTree.ts')}`;
   assert.match(side, /openQuestionKeys\(data\)/u);
   assert.match(side, /projectGroupCounts\(own, lead, stoppedKeys, qKeys(?:,\s*snapLive)?\)/u);
   assert.match(side, /countScopeLive\(\{/u);
@@ -1738,7 +1738,7 @@ test('侧栏专项拖拽调序：紧邻去死区、展开组体接落点、分�
   assert.deepEqual(P.reorderKeys(['p1', 'p2', 'p3'], 'p1', 'p3', 'after'), ['p2', 'p3', 'p1']);
 
   // 2. Sidebar.tsx 与 RoleAvatar.tsx 接线守卫
-  const side = readCv('Sidebar.tsx');
+  const side = `${readCv('Sidebar.tsx')}\n${readCv('sideTree.ts')}`;
   assert.doesNotMatch(side, /effectAllowed\s*=\s*'move'/u, '侧栏拖拽源不得锁死 effectAllowed=move，须用 copyMove 兼容分屏舞台 copy 停靠');
   assert.match(side, /effectAllowed\s*=\s*'copyMove'/u, '侧栏专项与话题拖拽源须声明 effectAllowed=copyMove');
   assert.match(side, /draggable=\{canDragProj \? false : undefined\}/u, '可拖拽专项行内 Link 须禁原生链接拖拽，非拖拽态保留分屏拖拽');

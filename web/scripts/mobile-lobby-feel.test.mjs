@@ -113,11 +113,12 @@ test('大厅长列表去掉 content-visibility 改用 VirtualRows、头像懒解
   assert.match(virtual, /gap,/u);
 
   const lobby = read('cv/MobileLobbyPage.tsx');
-  assert.match(lobby, /<VirtualRows\b/u, 'MobileLobbyPage 长列表须接入 VirtualRows');
-  assert.match(lobby, /<RoleAvatar name=\{item\.avatar\} size=\{40\} lazy \/>/u, '大厅行头像须启用 lazy（含 decoding="async"）');
-  assert.match(lobby, /timeText=\{(?:item|entry\.item)\.at \? shortWhen\((?:item|entry\.item)\.at, now\) : ''\}/u, 'FeedRow 按格式化后的 timeText 传参，30 秒时钟不击穿全表 memo');
+  const tree = read('cv/MobileTreeGroup.tsx');
+  assert.match(lobby, /<VirtualRows\b/u, 'MobileLobbyPage 筛选长列表须接入 VirtualRows');
+  assert.match(tree, /<RoleAvatar name=\{p\.avatar\} size=\{32\} lazy \/>/u, '树形分组头像须启用 lazy（含 decoding="async"）');
+  assert.match(tree, /export const MobileTopicTreeRow:[\s\S]*?React\.memo\(/u, '子话题行须包 React.memo 避免无效重绘');
   assert.doesNotMatch(lobby, /useAllRowsShown/u, '虚拟化后不再全量挂载几百张 DOM 卡片');
-  assert.match(lobby, /items=\{allEntries\}/u, '「全部」视图头部专项、历史专项条与普通话题合入同一 VirtualRows');
+  assert.match(lobby, /items=\{allEntries\}/u, '有结果与在做筛选视图复用单 VirtualRows');
 });
 
 test('滚动帧全局监听降载：平台浮标不监听 .cv 子树、ScrollMemory 被动缓存、键盘清零短路、插件缓存跳过重复写', () => {

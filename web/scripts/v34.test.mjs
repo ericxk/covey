@@ -47,7 +47,7 @@ test('要你处理的数只从列出的条目数，Covey 另推的 snap.asks 不
   assert.equal(P.askSum({ waiting: 3, stopped: 0, stuck: 1 }), 4);
   assert.equal(P.askNumbers, undefined);
   // 外壳拆成 Shell + Sidebar + TabBar + Head + shellNav（T1171）：'Shell.tsx' 读整组
-  const read = (f) => (f === 'Shell.tsx' ? ['Shell.tsx', 'Sidebar.tsx', 'TabBar.tsx', 'Head.tsx', 'shellNav.tsx'] : [f]).map((x) => readFileSync(join(CV, x), 'utf8')).join('\n');
+  const read = (f) => (f === 'Shell.tsx' ? ['Shell.tsx', 'Sidebar.tsx', 'sideTree.ts', 'TabBar.tsx', 'Head.tsx', 'shellNav.tsx'] : [f]).map((x) => readFileSync(join(CV, x), 'utf8')).join('\n');
   for (const f of ['Board.tsx', 'Shell.tsx']) {
     const src = read(f);
     assert.match(src, /askCounts\(/u, f);

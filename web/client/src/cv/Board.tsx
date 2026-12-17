@@ -611,7 +611,6 @@ export const ResultRow: React.FC<{ t: SnapshotTopic; snap: SnapshotResponse; del
           <div className="nb-mres-top">
             {project || t.number ? badge : null}
             <b className="nb-rowt">{title}</b>
-            <GroupTag t={t} />
           </div>
           {seen ? (
             <span className="nb-meta nb-right short">已看过</span>
@@ -626,8 +625,9 @@ export const ResultRow: React.FC<{ t: SnapshotTopic; snap: SnapshotResponse; del
             </button>
           )}
         </div>
-        {delivery.phase || line ? (
+        {t.chat || delivery.phase || line ? (
           <div className="nb-mres-meta">
+            <GroupTag t={t} />
             <DeliveryPhaseTag dv={delivery} />
             {line ? <div className="nb-mres-sub">{line}</div> : null}
           </div>

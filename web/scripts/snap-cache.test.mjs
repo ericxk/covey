@@ -264,7 +264,7 @@ test('冷启缓存保护接线：useSnapshotLive 门控标签清理、专项自�
   assert.match(board, /computeMobileBoardCounts\(snap, now, live, tidy\)/u);
   assert.match(board, /const stale: string = live \? staleWords\(syncedAtIso, now \* 1000\) : '';/u);
   assert.match(board, /const note: string = live \|\| !pn\.stuck \? pn\.text : '';/u);
-  const side = readFileSync(join(CV, 'cv', 'Sidebar.tsx'), 'utf8');
+  const side = ['Sidebar.tsx', 'sideTree.ts'].map((f) => readFileSync(join(CV, 'cv', f), 'utf8')).join('\n');
   assert.match(side, /const a: Asks = snapLive \? found : \{ \.\.\.found, stuck: \[\] \};/u);
   const mobileTabs = readFileSync(join(CV, 'cv', 'TabBar.tsx'), 'utf8');
   assert.match(mobileTabs, /computeMobileBoardCounts\(snap, now, live, tidy\)/u);

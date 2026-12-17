@@ -212,7 +212,7 @@ test('快捷重跑助手解析与侧栏/移动端接线：保留原停住状态�
     null,
   );
 
-  const sidebar = readCv('Sidebar.tsx');
+  const sidebar = `${readCv('Sidebar.tsx')}\n${readCv('sideTree.ts')}`;
   const sideMenu = readCv('SideMenu.tsx');
   assert.match(sidebar, /resolveRetiredStoppedKeys/u, 'Sidebar 须接入已读/接管失败话题静默退场');
   assert.match(sidebar, /quickRerunAction/u, 'Sidebar 话题行须提供快捷重跑入口');

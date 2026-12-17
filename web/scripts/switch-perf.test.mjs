@@ -73,8 +73,9 @@ test('保活页露出：有终点的动画放到终点，一直转的不动', ()
 
 test('接线：大厅行 memo + 虚拟列表；保活池露出时收尾动画；过程流用 firstStagger', () => {
   const lobby = read('cv/MobileLobbyPage.tsx');
+  const tree = read('cv/MobileTreeGroup.tsx');
   assert.match(lobby, /const PinnedRow = React\.memo\(function PinnedRow[\s\S]*?\}, sameLobbyRow\);/u);
-  assert.match(lobby, /const FeedRow = React\.memo\(function FeedRow[\s\S]*?\}, sameLobbyRow\);/u);
+  assert.match(tree, /export const MobileTopicTreeRow:[\s\S]*?React\.memo\(function MobileTopicTreeRow/u);
   assert.match(lobby, /<VirtualRows\b/u, '手机大厅长列表改用虚拟列表，不再一次把几百张卡全挂进 DOM');
   assert.doesNotMatch(lobby, /onActivityAction=\{item\.kind === 'activity' \? \(\) =>/u, '全部动态行的回调要稳定，不然 memo 挡不住');
   const ka = read('lib/keepAlive.tsx');
