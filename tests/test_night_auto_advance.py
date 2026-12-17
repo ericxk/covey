@@ -29,6 +29,7 @@ from covey.core import turn_source
 from covey.core import run_dir
 from covey.core.store import directory_store
 from covey.core import state as state_module, store as store_module
+from covey.core.harness import CONSULT, TOOL_LIMIT
 from covey.core.state import write_json
 from support.clock import answers_at
 from test_questions import QuestionFixture, text_of
@@ -172,7 +173,6 @@ class SettingsFileTest(unittest.TestCase):
 class PromptTest(unittest.TestCase):
     def test_the_rule_is_given_only_while_the_setting_is_on(self):
         self.assertNotIn(checkpoint.NIGHT_AUTO_HEAD, checkpoint.checkpoint_rules())
-        self.assertIn(checkpoint.night_auto_rule(), checkpoint.checkpoint_rules(night_auto=("standard", False, False)))
         # How a question is marked ("night_auto":true with its kind) is covey checkpoint's to check (tests/test_checkpoint_cli.py).
         self.assertIn("标 night_auto", checkpoint.night_auto_rule())
         self.assertNotIn('"night_auto":true', checkpoint.night_auto_rule())
@@ -184,10 +184,16 @@ class PromptTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch("covey.app.turns.runs.is_lead", return_value=False), \
                 mock.patch("covey.app.turns.runs.traits", return_value=SimpleNamespace(own_turn=False)):
             ctx = SimpleNamespace(options={}, topic_id="ab" * 16, state_dir=Path(tmp))
-            self.assertNotIn(checkpoint.NIGHT_AUTO_HEAD, Runs.checkpoint_rules(runs, ctx, job))
+            self.assertEqual(Runs.night_auto_note(runs, ctx, job), "")
+            before = Runs.checkpoint_rules(runs, ctx, job), Runs.checkpoint_rules(runs, ctx, job, resumed=True)
             write_json(Path(tmp) / butler_settings.FILE, {"night_auto_advance": 10})
-            self.assertIn(checkpoint.night_auto_rule(), Runs.checkpoint_rules(runs, ctx, job))
-            self.assertIn(checkpoint.night_auto_rule(), Runs.checkpoint_rules(runs, ctx, job, resumed=True))
+            with mock.patch("covey.app.turns.runs.time.time", return_value=NIGHT):
+                self.assertEqual(Runs.night_auto_note(runs, ctx, job), checkpoint.night_auto_rule())
+                # The rules stay as they were: the rule is the turn's tail's, so turning 托管 on changes no session's rules.
+                self.assertEqual((Runs.checkpoint_rules(runs, ctx, job), Runs.checkpoint_rules(runs, ctx, job, resumed=True)),
+                                 before)
+            # Not a turn with a topic contract: a 协作 ask has none.
+            self.assertEqual(Runs.night_auto_note(runs, SimpleNamespace(**{**vars(ctx), "options": {TOOL_LIMIT: CONSULT}}), job), "")
 
 
 class AnswerTest(QuestionFixture, unittest.TestCase):
@@ -1029,9 +1035,9 @@ class BusyBridgeTest(QuestionFixture, unittest.TestCase):
         with mock.patch("covey.app.turns.runs.is_lead", return_value=False), \
                 mock.patch("covey.app.turns.runs.traits", return_value=SimpleNamespace(own_turn=False)):
             with mock.patch("covey.app.turns.runs.time.time", return_value=DAY):
-                self.assertIn(checkpoint.night_auto_rule(), Runs.checkpoint_rules(runs, ctx, job))
+                self.assertEqual(Runs.night_auto_note(runs, ctx, job), checkpoint.night_auto_rule())
             with mock.patch("covey.app.turns.runs.time.time", return_value=BUSY_UNTIL + 1):
-                self.assertNotIn(checkpoint.NIGHT_AUTO_HEAD, Runs.checkpoint_rules(runs, ctx, job))
+                self.assertEqual(Runs.night_auto_note(runs, ctx, job), "")
         self.assertIn("多选题", checkpoint.night_auto_rule())
         self.assertIn("忙碌托管", checkpoint.night_auto_rule())
 

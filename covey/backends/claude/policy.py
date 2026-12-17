@@ -2,6 +2,9 @@
 
 Read live Claude stream-json messages, including child agents. The first signal is
 latched by the run, before another tool permission or completion can be processed.
+A refusal names the model refused and its response: a stream's ``message_delta`` carries neither, so the run keeps
+what each agent's last ``message_start`` said (``response_of``) and fills them in (``with_response``). The upstream's own words of a refusal (``explanation``) never reach a card: only the run's
+private diagnostics keep them.
 """
 from __future__ import annotations
 
@@ -11,7 +14,9 @@ import json
 import posixpath
 from pathlib import Path
 
+from covey.backends.claude.subagent_report import tool_use_id, transcripts
 from covey.backends.claude.transcript import json_row
+from covey.core.model_policy import same_refusal
 from covey.core.text import cut, redact
 from covey.core.usage import non_negative_int
 
@@ -21,11 +26,14 @@ CALL_CHARS = 80
 # Bounded tail-read limits for detecting implicit content-safety drops in the current turn's session JSONL.
 TAIL_MAX_BYTES = 128 * 1024
 TAIL_MAX_LINES = 64
+# A bare "safety" is no signal inside an error's words ("thread safety", "safety check"): only as a whole finish or
+# block reason (Gemini's finishReason SAFETY), ``implicit_safety_signal``.
 IMPLICIT_SAFETY_RE = re.compile(
-    r"\b(PROHIBITED_CONTENT|SAFETY|BLOCKLIST|RECITATION|SPII|CONTENT_FILTER|POLICY_REFUSAL|SAFETY_BLOCK)\b|"
+    r"\b(PROHIBITED_CONTENT|BLOCKLIST|RECITATION|SPII|CONTENT_FILTER|POLICY_REFUSAL|SAFETY_BLOCK)\b|"
     r"(blocked by (?:safety|content) (?:filter|policy))",
     re.I,
 )
+EXPLANATION_CHARS = 2000  # Of the upstream's words of one refusal, kept in the private diagnostics.
 
 
 def http_refusal(row, payload):
@@ -34,7 +42,7 @@ def http_refusal(row, payload):
     if row.get('isApiErrorMessage') is True:
         blocks = payload.get('content')
         text = ''.join(b.get('text', '') for b in blocks if isinstance(b, dict) and b.get('type') == 'text') if isinstance(blocks, list) else ''
-        match = re.fullmatch(r'API Error: 400\s+(\{.*\})', text.strip(), re.S)
+        match = re.fullmatch(r'API Error: 4\d\d\s+(\{.*\})', text.strip(), re.S)
         if match:
             try:
                 obj = json.loads(match[1])
@@ -59,8 +67,9 @@ def model(value):
     return value if isinstance(value, str) and re.fullmatch(r"claude-[a-z0-9-]{1,80}", value) else ""
 
 
-def policy_signal(row):
-    """Allow-listed metadata from an official refusal/fallback envelope; no recursive text scan."""
+def _envelope(row):
+    """(kind, payload, delta, stop details, whether they came as an API error) of a stream row ``policy_signal`` reads;
+    None for any other row."""
     if row.get("isReplay") or row.get("is_replay"):
         return None
     kind = row.get("type")
@@ -70,11 +79,17 @@ def policy_signal(row):
     delta = payload.get("delta") if kind == "stream_event" and payload.get("type") == "message_delta" else payload
     if not isinstance(delta, dict):
         return None
-    details = delta.get("stop_details")
-    details = details if isinstance(details, dict) else {}
     api_refusal = http_refusal(row, payload)
-    if api_refusal:
-        details = api_refusal
+    details = api_refusal or delta.get("stop_details")
+    return kind, payload, delta, details if isinstance(details, dict) else {}, bool(api_refusal)
+
+
+def policy_signal(row):
+    """Allow-listed metadata from an official refusal/fallback envelope; no recursive text scan."""
+    found = _envelope(row)
+    if found is None:
+        return None
+    kind, payload, delta, details, api_refusal = found
     refused = delta.get("stop_reason") == "refusal" or details.get("type") == "refusal"
     blocks = (payload.get("content") or []) if kind == "assistant" else []
     if kind == "stream_event" and payload.get("type") == "content_block_start":
@@ -91,16 +106,61 @@ def policy_signal(row):
     category = category if isinstance(category, str) and category in {"cyber", "frontier_llm", "bio", "reasoning_extraction", "general_harms"} else "unspecified"
     source = fallback.get("from") if fallback else None
     target = fallback.get("to") if fallback else None
+    plain = fallback is None and not inherited  # A refusal, not a fallback.
+    # A refusal's model is the one that answered: its message's own, else the agent's last message_start's (``with_response``).
+    source_model = (model(source.get("model")) if isinstance(source, dict)
+                    else model(payload.get("model")) if plain and kind == "assistant" else "")
     return {
-        "kind": "fallback" if fallback is not None or inherited else "refusal",
+        "kind": "refusal" if plain else "fallback",
         "category": category,
-        "source_model": model(source.get("model")) if isinstance(source, dict) else "",
+        "source_model": source_model,
         "target_model": model(target.get("model")) if isinstance(target, dict) else "",
         "scope": "subagent" if row.get("parent_tool_use_id") is not None else "main",
         "child_id": identifier(row.get("parent_tool_use_id")),
         "response_id": identifier(payload.get("id")),
         "evidence": "fallback_block" if fallback is not None else "fallback_iteration" if inherited else "http_refusal" if api_refusal else "refusal_stop",
     }
+
+
+def response_of(row):
+    """(agent, response id, model) of the response a ``message_start`` stream event starts; None for any other row.
+    ``agent``: the subagent's tool call id, '' for the main task. Only the start: an assistant message of the agent
+    may be an earlier response's, and a refusal given that id would not match its own message later."""
+    event = row.get("event") if row.get("type") == "stream_event" else None
+    message = event.get("message") if isinstance(event, dict) and event.get("type") == "message_start" else None
+    if not isinstance(message, dict):
+        return None
+    return identifier(row.get("parent_tool_use_id")), identifier(message.get("id")), model(message.get("model"))
+
+
+def with_response(signal, known):
+    """``signal`` with what it lacks of ``known`` ((response id, model) of its agent's last response, ``response_of``):
+    the response id, and the model when it is a refusal (a fallback names its own two). A refusal that comes as a
+    ``message_delta`` has neither: without the id, every later refusal of the same subagent read as this one again
+    (core/model_policy.py same_refusal) and a second one was let through."""
+    if not signal or not known:
+        return signal
+    ident, name = known
+    return {**signal, "response_id": signal["response_id"] or ident,
+            "source_model": signal["source_model"] or (name if signal["kind"] == "refusal" else "")}
+
+
+def explanation(row):
+    """The upstream's own words of the refusal or fallback ``row`` says (its stop details' or fallback trigger's
+    ``explanation``), secrets hidden and cut to EXPLANATION_CHARS; '' without any. For the run's private diagnostics
+    only, never a card or a record: nobody reviewed these words."""
+    found = _envelope(row)
+    if found is None:
+        return ""
+    kind, payload, _, details, _ = found
+    words = details.get("explanation")
+    if not isinstance(words, str) or not words.strip():
+        blocks = payload.get("content") if kind == "assistant" else [payload.get("content_block")]
+        fallback = next((b for b in blocks if isinstance(b, dict) and b.get("type") == "fallback"), None) \
+            if isinstance(blocks, list) else None
+        trigger = fallback.get("trigger") if fallback else None
+        words = trigger.get("explanation") if isinstance(trigger, dict) else ""
+    return cut(redact(words), EXPLANATION_CHARS) if isinstance(words, str) and words.strip() else ""
 
 
 def call_words(name, inputs):
@@ -224,9 +284,9 @@ def implicit_safety_signal(row: dict) -> tuple[dict | None, str]:
         return official, token
     for field_text in _extract_error_fields(row):
         match = IMPLICIT_SAFETY_RE.search(field_text)
-        if not match:
+        if not match and field_text.strip().upper() != "SAFETY":
             continue
-        token = (match.group(1) or match.group(2) or "SAFETY").strip().upper()
+        token = (match.group(1) or match.group(2)).strip().upper() if match else "SAFETY"
         kind = row.get("type")
         payload = row.get("event") if kind == "stream_event" else row.get("message") if kind == "assistant" else row
         resp_id = identifier(payload.get("id")) if isinstance(payload, dict) else ""
@@ -318,5 +378,20 @@ def tail_safety_signal(
     for row in reversed(scoped):
         signal, token = implicit_safety_signal(row)
         if signal is not None:
+            return signal, token
+    return None, ""
+
+
+def subagent_safety_signal(directory, started_at: float, skip=None) -> tuple[dict | None, str]:
+    """A safety signal in this turn's subagent transcripts (``directory``: the session's ``subagents`` folder; the files
+    changed since ``started_at``, newest first), each read as ``tail_safety_signal`` reads the session's own, as that
+    subagent's (``child_id`` the Agent call's id, as the stream names it). Not the refusal ``skip`` (the one the stream
+    let through, core/model_policy.py same_refusal): that one did not end the turn. (None, "") without any."""
+    for path, meta in reversed(transcripts(directory, started_at)):
+        signal, token = tail_safety_signal(path, started_at=started_at)
+        if signal is None:
+            continue
+        signal = {**signal, "scope": "subagent", "child_id": identifier(tool_use_id(path, meta))}
+        if not same_refusal(skip, signal):
             return signal, token
     return None, ""

@@ -410,8 +410,8 @@ TOPIC_FIRST_RULES = CHECKPOINT_RULES.replace(ASK_RULE, "\n".join((PARALLEL_RULE,
     PLAN_RULE, PLAN_TIERS)
 assert ASK_TIERS in TOPIC_FIRST_RULES and PLAN_TIERS in TOPIC_FIRST_RULES and ASK_RULE not in TOPIC_FIRST_RULES
 
-# 夜间自动推进 (core/night_auto_advance.py): a topic's turn has it while 托管 may take its cards (app/turns/runs.py checkpoint_rules,
-# core/night_auto_advance.py ``on``); only a question marked so may go on by itself, and only a single choice with one 推荐 option
+# 夜间自动推进 (core/night_auto_advance.py): a topic's turn has it in its tail while 托管 may take its cards (app/turns/runs.py
+# night_auto_note, core/night_auto_advance.py ``on``); only a question marked so may go on by itself, and only a single choice with one 推荐 option
 # outside the five kinds. A turn has its words as its topic's level says (``night_auto_rule``): the level named, and at a level
 # that lets them a card of several questions and a blocked one.
 NIGHT_AUTO_HEAD = ("- 自动推进（用户在设置里开了托管）：托管时段里或忙碌托管期间发出的问题卡，过了用户设的时间没人回，"
@@ -439,13 +439,12 @@ def night_auto_rule(level="standard", multi=False, blocked=False) -> str:
 LEAD_RULE = "- 负责人这一轮不写检查点、不用检查点问用户：要用户定的事用 project_ask（Bridge 在这一轮结束时出问题卡），进展用 project_note。"
 
 
-def checkpoint_rules(*, steps=True, delivery=True, images=True, topic_first=False, night_auto=()) -> str:
-    """CHECKPOINT_RULES and, as asked, the parts only some turns use (``night_auto_rule``, STEPS_RULE, DELIVERY_RULE with
-    ACCEPTANCE_RULE, IMAGES_RULE), in that order: the checkpoint contract a turn's rules carry. All of it but the 自动推进 rule by
-    default, as a topic's turn has it. ``topic_first``: a topic's turn with 话题优先 on (TOPIC_FIRST_RULES in CHECKPOINT_RULES'
-    place); ``night_auto``: (level, multi, blocked) while 托管 may take the topic's cards (core/night_auto_advance.py ``on``),
-    () while it does not."""
-    return "\n".join((TOPIC_FIRST_RULES if topic_first else CHECKPOINT_RULES, *((night_auto_rule(*night_auto),) if night_auto else ()),
+def checkpoint_rules(*, steps=True, delivery=True, images=True, topic_first=False) -> str:
+    """CHECKPOINT_RULES and, as asked, the parts only some turns use (STEPS_RULE, DELIVERY_RULE with ACCEPTANCE_RULE,
+    IMAGES_RULE), in that order: the checkpoint contract a turn's rules carry. All of it by default, as a topic's turn has
+    it. ``topic_first``: a topic's turn with 话题优先 on (TOPIC_FIRST_RULES in CHECKPOINT_RULES' place). The 自动推进 rule
+    (``night_auto_rule``) is not in it: it follows the clock, so the turn's tail has it (app/turns/runs.py night_auto_note)."""
+    return "\n".join((TOPIC_FIRST_RULES if topic_first else CHECKPOINT_RULES,
                       *((STEPS_RULE,) if steps else ()),
                       *((DELIVERY_PART,) if delivery else ()), *((IMAGES_RULE,) if images else ())))
 

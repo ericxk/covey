@@ -100,7 +100,7 @@ SECTIONS = {TOPIC_PART: '新话题', BUTLER_PART: '管家', ASSIST_PART: '辅助
 ROLES, LEAD_ONLY = '管家和负责人', '负责人'
 CLAUDE = 'claude'  # Claude Code: the 子 Agent row is its alone (its subagents' model, app/web/web_rules.py claude_used).
 COMPACT_CHOICES = (0, 100_000, 200_000, 300_000)
-SUBAGENT_LABELS = {'light': '轻量（Sonnet，搜索用 Haiku）', 'same': '跟主模型'}  # core/butler_settings.py SUBAGENTS.
+SUBAGENT_LABELS = {'light': '搜索用 Haiku，其余跟主模型', 'same': '全部跟主模型'}  # core/butler_settings.py SUBAGENTS.
 FOLLOW = {'last': '跟上次', 'bridge': '系统默认'}  # app/butler/butler_topics.py LAST, BRIDGE.
 # An empty 新话题 option pins nothing and says so, what it runs now in brackets: written as the model it runs, it read as one
 # more choice beside the pinned ones under it (跟上次一样：Flux · Gemini 4 Neon above Flux, the same Flux twice).

@@ -173,7 +173,9 @@ def stream_argv(backend, ctx, session_id=None, *, catalog=False, instructions=""
             if devices:
                 servers["bridge_workspace"] = devices
             meta = ctx.options.get(plugin_inject.MCP_META_OPTION)
-            config = {**effective_mcp, "mcpServers": plugin_inject.ordered_mcp_servers(servers, meta if isinstance(meta, dict) else {})}
+            plugin_meta = meta if isinstance(meta, dict) else {}
+            config = {**effective_mcp, "mcpServers": always_load(plugin_inject.ordered_mcp_servers(servers, plugin_meta),
+                                                                 plugin_meta)}
             argv += ["--mcp-config", json.dumps(config, ensure_ascii=False, separators=(",", ":")),
                      "--allowedTools", ",".join("mcp__" + name for name in config.get("mcpServers", {}))]
         if limit == CONSULT:
@@ -218,6 +220,21 @@ def stream_argv(backend, ctx, session_id=None, *, catalog=False, instructions=""
     return backend.wrap_argv(argv, ctx)
 
 
+def always_load(servers, plugin_meta):
+    """``servers`` (``--mcp-config``'s) with ``alwaysLoad`` on each whose tools load with the session instead of being
+    found through tool search: the Bridge's own (the butler's, a lead's: a Bridge tool called beside tool search went out
+    with no arguments and was refused, the first call of topic_start and of topic_send) and a plugin's that asks for it
+    (``eager_hint`` "eager"). The browser's and a lazy plugin's stay behind tool search. Claude Code reads it per server
+    (2.1.310 and later): one eager server used to turn tool search off for the whole process (ENABLE_TOOL_SEARCH=false),
+    and every lazy neighbour's tools loaded with it."""
+    def eager(name):
+        if name in plugin_meta:
+            return isinstance(plugin_meta[name], dict) and plugin_meta[name].get("eager_hint") == "eager"
+        return name != BROWSER_SERVER
+    return {name: ({**config, "alwaysLoad": True} if isinstance(config, dict) and eager(name) else config)
+            for name, config in servers.items()}
+
+
 def subagents_dir(ctx, session_id, env):
     """The directory of the session's subagent transcripts; None before the session is known or while
     no subagent has written one."""
@@ -232,10 +249,8 @@ def subagents_dir(ctx, session_id, env):
 
 
 def turn_env(ctx, env):
-    """The environment of a turn's Claude Code: ``env`` with the session state events on. The butler's turn
-    (its Bridge tools in ``ctx.options["mcp_config"]``) loads every tool with the session instead of finding them
-    through tool search, as Persona's assistant does: a Bridge tool called beside that search went out with no
-    arguments and was refused (the first call of topic_start and of topic_send). Its subagents' model as
+    """The environment of a turn's Claude Code: ``env`` with the session state events on. Tool search stays Claude
+    Code's own: the servers whose tools load with the session say so themselves (``always_load``). Its subagents' model as
     backends/claude/subagents.py says. A 代答 turn neither reads nor writes Claude Code's own memory (``NO_AUTO_MEMORY``):
     the repository's MEMORY.md is every topic's of that workspace, and what such a turn said must reach none of them, nor
     what they noted reach it (docs/proxy.md). Nor does a turn an extension's hook put behind a relay
@@ -243,19 +258,6 @@ def turn_env(ctx, env):
     shared the one setting. Claude Code's own scheduled tasks are off for every turn (``NO_CRON``)."""
     child = {**subagents.turn_env(ctx, env), "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS": "1",
              "CLAUDE_CODE_SDK_READS_SESSION_STATE": "1", NO_CRON: "1"}
-    effective_mcp = plugin_inject.effective_mcp_config(ctx)
-    if effective_mcp and bridge_tools(ctx):
-        meta = ctx.options.get(plugin_inject.MCP_META_OPTION)
-        plugin_meta = meta if isinstance(meta, dict) else {}
-        servers = effective_mcp.get("mcpServers") or {}
-        # The browser tools are found through tool search like a lazy plugin's; the Bridge's own tools load with the session.
-        needs_eager = any(
-            (name not in plugin_meta and name != BROWSER_SERVER)
-            or (isinstance(plugin_meta.get(name), dict) and plugin_meta[name].get("eager_hint") == "eager")
-            for name in servers
-        )
-        if needs_eager:
-            child["ENABLE_TOOL_SEARCH"] = "false"
     if tool_limit(ctx) == PROXY or upstream.settings(ctx):
         child[NO_AUTO_MEMORY] = "1"
     return child

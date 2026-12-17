@@ -12,7 +12,7 @@ from unittest import mock
 
 from covey.app.launch import workspace_gists
 from covey.app.prompts import WORKSPACE_GISTS_HEAD, bridge_rules
-from covey.core import topic_gist
+from covey.core import projects, topic_gist
 from covey.core.jobs import upsert_job_record
 from covey.core.state import read_object, write_json
 from covey.core.topics import topic_file
@@ -59,7 +59,7 @@ class WorkspaceGistsTests(unittest.TestCase):
         self.topic(HERE, 7, "这个话题自己")
         block = self.block()
         lines = block.splitlines()
-        self.assertEqual(lines[0], WORKSPACE_GISTS_HEAD.format(name="covey"))
+        self.assertEqual(lines[0], WORKSPACE_GISTS_HEAD.format(where="工作区 covey "))
         self.assertEqual(lines[1:], ["- T6「标题6」：最新的事；现在的目标：最新的事的目标",
                                      "- T2「标题2」：第二件事；现在的目标：第二件事的目标"])
 
@@ -92,7 +92,7 @@ class WorkspaceGistsTests(unittest.TestCase):
         self.topic(HERE, 7, "这个话题自己")
         self.declared(HERE, [("used", str(used))])
         block = self.block()
-        self.assertEqual(block.splitlines()[0], WORKSPACE_GISTS_HEAD.format(name="used"))
+        self.assertEqual(block.splitlines()[0], WORKSPACE_GISTS_HEAD.format(where="用到 used 的"))
         self.assertIn("同一个仓库的事", block)
         self.assertNotIn("别的仓库的事", block)
         self.assertNotIn("同工作区但没声明仓库", block)
@@ -121,6 +121,7 @@ class WorkspaceGistsTests(unittest.TestCase):
 
     def test_a_project_topic_reads_its_project_s_topics_in_any_workspace(self):
         self.enterContext(mock.patch.dict(os.environ, {"COVEY_PROJECTS": "1"}))
+        projects.create(self.state, projects.new_record(chat_id=CHAT, name="产品体验", project_id="0123456789ab"))
         self.topic("a" * 16, 1, "专项里的事", workspace="docs")
         self.declared("a" * 16, [], home=False, project="0123456789ab")
         self.topic("b" * 16, 2, "同工作区不在专项")
@@ -129,6 +130,29 @@ class WorkspaceGistsTests(unittest.TestCase):
         block = self.block()
         self.assertIn("专项里的事", block)
         self.assertNotIn("同工作区不在专项", block)
+        # The head names the project, not the workspace the topic runs in.
+        self.assertEqual(block.splitlines()[0], WORKSPACE_GISTS_HEAD.format(where="专项「产品体验」"))
+
+    def test_an_ordinary_topic_reads_no_project_s_topics(self):
+        """A project's topics in the same workspace, or on the same repository, stay in the project: they came into the
+        ordinary topics of a workspace (and of a repository) the project shared."""
+        self.enterContext(mock.patch.dict(os.environ, {"COVEY_PROJECTS": "1"}))
+        self.topic("a" * 16, 1, "专项里的事")
+        self.declared("a" * 16, [], home=False, project="0123456789ab")
+        self.topic("b" * 16, 2, "同工作区不在专项")
+        self.topic(HERE, 7, "这个话题自己")
+        block = self.block()
+        self.assertIn("同工作区不在专项", block)
+        self.assertNotIn("专项里的事", block)
+        used = self.state / "used"
+        (used / ".git").mkdir(parents=True)
+        (used / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        self.declared("a" * 16, [("used", str(used))], project="0123456789ab")
+        self.declared("b" * 16, [("used", str(used))])
+        self.declared(HERE, [("used", str(used))])
+        block = self.block()
+        self.assertIn("同工作区不在专项", block)
+        self.assertNotIn("专项里的事", block)
 
     def test_only_a_new_sessions_rules_carry_it(self):
         base = dict(backend_name="Claude Code", workspace_name="covey", workdir=self.state)

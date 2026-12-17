@@ -13,7 +13,8 @@ from types import SimpleNamespace
 from support.fake_backends import CLAUDE_JSONL, RUN, SID, OTHER, assistant, codex_context, result
 from covey.backends.claude.bridge import ClaudeBackend
 from covey.backends.claude.completion import ClaudeReplyState
-from covey.backends.claude.policy import policy_signal
+from covey.backends.claude.policy import implicit_safety_signal, policy_signal
+from covey.core.model_policy import policy_summary, stop_detail
 from covey.core.harness import RunCallbacks, RunInputs, RunRequest
 from covey.core.result import ExecutionOutcome
 from covey.core.process import process_identity
@@ -157,6 +158,98 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(json.loads(text)["policy_event"]["category"], "cyber")
         self.assertNotIn("PRIVATE", text)
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        # The upstream's own words: kept apart, as private, for whoever looks into the refusal; never in the main file.
+        words = path.with_name(RUN + ".explanation.json")
+        self.assertEqual(json.loads(words.read_text())["explanations"][0]["explanation"], "PRIVATE")
+        self.assertEqual(words.stat().st_mode & 0o777, 0o600)
+
+    def test_a_delta_refusal_takes_its_response_and_model_from_the_message_start(self):
+        """A message_delta names neither its response nor its model: with an empty id, every later refusal of the same
+        subagent read as the one let through, and a second refusal was let through too."""
+        def start(child, ident, model="claude-sonnet-5-5"):
+            return {"type": "stream_event", "session_id": SID, "parent_tool_use_id": child,
+                    "event": {"type": "message_start", "message": {"id": ident, "model": model}}}
+        state = self.state()
+        state.accept(start("child-1", "msg-1"))
+        state.accept(refusal("frontier_llm", parent_tool_use_id="child-1"))
+        self.assertIsNone(state.policy_event)
+        self.assertEqual((state.policy_tolerated["response_id"], state.policy_tolerated["source_model"]),
+                         ("msg-1", "claude-sonnet-5-5"))
+        state.accept({"type": "assistant", "session_id": SID, "parent_tool_use_id": "child-1",
+                      "message": {"id": "msg-1", "model": "claude-sonnet-5-5", "stop_reason": "refusal", "content": []}})
+        self.assertIsNone(state.policy_event)  # The same refusal as its message: still one.
+        state.accept(start("child-1", "msg-2"))
+        state.accept(refusal("frontier_llm", parent_tool_use_id="child-1"))
+        self.assertEqual(state.policy_event["response_id"], "msg-2")
+        self.assertEqual(state.finish(0, cleanup=True).outcome.error_code, "policy_refusal")
+
+    def test_the_let_through_refusal_keeps_the_response_its_message_names(self):
+        state = self.state()
+        state.accept(refusal("frontier_llm", parent_tool_use_id="child-1"))  # No message_start: no id yet.
+        state.accept({"type": "assistant", "session_id": SID, "parent_tool_use_id": "child-1",
+                      "message": {"id": "msg-1", "stop_reason": "refusal", "content": []}})
+        self.assertIsNone(state.policy_event)
+        self.assertEqual(state.policy_tolerated["response_id"], "msg-1")
+        state.accept({"type": "assistant", "session_id": SID, "parent_tool_use_id": "child-1",
+                      "message": {"id": "msg-2", "stop_reason": "refusal", "content": []}})
+        self.assertEqual(state.policy_event["response_id"], "msg-2")
+
+    def test_a_completed_turn_that_let_a_refusal_through_keeps_its_diagnostics(self):
+        state = self.state()
+        state.accept(refusal("frontier_llm", parent_tool_use_id="child-1"))
+        state.accept(assistant())
+        state.accept(result())
+        state.accept({"type": "system", "subtype": "session_state_changed", "session_id": SID, "state": "idle"})
+        self.assertEqual(state.finish(0, cleanup=True).outcome.status, "completed")
+        saved = json.loads((self.ctx.state_dir / "claude-diagnostics" / (RUN + ".json")).read_text())
+        self.assertEqual(saved["status"], "completed")
+        self.assertEqual(saved["policy_tolerated"][0]["child_id"], "child-1")
+        self.assertNotIn("policy_event", saved)
+
+    def test_the_stop_names_the_model_refused(self):
+        event = {"kind": "refusal", "category": "frontier_llm", "source_model": "claude-sonnet-5-5", "target_model": "",
+                 "scope": "subagent", "child_id": "c", "response_id": "m", "evidence": "refusal_stop"}
+        self.assertIn("被拦（前沿模型类，被拦模型 Sonnet 5.5）", stop_detail(event, "一个子代理"))
+        self.assertIn("（前沿模型类，被拦模型 Sonnet 5.5）", policy_summary(event))
+        self.assertNotIn("被拦模型", policy_summary({**event, "source_model": ""}))
+
+    def test_any_4xx_api_error_with_a_refusal_is_one(self):
+        for status in ("400", "403", "451"):
+            row = {"type": "assistant", "session_id": SID, "isApiErrorMessage": True, "message": {"content": [
+                {"type": "text", "text": f"API Error: {status} " + json.dumps({"type": "error", "error": {
+                    "type": "invalid_request_error", "stop_details": {"type": "refusal", "category": "cyber"}}})}]}}
+            with self.subTest(status=status):
+                self.assertEqual(policy_signal(row)["evidence"], "http_refusal")
+        row["message"]["content"][0]["text"] = "API Error: 500 " + json.dumps({"type": "error", "error": {
+            "stop_details": {"type": "refusal"}}})
+        self.assertIsNone(policy_signal(row))
+
+    def test_a_bare_safety_word_in_an_error_is_no_signal(self):
+        for words in ("thread safety violation in worker pool", "safety check failed: lockfile changed"):
+            with self.subTest(words=words):
+                self.assertEqual(implicit_safety_signal({"type": "result", "is_error": True, "result": words}), (None, ""))
+        signal, token = implicit_safety_signal({"type": "result", "is_error": True, "finish_reason": "SAFETY"})
+        self.assertEqual((signal["kind"], token), ("refusal", "SAFETY"))
+        signal, token = implicit_safety_signal({"type": "result", "is_error": True, "result": "PROHIBITED_CONTENT"})
+        self.assertEqual(token, "PROHIBITED_CONTENT")
+
+    def test_a_subagent_transcript_of_the_turn_is_read_for_a_refusal(self):
+        from covey.backends.claude.policy import subagent_safety_signal
+
+        folder = Path(self.tmp.name) / "subagents"
+        folder.mkdir()
+        refused = {"type": "assistant", "message": {"id": "msg-9", "model": "claude-sonnet-5-5", "stop_reason": "refusal",
+                                                    "stop_details": {"type": "refusal", "category": "frontier_llm"},
+                                                    "content": []}}
+        (folder / "agent-a1.jsonl").write_text(
+            json.dumps({"type": "user", "message": {"content": "go"}}) + "\n" + json.dumps(refused) + "\n")
+        (folder / "agent-a1.meta.json").write_text(json.dumps({"toolUseId": "toolu_1", "description": "标注"}))
+        signal, _ = subagent_safety_signal(folder, started_at=time.time() - 60)
+        self.assertEqual((signal["scope"], signal["child_id"], signal["source_model"], signal["category"]),
+                         ("subagent", "toolu_1", "claude-sonnet-5-5", "frontier_llm"))
+        # The refusal the stream let through already did not end the turn.
+        self.assertEqual(subagent_safety_signal(folder, started_at=time.time() - 60, skip=signal), (None, ""))
+        self.assertEqual(subagent_safety_signal(folder, started_at=time.time() + 600), (None, ""))
 
     def test_wire_event_stops_cli_and_never_delivers_later_success(self):
         for scenario in ("policy-refusal", "policy-child-refusal", "policy-fallback", "policy-child-fallback"):

@@ -398,10 +398,11 @@ class WindowTest(unittest.TestCase):
             write_topic(state, topic_id=LONE, chat_id=CHAT, harness_id="claude")
             butler_settings.save(state, edited(v2(), MON_DAY, op="temp_start", span="2h"))
             ctx = SimpleNamespace(options={}, topic_id=LONE, state_dir=state)
-            self.assertIn(checkpoint.night_auto_rule("standard"), Runs.checkpoint_rules(runs, ctx, job))
+            self.assertEqual(Runs.night_auto_note(runs, ctx, job), checkpoint.night_auto_rule("standard"))
             scope.set_topic(state, LONE, "light", MON_DAY)
-            self.assertIn(checkpoint.night_auto_rule("light"), Runs.checkpoint_rules(runs, ctx, job))
+            self.assertEqual(Runs.night_auto_note(runs, ctx, job), checkpoint.night_auto_rule("light"))
             scope.set_topic(state, LONE, "manual", MON_DAY)
+            self.assertEqual(Runs.night_auto_note(runs, ctx, job), "")
             self.assertNotIn(checkpoint.NIGHT_AUTO_HEAD, Runs.checkpoint_rules(runs, ctx, job))
 
 

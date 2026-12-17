@@ -49,26 +49,38 @@ def _read(path):
     return text, error
 
 
-def read(directory, since):
-    """The subagents of ``directory`` (a session's ``subagents`` folder) whose file changed since ``since``, oldest
-    first: ``{"id", "description", "end", "text"}`` each. [] for anything unreadable."""
+def transcripts(directory, since):
+    """[(path, meta)] of the subagent transcripts in ``directory`` (a session's ``subagents`` folder) whose file changed
+    since ``since``, oldest first, the newest MAX_AGENTS; meta {} where its ``.meta.json`` cannot be read. [] for
+    anything unreadable."""
     try:
         directory = Path(directory)
         paths = [p for p in directory.glob("agent-*.jsonl") if p.stat().st_mtime >= since - MARGIN]
         paths = sorted(paths, key=lambda p: p.stat().st_mtime)[-MAX_AGENTS:]
     except (OSError, TypeError, ValueError):
         return []
+    return [(path, _meta(path)) for path in paths]
+
+
+def tool_use_id(path, meta):
+    """The id of the Agent call that started the subagent of transcript ``path`` (the stream's ``parent_tool_use_id``
+    of its rows), from its meta; the file's name where the meta has none."""
+    return meta["toolUseId"] if isinstance(meta.get("toolUseId"), str) and meta["toolUseId"] else path.stem
+
+
+def read(directory, since):
+    """The subagents of ``directory`` (a session's ``subagents`` folder) whose file changed since ``since``, oldest
+    first: ``{"id", "description", "end", "text"}`` each. [] for anything unreadable."""
     found = []
-    for path in paths:
+    for path, meta in transcripts(directory, since):
         try:
             if path.stat().st_size > MAX_BYTES:
                 continue
-            meta = _meta(path)
             text, error = _read(path)
         except (OSError, ValueError):
             continue
         end = UNFINISHED if meta.get("finished") is not True else FAILED if error else FINISHED
-        ident = meta.get("toolUseId") if isinstance(meta.get("toolUseId"), str) and meta["toolUseId"] else path.stem
+        ident = tool_use_id(path, meta)
         description = meta.get("description") if isinstance(meta.get("description"), str) else ""
         found.append({"id": ident, "description": description.strip()[:120] or "子 Agent", "end": end, "text": text})
     return found

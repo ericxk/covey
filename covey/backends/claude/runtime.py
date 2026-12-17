@@ -17,19 +17,20 @@ import uuid
 
 from covey.backends.claude.argv import stream_argv, subagents_dir, turn_env
 from covey.backends.claude.compaction import compact_before_turn
-from covey.backends.claude.completion import ClaudeReplyState, result_failure
+from covey.backends.claude.completion import ClaudeReplyState, diagnostic_path, result_failure
 from covey.backends.claude.control import ClaudeControl
 from covey.backends.claude.events import ClaudeEventAdapter
 from covey.backends.claude.hooks import TurnHooks
-from covey.backends.claude.policy import tail_safety_signal
+from covey.backends.claude.policy import subagent_safety_signal, tail_safety_signal
 from covey.backends.claude.process import (ClaudeProcess, IMAGE_FRAME, QueueNotes, failure_event, said_words,
-                                           save_transport_details, transport_error, transport_failure_details)
+                                           add_diagnostics, stderr_lines, transport_error, transport_failure_details)
 from covey.backends.claude.sessions import ClaudeSessionStore, claude_projects_root
+from covey.backends.claude.subagent_report import tool_use_id, transcripts
 from covey.core.attachments import MAX_IMAGE_BYTES, read_images
 from covey.core.failure import said_of
 from covey.core.completion import CompletionBudget
 from covey.core.harness import JobCancelled
-from covey.core.model_policy import policy_where, stop_detail, tolerated_line
+from covey.core.model_policy import category_words, policy_where, stop_detail, tolerated_line
 from covey.core.process import device_of
 
 # Seconds the CLI has to exit once its output ends; still running then, the run failed (process_exit).
@@ -306,29 +307,43 @@ def run_stream(backend, request, env):
     finally:
         failure, cleanup, rc = close_stream(request, process, control, emit, flush_events, failure, rc)
     # On mid-stream drop or failed run without a verified reply, inspect the bounded tail of the current turn's JSONL
-    # (<=128 KB / <=64 lines, never crossing into earlier turns) to short-circuit implicit safety-filter drops.
+    # (<=128 KB / <=64 lines, never crossing into earlier turns) to short-circuit implicit safety-filter drops, then the
+    # tails of the subagent transcripts this turn wrote (not the refusal the stream let through already).
     if (not device_of(ctx) and state.session_id and state.policy_event is None and state.candidate is None
             and not request.inputs.cancel_event.is_set()
             and (failure is not None or state.result is None or result_failure(state.result)[0] != "completed")):
         transcript = ClaudeSessionStore(claude_projects_root(child_env)).locate(ctx.workdir, state.session_id)
-        if transcript is not None:
-            signal, token = tail_safety_signal(
-                transcript,
-                min_offset=pre_turn_offset,
-                turn_inputs=state.inputs,
-                started_at=turn_started_at,
-            )
-            if signal is not None:
-                state.policy_event = signal
-                state.policy_detail = f"回答中途被上游内容安全审查拦下（{token}），已立即停止重试"
-                failure = ("cancelled", "policy_" + signal["kind"])
+        signal, token = tail_safety_signal(
+            transcript,
+            min_offset=pre_turn_offset,
+            turn_inputs=state.inputs,
+            started_at=turn_started_at,
+        )
+        directory = subagents_dir(ctx, state.session_id, child_env) if signal is None else None
+        if directory is not None:
+            signal, token = subagent_safety_signal(directory, started_at=turn_started_at, skip=state.policy_tolerated)
+        if signal is not None:
+            state.policy_event = signal
+            words = category_words(signal)
+            if signal["category"] == "unspecified" and token.isupper():
+                words += f"，信号 {token}"  # An implicit drop's own word (PROHIBITED_CONTENT), not an evidence code.
+            state.policy_detail = f"{policy_where(signal['scope'])}回答中途被上游内容安全审查拦下（{words}），已立即停止重试"
+            failure = ("cancelled", "policy_" + signal["kind"])
     result = state.finish(rc, cleanup=cleanup, failure=failure, stopped=stopped)
     if result.is_error and not result.backend_said and result.outcome is not None and result.outcome.status == "failed":
         # No result row said why (a transport failure, an exit): the CLI's stderr or the transport's reason does (T872).
         said = said_of(said_words(process, transport_details, stage, rc))
         if said:
             result = dataclasses.replace(result, backend_said=said)
-    save_transport_details(state, transport_details)
+    if diagnostic_path(ctx, state.run_id).is_file():
+        # The run's private diagnostics (written for one that did not complete, or let a subagent's refusal through): how
+        # the transport failed, the CLI's last stderr lines (a stopped run's too, which the failure log leaves out) and
+        # where this turn's subagent transcripts are, by the Agent call that started each (a refusal's child_id).
+        directory = None if device_of(ctx) else subagents_dir(ctx, state.session_id, child_env)
+        add_diagnostics(state, transport=transport_details,
+                        stderr_tail=stderr_lines(process),
+                        subagent_transcripts={tool_use_id(path, meta): str(path)
+                                              for path, meta in transcripts(directory, turn_started_at)} if directory else {})
     diagnosis = failure_event(result.outcome, transport_details, stage, process, rc)
     if diagnosis is not None:
         emit("backend_failure", diagnosis)

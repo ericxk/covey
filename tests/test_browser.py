@@ -314,8 +314,16 @@ class TurnToolsTest(unittest.TestCase):
         servers = {"bridge_browser": {"command": "/x", "args": [], "env": {}}}
         ctx = self.ctx(options={"mcp_config": {"mcpServers": servers}})
         self.assertNotIn("ENABLE_TOOL_SEARCH", claude_argv.turn_env(ctx, {}))
+        # Beside the Bridge's own tools (which load with the session) they stay behind tool search all the same.
         ctx = self.ctx(options={"mcp_config": {"mcpServers": {**servers, "bridge": {"command": "/b"}}}})
-        self.assertEqual(claude_argv.turn_env(ctx, {})["ENABLE_TOOL_SEARCH"], "false")
+        self.assertNotIn("ENABLE_TOOL_SEARCH", claude_argv.turn_env(ctx, {}))
+        loaded = claude_argv.always_load(ctx.options["mcp_config"]["mcpServers"], {})
+        self.assertNotIn("alwaysLoad", loaded["bridge_browser"])
+        self.assertIs(loaded["bridge"]["alwaysLoad"], True)
+        # A plugin's say as its manifest has it: eager loads with the session, lazy stays behind tool search.
+        loaded = claude_argv.always_load({"pe": {"command": "/e"}, "pl": {"command": "/l"}},
+                                         {"pe": {"eager_hint": "eager"}, "pl": {"eager_hint": "lazy"}})
+        self.assertEqual(loaded, {"pe": {"command": "/e", "alwaysLoad": True}, "pl": {"command": "/l"}})
 
 
 STUB = r'''

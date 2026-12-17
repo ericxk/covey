@@ -16,7 +16,7 @@ from covey.core.result import ExecutionOutcome, MAX_REPLY_BYTES, VerifiedRootRep
 from covey.core.state import write_private_text
 # A result row read alone (its failure, its words): the shape of a one-shot's JSON envelope too, read in the app.
 from covey.core.result_row import claude_words, result_failure
-from covey.backends.claude.policy import policy_signal
+from covey.backends.claude.policy import explanation, identifier, policy_signal, response_of, with_response
 from covey.core.model_policy import same_refusal
 
 TERMINAL_TASK_STATES = frozenset({"completed", "failed", "stopped"})
@@ -25,11 +25,20 @@ TERMINAL_TASK_STATES = frozenset({"completed", "failed", "stopped"})
 # passing server fault (``server_fault``), retried on a shorter ladder (app/turns/auto_retry.py).
 RATE_LIMIT_MASKED = frozenset({"root_failed", "root_incomplete", "output_missing", "process_exit", "settle_timeout"})
 
-MAX_EVIDENCE = 3  # Rows of a limit or fault kept as they came (limit_evidence).
+MAX_EVIDENCE = 3  # Rows of a limit or fault kept as they came (limit_evidence); refusals' words kept (policy_explanations).
 
 
-def save_diagnostic(ctx, run_id, row, status, code, *, cleanup=True, policy_event=None, limit=None):
-    # Never persist the prompt, credentials, tool results or the entire stream.
+def diagnostic_path(ctx, run_id):
+    """Where run ``run_id``'s private diagnostics are (``save_diagnostic``; backends/claude/process.py add_diagnostics)."""
+    return ctx.state_dir / "claude-diagnostics" / (run_id + ".json")
+
+
+def save_diagnostic(ctx, run_id, row, status, code, *, cleanup=True, policy_event=None, limit=None, tolerated=None,
+                    explanations=()):
+    """The run's private diagnostics (0600, never on a card): how it ended, the refusal that stopped it and the one let
+    through before (``tolerated``). The upstream's own words of those refusals (``explanations``) go to a file of their
+    own beside it (``<run id>.explanation.json``): nobody reviewed them, so nothing that reads the diagnostics for a
+    summary picks them up. Never the prompt, credentials, tool results or the entire stream."""
     fields = {
         key: row.get(key)
         for key in ("subtype", "is_error", "terminal_reason", "stop_reason", "api_error_status", "errors")
@@ -38,13 +47,18 @@ def save_diagnostic(ctx, run_id, row, status, code, *, cleanup=True, policy_even
     for key in ("errors",):
         if key in fields:
             fields[key] = str(fields[key])[:8192]
+    path = diagnostic_path(ctx, run_id)
     write_private_text(
-        ctx.state_dir / "claude-diagnostics" / (run_id + ".json"),
+        path,
         json.dumps({"version": 1, "status": status, "error_code": code, **({} if cleanup else {"cleanup_confirmed": False}),
                     **fields, **({"policy_event": policy_event} if policy_event else {}),
+                    **({"policy_tolerated": [tolerated]} if tolerated else {}),
                     # The rows a limit or a fault came as, to see the real format (no secrets: core/limit_reset.py evidence).
                     **({"limit": limit} if limit else {})}, ensure_ascii=False),
     )
+    if explanations:
+        write_private_text(path.with_name(run_id + ".explanation.json"),
+                           json.dumps({"version": 1, "explanations": list(explanations)}, ensure_ascii=False))
 
 
 def final_texts(messages, progress_ids):
@@ -101,6 +115,11 @@ class ClaudeReplyState:
         # policy_detail (core/model_policy.py stop_detail) for the stop's words.
         self.on_policy = on_policy or (lambda signal, tolerated: None)
         self.policy_detail = ""
+        # Each agent's last response ('' the main task's, else its Agent call's id): (response id, model) from its
+        # message_start, for a refusal that names neither (backends/claude/policy.py with_response).
+        self.responses = {}
+        # The upstream's words of each refusal seen (backends/claude/policy.py explanation), for the private diagnostics.
+        self.policy_explanations = []
 
     def invalidate(self):
         self.publish(None)
@@ -116,6 +135,16 @@ class ClaudeReplyState:
         self.rate_limited = self.server_fault = False
         self.account_error = ""
         self.limit_reset, self.limit_evidence = None, []
+
+    def note_explanation(self, signal, words):
+        """Keep the upstream's ``words`` of the refusal ``signal`` (at most MAX_EVIDENCE, one per response)."""
+        if not words or len(self.policy_explanations) >= MAX_EVIDENCE:
+            return
+        if signal["response_id"] and any(item["response_id"] == signal["response_id"] for item in self.policy_explanations):
+            return
+        self.policy_explanations.append({"scope": signal["scope"], "child_id": signal["child_id"],
+                                         "response_id": signal["response_id"], "source_model": signal["source_model"],
+                                         "explanation": words})
 
     def note_limit(self, row, reset=None):
         """Keep what ``row`` (a limit's or a fault's) says: its reset, and the row's format."""
@@ -133,8 +162,17 @@ class ClaudeReplyState:
 
     def accept(self, row):
         if self.session_id and row.get("session_id") == self.session_id and not self.policy_event:
-            signal = policy_signal(row)
-            if signal and not same_refusal(self.policy_tolerated, signal):
+            started = response_of(row)
+            if started is not None:
+                self.responses[started[0]] = started[1:]
+            signal = with_response(policy_signal(row), self.responses.get(identifier(row.get("parent_tool_use_id"))))
+            if signal:
+                self.note_explanation(signal, explanation(row))
+            if signal and same_refusal(self.policy_tolerated, signal):
+                # The refusal let through again (its message after its delta): keep the response and model it names, so
+                # a later refusal of another response of the same subagent is not taken for it.
+                self.policy_tolerated = {key: value or signal[key] for key, value in self.policy_tolerated.items()}
+            elif signal:
                 if signal["scope"] == "subagent" and self.policy_tolerated is None:
                     self.policy_tolerated = signal
                     self.on_policy(signal, True)
@@ -334,11 +372,13 @@ class ClaudeReplyState:
                 if "stopped" in unsettled
                 else "child_unknown"
             )
-        if status != "completed":
-            # Diagnostics are an aid; failing to write them must not lose the outcome or a saved reply.
+        if status != "completed" or self.policy_tolerated:
+            # Diagnostics are an aid; failing to write them must not lose the outcome or a saved reply. A turn that
+            # completed after a subagent's refusal was let through has them too: where it was refused, on which model.
             with contextlib.suppress(OSError):
                 save_diagnostic(self.ctx, self.run_id, self.result, status, code, cleanup=cleanup, policy_event=self.policy_event,
-                                limit=self.limit_fields())
+                                limit=self.limit_fields(), tolerated=self.policy_tolerated,
+                                explanations=self.policy_explanations)
         outcome = ExecutionOutcome(
             status,
             code,

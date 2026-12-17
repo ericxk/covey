@@ -11,10 +11,12 @@ is skipped (gists are written while 整理专项 is on, COVEY_PROJECT_TIDY). The
 workspace within DAYS, newest first; each gist is cut to its essence and goal. Nothing is written; nothing raises into
 the turn.
 
-Whose topics (``scope``): a topic in a project reads the other topics of the same project (any workspace); a topic that
-started in the home (``home_start``) reads only those that used one of the repositories it works with (``repos``: named
-for it or written, core/topic_repos.py works_with; one its steps only read counts on neither side), none when it has
-none, so the home's root never mixes topics together; any other topic reads its workspace's, as before.
+Whose topics (``scope``): a topic in a project reads the other topics of the same project (any workspace), under the
+project's name; a topic that started in the home (``home_start``) reads only those that used one of the repositories it
+works with (``repos``: named for it or written, core/topic_repos.py works_with; one its steps only read counts on neither
+side), none when it has none, so the home's root never mixes topics together; any other topic reads its workspace's.
+Neither of the last two reads a topic of a project: what a project's topics are busy with stays in the project, even
+when an ordinary topic shares its workspace or a repository with them.
 """
 from __future__ import annotations
 
@@ -89,29 +91,36 @@ def _data(state_dir, topic_id) -> dict:
 
 
 def scope(state_dir, topic_id, workspace):
-    """(name, keep) the topic reads by: ``keep`` is None for the workspace's topics, else a ``keep(topic, record)`` for
-    ``recent``; keep False (never) with a name '' when there is nothing to read (see the module's docstring)."""
+    """(where, keep) the topic reads by: ``where`` names whose topics they are in the block's head (工作区 x, 专项「y」,
+    用到 z 的), ``keep(topic, record)`` says which ``recent`` reads; keep False (never) with a ``where`` '' when there is
+    nothing to read (see the module's docstring)."""
+    state = Path(state_dir)
     data = _data(state_dir, topic_id)
-    found = projects.topic_project(Path(state_dir), topic_id) if topic_id else None
+    found = projects.topic_project(state, topic_id) if topic_id else None
     if found is not None and found.role == projects.MEMBER and projects.enabled():
+        name = str(projects.read_record(state, found.id, readonly=True).get("name") or "").strip()
 
         def same_project(other, record):
-            there = projects.topic_project(Path(state_dir), other)
+            there = projects.topic_project(state, other)
             return there is not None and there.id == found.id
-        return workspace, same_project
+        return (f"专项「{name}」" if name else "这个专项"), same_project
     if not home_start(data):
-        return workspace, None
+
+        def ordinary(other, record):
+            return record.get("workspace_name") == workspace and projects.topic_project(state, other) is None
+        return f"工作区 {workspace} ", ordinary
     own = [repo for repo in of_topic(data) if works_with(repo)]  # Not one its steps only read.
     mine = {repo_of(repo.path) for repo in own} - {""}
     if not mine:
         return "", False
-    name = "、".join(dict.fromkeys(repo.name for repo in own))
 
     def used(other, record):
+        if projects.topic_project(state, other) is not None:
+            return False
         theirs = ({repo_of(repo.path) for repo in of_topic(_data(state_dir, other)) if works_with(repo)}
                   | {repo_of(record.get("workdir"))})
         return bool(mine & theirs)
-    return name, used
+    return f"用到 {'、'.join(dict.fromkeys(repo.name for repo in own))} 的", used
 
 
 def lines(state_dir, found) -> list:
@@ -135,10 +144,10 @@ def block(ctx, job, *, owner_turn) -> str:
         if (not limit or job is None or not ctx.workspace_name or not chat or proxy_topic(ctx)
                 or is_butler_topic(topic_id, chat) or not owner_turn()):
             return ""
-        name, keep = scope(ctx.state_dir, topic_id, ctx.workspace_name)
+        where, keep = scope(ctx.state_dir, topic_id, ctx.workspace_name)
         if keep is False:
             return ""
         found = recent(ctx.state_dir, chat, ctx.workspace_name, topic_id, limit, keep=keep)
-        return workspace_gists_block(name, lines(ctx.state_dir, found))
+        return workspace_gists_block(where, lines(ctx.state_dir, found))
     except Exception:  # noqa: BLE001 - the turn goes on without it
         return ""

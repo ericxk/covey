@@ -38,7 +38,7 @@ from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.attachments import TOPIC_ROOT_HEAD, drop_topic_root, encoded_size, fit_images, native_image_attachments
 from covey.core import agy_tools, autonomy_scope, browser_client, butler_settings, context_breakdown, criteria, devices, gateways, job_archive, night_auto_advance, plugin_inject, quota_hold, reply_check, topic_first, turn_source, turn_words
 from covey.core.checkpoint import (BUTLER_CHECKPOINT_RULE, LEAD_RULE, TOPIC_GIST_RULE, ask_from_reply, audit_recovery,
-                                            checkpoint_note, checkpoint_rules, gist_note, images_note, needs_owner,
+                                            checkpoint_note, checkpoint_rules, gist_note, images_note, needs_owner, night_auto_rule,
                                             normalize_questions, question_summary, read_checkpoint, release_user_wait)
 from covey.core import gates
 from covey.core.harness import (CONSULT, COORDINATOR, EXTERNAL, LEAD, TOOL_LIMIT, BridgeContext, JobCancelled, RunCallbacks, RunInputs, RunRequest, RunResult,
@@ -223,7 +223,6 @@ class Runs:
         # command line to look the memory up or reach a device (its Bridge tools do both).
         remember = not is_lead and knowledge_turn.remembers(ctx, job, owner_turn=owner)
         memory_text = memory_turn.block(ctx, job, owner_turn=owner, lead=is_lead)
-        memory_fix = not is_lead and memory_turn.fix_rule(ctx, job, owner)
         gists = (
             workspace_gists.block(ctx, job, owner_turn=owner)
             if fresh and not home_turn.light_topic(ctx)
@@ -248,7 +247,6 @@ class Runs:
                 ),
                 *((gists,) if gists else ()),
                 *((REMEMBER_RULE,) if remember else ()),
-                *((MEMORY_FIX_RULE,) if memory_fix else ()),
             )
             return external_agent_rules(
                 self.harness.spec.prompt_agent_name,
@@ -271,7 +269,6 @@ class Runs:
             knowledge_text=knowledge_text,
             remember=remember,
             memory_text=memory_text,
-            memory_fix=memory_fix,
             proxy=proxy_topic(ctx),
             gists=gists,
             checkpoint=checkpoint,
@@ -362,26 +359,35 @@ class Runs:
         owner's words are about an image (``_images_note``): the same text every turn, so the rules' version holds
         (app/memory/rules_sent.py; it used to follow what the topic's earlier turns did). A topic's, with 话题优先 on
         (core/topic_first.py), is its version of the contract (core/checkpoint.py TOPIC_FIRST_RULES), at the system level
-        and in a resumed turn's message alike."""
+        and in a resumed turn's message alike. Nothing in it follows the clock or the owner's words: 托管's rule is the
+        turn's tail's (``night_auto_note``)."""
         if ctx.options.get(TOOL_LIMIT) == CONSULT:
             return collab_channel.RULES  # A 协作 ask: no checkpoint at all (app/turns/tool_limits.py CONSULT).
         if self.lead_turn(ctx, job):
             return LEAD_RULE  # A lead's turn: no checkpoint; its two tools say what it asks and tells.
         if self.slim(ctx, job):
             return BUTLER_CHECKPOINT_RULE
-        # 托管 may take the topic's cards (core/night_auto_advance.py ``on``, its 范围 core/autonomy_scope.py ``reach``): the turn is
-        # told how a question may say it can go on by itself, at the level it would.
+        if home_turn.light_topic(ctx):
+            # 轻量档 (app/turns/home_turn.py light): a quick read-only check has no steps and no image rule (its message
+            # carries that one when the owner's words are about an image, ``_images_note``); the same text every turn.
+            return checkpoint_rules(steps=False, images=False, topic_first=topic_first.enabled())
+        if not resumed or job is None:
+            return checkpoint_rules(topic_first=topic_first.enabled())
+        return checkpoint_rules(images=False, topic_first=topic_first.enabled())
+
+    def night_auto_note(self, ctx: BridgeContext, job: ReplyJob | None) -> str:
+        """托管's rule for ``job``'s topic turn (core/checkpoint.py night_auto_rule) while 托管 may take its cards
+        (core/night_auto_advance.py ``on``, its 范围 core/autonomy_scope.py ``reach``): how a question may say it can go on
+        by itself, at the level it would; '' otherwise, and for the turns ``checkpoint_rules`` gives no topic contract.
+        It follows the clock (托管时段 starts and ends) and the topic's level, so it is in the turn's tail, never in the
+        rules: there it changed their version, and a session with the rules at the system level was told them again."""
+        if ctx.options.get(TOOL_LIMIT) == CONSULT or self.lead_turn(ctx, job) or self.slim(ctx, job):
+            return ""
         settings = butler_settings.load(ctx.state_dir)
         scope = autonomy_scope.reach(ctx.state_dir, (job.topic_id if job is not None else "") or ctx.topic_id,
                                      night_auto_advance.autonomy_of(settings))
         night_auto = night_auto_advance.on(settings, time.time(), scope)
-        if home_turn.light_topic(ctx):
-            # 轻量档 (app/turns/home_turn.py light): a quick read-only check has no steps and no image rule (its message
-            # carries that one when the owner's words are about an image, ``_images_note``); the same text every turn.
-            return checkpoint_rules(steps=False, images=False, topic_first=topic_first.enabled(), night_auto=night_auto)
-        if not resumed or job is None:
-            return checkpoint_rules(topic_first=topic_first.enabled(), night_auto=night_auto)
-        return checkpoint_rules(images=False, topic_first=topic_first.enabled(), night_auto=night_auto)
+        return night_auto_rule(*night_auto) if night_auto else ""
 
     def principles(self, ctx: BridgeContext, job: ReplyJob | None) -> str:
         """The owner's principles block for ``job``'s turn (core/principles.py): ctx's workspace's always (the
@@ -992,7 +998,6 @@ class Runs:
             knowledge_text = knowledge_turn.block(ctx, job, owner_turn=owner, resumed=True)
             remember = not is_lead and knowledge_turn.remembers(ctx, job, owner_turn=owner)  # As ``_rules_text``.
             memory_text = memory_turn.block(ctx, job, owner_turn=owner, lead=is_lead)
-            memory_fix = not is_lead and memory_turn.fix_rule(ctx, job, owner)
             # The backend's constraints of this turn, and the 主目录段 as
             # the rules have it: a topic from the home keeps its repo map and the rules of working from it (T900 W0-4).
             where = home_section(ctx.workspace_name, ctx.workdir, ctx.device, ctx.remote_workdir,
@@ -1007,8 +1012,7 @@ class Runs:
                 + ("\n\n" + principles if principles else "")
                 + ("\n\n" + project if project else "")
                 + ("\n\n" + knowledge_text if knowledge_text else "")
-                + "\n\n" + self.checkpoint_rules(ctx, job, resumed=True) + ("\n\n" + REMEMBER_RULE if remember else "")
-                + ("\n\n" + MEMORY_FIX_RULE if memory_fix else ""))
+                + "\n\n" + self.checkpoint_rules(ctx, job, resumed=True) + ("\n\n" + REMEMBER_RULE if remember else ""))
         return prompt
 
     def _rules_plan(self, ctx: BridgeContext, job: ReplyJob, session_id: str | None, rules: str,
@@ -1082,13 +1086,20 @@ class Runs:
 
     def _turn_tail(self, ctx: BridgeContext, job: ReplyJob) -> str:
         """The turn's dynamic block (app/prompts.py turn_tail): the memory's (app/memory/memory_turn.py tail), the repositories'
-        (app/turns/repos_turn.py tail) and the Feishu docs bound as its notes (app/prompts.py note_docs_block); none in a
-        代答 topic. '' while all are empty, as before the overhaul."""
+        (app/turns/repos_turn.py tail), the Feishu docs bound as its notes (app/prompts.py note_docs_block), 托管's rule
+        (``night_auto_note``) and the memory correction rule (app/prompts.py MEMORY_FIX_RULE, only when the owner's words
+        of this turn hold one of its trigger words: app/memory/memory_turn.py fix_rule); none in a 代答 topic. The last two
+        came and went with the clock and the owner's words inside the rules, changing their version from turn to turn
+        (app/memory/rules_sent.py), so they are here. '' while all are empty, as before the overhaul."""
         if proxy_topic(ctx):
             return ""
         topic = str(getattr(job, "topic_id", "") or ctx.topic_id or "")
-        return turn_tail(memory_turn.tail(ctx, job, lambda: self.owner_turn(ctx, job), lead=self.lead_turn(ctx, job)),
-                         repos_turn.tail(ctx, job), note_docs_block(ctx.state_dir, topic))
+        owner = lambda: self.owner_turn(ctx, job)  # noqa: E731
+        lead = self.lead_turn(ctx, job)
+        memory_fix = not lead and memory_turn.fix_rule(ctx, job, owner)
+        return turn_tail(memory_turn.tail(ctx, job, owner, lead=lead),
+                         repos_turn.tail(ctx, job), note_docs_block(ctx.state_dir, topic), self.night_auto_note(ctx, job),
+                         MEMORY_FIX_RULE if memory_fix else "")
 
     def _dead_subagents(self, ctx: BridgeContext, job: ReplyJob) -> dict | None:
         """What the subagents of the topic's last ended task delivered (app/turns/subagent_recovery.py), when that task failed

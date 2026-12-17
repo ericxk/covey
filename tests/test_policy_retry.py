@@ -234,8 +234,8 @@ class PolicyRetryTest(UnifiedCase):
         self.tick(self.stopped())
         self.run_queued(None)
         (refused, *_), (retried, *_) = self.backend.calls
-        light = {subagents.MODEL_ENV: subagents.LIGHT}  # As the Bridge's own environment might have it.
-        self.assertEqual(claude_argv.turn_env(refused, {})[subagents.MODEL_ENV], subagents.LIGHT)
+        light = {subagents.MODEL_ENV: 'sonnet'}  # As the Bridge's own environment might have it.
+        self.assertNotIn(subagents.MODEL_ENV, claude_argv.turn_env(refused, {}))  # The refused turn's on its own model.
         self.assertEqual(claude_argv.turn_env(retried, light)[subagents.MODEL_ENV], 'claude-opus-4-8')
         # No Haiku Explore in the retry: the built-in one follows the model above; the refused turn had it.
         wrapper = SimpleNamespace(wrap_argv=lambda argv, ctx: argv)

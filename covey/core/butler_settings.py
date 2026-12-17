@@ -31,8 +31,9 @@ SCHEMA = 1
 COMPACT_TOKENS = 200_000
 RUN_MODES = ("direct", "worktree")  # core/workspaces.py RUN_MODES: 原目录, 独立 worktree.
 # Which models Claude Code's subagents run on, in every Claude Code turn the Bridge starts (topics and the butler
-# ; backends/claude/subagents.py): "light" Sonnet, with a read-only Explore on Haiku; "same" Claude Code's own
-# way (each on the turn's model). Bot-wide, under 更多 on the 设置 card's 配置; missing or unknown reads as "light".
+# ; backends/claude/subagents.py): "light" a read-only Explore on Haiku, every other subagent on the turn's model; "same"
+# Claude Code's own way (each on the turn's model). Bot-wide, under 更多 on the 设置 card's 配置; missing or unknown reads
+# as "light". The stored "light" keeps its name: what it means changed, not what files say.
 SUBAGENTS = ("light", "same")
 DIGEST_DEFAULT = "09:30,21:30"
 DIGEST_MAX = 6

@@ -966,9 +966,33 @@ class ClaudeAlignmentTests(unittest.TestCase):
                 self.assertIn(" · Count files · 做完 · ", TraceView(trace.snapshot()).agent_element("a1")["header"]["title"]["content"])
 
 
+class ClaudeSubagentTranscriptRefusalTests(unittest.TestCase):
+    """A turn that failed with no refusal in its stream: one of its subagents' transcripts may say why."""
+    setUp, run_native = ClaudeAlignmentTests.setUp, ClaudeAlignmentTests.run_native
+
+    def test_a_refusal_in_a_subagent_transcript_stops_the_turn_in_words(self):
+        folder = self.root / "subagents"
+        folder.mkdir()
+        transcript = folder / "agent-a9.jsonl"
+        refused = {"type": "assistant", "message": {"id": "msg-9", "model": "claude-sonnet-5-5", "stop_reason": "refusal",
+                                                    "stop_details": {"type": "refusal", "category": "frontier_llm"},
+                                                    "content": []}}
+        transcript.write_text(json.dumps({"type": "user", "message": {"content": "go"}}) + "\n" + json.dumps(refused) + "\n")
+        (folder / "agent-a9.meta.json").write_text(json.dumps({"toolUseId": "toolu_9"}))
+        later = time.time() + 600  # Written by this turn, however slowly the fake CLI starts.
+        os.utime(transcript, (later, later))
+        with mock.patch.object(runtime, "subagents_dir", return_value=folder):
+            answer = self.run_native("errors")
+        self.assertEqual(answer.outcome.error_code, "policy_refusal")
+        self.assertIn("一个子代理回答中途被上游内容安全审查拦下（前沿模型类，被拦模型 Sonnet 5.5）", answer.failure_detail)
+        saved = json.loads((self.ctx.state_dir / "claude-diagnostics" / (RUN + ".json")).read_text())
+        self.assertEqual(saved["policy_event"]["child_id"], "toolu_9")
+        self.assertEqual(saved["subagent_transcripts"], {"toolu_9": str(transcript)})
+
+
 class ClaudeSubagentTests(unittest.TestCase):
-    """Every turn's claude runs its subagents on Sonnet and Explore on Haiku unless main-thread.json says "same"
-    (backends/claude/subagents.py)."""
+    """Every turn's claude runs its Explore on Haiku and every other subagent on the turn's model unless main-thread.json
+    says "same" (backends/claude/subagents.py)."""
     setUp, run_native = ClaudeAlignmentTests.setUp, ClaudeAlignmentTests.run_native
 
     def spawned(self, **options):
@@ -989,9 +1013,10 @@ class ClaudeSubagentTests(unittest.TestCase):
     def explore(self, argv):
         return json.loads(argv[argv.index("--agents") + 1]) if "--agents" in argv else None
 
-    def test_a_topic_turn_gets_sonnet_subagents_and_a_haiku_explore_by_default(self):
+    def test_a_topic_turn_gets_a_haiku_explore_and_its_other_subagents_on_its_model_by_default(self):
+        # general-purpose (and a subagent it starts) on Sonnet was refused far more often than on the turn's model.
         for argv, env in self.spawned():
-            self.assertEqual(env[subagents.MODEL_ENV], "sonnet")
+            self.assertNotIn(subagents.MODEL_ENV, env)
             explore = self.explore(argv)["Explore"]
             self.assertEqual(explore["model"], "haiku")
             self.assertEqual(explore["tools"], ["Read", "Grep", "Glob", "Bash"])
@@ -1003,13 +1028,14 @@ class ClaudeSubagentTests(unittest.TestCase):
             self.assertNotIn(subagents.MODEL_ENV, env)
             self.assertNotIn("--agents", argv)
 
-    def test_a_turn_on_haiku_keeps_its_subagents_on_haiku(self):
-        self.ctx = dataclasses.replace(self.ctx, model="haiku")
-        for argv, env in self.spawned():
-            self.assertNotIn(subagents.MODEL_ENV, env)
-            self.assertEqual(self.explore(argv)["Explore"]["model"], "haiku")
-        self.ctx = dataclasses.replace(self.ctx, model="sonnet")
-        self.assertEqual(self.spawned()[0][1][subagents.MODEL_ENV], "sonnet")
+    def test_the_setting_moves_no_subagent_whatever_the_turns_model(self):
+        for model in ("haiku", "sonnet", "claude-opus-5-5"):
+            self.ctx = dataclasses.replace(self.ctx, model=model)
+            for argv, env in self.spawned():
+                self.assertNotIn(subagents.MODEL_ENV, env)
+                self.assertEqual(self.explore(argv)["Explore"]["model"], "haiku")
+        # The Bridge's own environment's value goes through, as with "same": the setting no longer sets one.
+        self.assertEqual(claude_argv.turn_env(self.ctx, {subagents.MODEL_ENV: "opus"})[subagents.MODEL_ENV], "opus")
 
     def test_the_options_override_the_setting_for_the_subagents_model(self):
         # "light": the retry model for every subagent, and no Haiku Explore (the built-in one follows the variable).
@@ -1042,9 +1068,9 @@ class ClaudeSubagentTests(unittest.TestCase):
         argv = claude_argv.stream_argv(backend, empty_ctx)
         self.assertEqual((argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]),
                          ("claude-opus-5-5", "high"))
-        # Subagents "light" semantics remain intact (Sonnet subagents + Haiku Explore) alongside explicit main model/effort.
+        # Subagents "light" semantics remain intact (Haiku Explore, the rest on the turn's model) alongside explicit main model/effort.
         self.assertEqual(self.explore(argv)["Explore"]["model"], "haiku")
-        self.assertEqual(claude_argv.turn_env(empty_ctx, {})[subagents.MODEL_ENV], "sonnet")
+        self.assertNotIn(subagents.MODEL_ENV, claude_argv.turn_env(empty_ctx, {}))
 
         # 2. Live catalog validation in normalize_model_settings & ModelSettings.prepare_submission_context.
         live_catalog = {

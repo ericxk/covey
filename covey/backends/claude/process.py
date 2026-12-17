@@ -6,6 +6,7 @@ from __future__ import annotations
 import collections
 import contextlib
 import json
+import logging
 import os
 import queue
 import re
@@ -15,6 +16,7 @@ import threading
 import time
 import uuid
 
+from covey.backends.claude.completion import diagnostic_path
 from covey.core import turn_outcome
 from covey.core.harness import JobCancelled
 from covey.core.process import (cleanup_group, deadline, device_of, expired, kill_group, process_identity, spawn_process,
@@ -23,6 +25,7 @@ from covey.core.protocol import queue_note
 from covey.core.stdio_process import StdioProcess, keep_lines
 
 
+LOG = logging.getLogger(__name__)
 STDERR_LINES = 40  # The CLI's last lines of stderr kept for the failure log (``ClaudeProcess.stderr_tail``).
 STDERR_LINE_CHARS = 400
 CLOSE_GRACE = 3  # Seconds the CLI's group gets after SIGTERM, then after SIGKILL, once the turn closes it.
@@ -165,6 +168,12 @@ def transport_failure_details(error, stage, process):
     return result
 
 
+def stderr_lines(process) -> list:
+    """The CLI's last lines of stderr ``process`` kept (``ClaudeProcess.stderr_tail``, credentials hidden); [] for none."""
+    tail = getattr(process, "stderr_tail", None)
+    return [str(line) for line in tail] if isinstance(tail, (collections.deque, list, tuple)) else []
+
+
 def failure_event(outcome, details, stage, process, rc):
     """The ``backend_failure`` event's data for a run that did not complete (core/protocol.py): what failed and how the CLI
     ended, for the Bridge's log; None for a run that completed or was stopped. ``details``: ``transport_failure_details``
@@ -173,9 +182,7 @@ def failure_event(outcome, details, stage, process, rc):
     prompt."""
     if outcome is None or outcome.status in ("completed", "cancelled"):
         return None
-    tail = getattr(process, "stderr_tail", None)
-    return turn_outcome.failure_data(outcome.status, outcome.error_code, stage, rc=rc,
-                                     stderr=tail if isinstance(tail, (collections.deque, list, tuple)) else (),
+    return turn_outcome.failure_data(outcome.status, outcome.error_code, stage, rc=rc, stderr=stderr_lines(process),
                                      **{key: value for key, value in (details or {}).items() if key != "stage"})
 
 
@@ -190,9 +197,7 @@ def said_words(process, details, stage, rc) -> str:
     """What the CLI said of a run that ended with no result row (RunResult.backend_said, before core/failure.py said_of):
     its last stderr line that names a failure (KEY_LINE), else its last one; with none, the transport's reason, stage
     and exit code (``transport_failure_details``); "" when nothing is known."""
-    tail = getattr(process, "stderr_tail", None)
-    lines = [str(line).strip() for line in (tail if isinstance(tail, (collections.deque, list, tuple)) else ())
-             if str(line).strip()]
+    lines = [line.strip() for line in stderr_lines(process) if line.strip()]
     found = next((line for line in reversed(lines) if KEY_LINE.search(line)), lines[-1] if lines else "")
     if found:
         return found
@@ -203,23 +208,25 @@ def said_words(process, details, stage, rc) -> str:
     return "，".join(part for part in parts if part) if details or type(code) is int and code else ""
 
 
-def save_transport_details(state, details):
-    """Add ``details`` to the run's diagnostics. Only a diagnosis: failing to save them never changes
-    how the run ended (it would have turned a transport failure into the job's own exception)."""
-    if not details:
+def add_diagnostics(state, **fields):
+    """Add ``fields`` (those not empty) to the run's diagnostics (backends/claude/completion.py save_diagnostic) when it has
+    them. Only a diagnosis: failing to save them never changes how the run ended (it would have turned a transport
+    failure into the job's own exception)."""
+    fields = {key: value for key, value in fields.items() if value}
+    if not fields:
         return
     from covey.core.state import write_private_text
-    path = state.ctx.state_dir / "claude-diagnostics" / (state.run_id + ".json")
+    path = diagnostic_path(state.ctx, state.run_id)
     try:
         if not path.is_file():
             return
         data = json.loads(path.read_text())
         if not isinstance(data, dict):
             return
-        data["transport"] = details
+        data.update(fields)
         write_private_text(path, json.dumps(data, ensure_ascii=False))
-    except (OSError, ValueError, TypeError):
-        pass
+    except (OSError, ValueError, TypeError) as exc:
+        LOG.warning("claude diagnostics of run %s not completed: %s", state.run_id, type(exc).__name__)
 
 
 class ClaudeProcess(StdioProcess):

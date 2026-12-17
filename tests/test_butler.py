@@ -1399,15 +1399,19 @@ class TurnTest(ButlerUnifiedCase):
         ctx = app.harness.context
         ctx = type(ctx)(**{**ctx.__dict__, 'options': {**ctx.options, 'mcp_config': config}})
         argv = stream_argv(app.backend, ctx)
-        self.assertEqual(json.loads(argv[argv.index('--mcp-config') + 1]), config)
+        # The Bridge's tools load with the session (alwaysLoad), not through tool search.
+        self.assertEqual(json.loads(argv[argv.index('--mcp-config') + 1]),
+                         {**config, 'mcpServers': {name: {**server, 'alwaysLoad': True}
+                                                   for name, server in config['mcpServers'].items()}})
         self.assertEqual(argv[argv.index('--allowedTools') + 1], 'mcp__bridge')
         self.assertNotIn('--strict-mcp-config', argv)
 
-    def test_only_the_butlers_turn_loads_its_tools_without_tool_search(self):
+    def test_no_turn_turns_tool_search_off_for_the_whole_process(self):
+        # The butler's tools say alwaysLoad themselves (backends/claude/argv.py always_load): tool search stays on for the rest.
         plain = turn_env(SimpleNamespace(options={}), {'PATH': '/bin'})
         main = turn_env(SimpleNamespace(options={'mcp_config': {'mcpServers': {'bridge': {}}}}), {'PATH': '/bin'})
         self.assertNotIn('ENABLE_TOOL_SEARCH', plain)
-        self.assertEqual(main['ENABLE_TOOL_SEARCH'], 'false')
+        self.assertNotIn('ENABLE_TOOL_SEARCH', main)
         self.assertEqual(plain['CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS'], main['CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS'])
 
     def test_a_whole_turn_sends_the_rules_and_the_tools_to_the_backend(self):
@@ -1426,7 +1430,7 @@ class TurnTest(ButlerUnifiedCase):
         self.assertIn('hello', request.prompt)
         self.assertIn(butler.MCP_SERVER, request.context.options['mcp_config']['mcpServers'])
 
-    def test_a_butler_turn_runs_its_subagents_light_unless_the_setting_says_same(self):
+    def test_a_butler_turn_runs_explore_on_haiku_unless_the_setting_says_same(self):
         self.send('om_1', 'hello')
         job = self.job_of('om_1')
         app = self.app.apps['claude']
@@ -1437,7 +1441,8 @@ class TurnTest(ButlerUnifiedCase):
         ctx = run.call_args.args[0].context
         argv = stream_argv(app.backend, ctx)
         self.assertEqual(json.loads(argv[argv.index('--agents') + 1])['Explore']['model'], 'haiku')
-        self.assertEqual(turn_env(ctx, {'PATH': '/bin'})['CLAUDE_CODE_SUBAGENT_MODEL'], 'sonnet')
+        # Every other subagent stays on the turn's model: nothing moves it to Sonnet.
+        self.assertNotIn('CLAUDE_CODE_SUBAGENT_MODEL', turn_env(ctx, {'PATH': '/bin'}))
         butler_settings.update(ctx.state_dir, subagents='same')
         self.assertNotIn('--agents', stream_argv(app.backend, ctx))
         self.assertNotIn('CLAUDE_CODE_SUBAGENT_MODEL', turn_env(ctx, {'PATH': '/bin'}))

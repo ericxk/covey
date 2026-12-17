@@ -328,11 +328,15 @@ class TurnTest(TurnCase):
         self.enterContext(mock.patch.object(memory_turn, "learner_reads", return_value=False))
         runs = self.app().runs
         quiet_job, said = self.job("帮我检查代码"), self.job("以后别再先问我侧重点了")
-        self.assertNotIn(MEMORY_FIX_RULE, runs.bridge_rules(self.ctx, quiet_job))
+        self.assertNotIn(MEMORY_FIX_RULE, runs._turn_tail(self.ctx, quiet_job))
+        # The rules are the same whatever the owner said (one version, one cached prefix); the rule is the tail's.
         rules = runs.bridge_rules(self.ctx, said)
-        self.assertTrue(rules.endswith(checkpoint_rules() + "\n\n" + MEMORY_FIX_RULE))
+        self.assertEqual(rules, runs.bridge_rules(self.ctx, quiet_job))
+        self.assertNotIn(MEMORY_FIX_RULE, rules)
+        self.assertTrue(rules.endswith(checkpoint_rules()))
+        self.assertTrue(runs._turn_tail(self.ctx, said).endswith("\n\n" + MEMORY_FIX_RULE))
         resumed = runs._with_rules(self.ctx, said, "MSG", rules, system=False, fresh=False, rules_session=False)
-        self.assertTrue(resumed.endswith(MEMORY_FIX_RULE))
+        self.assertNotIn(MEMORY_FIX_RULE, resumed)
         butler_job = self.job("以后别再问", topic="butler-x")
         with mock.patch.object(memory_turn, "is_butler_topic", return_value=True):
             self.assertFalse(memory_turn.fix_rule(self.ctx, butler_job, lambda: True))

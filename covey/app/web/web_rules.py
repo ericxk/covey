@@ -309,7 +309,7 @@ def assist_pick(saved, picked, choices):
 
 
 def _native_claude(model):
-    """Whether ``model`` on Claude Code runs on Anthropic's own tiers (where Sonnet/Haiku subagents apply),
+    """Whether ``model`` on Claude Code runs on Anthropic's own tiers (where a Haiku Explore applies),
     rather than an external prefixed provider."""
     if not model:
         return True
@@ -326,11 +326,11 @@ class SettingsRules:
         self.topics = topics
 
     def claude_used(self, ctx, settings, choices, chat=''):
-        """Whether 子 Agent (bot-wide, only native Claude Code models have Sonnet/Haiku subagents:
+        """Whether 子 Agent (bot-wide, only native Claude Code models have a Haiku Explore:
         backends/claude/subagents.py) is worth a row on 配置: the butler and the leads run on a native
         Claude Code model (``settings`` drawn, app/butler_harness.py), or a new topic does (its own Harness/model
         or, empty, the one it resolves to now). External prefixed providers (whose turns pin subagents to the
-        turn's own model rather than Sonnet/Haiku) do not show it. True when the new topic's cannot be told."""
+        turn's own model rather than Haiku) do not show it. True when the new topic's cannot be told."""
         if (butler.enabled() or projects.enabled()) and settings.butler_harness == CLAUDE and _native_claude(settings.model):
             return True
         defaults = settings.topic_defaults

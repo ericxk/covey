@@ -25,8 +25,20 @@ def category_name(category):
     return CATEGORY_NAMES.get(category, category)
 
 
+def model_words(model_id):
+    """A policy event's model as people read it: claude-sonnet-5-5 → Sonnet 5.5, claude-opus-4-8 → Opus 4.8 (standard
+    library only, so not core/model_names.py)."""
+    words = re.sub(r"(?<=\d)-(?=\d\b)", ".", model_id.removeprefix("claude-")).split("-")
+    return " ".join(word[:1].upper() + word[1:] for word in words if word)
+
+
 def category_words(event):
-    return category_name(event.get("category"))
+    """``event``'s category in words and, for a refusal that names the model refused, that model: 前沿模型类，被拦模型
+    Sonnet 5.5. The model a subagent ran on is not always the turn's (a setting or a gateway may move it), and the stop
+    said only the category."""
+    words = category_name(event.get("category"))
+    refused = event.get("source_model") if event.get("kind") == "refusal" else ""
+    return f"{words}，被拦模型 {model_words(refused)}" if refused else words
 
 
 def policy_where(scope, name="", doing=""):
@@ -57,7 +69,10 @@ def stop_detail(event, where, earlier=""):
 
 def same_refusal(seen, event):
     """Whether ``event`` is the refusal ``seen`` again (one refusal comes as a stream delta and as its message): a
-    subagent's, of the same subagent, and the same response where both name one."""
+    subagent's, of the same subagent, and the same response where both name one. One that names none matches any
+    response of that subagent: the stream fills the id in from the response's start (backends/claude/policy.py
+    with_response) and keeps the one a later row names (backends/claude/completion.py), so a later refusal of
+    another response is not taken for this one."""
     return (isinstance(seen, dict) and isinstance(event, dict) and seen.get("scope") == event.get("scope") == "subagent"
             and seen.get("child_id") == event.get("child_id")
             and (not seen.get("response_id") or not event.get("response_id") or seen["response_id"] == event["response_id"]))

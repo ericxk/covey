@@ -676,14 +676,15 @@ def memory_tail_block(decisions=(), notes=(), listed=(), *, numbers=None, projec
     return "\n".join(lines)
 
 # COVEY_WORKSPACE_GISTS (app/launch/workspace_gists.py): a new topic's rules carry the 话题要点 of the workspace's last topics.
-WORKSPACE_GISTS_HEAD = ("工作区 {name} 最近几个话题的要点（只是背景：和这次的事有关时参考，无关就不管；"
+WORKSPACE_GISTS_HEAD = ("{where}最近几个话题的要点（只是背景：和这次的事有关时参考，无关就不管；"
                         "要细节去那个话题看，不要当成用户这一轮的要求）：")
 
 
-def workspace_gists_block(workspace_name: str, lines) -> str:
-    """The gists of the workspace's recent topics, a line each (app/launch/workspace_gists.py lines); '' with none."""
+def workspace_gists_block(where: str, lines) -> str:
+    """The gists of recent topics, a line each (app/launch/workspace_gists.py lines), under a head naming whose they are
+    (``where``: 工作区 x, 专项「y」, 用到 z 的; app/launch/workspace_gists.py scope); '' with none."""
     lines = list(lines)
-    return "\n".join([WORKSPACE_GISTS_HEAD.format(name=workspace_name), *lines]) if lines else ""
+    return "\n".join([WORKSPACE_GISTS_HEAD.format(where=where), *lines]) if lines else ""
 
 
 def external_agent_rules(
@@ -710,7 +711,7 @@ def external_agent_rules(
     return "\n\n".join((head, where, *(part for part in sections if part), body))
 
 
-def bridge_rules(
+def bridge_rules(  # taste: ignore[TASTE019] keyword-only sections of the rules, long over 10; this change takes one away
     *,
     backend_name: str,
     workspace_name: str,
@@ -724,7 +725,6 @@ def bridge_rules(
     device: str = "",
     remote_workdir: str = "",
     memory_text: str = "",
-    memory_fix: bool = False,
     proxy: bool = False,
     gists: str = "",
     checkpoint: str | None = None,
@@ -749,7 +749,7 @@ def bridge_rules(
                                          knowledge_text=knowledge_text),
                         *((gists,) if gists else ()),
                         checkpoint_rules() if checkpoint is None else checkpoint,
-                        *((REMEMBER_RULE,) if remember else ()), *((MEMORY_FIX_RULE,) if memory_fix else ())))
+                        *((REMEMBER_RULE,) if remember else ())))
 
 
 def home_section(workspace_name: str, workdir: Path, device: str = "", remote_workdir: str = "", *, home: str = "") -> str:
