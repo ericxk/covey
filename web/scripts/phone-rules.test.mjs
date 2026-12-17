@@ -131,7 +131,7 @@ export function badWidths(params) {
   return bad;
 }
 
-const WM_LIST_FILES = new Set(['cv/m/shell.css', 'cv/m/project-brief.css']);
+const WM_LIST_FILES = new Set(['cv/m/shell.css', 'cv/briefone.css']);
 const WM_LIST_TARGETS = new Set(['.tl-page', '.pl-page', '.pm-scroll', '.scroll', '.st-wrap', '.bo-grid']);
 const WM_NOTE_TARGETS = new Set(['.nr-read-scroll', '.nr-empty-wrap', '.nr-cmt-foot']);
 
@@ -632,7 +632,8 @@ test('手机底部安全区单次计入守卫：.cv.m .main 归零不与贴底�
   const primRows = parseDecls('m/primitives.css');
   const convRows = parseDecls('m/conversation.css');
   const v4Rows = parseDecls('m/mobile-v4.css');
-  const briefRows = parseDecls('m/project-brief.css');
+  const briefRows = parseDecls('briefone.css');
+  const projPageRows = parseDecls('project-page.css');
   const imRows = parseDecls('imChat.css');
   const noteRows = parseDecls('notes.css');
 
@@ -671,12 +672,13 @@ test('手机底部安全区单次计入守卫：.cv.m .main 归零不与贴底�
     const pb = findRule(shellRows, 'phone', inner)?.decls['padding-bottom'] ?? '';
     assert.ok(pb && !pb.includes('--sa-b'), `${inner} 不得与外层 .st-wrap 重复叠加 var(--sa-b)`);
   }
-  // 看板有 .m-tabbar、专项简报/子话题由 project-brief.css 承接，m/shell.css 不再重复设置其底留白
+  // 看板有 .m-tabbar、专项简报由 briefone.css 承接、子话题兜底由 project-page.css 承接，m/shell.css 不再重复设置其底留白
   for (const skip of ['.cv.m .nb-scroll', '.cv.m .bo-page', '.cv.m .a-prmob']) {
     assert.equal(findRule(shellRows, 'phone', skip), undefined, `m/shell.css 不应再覆盖 ${skip}`);
   }
   assert.match(findRule(briefRows, 'phone', '.cv.m .bo-grid')?.decls.padding ?? '', /var\(--sa-b\)/u);
-  assert.match(findRule(briefRows, 'phone', '.cv.m .a-prmob')?.decls['padding-bottom'] ?? '', /var\(--sa-b\)/u);
+  assert.match(findRule(projPageRows, 'phone', '.cv.m .a-prmob')?.decls['padding-bottom'] ?? '', /var\(--sa-b\)/u);
+  assert.match(findRule(briefRows, 'phone', '.cv.m .bl-mnode')?.decls['min-height'] ?? '', /48px/u, '手机端地铁纵轨节点热区不得低于 48px');
   assert.match(findRule(imRows, 'phone', '.cv.m .im-list-scroll')?.decls['padding-bottom'] ?? '', /var\(--sa-b\)/u);
 
   // 5. 抽屉：Sheet 自身带单份 --sa-b；NoteSheet 清零外层 padding-bottom 并由内部滚动区与评论底栏承接单份 --sa-b 及托管 --wm-inset 避让

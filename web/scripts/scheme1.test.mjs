@@ -251,7 +251,7 @@ test('专项页对话优先（无冗余开关与对话态停 report）、侧栏�
   assert.doesNotMatch(proj, /project-default-view-toggle/u);
   assert.match(proj, /useReport\(key,\s*needReport\)/u);
   assert.match(proj, /data-testid="project-head-avatar"/u);
-  assert.match(proj, /if \(rest\.startsWith\('\/rail'\)\) return <Navigate to=\{\{ pathname: `\$\{base\}\/brief`, hash: `#\$\{RESOURCES_ID\}` \}\} replace \/>;/u);
+  assert.match(proj, /if \(rest\.startsWith\('\/rail'\)\) return <Navigate to=\{`\$\{base\}\/topics`\} replace \/>;/u);
   assert.match(proj, /data-testid="project-ended-readonly-bar"/u);
   const st = readCv('Settings.tsx');
   assert.doesNotMatch(st, /settings-project-default-view/u);

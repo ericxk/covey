@@ -6,7 +6,7 @@ import { PaneRedirect, usePaneFocused, usePaneInSplit, usePaneLocation, usePaneN
 import { Brain, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, FileText, Home, ImageIcon, Link2, List, Lock, MessageSquare, MoreHorizontal, NotebookPen, NotebookText, PanelRight, Pencil, Play, Plus } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic, TopicCatalogRow } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { newOpId, useProjectCatalog, useReport, useRoomTurns, useSnapshot, useSnapshotTier, useWebContract, useWebOps, type SnapshotTier } from '@client/src/hooks/use-workbench';
+import { newOpId, useProjectCatalog, useProjectFull, useReport, useRoomTurns, useSnapshot, useSnapshotLive, useSnapshotTier, useWebContract, useWebOps, type SnapshotTier } from '@client/src/hooks/use-workbench';
 import { computeProjectTopicCounts, type ProjectCatalogStatus } from '@client/src/data/catalogData';
 import { rememberTopicHint } from './archiveFetchState';
 import { getDraft, markSeenSent, setDraft } from '@client/src/lib/conv-store';
@@ -37,8 +37,8 @@ import { sendQuiet, useOutboxOp } from './sendOp';
 import { copyActionLink, projectActionFlags, projectHref, useActionCaps } from './actions';
 import { ProjectTitleEdit } from './TitleEdit';
 import { openAvatarPicker } from './ProjectAvatarPicker';
-import { briefOf, type Brief } from './briefData';
-import { RESOURCES_ID, olderCatalogNote, oneBrief, stripWords, type OlderCatalogNote, type OneBrief } from './briefOne';
+import { linesOf, type BriefLinesModel } from './briefLines';
+import { olderCatalogNote, type OlderCatalogNote } from './briefOne';
 import { withQuote } from './progressData';
 import { TIMELINE_ID } from './reportView';
 import { Sheet } from './m/Sheet';
@@ -67,16 +67,12 @@ import './projectmenu.css';
 // 别的页也碰得到，挪走会让那几页的样子跟着变
 import './brief.css';
 import './briefone.css';
-import './m/project-brief.css';
+import './project-page.css';
 
 /** 专项页（对话优先）：打开 /projects/<key> 默认直接进入负责人「对话」，
- * 电脑顶栏与分屏头统一提供「对话 | 简报 | 记忆」三个页签，话题与文件并入简报页资源轨；
- * 手机是一行 46px 的页头（← · 专项名 · 「简报 / 对话」胶囊 · ⋯），记忆、上下文、前往管家、改名、换头像、收尾停止收进 ⋯ 底部面板，
- * 对话最上面一行简报摘要条跟着对话滚走。
- * 旧地址 /progress、/graph 跳去 /brief，/report 跳去 /brief#bo-timeline，/rail 跳去 /brief#resources，/chat 始终进入负责人对话。
- *
- * 对话、简报、记忆各自按需载入（React.lazy）：专项页本身很轻，冷启动时页头和骨架先出来，
- * 不等对话、编辑器那几大块一起下载解析完。 */
+ * 电脑顶栏与分屏头统一提供「对话 | 简报 | 记忆」三个页签，桌面与手机均支持 /projects/:key/topics 直展全部话题页；
+ * 专项对话顶栏（桌面与手机统一）展示一行「等你 N · 在推 N 件 · 24 小时做完 N 件 ›」直达简报。
+ * 旧地址 /progress、/graph 跳去 /brief，/report 跳去 /brief#bo-timeline，/rail 跳去 /topics，/chat 始终进入负责人对话。 */
 type View = 'topics' | 'chat' | 'brief' | 'memory';
 type DesktopTabView = 'chat' | 'brief' | 'memory';
 
@@ -294,22 +290,33 @@ const SyncingPage: React.FC = () => (
   </>
 );
 
-/** 对话最上面一行简报摘要（手机，跟着对话滚走、不吸顶）：球在谁手上的那颗点、等你 / 待核对 / 在做 / 做完几个动作，右边「简报 ›」。
- * 没有要动的（briefOne.ts stripWords 是空串）时不画，不留一条空条 */
+/** 专项对话顶栏一行简报直达条（桌面手机统一）：状态点 + 等你 N · 在推 N 件 · 24 小时做完 N 件 + 简报 › */
 const BriefStrip: React.FC<{ p: SnapshotProject; snap: SnapshotResponse; base: string }> = ({ p, snap, base }) => {
   const now: number = useTick(30000);
-  const b: Brief = useMemo(() => briefOf(p, snap, now), [p, snap, now]);
-  const o: OneBrief = useMemo(() => oneBrief(b, p, snap, now), [b, p, snap, now]);
-  const words: string = stripWords(b, o);
-  if (!words) return null;
+  const live: boolean = useSnapshotLive();
+  const { p: full } = useProjectFull(p);
+  const model: BriefLinesModel = useMemo(
+    () => linesOf(full, snap, now, { live }),
+    [full, snap, now, live],
+  );
   return (
-    <Link to={`${base}/brief`} replace className="pj-strip" data-testid="project-brief-strip" aria-label={`简报：${words}`}>
-      <span className="pj-strip-in">
-        <i className={`pj-dot h-${o.hold}`} aria-hidden="true" />
-        <span className="pj-strip-t">{words}</span>
-        <span className="pj-strip-go">简报<ChevronRight aria-hidden="true" /></span>
-      </span>
-    </Link>
+    <div className="pj-strip-wrap">
+      <Link
+        to={`${base}/brief`}
+        replace
+        className="pj-strip"
+        data-testid="project-brief-strip"
+        aria-label={`简报：${model.stripText}`}
+        onMouseEnter={() => void ProjectBriefOne.preload().catch(() => undefined)}
+        onFocus={() => void ProjectBriefOne.preload().catch(() => undefined)}
+      >
+        <span className="pj-strip-in">
+          <i className={`pj-dot h-${model.hold}`} aria-hidden="true" />
+          <span className="pj-strip-t">{model.stripText}</span>
+          <span className="pj-strip-go short">简报<ChevronRight aria-hidden="true" /></span>
+        </span>
+      </Link>
+    </div>
   );
 };
 
@@ -592,15 +599,12 @@ const ProjectPage: React.FC = () => {
   if (inSplit && !paneFocused) {
     if (rest.startsWith('/progress') || rest.startsWith('/graph')) return <PaneRedirect to={`${base}/brief`} replace />;
     if (rest.startsWith('/report')) return <PaneRedirect to={{ pathname: `${base}/brief`, hash: `#${TIMELINE_ID}` }} replace />;
-    if (rest.startsWith('/rail')) return <PaneRedirect to={{ pathname: `${base}/brief`, hash: `#${RESOURCES_ID}` }} replace />;
+    if (rest.startsWith('/rail')) return <PaneRedirect to={`${base}/topics`} replace />;
   }
-  // compat(旧地址跳转，L8)：旧书签和已发出的飞书卡片、文档里的旧链接跳到简报对应锚点或对话；/chat 始终进对话，/brief 始终进简报
-  if (desktop && rest.startsWith('/topics')) {
-    return inSplit && !paneFocused ? <PaneRedirect to={base} replace /> : <Navigate to={base} replace />;
-  }
+  // compat(旧地址跳转，L8)：旧书签和已发出的飞书卡片、文档里的旧链接跳到简报或全部话题；/chat 始终进对话，/brief 始终进简报，/topics 桌面手机均直展
   if (rest.startsWith('/progress') || rest.startsWith('/graph')) return <Navigate to={`${base}/brief`} replace />;
   if (rest.startsWith('/report')) return <Navigate to={{ pathname: `${base}/brief`, hash: `#${TIMELINE_ID}` }} replace />;
-  if (rest.startsWith('/rail')) return <Navigate to={{ pathname: `${base}/brief`, hash: `#${RESOURCES_ID}` }} replace />;
+  if (rest.startsWith('/rail')) return <Navigate to={`${base}/topics`} replace />;
   const q = new URLSearchParams(loc.search);
   const forceChat: boolean = rest === '' && (q.has('turn') || q.has('job') || q.has('job_key') || q.has('switch'));
   const view: View = forceChat || rest.startsWith('/chat') || rest.startsWith('/t/')
@@ -910,10 +914,11 @@ const ProjectPage: React.FC = () => {
       )}
       <div className={desktop ? 'pj-body-wrap' : `pj-body-wrap pj-body v-${view}`}>
         <Suspense fallback={view === 'chat' ? <ChatSkel /> : <div className="pj-wait" aria-busy="true" />}>
-          {view === 'topics' && !desktop ? (
+          {view === 'topics' ? (
             <ProjectTopicsView
               key={p.key}
               project={p}
+              base={base}
               topics={topics}
               qKeys={qKeys}
               stoppedKeys={stoppedKeys}
@@ -926,7 +931,8 @@ const ProjectPage: React.FC = () => {
               catalog={projCatalog}
             />
           ) : view === 'brief' ? (
-            <ProjectBriefOne key={p.key}
+            <ProjectBriefOne
+              key={p.key}
               p={p}
               snap={snap}
               lead={lead}
@@ -934,15 +940,7 @@ const ProjectPage: React.FC = () => {
               rep={rep}
               topics={topics}
               olderTopics={projCounts.olderRows}
-              olderTotal={projCounts.olderTotal}
-              olderCountSure={projCatalog.countSure}
               allTopicsTotal={displayTopicTotal}
-              olderHasMore={projCatalog.hasMore}
-              olderLoadingMore={projCatalog.loadingMore}
-              onLoadMoreOlder={projCatalog.loadMore}
-              olderStatus={projCatalog.status}
-              olderMoreFailed={projCatalog.moreFailed}
-              onRetryOlder={projCatalog.retry}
             />
           ) : view === 'memory' ? (
             <ProjectMemory key={p.key} p={p} />
@@ -955,8 +953,12 @@ const ProjectPage: React.FC = () => {
               room={leadRoom}
               onNoteExcerpt={!noteSupported || isEnded ? undefined : onProjectNoteExcerpt}
               composerAppendSignal={leadComposerSignal}
-              head={desktop ? undefined : room.data ? null : <div className="pj-skelbox"><ChatSkel /></div>}
-              lead={desktop ? undefined : <BriefStrip p={p} snap={snap} base={base} />}
+              head={(
+                <>
+                  <BriefStrip p={p} snap={snap} base={base} />
+                  {!desktop && !room.data ? <div className="pj-skelbox"><ChatSkel /></div> : null}
+                </>
+              )}
               readonly={isEnded ? <EndedReadOnlyBar p={p} finished={projStatus.finished} /> : undefined}
               placeholder="发消息给负责人"
             />

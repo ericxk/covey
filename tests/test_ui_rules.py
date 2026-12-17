@@ -1212,7 +1212,7 @@ class AppFrameTest(unittest.TestCase):
 
 
 class PhoneNavTest(unittest.TestCase):
-    """U47: two-tab phone shell (消息 / 看板) with level-2 fullscreen conversations: compact 52px topic head (back, tap-to-expand
+    """U47、U59: two-tab phone shell (消息 / 看板) with level-2 fullscreen conversations: compact 52px topic head (back, tap-to-expand
     full title & project link, full second-row status, persistent 接手 only on need_human, progress/notes/web-tab in ⋯),
     shared cv/actions.ts parity with desktop, /topics, /new, grouped settings home and bottom-sheet pickers."""
 
@@ -1629,7 +1629,7 @@ class RenameTest(unittest.TestCase):
 
 
 class GroupTopicsTest(unittest.TestCase):
-    """U36: the topics a group's @ opened (data contract v61) as the owner's chosen sample A has them (2026-12-02): a 群聊 section of
+    """U36、U59: the topics a group's @ opened (data contract v61) as the owner's chosen sample A has them (2026-12-02): a 群聊 section of
     its own on the sidebar under the projects and above 最近话题, a group a line as a project's (a "#" where the avatar is), opening
     to its topics; not in 最近话题; on the phone's 话题 page a 群聊 section under 在做 and a 群聊 filter; "# 群名" before a row's
     second line and after a title on the board; a colleague's topic not in 要你处理; N（群里 M） on the board's band; the topic page's
@@ -1807,26 +1807,31 @@ class FeedTiersTest(unittest.TestCase):
         self.assertNotIn("onlyButler", self.read("room.ts"))
 
 
-class ProjectBriefSchemeATest(unittest.TestCase):
-    """U49: 专项页统一三页签（对话 | 简报 | 记忆），旧 /rail 平滑重定向到 /brief#resources；
-    简报页去掉负责人空闲大卡片与重复小输入框，通过容器查询在宽屏双栏（左决策进展、右 340px 粘性话题文件轨）
-    与窄屏单栏（顶配话题与文件锚点）间自适应切换，并默认折叠进展报告与时间轴为一行真实统计摘要。"""
+class ProjectBriefRedesignTest(unittest.TestCase):
+    """U60: 专项简报与脉络图推倒重构为单主轴三块结构（取代 U49 右栏与旧全局依赖网）：
+    对话顶栏统一一行状态条直达简报，简报单主轴（≤960px）含等你聚合、在推一件事一线
+    （桌面并行串 + 手机左侧 SVG 地铁纵轨 ≥48px + 多分支详情小轨）、做完了 24h/3d/7d 自动降档、
+    底部双列报告/决定与一行页脚；桌面放开 /projects/:key/topics 直展，旧 /rail 跳 /topics。"""
 
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
     def read(self, name: str) -> str:
         return (self.WEB_CV / name).read_text(encoding="utf-8")
 
-    def test_unified_three_tabs_and_rail_redirect(self):
+    def test_unified_tabs_desktop_topics_and_rail_redirect(self):
         project = self.read("ProjectPage.tsx")
         self.assertIn("type View = 'topics' | 'chat' | 'brief' | 'memory';", project)
         self.assertIn("type DesktopTabView = 'chat' | 'brief' | 'memory';", project)
         self.assertIn("['chat', '', '对话']", project)
         self.assertIn("['brief', '/brief', '简报']", project)
         self.assertIn("['memory', '/memory', '记忆']", project)
-        self.assertIn("if (rest.startsWith('/rail')) return <Navigate to={{ pathname: `${base}/brief`, hash: `#${RESOURCES_ID}` }} replace />;", project)
+        self.assertIn("if (rest.startsWith('/rail')) return <Navigate to={`${base}/topics`} replace />;", project)
+        self.assertIn("<BriefStrip", project)
+        self.assertNotIn("if (desktop && rest.startsWith('/topics'))", project)
         self.assertNotIn("ProjectRail", project)
-        self.assertFalse((self.WEB_CV / "ProjectRail.tsx").exists())
+        for gone in ("ProjectRail.tsx", "BriefFlow.tsx", "briefLinks.ts", "m/project-brief.css"):
+            with self.subTest(gone=gone):
+                self.assertFalse((self.WEB_CV / gone).exists())
 
         more_menu = self.read("SplitPaneMoreMenu.tsx")
         self.assertIn("id: 'chat', sub: '', label: '对话'", more_menu)
@@ -1838,35 +1843,66 @@ class ProjectBriefSchemeATest(unittest.TestCase):
         split_css = self.read("split-pane.css")
         self.assertIn(".sp-more-subtabs", split_css)
 
-    def test_brief_scheme_a_layout_and_style_layers(self):
+    def test_brief_single_axis_sections_and_layered_css(self):
         brief = self.read("ProjectBriefOne.tsx")
-        for gone in ("LeadPanel", "useSay", "<textarea", "负责人 · 空闲", "bo-foot"):
+        lines = self.read("BriefLines.tsx")
+        deliverables = self.read("BriefDeliverables.tsx")
+        for gone in ("LeadPanel", "useSay", "<textarea", "负责人 · 空闲", 'className="bo-foot"', "brief-resources-rail", "检查项 "):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, brief)
         for token in (
-            'data-testid="brief-resources-rail"',
+            'data-testid="brief-header"',
+            'data-testid="brief-status-line"',
+            'data-testid="brief-all-topics-btn"',
+            'data-testid="brief-assign-btn"',
             'data-testid="brief-bg-toggle"',
             'data-testid="brief-bg-box"',
-            'data-testid="brief-jump-resources"',
-            'data-testid="brief-file-copy"',
-            'data-testid="brief-chat-link"',
-            'data-testid="brief-memory-link"',
+            'data-testid="brief-footer"',
+            'data-testid="brief-footer-topics"',
+            'data-testid="brief-footer-files"',
+            'data-testid="brief-footer-history"',
         ):
             with self.subTest(token=token):
                 self.assertIn(token, brief)
+        for token in (
+            'data-testid="brief-waiting-section"',
+            'data-testid="brief-waiting-group-toggle"',
+            'data-testid="brief-doing-section"',
+            'data-testid="brief-desktop-chain"',
+            'data-testid="brief-mobile-metro"',
+            'data-testid="brief-detail-minirail"',
+            'data-testid="brief-done-section"',
+            'data-testid="brief-done-toggle"',
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, lines)
+        for token in (
+            'data-testid="brief-bottom-summary"',
+            'data-testid="brief-reports-col"',
+            'data-testid="brief-decisions-col"',
+            'data-testid="brief-file-copy"',
+            'data-testid="brief-all-files-panel"',
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, deliverables)
 
         report = self.read("ProjectReport.tsx")
         self.assertNotIn("#6f7a99", report)
         self.assertIn('data-testid="brief-retro-toggle"', report)
         self.assertIn('data-testid="brief-retro-body"', report)
 
-        css = self.read("briefone.css")
-        self.assertIn("@layer ui", css)
-        self.assertIn("container-name: brief", css)
-        self.assertIn("@container brief (min-width: 920px)", css)
-        self.assertNotIn("@media (max-width: 767px)", css)
-        self.assertNotIn("border-left: 3px", css)
-        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", css))
+        for css_name in ("briefone.css", "project-page.css"):
+            css = self.read(css_name)
+            body = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+            with self.subTest(css=css_name):
+                self.assertIn("@layer ui", css)
+                self.assertIn("@layer phone", css)
+                self.assertNotIn("@media (max-width: 767px)", css)
+                self.assertNotIn("border-left: 3px", css)
+                self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", body))
+        brief_css = self.read("briefone.css")
+        self.assertIn("max-width: 960px", brief_css)
+        self.assertIn("min-height: 48px", brief_css)
 
 
 class PluginsPageTest(unittest.TestCase):
@@ -2077,7 +2113,7 @@ class PluginKindIconsTest(unittest.TestCase):
 
 
 class WorkbenchAppsChatTest(unittest.TestCase):
-    """U53、U57: 样张 A 工作台多 App 壳层与通用 im_chat 客户端规范与红线；会话列表照常见聊天软件排，不写开发说明。"""
+    """U53、U57、U59: 样张 A 工作台多 App 壳层与通用 im_chat 客户端规范与红线；会话列表照常见聊天软件排，不写开发说明。"""
 
     def read(self, rel: str) -> str:
         return (REPO / "web" / "client" / "src" / "cv" / rel).read_text(encoding="utf-8")
@@ -2367,10 +2403,12 @@ RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "Qu
          "U29": "DayQuotaTableTest", "U30": "HallBriefTest", "U31": "RoleRulesPageTest",
          "U32": "QuietLookTest", "U33": "RailTabsTest", "U34": "PinnedSidebarTest", "U35": "RenameTest",
          "U36": "GroupTopicsTest", "U46": "ButlerQuickLaunchTest", "U47": "PhoneNavTest", "U48": "FeedTiersTest",
-         "U49": "ProjectBriefSchemeATest", "U52": "PluginsPageTest", "U53": "WorkbenchAppsChatTest",
+         "U52": "PluginsPageTest", "U53": "WorkbenchAppsChatTest",
          "U54": "PluginKindIconsTest",
          "U55": "PluginAccountAndLoginTest", "U56": "ShareDialogTest",
-         "U57": "WorkbenchAppsChatTest", "U58": "BoardLedgerTest"}
+         "U57": "WorkbenchAppsChatTest", "U58": "BoardLedgerTest",
+         "U59": ("PhoneNavTest", "WorkbenchAppsChatTest", "GroupTopicsTest"),
+         "U60": "ProjectBriefRedesignTest"}
 
 
 def decisions() -> list:

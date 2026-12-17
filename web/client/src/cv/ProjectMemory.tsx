@@ -12,7 +12,7 @@ import { batchOp, displayText, inScope, pendingConfirm, type CanvasScope } from 
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { pref, setPref } from './lib';
 import './memorycenter.css';
-import './m/project-brief.css';
+import './project-page.css';
 
 /* 专项页的「记忆」页签（B3，/projects/<专项>/memory）：页首一句说明、搜索框（只搜这个专项）、「＋ 记一条」和保存状态、这个专项的待审核
    （memory:global 的 review 里建议去处是它的）、只画这个专项的记忆画布（MemoryCanvas scope='p:<专项>'：你定的规矩、负责人记的、专项资料；

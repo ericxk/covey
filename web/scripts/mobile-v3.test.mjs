@@ -621,7 +621,8 @@ test('专项「活跃」空态防误报（P1-1）与子话题「⋯」规矩读�
 
   const briefTsx = readCv('ProjectBriefOne.tsx');
   assert.match(briefTsx, /nav\(`\$\{base\}\/chat`,\s*\{\s*replace:\s*true\s*\}\)/u, '简报跳转负责人对话须用 replace');
-  assert.match(briefTsx, /to=\{`\$\{base\}\/chat`\}\s+replace\s+className="bo-rlink"/u, '简报“去和负责人对话”链接须带 replace');
+  assert.match(briefTsx, /const chatUrl = `\$\{base\}\/chat`;/u, '简报给负责人派活链接指向 /chat');
+  assert.match(briefTsx, /to=\{chatUrl\}\s+replace\b[^>]*data-testid="brief-assign-btn"/u, '简报「给负责人派活」链接须带 replace');
 
   const lobbyTsx = readCv('MobileLobbyPage.tsx');
   assert.match(lobbyTsx, /data-testid="home-tidy-section"/u, '手机首页无待办时仍须展示整理专项进行中或失败提示');

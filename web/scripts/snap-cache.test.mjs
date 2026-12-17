@@ -294,7 +294,7 @@ test('数据等级（boot / live）：useSnapshotTier 导出、bootSafeTone 压�
   assert.match(readFileSync(join(CV, 'cv', 'PaneTabBar.tsx'), 'utf8'), /data-testid="work-tab-syncing"/u);
   assert.match(readFileSync(join(CV, 'cv', 'ProjectPage.tsx'), 'utf8'), /selectTopicView\(x, \{ qKeys, live \}\)/u);
   assert.match(readFileSync(join(CV, 'cv', 'Sidebar.tsx'), 'utf8'), /\{snapLive \? <SyncDot \/> : null\}/u);
-  assert.match(readFileSync(join(CV, 'cv', 'ProjectBriefOne.tsx'), 'utf8'), /liveProgressNote\(/u);
+  assert.match(readFileSync(join(CV, 'cv', 'BriefLines.tsx'), 'utf8'), /liveProgressNote\(/u);
   assert.match(readFileSync(join(CV, 'cv', 'chatTurn.tsx'), 'utf8'), /liveProgressNote\(/u);
   assert.match(readFileSync(join(CV, 'cv', 'TopicOverview.tsx'), 'utf8'), /liveProgressNote\(/u);
 });

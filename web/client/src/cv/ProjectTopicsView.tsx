@@ -1,13 +1,22 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { MoreHorizontal, Plus, Search, X } from 'lucide-react';
+import { ChevronLeft, MoreHorizontal, Plus, Search, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotTopic, TopicCatalogRow } from '@shared/api.interface';
 import type { ProjectCatalogResult } from '@client/src/hooks/use-catalog';
+import { useCatalogNumber } from '@client/src/hooks/use-workbench';
 import type { ProjectTopicCounts } from '@client/src/data/catalogData';
+import { usePaneActive } from '@client/src/lib/keepAlive';
 import { VirtualRows, type RowProps } from '@client/src/lib/virtual';
 import { openPhoneAction } from './actions';
 import { rememberTopicHint } from './archiveFetchState';
-import { plainPreview, olderCatalogNote, type OlderCatalogNote } from './briefOne';
+import {
+  briefLookupNumber,
+  briefOlderSearch,
+  olderCatalogNote,
+  plainPreview,
+  type BriefOlderSearch,
+  type OlderCatalogNote,
+} from './briefOne';
 import { fmtDur, shortWhen } from './format';
 import { groupTag } from './groups';
 import { type ToneKey } from './lib';
@@ -40,9 +49,10 @@ interface ProjTopicItem {
   preview: string;
 }
 
-/** 专项主页「话题」子页（/projects/:key/topics）：状态筛选、+ 开新话题、完整近期子话题与按需载入更早话题 */
+/** 专项主页「话题」子页（/projects/:key/topics，桌面手机统一）：状态筛选、按号直查、完整近期子话题与按需载入更早话题 */
 export const ProjectTopicsView: React.FC<{
   project: SnapshotProject;
+  base?: string;
   topics: readonly SnapshotTopic[];
   qKeys: ReadonlySet<string>;
   stoppedKeys: ReadonlySet<string>;
@@ -55,6 +65,7 @@ export const ProjectTopicsView: React.FC<{
   catalog: ProjectCatalogResult;
 }> = ({
   project,
+  base,
   topics,
   qKeys,
   stoppedKeys,
@@ -67,9 +78,23 @@ export const ProjectTopicsView: React.FC<{
   catalog,
 }) => {
   const now: number = useTick(30000);
+  const paneActive: boolean = usePaneActive();
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const [filter, setFilter] = useState<ProjTopicFilter>('all');
   const [query, setQuery] = useState<string>('');
+  const [askedQuery, setAskedQuery] = useState<string>('');
+
+  useEffect(() => {
+    if (!paneActive) return undefined;
+    const id: number = window.setTimeout(() => setAskedQuery(query), 250);
+    return () => window.clearTimeout(id);
+  }, [query, paneActive]);
+
+  const lookupNumber: number | null = useMemo(
+    () => (paneActive && askedQuery === query ? briefLookupNumber(askedQuery, topics, counts.olderRows) : null),
+    [paneActive, askedQuery, query, topics, counts.olderRows],
+  );
+  const byNumber = useCatalogNumber(lookupNumber, project.key);
 
   const items: ProjTopicItem[] = useMemo(() => {
     const opts = { qKeys, stoppedKeys, now, live };
@@ -112,12 +137,21 @@ export const ProjectTopicsView: React.FC<{
   }, [items, filter, trimmedQuery]);
 
   const olderKnownTotal: number = Math.max(counts.olderTotal, project.older_topic_count ?? 0);
-  const olderRows: readonly TopicCatalogRow[] = useMemo(() => {
-    if (!trimmedQuery) return counts.olderRows;
-    return counts.olderRows.filter((r: TopicCatalogRow) => matches({ title: r.title, number: r.number }, trimmedQuery));
-  }, [counts.olderRows, trimmedQuery]);
-
-  const olderRemaining: number = Math.max(0, olderKnownTotal - counts.olderRows.length);
+  const olderFound: BriefOlderSearch = useMemo(
+    () => briefOlderSearch({
+      query: trimmedQuery,
+      loaded: counts.olderRows,
+      byNumber,
+      projectKey: project.key,
+      recent: topics,
+      hasMore: catalog.hasMore,
+      status: catalog.status,
+      moreFailed: catalog.moreFailed,
+    }),
+    [trimmedQuery, counts.olderRows, byNumber, project.key, topics, catalog.hasMore, catalog.status, catalog.moreFailed],
+  );
+  const olderRows: readonly TopicCatalogRow[] = trimmedQuery ? olderFound.rows : counts.olderRows;
+  const olderRemaining: number = catalog.countSure ? Math.max(0, olderKnownTotal - counts.olderRows.length) : 0;
   const olderNote: OlderCatalogNote | null = olderCatalogNote(catalog.status, catalog.moreFailed);
   const showOlderBlock: boolean = (filter === 'all' || filter === 'done') && (
     olderKnownTotal > 0
@@ -126,6 +160,8 @@ export const ProjectTopicsView: React.FC<{
     || catalog.status !== 'ready'
   );
   const showSearch: boolean = topics.length > 5 || displayTopicTotal > 5;
+  const showInlineNew: boolean = !desktop && canNewHere;
+  const briefUrl: string = base ? `${base}/brief` : `/projects/${encodeURIComponent(project.key)}/brief`;
 
   const renderTopicRow = (it: ProjTopicItem, _idx: number, p: RowProps | null): React.ReactNode => {
     const { topic: t, view: v, preview } = it;
@@ -172,41 +208,54 @@ export const ProjectTopicsView: React.FC<{
   };
 
   return (
-    <div ref={scrollerRef} className="scroll m-pjt-page" data-testid="project-topics-page">
-      <div className="m-pjt-ctrl">
-        {showSearch || canNewHere ? (
-          <div className={`m-pjt-toprow${showSearch ? '' : ' is-btn-only'}`}>
-            {showSearch ? (
-              <div className="m-proj-search m-pjt-search">
-                <Search aria-hidden="true" />
-                <input
-                  type="search"
-                  value={query}
-                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQuery(e.target.value)}
-                  placeholder="搜本专项话题或 T 号"
-                  aria-label="搜索本专项话题"
-                  data-testid="project-topics-search"
-                />
-                {query ? (
-                  <button
-                    type="button"
-                    className="m-proj-search-x"
-                    aria-label="清空搜索"
-                    onClick={() => setQuery('')}
-                  >
-                    <X aria-hidden="true" />
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
-            {canNewHere ? (
-              <Link to={newTo} className="btn pri m-pjt-new" data-testid="project-topics-new-btn">
-                <Plus aria-hidden="true" />
-                <span>开新话题</span>
-              </Link>
-            ) : null}
+    <div ref={scrollerRef} className={`scroll m-pjt-page${desktop ? ' is-desktop' : ''}`} data-testid="project-topics-page">
+      <div className="m-pjt-inner">
+        {desktop ? (
+          <div className="m-pjt-dhead" data-testid="project-topics-desktop-head">
+            <div className="m-pjt-dtitle">
+              <h2>全部话题</h2>
+              <span className="m-pjt-dtotal short">{displayTopicTotal}</span>
+            </div>
+            <Link to={briefUrl} replace className="m-pjt-back short" data-testid="project-topics-back-brief">
+              <ChevronLeft aria-hidden="true" />
+              <span>返回简报</span>
+            </Link>
           </div>
         ) : null}
+        <div className="m-pjt-ctrl">
+          {showSearch || showInlineNew ? (
+            <div className={`m-pjt-toprow${showSearch ? '' : ' is-btn-only'}`}>
+              {showSearch ? (
+                <div className="m-proj-search m-pjt-search">
+                  <Search aria-hidden="true" />
+                  <input
+                    type="search"
+                    value={query}
+                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQuery(e.target.value)}
+                    placeholder="搜本专项话题或 T 号"
+                    aria-label="搜索本专项话题"
+                    data-testid="project-topics-search"
+                  />
+                  {query ? (
+                    <button
+                      type="button"
+                      className="m-proj-search-x"
+                      aria-label="清空搜索"
+                      onClick={() => setQuery('')}
+                    >
+                      <X aria-hidden="true" />
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+              {showInlineNew ? (
+                <Link to={newTo} className="btn pri m-pjt-new" data-testid="project-topics-new-btn">
+                  <Plus aria-hidden="true" />
+                  <span>开新话题</span>
+                </Link>
+              ) : null}
+            </div>
+          ) : null}
         <div className="m-pjt-bar">
           <div className="m-pjt-filters" role="tablist" aria-label="话题状态筛选" data-hscroll="">
             {PROJ_TOPIC_FILTERS.map((f) => {
@@ -312,6 +361,9 @@ export const ProjectTopicsView: React.FC<{
             </div>
           ) : null}
           <div className="m-pjt-older-foot">
+            {trimmedQuery && olderFound.cut > 0 ? (
+              <span className="m-pjt-older-hint">更早话题里还有 {olderFound.cut} 个匹配未列出，输得再具体一点</span>
+            ) : null}
             {catalog.status === 'loading' || catalog.loadingMore ? (
               <span className="m-pjt-older-hint">正在载入更早话题…</span>
             ) : (catalog.status === 'failed' || catalog.moreFailed) && olderNote ? (
@@ -333,7 +385,11 @@ export const ProjectTopicsView: React.FC<{
                 data-testid="project-topics-load-older"
                 onClick={catalog.loadMore}
               >
-                {olderRemaining > 0 ? `载入更早话题（还有 ${olderRemaining} 个）` : '载入更多更早话题'}
+                {trimmedQuery && !olderFound.done
+                  ? '继续搜索更早话题'
+                  : olderRemaining > 0
+                    ? `载入更早话题（还有 ${olderRemaining} 个）`
+                    : '载入更多更早话题'}
               </button>
             ) : olderRemaining > 0 && catalog.status === 'unavailable' ? (
               <span className="m-pjt-older-hint">当前服务暂不支持拉取更早话题索引</span>
@@ -341,6 +397,7 @@ export const ProjectTopicsView: React.FC<{
           </div>
         </section>
       ) : null}
+      </div>
     </div>
   );
 };

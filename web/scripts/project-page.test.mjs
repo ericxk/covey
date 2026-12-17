@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as O from '../client/src/cv/briefOne.ts';
+import * as L from '../client/src/cv/briefLines.ts';
 import * as S from '../client/src/data/snapCache.ts';
 
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
@@ -65,7 +66,7 @@ test('进展报告与时间轴默认折成一行真实统计，点开原地展�
   assert.doesNotMatch(rep, /#6f7a99/u, '禁止裸十六进制色值');
   assert.match(rep, /export const ProjectTimeline: React\.FC/u);
   assert.match(rep, /defaultOpen\?: boolean/u);
-  assert.match(rep, /const \[open, setOpen\] = useState<boolean>\(Boolean\(defaultOpen\)\);/u);
+  assert.match(rep, /const \[innerOpen, setInnerOpen\] = useState<boolean>\(Boolean\(defaultOpen\)\);/u);
   assert.doesNotMatch(rep, /useTick\(5000\)/u);
   assert.match(rep, /const m: ProjectMetrics = useMemo\(\(\) => metrics\(rep, p, topics\), \[rep, p, topics\]\);/u);
   assert.match(rep, /<section className="bo-tl" id=\{TIMELINE_ID\} aria-label="进展报告与时间轴">/u);
@@ -110,21 +111,44 @@ test('专项页顶部内联三分段页签（对话/简报/记忆），取消电
 
 /* ---------- 手机端重构第 3 批：专项页的手机样子、冷启动、专项一览 ---------- */
 
-test('对话最上面那条简报摘要：等你 / 待核对 / 在做 / 做完几个动作；什么都没有要动的时候不画', () => {
-  const v = (n) => Array.from({ length: n }, (_, i) => ({ i }));
-  assert.equal(O.stripWords({ actions: v(7) }, { you: v(1), lead: [], run: v(2), open: v(4), done: v(3) }), '等你 1 · 在做 2 · 做完 3/7');
-  assert.equal(O.stripWords({ actions: v(2) }, { you: [], lead: [], run: [], open: [], done: v(2) }), '', '动作都做完了不画');
-  assert.equal(O.stripWords({ actions: [] }, { you: [], lead: [], run: [], open: [], done: [] }), '', '还没拆动作、也没有在做的不画');
-  assert.equal(O.stripWords({ actions: [] }, { you: [], lead: v(1), run: [], open: [], done: [] }), '待核对 1');
+test('对话顶栏简报直达条（桌面手机统一）：等你 N · 在推 N 件 · 24 小时做完 N 件；纯空写还没开始，已收尾写已收尾', () => {
+  const NOW = 1_765_600_000;
+  const active = L.linesOf(
+    {
+      key: 'p1',
+      status: 'active',
+      lead_topic_key: 'lead1',
+      goal: '目标',
+      checklist: [{ id: 'c1', criterion: '待做', topic: 'k1', needs: [], evidence: '', gap: '', state: 'open', at: NOW - 100 }],
+      actions: [
+        { id: 'a1', title: '在推 1', note: '', items: ['c1'], topics: ['k1'], state: 'open', at: NOW - 100 },
+        { id: 'a2', title: '刚做完', note: '', items: [], topics: [], state: 'dropped', at: NOW - 300, done_at: NOW - 300 },
+      ],
+    },
+    {
+      topics: [{ key: 'k1', number: 1, title: '跑中', kind: 'topic', project_key: 'p1', state: '', unseen: false, updated_at: NOW - 10, tone: 'running', latest: '', latest_role: 'agent' }],
+      questions: [{ token: 'q1', topic_key: 'lead1', state: 'open', asked_at: NOW - 60, questions: [{ question: '要定吗' }] }],
+    },
+    NOW,
+  );
+  assert.equal(active.stripText, '等你 1 · 在推 1 件 · 24 小时做完 1 件');
+  const empty = L.linesOf({ key: 'p2', status: 'active', lead_topic_key: null, goal: '' }, { topics: [], questions: [] }, NOW);
+  assert.equal(empty.stripText, '还没开始 · 查看简报');
+  const ended = L.linesOf(
+    {
+      key: 'p3',
+      status: '做完',
+      lead_topic_key: null,
+      goal: '短目标',
+      actions: [{ id: 'a1', title: '做完', note: '', items: [], topics: [], state: 'open', at: NOW - 10 * 86400, done_at: NOW - 10 * 86400 }],
+    },
+    { topics: [], questions: [] },
+    NOW,
+  );
+  assert.equal(ended.stripText, '已收尾 · 共做完 1 件');
 });
 
-test('手机专项卡：动作排序纯函数保持有效；手机端专项 Tab 改用真实专项直出前 3 子话题卡并接入 VirtualRows', () => {
-  const a = (n, state) => ({ n, state, action: { id: `a${n}`, title: `动作${n}` } });
-  const b = { actions: [a(1, 'done'), a(2, 'next'), a(3, 'doing'), a(4, 'owner'), a(5, 'check'), a(6, 'doing')] };
-  const r = O.phoneActs(b, false);
-  assert.deepEqual(r.shown.map((x) => x.n), [4, 5, 3]);
-  assert.equal(r.rest, 3);
-  assert.deepEqual(O.phoneActs(b, true).shown.map((x) => x.n), [4, 5, 3, 6, 2, 1]);
+test('手机专项页：去掉旧 PhoneBriefBlock，改用真实专项直出前 3 子话题卡并接入 VirtualRows', () => {
   const list = src('ProjectsPage.tsx');
   assert.doesNotMatch(list, /PhoneBriefBlock/u, '手机专项卡删去冗长简报动作墙，回归直接扫读子话题');
   assert.match(list, /<MobileButlerTreeCard\b/u, '手机专项页使用共享管家树卡并置于专项列表下方');
@@ -134,26 +158,27 @@ test('手机专项卡：动作排序纯函数保持有效；手机端专项 Tab 
   assert.match(list, /data-testid="mobile-projects-search"/u, '手机专项 Tab 提供即时搜索');
 });
 
-test('手机专项页：瘦身顶栏（返回 · 44px 头像 · 完整标题 · 纯图标笔记 + ⋯）+ 44px 三段 replace 子页签 + 话题子页', () => {
+test('专项页对话顶栏直达、桌面放开 /topics（/rail 同跳）与手机三段子页签守卫', () => {
   const page = src('ProjectPage.tsx');
-  assert.match(page, /head=\{desktop \? undefined : room\.data \? null : <div className="pj-skelbox"><ChatSkel \/><\/div>\}/u, '电脑取消二级叠头、手机保留悬浮骨架，拿掉时对话不跳');
-  assert.match(page, /lead=\{desktop \? undefined : <BriefStrip p=\{p\} snap=\{snap\} base=\{base\} \/>\}/u, '简报摘要条在对话滚动区最上面，跟着滚走');
+  assert.match(page, /<BriefStrip p=\{p\} snap=\{snap\} base=\{base\} \/>/u, '桌面与手机专项对话顶栏统一展示简报直达条');
+  assert.doesNotMatch(page, /lead=\{desktop \? undefined : <BriefStrip/u, '简报直达条不再限于手机滚动流顶部');
+  assert.doesNotMatch(page, /if \(desktop && rest\.startsWith\('\/topics'\)\)/u, '放开桌面 /projects/:key/topics 直展全部话题页');
+  assert.match(page, /if \(rest\.startsWith\('\/rail'\)\) return <Navigate to=\{`\$\{base\}\/topics`\} replace \/>;/u, '旧 /rail 同跳全部话题页');
   assert.doesNotMatch(page, /SwitchCap/u, '手机顶栏去掉占宽的简报/对话胶囊');
   assert.match(page, /data-testid="project-mobile-subtabs"/u, '顶栏下方提供 44px 三段子页签栏');
   assert.match(page, /data-testid="project-subtab-topics"/u);
   assert.match(page, /data-testid="project-subtab-chat"/u);
   assert.match(page, /data-testid="project-subtab-brief"/u);
-  assert.match(page, /<ProjectTopicsView\b/u, '新增 /projects/:key/topics 子路由展示专项完整话题清单');
+  assert.match(page, /<ProjectTopicsView\b/u, '桌面与手机共用 ProjectTopicsView 展示专项全部话题');
   for (const v of ['topics', 'chat', 'brief', 'memory']) assert.match(page, new RegExp(`on=\\{view === '${v}'\\}`, 'u'), `面板里 ${v} 那一处会标成当前`);
   assert.match(page, /<Sheet open=\{open\} onClose=\{onClose\} title=\{p\.title\} className="pj-sheet">/u);
   assert.match(page, /<ProjectOps p=\{p\} className="pj-sh-ops" \/>/u, '收尾、停止也在面板里');
-  // /memory 在手机上有自己的标题，返回回到对话；旧 /rail 跳到简报话题文件区
   assert.match(page, /const panelWord: string = view === 'memory' \? '记忆' : '';/u);
-  const css = src('m/project-brief.css');
-  assert.match(css, /\.cv\.m \.pj-strip-in\{[^}]*height:34px/u, '摘要条 34px');
-  assert.match(css, /\.cv\.m \.pj-strip\{[^}]*min-height:var\(--hit\)/u, '整条能点、44px 高');
-  assert.match(css, /\.cv\.m \.m-pj-subtabs\{[^}]*min-height:var\(--hit\)/u, '三段子页签栏 44px 高');
-  assert.match(css, /\.cv\.m\.kb-open \.m-pj-subtabs\.is-chat\{display:none\}/u, '键盘弹起在负责人聊天态自动隐藏三段子页签栏');
+  const css = src('project-page.css');
+  assert.match(css, /\.cv\.m \.pj-strip-in\s*\{[^}]*height:\s*34px/u, '摘要条 34px');
+  assert.match(css, /\.cv\.m \.pj-strip\s*\{[^}]*min-height:\s*var\(--hit\)/u, '整条能点、44px 高');
+  assert.match(css, /\.cv\.m \.m-pj-subtabs\s*\{[^}]*min-height:\s*var\(--hit\)/u, '三段子页签栏 44px 高');
+  assert.match(css, /\.cv\.m\.kb-open \.m-pj-subtabs\.is-chat,\s*\.cv\.m\.kb-open \.pj-strip-wrap\s*\{\s*display:\s*none;\s*\}/u, '键盘弹起在负责人聊天态自动隐藏三段子页签栏与顶栏直达条');
   assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//gu, ''), /(?<![\w-])\d+vh\b|env\(safe-area/u);
 });
 

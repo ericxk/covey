@@ -717,13 +717,20 @@ export const ProjectTimeline: React.FC<{
   rep: ReportResponse | undefined;
   now: number;
   defaultOpen?: boolean;
-}> = ({ p, topics, allTopicsTotal, lead, rep, now, defaultOpen }) => {
+  open?: boolean;
+  onOpenChange?: (next: boolean) => void;
+}> = ({ p, topics, allTopicsTotal, lead, rep, now, defaultOpen, open: controlledOpen, onOpenChange }) => {
   const desktop: boolean = useIsDesktop();
   const model: ReportModel = useMemo(() => buildReport(rep, topics, lead, now, p.started_at), [rep, topics, lead, now, p.started_at]);
-  const [open, setOpen] = useState<boolean>(Boolean(defaultOpen));
+  const [innerOpen, setInnerOpen] = useState<boolean>(Boolean(defaultOpen));
+  const open: boolean = controlledOpen !== undefined ? controlledOpen : innerOpen;
+  const setOpen = (next: boolean): void => {
+    setInnerOpen(next);
+    onOpenChange?.(next);
+  };
   const [top, setTop] = useState<boolean>(false);
   useEffect(() => {
-    if (defaultOpen) setOpen(true);
+    if (defaultOpen) setInnerOpen(true);
   }, [defaultOpen]);
   const m: ProjectMetrics = useMemo(() => metrics(rep, p, topics), [rep, p, topics]);
   const start: number | null = m.startedAt ?? (model.rounds.length ? model.t0 : null);
@@ -766,7 +773,7 @@ export const ProjectTimeline: React.FC<{
           className="bo-tl-toggle short"
           aria-expanded={open}
           data-testid="brief-retro-toggle"
-          onClick={() => setOpen((v: boolean) => !v)}
+          onClick={() => setOpen(!open)}
         >
           {open ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
           <span>{open ? '收起明细' : '展开时间轴与明细'}</span>

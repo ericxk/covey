@@ -147,7 +147,7 @@ test('托管右下角浮标：实测底部占用高度并驱动弹层与手机�
   const shellTsx = readCv('Shell.tsx');
   const primCss = readCv('m/primitives.css');
   const shellCss = readCv('m/shell.css');
-  const briefMobileCss = readCv('m/project-brief.css');
+  const briefMobileCss = readCv('briefone.css');
   const tokensCss = readCv('tokens.css');
 
   assert.match(tokensCss, /--wm-clear-y:\s*48px/u, 'tokens.css 须提供托管水印竖向兜底高度令牌');
@@ -172,7 +172,7 @@ test('托管右下角浮标：实测底部占用高度并驱动弹层与手机�
   assert.doesNotMatch(shellCss, /\.has-plat-badge[^{]*\{[^}]*margin-bottom:/u, '列表页不得因浮标常驻底边 margin-bottom 空带');
   assert.match(
     briefMobileCss,
-    /\.cv\.m\.notabs\.has-plat-badge \.bo-grid\{padding-bottom:calc\(var\(--sp-8\)\s*\+\s*max\(var\(--sa-b\),\s*var\(--wm-inset,\s*var\(--wm-clear-y\)\)\)\)\}/u,
+    /\.cv\.m\.notabs\.has-plat-badge \.bo-grid\s*\{[^}]*padding-bottom:\s*calc\(var\(--sp-8\)\s*\+\s*max\(var\(--sa-b\),\s*var\(--wm-inset,\s*var\(--wm-clear-y\)\)\)\)/u,
     '专项简报在托管有水印时须仅在末尾叠出浮标占高',
   );
 });
@@ -188,7 +188,7 @@ test('手机话题顶栏、发给按钮条、网页签连接态与四项小控�
   const browserCss = readCv('browser-tab.css');
   const sidebarTsx = readCv('Sidebar.tsx');
   const baseCss = readCv('base-shell.css');
-  const briefOneTsx = readCv('ProjectBriefOne.tsx');
+  const briefLinesTsx = readCv('BriefLines.tsx');
   const briefOneCss = readCv('briefone.css');
   const schedCss = readCv('schedules.css');
   const briefCss = readCv('brief.css');
@@ -223,8 +223,8 @@ test('手机话题顶栏、发给按钮条、网页签连接态与四项小控�
   // 4. 四项小控件与 stylelint 脚本引号
   assert.match(sidebarTsx, /className="kbd-btn"/u);
   assert.match(baseCss, /\.cv \.kbd-btn\s*\{[^}]*min-height:\s*24px/u);
-  assert.match(briefOneTsx, /data-testid="brief-view-list"/u);
-  assert.match(briefOneCss, /\.cv \.bo-view button\s*\{[^}]*min-height:\s*24px/u);
+  assert.match(briefLinesTsx, /data-testid=\{`brief-done-window-\$\{w\.key\}`\}/u);
+  assert.match(briefOneCss, /\.cv \.bl-seg button\s*\{[^}]*min-height:\s*26px/u);
   assert.match(schedCss, /\.cv \.sc-ed \.mc-sel,\.cv \.sc-time\{min-height:var\(--hit\);height:var\(--hit\)\}/u);
   assert.match(briefCss, /\.cv \.pb-s-check\{--c:var\(--accent-t\);--c-bg:var\(--accent-bg\)\}/u);
   assert.match(briefCss, /background:var\(--c-bg,/u);

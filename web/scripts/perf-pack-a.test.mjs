@@ -111,7 +111,7 @@ test('1. compact=1 剥离专项 6 个详情大字段与 gaps，/api/projects/:ke
     const useProj = readWeb('client/src/hooks/use-project.ts');
     assert.match(useProj, /checklist:/u, 'withDetail 必须合并 checklist 等详情字段');
     const briefOne = readWeb('client/src/cv/ProjectBriefOne.tsx');
-    assert.match(briefOne, /briefOf\(full, snap, now\)/u, 'ProjectBriefOne 必须将合并详情后的 full 传给 briefOf');
+    assert.match(briefOne, /linesOf\(full, snap, now/u, 'ProjectBriefOne 必须将合并详情后的 full 传给 linesOf');
   } finally {
     await pg.close();
   }

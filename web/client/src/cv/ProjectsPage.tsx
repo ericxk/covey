@@ -40,7 +40,7 @@ import {
 import { matches } from './topicsList';
 import './projects.css';
 import './brief.css';
-import './m/project-brief.css';
+import './project-page.css';
 import { StateIcon } from './StateIcon';
 
 /** 动作的状态胶囊（简报卡每个动作一行用）：图标加字，颜色同简报 */
