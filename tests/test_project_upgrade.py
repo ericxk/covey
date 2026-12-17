@@ -25,7 +25,7 @@ from covey.core import env as cenv
 from covey.core import butler_mcp, butler, butler_opened, butler_settings, butler_tool_specs, devices, projects
 from covey.core.jobs import BridgeReplyJob, find_job_record, upsert_job_record
 from covey.core.butler_requests import Request
-from covey.core.state import read_object, write_json
+from covey.core.state import epoch_seconds, read_object, write_json
 from covey.core.topics import load_topic, message_topic, routed_topic, topic_number, topic_title
 from covey.core.workspaces import config_path, load_config
 
@@ -258,6 +258,15 @@ class UpgradeTest(UpCase):
         self.assertIn("查日志", receipt["text"])
         self.assertIn("用户要的：", receipt["text"])
         self.assertEqual(project["ask"]["text"], LONG)
+
+    def test_the_project_keeps_the_whole_time_of_the_owners_words(self):
+        """Once their day is over the card dates his words (project_facts.ask_when): the day comes with them, read from the
+        butler job the 派发卡 was sent by, not from when the project was made (an upgrade can come days later)."""
+        _, dispatch, project = self.upgraded()
+        said = epoch_seconds(find_job_record(self.state, dispatch["job_key"])["created_at"])
+        self.assertGreater(said, 0)
+        self.assertEqual(project["ask"]["epoch"], said)
+        self.assertEqual(project["ask"]["at"], time.strftime("%H:%M", time.localtime(said)))
 
     def test_the_card_goes_on_from_the_dispatch_cards_sequence_and_says_where_it_came_from(self):
         topic, dispatch = self.plain()
@@ -594,6 +603,9 @@ class DirectTest(UpCase):
         self.assertEqual(records.live_paths(self.state), [])
         (receipt,) = self.receipts(pid)
         self.assertEqual((receipt["kind"], receipt["text"]), ("start", ASK))  # The owner's request as he wrote it.
+        # His words keep their whole time: the day the card dates them by once it is over (project_facts.ask_when).
+        said = epoch_seconds(find_job_record(self.state, "main-job")["created_at"])
+        self.assertEqual((project["ask"]["epoch"], project["ask"]["at"]), (said, time.strftime("%H:%M", time.localtime(said))))
         lead = load_topic(self.state, project["lead_topic_id"])
         self.assertEqual((lead["project"]["role"], lead["workspace_name"], lead["model"]), ("lead", "project", "claude-opus-x"))
         self.assertEqual(routed_topic(self.state, CHAT, project["card"]["message_id"]), project["lead_topic_id"])

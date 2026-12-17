@@ -1771,6 +1771,9 @@ def project_cards():
             "stopped_by_owner": pc.project_card(pc.Project(**{**work.__dict__, "status": pc.CANCELLED, "lead_state": "空闲"})),
             "members_ended": pc.project_card(pc.Project(**{**work.__dict__, "members": threads[:1] + ended})),
             "many_threads": pc.project_card(pc.Project(**{**full.__dict__, "members": many})),
+            # Sent again 12 days on: the owner's words dated as the ones the project was set up with, a grey line saying why a
+            # new card came, and every member topic counted though only the newest were read.
+            "renewed": pc.project_card(pc.Project(**{**work.__dict__, "ask_day": "11-23", "renewed": True, "member_total": 238})),
             "line_done": pc.settled_card("把订单库迁到新集群", url=link),
             "line_done_no_link": pc.settled_card("把订单库迁到新集群"),
             "line_stopped": pc.settled_card("把订单库迁到新集群", reason="专项已降为普通话题"),

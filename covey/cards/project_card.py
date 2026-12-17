@@ -10,14 +10,17 @@ lead's speaker row, as the lead's answers have (cards/ui.py speaker_row, docs/ui
 - ``speaker_row``: the lead's picture (``avatar``, an image key app/project/project_cards.py had uploaded: none, the name alone),
   **项目名 · 负责人**, the project's state as a tag in its colour (core/look.py STATES: 在做, 等你, 停住了 and why for a
   guard's pause, 已停止 for the owner's stop, 做完) and, for a project the owner's own message started, what it does with
-  it ("在办你 09:10 交代的事 ›", the row opening his message);
-- ``answer_words`` (that project only): his words, one grey line that opens (cards/answer_card.py words_fold);
+  it ("在处理你 09:10 问的事 ›", the row opening his message); once that day is over or the card was sent again (``ask_day``),
+  the day he said them and that the project was set up with them ("11-23 09:10 立项 ›");
+- ``answer_words`` (that project only): his words, one grey line that opens (cards/answer_card.py words_fold): "你问 09:10 · …",
+  dated "立项原话 11-23 09:10 · …";
+- ``pj_renew`` (a card sent again, ``renewed``): one grey line saying why a new card came (``RENEWED``);
 - ``pj_need``: what waits for him, as the conclusion band of a waiting relay says it (等你 · T12, 要你定：…), the whole
   band opening the question card when it has a link;
 - ``pj_now`` (话题优先 on, core/topic_first.py: ``progress``, app/project/project_facts.py progress_line): 进度一行 in place of
   ``pj_lead``, right under the band (or the speaker row): 现在：… (要你定：…, 原因：…) and a grey line 下一步：… ｜ Covey 将于
   23:40 自动回看 (``progress_lines``); with the band drawn (要你定 is on it already) only the grey line;
-- ``pj_meta``: one grey line, member topics and how they stand, 用时, token;
+- ``pj_meta``: one grey line, member topics (all of them, ``member_total``) and how the ones read stand, 用时, token;
 - ``pj_lead`` (话题优先 off, or no ``progress``): the lead as it is now and the last line it noted;
 - ``pt_<topic>_<s>``: a member at work or asking for the owner (等你, 停住了, 可能卡住, 在做: a member that failed, was
   interrupted or was stopped by the lead is 停住了), as a topic row of the 看板 (cards/ui.py topic_row: its T number's badge,
@@ -58,6 +61,10 @@ HEAD_CHARS = 30
 REASON_CHARS = 16  # Of a guard's reason in the header's tag (停住了 · token 用完了).
 MEMBER_TITLE = 36  # Of a topic's title on its fold's title line.
 MAX_FOLDS = 8  # Members at work or asking drawn as rows; the rest are one line.
+# A card this many days old is sent again as a new message (app/project/project_cards.py FLIP_AFTER: CardKit stops taking
+# writes to a card at 14); the new one says so in a grey line under the speaker row, or it read as a message out of nowhere.
+RENEW_DAYS = 12
+RENEWED = f"旧卡满 {RENEW_DAYS} 天，自动续成这张新卡"
 MAX_ROWS = 10  # Rows of the 分流记录, 专项记忆 and 资料库 folds.
 NODES, BYTES = CARD_NODES - 10, CARD_BYTES - 2000  # Room left for what CardKit adds.
 NEED_CHARS = 60  # Of what waits for the owner on the band's headline.
@@ -123,6 +130,9 @@ class Project:
     need_url: str = ""
     need_from: str = ""  # Who asks it: a member's T number, else ''.
     members: tuple = ()
+    # How many member topics the project has in all; ``members`` holds those read (app/project/project_facts.py member_topics:
+    # the ones at work, then the newest). 0: as many as ``members``.
+    member_total: int = 0
     elapsed: str = ""
     tokens: str = ""
     lead_state: str = ""
@@ -140,7 +150,11 @@ class Project:
     outputs: tuple = ()
     ask_text: str = ""
     ask_at: str = ""
+    # The day of the owner's words ("11-23") once that day is over or the card was sent again (app/project/project_facts.py
+    # ask_when): they are drawn as the words the project was set up with, dated; '' on their own day, the time alone.
+    ask_day: str = ""
     ask_url: str = ""
+    renewed: bool = False  # The card was sent again (the 12 days, app/project/project_cards.py flip): ``pj_renew`` says so.
     origin_note: str = ""  # How a project that grew from a quick job says so: "由管家转成专项" (app/project/projects.py).
     avatar: str = ""  # The lead's picture, an image key (app/turns/answer_cards.py avatar); '' for its name alone.
     # Its 托管 (app/project/project_facts.py autonomy_tag): the words at the end of the meta line ('' for none), and its own mode
@@ -165,15 +179,19 @@ def state_words(project) -> str:
 
 def speaker(project):
     """(the lead's speaker row, the owner's words folded or None): **名 · 负责人**, the project's state as a tag (``state_words``
-    in its colour), what the lead does with the owner's words when his message started the project (its row opening it)."""
+    in its colour), what the lead does with the owner's words when his message started the project (its row opening it);
+    with ``ask_day``, the day the project was set up with them instead (cards/answer_card.py FOUNDED)."""
     found = look.STATES.get(project.status)
     tag = (state_words(project), found.color if found else "neutral")
     who = look.speaker("lead", name=clipped(project.name, HEAD_CHARS) or "专项")
     meta = None
     if project.ask_text:
-        block = answer_card.ask_block(project.ask_text, at=project.ask_at, url=project.ask_url, who=who,
-                                      doing=DOING.get(project.status, "running"), avatar=project.avatar,
-                                      full=project.ask_text)
+        if project.ask_day:  # Said on an earlier day: the words the project was set up with, dated.
+            verb, at, doing = answer_card.FOUNDED, f"{project.ask_day} {project.ask_at}".strip(), "founded"
+        else:
+            verb, at, doing = "你问", project.ask_at, DOING.get(project.status, "running")
+        block = answer_card.ask_block(project.ask_text, verb=verb, at=at, url=project.ask_url, who=who, doing=doing,
+                                      avatar=project.avatar, full=project.ask_text)
         meta, _ = ui.split_ask([block] if block else [])
     row = ui.speaker_row(meta, label=who, tag=tag, avatar=project.avatar)
     return row, (answer_card.words_fold(meta) if meta else None)
@@ -186,13 +204,16 @@ def short(topic_id) -> str:
 
 
 def count_line(project) -> str:
-    """话题 N and how many of each state, what asks for the owner first, in the words of core/look.py STATES."""
+    """话题 N (all of the project's, ``member_total``) and how many of each state among those read, what asks for the owner
+    first, in the words of core/look.py STATES; the older ones not read counted as 更早 M 个, so the parts add up to N."""
     kinds = {}
     for member in project.members:
         kinds[member.status] = kinds.get(member.status, 0) + 1
-    parts = " · ".join(f"{look.word(key)} {kinds[key]}" for key in (WAITING, STOPPED, STUCK, RUNNING, DONE, CANCELLED)
-                       if kinds.get(key))
-    return f"话题 {len(project.members)}" + (f"（{parts}）" if parts else "")
+    total = max(project.member_total, len(project.members))
+    parts = [f"{look.word(key)} {kinds[key]}" for key in (WAITING, STOPPED, STUCK, RUNNING, DONE, CANCELLED) if kinds.get(key)]
+    if total > len(project.members):
+        parts.append(f"更早 {total - len(project.members)} 个")
+    return f"话题 {total}" + (f"（{' · '.join(parts)}）" if parts else "")
 
 
 def meta_line(project) -> str:
@@ -432,7 +453,8 @@ def summary(project) -> str:
 def project_elements(project, rows, folds) -> list:
     row, said = speaker(project)
     need = need_element(project)
-    elements = [row, said, need]
+    renewed = md(grey(RENEWED), element_id="pj_renew", size="notation") if project.renewed else None
+    elements = [row, said, renewed, need]
     if project.progress:  # 话题优先: 进度一行 under the band, in place of the lead's line (docs/ui.md 13 U22).
         elements.append(now_element(project, banded=need is not None))
     elements.append(md(grey(literal_text(meta_line(project))), element_id="pj_meta", size="notation"))

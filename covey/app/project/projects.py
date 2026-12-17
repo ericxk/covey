@@ -289,6 +289,7 @@ class Projects:
                         **({"attachments": items} if items else {})})
             made["steps"] = {"record": round(time.time(), 3)}
             made["ask"] = {key: value for key, value in (("text", dispatch.get("request")), ("at", dispatch.get("ask_at")),
+                                                         ("epoch", dispatch_cards.asked_at(state, dispatch.get("job_key"))),
                                                          ("url", dispatch.get("ask_url"))) if value}
             # The topic's own 托管 setting is the project's now (docs/usage.md 托管范围): it goes on as it went, and the topic
             # follows the project from step_thread on.
@@ -723,8 +724,9 @@ class Projects:
             made["steps"] = {"record": round(time.time(), 3)}
             ask = dispatch_cards.ask_of(env, state, request.job_key)
             asked = dispatch_cards.request_words(state, request.job_key)
-            made["ask"] = {key: value for key, value in (("text", asked), ("at", ask.get("ask_at")), ("url", ask.get("ask_url")))
-                           if value}
+            made["ask"] = {key: value for key, value in (("text", asked), ("at", ask.get("ask_at")),
+                                                         ("epoch", dispatch_cards.asked_at(state, request.job_key)),
+                                                         ("url", ask.get("ask_url"))) if value}
             self.seed_style(made)
             record, _ = projects.create(state, made)
         done = self.advance(pid)

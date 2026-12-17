@@ -30,10 +30,11 @@ from covey.core.checkpoint import current as current_checkpoint
 from covey.core.jobs import newest_turn, records_dir, topic_job_records
 from covey.core.metrics import run_seconds, timings_of
 from covey.core.state import epoch_seconds
+from covey.core.statuses import NOT_ENDED
 from covey.core.store import directory_store
 from covey.core.topics import topic_file, topic_label, topic_title
 
-MEMBER_CAP = 40  # Member topics read for one card (the card draws MAX_FOLDS).
+MEMBER_CAP = 40  # Member topics read for one card or 进度一行 (``member_topics``; the card draws MAX_FOLDS).
 LIST_CAP = 50  # Rows read of the memory and the library.
 NEXT_STEP = 120  # Characters of a checkpoint's next step (``checkpoint_next``; the web page's progress has as many).
 PROGRESS_TEXT = 60  # Characters of 进度一行's first sentence after its lead word (``progress_line``).
@@ -117,6 +118,25 @@ def member_state(job, status, now) -> str:
         return STUCK if stuck else RUNNING
     tone = look.record_tone(job)
     return tone if tone in (STOPPED, CANCELLED) else DONE
+
+
+def member_topics(state_dir, record) -> tuple[list, int]:
+    """(the member topics of the project ``record`` its card and 进度一行 read, how many it has in all): every one up to
+    MEMBER_CAP; past it, those whose newest task has not ended (queued, running, waiting for the owner: core/statuses.py
+    NOT_ENDED, read from the job store's index, no record opened) and then the newest, MEMBER_CAP in all, in the order they
+    came in. ``threads`` grows oldest first: a project of hundreds of topics read its first forty, weeks old, and its card
+    said 话题 40 with what stopped long ago in front of what runs now. Each topic read costs a few opens on the network disk,
+    so the cap stays."""
+    topics = [topic for topic in (record.get("threads") or ()) if isinstance(topic, str)]
+    if len(topics) <= MEMBER_CAP:
+        return topics, len(topics)
+    live = directory_store(records_dir(Path(state_dir))).field_values("topic_id", status=NOT_ENDED)
+    kept = set([topic for topic in topics if topic in live][-MEMBER_CAP:])
+    for topic in reversed(topics):
+        if len(kept) >= MEMBER_CAP:
+            break
+        kept.add(topic)
+    return [topic for topic in topics if topic in kept], len(topics)
 
 
 def member_view(state_dir, topic_id, now, url="", titles=None) -> Member:
@@ -472,8 +492,7 @@ def progress_line(state_dir, record, now, members=None, stand=None, lead_now=Non
     if projects.state_of(record) not in (projects.ACTIVE, projects.PAUSED) or projects.folded(record):
         return {}
     if members is None:
-        topics = [topic for topic in (record.get("threads") or ()) if isinstance(topic, str)][:MEMBER_CAP]
-        members = tuple(member_view(state_dir, topic, now) for topic in topics)
+        members = tuple(member_view(state_dir, topic, now) for topic in member_topics(state_dir, record)[0])
     if lead_now is None:
         lead_now = lead_state(state_dir, record, now, newest_job(state_dir, record.get("lead_topic_id") or ""))
     status, need, need_from = stand or standing(record, members, lead_now)
@@ -533,7 +552,7 @@ def facts(state_dir, record, now, titles=None, links=None, avatar="") -> Project
 
     links = links or {}
     pid, lead = str(record.get("id") or ""), str(record.get("lead_topic_id") or "")
-    topics = [topic for topic in (record.get("threads") or ()) if isinstance(topic, str)][:MEMBER_CAP]
+    topics, total = member_topics(state_dir, record)
     members = tuple(member_view(state_dir, topic, now, (links.get("threads") or {}).get(topic, ""), titles)
                     for topic in topics)
     lead_job = newest_job(state_dir, lead)  # Read once: the box, the lead's line, the state and 进度一行 all say it.
@@ -562,11 +581,14 @@ def facts(state_dir, record, now, titles=None, links=None, avatar="") -> Project
     if tokens:
         parts.append(answer_card.figure("token", tokens))
     ask = record.get("ask") if isinstance(record.get("ask"), dict) else {}
+    card = record.get("card") if isinstance(record.get("card"), dict) else {}
+    renewed = int(card.get("generation") or 0) >= 1
+    ask_at, ask_day = ask_when(record, now, renewed)
     counts = memory_counts(state_dir, pid)
     listed = ((), 0) if counts else memory_listing(state_dir, record)
     return Project(project_id=pid, lead_topic=lead, name=str(record.get("name") or ""), status=status,
                    reason=projects.stop_reason(record), need=owned(need), need_url=str(links.get("need") or ""), need_from=need_from,
-                   members=members, avatar=str(avatar or ""),
+                   members=members, member_total=total, avatar=str(avatar or ""),
                    elapsed=elapsed, tokens=tokens,
                    lead_state=projects.reason_words(record) or lead_now, lead_note=owned(lead_note(record)),
                    lead_running=record.get("state") == projects.ACTIVE and lead_running(state_dir, record, now),
@@ -574,10 +596,28 @@ def facts(state_dir, record, now, titles=None, links=None, avatar="") -> Project
                    memory_counts=counts, memory_url=memory_url(pid), library=library_rows(state_dir, pid),
                    library_confirm=lib_confirm(record),
                    inputs=inputs, outputs=tuple(answer_card.output_lines(parts, answer_card.RUNNING_LINES)),
-                   ask_text=str(ask.get("text") or ""), ask_at=str(ask.get("at") or ""), ask_url=str(ask.get("url") or ""),
+                   ask_text=str(ask.get("text") or ""), ask_at=ask_at, ask_day=ask_day, ask_url=str(ask.get("url") or ""),
+                   renewed=renewed,
                    origin_note=origin_words((record.get("origin") or {}).get("note") if isinstance(record.get("origin"), dict) else ""),
                    progress=progress_line(state_dir, record, now, members, stand, lead_now) or None,
                    **autonomy_tag(state_dir, record, now))
+
+
+def ask_when(record, now, renewed) -> tuple[str, str]:
+    """(time, day) of the owner's words the project ``record`` was set up with (its ``ask``), as its card says them:
+    ("09:10", '') on the day he said them while the first card stands; ("09:10", "11-23") once that day is over or the card
+    was sent again (``renewed``, app/project/project_cards.py flip, 12 days on), "2025-11-23" for another year's. A card sent
+    again said "在处理你 09:10 问的事" at the very minute of his words weeks before, and read as a message of his played
+    back. The day is the ask's own (``epoch``), else the record's ``created_at``: a record written before the ask kept its
+    day has the time alone."""
+    ask = record.get("ask") if isinstance(record.get("ask"), dict) else {}
+    at, said = str(ask.get("at") or ""), ask.get("epoch")
+    if type(said) not in (int, float) or said <= 0:
+        said = float(record.get("created_at") or now)
+    day, today = time.localtime(said), time.localtime(now)
+    if not renewed and day[:3] == today[:3]:
+        return at, ""
+    return at, time.strftime("%m-%d" if day.tm_year == today.tm_year else "%Y-%m-%d", day)
 
 
 def autonomy_tag(state_dir, record, now) -> dict:

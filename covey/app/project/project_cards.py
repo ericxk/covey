@@ -11,7 +11,8 @@ own (cards/project_card.py), kept up to date and shrunk to one line when the pro
   alone (the lead's runs and the upgrade write the rest of the record at the same time).
 - 14 days (CardKit stops taking writes to a card then): from ``FLIP_AFTER`` (12 days) of its age the card is sent again as a
   new message; the board's pin (app/panels/pins.py ``aimed`` reads the record) follows, the new message routes to the lead, the old
-  card becomes "已移到新卡 ›" and, when that cannot be written ``MOVE_TRIES`` times, is recalled.
+  card becomes "已移到新卡 ›" and, when that cannot be written ``MOVE_TRIES`` times, is recalled. The new card says it is one
+  sent again (旧卡满 12 天…) and dates the owner's words the project was set up with (app/project/project_facts.py ask_when).
 - A project folded away for being idle (state_reason ``idle``, app/project/project_loop.py ``rest``) is drawn as one line (``fold``, 收起 · N 天没有新的事),
   before the 14 days are looked at; the card is not closed, so once the project is active again the next look draws it whole.
 - A finished project the owner speaks in again (app/project/project_loop.py ``unfinish``) gets its card back: ``unfinish`` clears
@@ -33,9 +34,9 @@ from pathlib import Path
 
 from covey.app.turns.answer_cards import avatar as avatar_of
 from covey.app.card_publish import digest_of, message_url, publish, safely, titles_of
-from covey.app.project.project_facts import facts, pending_question
+from covey.app.project.project_facts import facts, member_topics, pending_question
 from covey.app.project import project_end
-from covey.cards.project_card import (ask_card, asked_card, idle_card, moved_card, project_card, settled_card,
+from covey.cards.project_card import (RENEW_DAYS, ask_card, asked_card, idle_card, moved_card, project_card, settled_card,
                                       undo_value)
 from covey.core import file_cache, projects
 from covey.core.card_sequence import CardHandle, reserve
@@ -57,7 +58,7 @@ MIN_GAP = 2.5  # Seconds between two writes of one card (CardKit allows 10 a sec
 BACKOFF = 60.0  # The longest wait after a failed write (2, 4, 8 ... seconds).
 LINK_RETRY = 30.0  # Seconds before a link that could not be read is tried again (one read of Feishu per tick at most).
 AVATAR_RECHECK = 60.0  # Seconds before a cached lead avatar re-checks avatars.json for cross-project rebalance when the file stayed unchanged.
-FLIP_AFTER = 12 * 86400  # A card this old is sent again: CardKit stops taking writes at 14 days.
+FLIP_AFTER = RENEW_DAYS * 86400  # A card this old is sent again: CardKit stops taking writes at 14 days.
 MOVE_TRIES = 3  # Writes of "已移到新卡" tried on the old card before it is recalled.
 CONCLUSION_GRACE = 600.0  # A project done this long without a conclusion message is shrunk without its link.
 ANSWER_WAIT = 30.0  # How long after its finishing turn ended the card waits for that turn's answer id (written a moment later).
@@ -318,7 +319,7 @@ class ProjectCards:
             return found
         from covey.app.topic_links import message_link, place_of, topic_thread_link
 
-        topics = [topic for topic in (record.get("threads") or ()) if isinstance(topic, str)]
+        topics = member_topics(ctx.state_dir, record)[0]  # Those the card draws: a link of one it does not is never read.
         lead = str(record.get("lead_topic_id") or "")
         try:
             topic, message = pending_question(ctx.state_dir, [*topics, lead])
@@ -423,7 +424,9 @@ class ProjectCards:
         one whose outcome was unknown posts nothing new), the record points at it, the old one is shrunk by ``retire_old``."""
         pid, state, chat = str(record["id"]), ctx.state_dir, str(record.get("chat_id") or "")
         generation = int(card.get("generation") or 0) + 1
-        built = project_card(facts(state, record, now, self.titles, self.links(ctx, record, seen, now),
+        # Drawn as the card it becomes: from its first look it says it is one sent again and dates the owner's words.
+        becomes = {**record, "card": {**card, "generation": generation}}
+        built = project_card(facts(state, becomes, now, self.titles, self.links(ctx, record, seen, now),
                                    self.avatar(ctx, record, seen, now)))
         sent = deliver_card(
             self.messenger, CardWriteOp.CREATE_AND_SEND, ctx.profile,

@@ -278,6 +278,13 @@ def request_words(state_dir, job_key) -> str:
     return request_line(record.get("user_text")) or str(record.get("title") or "")
 
 
+def asked_at(state, job_key) -> float:
+    """When the owner wrote the message the butler job ``job_key`` started from, in epoch seconds (what ``ask_of`` says as a
+    clock time): a project keeps it with his words for the day its card dates them by (app/project/project_facts.py
+    ask_when); 0 when it cannot be read."""
+    return epoch_seconds((find_job_record(Path(state), str(job_key or "")) or {}).get("created_at")) or 0
+
+
 def ask_of(env, state, job_key) -> dict:
     """{ask_at, ask_url} of the butler job ``job_key``'s owner message: when he wrote it and the link that opens it at
     its place in the chat (app/turns/answer_cards.py ask_url, one read of Feishu, kept under the topic); '' for what cannot be

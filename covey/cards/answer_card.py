@@ -611,6 +611,11 @@ def topic_head(label, title, status):
 
 
 ASK_CHARS = 70
+# The verb of a project card's quote once the day of the owner's words is over or the card was sent again (12 days on): his
+# words are the ones the project was set up with, dated ("立项原话 11-23 15:22", the row "11-23 15:22 立项"), not "在处理你
+# 15:22 问的事", which on a card sent again weeks later at that same minute read as a message of his just now played back
+# (app/project/project_facts.py ask_when).
+FOUNDED = "立项原话"
 
 
 # What the speaker did with the owner's message, as one sentence (not
@@ -626,6 +631,7 @@ SAYS = {
     # once its question is settled, what it does (cards/question_cards.py mirror_card), not "关于你的问题".
     ("你问", "member"): "专项里的任务，要你定", ("你答", "member"): "专项里的任务，要你定",
     ("你问", "member_settled"): "专项里的任务", ("你答", "member_settled"): "专项里的任务",
+    (FOUNDED, "founded"): "{at}立项",
 }
 ALONE = "同步进展{at}"  # A speaker that answers no message of the owner's (a lead woken by the Bridge).
 
@@ -646,7 +652,7 @@ def ask_block(text, *, verb="你问", at="", url="", who="", doing="answer", met
     lines, "你问 · 12:31 ›" and the message's words (two lines at most); the whole block opens ``url`` (the
     message's thread, app/turns/answer_cards.py ask_link). Style "A" of four samples. ``who``: its speaker (docs/ui.md 5.3,
     cards/ui.py ``speaker``) and what it did with that message in one sentence (``says``, by ``doing``: answer, done,
-    waiting, stopped, about, running, member, member_settled, report), "**管家** 答复你 12:31 的问题 ›" over 「his words」; with no words, that line
+    waiting, stopped, about, running, member, member_settled, report; ``founded`` with ``FOUNDED``), "**管家** 答复你 12:31 的问题 ›" over 「his words」; with no words, that line
     alone (a lead's wake-up turn: "主动来汇报 · 09:40"). None without words or a speaker.
     ``meta``: the block also carries what a title bar says (cards/ui.py ``ASK_META``: who, what it did, when, the
     words, the link), for the card that takes the block into its header (``split_ask``) and is never sent; a card

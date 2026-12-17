@@ -630,6 +630,142 @@ class FlipTest(CardCase):
         self.assertEqual(self.record()["card"]["message_id"], "om_card1")
 
 
+class RenewedCardTest(CardCase):
+    """A card sent again 12 days on (FLIP_AFTER) at the very minute of the owner's words weeks before said "在处理你 15:22 问的
+    事" and read as an old message of his played back. Once their day is over or the card was sent again, his words are drawn
+    as the ones the project was set up with, dated (project_facts.ask_when), and a card sent again says so in a grey line;
+    a record that kept the time alone (before the ask kept its day) takes the day from its ``created_at``."""
+    DAY = 86400
+    SAID = time.mktime((2026, 11, 23, 15, 22, 0, 0, 0, -1))  # Local time: the day the card says is the same in every time zone.
+
+    def setUp(self):
+        super().setUp()
+        projects.update(self.state, PID, lambda record: record.update(
+            created_at=self.SAID, ask={"text": "把订单库迁到新集群，周末前要有结果", "at": "15:22", "url": URL}))
+        projects.update_card(self.state, PID, created_at=self.SAID)
+
+    def drawn(self, now, record=None):
+        shown = project_facts.facts(self.state, record or self.record(), now, {})
+        card = view.project_card(shown)
+        return shown, card, text(find_element(card, "speaker_row")), find_element(card, "answer_words")
+
+    def test_on_the_day_of_his_words_the_first_card_says_the_time_alone(self):
+        shown, card, row, words = self.drawn(self.SAID + 600)
+        self.assertEqual((shown.ask_at, shown.ask_day, shown.renewed), ("15:22", "", False))
+        self.assertIn("在处理你 15:22 问的事", row)
+        self.assertIn("你问 15:22 · 把订单库迁到新集群", text(words["header"]))
+        self.assertNotIn("pj_renew", ids(card))
+
+    def test_a_later_day_dates_his_words_by_the_records_created_at_when_only_the_time_was_kept(self):
+        shown, card, row, words = self.drawn(self.SAID + 2 * self.DAY)
+        self.assertEqual((shown.ask_at, shown.ask_day, shown.renewed), ("15:22", "11-23", False))
+        self.assertNotIn("问的事", row)
+        self.assertIn("11&#45;23 15:22 立项", row)  # cards/elements literal: the hyphen as an entity.
+        self.assertIn("立项原话 11&#45;23 15:22 · 把订单库迁到新集群", text(words["header"]))
+        self.assertNotIn("pj_renew", ids(card))  # Not sent again: no word of it.
+
+    def test_the_card_sent_again_dates_his_words_and_says_why_it_came(self):
+        self.tick(self.SAID + 12 * self.DAY + 1)
+        (_, _, card, _), _ = self.sent.call_args
+        row = text(find_element(card, "speaker_row"))
+        self.assertNotIn("问的事", row)  # Was "在处理你 15:22 问的事", 12 days after at that very minute.
+        self.assertIn("11&#45;23 15:22 立项", row)
+        self.assertEqual(ids(card)[:3], ["speaker_row", "answer_words", "pj_renew"])
+        self.assertIn("旧卡满 12 天，自动续成这张新卡", text(find_element(card, "pj_renew")))
+        self.assertEqual((project_cards.FLIP_AFTER, view.RENEWED), (view.RENEW_DAYS * self.DAY, "旧卡满 12 天，自动续成这张新卡"))
+        self.assertEqual(self.record()["card"]["generation"], 1)
+        # Drawn again later on (its record says generation 1 now): the same words.
+        shown, again, _, _ = self.drawn(self.SAID + 12 * self.DAY + 60)
+        self.assertTrue(shown.renewed)
+        self.assertIn("pj_renew", ids(again))
+
+    def test_a_card_sent_again_is_dated_even_on_the_same_calendar_day(self):
+        record = self.record()
+        record = {**record, "card": {**record["card"], "generation": 2}}
+        shown, card, row, _ = self.drawn(self.SAID + 60, record)
+        self.assertEqual((shown.ask_day, shown.renewed), ("11-23", True))
+        self.assertIn("pj_renew", ids(card))
+
+    def test_the_asks_own_day_comes_before_the_records(self):
+        """An upgrade can come days after his words: the day kept with them (``epoch``) is theirs."""
+        earlier = self.SAID - 3 * self.DAY
+        projects.update(self.state, PID, lambda record: record["ask"].update(epoch=earlier))
+        shown, _, row, _ = self.drawn(self.SAID + 60)
+        self.assertEqual((shown.ask_at, shown.ask_day), ("15:22", "11-20"))
+        self.assertIn("11&#45;20 15:22 立项", row)
+
+    def test_another_years_words_carry_the_year(self):
+        said = time.mktime((2025, 12, 30, 9, 10, 0, 0, 0, -1))
+        projects.update(self.state, PID, lambda record: record.update(created_at=said))
+        shown, _, _, _ = self.drawn(time.mktime((2026, 1, 2, 9, 0, 0, 0, 0, -1)))
+        self.assertEqual(shown.ask_day, "2025-12-30")
+
+    def test_without_his_words_only_the_line_says_it_was_sent_again(self):
+        projects.update(self.state, PID, lambda record: record.pop("ask"))
+        record = self.record()
+        shown, card, row, words = self.drawn(self.SAID + 12 * self.DAY, {**record, "card": {**record["card"], "generation": 1}})
+        self.assertIsNone(words)
+        self.assertNotIn("立项", row)
+        self.assertEqual(ids(card)[:2], ["speaker_row", "pj_renew"])
+
+
+class MemberWindowTest(CardCase):
+    """``threads`` grows oldest first: a project of hundreds of topics read its first MEMBER_CAP, weeks old, said 话题 40, and
+    what stopped long ago stood in front of what runs now (原因：…). The card and 进度一行 read the ones at work and then the
+    newest, MEMBER_CAP in all (project_facts.member_topics, from the job store's index), and say how many there are in all."""
+    EXTRA = 8
+
+    def setUp(self):
+        super().setUp()
+        cap = project_facts.MEMBER_CAP
+        self.topics = [f"{index:04x}" + "e" * 12 for index in range(cap + self.EXTRA)]
+        projects.update(self.state, PID, lambda record: record.update(threads=list(self.topics)))
+        for number, topic in enumerate(self.topics, 1):
+            # The oldest few stopped long ago (failed): the window's own are done, the newest one runs.
+            self.job(topic, number, "failed" if number <= self.EXTRA else "done", status_message="早就停了")
+        self.job(self.topics[-1], 900, "running")
+
+    def test_the_newest_are_read_and_the_count_is_all_of_them(self):
+        cap = project_facts.MEMBER_CAP
+        shown = project_facts.facts(self.state, self.record(), 1100.0, {})
+        self.assertEqual([member.topic_id for member in shown.members], self.topics[-cap:])  # Was the first (oldest) ones.
+        self.assertEqual(shown.member_total, cap + self.EXTRA)
+        topics, total = project_facts.member_topics(self.state, self.record())
+        self.assertEqual((topics, total), (self.topics[-cap:], cap + self.EXTRA))
+        self.assertEqual(view.count_line(shown), f"话题 {cap + self.EXTRA}（在做 1 · 做完 {cap - 1} · 更早 {self.EXTRA} 个）")
+        self.assertNotIn(view.STOPPED, [member.status for member in shown.members])
+
+    def test_one_at_work_among_the_oldest_is_read_before_the_newest(self):
+        cap = project_facts.MEMBER_CAP
+        self.job(self.topics[0], 901, "running")
+        self.job(self.topics[1], 902, "waiting_user")
+        topics, total = project_facts.member_topics(self.state, self.record())
+        self.assertEqual(topics, [self.topics[0], self.topics[1], *self.topics[-(cap - 2):]])  # In the order they came in.
+        self.assertEqual(total, cap + self.EXTRA)
+
+    def test_more_at_work_than_the_cap_reads_the_newest_of_them(self):
+        cap = project_facts.MEMBER_CAP
+        for number, topic in enumerate(self.topics, 1000):
+            self.job(topic, number, "running")
+        self.assertEqual(project_facts.member_topics(self.state, self.record())[0], self.topics[-cap:])
+
+    def test_the_progress_line_is_read_from_the_same_ones(self):
+        with mock.patch.dict(os.environ, {"COVEY_TOPIC_FIRST": "1"}):
+            line = project_facts.progress_line(self.state, self.record(), 1100.0)
+        self.assertEqual(line["state"], view.RUNNING)  # Not 原因：… of a topic that stopped long ago.
+        self.assertNotEqual(line["lead"], "原因")
+
+    def test_a_small_project_reads_every_member_in_order(self):
+        projects.update(self.state, PID, lambda record: record.update(threads=self.topics[:3]))
+        self.assertEqual(project_facts.member_topics(self.state, self.record()), (self.topics[:3], 3))
+
+    def test_only_the_links_of_the_topics_drawn_are_read(self):
+        from covey.app import topic_links
+        with mock.patch.object(topic_links, "topic_thread_link", return_value=(URL, "thread")) as read:
+            self.tick(1100.0)
+        self.assertEqual(read.call_args.args[1], self.topics[self.EXTRA])  # The oldest one the card draws, not threads[0].
+
+
 class SettleTest(CardCase):
     def test_a_project_that_is_done_shrinks_to_one_line_opening_the_conclusion(self):
         projects.update(self.state, PID, lambda record: record.update(conclusion_message_id="om_conclusion"))
