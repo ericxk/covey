@@ -13,7 +13,7 @@ import subprocess
 import time
 
 from covey.app.harnesses import declared
-from covey.core import gates
+from covey.core import file_cache, gates
 from covey.core.jobs import (context_for_record, find_job_record, select_job_records, update_job_record_if,
                              upsert_job_record)
 from covey.core.loops import every
@@ -333,10 +333,14 @@ def signalling() -> frozenset:
 
 def tick(gateway, ctx):
     state = ctx.state_dir
-    # Resume interrupted stops before fetching, even if VPS is temporarily unreachable.
-    for path in sorted((Path(state) / 'policy-stops').glob('*.json')):
+    # Resume interrupted stops before fetching, even if VPS is temporarily unreachable. Looked at every two seconds: the
+    # folder's listing and a stop already told are taken again only when their stamp moved (core/file_cache.py), a stat
+    # rather than an open of every file on the network disk; ``finish`` reads a pending one from the disk.
+    stops = Path(state) / 'policy-stops'
+    for name in file_cache.names(stops):
+        path = stops / name
         try:
-            saved = read_json(path, {})
+            saved = file_cache.read_object_cached(path, copy_result=False)
             if saved.get('notice') != 'sent' or not saved.get('card_updated'):
                 finish(gateway, ctx, path)
         except Exception as exc:

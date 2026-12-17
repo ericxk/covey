@@ -4,6 +4,7 @@ can run on, no workspace rows, a reply to the 专项卡), the card's input box a
 side (data contract v36: the lead's ``config``, its ``switch``, a failed lead turn's 换个模型, the models' ``bridge_tools``)."""
 from __future__ import annotations
 
+import io
 import json
 import os
 import tempfile
@@ -17,6 +18,7 @@ from support.fake_lark import FakeCardKit
 from test_dispatch_cards import CHAT
 from test_project_upgrade import UpCase
 
+from covey.app.binding import PENDING_SWITCH
 from covey.app.launch import harness_switch as hs
 from covey.app.web import web_switch, web_turns
 from covey.app.project import lead_harness, project_facts
@@ -153,6 +155,30 @@ class FollowTest(UpCase):
         before = self.topic()
         self.assertEqual(self.follow(), "")
         self.assertEqual(self.topic(), before)
+
+    def test_a_look_that_changes_nothing_opens_topic_json_only_when_it_was_replaced(self):
+        path = topic_file(self.state, self.lead)
+        self.assertEqual(self.follow(), "")
+        opened = []
+        real = io.open
+
+        def counting(file, *args, **kwargs):
+            if isinstance(file, (str, os.PathLike)) and os.fspath(file) == str(path):
+                opened.append(file)
+            return real(file, *args, **kwargs)
+        with mock.patch("io.open", counting), mock.patch("builtins.open", counting):
+            for _ in range(3):
+                self.assertEqual(self.follow(), "")
+        self.assertEqual(opened, [])  # Was two opens a look: the read for a write and the pending switch's.
+        # Another process writes a switch the owner asked for: the next look sees it and leaves the lead's model alone.
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data[PENDING_SWITCH] = {"harness_id": "codex", "model": "codex-model", "effort": "high", "at": time.time()}
+        spare = path.parent / ".topic.json.elsewhere"
+        spare.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        os.replace(spare, path)
+        butler_settings.update(self.state, model="claude-model", effort="high")
+        self.assertEqual(self.follow(), "wait")
+        self.assertEqual(self.topic()["model"], "claude-opus-x")
 
     def test_a_new_model_or_budget_is_written_for_the_next_turn_on_the_same_session(self):
         butler_settings.update(self.state, model="claude-model", effort="high")

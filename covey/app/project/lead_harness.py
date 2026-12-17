@@ -31,10 +31,9 @@ import time
 
 from covey.app import butler_harness
 from covey.app.binding import (OPEN_FOR_THE_OWNER, PENDING_SWITCH, PENDING_SWITCH_TTL, active_task,
-                               clear_pending_switch, pending_in, pending_switch_of, save_pending_switch, switch_receipt,
-                               switch_topic)
+                               clear_pending_switch, pending_in, save_pending_switch, switch_receipt, switch_topic)
 from covey.cards.switch_form import UNCHANGED
-from covey.core import projects
+from covey.core import file_cache, projects
 from covey.core.harness import backend_capabilities
 from covey.core.jobs import JOB_STOP_ACTION_KIND, topic_job_records
 from covey.core.locks import LOCK
@@ -161,13 +160,14 @@ def follow(topics, state_dir, record) -> str:
     if not lead or not chat:
         return ""
     path = topic_file(state, lead)
-    try:
-        data = read_for_write(path)  # Read for a write: one that cannot be read now changes nothing.
-    except Unreadable:
-        return ""
+    # Looked at every project loop tick: the disk's topic.json, not the page's copy, but taken again only when its stamp moved
+    # (core/file_cache.py), a stat rather than an open on the network disk. Every write below reads it again under LOCK
+    # (``rewrite``), and one that cannot be read now ({}) changes nothing.
+    with file_cache.bypass():
+        data = file_cache.read_object_cached(path)
     if not data.get("harness_id") or not isinstance(data.get("project"), dict):
         return ""  # Not bound yet (app/project/projects.py step_lead writes it).
-    if pending_switch_of(state, lead) is not None:
+    if pending_in(data) is not None:
         return "wait"  # Explicit owner switch pending; never overwrite it with butler follow.
     primary = butler_harness.configured(state, topics.apps)
     eff = butler_harness.effective(state, topics.apps)

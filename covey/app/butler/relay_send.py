@@ -27,7 +27,7 @@ from covey.cards.pages import MAX_PAGES, Page, Paged, fits
 from covey.cards.relay_card import (DONE as DONE_OUTCOME, HINT_ID, STOPPED as STOPPED_OUTCOME, WAITING as WAITING_OUTCOME,
                                     merged_card, relay_card, relay_pages, reply_hint, summary)
 from covey.cards.review import FOLD_ID, answer_lead
-from covey.core import background, butler
+from covey.core import background, butler, file_cache
 from covey.core.channels import SEND_NOT_SENT, SEND_SENT
 from covey.core.failure import HEADLINE_CHARS
 from covey.core.jobs import job_field
@@ -711,13 +711,17 @@ def flush_stale(state_dir, send, profile=None, log=None, *, now=None, resolve_se
     again (rule 6). The Bridge's outbox loop calls it (app/turns/outbox.py). The keys it tried, in order."""
     now = time.time() if now is None else now
     limit = 2 * (merge_seconds() or MERGE_SECONDS)
-    if not read_object(Path(state_dir) / WAITING):
-        return []  # The usual round: nothing waits.
+    # The usual round (every few seconds): nothing waits, and the list unchanged since the last one is a stat of it, not an
+    # open on the network disk; under the lock it is read from the disk.
+    if not file_cache.read_object_cached(Path(state_dir) / WAITING, copy_result=False):
+        return []
     with lock(state_dir):
         waiting = read_object(Path(state_dir) / WAITING)
-        stale = [key for keys in waiting.values() for key in keys or ()
-                 if float(read_object(relay_path(state_dir, key)).get("at") or now) < now - limit
-                 and read_object(relay_path(state_dir, key)).get("state") == PENDING]
+        stale = []
+        for key in [key for keys in waiting.values() for key in keys or ()]:
+            saved = read_object(relay_path(state_dir, key))  # Once each, while the lock is held.
+            if float(saved.get("at") or now) < now - limit and saved.get("state") == PENDING:
+                stale.append(key)
     tried = []
     for key in stale:
         saved = read_object(relay_path(state_dir, key))

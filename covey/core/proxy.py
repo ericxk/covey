@@ -34,9 +34,9 @@ each batch in a topic of the proxy group and sends the answer as the owner with 
 - reply-checks.json: what the pre-send check of replies found (``count_check``, ``reply_check`` in settings.json).
 
 Contacts and batches are read whole by every poll and every card drawn, at about 1 ms a file on
-the NAS (300 contacts: 0.3–0.5 s), so a folder is read again only after it changed: every write here
-drops what was read, and a write by anyone else shows in the folder's mtime once the file system's
-clock has ticked.
+the NAS (300 contacts: 0.3–0.5 s), so a folder is read again only after it changed, and then only the
+files replaced since (their inode in its listing): every write here drops what was read of its file,
+and a write by anyone else shows in the folder's mtime once the file system's clock has ticked.
 
 Standard library only; no Feishu calls here.
 """
@@ -44,12 +44,16 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import os
 import re
 import threading
 import time
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 
-from covey.core import extensions
+from covey.core import extensions, file_cache, storage_watch
 from covey.core.state import read_json, write_json
 
 PROXY_DIR = "proxy"
@@ -197,14 +201,23 @@ def contact_key(kind: str, target: str) -> str:
     return f"{kind}:{target}"
 
 
-_folders: dict = {}  # folder -> (its mtime_ns when read, all records, open-status subset)
+_folders: dict = {}  # folder -> _Folder
 _folders_lock = threading.Lock()
 _OPEN_SET = frozenset(OPEN)
 
 
+@dataclass(frozen=True)
+class _Folder:
+    """What ``_records`` last read of a folder."""
+    stamp: int | None  # The folder's mtime_ns from before it was read; None: read it again (``_changed``).
+    files: Mapping[str, tuple]  # name -> (inode, record) of each file read as a JSON object, in name order.
+    found: tuple  # Their records, in name order.
+    open_rows: tuple  # Those of them whose status is OPEN.
+
+
 def _records(folder: Path, readonly: bool = False, open_only: bool = False) -> list[dict]:
-    """The JSON objects in ``folder``: read again only when it changed since the last read (each
-    caller gets its own copy, to change and write back, unless ``readonly`` is True for callers
+    """The JSON objects in ``folder``: read again only when it changed since the last read, and then only the files
+    replaced since (each caller gets its own copy, to change and write back, unless ``readonly`` is True for callers
     that never mutate the returned records or nested containers)."""
     try:
         stamp = folder.stat().st_mtime_ns
@@ -214,27 +227,52 @@ def _records(folder: Path, readonly: bool = False, open_only: bool = False) -> l
         return []
     with _folders_lock:
         cached = _folders.get(folder)
-    if cached is None or cached[0] != stamp:
-        found = []
-        for path in sorted(folder.glob("*.json")):
+    if cached is None or cached.stamp != stamp:
+        # The stamp is from before the read: a write during it makes the next read read again.
+        cached = _read_folder(folder, stamp, {} if cached is None else cached.files)
+        with _folders_lock:
+            _folders[folder] = cached
+    rows = cached.open_rows if open_only else cached.found
+    return list(rows) if readonly else copy.deepcopy(list(rows))
+
+
+def _read_folder(folder: Path, stamp: int, known: Mapping[str, tuple]) -> _Folder:
+    """``folder`` as it is now, from its listing's inodes: a file whose inode is the one ``known`` has keeps the record read
+    then, every other one is read. Every write replaces a file whole (write_json renames a new one over it), so a file of
+    the same inode is the file read. With a thousand batches each write of one read them all again: a thousand opens on
+    the network disk, a few of them hanging for seconds, per batch written. A file is read from the disk, never the web
+    page's copy (core/file_cache.py): it has just been replaced. One that cannot be read now is left out, and read next
+    time."""
+    try:
+        with storage_watch.watched("列目录 " + storage_watch.named(folder)):
+            with os.scandir(folder) as entries:
+                inodes = {entry.name: entry.inode() for entry in entries if entry.name.endswith(".json")}
+    except OSError:
+        inodes = {}
+    files = {}
+    with file_cache.bypass():
+        for name in sorted(inodes):
+            was = known.get(name)
+            if was is not None and was[0] == inodes[name]:
+                files[name] = was
+                continue
             try:
-                data = read_json(path)
+                data = read_json(folder / name)
             except (OSError, ValueError):
                 continue
             if isinstance(data, dict):
-                found.append(data)
-        open_rows = [row for row in found if row.get("status") in _OPEN_SET]
-        # The stamp is from before the read: a write during it makes the next read read again.
-        cached = (stamp, found, open_rows)
-        with _folders_lock:
-            _folders[folder] = cached
-    rows = cached[2] if open_only else cached[1]
-    return list(rows) if readonly else copy.deepcopy(rows)
+                files[name] = (inodes[name], data)
+    found = tuple(record for _, record in files.values())
+    return _Folder(stamp, MappingProxyType(files), found, tuple(row for row in found if row.get("status") in _OPEN_SET))
 
 
 def _changed(path: Path) -> None:
+    """This process wrote or removed ``path``: its folder is read again at the next look, that file whatever its inode."""
     with _folders_lock:
-        _folders.pop(path.parent, None)
+        cached = _folders.get(path.parent)
+        if cached is not None:
+            files = MappingProxyType({name: entry for name, entry in cached.files.items() if name != path.name})
+            _folders[path.parent] = _Folder(None, files, cached.found, cached.open_rows)
 
 
 def contact_path(state_dir: Path, key: str) -> Path:

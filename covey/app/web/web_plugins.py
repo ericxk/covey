@@ -3424,7 +3424,9 @@ class WebPlugins:
                 continue
             tier = str(market.get("trust_tier") or "custom")
             kind = "official" if tier == "official" else "private"
-            cached = read_object(paths.market_cache_dir / f"{mid}.json")
+            # Read at each change of the plugin stamps: an unchanged cache is a stat (``stamps`` made it already), not an
+            # open on the network disk, where one hung for minutes; only read here, so no copy.
+            cached = file_cache.read_object_cached(paths.market_cache_dir / f"{mid}.json", copy_result=False)
             plugins_list = cached.get("plugins") if isinstance(cached.get("plugins"), list) else []
             synced_at = _to_unix_sec(cached.get("synced_at"))
             last = status_map.get(mid) or {}

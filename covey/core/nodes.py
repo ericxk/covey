@@ -18,7 +18,7 @@ Everything is under ``<state>/nodes/``:
 The 设备 page draws each node's state as charts (``gauges``: the newest sample's CPU, memory and fullest disk; ``trend``: the
 last hour a minute a point and the last day ten minutes a point, read from ``minutes/``, a file's new lines only, ``Trends``).
 
-Standard library plus core/state, core/file_lock and core/env.
+Standard library plus core/state, core/file_cache, core/file_lock and core/env.
 """
 from __future__ import annotations
 
@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import covey.core.env as cenv
+from covey.core import file_cache
 from covey.core.file_lock import file_lock
 from covey.core.state import ensure_private_dir, read_object, write_json
 
@@ -129,7 +130,12 @@ def registry(state_dir) -> dict:
 
 
 def active(state_dir) -> dict:
-    return {alias: entry for alias, entry in registry(state_dir).items() if not entry.get("revoked_at")}
+    """alias -> entry of every node not revoked. Only read, every few seconds by the node alerts: the registry is taken
+    again when its stamp moved (core/file_cache.py), a stat rather than an open on the network disk; a write reads it
+    with ``registry`` under its lock."""
+    value = file_cache.read_object_cached(nodes_dir(state_dir) / "registry.json").get("nodes")
+    found = value if isinstance(value, dict) else {}
+    return {alias: entry for alias, entry in found.items() if not entry.get("revoked_at")}
 
 
 def _save_registry(state_dir, nodes):
