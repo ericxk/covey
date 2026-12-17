@@ -152,11 +152,11 @@ class PeerSendTest(PeerCase):
         butler's project_send into another wake-up marks it ``owner_present`` too, but quotes nothing."""
         from covey.core import deliveries
 
-        def wake(n, mid, text, sender):
+        def wake(n, mid, text, sender, **extra):
             key = self.wake_turn(n, user_text=project_loop.WAKE_TEXT, sender_id="", owner_present=True)
             deliveries.save_delivery(deliveries.delivery_path(self.state, self.lead_a, mid), {
                 "status": "read", "text": text, "topic_id": self.lead_a, "chat_id": CHAT, "job_key": key, "mid": mid,
-                "saved_at": time.time(), **({"requeue": {"text": text, "sender_id": sender}} if sender else {})})
+                "saved_at": time.time(), **({"requeue": {"text": text, "sender_id": sender}} if sender else {}), **extra})
             return key
 
         steered = wake(31, "web-steer-peer31", "评测要并发跑三组，问问配额那边上限", self.app.runtime.owner_open_id)
@@ -172,6 +172,29 @@ class PeerSendTest(PeerCase):
         prompt = find_job_record(self.state, answer["data"]["job_key"])["prompt_text"]
         self.assertNotIn("原话", prompt)
         self.assertNotIn("管家转来", prompt)
+
+        # Sent and not read yet: the lead never saw it, so it goes to no one else.
+        unread = wake(33, "web-steer-peer33", "这句还没读到，别转出去", self.app.runtime.owner_open_id, status="sent", reads=True)
+        answer = self.peer(unread, ask="上限第三次确认", back=True)
+        self.assertTrue(answer["ok"], answer)
+        prompt = find_job_record(self.state, answer["data"]["job_key"])["prompt_text"]
+        self.assertNotIn("这句还没读到", prompt)
+        self.assertNotIn("原话", prompt)
+
+    def test_a_call_with_no_access_to_tell_who_wrote_quotes_nothing_and_does_not_fail(self):
+        """Without the Bridge's access (who is served) nothing tells the owner's supplements from others': none is quoted."""
+        from covey.core import deliveries
+
+        key = self.wake_turn(34, user_text=project_loop.WAKE_TEXT, sender_id="", owner_present=True)
+        deliveries.save_delivery(deliveries.delivery_path(self.state, self.lead_a, "web-steer-peer34"), {
+            "status": "read", "text": "评测要并发跑三组", "topic_id": self.lead_a, "chat_id": CHAT, "job_key": key,
+            "mid": "web-steer-peer34", "saved_at": time.time(),
+            "requeue": {"text": "评测要并发跑三组", "sender_id": self.app.runtime.owner_open_id}})
+        env = SimpleNamespace(**{**vars(self.env), "runtime": SimpleNamespace(log=self.env.runtime.log, access=None)})
+        answer = project_peers.send(env, Request("w34", "project_peer_send", {"pid": self.pid_b, "ask": "上限多少", "back": True},
+                                                 key, 0.0), self.pid_a, projects.read_record(self.state, self.pid_a), owner=True)
+        self.assertTrue(answer["ok"], answer)
+        self.assertNotIn("评测要并发跑三组", find_job_record(self.state, answer["data"]["job_key"])["prompt_text"])
 
 
 class GuardTest(PeerCase):

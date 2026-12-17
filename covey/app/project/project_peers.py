@@ -107,7 +107,8 @@ def send(env, request, pid, record, *, owner) -> dict:
     # those he wrote into a wake-up as it ran: butler_asks steered_in): a wake-up's own lines are the Bridge's.
     said = next((m for m in (str(job.get("message_id") or ""), str(turn_source.origin(job).get("message_id") or ""))
                  if is_owner_direct_message_id(m)), "")
-    steered = butler_asks.steered_in(state, job, env.runtime.access) if owner else Asked()
+    access = getattr(getattr(env, "runtime", None), "access", None)
+    steered = butler_asks.steered_in(state, job, access) if owner else Asked()
     # The words are the asking lead's, the owner there or not (his, when he is, are quoted in the prompt): the other lead's
     # turn is not one he is in, and the page shows the line as that lead's, never as his message handed on.
     source = turn_source.stamp(turn_source.RELAY, asserted_by=turn_source.PARTY_LEAD, via="lead")

@@ -767,11 +767,11 @@ class AskButlerToolTest(ToolsCase):
 
         def wake(n, *supplements, **fields):
             key = projects.wake_id(PID, n)
-            for mid, sender in supplements:
+            for mid, sender, *more in supplements:
                 deliveries.save_delivery(deliveries.delivery_path(self.state, LEAD, mid), {
                     "status": "read", "text": "把这件事转给管家", "topic_id": LEAD, "chat_id": CHAT, "job_id": 20 + n,
                     "job_key": key, "mid": mid, "saved_at": time.time(),
-                    **({"requeue": {"text": "把这件事转给管家", "sender_id": sender}} if sender else {})})
+                    **({"requeue": {"text": "把这件事转给管家", "sender_id": sender}} if sender else {}), **(more[0] if more else {})})
             return self.owner_lead_job(key, job_id=20 + n, sender_id="", user_text="[Bridge 唤醒] 收件箱有新回执",
                                        turn_source=turn_source.make(turn_source.WAKE, asserted_by="bridge",
                                                                     origin={"project": PID}), **fields)
@@ -781,7 +781,10 @@ class AskButlerToolTest(ToolsCase):
         self.assertTrue(answer["ok"], answer)
         self.assertEqual(checkpoint.read_checkpoint(checkpoint_file(self.state, steered))["ask_butler"]["ask"],
                          "另开专项「报表升级」")
-        for key in (wake(2, ("main-relay-tool2", ""), owner_present=True), wake(3)):
+        # The model calls it with his words sent and not read yet (or still held): it runs as the bare wake-up it was.
+        not_read = (wake(4, ("web-steer-tool4", self.owner_id, {"status": "sent", "reads": True}), owner_present=True),
+                    wake(5, ("web-steer-tool5", self.owner_id, {"status": "held"}), owner_present=True))
+        for key in (wake(2, ("main-relay-tool2", ""), owner_present=True), wake(3), *not_read):
             with self.assertRaisesRegex(ValueError, "只有用户亲自发言或答问题卡"):
                 self.tool("project_ask_butler", job=key, ask="另开专项「报表升级」", why="超出本专项范围")
             self.assertNotIn("ask_butler", checkpoint.read_checkpoint(checkpoint_file(self.state, key)))

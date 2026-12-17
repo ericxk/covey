@@ -253,17 +253,19 @@ def owner_steer(part, chat_id, access) -> bool:
 
 
 def steered_in(state_dir, job, access) -> Asked:
-    """The messages the owner sent himself (``owner_steer``) into the lead's wake-up turn ``job`` (a job or its record),
-    while it ran or before it started, as one ``Asked``: their words, their whole text, their attachments. The wake-up's
+    """The messages the owner sent himself (``owner_steer``) into the lead's wake-up turn ``job`` (a job or its record)
+    and its model took in (``Said.taken``: merged into its request before it started, or read as it ran; never one held,
+    unread or its task ended without), as one ``Asked``: their words, their whole text, their attachments. The wake-up's
     own first message (``asked``'s first part) is the Bridge's, never his. Asked() for any other turn: not a wake-up, none
-    of his words in it (``projects.OWNER_PRESENT``, which the butler's project_send into it also writes), an automatic
-    retry, or only the butler's or the Bridge's supplements in it."""
-    if (not state_dir or not projects.wake_turn(job) or job_field(job, projects.OWNER_PRESENT) is not True
-            or retried(job)):
+    of his words in it (``projects.OWNER_PRESENT``, which the butler's project_send into it also writes, and which is
+    written before a supplement goes), an automatic retry, only the butler's or the Bridge's supplements in it, or no
+    ``access`` to tell who sent them."""
+    if (not state_dir or access is None or not projects.wake_turn(job)
+            or job_field(job, projects.OWNER_PRESENT) is not True or retried(job)):
         return Asked()
-    whole = asked(state_dir, job_key(str(job_field(job, "message_id")), job_field(job, "job_id")))
+    whole = asked(state_dir, job_key(str(job_field(job, "message_id") or ""), job_field(job, "job_id")))
     chat = str(job_field(job, "chat_id") or "")
-    parts = tuple(part for part in whole.parts[1:] if owner_steer(part, chat, access))
+    parts = tuple(part for part in whole.parts[1:] if part.taken and owner_steer(part, chat, access))
     if not parts:
         return Asked()
     return Asked(said=tuple((part.words, part.at) for part in parts), full=tuple(part.full for part in parts),
@@ -473,10 +475,13 @@ HISTORY_LOOK = 400  # Lines of the topic's history read back, newest first, for 
 def owner_words(state_dir, topic_id, message_id, key, *, steered: Asked = Asked()) -> str:
     """The owner's words the turn began with, as the Bridge took them in: the user line of ``message_id`` in the topic's
     history (core/attachments.py message_words: without the blocks the Bridge added), else the turn's record
-    (app/butler/butler_handoff.py asked). A lead's wake-up he wrote into (``steered``, ``steered_in``) began with the
-    Bridge's words: his are those he wrote into it."""
+    (app/butler/butler_handoff.py asked). A lead's wake-up began with the Bridge's words: his are only those he wrote
+    into it (``steered``, ``steered_in``), '' without them (app/butler/config_basis.py reads none of the Bridge's or the
+    butler's words there as his)."""
     if steered.said:
         return steered.words
+    if projects.is_wake(message_id):
+        return ""  # A wake-up's own words are the Bridge's; its history line and its record hold no others of his alone.
     path = topic_file(Path(state_dir), topic_id).parent / "history.jsonl"
     try:
         for number, line in enumerate(history_lines(path, newest_first=True)):

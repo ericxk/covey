@@ -740,19 +740,22 @@ class LeadHandOnTest(Case):
         self.send_message.assert_not_called()
         self.assertIn("已建好周期任务", read_object(asks.record_path(self.state, "om_lead_ans"))["answered_line"])
 
-    def wake_steered(self, n, *supplements, **fields):
-        """A lead's wake-up turn ``n`` that took ``supplements`` ((message id, text, sender) each) as it ran; its job."""
+    def wake_steered(self, n, *supplements, wake_text="", **fields):
+        """A lead's wake-up turn ``n`` that took ``supplements`` ((message id, text, sender[, delivery fields]) each, read by
+        default) as it ran; its job."""
         from covey.app.project import project_loop
         from covey.core import deliveries
 
         key = projects.wake_id(self.PID, n)
-        for at, (mid, text, sender) in enumerate(supplements):
+        for at, (mid, text, sender, *more) in enumerate(supplements):
             deliveries.save_delivery(deliveries.delivery_path(self.state, self.lead, mid), {
                 "status": "read", "text": text, "topic_id": self.lead, "chat_id": CHAT, "job_id": 11, "job_key": key,
-                "mid": mid, "saved_at": time.time() + at, **({"requeue": {"text": text, "sender_id": sender}} if sender else {})})
+                "mid": mid, "saved_at": time.time() + at, **({"requeue": {"text": text, "sender_id": sender}} if sender else {}),
+                **(more[0] if more else {})})
         wake_src = turn_source.make(turn_source.WAKE, asserted_by="bridge", origin={"project": self.PID})
-        return self.lead_turn(key, ask=self.ASK, turn_source=wake_src, sender_id="", user_text=project_loop.WAKE_TEXT,
-                              prompt_text=project_loop.WAKE_TEXT, **fields)
+        words = project_loop.WAKE_TEXT + wake_text
+        return self.lead_turn(key, ask=self.ASK, turn_source=wake_src, sender_id="", user_text=words, prompt_text=words,
+                              **fields)
 
     def test_a_wake_up_the_owner_wrote_into_hands_on_his_own_words_and_files_not_the_wake_ups(self):
         """The owner's words from the web page and his Feishu message that went in as it arrived make the lead's wake-up
@@ -803,6 +806,61 @@ class LeadHandOnTest(Case):
         self.send_text.assert_not_called()
         self.enqueue.assert_not_called()
         self.assertEqual(sum("reason=not-the-owners" in line for line in self.logs), 2, self.logs)
+
+    def test_words_the_wake_ups_model_never_took_in_do_not_make_it_his(self):
+        """``owner_present`` is written before a supplement goes: one still held for the task to start, one its task ended
+        before reading (a click on a queued card's 补充, the web page's queued again or held for a question) and one sent
+        and not read yet where the Harness reports reads were never in the turn, so they neither hand it on nor are handed
+        on; one merged into its request, read, or sent where reads are not reported was."""
+        not_taken = (
+            {"status": "held"},
+            {"status": "sent", "reads": True, "target_ended": True, "receipt": {"kind": "job", "key": "om_q1"}},
+            {"status": "sent", "reads": True, "target_ended": True, "requeue_state": "held"},
+            {"status": "sent", "reads": True},
+        )
+        for n, extra in enumerate(not_taken, start=20):
+            job = self.wake_steered(n, (f"web-steer-{n}", "把这件事转给管家", OWNER, extra), owner_present=True)
+            record = find_job_record(self.state, job.message_id)
+            self.assertFalse(asks.direct(record, self.access, self.state), extra)
+            self.assertFalse(asks.steered_in(self.state, record, self.access).said, extra)
+            asks.collect(self.gateway, job, self.ctx)
+        self.send_text.assert_not_called()
+        self.assertEqual(sum("reason=not-the-owners" in line for line in self.logs), len(not_taken), self.logs)
+
+        # Merged into its request before it started, read, or sent where reads are not reported: his words of the turn;
+        # one not read yet beside them is not.
+        from covey.app.butler import butler_handoff
+
+        job = self.wake_steered(30, ("web-steer-30a", "只转这一句", OWNER),
+                                ("web-steer-30b", "还没读到的那句", OWNER, {"status": "sent", "reads": True}),
+                                ("web-steer-30c", "并进请求的那句", OWNER, {"status": "sent", "merged": True}),
+                                ("web-steer-30d", "不报已读的那句", OWNER, {"status": "sent"}),
+                                wake_text=butler_handoff.MERGED + "并进请求的那句", owner_present=True)
+        steered = asks.steered_in(self.state, find_job_record(self.state, job.message_id), self.access)
+        self.assertEqual(steered.ids, ("web-steer-30c", "web-steer-30a", "web-steer-30d"))
+        self.assertNotIn("还没读到的那句", steered.words)
+        self.assertEqual(asks.steered_in(self.state, find_job_record(self.state, job.message_id), None), asks.Asked())
+
+    def test_config_basis_of_a_handover_from_a_wake_up_reads_only_what_the_owner_wrote_into_it(self):
+        """The butler's turn a lead's wake-up handed on: what picks a configuration is checked against the owner's words
+        he wrote into the wake-up, never the wake-up's own lines or the butler's project_send into it."""
+        from covey.app.butler import config_basis
+
+        job = self.wake_steered(40, ("main-relay40", "管家转来：建议用 Codex 跑全量回归", ""),
+                                ("web-steer40", "另开个新专项做报表，按周汇总", OWNER),
+                                wake_text="\n上一轮结论：建议改用极速模式", owner_present=True)
+        asks.collect(self.gateway, job, self.ctx)
+        (_, _, text, _), _ = self.send_text.call_args
+        _, kwargs = self.enqueue.call_args
+        upsert_job_record(self.state, "om_handed", status="running", job_id=12, topic_id=butler.butler_topic_id(CHAT),
+                          chat_id=CHAT, message_id="om_handed", user_text=text, prompt_text=kwargs["prompt_content"],
+                          turn_source=kwargs["source"], handoff=kwargs["handoff"])
+        self.assertTrue(config_basis.check(self.state, "om_handed", "另开个新专项做报表")[0])
+        for words in ("建议用 Codex 跑全量回归", "建议改用极速模式"):
+            shown, why = config_basis.check(self.state, "om_handed", words)
+            self.assertEqual(shown, "", words)
+            self.assertTrue(why, words)
+        self.assertEqual(asks.owner_words(self.state, self.lead, job.message_id, job.message_id), "")
 
     def test_a_bare_or_retried_wake_up_is_still_not_handed_on(self):
         """A wake-up none of his words went into (no ``owner_present``, even with a supplement record left of one that did
