@@ -9,7 +9,7 @@ from pathlib import Path
 from covey.app.butler import butler_asks
 from covey.app.butler.butler_handoff import model_words
 from covey.app.project import project_lead, project_loop
-from covey.core import projects, turn_source
+from covey.core import collab_records, projects, turn_source
 from covey.core.attachments import attachment_dicts
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import find_job_record, job_key
@@ -65,7 +65,9 @@ def _build_receipt_text(label: str, ask: dict, words: str, *, full_file: str, ba
         more = f" 等 {len(items)} 个" if len(items) > 4 else ""
         parts.append(f"随附附件：{names}{more}")
     if back and turn_source.enabled():
-        parts.append(f"要求做完交回 {label}（你用 project_topic_start 或 project_topic_send 派出的话题做完后，Bridge 会自动把结论交回 {label}，你不用转述或等）")
+        parts.append(f"要求做完交回 {label}（你用 project_topic_start 或 project_topic_send 派出的话题、project_peer_send（back=true）"
+                     f"找的别的专项负责人做完后，Bridge 会自动把结论交回 {label}，你不用转述或等；一轮接了几个话题的求助时不自动交回，"
+                     "你答完再转）")
     body = "；".join(parts)
     if full_file:
         body += f"（原话全文见 {full_file}）"
@@ -280,8 +282,34 @@ def answered(gateway, job, ctx) -> None:
             elif status == "done" and record.get("verified_reply_authorized"):
                 opened_words = butler_asks.format_opened_topics(opened)
                 reply_text = butler_asks.saved_reply(gateway, record)
+                # What the lead linked to hand back to this topic (协作 hand-back records still open, app/collab/collab_flow.py
+                # hand_back): a turn that took several topics' asks links none (butler_asks.back_of).
+                links = [ask for rec in collab_records.records(state, chat=chat, open_only=True) if rec.get("hand_back")
+                         and (rec.get("integrator") or {}).get("key") == topic for ask in rec.get("asks") or ()]
+                handing = {ask.get("handover") for ask in links}
+                peers = [peer for peer in butler_asks.peer_records(state) if peer.get("state") == "sent"
+                         and isinstance(peer.get("hand_back"), dict) and peer["hand_back"].get("ask") == ask_key]
+                if peers:
+                    # Taken on to another project's lead (负责人直连): open until that lead's turn ends, its lead's chip on
+                    # the receipt (reconcile_waiting settles it then; the answer itself comes back as the hand-back).
+                    targets = [tp for peer in peers for tp in peer.get("target_projects") or () if isinstance(tp, dict)]
+                    names = "、".join(dict.fromkeys(str(tp.get("project_name") or "专项") for tp in targets)) or "目标专项"
+                    tail = (butler_asks.LEAD_PEER_BACK if any(peer.get("job_key") in handing for peer in peers)
+                            else butler_asks.LEAD_PEER_INBOX)
+                    line = butler_asks.LEAD_PEER_LINE.format(project_name=pname, targets=names, label=label, tail=tail)
+                    if butler_asks.update_lifecycle(
+                            state, ask_key, topic, lifecycle="running", job_key_str=current_key, now=now,
+                            receipt_line=line, detail={"opened_topics": opened, "target_projects": targets},
+                            target=butler_asks.TARGET_LEAD):
+                        butler_asks.notify_web(gateway, topic)
+                        butler_asks.send_topic_receipt(
+                            gateway, state, job, ctx, topic, chat, line,
+                            gateway.voice.key("lead-ask-peer", f"{ask_key[:16]}-{current_key[:16]}"),
+                        )
+                    continue
                 if opened_words:
-                    body = opened_words + ("，做完会自动交回这里" if mine.get("back") and turn_source.enabled() else "")
+                    linked = {ask.get("to") for ask in links} & {row.get("topic_id") for row in opened}
+                    body = opened_words + ("，做完会自动交回这里" if mine.get("back") and linked else "")
                 else:
                     body = reply_text
                 if not body:

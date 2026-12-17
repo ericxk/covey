@@ -173,9 +173,19 @@ TARGET_WAITING_LINE = "⏳ 专项「{target_name}」负责人正在等你确认�
 TARGET_WAITING_PLAIN = "⏳ 专项「{target_name}」负责人正在等你确认（{label} 转的事），请在问题卡确认。"
 TARGET_ANSWERED_LINE = "↩ 专项「{target_name}」负责人已回复（{label} 转的事{job_tag}）：{text}"
 TARGET_FAILED_LINE = "⚠️ 专项「{target_name}」负责人处理未完成（{label} 转的事）：{text}"
-# A lead's ask sent straight to another project's lead (``TARGET_PEER``): the butler took no part in it.
+# A lead's ask sent straight to another project's lead (``TARGET_PEER``): the butler took no part in it. The first line is
+# written as the other lead's turn is queued; the running one is live_receipt's while that turn runs.
 PEER_BACK_PLAIN = "⏳ 已直接转给专项「{targets}」负责人（{label} 转的事），对方答完将自动交回。"
 PEER_PLAIN = "↪ 已直接转给专项「{targets}」负责人（{label} 转的事），对方的回复直接发给用户。"
+PEER_RUNNING_LINE = "⏳ 专项「{targets}」负责人正在处理（{label} 直接转的事）。"
+# A member topic's ask_lead its lead took on to another project's lead (负责人直连): the member's receipt names that lead,
+# and the ask stays open until that lead's turn ends (reconcile_waiting settles it then).
+LEAD_PEER_LINE = "↪ 专项「{project_name}」负责人已直接转给专项「{targets}」负责人（{label} 转的事）{tail}"
+LEAD_PEER_BACK = "，对方答完会交回这里。"
+LEAD_PEER_INBOX = "，对方的结论交回专项负责人。"
+# A 负责人直连 record left ``sending`` (the Bridge stopped between writing it and queuing the other lead's turn) and no turn
+# queued after this long: nothing reached the other lead (reconcile_waiting, peer_sent).
+SENDING_SECONDS = 300
 LEAD_HANDED_LINE = "↪ 已交给本专项「{project_name}」负责人处理：{ask}"
 LEAD_QUEUED_LINE = "⏳ 已交给本专项「{project_name}」负责人，排队处理中：{ask}"
 LEAD_RUNNING_LINE = "⏳ 专项「{project_name}」负责人正在处理（{label} 转的事）：{ask}"
@@ -805,16 +815,21 @@ def tell(gateway, job, ctx, record, outcome, label) -> None:
                                    reply_to_message_id=jctx.reply_to_message_id)
 
 
-def _question_prior_job(state: Path, record: dict) -> str:
-    """Prior job key that asked the question whose owner-answered continuation is ``record``; '' otherwise."""
+def _question_prior_job(state: Path, record: dict, auto: bool = False) -> str:
+    """Prior job key that asked the question whose owner-answered continuation is ``record``; '' otherwise. ``auto``:
+    夜间自动推进's continuation (``answer_for`` the Bridge asserts) goes back too, for the walks that must not lose a turn's
+    start (``_lead_turn_chain``: a turn another lead's ask came in by goes on in such a continuation, still one hop)."""
     mid = str(record.get("message_id") or "")
     if not mid.startswith(ANSWER):
         return ""
     token = mid.removeprefix(ANSWER)
     if not token or "/" in token or token.startswith("."):
         return ""
-    if turn_source.of(record) is not None and (
-            turn_source.kind(record) != turn_source.ANSWER or turn_source.level(record) != turn_source.LEVEL_OWNER):
+    stamped = turn_source.of(record)
+    owner_answer = turn_source.kind(record) == turn_source.ANSWER and turn_source.level(record) == turn_source.LEVEL_OWNER
+    auto_answer = (auto and turn_source.kind(record) == turn_source.ANSWER_FOR
+                   and stamped.get("asserted_by") == turn_source.PARTY_BRIDGE)
+    if stamped is not None and not owner_answer and not auto_answer:
         return ""
     question = read_object(state / "questions" / f"{token}.json")
     if not question:
@@ -930,17 +945,29 @@ def back_of(state_dir, job_key_str) -> dict:
         return {"topic": topic, "chat": chat, "message_id": said,
                 "job_key": key, "job_id": int(asker.get("job_id") or 0), "ask": str(mine.get("ask") or ""),
                 "words": str(mine.get("owner_words") or "") or owner_words(state, topic, said, key)}
+    # One member topic's ``back`` ask taken is the topic what the lead hands on answers; with two or more, which one a
+    # hand-on is for is not known, and nothing is linked rather than the newest guessed: the result comes to the lead,
+    # which hands it on itself.
+    found = member_backs(state, chain)
+    return found[0] if len(found) == 1 else {}
+
+
+def member_backs(state_dir, chain) -> list[dict]:
+    """The member topics whose ``ask_lead(back=True)`` the lead turn of ``chain`` (``handover_chain``'s, newest first) took,
+    each once (its newest ask), as ``back_of`` says one: [] when the chain is not a project lead's."""
+    state = Path(state_dir)
     if not chain:
-        return {}
+        return []
     head_rec = chain[0][1]
     lead_topic = str(head_rec.get("topic_id") or "")
     chat = str(head_rec.get("chat_id") or "")
     if not is_lead_topic(state, lead_topic, chat):
-        return {}
+        return []
     proj = lead_project(state, lead_topic, chat)
     pid = str(proj.get("id") or "")
     if not pid:
-        return {}
+        return []
+    found: dict[str, dict] = {}
     for k, _ in chain:
         for row in reversed(taken_member_asks(state, pid, k)):
             receipt, mine, ask_key = row["receipt"], row["ask"], row["ask_key"]
@@ -950,7 +977,7 @@ def back_of(state_dir, job_key_str) -> dict:
             said = str(receipt.get("message_id") or "")
             if not said:
                 said = str(mine.get("message_id") or "") or ask_key
-            if not topic or not ask_key:
+            if not topic or not ask_key or topic in found:
                 continue
             if not (mine.get("back") is True and mine.get("target") == TARGET_LEAD and mine.get("project_id") == pid):
                 continue
@@ -961,12 +988,12 @@ def back_of(state_dir, job_key_str) -> dict:
             job_id_val = int(asker.get("job_id") or 0)
             if not job_id_val:
                 job_id_val = int(mine.get("job_id") or 0)
-            return {"topic": topic, "chat": use_chat, "message_id": str(asker.get("message_id") or said),
-                    "job_key": ask_key, "job_id": job_id_val,
-                    "ask": str(mine.get("ask") or ""),
-                    "words": str(mine.get("owner_words") or "") or owner_words(state, topic, said, ask_key),
-                    "via": TARGET_LEAD}
-    return {}
+            found[topic] = {"topic": topic, "chat": use_chat, "message_id": str(asker.get("message_id") or said),
+                            "job_key": ask_key, "job_id": job_id_val,
+                            "ask": str(mine.get("ask") or ""),
+                            "words": str(mine.get("owner_words") or "") or owner_words(state, topic, said, ask_key),
+                            "via": TARGET_LEAD}
+    return list(found.values())
 
 
 def reply_preview(text: str, limit: int = TARGET_PREVIEW_CHARS) -> str:
@@ -1176,7 +1203,8 @@ def register_target_project(state_dir, ask_key: str, topic: str, target: dict) -
 
 
 def _lead_turn_chain(state: Path, start_key: str) -> list[tuple[str, dict]]:
-    """Walk backward from ``start_key`` inside a project lead topic through retry/question/typed continuations."""
+    """Walk backward from ``start_key`` inside a project lead topic through retry/question/typed continuations (夜间自动推进's
+    answers among them: a turn that came in from another project goes on in them, and stays one hop)."""
     current = str(start_key or "")
     seen: set[str] = set()
     chain: list[tuple[str, dict]] = []
@@ -1200,7 +1228,7 @@ def _lead_turn_chain(state: Path, start_key: str) -> list[tuple[str, dict]]:
         if retry_of and retry_of not in seen:
             current = retry_of
             continue
-        prior = _question_prior_job(state, rec) or _typed_prior_job(state, rec)
+        prior = _question_prior_job(state, rec, auto=True) or _typed_prior_job(state, rec)
         current = prior if prior and prior not in seen else ""
     return chain
 
@@ -1945,7 +1973,7 @@ def live_receipt(state_dir, record: dict, now: float | None = None, *,
     topic = str(record.get("topic_id") or "")
     chat = str(record.get("chat_id") or "")
     ask_text = cut(" ".join(str(record.get("ask") or "").split()), 80) or "转交事项"
-    if target == TARGET_LEAD:
+    if target == TARGET_LEAD and not record.get("target_projects"):  # Taken on to another lead: as the butler's below.
         if saved not in ("queued", "running", "waiting_user"):
             return None
         lead_job = str(record.get("lifecycle_job") or "") or _lead_inbox_job(state, record)
@@ -1992,6 +2020,8 @@ def live_receipt(state_dir, record: dict, now: float | None = None, *,
             targets = record.get("target_projects") or ()
         names = "、".join(str(tp.get("project_name") or "专项") for tp in targets if isinstance(tp, dict)) or "目标专项"
         label = asker_label(state, topic, chat)
+        if target == TARGET_PEER:  # Its first line, saved as the turn was queued, says queued: a line of its own once it runs.
+            return (at, PEER_RUNNING_LINE.format(targets=names, label=label), phase) if phase == "running" else None
         return at, forwarded_line(record, names, label), "running"
     label = asker_label(state, topic, chat)
     line = (BUTLER_RUNNING_LINE.format(label=label, ask=ask_text) if phase == "running"
@@ -2101,6 +2131,16 @@ def reconcile_waiting(gateway, ctx, *, target_job: str = "", kinds: tuple = ()) 
             rec = read_for_write(path)
         except Unreadable:
             continue
+        if rec.get("state") == "sending" and rec.get("target") == TARGET_PEER:
+            # 负责人直连 left between its record and its turn (the Bridge stopped there): ``sent`` once the turn is queued,
+            # settled below as any; gone when it never was, and a member topic's hand-back waiting on it ends.
+            outcome, rec = peer_sent(state, path, now=now)
+            if outcome == "expired" and isinstance(rec.get("hand_back"), dict) and getattr(gateway, "collab", None) is not None:
+                for tp in rec.get("target_projects") or ():
+                    gateway.collab.handover_settled(ctx, str(rec.get("chat_id") or ""), handover=str(rec.get("job_key") or ""),
+                                                    helper=str(tp.get("lead_topic_id") or ""), reason="没有提交给对方")
+            if outcome == "expired":
+                gateway.runtime.log(f"peer send left sending removed ask={str(rec.get('job_key') or '')[-16:]}")
         if not rec or str(rec.get("state") or "") != "sent":
             continue
         saved_lc = str(rec.get("lifecycle") or "")
@@ -2241,6 +2281,42 @@ def _aggregate_targets_lifecycle(state: Path, targets: list[dict], opened: list[
                for tp in resolved if _target_phase(tp) == "failed"]
     return "failed", {"reason": "；".join(reasons) or "对端负责人那边这件事没做完", "opened": opened,
                       "targets": resolved, "closed_at": latest_at, "terminal_job": terminal_job}
+
+
+def peer_records(state_dir) -> list:
+    """The ``butler-asks`` records of 负责人直连 (``target`` peer), as saved."""
+    try:
+        paths = list((Path(state_dir) / FOLDER).glob("*.json"))
+    except OSError:
+        return []
+    return [record for record in map(read_object, paths) if record.get("target") == TARGET_PEER]
+
+
+def peer_sent(state_dir, path: Path, now: float | None = None) -> tuple[str, dict]:
+    """A 负责人直连 record (app/project/project_peers.py) as its other lead's turn now stands: ``sent`` once that turn, the
+    record's ``message_id``, is queued (a record still ``sending`` becomes ``sent`` here, its first receipt with it, once:
+    by the call that queued it, or after a restart by reconcile_waiting), ``expired`` for one left ``sending`` with no
+    such turn SENDING_SECONDS on (removed: nothing reached the other lead), '' while it may still be queued. With the
+    record as it was read."""
+    now = time.time() if now is None else now
+    state = Path(state_dir)
+    with resource_lock("butler-ask", str(path)):
+        mine = read_for_write(path) if path.exists() else {}
+        if mine.get("state") != "sending":
+            return ("sent" if mine.get("state") == "sent" else ""), mine
+        mid = str(mine.get("message_id") or "")
+        if not mid or find_job_record(state, mid) is None:
+            if now - float(mine.get("at") or 0) < SENDING_SECONDS:
+                return "", mine
+            path.unlink(missing_ok=True)
+            return "expired", mine
+        targets = [tp for tp in mine.get("target_projects") or () if isinstance(tp, dict)]
+        names = "、".join(str(tp.get("project_name") or "专项") for tp in targets) or "目标专项"
+        line = forwarded_line(mine, names, asker_label(state, str(mine.get("topic_id") or ""), str(mine.get("chat_id") or "")))
+        sent = {**mine, "state": "sent", "sent_at": now, "lifecycle": "running", "lifecycle_at": now, "lifecycle_job": mid,
+                "status_receipts": [{"at": now, "lifecycle": "queued", "job": mid, "line": line}]}
+        write_json(path, sent, ensure_ascii=False, indent=2)
+        return "sent", sent
 
 
 def forwarded_line(record: dict, names: str, label: str, text: str = "") -> str:
@@ -2422,8 +2498,8 @@ def _deliver_back(gateway, ctx, ask_path: Path, mine: dict, target: dict, *,
     asking = mine.get("hand_back") if isinstance(mine.get("hand_back"), dict) else {}
     topic = str(asking.get("topic") or "") or ("" if mine.get("from_lead") else str(mine.get("topic_id") or ""))
     if topic and helper and feature is not None:
-        name = str(target.get("project_name") or "目标专项")
-        reason = f"专项「{name}」负责人处理未完成（{failure_text}）" if failure_text else ""
+        # The line in the topic names the lead (the 协作's helper); the reason is what its turn came to.
+        reason = failure_text
         text = "" if failure_text else (full_reply or str(target.get("reply_summary") or "")).strip()
         path = str(target.get("result_file_path") or "")
         if text and path:

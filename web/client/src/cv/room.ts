@@ -421,6 +421,7 @@ export function filterActivityRows(
  * - 管家：全部轮次；你说的那句后面写交给了谁（取它后面紧跟的那条管家回答的 handed）。
  * - 负责人：它的回答；你直接对它说的（不经管家）也在，写“→ X 负责人”；经管家转来的那句通过 v83 handoff_ref O(1) 精确去重，
  *   管家原话已滚出当前窗口时保留原话兜底；内部事件行不画，只有专项页（wakes）画负责人调度行和转交回执行。
+ *   别的专项负责人直接转来的那句（负责人直连，by=lead）只在专项页画、标“负责人说”，大厅不画。
  * - 普通话题：只有结论发到私聊的那一轮。
  * - 补上：专项建好/离开、等你回答的问题、引用转给话题的已完成发件（按 source_op / op_id 精确判重）。
  * 时刻相同按话题内的 seq；最后从 1 重新编号。
@@ -479,9 +480,19 @@ export function buildRoom({ turns, outbox, snap, butler, wakes = false, hasOlder
         out.push(row);
       } else if (lead) {
         if (t.role === 'event' && !(wakes && (t.wake || isHandoverReceipt(t)))) return;
+        if (t.role === 'owner' && t.by === 'lead') {
+          // 负责人直连：别的专项负责人直接转来的那句（v11 by=lead，没经管家）。专项页照画、标“负责人说”，排队中从来源页点
+          // ?job_key=peer-… 也定位得到；大厅里它不是你说的话，不画成你的气泡
+          if (!wakes) return;
+          row.targets = [key];
+          row.answer_key = answerKey(list, i);
+          out.push(row);
+          return;
+        }
         if (t.role === 'owner') {
           if (t.by && t.by !== 'owner') return;
-          const viaButler: boolean = Boolean(t.handoff_ref) || t.via === 'butler' || t.source === 'relay';
+          // 经管家转来：管家的转交（handoff_ref、via=butler）或没写经谁的转述；负责人转来的你的原话（via=lead）不算
+          const viaButler: boolean = Boolean(t.handoff_ref) || t.via === 'butler' || (t.source === 'relay' && t.via !== 'lead');
           if (viaButler) {
             if (isButlerHandoffDeduped(t, row.room_at, butlerMsgIds, butlerJobKeys, legacyHandedFromButler.get(key))) return;
             row.route = `→ 管家 → ${leadName(lead.title)}`;

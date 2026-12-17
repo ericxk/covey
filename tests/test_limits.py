@@ -32,6 +32,7 @@ def _tool_by_name(name: str) -> dict:
         *butler_tool_specs.CHECKLIST_TOOLS,
         *butler_tool_specs.TOPIC_FIRST_TOOLS,
         *butler_tool_specs.BUTLER_PROJECT_TOOLS,
+        *butler_tool_specs.PEER_TOOLS,
     )
     for item in pool:
         if item["name"] == name:

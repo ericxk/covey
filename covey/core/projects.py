@@ -631,13 +631,14 @@ def woken(job) -> bool:
 
 
 LEAD_ALIAS_PREFIX = "project-lead-"  # The alias the butler's project_send addresses a lead by (app/butler/butler_projects.py lead_target).
+PEER_PREFIX = "peer-"  # A turn another project's lead queued for this one (负责人直连, app/project/project_peers.py).
 
 
 def own_message(message_id) -> bool:
-    """Whether ``message_id`` is one the Bridge made up for a project's lead, a wake-up turn's (``wake_id``) or the alias
-    the butler's ``project_send`` hands it a message under: Feishu has no such message, so no reply quotes it (core/topics.py
-    context_for_topic) and no "你问" block shows its words (app/turns/answer_cards.py asked)."""
-    return isinstance(message_id, str) and message_id.startswith((WAKE_PREFIX, LEAD_ALIAS_PREFIX))
+    """Whether ``message_id`` is one the Bridge made up for a project's lead, a wake-up turn's (``wake_id``), the alias
+    the butler's ``project_send`` hands it a message under or another lead's 负责人直连 turn: Feishu has no such message, so
+    no reply quotes it (core/topics.py context_for_topic) and no "你问" block shows its words (app/turns/answer_cards.py asked)."""
+    return isinstance(message_id, str) and message_id.startswith((WAKE_PREFIX, LEAD_ALIAS_PREFIX, PEER_PREFIX))
 
 
 def pause_tone(record) -> str:

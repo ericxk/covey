@@ -128,20 +128,20 @@ SCHEDULE_TOOLS = (
 
 TOOLS = (
     {"name": "topics_list",
-     "description": "列出私聊普通话题（T 号、标题、状态、最后一句；不含其他无关专项负责人轮次）。",
+     "description": "列出私聊普通话题（T 号、标题、状态、最后一句）。",
      "input_schema": {"type": "object", "properties": {
          "group": {"type": "string", "enum": ["waiting", "result", "running", "recent", "all"],
                    "description": "result 是有结果没看的，默认 recent（最近 3 天）"},
          "query": {"type": "string", "description": "按 T 号、标题或工作区过滤"},
          "limit": {"type": "integer", "minimum": 1, "maximum": limits.TOPICS_LIST_MAX, "description": f"最多几行，默认 {limits.TOPICS_LIST_DEFAULT}"}}}},
     {"name": "topics_search",
-     "description": "按线索搜私聊和开放群聊（负责人不含无关专项负责人轮次，关联对端用 topic_read）；链接路径比词准，wiki 搜 docx token。",
+     "description": "按线索搜私聊和开放群聊；链接路径比词准，wiki 搜 docx token。",
      "input_schema": {"type": "object", "required": ["clues"], "properties": {
          "clues": {"type": "array", "minItems": 1, "maxItems": limits.TOPICS_SEARCH_CLUES_MAX, "items": {"type": "string"},
                    "description": "链接、token、路径或关键词"},
          "limit": {"type": "integer", "minimum": 1, "maximum": limits.TOPICS_SEARCH_MAX, "description": f"最多几轮，默认 {limits.TOPICS_SEARCH_DEFAULT}"}}}},
     {"name": "topic_read",
-     "description": "读话题近几轮与待答问题（job 读指定轮；负责人可只读查转交关联对端轮次），勿读原文件。",
+     "description": "读话题近几轮与待答问题（job 读指定轮），勿读原文件。",
      "input_schema": {"type": "object", "required": ["topic"], "properties": {
          "topic": TOPIC,
          "job": {"type": "string", "description": "可选，轮次号"},
@@ -354,7 +354,7 @@ PROJECT_TOOLS = (
          "attachments": LEAD_ATTACHMENTS,
          "memory": MEMORY_ARG}}},
     {"name": "project_topic_stop",
-     "description": "停本专项的话题：排队和在跑的任务停下，等答的问题收掉，话题算结束；要接着做再用 project_topic_send。",
+     "description": "停本专项的话题：排队和在跑的停下，等答的问题收掉；要接着做再用 project_topic_send。",
      "input_schema": {"type": "object", "required": ["thread"], "properties": {
          "thread": THREAD, "why": {"type": "string", "description": "可选，用户为什么停"}}}},
     {"name": "project_note",
@@ -388,7 +388,7 @@ PROJECT_TOOLS = (
          "text": {"type": "string", "description": f"一句话，{limits.LIMIT_MEMORY_TEXT.within_words(include_rule=True)}"}}}},
     {"name": "project_memory_revise",
      "description": "改专项记忆的一条（id 是每行末尾 [] 里的短码）：update 改正文或种类，supersede 用新条（text）或已有条（by）替代，"
-                    "retire 收进历史。",
+                    "retire 收进历史。用户的规矩不能改；他的决定只能 retire 或被他新的答复 supersede。",
      "input_schema": {"type": "object", "required": ["op", "id"], "properties": {
          "op": {"type": "string", "enum": ["update", "supersede", "retire"]},
          "id": {"type": "string"},
@@ -485,7 +485,7 @@ PEER_SEND = {"name": "project_peer_send",
              "input_schema": {"type": "object", "required": ["pid", "ask"], "properties": {
                  "pid": {"type": "string", "description": "id 或名字"},
                  "ask": {"type": "string", "description": "背景写清"},
-                 "back": {"type": "boolean"}}}}
+                 "back": {"type": "boolean", "default": False}}}}
 PEER_TOOLS = (LEAD_PROJECTS_LIST, PEER_SEND)
 PROJECT_NAMES = tuple(tool["name"] for tool in PROJECT_TOOLS + TRIAGE_TOOLS + CHECKLIST_TOOLS + TOPIC_FIRST_TOOLS) + (PEER_SEND["name"],)
 # How a project's lead asks the owner (WAVE12 C4, W1-A), as a backend's own words for a lead's turn say it
@@ -605,7 +605,7 @@ def project_butler_tools(tools, tidy=False, first=False) -> tuple:
 # autowake_due); without it project_topic_start says so (T647 P0-6: it promised the next turn all the same).
 AUTOWAKE_ENV = "COVEY_PROJECT_AUTOWAKE"
 WOKEN = "话题结束后会有下一轮叫醒你。"
-NOT_WOKEN = "话题结束不会叫醒你（没开叫醒负责人）：它的回执留在收件箱，用户下次找你时再读。"
+NOT_WOKEN = "话题结束不叫醒你：回执留在收件箱，下次再读。"
 assert any(tool["name"] == "project_topic_start" and WOKEN in tool["description"] for tool in PROJECT_TOOLS)
 
 

@@ -63,8 +63,8 @@ def lead_directory(env, lead) -> dict:
              if record.get("id") != lead[0]]
     newest = lambda record: -float(record.get("updated_at") or 0)  # noqa: E731
     active = sorted((record for record in found if projects.state_of(record) == projects.ACTIVE), key=newest)
-    paused = sorted((record for record in found if projects.state_of(record) == projects.PAUSED), key=newest)[:LISTED_PAUSED]
-    shown = [*active, *paused]
+    paused = sorted((record for record in found if projects.state_of(record) == projects.PAUSED), key=newest)
+    shown = [*active, *paused]  # All of them counted; LEAD_LISTED listed.
     if not shown:
         return reply(True, "没有别的在做或停住的专项。", count=0, projects=[])
     rows = []

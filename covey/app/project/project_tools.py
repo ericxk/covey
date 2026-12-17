@@ -917,8 +917,8 @@ def project_ask_butler(env, request):
     state = Path(env.state_dir)
     job = find_job_record(state, request.job_key) or {}
     if butler_asks.cross_project_ask_for_turn(state, request.job_key, str(job.get("topic_id") or "")):
-        raise ValueError("当前轮次（或其续接轮）是别的专项经管家转来的跨专项请求，不能反调 project_ask_butler 踢回（防互踢循环）；"
-                         "请直接在本轮给出意见和依据，答完后 Bridge 会自动处理交回")
+        raise ValueError("当前轮次（或其续接轮）是别的专项转来的跨专项请求（经管家或负责人直连），不能再用 project_ask_butler "
+                         "转出去（只转一跳）；请直接在本轮给出意见和依据，答完后 Bridge 会自动处理交回")
     access = getattr(getattr(env, "runtime", None), "access", None)
     if not job or access is None or not butler_asks.direct(job, access, state):
         raise ValueError("只有用户亲自发言或答问题卡的这一轮才能转交管家；叫醒轮、话题回执、管家转来或自动重试的轮次不能转交")

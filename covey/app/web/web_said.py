@@ -300,6 +300,8 @@ def said(row, record=None, origins=None, *, prompt: str = "", include_topic_root
     origin = _stamped_origin(job) if job is not None else None
     if origin is None and message_id.startswith(HANDED) and origins is not None:
         origin = origins.of(message_id)
+    if origin is None and message_id.startswith(projects.PEER_PREFIX):
+        origin = ("lead", "")  # 负责人直连 whose job record is gone: still the other lead's words, never the owner's.
     if origin is not None:
         by, via = origin
         if not special:

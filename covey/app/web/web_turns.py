@@ -72,9 +72,10 @@ RUNNING_STEP = 10  # Seconds: the 用时 of a running turn moves by this much.
 WEB_SOURCES = turn_source.KINDS - {turn_source.OWNER}
 AUTO_SOURCES = frozenset({turn_source.SCHEDULE, turn_source.BRIDGE_WAKE, turn_source.WAKE})  # Started by the Bridge, not by words.
 SYSTEM_SOURCES = AUTO_SOURCES | {turn_source.HANDOVER}  # Their owner line is the Bridge's writing: one short line on the page.
-# A job written before turn_source, by its message id: the revisit and 长命令 wake-ups, a lead's wake-up.
+# A job written before turn_source, or a line whose job record is gone, by its message id: the revisit and 长命令
+# wake-ups, a lead's wake-up, another lead's 负责人直连.
 LEGACY_SOURCES = ((revisits.PREFIX, turn_source.BRIDGE_WAKE), ("bg-wake-", turn_source.BRIDGE_WAKE),
-                  (projects.WAKE_PREFIX, turn_source.WAKE))
+                  (projects.WAKE_PREFIX, turn_source.WAKE), (projects.PEER_PREFIX, turn_source.RELAY))
 AUTO_WAKE_KINDS = ("bg_exit", "bg_timeout", "revisit_due", "revisit_check", "schedule", "lead_wake")
 WAKE_SUMMARY_CHARS = 120
 WAKE_DETAIL_CHARS = 600

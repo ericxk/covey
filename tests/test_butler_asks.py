@@ -19,7 +19,7 @@ from covey.app.butler import butler_asks as asks
 from covey.app import prompts
 from covey.app.turns import detached
 from covey.app.app import BridgeApp
-from covey.core import butler, projects, schedules, turn_source
+from covey.core import butler, collab, collab_records, projects, schedules, turn_source
 from covey.core.jobs import BridgeReplyJob, find_job_record, upsert_job_record
 from covey.core.state import read_object
 from covey.core.topics import message_topic, topic_file
@@ -873,6 +873,15 @@ class MemberAskRoutingTest(Case):
         said = butler_topics.link_back(env, SimpleNamespace(job_key=lead_key, args={}), self.ctx, self.OTHER, text="只读审视")
         self.assertIn("交回 T12", said)
         self.assertEqual(flow.hand_back.call_args.kwargs["via"], asks.TARGET_LEAD)
+        # What that link writes (collab_flow hand_back, its own tests in tests/test_collab_flow.py): an open hand-back of T40 to
+        # T12. The receipt promises the answer comes back only with it.
+        cid = collab.collab_id("om_root12", TOPIC, [collab.HAND_BACK])
+        linked = collab_records.new_record(
+            cid, CHAT, root={"message_id": "om_root12", "topic": TOPIC}, integrator=collab_records.participant(TOPIC, collab.TOPIC),
+            helpers=[collab_records.participant(self.OTHER, collab.TOPIC)], goal_rev=21, source={}, window=collab.TOPIC_WINDOW_SECONDS)
+        linked.update(hand_back=True, asks=[collab_records.new_ask(cid, to=self.OTHER, frm=TOPIC, number=1, text="只读审视", channel="",
+                                                                    mode=collab.TOPIC_ASK)])
+        collab_records.change(self.state, cid, lambda _current: linked)
 
         # Collab continuation prompt uses lead-specific heading when hand_back_via == "lead".
         cf = collab_flow.Collaboration.__new__(collab_flow.Collaboration)

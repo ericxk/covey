@@ -257,4 +257,8 @@ class Room:
                 if extra:
                     row.update(extra)
                 out.append(row)
+        # Past HANDED_KEPT the projects' leads stay (the work went to them; a lead that opened many topics names them
+        # after its own row), the topics after them in their order.
+        if len(out) > HANDED_KEPT:
+            out.sort(key=lambda row: row["kind"] != "lead")
         return out[:HANDED_KEPT]

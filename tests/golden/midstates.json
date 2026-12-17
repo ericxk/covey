@@ -11,7 +11,7 @@
     },
     "covey/app/project/project_peers.py": {
       "states": ["sending"],
-      "restart": "负责人直连先记 sending 再排对方那一轮，排上了改成 sent，排不上删掉记录；重启时停在 sending 的记录不再排，同一轮再调回“已经转过”，换一轮同样的话照常能发（只按 sent 去重）。"
+      "restart": "负责人直连先记 sending（连同确定的消息号和对方专项）再排对方那一轮，排上了改成 sent，排不上删掉记录；Bridge 停在中间时，同一轮再调先查对方那一轮排上没有：排上了转 sent，没排上回“还在排”，都不重复排；之后每轮收尾对账，排上的转 sent 照常等结论交回，过 5 分钟还没排上的删掉记录，挂着的成员话题交回写明没提交给对方。"
     },
     "covey/app/turns/limit_notice.py": {
       "states": ["sending", "uncertain"],

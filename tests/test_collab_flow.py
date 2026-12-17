@@ -785,11 +785,11 @@ class HandBackTest(Case):
         self.flow.hand_back(self.ctx, "chat", root={"message_id": "om_ask", "job_key": "om_ask", "job_id": 50,
                                                     "words": root["user_text"]},
                             integrator=self.integrator, helper=self.helper, text="给个上限", handover="om_ask")
-        self.assertTrue(self.flow.handover_settled(self.ctx, "chat", handover="om_ask", helper=self.helper,
-                                                   reason="专项「算力配额」负责人处理未完成（中断）"))
+        self.assertTrue(self.flow.handover_settled(self.ctx, "chat", handover="om_ask", helper=self.helper, reason="中断"))
         self.assertEqual(self.record()["asks"][0]["state"], collab.FAILED)
         self.assertEqual(self.queued(), [])  # Nothing to hand back: no continuation, a line in the asking topic.
-        self.assertTrue(any("没有交回结论（专项「算力配额」负责人处理未完成（中断））" in text for text in self.said()))
+        label = self.record()["helpers"][0]["label"]
+        self.assertTrue(any(f"{label} 中断，没有交回结论，不再等" in text for text in self.said()), self.said())
 
     def test_a_turn_waiting_for_the_owner_is_waited_for_and_the_next_done_one_answers(self):
         self.linked()
@@ -896,6 +896,19 @@ class HandBackTest(Case):
         self.assertEqual(collab_flow.waiting_note(self.state, "chat", self.helper), "")
         self.flow.stop(self.ctx, view["id"], by="card")
         self.assertEqual(collab_flow.waiting_note(self.state, "chat", self.integrator), "")
+
+    def test_a_hand_back_that_carries_a_topics_answer_too_reads_as_the_topics(self):
+        """The cross-project head only when each answer it carries came from another project's lead (``handover``)."""
+        record = {"id": "12345678abcd", "hand_back": True, "root": {"job_id": 3, "words": "两边都问问"},
+                  "helpers": [{"key": "lead_b", "label": "负责人（算力配额）"}, {"key": "t40", "label": "T40"}],
+                  "asks": [{"id": "a1", "to": "lead_b", "state": collab.REPLIED, "handover": "om_x:peer:b",
+                            "reply": {"text": "上限 200"}},
+                           {"id": "a2", "to": "t40", "state": collab.REPLIED, "reply": {"text": "脚本改好了"}}]}
+        both = self.flow.reply_message_text(record, {"asks": ["a1", "a2"]})
+        self.assertIn("转给管家、请别的话题去做的事", both)
+        self.assertNotIn("请别的专项负责人答复或处理的事", both)
+        alone = self.flow.reply_message_text(record, {"asks": ["a1"]})
+        self.assertIn("请别的专项负责人答复或处理的事", alone)
 
     def test_reply_message_text_redacts_root_words_attachments(self):
         from covey.core.attachments import ATTACHMENTS_HEADER

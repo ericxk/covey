@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as R from '../client/src/cv/room.ts';
 import * as C from '../client/src/cv/collab.ts';
+import * as T2 from '../client/src/cv/topicText.ts';
 import { splitQuestionContext } from '../client/src/cv/questionDelegate.ts';
 
 const B = 'butler';
@@ -637,4 +638,31 @@ test('问题卡满宽对齐、完整背景折展、SlideSwap 不裁切与收起�
   assert.match(convSrc, /onExpanded=\{stableScrollToQuestion\}/u, 'Conversation 通过 onExpanded 在展开布局完成后再滚动');
   assert.doesNotMatch(convSrc, /requestAnimationFrame\(\(\) => \{\s*scrollPaneToQuestion/u, '不得在展开前用 rAF 抢先按收起高度滚动');
   assert.doesNotMatch(convSrc, /requestAnimationFrame\(\(\) => toQuestion/u, '顶部等你条也不得在展开前抢先滚动');
+});
+
+test('负责人直连：别的专项负责人直接转来的那句（by=lead）专项页照画、标“负责人说”，不写成经管家；大厅不画成你的话', () => {
+  const peer = turn(L, 1, 'owner', 300, {
+    by: 'lead', source: 'relay', message_id: 'peer-0a1b2c3d4e5f60718293a4b5', status: 'queued',
+    body: '↪ 专项「后训练评测」负责人直接转来（征询）：配额上限按哪套口径算？',
+  });
+  const turns = [peer];
+  const project = R.buildRoom({ turns, outbox: [], snap, butler: B, wakes: true });
+  const row = project.find((r) => r.key === `${L}:1`);
+  assert.ok(row, '专项页留着这一句');
+  assert.equal(row.route, undefined, '不写“→ 管家 → …”');
+  assert.equal(row.routeView, undefined);
+  assert.equal(T2.saidLabel(row, false), '负责人说');
+  const hall = R.buildRoom({ turns, outbox: [], snap, butler: B });
+  assert.equal(hall.find((r) => r.key === `${L}:1`), undefined, '大厅不画');
+  // 来源页（发起方）回执芯片带 ?job_key=peer-…：对方那一轮还在排队也定位到这一句
+  const hit = R.resolveJobLocateTarget(project, { jobKey: 'peer-0a1b2c3d4e5f60718293a4b5', preferredTopicKey: L, isRoom: true });
+  assert.ok(hit);
+  assert.equal(hit.turnKey, `${L}:1`);
+});
+
+test('负责人转来的你的原话（via=lead）对负责人说时不算经管家', () => {
+  const turns = [turn(L, 1, 'owner', 300, { source: 'relay', via: 'lead' }), turn(L, 2, 'owner', 320, { source: 'relay' })];
+  const rows = R.buildRoom({ turns, outbox: [], snap, butler: B, wakes: true });
+  assert.equal(rows.find((r) => r.key === `${L}:1`).route, '→ 夜航改版 负责人');
+  assert.equal(rows.find((r) => r.key === `${L}:2`).route, '→ 管家 → 夜航改版 负责人', '没写经谁的转述照旧算经管家');
 });

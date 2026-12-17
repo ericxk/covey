@@ -126,8 +126,10 @@ HANDED_BACK_LINE = "↩ 这一轮的结论已交回 {asker}，它会接着合起
 NONE_BACK_LINE = ("⚠️ 协作 {short}：{who} 过了 {hours} 小时还没有做完，不再等它交回；它做完的结论在它自己的话题里看，"
                   "要合起来在这个话题里再说一次。")
 NONE_BACK_REASON = "到期没有交回"
-# A lead the ask was taken to (``handover``) ended its turn on it without an answer: why, from the cross-project record.
-HANDOVER_NONE_LINE = "⚠️ 协作 {short}：{who} 没有交回结论（{why}），不再等它；要接着做，在这个话题里再说一次。"
+# A lead the ask was taken to (``handover``) ended its turn on it without an answer: each helper that did not answer with
+# what its ask came to (``who``: "负责人（算力配额）已取消、T12 到期没有交回"), the lead's from the cross-project record.
+HANDOVER_NONE_LINE = "⚠️ 协作 {short}：{who}，没有交回结论，不再等；要接着做，在这个话题里再说一次。"
+HAND_BACK_OVER = "这次交回已经结束"  # hand_back on a collaboration no longer open: nothing will come back through it.
 WAITING_NOTE = ("你请别的话题做、做完交回这里的事还没交回：{rows}。它做完 Bridge 会把结论交回这个话题，你接着做；"
                 "用户问起就照这个说，不用让他去别处找。")
 WAITING_ROWS = 3  # Collaborations the note names at most.
@@ -440,7 +442,8 @@ class Collaboration:
         record per root and integrator (core/collab.py HAND_BACK): each helper the butler's turn links joins it once, at
         most HELPERS_NAMED. ``handover``: the key of the asking record that took the ask to ``helper``, a project's lead
         (app/butler/butler_asks.py): its ask waits for ``handover_settled``, not for the lead's own turns. {"collab": the
-        record's view} (``again`` when linked already) or {"refused": why}."""
+        record's view} (``again`` when linked already) or {"refused": why}, HAND_BACK_OVER for a collaboration that ended
+        (an earlier helper's ask failed it): the caller must not say the answer comes back."""
         now = time.time() if now is None else now
         state, access = ctx.state_dir, self.runtime.access
         who = checks.participant(state, chat, integrator)
@@ -464,9 +467,12 @@ class Collaboration:
         outcome = {}
 
         def link(current):
-            if current and (current.get("state") != collab.OPEN or records.ask_of(current, ask["id"])):
+            if current and current.get("state") != collab.OPEN:
+                outcome["over"] = True
+                return None  # Ended (an earlier helper failed it, the owner stopped it): nothing comes back through it.
+            if records.ask_of(current, ask["id"]):
                 outcome["again"] = True
-                return None  # Ended, or this helper linked already: nothing again.
+                return None  # This helper linked already: its ask goes on.
             if current and len(current.get("helpers") or ()) >= collab.HELPERS_NAMED:
                 outcome["full"] = True
                 return None
@@ -481,13 +487,13 @@ class Collaboration:
                 current["hand_back"] = True
                 if via == "lead":
                     current["hand_back_via"] = "lead"
-            if mate.role == collab.LEAD:
-                current["hand_back_cross"] = True
             current["helpers"] = [*(current.get("helpers") or []), row]
             current["asks"] = [*(current.get("asks") or []), ask]
             return current
         written = records.change(state, cid, link)
         if written is None:
+            if outcome.get("over"):
+                return {"refused": HAND_BACK_OVER}
             if outcome.get("full"):
                 return {"refused": collab.TOO_MANY.format(n=collab.HELPERS_NAMED, m=collab.HELPERS_NAMED + 1)}
             return {"collab": records.view(records.read(state, cid)), "again": True}
@@ -881,8 +887,11 @@ class Collaboration:
         owner_stop = by == "owner" or owner_stopped({"cancel_requested_by": str(by or "")})
         closed = 0
         for record in records.records(ctx.state_dir, chat=chat, open_only=True):
+            # A lead's (``handover``) waits for the turn its ask went into (``handover_settled``), not for the lead's
+            # other turns: stopping one of those leaves it be, as ``follow`` does.
             asks = [ask for ask in record.get("asks") or ()
-                    if collab.topic_ask(ask) and ask.get("to") == topic and ask.get("state") in PENDING]
+                    if collab.topic_ask(ask) and ask.get("to") == topic and ask.get("state") in PENDING
+                    and not ask.get("handover")]
             if not asks:
                 continue
             cid = record["id"]
@@ -1016,13 +1025,15 @@ class Collaboration:
             return
         if none_back:
             record, missing = none_back[0]
-            labels = "、".join(row.get("label") or str(row.get("key"))[:8] for row in record.get("helpers") or ()
-                              if row.get("key") in {ask.get("to") for ask in missing})
-            why = "；".join(str(ask.get("reason") or "") for ask in missing if ask.get("handover") and ask.get("reason"))
+            named = {row.get("key"): row.get("label") or str(row.get("key"))[:8] for row in record.get("helpers") or ()}
+            labels = "、".join(dict.fromkeys(named.get(ask.get("to"), "协助方") for ask in missing))
             self.runtime.log(f"collab hand-back ended collab={cid[:8]}: nothing came back")
-            line = (HANDOVER_NONE_LINE.format(short=cid[:8], who=labels or "协助方", why=why) if why
-                    else NONE_BACK_LINE.format(short=cid[:8], who=labels or "协助方",
-                                               hours=max(1, collab.TOPIC_WINDOW_SECONDS // 3600)))
+            if any(ask.get("handover") for ask in missing):  # Each helper with what its ask came to.
+                rows = "、".join(f"{named.get(ask.get('to'), '协助方')} {ask.get('reason') or NONE_BACK_REASON}" for ask in missing)
+                line = HANDOVER_NONE_LINE.format(short=cid[:8], who=rows)
+            else:
+                line = NONE_BACK_LINE.format(short=cid[:8], who=labels or "协助方",
+                                             hours=max(1, collab.TOPIC_WINDOW_SECONDS // 3600))
             self.tell(ctx, record["chat_id"], (record.get("integrator") or {}).get("key", ""), line, f"none-back-{cid}")
             self.cards.refresh(ctx, cid, create=False)
             return
@@ -1074,7 +1085,9 @@ class Collaboration:
         answered = sum(1 for ask in mine if ask.get("state") in (collab.REPLIED, collab.READ))
         why = ("答复齐了" if answered == len(mine) else f"{answered} 位答复了，其余没有答复（原因见下）")
         root = record.get("root") or {}
-        head = (CROSS_HAND_BACK_HEAD if record.get("hand_back_cross")
+        # The cross-project head only when each ask it carries was taken to another project's lead (``handover``); a
+        # collaboration with topics of its own too reads as theirs.
+        head = (CROSS_HAND_BACK_HEAD if mine and all(ask.get("handover") for ask in mine)
                 else LEAD_HAND_BACK_HEAD if record.get("hand_back_via") == "lead"
                 else HAND_BACK_HEAD if record.get("hand_back") else REPLY_HEAD)
         rows = [head.format(job=root.get("job_id") or "?", short=record["id"][:8], why=why)]

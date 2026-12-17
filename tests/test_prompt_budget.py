@@ -167,6 +167,16 @@ class PromptBudgetTest(unittest.TestCase):
         sizes = measured()
         self.assertLessEqual(sizes["tools.lead"] + sizes["tools.devices"], EAGER_BYTES)
 
+    def test_a_lead_not_woken_by_its_topics_still_fits_the_up_front_room(self):
+        """A machine without COVEY_PROJECT_AUTOWAKE=1 gives project_topic_start the longer NOT_WOKEN words: measured with
+        AUTOWAKE on alone, a lead's tools stood 11 bytes from EAGER_BYTES and 64 over it without, and Antigravity moved
+        a tool to load on demand without a word."""
+        with clean_covey_env():
+            for autowake in ("1", "0"):
+                with self.subTest(autowake=autowake):
+                    size = tools_bytes((*listed({**LEAD_ENV, "COVEY_PROJECT_AUTOWAKE": autowake}), *device_tools.TOOLS))
+                    self.assertLessEqual(size, EAGER_BYTES - 50, f"a lead's tools with AUTOWAKE={autowake}: {size} bytes")
+
 
 if __name__ == "__main__":
     unittest.main()

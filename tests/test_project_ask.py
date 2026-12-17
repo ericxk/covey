@@ -698,7 +698,7 @@ class AskButlerToolTest(ToolsCase):
                     "om_from_other_proj", 0.0)
         )
         self.assertFalse(blocked["ok"])
-        self.assertIn("防互踢循环", blocked["text"])
+        self.assertIn("只转一跳", blocked["text"])
 
         # One-way handover explicitly says it will not return to inbox; back=True says it will auto write-back.
         key1 = self.owner_lead_job("om_oneway_msg")
@@ -737,7 +737,7 @@ class AskButlerToolTest(ToolsCase):
             turn_source=turn_source.make(turn_source.ANSWER, asserted_by=turn_source.PARTY_OWNER,
                                          origin={"topic": LEAD, "question": qtok}),
         )
-        with self.assertRaisesRegex(ValueError, "防互踢循环"):
+        with self.assertRaisesRegex(ValueError, "只转一跳"):
             self.tool("project_ask_butler", job=f"answer-{qtok}", ask="反踢回来源专项", why="想踢回", back=True)
 
         # Fallback in butler_asks.hand_on / collect also rejects even if checkpoint already contains ask_butler.
@@ -757,7 +757,7 @@ class AskButlerToolTest(ToolsCase):
             "target_projects": [{"project_id": PID, "project_name": "迁移", "lead_topic_id": LEAD,
                                  "job_key": busy_key, "request_token": "tokbusy", "steered": True, "phase": "running"}],
         })
-        with self.assertRaisesRegex(ValueError, "防互踢循环"):
+        with self.assertRaisesRegex(ValueError, "只转一跳"):
             self.tool("project_ask_butler", job=busy_key, ask="steered轮反踢", why="想踢回", back=True)
 
 
