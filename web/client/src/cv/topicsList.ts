@@ -346,3 +346,60 @@ export function topicsView(
   if (alone.length || !keys.length) sections.push({ key: 'loose', label: keys.length ? '独立话题' : sections.length ? '其余话题' : '全部话题', rows: alone.map(recentRow) });
   return { sections, counts };
 }
+
+/** 手机端全部话题页默认每批展示条数，避免直接铺开两千多条长屏 */
+export const PHONE_TOPICS_PAGE_SIZE = 40;
+
+export interface PaginatedPhoneTopics {
+  sections: (ListSection & { totalCount?: number })[];
+  olderRows: ListRow[];
+  hiddenRecent: number;
+  hiddenOlder: number;
+  totalHidden: number;
+  shownTotal: number;
+}
+
+/** 手机端非搜索态按总预算分批截取近期分组与更早目录，优先完整保留靠前活跃分组，按需点「加载更多」再续批 */
+export function paginatePhoneTopics(
+  sections: readonly ListSection[],
+  olderRows: readonly ListRow[],
+  olderTotal: number,
+  limit: number,
+): PaginatedPhoneTopics {
+  let left: number = Math.max(1, limit);
+  let hiddenRecent = 0;
+  let shownTotal = 0;
+  const outSections: (ListSection & { totalCount?: number })[] = [];
+  for (const s of sections) {
+    if (s.rows.length === 0) {
+      outSections.push(s);
+      continue;
+    }
+    if (left <= 0) {
+      hiddenRecent += s.rows.length;
+      continue;
+    }
+    if (s.rows.length <= left) {
+      outSections.push(s);
+      left -= s.rows.length;
+      shownTotal += s.rows.length;
+    } else {
+      outSections.push({ ...s, rows: s.rows.slice(0, left), totalCount: s.rows.length });
+      hiddenRecent += s.rows.length - left;
+      shownTotal += left;
+      left = 0;
+    }
+  }
+  const shownOlder: ListRow[] = left > 0 ? olderRows.slice(0, left) : [];
+  shownTotal += shownOlder.length;
+  const totalOlder: number = Math.max(olderTotal, olderRows.length);
+  const hiddenOlder: number = Math.max(0, totalOlder - shownOlder.length);
+  return {
+    sections: outSections,
+    olderRows: shownOlder,
+    hiddenRecent,
+    hiddenOlder,
+    totalHidden: hiddenRecent + hiddenOlder,
+    shownTotal,
+  };
+}

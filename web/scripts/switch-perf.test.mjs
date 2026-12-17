@@ -75,7 +75,7 @@ test('接线：大厅行 memo + 虚拟列表；保活池露出时收尾动画；
   const lobby = read('cv/MobileLobbyPage.tsx');
   const tree = read('cv/MobileTreeGroup.tsx');
   assert.match(lobby, /const PinnedRow = React\.memo\(function PinnedRow[\s\S]*?\}, sameLobbyRow\);/u);
-  assert.match(tree, /export const MobileTopicTreeRow:[\s\S]*?React\.memo\(function MobileTopicTreeRow/u);
+  assert.match(tree, /export const MobileTopicTreeRow:[\s\S]*?React\.memo\(function MobileTopicTreeRow[\s\S]*?\}, sameMobileTopicRow\);/u);
   assert.match(lobby, /<VirtualRows\b/u, '手机大厅长列表改用虚拟列表，不再一次把几百张卡全挂进 DOM');
   assert.doesNotMatch(lobby, /onActivityAction=\{item\.kind === 'activity' \? \(\) =>/u, '全部动态行的回调要稳定，不然 memo 挡不住');
   const ka = read('lib/keepAlive.tsx');

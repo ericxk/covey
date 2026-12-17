@@ -662,3 +662,57 @@ test('双端共享 sideTree：活跃/历史专项、管家独立话题、未编�
   assert.equal(tree.chats[0].name, '核心群');
   assert.equal(tree.chats[0].topics[0].key, 't-grp');
 });
+
+test('手机端受控展开、归档直达、去双入口、/topics 分批加载与性能优化守卫', async () => {
+  const { paginatePhoneTopics, PHONE_TOPICS_PAGE_SIZE } = await import('../client/src/cv/topicsList.ts');
+  const mkRow = (i) => ({ key: `t-${i}`, to: `/topics/t-${i}`, kind: 'topic', tone: 'done', title: `任务 ${i}`, sub: '', number: i });
+  const sec1 = { key: 'act', label: '要你处理', rows: [mkRow(1), mkRow(2)] };
+  const sec2 = { key: 'recent', label: '其余话题', rows: Array.from({ length: 120 }, (_, i) => mkRow(i + 10)) };
+  const older = Array.from({ length: 60 }, (_, i) => mkRow(i + 200));
+
+  // 1. 首屏只露 40 条（优先全露靠前活跃分组），剩余含未展近期与全部更早
+  const p1 = paginatePhoneTopics([sec1, sec2], older, 500, PHONE_TOPICS_PAGE_SIZE);
+  assert.equal(p1.shownTotal, 40);
+  assert.equal(p1.sections.length, 2);
+  assert.equal(p1.sections[0].rows.length, 2);
+  assert.equal(p1.sections[1].rows.length, 38);
+  assert.equal(p1.sections[1].totalCount, 120);
+  assert.equal(p1.olderRows.length, 0);
+  assert.equal(p1.hiddenRecent, 82);
+  assert.equal(p1.hiddenOlder, 500);
+  assert.equal(p1.totalHidden, 582);
+
+  // 2. 加载到超过近期总数后，才开始消耗更早目录预算并准确扣减剩余数
+  const p2 = paginatePhoneTopics([sec1, sec2], older, 500, 150);
+  assert.equal(p2.hiddenRecent, 0);
+  assert.equal(p2.olderRows.length, 28);
+  assert.equal(p2.hiddenOlder, 472);
+  assert.equal(p2.shownTotal, 150);
+
+  // 3. 历史专项卡不再传死回调、展开中途可收起、限 2 步并打通归档、关卡片复位、去首页双入口
+  const lobbySrc = readCv('MobileLobbyPage.tsx');
+  assert.doesNotMatch(lobbySrc, /onExpandMore=\{\(\) => undefined\}/u, '首页历史专项卡不得传空回调造死按钮');
+  assert.match(lobbySrc, /toggleHistCardOpen/u, '首页历史专项卡关卡片须清零展开深度');
+  assert.match(lobbySrc, /data-testid="home-unnumbered-collapse"/u, '首页未编号区展开后须可收起');
+  assert.doesNotMatch(lobbySrc, /className="m-home-more-btn"/u, '首页不再在标题入口与底部重复摆双按钮');
+
+  const treeSrc = readCv('MobileTreeGroup.tsx');
+  assert.match(treeSrc, /MOBILE_INLINE_EXPAND_MAX = GROUP_EXPAND_STEP \* 2/u, '卡片内联展开上限为 2 步（50 条）');
+  assert.match(treeSrc, /sortSideTopics\(/u, '手机端组内话题排序复用电脑端 sortSideTopics');
+  assert.match(treeSrc, /applySavedOrder\(/u, '手机端组内话题排序尊重电脑端手排顺序');
+  assert.match(treeSrc, /const showAllLink: boolean = !trimmedQ && !canInlineMore && remainingAll > 0;/u, '归档更早话题与超步上限均提供直达专项列表入口');
+  assert.match(treeSrc, /const showCollapse: boolean = !trimmedQ && Boolean\(onCollapseMore\) && extraShown > 0;/u, '展开中途只要 extraShown > 0 即可随时收起');
+  assert.match(treeSrc, /useMemo\(\s*\(\) => groups\.map/u, 'MobileGroupChatList 须用 useMemo 缓存群聊排序');
+
+  const projSrc = readCv('ProjectsPage.tsx');
+  assert.ok(
+    projSrc.indexOf('if (!desktop) {') < projSrc.indexOf('const views: View[] ='),
+    'ProjectsPage 手机分支须提前返回，跳过电脑端 views 全量计算',
+  );
+  assert.match(projSrc, /const isCardDefaultOpen = \(g: SideProject\): boolean => !historyOnly && g\.topics\.length > 0;/u, 'estimateCard 与真实渲染须共用同一 defaultOpen 判断');
+
+  const topicsSrc = readCv('TopicsPage.tsx');
+  assert.match(topicsSrc, /paginatePhoneTopics\(/u, '手机端全部话题页须分批呈现');
+  assert.match(topicsSrc, /data-testid="topics-phone-load-more"/u, '手机端全部话题页底部须提供加载更多按钮');
+  assert.match(topicsSrc, /data-testid="topics-phone-collapse"/u, '手机端全部话题页加载更多后须可收起');
+});

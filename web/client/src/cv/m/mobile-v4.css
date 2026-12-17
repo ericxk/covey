@@ -1061,7 +1061,16 @@
     color: var(--ui-ok-ink);
   }
 
+  .cv.m .m-tree-foot {
+    display: flex;
+    align-items: stretch;
+    border-top: 1px solid var(--ui-line);
+    background: var(--ui-inset);
+  }
+
   .cv.m .m-tree-more {
+    flex: 1 1 auto;
+    min-width: 0;
     width: 100%;
     min-height: var(--hit);
     padding: 0 12px;
@@ -1080,6 +1089,39 @@
     touch-action: manipulation;
   }
 
+  .cv.m .m-tree-foot .m-tree-more {
+    border-top: 0;
+    background: transparent;
+  }
+
+  .cv.m .m-tree-foot.is-split .m-tree-more {
+    justify-content: flex-start;
+    padding-left: 16px;
+  }
+
+  .cv.m .m-tree-collapse {
+    flex: none;
+    min-height: var(--hit);
+    min-width: var(--hit);
+    padding: 0 16px;
+    border: 0;
+    border-left: 1px solid var(--ui-line);
+    background: transparent;
+    color: var(--ui-ink-3);
+    font-size: 13px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .cv.m .m-tree-collapse:active {
+    background: var(--ui-hover);
+    color: var(--ui-ink);
+  }
+
   .cv.m .m-tree-more:active {
     background: var(--ui-hover);
     color: var(--ui-ink);
@@ -1090,6 +1132,63 @@
     height: 14px;
     color: var(--ui-ink-3);
     flex: none;
+  }
+
+  /* 手机端全部话题页分批加载条 */
+  .cv.m .tl-phone-pager {
+    display: flex;
+    align-items: center;
+    gap: var(--hit-gap);
+    padding: 12px 12px 4px;
+  }
+
+  .cv.m .tl-phone-more {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: var(--hit);
+    padding: 0 16px;
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-r-capsule);
+    background: var(--ui-surface);
+    color: var(--ui-brand-ink);
+    font-size: 14px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .cv.m .tl-phone-more:active {
+    background: var(--ui-hover);
+  }
+
+  .cv.m .tl-phone-more:disabled {
+    opacity: 0.6;
+  }
+
+  .cv.m .tl-phone-collapse {
+    flex: none;
+    min-height: var(--hit);
+    min-width: var(--hit);
+    padding: 0 16px;
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-r-capsule);
+    background: var(--ui-surface);
+    color: var(--ui-ink-2);
+    font-size: 14px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .cv.m .tl-phone-collapse:active {
+    background: var(--ui-hover);
+    color: var(--ui-ink);
   }
 
   .cv.m .m-tree-empty {

@@ -36,11 +36,14 @@ import {
   catalogRowToListRow,
   FILTERS,
   LAYOUTS,
+  paginatePhoneTopics,
+  PHONE_TOPICS_PAGE_SIZE,
   splitActRows,
   topicsView,
   type ListRow,
   type ListSection,
   type ListShape,
+  type PaginatedPhoneTopics,
   type TopicFilter,
   type TopicsLayout,
 } from './topicsList';
@@ -203,7 +206,7 @@ const Row: React.FC<{ r: ListRow; now: number; p: RowProps | null }> = React.mem
 
 /** 一组：组名一行，下面一行一个；行多时只画看得见的那一段（lib/virtual.tsx，整页同一个滚动区） */
 const Section: React.FC<{
-  s: ListSection;
+  s: ListSection & { totalCount?: number };
   now: number;
   root: React.RefObject<HTMLDivElement>;
   phone: boolean;
@@ -263,7 +266,7 @@ const Section: React.FC<{
       <div className={`tl-h${layerTone ? ` tl-subh ${layerTone}` : ''}`}>
         {layerTone ? <span className="tl-subh-dot" aria-hidden="true" /> : null}
         <span>{s.label}</span>
-        <b>{s.rows.length}</b>
+        <b>{s.totalCount ?? s.rows.length}</b>
         {s.heldCount && s.heldCount > 0 ? (
           <span className="tl-del-tag short tone-err is-held" data-testid="topics-held-cnt">
             {s.heldCount} 项停住
@@ -324,6 +327,7 @@ const TopicsPage: React.FC = () => {
   const scroller = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState<string>('');
   const [askedQuery, setAskedQuery] = useState<string>('');
+  const [phoneLimit, setPhoneLimit] = useState<number>(PHONE_TOPICS_PAGE_SIZE);
   const desktop: boolean = useIsDesktop();
   // 手机上其余话题按专项分组还是平铺（记在这台浏览器上），先后跟侧栏的「话题排序」和专项顺序（电脑上设的手机也认）
   const [layout, setLayoutState] = useState<TopicsLayout>(() => (pref('topics.layout', 'project') === 'flat' ? 'flat' : 'project'));
@@ -332,6 +336,7 @@ const TopicsPage: React.FC = () => {
   const setLayout = (l: TopicsLayout): void => {
     setPref('topics.layout', l);
     setLayoutState(l);
+    setPhoneLimit(PHONE_TOPICS_PAGE_SIZE);
   };
   // v61：/topics?group=<群的 key> 只看这个群；旧 /topics?scope=butler 入口收拢回 /butler
   const [params, setParams] = useSearchParams();
@@ -344,11 +349,15 @@ const TopicsPage: React.FC = () => {
   const setFilter = (f: TopicFilter): void => {
     setPref('topics.filter', f);
     setSaved(f);
+    setPhoneLimit(PHONE_TOPICS_PAGE_SIZE);
     const next: URLSearchParams = new URLSearchParams(params);
     next.set('f', f);
     setParams(next, { replace: true });
     scroller.current?.scrollTo({ top: 0 });
   };
+  useEffect(() => {
+    setPhoneLimit(PHONE_TOPICS_PAGE_SIZE);
+  }, [group, filter]);
   const q: string = query.trim();
   useEffect(() => {
     if (!q) {
@@ -479,7 +488,7 @@ const TopicsPage: React.FC = () => {
   const hasSnapData: boolean = Boolean(data);
   const showOlderBrowse: boolean = !q && ((filter === 'all' && !group) || (Boolean(group) && olderBrowseRows.length > 0));
   useEffect(() => {
-    if (!showOlderBrowse || atLedgerHash || !catalog.next || catalog.loadingMore || catalog.error) return undefined;
+    if (!showOlderBrowse || atLedgerHash || !desktop || !catalog.next || catalog.loadingMore || catalog.error) return undefined;
     const el: HTMLDivElement | null = moreRef.current;
     const rootEl: HTMLDivElement | null = scroller.current;
     if (!el || typeof IntersectionObserver === 'undefined') return undefined;
@@ -493,7 +502,7 @@ const TopicsPage: React.FC = () => {
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [showOlderBrowse, atLedgerHash, catalog.next, catalog.loadingMore, catalog.error]);
+  }, [showOlderBrowse, atLedgerHash, desktop, catalog.next, catalog.loadingMore, catalog.error]);
 
   // 从看板异常提醒跳到 /topics#ledger（或冷启直达）时稳稳落到页底编号去向：
   // - 去掉 data 依赖防止后续快照刷新拽回用户；
@@ -664,9 +673,29 @@ const TopicsPage: React.FC = () => {
     </button>
   ));
   const searchingMore: boolean = Boolean(q) && (q !== askedQuery || serverSearch.isFetching);
+  const phonePaged: PaginatedPhoneTopics | null = !desktop && !q
+    ? paginatePhoneTopics(
+        sections,
+        showOlderBrowse ? olderBrowseRows : [],
+        showOlderBrowse ? olderTotalDisplay : 0,
+        phoneLimit,
+      )
+    : null;
+  const visibleSections: (ListSection & { totalCount?: number })[] = phonePaged ? phonePaged.sections : sections;
+  const visibleOlderRows: ListRow[] = phonePaged ? phonePaged.olderRows : olderBrowseRows;
   const showOlderSection: boolean = showOlderBrowse && (
-    olderBrowseRows.length > 0 || catalog.loading || catalog.error || Boolean(catalog.next)
+    phonePaged
+      ? (visibleOlderRows.length > 0 || (phonePaged.hiddenRecent === 0 && (catalog.loading || catalog.error)))
+      : (olderBrowseRows.length > 0 || catalog.loading || catalog.error || Boolean(catalog.next))
   );
+  const totalRecentCount: number = sections.reduce((sum: number, s: ListSection) => sum + s.rows.length, 0);
+  const handlePhoneLoadMore = (): void => {
+    const nextLimit: number = phoneLimit + PHONE_TOPICS_PAGE_SIZE;
+    setPhoneLimit(nextLimit);
+    if (showOlderBrowse && nextLimit > totalRecentCount + olderBrowseRows.length && catalog.next && !catalog.loadingMore) {
+      void loadMoreCatalog();
+    }
+  };
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       {group ? (
@@ -704,7 +733,7 @@ const TopicsPage: React.FC = () => {
             <HScroll className="tl-filters" label="筛选"><div className="tl-fl" role="tablist" aria-label="筛选">{filters}</div></HScroll>
           )}
         </div>
-        {sections.map((s: ListSection) => (
+        {visibleSections.map((s) => (
           <Section
             key={`${filter}-${s.key}-${s.group ?? ''}`}
             s={s}
@@ -721,18 +750,45 @@ const TopicsPage: React.FC = () => {
               <span>更早</span>
               {olderCountKnown ? <b>{formatCount(olderTotalDisplay)}</b> : null}
             </div>
-            {olderBrowseRows.length > 0 ? (
+            {visibleOlderRows.length > 0 ? (
               <VirtualRows
                 className="tl-list"
-                items={olderBrowseRows}
+                items={visibleOlderRows}
                 scroller={scroller}
                 estimate={() => ROW_H}
                 keyOf={(r: ListRow) => r.key}
                 row={(r: ListRow, _i: number, p: RowProps | null) => (desktop ? <Row r={r} now={now} p={p} /> : <PhoneRow r={r} now={now} p={p} />)}
               />
             ) : null}
-            <div className="tl-older-foot" ref={moreRef}>
-              {catalog.error ? (
+            {desktop ? (
+              <div className="tl-older-foot" ref={moreRef}>
+                {catalog.error ? (
+                  <div className="tl-older-err">
+                    <span>更早话题暂时没加载出来</span>
+                    <button
+                      type="button"
+                      className="tl-older-btn short"
+                      data-testid="topics-older-retry"
+                      onClick={() => void retryCatalog('user')}
+                    >
+                      再试一次
+                    </button>
+                  </div>
+                ) : catalog.loading || catalog.loadingMore ? (
+                  <span className="tl-older-hint">正在载入更早话题…</span>
+                ) : catalog.next ? (
+                  <button
+                    type="button"
+                    className="tl-older-btn short"
+                    data-testid="topics-older-more"
+                    onClick={() => void loadMoreCatalog()}
+                  >
+                    载入更多
+                  </button>
+                ) : null}
+              </div>
+            ) : catalog.error ? (
+              <div className="tl-older-foot">
                 <div className="tl-older-err">
                   <span>更早话题暂时没加载出来</span>
                   <button
@@ -744,20 +800,41 @@ const TopicsPage: React.FC = () => {
                     再试一次
                   </button>
                 </div>
-              ) : catalog.loading || catalog.loadingMore ? (
-                <span className="tl-older-hint">正在载入更早话题…</span>
-              ) : catalog.next ? (
-                <button
-                  type="button"
-                  className="tl-older-btn short"
-                  data-testid="topics-older-more"
-                  onClick={() => void loadMoreCatalog()}
-                >
-                  载入更多
-                </button>
-              ) : null}
-            </div>
+              </div>
+            ) : null}
           </section>
+        ) : null}
+        {phonePaged && (phonePaged.totalHidden > 0 || phoneLimit > PHONE_TOPICS_PAGE_SIZE || (showOlderBrowse && Boolean(catalog.next))) ? (
+          <div className="tl-phone-pager" data-testid="topics-phone-pager">
+            {phonePaged.totalHidden > 0 || (showOlderBrowse && Boolean(catalog.next)) ? (
+              <button
+                type="button"
+                className="tl-phone-more"
+                data-testid="topics-phone-load-more"
+                disabled={catalog.loadingMore}
+                onClick={handlePhoneLoadMore}
+              >
+                {catalog.loadingMore
+                  ? '正在载入更多…'
+                  : phonePaged.totalHidden > 0
+                    ? `加载更多（还有 ${formatCount(phonePaged.totalHidden)} 个）`
+                    : '加载更多'}
+              </button>
+            ) : null}
+            {phoneLimit > PHONE_TOPICS_PAGE_SIZE ? (
+              <button
+                type="button"
+                className="tl-phone-collapse short"
+                data-testid="topics-phone-collapse"
+                onClick={() => {
+                  setPhoneLimit(PHONE_TOPICS_PAGE_SIZE);
+                  scroller.current?.scrollTo({ top: 0 });
+                }}
+              >
+                收起
+              </button>
+            ) : null}
+          </div>
         ) : null}
         {q ? (
           <Link className="tl-deep" to={`/search?q=${encodeURIComponent(q)}`}>

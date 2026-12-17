@@ -1242,9 +1242,12 @@ class PhoneNavTest(unittest.TestCase):
         self.assertIn("computeMobileBoardCounts", tab_bar)
         lobby = self.read("MobileLobbyPage.tsx")
         for marker in ('data-testid="mobile-lobby"', 'data-testid="mobile-new-topic"', 'data-testid="mobile-settings-btn"',
-                       'data-testid="mobile-home-quick-strip"', 'data-testid="lobby-pinned"', 'data-testid="lobby-feed"'):
+                       'data-testid="home-rail-btn"', 'data-testid="lobby-pinned"',
+                       'data-testid="home-projects-section"', 'data-testid="home-butler-section"',
+                       'data-testid="home-archive-section"', 'data-testid="lobby-feed"'):
             with self.subTest(marker=marker):
                 self.assertIn(marker, lobby)
+        self.assertNotIn('data-testid="mobile-home-quick-strip"', lobby)
         self.assertNotIn("<kbd>Esc</kbd>", lobby)
 
     def test_shared_actions_parity(self):
@@ -1639,6 +1642,7 @@ class GroupTopicsTest(unittest.TestCase):
 
     def test_the_sidebar_the_topics_page_the_board_and_the_topic_page(self):
         side = self.read("Sidebar.tsx")
+        side_tree = side + "\n" + self.read("sideTree.ts")
         tree = side[side.index("<SideDragCtx.Provider"):]
         projects, recent, groups = (tree.index('<div className="sec" id="side-projects">'),
                                     tree.index('id="side-topics"'),
@@ -1646,7 +1650,7 @@ class GroupTopicsTest(unittest.TestCase):
         self.assertLess(projects, recent, "普通话题（最近）在活跃专项下面")
         self.assertLess(recent, groups, "折叠群聊在普通话题下面")
         self.assertIn('<span className="a-gav" aria-hidden="true">#</span>', side)
-        self.assertIn("(!t.project_key || !ids.has(t.project_key)) && !t.chat)", side, "群话题不进最近话题")
+        self.assertIn("(!t.project_key || !ids.has(t.project_key)) && !t.chat)", side_tree, "群话题不进最近话题")
         self.assertIn("{byMember(t) ? <span className=\"a-tby\">", side)
         listing = self.read("topicsList.ts")
         self.assertIn("{ key: 'groups', label: '群聊' }", listing)
@@ -2121,8 +2125,9 @@ class WorkbenchAppsChatTest(unittest.TestCase):
         for marker in ('data-testid="side-apps"', 'data-testid="side-apps-more"', 'data-testid="side-apps-bubble"', 'data-testid="nav-butler"'):
             self.assertIn(marker, sidebar)
 
+        # U59：手机端已装工作台应用入口由原首页顶栏快捷条移入底部「更多」归档区，保留贴底抽屉与零已装零占位
         lobby = self.read("MobileLobbyPage.tsx")
-        for marker in ("<HomeQuickStrip", 'data-testid="mobile-home-quick-strip"', 'data-testid="mobile-apps-all-btn"', 'data-testid="mobile-apps-sheet"'):
+        for marker in ("<HomeAppsArchiveRow", 'data-testid="home-archive-section"', 'data-testid="mobile-apps-all-btn"', 'data-testid="mobile-apps-sheet"'):
             self.assertIn(marker, lobby)
 
         # U47 手机底栏严格保持两标签

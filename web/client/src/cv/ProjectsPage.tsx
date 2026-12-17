@@ -8,7 +8,12 @@ import { VirtualRows, type RowProps } from '@client/src/lib/virtual';
 import { Head } from './Shell';
 import { MobileOfflineSlot } from './OfflineBar';
 import { resolveMobileProjectsEmptyState, type MobileProjectsEmptyKind } from './mobileLobby';
-import { MobileButlerTreeCard, MobileGroupChatList, MobileProjectTreeCard } from './MobileTreeGroup';
+import {
+  MOBILE_INLINE_EXPAND_MAX,
+  MobileButlerTreeCard,
+  MobileGroupChatList,
+  MobileProjectTreeCard,
+} from './MobileTreeGroup';
 import { TidyButton } from './Tidy';
 import { Dot, Pill, useTick } from './ui';
 import { STATES, TONE_KEYS } from './look.gen';
@@ -390,15 +395,6 @@ const ProjectsPage: React.FC = () => {
     else sp.set('tab', next);
     setParams(sp, { replace: true });
   }, [params, setParams]);
-  const toggleCardOpen = useCallback((key: string, defaultOpen: boolean): void => {
-    setOpenOverrides((prev) => ({
-      ...prev,
-      [key]: !(key in prev ? prev[key] : defaultOpen),
-    }));
-  }, []);
-  const expandProjectMore = useCallback((key: string): void => {
-    setExtraByProject((prev) => ({ ...prev, [key]: (prev[key] ?? 0) + GROUP_EXPAND_STEP }));
-  }, []);
   const collapseProjectMore = useCallback((key: string): void => {
     setExtraByProject((prev) => {
       if (!(key in prev)) return prev;
@@ -407,12 +403,33 @@ const ProjectsPage: React.FC = () => {
       return next;
     });
   }, []);
+  const toggleCardOpen = useCallback((key: string, defaultOpen: boolean): void => {
+    setOpenOverrides((prev) => {
+      const nextOpen: boolean = !(key in prev ? prev[key] : defaultOpen);
+      if (!nextOpen) collapseProjectMore(key);
+      return { ...prev, [key]: nextOpen };
+    });
+  }, [collapseProjectMore]);
+  const expandProjectMore = useCallback((key: string): void => {
+    setExtraByProject((prev) => ({
+      ...prev,
+      [key]: Math.min(MOBILE_INLINE_EXPAND_MAX, (prev[key] ?? 0) + GROUP_EXPAND_STEP),
+    }));
+  }, []);
+  const toggleButlerOpen = useCallback((): void => {
+    setButlerOpen((prev: boolean) => {
+      const nextOpen: boolean = !prev;
+      if (!nextOpen) setButlerExtra(0);
+      return nextOpen;
+    });
+  }, []);
   const activeOnly: boolean = tab === 'active';
   const historyOnly: boolean = tab === 'history';
   const desktop: boolean = useIsDesktop();
+  // 手机分支与电脑侧栏共用 sideTree；桌面分支跳过 sideTree 计算，手机分支跳过下方桌面 views 计算
   const baseTree = useMemo(
-    () => (snap ? sideView(snap, now, tidyData, liveOnline) : null),
-    [snap, now, tidyData, liveOnline],
+    () => (!desktop && snap ? sideView(snap, now, tidyData, liveOnline) : null),
+    [desktop, snap, now, tidyData, liveOnline],
   );
   const tree = useMemo(
     () => (baseTree ? applySideStoppedRetire(baseTree, now, liveOnline, stoppedSeen) : null),
@@ -422,71 +439,14 @@ const ProjectsPage: React.FC = () => {
     () => (tree ? applySavedOrder(tree.live, (g: SideProject) => g.p.key, sideOrder.projects, { newFirst: true }) : []),
     [tree, sideOrder.projects],
   );
-  if (!snap || !tree) return null;
-  const topics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
+  if (!snap) return null;
   const qKeys: Set<string> = openQuestionKeys(snap);
-  const foundAsks = asks(snap, now, tidyData);
-  const stoppedKeys: Set<string> = stoppedSet(foundAsks);
-  const projectIds = new Set<string>(snap.projects.map((p: SnapshotProject) => p.key));
-  const viewOpts = { qKeys, stoppedKeys, now, live: liveOnline };
-  const viewFor = (t: SnapshotTopic): SelectedTopicView => selectTopicView(t, viewOpts);
   const butlerTopic: SnapshotTopic | undefined = snap.butler_key ? snap.topics.find((t: SnapshotTopic) => t.key === snap.butler_key) : undefined;
   const butlerRole = selectRoleActivity(butlerTopic, { qKeys, live: liveOnline });
-  const looseTopics: SnapshotTopic[] = topics
-    .filter((t: SnapshotTopic) => (!t.project_key || !projectIds.has(t.project_key)) && !t.chat)
-    .sort((a: SnapshotTopic, b: SnapshotTopic) => compareTopicsByRecent(a, b, viewOpts));
-  const looseViews = new Map<string, SelectedTopicView>(looseTopics.map((t: SnapshotTopic) => [t.key, viewFor(t)]));
-  const looseHot: SnapshotTopic[] = looseTopics
-    .filter((t: SnapshotTopic) => looseViews.get(t.key)?.live)
-    .sort((a: SnapshotTopic, b: SnapshotTopic) => compareTopicsByViewStatus(a, b, viewOpts));
-  const looseHotKeys = new Set<string>(looseHot.map((t: SnapshotTopic) => t.key));
-  const looseOrdered: SnapshotTopic[] = [...looseHot, ...looseTopics.filter((t: SnapshotTopic) => !looseHotKeys.has(t.key))];
-
-  const views: View[] = snap.projects.map((p: SnapshotProject): View => {
-    const own: SnapshotTopic[] = topics
-      .filter((t: SnapshotTopic) => t.project_key === p.key)
-      .sort((a: SnapshotTopic, b: SnapshotTopic) => compareTopicsByRecent(a, b, viewOpts));
-    const ownViews = new Map<string, SelectedTopicView>(own.map((t: SnapshotTopic) => [t.key, viewFor(t)]));
-    const vOf = (t: SnapshotTopic): SelectedTopicView => ownViews.get(t.key) as SelectedTopicView;
-    const hot: SnapshotTopic[] = own
-      .filter((t: SnapshotTopic) => vOf(t).live)
-      .sort((a: SnapshotTopic, b: SnapshotTopic) => compareTopicsByViewStatus(a, b, viewOpts));
-    const hotKeys = new Set<string>(hot.map((t: SnapshotTopic) => t.key));
-    const ordered: SnapshotTopic[] = [...hot, ...own.filter((t: SnapshotTopic) => !hotKeys.has(t.key))];
-    const lead: SnapshotTopic | undefined = leadOf(snap, p);
-    const leadRole = selectRoleActivity(lead, { qKeys, live: liveOnline });
-    const leadView: SelectedTopicView | null = lead ? selectTopicView(lead, viewOpts) : null;
-    const waitN: number = hot.filter((t: SnapshotTopic) => vOf(t).pressing).length + (leadRole.waiting ? 1 : 0);
-    const hasUnreadResult: boolean = own.some((t: SnapshotTopic) => vOf(t).unreadResult) || Boolean(leadView?.unreadResult);
-    return {
-      p,
-      topics: own,
-      views: ownViews,
-      hot,
-      ordered,
-      hotKeys,
-      lead,
-      leadWait: leadRole.waiting,
-      leadLive: leadRole.live,
-      hasUnreadResult,
-      last: Math.max(p.updated_at, lead ? lead.updated_at : 0, ...own.map((t: SnapshotTopic) => t.updated_at)),
-      steady: selectProjectSteadyAt(p, lead, own, viewOpts),
-      // 护栏停住的专项自己就是一件停住了（要你处理），排最前；保持与桌面基线完全一致的三档口径
-      rank: waitN || isHalted(p) ? 0 : hot.length || leadRole.live ? 1 : 2,
-    };
-  });
-  const quiet = (x: View): boolean => {
-    const st = selectProjectStatus(x.p);
-    return x.rank === 2 && (st.closed || st.ownerStopped || now - x.last > QUIET_DAYS * 86400);
-  };
-  const live: View[] = views.filter((x: View) => !quiet(x)).sort((a: View, b: View) => a.rank - b.rank || b.steady - a.steady || a.p.key.localeCompare(b.p.key));
-  const old: View[] = views.filter(quiet).sort((a: View, b: View) => b.last - a.last || a.p.key.localeCompare(b.p.key));
-  const act: number = live.filter((x: View) => x.rank === 0).length;
-  const mobileNeedsAttn: View[] = live.filter((x: View) => x.rank === 0 || x.hasUnreadResult);
-  const logoChars: number = topics.reduce((most: number, t: SnapshotTopic) => Math.max(most, t.number ? String(t.number).length + 1 : 0), 4);
 
   // 手机端：一级「专项」Tab（与电脑侧栏、手机首页共用 sideTree + selectGroupTopics；点专项头直达负责人对话，管家与群聊置底）
   if (!desktop) {
+    if (!tree) return null;
     const q: string = query.trim();
     const qLower: string = q.toLowerCase();
     const mobileLive: SideProject[] = orderedMobileLive;
@@ -534,15 +494,17 @@ const ProjectsPage: React.FC = () => {
     const settingsAria: string = hasSettingsDot
       ? `设置（${[pendingWords(pend), upMark].filter(Boolean).join('，')}）`
       : '设置';
+    const isCardDefaultOpen = (g: SideProject): boolean => !historyOnly && g.topics.length > 0;
     const estimateCard = (entry: { group: SideProject; matchedTopics: SnapshotTopic[] }): number => {
       const g = entry.group;
-      const defaultOpen: boolean = !historyOnly;
+      const defaultOpen: boolean = isCardDefaultOpen(g);
       const isOpen: boolean = Boolean(q) || (g.p.key in openOverrides ? openOverrides[g.p.key] : defaultOpen);
       if (!isOpen) return 68;
       const rows: number = q
         ? Math.max(1, entry.matchedTopics.length || Math.min(g.topics.length, 3))
         : Math.min(g.topics.length, 3 + (extraByProject[g.p.key] ?? 0));
-      return 72 + (g.leadWaiting ? 48 : 0) + rows * 48 + (g.topics.length > 3 ? 44 : 0);
+      const hasFoot: boolean = g.topics.length > 3 || (g.p.older_topic_count ?? 0) > 0;
+      return 72 + (g.leadWaiting ? 48 : 0) + rows * 48 + (hasFoot ? 44 : 0);
     };
 
     return (
@@ -652,7 +614,7 @@ const ProjectsPage: React.FC = () => {
                 overscan={4}
                 row={(entry, _i, p) => {
                   const g = entry.group;
-                  const defaultOpen: boolean = !historyOnly && g.topics.length > 0;
+                  const defaultOpen: boolean = isCardDefaultOpen(g);
                   const isOpen: boolean = g.p.key in openOverrides ? openOverrides[g.p.key] : defaultOpen;
                   return (
                     <MobileProjectTreeCard
@@ -667,6 +629,7 @@ const ProjectsPage: React.FC = () => {
                       extraShown={extraByProject[g.p.key] ?? 0}
                       onExpandMore={expandProjectMore}
                       onCollapseMore={collapseProjectMore}
+                      savedTopicOrder={sideOrder.topics[g.p.key]}
                       leadUnread={snap.room_unread?.[`lead:${g.p.key}`] ?? 0}
                       canNew={canProjectNew}
                       query={q}
@@ -741,9 +704,9 @@ const ProjectsPage: React.FC = () => {
                 liveOnline={liveOnline}
                 now={now}
                 open={butlerOpen}
-                onToggleOpen={() => setButlerOpen((v: boolean) => !v)}
+                onToggleOpen={toggleButlerOpen}
                 extraShown={butlerExtra}
-                onExpandMore={() => setButlerExtra((n: number) => n + GROUP_EXPAND_STEP)}
+                onExpandMore={() => setButlerExtra((n: number) => Math.min(MOBILE_INLINE_EXPAND_MAX, n + GROUP_EXPAND_STEP))}
                 onCollapseMore={() => setButlerExtra(0)}
                 butlerUnread={snap.room_unread?.butler ?? 0}
                 urgentCount={butlerUrgent}
@@ -788,6 +751,65 @@ const ProjectsPage: React.FC = () => {
       </div>
     );
   }
+
+  // 电脑端分支：仅桌面视口计算完整视图，避免手机分支空转
+  const topics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
+  const foundAsks = asks(snap, now, tidyData);
+  const stoppedKeys: Set<string> = stoppedSet(foundAsks);
+  const projectIds = new Set<string>(snap.projects.map((p: SnapshotProject) => p.key));
+  const viewOpts = { qKeys, stoppedKeys, now, live: liveOnline };
+  const viewFor = (t: SnapshotTopic): SelectedTopicView => selectTopicView(t, viewOpts);
+  const looseTopics: SnapshotTopic[] = topics
+    .filter((t: SnapshotTopic) => (!t.project_key || !projectIds.has(t.project_key)) && !t.chat)
+    .sort((a: SnapshotTopic, b: SnapshotTopic) => compareTopicsByRecent(a, b, viewOpts));
+  const looseViews = new Map<string, SelectedTopicView>(looseTopics.map((t: SnapshotTopic) => [t.key, viewFor(t)]));
+  const looseHot: SnapshotTopic[] = looseTopics
+    .filter((t: SnapshotTopic) => looseViews.get(t.key)?.live)
+    .sort((a: SnapshotTopic, b: SnapshotTopic) => compareTopicsByViewStatus(a, b, viewOpts));
+  const looseHotKeys = new Set<string>(looseHot.map((t: SnapshotTopic) => t.key));
+  const looseOrdered: SnapshotTopic[] = [...looseHot, ...looseTopics.filter((t: SnapshotTopic) => !looseHotKeys.has(t.key))];
+
+  const views: View[] = snap.projects.map((p: SnapshotProject): View => {
+    const own: SnapshotTopic[] = topics
+      .filter((t: SnapshotTopic) => t.project_key === p.key)
+      .sort((a: SnapshotTopic, b: SnapshotTopic) => compareTopicsByRecent(a, b, viewOpts));
+    const ownViews = new Map<string, SelectedTopicView>(own.map((t: SnapshotTopic) => [t.key, viewFor(t)]));
+    const vOf = (t: SnapshotTopic): SelectedTopicView => ownViews.get(t.key) as SelectedTopicView;
+    const hot: SnapshotTopic[] = own
+      .filter((t: SnapshotTopic) => vOf(t).live)
+      .sort((a: SnapshotTopic, b: SnapshotTopic) => compareTopicsByViewStatus(a, b, viewOpts));
+    const hotKeys = new Set<string>(hot.map((t: SnapshotTopic) => t.key));
+    const ordered: SnapshotTopic[] = [...hot, ...own.filter((t: SnapshotTopic) => !hotKeys.has(t.key))];
+    const lead: SnapshotTopic | undefined = leadOf(snap, p);
+    const leadRole = selectRoleActivity(lead, { qKeys, live: liveOnline });
+    const leadView: SelectedTopicView | null = lead ? selectTopicView(lead, viewOpts) : null;
+    const waitN: number = hot.filter((t: SnapshotTopic) => vOf(t).pressing).length + (leadRole.waiting ? 1 : 0);
+    const hasUnreadResult: boolean = own.some((t: SnapshotTopic) => vOf(t).unreadResult) || Boolean(leadView?.unreadResult);
+    return {
+      p,
+      topics: own,
+      views: ownViews,
+      hot,
+      ordered,
+      hotKeys,
+      lead,
+      leadWait: leadRole.waiting,
+      leadLive: leadRole.live,
+      hasUnreadResult,
+      last: Math.max(p.updated_at, lead ? lead.updated_at : 0, ...own.map((t: SnapshotTopic) => t.updated_at)),
+      steady: selectProjectSteadyAt(p, lead, own, viewOpts),
+      // 护栏停住的专项自己就是一件停住了（要你处理），排最前；保持与桌面基线完全一致的三档口径
+      rank: waitN || isHalted(p) ? 0 : hot.length || leadRole.live ? 1 : 2,
+    };
+  });
+  const quiet = (x: View): boolean => {
+    const st = selectProjectStatus(x.p);
+    return x.rank === 2 && (st.closed || st.ownerStopped || now - x.last > QUIET_DAYS * 86400);
+  };
+  const live: View[] = views.filter((x: View) => !quiet(x)).sort((a: View, b: View) => a.rank - b.rank || b.steady - a.steady || a.p.key.localeCompare(b.p.key));
+  const old: View[] = views.filter(quiet).sort((a: View, b: View) => b.last - a.last || a.p.key.localeCompare(b.p.key));
+  const act: number = live.filter((x: View) => x.rank === 0).length;
+  const logoChars: number = topics.reduce((most: number, t: SnapshotTopic) => Math.max(most, t.number ? String(t.number).length + 1 : 0), 4);
 
   // 桌面端保持原样：与侧栏「只看活跃」同一套计数（含所有活跃普通话题 + 在跑/排队/等你的专项负责人）
   const totalLiveTopics: number = countScopeLive({

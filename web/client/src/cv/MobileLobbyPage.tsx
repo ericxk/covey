@@ -49,6 +49,8 @@ import {
   type LobbyPinnedItem,
 } from './mobileLobby';
 import {
+  formatTopicRowTimeText,
+  MOBILE_INLINE_EXPAND_MAX,
   MobileButlerTreeCard,
   MobileGroupChatList,
   MobileProjectTreeCard,
@@ -318,7 +320,6 @@ const MobileLobbyPage: React.FC = () => {
   const [params, setParams] = useSearchParams();
 
   const [pinsExpanded, setPinsExpanded] = useState<boolean>(false);
-  const [allProjectsShown, setAllProjectsShown] = useState<boolean>(false);
   const [projOpenOverrides, setProjOpenOverrides] = useState<Record<string, boolean>>({});
   const [projExtra, setProjExtra] = useState<Record<string, number>>({});
   const [butlerOpen, setButlerOpen] = useState<boolean>(true);
@@ -527,17 +528,6 @@ const MobileLobbyPage: React.FC = () => {
     [view, sideOrder.pins],
   );
 
-  const toggleProjectOpen = useCallback((key: string, defaultOpen: boolean): void => {
-    setProjOpenOverrides((prev) => ({
-      ...prev,
-      [key]: !(key in prev ? prev[key] : defaultOpen),
-    }));
-  }, []);
-
-  const expandProjectMore = useCallback((key: string): void => {
-    setProjExtra((prev) => ({ ...prev, [key]: (prev[key] ?? 0) + GROUP_EXPAND_STEP }));
-  }, []);
-
   const collapseProjectMore = useCallback((key: string): void => {
     setProjExtra((prev) => {
       if (!(key in prev)) return prev;
@@ -547,11 +537,42 @@ const MobileLobbyPage: React.FC = () => {
     });
   }, []);
 
+  const toggleProjectOpen = useCallback((key: string, defaultOpen: boolean): void => {
+    setProjOpenOverrides((prev) => {
+      const nextOpen: boolean = !(key in prev ? prev[key] : defaultOpen);
+      if (!nextOpen) collapseProjectMore(key);
+      return { ...prev, [key]: nextOpen };
+    });
+  }, [collapseProjectMore]);
+
+  const toggleHistCardOpen = useCallback((key: string): void => {
+    setHistOpenMap((prev) => {
+      const nextOpen: boolean = !prev[key];
+      if (!nextOpen) collapseProjectMore(key);
+      return { ...prev, [key]: nextOpen };
+    });
+  }, [collapseProjectMore]);
+
+  const expandProjectMore = useCallback((key: string): void => {
+    setProjExtra((prev) => ({
+      ...prev,
+      [key]: Math.min(MOBILE_INLINE_EXPAND_MAX, (prev[key] ?? 0) + GROUP_EXPAND_STEP),
+    }));
+  }, []);
+
+  const toggleButlerOpen = useCallback((): void => {
+    setButlerOpen((prev: boolean) => {
+      const nextOpen: boolean = !prev;
+      if (!nextOpen) setButlerExtra(0);
+      return nextOpen;
+    });
+  }, []);
+
   // 桌面访问 /lobby 直接回到主工作台看板
   if (desktop) return <Navigate to="/" replace />;
   if (!snap || !view || !tree) return null;
 
-  const { counts, filterCounts, butlerItem, activityItem } = view;
+  const { counts, filterCounts, activityItem } = view;
   const showNew: boolean = settings?.data ? caps.canLaunch : true;
   const canProjectNew: boolean = showNew && Boolean(settings?.data?.launch?.supports_project);
   const hasSettingsDot: boolean = pend.total > 0 || Boolean(upMark);
@@ -617,12 +638,11 @@ const MobileLobbyPage: React.FC = () => {
   const shownPins: LobbyPinnedItem[] = orderedPinned.slice(0, pinCount);
   const hiddenPinsCount: number = Math.max(0, orderedPinned.length - pinCount);
 
-  // 活跃专项默认最多展前 6 个（不折叠孤立 1 个），防止大工作区首页过长
-  const projectTruncated: boolean = !allProjectsShown && orderedLiveProjects.length > HOME_PROJECTS_CAP + 1;
+  // 活跃专项默认最多展前 6 个（不折叠孤立 1 个），超出时由区头单一入口「全部 N 个专项 ›」进专项页，避免首页重复双入口
+  const projectTruncated: boolean = orderedLiveProjects.length > HOME_PROJECTS_CAP + 1;
   const shownLiveProjects: SideProject[] = projectTruncated
     ? orderedLiveProjects.slice(0, HOME_PROJECTS_CAP)
     : orderedLiveProjects;
-  const hiddenProjectsCount: number = orderedLiveProjects.length - shownLiveProjects.length;
 
   const isTrulyEmpty: boolean = filter === 'all'
     && counts.actTotal === 0
@@ -729,7 +749,12 @@ const MobileLobbyPage: React.FC = () => {
                     <h2>要处理</h2>
                     {counts.actTotal > 0 ? <em className="m-home-sec-n short">{counts.actTotal}</em> : null}
                     {extraActCount > 0 ? (
-                      <button type="button" className="m-home-sec-all short" onClick={() => setFilter('waiting')}>
+                      <button
+                        type="button"
+                        className="m-home-sec-all short"
+                        data-testid="home-act-more"
+                        onClick={() => setFilter('waiting')}
+                      >
                         全部
                         <ChevronRight aria-hidden="true" />
                       </button>
@@ -746,17 +771,6 @@ const MobileLobbyPage: React.FC = () => {
                   ) : null}
                   <TidyPanel />
                   <OwnerSendBoardPanel topics={allTopics} />
-                  {extraActCount > 0 ? (
-                    <button
-                      type="button"
-                      className="m-home-more-btn"
-                      data-testid="home-act-more"
-                      onClick={() => setFilter('waiting')}
-                    >
-                      <span>查看其余 {extraActCount} 项待处理</span>
-                      <ChevronRight aria-hidden="true" />
-                    </button>
-                  ) : null}
                 </section>
               ) : tidyActive ? (
                 <section className="m-home-sec" aria-label="整理专项" data-testid="home-tidy-section">
@@ -771,7 +785,12 @@ const MobileLobbyPage: React.FC = () => {
                     <h2>{STATES.result.heading}</h2>
                     <em className="m-home-sec-n short">{counts.unreadResults}</em>
                     {counts.unreadResults > resultPreview.length ? (
-                      <button type="button" className="m-home-sec-all short" onClick={() => setFilter('result')}>
+                      <button
+                        type="button"
+                        className="m-home-sec-all short"
+                        data-testid="home-result-more"
+                        onClick={() => setFilter('result')}
+                      >
                         全部
                         <ChevronRight aria-hidden="true" />
                       </button>
@@ -782,17 +801,6 @@ const MobileLobbyPage: React.FC = () => {
                       <ResultRow key={topic.key} t={topic} snap={snap} delivery={delivery} />
                     ))}
                   </div>
-                  {counts.unreadResults > resultPreview.length ? (
-                    <button
-                      type="button"
-                      className="m-home-more-btn"
-                      data-testid="home-result-more"
-                      onClick={() => setFilter('result')}
-                    >
-                      <span>查看全部 {counts.unreadResults} 个结果</span>
-                      <ChevronRight aria-hidden="true" />
-                    </button>
-                  ) : null}
                 </section>
               ) : null}
 
@@ -830,7 +838,7 @@ const MobileLobbyPage: React.FC = () => {
                     <h2>专项</h2>
                     <em className="m-home-sec-n short">{orderedLiveProjects.length}</em>
                     <Link to="/projects" className="m-home-sec-all short" data-testid="home-all-projects-link">
-                      全部专项
+                      {projectTruncated ? `全部 ${orderedLiveProjects.length} 个专项` : '全部专项'}
                       <ChevronRight aria-hidden="true" />
                     </Link>
                   </div>
@@ -853,30 +861,12 @@ const MobileLobbyPage: React.FC = () => {
                           extraShown={projExtra[g.p.key] ?? 0}
                           onExpandMore={expandProjectMore}
                           onCollapseMore={collapseProjectMore}
+                          savedTopicOrder={sideOrder.topics[g.p.key]}
                           leadUnread={snap.room_unread?.[`lead:${g.p.key}`] ?? 0}
                           canNew={canProjectNew}
                         />
                       );
                     })}
-                    {hiddenProjectsCount > 0 ? (
-                      <button
-                        type="button"
-                        className="m-home-more-btn"
-                        data-testid="home-projects-more"
-                        onClick={() => setAllProjectsShown(true)}
-                      >
-                        <span>展开其余 {hiddenProjectsCount} 个活跃专项</span>
-                        <ChevronDown aria-hidden="true" />
-                      </button>
-                    ) : allProjectsShown && orderedLiveProjects.length > HOME_PROJECTS_CAP + 1 ? (
-                      <button
-                        type="button"
-                        className="m-home-more-btn"
-                        onClick={() => setAllProjectsShown(false)}
-                      >
-                        <span>收起活跃专项</span>
-                      </button>
-                    ) : null}
                   </div>
                 </section>
               ) : null}
@@ -895,11 +885,11 @@ const MobileLobbyPage: React.FC = () => {
                     liveOnline={live}
                     now={now}
                     open={butlerOpen}
-                    onToggleOpen={() => setButlerOpen((v: boolean) => !v)}
+                    onToggleOpen={toggleButlerOpen}
                     extraShown={butlerExtra}
-                    onExpandMore={() => setButlerExtra((n: number) => n + GROUP_EXPAND_STEP)}
+                    onExpandMore={() => setButlerExtra((n: number) => Math.min(MOBILE_INLINE_EXPAND_MAX, n + GROUP_EXPAND_STEP))}
                     onCollapseMore={() => setButlerExtra(0)}
-                    butlerUnread={butlerItem?.unread ?? 0}
+                    butlerUnread={snap.room_unread?.butler ?? 0}
                     urgentCount={tree.looseWaiting + tree.looseStopped + tree.looseStuck}
                     runningCount={tree.looseRunning}
                     canNew={showNew}
@@ -967,10 +957,11 @@ const MobileLobbyPage: React.FC = () => {
                               liveOnline={live}
                               now={now}
                               open={Boolean(histOpenMap[g.p.key])}
-                              onToggleOpen={(k: string) => setHistOpenMap((prev) => ({ ...prev, [k]: !prev[k] }))}
-                              extraShown={0}
-                              onExpandMore={() => undefined}
-                              onCollapseMore={() => undefined}
+                              onToggleOpen={toggleHistCardOpen}
+                              extraShown={projExtra[g.p.key] ?? 0}
+                              onExpandMore={expandProjectMore}
+                              onCollapseMore={collapseProjectMore}
+                              savedTopicOrder={sideOrder.topics[g.p.key]}
                               historical
                             />
                           ))}
@@ -991,7 +982,12 @@ const MobileLobbyPage: React.FC = () => {
                         type="button"
                         className="m-arch-row"
                         aria-expanded={unnumberedOpen}
-                        onClick={() => setUnnumberedOpen((v: boolean) => !v)}
+                        data-testid="home-toggle-unnumbered"
+                        onClick={() => setUnnumberedOpen((v: boolean) => {
+                          const nextOpen: boolean = !v;
+                          if (!nextOpen) setUnnumberedCap(HOME_UNNUMBERED_CAP);
+                          return nextOpen;
+                        })}
                       >
                         <ListFilter className="m-arch-ico" aria-hidden="true" />
                         <span className="m-arch-lbl">其他未编号话题</span>
@@ -1000,26 +996,61 @@ const MobileLobbyPage: React.FC = () => {
                       </button>
                       {unnumberedOpen ? (
                         <div className="m-arch-body">
-                          {tree.looseUnnumbered.slice(0, unnumberedCap).map((t: SnapshotTopic) => (
-                            <MobileTopicTreeRow
-                              key={t.key}
-                              topic={t}
-                              view={selectTopicView(t, { qKeys, stoppedKeys: tree.alertStoppedKeys, now, live })}
-                              calm
-                              now={now}
-                              testIdPrefix="unnumbered-topic"
-                            />
-                          ))}
-                          {tree.looseUnnumbered.length > unnumberedCap ? (
-                            <button
-                              type="button"
-                              className="m-tree-more"
-                              onClick={() => setUnnumberedCap((n: number) => n + GROUP_EXPAND_STEP)}
-                            >
-                              <span>展开其余 {tree.looseUnnumbered.length - unnumberedCap} 个</span>
-                              <ChevronDown aria-hidden="true" />
-                            </button>
-                          ) : null}
+                          {tree.looseUnnumbered.slice(0, unnumberedCap).map((t: SnapshotTopic) => {
+                            const v = selectTopicView(t, { qKeys, stoppedKeys: tree.alertStoppedKeys, now, live });
+                            return (
+                              <MobileTopicTreeRow
+                                key={t.key}
+                                topic={t}
+                                tone={v.tone}
+                                calm
+                                showDot={v.live || v.unreadResult}
+                                stopped={v.stopped}
+                                timeText={formatTopicRowTimeText(t, v, true, now)}
+                                testIdPrefix="unnumbered-topic"
+                              />
+                            );
+                          })}
+                          {(() => {
+                            const remaining: number = Math.max(0, tree.looseUnnumbered.length - unnumberedCap);
+                            const maxCap: number = HOME_UNNUMBERED_CAP + MOBILE_INLINE_EXPAND_MAX;
+                            const canInline: boolean = remaining > 0 && unnumberedCap < maxCap;
+                            const showAll: boolean = !canInline && remaining > 0;
+                            const canCollapse: boolean = unnumberedCap > HOME_UNNUMBERED_CAP;
+                            if (!canInline && !showAll && !canCollapse) return null;
+                            return (
+                              <div className={`m-tree-foot${(canInline || showAll) && canCollapse ? ' is-split' : ''}`}>
+                                {canInline ? (
+                                  <button
+                                    type="button"
+                                    className="m-tree-more"
+                                    data-testid="home-unnumbered-more"
+                                    onClick={() => setUnnumberedCap((n: number) => Math.min(maxCap, n + GROUP_EXPAND_STEP))}
+                                  >
+                                    <span>
+                                      展开其余 {remaining > GROUP_EXPAND_STEP + 1 ? `${GROUP_EXPAND_STEP} / ${remaining}` : remaining} 个
+                                    </span>
+                                    <ChevronDown aria-hidden="true" />
+                                  </button>
+                                ) : showAll ? (
+                                  <Link to="/topics" className="m-tree-more" data-testid="home-unnumbered-all">
+                                    <span>查看全部话题</span>
+                                    <ChevronRight aria-hidden="true" />
+                                  </Link>
+                                ) : null}
+                                {canCollapse ? (
+                                  <button
+                                    type="button"
+                                    className={canInline || showAll ? 'm-tree-collapse short' : 'm-tree-more'}
+                                    data-testid="home-unnumbered-collapse"
+                                    onClick={() => setUnnumberedCap(HOME_UNNUMBERED_CAP)}
+                                  >
+                                    <span>{canInline || showAll ? '收起' : '收起未编号话题'}</span>
+                                  </button>
+                                ) : null}
+                              </div>
+                            );
+                          })()}
                         </div>
                       ) : null}
                     </div>

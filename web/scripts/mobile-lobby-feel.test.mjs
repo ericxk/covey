@@ -116,7 +116,8 @@ test('大厅长列表去掉 content-visibility 改用 VirtualRows、头像懒解
   const tree = read('cv/MobileTreeGroup.tsx');
   assert.match(lobby, /<VirtualRows\b/u, 'MobileLobbyPage 筛选长列表须接入 VirtualRows');
   assert.match(tree, /<RoleAvatar name=\{p\.avatar\} size=\{32\} lazy \/>/u, '树形分组头像须启用 lazy（含 decoding="async"）');
-  assert.match(tree, /export const MobileTopicTreeRow:[\s\S]*?React\.memo\(/u, '子话题行须包 React.memo 避免无效重绘');
+  assert.match(tree, /timeText=\{formatTopicRowTimeText\(/u, 'MobileTopicTreeRow 按格式化后的 timeText 传参，30 秒时钟不击穿整页 memo');
+  assert.match(tree, /export const MobileTopicTreeRow:[\s\S]*?React\.memo\(function MobileTopicTreeRow[\s\S]*?\}, sameMobileTopicRow\);/u, '子话题行须配 sameMobileTopicRow 自定义比较器避免无效重绘');
   assert.doesNotMatch(lobby, /useAllRowsShown/u, '虚拟化后不再全量挂载几百张 DOM 卡片');
   assert.match(lobby, /items=\{allEntries\}/u, '有结果与在做筛选视图复用单 VirtualRows');
 });
