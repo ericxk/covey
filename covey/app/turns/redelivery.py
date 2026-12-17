@@ -356,8 +356,9 @@ class Redelivery:
 
         def restore_original_if_needed():
             # A failed form must not leave the sole question removed from
-            # the visible reply. Files always contain the canonical text.
-            if not display_only_sent or not text.strip():
+            # the visible reply. Files always contain the canonical text. Only in Feishu, as the first send restores it: another
+            # channel's chat or the page alone keeps what it got (app/turns/turn_delivery.py).
+            if not display_only_sent or not text.strip() or not self.runtime.access.feishu_deliverable(chat_id):
                 return True
             # As the first send restores it (app/turns/turn_delivery.py deliver_questions); no task card here to paint.
             return saved_send.restore_original(delivery_ctx, saved_job, text, text, key=key("redeliver-original", text),

@@ -106,6 +106,8 @@ class HeldNotes:
             write_private_text(path, json.dumps(record, ensure_ascii=False))
         if self.top_of(record):
             butler_reactions.top_waits(self.messenger, ctx.profile, mid, self._log)
+        if not self.questions.runtime.access.feishu_deliverable(chat):
+            return  # Another channel's chat, or no Feishu here: no note card; the note waits for the answer all the same.
 
         def remember(card_message):
             with resource_lock("question", path):

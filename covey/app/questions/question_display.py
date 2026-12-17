@@ -366,6 +366,8 @@ class QuestionDisplay:
         if is_external_channel(record, ctx) and not record.get("delivery_chat_id"):
             return ""
         chat, token = record.get("chat_id") or "", record.get("token") or ""
+        if not self.runtime.access.feishu_deliverable(chat):
+            return ""  # No Feishu here (the page shows the question), or a 直答话题 opened outside whose reply stays on the page.
         place = placement.plan(ctx.state_dir, {"topic_id": record.get("topic_id"), "chat_id": chat})
         if (not place.row.question_copy or record.get("status") != "pending" or record.get("display_pending")):
             return ""
@@ -746,6 +748,13 @@ class QuestionDisplay:
         )
         if not report.ok:
             return False
+        # Said in that chat, with no card's message id to say so: the question waits for the owner there and on the page as a
+        # card's does (core/waiting.py PLAIN_SHOWN). Not ``WEB_ONLY``: the words of that chat answer it.
+        record[waiting.PLAIN_SHOWN] = True
+        path = ctx.state_dir / "questions" / (token + ".json")
+        with resource_lock("question", path):
+            if path.exists():
+                update_question(path, lambda current: {**current, waiting.PLAIN_SHOWN: True})
         router = getattr(self.runtime, "text_router", None)
         if router is not None:
             router.register_pending_question(

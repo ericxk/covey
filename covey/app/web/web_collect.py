@@ -1307,7 +1307,7 @@ class Collector:
         looked.look(state, chat, now, read, board=pins.laid())
         unseen = unseen_keys(looked.unseen, read.cells)
         asked = self.asked(state, chat, now, looked)
-        outside = self.outside_asking(state) if asked is not None else 0
+        outside = self.outside_asking(state, chat) if asked is not None else 0
         # A project's result behind its question or work first: the thread's ``board`` says result, which thread the project's 有结果 is
         # (the page names it on the project's row); a row of its own on the board, later, says more.
         board = board_groups([*looked.behind, *looked.rows], looked.dismissed, asked)
@@ -1463,28 +1463,30 @@ class Collector:
                 self.shared.chat_of.update(found)
         return set(found), marks
 
-    def outside_chats(self) -> dict:
-        """{chat: the 直答话题 opened outside the owner's chats the page keeps in it} (``outside_of``, data contract v106)."""
+    def outside_chats(self, chat) -> dict:
+        """{chat: the 直答话题 opened outside the owner's chats the page keeps in it} (``outside_of``, data contract v106), but for
+        ``chat`` and the groups the page shows (``scope``): their topics are counted and looked at as theirs already (a plugin's
+        chat that is the owner's own, or one shown as a group)."""
         by_chat = {}
         for topic in self.fetched:
-            if outside := self.outside_of(topic):
+            if (outside := self.outside_of(topic)) and outside != chat and outside not in self.scope:
                 by_chat.setdefault(outside, set()).add(topic)
         return by_chat
 
-    def outside_asking(self, state) -> int:
+    def outside_asking(self, state, chat) -> int:
         """How many of the 直答话题 opened outside the owner's chats the page keeps (``outside_chats``) have a question waiting for the
         owner (core/board_read.py question_state asks_owner, one a topic as 等你 counts them): 要你处理's 等你 counts them too
         (``read_board``, data contract v106), as it counts the chat's. The pending questions' index query in each one's chat."""
-        return len({row.get("topic_id") for outside, mine in self.outside_chats().items()
+        return len({row.get("topic_id") for outside, mine in self.outside_chats(chat).items()
                     for row in board_read.pending_questions(state, outside)
                     if row.get("topic_id") in mine and board_read.question_state(state, row).asks_owner})
 
-    def outside_hot(self, state) -> tuple:
+    def outside_hot(self, state, chat) -> tuple:
         """(the 直答话题 opened outside the owner's chats the page keeps that run, ask or wait for 开始, their ``board_marks``): as
         ``group_hot``, the three index queries in each one's own chat (data contract v106: the page goes on with them, so it follows
         them as it follows the chat's), only for the chats of those topics and keeping only them (a plugin's chat has others)."""
         found, marks = set(), frozenset()
-        for outside, mine in sorted(self.outside_chats().items()):
+        for outside, mine in sorted(self.outside_chats(chat).items()):
             running = [row for row in board_read.running_jobs(state, outside) if row.get("topic_id") in mine]
             asking = [row for row in board_read.pending_questions(state, outside) if row.get("topic_id") in mine]
             starting = {topic: value for topic, value in board_read.starts(state, outside).items() if topic in mine}
@@ -1584,7 +1586,7 @@ class Collector:
         hot |= live  # A turn of one runs or asks (the board does not list them).
         marks = board_marks(running, asking, starting) | family_marks
         group_hot, group_marks = self.group_hot(state)  # The groups shown (data contract v61): their topics are built as the chat's.
-        outside_hot, outside_marks = self.outside_hot(state)  # And the 直答话题 opened outside the page keeps (v106).
+        outside_hot, outside_marks = self.outside_hot(state, chat)  # And the 直答话题 opened outside the page keeps (v106).
         hot |= group_hot | outside_hot
         marks |= group_marks | outside_marks
         with self.shared.lock:

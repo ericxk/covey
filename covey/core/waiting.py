@@ -34,11 +34,15 @@ SET_ASIDE = "set_aside"
 # A question shown only on the web workbench (no Feishu card: a deployment without Feishu, or a 直答话题 opened in a chat of another
 # channel whose reply stays on the page, data contract v106): its record keeps this True where a shown card keeps its message id.
 WEB_ONLY = "web_only_display"
+# A question said as plain text in its own chat of another channel, the owner's own (app/questions/question_display.py
+# publish_plain): no Feishu card either, the words of that chat answer it (app/channels/text_router.py).
+PLAIN_SHOWN = "plain_display"
 
 
 def shown_question(question: Mapping[str, Any]) -> bool:
-    """Whether the question went out to the owner: its card's message id, or shown on the page alone (``WEB_ONLY``)."""
-    return bool(question.get("question_message_id")) or question.get(WEB_ONLY) is True
+    """Whether the question went out to the owner: its card's message id, shown on the page alone (``WEB_ONLY``), or said in its
+    chat of another channel (``PLAIN_SHOWN``)."""
+    return bool(question.get("question_message_id")) or question.get(WEB_ONLY) is True or question.get(PLAIN_SHOWN) is True
 
 
 @dataclasses.dataclass(frozen=True)

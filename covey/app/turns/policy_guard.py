@@ -308,10 +308,16 @@ def finish(gateway, ctx, path):
     if notice_chat:
         sent = owner.messenger.reply(notice_ctx, notice_chat, body, send_key, voice=owner.voice)
         failure = last_failure()
+    elif is_external_channel(record, target) and not isolated:
+        # Another channel's chat that is the owner's own (or one the page sends a turn's reply back to): said there, that
+        # channel's way, retried as a Feishu notice is; a guarded stop has no 重新投递 to send it later (core/recovery.py GUARDED).
+        from covey.app.turns.saved_send import send_plain_saved
+        sent = send_plain_saved(gateway.runtime, notice_ctx, record, body, send_key, kind="note")[0]
+        failure = last_failure()
     else:
-        # No Feishu chat to tell it in: the web page shows the stop from the record. Another channel's own chat keeps it
-        # undelivered, for 重新投递 to send it that channel's way (app/turns/redelivery.py).
-        sent, failure = isolated or not is_external_channel(record, target), None
+        # No Feishu chat to tell it in: the web page shows the stop from the record (a turn whose reply stays on the page, a
+        # deployment without Feishu, an isolated chat with no private chat of the owner's to tell).
+        sent, failure = True, None
     intent['notice_ambiguous'] = bool(getattr(failure, 'ambiguous', False))
     intent['attempts'] += 1
     intent['notice'] = 'sent' if sent else ('pending' if failure and failure.retryable and intent['attempts'] < 12 else 'paused')

@@ -673,12 +673,12 @@ class Revisits:
             asserted_by=turn_source.PARTY_BRIDGE,
             origin={"chat": chat, "topic": topic},
         )
-        if app.submission.precheck(ctx, chat, message):
+        # A 直答话题 opened in another channel's chat is never woken (core/topic_wake.py ordinary); a record left from before
+        # that still wakes it keeps its reply on the web page, never in that chat (data contract v106), its refusal too.
+        page = agent_command.PAGE if agent_command.outside_chat(data) == chat else ""
+        if app.submission.precheck(ctx, chat, message, web_reply=page):
             return False  # Refused by the topic's model settings, said in its thread: no history line left behind.
         append_history(ctx.history_path, "user", text, {"message_id": message})
-        # A 直答话题 opened in another channel's chat is never woken (core/topic_wake.py ordinary); a record left from before
-        # that still wakes it keeps its reply on the web page, never in that chat (data contract v106).
-        page = agent_command.PAGE if agent_command.outside_chat(data) == chat else ""
         return app.submission.enqueue_chat_job(
             ctx, text, chat, message, prompt_content=text, source=source, web_reply=page,
         ) is not None

@@ -791,32 +791,35 @@ class Submission:
         """Publish the launch card (model, effort, workspace) for a topic that has none of them yet."""
         return publish_launch_cards(self.topics, self.voice, ctx, chat_id, message_id, new_topic=new_topic)
 
-    def precheck(self, ctx, chat_id, message_id, *, top="") -> str:
+    def precheck(self, ctx, chat_id, message_id, *, top="", web_reply="") -> str:
         """Why a new job of ctx's topic would be refused before it is queued (its model settings: the check
         ``enqueue_chat_job`` makes first), said as ``refuse`` says it; "" when it would be queued. Every caller asks this
         before the message goes into the topic's history or anything is done for it (a project's receipt, a finished
         project opened again): a refused message must leave no history line behind, since the web page draws a line
         carrying its op's ``source_op`` as words that were sent. In a task runner it raises RuntimeError, as
-        ``enqueue_chat_job`` does, before anything is said."""
+        ``enqueue_chat_job`` does, before anything is said. ``web_reply``: the job's (core/agent_command.py WEB_REPLY), as
+        ``refuse`` takes it."""
         self.runtime.refuse_new_job()
         try:
             self.models.prepare_submission_context(ctx)
         except (ValueError, OSError, RuntimeError) as exc:
-            return self.refuse(ctx, chat_id, message_id, exc, top=top)
+            return self.refuse(ctx, chat_id, message_id, exc, top=top, web_reply=web_reply)
         target = self._early_reaction_target(ctx, chat_id, message_id, top=top)
         if target:
             butler_reactions.start_early(self.messenger, getattr(ctx, "profile", None), target, self.runtime.log)
         return ""
 
-    def refuse(self, ctx, chat_id, message_id, exc, *, top="") -> str:
+    def refuse(self, ctx, chat_id, message_id, exc, *, top="", web_reply="") -> str:
         """The words of a new job its model settings refuse (``exc``: why, as the backend says it: the model, the budget,
         the budgets it has), said where its sender reads them and returned. In Feishu: in the topic's thread, or at the
         chat's top level naming whose task it was (``whose_task``: a lead's or the butler's turn has no thread to answer
         in). Words from the web page (core/web_sync.py is_web_message) are not said in Feishu: there is no Feishu message
         of theirs to answer, so they would land at the private chat's top level with nothing to say whose they were; the
-        page's op fails with the returned words instead (app/web/web_ops.py). Words a channel plugin handed over (its
-        ``/agent``) are answered through that channel, as its turns are, and lose the OnIt app/clicks/agent_command.py put
-        on them for CrossMark (app/turns/worker.py does so at a turn's end): its chat id is no Feishu chat."""
+        page's op fails with the returned words instead (app/web/web_ops.py). Nor are those of a job whose reply stays on the
+        page (``web_reply`` PAGE, data contract v106: a 先问一句 or a revisit of such a turn): nothing goes to its chat. Words a
+        channel plugin handed over (its ``/agent``) are answered through that channel, as its turns are, and lose the OnIt
+        app/clicks/agent_command.py put on them for CrossMark (app/turns/worker.py does so at a turn's end): its chat id is no
+        Feishu chat. A job the page sends back there (``web_reply`` EXTERNAL) has no message of that chat to mark."""
         from covey.app.channels.plain_presenter import (
             PlainPresenter,
             external_source_heading,
@@ -827,14 +830,15 @@ class Submission:
 
         words = f"任务未提交，模型配置有问题：{exc}"
         self.runtime.log(f"job refused by its model settings message={str(message_id)[-12:]}: {exc}")
-        if web_sync.is_web_message(message_id):
+        if web_sync.is_web_message(message_id) or web_reply == agent_command.PAGE:
             return words
         who = "" if ctx.reply_to_message_id else whose_task(ctx.state_dir, getattr(ctx, "topic_id", ""), chat_id)
         said = f"{who}的{words}" if who else words
-        target_hint = {"chat_id": chat_id, "topic_id": getattr(ctx, "topic_id", "")}
+        target_hint = {"chat_id": chat_id, "topic_id": getattr(ctx, "topic_id", ""),
+                       **({agent_command.WEB_REPLY: web_reply} if web_reply else {})}
         plain_route = resolve_plain_channel(self.runtime, target_hint, ctx)
         if plain_route is not None or is_isolated_external(self.runtime, target_hint, ctx):
-            if plain_route is not None:
+            if plain_route is not None and not web_reply:
                 adapter, target = plain_route
                 if adapter.capabilities.reactions:
                     raw = str(ctx.options.get("raw_message_id") or message_id)
@@ -859,6 +863,9 @@ class Submission:
                                                 kind="note")
                 if not report.ok:
                     self.runtime.log(f"refusal not said channel={adapter.channel_id} outcome={report.outcome}")
+            return words
+        if not self.runtime.access.feishu_deliverable(chat_id):  # Another channel's chat whose plugin is away, no Feishu here.
+            self.runtime.log(f"refusal not said message={str(message_id)[-12:]}: no Feishu chat to say it in")
             return words
         self.messenger.reply(ctx, chat_id, said, self.voice.key("model-config-error", message_id), voice=self.voice)
         butler_reactions.top_refused(self.messenger, ctx.profile, top, self.runtime.log)  # Said in its topic's thread.

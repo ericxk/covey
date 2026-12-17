@@ -64,6 +64,8 @@ class SteerReceiptFlow:
                                                       and not record.get("merged"))
         if not lost or record.get("requeued_job_id") or requeuing(record):
             return True
+        if not self.runtime.access.feishu_deliverable(record.get("chat_id", "")):
+            return True  # A chat no Feishu message goes to (data contract v106): the delivery record says it on the page.
         said = ("这条补充送达没有确认，不会自动重发" if status == "uncertain"
                 else f"这条补充没有送到：{stage_line(record)}")
         self.messenger.reply(ctx, record.get("chat_id", ""), f"{said}。需要的话再说一次。",

@@ -196,7 +196,7 @@ def board(questions, jobs, seen, priority, now, since=0.0, relayed=None, *, read
 
 def rows_of(found, priority):
     """The board's rows of ``found`` (core/board_read.py Groups), ranked."""
-    # A question shown on the page alone has no card (core/waiting.py WEB_ONLY): its row pins nothing on Feishu.
+    # A question shown on the page alone has no card (core/waiting.py WEB_ONLY): its row pins nothing on Feishu (``tick``).
     rows = [entry(topic, "waiting", record.get("question_message_id") or "", record["created_at"], record)
             for topic, record in found.waiting.items()]
     # A task waiting for 开始 is 等我 as a question is (core/board_read.py starts): its launch card is the pin.
@@ -472,6 +472,8 @@ class PinnedTopics:
                                                     "started": started_at(now_rows.get(row["topic"], row).get("record") or {})}
                                                    for row in pinned if status_pinned(state, chat, row["topic"])], now)
             pinned = [{**row, "message_id": cards[row["topic"]]} if row["topic"] in cards else row for row in pinned]
+            # A question on the page alone has no card to pin (``rows_of``).
+            pinned = [row for row in pinned if row["message_id"]]
             groups = {row["message_id"]: row for row in pinned}
             current = [pin["message_id"] for pin in pins]
             laid = record.get("index_message_id") == index["message_id"]

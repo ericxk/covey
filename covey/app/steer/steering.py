@@ -134,7 +134,10 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                 if line:
                     self.cards.update_card_activity(ctx, queued, line)
                 return
-        # No card to say it on: the line says where the message goes as well.
+        # No card to say it on: the line says where the message goes as well. None in a chat no Feishu message goes to (the web
+        # page's alone, a 直答话题 opened outside, data contract v106): the queued job's record says it there.
+        if not self.runtime.access.feishu_deliverable(chat):
+            return
         line = queued_line(queued) if arrival else ""
         self.messenger.reply(ctx, chat, notice + (f"；{line}" if line else "") + "。", self.voice.key("queued-notice", mid),
                              voice=self.voice)
@@ -293,10 +296,11 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
             if record and queued.progress:
                 self.cards.replace_record_card(ctx, record, closed_card(
                     f"**#{queued.job_id} {note}**\n送没送到，看下面的补充卡。", f"#{queued.job_id} 已转为补充"))
-            if not self.show_steer_receipt(ctx, saved):
+            if not self.show_steer_receipt(ctx, saved) and self.runtime.access.feishu_deliverable(chat):
                 self.messenger.reply(ctx, chat, note + "。", self.voice.key("queued-steer-ack", mid), voice=self.voice)
             return True
-        if not (queued.progress and self.show_steer_receipt(ctx, saved)):
+        # Not in a chat no Feishu message goes to: the job's record (cancelled, merged into its task) says it there.
+        if not (queued.progress and self.show_steer_receipt(ctx, saved)) and self.runtime.access.feishu_deliverable(chat):
             self.messenger.reply(ctx, chat, note + "。", self.voice.key("queued-steer-ack", mid), voice=self.voice)
         return True
 

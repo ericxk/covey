@@ -107,8 +107,8 @@ class BridgeApp:
         def enqueue_chat_job(ctx, content, chat_id, message_id, **fields):
             return self.submission.enqueue_chat_job(ctx, content, chat_id, message_id, **fields)
 
-        def precheck(ctx, chat_id, message_id):
-            return self.submission.precheck(ctx, chat_id, message_id)
+        def precheck(ctx, chat_id, message_id, **fields):
+            return self.submission.precheck(ctx, chat_id, message_id, **fields)
 
         self.cards = Cards(harness, runtime=runtime, messenger=messenger, record_job_state=record_job_state,
                            topics=topics)

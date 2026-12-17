@@ -674,7 +674,7 @@ class Questions:
         checkpoint it goes on from. ``web_reply``: the drafting turn's, when the web page started it on a 直答话题 opened outside
         (data contract v106): the ask's reply goes where that turn's went. The job, or None when it was not queued (the topic was
         told why, and its history has no line of it)."""
-        if self.precheck(ctx, chat, message_id):
+        if self.precheck(ctx, chat, message_id, **({"web_reply": web_reply} if web_reply else {})):
             return None
         append_history(ctx.history_path, "user", text, {"message_id": message_id})
         return self.enqueue_chat_job(ctx, shown, chat, message_id, prompt_content=text, recovery_context=prior,
@@ -849,6 +849,8 @@ class Questions:
         self.paint_later(ctx, path)
         if self.runtime.access.feishu_deliverable(chat):
             self.publish_question_card(ctx, replacement)
+        else:  # No Feishu card for it (a deployment without Feishu, a 直答话题 opened outside): it waits on the page.
+            self.display.shown_on_page(ctx, replacement)
         self.runtime.log(f"night auto-advance override opened old={token[:10]} new={new_token[:10]}")
         return record, replacement
 

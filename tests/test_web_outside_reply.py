@@ -49,6 +49,7 @@ SPACE = channel_ids.make_chat_id("chat-im", ACCOUNT, "c_colleague")
 AGENT_TOPIC = "e" * 32
 PAGE, EXTERNAL = agent_command.PAGE, agent_command.EXTERNAL
 WEB_ONLY = "web_only_display"  # A question record's field: shown on the page alone (core/waiting.py WEB_ONLY).
+PLAIN_SHOWN = "plain_display"  # And: said in its chat of another channel, the owner's own (core/waiting.py PLAIN_SHOWN).
 
 
 def _outside_topic(state, chat_type="p2p", title="张三", audience="external"):
@@ -390,6 +391,80 @@ class OutsideTurnDeliveryTest(_IsolationBase):
                                                   ask_id("d" * 32, "ev-ask"), web_reply=PAGE)
         self.assertEqual((job.web_reply, job.raw_message_id), (PAGE, ""))
 
+    def own_chat(self):
+        """The topic's chat made the owner's own (``audience`` self, not isolated): its turns' words are said in it."""
+        path = self.state / "topics" / self.topic / "topic.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["external_session"] = {**data["external_session"], "audience": "self", "isolated": False}
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    def test_a_question_said_in_the_owners_own_chat_waits_for_the_owner_there_and_on_the_page(self):
+        from covey.app.web import web_pairing
+
+        self.own_chat()
+        job = self.said("确认发回自己私聊", "web-op-self-q", EXTERNAL)
+        ctx = self.run_ctx(job)
+        questions = [{"id": "q1", "header": "确认", "question": "要继续吗？",
+                      "options": [{"label": "继续（推荐）", "description": "是"}, {"label": "停", "description": "否"}]}]
+        cp = self.state / "cp-self-q.json"
+        cp.write_text(json.dumps({"requires_user": True, "question": "要继续吗？", "questions": questions}), encoding="utf-8")
+        job.checkpoint_path = str(cp)
+        self.claude.questions.defer_checkpoint_question(ctx, job, questions)
+        self.finish(job, "waiting_user", "请确认是否继续。")
+        self.assertIn("要继续吗", " ".join(outbound.text for _, _, outbound in self.adapter.sends), "said in that chat")
+        record = next(row for row in (json.loads(path.read_text(encoding="utf-8"))
+                                      for path in (self.state / "questions").glob("*.json"))
+                      if row.get("job_key") == job.message_id)
+        self.assertEqual((record.get("question_message_id"), record.get(PLAIN_SHOWN), record.get(WEB_ONLY)),
+                         (None, True, None), "no Feishu card, and not the page's alone")
+        self.assertTrue(board_read.question_state(self.state, record).asks_owner)
+        jobs = [find_job_record(self.state, job.message_id)]
+        self.assertEqual(web_collect.Collector.tone(jobs, jobs[0], [record], False, None, False), "waiting")
+        self.assertIsNotNone(web_pairing.question(record, self.topic, 1, "", 2048, jobs, [record]))
+        from covey.app.clicks.interaction import asked_elsewhere
+
+        self.assertEqual(waiting.PLAIN_SHOWN, PLAIN_SHOWN)
+        self.assertFalse(asked_elsewhere(record, channel_ids.make_message_id("extchat", ACCOUNT, "om_t1"), self.chat),
+                         "the words of that chat answer it")
+
+    def test_a_refused_ask_or_revisit_of_a_page_turn_says_nothing_in_that_chat(self):
+        left = revisits.records.armed(self.topic, self.chat, {"minutes": 5, "look": "看内部进度"}, by="web-op-rev-2",
+                                      round_=1, now=time.time() - 600)
+        for own in (False, True):
+            if own:
+                self.own_chat()
+            told = []
+            with mock.patch.object(self.claude.submission.models, "prepare_submission_context",
+                                   side_effect=ValueError("模型不可用")), \
+                    mock.patch.object(self.claude.messenger, "reply", side_effect=lambda *a, **kw: told.append(a)), \
+                    mock.patch.object(self.app.runtime, "enqueue_reply_job", side_effect=lambda queued, name: self.jobs.append(queued)):
+                self.assertIsNone(self.claude.questions.queue_ask(self.where, self.chat, "先核对日期", "先问一句：先核对日期",
+                                                                  ask_id("d" * 32, f"ev-ask-{own}"), web_reply=PAGE))
+                self.assertFalse(revisits.Revisits(self.app.runtime, self.app.topics).enqueue(
+                    self.state, {**left, "message": f"rev-{own}"}), "refused")
+            self.assertEqual(told, [], "nothing said in Feishu")
+            self.untouched()
+
+    def test_the_owners_words_in_that_chat_never_answer_a_question_on_their_private_card(self):
+        token = "9988776655443322"
+        write_job(self.state, "web-op-ext-q", topic_id=self.topic, chat_id=self.chat, job_id=2, status="waiting_user",
+                  execution_status="waiting_user", delivery_ok=True, model="opus", message_id="web-op-ext-q",
+                  web_reply=EXTERNAL)
+        # As an isolated chat's question is left (app/questions/question_display.py publish_private_external): its card in the
+        # owner's private chat alone.
+        write_json(self.state / "questions" / f"{token}.json", {
+            "token": token, "job_id": 2, "job_key": "web-op-ext-q", "topic_id": self.topic, "chat_id": self.chat,
+            "delivery_chat_id": self.owner_chat, "question_message_id": "om_private_q", "request_id": "checkpoint-web-op-ext-q",
+            "status": "pending", "display_pending": False, "body_delivery_required": True, "body_delivery_confirmed": True,
+            "blocking": True, "web_reply": EXTERNAL, "created_at": time.time(),
+            "questions": [{"id": "q1", "header": "确认", "question": "要对外发吗？",
+                           "options": [{"label": "发（推荐）", "description": "发出"}, {"label": "不发", "description": "取消"}]}]})
+        theirs = channel_ids.make_message_id("extchat", ACCOUNT, "om_owner_t")
+        with mock.patch.object(self.claude.questions, "submit_answer") as submit:
+            handled = self.claude.interaction.interactive_command(self.where, "回头再说", self.chat, theirs)
+        self.assertFalse(handled, "a turn of its own")
+        submit.assert_not_called()
+
     def test_a_retry_keeps_where_its_reply_goes_and_a_redelivery_never_sends_a_page_reply(self):
         job = self.said("再按月份汇总一下", "web-op-page-2", PAGE)
         record = find_job_record(self.state, job.message_id)
@@ -429,6 +504,12 @@ class OutsideDraftTest(OwnerSendCase):
         self.assertEqual(queue_ask.call_args.kwargs["web_reply"], PAGE)
         self.owner.tell(self.jctx, record, "这条草稿还在", "k-1")
         self.owner.say(self.jctx, {**record, "status": "sent", "sent_at_text": "10:00"})
+        self.app.messenger.send_message.assert_not_called()
+        # The page acts on it in that chat (app/web/web_ops.py owner_send_act): no card to repaint, nothing sent.
+        self.assertEqual(self.owner.web_act(self.jctx, record["id"], "drop", {}, owner=True, operator_id="ou_me", chat_id=SPACE),
+                         (True, "已作废这条代发草稿，不会发出"))
+        self.assertEqual(drafts.read(self.state, record["id"])["status"], "declined")
+        self.assertEqual((self.lark.api.call_count, self.lark.send.call_count), (api_calls, sends))
         self.app.messenger.send_message.assert_not_called()
 
 
@@ -562,12 +643,36 @@ class OutsideTopicWebTest(WebCase):
         self.assertEqual(self.app.answers[-1][:3], (AGENT_TOPIC, token, {"answer_0": "继续"}))
         self.assertEqual(self.run_op("answer", 941, token=token, answers={"q1": "停"})["state"], "done")
         # Words of that chat (a ``T<号>`` its plugin routes to the topic) neither answer it nor are refused for it.
-        from covey.app.clicks.interaction import asked_on_page
+        from covey.app.clicks.interaction import asked_elsewhere
 
         record = json.loads((self.state / "questions" / f"{token}.json").read_text(encoding="utf-8"))
-        self.assertTrue(asked_on_page(record, channel_ids.make_message_id("chat-im", ACCOUNT, "om_t2048")))
-        self.assertFalse(asked_on_page(record, "web-op-942"))
-        self.assertFalse(asked_on_page({**record, "web_reply": EXTERNAL}, channel_ids.make_message_id("chat-im", ACCOUNT, "x")))
+        theirs = channel_ids.make_message_id("chat-im", ACCOUNT, "om_t2048")
+        self.assertTrue(asked_elsewhere(record, theirs, SPACE))
+        self.assertFalse(asked_elsewhere(record, "web-op-942", SPACE))
+        said_there = {**record, "web_reply": EXTERNAL, WEB_ONLY: False}
+        self.assertFalse(asked_elsewhere(said_there, theirs, SPACE), "said in that chat: its words answer it")
+        self.assertTrue(asked_elsewhere({**said_there, WEB_ONLY: True}, theirs, SPACE))
+        self.assertTrue(asked_elsewhere({**said_there, "delivery_chat_id": "oc_owner_dm"}, theirs, SPACE))
+        self.assertFalse(asked_elsewhere({**said_there, "delivery_chat_id": SPACE}, theirs, SPACE))
+
+    def test_its_page_draft_and_网页签_work_in_its_own_chat(self):
+        acted, browsed = [], []
+        self.env.owner_send = SimpleNamespace(web_act=lambda ctx, draft, action, payload, **kw: acted.append(
+            (ctx.topic_id, draft, action, kw["chat_id"])) or (True, "已作废这条代发草稿，不会发出"))
+        self.sync.ops.browser = SimpleNamespace(op=lambda topic, payload: browsed.append((topic, payload)) or "已接管")
+        draft = "d" * 32
+        done = self.run_op("owner_send_act", 950, draft_id=draft, action="drop")
+        self.assertEqual((done["state"], acted), ("done", [(AGENT_TOPIC, draft, "drop", SPACE)]))
+        self.assertEqual(self.run_op("browser_op", 951, action="takeover")["state"], "done")
+        self.assertEqual(browsed, [(AGENT_TOPIC, {"action": "takeover"})])
+
+    def test_its_chat_is_not_looked_at_twice_as_the_owners_own_or_a_shown_group(self):
+        looker = self.sync.collector
+        looker.look_inputs(self.state, CHAT)
+        self.assertEqual(looker.outside_chats(CHAT), {SPACE: {AGENT_TOPIC}})
+        self.assertEqual(looker.outside_chats(SPACE), {}, "the owner's own chat: its questions are counted as its")
+        with mock.patch.object(looker.shared, "scope", {SPACE: {}}):
+            self.assertEqual(looker.outside_chats(CHAT), {}, "a group the page shows: counted as the group's")
 
     def test_a_look_reads_every_chats_pins_once(self):
         topic_pins.set_pin(self.state, SPACE, AGENT_TOPIC, True)

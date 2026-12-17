@@ -8,7 +8,7 @@ from pathlib import Path
 from covey.app import butler_reactions
 from covey.app.turns import policy_guard
 from covey.app.project import triage as triage_flow
-from covey.core import agent_command, background, inbound_ledger, timing, triage, web_sync
+from covey.core import agent_command, background, inbound_ledger, timing, triage, waiting, web_sync
 from covey.core.loop_guard import LoopGuard
 from covey.core.butler_tool_specs import ALL_NAMES, BUTLER_PROJECT_NAMES, PROJECT_NAMES
 from covey.core import gates
@@ -173,11 +173,17 @@ def card_messages(state_dir, record) -> set:
         pass
     return found - {""}
 
-def asked_on_page(record, mid) -> bool:
-    """Whether question ``record`` was asked on the web page alone by a page's turn on a 直答话题 opened outside (data contract
-    v106, core/agent_command.py PAGE) and ``mid`` is no words from the page: the words of that chat (a ``T<号>`` its plugin
-    routes to the topic) neither answer it nor are refused for it, they are a turn of their own."""
-    return agent_command.web_reply(record) == agent_command.PAGE and not web_sync.is_web_message(mid)
+def asked_elsewhere(record, mid, chat) -> bool:
+    """Whether question ``record`` is not before the words ``mid`` of ``chat`` (no words from the page, which shows them all):
+    asked on the web page alone (a page's turn on a 直答话题 opened outside, data contract v106, core/agent_command.py PAGE;
+    core/waiting.py WEB_ONLY), or on its card in another chat (``delivery_chat_id``: an isolated chat's question goes to the
+    owner's private chat alone, app/questions/question_display.py publish_private_external). The words of ``chat`` (a ``T<号>``
+    its plugin routes to the topic, the owner's own in someone else's group too) neither answer it nor are refused for it,
+    they are a turn of their own."""
+    if web_sync.is_web_message(mid):
+        return False
+    return (agent_command.web_reply(record) == agent_command.PAGE or record.get(waiting.WEB_ONLY) is True
+            or str(record.get("delivery_chat_id") or chat) != chat)
 
 
 class Interaction:
@@ -373,7 +379,8 @@ class Interaction:
                                              by=by, note_only=note_only, source=source, quoted=quoted)
         except (ValueError, OSError, RuntimeError) as exc:
             inbound_ledger.note(ctx.state_dir, mid, "refused", topic_id=ctx.topic_id, reason=f"交互暂未完成：{exc}"[:80])
-            self.messenger.reply(ctx, chat, f"交互暂未完成：{exc}", self.voice.key("interaction-error", mid), voice=self.voice)
+            if self.runtime.access.feishu_deliverable(chat):  # Another channel's chat: the ledger line above says it.
+                self.messenger.reply(ctx, chat, f"交互暂未完成：{exc}", self.voice.key("interaction-error", mid), voice=self.voice)
             butler_reactions.top_refused(self.messenger, ctx.profile, top, self.runtime.log)
             return True
 
@@ -409,7 +416,7 @@ class Interaction:
         timing.mark("cmd_questions")
         undelivered = self.questions.undelivered_checkpoint_jobs(ctx, chat)
         timing.mark("cmd_undelivered")
-        withheld = [row for _, row in rows if not asked_on_page(row, mid) and (row.get("display_pending") or (
+        withheld = [row for _, row in rows if not asked_elsewhere(row, mid, chat) and (row.get("display_pending") or (
                     row.get("body_delivery_required") and not self.questions.checkpoint_result_delivered(ctx, row)))]
         if note_only and not undelivered and withheld and all(triage.held(row) for row in withheld):
             # Words of an agent's for a topic whose question the project's lead holds (never shown to the owner, by design:
@@ -452,7 +459,8 @@ class Interaction:
                     if not undelivered and triage_flow.ENV is not None and any(triage_flow.unshown(row) for _, row in rows)
                     else f"原结果或问题卡尚未送达，请先{retry_hint()} 重新投递；本条没有续接或排队。")
             inbound_ledger.note(ctx.state_dir, mid, "refused", topic_id=ctx.topic_id, reason="原结果或问题卡还没送达，本条没有续接或排队")
-            self.messenger.reply(ctx, chat, text, self.voice.key("answer-awaiting-result", mid), voice=self.voice)
+            if self.runtime.access.feishu_deliverable(chat):  # Another channel's chat: the ledger line above says it.
+                self.messenger.reply(ctx, chat, text, self.voice.key("answer-awaiting-result", mid), voice=self.voice)
             butler_reactions.top_refused(self.messenger, ctx.profile, top, self.runtime.log)
             return True
         from covey.core.harness import backend_capabilities
@@ -460,7 +468,7 @@ class Interaction:
         timing.mark("cmd_capabilities")
         if not (gates.allows(capabilities, gates.QUESTIONS, ctx) or gates.allows(capabilities, gates.STEER, ctx)):
             return False
-        pending = [row for row in self.questions.pending_questions(ctx, chat) if not asked_on_page(row, mid)]
+        pending = [row for row in self.questions.pending_questions(ctx, chat) if not asked_elsewhere(row, mid, chat)]
         timing.mark("cmd_pending")
         blocking = pending
         if pending and top_level:

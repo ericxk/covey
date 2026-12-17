@@ -7,7 +7,7 @@ from covey.app.channels.plain_presenter import is_external_channel
 from covey.core.jobs import context_for_record, find_job_record, select_job_records, upsert_job_record
 from covey.cards.relay_card import STOPPED
 from covey.core.loops import every
-from covey.core import recovery, waiting
+from covey.core import recovery, triage, waiting
 from covey.core.recovery import classify, needs_question
 from covey.core.store import directory_store, update_question
 from covey.core.topics import read_topic
@@ -62,10 +62,12 @@ def settle_web_only(gateway, ctx, record, *, now=None) -> None:
         for path, saved in directory_store(state / "questions").query(job_id=record.get("job_id")):
             if saved.get("topic_id") != record.get("topic_id") or saved.get("chat_id") != record.get("chat_id"):
                 continue
-            # Shown on the page alone: no card's message id says it went out (core/waiting.py WEB_ONLY).
+            # Shown on the page alone: no card's message id says it went out (core/waiting.py WEB_ONLY). One a project's lead
+            # holds (core/triage.py HELD) stays the lead's: the triage shows it to the owner when it hands it on.
             update_question(
                 path,
-                lambda current: {**current, "body_delivery_confirmed": True, "display_pending": False, waiting.WEB_ONLY: True},
+                lambda current: current if triage.held(current) else {
+                    **current, "body_delivery_confirmed": True, "display_pending": False, waiting.WEB_ONLY: True},
                 expected={"pending"},
             )
     final_status = "waiting_user" if want_question else (record.get("execution_status") or "done")
