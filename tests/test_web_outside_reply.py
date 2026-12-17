@@ -1,13 +1,15 @@
 """Data contract v106: a 直答话题 a channel plugin opened in someone else's chat is gone on with from the web page. The page's words
 keep their reply on the page by default (``web_reply`` page: the owner's own rules, nothing sent to that chat, none of its reactions
-touched) and, asked to (``reply_external``), send only the finished answer back to that chat as a new message, its failure, stop or
-question to the owner alone. Every turn after one (a supplement queued apart, a retry, an answer's continuation, 拆小再试) keeps where
-its reply goes, 看原因 stays on the page, and a redelivery never sends a page's reply out. The page pins, renames and follows such a
-topic live as one of the owner's; it never pulls others in to collaborate on it."""
+touched, its question shown on the page alone and waiting for the owner, no revisit) and, asked to (``reply_external``), go as that
+chat's own turns go: in someone else's chat only the finished answer goes back, as a new message quoting nothing of that chat, its
+failure, stop or question to the owner alone. Every turn after one (a supplement queued apart, a retry, an answer's continuation,
+拆小再试, a 先问一句 on its draft) keeps where its reply goes, 看原因 stays on the page, and a redelivery never sends a page's reply out.
+The page pins, renames and follows such a topic live as one of the owner's; it never pulls others in to collaborate on it."""
 from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import tempfile
 import time
 import unittest
@@ -17,17 +19,21 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support import make_job
+from support.proxy import lark
 from support.records import write_job, write_topic
 
 from covey.app import runner_ipc
 from covey.app.channels.plain_presenter import is_external_channel, is_isolated_external, resolve_plain_channel
 from covey.app.submission import Submission
-from covey.app.turns import runner_spawn, saved_send
+from covey.app.answers import ask_id
+from covey.app.panels import revisits
+from covey.app.turns import detached, outbox, reply_polish, runner_spawn, saved_send
 from covey.app.turns.turn_delivery import TurnDelivery
 from covey.app.web import web_collect
-from covey.core import agent_command, autonomy_scope, channel_ids, failure, topic_pins, web_sync
+from covey.core import (agent_command, autonomy_scope, board_read, channel_ids, failure, owner_send as drafts, topic_pins,
+                        topic_wake, waiting, web_sync)
 from covey.core.history_storage import append_history
-from covey.core.jobs import find_job_record
+from covey.core.jobs import find_job_record, upsert_job_record
 from covey.core.result import ExecutionOutcome
 from covey.core.saved_results import authorize_verified_reply, observe_verified_reply
 from covey.core.state import write_json
@@ -35,19 +41,22 @@ from covey.core.topics import message_topic, topic_title
 from covey.feishu.transport import last_failure, set_failure
 
 from test_external_agent_isolation import _FakeChannelAdapter, _IsolationBase
+from test_owner_send import KEY, TOPIC, ZHANG, OwnerSendCase
 from test_web_sync import CHAT, T0, Ctx, WebCase
 
 ACCOUNT = "acct1"
 SPACE = channel_ids.make_chat_id("chat-im", ACCOUNT, "c_colleague")
 AGENT_TOPIC = "e" * 32
 PAGE, EXTERNAL = agent_command.PAGE, agent_command.EXTERNAL
+WEB_ONLY = "web_only_display"  # A question record's field: shown on the page alone (core/waiting.py WEB_ONLY).
 
 
-def _outside_topic(state, chat_type="p2p", title="张三"):
+def _outside_topic(state, chat_type="p2p", title="张三", audience="external"):
     write_topic(state, topic_id=AGENT_TOPIC, chat_id=SPACE, harness_id="claude", topic_number=2048, answer_only=True,
+                root_id="om_agent_1",
                 external_session={"channel": "chat-im", "account_id": ACCOUNT, "chat_id": SPACE, "raw_peer_id": "c_colleague",
-                                  "chat_type": chat_type, "audience": "external", "chat_title": title, "isolated": True,
-                                  "source_raw_message_id": "om_agent_1"})
+                                  "chat_type": chat_type, "audience": audience, "chat_title": title,
+                                  "isolated": audience == "external", "source_raw_message_id": "om_agent_1"})
 
 
 class WebReplyFieldTest(unittest.TestCase):
@@ -122,17 +131,26 @@ class PlainRouteTest(unittest.TestCase):
         self.assertTrue(saved_send.settle_plain_reaction(self.runtime, self.ctx, page, status="done"))
         self.assertEqual((self.adapter.reacts, self.adapter.unreacts), ([], []))
 
-    def test_an_external_turn_is_isolated_and_quotes_no_message_of_the_page(self):
+    def test_an_external_turn_is_isolated_and_quotes_no_message_of_that_chat(self):
         out = self.job(EXTERNAL)
         self.assertEqual(is_external_channel(out, self.ctx), "chat-im")
         self.assertTrue(is_isolated_external(self.runtime, out, self.ctx))
         route = resolve_plain_channel(self.runtime, out, self.ctx)
         self.assertEqual((route[1].chat_id, route[1].reply_to_message_id), (SPACE, ""), "web-op-1 is no message of that chat")
+        # A result sent again later quotes the topic's first message (core/topics.py resolve_reply_target): not a page's turn.
         quoted = resolve_plain_channel(self.runtime, self.job(EXTERNAL, reply_to="om_agent_1"), self.ctx)
-        self.assertEqual(quoted[1].reply_to_message_id, "om_agent_1", "a message of that chat is quoted as before")
+        self.assertEqual(quoted[1].reply_to_message_id, "", "the /agent message is not quoted either")
+        chats_own = resolve_plain_channel(self.runtime, self.job("", reply_to="om_agent_1"), self.ctx)
+        self.assertEqual(chats_own[1].reply_to_message_id, "om_agent_1", "the chat's own turn quotes as before")
         self.assertTrue(saved_send.settle_plain_reaction(self.runtime, self.ctx, out, status="done"))
         self.assertEqual((self.adapter.reacts, self.adapter.unreacts), ([], []), "the /agent message's reactions are not its")
         self.assertTrue(is_isolated_external(self.runtime, self.job(""), self.ctx), "the chat's own turn: as the session says")
+
+    def test_an_external_turn_in_the_owners_own_chat_is_as_its_own_turns_are(self):
+        _outside_topic(self.state, audience="self")
+        self.assertFalse(is_isolated_external(self.runtime, self.job(EXTERNAL), self.ctx), "audience self: as runs.py's rules")
+        self.assertFalse(is_isolated_external(self.runtime, self.job(""), self.ctx))
+        self.assertFalse(is_isolated_external(self.runtime, self.job(PAGE), self.ctx))
 
 
 class FollowUpTest(unittest.TestCase):
@@ -193,22 +211,35 @@ class OutsideTurnDeliveryTest(_IsolationBase):
                                    reply_to_message_id=job.reply_to_message_id,
                                    options={**self.claude.harness.context.options, "raw_message_id": job.raw_message_id})
 
-    def finish(self, job, status, text):
+    def finish(self, job, status, text, *, in_runner=False, offline=False):
+        """``job``'s turn ended with ``text`` and delivered as the real paths do; ``in_runner``: by a task runner apart (its result goes
+        out from the Bridge after it, detached.settle_plain_turn); ``offline``: its plugin not running then."""
         ctx = self.run_ctx(job)
         job.bridge_run_id = run = str(uuid.uuid4())
-        outcome = ExecutionOutcome("completed", "", cleanup_confirmed=True, protection_confirmed=True)
         verified = self._verified(job.harness_id or "claude", text, run_id=run, mid="m-" + job.message_id)
+        # Authorized as a finished run's is (core/saved_results.py): what the outbox sends again when it did not go out.
+        ended = status != "failed"
+        outcome = ExecutionOutcome("completed", "", identity_confirmed=True, cleanup_confirmed=True, protection_confirmed=True,
+                                   resume_allowed=ended, reply_fingerprint=verified.fingerprint if ended else "")
         observe_verified_reply(ctx, job, job.harness_id or "claude", verified)
         turn = SimpleNamespace(status=status, status_message="", final_text=text, allow_resume=True, verified_delivery=verified,
                                verified_outcome=outcome, outcome=outcome, failure_detail="", failure_said="")
         if status != "failed":
             authorize_verified_reply(ctx, job, job.harness_id or "claude", verified, outcome)
         claude = self.claude
-        TurnDelivery(job, ctx, turn, prefix=job.harness_id or "claude", cards=claude.cards, runtime=claude.runtime,
-                     artifacts=claude.artifacts, questions=claude.questions, steering=claude.steering,
-                     record_job_state=claude.record_job_state,
-                     send_text=lambda c, chat, body, key, **kw: claude.messenger.reply(c, chat, body, key, voice=claude.voice, **kw)
-                     ).deliver(None)
+        channels = claude.runtime.channels
+        if in_runner or offline:  # A task runner apart has no plugin; one not running is not registered.
+            claude.runtime.channels = SimpleNamespace(get=lambda slug: None, list_channels=lambda: [])
+        try:
+            with mock.patch.object(type(claude.runtime), "in_runner", new_callable=mock.PropertyMock, return_value=in_runner):
+                TurnDelivery(job, ctx, turn, prefix=job.harness_id or "claude", cards=claude.cards, runtime=claude.runtime,
+                             artifacts=claude.artifacts, questions=claude.questions, steering=claude.steering,
+                             record_job_state=claude.record_job_state,
+                             send_text=lambda c, chat, body, key, **kw: claude.messenger.reply(c, chat, body, key,
+                                                                                                voice=claude.voice, **kw)
+                             ).deliver(None)
+        finally:
+            claude.runtime.channels = channels
         return ctx
 
     def untouched(self):
@@ -264,15 +295,100 @@ class OutsideTurnDeliveryTest(_IsolationBase):
         self.assertEqual(record["web_reply"], PAGE)
         self.assertFalse(record.get("display_pending"))
         self.assertNotIn("delivery_chat_id", record, "no card in the owner's chat either: the page has it")
+        # Shown on the page alone, it waits for the owner as a card's question does: 等你, never a queue held by no one.
+        self.assertEqual((record.get("question_message_id"), record.get(WEB_ONLY)), (None, True))
+        self.assertTrue(waiting.classify_question(record).asks_owner)
+        self.assertTrue(board_read.asks(record))
         self.untouched()
         self.assertTrue(after.message_id.startswith("answer-"))
         self.assertEqual((after.web_reply, after.raw_message_id), (PAGE, ""))
+        self.assertEqual(waiting.WEB_ONLY, WEB_ONLY)
 
     def test_an_external_turns_question_goes_to_the_owner_alone_and_its_answer_back_out(self):
         record, after = self.ask(EXTERNAL)
         self.assertEqual((record["web_reply"], record.get("delivery_chat_id")), (EXTERNAL, self.owner_chat))
         self.untouched()
         self.assertEqual((after.web_reply, after.raw_message_id), (EXTERNAL, ""))
+
+    def test_a_long_draft_before_an_external_turns_question_goes_on_cards_of_its_own(self):
+        job = self.said("整理好再问我", "web-op-ask-long", EXTERNAL)
+        ctx = self.run_ctx(job)
+        cp = self.state / "cp-long.json"
+        questions = [{"id": "q1", "header": "确认", "question": "要发吗？",
+                      "options": [{"label": "发（推荐）", "description": "现在发"}, {"label": "不发", "description": "取消"}]}]
+        cp.write_text(json.dumps({"requires_user": True, "question": "要发吗？", "questions": questions}), encoding="utf-8")
+        job.checkpoint_path = str(cp)
+        draft = "这是一段很长的草稿，问题前面的输出放不进问题的副本。\n" * 600
+        job.polished_final_text = draft  # What the owner's copy reads first (question_display.py _private_draft_text).
+        self.claude.questions.defer_checkpoint_question(ctx, job, questions)
+        messenger = self.claude.messenger
+        # The digest of a long reply would ask the assist model (app/turns/reply_polish.py): kept as it is, as when it fails.
+        kept = reply_polish.PolishOutcome(False, draft, "skipped:assist")
+        with mock.patch.object(messenger, "publish_card", wraps=messenger.publish_card) as publish, \
+                mock.patch.object(reply_polish, "maybe_polish_delivery", return_value=kept):
+            self.finish(job, "waiting_user", draft)
+        record = find_job_record(self.state, job.message_id)
+        self.assertTrue(record.get("question_delivery_ok"), record.get("status_message"))
+        pages = [call for call in publish.call_args_list if str(call.args[2]).startswith("ext-question-out-")]
+        self.assertGreater(len(pages), 1, "the draft on cards of its own, in the owner's private chat")
+        self.assertEqual({call.args[1] for call in pages}, {self.owner_chat})
+        self.assertTrue(all(isinstance(call.args[3], dict) and call.args[3] for call in pages), "each page's card")
+        found = [json.loads(path.read_text(encoding="utf-8")) for path in (self.state / "questions").glob("*.json")]
+        asked = next(row for row in found if row.get("job_key") == job.message_id)
+        self.assertEqual((asked.get("delivery_chat_id"), bool(asked.get("question_message_id"))), (self.owner_chat, True))
+        self.untouched()
+
+    def test_an_external_answer_a_task_runner_apart_left_quotes_no_message_of_that_chat(self):
+        apart = self.said("整理好发回去", "web-op-out-5", EXTERNAL)
+        ctx = self.finish(apart, "done", "任务进程里做完的答复。", in_runner=True)
+        self.assertEqual(self.adapter.sends, [], "the runner apart has no plugin: the Bridge sends it after the run")
+        detached.settle_plain_turn(self.app, self.claude, apart, ctx)
+        self.assertEqual(len(self.adapter.sends), 1)
+        self.assertEqual((self.adapter.sends[0][0].reply_to_message_id, self.adapter.sends[0][2].text.split("\n")[0]),
+                         ("", "任务进程里做完的答复。"), "a new message: not under the /agent one")
+        self.assertEqual((self.adapter.reacts, self.adapter.unreacts), (self.reacts, self.unreacts))
+
+    def test_an_external_answer_the_outbox_sends_again_quotes_no_message_of_that_chat(self):
+        later = self.said("整理好再发回去", "web-op-out-6", EXTERNAL)
+        ctx = self.finish(later, "done", "插件回来以后才发出的答复。", offline=True)
+        self.claude.runtime.unregister_reply_job(later)
+        self.assertFalse(find_job_record(self.state, later.message_id).get("delivery_ok"))
+        upsert_job_record(self.state, later.message_id, outbox_next_at=0)
+        outbox.tick(self.app, ctx, now=time.time() + 10)
+        self.assertTrue(find_job_record(self.state, later.message_id).get("delivery_ok"))
+        self.assertEqual(len(self.adapter.sends), 1)
+        self.assertEqual(self.adapter.sends[0][0].reply_to_message_id, "", "its plugin back: a new message all the same")
+        self.assertEqual((self.adapter.reacts, self.adapter.unreacts), (self.reacts, self.unreacts))
+
+    def test_no_revisit_wakes_such_a_topic_and_one_left_from_before_keeps_its_reply_on_the_page(self):
+        with mock.patch.dict(os.environ, {"COVEY_REVISIT": "1"}):  # On by default in a deployment (tests clear it).
+            self.assertTrue(revisits.records.enabled())
+            self.assertFalse(topic_wake.ordinary(self.state, self.topic, self.chat))
+            self.assertFalse(revisits.may_revisit(self.state, self.topic, self.chat))
+            job = self.said("盯一下内部任务", "web-op-rev-1", PAGE)
+            self.assertEqual(self.claude.runs._revisit_note(self.run_ctx(job), job, system=False), "", "no revisit rule told")
+            cp = self.state / "cp-revisit.json"
+            cp.write_text(json.dumps({"revisit": {"minutes": 5, "look": "看内部进度"}}, ensure_ascii=False), encoding="utf-8")
+            job.checkpoint_path = str(cp)
+            upsert_job_record(self.state, job.message_id, checkpoint_path=str(cp))
+            self.finish(job, "done", "已约 5 分钟后回来看。")
+            revisits.after_runner(self.claude.runtime.log, self.state, job)
+            self.assertEqual(revisits.records.read(self.state, self.topic), {}, "its checkpoint's revisit is not set")
+            left = revisits.records.armed(self.topic, self.chat, {"minutes": 5, "look": "看内部进度"}, by=job.message_id,
+                                          round_=1, now=time.time() - 600)
+            revisits.records.change(self.state, self.topic, lambda data: left)
+            woken = []
+            with mock.patch.object(self.app.runtime, "enqueue_reply_job", side_effect=lambda queued, name: woken.append(queued)):
+                revisits.Revisits(self.app.runtime, self.app.topics).fire(self.state, left, time.time())
+            self.assertEqual((woken[0].web_reply, woken[0].raw_message_id), (PAGE, ""))
+            self.finish(woken[0], "done", "【仅内部】回看完成：发现内部告警 3 条。")
+        self.untouched()
+
+    def test_an_ask_about_a_page_turns_draft_goes_on_on_the_page(self):
+        with mock.patch.object(self.app.runtime, "enqueue_reply_job", side_effect=lambda queued, name: self.jobs.append(queued)):
+            job = self.claude.questions.queue_ask(self.where, self.chat, "先核对日期", "先问一句：先核对日期",
+                                                  ask_id("d" * 32, "ev-ask"), web_reply=PAGE)
+        self.assertEqual((job.web_reply, job.raw_message_id), (PAGE, ""))
 
     def test_a_retry_keeps_where_its_reply_goes_and_a_redelivery_never_sends_a_page_reply(self):
         job = self.said("再按月份汇总一下", "web-op-page-2", PAGE)
@@ -289,6 +405,31 @@ class OutsideTurnDeliveryTest(_IsolationBase):
         self.assertIn("重新投递", said)
         self.untouched()
         self.assertTrue(find_job_record(self.state, job.message_id)["delivery_ok"])
+
+
+class OutsideDraftTest(OwnerSendCase):
+    """A 代发草稿 of a page's turn whose reply stays on the page: the page's alone, no card sent to that chat's id in Feishu."""
+
+    def test_it_is_kept_for_the_page_and_its_ask_goes_on_where_that_turn_went(self):
+        self.finished([{"id": "zs", "to": {"email": "zhangsan@example.com"}, "text": "AK 开好了", "why": "交付"}],
+                      chat_id=SPACE, web_reply=PAGE)
+        self.app.messenger.send_message.reset_mock()
+        api_calls, sends = self.lark.api.call_count, self.lark.send.call_count
+        with mock.patch("covey.app.proxy.proxy_commands.user_cli", lark([ZHANG])):
+            self.owner.collect(SimpleNamespace(message_id=KEY, job_id=9, topic_id=TOPIC, chat_id=SPACE), self.ctx)
+        record = drafts.read(self.state, drafts.record_id(KEY, "zs"))
+        self.assertEqual((record["status"], record["web_reply"], record["view"]), ("drafted", PAGE, {"state": "drafted"}))
+        self.assertNotIn("card_id", record)
+        self.assertEqual((self.lark.api.call_count, self.lark.send.call_count), (api_calls, sends), "no card made or sent")
+        self.app.messenger.send_message.assert_not_called()
+        queue_ask = mock.Mock(return_value=SimpleNamespace(job_id=77))
+        self.proxy.topics = SimpleNamespace(target=mock.Mock(return_value=(SimpleNamespace(questions=SimpleNamespace(
+            queue_ask=queue_ask)), self.jctx, None)))
+        self.owner.ask(self.jctx, record, "先核对下日期", "ou_me", "ev-1")
+        self.assertEqual(queue_ask.call_args.kwargs["web_reply"], PAGE)
+        self.owner.tell(self.jctx, record, "这条草稿还在", "k-1")
+        self.owner.say(self.jctx, {**record, "status": "sent", "sent_at_text": "10:00"})
+        self.app.messenger.send_message.assert_not_called()
 
 
 class OutsideTopicWebTest(WebCase):
@@ -388,6 +529,55 @@ class OutsideTopicWebTest(WebCase):
         self.assertEqual(self.sync.ops.chat_for(self.state, CHAT, "say", {"topic_key": AGENT_TOPIC, "payload": {}}), SPACE)
         self.assertEqual(self.sync.ops.chat_for(self.state, CHAT, "topic_move", {"topic_key": AGENT_TOPIC, "payload": {}}), CHAT)
 
+    def test_the_one_picked_cannot_move_the_words_to_another_topic_of_that_chat(self):
+        other = "2" * 32
+        write_topic(self.state, topic_id=other, chat_id=SPACE, harness_id="claude", topic_number=2049, proxy=True)
+        refused = self.run_op("say", 912, text="发给那个", room=True, to=[other], reply_external=True)
+        self.assertEqual(refused["state"], "failed")
+        self.assertIn("不能转给别的话题", refused["message"])
+        self.assertEqual(self.queued, [], "chat_for checked this topic alone: nothing goes to one not fetched")
+        self.assertEqual(self.run_op("say", 913, text="就说给它", room=True, to=[AGENT_TOPIC])["state"], "done")
+        self.assertEqual(self.queued[-1][:2], (AGENT_TOPIC, SPACE))
+
+    def test_a_question_shown_on_the_page_alone_waits_for_the_owner_and_their_words_answer_it(self):
+        token = "1122334455667788"
+        write_job(self.state, "web-op-ask", topic_id=AGENT_TOPIC, chat_id=SPACE, job_id=2, status="waiting_user",
+                  execution_status="waiting_user", delivery_ok=True, model="opus", message_id="web-op-ask", web_reply=PAGE)
+        # As a page's turn leaves its question (app/questions/question_display.py shown_on_page): no card's message id.
+        write_json(self.state / "questions" / f"{token}.json", {
+            "token": token, "job_id": 2, "job_key": "web-op-ask", "topic_id": AGENT_TOPIC, "chat_id": SPACE,
+            "request_id": "checkpoint-web-op-ask", "status": "pending", "display_pending": False,
+            "body_delivery_required": True, "body_delivery_confirmed": True, "blocking": True, "web_reply": PAGE,
+            WEB_ONLY: True, "created_at": time.time(),
+            "questions": [{"id": "q1", "header": "确认", "question": "继续吗？",
+                           "options": [{"label": "继续（推荐）", "description": "是"}, {"label": "停", "description": "否"}]}]})
+        self.sync.push_once(T0)
+        self.assertEqual([item["data"]["state"] for item in self.web.items("question") if item["key"] == token], ["open"])
+        self.assertEqual(self.item()["tone"], "waiting")
+        asks = next(item["data"] for item in self.web.items("settings") if item["key"] == web_sync.ASKS_KEY)
+        self.assertEqual(asks["waiting"], 1, "要你处理 counts it as the owner's chat's")
+        said = self.run_op("say", 940, text="继续")
+        self.assertEqual((said["state"], said["message"]), ("done", "已作为这道题的回答交给任务"))
+        self.assertEqual(self.queued, [], "an answer, not a turn queued behind the question it waits for")
+        self.assertEqual(self.app.answers[-1][:3], (AGENT_TOPIC, token, {"answer_0": "继续"}))
+        self.assertEqual(self.run_op("answer", 941, token=token, answers={"q1": "停"})["state"], "done")
+        # Words of that chat (a ``T<号>`` its plugin routes to the topic) neither answer it nor are refused for it.
+        from covey.app.clicks.interaction import asked_on_page
+
+        record = json.loads((self.state / "questions" / f"{token}.json").read_text(encoding="utf-8"))
+        self.assertTrue(asked_on_page(record, channel_ids.make_message_id("chat-im", ACCOUNT, "om_t2048")))
+        self.assertFalse(asked_on_page(record, "web-op-942"))
+        self.assertFalse(asked_on_page({**record, "web_reply": EXTERNAL}, channel_ids.make_message_id("chat-im", ACCOUNT, "x")))
+
+    def test_a_look_reads_every_chats_pins_once(self):
+        topic_pins.set_pin(self.state, SPACE, AGENT_TOPIC, True)
+        looker = self.sync.collector
+        with mock.patch.object(topic_pins, "by_chat", wraps=topic_pins.by_chat) as by_chat, \
+                mock.patch.object(topic_pins, "read", wraps=topic_pins.read) as read:
+            looker.look_inputs(self.state, CHAT)
+        self.assertEqual((by_chat.call_count, read.call_count), (1, 0))
+        self.assertIn(AGENT_TOPIC, looker.pinned)
+
     def test_it_is_pinned_and_renamed_in_its_own_chat_and_stays_while_pinned(self):
         self.sync.push_once(T0)
         self.assertEqual(self.run_op("topic_pin", 920, pinned=True)["state"], "done")
@@ -397,8 +587,14 @@ class OutsideTopicWebTest(WebCase):
         self.assertIn("pinned_at", self.item())
         self.assertEqual(self.run_op("topic_rename", 921, title="张三的数据")["state"], "done")
         self.assertEqual(topic_title(self.state, AGENT_TOPIC), "张三的数据")
+        pinned_at = topic_pins.read(self.state, SPACE)[AGENT_TOPIC]
         self.assertEqual(self.run_op("topic_pin", 922, pinned=False)["state"], "done")
-        self.assertNotIn(AGENT_TOPIC, web_sync.on_page(self.state, time.time()))
+        self.assertNotIn(AGENT_TOPIC, topic_pins.read(self.state, SPACE))
+        # Unpinned it stays on the page as fetched now, so its 撤销 still runs in its chat and pins it back where it was.
+        self.assertIn(AGENT_TOPIC, web_sync.fetched(self.state, time.time()))
+        self.assertEqual(self.sync.ops.chat_for(self.state, CHAT, "topic_pin", {"topic_key": AGENT_TOPIC, "payload": {}}), SPACE)
+        self.assertEqual(self.run_op("topic_pin", 923, pinned=True, at=pinned_at)["state"], "done")
+        self.assertEqual(topic_pins.read(self.state, SPACE)[AGENT_TOPIC], pinned_at)
         topic_pins.set_pin(self.state, CHAT, "f" * 32, True)
         self.assertNotIn("f" * 32, web_sync.on_page(self.state, time.time()), "the owner's own pins are read as ever")
 

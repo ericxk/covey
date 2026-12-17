@@ -221,6 +221,7 @@ class CheckpointQuestions:
                         ok = False
                     continue
                 if not self.runtime.access.feishu_deliverable(job.chat_id):
+                    self.questions.display.shown_on_page(ctx, record)
                     self.questions.display.commit_display(ctx, path, True)
                     continue
                 # A question with samples goes on a card of its own: the task card is no place for two or three cards.

@@ -196,7 +196,8 @@ def board(questions, jobs, seen, priority, now, since=0.0, relayed=None, *, read
 
 def rows_of(found, priority):
     """The board's rows of ``found`` (core/board_read.py Groups), ranked."""
-    rows = [entry(topic, "waiting", record["question_message_id"], record["created_at"], record)
+    # A question shown on the page alone has no card (core/waiting.py WEB_ONLY): its row pins nothing on Feishu.
+    rows = [entry(topic, "waiting", record.get("question_message_id") or "", record["created_at"], record)
             for topic, record in found.waiting.items()]
     # A task waiting for 开始 is 等我 as a question is (core/board_read.py starts): its launch card is the pin.
     rows += [entry(topic, "waiting", wait.card, wait.since, wait.record) for topic, wait in found.starting.items()]

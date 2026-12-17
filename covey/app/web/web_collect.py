@@ -1307,6 +1307,7 @@ class Collector:
         looked.look(state, chat, now, read, board=pins.laid())
         unseen = unseen_keys(looked.unseen, read.cells)
         asked = self.asked(state, chat, now, looked)
+        outside = self.outside_asking(state) if asked is not None else 0
         # A project's result behind its question or work first: the thread's ``board`` says result, which thread the project's 有结果 is
         # (the page names it on the project's row); a row of its own on the board, later, says more.
         board = board_groups([*looked.behind, *looked.rows], looked.dismissed, asked)
@@ -1327,7 +1328,11 @@ class Collector:
                     board[key] = ""
             self.unseen = unseen
             self.board = board
-            self.asks = dict(asked.counts()) if asked is not None else None
+            if asked is None:
+                self.asks = None
+            else:  # The 直答话题 opened outside the owner's chats the page keeps wait for them as the chat's do (v106).
+                counts = dict(asked.counts())
+                self.asks = {**counts, "waiting": counts.get("waiting", 0) + outside}
             self.board_due, self.shared.board_at = False, now
 
     def read_group_boards(self, state, now, *, unseen=None, board=None) -> None:
@@ -1458,16 +1463,28 @@ class Collector:
                 self.shared.chat_of.update(found)
         return set(found), marks
 
-    def outside_hot(self, state) -> tuple:
-        """(the 直答话题 opened outside the owner's chats the page keeps that run, ask or wait for 开始, their ``board_marks``): as
-        ``group_hot``, the three index queries in each one's own chat (data contract v106: the page goes on with them, so it follows
-        them as it follows the chat's), only for the chats of those topics and keeping only them (a plugin's chat has others)."""
+    def outside_chats(self) -> dict:
+        """{chat: the 直答话题 opened outside the owner's chats the page keeps in it} (``outside_of``, data contract v106)."""
         by_chat = {}
         for topic in self.fetched:
             if outside := self.outside_of(topic):
                 by_chat.setdefault(outside, set()).add(topic)
+        return by_chat
+
+    def outside_asking(self, state) -> int:
+        """How many of the 直答话题 opened outside the owner's chats the page keeps (``outside_chats``) have a question waiting for the
+        owner (core/board_read.py question_state asks_owner, one a topic as 等你 counts them): 要你处理's 等你 counts them too
+        (``read_board``, data contract v106), as it counts the chat's. The pending questions' index query in each one's chat."""
+        return len({row.get("topic_id") for outside, mine in self.outside_chats().items()
+                    for row in board_read.pending_questions(state, outside)
+                    if row.get("topic_id") in mine and board_read.question_state(state, row).asks_owner})
+
+    def outside_hot(self, state) -> tuple:
+        """(the 直答话题 opened outside the owner's chats the page keeps that run, ask or wait for 开始, their ``board_marks``): as
+        ``group_hot``, the three index queries in each one's own chat (data contract v106: the page goes on with them, so it follows
+        them as it follows the chat's), only for the chats of those topics and keeping only them (a plugin's chat has others)."""
         found, marks = set(), frozenset()
-        for outside, mine in sorted(by_chat.items()):
+        for outside, mine in sorted(self.outside_chats().items()):
             running = [row for row in board_read.running_jobs(state, outside) if row.get("topic_id") in mine]
             asking = [row for row in board_read.pending_questions(state, outside) if row.get("topic_id") in mine]
             starting = {topic: value for topic, value in board_read.starts(state, outside).items() if topic in mine}
@@ -1804,11 +1821,12 @@ class Collector:
         small file; without ``chat``, as the last look read them), its groups' and those of the 直答话题 opened outside it the page
         keeps, and which those are (core/web_sync.py on_page)."""
         if chat is not None:
-            self.fetched = web_sync.on_page(state, time.time())  # Before the pins: ``outside_of`` reads it.
-            self.pinned = topic_pins.read(state, chat)
+            every = topic_pins.by_chat(state)  # Every chat's 置顶, read once for the three below (``pins`` is app/panels/pins.py).
+            self.fetched = web_sync.on_page(state, time.time(), every)  # Before the pins: ``outside_of`` reads it.
+            self.pinned = dict(every.get(chat) or {})
             for group in self.scope:  # A group's topic is pinned under its group (Ops.run gives the op that chat).
-                self.pinned.update(topic_pins.read(state, group))
-            for each, theirs in topic_pins.by_chat(state).items():  # A 直答话题 opened outside: pinned in its own chat (v106).
+                self.pinned.update(every.get(group) or {})
+            for each, theirs in every.items():  # A 直答话题 opened outside: pinned in its own chat (v106).
                 if channel_ids.EXTERNAL_CHAT_ID.fullmatch(each):
                     self.pinned.update({topic: at for topic, at in theirs.items() if self.outside_of(topic) == each})
         revisits_on = revisits.enabled()

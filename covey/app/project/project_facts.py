@@ -79,7 +79,7 @@ def pending_question(state_dir, topic_ids):
             if not board_read.asks(row):  # As 等我 counts a question (core/board_read.py waits).
                 continue
             if best is None or (row.get("created_at") or 0) > (best[0] or 0):
-                best = (row.get("created_at"), topic, str(row["question_message_id"]))
+                best = (row.get("created_at"), topic, str(row.get("question_message_id") or ""))  #  shown on the page alone.
     return (best[1], best[2]) if best else ("", "")
 
 

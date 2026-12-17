@@ -61,7 +61,8 @@ class AskDraftTest(unittest.TestCase):
         self.messenger = SimpleNamespace(send_message=mock.Mock(return_value="om_line"))
         self.proxy = SimpleNamespace(topics=self.topics, messenger=self.messenger,
                                      voice=SimpleNamespace(key=lambda *parts: "-".join(parts)),
-                                     runtime=SimpleNamespace(log=lambda line: None))
+                                     runtime=SimpleNamespace(log=lambda line: None,
+                                                             access=SimpleNamespace(feishu_deliverable=lambda chat: True)))
         self.owner = OwnerSend(self.proxy)
         self.owner.publish = mock.Mock(return_value=True)
         self.checkpoint = self.state / "drafting.json"

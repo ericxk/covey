@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from covey.core import collab, projects as project_records, revisit_checks as checks, topic_first, turn_source
+from covey.core import agent_command, collab, projects as project_records, revisit_checks as checks, topic_first, turn_source
 from covey.core.butler import is_butler_topic
 from covey.core.memory_words import owner_chat
 from covey.core.topics import load_topic, retired_topic
@@ -27,6 +27,18 @@ def _proxy(state_dir, topic_id) -> bool:
         return True
 
 
+def _never_woken(state_dir, topic_id) -> bool:
+    """Whether nothing may wake the topic by itself: a 代答 one, or a 直答话题 opened in a chat of another channel
+    (core/agent_command.py outside_chat). A turn the web page starts on the latter keeps its reply on the page unless the owner
+    asked otherwise (data contract v106); a wake would know neither and answer that chat. True also when its topic.json
+    cannot be read: fail closed."""
+    try:
+        data = load_topic(Path(state_dir), topic_id)
+    except (OSError, ValueError):
+        return True
+    return bool(data.get("proxy")) or bool(agent_command.outside_chat(data))
+
+
 def _is_butler_or_lead(state_dir, topic_id, chat_id) -> bool:
     """Whether ``topic_id`` is the butler's family or a project's lead, even in a CLI process without configure_state."""
     if is_butler_topic(topic_id, chat_id):
@@ -40,12 +52,13 @@ def _is_butler_or_lead(state_dir, topic_id, chat_id) -> bool:
 
 
 def ordinary(state_dir, topic_id, chat_id) -> bool:
-    """Whether a topic is an ordinary one: not the butler's family (its leads too), not a project's, not 代答's,
-    not a 协作 咨询通道. Who may ask for a revisit is ``may_revisit``; app/panels/schedules.py's 周期任务 go by this one."""
+    """Whether a topic is an ordinary one: not the butler's family (its leads too), not a project's, not 代答's, not a 直答话题
+    opened in another channel's chat (``_never_woken``), not a 协作 咨询通道. Who may ask for a revisit is ``may_revisit``;
+    app/panels/schedules.py's 周期任务 go by this one."""
     if (not topic_id or collab.is_channel(topic_id) or _is_butler_or_lead(state_dir, topic_id, chat_id)
             or project_records.topic_project(state_dir, topic_id) is not None):
         return False
-    return not _proxy(state_dir, topic_id)
+    return not _never_woken(state_dir, topic_id)
 
 
 def may_revisit_member(state_dir, topic_id, chat_id) -> bool:
@@ -54,7 +67,8 @@ def may_revisit_member(state_dir, topic_id, chat_id) -> bool:
             or _is_butler_or_lead(state_dir, topic_id, chat_id)):
         return False
     found = project_records.topic_project(state_dir, topic_id)
-    return found is not None and getattr(found, "role", None) == project_records.MEMBER and not _proxy(state_dir, topic_id)
+    return (found is not None and getattr(found, "role", None) == project_records.MEMBER
+            and not _never_woken(state_dir, topic_id))
 
 
 def may_revisit(state_dir, topic_id, chat_id) -> bool:

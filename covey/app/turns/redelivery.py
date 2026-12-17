@@ -298,6 +298,8 @@ class Redelivery:
                 return QUESTION_STOPPED_UNSAID
             target_chat = owner_chat
             target_ctx = dataclasses.replace(delivery_ctx, reply_to_message_id="")
+        elif not self.runtime.access.feishu_deliverable(chat_id):
+            return QUESTION_STOPPED_UNSAID  # A chat no Feishu message goes to: the task's line on the page says it.
         said = self.messenger.reply(target_ctx, target_chat, QUESTION_STOPPED.format(question=asked or QUESTION_UNREAD),
                                     key, voice=self.voice)
         return QUESTION_STOPPED_REPLY if said else QUESTION_STOPPED_UNSAID
@@ -341,6 +343,8 @@ class Redelivery:
                         key("redeliver", plain_text), kind="answer",
                     )
                     display_only_sent = bool(sent and visible != text)
+            elif not self.runtime.access.feishu_deliverable(chat_id):
+                sent = True  # A chat no Feishu message goes to (a deployment without Feishu): the saved reply is on the page.
             else:
                 if self.cards.exceeds_stream_card_limit(visible):
                     sent = self.artifacts.send_result_file(delivery_ctx, saved_job, text)

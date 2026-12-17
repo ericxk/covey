@@ -556,11 +556,13 @@ class Ops:
         resolved_room = self._resolve_target_room(state, chat, payload)
         if resolved_room is not None:
             topic = resolved_room
+        # Only that topic hears it: chat_for checked it alone, so neither a collaboration nor the one picked (``aimed``) may move the
+        # words, and with them the reply's way out, to another topic of that chat (one not fetched, a 代答 one).
+        if web_reply and (self.collaborating(topic, payload) or any(key != topic for key in self.picked(payload))):
+            raise ValueError("插件会话里开的直答话题不能拉别人一起协作，也不能转给别的话题，直接对它说")
         if self.collaborating(topic, payload):
-            if web_reply:
-                raise ValueError("插件会话里开的直答话题不能拉别人一起协作，直接对它说")
             return self.say_collab(state, chat, {**row, "topic_key": topic}, payload)
-        if resolved_room is None:
+        if resolved_room is None and not web_reply:
             topic = self.aimed(topic, payload)
         if is_butler_root_or_track(topic, chat):
             return self.tell_butler(chat, row, self.attach(state, butler_topic_id(chat), text, files, reuse_ids=reuse_ids))
@@ -600,7 +602,7 @@ class Ops:
             self.runtime.jobs.topic_jobs(topic, chat), steering.steer_stage)
         steers = delivery != "queue" and live is not None and steering.steer_stage(live) != "paused"
         # Words whose reply goes elsewhere than the running task's (kept on the page, or sent back to that chat) are a turn of
-        # their own after it: merged in, the owner's words would go out with an answer he kept on the page, or his answer stay on it.
+        # their own after it: merged in, the owner's words would go out with an answer they kept on the page, or their answer stay on it.
         apart = steers and bool(web_reply) and (agent_command.web_reply(live) == agent_command.PAGE) != (web_reply == agent_command.PAGE)
         steers = steers and not apart
         # Words that will be a turn of their own are checked before anything is done for them: a turn the topic's model
@@ -1161,6 +1163,11 @@ class Ops:
                 raise ValueError("管家和负责人的对话不用置顶，在侧栏顶上和专项里")
             if data.get("proxy") or data.get("retired") == "desk":
                 raise ValueError("这个话题不能置顶")
+        elif (channel_ids.EXTERNAL_CHAT_ID.fullmatch(chat)
+              and agent_command.outside_chat(read_object(topic_file(state, topic))) == chat):
+            # A 直答话题 opened outside (v106) the page may keep by its pin alone, its fetch run out: noted as fetched now, it stays
+            # on the page and in its chat for the op (chat_for), so its 撤销 pins it back.
+            web_sync.fetch(state, topic, time.time())
         changed = topic_pins.set_pin(state, chat, topic, pinned, at=payload.get("at"))
         if pinned:
             return "已置顶" if changed else "已经置顶了"

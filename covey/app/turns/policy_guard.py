@@ -6,6 +6,7 @@ health}. No model or Feishu call in adapters. Intent and delivery are durable;
 only the Bridge writes the card, after the task runner has stopped.
 """
 import copy
+import dataclasses
 import hashlib
 import json
 from pathlib import Path
@@ -297,8 +298,20 @@ def finish(gateway, ctx, path):
     body, send_key = notice_send(intent, worded(record.get('final_text') or text, record),
                                  owner.voice.key('policy-stop', key))
     intent.update(notice_text=body, notice_key=send_key)
-    sent = owner.messenger.reply(target, record['chat_id'], body, send_key, voice=owner.voice)
-    failure = last_failure()
+    from covey.app.channels.plain_presenter import is_external_channel, is_isolated_external, private_owner_chat
+    isolated = is_isolated_external(gateway.runtime, record, target)
+    notice_chat, notice_ctx = record['chat_id'], target
+    if isolated:  # Someone else's chat: the stop is the owner's alone, in their private chat.
+        notice_chat, notice_ctx = private_owner_chat(gateway.runtime), dataclasses.replace(target, reply_to_message_id='')
+    elif not gateway.runtime.access.feishu_deliverable(notice_chat):
+        notice_chat = ''
+    if notice_chat:
+        sent = owner.messenger.reply(notice_ctx, notice_chat, body, send_key, voice=owner.voice)
+        failure = last_failure()
+    else:
+        # No Feishu chat to tell it in: the web page shows the stop from the record. Another channel's own chat keeps it
+        # undelivered, for 重新投递 to send it that channel's way (app/turns/redelivery.py).
+        sent, failure = isolated or not is_external_channel(record, target), None
     intent['notice_ambiguous'] = bool(getattr(failure, 'ambiguous', False))
     intent['attempts'] += 1
     intent['notice'] = 'sent' if sent else ('pending' if failure and failure.retryable and intent['attempts'] < 12 else 'paused')

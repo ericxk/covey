@@ -251,7 +251,8 @@ def _after_turn(gateway, app, job, ctx, now):
         return True
     runtime.log(f"worker failover did not go on job=#{record.get('job_id')}: {said}")
     moved = topics.target(state, record["topic_id"], str(record.get("chat_id") or ""))
-    if moved is not None and pool_rules.status(moved[2]) is not None:
+    if (moved is not None and pool_rules.status(moved[2]) is not None
+            and runtime.access.feishu_deliverable(str(record.get("chat_id") or ""))):  # Else the page shows the switch.
         # Switched by itself and nothing queued: the topic says so, as a click's answer would (``WorkerFailover.carry``).
         moved[0].messenger.reply(moved[1], record["chat_id"], said, moved[0].key("worker-backup", record["key"]),
                                  voice=moved[0].voice)

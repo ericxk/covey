@@ -23,7 +23,7 @@ from covey.core.deliveries import (QUEUED_STEER, REQUEUE, delivery_path, deliver
                                    shown_preview, topic_steer, update_delivery)
 from covey.cards.steer_form import closed_card, latest_request
 from covey.core.jobs import upsert_job_record, find_job_record
-from covey.core import background, timing
+from covey.core import agent_command, background, timing
 from covey.core.butler import traits_of
 from covey.core import gates
 from covey.core.harness import backend_capabilities
@@ -232,7 +232,9 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                      **({"sender_id": queued.sender_id} if auto and getattr(queued, "sender_id", "") else {}),
                      **({"top": queued.top_message} if getattr(queued, "top_message", "") else {}),
                      # Its 轮次来源, should it run as a turn of its own again (WAVE12 C1; the requeue reads it from W2-B).
-                     **({"source": dict(queued.turn_source)} if getattr(queued, "turn_source", None) else {})}
+                     **({"source": dict(queued.turn_source)} if getattr(queued, "turn_source", None) else {}),
+                     # Where its reply goes, a page's turn on a 直答话题 opened outside (data contract v106).
+                     **({agent_command.WEB_REPLY: agent_command.web_reply(queued)} if agent_command.web_reply(queued) else {})}
             try:
                 saved = self.deliver_steer(
                     ctx, target, sent, delivery_id, record_history=False,
@@ -787,8 +789,9 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         return queued
 
     def _tell_handed_requeue_issue(self, ctx, chat, record, uncertain: bool = False) -> None:
-        """Notify a topic thread when a cardless handed/web supplement could not be auto-requeued."""
-        if not chat or not getattr(ctx, "reply_to_message_id", ""):
+        """Notify a topic thread when a cardless handed/web supplement could not be auto-requeued. Not in a chat no Feishu message
+        goes to (the web page's alone, a 直答话题 opened outside, data contract v106): its record says it there."""
+        if not chat or not getattr(ctx, "reply_to_message_id", "") or not self.runtime.access.feishu_deliverable(chat):
             return
         preview = " ".join(shown_preview(record).split())
         preview = preview[:40] + ("…" if len(preview) > 40 else "")
@@ -822,8 +825,9 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
 
     def tell_requeue_unsure(self, ctx, chat, mid):
         """A lost supplement whose queuing raised may be a turn of its own already: never queued again (rule 6), so
-        the owner hears it once under the message, as one the turn may have taken (app/butler/butler.py)."""
-        if not mid or not chat:
+        the owner hears it once under the message, as one the turn may have taken (app/butler/butler.py). Not in a chat no Feishu
+        message goes to: its record says it there."""
+        if not mid or not chat or not self.runtime.access.feishu_deliverable(chat):
             return
         try:
             self.messenger.reply(dataclasses.replace(ctx, reply_to_message_id=normalize_reply_target(mid)), chat,
@@ -835,8 +839,9 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
     def tell_topic_lost(self, ctx, job, record):
         """A topic's supplement with no receipt card that its turn did not take and that is not queued again (words handed
         before W2-B, the owner's stop, one that may have arrived: rule 6): said in a line in the topic's thread, never sent
-        again by itself. A topic with no thread of its own (a project's lead) says nothing: its card lists them."""
-        if not traits_of(job).has_thread:
+        again by itself. A topic with no thread of its own (a project's lead) says nothing: its card lists them; nor one in a chat no
+        Feishu message goes to (the web page's alone, a 直答话题 opened outside, data contract v106): its record says it there."""
+        if not traits_of(job).has_thread or not self.runtime.access.feishu_deliverable(job.chat_id):
             return
         preview = " ".join(shown_preview(record).split())
         preview = preview[:40] + ("…" if len(preview) > 40 else "")

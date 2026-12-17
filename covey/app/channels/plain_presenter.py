@@ -548,12 +548,12 @@ def external_session_meta(
 
 def is_isolated_external(runtime: Any, target_obj: Any = None, ctx: Any = None) -> bool:
     """Return True when ``target_obj``/``ctx`` belongs to an isolated external channel conversation. A turn the web page
-    started whose reply goes back to that chat (core/agent_command.py EXTERNAL) always does, whatever the session: only its
-    finished answer goes there, its failure, stop or question to the owner alone. One whose reply stays on the page never
-    does (it is not delivered there at all, ``is_external_channel``)."""
-    found = agent_command.web_reply(target_obj)
-    if found:
-        return found == agent_command.EXTERNAL
+    started whose reply goes back to that chat (core/agent_command.py EXTERNAL) is as that chat's own turns are, by its session
+    (``isolated``: someone else's chat, only the finished answer goes there; the owner's own, ``audience`` self, everything
+    does), as its rules are (app/turns/runs.py is_external_agent). One whose reply stays on the page never is (it is not
+    delivered there at all, ``is_external_channel``)."""
+    if agent_command.web_reply(target_obj) == agent_command.PAGE:
+        return False
     meta = external_session_meta(getattr(ctx, "state_dir", None), target_obj, ctx, runtime)
     return bool(meta.get("isolated"))
 
@@ -695,8 +695,10 @@ def resolve_plain_channel(
         if not account:
             account = cached_acct
     reply_to = _read_attr(target_obj, "reply_to_message_id") or _read_attr(ctx, "reply_to_message_id")
-    if channel_ids.WEB_MESSAGE_ID.fullmatch(reply_to):
-        reply_to = ""  # The web page's words (a turn it started): no message of the plugin's chat to quote; sent as a new one.
+    if agent_command.web_reply(target_obj) or channel_ids.WEB_MESSAGE_ID.fullmatch(reply_to):
+        # The web page's words (a turn it started): no message of the plugin's chat to quote, sent as a new one. Checked on the
+        # turn too: a result sent again later (core/topics.py resolve_reply_target) quotes the topic's first message instead.
+        reply_to = ""
     target = ChannelTarget(
         channel=channel_id,
         account_id=account,

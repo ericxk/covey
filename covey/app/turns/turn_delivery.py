@@ -548,7 +548,8 @@ class TurnDelivery(AnswerParts, QuietDelivery):
                                   else f"问题卡发送失败；{retry_hint()} 可重新投递")
                 # If exact-question de-duplication assumed a form, restore the original
                 # text when that form fails. The sole question must remain accessible.
-                if question_omitted and turn.final_text.strip():
+                # Through Feishu only: a chat no Feishu message goes to keeps the original on the page (and in another channel's).
+                if question_omitted and turn.final_text.strip() and not (self.web_only or self.external_channel):
                     def paint():
                         original_card = cards.render_stream_final(job, turn.final_text, status="failed")
                         return bool(job.progress and not cards.exceeds_stream_card_limit(original_card)
@@ -567,7 +568,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
                             self.runtime, ctx, job, failed_line,
                             f"{prefix}-question-delivery-failed-{job.message_id}", kind="note",
                         )
-                    else:
+                    elif not self.web_only:  # On the page alone: its task says so.
                         send_text(self.top_ctx() if self.bare() else ctx, job.chat_id, failed_line,
                                   f"{prefix}-question-delivery-failed-{job.message_id}")
                 except Exception as exc:

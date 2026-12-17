@@ -264,7 +264,8 @@ def waits(state, chat, now, off=()) -> Waits:
                 and at > (found[topic].since if topic in found else -1)):
             # Its copy at the private chat's top level when it has one (app/questions/question_display.py mirror), else its card.
             found[topic] = Wait(topic, "question", row, float(at),
-                                str(row.get("mirror_message_id") or row["question_message_id"]))
+                                # One shown on the page alone has no card (core/waiting.py WEB_ONLY).
+                                str(row["mirror_message_id"] if row.get("mirror_message_id") else row.get("question_message_id") or ""))
     for topic, wait in starts(state, chat).items():
         if topic not in found and topic not in off:
             found[topic] = wait

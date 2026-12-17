@@ -39,7 +39,7 @@ from covey.core.locks import resource_lock
 from covey.cards.pages import fits
 from covey.cards.question_cards import (BY_LINE, OTHERS, SET_ASIDE, WEB_URL, answer_notice_card, mirror_fit, output_pages,
                                         question_card, question_element, triage_element)
-from covey.core import butler, by_line, memory_words, night_auto_advance, placement, triage, web_sync
+from covey.core import butler, by_line, memory_words, night_auto_advance, placement, triage, waiting, web_sync
 from covey.core.turn_source import PARTY_OWNER
 from covey.core.jobs import find_job_record, job_field, job_key
 from covey.core.state import read_object, write_private_text
@@ -191,6 +191,16 @@ class QuestionDisplay:
         if shown and (record.get("status") != "pending" or moved):
             self.questions.paint_question_state(ctx, record)
         return record
+
+    def shown_on_page(self, ctx, record) -> bool:
+        """The question shown on the web workbench alone: no Feishu card goes to its chat or to the owner (a deployment without
+        Feishu, a 直答话题 opened in another channel's chat whose reply stays on the page). Its record says so (core/waiting.py
+        WEB_ONLY), read as a card's message id is: without it the question waited for no one and held the topic's queue. True."""
+        record[waiting.WEB_ONLY] = True
+        path = ctx.state_dir / "questions" / (record["token"] + ".json")
+        if path.exists():
+            update_question(path, lambda current: {**current, waiting.WEB_ONLY: True})
+        return True
 
     def with_others(self, ctx, record):
         """``record`` with what else waits for the owner (``OTHERS``, never saved) once he has settled it himself (an
@@ -645,7 +655,7 @@ class QuestionDisplay:
         """
         owner_chat = private_owner_chat(self.runtime)
         if not owner_chat:
-            return True
+            return self.shown_on_page(ctx, record)
         heading = external_source_heading(ctx.state_dir, str(record.get("topic_id") or ""))
         lead = f"来源：{heading}（仅私密发给你本人确认，不会发到原外部会话）"
         draft = self._private_draft_text(ctx, record, job=job)
@@ -657,9 +667,9 @@ class QuestionDisplay:
                  "mirror_state": "at_top", "mirror_output": full_output}
         if draft and (len(full_output.encode("utf-8")) > MIRROR_OUTPUT_BYTES or not top_fit(top_ctx, probe).whole):
             paged = output_pages(full_output, label)
-            for idx, page in enumerate(paged.cards):
+            for idx, page in enumerate(paged.pages):
                 self.messenger.publish_card(
-                    top_ctx, owner_chat, f"ext-question-out-{record['token']}-{idx}", page,
+                    top_ctx, owner_chat, f"ext-question-out-{record['token']}-{idx}", page.card,
                     voice=self.voice, about=CardAbout("外部话题草稿", quiet=True),
                 )
             card_output = lead

@@ -232,6 +232,10 @@ class TurnImages:
                     batch[top_index] = dataclasses.replace(batch[top_index], more=throttled_count)
             if files is not None:
                 self._persist_record({shown_images.RECORD: files})
+            if batch and self.access is not None and not self.access.feishu_deliverable(chat):
+                # A chat no Feishu message goes to (the web page's alone, another channel's): the page shows them (``files``).
+                self.log(f"turn images on the page alone job=#{self.job.job_id}: {len(batch)}")
+                batch = []
             if batch:
                 background.start(background.CARD_UPDATES, self._send_batch, batch)
         except Exception as exc:  # noqa: BLE001 - the turn goes on; its 产物 still list the file

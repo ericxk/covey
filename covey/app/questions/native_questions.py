@@ -293,7 +293,7 @@ class NativeQuestions:
                     # own stable card; activity and process pages stay live.
                     shown = bool(self.questions.publish_question_card(ctx, record, visible=visible))
                 else:
-                    shown = True
+                    shown = self.questions.display.shown_on_page(ctx, record)
                 record = self.questions.display.commit_display(ctx, path, shown and not job.cancel_event.is_set())
                 upsert_job_record(ctx.state_dir, job.message_id, question_delivery_ok=not record["display_pending"])
             return
@@ -311,6 +311,8 @@ class NativeQuestions:
             drawn = question_dedup.drawn(record)
             if not self.cards.set_task_element(ctx, job, question_element(memory_words.question_view(drawn, ctx.state_dir))):
                 self.questions.publish_question_card(ctx, record, **({"visible": drawn} if drawn is not record else {}))
+        elif not record.get("display_pending"):  # A form shown after the result is marked as that result goes out.
+            self.questions.display.shown_on_page(ctx, record)
         if record["blocking"] and rpc is not None and not getattr(rpc, "native_blocking_questions", False):
             rpc.wait_for_answer("\n".join(q["question"] for q in record["questions"]))
 
@@ -364,7 +366,7 @@ class NativeQuestions:
                     elif is_external_channel(job, ctx) or is_external_channel(record, ctx):
                         shown = bool(self.questions.display.publish_plain(ctx, record, visible=visible))
                     elif not self.runtime.access.feishu_deliverable(job.chat_id):
-                        shown = True  # The page's alone (a chat no card goes to): it reads the record.
+                        shown = self.questions.display.shown_on_page(ctx, record)  # A chat no card goes to: the page reads the record.
                     else:
                         shown = bool(self.questions.publish_question_card(ctx, record, visible=visible))
                     if not shown or job.cancel_event.is_set():

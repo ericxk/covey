@@ -163,7 +163,7 @@ CATALOG_FROM = 103
 # A group the bot has left (``chat.left``): only local read/organization ops stay allowed on the page.
 LEFT_GROUP_OPS = ("seen", "dismiss", "topic_pin", "topic_rename", "steps_fetch", "share_doc", "note_op", "artifact_fetch")
 # What the page may do on a 直答话题 a channel plugin opened outside the owner's own chats (core/agent_command.py outside_chat), in
-# that chat (app/web/web_ops.py chat_for): all it does on a topic of his own (data contract v106), save moving it into a project
+# that chat (app/web/web_ops.py chat_for): all it does on a topic of their own (data contract v106), save moving it into a project
 # (``topic_move``) and asking several at once (a ``say`` with ``to``). A ``say`` there is a turn of its own whose reply stays on the
 # page unless it says ``reply_external`` (core/agent_command.py WEB_REPLY).
 OUTSIDE_TOPIC_OPS = ("topic_fetch", "seen", "steps_fetch", "artifact_fetch", "stop", "say", "answer", "switch", "recover",
@@ -698,19 +698,21 @@ def fetched_path(state_dir) -> Path:
 
 def fetched(state_dir, now) -> dict:
     """{topic_id: at} of the old topics the page fetched back within FETCH_DAYS of ``now``; {} when none or the file cannot be read."""
-    found = read_object(fetched_path(state_dir)) if state_dir else {}
+    found = file_cache.read_object_cached(fetched_path(state_dir), copy_result=False) if state_dir else {}  # Read only: no copy.
     return {topic: float(at) for topic, at in found.items()
             if isinstance(topic, str) and topic and isinstance(at, (int, float)) and not isinstance(at, bool)
             and at >= now - FETCH_DAYS * 86400}
 
 
-def on_page(state_dir, now) -> dict:
+def on_page(state_dir, now, pins=None) -> dict:
     """{topic_id: at} of the topics the page keeps whatever their age beside the owner's pinned ones: those it fetched back
     (``fetched``) and those pinned in a chat that is no chat of the owner's nor a group's, a 直答话题 opened outside them (data
     contract v106: pinned there, as every operation on it runs there, app/web/web_ops.py chat_for), kept while pinned. Whoever
-    reads them checks what each is (core/agent_command.py outside_chat)."""
-    pinned = {topic: at for chat, pins in topic_pins.by_chat(state_dir).items() if channel_ids.EXTERNAL_CHAT_ID.fullmatch(chat)
-              for topic, at in pins.items()}
+    reads them checks what each is (core/agent_command.py outside_chat). ``pins``: core/topic_pins.py by_chat when the caller
+    read it already (the page's look, which reads the chat's own from it too)."""
+    pins = topic_pins.by_chat(state_dir) if pins is None else pins
+    pinned = {topic: at for chat, theirs in pins.items() if channel_ids.EXTERNAL_CHAT_ID.fullmatch(chat)
+              for topic, at in theirs.items()}
     return {**pinned, **fetched(state_dir, now)}
 
 

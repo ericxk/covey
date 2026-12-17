@@ -214,7 +214,7 @@ class Runs:
         is_lead = self.lead_turn(ctx, job)
         is_butler = self.slim(ctx, job) and not is_lead
         ext_meta = external_session_meta(ctx.state_dir, job, ctx, getattr(self, "runtime", None))
-        # A turn the web page started whose reply stays on the page is the owner's alone: his own rules, as in his chat. One
+        # A turn the web page started whose reply stays on the page is the owner's alone: their own rules, as in their chat. One
         # whose reply goes back keeps the topic's (the same text as its own turns, one cacheable prefix).
         is_external_agent = (bool(ext_meta.get("isolated")) and not is_lead and not is_butler and not proxy_topic(ctx)
                              and agent_command.web_reply(job) != agent_command.PAGE)

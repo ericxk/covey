@@ -103,6 +103,11 @@ class BrowserWaits:
 
     def tell(self, request: dict) -> None:
         """The message of one request: the page's picture with the line, or the line alone. Never raises."""
+        access = self.images.access
+        if access is not None and not access.feishu_deliverable(str(self.job.chat_id or "")):
+            # A chat no Feishu message goes to (the web page's alone, another channel's): the page's 网页签 shows the request.
+            self.log(f"browser wait on the page alone job=#{self.job.job_id} request={request['id']}")
+            return
         note = words(request, self.topic)
         path = self.snap(request["id"])
         try:

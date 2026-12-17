@@ -16,6 +16,7 @@ import math
 import time
 from pathlib import Path
 
+from covey.core import file_cache
 from covey.core.locks import resource_lock
 from covey.core.state import Unreadable, read_for_write, read_object, write_json
 from covey.core.topics import topic_file
@@ -51,15 +52,16 @@ def read(state_dir, chat) -> dict:
     """{topic_id: at} of ``chat``'s pinned topics, the earliest pinned first; {} when there are none or the file cannot be read."""
     if not state_dir or not chat:
         return {}
-    pins = _chat_pins(read_object(path(state_dir)), chat)
+    pins = _chat_pins(file_cache.read_object_cached(path(state_dir), copy_result=False), chat)  # Read only: no copy.
     return dict(sorted(pins.items(), key=lambda item: (item[1], item[0])))
 
 
 def by_chat(state_dir) -> dict:
-    """{chat_id: {topic_id: at}} of every chat's pinned topics (one read); {} when there are none or the file cannot be read."""
+    """{chat_id: {topic_id: at}} of every chat's pinned topics (one read, kept parsed while the file is unchanged: the page's
+    quick look reads it every second); {} when there are none or the file cannot be read."""
     if not state_dir:
         return {}
-    record = read_object(path(state_dir))
+    record = file_cache.read_object_cached(path(state_dir), copy_result=False)
     chats = record.get("chats") if isinstance(record.get("chats"), dict) else {}
     return {chat: pins for chat in chats if isinstance(chat, str) and (pins := _chat_pins(record, chat))}
 

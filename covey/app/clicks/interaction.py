@@ -8,7 +8,7 @@ from pathlib import Path
 from covey.app import butler_reactions
 from covey.app.turns import policy_guard
 from covey.app.project import triage as triage_flow
-from covey.core import background, inbound_ledger, timing, triage
+from covey.core import agent_command, background, inbound_ledger, timing, triage, web_sync
 from covey.core.loop_guard import LoopGuard
 from covey.core.butler_tool_specs import ALL_NAMES, BUTLER_PROJECT_NAMES, PROJECT_NAMES
 from covey.core import gates
@@ -172,6 +172,13 @@ def card_messages(state_dir, record) -> set:
     except (OSError, ValueError):
         pass
     return found - {""}
+
+def asked_on_page(record, mid) -> bool:
+    """Whether question ``record`` was asked on the web page alone by a page's turn on a 直答话题 opened outside (data contract
+    v106, core/agent_command.py PAGE) and ``mid`` is no words from the page: the words of that chat (a ``T<号>`` its plugin
+    routes to the topic) neither answer it nor are refused for it, they are a turn of their own."""
+    return agent_command.web_reply(record) == agent_command.PAGE and not web_sync.is_web_message(mid)
+
 
 class Interaction:
     """One Harness's topic interaction while a task runs or waits: the backend's structured
@@ -402,8 +409,8 @@ class Interaction:
         timing.mark("cmd_questions")
         undelivered = self.questions.undelivered_checkpoint_jobs(ctx, chat)
         timing.mark("cmd_undelivered")
-        withheld = [row for _, row in rows if row.get("display_pending") or (row.get("body_delivery_required")
-                    and not self.questions.checkpoint_result_delivered(ctx, row))]
+        withheld = [row for _, row in rows if not asked_on_page(row, mid) and (row.get("display_pending") or (
+                    row.get("body_delivery_required") and not self.questions.checkpoint_result_delivered(ctx, row)))]
         if note_only and not undelivered and withheld and all(triage.held(row) for row in withheld):
             # Words of an agent's for a topic whose question the project's lead holds (never shown to the owner, by design:
             # the triage): held for its answer, the lead's or the owner's (P1-7: it was refused as a card not delivered and
@@ -453,7 +460,7 @@ class Interaction:
         timing.mark("cmd_capabilities")
         if not (gates.allows(capabilities, gates.QUESTIONS, ctx) or gates.allows(capabilities, gates.STEER, ctx)):
             return False
-        pending = self.questions.pending_questions(ctx, chat)
+        pending = [row for row in self.questions.pending_questions(ctx, chat) if not asked_on_page(row, mid)]
         timing.mark("cmd_pending")
         blocking = pending
         if pending and top_level:

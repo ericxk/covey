@@ -56,7 +56,7 @@ from covey.app.proxy.proxy_send import available
 from covey.cards.owner_send import (ASK, ASK_FIELD, ASK_LABEL, DROP, PICK, PICKS, SEND, TEXT_FIELD, editable,
                                     owner_send_card, top_card)
 from covey.core import owner_send as records
-from covey.core import turn_source
+from covey.core import agent_command, turn_source
 from covey.core.butler import is_butler_topic
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import context_for_job, find_job_record
@@ -283,6 +283,8 @@ class OwnerSend:
                 if is_isolated_external(self.proxy.runtime, record, jctx):
                     target_chat = private_owner_chat(self.proxy.runtime)
                     reply_to = ""
+                elif not self.proxy.runtime.access.feishu_deliverable(target_chat):
+                    target_chat = ""  # A chat no Feishu message goes to (the web page's alone, another channel's): nothing said.
                 if target_chat:
                     self.proxy.messenger.send_message(jctx.profile, target_chat, OFF,
                                                       self.proxy.voice.key("owner-send-off", record.get("key") or ""),
@@ -372,7 +374,9 @@ class OwnerSend:
                       "topic_id": topic, "chat_id": str(job_record.get("chat_id") or ""),
                       "reply_to": ctx.reply_to_message_id, "to": draft["to"], "text": draft["text"], "why": draft["why"],
                       "topic_label": topic_label(Path(state_dir), topic) if topic else "", "created_at": now,
-                      "updated_at": now, "history": [["drafted", now, ""]], **ch_fields}
+                      "updated_at": now, "history": [["drafted", now, ""]], **ch_fields,
+                      # A page's turn on a 直答话题 opened outside (data contract v106): 先问一句 goes on the way that turn went.
+                      **({agent_command.WEB_REPLY: agent_command.web_reply(job_record)} if agent_command.web_reply(job_record) else {})}
             records.write(state_dir, record)
         record = records.read(state_dir, draft_id)
         for older in records.topic_records(state_dir, topic):
@@ -387,7 +391,11 @@ class OwnerSend:
         owner_chat = private_owner_chat(self.proxy.runtime) if isolated else ""
         plain_route = None if isolated else resolve_plain_channel(self.proxy.runtime, job_record, ctx)
         use_plain = (not isolated) and (plain_route is not None or bool(is_external_channel(job_record, ctx)))
-        private_web_only = isolated and not owner_chat
+        # Kept for the web page alone, no Feishu call: an isolated turn with no private chat to send it to, or a chat no card goes
+        # to (a deployment without Feishu; a page's turn on a 直答话题 opened in another channel's chat whose reply stays on the
+        # page, data contract v106, whose card went to that chat's id and failed).
+        private_web_only = not owner_chat and not use_plain and (
+            isolated or not self.proxy.runtime.access.feishu_deliverable(str(job_record.get("chat_id") or "")))
         with self.lock(ctx, draft_id):
             record = {**records.read(state_dir, draft_id), "recipient": recipient, "candidates": candidates,
                       "reason": reason, "to_label": recipient.get("name") or draft["to"].get("name") or ""}
@@ -852,7 +860,8 @@ class OwnerSend:
         drafted = find_job_record(ctx.state_dir, str(record.get("job_key") or "")) or {}
         prior = read_checkpoint(Path(drafted["checkpoint_path"])) if drafted.get("checkpoint_path") else None
         job = app.questions.queue_ask(target, chat, words, ask_message(record, words), ask_id(record["id"], event_id),
-                                      title=ask_title(words), prior=prior, sender=sender)
+                                      title=ask_title(words), prior=prior, sender=sender,
+                                      web_reply=agent_command.web_reply(record))
         self.proxy.runtime.log(f"owner send asked draft={record['id'][:8]} job=#{getattr(job, 'job_id', None)}")
         return job
 
@@ -875,6 +884,8 @@ class OwnerSend:
                     delivery_key=f"owner-send-tell:{record['id']}:{key}", text=words, kind="note",
                 )
                 return
+            if not self.proxy.runtime.access.feishu_deliverable(record["chat_id"]):
+                return  # The web page's draft: it shows what came of it.
             self.proxy.messenger.send_message(ctx.profile, record["chat_id"], words,
                                               self.proxy.voice.key("owner-send-tell", f"{record['id']}-{key}"),
                                               voice=self.proxy.voice, reply_to_message_id=record.get("reply_to") or "")
@@ -961,6 +972,8 @@ class OwnerSend:
                     delivery_key=f"owner-send-said:{record['id']}:{len(record['history'])}", text=words, kind="note",
                 )
                 return
+            if not self.proxy.runtime.access.feishu_deliverable(record["chat_id"]):
+                return  # The web page's draft: it shows what came of it.
             self.proxy.messenger.send_message(ctx.profile, record["chat_id"], words,
                                               self.proxy.voice.key("owner-send-said", f"{record['id']}-{len(record['history'])}"),
                                               voice=self.proxy.voice, reply_to_message_id=record.get("reply_to") or "")

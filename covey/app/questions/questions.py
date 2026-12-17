@@ -665,19 +665,20 @@ class Questions:
     def show_answer_notice(self, ctx, chat, token, text, mid):
         return self.display.show_answer_notice(ctx, chat, token, text, mid)
 
-    def queue_ask(self, ctx, chat, shown, text, message_id, *, title="", prior=None, sender=""):
+    def queue_ask(self, ctx, chat, shown, text, message_id, *, title="", prior=None, sender="", web_reply=""):
         """A 先问一句 in ctx's topic, from a 代发草稿 card (app/proxy/owner_send.py): ``text`` (what the model
         reads; ``shown`` the owner's words, which its card shows) written to the topic's history, then queued the way a
         message of the topic is (app/submission.py enqueue_chat_job with ``steer``): into the task the topic runs, as
         a supplement, when it takes one, else as the topic's next turn. ``message_id`` starts with ASK_PREFIX, so the
         turn does not take the task that waits for an answer for one that went on (app/clicks/task_controls.py). ``prior``: the
-        checkpoint it goes on from. The job, or None when it was not queued (the topic was told why, and its history has
-        no line of it)."""
+        checkpoint it goes on from. ``web_reply``: the drafting turn's, when the web page started it on a 直答话题 opened outside
+        (data contract v106): the ask's reply goes where that turn's went. The job, or None when it was not queued (the topic was
+        told why, and its history has no line of it)."""
         if self.precheck(ctx, chat, message_id):
             return None
         append_history(ctx.history_path, "user", text, {"message_id": message_id})
         return self.enqueue_chat_job(ctx, shown, chat, message_id, prompt_content=text, recovery_context=prior,
-                                     title=title, sender_id=sender, steer=True)
+                                     title=title, sender_id=sender, steer=True, web_reply=web_reply)
 
     def turn_page(self, ctx, chat, token, fields, page):
         """下一页 or 上一页 on a group of questions that is on several pages (cards/question_cards.py PAGE_SIZE): what the page's
@@ -1154,13 +1155,6 @@ def _order(record):
     return int(record.get("job_id") or 0), record.get("created_at") or 0
 
 
-def _shown(record):
-    """The question's form went out: on its card, and after its result where the result comes first."""
-    return (record.get("status") in SHOWN and not record.get("display_pending")
-            and (not record.get("body_delivery_required") or record.get("body_delivery_confirmed") is True)
-            and bool(record.get("question_message_id") or record.get("card_id")))
-
-
 def _still_running(runtime, state_dir, key, job):
     """The task that asked has not ended: its question may be the one it waits on (a live native question
     folded would leave it waiting for ever), and while its task runner lives, its cards are that runner's."""
@@ -1196,7 +1190,11 @@ def fold_older_questions(ctx, harness_questions, *, topic=None):
 def _fold_in_topic(ctx, owners, runtime, store, topic_id, chat):
     """fold_older_questions in one topic."""
     rows = store.query(topic_id=topic_id, chat_id=chat, readonly=True)
-    newest = max((r for _, r in rows if _shown(r)), key=_order, default=None)
+    # The newest whose form went out: on its card (or on the page alone, core/waiting.py WEB_ONLY), and after its result where the
+    # result comes first.
+    newest = max((r for _, r in rows if r.get("status") in SHOWN and not r.get("display_pending")
+                  and (not r.get("body_delivery_required") or r.get("body_delivery_confirmed") is True)
+                  and (waiting.shown_question(r) or bool(r.get("card_id")))), key=_order, default=None)
     older = sorted(((path, r) for path, r in rows if newest and r.get("status") == "pending"
                     and _order(r) < _order(newest)), key=lambda row: _order(row[1]))
     if not older:

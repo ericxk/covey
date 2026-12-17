@@ -25,7 +25,7 @@ from covey.app.nodes import devices as device_turns
 from covey.core.jobs import (DEVICE_LOST_STATUS, checkpoint_file, RECALLED, SIGTERM_STATUS, context_for_job, job_key,
                              owner_stopped, quick_held, topic_job_records, upsert_job_record)
 from covey.core.progress import turn_seconds
-from covey.core import browser_client, fact_check, loop_guard, timing, topic_repos, turn_source
+from covey.core import agent_command, browser_client, fact_check, loop_guard, timing, topic_repos, turn_source
 from covey.core.limit_reset import is_session_unresumable
 from covey.core.result import ExecutionOutcome
 from covey.core.metrics import mark, mark_first_output
@@ -302,7 +302,9 @@ def process_bridge_reply_job(job: Any, ctx: Any, *, harness, runtime, messenger,
     capabilities = backend_capabilities(getattr(harness, "backend", None), ctx)
     revision, session_id = _start_turn(ctx, job, sessions=sessions, runtime=runtime, record_job_state=record_job_state)
     timing.mark("turn")
-    typing_ctx = TypingPulse(plain_route[0], plain_route[1]) if plain_route is not None else contextlib.nullcontext()
+    # Not for a turn the web page started (data contract v106): the runner apart shows none either, and that chat's people did not ask.
+    typing_ctx = (TypingPulse(plain_route[0], plain_route[1]) if plain_route is not None and not agent_command.web_reply(job)
+                  else contextlib.nullcontext())
     with typing_ctx:
         turn, snapshot = _run_turn(job, ctx, harness=harness, runtime=runtime, cards=cards, sessions=sessions, runs=runs,
                                    record_job_state=record_job_state, send_text=send_text, capabilities=capabilities,
