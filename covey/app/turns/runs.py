@@ -18,7 +18,7 @@ from collections.abc import Callable
 from itertools import islice
 from pathlib import Path
 
-from covey.app.turns import home_turn, question_bounce, quota_failure, repos_turn, subagent_recovery, tool_limits
+from covey.app.turns import home_turn, question_bounce, quota_failure, repos_turn, scope_turn, subagent_recovery, tool_limits
 from covey.app.launch import repo_peers, workspace_gists
 from covey.app.project import project_context, project_end
 from covey.app.collab import collab_channel
@@ -513,6 +513,9 @@ class Runs:
         # A topic that keeps off this machine's files (app/turns/home_turn.py external): each Harness leaves the home's own
         # instruction files out.
         live.ctx = home_turn.isolated(live.ctx)
+        # The skills and instruction files it keeps by its 专项 and repositories (app/turns/scope_turn.py), before the plugin
+        # skills are sorted by them.
+        live.ctx = scope_turn.scoped(live.ctx, job, self.runtime.log)
         # A fork replaces ctx; the callbacks read it when they are called.
         live.ctx, prompt = self._turn_message(live.ctx, job, session_id)
         # What ``covey device`` needs of this turn (its limit, its chat's space), in its run directory (COVEY_DEVICES=1).
@@ -580,21 +583,22 @@ class Runs:
         for warn in bundle.warnings:
             self.runtime.log(f"plugin inject: {warn}")
         ctx = plugin_inject.apply_to_context(ctx, bundle)
-        if bundle.skills_blocked or not bundle.skills or getattr(ctx, "device", ""):
+        if bundle.skills_blocked or not (bundle.skills or bundle.on_demand) or getattr(ctx, "device", ""):
             return ctx, ""
-        projected, unprojected = plugin_inject.sync_workspace_plugin_skills(
+        # The mounted ones (core/plugin_inject.py: marked resident, or allowed by the turn's 专项 or repositories): in the
+        # workspace's shared .skills/ when they are every turn's, in the Antigravity home of the turn, else named by path.
+        # Every other one is named once in the line that points to the plugin index.
+        _, unprojected = plugin_inject.sync_workspace_plugin_skills(
             Path(ctx.workdir),
             bundle,
             external=bool(ctx.options.get(EXTERNAL)),
         )
         harness_name = self.harness.spec.name
         if harness_name == "agy" or getattr(self.harness.backend, "mounts_plugin_skills", False):
-            return ctx, ""
-        if harness_name == "dsh":
-            return ctx, plugin_inject.skills_prompt_note(bundle.skills)
-        if not projected:
-            return ctx, plugin_inject.skills_prompt_note(bundle.skills)
-        return ctx, plugin_inject.skills_prompt_note(unprojected)
+            unprojected = ()
+        elif harness_name == "dsh":
+            unprojected = bundle.skills  # dsh reads no nested skills directory: the shared projection is not its.
+        return ctx, plugin_inject.skills_prompt_note(unprojected, bundle)
 
     def _inject_browser(self, ctx: BridgeContext, job: ReplyJob | None) -> BridgeContext:
         """A topic's turn gets the browser tools (core/browser_client.py ``mcp_server``) beside the Bridge's core servers;

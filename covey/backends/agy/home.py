@@ -86,7 +86,7 @@ import time
 
 from covey.backends.agy import budget_hook, consult_hook  # Standard library only, run as scripts: only their names here.
 from covey.backends.agy.trajectory import check_listed
-from covey.core import agy_tools, device_tools, plugin_inject
+from covey.core import agy_tools, device_tools, plugin_inject, skill_scope
 from covey.core import env as cenv
 from covey.core import home as covey_home
 from covey.core.agy_home import ScratchHome
@@ -502,7 +502,7 @@ class PrivateHome(TempHome):
 
     def __init__(self, state_dir, home, config, env, key="", rules="", budget=None, *, name_home=None, conversation="",
                  plugin_meta=None, role_scope="", plugin_skills=(), strip_skills: bool | None = None, workdir=None,
-                 guard=False):
+                 guard=False, skill_policy: skill_scope.Policy = skill_scope.Policy()):
         super().__init__(Path(state_dir) / "tmp")
         self.state_dir, self.home, self.config, self.env = Path(state_dir), Path(home), config, env
         self.name_home = Path(name_home) if name_home else self.home
@@ -518,6 +518,11 @@ class PrivateHome(TempHome):
             is_coordinator_turn(self.role_scope, self.config) if strip_skills is None else bool(strip_skills)
         )
         self.plugin_skills = () if self.strip_skills else tuple(plugin_skills or ())
+        # The skills the turn's 专项 and repositories deny (core/skill_scope.py): left out of each skills directory of the
+        # home (``~/.agents/skills``, ``~/.gemini/skills``, ``~/.gemini/config/skills``), whose descriptions share agy's
+        # budget with the MCP tools. A coordinator's home has no skills at all.
+        self.filter_skills = bool(skill_policy.deny) and not self.strip_skills
+        self.skill_policy = skill_policy
         self.workdir = Path(workdir) if workdir else None
         self.lock = None  # The descriptor that holds the topic's name while the turn runs.
         self.stored = None
@@ -554,7 +559,7 @@ class PrivateHome(TempHome):
             pass  # A home that cannot take it: agy makes it where it can, as before.
         first, rest = rules_parts(self.rules)
         hooks = self.owner_hooks(real / CONFIG / HOOKS_FILE) if self.budget or self.guard else None
-        skip_top = (GEMINI, AGENTS_DIR) if (self.strip_skills or self.plugin_skills) else GEMINI
+        skip_top = (GEMINI, AGENTS_DIR) if (self.strip_skills or self.plugin_skills or self.filter_skills) else GEMINI
         link_entries(self.home, path, skip_top)
         if self.strip_skills:
             real_agents = self.home / AGENTS_DIR
@@ -562,22 +567,27 @@ class PrivateHome(TempHome):
                 priv_agents = path / AGENTS_DIR
                 priv_agents.mkdir(parents=True, mode=0o700)
                 link_entries(real_agents, priv_agents, SKILLS_SUBDIR)
-        elif self.plugin_skills:
+        elif self.plugin_skills or self.filter_skills:
             self._fill_plugin_skills(path)
         (path / GEMINI / CONFIG).mkdir(parents=True, mode=0o700)
         self.stored = self.topic_store()
-        link_entries(real, path / GEMINI, (CONFIG, *((SKILLS_SUBDIR,) if self.strip_skills else ()),
+        own_skills = self.strip_skills or self.filter_skills
+        link_entries(real, path / GEMINI, (CONFIG, *((SKILLS_SUBDIR,) if own_skills else ()),
                                            *((RULES_FILE,) if first else ()),
                                            *((STATE_DIR,) if self.stored else ())))
+        if self.filter_skills:
+            self._filtered_skills(real / SKILLS_SUBDIR, path / GEMINI / SKILLS_SUBDIR)
         if self.stored:
             self.sync(real / STATE_DIR)
             os.symlink(self.stored, path / GEMINI / STATE_DIR)
         gateway_env = bool(str((self.env or {}).get("AGY_LLM_GATEWAY_URL") or "").strip())
         link_entries(real / CONFIG, path / GEMINI / CONFIG,
-                     (*((SKILLS_SUBDIR,) if self.strip_skills else ()),
+                     (*((SKILLS_SUBDIR,) if own_skills else ()),
                       *((MCP_FILE,) if self.config else ()), *((RULES_FILE,) if rest else ()),
                       *((HOOKS_FILE,) if hooks is not None else ()),
                       *((CONFIG_FILE,) if gateway_env else ())))
+        if self.filter_skills:
+            self._filtered_skills(real / CONFIG / SKILLS_SUBDIR, path / GEMINI / CONFIG / SKILLS_SUBDIR)
         if hooks is not None:
             self.write_hooks(hooks)
         if self.config:
@@ -597,17 +607,27 @@ class PrivateHome(TempHome):
         return path
 
     def _fill_plugin_skills(self, path: Path) -> None:
-        """Merge active plugin skill symlinks into ``<private_home>/.agents/skills/`` without touching real home."""
+        """``<private_home>/.agents/skills/``: the real one's skills but those the turn denies, and the mounted plugin
+        skills (core/plugin_inject.py), without touching the real home."""
         real_agents = self.home / AGENTS_DIR
         priv_agents = path / AGENTS_DIR
         priv_skills = priv_agents / SKILLS_SUBDIR
         priv_skills.mkdir(parents=True, mode=0o700)
         link_entries(real_agents, priv_agents, SKILLS_SUBDIR)
-        link_entries(real_agents / SKILLS_SUBDIR, priv_skills)
+        link_entries(real_agents / SKILLS_SUBDIR, priv_skills,
+                     skill_scope.left_out(real_agents / SKILLS_SUBDIR, self.skill_policy))
         for link_name, target in self.plugin_skills:
             dest = priv_skills / link_name
             if not os.path.lexists(dest):
                 os.symlink(target, dest)
+
+    def _filtered_skills(self, source: Path, target: Path) -> None:
+        """``target`` a directory of links to the skills of ``source`` but those the turn denies; none when ``source`` is
+        not a directory (the home has no such skills)."""
+        if not source.is_dir():
+            return
+        target.mkdir(mode=0o700)
+        link_entries(source, target, skill_scope.left_out(source, self.skill_policy))
 
     def topic_store(self):
         """The topic's store (``store``, ``OWN_DIRS`` made in it, the turn's ``conversation`` moved in when it was still
@@ -806,7 +826,9 @@ class Homes:
         role_scope = str(self.ctx.options.get(plugin_inject.TURN_SCOPE_OPTION) or "")
         strip_skills = is_coordinator_turn(role_scope, config, tool_limit(self.ctx) or "")
         plugin_skills = () if strip_skills else plugin_inject.agy_skill_links(self.ctx)
-        if not config and not self.rules and not key and not gateway_env and not plugin_skills and not strip_skills:
+        policy = skill_scope.Policy() if device_of(self.ctx) else skill_scope.policy_of(self.ctx)
+        if (not config and not self.rules and not key and not gateway_env and not plugin_skills and not strip_skills
+                and not policy.deny):
             return env
         # The same name at each turn of the topic (even across AccountHome switches), so agy's prompt prefix stays cached.
         home = PrivateHome(
@@ -819,6 +841,7 @@ class Homes:
             strip_skills=strip_skills,
             workdir=None if device_of(self.ctx) else getattr(self.ctx, "workdir", None),
             guard=not device_of(self.ctx) and not tool_limit(self.ctx),
+            skill_policy=policy,
         )
         path = home.__enter__()
         self.home = home

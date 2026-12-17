@@ -31,12 +31,13 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, astuple, dataclass, field
 from pathlib import Path
 
 from covey.core import devices as device_list
 from covey.core import env as cenv
 from covey.core import home as homes
+from covey.core import skill_scope
 from covey.core import state as cstate
 from covey.core import topic_repos
 from covey.core.file_lock import file_lock, runtime_locks_enabled
@@ -83,6 +84,11 @@ class Repo:
     last_used: float = 0.0
     extra: dict = field(default_factory=dict)  # Keys a newer release wrote, kept as they are.
     kind: str = "git"  # KINDS
+    # The skills of this repository and the instruction files its topics leave out (core/skill_scope.py): optional, written
+    # only when set (``to_json``), so an entry without them reads and writes as before.
+    skills_allow: tuple = ()
+    skills_deny: tuple = ()
+    exclude_docs: tuple = ()
 
 
 # The fields whose value a newer release may write that this one cannot read: read as the default, written back as it was
@@ -127,6 +133,7 @@ def _repos(data) -> list[Repo]:
         rules = known.get("rules")
         rules = [rules] if isinstance(rules, str) else rules if isinstance(rules, (list, tuple)) else ()
         known["rules"] = tuple(str(rule) for rule in rules if str(rule).strip()) or ("AGENTS.md",)
+        known.update(zip(skill_scope.FIELDS, astuple(skill_scope.of(item))))
         extra = {k: v for k, v in item.items() if k not in Repo.__dataclass_fields__}
         for key, values in UNREAD_VALUES.items():  # A newer release's value: read as the default, kept to write back.
             if key in known and known[key] not in values:
@@ -165,12 +172,18 @@ def find(repos, key: str) -> Repo | None:
 def to_json(repo: Repo) -> dict:
     """``repo`` as repos.json holds it; a status or write mode this release could not read (``_repos`` kept it in ``extra``)
     is written back as it was while the repository still has the default in its place."""
-    data = {key: value for key, value in asdict(repo).items() if key != "extra"}
+    data = {key: value for key, value in asdict(repo).items() if key != "extra" and key not in skill_scope.FIELDS}
     data["rules"] = list(repo.rules)
+    data.update(skill_scope.as_fields(scope_of(repo)))
     for key in UNREAD_VALUES:
         if key in repo.extra and getattr(repo, key) == Repo.__dataclass_fields__[key].default:
             data[key] = repo.extra[key]
     return {**repo.extra, **data}
+
+
+def scope_of(repo: Repo) -> skill_scope.Scope:
+    """What ``repo`` says of its topics' skills and instruction files (core/skill_scope.py)."""
+    return skill_scope.Scope(repo.skills_allow, repo.skills_deny, repo.exclude_docs)
 
 
 class Unreadable(cstate.Unreadable, ValueError):

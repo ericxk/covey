@@ -18,14 +18,15 @@ import shlex
 import tempfile
 import time
 
-from covey.core import env as cenv, home, plugin_inject
+from covey.core import env as cenv, home, plugin_inject, skill_scope
 from covey.backends.gateway import connection
 from covey.backends.gateway.catalog import PLACEHOLDER_KEY, gateway_relay, with_loopback_no_proxy
 from covey.core import gates, gateways
 from covey.core import turn_outcome
 from covey.core.failure import said_of
 from covey.core.failure_rules import Rules, rule
-from covey.core.harness import BackendConfig, BackendRuntime, HARNESS_REGISTRY, HarnessCapabilities, HarnessSpec, LEAD
+from covey.core.harness import (EXTERNAL, BackendConfig, BackendRuntime, HARNESS_REGISTRY, HarnessCapabilities, HarnessSpec,
+                                LEAD)
 from covey.core.process import stream_subprocess_lines
 from covey.core.process_env import child_process_env
 from covey.core.reply_state import ReplyState
@@ -123,11 +124,38 @@ def persona_suffix(text) -> str:
     return str(text or "").replace("{{", "{ {").replace("}}", "} }")
 
 
+# dsh's instruction files (@deepseek-ai/dsh-agent-instructions, dsh 0.2.2-rc.5): the base and local names it reads in each
+# directory from the project's top (``.git``) down to its working directory, and dsh-base's budget, which a patch of the
+# row has to give again (the row's config is replaced whole, and ``maxBytes`` is required).
+INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md", "AGENTS.local.md", "CLAUDE.local.md")
+INSTRUCTION_BYTES = 65536
+
+
+def scope_rows(ctx) -> list:
+    """The patch rows of a turn's 专项 and repositories (core/skill_scope.py) as dsh has them: its skills from roots
+    without the skills the policy denies (@deepseek-ai/dsh-skill-filesystem's ``agentsHome`` and ``dshHome``, each a
+    ``scoped_root`` kept under the state directory); and no project instruction file (``instructionFileCandidates`` and
+    ``localInstructionFileCandidates`` empty) for a topic that keeps off this machine's files (``options[EXTERNAL]``) or one
+    whose chain from the project's top has a file its 专项 or repositories leave out: dsh, like Codex, cannot leave out one
+    alone. The user's own (``$DSH_HOME/AGENTS.md``, ``~/.agents/AGENTS.md``) are read as before. [] for a turn with
+    neither."""
+    rows = []
+    policy = skill_scope.policy_of(ctx)
+    if policy.deny:
+        agents = skill_scope.scoped_root(ctx.state_dir, "agents", Path.home() / ".agents" / "skills", policy)
+        own = skill_scope.scoped_root(ctx.state_dir, "dsh", native_home() / "skills", policy)
+        rows.append({"id": "skill-filesystem", "config": {"agentsHome": str(agents), "dshHome": str(own)}})
+    if ctx.options.get(EXTERNAL) or skill_scope.chain_excluded(ctx.workdir, skill_scope.excludes_of(ctx), INSTRUCTION_FILES):
+        rows.append({"id": "agent-instructions", "config": {"maxBytes": INSTRUCTION_BYTES, "instructionFileCandidates": [],
+                                                            "localInstructionFileCandidates": []}})
+    return rows
+
+
 def route_patch(gateway, catalog, model, effort, mcp_config=None, instructions="", plugin_meta=None,
                 *, base_url="", api_key_env="", headers=None):
     """The patch overlay: the gateway's route with every dsh model, the task's model as the default, the Bridge's
     tools when the turn has them, and the bridge rules (``instructions``) at the end of the system prompt, put in again
-    at every turn (app/memory/rules_sent.py)."""
+    at every turn (app/memory/rules_sent.py). The turn's ``scope_rows`` follow it."""
     models = []
     for name, row in catalog.items():
         levels = [r["effort"] for r in row["supported_reasoning_levels"]]
@@ -299,6 +327,7 @@ class DshBackend(BackendRuntime):
                         request.instructions,
                         plugin_meta=ctx.options.get(plugin_inject.MCP_META_OPTION),
                     )
+                patch_rows += scope_rows(ctx)
                 fd, patch = tempfile.mkstemp(prefix="dsh-patch-", suffix=".yml", dir=str(tmp))
                 with os.fdopen(fd, "w") as handle:  # JSON is YAML; mkstemp already made it owner-only.
                     json.dump(patch_rows, handle)

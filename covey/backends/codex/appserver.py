@@ -21,7 +21,7 @@ from covey.backends.codex.rpc import AppServer, RpcError, failed
 from covey.backends.codex.turn import close_turn, logged_words, paused_question_end, read_turn, said_words
 from covey.backends.codex.usage import CodexTurnUsage
 from covey.backends.codex import consult
-from covey.core import device_tools, home, plugin_inject, repomap, topic_repos, turn_outcome
+from covey.core import device_tools, home, plugin_inject, repomap, skill_scope, topic_repos, turn_outcome
 from covey.core.attachments import referenced_files
 from covey.core.butler_tool_specs import LEAD_ASK_TOOL
 from covey.core import env as cenv
@@ -320,6 +320,22 @@ def device_note(ctx) -> str:
 
 
 NO_PROJECT_DOC = "project_doc_max_bytes=0"  # No AGENTS.md of the working directory or above it (``server_flags``).
+# The project docs Codex reads in each directory from the project's top down to its working directory (codex-cli 0.177.3,
+# without ``project_doc_fallback_filenames``): one of them left out by the turn's 专项 or repositories leaves them all out.
+PROJECT_DOCS = ("AGENTS.override.md", "AGENTS.md")
+
+
+def skills_flag(ctx) -> tuple:
+    """The ``skills.config`` switch of a turn whose policy denies skills (core/skill_scope.py): each turned off by name;
+    () when it denies none. Measured with ``skills/list`` on codex-cli 0.177.3: one in ``~/.agents/skills`` is turned
+    off, and the switch adds to the user's own ``[[skills.config]]`` rather than taking its place (a skill the user
+    turned off stays off). A CODEX_HOME of its own per policy would not reach ``~/.agents/skills``."""
+    denied = sorted(skill_scope.policy_of(ctx).deny)
+    if not denied:
+        return ()
+    return ("skills.config=[" + ",".join(f"{{name={json.dumps(name)},enabled=false}}" for name in denied) + "]",)
+
+
 # Local turns inherit Bridge's full PATH with <数据根>/bin first (core/home.py env); Codex's default login shell
 # (allow_login_shell=true / shell_snapshot via `bash -lc`) sources /etc/profile and resets PATH on Debian/Ubuntu,
 # dropping <数据根>/bin (covey and the search/git shims) along with the service's own PATH entries. Disabling login
@@ -338,15 +354,19 @@ def server_flags(ctx) -> list:
     the gateway (codex-cli 0.172.0, measured against a local fake gateway, T1167), and those it read would go there in the
     turn's own requests. A turn of a topic that keeps off
     this machine's files (``options[EXTERNAL]``) reads no project doc (``NO_PROJECT_DOC``): not the home's AGENTS.md, nor
-    one above it; the user's own in CODEX_HOME is still read. Every local turn (not on a remote device) also adds
-    ``LOCAL_SHELL_FLAGS`` so Codex runs commands in a non-login shell and keeps Bridge's inherited ``PATH``."""
+    one above it; the user's own in CODEX_HOME is still read. So does a local turn one of whose project docs (``PROJECT_DOCS``
+    on its working directory's chain) its 专项 or repositories leave out (DOC_EXCLUDES): Codex cannot leave out one alone.
+    The skills the turn's policy denies are turned off (``skills_flag``). Every local turn (not on a remote device) also
+    adds ``LOCAL_SHELL_FLAGS`` so Codex runs commands in a non-login shell and keeps Bridge's inherited ``PATH``."""
     flags = by_limit(ctx, {CONSULT: consult.FLAGS, READ: consult.READING_FLAGS, LEAD: consult.READING_FLAGS,
                            PROXY: PROXY_TURN_FLAGS},
                      PROXY_FLAGS if ctx.options.get("model_provider") else (QUESTION_FLAG,))
     if not device_of(ctx):
         flags = (*flags, *LOCAL_SHELL_FLAGS)
-    if ctx.options.get(EXTERNAL):
+    if ctx.options.get(EXTERNAL) or (not device_of(ctx) and skill_scope.chain_excluded(
+            ctx.workdir, skill_scope.excludes_of(ctx), PROJECT_DOCS)):
         flags = (*flags, NO_PROJECT_DOC)
+    flags = (*flags, *skills_flag(ctx))
     return [part for flag in flags for part in ("-c", flag)]
 
 

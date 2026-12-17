@@ -307,6 +307,7 @@
 | `app/turns/runs.py` | Runs: one job's turn on its Harness's backend |
 | `app/turns/saved_send.py` | A turn's saved reply, paused question or canonical text sent the same way on its first send and on each … |
 | `app/turns/scheduler_failover.py` | Bridge-side scheduler failover orchestration for butler and project-lead roles |
+| `app/turns/scope_turn.py` | The skills and instruction files a turn keeps, put together from its 专项 and its repositories |
 | `app/turns/sessions.py` | Sessions: one Harness's native-session pointer of a topic |
 | `app/turns/stuck_check.py` | 看看: a read-only look at a turn that may be stuck, from the button under its task card's status line, answered … |
 | `app/turns/subagent_recovery.py` | What a failed or interrupted Claude turn's subagents delivered, for the next turn |
@@ -633,6 +634,7 @@
 | `core/session_state.py` | A topic's native session id in its state file, read (read_session_id) and replaced only from the revision it … |
 | `core/shell_words.py` | How a shell command line falls into the simple commands it runs, read from its words alone (nothing runs) |
 | `core/shown_images.py` | Which files a checkpoint's `show_images` may name |
+| `core/skill_scope.py` | Which skills and instruction files a turn keeps, by its 专项 and its repositories |
 | `core/source_book.py` | The owner's messages the Bridge still acts on, kept so a recall or an edit of one is noticed |
 | `core/spaces.py` | Spaces: the chats the Bridge works in, and what each is for |
 | `core/stale.py` | Which waiting jobs and pending questions waited too long (`stale_records`), and the notes they are closed with |

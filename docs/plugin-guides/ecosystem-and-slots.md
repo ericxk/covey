@@ -9,6 +9,7 @@
 - **工程要点**：
   - 每个技能在 `skills/<name>/SKILL.md` 顶部提供 YAML frontmatter 的 `name` 与 `description`，单条描述不超过 `description_bytes_max`（上限 1024 B），单插件全部技能总描述建议控制在 8192 B 以内（校验规则 `V02` 自动解析单行与多行 `|`/`>` YAML 块）。
   - 通过 `scopes` 明确技能可见范围（普通话题默认 `["topic"]`，管家与专项负责人协调轮不会注入普通插件技能）。
+  - 装上后默认按需读：启用插件时 `active-skills/INDEX.md` 里多一行（`name`、`description` 的第一句、SKILL.md 路径，`core/plugin_store.py` 的 `rebuild_active_skills`），普通话题每轮只带一行列出技能名、指向这份索引，模型要用时再读；不再默认挂进 Antigravity 的技能目录或工作区的 `.skills/_covey_plugins/`（`core/plugin_inject.py`）。只有注册表里这个插件写了 `"skills_resident": true`（升级时保留），或话题所属专项、用到的仓库在 `skills_allow` 里放行了它（[配置 · 主目录与常用路径](../configuration.md#主目录与常用路径)），才照原样挂载；`skills_deny` 里的这一轮不带。所以 `description` 的第一句要能单独说清这个技能管什么。
   - 命令行脚本使用 `settings_check.command` 提供 `--check --json` 自检入口，方便在网页里一键诊断环境是否就绪。
 
 ## stdio MCP 工具集

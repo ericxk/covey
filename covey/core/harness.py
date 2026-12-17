@@ -298,6 +298,16 @@ TOOL_NOTES = "tool_notes"  # With PROXY: the contact's notes directory, the one 
 # reads no project docs (backends/codex/appserver.py server_flags), Antigravity starts in ``dir`` where it can
 # (core/home.py ``external_start``, ``HarnessCapabilities.external_cwd``).
 EXTERNAL = "external"
+# The skills a turn keeps by its 专项 and its repositories (``skills_allow``/``skills_deny`` of projects/<id>.json and
+# repos.json, put together by app/turns/scope_turn.py, read through core/skill_scope.py ``policy_of``): {"allow": [name],
+# "deny": [name]}, both sorted, absent when both are empty. A denied skill is hidden from the model where the Harness can
+# hide it (Claude Code ``skillOverrides``, Codex ``skills.config``, Antigravity and dsh a skills directory without it); an
+# allowed plugin skill is mounted instead of listed in the plugin index (core/plugin_inject.py).
+SKILL_POLICY = "skill_policy"
+# The instruction files a turn leaves out (``exclude_docs`` of the same records, absolute paths or globs, sorted; absent
+# when none): Claude Code adds them to ``claudeMdExcludes``; Codex and dsh, which can only drop a directory chain's files
+# all together, read no project doc when one of them is on the chain (core/skill_scope.py ``chain_excluded``).
+DOC_EXCLUDES = "doc_excludes"
 
 
 def backend_capabilities(backend, ctx):

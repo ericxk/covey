@@ -31,6 +31,14 @@ SCHEMA_VERSION = 1
 MAX_MARKETS = 8
 SKILL_BUDGET_WARN_BYTES = 8192
 MAX_SINGLE_SKILL_DESC_BYTES = 1024
+# The plugin index in ``active-skills/`` (``rebuild_active_skills``): one line per skill, what it does (its description's
+# first sentence, at most ``INDEX_SUMMARY_CHARS``) and the path of its SKILL.md. A turn reads it on demand
+# (core/plugin_inject.py), instead of having every plugin skill in its skill list.
+INDEX_FILE = "INDEX.md"
+INDEX_SUMMARY_CHARS = 60
+# A registry record's key: its plugin's skills are mounted on every topic's turn instead of being read on demand from
+# the index (core/plugin_inject.py).
+RESIDENT_KEY = "skills_resident"
 _FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.S)
 
 
@@ -786,17 +794,27 @@ def extract_skill_description(frontmatter: str) -> str | None:
     return None
 
 
-def skill_description_bytes(skill_md: Path) -> int:
-    """Return UTF-8 byte length of a ``SKILL.md`` frontmatter description (supports multi-line YAML)."""
+def skill_description(skill_md: Path) -> str:
+    """A ``SKILL.md`` frontmatter's description (supports multi-line YAML); '' when it has none or cannot be read."""
     try:
         text = skill_md.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return 0
+        return ""
     match = _FRONTMATTER_RE.match(text)
-    if not match:
-        return 0
-    desc = extract_skill_description(match.group(1))
-    return len(desc.encode("utf-8")) if desc else 0
+    return (extract_skill_description(match.group(1)) or "") if match else ""
+
+
+def skill_description_bytes(skill_md: Path) -> int:
+    """Return UTF-8 byte length of a ``SKILL.md`` frontmatter description (supports multi-line YAML)."""
+    return len(skill_description(skill_md).encode("utf-8"))
+
+
+def index_summary(description: str) -> str:
+    """The plugin index's words for a skill: the first sentence of its description, cut at ``INDEX_SUMMARY_CHARS`` with
+    an ellipsis."""
+    text = " ".join(description.split())
+    first = re.split(r"(?<=[。！？；])|(?<=[.!?;])\s", text, maxsplit=1)[0].strip().rstrip("；;")
+    return first if len(first) <= INDEX_SUMMARY_CHARS else first[:INDEX_SUMMARY_CHARS].rstrip() + "…"
 
 
 _skill_description_bytes = skill_description_bytes
@@ -837,7 +855,8 @@ def rebuild_active_skills(paths: PluginPaths) -> dict[str, Any]:
                     if not target.is_relative_to(version_dir) or not (target / "SKILL.md").is_file():
                         warnings.append(f"{plugin_id}/{skill_name}: 技能目录无效或缺少 SKILL.md，已跳过")
                         continue
-                    desc_bytes = _skill_description_bytes(target / "SKILL.md")
+                    description = skill_description(target / "SKILL.md")
+                    desc_bytes = len(description.encode("utf-8"))
                     if desc_bytes > MAX_SINGLE_SKILL_DESC_BYTES:
                         warnings.append(f"{plugin_id}/{skill_name}: 技能描述达 {desc_bytes} B（超过上限 {MAX_SINGLE_SKILL_DESC_BYTES} B）")
                     total_desc_bytes += desc_bytes
@@ -849,6 +868,7 @@ def rebuild_active_skills(paths: PluginPaths) -> dict[str, Any]:
                         "link": link_name,
                         "scopes": list(skill.get("scopes") or ("topic",)),
                         "description_bytes": desc_bytes,
+                        "summary": index_summary(description),
                     })
 
             if total_desc_bytes > SKILL_BUDGET_WARN_BYTES:
@@ -857,6 +877,10 @@ def rebuild_active_skills(paths: PluginPaths) -> dict[str, Any]:
                 )
 
             live = paths.active_skills_dir
+            index = ["# 插件技能索引（Covey 生成，启用、停用或升级插件时重写）", "",
+                     *(f"- {item['plugin_id']}/{item['name']}：{item['summary'] or '（没有描述）'}"
+                       f"（`{live / item['link'] / 'SKILL.md'}`）" for item in linked)]
+            (stage_dir / INDEX_FILE).write_text("\n".join(index) + "\n", encoding="utf-8")
             backup = paths.root / f".active-skills-old.{os.getpid()}"
             if backup.exists() or backup.is_symlink():
                 shutil.rmtree(backup, ignore_errors=True)

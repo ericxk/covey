@@ -176,8 +176,11 @@ def agy_external(ctx, home) -> bool:
 
 
 def dsh_external(ctx, home) -> bool:
-    """DeepSeek Harness: nothing of its own (GAPS)."""
-    return False
+    """DeepSeek Harness: its patch reads no project instruction file (@deepseek-ai/dsh-agent-instructions' candidates
+    empty, backends/dsh/bridge.py scope_rows); the user's own are read as before."""
+    rows = {row.get("id"): row for row in dsh_bridge.scope_rows(ctx)}
+    config = (rows.get("agent-instructions") or {}).get("config") or {}
+    return config.get("instructionFileCandidates") == [] and config.get("localInstructionFileCandidates") == []
 
 
 def acp_external(ctx, home) -> bool:
@@ -202,7 +205,7 @@ def agy_external_free(ctx) -> bool:
 EXTERNAL_SEEN = {
     "claude": (claude_external, claude_external_free),
     "codex": (codex_external, codex_external_free),
-    "dsh": (dsh_external, lambda ctx: True),
+    "dsh": (dsh_external, lambda ctx: not dsh_bridge.scope_rows(ctx)),
     "agy": (agy_external, agy_external_free),
     "acp": (acp_external, lambda ctx: True),
 }
@@ -323,9 +326,6 @@ DEV_LEAD = "负责人 · 设备通道 · 够得着"
 GAPS = {
     (DEV_LEAD, "dsh"): "dsh 的负责人轮（--permission-mode read-only）没接设备只读工具，shell 在这个权限下能不能跑 covey device "
                        "也没实测过",
-    (EXT_FILES, "dsh"): "dsh 会不会读工作目录的 AGENTS.md、有没有关掉的设置都没实测过（T923 VERIFY-P1 只测了 Claude Code、Codex、"
-                        "agy）：外部话题只靠外部版主目录段和边界句",
-    (EXT_GIT, "dsh"): "同上：没有实测过的隔离办法",
     (EXT_GIT, "agy"): "agy 1.5.19 没有关闭目录规则的设置（--settings 拒收 memoryRulesDisabled、rulesDiscoveryConfig，文档无此类键），"
                       "外部话题靠把 cwd 设成产物目录来隔离；主目录在 git 工作树里时 agy 会读到仓库根的 AGENTS.md，隔离不成立"
                       "（这时 cwd 不改，core/home.py external_start）",

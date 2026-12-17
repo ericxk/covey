@@ -122,6 +122,12 @@ def _install_plugin(
     return vdir
 
 
+def _mark_resident(paths: plugin_store.PluginPaths, plugin_id: str) -> None:
+    """The owner's mark that ``plugin_id``'s skills are mounted on every topic's turn (core/plugin_store.py RESIDENT_KEY)."""
+    record = plugin_store.read_registry(paths)[plugin_id]
+    plugin_store.upsert_installed(paths, plugin_id, {**record, plugin_store.RESIDENT_KEY: True})
+
+
 def _make_tool(name: str, desc_len: int) -> dict:
     return {
         "name": name,
@@ -170,8 +176,10 @@ class PluginInjectCoreTests(unittest.TestCase):
 
         self.assertEqual(bundle.scope, "topic")
         self.assertFalse(bundle.mcp_blocked)
-        self.assertEqual(len(bundle.skills), 1)
-        self.assertEqual(bundle.skills[0].link_name, "alpha-inspect")
+        # On demand by default: named in the line that points to the plugin index, not mounted.
+        self.assertEqual(bundle.skills, ())
+        self.assertEqual([item.link_name for item in bundle.on_demand], ["alpha-inspect"])
+        self.assertEqual(bundle.index, self.paths.active_skills_dir / plugin_store.INDEX_FILE)
         self.assertEqual(len(bundle.mcp_servers), 1)
         srv = bundle.mcp_servers[0]
         self.assertEqual(srv.name, "alpha")
@@ -245,11 +253,12 @@ class PluginInjectCoreTests(unittest.TestCase):
             self.assertTrue(bundle.mcp_blocked)
             self.assertEqual(bundle.mcp_servers, ())
             self.assertEqual(bundle.skills, ())
+            self.assertEqual(bundle.on_demand, ())
 
         # Ordinary topic turn sees only topic-only.
         topic_bundle = plugin_inject.prepare_turn(make_context(self.workdir, state_dir=self.state_dir), paths=self.paths)
         self.assertEqual([s.plugin_id for s in topic_bundle.mcp_servers], ["topic-only"])
-        self.assertEqual([s.plugin_id for s in topic_bundle.skills], ["topic-only"])
+        self.assertEqual([s.plugin_id for s in topic_bundle.on_demand], ["topic-only"])
 
         # Butler turn sees only butler-opt MCP (never plugin skills), and after applying to context core "bridge" stays first.
         butler_ctx = make_context(
@@ -260,6 +269,7 @@ class PluginInjectCoreTests(unittest.TestCase):
         butler_bundle = plugin_inject.prepare_turn(butler_ctx, paths=self.paths, is_butler=True)
         self.assertTrue(butler_bundle.skills_blocked)
         self.assertEqual(butler_bundle.skills, ())
+        self.assertEqual(butler_bundle.on_demand, ())
         self.assertEqual([s.plugin_id for s in butler_bundle.mcp_servers], ["butler-opt"])
         merged_ctx = plugin_inject.apply_to_context(butler_ctx, butler_bundle)
         self.assertEqual(list(merged_ctx.options["mcp_config"]["mcpServers"]), ["bridge", "butler-opt"])
@@ -372,6 +382,7 @@ class MultiHarnessInjectionAndBudgetTests(unittest.TestCase):
             declarative_only=True,
             skills=[{"name": "helper", "scopes": ["topic"]}],
         )
+        _mark_resident(self.paths, "skill-plug")  # Mounted only when resident (or allowed by the turn's scope).
         real_home = self.root / "real-user-home"
         user_skill = real_home / ".agents" / "skills" / "my-own-skill"
         user_skill.mkdir(parents=True)
@@ -487,6 +498,7 @@ class MultiHarnessInjectionAndBudgetTests(unittest.TestCase):
             declarative_only=True,
             skills=[{"name": "guide", "scopes": ["topic"]}],
         )
+        _mark_resident(self.paths, "doc-plug")  # Only a resident plugin's skills go into the shared workspace projection.
 
         # 1. Seeded home: projects <home>/.skills/_covey_plugins/doc-plug-guide cleanly; removing plugin cleans it up.
         seeded = self.root / "seeded-home"

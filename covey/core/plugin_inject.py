@@ -4,6 +4,13 @@ Reads installed enabled plugins via ``PluginStaticView`` (zero child process spa
 ``task_runner=True``) and ``<COVEY_DATA_HOME>/plugins/active-skills/``, expands ``${plugin_dir}`` /
 ``${plugin_venv}`` to absolute paths, blocks bare shell commands statically, gates restricted turns
 (``CONSULT`` / ``PROXY`` / ``READ``) and filters entries by turn scope (``topic`` / ``butler`` / ``lead``).
+
+A plugin skill is on demand by default: the turn gets one line that names it and points to the plugin index
+(``active-skills/INDEX.md``, core/plugin_store.py ``rebuild_active_skills``: one line of what each does and where its
+SKILL.md is), so the skills of every plugin installed do not fill each turn's skill list (Antigravity's budget is shared
+with its MCP tools). It is mounted (the Antigravity home of the turn, the workspace's ``.skills/_covey_plugins/``, else
+named by its path) only when its plugin is marked resident (``skills_resident`` in the registry) or the turn's 专项 or
+repositories allow it (core/skill_scope.py); one they deny the turn does not get at all.
 Standard library only.
 """
 from __future__ import annotations
@@ -21,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from covey.core import plugin_cache, plugin_manifest, plugin_store
+from covey.core import plugin_cache, plugin_manifest, plugin_store, skill_scope
 from covey.core.browser_client import MCP_SERVER as BROWSER_SERVER
 from covey.core.butler import MCP_SERVER
 from covey.core.file_lock import file_lock
@@ -126,6 +133,8 @@ class PluginSkillEntry:
     active_link: Path
     scopes: tuple[str, ...]
     description_bytes: int
+    # Its plugin is marked resident (core/plugin_store.py RESIDENT_KEY): every topic's turn has it mounted.
+    resident: bool = False
 
     def option_dict(self) -> dict[str, Any]:
         return {
@@ -181,9 +190,12 @@ class TurnPluginBundle:
     mcp_blocked: bool
     skills_blocked: bool
     active_skills_dir: Path | None
-    skills: tuple[PluginSkillEntry, ...]
+    skills: tuple[PluginSkillEntry, ...]  # Mounted: resident, or allowed by the turn's 专项 or repositories.
     mcp_servers: tuple[PluginMcpEntry, ...]
     warnings: tuple[str, ...]
+    on_demand: tuple[PluginSkillEntry, ...] = ()  # Named in one line that points to ``index``.
+    index: Path | None = None  # The plugin index; None when there is none yet: the on-demand ones are named by path.
+    withheld: tuple[str, ...] = ()  # The names of those the turn's 专项 or repositories deny.
 
 
 def resolve_turn_scope(ctx, is_butler: bool = False, is_lead: bool = False) -> str:
@@ -513,14 +525,25 @@ def prepare_turn(
         return TurnPluginBundle(scope, limit, mcp_blocked, skills_blocked, None, (), (), ())
 
     runtime_map = effective_view.runtime_snapshots()
+    policy = skill_scope.policy_of(ctx)
     skills: list[PluginSkillEntry] = []
+    on_demand: list[PluginSkillEntry] = []
+    withheld: list[str] = []
     mcps: list[PluginMcpEntry] = []
     warnings: list[str] = []
     used_names: set[str] = set(CORE_MCP_SERVERS)
 
     for record, version_dir, manifest in entries:
-        if not skills_blocked:
-            skills.extend(_collect_plugin_skills(effective_paths, manifest.id, version_dir, manifest, scope, warnings))
+        resident = record.get(plugin_store.RESIDENT_KEY) is True
+        for item in () if skills_blocked else _collect_plugin_skills(effective_paths, manifest.id, version_dir,
+                                                                       manifest, scope, warnings):
+            keys = (item.name, item.link_name, item.plugin_id)
+            if policy.denies(*keys):
+                withheld.append(item.name)
+            elif resident or policy.allows(*keys):
+                skills.append(dataclasses.replace(item, resident=resident))
+            else:
+                on_demand.append(item)
         if not mcp_blocked:
             mcps.extend(
                 _collect_plugin_mcps(
@@ -536,6 +559,7 @@ def prepare_turn(
             )
 
     active_dir = effective_view.active_skills_dir()
+    index = active_dir / plugin_store.INDEX_FILE
     return TurnPluginBundle(
         scope=scope,
         tool_limit=limit,
@@ -545,6 +569,9 @@ def prepare_turn(
         skills=tuple(skills),
         mcp_servers=tuple(mcps),
         warnings=tuple(warnings),
+        on_demand=tuple(on_demand),
+        index=index if on_demand and index.is_file() else None,
+        withheld=tuple(withheld),
     )
 
 
@@ -673,14 +700,18 @@ def sync_workspace_plugin_skills(
     bundle: TurnPluginBundle,
     external: bool = False,
 ) -> tuple[bool, tuple[PluginSkillEntry, ...]]:
-    """Sync topic-scoped plugin skill symlinks into ``<workdir>/.skills/_covey_plugins/`` without touching user home.
+    """Sync the resident topic-scoped plugin skill symlinks into ``<workdir>/.skills/_covey_plugins/`` without touching
+    user home.
 
-    Returns ``(workspace_projected, unprojected_skills)``. Never creates ``.skills/`` in a taken-over directory that
-    lacks one, and never modifies ``~/.claude/skills``, ``~/.codex/skills`` or ``~/.agents/skills``.
+    Returns ``(workspace_projected, unprojected_skills)``: the mounted skills the workspace does not hold, which the turn
+    names by path. Only a resident one goes there, being every topic's: the directory is shared by every turn in the
+    workspace, so one a 专项 or repository allows is never put there (another topic's turn would get it). Never creates
+    ``.skills/`` in a taken-over directory that lacks one, and never modifies ``~/.claude/skills``, ``~/.codex/skills`` or
+    ``~/.agents/skills``.
     """
-    if external or bundle.skills_blocked:
+    if bundle.skills_blocked:
         return False, ()
-    if not _is_safe_workspace_for_skills(workdir):
+    if external or not _is_safe_workspace_for_skills(workdir):
         return False, bundle.skills
 
     skills_root = workdir.resolve() / ".skills"
@@ -690,8 +721,8 @@ def sync_workspace_plugin_skills(
 
     # Only project topic-scoped skills into the shared workspace .skills/ directory so concurrent butler/lead
     # turns neither overwrite topic skills nor leak butler-only skills into ordinary topics.
-    topic_skills = tuple(item for item in bundle.skills if SCOPE_TOPIC in item.scopes)
-    extra_skills = tuple(item for item in bundle.skills if SCOPE_TOPIC not in item.scopes)
+    topic_skills = tuple(item for item in bundle.skills if item.resident and SCOPE_TOPIC in item.scopes)
+    extra_skills = tuple(item for item in bundle.skills if item not in topic_skills)
     if not topic_skills:
         if bundle.scope == SCOPE_TOPIC and managed_dir.is_dir():
             lock_path = skills_root / f".{PLUGIN_SKILLS_SUBDIR}.lock"
@@ -729,14 +760,21 @@ def sync_workspace_plugin_skills(
     return True, extra_skills
 
 
-def skills_prompt_note(skills: tuple[PluginSkillEntry, ...]) -> str:
-    """Compact single-turn skill path guidance when workspace ``.skills/`` projection is unavailable or partial."""
-    if not skills:
-        return ""
-    lines = ["[已启用的插件技能（需要时按路径读取对应 SKILL.md）]"]
+def skills_prompt_note(skills: tuple[PluginSkillEntry, ...], bundle: TurnPluginBundle | None = None) -> str:
+    """The turn's plugin skill lines: each of ``skills`` (mounted ones the workspace or Harness does not hold) by the path
+    of its SKILL.md, then one line naming ``bundle``'s on-demand ones and pointing to the plugin index (by path too
+    when there is no index yet). '' when there is neither."""
+    on_demand = bundle.on_demand if bundle is not None else ()
+    if bundle is None or bundle.index is None:
+        skills, on_demand = (*skills, *on_demand), ()
+    lines = ["[已启用的插件技能（需要时按路径读取对应 SKILL.md）]"] if skills else []
     for item in skills:
         skill_path = (item.active_link if item.active_link.exists() else item.source_dir) / "SKILL.md"
         lines.append(f"- {item.plugin_id}/{item.name}：`{skill_path}`")
+    if on_demand:
+        held = "；索引里其余的这一轮不用" if bundle.withheld else ""
+        lines.append(f"[插件技能按需读] 用到这些插件能力时先读 `{bundle.index}`（每个一行摘要和 SKILL.md 路径），"
+                     f"再读对应的 SKILL.md：{'、'.join(dict.fromkeys(item.name for item in on_demand))}{held}")
     return "\n".join(lines)
 
 

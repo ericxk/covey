@@ -1785,6 +1785,9 @@ def commit_install(
         "activation": manifest.runtime.activation if manifest.runtime is not None else "declarative",
         "official_protocol": manifest.official_protocol,
         "pruned_config": pruned_config,
+        # The owner's mark that its skills are mounted on every topic's turn (core/plugin_inject.py) outlives an upgrade.
+        **({plugin_store.RESIDENT_KEY: True}
+           if existing is not None and existing.get(plugin_store.RESIDENT_KEY) is True else {}),
     }
     # The registry keeps the backup before the config loses those keys, so a crash in between never loses them.
     saved = plugin_store.upsert_installed(paths, plugin_id, record)

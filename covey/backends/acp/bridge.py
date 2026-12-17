@@ -27,7 +27,7 @@ from pathlib import Path
 from covey.backends.acp import client, errors, offer as offers
 from covey.backends.acp.control import AcpControl, form_questions, permission_question
 from covey.backends.acp.events import AcpEventAdapter
-from covey.core import acp_agents, env as cenv, home, plugin_inject, roster, tool_limits_map
+from covey.core import acp_agents, env as cenv, home, plugin_inject, roster, skill_scope, tool_limits_map
 from covey.core.attachments import MAX_IMAGE_BYTES, read_images
 from covey.core.failure import said_of
 from covey.core import turn_outcome
@@ -399,13 +399,14 @@ class Session:
         self.rules_in_prompt = bool(self.rules)
         return self.authed(method, params)
 
-    def opened(self, pointer, *, rules="", mcp=(), fork=""):
+    def opened(self, pointer, *, rules="", mcp=(), fork="", meta=None):
         """The session: a fork of ``fork`` (a pointer of this agent's session, a fork's first turn) when the agent offers
         ``session/fork``; else the agent's own id in ``pointer`` resumed (``session/resume``, no history replayed) or loaded
         when it can; else ``session/new``. ``rules`` go at the system level when the agent offered it, ``mcp`` are the
-        session's MCP servers. The answer and, as ``self.note``, what was told of a session that could not be continued."""
+        session's MCP servers, ``meta`` the requests' ``_meta`` (``scope_meta``; none when empty). The answer and, as
+        ``self.note``, what was told of a session that could not be continued."""
         self.note, self.rules, self.rules_in_prompt = "", rules, False
-        base = {"cwd": str(self.cwd), "mcpServers": list(mcp)}
+        base = {"cwd": str(self.cwd), "mcpServers": list(mcp), **({"_meta": meta} if meta else {})}
         source = session_of(self.agent, fork) if fork and not pointer else ""
         if source and self.offer.fork:
             try:
@@ -501,6 +502,17 @@ class Session:
                     raise ValueError(f"{self.agent.title} 不接受思考强度 {cleaned_effort}：{said_of(exc)}") from None
                 changed = True
         return changed
+
+
+def scope_meta(ctx) -> dict:
+    """What the session's requests tell the agent of the turn's 专项 and repositories (core/skill_scope.py), in their
+    ``_meta`` (ACP lets every request carry one; an agent that knows nothing of it ignores it): ``covey.skillPolicy``
+    ({"allow", "deny"}: names) and ``covey.docExcludes`` (paths and globs of instruction files), for an agent that finds
+    its own skills and instruction files to honour. {} when the turn has neither, so its requests are as before."""
+    policy, excludes = skill_scope.policy_of(ctx), skill_scope.excludes_of(ctx)
+    found = {**({"skillPolicy": {"allow": sorted(policy.allow), "deny": sorted(policy.deny)}} if policy else {}),
+             **({"docExcludes": list(excludes)} if excludes else {})}
+    return {"covey": found} if found else {}
 
 
 def mcp_servers(ctx, offer):
@@ -919,7 +931,7 @@ def opened_on(request, turn, session, pointer):
         except Exception:
             pass
     opened = session.opened(pointer, rules=request.instructions, mcp=mcp_servers(ctx, session.offer),
-                            fork=str(ctx.options.get("fork_session") or ""))
+                            fork=str(ctx.options.get("fork_session") or ""), meta=scope_meta(ctx))
     turn.control.session_id = session.session_id
     return opened
 
@@ -943,7 +955,9 @@ def prompt(request, turn, session, model="", effort=""):
             if (attempt == 2 or exc.code is None or turn.stopping or turn.adapter.seen
                     or not errors.lost(agent, exc.code, *errors.parts(exc))):
                 raise
-            fresh_opened = session.fresh({"cwd": str(session.cwd), "mcpServers": mcp_servers(ctx, session.offer)})
+            meta = scope_meta(ctx)
+            fresh_opened = session.fresh({"cwd": str(session.cwd), "mcpServers": mcp_servers(ctx, session.offer),
+                                          **({"_meta": meta} if meta else {})})
             turn.control.session_id = session.session_id
             sid = session_ref(agent, session.session_id)
             if request.observers.session:

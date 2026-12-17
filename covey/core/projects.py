@@ -27,7 +27,7 @@ from pathlib import Path
 
 from covey.core import env as cenv, file_cache
 from covey.core.process_env import env_flag
-from covey.core import limits
+from covey.core import limits, skill_scope
 from covey.core.locks import resource_lock
 from covey.core import state as cstate
 from covey.core.state import keyed_json_path, read_object, write_json
@@ -137,6 +137,12 @@ def new_record(*, chat_id, name, goal="", project_id=None, origin=None, now=None
         "leader": {"kind": "temp", "profile": None}, "claims": [], "agreements": [],
         "place": {"chat_id": str(chat_id or "")},
     }
+
+
+def scope_of(record) -> skill_scope.Scope:
+    """What ``record`` says of its topics' skills and instruction files: its optional ``skills_allow``, ``skills_deny`` and
+    ``exclude_docs`` (core/skill_scope.py); an empty scope for a record without them, as every record before them is."""
+    return skill_scope.of(record)
 
 
 def state_of(record) -> str:

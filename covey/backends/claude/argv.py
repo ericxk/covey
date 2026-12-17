@@ -10,9 +10,10 @@ from pathlib import Path
 from covey.backends.claude import subagents, tool_guard, upstream
 from covey.backends.claude.sessions import ClaudeSessionStore, claude_projects_root
 from covey.core.harness import CONSULT, EXTERNAL, LEAD, PROXY, READ, TOOL_NOTES
-from covey.core import device_tools, plugin_inject
+from covey.core import device_tools, plugin_inject, skill_scope
 from covey.core.browser_client import MCP_SERVER as BROWSER_SERVER
 from covey.core import home as homes
+from covey.core.state import read_object
 from covey.core.tool_limits_map import DEVICE_TOOLS, bridge_tools, limit as tool_limit
 
 # No MCP server at all: the catalog's probe, and a turn held to READ, PROXY or CONSULT (none of the owner's MCP servers).
@@ -87,21 +88,46 @@ def guard_hooks(ctx) -> dict:
 
 
 def md_excludes(ctx) -> list:
-    """The ``claudeMdExcludes`` of a turn of a topic that keeps off this machine's files (``options[EXTERNAL]``): the home's
-    own instruction files (``HOME_MDS``) and the top-level ones of every directory above it (``ABOVE_MDS``), by its path as
-    given and its real path; [] for any other turn. A home that is the user's own HOME keeps its ``.claude/`` (the user's
-    CLAUDE.md, ``user_claude``). A repository's own files are elsewhere and load as before."""
+    """The ``claudeMdExcludes`` of a turn: the instruction files its 专项 and repositories leave out (``options``'
+    DOC_EXCLUDES, core/skill_scope.py, as given: paths and globs), and for a topic that keeps off this machine's files
+    (``options[EXTERNAL]``) the home's own instruction files (``HOME_MDS``) and the top-level ones of every directory above
+    it (``ABOVE_MDS``), by its path as given and its real path; [] for a turn with neither. A home that is the user's own
+    HOME keeps its ``.claude/`` (the user's CLAUDE.md, ``user_claude``). A repository's own files are elsewhere and load as
+    before."""
+    out = list(skill_scope.excludes_of(ctx))
     found = ctx.options.get(EXTERNAL) or {}
     if not isinstance(found, dict) or not found.get("home"):
-        return []
+        return out
     users = user_claude()
-    out = []
     for form in dict.fromkeys((os.path.normpath(str(found["home"])), os.path.realpath(str(found["home"])))):
         home = Path(form)
         out += [str(home / name) for name in HOME_MDS
                 if not (name.startswith(".claude/") and os.path.realpath(home / ".claude") in users)]
         out += [str(folder / name) for folder in home.parents for name in ABOVE_MDS]
     return list(dict.fromkeys(out))
+
+
+# What a skill a turn's 专项 and repositories deny is to Claude Code (``skill_overrides``): hidden from the model, still
+# there for the user's own /<name>. One the user turned ``off`` stays off.
+HIDDEN = "user-invocable-only"
+OFF = "off"
+
+
+def skill_overrides(ctx) -> dict:
+    """The ``skillOverrides`` of a turn whose policy denies skills (core/skill_scope.py): the user's own (their
+    settings.json's, so they hold whether Claude Code merges the flag's map over them or puts it in their place) with each
+    denied skill ``HIDDEN`` unless the user has it ``OFF``, by name; {} for a turn that denies none. On a device the
+    device's own settings are its, and only the denied ones are given."""
+    denied = skill_scope.policy_of(ctx).deny
+    if not denied:
+        return {}
+    own = {}
+    for folder in () if getattr(ctx, "device", "") else sorted(user_claude()):
+        found = read_object(Path(folder) / "settings.json").get("skillOverrides")
+        own.update({str(name): value for name, value in (found if isinstance(found, dict) else {}).items()
+                    if isinstance(value, str)})
+    own.update({name: OFF if own.get(name) == OFF else HIDDEN for name in denied})
+    return dict(sorted(own.items()))
 
 
 def user_claude() -> set:
@@ -206,11 +232,15 @@ def stream_argv(backend, ctx, session_id=None, *, catalog=False, instructions=""
         # a 代答 turn's shell and edit tools go through its PreToolUse hook (backends/claude/tool_guard.py); a turn held to
         # nothing has the danger guard's (guard_hooks, the home-search rule with it), a READ or LEAD one started from the
         # home the home-search hook (home_hooks), ahead of the extensions' (TURN_HOOKS); a CONSULT one none; a topic that
-        # keeps off this machine's files leaves the home's instruction files out (``md_excludes``).
+        # keeps off this machine's files, or whose 专项 or repositories leave instruction files out, leaves them out
+        # (``md_excludes``), and the skills they deny are hidden from the model (``skill_overrides``).
         settings = upstream.settings(ctx)
         excluded = md_excludes(ctx)
         if excluded:
             settings["claudeMdExcludes"] = excluded
+        overrides = skill_overrides(ctx)
+        if overrides:
+            settings["skillOverrides"] = overrides
         if limit == PROXY:
             settings["hooks"] = tool_guard.settings(ctx.options.get(TOOL_NOTES, ""))
         elif limit != CONSULT:
