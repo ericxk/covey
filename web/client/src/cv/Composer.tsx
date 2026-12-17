@@ -687,7 +687,7 @@ export const Composer: React.FC<{
     clearInput();
     att.clear();
     setBig(false);
-    if (extReplyOn) outsideReply?.onReset();
+    if (outsideReply?.enabled) outsideReply.onReset();
   };
   const submit = (requested?: SayDelivery): void => {
     const delivery: SayDelivery | undefined = resolveSayDelivery({
@@ -918,6 +918,9 @@ export const Composer: React.FC<{
   const stopAria: string = stopping ? (stopLabel || '正在停') : '停止';
   const stopHover: string = stopping ? (stopTitle || stopLabel || STOPPING_WORD) : (stopIdleTitle || '停止当前任务');
   const queueReason: string = stopping && queueSend ? '排到下一轮执行（当前轮正在停止）' : '排到下一轮执行';
+  const steerTitle: string = showOutsideReply
+    ? (extCopy ? `${extCopy.sendTitle}（去向不同将排在后面单独跑）` : '发送（去向不同将排在后面单独跑）')
+    : '补充到当前轮';
   if (!desktop) {
     const allowMention: boolean = Boolean(route?.onTrigger);
     const showMobileSend: boolean = sendMode.showSend;
@@ -942,16 +945,13 @@ export const Composer: React.FC<{
               ? '正在生成，去向不同时将排在后面单独跑'
               : '正在生成，发送将补充到当前轮'
             : '正在生成，可随时停止当前轮';
-    const mobileSteerTitle: string = showOutsideReply
-      ? (extCopy ? `${extCopy.sendTitle}（去向不同将排在后面单独跑）` : '发送（去向不同将排在后面单独跑）')
-      : '补充到当前轮';
     const mobileSendTitle: string = route?.blocked
       || (sendMode.sendActionKind === 'queue'
         ? extCopy
           ? `${extCopy.sendTitle}（${queueReason}）`
           : `${route?.title ? `${route.title}：` : ''}${queueReason}`
         : sendMode.sendActionKind === 'steer'
-          ? mobileSteerTitle
+          ? steerTitle
           : (extCopy?.sendTitle || route?.title || sendLabel));
     const mobileQueueLabel: string = extCopy ? `${extCopy.sendAriaLabel}（排到下一轮）` : '排到下一轮';
     const mobileQueueTitle: string = route?.blocked || (extCopy ? `${extCopy.sendTitle}（排到下一轮执行）` : '排到下一轮执行');
@@ -1258,17 +1258,14 @@ export const Composer: React.FC<{
   const showDesktopSend: boolean = sendMode.showSend;
   const showDesktopQueueBtn: boolean = desktop && sendMode.showQueueBtn;
   const showDesktopStopRecall: boolean = sendMode.showStopRecall;
-  const desktopSteerTitle: string = showOutsideReply
-    ? (extCopy ? `${extCopy.sendTitle}（去向不同将排在后面单独跑）` : '发送（去向不同将排在后面单独跑）')
-    : '补充到当前轮';
   const desktopSendActionTitle: string = sendMode.sendActionKind === 'queue'
     ? (extCopy ? `${extCopy.sendTitle}（${queueReason}）` : queueReason)
     : sendMode.sendActionKind === 'steer'
-      ? desktopSteerTitle
+      ? steerTitle
       : (extCopy?.sendTitle ?? sendLabel);
   const desktopQueueBase: string = modSend ? `排到下一轮（${SIDE_QUEUE_KEY}）` : `排到下一轮（${QUEUE_KEY}）`;
-  const desktopQueueAria: string = extCopy ? `${extCopy.sendAriaLabel}（${desktopQueueBase}）` : desktopQueueBase;
-  const desktopQueueTitle: string = route?.blocked || (extCopy ? `${extCopy.sendTitle}（${desktopQueueBase}）` : desktopQueueBase);
+  const desktopQueueAria: string = extCopy ? `${extCopy.sendAriaLabel} · 排到下一轮` : '排到下一轮';
+  const desktopQueueTitle: string = route?.blocked || (extCopy ? `${extCopy.sendTitle} · ${desktopQueueBase}` : desktopQueueBase);
   const desktopSendKeySuffix: string = sendOnEnter ? `（${SEND_KEY}）` : modSend ? `（${QUEUE_KEY}）` : '';
   const desktopSendTitle: string = route?.blocked
     || `${route?.title ? `${route.title}${sendMode.sendActionKind === 'normal' ? '' : '：'}` : ''}${route?.title && sendMode.sendActionKind === 'normal' ? '' : desktopSendActionTitle}${desktopSendKeySuffix}`;

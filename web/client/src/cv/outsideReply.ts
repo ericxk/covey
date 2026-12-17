@@ -145,6 +145,34 @@ export function outsideResendLabel(meta: OutsideTargetMeta | null): string {
   return meta ? `重试并发回${meta.shortTarget}` : '重试并发回原会话';
 }
 
+/** 失败气泡 / 历史残留行重试按钮悬停提示（统一两处口径；外部话题等回答时明确标明排在问题后面） */
+export function outsideResendTitle(
+  base: string,
+  meta: OutsideTargetMeta | null,
+  opts: { replyExternal?: boolean; waitingQueue?: boolean } = {},
+): string {
+  const lead: string = opts.waitingQueue ? '排在问题后面发送' : base;
+  if (opts.replyExternal) {
+    return `${lead}（回复完成后将发回${meta?.displayTarget ?? '原会话'}）`;
+  }
+  return lead;
+}
+
+/** 外发失败气泡放回输入框时的轻提示：按当前开关态与等回答锁态准确措辞 */
+export function outsideRestoreNotice(
+  meta: OutsideTargetMeta | null,
+  opts: { switchEnabled: boolean; lockedForAnswer: boolean },
+): string {
+  const target: string = meta?.displayTarget ?? '原会话';
+  if (opts.lockedForAnswer) {
+    return `原消息原本发回${target}；当前正在等待回答，发出后将作为问题的回答（回复去向跟提问那一轮）`;
+  }
+  if (opts.switchEnabled) {
+    return `原消息原本发回${target}，当前「同时发回原会话」仍为开启状态，发送前请确认去向`;
+  }
+  return `原消息开启了「同时发回原会话」（${target}），开关已保持关闭，如需外发请重新打开`;
+}
+
 /** 识别后端 v106 补充去向不同转排队的回执（包含“没有并进去”），供前端轻提示展示给用户 */
 export function apartReceiptNotice(kind: string, message: string): string {
   if (kind !== 'say') return '';
@@ -157,11 +185,22 @@ export function buildSayReplyExternal(enabled: boolean): { reply_external: true 
   return enabled ? { reply_external: true } : {};
 }
 
+/** 切换话题或进入等回答锁态时强制复位为关闭，避免跨话题或问答结束后遗留开启态 */
+export function nextReplyExternalState(opts: {
+  prevTopicKey: string;
+  nextTopicKey: string;
+  current: boolean;
+  lockedForAnswer?: boolean;
+}): boolean {
+  if (opts.lockedForAnswer || opts.prevTopicKey !== opts.nextTopicKey) return false;
+  return opts.current;
+}
+
 /** 切换话题时强制复位为关闭，绝不跨话题串状态 */
 export function nextReplyExternalOnTopicChange(
   prevTopicKey: string,
   nextTopicKey: string,
   current: boolean,
 ): boolean {
-  return prevTopicKey === nextTopicKey ? current : false;
+  return nextReplyExternalState({ prevTopicKey, nextTopicKey, current });
 }

@@ -494,6 +494,8 @@ export function buildResendPlan(
     queuedNow: boolean;
     queuedJobsCount: number;
     canQueueSend: boolean;
+    /** 外部话题等回答期间强制排在问题后面，避免失败发言被后端当成问题的回答并吞掉原外发去向 */
+    forceQueue?: boolean;
   },
 ): ResendPlan | null {
   const files: SayFile[] = (p.files ?? [])
@@ -514,7 +516,8 @@ export function buildResendPlan(
     && !quote?.collab;
   const busyHere: boolean = ctx.running || ctx.stopping || ctx.queuedNow || ctx.queuedJobsCount > 0;
   const canQueueThis: boolean = ctx.canQueueSend && isDirectHere;
-  const delivery: SayDelivery | undefined = canQueueThis && busyHere ? 'queue' : undefined;
+  const forceQueueHere: boolean = Boolean(ctx.forceQueue && isDirectHere);
+  const delivery: SayDelivery | undefined = forceQueueHere || (canQueueThis && busyHere) ? 'queue' : undefined;
   const mode: 'new' | 'queue' | 'steer' = delivery === 'queue'
     ? 'queue'
     : (busyHere && isDirectHere && !canQueueThis ? 'steer' : 'new');

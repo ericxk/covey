@@ -23,8 +23,11 @@ import { byMember, starterWords, topicAllows } from './groups';
 import {
   canUseOutsideReply,
   nextReplyExternalOnTopicChange,
+  nextReplyExternalState,
   outsidePendingLabel,
   outsideResendLabel,
+  outsideResendTitle,
+  outsideRestoreNotice,
   outsideTargetMeta,
   type OutsideTargetMeta,
 } from './outsideReply';
@@ -425,9 +428,21 @@ export const Conversation: React.FC<{
     () => withTurnsConfig(snapTopic, fullTopic) ?? (fullTopic as SnapshotTopic | undefined),
     [snapTopic, fullTopic],
   );
+  const hasOutside: boolean = Boolean(topic?.outside);
+  const outsideTitleRaw: string = topic?.outside?.title ?? '';
+  const outsideChatTypeRaw: 'group' | 'p2p' | undefined = topic?.outside?.chat_type;
+  const outsideCanReplyRaw: boolean | undefined = topic?.outside?.can_reply_external;
   const outsideTarget: OutsideTargetMeta | null = useMemo(
-    () => (topic?.outside ? outsideTargetMeta(topic) : null),
-    [topic],
+    () => (hasOutside
+      ? outsideTargetMeta({
+          outside: {
+            title: outsideTitleRaw,
+            ...(outsideChatTypeRaw ? { chat_type: outsideChatTypeRaw } : {}),
+            ...(outsideCanReplyRaw !== undefined ? { can_reply_external: outsideCanReplyRaw } : {}),
+          },
+        })
+      : null),
+    [hasOutside, outsideTitleRaw, outsideChatTypeRaw, outsideCanReplyRaw],
   );
   const turns: TurnView[] = useMemo(() => (isPlaceholderData ? [] : (data?.turns ?? [])), [data, isPlaceholderData]);
   const outbox: OutboxView[] = data?.outbox ?? [];
@@ -765,6 +780,26 @@ export const Conversation: React.FC<{
   const { route, onText, putQuote, quoteOf, sel, setSel, replyCollab, onMouseUp, askSelection, canQueue: routeCanQueue, isMentionOpen, activityTargetLabel } = useConvRoute({
     room, topicKey, mode, butler, topic, answering: showQuestionYield, onRequestComposer: openComposerAndRun, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId: steerTargetJobId, paneActive, fold,
   });
+  const asideQueueChat: boolean = Boolean(
+    answering && !isLeadTopic(topic) && (webContract ?? 0) >= 72 && !isActivityRoom && routeCanQueue,
+  );
+  const outsideReplyEligible: boolean = Boolean(
+    !readonly && mode === 'topic' && !room && !butler && canUseOutsideReply(topic) && outsideTarget,
+  );
+  const outsideAnswerLocked: boolean = Boolean(outsideReplyEligible && waiting && !answering && !asideQueueChat);
+  const outsideWaitingQueueRetry: boolean = Boolean(outsideReplyEligible && waiting);
+  const replyExtEnabled: boolean = nextReplyExternalState({
+    prevTopicKey: replyExtState.topicKey,
+    nextTopicKey: topicKey,
+    current: replyExtState.enabled,
+    lockedForAnswer: outsideAnswerLocked,
+  });
+  // 进入等回答锁态时同步复位外发开关，避免问答结束后开关重新露出时仍停留在开启态
+  useEffect(() => {
+    if (outsideAnswerLocked) {
+      setReplyExtState((cur) => (cur.enabled ? { topicKey, enabled: false } : cur));
+    }
+  }, [outsideAnswerLocked, topicKey]);
   const routeOpsRef = useRef({ askSelection, quoteOf, putQuote, replyCollab, onText });
   routeOpsRef.current = { askSelection, quoteOf, putQuote, replyCollab, onText };
   useEffect(() => {
@@ -870,7 +905,10 @@ export const Conversation: React.FC<{
           onFix={fix ? () => failActRef.current.fix(fix) : undefined}
           onResend={readonly || !hasBody ? undefined : () => failActRef.current.resend(p)}
           resendLabel={p.replyExternal ? outsideResendLabel(outsideTarget) : undefined}
-          resendTitle={p.replyExternal ? `重发并同步发回${outsideTarget?.displayTarget ?? '原会话'}` : undefined}
+          resendTitle={outsideResendTitle('按新一轮发送', outsideTarget, {
+            replyExternal: p.replyExternal,
+            waitingQueue: outsideWaitingQueueRetry,
+          })}
           externalNote={p.replyExternal ? outsidePendingLabel(outsideTarget) : undefined}
           onRestore={readonly || !hasBody ? undefined : () => failActRef.current.restore(p)}
           onDelete={() => dismissFailedSay(topicKey, f.pending)}
@@ -879,7 +917,7 @@ export const Conversation: React.FC<{
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [failedTurns, readonly, topicKey, butlerKey, snap?.topics, topic, outsideTarget]);
+  }, [failedTurns, readonly, topicKey, butlerKey, snap?.topics, topic, outsideTarget, outsideWaitingQueueRetry]);
   const roomLast: Map<string, string> = useMemo(() => {
     const m = new Map<string, string>();
     if (room) for (const t of roomTurns) if (t.role !== 'owner' && t.role !== 'event' && !t.synth && t.topic_key) m.set(t.topic_key, t.key);
@@ -1221,9 +1259,6 @@ export const Conversation: React.FC<{
     );
   }
   const queued: { placeholder: string; hint: string } | null = !waiting && steerQueues(topic, running) ? queuedWords(topicWho, desktop) : null;
-  const asideQueueChat: boolean = Boolean(
-    answering && !isLeadTopic(topic) && (webContract ?? 0) >= 72 && !isActivityRoom && routeCanQueue,
-  );
   const canQueueSend: boolean = (
     ((webContract ?? 0) >= 72 || queuedJobs.length > 0) && !readonly && !answering && !(waiting && !isLeadTopic(topic))
     && !isActivityRoom && routeCanQueue
@@ -1278,7 +1313,10 @@ export const Conversation: React.FC<{
       pendingId: p.id,
     });
     if (restoredOk && p.replyExternal) {
-      toast.message(`原消息开启了「同时发回原会话」（${outsideTarget?.displayTarget ?? '原会话'}），开关已默认关闭，如需外发请重新打开`);
+      toast.message(outsideRestoreNotice(outsideTarget, {
+        switchEnabled: replyExtEnabled,
+        lockedForAnswer: outsideAnswerLocked,
+      }));
     }
     return restoredOk;
   };
@@ -1295,17 +1333,20 @@ export const Conversation: React.FC<{
       queuedNow,
       queuedJobsCount: queuedJobs.length,
       canQueueSend,
+      forceQueue: outsideWaitingQueueRetry,
     },
   );
   const canResendPending = (p: Pending): boolean => canRetryAnswer(p) || Boolean(resendPlanOf(p));
   const canRestorePending = (p: Pending): boolean =>
     p.kind !== 'answer' || restorePendingDraftText(p).length > 0 || Boolean(p.files?.length || p.reuseImages?.length);
   const resendLabelFor = (p: Pending): string => {
-    const base: string = canRetryAnswer(p) ? '重新提交' : (resendPlanOf(p)?.mode === 'steer' ? '作为补充再发' : '按新一轮发送');
-    if (p.replyExternal && !canRetryAnswer(p)) {
-      return `${base}（回复完成后将发回${outsideTarget?.displayTarget ?? '原会话'}）`;
-    }
-    return base;
+    if (canRetryAnswer(p)) return '重新提交';
+    const plan = resendPlanOf(p);
+    const base: string = plan?.mode === 'steer' ? '作为补充再发' : '按新一轮发送';
+    return outsideResendTitle(base, outsideTarget, {
+      replyExternal: p.replyExternal,
+      waitingQueue: outsideWaitingQueueRetry && plan?.mode === 'queue',
+    });
   };
   /** 重发失败的这句；网络报错未确认时沿用原 op_id 防重复执行，明确被服务端拒收时才换新 op_id；返回真的发出去了没有 */
   const resendPendingAsNew = (p: Pending): boolean => {
@@ -1871,6 +1912,7 @@ export const Conversation: React.FC<{
               turns={turns}
               canWithdraw={!readonly && topicAllows(topic, 'stop')}
               canEdit={canEditQueue}
+              outsideTarget={outsideTarget}
               onCopyToComposer={readonly ? undefined : copyQueuedToComposer}
               onEditingChange={setQueueEditing}
               onResendPending={readonly ? undefined : resendPendingAsNew}
@@ -2043,11 +2085,11 @@ export const Conversation: React.FC<{
               }}
               onCloseSideWriting={closeSideComposer}
               outsideReply={
-                !readonly && mode === 'topic' && !room && !butler && canUseOutsideReply(topic) && outsideTarget
+                outsideReplyEligible && outsideTarget
                   ? {
                       target: outsideTarget,
-                      enabled: nextReplyExternalOnTopicChange(replyExtState.topicKey, topicKey, replyExtState.enabled),
-                      lockedForAnswer: Boolean(waiting && !answering && !asideQueueChat),
+                      enabled: replyExtEnabled,
+                      lockedForAnswer: outsideAnswerLocked,
                       contextPrefix: asideQueueChat
                         ? '先聊别的（排在问题卡后面）'
                         : queued

@@ -347,3 +347,117 @@ test('多人协作候选与全部动态发话对象均排除外部直答话题',
   assert.equal(actOpts.all.some((x) => x.key === 't_ext'), false, '外部直答话题不进入全部动态发话对象列表');
   assert.equal(actOpts.quick.some((x) => x.key === 't_ext'), false, '外部直答话题不进入全部动态快捷芯片');
 });
+
+test('等回答锁态重试强制带 delivery: queue 保留原去向，并统一悬停提示', async () => {
+  const R = await import(resolve(root, 'client/src/cv/recallState.ts'));
+  const O = await import(resolve(root, 'client/src/cv/outsideReply.ts'));
+
+  const lockedCtx = {
+    viewTopicKey: 't_ext_wait',
+    inRoom: false,
+    roomLead: false,
+    running: false,
+    stopping: false,
+    queuedNow: false,
+    queuedJobsCount: 0,
+    canQueueSend: false,
+    forceQueue: true,
+  };
+
+  // 原本只留网页的失败草稿：锁态重试必须排在问题后面、不误当回答，且绝不带 reply_external
+  const webPlan = R.buildResendPlan(
+    { id: 'op-web-fail', text: '仅留网页的内部排查备注', at: 1000, baseSeq: 1, phase: 'failed' },
+    lockedCtx,
+  );
+  assert.equal(webPlan.delivery, 'queue');
+  assert.equal(webPlan.mode, 'queue');
+  assert.equal(webPlan.payload.delivery, 'queue');
+  assert.equal('reply_external' in webPlan.payload, false);
+
+  // 原本开启外发的失败草稿：锁态重试同样排在问题后面，并保留 reply_external: true
+  const extPlan = R.buildResendPlan(
+    { id: 'op-ext-fail', text: '结论同步给对方', at: 1001, baseSeq: 1, phase: 'failed', replyExternal: true },
+    lockedCtx,
+  );
+  assert.equal(extPlan.delivery, 'queue');
+  assert.equal(extPlan.mode, 'queue');
+  assert.equal(extPlan.payload.delivery, 'queue');
+  assert.equal(extPlan.payload.reply_external, true);
+  assert.equal(extPlan.replyExternal, true);
+
+  // 指向其他话题的失败消息不受本话题锁态强排队影响
+  const otherPlan = R.buildResendPlan(
+    { id: 'op-other', text: '发给别的话题', at: 1002, baseSeq: 1, phase: 'failed', targetTopicKey: 't_other' },
+    lockedCtx,
+  );
+  assert.equal(otherPlan.delivery, undefined);
+  assert.equal(otherPlan.mode, 'new');
+
+  // 统一悬停提示文案：等回答锁态写明「排在问题后面」
+  const meta = O.outsideTargetMeta({ outside: { title: '跨团队联调群', chat_type: 'group', can_reply_external: true } });
+  assert.equal(
+    O.outsideResendTitle('按新一轮发送', meta, { replyExternal: true, waitingQueue: true }),
+    '排在问题后面发送（回复完成后将发回外部群「跨团队联调群」）',
+  );
+  assert.equal(
+    O.outsideResendTitle('按新一轮发送', meta, { replyExternal: false, waitingQueue: true }),
+    '排在问题后面发送',
+  );
+  assert.equal(
+    O.outsideResendTitle('按新一轮发送', meta, { replyExternal: true, waitingQueue: false }),
+    '按新一轮发送（回复完成后将发回外部群「跨团队联调群」）',
+  );
+});
+
+test('锁态复位外发开关与放回输入框三态轻提示', async () => {
+  const O = await import(resolve(root, 'client/src/cv/outsideReply.ts'));
+  assert.equal(O.nextReplyExternalState({ prevTopicKey: 't1', nextTopicKey: 't1', current: true, lockedForAnswer: false }), true);
+  assert.equal(O.nextReplyExternalState({ prevTopicKey: 't1', nextTopicKey: 't1', current: true, lockedForAnswer: true }), false, '进入等回答锁态即刻复位外发开关');
+  assert.equal(O.nextReplyExternalState({ prevTopicKey: 't1', nextTopicKey: 't2', current: true, lockedForAnswer: false }), false, '切换话题复位外发开关');
+
+  const meta = O.outsideTargetMeta({ outside: { title: '李明', chat_type: 'p2p', can_reply_external: true } });
+  const noticeOff = O.outsideRestoreNotice(meta, { switchEnabled: false, lockedForAnswer: false });
+  assert.ok(noticeOff.includes('外部私聊「李明」') && noticeOff.includes('开关已保持关闭') && noticeOff.includes('如需外发请重新打开'));
+
+  const noticeOn = O.outsideRestoreNotice(meta, { switchEnabled: true, lockedForAnswer: false });
+  assert.ok(noticeOn.includes('外部私聊「李明」') && noticeOn.includes('仍为开启状态') && !noticeOn.includes('已保持关闭'));
+
+  const noticeLocked = O.outsideRestoreNotice(meta, { switchEnabled: false, lockedForAnswer: true });
+  assert.ok(noticeLocked.includes('外部私聊「李明」') && noticeLocked.includes('正在等待回答') && noticeLocked.includes('跟提问那一轮') && !noticeLocked.includes('重新打开'));
+});
+
+test('排队气泡去向识别：乐观排队项、已入队任务与回退本页记录均准确识别 reply_external', async () => {
+  const Q = await import(resolve(root, 'client/src/cv/queuedState.ts'));
+
+  // 1. 乐观排队项
+  assert.equal(
+    Q.isQueuedEntryReplyExternal(
+      { kind: 'pending', key: 'ob-p1', index: 0, pending: { id: 'p1', text: '排队外发', at: 1000, baseSeq: 1, delivery: 'queue', replyExternal: true } },
+      [],
+    ),
+    true,
+  );
+  assert.equal(
+    Q.isQueuedEntryReplyExternal(
+      { kind: 'pending', key: 'ob-p2', index: 0, pending: { id: 'p2', text: '排队仅留网页', at: 1001, baseSeq: 1, delivery: 'queue' } },
+      [],
+    ),
+    false,
+  );
+
+  // 2. 服务端已入队任务通过 outbox.payload.reply_external 识别（真实 message_id 前缀为 web-）
+  const jobExt = { kind: 'job', key: Q.pendingMessageId('op-q-ext'), index: 0, job: { job_id: 'j1', message_id: Q.pendingMessageId('op-q-ext'), text: '发回群里', created_at: 1000 } };
+  const jobWeb = { kind: 'job', key: Q.pendingMessageId('op-q-web'), index: 1, job: { job_id: 'j2', message_id: Q.pendingMessageId('op-q-web'), text: '仅留网页', created_at: 1001 } };
+  const outbox = [
+    { op_id: 'op-q-ext', kind: 'say', payload: { text: '发回群里', delivery: 'queue', reply_external: true } },
+    { op_id: 'op-q-web', kind: 'say', payload: { text: '仅留网页', delivery: 'queue' } },
+  ];
+  assert.equal(Q.isQueuedEntryReplyExternal(jobExt, outbox), true);
+  assert.equal(Q.isQueuedEntryReplyExternal(jobWeb, outbox), false);
+
+  // 3. outbox 截断时回退本页 pending 仍可识别
+  assert.equal(
+    Q.isQueuedEntryReplyExternal(jobExt, [], [{ id: 'op-q-ext', replyExternal: true }]),
+    true,
+  );
+});

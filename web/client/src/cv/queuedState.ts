@@ -37,6 +37,21 @@ export const queuedJobKey = (job: Pick<QueuedJobView, 'job_id' | 'message_id'>):
 export const isPendingInQueueBubbles = (p: Pick<Pending, 'delivery' | 'phase'>, queueBubbleOn: boolean): boolean =>
   queueBubbleOn && p.delivery === 'queue' && p.phase !== 'failed';
 
+/** 排队气泡是否携带 reply_external: true（乐观项直读 pending.replyExternal；已入队任务按 message_id 回查发件箱与本页待发记录） */
+export function isQueuedEntryReplyExternal(
+  entry: QueuedEntry,
+  outbox: readonly Pick<OutboxView, 'op_id' | 'kind' | 'payload'>[],
+  pending: readonly Pick<Pending, 'id' | 'replyExternal'>[] = [],
+): boolean {
+  if (entry.kind === 'pending') return entry.pending.replyExternal === true;
+  const mid: string = entry.job.message_id;
+  if (!mid) return false;
+  if (outbox.some((o) => o.kind === 'say' && pendingMessageId(o.op_id) === mid && o.payload?.reply_external === true)) {
+    return true;
+  }
+  return pending.some((p) => p.replyExternal === true && pendingMessageId(p.id) === mid);
+}
+
 type EchoTurnLike = Pick<TurnView, 'key' | 'role' | 'seq' | 'body' | 'started_at' | 'source_op' | 'message_id' | 'answers' | 'note'>;
 
 /** 当前渲染帧下这条待确认消息是否已被服务端承接（已进入 turns 或 queued_jobs）。Covey 拒收的从不算承接：

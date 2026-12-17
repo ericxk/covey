@@ -202,30 +202,8 @@
     overflow-wrap: anywhere;
   }
 
-  /* 待发与失败气泡上的外发去向标记：明确标明该条消息发回哪个外部会话，避免重试误发群聊 */
-  .cv .um-ext-note {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 2px 8px;
-    margin-bottom: 4px;
-    border-radius: var(--r-sm);
-    border: 1px solid var(--cv-tone-warn-line);
-    background: var(--wait-bg);
-    color: var(--wait);
-    font-size: 12px;
-    font-weight: 500;
-    line-height: 18px;
-    max-width: 100%;
-    overflow-wrap: anywhere;
-  }
-
-  .cv .um-ext-note svg {
-    width: 12px;
-    height: 12px;
-    flex: none;
-  }
-
+  /* 待发、排队与失败气泡上的外发去向标记：明确标明该条消息发回哪个外部会话，避免重试误发群聊 */
+  .cv .um-ext-note,
   .cv .um-fail-ext {
     display: inline-flex;
     align-items: center;
@@ -238,11 +216,19 @@
     font-size: 12px;
     font-weight: 500;
     line-height: 18px;
-    justify-self: start;
     max-width: 100%;
     overflow-wrap: anywhere;
   }
 
+  .cv .um-ext-note {
+    margin-bottom: 4px;
+  }
+
+  .cv .um-fail-ext {
+    justify-self: start;
+  }
+
+  .cv .um-ext-note svg,
   .cv .um-fail-ext svg {
     width: 12px;
     height: 12px;

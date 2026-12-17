@@ -1,6 +1,6 @@
 import React, { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { AlertCircle, Check, ChevronDown, ChevronUp, Code2, Copy, CornerDownLeft, Maximize2, Minimize2, Paperclip, Pencil, RotateCw, Type, X } from 'lucide-react';
+import { AlertCircle, Check, ChevronDown, ChevronUp, Code2, Copy, CornerDownLeft, CornerUpLeft, Maximize2, Minimize2, Paperclip, Pencil, RotateCw, Type, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { ErrorBoundary } from 'react-error-boundary';
 import type { OutboxRequest, OutboxView, QueueEditPayload, QueuedJobView, StopPayload, TurnView } from '@shared/api.interface';
@@ -20,6 +20,7 @@ import { pref } from './lib';
 import {
   buildQueuedEntries,
   buildQueuedRenderRows,
+  isQueuedEntryReplyExternal,
   openEditingSession,
   queuedStatusLabel,
   updateEditingDraft,
@@ -27,6 +28,7 @@ import {
   type QueuedEntry,
   type QueuedRenderRow,
 } from './queuedState';
+import { outsidePendingLabel, outsideResendLabel, type OutsideTargetMeta } from './outsideReply';
 import type { EditHandle } from './RichText';
 import './queuedBubbles.css';
 
@@ -463,6 +465,8 @@ const QueuedBubbleCard: React.FC<{
   entry: QueuedEntry;
   totalShown: number;
   outboxRow: OutboxView | undefined;
+  outsideTarget?: OutsideTargetMeta | null;
+  replyExternal?: boolean;
   canEdit: boolean;
   canWithdraw: boolean;
   withdrawing: boolean;
@@ -473,7 +477,7 @@ const QueuedBubbleCard: React.FC<{
   onClosePending: () => void;
   onResendPending?: () => void;
   onRestorePending?: () => void;
-}> = ({ entry, totalShown, outboxRow, canEdit, canWithdraw, withdrawing, awaitingEdit, editing, onStartEdit, onWithdraw, onClosePending, onResendPending, onRestorePending }) => {
+}> = ({ entry, totalShown, outboxRow, outsideTarget = null, replyExternal = false, canEdit, canWithdraw, withdrawing, awaitingEdit, editing, onStartEdit, onWithdraw, onClosePending, onResendPending, onRestorePending }) => {
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [overflow, setOverflow] = useState<boolean>(false);
   const [opened, setOpened] = useState<boolean>(false);
@@ -521,10 +525,14 @@ const QueuedBubbleCard: React.FC<{
     onStartEdit();
   };
 
+  const extTargetLabel: string = replyExternal ? outsidePendingLabel(outsideTarget) : '';
+  const extResendLabel: string | undefined = replyExternal ? outsideResendLabel(outsideTarget) : undefined;
+
   return (
     <div
       className={`qb-wrap${isJob ? '' : ' pending'}${entry.index === 0 ? ' first' : ' later'}${failed ? ' bad' : ''}`}
       data-testid={job ? `queued-job-${job.job_id}` : 'queued-pending-bubble'}
+      data-ext-reply={replyExternal ? '1' : undefined}
     >
       <div
         className={`qb-bubble${editable ? ' editable' : ''}${overflow && !opened ? ' folded' : ''}`}
@@ -532,6 +540,12 @@ const QueuedBubbleCard: React.FC<{
         title={editable ? '点击修改这条排队消息' : undefined}
       >
         <div ref={bodyRef} className="qb-body">
+          {extTargetLabel ? (
+            <div className="um-ext-note" title={outsideTarget?.displayTarget || '原会话'} data-testid="queued-ext-target">
+              <CornerUpLeft aria-hidden="true" />
+              <span>{extTargetLabel}</span>
+            </div>
+          ) : null}
           {job ? (
             job.body_empty && job.attachments?.length ? (
               <div className="um-files">
@@ -621,7 +635,7 @@ const QueuedBubbleCard: React.FC<{
         {failed && onResendPending ? (
           <button type="button" className="qb-act" onClick={onResendPending} data-testid="pending-resend-new">
             <RotateCw aria-hidden="true" />
-            <span>按新一轮发送</span>
+            <span>{extResendLabel || '按新一轮发送'}</span>
           </button>
         ) : null}
         {failed && onRestorePending ? (
@@ -651,6 +665,7 @@ export const QueuedBubbles: React.FC<{
   turns?: readonly TurnView[];
   canWithdraw: boolean;
   canEdit: boolean;
+  outsideTarget?: OutsideTargetMeta | null;
   onCopyToComposer?: (text: string) => void;
   onEditingChange?: (editing: boolean) => void;
   onResendPending?: (p: Pending) => void;
@@ -665,6 +680,7 @@ export const QueuedBubbles: React.FC<{
   turns,
   canWithdraw,
   canEdit,
+  outsideTarget = null,
   onCopyToComposer,
   onEditingChange,
   onResendPending,
@@ -819,6 +835,8 @@ export const QueuedBubbles: React.FC<{
             entry={entry}
             totalShown={shownCount}
             outboxRow={pendingId ? outbox.find((o: OutboxView) => o.op_id === pendingId) : undefined}
+            outsideTarget={outsideTarget}
+            replyExternal={isQueuedEntryReplyExternal(entry, outbox, pending)}
             canEdit={canEdit}
             canWithdraw={canWithdraw}
             withdrawing={entry.kind === 'job' && (activeDropIds.has(entry.job.job_id) || busyFromOutbox.has(entry.job.job_id))}
