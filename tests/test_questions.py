@@ -2131,6 +2131,65 @@ class QuestionRecoveryTest(QuestionFixture, unittest.TestCase):
         self.assertEqual(self.path.read_text(), text)
 
 
+class UndeliveredFormRestartTest(QuestionFixture, unittest.TestCase):
+    """recover_question_delivery marks failed (重新投递) only the task whose result-first question form a restart cut
+    off: that question still pending, the task not ended. A question cancelled, superseded or answered before its form
+    went out, or a task already ended (continued, done, cancelled, interrupted), stays as it is: each start used to try
+    continued -> failed again, and covey.core.statuses logged the refused transition every time."""
+
+    KEY = "answer-" + "b" * 16  # A follow-up that asked again, as in the records that logged it.
+
+    def restart_with(self, question, task, key=KEY):
+        """Save the question (a result-first form never shown) and its task's record, restart: (task before, after)."""
+        self.path.write_text(json.dumps({**self.record, "job_key": self.KEY, "body_delivery_required": True,
+                                         "body_delivery_confirmed": False, "display_pending": True, **question}))
+        job_path(self.ctx.state_dir, key).unlink(missing_ok=True)  # A fresh record: an ended one refuses any status.
+        upsert_job_record(self.ctx.state_dir, key, message_id=key, job_id=self.job.job_id, topic_id=self.job.topic_id,
+                          chat_id="oc_chat", execution_status="waiting_user", checkpoint_question_deferred=True,
+                          delivery_ok=True, final_text="结果", **task)
+        before = find_job_record(self.ctx.state_dir, key)
+        with self.assertNoLogs("covey.core.statuses", level="WARNING"):
+            recover_question_delivery(self.ctx, [self.app.questions], self.app.runtime.log)
+        return before, find_job_record(self.ctx.state_dir, key)
+
+    def test_a_settled_question_or_an_ended_task_is_left_as_it_is(self):
+        held = {"state": "held", "at": 1, "deadline": 2, "project": "p"}
+        cases = [
+            # The one in the field: cancelled by 换配置 while its lead held it, its task carried on by another answer.
+            ({"status": "cancelled", "cancel_reason": "switched", "triage": held}, "continued"),
+            ({"status": "cancelled", "cancel_reason": "stale"}, "done"),
+            ({"status": "superseded", "superseded_by": "c" * 16}, "continued"),
+            ({"status": "answered", "delivery_state": "done", "continuation_job_id": 99}, "continued"),
+            # Its task failed for another reason: the restart does not say its form is what is missing.
+            ({"status": "cancelled", "cancel_reason": "job_ended"}, "failed"),
+            *[({}, status) for status in ("continued", "done", "cancelled", "interrupted")],
+        ]
+        for question, status in cases:
+            with self.subTest(question=question.get("status", "pending"), task=status):
+                fields = {"status": status, "status_message": "结果发送失败"} if status == "failed" else {"status": status}
+                before, after = self.restart_with(question, fields)
+                self.assertEqual(after, before)
+                saved = json.loads(self.path.read_text())
+                self.assertTrue(saved["display_pending"])  # Its card still says it never went out.
+                self.assertEqual(saved["status"], question.get("status", "pending"))
+
+    def test_a_pending_form_the_restart_cut_off_still_fails_its_task(self):
+        for status in ("running", "waiting_user", "failed"):
+            with self.subTest(task=status):
+                _, after = self.restart_with({}, {"status": status})
+                self.assertEqual((after["status"], after["question_delivery_ok"]), ("failed", False))
+                self.assertIn("完整结果或问题控件尚未送达", after["status_message"])
+                self.assertTrue(json.loads(self.path.read_text())["display_pending"])
+
+    def test_a_registration_left_pending_fails_only_a_task_not_ended(self):
+        pending = {"checkpoint_question_registration_pending": True}
+        _, after = self.restart_with({"status": "cancelled"}, {"status": "interrupted", **pending}, key="om_registering")
+        self.assertEqual((after["status"], after.get("question_delivery_ok")), ("interrupted", None))
+        _, after = self.restart_with({"status": "cancelled"}, {"status": "running", **pending}, key="om_registering")
+        self.assertEqual((after["status"], after["question_delivery_ok"]), ("failed", False))
+        self.assertEqual(after["checkpoint_question_error"], "问题登记尚未完成")
+
+
 class QuestionRecordTest(unittest.TestCase):
     """update_question, the one way a saved question record changes, and release_user_wait."""
 

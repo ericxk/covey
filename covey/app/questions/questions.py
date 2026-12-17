@@ -50,7 +50,7 @@ from covey.core.state import Unreadable, read_for_write, read_object, write_priv
 from covey.core.web_sync import PREFIX as WEB_OP_PREFIX, is_web_message
 from covey.core.history_storage import append_history
 from covey.core.store import directory_store, transition_question, update_question
-from covey.core.statuses import NOT_ENDED, OPEN_QUESTIONS, QUESTION_TRANSITIONS, TERMINAL, merge_job_record
+from covey.core.statuses import ENDED, NOT_ENDED, OPEN_QUESTIONS, QUESTION_TRANSITIONS, TERMINAL, merge_job_record
 from covey.app.turns.detached import live_keys
 from covey.app.runner_ipc import answer_runner, forward_answer, runner_for
 
@@ -1065,21 +1065,27 @@ def recover_question_delivery(ctx, harness_questions, log):
     jobs = list_job_records(ctx.state_dir, limit=0)
     by_key, by_message, by_number = (_lookup(jobs, field) for field in ("key", "message_id", "job_id"))
     settled = []
+    # A task that ended other than failed keeps how it ended: failed may not follow it (statuses.py), so marking it
+    # failed here was refused, with a warning at every start, and wrote nothing.
+    ended = ENDED - {"failed"}
     for job in jobs:
         if job.get("key") in live:
             continue
         if (job.get("checkpoint_question_deferred") and job.get("checkpoint_question_registration_pending")
-                and not job.get("checkpoint_question_stopped")
-                and job.get("status") not in {"continued", "cancelled", "done"}):
+                and not job.get("checkpoint_question_stopped") and job.get("status") not in ended):
             _settle_once(ctx.state_dir, job, status="failed", question_delivery_ok=False,
                 checkpoint_question_error=job.get("checkpoint_question_error") or "问题登记尚未完成",
                 status_message=f"问题登记尚未完成；{retry_hint()} 先重投完整结果，再恢复问题控件")
     for path, record in directory_store(ctx.state_dir / "questions").query():
         if record.get("job_key") in live:
             continue
-        if record.get("body_delivery_required") and record.get("display_pending") and not triage.held(record):
+        # Only a question still pending has a form left to send (CheckpointQuestions.deliver publishes pending ones
+        # only): one cancelled, superseded or answered before its form went out keeps display_pending, which tells
+        # the card it was never shown, and leaves nothing to redeliver.
+        if (record.get("body_delivery_required") and record.get("display_pending")
+                and record.get("status", "pending") == "pending" and not triage.held(record)):
             original = _in_scope(by_key(record.get("job_key")), record)
-            if original and original.get("execution_status") == "waiting_user":
+            if original and original.get("execution_status") == "waiting_user" and original.get("status") not in ended:
                 # Restart does not publish a form or assume an interrupted send succeeded.
                 _settle_once(ctx.state_dir, original, status="failed", question_delivery_ok=False,
                     status_message=AUDIT_REFUSED_NOTE if original.get("delivery_error") == "audit_rejected"
