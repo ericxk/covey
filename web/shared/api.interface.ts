@@ -1637,8 +1637,9 @@ export interface BriefAction {
   topics: string[];
   state: ActionStoredState;
   at: number;
-  /** 可选（版本不升，旧 Covey 不推）：条目都满足的时刻（秒，取条目 done_at 最大的；条目没有完成时刻或已归档时用动作的 at），
-   * 有它就是做完了（含已归档到 checklist-archive.jsonl 的条目，网页拿不到它们）；没做完不带。dropped 的动作也可能带：做完后才标的 */
+  /** 可选（版本不升，旧 Covey 不推）：交付完成的时刻（秒）：条目都满足且至少一条是 done（或已归档到 checklist-archive.jsonl，
+   * 只归档 done 的，网页拿不到它们）时才带，取 done 条目的 done_at 最大的，都没有完成时刻时用动作的 at。没做完的、条目全是
+   * dropped 的（用户放弃了，没交付）不带。dropped 的动作带它就是做完后才标的，可以当做完画 */
   done_at?: number;
 }
 /** v41：一条没处理的协作缺口：thread 是报缺口的话题（key 或 T 号），text ≤200 字 */

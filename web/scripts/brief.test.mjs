@@ -472,6 +472,9 @@ test('服务端：长专项的检查表和动作不再只留最早写的那些�
   // 每个动作的条目至多 300 个
   const wide = S.actionsOf([{ id: 'a1', title: '大动作', state: 'open', items: Array.from({ length: 400 }, (_, i) => `c${i + 1}`) }]);
   assert.equal(wide[0].items.length, S.ACTION_ITEMS_KEPT);
+  // 做完时刻一样时留后写的（同 Covey 归档挪旧留新）：305 条同一时刻做完，留 c6–c305
+  const tie = S.checklistOf(Array.from({ length: 305 }, (_, i) => ({ id: `c${i + 1}`, criterion: `同时 ${i + 1}`, state: 'done', at: 1000, done_at: 1000 })));
+  assert.deepEqual([tie.length, tie[0].id, tie.at(-1).id], [S.CHECKLIST_KEPT, 'c6', 'c305']);
   // 不超上限时原样
   const rows = [{ id: 1 }, { id: 2 }, { id: 3 }];
   assert.equal(S.newestOf(rows, 3, () => false, () => 0), rows);

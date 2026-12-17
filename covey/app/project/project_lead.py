@@ -1301,18 +1301,19 @@ def topic_states(rows) -> dict:
             else project_actions.ENDED for row in rows}
 
 
-def id_list(ids, shown) -> str:
-    """``ids`` joined, at most ``shown`` of them, the rest counted."""
-    return "、".join(ids[:shown]) + (f" 等 {len(ids)} 条" if len(ids) > shown else "")
+def id_list(ids, shown, unit="条") -> str:
+    """``ids`` joined, at most ``shown`` of them, the rest counted (in ``unit``)."""
+    return "、".join(ids[:shown]) + (f" 等 {len(ids)} {unit}" if len(ids) > shown else "")
 
 
 def brief_block(state_dir, record, rows, *, full, detail=False) -> str:
     """The 简报 as the pack says it (core/project_actions.py), short: the background (``full``: a new session only, cut to
     BRIEF_BACKGROUND), an action a line (id, title, what it reads as, the items not met, the lead's line; one that reads 做完 only
     that, and only the BRIEF_DONE_SHOWN done latest: the others fold into one line of ids), the topics that are on no item.
-    ``detail``: for the tool's answer, the whole background and each action with its items and topics. A record with no
-    background and no action gets one line asking for them. The head counts the actions dropped that the owner let go, not
-    those dropped once their items were all met (to make room before a done one stopped counting). ``rows``: ``member_rows``."""
+    ``detail``: for the tool's answer, the whole background and every action with its items and topics, none folded (the lead
+    reads them before it rewrites one). A record with no background and no action gets one line asking for them. The head
+    counts the actions dropped that delivered nothing (``project_actions.done_at`` 0: the owner let them go), not those
+    dropped once something was delivered (to make room before a done one stopped counting). ``rows``: ``member_rows``."""
     background, actions = lead_background(record), project_actions.items(record)
     if not background and not actions:
         return BRIEF_EMPTY
@@ -1322,7 +1323,7 @@ def brief_block(state_dir, record, rows, *, full, detail=False) -> str:
     labels = {row["topic_id"]: row["label"] for row in rows}
     live = [action for action in actions if action["state"] != project_actions.DROPPED]
     dropped = sum(1 for action in actions
-                  if action["state"] == project_actions.DROPPED and not project_actions.finished(action, entries, gone))
+                  if action["state"] == project_actions.DROPPED and not project_actions.done_at(action, entries, gone))
     out = [f"简报（{len(live)} 个动作{f'，另有 {dropped} 个不做了' if dropped else ''}）：" if actions else "简报："]
     if full and background:
         out.append("背景：" + (background if detail else cut(background, BRIEF_BACKGROUND)))
@@ -1331,9 +1332,10 @@ def brief_block(state_dir, record, rows, *, full, detail=False) -> str:
     if not actions:
         out.append("动作：还没写（project_checklist 的 actions 拆 3–8 个）")
     read = [(action, project_actions.state(action, entries, states, gone)) for action in live]
-    done = sorted((action for action, found in read if found == project_actions.DONE),
-                  key=lambda action: project_actions.done_at(action, entries, gone), reverse=True)
-    folded = {action["id"] for action in done[BRIEF_DONE_SHOWN:]}
+    # The latest done first (a tie: the one written later); the tool's detail folds none.
+    done = sorted(((index, action) for index, (action, found) in enumerate(read) if found == project_actions.DONE),
+                  key=lambda pair: (project_actions.done_at(pair[1], entries, gone), pair[0]), reverse=True)
+    folded = set() if detail else {action["id"] for _, action in done[BRIEF_DONE_SHOWN:]}
     for action, found in read:
         if action["id"] in folded:
             continue
@@ -1350,7 +1352,7 @@ def brief_block(state_dir, record, rows, *, full, detail=False) -> str:
         out.append("- " + " · ".join(parts))
     if folded:
         ids = [action["id"] for action in live if action["id"] in folded]
-        out.append(f"- 更早做完的 {len(ids)} 个：{id_list(ids, FOLDED_SHOWN)}")
+        out.append(f"- 更早做完的 {len(ids)} 个：{id_list(ids, FOLDED_SHOWN, '个')}")
     loose = project_actions.unmapped(record)
     if loose:
         names = [labels.get(topic) or topic[:8] for topic in loose]
@@ -1381,9 +1383,9 @@ def checklist_block(state_dir, record, rows, detail=False, full=True, *,
         states = {item["id"]: item["state"] for item in entries}
         met_entries = [(idx, item) for idx, item in enumerate(entries) if item["state"] in project_checklist.MET]
         missing = project_checklist.untitled(entries)
-        gone = len(project_checklist.archived(record))
+        gone, moved = project_checklist.archived(record), project_checklist.archived_count(record)
         out.append(f"目标检查表（{len(entries)} 条：{len(met_entries)} 条满足或不做了，{len(entries) - len(met_entries)} 条没满足"
-                   f"{f'；另有 {gone} 条更早满足的已归档' if gone else ''}）：")
+                   f"{f'；另有 {moved} 条更早满足的已归档' if moved else ''}）：")
         if missing:
             out.append(UNTITLED_HEAD.format(n=len(missing), ids=id_list(missing, FOLDED_SHOWN)))
         conflict_rows = project_checklist.conflicts(record)
@@ -1437,7 +1439,8 @@ def checklist_block(state_dir, record, rows, detail=False, full=True, *,
                 parts.append("参与的话题 " + "、".join(by_topic[each]["label"] if each in by_topic else topic_label(state_dir, each) or each[:8]
                                                     for each in others))
             if item["needs"]:
-                parts.append("依赖 " + "、".join(f"{need}（{project_checklist.STATE_WORDS.get(states.get(need), '不在了')}）"
+                gone_word = {need: "已归档" if need in gone else "不在了" for need in item["needs"]}
+                parts.append("依赖 " + "、".join(f"{need}（{project_checklist.STATE_WORDS.get(states.get(need), gone_word[need])}）"
                                                for need in item["needs"]))
             parts += [f"{name}：{item[key]}" for key, name in (("evidence", "证据"), ("gap", "缺口")) if item[key]]
             out.append("- " + " · ".join(parts))

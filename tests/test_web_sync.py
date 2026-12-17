@@ -3585,6 +3585,17 @@ class ExtrasTest(WebCase):
         data = self.web.items("project")[-1]["data"]
         self.assertEqual(([row["id"] for row in data["checklist"]], data["actions"][0]["done_at"]), (["c3"], T0 + 1))
 
+    def test_an_action_given_up_with_its_items_carries_no_done_at(self):
+        """The owner let a thing go: its items and the action dropped together. Nothing was delivered, so no ``done_at`` (the
+        page would draw a dropped action with one as done)."""
+        self.brief()
+        projects.update(self.state, PID, lambda record: (
+            record["checklist"]["items"][2].update(state="dropped", gap="用户说不做了"),
+            record["actions"]["items"][1].update(items=["c3"])))
+        self.sync.push_once(T0 + 5)
+        given_up = self.web.items("project")[-1]["data"]["actions"][1]
+        self.assertEqual((given_up["state"], given_up["items"], "done_at" in given_up), ("dropped", ["c3"], False))
+
     def test_the_newer_fields_are_each_left_out_when_the_record_says_nothing(self):
         self.brief()
         projects.update(self.state, PID, lambda record: record["checklist"]["items"][0].update(waiting_on=None, done_at=0, topics=[], title=""))

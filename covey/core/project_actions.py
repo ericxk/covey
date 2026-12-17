@@ -14,8 +14,11 @@ its items of the 目标检查表 and the topics that work on it, as plain functi
   turn, ``DOING``, ``DONE``, ``CHECK``, ``NEXT``: see ``state``), the same rule as the web page's briefData.ts. So a topic that
   ends or asks changes it at once, and the lead writes the line and the items, not the state.
 - ``unmapped``: the member topics no item names (``topics_of``), what the lead is asked to hang on an item.
-- An item the checklist moved to its archive (core/project_checklist.py ``archived``) was met when it went: an action naming
-  one reads it as met (``finished``, ``done_at``).
+- An item the checklist moved to its archive (core/project_checklist.py ``archived``) was done when it went: an action naming
+  one reads it as met (``finished``) and as delivered (``done_at``).
+- ``finished`` (its items all met: it leaves room under MAX_OPEN, and reads 做完 as the web page reads it) is not ``done_at``
+  (something was delivered): an action whose items were all let go (``dropped``, the owner gave it up) is finished and has
+  no ``done_at``, so the 简报 does not show what was given up as delivered.
 
 Not a task tracker: no dates, no owners but the owner himself, no history but what the record keeps."""
 from __future__ import annotations
@@ -211,11 +214,16 @@ def finished(action, entries, archived=frozenset()) -> bool:
 
 
 def done_at(action, entries, archived=frozenset()) -> float:
-    """When ``action`` was done (``finished``): the latest ``done_at`` of its items, else (none says: met before it was kept,
-    dropped, or archived) the action's own ``at``; 0 while it is not done. The web page's 简报 orders what was done by it."""
+    """When ``action`` was delivered: ``finished`` with one of its items done at least (``checklist.DONE``, or archived: only
+    done ones are), the latest ``done_at`` of them, else (none says: done before it was kept, or archived) the action's own
+    ``at``. 0 while it is not finished, and for one whose items were all dropped: the owner let it go, nothing was delivered.
+    The web page's 简报 orders what was done by it, and the pack counts a dropped action without it as one let go."""
     if not finished(action, entries, archived):
         return 0
-    return max((item["done_at"] for item in entries if item["id"] in action["items"]), default=0) or action["at"]
+    done = [item for item in entries if item["id"] in action["items"] and item["state"] == checklist.DONE]
+    if not done and not any(item_id in archived for item_id in action["items"]):
+        return 0
+    return max((item["done_at"] for item in done), default=0) or action["at"]
 
 
 def state(action, entries, topic_states, archived=frozenset()) -> str:

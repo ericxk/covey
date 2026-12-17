@@ -12,7 +12,7 @@
   it, ``msg:<his message id>`` or ``ask:<a question he answered>``, which the lead's tool checks: ``bases``, W2-C; one
   dropped before is left as it is).
   Ids are ``c1``, ``c2`` … in the order written and never given again; MAX_ITEMS of them not met at most, MAX_TOTAL in all
-  (past it ``apply`` moves the oldest met ones out to the archive: see below).
+  (past it ``apply`` moves the oldest done ones out to the archive: see below).
   ``title``: the short name the web page calls the item by (docs/web.md 专项条目), kept to TITLE characters; a new item the
   lead's tool writes must have one (``apply``'s ``titled``), SHORT characters at most (a longer one is taken, and the tool
   says to cut it: ``long_titles``); an item from before without one reads as before, and the pack marks it for the lead to
@@ -29,10 +29,12 @@
   under the record's lock (core/projects.py update), and ``apply`` is that change: it checks everything before it edits, so a
   refusal writes nothing.
 - The archive (``ARCHIVE_FILE`` beside the record): a long project's checklist would reach MAX_TOTAL and refuse every new
-  item. ``apply`` makes room instead: the oldest items met (by when they were met) that no item not met waits on and the call
-  does not touch leave the record, counted in ``archived`` and held in ``archiving`` until ``flush_archive`` (after the
-  record's write, out of its lock) appends them to the file, never cut. Their ids are not given again; ``archived`` reads
-  them back as ids (met when they went), so an action or a ``needs`` that names one still reads it as met.
+  item. ``apply`` makes room instead: the oldest items done (by when they were done) that no item not met waits on and the
+  call does not touch leave the record, counted in ``archived`` and held in ``archiving`` until ``flush_archive`` (after the
+  record's write, out of its lock, under the archive's own lock) appends them to the file, never cut. Only ``done`` ones
+  go: a ``dropped`` one stays, what the owner let go is named when the project finishes. Their ids are not given again;
+  ``archived`` reads them back as ids (done when they went), so an action or a ``needs`` that names one still reads it as
+  met, and an action with one is delivered (core/project_actions.py ``done_at``).
 - A gap is a ``collab_gap`` receipt of the project's inbox (core/collab.py RECEIPT_GAP: what an integrator's continuation
   could not close). It stays open until the lead closes it with how (``gaps``), read or not: its id comes from the
   receipt's (``gap_id``).
@@ -56,6 +58,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from covey.core import collab, lead_only, limits, projects
+from covey.core.locks import resource_lock
 
 FIELD = "checklist"
 OPEN, DONE, BLOCKED, DROPPED = "open", "done", "blocked", "dropped"
@@ -325,27 +328,27 @@ def _number(item_id) -> int:
     return int(found.group(1)) if found else 0
 
 
-def _archived_count(field) -> int:
-    count = field.get("archived")
+def archived_count(record) -> int:
+    """How many items ``apply`` moved out to the archive in all (the record's ``archived``); 0 for a record that moved none."""
+    count = _field(record).get("archived")
     return count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else 0
 
 
 def archived(record) -> frozenset:
-    """The ids of the items ``apply`` moved out to the archive (all met when they went): given out before (below ``next``) and
+    """The ids of the items ``apply`` moved out to the archive (all done when they went): given out before (below ``next``) and
     not in the record now. Empty for a record that archived none, so a record from before reads as it did."""
-    field = _field(record)
-    if not _archived_count(field):
+    if not archived_count(record):
         return frozenset()
     present = {item["id"] for item in items(record)}
-    return frozenset(f"c{number}" for number in range(1, _number(field.get("next"))) if f"c{number}" not in present)
+    return frozenset(f"c{number}" for number in range(1, _number(_field(record).get("next"))) if f"c{number}" not in present)
 
 
 def _room(by_id, order, wanted, keep) -> list:
-    """The ids of the ``wanted`` items to move out to the archive, oldest met first (when it was met, else last written; then
-    the order written): met, not in ``keep`` (what the call touched), and waited on by no item not met. Fewer when there are
-    not that many."""
+    """The ids of the ``wanted`` items to move out to the archive, oldest done first (when it was done, else last written;
+    then the order written): done (a dropped one stays in sight), not in ``keep`` (what the call touched), and waited on by no
+    item not met. Fewer when there are not that many."""
     waited = {need for item_id in order if by_id[item_id]["state"] not in MET for need in by_id[item_id]["needs"]}
-    spare = [item_id for item_id in order if by_id[item_id]["state"] in MET and item_id not in keep and item_id not in waited]
+    spare = [item_id for item_id in order if by_id[item_id]["state"] == DONE and item_id not in keep and item_id not in waited]
     spare.sort(key=lambda item_id: (by_id[item_id]["done_at"] or by_id[item_id]["at"], _number(item_id)))
     return spare[:wanted]
 
@@ -361,7 +364,7 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
     ``evidence``, must name something checkable in it (``checkable``, ``NO_PROOF``). ``titled``: a new item must have a
     short ``title`` (the lead's tool always asks it, app/project/project_tools.py; False asks none, the record's own tests);
     its length is not refused (``long_titles``: the tool asks to cut one past SHORT), so a lead is not turned back again
-    and again over it. Past MAX_TOTAL in all, the oldest met items no item not met waits on make room (``_room``): they go to
+    and again over it. Past MAX_TOTAL in all, the oldest done items no item not met waits on make room (``_room``): they go to
     ``archiving`` for ``flush_archive``, and a refusal only when there are not enough of them."""
     stamp = time.time() if now is None else now
     current = items(record)
@@ -480,10 +483,10 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
     unmet_count = sum(1 for item_id in order if by_id[item_id]["state"] not in MET)
     if unmet_count > MAX_ITEMS:
         problems.append(f"目标检查表没满足的条目最多 {MAX_ITEMS} 条，这次会有 {unmet_count} 条：合并几条再加，或先核对证据把做完的标 done")
-    # Past MAX_TOTAL the oldest met make room (the archive, ``flush_archive``): a long project is not turned back for its history.
+    # Past MAX_TOTAL the oldest done make room (the archive, ``flush_archive``): a long project is not turned back for its history.
     leaving = _room(by_id, order, len(order) - MAX_TOTAL, set(touched)) if len(order) > MAX_TOTAL else []
     if len(order) - len(leaving) > MAX_TOTAL:
-        problems.append(f"目标检查表连满足的一共最多 {MAX_TOTAL} 条，这次会有 {len(order)} 条，满足了又没被等着的旧条目只能挪走 "
+        problems.append(f"目标检查表连满足的一共最多 {MAX_TOTAL} 条，这次会有 {len(order)} 条，做完了又没被等着的旧条目只能挪走 "
                         f"{len(leaving)} 条：合并几条再加")
     open_gaps = {gap["id"] for gap in gaps(record, receipts)}
     shut = []
@@ -503,7 +506,7 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
         done[gap] = {"how": how, "at": stamp, "job": clean(job, 120)}
     pending = [row for row in field.get("archiving") or () if isinstance(row, dict)]
     pending += [{**stored(by_id[item_id]), "archived_at": stamp} for item_id in leaving]
-    count = _archived_count(field) + len(leaving)
+    count = archived_count(record) + len(leaving)
     record[FIELD] = {"items": [stored(by_id[item_id]) for item_id in order if item_id not in leaving],
                      "closed": dict(sorted(done.items(), key=lambda pair: pair[1].get("at") or 0)[-CLOSED_KEPT:]),
                      "next": f"c{number + 1}", "at": stamp, "job": clean(job, 120),
@@ -514,6 +517,9 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
 # The archive ----------------------------------------------------------------------------------------------------------
 
 ARCHIVE_FILE = "checklist-archive.jsonl"  # projects/<id>/checklist-archive.jsonl, beside the record: an item a line, as it went.
+# The archive file's own lock (this process's threads: the lead's tool calls run each in a thread of the Bridge): two flushes
+# of one project appending at once could interleave their lines on a network disk. Never held with the record's lock.
+ARCHIVE_LOCK = "checklist-archive"
 
 
 def archive_path(state_dir, project_id) -> Path:
@@ -527,14 +533,17 @@ def flush_archive(state_dir, project_id, record) -> list:
     archive, then take them out of ``archiving`` (the Bridge's bookkeeping: the project's time does not move); the ids
     appended, [] when none waited. Out of the record's lock (core/projects.py update does no I/O in a change), so a crash
     between the append and the write that takes them out leaves them waiting and the next call appends them again (a reader
-    keeps the last line of an id). OSError when the file cannot be written: they wait in the record for the next call."""
+    keeps the last line of an id; two calls at once may both append the same waiting ones, the same way). The append is
+    under ARCHIVE_LOCK, let go before the record is written. OSError when the file cannot be written: they wait in the record
+    for the next call."""
     rows = [row for row in _field(record).get("archiving") or () if isinstance(row, dict)]
     if not rows:
         return []
     path = archive_path(state_dir, project_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a", encoding="utf-8") as stream:
-        stream.write("".join(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n" for row in rows))
+    with resource_lock(ARCHIVE_LOCK, str(path)):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as stream:
+            stream.write("".join(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n" for row in rows))
     written = {str(row.get("id") or "") for row in rows}
 
     def change(data):

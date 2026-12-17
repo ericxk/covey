@@ -1185,13 +1185,13 @@ export function asksOf(v: unknown): SettingsAsks | undefined {
 const ITEM_ID = /^c[1-9][0-9]{0,3}$/u;
 const isState = (v: unknown): v is ChecklistState => (CHECKLIST_STATES as readonly unknown[]).includes(v);
 
-/** 条目、动作超过上限时留哪些：先留 keep 为真的，其余按 recency 从新到旧补足；留下的照原来的顺序返回（旧页面按写入顺序画）。
- * 以前是按写入顺序截前 N 条，长专项最新的、正在做的排在最后，第一个被截掉 */
+/** 条目、动作超过上限时留哪些：先留 keep 为真的，其余按 recency 从新到旧补足（时刻相同时留后写的，同 Covey 归档挪旧留新）；
+ * 留下的照原来的顺序返回（旧页面按写入顺序画）。以前是按写入顺序截前 N 条，长专项最新的、正在做的排在最后，第一个被截掉 */
 export function newestOf<T>(rows: T[], max: number, keep: (r: T) => boolean, recency: (r: T) => number): T[] {
   if (rows.length <= max) return rows;
   const ranked: number[] = rows
     .map((_: T, i: number) => i)
-    .sort((a: number, b: number) => Number(keep(rows[b])) - Number(keep(rows[a])) || recency(rows[b]) - recency(rows[a]) || a - b);
+    .sort((a: number, b: number) => Number(keep(rows[b])) - Number(keep(rows[a])) || recency(rows[b]) - recency(rows[a]) || b - a);
   const chosen: Set<number> = new Set(ranked.slice(0, max));
   return rows.filter((_: T, i: number) => chosen.has(i));
 }
