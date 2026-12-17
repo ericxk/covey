@@ -429,6 +429,84 @@ class LeadSearchScopeTest(Fixture, unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "是专项「无关专项B」的话题"):
                 self.call("topic_read", topic="f6" * 16)
 
+    def linked_and_unfiled(self):
+        """projects_and_topics, B's lead with a turn this project's handover went to (#650) and a private one (#502), and
+        project X whose lead has a turn and no topic.json: X's project id."""
+        from covey.app.butler import butler_asks
+        from covey.core import projects
+
+        self.projects_and_topics()
+        lead_b = projects.lead_topic_id(CHAT, self.pid_b)
+        write_job(self.state, "lead-b-priv", chat_id=CHAT, topic_id=lead_b, job_id=502, status="done",
+                  user_text="B 私密指令", final_text="B 私密结论 PRIV502")
+        write_job(self.state, "linked-b-1", chat_id=CHAT, topic_id=lead_b, job_id=650, message_id="main-linked-b-1",
+                  status="done", verified_reply_authorized=True, user_text="转来的问题", final_text="关联答复 LINKED650")
+        butler_asks.write_json(butler_asks.record_path(self.state, "a-to-b-ask"), {
+            "job_key": "a-to-b-ask", "topic_id": projects.lead_topic_id(CHAT, self.pid_a), "chat_id": CHAT,
+            "target": "butler", "state": "sent", "from_lead": True, "project_id": self.pid_a, "lifecycle": "done",
+            "at": 0.0, "target_projects": [{"project_id": self.pid_b, "project_name": "无关专项B", "lead_topic_id": lead_b,
+                                            "job_key": "linked-b-1", "phase": "done"}]})
+        pid_x = "xx0000000x04"
+        lead_x = projects.create(self.state, projects.new_record(chat_id=CHAT, name="没有话题文件的专项X",
+                                                                 project_id=pid_x))[0]["lead_topic_id"]
+        write_job(self.state, "lead-x-1", chat_id=CHAT, topic_id=lead_x, job_id=701, status="done",
+                  user_text="X 私密指令", final_text="X 私密结论 UNLINKED701")
+        return pid_x
+
+    def test_a_lead_with_no_topic_json_shows_a_lead_nothing_unlinked(self):
+        from covey.app.butler import butler_topics
+        from covey.core import projects
+
+        pid_x = self.linked_and_unfiled()
+        with mock.patch.dict(os.environ, {projects.ENV: "1"}), \
+                mock.patch.object(butler_topics, "lead_of", return_value=(self.pid_a, "来源专项A")):
+            for ref in (pid_x, "没有话题文件的专项X"):
+                with self.assertRaisesRegex(ValueError, "和本专项的转交没有关联"):
+                    self.call("topic_read", topic=ref)
+
+    def test_a_topic_json_that_cannot_be_read_now_opens_no_more_to_a_lead(self):
+        """core/projects.py topic_project says None for a read that failed (a network disk's passing error): the project
+        records say where the topic is, so another project's lead still shows only the turns this project's handover went
+        to and another project's topic nothing; its own and ordinary topics read as before."""
+        from covey.app.butler import butler_topics
+        from covey.core import projects
+
+        self.linked_and_unfiled()
+        with mock.patch.dict(os.environ, {projects.ENV: "1"}), \
+                mock.patch.object(butler_topics, "lead_of", return_value=(self.pid_a, "来源专项A")):
+            with mock.patch.object(projects, "topic_project", return_value=None):
+                read = self.call("topic_read", topic=self.pid_b, turns=5)
+                self.assertIn("LINKED650", read["text"])
+                self.assertNotIn("PRIV502", read["text"])
+                self.assertTrue(read["data"].get("linked_lead"))
+                with self.assertRaisesRegex(ValueError, "是专项「无关专项B」的话题"):
+                    self.call("topic_read", topic="T2")
+                with self.assertRaisesRegex(ValueError, "本专项自己的负责人话题"):
+                    self.call("topic_read", topic=self.pid_a)
+                for ref, said in (("T1", "本专项结论"), ("T3", "撤销后结论"), ("T4", "普通结论")):
+                    self.assertIn(said, self.call("topic_read", topic=ref)["text"])
+
+    def test_a_leads_list_and_search_read_the_project_records_once(self):
+        """topics_list takes every lead and the other projects' topics from one pass over the records; topics_search
+        decides which topics it searches once for the turns in jobs/ and the archived ones."""
+        from types import SimpleNamespace
+
+        from covey.app.butler import butler_topics
+        from covey.core import projects
+
+        self.projects_and_topics()
+        with mock.patch.dict(os.environ, {projects.ENV: "1"}), \
+                mock.patch.object(butler_topics, "lead_of", return_value=(self.pid_a, "来源专项A")):
+            with mock.patch.object(projects, "records", wraps=projects.records) as records:
+                self.assertEqual(self.call("topics_list", group="all")["data"]["total"], 3)
+            self.assertEqual(records.call_count, 1)
+            with mock.patch.object(job_archive, "max_job_id", return_value=1), \
+                    mock.patch.object(turn_index, "older", return_value=SimpleNamespace(turns=[], missing="")), \
+                    mock.patch.object(butler_search, "scope", wraps=butler_search.scope) as scope, \
+                    mock.patch.object(projects, "records", wraps=projects.records) as records:
+                self.assertEqual(self.call("topics_search", clues=["SHARED7"])["data"]["total"], 3)
+            self.assertEqual((scope.call_count, records.call_count), (1, 1))
+
 
 if __name__ == "__main__":
     unittest.main()

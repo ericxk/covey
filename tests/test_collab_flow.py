@@ -649,9 +649,9 @@ class CrossProjectTest(Case):
         self.addCleanup(butler.configure_state, butler.configure_state(self.state))
         self.turns = 900
 
-    def lead(self, pid, name, state=projects.ACTIVE):
-        """Project ``pid`` named ``name`` in ``state``; its lead's topic on Claude Code with a session and one turn of the
-        owner's words: the lead topic id."""
+    def lead(self, pid, name, state=projects.ACTIVE, source=None, turns=1):
+        """Project ``pid`` named ``name`` in ``state``; its lead's topic on Claude Code with a session and ``turns`` turns
+        (0 or 1) of the owner's words, or of ``source`` (a turn source's kind, as the Bridge stamps it): the lead topic id."""
         record = projects.create(self.state, projects.new_record(chat_id="chat", name=name, project_id=pid))[0]
         lead = record["lead_topic_id"]
         bound = {key: value for key, value in load_topic(self.state, self.topic("om_seed_" + pid)).items()
@@ -660,9 +660,11 @@ class CrossProjectTest(Case):
                                                   "project": projects.project_field(pid, projects.LEAD)}, ensure_ascii=False)
         (topic_file(self.state, lead).parent / "claude_session_id").write_text(SESSION)
         self.turns += 1
-        upsert_job_record(self.state, f"om_lead_{pid}", status="done", job_id=self.turns, topic_id=lead, chat_id="chat",
-                          message_id=f"om_lead_{pid}", sender_id="owner", user_text="配额怎么定", final_text="定 200",
-                          backend="claude", harness_id="claude", prompt_session=SESSION)
+        stamped = {"turn_source": turn_source.make(source, asserted_by=turn_source.STAMP_BY[source])} if source else {}
+        if turns:
+            upsert_job_record(self.state, f"om_lead_{pid}", status="done", job_id=self.turns, topic_id=lead,
+                              chat_id="chat", message_id=f"om_lead_{pid}", sender_id="owner", user_text="配额怎么定",
+                              final_text="定 200", backend="claude", harness_id="claude", prompt_session=SESSION, **stamped)
         if state != projects.ACTIVE:
             projects.update(self.state, pid, lambda data: data.update(state=state))
         return lead
@@ -762,6 +764,63 @@ class CrossProjectTest(Case):
         self.assertEqual(checks.why_unresolved(self.state, "chat", "专项:没有这个"), checks.NO_PROJECT.format(name="没有这个"))
         self.end(self.root_turn(member, [{"to": "专项:没有这个", "question": "?"}], text="问问没有这个专项"))
         self.assertTrue(any(checks.NO_PROJECT.format(name="没有这个") in text for text in self.said()))
+
+
+    def test_a_lead_that_ran_only_wake_ups_or_hand_ons_can_be_asked_one_that_ran_nothing_cannot(self):
+        """A project the butler opened (topic_start with project, project_send, 整理专项) has turns of its lead's own
+        delivery and none of the owner's words until he talks to it: it has started. A topic still needs his words."""
+        from covey.app.collab import collab_checks as checks
+
+        runtime = self.app.runtime
+        for pid, kind in (("wake01", turn_source.WAKE), ("relay1", turn_source.RELAY), ("lead01", turn_source.LEAD)):
+            with self.subTest(kind):
+                self.assertEqual(checks.receiver_now(runtime, self.state, "chat", self.lead(pid, "新" + pid, source=kind)),
+                                 checks.IDLE)
+        self.assertEqual(checks.receiver_now(runtime, self.state, "chat", self.lead("empty1", "空专项", turns=0)),
+                         checks.NEVER_RAN)
+        handed = self.topic("om_handed")
+        upsert_job_record(self.state, "om_handed", turn_source=turn_source.make(turn_source.LEAD,
+                                                                                asserted_by=turn_source.PARTY_LEAD))
+        self.assertEqual(checks.receiver_now(runtime, self.state, "chat", handed), checks.NEVER_RAN)
+        lead, integrator = self.lead("fresh1", "新开专项", source=turn_source.WAKE), self.topic("om_i")
+        self.end(self.root_turn(integrator, [{"to": "专项:新开专项", "question": "进展？"}], text="问问新开专项那边"))
+        [ask] = self.record()["asks"]
+        self.assertEqual((ask["to"], ask["state"]), (lead, collab.TAKEN))
+
+    def test_a_short_english_name_or_an_id_is_named_only_as_a_whole_word(self):
+        from covey.app.collab import collab_checks as checks
+
+        said = "帮我看下 main 分支的 build 报错和这个 url"
+        for pid, name in (("uiui01", "UI"), ("rlrl01", "RL"), ("aiai01", "AI")):
+            with self.subTest(name):
+                who = checks.participant(self.state, "chat", self.lead(pid, name))
+                self.assertFalse(checks.named(said, self.state, "chat", who))
+                self.assertTrue(checks.named(f"问问 {name} 专项", self.state, "chat", who))
+                self.assertTrue(checks.named(f"问问{name.lower()}那边", self.state, "chat", who))
+        who = checks.participant(self.state, "chat", self.lead("quota1", "算力 配额"))
+        self.assertFalse(checks.named("quota12 的问题", self.state, "chat", who))
+        self.assertTrue(checks.named("问 quota1 那边", self.state, "chat", who))
+        self.assertTrue(checks.named("问问算力配额", self.state, "chat", who))  # Chinese: inside a sentence, spaces aside.
+
+    def test_a_long_name_is_kept_whole(self):
+        from covey.app.collab import collab_checks as checks
+
+        stem = "跨区域多集群训练任务调度与资源配额治理及成本核算平台二期建设工作项目组长名称"
+        self.assertGreater(len(stem) + 1, 40 - len("专项:"))
+        first, second = self.lead("long01", stem + "甲"), self.lead("long02", stem + "乙")
+        [ask] = collab_flow.wanted({collab_flow.FIELD: [{"to": "专项:" + stem + "乙", "question": "?"}]})
+        self.assertEqual(ask["to"], "专项:" + stem + "乙")
+        self.assertEqual(checks.resolve(self.state, "chat", ask["to"]), second)
+        self.assertNotEqual(first, second)
+
+    def test_an_id_comes_before_a_name_and_the_reason_keeps_the_name_as_written(self):
+        from covey.app.collab import collab_checks as checks
+
+        by_id, by_name = self.lead("alpha001", "阿尔法"), self.lead("beta0001", "alpha001")
+        self.assertEqual(checks.resolve(self.state, "chat", "专项:alpha001"), by_id)
+        self.assertNotEqual(by_id, by_name)
+        self.assertEqual(checks.why_unresolved(self.state, "chat", "专项： 没有 这个 "),
+                         checks.NO_PROJECT.format(name="没有 这个"))
 
 
 class ReceiptTest(Case):

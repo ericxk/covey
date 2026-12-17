@@ -13,8 +13,9 @@ sends nothing (app/collab/collab_flow.py writes what it decided, outside any loc
   neither, a lead of a project not done or cancelled, another project only when the owner named it himself: its T number,
   or for its lead the project's name or id, ``named``).
 - ``receiver_now``: the helper as it is now: ``BUSY`` (a task queued or running: the ask waits, a supplement never
-  takes it), ``IDLE`` (it may be asked), or why it is not taken (it waits for the owner's answer, it never started, the
-  owner stopped its latest task: core/jobs.py stopped_by_owner, the one reading a project's lead is held to as well).
+  takes it), ``IDLE`` (it may be asked), or why it is not taken (it waits for the owner's answer, it never started: a
+  project's lead once it ran any turn of its own delivery, the owner stopped its latest task: core/jobs.py
+  stopped_by_owner, the one reading a project's lead is held to as well).
 """
 from __future__ import annotations
 
@@ -87,7 +88,7 @@ def label(state, chat, who) -> str:
 
 
 NUMBER = re.compile(r"[Tt](\d{1,7})")
-PROJECT = re.compile(r"专项[:：](.+)")  # ``专项:<名或id>``: that project's lead (a topic asking another project's).
+PROJECT = re.compile(r"专项\s*[:：]\s*(.+)", re.S)  # ``专项:<名或id>``: that project's lead (a topic asking another project's).
 LIVE = (projects.ACTIVE, projects.PAUSED)
 
 
@@ -97,11 +98,12 @@ def _flat(text) -> str:
 
 
 def project_target(state, chat, ref) -> tuple[str, str]:
-    """(the lead topic id, '') of the project of ``chat`` ``ref`` names (its id, or its name: whole, else the only one
-    whose name holds it), or ('', why not). Of several of one name the live ones (in work or paused) count first."""
+    """(the lead topic id, '') of the project of ``chat`` ``ref`` names, or ('', why not): its id first, then its whole
+    name, then the only one whose name holds it. Of several of one name the live ones (in work or paused) count first."""
     wanted = _flat(ref)
     found = projects.records(state, chat, readonly=True) if wanted and projects.enabled() else []
-    same = [record for record in found if str(record.get("id") or "") == wanted or _flat(record.get("name")) == wanted]
+    same = [record for record in found if str(record.get("id") or "") == wanted]
+    same = same or [record for record in found if _flat(record.get("name")) == wanted]
     same = same or [record for record in found if wanted in _flat(record.get("name"))]
     same = [record for record in same if record.get("state") in LIVE] or same
     if not same:
@@ -114,15 +116,15 @@ def project_target(state, chat, ref) -> tuple[str, str]:
 def resolve(state, chat, name, here="") -> str:
     """The topic id ``name`` names in ``chat`` (``T5``, ``管家``/``butler``, ``负责人``/``lead``: the lead of the project of
     ``here``; ``专项:<名或id>``: that project's lead, ``project_target``), '' when none does."""
+    project = PROJECT.fullmatch(str(name or "").strip())
+    if project:
+        return project_target(state, chat, project.group(1))[0]
     text = "".join(str(name or "").split())
     if text in ("管家", "butler"):
         return butler.butler_topic_id(chat)
     if text in ("负责人", "lead"):
         found = projects.topic_project(state, here) if here else None
         return projects.lead_topic_id(chat, found.id) if found is not None else ""
-    project = PROJECT.fullmatch(text)
-    if project:
-        return project_target(state, chat, project.group(1))[0]
     number = NUMBER.fullmatch(text)
     if not number:
         return ""
@@ -136,9 +138,19 @@ def resolve(state, chat, name, here="") -> str:
 
 
 def why_unresolved(state, chat, name) -> str:
-    """Why ``resolve`` found no topic for ``name``: ``project_target``'s reason for a project, NOT_FOUND otherwise."""
-    project = PROJECT.fullmatch("".join(str(name or "").split()))
-    return project_target(state, chat, project.group(1))[1] if project else NOT_FOUND.format(name=name)
+    """Why ``resolve`` found no topic for ``name``: ``project_target``'s reason for a project (the name as written),
+    NOT_FOUND otherwise."""
+    project = PROJECT.fullmatch(str(name or "").strip())
+    return project_target(state, chat, project.group(1).strip())[1] if project else NOT_FOUND.format(name=name)
+
+
+def mentions(words, flat) -> bool:
+    """Whether ``words`` say ``flat`` (a project's name or id as ``_flat`` gives it): case folded, any whitespace between
+    its characters, and a whole word where it starts or ends with an ASCII letter or digit, so a short English name (UI,
+    RL) is not found inside main, build or url; a Chinese one is found inside a sentence."""
+    edge = "(?<![a-z0-9])" if re.match("[a-z0-9]", flat) else ""
+    tail = "(?![a-z0-9])" if re.search("[a-z0-9]$", flat) else ""
+    return re.search(edge + r"\s*".join(map(re.escape, flat)) + tail, str(words or "").casefold()) is not None
 
 
 def named(words, state, chat, who, project="") -> bool:
@@ -155,9 +167,8 @@ def named(words, state, chat, who, project="") -> bool:
         return False
     if who.project == project and "负责人" in words:
         return True
-    flat = _flat(words)
     name = _flat((projects.read_record(state, who.project, readonly=True) or {}).get("name"))
-    return (len(name) >= 2 and name in flat) or who.project in flat
+    return (len(name) >= 2 and mentions(words, name)) or mentions(words, who.project)
 
 
 def capabilities(topics, state, topic):
@@ -232,8 +243,10 @@ def ran(records) -> list:
 def receiver_now(runtime, state, chat, topic) -> str:
     """The helper ``topic`` now: BUSY (a task of it is queued or running, here or in a task runner), IDLE, or why it is
     not taken (it waits for the owner's answer, it never started, the owner stopped its latest task). A topic with no task
-    of the owner's words (协作's own, a hand-on's) never started for him; which task the owner stopped is
-    core/jobs.py stopped_by_owner's (T990: one a lead handed it counts too)."""
+    of the owner's words (协作's own, a hand-on's) never started for him; a project's lead started once it ran a turn of
+    its own delivery (a wake-up, the butler's project_send, another lead's: a project the butler opened has no turn of the
+    owner's words until he talks to it). Which task the owner stopped is core/jobs.py stopped_by_owner's (T990: one a lead
+    handed it counts too)."""
     records = topic_job_records(Path(state), topic, chat_id=chat)
     if any(record.get("status") in RUNNING for record in records):
         return BUSY
@@ -246,7 +259,9 @@ def receiver_now(runtime, state, chat, topic) -> str:
         return WAITING_OWNER
     if runtime is not None and runtime.jobs.open_in_topic(topic, chat):
         return BUSY  # Registered here before its record says so.
-    done = [record for record in ran(records) if turn_source.behavior(record).owner_words]
+    lead = projects.is_lead_topic(state, topic, chat)
+    done = [record for record in ran(records)
+            if (kind := turn_source.behavior(record)).owner_words or (lead and kind.own_delivery)]
     if not done:
         return NEVER_RAN
     if stopped_by_owner(records) is not None:

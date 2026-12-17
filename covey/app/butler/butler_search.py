@@ -35,7 +35,7 @@ from pathlib import Path
 
 from covey.app.access import group_label, readable_group_chats, speaker_label
 from covey.app.butler.butler_env import reply
-from covey.app.butler.butler_tools import label, lead_hidden, title, topic_starter, when
+from covey.app.butler.butler_tools import hidden_topics, label, title, topic_starter, when
 from covey.core.board_read import job_number
 from covey.core import butler, butler_tracks, collab, limits, projects
 from covey.core import job_archive, turn_index
@@ -186,10 +186,11 @@ class Hit:
 def scope(env, chat, lead=""):
     """(chats, keep): the chats searched, the owner's (``chat``) and the registered open groups' (read only), and whether a
     turn's topic is: not the butler's own slots nor a 咨询通道, a group's not a 代答 contact's; for the lead of project
-    ``lead`` (the butler's search: '') no project's lead and no other project's topic (butler_tools.py ``lead_hidden``)."""
+    ``lead`` (the butler's search: '') no project's lead and no other project's topic (butler_tools.py ``hidden_topics``).
+    A search reads it once for the turns in jobs/ and the archived ones (``search``)."""
     group_chats = readable_group_chats(env.state_dir, access=env.runtime.access) - {chat}
     allowed = frozenset({chat, *group_chats})
-    hidden = lead_hidden(env.state_dir, chat, lead) if lead else frozenset()
+    hidden = hidden_topics(env.state_dir, chat, lead) if lead else frozenset()
     proxy_cache: dict[str, bool] = {}
 
     def keep(record):
@@ -210,10 +211,11 @@ def scope(env, chat, lead=""):
     return allowed, keep
 
 
-def turns_of(env, chat, lead="", names=None):
-    """Each turn in jobs/ of the topics ``scope`` searches, oldest first: its KEPT fields, taken from the jobs/ cache.
-    ``names``, when given, gets the file name of every record of those chats there."""
-    allowed, keep = scope(env, chat, lead)
+def turns_of(env, chat, where=None, names=None):
+    """Each turn in jobs/ of the topics ``scope`` searches (``where``: what it gave, the butler's by default), oldest
+    first: its KEPT fields, taken from the jobs/ cache. ``names``, when given, gets the file name of every record of those
+    chats there."""
+    allowed, keep = where or scope(env, chat)
     kept = []
 
     def take(record):
@@ -226,13 +228,14 @@ def turns_of(env, chat, lead="", names=None):
     return sorted(kept, key=job_number)
 
 
-def older_turns(env, chat, clues, hot, lead=""):
-    """(turns, why not): the 按月归档 turns of ``scope``'s topics whose words may hold one of ``clues``, each (KEPT fields of its
-    record, its words), from the 老对话全文索引 (core/turn_index.py), those jobs/ has (``hot``: their file names) left out;
-    why the index could not answer ('' when it did, or when nothing was ever archived)."""
+def older_turns(env, clues, hot, where):
+    """(turns, why not): the 按月归档 turns of ``scope``'s topics (``where``: what it gave) whose words may hold one of
+    ``clues``, each (KEPT fields of its record, its words), from the 老对话全文索引 (core/turn_index.py), those jobs/ has
+    (``hot``: their file names) left out; why the index could not answer ('' when it did, or when nothing was ever
+    archived)."""
     if not job_archive.max_job_id(env.state_dir):
         return [], ""
-    allowed, keep = scope(env, chat, lead)
+    allowed, keep = where
     found = turn_index.older(env.state_dir, [needle for one in clues for needle in one.needles()], allowed, skip=hot)
     return [(record, words) for record, words in found.turns if keep(record)], found.missing
 
@@ -243,9 +246,9 @@ def search(env, chat, clues, lead=""):
     index may hold a clue in are read of the archive."""
     seen, counts, hits = [False] * len(clues), [0] * len(clues), []
     had = [set() for _ in clues]  # Per clue: the topics with a turn that had it in its result or checkpoint.
-    hot = set()
-    turns = [(record, None) for record in turns_of(env, chat, lead=lead, names=hot)]
-    archived, missing = older_turns(env, chat, clues, hot, lead)
+    hot, where = set(), scope(env, chat, lead)
+    turns = [(record, None) for record in turns_of(env, chat, where, names=hot)]
+    archived, missing = older_turns(env, clues, hot, where)
     turns = sorted([*turns, *archived], key=lambda turn: job_number(turn[0]))
     for record, kept in turns:
         topic_id = record["topic_id"]

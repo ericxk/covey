@@ -80,6 +80,7 @@ TICK = 15
 START_WAIT = 20  # After the Bridge starts: its own recovery of interrupted turns goes first.
 LOST = 120  # Seconds a taken ask or a queued continuation may have no job record before it is queued again.
 QUESTION_CHARS = 1500
+TO_CHARS = 80  # Of an ask's ``to``: 专项: and a project's whole name (core/limits.py PROJECT_NAME_CHARS) fit.
 GAP_CHARS = 300
 PENDING = (collab.CHECKING, collab.QUEUED, collab.TAKEN)
 ENDED_WELL = ("done", "waiting_user")
@@ -155,7 +156,7 @@ def wanted(cp) -> list:
         to = " ".join(str(item.get("to") or "").split())
         question = str(item.get("question") or item.get("text") or "").strip()
         if to and question:
-            found.append({"to": to[:40], "question": question[:QUESTION_CHARS]})
+            found.append({"to": to[:TO_CHARS], "question": question[:QUESTION_CHARS]})
     return found
 
 

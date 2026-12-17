@@ -439,9 +439,9 @@ def topics_list(env, request):
     read = board_read.read(state, chat, now, keep=pins.kept(state, chat) if pins.laid() else ())
     unseen = pins.board_results(state, chat, now, read)[0]
     # (group, moved, its row or None, topic id): a row is made (its topic.json read) only when the query needs its words
-    # or it is among those shown. A lead's list leaves out the other projects' topics as well (``lead_hidden``).
+    # or it is among those shown. A lead's list leaves out the other projects' topics as well (``hidden_topics``).
     caller_lead = butler_topics.lead_of(env, request)
-    skip = _lead_topic_ids(state, chat) | (lead_hidden(state, chat, caller_lead[0]) if caller_lead else frozenset())
+    skip = hidden_topics(state, chat, caller_lead[0] if caller_lead else "")
     rows = []
     for topic_id in (set(records) | set(questions)):
         if butler.is_butler_topic(topic_id, chat) or topic_id in skip:
@@ -492,47 +492,34 @@ def topics_list(env, request):
     return reply(True, "\n".join(lines) + more + lead_note, total=total, shown=len(shown))
 
 
-def _lead_topic_ids(state: Path, chat: str) -> set[str]:
-    """Lead topic IDs of projects in ``chat`` read once from project records so ``topics_list`` avoids per-topic disk reads."""
+def hidden_topics(state, chat, project="") -> frozenset:
+    """The topics of ``chat`` topics_list and topics_search leave out besides the butler's own, from one pass over the
+    cached project records (no topic.json read a topic): every project's lead; for the lead of ``project`` ('' for the
+    butler) also each other project's member topics (its ``threads``), those of its own project left in. A project the
+    owner turned back (不要专项, ``DOWNGRADED``) keeps its ``threads`` for 撤销 while they are ordinary topics again, so
+    only its lead is left out. topic_read tells the same from the topic's own topic.json (``lead_view``)."""
     if not projects.enabled():
-        return set()
-    ids: set[str] = set()
-    for rec in projects.records(state, chat, readonly=True):
-        if not isinstance(rec, dict):
+        return frozenset()
+    leads, own, other = set(), set(), set()
+    for record in projects.records(state, chat, readonly=True):
+        pid = str(record.get("id") or "")
+        leads.add(str(record.get("lead_topic_id") or "") or projects.lead_topic_id(chat, pid))
+        if not project:
             continue
-        lid = str(rec.get("lead_topic_id") or "")
-        if lid:
-            ids.add(lid)
-        elif rec.get("id"):
-            ids.add(projects.lead_topic_id(chat, str(rec["id"])))
-    return ids
-
-
-def lead_hidden(state, chat, project) -> frozenset:
-    """The topics the lead of ``project`` does not see in topics_list and topics_search: each other project of ``chat``'s
-    lead and member topics (its record's ``threads``, read once from the cached records: no topic.json read a topic), those
-    of its own project left in. A project the owner turned back (不要专项, ``DOWNGRADED``) keeps its ``threads`` for 撤销
-    while they are ordinary topics again, so only its lead is left out. topic_read tells the same from the topic's own
-    topic.json (``lead_view``)."""
-    found = projects.records(state, chat, readonly=True) if projects.enabled() else []
-    own = {topic for record in found if record.get("id") == project for topic in record.get("threads") or ()}
-    other = set()
-    for record in found:
-        if record.get("id") == project:
-            continue
-        other.add(record.get("lead_topic_id"))
-        if record.get("state_reason") != projects.DOWNGRADED:
+        if pid == project:
+            own.update(record.get("threads") or ())
+        elif record.get("state_reason") != projects.DOWNGRADED:
             other.update(record.get("threads") or ())
-    return frozenset(topic for topic in other - own if isinstance(topic, str) and topic)
+    return frozenset(topic for topic in leads | (other - own) if isinstance(topic, str) and topic)
 
 
 def archived_rows(env, chat, listed, query, room, unseen, now, *, skip=None) -> tuple[list, int]:
     """(rows, how many more) of topics_list's group all for ``chat``'s topics quiet a month whose records all went to
     jobs/archive/ (core/job_archive.py), the newest first, those in ``listed`` and ``skip`` (the leads' topics by default,
-    ``_lead_topic_ids``) left out: the first ``room`` of those that match ``query`` as rows, each with its latest turn read
+    ``hidden_topics``) left out: the first ``room`` of those that match ``query`` as rows, each with its latest turn read
     where it is, and how many others match (told from topic.json alone)."""
     if skip is None:
-        skip = _lead_topic_ids(Path(env.state_dir), chat)
+        skip = hidden_topics(Path(env.state_dir), chat)
     rows, count = [], 0
     for topic_id, _ in sorted(job_archive.topics_of(env.state_dir, {chat})[0].items(), key=lambda item: -item[1][1]):
         if topic_id in listed or butler.is_butler_topic(topic_id, chat) or topic_id in skip:
@@ -658,18 +645,33 @@ LEAD_UNLINKED = ("专项「{name}」的负责人轮次和本专项的转交没�
 LEAD_OWN = "这是本专项自己的负责人话题：本专项的情况以状态包为准，细节读它的子话题"
 
 
-def lead_view(env, chat, project, topic_id, records) -> tuple[list, set | None]:
+def lead_view(env, chat, project, topic_id, records, *, from_lead=False) -> tuple[list, set | None]:
     """(the records of ``topic_id`` the lead of ``project`` reads with topic_read, the job keys it is held to or None):
     a topic of its own project or of none whole; another project's lead (its own too) only the turns this project's
-    handovers went to (app/butler/butler_asks.py linked_lead_turns); another project's topic none (ValueError). From the
-    topic's topic.json, as ``lead_hidden`` tells it from the records for topics_list and topics_search."""
+    handovers went to (app/butler/butler_asks.py linked_lead_turns); another project's topic none (ValueError).
+    ``from_lead``: ``topic_id`` was found as a project's lead (``_lead_resolve``), held to that whatever its topic.json
+    says. Its topic.json says where it is; when it says nothing (none, no ``project``, or a read that failed now) the
+    project records do, as ``hidden_topics`` reads them, so a topic.json that cannot be read never opens a lead's or
+    another project's turns."""
     found = projects.topic_project(env.state_dir, topic_id)
-    if found is None or (found.role == projects.MEMBER and found.id == project):
+    if found is None:
+        for record in projects.records(env.state_dir, chat, readonly=True):
+            pid = str(record.get("id") or "")
+            if (record.get("lead_topic_id") or projects.lead_topic_id(chat, pid)) == topic_id:
+                found = projects.TopicProject(pid, projects.LEAD, chat)
+                break
+            if topic_id in (record.get("threads") or ()) and record.get("state_reason") != projects.DOWNGRADED:
+                found = projects.TopicProject(pid, projects.MEMBER, chat)
+                if pid == project:
+                    break
+    role = projects.LEAD if from_lead else found.role if found is not None else ""
+    owner = found.id if found is not None else ""
+    if not role or (role == projects.MEMBER and owner == project):
         return records, None
-    if found.id == project:
+    if owner == project:
         raise ValueError(LEAD_OWN)
-    name = projects.read_record(env.state_dir, found.id, readonly=True).get("name") or found.id
-    if found.role == projects.MEMBER:
+    name = (projects.read_record(env.state_dir, owner, readonly=True).get("name") if owner else "") or owner or "别的专项"
+    if role == projects.MEMBER:
         raise ValueError(LEAD_OTHER_TOPIC.format(label=label(env, topic_id), name=name))
     slot = butler_asks.linked_lead_turns(env.state_dir, project, chat).get(topic_id) or {}
     keys = slot.get("job_keys")
@@ -685,7 +687,7 @@ def topic_read(env, request):
         return reply(False, "还不知道用户的私聊。")
     question_chat = chat
     is_group = False
-    linked_lead = False
+    linked_lead = from_lead = False
     allowed_job_keys: set[str] | None = None
     group_name, starter_name = "", ""
     access = env.runtime.access
@@ -711,8 +713,9 @@ def topic_read(env, request):
             if resolved is None:
                 raise
             topic_id, records = resolved
+            from_lead = True
         if caller_lead:
-            records, allowed_job_keys = lead_view(env, chat, caller_lead[0], topic_id, records)
+            records, allowed_job_keys = lead_view(env, chat, caller_lead[0], topic_id, records, from_lead=from_lead)
             linked_lead = allowed_job_keys is not None
         shown, result_chars, text_chars = turns_asked(records, request.args)
         data = topic_data(env, topic_id)
