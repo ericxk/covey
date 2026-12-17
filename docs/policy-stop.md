@@ -9,7 +9,8 @@ Claude 的明确拒绝或 fallback 会停止当前 Bridge 任务及其本机后�
 - **同一个任务里子代理第一次被拦（拒绝或 fallback）**：不停。任务卡的执行过程里记一行机器人的话：“子代理「标注第 1 块」在读 chunk01.txt 第 1201–1600 行时被拦（frontier_llm），主任务继续”。名字是主任务派它的那次 Agent/Task 调用的 `description`，在做什么是它最近 3 次工具调用（`backends/claude/policy.py` 的 `call_words`：读哪个文件哪几行、跑什么命令、搜什么），密钥隐藏、每条有长度上限。
 - **同一任务第二次被拦（主任务或子代理都算）**：照常停，因为连续被拒可能让账号被拦。停止卡写“这是本任务第 2 次被拦（之前子代理「…」…被拦过一次）”。
 - **主任务自己被拦**：照旧立即停。
-- 一次拒绝在流里可能出现几行（流式的 `message_delta` 和完整的 assistant 消息）：同一个子代理、同一个响应（有一边没给响应 id 也算）只算一次（`core/model_policy.py` 的 `same_refusal`）。`message_delta` 本身不带响应 id 和模型，任务进程记着每个代理最近一次 `message_start`（或 assistant 消息）的 id 和模型，补到这条拒绝上（`backends/claude/policy.py` 的 `response_of`、`with_response`）；放过的那次后来又以带 id 的消息出现时，记下这个 id。以前首拦取自 `message_delta`、记成空 id，同一个子代理后面另一次回答再被拦，也被当成同一次放过去了。
+- 一次拒绝在流里可能出现几行（流式的 `message_delta` 和完整的 assistant 消息）：同一个子代理、同一个响应（有一边没给响应 id 也算）只算一次（`core/model_policy.py` 的 `same_refusal`）。`message_delta` 本身不带响应 id 和模型，任务进程记着每个代理正在进行的那次回答（从 `message_start` 到 `message_stop`）的 id 和模型，只补到流事件里的拒绝上（`backends/claude/policy.py` 的 `response_of`、`with_response`）；放过的那次后来又以带 id 的消息出现时，记下这个 id。以前首拦取自 `message_delta`、记成空 id，同一个子代理后面另一次回答再被拦，也被当成同一次放过去了。
+- 几种容易被误当成同一次的情况都按两次算：API 报错形式的拒绝（`API Error: 4xx`，证据 `http_refusal`）只有一行、没有响应 id，不借上一次回答的 id，两边都有 id 且相同才算同一次，所以连着两次 API 报错拒绝会停；放过的那次没有响应 id 时，这个子代理一旦开始新的回答（新的 `message_start`），之后的拒绝都不再算它。兜底扫描子代理转写时，放过的那次有响应 id 就只认这个 id，没有时认同一个子代理、同一种证据和类别的那条。
 - 所有停止卡都写明谁被拦、当时在做什么（`stop_detail`），拒绝还写实际被拦的模型（“前沿模型类，被拦模型 Sonnet 5.5”，`core/model_policy.py` 的 `category_words`）：子代理跑的模型不一定是这一轮配的；子代理的内部标识不再出现在卡上。
 - 两条证据路径规则一致：任务进程把放过的那次记进任务记录的 `policy_tolerated`（`app/clicks/interaction.py`，事件 `policy_tolerated`）；策略守护收到服务端证据时先查它（`app/turns/policy_guard.py` 的 `tolerate`）。服务端那条和流里那条是同一次拒绝时只记一次：同一个子代理和响应，或服务端请求的开始时间不晚于流里看到拒绝的时间（留 `CLOCK_SLACK` 30 秒的时钟误差）；任务的第一次是服务端先看到的也一样。没有对上的第二次（任何范围）由守护照常停止；服务端证据里主任务的拒绝照旧立即停。守护停的卡上“在做什么”取自任务的执行过程记录（服务端给的子代理标识和流里的对不上时只写“一个子代理”）。
 - 更早 release 起的任务进程还按旧规则在第一次子代理被拦时自己停下（守护放过不影响它）；部署后新起的任务才按新规则。

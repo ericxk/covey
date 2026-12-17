@@ -417,6 +417,19 @@ class ClaudeAlignmentTests(unittest.TestCase):
         self.assertNotIn("--append-system-prompt", stream_argv(self.backend, self.ctx, catalog=True,
                                                                 instructions=rules))
 
+    def test_a_read_turn_s_device_tools_load_with_the_session(self):
+        """A read or proxy turn's device tools (its one MCP server) say alwaysLoad as the Bridge's own tools do: tool
+        search stays on for the process, and without it they were only found through a search."""
+        from covey.backends.claude.argv import stream_argv
+        from covey.core.harness import PROXY, READ, TOOL_LIMIT
+        devices = {"command": "/w", "args": [], "env": {}}
+        for limit in (READ, PROXY):
+            ctx = dataclasses.replace(self.ctx, options={"transport": "stream-json", TOOL_LIMIT: limit})
+            with self.subTest(limit=limit), mock.patch.object(claude_argv.device_tools, "server", return_value=devices):
+                argv = stream_argv(self.backend, ctx)
+                self.assertEqual(json.loads(argv[argv.index("--mcp-config") + 1]),
+                                 {"mcpServers": {"bridge_workspace": {**devices, "alwaysLoad": True}}})
+
     def run_scripted(self, scenario, *, options=None, timeout=0, stop_at=None, event_hook=None):
         """run_native with the CLI replaced by ScriptedClaudeProcess and the wait on its fake clock."""
         import functools

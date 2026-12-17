@@ -3,7 +3,7 @@
 Read live Claude stream-json messages, including child agents. The first signal is
 latched by the run, before another tool permission or completion can be processed.
 A refusal names the model refused and its response: a stream's ``message_delta`` carries neither, so the run keeps
-what each agent's last ``message_start`` said (``response_of``) and fills them in (``with_response``). The upstream's own words of a refusal (``explanation``) never reach a card: only the run's
+what the ``message_start`` of each agent's response under way said (``response_of``) and fills them in (``with_response``). The upstream's own words of a refusal (``explanation``) never reach a card: only the run's
 private diagnostics keep them.
 """
 from __future__ import annotations
@@ -16,7 +16,6 @@ from pathlib import Path
 
 from covey.backends.claude.subagent_report import tool_use_id, transcripts
 from covey.backends.claude.transcript import json_row
-from covey.core.model_policy import same_refusal
 from covey.core.text import cut, redact
 from covey.core.usage import non_negative_int
 
@@ -123,21 +122,28 @@ def policy_signal(row):
 
 
 def response_of(row):
-    """(agent, response id, model) of the response a ``message_start`` stream event starts; None for any other row.
-    ``agent``: the subagent's tool call id, '' for the main task. Only the start: an assistant message of the agent
-    may be an earlier response's, and a refusal given that id would not match its own message later."""
+    """(agent, (response id, model)) of the response a ``message_start`` stream event starts, (agent, None) when a
+    ``message_stop`` ends it; None for any other row. ``agent``: the subagent's tool call id, '' for the main task.
+    Only the stream's start and stop: an assistant message of the agent may be an earlier response's, and a refusal
+    given that id would not match its own message later; an API error after a response ended (no stream of its own)
+    is no part of that response."""
     event = row.get("event") if row.get("type") == "stream_event" else None
-    message = event.get("message") if isinstance(event, dict) and event.get("type") == "message_start" else None
+    kind = event.get("type") if isinstance(event, dict) else None
+    agent = identifier(row.get("parent_tool_use_id"))
+    if kind == "message_stop":
+        return agent, None
+    message = event.get("message") if kind == "message_start" else None
     if not isinstance(message, dict):
         return None
-    return identifier(row.get("parent_tool_use_id")), identifier(message.get("id")), model(message.get("model"))
+    return agent, (identifier(message.get("id")), model(message.get("model")))
 
 
 def with_response(signal, known):
-    """``signal`` with what it lacks of ``known`` ((response id, model) of its agent's last response, ``response_of``):
-    the response id, and the model when it is a refusal (a fallback names its own two). A refusal that comes as a
-    ``message_delta`` has neither: without the id, every later refusal of the same subagent read as this one again
-    (core/model_policy.py same_refusal) and a second one was let through."""
+    """``signal`` with what it lacks of ``known`` ((response id, model) of its agent's response under way,
+    ``response_of``): the response id, and the model when it is a refusal (a fallback names its own two). Only for a
+    stream event's signal: a refusal that comes as a ``message_delta`` has neither, and without the id every later
+    refusal of the same subagent read as this one again (core/model_policy.py same_refusal). An assistant message
+    names its own, and an API error's has none to borrow."""
     if not signal or not known:
         return signal
     ident, name = known
@@ -386,12 +392,22 @@ def subagent_safety_signal(directory, started_at: float, skip=None) -> tuple[dic
     """A safety signal in this turn's subagent transcripts (``directory``: the session's ``subagents`` folder; the files
     changed since ``started_at``, newest first), each read as ``tail_safety_signal`` reads the session's own, as that
     subagent's (``child_id`` the Agent call's id, as the stream names it). Not the refusal ``skip`` (the one the stream
-    let through, core/model_policy.py same_refusal): that one did not end the turn. (None, "") without any."""
+    let through): that one did not end the turn. (None, "") without any.
+
+    ``skip`` is known by its response id when it names one, and then only that response is it: a later refusal of the
+    same subagent without an id (an API error has none) is another one. Without an id (an API error's refusal, or a
+    ``message_delta`` before any ``message_start``) it is the subagent's refusal of the same evidence and category,
+    as the transcript keeps the row the stream read; the stream itself stops on a second one."""
     for path, meta in reversed(transcripts(directory, started_at)):
         signal, token = tail_safety_signal(path, started_at=started_at)
         if signal is None:
             continue
         signal = {**signal, "scope": "subagent", "child_id": identifier(tool_use_id(path, meta))}
-        if not same_refusal(skip, signal):
+        if skip is None:
+            return signal, token
+        if skip["response_id"]:
+            if signal["response_id"] != skip["response_id"]:
+                return signal, token
+        elif any(signal[key] != skip[key] for key in ("child_id", "evidence", "category")):
             return signal, token
     return None, ""

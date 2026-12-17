@@ -194,6 +194,71 @@ class PolicyTests(unittest.TestCase):
                       "message": {"id": "msg-2", "stop_reason": "refusal", "content": []}})
         self.assertEqual(state.policy_event["response_id"], "msg-2")
 
+    def test_a_new_response_after_an_id_less_refusal_let_through_is_another_one(self):
+        """The refusal let through came as a delta before any message_start (no id): it matched any later response of
+        its subagent, and a refusal of the next response, its id filled from that response's start, was let through."""
+        state = self.state()
+        state.accept(refusal("frontier_llm", parent_tool_use_id="child-1"))
+        self.assertEqual(state.policy_tolerated["response_id"], "")
+        state.accept({"type": "stream_event", "session_id": SID, "parent_tool_use_id": "child-1",
+                      "event": {"type": "message_start", "message": {"id": "msg-2", "model": "claude-sonnet-5-5"}}})
+        state.accept(refusal("frontier_llm", parent_tool_use_id="child-1"))
+        self.assertEqual(state.policy_event["response_id"], "msg-2")
+
+    def test_an_api_error_refusal_borrows_no_response_and_a_second_one_stops(self):
+        """An API error's refusal (one row, no response of its own) took the id and model of the agent's last finished
+        response; one with no id matched any later refusal of its subagent, so two of them were let through."""
+        def start(child, ident):
+            return {"type": "stream_event", "session_id": SID, **({"parent_tool_use_id": child} if child else {}),
+                    "event": {"type": "message_start", "message": {"id": ident, "model": "claude-opus-5-5"}}}
+
+        def stop(child):
+            return {"type": "stream_event", "session_id": SID, **({"parent_tool_use_id": child} if child else {}),
+                    "event": {"type": "message_stop"}}
+
+        def api_error(child, status=400):
+            body = {"type": "error", "error": {"type": "invalid_request_error",
+                                               "stop_details": {"type": "refusal", "category": "cyber"}}}
+            return {"type": "assistant", "session_id": SID, "isApiErrorMessage": True,
+                    **({"parent_tool_use_id": child} if child else {}),
+                    "message": {"model": "<synthetic>", "content": [
+                        {"type": "text", "text": f"API Error: {status} " + json.dumps(body)}]}}
+        # After a finished response of the subagent.
+        state = self.state()
+        state.accept(start("child-1", "msg-ok-1"))
+        state.accept(stop("child-1"))
+        state.accept(api_error("child-1"))
+        self.assertEqual((state.policy_tolerated["response_id"], state.policy_tolerated["source_model"]), ("", ""))
+        state.accept(api_error("child-1"))
+        self.assertEqual(state.policy_event["evidence"], "http_refusal")
+        # With no response before them at all.
+        state = self.state()
+        state.accept(api_error("child-1", 400))
+        self.assertIsNone(state.policy_event)
+        state.accept(api_error("child-1", 403))
+        self.assertIsNotNone(state.policy_event)
+        # The main task's, after its finished response: it is no part of that response.
+        state = self.state()
+        state.accept(start(None, "msg-main-ok"))
+        state.accept(stop(None))
+        state.accept(api_error(None, 403))
+        self.assertEqual((state.policy_event["response_id"], state.policy_event["source_model"]), ("", ""))
+        # Not even while a response is under way: only a stream event's refusal is that response's.
+        state = self.state()
+        state.accept(start("child-1", "msg-open"))
+        state.accept(api_error("child-1"))
+        self.assertEqual(state.policy_tolerated["response_id"], "")
+
+    def test_the_refusal_let_through_keeps_its_words_once(self):
+        state = self.state()
+        state.accept(refusal("frontier_llm", parent_tool_use_id="child-1"))  # No id yet.
+        state.accept({"type": "assistant", "session_id": SID, "parent_tool_use_id": "child-1",
+                      "message": {"id": "msg-1", "model": "claude-sonnet-5-5", "stop_reason": "refusal", "content": [],
+                                  "stop_details": {"type": "refusal", "category": "frontier_llm",
+                                                   "explanation": "PRIVATE"}}})
+        self.assertEqual([(item["response_id"], item["source_model"], item["explanation"])
+                          for item in state.policy_explanations], [("msg-1", "claude-sonnet-5-5", "PRIVATE")])
+
     def test_a_completed_turn_that_let_a_refusal_through_keeps_its_diagnostics(self):
         state = self.state()
         state.accept(refusal("frontier_llm", parent_tool_use_id="child-1"))
@@ -250,6 +315,22 @@ class PolicyTests(unittest.TestCase):
         # The refusal the stream let through already did not end the turn.
         self.assertEqual(subagent_safety_signal(folder, started_at=time.time() - 60, skip=signal), (None, ""))
         self.assertEqual(subagent_safety_signal(folder, started_at=time.time() + 600), (None, ""))
+        # Known by its response: without the meta file the transcript's agent has another name, still the same one.
+        (folder / "agent-a1.meta.json").unlink()
+        self.assertEqual(subagent_safety_signal(folder, started_at=time.time() - 60, skip=signal), (None, ""))
+        # An API error's refusal after it names no response: another one, not the one let through.
+        api_error = {"type": "assistant", "isApiErrorMessage": True, "message": {"content": [{"type": "text", "text": (
+            "API Error: 403 " + json.dumps({"type": "error", "error": {"stop_details": {"type": "refusal",
+                                                                                       "category": "cyber"}}}))}]}}
+        (folder / "agent-a1.jsonl").write_text("".join(json.dumps(row) + "\n" for row in (
+            {"type": "user", "message": {"content": "go"}}, refused, api_error)))
+        (folder / "agent-a1.meta.json").write_text(json.dumps({"toolUseId": "toolu_1", "description": "标注"}))
+        found, _ = subagent_safety_signal(folder, started_at=time.time() - 60, skip=signal)
+        self.assertEqual((found["evidence"], found["category"]), ("http_refusal", "cyber"))
+        # The one let through was that API error (no id): the transcript's row is it.
+        self.assertEqual(subagent_safety_signal(folder, started_at=time.time() - 60, skip=found), (None, ""))
+        self.assertIsNotNone(subagent_safety_signal(folder, started_at=time.time() - 60,
+                                                    skip={**found, "category": "frontier_llm"})[0])
 
     def test_wire_event_stops_cli_and_never_delivers_later_success(self):
         for scenario in ("policy-refusal", "policy-child-refusal", "policy-fallback", "policy-child-fallback"):

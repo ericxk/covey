@@ -102,7 +102,7 @@ def scope(state_dir, topic_id, workspace):
 
         def same_project(other, record):
             there = projects.topic_project(state, other)
-            return there is not None and there.id == found.id
+            return there is not None and there.id == found.id and there.role == projects.MEMBER
         return (f"专项「{name}」" if name else "这个专项"), same_project
     if not home_start(data):
 

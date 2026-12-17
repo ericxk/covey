@@ -72,10 +72,14 @@ def same_refusal(seen, event):
     subagent's, of the same subagent, and the same response where both name one. One that names none matches any
     response of that subagent: the stream fills the id in from the response's start (backends/claude/policy.py
     with_response) and keeps the one a later row names (backends/claude/completion.py), so a later refusal of
-    another response is not taken for this one."""
-    return (isinstance(seen, dict) and isinstance(event, dict) and seen.get("scope") == event.get("scope") == "subagent"
-            and seen.get("child_id") == event.get("child_id")
-            and (not seen.get("response_id") or not event.get("response_id") or seen["response_id"] == event["response_id"]))
+    another response is not taken for this one. Not an API error's refusal (evidence ``http_refusal``): it comes as
+    one row and names no response, so without both ids it is never another row's, and two of them are two."""
+    if not (isinstance(seen, dict) and isinstance(event, dict) and seen.get("scope") == event.get("scope") == "subagent"
+            and seen.get("child_id") == event.get("child_id")):
+        return False
+    if seen.get("response_id") and event.get("response_id"):
+        return seen["response_id"] == event["response_id"]
+    return "http_refusal" not in (seen.get("evidence"), event.get("evidence"))
 
 
 def policy_summary(event, *, cleanup=True, detail=""):

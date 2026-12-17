@@ -71,12 +71,12 @@ class WorkspaceGistsTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"COVEY_WORKSPACE_GISTS": "0"}):
             self.assertEqual(self.block(), "")
 
-    def declared(self, topic, repos, *, home=True, project=None):
+    def declared(self, topic, repos, *, home=True, project=None, role=projects.MEMBER):
         """Rewrite ``topic``'s topic.json (its jobs stay) as one that started in the home with ``repos`` (names to paths)."""
         data = {**read_object(topic_file(self.state, topic)), "home_start": home,
                 "repos": [{"name": name, "path": path, "mode": "read", "source": "declared"} for name, path in repos]}
         if project:
-            data["project"] = {"id": project, "role": "thread"}
+            data["project"] = {"id": project, "role": role}
         write_json(topic_file(self.state, topic), data)
 
     def test_a_home_topic_reads_only_the_topics_of_its_declared_repositories(self):
@@ -125,11 +125,14 @@ class WorkspaceGistsTests(unittest.TestCase):
         self.topic("a" * 16, 1, "专项里的事", workspace="docs")
         self.declared("a" * 16, [], home=False, project="0123456789ab")
         self.topic("b" * 16, 2, "同工作区不在专项")
+        self.topic("c" * 16, 3, "负责人自己的话题")
+        self.declared("c" * 16, [], home=False, project="0123456789ab", role=projects.LEAD)
         self.topic(HERE, 7, "这个话题自己")
         self.declared(HERE, [], home=False, project="0123456789ab")
         block = self.block()
         self.assertIn("专项里的事", block)
         self.assertNotIn("同工作区不在专项", block)
+        self.assertNotIn("负责人自己的话题", block)  # The lead's own topic is no topic of the project's work.
         # The head names the project, not the workspace the topic runs in.
         self.assertEqual(block.splitlines()[0], WORKSPACE_GISTS_HEAD.format(where="专项「产品体验」"))
 
@@ -172,8 +175,7 @@ class WorkspaceGistsTests(unittest.TestCase):
         with mock.patch("covey.app.turns.runs.project_context.block", return_value=""), \
                 mock.patch("covey.app.turns.runs.knowledge_turn.block", return_value=""), \
                 mock.patch("covey.app.turns.runs.knowledge_turn.remembers", return_value=False), \
-                mock.patch("covey.app.turns.runs.memory_turn.block", return_value=""), \
-                mock.patch("covey.app.turns.runs.memory_turn.fix_rule", return_value=False):
+                mock.patch("covey.app.turns.runs.memory_turn.block", return_value=""):
             self.assertIn("一件事", runs.bridge_rules(ctx, job, fresh=True))
             self.assertNotIn("一件事", runs.bridge_rules(ctx, job))
 

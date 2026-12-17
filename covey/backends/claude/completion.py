@@ -115,9 +115,13 @@ class ClaudeReplyState:
         # policy_detail (core/model_policy.py stop_detail) for the stop's words.
         self.on_policy = on_policy or (lambda signal, tolerated: None)
         self.policy_detail = ""
-        # Each agent's last response ('' the main task's, else its Agent call's id): (response id, model) from its
-        # message_start, for a refusal that names neither (backends/claude/policy.py with_response).
+        # Each agent's response under way ('' the main task's, else its Agent call's id): (response id, model) from its
+        # message_start until its message_stop, for a stream refusal that names neither (backends/claude/policy.py
+        # with_response).
         self.responses = {}
+        # The refusal let through named no response, and its subagent has started another since: no later refusal is
+        # that one again (an id-less one matches any response of its subagent, core/model_policy.py same_refusal).
+        self.tolerated_closed = False
         # The upstream's words of each refusal seen (backends/claude/policy.py explanation), for the private diagnostics.
         self.policy_explanations = []
 
@@ -137,10 +141,9 @@ class ClaudeReplyState:
         self.limit_reset, self.limit_evidence = None, []
 
     def note_explanation(self, signal, words):
-        """Keep the upstream's ``words`` of the refusal ``signal`` (at most MAX_EVIDENCE, one per response)."""
+        """Keep the upstream's ``words`` of the refusal ``signal`` (at most MAX_EVIDENCE, one per refusal: ``accept``
+        calls it once for each but the one let through, whose later rows only fill in its first's ids)."""
         if not words or len(self.policy_explanations) >= MAX_EVIDENCE:
-            return
-        if signal["response_id"] and any(item["response_id"] == signal["response_id"] for item in self.policy_explanations):
             return
         self.policy_explanations.append({"scope": signal["scope"], "child_id": signal["child_id"],
                                          "response_id": signal["response_id"], "source_model": signal["source_model"],
@@ -162,17 +165,30 @@ class ClaudeReplyState:
 
     def accept(self, row):
         if self.session_id and row.get("session_id") == self.session_id and not self.policy_event:
-            started = response_of(row)
-            if started is not None:
-                self.responses[started[0]] = started[1:]
-            signal = with_response(policy_signal(row), self.responses.get(identifier(row.get("parent_tool_use_id"))))
-            if signal:
-                self.note_explanation(signal, explanation(row))
-            if signal and same_refusal(self.policy_tolerated, signal):
+            moved = response_of(row)
+            if moved is not None:
+                agent, known = moved
+                if known is None:  # Its response ended: an API error after it is no part of it.
+                    self.responses.pop(agent, None)
+                else:
+                    self.responses[agent] = known
+                    tolerated = self.policy_tolerated or {}
+                    if tolerated.get("child_id") == agent and tolerated.get("response_id") == "":
+                        self.tolerated_closed = True
+            known = self.responses.get(identifier(row.get("parent_tool_use_id")))
+            signal = with_response(policy_signal(row), known if row.get("type") == "stream_event" else None)
+            if signal and not self.tolerated_closed and same_refusal(self.policy_tolerated, signal):
                 # The refusal let through again (its message after its delta): keep the response and model it names, so
-                # a later refusal of another response of the same subagent is not taken for it.
+                # a later refusal of another response of the same subagent is not taken for it. It is the task's first
+                # refusal, so the words kept of it, if any, are the first.
                 self.policy_tolerated = {key: value or signal[key] for key, value in self.policy_tolerated.items()}
+                if self.policy_explanations:
+                    self.policy_explanations[0].update(response_id=self.policy_tolerated["response_id"],
+                                                       source_model=self.policy_tolerated["source_model"])
+                else:
+                    self.note_explanation(self.policy_tolerated, explanation(row))
             elif signal:
+                self.note_explanation(signal, explanation(row))
                 if signal["scope"] == "subagent" and self.policy_tolerated is None:
                     self.policy_tolerated = signal
                     self.on_policy(signal, True)

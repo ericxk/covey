@@ -189,7 +189,8 @@ def stream_argv(backend, ctx, session_id=None, *, catalog=False, instructions=""
             argv += ["--tools", ",".join(READ_TOOLS if limit == READ else tool_guard.TOOLS)]
             if devices and not effective_mcp:
                 argv += ["--strict-mcp-config", "--mcp-config",
-                         json.dumps({"mcpServers": {"bridge_workspace": devices}}, ensure_ascii=False, separators=(",", ":")),
+                         json.dumps({"mcpServers": always_load({"bridge_workspace": devices}, {})}, ensure_ascii=False,
+                                    separators=(",", ":")),
                          "--allowedTools", "mcp__bridge_workspace"]
             else:
                 argv += [] if effective_mcp else NO_MCP
