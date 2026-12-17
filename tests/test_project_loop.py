@@ -22,7 +22,7 @@ from covey.app.project import project_lead, project_loop
 from covey.app.clicks.cards import Cards
 from covey.app.project.project_facts import facts
 from covey.app.project.project_loop import ProjectLoop
-from covey.core import butler, fact_check, failure, placement, projects, quota_hold
+from covey.core import butler, fact_check, failure, job_archive, placement, projects, quota_hold
 from covey.core.jobs import find_job_record, job_key, topic_job_records
 from covey.core.state import write_json
 from covey.core.topics import load_topic
@@ -99,6 +99,22 @@ class WakeTest(Loop):
         self.assertEqual(self.queued[0][1], project_loop.WAKE_TEXT)
         self.assertEqual(self.reload()["wakes"]["count"], 1)
         self.assertEqual(self.reload()["wakes"]["streak"], 1)
+
+    def test_a_lost_wake_count_never_gives_a_number_an_earlier_turn_had(self):
+        # The count went back to 0 (a write that lost it): the next wake-up goes past every wake-up of this project with a
+        # job record in the lead's topic, in jobs/ or archived, not back to lead-<pid>-1, whose record is an earlier turn's.
+        for number in (1, 2, 4, 6):
+            write_job(self.state, projects.wake_id(PID, number), status="done", job_id=number, topic_id=LEAD,
+                      chat_id=CHAT, message_id=projects.wake_id(PID, number))
+        write_job(self.state, "om_owner", status="done", job_id=7, topic_id=LEAD, chat_id=CHAT, message_id="om_owner")
+        write_job(self.state, "lead-other-9", status="done", job_id=8, topic_id="t_other", chat_id=CHAT,
+                  message_id="lead-other-9")
+        self.assertTrue(job_archive.archive_one(self.state, f"{projects.wake_id(PID, 6)}.json", "2026-11", lambda _: True))
+        self.update(wakes={"count": 0, "streak": 0})
+        self.receipt("start", "接手一个已在进行的事")
+        self.loop.tick(NOW + 5)
+        self.assertEqual([message for message, _ in self.queued], [projects.wake_id(PID, 7)])
+        self.assertEqual(self.reload()["wakes"]["count"], 7)
 
     def test_other_receipts_wake_only_with_autowake(self):
         self.receipt("thread_end")

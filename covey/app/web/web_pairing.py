@@ -16,11 +16,15 @@ from covey.core import board_read, night_auto_advance, triage, web_sync
 from covey.core.jobs import job_key, topic_job_records
 from covey.core.metrics import finite, timings_of
 from covey.core.state import epoch_seconds, read_object
-from covey.core.statuses import RUNNING
+from covey.core.statuses import ENDED, RUNNING
 from covey.core.text import cut
 from covey.core.topics import topic_file
 
 PAIR_SLACK = 300  # Seconds after a task's record was last written that an answer line with no other task may still be its own (pair).
+# An answer line written more than this after the last moment its ended task's timings know of is not of that run: the record
+# is an older turn's that a message id given twice took over, or the reply went out again much later. Such a line places
+# no queued user line after it (``_earlier_replies``): it would pull every later message of the topic past it.
+STALE_REPLY = 3600
 WEB_CONTEXT_CHARS = 2000  # Web question cards preserve full paragraphs without Feishu's 120-char single-line cut.
 QUESTION_STATES = {"pending": "open", "cancelled": "cancelled", "superseded": "cancelled"}
 CANCEL_REASONS = ("stale", "switched", "rewound", "lead_stop", "web_stop", "butler_stop", "project_done", "project_cancelled",
@@ -99,6 +103,15 @@ def _exec_start(record):
     """When ``record`` began executing (excluding ``queued``/``received``), or None if not yet started."""
     timings = timings_of(record)
     return next((float(timings[stage]) for stage in EXEC_START if finite(timings.get(stage))), None)
+
+
+def _stale(row, record) -> bool:
+    """Whether non-user ``row`` was written more than STALE_REPLY seconds after the last of the timings of its task ``record``,
+    which has ended: those timings are of another run than the one that wrote the line."""
+    if record.get("status") not in ENDED:
+        return False
+    last = max((float(value) for value in timings_of(record).values() if finite(value)), default=None)
+    return last is not None and (epoch_seconds(row.get("time")) or 0) > last + STALE_REPLY
 
 
 def _ran_before(earlier, later) -> bool:
@@ -183,7 +196,7 @@ def _earlier_replies(out) -> dict:
 
     An O(H) backward scalar pre-scan tracks the minimum execution order among replies after each row: when no user row can have
     an earlier reply after it (the common ordered history), no Fenwick trees are built at all; otherwise only replies after the
-    earliest candidate user row enter the trees."""
+    earliest candidate user row enter the trees. A reply written long after its ended task's run (``_stale``) is none of them."""
     starts = {}
 
     def start(record):
@@ -202,7 +215,7 @@ def _earlier_replies(out) -> dict:
         row, job, _ = out[pos]
         jid = _job_id_of(job)
         if row.get("role") != "user":
-            if jid <= 0:
+            if jid <= 0 or _stale(row, job):
                 continue
             began = start(job)
             replies.append((pos, job, jid, began))

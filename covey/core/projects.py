@@ -587,6 +587,29 @@ def token_limit() -> int:
     return max(value, 0)
 
 
+def _times(given) -> list:
+    return [float(t) for t in given or () if isinstance(t, (int, float)) and not isinstance(t, bool)]
+
+
+def wakes_of(record) -> dict:
+    """The record's ``wakes`` ({count, last_at, streak, recent, idle, idle_recent, failed}) with each missing or invalid
+    part at none: ``count`` is the number of the last wake-up (``wake_id``), ``recent`` tracks wake-ups in ``LOOP_WINDOW``
+    for runaway loop detection, ``idle`` and ``idle_recent`` track genuine idle wake-ups, and ``failed`` tracks consecutive
+    failed wake-ups. The one reading of it: a writer builds the field from this, never by hand."""
+    given = record.get("wakes") if isinstance(record.get("wakes"), dict) else {}
+    number = lambda value: value if type(value) is int and value >= 0 else 0  # noqa: E731
+    return {"count": number(given.get("count")), "streak": number(given.get("streak")), "recent": _times(given.get("recent")),
+            "last_at": float(given["last_at"]) if isinstance(given.get("last_at"), (int, float)) else 0.0,
+            "idle": number(given.get("idle")), "idle_recent": _times(given.get("idle_recent")),
+            "failed": number(given.get("failed"))}
+
+
+def stepped_in(record) -> dict:
+    """``record``'s ``wakes`` once someone stepped in (the owner's turn, his word in a member topic, his choice on a pause
+    card, a cross-project reply): every guard counter starts again, the number of the next wake-up goes on."""
+    return {**wakes_of(record), "streak": 0, "recent": [], "idle": 0, "idle_recent": [], "failed": 0}
+
+
 def wake_id(project_id, number) -> str:
     """The message id of project ``project_id``'s ``number``-th wake-up turn."""
     return f"{WAKE_PREFIX}{project_id}-{int(number)}"

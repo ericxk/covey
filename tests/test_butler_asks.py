@@ -2565,6 +2565,24 @@ class CrossProjectHandoverTest(Case):
                           topic_id=butler.butler_topic_id(CHAT), chat_id=CHAT, message_id="answer-qbutler1")
         self.assertTrue(asks._butler_still_active(self.state, mine))
 
+    def test_cross_project_reply_starts_the_guard_counters_again_and_keeps_the_wake_count(self):
+        # The count is the number of the lead's next wake-up (lead-<pid>-<count+1>): losing it gave the next wake-up the
+        # message id of the first one, whose job record the new turn then wrote over. The ``number`` the hand-built
+        # ``wakes`` wrote in its place goes.
+        ask = {"ask": "征询唤醒计数", "why": "跨专项征询", "back": True}
+        asks.collect(self.gateway, self._lead_a_turn("om_a_count", ask=ask), self.ctx_a)
+        ask_path = asks.record_path(self.state, "om_a_count")
+        tp = {"project_id": self.PID_B, "project_name": "基础架构配额", "lead_topic_id": self.lead_b,
+              "job_key": "main-tokcount", "job_id": 91}
+        projects.update(self.state, self.PID_A, lambda d: d.__setitem__("wakes", {
+            "count": 37, "streak": 4, "last_at": 1_800_000_000.0, "recent": [1_800_000_000.0], "idle": 2,
+            "idle_recent": [1_799_999_000.0], "failed": 1, "number": 0}))
+
+        self.assertTrue(asks._deliver_cross_project_reply(self.gateway, self.state, ask_path, read_object(ask_path), tp,
+                                                          full_reply="结论"))
+        self.assertEqual(projects.read_record(self.state, self.PID_A)["wakes"], {
+            "count": 37, "streak": 0, "last_at": 1_800_000_000.0, "recent": [], "idle": 0, "idle_recent": [], "failed": 0})
+
     def test_back_true_independent_topic_opened_delivers_notice_and_steered_held_for_question_stays_queued(self):
         # P2-2: back=true when butler opens an independent topic delivers an inbox notice to source lead.
         # P2-3: steered=True target whose busy turn pauses on its own question (requeue_state=held) stays queued without leaking headers.

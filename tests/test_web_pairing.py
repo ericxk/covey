@@ -3,6 +3,7 @@ task's reply, past the supplements, as the step-by-step version did, row for row
 50 ms (the step-by-step version took 2.9 s, scanning from the top again after each row it moved)."""
 from __future__ import annotations
 
+import datetime
 import random
 import time
 import unittest
@@ -24,7 +25,7 @@ def step_by_step(paired) -> list:
             last_earlier = -1
             for pos in range(idx + 1, len(out)):
                 other_row, other_job, _ = out[pos]
-                if other_row.get("role") != "user" and _ran_before(other_job, own):
+                if other_row.get("role") != "user" and _ran_before(other_job, own) and not web_pairing._stale(other_row, other_job):
                     last_earlier = pos
             if last_earlier < 0:
                 continue
@@ -39,6 +40,10 @@ def step_by_step(paired) -> list:
 
 
 T0 = 1_700_000_000
+
+
+def iso(seconds) -> str:
+    return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).isoformat()
 
 
 def record(job_id, start=None, status="done"):
@@ -93,6 +98,34 @@ class OrderQueuedUsersTest(unittest.TestCase):
                   ({"role": "assistant", "job_id": 2}, second, None)]
         got = [row.get("message_id") or f"a{row['job_id']}" for row, _, _ in order_queued_users(paired)]
         self.assertEqual(got, ["m1", "a1", "m2", "m3", "a2"])
+
+    def test_a_reply_long_after_its_tasks_run_moves_no_earlier_message_past_it(self):
+        # A wake-up given an earlier one's message id: its reply (written now) is paired to a record whose timings are of
+        # that earlier run, weeks ago. Every message of the weeks between started after those timings; they stay where they
+        # were, not all pulled past the new reply.
+        old = {"job_id": 90, "message_id": "lead-p-1", "status": "done",
+               "timings": {"dispatched": T0, "delivered": T0 + 60}}
+        paired = [({"role": "user", "message_id": "lead-p-1", "time": iso(T0)}, old, None),
+                  ({"role": "assistant", "job_id": 90, "time": iso(T0 + 60)}, old, None)]
+        for n in range(2, 6):
+            job = record(n, T0 + n * 86400)
+            job["timings"]["delivered"] = T0 + n * 86400 + 60
+            paired += [({"role": "user", "message_id": f"m{n}", "time": iso(T0 + n * 86400)}, job, None),
+                       ({"role": "assistant", "job_id": n, "time": iso(T0 + n * 86400 + 60)}, job, None)]
+        paired += [({"role": "user", "message_id": "lead-p-1", "time": iso(T0 + 21 * 86400)}, old, None),
+                   ({"role": "assistant", "job_id": 90, "time": iso(T0 + 21 * 86400 + 60)}, old, None)]
+        self.assertEqual([id(entry) for entry in order_queued_users(paired)], [id(entry) for entry in paired])
+        self.assertEqual([id(entry) for entry in step_by_step(paired)], [id(entry) for entry in paired])
+
+        # Within STALE_REPLY of its task's last timing a reply still places a message queued behind it.
+        first, second = record(1, T0), record(2, T0 + 5)
+        first["timings"]["delivered"] = T0 + 30
+        paired = [({"role": "user", "message_id": "m1", "time": iso(T0)}, first, None),
+                  ({"role": "user", "message_id": "m2", "time": iso(T0 + 2)}, second, None),
+                  ({"role": "assistant", "job_id": 1, "time": iso(T0 + 31)}, first, None),
+                  ({"role": "assistant", "job_id": 2, "time": iso(T0 + 40)}, second, None)]
+        got = [row.get("message_id") or f"a{row['job_id']}" for row, _, _ in order_queued_users(paired)]
+        self.assertEqual(got, ["m1", "a1", "m2", "a2"])
 
     def test_same_order_as_moving_one_row_at_a_time(self):
         rng = random.Random(20261205)

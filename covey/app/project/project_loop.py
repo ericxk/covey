@@ -96,13 +96,14 @@ from covey.app.panels import revisits
 from covey.app.turns import auto_retry
 from covey.app.project import lead_harness, project_context, project_end, project_lead, triage as triage_flow
 from covey.app.artifacts import write_result_file
-from covey.core import (avatars, board_read, collab, collab_records, fact_check, failure, file_cache, project_checklist, projects, quota_hold,
-                        topic_first, triage, turn_source, waiting)
+from covey.core import (avatars, board_read, collab, collab_records, fact_check, failure, file_cache, job_archive, project_checklist, projects,
+                        quota_hold, topic_first, triage, turn_source, waiting)
 from covey.core.checkpoint import read_checkpoint, turn_summary
 from covey.core.history_storage import append_history
 from covey.core.jobs import (find_job_record, job_field, job_key, job_path, owner_stopped, read_job_record, topic_job_records,
                               update_job_record_if)
 from covey.core.loops import Stuck, Worker
+from covey.core.projects import stepped_in, wakes_of
 from covey.core.state import read_object
 from covey.core.statuses import ENDED, NOT_ENDED, OPEN_QUESTIONS, RUNNING, retry_pending, retry_queued
 from covey.core.store import directory_store, one_scan
@@ -186,26 +187,15 @@ WONT_HEAL = frozenset({"policy_refusal", "model_unavailable", "authentication_er
 OWNER_MENDS = WONT_HEAL | {auto_retry.QUOTA}
 
 
-def _times(given) -> list:
-    return [float(t) for t in given or () if isinstance(t, (int, float)) and not isinstance(t, bool)]
-
-
-def wakes_of(record) -> dict:
-    """The record's ``wakes`` ({count, last_at, streak, recent, idle, idle_recent, failed}) with each missing or invalid
-    part at none: ``recent`` tracks wake-ups in ``projects.LOOP_WINDOW`` for runaway loop detection, ``idle`` and
-    ``idle_recent`` track genuine idle wake-ups, and ``failed`` tracks consecutive failed wake-ups."""
-    given = record.get("wakes") if isinstance(record.get("wakes"), dict) else {}
-    number = lambda value: value if type(value) is int and value >= 0 else 0  # noqa: E731
-    return {"count": number(given.get("count")), "streak": number(given.get("streak")), "recent": _times(given.get("recent")),
-            "last_at": float(given["last_at"]) if isinstance(given.get("last_at"), (int, float)) else 0.0,
-            "idle": number(given.get("idle")), "idle_recent": _times(given.get("idle_recent")),
-            "failed": number(given.get("failed"))}
-
-
-def stepped_in(record) -> dict:
-    """``record``'s ``wakes`` once someone stepped in (the owner's turn, his word in a member topic, his choice on a pause
-    card): every guard counter starts again, the number of the next wake-up goes on."""
-    return {**wakes_of(record), "streak": 0, "recent": [], "idle": 0, "idle_recent": [], "failed": 0}
+def wakes_taken(state_dir, record) -> int:
+    """The highest number of project ``record``'s wake-ups that has a job record in its lead's topic, in jobs/ or the archive
+    (core/job_archive.py), 0 for none. ``wake`` numbers the next one past it as well as past the ``wakes`` count: a count a
+    write lost must not name a wake-up an earlier turn already had, whose record the new turn's writes would land on."""
+    lead, prefix = str(record["lead_topic_id"]), projects.WAKE_PREFIX + f"{record['id']}-"
+    names = [str(job.get("message_id") or "") for job in jobs_of(state_dir, lead)]
+    names += [name.removesuffix(".json") for _, name, _ in job_archive.topic_entries(state_dir, lead)]
+    return max((int(name[len(prefix):]) for name in names if name.startswith(prefix) and name[len(prefix):].isdecimal()),
+               default=0)
 
 
 def hold(record, now) -> str:
@@ -1827,11 +1817,12 @@ class ProjectLoop:
         if self.behind():
             return
         self.waiting.pop(pid, None)  # A wait that begins again later is logged again.
+        taken = wakes_taken(self.env.state_dir, record)  # Read before the record's lock: the topic's job records.
 
         def change(data):
             wakes = wakes_of(data)
             prev_last.append(wakes["last_at"])
-            data["wakes"] = {**wakes, "count": wakes["count"] + 1, "streak": wakes["streak"] + 1, "last_at": now,
+            data["wakes"] = {**wakes, "count": max(wakes["count"], taken) + 1, "streak": wakes["streak"] + 1, "last_at": now,
                              "recent": [t for t in wakes["recent"] if now - t < projects.LOOP_WINDOW][-projects.LOOP_WAKES:] + [now]}
             mine.append(data["wakes"]["count"])
         projects.update(self.env.state_dir, pid, change)

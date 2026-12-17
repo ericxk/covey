@@ -9,7 +9,10 @@ _log = logging.getLogger(__name__)
 
 # Fields tightly bound to a job's execution/delivery status transition: reverted when an illegal
 # status transition is rejected while unrelated business fields in the same write are preserved.
+# Which job the record is of (``job_id``, ``created_at``) goes with them: a rejected write never
+# leaves an ended job's timings under another job's number.
 STATUS_BOUND_FIELDS = frozenset({
+    'job_id', 'created_at',
     'status', 'status_message', 'execution_status',
     'delivery_ok', 'question_delivery_ok', 'resumed_by',
     'interrupted_by', 'interrupted_at',
@@ -118,8 +121,14 @@ def retry_queued(job) -> bool:
 
 
 def merge_job_record(current, fields):
-    """Terminal execution state cannot be reverted by a late heartbeat."""
+    """Terminal execution state cannot be reverted by a late heartbeat. A write of another job (a job id that is not the
+    record's) to the record of a job that has ended changes nothing of it: two jobs given one message id (a wake-up
+    number given again) would otherwise leave one record of the old job's timings and the new one's number and reply."""
     old, new = current.get('status'), fields.get('status', current.get('status'))
+    mine, theirs = current.get('job_id'), fields.get('job_id')
+    if old in ENDED and mine and theirs and str(mine) != str(theirs):
+        _log.warning("rejected write of job #%s to the record of ended job #%s key=%s", theirs, mine, current.get('key', ''))
+        return {**current, 'schema_version': 1, 'revision': int(current.get('revision', 0)) + 1}
     failed_delivery = (
         old == 'failed'
         and (

@@ -2458,9 +2458,9 @@ def _deliver_cross_project_reply(gateway, state: Path, ask_path: Path, mine: dic
 
     def bump(data):
         data["owner_at"] = now
-        old_wakes = data.get("wakes") if isinstance(data.get("wakes"), dict) else {}
-        data["wakes"] = {"number": int(old_wakes.get("number") or 0),
-                         "streak": 0, "recent": [], "idle": 0, "idle_recent": [], "failed": 0}
+        # Not built by hand: one that lost ``count`` gave the lead's next wake-up the number of its first, whose job record
+        # the new turn then wrote over.
+        data["wakes"] = projects.stepped_in(data)
         if projects.folded(data):
             data.pop("stall", None)
             data.pop("stall_paused", None)

@@ -15,7 +15,7 @@ from covey.app.turns import auto_retry, policy_retry
 from covey.app.turns.job_dispatch import JobDispatch
 from covey.core import scheduler as scheduler_mod
 from covey.core import stale
-from covey.core.jobs import BridgeReplyJob, job_key, read_job_record, upsert_job_record
+from covey.core.jobs import BridgeReplyJob, job_key, job_path, read_job_record, upsert_job_record
 from covey.core.state import write_json
 from covey.core.statuses import (
     ENDED,
@@ -428,6 +428,34 @@ class StateMachineConcurrencyTest(unittest.TestCase):
             for field in ("cancel_requested_by", "cancel_reason", "never_started"):
                 self.assertNotIn(field, after)
             self.assertEqual(after["memory_notes"], ["保留"])
+
+    def test_another_job_given_an_ended_jobs_message_id_leaves_its_record_as_it_was(self):
+        # Two jobs of one message id (a lead's wake-up number given again): the new job's queued, running and done writes
+        # land on the record of the old one, which ended. Its number, times and reply stay the old job's: before, the
+        # number and the reply became the new job's under the old job's timings, and the web page placed the topic's
+        # later messages by those timings.
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            old = upsert_job_record(state_dir, "lead-p1-1", status="done", job_id=12, message_id="lead-p1-1",
+                                    created_at="2026-11-20T08:00:00Z", final_text="旧一轮的结论", prompt_text="旧提示",
+                                    timings={"dispatched": 1_795_000_000.0, "delivered": 1_795_000_060.0})
+            with self.assertLogs("covey.core.statuses", level="WARNING") as cm:
+                for status, fields in (("queued", {}), ("running", {"first_output": 1_797_000_010.0}),
+                                       ("done", {"first_output": 1_797_000_010.0, "delivery_started": 1_797_000_100.0})):
+                    upsert_job_record(state_dir, "lead-p1-1", status=status, job_id=90, message_id="lead-p1-1",
+                                      created_at="2026-12-17T06:37:00Z", final_text="新一轮的结论", prompt_text="新提示",
+                                      timings={"dispatched": 1_797_000_000.0, **fields})
+            after = read_job_record(job_path(state_dir, "lead-p1-1"))
+            for field in ("status", "job_id", "created_at", "final_text", "prompt_text", "timings", "updated_at"):
+                self.assertEqual(after[field], old[field], field)
+            self.assertTrue(any("job #90" in msg and "job #12" in msg for msg in cm.output))
+
+            # The job's own late write is still an illegal transition only: its business fields stay, its number too.
+            with self.assertLogs("covey.core.statuses", level="WARNING"):
+                again = upsert_job_record(state_dir, "lead-p1-1", status="running", job_id=12, memory_notes=["保留"],
+                                          created_at="2026-12-17T06:40:00Z")
+            self.assertEqual((again["status"], again["job_id"], again["created_at"]), ("done", 12, old["created_at"]))
+            self.assertEqual(again["memory_notes"], ["保留"])
 
     def test_set_aside_restore_before_dispatch_must_block_queued_job_batch2(self):
         # Batch 2 state-machine line (waiting_on() + locked recheck in JobDispatch):

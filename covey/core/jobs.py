@@ -502,7 +502,7 @@ def upsert_job_record(state_dir: Path, key: str, **fields: Any) -> dict[str, Any
             and bool(current.get('status'))
             and record.get('status') != fields['status']
             and not fields.get('policy_guard_finalized')
-        )
+        ) or ('job_id' in fields and record.get('job_id') != fields['job_id'])  # Another job's write (merge_job_record).
         if 'timings' in fields and not rejected:
             record['timings'] = {**fields['timings'], **current.get('timings', {})}
             record['latency_ms'] = durations(record['timings'])
