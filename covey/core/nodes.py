@@ -149,7 +149,8 @@ def open_join(state_dir, alias, title, *, via="paste", ttl=JOIN_TTL, now=None):
     now = time.time() if now is None else now
     token = secrets.token_urlsafe(24)
     with _lock(state_dir):
-        if alias in active(state_dir):
+        nodes = registry(state_dir)
+        if alias in nodes and not nodes[alias].get("revoked_at"):
             raise ValueError("已经有一台叫 %s 的设备" % alias)
         path = nodes_dir(state_dir) / "joins.json"
         joins = {k: v for k, v in read_object(path).items() if isinstance(v, dict) and v.get("expires", 0) > now}

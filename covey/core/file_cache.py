@@ -185,6 +185,11 @@ def _same_file(one, other) -> bool:
     return one == other
 
 
+def _kept_now(entry, folder, row) -> bool:
+    """Whether ``entry`` keeps bytes still to be taken: its folder's listing (when kept, ``Cache._listed``) has the same file."""
+    return entry is not None and entry.has_data and (folder is None or (row is not None and _same_file(row[0], entry.stamp)))
+
+
 def _skipped(path) -> bool:
     text = str(path)
     return text.endswith(".gz") or os.path.basename(os.path.dirname(text)) in SKIPPED_FOLDERS
@@ -292,7 +297,7 @@ class Cache:
         with self.lock:
             folder, row = self._listed(key)
             entry = self.entries.get(key)
-            if entry is not None and entry.has_data and (folder is None or (row is not None and _same_file(row[0], entry.stamp))):
+            if _kept_now(entry, folder, row):
                 self._use(key, entry, keep)
                 entry.pinned = entry.pinned or pin
                 if entry.data is None:
@@ -321,6 +326,19 @@ class Cache:
         if data is None:
             raise FileNotFoundError(2, "No such file or directory", key)
         return data, stamp
+
+    def kept(self, path):
+        """``(bytes, stamp)`` of ``path`` from what is kept, None when nothing is kept of it (a PEEK reader's look, which
+        keeps nothing new); FileNotFoundError when it is kept as not there."""
+        key = str(path)
+        with self.lock:
+            folder, row = self._listed(key)
+            entry = self.entries.get(key)
+            if not _kept_now(entry, folder, row):
+                return None
+            if entry.data is None:
+                raise FileNotFoundError(2, "No such file or directory", key)
+            return entry.data, entry.stamp
 
     def listing(self, folder, keep=True):
         """{name: (stamp, is_symlink, is_dir)} of the folder's entries ({} without it)."""
@@ -815,15 +833,20 @@ def read_object_cached(path, copy_result: bool = True) -> dict:
     """Read a JSON object with multi-process safe ``(ino, mtime_ns, size)`` validation and parsed-dict caching.
 
     Returns ``{}`` when absent, unreadable, or not a JSON object. Callers that never mutate the returned dict
-    may pass ``copy_result=False`` to avoid both re-parsing and deep-copying."""
+    may pass ``copy_result=False`` to avoid both re-parsing and deep-copying. Inside ``reading(keep=False)`` (the web
+    pass) only what the copy keeps already comes from it; any other file has the stamp check below, as outside
+    ``reading()``, not an open on every look."""
     key = str(path)
     cache = active()
+    held = None
     if cache is not None and not _skipped(path):
         try:
-            raw, stamp = cache.read_bytes_and_stamp(path, _keeping())
+            held = cache.read_bytes_and_stamp(path, True) if _keeping() else cache.kept(path)
         except OSError:
             _json_cache_evict(key)
             return {}
+    if held is not None:
+        raw, stamp = held
         if stamp is not None:
             hit = None
             with _json_lock:

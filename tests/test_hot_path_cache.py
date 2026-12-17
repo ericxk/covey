@@ -507,6 +507,124 @@ class NasHotReadTest(unittest.TestCase):
         _replace_elsewhere(registry, {"nodes": {"a1": {"added_at": 1}, "b2": {"added_at": 2, "revoked_at": 3}}})
         self.assertEqual(sorted(nodes.active(self.state)), ["a1"])
 
+    def test_a_batch_replaced_on_a_reused_inode_of_the_same_size_is_read_again(self):
+        folder = self.batches(3)
+        real_scandir = os.scandir
+
+        class SameInode:  # ext4 gives a removed file's inode to the next file made: the replacement has the old one.
+            def __init__(self, entry):
+                self.name, self._entry = entry.name, entry
+
+            def inode(self):
+                return 7
+
+            def stat(self, follow_symlinks=True):
+                stat = self._entry.stat(follow_symlinks=follow_symlinks)
+                return SimpleNamespace(st_ino=7, st_mtime_ns=stat.st_mtime_ns, st_size=stat.st_size)
+
+        @contextlib.contextmanager
+        def reused_inodes(path):
+            with real_scandir(path) as entries:
+                yield [SameInode(entry) for entry in entries]
+        with mock.patch.object(proxy_records.os, "scandir", side_effect=reused_inodes):
+            proxy_records.read_batches(self.state, statuses=None, readonly=True)
+            path, spare = folder / "b01.json", folder / ".b01.json.elsewhere"
+            size = path.stat().st_size
+            spare.write_text(path.read_text(encoding="utf-8").replace("received", "finished"), encoding="utf-8")
+            os.replace(spare, path)  # Another process's, as long as the one it replaced.
+            later = time.time_ns() + 5 * 10**9
+            os.utime(path, ns=(later, later))
+            rows = proxy_records.read_batches(self.state, statuses=None, readonly=True)
+        self.assertEqual(path.stat().st_size, size)
+        self.assertEqual(next(row for row in rows if row["id"] == "b01")["status"], "finished")
+
+    def test_a_write_of_this_process_during_a_read_is_not_hidden_by_that_read(self):
+        folder = self.batches(3)
+        real_read_json = proxy_records.read_json
+
+        def write_b00_while_b02_is_read(path, *args, **kwargs):
+            if path.name == "b02.json" and not written:
+                written.append(path)
+                before = folder.stat().st_mtime_ns
+                proxy_records.write_batch(self.state, {"id": "b00", "status": "held", "created_at": 0})
+                os.utime(folder, ns=(before, before))  # In the same tick of the file system's clock.
+            return real_read_json(path, *args, **kwargs)
+        written = []
+        with mock.patch.object(proxy_records, "read_json", side_effect=write_b00_while_b02_is_read):
+            first = proxy_records.read_batches(self.state, statuses=None, readonly=True)
+        self.assertEqual((len(written), first[0]["status"]), (1, "received"))  # This read had b00 before the write.
+        self.assertEqual(proxy_records.read_batches(self.state, statuses=None, readonly=True)[0]["status"], "held")
+
+    def test_a_listing_that_fails_for_a_moment_is_retried_and_never_kept_as_empty(self):
+        folder = self.batches(3)
+        real_scandir = os.scandir
+        failures = []
+
+        def failing(errno_, times):
+            def scandir(path):
+                if Path(path) == folder and len(failures) < times:
+                    failures.append(errno_)
+                    raise OSError(errno_, os.strerror(errno_), str(path))
+                return real_scandir(path)
+            return scandir
+        with mock.patch.object(proxy_records.os, "scandir", side_effect=failing(errno.ESTALE, 1)), \
+                mock.patch.object(file_cache.time, "sleep"):
+            self.assertEqual(len(proxy_records.read_batches(self.state, statuses=None, readonly=True)), 3)
+        proxy_records._folders.clear()
+        failures.clear()
+        with mock.patch.object(proxy_records.os, "scandir", side_effect=failing(errno.EIO, 9)), \
+                mock.patch.object(file_cache.time, "sleep"), self.assertLogs(proxy_records.LOG, "WARNING"):
+            self.assertEqual(proxy_records.read_batches(self.state, statuses=None, readonly=True), [])
+        self.assertEqual(len(proxy_records.read_batches(self.state, statuses=None, readonly=True)), 3)  # Folder unchanged.
+
+    def test_a_batch_that_cannot_be_read_now_is_retried_then_read_at_the_next_look(self):
+        folder = self.batches(3)
+        real_read_text = Path.read_text
+        failed = []
+
+        def failing(errno_, times):
+            def read_text(path, *args, **kwargs):
+                if path.name == "b01.json" and len(failed) < times:
+                    failed.append(errno_)
+                    raise OSError(errno_, os.strerror(errno_), str(path))
+                return real_read_text(path, *args, **kwargs)
+            return read_text
+        with mock.patch.object(Path, "read_text", failing(errno.ENOENT, 1)), mock.patch.object(file_cache.time, "sleep"):
+            self.assertEqual(len(proxy_records.read_batches(self.state, statuses=None, readonly=True)), 3)  # A rename's gap.
+        proxy_records._folders.clear()
+        failed.clear()
+        with mock.patch.object(Path, "read_text", failing(errno.EIO, 1)):
+            self.assertEqual(len(proxy_records.read_batches(self.state, statuses=None, readonly=True)), 2)
+        with _opens(folder) as seen:
+            self.assertEqual(len(proxy_records.read_batches(self.state, statuses=None, readonly=True)), 3)  # Folder unchanged.
+        self.assertEqual(seen, [str(folder / "b01.json")])
+
+    def test_the_web_pass_reads_the_markets_and_nodes_without_an_open_while_unchanged(self):
+        paths = plugin_store.PluginPaths(data_home=self.state)
+        market = paths.market_cache_dir / "covey-official.json"
+        cstate.write_json(market, {"name": "官方", "plugins": [{"id": "a"}], "synced_at": 1700000000})
+        registry = nodes.nodes_dir(self.state) / "registry.json"
+        cstate.write_json(registry, {"nodes": {"a1": {"added_at": 1}}})
+        builder = SimpleNamespace(_lock=threading.Lock(), _market_status={})
+        mgr = SimpleNamespace(paths=paths)
+        markets = [{"id": "covey-official", "trust_tier": "official", "name": "官方市场"}]
+
+        def look():
+            with file_cache.reading(keep=False):  # The web pass's (core/web_sync.py).
+                return web_plugins.WebPlugins._build_markets_meta(builder, mgr)[0]["count"], sorted(nodes.active(self.state))
+        file_cache.enable("test-web-pass")
+        with mock.patch.object(web_plugins.plugin_market, "configured_markets", return_value=markets):
+            self.assertEqual(look(), (1, ["a1"]))
+            with _opens(self.state) as seen:
+                for _ in range(5):
+                    self.assertEqual(look(), (1, ["a1"]))
+            self.assertEqual(seen, [])  # Was 10: the copy keeps nothing for this pass, each look opened both.
+            _replace_elsewhere(market, {"name": "官方", "plugins": [{"id": "a"}, {"id": "b"}], "synced_at": 1700000100})
+            _replace_elsewhere(registry, {"nodes": {"a1": {"added_at": 1}, "b2": {"added_at": 2}}})
+            with _opens(self.state) as seen:
+                self.assertEqual(look(), (2, ["a1", "b2"]))
+        self.assertEqual(sorted(seen), sorted([str(market), str(registry)]))
+
     def test_a_real_child_process_s_replace_is_seen_by_the_policy_guard_and_the_proxy(self):
         folder = self.batches(3)
         stops = self.state / "policy-stops"
