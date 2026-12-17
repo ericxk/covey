@@ -809,11 +809,16 @@ def skill_description_bytes(skill_md: Path) -> int:
     return len(skill_description(skill_md).encode("utf-8"))
 
 
+# Where a description's first sentence ends: a Chinese stop, or an English one before a space, but not the dot of a short
+# abbreviation ("e.g. ", "i.e. ", "etc. ", "vs. ").
+SENTENCE_END = re.compile(r"(?<=[。！？；])|(?<=[.!?;])(?<!e\.g\.)(?<!i\.e\.)(?<!etc\.)(?<!vs\.)\s")
+
+
 def index_summary(description: str) -> str:
     """The plugin index's words for a skill: the first sentence of its description, cut at ``INDEX_SUMMARY_CHARS`` with
     an ellipsis."""
     text = " ".join(description.split())
-    first = re.split(r"(?<=[。！？；])|(?<=[.!?;])\s", text, maxsplit=1)[0].strip().rstrip("；;")
+    first = SENTENCE_END.split(text, maxsplit=1)[0].strip().rstrip("；;")
     return first if len(first) <= INDEX_SUMMARY_CHARS else first[:INDEX_SUMMARY_CHARS].rstrip() + "…"
 
 

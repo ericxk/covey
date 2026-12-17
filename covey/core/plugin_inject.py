@@ -196,6 +196,9 @@ class TurnPluginBundle:
     on_demand: tuple[PluginSkillEntry, ...] = ()  # Named in one line that points to ``index``.
     index: Path | None = None  # The plugin index; None when there is none yet: the on-demand ones are named by path.
     withheld: tuple[str, ...] = ()  # The names of those the turn's 专项 or repositories deny.
+    # A topic turn's: every resident skill of the topics, whatever the turn's 专项 or repositories say. What the workspace's
+    # shared ``.skills/_covey_plugins/`` holds (``sync_workspace_plugin_skills``): the same for every topic's turn.
+    shared: tuple[PluginSkillEntry, ...] = ()
 
 
 def resolve_turn_scope(ctx, is_butler: bool = False, is_lead: bool = False) -> str:
@@ -529,6 +532,7 @@ def prepare_turn(
     skills: list[PluginSkillEntry] = []
     on_demand: list[PluginSkillEntry] = []
     withheld: list[str] = []
+    shared: list[PluginSkillEntry] = []
     mcps: list[PluginMcpEntry] = []
     warnings: list[str] = []
     used_names: set[str] = set(CORE_MCP_SERVERS)
@@ -538,6 +542,8 @@ def prepare_turn(
         for item in () if skills_blocked else _collect_plugin_skills(effective_paths, manifest.id, version_dir,
                                                                        manifest, scope, warnings):
             keys = (item.name, item.link_name, item.plugin_id)
+            if resident and scope == SCOPE_TOPIC:
+                shared.append(dataclasses.replace(item, resident=True))
             if policy.denies(*keys):
                 withheld.append(item.name)
             elif resident or policy.allows(*keys):
@@ -572,6 +578,7 @@ def prepare_turn(
         on_demand=tuple(on_demand),
         index=index if on_demand and index.is_file() else None,
         withheld=tuple(withheld),
+        shared=tuple(shared),
     )
 
 
@@ -657,12 +664,12 @@ def apply_to_context(ctx, bundle: TurnPluginBundle):
         options[TURN_SCOPE_OPTION] = bundle.scope
         changed = True
 
-    if bundle.skills_blocked:
+    if bundle.skills_blocked or not bundle.skills:
         for key in (SKILLS_OPTION, SKILLS_DIR_OPTION):
             if key in options:
                 options.pop(key, None)
                 changed = True
-    elif bundle.skills:
+    else:
         options[SKILLS_OPTION] = [item.option_dict() for item in bundle.skills]
         if bundle.active_skills_dir is not None:
             options[SKILLS_DIR_OPTION] = str(bundle.active_skills_dir)
@@ -700,18 +707,19 @@ def sync_workspace_plugin_skills(
     bundle: TurnPluginBundle,
     external: bool = False,
 ) -> tuple[bool, tuple[PluginSkillEntry, ...]]:
-    """Sync the resident topic-scoped plugin skill symlinks into ``<workdir>/.skills/_covey_plugins/`` without touching
-    user home.
+    """Sync the resident topic plugin skill symlinks (``bundle.shared``) into ``<workdir>/.skills/_covey_plugins/``
+    without touching user home.
 
     Returns ``(workspace_projected, unprojected_skills)``: the mounted skills the workspace does not hold, which the turn
-    names by path. Only a resident one goes there, being every topic's: the directory is shared by every turn in the
-    workspace, so one a 专项 or repository allows is never put there (another topic's turn would get it). Never creates
-    ``.skills/`` in a taken-over directory that lacks one, and never modifies ``~/.claude/skills``, ``~/.codex/skills`` or
-    ``~/.agents/skills``.
+    names by path. The directory is shared by every turn in the workspace, so only a topic turn writes it, and only with
+    what is every topic's: the resident skills, whatever this turn's 专项 or repositories allow or deny (a skill one topic
+    denies stays there for the others; the Harness hides it from that topic's turns, core/skill_scope.py). A butler's or
+    lead's turn leaves it as it is. Never creates ``.skills/`` in a taken-over directory that lacks one, and never
+    modifies ``~/.claude/skills``, ``~/.codex/skills`` or ``~/.agents/skills``.
     """
     if bundle.skills_blocked:
         return False, ()
-    if external or not _is_safe_workspace_for_skills(workdir):
+    if bundle.scope != SCOPE_TOPIC or external or not _is_safe_workspace_for_skills(workdir):
         return False, bundle.skills
 
     skills_root = workdir.resolve() / ".skills"
@@ -719,13 +727,11 @@ def sync_workspace_plugin_skills(
     if managed_dir.is_symlink():
         return False, bundle.skills
 
-    # Only project topic-scoped skills into the shared workspace .skills/ directory so concurrent butler/lead
-    # turns neither overwrite topic skills nor leak butler-only skills into ordinary topics.
-    topic_skills = tuple(item for item in bundle.skills if item.resident and SCOPE_TOPIC in item.scopes)
-    extra_skills = tuple(item for item in bundle.skills if item not in topic_skills)
-    if not topic_skills:
-        if bundle.scope == SCOPE_TOPIC and managed_dir.is_dir():
-            lock_path = skills_root / f".{PLUGIN_SKILLS_SUBDIR}.lock"
+    held = {item.link_name for item in bundle.shared}
+    extra_skills = tuple(item for item in bundle.skills if item.link_name not in held)
+    lock_path = skills_root / f".{PLUGIN_SKILLS_SUBDIR}.lock"
+    if not bundle.shared:
+        if managed_dir.is_dir():
             try:
                 with file_lock(lock_path):
                     if managed_dir.is_dir() and not managed_dir.is_symlink():
@@ -734,13 +740,12 @@ def sync_workspace_plugin_skills(
                 LOG.warning("failed to clean stale plugin skills dir %s: %s", managed_dir, exc)
         return False, extra_skills
 
-    lock_path = skills_root / f".{PLUGIN_SKILLS_SUBDIR}.lock"
     try:
         with file_lock(lock_path):
             stage_dir = Path(tempfile.mkdtemp(prefix=f".{PLUGIN_SKILLS_SUBDIR}.", dir=skills_root))
             os.chmod(stage_dir, 0o700)
             try:
-                for item in topic_skills:
+                for item in bundle.shared:
                     target = item.active_link if item.active_link.exists() else item.source_dir
                     os.symlink(target, stage_dir / item.link_name)
                 backup = skills_root / f".{PLUGIN_SKILLS_SUBDIR}-old.{os.getpid()}"

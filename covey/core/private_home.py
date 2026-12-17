@@ -22,6 +22,7 @@ import os
 import pwd
 import shutil
 import tempfile
+import threading
 from collections import Counter
 from collections.abc import Mapping
 from pathlib import Path
@@ -213,13 +214,20 @@ def relink(target: str, path: Path) -> None:
         return
     except OSError:  # Not a link: something the CLI made here, left as it is.
         return
-    spare = path.with_name(path.name + SPARE)
+    # A spare of this process and thread alone: turns that share the folder (core/skill_scope.py scoped_root) may relink
+    # the same entry at once, and a fixed name had one's symlink meet the other's spare.
+    spare = path.with_name(f"{path.name}{SPARE}.{os.getpid()}.{threading.get_ident()}")
     try:
         os.unlink(spare)
     except FileNotFoundError:
         pass
     os.symlink(target, spare)
-    os.replace(spare, path)
+    try:
+        os.replace(spare, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(spare)
+        raise
 
 
 def mirror(source: Path, folder: Path, leave_out) -> None:
@@ -232,7 +240,7 @@ def mirror(source: Path, folder: Path, leave_out) -> None:
     for name, target in names.items():
         relink(target, folder / name)
     for entry in os.scandir(folder):
-        if entry.is_symlink() and entry.name not in names and not entry.name.endswith(SPARE):
+        if entry.is_symlink() and entry.name not in names and SPARE not in entry.name:
             try:
                 os.unlink(entry.path)
             except FileNotFoundError:

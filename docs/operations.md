@@ -207,7 +207,8 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
    ├─ backend-health/              各后端最近一次任务的结果和模型目录查询结果，doctor 从这里读
    ├─ launch-models/、native-models/、acp-models/   模型目录缓存、扩展的实测档位、ACP agent 的模型列表（一小时内不再问）
    ├─ agy-tool-lists/              Antigravity 开跑前各 MCP 服务上次列出的工具（按命令和环境一份，最多 200 份），服务这次没按时列出时照它预载（`backends/agy/home.py` 的 `known_tools`）
-   ├─ skill-scope/<摘要>/          dsh 按专项和仓库过滤后的技能根（`agents/skills`、`dsh/skills`，都是指回原处的软链接，缺了被隐藏的技能；`core/skill_scope.py` 的 `scoped_root`），同一套技能取舍共用一份，每轮开跑前刷新，删了下一轮再建
+   ├─ skill-scope/<摘要>/          dsh 按专项和仓库过滤后的技能根（`agents/skills`、`dsh/skills`，都是指回原处的软链接，缺了被隐藏的技能；`core/skill_scope.py` 的 `scoped_root`），同一套技能取舍共用一份，每轮开跑前在 `<摘要>.lock` 下刷新；一周没有轮次用的由每天的维护删掉，删了下一轮再建
+   ├─ skill-scope-bound.json       进行中和暂停的专项各自绑定的技能（`skills_allow`，`core/projects.py` 的 `bound_skills`），每轮读它而不是扫全部专项记录；Covey 写专项记录时跟着改，缺了或读不了下一轮从全部记录重建
    ├─ claude-upstream.json         `claude --gateway-status` 报的上游地址，缓存 10 分钟（`backends/claude/upstream.py`，扩展在 Claude Code 前面放本机中继时用）
    ├─ <网关名>/、<扩展>-sessions/   后端自己的会话和运行文件（<网关名>/relay.log 是模型网关的繁忙记录）
    ├─ pi-sessions/                 已下线的 Pi 留下的会话（老部署才有），不再读写，可以删

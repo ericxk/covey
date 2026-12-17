@@ -1,9 +1,10 @@
 """The skills and instruction files a turn keeps, put together from its 专项 and its repositories (core/skill_scope.py).
 
 ``scoped`` reads the turn's topic.json once: its 专项 (``project``) and the repositories it works with
-(core/topic_repos.py ``works_with``, and the repository of its workdir), each of the map's (``repos.json``) by its name
-(the path a topic recorded may be the real one of a linked checkout); and what every 专项 that is on and every
-repository of the map allow, the bound skills. It writes the result into the turn's options as plain values
+(core/topic_repos.py ``works_with``, and the repository of its workdir), each of the map's (``repos.json``) by its name,
+or by its path as given or its real path (a repository listed through a link is found from a workdir by its real one);
+and the bound skills: those every 专项 that is on binds (core/projects.py ``bound_skills``, one small file, not every
+record) and every repository of the map allows. It writes the result into the turn's options as plain values
 (core/harness.py SKILL_POLICY, DOC_EXCLUDES), which the backends read without importing anything of the app's. A topic
 whose 专项 and repositories say nothing, while nothing is bound anywhere, gets neither key: its turns run as before.
 What it gets is sorted, so the same topic and records give the same options at every turn (a Harness that caches its
@@ -19,10 +20,6 @@ from covey.core.harness import DOC_EXCLUDES, SKILL_POLICY
 from covey.core.state import read_object
 from covey.core.topics import topic_file
 
-# A 专项 in one of these binds its skills for every other turn; a finished or cancelled one no longer does (its own topics,
-# resumed, still keep them).
-BINDING = (projects.ACTIVE, projects.PAUSED)
-
 
 def _topic(ctx, job) -> dict:
     topic = getattr(job, "topic_id", "") or ctx.topic_id
@@ -31,10 +28,11 @@ def _topic(ctx, job) -> dict:
     return read_object(topic_file(ctx.state_dir, topic))
 
 
-def _worked(ctx, data, mapped) -> list[tuple[repomap.Repo, tuple[str, ...]]]:
-    """The map's repositories the topic works with, each with the places its files are (its path, the topic's worktree
-    of it): those topic.json lists as worked with, then the one its workdir is in."""
-    by_name = {repo.name: repo for repo in mapped.values()}
+def _worked(ctx, data, repos, mapped) -> list[tuple[repomap.Repo, tuple[str, ...]]]:
+    """The map's repositories (``repos``; ``mapped``: each by its path as given and its real path) the topic works with,
+    each with the places its files are (its path, the topic's worktree of it): those topic.json lists as worked with,
+    then the one its workdir is in."""
+    by_name = {repo.name: repo for repo in repos}
     found: dict[str, tuple[repomap.Repo, list[str]]] = {}
     for entry in topic_repos.of_topic(data):
         repo = by_name.get(entry.name)
@@ -43,8 +41,9 @@ def _worked(ctx, data, mapped) -> list[tuple[repomap.Repo, tuple[str, ...]]]:
         places = found.setdefault(repo.name, (repo, [repo.path]))[1]
         if entry.worktree:
             places.append(entry.worktree)
+    # repo_of names the repository by its real path: a repository listed through a link is found by that form.
     git = topic_repos.repo_of(str(ctx.workdir)) if not ctx.device else ""
-    repo = mapped.get(os.path.normpath(os.path.dirname(git))) if git else None
+    repo = mapped.get(os.path.dirname(git)) if git else None
     if repo is not None:
         top, linked = topic_repos.checkout_of(str(ctx.workdir))
         places = found.setdefault(repo.name, (repo, [repo.path]))[1]
@@ -59,14 +58,15 @@ def scoped(ctx, job, log):
     line in the log says why."""
     try:
         data = _topic(ctx, job)
-        mapped = {os.path.normpath(repo.path): repo for repo in repomap.read(ctx.state_dir) if not repo.device}
+        repos = [repo for repo in repomap.read(ctx.state_dir) if not repo.device]
+        mapped = {form: repo for repo in repos for form in (os.path.normpath(repo.path), os.path.realpath(repo.path))}
         found = projects.project_in(data)
         record = projects.read_record(ctx.state_dir, found.id, readonly=True) if found is not None else {}
+        if record:
+            projects.note_bound(ctx.state_dir, record)  # A record edited by hand: its line follows at its own turn.
         own = projects.scope_of(record)
-        worked = _worked(ctx, data, mapped)
-        bound = [name for item in projects.records(ctx.state_dir, states=BINDING, readonly=True)
-                 for name in projects.scope_of(item).allow]
-        bound += [name for repo in mapped.values() for name in repo.skills_allow]
+        worked = _worked(ctx, data, repos, mapped)
+        bound = projects.bound_skills(ctx.state_dir) + [name for repo in repos for name in repo.skills_allow]
         skills = skill_scope.policy([own, *(repomap.scope_of(repo) for repo, _ in worked)], bound)
         excluded = skill_scope.docs(own.docs, [str(home.of(ctx, data))]) if own.docs else []
         for repo, places in worked:

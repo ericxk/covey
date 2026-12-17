@@ -201,6 +201,74 @@ def records(state_dir, chat_id=None, states=None, readonly=False) -> list:
     return [copy.deepcopy(record) for record in _records_iter(state_dir, chat_id, copy_result=False) if record.get("state") in states]
 
 
+# The skills every 专项 that is on binds (core/skill_scope.py): its ``skills_allow`` while it is in one of BINDING. Kept
+# apart from the records in one small file (``BOUND_FILE``), each 专项's line written with its record (``note_bound``),
+# so a turn reads it instead of every record: dozens of files, MBs, most of them done, and a task runner reads cold.
+BINDING = (ACTIVE, PAUSED)
+BOUND_FILE = "skill-scope-bound.json"
+
+
+def bound_path(state_dir) -> Path:
+    return Path(state_dir) / BOUND_FILE
+
+
+def _bound_line(record) -> list:
+    """What ``record`` binds: its ``skills_allow``, sorted, while it is on; [] otherwise."""
+    return sorted(scope_of(record).allow) if state_of(record) in BINDING else []
+
+
+def _bound_of(data):
+    """``BOUND_FILE``'s ``projects`` (id -> skills) when ``data`` is one as written; None for anything else."""
+    found = data.get("projects") if isinstance(data, dict) else None
+    if not isinstance(found, dict) or not all(isinstance(names, list) for names in found.values()):
+        return None
+    return found
+
+
+def bound_skills(state_dir) -> list:
+    """The skills bound by every 专项 that is on, sorted. Read from ``BOUND_FILE``; made from every record, under its
+    lock, when it is missing or cannot be read (once after an upgrade; deleting it has the next turn make it again)."""
+    path = bound_path(state_dir)
+    found = _bound_of(file_cache.read_object_cached(path, copy_result=False))
+    if found is None:
+        with _lock(path):
+            try:
+                found = _bound_of(cstate.read_for_write(path))
+            except cstate.Unreadable:
+                found = None  # Made from the records alone: written over, it loses nothing.
+            if found is None:
+                found = {record["id"]: line for record in records(state_dir, readonly=True)
+                         if (line := _bound_line(record))}
+                write_json(path, {"projects": found}, ensure_ascii=False, indent=2)
+    return sorted({name for names in found.values() for name in names})
+
+
+def note_bound(state_dir, record) -> None:
+    """``record``'s line of ``BOUND_FILE`` brought to what its record on disk says now, when it differs from what
+    ``record`` says (a write of the record, or a turn of its own that read it after a hand edit). Nothing while the file
+    is missing: ``bound_skills`` makes it from every record. Called with no lock held: under the file's lock the record is
+    read again, so two writes of one 专项 leave the line of the later."""
+    path = bound_path(state_dir)
+    project_id = record.get("id")
+    held = _bound_of(file_cache.read_object_cached(path, copy_result=False))
+    if not valid_id(project_id) or held is None or held.get(project_id, []) == _bound_line(record):
+        return
+    with _lock(path):
+        try:
+            found = _bound_of(cstate.read_for_write(path))
+        except cstate.Unreadable:
+            return  # bound_skills makes it again.
+        if found is None:
+            return
+        line = _bound_line(read_record(state_dir, project_id, readonly=True))
+        if found.get(project_id, []) == line:
+            return
+        found = {key: names for key, names in found.items() if key != project_id}
+        if line:
+            found[project_id] = line
+        write_json(path, {"projects": found}, ensure_ascii=False, indent=2)
+
+
 class Unreadable(cstate.Unreadable, KeyError):
     """A 专项 record that is there but cannot be read now (core/state.py Unreadable: nothing is written over it). Also a
     KeyError, as ``update`` raised for such a record before, so a caller that stops at a missing record stops at this."""
@@ -224,7 +292,8 @@ def create(state_dir, record) -> tuple:
         if saved.get("id") == record["id"]:
             return saved, False
         write_json(path, record, ensure_ascii=False, indent=2)
-        return record, True
+    note_bound(state_dir, record)
+    return record, True
 
 
 def update(state_dir, project_id, change, *, stamp=True) -> dict:
@@ -256,7 +325,8 @@ def update(state_dir, project_id, change, *, stamp=True) -> dict:
         if stamp:
             record["updated_at"] = now
         write_json(path, record, ensure_ascii=False, indent=2)
-        return record
+    note_bound(state_dir, record)
+    return record
 
 
 def revive(state_dir, project_id, change) -> dict:
@@ -278,7 +348,8 @@ def revive(state_dir, project_id, change) -> dict:
         record["updated_at"] = now
         record["activated_at"] = now
         write_json(path, record, ensure_ascii=False, indent=2)
-        return record
+    note_bound(state_dir, record)
+    return record
 
 
 def set_state(state_dir, project_id, to, reason="") -> dict:

@@ -327,13 +327,21 @@ PROJECT_DOCS = ("AGENTS.override.md", "AGENTS.md")
 
 def skills_flag(ctx) -> tuple:
     """The ``skills.config`` switch of a turn whose policy denies skills (core/skill_scope.py): each turned off by name;
-    () when it denies none. Measured with ``skills/list`` on codex-cli 0.177.3: one in ``~/.agents/skills`` is turned
-    off, and the switch adds to the user's own ``[[skills.config]]`` rather than taking its place (a skill the user
-    turned off stays off). A CODEX_HOME of its own per policy would not reach ``~/.agents/skills``."""
-    denied = sorted(skill_scope.policy_of(ctx).deny)
-    if not denied:
+    () when it denies none. Codex knows a skill by its SKILL.md's ``name`` alone, so one denied by its directory's name in
+    the user's roots or on the working directory's chain is turned off by its SKILL.md's name too (``named``). Measured
+    with ``skills/list`` on codex-cli 0.177.3: one in ``~/.agents/skills`` is turned off, and the switch adds to the
+    user's own ``[[skills.config]]`` rather than taking its place (a skill the user turned off stays off). A CODEX_HOME of
+    its own per policy would not reach ``~/.agents/skills``. Each name a TOML string as JSON writes it with the
+    characters as they are: a ``\\u`` pair JSON makes of one past U+FFFF is no TOML (the CLI stops at it); the names
+    are printable (``skill_scope.names``), so only ``"`` and ``\\`` are escaped."""
+    policy = skill_scope.policy_of(ctx)
+    if not policy.deny:
         return ()
-    return ("skills.config=[" + ",".join(f"{{name={json.dumps(name)},enabled=false}}" for name in denied) + "]",)
+    roots = () if device_of(ctx) else (Path.home() / ".agents" / "skills", consult.real_home({}) / "skills",
+                                      *(folder / ".agents" / "skills" for folder in skill_scope.chain(ctx.workdir)))
+    denied = sorted(policy.deny | skill_scope.named(roots, policy))
+    return ("skills.config=[" + ",".join(f"{{name={json.dumps(name, ensure_ascii=False)},enabled=false}}"
+                                         for name in denied) + "]",)
 
 
 # Local turns inherit Bridge's full PATH with <数据根>/bin first (core/home.py env); Codex's default login shell

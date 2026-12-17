@@ -36,6 +36,7 @@ from pathlib import Path
 
 from covey.core import devices as device_list
 from covey.core import env as cenv
+from covey.core import file_cache
 from covey.core import home as homes
 from covey.core import skill_scope
 from covey.core import state as cstate
@@ -112,11 +113,9 @@ def path(state_dir) -> Path:
 
 
 def _data(state_dir) -> dict:
-    try:
-        data = json.loads(path(state_dir).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    """``repos.json`` as read (every turn reads it: by stat from the copy core/file_cache.py keeps); {} when it is missing
+    or unreadable. Read only: callers build what they write from it, never change it."""
+    return file_cache.read_object_cached(path(state_dir), copy_result=False)
 
 
 def read(state_dir) -> list[Repo]:

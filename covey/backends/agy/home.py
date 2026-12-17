@@ -608,14 +608,20 @@ class PrivateHome(TempHome):
 
     def _fill_plugin_skills(self, path: Path) -> None:
         """``<private_home>/.agents/skills/``: the real one's skills but those the turn denies, and the mounted plugin
-        skills (core/plugin_inject.py), without touching the real home."""
+        skills (core/plugin_inject.py), without touching the real home. Only what is there: a home without
+        ``~/.agents`` (or its ``skills``) gets none of its own when no plugin skill is mounted."""
         real_agents = self.home / AGENTS_DIR
+        real_skills = real_agents / SKILLS_SUBDIR
         priv_agents = path / AGENTS_DIR
         priv_skills = priv_agents / SKILLS_SUBDIR
-        priv_skills.mkdir(parents=True, mode=0o700)
+        if not self.plugin_skills and not real_agents.is_dir():
+            return
+        priv_agents.mkdir(parents=True, mode=0o700)
         link_entries(real_agents, priv_agents, SKILLS_SUBDIR)
-        link_entries(real_agents / SKILLS_SUBDIR, priv_skills,
-                     skill_scope.left_out(real_agents / SKILLS_SUBDIR, self.skill_policy))
+        if not self.plugin_skills and not real_skills.is_dir():
+            return
+        priv_skills.mkdir(mode=0o700)
+        link_entries(real_skills, priv_skills, skill_scope.left_out(real_skills, self.skill_policy))
         for link_name, target in self.plugin_skills:
             dest = priv_skills / link_name
             if not os.path.lexists(dest):

@@ -405,10 +405,12 @@ class Temporary(Rule):
     # the ones past their REPLAY_SECONDS itself, so only what no SDK-mode start read again stays this long);
     # turn-ends: turns handed to a task runner whose end no Bridge ran yet (app/turns/detached.py end_due; the next start runs
     # or drops each, so only one of a runner that outlives this stays this long); fold-cards: the relays whose
-    # 这一轮中途的汇报 closes on a click on its text, as last written (app/clicks/fold_close.py; past this only its title closes it).
+    # 这一轮中途的汇报 closes on a click on its text, as last written (app/clicks/fold_close.py; past this only its title closes it);
+    # skill-scope: the skills roots of dsh's turns, one per policy (core/skill_scope.py scoped_root, which touches the one a
+    # turn uses), made again by the next turn of a policy whose root went.
     folders = ("tmp", "artifact-upload", "inbound-messages", "proxy/shots", "main-thread/opened", "main-thread/opened-calls",
                "main-thread/relays", "main-thread/dispatch", "main-thread/tracks", "answer-cards", "stranger-replies",
-               "event-spool", "turn-ends", "fold-cards")
+               "event-spool", "turn-ends", "fold-cards", "skill-scope")
     title = "删除 tmp/、artifact-upload/、proxy/shots/ 条目"
 
     def select(self, run):

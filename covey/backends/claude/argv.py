@@ -10,7 +10,7 @@ from pathlib import Path
 from covey.backends.claude import subagents, tool_guard, upstream
 from covey.backends.claude.sessions import ClaudeSessionStore, claude_projects_root
 from covey.core.harness import CONSULT, EXTERNAL, LEAD, PROXY, READ, TOOL_NOTES
-from covey.core import device_tools, plugin_inject, skill_scope
+from covey.core import claude_retention, device_tools, plugin_inject, skill_scope
 from covey.core.browser_client import MCP_SERVER as BROWSER_SERVER
 from covey.core import home as homes
 from covey.core.state import read_object
@@ -93,17 +93,20 @@ def md_excludes(ctx) -> list:
     (``options[EXTERNAL]``) the home's own instruction files (``HOME_MDS``) and the top-level ones of every directory above
     it (``ABOVE_MDS``), by its path as given and its real path; [] for a turn with neither. A home that is the user's own
     HOME keeps its ``.claude/`` (the user's CLAUDE.md, ``user_claude``). A repository's own files are elsewhere and load as
-    before."""
+    before. When there are any, the user's own list (their settings.json's, as ``skill_overrides`` reads it) comes first,
+    so it holds whether Claude Code merges the flag's list with it or puts it in its place; on a device only these."""
     out = list(skill_scope.excludes_of(ctx))
     found = ctx.options.get(EXTERNAL) or {}
-    if not isinstance(found, dict) or not found.get("home"):
-        return out
-    users = user_claude()
-    for form in dict.fromkeys((os.path.normpath(str(found["home"])), os.path.realpath(str(found["home"])))):
-        home = Path(form)
-        out += [str(home / name) for name in HOME_MDS
-                if not (name.startswith(".claude/") and os.path.realpath(home / ".claude") in users)]
-        out += [str(folder / name) for folder in home.parents for name in ABOVE_MDS]
+    if isinstance(found, dict) and found.get("home"):
+        users = user_claude()
+        for form in dict.fromkeys((os.path.normpath(str(found["home"])), os.path.realpath(str(found["home"])))):
+            home = Path(form)
+            out += [str(home / name) for name in HOME_MDS
+                    if not (name.startswith(".claude/") and os.path.realpath(home / ".claude") in users)]
+            out += [str(folder / name) for folder in home.parents for name in ABOVE_MDS]
+    if out and not getattr(ctx, "device", ""):
+        own = read_object(claude_retention.settings_path()).get("claudeMdExcludes")
+        out = [item for item in (own if isinstance(own, list) else ()) if isinstance(item, str)] + out
     return list(dict.fromkeys(out))
 
 
@@ -114,18 +117,16 @@ OFF = "off"
 
 
 def skill_overrides(ctx) -> dict:
-    """The ``skillOverrides`` of a turn whose policy denies skills (core/skill_scope.py): the user's own (their
-    settings.json's, so they hold whether Claude Code merges the flag's map over them or puts it in their place) with each
-    denied skill ``HIDDEN`` unless the user has it ``OFF``, by name; {} for a turn that denies none. On a device the
+    """The ``skillOverrides`` of a turn whose policy denies skills (core/skill_scope.py): the user's own (the settings.json
+    Claude Code reads, ``CLAUDE_CONFIG_DIR``'s when it is set, else ``~/.claude``'s: core/claude_retention.py
+    ``settings_path``; so they hold whether Claude Code merges the flag's map over them or puts it in their place) with
+    each denied skill ``HIDDEN`` unless the user has it ``OFF``, by name; {} for a turn that denies none. On a device the
     device's own settings are its, and only the denied ones are given."""
     denied = skill_scope.policy_of(ctx).deny
     if not denied:
         return {}
-    own = {}
-    for folder in () if getattr(ctx, "device", "") else sorted(user_claude()):
-        found = read_object(Path(folder) / "settings.json").get("skillOverrides")
-        own.update({str(name): value for name, value in (found if isinstance(found, dict) else {}).items()
-                    if isinstance(value, str)})
+    found = {} if getattr(ctx, "device", "") else read_object(claude_retention.settings_path()).get("skillOverrides")
+    own = {str(name): value for name, value in (found if isinstance(found, dict) else {}).items() if isinstance(value, str)}
     own.update({name: OFF if own.get(name) == OFF else HIDDEN for name in denied})
     return dict(sorted(own.items()))
 

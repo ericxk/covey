@@ -7,7 +7,7 @@ A 专项's record (``<state>/projects/<id>.json``) and a repository of the map (
   repositories it works with allows it (a plugin skill it allows is mounted, not just named in the plugin index:
   core/plugin_inject.py), and every other turn has it hidden.
 - ``skills_deny``: skills its turns never get, whoever else allows them (a deny wins).
-- ``exclude_docs``: instruction files its turns leave out (``AGENTS.md``, ``docs/CLAUDE.md``, an absolute path, a glob);
+- ``exclude_docs``: instruction files its turns leave out (``AGENTS.md``, one in a folder, an absolute path, a glob);
   a relative one is under the home for a 专项 and under the repository (and each of the topic's worktrees of it) for a
   repository.
 
@@ -27,18 +27,22 @@ import dataclasses
 import fnmatch
 import hashlib
 import json
+import logging
 import os
 import re
 from collections.abc import Iterable
 from pathlib import Path
 
+from covey.core.file_lock import file_lock
 from covey.core.harness import DOC_EXCLUDES, SKILL_POLICY
 from covey.core.private_home import mirror
 from covey.core.state import ensure_private_dir
 
+LOG = logging.getLogger(__name__)
+
 ALLOW, DENY, DOCS = "skills_allow", "skills_deny", "exclude_docs"
 FIELDS = (ALLOW, DENY, DOCS)
-ITEMS_MAX = 64  # Of one field: what a record holds past it is not read (and said in the log by the caller's count).
+ITEMS_MAX = 64  # Of one field: what a record holds past it is not read, and the log says so (``names``).
 ITEM_CHARS = 512
 # The directory under the state directory that holds the skills roots of dsh's turns (``scoped_root``), one per policy.
 SCOPED_DIR = "skill-scope"
@@ -48,16 +52,20 @@ FRONTMATTER_BYTES = 8192
 _NAME_RE = re.compile(r"^name\s*:\s*(.+?)\s*$")
 
 
-def names(value) -> tuple[str, ...]:
-    """A field's value as the strings it holds, stripped, each once, in order (at most ``ITEMS_MAX``); a value that is no
-    list (or a string alone) holds nothing."""
+def names(value, field="") -> tuple[str, ...]:
+    """A field's value as the strings it holds, stripped, each once, in order; a value that is no list (or a string
+    alone) holds nothing. Only printable ones of at most ``ITEM_CHARS`` (a skill's name goes into a CLI's config as it
+    is), and the first ``ITEMS_MAX``: what a record's ``field`` holds besides is said in the log."""
     if isinstance(value, str):
         value = [value]
     if not isinstance(value, (list, tuple)):
         return ()
-    found = dict.fromkeys(item.strip() for item in value if isinstance(item, str) and item.strip()
-                          and len(item.strip()) <= ITEM_CHARS)
-    return tuple(found)[:ITEMS_MAX]
+    given = tuple(dict.fromkeys(item.strip() for item in value if isinstance(item, str) and item.strip()))
+    found = tuple(item for item in given if len(item) <= ITEM_CHARS and item.isprintable())
+    if field and (len(found) < len(given) or len(found) > ITEMS_MAX):
+        LOG.warning("%s: %d of its %d entries not read (longer than %d characters or not printable, or past the "
+                    "first %d)", field, len(given) - min(len(found), ITEMS_MAX), len(given), ITEM_CHARS, ITEMS_MAX)
+    return found[:ITEMS_MAX]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -76,7 +84,7 @@ def of(data) -> Scope:
     """The scope a project record or a ``repos.json`` entry (``data``, a mapping) says; an empty one for anything else."""
     if not isinstance(data, dict):
         return Scope()
-    return Scope(names(data.get(ALLOW)), names(data.get(DENY)), names(data.get(DOCS)))
+    return Scope(names(data.get(ALLOW), ALLOW), names(data.get(DENY), DENY), names(data.get(DOCS), DOCS))
 
 
 def as_fields(scope: Scope) -> dict:
@@ -99,17 +107,15 @@ def policy(own: Iterable[Scope], bound: Iterable[str]) -> dict:
 
 def docs(entries: Iterable[str], anchors: Iterable[str]) -> list[str]:
     """``exclude_docs`` entries as the paths (or globs) a turn leaves out: an absolute one as it is, a relative one under
-    each of ``anchors``; each also by its real path, so a file reached through a link is left out too. Never one that
-    climbs out with ``..``."""
+    each of ``anchors``; each also by its real path, so a file reached through a link is left out too. Never one with a
+    ``..`` (absolute or not: it would leave out what is outside where it reads), nor one that is a whole directory (``.``,
+    ``/``)."""
     found = []
     anchors = [str(anchor) for anchor in anchors if str(anchor).startswith("/")]
     for entry in entries:
-        if entry.startswith("/"):
-            places = [entry]
-        elif ".." in Path(entry).parts:
+        if ".." in Path(entry).parts or os.path.normpath(entry) in (".", "/"):
             continue
-        else:
-            places = [os.path.join(anchor, entry) for anchor in anchors]
+        places = [entry] if entry.startswith("/") else [os.path.join(anchor, entry) for anchor in anchors]
         for place in places:
             found += [os.path.normpath(place), os.path.realpath(place)]
     return sorted(dict.fromkeys(found))
@@ -189,6 +195,21 @@ def left_out(source: Path, policy: Policy) -> frozenset:
     return frozenset(found)
 
 
+def named(roots: Iterable[Path], policy: Policy) -> frozenset:
+    """The SKILL.md ``name`` of each skill under ``roots`` (skills directories) that ``policy`` denies by its directory's
+    name, for a CLI that knows a skill by that name alone (Codex); printable ones only. Only the denied names are looked
+    at, never a whole directory."""
+    found = set()
+    for root in roots:
+        for key in policy.deny:
+            if "/" in key or key.startswith("."):
+                continue
+            name = skill_name(Path(root) / key)
+            if name and name != key and name.isprintable():
+                found.add(name)
+    return frozenset(found)
+
+
 def filtered(source: Path, folder: Path, policy: Policy) -> None:
     """``folder`` (made, the owner's alone) a link to each entry of the skills directory ``source`` but those ``policy``
     denies, brought up to date: a link whose entry went or is denied now is removed."""
@@ -199,11 +220,17 @@ def filtered(source: Path, folder: Path, policy: Policy) -> None:
 def scoped_root(state_dir, name: str, source: Path, policy: Policy) -> Path:
     """A root of ``policy``'s own named ``name`` (``<state>/skill-scope/<digest>/<name>``, kept: the same for every turn of
     the policy, as a Harness that caches its prompt wants it) whose ``skills`` is the skills directory ``source`` without
-    the denied ones."""
-    root = Path(state_dir) / SCOPED_DIR / policy.digest / name
-    for folder in (root.parent.parent, root.parent, root):
-        ensure_private_dir(folder)
-    filtered(source, root / "skills", policy)
+    the denied ones. Brought up to date under ``<digest>.lock``: the turns of one policy share it, and one that changes
+    nothing touches no link (dsh watches its skills roots). The digest's directory is touched each time: the daily
+    cleanup (core/maintenance_rules.py Temporary) takes one no turn used for a week."""
+    top = Path(state_dir) / SCOPED_DIR
+    root = top / policy.digest / name
+    ensure_private_dir(top)
+    with file_lock(top / f"{policy.digest}.lock"):
+        for folder in (root.parent, root):
+            ensure_private_dir(folder)
+        filtered(source, root / "skills", policy)
+        os.utime(root.parent)
     return root
 
 

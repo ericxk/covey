@@ -7,6 +7,7 @@ import dataclasses
 import json
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,7 +21,8 @@ from covey.backends.claude import argv as claude_argv
 from covey.backends.claude.bridge import ClaudeBackend
 from covey.backends.codex import appserver
 from covey.backends.dsh import bridge as dsh_bridge
-from covey.core import plugin_inject, plugin_manifest, plugin_store, projects, repomap, skill_scope, topic_repos
+from covey.core import (claude_retention, maintenance_rules, plugin_inject, plugin_manifest, plugin_store, private_home,
+                        projects, repomap, skill_scope, topic_repos)
 from covey.core.harness import DOC_EXCLUDES, EXTERNAL, SKILL_POLICY, HarnessSpec
 from covey.core.topics import topic_file
 
@@ -64,6 +66,12 @@ class CoreTest(Case):
         self.assertEqual(skill_scope.names("one"), ("one",))
         self.assertEqual(skill_scope.names({"a": 1}), ())
         self.assertEqual(len(skill_scope.names([f"s{i}" for i in range(100)])), skill_scope.ITEMS_MAX)
+        # Only printable names: a control character or a lone surrogate would go into a CLI's config as it is.
+        self.assertEqual(skill_scope.names(["ok🚀", "tab\there", "bad\ud83d", "del\x7f"]), ("ok🚀",))
+        # What a record holds past the limit, or cannot be read, is said in the log (by field), never dropped silently.
+        with self.assertLogs(skill_scope.LOG, "WARNING") as logged:
+            skill_scope.of({"skills_allow": [f"s{i}" for i in range(70)] + ["x" * 600]})
+        self.assertIn("skills_allow: 7 of its 71 entries not read", logged.output[0])
         scope = skill_scope.of({"skills_allow": ["p"], "skills_deny": "q", "exclude_docs": ["AGENTS.md"], "x": 1})
         self.assertEqual(scope, skill_scope.Scope(("p",), ("q",), ("AGENTS.md",)))
         self.assertEqual(skill_scope.as_fields(skill_scope.Scope(allow=("p",))), {"skills_allow": ["p"]})
@@ -94,6 +102,10 @@ class CoreTest(Case):
         self.assertIn(str(real / "docs" / "*.md"), found)
         self.assertIn("/abs/X.md", found)
         self.assertFalse(any("out.md" in item or "relative" in item for item in found))
+        # No ``..`` in an absolute one either, and never a whole directory.
+        anchor = str(self.root / "link")
+        self.assertEqual(skill_scope.docs(["/etc/foo/../AGENTS.md", ".", "./", "/", "a/./AGENTS.md"], [anchor]),
+                         sorted({os.path.join(anchor, "a", "AGENTS.md"), str(real / "a" / "AGENTS.md")}))
         self.assertEqual(skill_scope.excludes_of(dataclasses.replace(self.ctx, options={DOC_EXCLUDES: ["x", "/y"]})),
                          ("/y",))
 
@@ -115,6 +127,44 @@ class CoreTest(Case):
         os.rmdir(source / "keep")
         skill_scope.scoped_root(self.state, "agents", source, policy)
         self.assertEqual(sorted(path.name for path in (root / "skills").iterdir()), ["new"])
+
+    def test_turns_of_one_policy_bring_its_root_up_to_date_at_once_without_meeting(self):
+        source = self.root / "skills"
+        for index in range(6):
+            skill(source, f"s{index}")
+        skill(source, "polish")
+        policy = skill_scope.Policy(deny=frozenset({"polish"}))
+        errors = []
+        folder = self.root / "links"
+        folder.mkdir()
+        targets = [str(self.root / "t1"), str(self.root / "t2")]
+
+        def relinks(index):
+            try:
+                for turn in range(60):
+                    private_home.relink(targets[(index + turn) % 2], folder / "keep")
+            except OSError as exc:
+                errors.append(exc)
+
+        def roots():
+            try:
+                for _ in range(10):
+                    skill_scope.scoped_root(self.state, "agents", source, policy)
+            except OSError as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=relinks, args=(index,)) for index in range(8)]
+        threads += [threading.Thread(target=roots) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(errors, [])
+        self.assertEqual([path.name for path in folder.iterdir()], ["keep"])  # No spare left behind.
+        root = self.state / skill_scope.SCOPED_DIR / policy.digest / "agents" / "skills"
+        self.assertEqual(sorted(path.name for path in root.iterdir()), [f"s{index}" for index in range(6)])
+        # The daily cleanup takes a policy's root no turn used for a week; a turn touches the one it uses.
+        self.assertIn(skill_scope.SCOPED_DIR, maintenance_rules.Temporary.folders)
 
     def test_the_chain_runs_from_the_working_directory_up_to_the_project_top(self):
         repo = self.root / "repo"
@@ -204,9 +254,55 @@ class ScopeTurnTest(Case):
         ctx = scope_turn.scoped(dataclasses.replace(self.ctx, workdir=repo), make_job(topic_id=TOPIC), self.fail)
         self.assertEqual(ctx.options[SKILL_POLICY], {"allow": ["gamma-skill"], "deny": []})
 
+    def test_a_turn_reads_the_bound_skills_file_not_every_record(self):
+        self.topic()
+        self.project("mine01", skills_allow=["polish"])
+        self.project("done01", state=projects.DONE, skills_allow=["old"])
+        self.assertEqual(projects.bound_skills(self.state), ["polish"])  # Made once from every record.
+        self.assertEqual(json.loads(projects.bound_path(self.state).read_text())["projects"], {"mine01": ["polish"]})
+        with mock.patch.object(projects, "_records_iter", side_effect=AssertionError("every record read")), \
+                mock.patch.object(projects.file_cache, "dir_entries", side_effect=AssertionError("projects/ listed")):
+            ctx = scope_turn.scoped(self.ctx, make_job(topic_id=TOPIC), self.fail)
+            self.assertEqual(ctx.options[SKILL_POLICY], {"allow": [], "deny": ["polish"]})
+            # A write of a record keeps its line: a new 专项, one that stops, one turned back.
+            self.project("other1", skills_allow=["rlcr"])
+            self.assertEqual(projects.bound_skills(self.state), ["polish", "rlcr"])
+            projects.set_state(self.state, "mine01", projects.DONE)
+            self.assertEqual(projects.bound_skills(self.state), ["rlcr"])
+            projects.update(self.state, "other1", lambda record: record.update(skills_allow=["rlcr", "more"]))
+            self.assertEqual(projects.bound_skills(self.state), ["more", "rlcr"])
+        # Gone: the next turn makes it again from every record.
+        projects.bound_path(self.state).unlink()
+        self.assertEqual(projects.bound_skills(self.state), ["more", "rlcr"])
+
+    def test_a_record_edited_by_hand_binds_from_its_own_topics_next_turn(self):
+        self.topic(project={"id": "mine01", "role": projects.MEMBER})
+        self.project("mine01")
+        self.assertEqual(projects.bound_skills(self.state), [])
+        path = projects.record_path(self.state, "mine01")
+        record = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**record, "skills_allow": ["polish"]}), encoding="utf-8")
+        self.assertEqual(projects.bound_skills(self.state), [])
+        ctx = scope_turn.scoped(self.ctx, make_job(topic_id=TOPIC), self.fail)
+        self.assertEqual(ctx.options[SKILL_POLICY], {"allow": ["polish"], "deny": []})
+        self.assertEqual(projects.bound_skills(self.state), ["polish"])
+
+    def test_a_repository_listed_through_a_link_keeps_its_own_skills(self):
+        real = self.root / "real-repo"
+        (real / ".git").mkdir(parents=True)
+        (real / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+        link = self.root / "link-repo"
+        os.symlink(real, link)
+        repomap.write(self.state, [repomap.Repo(name="linked", path=str(link), skills_allow=("repo-only",))])
+        self.topic()
+        for workdir in (link, real):
+            topic_repos.cache.clear()
+            ctx = scope_turn.scoped(dataclasses.replace(self.ctx, workdir=workdir), make_job(topic_id=TOPIC), self.fail)
+            self.assertEqual(ctx.options[SKILL_POLICY], {"allow": ["repo-only"], "deny": []}, workdir)
+
     def test_records_that_cannot_be_read_leave_the_turn_as_it_is_with_a_line_in_the_log(self):
         logged = []
-        with mock.patch.object(projects, "records", side_effect=OSError("disk")):
+        with mock.patch.object(projects, "bound_skills", side_effect=OSError("disk")):
             ctx = scope_turn.scoped(self.ctx, make_job(topic_id=TOPIC), logged.append)
         self.assertIs(ctx, self.ctx)
         self.assertIn("OSError", logged[0])
@@ -228,19 +324,32 @@ class ClaudeTest(Case):
         (user / "settings.json").write_text(json.dumps({"skillOverrides": {"mine": "off", "rlcr": "off", "x": "on"}}))
         ctx = with_scope(self.ctx, deny={"polish", "rlcr"}, docs={"/absolute/repo/AGENTS.md"})
         ctx = dataclasses.replace(ctx, options={**ctx.options, EXTERNAL: {"home": str(self.home), "dir": "/out"}})
-        with mock.patch.object(claude_argv, "user_claude", return_value={str(user)}):
+        with mock.patch.object(claude_retention, "settings_path", return_value=user / "settings.json"):
             settings = self.settings(ctx)
         self.assertEqual(settings["skillOverrides"], {"mine": "off", "polish": claude_argv.HIDDEN, "rlcr": "off", "x": "on"})
         self.assertIn("/absolute/repo/AGENTS.md", settings["claudeMdExcludes"])
         self.assertIn(str(self.home / "AGENTS.md"), settings["claudeMdExcludes"])
 
+    def test_the_users_own_settings_are_the_ones_claude_code_reads_and_their_excludes_stay(self):
+        config, home = self.root / "a-config", self.root / "z-home"
+        config.mkdir()
+        (home / ".claude").mkdir(parents=True)
+        (config / "settings.json").write_text(json.dumps({"skillOverrides": {"s1": "off"},
+                                                          "claudeMdExcludes": ["/user/keep-out.md"]}))
+        (home / ".claude" / "settings.json").write_text(json.dumps({"skillOverrides": {"s1": "on", "s2": "on"}}))
+        ctx = with_scope(self.ctx, deny={"polish"}, docs={"/absolute/repo/AGENTS.md"})
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(config), "HOME": str(home)}):
+            self.assertEqual(claude_argv.skill_overrides(ctx), {"polish": claude_argv.HIDDEN, "s1": "off"})
+            self.assertEqual(claude_argv.md_excludes(ctx), ["/user/keep-out.md", "/absolute/repo/AGENTS.md"])
+            self.assertEqual(claude_argv.md_excludes(self.ctx), [])  # Nothing of the turn's: the user's own are theirs.
+
     def test_a_turn_without_a_scope_has_neither_and_a_device_turn_gives_only_the_denied(self):
-        with mock.patch.object(claude_argv, "user_claude", return_value=set()):
+        with mock.patch.object(claude_retention, "settings_path", return_value=self.root / "none.json"):
             settings = self.settings(self.ctx)
         self.assertNotIn("skillOverrides", settings)
         self.assertNotIn("claudeMdExcludes", settings)
         device = dataclasses.replace(with_scope(self.ctx, deny={"polish"}), device="gpu-1")
-        with mock.patch.object(claude_argv, "user_claude", side_effect=AssertionError("a device's settings are its own")):
+        with mock.patch.object(claude_retention, "settings_path", side_effect=AssertionError("a device's are its own")):
             self.assertEqual(claude_argv.skill_overrides(device), {"polish": claude_argv.HIDDEN})
 
 
@@ -250,6 +359,19 @@ class CodexTest(Case):
         self.assertIn('skills.config=[{name="odd\\"name",enabled=false},{name="polish",enabled=false}]', flags)
         self.assertEqual(flags[flags.index(next(f for f in flags if f.startswith("skills.config"))) - 1], "-c")
         self.assertFalse(any(flag.startswith("skills.config") for flag in appserver.server_flags(self.ctx)))
+
+    def test_a_name_past_u_ffff_goes_in_as_it_is_and_a_folder_name_brings_its_skills_name(self):
+        user = self.root / "user"
+        skill(user / ".agents" / "skills", "dir-mismatch", name="front-name")
+        skill(user / ".codex" / "skills", "codex-own", name="codex-front")
+        ctx = with_scope(self.ctx, deny={"bad🚀skill", "dir-mismatch", "codex-own"})
+        with mock.patch.object(Path, "home", return_value=user), mock.patch.dict(os.environ, {"CODEX_HOME": ""}):
+            flag = appserver.skills_flag(ctx)[0]
+            self.assertEqual(appserver.skills_flag(dataclasses.replace(ctx, device="gpu-1"))[0].count("name="), 3)
+        self.assertIn('{name="bad🚀skill",enabled=false}', flag)
+        self.assertNotIn("\\ud83d", flag)
+        for name in ("dir-mismatch", "front-name", "codex-own", "codex-front"):
+            self.assertIn(f'{{name="{name}",enabled=false}}', flag)
 
     def test_no_project_doc_only_when_an_excluded_one_is_on_its_chain(self):
         (self.home / ".git").mkdir()
@@ -281,6 +403,17 @@ class AntigravityTest(Case):
         finally:
             homes.close()
         self.assertEqual(sorted(p.name for p in (real / ".agents" / "skills").iterdir()), ["keep", "polish"])
+
+    def test_a_home_without_agents_gets_no_empty_skills_directory(self):
+        real = self.root / "real"
+        skill(real / ".gemini" / "skills", "rlcr")
+        homes = agy_home.Homes(with_scope(self.ctx, deny={"rlcr"}))
+        try:
+            private = Path(homes.env({"HOME": str(real)})["HOME"])
+            self.assertFalse(os.path.lexists(private / ".agents"))
+            self.assertEqual(list((private / ".gemini" / "skills").iterdir()), [])
+        finally:
+            homes.close()
 
     def test_without_a_policy_the_skills_directories_are_the_real_ones(self):
         real = self.root / "real"
@@ -366,6 +499,7 @@ class PluginIndexTest(Case):
         live = self.paths.active_skills_dir
         self.assertEqual(lines[0], f"- browser/covey-browser：用内网浏览器读文档。（`{live / 'browser-covey-browser' / 'SKILL.md'}`）")
         self.assertIn("x" * plugin_store.INDEX_SUMMARY_CHARS + "…", lines[2])
+        self.assertEqual(plugin_store.index_summary("Reads pages, e.g. wiki ones. Then more."), "Reads pages, e.g. wiki ones.")
         self.assertEqual(len(lines), 3)
         # Disabled plugins leave the index with their links.
         plugin_store.set_enabled(self.paths, "fleet", False)
@@ -397,6 +531,28 @@ class PluginIndexTest(Case):
         self.assertEqual([name for name, _ in links], ["browser-covey-browser", "fleet-covey-fleet"])
         self.assertEqual([name for name, _ in plugin_inject.turn_skill_links(plugin_inject.apply_to_context(self.ctx, plain))],
                          ["fleet-covey-fleet"])
+
+    def test_one_topics_deny_never_changes_the_workspaces_shared_projection(self):
+        for plugin_id in ("fleet", "browser"):
+            record = plugin_store.read_registry(self.paths)[plugin_id]
+            plugin_store.upsert_installed(self.paths, plugin_id, {**record, plugin_store.RESIDENT_KEY: True})
+        seeded = self.root / "seeded"
+        (seeded / ".skills").mkdir(parents=True)
+        (seeded / ".covey-home").write_text("{}")
+        shared = seeded / ".skills" / "_covey_plugins"
+        both = ["browser-covey-browser", "fleet-covey-fleet"]
+        for deny in ((), {"browser"}, {"browser", "fleet"}):
+            bundle = plugin_inject.prepare_turn(with_scope(self.ctx, deny=deny), paths=self.paths)
+            plugin_inject.sync_workspace_plugin_skills(seeded, bundle)
+            self.assertEqual(sorted(p.name for p in shared.iterdir()), both, deny)
+            self.assertFalse(any(item.plugin_id in deny for item in bundle.skills))
+        # A turn that mounted some and one that mounts none: the second drops what the first put in its options.
+        first = plugin_inject.prepare_turn(self.ctx, paths=self.paths)
+        ctx = plugin_inject.apply_to_context(self.ctx, first)
+        self.assertIn(plugin_inject.SKILLS_OPTION, ctx.options)
+        none = plugin_inject.prepare_turn(with_scope(self.ctx, deny={"browser", "fleet"}), paths=self.paths)
+        self.assertNotIn(plugin_inject.SKILLS_OPTION, plugin_inject.apply_to_context(ctx, none).options)
+        self.assertNotIn(plugin_inject.SKILLS_DIR_OPTION, plugin_inject.apply_to_context(ctx, none).options)
 
     def test_the_turn_note_is_one_line_to_the_index_on_every_harness(self):
         bundle = plugin_inject.prepare_turn(with_scope(self.ctx, deny={"covey-fleet"}), paths=self.paths)
