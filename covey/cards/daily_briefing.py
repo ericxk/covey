@@ -2,7 +2,8 @@
 and three parts — what went live yesterday, the hard bugs being fixed today and today's feature candidates. While it
 waits for the owner the candidates are a form of check boxes and one 确认开工选中项 button (KIND); once he confirmed, or
 nobody did by its deadline, the whole card is drawn again (rule 9) with each candidate picked or skipped, who did it and
-when, and what came of handing the picks to the project's lead. Drawn from a ``View``, which the card's record keeps."""
+when, and what came of handing the picks to the project's lead. A candidate the 日报 gives a plan (``plan_url``) has a
+link to it under it in either. Drawn from a ``View``, which the card's record keeps."""
 from __future__ import annotations
 
 import datetime
@@ -25,6 +26,7 @@ SHIPPED_SHOWN = 10  # What went live yesterday, listed at most: a busy day ships
 MEMBERS_SHOWN, IDLE_SHOWN, MISSING_SHOWN, NOTES_SHOWN = 5, 5, 5, 2
 ATTENTION_SCOPES = {briefings.SCOPE_ALL: "全员私聊", briefings.SCOPE_LOCAL: "本机私聊"}
 SHIPPED_TAGS = {"bug": ("修复", "green"), "feature": ("新功能", "blue")}
+PLAN_LABEL = "查看详细方案 ↗"  # Under a candidate with a plan: read before picking it.
 # What handing the picks to the lead came to (app/project/project_talk.py ``hand_to_lead``'s ``how``; NO_PROJECT when the
 # config's project is not there), said after who confirmed: ``{name}`` the project's, ``{why}`` the refusal's.
 NO_PROJECT, HANDING = "no_project", ""
@@ -224,12 +226,22 @@ def left_out(view) -> list:
     return [note("；".join(lines) + "。")] if lines else []
 
 
+def plan_link(feature) -> str:
+    """The link to a candidate's plan, a line of its own under it. core/daily_briefing.py took the URL only of
+    characters that cannot end the link or open a tag, so it goes in as written."""
+    return f"[{PLAN_LABEL}]({feature.plan_url})"
+
+
 def form(view, briefing_id) -> dict:
     fields = []
     for i, feature in enumerate(view.offer.features):
         fields.append({"tag": "checker", "name": f"pick_{i}", "checked": False, "text": plain(feature.title)})
-        if feature.why:
-            fields.append(note(literal(feature.why)))
+        # The reason and the plan's link share one small-print element: no node more on the card for the link.
+        lines = [grey(literal(feature.why))] if feature.why else []
+        if feature.plan_url:
+            lines.append(plan_link(feature))
+        if lines:
+            fields.append(md("\n".join(lines), size="notation"))
     fields.append({"tag": "button", "name": SUBMIT, "form_action_type": "submit", "type": "primary_filled", "width": "fill",
                    "text": plain(LABEL), "behaviors": [{"type": "callback", "value": {"kind": KIND, "briefing": briefing_id}}]})
     return {"tag": "form", "name": FORM, "vertical_spacing": "6px", "elements": fields}
@@ -242,6 +254,8 @@ def outcome_rows(view) -> list:
             rows.append(f"{tag('开工', 'green')} {literal(feature.title)}")
         else:
             rows.append(f"{tag('跳过', 'neutral')} {grey(literal(feature.title))}")
+        if feature.plan_url:
+            rows.append(plan_link(feature))
     return [md("\n".join(rows))] if rows else []
 
 

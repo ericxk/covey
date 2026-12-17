@@ -13,7 +13,8 @@ No config.json: no thread work, nothing read but that file, nothing sent. The fi
   then the record confirmed. A second click, a replayed event or a card already decided changes nothing more: the record's
   status is what makes a click count once, so an event replayed after a crash before that write still counts. After the
   acknowledgement the picks are handed to the lead as the owner's words (app/project/project_talk.py ``hand_to_lead``,
-  idempotent by the card's day) and the whole card is drawn again (rule 9) saying who confirmed, when and what came of it.
+  idempotent by the card's day), each with the link of its plan when the 日报 gave one, and the whole card is drawn again
+  (rule 9) saying who confirmed, when and what came of it.
 - Expired (the thread): a card still open at its ``deadline`` (the next day's ``send_at``) is all skipped, as a click with
   nothing ticked would be, and drawn again. A confirmed card whose picks were never handed (the Bridge stopped in between)
   is handed after WAKE_AFTER seconds.
@@ -56,11 +57,15 @@ REQUEST = "send-now.json"
 UNWRITABLE = "日报没有确认：冷却记录写不进去（{why}）。卡片还开着，过一会儿再点一次。"
 # What the lead reads when the owner's picks reach it, and what its history and the web page show of it.
 HANDED = ("[Bridge 群日报] 用户在 {day} 的群日报卡上勾了要开工的 feature，确认是用户本人点的，不是自动唤醒。{tripped}\n"
-          "要开工的（{n} 项）：\n{picked}\n{skipped}"
+          "要开工的（{n} 项）：\n{picked}\n{skipped}{planned}"
           "照专项的规矩安排：每项开一个话题，或交给在做同一件事的话题；回复里一项一行写交给了谁。")
 HANDED_SHOWN = "群日报勾选开工：{titles}"
 TRIPPED = "今天巡检熔断了，自动修已暂停：{reason}。"
 SKIPPED_NOTE = "没勾的 {n} 项 {days} 天内不再推荐：{titles}。\n"
+# A pick with a plan: the owner picked it with the plan linked under it on the card, so the work follows that plan.
+PLAN_LINE = "\n   日报卡上附的详细方案：{url}"
+PLANNED_NOTE = ("带了详细方案的项，交给话题时把方案链接原样带上，让它先读方案、照方案做；"
+                "要改动方案里定下的做法，先停下来问用户。\n")
 
 
 def offered(record) -> tuple:
@@ -103,11 +108,14 @@ def handed_words(record, picked) -> tuple:
     briefing = briefings.parse(record["briefing"])
     skipped = [feature for feature in offered(record) if feature not in picked]
     lines = "\n".join(f"{i}. {feature.title}（key {feature.key}）" + (f"：{feature.why}" if feature.why else "")
+                      + (PLAN_LINE.format(url=feature.plan_url) if feature.plan_url else "")
                       for i, feature in enumerate(picked, 1))
     tripped = TRIPPED.format(reason="；".join(briefing.reasons) or "原因没写") if briefing.paused else ""
     rest = SKIPPED_NOTE.format(n=len(skipped), days=record["cooldown_days"],
                                titles="、".join(feature.title for feature in skipped)) if skipped else ""
-    prompt = HANDED.format(day=cards.day_words(briefing.date), tripped=tripped, n=len(picked), picked=lines, skipped=rest)
+    planned = PLANNED_NOTE if any(feature.plan_url for feature in picked) else ""
+    prompt = HANDED.format(day=cards.day_words(briefing.date), tripped=tripped, n=len(picked), picked=lines,
+                           skipped=rest, planned=planned)
     return prompt, HANDED_SHOWN.format(titles="、".join(feature.title for feature in picked))
 
 

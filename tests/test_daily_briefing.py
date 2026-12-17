@@ -24,7 +24,8 @@ from support.world import UnifiedCase
 from covey.app.card_actions import ACTIONS, BOT_ONLY
 from covey.app.panels import daily_briefing as panel
 from covey.cards import daily_briefing as cards
-from covey.core import butler, daily_briefing as briefings, projects, turn_source
+from covey.cards.elements import element_count
+from covey.core import butler, card_limits, daily_briefing as briefings, projects, turn_source
 from covey.core.jobs import BridgeReplyJob
 from covey.core.locks import shared_file_lock
 from covey.core.state import write_json
@@ -52,6 +53,11 @@ DAY = {
 }
 PAUSED = {**DAY, "circuit_breaker": {"paused": True, "reasons": ["自动上线暂停中：回滚了两次", "09:40 自动上线回滚过一次"]},
           "today_bugs": [{**bug, "auto_fix": False, "why_not": "上线熔断中，自动修暂停"} for bug in DAY["today_bugs"]]}
+# Plans drafted for two of the candidates: one with a reason, one without; the one between has neither.
+PLAN = "https://example.feishu.cn/docx/PlanFoldDigest01?from=from_copylink"
+WIKI_PLAN = "https://example.larkoffice.com/wiki/PlanWebSearch02#part-1"
+PLANNED = {**DAY, "today_features": [{**DAY["today_features"][0], "plan_url": PLAN}, DAY["today_features"][1],
+                                     {**DAY["today_features"][2], "plan_url": WIKI_PLAN}]}
 ATTENTION_ALL = {
     "scope": "all",
     "yesterday": {"date": "2026-12-15", "active": 15, "touched": 3, "share": 0.2,
@@ -188,6 +194,46 @@ class FilesTest(unittest.TestCase):
         for name, data in bad.items():
             with self.subTest(name), self.assertRaises(briefings.Unusable):
                 briefings.parse(data)
+
+    def test_a_plan_url_is_optional_and_a_briefing_without_one_is_dumped_as_before(self):
+        parsed = briefings.parse(DAY)
+        self.assertEqual([feature.plan_url for feature in parsed.features], ["", "", ""])
+        # A card record an older release wrote or reads: no plan, no key of it.
+        self.assertEqual(briefings.dump(parsed)["today_features"],
+                         [{"key": "fold-digest", "title": "汇总按专项折叠", "why": "三个人都说汇总太长"},
+                          {"key": "dark-cards", "title": "卡片深色对比度", "why": ""},
+                          {"key": "web-search", "title": "网页里搜历史", "why": ""}])
+        planned = briefings.parse(PLANNED)
+        self.assertEqual([feature.plan_url for feature in planned.features], [PLAN, "", WIKI_PLAN])
+        dumped = briefings.dump(planned)["today_features"]
+        self.assertEqual(["plan_url" in item for item in dumped], [True, False, True])
+        self.assertEqual(briefings.parse(briefings.dump(planned)), planned)
+        edge = "https://example.feishu.cn/docx/"
+        edge += "a" * (briefings.URL_CHARS - len(edge))
+        kept_as_written = ("https://a.example.com", "https://a.example.com?x=1&y=2", "https://a.example.com/x%2Fy",
+                           edge)
+        for value, kept in ((None, ""), ("", ""), (f"  {PLAN}\n", PLAN), *((url, url) for url in kept_as_written)):
+            with self.subTest(value=value):
+                day = {**DAY, "today_features": [{"key": "a", "title": "x", "plan_url": value}]}
+                self.assertEqual(briefings.parse(day).features[0].plan_url, kept)
+
+    def test_a_plan_url_that_is_no_plain_https_link_is_refused_with_what_is_wrong(self):
+        bad = {"http": "http://example.feishu.cn/docx/a", "no scheme": "example.feishu.cn/docx/a",
+               "script": "javascript:alert(1)", "upper case scheme": "HTTPS://example.feishu.cn/docx/a",
+               "closes the link": "https://example.feishu.cn/docx/a)[x](https://evil.example.com",
+               "a tag": "https://example.feishu.cn/<at id=all></at>", "an entity": "https://example.feishu.cn/&#41;",
+               "a blank": "https://example.feishu.cn/docx/a b", "a new line": "https://example.feishu.cn/docx/a\nb",
+               "a quote": 'https://example.feishu.cn/docx/a"b', "a backtick": "https://example.feishu.cn/`a`",
+               "a backslash": "https://example.feishu.cn/a\\b", "an asterisk": "https://example.feishu.cn/*a*",
+               "user info": "https://example.feishu.cn@evil.example.com/a",
+               "a port": "https://example.feishu.cn:8443/a",
+               "no dot in the host": "https://localhost/a", "a bad escape": "https://example.feishu.cn/a%zz",
+               "too long": "https://example.feishu.cn/" + "a" * briefings.URL_CHARS, "blanks only": "   ",
+               "a number": 7, "a list": ["https://example.feishu.cn/a"]}
+        for name, value in bad.items():
+            with self.subTest(name), self.assertRaisesRegex(briefings.Unusable,
+                                                            r"today_features\[0\] 的 plan_url 要是 https:// 开头"):
+                briefings.parse({**DAY, "today_features": [{"key": "a", "title": "x", "plan_url": value}]})
 
     def test_the_scans_own_output_is_read_as_it_is_written(self):
         parsed = briefings.parse(SCANNED)
@@ -573,6 +619,50 @@ class CardTest(unittest.TestCase):
         self.assertNotIn("<c>", body)
         self.assertNotIn("<note>", body)
         self.assertNotIn("。。", body)
+
+    def test_a_candidate_with_a_plan_has_its_link_in_the_small_print_under_it(self):
+        card = cards.briefing_card(self.view(PLANNED), DATE)
+        fields = find(card, "form")[0]["elements"]
+        self.assertEqual([field["tag"] for field in fields],
+                         ["checker", "markdown", "checker", "checker", "markdown", "button"])
+        self.assertEqual(fields[1], {"tag": "markdown", "text_size": "notation",
+                                     "content": f"<font color='grey'>三个人都说汇总太长</font>\n[查看详细方案 ↗]({PLAN})"})
+        self.assertEqual(fields[4], {"tag": "markdown", "text_size": "notation", "content": f"[查看详细方案 ↗]({WIKI_PLAN})"})
+        plain = cards.briefing_card(self.view(), DATE)
+        self.assertNotIn(cards.PLAN_LABEL, texts(plain))
+        self.assertEqual(find(plain, "form")[0]["elements"][1],
+                         {"tag": "markdown", "text_size": "notation", "content": "<font color='grey'>三个人都说汇总太长</font>"})
+        # The link shares its reason's element: one node more, for the candidate with a plan and no reason.
+        self.assertEqual(element_count(card) - element_count(plain), 1)
+
+    def test_a_decided_card_keeps_the_link_under_each_candidate_with_a_plan(self):
+        picked = "<text_tag color='green'>开工</text_tag> 汇总按专项折叠"
+        skipped = "<text_tag color='neutral'>跳过</text_tag> <font color='grey'>{}</font>"
+        for status, fields, first in ((briefings.CONFIRMED, {"picked": ("fold-digest",), "wake": "queued"}, picked),
+                                      (briefings.EXPIRED, {}, skipped.format("汇总按专项折叠"))):
+            with self.subTest(status):
+                card = cards.briefing_card(self.view(PLANNED, status=status, decided_at=SENT_AT + 600, **fields), DATE)
+                self.assertEqual(find(card, "form"), [])
+                rows = [element["content"] for element in find(card, "markdown") if "</text_tag> " in element["content"]
+                        and "汇总按专项折叠" in element["content"]]
+                self.assertEqual(rows, ["\n".join([first, f"[查看详细方案 ↗]({PLAN})", skipped.format("卡片深色对比度"),
+                                                    skipped.format("网页里搜历史"), f"[查看详细方案 ↗]({WIKI_PLAN})"])])
+
+    def test_three_plans_at_their_longest_keep_the_card_far_within_cardkits_limits(self):
+        longest = "https://example.feishu.cn/docx/"
+        longest += "A" * (briefings.URL_CHARS - len(longest))
+        features = [{"key": f"f{i}", "title": "标" * briefings.TITLE_CHARS, "why": "理" * briefings.NOTE_CHARS}
+                    for i in range(3)]
+        bare = {**DAY, "attention": ATTENTION_ALL, "today_features": features}
+        planned = {**bare, "today_features": [{**item, "plan_url": longest} for item in features]}
+        for status, fields in ((briefings.OPEN, {}), (briefings.CONFIRMED, {"picked": ("f0",), "decided_at": SENT_AT})):
+            with self.subTest(status):
+                before, after = (cards.briefing_card(self.view(day, status=status, **fields), DATE)
+                                 for day in (bare, planned))
+                self.assertEqual(texts(after).count(cards.PLAN_LABEL), 3)
+                self.assertEqual(element_count(after), element_count(before))
+                self.assertLess(element_count(after), card_limits.CARD_NODES // 4)
+                self.assertLess(len(json.dumps(after, ensure_ascii=False).encode()), card_limits.CARD_BYTES // 2)
 
 
 class BriefingFlowTest(UnifiedCase):
@@ -989,6 +1079,42 @@ class BriefingFlowTest(UnifiedCase):
         self.assertEqual(code, 0)
         previewed = json.loads(out.getvalue())
         self.assertIn("全员私聊 · 昨日 **20.0%**", texts(previewed))
+
+    def test_a_picks_plan_goes_to_the_lead_with_it_and_stays_on_the_redrawn_card(self):
+        write_json(briefings.briefing_path(self.state, DATE), PLANNED)
+        self.sent()
+        self.assertIn(f"[查看详细方案 ↗]({PLAN})", texts(self.created[0]))
+        self.assertEqual(self.record_now()["briefing"]["today_features"][0]["plan_url"], PLAN)
+        self.assertEqual(self.click((0, 1)), "daily_briefing_confirmed")
+        turn = self.queued[0]
+        self.assertEqual(turn.content, "群日报勾选开工：汇总按专项折叠、卡片深色对比度")
+        self.assertIn(f"1. 汇总按专项折叠（key fold-digest）：三个人都说汇总太长\n   日报卡上附的详细方案：{PLAN}\n"
+                      "2. 卡片深色对比度（key dark-cards）\n", turn.prompt_content)
+        self.assertIn(panel.PLANNED_NOTE, turn.prompt_content)
+        self.assertNotIn(WIKI_PLAN, turn.prompt_content)  # Skipped: its plan is not the lead's to follow.
+        redrawn = texts(self.puts()[-1].card)
+        self.assertIn(f"[查看详细方案 ↗]({PLAN})", redrawn)
+        self.assertIn(f"[查看详细方案 ↗]({WIKI_PLAN})", redrawn)
+
+    def test_picks_without_a_plan_are_handed_without_a_word_of_plans(self):
+        config = briefings.Config(GROUP, self.pid)
+        parsed = briefings.parse(PLANNED)
+        record = panel.new_record(config, parsed, briefings.offer(parsed, config, briefings.Cooled()), "owner", SENT_AT)
+        prompt, shown = panel.handed_words(record, parsed.features[1:2])
+        self.assertNotIn("详细方案", prompt)
+        self.assertEqual(shown, "群日报勾选开工：卡片深色对比度")
+
+    def test_a_plan_url_out_of_shape_sends_nothing_and_preview_says_which(self):
+        bad = {**DAY, "today_features": [{**DAY["today_features"][0], "plan_url": "https://example.feishu.cn/a)(x"}]}
+        write_json(briefings.briefing_path(self.state, DATE), bad)
+        self.feature.tick(self.ctx, now=SENT_AT + 30)
+        self.assertEqual(self.created, [])
+        self.assertFalse(briefings.card_path(self.state, DATE).exists())
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = panel.main(["preview", "--state-dir", str(self.state), "--date", DATE])
+        self.assertEqual(code, 2)
+        self.assertIn("today_features[0] 的 plan_url 要是 https:// 开头", err.getvalue())
 
 
 if __name__ == "__main__":

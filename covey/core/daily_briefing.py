@@ -11,10 +11,11 @@ writes the ledger. Both read the two files by this one contract:
   the automatic fixes paused and why, no other key; ``yesterday``, what went live ([{kind: bug|feature, title, ref}]);
   ``today_bugs``, the scan's bug candidates ([{key, title, auto_fix, hard, why_not, status}]: the card lists those with
   ``auto_fix`` as the hard bugs being fixed) and ``today_bugs_more``, how many more it left out; ``today_features``, the
-  candidates the owner picks from ([{key, title, why}]); ``fleet_note``, one optional line; ``attention``, optional
-  人参与率 summary (``scope`` "all"|"local", ``yesterday``, ``last7``, ``prev7``, ``daily`` <= 7, ``top_sources`` <= 3,
-  ``members``, ``idle_members``, ``group``, ``missing_machines``, ``notes``). Other keys (the scan's
-  ``previous_outcomes``, ``cooled``, ``health``) are the scan's own and left alone.
+  candidates the owner picks from ([{key, title, why, plan_url}]: ``plan_url``, optional, the https link of the plan
+  drafted for it, linked under it on the card and handed to the lead with it); ``fleet_note``, one optional line;
+  ``attention``, optional 人参与率 summary (``scope`` "all"|"local", ``yesterday``, ``last7``, ``prev7``, ``daily`` <= 7,
+  ``top_sources`` <= 3, ``members``, ``idle_members``, ``group``, ``missing_machines``, ``notes``). Other keys (the
+  scan's ``previous_outcomes``, ``cooled``, ``health``) are the scan's own and left alone.
 - ``cooldown.json``: ``{"version": 1, "items": {"<key>": {"title", "status", "updated_at", "expires_at", "briefing_id"}}}``,
   a proposal the owner skipped (``skipped``) or approved (``approved``) stays off the candidates until its ``expires_at``,
   matched by its key or its title's ``fingerprint`` (``cooling``). Times are written ISO 8601 with the +08:00 offset and
@@ -49,6 +50,13 @@ BREAKER_KEYS = {"paused", "reasons"}
 SCOPE_ALL, SCOPE_LOCAL = "all", "local"
 ATTENTION_SCOPES = (SCOPE_ALL, SCOPE_LOCAL)
 MAX_DAILY, MAX_TOP_SOURCES = 7, 3
+# A plan's link goes onto the card inside a Markdown link and to the lead as words, so it is taken only as an https URL
+# of a host name (no user info, no port) and the characters a cloud document's link uses: nothing in it can close the
+# link, open a tag, spell an entity (no ';') or break the line.
+URL_CHARS = 512
+HOST_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+PLAN_URL = re.compile(rf"https://{HOST_LABEL}(?:\.{HOST_LABEL})+(?:[/?#][A-Za-z0-9._~:/?#&=+%,-]*)?")
+BAD_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 
 # A card record's ``status``: PUBLISHING while it goes out; then OPEN (waits for the owner), NOTHING (no candidate to pick:
 # nothing to wait for), NOT_SENT (surely not sent: tried again) or UNCERTAIN (may have gone: never sent again). OPEN ends
@@ -96,6 +104,7 @@ class Feature:
     key: str
     title: str
     why: str = ""
+    plan_url: str = ""  # The plan drafted for it, for the owner to read before picking it: '' when there is none.
 
 
 @dataclass(frozen=True)
@@ -243,6 +252,17 @@ def _text(value, where, limit, *, required=True) -> str:
         raise Unusable(f"{where} 要是{'非空' if required else ''}字符串")
     text = " ".join(value.split())
     return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def _plan_url(value, where) -> str:
+    """An optional plan link: '' when absent or empty, else the URL as PLAN_URL takes it (outer blanks dropped)."""
+    if value is None or value == "":
+        return ""
+    url = value.strip() if isinstance(value, str) else ""
+    if len(url) > URL_CHARS or PLAN_URL.fullmatch(url) is None or BAD_ESCAPE.search(url):
+        raise Unusable(f"{where} 要是 https:// 开头、不超过 {URL_CHARS} 个字符的网址：域名后面只用字母、数字和 "
+                       "- . _ ~ : / ? # & = + % , 这些字符，不带账号、端口、空格、括号、尖括号或引号")
+    return url
 
 
 def _count(data, key, default, low, high) -> int:
@@ -483,8 +503,10 @@ def parse(data) -> Briefing:
     more = _nonneg(data.get("today_bugs_more", 0), "日报的 today_bugs_more")
     features = tuple(Feature(_key(item.get("key"), f"today_features[{i}]"),
                              _text(item.get("title"), f"today_features[{i}] 的 title", TITLE_CHARS),
-                             _text(item.get("why"), f"today_features[{i}] 的 why", NOTE_CHARS, required=False))
-                     for i, item in enumerate(_items(data, "today_features", "待选的 feature [{key, title, why}]")))
+                             _text(item.get("why"), f"today_features[{i}] 的 why", NOTE_CHARS, required=False),
+                             _plan_url(item.get("plan_url"), f"today_features[{i}] 的 plan_url"))
+                     for i, item in enumerate(_items(data, "today_features",
+                                                     "待选的 feature [{key, title, why, plan_url}]")))
     if len({feature.key for feature in features}) != len(features):
         raise Unusable("today_features 里有重复的 key")
     return Briefing(date=date, paused=paused, reasons=reasons, yesterday=tuple(yesterday), bugs=bugs, features=features,
@@ -500,7 +522,10 @@ def dump(briefing) -> dict:
             "today_bugs": [{"key": bug.key, "title": bug.title, "auto_fix": bug.auto_fix, "hard": bug.hard,
                             "why_not": bug.why_not, "status": bug.status} for bug in briefing.bugs],
             "today_bugs_more": briefing.bugs_more,
-            "today_features": [{"key": item.key, "title": item.title, "why": item.why} for item in briefing.features],
+            # A candidate without a plan is written as before: a card record stays what an older release reads.
+            "today_features": [{"key": item.key, "title": item.title, "why": item.why,
+                                **({"plan_url": item.plan_url} if item.plan_url else {})}
+                               for item in briefing.features],
             "fleet_note": briefing.fleet_note,
             **({"attention": _dump_attention(briefing.attention)} if briefing.attention is not None else {})}
 

@@ -431,7 +431,7 @@ python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR" --attention-onl
 - `date`（北京时间）；`circuit_breaker`：`{"paused": true/false, "reasons": ["…"]}`。
 - `yesterday`：时间窗内上线的改动，`[{"kind": "bug" | "feature", "title", "ref"}]`，`ref` 是 `<仓库>@<提交号>`，没写说明的提交 `title` 写成“提交 <提交号> 没写说明”，最多 20 条，多的记在 `yesterday_more`。
 - `today_bugs`：每条有 `key`（`[A-Za-z0-9][A-Za-z0-9._-]{0,79}`，报错签名或错误码算出来的，天天一样）、`title`、`hard`、`auto_fix`、`why_not`、`status`（要自动修的是“待自动修”，其余为空），另带 `source`、`count`、`signature`、`evidence`、`stack`；要自动修的排最前，至少列 10 条且要自动修的都列出，多的记在 `today_bugs_more`。
-- `today_features`（`[{"key", "title", "why"}]`）：巡检按人参与率出的提案里排第一、不在冷却里的那条先放进来（另带 `scope`、`metric`、`value`、`window`，卡片只认前三个），剩下的位置由起草提案的那一步往后加；`attention_candidates`：其余没在冷却里的人参与率提案，同样的字段，给起草那一步挑。`fleet_note`（多台机器时用，单机留空）。
+- `today_features`（`[{"key", "title", "why", "plan_url"}]`）：巡检按人参与率出的提案里排第一、不在冷却里的那条先放进来（另带 `scope`、`metric`、`value`、`window`，卡片只认 `key`、`title`、`why` 和 `plan_url`），剩下的位置由起草提案的那一步往后加；起草那一步给每个候选写好方案文档后把链接填进 `plan_url`（规则见[配置 · 群日报](configuration.md#群日报)），写完可以用 `bin/covey_briefing.py preview --state-dir <状态目录> --file <日报>` 先看一遍，链接写错时这一步就报出是哪一条；`attention_candidates`：其余没在冷却里的人参与率提案，同样的字段，给起草那一步挑。`fleet_note`（多台机器时用，单机留空）。
 - `attention`：人参与率的日报段，本机加上多机总览当天带回的同事机器的计数，见下面的[人参与率的汇总和提案](#人参与率的汇总和提案)。
 - `previous_outcomes`：前一天日报 `<日期>.json` 里提的功能和 bug（按 `key`），各自在 `cooldown.json` 里是 `approved`、`skipped` 还是 `pending`；再加上 14 天内开工（`approved`）的人参与率提案，各带一个 `review`（效果回看）。
 - `cooled`：在冷却里没再提的 bug 和人参与率提案；`cooldown`：`{"loaded", "items", "notes"}`；`settings`：这次用的设置。
