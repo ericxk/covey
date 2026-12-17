@@ -107,13 +107,15 @@ def source_of(env, request, owner) -> dict | None:
     return turn_source.stamp(turn_source.RELAY, via="butler")
 
 
-def link_back(env, request, ctx, topic_id, *, text, after=None) -> str:
+def link_back(env, request, ctx, topic_id, *, text, after=None, handover="") -> str:
     """交回: the topic ``topic_id`` this call of the butler or a project's lead opened or handed work to (``text``: what
     it was asked) answers the topic whose ask the turn answers, when that ask said ``back`` and 协作 is on
     (app/butler/butler_asks.py back_of, app/collab/collab_flow.py hand_back; ``env.collab`` is None with it off).
     A project lead only links back when responding to a member topic's ``ask_lead(back=True)`` (``via == "lead"``).
     What the call's answer says of it ('' when nothing is linked). ``after``: the topic's latest ended task, which
-    does not answer it (the topic's ended tasks now when not given); 0 for a topic just opened."""
+    does not answer it (the topic's ended tasks now when not given); 0 for a topic just opened. ``handover``: ``topic_id``
+    is a project's lead the asking record of that key took the ask to (app/butler/butler_projects.py project_send,
+    app/project/project_peers.py), whose answer comes back when that turn of it ends (collab_flow ``handover_settled``)."""
     feature = getattr(env, "collab", None)
     if feature is None:
         return ""
@@ -125,13 +127,13 @@ def link_back(env, request, ctx, topic_id, *, text, after=None) -> str:
     if lead_of(env, request) is not None and back.get("via") != butler_asks.TARGET_LEAD:
         return ""
     chat = back["chat"] or env.chat()
-    if after is None:
+    if after is None and not handover:
         after = max((int(row.get("job_id") or 0) for row in topic_job_records(Path(env.state_dir), topic_id, chat_id=chat)
                      if row.get("status") in ENDED), default=0)
     root = {"message_id": back["message_id"], "job_key": back["job_key"], "job_id": back["job_id"], "words": back["words"]}
     extra_kw = {"via": butler_asks.TARGET_LEAD} if back.get("via") == butler_asks.TARGET_LEAD else {}
     found = feature.hand_back(ctx, chat, root=root, integrator=back["topic"], helper=topic_id, text=text or back["ask"],
-                              after=after, **extra_kw)
+                              after=after, handover=handover, **extra_kw)
     label = topic_label(Path(env.state_dir), back["topic"]) or "发起的话题"
     if found.get("refused"):
         return f"没能约好做完交回 {label}（{found['refused']}）：回复里告诉用户结论要到这个话题里看"

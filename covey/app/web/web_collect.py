@@ -4650,6 +4650,8 @@ def build_ask_receipts(records, state: Path | None = None, now: float | None = N
         topic_seen = seen.setdefault(topic, set())
         rec_key = str(record.get("job_key") or "") or str(stem)
         rec_target = str(record.get("target") or butler_asks.TARGET_BUTLER)
+        if rec_target == butler_asks.TARGET_PEER:  # 负责人直连: the page names the other lead, as for a member's ask_lead.
+            rec_target = butler_asks.TARGET_LEAD
         rec_id = f"{rec_key}:{rec_target}"
         is_settled = state is None or _ask_settled(record, now_ts, done_jobs)
         if is_settled and prev_settled is not None:

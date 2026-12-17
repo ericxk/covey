@@ -68,7 +68,7 @@ import time
 from pathlib import Path
 
 from covey.app.butler import butler_asks, butler_topics
-from covey.app.project import lead_thread, project_approvals, project_end, project_lead, triage as triage_flow
+from covey.app.project import lead_thread, project_approvals, project_end, project_lead, project_peers, triage as triage_flow
 from covey.app.butler.butler_handoff import choice_error
 from covey.app.butler.butler_env import reply
 from covey.core import (ask_kinds, butler, memory, memory_gate, memstore, project_actions, project_memory, projects, question_gate,
@@ -959,6 +959,17 @@ def project_ask_butler(env, request):
     return reply(True, msg, ask=parsed["ask"], replaced=replaced, back=want_back)
 
 
+def project_peer_send(env, request):
+    """负责人直连 (app/project/project_peers.py): the lead hands ``ask`` straight to another project's lead, ``back`` bringing
+    the answer back; whether the owner is in this turn (``owner_in``) decides what it may do."""
+    pid, record = lead(env, request)
+    active(record, "直接找别的专项负责人")
+    answer = project_peers.send(env, request, pid, record, owner=owner_in(env.state_dir, request.job_key))
+    if answer["ok"] and not answer["data"].get("duplicate"):
+        acted(env, pid, request, "peer_send")
+    return answer
+
+
 def project_goal(env, request):
     """The project's goal as the lead keeps it: the record's ``lead_goal`` {text, at, job}. The record's ``goal`` stays what
     the project was opened with (the owner's words, or the work it took over), which reads as no goal. With 协作 on also its
@@ -1492,7 +1503,7 @@ def project_escalate(env, request):
 TOOLS = {"project_topic_start": project_topic_start, "project_topic_send": project_topic_send,
          "project_topic_fork": project_topic_fork, "project_topic_stop": project_topic_stop,
          "project_note": project_note, "project_ask": project_ask, "project_ask_close": project_ask_close,
-         "project_ask_butler": project_ask_butler,
+         "project_ask_butler": project_ask_butler, "project_peer_send": project_peer_send,
          "project_goal": project_goal, "project_remember": project_remember,
          "project_memory_revise": project_memory_revise, "project_style": project_style,
          "project_finish": project_finish, "project_answer": project_answer, "project_escalate": project_escalate,
@@ -1567,6 +1578,6 @@ def owner_there(state_dir, job_key) -> bool:
     record = find_job_record(Path(state_dir), job_key) if job_key else None
     if not record:
         return False
-    if not projects.wake_turn(record):
-        return True
+    if not projects.wake_turn(record):  # Another project's lead's own hand-on (负责人直连) is not his.
+        return turn_source.via(record) != "lead" or turn_source.level(record) == turn_source.LEVEL_OWNER
     return bool(record.get("owner_present")) or is_owner_direct_message_id(turn_source.origin(record).get("message_id"))

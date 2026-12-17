@@ -76,7 +76,10 @@ FAILED_STATUSES = ("failed", "cancelled", "interrupted")
 ANSWER = "answer-"  # An answer's continuation: "answer-<question token>" (app/questions/questions.py).
 NOT_HIS = ("main-", "lead-")  # The answer events of the butler's question_answer and a lead's project_answer.
 SAME_DAYS = 7
-TARGET_BUTLER, TARGET_LEAD = "butler", "lead"
+TARGET_BUTLER, TARGET_LEAD, TARGET_PEER = "butler", "lead", "peer"
+# Asks that reach another project's lead, through the butler's project_send or straight from a lead (负责人直连,
+# app/project/project_peers.py): one state machine follows the target lead's turn for both (``target_projects``).
+CROSS_TARGETS = (TARGET_BUTLER, TARGET_PEER)
 LEAD_KEY_SUFFIX = ":lead"
 MEMBER_ASK_KIND = "member_ask"
 CROSS_PROJECT_REPLY_KIND = "cross_project_reply"
@@ -120,14 +123,15 @@ BACK_RULE = ("要别的话题做完把结论交回这里时（换一家模型另
 # ``ask_lead``, while ``ask_butler`` stays strictly for out-of-project butler-only actions.
 MEMBER_LEAD_RULE = (
     "要本专项负责人办的事：你是专项里的子话题，用户这一轮要在本专项内协作（换一家模型另开只读话题审视、开同专项并行子话题、"
-    "请同专项别的话题配合）时，不要绕开负责人去写 ask_butler，也不要让用户去别处重说：在检查点写 ask_lead："
+    "请同专项别的话题配合），或要别的专项负责人给意见、配合时（负责人会直接找对方），不要绕开负责人去写 ask_butler，"
+    "也不要让用户去别处重说：在检查点写 ask_lead："
     "{\"ask\":\"要负责人办什么，用用户的说法写清楚\",\"why\":\"一句：为什么要负责人办\","
     "\"background\":\"负责人派活要知道、用户原话里没有的背景\"}，回复里说已交给本专项负责人处理。"
     "本轮结束后 Bridge 会把请求连同用户这一轮的原话全文和附件直接写入负责人收件箱并叫醒负责人。"
 )
 MEMBER_BACK_RULE = (
-    "要负责人派出的同专项话题做完把结论交回这里时（如换一家模型审完交回本话题），ask_lead 里再加 \"back\":true："
-    "负责人开话题或交给它之后，Bridge 等它做完把结论交回这个话题，你接着合起来交给用户；"
+    "要负责人派出的话题或找的别的专项负责人做完把结论交回这里时（如换一家模型审完交回本话题），ask_lead 里再加 \"back\":true："
+    "负责人开话题、交给它或找对方负责人之后，Bridge 等它做完把结论交回这个话题，你接着合起来交给用户；"
     "回复里说做完会交回这里，不用让用户去别处找。"
 )
 MEMBER_BUTLER_RULE = (
@@ -143,8 +147,8 @@ MEMBER_BUTLER_SCHEDULE_RULE = (
     "周期任务只有管家能建，不要用 crontab 或后台循环自己搭；只等一次外部结果的用到点回来看。"
 )
 # What the butler's model reads of an ask with ``back`` (``butler_prompt``), with 协作 on.
-BACK_NOTE = ("{label} 要这件事做完把结论交回它：你照常开话题或交给已有话题，那个话题做完 Bridge 会把结论交回 {label}，"
-             "它接着合起来交给用户；你不用转述，也不用等。")
+BACK_NOTE = ("{label} 要这件事做完把结论交回它：你照常开话题、交给已有话题或用 project_send 转给专项负责人，"
+             "做完 Bridge 会把结论交回 {label}，它接着合起来交给用户；你不用转述，也不用等。")
 # What the butler's model reads of an ask from a project's lead (``butler_prompt``): identify the source project and
 # prevent bouncing derived out-of-project requests back via project_send.
 LEAD_NOTE = ("来源专项：「{project_name}」（id={project_id}）。这是该专项负责人转出的本专项外衍生需求，"
@@ -169,6 +173,9 @@ TARGET_WAITING_LINE = "⏳ 专项「{target_name}」负责人正在等你确认�
 TARGET_WAITING_PLAIN = "⏳ 专项「{target_name}」负责人正在等你确认（{label} 转的事），请在问题卡确认。"
 TARGET_ANSWERED_LINE = "↩ 专项「{target_name}」负责人已回复（{label} 转的事{job_tag}）：{text}"
 TARGET_FAILED_LINE = "⚠️ 专项「{target_name}」负责人处理未完成（{label} 转的事）：{text}"
+# A lead's ask sent straight to another project's lead (``TARGET_PEER``): the butler took no part in it.
+PEER_BACK_PLAIN = "⏳ 已直接转给专项「{targets}」负责人（{label} 转的事），对方答完将自动交回。"
+PEER_PLAIN = "↪ 已直接转给专项「{targets}」负责人（{label} 转的事），对方的回复直接发给用户。"
 LEAD_HANDED_LINE = "↪ 已交给本专项「{project_name}」负责人处理：{ask}"
 LEAD_QUEUED_LINE = "⏳ 已交给本专项「{project_name}」负责人，排队处理中：{ask}"
 LEAD_RUNNING_LINE = "⏳ 专项「{project_name}」负责人正在处理（{label} 转的事）：{ask}"
@@ -994,8 +1001,9 @@ def target_anchor(project_id: str, job_id: int = 0, job_key_str: str = "") -> st
 def cross_project_origin(state_dir, butler_job_key: str) -> dict:
     """Resolve the originating ``butler-asks`` record for a butler handover turn (walking answer/retry chains).
 
-    Returns ``{ask_key, source_topic_id, source_project_id, source_project_name, from_lead, back, ask,
-    butler_job_key, chat_id}`` or ``{}`` when ``butler_job_key`` is not handling a handover ask.
+    Returns ``{ask_key, source_topic_id, source_project_id, source_project_name, source_label, from_lead, back, ask,
+    butler_job_key, chat_id}`` or ``{}`` when ``butler_job_key`` is not handling a handover ask (``source_label``: how the
+    asker is named, ``asker_label``).
     """
     if not state_dir or not butler_job_key:
         return {}
@@ -1032,6 +1040,7 @@ def cross_project_origin(state_dir, butler_job_key: str) -> dict:
         "source_topic_id": source_topic,
         "source_project_id": source_pid,
         "source_project_name": source_pname or "专项",
+        "source_label": asker_label(state, source_topic, chat),
         "from_lead": from_lead,
         "back": bool(mine.get("back")),
         "ask": str(mine.get("ask") or ""),
@@ -1245,7 +1254,7 @@ def cross_project_ask_for_turn(state_dir, job_key_str: str, lead_topic_id: str =
         except OSError:
             continue
         mine = read_object(p)
-        if not mine or str(mine.get("state") or "") != "sent" or not mine.get("from_lead"):
+        if not mine or str(mine.get("state") or "") != "sent" or not mine.get("target_projects"):
             continue
         if str(mine.get("lifecycle") or "") in ("failed", "skipped"):
             continue
@@ -1478,7 +1487,7 @@ def linked_lead_turns(state_dir, source_project_id: str, chat_id: str = "") -> d
     linked: dict[str, dict] = {}
     for path in paths:
         rec = read_object(path)
-        if not rec or str(rec.get("target") or TARGET_BUTLER) != TARGET_BUTLER or str(rec.get("state") or "") != "sent":
+        if not rec or str(rec.get("target") or TARGET_BUTLER) not in CROSS_TARGETS or str(rec.get("state") or "") != "sent":
             continue
         if chat_id and str(rec.get("chat_id") or "") not in ("", str(chat_id)):
             continue
@@ -1637,7 +1646,7 @@ def update_lifecycle(state: Path, ask_key: str, topic: str, *, lifecycle: str, j
         duplicate = any(
             (row.get("lifecycle") == lifecycle and row.get("job") == job_key_str and row.get("line") == receipt_line)
             or (has_targets and lifecycle == "running" and row.get("lifecycle") == "running"
-                and "已转给专项" in str(row.get("line") or ""))
+                and "转给专项" in str(row.get("line") or ""))
             for row in receipts
         )
         if receipt_line and not duplicate:
@@ -1983,8 +1992,7 @@ def live_receipt(state_dir, record: dict, now: float | None = None, *,
             targets = record.get("target_projects") or ()
         names = "、".join(str(tp.get("project_name") or "专项") for tp in targets if isinstance(tp, dict)) or "目标专项"
         label = asker_label(state, topic, chat)
-        line = (FORWARDED_BACK_PLAIN if record.get("back") else FORWARDED_PLAIN).format(targets=names, label=label)
-        return at, line, "running"
+        return at, forwarded_line(record, names, label), "running"
     label = asker_label(state, topic, chat)
     line = (BUTLER_RUNNING_LINE.format(label=label, ask=ask_text) if phase == "running"
             else BUTLER_QUEUED_LINE.format(ask=ask_text))
@@ -2010,7 +2018,7 @@ def project_handovers(state_dir, project_record: dict, now: float | None = None,
     found = []
     for path in paths:
         rec = read_object(path)
-        if not rec or str(rec.get("target") or TARGET_BUTLER) != TARGET_BUTLER:
+        if not rec or str(rec.get("target") or TARGET_BUTLER) not in CROSS_TARGETS:
             continue
         if str(rec.get("state") or "") != "sent":
             continue
@@ -2042,7 +2050,7 @@ def project_handovers(state_dir, project_record: dict, now: float | None = None,
         found.append({
             "at": at, "updated_at": updated, "source": source, "topic_id": topic,
             "ask": cut(str(rec.get("ask") or ""), 60), "phase": phase, "detail": detail,
-            "back": bool(rec.get("back")), "targets": targets,
+            "back": bool(rec.get("back")), "targets": targets, "peer": rec.get("target") == TARGET_PEER,
             "butler_reply": str(rec.get("butler_reply") or ""),
             "answered_line": str(rec.get("answered_line") or ""),
         })
@@ -2068,7 +2076,7 @@ def send_topic_receipt(gateway, state: Path, job, ctx, topic: str, chat: str, li
     gateway.messenger.send_message(jctx.profile, chat, line, voice_key, **send_kwargs)
 
 
-def reconcile_waiting(gateway, ctx, *, target_job: str = "", target: str = "") -> int:
+def reconcile_waiting(gateway, ctx, *, target_job: str = "", kinds: tuple = ()) -> int:
     """Settle recent ``butler-asks`` records still saved as ``waiting_user`` whose live chain has ended: silently
     persist ``done`` when a follow-up turn finished it, or persist ``failed`` and post one closing receipt to the
     asking topic when the turn was cancelled, interrupted, failed, or its question card closed without a follow-up."""
@@ -2104,7 +2112,7 @@ def reconcile_waiting(gateway, ctx, *, target_job: str = "", target: str = "") -
             if rec_at and rec_at < cutoff:
                 continue
         rec_target = str(rec.get("target") or TARGET_BUTLER)
-        if target and rec_target != target:
+        if kinds and rec_target not in kinds:
             continue
         lifecycle_job = str(rec.get("lifecycle_job") or "")
         phase, detail = live_lifecycle(state, rec)
@@ -2134,13 +2142,11 @@ def reconcile_waiting(gateway, ctx, *, target_job: str = "", target: str = "") -
                 for tp in hydrated:
                     if not isinstance(tp, dict):
                         continue
-                    if _target_phase(tp) == "done" and rec.get("back") and rec.get("from_lead"):
+                    if _target_phase(tp) == "done" and rec.get("back"):
                         tjob = find_job_record(state, str(tp.get("job_key") or "")) or {}
-                        treply = _authorized_reply_text(gateway, tjob)
-                        _deliver_cross_project_reply(gateway, state, path, rec, tp, full_reply=treply)
-                    elif _target_phase(tp) == "failed" and rec.get("back") and rec.get("from_lead"):
-                        _deliver_cross_project_reply(gateway, state, path, rec, tp,
-                                                     failure_text=str(tp.get("failure_reason") or "未完成"))
+                        _deliver_back(gateway, ctx, path, rec, tp, full_reply=_authorized_reply_text(gateway, tjob))
+                    elif _target_phase(tp) == "failed" and rec.get("back"):
+                        _deliver_back(gateway, ctx, path, rec, tp, failure_text=str(tp.get("failure_reason") or "未完成"))
                 label = asker_label(state, topic, chat)
                 line = _format_targets_done_line(label, hydrated)
                 changed = update_lifecycle(
@@ -2163,18 +2169,16 @@ def reconcile_waiting(gateway, ctx, *, target_job: str = "", target: str = "") -
             settled += 1
             continue
         targets = detail.get("targets") or ()
-        if rec.get("back") and rec.get("from_lead"):
-            if targets:
-                for tp in targets:
-                    if isinstance(tp, dict) and _target_phase(tp) == "failed":
-                        _deliver_cross_project_reply(gateway, state, path, rec, tp,
-                                                     failure_text=str(tp.get("failure_reason") or "未完成"))
-            else:
-                _deliver_cross_project_reply(
-                    gateway, state, path, rec,
-                    {"project_id": "", "project_name": "管家", "lead_topic_id": "", "job_key": terminal_job},
-                    failure_text=cut(" ".join(str(detail.get("reason") or "已关闭").split()), 120) or "已关闭",
-                )
+        if rec.get("back") and targets:
+            for tp in targets:
+                if isinstance(tp, dict) and _target_phase(tp) == "failed":
+                    _deliver_back(gateway, ctx, path, rec, tp, failure_text=str(tp.get("failure_reason") or "未完成"))
+        elif rec.get("back") and rec.get("from_lead"):
+            _deliver_cross_project_reply(
+                gateway, state, path, rec,
+                {"project_id": "", "project_name": "管家", "lead_topic_id": "", "job_key": terminal_job},
+                failure_text=cut(" ".join(str(detail.get("reason") or "已关闭").split()), 120) or "已关闭",
+            )
         label = asker_label(state, topic, chat)
         reason = cut(" ".join(str(detail.get("reason") or "已关闭").split()), 120) or "已关闭"
         if rec_target == TARGET_LEAD:
@@ -2237,6 +2241,17 @@ def _aggregate_targets_lifecycle(state: Path, targets: list[dict], opened: list[
                for tp in resolved if _target_phase(tp) == "failed"]
     return "failed", {"reason": "；".join(reasons) or "对端负责人那边这件事没做完", "opened": opened,
                       "targets": resolved, "closed_at": latest_at, "terminal_job": terminal_job}
+
+
+def forwarded_line(record: dict, names: str, label: str, text: str = "") -> str:
+    """The running line of ``record``'s ask forwarded to the lead(s) ``names``: straight from a lead (``TARGET_PEER``), or
+    by the butler, with what its turn answered (``text``) when it said something."""
+    if record.get("target") == TARGET_PEER:
+        return (PEER_BACK_PLAIN if record.get("back") else PEER_PLAIN).format(targets=names, label=label)
+    if text:
+        return (FORWARDED_BACK_LINE if record.get("back") else FORWARDED_LINE).format(
+            targets=names, label=label, text=receipt_text(text, 160))
+    return (FORWARDED_BACK_PLAIN if record.get("back") else FORWARDED_PLAIN).format(targets=names, label=label)
 
 
 def _format_targets_done_line(label: str, targets) -> str:
@@ -2393,6 +2408,36 @@ def _deliver_cross_project_reply(gateway, state: Path, ask_path: Path, mine: dic
     return True
 
 
+def _deliver_back(gateway, ctx, ask_path: Path, mine: dict, target: dict, *,
+                  full_reply: str = "", failure_text: str = "", opened_text: str = "") -> bool:
+    """交回 of what a target lead's turn (or the butler's own) came to, for an ask that wants it (``back``). A topic's ask, or
+    a lead's peer ask made for a member topic's ``ask_lead(back=True)`` (``hand_back``), goes back into that topic's
+    协作 continuation, linked when the ask went out (app/collab/collab_flow.py ``handover_settled``); a lead's own ask is
+    a ``cross_project_reply`` receipt in its inbox, which wakes it (``_deliver_cross_project_reply``)."""
+    if not mine.get("back"):
+        return False
+    state = Path(ctx.state_dir)
+    feature = getattr(gateway, "collab", None)
+    helper = str(target.get("lead_topic_id") or "")
+    asking = mine.get("hand_back") if isinstance(mine.get("hand_back"), dict) else {}
+    topic = str(asking.get("topic") or "") or ("" if mine.get("from_lead") else str(mine.get("topic_id") or ""))
+    if topic and helper and feature is not None:
+        name = str(target.get("project_name") or "目标专项")
+        reason = f"专项「{name}」负责人处理未完成（{failure_text}）" if failure_text else ""
+        text = "" if failure_text else (full_reply or str(target.get("reply_summary") or "")).strip()
+        path = str(target.get("result_file_path") or "")
+        if text and path:
+            text += f"\n（全文 {path}）"
+        job = find_job_record(state, str(target.get("job_key") or "")) or {}
+        if feature.handover_settled(ctx, str(mine.get("chat_id") or ""), handover=str(mine.get("job_key") or ""),
+                                    helper=helper, text=text, job=job, reason=reason or ("" if text else "对方没有给出结论")):
+            return True
+    if not mine.get("from_lead"):
+        return False
+    return _deliver_cross_project_reply(gateway, state, ask_path, mine, target, full_reply=full_reply,
+                                        failure_text=failure_text, opened_text=opened_text)
+
+
 def _butler_still_active(state: Path, mine: dict) -> bool:
     """Whether the originating butler handover turn (following retry / question-answer / typed continuations) is still active."""
     cur_key = str(mine.get("butler_job") or "")
@@ -2483,13 +2528,7 @@ def _settle_targets(gateway, job, ctx, mine: dict, targets: list[dict], *,
 
     if phase == "running" or (phase in ("done", "failed") and _butler_still_active(state, mine)):
         names = "、".join(str(tp.get("project_name") or "专项") for tp in resolved) or "目标专项"
-        btext = butler_reply or str(mine.get("butler_reply") or "")
-        if mine.get("back"):
-            line = (FORWARDED_BACK_LINE.format(targets=names, label=label, text=receipt_text(btext, 160))
-                    if btext else FORWARDED_BACK_PLAIN.format(targets=names, label=label))
-        else:
-            line = (FORWARDED_LINE.format(targets=names, label=label, text=receipt_text(btext, 160))
-                    if btext else FORWARDED_PLAIN.format(targets=names, label=label))
+        line = forwarded_line(mine, names, label, butler_reply or str(mine.get("butler_reply") or ""))
         fresh = update_lifecycle(state, ask_key, topic, lifecycle="running", job_key_str=effective_key, now=now,
                                  receipt_line=line, detail=extra_detail)
         notify_web(gateway, topic)
@@ -2581,7 +2620,7 @@ def _matching_downstream_asks(state: Path, lead_topic: str, chain_keys: set[str]
     matched: list[tuple[Path, dict]] = []
     for p in candidates:
         mine = read_object(p)
-        if not mine or str(mine.get("state") or "") != "sent" or str(mine.get("target") or TARGET_BUTLER) != TARGET_BUTLER:
+        if not mine or str(mine.get("state") or "") != "sent" or str(mine.get("target") or TARGET_BUTLER) not in CROSS_TARGETS:
             continue
         if str(mine.get("lifecycle") or "") in ("done", "failed", "skipped") and mine.get("answered_line"):
             continue
@@ -2691,11 +2730,11 @@ def _downstream_answered(gateway, job, ctx, state: Path, record: dict) -> None:
             continue
         if matched_target is None:
             continue
-        if _target_phase(matched_target) == "done" and mine.get("back") and mine.get("from_lead"):
-            _deliver_cross_project_reply(gateway, state, ask_path, mine, matched_target, full_reply=full_reply)
-        elif _target_phase(matched_target) == "failed" and mine.get("back") and mine.get("from_lead"):
-            _deliver_cross_project_reply(gateway, state, ask_path, mine, matched_target,
-                                         failure_text=str(matched_target.get("failure_reason") or "未完成"))
+        if _target_phase(matched_target) == "done" and mine.get("back"):
+            _deliver_back(gateway, ctx, ask_path, mine, matched_target, full_reply=full_reply)
+        elif _target_phase(matched_target) == "failed" and mine.get("back"):
+            _deliver_back(gateway, ctx, ask_path, mine, matched_target,
+                          failure_text=str(matched_target.get("failure_reason") or "未完成"))
         _settle_targets(gateway, job, ctx, mine, targets, opened=target_opened, trigger_key=current_key)
 
 
@@ -2776,13 +2815,11 @@ def answered(gateway, job, ctx) -> None:
             if forwarded and mine and ask_path is not None:
                 hydrated = _hydrate_done_targets(gateway, state, forwarded)
                 for tp in hydrated:
-                    if _target_phase(tp) == "done" and mine.get("back") and mine.get("from_lead"):
+                    if _target_phase(tp) == "done" and mine.get("back"):
                         tjob = find_job_record(state, str(tp.get("job_key") or "")) or {}
-                        treply = _authorized_reply_text(gateway, tjob)
-                        _deliver_cross_project_reply(gateway, state, ask_path, mine, tp, full_reply=treply)
-                    elif _target_phase(tp) == "failed" and mine.get("back") and mine.get("from_lead"):
-                        _deliver_cross_project_reply(gateway, state, ask_path, mine, tp,
-                                                     failure_text=str(tp.get("failure_reason") or "未完成"))
+                        _deliver_back(gateway, ctx, ask_path, mine, tp, full_reply=_authorized_reply_text(gateway, tjob))
+                    elif _target_phase(tp) == "failed" and mine.get("back"):
+                        _deliver_back(gateway, ctx, ask_path, mine, tp, failure_text=str(tp.get("failure_reason") or "未完成"))
                 _settle_targets(gateway, job, ctx, mine, hydrated, opened=opened,
                                 butler_reply=receipt_text(text) if text else "", trigger_key=current_key)
                 return
@@ -2817,13 +2854,11 @@ def answered(gateway, job, ctx) -> None:
             if forwarded and mine and ask_path is not None:
                 hydrated = _hydrate_done_targets(gateway, state, forwarded)
                 for tp in hydrated:
-                    if _target_phase(tp) == "done" and mine.get("back") and mine.get("from_lead"):
+                    if _target_phase(tp) == "done" and mine.get("back"):
                         tjob = find_job_record(state, str(tp.get("job_key") or "")) or {}
-                        treply = _authorized_reply_text(gateway, tjob)
-                        _deliver_cross_project_reply(gateway, state, ask_path, mine, tp, full_reply=treply)
-                    elif _target_phase(tp) == "failed" and mine.get("back") and mine.get("from_lead"):
-                        _deliver_cross_project_reply(gateway, state, ask_path, mine, tp,
-                                                     failure_text=str(tp.get("failure_reason") or "未完成"))
+                        _deliver_back(gateway, ctx, ask_path, mine, tp, full_reply=_authorized_reply_text(gateway, tjob))
+                    elif _target_phase(tp) == "failed" and mine.get("back"):
+                        _deliver_back(gateway, ctx, ask_path, mine, tp, failure_text=str(tp.get("failure_reason") or "未完成"))
                 _settle_targets(gateway, job, ctx, mine, hydrated, opened=opened, trigger_key=current_key)
                 return
             reason = failed_reason(record, TARGET_BUTLER)
@@ -2846,7 +2881,7 @@ def answered(gateway, job, ctx) -> None:
     finally:
         if should_reconcile:
             try:
-                reconcile_waiting(gateway, ctx, target=TARGET_BUTLER)
+                reconcile_waiting(gateway, ctx, kinds=CROSS_TARGETS)
             except Exception as exc:  # noqa: BLE001 - reconcile stays isolated from turn ending
                 gateway.runtime.log(f"butler ask reconcile failed job=#{getattr(job, 'job_id', '?')}: "
                                     f"{type(exc).__name__}: {cut(str(exc), 160)}")

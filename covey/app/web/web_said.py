@@ -66,9 +66,10 @@ def _stamped_origin(record) -> tuple[str, str] | None:
         return "lead", ""
     if found != turn_source.RELAY:
         return None
-    if turn_source.level(record) != turn_source.LEVEL_OWNER:
-        return "butler", ""
     via = turn_source.via(record)
+    if turn_source.level(record) != turn_source.LEVEL_OWNER:
+        # Another project's lead handing its own ask on (负责人直连, app/project/project_peers.py): that lead's words.
+        return ("lead", "") if via == "lead" else ("butler", "")
     return "owner", via if via in ("butler", "lead") else "butler"  # The page names who handed it on, not the entry.
 
 

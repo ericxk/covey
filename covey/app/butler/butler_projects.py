@@ -3,13 +3,17 @@ when COVEY_PROJECTS=1, the last with COVEY_PROJECT_TIDY too, core/butler_tool_sp
 
 - ``projects_list``: the chat's projects and the proposals 整理专项 left for the owner, in the 看板's words; with 话题优先 on
   (core/topic_first.py) each project on or stopped with its 进度一行 (app/project/project_facts.py progress_line), as the snapshot has it.
+  A lead's call gets its own short directory (``lead_directory``, 负责人直连): the other projects' id, name, state and a line of
+  goal, nothing of their memory, notes or topics.
 - ``project_send`` hands the owner's words to a project's lead as a turn the owner started (a supplement to the turn it is in, else its
   next turn), the existing topics in its ``topics`` joined to the project first (``take_topics``); once a request (its record in the
-  butler's request path, app/butler/butler_topics.py).
+  butler's request path, app/butler/butler_topics.py). For a topic's ask that wants the result back (``ask_butler`` with
+  ``back``) the lead is linked as its hand-back helper (``hand_back_note``): what that turn of the lead comes to goes back
+  to the topic (app/butler/butler_asks.py ``_deliver_back``).
 - ``projects_tidy`` starts 整理专项 (app/project/project_tidy.py start).
 
-The lead has its own tools (app/project/project_tools.py): ``butler_only`` refuses these to a lead's job. Rule 6 (AGENTS.md): a steer that may have
-arrived is never sent twice."""
+The lead has its own tools (app/project/project_tools.py): ``butler_only`` refuses project_send and projects_tidy to a lead's job.
+Rule 6 (AGENTS.md): a steer that may have arrived is never sent twice."""
 from __future__ import annotations
 
 import time
@@ -45,7 +49,46 @@ def butler_only(env, request):
     return None
 
 
+LEAD_LISTED = 30  # Projects a lead's directory lists at most (the ones on first): the rest are said as a count.
+
+
+def lead_directory(env, lead) -> dict:
+    """projects_list as a lead reads it (负责人直连, app/project/project_peers.py): the other projects of its chat that are on,
+    then the newest stopped or folded ones, each ``id · name · state · goal``, the goal the lead keeps (``lead_goal``) or the
+    one the project was opened with; nothing of their memory, notes or topics, which stay theirs: their lead answers
+    project_peer_send from them."""
+    state = Path(env.state_dir)
+    own = projects.read_record(state, lead[0], readonly=True) or {}
+    found = [record for record in projects.records(state, str(own.get("chat_id") or "") or env.chat())
+             if record.get("id") != lead[0]]
+    newest = lambda record: -float(record.get("updated_at") or 0)  # noqa: E731
+    active = sorted((record for record in found if projects.state_of(record) == projects.ACTIVE), key=newest)
+    paused = sorted((record for record in found if projects.state_of(record) == projects.PAUSED), key=newest)[:LISTED_PAUSED]
+    shown = [*active, *paused]
+    if not shown:
+        return reply(True, "没有别的在做或停住的专项。", count=0, projects=[])
+    rows = []
+    for record in shown[:LEAD_LISTED]:
+        kept = record.get("lead_goal") if isinstance(record.get("lead_goal"), dict) else {}
+        line = " ".join(str(kept.get("text") or "").split())
+        if not line:  # The lead has not written one: the goal the project was opened with.
+            line = " ".join(str(record.get("goal") or "").split())
+        rows.append(f"{record['id']} · {cut(record.get('name'), 30)} · "
+                    f"{FOLDED_WORDS if projects.folded(record) else STATE_WORDS.get(projects.state_of(record))}"
+                    + (f" · {cut(line, 40)}" if line else ""))
+    if len(shown) > LEAD_LISTED:
+        rows.append(f"另有 {len(shown) - LEAD_LISTED} 个没列出：project_peer_send 的 pid 写名字里的几个字也能找到")
+    return reply(True, "\n".join(rows), count=len(shown),
+                 projects=[{"id": record["id"], "name": record.get("name"), "state": projects.state_of(record)}
+                           for record in shown[:LEAD_LISTED]])
+
+
 def projects_list(env, request):
+    from covey.app.butler import butler_topics
+
+    lead = butler_topics.lead_of(env, request)
+    if lead is not None:
+        return lead_directory(env, lead)
     refused = butler_only(env, request)
     if refused is not None:
         return refused
@@ -135,10 +178,15 @@ def lead_prompt(name, text, owner, items=(), *, cross_project=None) -> str:
     lead_head = (f"{butler_handoff.NOTE} 用户在私聊里对专项「{name}」说了话，由管家转给你；这是用户触发的一轮，不是自动唤醒，你的回复会由 Bridge "
                  "发给用户，第一行写结论或去向；只是派活、给话题加话，就一个话题一行（交给谁、做什么、结果回到哪里）。按他的意思调整专项：开话题、给话题加话、记决定或改风格就用 project_* 工具。"
                  "原话里如果还有别的事（别的专项、别的话题的），管家另有安排，你只管这个专项里说明的这一件。")
-    if isinstance(cross_project, dict) and cross_project.get("back"):
+    if isinstance(cross_project, dict) and cross_project.get("back") and cross_project.get("back_to"):
+        asker = str(cross_project["back_to"])
+        lead_head += (f"\n注意：这次是 {asker} 发起的征询，要结论交回它。请在本轮直接给出明确结论和依据，"
+                      "不要用 project_ask_butler 或 project_peer_send 转出去（防互踢循环）；"
+                      f"你这一轮答完后，Bridge 会自动把你的结论交回 {asker}，它接着合起来交给用户，你同时正常回复用户。")
+    elif isinstance(cross_project, dict) and cross_project.get("back"):
         src_name = str(cross_project.get("source_project_name") or "来源专项")
         lead_head += (f"\n注意：这次是由专项「{src_name}」发起的跨专项征询（back=true）。请在本轮直接给出明确结论和依据，"
-                      "不要调用 project_ask_butler 反踢回来源专项或管家（防互踢循环）；"
+                      "不要调用 project_ask_butler 或 project_peer_send 反踢回来源专项或管家（防互踢循环）；"
                       f"你这一轮答完后，Bridge 会自动把你的结论摘要和全文路径写回专项「{src_name}」收件箱并唤醒对方负责人，同时正常回复用户。")
     parts = [lead_head, "管家整理的说明：\n" + text]
     if owner.words or owner.model_words:
@@ -195,8 +243,11 @@ def _send(env, request, chat, state, text, path, token):
                             "请转给其他目标专项、另开新专项或开独立话题。")
     cross_ask = None
     if origin:
-        want_back = bool(origin.get("back") and origin.get("from_lead")
-                         and origin.get("source_project_id") and origin.get("source_project_id") != str(record["id"]))
+        # A lead's ask comes back into its inbox, from another project's lead only; a topic's (``back_to``) into the topic
+        # itself through 协作 (``hand_back_note``), whichever project's lead answers it.
+        from_lead = bool(origin.get("from_lead"))
+        want_back = bool(origin.get("back") and (not from_lead or (
+            origin.get("source_project_id") and origin.get("source_project_id") != str(record["id"]))))
         cross_ask = {
             "ask_key": origin["ask_key"],
             "source_project_id": origin["source_project_id"],
@@ -205,6 +256,7 @@ def _send(env, request, chat, state, text, path, token):
             "back": want_back,
             "request_token": token,
             "butler_job_key": request.job_key,
+            **({"back_to": origin["source_label"]} if want_back and not from_lead else {}),
         }
     found = lead_target(env, record)
     if found is None:
@@ -252,7 +304,7 @@ def _send(env, request, chat, state, text, path, token):
         f"没收进：{'；'.join(unjoined)}。把这些告诉用户。" if unjoined else "")
     back_note = (f"这是跨专项征询，专项「{name}」负责人答完这一轮后，Bridge 会自动把它的结论摘要和全文路径交回专项"
                  f"「{cross_ask['source_project_name']}」并唤醒对方负责人，你不用等，也不用转述。"
-                 if cross_ask and cross_ask.get("back") else "")
+                 if cross_ask and cross_ask.get("back") and not cross_ask.get("back_to") else "")
     shown = butler_handoff.shown(owner, text, items)
     data = {"project_id": record["id"], "lead_topic_id": lead}
     # The butler's hand-on: the owner's, with his message, when the butler turn answers one of his.
@@ -298,6 +350,7 @@ def _send(env, request, chat, state, text, path, token):
                 {"project_id": str(record["id"]), "project_name": name, "lead_topic_id": lead,
                  "job_key": steered_key, "request_token": token, "steered": True, "at": note["at"], "phase": "running"},
             )
+        back_note += hand_back_note(env, request, ctx, lead, text, cross_ask)
         # ``job_key``: the running turn that took them, whose topics opened from here on are what came of it (app/web/web_room.py lead_turns).
         return done(path, note, reply(True, f"已转给专项「{name}」的负责人："
                                           f"{butler_topics.steered_words(job, saved)}。{taken}{back_note}", **data, steered=True,
@@ -327,8 +380,21 @@ def _send(env, request, chat, state, text, path, token):
             {"project_id": str(record["id"]), "project_name": name, "lead_topic_id": lead,
              "job_key": mid, "request_token": token, "steered": False, "at": note["at"], "phase": "queued"},
         )
+        back_note += hand_back_note(env, request, ctx, lead, text, cross_ask)
     return done(path, note, reply(True, f"已转给专项「{name}」的负责人：它开了新的一轮，结果会由 Bridge 发给用户。{taken}{back_note}",
                                 **data, steered=False, job_key=mid))
+
+
+def hand_back_note(env, request, ctx, lead, text, cross_ask) -> str:
+    """A topic's ask that wants the result back (``back_to``; a lead's comes as a receipt in its inbox): the lead ``lead`` this
+    call took it to linked as its hand-back helper (app/butler/butler_topics.py link_back with the asking record's key), what
+    that turn comes to going back to the topic. What the call's answer says of it ('' when nothing is linked)."""
+    if not cross_ask or not cross_ask.get("back") or not cross_ask.get("back_to"):
+        return ""
+    from covey.app.butler import butler_topics
+
+    said = butler_topics.link_back(env, request, ctx, lead, text=text, handover=cross_ask["ask_key"])
+    return f"{said}。" if said else ""
 
 
 def said_number(request) -> dict:

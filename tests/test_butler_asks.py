@@ -1023,7 +1023,7 @@ class MemberAskRoutingTest(Case):
                           message_id=lead_key)
         pack = project_lead.state_pack(self.state, projects.read_record(self.state, self.PID), lead_key, full=True)
         self.assertIn("看锁边界", pack)
-        self.assertIn("本专项近期的转交管家记录", pack)
+        self.assertIn("本专项近期的跨专项转交记录", pack)
         self.assertIn("另开一个新专项做监控告警升级", pack)
 
     def test_copied_redirected_ask_butler_in_later_turn_does_not_leak_to_butler(self):
@@ -1346,7 +1346,7 @@ class LifecycleSyncAndProjectVisibilityTest(Case):
                           message_id="om_handed", turn_source=kw["source"])
         proj = projects.read_record(self.state, self.PID)
         pack_queued = project_lead.state_pack(self.state, proj, "lead-check-1", full=True, receipts=[])
-        self.assertIn("本专项近期的转交管家记录", pack_queued)
+        self.assertIn("本专项近期的跨专项转交记录", pack_queued)
         self.assertIn("不要再发问题卡催促或重复开话题", pack_queued)
         self.assertIn("排队中", pack_queued)
 
@@ -1643,7 +1643,7 @@ class LifecycleSyncAndProjectVisibilityTest(Case):
                           message_id="om_job_recent")
 
         self.send_message.reset_mock()
-        settled = asks.reconcile_waiting(self.gateway, self.ctx, target=asks.TARGET_BUTLER)
+        settled = asks.reconcile_waiting(self.gateway, self.ctx, kinds=(asks.TARGET_BUTLER,))
         self.assertEqual(settled, 1)
         self.assertEqual(read_object(p_mtime)["lifecycle"], "waiting_user")
         self.assertEqual(read_object(p_at)["lifecycle"], "waiting_user")

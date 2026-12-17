@@ -320,7 +320,7 @@ def answered(gateway, job, ctx) -> None:
     finally:
         if should_reconcile:
             try:
-                butler_asks.reconcile_waiting(gateway, ctx, target=butler_asks.TARGET_LEAD)
+                butler_asks.reconcile_waiting(gateway, ctx, kinds=(butler_asks.TARGET_LEAD,))
             except Exception as exc:  # noqa: BLE001 - reconcile stays isolated from lead turn ending
                 gateway.runtime.log(f"member ask reconcile failed job=#{getattr(job, 'job_id', '?')}: "
                                     f"{type(exc).__name__}: {cut(str(exc), 160)}")

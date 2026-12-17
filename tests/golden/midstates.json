@@ -9,6 +9,10 @@
       "states": ["sending"],
       "restart": "转给管家的话先记 sending 再发；发送的结果按是否可能已送达记 failed 或 uncertain，HANDED 里的状态都不再转，重启后不会重复转给管家。"
     },
+    "covey/app/project/project_peers.py": {
+      "states": ["sending"],
+      "restart": "负责人直连先记 sending 再排对方那一轮，排上了改成 sent，排不上删掉记录；重启时停在 sending 的记录不再排，同一轮再调回“已经转过”，换一轮同样的话照常能发（只按 sent 去重）。"
+    },
     "covey/app/turns/limit_notice.py": {
       "states": ["sending", "uncertain"],
       "restart": "合并提示先记 sending（连同正文）再发；没发出记 failed，120 秒后同键同文再发，最多再 3 次；Bridge 中途停下留下的 sending 过 120 秒同键再发（飞书同键只收一次）；可能已发出记 uncertain，不再发；旧版记录没存正文，不重发。"

@@ -756,6 +756,41 @@ class HandBackTest(Case):
         self.answer(reply, "两家合起来：……")
         self.assertEqual(self.record()["state"], collab.DONE)
 
+    def test_a_handover_ask_waits_for_the_cross_project_state_machine_not_the_helpers_own_turns(self):
+        """负责人直连 or the butler's project_send took the ask to a lead (``handover``): app/butler/butler_asks.py settles it."""
+        self.helper, self.integrator = self.topic("om_h"), self.topic("om_i")
+        root = self.root_turn(self.integrator, [], key="om_ask", text="问问算力配额能给多少")
+        self.queued()
+        found = self.flow.hand_back(self.ctx, "chat", root={"message_id": "om_ask", "job_key": "om_ask", "job_id": 50,
+                                                            "words": root["user_text"]},
+                                    integrator=self.integrator, helper=self.helper, text="给个上限", handover="om_ask:peer:p2")
+        self.assertIn("collab", found)
+        self.answer(self.helper_turn("om_h2"), "它自己另一件事的结论")
+        self.assertEqual(self.record()["asks"][0]["state"], collab.TAKEN)  # Its own turns answer nothing.
+        self.assertEqual(self.queued(), [])
+        self.assertFalse(self.flow.handover_settled(self.ctx, "chat", handover="other", helper=self.helper, text="x"))
+        self.assertTrue(self.flow.handover_settled(self.ctx, "chat", handover="om_ask:peer:p2", helper=self.helper,
+                                                   text="上限 200 QPS"))
+        [reply] = self.queued()
+        self.assertEqual(reply.topic_id, self.integrator)
+        self.assertIn("上限 200 QPS", reply.user_text)
+        self.assertTrue(self.flow.handover_settled(self.ctx, "chat", handover="om_ask:peer:p2", helper=self.helper,
+                                                   text="again"))
+        self.assertEqual(self.queued(), [])  # Settled once.
+
+    def test_a_handover_that_failed_ends_its_ask_and_the_integrator_hears_why(self):
+        self.helper, self.integrator = self.topic("om_h"), self.topic("om_i")
+        root = self.root_turn(self.integrator, [], key="om_ask", text="问问算力配额能给多少")
+        self.queued()
+        self.flow.hand_back(self.ctx, "chat", root={"message_id": "om_ask", "job_key": "om_ask", "job_id": 50,
+                                                    "words": root["user_text"]},
+                            integrator=self.integrator, helper=self.helper, text="给个上限", handover="om_ask")
+        self.assertTrue(self.flow.handover_settled(self.ctx, "chat", handover="om_ask", helper=self.helper,
+                                                   reason="专项「算力配额」负责人处理未完成（中断）"))
+        self.assertEqual(self.record()["asks"][0]["state"], collab.FAILED)
+        self.assertEqual(self.queued(), [])  # Nothing to hand back: no continuation, a line in the asking topic.
+        self.assertTrue(any("没有交回结论（专项「算力配额」负责人处理未完成（中断））" in text for text in self.said()))
+
     def test_a_turn_waiting_for_the_owner_is_waited_for_and_the_next_done_one_answers(self):
         self.linked()
         job = self.helper_turn("om_h2")

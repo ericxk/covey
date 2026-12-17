@@ -1118,7 +1118,7 @@ class ToolTest(UpCase):
     def test_the_lead_still_has_only_its_own_tools(self):
         names = [tool["name"] for tool in butler_mcp.tool_list({butler.LEAD_ENV: "a1b2c3d4e5f6", "COVEY_PROJECTS": "1"})]
         self.assertNotIn("project_send", names)
-        self.assertNotIn("projects_list", names)
+        self.assertIn("projects_list", names)  # Its own short directory of the other projects (负责人直连).
         self.assertIn("project_note", names)
 
     def test_a_server_without_the_switch_refuses_the_butlers_project_tools(self):
@@ -1160,8 +1160,8 @@ class ToolTest(UpCase):
         self.assertIn("话题 T", rows[0])
         self.assertIn("分表方案定了", rows[0])
         self.assertEqual([row.split(" · ")[2] for row in rows[1:]], ["做完"] * 3)
-        with mock.patch.object(butler_topics, "lead_of", return_value=(project["id"], "p")):
-            self.assertFalse(self.call("projects_list", "t3")["ok"])
+        with mock.patch.object(butler_topics, "lead_of", return_value=(project["id"], "p")):  # A lead's: its short directory.
+            self.assertEqual(self.call("projects_list", "t3")["text"], "没有别的在做或停住的专项。")
         with mock.patch.dict(os.environ, {projects.ENV: "0"}):
             self.assertFalse(self.call("projects_list", "t4")["ok"])
 

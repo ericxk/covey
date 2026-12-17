@@ -216,8 +216,8 @@ TOOL_RULES = (
     "- 有意义的判断或进展用 project_note 记在专项卡上，定下的决定标 decision；要告诉用户的才标 report（不每步都报）。"
     "标 report 的正文直接给用户看：" + REPORT_RULE,
     "- 要用户定的事用 project_ask（每题写 kind，一次最多 4 题，未答旧题自动合并，任何汇报风格都出卡），不在回复里顺口问。" + CLOSE_ASK,
-    "- 用户亲发或亲答轮提出本专项外需求或跨专项征询（另开/转专项、独立话题、周期任务）时，用 project_ask_butler 转管家，别让用户重说："
-    "back=false 单向移交不回流，back=true 跨专项征询由 Bridge 自动写回收件箱并唤醒你；叫醒轮和转来轮禁止反调。"
+    "- 要别的专项负责人给意见或接手，用 project_peer_send 直接找它（projects_list 查 id）：back=true 征询，答完自动交回收件箱；"
+    "back=false 单向移交，仅用户在场轮；转来的轮不再转。归属不明、建专项、独立话题、周期任务才用 project_ask_butler（仅用户亲发或亲答轮），别让用户重说。"
     "topics_search/topics_list 不含无关专项负责人轮次，查关联对端轮次看近期转交记录或 topic_read。",
     "- 专项目标与完成标准用 project_goal 写成一两句白话给用户看，只写目标不写进度，目标变了再更新。",
     "- " + OWNER_REMEMBER + "用 project_remember 记下（rule 规矩 / note 资料，当场生效，标“负责人记的”）；"
@@ -1676,7 +1676,7 @@ def handovers_block(state_dir, record) -> str:
     rows = butler_asks.project_handovers(state_dir, record)
     if not rows:
         return ""
-    lines = ["本专项近期的转交管家记录（管家或对端负责人正在排队、处理或等用户确认的，不要再发问题卡催促或重复开话题；"
+    lines = ["本专项近期的跨专项转交记录（管家或对端负责人正在排队、处理或等用户确认的，不要再发问题卡催促或重复开话题；"
              "已转给对端专项的可直接用 topic_read 按对端 pid/job 只读查证该轮次，确认失败了再按需由本专项接手）："]
     for row in rows:
         phase = str(row.get("phase") or "queued")
@@ -1713,7 +1713,8 @@ def handovers_block(state_dir, record) -> str:
             elif reason:
                 status_text += f"（{cut(reason, 48)}）"
         back_tag = " · 跨专项征询（自动交回）" if row.get("back") else ""
-        lines.append(f"- {row['source']} · {stamp(row.get('at'))} 转给管家 · {status_text}{back_tag} · {row['ask']}")
+        went = "直接找对端负责人" if row.get("peer") else "转给管家"
+        lines.append(f"- {row['source']} · {stamp(row.get('at'))} {went} · {status_text}{back_tag} · {row['ask']}")
     more = getattr(rows, "more", 0)
     if more:
         lines.append(f"- 另有 {more} 条近期转交记录未列出")
@@ -2174,7 +2175,9 @@ def lead_turn(ctx, job, prompt, session_id, log, release, now=None):
     whole = not session_id or rules_sent.lost(job)
     rules = "" if at_system else lead_rules(record.get("style"), noted=_noted(ctx), state_dir=ctx.state_dir)
     kind = turn_source.kind(job)
-    note = ANSWER_NOTE if kind == turn_source.ANSWER else OWNER_NOTE if kind in OWNER_PRESENT else ""
+    # Another project's lead's own hand-on (负责人直连, its words not the owner's) carries no owner: its prompt says so.
+    lead_said = turn_source.via(job) == "lead" and turn_source.level(job) != turn_source.LEVEL_OWNER
+    note = ANSWER_NOTE if kind == turn_source.ANSWER else OWNER_NOTE if kind in OWNER_PRESENT and not lead_said else ""
     reserved = (len(rules.encode("utf-8")) + len(note.encode("utf-8"))
                 + len(str(prompt or "").encode("utf-8")) + TURN_TAIL_RESERVE_BYTES)
     max_pack_bytes = max(MIN_STATE_BUDGET_BYTES, PROMPT_SAFE_BYTES - reserved)

@@ -220,6 +220,7 @@
 | `app/project/project_lead.py` | The lead's runs: what a project's lead topic (the 负责人) reads and how its session lives |
 | `app/project/project_loop.py` | Continuing runs and guards of a project |
 | `app/project/project_members.py` | 话题加入和移出专项: an ordinary topic becomes a member of a project that is there (`join_topic`) and a member an … |
+| `app/project/project_peers.py` | 负责人直连: `project_peer_send`, a project's lead handing an ask straight to another project's lead, without the … |
 | `app/project/project_slash.py` | Feishu slash shortcuts to reach project leads directly |
 | `app/project/project_sorter.py` | 整理专项's judging: what the small model reads and what it may say |
 | `app/project/project_talk.py` | Direct conversation entry for a project's lead |

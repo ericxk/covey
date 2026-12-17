@@ -41,6 +41,7 @@ BRIDGE_SYNTHETIC_PREFIXES = (
     "project-pause-",
     "collab-",
     "main-",
+    "peer-",
     "revisit-",
     "bg-wake-",
     "recover-",

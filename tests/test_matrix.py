@@ -1512,6 +1512,9 @@ RESTART_CELLS = {
     "covey/app/butler/butler_asks.py": {
         "飞书": "test_butler_asks.HandOnTest.test_a_step_that_raised_before_or_in_the_send_is_said_as_what_it_left",
         "网页": "不适用：转给管家的话由任务轮发出，网页上没有这一步"},
+    "covey/app/project/project_peers.py": {
+        "飞书": "test_project_peers.GuardTest.test_a_record_left_sending_by_a_bridge_that_stopped_is_not_sent_again_in_its_turn",
+        "网页": "不适用：负责人直连由负责人的一轮调工具发起，网页上没有这一步"},
     "covey/app/turns/limit_notice.py": {
         "飞书": "test_limit_notice.NoticeTest.test_a_notice_left_sending_by_a_bridge_that_stopped_goes_again_under_its_key",
         "网页": "不适用：合并提示只发到飞书私聊"},

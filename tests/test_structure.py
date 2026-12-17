@@ -1411,6 +1411,8 @@ class TurnSourceStampTest(unittest.TestCase):
         "covey/app/butler/butler_projects.py::_send::relay": 2,
         "covey/app/butler/butler_topics.py::source_of::lead": 1,
         "covey/app/butler/butler_topics.py::source_of::relay": 2,
+        # 负责人直连: a lead's hand-on to another project's lead (project_peer_send), the lead's words.
+        "covey/app/project/project_peers.py::send::relay": 1,
         # W1-A: the Bridge's wake-up of a project's lead (ProjectLoop.enqueue).
         "covey/app/project/project_loop.py::ProjectLoop.enqueue::wake": 1,
     }

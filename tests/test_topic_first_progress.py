@@ -426,7 +426,7 @@ class ButlerTest(Case):
         self.change(lead_note="旧的一句")
         env = SimpleNamespace(state_dir=self.state, chat=lambda: CHAT)
         with mock.patch.object(butler_projects, "butler_only", return_value=None):
-            answer = butler_projects.projects_list(env, SimpleNamespace(args={}))
+            answer = butler_projects.projects_list(env, SimpleNamespace(args={}, job_key="main-job"))
         words = text(answer)
         self.assertIn("现在：T1209 整理对比表", words)
         self.assertNotIn("最近：旧的一句", words)

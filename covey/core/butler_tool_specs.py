@@ -368,12 +368,12 @@ PROJECT_TOOLS = (
     PROJECT_ASK,
     PROJECT_ASK_CLOSE,
     {"name": "project_ask_butler",
-     "description": "转交本专项外需求或跨专项征询给管家（仅用户亲发/亲答轮）：back=false 单向；back=true 征询，对端答完自动写回收件箱并唤醒。",
+     "description": "转管家（仅用户亲发/亲答轮）：归属不明、建专项、独立话题、周期任务。back=true 结果回收件箱。",
      "input_schema": {"type": "object", "required": ["ask", "why"], "properties": {
          "ask": {"type": "string", "description": "办什么（用户说法）"},
-         "why": {"type": "string", "description": "为何转交"},
-         "context": {"type": "string", "description": "补充背景"},
-         "back": {"type": "boolean", "description": "false 单向；true 征询自动交回"}}}},
+         "why": {"type": "string"},
+         "context": {"type": "string"},
+         "back": {"type": "boolean"}}}},
     {"name": "project_goal",
      "description": "写专项的目标和完成标准：给用户看的一两句，显示在网页的专项标题下；只写目标，不写进度。",
      "input_schema": {"type": "object", "required": ["text"], "properties": {
@@ -388,7 +388,7 @@ PROJECT_TOOLS = (
          "text": {"type": "string", "description": f"一句话，{limits.LIMIT_MEMORY_TEXT.within_words(include_rule=True)}"}}}},
     {"name": "project_memory_revise",
      "description": "改专项记忆的一条（id 是每行末尾 [] 里的短码）：update 改正文或种类，supersede 用新条（text）或已有条（by）替代，"
-                    "retire 收进历史。用户的规矩不能改；用户的决定只能 retire，或被他更新的答复 supersede。",
+                    "retire 收进历史。",
      "input_schema": {"type": "object", "required": ["op", "id"], "properties": {
          "op": {"type": "string", "enum": ["update", "supersede", "retire"]},
          "id": {"type": "string"},
@@ -403,7 +403,7 @@ PROJECT_TOOLS = (
          "report": {"type": "string", "enum": ["ask_only", "milestones", "each_thread", "verbose"]},
          "detail": {"type": "string", "enum": ["一行", "简", "全"]}}}},
     {"name": "project_finish",
-     "description": "目标达成、话题都结束后收尾，专项记为做完（还有话题在跑或等用户时会拒绝）；summary 作为做完的汇报发给用户。",
+     "description": "目标达成、话题都结束后收尾，专项记为做完；summary 作为做完的汇报发给用户。",
      "input_schema": {"type": "object", "required": ["summary"], "properties": {
          "summary": {"type": "string", "description": f"{limits.LIMIT_PROJECT_NOTE.within_words()}，第一行写结论，细节另起行"}}}},
 )
@@ -470,11 +470,24 @@ EVIDENCE_NOTE = "必须写 evidence。"
 # (app/project/project_tools.py project_downgrade, app/project/project_clicks.py downgrade). Listed only then.
 DOWNGRADE_TOOL = {
     "name": "project_downgrade",
-    "description": "只有一条线时把专项降为普通话题（同专项卡上的「不要专项」）：专项取消，话题自己做完；有两个以上话题时会拒绝。",
+    "description": "只有一条线时把专项降为普通话题：专项取消，话题自己做完；有两个以上话题时会拒绝。",
     "input_schema": {"type": "object", "required": ["why"], "properties": {
         "why": {"type": "string", "description": f"为什么只有一条线，{limits.TOPIC_WHY_CHARS} 字内"}}}}
 TOPIC_FIRST_TOOLS = (DOWNGRADE_TOOL,)
-PROJECT_NAMES = tuple(tool["name"] for tool in PROJECT_TOOLS + TRIAGE_TOOLS + CHECKLIST_TOOLS + TOPIC_FIRST_TOOLS)
+# 负责人直连 (docs/projects.md): a lead finds another project in its own short directory and asks that project's lead
+# directly, the butler out of the way (app/project/project_peers.py). The lead's projects_list is not the butler's: id, name,
+# state and a line of goal, nothing of the other project's memory, notes or topics (app/butler/butler_projects.py
+# ``lead_directory``). Who it may not reach, and when, is the tool's refusal to say: the room up front is all but taken.
+LEAD_PROJECTS_LIST = {"name": "projects_list", "description": "别的专项：id、名字、状态、目标。",
+                      "input_schema": {"type": "object", "properties": {}}}
+PEER_SEND = {"name": "project_peer_send",
+             "description": "直接找别的专项负责人：back=true 征询，答完交回；false 移交，仅用户在场轮。",
+             "input_schema": {"type": "object", "required": ["pid", "ask"], "properties": {
+                 "pid": {"type": "string", "description": "id 或名字"},
+                 "ask": {"type": "string", "description": "背景写清"},
+                 "back": {"type": "boolean"}}}}
+PEER_TOOLS = (LEAD_PROJECTS_LIST, PEER_SEND)
+PROJECT_NAMES = tuple(tool["name"] for tool in PROJECT_TOOLS + TRIAGE_TOOLS + CHECKLIST_TOOLS + TOPIC_FIRST_TOOLS) + (PEER_SEND["name"],)
 # How a project's lead asks the owner (WAVE12 C4, W1-A), as a backend's own words for a lead's turn say it
 # (backends/codex/appserver.py ASK_LEAD, an extension's notes; W2-A).
 LEAD_ASK_TOOL = "project_ask"
@@ -611,7 +624,7 @@ def lead_tools(environ=None) -> tuple:
         tools = tuple({**tool, "description": tool["description"].replace(WOKEN, NOT_WOKEN)}
                       if tool["name"] == "project_topic_start" else tool for tool in tools)
     return (tuple(tool for tool in TOOLS if tool["name"] in LEAD_SHARED) + (tuple(map(with_brief, tools)) if collab else tools)
-            + (CHECKLIST_TOOLS if collab else ()) + (asked if triage else ()) + (TOPIC_FIRST_TOOLS if first else ()))
+            + PEER_TOOLS + (CHECKLIST_TOOLS if collab else ()) + (asked if triage else ()) + (TOPIC_FIRST_TOOLS if first else ()))
 
 
 # The butler's tools a turn seldom needs. A Harness that fits a turn's tools in a budget (Antigravity, backends/agy/home.py)
@@ -638,6 +651,7 @@ SECONDARY |= {DOWNGRADE_TOOL["name"]}  # 话题优先: at most once a project, i
 SECONDARY |= {"project_escalate"}  # Only when COVEY_PROJECT_TRIAGE=1 and a held question goes back to the owner.
 SECONDARY |= {"project_topic_fork"}  # A lead forks a finished member topic occasionally; agy reads its schema when called.
 SECONDARY |= {"project_ask_butler"}  # A lead hands out-of-project derived requests to the butler occasionally; agy reads its schema when called.
+SECONDARY |= {PEER_SEND["name"]}  # A lead asks another project's lead now and then; agy reads its schema when called.
 assert SECONDARY | HANDING <= set(ALL_NAMES + BUTLER_PROJECT_NAMES + PROJECT_NAMES) and not SECONDARY & HANDING
 
 

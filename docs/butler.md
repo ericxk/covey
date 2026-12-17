@@ -205,7 +205,7 @@ Bridge 进程 ── app/butler/butler_tools.py：pending → claim → 核对 j
 | `history_search` | query*、workspace、since | 搜 Claude、Codex、Bridge 的历史轮次（只有 `COVEY_HISTORY_CMD` 是绝对路径才列） |
 | `schedules_list` | 无 | 列周期任务：id、标题、规则、下一次、上一次怎样（[周期任务](usage.md#周期任务)，`COVEY_SCHEDULES=0` 时不列） |
 | `schedule_set` | id、title、prompt、every、at、days、hours、enabled、remove | 用户明说要定期做时建周期任务，给 `id` 是改、停、启用、删；不选交给谁：到点起管家一轮，由它判断自己答、开话题、交给已有话题还是专项负责人（用户点名的写进 `prompt`）；描述里写明到点那一轮看不到现在的对话，背景写进 `prompt`（`COVEY_SCHEDULES=0` 时不列；旧会话带的 `target` 不保留） |
-| `projects_list` | 无 | 列专项：id、名字、状态、专项的话题的 T 号、负责人最近一句（开着话题优先时换成[进度一行](projects.md#进度一行)；专项没关才列） |
+| `projects_list` | 无 | 列专项：id、名字、状态、专项的话题的 T 号、负责人最近一句（开着话题优先时换成[进度一行](projects.md#进度一行)；专项没关才列）。负责人调它拿到的是精简目录（别的专项的 id、名字、状态、一句话目标），供[负责人直连](projects.md#负责人直连)查 id |
 | `project_send` | pid*、text*、attachments、message、topics | 把用户的话交给专项的负责人，按用户触发的一轮处理（同上）；`attachments` 挑用户这条消息的哪些附件给负责人（不写全给，`["none"]` 不给）；`topics` 里的已有话题先直接收进这个专项 |
 | `projects_tidy` | scope | 整理一遍专项（只在开了[整理专项](projects.md#整理专项)时列） |
 
@@ -213,7 +213,7 @@ Bridge 进程 ── app/butler/butler_tools.py：pending → claim → 核对 j
 
 `topic_start` 开出的话题和同一个仓库里 30 分钟内还在做的话题标题相近时，回复末尾加“可能重复：T12《…》 也在同一个仓库做相近的事”，只提示，照常开（`app/launch/repo_peers.py` 的 `duplicates`）；新话题没点名仓库（从主目录启动、没带 `repos`）时，和所有正在写仓库的话题比标题，写成“T12《…》（在改 covey）”。点名要改的仓库正被别的话题写时，回复里另有一句“同仓在写：T12《…》（covey）”。`repos_list` 和负责人的专项状态末尾有一行“活跃写仓与远端占用（运行中的话题）：covey ← T12、T13；设备 gpu1 ← T14（…）”（`core/occupancy.py` 的 `summary`），开新话题前看一眼，同一件事别再开一条。
 
-开了专项时 `topic_start`、`topic_send` 各多一个可选的 `project`（开专项、把话题转成专项）。开了专项时普通话题和专项负责人都能把只有管家能办的事交过来（周期任务开着时也包括建、改、停周期任务）：私聊顶层一条“↪ T12 转给管家”或“↪ 专项「名称」负责人 转给管家”，管家在它上面排一轮、按用户的原话办（负责人转出的衍生需求不弹回原专项，见[在话题里说开专项](projects.md#在话题里说开专项)）。查询类工具只读记录、不持记录锁；`question_answer` 和卡上点“提交回答”走同一条路。各工具的规则见[实现细节 · 工具的细节](butler-internals.md#工具的细节)。
+开了专项时 `topic_start`、`topic_send` 各多一个可选的 `project`（开专项、把话题转成专项）。开了专项时普通话题和专项负责人都能把只有管家能办的事交过来（周期任务开着时也包括建、改、停周期任务）：私聊顶层一条“↪ T12 转给管家”或“↪ 专项「名称」负责人 转给管家”，管家在它上面排一轮、按用户的原话办（负责人转出的衍生需求不弹回原专项，见[在话题里说开专项](projects.md#在话题里说开专项)）。话题带 `back` 要结果、管家用 `project_send` 转给别的专项负责人时，对方答完的结论也自动交回那个话题；已知是哪个专项的事，负责人之间直接找（[负责人直连](projects.md#负责人直连)），不再经管家。查询类工具只读记录、不持记录锁；`question_answer` 和卡上点“提交回答”走同一条路。各工具的规则见[实现细节 · 工具的细节](butler-internals.md#工具的细节)。
 
 ### 点名配置的依据
 
