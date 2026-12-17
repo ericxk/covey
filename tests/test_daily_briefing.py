@@ -225,7 +225,7 @@ class FilesTest(unittest.TestCase):
                "a blank": "https://example.feishu.cn/docx/a b", "a new line": "https://example.feishu.cn/docx/a\nb",
                "a quote": 'https://example.feishu.cn/docx/a"b', "a backtick": "https://example.feishu.cn/`a`",
                "a backslash": "https://example.feishu.cn/a\\b", "an asterisk": "https://example.feishu.cn/*a*",
-               "user info": "https://example.feishu.cn@evil.example.com/a",
+               "user info": "https://example.feishu.cn@example.com/a",
                "a port": "https://example.feishu.cn:8443/a",
                "no dot in the host": "https://localhost/a", "a bad escape": "https://example.feishu.cn/a%zz",
                "too long": "https://example.feishu.cn/" + "a" * briefings.URL_CHARS, "blanks only": "   ",
