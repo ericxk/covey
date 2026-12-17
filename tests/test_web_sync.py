@@ -3571,6 +3571,20 @@ class ExtrasTest(WebCase):
         self.assertEqual((third["waiting_on"], third["waiting_since"]), ("owner", T0 - 30))  # Since when the owner holds it.
         self.assertNotIn("gaps", data)
 
+    def test_an_action_whose_items_are_all_met_says_when_and_one_whose_items_were_archived_too(self):
+        """``done_at`` on an action (optional, the contract's version stays): the latest ``done_at`` of its items once they are
+        all met, the action's own ``at`` when the checklist moved them to its archive (the page has no item to read it from)."""
+        self.brief()
+        projects.update(self.state, PID, lambda record: record["checklist"]["items"][1].update(state="done", evidence="提交 a1b2c3d",
+                                                                                                done_at=T0 + 4))
+        self.sync.push_once(T0 + 5)
+        first, second = self.web.items("project")[-1]["data"]["actions"]
+        self.assertEqual((first["done_at"], "done_at" in second), (T0 + 4, False))  # a2 names no item: never done.
+        projects.update(self.state, PID, lambda record: record["checklist"].update(items=record["checklist"]["items"][2:], archived=2))
+        self.sync.push_once(T0 + 6)
+        data = self.web.items("project")[-1]["data"]
+        self.assertEqual(([row["id"] for row in data["checklist"]], data["actions"][0]["done_at"]), (["c3"], T0 + 1))
+
     def test_the_newer_fields_are_each_left_out_when_the_record_says_nothing(self):
         self.brief()
         projects.update(self.state, PID, lambda record: record["checklist"]["items"][0].update(waiting_on=None, done_at=0, topics=[], title=""))

@@ -29,7 +29,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support import make_job
-from support.records import write_job, write_topic
+from support.records import state_dir, write_job, write_topic
 from support import legacy_memory
 
 from covey.app.project import project_facts, project_lead, project_loop, triage as flow
@@ -160,7 +160,8 @@ class ChecklistTest(unittest.TestCase):
         self.assertEqual(self.pc.items(record)[1]["state"], "done")
 
     def test_only_the_items_not_met_count_against_the_limit_and_the_whole_list_has_a_ceiling(self):
-        """W2-C: twenty items done leave room for twenty more not met; the 21st not met is refused, and so is the 101st item."""
+        """W2-C: twenty items done leave room for twenty more not met; the 21st not met is refused. Past MAX_TOTAL in all the
+        oldest met make room (``test_past_the_ceiling_...``); only when none can is the call refused, and then it writes nothing."""
         record = {"id": PID}
         self.pc.apply(record, [{"criterion": f"做完的 {n}", "state": "done", "evidence": f"提交 {n:07x}"}
                                for n in range(self.pc.MAX_ITEMS)], now=NOW)
@@ -171,8 +172,70 @@ class ChecklistTest(unittest.TestCase):
         record = {"id": PID}
         self.pc.apply(record, [{"criterion": f"第 {n} 条", "state": "done", "evidence": "x.md"} for n in range(self.pc.MAX_TOTAL)],
                       now=NOW)
-        with self.assertRaisesRegex(ValueError, f"一共最多 {self.pc.MAX_TOTAL} 条，这次会有 {self.pc.MAX_TOTAL + 1} 条"):
-            self.pc.apply(record, [{"criterion": "多一条", "state": "done", "evidence": "x.md"}], now=NOW + 1)
+        before = copy.deepcopy(record)
+        # Every item met is touched by the call itself: none may go, so the 301st is refused.
+        with self.assertRaisesRegex(ValueError, f"一共最多 {self.pc.MAX_TOTAL} 条，这次会有 {self.pc.MAX_TOTAL + 1} 条，"
+                                                "满足了又没被等着的旧条目只能挪走 0 条"):
+            self.pc.apply(record, [*({"id": item["id"]} for item in self.pc.items(record)),
+                                   {"criterion": "多一条", "state": "done", "evidence": "x.md"}], now=NOW + 1)
+        self.assertEqual(record, before)
+
+    def test_past_the_ceiling_the_oldest_met_items_no_open_item_waits_on_move_to_the_archive(self):
+        """A long project's checklist reaches MAX_TOTAL: the oldest met items (by when they were met) that no item not met waits
+        on and the call does not touch leave the record, counted and held for the archive; their ids are not given again and
+        read back as ``archived``, which a ``needs`` may still name."""
+        pc, record = self.pc, {"id": PID}
+        total = pc.MAX_TOTAL
+        pc.apply(record, [{"criterion": f"第 {n} 条", **({} if n == 2 else {"state": "done", "evidence": f"提交 {n:07x}"})}
+                          for n in range(1, total - 1)], now=NOW)  # c1..c298, all met but c2.
+        pc.apply(record, [{"criterion": "等 c1", "needs": ["c1"]}], now=NOW + 1)  # c299 waits on c1.
+        pc.apply(record, [{"id": "c2", "state": "done", "evidence": "提交 abc1234"}], now=NOW + 5)  # c2 met later than the rest.
+        pc.apply(record, [{"criterion": "第 300 条"}], now=NOW + 6)
+        self.assertEqual((len(pc.items(record)), pc.archived(record)), (total, frozenset()))
+        self.assertFalse({"archived", "archiving"} & set(record["checklist"]))  # Nothing moved: the record as before.
+        self.assertEqual(pc.apply(record, [{"criterion": "新一条"}, {"criterion": "再一条"}], now=NOW + 7), [f"c{total + 1}", f"c{total + 2}"])
+        ids = [item["id"] for item in pc.items(record)]
+        # c1 is waited on, c2 was met last: c3 and c4 go, the oldest met (same time, then the order written).
+        self.assertEqual((len(ids), ids[:3], ids[-2:]), (total, ["c1", "c2", "c5"], [f"c{total + 1}", f"c{total + 2}"]))
+        field = record["checklist"]
+        self.assertEqual((field["archived"], field["next"], pc.archived(record)), (2, f"c{total + 3}", frozenset({"c3", "c4"})))
+        self.assertEqual([(row["id"], row["state"], row["archived_at"], row["done_at"]) for row in field["archiving"]],
+                         [("c3", "done", NOW + 7, NOW), ("c4", "done", NOW + 7, NOW)])
+        # c299 met: c1 waits for nobody now and is the oldest met; c299 itself is touched by the call and stays.
+        pc.apply(record, [{"id": "c299", "state": "done", "evidence": "提交 abc1234"}, {"criterion": "第三条"}], now=NOW + 8)
+        self.assertEqual((record["checklist"]["archived"], pc.archived(record)), (3, frozenset({"c1", "c3", "c4"})))
+        self.assertEqual([row["id"] for row in record["checklist"]["archiving"]], ["c3", "c4", "c1"])  # Still waiting for the file.
+        self.assertIn("c299", [item["id"] for item in pc.items(record)])
+        # An item archived was met: a ``needs`` naming it is taken; an id never given out is not.
+        pc.apply(record, [{"id": "c300", "needs": ["c3"]}], now=NOW + 9)
+        with self.assertRaisesRegex(ValueError, "依赖的 c999 不在检查表里"):
+            pc.apply(record, [{"id": "c300", "needs": ["c999"]}], now=NOW + 10)
+        self.assertEqual(pc.conflicts(record), [])
+
+    def test_the_items_moved_out_are_appended_to_the_archive_beside_the_record_and_leave_it(self):
+        state = state_dir(self)
+        record = projects.create(state, projects.new_record(chat_id="oc_x", name="长专项", goal="目标", project_id=PID, now=NOW))[0]
+        self.assertEqual(self.pc.flush_archive(state, PID, record), [])  # Nothing waits: no file.
+        self.assertFalse(self.pc.archive_path(state, PID).exists())
+
+        def change(data):
+            self.pc.apply(data, [{"criterion": f"第 {n} 条", "state": "done", "evidence": "x.md"} for n in range(self.pc.MAX_TOTAL)],
+                          now=NOW)
+            self.pc.apply(data, [{"criterion": "第 301 条"}], now=NOW + 1)
+        record = projects.update(state, PID, change)
+        updated = record["updated_at"]
+        self.assertEqual(self.pc.flush_archive(state, PID, record), ["c1"])
+        lines = self.pc.archive_path(state, PID).read_text(encoding="utf-8").splitlines()
+        self.assertEqual([(row["id"], row["criterion"], row["archived_at"]) for row in map(json.loads, lines)], [("c1", "第 0 条", NOW + 1)])
+        record = projects.read_record(state, PID)
+        self.assertNotIn("archiving", record["checklist"])
+        self.assertEqual((record["checklist"]["archived"], record["updated_at"]), (1, updated))  # Bookkeeping: the time stays.
+        self.assertEqual(self.pc.archived(record), frozenset({"c1"}))
+        # Appended, never rewritten: the next one goes below it.
+        record = projects.update(state, PID, lambda data: self.pc.apply(data, [{"criterion": "第 302 条"}], now=NOW + 2))
+        self.assertEqual(self.pc.flush_archive(state, PID, record), ["c2"])
+        self.assertEqual([json.loads(line)["id"] for line in self.pc.archive_path(state, PID).read_text(encoding="utf-8").splitlines()],
+                         ["c1", "c2"])
 
     def test_an_item_turned_dropped_names_one_of_the_owners_words_the_bridge_found(self):
         """W2-C: ``bases`` (what the lead's tool checked) holds the owner's words; a drop names one of them in its evidence. One
@@ -445,6 +508,51 @@ class ActionsTest(unittest.TestCase):
                 self.pa.apply(self.record, rows, now=NOW + 1)
             self.assertEqual(self.record, before)  # The good row of a refused call is not written either.
 
+    def test_only_the_actions_not_done_count_against_the_limit_and_a_done_one_needs_no_drop(self):
+        """A long project goes on taking new work: an action whose items are all met is done and leaves room, so the lead
+        does not drop what was delivered to make room (the 简报 kept that apart from what the owner let go)."""
+        pa, pc = self.pa, self.pc
+        pa.apply(self.record, [{"title": f"第 {n} 个", "items": ["c1"]} for n in range(1, pa.MAX_OPEN + 1)], now=NOW)
+        with self.assertRaisesRegex(ValueError, f"没做完的动作最多 {pa.MAX_OPEN} 个，这次会有 {pa.MAX_OPEN + 1} 个：先核对做完的"):
+            pa.apply(self.record, [{"title": "多一个", "items": ["c3"]}], now=NOW + 1)
+        pc.apply(self.record, [{"id": "c1", "state": "done", "evidence": "提交 abc1234"}], now=NOW + 2)
+        entries = pc.items(self.record)
+        first = pa.items(self.record)[0]
+        self.assertEqual((pa.finished(first, entries), pa.done_at(first, entries)), (True, NOW + 2))
+        # Done, not dropped: ten more not done fit, the eleventh does not.
+        added = pa.apply(self.record, [{"title": f"新 {n} 个", "items": ["c3"]} for n in range(pa.MAX_OPEN)], now=NOW + 3)
+        self.assertEqual(added[-1], f"a{2 * pa.MAX_OPEN}")
+        with self.assertRaisesRegex(ValueError, "没做完的动作最多"):
+            pa.apply(self.record, [{"title": "再多一个"}], now=NOW + 4)  # One with no item is never done.
+        lone = pa.items(self.record)[-1]
+        self.assertEqual((pa.finished(lone, entries), pa.done_at(lone, entries)), (False, 0))
+        # Its items all met but one: not done; the latest done_at of them once they all are.
+        both = {**first, "items": ["c1", "c2"]}
+        self.assertFalse(pa.finished(both, entries))
+        pc.apply(self.record, [{"id": "c2", "state": "done", "evidence": "提交 abc1234"}], now=NOW + 5)
+        self.assertEqual(pa.done_at(both, pc.items(self.record)), NOW + 5)
+        # Met before done_at was kept, or dropped: the action's own ``at``.
+        self.assertEqual(pa.done_at({**first, "items": ["c1"]}, [{**pc.items(self.record)[0], "done_at": 0}]), first["at"])
+
+    def test_an_item_moved_to_the_archive_reads_as_met_for_the_actions_that_name_it(self):
+        pa, pc = self.pa, self.pc
+        pc.apply(self.record, [{"id": "c1", "state": "done", "evidence": "提交 abc1234"}], now=NOW + 1)
+        pa.apply(self.record, [{"title": "导出", "items": ["c1"]}], now=NOW + 2)
+        # The checklist moved c1 out (``project_checklist.apply`` past MAX_TOTAL): the record no longer has it.
+        field = self.record["checklist"]
+        self.record["checklist"] = {**field, "items": field["items"][1:], "archived": 1}
+        entries, gone = pc.items(self.record), pc.archived(self.record)
+        self.assertEqual(gone, frozenset({"c1"}))
+        action = pa.items(self.record)[0]
+        self.assertFalse(pa.finished(action, entries))  # Without the archive in hand it would be read as never done.
+        self.assertEqual((pa.finished(action, entries, gone), pa.done_at(action, entries, gone)), (True, NOW + 2))
+        self.assertEqual(pa.state(action, entries, {}, gone), pa.DONE)
+        self.assertEqual(pa.state(action, entries, {}), pa.NEXT)
+        # A new action may still name it; one never given out is refused.
+        self.assertEqual(pa.apply(self.record, [{"title": "回看", "items": ["c1", "c3"]}], now=NOW + 3), ["a2"])
+        with self.assertRaisesRegex(ValueError, "条目 c9 不在目标检查表里"):
+            pa.apply(self.record, [{"title": "错号", "items": ["c9"]}], now=NOW + 4)
+
     def test_a_dropped_action_stays_with_its_id_and_does_not_count_against_the_limit(self):
         self.pa.apply(self.record, [{"title": f"第 {n} 个"} for n in range(1, 11)], now=NOW)
         with self.assertRaisesRegex(ValueError, "最多 10 个"):
@@ -475,9 +583,14 @@ class ActionsTest(unittest.TestCase):
         # Full: an item has six beside its main topic, an action TOPICS.
         self.pc.apply(self.record, [{"id": "c3", "topics": [f"x{n}" for n in range(6)]}], now=NOW + 4)
         self.assertEqual(self.pa.attach(self.record, "t3", item="c3", now=NOW + 5), ([], ["c3 已有 6 个参与的话题"]))
+        # An action with TOPICS already keeps its first and the latest: the oldest after the first makes room.
         self.record["threads"] = [f"m{n}" for n in range(self.pa.TOPICS)]
         self.pa.apply(self.record, [{"id": "a1", "topics": self.record["threads"]}], now=NOW + 6)
-        self.assertEqual(self.pa.attach(self.record, "t3", action="a1", now=NOW + 7), ([], [f"a1 的话题已满 {self.pa.TOPICS} 个"]))
+        self.assertEqual(self.pa.attach(self.record, "t3", action="a1", now=NOW + 7), (["a1"], []))
+        self.assertEqual(self.pa.items(self.record)[0]["topics"], ["m0", *(f"m{n}" for n in range(2, self.pa.TOPICS)), "t3"])
+        self.assertEqual(self.pa.attach(self.record, "t2", action="a1", now=NOW + 8), (["a1"], []))
+        topics = self.pa.items(self.record)[0]["topics"]
+        self.assertEqual((len(topics), topics[:2], topics[-2:]), (self.pa.TOPICS, ["m0", "m3"], ["t3", "t2"]))
 
     def test_what_an_action_reads_as_from_its_items_and_the_states_of_its_topics(self):
         pa, pc = self.pa, self.pc
@@ -535,6 +648,32 @@ class ChecklistToolTest(ToolsCase):
 
     def ended(self, request, text="做完了"):
         write_job(self.state, "main-" + butler_topics_token(request), status="done", final_text=text)
+
+    def test_past_the_ceiling_the_tool_moves_the_oldest_met_to_the_archive_file_and_says_how_many(self):
+        pc = checklist()
+        total = pc.MAX_TOTAL
+        projects.update(self.state, PID, lambda record: pc.apply(
+            record, [{"criterion": f"第 {n} 条", "title": f"第 {n} 条", "state": "done", "evidence": "x.md"} for n in range(1, total + 1)],
+            now=NOW))
+        answer = self.tool("project_checklist", items=[{"criterion": "新的一条", "title": "新的一条"}])
+        self.assertTrue(answer["ok"], answer)
+        self.assertIn(f"已更新目标检查表（c{total + 1}）。", answer["text"])
+        self.assertIn(f"目标检查表（{total} 条：{total - 1} 条满足或不做了，1 条没满足；另有 1 条更早满足的已归档）：", answer["text"])
+        record = self.reload()
+        self.assertEqual((record["checklist"]["archived"], "archiving" in record["checklist"]), (1, False))
+        rows = [json.loads(line) for line in pc.archive_path(self.state, PID).read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([(row["id"], row["title"]) for row in rows], [("c1", "第 1 条")])
+        # The file cannot be written: the call still stands, the items wait in the record and go with the next call.
+        blocker = Path(self.state) / "not-a-folder"
+        blocker.write_text("x", encoding="utf-8")
+        with mock.patch.object(pc, "archive_path", return_value=blocker / "x.jsonl"), mock.patch.object(self.env.runtime, "log") as log:
+            self.assertTrue(self.tool("project_checklist", items=[{"criterion": "再一条", "title": "再一条"}])["ok"])
+        self.assertEqual([row["id"] for row in self.reload()["checklist"]["archiving"]], ["c2"])
+        self.assertIn("checklist archive not written", log.call_args.args[0])
+        self.assertTrue(self.tool("project_checklist", items=[{"id": f"c{total + 1}", "gap": "等回看"}])["ok"])
+        self.assertNotIn("archiving", self.reload()["checklist"])
+        self.assertEqual([json.loads(line)["id"] for line in pc.archive_path(self.state, PID).read_text(encoding="utf-8").splitlines()],
+                         ["c1", "c2"])
 
     def test_two_topics_say_done_but_the_baseline_check_is_missing_so_the_finish_waits_until_it_is_met(self):
         """L1: both members claim done; the goal also asked for a check against the original baseline, which nobody did."""
@@ -1053,6 +1192,27 @@ class PackTest(Case):
         projects.update(self.state, PID, lambda record: (record.pop("lead_background"), actions().apply(record, [{"title": "导出"}], now=NOW)))
         self.assertIn("背景：还没写（project_goal 的 background）", project_lead.state_pack(self.state, self.reload(), "lead-1", full=True, receipts=[]))
         self.assertNotIn("背景：", project_lead.state_pack(self.state, self.reload(), "lead-1", full=False, receipts=[]))
+
+    def test_the_pack_lists_the_latest_done_actions_folds_the_older_and_counts_only_what_the_owner_let_go(self):
+        """A long project's done actions stay (no drop to make room): the pack gives the BRIEF_DONE_SHOWN latest a line each
+        and the older one line of ids; the head's 不做了 counts what the owner let go, not one dropped once its items were met."""
+        pc, pa = checklist(), actions()
+        count = project_lead.BRIEF_DONE_SHOWN + 3
+
+        def change(record):
+            for n in range(1, count + 1):
+                pc.apply(record, [{"criterion": f"第 {n} 件", "title": f"第 {n} 件", "state": "done", "evidence": f"提交 {n:07x}"}],
+                         now=NOW + n)
+            pa.apply(record, [{"title": f"动作 {n}", "items": [f"c{n}"]} for n in range(1, count + 1)], now=NOW + 20)
+            pa.apply(record, [{"title": "做完后标了不做了", "items": ["c1"], "state": "dropped"},
+                              {"title": "用户说不做", "state": "dropped"}], now=NOW + 21)
+        projects.update(self.state, PID, change)
+        block = project_lead.brief_block(self.state, self.reload(), [], full=False)
+        older = count - project_lead.BRIEF_DONE_SHOWN
+        self.assertEqual(block.splitlines(), [
+            f"简报（{count} 个动作，另有 1 个不做了）：",
+            *(f"- a{n} 动作 {n} · 做完" for n in range(older + 1, count + 1)),
+            f"- 更早做完的 {older} 个：" + "、".join(f"a{n}" for n in range(1, older + 1))])
 
     def test_a_resumed_session_folds_the_items_met_into_one_line(self):
         # W2-C: a resumed session has had them whole; a new one, a consult and the tool's answer still get each line.

@@ -8,6 +8,14 @@ import { asRows, num, obj } from './workbench.util';
 const NUMF = (col: string, key: string) =>
   sql.raw(`case when jsonb_typeof(${col}->'${key}') = 'number' then (${col}->>'${key}')::float8 end`);
 
+/** 专项报告至多读多少轮：取最新的这么多轮（按开始时刻），长专项不再只拿到最早的那些 */
+export const REPORT_TURNS = 1500;
+
+/** 报告的轮次照时间先后排回（开始时刻，没有的排前面；同一时刻按 seq）：SQL 为了取最新的 REPORT_TURNS 轮是倒着取的 */
+export function oldestFirst<T extends { started_at: number | null; seq: number }>(rows: T[]): T[] {
+  return [...rows].sort((a: T, b: T) => (a.started_at ?? 0) - (b.started_at ?? 0) || a.seq - b.seq);
+}
+
 /** 统计和报告的读：门面类（workbench.query.service.ts）转过来 */
 export class StatsReads {
   constructor(private readonly db: Executes) {}
@@ -55,7 +63,11 @@ export class StatsReads {
     };
   }
 
-  /** 专项报告：这个专项所有话题（含负责人）每一轮的起止、用时、token、预计用时，用户的话（role owner，画成菱形），加问题的提出和回答时间 */
+  /**
+   * 专项报告：这个专项所有话题（含负责人）每一轮的起止、用时、token、预计用时，用户的话（role owner，画成菱形），加问题的提出和回答时间。
+   * 轮次取最新的 REPORT_TURNS 轮再排回从旧到新：以前按 seq 升序取前 1200 轮，seq 是每个话题自己的编号，几百个话题的长专项只拿到各话题
+   * 最早的几轮，最近的轮次全丢了
+   */
   async report(key: string): Promise<ReportResponse> {
     const [turnRes, qRes] = await Promise.all([
       this.db.execute(sql`select t.key as topic_key, t.number, t.title, coalesce(nullif(t.data->>'kind', ''), 'topic') as kind,
@@ -67,7 +79,8 @@ export class StatsReads {
           ${NUMF('u.data', 'estimate_seconds')} as estimate_seconds,
           case when u.role = 'agent' and u.data->>'estimate_seconds' is not null then encode(substring(convert_to(u.body, 'UTF8') from 1 for 480), 'hex') end as head_hex
         from turns u join topics t on t.key = u.topic_key
-        where t.project_key = ${key} and u.role <> 'event' order by u.seq asc limit 1200`),
+        where t.project_key = ${key} and u.role <> 'event'
+        order by ${NUMF('u.data', 'started_at')} desc nulls last, u.seq desc limit ${REPORT_TURNS}`),
       this.db.execute(sql`select t.key as topic_key, t.number, ${NUMF('q.data', 'asked_at')} as asked_at,
           ${NUMF('q.data', 'answered_at')} as answered_at, q.state, ${NUMF('q.data', 'closed_at')} as closed_at,
           coalesce(q.data->>'closed_by', '') as closed_by
@@ -76,7 +89,7 @@ export class StatsReads {
     ]);
     return {
       project_key: key,
-      turns: asRows<ReportResponse['turns'][number] & { usage: unknown; head_hex?: string | null }>(turnRes).map(({ head_hex: headHex, ...r }) => ({
+      turns: oldestFirst(asRows<ReportResponse['turns'][number] & { usage: unknown; head_hex?: string | null }>(turnRes)).map(({ head_hex: headHex, ...r }) => ({
         ...r,
         number: r.number,
         seconds: num(r.seconds),

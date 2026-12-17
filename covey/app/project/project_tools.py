@@ -1371,7 +1371,8 @@ def project_checklist(env, request):
     this project's topics, T number or topic id), 协作 gaps closed (``close_gaps``), the 简报's actions added or changed
     (``actions``, core/project_actions.py), or nothing given to read them. The record changes under its lock, items first and
     then actions, which may name the items just written (each ``apply`` checks everything first: a refusal writes nothing, of
-    either). The answer is the checklist as the pack shows it, and, for ``actions`` or a read, the 简报 above it."""
+    either). The old items met that made room past the ceiling go to the archive after the write (``checklist.flush_archive``).
+    The answer is the checklist as the pack shows it, and, for ``actions`` or a read, the 简报 above it."""
     pid, record = lead(env, request)
     if not turn_source.enabled():
         return reply(False, CHECKLIST_OFF)
@@ -1410,6 +1411,10 @@ def project_checklist(env, request):
             told = (f"；这些依据 Bridge 核对不上（不是用户在这个专项里说的话或他本人答过的题）：{'、'.join(unproven)}"
                     if unproven else "")
             return reply(False, f"{what}没有改：{exc}{told}")
+        try:
+            checklist.flush_archive(state, pid, record)
+        except OSError as exc:  # The record is written: the items moved out wait in it for the next call.
+            env.runtime.log(f"checklist archive not written project={pid[:8]}: {type(exc).__name__}")
         if changed:
             acted(env, pid, request, "checklist")
     else:

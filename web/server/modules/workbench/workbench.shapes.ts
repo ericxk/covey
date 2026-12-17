@@ -1185,15 +1185,34 @@ export function asksOf(v: unknown): SettingsAsks | undefined {
 const ITEM_ID = /^c[1-9][0-9]{0,3}$/u;
 const isState = (v: unknown): v is ChecklistState => (CHECKLIST_STATES as readonly unknown[]).includes(v);
 
-/** 目标检查表（≤20 条，Covey 的 MAX_ITEMS；这里放宽到 50）：id 是 c 加数字，criterion 不空；state 只认 open、done、blocked、dropped */
+/** 条目、动作超过上限时留哪些：先留 keep 为真的，其余按 recency 从新到旧补足；留下的照原来的顺序返回（旧页面按写入顺序画）。
+ * 以前是按写入顺序截前 N 条，长专项最新的、正在做的排在最后，第一个被截掉 */
+export function newestOf<T>(rows: T[], max: number, keep: (r: T) => boolean, recency: (r: T) => number): T[] {
+  if (rows.length <= max) return rows;
+  const ranked: number[] = rows
+    .map((_: T, i: number) => i)
+    .sort((a: number, b: number) => Number(keep(rows[b])) - Number(keep(rows[a])) || recency(rows[b]) - recency(rows[a]) || a - b);
+  const chosen: Set<number> = new Set(ranked.slice(0, max));
+  return rows.filter((_: T, i: number) => chosen.has(i));
+}
+
+/** 服务端留的条目、动作上限：Covey 的检查表连满足的至多 300 条（MAX_TOTAL，再多就归档最老的），动作不限总数（没做完的至多 10 个） */
+export const CHECKLIST_KEPT = 300;
+export const ACTIONS_KEPT = 150;
+export const ACTION_ITEMS_KEPT = 300;
+
+/** 目标检查表（没满足的至多 20 条，连满足的至多 300 条）：id 是 c 加数字，criterion 不空；state 只认 open、done、blocked、dropped。
+ * 超过 CHECKLIST_KEPT 时没满足的全留，满足的按做完时刻（没有就用最后改动时刻）从新到旧补足 */
 export function checklistOf(v: unknown): ChecklistItem[] | undefined {
   if (!Array.isArray(v)) return undefined;
   const out: ChecklistItem[] = [];
+  const seen: Set<string> = new Set();
   for (const x of v) {
     const d: Record<string, unknown> = obj(x);
     const id: string = str(d.id);
     const criterion: string = clip(d.criterion, 400);
-    if (!ITEM_ID.test(id) || !criterion || !isState(d.state) || out.some((it: ChecklistItem) => it.id === id)) continue;
+    if (!ITEM_ID.test(id) || !criterion || !isState(d.state) || seen.has(id)) continue;
+    seen.add(id);
     const needs: string[] = Array.isArray(d.needs) ? d.needs.filter((n: unknown): n is string => typeof n === 'string' && ITEM_ID.test(n)).slice(0, 12) : [];
     const item: ChecklistItem = { id, criterion, topic: clip(d.topic, 64), needs, evidence: clip(d.evidence, 400), gap: clip(d.gap, 400), state: d.state, at: finite(d.at) ?? 0 };
     // v41 的可选字段：没有（或形状不对）就不带键，旧页面照旧
@@ -1208,7 +1227,8 @@ export function checklistOf(v: unknown): ChecklistItem[] | undefined {
     if (topics.length) item.topics = topics;
     out.push(item);
   }
-  return out.length ? out.slice(0, 50) : undefined;
+  const met = (it: ChecklistItem): boolean => it.state === 'done' || it.state === 'dropped';
+  return out.length ? newestOf(out, CHECKLIST_KEPT, (it: ChecklistItem) => !met(it), (it: ChecklistItem) => it.done_at ?? it.at) : undefined;
 }
 
 /** 话题引用的列表（key 或 T 号）：字符串、去空去重、各 64 字 */
@@ -1220,20 +1240,31 @@ function refsOf(v: unknown, max: number): string[] {
 /* v41：专项「简报」（Covey app/web/web_collect.py progress_fields）。动作、缺口都是数组，每条按类型过滤；一条都不剩就当没推 */
 const ACTION_ID = /^a[1-9][0-9]{0,3}$/u;
 
-/** 动作（Covey 限没 dropped 的最多 10 个，id 不复用，所以 dropped 的也会推来；这里放宽到 40）：id 是 a 加数字，title 不空，
- * state 只认 open、dropped；items 只留条目 id，topics 是话题引用 */
+/** 动作（Covey 限没做完的至多 10 个，做完的不用标 dropped，id 不复用，所以做完的、dropped 的都会推来）：id 是 a 加数字，title 不空，
+ * state 只认 open、dropped；items 只留条目 id，topics 是话题引用；done_at（v41 起可选，版本不升）是条目都满足的时刻，非 0 才带。
+ * 超过 ACTIONS_KEPT 时没标 dropped 的全留（还没做完的最先），其余按做完时刻（没有就用最后改动时刻）从新到旧补足 */
 export function actionsOf(v: unknown): BriefAction[] | undefined {
   if (!Array.isArray(v)) return undefined;
   const out: BriefAction[] = [];
+  const seen: Set<string> = new Set();
   for (const x of v) {
     const d: Record<string, unknown> = obj(x);
     const id: string = str(d.id);
     const title: string = clip(d.title, 60);
-    if (!ACTION_ID.test(id) || !title || !(ACTION_STATES as readonly unknown[]).includes(d.state) || out.some((a: BriefAction) => a.id === id)) continue;
-    const items: string[] = Array.isArray(d.items) ? [...new Set(d.items.filter((n: unknown): n is string => typeof n === 'string' && ITEM_ID.test(n)))].slice(0, 50) : [];
-    out.push({ id, title, note: clip(d.note, 200), items, topics: refsOf(d.topics, 40), state: d.state as ActionStoredState, at: finite(d.at) ?? 0 });
+    if (!ACTION_ID.test(id) || !title || !(ACTION_STATES as readonly unknown[]).includes(d.state) || seen.has(id)) continue;
+    seen.add(id);
+    const items: string[] = Array.isArray(d.items)
+      ? [...new Set(d.items.filter((n: unknown): n is string => typeof n === 'string' && ITEM_ID.test(n)))].slice(0, ACTION_ITEMS_KEPT)
+      : [];
+    const action: BriefAction = { id, title, note: clip(d.note, 200), items, topics: refsOf(d.topics, 40), state: d.state as ActionStoredState, at: finite(d.at) ?? 0 };
+    const doneAt: number | undefined = finite(d.done_at);
+    if (doneAt !== undefined && doneAt > 0) action.done_at = doneAt;
+    out.push(action);
   }
-  return out.length ? out.slice(0, 40) : undefined;
+  const live = (a: BriefAction): boolean => a.state !== 'dropped';
+  // 没标 dropped 又没做完的排最前（recency 记成无穷大），再是做完的、dropped 的按做完或改动时刻
+  const recency = (a: BriefAction): number => (live(a) && a.done_at === undefined ? Infinity : a.done_at ?? a.at);
+  return out.length ? newestOf(out, ACTIONS_KEPT, live, recency) : undefined;
 }
 
 /** 没处理的协作缺口（最多 50 条）：id 和 text 不空才要 */

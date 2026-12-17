@@ -434,8 +434,8 @@ def brief_next(record, members) -> tuple:
     actions = [action for action in project_actions.items(record) if action["state"] != project_actions.DROPPED]
     if not actions:
         return "", ""
-    entries, states = project_checklist.items(record), topic_states(members)
-    read = [(action, project_actions.state(action, entries, states)) for action in actions]
+    entries, states, gone = project_checklist.items(record), topic_states(members), project_checklist.archived(record)
+    read = [(action, project_actions.state(action, entries, states, gone)) for action in actions]
     doing = next((action["note"] for action, state in read if state == project_actions.DOING and action["note"]), "")
     ahead = next(((action, state) for action, state in read if state in (project_actions.NEXT, project_actions.CHECK)), None) \
         or next(((action, state) for action, state in read if state != project_actions.DONE), None)

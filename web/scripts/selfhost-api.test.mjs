@@ -862,6 +862,32 @@ test('灵敏度（T1082）：K2 轮次分页、K3 大厅按时间线分页和 ET
   assert.equal(await detail.text(), '');
 });
 
+test('专项报告：长专项取最新 1500 轮（按开始时刻）再从旧到新排回；seq 是每个话题自己的编号，以前按 seq 取前 1200 轮会丢掉最近的', async () => {
+  const cookie = approved.session;
+  const t0 = 1764600000;
+  const topics = ['pl-a', 'pl-b', 'pl-c', 'pl-d'];
+  await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
+    { type: 'project', key: 'p-long', rev: 'r', data: { title: '长专项', status: '在做', updated_at: t0 } },
+    ...topics.map((k, i) => ({ type: 'topic', key: k, rev: 'r', data: { title: `话题 ${i}`, state: '空闲', number: 700 + i, project_key: 'p-long', updated_at: t0 } })),
+  ] } });
+  // 4 个话题各 400 轮：第 n 轮的开始时刻是 t0 + n * 10 + 话题序号，一共 1600 轮
+  for (const [i, k] of topics.entries()) {
+    const items = Array.from({ length: 400 }, (_, j) => ({ type: 'turn', key: `${k}:${j + 1}`, rev: 'r', data: {
+      topic_key: k, seq: j + 1, role: 'agent', status: 'done', body: `第 ${j + 1} 轮`, started_at: t0 + (j + 1) * 10 + i, ended_at: t0 + (j + 1) * 10 + i + 5 } }));
+    const up = await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items } });
+    assert.equal(up.status < 300, true);
+  }
+  const rep = await (await api('/api/projects/p-long/report', { cookie })).json();
+  assert.equal(rep.turns.length, 1500);
+  // 每个话题最近的 400 轮都在，最早的 25 轮（4 × 25 = 100 轮）让位
+  for (const k of topics) {
+    const seqs = rep.turns.filter((t) => t.topic_key === k).map((t) => t.seq);
+    assert.deepEqual([seqs.length, seqs[0], seqs.at(-1)], [375, 26, 400]);
+  }
+  const starts = rep.turns.map((t) => t.started_at);
+  assert.deepEqual(starts, [...starts].sort((a, b) => a - b));
+});
+
 test('同步止血：取件带 max_seq（after 比它大也照回）；轮次增量带话题的 last_seq，服务端删掉的旧“在跑”行不再出现；旧话题没推过 last_seq 不带；整批里一条不合法整批 400', async () => {
   const cookie = approved.session;
   const first = await (await open('inbox?after=0&limit=1', { key: SECOND_KEY })).json();

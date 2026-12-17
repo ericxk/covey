@@ -5,7 +5,8 @@ its items of the 目标检查表 and the topics that work on it, as plain functi
   how it stands (``note``), the items it is met by (``items``, ids of the checklist, core/project_checklist.py), the member topics
   that work on it (``topics``, topic ids; one topic may be on several actions), and its state (``STATES``): ``open``, or
   ``dropped`` (not done any more: it stays in the record, out of the way, and its id is never given again). Ids are ``a1``,
-  ``a2`` … in the order written. At most MAX_OPEN actions are not dropped.
+  ``a2`` … in the order written. At most MAX_OPEN actions are not done (``finished``: its items all met) and not dropped: one
+  done needs no ``dropped`` to make room, so the 简报 keeps what was delivered apart from what the owner let go.
 - The record keeps them in ``actions``: {items, next, at, job}. Only the lead's tools write it (app/project/project_tools.py:
   project_checklist's ``actions``, ``apply``; project_topic_start and project_topic_send's ``action`` and ``item``, ``attach``),
   under the record's lock (core/projects.py update). ``apply`` checks everything before it edits, so a refusal writes nothing.
@@ -13,6 +14,8 @@ its items of the 目标检查表 and the topics that work on it, as plain functi
   turn, ``DOING``, ``DONE``, ``CHECK``, ``NEXT``: see ``state``), the same rule as the web page's briefData.ts. So a topic that
   ends or asks changes it at once, and the lead writes the line and the items, not the state.
 - ``unmapped``: the member topics no item names (``topics_of``), what the lead is asked to hang on an item.
+- An item the checklist moved to its archive (core/project_checklist.py ``archived``) was met when it went: an action naming
+  one reads it as met (``finished``, ``done_at``).
 
 Not a task tracker: no dates, no owners but the owner himself, no history but what the record keeps."""
 from __future__ import annotations
@@ -25,7 +28,7 @@ from covey.core import limits, project_checklist as checklist
 FIELD = "actions"
 OPEN, DROPPED = "open", "dropped"
 STATES = (OPEN, DROPPED)
-MAX_OPEN = limits.ACTION_OPEN_MAX  # Actions not dropped.
+MAX_OPEN = limits.ACTION_OPEN_MAX  # Actions not done and not dropped.
 TITLE = limits.ACTION_TITLE_CHARS  # Characters of an action's title.
 NOTE = limits.ACTION_NOTE_CHARS  # Characters of the lead's line on how it stands.
 TOPICS = limits.ACTION_TOPICS_MAX  # Topics one action may have.
@@ -85,7 +88,8 @@ def apply(record, rows=(), *, job="", now=None) -> list:
     current = items(record)
     by_id = {action["id"]: dict(action) for action in current}
     order = [action["id"] for action in current]
-    known = {item["id"] for item in checklist.items(record)}
+    entries, gone = checklist.items(record), checklist.archived(record)
+    known = {item["id"] for item in entries} | gone
     members = {topic for topic in record.get("threads") or () if isinstance(topic, str)}
     field = _field(record)
     number = max(0, _number(field.get("next")) - 1, *(_number(action_id) for action_id in order))
@@ -137,8 +141,10 @@ def apply(record, rows=(), *, job="", now=None) -> list:
     for action_id in dict.fromkeys(touched):
         if not by_id[action_id]["title"]:
             problems.append(f"{action_id} 的 title 不能为空")
-    if sum(1 for action in by_id.values() if action["state"] != DROPPED) > MAX_OPEN:
-        problems.append(f"没标 dropped 的动作最多 {MAX_OPEN} 个：把做完不再要的并起来，不做的标 dropped")
+    going = sum(1 for action in by_id.values() if action["state"] != DROPPED and not finished(action, entries, gone))
+    if going > MAX_OPEN:
+        problems.append(f"没做完的动作最多 {MAX_OPEN} 个，这次会有 {going} 个：先核对做完的，把它的条目标 done（条目都满足就算做完，"
+                        "不占名额，不用标 dropped）；用户说不做的才标 dropped")
     if problems:
         raise ValueError("；".join(dict.fromkeys(problems)))
     record[FIELD] = {"items": [by_id[action_id] for action_id in order], "next": f"a{number + 1}", "at": stamp,
@@ -162,8 +168,9 @@ def check(record, action="", item="") -> None:
 def attach(record, topic, action="", item="", *, job="", now=None) -> tuple:
     """Hang ``topic`` (a member topic's id) on the action ``action`` and the item ``item`` (``check`` has seen them), in place
     (core/projects.py update's ``change``); with ``item`` and no ``action``, on every action not dropped that has the item. A
-    place already there is left as it is; one that is full (TOPICS of an action, checklist.TOPICS of an item beside its main
-    topic) is not hung on. (The ids hung on, in order; the words of what could not be.)"""
+    place already there is left as it is. An action with TOPICS already keeps its first (where the work began) and the latest:
+    the oldest after the first makes room, so a long-running action's line goes on. An item with checklist.TOPICS beside its
+    main topic is not hung on. (The ids hung on, in order; the words of what could not be.)"""
     stamp = time.time() if now is None else now
     done, full = [], []
     rows = items(record)
@@ -173,10 +180,10 @@ def attach(record, topic, action="", item="", *, job="", now=None) -> tuple:
     for each in targets:
         if topic in each["topics"]:
             continue
-        if len(each["topics"]) >= TOPICS:
-            full.append(f"{each['id']} 的话题已满 {TOPICS} 个")
-            continue
-        changed[each["id"]] = {**each, "topics": [*each["topics"], topic], "at": stamp, "job": checklist.clean(job, 120) or each["job"]}
+        topics = [*each["topics"], topic]
+        if len(topics) > TOPICS:
+            topics = [topics[0], *topics[len(topics) - TOPICS + 1:]]
+        changed[each["id"]] = {**each, "topics": topics, "at": stamp, "job": checklist.clean(job, 120) or each["job"]}
         done.append(each["id"])
     if changed:
         record[FIELD] = {**_field(record), "items": [changed.get(each["id"], each) for each in rows], "at": stamp,
@@ -194,12 +201,30 @@ def attach(record, topic, action="", item="", *, job="", now=None) -> tuple:
     return done, full
 
 
-def state(action, entries, topic_states) -> str:
-    """What ``action`` reads as, from the checklist's items (``entries``: ``checklist.items``) and its topics' states
-    (``topic_states``: topic id -> RUNNING, WAITING or ENDED; a topic that is not in it is not counted), in this order:
-    the owner's turn (``OWNER``: an item of it whose next step is the owner's, ``checklist.owners``, or a topic waiting for him),
-    ``DOING`` (a topic runs), ``DONE`` (it has items, all met), ``CHECK`` (not met, its topics all ended: what a topic says is
-    its own claim, the lead checks and writes the item), ``NEXT`` (no topic yet). An action with no item is never ``DONE``."""
+def finished(action, entries, archived=frozenset()) -> bool:
+    """Whether ``action``'s items are all met: it names one at least that is among ``entries`` (``checklist.items``) or
+    ``archived`` (``checklist.archived``: met when it went), and each of those among ``entries`` is met. An id that is neither
+    is not counted. Read off the items alone (its topics may still run): what MAX_OPEN does not count."""
+    by_id = {item["id"]: item for item in entries}
+    named = [item_id for item_id in action["items"] if item_id in by_id or item_id in archived]
+    return bool(named) and all(by_id[item_id]["state"] in checklist.MET for item_id in named if item_id in by_id)
+
+
+def done_at(action, entries, archived=frozenset()) -> float:
+    """When ``action`` was done (``finished``): the latest ``done_at`` of its items, else (none says: met before it was kept,
+    dropped, or archived) the action's own ``at``; 0 while it is not done. The web page's 简报 orders what was done by it."""
+    if not finished(action, entries, archived):
+        return 0
+    return max((item["done_at"] for item in entries if item["id"] in action["items"]), default=0) or action["at"]
+
+
+def state(action, entries, topic_states, archived=frozenset()) -> str:
+    """What ``action`` reads as, from the checklist's items (``entries``: ``checklist.items``; ``archived``: the ids moved out
+    to its archive, ``checklist.archived``) and its topics' states (``topic_states``: topic id -> RUNNING, WAITING or ENDED; a
+    topic that is not in it is not counted), in this order: the owner's turn (``OWNER``: an item of it whose next step is the
+    owner's, ``checklist.owners``, or a topic waiting for him), ``DOING`` (a topic runs), ``DONE`` (``finished``), ``CHECK``
+    (not met, its topics all ended: what a topic says is its own claim, the lead checks and writes the item), ``NEXT`` (no
+    topic yet). An action with no item is never ``DONE``."""
     by_id = {item["id"]: item for item in entries}
     mine = [by_id[item_id] for item_id in action["items"] if item_id in by_id]
     seen = [topic_states[topic] for topic in action["topics"] if topic in topic_states]
@@ -207,7 +232,7 @@ def state(action, entries, topic_states) -> str:
         return OWNER
     if RUNNING in seen:
         return DOING
-    if mine and all(item["state"] in checklist.MET for item in mine):
+    if finished(action, entries, archived):
         return DONE
     return CHECK if seen else NEXT
 

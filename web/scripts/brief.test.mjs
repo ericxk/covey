@@ -346,7 +346,15 @@ test('服务端：背景、动作、缺口按类型过滤，坏的那条不要�
     { id: 'a2', title: '不做了', note: '', items: [], topics: [], state: 'dropped', at: 0 },
     { id: 'a5', title: '没有 at', note: '', items: [], topics: [], state: 'open', at: 0 },
   ]);
-  assert.equal(S.actionsOf(Array.from({ length: 50 }, (_, i) => ({ id: `a${i + 1}`, title: `第 ${i} 个`, state: 'open' }))).length, 40);
+  assert.equal(S.actionsOf(Array.from({ length: 50 }, (_, i) => ({ id: `a${i + 1}`, title: `第 ${i} 个`, state: 'open' }))).length, 50);
+  // done_at：正数才带（做完的动作，Covey 推；旧 Covey 不推）
+  const [d1, d2, d3] = S.actionsOf([
+    { id: 'a1', title: '做完了', state: 'open', at: 5, done_at: 9.5 },
+    { id: 'a2', title: '没做完', state: 'open', at: 5, done_at: 0 },
+    { id: 'a3', title: '形状不对', state: 'open', at: 5, done_at: 'x' },
+  ]);
+  assert.equal(d1.done_at, 9.5);
+  assert.equal('done_at' in d2 || 'done_at' in d3, false);
   assert.equal(S.gapsOf('x'), undefined);
   assert.equal(S.gapsOf([{ id: 'g1', text: '' }, { text: '没有 id' }]), undefined);
   assert.deepEqual(S.gapsOf([{ id: 'g1', thread: 'k91', text: '缺 T86 的回执', at: 5 }, { id: 'g2', text: '没写话题', at: 'x' }, 'g3']), [
@@ -418,6 +426,56 @@ test('等你的条目带主人去哪（T971）：挂的话题（topic、topics�
   assert.equal(PD.ownerSince({ waiting_since: 50, at: 90 }), 50);
   assert.equal(PD.ownerSince({ at: 90 }), 90);
   assert.match(PD.ownerQuote({ id: 'c6', criterion: '!248 合入主干', gap: '去 T586 说改哪里', state: 'open', needs: [], topic: '', evidence: '', at: 0, waiting_on: 'owner' }), /^关于 c6「!248 合入主干」· .+ · 去 T586 说改哪里$/u);
+});
+
+test('服务端：长专项的检查表和动作不再只留最早写的那些：没满足的、没做完的全留，其余按做完时刻从新到旧补足，留下的照原顺序', () => {
+  // 「产品与体验」的形状：299 条检查表，前 295 条早做完、最后 4 条在做；100 个动作，前 90 个标了 dropped、后 10 个在推（8 个做完）
+  const items = Array.from({ length: 299 }, (_, i) => ({
+    id: `c${i + 1}`, criterion: `第 ${i + 1} 条`, state: i < 295 ? 'done' : 'open', at: 1000 + i, ...(i < 295 ? { done_at: 1000 + i } : {}),
+  }));
+  const kept = S.checklistOf(items);
+  assert.equal(kept.length, 299);  // 以前截成前 50 条，最后在做的 4 条全丢
+  assert.deepEqual(kept.slice(-4).map((it) => it.id), ['c296', 'c297', 'c298', 'c299']);
+  // 超过 300：没满足的全留，满足的按 done_at（没有用 at）从新到旧补足；顺序照原来的
+  const many = [
+    ...Array.from({ length: 320 }, (_, i) => ({ id: `c${i + 1}`, criterion: `做完 ${i + 1}`, state: 'done', at: 5000 - i, done_at: 1000 + i })),
+    { id: 'c321', criterion: '在做', state: 'open', at: 1 },
+    { id: 'c322', criterion: '卡住', state: 'blocked', at: 2 },
+    { id: 'c323', criterion: '老的不做了', state: 'dropped', at: 3 },
+  ];
+  const cut = S.checklistOf(many);
+  assert.equal(cut.length, S.CHECKLIST_KEPT);
+  assert.deepEqual(cut.slice(-2).map((it) => it.id), ['c321', 'c322']);
+  assert.equal(cut[0].id, 'c23');  // c1–c22 做完得最早，c323 只有 at=3 也被挤掉
+  assert.equal(cut.some((it) => it.id === 'c323'), false);
+  const ids = cut.map((it) => Number(it.id.slice(1)));
+  assert.deepEqual(ids, [...ids].sort((a, b) => a - b));
+  // 动作：前 90 个 dropped（做完后才标的带 done_at），后 10 个没标 dropped
+  const acts = Array.from({ length: 100 }, (_, i) => ({
+    id: `a${i + 1}`, title: `动作 ${i + 1}`, state: i < 90 ? 'dropped' : 'open', at: 2000 + i, ...(i < 98 ? { done_at: 3000 + i } : {}),
+  }));
+  const got = S.actionsOf(acts);
+  assert.equal(got.length, 100);  // 以前截成前 40 个，全是 dropped，在推的一个都不剩
+  assert.deepEqual(got.filter((a) => a.state === 'open').map((a) => a.id), Array.from({ length: 10 }, (_, i) => `a${i + 91}`));
+  // 超过 150：没标 dropped 的全留（没做完的最先），dropped 的按 done_at/at 从新到旧补足
+  const lots = [
+    ...Array.from({ length: 200 }, (_, i) => ({ id: `a${i + 1}`, title: `早先 ${i + 1}`, state: 'dropped', at: 100 + i, ...(i % 2 ? { done_at: 5000 + i } : {}) })),
+    { id: 'a201', title: '在推', state: 'open', at: 1 },
+    { id: 'a202', title: '做完没标', state: 'open', at: 2, done_at: 3 },
+  ];
+  const left = S.actionsOf(lots);
+  assert.equal(left.length, S.ACTIONS_KEPT);
+  assert.deepEqual(left.slice(-2).map((a) => a.id), ['a201', 'a202']);
+  // 带 done_at 的 dropped（做完后标的）100 个都在，剩下 48 个位置给 at 最新的真放弃
+  assert.equal(left.filter((a) => a.done_at !== undefined && a.state === 'dropped').length, 100);
+  assert.deepEqual(left.filter((a) => a.state === 'dropped' && a.done_at === undefined).map((a) => a.id)[0], 'a105');
+  // 每个动作的条目至多 300 个
+  const wide = S.actionsOf([{ id: 'a1', title: '大动作', state: 'open', items: Array.from({ length: 400 }, (_, i) => `c${i + 1}`) }]);
+  assert.equal(wide[0].items.length, S.ACTION_ITEMS_KEPT);
+  // 不超上限时原样
+  const rows = [{ id: 1 }, { id: 2 }, { id: 3 }];
+  assert.equal(S.newestOf(rows, 3, () => false, () => 0), rows);
+  assert.deepEqual(S.newestOf(rows, 2, (r) => r.id === 1, (r) => r.id), [{ id: 1 }, { id: 3 }]);
 });
 
 test('服务端照收等你的起点（T971）：waiting_since 是正数才带，别的不带键', () => {

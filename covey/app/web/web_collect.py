@@ -4874,18 +4874,23 @@ def owner_progress(state, chat, fields) -> dict:
 def progress_fields(record, receipts=()) -> dict:
     """What a project's 简报 and 进度 tabs are drawn from (docs/web.md 专项条目): its 目标检查表 as ``checklist`` (core/project_checklist.py
     items; ``topic`` and ``topics`` are topic ids, the page's topic keys; ``title``, ``waiting_on``, ``done_at`` and ``topics`` only on an
-    item that has them), its ``background`` (the lead's), its ``actions`` (core/project_actions.py, the dropped too), the 协作 gaps not
+    item that has them), its ``background`` (the lead's), its ``actions`` (core/project_actions.py, the dropped too; ``done_at`` only on
+    one whose items are all met, archived ones counted: project_actions.done_at), the 协作 gaps not
     dealt with as ``gaps`` ({id, thread, text, at} of ``receipts``, the inbox's), the newest NOTES_SHOWN of its milestone and finish notes
     as ``milestones`` and of its decision log as ``decisions``, each {id, at, kind, text}. A field the record has nothing for is left out, so
     a page from before reads the item as it did; the item is built again when the record or the inbox changes (Collector.project_items)."""
     out = {}
-    checklist = [{**{key: item[key] for key in CHECKLIST_SHOWN}, **optional_fields(item)} for item in project_checklist.items(record)]
+    entries, gone = project_checklist.items(record), project_checklist.archived(record)
+    checklist = [{**{key: item[key] for key in CHECKLIST_SHOWN}, **optional_fields(item)} for item in entries]
     if checklist:
         out["checklist"] = checklist
     background = project_lead.lead_background(record)
     if background:
         out["background"] = background
-    actions = [{key: action[key] for key in ACTION_SHOWN} for action in project_actions.items(record)]
+    actions = []
+    for action in project_actions.items(record):
+        row, done_at = {key: action[key] for key in ACTION_SHOWN}, project_actions.done_at(action, entries, gone)
+        actions.append({**row, "done_at": done_at} if done_at else row)
     if actions:
         out["actions"] = actions
     gaps = [{"id": gap["id"], "thread": gap["thread"], "text": gap["text"][:GAP_TEXT], "at": gap["at"]}
