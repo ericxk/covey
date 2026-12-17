@@ -111,9 +111,25 @@ test('actions.ts：话题动作权限矩阵覆盖普通话题、归属专项、�
     caps,
     projects,
   );
-  assert.equal(outsideTopic.rename, false, '外部直答话题按 ops 隐藏重命名');
-  assert.equal(outsideTopic.pin, false, '外部直答话题按 ops 隐藏置顶');
-  assert.equal(outsideTopic.move, false, '外部直答话题禁止移动进专项');
+  assert.equal(outsideTopic.rename, false, '旧版外部直答话题按 ops 隐藏重命名');
+  assert.equal(outsideTopic.pin, false, '旧版外部直答话题按 ops 隐藏置顶');
+  assert.equal(outsideTopic.move, false, '旧版外部直答话题禁止移动进专项');
+
+  const outsideV106 = actionsMod.topicActionFlags(
+    {
+      key: 't6',
+      kind: 'topic',
+      outside: { title: '外部群', chat_type: 'group', can_reply_external: true },
+      ops: ['seen', 'stop', 'say', 'topic_pin', 'topic_rename'],
+    },
+    caps,
+    projects,
+  );
+  assert.equal(outsideV106.rename, true, 'v106 外部直答话题放开改名');
+  assert.equal(outsideV106.pin, true, 'v106 外部直答话题放开置顶');
+  assert.equal(outsideV106.move, false, 'v106 外部直答话题仍禁止移入专项');
+  assert.equal(outsideV106.moveOut, false);
+  assert.deepEqual(outsideV106.moveTargets, []);
 });
 
 test('actions.ts：专项与管家动作遵循状态与权限限制', () => {

@@ -54,10 +54,10 @@ export function projectAutonomyPayload(mode: AutonomyOverrideMode, confirm = fal
   return mode === 'trust' && confirm ? { mode, confirm: true } : { mode };
 }
 
-/** 该话题是否允许单设托管：仅普通私聊话题，排除管家、负责人、群话题、外部/私聊直答、代答与已停用话题 */
+/** 该话题是否允许单设托管：仅允许普通非群聊话题，排除管家、负责人、群话题、系统排除项（直答/代答/已停用）与 ops 禁止 topic_autonomy 的话题 */
 export function isEligibleAutonomyTopic(t: SnapshotTopic | undefined | null): boolean {
   if (!t || t.kind !== 'topic') return false;
-  if (t.chat || t.outside) return false;
+  if (t.chat) return false;
   if (t.effective_autonomy?.from === 'system') return false;
   return topicAllows(t, 'topic_autonomy');
 }

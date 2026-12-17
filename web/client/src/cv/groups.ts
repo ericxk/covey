@@ -28,7 +28,7 @@ export const groupLine = (t: Pick<SnapshotTopic, 'chat' | 'started_by'>): string
 /** 机器人已经不在该群：网页仅允许看和本地整理（置顶、改名、记为看过） */
 export const isLeftGroup = (t: Pick<SnapshotTopic, 'chat'> | undefined | null): boolean => !!t?.chat?.left;
 
-/** 外部直答话题（别人私聊或群里通过 /agent 触发，仅支持受控查看与停止） */
+/** 外部直答话题（别人私聊或群里通过 /agent 触发；v106 起放开常规网页续聊与操作，旧版仅支持查看与停止） */
 export const isOutsideTopic = (t: Pick<SnapshotTopic, 'outside'> | undefined | null): boolean => Boolean(t?.outside);
 
 /** 外部直答话题来源会话名（未知返回空串） */

@@ -217,7 +217,15 @@ const TopicHead: React.FC<{
         <span
           className="tag a-htag"
           data-testid="topic-outside-tag"
-          title={outsideTopicTitle(t) ? `来自「${outsideTopicTitle(t)}」的外部直答话题` : '外部直答话题'}
+          title={
+            outsideTopicTitle(t)
+              ? topicAllows(t, 'say')
+                ? `来自「${outsideTopicTitle(t)}」的外部直答话题，可在网页继续对话`
+                : `来自「${outsideTopicTitle(t)}」的外部直答话题`
+              : topicAllows(t, 'say')
+                ? '外部直答话题，可在网页继续对话'
+                : '外部直答话题'
+          }
         >
           {outsideTopicTitle(t) ? `外部 · ${outsideTopicTitle(t)}` : '外部直答'}
         </span>
@@ -347,7 +355,7 @@ const TopicHead: React.FC<{
                   <TopicAutonomyChip topic={t} project={proj} />
                 </span>
               ) : null}
-              {t.session && !isOutsideTopic(t) ? (
+              {t.session && (!isOutsideTopic(t) || topicAllows(t, 'say')) ? (
                 <span className="a-hfold" data-fold="sess">
                   <SessionChip topic={t} />
                 </span>
@@ -373,7 +381,7 @@ const TopicHead: React.FC<{
                 canPin={tFlags.pin}
                 canCopyLink={tFlags.copyLink}
                 onOpenDrawer={onOpenDrawer}
-                onInvite={t.kind === 'topic' && topicAllows(t, 'say') ? onInvite : undefined}
+                onInvite={t.kind === 'topic' && !isOutsideTopic(t) && topicAllows(t, 'say') ? onInvite : undefined}
               />
               {noteSupported ? (
                 <button
@@ -537,7 +545,7 @@ const TopicHead: React.FC<{
           <div className="tm-meta">
             <div className="tm-meta-row">{badgeEl}</div>
             {meta ? <div className="tm-meta-sub">{meta}</div> : null}
-            {t.session && !isOutsideTopic(t) ? (
+            {t.session && (!isOutsideTopic(t) || topicAllows(t, 'say')) ? (
               <div className="tm-sess">
                 <span className="tm-sess-lbl">会话上下文</span>
                 <SessionChip topic={t} />
@@ -680,7 +688,7 @@ const TopicHead: React.FC<{
                 <span className="tm-item-tx"><span>复制链接</span></span>
               </button>
             ) : null}
-            {t.kind === 'topic' && topicAllows(t, 'say') ? (
+            {t.kind === 'topic' && !isOutsideTopic(t) && topicAllows(t, 'say') ? (
               <button
                 type="button"
                 className="tm-item"
@@ -851,9 +859,8 @@ const TopicPage: React.FC = () => {
     (activeNoteEntry.loaded ? activeNoteEntry.meta?.feishu : undefined)
     ?? (noteScope === 'project' ? topicProject?.note_meta?.feishu : t?.note_meta?.feishu),
   );
-  const outsideTopic: boolean = isOutsideTopic(t);
-  const noteAllowed: boolean = noteSupported && !outsideTopic && topicAllows(t, 'note_op');
-  const noteReadOnly: boolean = isLeftGroup(t) || outsideTopic || Boolean(t && !topicAllows(t, 'note_op'));
+  const noteAllowed: boolean = noteSupported && topicAllows(t, 'note_op');
+  const noteReadOnly: boolean = isLeftGroup(t) || Boolean(t && !topicAllows(t, 'note_op'));
   const topicReadOnly: boolean = Boolean(t && !topicAllows(t, 'say'));
   const missingTopic: boolean = shouldTreatTopicMissing({
     pathname: loc.pathname,
@@ -944,7 +951,7 @@ const TopicPage: React.FC = () => {
     const targetScope = noteScope;
     const targetKey = targetScope === 'project' && topicProject ? topicProject.key : key;
     if (targetScope === 'topic' && noteReadOnly) {
-      toast.error('机器人已不在该群，无法修改当前话题笔记');
+      toast.error(isLeftGroup(t) ? '机器人已不在该群，无法修改当前话题笔记' : '当前话题在网页上暂不支持修改笔记');
       return;
     }
     if (targetScope === 'project' && isProjectNoteEnded(topicProject)) {
@@ -976,8 +983,9 @@ const TopicPage: React.FC = () => {
         toast.error(res.message);
       }
     });
-  }, [key, noteScope, topicProject, noteReadOnly, desktop, qc]);
+  }, [key, noteScope, topicProject, noteReadOnly, t, desktop, qc]);
   const triggerInvite = useCallback((): void => setInviteSignal((n: number) => n + 1), []);
+  const browserAllowed: boolean = topicAllows(t, 'browser_op');
   const browserSession = useBrowserTopicSession(key);
   const openTopicBrowser = useCallback((): void => {
     if (!key) return;
@@ -1085,12 +1093,12 @@ const TopicPage: React.FC = () => {
           noteFeishuLinked={noteFeishuLinked}
           onToggleNote={onToggleNote}
           onInvite={triggerInvite}
-          browserControl={browserSession?.control ?? null}
-          onOpenBrowser={browserSession ? openTopicBrowser : undefined}
+          browserControl={browserAllowed ? (browserSession?.control ?? null) : null}
+          onOpenBrowser={browserAllowed && browserSession ? openTopicBrowser : undefined}
         />
         <WorkerFailoverBar topicKey={key} topicLabel={t?.number ? `T${t.number}` : undefined} failover={t?.worker_failover} />
         <OwnerSendTopicBanner topic={t} />
-        {browserSession?.control === 'need_human' ? (
+        {browserAllowed && browserSession?.control === 'need_human' ? (
           <div className="bt-chat-echo" role="status" data-testid="chat-handoff-card">
             <div className="bt-chat-echo-main">
               <span className="bt-drive-dot is-warn" aria-hidden="true" />

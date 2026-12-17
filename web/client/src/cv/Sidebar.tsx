@@ -123,7 +123,7 @@ import {
   type RetainController,
 } from './sideGroupTopics';
 import { sendOp } from './sendOp';
-import { byMember, groupCount, groupTo, sideGroups, starterWords, type SideGroup } from './groups';
+import { byMember, groupCount, groupTo, sideGroups, starterWords, topicAllows, type SideGroup } from './groups';
 import { useIsWide } from '@client/src/hooks/use-breakpoint';
 
 interface FoldSignal {
@@ -840,7 +840,7 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retire
       srcZone: cur.zone,
       srcProjectKey: cur.projectKey,
       srcHasProject: !!src?.project_key,
-      srcIsChat: !!src?.chat,
+      srcIsChat: Boolean(src?.chat || src?.outside || (src && !topicAllows(src, 'topic_move'))),
       targetKey: t.key,
       targetZone: zoneInfo.zone,
       targetProjectKey: zoneInfo.projectKey,
@@ -2628,7 +2628,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     const canDropIntoProject = (projectKey: string): boolean => {
       const d = dragDepsRef.current;
       const src: SnapshotTopic | null = dragSnap.topic;
-      if (!d.canMoveTopic || !src || src.kind !== 'topic' || src.chat) return false;
+      if (!d.canMoveTopic || !src || src.kind !== 'topic' || src.chat || src.outside || !topicAllows(src, 'topic_move')) return false;
       if ((src.project_key || null) === projectKey) return false;
       const grp: SideProject | undefined = d.groups.find((g: SideProject) => g.p.key === projectKey);
       if (!grp) return false;
@@ -2716,7 +2716,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                 saveTopicOrder(targetGrp.p.key, reorderKeys(nextKeys, src.key, targetTopic.key, edge));
               }
             }
-          } else if (targetZone.zone === 'loose' && src?.project_key && !src.chat && d.canMoveTopic) {
+          } else if (targetZone.zone === 'loose' && src?.project_key && !src.chat && !src.outside && topicAllows(src, 'topic_move') && d.canMoveTopic) {
             moveTopicToProject(d.qc, src, null);
           }
         }
@@ -2736,7 +2736,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
         const d = dragDepsRef.current;
         if (cur?.kind === 'topic' && d.canMoveTopic) {
           const src: SnapshotTopic | undefined = dragSnap.topic ?? d.topics.find((t: SnapshotTopic) => t.key === cur.key);
-          if (src && src.project_key && !src.chat) moveTopicToProject(d.qc, src, null);
+          if (src && src.project_key && !src.chat && !src.outside && topicAllows(src, 'topic_move')) moveTopicToProject(d.qc, src, null);
         }
         clear();
       },

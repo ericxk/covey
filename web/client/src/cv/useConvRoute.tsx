@@ -9,6 +9,7 @@ import { useSendOutbox } from './sendOp';
 import { addPending, getDraft, patchPending, setDraft, type PendingFile } from '@client/src/lib/conv-store';
 import { errorText } from './format';
 import { useSay, type ComposerHandle, type ComposerRoute, type KeyLike } from './Composer';
+import { isOutsideTopic } from './groups';
 import { localImage } from './attachments';
 import { quoteText, speaker, targetRoomForTopic, type RoomTurn } from './room';
 import type { FoldScope } from './foldMemory';
@@ -208,10 +209,10 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, o
   const mentionStoreRef = useRef<MentionLocalStore | null>(null);
   if (!mentionStoreRef.current) mentionStoreRef.current = createMentionLocalStore();
   const mentionStore: MentionLocalStore = mentionStoreRef.current;
-  /** 能点名：全部动态、纯管家（允许 @ 提及与协作）、普通话题的话题页（底栏未退让给上方问题卡）；负责人对话交给谁是定的 */
-  const canPick: boolean = room ? !fixedLead : mode === 'topic' && !butler && topic?.kind === 'topic' && !answering;
+  /** 能点名：全部动态、纯管家（允许 @ 提及与协作）、普通私聊/群话题的话题页（排除外部直答与底栏退让给上方问题卡）；负责人对话交给谁是定的 */
+  const canPick: boolean = room ? !fixedLead : mode === 'topic' && !butler && topic?.kind === 'topic' && !isOutsideTopic(topic) && !answering;
   /** 窗格具备点名能力（用于顶栏「成员」在退让态先自动切到「先聊别的」再插入） */
-  const canMentionInPane: boolean = canPick || (!room && mode === 'topic' && !butler && topic?.kind === 'topic');
+  const canMentionInPane: boolean = canPick || (!room && mode === 'topic' && !butler && topic?.kind === 'topic' && !isOutsideTopic(topic));
   const here: string | null = room ? null : topicKey;
   // 全部动态中若正文未手动 @ 成员且未挂引用，则按底栏当前选中的快捷目标对象构造路由计划
   const buildPlanInput = (
@@ -341,7 +342,7 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, o
   }, [canPick, paneActive, infoMap, summarizer, canSet, setIntegrator, stableDropKey, paneId]);
   useEffect(() => () => clearMentionEnv(paneId), [paneId]);
   const isDirectHere = (p: Plan): boolean => p.chip === '' && (!p.topicKey || p.topicKey === topicKey);
-  const routeSend = (raw: string, files: SayFile[], delivery?: SayDelivery, reuseImages: string[] = []): boolean => {
+  const routeSend = (raw: string, files: SayFile[], delivery?: SayDelivery, reuseImages: string[] = [], replyExternal = false): boolean => {
     // 正文里的胶囊记号发出去是纯文字 @T586、@管家：模型读得到谁做什么
     const value: string = plainMentions(raw);
     // 名单读最新的（planRef）：输入框发之前刚把编辑器里的字交出来（RichText flush → onText），这一帧的 picks 可能还是旧的
@@ -366,7 +367,7 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, o
     const directTargetJob: string | undefined = effectiveDelivery !== 'queue' && !isActivity && isDirectHere(curPlan) ? targetJobId : undefined;
     // 话题页没点人也没引用：和原来一样，就是对这个话题说
     if (!room && !cur.picks.length && !cur.quote) {
-      say(value, maxSeq, files, effectiveDelivery, directTargetJob, reuseImages);
+      say(value, maxSeq, files, effectiveDelivery, directTargetJob, reuseImages, replyExternal);
       return true;
     }
     // 纯管家页 @ 专项负责人/专项子话题走管家转达：正文保留 @对象 文字，但不带 to/integrator，确保后端落盘到纯管家会话并由管家转交

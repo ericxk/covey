@@ -1108,17 +1108,41 @@ test('托管 v2 二期范围覆盖：专项文案修正、候选严格过滤、o
   const topics = [
     { key: 't-normal', kind: 'topic', number: 2251, title: '普通私聊话题', project_key: 'p-live', updated_at: MON - 30, autonomy: 'inherit' },
     { key: 't-group', kind: 'topic', number: 2252, title: '群里话题', chat: { key: 'oc_1', name: '测试群' }, updated_at: MON - 20 },
-    { key: 't-outside', kind: 'topic', number: 2253, title: '外部直答', outside: { title: '外群' }, updated_at: MON - 10 },
+    { key: 't-outside-v95', kind: 'topic', number: 2253, title: '旧版外部直答', outside: { title: '外群' }, ops: ['seen', 'stop'], updated_at: MON - 10 },
+    {
+      key: 't-outside-sys',
+      kind: 'topic',
+      number: 2255,
+      title: 'v106 外部直答',
+      outside: { title: '外群', chat_type: 'group', can_reply_external: true },
+      ops: ['seen', 'say', 'topic_autonomy'],
+      effective_autonomy: { level: '', from: 'system', explicit: false, why: '直答话题不自动推进', project_id: '', words: '直答话题不自动推进' },
+      updated_at: MON - 8,
+    },
     { key: 't-sys', kind: 'topic', number: 2254, title: '私聊直答', effective_autonomy: { level: '', from: 'system', explicit: false, why: '直答话题不自动推进', project_id: '', words: '直答话题不自动推进' }, updated_at: MON - 5 },
     { key: 't-butler', kind: 'butler', title: '管家', updated_at: MON },
     { key: 't-lead', kind: 'lead', title: '负责人', project_key: 'p-live', updated_at: MON },
   ];
   assert.equal(S.isEligibleAutonomyTopic(topics[0]), true);
   assert.equal(S.isEligibleAutonomyTopic(topics[1]), false, '群话题不可单设');
-  assert.equal(S.isEligibleAutonomyTopic(topics[2]), false, '外部直答不可单设');
-  assert.equal(S.isEligibleAutonomyTopic(topics[3]), false, '系统排除（私聊直答/代答/已停用）不可单设');
-  assert.equal(S.isEligibleAutonomyTopic(topics[4]), false, '管家不可单设');
-  assert.equal(S.isEligibleAutonomyTopic(topics[5]), false, '负责人不可单设');
+  assert.equal(S.isEligibleAutonomyTopic(topics[2]), false, '旧版外部直答（ops 不含 topic_autonomy）不可单设');
+  assert.equal(S.isEligibleAutonomyTopic(topics[3]), false, 'v106 外部直答（系统标记 from=system）按系统规则排除');
+  assert.equal(S.isEligibleAutonomyTopic(topics[4]), false, '系统排除（私聊直答/代答/已停用）不可单设');
+  assert.equal(S.isEligibleAutonomyTopic(topics[5]), false, '管家不可单设');
+  assert.equal(S.isEligibleAutonomyTopic(topics[6]), false, '负责人不可单设');
+  assert.equal(
+    S.isEligibleAutonomyTopic({
+      key: 't-outside-open',
+      kind: 'topic',
+      number: 2256,
+      title: '放开托管的外部话题',
+      outside: { title: '私聊', chat_type: 'p2p', can_reply_external: true },
+      ops: ['seen', 'say', 'topic_autonomy'],
+      updated_at: MON - 4,
+    }),
+    true,
+    'ops 放开 topic_autonomy 且未被系统排除时按统一规则允许单设',
+  );
   assert.equal(S.isActiveAutonomyProject(projects[0]), true);
   assert.equal(S.isActiveAutonomyProject(projects[1]), false, '已做完专项不作为活跃候选');
   assert.equal(S.isActiveAutonomyProject(projects[2]), false, '已取消专项不可设');

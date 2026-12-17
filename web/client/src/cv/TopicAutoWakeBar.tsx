@@ -13,6 +13,7 @@ import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { newOpId, useWebOps } from '@client/src/hooks/use-workbench';
 import { putStopped, useStoppedBg } from './BgCommandBits';
 import { bgLogWords, bgMark, bgStatusWords, canStopBg, shortLogPath } from './bgWords';
+import { topicAllows } from './groups';
 import { putCancelled, useCancelled } from './LaterBits';
 import { canCancelRevisit, revisitMark } from './laterWords';
 import { useOutboxOp, type OpResult } from './sendOp';
@@ -71,10 +72,11 @@ function topicBgStatusWords(cmd: TopicBgCommand, now: number): string {
   return '已结束，等待继续';
 }
 
-const BgWakeDetailItem: React.FC<{ topicKey: string; cmd: TopicBgCommand; now: number }> = ({
+const BgWakeDetailItem: React.FC<{ topicKey: string; cmd: TopicBgCommand; now: number; allowStop: boolean }> = ({
   topicKey,
   cmd,
   now,
+  allowStop,
 }) => {
   const ops = useWebOps();
   const op = useOutboxOp();
@@ -83,7 +85,7 @@ const BgWakeDetailItem: React.FC<{ topicKey: string; cmd: TopicBgCommand; now: n
   const logLine: string = bgLogWords(cmd.log_activity, now);
   const logShort: string = shortLogPath(cmd.log_path);
   const hookLine: string = bgTimeoutHookLine(cmd, now);
-  const showStop: boolean = canStopBg(ops, cmd) && op.phase !== 'done';
+  const showStop: boolean = allowStop && canStopBg(ops, cmd) && op.phase !== 'done';
 
   return (
     <div className="twk-item" data-testid="twk-bg-item">
@@ -139,14 +141,15 @@ const BgWakeDetailItem: React.FC<{ topicKey: string; cmd: TopicBgCommand; now: n
   );
 };
 
-const RevisitWakeDetailItem: React.FC<{ topicKey: string; revisit: TopicRevisit; now: number }> = ({
+const RevisitWakeDetailItem: React.FC<{ topicKey: string; revisit: TopicRevisit; now: number; allowCancel: boolean }> = ({
   topicKey,
   revisit,
   now,
+  allowCancel,
 }) => {
   const ops = useWebOps();
   const op = useOutboxOp();
-  const canCancel: boolean = canCancelRevisit(ops, revisit) && op.phase !== 'done';
+  const canCancel: boolean = allowCancel && canCancelRevisit(ops, revisit) && op.phase !== 'done';
   const kindWord: string = revisit.check ? '条件回看' : '到点回来看';
   const scheduleLine: string = revisitScheduleLine(revisit, now);
   const goalText: string = revisitGoalText(revisit);
@@ -259,10 +262,12 @@ export const TopicAutoWakeBar: React.FC<{ topic: SnapshotTopic | undefined }> = 
 
   if (!topic || !state.active) return null;
 
+  const allowBgStop: boolean = topicAllows(topic, 'bg_stop');
+  const allowRevisitCancel: boolean = topicAllows(topic, 'revisit_cancel');
   const singleRevisit: TopicRevisit | null =
     state.totalCount === 1 && state.revisit ? state.revisit : null;
   const showQuickCancel: boolean =
-    desktop && Boolean(singleRevisit && canCancelRevisit(ops, singleRevisit) && quickOp.phase !== 'done');
+    desktop && Boolean(singleRevisit && allowRevisitCancel && canCancelRevisit(ops, singleRevisit) && quickOp.phase !== 'done');
 
   return (
     <div className="twk-dock" data-testid="topic-auto-wake-bar" data-wake-kind={state.primaryKind ?? undefined}>
@@ -322,10 +327,10 @@ export const TopicAutoWakeBar: React.FC<{ topic: SnapshotTopic | undefined }> = 
         <Fold open={open}>
           <div className="twk-panel" data-testid="twk-detail-panel">
             {state.bgCommands.map((cmd: TopicBgCommand) => (
-              <BgWakeDetailItem key={cmd.id} topicKey={topic.key} cmd={cmd} now={now} />
+              <BgWakeDetailItem key={cmd.id} topicKey={topic.key} cmd={cmd} now={now} allowStop={allowBgStop} />
             ))}
             {state.revisit ? (
-              <RevisitWakeDetailItem topicKey={topic.key} revisit={state.revisit} now={now} />
+              <RevisitWakeDetailItem topicKey={topic.key} revisit={state.revisit} now={now} allowCancel={allowRevisitCancel} />
             ) : null}
             {state.schedules.map((sched: TopicBoundSchedule) => (
               <ScheduleWakeDetailItem key={sched.id} schedule={sched} now={now} />

@@ -33,7 +33,7 @@ import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useLocation, useNavigate, type NavigateOptions, type To } from 'react-router-dom';
 import { useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
-import { isOutsideTopic } from './groups';
+import { isOutsideTopic, topicAllows } from './groups';
 import {
   activityHref,
   butlerActionFlags,
@@ -199,7 +199,7 @@ export const SplitPaneMoreMenu: React.FC<{
   const isPinnedNow: boolean = topic ? pinnedNow(topic, overlayOps) : false;
 
   const sessionTopic: SnapshotTopic | undefined = pane.target.kind === 'topic'
-    ? (isOutsideTopic(topic) ? undefined : topic)
+    ? (!isOutsideTopic(topic) || topicAllows(topic, 'say') ? topic : undefined)
     : pane.target.kind === 'project'
       ? lead
       : butlerTopic;
@@ -578,7 +578,7 @@ export const SplitPaneMoreMenu: React.FC<{
                       <span className="sp-more-tx">在飞书打开</span>
                     </a>
                   ) : null}
-                  {activeTopicActions ? (
+                  {activeTopicActions?.onInvite ? (
                     <button
                       type="button"
                       role="menuitem"
@@ -586,7 +586,7 @@ export const SplitPaneMoreMenu: React.FC<{
                       data-testid="split-more-invite"
                       onClick={() => {
                         close();
-                        activeTopicActions.onInvite();
+                        activeTopicActions.onInvite?.();
                       }}
                     >
                       <UserPlus className="sp-more-ic" aria-hidden="true" />

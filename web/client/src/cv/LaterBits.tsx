@@ -8,6 +8,7 @@ import { TopicBadge } from './RoleAvatar';
 import { useOutboxOp, type OpResult } from './sendOp';
 import { useTick } from './ui';
 import { canCancelRevisit, draftWords, revisitMark, revisitWords } from './laterWords';
+import { topicAllows } from './groups';
 import './webops.css';
 
 /* 页面上取消办好的定时回看（内存，这一页）：Covey 回执前已推了新数据，但页面的快照下一次取到才换；这之前不画它，免得“取消了”还挂着 */
@@ -30,7 +31,7 @@ export function useCancelled(): ReadonlySet<string> {
   );
 }
 
-type LaterTopic = Pick<SnapshotTopic, 'key' | 'revisit'>;
+type LaterTopic = Pick<SnapshotTopic, 'key' | 'revisit' | 'ops'>;
 
 const stillLater = (t: LaterTopic, gone: ReadonlySet<string>): boolean => !!t.revisit && !gone.has(revisitMark(t.key, t.revisit.set_at));
 
@@ -53,7 +54,7 @@ export const LaterLine: React.FC<{ t: LaterTopic }> = ({ t }) => {
     <span className="v34-later">
       <CalendarClock />
       <span className="v34-lt">{revisitWords(r, now)}</span>
-      {canCancelRevisit(ops, r) && op.phase !== 'done' ? (
+      {topicAllows(t, 'revisit_cancel') && canCancelRevisit(ops, r) && op.phase !== 'done' ? (
         <button type="button" className="btn sm txt v34-cancel" disabled={op.busy} title="不让 Covey 到点自动回看这个话题"
           onClick={() => {
             void op.run({ op_id: newOpId(), kind: 'revisit_cancel', topic_key: t.key, payload: { set_at: r.set_at } }).then((res: OpResult) => {

@@ -105,6 +105,7 @@ export interface Pending {
   rawText?: string;
   files?: PendingFile[];
   reuseImages?: string[];
+  replyExternal?: boolean;
   awaitingConfirm?: boolean;
   /** phase 为 failed 时：true 是 Covey 收到后明确拒收（回执 failed），否则是请求没到网页服务 */
   rejected?: boolean;
@@ -138,6 +139,7 @@ export type PendingIntent =
       rawText?: string;
       files?: PendingFile[];
       reuseImages?: string[];
+      replyExternal?: boolean;
     }
   | { type: 'stop'; targetJobId?: string; room?: boolean }
   | {
@@ -650,6 +652,7 @@ export function buildIntentFromOutbox(
         : undefined;
       const targetRoom: string | undefined = typeof p.target_room === 'string' && p.target_room.trim() ? p.target_room.trim() : undefined;
       const fromActivity: boolean = p.from_activity === true;
+      const replyExternal: boolean = p.reply_external === true;
       const rawRound: unknown = ctx?.topic ? (ctx.topic as { round?: unknown }).round : undefined;
       const baseRound: number | undefined = typeof rawRound === 'number' && Number.isFinite(rawRound) ? rawRound : undefined;
       return {
@@ -668,6 +671,7 @@ export function buildIntentFromOutbox(
         ...(quote ? { quote } : {}),
         ...(ctx?.files?.length ? { files: ctx.files } : {}),
         ...(reuseImages.length ? { reuseImages } : {}),
+        ...(replyExternal ? { replyExternal: true } : {}),
       };
     }
     case 'stop': {
@@ -812,6 +816,7 @@ export function toOutboxRequest(op: PendingOp): OutboxRequest {
         ...(it.integrator ? { integrator: it.integrator } : {}),
         ...(it.quote ? { quote: { ...it.quote } } : {}),
         ...(it.reuseImages?.length ? { reuse_images: it.reuseImages } : {}),
+        ...(it.replyExternal ? { reply_external: true } : {}),
       };
       break;
     case 'stop':
@@ -931,12 +936,12 @@ function applyTopicIntent<T extends SnapshotTopic>(topic: T, op: PendingOp): T {
     return { ...topic, title: intent.title, title_custom: true };
   }
   if (intent.type === 'topic_move') {
-    if (topic.kind !== 'topic' || topic.chat) return topic;
+    if (topic.kind !== 'topic' || topic.chat || topic.outside) return topic;
     if ((topic.project_key || null) === intent.projectKey) return topic;
     return { ...topic, project_key: intent.projectKey };
   }
   if (intent.type === 'topic_autonomy') {
-    if (topic.kind !== 'topic' || topic.chat || topic.outside) return topic;
+    if (topic.kind !== 'topic' || topic.chat || topic.effective_autonomy?.from === 'system') return topic;
     if ((topic.autonomy ?? 'inherit') === intent.mode) return topic;
     const pid: string = topic.effective_autonomy?.project_id ?? topic.project_key ?? '';
     const eff: EffectiveAutonomy | undefined = intent.mode === 'manual'
@@ -1579,6 +1584,7 @@ export function opToPending(op: PendingOp): Pending {
     ...(intent?.rawText ? { rawText: intent.rawText } : {}),
     ...(intent?.files?.length ? { files: intent.files } : {}),
     ...(intent?.reuseImages?.length ? { reuseImages: intent.reuseImages } : {}),
+    ...(intent?.replyExternal ? { replyExternal: true } : {}),
     ...(op.phase === 'awaiting_confirm' ? { awaitingConfirm: true } : {}),
   };
 }

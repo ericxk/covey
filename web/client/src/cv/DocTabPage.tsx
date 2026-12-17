@@ -74,7 +74,7 @@ const DocTabPage: React.FC = () => {
     : Boolean(topic && !topicAllows(topic, 'say'));
   const noteReadOnly: boolean = route.scope === 'project'
     ? isProjectNoteEnded(project)
-    : isLeftGroup(topic);
+    : isLeftGroup(topic) || Boolean(topic && !topicAllows(topic, 'note_op'));
 
   const handleDockToRail = (): void => {
     setGlobalNoteRailOpen(true, {

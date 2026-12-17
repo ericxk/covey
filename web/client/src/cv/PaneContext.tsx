@@ -133,7 +133,7 @@ export interface TopicPaneActions {
   drawerCount: string;
   headActionLabel: string | null;
   openDrawer: () => void;
-  onInvite: () => void;
+  onInvite?: () => void;
   runHeadAction: (() => void) | null;
   noteOpen?: boolean;
   noteUnsentCount?: number;

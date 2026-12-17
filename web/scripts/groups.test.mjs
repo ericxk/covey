@@ -83,4 +83,20 @@ test('外部直答话题识别、来源标题与受控只读文案', () => {
   assert.equal(topicAllows(outsideRunning, 'say'), false);
   assert.equal(topicAllows(outsideRunning, 'topic_rename'), false);
   assert.equal(topicAllows(outsideRunning, 'topic_move'), false);
+
+  const outsideV106 = topic('ext3', 90, 'done', {
+    outside: { title: '客户对接群', chat_type: 'group', can_reply_external: true },
+    ops: [
+      'topic_fetch', 'seen', 'steps_fetch', 'artifact_fetch', 'stop',
+      'say', 'answer', 'switch', 'recover', 'queue_edit', 'topic_pin',
+      'topic_rename', 'topic_autonomy', 'note_op', 'share_doc',
+      'revisit_cancel', 'bg_stop', 'owner_send_act', 'browser_op',
+    ],
+  });
+  assert.equal(isOutsideTopic(outsideV106), true);
+  assert.equal(outsideTopicTitle(outsideV106), '客户对接群');
+  for (const kind of ['say', 'answer', 'switch', 'recover', 'queue_edit', 'topic_pin', 'topic_rename', 'topic_autonomy', 'note_op', 'share_doc', 'revisit_cancel', 'bg_stop', 'owner_send_act', 'browser_op']) {
+    assert.equal(topicAllows(outsideV106, kind), true, `v106 外部直答话题放开 ${kind}`);
+  }
+  assert.equal(topicAllows(outsideV106, 'topic_move'), false, 'v106 外部直答话题仍禁止 topic_move');
 });

@@ -8,6 +8,7 @@ import { TopicBadge } from './RoleAvatar';
 import { useOutboxOp, type OpResult } from './sendOp';
 import { useTick } from './ui';
 import { bgLogWords, bgMark, bgStatusWords, canStopBg, shortLogPath } from './bgWords';
+import { topicAllows } from './groups';
 import './webops.css';
 
 /* 网页上刚停掉的长命令（内存）：Covey 回执前已带新快照回来，但缓存落定前先隐藏，避免“已停掉”还挂着 */
@@ -29,7 +30,7 @@ export function useStoppedBg(): ReadonlySet<string> {
   );
 }
 
-type BgTopic = Pick<SnapshotTopic, 'key' | 'bg_commands'>;
+type BgTopic = Pick<SnapshotTopic, 'key' | 'bg_commands' | 'ops'>;
 
 export const visibleBg = (t: BgTopic, gone: ReadonlySet<string>): TopicBgCommand[] =>
   (t.bg_commands ?? []).filter((c: TopicBgCommand) => !gone.has(bgMark(t.key, c.id)));
@@ -40,14 +41,14 @@ export function useHasBgCommands(t: BgTopic | undefined): boolean {
   return Boolean(t && visibleBg(t, gone).length > 0);
 }
 
-const BgCommandRow: React.FC<{ topicKey: string; cmd: TopicBgCommand; now: number; compact?: boolean }> = ({ topicKey, cmd, now, compact }) => {
+const BgCommandRow: React.FC<{ topicKey: string; cmd: TopicBgCommand; now: number; compact?: boolean; allowStop: boolean }> = ({ topicKey, cmd, now, compact, allowStop }) => {
   const ops = useWebOps();
   const op = useOutboxOp();
   const title: string = cmd.label || cmd.id;
   const status: string = bgStatusWords(cmd, now);
   const logText: string = bgLogWords(cmd.log_activity, now);
   const logShort: string = shortLogPath(cmd.log_path);
-  const showStop: boolean = canStopBg(ops, cmd) && op.phase !== 'done';
+  const showStop: boolean = allowStop && canStopBg(ops, cmd) && op.phase !== 'done';
 
   return (
     <div className={`bg-row${compact ? ' compact' : ''}`}>
@@ -92,10 +93,11 @@ export const BgCommandList: React.FC<{ t: BgTopic; compact?: boolean }> = ({ t, 
   const gone: ReadonlySet<string> = useStoppedBg();
   const rows: TopicBgCommand[] = visibleBg(t, gone);
   if (!rows.length) return null;
+  const allowStop: boolean = topicAllows(t, 'bg_stop');
   return (
     <div className="bg-list" aria-label="在跑的长命令">
       {rows.map((cmd: TopicBgCommand) => (
-        <BgCommandRow key={cmd.id} topicKey={t.key} cmd={cmd} now={now} compact={compact} />
+        <BgCommandRow key={cmd.id} topicKey={t.key} cmd={cmd} now={now} compact={compact} allowStop={allowStop} />
       ))}
     </div>
   );

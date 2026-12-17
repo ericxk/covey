@@ -32,6 +32,8 @@ import { useComposerFiles } from './ComposerFiles';
 import { useComposerKeys } from './useComposerKeys';
 import { Sheet } from './m/Sheet';
 import { usePaneFocused } from './PaneContext';
+import { OutsideReplyBar } from './OutsideReplyBar';
+import { buildSayReplyExternal, outsideReplyCopy, outsideReplyPlaceholder, type OutsideTargetMeta } from './outsideReply';
 
 /** 手机输入底座顶部预留的轻量状态槽（用于展示负责人待切换等与配置栏关联的单行状态条） */
 export const MobileConfigNoticeSlotCtx = createContext<HTMLDivElement | null>(null);
@@ -51,10 +53,10 @@ const RICH_PREF = 'composer_rich';
 /** 浏览器支持 CSS field-sizing（文本框随内容长高，不用每个按键量一遍整页） */
 const fieldSizing: boolean = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('field-sizing', 'content');
 
-/** 对话题说一句（发件箱 say）：先进“刚发出”的气泡，结果跟着发件行走。输入框和「继续」这类按钮共用。v20：可带附件（已传完的）；v71：可带 delivery=queue 排到下一轮、reuseImages 复用历史图；发补充时可附带 targetJobId 校验原轮次仍在运行 */
-export function useSay(topicKey: string): (text: string, baseSeq: number, files?: SayFile[], delivery?: SayDelivery, targetJobId?: string, reuseImages?: string[]) => void {
+/** 对话题说一句（发件箱 say）：先进“刚发出”的气泡，结果跟着发件行走。输入框和「继续」这类按钮共用。v20：可带附件（已传完的）；v71：可带 delivery=queue 排到下一轮、reuseImages 复用历史图；v106：外部直答话题可带 replyExternal 同步发回原会话；发补充时可附带 targetJobId 校验原轮次仍在运行 */
+export function useSay(topicKey: string): (text: string, baseSeq: number, files?: SayFile[], delivery?: SayDelivery, targetJobId?: string, reuseImages?: string[], replyExternal?: boolean) => void {
   const send = useSendOutbox();
-  return (text: string, baseSeq: number, files: SayFile[] = [], delivery?: SayDelivery, targetJobId?: string, reuseImages: string[] = []): void => {
+  return (text: string, baseSeq: number, files: SayFile[] = [], delivery?: SayDelivery, targetJobId?: string, reuseImages: string[] = [], replyExternal = false): void => {
     const value: string = text.trim();
     if (!value && !files.length && !reuseImages.length) return;
     const id: string = newOpId();
@@ -69,6 +71,7 @@ export function useSay(topicKey: string): (text: string, baseSeq: number, files?
     const target: string = delivery === 'queue' ? '' : (targetJobId ?? '').trim();
     const payload: SayPayload = {
       text: value,
+      ...buildSayReplyExternal(replyExternal),
       ...(files.length ? { files } : {}),
       ...(reuseImages.length ? { reuse_images: reuseImages } : {}),
       ...(delivery === 'queue' ? { delivery: 'queue' } : {}),
@@ -90,6 +93,7 @@ export function useSay(topicKey: string): (text: string, baseSeq: number, files?
         ...(delivery === 'queue' ? { delivery: 'queue' } : {}),
         ...(shown.length ? { files: shown } : {}),
         ...(reuseImages.length ? { reuseImages } : {}),
+        ...(replyExternal ? { replyExternal: true } : {}),
       },
       topicKey,
       false,
@@ -131,7 +135,7 @@ export interface ComposerRoute {
   /** 右侧并排写作态：@ 候选列表放在编辑区下方、底栏上方，避免把编辑区正文往下挤 */
   sidePicks?: React.ReactNode;
   keys?: (e: KeyLike) => boolean;
-  send: (text: string, files: SayFile[], delivery?: SayDelivery, reuseImages?: string[]) => boolean;
+  send: (text: string, files: SayFile[], delivery?: SayDelivery, reuseImages?: string[], replyExternal?: boolean) => boolean;
   /** 光标前正在打 @（查询词和位置）或不在打（null）：@ 候选跟着它；组字（中文输入法）时不会给 */
   onTrigger?: (t: Trigger | null) => void;
   /** 底栏左侧的小胶囊（由谁汇总）；手机放输入框上方一行 */
@@ -216,7 +220,14 @@ export const Composer: React.FC<{
   onToggleSideWriting?: () => void;
   /** 显式收回底部输入框（点击放大或顶栏「收到底部」时调用） */
   onCloseSideWriting?: () => void;
-}> = ({ topicKey, maxSeq, placeholder: givenPlaceholder, hint: givenHint, onStop, stopping = false, stopLabel, stopTitle, stopIdleTitle, extra, config, value, onValue, onSubmit, canSubmit: givenCan, canSubmitFor, wordsFor, sendLabel: baseLabel = '发送', inputRef, launch, route, launchOnly = false, queueSend = false, queueDelivery = false, queueAction = false, autoQueue = false, steerOnSend = false, targetJobId, mobileModelLabel, mobileModelTo, onStopAndRecall, canStopAndRecall = false, onUpArrowRecall, escArmed = false, sideWriting = false, sideWritingVisible = false, sideWritingBlockedReason = '', onToggleSideWriting, onCloseSideWriting }) => {
+  /** v106：外部直答话题「同时发回原会话」开关控制（普通话题不传） */
+  outsideReply?: {
+    target: OutsideTargetMeta;
+    enabled: boolean;
+    onToggle: (next: boolean) => void;
+    onReset: () => void;
+  } | null;
+}> = ({ topicKey, maxSeq, placeholder: givenPlaceholder, hint: givenHint, onStop, stopping = false, stopLabel, stopTitle, stopIdleTitle, extra, config, value, onValue, onSubmit, canSubmit: givenCan, canSubmitFor, wordsFor, sendLabel: baseLabel = '发送', inputRef, launch, route, launchOnly = false, queueSend = false, queueDelivery = false, queueAction = false, autoQueue = false, steerOnSend = false, targetJobId, mobileModelLabel, mobileModelTo, onStopAndRecall, canStopAndRecall = false, onUpArrowRecall, escArmed = false, sideWriting = false, sideWritingVisible = false, sideWritingBlockedReason = '', onToggleSideWriting, onCloseSideWriting, outsideReply = null }) => {
   // 草稿在 lib/composerStore.ts，按话题订阅：打字只有输入框自己（和读它的问题面板）重画
   const draft: string = useDraft(topicKey);
   const text: string = value ?? draft;
@@ -444,7 +455,17 @@ export const Composer: React.FC<{
   useImperativeHandle(inputRef, () => ({ focus, clear: clearInput, setValue: setInputValue, insert, insertAtCursor, mention }));
   const box: LaunchBox | null = launch && !onSubmit ? launch : null;
   const fresh: boolean = !!box && (launchOnly || box.mode === 'new');
-  const placeholder: string = fresh ? (launchOnly && basePlaceholder ? basePlaceholder : '写下要开的新话题：要做什么') : basePlaceholder;
+  const showOutsideReply: boolean = Boolean(outsideReply && !fresh && !onSubmit);
+  const extReplyOn: boolean = Boolean(showOutsideReply && outsideReply?.enabled);
+  const extCopy = extReplyOn && outsideReply ? outsideReplyCopy(outsideReply.target) : null;
+  const rawPlaceholder: string = fresh ? (launchOnly && basePlaceholder ? basePlaceholder : '写下要开的新话题：要做什么') : basePlaceholder;
+  const placeholder: string = showOutsideReply && outsideReply
+    ? outsideReplyPlaceholder(outsideReply.target, extReplyOn, {
+        running: Boolean(onStop),
+        desktop,
+        fallback: rawPlaceholder,
+      })
+    : rawPlaceholder;
   const sendLabel: string = fresh ? '开始任务' : baseLabel;
   const noFiles = '';
   const { drag, pick, addFiles, onPaste: onFilePaste, dropProps, chips, fileInput } = useComposerFiles({ att, noFiles });
@@ -659,6 +680,7 @@ export const Composer: React.FC<{
     clearInput();
     att.clear();
     setBig(false);
+    if (extReplyOn) outsideReply?.onReset();
   };
   const submit = (requested?: SayDelivery): void => {
     const delivery: SayDelivery | undefined = resolveSayDelivery({
@@ -703,10 +725,10 @@ export const Composer: React.FC<{
         toast.message(route.blocked);
         return;
       }
-      if (route.send(text, att.files, delivery, att.reuseImages)) done();
+      if (route.send(text, att.files, delivery, att.reuseImages, extReplyOn)) done();
       return;
     }
-    say(text, maxSeq, att.files, delivery, stopping ? '' : targetJobId, att.reuseImages);
+    say(text, maxSeq, att.files, delivery, stopping ? '' : targetJobId, att.reuseImages, extReplyOn);
     done();
   };
   const modQueue: boolean = queueSend && queueDelivery && !fresh && !onSubmit;
@@ -910,11 +932,15 @@ export const Composer: React.FC<{
             ? '正在生成，发送将补充到当前轮'
             : '正在生成，可随时停止当前轮';
     const mobileSendTitle: string = route?.blocked
-      || (sendMode.sendActionKind === 'queue'
-        ? `${route?.title ? `${route.title}：` : ''}${queueReason}`
-        : sendMode.sendActionKind === 'steer'
-          ? '补充到当前轮'
-          : (route?.title || sendLabel));
+      || (extCopy
+        ? (sendMode.sendActionKind === 'queue'
+          ? `${extCopy.sendTitle}（${queueReason}）`
+          : extCopy.sendTitle)
+        : sendMode.sendActionKind === 'queue'
+          ? `${route?.title ? `${route.title}：` : ''}${queueReason}`
+          : sendMode.sendActionKind === 'steer'
+            ? '补充到当前轮'
+            : (route?.title || sendLabel));
     const handleMobileConfigTap = (e: React.MouseEvent<HTMLDivElement>): void => {
       const target = e.target as HTMLElement | null;
       if (!target || target.closest('button, a, .cfg-pop, .cfg-scrim')) return;
@@ -956,11 +982,20 @@ export const Composer: React.FC<{
             </button>
           </div>
         ) : null}
+        {showOutsideReply && outsideReply ? (
+          <OutsideReplyBar
+            target={outsideReply.target}
+            enabled={outsideReply.enabled}
+            onToggle={outsideReply.onToggle}
+            mobile
+          />
+        ) : null}
         <div
-          className={`mcomp${drag ? ' drag' : ''}`}
+          className={`mcomp${drag ? ' drag' : ''}${extReplyOn ? ' is-ext-reply' : ''}`}
           data-testid="mobile-composer"
           data-running={onStop ? '1' : '0'}
           data-steer={autoQueue ? '0' : '1'}
+          data-ext-reply={extReplyOn ? '1' : '0'}
           {...dropProps}
         >
           {fileInput}
@@ -1075,7 +1110,7 @@ export const Composer: React.FC<{
                   className={`comp-action send${sendable ? ' is-active' : ''}${sendMode.sendAsQueue ? ' is-queue' : ''}`}
                   onClick={() => submit(sendMode.sendAsQueue ? 'queue' : 'steer')}
                   disabled={!sendable}
-                  aria-label={sendMode.sendAsQueue ? '排到下一轮' : sendLabel}
+                  aria-label={sendMode.sendAsQueue ? '排到下一轮' : (extCopy?.sendAriaLabel ?? sendLabel)}
                   title={mobileSendTitle}
                   data-testid={sendMode.sendAsQueue ? 'composer-queue-send' : 'composer-send-btn'}
                   style={{ border: 0 }}
@@ -1209,10 +1244,10 @@ export const Composer: React.FC<{
   const showDesktopQueueBtn: boolean = desktop && sendMode.showQueueBtn;
   const showDesktopStopRecall: boolean = sendMode.showStopRecall;
   const desktopSendActionTitle: string = sendMode.sendActionKind === 'queue'
-    ? queueReason
+    ? (extCopy ? `${extCopy.sendTitle}（${queueReason}）` : queueReason)
     : sendMode.sendActionKind === 'steer'
-      ? '补充到当前轮'
-      : sendLabel;
+      ? (extCopy ? `${extCopy.sendTitle}（补充到当前轮）` : '补充到当前轮')
+      : (extCopy?.sendTitle ?? sendLabel);
   const desktopSendKeySuffix: string = sendOnEnter ? `（${SEND_KEY}）` : modSend ? `（${QUEUE_KEY}）` : '';
   const desktopSendTitle: string = route?.blocked
     || `${route?.title ? `${route.title}${sendMode.sendActionKind === 'normal' ? '' : '：'}` : ''}${route?.title && sendMode.sendActionKind === 'normal' ? '' : desktopSendActionTitle}${desktopSendKeySuffix}`;
@@ -1224,7 +1259,7 @@ export const Composer: React.FC<{
   return (
     <div className={`d-comp-dock${sideMode ? ' is-side' : ''}`} data-testid="desktop-composer-dock" data-side-writing={sideMode ? '1' : '0'}>
       {box && fresh && !launchOnly && box.open ? <LaunchPanel box={box} /> : null}
-      <div className={`composer${big ? ' big' : ''}${sideMode ? ' is-side' : ''}${drag ? ' drag' : ''}${onStop ? ' is-running' : ''}${hasDraft ? ' has-draft' : ''}`} {...dropProps}>
+      <div className={`composer${big ? ' big' : ''}${sideMode ? ' is-side' : ''}${drag ? ' drag' : ''}${onStop ? ' is-running' : ''}${hasDraft ? ' has-draft' : ''}${extReplyOn ? ' is-ext-reply' : ''}`} data-ext-reply={extReplyOn ? '1' : '0'} {...dropProps}>
         {fileInput}
         {sideMode ? (
           <div className="cp-side-hd" data-testid="side-composer-head">
@@ -1244,6 +1279,13 @@ export const Composer: React.FC<{
               <span className="short">收到底部</span>
             </button>
           </div>
+        ) : null}
+        {showOutsideReply && outsideReply ? (
+          <OutsideReplyBar
+            target={outsideReply.target}
+            enabled={outsideReply.enabled}
+            onToggle={outsideReply.onToggle}
+          />
         ) : null}
         {box && !launchOnly ? <LaunchLine box={box} /> : null}
         {box && fresh && !launchOnly ? <LaunchNote box={box} /> : null}
@@ -1305,7 +1347,7 @@ export const Composer: React.FC<{
                 className={`send${sendMode.sendAsQueue ? ' is-queue' : ''}`}
                 onClick={() => submit(sendMode.sendAsQueue ? 'queue' : 'steer')}
                 disabled={!sendable}
-                aria-label={sendMode.sendAsQueue ? '加入排队' : sendLabel}
+                aria-label={sendMode.sendAsQueue ? '加入排队' : (extCopy?.sendAriaLabel ?? sendLabel)}
                 title={desktopSendTitle}
                 data-testid={sendMode.sendAsQueue ? 'composer-queue-send' : 'composer-send-btn'}
                 style={{ border: 0 }}

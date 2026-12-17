@@ -20,6 +20,7 @@ import { openSwitch } from './switchOpen';
 import { afterSend } from '@client/src/lib/idle';
 import { ageMs, dateDividerLabel, dayKey, errorText, loadErrorText } from './format';
 import { byMember, starterWords, topicAllows } from './groups';
+import { canUseOutsideReply, nextReplyExternalOnTopicChange, outsideTargetMeta } from './outsideReply';
 import { Dot, useTick } from './ui';
 import type { LaunchBox } from './launch';
 import { Composer, type ComposerHandle } from './Composer';
@@ -354,6 +355,7 @@ export const Conversation: React.FC<{
   const [forwardKey, setForwardKey] = useState<string | null>(null);
   const [queueEditing, setQueueEditing] = useState<boolean>(false);
   const [escArmed, setEscArmed] = useState<boolean>(false);
+  const [replyExtState, setReplyExtState] = useState<{ topicKey: string; enabled: boolean }>({ topicKey, enabled: false });
   const escLastRef = useRef<number>(0);
   const escTimerRef = useRef<number>(0);
   const lastStoppedJobIdRef = useRef<string>('');
@@ -373,6 +375,10 @@ export const Conversation: React.FC<{
     setForwardKey(null);
     setQueueEditing(false);
     setEscArmed(false);
+    setReplyExtState((cur) => ({
+      topicKey,
+      enabled: nextReplyExternalOnTopicChange(cur.topicKey, topicKey, cur.enabled),
+    }));
     escLastRef.current = 0;
     lastStoppedJobIdRef.current = '';
     pendingComposerTaskRef.current = null;
@@ -510,6 +516,12 @@ export const Conversation: React.FC<{
   paneFocusedRef.current = paneFocused;
   const paneActiveRef = useRef<boolean>(paneActive);
   paneActiveRef.current = paneActive;
+  // 切走保活页签（KeepAlive 失活）时自动复位外发开关，避免切回旧话题误发原会话
+  useEffect(() => {
+    if (!paneActive) {
+      setReplyExtState((cur) => (cur.enabled ? { topicKey, enabled: false } : cur));
+    }
+  }, [paneActive, topicKey]);
   const paneRoot = usePaneRootRef();
   const seenSig: string = topic ? seenToken(topic) : '';
   const topicUnread: boolean = Boolean(topicView?.unreadResult);
@@ -601,7 +613,8 @@ export const Conversation: React.FC<{
 
   // 有题在等时由上方问题卡内直接作答，底栏退让成轻条（点“先聊别的”才恢复底栏按独立消息发）
   const asking = question && isOpenQuestion(question) ? question : null;
-  const answering: boolean = !readonly && !butler && !!asking && asking.questions.length > 0 && !form.locked;
+  const askReadOnly: boolean = Boolean(readonly) || !topicAllows(topic, 'answer');
+  const answering: boolean = !askReadOnly && !butler && !!asking && asking.questions.length > 0 && !form.locked;
   const [chatAsideToken, setChatAsideToken] = useState<string>('');
   const [questionFolded, setQuestionFolded] = useState<boolean>(false);
   const askingToken: string = asking?.token ?? '';
@@ -731,7 +744,7 @@ export const Conversation: React.FC<{
     }
     task();
   }, []);
-  const canAttachQuestion: boolean = questionAttachmentsSupported(webContract) && !readonly;
+  const canAttachQuestion: boolean = questionAttachmentsSupported(webContract) && !askReadOnly;
   const waiting: boolean = !!asking || Boolean(topicView?.waiting);
   const { stop: rawStop, stopping, stopLabel, stopTitle } = useConvStop({ topicKey, room, turns: ownTurns, running: stoppable || readonlyStoppable, outbox: ownOutbox, topic, targetJobId: liveJobId });
   // 正在停掉当前轮时立即剥离旧 target_job_id，防止随后发出的补充撞上已结束任务报红字；纯管家页同样支持精确补充
@@ -1210,7 +1223,7 @@ export const Conversation: React.FC<{
   const canQueueAction: boolean = canQueueSend && running && !stopping && !autoQueue;
   const steerOnSend: boolean = !readonly && !isActivityRoom && running && !stopping && !autoQueue && !answering && !(waiting && !isLeadTopic(topic)) && routeCanQueue;
   const queueBubbleOn: boolean = showQueuedBubbles && (effectiveQueueDelivery || autoQueue || queuedNow || queuedJobs.length > 0);
-  const canEditQueue: boolean = !readonly && topicAllows(topic, 'say') && canDo(webOps, 'queue_edit');
+  const canEditQueue: boolean = !readonly && topicAllows(topic, 'say') && topicAllows(topic, 'queue_edit') && canDo(webOps, 'queue_edit');
   const canStopAndRecall: boolean = running && !stopping && !readonly && !isActivityRoom && !answering
     && Boolean(extractRecallFromRound(ownTurns, topicKey, liveJobId, getPending(topicKey)));
   const copyQueuedToComposer = (text: string): void => {
@@ -1340,6 +1353,7 @@ export const Conversation: React.FC<{
         ...(plan.delivery === 'queue' ? { delivery: 'queue' } : {}),
         ...(shown.length ? { files: shown } : {}),
         ...(plan.reuseImages.length ? { reuseImages: plan.reuseImages } : {}),
+        ...(plan.replyExternal ? { replyExternal: true } : {}),
       },
       plan.targetTopicKey,
       plan.room,
@@ -1818,8 +1832,8 @@ export const Conversation: React.FC<{
             );
           })}
           {question && (hold || (!!data && !isPlaceholderData)) ? (
-            <div data-question-anchor="1" ref={askEl} className={readonly ? 'q-ro' : undefined} aria-disabled={readonly ? true : undefined} style={hold ? { visibility: 'hidden' } : undefined}>
-              <QuestionSlot topicKey={topicKey} form={form} canAttach={canAttachQuestion} onSubmitted={stableQuestionSubmitted} onFoldChange={setQuestionFolded} readonly={!!readonly} sourceTopic={questionSourceTopic} onJumpToSource={stableJumpToQuestionSource} expandSignal={questionExpandSignal} onExpanded={stableScrollToQuestion} />
+            <div data-question-anchor="1" ref={askEl} className={askReadOnly ? 'q-ro' : undefined} aria-disabled={askReadOnly ? true : undefined} style={hold ? { visibility: 'hidden' } : undefined}>
+              <QuestionSlot topicKey={topicKey} form={form} canAttach={canAttachQuestion} onSubmitted={stableQuestionSubmitted} onFoldChange={setQuestionFolded} readonly={askReadOnly} sourceTopic={questionSourceTopic} onJumpToSource={stableJumpToQuestionSource} expandSignal={questionExpandSignal} onExpanded={stableScrollToQuestion} />
             </div>
           ) : null}
           <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} hasCustomEmpty={Boolean(empty || asking || (askMounted && !hold && Boolean(question && (isAutoSettledQuestion(question) || question.restorable))))} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} topicRunning={running || Boolean(topicView?.doing)} openQuestionToken={askingToken} onResend={readonly ? undefined : resendPendingAsNew} canResendFor={readonly ? undefined : canResendPending} resendLabelFor={readonly ? undefined : resendLabelFor} onRestore={readonly ? undefined : restorePendingToComposer} canRestoreFor={readonly ? undefined : canRestorePending} fixFor={failFixOf} onFix={runFailFix} />
@@ -2005,6 +2019,20 @@ export const Conversation: React.FC<{
                 else if (sideGate.allowed) setSideComposerOpen(true);
               }}
               onCloseSideWriting={closeSideComposer}
+              outsideReply={
+                !readonly && mode === 'topic' && !room && !butler && canUseOutsideReply(topic)
+                  ? (() => {
+                      const target = outsideTargetMeta(topic);
+                      if (!target) return null;
+                      return {
+                        target,
+                        enabled: nextReplyExternalOnTopicChange(replyExtState.topicKey, topicKey, replyExtState.enabled),
+                        onToggle: (next: boolean) => setReplyExtState({ topicKey, enabled: next }),
+                        onReset: () => setReplyExtState({ topicKey, enabled: false }),
+                      };
+                    })()
+                  : null
+              }
               extra={extra !== undefined ? extra : topic?.context && !topic.session ? <ContextMeter used={topic.context.used} limit={ctxLimitOk(topic.context) ? topic.context.limit : 0} /> : undefined}
             />}
           </>
@@ -2019,6 +2047,7 @@ export const Conversation: React.FC<{
             subtitle={shareData.subtitle}
             allRounds={shareData.allRounds}
             initialRoundKey={shareData.shareRound.key}
+            canExportDoc={topicAllows(topic, 'share_doc')}
             onClose={() => setShareKey(null)}
           />
         </Suspense>

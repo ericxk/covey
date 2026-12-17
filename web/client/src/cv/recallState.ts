@@ -475,6 +475,7 @@ export interface ResendPlan {
   payload: SayPayload;
   files: SayFile[];
   reuseImages: string[];
+  replyExternal?: boolean;
   to?: string[];
   integrator?: string;
   quote?: SayQuote;
@@ -520,8 +521,10 @@ export function buildResendPlan(
 
   const targetRoom: string | undefined = p.targetRoom?.trim() || undefined;
   const fromActivity: boolean = p.fromActivity === true;
+  const replyExternal: boolean = p.replyExternal === true;
   const payload: SayPayload = {
     text,
+    ...(replyExternal ? { reply_external: true } : {}),
     ...(room ? { room: true } : {}),
     ...(targetRoom ? { target_room: targetRoom } : {}),
     ...(fromActivity ? { from_activity: true } : {}),
@@ -543,6 +546,7 @@ export function buildResendPlan(
     payload,
     files,
     reuseImages,
+    ...(replyExternal ? { replyExternal: true } : {}),
     ...(to?.length ? { to } : {}),
     ...(integrator ? { integrator } : {}),
     ...(quote ? { quote } : {}),

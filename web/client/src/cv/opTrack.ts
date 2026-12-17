@@ -546,7 +546,7 @@ export function optimisticTopic(body: Pick<OutboxRequest, 'kind'> & Partial<Pick
   }
   if (body.kind === 'topic_move') {
     const p: Record<string, unknown> = (body.payload ?? {}) as Record<string, unknown>;
-    if (t.kind !== 'topic' || t.chat) return null;
+    if (t.kind !== 'topic' || t.chat || t.outside) return null;
     const raw: unknown = p.project_key;
     const nextKey: string | null = typeof raw === 'string' && raw ? raw : null;
     if ((t.project_key || null) === nextKey) return null;
@@ -554,7 +554,7 @@ export function optimisticTopic(body: Pick<OutboxRequest, 'kind'> & Partial<Pick
   }
   if (body.kind === 'topic_autonomy') {
     const mode: unknown = (body.payload ?? {}).mode;
-    if (t.kind !== 'topic' || t.chat || t.outside || typeof mode !== 'string' || !(AUTONOMY_OVERRIDE_MODES as readonly string[]).includes(mode)) return null;
+    if (t.kind !== 'topic' || t.chat || t.effective_autonomy?.from === 'system' || typeof mode !== 'string' || !(AUTONOMY_OVERRIDE_MODES as readonly string[]).includes(mode)) return null;
     if ((t.autonomy ?? 'inherit') === mode) return null;
     return { ...t, autonomy: mode as AutonomyOverrideMode };
   }

@@ -111,6 +111,8 @@ export interface ShareModalProps {
   subtitle?: string;
   allRounds: ShareRound[];
   initialRoundKey: string;
+  /** 该话题是否允许导出为飞书云文档（share_doc，默认允许；旧版只读话题关闭） */
+  canExportDoc?: boolean;
   onClose: () => void;
 }
 
@@ -227,6 +229,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   subtitle = '',
   allRounds,
   initialRoundKey,
+  canExportDoc = true,
   onClose,
 }) => {
   const qc = useQueryClient();
@@ -543,7 +546,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   };
 
   const exportFeishuDoc = async (): Promise<void> => {
-    if (docBusy) return;
+    if (docBusy || !canExportDoc) return;
     const live = liveDoc();
     const liveDocCheck = validateFeishuDoc(live.markdown);
     if (!liveDocCheck.ok) {
@@ -950,6 +953,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
 
   const docStage = (
     <div className="shm-pv shm-pv-doc">
+      {!canExportDoc ? <div className="shm-warn" role="status">当前话题在网页上暂不支持导出飞书云文档，可先复制 Markdown</div> : null}
       {!docCheck.ok ? <div className="shm-warn" role="alert">{docCheck.error}</div> : null}
       {docResult ? (
         <div className="shm-res">
@@ -1030,7 +1034,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     { key: 'copy', node: <button type="button" className="shm-btn pri" disabled={!imgBlob || imgBusy} onClick={() => void copyLongImage()}><Copy /> 复制长图</button> },
   ] : tab === 'doc' ? [
     { key: 'md', node: <button type="button" className="shm-btn" onClick={() => void copyText(liveDoc().markdown, { readonly: true }).then((ok) => ok && toast.success('Markdown 已复制'))}><Copy /> 复制 Markdown</button> },
-    { key: 'doc', node: <button type="button" className="shm-btn pri" disabled={docBusy || !docCheck.ok} onClick={() => void exportFeishuDoc()}><FileText /> {docBusy ? '生成中…' : docResult ? '重新生成飞书文档' : '生成飞书文档'}</button> },
+    { key: 'doc', node: <button type="button" className="shm-btn pri" disabled={!canExportDoc || docBusy || !docCheck.ok} title={canExportDoc ? undefined : '当前话题暂不支持导出飞书云文档'} onClick={() => void exportFeishuDoc()}><FileText /> {docBusy ? '生成中…' : docResult ? '重新生成飞书文档' : '生成飞书文档'}</button> },
   ] : [
     { key: 'see', node: <button type="button" className="shm-btn" onClick={() => void downloadOfflineHtml(true)}><ExternalLink /> 预览网页</button> },
     { key: 'html', node: <button type="button" className="shm-btn" onClick={() => void downloadOfflineHtml(false)}><Download /> 下载离线网页 (.html)</button> },

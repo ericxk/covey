@@ -93,7 +93,7 @@ export function candidates(snap: SnapshotResponse | undefined, except: readonly 
     const avatar: string | undefined = m.kind === 'lead' ? snap.projects.find((p: SnapshotProject) => p.key === m.project)?.avatar : undefined;
     return { key: m.key, role: m.kind === 'butler' ? BUTLER : LEAD, project: m.project, name: m.name, title: '', dim: m.dim, state: '', ...(avatar ? { avatar } : {}) };
   });
-  const topics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic' && !skip.has(t.key))
+  const topics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic' && !t.outside && !skip.has(t.key))
     .sort((a: SnapshotTopic, b: SnapshotTopic) => b.updated_at - a.updated_at);
   for (const t of topics) {
     out.push({

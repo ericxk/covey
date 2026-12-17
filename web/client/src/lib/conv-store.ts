@@ -316,6 +316,7 @@ export function addPending(key: string, p: Pending, targetTopicKey?: string, roo
       ...(p.rawText ? { rawText: p.rawText } : {}),
       ...(p.files?.length ? { files: p.files } : {}),
       ...(p.reuseImages?.length ? { reuseImages: p.reuseImages } : {}),
+      ...(p.replyExternal ? { replyExternal: true } : {}),
     },
   });
 }
