@@ -8,8 +8,8 @@ schedule starts a butler turn, which routes it), so a topic asks for one this wa
 - The rule (``rule``: ``RULE``, or ``SCHEDULE_RULE`` with 周期任务 on (core/schedules.py enabled); ``offered``; app/turns/runs.py
   puts it after the checkpoint file): in the owner's own turn (``direct``: his
   Feishu message, his words from the web page or his answer to the topic's question (``owner_answer``), his by rule 11's
-  ``owner_turn``; not a hand-on of the butler's or a lead's, an answer the butler or a lead gave for him, a wake-up, a
-  revisit, an automatic retry, a 协作 turn) of an ordinary topic or a project's
+  ``owner_turn``; not a hand-on of the butler's or a lead's, an answer the butler or a lead gave for him, a wake-up he did
+  not write into himself (``steered_in``), a revisit, an automatic retry, a 协作 turn) of an ordinary topic or a project's
   topic in a chat with a butler; not the butler's family (its leads too), not a 代答 topic. The topic writes
   ``ask_butler`` ({ask, why, background}, ``wanted``) into its checkpoint and says in its reply that it is handed on;
   ``background`` (what the butler needs that the owner's words do not say: what a 周期任务's turn is to look at, where its
@@ -47,10 +47,10 @@ from pathlib import Path
 from covey.app import answers
 from covey.app.artifacts import write_result_file
 from covey.app.questions import provenance
-from covey.app.butler.butler_handoff import asked, build_handoff, carry, make_handoff_ref, model_words, summary
+from covey.app.butler.butler_handoff import Asked, asked, build_handoff, carry, make_handoff_ref, model_words, summary
 from covey.core import butler, butler_opened, deliveries, limits, projects, schedules, triage, turn_source
 from covey.core.channel_ids import is_owner_direct_message_id
-from covey.core.attachments import attachment_block, listed_attachments, message_words
+from covey.core.attachments import attachment_block, dedup_attachments, listed_attachments, message_words
 from covey.core.checkpoint import read_checkpoint
 from covey.core.history_storage import append_history, history_lines, maybe_save_full_text
 from covey.core.jobs import context_for_job, find_job_record, job_field, job_key, records_dir
@@ -238,6 +238,37 @@ def rule(member: bool = False) -> str:
 
 
 retried = provenance.retried  # The one test of an automatic retry (app/questions/provenance.py).
+TALK = "talk-"  # The project card's 发消息 form (app/project/project_talk.py): the owner's words, a form only he may send.
+
+
+def owner_steer(part, chat_id, access) -> bool:
+    """Whether ``part`` (a ``Said`` of a turn's supplements) is a message the owner sent into it himself: his message in the
+    topic (Feishu's, as it arrived ``QUEUED_STEER``, the web page's, an external channel's) sent by him (``owner_turn`` of
+    its sender), or his words from the project card's 发消息 form (``TALK``). Never the butler's project_send (main-…), a
+    daily briefing's hand-on or the Bridge's own words (``internal``: never among ``asked``'s parts)."""
+    mid = part.id.removeprefix(deliveries.QUEUED_STEER)
+    if mid.startswith(TALK):
+        return True
+    return is_owner_direct_message_id(mid) and bool(access.owner_turn(str(chat_id or ""), part.sender))
+
+
+def steered_in(state_dir, job, access) -> Asked:
+    """The messages the owner sent himself (``owner_steer``) into the lead's wake-up turn ``job`` (a job or its record),
+    while it ran or before it started, as one ``Asked``: their words, their whole text, their attachments. The wake-up's
+    own first message (``asked``'s first part) is the Bridge's, never his. Asked() for any other turn: not a wake-up, none
+    of his words in it (``projects.OWNER_PRESENT``, which the butler's project_send into it also writes), an automatic
+    retry, or only the butler's or the Bridge's supplements in it."""
+    if (not state_dir or not projects.wake_turn(job) or job_field(job, projects.OWNER_PRESENT) is not True
+            or retried(job)):
+        return Asked()
+    whole = asked(state_dir, job_key(str(job_field(job, "message_id")), job_field(job, "job_id")))
+    chat = str(job_field(job, "chat_id") or "")
+    parts = tuple(part for part in whole.parts[1:] if owner_steer(part, chat, access))
+    if not parts:
+        return Asked()
+    return Asked(said=tuple((part.words, part.at) for part in parts), full=tuple(part.full for part in parts),
+                 attachments=dedup_attachments(item for part in parts for item in part.attachments), roots=whole.roots,
+                 ids=tuple(part.id for part in parts), parts=parts)
 
 
 def owner_answer(state_dir, message_id) -> bool:
@@ -260,8 +291,11 @@ def direct(job, access, state_dir="") -> bool:
     """Whether ``job`` (a job or its record) is the owner's own words to the topic: started by his Feishu message, his
     words from the web page or his answer to the topic's question (``owner_answer``, read under ``state_dir``; not the
     butler's or a lead's hand-on or answer, a wake-up, a revisit), of a source whose words are his as before (no 协作
-    turn), not an automatic retry, and his (app/access.py owner_turn)."""
+    turn), not an automatic retry, and his (app/access.py owner_turn); or a lead's wake-up he wrote into himself as it ran
+    (``steered_in``: never one only the butler's project_send went into)."""
     if provenance.owner_said(job, access):
+        return True
+    if steered_in(state_dir, job, access).said:
         return True
     if turn_source.of(job) is not None:
         return False  # A stamped job says whose words it carries (a stamped answer is the owner's by its origin.question).
@@ -436,10 +470,13 @@ def handed_before(state_dir, topic_id, ask, now, *, target: str = TARGET_BUTLER)
 HISTORY_LOOK = 400  # Lines of the topic's history read back, newest first, for the owner's message.
 
 
-def owner_words(state_dir, topic_id, message_id, key) -> str:
+def owner_words(state_dir, topic_id, message_id, key, *, steered: Asked = Asked()) -> str:
     """The owner's words the turn began with, as the Bridge took them in: the user line of ``message_id`` in the topic's
     history (core/attachments.py message_words: without the blocks the Bridge added), else the turn's record
-    (app/butler/butler_handoff.py asked)."""
+    (app/butler/butler_handoff.py asked). A lead's wake-up he wrote into (``steered``, ``steered_in``) began with the
+    Bridge's words: his are those he wrote into it."""
+    if steered.said:
+        return steered.words
     path = topic_file(Path(state_dir), topic_id).parent / "history.jsonl"
     try:
         for number, line in enumerate(history_lines(path, newest_first=True)):
@@ -535,14 +572,17 @@ def _owner_direct_message(record) -> bool:
     return is_owner_direct_message_id(mid) or mid.startswith("talk-") or turn_source.kind(record) == turn_source.OWNER
 
 
-def whole_words(record, words, state_dir=None, *, shown="") -> str:
+def whole_words(record, words, state_dir=None, *, shown="", steered: Asked = Asked()) -> str:
     """The owner's full words of the topic's turn ``record``, including merged forwards, quoted messages, question-card
-    answers, and mid-run supplements (when ``state_dir`` is given); '' only when the displayed summary ``shown`` (by
+    answers, and mid-run supplements (when ``state_dir`` is given), or of what he wrote into a lead's wake-up
+    (``steered``, ``steered_in``: never the wake-up's own words); '' only when the displayed summary ``shown`` (by
     default ``summarize_words(words)``) already contains the full text without truncation or omission."""
     record = record or {}
     mid = str(record.get("message_id") or "")
     key = str(record.get("key") or "")
-    if _owner_direct_message(record):
+    if steered.said:
+        whole = steered.model_words
+    elif _owner_direct_message(record):
         if state_dir and key:
             owner = asked(state_dir, key)
             whole = owner.model_words or model_words(str(record.get("prompt_text") or ""))
@@ -589,15 +629,18 @@ def butler_prompt(text, label, whole, items=(), background="", back=False, *, le
     return out
 
 
-def carried(state_dir, record, chat) -> list:
+def carried(state_dir, record, chat, *, steered: Asked = Asked()) -> list:
     """The attachments of the owner's turn ``record`` (direct message, question-card continuation, and any mid-run
-    supplements), validated under the topic's or state directory's incoming_media; [] when none."""
+    supplements), or of the messages he wrote into a lead's wake-up (``steered``, ``steered_in``), validated under the
+    topic's or state directory's incoming_media; [] when none."""
     record = record or {}
     mid = str(record.get("message_id") or "")
-    if not (_owner_direct_message(record) or mid.startswith(ANSWER)):
-        return []
     state, topic = Path(state_dir), str(record.get("topic_id") or "")
     roots = (state / "topics" / topic / "incoming_media", state / "incoming_media")
+    if steered.said:
+        return carry(steered.attachments, roots) if steered.attachments else []
+    if not (_owner_direct_message(record) or mid.startswith(ANSWER)):
+        return []
     key = str(record.get("key") or "")
     owner = asked(state, key) if key else None
     items = list(owner.attachments) if owner and owner.attachments else []
@@ -646,6 +689,7 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
             tell(gateway, job, ctx, record, "retry", asker_label(state, topic, chat))
         return
     path, now = record_path(state, key), time.time()
+    steered = steered_in(state, record, access)  # A lead's wake-up he wrote into: his words are those, not the wake-up's.
     if redirected_candidate:
         lead_rec = read_object(ask_record_path(state, key, TARGET_LEAD))
         if lead_rec.get("redirected_from_butler") or handed_before(state, topic, ask["ask"], now, target=TARGET_LEAD):
@@ -664,14 +708,14 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
         if handed_before(state, topic, ask["ask"], now, target=TARGET_BUTLER):
             gateway.runtime.log(f"butler ask skipped job=#{record.get('job_id')}: the same words were handed on")
             return
-        words = owner_words(state, topic, str(record.get("message_id") or ""), key)
+        words = owner_words(state, topic, str(record.get("message_id") or ""), key, steered=steered)
         shown_said = summarize_words(words, WORDS_CHARS)
-        full_words = whole_words(record, words, state, shown=shown_said)
+        full_words = whole_words(record, words, state, shown=shown_said, steered=steered)
         full_owner = full_words or words
         saved_owner = model_words(full_owner)
         if len(saved_owner) > OWNER_WORDS_MAX:
             saved_owner = saved_owner[:OWNER_WORDS_MAX - 1].rstrip() + "…"
-        items = carried(state, record, chat)
+        items = carried(state, record, chat, steered=steered)
         text = message_text(label, ask["ask"], words)
         prompt = butler_prompt(text, label, full_words, items,
                                ask.get("background", ""), back=want_back, lead_project=proj or None)

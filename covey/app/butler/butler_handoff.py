@@ -69,13 +69,15 @@ MERGED = "\n\n用户在任务开始前补充：\n"
 @dataclasses.dataclass(frozen=True)
 class Said:
     """One of the owner's messages of a butler turn on its own (``Asked.parts``): its message id ('' when not known), his words
-    (``said``'s short form), when (epoch seconds, 0 unknown), what the butler's model read of it (``model_words``) and the
-    attachments it lists."""
+    (``said``'s short form), when (epoch seconds, 0 unknown), what the butler's model read of it (``model_words``), the
+    attachments it lists and, for a supplement, who sent it as its delivery record kept it (its ``requeue``'s
+    ``sender_id``; '' when it kept none, as the turn's own message and the butler's hand-ons)."""
     id: str = ""
     words: str = ""
     at: float = 0
     full: str = ""
     attachments: tuple = ()
+    sender: str = ""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -233,6 +235,13 @@ def _supplements(state_dir, record, job_key, since, *, merged=False) -> list:
     return sorted(found, key=lambda delivery: float(delivery.get("saved_at") or 0))
 
 
+def _sender(delivery) -> str:
+    """Who sent the supplement of the delivery record ``delivery``: its ``requeue``'s ``sender_id`` (app/steer/steering.py:
+    the web page's and a message that went in as it arrived keep it), '' when it kept none."""
+    requeue = delivery.get("requeue")
+    return str(requeue.get("sender_id") or "") if isinstance(requeue, dict) else ""
+
+
 def _supplement_display(text) -> str:
     """Display words of a supplement for cards and history: redact inline local paths and fold a raw merged-forward body
     to its summary head so cards never leak local paths and ``materials`` keeps forwarded content under MATERIAL_HEAD."""
@@ -271,14 +280,14 @@ def asked(state_dir, job_key) -> Asked:
     joined = joined if len(joined) == len(merged) else [{}] * len(merged)
     for text, delivery, word in zip(merged, joined, words[1:]):
         parts.append(Said(str(delivery.get("mid") or ""), word, float(delivery.get("saved_at") or 0) or at,
-                          model_words(text), listed(text)))
+                          model_words(text), listed(text), _sender(delivery)))
     for delivery in _supplements(state_dir, record, job_key, at):
         text = str(delivery.get("text") or "")
         said.append((_supplement_display(text), float(delivery.get("saved_at") or 0)))
         full.append(model_words(text))
         texts.append(text)
         ids.append(str(delivery.get("mid") or ""))
-        parts.append(Said(ids[-1], said[-1][0], said[-1][1], full[-1], listed(text)))
+        parts.append(Said(ids[-1], said[-1][0], said[-1][1], full[-1], listed(text), _sender(delivery)))
     items = dedup_attachments(item for text in texts for item in listed(text))
     return Asked(tuple(said), tuple(items), roots, full=tuple(full), message_id=owner_message(record), ids=tuple(ids),
                  parts=tuple(parts))

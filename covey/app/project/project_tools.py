@@ -901,8 +901,8 @@ def project_ask_close(env, request):
 
 def project_ask_butler(env, request):
     """Hand an out-of-project derived request or cross-project consultation from a project's lead directly to the
-    butler: only in the owner's own direct turn (Feishu/web/talk/question-card answer, checked by
-    app/butler/butler_asks.py direct), never in a wake-up, butler relay, revisit or automatic retry. Writes
+    butler: only in the owner's own direct turn (Feishu/web/talk/question-card answer, or a wake-up he wrote into himself,
+    checked by app/butler/butler_asks.py direct), never in a wake-up he did not, butler relay, revisit or automatic retry. Writes
     ``ask_butler`` into the lead turn's checkpoint under its lock (same pattern as project_ask; the lead keeps its
     read-only sandbox with no checkpoint contract), and after_job -> butler_asks.collect hands it on once the turn ends
     well. ``back=False`` (default) is a one-way handover; ``back=True`` requests automatic cross-project write-back into
@@ -921,7 +921,8 @@ def project_ask_butler(env, request):
                          "转出去（只转一跳）；请直接在本轮给出意见和依据，答完后 Bridge 会自动处理交回")
     access = getattr(getattr(env, "runtime", None), "access", None)
     if not job or access is None or not butler_asks.direct(job, access, state):
-        raise ValueError("只有用户亲自发言或答问题卡的这一轮才能转交管家；叫醒轮、话题回执、管家转来或自动重试的轮次不能转交")
+        raise ValueError("只有用户亲自发言或答问题卡的这一轮（含用户在叫醒轮里亲自插话）才能转交管家；"
+                         "用户没插话的叫醒轮、话题回执、管家转来或自动重试的轮次不能转交")
     topic = str(job["topic_id"])
     chat = str(record["chat_id"])
     if not butler_asks.topic_ok(state, topic, chat, access):

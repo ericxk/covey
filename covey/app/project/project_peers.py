@@ -31,7 +31,7 @@ from pathlib import Path
 
 from covey.app.butler import butler_asks, butler_projects, butler_topics
 from covey.app.butler.butler_env import reply
-from covey.app.butler.butler_handoff import build_handoff
+from covey.app.butler.butler_handoff import Asked, build_handoff
 from covey.app.project import project_loop
 from covey.core import collab_records, projects, turn_source
 from covey.core.channel_ids import is_owner_direct_message_id
@@ -103,10 +103,11 @@ def send(env, request, pid, record, *, owner) -> dict:
     asked = butler_asks.member_backs(state, butler_asks.handover_chain(state, request.job_key)[2]) if back else []
     hand = asked[0] if len(asked) == 1 else {}  # As back_of: with two or more, none is linked.
     member = str(hand.get("topic") or "") if hand.get("via") == butler_asks.TARGET_LEAD else ""
-    # The owner's words are quoted only from a message of his the turn has (his own, or the one he wrote into a wake-up):
-    # a wake-up's own lines are the Bridge's.
+    # The owner's words are quoted only from a message of his the turn has (his own, the one a wake-up's source names, or
+    # those he wrote into a wake-up as it ran: butler_asks steered_in): a wake-up's own lines are the Bridge's.
     said = next((m for m in (str(job.get("message_id") or ""), str(turn_source.origin(job).get("message_id") or ""))
                  if is_owner_direct_message_id(m)), "")
+    steered = butler_asks.steered_in(state, job, env.runtime.access) if owner else Asked()
     # The words are the asking lead's, the owner there or not (his, when he is, are quoted in the prompt): the other lead's
     # turn is not one he is in, and the page shows the line as that lead's, never as his message handed on.
     source = turn_source.stamp(turn_source.RELAY, asserted_by=turn_source.PARTY_LEAD, via="lead")
@@ -115,7 +116,8 @@ def send(env, request, pid, record, *, owner) -> dict:
     to = f"话题 {topic_label(state, member) or member[:8]}" if member else f"专项「{own}」负责人"
     parts = [HEAD.format(name=own, pid=pid) + (BACK_WORDS.format(to=to) if back else HANDOVER_WORDS)
              + ("" if owner else AWAY_WORDS), "对方负责人的说明：\n" + ask]
-    quoted = butler_asks.summarize_words(butler_asks.owner_words(state, topic, said, request.job_key)) if owner and said else ""
+    quoted = (butler_asks.summarize_words(butler_asks.owner_words(state, topic, said, request.job_key, steered=steered))
+              if owner and (said or steered.said) else "")
     if quoted:
         parts.append(f"用户在专项「{own}」那一轮的原话（开头）：\n{quoted}")
     prompt = "\n\n".join(parts)

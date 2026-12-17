@@ -760,6 +760,32 @@ class AskButlerToolTest(ToolsCase):
         with self.assertRaisesRegex(ValueError, "只转一跳"):
             self.tool("project_ask_butler", job=busy_key, ask="steered轮反踢", why="想踢回", back=True)
 
+    def test_a_wake_up_the_owner_wrote_into_may_hand_on_one_only_the_butler_wrote_into_may_not(self):
+        """The call in a lead's wake-up the owner wrote into from the web page as it ran is his turn's; one the butler's
+        project_send alone went into (``owner_present`` all the same) and a bare wake-up are refused."""
+        from covey.core import deliveries, turn_source
+
+        def wake(n, *supplements, **fields):
+            key = projects.wake_id(PID, n)
+            for mid, sender in supplements:
+                deliveries.save_delivery(deliveries.delivery_path(self.state, LEAD, mid), {
+                    "status": "read", "text": "把这件事转给管家", "topic_id": LEAD, "chat_id": CHAT, "job_id": 20 + n,
+                    "job_key": key, "mid": mid, "saved_at": time.time(),
+                    **({"requeue": {"text": "把这件事转给管家", "sender_id": sender}} if sender else {})})
+            return self.owner_lead_job(key, job_id=20 + n, sender_id="", user_text="[Bridge 唤醒] 收件箱有新回执",
+                                       turn_source=turn_source.make(turn_source.WAKE, asserted_by="bridge",
+                                                                    origin={"project": PID}), **fields)
+
+        steered = wake(1, ("web-steer-tool1", self.owner_id), owner_present=True)
+        answer = self.tool("project_ask_butler", job=steered, ask="另开专项「报表升级」", why="超出本专项范围")
+        self.assertTrue(answer["ok"], answer)
+        self.assertEqual(checkpoint.read_checkpoint(checkpoint_file(self.state, steered))["ask_butler"]["ask"],
+                         "另开专项「报表升级」")
+        for key in (wake(2, ("main-relay-tool2", ""), owner_present=True), wake(3)):
+            with self.assertRaisesRegex(ValueError, "只有用户亲自发言或答问题卡"):
+                self.tool("project_ask_butler", job=key, ask="另开专项「报表升级」", why="超出本专项范围")
+            self.assertNotIn("ask_butler", checkpoint.read_checkpoint(checkpoint_file(self.state, key)))
+
 
 class ToolListTest(unittest.TestCase):
     def test_project_ask_is_the_leads_handing_tool_and_goal_remember_stop_are_secondary(self):

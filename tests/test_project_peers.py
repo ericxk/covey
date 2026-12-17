@@ -147,6 +147,32 @@ class PeerSendTest(PeerCase):
         self.assertEqual(words.call_args.args[2], "om_said")
         self.assertIn("评测要并发跑三组", find_job_record(self.state, answer["data"]["job_key"])["prompt_text"])
 
+    def test_a_wake_up_the_owner_wrote_into_quotes_what_he_wrote_not_the_butlers_words(self):
+        """His message from the web page into a wake-up as it ran is quoted to the other lead (butler_asks steered_in); the
+        butler's project_send into another wake-up marks it ``owner_present`` too, but quotes nothing."""
+        from covey.core import deliveries
+
+        def wake(n, mid, text, sender):
+            key = self.wake_turn(n, user_text=project_loop.WAKE_TEXT, sender_id="", owner_present=True)
+            deliveries.save_delivery(deliveries.delivery_path(self.state, self.lead_a, mid), {
+                "status": "read", "text": text, "topic_id": self.lead_a, "chat_id": CHAT, "job_key": key, "mid": mid,
+                "saved_at": time.time(), **({"requeue": {"text": text, "sender_id": sender}} if sender else {})})
+            return key
+
+        steered = wake(31, "web-steer-peer31", "评测要并发跑三组，问问配额那边上限", self.app.runtime.owner_open_id)
+        answer = self.peer(steered, ask="上限多少", back=True)
+        self.assertTrue(answer["ok"], answer)
+        prompt = find_job_record(self.state, answer["data"]["job_key"])["prompt_text"]
+        self.assertIn("那一轮的原话（开头）：\n评测要并发跑三组，问问配额那边上限", prompt)
+        self.assertNotIn("[Bridge 唤醒]", prompt)
+
+        relayed = wake(32, "main-relay-peer32", "管家转来：问问配额", "")
+        answer = self.peer(relayed, ask="上限再确认", back=True)
+        self.assertTrue(answer["ok"], answer)
+        prompt = find_job_record(self.state, answer["data"]["job_key"])["prompt_text"]
+        self.assertNotIn("原话", prompt)
+        self.assertNotIn("管家转来", prompt)
+
 
 class GuardTest(PeerCase):
     def other(self):

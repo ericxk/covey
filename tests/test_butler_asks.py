@@ -740,6 +740,86 @@ class LeadHandOnTest(Case):
         self.send_message.assert_not_called()
         self.assertIn("已建好周期任务", read_object(asks.record_path(self.state, "om_lead_ans"))["answered_line"])
 
+    def wake_steered(self, n, *supplements, **fields):
+        """A lead's wake-up turn ``n`` that took ``supplements`` ((message id, text, sender) each) as it ran; its job."""
+        from covey.app.project import project_loop
+        from covey.core import deliveries
+
+        key = projects.wake_id(self.PID, n)
+        for at, (mid, text, sender) in enumerate(supplements):
+            deliveries.save_delivery(deliveries.delivery_path(self.state, self.lead, mid), {
+                "status": "read", "text": text, "topic_id": self.lead, "chat_id": CHAT, "job_id": 11, "job_key": key,
+                "mid": mid, "saved_at": time.time() + at, **({"requeue": {"text": text, "sender_id": sender}} if sender else {})})
+        wake_src = turn_source.make(turn_source.WAKE, asserted_by="bridge", origin={"project": self.PID})
+        return self.lead_turn(key, ask=self.ASK, turn_source=wake_src, sender_id="", user_text=project_loop.WAKE_TEXT,
+                              prompt_text=project_loop.WAKE_TEXT, **fields)
+
+    def test_a_wake_up_the_owner_wrote_into_hands_on_his_own_words_and_files_not_the_wake_ups(self):
+        """The owner's words from the web page and his Feishu message that went in as it arrived make the lead's wake-up
+        his: it hands on, with what he wrote (its files too), never the wake-up's own lines or the butler's project_send."""
+        from covey.core.attachments import ATTACHMENTS_HEADER, ATTACHMENTS_HINT
+
+        media = self.state / "topics" / self.lead / "incoming_media"
+        media.mkdir(parents=True)
+        image = media / "web-steer-a1-1.png"
+        image.write_bytes(b"\x89PNG fake")
+        said = "转交：40-50 步够不够的事交给 RL 实验分析负责人"
+        job = self.wake_steered(
+            5, ("main-relay5", "管家转来：先看配额", ""),
+            ("web-steer-a1", "\n".join((said, "", ATTACHMENTS_HEADER, f"- 图片 1: `{image}`", ATTACHMENTS_HINT)), OWNER),
+            ("queued-steer-om_steer2", "顺便带一句评测网关扩容", OWNER), owner_present=True)
+        record = find_job_record(self.state, job.message_id)
+        self.assertTrue(asks.direct(record, self.access, self.state))
+        asks.collect(self.gateway, job, self.ctx)
+        self.assertEqual(self.send_text.call_count, 1, self.logs)
+        (_, _, text, _), _ = self.send_text.call_args
+        self.assertIn(f"你在 专项「迁移订单库」负责人 说：{said}", text)
+        self.assertIn("顺便带一句评测网关扩容", text)
+        self.assertNotIn("Bridge 唤醒", text)
+        self.assertNotIn("管家转来", text)
+        _, kwargs = self.enqueue.call_args
+        prompt = kwargs["prompt_content"]
+        self.assertIn(f"`{image.resolve()}`", prompt)
+        self.assertIn("这条消息带了附件：图片 1 张", prompt)
+        self.assertNotIn("Bridge 唤醒", prompt)
+        self.assertNotIn("管家转来", prompt)
+        # The hand-back chain stays the wake-up's: its own message id is the handover's origin.
+        self.assertEqual(kwargs["source"]["origin"], {"topic": self.lead, "message_id": job.message_id, "chat": CHAT})
+        self.assertEqual(kwargs["handoff"]["from_job_key"], job.message_id)
+        self.assertIn(said, kwargs["handoff"]["origin_text"])
+        self.assertEqual(len(kwargs["handoff"]["attachments"]), 1)
+        saved = read_object(asks.record_path(self.state, job.message_id))
+        self.assertIn(said, saved["owner_words"])
+        self.assertNotIn("Bridge 唤醒", saved["owner_words"])
+
+    def test_a_wake_up_only_the_butler_or_someone_else_wrote_into_is_not_handed_on(self):
+        """The butler's project_send into a wake-up marks it ``owner_present`` too, and a colleague's message in the group's
+        thread is no word of the owner's: neither makes the wake-up his, so the butler and the lead do not bounce it."""
+        for n, supplement in ((6, ("main-relay6", "管家转来：另开一个专项", "")),
+                              (7, ("om_colleague7", "帮我转给管家", "ou_colleague"))):
+            job = self.wake_steered(n, supplement, owner_present=True)
+            self.assertFalse(asks.direct(find_job_record(self.state, job.message_id), self.access, self.state), n)
+            asks.collect(self.gateway, job, self.ctx)
+        self.send_text.assert_not_called()
+        self.enqueue.assert_not_called()
+        self.assertEqual(sum("reason=not-the-owners" in line for line in self.logs), 2, self.logs)
+
+    def test_a_bare_or_retried_wake_up_is_still_not_handed_on(self):
+        """A wake-up none of his words went into (no ``owner_present``, even with a supplement record left of one that did
+        not go) and an automatic retry of one he wrote into stay refused; the retry says so in the project card's thread."""
+        bare = self.wake_steered(8)
+        unmarked = self.wake_steered(9, ("web-steer9", "转给管家", OWNER))
+        for job in (bare, unmarked):
+            self.assertFalse(asks.direct(find_job_record(self.state, job.message_id), self.access, self.state))
+            asks.collect(self.gateway, job, self.ctx)
+        retry = self.wake_steered(10, ("web-steer10", "转给管家", OWNER), owner_present=True, auto_retry=1)
+        self.assertFalse(asks.direct(find_job_record(self.state, retry.message_id), self.access, self.state))
+        asks.collect(self.gateway, retry, self.ctx)
+        self.send_text.assert_not_called()
+        self.enqueue.assert_not_called()
+        (_, _, line, _), _ = self.send_message.call_args
+        self.assertIn("自动重试", line)
+
 
 class MemberAskRoutingTest(Case):
     """Root cause 1: active project member topics route in-project collaboration directly to their project lead
