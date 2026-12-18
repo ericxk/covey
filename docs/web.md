@@ -955,7 +955,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 问题卡在网页端支持键盘提速（当前题 `1–9` 选选项、`Enter` 下一题或提交、`Esc` 跳过此题）、多题「其余按推荐提交」与全局快捷键 `Ctrl/⌘+Shift+J` 跳下一个等你处理的话题。为避免网页把一档高危题（部署、删除、花钱、对外发送、占机器）或 `owner_asked` 题自动填入推荐项，并让快捷跳转复用后端「等你」账顺序，v108 新增两处可选字段：
 
 - **问题条目 `questions[].must_owner`**（可选布尔，`app/web/web_pairing.py` 的 `question` 写入）：由 `cards/question_cards.py` 的 `question_must_owner` 按题计算——命中五类一档高危、`deploy`/`approval` 审批元数据、选项 `grants_approval`、`owner_asked` 或 `isSecret` 时为 `true`，其余为 `false`。网页仅对明确 `must_owner === false` 且带明确推荐项的未答题放行「其余按推荐提交」；旧版 Covey 未下发该字段时保守不开放按推荐代填。
-- **设置条目 `asks.waiting_keys`**（可选字符串数组，`app/web/web_collect.py` 与 `app/web/web_sync.py` 写入，`workbench.shapes.ts` 的 `asksOf` 透传）：按 `owner_ledger` 的「等你」顺序给出待处理话题键列表（含外部直答与用户自开群话题，去重保序）。网页 `Ctrl/⌘+Shift+J` 按此顺序在当前快照可见的等你话题中循环跳转；旧版 Covey 未下发时回退为网页现有的等你话题顺序。
+- **设置条目 `asks.waiting_keys`**（可选字符串数组，`app/web/web_collect.py` 与 `app/web/web_sync.py` 写入，`workbench.shapes.ts` 的 `asksOf` 透传）：先按私聊 `owner_ledger` 的「等你」顺序排列，再依次拼上外部直答与用户自开群话题（去重保序，超过 500 条上限时附带 `waiting_keys_truncated: true`）。网页 `Ctrl/⌘+Shift+J` 按此顺序在当前快照可见的等你话题中循环跳转；旧版 Covey 未下发时回退为网页现有的等你话题顺序。
 - **兼容性**：两处字段均可选，不建表、不改持久化结构、不新增 outbox kind；旧网页忽略新字段照常工作。
 
 ### 数据约定 v107：一键反馈

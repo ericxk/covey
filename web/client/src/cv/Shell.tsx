@@ -715,6 +715,7 @@ const Shell: React.FC = () => {
       if (composing && shouldHealStaleComposing(e, composing)) composing = false;
       if (!isJumpNextWaitingShortcut(e, composing)) return;
       const activeEl: Element | null = typeof document !== 'undefined' ? document.activeElement : null;
+      if (isEditableElement(e.target) || isEditableElement(activeEl)) return;
       if (isQuickSwitchOpen() || isInModalOverlay(e.target, document) || isInModalOverlay(activeEl, document)) return;
       e.preventDefault();
       const snap = snapDataRef.current;

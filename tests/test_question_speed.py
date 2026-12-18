@@ -13,7 +13,7 @@ from support import make_context, quiet
 from support.world import harness_app
 from covey.app import answers
 from covey.app.card_actions import ACTIONS
-from covey.app.web import web_collect, web_pairing
+from covey.app.web import web_collect, web_pairing, web_sync
 from covey.backends.claude.bridge import CLAUDE_SPEC
 from covey.cards import question_cards
 from covey.core import triage
@@ -181,6 +181,93 @@ class QuestionRecommendAllCardTest(unittest.TestCase):
         self.assertEqual(parsed["q1"]["answers"], ["Markdown 表格（推荐）"])
         self.assertEqual(parsed["q2"]["answers"], ["耗时（推荐）", "缓存命中（推荐）"])
 
+    def test_recommend_all_preserves_manual_picks_typed_skips_and_paged_form_fields(self):
+        # 飞书“全部按推荐提交”必须保留用户已手选、手写或勾选跳过的题，只给未答题填推荐项。
+        record = _safe_multi_record(questions=[
+            *_safe_multi_record()["questions"],
+            {
+                "id": "q3",
+                "kind": "other",
+                "header": "排序",
+                "question": "按什么排序？",
+                "options": [{"label": "时间倒序（推荐）"}, {"label": "耗时倒序"}],
+            },
+        ])
+        fields = answers.recommend_all_fields(record, {
+            "option_0": "1",
+            "answer_1": "只要总耗时",
+            "supplement": "前两题按我改的来",
+        })
+        self.assertEqual(fields, {
+            "option_0": "1",
+            "answer_1": "只要总耗时",
+            "option_2": "0",
+            "supplement": "前两题按我改的来",
+        })
+        parsed = answers.form_answers(record["questions"], fields)
+        self.assertEqual(parsed["q1"]["answers"], ["纯文本列表"])
+        self.assertEqual(parsed["q2"]["answers"], ["只要总耗时"])
+        self.assertEqual(parsed["q3"]["answers"], ["时间倒序（推荐）"])
+
+        skipped_fields = answers.recommend_all_fields(record, {"skip_0": True})
+        self.assertEqual(skipped_fields, {"skip_0": True, "option_1": ["0", "1"], "option_2": "0"})
+        parsed_skip = answers.form_answers(record["questions"], skipped_fields)
+        self.assertEqual(parsed_skip["q1"]["answers"], [answers.SKIPPED])
+
+        # 分页问题卡在第二页点“全部按推荐提交”：必须合并前面页存在 form_fields 里的手选/手写项
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            paged = _safe_multi_record(
+                questions=[
+                    {"id": f"q{i}", "kind": "other", "question": f"第 {i + 1} 题？",
+                     "options": [{"label": "A（推荐）"}, {"label": "B"}]}
+                    for i in range(6)
+                ],
+                form_page=1,
+                form_fields={"option_0": "1", "answer_1": "第一页手写"},
+            )
+            qpath = state / "questions" / f"{paged['token']}.json"
+            qpath.parent.mkdir(parents=True, exist_ok=True)
+            qpath.write_text(json.dumps(paged, ensure_ascii=False), encoding="utf-8")
+            app = harness_app(CLAUDE_SPEC, mock.Mock(), mock.Mock())
+            quiet(app)
+            ctx = make_context(state, topic_id=paged["topic_id"], state_dir=state)
+            event = {
+                "chat_id": "oc_owner",
+                "event_id": "ev_rec_paged",
+                "message_id": "om_card_paged",
+                "operator_id": "ou_owner",
+                "action_value": json.dumps({
+                    "kind": question_cards.RECOMMEND_ALL_KIND,
+                    "topic_id": paged["topic_id"],
+                    "token": paged["token"],
+                }),
+                "form_value": {"option_4": "1"},
+            }
+            with mock.patch.object(app.runtime.access, "is_owner", return_value=True), \
+                    mock.patch.object(app.questions, "submit_answer") as submit_mock:
+                app.interaction.interaction_action(ctx, event)
+            submit_mock.assert_called_once()
+            sent_fields = submit_mock.call_args[0][3]
+            self.assertEqual(sent_fields, {
+                "option_0": "1",
+                "answer_1": "第一页手写",
+                "option_2": "0",
+                "option_3": "0",
+                "option_4": "1",
+                "option_5": "0",
+            })
+
+    def test_recommend_all_refusal_avoids_privacy_denylist_wording(self):
+        record = _safe_multi_record(questions=[
+            _safe_multi_record()["questions"][0],
+            {"id": "q2", "kind": "owner_asked", "question": "按你前面定的来？",
+             "options": [{"label": "甲（推荐）"}, {"label": "乙"}]},
+        ])
+        reason = question_cards.recommend_all_refusal(record)
+        self.assertEqual(reason, "这组题里有需要你本人确认的，不能按推荐提交，请逐题选择或回复")
+        self.assertNotIn("题" + "包", reason)
+
     def test_interaction_action_recommend_all_submits_owner_answer(self):
         self.assertIn(question_cards.RECOMMEND_ALL_KIND, ACTIONS)
         self.assertTrue(ACTIONS[question_cards.RECOMMEND_ALL_KIND].bot_only)
@@ -238,9 +325,9 @@ class WebPairingAndLedgerSyncTest(unittest.TestCase):
         shared = web_collect.Shared()
         collector = web_collect.Collector(SimpleNamespace(), shared=shared)
         fake_asks = SimpleNamespace(
-            waiting={"topic-newest": object(), "topic-older": object()},
-            stopped={},
-            stuck={},
+            waiting=("topic-newest", "topic-older"),
+            stopped=(),
+            stuck=(),
             counts=lambda: {"waiting": 2, "stopped": 0, "stuck": 0},
         )
         with mock.patch("covey.app.web.web_collect.board_read.read", return_value=SimpleNamespace(cells={})), \
@@ -257,6 +344,28 @@ class WebPairingAndLedgerSyncTest(unittest.TestCase):
             collector.read_board(Path("/tmp/nonexistent-state"), "oc_owner", 1700000000.0)
         self.assertEqual(collector.asks["waiting"], 3)
         self.assertEqual(collector.asks["waiting_keys"], ["topic-newest", "topic-older", "topic-outside"])
+
+    def test_web_sync_push_asks_merges_group_waiting_keys_in_order(self):
+        sync = object.__new__(web_sync.WebSync)
+        sync.sent = {}
+        sync.asks_tried = ""
+        sync.asks_failed = 0
+        sync.sent_changed = False
+        sync.backlog_lock = mock.MagicMock()
+        sync.ver_clock = SimpleNamespace(next=lambda: 7)
+        sync.runtime = SimpleNamespace(log=lambda *_: None)
+        posted = []
+        sync.upsert = lambda payload: posted.append(payload)
+        sync.mark_sent = lambda items: None
+        collector = SimpleNamespace(
+            asks={"waiting": 2, "stopped": 0, "stuck": 0, "waiting_keys": ["t-priv-1", "t-shared"]},
+            group_asks={"waiting": 2, "stopped": 0, "stuck": 0, "waiting_keys": ["t-shared", "t-group-1"]},
+        )
+        self.assertEqual(sync.push_asks(collector), 1)
+        self.assertEqual(len(posted), 1)
+        data = posted[0]["items"][0]["data"]
+        self.assertEqual(data["waiting_keys"], ["t-priv-1", "t-shared", "t-group-1"])
+        self.assertEqual(data["groups"], {"waiting": 2, "stopped": 0, "stuck": 0})
 
 
 if __name__ == "__main__":

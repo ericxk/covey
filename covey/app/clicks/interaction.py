@@ -639,8 +639,8 @@ class Interaction:
             self.show_folded(ctx, chat, event, token, mid)
 
     def recommend_all_question(self, ctx, chat, event, token, fields, mid):
-        """Submit all recommended choices on a multi-question card after strictly excluding tier-1 high-risk and
-        ``owner_asked`` questions."""
+        """Submit multi-question card with manual answers kept and remaining unanswered base questions filled from
+        recommended choices, strictly excluding tier-1 high-risk and ``owner_asked`` questions."""
         record = scoped_question(ctx, chat, token)
         if folded(record):
             self.show_folded(ctx, chat, event, token, mid)
@@ -651,10 +651,13 @@ class Interaction:
             self.questions.submit_answer(ctx, chat, token, fields, mid,
                                          by=self.answerer(event.get("operator_id"), CARD))
             return
-        answer = recommend_all_fields(record, fields)
+        merged = {**record[FORM_FIELDS], **fields} if isinstance(record.get(FORM_FIELDS), dict) else fields
+        answer = recommend_all_fields(record, merged)
         try:
             self.questions.submit_answer(ctx, chat, token, answer, mid,
                                          by=self.answerer(event.get("operator_id"), CARD))
+        except AnswerIncomplete as exc:
+            self.refuse_on_card(ctx, chat, event, token, f"回答还没提交：{exc}", mid, draft=merged)
         except QuestionFolded:
             self.show_folded(ctx, chat, event, token, mid)
 

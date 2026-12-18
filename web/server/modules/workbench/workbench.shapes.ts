@@ -1179,6 +1179,7 @@ export function asksOf(v: unknown): SettingsAsks | undefined {
   if (waiting === undefined || stopped === undefined || stuck === undefined) return undefined;
   const rawKeys: unknown = d.waiting_keys;
   let waitingKeys: string[] | undefined;
+  let waitingKeysTruncated = false;
   if (Array.isArray(rawKeys)) {
     const seen = new Set<string>();
     const kept: string[] = [];
@@ -1187,13 +1188,16 @@ export function asksOf(v: unknown): SettingsAsks | undefined {
       const key: string = item.trim();
       if (!key || seen.has(key)) continue;
       seen.add(key);
+      if (kept.length >= 500) {
+        waitingKeysTruncated = true;
+        break;
+      }
       kept.push(key);
-      if (kept.length >= 500) break;
     }
     waitingKeys = kept;
   }
   return waitingKeys !== undefined
-    ? { waiting, stopped, stuck, waiting_keys: waitingKeys }
+    ? { waiting, stopped, stuck, waiting_keys: waitingKeys, ...(waitingKeysTruncated ? { waiting_keys_truncated: true } : {}) }
     : { waiting, stopped, stuck };
 }
 

@@ -18,7 +18,8 @@ from dataclasses import dataclass
 from covey.app.questions.held_notes import note_parts
 from covey.app.questions.question_dedup import EXTRA_ANSWERS, extra_answers
 from covey.cards.question_cards import (DELEGATE, DELEGATE_LABEL, GENERIC_HEADER, SKIP_LABEL, SKIP_VALUE, SUBMIT_LABEL,
-                                        SUPPLEMENT, question_recommended_indices, recommend_all_refusal, single_choice)
+                                        SUPPLEMENT, base_questions, is_acp_question, question_recommended_indices,
+                                        recommend_all_refusal, single_choice)
 from covey.cards.review import compact_text
 from covey.core import ask_kinds, look, night_auto_advance, triage, turn_source
 from covey.core.attachments import attachment_summary, parse_attachment_block
@@ -182,15 +183,22 @@ def delegate_fields(record, fields=None) -> dict:
 
 
 def recommend_all_fields(record, fields=None) -> dict:
-    """Build standard option fields from every question's recommended choice after strictly excluding tier-1 high-risk
-    and ``owner_asked`` questions. Never auto-answers ``extra_questions``."""
+    """Build submission fields for multi-question recommend-all after strictly excluding tier-1 high-risk and
+    ``owner_asked`` questions: preserve any base question already answered/picked/typed/skipped in ``fields``, and fill
+    recommended options only for remaining unanswered base questions. Never auto-answers ``extra_questions``."""
     refusal = recommend_all_refusal(record)
     if refusal:
         raise ValueError(refusal)
     raw = fields if isinstance(fields, dict) else {}
     supplement = str(raw.get(SUPPLEMENT) or "").strip()
     out = {}
-    for index, question in enumerate(record.get("questions") or ()):
+    for index, question in enumerate(base_questions(record)):
+        if given(raw, index):
+            for prefix in ("option_", "answer_", "skip_"):
+                key = f"{prefix}{index}"
+                if key in raw:
+                    out[key] = raw[key]
+            continue
         indices = question_recommended_indices(question)
         if not indices:
             raise ValueError("这组题并非每题都有明确推荐项，请逐题选择或回复")
@@ -509,9 +517,10 @@ def answer_message(record, answers, feedback, notes):
         shown += f"\n\n{head}{mark}：\n" + "\n\n".join(said for said, _ in parts)
         text += f"\n\n{head}{mark}：\n" + extra
         riders.append(f"{head.removeprefix('用户')}{mark}：" + extra)
-    if riders:
+    if riders and not (is_acp_question(record) and bool(record["questions"][-1].get("options"))):
         # A native answer reaches the model as the question's result: notes ride on the last answer,
         # so the model answers once with everything instead of again for a separate supplement.
+        # ACP choice schemas reject extra non-option text on option fields, so keep riders in shown/text only.
         last = record["questions"][-1]["id"]
         delivered = {**answers, last: {"answers": [*answers[last]["answers"], *riders]}}
     return shown, text, delivered

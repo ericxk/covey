@@ -18,6 +18,7 @@ import { pendingOps, type PendingOp } from '@client/src/data/pendingOps';
 import { sendOp, useTopicOverlayOps, type OpResult } from './sendOp';
 import { onOpenSwitch, type OpenWhy } from './switchOpen';
 import { popPlace, POP_GAP, type PopPlace } from './popPlace';
+import { watchPopDismiss } from './popDismiss';
 import {
   butlerData,
   changedFields,
@@ -200,22 +201,18 @@ export const ConfigBar: React.FC<{
     };
   }, [open]);
   const paneFocused: boolean = usePaneFocused();
-  // 点面板外面、按 Esc 收起（发送中不收，非聚焦窗格不误响应 Esc）
+  // 点面板外面、按 Esc 收起（经共享 watchPopDismiss 阻止 Esc 外泄到问题卡；发送中不收，非聚焦窗格不误响应）
   useEffect(() => {
     if (!open) return undefined;
-    const away = (e: MouseEvent): void => {
-      const target = e.target as Node;
-      if (phase !== 'sending' && wrap.current && !wrap.current.contains(target) && !popRef.current?.contains(target)) setOpen(false);
-    };
-    const esc = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && phase !== 'sending' && paneFocused) setOpen(false);
-    };
-    document.addEventListener('mousedown', away);
-    document.addEventListener('keydown', esc);
-    return () => {
-      document.removeEventListener('mousedown', away);
-      document.removeEventListener('keydown', esc);
-    };
+    return watchPopDismiss({
+      triggerRef: wrap,
+      popRef,
+      onClose: () => {
+        if (phase !== 'sending') setOpen(false);
+      },
+      paneFocused,
+      isActive: () => phase !== 'sending' && paneFocused,
+    });
   }, [open, phase, paneFocused]);
 
   const model: LaunchModel | undefined = all && config ? all.models.find((m: LaunchModel) => m.key === config.model) : undefined;

@@ -12,6 +12,8 @@ import {
   listIndent,
   type TextEdit,
 } from './composerText';
+import { usePaneFocused } from './PaneContext';
+import { watchPopDismiss } from './popDismiss';
 import { questionEditorEnterAction } from './questionForm';
 
 function mergeRefs<T>(a: React.MutableRefObject<T | null>, b?: React.Ref<T>): (node: T | null) => void {
@@ -249,33 +251,27 @@ export const QuestionMoreMenu: React.FC<{
 }> = ({ disabled, stopPending, onStop }) => {
   const [open, setOpen] = useState<boolean>(false);
   const [confirming, setConfirming] = useState<boolean>(false);
-  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popRef = useRef<HTMLDivElement | null>(null);
+  const paneFocused: boolean = usePaneFocused();
 
   useEffect(() => {
     if (!open) return undefined;
-    const onDown = (e: PointerEvent): void => {
-      if (wrapRef.current && e.target instanceof Node && !wrapRef.current.contains(e.target)) {
+    return watchPopDismiss({
+      triggerRef,
+      popRef,
+      onClose: () => {
         setOpen(false);
         setConfirming(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        setOpen(false);
-        setConfirming(false);
-      }
-    };
-    document.addEventListener('pointerdown', onDown, true);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('pointerdown', onDown, true);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [open]);
+      },
+      paneFocused,
+    });
+  }, [open, paneFocused]);
 
   return (
-    <div className="q-more-wrap" ref={wrapRef}>
+    <div className="q-more-wrap">
       <button
+        ref={triggerRef}
         type="button"
         className="q-more-btn"
         disabled={disabled}
@@ -292,7 +288,7 @@ export const QuestionMoreMenu: React.FC<{
         <MoreHorizontal aria-hidden="true" />
       </button>
       {open ? (
-        <div className="q-more-pop" role={confirming ? 'alertdialog' : 'menu'} aria-label={confirming ? '确认停止' : '更多操作'}>
+        <div ref={popRef} className="q-more-pop" role={confirming ? 'alertdialog' : 'menu'} aria-label={confirming ? '确认停止' : '更多操作'}>
           {confirming ? (
             <div className="q-more-confirm">
               <div className="q-more-confirm-t">确认停止当前话题？</div>

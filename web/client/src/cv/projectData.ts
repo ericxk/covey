@@ -124,23 +124,48 @@ export type NextWaitingResult =
   | { kind: 'stay'; topic: SnapshotTopic; total: number }
   | { kind: 'empty'; total: 0 };
 
-/** 计算 Ctrl/⌘+Shift+J 下一个要跳转的等你话题（循环切下一个，不在队列中时跳第一个） */
+/** 计算 Ctrl/⌘+Shift+J 下一个要跳转的等你话题（先在含 waiting_keys 锚点的队列定位当前话题，即使刚答完被乐观叠加移出等待列表也能顺延到下一条；不在队列中时跳第一个） */
 export function nextWaitingTopic(
   snap: Pick<SnapshotResponse, 'topics' | 'projects' | 'questions' | 'asks'>,
   now: number,
   opts: { currentTopicKey?: string; tidy?: Pick<TidyData, 'proposals'> | null; pendingTopicKeys?: ReadonlySet<string> } = {},
 ): NextWaitingResult {
-  const list: SnapshotTopic[] = orderedWaitingTopics(snap, now, opts.tidy, opts.pendingTopicKeys);
-  if (!list.length) return { kind: 'empty', total: 0 };
+  const full: SnapshotTopic[] = orderedWaitingTopics(snap, now, opts.tidy);
+  const pending: ReadonlySet<string> | undefined = opts.pendingTopicKeys;
+  const active: SnapshotTopic[] = pending?.size
+    ? full.filter((t: SnapshotTopic) => !pending.has(t.key))
+    : full;
+  if (!active.length) return { kind: 'empty', total: 0 };
   const currentKey: string = (opts.currentTopicKey ?? '').trim();
-  const idx: number = currentKey ? list.findIndex((t: SnapshotTopic) => t.key === currentKey) : -1;
-  if (idx < 0) {
-    return { kind: 'jump', topic: list[0], total: list.length };
+  const anchorKeys: string[] = [];
+  const seenAnchor = new Set<string>();
+  for (const key of snap.asks?.waiting_keys ?? []) {
+    if (key && !seenAnchor.has(key)) {
+      seenAnchor.add(key);
+      anchorKeys.push(key);
+    }
   }
-  if (list.length === 1) {
-    return { kind: 'stay', topic: list[0], total: 1 };
+  for (const t of full) {
+    if (!seenAnchor.has(t.key)) {
+      seenAnchor.add(t.key);
+      anchorKeys.push(t.key);
+    }
   }
-  return { kind: 'jump', topic: list[(idx + 1) % list.length], total: list.length };
+  const anchorIdx: number = currentKey ? anchorKeys.indexOf(currentKey) : -1;
+  if (anchorIdx < 0) {
+    return { kind: 'jump', topic: active[0], total: active.length };
+  }
+  if (active.length === 1 && active[0].key === currentKey) {
+    return { kind: 'stay', topic: active[0], total: 1 };
+  }
+  const activeByKey = new Map<string, SnapshotTopic>(active.map((t: SnapshotTopic) => [t.key, t]));
+  for (let step = 1; step <= anchorKeys.length; step += 1) {
+    const hit: SnapshotTopic | undefined = activeByKey.get(anchorKeys[(anchorIdx + step) % anchorKeys.length]);
+    if (hit) {
+      return { kind: 'jump', topic: hit, total: active.length };
+    }
+  }
+  return { kind: 'jump', topic: active[0], total: active.length };
 }
 
 /** 判断按键是否为全局「跳下一个等你话题」快捷键 Ctrl/⌘+Shift+J（保持纯数据模块零 React 依赖） */
@@ -152,13 +177,14 @@ export function isJumpNextWaitingShortcut(
     metaKey: boolean;
     shiftKey: boolean;
     altKey: boolean;
+    repeat?: boolean;
     isComposing?: boolean;
     keyCode?: number;
     defaultPrevented?: boolean;
   },
   composing = false,
 ): boolean {
-  if (e.defaultPrevented || composing || e.isComposing) return false;
+  if (e.defaultPrevented || e.repeat || composing || e.isComposing) return false;
   const primaryMod: boolean = (e.metaKey || e.ctrlKey) && !(e.metaKey && e.ctrlKey);
   if (!primaryMod || !e.shiftKey || e.altKey) return false;
   const hasCode: boolean = typeof e.code === 'string' && e.code.length > 0;

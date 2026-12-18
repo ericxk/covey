@@ -252,8 +252,19 @@ export function useQuestionForm(topicKey: string, question: QuestionView | null,
   const items: QuestionItem[] = question?.questions ?? [];
   const single: boolean = items.length === 1;
   const choice = (q: QuestionItem): Choice => cur.choices[q.id] ?? NONE;
-  const set = (q: QuestionItem, c: Choice): void => setState({ ...cur, choices: { ...cur.choices, [q.id]: c } });
-  const setNote = (v: string): void => setState({ ...cur, note: v });
+  const updateState = (
+    fn: (prev: { token: string; choices: Record<string, Choice>; note: string; nudged: boolean }) => {
+      token: string;
+      choices: Record<string, Choice>;
+      note: string;
+      nudged: boolean;
+    },
+  ): void => {
+    setState((raw) => fn(raw.token === token ? raw : { token, choices: {}, note: '', nudged: false }));
+  };
+  const set = (q: QuestionItem, c: Choice): void =>
+    updateState((prev) => ({ ...prev, choices: { ...prev.choices, [q.id]: c } }));
+  const setNote = (v: string): void => updateState((prev) => ({ ...prev, note: v }));
   const answered = (q: QuestionItem, text?: string, hasMedia = false): boolean =>
     isQuestionItemAnswered(q, choice(q), { single, text: text ?? cur.note, hasMedia });
   const missing: number = single ? 0 : items.filter((q: QuestionItem) => !isQuestionItemAnswered(q, choice(q))).length;
@@ -294,16 +305,25 @@ export function useQuestionForm(topicKey: string, question: QuestionView | null,
       setState({ ...cur, note: cur.note ? `${nextText}\n\n${cur.note}` : nextText });
     },
     pick: (q: QuestionItem, o: QuestionOption): void => {
-      const now: string[] = choice(q).picked;
-      const on: boolean = now.includes(o.label);
-      const next: string[] = q.multiple ? (on ? now.filter((x: string) => x !== o.label) : [...now, o.label]) : on ? [] : [o.label];
-      set(q, { ...NONE, picked: next });
+      updateState((prev) => {
+        const now: string[] = (prev.choices[q.id] ?? NONE).picked;
+        const on: boolean = now.includes(o.label);
+        const next: string[] = q.multiple ? (on ? now.filter((x: string) => x !== o.label) : [...now, o.label]) : on ? [] : [o.label];
+        return { ...prev, choices: { ...prev.choices, [q.id]: { ...NONE, picked: next } } };
+      });
     },
     type: (q: QuestionItem, v: string): void => set(q, { ...NONE, other: !free(q), typed: v }),
-    skipOne: (q: QuestionItem): void => set(q, choice(q).skip ? NONE : { ...NONE, skip: true }),
+    skipOne: (q: QuestionItem): void => {
+      updateState((prev) => {
+        const skipped: boolean = (prev.choices[q.id] ?? NONE).skip;
+        return { ...prev, choices: { ...prev.choices, [q.id]: skipped ? NONE : { ...NONE, skip: true } } };
+      });
+    },
     writeOwn: (q: QuestionItem): void => {
-      const next = nextWriteOwnState(items, cur.choices, cur.note, q);
-      setState({ ...cur, choices: next.choices, note: next.note });
+      updateState((prev) => {
+        const next = nextWriteOwnState(items, prev.choices, prev.note, q);
+        return { ...prev, choices: next.choices, note: next.note };
+      });
     },
     answered,
     complete,
@@ -500,17 +520,19 @@ export const QuestionPanel: React.FC<{
     totalQ: number;
     stepIdx: number;
     showAll: boolean;
+    questions: QuestionItem[];
     curQ: QuestionItem | null;
     curSkipped: boolean;
-    pickOption: (q: QuestionItem, qi: number, o: QuestionOption) => void;
+    pickOption: (q: QuestionItem, qi: number, o: QuestionOption, immediate?: boolean) => void;
     setStep: (next: number) => void;
     doSubmit: () => void;
-    skipCurrent: (q: QuestionItem, advance: boolean) => void;
+    skipCurrent: (q: QuestionItem, qi: number, advance: boolean) => void;
   }>({
     active: false,
     totalQ: 0,
     stepIdx: 0,
     showAll: false,
+    questions: [],
     curQ: null,
     curSkipped: false,
     pickOption: () => undefined,
@@ -521,6 +543,11 @@ export const QuestionPanel: React.FC<{
   useEffect(() => {
     const isInNote = (target: EventTarget | null): boolean =>
       target instanceof Element && Boolean(target.closest('.gnr-rail, .note-msheet'));
+    const hasOpenPopover = (): boolean =>
+      typeof document !== 'undefined'
+      && Array.from(document.querySelectorAll('.q-more-pop, .q-more-confirm, .cfg-pop, [role="menu"], [role="alertdialog"]')).some(
+        (el: Element) => !el.closest('.kp-off, [hidden], [aria-hidden="true"], [data-state="closed"]') && el.getClientRects().length > 0,
+      );
     const onKeyDown = (e: KeyboardEvent): void => {
       const cur = hotkeyRef.current;
       if (!cur.active || !cur.curQ) return;
@@ -530,12 +557,12 @@ export const QuestionPanel: React.FC<{
         isQuickSwitchOpen()
         || isInModalOverlay(e.target, document)
         || isInModalOverlay(activeEl, document)
-        || Boolean(document.querySelector('[data-note-mode="overlay"]'));
+        || Boolean(document.querySelector('[data-note-mode="overlay"]'))
+        || hasOpenPopover();
       const noteFocused: boolean = isInNote(e.target) || isInNote(activeEl);
       const interactiveFocused: boolean = Boolean(
         activeEl
-        && activeEl.closest('a[href], button, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="switch"], [role="checkbox"], [role="radio"]')
-        && !activeEl.closest('.qc .opt, .qc .q-step-tab'),
+        && activeEl.closest('a[href], button, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="switch"], [role="checkbox"], [role="radio"]'),
       );
       const action = questionHotkeyAction(e, {
         active: cur.active,
@@ -553,18 +580,22 @@ export const QuestionPanel: React.FC<{
       e.preventDefault();
       if (action.kind === 'pick') {
         const option: QuestionOption | undefined = cur.curQ.options[action.optionIndex];
-        if (option) cur.pickOption(cur.curQ, cur.stepIdx, option);
+        if (option) cur.pickOption(cur.curQ, cur.stepIdx, option, true);
       } else if (action.kind === 'next') {
         cur.setStep(cur.stepIdx + 1);
       } else if (action.kind === 'submit') {
         cur.doSubmit();
       } else if (action.kind === 'skip') {
-        cur.skipCurrent(cur.curQ, action.advance);
+        cur.skipCurrent(cur.curQ, cur.stepIdx, action.advance);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
+  if (!question || question.state !== 'open') {
+    hotkeyRef.current.active = false;
+    hotkeyRef.current.curQ = null;
+  }
   if (!question) return null;
   if (question.state !== 'open') {
     if (isAutoSettledQuestion(question)) return <AutoSettledPanel question={question} />;
@@ -647,14 +678,25 @@ export const QuestionPanel: React.FC<{
   };
   const setStep = (next: number): void => {
     clearAdvanceTimer();
-    setStepState({ token: activeToken, index: Math.max(0, Math.min(next, totalQ - 1)), showAll: false });
+    const clamped: number = Math.max(0, Math.min(next, totalQ - 1));
+    setStepState({ token: activeToken, index: clamped, showAll: false });
+    const nextItem: QuestionItem | null = question.questions[clamped] ?? null;
+    hotkeyRef.current.stepIdx = clamped;
+    hotkeyRef.current.curQ = nextItem;
+    hotkeyRef.current.curSkipped = nextItem ? form.choice(nextItem).skip : false;
   };
-  const pickOption = (q: QuestionItem, qi: number, o: QuestionOption): void => {
+  const pickOption = (q: QuestionItem, qi: number, o: QuestionOption, immediate = false): void => {
     const on: boolean = form.choice(q).picked.includes(o.label);
     form.pick(q, o);
     if (form.single) return;
     if (showAll) {
       setStepState({ token: activeToken, index: qi, showAll: true });
+      return;
+    }
+    if (immediate) {
+      if (!q.multiple && !on && multiQ && !showAll && qi < totalQ - 1) {
+        setStep(qi + 1);
+      }
       return;
     }
     // 手机端关闭 180ms 自动跳题，防止误触跳走丢失上下文；桌面保留自动步进
@@ -676,15 +718,16 @@ export const QuestionPanel: React.FC<{
     totalQ,
     stepIdx,
     showAll,
+    questions: question.questions,
     curQ: activeQuestionItem,
     curSkipped: activeQuestionItem ? form.choice(activeQuestionItem).skip : false,
     pickOption,
     setStep,
     doSubmit,
-    skipCurrent: (q: QuestionItem, advance: boolean): void => {
+    skipCurrent: (q: QuestionItem, qi: number, advance: boolean): void => {
       clearAdvanceTimer();
       form.skipOne(q);
-      if (advance) setStep(stepIdx + 1);
+      if (advance) setStep(qi + 1);
     },
   };
 

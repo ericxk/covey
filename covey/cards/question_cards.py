@@ -413,7 +413,17 @@ def question_recommended_indices(question) -> list[int]:
     return marked if len(marked) == 1 else []
 
 
-def _base_questions(record) -> list[Mapping]:
+def is_acp_question(record) -> bool:
+    """Whether ``record`` is an ACP live question whose schema does not accept appended card-wide supplement riders."""
+    proof = record.get("live_question_proof") if isinstance(record, Mapping) else None
+    return bool(
+        isinstance(record, Mapping)
+        and (record.get("harness_id") == "acp"
+             or (isinstance(proof, Mapping) and proof.get("backend") == "acp"))
+    )
+
+
+def base_questions(record) -> list[Mapping]:
     """Original questions of ``record`` without the drawn ``extra_questions`` suffix appended by ``with_dedup``."""
     raw = [q for q in (record.get("questions") or ()) if isinstance(q, Mapping)]
     extra = [q for q in (record.get(DEDUP_EXTRA) or ()) if isinstance(q, Mapping) and q.get("id")]
@@ -427,7 +437,7 @@ def recommend_all_refusal(record) -> str:
     two base questions, zero tier-1 high-risk or ``owner_asked`` items, and clear recommended choices on every item."""
     if triage.held(record):
         return "这个问题还在专项负责人手上，不能按推荐提交"
-    questions = _base_questions(record)
+    questions = base_questions(record)
     extra = [q for q in (record.get(DEDUP_EXTRA) or ()) if isinstance(q, Mapping)]
     if len(questions) < 2:
         return "当前问题卡不是多题卡，请直接选择或提交"
@@ -436,7 +446,7 @@ def recommend_all_refusal(record) -> str:
         names = "、".join(ask_kinds.BY_KEY[key].short for key in risks)
         return f"这组题涉及{names}，不能按推荐提交，请本人逐题确认"
     if any(question_must_owner(q) for q in questions):
-        return "这组题包含需要你本人确认的题，不能按推荐提交，请逐题选择或回复"
+        return "这组题里有需要你本人确认的，不能按推荐提交，请逐题选择或回复"
     if any(not question_recommended_indices(q) for q in questions):
         return "这组题并非每题都有明确推荐项，请逐题选择或回复"
     return ""
@@ -498,14 +508,16 @@ def answer_help(record, compact=0):
 
 def how_to_answer(record):
     """The rules of answering, folded under the form's last line (``answer_help``)."""
-    delegate_rule = [f"想让模型自己拿主意，点“{DELEGATE_LABEL}”（可顺手写补充说明）。"] if delegate_offered(record) else []
-    recommend_rule = [f"其余选项都按推荐项直接确认，点“{RECOMMEND_ALL_LABEL}”（可顺手写补充说明）。"] if recommend_all_offered(record) else []
+    acp_choice = is_acp_question(record) and any(q.get("options") for q in record.get("questions") or ())
+    note_hint = "。" if acp_choice else "（可顺手写补充说明）。"
+    delegate_rule = [f"想让模型自己拿主意，点“{DELEGATE_LABEL}”{note_hint}"] if delegate_offered(record) else []
+    recommend_rule = [f"其余选项都按推荐项直接确认，点“{RECOMMEND_ALL_LABEL}”{note_hint}"] if recommend_all_offered(record) else []
     if picks(record):
         return "\n".join("- " + rule for rule in [
             f"点一个选项就提交它；不想回答点“{SKIP_LABEL}”。",
             *delegate_rule,
             f"选项都不合适时写在回答框，再点“{SUBMIT_LABEL}”。",
-            f"其他想说的写在“补充说明”，点选项或“{SUBMIT_LABEL}”时一起带上。",
+            *([] if acp_choice else [f"其他想说的写在“补充说明”，点选项或“{SUBMIT_LABEL}”时一起带上。"]),
             f"不想答这道题（问题不合适、想改要求或有疑问）：只写“补充说明”，点“{SUBMIT_LABEL}”。这道题记为{SKIP_LABEL}，"
             "不表示同意；模型按补充说明重新评估。",
             *aside_rules(record),
@@ -516,8 +528,11 @@ def how_to_answer(record):
              *delegate_rule,
              *recommend_rule,
              *(["选项都不合适时写在回答框；写了回答就以你写的为准，下拉框里选的不算。"] if listed else []),
-             "其他想说的（不回答的原因、问题不合适、新要求或疑问）写在“补充说明”。写了补充说明，没答的题记为"
-             f"{SKIP_LABEL}，不表示同意；模型按补充说明重新评估。", *aside_rules(record)]
+             *([] if acp_choice else [
+                 "其他想说的（不回答的原因、问题不合适、新要求或疑问）写在“补充说明”。写了补充说明，没答的题记为"
+                 f"{SKIP_LABEL}，不表示同意；模型按补充说明重新评估。",
+             ]),
+             *aside_rules(record)]
     if multiple:
         rules += ["没写补充说明时，每题都处理后才能提交" + ("，提交了任务才继续。" if record["blocking"] else "。"),
                   f"{_reply_where(record)}会先保存为补充，提交回答时一起带上；也可在补充回执上选择作为问题反馈发送。"]

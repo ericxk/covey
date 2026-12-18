@@ -980,17 +980,131 @@ class NegotiationTests(AcpCase):
         })
         self.assertEqual([o["label"] for o in bool_int_q[0]["options"]], ["是", "否"])
 
+    def test_form_options_disambiguate_label_collisions_and_roundtrip_raw_values(self):
+        from covey.core import look
+
+        cases = [
+            ("default_collides_with_existing_rec_title", {
+                "type": "string",
+                "oneOf": [{"const": "a", "title": "A"}, {"const": "b", "title": "A（推荐）"}],
+                "default": "a",
+            }, {"a", "b"}, "a"),
+            ("long_prefix_96_truncation_collision", {
+                "type": "string",
+                "oneOf": [{"const": "a", "title": "长" * 96 + "AAAA"}, {"const": "b", "title": "长" * 96 + "（推荐）"}],
+                "default": "a",
+            }, {"a", "b"}, "a"),
+            ("long_prefix_120_share", {
+                "type": "string",
+                "oneOf": [{"const": "a", "title": "长" * 120 + "A"}, {"const": "b", "title": "长" * 120 + "B"}],
+                "default": "a",
+            }, {"a", "b"}, "a"),
+            ("duplicate_enum_names_no_default", {
+                "type": "string",
+                "enum": ["a", "b"],
+                "enumNames": ["同名", "同名"],
+            }, {"a", "b"}, None),
+        ]
+        for name, prop, expected_values, default_val in cases:
+            with self.subTest(case=name):
+                qs, fields = acp_control.form_questions({
+                    "mode": "form",
+                    "message": "请选择",
+                    "requestedSchema": {"type": "object", "required": ["f"], "properties": {"f": prop}},
+                })
+                labels = [o["label"] for o in qs[0]["options"]]
+                self.assertEqual(len(labels), 2)
+                self.assertEqual(len(set(labels)), 2)
+                self.assertTrue(all(len(label) <= acp_control.OPTION_MAX_CHARS for label in labels))
+                roundtrip = {acp_control.form_content(fields, {"0": {"answers": [label]}})["f"] for label in labels}
+                self.assertEqual(roundtrip, expected_values)
+                if default_val is not None:
+                    self.assertEqual(acp_control.form_content(fields, {"0": {"answers": [labels[0]]}})["f"], default_val)
+                    self.assertTrue(look.RECOMMENDED_MARK.search(labels[0]))
+
+        # 多选两项均在 default 且标题撞名：两项都保留推荐标记且分别回传原值
+        multi_qs, multi_fields = acp_control.form_questions({
+            "mode": "form",
+            "message": "多选",
+            "requestedSchema": {"type": "object", "required": ["tags"], "properties": {
+                "tags": {
+                    "type": "array",
+                    "items": {"anyOf": [{"const": "a", "title": "A"}, {"const": "b", "title": "A（推荐）"}]},
+                    "default": ["a", "b"],
+                },
+            }},
+        })
+        multi_labels = [o["label"] for o in multi_qs[0]["options"]]
+        self.assertEqual(len(multi_labels), 2)
+        self.assertEqual(len(set(multi_labels)), 2)
+        self.assertTrue(all(look.RECOMMENDED_MARK.search(label) for label in multi_labels))
+        self.assertEqual(acp_control.form_content(multi_fields, {"0": {"answers": multi_labels}})["tags"], ["a", "b"])
+
+    def test_acp_choice_form_with_supplement_delivers_accept_and_card_omits_supplement_hint(self):
+        from types import SimpleNamespace
+        from covey.app import answers
+        from covey.cards import question_cards
+
+        qs, acp_fields = acp_control.form_questions({
+            "mode": "form",
+            "message": "请选择配置",
+            "requestedSchema": {"type": "object", "required": ["engine", "mode"], "properties": {
+                "engine": {"type": "string", "title": "引擎", "enum": ["sqlite", "postgres"], "default": "postgres"},
+                "mode": {"type": "string", "title": "模式", "oneOf": [{"const": "fast", "title": "快速"},
+                                                                     {"const": "safe", "title": "安全"}],
+                         "default": "safe"},
+            }},
+        })
+        conn = mock.Mock()
+        conn.process = None
+        rpc = acp_control.AcpControl(conn, SimpleNamespace(run_id="r1", generation=1), lambda *_: None,
+                                     steering=False, label="acp")
+        rpc.ready, rpc.session_id = True, "s1"
+        req_id = rpc.ask(7, "form", qs, {"fields": acp_fields})
+        record = {
+            "token": "0" * 16,
+            "topic_id": "t1",
+            "chat_id": "c1",
+            "harness_id": "acp",
+            "blocking": True,
+            "live_question_proof": rpc.questions[req_id]["proof"],
+            "questions": qs,
+            "status": "pending",
+        }
+        # ACP 选项题的卡片帮助文案不再误导用户顺手写补充说明
+        self.assertNotIn("可顺手写补充说明", question_cards.how_to_answer(record))
+        rec_fields = answers.recommend_all_fields(record, {answers.SUPPLEMENT: "顺手补一句"})
+        ans, response = answers.submitted_answer(record, rec_fields)
+        shown, text, delivered = answers.answer_message({**record, **response}, ans, "", [])
+        self.assertIn("顺手补一句", shown)
+        self.assertIn("顺手补一句", text)
+        self.assertEqual(delivered["1"]["answers"], ["安全（推荐）"])
+        rpc.answer(req_id, delivered)
+        self.assertEqual(conn.reply.call_args[0], (7, {"action": "accept", "content": {"engine": "postgres", "mode": "safe"}}))
+        self.assertNotIn(req_id, rpc.user_requests)
+
+        # 即使上游记录缺少 harness_id 标记，form_content 在已有有效选项时也不会因附带补充说明崩成 uncertain
+        bare_record = {"token": "1" * 16, "topic_id": "t1", "chat_id": "c1", "questions": qs, "status": "pending"}
+        _, _, bare_delivered = answers.answer_message({**bare_record, **response}, ans, "", [])
+        self.assertEqual(acp_control.form_content(acp_fields, bare_delivered), {"engine": "postgres", "mode": "safe"})
+        # 纯手写非选项文字仍必须拒绝
+        with self.assertRaises(ValueError):
+            acp_control.form_content(acp_fields, {"0": {"answers": ["postgres（推荐）"]}, "1": {"answers": ["自定义值"]}})
+
     def test_acp_form_with_default_is_not_bounced_by_native_question_gate(self):
-        # JSON Schema enum 映射出推荐项但没有“不选代价”描述时，ACP 无法把退回理由带回给 agent，不能静默 decline。
+        # JSON Schema enum 映射出推荐项但没有“不选代价”描述时，ACP 无法把退回理由带回给 agent，
+        # question_dedup.in_turn 必须一并拦住 sent_back 与 dedup，绝不静默 decline。
         from types import SimpleNamespace
         from support import make_job, quiet
         from support.world import harness_app
+        from covey.app.questions import question_dedup
+        from covey.core import question_gate
 
         app = harness_app(bridge.ACP_SPEC, self.backend, bridge.AcpSessionStore())
         quiet(app)
         ctx = dataclasses.replace(self.ctx, topic_id="topic-acp-default")
         job = make_job(job_id=21, message_id="om_acp_default", chat_id="oc_owner", topic_id=ctx.topic_id,
-                       user_text="帮我确认部署参数", fresh_session=True,
+                       user_text="帮我确认输出格式", fresh_session=True,
                        harness_capabilities=self.backend.capabilities(ctx))
         questions, fields = acp_control.form_questions({
             "mode": "form",
@@ -999,6 +1113,8 @@ class NegotiationTests(AcpCase):
                 "fmt": {"type": "string", "title": "输出格式", "enum": ["json", "yaml"], "default": "yaml"},
             }},
         })
+        # 先验证映射出的题目确实带推荐标且无代价描述（若不拦截会被 question_gate 退回）
+        self.assertIsNotNone(question_gate.check(questions, reply="", request=job.user_text, first_turn=True))
         conn = mock.Mock()
         rpc = acp_control.AcpControl(conn, SimpleNamespace(run_id="r1", generation=1), lambda *_: None,
                                      steering=False, label="acp")
@@ -1007,7 +1123,31 @@ class NegotiationTests(AcpCase):
         req_id = rpc.ask(1, "form", questions, {"fields": fields})
         data = {"request_id": req_id, "questions": questions, "isBlocking": True,
                 "live_question_proof": rpc.questions[req_id]["proof"]}
-        self.assertFalse(app.questions.native.sent_back(ctx, job, data, rpc))
+        # in_turn 直接返回 False，同时保护 sent_back 与 dedup
+        self.assertFalse(question_dedup.in_turn(app.harness, rpc))
+        explicit_rec_data = {
+            **data,
+            "questions": [{
+                "id": "0",
+                "header": "输出格式",
+                "question": "选哪个输出格式？",
+                "multiple": False,
+                "options": [{"label": "yaml（推荐）", "description": ""}, {"label": "json", "description": ""}],
+            }],
+        }
+        self.assertFalse(app.questions.native.sent_back(ctx, job, explicit_rec_data, rpc))
+        conn.reply.assert_not_called()
+        self.assertIn(req_id, rpc.questions)
+
+        # 去重命中历史答案时，ACP 同样只留灰字标记、绝不静默 decline
+        hit = SimpleNamespace(ref="mem:1", code="M1", answer="yaml", question="选哪个输出格式？",
+                              topic_number=1, at=1700000000.0, mutual=1.0, risky=False, status="active")
+        with mock.patch.object(question_dedup, "engine", return_value=object()), \
+                mock.patch.object(question_dedup, "check", return_value={"0": hit}), \
+                mock.patch.object(question_dedup, "class3", return_value=[]):
+            marks = app.questions.native.dedup(ctx, job, explicit_rec_data, rpc, defer_question=False)
+        self.assertIsInstance(marks, dict)
+        self.assertIn(question_dedup.MARK_KEY, marks)
         conn.reply.assert_not_called()
         self.assertIn(req_id, rpc.questions)
 

@@ -158,12 +158,20 @@ test('Ctrl/Cmd+Shift+J 与 owner_ledger waiting_keys 顺序跳转', async () => 
   const P = await import(resolve(root, 'client/src/cv/projectData.ts'));
   const S = await import(resolve(root, 'server/modules/workbench/workbench.shapes.ts'));
 
-  // asksOf 透传去重 waiting_keys
+  // asksOf 透传去重 waiting_keys，超 500 条上限时显式标 waiting_keys_truncated
   assert.deepEqual(
     S.asksOf({ waiting: 2, stopped: 0, stuck: 0, waiting_keys: ['t2', ' ', 't1', 't2'] }),
     { waiting: 2, stopped: 0, stuck: 0, waiting_keys: ['t2', 't1'] },
   );
   assert.deepEqual(S.asksOf({ waiting: 1, stopped: 0, stuck: 0 }), { waiting: 1, stopped: 0, stuck: 0 });
+  const overCap = S.asksOf({
+    waiting: 505,
+    stopped: 0,
+    stuck: 0,
+    waiting_keys: Array.from({ length: 505 }, (_, i) => `t-${i}`),
+  });
+  assert.equal(overCap?.waiting_keys?.length, 500);
+  assert.equal(overCap?.waiting_keys_truncated, true);
 
   const makeTopic = (key, number, updatedAt) => ({
     key,
@@ -196,26 +204,41 @@ test('Ctrl/Cmd+Shift+J 与 owner_ledger waiting_keys 顺序跳转', async () => 
   assert.equal(P.nextWaitingTopic(snap, 1000, { currentTopicKey: 't3' }).topic?.key, 't1');
   assert.equal(P.nextWaitingTopic(snap, 1000, { currentTopicKey: 't1' }).topic?.key, 't2');
   assert.equal(P.nextWaitingTopic(snap, 1000, { currentTopicKey: 't2' }).topic?.key, 't3');
-  // 跳过刚刚在途提交答题的 t1
+  // 跳过刚刚在途提交答题的 t1；若当前就在刚答完的 t1 上，仍跳到队列里的下一个（t2）而非重置回首项 t3
   assert.equal(
     P.nextWaitingTopic(snap, 1000, { currentTopicKey: 't3', pendingTopicKeys: new Set(['t1']) }).topic?.key,
     't2',
   );
+  assert.equal(
+    P.nextWaitingTopic(snap, 1000, { currentTopicKey: 't1', pendingTopicKeys: new Set(['t1']) }).topic?.key,
+    't2',
+  );
+  // 模拟 overlaySnapshot 已将刚答完的 t1 乐观移出 waiting 状态（但 asks.waiting_keys 仍含 t1 锚点），仍顺延跳到 t2
+  const overlaidSnap = {
+    ...snap,
+    topics: snap.topics.map((t) => (t.key === 't1' ? { ...t, status: 'running', board: 'running' } : t)),
+    questions: snap.questions.filter((q) => q.topic_key !== 't1'),
+  };
+  assert.equal(P.nextWaitingTopic(overlaidSnap, 1000, { currentTopicKey: 't1' }).topic?.key, 't2');
   // 仅剩当前话题：返回 stay；空列表：返回 empty
   const singleSnap = { ...snap, topics: [snap.topics[0]], questions: [snap.questions[0]], asks: { waiting: 1, stopped: 0, stuck: 0, waiting_keys: ['t1'] } };
   assert.equal(P.nextWaitingTopic(singleSnap, 1000, { currentTopicKey: 't1' }).kind, 'stay');
+  assert.equal(P.nextWaitingTopic(singleSnap, 1000, { currentTopicKey: 't1', pendingTopicKeys: new Set(['t1']) }).kind, 'empty');
   assert.equal(P.nextWaitingTopic({ topics: [], projects: [], questions: [] }, 1000).kind, 'empty');
 
-  // 快捷键匹配
+  // 快捷键匹配（含按住连发 repeat 拦截）
   assert.equal(P.isJumpNextWaitingShortcut({ key: 'J', code: 'KeyJ', metaKey: true, ctrlKey: false, shiftKey: true, altKey: false }), true);
   assert.equal(P.isJumpNextWaitingShortcut({ key: 'j', code: 'KeyJ', metaKey: false, ctrlKey: true, shiftKey: true, altKey: false }), true);
+  assert.equal(P.isJumpNextWaitingShortcut({ key: 'J', code: 'KeyJ', metaKey: true, ctrlKey: false, shiftKey: true, altKey: false, repeat: true }), false);
   assert.equal(P.isJumpNextWaitingShortcut({ key: 'J', code: 'KeyJ', metaKey: true, ctrlKey: true, shiftKey: true, altKey: false }), false);
   assert.equal(P.isJumpNextWaitingShortcut({ key: 'J', code: 'KeyJ', metaKey: true, ctrlKey: false, shiftKey: false, altKey: false }), false);
   assert.equal(P.isJumpNextWaitingShortcut({ key: 'J', code: 'KeyJ', metaKey: true, ctrlKey: false, shiftKey: true, altKey: false, isComposing: true }), false);
 });
 
-test('UI 守卫：按钮文字包在 span 内、手机端不出快捷键提示、Esc 守卫笔记栏且 CSS 合规', () => {
+test('UI 守卫：按钮文字包在 span 内、手机端不出快捷键提示、Esc 与弹层门控且 CSS 合规', () => {
   const qSrc = readFileSync(resolve(root, 'client/src/cv/Question.tsx'), 'utf8');
+  const qInputSrc = readFileSync(resolve(root, 'client/src/cv/QuestionInput.tsx'), 'utf8');
+  const cfgSrc = readFileSync(resolve(root, 'client/src/cv/ConfigBar.tsx'), 'utf8');
   const shellSrc = readFileSync(resolve(root, 'client/src/cv/Shell.tsx'), 'utf8');
   const cssSrc = readFileSync(resolve(root, 'client/src/cv/chat-v4.css'), 'utf8');
 
@@ -224,7 +247,18 @@ test('UI 守卫：按钮文字包在 span 内、手机端不出快捷键提示�
   assert.doesNotMatch(qSrc, /<kbd>/u);
   assert.match(qSrc, /closest\('\.gnr-rail, \.note-msheet'\)/u);
   assert.match(qSrc, /\[data-note-mode="overlay"\]/u);
+  // 焦点在任意选项或页签按钮上时交还原生点击，绝不把 .qc .opt / .qc .q-step-tab 排除在交互门控外
+  assert.doesNotMatch(qSrc, /!activeEl\.closest\('\.qc \.opt, \.qc \.q-step-tab'\)/u);
+  // 题非 open 时在提前返回前立刻关闭快捷键活动态
+  assert.match(qSrc, /if \(!question \|\| question\.state !== 'open'\)\s*\{\s*hotkeyRef\.current\.active = false;/u);
+  // 卡内更多菜单与换配置弹层接入 watchPopDismiss 阻止 Esc 外泄，且热键门控识别展开中的弹层
+  assert.match(qInputSrc, /watchPopDismiss\(/u);
+  assert.match(cfgSrc, /watchPopDismiss\(/u);
+  assert.match(qSrc, /'\.q-more-pop, \.q-more-confirm, \.cfg-pop/u);
+  // 键盘按数字选单选直接立即步进，不走 180ms 延迟
+  assert.match(qSrc, /cur\.pickOption\(cur\.curQ, cur\.stepIdx, option, true\)/u);
   assert.match(shellSrc, /isJumpNextWaitingShortcut/u);
+  assert.match(shellSrc, /if \(isEditableElement\(e\.target\) \|\| isEditableElement\(activeEl\)\) return;/u);
   assert.match(shellSrc, /nextWaitingTopic/u);
   const hotkeyBlock = cssSrc.match(/\.cv \.q-hotkey-hint\s*\{[^}]*\}/u);
   assert.ok(hotkeyBlock, 'chat-v4.css 应定义 .cv .q-hotkey-hint');

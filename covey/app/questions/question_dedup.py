@@ -369,6 +369,7 @@ def in_turn(harness, rpc) -> bool:
     return (spec is not None and getattr(spec, "refuses_questions", False) is True
             and not gates.refusal_ends_run(caps, spec) and spec.name in LIVE_QUESTIONS
             and rpc is not None and getattr(rpc, "native_blocking_questions", False) is True
+            and getattr(rpc, "reject_question_carries_reason", True) is not False
             and callable(getattr(rpc, "reject_question", None)))
 
 

@@ -36,13 +36,30 @@ GENERIC = re.compile(r"^(?:The agent has (?:a question|\d+ questions)|Please ans
 YES, NO = "是", "否"
 
 
-def _label_with_recommended(base: str) -> str:
-    """Append the recommended suffix to ``base`` while respecting the 100-character option limit and avoiding duplicates."""
+def _unique_option_label(base: str, recommended: bool, used: set[str]) -> str:
+    """Format an option display label within OPTION_MAX_CHARS with ellipsis truncation and numbered disambiguation
+    when another option already claimed the same label, preserving a strict 1-to-1 label -> raw value mapping."""
     trimmed = base.strip()
-    if look.RECOMMENDED_MARK.search(trimmed):
-        return trimmed[:OPTION_MAX_CHARS]
-    room = OPTION_MAX_CHARS - len(RECOMMENDED_SUFFIX)
-    return trimmed[:room] + RECOMMENDED_SUFFIX
+    if recommended:
+        if look.RECOMMENDED_MARK.search(trimmed) and len(trimmed) <= OPTION_MAX_CHARS:
+            candidate = trimmed
+        else:
+            stem = look.strip_recommended(trimmed).strip() or trimmed
+            candidate = cut(stem, OPTION_MAX_CHARS - len(RECOMMENDED_SUFFIX)) + RECOMMENDED_SUFFIX
+    else:
+        candidate = cut(trimmed, OPTION_MAX_CHARS)
+    if candidate not in used:
+        return candidate
+    suffix = RECOMMENDED_SUFFIX if recommended else ""
+    stem = (look.strip_recommended(trimmed).strip() if recommended else trimmed) or trimmed
+    n = 2
+    while True:
+        tag = f" ({n})"
+        room = OPTION_MAX_CHARS - len(tag) - len(suffix)
+        candidate = cut(stem, max(1, room)) + tag + suffix
+        if candidate not in used:
+            return candidate
+        n += 1
 
 
 def _raw_options(spec):
@@ -74,12 +91,12 @@ def _raw_options(spec):
             seen_values.add(raw)
             title = str(row.get("title") or raw).strip() or raw
             desc = cut(str(row.get("description") or "").strip(), 200)
-            entries.append((title[:OPTION_MAX_CHARS], raw, desc))
+            entries.append((title, raw, desc))
     for idx, value in enumerate(values or ()):
         if isinstance(value, str) and value not in seen_values:
             seen_values.add(value)
             alias = names[idx] if names and idx < len(names) and isinstance(names[idx], str) and names[idx].strip() else value
-            entries.append((alias.strip()[:OPTION_MAX_CHARS], value, ""))
+            entries.append((alias.strip() or value, value, ""))
     return (entries, multiple) if entries else None
 
 
@@ -100,18 +117,18 @@ def _options(spec):
     else:
         matched = [i for i, (_, raw, _) in enumerate(entries) if isinstance(default, str) and raw == default]
     matched_set = set(matched)
+    mark_recommended = bool(matched) and (multiple or len(matched) == 1)
     # Single choice places its sole recommended option first; multi-choice keeps relative order with defaults upfront.
     ordered_indices = (
         [*matched, *[i for i in range(len(entries)) if i not in matched_set]]
-        if matched and (multiple or len(matched) == 1)
+        if mark_recommended
         else list(range(len(entries)))
     )
-    found, descriptions = {}, {}
+    found, descriptions, used = {}, {}, set()
     for i in ordered_indices:
         label, raw, desc = entries[i]
-        shown = _label_with_recommended(label) if i in matched_set and (multiple or len(matched) == 1) else label
-        if shown in found:
-            shown = label
+        shown = _unique_option_label(label, mark_recommended and i in matched_set, used)
+        used.add(shown)
         found[shown] = raw
         descriptions[shown] = desc
     return (found, multiple, descriptions) if found else None
@@ -169,7 +186,7 @@ def form_content(fields, answers):
             other = [v for v in values if v not in choice]
             if other and field["companion"]:
                 content[field["companion"]] = "；".join(other)
-            elif other:
+            elif other and not chosen:
                 raise ValueError("请选给出的选项")
             if field["multiple"]:
                 content[field["key"]] = chosen
