@@ -794,8 +794,51 @@ class UiPatrolTest(StateCase):
         self.assertEqual((section["at"], section["checked"], section["pages"], section["hard_total"]), ("06:03", 18, 3, 2))
         self.assertEqual(section["shots"], f"ui-patrol/{self.date}")
         self.assertNotIn(OPEN_ID, json.dumps(found, ensure_ascii=False))
-        self.assertEqual(section["notes"], ["有 2 条格式不对，没算进来"])
+        self.assertEqual(section["notes"], ["有 2 条格式不对或重复，没算进来"])
         self.assertEqual([row["key"] for row in found["candidates"]], ["ui-fix-button-text", "ui-fix-contrast"])
+
+    def test_a_candidate_again_under_its_key_is_counted_not_kept(self):
+        first = patrol_file(self.date)["candidates"]
+        self.write(patrol_file(self.date, candidates=[*first, {**first[0], "title": "同名的又一条"}]))
+        found, _ = hs.ui_patrol(self.state, self.date)
+        self.assertEqual([row["key"] for row in found["candidates"]], ["ui-fix-button-text", "ui-fix-contrast"])
+        self.assertEqual(found["section"]["notes"], ["有 1 条格式不对或重复，没算进来"])
+
+    def test_the_screenshots_are_named_only_when_the_file_names_them_and_they_are_there(self):
+        self.write(patrol_file(self.date))
+        self.assertEqual(hs.ui_patrol(self.state, self.date)[0]["section"]["shots"], "")  # Not there.
+        (self.folder / self.date).mkdir()
+        self.write(patrol_file(self.date, checked=0, hard=[], candidates=[], shots="", notes=["自托管网页没起来"]))
+        section = hs.ui_patrol(self.state, self.date)[0]["section"]
+        self.assertEqual((section["checked"], section["shots"]), (0, ""))  # An empty folder of a run that failed.
+
+    def test_full_notes_and_an_unread_ledger_still_make_a_briefing_that_parses(self):
+        self.write(patrol_file(self.date, notes=["第一条", "第二条", "第三条", "第四条"]))
+        found, _ = hs.ui_patrol(self.state, self.date)
+        out = hs.briefing(self.scan(), hs.Ledger(loaded=False), now=NOW, patrol=found)
+        notes = out["ui_patrol"]["notes"]
+        self.assertEqual(len(notes), hs.UI_NOTES)
+        self.assertIn("冷却账本读不出", notes[0])
+        self.assertEqual(notes[-1], "另有 3 条说明没列出")
+        parsed = briefings.parse({key: value for key, value in out.items() if key != "health"})
+        self.assertEqual(len(parsed.ui_patrol.notes), hs.UI_NOTES)
+
+    def test_a_candidate_of_a_proposal_s_key_is_left_out_and_said(self):
+        taken = "attn-ask-wait"
+        self.write(patrol_file(self.date, candidates=[{"key": taken, "title": "撞名的候选", "why": ""},
+                                                      *patrol_file(self.date)["candidates"]]))
+        found, _ = hs.ui_patrol(self.state, self.date)
+        report = {**self.scan(), "attention": {}}
+        proposal = {"key": taken, "title": "问题卡少等一会儿", "why": "近 7 天等得久"}
+        with mock.patch.object(hs.attention_briefing, "summary"), \
+                mock.patch.object(hs.attention_briefing, "proposals", return_value=[proposal]), \
+                mock.patch.object(hs.attention_briefing, "reviewed", return_value=[]), \
+                mock.patch.object(hs.attention_briefing, "as_json", return_value={"notes": []}):
+            out = hs.briefing(report, now=NOW, patrol=found)
+        keys = [row["key"] for row in out["today_features"]]
+        self.assertEqual(keys, [taken, "ui-fix-button-text"])
+        self.assertEqual([row["key"] for row in out["ui_candidates"]], ["ui-fix-contrast"])
+        self.assertIn("有 1 个候选和人参与率的提案同名，没用上", out["ui_patrol"]["notes"])
 
     def test_the_first_candidate_goes_on_the_card_after_the_proposal_the_rest_stay_candidates(self):
         self.write(patrol_file(self.date))
@@ -819,7 +862,7 @@ class UiPatrolTest(StateCase):
         unread = hs.briefing(self.scan(), hs.Ledger(loaded=False), now=NOW, patrol=found)
         self.assertEqual([row["key"] for row in unread["ui_candidates"]], ["ui-fix-button-text", "ui-fix-contrast"])
         self.assertFalse([row for row in unread["today_features"] if row["key"].startswith("ui-")])
-        self.assertIn("冷却账本读不出", unread["ui_patrol"]["notes"][-1])
+        self.assertIn("冷却账本读不出", unread["ui_patrol"]["notes"][0])
 
 
 class SelfDriveScanTest(StateCase):

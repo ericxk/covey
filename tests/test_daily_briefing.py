@@ -728,7 +728,7 @@ class SelfDriveCardTest(unittest.TestCase):
         words = texts(self.card(self_drive={**SELF_DRIVE, "prev7": prev, "notes": ["3 份任务记录到读取时限还没读完，计数偏少。"]}))
         self.assertIn("近 7 天你主动提 **92** 单 · Covey 自己发现并推进 **3** 项 · 自驱 **3.2%**", words)
         self.assertIn("（前 7 天 4.8%）", words)
-        self.assertIn("找负责人 87 · 在话题里 5；Covey 的：日报勾选 1 · 自动修 1 · 定时或转来 1；日报列过 3 个候选", words)
+        self.assertIn("找负责人 87 · 在话题里 5；Covey 的：日报勾选 1 · 排上自动修 1 · 管家主动转来 1；日报列过 3 个候选", words)
         self.assertIn("计数偏少。", words)
         self.assertNotIn("偏少。。", words)
         self.assertLess(words.index("Covey 自驱账"), words.index("昨天上线了什么"))
@@ -738,9 +738,17 @@ class SelfDriveCardTest(unittest.TestCase):
         self.assertIn("近 7 天本专项没有新起的活", texts(self.card(self_drive=quiet)))
         self.assertIn("（前 7 天没有活）", texts(self.card(self_drive=SELF_DRIVE)))
 
+    def test_a_quiet_week_keeps_its_notes_and_notes_past_two_are_counted(self):
+        notes = ["12 份任务记录到读取时限还没读完，计数偏少", "1 份任务记录读不出", "第三条说明"]
+        quiet = texts(self.card(self_drive={**SELF_DRIVE, "last7": SELF_DRIVE["prev7"], "notes": notes[:1]}))
+        self.assertIn("近 7 天本专项没有新起的活；12 份任务记录到读取时限还没读完，计数偏少。", quiet)
+        busy = texts(self.card(self_drive={**SELF_DRIVE, "notes": notes}))
+        self.assertIn("1 份任务记录读不出；另有 1 条说明未列出。", busy)
+        self.assertNotIn("第三条说明", busy)
+
     def test_the_patrol_lists_three_hard_defects_and_counts_the_rest(self):
         words = texts(self.card(ui_patrol=UI_PATROL))
-        self.assertIn("06:02 本地无头浏览器 · 9 个重场景 × 1440×900、390×844、375×844 × 深浅色，开了 54 页", words)
+        self.assertIn("06:02 本地无头浏览器 · 9 个重度场景 × 1440×900、390×844、375×844 × 深浅色，开了 54 页。", words)
         self.assertIn("硬缺陷 **6** 处", words)
         self.assertEqual(sum(f"场景 {i}：" in words for i in range(5)), cards.UI_SHOWN)
         self.assertIn("另有 3 处没列出", words)
@@ -753,6 +761,24 @@ class SelfDriveCardTest(unittest.TestCase):
         words = texts(self.card(ui_patrol=clean))
         self.assertIn("没查到硬缺陷", words)
         self.assertNotIn("另有", words.split("凌晨 UI 巡检")[1].split("今天待选的 feature")[0])
+
+    def test_a_patrol_that_opened_no_page_says_it_did_not_run_not_that_all_is_well(self):
+        failed = {**UI_PATROL, "checked": 0, "pages": 9, "sizes": [], "hard_total": 0, "hard": [], "candidates": 0,
+                  "shots": "", "notes": ["自托管网页没起来：the page exited with 1"]}
+        words = texts(self.card(ui_patrol=failed)).split("凌晨 UI 巡检")[1].split("今天待选的 feature")[0]
+        self.assertIn("06:02 巡检**没跑成**，一页也没开，今天的界面没查。", words)
+        self.assertIn("自托管网页没起来", words)
+        self.assertNotIn("没查到硬缺陷", words)
+        self.assertNotIn("截图在", words)
+        self.assertNotIn("×", words)
+
+    def test_a_patrol_cut_short_says_so_and_a_matrix_without_sizes_has_no_empty_cross(self):
+        short = {**UI_PATROL, "checked": 30, "hard_total": 0, "hard": [], "candidates": 0}
+        words = texts(self.card(ui_patrol=short))
+        self.assertIn("开了 30 页（应开 54 页，没开完）。", words)
+        self.assertIn("开了的页里没查到硬缺陷。", words)
+        bare = texts(self.card(ui_patrol={**short, "sizes": []}))
+        self.assertIn("9 个重度场景 × 深浅色，开了 30 页。", bare)
 
     def test_both_sections_at_their_longest_keep_the_card_within_cardkits_limits(self):
         longest = {**UI_PATROL, "hard": [{"key": f"ui-k{i}", "title": "标" * briefings.TITLE_CHARS} for i in range(5)],

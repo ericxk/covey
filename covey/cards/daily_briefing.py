@@ -189,18 +189,19 @@ def self_drive_part(view) -> list:
         return []
     last, prev = drive.last7, drive.prev7
     head = md(f"**Covey 自驱账** {grey('本专项 · 越高越省心')}")
+    caveats = [cleaned for item in drive.notes if (cleaned := item.strip().rstrip("。.").strip())]
+    said = [literal(item) for item in caveats[:NOTES_SHOWN]] + (
+        [f"另有 {len(caveats) - NOTES_SHOWN} 条说明未列出"] if len(caveats) > NOTES_SHOWN else [])
     if last.owner + last.covey == 0:
-        return [head, note("近 7 天本专项没有新起的活。")]
+        return [head, note("；".join(["近 7 天本专项没有新起的活", *said]) + "。")]
     before = grey(f"（前 7 天 {pct(prev.share)}）") if prev.share is not None else grey("（前 7 天没有活）")
     line = md(f"近 7 天你主动提 **{last.owner}** 单 · Covey 自己发现并推进 **{last.covey}** 项 · "
               f"自驱 **{pct(last.share)}**{before}")
     detail = (f"你提的：找负责人 {last.lead} · 在话题里 {last.topics}；Covey 的：日报勾选 {last.picked} · "
-              f"自动修 {last.auto_fix} · 定时或转来 {last.relayed}")
+              f"排上自动修 {last.auto_fix} · 管家主动转来 {last.relayed}")
     if last.offered:
         detail += f"；日报列过 {last.offered} 个候选"
-    caveats = [cleaned for item in drive.notes if (cleaned := item.strip().rstrip("。.").strip())]
-    tail = "；".join([detail, *(literal(item) for item in caveats[:NOTES_SHOWN])])
-    return [head, line, note(tail + "。")]
+    return [head, line, note("；".join([detail, *said]) + "。")]
 
 
 def ui_patrol_part(view) -> list:
@@ -210,14 +211,21 @@ def ui_patrol_part(view) -> list:
     if patrol is None:
         return []
     when = f"{patrol.at} " if patrol.at else ""
+    notes = [literal(cleaned) for item in patrol.notes if (cleaned := item.strip().rstrip("。.").strip())]
+    if not patrol.checked:  # It did not get as far as one page: nothing is known of the pages, good or bad.
+        return [section("凌晨 UI 巡检"), md(f"{when}巡检**没跑成**，一页也没开，今天的界面没查。"),
+                *([note("；".join(notes) + "。")] if notes else [])]
     sizes = "、".join(size.replace("x", "×") for size in patrol.sizes)
+    grid = f"{patrol.pages} 个重度场景" + (f" × {sizes}" if sizes else "") + " × 深浅色"
+    full = patrol.pages * len(patrol.sizes) * 2  # Light and dark.
+    short = f"（应开 {full} 页，没开完）" if patrol.checked < full else ""
     part = [section("凌晨 UI 巡检"),
-            note(f"{when}本地无头浏览器 · {patrol.pages} 个重场景 × {sizes} × 深浅色，开了 {patrol.checked} 页。")]
+            note(f"{when}本地无头浏览器 · {grid}，开了 {patrol.checked} 页{short}。")]
     if patrol.hard_total:
         rows = [f"· {literal(item.title)}" for item in patrol.hard[:UI_SHOWN]]
         part.append(md(f"硬缺陷 **{patrol.hard_total}** 处\n" + "\n".join(rows)))
     else:
-        part.append(md("没查到硬缺陷。"))
+        part.append(md("开了的页里没查到硬缺陷。" if short else "没查到硬缺陷。"))
     left = []
     if patrol.hard_total > min(len(patrol.hard), UI_SHOWN):
         left.append(f"另有 {patrol.hard_total - min(len(patrol.hard), UI_SHOWN)} 处没列出")
@@ -225,7 +233,7 @@ def ui_patrol_part(view) -> list:
         left.append(f"提了 {patrol.candidates} 个修复候选，排在下面的 feature 里或留给负责人挑")
     if patrol.shots:
         left.append(f"截图在状态目录 daily-briefings/{patrol.shots}")  # Of UI_SHOTS' shape: nothing to escape.
-    left += [literal(cleaned) for item in patrol.notes if (cleaned := item.strip().rstrip("。.").strip())]
+    left += notes
     if left:
         part.append(note("；".join(left) + "。"))
     return part

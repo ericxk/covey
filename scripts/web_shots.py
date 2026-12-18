@@ -1336,7 +1336,7 @@ def push(state, base, key_file, now, extra=()):
 def selfhost(main_js, port, scratch):
     """The self-hosted page of ``main_js`` (dist-selfhost/server/selfhost/main.js) on 127.0.0.1:``port``, its database,
     TLS folder, made-up key and log in ``scratch``: yields (its base URL, the key file); its whole process group stopped
-    after. SystemExit when it does not answer /healthz within a minute."""
+    after. SystemExit with the end of its log when it exits or does not answer /healthz within a minute."""
     base = f"http://127.0.0.1:{port}"
     key_file = scratch / "key"
     key_file.write_text("demo-key-not-real-" + os.urandom(12).hex() + "\n")
@@ -1349,6 +1349,9 @@ def selfhost(main_js, port, scratch):
                                   stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     try:
         for _ in range(60):
+            if server.poll() is not None:  # It stopped: no point waiting out the minute.
+                raise SystemExit(f"the page exited with {server.returncode}: "
+                                 + (scratch / "server.log").read_text()[-2000:])
             try:
                 call(base, "/healthz").read()
                 break
@@ -1358,9 +1361,11 @@ def selfhost(main_js, port, scratch):
             raise SystemExit("the page did not start: " + (scratch / "server.log").read_text()[-2000:])
         yield base, key_file
     finally:
-        os.killpg(server.pid, signal.SIGTERM)  # Its whole process group (start_new_session).
-        try:
+        try:  # Its whole process group (start_new_session); gone already when it exited on its own.
+            os.killpg(server.pid, signal.SIGTERM)
             server.wait(timeout=10)
+        except ProcessLookupError:
+            pass
         except subprocess.TimeoutExpired:
             os.killpg(server.pid, signal.SIGKILL)
 

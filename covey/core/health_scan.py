@@ -950,14 +950,15 @@ def briefing(report: dict, ledger: Ledger = Ledger(), previous: dict | None = No
     first BUGS_SHOWN, and any to fix without asking, ``today_bugs_more`` the rest); ``today_features`` (the first
     人参与率 proposal and the first UI 巡检 candidate not cooling, if any: the step that drafts the others adds them);
     ``attention_candidates`` and ``ui_candidates`` (the other proposals and candidates not cooling, for that step to
-    pick from); ``attention`` (人参与率 of this machine and of ``fleet``, the other machines,
-    core/attention_briefing.py ``as_json``); ``self_drive`` (Covey 自驱账 of the report's, ``drive_section``);
-    ``ui_patrol`` (``patrol``, the day's UI 巡检 as ``ui_patrol`` read it: its section); ``fleet_note`` (other machines:
-    empty on one); ``previous_outcomes``, the approved 人参与率 proposals with their ``review`` (``past``: the briefings
-    of the days they were approved on, ``approval_briefings``); ``cooled`` (the bugs and proposals left out for their
-    cooldown); ``cooldown`` (whether the ledger was read: when it was not, no proposal goes into ``today_features``);
-    ``settings`` and the report itself (``health``). A report without a usable ``attention`` part makes no 人参与率
-    proposal and no ``attention``, and says why in its notes."""
+    pick from; a UI candidate with a 人参与率 proposal's key is left out and said); ``attention`` (人参与率 of this
+    machine and of ``fleet``, the other machines, core/attention_briefing.py ``as_json``); ``self_drive`` (Covey 自驱账
+    of the report's, ``drive_section``); ``ui_patrol`` (``patrol``, the day's UI 巡检 as ``ui_patrol`` read it: its
+    section, what the briefing says of it first in its notes, UI_NOTES of them at most with how many more there were);
+    ``fleet_note`` (other machines: empty on one); ``previous_outcomes``, the approved 人参与率 proposals with their
+    ``review`` (``past``: the briefings of the days they were approved on, ``approval_briefings``); ``cooled`` (the bugs
+    and proposals left out for their cooldown); ``cooldown`` (whether the ledger was read: when it was not, no proposal
+    goes into ``today_features``); ``settings`` and the report itself (``health``). A report without a usable
+    ``attention`` part makes no 人参与率 proposal and no ``attention``, and says why in its notes."""
     now = time.time() if now is None else now
     settings = settings or {name: default for name, (default, _, _) in SETTINGS.items()}
     breaker = circuit_breaker(report)
@@ -995,27 +996,36 @@ def briefing(report: dict, ledger: Ledger = Ledger(), previous: dict | None = No
 
     # Without the ledger nothing tells what cools: as no bug is fixed without asking then, none goes onto the card.
     placed = 1 if ledger.loaded else 0
+    found = None
+    if "attention" in report:  # Not in a report of an older scan, or one put together by hand.
+        try:
+            found = attention_briefing.summary(report["attention"], fleet)
+        except attention_briefing.Bad as exc:
+            report["notes"].append(f"人参与率的计数格式不对（{exc}），日报没带这一段，也没出提案")
+    offered = not_cooling(attention_briefing.proposals(found)) if found is not None else []
+    if found is not None:
+        out["attention_candidates"] = offered[placed:]
+        out["previous_outcomes"] = attention_briefing.reviewed(out["previous_outcomes"], ledger.items, past or {},
+                                                               found, now)
+        out["attention"] = attention_briefing.as_json(found)
+        if not ledger.loaded and offered:
+            out["attention"]["notes"].append("冷却账本读不出，今天的提案都留在候选里，没放上日报")
+    ui_offered = []
     if patrol is not None:
-        offered = not_cooling(patrol["candidates"])
-        out["today_features"], out["ui_candidates"] = offered[:placed], offered[placed:]
-        out["ui_patrol"] = {**patrol["section"], "notes": [*patrol["section"]["notes"], *(
-            ["冷却账本读不出，今天的 UI 候选都留在候选里，没放上日报"] if not ledger.loaded and offered else [])]}
-    if "attention" not in report:  # A report of an older scan, or one put together by hand.
-        return out
-    try:
-        found = attention_briefing.summary(report["attention"], fleet)
-    except attention_briefing.Bad as exc:
-        report["notes"].append(f"人参与率的计数格式不对（{exc}），日报没带这一段，也没出提案")
-        return out
-    offered = not_cooling(attention_briefing.proposals(found))
-    out["today_features"] = offered[:placed] + out["today_features"]
-    out["attention_candidates"] = offered[placed:]
-    out["previous_outcomes"] = attention_briefing.reviewed(out["previous_outcomes"], ledger.items, past or {}, found,
-                                                           now)
-    out["attention"] = attention_briefing.as_json(found)
-    if not ledger.loaded and offered:
-        out["attention"]["notes"].append("冷却账本读不出，今天的提案都留在候选里，没放上日报")
+        taken = {row["key"] for row in offered}
+        clash = sum(row["key"] in taken for row in patrol["candidates"])
+        ui_offered = not_cooling([row for row in patrol["candidates"] if row["key"] not in taken])
+        said = (["冷却账本读不出，今天的 UI 候选都留在候选里，没放上日报"] if not ledger.loaded and ui_offered else []) + (
+            [f"有 {clash} 个候选和人参与率的提案同名，没用上"] if clash else [])
+        out["ui_patrol"] = {**patrol["section"], "notes": capped([*said, *patrol["section"]["notes"]], UI_NOTES)}
+    out["today_features"] = offered[:placed] + ui_offered[:placed]
+    out["ui_candidates"] = ui_offered[placed:]
     return out
+
+
+def capped(notes: list, limit: int) -> list:
+    """``notes`` when they are ``limit`` at most; else the first ``limit`` - 1 and how many more were left out."""
+    return notes if len(notes) <= limit else [*notes[:limit - 1], f"另有 {len(notes) - limit + 1} 条说明没列出"]
 
 
 def drive_section(part: dict) -> dict:
@@ -1038,9 +1048,10 @@ def ui_patrol(state_dir: Path, date: str) -> tuple:
     ``ui-patrol/<date>.json`` under BRIEFINGS (scripts/daily_ui_patrol.py ``report``): ``{"section": …, "candidates":
     [{key, title, why}]}``, ``section`` what the 日报's ``ui_patrol`` says (core/daily_briefing.py): ``date``, ``at``
     (HH:MM), ``checked``, ``pages``, ``sizes``, ``hard_total``, ``hard`` (the first UI_SHOWN, ``{key, title}``),
-    ``candidates`` (how many), ``shots`` and ``notes``; every text cleaned (``clean``) and cut, a key of KEY's shape
-    only, an item of another shape left out and counted. (None, []) when there is no ``ui-patrol`` folder (no UI 巡检
-    here); (None, [why]) when the day's file is missing, unreadable or of another version or date."""
+    ``candidates`` (how many), ``shots`` (the screenshots' folder when the file names it and it is there) and ``notes``
+    (all of them: ``briefing`` cuts them to UI_NOTES); every text cleaned (``clean``) and cut, a key of KEY's shape only
+    and once, an item of another shape or a key again left out and counted. (None, []) when there is no ``ui-patrol``
+    folder (no UI 巡检 here); (None, [why]) when the day's file is missing, unreadable or of another version or date."""
     folder = Path(state_dir) / BRIEFINGS / UI_PATROL
     if not there(folder):
         return None, []
@@ -1057,12 +1068,13 @@ def ui_patrol(state_dir: Path, date: str) -> tuple:
 
     def rows(key, fields):
         nonlocal wrong
-        kept_rows = []
+        kept_rows, keys = [], set()
         for row in data.get(key) if isinstance(data.get(key), list) else ():
             if (not isinstance(row, dict) or not isinstance(row.get("key"), str) or not KEY.fullmatch(row["key"])
-                    or not isinstance(row.get("title"), str) or not row["title"].strip()):
+                    or not isinstance(row.get("title"), str) or not row["title"].strip() or row["key"] in keys):
                 wrong += 1
                 continue
+            keys.add(row["key"])
             kept_rows.append({"key": row["key"], "title": clean(row["title"], TITLE_CHARS),
                               **{field: clean(row.get(field) if isinstance(row.get(field), str) else "", NOTE_CHARS)
                                  for field in fields}})
@@ -1073,11 +1085,12 @@ def ui_patrol(state_dir: Path, date: str) -> tuple:
     scenes = matrix.get("scenes") if isinstance(matrix.get("scenes"), list) else []
     at = epoch(data["generated_at"]) if isinstance(data.get("generated_at"), str) else None
     notes = [clean(note, NOTE_CHARS) for note in data.get("notes", ()) if isinstance(note, str) and note.strip()]
-    notes += [f"有 {wrong} 条格式不对，没算进来"] if wrong else []
+    notes += [f"有 {wrong} 条格式不对或重复，没算进来"] if wrong else []
+    shots = f"{UI_PATROL}/{date}"
     section = {"date": date, "at": dt.datetime.fromtimestamp(at, ZONE).strftime("%H:%M") if at is not None else "",
                "checked": count(data.get("checked")), "pages": len(scenes), "sizes": sizes[:UI_SIZES],
                "hard_total": len(hard), "hard": hard[:UI_SHOWN], "candidates": len(candidates),
-               "shots": f"{UI_PATROL}/{date}" if there(folder / date) else "", "notes": notes[:UI_NOTES]}
+               "shots": shots if data.get("shots") == shots and there(folder / date) else "", "notes": notes}
     return {"section": section, "candidates": candidates[:UI_CANDIDATES]}, []
 
 

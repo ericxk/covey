@@ -307,13 +307,13 @@ node web/scripts/phone-rules.test.mjs --list    # 列出现在每一处：规则
 
 ### 每日 UI 巡检
 
-`scripts/daily_ui_patrol.py` 复用上面这套自托管网页和演示数据（服务的起停是 `web_shots.py` 的 `selfhost`），另加一张长选项问题卡，把 9 个重场景按电脑 1440×900、手机 390×844 和 375×844、深浅色各量一遍，写成群日报读的脱敏 JSON（规则见[每日 UI 巡检](operations.md#每日-ui-巡检)）。它是每天的巡检，不是合入门禁：查到问题退出码照样是 0，起不来才是 1。改了它的场景或检查，先本地跑一次看结果和截图：
+`scripts/daily_ui_patrol.py` 复用上面这套自托管网页和演示数据（服务的起停是 `web_shots.py` 的 `selfhost`），另加一张长选项问题卡、给长专项补到 40 个话题，把 9 个重度场景按电脑 1440×900、手机 390×844 和 375×844、深浅色各量一遍，写成群日报读的脱敏 JSON（规则见[每日 UI 巡检](operations.md#每日-ui-巡检)）。它是每天的巡检，不是合入门禁：查到问题退出码照样是 0，起不来才是 1。改了它的场景或检查，先本地跑一次看结果和截图：
 
 ```bash
 /absolute/venv/bin/python -B scripts/daily_ui_patrol.py --build /absolute/covey-web --out /absolute/patrol.json --shots /absolute/shots
 ```
 
-不开浏览器的部分（聚合成硬缺陷和候选、日报那头读得懂、删旧截图、参数）由 `tests/test_daily_ui_patrol.py` 测。
+不开浏览器的部分（聚合成硬缺陷和候选、日报那头读得懂、删旧截图、网页起不来时写什么、参数）由 `tests/test_daily_ui_patrol.py` 测。
 
 ### 改样式不改样子：改前改后截图对比
 

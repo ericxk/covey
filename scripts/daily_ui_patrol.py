@@ -7,24 +7,27 @@ light and dark, and write what is broken on them, cleaned, for the 群日报 to 
     <python with Playwright> -B scripts/daily_ui_patrol.py --build /absolute/covey-web --out /absolute/patrol.json --shots /absolute/shots
 
 Only the self-hosted page of ``--build`` (web/deploy/selfhost/build.sh's directory, or its dist-selfhost) started on
-127.0.0.1 with a throwaway database and made-up data (scripts/web_shots.py: its demo story, its stress fixtures, and here
-a question card of long options): never a page logged in to Feishu or to the hosted app, and nothing of the state
-directory is pushed or read. Each scene of SCENES at each of SIZES and THEMES is opened once, measured once it holds
-still and shot (``<scene>-<size>-<theme>.png``), and checked for (CHECKS):
+127.0.0.1 with a throwaway database and made-up data (scripts/web_shots.py: its demo story, its stress fixtures, and
+here a question card of long options and forty topics in the long project): never a page logged in to Feishu or to the
+hosted app, and nothing of the state directory is pushed or read. The browser is Playwright's, or the one ./install
+found (core/browser_env.py), or ``--browser``. Each scene of SCENES at each of SIZES and THEMES is opened once, measured
+once it holds still and shot (``<scene>-<size>-<theme>.png``), and checked for (CHECKS):
 
 - ``overflow``: the page or a part of it scrolls sideways without being marked to, or sticks out of the screen
   (scripts/web_shots.py PROBE's 越界);
 - ``button_text``: a button's words stick out of it or are cut without an ellipsis;
-- ``long_list``: a list of LONG_LIST or more items of one kind laid out whole over more than two screens, with nothing to
-  fold it (展开, 收起, 更多 …);
+- ``long_list``: a list of LONG_LIST or more items of one kind laid out whole over more than two screens, with no
+  control near it to fold it (展开, 收起, 加载更多 …; not one in a navigation bar, tabs or a menu);
 - ``contrast``: dark only, words whose contrast with what is under them is below MIN_CONTRAST (MIN_LARGE for large words);
+  words over a picture, a gradient, something see-through as a whole or a colour it cannot read are not measured;
 - ``page_error``: an uncaught error, a console error, a request to the page's own server that failed or answered 5xx.
 
 What is kept is cleaned (core/scan_io.py ``redact``) and cut: an element is named by its tag and classes and a few of
 its words, all of them demo words. ``report`` makes the JSON: per (check, scene) one hard defect with the sizes and themes
 it showed at, and per check one candidate fix ranked by how much it touches (``candidates``). It goes to
 ``<state>/daily-briefings/ui-patrol/<date>.json`` (China's date) with the screenshots in ``ui-patrol/<date>/``, folders of
-screenshots older than KEEP_DAYS removed; ``--out`` and ``--shots`` put them elsewhere. Exit 0 when it ran, whatever it
+screenshots older than KEEP_DAYS removed once the JSON is written; ``--out`` and ``--shots`` put them elsewhere. The
+screenshots' folder is made with the first screenshot, and ``shots`` names it only then. Exit 0 when it ran, whatever it
 found; 1 when the page or the browser did not start (the JSON says so, with nothing checked).
 """
 from __future__ import annotations
@@ -33,6 +36,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import socket
 import sys
@@ -46,7 +50,8 @@ sys.path[:0] = [str(REPO), str(REPO / "scripts")]
 
 import web_shots as ws  # noqa: E402
 
-from covey.core import web_sync  # noqa: E402
+from covey.core import browser_env, web_sync  # noqa: E402
+from covey.core import env as cenv  # noqa: E402
 from covey.core.quiet_hours import ZONE  # noqa: E402
 from covey.core.scan_io import redact  # noqa: E402
 
@@ -54,12 +59,14 @@ VERSION = 1
 FOLDER = Path("daily-briefings") / "ui-patrol"  # Under the state directory; core/health_scan.py UI_PATROL reads it.
 KEEP_DAYS = 14  # Screenshot folders older than this are removed; the JSON stays.
 LONG_ASK = "b" * 32  # The topic of the question card of long options (``demo_long_question``).
+CROWD = 34  # Finished topics added to the long project (``crowd``): with its six, past LONG_LIST on its topics page.
+DAY = re.compile(r"\d{4}-\d{2}-\d{2}")  # A screenshot folder's name.
 SCENES = {  # name -> (path, what it is called on the card, a conversation page: wait for its turns too)
     "board": ("/", "看板", False),
     "lead": (f"/projects/{ws.STRESS_PID}/chat", "长专项的负责人对话", True),
     "brief": (f"/projects/{ws.STRESS_PID}/brief", "专项简报", False),
     "timeline": (f"/projects/{ws.STRESS_PID}/brief#bo-timeline", "简报脉络图", False),
-    "topics": (f"/projects/{ws.STRESS_PID}/topics", "专项的全部话题", False),
+    "topics": (f"/projects/{ws.STRESS_PID}/topics", "四十个话题的专项", False),
     "question": (f"/topics/{LONG_ASK}", "长选项问题卡", True),
     "answer": (f"/topics/{ws.STRESS_ANSWER}", "宽表回答", True),
     "running": (f"/topics/{ws.STRESS_LONG}", "两百步长命令", True),
@@ -91,21 +98,25 @@ PATROL = """(o) => {
   const out = { button_text: [], long_list: [], contrast: [] };
   const live = (e) => !e.closest('.kp-off') && shown(e);
 
-  // 按钮文字溢出：按钮里每段字的外框越过按钮的边，或按钮自己横着裁掉字；写了省略号、多行截断的不算
+  // 按钮文字溢出：按钮里每段字的外框越过按钮的边，或按钮自己横着裁掉字；这段字所在的那层（到按钮为止）写了省略号、多行截断的不算
+  const cut = (e, top) => { for (let p = e; p; p = p === top ? null : p.parentElement) { const s = cs(p);
+    if (s.textOverflow === 'ellipsis' || (s.webkitLineClamp && s.webkitLineClamp !== 'none')) return true; } return false; };
   const BTN = 'button, [role=button], [role=tab], [role=menuitem], [role=option], a.btn';
   for (const b of document.querySelectorAll(BTN)) {
     if (!live(b)) continue; const r = b.getBoundingClientRect();
     if (r.width < 1 || r.height < 1 || r.bottom < 0 || r.top > vh * 3) continue;
-    if ([b, ...b.querySelectorAll('*')].some((e) => { const s = cs(e); return s.textOverflow === 'ellipsis' || (s.webkitLineClamp && s.webkitLineClamp !== 'none'); })) continue;
     let over = 0; const tw = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
-    for (let n = tw.nextNode(); n; n = tw.nextNode()) { if (!n.nodeValue.trim() || !shown(n.parentElement)) continue;
+    for (let n = tw.nextNode(); n; n = tw.nextNode()) { if (!n.nodeValue.trim() || !shown(n.parentElement) || cut(n.parentElement, b)) continue;
       const range = document.createRange(); range.selectNodeContents(n);
       for (const t of range.getClientRects()) over = Math.max(over, t.right - r.right, r.left - t.left, t.bottom - r.bottom, r.top - t.top); }
     if (over > 2) out.button_text.push(name(b) + ' 字伸出 ' + Math.round(over) + 'px');
-    else if (cs(b).overflowX !== 'visible' && b.scrollWidth > b.clientWidth + 2) out.button_text.push(name(b) + ' 字被裁 ' + (b.scrollWidth - b.clientWidth) + 'px'); }
+    else if (!cut(b, b) && cs(b).overflowX !== 'visible' && b.scrollWidth > b.clientWidth + 2) out.button_text.push(name(b) + ' 字被裁 ' + (b.scrollWidth - b.clientWidth) + 'px'); }
 
-  // 长列表没折叠：同一种的子项（标签加第一个类名）摊开 o.longList 个以上、整块超过两屏，周围没有展开、收起、更多这类按钮；对话的消息行不算
-  const FOLD = /展开|收起|折叠|更多|全部|查看|加载/;
+  // 长列表没折叠：同一种的子项（标签加第一个类名）摊开 o.longList 个以上、整块超过两屏，往上两层里没有展开、收起、加载更多这类
+  // 折叠按钮（单说“全部”“查看”“更多”的不算，导航、页签、工具栏、菜单里的不算，字多于 40 个的也不算）；对话的消息行不算
+  const FOLD = /展开|收起|折叠|更早|显示更多|查看更多|加载更多|显示全部|查看全部|^更多(\\s|\\d|$)/;
+  const fold = (x, e) => { const words = (x.textContent || '').trim();
+    return !e.contains(x) && words.length <= 40 && FOLD.test(words) && !x.closest('nav, header, [role=tablist], [role=toolbar], [role=menu], [role=menubar]'); };
   const listed = [];
   for (const e of document.querySelectorAll('body *')) {
     if (e.childElementCount < o.longList || listed.some((x) => x.contains(e)) || !live(e)) continue;
@@ -115,21 +126,26 @@ PATROL = """(o) => {
     if (count < o.longList || /msg/.test(sig)) continue;
     const height = Math.max(e.scrollHeight, e.getBoundingClientRect().height);
     if (height < vh * 2) continue;
-    const around = e.parentElement || e;
-    if ([...around.querySelectorAll('button, [role=button], a')].some((x) => !e.contains(x) && FOLD.test(x.textContent || ''))) continue;
+    const around = (e.parentElement && e.parentElement.parentElement) || e.parentElement || e;
+    if ([...around.querySelectorAll('button, [role=button], a, summary')].some((x) => fold(x, e))) continue;
     listed.push(e); out.long_list.push(name(e).replace(/「.*$/, '') + ' 摊开 ' + count + ' 项、' + Math.round(height) + 'px 高'); }
 
-  // 深色对比度：每段字的颜色和它底下的颜色（往上叠半透明的底色，碰到底图、渐变或整体半透明的不量）
+  // 深色对比度：每段字的颜色和它底下的颜色（往上叠半透明的底色，碰到底图、渐变、整体半透明或认不出的颜色就不量）。
+  // 颜色认 rgb()/rgba() 和 color-mix() 算出来的 color(srgb r g b / a)
   if (o.dark) {
-    const rgba = (c) => { const m = c.match(/rgba?\\(([^)]+)\\)/); if (!m) return null; const p = m[1].split(/[ ,\\/]+/).filter(Boolean).map(Number);
-      return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1]; };
+    const rgba = (c) => { let m = c.match(/^rgba?\\(([^)]+)\\)$/), scale = 1;
+      if (!m) { m = c.match(/^color\\(srgb ([^)]+)\\)$/); scale = 255; }
+      if (!m) return null; const p = m[1].split(/[ ,\\/]+/).filter(Boolean).map(Number);
+      if (p.length < 3 || !p.every(Number.isFinite)) return null;
+      return [p[0] * scale, p[1] * scale, p[2] * scale, p.length > 3 ? p[3] : 1]; };
     const over = (top, under) => { const a = top[3]; return [0, 1, 2].map((i) => top[i] * a + under[i] * (1 - a)).concat(1); };
     const lum = (c) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
       return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]); };
     const under = (e) => { const layers = [];
       for (let p = e; p; p = p.parentElement) { const s = cs(p);
         if (s.backgroundImage !== 'none' || parseFloat(s.opacity) < 0.99) return null;
-        const c = rgba(s.backgroundColor); if (c && c[3] > 0) { layers.push(c); if (c[3] >= 0.99) break; } }
+        const c = rgba(s.backgroundColor); if (!c) return null;
+        if (c[3] > 0) { layers.push(c); if (c[3] >= 0.99) break; } }
       let bg = [0, 0, 0, 1]; for (const c of layers.reverse()) bg = over(c, bg); return bg; };
     const seen = new Set();
     const tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -187,6 +203,20 @@ def demo_long_question(state, now) -> None:
                          {"label": "交给负责人按清单验", "description": "不占你的时间，但清单外的手感问题容易漏"}]}]})
 
 
+def crowd(items, now) -> list:
+    """``items`` (scripts/web_shots.py ``demo_stress``'s) with CROWD more finished topics in its long project, so the
+    project's topic list runs past LONG_LIST and ``long_list`` has a real list to look at."""
+    keys = [f"9{n:031x}" for n in range(1, CROWD + 1)]
+    member = next(each["data"] for each in items if each["type"] == "topic"
+                  and each["data"].get("project_key") == ws.STRESS_PID and each["data"].get("kind") == "topic")
+    out = [web_sync.item("project", each["key"], {**each["data"], "topic_keys": [*each["data"]["topic_keys"], *keys]})
+           if each["type"] == "project" and each["key"] == ws.STRESS_PID else each for each in items]
+    hour = 3600
+    return out + [web_sync.item("topic", key, {
+        **member, "number": 100 + n, "title": f"收尾第 {n + 1} 项：{'按钮文案对齐' if n % 2 else '手机端间距统一'}",
+        "updated_at": now - (n + 1) * hour, "started_at": now - (n + 2) * hour}) for n, key in enumerate(keys)]
+
+
 def free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -210,8 +240,9 @@ def where(sizes, themes) -> str:
 
 def defects(looks) -> list:
     """The hard defects of ``looks``: one per (check, scene) that found anything, in CHECKS' then SCENES' order, each
-    ``{key, kind, scene, title, sizes, themes, count, samples, shot}``: ``count`` the most places one look found,
-    ``samples`` the first few distinct places, ``shot`` the screenshot of the first look that found it."""
+    ``{key, kind, scene, title, sizes, themes, cells, count, samples, shot}``: ``cells`` how many looks (a size and a
+    theme) found it, ``count`` the most places one look found, ``samples`` the first few distinct places, ``shot`` the
+    screenshot of the first look that found it."""
     grouped = {}
     for look in looks:
         found = dict(look.found)
@@ -219,8 +250,9 @@ def defects(looks) -> list:
             places = found.get(kind) or ()
             if not places:
                 continue
-            row = grouped.setdefault((kind, look.scene), {"sizes": [], "themes": [], "count": 0, "samples": [],
-                                                          "shot": look.shot})
+            row = grouped.setdefault((kind, look.scene), {"sizes": [], "themes": [], "cells": 0, "count": 0,
+                                                          "samples": [], "shot": look.shot})
+            row["cells"] += 1
             row["sizes"] += [look.size] if look.size not in row["sizes"] else []
             row["themes"] += [look.theme] if look.theme not in row["themes"] else []
             row["count"] = max(row["count"], len(places))
@@ -237,20 +269,21 @@ def defects(looks) -> list:
             samples = row["samples"][:SAMPLES] + ([f"…另 {len(row['samples']) - SAMPLES} 种"]
                                                   if len(row["samples"]) > SAMPLES else [])
             out.append({"key": f"ui-{kind.replace('_', '-')}-{scene}", "kind": kind, "scene": scene, "title": title,
-                        "sizes": sizes, "themes": themes, "count": row["count"], "samples": samples, "shot": row["shot"]})
+                        "sizes": sizes, "themes": themes, "cells": row["cells"], "count": row["count"],
+                        "samples": samples, "shot": row["shot"]})
     return out
 
 
 def candidates(hard) -> list:
     """One candidate fix per check of ``hard``, the hard defects: what fixing that kind everywhere is worth (its weight
-    in CHECKS times the scene, size and theme cells it showed at), the most worth first, CANDIDATES at most; each
-    ``{key, title, why, scenes, weight}`` with the stable key ``ui-fix-<check>`` its cooldown goes by."""
+    in CHECKS times the looks, a scene at a size and theme, it showed in), the most worth first, CANDIDATES at most;
+    each ``{key, title, why, scenes, weight}`` with the stable key ``ui-fix-<check>`` its cooldown goes by."""
     rows = []
     for kind, (words, weight) in CHECKS.items():
         mine = [row for row in hard if row["kind"] == kind]
         if not mine:
             continue
-        cells = sum(len(row["sizes"]) * len(row["themes"]) for row in mine)
+        cells = sum(row["cells"] for row in mine)
         scenes = [SCENES[row["scene"]][1] for row in mine]
         named = "、".join(scenes[:2]) + (f" 等 {len(scenes)} 个页面" if len(scenes) > 2 else "")
         sizes = sorted({size for row in mine for size in row["sizes"]}, key=list(SIZES).index)
@@ -319,6 +352,8 @@ def patrol(base, cookie, shots_dir, browser, now) -> tuple:
                             found = page.evaluate(PATROL, {"longList": LONG_LIST, "minContrast": MIN_CONTRAST,
                                                            "minLarge": MIN_LARGE, "dark": theme == "dark"})
                             name = f"{scene}-{size}-{theme}.png"
+                            if shots_dir:
+                                shots_dir.mkdir(parents=True, exist_ok=True)
                             missed = ws.shot(page, shots_dir / name) if shots_dir else "no folder"
                             found = {**found, "overflow": probe["lists"]["overflow"], "page_error": list(errors)}
                             looks.append(Look(scene, size, theme, tuple((kind, tuple(found[kind])) for kind in CHECKS),
@@ -333,25 +368,30 @@ def patrol(base, cookie, shots_dir, browser, now) -> tuple:
 
 
 def prune(folder: Path, today: dt.date) -> int:
-    """Remove the screenshot folders (named YYYY-MM-DD) under ``folder`` older than KEEP_DAYS; how many went."""
+    """Remove the screenshot folders (named YYYY-MM-DD, real folders, not links) under ``folder`` older than KEEP_DAYS;
+    how many went."""
     gone = 0
     for path in folder.iterdir() if folder.is_dir() else ():
+        if not DAY.fullmatch(path.name) or path.is_symlink() or not path.is_dir():
+            continue
         try:
             day = dt.date.fromisoformat(path.name)
         except ValueError:
             continue
-        if path.is_dir() and (today - day).days > KEEP_DAYS:
+        if (today - day).days > KEEP_DAYS:
             shutil.rmtree(path)
             gone += 1
     return gone
 
 
 def write(path: Path, data: dict) -> None:
-    """``data`` as JSON into ``path`` whole or not at all (a temporary file beside it, renamed)."""
+    """``data`` as JSON into ``path`` whole or not at all (a temporary file beside it, renamed), readable by its owner
+    only, as the state directory's records are."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
-        temp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as out:
+            out.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
         os.replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
@@ -363,7 +403,8 @@ def main(argv=None) -> int:
     parser.add_argument("--state-dir", type=Path, help="write ui-patrol/<date>.json and the screenshots under its daily-briefings/")
     parser.add_argument("--out", type=Path, help="write the JSON here instead (with --shots for the screenshots)")
     parser.add_argument("--shots", type=Path, help="the screenshots' folder when --out is given (default: none taken)")
-    parser.add_argument("--browser", default="", help="a Chromium or headless_shell when Playwright has none of its own")
+    parser.add_argument("--browser", default="",
+                        help="a Chromium or headless_shell (default: Playwright's, or the one ./install found)")
     parser.add_argument("--port", type=int, default=0, help="the page's port on 127.0.0.1 (default: a free one)")
     args = parser.parse_args(argv)
     if bool(args.state_dir) == bool(args.out):
@@ -373,6 +414,8 @@ def main(argv=None) -> int:
     main_js = build / "dist-selfhost" / "server" / "selfhost" / "main.js"
     if not main_js.is_file():
         parser.error(f"no {main_js}: build it first (bash web/deploy/selfhost/build.sh <dir>)")
+    browser_env.apply()  # Where ./install put the browser, and the libraries it needs.
+    browser = args.browser or cenv.get(browser_env.EXECUTABLE, "")
     now = time.time()
     today = dt.datetime.fromtimestamp(now, ZONE).date()
     date = today.isoformat()
@@ -381,8 +424,6 @@ def main(argv=None) -> int:
         out, shots_dir, shots = folder / f"{date}.json", folder / date, f"ui-patrol/{date}"
     else:
         out, shots_dir, shots = args.out, args.shots, ""
-    if shots_dir:
-        shots_dir.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     looks, notes, code = [], [], 0
     with tempfile.TemporaryDirectory(prefix="covey-ui-patrol-") as scratch:
@@ -394,22 +435,27 @@ def main(argv=None) -> int:
                 ws.demo_state(state, now)
                 demo_long_question(state, now)
                 stress, launch = ws.demo_stress(now)
+                stress = crowd(stress, now)
                 extra = [web_sync.item("settings", web_sync.SETTINGS_KEY, {**each["data"], "launch": launch})
                          if each["type"] == "settings" and each["key"] == web_sync.SETTINGS_KEY else each
                          for each in ws.demo_extra(state, now, scratch, ["rail"])]
                 ws.push(state, base, key_file, now, [*extra, *stress])
-                looks, notes = patrol(base, ws.login(base, key_file.read_text().strip()), shots_dir, args.browser, now)
+                looks, notes = patrol(base, ws.login(base, key_file.read_text().strip()), shots_dir, browser, now)
         except SystemExit as stop:  # The page did not start: said in the JSON, nothing checked.
             notes, code = [f"自托管网页没起来：{stop}"], 1
         except Exception as error:  # The browser or the push: the JSON still says what happened.
             notes, code = [*notes, f"巡检没跑完：{type(error).__name__}: {error}"], 1
-    gone = prune(args.state_dir / FOLDER, today) if args.state_dir else 0
-    if gone:
-        print(f"daily ui patrol: removed {gone} screenshot folder(s) older than {KEEP_DAYS} days", file=sys.stderr)
     found = report(looks, date=date, generated_at=dt.datetime.fromtimestamp(now, ZONE).isoformat(timespec="seconds"),
-                   checked=len(looks), shots=shots if looks else "", notes=notes,
+                   checked=len(looks), shots=shots if any(look.shot for look in looks) else "", notes=notes,
                    took_ms=round((time.monotonic() - started) * 1000))
     write(out, found)
+    try:  # After the JSON: a folder that will not go costs nothing of the night's run.
+        gone = prune(args.state_dir / FOLDER, today) if args.state_dir else 0
+    except OSError as error:
+        print(f"daily ui patrol: old screenshots not removed: {error}", file=sys.stderr)
+        gone = 0
+    if gone:
+        print(f"daily ui patrol: removed {gone} screenshot folder(s) older than {KEEP_DAYS} days", file=sys.stderr)
     print(f"daily ui patrol: {found['took_ms'] / 1000:.0f}s looks={len(looks)} hard={len(found['hard'])} "
           f"candidates={len(found['candidates'])} notes={len(found['notes'])} -> {out}", file=sys.stderr)
     return code

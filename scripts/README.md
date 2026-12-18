@@ -50,7 +50,7 @@
 | `question_stats.py` | 按时间窗统计问题卡、选推荐率和类别，比较改提问规则前后（[运维](../docs/operations.md#问题卡问得多不多)） |
 | `owner_metrics.py` | 按时间窗算一次收下率、改主意比例和主动问进度，比较话题优先前后（[运维](../docs/operations.md#用户那头的三个数)） |
 | `daily_health_scan.py` | 每日健康巡检：只读扫一台机器近 24 小时停住和慢的任务、bridge.log 报错、实查、自动上线暂停与回滚、内存看门狗和仓库提交，外加前 14 个整天的人参与率和日报专项的 Covey 自驱账，带上当天 UI 巡检的结果，脱敏后出日报 JSON；`--attention-only --json` 只出人参与率一行（[运维](../docs/operations.md#每日健康巡检)） |
-| `daily_ui_patrol.py` | 每日 UI 巡检：起一份只听本机的自托管网页和演示数据，用无头 Chromium 按电脑和两种手机尺寸、深浅色量 9 个重场景的横向溢出、按钮文字溢出、长列表没折叠、深色对比度和页面报错，截图并写出给群日报读的脱敏 JSON（[运维](../docs/operations.md#每日-ui-巡检)） |
+| `daily_ui_patrol.py` | 每日 UI 巡检：起一份只听本机的自托管网页和演示数据，用无头 Chromium 按电脑和两种手机尺寸、深浅色量 9 个重度场景的横向溢出、按钮文字溢出、长列表没折叠、深色对比度和页面报错，截图并写出给群日报读的脱敏 JSON（[运维](../docs/operations.md#每日-ui-巡检)） |
 | `memory_migrate.py` | 记忆迁移：预演、立刻迁一次、各范围条数（[运维](../docs/operations.md#记忆的存储与迁移)） |
 | `track_route_eval.py` | 用带标注的语料评估消息路由的准确度 |
 | `assemble_release.py` | 把核心检出和若干扩展检出拼成一个 release 目录 |

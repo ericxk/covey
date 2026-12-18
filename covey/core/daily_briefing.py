@@ -180,7 +180,7 @@ class Attention:
 class DriveWindow:
     """One window of the Covey 自驱账: the work the owner raised himself (``owner``: to the lead, ``lead``; in its topics,
     ``topics``) against what Covey found and pushed on its own (``covey``: the 日报 candidates he ticked, ``picked``; the
-    hard bugs fixed without asking, ``auto_fix``; what a 周期任务, the butler or another lead handed over, ``relayed``);
+    hard bugs put on fixing without asking, ``auto_fix``; what the butler handed over on its own, ``relayed``);
     ``offered``, the candidates the cards listed; ``share``, covey / (owner + covey), None when both are 0."""
     owner: int
     lead: int
