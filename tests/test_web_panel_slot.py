@@ -339,13 +339,21 @@ class PushTest(WebCase):
         self.sync.panels.heard(self.events.add(TOPIC, PLUGIN, PANEL, 1, summary={"text": "变了"}))
         after = collector.hot_inputs(self.state, CHAT, TOPIC, records)
         self.assertNotEqual(before, after)
-        # Disallowed zones (answer_only, retired, left group) never expose panel_refs.
+        # Disallowed zones (answer_only, retired, left group, external/team group) never expose panel_refs.
         for label, patch_fn in (
             ("answer_only", lambda: write_json(topic_file(self.state, TOPIC), {"topic_id": TOPIC, "chat_id": CHAT, "harness_id": "claude", "answer_only": True})),
             ("retired", lambda: write_json(topic_file(self.state, TOPIC), {"topic_id": TOPIC, "chat_id": CHAT, "harness_id": "claude", "retired": "desk"})),
             ("left_group", lambda: (
                 write_json(topic_file(self.state, TOPIC), {"topic_id": TOPIC, "chat_id": CHAT, "harness_id": "claude"}),
                 self.sync.passer.scope.__setitem__(CHAT, {"key": CHAT, "space": "personal", "name": "群", "left": True}),
+            )),
+            ("external_group", lambda: (
+                write_json(topic_file(self.state, TOPIC), {"topic_id": TOPIC, "chat_id": CHAT, "harness_id": "claude"}),
+                self.sync.passer.scope.__setitem__(CHAT, {"key": CHAT, "space": "external", "name": "外部群"}),
+            )),
+            ("team_group", lambda: (
+                write_json(topic_file(self.state, TOPIC), {"topic_id": TOPIC, "chat_id": CHAT, "harness_id": "claude"}),
+                self.sync.passer.scope.__setitem__(CHAT, {"key": CHAT, "space": "team", "name": "团队群"}),
             )),
         ):
             with self.subTest(zone=label):

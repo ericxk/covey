@@ -608,7 +608,7 @@ export class PanelStore {
     const lastSeq: number = Math.max(winNow.last, tail?.seq ?? 0);
     if (!res.value.length && !(await this.refOf(r))) return null;
     const windowGap: boolean = after > winNow.last || (winNow.first > 0 && after < winNow.first - 1);
-    const seqHole: boolean = !turn && res.value.length > 0 && res.value[0].seq > after + 1;
+    const seqHole: boolean = !turn && res.value.some((ev: PanelEvent, idx: number) => ev.seq > (idx === 0 ? after : res.value[idx - 1].seq) + 1);
     if (windowGap || seqHole) return { last_seq: lastSeq, events: [], waited: res.waited, reset: true };
     return { last_seq: lastSeq, events: res.value, waited: res.waited };
   }

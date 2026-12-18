@@ -321,12 +321,12 @@ export class WorkbenchController {
       res.json({ fallback: 'long_poll' });
       return;
     }
-    let cursor: number = Math.max(seqParam(afterSeq), seqParam(req.headers['last-event-id']));
-    const ac = new AbortController();
-    res.once('close', () => {
-      ac.abort();
-    });
     try {
+      let cursor: number = Math.max(seqParam(afterSeq), seqParam(req.headers['last-event-id']));
+      const ac = new AbortController();
+      res.once('close', () => {
+        ac.abort();
+      });
       if (ac.signal.aborted || res.writableEnded) return;
       res.status(200);
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');

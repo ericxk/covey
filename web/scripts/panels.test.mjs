@@ -193,6 +193,12 @@ test('长轮询：核验话题与绑定存在；唤醒后遇裁剪返回 reset�
   const trimmed = await waitingTrim;
   assert.equal(trimmed.reset, true);
   assert.equal(trimmed.events.length, 0);
+  // 返回切片内部出现跳号空洞（例如首条紧接 after+1，但后续跳号）同样返回 reset: true
+  await store.write([event(trimmed.last_seq + 1), event(trimmed.last_seq + 3)]);
+  const internalHole = await store.poll(route, trimmed.last_seq, '', 50, 0, () => false);
+  assert.equal(internalHole.reset, true);
+  assert.equal(internalHole.events.length, 0);
+  const headSeq = internalHole.last_seq;
   // 固定占位（SSE）与压力退让
   const holds = [];
   for (let i = 0; i < MAX_HELD.panel_event; i += 1) holds.push(acquireHold('panel_event'));
@@ -200,11 +206,11 @@ test('长轮询：核验话题与绑定存在；唤醒后遇裁剪返回 reset�
   assert.equal(acquireHold('panel_event'), null);
   assert.equal(heldNow('panel_event'), MAX_HELD.panel_event);
   // 已占槽位（alreadyHeld=true）在槽满时仍可轮询，压力变高则 waited=false
-  const onHeld = await store.poll(route, trimmed.last_seq, '', 50, 20, () => false, true);
+  const onHeld = await store.poll(route, headSeq, '', 50, 20, () => false, true);
   assert.equal(onHeld.waited, true);
   setPressureForTest(() => 'high');
   try {
-    const shed = await store.poll(route, trimmed.last_seq, '', 50, 5000, () => false, true);
+    const shed = await store.poll(route, headSeq, '', 50, 5000, () => false, true);
     assert.deepEqual([shed.events.length, shed.waited], [0, false]);
   } finally {
     setPressureForTest(() => 'ok');
