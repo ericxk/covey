@@ -2822,12 +2822,15 @@ def _validate_payload(payload: dict[str, Any]) -> dict[str, Any]:
         topic_key = str(payload.get("topic_key") or "")
         if not panel_id or not tool or not topic_key:
             raise ValueError("panel_call 要有合法的 panel_id、tool 和所在话题")
+        args = _validate_json_obj(payload.get("args"), "args", MAX_PANEL_CALL_ARGS_BYTES)
+        if web_panel_slot.has_nul_or_deep(args):
+            raise ValueError("args 不能带空字符或嵌套过深")
         return {
             "action": action,
             "plugin_id": _validate_plugin_id(payload, action, required=True),
             "panel_id": panel_id,
             "tool": tool,
-            "args": _validate_json_obj(payload.get("args"), "args", MAX_PANEL_CALL_ARGS_BYTES),
+            "args": args,
             "topic_key": topic_key,
         }
 

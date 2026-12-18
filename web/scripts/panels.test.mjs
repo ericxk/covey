@@ -102,6 +102,7 @@ test('say 的 panel_origin：只认约定的键，structured 拒真实 \\0 但�
   const origin = { plugin_id: 'echo', panel_id: 'board', action: 'submit' };
   assert.throws(() => checkOutbox('say', { text: '发', panel_origin: origin, target_job_id: '7' }, { op_id: '1', kind: 'say', topic_key: TOPIC }), /target_job_id/u);
   assert.throws(() => checkOutbox('say', { text: '发', panel_origin: origin, quote: { key: 'old', text: 'x' } }, { op_id: '2', kind: 'say', topic_key: TOPIC }), /quote/u);
+  assert.throws(() => checkOutbox('say', { text: 'a\0b', panel_origin: origin }, { op_id: '3', kind: 'say', topic_key: TOPIC }), /\\0/u);
 });
 
 test('plugin_op panel_call：要 topic_key、不带 project_key，只认 action、plugin_id、panel_id、tool、args；别的动作照旧不许带 topic_key', () => {

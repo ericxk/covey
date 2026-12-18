@@ -1123,7 +1123,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 - **请求**：`kind: "say"`，`payload` 多可选 `panel_origin`（`SayPanelOrigin`）：`{plugin_id, panel_id, action, panel_title?, proposal_id?, turn_key?, structured?}`。`action` 合 `PANEL_ACTION_RE`；`structured` 是对象，序列化不超过 16 KiB、不含真实空字符（允许合法文本里的字面量 `\u0000`）。带了它就只能发给 `topic_key` 这一个话题：`room`、`to`、`target_room`、`target_job_id`、`integrator`、`quote`、`files`、`reuse_images`、`from_activity` 都不能带（`PANEL_SAY_EXCLUSIVE`），`text` 不能空且不含空字符。网页服务端 `workbench.outbox-check.ts` 和 Covey 的 `web_panel_slot.origin_of` 各核一遍。
 - **Covey 核验**：插件已启用、授权了 `panel_open`、声明了这个面板，且面板绑在这个话题上（`web_plugins.panel_origin_title`）；管家、负责人、直答（`answer_only`）、外部会话/外部群、已退群和已停用话题一律拒收。来源名用清单里的面板名，页面给的 `panel_title` 不用。
-- **记下来的**：话题历史这一行多 `panel_origin: {plugin_id, panel_id, panel_title, action}`，主人这一轮的 `TurnView.panel_origin` 是同样四个字段，页面据此在气泡上标“来自面板「…」”，普通文字仿冒不了。正文仍是用户确认过的那段话。
+- **记下来的**：话题历史这一行多 `panel_origin: {plugin_id, panel_id, panel_title, action}`，用户这一轮的 `TurnView.panel_origin` 是同样四个字段，页面据此在气泡上标“来自面板「…」”，普通文字仿冒不了。正文仍是用户确认过的那段话。
 - **模型收到的**：
 
   ```text

@@ -108,7 +108,7 @@ function sayPanelOrigin(payload: Record<string, unknown>, topicKey: string): voi
   const origin = sayPanelOriginShape(payload.panel_origin);
   if ('error' in origin) throw new BadRequestException(origin.error);
   if (!topicKey) throw new BadRequestException('带 panel_origin 的 say 要 topic_key');
-  if (!str(payload.text).trim()) throw new BadRequestException('带 panel_origin 的 say 要有正文');
+  if (!str(payload.text).trim() || str(payload.text).includes('\0')) throw new BadRequestException('带 panel_origin 的 say 要有不含 \\0 的正文');
   const present = (v: unknown): boolean => v !== undefined && v !== null && v !== false && v !== '' && !(Array.isArray(v) && !v.length);
   const mixed: string[] = PANEL_SAY_EXCLUSIVE.filter((k: string) => present(payload[k]));
   if (mixed.length) throw new BadRequestException(`带 panel_origin 的 say 不能同时带 ${mixed.join('、')}`);

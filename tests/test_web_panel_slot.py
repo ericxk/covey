@@ -536,6 +536,9 @@ class PanelCallTest(WebCase):
         with mock.patch.object(web_plugins.json, "dumps", side_effect=RecursionError("max depth")):
             with self.assertRaisesRegex(ValueError, "合法 JSON"):
                 web_plugins._validate_json_obj({"a": 1}, "args", 1024)
+        nul_ack = self.call(2, args={"bad": "a\x00b"})
+        self.assertEqual(nul_ack["state"], "failed")
+        self.assertIn("空字符", nul_ack["message"])
 
     def test_only_panel_call_takes_a_topic(self):
         self.assertEqual(self.call(1, topic="")["message"], "panel_call 要带面板所在的话题")

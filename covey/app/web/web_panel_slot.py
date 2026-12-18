@@ -54,16 +54,16 @@ class Origin:
         return {"plugin_id": self.plugin_id, "panel_id": self.panel_id, "panel_title": self.title, "action": self.action}
 
 
-def _has_nul_or_deep(value: Any, depth: int = 0) -> bool:
+def has_nul_or_deep(value: Any, depth: int = 0) -> bool:
     """Recursively reject literal NUL bytes (before json.dumps turns them into ``\\u0000``) or excessive nesting."""
     if depth > MAX_JSON_DEPTH:
         return True
     if isinstance(value, str):
         return "\x00" in value
     if isinstance(value, dict):
-        return any((not isinstance(k, str)) or "\x00" in k or _has_nul_or_deep(v, depth + 1) for k, v in value.items())
+        return any((not isinstance(k, str)) or "\x00" in k or has_nul_or_deep(v, depth + 1) for k, v in value.items())
     if isinstance(value, (list, tuple)):
-        return any(_has_nul_or_deep(item, depth + 1) for item in value)
+        return any(has_nul_or_deep(item, depth + 1) for item in value)
     return False
 
 
@@ -146,7 +146,7 @@ def origin_of(payload) -> Origin:
     if structured is not None:
         if not isinstance(structured, dict):
             raise ValueError("panel_origin.structured 要是对象")
-        if _has_nul_or_deep(structured):
+        if has_nul_or_deep(structured):
             raise ValueError("panel_origin.structured 不能带空字符或嵌套过深")
         try:
             compact = json.dumps(structured, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
