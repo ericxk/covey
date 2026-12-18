@@ -495,6 +495,10 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         dropped = own_environment(os.environ)
         if dropped:
             self.runtime.log(f"bridge environment: a turn's {', '.join(dropped)} left out")
+        # The 状态服务 (service/state_host.py): started and replaced from here too, since the Manager that would is often
+        # of a release before it. Under a Manager only; it outlives this process, as task runners do.
+        from covey.service import state_host
+        state_host.watch(ctx.state_dir, self.runtime.shutdown, self.runtime.log)
         # A new release takes over by a restart (the Manager's or a deploy's); there is no in-place reload.
         signal.signal(signal.SIGTERM, self.shutdown_handler)
         signal.signal(signal.SIGINT, self.shutdown_handler)

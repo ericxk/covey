@@ -359,6 +359,8 @@ input()
             ("covey/backends/agy/budget_hook.py", "decide"): "agy's hook, the standard library only: it locks the "
                                                             "file in COVEY_LOCK_ROOT home.py names (runtime_path)",
             ("covey/backends/agy/account_homes.py", "prepare"): "an agy account directory",
+            ("covey/state/place.py", "instance_lock"): "the 状态服务's single instance where there is no abstract socket "
+                                                      "(macOS): a file in this machine's lock directory, never a cloud disk",
         }
         found, unchecked = set(), set()
         for path in sorted((Path(REPO) / "covey").rglob("*.py")):

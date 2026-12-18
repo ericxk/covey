@@ -1,0 +1,165 @@
+"""A client of the state service (docs/state-service.md), the standard library only: a Bridge, a task runner, a command,
+or an extension's isolated interpreter can use it.
+
+``Client`` keeps one connection per thread, so that no thread ever reads the answer to another's request; a request that
+times out or fails on the wire closes that thread's connection, never to be used again (an answer arriving late would
+otherwise be read as the next one's). A new connection says ``hello`` first. ``ping`` and ``request`` are one-shot
+connections for a launcher or a command.
+
+It never starts a service and never touches a lock: it connects to the socket path it is given, and nothing else. A
+client in a Harness's sandbox, where the lock directory's parents show no owner, still connects (the checks of
+core/file_lock.py are the service's launcher's, not a client's). Waiting for a service that is not there yet is the
+caller's choice (``wait``): a request is never queued anywhere but in the service."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import itertools
+import os
+from pathlib import Path
+import socket
+import threading
+import time
+
+from covey.state import version, wire
+
+TIMEOUT = 5.0
+BACKOFF = (0.05, 2.0)  # A waiting call's first pause, doubled up to the second.
+
+
+class Unreachable(OSError):
+    """No answer came: no service took the request, or the connection failed before its answer."""
+
+
+class Refused(Exception):
+    """The service answered with an error: ``code`` (wire.CODES) and its message."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(f"{code}: {message}")
+        self.code, self.message = code, message
+
+
+@dataclass
+class Answer:
+    """An answer as the wire carries it, checked once here."""
+    ok: bool
+    result: dict
+    code: str
+    message: str
+    epoch: int | None
+
+
+def parse(raw: dict | None, request_id: int) -> Answer:
+    if raw is None or raw.get("id") != request_id:
+        raise Unreachable("the connection ended, or answered another request")
+    error = raw.get("error") if isinstance(raw.get("error"), dict) else {}
+    result = raw.get("result") if isinstance(raw.get("result"), dict) else {}
+    epoch = raw.get("epoch") if isinstance(raw.get("epoch"), int) else None
+    return Answer(bool(raw.get("ok")), result, str(error.get("code") or "internal"), str(error.get("message") or ""), epoch)
+
+
+def exchange(sock: socket.socket, request_id: int, op: str, args: dict, timeout: float) -> Answer:
+    """Send one request on ``sock`` and read its answer; Unreachable when the wire fails."""
+    try:
+        sock.settimeout(timeout)
+        wire.send(sock, {"id": request_id, "op": op, "args": args})
+        return parse(wire.receive(sock), request_id)
+    except (OSError, ValueError) as exc:
+        raise Unreachable(f"{type(exc).__name__}: {exc}") from None
+
+
+def connect(path: Path | str, timeout: float) -> socket.socket:
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.settimeout(timeout)
+        sock.connect(str(path))
+    except OSError as exc:
+        sock.close()
+        raise Unreachable(f"{type(exc).__name__}: {exc}") from None
+    return sock
+
+
+def introduce(sock: socket.socket, role: str, release: str, timeout: float) -> dict:
+    said = exchange(sock, 0, "hello", {"proto_min": version.CLIENT_PROTO, "proto_max": version.CLIENT_PROTO, "role": role,
+                                       "release": release, "pid": os.getpid()}, timeout)
+    if not said.ok:
+        raise Refused(said.code, said.message)
+    return said.result
+
+
+def ping(path: Path | str, timeout: float = 1.0) -> dict:
+    """What the service at ``path`` says of itself (no handshake: a launcher of any release asks so); Unreachable."""
+    with connect(path, timeout) as sock:
+        answer = exchange(sock, 1, "ping", {}, timeout)
+    if not answer.ok:
+        raise Refused(answer.code, answer.message)
+    return answer.result
+
+
+def request(path: Path | str, op: str, args: dict | None = None, *, role: str = "command",
+            timeout: float = TIMEOUT) -> dict:
+    """One request on a connection of its own (with its handshake), closed after: a command's or a launcher's."""
+    with connect(path, timeout) as sock:
+        introduce(sock, role, "", timeout)
+        answer = exchange(sock, 1, op, args or {}, timeout)
+    if not answer.ok:
+        raise Refused(answer.code, answer.message)
+    return answer.result
+
+
+class Client:
+    """Requests to the service at ``path`` from any thread, each thread on its own connection (see the module)."""
+
+    def __init__(self, path: Path | str, role: str, release: str = ""):
+        self.path, self.role, self.release = str(path), role, release
+        self.local = threading.local()
+        self.ids = itertools.count(1)
+        self.epoch = None  # The service's epoch in the last answer: another one means another process.
+        self.epoch_changed = False
+
+    def connection(self, timeout: float) -> socket.socket:
+        sock = getattr(self.local, "sock", None)
+        if sock is not None:
+            return sock
+        sock = connect(self.path, timeout)
+        try:
+            introduce(sock, self.role, self.release, timeout)
+        except BaseException:
+            sock.close()
+            raise
+        self.local.sock = sock
+        return sock
+
+    def close(self) -> None:
+        """Close this thread's connection: the next request opens another."""
+        sock = getattr(self.local, "sock", None)
+        self.local.sock = None
+        if sock is not None:
+            sock.close()
+
+    def call(self, op: str, args: dict | None = None, *, timeout: float = TIMEOUT, wait: float = 0.0) -> dict:
+        """``op``'s result. With ``wait``, an unreachable or busy service is asked again, after a pause from 50 ms doubling
+        up to 2 s, until ``wait`` seconds have passed. Unreachable, or Refused with the service's error."""
+        deadline, pause = time.monotonic() + wait, BACKOFF[0]
+        while True:
+            try:
+                return self.once(op, args or {}, timeout)
+            except (Unreachable, Refused) as exc:
+                if (isinstance(exc, Refused) and exc.code != "busy") or time.monotonic() + pause > deadline:
+                    raise
+            time.sleep(pause)
+            pause = min(pause * 2, BACKOFF[1])
+
+    def once(self, op: str, args: dict, timeout: float) -> dict:
+        sock = self.connection(timeout)
+        try:
+            answer = exchange(sock, next(self.ids), op, args, timeout)
+        except Unreachable:
+            self.close()
+            raise
+        if answer.epoch is not None:
+            self.epoch_changed = self.epoch is not None and answer.epoch != self.epoch
+            self.epoch = answer.epoch
+        if not answer.ok:
+            raise Refused(answer.code, answer.message)
+        return answer.result
+

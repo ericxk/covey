@@ -90,7 +90,7 @@ GROUP_TARGET_COMMS = ['git', 'git-upload-pack', 'git-pack-objects', 'git-receive
                       'rg', 'grep', 'egrep', 'fgrep', 'find', 'fd', 'du', 'tree']
 GROUP_PROTECTED_COMMS = ['init', 'systemd', 'sshd', 'tmux', 'tmux: server', 'dockerd', 'containerd',
                          'bash', 'zsh', 'fish', 'login']
-GROUP_PROTECTED_CMD_PATTERNS = ['covey_bridge.py', 'covey_service.py', 'memguard.py']
+GROUP_PROTECTED_CMD_PATTERNS = ['covey_bridge.py', 'covey_service.py', 'covey_state.py', 'memguard.py']
 FIND_ACTIONS = {'-exec', '-execdir', '-ok', '-okdir', '-delete', '-fprint', '-fprint0', '-fprintf', '-fls'}
 STATUS_KEYS = {'State', 'PPid', 'Threads', 'VmPeak', 'VmSize', 'VmHWM', 'VmRSS', 'RssAnon', 'RssFile',
                'RssShmem', 'VmSwap', 'voluntary_ctxt_switches', 'nonvoluntary_ctxt_switches'}

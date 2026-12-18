@@ -5,7 +5,7 @@
     python3 -B scripts/code_map.py --write    # rewrite it in docs/code-map.md between BEGIN and END
     python3 -B scripts/code_map.py --check    # exit 1 when docs/code-map.md's table differs from the generated one
 
-One table per package (app, cards, core, feishu, service, each of their subpackages such as app/proxy, and each
+One table per package (app, cards, core, feishu, service, state, each of their subpackages such as app/proxy, and each
 backends/<name>), one row per module: its path under covey/ and the first sentence of its docstring, shortened
 (``summary``).
 Each extension under extensions/<package>/ (core/extensions.py) has its tables too: the package, each of its
@@ -28,7 +28,7 @@ PACKAGE = REPO / "covey"
 MAP = REPO / "docs" / "code-map.md"
 BEGIN = "<!-- code-map:begin (scripts/code_map.py --write) -->"
 END = "<!-- code-map:end -->"
-PACKAGES = ("app", "cards", "core", "feishu", "service")
+PACKAGES = ("app", "cards", "core", "feishu", "service", "state")
 LIMIT = 110  # Characters of a summary before it is cut.
 SENTENCE_END = re.compile(r"(?<!\be\.g)(?<!\bi\.e)[.;](?=\s|$)")
 # A parenthetical naming a path, a doc, a date or the topic a change came from says where or when, not what: dropped

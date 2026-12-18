@@ -299,6 +299,19 @@ class Switch:
         if self.bridge():
             raise Failed("停服 5 分钟后 Bridge 还在")
         self.log.step("stopped")
+        self.stop_state_service()
+
+    def stop_state_service(self):
+        """The 状态服务 (covey/state) keeps its socket in the lock directory it started with: drained here, after its
+        Bridge, without the stop mark of ``covey state stop``, so that the Bridge or the Manager starts it again in the
+        new directory once the service runs; neither starts it while the service is stopped. One still answering after
+        the wait is said in the switch's log: the new one waits for its database lock until it goes."""
+        try:
+            from covey.service import state_host
+        except ImportError:
+            return  # A release from before the state service: none runs from it.
+        gone = state_host.drain(self.state, self.current())
+        self.log.step("state-service-drained" if gone else "state-service-still-answers")
 
     def start(self):
         self.manager.set_desired(self.root, self.state, "running")

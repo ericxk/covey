@@ -49,6 +49,7 @@ SERVICE_ROOT="$(python3 -B bin/covey_paths.py service-root)"
           └─ 后端进程（codex app-server、claude、dsh、agy，或扩展的隔离解释器）
 
 内存看门狗：bin/covey_memguard.py，独立于以上进程，由 Manager 拉起
+状态服务：bin/covey_state.py serve，每个状态目录一个，在自己的会话里运行，由 Manager 或 Bridge 拉起，见 state-service.md
 自托管网页进程（配了 COVEY_WEB_SELFHOST_DIR 时）：node <目录>/server/selfhost/main.js，由 Manager 拉起，见 web.md 自托管
 ```
 
@@ -61,6 +62,7 @@ SERVICE_ROOT="$(python3 -B bin/covey_paths.py service-root)"
 | 任务进程 | Bridge 在任务出队时启动 | 没到终态就退出时标为中断，不自动重跑，见[任务进程](#任务进程) |
 | 自托管网页进程 | Manager，配了 `COVEY_WEB_SELFHOST_DIR` 时自动启用；意外退出按服务的退避重启，取消配置、参数变了或 Manager 退出时整组停掉（和 Bridge 不同，它不留给下一个 Manager；Manager 被强杀时它几秒内自己退出） | 网页打不开，推送退避重试；任务不受影响，见[网页工作台 · 自托管](web.md#自托管本机上跑网页默认关) |
 | 内存看门狗 | Manager 每 30 秒看一次，已启用而没在运行时拉起 | 见[内存看门狗](#内存看门狗) |
+| 状态服务 | Manager 每 5 秒看一次，Bridge 也看（给还不认识它的旧 Manager 补位）：没在应答就用服务清单跑的那份 release 拉起，release 里的版本更新时先让旧的排空再换上；Manager、Bridge 退出时它继续运行。停用、库损坏、表比代码新时不拉起，其他退出按它自己写下的原因退避 | 现在还没有记录走它，Bridge 和任务不受影响，见[状态服务](state-service.md) |
 
 - 一个状态目录同时只能有一个 Bridge（单实例锁）。不要手工再启动一个，也不要删 `bridge.pid` 来绕过检查。
 - Bridge 一直起不来或收不到消息时，Manager 会在私聊里告诉用户，见下文[机器人停了会告诉用户](#机器人停了会告诉用户)。
@@ -134,6 +136,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 │  ├─ owner-chat.json              用户和机器人的私聊（菜单、手上的事、汇总都发在这里）
 │  ├─ migrations.json              已做过的旧记录迁移（core/migrate.py）
 │  ├─ maintenance-status.json、backups/   上次维护结果、每日备份；`backups/memory-v2-<时间>/` 是记忆第一次迁移前的原样拷贝
+│  ├─ state/                       状态服务（state-service.md）：库 covey.sqlite 和它的 WAL、日志 state.log、记录归谁 mode.json、表版本 meta.json、在哪听 service.json，停用标记 stopped.json 和库损坏标记 corrupt.json；不进每日备份，库的备份以后单独做
 │  └─ tmp/                         Bridge 和任务进程的 TMPDIR
 ├─ 话题与任务
 │  ├─ topics/<话题>/               topic.json、history.jsonl、收到的附件 incoming_media/、换配置的交接 handoff/；话题的记忆 memory.json、它的新字段 memory-v2.json、决定记录 decisions.jsonl
@@ -677,7 +680,7 @@ python3 -B bin/covey_maintenance.py --restore /absolute/bridge-NNN.tar.gz --dest
 | `long_search` | 搜索工具运行超过 2 小时 | 只告警 |
 
 - **会终止进程的规则默认关闭**：`kill_enabled` 为 false 时它们只抓现场和告警。`enable --kill on` 打开。
-- **阈值与白名单**：不设时按容器内存上限算，单进程搜索终止线 3.5%（至少 1 GiB），进程群聚合终止线 28%（至少 4 GiB），告警线 14% / 28% / 56%；读不到上限时用 8 GiB、64 GiB 和 32 / 64 / 128 GiB。`--search-kill-mib`、`--group-kill-mib`、`--alert-levels-mib` 写死；`--group-protect` 追加逗号分隔的受保护常驻守护命令行子串白名单（内置始终保护 `covey_bridge.py`、`covey_service.py`、`memguard.py` 及 `tmux`/`sshd`/shell 等基础进程）。
+- **阈值与白名单**：不设时按容器内存上限算，单进程搜索终止线 3.5%（至少 1 GiB），进程群聚合终止线 28%（至少 4 GiB），告警线 14% / 28% / 56%；读不到上限时用 8 GiB、64 GiB 和 32 / 64 / 128 GiB。`--search-kill-mib`、`--group-kill-mib`、`--alert-levels-mib` 写死；`--group-protect` 追加逗号分隔的受保护常驻守护命令行子串白名单（内置始终保护 `covey_bridge.py`、`covey_service.py`、`covey_state.py`（状态服务）、`memguard.py` 及 `tmux`/`sshd`/shell 等基础进程）。
 - **rg 上限**（`rg_guard`，默认关闭，`enable --rg-guard on`）：把 Codex 自带的 `codex-path/rg` 换成 sh 包装，原程序移到同目录 `.real/rg`。包装设 4 GiB 地址空间上限和 1 字节 core 限制后 `exec` 原程序，失控的遍历几秒内自己退出（SIGABRT，退出码 134，`memory allocation of N bytes failed`）。`RG_GUARD_AS_MIB` 临时改上限（0 不限），`RG_GUARD_TIMEOUT` 加总耗时上限（按实际经过的时间算）。Codex 重装会放回原程序，看门狗每 60 秒检查，文件稳定 120 秒后重新包装（每小时最多 3 次）。
 - **现场**：进程状态与内存分类、各后台线程的 state/wchan/当前系统调用、前 256 个 fd、cwd、脱敏后的命令行、祖先进程链、任务标记、容器 cgroup 计数和 PSI。环境变量只读 `COVEY_TASK_DIR` 这一项。发信号前重新核对 PID 和启动时间；PID 1、看门狗自己和它的监督进程从不处理。
 - **告警**：每条写进数据目录的 `alerts.jsonl` 和 `outbox/`。Bridge 每 5 秒取 `outbox/`：进程带本机器人某个任务的标记，发到那个任务的话题并注明任务号；没有标记的发到用户私聊（还不知道私聊时等着，超过一天丢弃）；别的机器人的任务留给它。每小时最多 6 条。

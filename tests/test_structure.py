@@ -240,6 +240,7 @@ ENTRIES = {
     "covey_tool_guard.py": "covey.backends.claude.tool_guard",
     "covey_git_guard.py": "covey.core.git_guard",
     "covey_danger_guard.py": "covey.core.danger_guard",
+    "covey_state.py": "covey.state.cli",
 }
 
 
@@ -253,9 +254,11 @@ def present(table):
     return {k: v for k, v in table.items() if k not in EXTENSION_ENTRIES}
 
 
-# Packages a layer of covey/ must not import (repo review R3; service since round 2 B1).
+# Packages a layer of covey/ must not import (repo review R3; service since round 2 B1). state/ is the 状态服务, below them
+# all: its process runs a release's covey/state alone, whatever release the rest of its callers run (StateServiceTest).
 LAYERS = {"backends": {"app", "feishu", "cards", "service"}, "cards": {"app", "feishu", "service"},
-          "core": {"app", "cards", "feishu", "service"}, "feishu": {"app", "cards"}, "service": {"app", "cards"}}
+          "core": {"app", "cards", "feishu", "service"}, "feishu": {"app", "cards"}, "service": {"app", "cards"},
+          "state": {"app", "backends", "cards", "core", "feishu", "service"}}
 
 def foreign_backends(source, package):
     """What a module of backends/<X> (``package``) imports from covey besides backends/<X>,
@@ -664,7 +667,7 @@ class McpCoreTest(unittest.TestCase):
                 if module in ("covey", "covey.core") and imported:
                     module = f"{module}.{imported}"
                 if module.startswith("covey."):
-                    if module.startswith("covey.core."):
+                    if module.startswith(("covey.core.", "covey.state.")):  # The 状态服务's client: the standard library only.
                         todo.append(module)
                     else:
                         found.append(f"{name}:{line} {module}")
@@ -673,6 +676,47 @@ class McpCoreTest(unittest.TestCase):
         self.assertEqual(found, [])
         self.assertLessEqual(set(MCP_CORE), seen)
         self.assertIn("covey.core.projects", seen)
+
+
+STATE = PACKAGE / "state"
+# The modules of covey/state that are not the service: what they change takes no new SERVICE_VERSION.
+STATE_NOT_SERVICE = {"__init__.py", "client.py", "cli.py"}
+
+
+class StateServiceTest(unittest.TestCase):
+    """The 状态服务 (covey/state, docs/state-service.md) runs as a process of its own from a release's covey/state alone, and
+    its client in processes of any release, an extension's isolated interpreter too: the standard library and covey/state
+    only, no environment read (what it needs comes as arguments: InventoryTest's rule), and SERVICE_VERSION goes up with
+    the service's code, since a launcher replaces a running service only by a larger number."""
+
+    def test_it_imports_the_standard_library_and_itself_alone(self):
+        found = [f"{path.relative_to(REPO)}:{line} {module}" for path in sorted(STATE.glob("*.py"))
+                 for module, _, line in imports(path, type_checking=True)
+                 if not (module.startswith("covey.state") or module.split(".")[0] in sys.stdlib_module_names)]
+        self.assertEqual(found, [])
+
+    def test_it_reads_no_environment(self):
+        found = [f"{path.relative_to(REPO)}:{node.lineno}" for path in sorted(STATE.glob("*.py"))
+                 for node in walk(parse(read(path))) if isinstance(node, ast.Attribute)
+                 and node.attr in ("environ", "environb", "getenv", "getenvb") and getattr(node.value, "id", "") == "os"]
+        self.assertEqual(found, [])
+
+    def test_the_service_version_goes_up_with_its_code(self):
+        import hashlib
+        import json
+        from covey.state import version
+        self.assertEqual({path.name for path in STATE.glob("*.py")}, set(version.SOURCES) | STATE_NOT_SERVICE,
+                         "a new module of covey/state is the service's (version.SOURCES) or listed in STATE_NOT_SERVICE")
+        digest = hashlib.sha256()
+        for name in version.SOURCES:
+            digest.update(name.encode() + b"\0" + (STATE / name).read_bytes())
+        versions = json.loads(read(REPO / "tests" / "golden" / "state_service.json"))["versions"]
+        self.assertEqual(max(int(number) for number in versions), version.SERVICE_VERSION,
+                         "SERVICE_VERSION 只升不降，每个版本在 tests/golden/state_service.json 里有一行")
+        self.assertEqual(versions[str(version.SERVICE_VERSION)], digest.hexdigest()[:16],
+                         f"covey/state 的服务端代码（version.SOURCES）变了：SERVICE_VERSION 加一，再在 "
+                         f"tests/golden/state_service.json 的 versions 里加一行 "
+                         f"\"{version.SERVICE_VERSION + 1}\": \"{digest.hexdigest()[:16]}\"")
 
 
 class InventoryTest(unittest.TestCase):

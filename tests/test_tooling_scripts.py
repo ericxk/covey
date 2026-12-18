@@ -342,6 +342,24 @@ class DeployQueueTests(DeployFixture):
         code, out = self.check(env, "--commit", head)
         self.assertEqual((code, out["ok"], out["pre"].get("archive")), (0, True, None), out)
 
+    def test_while_the_state_services_database_has_the_records_a_release_that_does_not_write_through_it_waits(self):
+        # The 状态服务 (docs/state-service.md): state/mode.json says whose the job records are. While they are its
+        # database's, a release whose clients do not speak that (CLIENT_PROTO below 2) would write the files behind its
+        # back; no switch lets it go, --allow-rollback neither.
+        env = self.objects()
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, env=env, capture_output=True, text=True).stdout.strip()
+        self.live(head)
+        (self.state / "state").mkdir()
+        (self.state / "state" / "mode.json").write_text('{"mode": "db", "flip_hold": false, "mode_epoch": 1}')
+        for extra in ((), ("--allow-rollback",)):
+            code, out = self.check(env, *extra)
+            self.assertEqual((code, out["ok"]), (1, False), out)
+            self.assertIn("state/mode.json says db", out["pre"]["state_mode"][0])
+            self.assertIn("'state_mode'", out["error"])
+        (self.state / "state" / "mode.json").write_text('{"mode": "file", "flip_hold": false, "mode_epoch": 2}')
+        code, out = self.check(env)
+        self.assertEqual((code, out["ok"], out["pre"].get("state_mode")), (0, True, None), out)
+
     def test_the_live_release_manifest_names_its_commits_and_an_unknown_one_needs_a_fetch(self):
         env = self.objects()
         newer = subprocess.run(["git", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "newer"], cwd=REPO, env=env,

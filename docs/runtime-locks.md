@@ -53,6 +53,8 @@ python3 -B scripts/lock_root_switch.py --root "$SERVICE_ROOT" --state-dir "$STAT
 
 它用服务清单里命令所在的 release 的代码（`--release` 另指），前置检查要求服务、Bridge、Manager 和开机配置的 release 都认清单里的锁目录，不满足时什么都不改。
 
+[状态服务](state-service.md)的 socket 也在锁目录里（`state-<key>.sock`）。脚本在 Bridge 停下之后让它排空（不写停用标记，`service/state_host.py` 的 `drain`），结果记成 `state-service-drained` 或 `state-service-still-answers` 这一步；服务重新启动后，Manager 或 Bridge 在新的锁目录里把它拉起来。
+
 ## 本机实时通道
 
 配了 `COVEY_LOCK_ROOT`（本机运行锁）时，本机实时通道自动启用、无需单独开关：任务进程每把一条记录写进状态目录，就立刻经锁根里的 socket 把刚写的内容交给 Bridge 的内存；网页工作台、看板、手上的事、管家工具从内存读，不再从网络盘读回来。前提和本机运行锁一样：一台写入主机，Bridge 和它的任务进程在同一台机器上、用同一个锁根。没设 `COVEY_LOCK_ROOT` 时通道不启。
@@ -64,6 +66,14 @@ python3 -B scripts/lock_root_switch.py --root "$SERVICE_ROOT" --state-dir "$STAT
 - **网页和看板读的小文件**（`core/file_cache.py`）：通道开着时，网页同步的快看、触碰、重读三个线程和手上的事取数时读的小文件（网页配置 `page_url`，任何线程都算、而且一直留着；专项记录、代发草稿、`topic.json`、`history.jsonl`、话题要点、回看、协作、`main-thread/opened`、回带、模型菜单、代答设置等）以及它们所在文件夹的列举和 stat，第一次读盘以后都从内存给；全量那一遍只取已经留着的、自己读的不留，执行过程和检查点文件不留。`file-cache` 线程在背后 stat：快看每秒都读的每秒一次，其余每分钟一次，变了才重读或重列；留着列举的文件夹里的文件看列举里的 inode，不单独 stat。10 分钟没人读的放掉，总量超过 64 MiB 或 6000 个时最久没用的整条放掉；Bridge 自己写的（`atomic_write_bytes`）当场更新。诊断里 `bridge.live.files` 有记着的个数、字节、累计放掉数 `evicted`、上一轮耗时 `round_ms`。这几个线程以外照旧读盘；超过 2 MiB 的文件不留，照旧在用的地方读。
 - **不等**：发送不阻塞（`MSG_DONTWAIT`）；Bridge 来不及收或正在重启时，每条记录只留最新一份，下一次发送时一起带上，任务进程收尾时最多再等 0.5 秒。
 - **回退**：去掉 `COVEY_LOCK_ROOT` 回到文件锁时通道随之关闭；盘始终是准源。
+
+## 状态服务的 socket 和单实例
+
+[状态服务](state-service.md)独占打开网络盘上的 `<状态目录>/state/covey.sqlite`：**网络盘上的 SQLite 只许一个进程独占打开**，别的进程都经它在锁目录里的 socket（`state-<key>.sock`，0600）读写。没设 `COVEY_LOCK_ROOT` 时 socket 放在 `/tmp/covey-state-<uid>`（0700，只属于本用户），从不放在网络盘上。
+
+- 单实例：Linux 上是抽象 socket `lark-bridge-<uid>-statedb-<key>`（不留文件，进程退出就释放，和 Bridge 自己的单实例锁不撞名）；没有抽象 socket 的系统上是锁目录里 `state-<key>.instance` 的 `flock`。这是 `tests/test_runtime_locks.py` 里登记过的例外：锁的是本机锁目录里的文件，不经 `core/file_lock.py`，因为 `covey/state/` 不导入别的包。
+- 锁目录由拉起方（Manager、Bridge）按本节开头的规则检查后才拉起服务；客户端只连 socket，不碰锁目录，在 Harness 的沙箱里也连得上。
+- 换版本时 socket 文件一直在：新服务把临时 socket 用 `os.replace` 盖上去，旧服务退出时从不删这个路径。
 
 ## 老对话全文索引
 

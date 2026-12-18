@@ -85,6 +85,7 @@ Covey 里每个概念只有一个中文名和一个英文名。界面、提示�
 | 产品 | Covey | Covey | — | |
 | 跑在开发机上的服务进程 | Bridge | Bridge | — | 只在内部、日志和文档里用。 |
 | 任务进程写下的记录、执行过程和检查点，经本机的 socket 直接交给 Bridge 的内存，网页和看板不再从网络盘读回来 | 本机实时通道 | live channel（`core/live_channel.py`） | — | `COVEY_LIVE_CHANNEL=1`，要先设本机运行锁；诊断里这样写。见[本机运行锁 · 本机实时通道](runtime-locks.md#本机实时通道)。 |
+| 每个状态目录一个、独占打开网络盘上 SQLite 库的常驻进程，别的进程都经它在锁目录里的 socket 读写 | 状态服务 | state service（`covey/state/`、`service/state_host.py`、`covey state`） | 状态库服务、数据库进程 | Manager 或 Bridge 拉起，换版本时先排空旧的再换上。现在只是底座，还没有记录走它；记录归文件还是归库只看 `state/mode.json`。见[状态服务](state-service.md)。 |
 | 网页上的搜索在网页库之外，再到跑 Covey 的机器上搜更早的对话正文（30 天没动静的话题、长话题早些的轮次、按月归档收起来的轮次） | 搜更早的对话 | history search（发件 `history_search`，`app/web/web_history_search.py`） | — | 页面先搜自己的库，用户回车或点它才发；网页库里已有的轮次由网页服务端标出来，页面据此去重。 |
 | 在多账号号池里把某个号手动指定为某一组或全部组的当前在用号，支持交接强切（老会话下一轮开新并交接，原号保留自动换号容灾）与平滑切换（只管新会话） | 设为在用 | use（`quota_account` 的 `use`，状态字段 `manual`） | — | 优先级低于“只用这个号”、高于自动选号规则；该号用完触发自动换号时手动标记随之清掉。见[账号与额度 · Antigravity 多账号](quota.md#antigravity-多账号)。 |
 | 在多账号号池里把异常或限流账号从全部模型组拉离、不再参与自动轮换，它名下的会话下一轮交接迁走；可随时恢复参与轮换 | 停用 | pause（`quota_account` 的 `pause`，恢复为 `resume`） | — | 停用最后一个可用号时后端直接拒绝防呆；恢复不自动抢占当前在用号。 |

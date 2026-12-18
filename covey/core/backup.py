@@ -113,6 +113,9 @@ NOT_BACKED_UP = {
     "bridge-console.log*": "logs",
     "maintenance-status.json": "what the last maintenance of this directory did",
     "backups": "the backups themselves",
+    "state": "the 状态服务's own files (covey/state, docs/state-service.md): its database is never put in this tar (the Bridge "
+             "would read hundreds of MB of it into memory, and a restored copy would name another directory); it gets "
+             "backups of its own",
     "tmp": "temporary files of the Bridge and its task runners",
     "turn-index": "the 老对话全文索引 (core/turn_index.py), built again from jobs/ and checkpoints/ when it is not there",
     "skill-scope": "dsh's skills roots, one per policy (core/skill_scope.py scoped_root): links made again by the next turn",

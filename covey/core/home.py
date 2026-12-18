@@ -200,7 +200,7 @@ __pycache__/
 *.log
 """
 SHIM_TEXT = """#!/bin/sh
-# Covey 的命令入口（Covey 生成，升级时重写）：covey repo …、covey memory …、covey device …、covey bg …、covey checkpoint …、covey history …、covey figure …、covey ui …、covey web …、covey plugins …
+# Covey 的命令入口（Covey 生成，升级时重写）：covey repo …、covey memory …、covey device …、covey bg …、covey checkpoint …、covey history …、covey figure …、covey ui …、covey web …、covey plugins …、covey state …
 if [ -z "${COVEY_DATA_HOME:-}" ] && [ -z "${LARK_BRIDGE_DATA_HOME:-}" ]; then
   export COVEY_DATA_HOME={data_home}
 fi
@@ -215,7 +215,8 @@ case "$1" in
   ui) shift; exec "{python}" -B "{bin}/covey_ui.py" "$@" ;;
   web) shift; exec "{python}" -B "{bin}/covey_web.py" "$@" ;;
   plugins) shift; exec "{python}" -B "{bin}/covey_plugins.py" "$@" ;;
-  *) echo "用法：covey repo list|use|status|add|set|remove|prune-plan … ；covey memory … ；covey device list|run|ls|stat|get|put|job … ；covey bg start|list|stop|watch … ；covey checkpoint set|add|step|ask|show|help … ；covey history --state-dir <状态目录> search|build|stats … ；covey figure guide|render … ；covey ui guide|check … ；covey web approve|deny|pending|login-link … ；covey plugins list|market|preset|install|upgrade|rollback|uninstall|status|logs|login …" >&2; exit 2 ;;
+  state) shift; exec "{python}" -B "{bin}/covey_state.py" "$@" ;;
+  *) echo "用法：covey repo list|use|status|add|set|remove|prune-plan … ；covey memory … ；covey device list|run|ls|stat|get|put|job … ；covey bg start|list|stop|watch … ；covey checkpoint set|add|step|ask|show|help … ；covey history --state-dir <状态目录> search|build|stats … ；covey figure guide|render … ；covey ui guide|check … ；covey web approve|deny|pending|login-link … ；covey plugins list|market|preset|install|upgrade|rollback|uninstall|status|logs|login … ；covey state status|start|stop --state-dir <状态目录> …" >&2; exit 2 ;;
 esac
 """
 
@@ -808,7 +809,7 @@ def ensure_shim(root=None, *, tool_bin=None, force=False) -> Path | None:
     target = bin_dir(data_root) / SHIM
     try:
         _write_shim(target, shim_text(tool_bin, data_root=data_root), tool_bin, "covey_repo.py", force,
-                    require_text="covey_checkpoint.py")
+                    require=("covey_checkpoint.py", "covey_state.py"))
     except OSError:
         return None
     for name in SEARCH_SHIMS:
@@ -825,13 +826,13 @@ def ensure_shim(root=None, *, tool_bin=None, force=False) -> Path | None:
             continue
     try:
         _write_shim(target.parent / GIT_SHIM, git_shim_text(tool_bin), tool_bin, "covey_git_guard.py", force,
-                    mark=GIT_SHIM_MARK, require_text="covey_danger_guard.py")
+                    mark=GIT_SHIM_MARK, require=("covey_danger_guard.py",))
     except OSError:
         pass
     return target
 
 
-def _write_shim(target, text, tool_bin, script, force, mark="", require_text="") -> None:
+def _write_shim(target, text, tool_bin, script, force, mark="", require=()) -> None:
     if mark and target.is_symlink():
         return  # The owner's own link (``git -> /custom/git``): Covey's shims are plain files.
     if target.exists() and mark:
@@ -840,7 +841,7 @@ def _write_shim(target, text, tool_bin, script, force, mark="", require_text="")
     if not force and target.is_file():
         existing = target.read_text(encoding="utf-8", errors="replace")
         named = re.search(r'"([^"]+)/' + re.escape(script) + '"', existing)
-        if named and Path(named.group(1), script).is_file() and (not require_text or require_text in existing):
+        if named and Path(named.group(1), script).is_file() and all(word in existing for word in require):
             return
     target.parent.mkdir(parents=True, exist_ok=True)
     write_private_text(target, text)

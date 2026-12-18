@@ -1,0 +1,316 @@
+"""Who starts the 状态服务 and how (service/state_host.py, docs/state-service.md): the release a manifest runs and its lock
+directory, what holds a start back (the stop mark, the damaged mark, newer tables, the exits it wrote down), a launcher
+that starts it, replaces it only by a newer version and waits for every process it started; the Manager's pass, the
+Bridge's look, ``covey doctor``'s row, the switch of the lock directory and the ``covey state`` entry."""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+from support import REPO
+from support.processes import leftover_check
+from support.state_service import Home
+
+from covey.core import home as core_home
+from covey.service import doctor, manager, memguard, state_host
+from covey.state import client, db, place, version
+
+setUpModule, tearDownModule = leftover_check(timeout=5)
+
+BRIDGE = Path(REPO) / "bin" / "covey_bridge.py"
+
+
+def manifest(state_dir: Path, desired: str = "running", entry: Path = BRIDGE, environment: dict | None = None) -> dict:
+    return {"id": "s1", "state_dir": str(state_dir), "desired_state": desired, "generation": 1,
+            "command": [sys.executable, "-B", str(entry), "--profile", "p"], "environment": environment or {}}
+
+
+class TargetTest(unittest.TestCase):
+    def test_the_release_and_lock_directory_of_the_bridge_the_manifest_runs(self):
+        found = state_host.target_of(manifest(Path("/s")), {"COVEY_LOCK_ROOT": "/locks", "PATH": "/bin", "SECRET": "x"})
+        self.assertEqual(found, state_host.Target(Path("/s"), Path(REPO), sys.executable, "/locks", (("PATH", "/bin"),)))
+        self.assertIsNone(state_host.target_of(manifest(Path("/s")), {}).lock_root)
+
+    def test_none_for_a_service_not_meant_to_run_or_a_release_without_the_state_service(self):
+        self.assertIsNone(state_host.target_of(manifest(Path("/s"), desired="stopped"), {}))
+        self.assertIsNone(state_host.target_of(manifest(Path("/s"), entry=Path("/x/fake_bridge.py")), {}))
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp) / "releases" / "old"
+            (old / "bin").mkdir(parents=True)
+            (old / "bin" / "covey_bridge.py").write_text("", encoding="utf-8")
+            self.assertEqual(state_host.release_numbers(old), {})
+            self.assertIsNone(state_host.target_of(manifest(Path("/s"), entry=old / "bin" / "covey_bridge.py"), {}))
+        self.assertEqual(state_host.release_numbers(Path(REPO)),
+                         {"SERVICE_VERSION": version.SERVICE_VERSION, "SCHEMA_VERSION": version.SCHEMA_VERSION,
+                          "CLIENT_PROTO": version.CLIENT_PROTO}, "read as text: the numbers of version.py")
+
+
+class HoldTest(unittest.TestCase):
+    def setUp(self):
+        self.home = Home(self)
+        self.home.folder.mkdir(mode=0o700)
+        self.target = state_host.Target(self.home.state, Path(REPO), sys.executable, str(self.home.locks), ())
+
+    def exits(self, *items: tuple[int, float]) -> None:
+        place.save(place.exit_path(str(self.home.locks), self.home.key),
+                   {"exits": [{"code": code, "at": at, "why": f"exit {code}"} for code, at in items]})
+
+    def test_the_marks_and_newer_tables_hold_it(self):
+        self.assertEqual(state_host.hold(self.target, 1000.0), ("", 0))
+        place.save(self.home.folder / place.META, {"schema_version": version.SCHEMA_VERSION + 1})
+        self.assertIn("newer than", state_host.hold(self.target, 1000.0)[0])
+        place.save(self.home.folder / place.META, {"schema_version": version.SCHEMA_VERSION})
+        place.save(self.home.folder / place.CORRUPT, {"error": "malformed"})
+        self.assertIn("damaged", state_host.hold(self.target, 1000.0)[0])
+        place.save(self.home.folder / place.STOPPED, {"at": 1})
+        self.assertIn("covey state stop", state_host.hold(self.target, 1000.0)[0])
+
+    def test_a_lost_lock_is_taken_again_at_once_until_three_within_thirty_seconds(self):
+        self.exits((75, 990.0), (75, 995.0))
+        self.assertEqual(state_host.hold(self.target, 1000.0), ("", 0))
+        self.exits((75, 960.0), (75, 980.0), (75, 995.0))
+        self.assertEqual(state_host.hold(self.target, 1000.0), ("", 0), "three, but over more than thirty seconds")
+        self.exits((75, 980.0), (75, 990.0), (75, 995.0))
+        why, until = state_host.hold(self.target, 1000.0)
+        self.assertIn("lost 3 times", why)
+        self.assertEqual(until, 995.0 + state_host.BACKOFF[0])
+        self.exits(*[(75, 980.0 + number) for number in range(8)])
+        self.assertEqual(state_host.hold(self.target, 1000.0)[1], 987.0 + state_host.BACKOFF[-1])
+
+    def test_a_full_disk_waits_and_other_failures_back_off_by_their_streak(self):
+        self.exits((76, 990.0), (73, 995.0))
+        self.assertEqual(state_host.hold(self.target, 1000.0)[1], 995.0 + state_host.FULL_WAIT)
+        self.exits((1, 990.0), (1, 995.0))
+        why, until = state_host.hold(self.target, 1000.0)
+        self.assertIn("exited 1 2 times", why)
+        self.assertEqual(until, 995.0 + state_host.BACKOFF[1])
+        self.exits((1, 1000.0 - state_host.RECENT - 1))
+        self.assertEqual(state_host.hold(self.target, 1000.0), ("", 0), "an old exit says nothing of now")
+
+
+class KeeperTest(unittest.TestCase):
+    def setUp(self):
+        self.home = Home(self)
+        self.said = []
+        self.target = state_host.Target(self.home.state, Path(REPO), sys.executable, str(self.home.locks),
+                                        (("PATH", os.environ.get("PATH", "")),))
+        environment = mock.patch.dict(os.environ, {"COVEY_LOCK_ROOT": str(self.home.locks)})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.keepers = []
+        self.addCleanup(self.drain)
+
+    def keeper(self, own_version: int = version.SERVICE_VERSION) -> state_host.Keeper:
+        made = state_host.Keeper(self.said.append, own_version)
+        self.keepers.append(made)
+        return made
+
+    def settle(self, keeper: state_host.Keeper, wait: float = 40) -> None:
+        keeper.work.join(wait)
+        self.assertFalse(keeper.work.is_alive())
+
+    def drain(self) -> None:
+        """Drain what answers and wait for the launchers' threads: their reapers end with the processes."""
+        state_host.drain(self.home.state, str(self.home.locks), wait=10)
+        for keeper in self.keepers:
+            if keeper.work is not None:
+                keeper.work.join(40)
+
+    def test_a_launcher_starts_it_and_replaces_it_only_by_a_newer_version_than_its_own(self):
+        keeper = self.keeper()
+        self.assertEqual(keeper.tend(self.target), "starting")
+        self.settle(keeper)
+        first = self.home.ping()
+        self.assertEqual(keeper.tend(self.target), "running")
+        newer = {Path(REPO): {"SERVICE_VERSION": version.SERVICE_VERSION + 1, "SCHEMA_VERSION": version.SCHEMA_VERSION,
+                              "CLIENT_PROTO": version.CLIENT_PROTO}}
+        with mock.patch.dict(state_host.NUMBERS, newer):
+            self.assertEqual(self.keeper().tend(self.target), "running",
+                             "an old Bridge that reads a newer release's manifest leaves the replacement to the new one")
+            replacing = self.keeper(version.SERVICE_VERSION + 1)
+            self.assertEqual(replacing.tend(self.target), "replacing")
+            self.settle(replacing)
+        second = self.home.ping()
+        self.assertNotEqual(second["pid"], first["pid"])
+        self.assertEqual((second["epoch"], second["generation"]), (2, first["generation"]))
+        self.assertTrue(any("replaced by" in line for line in self.said), self.said)
+
+    def test_it_is_not_started_past_a_hold_nor_in_a_lock_directory_not_its_launchers(self):
+        self.home.folder.mkdir(mode=0o700)
+        place.save(self.home.folder / place.STOPPED, {"at": 1})
+        keeper = self.keeper()
+        self.assertEqual(keeper.tend(self.target), "starting")
+        self.settle(keeper)
+        self.assertIn("covey state stop", self.said[-1])
+        self.assertEqual(keeper.tend(self.target), "waiting")
+        os.unlink(self.home.folder / place.STOPPED)
+        with mock.patch.dict(os.environ, {"COVEY_LOCK_ROOT": str(self.home.root / "other")}):
+            other = self.keeper()
+            other.tend(self.target)
+            self.settle(other)
+        self.assertIn("is not this process's", self.said[-1])
+        self.assertFalse(self.home.socket.exists())
+
+    def test_no_second_one_while_the_one_it_started_has_not_answered_yet(self):
+        keeper = self.keeper()
+        keeper.child, keeper.started = mock.Mock(pid=4242, returncode=None), time.monotonic()
+        self.assertEqual(keeper.tend(self.target), "starting")
+        self.assertIsNone(keeper.work, "nothing set going")
+        keeper.started -= state_host.SLOW_START + 1
+        keeper.tend(self.target)
+        self.assertIn("pid=4242 runs and has not answered", self.said[-1])
+        keeper.child.returncode, keeper.retry_at = 1, time.monotonic() + 60
+        self.assertEqual(keeper.tend(self.target), "waiting")
+
+    def test_every_process_it_started_is_waited_for_and_an_early_end_backs_off(self):
+        keeper = self.keeper()
+        for code, failures in ((0, 0), (db.LOST, 0), (1, 1), (1, 2)):
+            child = mock.Mock(pid=4242, wait=mock.Mock(return_value=code))
+            keeper.reap(child, time.monotonic())
+            child.wait.assert_called_once_with()
+            self.assertEqual(keeper.failures, failures, code)
+        self.assertGreater(keeper.retry_at, time.monotonic() + state_host.BACKOFF[1] - 1)
+        keeper.reap(mock.Mock(pid=1, wait=mock.Mock(return_value=1)), time.monotonic() - state_host.STEADY)
+        self.assertEqual(keeper.failures, 1, "one that ran steadily starts the backoff over")
+
+
+class ManagerTest(unittest.TestCase):
+    def test_a_pass_looks_after_each_running_service_with_its_own_environment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "services").mkdir()
+            (root / "services" / "s1.json").write_text(json.dumps(manifest(root / "state", environment={
+                "COVEY_LOCK_ROOT": "/locks/a"})), encoding="utf-8")
+            (root / "services" / "s2.json").write_text(json.dumps({**manifest(root / "other", desired="stopped"),
+                                                                    "id": "s2"}), encoding="utf-8")
+            looked = []
+            with mock.patch.object(manager, "say"), \
+                    mock.patch.object(state_host.Keeper, "tend", lambda keeper, target: looked.append(target)):
+                runner = manager.Manager(root, base_delay=0, max_delay=0)
+                runner.ensure_state()
+                runner.ensure_state()  # Within CHECK seconds: no second look.
+            self.assertEqual([(target.state_dir, target.lock_root) for target in looked], [(root / "state", "/locks/a")])
+            self.assertEqual(list(runner.state_keepers), ["s1"])
+
+    def test_a_failing_pass_is_said_once_and_the_manager_goes_on(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            said = []
+            with mock.patch.object(manager, "say", said.append), \
+                    mock.patch.object(manager.Manager, "_state_pass", side_effect=OSError("stalled")):
+                runner = manager.Manager(Path(tmp), base_delay=0, max_delay=0)
+                runner.ensure_state()
+                runner.ensure_state()
+            self.assertEqual(said, ["state service: pass failed: OSError: stalled"])
+
+
+class WatchTest(unittest.TestCase):
+    def test_only_a_bridge_under_a_manager_with_a_releases_manifest_looks_after_it(self):
+        stopping, said = threading.Event(), []
+        with tempfile.TemporaryDirectory() as tmp:
+            root, state = Path(tmp) / "root", Path(tmp) / "state"
+            self.assertIsNone(state_host.watch(state, stopping, said.append, {}))
+            with mock.patch("covey.core.paths.service_root", return_value=root):
+                self.assertIsNone(state_host.watch(state, stopping, said.append, {"COVEY_MANAGED": "1"}), "no manifest")
+                (root / "services").mkdir(parents=True)
+                path = root / "services" / f"{place.service_key(state)}.json"
+                path.write_text(json.dumps(manifest(state, entry=Path("/tests/fake_bridge.py"))), encoding="utf-8")
+                self.assertIsNone(state_host.watch(state, stopping, said.append, {"COVEY_MANAGED": "1"}), "a test's command")
+                path.write_text(json.dumps(manifest(state)), encoding="utf-8")
+                looked = threading.Event()
+                with mock.patch.object(state_host.Keeper, "tend", lambda keeper, target: looked.set()):
+                    thread = state_host.watch(state, stopping, said.append, {"COVEY_MANAGED": "1"})
+                    self.assertTrue(looked.wait(5))
+                    stopping.set()
+                    thread.join(5)
+                self.assertFalse(thread.is_alive())
+
+
+class ReportTest(unittest.TestCase):
+    def setUp(self):
+        self.home = Home(self)
+        self.environment = {"COVEY_LOCK_ROOT": str(self.home.locks)}
+
+    def test_down_with_its_marks_and_last_exits(self):
+        self.home.folder.mkdir(mode=0o700)
+        place.save(self.home.folder / place.STOPPED, {"at": 1})
+        place.save(place.exit_path(str(self.home.locks), self.home.key),
+                   {"exits": [{"code": 1, "at": number} for number in range(5)]})
+        row = state_host.report(self.home.state, self.environment)
+        self.assertEqual((row["status"], row["socket"], row["stopped"], row["exits_total"], len(row["exits"])),
+                         ("down", str(self.home.socket), {"at": 1}, 5, 3))
+
+    def test_up_and_behind_the_release(self):
+        answer = {"pid": 7, "service_version": 1, "epoch": 3, "generation": "g", "mode": "file", "uptime": 1.0,
+                  "busy": False}
+        with mock.patch.object(client, "ping", return_value=answer), \
+                mock.patch.dict(state_host.NUMBERS, {Path("/r"): {"SERVICE_VERSION": 2}}):
+            row = state_host.report(self.home.state, self.environment, Path("/r"))
+        self.assertEqual((row["status"], row["pid"], row["behind"]), ("up", 7, 2))
+
+    def test_doctors_row_never_fails_the_report(self):
+        found = doctor.state_row(manifest(self.home.state, environment=self.environment))
+        self.assertEqual((found["status"], found["socket"]), ("down", str(self.home.socket)))
+        self.assertIsNone(doctor.state_row(manifest(self.home.state, entry=Path("/tests/fake_bridge.py"))))
+        with mock.patch.object(state_host, "report", side_effect=ValueError("too long")):
+            self.assertEqual(doctor.state_row(manifest(self.home.state)),
+                             {"status": "error", "error": "ValueError: too long"})
+
+
+class LockRootSwitchTest(unittest.TestCase):
+    def test_the_switch_drains_the_state_service_after_its_bridge_without_the_stop_mark(self):
+        import argparse
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("lock_root_switch_for_state", Path(REPO) / "scripts" / "lock_root_switch.py")
+        switch = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(switch)
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            args = argparse.Namespace(root=home / "root", state_dir=home / "state", off=False, to=home / "locks",
+                                      dry_run=False, backup_wait_minutes=1)
+            log = switch.Log(home / "log")
+            runner = switch.Switch(args, log)
+            for gone, step in ((True, "state-service-drained"), (False, "state-service-still-answers")):
+                with mock.patch.object(runner, "current", return_value="/locks/old"), \
+                        mock.patch.object(state_host, "drain", return_value=gone) as drain, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    runner.stop_state_service()
+                drain.assert_called_once_with(runner.state, "/locks/old")
+                self.assertEqual(log.result["steps"][-1]["step"], step)
+
+
+class EntryTest(unittest.TestCase):
+    def test_covey_state_runs_from_the_shim_and_the_entry(self):
+        self.assertIn('state) shift; exec "{python}" -B "{bin}/covey_state.py" "$@" ;;', core_home.SHIM_TEXT)
+        self.assertIn("covey_state.py", memguard.GROUP_PROTECTED_CMD_PATTERNS, "the watchdog leaves it alone")
+        home = Home(self)
+        done = subprocess.run([sys.executable, "-B", str(Path(REPO) / "bin" / "covey_state.py"), "status", "--state-dir",
+                               str(home.state), "--lock-root", str(home.locks), "--json"], capture_output=True, text=True,
+                              timeout=60, cwd="/")
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["socket"], str(home.socket))
+
+    def test_a_shim_without_the_state_branch_is_written_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            release_bin = Path(tmp) / "data" / "releases" / "rel1" / "bin"
+            release_bin.mkdir(parents=True)
+            (release_bin / "covey_repo.py").write_text("", encoding="utf-8")
+            shim = core_home.ensure_shim(Path(tmp) / "data", tool_bin=release_bin, force=True)
+            text = shim.read_text(encoding="utf-8")
+            shim.write_text("".join(line for line in text.splitlines(keepends=True) if "covey_state.py" not in line),
+                            encoding="utf-8")
+            core_home.ensure_shim(Path(tmp) / "data", tool_bin=release_bin, force=False)
+            self.assertIn("covey_state.py", shim.read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

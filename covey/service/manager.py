@@ -28,7 +28,7 @@ from covey.core.paths import entry_script, service_root, tmpdir
 from covey.core.file_lock import LOCK_ROOT_ENV, file_lock, open_lock
 from covey.core.lock_root import adopt_lock_root
 from covey.core import browser_client
-from covey.service import browser_host, memguard, web_selfhost
+from covey.service import browser_host, memguard, state_host, web_selfhost
 from covey.service.boot import serve
 from covey.service.down_notice import DownNotice
 from covey.core.process import (cleanup_group, instance_lock, is_owned, log_to, process_identity, query,
@@ -300,6 +300,8 @@ class Manager:
         self.notices = DownNotice(root, say, lambda manifest: service_environment(os.environ, manifest["environment"]))
         # The 常驻浏览器 (ensure_browser): the process last started here, and its backoff.
         self.browser = {"child": None, "home": None, "checked": -BROWSER_CHECK, "failures": 0, "retry_at": 0.0, "started": 0.0}
+        # The 状态服务 of each service (ensure_state): one Keeper a service, by its id.
+        self.state_keepers, self.state_checked = {}, -state_host.CHECK
 
     def health_server(self, sock):
         serve(sock, lambda: {"process": process_identity(os.getpid()), "lag": time.monotonic() - self.last_tick},
@@ -631,6 +633,34 @@ class Manager:
         state.update(child=browser_host.start(want["python"], home, want["env"], want["release"]), started=now)
         say(f"browser started pid={state['child'].pid} home={home} release={Path(want['release']).name}")
 
+    def ensure_state(self):
+        """The 状态服务 (service/state_host.py) of every service meant to run: started from the release its command runs
+        when its socket does not answer, replaced by that release's when it is newer, left running when the service or the
+        Manager stops (a Manager of the next release finds it by its socket). Looked at every state_host.CHECK seconds, at
+        most a second's ping a service on this loop: what a look decides (a start, a replacement) runs on a thread."""
+        try:
+            self._state_pass()
+        except Exception as exc:  # noqa: BLE001 - never the services' problem
+            if self.reported.get("state") != type(exc).__name__:
+                say(f"state service: pass failed: {type(exc).__name__}: {exc}")
+            self.reported["state"] = type(exc).__name__
+        else:
+            self.reported.pop("state", None)
+
+    def _state_pass(self):
+        now = time.monotonic()
+        if now - self.state_checked < state_host.CHECK:
+            return
+        self.state_checked = now
+        base = outside_turn(os.environ)  # Its own Bridges' environment: none of a turn's.
+        for path in sorted((self.root / "services").glob("*.json")):
+            manifest = read_json(path, None)
+            if not isinstance(manifest, dict):
+                continue
+            target = state_host.target_of(manifest, service_environment(base, manifest.get("environment") or {}))
+            if target is not None:
+                self.state_keepers.setdefault(manifest["id"], state_host.Keeper(say)).tend(target)
+
     def stop_selfhost(self):
         """Stop the page's process group: SIGTERM, up to SELFHOST_STOP seconds (the page closes its database), then SIGKILL; and what
         it left in its session."""
@@ -694,6 +724,7 @@ class Manager:
                     self.ensure_memguard()
                     self.ensure_selfhost()
                     self.ensure_browser()
+                    self.ensure_state()
                     rotate_live(self.root / 'manager.log', LOG_BYTES, LOG_KEEP)
                 except OSError as exc:
                     # Storage that takes no writes or reads for a while (a full quota, a stalled mount) is no

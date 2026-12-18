@@ -570,8 +570,8 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_WEB_SELFHOST_TLS_CERT`、`COVEY_WEB_SELFHOST_TLS_KEY` | `service/web_selfhost.py`（`own_tls`、`spec`） | 空：用自动生成的自签证书（`<数据根>/web/tls/`）。两个都写绝对路径才用自己的证书，私钥权限要 600 | 否 |
 | `COVEY_PROXY_PROFILE` | `app/proxy/proxy.py`、`feishu/docs.py` | 空：代答不可用；笔记飞书同步改探默认 profile | 否 |
 | `COVEY_PROXY_GROUP_NAME` | `app/proxy/proxy.py` | `代答`：第一次开启代答时新建的群名 | 否 |
-| `COVEY_LOCK_ROOT` | `core/file_lock.py`、`core/live_channel.py`（配了锁根即自动启用本机实时通道）、`core/turn_index.py`（老对话全文索引放在锁根里）、`core/lock_root.py`、`service/install.py`、`service/manager.py`、`service/doctor.py`、`backends/codex/appserver.py` | 不设：不用本机运行锁（见[本机运行锁](runtime-locks.md)），老对话全文索引只在状态目录在本地盘时建在状态目录里；设了后同机服务共用锁目录、自动启用本机实时通道，老对话全文索引建在锁目录里 | 否 |
-| `COVEY_MANAGED` | `app/unified.py`、`app/launch/home_switch.py`、`core/lock_root.py` | Manager 启动 Bridge 时设成 `1`，不要手设 | 否 |
+| `COVEY_LOCK_ROOT` | `core/file_lock.py`、`core/live_channel.py`（配了锁根即自动启用本机实时通道）、`core/turn_index.py`（老对话全文索引放在锁根里）、`core/lock_root.py`、`service/install.py`、`service/manager.py`、`service/doctor.py`、`service/state_host.py`（状态服务的 socket 放在锁根里）、`backends/codex/appserver.py` | 不设：不用本机运行锁（见[本机运行锁](runtime-locks.md)），老对话全文索引只在状态目录在本地盘时建在状态目录里；设了后同机服务共用锁目录、自动启用本机实时通道，老对话全文索引建在锁目录里 | 否 |
+| `COVEY_MANAGED` | `app/unified.py`、`app/launch/home_switch.py`、`core/lock_root.py`、`service/state_host.py`（只有 Manager 下的 Bridge 才看护状态服务） | Manager 启动 Bridge 时设成 `1`，不要手设 | 否 |
 | `COVEY_REQUIRED_MOUNT` | `service/manager.py` | 开机守护设置，不要手设 | 否 |
 | `COVEY_RUNNER_PYTHONPATH` | `app/turns/runner.py` | Bridge 交给任务进程，不要手设 | 否 |
 | `COVEY_TASK_DIR`（旧名 `LARK_BRIDGE_TASK_DIR`） | `app/turns/leftovers.py`、`core/device_link.py`、`core/topic_repos.py`、`core/device_access.py`、`core/turn_cli.py`、`service/manager.py`（有它或它的旧名就是在一轮的 shell 里：拉起的 Manager 不带那一轮自己的标记和中继地址；旧版本的任务进程只设旧名） | 任务进程给本轮命令设置，不要手设 | 否 |
@@ -617,6 +617,7 @@ Bridge 的参数：默认 Harness（Codex）和 Bridge 自己的写在服务命�
 | `--harness` | `bin/covey_bridge.py` | `unified`（唯一的选项） | 否 |
 | `--state-dir`、`--days`、`--home`、`--data-root`、`--covey`、`--again`、`--json` | `core/first_import.py`（`bin/covey_import.py run｜plan｜undo｜status`，[首次导入](install.md#首次导入)） | 无；`--days` 90，`--data-root` 取 `COVEY_DATA_HOME` | 否 |
 | `--state-dir`、`--workspace`、`--since`、`--groups`、`--days`、`--json` | `core/history_index.py`（`covey history search｜build｜stats`，`bin/covey_history.py`；本机历史检索） | 无；`--groups` 5，`--days` 90 | 否 |
+| `--state-dir`、`--lock-root`、`--json` | `state/cli.py`（`covey state status｜start｜stop`，`bin/covey_state.py`；[状态服务](state-service.md)） | 无；`--lock-root` 不给时用运行中的服务记下的，那里也没有就用 `/tmp/covey-state-<uid>` | 否 |
 | `--no-import` | `service/installer.py`（`./install`：新服务不设本机历史命令、不在后台做首次导入） | 关 | 否 |
 | `--state-dir`、`--workdir`、`--profile` | `app/harnesses.py`（每个 Harness；非默认的由 Bridge 填） | 状态目录、当前目录、`COVEY_PROFILE` | 否 |
 | `--harness-config`、`--owner`、`--app-id`、`--pairing-file` | `app/unified.py`（`--harness-config` 另有 `service/plugins.py` 的 `deploy-check` 读，部署前扩展检查用） | 空 | 否 |

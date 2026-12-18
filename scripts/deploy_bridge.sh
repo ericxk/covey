@@ -36,6 +36,8 @@
 # has read it. What both list is only counted ("pre.dropped_config_known"); a live release without the list adds nothing.
 # And no archived job record the release would not find (按月归档, core/job_archive.py): "pre.archive" says how many are in
 # <state>/jobs/archive/ when --commit has no job_archive.py of their FORMAT; run covey_maintenance.py --unarchive first.
+# And no release that would write the job records behind the 状态服务 (docs/state-service.md): "pre.state_mode" when
+# <state>/state/mode.json says the records are its database's and --commit's covey/state/version.py has CLIENT_PROTO below 2.
 # --check-only stops there. Then: git archive REV into releases/<sha>, write its .pyc files (below), bootstrap from it.
 # --restart-gate DIR lets another step run beside the deploy and hold the restart until it is safe (an installer updating
 # the web page, whose database migrations come before the new Bridge): once the pre-checks passed and the release is
@@ -73,6 +75,7 @@
 # /proc/<pid>/cmdline runs the new release, covey_doctor --runtime-only exits 0, (reported only) what the
 # Feishu app lacks (bin/covey_app_setup.py check),
 # status.health.workers.proxy is true (or absent), every task runner alive before the deploy is adopted.
+# Reported only: "post.state_service", what bin/covey_state.py status --json says of the 状态服务 after the deploy.
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 unset HTTPS_PROXY
@@ -508,6 +511,20 @@ if archived:
     if knows is None or int(knows.group(1)) < needs:
         pre["archive"] = [f"jobs/archive/ holds {archived} archived job records that {commit[:8]} does not know (core/job_archive.py "
                           f"FORMAT {needs}): first run python3 -B bin/covey_maintenance.py --state-dir {S} --unarchive"]
+# The 状态服务's mode (docs/state-service.md, <state>/state/mode.json, its one source): while the job records are the
+# state service's database ("db"), a release whose clients do not speak that (covey/state/version.py CLIENT_PROTO below 2)
+# would write the files behind its back. "pre.state_mode" stops such a deploy until the records are the files' again; no
+# switch lets it go, --allow-rollback neither. Here before any release sets "db", so a rollback runs a script that has it.
+try:
+    state_mode = json.loads((S / "state" / "mode.json").read_text()).get("mode")
+except (OSError, ValueError, AttributeError):
+    state_mode = None
+if state_mode == "db":
+    shown = sh(["git", "show", f"{commit}:covey/state/version.py"], cwd=repo)
+    proto = re.search(r"^CLIENT_PROTO = (\d+)", shown.stdout, re.M) if shown.returncode == 0 else None
+    if proto is None or int(proto.group(1)) < 2:
+        pre["state_mode"] = [f"the job records are the state service's database (state/mode.json says db) and {commit[:8]} "
+                             "does not write through it: give the records back to the files first (docs/state-service.md)"]
 # Compatibility code the next release removes or the last one removed (scripts/compat_report.py --deprecated, CHANGELOG
 # 弃用 and 移除) that this deployment still counts: said, never stopping. A checkout without the option (older) or a report that fails says nothing.
 if (repo / "scripts" / "compat_report.py").is_file():
@@ -523,7 +540,8 @@ old = before.get("status") or {}
 result.update(pre=pre, old={"generation": old.get("generation"), "pid": (old.get("process") or {}).get("pid")})
 blocked = [k for k in ("personal_problems", "restart_blockers", "creating_worktree", "proxy_sending",
                        "env_missing", "env_extra", "env_value_diff", "permission_env", "command_diff",
-                       "extension_env", "core_lock_mismatch", "extension_checks", "rollback", "dropped_config", "archive")
+                       "extension_env", "core_lock_mismatch", "extension_checks", "rollback", "dropped_config", "archive",
+                       "state_mode")
            if pre.get(k)
            and not (k == "command_diff" and args.allow_command_change)
            and not (k == "dropped_config" and args.allow_dropped_config)
@@ -644,6 +662,18 @@ try:
                                if row.get("id") == manifest.get("id")), [])
 except (ValueError, AttributeError, TypeError):
     post["owner_todo"] = []
+# The 状态服务 (docs/state-service.md) after the deploy: reported, never a failed deploy nor part of the doctor's runtime
+# status, while it runs beside a Manager of an older release that does not start it (the new Bridge does). Asked with the
+# lock directory of the manifest, under either spelling.
+if (release / "bin" / "covey_state.py").is_file():
+    env = manifest.get("environment") or {}
+    try:
+        found = sh(["python3", "-B", "bin/covey_state.py", "status", "--state-dir", str(S), "--lock-root",
+                    env.get("COVEY_LOCK_ROOT") or env.get("LARK_BRIDGE_LOCK_ROOT") or "", "--json"],
+                   cwd=release, timeout=30, log="state-service.log")
+        post["state_service"] = json.loads(found.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+        post["state_service"] = {"error": f"{type(exc).__name__}: {exc}"}
 # The Feishu app's configuration (docs/feishu-app.md 自动补齐飞书应用): reported, never a failed deploy; the Bridge
 # itself offers the owner what is missing.
 check = sh(["python3", "-B", "bin/covey_app_setup.py", "check", "--profile", args.profile, "--app-id", args.app_id,

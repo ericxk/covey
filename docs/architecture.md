@@ -23,6 +23,7 @@ Bridge 管家跑事件消费者（`lark-cli event consume <事件> --as bot`，�
 ```text
 bin/  →  app/  →  feishu/ · cards/ · backends/<名字>/  →  core/
                                     service/（不导入 app/、cards/；可用 core/、feishu/、backends/）
+谁都可以导入 state/；state/ 只导入标准库和它自己
 ```
 
 | 包 | 职责 | 不许做 |
@@ -33,6 +34,7 @@ bin/  →  app/  →  feishu/ · cards/ · backends/<名字>/  →  core/
 | `backends/<名字>/` | 一个后端一个目录（`codex`、`claude`、`dsh`、`agy`；[扩展](#扩展)带来的后端在扩展自己的目录里）；`gateway/` 是模型网关的连接、模型目录和中继，可被别的后端导入 | 导入 `app/`、`feishu/`、`cards/` 或别的后端 |
 | `app/` | 组合根、各 Harness 的 `BridgeApp` 和组件、任务进程两端、worker、卡片控制器。按功能分成 13 个子包，从上到下 `web` > `clicks` > `steer` > `turns` > `collab` > `launch` > `panels` > `proxy` > `project` > `butler` > `memory` > `questions` > `nodes`，下层不导入上层（模块顶层的导入，`tests/test_structure.py` 的 `AppLayersTest`，现有的往上导入列在 `tests/golden/app_layers.json`，只减不增）；到处用到的底座和组合根（`unified.py`、`app.py`，不参与层序）留在 `app/` 根，新模块放进所属的子包；搬家用 `scripts/move_modules.py`，旧导入路径的过渡别名在 `app/old_paths.py`（[搬模块进子包](testing.md#搬模块进子包)） | 写卡片 JSON 字面量 |
 | `service/` | Manager、看门狗、doctor、安装 | 导入 `app/`、`cards/` |
+| `state/` | [状态服务](state-service.md)：独占网络盘上 SQLite 的常驻进程、它的协议、客户端和 `covey state` 命令；它的进程只跑某个 release 的 `covey/state/`，客户端在任何版本的进程里跑（扩展的隔离解释器也算） | 导入标准库和 `covey/state/` 以外的任何东西、读环境变量（要用的作为参数传进来）；`__init__.py` 写东西 |
 
 这些方向由 `tests/test_structure.py` 检查，`if TYPE_CHECKING:` 下的导入也算。
 

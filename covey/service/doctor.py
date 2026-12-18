@@ -30,7 +30,7 @@ from covey.core import web_sync as core_web_sync
 from covey.core.file_lock import LOCK_ROOT_ENV
 from covey.core.ignored_env import loosened
 from covey.core.switches import retired_set, shown as switches_set
-from covey.service import doctor_baseline, doctor_words, web_selfhost
+from covey.service import doctor_baseline, doctor_words, state_host, web_selfhost
 
 
 def hosting_report(receipt, run=subprocess.run, root=None):
@@ -610,6 +610,19 @@ def web_selfhost_row(manifest):
         return {'status': 'degraded', 'problems': [{'what': f'自托管网页的体检出错了：{type(exc).__name__}', 'next': '', 'level': 'fault'}]}
 
 
+def state_row(manifest):
+    """The 状态服务 of a running service (service/state_host.py ``report``): what it says of itself and whether its release
+    has a newer one, or why it is down; None when its release has no state service, so the report is as before. Said,
+    never makes the service degraded nor the runtime's status: it runs its first days beside a Manager that does not know
+    it yet (docs/state-service.md)."""
+    environment = manifest.get('environment') or {}
+    try:
+        target = state_host.target_of(manifest, environment)
+        return None if target is None else state_host.report(Path(manifest['state_dir']), environment, target.release)
+    except Exception as exc:  # noqa: BLE001 - the report never fails on it
+        return {'status': 'error', 'error': f'{type(exc).__name__}: {exc}'}
+
+
 def harness_enabled(manifest, name):
     """Whether the Harness ``name`` is enabled for the service ``manifest``: its harnesses.json (``harness_config_path``: the
     ``--harness-config`` of its command, else the data root's) has no ``enabled_harnesses`` or lists it; a file that cannot be
@@ -758,6 +771,8 @@ def diagnose(root, *, check_events=True, probe=False):
             row['devices'] = found
         if (found := web_selfhost_row(manifest)) is not None:
             row['web_selfhost'] = found  # Like devices: said, never makes the service degraded.
+        if (found := state_row(manifest)) is not None:
+            row['state_service'] = found  # Said, never makes the service degraded nor runtime_status.
         if (found := web_sync_row(manifest, health)) is not None:
             row['web_sync'] = found  # Sustained sync failures fail full doctor, never --runtime-only.
         if (found := ledger_row(manifest['state_dir'])) is not None:
