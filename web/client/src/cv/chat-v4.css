@@ -1454,6 +1454,8 @@
     margin: 12px 0;
     width: 100%;
     max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
     border: 0;
     border-radius: 16px;
     padding: 16px 16px;
@@ -1472,6 +1474,8 @@
 
   .cv .qc.qc-folded-btn {
     width: 100%;
+    min-width: 0;
+    overflow: hidden;
     flex-direction: row;
     align-items: center;
     padding: 10px 12px;
@@ -1486,6 +1490,7 @@
   .cv .qh {
     display: flex;
     align-items: center;
+    min-width: 0;
     gap: 8px;
     color: var(--ui-warn-ink);
     font-size: 12px;
@@ -1552,6 +1557,8 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
     gap: 8px;
     padding: 8px 12px;
     border-radius: var(--ui-r-ctl);
@@ -1673,6 +1680,7 @@
   }
 
   .cv .q-step-lbl {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1681,6 +1689,7 @@
   .cv .q-item {
     display: flex;
     flex-direction: column;
+    min-width: 0;
     gap: 8px;
   }
 
@@ -1690,6 +1699,8 @@
   }
 
   .cv .qt {
+    min-width: 0;
+    overflow-wrap: anywhere;
     font-size: 15px;
     font-weight: 600;
     line-height: 1.48;
@@ -1755,11 +1766,15 @@
   .cv .opts {
     display: flex;
     flex-direction: column;
+    min-width: 0;
     gap: 2px;
   }
 
   .cv .opt {
     width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
     min-height: 36px;
     padding: 8px 10px;
     border: 0;
@@ -1797,11 +1812,14 @@
     flex-direction: column;
     gap: 2px;
     min-width: 0;
+    overflow-wrap: anywhere;
     font-size: 14px;
     line-height: 1.45;
   }
 
   .cv .q-opt-desc {
+    min-width: 0;
+    overflow-wrap: anywhere;
     font-size: 12px;
     line-height: 1.45;
   }
@@ -1892,9 +1910,16 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
     gap: 8px;
     padding-top: 6px;
     border-top: 1px solid var(--ui-line);
+  }
+
+  .cv .qf .btn {
+    max-width: 100%;
+    min-width: 0;
   }
 
   .cv .qf-stop-confirm {
@@ -1920,6 +1945,8 @@
   }
 
   .cv .q-aside-note {
+    min-width: 0;
+    overflow-wrap: anywhere;
     font-size: 12px;
     line-height: 1.55;
   }

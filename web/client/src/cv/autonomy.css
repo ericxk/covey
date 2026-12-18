@@ -697,6 +697,7 @@
   .cv .q-auto-text {
     flex: 1 1 180px;
     min-width: 0;
+    overflow-wrap: anywhere;
     color: var(--ui-ink);
     font-size: var(--fs-xs);
     line-height: 1.45;
@@ -720,6 +721,8 @@
   }
 
   .cv .q-auto-boundary {
+    min-width: 0;
+    overflow-wrap: anywhere;
     font-size: var(--fs-badge);
     line-height: 1.5;
     color: var(--ui-ink-3);
@@ -822,6 +825,7 @@
   .cv .nb-auto-txt {
     flex: 1 1 140px;
     min-width: 0;
+    overflow-wrap: anywhere;
     font-variant-numeric: tabular-nums;
     color: var(--ui-ink);
   }

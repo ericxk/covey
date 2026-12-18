@@ -367,8 +367,8 @@ const Lesser: React.FC<{ on: boolean; label: string; disabled: boolean; onClick:
     className={`btn sm q-lesser-btn${on ? ' is-on' : ''}`}
     onClick={onClick}
   >
-    {on ? <><Check size={12} aria-hidden="true" />{' '}</> : null}
-    {label}
+    {on ? <Check size={12} aria-hidden="true" /> : null}
+    <span>{label}</span>
   </button>
 );
 
@@ -1017,7 +1017,7 @@ export const QuestionPanel: React.FC<{
           data-testid="question-submit-btn"
           onClick={doSubmit}
         >
-          提交回答
+          <span>提交回答</span>
         </button>
         {desktop ? (
           <>
@@ -1030,7 +1030,7 @@ export const QuestionPanel: React.FC<{
                 title="交由模型按推荐或稳妥做法自行决定并继续推进"
                 onClick={doDelegate}
               >
-                交给你定
+                <span>交给你定</span>
               </button>
             ) : null}
             {!form.single && !readonly ? (
@@ -1041,12 +1041,12 @@ export const QuestionPanel: React.FC<{
                 data-testid="question-skip-all"
                 onClick={doSkipAll}
               >
-                跳过题目，只发补充说明
+                <span>跳过题目，只发补充说明</span>
               </button>
             ) : null}
             {question.extras ? (
               <button type="button" className="btn" disabled={locked} onClick={() => form.aside()} title={ASIDE_TIP}>
-                不处理
+                <span>不处理</span>
               </button>
             ) : null}
             <span className="qh-grow" />

@@ -248,8 +248,15 @@ export const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: Snapshot
             </div>
             <div className="nb-btns nb-macts">
               {pickedOpt ? (
-                <button type="button" className="btn pri nb-msub" disabled={quickLocked} onClick={() => answer(pickedOpt.label)}>
-                  提交所选：{cleanLabel(pickedOpt)}
+                <button
+                  type="button"
+                  className="btn pri nb-msub"
+                  data-testid="board-mobile-submit"
+                  title={`提交所选：${cleanLabel(pickedOpt)}`}
+                  disabled={quickLocked}
+                  onClick={() => answer(pickedOpt.label)}
+                >
+                  <span className="nb-msub-tx">提交所选：{cleanLabel(pickedOpt)}</span>
                 </button>
               ) : recOpt ? (
                 <button
@@ -259,10 +266,10 @@ export const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: Snapshot
                   disabled={quickLocked}
                   onClick={() => answer(recOpt.label)}
                 >
-                  按推荐确认
+                  <span>按推荐确认</span>
                 </button>
               ) : null}
-              <Link to={where} className="nb-ctx-link" data-testid="board-ask-context">
+              <Link to={where} className="nb-ctx-link short" data-testid="board-ask-context">
                 看上下文 ›
               </Link>
             </div>
@@ -279,28 +286,28 @@ export const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: Snapshot
             isButler={butler}
             noJob={open}
             onSwitch={() => { void nav(`${topicPath(t)}?switch=1`); }}
-            extra={<>{dismissBtn}<Link to={where} className="nb-ctx-link" data-testid="board-ask-context">看上下文 ›</Link></>}
+            extra={<>{dismissBtn}<Link to={where} className="nb-ctx-link short" data-testid="board-ask-context">看上下文 ›</Link></>}
           />
         ) : tone === 'stopped' ? (
           <div className="nb-btns">
             {dismissBtn}
-            <Link to={where} className="nb-ctx-link" data-testid="board-ask-context">看上下文 ›</Link>
+            <Link to={where} className="nb-ctx-link short" data-testid="board-ask-context">看上下文 ›</Link>
           </div>
         ) : tone === 'waiting' ? (
           <div className="nb-btns nb-macts">
             {butler ? (
-              feishu ? <a className="btn pri nb-mmain" href={feishu} target="_blank" rel="noopener noreferrer">去飞书回答</a> : null
+              feishu ? <a className="btn pri nb-mmain" href={feishu} target="_blank" rel="noopener noreferrer"><span>去飞书回答</span></a> : null
             ) : canAnswer ? (
-              <button type="button" className="btn pri nb-mmain" {...intentButton(where, open)}>去回答</button>
+              <button type="button" className="btn pri nb-mmain" {...intentButton(where, open)}><span>去回答</span></button>
             ) : null}
-            <Link to={where} className="nb-ctx-link" data-testid="board-ask-context">
+            <Link to={where} className="nb-ctx-link short" data-testid="board-ask-context">
               看上下文 ›
             </Link>
           </div>
         ) : (
           <div className="nb-btns nb-macts">
-            <button type="button" className="btn pri nb-mmain" {...intentButton(where, open)}>打开查看</button>
-            <Link to={where} className="nb-ctx-link" data-testid="board-ask-context">
+            <button type="button" className="btn pri nb-mmain" {...intentButton(where, open)}><span>打开查看</span></button>
+            <Link to={where} className="nb-ctx-link short" data-testid="board-ask-context">
               看上下文 ›
             </Link>
           </div>
@@ -317,7 +324,7 @@ export const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: Snapshot
         <DeliveryPhaseTag dv={actDelivery} />
         <span className="nb-meta">{meta}</span>
         {tone === 'waiting' ? (
-          <Link to={where} className="nb-ctx-link" data-testid="board-ask-context">
+          <Link to={where} className="nb-ctx-link short" data-testid="board-ask-context">
             看上下文 ›
           </Link>
         ) : null}
@@ -332,17 +339,18 @@ export const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: Snapshot
               type="button"
               className="btn sm pri"
               data-testid="board-rec-confirm"
+              title={`按推荐确认：${cleanLabel(recOpt)}`}
               disabled={quickLocked}
               onClick={() => answer(recOpt.label)}
             >
-              按推荐确认：{cleanLabel(recOpt)}
+              <span className="nb-opt-tx">按推荐确认：{cleanLabel(recOpt)}</span>
             </button>
           ) : null}
           {item.options
             .filter((o) => !recOpt || o.label !== recOpt.label)
             .map((o) => (
-              <button type="button" key={o.label} className="btn sm" disabled={quickLocked} onClick={() => answer(o.label)}>
-                {cleanLabel(o)}
+              <button type="button" key={o.label} className="btn sm" title={cleanLabel(o)} disabled={quickLocked} onClick={() => answer(o.label)}>
+                <span className="nb-opt-tx">{cleanLabel(o)}</span>
               </button>
             ))}
           {said}

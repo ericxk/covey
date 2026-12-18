@@ -52,7 +52,7 @@
   .cv.m :is(.nb-lg-go.is-mobile,.nb-lg-entry.is-mobile .nb-lg-alert)::after{content:none}
 
   /* ---------- 看板：要你处理的卡（Board.tsx ActCard 手机分支） ---------- */
-  .cv.m .nb-mact{gap:var(--sp-2);padding:var(--sp-3) var(--sp-4)}
+  .cv.m .nb-mact{min-width:0;max-width:100%;gap:var(--sp-2);padding:var(--sp-3) var(--sp-4)}
   .cv.m .nb-mact .nb-acth{gap:var(--sp-2);min-width:0}
   .cv.m .nb-mact .nb-acth .nb-meta{flex:1 1 auto;min-width:0;margin-left:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
   /* 打开话题退成右上角一行轻字：能点的高度 44px，上下用负外边距收回，卡不因它变高；叠在下一行上面，下半截也点得中它 */
@@ -60,10 +60,10 @@
     padding:0 var(--sp-2);font-size:var(--fs-sub);line-height:var(--lh-sub);color:var(--accent-t);text-decoration:none}
   .cv.m .nb-mact .nb-actt{display:flex;align-items:flex-start;gap:var(--sp-2);min-width:0;font-size:var(--fs-body);line-height:var(--lh-ui);font-weight:var(--fw-semibold)}
   .cv.m .nb-mact .nb-actt .nb-who{min-width:0;overflow-wrap:anywhere}
-  .cv.m .nb-mact .nb-clamp2{margin:0;font-size:var(--fs-sub);line-height:var(--lh-sub);color:var(--t2)}
+  .cv.m .nb-mact .nb-clamp2{margin:0;min-width:0;font-size:var(--fs-sub);line-height:var(--lh-sub);color:var(--t2);overflow-wrap:anywhere}
   /* 选项整行一个，先选中再在卡底提交；推荐的那个带「推荐」 */
-  .cv.m .nb-mopts{display:flex;flex-direction:column;gap:var(--hit-gap)}
-  .cv.m .nb-mopt{display:flex;align-items:center;gap:var(--sp-2);width:100%;min-height:48px;padding:var(--sp-2) var(--sp-3);
+  .cv.m .nb-mopts{display:flex;flex-direction:column;min-width:0;max-width:100%;gap:var(--hit-gap)}
+  .cv.m .nb-mopt{display:flex;align-items:center;gap:var(--sp-2);box-sizing:border-box;width:100%;min-width:0;max-width:100%;min-height:48px;padding:var(--sp-2) var(--sp-3);
     border:1px solid var(--line2);border-radius:var(--r-md);background:var(--s2);color:var(--t1);
     font-size:var(--fs-ui);line-height:var(--lh-ui);text-align:left;cursor:pointer}
   .cv.m .nb-mopt .nb-mol{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
@@ -71,9 +71,10 @@
   .cv.m .nb-mopt:disabled{opacity:.6;cursor:default}
   .cv.m .nb-rec{flex:none;padding:0 var(--sp-2);border-radius:var(--r-pill);background:var(--ok-bg);color:var(--done);
     font-size:var(--fs-note);line-height:var(--lh-note);font-weight:var(--fw-medium);font-style:normal}
-  .cv.m .nb-msub{width:100%;height:var(--hit);font-size:var(--fs-ui)}
-  .cv.m .nb-mact .nb-btns{gap:var(--hit-gap);margin-top:0}
-  .cv.m .nb-mact .nb-btns .btn{height:var(--hit);padding:0 var(--sp-4);font-size:var(--fs-ui)}
+  .cv.m .nb-msub{width:100%;max-width:100%;min-width:0;height:var(--hit);overflow:hidden;font-size:var(--fs-ui)}
+  .cv.m .nb-msub-tx{display:block;min-width:0;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;line-height:var(--lh-ui)}
+  .cv.m .nb-mact .nb-btns{min-width:0;max-width:100%;gap:var(--hit-gap);margin-top:0}
+  .cv.m .nb-mact .nb-btns .btn{max-width:100%;min-width:0;overflow:hidden;height:var(--hit);padding:0 var(--sp-4);font-size:var(--fs-ui)}
   .cv.m .nb-mact .rc-said{font-size:var(--fs-note);line-height:var(--lh-note)}
 
   /* 停住了：一行只露主按钮和「更多」，其余在底部弹层里一行一个（RecoverBits.tsx fold） */

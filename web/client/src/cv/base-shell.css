@@ -448,6 +448,9 @@
   /* 方案 A v2 胶囊按钮体系 */
   .cv .btn {
     height: var(--ui-ctl-md);
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
     padding: 0 12px;
     border-radius: var(--ui-r-pill);
     display: inline-flex;
@@ -469,6 +472,7 @@
 
   .cv .btn > span {
     min-width: 0;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -515,6 +519,7 @@
   .cv .btn svg {
     width: 14px;
     height: 14px;
+    flex: none;
   }
 
   .cv .btn.sm {

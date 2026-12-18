@@ -1150,6 +1150,8 @@
   }
   .cv.m .qc .q-step-tabs {
     flex-wrap: nowrap;
+    min-width: 0;
+    max-width: 100%;
     overflow-x: auto;
     scrollbar-width: none;
     gap: 6px;
@@ -1179,17 +1181,25 @@
   }
   .cv.m .qc .q-lesser .btn,
   .cv.m .qc .qf .btn {
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
     min-height: var(--hit);
     padding: 0 12px;
   }
   .cv.m .qc .qf {
     flex-wrap: nowrap;
     align-items: center;
+    min-width: 0;
+    max-width: 100%;
     gap: var(--hit-gap);
     margin-top: 12px;
   }
   .cv.m .qc .qf .qf-m-pri {
-    flex: 1 1 auto;
+    flex: 1 1 0%;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
     justify-content: center;
   }
   .cv.m .qc .qf .qf-m-more {

@@ -40,6 +40,8 @@
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .cv .nb-empty {
@@ -648,13 +650,27 @@
 
   .cv .nb-opts .btn {
     max-width: 100%;
+    min-width: 0;
     height: auto;
     min-height: var(--ui-ctl-sm);
     padding: 6px 12px;
+    justify-content: flex-start;
+    line-height: var(--lh-sub);
+    border-radius: var(--ui-r-card);
     white-space: normal;
     text-align: left;
     overflow-wrap: anywhere;
     flex: 0 1 auto;
+  }
+
+  .cv .nb-opts .btn > span {
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+    line-height: inherit;
   }
 
   .cv .nb-btns {
@@ -662,6 +678,8 @@
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
     margin-top: 2px;
   }
 

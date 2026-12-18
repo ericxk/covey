@@ -172,6 +172,7 @@
     "test:api-gzip": "node --import ./scripts/alias.mjs --test scripts/api-gzip.test.mjs",
     "test:question-delegate": "node --import ./scripts/alias.mjs --test scripts/question-delegate.test.mjs",
     "test:question-plan-a": "node --import ./scripts/alias.mjs --test scripts/question-plan-a.test.mjs",
+    "test:question-button-overflow": "node --import ./scripts/alias.mjs --test scripts/question-button-overflow.test.mjs",
     "test:answer-pending": "node --import ./scripts/alias.mjs --test scripts/answer-pending.test.mjs",
     "test:answer-files": "node --import ./scripts/alias.mjs --test scripts/answer-files.test.mjs",
     "test:usage-report-dm": "node --import ./scripts/alias.mjs --test scripts/usage-report-dm.test.mjs",

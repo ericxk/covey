@@ -669,6 +669,7 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+    min-width: 0;
   }
 
   .cv.m .m-home-sech {
@@ -1363,6 +1364,7 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+    min-width: 0;
   }
 
   .cv.m .m-home-card-slot {
@@ -2543,6 +2545,7 @@
     font-size: 12px;
     font-weight: 500;
     color: var(--ui-ink-2);
+    white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
     min-width: 0;
@@ -2553,6 +2556,8 @@
   }
 
   .cv.m .nb-mtitle {
+    flex: 1 1 auto;
+    min-width: 0;
     font-size: 15px;
     font-weight: 600;
     line-height: 1.4;
@@ -2564,6 +2569,8 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
+    min-width: 0;
+    max-width: 100%;
     gap: var(--hit-gap);
   }
 
@@ -2583,9 +2590,13 @@
   .cv.m .nb-opts .btn {
     white-space: normal;
     max-width: 100%;
+    min-width: 0;
     min-height: var(--hit);
     height: auto;
     padding: 8px 12px;
+    justify-content: flex-start;
+    line-height: var(--lh-ui);
+    border-radius: var(--ui-r-card);
     text-align: left;
     overflow-wrap: anywhere;
   }
