@@ -1110,7 +1110,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **后端防呆、脱敏与冷却**：
   - 停用账号时按目标号自身可用的模型组逐组核对：停用后任一组无其他可用号时后端直接回 `failed` 拒绝并列明受影响组；自身全受阻的异常号允许停用。
   - 已暂停、地区/资格冷却中或需要重新登录的号，设为在用或锁定只用时回 `failed` 拒绝；目标组额度已用完（`spent`）的号，设为在用时回 `failed` 并告知恢复时刻，锁定只用允许继续锁定以等待恢复。
-  - 所有发往网页的 `quota_account` 回执、报错与 `switched[].why` 均使用脱敏别名（外边界再经 `quota.scrub` 兜底），绝不回传原始敏感账号名。
+  - 所有发往网页的 `quota_account` 回执、报错与 `switched[].why` 均使用脱敏别名，发出去之前再过一遍 `quota.scrub`，绝不回传原始敏感账号名。
   - 单号 `probe` 带 2 分钟冷却（复用 `FRESH_READ` = 120 秒），冷却期内不重复调 `agy -p /usage`，不加定时轮询；命中冷却与单次 `/usage` 探测未答复（保留上次读数、或提示地区/资格受限）均回发件 `done` 并在回执 `message` 中写明结果供前端原样提示，不按操作异常报错。
 
 **`quota` 设置条目新增可选字段（只加不改）**
