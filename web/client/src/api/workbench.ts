@@ -565,6 +565,28 @@ export async function fetchPanelBundle(
   }
 }
 
+function validatePanelSnapshotBody(raw: unknown): PanelSnapshotResponse {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('面板快照响应格式异常');
+  }
+  const o = raw as Record<string, unknown>;
+  if (!Array.isArray(o.events) || typeof o.last_seq !== 'number' || !Number.isSafeInteger(o.last_seq) || o.last_seq < 0) {
+    throw new Error('面板快照缺少合法的 events 或 last_seq');
+  }
+  return raw as PanelSnapshotResponse;
+}
+
+function validatePanelEventsBody(raw: unknown): PanelEventsPollResponse {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('面板轮询响应格式异常');
+  }
+  const o = raw as Record<string, unknown>;
+  if (!Array.isArray(o.events) || typeof o.last_seq !== 'number' || !Number.isSafeInteger(o.last_seq) || o.last_seq < 0) {
+    throw new Error('面板轮询缺少合法的 events 或 last_seq');
+  }
+  return raw as PanelEventsPollResponse;
+}
+
 export async function fetchPanelSnapshot(
   topicKey: string,
   pluginId: string,
@@ -586,7 +608,7 @@ export async function fetchPanelSnapshot(
     if (res.status === 401) return { kind: 'unauthorized' };
     if (res.status === 404) return { kind: 'gone' };
     throwIfHttpError(res);
-    return { kind: 'ok', snapshot: res.data as PanelSnapshotResponse };
+    return { kind: 'ok', snapshot: validatePanelSnapshotBody(res.data) };
   } catch (err: unknown) {
     const status = statusOfError(err);
     if (status === 401) return { kind: 'unauthorized' };
@@ -617,7 +639,7 @@ export async function fetchPanelEvents(
     if (res.status === 401) return { kind: 'unauthorized' };
     if (res.status === 404) return { kind: 'gone' };
     throwIfHttpError(res);
-    return { kind: 'ok', poll: res.data as PanelEventsPollResponse };
+    return { kind: 'ok', poll: validatePanelEventsBody(res.data) };
   } catch (err: unknown) {
     const status = statusOfError(err);
     if (status === 401) return { kind: 'unauthorized' };

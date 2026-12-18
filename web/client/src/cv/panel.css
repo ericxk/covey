@@ -776,7 +776,16 @@
   }
 
   .cv.m .pa-confirm-dock {
-    padding: 10px var(--sp-3) var(--sp-3);
+    padding: 10px var(--sp-3) 0;
+  }
+
+  .cv.m .pa-confirm-acts {
+    position: sticky;
+    bottom: 0;
+    background: var(--ui-surface);
+    padding: var(--sp-2) 0 var(--sp-3);
+    border-top: 1px solid var(--ui-line);
+    z-index: 1;
   }
 
   .cv.m .pa-confirm-preview {

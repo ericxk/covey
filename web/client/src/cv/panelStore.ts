@@ -17,6 +17,7 @@ export interface PanelStoreState {
   mobileOpenByTopic: Record<string, boolean>;
   seenSeqByPanel: Record<string, number>;
   activeHosts: Record<string, PanelHostHolder>;
+  turnFilterByPanel: Record<string, string>;
 }
 
 export const usePanelStore = create<PanelStoreState>(() => ({
@@ -24,10 +25,53 @@ export const usePanelStore = create<PanelStoreState>(() => ({
   mobileOpenByTopic: {},
   seenSeqByPanel: {},
   activeHosts: {},
+  turnFilterByPanel: {},
 }));
 
 export function panelInstanceKey(topicKey: string, pluginId: string, panelId: string): string {
   return `${topicKey}:${pluginId}:${panelId}`;
+}
+
+/** 写入或清除面板深链携带的轮次过滤（按话题+面板隔离存储，避免 ?turn= 留在 URL 导致对话反复跳回旧轮） */
+export function setPanelTurnFilter(topicKey: string, pluginId: string, panelId: string, turnKey: string): void {
+  if (!topicKey || !pluginId || !panelId) return;
+  const key: string = panelInstanceKey(topicKey, pluginId, panelId);
+  const nextTurn: string = turnKey.trim();
+  const prev: string | undefined = usePanelStore.getState().turnFilterByPanel[key];
+  if (!nextTurn) {
+    if (prev === undefined) return;
+    usePanelStore.setState((s: PanelStoreState) => {
+      const next = { ...s.turnFilterByPanel };
+      delete next[key];
+      return { turnFilterByPanel: next };
+    });
+    return;
+  }
+  if (prev === nextTurn) return;
+  usePanelStore.setState((s: PanelStoreState) => ({
+    turnFilterByPanel: { ...s.turnFilterByPanel, [key]: nextTurn },
+  }));
+}
+
+/** 关闭或切离话题面板时清掉该话题下全部面板轮次过滤 */
+export function clearPanelTurnFiltersForTopic(topicKey: string): void {
+  if (!topicKey) return;
+  const prefix = `${topicKey}:`;
+  const cur = usePanelStore.getState().turnFilterByPanel;
+  const hasAny = Object.keys(cur).some((k: string) => k.startsWith(prefix));
+  if (!hasAny) return;
+  usePanelStore.setState((s: PanelStoreState) => {
+    const next: Record<string, string> = {};
+    for (const [k, v] of Object.entries(s.turnFilterByPanel)) {
+      if (!k.startsWith(prefix)) next[k] = v;
+    }
+    return { turnFilterByPanel: next };
+  });
+}
+
+export function usePanelTurnFilter(topicKey: string, pluginId: string, panelId: string): string {
+  const key: string = topicKey && pluginId && panelId ? panelInstanceKey(topicKey, pluginId, panelId) : '';
+  return usePanelStore((s: PanelStoreState) => (key ? (s.turnFilterByPanel[key] ?? '') : ''));
 }
 
 /** 登记面板单实例宿主占用：分屏窗格（split）优先于右侧栏/抽屉，避免同一面板同时挂两个 iframe 与双流 */
@@ -149,5 +193,6 @@ export function resetPanelStoreForTest(): void {
     mobileOpenByTopic: {},
     seenSeqByPanel: {},
     activeHosts: {},
+    turnFilterByPanel: {},
   });
 }

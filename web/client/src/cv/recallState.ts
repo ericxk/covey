@@ -527,12 +527,11 @@ export function buildResendPlan(
   const fromActivity: boolean = p.fromActivity === true;
   const replyExternal: boolean = p.replyExternal === true;
   const panelOrigin: SayPanelOrigin | undefined = p.panelOrigin ? { ...p.panelOrigin } : undefined;
-  // 面板来源消息遵守互斥约定：带 panel_origin 时不夹带 room/target_room/from_activity/to/integrator/quote/reply_external
+  if (panelOrigin && !text) return null;
+  // 面板来源消息遵守互斥约定：带 panel_origin 时不夹带 room/target_room/from_activity/to/integrator/quote/reply_external 及附件
   const payload: SayPayload = panelOrigin
     ? {
         text,
-        ...(files.length ? { files } : {}),
-        ...(reuseImages.length ? { reuse_images: reuseImages } : {}),
         ...(delivery === 'queue' ? { delivery: 'queue' } : {}),
         panel_origin: panelOrigin,
       }
@@ -558,8 +557,8 @@ export function buildResendPlan(
     ...(delivery ? { delivery } : {}),
     mode,
     payload,
-    files,
-    reuseImages,
+    files: panelOrigin ? [] : files,
+    reuseImages: panelOrigin ? [] : reuseImages,
     ...(panelOrigin ? {} : replyExternal ? { replyExternal: true } : {}),
     ...(panelOrigin ? {} : to?.length ? { to } : {}),
     ...(panelOrigin ? {} : integrator ? { integrator } : {}),

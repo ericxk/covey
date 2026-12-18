@@ -5,7 +5,7 @@
  * - 停靠态按 Esc 不关；浮层降级态按 Esc 逐层关且阻断冒泡，不误停后台运行中的 Agent；
  * - 笔记页签支持一键「摊开为独立分屏格」，降格关闭全局栏并升格为 WorkTab(kind='doc') 独立分屏窗格。
  */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowLeftRight, Columns2, Pin, PinOff, X } from 'lucide-react';
 import type { NoteScope, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
@@ -65,7 +65,13 @@ import {
   withPanelSearch,
   type PanelKeyRef,
 } from './panelModel';
-import { setActivePanelForTopic, useActivePanelForTopic, usePanelSeenMap } from './panelStore';
+import {
+  clearPanelTurnFiltersForTopic,
+  setActivePanelForTopic,
+  setPanelTurnFilter,
+  useActivePanelForTopic,
+  usePanelSeenMap,
+} from './panelStore';
 import './notes.css';
 import './panel.css';
 
@@ -237,8 +243,9 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
   const onCurrentTopicUrl: boolean = Boolean(topicPathForScope && loc.pathname === topicPathForScope);
   const handleCloseRail = (): void => {
     setGlobalNoteRailOpen(false);
+    if (topicKeyForScope) clearPanelTurnFiltersForTopic(topicKeyForScope);
     if (onCurrentTopicUrl && parsePanelDeepLink(loc.search)) {
-      void nav(`${loc.pathname}${withPanelSearch(loc.search, null)}${loc.hash}`, { replace: true });
+      void nav(`${loc.pathname}${withPanelSearch(loc.search, null, { clearTurn: true })}${loc.hash}`, { replace: true });
     }
   };
   closeRailRef.current = handleCloseRail;
@@ -260,10 +267,21 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
 
   const hasProgress: boolean = Boolean(topicKeyForScope || projectObj);
   const topicPanels = useMemo(() => resolveTopicPanels(topicObj), [topicObj]);
-  // 仅当地址栏正好处于当前话题且带 ?panel= 时才启用深链与 ?turn= 轮次过滤，避免误把正文定位的 ?turn= 套进面板
+  // 仅当地址栏正好处于当前话题且带 ?panel= 时才启用深链；携带 ?turn= 时同步转存进 panelStore，避免 URL 残留 ?turn=
   const rawDeepLinkPanel = useMemo(() => parsePanelDeepLink(loc.search), [loc.search]);
   const deepLinkPanel = onCurrentTopicUrl ? rawDeepLinkPanel : null;
   const turnFilter: string = deepLinkPanel?.turnKey ?? '';
+  const railTurnConsumedRef = useRef<string>('');
+  useLayoutEffect(() => {
+    if (!topicKeyForScope || !deepLinkPanel?.turnKey) {
+      if (!deepLinkPanel) railTurnConsumedRef.current = '';
+      return;
+    }
+    const sig = `${topicKeyForScope}|${deepLinkPanel.pluginId}:${deepLinkPanel.panelId}|${deepLinkPanel.turnKey}`;
+    if (railTurnConsumedRef.current === sig) return;
+    railTurnConsumedRef.current = sig;
+    setPanelTurnFilter(topicKeyForScope, deepLinkPanel.pluginId, deepLinkPanel.panelId, deepLinkPanel.turnKey);
+  }, [topicKeyForScope, deepLinkPanel]);
   const storedPanel = useActivePanelForTopic(topicKeyForScope);
   const hasPanel: boolean = Boolean(topicKeyForScope && (topicPanels.length > 0 || (railTab === 'panel' && deepLinkPanel)));
   const hasPanelUnread: boolean = useMemo(
@@ -355,14 +373,17 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
 
   const handleSelectPanel = (nextPanel: PanelKeyRef): void => {
     if (!topicKeyForScope) return;
+    clearPanelTurnFiltersForTopic(topicKeyForScope);
     if (onCurrentTopicUrl) {
       void nav(`${loc.pathname}${withPanelSearch(loc.search, nextPanel, { clearTurn: true })}${loc.hash}`, { replace: true });
     }
   };
 
   const handleClearTurnFilter = (): void => {
-    if (!onCurrentTopicUrl) return;
-    void nav(`${loc.pathname}${withoutTurnSearch(loc.search)}${loc.hash}`, { replace: true });
+    if (topicKeyForScope) clearPanelTurnFiltersForTopic(topicKeyForScope);
+    if (onCurrentTopicUrl && new URLSearchParams(loc.search).has('turn')) {
+      void nav(`${loc.pathname}${withoutTurnSearch(loc.search)}${loc.hash}`, { replace: true });
+    }
   };
 
   const handleFocusSplitPanel = (panel: PanelKeyRef): void => {

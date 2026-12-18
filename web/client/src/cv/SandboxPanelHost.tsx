@@ -66,14 +66,17 @@ import {
 } from './panelStream';
 import {
   claimPanelHost,
+  clearPanelTurnFiltersForTopic,
   getCachedPanelBundle,
   markPanelSeqSeen,
   panelInstanceKey,
   releasePanelHost,
   setActivePanelForTopic,
   setCachedPanelBundle,
+  setPanelTurnFilter,
   useActivePanelForTopic,
   usePanelHostHolder,
+  usePanelTurnFilter,
 } from './panelStore';
 import { PanelConfirmDock } from './PanelConfirmDock';
 import './panel.css';
@@ -183,13 +186,15 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
     && hostHolder.holderId !== holderId
     && (layout !== 'split' || hostHolder.layout === 'split'),
   );
+  const storedTurnFilter: string = usePanelTurnFilter(topicKey, activePluginId, activePanelId);
   const effectiveTurnFilter: string = useMemo(() => {
+    if (storedTurnFilter) return storedTurnFilter;
     if (!turnFilter) return '';
     if (deepLinkPanel && (deepLinkPanel.pluginId !== activePluginId || deepLinkPanel.panelId !== activePanelId)) {
       return '';
     }
     return turnFilter;
-  }, [turnFilter, deepLinkPanel, activePluginId, activePanelId]);
+  }, [storedTurnFilter, turnFilter, deepLinkPanel, activePluginId, activePanelId]);
 
   // 全局单实例占用登记：分屏窗格优先于右侧栏/抽屉，释放后右侧栏自动接管
   useLayoutEffect(() => {
@@ -236,11 +241,9 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
   const rateRef = useRef(createPanelRateLimiter());
   const streamRef = useRef<PanelStreamController | null>(null);
   const eventsRef = useRef<PanelEvent[]>(events);
-  eventsRef.current = events;
   const lastSeqRef = useRef<number>(lastSeq);
-  lastSeqRef.current = lastSeq;
   const truncatedRef = useRef<boolean>(eventsTruncated);
-  truncatedRef.current = eventsTruncated;
+  const hasSnapshotRef = useRef<boolean>(false);
   const themeRef = useRef<'light' | 'dark'>(theme);
   themeRef.current = theme;
   const layoutRef = useRef<PanelLayoutMode>(layout);
@@ -265,6 +268,10 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
   useEffect(() => {
     proposalRef.current = null;
     proposalOpIdRef.current = null;
+    eventsRef.current = [];
+    lastSeqRef.current = 0;
+    truncatedRef.current = false;
+    hasSnapshotRef.current = false;
     setProposal(null);
     setProposalErr('');
     setSendingProposal(false);
@@ -482,6 +489,11 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
           else if (status === 'live_sse' || status === 'live_poll') setStreamErr('');
         },
         onSnapshot(snap) {
+          // 同步写入 ref 再投递沙箱，消除 /snapshot 先于 iframe ready 返回且 React 尚未提交渲染时发出空快照的竞态
+          eventsRef.current = snap.events;
+          lastSeqRef.current = snap.last_seq;
+          truncatedRef.current = snap.truncated;
+          hasSnapshotRef.current = true;
           setBackendStatus(snap.backend_status);
           setEvents(snap.events);
           setLastSeq(snap.last_seq);
@@ -490,8 +502,11 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
           postToSandboxRef.current({ type: 'snapshot', seq: snap.last_seq, events: snap.events, truncated: snap.truncated });
         },
         onEvent(ev) {
-          setEvents((prev: PanelEvent[]) => mergePanelEvents(prev, [ev]));
-          setLastSeq((prev: number) => Math.max(prev, ev.seq));
+          const merged: PanelEvent[] = mergePanelEvents(eventsRef.current, [ev]);
+          eventsRef.current = merged;
+          lastSeqRef.current = Math.max(lastSeqRef.current, ev.seq);
+          setEvents(merged);
+          setLastSeq(lastSeqRef.current);
           if (ev.turn_key) setActiveTurnKey(ev.turn_key);
           postToSandboxRef.current({ type: 'event', event: ev });
         },
@@ -627,10 +642,12 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
           },
           true,
         );
-        postToSandbox(
-          { type: 'snapshot', seq: lastSeqRef.current, events: eventsRef.current, truncated: truncatedRef.current },
-          true,
-        );
+        if (hasSnapshotRef.current) {
+          postToSandbox(
+            { type: 'snapshot', seq: lastSeqRef.current, events: eventsRef.current, truncated: truncatedRef.current },
+            true,
+          );
+        }
         return;
       }
       if (msg.type === 'error') {
@@ -697,6 +714,7 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
     const hit = panels.find((r) => formatPanelKey(r.plugin_id, r.panel_id) === val);
     if (!hit) return;
     const next: PanelKeyRef = { pluginId: hit.plugin_id, panelId: hit.panel_id };
+    clearPanelTurnFiltersForTopic(topicKey);
     setActivePanelForTopic(topicKey, next);
     onSelectPanel?.(next);
   };
@@ -896,16 +914,17 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
             <span className="pa-turn-text" title={`按轮次 ${effectiveTurnFilter} 过滤事件`}>
               仅看轮次：{effectiveTurnFilter}
             </span>
-            {onClearTurnFilter ? (
-              <button
-                type="button"
-                className="btn sm"
-                data-testid="panel-turn-filter-clear"
-                onClick={onClearTurnFilter}
-              >
-                查看全部事件
-              </button>
-            ) : null}
+            <button
+              type="button"
+              className="btn sm"
+              data-testid="panel-turn-filter-clear"
+              onClick={() => {
+                setPanelTurnFilter(topicKey, activePluginId, activePanelId, '');
+                onClearTurnFilter?.();
+              }}
+            >
+              查看全部事件
+            </button>
           </div>
         ) : null}
 

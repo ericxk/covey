@@ -1,4 +1,4 @@
-import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { AppWindow, BookOpen, ChevronLeft, ChevronRight, ExternalLink, FolderInput, FolderOutput, Globe, Link2, ListOrdered, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Search, Share2, UserPlus, X } from 'lucide-react';
@@ -77,8 +77,10 @@ import {
   type PanelKeyRef,
 } from './panelModel';
 import {
+  clearPanelTurnFiltersForTopic,
   setActivePanelForTopic,
   setMobilePanelOpen,
+  setPanelTurnFilter,
   toggleMobilePanelOpen,
   useMobilePanelOpen,
   usePanelSeenMap,
@@ -1058,7 +1060,21 @@ const TopicPage: React.FC = () => {
     [topicPanels, key, panelSeenMap],
   );
   const deepLinkConsumedRef = useRef<string>('');
+  const deepLinkTurnConsumedRef = useRef<string>('');
   const deepLinkKey: string = deepLinkPanel ? `${deepLinkPanel.pluginId}:${deepLinkPanel.panelId}` : '';
+  const deepLinkTurn: string = deepLinkPanel?.turnKey ?? '';
+  // 在 useLayoutEffect 内同步把深链 ?turn= 接管进 panelStore，早于子组件 useFeedWindow 剥掉一次性 ?turn= 后的下一次渲染
+  useLayoutEffect(() => {
+    if (!deepLinkPanel || !key) {
+      deepLinkTurnConsumedRef.current = '';
+      return;
+    }
+    if (!deepLinkTurn) return;
+    const turnSig = `${key}|${deepLinkKey}|${deepLinkTurn}`;
+    if (deepLinkTurnConsumedRef.current === turnSig) return;
+    deepLinkTurnConsumedRef.current = turnSig;
+    setPanelTurnFilter(key, deepLinkPanel.pluginId, deepLinkPanel.panelId, deepLinkTurn);
+  }, [deepLinkPanel, deepLinkKey, deepLinkTurn, key]);
   useEffect(() => {
     if (!deepLinkPanel || !key) {
       deepLinkConsumedRef.current = '';
@@ -1174,31 +1190,42 @@ const TopicPage: React.FC = () => {
         { scope: 'topic', key, topicKey: key, projectKey: topicProject?.key },
         'panel',
       );
-      if (closing && parsePanelDeepLink(loc.search)) {
-        void nav(`${loc.pathname}${withPanelSearch(loc.search, null)}${loc.hash}`, { replace: true });
+      if (closing) {
+        clearPanelTurnFiltersForTopic(key);
+        if (parsePanelDeepLink(loc.search)) {
+          void nav(`${loc.pathname}${withPanelSearch(loc.search, null, { clearTurn: true })}${loc.hash}`, { replace: true });
+        }
       }
     } else {
       setDrawerOpen(false);
       setMobileNoteOpen('topic', key, false);
       const nextOpen: boolean = toggleMobilePanelOpen(key);
-      if (!nextOpen && parsePanelDeepLink(loc.search)) {
-        void nav(`${loc.pathname}${withPanelSearch(loc.search, null)}${loc.hash}`, { replace: true });
+      if (!nextOpen) {
+        clearPanelTurnFiltersForTopic(key);
+        if (parsePanelDeepLink(loc.search)) {
+          void nav(`${loc.pathname}${withPanelSearch(loc.search, null, { clearTurn: true })}${loc.hash}`, { replace: true });
+        }
       }
     }
   }, [desktop, panelOpen, key, topicProject?.key, loc.pathname, loc.search, loc.hash, nav]);
   const onCloseMobilePanel = useCallback((): void => {
     setMobilePanelOpen(key, false);
+    clearPanelTurnFiltersForTopic(key);
     if (parsePanelDeepLink(loc.search)) {
-      void nav(`${loc.pathname}${withPanelSearch(loc.search, null)}${loc.hash}`, { replace: true });
+      void nav(`${loc.pathname}${withPanelSearch(loc.search, null, { clearTurn: true })}${loc.hash}`, { replace: true });
     }
   }, [key, loc.pathname, loc.search, loc.hash, nav]);
   const onSelectMobilePanel = useCallback((nextPanel: PanelKeyRef): void => {
     if (!key) return;
+    clearPanelTurnFiltersForTopic(key);
     void nav(`${loc.pathname}${withPanelSearch(loc.search, nextPanel, { clearTurn: true })}${loc.hash}`, { replace: true });
   }, [key, loc.pathname, loc.search, loc.hash, nav]);
   const onClearMobileTurnFilter = useCallback((): void => {
-    void nav(`${loc.pathname}${withoutTurnSearch(loc.search)}${loc.hash}`, { replace: true });
-  }, [loc.pathname, loc.search, loc.hash, nav]);
+    clearPanelTurnFiltersForTopic(key);
+    if (new URLSearchParams(loc.search).has('turn')) {
+      void nav(`${loc.pathname}${withoutTurnSearch(loc.search)}${loc.hash}`, { replace: true });
+    }
+  }, [key, loc.pathname, loc.search, loc.hash, nav]);
   const onCloseMobileNote = useCallback((): void => {
     setMobileNoteOpen('topic', key, false);
   }, [key]);

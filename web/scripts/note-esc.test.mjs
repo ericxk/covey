@@ -406,7 +406,7 @@ const STUBS = {
     'export const withPanelSearch = (s) => s;',
     'export const withoutTurnSearch = (s) => s;',
   ].join('\n'),
-  './panelStore': 'export const setActivePanelForTopic = () => {}; export const useActivePanelForTopic = () => null; export const usePanelSeenMap = () => ({});',
+  './panelStore': 'export const clearPanelTurnFiltersForTopic = () => {}; export const setActivePanelForTopic = () => {}; export const setPanelTurnFilter = () => {}; export const useActivePanelForTopic = () => null; export const usePanelSeenMap = () => ({});',
   './gesture': ['beginSheetBodyDrag', 'hasActiveSelection', 'moveSheetBodyDrag', 'sheetDragClose', 'sheetDragOffset', 'sheetScrimOpacity']
     .map((name) => noop.replace('NAME', name)).join('\n'),
   '../avatarPicker': 'export const isDialogCoveredByHigherModal = () => false;',
