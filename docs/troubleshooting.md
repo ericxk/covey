@@ -177,7 +177,7 @@ tail -n 100 "$STATE_DIR/bridge.log"
 | `proxy send tool logged out: the owner was told`（发送器写的，在扩展里） | 发送工具登录失效，私聊提示过一次；`proxy send tool login is back` 是恢复了 |
 | `proxy batch=… failed: …` | 这个批次这一轮没推进，别的照常 |
 | `proxy take-in failed`、`proxy tick failed` | 这一轮没收进新消息 / 轮询出错，下一轮照常 |
-| `proxy take-in rate-limited source=…` | 代答读消息撞上飞书限流 `9499`，在退避，恢复后从上次读成功的时间补读，不丢消息；连续两次才记成 `proxy take-in failed` |
+| `proxy take-in rate-limited source=…`、`proxy take-in reads again source=… after a rate limit` | 代答读消息撞上一次飞书限流（`9499`，消息 `too many request`）在退避 / 已恢复，恢复后从上次读成功的时间补读，不丢消息；连续两次才记成 `proxy take-in failed` |
 | `card action kind=bridge_proxy_… outcome=…` | 代答卡上的点击 |
 
 批次记录在 `<state>/proxy/batches/`。用户 token 过期（刷新期 7 天）时，`lark-cli --profile <COVEY_PROXY_PROFILE> auth login` 重新授权。

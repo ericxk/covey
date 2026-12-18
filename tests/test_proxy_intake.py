@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from covey.app.proxy import proxy_intake as intake_module
+from covey.core import health_scan
 
 
 class SecretChatCooldownTest(unittest.TestCase):
@@ -125,6 +126,13 @@ class RateLimitBackoffTest(unittest.TestCase):
     def failed_lines(self):
         return [line for line in self.logs if "proxy take-in failed" in line]
 
+    def health_scan_errors(self):
+        """The error signatures the daily health scan finds in the lines logged so far."""
+        scan = health_scan.LogErrors(since=0)
+        for idx, line in enumerate(self.logs):
+            scan.line(f"[2026-12-18T11:{idx // 60:02d}:{idx % 60:02d}.000+08:00] {line}")
+        return [row["signature"] for row in scan.rows()]
+
     def search_pages(self):
         """The --page-limit of each call of one search read through ``guarded`` (no messages found)."""
         calls = []
@@ -133,12 +141,23 @@ class RateLimitBackoffTest(unittest.TestCase):
             self.intake.guarded("search", lambda: self.intake.search(SETTINGS, [PERSON, GROUP]), [])
         return [args[args.index("--page-limit") + 1] for args in calls]
 
-    def test_rate_limit_error_is_told_by_code_9499_or_its_message_only(self):
-        for text in (str(RATE_LIMIT_ERR), "lark-cli rc=1 code=9499", '{"code":9499}', "too many request"):
+    def test_rate_limit_error_is_code_9499_with_its_message_only(self):
+        for text in (str(RATE_LIMIT_ERR), "lark-cli rc=1 code=9499 msg=Too Many Request",
+                     '{"message":"too many request","code":9499}'):
             self.assertTrue(intake_module.is_rate_limit_error(RuntimeError(text)), text)
-        for text in ("HTTP 429: 99991400", "429 Too Many Requests", '{"code": 231203}', '"log_id": "2026A9499B"',
-                     '{"code": 94990}', "lark-cli rc=-15", "timed out"):
+        for text in ('{"code": 9499, "message": "Bad Request"}', '"invalid_parameters", "code": 9499, "message": '
+                     '"invalid chat_id"', "lark-cli rc=1 code=9499", "too many request", "HTTP 429: 99991400",
+                     "429 Too Many Requests", '{"code": 231203}', '"log_id": "2026A9499B", "too many request"',
+                     '{"code": 94990, "message": "too many request"}', "lark-cli rc=-15", "timed out"):
             self.assertFalse(intake_module.is_rate_limit_error(RuntimeError(text)), text)
+
+    def test_9499_bad_request_backs_off_as_any_error_not_as_a_rate_limit(self):
+        bad_request = RuntimeError('"invalid_parameters", "code": 9499, "message": "Bad Request"')
+        self.intake.guarded("search", raises(bad_request), [])
+        self.assertEqual(self.intake.failures["search"], (1, self.now + intake_module.BACKOFF_FIRST))
+        self.assertIsNone(self.intake.throttled_until)
+        [failed] = self.logs
+        self.assertTrue(failed.startswith("proxy take-in failed source=search: RuntimeError:"), failed)
 
     def test_search_9499_backs_off_2_4_8_10_minutes_within_15_percent(self):
         for idx, step in enumerate((120, 240, 480, 600, 600), 1):
@@ -193,13 +212,41 @@ class RateLimitBackoffTest(unittest.TestCase):
         self.now = hit + 780
         self.assertEqual(self.search_pages(), ["4", "4"])
 
+    def test_pages_come_back_only_once_a_search_on_all_of_them_reads(self):
+        hit = self.now
+        self.intake.guarded("search", raises(RATE_LIMIT_ERR), [])
+        for offset in (120, 180, 240):
+            self.now = hit + offset
+            self.assertEqual(self.search_pages(), ["2", "2"])
+        self.now = hit + 600
+        self.logs.clear()
+        calls = []
+
+        def timed_out(profile, *args, **kw):
+            calls.append(args)
+            raise RuntimeError("lark-cli rc=1 timed out")
+
+        with mock.patch.object(intake_module, "user_cli", side_effect=timed_out):
+            self.intake.guarded("search", lambda: self.intake.search(SETTINGS, [PERSON]), [])
+        self.assertEqual([args[args.index("--page-limit") + 1] for args in calls], ["4"])
+        [failed] = self.logs  # No "4 pages again" before the failure.
+        self.assertIn("proxy take-in failed source=search: RuntimeError: lark-cli rc=1 timed out", failed)
+        self.assertIsNotNone(self.intake.throttled_until)
+        for offset in (610, 670, 730):  # The failure broke the good searches in a row: 2 pages, 3 more times.
+            self.now = hit + offset
+            self.assertEqual(self.search_pages(), ["2", "2"], offset)
+        self.now = hit + 790
+        self.assertEqual(self.search_pages(), ["4", "4"])
+        self.assertEqual(self.logs[-1], "proxy search reads 4 pages again after a rate limit")
+        self.assertIsNone(self.intake.throttled_until)
+
     def test_one_9499_is_a_note_the_second_in_a_row_a_failure_other_errors_at_once(self):
         self.intake.guarded("search", raises(RATE_LIMIT_ERR), [])
         self.assertEqual(self.logs, ["proxy take-in rate-limited source=search (Feishu 9499); read again in 120s"])
         self.now += 120
         self.intake.guarded("search", lambda: [], [])
         self.assertEqual(self.failed_lines(), [])
-        self.assertEqual(self.logs[-1], "proxy take-in reads again source=search after 1 failure(s)")
+        self.assertEqual(self.logs[-1], "proxy take-in reads again source=search after a rate limit")
 
         for step in (120, 240, 480):
             self.intake.guarded("search", raises(RATE_LIMIT_ERR), [])
@@ -208,6 +255,7 @@ class RateLimitBackoffTest(unittest.TestCase):
         self.assertIn("proxy take-in failed source=search (rate limit 9499, 2 in a row): RuntimeError:", failed)
         self.assertIn("tried again in 240s", failed)
         self.intake.guarded("search", lambda: [], [])
+        self.assertEqual(self.logs[-1], "proxy take-in reads again source=search after 3 failure(s)")
 
         self.logs.clear()
         source = intake_module.list_source(GROUP)
@@ -225,6 +273,45 @@ class RateLimitBackoffTest(unittest.TestCase):
         self.intake.guarded("other", raises(RATE_LIMIT_ERR), [])
         self.assertEqual(len(self.logs), 1)
         self.assertIn("proxy take-in failed source=other: RuntimeError: lark-cli rc=1 timed out", self.logs[0])
+
+    def test_a_first_9499_with_a_wait_past_the_alert_line_is_a_failure_at_once(self):
+        with mock.patch.object(intake_module, "SEARCH_RATE_LIMIT_BACKOFF", (400, 800)):
+            self.intake.guarded("search", raises(RATE_LIMIT_ERR), [])
+            self.now += 400
+            self.intake.guarded("search", raises(RATE_LIMIT_ERR), [])
+            self.now += 800
+            self.intake.guarded("search", lambda: [], [])
+        failed, recovered = self.logs
+        self.assertIn("proxy take-in failed source=search (rate limit 9499, 1 in a row)", failed)
+        self.assertIn("tried again in 400s", failed)
+        self.assertEqual(recovered, "proxy take-in reads again source=search after 2 failure(s)")
+
+    def test_health_scan_finds_no_error_in_a_lone_9499_and_catches_two_in_a_row(self):
+        source = intake_module.list_source(GROUP)
+        self.intake.guarded(source, raises(RATE_LIMIT_ERR), [], contact_key=GROUP["key"])
+        hit = self.now
+        self.intake.guarded("search", raises(RATE_LIMIT_ERR), [])
+        self.now += intake_module.BACKOFF_FIRST
+        self.intake.guarded(source, lambda: [], [], contact_key=GROUP["key"])
+        for offset in (120, 180, 240, 600):  # Back on, then 4 pages again.
+            self.now = hit + offset
+            self.search_pages()
+        for kind in ("proxy take-in rate-limited source=search", "proxy take-in rate-limited source=list",
+                     "proxy take-in reads again source=search after a rate limit",
+                     "proxy take-in reads again source=list", "proxy search reads 4 pages again"):
+            self.assertTrue(any(line.startswith(kind) for line in self.logs), kind)
+        self.assertEqual(self.health_scan_errors(), [])
+
+        self.logs.clear()
+        self.intake.guarded("search", raises(RATE_LIMIT_ERR), [])
+        self.now += 120
+        self.intake.guarded("search", raises(RATE_LIMIT_ERR), [])
+        self.now += 240
+        self.intake.guarded("search", lambda: [], [])
+        found = self.health_scan_errors()
+        self.assertEqual(len(found), 2, found)  # The scan writes numbers as N.
+        self.assertTrue(found[0].startswith("proxy take-in failed source=search (rate limit N, N in a row)"), found)
+        self.assertEqual(found[1], "proxy take-in reads again source=search after N failure(s)")
 
     def test_search_after_rate_limits_reaches_back_to_its_last_good_read_and_loses_nothing(self):
         base = self.now
@@ -246,6 +333,32 @@ class RateLimitBackoffTest(unittest.TestCase):
         self.assertEqual(args[args.index("--page-limit") + 1], "2")
         self.assertEqual([m["id"] for m in self.intake.drain_inbox()[PERSON["key"]]], ["om_gap"])
         self.assertEqual(self.intake.read_ok["search"], self.now)
+
+    def test_listen_searches_as_soon_as_its_backoff_ends_not_on_the_next_whole_minute(self):
+        """lark-cli takes half a second to answer the 9499; the next search comes the first round after the wait
+        (120 s ±15%), then every SEARCH_SECONDS again; no round in between searches."""
+        base, end = self.now, self.now + 200
+        self.intake.proxy.settings = lambda ctx: {**SETTINGS, "enabled": True}
+
+        def wait(seconds):
+            self.now += seconds
+            return self.now >= end
+
+        self.runtime.shutdown = mock.Mock(is_set=mock.Mock(return_value=False), wait=mock.Mock(side_effect=wait))
+        for factor, second in ((1.0, 121), (0.85, 103), (1.15, 139)):
+            self.now, searches = base, []
+            intake = intake_module.ProxyIntake(self.intake.proxy)
+
+            def listen_once(ctx, settings, search):
+                if search:
+                    searches.append(self.now - base)
+                    self.now += 0.5
+                    intake.guarded("search", raises(RATE_LIMIT_ERR) if len(searches) == 1 else (lambda: []), [])
+
+            with mock.patch.object(intake_module, "random", SimpleNamespace(uniform=lambda low, high: factor)), \
+                    mock.patch.object(intake, "listen_once", side_effect=listen_once):
+                intake.listen(SimpleNamespace(state_dir="/tmp/unused"))
+            self.assertEqual(searches, [0, second, second + intake_module.SEARCH_SECONDS], factor)
 
     def test_round_starting_the_search_lists_half_a_round_later_and_half_as_many(self):
         groups = [{"key": f"group:oc_{i}", "kind": "group", "target": f"oc_{i}", "chat_id": f"oc_{i}", "since": 0}
@@ -273,14 +386,14 @@ class RateLimitBackoffTest(unittest.TestCase):
             self.intake.listen_once(ctx, SETTINGS, search=False)
             self.assertEqual(sorted(e[1] for e in events), [f"group:oc_{i}" for i in range(2, 6)])
 
-            # A search that backs off starts no thread, and the round lists as many chats as ever, at once.
+            # The Bridge stopping during the half round: the round lists nothing.
             events.clear()
             self.now += intake_module.LIST_SECONDS
-            self.intake.failures["search"] = (1, self.now + 60)
+            self.runtime.shutdown.wait.side_effect = lambda seconds: note(("wait", seconds)) or True
             self.intake.listen_once(ctx, SETTINGS, search=True)
-            self.assertEqual(len(events), intake_module.LISTS)
-            self.assertTrue(all(kind == "list" for kind, _ in events))
-            search.assert_called_once()
+            self.intake.searching.join(5)
+            self.assertEqual(events, [("wait", intake_module.ROUND_SECONDS / 2)])
+            self.assertEqual(search.call_count, 2)
 
 
 if __name__ == "__main__":

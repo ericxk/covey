@@ -55,7 +55,9 @@ THROTTLE_SECONDS = 600
 RECOVER_SEARCHES = 3
 # One 9499 that clears by itself is a note in the log; the second in a row, or a wait longer than this, a failure.
 RATE_LIMIT_ALERT_WAIT = 300
-_RATE_LIMIT_RE = re.compile(r"\bcode\W{0,4}9499(?!\d)|\btoo many request\b", re.IGNORECASE)
+# Feishu answers a bad parameter with 9499 too ("Bad Request", "invalid chat_id"): only the code with its rate-limit
+# message is one, as every 9499 of the take-in in bridge.log was.
+_RATE_LIMIT_RE = re.compile(r"(?=.*\bcode\W{0,4}9499(?!\d))(?=.*\btoo many request\b)", re.IGNORECASE | re.DOTALL)
 
 
 def order(message):
@@ -74,8 +76,9 @@ def is_secret_chat_error(exc) -> bool:
 
 
 def is_rate_limit_error(exc) -> bool:
-    """Whether ``exc`` carries Feishu's rate-limit code 9499 ("too many request"); HTTP 429 and 99991400 do not."""
-    return _RATE_LIMIT_RE.search(str(exc or "")) is not None
+    """Whether ``exc`` carries Feishu's rate limit: code 9499 with "too many request". A 9499 of a bad parameter,
+    HTTP 429 and 99991400 are not."""
+    return _RATE_LIMIT_RE.match(str(exc or "")) is not None
 
 
 class ProxyIntake:
@@ -112,7 +115,10 @@ class ProxyIntake:
             started = time.monotonic()
             settings = self.proxy.settings(ctx)
             if settings.get("enabled") and settings.get("owner_user_id"):
-                search = searched is None or started - searched >= SEARCH_SECONDS
+                # While the search backs off its rounds wait, and the first round after its wait searches: moving
+                # ``searched`` on for them would put each wait on the next whole SEARCH_SECONDS (120 s ±15% -> 180 s).
+                search = (searched is None or started - searched >= SEARCH_SECONDS) \
+                    and started >= self.failures.get("search", (0, 0.0))[1]
                 if search:
                     searched = started
                 self.listen_once(ctx, settings, search=search)
@@ -121,16 +127,16 @@ class ProxyIntake:
                 return
 
     def listen_once(self, ctx, settings, *, search):
-        """One round: the chats due listed; with ``search`` the search started in a thread of its own unless the
-        last one still runs (repo review F7: its two calls, up to 60 s each, held up every chat's list) or backs
-        off. A round that starts it lists half a round later and half as many chats (the rest are due next round):
-        the search's pages and the lists share the owner's user app's per-second limit (9499)."""
+        """One round: the chats due listed; with ``search`` (``listen`` leaves it out while the search backs off)
+        the search started in a thread of its own unless the last one still runs (repo review F7: its two calls,
+        up to 60 s each, held up every chat's list). A round that starts it lists half a round later and half as
+        many chats (the rest are due next round): the search's pages and the lists share the owner's user app's
+        per-second limit (9499)."""
         contacts = [c for c in records.read_contacts(ctx.state_dir, readonly=True) if not c.get("paused")]
         if not contacts:
             return
         lists = LISTS
-        if search and not (self.searching and self.searching.is_alive()) \
-                and time.monotonic() >= self.failures.get("search", (0, 0.0))[1]:
+        if search and not (self.searching and self.searching.is_alive()):
             self.searching = threading.Thread(
                 target=lambda: self.hand_over(settings, contacts, self.guarded("search", lambda: self.search(settings, contacts), [])),
                 name="proxy-search", daemon=True)
@@ -191,9 +197,13 @@ class ProxyIntake:
             self.searches_ok += 1
         if contact_key:
             self.secret_cooled.pop(contact_key, None)
+        alerted = source in self.alerted
         self.alerted.discard(source)
         if self.failures.pop(source, None):
-            self.proxy.runtime.log(f"proxy take-in reads again source={source} after {count} failure(s)")
+            # A row logged as a failure says it is over in the same words; a lone 9499, a note only, without
+            # "failure", which the daily health scan counts as an error (core/health_scan.py ERROR).
+            self.proxy.runtime.log(f"proxy take-in reads again source={source} "
+                                   + (f"after {count} failure(s)" if alerted else "after a rate limit"))
         return value
 
     def note_failure(self, source, exc, row, wait, *, secret_err, rate_limited):
@@ -268,10 +278,9 @@ class ProxyIntake:
         start = iso(max(self.reach("search"), min(float(c.get("since") or 0) for c in contacts)))
         found = []
         now_mono = time.monotonic()
-        if self.throttled_until is not None and now_mono >= self.throttled_until and self.searches_ok >= RECOVER_SEARCHES:
-            self.throttled_until = None
-            self.proxy.runtime.log(f"proxy search reads {SEARCH_PAGES} pages again after a rate limit")
-        pages = SEARCH_PAGES if self.throttled_until is None else THROTTLED_PAGES
+        recovering = self.throttled_until is not None and now_mono >= self.throttled_until \
+            and self.searches_ok >= RECOVER_SEARCHES
+        pages = SEARCH_PAGES if self.throttled_until is None or recovering else THROTTLED_PAGES
         groups = [c["target"] for c in contacts
                   if c["kind"] == "group" and now_mono >= self.secret_cooled.get(c["key"], 0.0)]
         common = ("--start", start, "--page-size", "50", "--page-all", "--page-limit", str(pages), "--no-reactions")
@@ -281,6 +290,9 @@ class ProxyIntake:
             # Every person's private messages to the owner, then only the whitelisted senders' (addressed):
             # one call whatever the whitelist's size. The owner's own messages come too; bots' do not.
             found += self.messages(profile, pages, "--chat-type", "p2p", "--sender-type", "user", *common)
+        if recovering:  # Only once the search on all pages has read: a failure leaves it on THROTTLED_PAGES.
+            self.throttled_until = None
+            self.proxy.runtime.log(f"proxy search reads {SEARCH_PAGES} pages again after a rate limit")
         return found
 
     @staticmethod
