@@ -1,6 +1,7 @@
 import { keepPreviousData, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useSyncExternalStore } from 'react';
-import type { ReportResponse, SearchResult, StatsResponse, UsageDetailResponse, UsageReportResponse, UsageResponse, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import type { QuestionView, ReportResponse, SearchResult, SnapshotProject, SnapshotResponse, SnapshotTopic, StatsResponse, UsageDetailResponse, UsageReportResponse, UsageResponse } from '@shared/api.interface';
+import { isOpenQuestion } from '@shared/topicView';
 import { fetchMe, fetchReport, fetchSearchResult, fetchStats, fetchSnapshot, fetchUsage, fetchUsageDetail, fetchUsageReport, type Intent } from '@client/src/api/workbench';
 import { isSnapshotUnchanged, type SnapshotReply, type SnapshotWire } from '@shared/api.interface';
 import { bootEntry, loadBootSync, siteOf, SNAP_WHO, storeNow, validBootSync, waitLateBoot, type IdbEntry, type IdbSyncMeta } from '@client/src/data/snapCache';
@@ -11,7 +12,7 @@ import {
 import { setSyncedAt } from '@client/src/lib/syncMeta';
 import { syncTopicIndex } from '@client/src/lib/topicIndex';
 import { adoptDroppedTopics } from './use-catalog';
-import { overlaySnapshot, pendingOps, type PendingOp } from '@client/src/data/pendingOps';
+import { DONE_HOLD_MS, PENDING_OP_TTL_MS, overlaySnapshot, pendingOps, type PendingOp } from '@client/src/data/pendingOps';
 import { overlayPendingRoomReads } from '@client/src/cv/unread';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { isCompactSnap, markCompactSnap, subscribeCompactSnap } from '@client/src/lib/compactSnap';
@@ -475,10 +476,97 @@ function subscribeDirectAppDefer(listener: () => void): () => void {
   };
 }
 
-export const useSnapshot = (opts: { defer?: boolean } = {}) => {
+interface OverlayCacheEntry {
+  result: SnapshotResponse;
+  expiresAt: number;
+}
+
+const overlayCache = new WeakMap<SnapshotResponse, WeakMap<readonly PendingOp[], OverlayCacheEntry>>();
+const topicMapCache = new WeakMap<readonly SnapshotTopic[], ReadonlyMap<string, SnapshotTopic>>();
+const projectMapCache = new WeakMap<readonly SnapshotProject[], ReadonlyMap<string, SnapshotProject>>();
+const openQuestionsMapCache = new WeakMap<readonly QuestionView[], ReadonlyMap<string, readonly QuestionView[]>>();
+const EMPTY_TOPIC_MAP: ReadonlyMap<string, SnapshotTopic> = new Map<string, SnapshotTopic>();
+const EMPTY_PROJECT_MAP: ReadonlyMap<string, SnapshotProject> = new Map<string, SnapshotProject>();
+const EMPTY_OPEN_QUESTIONS_MAP: ReadonlyMap<string, readonly QuestionView[]> = new Map<string, readonly QuestionView[]>();
+
+function overlayExpiryMs(opsList: readonly PendingOp[], nowMs: number): number {
+  if (!opsList.length) return Number.POSITIVE_INFINITY;
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const op of opsList) {
+    const exp: number = op.phase === 'done'
+      ? (op.doneAt ?? op.updatedAt) + DONE_HOLD_MS
+      : op.createdAt + PENDING_OP_TTL_MS;
+    if (exp > nowMs && exp < earliest) earliest = exp;
+  }
+  return earliest;
+}
+
+/** 跨订阅共享的快照乐观叠加缓存：同一 (snap, opsList) 在任一条未过期前全站复用同一对象引用 */
+export function cachedOverlaySnapshot(
+  snap: SnapshotResponse | undefined,
+  opsList: readonly PendingOp[],
+  nowMs: number = Date.now(),
+): SnapshotResponse | undefined {
+  if (!snap) return snap;
+  let byOps: WeakMap<readonly PendingOp[], OverlayCacheEntry> | undefined = overlayCache.get(snap);
+  const hit: OverlayCacheEntry | undefined = byOps?.get(opsList);
+  if (hit && nowMs < hit.expiresAt) return hit.result;
+  const result: SnapshotResponse = overlaySnapshot(snap, opsList, nowMs) as SnapshotResponse;
+  if (!byOps) {
+    byOps = new WeakMap<readonly PendingOp[], OverlayCacheEntry>();
+    overlayCache.set(snap, byOps);
+  }
+  byOps.set(opsList, { result, expiresAt: overlayExpiryMs(opsList, nowMs) });
+  return result;
+}
+
+/** 按话题数组引用共享的 O(1) key -> SnapshotTopic 索引（避免各页面每次线性扫描或重复 new Map） */
+export function topicMapOf(topics: readonly SnapshotTopic[] | undefined): ReadonlyMap<string, SnapshotTopic> {
+  if (!topics || topics.length === 0) return EMPTY_TOPIC_MAP;
+  const hit: ReadonlyMap<string, SnapshotTopic> | undefined = topicMapCache.get(topics);
+  if (hit) return hit;
+  const built = new Map<string, SnapshotTopic>();
+  for (const t of topics) built.set(t.key, t);
+  topicMapCache.set(topics, built);
+  return built;
+}
+
+/** 按专项数组引用共享的 O(1) key -> SnapshotProject 索引 */
+export function projectMapOf(projects: readonly SnapshotProject[] | undefined): ReadonlyMap<string, SnapshotProject> {
+  if (!projects || projects.length === 0) return EMPTY_PROJECT_MAP;
+  const hit: ReadonlyMap<string, SnapshotProject> | undefined = projectMapCache.get(projects);
+  if (hit) return hit;
+  const built = new Map<string, SnapshotProject>();
+  for (const p of projects) built.set(p.key, p);
+  projectMapCache.set(projects, built);
+  return built;
+}
+
+/** 按问题数组引用共享的 O(1) topic_key -> open QuestionView[] 索引 */
+export function openQuestionsByTopicOf(questions: readonly QuestionView[] | undefined): ReadonlyMap<string, readonly QuestionView[]> {
+  if (!questions || questions.length === 0) return EMPTY_OPEN_QUESTIONS_MAP;
+  const hit: ReadonlyMap<string, readonly QuestionView[]> | undefined = openQuestionsMapCache.get(questions);
+  if (hit) return hit;
+  const built = new Map<string, QuestionView[]>();
+  for (const q of questions) {
+    if (!isOpenQuestion(q)) continue;
+    let bucket: QuestionView[] | undefined = built.get(q.topic_key);
+    if (!bucket) {
+      bucket = [];
+      built.set(q.topic_key, bucket);
+    }
+    bucket.push(q);
+  }
+  openQuestionsMapCache.set(questions, built);
+  return built;
+}
+
+function useSnapshotQuery<T = SnapshotResponse>(
+  opts: { defer?: boolean } = {},
+  select?: (snap: SnapshotResponse) => T,
+) {
   const qc: QueryClient = useQueryClient();
   const live: boolean = usePaneActive();
-  const snapOps: readonly PendingOp[] = useSnapshotOps();
   const deferred: boolean = useSyncExternalStore(
     subscribeDirectAppDefer,
     isDirectAppSnapshotDeferred,
@@ -488,7 +576,7 @@ export const useSnapshot = (opts: { defer?: boolean } = {}) => {
     if (opts.defer === false) releaseDirectAppSnapshotDefer();
   }, [opts.defer]);
   useEffect(() => watchPage(qc), [qc]);
-  const res = useQuery<SnapshotResponse>({
+  return useQuery<SnapshotResponse, Error, T>({
     queryKey: SNAPSHOT_KEY,
     queryFn: ({ signal }) => fetchSnapshotMerged(qc, 'poll', signal),
     ...quietWhenHidden(live),
@@ -499,10 +587,66 @@ export const useSnapshot = (opts: { defer?: boolean } = {}) => {
     // 首屏本地快照（data/snapCache.ts）：冷启动先用上一次存下的画出来；更新时刻是存下的那一刻，已经过了 staleTime，所以马上照常取整份
     initialData: (): SnapshotResponse | undefined => bootEntry()?.snapshot,
     initialDataUpdatedAt: (): number | undefined => bootEntry()?.at,
+    ...(select ? { select } : {}),
   });
-  const data: SnapshotResponse | undefined = useMemo(() => overlaySnapshot(res.data, snapOps), [res.data, snapOps]);
+}
+
+export const useSnapshot = (opts: { defer?: boolean } = {}) => {
+  const snapOps: readonly PendingOp[] = useSnapshotOps();
+  const res = useSnapshotQuery<SnapshotResponse>(opts);
+  const data: SnapshotResponse | undefined = useMemo(() => cachedOverlaySnapshot(res.data, snapOps), [res.data, snapOps]);
   return useMemo(() => (data === res.data ? res : { ...res, data }), [res, data]);
 };
+
+/** 仅返回服务端原始快照（不跑乐观叠加）：供侧栏悬停冻结持有原始快照，再经共享缓存叠加一次，彻底消除双重 overlaySnapshot */
+export const useRawSnapshot = (opts: { defer?: boolean } = {}): SnapshotResponse | undefined => {
+  const res = useSnapshotQuery<SnapshotResponse>(opts);
+  return res.data;
+};
+
+/** 仅订阅快照就绪/加载/出错状态的外壳窄 Hook：后续后台轮询只要 ready 不变，不触发 Shell 重渲染 */
+export const useSnapshotStatus = (opts: { defer?: boolean } = {}) => {
+  const selectReady = useCallback((snap: SnapshotResponse): boolean => Boolean(snap), []);
+  const res = useSnapshotQuery<boolean>(opts, selectReady);
+  return {
+    ready: Boolean(res.data),
+    isLoading: res.isLoading,
+    isError: res.isError,
+    error: res.error,
+    refetch: res.refetch,
+  };
+};
+
+/** 窄切片快照订阅：在共享 overlay 缓存之上抽取局部切片，结果与上次相等时原样复用引用，无关话题轮询零重渲染 */
+export function useSnapshotSelect<T>(
+  selector: (snap: SnapshotResponse) => T,
+  empty: T,
+  isEqual: (prev: T, next: T) => boolean = Object.is,
+  deps: readonly unknown[] = [],
+  opts: { defer?: boolean } = {},
+): T {
+  const snapOps: readonly PendingOp[] = useSnapshotOps();
+  const selectorRef = useRef(selector);
+  selectorRef.current = selector;
+  const isEqualRef = useRef(isEqual);
+  isEqualRef.current = isEqual;
+  const prevRef = useRef<{ has: boolean; val: T }>({ has: false, val: empty });
+  const select = useCallback(
+    (raw: SnapshotResponse): T => {
+      const overlaid: SnapshotResponse = cachedOverlaySnapshot(raw, snapOps) ?? raw;
+      const next: T = selectorRef.current(overlaid);
+      if (prevRef.current.has && isEqualRef.current(prevRef.current.val, next)) {
+        return prevRef.current.val;
+      }
+      prevRef.current = { has: true, val: next };
+      return next;
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [snapOps, ...deps],
+  );
+  const res = useSnapshotQuery<T>(opts, select);
+  return res.data !== undefined ? res.data : empty;
+}
 
 /** 编号 → 话题（正文里 T12 链到它）。Markdown 不再用它（读 lib/topicIndex.ts 的小表），留给几处要整条话题的 */
 export function useTopicByNumber(): Map<number, SnapshotTopic> {

@@ -353,20 +353,25 @@ export function countScopeLive(input: {
   return input.allTopicLive + leadLiveCount;
 }
 
-/** 活的话题按紧急度排序：等你 > 停住了 > 在做（含排队）> 有结果未读，同档按 T 号倒序 */
+/** 活的话题按紧急度排序：等你 > 停住了 > 在做（含排队）> 有结果未读，同档按 T 号倒序（排序前预计算一次分档） */
 export function sortHotTopics(
   topics: readonly SnapshotTopic[],
   waitingKeys: ReadonlySet<string>,
   stoppedKeys: ReadonlySet<string>,
 ): SnapshotTopic[] {
-  const rank = (t: SnapshotTopic): number => {
-    if (waitingKeys.has(t.key)) return 0;
-    if (stoppedKeys.has(t.key)) return 1;
-    const v = selectTopicView(t, { qKeys: waitingKeys, stoppedKeys });
-    if (v.doing || v.stuck) return 2;
-    return 3;
-  };
-  return [...topics].sort((a: SnapshotTopic, b: SnapshotTopic) => rank(a) - rank(b) || byNumberDesc(a, b));
+  if (topics.length <= 1) return [...topics];
+  const keyed = topics.map((t: SnapshotTopic) => {
+    let rank = 3;
+    if (waitingKeys.has(t.key)) rank = 0;
+    else if (stoppedKeys.has(t.key)) rank = 1;
+    else {
+      const v = selectTopicView(t, { qKeys: waitingKeys, stoppedKeys });
+      if (v.doing || v.stuck) rank = 2;
+    }
+    return { t, rank };
+  });
+  keyed.sort((a, b) => a.rank - b.rank || byNumberDesc(a.t, b.t));
+  return keyed.map((e) => e.t);
 }
 
 /** 从已排好序的分组话题里选出应画条目与原地展开状态（管家、全部专项、群聊共用） */

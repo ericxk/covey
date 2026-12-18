@@ -849,7 +849,7 @@ test('源码收拢守卫：6 张零散旧意图表已彻底拆除，前后端接
   assert.doesNotMatch(readCv('TitleEdit.tsx'), /let (renames|projRenames|topicMoves|projAvatars)\b|useRenameIntents|useProjectRenameIntents|useTopicMoveIntents|useProjectAvatarIntents/u);
   assert.doesNotMatch(readSrc('lib/conv-store.ts'), /const seenIntents|const pending = new Map|useSeenIntents/u);
   assert.doesNotMatch(readCv('Sidebar.tsx'), /withSideIntents|usePinIntents|useRenameIntents|useSeenIntents/u);
-  assert.match(readSrc('hooks/use-snapshot.ts'), /overlaySnapshot\(res\.data, snapOps\)/u);
+  assert.match(readSrc('hooks/use-snapshot.ts'), /cachedOverlaySnapshot\(res\.data, snapOps\)/u);
   assert.match(readSrc('hooks/use-turns.ts'), /overlayTurns\(q\.data, topicOps\)/u);
   assert.match(readSrc('hooks/use-turns.ts'), /pendingOps\.reconcileTurns\(key, merged\)/u);
   assert.match(readSrc('hooks/use-turns.ts'), /pendingOps\.reconcileRoom\(mergedFull, roomViewKeys\(/u);

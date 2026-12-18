@@ -3,11 +3,11 @@ import { Link, useLocation } from 'react-router-dom';
 import { usePaneFocused, usePaneNavigate, usePaneRootRef } from './PaneContext';
 import { ArrowDown, History, X } from 'lucide-react';
 import { toast } from 'sonner';
-import type { CollabView, OutboxView, QuestionView, RoomRoleFilter, RoomScopeKind, SayFile, SnapshotProject, SnapshotTopic, StopPayload, TurnView } from '@shared/api.interface';
+import type { CollabView, OutboxView, QuestionView, RoomRoleFilter, RoomScopeKind, SayFile, SnapshotProject, SnapshotResponse, SnapshotTopic, StopPayload, TurnView } from '@shared/api.interface';
 import { UPLOAD_MAX_FILES } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useQueryClient } from '@tanstack/react-query';
-import { isRoomFetched, newOpId, useRoomTurns, useSnapshot, useSnapshotLive, useTurns, useWebContract, useWebOps, type RoomQuerySpec } from '@client/src/hooks/use-workbench';
+import { cachedOverlaySnapshot, isRoomFetched, newOpId, openQuestionsByTopicOf, projectMapOf, SNAPSHOT_KEY, topicMapOf, useRoomTurns, useSnapshotLive, useSnapshotSelect, useTurns, useWebContract, useWebOps, type RoomQuerySpec } from '@client/src/hooks/use-workbench';
 import { stableList } from '@client/src/lib/stable';
 import { hasOlder, roomFloorOf, roomMinAt, withTurnsConfig } from '../data/feedPage';
 import { isOverlayPhase, pendingOps, type PendingOp } from '../data/pendingOps';
@@ -161,6 +161,41 @@ function oid(o: object | null | undefined): number {
 const NO_COLLABS: CollabView[] = [];
 /** 没有失败发言时用同一个空表 */
 const NO_FAIL_ELS: ReadonlyMap<string, React.ReactNode> = new Map<string, React.ReactNode>();
+const EMPTY_OPEN_QUESTIONS: readonly QuestionView[] = [];
+const EMPTY_KEY_SET: ReadonlySet<string> = new Set<string>();
+
+interface ConvSnapSlice {
+  fullSnap: SnapshotResponse | undefined;
+  snapTopic: SnapshotTopic | undefined;
+  snapOpen: readonly QuestionView[];
+  butlerKey: string | null;
+  topicLeadAvatar: string | undefined;
+}
+
+const EMPTY_CONV_SLICE: ConvSnapSlice = {
+  fullSnap: undefined,
+  snapTopic: undefined,
+  snapOpen: EMPTY_OPEN_QUESTIONS,
+  butlerKey: null,
+  topicLeadAvatar: undefined,
+};
+
+function sameQuestionList(a: readonly QuestionView[], b: readonly QuestionView[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function sameConvSnapSlice(a: ConvSnapSlice, b: ConvSnapSlice): boolean {
+  return a.fullSnap === b.fullSnap
+    && a.snapTopic === b.snapTopic
+    && a.butlerKey === b.butlerKey
+    && a.topicLeadAvatar === b.topicLeadAvatar
+    && sameQuestionList(a.snapOpen, b.snapOpen);
+}
 
 /** 只读对话底部停止能力上下文（供允许受控停止的外部直答话题使用） */
 export interface ReadonlyStopContext {
@@ -223,7 +258,34 @@ export const Conversation: React.FC<{
   empty?: React.ReactNode;
 }> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, tail, composerLead, empty, extra, config, onUserScroll, launch, room, hold = false, readonly, inviteSignal = 0, mobileModelLabel, mobileModelTo, onNoteExcerpt, composerAppendSignal }) => {
   const desktop: boolean = useIsDesktop();
-  const { data: snap } = useSnapshot();
+  const qc = useQueryClient();
+  const isRoom: boolean = Boolean(room);
+  // 房间视图需要全量快照聚合多话题；单话题对话只订阅当前话题、当前待答题与头像切片，避免无关话题轮询触发整页重绘
+  const snapSlice: ConvSnapSlice = useSnapshotSelect(
+    (s: SnapshotResponse): ConvSnapSlice => {
+      const hit: SnapshotTopic | undefined = topicMapOf(s.topics).get(topicKey);
+      const openList: readonly QuestionView[] = openQuestionsByTopicOf(s.questions).get(topicKey) ?? EMPTY_OPEN_QUESTIONS;
+      const leadAvatar: string | undefined = hit && isLeadTopic(hit) && hit.project_key
+        ? projectMapOf(s.projects).get(hit.project_key)?.avatar
+        : undefined;
+      return {
+        fullSnap: isRoom ? s : undefined,
+        snapTopic: hit,
+        snapOpen: openList,
+        butlerKey: s.butler_key ?? null,
+        topicLeadAvatar: leadAvatar,
+      };
+    },
+    EMPTY_CONV_SLICE,
+    sameConvSnapSlice,
+    [isRoom, topicKey],
+  );
+  const snap: SnapshotResponse | undefined = snapSlice.fullSnap;
+  const getLatestSnap = useCallback((): SnapshotResponse | undefined => {
+    if (snapSlice.fullSnap) return snapSlice.fullSnap;
+    const raw: SnapshotResponse | undefined = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY);
+    return cachedOverlaySnapshot(raw, pendingOps.snapshotOps());
+  }, [snapSlice.fullSnap, qc]);
   const snapLive: boolean = useSnapshotLive();
   const webContract: number | undefined = useWebContract();
   const webOps: readonly string[] | undefined = useWebOps();
@@ -235,11 +297,20 @@ export const Conversation: React.FC<{
     () => (roomScope ? { scope: roomScope, project: roomProject, role: room?.role, unreadOnly: room?.unreadOnly } : undefined),
     [roomScope, roomProject, room?.role, room?.unreadOnly],
   );
-  // 首帧无通知预填轻量话题状态索引，effect 统一派发给已挂载的附带条 chip（TurnAttachments 零快照订阅）
-  syncTopicStatusIndex(snap?.topics, false);
+  // 首帧无通知预填轻量话题状态索引，effect 订阅快照缓存更新派发给附带条 chip（TurnAttachments 与单话题 Conversation 均零全量快照重绘）
+  const initialSnapTopics: SnapshotTopic[] | undefined = snap?.topics ?? qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY)?.topics;
+  syncTopicStatusIndex(initialSnapTopics, false);
   useEffect(() => {
-    syncTopicStatusIndex(snap?.topics, true);
-  }, [snap?.topics]);
+    const syncNow = (): void => {
+      const raw: SnapshotResponse | undefined = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY);
+      const overlaid: SnapshotResponse | undefined = cachedOverlaySnapshot(raw, pendingOps.snapshotOps());
+      syncTopicStatusIndex(overlaid?.topics, true);
+    };
+    syncNow();
+    return qc.getQueryCache().subscribe((ev) => {
+      if (ev.query.queryKey[0] === SNAPSHOT_KEY[0]) syncNow();
+    });
+  }, [qc]);
   const topicOverlayOps: readonly PendingOp[] = useTopicOverlayOps(topicKey);
   // 本页正在交的回答（含“不处理”和撤销）：交卷期间快照叠加已经把这道题去掉，问题卡和自身轮次都还要接着跟
   const answeringTokens: string[] = useMemo(
@@ -247,10 +318,7 @@ export const Conversation: React.FC<{
     [topicOverlayOps],
   );
   // 快照里这个会话开着的题
-  const snapOpen: QuestionView[] = useMemo(
-    () => (snap?.questions ?? []).filter((q: QuestionView) => q.topic_key === topicKey && isOpenQuestion(q)),
-    [snap?.questions, topicKey],
-  );
+  const snapOpen: QuestionView[] = snapSlice.snapOpen as QuestionView[];
   const [ownFollowing, setOwnFollowing] = useState<boolean>(false);
   const [leadProbed, setLeadProbed] = useState<boolean>(false);
   // 纯管家与全部动态不双发 /turns；负责人只在有题等你、本页在交回答、或本次拉到的轮次里还有这道题时拉自己的轮次（convState.ownTurnsNeeded）
@@ -329,7 +397,7 @@ export const Conversation: React.FC<{
   }, [room, rq.data, snap, roomProjection]);
   const collabs: CollabView[] = (room ? rq.data?.collabs : ownData?.collabs) ?? NO_COLLABS;
   const collabMap = useMemo(() => new Map<string, CollabView>(collabs.map((c: CollabView) => [c.key, c])), [collabs]);
-  const butlerKey: string | null = rq.data?.butler_key ?? snap?.butler_key ?? null;
+  const butlerKey: string | null = rq.data?.butler_key ?? snapSlice.butlerKey;
   const roomAsk = room ? roomQuestion(!!room.lead, ownData, rq.data?.outbox ?? []) : null;
   const mergedOutbox: OutboxView[] = useMemo(
     () => (room ? (room.lead || isPureButlerRoom ? mergeRoomOutbox(ownData?.outbox, rq.data?.outbox) : (rq.data?.outbox ?? [])) : (ownData?.outbox ?? [])),
@@ -402,7 +470,6 @@ export const Conversation: React.FC<{
     onShare: (k: string) => setShareKey(k),
     onForward: (k: string) => setForwardKey(k),
   }), []);
-  const qc = useQueryClient();
   const sendOutbox = useSendOutbox();
   const elCache = useRef<Map<string, React.ReactElement>>(new Map());
   const quoteFns = useRef<WeakMap<RoomTurn, () => void>>(new WeakMap());
@@ -420,9 +487,12 @@ export const Conversation: React.FC<{
     fillRecall: () => undefined,
   });
 
-  // 精简快照里更早话题没有 config：退回轮次接口回的；复用 topicMap O(1) 查找避免线性扫描全量话题
-  const topicMap: Map<string, SnapshotTopic> = useMemo(() => new Map<string, SnapshotTopic>((snap?.topics ?? []).map((t: SnapshotTopic) => [t.key, t])), [snap?.topics]);
-  const snapTopic: SnapshotTopic | undefined = topicMap.get(topicKey);
+  // 精简快照里更早话题没有 config：退回轮次接口回的；复用共享 WeakMap O(1) 查找避免线性扫描全量话题
+  const topicMap: ReadonlyMap<string, SnapshotTopic> = useMemo(
+    () => (snap ? topicMapOf(snap.topics) : topicMapOf(snapSlice.snapTopic ? [snapSlice.snapTopic] : undefined)),
+    [snap, snapSlice.snapTopic],
+  );
+  const snapTopic: SnapshotTopic | undefined = snapSlice.snapTopic;
   const fullTopic = ownData?.topic;
   const topic: SnapshotTopic | undefined = useMemo(
     () => withTurnsConfig(snapTopic, fullTopic) ?? (fullTopic as SnapshotTopic | undefined),
@@ -459,7 +529,10 @@ export const Conversation: React.FC<{
     () => selectOwnRuntime({ kind: roomKind, activity: isActivityRoom, own: { data: ownData, ready: ownReady }, turns, roomTurns, roomFetched, topicKey, topic }),
     [roomKind, isActivityRoom, ownData, ownReady, turns, roomTurns, roomFetched, topicKey, topic],
   );
-  const qKeys: Set<string> = useMemo(() => openQuestionKeys(snap), [snap]);
+  const qKeys: ReadonlySet<string> = useMemo(
+    () => (snap ? openQuestionKeys(snap) : (snapOpen.length > 0 && topicKey ? new Set<string>([topicKey]) : EMPTY_KEY_SET)),
+    [snap, snapOpen.length, topicKey],
+  );
   const topicView = topic ? selectTopicView(topic, { qKeys, live: snapLive }) : null;
   const { running, ownHasRunningTurn, queuedNow, stoppable, readonlyStoppable, liveJobId, stopIdleTitle } = useMemo(
     () => (isActivityRoom
@@ -625,9 +698,7 @@ export const Conversation: React.FC<{
   const topicIsButler: boolean = topic?.kind === 'butler';
   const topicIsLead: boolean = isLeadTopic(topic);
   const topicNumber: number | null = topic?.number ?? null;
-  const topicLeadAvatar: string | undefined = topicIsLead
-    ? snap?.projects.find((p: SnapshotProject) => p.key === topic?.project_key)?.avatar
-    : undefined;
+  const topicLeadAvatar: string | undefined = snapSlice.topicLeadAvatar;
   const topicFace = useMemo<{ kind: 'butler' | 'lead' | 'topic'; avatar?: string; number?: number | null }>(
     () => (topicIsButler
       ? { kind: 'butler' }
@@ -778,7 +849,7 @@ export const Conversation: React.FC<{
     ? liveJobId
     : '';
   const { route, onText, putQuote, quoteOf, sel, setSel, replyCollab, onMouseUp, askSelection, canQueue: routeCanQueue, isMentionOpen, activityTargetLabel } = useConvRoute({
-    room, topicKey, mode, butler, topic, answering: showQuestionYield, onRequestComposer: openComposerAndRun, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId: steerTargetJobId, paneActive, fold,
+    room, topicKey, mode, butler, topic, answering: showQuestionYield, onRequestComposer: openComposerAndRun, snap, getSnap: getLatestSnap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId: steerTargetJobId, paneActive, fold,
   });
   const asideQueueChat: boolean = Boolean(
     answering && !isLeadTopic(topic) && (webContract ?? 0) >= 72 && !isActivityRoom && routeCanQueue,
@@ -878,7 +949,9 @@ export const Conversation: React.FC<{
       document.removeEventListener('keydown', onEsc);
     };
   }, [sel, setSel]);
-  const turnTopic = (key: string): SnapshotTopic | undefined => topicMap.get(key);
+  const turnTopic = (key: string): SnapshotTopic | undefined => (
+    topicMap.get(key) ?? (snap ? undefined : topicMapOf(getLatestSnap()?.topics).get(key))
+  );
   /** 失败的这句往哪儿修：发给谁就修谁的配置（管家去设置 → 模型，负责人和话题就地换配置） */
   const failFixOf = (p: Pending, reason: string): FailFix | null => {
     const target: string = (p.targetTopicKey || topicKey).trim();
@@ -1073,12 +1146,13 @@ export const Conversation: React.FC<{
 
   const shareData = useMemo(() => {
     if (!shareKey && !forwardKey) return null;
+    const curSnap: SnapshotResponse | undefined = snap ?? getLatestSnap();
     const allRounds: ShareRound[] = [];
     for (const g of groups) {
       const rt = g.agent as RoomTurn | null;
       if (rt?.synth || g.agent?.role === 'event') continue;
       if (!g.owner.length && !g.agent) continue;
-      const sp: Speaker | null = mode !== 'topic' && room && rt ? speaker(rt, snap, butlerKey) : null;
+      const sp: Speaker | null = mode !== 'topic' && room && rt ? speaker(rt, curSnap, butlerKey) : null;
       const roundWho: string = mode === 'topic' ? topicWho : sp ? sp.name : (who || 'Covey');
       const key: string = g.agent?.key ?? g.owner[0]?.key ?? '';
       const seq: number = g.agent?.seq ?? g.owner[0]?.seq ?? 0;
@@ -1102,7 +1176,7 @@ export const Conversation: React.FC<{
     }
     const findRound = (k: string | null): ShareRound | null =>
       k ? (allRounds.find((r) => r.key === k || r.agent?.key === k || r.owner.some((o) => o.key === k)) ?? null) : null;
-    const leadProj = room?.lead ? snap?.projects.find((p: SnapshotProject) => p.key === room.lead?.project) : undefined;
+    const leadProj = room?.lead ? curSnap?.projects.find((p: SnapshotProject) => p.key === room.lead?.project) : undefined;
     const title: string = mode === 'topic'
       ? (topic?.title || (topic?.number ? `T${topic.number}` : ''))
       : leadProj
@@ -1124,7 +1198,7 @@ export const Conversation: React.FC<{
       shareRound: findRound(shareKey),
       forwardRound: findRound(forwardKey),
     };
-  }, [shareKey, forwardKey, groups, mode, topicWho, topicFace, room, snap, butlerKey, who, topic]);
+  }, [shareKey, forwardKey, groups, mode, topicWho, topicFace, room, snap, getLatestSnap, butlerKey, who, topic]);
 
   const askEl = useRef<HTMLDivElement>(null);
   const askMounted: boolean = !!question && (hold || (!!data && !isPlaceholderData));
@@ -1206,14 +1280,14 @@ export const Conversation: React.FC<{
   const questionSourceTopic = useMemo(() => {
     const srcKey: string = asking?.source_topic_key && asking.source_topic_key !== topicKey ? asking.source_topic_key : '';
     if (!srcKey) return null;
-    const t: SnapshotTopic | undefined = topicMap.get(srcKey);
+    const t: SnapshotTopic | undefined = topicMap.get(srcKey) ?? (snap ? undefined : topicMapOf(getLatestSnap()?.topics).get(srcKey));
     return {
       key: srcKey,
       number: t?.number && t.number > 0 ? t.number : null,
       title: t?.title ?? '',
       canOpen: Boolean(t),
     };
-  }, [asking?.source_topic_key, topicKey, topicMap]);
+  }, [asking?.source_topic_key, topicKey, topicMap, snap, getLatestSnap]);
   const questionSourceTurn = useMemo(() => {
     if (!asking) return null;
     for (let i = feedRows.length - 1; i >= 0; i -= 1) {
@@ -1693,6 +1767,8 @@ export const Conversation: React.FC<{
 
             // 分支 1：单条动作行
             if (row.kind === 'act') {
+              const rowSnap: SnapshotResponse | undefined = snap ?? getLatestSnap();
+              const rowTopicMap: ReadonlyMap<string, SnapshotTopic> = snap ? topicMap : topicMapOf(rowSnap?.topics);
               const actHomeRead: boolean = isActivityRoom && U.isHomeRead(row.turn, snap?.room_reads ?? null, 'activity', homeReadCtx);
               return (
                 <React.Fragment key={row.key}>
@@ -1702,8 +1778,8 @@ export const Conversation: React.FC<{
                     item={row}
                     now={now}
                     hl={rowMatchesTarget(row, hl, focusCollab)}
-                    snap={snap}
-                    topicMap={topicMap}
+                    snap={rowSnap}
+                    topicMap={rowTopicMap}
                     butlerKey={butlerKey}
                     topicKey={topicKey}
                     collabMap={collabMap}
@@ -1722,6 +1798,8 @@ export const Conversation: React.FC<{
 
             // 分支 2：动态组（相邻 >=2 条非对话动态自动并组，点开原地展开）
             if (row.kind === 'cluster') {
+              const rowSnap: SnapshotResponse | undefined = snap ?? getLatestSnap();
+              const rowTopicMap: ReadonlyMap<string, SnapshotTopic> = snap ? topicMap : topicMapOf(rowSnap?.topics);
               return (
                 <React.Fragment key={row.key}>
                   {daySep}
@@ -1732,8 +1810,8 @@ export const Conversation: React.FC<{
                     hl={hl}
                     pendingTarget={pendingTarget}
                     focusCollab={focusCollab}
-                    snap={snap}
-                    topicMap={topicMap}
+                    snap={rowSnap}
+                    topicMap={rowTopicMap}
                     butlerKey={butlerKey}
                     topicKey={topicKey}
                     collabMap={collabMap}

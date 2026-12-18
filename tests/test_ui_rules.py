@@ -1703,7 +1703,7 @@ class GroupTopicsTest(unittest.TestCase):
         self.assertLess(listing.index("sections.push({ key: 'running', label: '在做', rows: run });"),
                         listing.index("sections.push({ key: 'groups', label: '群聊'"), "手机「群聊」在「在做」下面")
         self.assertIn("sub = withGroup(t, sub);", self.read("statusGroups.ts"))
-        self.assertIn("&& !byMember(t);", self.read("projectData.ts"), "同事开的不算进要你处理")
+        self.assertIn("if (byMember(t)) continue;", self.read("projectData.ts"), "同事开的不算进要你处理")
         board = self.read("Board.tsx")
         self.assertIn('件事要你处理<span className="nb-wg">（群里 {share}）</span>', board)
         self.assertIn('<span className="g-tag">', board)

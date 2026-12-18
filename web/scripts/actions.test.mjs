@@ -226,3 +226,55 @@ test('workTabs.ts：isWorkPathValid 正确识别已删除的话题与专项，�
   assert.equal(workTabs.isWorkPathValid('/projects/p1/brief', topics, projects, undefined, true), true);
   assert.equal(workTabs.isWorkPathValid('/projects/gone', topics, projects, undefined, true), false);
 });
+
+test('actions.ts：默认不截断超过 6 个目标专项，且已结束专项内的话题禁止移出但收起/停住专项仍允许调整归属', () => {
+  const caps = {
+    canRename: true,
+    canPin: true,
+    canMove: true,
+    canProjectRename: true,
+    canProjectAvatar: true,
+    canLaunch: true,
+    canProjectNew: true,
+  };
+  const projects = [
+    ...Array.from({ length: 12 }, (_, i) => ({
+      key: `p-${i + 1}`,
+      title: `活跃专项 ${i + 1}`,
+      status: i % 2 === 0 ? '在做' : '等你',
+    })),
+    { key: 'p-paused', title: '暂停专项', status: '停住' },
+    { key: 'p-folded', title: '收起专项', status: '收起' },
+    { key: 'p-done', title: '已做完专项', status: '做完' },
+    { key: 'p-cancel', title: '已取消专项', status: '已取消' },
+  ];
+
+  // 独立话题默认拿到全部 14 个可承接专项（不再被 6 个硬截断）
+  const loose = actionsMod.topicActionFlags({ key: 't-loose', kind: 'topic', title: '独立' }, caps, projects);
+  assert.equal(loose.move, true);
+  assert.equal(loose.moveOut, false);
+  assert.equal(loose.moveTargets.length, 14, '默认不应按 6 个截断可选目标专项');
+  assert.equal(loose.moveTargets.some((p) => p.key === 'p-done' || p.key === 'p-cancel'), false);
+  assert.equal(loose.moveTargets.some((p) => p.key === 'p-folded'), true, '收起专项在后端属 PAUSED，仍允许归入');
+
+  // 显式传入 maxMoveTargets 时仍尊重上限
+  const capped = actionsMod.topicActionFlags({ key: 't-loose', kind: 'topic', title: '独立' }, caps, projects, 4);
+  assert.equal(capped.moveTargets.length, 4);
+
+  // 已做完与已取消专项内的话题禁止移出或跨专项移动
+  const inDone = actionsMod.topicActionFlags({ key: 't-done', kind: 'topic', project_key: 'p-done', title: '历史话题' }, caps, projects);
+  assert.equal(inDone.move, false);
+  assert.equal(inDone.moveOut, false);
+  assert.deepEqual(inDone.moveTargets, []);
+
+  const inCancel = actionsMod.topicActionFlags({ key: 't-cancel', kind: 'topic', project_key: 'p-cancel', title: '取消话题' }, caps, projects);
+  assert.equal(inCancel.move, false);
+  assert.equal(inCancel.moveOut, false);
+  assert.deepEqual(inCancel.moveTargets, []);
+
+  // 收起与停住专项内的话题照常允许移出与换专项（与后端 project_members.py 口径一致）
+  const inFolded = actionsMod.topicActionFlags({ key: 't-folded', kind: 'topic', project_key: 'p-folded', title: '收起话题' }, caps, projects);
+  assert.equal(inFolded.move, true);
+  assert.equal(inFolded.moveOut, true);
+  assert.equal(inFolded.moveTargets.length, 13);
+});

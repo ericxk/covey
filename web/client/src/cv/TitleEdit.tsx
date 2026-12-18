@@ -3,14 +3,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { PROJECT_TITLE_MAX, TOPIC_TITLE_MAX, type ProjectAvatarName, type SnapshotProject, type SnapshotTopic } from '@shared/api.interface';
-import { newOpId, useSettings, useTurns } from '@client/src/hooks/use-workbench';
+import { PROJECT_TITLE_MAX, TOPIC_TITLE_MAX, type ProjectAvatarName, type SnapshotProject, type SnapshotResponse, type SnapshotTopic } from '@shared/api.interface';
+import { newOpId, SNAPSHOT_KEY, useSettings, useTurns } from '@client/src/hooks/use-workbench';
 import { RENAME_MS } from '@client/src/data/topicRename';
 import { AWAITING_CONFIRM_WORD } from './opWords';
 import { sendOp } from './sendOp';
 import { canDo } from './webOps';
 import { topicAllows } from './groups';
+import { selectProjectStatus } from './topicSelectors';
 import { topicDisplayTitle } from './topicText';
+
+export const ENDED_PROJECT_MOVE_ERROR = '已结束的专项不能移出话题';
 
 /** 这个部署能不能改名：Bridge 认 topic_rename */
 export function useCanRename(): boolean {
@@ -75,18 +78,39 @@ export function changeProjectAvatar(qc: QueryClient, p: SnapshotProject, avatar:
   });
 }
 
-export function moveTopicToProject(qc: QueryClient, t: SnapshotTopic, targetProjectKey: string | null, targetTitle?: string): void {
+export function moveTopicToProject(
+  qc: QueryClient,
+  t: SnapshotTopic,
+  targetProjectKey: string | null,
+  targetTitle?: string,
+  sourceProject?: Pick<SnapshotProject, 'key' | 'status' | 'status_reason'>,
+): boolean {
   if (t.kind !== 'topic') {
     toast.error('管家和负责人主话题不能移动归属');
-    return;
+    return false;
   }
   if (t.chat || t.outside || !topicAllows(t, 'topic_move')) {
     toast.error(t.outside ? '外部直答话题不能归入专项' : '群里的话题不能归入专项');
-    return;
+    return false;
   }
   const curKey: string | null = t.project_key || null;
   const nextKey: string | null = targetProjectKey || null;
-  if (curKey === nextKey) return;
+  if (curKey === nextKey) return false;
+  const snapProjects: readonly SnapshotProject[] | undefined = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY)?.projects;
+  if (curKey) {
+    const srcProj = sourceProject ?? snapProjects?.find((p: SnapshotProject) => p.key === curKey);
+    if (srcProj && !selectProjectStatus(srcProj).canCreateTopic) {
+      toast.error(ENDED_PROJECT_MOVE_ERROR);
+      return false;
+    }
+  }
+  if (nextKey) {
+    const targetProj = snapProjects?.find((p: SnapshotProject) => p.key === nextKey);
+    if (targetProj && !selectProjectStatus(targetProj).canCreateTopic) {
+      toast.error('目标专项不存在或已经结束');
+      return false;
+    }
+  }
   void sendOp({ op_id: newOpId(), kind: 'topic_move', topic_key: t.key, payload: { project_key: nextKey } }, qc, undefined, undefined, RENAME_MS).then((r) => {
     if (r.phase === 'done') {
       toast.success(nextKey ? `已归入专项「${targetTitle || '目标专项'}」` : '已移出专项');
@@ -95,6 +119,7 @@ export function moveTopicToProject(qc: QueryClient, t: SnapshotTopic, targetProj
     if (r.phase === 'timeout') toast.message(`${AWAITING_CONFIRM_WORD}：归属调整留在发件箱里，Covey 收到后会生效`);
     else toast.error(r.message || '调整归属没成功');
   });
+  return true;
 }
 
 /** 专项就地改名输入框（侧栏与专项页头共用）：回车保存、Esc 取消、失焦保存，空名自动取消并提示 */

@@ -20,7 +20,7 @@ function offsetIn(el: HTMLElement, scroller: HTMLElement): number {
 }
 
 export function VirtualRows<T>({
-  items, scroller, estimate, keyOf, row, min = 40, overscan = 8, gap = 0, className, style, onVirtualizer,
+  items, scroller, estimate, keyOf, row, min = 40, overscan = 8, gap = 0, id, className, style, onVirtualizer,
 }: {
   items: readonly T[];
   scroller: React.RefObject<HTMLElement | null>;
@@ -31,6 +31,7 @@ export function VirtualRows<T>({
   min?: number;
   overscan?: number;
   gap?: number;
+  id?: string;
   className?: string;
   style?: React.CSSProperties;
   /** 外面要跳到某一行时拿虚拟器（scrollToIndex） */
@@ -39,16 +40,16 @@ export function VirtualRows<T>({
   const on: boolean = items.length >= min;
   if (!on) {
     return (
-      <div className={className} style={style}>
+      <div id={id} className={className} style={style}>
         {items.map((it: T, i: number) => <React.Fragment key={keyOf(it, i)}>{row(it, i, null)}</React.Fragment>)}
       </div>
     );
   }
-  return <Virtual items={items} scroller={scroller} estimate={estimate} keyOf={keyOf} row={row} overscan={overscan} gap={gap} className={className} style={style} onVirtualizer={onVirtualizer} />;
+  return <Virtual items={items} scroller={scroller} estimate={estimate} keyOf={keyOf} row={row} overscan={overscan} gap={gap} id={id} className={className} style={style} onVirtualizer={onVirtualizer} />;
 }
 
 function Virtual<T>({
-  items, scroller, estimate, keyOf, row, overscan, gap, className, style, onVirtualizer,
+  items, scroller, estimate, keyOf, row, overscan, gap, id, className, style, onVirtualizer,
 }: {
   items: readonly T[];
   scroller: React.RefObject<HTMLElement | null>;
@@ -57,6 +58,7 @@ function Virtual<T>({
   row: (item: T, i: number, p: RowProps | null) => React.ReactNode;
   overscan: number;
   gap: number;
+  id?: string;
   className?: string;
   style?: React.CSSProperties;
   onVirtualizer?: (v: Virtualizer<HTMLElement, Element> | null) => void;
@@ -99,23 +101,40 @@ function Virtual<T>({
     if (!el || !sc || !shown(sc)) return;
     const m: number = Math.round(offsetIn(el, sc));
     setMargin((cur: number) => (Math.abs(cur - m) < 1 ? cur : m));
+    const observeTree = (targetSc: HTMLElement, targetBox: HTMLElement): void => {
+      if (!ro.current) return;
+      // 只观测位于 targetBox 之前（上方）的兄弟节点；绝不观测 targetBox 自身及其祖先容器，
+      // 避免滚动时列表动态测量行高微调总高度反复触发 ResizeObserver 导致滚动掉帧。
+      let cur: HTMLElement | null = targetBox;
+      while (cur && cur !== targetSc) {
+        const parent: HTMLElement | null = cur.parentElement;
+        if (!parent) break;
+        let sib: Element | null = parent.firstElementChild;
+        while (sib && sib !== cur) {
+          ro.current.observe(sib);
+          sib = sib.nextElementSibling;
+        }
+        cur = parent;
+      }
+    };
     if (typeof ResizeObserver !== 'undefined') {
       if (!ro.current) {
         ro.current = new ResizeObserver(scheduleMeasure);
         ro.current.observe(sc);
       }
-      // 已经在看的元素再 observe 不重复；新出现的一组（如群聊一节、包一层 section 的头部折叠）也挂上
-      for (const c of Array.from(sc.children)) ro.current.observe(c);
-      if (el.parentElement && el.parentElement !== sc) ro.current.observe(el.parentElement);
+      observeTree(sc, el);
     }
     if (typeof MutationObserver !== 'undefined' && !mo.current) {
       mo.current = new MutationObserver(() => {
-        if (ro.current && scroller.current) {
-          for (const c of Array.from(scroller.current.children)) ro.current.observe(c);
+        if (ro.current && scroller.current && box.current) {
+          observeTree(scroller.current, box.current);
         }
         scheduleMeasure();
       });
       mo.current.observe(sc, { childList: true });
+      if (sc.children.length === 1 && sc.firstElementChild) {
+        mo.current.observe(sc.firstElementChild, { childList: true });
+      }
     }
   };
   useLayoutEffect(() => {
@@ -143,7 +162,7 @@ function Virtual<T>({
   const vis = v.getVirtualItems();
   const top: number = vis.length ? vis[0].start - margin : 0;
   return (
-    <div ref={box} className={className} style={{ ...style, height: v.getTotalSize(), position: 'relative' }}>
+    <div id={id} ref={box} data-virtual-list="1" className={className} style={{ ...style, height: v.getTotalSize(), position: 'relative', flexShrink: 0 }}>
       <div style={{ position: 'absolute', top: 0, left: 0, right: 0, transform: `translateY(${top}px)`, display: 'flex', flexDirection: 'column', ...(gap ? { gap } : undefined) }}>
         {vis.map((vi) => {
           let p: RowProps | undefined = rowProps.current.get(vi.index);

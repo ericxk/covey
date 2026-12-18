@@ -2,7 +2,7 @@
 import { useSyncExternalStore } from 'react';
 import type { SnapshotTopic } from '@shared/api.interface';
 import { byNumberDesc, TONE_RANK, type ToneKey } from './lib';
-import { compareRunningTopics, compareTopicsByRecent, selectTopicActivityAt, selectTopicView } from './topicSelectors';
+import { compareRunningTopics, compareTopicsByRecent, runningStartedAt, selectTopicActivityAt, selectTopicView, sortTopicsByRecent } from './topicSelectors';
 
 export const SIDE_PROJECT_ORDER_KEY = 'covey.sideProjectOrder.v1';
 export const SIDE_PIN_ORDER_KEY = 'covey.sidePinOrder.v1';
@@ -273,14 +273,56 @@ export function compareSideTopics(
   return selectTopicActivityAt(b, selectOpts) - selectTopicActivityAt(a, selectOpts) || byNumberDesc(a, b);
 }
 
-/** 按选定模式排列话题列表（纯函数，不修改原数组） */
+/** 按选定模式排列话题列表（纯函数，不修改原数组；排序前每条话题只预计算一次状态与排序键） */
 export function sortSideTopics<T extends SortableSideTopic>(
   items: readonly T[],
   sort: SideTopicSort,
   ctx?: SideSortContext,
 ): T[] {
   if (items.length <= 1) return [...items];
-  return [...items].sort((a: T, b: T) => compareSideTopics(a, b, sort, ctx));
+  const selectOpts = { qKeys: ctx?.qKeys, stoppedKeys: ctx?.stoppedKeys, now: ctx?.now, live: ctx?.live };
+  if (sort === 'recent') {
+    return sortTopicsByRecent(items, selectOpts);
+  }
+  if (sort === 'number_desc' || sort === 'number_asc') {
+    const keyed = items.map((item: T) => {
+      const num: number | null = typeof item.number === 'number' && Number.isFinite(item.number) && item.number > 0 ? item.number : null;
+      return { item, num, at: num === null ? selectTopicActivityAt(item, selectOpts) : 0 };
+    });
+    keyed.sort((a, b) => {
+      if (a.num !== null && b.num !== null) {
+        return (sort === 'number_desc' ? b.num - a.num : a.num - b.num) || a.item.key.localeCompare(b.item.key);
+      }
+      if (a.num !== null) return -1;
+      if (b.num !== null) return 1;
+      return b.at - a.at || a.item.key.localeCompare(b.item.key);
+    });
+    return keyed.map((e) => e.item);
+  }
+  const keyed = items.map((item: T) => {
+    const rawTone: ToneKey = sideTopicTone(item, ctx);
+    const tone: ToneKey = rawTone === 'stopped' && ctx?.retiredStoppedKeys?.has(item.key) ? 'done' : rawTone;
+    const inFlight: boolean = isInFlightTone(tone);
+    return {
+      item,
+      tone,
+      rank: TONE_RANK[tone],
+      inFlight,
+      startedAt: inFlight ? runningStartedAt(item) : null,
+      at: inFlight ? 0 : selectTopicActivityAt(item, selectOpts),
+    };
+  });
+  keyed.sort((a, b) => {
+    if (a.rank !== b.rank) return a.rank - b.rank;
+    if (a.tone !== b.tone) return a.tone === 'stopped' ? -1 : 1;
+    if (a.inFlight) {
+      if ((a.startedAt !== null) !== (b.startedAt !== null)) return a.startedAt !== null ? 1 : -1;
+      if (a.startedAt !== null && b.startedAt !== null && b.startedAt !== a.startedAt) return b.startedAt - a.startedAt;
+      return byNumberDesc(a.item, b.item);
+    }
+    return b.at - a.at || byNumberDesc(a.item, b.item);
+  });
+  return keyed.map((e) => e.item);
 }
 
 /* ---------- 运行时 store ---------- */

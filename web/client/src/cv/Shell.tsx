@@ -7,13 +7,15 @@ import './m/primitives.css';
 import './m/shell.css';
 import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, Outlet, useLocation, useNavigate, useNavigationType, useMatch, type Location, type NavigateOptions, type To } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
+import type { SnapshotResponse } from '@shared/api.interface';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Toaster } from '@/components/ui/sonner';
 import { toast } from 'sonner';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { useSnapshotCache } from '@client/src/hooks/use-snapshot-cache';
-import { abortPrefetch, setPollPages, setPollPath, topicOfPath, useCatalogStore, useCatalogWarmup, useSettings, useSnapshot, useSnapshotTier, useWarmup, type SnapshotTier } from '@client/src/hooks/use-workbench';
+import { abortPrefetch, cachedOverlaySnapshot, setPollPages, setPollPath, SNAPSHOT_KEY, topicOfPath, useCatalogStore, useCatalogWarmup, useSettings, useSnapshotStatus, useSnapshotTier, useWarmup, type SnapshotTier } from '@client/src/hooks/use-workbench';
 import { readCachedPluginsIndex, usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { useBrowser, useBrowserTopicKeysSig } from '@client/src/hooks/use-browser';
 import { cancelPendingGo, clearIntent, setNavigator, settleIntent, useNavIntentStore, type NavIntent, type NavOpts } from '@client/src/lib/navIntent';
@@ -388,11 +390,18 @@ const Shell: React.FC = () => {
   const isDirectApp: boolean = loc.pathname.startsWith('/apps/');
   // 首屏骨架的侧栏和成品一样宽：收起的、768–1023 的窄电脑外壳是图标宽，不先画 256px 再缩回去（整个主栏左右挪一下）
   const sideMini: boolean = useCollapsed() || !wide;
-  const { isLoading, isError, error, refetch, data } = useSnapshot({ defer: isDirectApp });
+  const qc = useQueryClient();
+  const { isLoading, isError, error, refetch, ready } = useSnapshotStatus({ defer: isDirectApp });
   const catalogByKey = useCatalogStore((s) => s.byKey);
   const catalogComplete: boolean = useCatalogStore((s) => s.complete);
-  const snapDataRef = useRef(data);
-  snapDataRef.current = data;
+  const snapDataRef = useMemo(
+    () => ({
+      get current(): SnapshotResponse | undefined {
+        return cachedOverlaySnapshot(qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY), pendingOps.snapshotOps());
+      },
+    }),
+    [qc],
+  );
   const ops = useSettings().data?.data?.ops;
   const pluginsReady: boolean = ops !== undefined ? pluginsSupported(ops) : (isDirectApp || Boolean(readCachedPluginsIndex()));
   const pluginsIdx = usePluginsIndex(pluginsReady, false);
@@ -453,7 +462,6 @@ const Shell: React.FC = () => {
     setPollPages(visibleSplitPanes.map((p: PaneSlot) => paneTargetPathname(p.target)));
   }, [desktop, visibleSplitPanes]);
   // 首屏画出来以后，空闲时先取常去的几页与手机操作面板代码，不和首屏数据抢
-  const ready: boolean = !!data;
   useEffect(() => {
     if (!ready) return;
     preloadPages();
@@ -472,7 +480,7 @@ const Shell: React.FC = () => {
   // 最多 3 秒：离线冷启（只有本地缓存、线上快照一直取不到）时不让动画一直关着
   const [booting, setBooting] = useState<boolean>(true);
   const snapTier: SnapshotTier = useSnapshotTier();
-  const fetched: boolean = !!data && snapTier === 'live';
+  const fetched: boolean = ready && snapTier === 'live';
   useCatalogWarmup(fetched);
   const bootAt = useRef<number>(0);
   useEffect(() => {
@@ -500,69 +508,95 @@ const Shell: React.FC = () => {
     }
   }, [desktop, loc.pathname, loc.search, loc.hash, navigate]);
   // 线上快照落地后双端统一清理已删除的话题/专项标签与失效的冷启恢复路径：
-  // 近期快照与全部话题索引里的老话题均视为有效，不静默关闭老话题签（全局索引只拉更早话题，开着时才掉出近期的由 adoptDroppedTopics 补进索引）；
-  // 仅当全部索引真正拉齐（catalogComplete）时才解除保护，拉取未完成、接口暂未就绪、报错或预热放弃时照旧保签（真被删的话题交给话题页自身 404 处理）。
+  // 移出 Shell 渲染依赖，改由 queryCache 订阅在后台节流执行，避免快照轮询触发整壳重渲染。
   useEffect(() => {
-    if (!fetched || !data || (!data.topics.length && !data.projects.length)) return;
-    const before: PaneLayoutStateV2 = getPaneLayout();
-    const preserved = new Set<string>(
-      collectPreservedTopicKeys(
+    if (!fetched) return undefined;
+    let timer: number | undefined;
+    const runPrune = (): void => {
+      const data: SnapshotResponse | undefined = snapDataRef.current;
+      if (!fetched || !data || (!data.topics.length && !data.projects.length)) return;
+      const before: PaneLayoutStateV2 = getPaneLayout();
+      const preserved = new Set<string>(
+        collectPreservedTopicKeys(
+          loc.pathname,
+          getPreservedUnsyncedTopicKeys(),
+          getFetchingTopicKeys(),
+        ),
+      );
+      const tabsNow: readonly WorkTab[] = getWorkTabs();
+      const catalogProtecting: boolean = !catalogComplete;
+      if (catalogProtecting) {
+        for (const tb of tabsNow) {
+          if (tb.type === 'topic' && tb.key) preserved.add(tb.key);
+          else if (tb.type === 'doc' && tb.key) {
+            const parsedDoc = parseDocKey(tb.key);
+            if (parsedDoc?.docKind === 'note' && parsedDoc.scope === 'topic') preserved.add(parsedDoc.targetKey);
+            else if (parsedDoc && parsedDoc.docKind !== 'note') preserved.add(parsedDoc.topicKey);
+          }
+        }
+        const savedPath: string | null = readSavedWorkPath();
+        const savedKey: string = savedPath ? topicKeyOf(savedPath) : '';
+        if (savedKey) preserved.add(savedKey);
+      }
+      const keep: ReadonlySet<string> | undefined = collectFetchingTopicKeys(
         loc.pathname,
-        getPreservedUnsyncedTopicKeys(),
-        getFetchingTopicKeys(),
-      ),
-    );
-    const tabsNow: readonly WorkTab[] = getWorkTabs();
-    const catalogProtecting: boolean = !catalogComplete;
-    if (catalogProtecting) {
-      for (const tb of tabsNow) {
-        if (tb.type === 'topic' && tb.key) preserved.add(tb.key);
-        else if (tb.type === 'doc' && tb.key) {
-          const parsedDoc = parseDocKey(tb.key);
-          if (parsedDoc?.docKind === 'note' && parsedDoc.scope === 'topic') preserved.add(parsedDoc.targetKey);
-          else if (parsedDoc && parsedDoc.docKind !== 'note') preserved.add(parsedDoc.topicKey);
+        loc.search,
+        tabsNow,
+        preserved,
+      );
+      const topicKeys = new Set<string>(data.topics.map((t) => t.key));
+      for (const k of catalogByKey.keys()) topicKeys.add(k);
+      const projectKeys = new Set<string>(data.projects.map((p) => p.key));
+      const after: PaneLayoutStateV2 = prunePaneTabs(topicKeys, projectKeys, keep, Boolean(data.butler_key), appKeys, browserTopicKeys);
+      if (desktop && after !== before && isSplittableRoute(loc.pathname)) {
+        const nextUrl: string = paneTargetPath(focusedPaneOf(after).target);
+        if (nextUrl !== `${loc.pathname}${loc.search}`) {
+          void navigate(nextUrl, { replace: true });
         }
       }
-      const savedPath: string | null = readSavedWorkPath();
-      const savedKey: string = savedPath ? topicKeyOf(savedPath) : '';
-      if (savedKey) preserved.add(savedKey);
-    }
-    const keep: ReadonlySet<string> | undefined = collectFetchingTopicKeys(
-      loc.pathname,
-      loc.search,
-      tabsNow,
-      preserved,
-    );
-    const topicKeys = new Set<string>(data.topics.map((t) => t.key));
-    for (const k of catalogByKey.keys()) topicKeys.add(k);
-    const projectKeys = new Set<string>(data.projects.map((p) => p.key));
-    const after: PaneLayoutStateV2 = prunePaneTabs(topicKeys, projectKeys, keep, Boolean(data.butler_key), appKeys, browserTopicKeys);
-    if (desktop && after !== before && isSplittableRoute(loc.pathname)) {
-      const nextUrl: string = paneTargetPath(focusedPaneOf(after).target);
-      if (nextUrl !== `${loc.pathname}${loc.search}`) {
-        void navigate(nextUrl, { replace: true });
-      }
-    }
-  }, [desktop, fetched, data, catalogByKey, catalogComplete, appKeys, browserTopicKeys, loc.pathname, loc.search, navigate]);
+    };
+    runPrune();
+    const off = qc.getQueryCache().subscribe((ev) => {
+      if (ev.query.queryKey[0] !== SNAPSHOT_KEY[0] || ev.type !== 'updated' || ev.action.type !== 'success') return;
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        runPrune();
+      }, 120);
+    });
+    return () => {
+      off();
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [desktop, fetched, qc, snapDataRef, catalogByKey, catalogComplete, appKeys, browserTopicKeys, loc.pathname, loc.search, navigate]);
 
   // 手机端同步写入最近打开（workTabs.ts）与上次停留路由；不在快照也不在已拉索引里的路由不写回 lastWorkPath，避免已删话题成为设置返回目标
   useEffect(() => {
-    if (desktop) return;
-    if (bootRedirecting.current && loc.pathname === '/lobby') return;
-    bootRedirecting.current = false;
-    const parsed: WorkTab | null = parseWorkRoute(loc.pathname);
-    if (
-      fetched
-      && data
-      && parsed?.type === 'topic'
-      && !fetchWanted(loc.search)
-      && !data.topics.some((t) => t.key === parsed.key)
-      && !catalogByKey.has(parsed.key)
-    ) {
-      return;
-    }
-    syncRouteToPanes(loc.pathname, loc.search, loc.hash);
-  }, [desktop, fetched, data, catalogByKey, loc.pathname, loc.search, loc.hash]);
+    if (desktop) return undefined;
+    const syncPhoneRoute = (): void => {
+      if (bootRedirecting.current && loc.pathname === '/lobby') return;
+      bootRedirecting.current = false;
+      const snap: SnapshotResponse | undefined = snapDataRef.current;
+      const parsed: WorkTab | null = parseWorkRoute(loc.pathname);
+      if (
+        fetched
+        && snap
+        && parsed?.type === 'topic'
+        && !fetchWanted(loc.search)
+        && !snap.topics.some((t) => t.key === parsed.key)
+        && !catalogByKey.has(parsed.key)
+      ) {
+        return;
+      }
+      syncRouteToPanes(loc.pathname, loc.search, loc.hash);
+    };
+    syncPhoneRoute();
+    const off = qc.getQueryCache().subscribe((ev) => {
+      if (ev.query.queryKey[0] !== SNAPSHOT_KEY[0] || ev.type !== 'updated' || ev.action.type !== 'success') return;
+      syncPhoneRoute();
+    });
+    return off;
+  }, [desktop, fetched, qc, snapDataRef, catalogByKey, loc.pathname, loc.search, loc.hash]);
   // 切页按方向动一下（手机进出二级页左右推、一级页之间淡入；电脑轻轻淡入），手机键盘开着时工作台对齐可视区（pageMotion.ts）
   const pageRef = usePageMotion<HTMLElement>(!desktop);
   // 监听桌面视口与主区舞台净宽（供 1024 自动 52px 图标轨与 <880 软退单屏使用，不增违规 matchMedia 断点）
@@ -1032,7 +1066,7 @@ const Shell: React.FC = () => {
       </div>
     );
   }
-  if (isError && !data && !isDirectApp && !inSettings) {
+  if (isError && !ready && !isDirectApp && !inSettings) {
     return (
       <div className={cls} style={shellStyle}>
         <div role="alert" style={{ display: 'grid', placeContent: 'center', justifyItems: 'center', height: '100dvh', gap: 12, padding: 24, textAlign: 'center' }}>

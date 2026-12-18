@@ -186,7 +186,7 @@ export function useFlip<T extends HTMLElement>(selector: string, enabled = true,
     if (!enabled || !box || typeof MutationObserver === 'undefined' || typeof box.animate !== 'function') return undefined;
     const still: boolean = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
     if (still) return undefined;
-    const pick = (): Element[] => [...box.querySelectorAll(selector)];
+    const pick = (): Element[] => [...box.querySelectorAll(selector)].filter((el: Element) => !el.closest('[data-virtual-list="1"]'));
     const visible = new Set<Element>();
     const observed = new Set<Element>();
     let ioReady = false;

@@ -3,10 +3,10 @@ import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { BookOpen, ChevronLeft, ChevronRight, ExternalLink, FolderInput, FolderOutput, Globe, Link2, ListOrdered, MessageSquarePlus, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Search, Share2, UserPlus, X } from 'lucide-react';
 import { toast } from 'sonner';
-import type { BrowserControl, SnapshotProject, SnapshotTopic, TurnView } from '@shared/api.interface';
+import type { BrowserControl, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useBrowserTopicSession } from '@client/src/hooks/use-browser';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
-import { turnsKey, useCatalogRow, useSettings, useSnapshot, useSnapshotLive, useTurns, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
+import { openQuestionsByTopicOf, projectMapOf, topicMapOf, turnsKey, useCatalogRow, useSettings, useSnapshotLive, useSnapshotSelect, useTurns, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
 import { shortTime } from './format';
 import { Conversation, useReadonlyStop } from './Conversation';
 import { Head } from './Shell';
@@ -20,7 +20,6 @@ import { engineText, harnessTitle, toneWord, type ToneKey } from './lib';
 import {
   isFailedTurn,
   isRunningTurn,
-  openQuestionKeys,
   resolveTopicHeadTone,
   resolveTopicRunning,
   selectStopPressing,
@@ -33,9 +32,9 @@ import { SessionChip } from './SessionChip';
 import { withTurnsConfig } from '../data/feedPage';
 import { firstParagraph, groupRounds, lastAgent, liveEtaDisplay, topicDisplayTitle, type Round } from './topicText';
 import { plainStepText, shortenAbsPaths } from './processStream';
-import { enterHold, hasOpenAsk, shouldTreatTopicMissing, topicKeyOf } from './topicSlot';
+import { enterHold, shouldTreatTopicMissing, topicKeyOf } from './topicSlot';
 import { headAction, type HeadAction } from './railTabs';
-import { copyActionLink, topicActionFlags, topicHref, useActionCaps } from './actions';
+import { copyActionLink, topicActionFlags, topicHref, useActionCaps, type ActionCaps } from './actions';
 import { canDo } from './webOps';
 import { parsePositiveJobId } from './feedback';
 import { openFeedbackDialog } from './feedbackDialogState';
@@ -88,6 +87,153 @@ import {
   useStashedExcerpts,
 } from './noteStore';
 
+const EMPTY_PROJECTS: readonly SnapshotProject[] = [];
+const EMPTY_KEY_SET: ReadonlySet<string> = new Set<string>();
+
+interface TopicSnapSlice {
+  snapReady: boolean;
+  hasSnapTopic: boolean;
+  topic: SnapshotTopic | undefined;
+  project: SnapshotProject | undefined;
+  hasOpenAsk: boolean;
+}
+
+const EMPTY_TOPIC_SLICE: TopicSnapSlice = {
+  snapReady: false,
+  hasSnapTopic: false,
+  topic: undefined,
+  project: undefined,
+  hasOpenAsk: false,
+};
+
+function sameTopicSnapSlice(a: TopicSnapSlice, b: TopicSnapSlice): boolean {
+  return a.snapReady === b.snapReady
+    && a.hasSnapTopic === b.hasSnapTopic
+    && a.topic === b.topic
+    && a.project === b.project
+    && a.hasOpenAsk === b.hasOpenAsk;
+}
+
+/** 手机页头「更多」里的更换专项入口：只在底部面板打开时挂载并读取专项列表，关着时零订阅 */
+const MobileTopicMoveEntry: React.FC<{
+  t: SnapshotTopic;
+  proj: SnapshotProject | undefined;
+  caps: ActionCaps;
+  onOpen: () => void;
+}> = ({ t, proj, caps, onOpen }) => {
+  const projects: readonly SnapshotProject[] = useSnapshotSelect(
+    (snap: SnapshotResponse) => snap.projects,
+    EMPTY_PROJECTS,
+    Object.is,
+  );
+  const tFlags = topicActionFlags(t, caps, projects);
+  if (!tFlags.move || (!tFlags.moveOut && tFlags.moveTargets.length === 0)) return null;
+  return (
+    <button
+      type="button"
+      className="tm-item"
+      data-testid="topic-more-move-open"
+      onClick={onOpen}
+    >
+      <FolderInput aria-hidden="true" />
+      <span className="tm-item-tx">
+        <span>更换所属专项</span>
+        <span className="tm-item-sub">{proj ? `当前：${proj.title}` : '当前：独立话题'}</span>
+      </span>
+      <ChevronRight className="tm-item-chev" aria-hidden="true" />
+    </button>
+  );
+};
+
+/** 手机页头「更换所属专项」二级面板：展开时才订阅专项列表，>= 8 个目标专项自动激活搜索框 */
+const MobileTopicMovePanel: React.FC<{
+  t: SnapshotTopic;
+  proj: SnapshotProject | undefined;
+  caps: ActionCaps;
+  moveQuery: string;
+  onMoveQuery: (next: string) => void;
+  onBack: () => void;
+  onClose: () => void;
+}> = ({ t, proj, caps, moveQuery, onMoveQuery, onBack, onClose }) => {
+  const qc = useQueryClient();
+  const projects: readonly SnapshotProject[] = useSnapshotSelect(
+    (snap: SnapshotResponse) => snap.projects,
+    EMPTY_PROJECTS,
+    Object.is,
+  );
+  const tFlags = topicActionFlags(t, caps, projects);
+  const moveQueryTrim: string = moveQuery.trim().toLowerCase();
+  const filteredMoveTargets: SnapshotProject[] = moveQueryTrim
+    ? tFlags.moveTargets.filter((p: SnapshotProject) => p.title.toLowerCase().includes(moveQueryTrim))
+    : tFlags.moveTargets;
+  if (!tFlags.move) return null;
+  return (
+    <div className="aut-sheet-sub m-move-sub" data-testid="topic-more-move-panel">
+      <button type="button" className="aut-sheet-back" onClick={onBack}>
+        <ChevronLeft aria-hidden="true" />
+        <span>返回更多操作</span>
+      </button>
+      {tFlags.moveTargets.length >= 8 ? (
+        <div className="m-proj-search m-move-search">
+          <Search aria-hidden="true" />
+          <input
+            type="search"
+            value={moveQuery}
+            onChange={(e: React.ChangeEvent<HTMLInputElement>) => onMoveQuery(e.target.value)}
+            placeholder="搜目标专项名"
+            aria-label="搜索目标专项"
+            data-testid="topic-more-move-search"
+          />
+          {moveQuery ? (
+            <button
+              type="button"
+              className="m-proj-search-x"
+              aria-label="清空搜索"
+              onClick={() => onMoveQuery('')}
+            >
+              <X aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      <div className="tm-list">
+        {tFlags.moveOut ? (
+          <button
+            type="button"
+            className="tm-item"
+            data-testid="topic-more-move-out"
+            onClick={() => {
+              moveTopicToProject(qc, t, null, undefined, proj);
+              onClose();
+            }}
+          >
+            <FolderOutput aria-hidden="true" />
+            <span className="tm-item-tx"><span>移出专项（转为独立话题）</span></span>
+          </button>
+        ) : null}
+        {filteredMoveTargets.map((targetProj: SnapshotProject) => (
+          <button
+            key={targetProj.key}
+            type="button"
+            className="tm-item"
+            data-testid="topic-more-move-in"
+            onClick={() => {
+              moveTopicToProject(qc, t, targetProj.key, targetProj.title, proj);
+              onClose();
+            }}
+          >
+            <FolderInput aria-hidden="true" />
+            <span className="tm-item-tx"><span>归入「{targetProj.title}」</span></span>
+          </button>
+        ))}
+        {moveQueryTrim && filteredMoveTargets.length === 0 ? (
+          <p className="m-move-empty">没有找到匹配的专项</p>
+        ) : null}
+      </div>
+    </div>
+  );
+};
+
 /** 网页上只能看的话题（退群或外部直答话题）：说明原因；若 ops 允许停止且正在执行，就地提供停止按钮 */
 const ReadOnlyBar: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
   const stopCtx = useReadonlyStop();
@@ -116,8 +262,11 @@ const ReadOnlyBar: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
 };
 
 /** 页头：桌面保留元信息、专项入口、抽屉钮与主按钮；手机瘦身为 3 槽（← ｜ T 号 + 单行标题 ｜ ⋯ 面板） */
-const TopicHead: React.FC<{
+const TopicHead = React.memo(function TopicHead({
+  t, proj, qKeys, workspace, turns, turnsReady, running, failed, lastStatus, drawerCount, progressOpen, onOpenDrawer, noteSupported, noteOpen, noteUnsentCount, noteFeishuLinked, onToggleNote, onInvite, browserControl, onOpenBrowser,
+}: {
   t: SnapshotTopic | undefined;
+  proj: SnapshotProject | undefined;
   qKeys: ReadonlySet<string>;
   workspace: string;
   turns: TurnView[];
@@ -136,12 +285,10 @@ const TopicHead: React.FC<{
   onInvite: () => void;
   browserControl?: BrowserControl | null;
   onOpenBrowser?: () => void;
-}> = ({ t, qKeys, workspace, turns, turnsReady, running, failed, lastStatus, drawerCount, progressOpen, onOpenDrawer, noteSupported, noteOpen, noteUnsentCount, noteFeishuLinked, onToggleNote, onInvite, browserControl, onOpenBrowser }) => {
+}) {
   const desktop: boolean = useIsDesktop();
   const nav = usePaneNavigate();
   const paneRoot = usePaneRootRef();
-  const qc = useQueryClient();
-  const { data: snap } = useSnapshot();
   const caps = useActionCaps();
   const pinTopic = usePinTopic();
   const snapLive: boolean = useSnapshotLive();
@@ -159,12 +306,22 @@ const TopicHead: React.FC<{
   const v43 = useV43TopicEntries(topicKey, !desktop);
   const ruleCount: number = useMemo(() => (Array.isArray(v43) ? briefOf(v43).total : 0), [v43]);
   const rounds: Round[] = useMemo(() => (moreOpen && !desktop ? groupRounds(turns, t?.round ?? 0).filter((r: Round) => !r.event) : []), [moreOpen, desktop, turns, t?.round]);
-  const proj: SnapshotProject | undefined = t?.project_key ? snap?.projects.find((p: SnapshotProject) => p.key === t.project_key) : undefined;
-  const projTopicTotal: number = useMemo(() => {
-    if (!proj || !snap) return 0;
-    const recent: number = snap.topics.filter((x: SnapshotTopic) => x.kind === 'topic' && x.project_key === proj.key).length;
-    return recent + (proj.older_topic_count ?? 0);
-  }, [proj, snap]);
+  // 仅手机端展开标题栏时显示同专项话题数：窄标量订阅，桌面端恒为 0 不受任何轮询影响
+  const projKeyForCount: string = !desktop && proj ? proj.key : '';
+  const projTopicTotal: number = useSnapshotSelect(
+    (snap: SnapshotResponse): number => {
+      if (!projKeyForCount) return 0;
+      let recent = 0;
+      for (const x of snap.topics) {
+        if (x.kind === 'topic' && x.project_key === projKeyForCount) recent += 1;
+      }
+      const curProj: SnapshotProject | undefined = projectMapOf(snap.projects).get(projKeyForCount);
+      return recent + (curProj?.older_topic_count ?? 0);
+    },
+    0,
+    Object.is,
+    [projKeyForCount],
+  );
   const topicAutonomy = useTopicAutonomySummary(t, proj);
   useEffect(() => {
     setMoreOpen(false);
@@ -175,8 +332,8 @@ const TopicHead: React.FC<{
     setMoveQuery('');
   }, [topicKey]);
   if (!t) return <Head title="话题" back="/" />;
-  // 共用操作判定（cv/actions.ts）：桌面与手机页头 ⋯ 保持同一套可见性与动作集合
-  const tFlags = topicActionFlags(t, caps, snap?.projects ?? []);
+  // 共用操作判定（cv/actions.ts）：桌面与手机页头 ⋯ 保持同一套可见性与动作集合（移动目标列表仅在移动子面板打开时懒订阅）
+  const tFlags = topicActionFlags(t, caps, EMPTY_PROJECTS);
   const pin = tFlags.pin ? <PinButton t={t} className="btn sm a-hpin" label={desktop} /> : null;
   const isPinnedNow: boolean = pinnedNow(t, overlayOps);
   // 停住的跟看板走，且轮次就绪后与 turns 单源对齐，不再被滞后快照拖回“在做”
@@ -326,10 +483,6 @@ const TopicHead: React.FC<{
     setMoveInMore(false);
     setMoveQuery('');
   };
-  const moveQueryTrim: string = moveQuery.trim().toLowerCase();
-  const filteredMoveTargets: SnapshotProject[] = moveQueryTrim
-    ? tFlags.moveTargets.filter((p: SnapshotProject) => p.title.toLowerCase().includes(moveQueryTrim))
-    : tFlags.moveTargets;
   const mobileBackFallback: string = t.project_key ? `/projects/${encodeURIComponent(t.project_key)}` : '/';
   return (
     <>
@@ -472,77 +625,19 @@ const TopicHead: React.FC<{
               </button>
               <TopicAutonomyInlinePanel topic={t} project={proj} onDone={closeMore} onNavigateSettings={closeMore} />
             </div>
-          ) : moveInMore && tFlags.move ? (
-            <div className="aut-sheet-sub m-move-sub" data-testid="topic-more-move-panel">
-              <button
-                type="button"
-                className="aut-sheet-back"
-                onClick={() => {
-                  setMoveInMore(false);
-                  setMoveQuery('');
-                }}
-              >
-                <ChevronLeft aria-hidden="true" />
-                <span>返回更多操作</span>
-              </button>
-              {tFlags.moveTargets.length >= 8 ? (
-                <div className="m-proj-search m-move-search">
-                  <Search aria-hidden="true" />
-                  <input
-                    type="search"
-                    value={moveQuery}
-                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => setMoveQuery(e.target.value)}
-                    placeholder="搜目标专项名"
-                    aria-label="搜索目标专项"
-                    data-testid="topic-more-move-search"
-                  />
-                  {moveQuery ? (
-                    <button
-                      type="button"
-                      className="m-proj-search-x"
-                      aria-label="清空搜索"
-                      onClick={() => setMoveQuery('')}
-                    >
-                      <X aria-hidden="true" />
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
-              <div className="tm-list">
-                {tFlags.moveOut ? (
-                  <button
-                    type="button"
-                    className="tm-item"
-                    data-testid="topic-more-move-out"
-                    onClick={() => {
-                      moveTopicToProject(qc, t, null);
-                      closeMore();
-                    }}
-                  >
-                    <FolderOutput aria-hidden="true" />
-                    <span className="tm-item-tx"><span>移出专项（转为独立话题）</span></span>
-                  </button>
-                ) : null}
-                {filteredMoveTargets.map((targetProj: SnapshotProject) => (
-                  <button
-                    key={targetProj.key}
-                    type="button"
-                    className="tm-item"
-                    data-testid="topic-more-move-in"
-                    onClick={() => {
-                      moveTopicToProject(qc, t, targetProj.key, targetProj.title);
-                      closeMore();
-                    }}
-                  >
-                    <FolderInput aria-hidden="true" />
-                    <span className="tm-item-tx"><span>归入「{targetProj.title}」</span></span>
-                  </button>
-                ))}
-                {moveQueryTrim && filteredMoveTargets.length === 0 ? (
-                  <p className="m-move-empty">没有找到匹配的专项</p>
-                ) : null}
-              </div>
-            </div>
+          ) : moveInMore ? (
+            <MobileTopicMovePanel
+              t={t}
+              proj={proj}
+              caps={caps}
+              moveQuery={moveQuery}
+              onMoveQuery={setMoveQuery}
+              onBack={() => {
+                setMoveInMore(false);
+                setMoveQuery('');
+              }}
+              onClose={closeMore}
+            />
           ) : (
           <>
           <div className="tm-meta">
@@ -662,20 +757,8 @@ const TopicHead: React.FC<{
                 <span className="tm-item-tx"><span>改名</span></span>
               </button>
             ) : null}
-            {tFlags.move && (tFlags.moveOut || tFlags.moveTargets.length > 0) ? (
-              <button
-                type="button"
-                className="tm-item"
-                data-testid="topic-more-move-open"
-                onClick={() => setMoveInMore(true)}
-              >
-                <FolderInput aria-hidden="true" />
-                <span className="tm-item-tx">
-                  <span>更换所属专项</span>
-                  <span className="tm-item-sub">{proj ? `当前：${proj.title}` : '当前：独立话题'}</span>
-                </span>
-                <ChevronRight className="tm-item-chev" aria-hidden="true" />
-              </button>
+            {moreOpen ? (
+              <MobileTopicMoveEntry t={t} proj={proj} caps={caps} onOpen={() => setMoveInMore(true)} />
             ) : null}
             {tFlags.copyLink ? (
               <button
@@ -800,7 +883,7 @@ const TopicHead: React.FC<{
       ) : null}
     </>
   );
-};
+});
 
 const TopicPage: React.FC = () => {
   const loc = usePaneLocation();
@@ -815,16 +898,35 @@ const TopicPage: React.FC = () => {
   // 768–1023 的电脑外壳没有右栏：进度和总览照手机放在对话最上面（T1253）
   const wide: boolean = useIsWide();
   const desktop: boolean = useIsDesktop();
-  const { data: snap } = useSnapshot();
+  // 仅订阅当前话题、所属专项与本话题是否有待答题切片，无关话题后台轮询零重渲染
+  const snapSlice: TopicSnapSlice = useSnapshotSelect(
+    (snap: SnapshotResponse): TopicSnapSlice => {
+      const hit: SnapshotTopic | undefined = key ? topicMapOf(snap.topics).get(key) : undefined;
+      const proj: SnapshotProject | undefined = hit?.project_key
+        ? projectMapOf(snap.projects).get(hit.project_key)
+        : undefined;
+      const openAsks = key ? openQuestionsByTopicOf(snap.questions).get(key) : undefined;
+      return {
+        snapReady: true,
+        hasSnapTopic: Boolean(hit),
+        topic: hit,
+        project: proj,
+        hasOpenAsk: Boolean(openAsks && openAsks.length > 0),
+      };
+    },
+    EMPTY_TOPIC_SLICE,
+    sameTopicSnapSlice,
+    [key],
+  );
   const snapLive: boolean = useSnapshotLive();
   const catalogRow = useCatalogRow(key);
-  const hasSnapTopic: boolean = Boolean(snap?.topics.some((x: SnapshotTopic) => x.key === key));
-  const knownOlderTopic: boolean = Boolean(snap && snapLive && !hasSnapTopic && catalogRow);
+  const hasSnapTopic: boolean = snapSlice.hasSnapTopic;
+  const knownOlderTopic: boolean = Boolean(snapSlice.snapReady && snapLive && !hasSnapTopic && catalogRow);
   const { data, isPlaceholderData, isLoading: turnsLoading, isError: turnsError } = useTurns(key, hasSnapTopic || (!fetchWanted(loc.search) && !knownOlderTopic));
   // “去回答”第 0 帧（T1081 三期）：进一个有题在等的话题时，先只画页头、问题卡（快照里的题，能直接点答）和输入框；
   // 对话、总览、配置栏、右栏下一帧（rAF + 低优先级）再补。只在进这个话题的那一下决定，停在页里时来了新题不再“先收起来”
   // 地址带 ?seq=、?turn=、?collab=（要定位到某一轮）时不先收起对话（T1120 F1：收起的那一帧定位找不到目标，放开后落到页底）
-  const asking: boolean = hasOpenAsk(snap?.questions, key);
+  const asking: boolean = snapSlice.hasOpenAsk;
   const holdNow: boolean = enterHold(asking, loc.search);
   // 桌面端进度与产物合入唯一右侧辅助栏（GlobalNoteRail）；手机端用 Base UI Sheet 展示
   const hasRailParam: boolean = new URLSearchParams(loc.search).has('rail');
@@ -875,12 +977,16 @@ const TopicPage: React.FC = () => {
   useEffect(() => {
     if (!paneActive) setDrawerOpen(false);
   }, [paneActive]);
-  const qKeys: Set<string> = useMemo(() => openQuestionKeys(snap), [snap]);
+  const qKeys: ReadonlySet<string> = useMemo(
+    () => (snapSlice.hasOpenAsk && key ? new Set<string>([key]) : EMPTY_KEY_SET),
+    [snapSlice.hasOpenAsk, key],
+  );
   // 精简快照里更早话题没有 config：退回轮次接口回的完整 topic.config（换配置栏照旧有东西画）
-  const t: SnapshotTopic | undefined = withTurnsConfig(snap?.topics.find((x: SnapshotTopic) => x.key === key), data?.topic);
-  const topicProject: SnapshotProject | undefined = t?.project_key
-    ? snap?.projects.find((p: SnapshotProject) => p.key === t.project_key)
-    : undefined;
+  const t: SnapshotTopic | undefined = useMemo(
+    () => withTurnsConfig(snapSlice.topic, data?.topic),
+    [snapSlice.topic, data?.topic],
+  );
+  const topicProject: SnapshotProject | undefined = snapSlice.project;
   const noteScope = useNoteScopeForTopic(key, Boolean(topicProject));
   const activeNoteKey: string = noteScope === 'project' && topicProject ? topicProject.key : key;
   const activeNoteEntry = useNoteEntry(noteScope, activeNoteKey);
@@ -896,7 +1002,7 @@ const TopicPage: React.FC = () => {
   const missingTopic: boolean = shouldTreatTopicMissing({
     pathname: loc.pathname,
     hasTopic: Boolean(t),
-    snapReady: Boolean(snap),
+    snapReady: snapSlice.snapReady,
     snapLive,
     fetchWanted: fetchWanted(loc.search),
     turnsLoading,
@@ -1095,7 +1201,7 @@ const TopicPage: React.FC = () => {
     );
   }
   // 线上快照已落地但不含该话题、仍在核验轮次接口的极短过渡帧：只画页头，避免空输入框一闪而过
-  if (!t && !data?.topic && snap && snapLive && turnsLoading) {
+  if (!t && !data?.topic && snapSlice.snapReady && snapLive && turnsLoading) {
     return (
       <div className="a-topic">
         <div className="a-center">
@@ -1110,6 +1216,7 @@ const TopicPage: React.FC = () => {
         {t && fetchWanted(loc.search) ? <ArchiveFetch topicKey={key} here /> : null}
         <TopicHead
           t={t}
+          proj={topicProject}
           qKeys={qKeys}
           workspace={workspace}
           turns={turns}

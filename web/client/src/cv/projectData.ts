@@ -42,19 +42,36 @@ export interface Asks {
   proposals: TidyProposal[];
 }
 
-export function asks(snap: Pick<SnapshotResponse, 'topics' | 'projects' | 'questions'>, now: number, tidy?: Pick<TidyData, 'proposals'> | null): Asks {
-  const qKeys: Set<string> = openQuestionKeys(snap);
-  // v61：群里同事开的话题不算（同事的题同事答），用户自己在群里开的照常算；统一经 topicSelectors 读态
-  const viewOf = (t: SnapshotTopic) => selectTopicView(t, { qKeys, now });
-  const waits = (t: SnapshotTopic): boolean => viewOf(t).waiting && !byMember(t);
-  const topics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic' && !byMember(t));
-  return {
-    waiting: snap.topics.filter(waits).sort(byAsked),
-    stopped: topics.filter((t: SnapshotTopic) => !waits(t) && viewOf(t).stopped).sort(byRecent),
-    stuck: topics.filter((t: SnapshotTopic) => !waits(t) && viewOf(t).stuck).sort(byNumberDesc),
-    projects: snap.projects.filter(isHalted).sort((a: SnapshotProject, b: SnapshotProject) => b.updated_at - a.updated_at || a.key.localeCompare(b.key)),
-    proposals: (tidy?.proposals ?? []).filter((p: TidyProposal) => isOpenProposal(p)),
-  };
+export function asks(
+  snap: Pick<SnapshotResponse, 'topics' | 'projects' | 'questions'>,
+  now: number,
+  tidy?: Pick<TidyData, 'proposals'> | null,
+  precomputedQKeys: ReadonlySet<string> | undefined = undefined,
+): Asks {
+  const qKeys: ReadonlySet<string> = precomputedQKeys ?? openQuestionKeys(snap);
+  const viewOpts: TopicSelectOptions = { qKeys, now };
+  const waiting: SnapshotTopic[] = [];
+  const stopped: SnapshotTopic[] = [];
+  const stuck: SnapshotTopic[] = [];
+  // 单遍预计算每条话题一次视图，避免 waiting / stopped / stuck 重复调 selectTopicView 3–5 遍
+  for (const t of snap.topics) {
+    if (byMember(t)) continue;
+    const v = selectTopicView(t, viewOpts);
+    if (v.waiting) {
+      waiting.push(t);
+    } else if (t.kind === 'topic') {
+      if (v.stopped) stopped.push(t);
+      else if (v.stuck) stuck.push(t);
+    }
+  }
+  waiting.sort(byAsked);
+  stopped.sort(byRecent);
+  stuck.sort(byNumberDesc);
+  const projects: SnapshotProject[] = snap.projects
+    .filter(isHalted)
+    .sort((a: SnapshotProject, b: SnapshotProject) => b.updated_at - a.updated_at || a.key.localeCompare(b.key));
+  const proposals: TidyProposal[] = (tidy?.proposals ?? []).filter((p: TidyProposal) => isOpenProposal(p));
+  return { waiting, stopped, stuck, projects, proposals };
 }
 
 /** 各状态几件（covey board_read Asks.counts）：护栏停住的专项和停住的话题一起算停住了，整理专项的建议和题一起算等你。

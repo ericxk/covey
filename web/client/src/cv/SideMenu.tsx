@@ -4,7 +4,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalSto
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ExternalLink, Filter, FolderInput, FolderOutput, Link2, Pen, Pin, Plus, RotateCw, Smile } from 'lucide-react';
+import { ExternalLink, Filter, FolderInput, FolderOutput, Link2, Pen, Pin, Plus, RotateCw, Search, Smile, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { isPinned } from '@client/src/data/topicPins';
@@ -189,25 +189,30 @@ export function onButlerMenu(
   });
 }
 
-/** 菜单本身：固定在鼠标处（贴边时往里收），点别处、Esc、滚动、换页都收起 */
+/** 菜单本身：关闭态零快照订阅，仅在打开时挂载内容并订阅当前专项列表 */
 export const SideMenu: React.FC = () => {
   const m: Menu | null = useSyncExternalStore(subscribe, () => menu);
+  const loc = useLocation();
+  useEffect(() => {
+    closeMenu();
+  }, [loc.pathname]);
+  if (!m) return null;
+  return <SideMenuBody m={m} />;
+};
+
+const SideMenuBody: React.FC<{ m: Menu }> = ({ m }) => {
   const qc = useQueryClient();
   const nav = useNavigate();
-  const loc = useLocation();
   const { data: snap } = useSnapshot();
   const caps = useActionCaps();
   const pin = usePinTopic();
   const box = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const [moveQuery, setMoveQuery] = useState<string>('');
   useEffect(() => {
-    closeMenu();
-  }, [loc.pathname]);
+    setMoveQuery('');
+  }, [m]);
   useLayoutEffect(() => {
-    if (!m) {
-      setPos(null);
-      return undefined;
-    }
     const fit = (): void => {
       const w: number = box.current?.offsetWidth || (m.kind === 'topic' ? 224 : 200);
       const h: number = box.current?.offsetHeight || 200;
@@ -218,25 +223,30 @@ export const SideMenu: React.FC = () => {
     fit();
     const raf: number = window.requestAnimationFrame(fit);
     return () => window.cancelAnimationFrame(raf);
-  }, [m]);
+  }, [m, moveQuery]);
   useEffect(() => {
-    if (!m) return undefined;
+    const insideMenu = (e: Event): boolean => Boolean(box.current && e.target instanceof Node && box.current.contains(e.target));
     const away = (e: Event): void => {
-      if (box.current && e.target instanceof Node && box.current.contains(e.target)) return;
+      if (insideMenu(e)) return;
       if (m.trigger && e.target instanceof Node && m.trigger.contains(e.target)) return;
       closeMenu();
     };
     const key = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') closeMenu();
     };
-    // 打开前那一下的滚动（右键前把行滚进视野）事件会晚一帧才到：刚打开的 SETTLE_MS 里不因滚动收起；滚轮随时收起
+    // 打开前那一下的滚动（右键前把行滚进视野）事件会晚一帧才到：刚打开的 SETTLE_MS 里不因滚动收起；菜单内滚动不收起
     const opened: number = performance.now();
-    const scrolled = (): void => {
+    const scrolled = (e: Event): void => {
+      if (insideMenu(e)) return;
       if (performance.now() - opened > SETTLE_MS) closeMenu();
+    };
+    const wheeled = (e: Event): void => {
+      if (insideMenu(e)) return;
+      closeMenu();
     };
     document.addEventListener('mousedown', away, true);
     document.addEventListener('scroll', scrolled, true);
-    document.addEventListener('wheel', closeMenu, { capture: true, passive: true });
+    document.addEventListener('wheel', wheeled, { capture: true, passive: true });
     window.addEventListener('blur', closeMenu);
     window.addEventListener('resize', closeMenu);
     document.addEventListener('keydown', key);
@@ -244,13 +254,12 @@ export const SideMenu: React.FC = () => {
     return () => {
       document.removeEventListener('mousedown', away, true);
       document.removeEventListener('scroll', scrolled, true);
-      document.removeEventListener('wheel', closeMenu, true);
+      document.removeEventListener('wheel', wheeled, true);
       window.removeEventListener('blur', closeMenu);
       window.removeEventListener('resize', closeMenu);
       document.removeEventListener('keydown', key);
     };
   }, [m]);
-  if (!m) return null;
   const act = (f: () => void) => (): void => {
     closeMenu();
     f();
@@ -371,6 +380,10 @@ export const SideMenu: React.FC = () => {
   }
   const pinned: boolean = isPinned(m.t);
   const tFlags = topicActionFlags(m.t, caps, snap?.projects ?? []);
+  const moveQueryTrim: string = moveQuery.trim().toLowerCase();
+  const filteredMoveTargets: SnapshotProject[] = moveQueryTrim
+    ? tFlags.moveTargets.filter((p: SnapshotProject) => p.title.toLowerCase().includes(moveQueryTrim))
+    : tFlags.moveTargets;
   const rerun = selectTopicView(m.t).stopped ? quickRerunAction(m.t) : null;
   const W = 224;
   const left: number = pos?.left ?? Math.max(8, Math.min(m.x, window.innerWidth - W - 8));
@@ -414,17 +427,53 @@ export const SideMenu: React.FC = () => {
               <b><FolderOutput aria-hidden="true" />移出专项</b>
             </button>
           ) : null}
-          {tFlags.moveTargets.map((p: SnapshotProject) => (
-            <button
-              key={p.key}
-              type="button"
-              role="menuitem"
-              className="pj-mi"
-              onClick={act(() => moveTopicToProject(qc, m.t, p.key, p.title))}
-            >
-              <b><FolderInput aria-hidden="true" /><span className="tp-ctx-trunc">归入「{p.title}」</span></b>
-            </button>
-          ))}
+          {tFlags.moveTargets.length >= 8 ? (
+            <div className="tp-ctx-search">
+              <Search aria-hidden="true" />
+              <input
+                type="search"
+                value={moveQuery}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setMoveQuery(e.target.value)}
+                onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+                  if (e.key === 'Escape' && moveQuery) {
+                    e.stopPropagation();
+                    setMoveQuery('');
+                  }
+                }}
+                placeholder="搜目标专项"
+                aria-label="搜索目标专项"
+                data-testid="side-menu-move-search"
+              />
+              {moveQuery ? (
+                <button
+                  type="button"
+                  className="tp-ctx-search-x"
+                  aria-label="清空搜索"
+                  onClick={() => setMoveQuery('')}
+                >
+                  <X aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          {tFlags.moveTargets.length > 0 ? (
+            <div className="tp-ctx-targets" data-testid="side-menu-move-targets">
+              {filteredMoveTargets.map((p: SnapshotProject) => (
+                <button
+                  key={p.key}
+                  type="button"
+                  role="menuitem"
+                  className="pj-mi"
+                  onClick={act(() => moveTopicToProject(qc, m.t, p.key, p.title))}
+                >
+                  <b><FolderInput aria-hidden="true" /><span className="tp-ctx-trunc">归入「{p.title}」</span></b>
+                </button>
+              ))}
+              {moveQueryTrim && filteredMoveTargets.length === 0 ? (
+                <div className="tp-ctx-empty">没有找到匹配的专项</div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       ) : null}
       {m.href ? (

@@ -94,7 +94,7 @@ function createMentionLocalStore(): MentionLocalStore {
 const MentionRouteTop = React.memo(function MentionRouteTop({
   store,
   canPick,
-  cands,
+  getCands,
   plan,
   quote,
   info,
@@ -106,7 +106,7 @@ const MentionRouteTop = React.memo(function MentionRouteTop({
 }: {
   store: MentionLocalStore;
   canPick: boolean;
-  cands: Candidate[];
+  getCands: () => Candidate[];
   plan: Plan;
   quote: QuoteRef | null;
   info: (key: string) => MentionInfo;
@@ -118,8 +118,8 @@ const MentionRouteTop = React.memo(function MentionRouteTop({
 }) {
   const local: MentionLocalState = useSyncExternalStore(store.subscribe, store.getState, store.getState);
   const found: Candidate[] | null = useMemo(
-    () => (canPick ? matchMentionCandidates(cands, local.trigger, 40) : null),
-    [canPick, cands, local.trigger],
+    () => (canPick && local.trigger ? matchMentionCandidates(getCands(), local.trigger, 40) : null),
+    [canPick, getCands, local.trigger],
   );
   useEffect(() => {
     if (part === 'meta' || !canPick || !local.trigger) return undefined;
@@ -153,7 +153,7 @@ const MentionRouteTop = React.memo(function MentionRouteTop({
  * 对话底部输入框的点名、汇总方和引用：大厅和话题页能点名的那一套，
  * 交给谁照 route 算；选中回答里的一段浮出“引用这段”；@ 联想态下沉到 MentionRouteTop，打字选人不重绘外层对话。
  */
-export function useConvRoute({ room, topicKey, mode, butler, topic, answering, onRequestComposer, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId, paneActive = true, fold }: {
+export function useConvRoute({ room, topicKey, mode, butler, topic, answering, onRequestComposer, snap, getSnap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId, paneActive = true, fold }: {
   room: { scope?: RoomScopeKind; lead?: { key: string; project: string } } | undefined;
   topicKey: string;
   mode: 'topic' | 'chat';
@@ -164,6 +164,8 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, o
   /** 底栏处于问题卡退让态时，先自动切到「先聊别的」展开底栏再执行动作 */
   onRequestComposer?: (run: () => void) => void;
   snap: SnapshotResponse | undefined;
+  /** 单话题窄订阅态按需读取最新快照（不订阅全量快照变化） */
+  getSnap?: () => SnapshotResponse | undefined;
   butlerKey: string | null;
   collabs: CollabView[];
   collabMap: Map<string, CollabView>;
@@ -214,6 +216,7 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, o
   /** 窗格具备点名能力（用于顶栏「成员」在退让态先自动切到「先聊别的」再插入） */
   const canMentionInPane: boolean = canPick || (!room && mode === 'topic' && !butler && topic?.kind === 'topic' && !isOutsideTopic(topic));
   const here: string | null = room ? null : topicKey;
+  const readSnap = (): SnapshotResponse | undefined => snap ?? getSnap?.();
   // 全部动态中若正文未手动 @ 成员且未挂引用，则按底栏当前选中的快捷目标对象构造路由计划
   const buildPlanInput = (
     bodyPicks: string[],
@@ -224,7 +227,8 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, o
     const resolvedPicks: string[] = isActivity && !bodyPicks.length && !q && actTarget && actTarget !== butlerKey
       ? [actTarget]
       : bodyPicks;
-    return boxInput({ room, topicKey, canPick, picks: resolvedPicks, integrator }, { quote: q, snap, butler: butlerKey, collabs });
+    const planSnap: SnapshotResponse | undefined = resolvedPicks.length || q ? readSnap() : snap;
+    return boxInput({ room, topicKey, canPick, picks: resolvedPicks, integrator }, { quote: q, snap: planSnap, butler: butlerKey, collabs });
   };
   const planInput: PlanInput = buildPlanInput(picks, chosen, quote, effectiveActivityTarget);
   const planRef = useRef<PlanInput>(planInput);
@@ -234,14 +238,20 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, o
     ? resolvePureButlerPlan(rawPlan, planInput)
     : { plan: rawPlan, relayViaButler: false };
   const sayPlan: Plan = pureButlerResolved.plan;
-  const cands: Candidate[] = useMemo(() => (canPick ? candidates(snap, here ? [here] : []) : []), [canPick, snap, here]);
-  const candsRef = useRef<Candidate[]>(cands);
-  candsRef.current = cands;
+  const candsMemo: Candidate[] = useMemo(() => (canPick && snap ? candidates(snap, here ? [here] : []) : []), [canPick, snap, here]);
+  const getCands = useCallback((): Candidate[] => {
+    if (!canPick) return [];
+    if (snap) return candsMemo;
+    const latest: SnapshotResponse | undefined = getSnap?.();
+    return latest ? candidates(latest, here ? [here] : []) : [];
+  }, [canPick, snap, candsMemo, getSnap, here]);
+  const getCandsRef = useRef<() => Candidate[]>(getCands);
+  getCandsRef.current = getCands;
   useEffect(() => {
     if (!canPick || !paneActive) mentionStore.setTrigger(null);
   }, [canPick, paneActive, topicKey, mentionStore]);
   /** 胶囊和头像条上一位的样子（认不得的 key 不给，胶囊用自己存的名字） */
-  const infoOf = (k: string): MentionInfo => mentionInfo(k, snap, butlerKey);
+  const infoOf = (k: string): MentionInfo => mentionInfo(k, readSnap(), butlerKey);
   // 正文变了：仅同步正文里的真实 @ 胶囊，绝不把全部动态底栏选中的目标对象误清掉（防 RichText 回车 flush 同帧回落纯管家）
   const onText = (v: string): void => {
     if (!canPick) return;
@@ -285,7 +295,7 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, o
     ).activeBody;
     putQuote({
       key: t.key, topic_key: t.topic_key, ...(t.orig_seq ? { seq: t.orig_seq } : {}), ...(c ? { collab: c } : {}),
-      who: speaker(t, snap, butlerKey).name, text: quoteText(quotedBody),
+      who: speaker(t, readSnap(), butlerKey).name, text: quoteText(quotedBody),
     });
   };
   // 选中一位：把“@查询词”换成胶囊（插入、名单由 onText 跟着算）
@@ -327,11 +337,14 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, o
   }, paneId) : undefined), [canMentionInPane, paneActive, paneId, answering]);
   // 胶囊要的环境：每位的样子、汇总方（带“汇总”角标）、点胶囊的菜单
   const mentionKeys: string[] = picks;
-  const infoMap = useMemo(
-    () => new Map<string, MentionInfo>(mentionKeys.filter((k: string) => knownKey(k, snap, butlerKey)).map((k: string) => [k, mentionInfo(k, snap, butlerKey)])),
+  const infoMap = useMemo(() => {
+    if (!mentionKeys.length) return new Map<string, MentionInfo>();
+    const curSnap: SnapshotResponse | undefined = readSnap();
+    return new Map<string, MentionInfo>(
+      mentionKeys.filter((k: string) => knownKey(k, curSnap, butlerKey)).map((k: string) => [k, mentionInfo(k, curSnap, butlerKey)]),
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [mentionKeys.join('\u0000'), snap, butlerKey],
-  );
+  }, [mentionKeys.join('\u0000'), snap, butlerKey]);
   const summarizer: string | null = sayPlan.chip === 'collab' ? sayPlan.owner : null;
   const canSet: boolean = sayPlan.chip === 'collab' || sayPlan.chip === 'router';
   const setIntegrator = useCallback((k: string): void => setChosen(k), []);
@@ -358,7 +371,8 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, o
       return false;
     }
     // 认定了对谁说（负责人对话、话题页），算出来却交给别人：拦下不发，不把话悄悄交给管家（T1122）
-    const stray: string = strayed(fixedTo({ room, topicKey }), curPlan, snap, butlerKey);
+    const curSnap: SnapshotResponse | undefined = readSnap();
+    const stray: string = strayed(fixedTo({ room, topicKey }), curPlan, curSnap, butlerKey);
     if (stray) {
       toast.error(stray);
       return false;
@@ -379,7 +393,7 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, o
     // v83：全部动态发话显式带上 target_room 与 from_activity，纯管家与负责人对话带上对应 target_room，确保服务端精确归属分房
     const resolvedTargetRoom: string | undefined = relayViaButler
       ? 'butler'
-      : targetRoomForTopic(target, butlerKey, snap);
+      : targetRoomForTopic(target, butlerKey, curSnap);
     if (resolvedTargetRoom && (isActivity || isPureButler || room?.lead)) {
       payload.target_room = resolvedTargetRoom;
     }
@@ -433,7 +447,7 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, o
   };
   const pickerKeys = (e: KeyLike): boolean => {
     const local: MentionLocalState = mentionStore.getState();
-    const found: Candidate[] | null = canPick ? matchMentionCandidates(candsRef.current, local.trigger, 40) : null;
+    const found: Candidate[] | null = canPick && local.trigger ? matchMentionCandidates(getCandsRef.current(), local.trigger, 40) : null;
     if (!found) return false;
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -475,7 +489,7 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, o
         <MentionRouteTop
           store={mentionStore}
           canPick={canPick}
-          cands={cands}
+          getCands={getCands}
           plan={sayPlan}
           quote={quote}
           info={infoOf}
@@ -493,7 +507,7 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, o
         <MentionRouteTop
           store={mentionStore}
           canPick={canPick}
-          cands={cands}
+          getCands={getCands}
           plan={sayPlan}
           quote={quote}
           info={infoOf}
@@ -509,7 +523,7 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, o
       <MentionRouteTop
         store={mentionStore}
         canPick={canPick}
-        cands={cands}
+        getCands={getCands}
         plan={sayPlan}
         quote={quote}
         info={infoOf}

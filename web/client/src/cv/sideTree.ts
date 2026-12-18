@@ -15,7 +15,6 @@ import {
   sortHotTopics,
 } from './sideGroupTopics';
 import {
-  compareTopicsByRecent,
   isLeadTopic,
   isOrdinaryTopic,
   openQuestionKeys,
@@ -24,7 +23,100 @@ import {
   selectRunningTopics,
   selectTopicSteadyAt,
   selectTopicView,
+  sortTopicsByRecent,
 } from './topicSelectors';
+
+const EMPTY_STRING_SET = new Set<string>();
+
+function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const k of a) if (!b.has(k)) return false;
+  return true;
+}
+
+function reuseStringSet(next: Set<string>, prev: Set<string> | undefined): Set<string> {
+  if (prev && sameStringSet(next, prev)) return prev;
+  if (next.size === 0) return EMPTY_STRING_SET;
+  return next;
+}
+
+function sameRefArray<T>(a: readonly T[], b: readonly T[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function reuseRefArray<T>(next: T[], prev: T[] | undefined): T[] {
+  return prev && sameRefArray(next, prev) ? prev : next;
+}
+
+function sameSideProject(a: SideProject, b: SideProject): boolean {
+  return (
+    a.p === b.p
+    && a.lead === b.lead
+    && a.leadWaiting === b.leadWaiting
+    && a.leadRunning === b.leadRunning
+    && a.leadLive === b.leadLive
+    && a.waiting === b.waiting
+    && a.stopped === b.stopped
+    && a.stuck === b.stuck
+    && a.running === b.running
+    && a.last === b.last
+    && a.steady === b.steady
+    && sameRefArray(a.topics, b.topics)
+  );
+}
+
+function sameSideGroup(a: SideGroup, b: SideGroup): boolean {
+  return (
+    a.key === b.key
+    && a.name === b.name
+    && a.left === b.left
+    && a.waiting === b.waiting
+    && a.stopped === b.stopped
+    && a.running === b.running
+    && a.steady === b.steady
+    && sameRefArray(a.topics, b.topics)
+  );
+}
+
+export interface SideTreeBase {
+  topics: SnapshotTopic[];
+  topicByKey: Map<string, SnapshotTopic>;
+  qKeys: Set<string>;
+  logoChars: number;
+  a: Asks;
+  act: number;
+  stoppedKeys: Set<string>;
+  running: number;
+  groups: SideProject[];
+  live: SideProject[];
+  old: SideProject[];
+  loose: SnapshotTopic[];
+  pins: SnapshotTopic[];
+}
+
+export interface SideTreeView extends SideTreeBase {
+  retiredStoppedKeys: Set<string>;
+  alertStoppedKeys: Set<string>;
+  hot: (t: SnapshotTopic) => boolean;
+  looseMain: SnapshotTopic[];
+  looseUnnumbered: SnapshotTopic[];
+  looseHot: SnapshotTopic[];
+  looseHotKeys: Set<string>;
+  looseWaiting: number;
+  looseStopped: number;
+  looseStuck: number;
+  looseRunning: number;
+  chats: SideGroup[];
+}
+
+let lastBaseRef: SideTreeBase | null = null;
+let lastProjectsByKey = new Map<string, SideProject>();
+let lastRetireRef: SideTreeView | null = null;
+let lastChatsByKey = new Map<string, SideGroup>();
 
 /** 安静的专项：没有等你、停住、在做的话题，且三天没动静（或已经做完、收起、手动停止） */
 export const QUIET_DAYS = 3;
@@ -60,7 +152,7 @@ export function splitSideProjects(groups: SideProject[], now: number): { live: S
 }
 
 /** 侧栏与手机树形视图的全部分组和计数（纯计算）：单遍 O(T) 分桶，消除按专项重复扫全表 */
-export function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof asks>[2], snapLive = true) {
+export function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof asks>[2], snapLive = true): SideTreeBase {
   const ids = new Set<string>(data.projects.map((p: SnapshotProject) => p.key));
   const byProject = new Map<string, SnapshotTopic[]>();
   const leadByKey = new Map<string, SnapshotTopic>();
@@ -95,21 +187,30 @@ export function sideView(data: SnapshotResponse, now: number, tidy: Parameters<t
       looseRaw.push(t);
     }
   }
-  const qKeys: Set<string> = openQuestionKeys(data);
-  const found: Asks = asks(data, now, tidy);
+  const qKeys: Set<string> = reuseStringSet(openQuestionKeys(data), lastBaseRef?.qKeys);
+  const found: Asks = asks(data, now, tidy, qKeys);
   const a: Asks = snapLive ? found : { ...found, stuck: [] };
-  const act: number = askSum(askCounts(a));
-  const stoppedKeys: Set<string> = stoppedSet(a);
+  const stableAsks: Asks = lastBaseRef
+    ? {
+        waiting: reuseRefArray(a.waiting, lastBaseRef.a.waiting),
+        stopped: reuseRefArray(a.stopped, lastBaseRef.a.stopped),
+        stuck: reuseRefArray(a.stuck, lastBaseRef.a.stuck),
+        projects: reuseRefArray(a.projects, lastBaseRef.a.projects),
+        proposals: reuseRefArray(a.proposals, lastBaseRef.a.proposals),
+      }
+    : a;
+  const act: number = askSum(askCounts(stableAsks));
+  const stoppedKeys: Set<string> = reuseStringSet(stoppedSet(stableAsks), lastBaseRef?.stoppedKeys);
   const running: number = selectRunningTopics(data, { qKeys, now, live: snapLive }).length;
   const viewOpts = { qKeys, stoppedKeys, now, live: snapLive };
-  const groups: SideProject[] = data.projects.map((p: SnapshotProject): SideProject => {
-    const own: SnapshotTopic[] = (byProject.get(p.key) ?? [])
-      .sort((x: SnapshotTopic, y: SnapshotTopic) => compareTopicsByRecent(x, y, viewOpts));
+  const nextProjectsByKey = new Map<string, SideProject>();
+  const rawGroups: SideProject[] = data.projects.map((p: SnapshotProject): SideProject => {
+    const own: SnapshotTopic[] = sortTopicsByRecent(byProject.get(p.key) ?? [], viewOpts);
     const lead: SnapshotTopic | undefined = (p.lead_topic_key ? leadByKey.get(p.lead_topic_key) : undefined) ?? leadByProject.get(p.key);
     const counts = projectGroupCounts(own, lead, stoppedKeys, qKeys, snapLive);
     let last: number = Math.max(p.updated_at, lead ? lead.updated_at : 0);
     for (const t of own) if (t.updated_at > last) last = t.updated_at;
-    return {
+    const cand: SideProject = {
       p,
       topics: own,
       lead,
@@ -117,17 +218,36 @@ export function sideView(data: SnapshotResponse, now: number, tidy: Parameters<t
       last,
       steady: selectProjectSteadyAt(p, lead, own, viewOpts),
     };
+    const prevProj: SideProject | undefined = lastProjectsByKey.get(p.key);
+    const stable: SideProject = prevProj && sameSideProject(prevProj, cand) ? prevProj : cand;
+    nextProjectsByKey.set(p.key, stable);
+    return stable;
   });
-  const { live, old } = splitSideProjects(groups, now);
-  const loose: SnapshotTopic[] = looseRaw
-    .sort((x: SnapshotTopic, y: SnapshotTopic) => compareTopicsByRecent(x, y, viewOpts));
-  const pins: SnapshotTopic[] = pinnedTopics(topics);
-  return {
-    topics, topicByKey, qKeys, logoChars, a, act, stoppedKeys, running, groups, live, old, loose, pins,
+  lastProjectsByKey = nextProjectsByKey;
+  const groups: SideProject[] = reuseRefArray(rawGroups, lastBaseRef?.groups);
+  const split = splitSideProjects(groups, now);
+  const live: SideProject[] = reuseRefArray(split.live, lastBaseRef?.live);
+  const old: SideProject[] = reuseRefArray(split.old, lastBaseRef?.old);
+  const loose: SnapshotTopic[] = reuseRefArray(sortTopicsByRecent(looseRaw, viewOpts), lastBaseRef?.loose);
+  const pins: SnapshotTopic[] = reuseRefArray(pinnedTopics(topics), lastBaseRef?.pins);
+  const out: SideTreeBase = {
+    topics: reuseRefArray(topics, lastBaseRef?.topics),
+    topicByKey,
+    qKeys,
+    logoChars,
+    a: stableAsks,
+    act,
+    stoppedKeys,
+    running,
+    groups,
+    live,
+    old,
+    loose,
+    pins,
   };
+  lastBaseRef = out;
+  return out;
 }
-
-export type SideTreeBase = ReturnType<typeof sideView>;
 
 /** 轻量叠加上本机已看/同专项接管失败话题静默退场，避免点开失败话题触发整份快照 sideView 重算 */
 export function applySideStoppedRetire(
@@ -135,12 +255,17 @@ export function applySideStoppedRetire(
   now: number,
   snapLive: boolean,
   stoppedSeen: Readonly<Record<string, string>>,
-) {
+): SideTreeView {
   const { topics, qKeys, stoppedKeys, groups: rawGroups, loose } = base;
-  const retiredStoppedKeys: Set<string> = resolveRetiredStoppedKeys(topics, stoppedKeys, stoppedSeen, { qKeys, live: snapLive });
-  const alertStoppedKeys: Set<string> = activeStoppedKeys(stoppedKeys, retiredStoppedKeys);
+  const retiredStoppedKeys: Set<string> = reuseStringSet(
+    resolveRetiredStoppedKeys(topics, stoppedKeys, stoppedSeen, { qKeys, live: snapLive }),
+    lastRetireRef?.retiredStoppedKeys,
+  );
+  const alertStoppedKeys: Set<string> = retiredStoppedKeys.size === 0
+    ? stoppedKeys
+    : reuseStringSet(activeStoppedKeys(stoppedKeys, retiredStoppedKeys), lastRetireRef?.alertStoppedKeys);
   const viewOpts = { qKeys, stoppedKeys: alertStoppedKeys, now, live: snapLive };
-  const groups: SideProject[] = retiredStoppedKeys.size === 0
+  const rawGroupsNext: SideProject[] = retiredStoppedKeys.size === 0
     ? rawGroups
     : rawGroups.map((g: SideProject): SideProject => {
         const retired = retireProjectGroupCounts(
@@ -160,42 +285,74 @@ export function applySideStoppedRetire(
         );
         return retired.stopped === g.stopped ? g : { ...g, stopped: retired.stopped };
       });
-  const { live, old } = retiredStoppedKeys.size === 0
+  const groups: SideProject[] = reuseRefArray(rawGroupsNext, lastRetireRef?.groups);
+  const splitNext = retiredStoppedKeys.size === 0
     ? { live: base.live, old: base.old }
     : splitSideProjects(groups, now);
+  const live: SideProject[] = reuseRefArray(splitNext.live, lastRetireRef?.live);
+  const old: SideProject[] = reuseRefArray(splitNext.old, lastRetireRef?.old);
   const hot = (t: SnapshotTopic): boolean => isLiveTopic(t, alertStoppedKeys, qKeys, snapLive, retiredStoppedKeys);
-  const chats: SideGroup[] = sideGroups(
+  const rawChats: SideGroup[] = sideGroups(
     topics,
     (t: SnapshotTopic) => selectTopicView(t, { qKeys, live: snapLive }).waiting,
     (t: SnapshotTopic) => alertStoppedKeys.has(t.key),
     (t: SnapshotTopic) => selectTopicView(t, { qKeys, live: snapLive }).doing,
     (t: SnapshotTopic) => selectTopicSteadyAt(t, viewOpts),
   );
-  const looseWaitingKeys = new Set<string>(
-    loose.filter((t: SnapshotTopic) => selectTopicView(t, { qKeys, live: snapLive }).waiting).map((t: SnapshotTopic) => t.key),
+  const nextChatsByKey = new Map<string, SideGroup>();
+  const stabilizedChats: SideGroup[] = rawChats.map((g: SideGroup): SideGroup => {
+    const prev: SideGroup | undefined = lastChatsByKey.get(g.key);
+    const stable: SideGroup = prev && sameSideGroup(prev, g) ? prev : g;
+    nextChatsByKey.set(g.key, stable);
+    return stable;
+  });
+  lastChatsByKey = nextChatsByKey;
+  const chats: SideGroup[] = reuseRefArray(stabilizedChats, lastRetireRef?.chats);
+
+  // 单遍扫描 loose，消除 6 遍重复 filter + selectTopicView
+  const looseWaitingKeys = new Set<string>();
+  const looseHotRaw: SnapshotTopic[] = [];
+  const looseMainRaw: SnapshotTopic[] = [];
+  const looseUnnumberedRaw: SnapshotTopic[] = [];
+  let looseStopped = 0;
+  let looseStuck = 0;
+  let looseRunning = 0;
+  for (const t of loose) {
+    const v = selectTopicView(t, { qKeys, stoppedKeys: alertStoppedKeys, live: snapLive });
+    if (v.waiting) looseWaitingKeys.add(t.key);
+    else if (alertStoppedKeys.has(t.key)) looseStopped += 1;
+    else if (v.stuck && !v.stopped) looseStuck += 1;
+    else if (v.doing && !v.stopped) looseRunning += 1;
+    const isHot: boolean = !(retiredStoppedKeys.has(t.key) && !qKeys.has(t.key) && v.stopped && !v.waiting && !v.doing && !v.stuck && !v.unreadResult)
+      && v.live;
+    if (isHot) {
+      looseHotRaw.push(t);
+      looseMainRaw.push(t);
+    } else if (t.number) {
+      looseMainRaw.push(t);
+    } else {
+      looseUnnumberedRaw.push(t);
+    }
+  }
+  const looseHot: SnapshotTopic[] = reuseRefArray(
+    sortHotTopics(looseHotRaw, looseWaitingKeys, alertStoppedKeys),
+    lastRetireRef?.looseHot,
   );
-  const looseHot: SnapshotTopic[] = sortHotTopics(loose.filter(hot), looseWaitingKeys, alertStoppedKeys);
-  const looseHotKeys = new Set<string>(looseHot.map((t: SnapshotTopic) => t.key));
+  const looseHotKeys: Set<string> = reuseStringSet(
+    new Set<string>(looseHot.map((t: SnapshotTopic) => t.key)),
+    lastRetireRef?.looseHotKeys,
+  );
   const looseWaiting: number = looseWaitingKeys.size;
-  const looseStopped: number = loose.filter((t: SnapshotTopic) => alertStoppedKeys.has(t.key) && !looseWaitingKeys.has(t.key)).length;
-  const looseStuck: number = loose.filter((t: SnapshotTopic) => {
-    const v = selectTopicView(t, { qKeys, stoppedKeys: alertStoppedKeys, live: snapLive });
-    return v.stuck && !v.waiting && !v.stopped;
-  }).length;
-  const looseRunning: number = loose.filter((t: SnapshotTopic) => {
-    const v = selectTopicView(t, { qKeys, stoppedKeys: alertStoppedKeys, live: snapLive });
-    return v.doing && !v.waiting && !v.stopped;
-  }).length;
-  const looseMain: SnapshotTopic[] = loose.filter((t: SnapshotTopic) => hot(t) || !!t.number);
-  const looseUnnumbered: SnapshotTopic[] = loose.filter((t: SnapshotTopic) => !hot(t) && !t.number);
-  return {
+  const looseMain: SnapshotTopic[] = reuseRefArray(looseMainRaw, lastRetireRef?.looseMain);
+  const looseUnnumbered: SnapshotTopic[] = reuseRefArray(looseUnnumberedRaw, lastRetireRef?.looseUnnumbered);
+  const out: SideTreeView = {
     ...base,
     retiredStoppedKeys, alertStoppedKeys, groups, live, old, hot,
     looseMain, looseUnnumbered, looseHot, looseHotKeys, looseWaiting, looseStopped, looseStuck, looseRunning, chats,
   };
+  lastRetireRef = out;
+  return out;
 }
-
-export type SideTreeView = ReturnType<typeof applySideStoppedRetire>;
 
 /** 侧栏「等你」区默认展示条数（同置顶区 PIN_SHOWN = 5，绝不只折 1 条） */
 export const WAITING_SHOWN = 5;
@@ -239,15 +396,19 @@ export function selectMiniHotTopics(
   },
 ): SnapshotTopic[] {
   const limit: number = opts.limit ?? 12;
-  const rankOf = (t: SnapshotTopic): number => {
-    if (opts.waitingKeys.has(t.key)) return 0;
-    if (opts.stoppedKeys.has(t.key)) return 1;
-    const v = selectTopicView(t, { qKeys: opts.qKeys, stoppedKeys: opts.stoppedKeys, live: opts.live });
-    if (v.waiting) return 0;
-    if (v.stopped || v.stuck) return 1;
-    return 2;
-  };
-  const picked: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => opts.waitingKeys.has(t.key) || hot(t));
-  picked.sort((a: SnapshotTopic, b: SnapshotTopic) => rankOf(a) - rankOf(b) || byNumberDesc(a, b));
-  return picked.slice(0, limit);
+  const keyed: { t: SnapshotTopic; rank: number }[] = [];
+  for (const t of topics) {
+    if (!opts.waitingKeys.has(t.key) && !hot(t)) continue;
+    let rank = 2;
+    if (opts.waitingKeys.has(t.key)) rank = 0;
+    else if (opts.stoppedKeys.has(t.key)) rank = 1;
+    else {
+      const v = selectTopicView(t, { qKeys: opts.qKeys, stoppedKeys: opts.stoppedKeys, live: opts.live });
+      if (v.waiting) rank = 0;
+      else if (v.stopped || v.stuck) rank = 1;
+    }
+    keyed.push({ t, rank });
+  }
+  keyed.sort((a, b) => a.rank - b.rank || byNumberDesc(a.t, b.t));
+  return keyed.slice(0, limit).map((e) => e.t);
 }

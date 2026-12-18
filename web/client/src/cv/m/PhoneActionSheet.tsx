@@ -2,7 +2,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { FolderInput, FolderOutput, Link2, Pencil, Pin, Plus, Share2, Smile } from 'lucide-react';
+import { FolderInput, FolderOutput, Link2, Pencil, Pin, Plus, Search, Share2, Smile, X } from 'lucide-react';
 import type { SnapshotProject } from '@shared/api.interface';
 import { useSnapshot } from '@client/src/hooks/use-workbench';
 import {
@@ -31,12 +31,14 @@ export const PhoneActionSheet: React.FC = () => {
   const caps = useActionCaps();
   const pinTopic = usePinTopic();
   const [renaming, setRenaming] = useState<boolean>(false);
+  const [moveQuery, setMoveQuery] = useState<string>('');
   const prevPathRef = useRef<string>(loc.pathname);
   const lastTargetRef = useRef(target);
   if (target) lastTargetRef.current = target;
 
   useEffect(() => {
     setRenaming(false);
+    setMoveQuery('');
   }, [target]);
 
   useEffect(() => {
@@ -165,6 +167,10 @@ export const PhoneActionSheet: React.FC = () => {
 
   const t = snap?.topics.find((x) => x.key === activeTarget.topic.key) ?? activeTarget.topic;
   const flags = topicActionFlags(t, caps, snap?.projects ?? []);
+  const moveQueryTrim: string = moveQuery.trim().toLowerCase();
+  const filteredMoveTargets: SnapshotProject[] = moveQueryTrim
+    ? flags.moveTargets.filter((p: SnapshotProject) => p.title.toLowerCase().includes(moveQueryTrim))
+    : flags.moveTargets;
   const pinned: boolean = pinnedNow(t);
   const title: string = t.number ? `T${t.number} ${t.title || '未命名话题'}` : (t.title || '未命名话题');
 
@@ -229,7 +235,30 @@ export const PhoneActionSheet: React.FC = () => {
             <span className="tm-item-tx"><span>移出专项</span></span>
           </button>
         ) : null}
-        {flags.moveTargets.map((p: SnapshotProject) => (
+        {flags.moveTargets.length >= 8 ? (
+          <div className="m-proj-search m-move-search">
+            <Search aria-hidden="true" />
+            <input
+              type="search"
+              value={moveQuery}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setMoveQuery(e.target.value)}
+              placeholder="搜目标专项名"
+              aria-label="搜索目标专项"
+              data-testid="phone-action-move-search"
+            />
+            {moveQuery ? (
+              <button
+                type="button"
+                className="m-proj-search-x"
+                aria-label="清空搜索"
+                onClick={() => setMoveQuery('')}
+              >
+                <X aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {filteredMoveTargets.map((p: SnapshotProject) => (
           <button
             key={p.key}
             type="button"
@@ -244,6 +273,9 @@ export const PhoneActionSheet: React.FC = () => {
             <span className="tm-item-tx"><span>归入「{p.title}」</span></span>
           </button>
         ))}
+        {moveQueryTrim && filteredMoveTargets.length === 0 ? (
+          <p className="m-move-empty">没有找到匹配的专项</p>
+        ) : null}
         {flags.copyLink ? (
           <button
             type="button"

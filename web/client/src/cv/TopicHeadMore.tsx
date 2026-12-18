@@ -6,11 +6,14 @@
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeft, ExternalLink, Link2, MoreHorizontal, PanelRight, Pin, Share2, UserPlus } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
+import { ArrowLeft, ChevronRight, ExternalLink, FolderInput, FolderOutput, Link2, MoreHorizontal, PanelRight, Pin, Search, Share2, UserPlus, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
+import { useSnapshot } from '@client/src/hooks/use-workbench';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { RouteCloseGuard } from '@/components/ui/portal';
-import { copyActionLink, topicHref } from './actions';
+import { copyActionLink, topicActionFlags, topicHref, useActionCaps } from './actions';
+import { moveTopicToProject } from './TitleEdit';
 import {
   ScopeAutonomyIcon,
   TopicAutonomyInlinePanel,
@@ -24,7 +27,114 @@ import { SessionPanelBody, SessionRing } from './SessionChip';
 import { healthView, type HealthView } from './sessionHealth';
 import { nextMenuFocusIndex } from './splitLayout';
 
-type View = 'menu' | 'session' | 'autonomy';
+type View = 'menu' | 'session' | 'autonomy' | 'move';
+
+const TopicHeadMoveEntry: React.FC<{ t: SnapshotTopic; onOpen: () => void }> = ({ t, onOpen }) => {
+  const { data: snap } = useSnapshot();
+  const caps = useActionCaps();
+  const tFlags = topicActionFlags(t, caps, snap?.projects ?? []);
+  if (!tFlags.move || (!tFlags.moveOut && tFlags.moveTargets.length === 0)) return null;
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      className="wt-mi sp-more-item"
+      data-testid="topic-head-more-move"
+      onClick={onOpen}
+    >
+      <FolderInput className="sp-more-ic" aria-hidden="true" />
+      <span className="sp-more-tx">更换所属专项</span>
+      <ChevronRight className="sp-more-chev" aria-hidden="true" />
+    </button>
+  );
+};
+
+const TopicHeadMovePanel: React.FC<{ t: SnapshotTopic; onBack: () => void; onDone: () => void }> = ({ t, onBack, onDone }) => {
+  const qc = useQueryClient();
+  const { data: snap } = useSnapshot();
+  const caps = useActionCaps();
+  const [query, setQuery] = useState<string>('');
+  const tFlags = topicActionFlags(t, caps, snap?.projects ?? []);
+  const q: string = query.trim().toLowerCase();
+  const targets: SnapshotProject[] = q
+    ? tFlags.moveTargets.filter((p: SnapshotProject) => p.title.toLowerCase().includes(q))
+    : tFlags.moveTargets;
+  return (
+    <div className="sp-more-move" data-testid="topic-head-more-move-box">
+      <div className="sp-more-subhead">
+        <button type="button" className="sp-more-back" onClick={onBack} aria-label="返回更多操作">
+          <ArrowLeft className="sp-more-ic" aria-hidden="true" />
+          <span>更换所属专项</span>
+        </button>
+      </div>
+      {tFlags.moveTargets.length >= 8 ? (
+        <div className="tp-ctx-search">
+          <Search aria-hidden="true" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQuery(e.target.value)}
+            onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+              if (e.key === 'Escape' && query) {
+                e.stopPropagation();
+                setQuery('');
+              }
+            }}
+            placeholder="搜目标专项"
+            aria-label="搜索目标专项"
+            data-testid="topic-head-more-move-search"
+          />
+          {query ? (
+            <button
+              type="button"
+              className="tp-ctx-search-x"
+              aria-label="清空搜索"
+              onClick={() => setQuery('')}
+            >
+              <X aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      <div className="tp-ctx-targets">
+        {tFlags.moveOut ? (
+          <button
+            type="button"
+            role="menuitem"
+            className="wt-mi sp-more-item"
+            data-testid="topic-head-more-move-out"
+            onClick={() => {
+              moveTopicToProject(qc, t, null);
+              onDone();
+            }}
+          >
+            <FolderOutput className="sp-more-ic" aria-hidden="true" />
+            <span className="sp-more-tx">移出专项</span>
+          </button>
+        ) : null}
+        {targets.map((p: SnapshotProject) => (
+          <button
+            key={p.key}
+            type="button"
+            role="menuitem"
+            className="wt-mi sp-more-item"
+            data-testid="topic-head-more-move-in"
+            onClick={() => {
+              moveTopicToProject(qc, t, p.key, p.title);
+              onDone();
+            }}
+          >
+            <FolderInput className="sp-more-ic" aria-hidden="true" />
+            <span className="sp-more-tx">归入「{p.title}」</span>
+          </button>
+        ))}
+        {q && targets.length === 0 ? (
+          <div className="tp-ctx-empty">没有找到匹配的专项</div>
+        ) : null}
+      </div>
+    </div>
+  );
+};
 
 export const TopicHeadMore: React.FC<{
   t: SnapshotTopic;
@@ -188,7 +298,7 @@ export const TopicHeadMore: React.FC<{
         align="end"
         side="bottom"
         sideOffset={6}
-        className={`wt-menu sp-more-pop a-hmore-pop p-1${view === 'session' ? ' is-session w-[376px]' : view === 'autonomy' ? ' w-[308px]' : ' w-[248px]'}`}
+        className={`wt-menu sp-more-pop a-hmore-pop p-1${view === 'session' ? ' is-session w-[376px]' : view === 'autonomy' ? ' w-[308px]' : view === 'move' ? ' w-[268px]' : ' w-[248px]'}`}
         data-testid="topic-head-more-pop"
         aria-label="话题更多操作"
       >
@@ -213,6 +323,8 @@ export const TopicHeadMore: React.FC<{
               </div>
               <TopicAutonomyInlinePanel topic={t} project={project} onDone={close} onNavigateSettings={close} />
             </div>
+          ) : view === 'move' && open ? (
+            <TopicHeadMovePanel t={t} onBack={() => setView('menu')} onDone={close} />
           ) : (
             <>
               <div className="a-hmore-head">
@@ -222,6 +334,7 @@ export const TopicHeadMore: React.FC<{
               </div>
               {foldItems.length ? <div className="wt-msep" role="separator" /> : null}
               {foldItems}
+              {open ? <TopicHeadMoveEntry t={t} onOpen={() => setView('move')} /> : null}
               {hasTail ? <div className="wt-msep" role="separator" /> : null}
               {canCopyLink ? (
                 <button

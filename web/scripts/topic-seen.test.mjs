@@ -187,9 +187,9 @@ test('前后端关键接线：Conversation 按可见态门控、sendOp 登记统
 
   const snap = read('hooks/use-snapshot.ts');
   assert.match(snap, /pendingOps\.reconcileSnapshot\(data\)/u);
-  assert.match(snap, /overlaySnapshot\(res\.data, snapOps\)/u);
+  assert.match(snap, /cachedOverlaySnapshot\(res\.data, snapOps\)/u);
 
   const side = read('cv/Sidebar.tsx');
   assert.match(side, /const snapOps = useSnapshotOps\(\);/u);
-  assert.match(side, /overlaySnapshot\(hold\.view, snapOps\)/u);
+  assert.match(side, /cachedOverlaySnapshot\(hold\.view, snapOps\)/u);
 });

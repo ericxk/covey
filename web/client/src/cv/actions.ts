@@ -102,15 +102,20 @@ export function topicActionFlags(
   t: SnapshotTopic,
   caps: ActionCaps,
   projects: readonly SnapshotProject[],
-  maxMoveTargets = 6,
+  maxMoveTargets?: number,
 ): TopicActionFlags {
   const isTopic: boolean = t.kind === 'topic';
-  const move: boolean = caps.canMove && isTopic && !t.chat && !t.outside && topicAllows(t, 'topic_move');
-  const moveTargets: SnapshotProject[] = move
-    ? projects
-      .filter((p: SnapshotProject) => p.key !== t.project_key && p.status !== '做完' && p.status !== '已取消')
-      .slice(0, maxMoveTargets)
+  const sourceProject: SnapshotProject | undefined = t.project_key
+    ? projects.find((p: SnapshotProject) => p.key === t.project_key)
+    : undefined;
+  const sourceEnded: boolean = Boolean(sourceProject && !selectProjectStatus(sourceProject).canCreateTopic);
+  const move: boolean = caps.canMove && isTopic && !t.chat && !t.outside && !sourceEnded && topicAllows(t, 'topic_move');
+  const eligibleTargets: SnapshotProject[] = move
+    ? projects.filter((p: SnapshotProject) => p.key !== t.project_key && selectProjectStatus(p).canCreateTopic)
     : [];
+  const moveTargets: SnapshotProject[] = typeof maxMoveTargets === 'number' && Number.isFinite(maxMoveTargets)
+    ? eligibleTargets.slice(0, Math.max(0, maxMoveTargets))
+    : eligibleTargets;
   return {
     rename: caps.canRename && isTopic && topicAllows(t, 'topic_rename'),
     pin: caps.canPin && isTopic && topicAllows(t, 'topic_pin'),

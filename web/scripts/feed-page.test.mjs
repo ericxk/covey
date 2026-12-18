@@ -163,7 +163,7 @@ test('归档话题的 config（T1082 二期 compact=1 下快照不带）：快�
   assert.equal(P.withTurnsConfig(undefined, full), undefined);
   const src = (f) => readFileSync(new URL(`../client/src/cv/${f}`, import.meta.url), 'utf8');
   assert.match(src('Conversation.tsx'), /withTurnsConfig\(snapTopic, fullTopic\)/u);
-  assert.match(src('TopicPage.tsx'), /withTurnsConfig\(snap\?\.topics\.find\(\(x: SnapshotTopic\) => x\.key === key\), data\?\.topic\)/u);
+  assert.match(src('TopicPage.tsx'), /withTurnsConfig\(snapSlice\.topic, data\?\.topic\)/u);
 });
 
 test('往上翻的起点不被增量带回的旧行拉低：话题按 seq、大厅和专项对话按时刻，中间那一段照样取得到', () => {

@@ -7,11 +7,14 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
   ChevronRight,
   Columns2,
   ExternalLink,
+  FolderInput,
+  FolderOutput,
   ImageIcon,
   Link2,
   Merge,
@@ -24,6 +27,7 @@ import {
   Plus,
   RotateCcw,
   Rows2,
+  Search,
   Share2,
   UserPlus,
   Users,
@@ -60,7 +64,7 @@ import { useTopicOverlayOps } from './sendOp';
 import { SessionPanelBody, SessionRing } from './SessionChip';
 import { healthView, type HealthView } from './sessionHealth';
 import { nextMenuFocusIndex, paneMoreCapabilities, paneTargetPathname, type PaneSlot } from './splitLayout';
-import { ProjectRenameInput, RenameInput } from './TitleEdit';
+import { moveTopicToProject, ProjectRenameInput, RenameInput } from './TitleEdit';
 import { useTick } from './ui';
 import { portalRoot } from './useFloatingPop';
 import { parseDocKey } from './docRoute';
@@ -68,7 +72,7 @@ import { useArtifactMeta } from './docCache';
 import { isNotesSupported } from './noteModel';
 import { toggleGlobalNoteRail, useGlobalNoteRailState, useNoteStore } from './noteStore';
 
-type PopView = 'menu' | 'rename' | 'members' | 'session';
+type PopView = 'menu' | 'rename' | 'members' | 'session' | 'move';
 
 const ProjectOpsSection: React.FC<{
   project: SnapshotProject;
@@ -159,6 +163,7 @@ export const SplitPaneMoreMenu: React.FC<{
   const paneNav = paneNavProp ?? ctxPaneNav;
   const topNav = useNavigate();
   const loc = useLocation();
+  const qc = useQueryClient();
   const caps: ActionCaps = useActionCaps();
   const pinTopic = usePinTopic();
   const topicActions = useTopicPaneActions(paneId);
@@ -177,6 +182,7 @@ export const SplitPaneMoreMenu: React.FC<{
 
   const [triggerRect, setTriggerRect] = useState<RectBox | null>(null);
   const [view, setView] = useState<PopView>('menu');
+  const [moveQuery, setMoveQuery] = useState<string>('');
   const btnRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
   const openRef = useRef<boolean>(false);
@@ -220,6 +226,7 @@ export const SplitPaneMoreMenu: React.FC<{
     openRef.current = false;
     setTriggerRect(null);
     setView('menu');
+    setMoveQuery('');
     if (opts?.restoreFocus) {
       window.requestAnimationFrame(() => btnRef.current?.focus());
     }
@@ -321,16 +328,18 @@ export const SplitPaneMoreMenu: React.FC<{
       ? 'memory'
       : 'chat';
 
-  const popWidth: number = view === 'session' ? 360 : view === 'members' ? 320 : view === 'rename' ? 280 : 232;
+  const popWidth: number = view === 'session' ? 360 : view === 'members' ? 320 : view === 'rename' ? 280 : view === 'move' ? 268 : 232;
   const popEstHeight: number = view === 'session'
     ? 380
     : view === 'members'
       ? 380
-      : view === 'rename'
-        ? 96
-        : groupActions
-          ? 440
-          : 290;
+      : view === 'move'
+        ? 340
+        : view === 'rename'
+          ? 96
+          : groupActions
+            ? 440
+            : 290;
   const popBox: AnchorPopBox | null = triggerRect && typeof window !== 'undefined'
     ? (() => {
         const belowSpace: number = window.innerHeight - 8 - (triggerRect.bottom + 4);
@@ -470,6 +479,83 @@ export const SplitPaneMoreMenu: React.FC<{
                   {renderBackHead('会话上下文')}
                   <SessionPanelBody topic={sessionTopic} onClose={() => close({ restoreFocus: true })} />
                 </div>
+              ) : view === 'move' && topic && tFlags?.move ? (
+                (() => {
+                  const q: string = moveQuery.trim().toLowerCase();
+                  const targets: SnapshotProject[] = q
+                    ? tFlags.moveTargets.filter((p: SnapshotProject) => p.title.toLowerCase().includes(q))
+                    : tFlags.moveTargets;
+                  return (
+                    <div className="sp-more-move" data-testid="split-more-move-box">
+                      {renderBackHead('更换所属专项')}
+                      {tFlags.moveTargets.length >= 8 ? (
+                        <div className="tp-ctx-search">
+                          <Search aria-hidden="true" />
+                          <input
+                            type="search"
+                            value={moveQuery}
+                            onChange={(e: React.ChangeEvent<HTMLInputElement>) => setMoveQuery(e.target.value)}
+                            onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+                              if (e.key === 'Escape' && moveQuery) {
+                                e.stopPropagation();
+                                setMoveQuery('');
+                              }
+                            }}
+                            placeholder="搜目标专项"
+                            aria-label="搜索目标专项"
+                            data-testid="split-more-move-search"
+                          />
+                          {moveQuery ? (
+                            <button
+                              type="button"
+                              className="tp-ctx-search-x"
+                              aria-label="清空搜索"
+                              onClick={() => setMoveQuery('')}
+                            >
+                              <X aria-hidden="true" />
+                            </button>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      <div className="tp-ctx-targets">
+                        {tFlags.moveOut ? (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="wt-mi sp-more-item"
+                            data-testid="split-more-move-out"
+                            onClick={() => {
+                              moveTopicToProject(qc, topic, null);
+                              close({ restoreFocus: true });
+                            }}
+                          >
+                            <FolderOutput className="sp-more-ic" aria-hidden="true" />
+                            <span className="sp-more-tx">移出专项</span>
+                          </button>
+                        ) : null}
+                        {targets.map((p: SnapshotProject) => (
+                          <button
+                            key={p.key}
+                            type="button"
+                            role="menuitem"
+                            className="wt-mi sp-more-item"
+                            data-testid="split-more-move-in"
+                            onClick={() => {
+                              moveTopicToProject(qc, topic, p.key, p.title);
+                              close({ restoreFocus: true });
+                            }}
+                          >
+                            <FolderInput className="sp-more-ic" aria-hidden="true" />
+                            <span className="sp-more-tx">归入「{p.title}」</span>
+                          </button>
+                        ))}
+                        {q && targets.length === 0 ? (
+                          <div className="tp-ctx-empty">没有找到匹配的专项</div>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })()
               ) : pane.target.kind === 'topic' && topic && tFlags ? (
                 <>
                   {activeTopicActions?.headActionLabel && activeTopicActions.runHeadAction ? (
@@ -547,6 +633,22 @@ export const SplitPaneMoreMenu: React.FC<{
                     >
                       <Pencil className="sp-more-ic" aria-hidden="true" />
                       <span className="sp-more-tx">改名</span>
+                    </button>
+                  ) : null}
+                  {tFlags.move && (tFlags.moveOut || tFlags.moveTargets.length > 0) ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      data-testid="split-more-move"
+                      onClick={() => {
+                        setMoveQuery('');
+                        setView('move');
+                      }}
+                    >
+                      <FolderInput className="sp-more-ic" aria-hidden="true" />
+                      <span className="sp-more-tx">更换所属专项</span>
+                      <ChevronRight className="sp-more-chev" aria-hidden="true" />
                     </button>
                   ) : null}
                   {tFlags.openProject && topic.project_key ? (

@@ -99,9 +99,40 @@ export function openQuestionMap(snap: Pick<SnapshotResponse, 'questions'> | null
   return by;
 }
 
-/** 解析单条话题的统一视图（全站唯一读口） */
+interface CachedTopicViewSlot {
+  state: string | null | undefined;
+  tone: string | null | undefined;
+  board: string | null | undefined;
+  unseen: boolean | undefined;
+  latestStatus: string | null | undefined;
+  view: TopicViewInput['view'];
+  result: SelectedTopicView;
+}
+
+const topicViewCache = new WeakMap<TopicViewInput, (CachedTopicViewSlot | undefined)[]>();
+
+/** 解析单条话题的统一视图（全站唯一读口，按对象引用与 3 位标志位 WeakMap 缓存，兼容就地字段变化检测） */
 export function selectTopicView(t: TopicViewInput, opts: TopicSelectOptions = {}): SelectedTopicView {
   const hasOpen: boolean = Boolean(t.key && opts.qKeys?.has(t.key));
+  const hasStopped: boolean = Boolean(opts.stoppedKeys && t.key && opts.stoppedKeys.has(t.key));
+  const liveFlag: boolean = opts.live !== false;
+  const cacheable: boolean = t.view != null || typeof t.board === 'string' || opts.now === undefined;
+  const slotIdx: number = (hasOpen ? 1 : 0) | (hasStopped ? 2 : 0) | (liveFlag ? 4 : 0);
+  if (cacheable) {
+    const slots: (CachedTopicViewSlot | undefined)[] | undefined = topicViewCache.get(t);
+    const hit: CachedTopicViewSlot | undefined = slots?.[slotIdx];
+    if (
+      hit
+      && hit.state === t.state
+      && hit.tone === t.tone
+      && hit.board === t.board
+      && hit.unseen === t.unseen
+      && hit.latestStatus === t.latest_status
+      && hit.view === t.view
+    ) {
+      return hit.result;
+    }
+  }
   const resolved: DerivedTopicView = resolveTopicView(t, {
     hasOpenQuestion: hasOpen,
     now: opts.now,
@@ -111,7 +142,7 @@ export function selectTopicView(t: TopicViewInput, opts: TopicSelectOptions = {}
   let group: TopicViewGroup = resolved.group;
   let pressing: boolean = resolved.pressing;
   let live: boolean = resolved.live;
-  if (opts.stoppedKeys && t.key && opts.stoppedKeys.has(t.key) && tone !== 'waiting') {
+  if (hasStopped && tone !== 'waiting') {
     tone = 'stopped';
     group = 'act';
     pressing = true;
@@ -123,7 +154,7 @@ export function selectTopicView(t: TopicViewInput, opts: TopicSelectOptions = {}
   const doing: boolean = group === 'running';
   const queued: boolean = tone === 'queued';
   const unreadResult: boolean = resolved.unread_result && (t.kind === 'lead' || (!waiting && !stopped && !stuck && !doing));
-  return {
+  const result: SelectedTopicView = {
     tone,
     rawTone: resolved.raw_tone as ToneKey,
     word: STATES[tone].word,
@@ -140,6 +171,23 @@ export function selectTopicView(t: TopicViewInput, opts: TopicSelectOptions = {}
     finished: tone === 'done' || tone === 'result',
     sortKey: resolved.sort_key,
   };
+  if (cacheable) {
+    let slots: (CachedTopicViewSlot | undefined)[] | undefined = topicViewCache.get(t);
+    if (!slots) {
+      slots = new Array<CachedTopicViewSlot | undefined>(8);
+      topicViewCache.set(t, slots);
+    }
+    slots[slotIdx] = {
+      state: t.state,
+      tone: t.tone,
+      board: t.board,
+      unseen: t.unseen,
+      latestStatus: t.latest_status,
+      view: t.view,
+      result,
+    };
+  }
+  return result;
 }
 
 /** 解析专项自身状态（替代各视图直接枚举中文 status） */
@@ -213,19 +261,23 @@ export function selectRunningTopics(
 ): SnapshotTopic[] {
   const qKeys: ReadonlySet<string> = opts.qKeys ?? openQuestionKeys(snap);
   const merged: TopicSelectOptions = { ...opts, qKeys };
-  const list: SnapshotTopic[] = [];
+  const keyed: { item: SnapshotTopic; kindRank: number; startedAt: number | null }[] = [];
   for (const t of snap.topics) {
     if (t.kind === 'butler') continue;
     const v: SelectedTopicView = selectTopicView(t, merged);
     if (v.stopped) continue;
-    if (v.waiting ? isLeadTopic(t) : v.doing) list.push(t);
+    if (v.waiting ? isLeadTopic(t) : v.doing) {
+      keyed.push({ item: t, kindRank: t.kind === 'lead' ? 1 : 0, startedAt: runningStartedAt(t) });
+    }
   }
-  return list.sort((a: SnapshotTopic, b: SnapshotTopic) => {
-    const ka: number = a.kind === 'lead' ? 1 : 0;
-    const kb: number = b.kind === 'lead' ? 1 : 0;
-    if (ka !== kb) return ka - kb;
-    return compareRunningTopics(a, b);
+  if (keyed.length <= 1) return keyed.map((e) => e.item);
+  keyed.sort((a, b) => {
+    if (a.kindRank !== b.kindRank) return a.kindRank - b.kindRank;
+    if ((a.startedAt !== null) !== (b.startedAt !== null)) return a.startedAt !== null ? 1 : -1;
+    if (a.startedAt !== null && b.startedAt !== null && b.startedAt !== a.startedAt) return b.startedAt - a.startedAt;
+    return byNumberDesc(a.item, b.item);
   });
+  return keyed.map((e) => e.item);
 }
 
 /** 全站「有结果没看」列表：正常做完且未读的普通话题，加上有子话题做完没看的专项（按专项合并成负责人一条，点开进专项页）；
@@ -273,6 +325,19 @@ export function compareTopicsByRecent(
   return selectTopicActivityAt(b, opts) - selectTopicActivityAt(a, opts) || byNumberDesc(a, b);
 }
 
+/** 预计算稳定活跃时间排序键后一次排序（将 O(N log N) 次视图推导降为 O(N)） */
+export function sortTopicsByRecent<
+  T extends TopicViewInput & Pick<SnapshotTopic, 'key' | 'number' | 'updated_at'> & Partial<Pick<SnapshotTopic, 'running' | 'queued_jobs' | 'started_at'>>,
+>(items: readonly T[], opts: TopicSelectOptions = {}): T[] {
+  if (items.length <= 1) return [...items];
+  const keyed: { item: T; at: number }[] = items.map((item: T) => ({
+    item,
+    at: selectTopicActivityAt(item, opts),
+  }));
+  keyed.sort((a, b) => b.at - a.at || byNumberDesc(a.item, b.item));
+  return keyed.map((e) => e.item);
+}
+
 /** 按统一视图 sortKey 分档并稳定定序（供专项一览页与搜索索引复用：运行态同档走 compareRunningTopics，非运行态按 updated_at 倒序） */
 export function compareTopicsByViewStatus(
   a: TopicViewInput & Pick<SnapshotTopic, 'key' | 'number' | 'updated_at'> & Partial<Pick<SnapshotTopic, 'running' | 'queued_jobs' | 'started_at'>>,
@@ -284,6 +349,28 @@ export function compareTopicsByViewStatus(
   if (va.sortKey !== vb.sortKey) return va.sortKey - vb.sortKey;
   if ((va.doing || va.stuck) && (vb.doing || vb.stuck)) return compareRunningTopics(a, b);
   return b.updated_at - a.updated_at || byNumberDesc(a, b);
+}
+
+/** 预计算统一视图排序键后一次排序（消除比较器内重复 selectTopicView） */
+export function sortTopicsByViewStatus<
+  T extends TopicViewInput & Pick<SnapshotTopic, 'key' | 'number' | 'updated_at'> & Partial<Pick<SnapshotTopic, 'running' | 'queued_jobs' | 'started_at'>>,
+>(items: readonly T[], opts: TopicSelectOptions = {}): T[] {
+  if (items.length <= 1) return [...items];
+  const keyed: { item: T; sortKey: number; inFlight: boolean; startedAt: number | null }[] = items.map((item: T) => {
+    const v: SelectedTopicView = selectTopicView(item, opts);
+    const inFlight: boolean = v.doing || v.stuck;
+    return { item, sortKey: v.sortKey, inFlight, startedAt: inFlight ? runningStartedAt(item) : null };
+  });
+  keyed.sort((a, b) => {
+    if (a.sortKey !== b.sortKey) return a.sortKey - b.sortKey;
+    if (a.inFlight && b.inFlight) {
+      if ((a.startedAt !== null) !== (b.startedAt !== null)) return a.startedAt !== null ? 1 : -1;
+      if (a.startedAt !== null && b.startedAt !== null && b.startedAt !== a.startedAt) return b.startedAt - a.startedAt;
+      return byNumberDesc(a.item, b.item);
+    }
+    return b.item.updated_at - a.item.updated_at || byNumberDesc(a.item, b.item);
+  });
+  return keyed.map((e) => e.item);
 }
 
 /** 供专项与群聊汇总排序用的单条话题稳定时刻：运行中（在做 / 排队 / 可能卡住）返回 0，其余返回真实 updated_at */

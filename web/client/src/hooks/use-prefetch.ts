@@ -1,5 +1,5 @@
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { TURNS_PREFETCH } from '@client/src/api/workbench';
 import { askedKeys, needsWarm, warmList, warmMax, warmSig, WARM_CONCURRENCY, WARM_STALE_MS } from '@client/src/data/warmup';
 import { createPrefetchQueue } from '@client/src/lib/prefetchQueue';
@@ -8,7 +8,7 @@ import { whenIdle } from '@client/src/lib/idle';
 import { useIsDesktop } from './use-breakpoint';
 import { KEEP_MS, turnsKey, HOVER_INTENT_MS, touchOnly } from './query-shared';
 import { keepCursor, fetchMerged } from './use-turns';
-import { snapshotFetched, useSnapshot } from './use-snapshot';
+import { snapshotFetched, useSnapshotLive, useSnapshotSelect } from './use-snapshot';
 
 /* 预取（T1081）：全局一个队列，同时最多 2 个在路上，每个只取最近 25 轮、带 prefetch 意图（服务端忙时让路）；
  * 用户一点导航，排着的和在路上的都取消（只留他要去的那个话题）。 */
@@ -98,13 +98,21 @@ export function hoverPrefetch(qc: QueryClient, key: string): { onMouseEnter?: ()
  */
 export function useWarmup(delayMs = 0): void {
   const qc: QueryClient = useQueryClient();
-  const { data } = useSnapshot();
   const phone: boolean = !useIsDesktop();
-  // 依赖是集合不是顺序（data/warmup.ts）：在做的话题一推进顺序就变，以前每变一次就把 24 个话题的轮次重取一遍
-  const list: string[] = useMemo(() => warmList(data?.topics ?? [], warmMax(phone), askedKeys(data?.questions)), [data, phone]);
-  const sig: string = warmSig(list);
-  const latest = useRef<string[]>(list);
-  latest.current = list;
+  const snapLive: boolean = useSnapshotLive();
+  // 窄切片订阅：仅当预热话题集合签名（sig）真正变化时才更新，无关话题轮询不触发外层 Shell 重渲染
+  const data: { sig: string; list: string[] } | undefined = useSnapshotSelect(
+    (snap) => {
+      const list: string[] = warmList(snap.topics, warmMax(phone), askedKeys(snap.questions));
+      return { sig: warmSig(list), list };
+    },
+    undefined,
+    (a, b) => a?.sig === b?.sig,
+    [phone],
+  );
+  const sig: string = data?.sig ?? '';
+  const latest = useRef<string[]>(data?.list ?? []);
+  latest.current = data?.list ?? [];
   const ready: boolean = snapshotFetched() && !!data;
   useEffect(() => {
     if (!ready) return undefined;
@@ -119,7 +127,7 @@ export function useWarmup(delayMs = 0): void {
       window.clearTimeout(t);
       cancelIdle?.();
     };
-  }, [sig, ready, qc, delayMs]);
+  }, [sig, ready, snapLive, qc, delayMs]);
 }
 
 /** 用户点了某处、开始导航：取消排着的预取（Shell 在路由变化时也调） */
