@@ -3321,6 +3321,41 @@ class ExtrasTest(WebCase):
             self.sync.push_once(T0 + 1)
         read.assert_not_called()  # Built again (touch), each turn's line remembered by its record's time.
 
+    def test_a_member_turn_done_in_the_second_its_line_was_read_running_still_says_so(self):
+        """A turn's answer line is written while its record still says running, and record times are whole seconds: a look in
+        between used to keep '' under the time its done had too, and the line never came. Only a done record is asked."""
+        from covey.core import jobs
+
+        self.thread(OTHER, "对账", 8)
+        history = self.state / "topics" / OTHER / "history.jsonl"
+        with mock.patch.object(jobs, "utc_now_iso", return_value=jobs.utc_now_iso()):  # Both writes in one second.
+            write_job(self.state, "k-led", topic_id=OTHER, chat_id=CHAT, job_id=1, status="running", message_id="main-led",
+                      turn_source=turn_source.stamp(turn_source.LEAD), timings={"received": T0 - 300})
+            append_history(history, "user", "查一下对账差异", {"message_id": "main-led"})
+            append_history(history, "assistant", "差异 0 条", {"job_id": 1})
+            self.sync.push_once(T0)
+            write_job(self.state, "k-led", status="done")
+        self.sync.collector.touch(OTHER)
+        self.sync.push_once(T0 + 1)
+        answer = next(item["data"] for item in reversed(self.web.items("turn"))
+                      if item["data"]["topic_key"] == OTHER and item["data"]["role"] == "agent")
+        self.assertEqual(answer["handed_back"], "已交回「迁移账单」负责人续推，无需你操作")
+
+    def test_a_member_turn_drawn_as_failed_has_no_handed_back_line(self):
+        """A done record the page draws as failed (a stop written after its done: ``failure``) is no turn that needs nothing
+        of the owner."""
+        self.thread(OTHER, "对账", 8)
+        history = self.state / "topics" / OTHER / "history.jsonl"
+        write_job(self.state, "k-led", topic_id=OTHER, chat_id=CHAT, job_id=1, status="done", message_id="main-led",
+                  turn_source=turn_source.stamp(turn_source.LEAD), policy_stop=True, timings={"received": T0 - 300})
+        append_history(history, "user", "查一下对账差异", {"message_id": "main-led"})
+        append_history(history, "assistant", "差异 0 条", {"job_id": 1})
+        self.sync.push_once(T0)
+        answer = next(item["data"] for item in self.web.items("turn")
+                      if item["data"]["topic_key"] == OTHER and item["data"]["role"] == "agent")
+        self.assertEqual((answer["status"], "failure" in answer), ("failed", True))
+        self.assertNotIn("handed_back", answer)
+
     def test_a_topic_waiting_for_start_says_what_it_waits_for_and_runs_with(self):
         """2026-11-21 T622, a reply to a node's alert whose task waited 21 minutes for 开始 on its launch card: the page said
         等你 · 第 1 轮 over 再早的 1 轮网页上没有载入 and 第 2 轮 · 排队中… (the topic's ``round`` counted the task, no turn stood for

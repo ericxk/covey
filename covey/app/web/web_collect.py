@@ -3430,7 +3430,9 @@ class Collector:
         if entry_job is not None and turn.get("role") == "agent":
             self.room_fields(state, turn, entry_job, butler=butler, lead=lead)
             web_turns.put_source(turn, entry_job)
-            handed = self.handed_back(state, entry_job)
+            # Not on a line drawn as failed (``fail``: a stop written after its done, an answer that did not go out): the
+            # page takes the field for a turn that needs nothing of the owner.
+            handed = self.handed_back(state, entry_job) if not fail and turn.get("status") == "done" else ""
             if handed:
                 turn["handed_back"] = handed
 
@@ -4183,7 +4185,11 @@ class Collector:
     def handed_back(self, state, job) -> str:
         """``handed_back`` of the answer turn of ``job`` (web_turns.handed_back), read once a record time: the project's record
         and, for an answer, its question's and the asking turn's are read for it. Like the card's line, a project stopped after
-        the turn ended does not take it off again."""
+        the turn ended does not take it off again. Only a ``done`` record is asked and kept: the answer line is written while
+        its record still says running, and record times are whole seconds, so a running record kept as '' could share its key
+        with the done one written in the same second and hide it for good."""
+        if job.get("status") != "done":
+            return ""
         key = (job_key(job.get("message_id"), job.get("job_id")), str(job.get("updated_at")))
         found = self.shared.recall(self.shared.handed, key)
         if found is None:

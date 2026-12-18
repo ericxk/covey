@@ -160,6 +160,7 @@ class RunsTest(unittest.TestCase):
         self.assertIn("不对用户写“按你刚才的确认”", rules)
         # A study or a diagnosis hands its route choices and open items to the lead, not to a card of its own; what the
         # owner must always be asked (一档) and a blocker still are.
+        self.assertIn("负责人派的调研、诊断、排查、评估这类活", rules)  # The lead's: one the owner asked for himself is his.
         self.assertIn("交回负责人汇总后再问用户，路线和方案怎么选（二档）不写 questions、不出问题卡", rules)
         self.assertIn("一档的事和缺东西做不下去时照常问", rules)
         # A project no longer on, and an ordinary topic: an ordinary topic's rules.
