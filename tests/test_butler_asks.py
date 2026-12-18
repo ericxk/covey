@@ -914,7 +914,7 @@ class MemberAskRoutingTest(Case):
 
         # Paused project member falls back to ordinary topic rule.
         projects.update(self.state, self.PID, lambda d: d.update(state=projects.PAUSED, state_reason=projects.OWNER_STOP))
-        self.assertEqual(asks.member_project(self.state, TOPIC, CHAT), {})
+        self.assertEqual(projects.active_member(self.state, TOPIC, CHAT), {})
         ordinary = Runs._ask_note(runs, ctx, job)
         self.assertEqual(ordinary, "\n\n" + asks.rule())
         self.assertNotIn("ask_lead", ordinary)

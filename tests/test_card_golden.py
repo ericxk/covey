@@ -899,8 +899,8 @@ def answer_tail_cards():
         view = failure_view(record)
         area = relay_stops.buttons(record, view)
         return relay_card("T439", STOPPED, reason=view["title"], buttons=[area] if area else [])[0]
-    from covey.cards.answer_card import (ARTIFACTS_ID, acceptance_element, criteria_element, input_parts, memory_element,
-                                         output_parts, tail, tail_card)
+    from covey.cards.answer_card import (ARTIFACTS_ID, acceptance_element, criteria_element, handed_element, input_parts,
+                                         memory_element, output_parts, tail, tail_card)
     from covey.cards.elements import markdown_panel
     from covey.cards.review import answer_card
     from covey.cards.topic_actions import alone, relay_switch, topic_panel
@@ -1016,6 +1016,13 @@ def answer_tail_cards():
             "answer_card_quick": answer_card(
                 text, "T443 有结果 · 结论", [*tail(None, inputs, outputs), topic_panel(TOPIC, 443, ("claude", 2), rewind=True)],
                 [head]),
+            # A project member's turn the lead goes on from (app/turns/answer_cards.py handed_back): its last line, grey,
+            # under the 输入/输出 lines, in its thread and on its relay at the top level.
+            "answer_card_thread_handed": answer_card(
+                "提交停在分支，待负责人安排审查。", "T443 有结果 · 结论",
+                [*tail(files, inputs, outputs, change=handed), handed_element("发布")], [head]),
+            "answer_relay_handed": relay_card("T439", DONE, text="提交停在分支，待负责人安排审查。", inputs=inputs,
+                                              outputs=outputs, buttons=[handed_element("发布")])[0],
             # The relay with what the owner answered as one line that opens, the row a link into the topic (the owner,
             # 2026-11-22: 回带卡对应上我的问题；进话题做到卡头上).
             "answer_relay_said": relay_card("T439", DONE, text=text, inputs=inputs, outputs=outputs, ask=ask_block(

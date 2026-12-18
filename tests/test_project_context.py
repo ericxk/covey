@@ -24,7 +24,7 @@ from covey.backends.claude.sessions import ClaudeSessionStore
 from covey.core.checkpoint import CHECKPOINT_RULES, checkpoint_rules
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 from covey.app.project import project_context, project_facts, project_lead, project_loop
-from covey.app.prompts import PROJECT_CHARS, bridge_rules, project_block
+from covey.app.prompts import PROJECT_CHARS, bridge_rules, member_rules, project_block
 from covey.core import backup, memstore, project_library as library, project_memory as memory, projects
 from covey.core import memory as core_memory
 from covey.core.maintenance import maintain, plan_maintenance
@@ -152,10 +152,23 @@ class RunsTest(unittest.TestCase):
         self.assertNotIn("/data/out/bill.csv", resumed)
         self.assertTrue(resumed.endswith(checkpoint_rules(images=False)))
 
+    def test_a_member_topic_s_rules_say_it_reports_to_the_lead_and_asks_the_owner_nothing_without_a_card(self):
+        rules = self.runs.bridge_rules(self.ctx, self.job)
+        for rule in member_rules("迁移账单"):
+            self.assertIn("- " + rule, rules)
+        self.assertIn("提交停在分支，待负责人安排审查", rules)
+        self.assertIn("不对用户写“按你刚才的确认”", rules)
+        # A project no longer on, and an ordinary topic: an ordinary topic's rules.
+        plain = dataclasses.replace(self.job, topic_id="cd" * 16)
+        self.assertNotIn(member_rules("迁移账单")[0], self.runs.bridge_rules(dataclasses.replace(self.ctx, topic_id="cd" * 16), plain))
+        projects.update(self.state, PID, lambda data: data.update(state=projects.PAUSED, state_reason=projects.OWNER_STOP))
+        self.assertNotIn(member_rules("迁移账单")[0], self.runs.bridge_rules(self.ctx, self.job))
+
     def test_with_the_switch_off_the_rules_have_no_project_block(self):
         os.environ[projects.MEMORY_ENV] = "0"
         rules = self.runs.bridge_rules(self.ctx, self.job)
-        self.assertNotIn("专项", rules)
+        self.assertNotIn("专项记忆", rules)  # The member's own rules (member_rules) are not the memory's: they stay.
+        self.assertNotIn("窗口在周六", rules)
         resumed = self.runs._with_rules(self.ctx, self.job, "MSG", rules, system=False, fresh=False, rules_session=False)
         self.assertNotIn("窗口在周六", resumed)
 

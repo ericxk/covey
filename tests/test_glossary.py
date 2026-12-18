@@ -448,6 +448,9 @@ class RuleWritingTest(unittest.TestCase):
         yield "wake-up", project_loop.WAKE_TEXT
         yield "owner start", project_loop.OWNER_START_TEXT
         yield "handoff", butler_handoff.lead_note(butler_handoff.START, "T12", "迁移账单", "话题")
+        yield "member rules", "\n".join(prompts.member_rules("迁移账单"))
+        from covey.core import triage
+        yield "lead answered", triage.LEAD_ANSWERED
         for tools in (
             (*butler_tool_specs.TOOLS, *butler_tool_specs.PROJECT_TOOLS, *butler_tool_specs.TRIAGE_TOOLS,
              *butler_tool_specs.BUTLER_PROJECT_TOOLS),

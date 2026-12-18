@@ -709,6 +709,72 @@ class AttachTest(Case):
         self.assertFalse(job.artifact_controls_attached)
 
 
+class HandedBackTest(unittest.TestCase):
+    """The grey last line of a project member's answer card (app/turns/answer_cards.py handed_back): the lead goes on from a
+    turn it handed on, and the owner is told he has nothing to do; never on a turn that left him a question card, one he
+    asked for himself, an ordinary topic's or one of a project no longer on."""
+
+    CHAT, PID, MEMBER, PLAIN = "oc_owner_dm", "a1b2c3d4e5f6", "ab" * 16, "cd" * 16
+
+    def setUp(self):
+        from covey.core import projects
+        from support.records import state_dir, write_topic
+
+        self.state = state_dir(self)
+        patcher = mock.patch.dict("os.environ", {projects.ENV: "1"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        projects.create(self.state, projects.new_record(chat_id=self.CHAT, name="发布", project_id=self.PID))
+        write_topic(self.state, topic_id=self.MEMBER, chat_id=self.CHAT,
+                    project=projects.project_field(self.PID, projects.MEMBER))
+        write_topic(self.state, topic_id=self.PLAIN, chat_id=self.CHAT)
+
+    def job(self, kind=None, topic=None, message_id="om_1"):
+        from covey.core import turn_source
+
+        source = turn_source.make(kind, asserted_by=turn_source.STAMP_BY.get(kind, turn_source.PARTY_BRIDGE)) if kind else {}
+        return make_job(chat_id=self.CHAT, topic_id=topic or self.MEMBER, message_id=message_id, turn_source=source or {})
+
+    def words(self, element):
+        return re.sub(r"<[^>]+>", "", element["content"]) if element else None
+
+    def test_a_turn_the_lead_handed_on_ends_with_the_line_that_the_lead_goes_on(self):
+        from covey.cards.answer_card import HANDED_ID
+        from covey.core import turn_source
+
+        for kind in (turn_source.LEAD, turn_source.ANSWER_FOR, turn_source.BRIDGE_WAKE):
+            with self.subTest(kind=kind):
+                element = answer_cards.handed_back(self.state, self.job(kind), "done")
+                self.assertEqual(element["element_id"], HANDED_ID)
+                self.assertEqual(self.words(element), "已交回「发布」负责人续推，无需你操作")
+                self.assertEqual(element["text_size"], "notation")
+        # A turn that left a question card waiting, or did not end well: the owner may well have something to do.
+        for status in ("waiting_user", "failed", "cancelled"):
+            with self.subTest(status=status):
+                self.assertIsNone(answer_cards.handed_back(self.state, self.job(turn_source.LEAD), status))
+
+    def test_the_owner_s_own_turn_an_ordinary_topic_and_a_project_not_on_get_none(self):
+        from covey.core import projects, turn_source
+
+        self.assertIsNone(answer_cards.handed_back(self.state, self.job(), "done"))  # His message in the topic.
+        self.assertIsNone(answer_cards.handed_back(self.state, self.job(turn_source.RELAY), "done"))  # The butler's.
+        self.assertIsNone(answer_cards.handed_back(self.state, self.job(turn_source.LEAD, topic=self.PLAIN), "done"))
+        projects.update(self.state, self.PID, lambda data: data.update(state=projects.PAUSED, state_reason=projects.OWNER_STOP))
+        self.assertIsNone(answer_cards.handed_back(self.state, self.job(turn_source.LEAD), "done"))
+
+    def test_the_owner_s_answer_goes_back_to_the_lead_when_the_lead_s_turn_asked_it(self):
+        from covey.core import turn_source
+
+        for asker, handed in ((turn_source.stamp(turn_source.LEAD), True), ({}, False)):
+            upsert_job_record(self.state, "main-asker", topic_id=self.MEMBER, chat_id=self.CHAT, turn_source=asker)
+            write_json(self.state / "questions" / "tok1.json", {"token": "tok1", "job_key": "main-asker"})
+            answered = self.job(turn_source.ANSWER, message_id="answer-tok1")
+            with self.subTest(handed=handed):
+                self.assertEqual(answer_cards.handed_back(self.state, answered, "done") is not None, handed)
+        # A question record no longer there: whose it was is not known, and nothing is said.
+        self.assertIsNone(answer_cards.handed_back(self.state, self.job(turn_source.ANSWER, message_id="answer-gone"), "done"))
+
+
 class DeliveryTest(Case):
     def deliver(self, reply, chat="oc_1", progress=True, refuse_card=False, file_ok=True):
         """``refuse_card``: Feishu's audit refuses the answer card even masked (feishu/delivery.py); ``file_ok``: whether
@@ -762,6 +828,15 @@ class DeliveryTest(Case):
         self.assertIn("token/s", box)
         saved = read_object(answer_cards.record_path(self.state, self.key))
         self.assertEqual([(entry["where"], entry["message_id"]) for entry in saved["cards"]], [("answer", "om_answer")])
+
+    def test_a_member_topic_s_card_ends_with_the_line_that_its_lead_goes_on(self):
+        from covey.cards.answer_card import HANDED_ID, handed_element
+
+        with mock.patch.object(answer_cards, "handed_back", return_value=handed_element("发布")) as handed:
+            built = self.deliver("## 结论\n停在分支，待负责人安排审查").call_args.kwargs["card"]
+        self.assertEqual(ids(built), ["answer_reply", ARTIFACTS_ID, FACTS_ID, HANDED_ID])
+        self.assertEqual(handed.call_args.args[2], "done")  # The turn's own status: a question card left waiting says otherwise.
+        self.assertEqual(ids(self.deliver("好了").call_args.kwargs["card"]), ["answer_reply", ARTIFACTS_ID, FACTS_ID])
 
     def test_a_quiet_turn_with_no_task_card_keeps_its_answer_card_for_the_upload(self):
         # B4: no task card (job.progress None); the answer card with its 产物 goes to the top level, is kept for the

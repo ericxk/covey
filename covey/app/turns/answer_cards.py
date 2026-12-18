@@ -26,13 +26,14 @@ from pathlib import Path
 
 from covey.cards.relay_card import HINT_ID
 from covey.cards.answer_card import (ARTIFACTS_ID, MEMORY_ID, NOT_FOUND, STAGE, acceptance_element, criteria_element,
-                                     fact_check_element, input_parts, output_parts, repo_check_element)
+                                     fact_check_element, handed_element, input_parts, output_parts, repo_check_element)
 from covey.cards.elements import replace_element
 from covey.cards.review import answer_card, answer_lead, answer_summary, bare_answer_summary
-from covey.core import collab, criteria, delivery_pipeline, fact_check, repo_check, turn_source
+from covey.core import collab, criteria, delivery_pipeline, fact_check, projects, repo_check, turn_source
 from covey.core.checkpoint import (checkpoint_acceptance, checkpoint_delivery, delivery_commits, read_checkpoint,
                                    shows_change)
 from covey.core.diff import missing_in_repos
+from covey.core.jobs import find_job_record
 from covey.core.locks import resource_lock
 from covey.core.metrics import job_took
 from covey.core.state import keyed_json_path, read_json, read_object, write_json
@@ -204,6 +205,30 @@ def notes(state_dir, job) -> list:
              fact_check_element(_field(job, "fact_note") or (fact_check.note(job.get(fact_check.FIELD) or {})
                                                              if isinstance(job, dict) else "")))
     return [element for element in found if element]
+
+
+# The sources of a member topic's turn its lead takes on from the receipt with the owner not having asked it himself: the
+# lead's hand-on, an answer given in his place (the lead's project_answer, 夜间自动推进) and a wake of the Bridge's
+# (到点回来看, 长命令).
+HANDED = frozenset({turn_source.LEAD, turn_source.ANSWER_FOR, turn_source.BRIDGE_WAKE})
+
+
+def handed_back(state_dir, job, status):
+    """The line at the bottom of ``job``'s answer card that its project's lead goes on from here (cards/answer_card.py
+    handed_element), or None. Only a turn that ended ``done`` (one that left a question card waiting is ``waiting_user``)
+    in a member topic of an active project (core/projects.py active_member) whose source is HANDED, or the owner's answer
+    to a question such a turn asked (one hop back, as app/butler/relay_targets.py walks an answer to its hand-on). A turn
+    he asked for in the topic himself, an ordinary topic's, the butler's and a lead's get none."""
+    if status != "done":
+        return None
+    project = projects.active_member(state_dir, _field(job, "topic_id"), _field(job, "chat_id"))
+    if not project:
+        return None
+    kind = turn_source.kind(job)
+    if kind == turn_source.ANSWER:
+        asked = question_record(state_dir, _field(job, "message_id")).get("job_key")
+        kind = turn_source.kind(find_job_record(Path(state_dir), str(asked or "")) or {})
+    return handed_element(project.get("name", "")) if kind in HANDED else None
 
 
 ANSWER_HEADING = "用户补充回答"  # How an answer form's turn begins (app/answers.py): 你答, not 你问.

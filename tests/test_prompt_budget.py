@@ -16,11 +16,11 @@ from unittest import mock
 from covey.app.butler import track_judge
 from covey.app.memory import memory_learn, memory_weekly
 from covey.app.project.project_lead import lead_rules
-from covey.app.prompts import RULES_GUIDE, RULES_GUIDE_HEAD, RULES_SEARCH_LEAD, butler_rules, constraints
+from covey.app.prompts import RULES_GUIDE, RULES_GUIDE_HEAD, RULES_SEARCH_LEAD, butler_rules, constraints, member_rules
 from covey.app.turns import reply_polish
 from covey.app.turns.home_turn import DEVICE_RULE, LEAD_DEVICE_RULE, RULES as HOME_RULES
 from covey.backends.agy.home import EAGER_BYTES, tool_size
-from covey.core import browser_mcp, device_tools, question_gate
+from covey.core import browser_mcp, device_tools, question_gate, triage
 from covey.core.butler_tool_specs import listed
 from covey.core.checkpoint import BUTLER_CHECKPOINT_RULE, LEAD_RULE, checkpoint_rules
 from covey.core.reply_check import ReplyShape, format_reminder
@@ -58,6 +58,9 @@ CEILINGS = {
     "role.topic": 10900,  # 11900 until covey checkpoint, as checkpoint.topic.
     "role.butler": 12900,
     "role.lead": 12500,
+    # What a project member topic's rules add (app/prompts.py member_rules, a project name of 12 characters): it reports to
+    # the lead, and asks the owner nothing in its words without a question card.
+    "rules.member": 660,
     # The background model's prompts.
     "assist.memory_learn": 2000,
     "assist.memory_repeat": 2000,
@@ -73,6 +76,8 @@ CEILINGS = {
     # sentence beside the other two, and how a card left with no question is taken away. Only when a card goes back.
     "once.question_bounce": 1150,
     "once.format_reminder": 400,
+    # Before a lead's answer in the owner's place, for the topic's model (core/triage.py LEAD_ANSWERED).
+    "once.lead_answered": 250,
 }
 
 
@@ -121,6 +126,8 @@ def texts() -> dict[str, str | tuple[str, ...]]:
             "assist.track_judge": track_judge.SYSTEM,
             "once.question_bounce": bounce,
             "once.format_reminder": format_reminder(ReplyShape(6000, 6)),
+            "rules.member": member_rules("Covey 产品与体验"),
+            "once.lead_answered": triage.LEAD_ANSWERED,
         }
 
 

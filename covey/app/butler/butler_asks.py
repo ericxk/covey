@@ -210,22 +210,6 @@ def enabled() -> bool:
     return projects.enabled() and butler.enabled()
 
 
-def member_project(state_dir, topic_id, chat_id="") -> dict:
-    """The active project record when ``topic_id`` is a member topic of an active project in ``chat_id``; {} otherwise."""
-    if not topic_id or not state_dir or not projects.enabled():
-        return {}
-    state = Path(state_dir)
-    found = projects.topic_project(state, str(topic_id))
-    if found is None or found.role != projects.MEMBER:
-        return {}
-    record = projects.read_record(state, found.id)
-    if not record or record.get("state") != projects.ACTIVE:
-        return {}
-    if chat_id and str(record.get("chat_id") or "") not in ("", str(chat_id)):
-        return {}
-    return record
-
-
 def rule(member: bool = False) -> str:
     """The rule a turn ``offered`` it carries: for ordinary topics ``SCHEDULE_RULE``/``RULE`` + ``BACK_RULE``; for
     member topics of an active project, ``MEMBER_LEAD_RULE`` (+ ``MEMBER_BACK_RULE``) for in-project collaboration plus
@@ -677,7 +661,7 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
     state, access = Path(ctx.state_dir), gateway.runtime.access
     topic, chat, key = str(record.get("topic_id") or ""), str(record.get("chat_id") or ""), str(record.get("key") or "")
     from_lead = is_lead_topic(state, topic, chat)
-    member_proj = {} if from_lead else member_project(state, topic, chat)
+    member_proj = {} if from_lead else projects.active_member(state, topic, chat)
     redirected_candidate = bool(member_proj) and should_redirect_to_lead(ask)
     reason = ("not-finished" if record.get("status") not in ENDED_WELL
               else "not-authorized" if not record.get("verified_reply_authorized")

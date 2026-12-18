@@ -184,7 +184,7 @@ def collect(gateway, job, ctx) -> bool:
             return False
         topic = str(record.get("topic_id") or "")
         chat = str(record.get("chat_id") or "")
-        proj = butler_asks.member_project(ctx.state_dir, topic, chat)
+        proj = projects.active_member(ctx.state_dir, topic, chat)
         cp_path = str(record.get("checkpoint_path") or "")
         cp = read_checkpoint(Path(cp_path)) if cp_path else {}
         if not proj:

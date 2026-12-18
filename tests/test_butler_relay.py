@@ -759,6 +759,19 @@ class DeliverTest(Case):
         self.assertEqual(switches_of(elements[-2]), [("换配置", value)])
         self.assertNotIn("bridge_review_open", json.dumps(elements))
 
+    def test_a_member_s_turn_the_lead_goes_on_from_ends_with_that_line_after_its_switch(self):
+        """A project member's 做完了 relay, as its answer card in the topic (app/turns/answer_cards.py handed_back): the line
+        that its lead goes on from here, under 换配置 and before the hint of whom a reply goes to."""
+        from covey.app.turns import answer_cards
+        from covey.cards.answer_card import HANDED_ID, handed_element
+
+        job = self.job(progress=SimpleNamespace(), harness_id="codex", binding_revision=3)
+        with mock.patch.object(answer_cards, "handed_back", return_value=handed_element("发布")) as handed:
+            elements = self.deliver(job).call_args.kwargs["card"]["body"]["elements"]
+        self.assertEqual(["answer_facts", "relay_switch_row", HANDED_ID, "relay_hint"],
+                         [e.get("element_id") for e in elements[-4:]])
+        self.assertEqual(handed.call_args.args[2], "done")
+
     def test_the_butlers_own_turn_and_a_turn_with_no_harness_offer_no_switch(self):
         self.assertEqual(butler_relay.switch_row(self.job(topic=BUTLER, harness_id="claude")), [])
         self.assertEqual(butler_relay.switch_row(self.job()), [])

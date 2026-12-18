@@ -619,6 +619,24 @@ class AnswerTest(Held):
         row = self.reload()["triage"][-1]
         self.assertEqual((row["kind"], row["token"], row["topic"]), ("answered", TOKEN, THREAD))
 
+    def test_the_topic_reads_that_the_lead_answered_and_the_card_keeps_the_note_alone(self):
+        """A lead's answer was headed 用户补充回答 for the topic as the owner's are, and the topic thanked the owner for a
+        confirmation he never gave (按你刚才的确认): the topic's model reads that the lead gave it, first."""
+        from covey.app.answers import answer_message
+
+        record = {"questions": [{"id": "0", "question": "用哪个库版本？"}], "supplement": flow.NOTE,
+                  "answer_by": {"party": "lead", "channel": "tool"}}
+        given = {"0": {"answers": ["新版"]}}
+        shown, text, delivered = answer_message(record, given, "", [])
+        self.assertTrue(text.startswith(triage.LEAD_ANSWERED + "\n\n用户补充回答："))
+        self.assertIn("按你刚才的确认", triage.LEAD_ANSWERED)
+        self.assertNotIn(triage.LEAD_ANSWERED, shown)  # The card and the web page keep the 补充说明 alone.
+        self.assertEqual(delivered["0"]["answers"][:2], ["新版", triage.LEAD_ANSWERED])  # A live native question's too.
+        for party in ("owner", "butler", "bridge"):
+            with self.subTest(party=party):
+                self.assertNotIn(triage.LEAD_ANSWERED,
+                                 answer_message({**record, "answer_by": {"party": party, "channel": "card"}}, given, "", [])[1])
+
     def test_an_option_that_is_not_one_refuses_and_the_question_stays_held(self):
         with self.assertRaisesRegex(ValueError, "不是"):
             self.answer({"0": "随便"})

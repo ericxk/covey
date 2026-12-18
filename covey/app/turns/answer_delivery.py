@@ -104,17 +104,24 @@ class AnswerParts:
 
     def answer_tail(self):
         """(elements, whether they show 产物, the upload's status they show) under an answer sent on its own
-        (app/turns/saved_send.py tail_parts): its 产物 as the upload stands now and the 输入/输出 box. Never raises: without
-        them the answer goes as before."""
+        (app/turns/saved_send.py tail_parts): its 产物 as the upload stands now and the 输入/输出 box, then in a project's
+        member topic the line that its lead goes on from here (answer_cards.handed_back). Never raises: without them the
+        answer goes as before, and a line that cannot be told leaves the rest as it is."""
         job, ctx = self.job, self.ctx
         try:
             record = find_job_record(ctx.state_dir, job.message_id) or {}
             snapshot = self.process_snapshot()
-            return saved_send.tail_parts(ctx.state_dir, record, ctx.topic_id, self.artifacts.voice, job,
-                                         self.cards.harness, snapshot, ctx)
+            elements, shown, status = saved_send.tail_parts(ctx.state_dir, record, ctx.topic_id, self.artifacts.voice, job,
+                                                            self.cards.harness, snapshot, ctx)
         except Exception as exc:  # noqa: BLE001 - the answer goes all the same
             self.runtime.log(f"answer card tail unavailable: {type(exc).__name__}: {exc}")
             return [], False, None
+        try:
+            handed = answer_cards.handed_back(ctx.state_dir, job, self.turn.status)
+        except Exception as exc:  # noqa: BLE001 - its 产物 and 输入/输出 go all the same
+            self.runtime.log(f"answer card handed line unavailable: {type(exc).__name__}")
+            handed = None
+        return [*elements, *([handed] if handed else [])], shown, status
 
     def topic_controls(self):
         """换配置 and 回退 at the bottom of a quick answer's card (追问只发答案卡, docs/cards.md): its task card never went

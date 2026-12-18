@@ -30,8 +30,8 @@ from covey.core.statuses import ENDED, RUNNING
 from covey.app.turns.leftovers import stop_task_leftovers
 from covey.app.butler.butler import butler_turn, family_rules
 from covey.app.prompts import (GROUP_RULES, MEMORY_FIX_RULE, REMEMBER_RULE, bridge_rules, earlier_history, first_turn_message,
-                                        home_section, principles_block, context_high, resume_message, resume_reminders,
-                                        note_docs_block, turn_tail)
+                                        home_section, member_rules, principles_block, context_high, resume_message,
+                                        resume_reminders, note_docs_block, turn_tail)
 from covey.app.turns.sessions import mark_system_rules, started_with_system_rules
 from covey.app.turns.recovery_cards import paint_answered
 from covey.app.launch.switch_handoff import RECENT_HISTORY_BUDGET_BYTES, capped, relay_handoff, transcript_path_of
@@ -41,7 +41,7 @@ from covey.core import agent_command, agy_tools, autonomy_scope, browser_client,
 from covey.core.checkpoint import (BUTLER_CHECKPOINT_RULE, LEAD_RULE, TOPIC_GIST_RULE, ask_from_reply, audit_recovery,
                                             checkpoint_note, checkpoint_rules, gist_note, images_note, needs_owner, night_auto_rule,
                                             normalize_questions, question_summary, read_checkpoint, release_user_wait)
-from covey.core import gates
+from covey.core import gates, projects
 from covey.core.harness import (CONSULT, COORDINATOR, EXTERNAL, LEAD, TOOL_LIMIT, BridgeContext, JobCancelled, RunCallbacks, RunInputs, RunRequest, RunResult,
                                          backend_capabilities, normalize_run_result)
 from covey.core.jobs import BridgeReplyJob as ReplyJob
@@ -235,6 +235,9 @@ class Runs:
         checkpoint = self.checkpoint_rules(ctx, job)
         home_block = home_turn.static_block(ctx, lead=is_lead)
         waits = self.waits_of(ctx, job)
+        # A member topic of an active project hands each turn back to its lead: whom it reports to (app/prompts.py member_rules).
+        member = projects.active_member(ctx.state_dir, (job.topic_id if job is not None else "") or ctx.topic_id,
+                                        job.chat_id if job is not None else "")
         if is_external_agent:
             ext_note = external_agent_note(
                 chat_title=str(ext_meta.get("chat_title") or ""),
@@ -267,7 +270,8 @@ class Runs:
             workspace_name=ctx.workspace_name,
             workdir=ctx.workdir, device=ctx.device, remote_workdir=ctx.remote_workdir,
             runtime_note=self.harness.backend.prompt_runtime_note(ctx),
-            notes=(*self.backend_notes(ctx, is_lead or is_butler), *(GROUP_RULES if self.team_group(ctx, job) else ())),
+            notes=(*self.backend_notes(ctx, is_lead or is_butler), *(GROUP_RULES if self.team_group(ctx, job) else ()),
+                   *(member_rules(member.get("name", "")) if member else ())),
             principles=principles,
             project=project,
             knowledge_text=knowledge_text,
@@ -1206,7 +1210,7 @@ class Runs:
         topic = job.topic_id or ctx.topic_id
         if system or not butler_asks.offered(self.runtime.access, ctx.state_dir, job, topic):
             return ""
-        member = bool(butler_asks.member_project(ctx.state_dir, topic, job.chat_id))
+        member = bool(projects.active_member(ctx.state_dir, topic, job.chat_id))
         return "\n\n" + butler_asks.rule(member=member)
 
     def _system_notes(self, ctx: BridgeContext, job: ReplyJob) -> str:

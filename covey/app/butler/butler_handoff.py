@@ -476,7 +476,9 @@ def lead_note(kind, name, project, noun, *, grant="") -> str:
     app/project/project_approvals.py line) or that it carries none, with how a topic of a project deploys. When to ask the
     owner and the five kinds are not said again: the contract has them (core/checkpoint.py ASK_TIERS)."""
     head = f"{NOTE} 你在{noun}{name}，属于专项「{project}」。"
-    done = "你的回复就是这一轮的结论，由 Bridge 处理，不用转述给谁。"
+    # The topic reports to the lead (its receipt, app/project/project_loop.py end_receipt) while the owner reads its card
+    # too; what its reply then does not ask of "你" is in its rules (app/prompts.py member_rules), every turn.
+    done = "你直接向负责人交接：回复就是这一轮的结论，由 Bridge 交回负责人续推，用户在飞书只是旁看。"
     # The approval itself closes the note, the one line of it a topic takes as his yes; no other line of the note, nor of
     # the lead's words (app/project/project_tools.py unforged), starts with NOTE.
     granted = f"\n{NOTE} {grant}" if grant else ""

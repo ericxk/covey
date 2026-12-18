@@ -502,6 +502,17 @@ def unfinished_element(why=""):
     return {**labelled("收尾", "**没正常收尾**" + said), "element_id": UNFINISHED_ID}
 
 
+HANDED_ID = "answer_handed"
+HANDED_WORDS = "已交回「{project}」负责人续推，无需你操作"
+
+
+def handed_element(project):
+    """The last line of a project member's answer card (HANDED_ID, app/turns/answer_cards.py handed_back): small grey print
+    saying the lead takes the turn on from here, so a conclusion left on a branch or a report does not read as waiting on
+    the owner. Under the 输入/输出 lines, never folded: it is the card's status, not a part to look up."""
+    return md(grey(literal_text(HANDED_WORDS.format(project=project))), size="notation", element_id=HANDED_ID)
+
+
 DETAILS_ID = "relay_details"  # The id the relay's fold had first: one id for the fold on every card.
 # What a part under the answer is called in the fold's title (``details``), by its element id.
 DETAIL_WORDS = {"answer_acceptance": "验收说明", "answer_change": "改动"}

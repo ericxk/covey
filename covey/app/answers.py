@@ -20,7 +20,7 @@ from covey.app.questions.question_dedup import EXTRA_ANSWERS, extra_answers
 from covey.cards.question_cards import (DELEGATE, DELEGATE_LABEL, GENERIC_HEADER, SKIP_LABEL, SKIP_VALUE, SUBMIT_LABEL,
                                         SUPPLEMENT, single_choice)
 from covey.cards.review import compact_text
-from covey.core import ask_kinds, look, night_auto_advance
+from covey.core import ask_kinds, look, night_auto_advance, triage, turn_source
 from covey.core.attachments import attachment_summary, parse_attachment_block
 
 
@@ -74,8 +74,6 @@ def from_fields(fields, open_id=None):
     """The AnswerBy a runner's inbox carries: ``fields`` (``by_fields``'s, a Bridge of this release sends them) with the
     payload's ``open_id`` (its ``by``); the open_id alone (``answer_by``) when ``fields`` is none or not one (a Bridge of
     an older release sent only that)."""
-    from covey.core import turn_source
-
     if isinstance(fields, dict) and fields.get("party") in turn_source.PARTIES:
         channel = str(fields.get("channel") or "")
         return AnswerBy(party=str(fields["party"]), channel=channel if channel in CHANNELS else "",
@@ -100,8 +98,6 @@ def continuation_source(record):
     (his click, his message, the web page) or the butler's on a message of his (``answer_by``'s ``message_id``), each with the
     question's token in its origin and the message where there is one; None (LEGACY, as before) for an answer of no known
     party (an open_id alone, none)."""
-    from covey.core import turn_source
-
     by = record.get("answer_by") if isinstance(record.get("answer_by"), dict) else {}
     party, token = by.get("party"), str(record.get("token") or "")
     if token and party == turn_source.PARTY_BRIDGE and by.get("channel") == AUTO:
@@ -458,6 +454,11 @@ def answer_message(record, answers, feedback, notes):
         notice = night_auto_advance.override_notice()
         text = notice + "\n\n" + text
         riders.insert(0, notice)
+    by = record.get("answer_by")
+    if isinstance(by, dict) and by.get("party") == turn_source.PARTY_LEAD and not feedback:
+        # A lead's answer in the owner's place (project_answer): the model's words alone; ``shown`` stays as the card has it.
+        text = triage.LEAD_ANSWERED + "\n\n" + text
+        riders.insert(0, triage.LEAD_ANSWERED)
     if record.get("supplement") and not feedback:
         # Every question skipped (only a 补充说明 submitted): the note may say the questions do not fit or ask about them,
         # as 问题不合适 / 修改要求 and 先问一句 did in older releases, so the model is told to reconsider them with it.
