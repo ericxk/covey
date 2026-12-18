@@ -182,8 +182,8 @@ export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'paylo
   if (kind === 'memory_edit') return { all: [{ t: 'memory' }], follow: [] };
   // v39：Covey 回执之前推好了检查的结果；开始升级后 running 随后推来，再补取一会儿
   if (kind === 'upgrade') return { all: [{ t: 'upgrade' }], follow: [{ t: 'upgrade' }] };
-  // v42：Covey 回执之前推了“正在读取”（或“刚查过”）；读完新的快照随后推来，再补取一会儿
-  if (kind === 'quota_refresh') return { all: [{ t: 'quota' }], follow: [{ t: 'quota' }] };
+  // v42/v108：Covey 回执前已推新快照或“正在读取”，quota_refresh 与 quota_account 完成后统一拉取 quota
+  if (kind === 'quota_refresh' || kind === 'quota_account') return { all: [{ t: 'quota' }], follow: [{ t: 'quota' }] };
   // v48：Covey 回执之前推了改过的周期任务；下一次、最近几次随后可能再推一次，再补取一会儿
   if (kind === 'schedule_save' || kind === 'schedule_remove') return { all: [{ t: 'schedules' }], follow: [{ t: 'schedules' }] };
   // v107：一键反馈回执之前推了 feedback 条目；补拉校准我的反馈列表，不额外拖慢话题与快照

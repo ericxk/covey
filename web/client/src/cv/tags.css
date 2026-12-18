@@ -32,7 +32,9 @@
     .nb-lg-alert, .tl-lg-btn, .tl-lg-row-name, .tl-lg-sub, .tl-lg-num,
     .twk-tag, .twk-cnt, .twk-meta-tag, .twk-head-badge, .twk-turn-tag,
     .ur-story-tag, .ur-story-chip, .mc-arc-badge,
-    .fb-st-badge, .fb-cat-tag, .fb-via-tag, .fb-topic-pill, .fb-cnt, .fb-img-tag
+    .fb-st-badge, .fb-cat-tag, .fb-via-tag, .fb-topic-pill, .fb-cnt, .fb-img-tag,
+    .mq-stag, .mq-mode-badge, .mq-pool-tag, .mq-meta-topics, .mq-single-guide-btn,
+    .mq-receipt-undo, .mq-menu-hint, .sw-rec-pill, .sw-gopt-name, .sw-tier-name
   ) {
     white-space: nowrap;
     flex-shrink: 0;

@@ -4,8 +4,28 @@
  * - 窗口优先级 7d → 5h → day，已有周或 5 小时窗口的来源不混入日窗口；
  * - 偏紧/用完统一复用 quota.ts 常量（TIGHT / SPENT / usableOf / offWords / capsuleOf）。
  */
-import type { QuotaAccount, QuotaPool, QuotaResponse, QuotaSource, QuotaWindow } from '@shared/api.interface';
-import { capsuleOf, leftWords, offWords, SPENT, TIGHT, usableOf, type QuotaCol } from './quota';
+import type { QuotaAccount, QuotaAction, QuotaPool, QuotaResponse, QuotaSource, QuotaWindow } from '@shared/api.interface';
+import {
+  accountStatusOf,
+  accountTopicsOf,
+  accountUpdatedOf,
+  capsuleOf,
+  isSingleRotatesSource,
+  leftWords,
+  modeBarOf,
+  offWords,
+  probeCooldownLeft,
+  quotaActionsOf,
+  sourceGroupsOf,
+  SPENT,
+  TIGHT,
+  usableOf,
+  type AccountStatusMeta,
+  type AccountTopicsInfo,
+  type ModeBarModel,
+  type QuotaCol,
+  type QuotaGroupOption,
+} from './quota';
 import { canDo } from './webOps';
 
 export interface SelectedQuotaRow {
@@ -156,4 +176,70 @@ export function selectQuotaRowDisplay(r: SelectedQuotaRow): QuotaRowDisplay {
       ? r.note || '—'
       : `${r.pct}%${r.h5 !== null ? ` · 5h ${r.h5}%` : ''}`;
   return { fullName, tip, barWidth, rightText };
+}
+
+export interface QuotaSourceControls {
+  controllable: boolean;
+  actions: QuotaAction[];
+  canUse: boolean;
+  canPause: boolean;
+  canResume: boolean;
+  canOnly: boolean;
+  canAuto: boolean;
+  canProbe: boolean;
+  singleRotates: boolean;
+  modeBar: ModeBarModel | null;
+  groups: QuotaGroupOption[];
+}
+
+/** 设置页「账号额度」来源级控制视图：统一收口门控、三态模式条与单号降级条件 */
+export function selectQuotaSourceControls(
+  ops: readonly string[] | null | undefined,
+  source: QuotaSource,
+): QuotaSourceControls {
+  const actions: QuotaAction[] = quotaActionsOf(ops, source);
+  const has = (act: QuotaAction): boolean => actions.includes(act);
+  return {
+    controllable: actions.length > 0,
+    actions,
+    canUse: has('use'),
+    canPause: has('pause'),
+    canResume: has('resume'),
+    canOnly: has('only'),
+    canAuto: has('auto'),
+    canProbe: has('probe'),
+    singleRotates: isSingleRotatesSource(source),
+    modeBar: modeBarOf(source, ops),
+    groups: sourceGroupsOf(source),
+  };
+}
+
+export interface QuotaAccountRowMeta {
+  status: AccountStatusMeta;
+  topics: AccountTopicsInfo | null;
+  updatedText: string;
+  updatedStale: boolean;
+  probeCooldownSec: number;
+  isLockedToMe: boolean;
+  isPaused: boolean;
+}
+
+/** 设置页「账号额度」单账号行视图：收拢状态徽标、挂载话题、更新时间与探测冷却 */
+export function selectQuotaAccountMeta(
+  source: QuotaSource,
+  account: QuotaAccount,
+  now: number,
+  localProbedAt = 0,
+): QuotaAccountRowMeta {
+  const status: AccountStatusMeta = accountStatusOf(source, account, now);
+  const updated = accountUpdatedOf(source, account, now);
+  return {
+    status,
+    topics: accountTopicsOf(account),
+    updatedText: updated.text,
+    updatedStale: updated.stale,
+    probeCooldownSec: probeCooldownLeft(account, now, localProbedAt),
+    isLockedToMe: source.mode === 'locked' && source.only === account.name,
+    isPaused: account.state === 'paused',
+  };
 }

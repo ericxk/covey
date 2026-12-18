@@ -2445,6 +2445,80 @@ class BoardLedgerTest(unittest.TestCase):
             self.assertIn(cls, tags_css)
 
 
+class AgyAccountSwitchTest(unittest.TestCase):
+    """U61: AGY 手动切号一期方案 A（紧致同表整合）—— 行尾菜单、两档切号浮层、三态模式条、单号隐藏与零裸色令牌分层。"""
+
+    CV = REPO / "web" / "client" / "src" / "cv"
+
+    def read_cv(self, rel: str) -> str:
+        return (self.CV / rel).read_text(encoding="utf-8")
+
+    def test_scheme_a_panel_and_controls_contract(self):
+        panel = self.read_cv("Quota.tsx")
+        controls = self.read_cv("QuotaControls.tsx")
+        logic = self.read_cv("quota.ts")
+        selectors = self.read_cv("quotaSelectors.ts")
+        op_track = self.read_cv("opTrack.ts")
+        op_words = self.read_cv("opWords.ts")
+
+        self.assertIn("useOutboxOp('quota:account')", panel)
+        self.assertIn("kind: 'quota_account'", panel)
+        self.assertIn("selectQuotaSourceControls(ops,", panel)
+        self.assertIn("createInFlightLock()", panel)
+        self.assertIn('data-testid="quota-modebar"', panel)
+        self.assertIn('data-testid="quota-single-note"', panel)
+        self.assertIn('data-testid="quota-receipt"', panel)
+        self.assertIn('data-testid="quota-receipt-undo"', panel)
+        self.assertNotIn("查全部账号", panel)
+        self.assertNotIn("查全部账号", controls)
+
+        # 确认浮层：选组、两档切号、绿色保留容灾确认块、谷歌防关联提示、桌面 Dialog / 手机 Sheet 各仅一颗 brand 主按钮
+        for token in ("设为在用…", "停用这个号", "恢复参与轮换", "只用这个号（锁定）", "查一下额度",
+                      "交接强切", "平滑切换", "保留旧号容灾", "同机多号接力可能被谷歌关联", "确认交接强切", "确认平滑切换"):
+            self.assertIn(token, controls, f"QuotaControls.tsx 缺少关键文案「{token}」")
+        self.assertEqual(controls.count('variant="brand"'), 2, "确认浮层桌面 Dialog 与手机 Sheet 各仅保留 1 颗主按钮")
+        self.assertIn("closable={false}", controls, "手机底部切号 Sheet 不挂 28px 关闭叉，守住 44px 触控底线")
+
+        # 权限闸门与 2 分钟单号探测冷却
+        self.assertIn("canDo(ops, 'quota_account')", logic)
+        self.assertIn("PROBE_COOLDOWN_SEC = 120", logic)
+        self.assertIn("undoPayloadFor", logic)
+        self.assertIn("selectQuotaSourceControls", selectors)
+        self.assertIn("selectQuotaAccountMeta", selectors)
+        self.assertIn("kind === 'quota_account'", op_track)
+        self.assertIn("quota_account:", op_words)
+
+    def test_styles_layered_token_only_amber_locked_and_phone_hits(self):
+        qcss = self.read_cv("quota.css")
+        mcss = self.read_cv("m/board-settings.css")
+        tcss = self.read_cv("tags.css")
+
+        self.assertIn("@layer ui {", qcss)
+        self.assertIn("@layer phone {", qcss)
+        self.assertIn("@layer phone {", mcss)
+        for name, src in (("quota.css", qcss), ("m/board-settings.css", mcss)):
+            body = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+            self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", body), f"{name} 只读设计令牌，不写裸十六进制色值")
+
+        # 锁定模式条用暖琥珀底 + 琥珀字，不画红底红字（守 U8）
+        locked_rule = re.search(r"\.cv \.mq-modebar\.is-locked\{([^}]*)\}", qcss)
+        self.assertIsNotNone(locked_rule)
+        self.assertIn("--ui-warn-tint", locked_rule.group(1))
+        self.assertIn("--ui-warn-ink", locked_rule.group(1))
+        self.assertNotIn("--ui-err", locked_rule.group(1))
+
+        # 短标签不折行不压缩登记进 tags.css
+        for cls in (".mq-stag", ".mq-mode-badge", ".mq-pool-tag", ".sw-rec-pill"):
+            self.assertIn(cls, tcss)
+
+        # 手机触控热区 >= 44px（var(--hit)）
+        for sel in (".cv.m .mq-sheet-item", ".cv.m .mq-single-guide-btn", ".cv.m .mq-receipt-undo", ".cv.m .mq-top .st-link"):
+            idx = mcss.find(sel)
+            self.assertGreaterEqual(idx, 0, f"m/board-settings.css 缺少 {sel}")
+            block = mcss[idx:mcss.find("}", idx)]
+            self.assertIn("var(--hit)", block, f"{sel} 必须达到 44px 触控热区")
+
+
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U8": "WebColourRulesTest", "U11": "BoardBandTest", "U13": "TidyFailedTest",
          "U14": "WebSettingsLayoutTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest",
@@ -2459,7 +2533,8 @@ RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "Qu
          "U55": "PluginAccountAndLoginTest", "U56": "ShareDialogTest",
          "U57": "WorkbenchAppsChatTest", "U58": "BoardLedgerTest",
          "U59": ("PhoneNavTest", "WorkbenchAppsChatTest", "GroupTopicsTest"),
-         "U60": "ProjectBriefRedesignTest"}
+         "U60": "ProjectBriefRedesignTest",
+         "U61": "AgyAccountSwitchTest"}
 
 
 def decisions() -> list:

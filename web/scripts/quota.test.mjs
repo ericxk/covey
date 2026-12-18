@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as Q from '../client/src/cv/quota.ts';
+import * as QS from '../client/src/cv/quotaSelectors.ts';
 import * as K from '../client/src/cv/opTrack.ts';
 import * as S from '../server/modules/workbench/workbench.quota.ts';
 import { CONTRACT_VERSION, OUTBOX_KINDS, QUOTA_ACTIONS, QUOTA_MODES, SETTINGS_KEYS, isSettingsKey } from '../shared/api.interface.ts';
@@ -256,23 +257,32 @@ test('侧栏胶囊：只在某个来源整体见底或有号要重新登录时�
   assert.equal(Q.readWords({ ...fine, read_at: 0 }), '');
 });
 
-test('发出 quota_refresh 以后重取条目（Covey 回执前推了“正在读取”，读完新的快照随后到）', () => {
+test('发出 quota_refresh 或 quota_account 以后重取 quota 条目', () => {
   assert.deepEqual(K.pullPlan({ kind: 'quota_refresh', payload: {} }), { all: [{ t: 'quota' }], follow: [{ t: 'quota' }] });
+  assert.deepEqual(K.pullPlan({ kind: 'quota_account', payload: { source: 'agy', action: 'auto' } }), { all: [{ t: 'quota' }], follow: [{ t: 'quota' }] });
   assert.equal(K.pullId({ t: 'quota' }), 'quota');
 });
 
-/** 额度页上的操作按钮：手机上折起来源（mq-pt）、看完整账号（mq-pn）是看法上的开关，不算 */
-const opButtons = (src) => (src.match(/<button[^>]*>/gu) ?? []).filter((b) => !/className="mq-(?:pt|pn)\b/u.test(b)).length;
-
-test('页面接线：只有一个「刷新」按钮，没有暂停、只用这个号、查全部账号；设置页和侧栏只在 Covey 认 quota_refresh 时取条目', () => {
+test('页面接线（方案 A 同表整合）：刷新与账号操作均走发件，仅在支持 quota_account 且来源开放 actions 时挂行尾菜单与模式条；设置页和侧栏只在认 quota_refresh 时取条目', () => {
   const panel = read('Quota.tsx');
+  const controls = read('QuotaControls.tsx');
   assert.match(panel, /kind: 'quota_refresh', payload: \{\}/u);
   assert.match(panel, /useOutboxOp\('quota:refresh'\)/u);
+  assert.match(panel, /useOutboxOp\('quota:account'\)/u);
+  assert.match(panel, /kind: 'quota_account'/u);
   assert.match(panel, /disabled=\{busy\}/u);
-  for (const word of ['暂停', '只用这个号', '查全部账号', '运维台 <ExternalLink']) {
-    assert.equal(panel.includes(word), word === '运维台 <ExternalLink', word);
-  }
-  assert.equal(opButtons(panel), 1, '只有「刷新」一个操作；手机上折起来源、看完整账号是看法上的开关，不算操作');
+  assert.equal(panel.includes('查全部账号'), false, '不放易触发风控的「查全部账号」批量探测按钮');
+  assert.equal(controls.includes('查全部账号'), false);
+  assert.match(panel, /运维台 <ExternalLink/u);
+  assert.match(panel, /createInFlightLock\(/u);
+  assert.match(panel, /selectQuotaSourceControls\(ops,/u);
+  assert.match(panel, /data-testid="quota-modebar"/u);
+  assert.match(panel, /data-testid="quota-single-note"/u);
+  assert.match(panel, /data-testid="quota-receipt"/u);
+  assert.match(controls, /variant="brand"/u);
+  assert.equal((controls.match(/variant="brand"/gu) ?? []).length, 2, '桌面 Dialog 与手机 Sheet 各只保留一颗主按钮');
+  assert.match(controls, /保留旧号容灾/u);
+  assert.match(controls, /同机多号接力可能被谷歌关联/u);
   assert.match(panel, /rel="noopener noreferrer"/u); // 运维台链接
   const qcss = read('quota.css');
   assert.match(qcss, /\.cv \.mq-link\{[^}]*display:inline-flex;[^}]*align-items:center/u);
@@ -516,7 +526,6 @@ test('额度页细节收口：同池伴生窗口耗尽标灰受限、红点与�
   assert.match(panel, /mq-alias/u);
   assert.match(panel, /mq-off short/u);
   assert.match(panel, /sourceInlineHints\(/u);
-  assert.equal(opButtons(panel), 1, '只有「刷新」一个操作；手机上折起来源、看完整账号是看法上的开关，不算操作');
   assert.match(read('quota.css'), /\.cv \.qb\.off i\{/u);
 });
 
@@ -622,4 +631,227 @@ test('数据约定 v108：发件 quota_account 形状校验与 quota 条目只�
   assert.equal(agy.accounts[1].pools[0].topics, undefined);
   assert.equal(gw.mode, undefined);
   assert.equal(gw.actions, undefined);
+});
+
+const agyPool = (over = {}) => {
+  const accounts = over.accounts ?? [
+    acct('主号', [
+      pool([win('5h', 0.62, { checked_at: NOW - 120 }), win('7d', 0.78, { checked_at: NOW - 120 })], { key: 'gemini', label: 'Gemini', active: true, topics: 3 }),
+      pool([win('5h', 0.14, { checked_at: NOW - 120 }), win('7d', 0.45, { checked_at: NOW - 120 })], { key: '3p', label: 'Claude / GPT', active: true, topics: 2 }),
+    ], { login: 'main@example.com', topics: 5, probed_at: NOW - 120 }),
+    acct('副号', [
+      pool([win('5h', 0.88, { checked_at: NOW - 300 }), win('7d', 0.92, { checked_at: NOW - 300 })], { key: 'gemini', label: 'Gemini', active: false, topics: 1 }),
+      pool([win('5h', 0.81, { checked_at: NOW - 300 }), win('7d', 0.84, { checked_at: NOW - 300 })], { key: '3p', label: 'Claude / GPT', active: false, topics: 0 }),
+    ], { login: 'spare@example.com', topics: 1, probed_at: NOW - 300 }),
+    acct('备用号', [
+      pool([win('5h', 0.5, { checked_at: NOW - 600 }), win('7d', 0.6, { checked_at: NOW - 600 })], { key: 'gemini', label: 'Gemini', active: false, topics: 0 }),
+      pool([win('5h', 0.5, { checked_at: NOW - 600 }), win('7d', 0.6, { checked_at: NOW - 600 })], { key: '3p', label: 'Claude / GPT', active: false, topics: 0 }),
+    ], { login: 'backup@example.com', state: 'paused', topics: 0 }),
+    acct('过期号', [], { login: 'expired@example.com', state: 'login_required', topics: 0 }),
+  ];
+  return source({
+    id: 'agy',
+    kind: 'agy',
+    title: 'Antigravity',
+    rotates: true,
+    expand: true,
+    stale_after: 3600,
+    mode: 'auto',
+    switch_rule: 'order',
+    actions: ['use', 'pause', 'resume', 'only', 'auto', 'probe'],
+    accounts,
+    ...over,
+  });
+};
+
+test('方案 A 操作权限闸门：需同时认 quota_account、来源有 actions 且账号数 >= 2；单号隐藏并展示加号指引；只读网关与 Codex 不露控件', () => {
+  const ops = ['quota_refresh', 'quota_account'];
+  const multi = agyPool();
+  const cMulti = QS.selectQuotaSourceControls(ops, multi);
+  assert.equal(cMulti.controllable, true);
+  assert.equal(cMulti.singleRotates, false);
+  assert.equal(cMulti.canUse, true);
+  assert.equal(cMulti.canPause, true);
+  assert.equal(cMulti.canResume, true);
+  assert.equal(cMulti.canOnly, true);
+  assert.equal(cMulti.canAuto, true);
+  assert.equal(cMulti.canProbe, true);
+  assert.ok(cMulti.modeBar);
+  assert.deepEqual(cMulti.groups, [{ key: 'gemini', label: 'Gemini' }, { key: '3p', label: 'Claude / GPT' }]);
+
+  // 缺 quota_account 能力时不展示控件
+  assert.equal(QS.selectQuotaSourceControls(['quota_refresh'], multi).controllable, false);
+  assert.equal(QS.selectQuotaSourceControls(undefined, multi).controllable, false);
+
+  // 仅 1 个 AGY 号：隐藏菜单与模式条，标记 singleRotates 展示底部精简加号指引
+  const single = agyPool({ accounts: [multi.accounts[0]], actions: ['probe'] });
+  const cSingle = QS.selectQuotaSourceControls(ops, single);
+  assert.equal(cSingle.controllable, false);
+  assert.equal(cSingle.modeBar, null);
+  assert.equal(cSingle.singleRotates, true);
+  assert.equal(Q.groupNote(single, true), '1 个号 · 仅单号运行');
+
+  // 只读网关和 Codex：既没有菜单也没有模式条，也不是 singleRotates
+  const gw = source({ id: 'gw', kind: 'gateway', accounts: [acct('A1', []), acct('A2', [])] });
+  const cGw = QS.selectQuotaSourceControls(ops, gw);
+  assert.equal(cGw.controllable, false);
+  assert.equal(cGw.modeBar, null);
+  assert.equal(cGw.singleRotates, false);
+  const codex = source({ id: 'codex', kind: 'command', title: 'Codex', accounts: [acct('cx', [])] });
+  const cCodex = QS.selectQuotaSourceControls(ops, codex);
+  assert.equal(cCodex.controllable, false);
+  assert.equal(cCodex.modeBar, null);
+  assert.equal(cCodex.singleRotates, false);
+});
+
+test('方案 A 三态模式条：自动态取最近 switched 记录、手动指定列各组态并带回到自动、锁定只用展示停自动换警示', () => {
+  const ops = ['quota_refresh', 'quota_account'];
+  const autoEmpty = agyPool({ mode: 'auto', switch_rule: 'order' });
+  const bEmpty = QS.selectQuotaSourceControls(ops, autoEmpty).modeBar;
+  assert.equal(bEmpty.mode, 'auto');
+  assert.equal(bEmpty.badge, '自动模式');
+  assert.equal(bEmpty.switched, null);
+  assert.match(bEmpty.ruleText, /按名单顺序自动选号/u);
+  assert.equal(bEmpty.ruleText.includes('暂无'), false);
+  assert.equal(bEmpty.canBackAuto, false);
+
+  const autoSwitched = agyPool({
+    mode: 'auto',
+    switched: {
+      gemini: { at: at(10, 15), from: '主号', to: '副号', why: '5 小时额度用完' },
+      '3p': { at: at(13, 40), from: '副号', to: '主号', why: '触发 429 冷却' },
+    },
+  });
+  const bSw = QS.selectQuotaSourceControls(ops, autoSwitched).modeBar;
+  assert.equal(bSw.switched.from, '副号');
+  assert.equal(bSw.switched.to, '主号');
+  assert.equal(bSw.switched.atText, '11月26日 13:40');
+  assert.equal(bSw.switched.why, '触发 429 冷却');
+
+  const manual = agyPool({
+    mode: 'manual',
+    manual: { '3p': { to: '副号', at: at(14, 10), move: true } },
+  });
+  const bManual = QS.selectQuotaSourceControls(ops, manual).modeBar;
+  assert.equal(bManual.mode, 'manual');
+  assert.equal(bManual.badge, '手动指定');
+  assert.equal(bManual.canBackAuto, true);
+  assert.equal(bManual.lines.length, 2);
+  assert.equal(bManual.lines[0].isAutoFollow, false);
+  assert.equal(bManual.lines[0].to, '副号');
+  assert.equal(bManual.lines[0].tierText, '交接强切');
+  assert.equal(bManual.lines[1].isAutoFollow, true);
+  assert.equal(bManual.lines[1].activeName, '主号');
+  assert.equal(Q.groupNote(manual, true), '4 个号 · 手动指定（用完仍自动接力）');
+
+  const locked = agyPool({ mode: 'locked', only: '副号' });
+  const bLocked = QS.selectQuotaSourceControls(ops, locked).modeBar;
+  assert.equal(bLocked.mode, 'locked');
+  assert.equal(bLocked.badge, '锁定只用');
+  assert.equal(bLocked.only, '副号');
+  assert.equal(bLocked.canBackAuto, true);
+  assert.equal(Q.groupNote(locked, true), '4 个号 · 已锁定只用「副号」');
+});
+
+test('方案 A 账号行 6 态短标签、池级标记与冷却格口径', () => {
+  const sAuto = agyPool();
+  assert.equal(Q.accountStatusOf(sAuto, sAuto.accounts[0], NOW).tag, '在用');
+  assert.equal(Q.accountStatusOf(sAuto, sAuto.accounts[0], NOW).usableForSwitch, true);
+  assert.equal(Q.accountStatusOf(sAuto, sAuto.accounts[1], NOW).tag, '');
+  assert.equal(Q.accountStatusOf(sAuto, sAuto.accounts[2], NOW).tag, '已暂停');
+  assert.equal(Q.accountStatusOf(sAuto, sAuto.accounts[2], NOW).usableForSwitch, false);
+  assert.equal(Q.accountStatusOf(sAuto, sAuto.accounts[2], NOW).unusableHint, '需先恢复');
+  assert.equal(Q.accountStatusOf(sAuto, sAuto.accounts[3], NOW).tag, '需重登');
+  assert.equal(Q.accountStatusOf(sAuto, sAuto.accounts[3], NOW).usableForSwitch, false);
+  assert.equal(Q.accountStatusOf(sAuto, sAuto.accounts[3], NOW).unusableHint, '需先重登');
+
+  const coolingAcct = acct('冷号', [
+    pool([win('5h', 0.5)], { key: 'gemini', label: 'Gemini', state: 'cooling', available_at: at(15, 0) }),
+  ], { state: 'cooling', available_at: at(15, 0) });
+  const stCool = Q.accountStatusOf(sAuto, coolingAcct, NOW);
+  assert.equal(stCool.tag, '冷却中');
+  assert.equal(stCool.dot, 'amberdot');
+  const coolCell = Q.cellOf(sAuto, coolingAcct.pools[0], '5h', NOW, coolingAcct);
+  assert.equal(coolCell.cool, true);
+  assert.equal(coolCell.at, '11月26日 15:00 再查');
+
+  const sManual = agyPool({
+    mode: 'manual',
+    manual: { '3p': { to: '副号', at: at(14, 10), move: true } },
+    accounts: [
+      sAuto.accounts[0],
+      {
+        ...sAuto.accounts[1],
+        pinned: true,
+        pools: [
+          sAuto.accounts[1].pools[0],
+          { ...sAuto.accounts[1].pools[1], active: true, pinned: true },
+        ],
+      },
+    ],
+  });
+  assert.equal(Q.accountStatusOf(sManual, sManual.accounts[1], NOW).tag, '手动指定');
+  assert.deepEqual(Q.poolBadgeOf(sManual, sManual.accounts[1], sManual.accounts[1].pools[1]), { dotMode: 'active', tag: '手动' });
+
+  const sLocked = agyPool({ mode: 'locked', only: '副号' });
+  assert.equal(Q.accountStatusOf(sLocked, sLocked.accounts[1], NOW).tag, '只用锁定');
+  assert.equal(Q.accountStatusOf(sLocked, sLocked.accounts[1], NOW).dot, 'amberdot');
+  assert.deepEqual(Q.poolBadgeOf(sLocked, sLocked.accounts[1], sLocked.accounts[1].pools[0]), { dotMode: 'locked', tag: '锁定' });
+});
+
+test('方案 A 切号浮层数据：受影响老会话数汇总、各组剩余预警、2 分钟单号探测冷却、撤销反调与同步防连点锁', async () => {
+  const s = agyPool();
+  // 副号切 Gemini 组：主号上 Gemini 挂了 3 个
+  assert.deepEqual(Q.affectedTopicsForSwitch(s, '副号', ['gemini']), { count: 3, groups: ['gemini'], fromNames: ['主号'], fromLabel: '主号' });
+  // 副号两组都切：主号 Gemini 3 + 3p 2 = 5 个
+  assert.deepEqual(Q.affectedTopicsForSwitch(s, '副号', ['gemini', '3p']), { count: 5, groups: ['gemini', '3p'], fromNames: ['主号'], fromLabel: '主号' });
+  // 主号切 3p 组：副号 3p 挂 0 个
+  assert.deepEqual(Q.affectedTopicsForSwitch(s, '主号', ['3p']), { count: 0, groups: ['3p'], fromNames: [], fromLabel: '其他号' });
+
+  // 组剩余预警：主号 3p 仅剩 14% 触发 tight，Gemini 剩 62% 正常
+  assert.equal(Q.groupQuotaBrief(s, s.accounts[0], 'gemini', NOW).tight, false);
+  assert.equal(Q.groupQuotaBrief(s, s.accounts[0], 'gemini', NOW).text, '5h 62% · 周 78%');
+  assert.equal(Q.groupQuotaBrief(s, s.accounts[0], '3p', NOW).tight, true);
+  assert.equal(Q.groupQuotaBrief(s, s.accounts[0], '3p', NOW).text, '5h 14% · 周 45%');
+
+  // 单号探测 2 分钟冷却边界（probed_at 与本地乐观时间戳取较大值）
+  assert.equal(Q.probeCooldownLeft(acct('a', [], { probed_at: NOW - 30 }), NOW), 90);
+  assert.equal(Q.probeCooldownLeft(acct('a', [], { probed_at: NOW - 120 }), NOW), 0);
+  assert.equal(Q.probeCooldownLeft(acct('a', [], { probed_at: NOW - 200 }), NOW, NOW - 15), 105);
+  assert.equal(Q.probeCooldownLeft(acct('a', [], { probed_at: NOW + 30 }), NOW), 120); // 轻微时钟偏差钳制在 120 秒内
+
+  // 撤销反调动作：pause ↔ resume，use/only → auto（或原锁定/指定态），probe 不可撤销
+  const acts = ['use', 'pause', 'resume', 'only', 'auto', 'probe'];
+  assert.deepEqual(Q.undoPayloadFor(s, { source: 'agy', action: 'pause', name: '主号' }, acts), { source: 'agy', action: 'resume', name: '主号' });
+  assert.deepEqual(Q.undoPayloadFor(s, { source: 'agy', action: 'resume', name: '备用号' }, acts), { source: 'agy', action: 'pause', name: '备用号' });
+  assert.deepEqual(Q.undoPayloadFor(s, { source: 'agy', action: 'use', name: '副号', groups: ['gemini'], move: true }, acts), { source: 'agy', action: 'auto' });
+  assert.deepEqual(Q.undoPayloadFor(s, { source: 'agy', action: 'only', name: '副号' }, acts), { source: 'agy', action: 'auto' });
+  assert.equal(Q.undoPayloadFor(s, { source: 'agy', action: 'probe', name: '副号' }, acts), null);
+  const lockedSrc = agyPool({ mode: 'locked', only: '主号' });
+  assert.deepEqual(Q.undoPayloadFor(lockedSrc, { source: 'agy', action: 'auto' }, acts), { source: 'agy', action: 'only', name: '主号' });
+
+  // 同步在途防连点锁：并发连点只进一次，结束后自动释放
+  const lock = Q.createInFlightLock();
+  let calls = 0;
+  let release;
+  const p1 = lock.run(async () => {
+    calls += 1;
+    await new Promise((r) => { release = r; });
+    return 'ok';
+  });
+  const p2 = lock.run(async () => { calls += 1; return 'dup'; });
+  assert.equal(lock.locked(), true);
+  assert.equal(await p2, null);
+  assert.equal(calls, 1);
+  release();
+  assert.equal(await p1, 'ok');
+  assert.equal(lock.locked(), false);
+  assert.equal(await lock.run(async () => { calls += 1; return 'next'; }), 'next');
+  assert.equal(calls, 2);
+
+  // 行级元数据选择器
+  const meta = QS.selectQuotaAccountMeta(s, s.accounts[0], NOW, NOW - 10);
+  assert.equal(meta.topics.text, '挂着 5 个话题');
+  assert.equal(meta.probeCooldownSec, 110);
+  assert.equal(meta.isPaused, false);
 });

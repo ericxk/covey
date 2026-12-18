@@ -1,6 +1,18 @@
 /* 「账号与额度」（数据约定 v42，Covey 推的设置条目 quota）：从条目算出表里每一格写什么、颜色、旧不旧，折起来的来源一行写什么，
  * 侧栏胶囊说什么。纯函数，单测在 scripts/quota.test.mjs。时间都是秒；重置、恢复和读数的时刻都按上海时区写几月几号几点几分（11月27日 03:30）。 */
-import type { QuotaAccount, QuotaData, QuotaPool, QuotaResponse, QuotaSource, QuotaWindow } from '@shared/api.interface';
+import type {
+  QuotaAccount,
+  QuotaAccountPayload,
+  QuotaAction,
+  QuotaData,
+  QuotaManual,
+  QuotaPool,
+  QuotaResponse,
+  QuotaSource,
+  QuotaSwitch,
+  QuotaWindow,
+} from '@shared/api.interface';
+import { QUOTA_ACTIONS } from '@shared/api.interface';
 import { canDo } from './webOps';
 
 /** 设置页里的页签；Covey 有额度来源才有（4 字菜单名，与运行与系统分组对齐） */
@@ -10,6 +22,8 @@ export const QUOTA_TAB = { key: 'quota', label: '账号额度' } as const;
 export const TIGHT = 0.2;
 /** 剩余不超过这个比例算用完（agy 的口径：1% 以下） */
 export const SPENT = 0.01;
+/** 单号按需探测 /usage 的冷却时长（秒，与后端 FRESH_READ = 120 对齐） */
+export const PROBE_COOLDOWN_SEC = 120;
 
 /** 这个 Covey 有「账号与额度」：认 quota_refresh 操作，也推过来源 */
 export const quotaOn = (ops: readonly string[] | null | undefined, r: QuotaResponse | null | undefined): boolean =>
@@ -61,6 +75,8 @@ export interface Cell {
   at: string;
   /** 用完或冷却中且恢复时刻在未来时，补充距离恢复的剩余时长（如“剩约 18 分钟”） */
   left?: string;
+  /** 地区或账号资格冷却中（与纯额度耗尽分色，展示琥珀色“冷却”） */
+  cool?: boolean;
   stale: boolean;
   tight: boolean;
   /** 号现在用不了（另一个窗口用完、冷却中）：这一格只是窗口本身的读数，灰色，平均里按 0 算（用户 11-29：用完的号别当 100% 算） */
@@ -196,16 +212,19 @@ export function cellOf(source: QuotaSource, pool: QuotaPool, kind: QuotaCol, now
   const back: number = pool.available_at ?? w?.resets_at ?? 0;
   if (!w || w.left === null) {
     if (out) {
+      const cool: boolean = pool.state === 'cooling';
+      const verb: string = cool && rotatesOf(source) ? '再查' : '恢复';
       const left: string = back ? leftWords(back, now) : '';
       return {
         kind: 'out',
+        ...(cool ? { cool: true } : {}),
         pct: 0,
-        at: back ? `${whenWords(back)} 恢复` : '',
+        at: back ? `${whenWords(back)} ${verb}` : '',
         ...(left ? { left } : {}),
         stale: false,
         tight: false,
         off: false,
-        title: back && left ? `${whenWords(back)} 恢复（${left}）` : '',
+        title: back && left ? `${whenWords(back)} ${verb}（${left}）` : '',
       };
     }
     return NONE(w ? '读不到' : `没有${KIND_WORDS[kind]}窗口的读数`);
@@ -220,10 +239,22 @@ export function cellOf(source: QuotaSource, pool: QuotaPool, kind: QuotaCol, now
   const why: string = source.failing ? '，上次读取失败' : source.stale ? '，最近一次读取降级' : '';
   if (stale) lines.push(checked > 0 ? `${agoWords(checked, now)}的读数（${whenWords(checked)}）${why}` : '上次读取失败');
   if (out || w.left <= SPENT) {
+    const cool: boolean = pool.state === 'cooling' && out && w.left > SPENT;
+    const verb: string = cool && rotatesOf(source) ? '再查' : '恢复';
     const at: number = pool.available_at ?? w.resets_at ?? 0;
     const left: string = at ? leftWords(at, now) : '';
-    if (left) lines.push(`冷却预计 ${whenWords(at)} 恢复（${left}）`);
-    return { kind: 'out', pct: 0, at: at ? `${whenWords(at)} 恢复` : '', ...(left ? { left } : {}), stale, tight: false, off: false, title: lines.join('\n') };
+    if (left) lines.push(`冷却预计 ${whenWords(at)} ${verb}（${left}）`);
+    return {
+      kind: 'out',
+      ...(cool ? { cool: true } : {}),
+      pct: 0,
+      at: at ? `${whenWords(at)} ${verb}` : '',
+      ...(left ? { left } : {}),
+      stale,
+      tight: false,
+      off: false,
+      title: lines.join('\n'),
+    };
   }
   const accountOffWhy: string = account && usableOf(account, pool) === 'no' ? offWords(account, pool) : '';
   const siblingSpentWhy: string = !accountOffWhy && account ? poolOtherSpentWords(pool, kind, now, source.collected_at) : '';
@@ -429,7 +460,12 @@ export const isOpen = (source: QuotaSource, picked: boolean | undefined): boolea
  * 展开的外接来源写“N 个号”；网关和折起的写“k/n 个能用”（读不到的原因另在 sourceAlert） */
 export function groupNote(source: QuotaSource, open: boolean): string {
   const n: number = source.accounts.length;
-  if (rotatesOf(source)) return `${n} 个号 · 用完自动切换`;
+  if (rotatesOf(source)) {
+    if (n <= 1 && (source.mode !== undefined || Array.isArray(source.actions))) return `${n} 个号 · 仅单号运行`;
+    if (source.mode === 'locked' && source.only) return `${n} 个号 · 已锁定只用「${source.only}」`;
+    if (source.mode === 'manual' || (source.manual && Object.keys(source.manual).length > 0)) return `${n} 个号 · 手动指定（用完仍自动接力）`;
+    return `${n} 个号 · 用完自动切换`;
+  }
   if (source.pooled === false) return `${n} 项`;
   if (open && source.kind !== 'gateway') return `${n} 个号`;
   return source.total > 0 ? `${source.usable}/${source.total} 个可用` : '';
@@ -463,3 +499,537 @@ export const reloginLine = (data: QuotaData): string => data.relogin.map((r: { s
 
 /** 标题行右边的读数时刻；没有读过是空串 */
 export const readWords = (data: QuotaData): string => whenWords(data.read_at);
+
+/* ---------- v108：账号池手动切号、三态模式条、单号探测冷却与反调撤销 ---------- */
+
+const DEFAULT_GROUP_LABELS: Readonly<Record<string, string>> = {
+  gemini: 'Gemini',
+  '3p': 'Claude / GPT',
+};
+
+const VALID_ACTIONS = new Set<string>(QUOTA_ACTIONS);
+
+/** 模型组显示名：优先用快照池名，其次内置标准名，兜底用组 key */
+export function groupLabelOf(key: string, label?: string): string {
+  const clean: string = (label ?? '').trim();
+  if (clean) return clean;
+  return DEFAULT_GROUP_LABELS[key] ?? key;
+}
+
+/** 该来源当前允许执行的手动控制动作（需同时满足 settings.ops 含 quota_account、来源有 actions 且至少 2 个号） */
+export function quotaActionsOf(ops: readonly string[] | null | undefined, source: QuotaSource): QuotaAction[] {
+  if (!canDo(ops, 'quota_account') || source.accounts.length < 2 || !source.actions?.length) return [];
+  const out: QuotaAction[] = [];
+  for (const act of source.actions) {
+    if (VALID_ACTIONS.has(act) && !out.includes(act)) out.push(act);
+  }
+  return out;
+}
+
+/** 仅配置 1 个轮换账号池账号（隐藏模式条与菜单，底部展示精简加号指引） */
+export const isSingleRotatesSource = (source: QuotaSource): boolean => rotatesOf(source) && source.accounts.length === 1;
+
+export interface QuotaGroupOption {
+  key: string;
+  label: string;
+}
+
+/** 收集来源下所有已知模型组（保持快照顺序并补齐 manual/switched 里的组） */
+export function sourceGroupsOf(source: QuotaSource): QuotaGroupOption[] {
+  const seen = new Map<string, string>();
+  for (const a of source.accounts) {
+    for (const p of a.pools) {
+      if (!p.key) continue;
+      if (!seen.has(p.key)) seen.set(p.key, groupLabelOf(p.key, p.label));
+    }
+  }
+  for (const key of Object.keys(source.manual ?? {})) {
+    if (key && !seen.has(key)) seen.set(key, groupLabelOf(key));
+  }
+  for (const key of Object.keys(source.switched ?? {})) {
+    if (key && !seen.has(key)) seen.set(key, groupLabelOf(key));
+  }
+  return [...seen.entries()].map(([key, label]) => ({ key, label }));
+}
+
+export type AccountDotKind = '' | 'dot' | 'amberdot' | 'reddot' | 'greydot';
+export type AccountTagKind = '' | 'active' | 'manual' | 'locked' | 'paused' | 'cooling' | 'login';
+
+export interface AccountStatusMeta {
+  dot: AccountDotKind;
+  tagCls: AccountTagKind;
+  tag: string;
+  note: string;
+  noteSub: string;
+  isErr: boolean;
+  usableForSwitch: boolean;
+  unusableHint: string;
+}
+
+/** 账号行状态圆点、短标签、停用/重登整行说明及可否切号/锁定 */
+export function accountStatusOf(source: QuotaSource, a: QuotaAccount, now: number): AccountStatusMeta {
+  const rotates: boolean = rotatesOf(source);
+  if (a.state === 'login_required') {
+    return {
+      dot: 'reddot',
+      tagCls: rotates ? 'login' : '',
+      tag: rotates ? '需重登' : '',
+      note: '要重新登录',
+      noteSub: rotates ? '请在终端运行 agy-as 登录该账号后刷新' : '',
+      isErr: true,
+      usableForSwitch: false,
+      unusableHint: '需先重登',
+    };
+  }
+  if (a.state === 'paused') {
+    return {
+      dot: rotates ? 'greydot' : '',
+      tagCls: rotates ? 'paused' : '',
+      tag: rotates ? '已暂停' : '',
+      note: rotates ? '已暂停参与轮换' : '已暂停',
+      noteSub: rotates ? '不会分配新会话，可在右侧菜单随时恢复' : '',
+      isErr: false,
+      usableForSwitch: false,
+      unusableHint: '需先恢复',
+    };
+  }
+  if (a.state === 'expired') {
+    return {
+      dot: 'reddot',
+      tagCls: rotates ? 'login' : '',
+      tag: rotates ? '已到期' : '',
+      note: '已到期',
+      noteSub: '',
+      isErr: true,
+      usableForSwitch: false,
+      unusableHint: '已到期',
+    };
+  }
+  if (!rotates) {
+    const red: boolean = accountWarn(source, a, now);
+    const active: boolean = accountActive(a);
+    return {
+      dot: red ? 'reddot' : active ? 'dot' : '',
+      tagCls: '',
+      tag: '',
+      note: '',
+      noteSub: '',
+      isErr: false,
+      usableForSwitch: false,
+      unusableHint: '',
+    };
+  }
+  if (a.state === 'cooling') {
+    return {
+      dot: 'amberdot',
+      tagCls: 'cooling',
+      tag: '冷却中',
+      note: '',
+      noteSub: '',
+      isErr: false,
+      usableForSwitch: false,
+      unusableHint: '冷却中',
+    };
+  }
+  if (source.mode === 'locked' && source.only === a.name) {
+    return {
+      dot: 'amberdot',
+      tagCls: 'locked',
+      tag: '只用锁定',
+      note: '',
+      noteSub: '',
+      isErr: false,
+      usableForSwitch: true,
+      unusableHint: '',
+    };
+  }
+  const pinned: boolean =
+    a.pinned === true
+    || a.pools.some((p: QuotaPool) => p.pinned === true)
+    || Object.values(source.manual ?? {}).some((m: QuotaManual) => m.to === a.name);
+  if (pinned) {
+    return {
+      dot: 'dot',
+      tagCls: 'manual',
+      tag: '手动指定',
+      note: '',
+      noteSub: '',
+      isErr: false,
+      usableForSwitch: true,
+      unusableHint: '',
+    };
+  }
+  if (a.pools.some((p: QuotaPool) => p.active)) {
+    return {
+      dot: 'dot',
+      tagCls: 'active',
+      tag: '在用',
+      note: '',
+      noteSub: '',
+      isErr: false,
+      usableForSwitch: true,
+      unusableHint: '',
+    };
+  }
+  return {
+    dot: '',
+    tagCls: '',
+    tag: '',
+    note: '',
+    noteSub: '',
+    isErr: false,
+    usableForSwitch: true,
+    unusableHint: '',
+  };
+}
+
+/** 模型池名旁的点与短标（锁定 / 手动） */
+export function poolBadgeOf(source: QuotaSource, a: QuotaAccount, p: QuotaPool): { dotMode: '' | 'active' | 'locked'; tag: '' | '锁定' | '手动' } {
+  const lockedHere: boolean = source.mode === 'locked' && source.only === a.name;
+  if (lockedHere) return { dotMode: 'locked', tag: '锁定' };
+  const manualHere: boolean = p.pinned === true || source.manual?.[p.key]?.to === a.name;
+  if (manualHere) return { dotMode: p.active ? 'active' : '', tag: '手动' };
+  return { dotMode: p.active ? 'active' : '', tag: '' };
+}
+
+export interface AccountTopicsInfo {
+  count: number;
+  text: string;
+  zero: boolean;
+  title: string;
+}
+
+/** 账号当前挂载的活跃话题数（仅在后端推送 topics 时返回，只读网关与旧版本返回 null） */
+export function accountTopicsOf(a: QuotaAccount): AccountTopicsInfo | null {
+  const poolHas: boolean = a.pools.some((p: QuotaPool) => typeof p.topics === 'number' && Number.isFinite(p.topics) && p.topics >= 0);
+  const acctHas: boolean = typeof a.topics === 'number' && Number.isFinite(a.topics) && a.topics >= 0;
+  if (!acctHas && !poolHas) return null;
+  const count: number = acctHas
+    ? Math.max(0, Math.floor(a.topics as number))
+    : a.pools.reduce((sum: number, p: QuotaPool) => sum + (typeof p.topics === 'number' && p.topics > 0 ? Math.floor(p.topics) : 0), 0);
+  const poolParts: string[] = a.pools
+    .filter((p: QuotaPool) => Boolean(p.label || p.key) && typeof p.topics === 'number' && Number.isFinite(p.topics))
+    .map((p: QuotaPool) => `${groupLabelOf(p.key, p.label)} 挂着 ${Math.max(0, Math.floor(p.topics as number))} 个话题`);
+  return {
+    count,
+    text: `挂着 ${count} 个话题`,
+    zero: count === 0,
+    title: poolParts.join(' · ') || `当前共挂着 ${count} 个活跃话题`,
+  };
+}
+
+/** 账号行内读数更新时间（优先各窗口最新 checked_at，其次 probed_at，最后 source.collected_at） */
+export function accountUpdatedOf(source: QuotaSource, a: QuotaAccount, now: number): { text: string; stale: boolean } {
+  let latest = 0;
+  for (const p of a.pools) {
+    for (const w of p.windows) {
+      if (typeof w.checked_at === 'number' && w.checked_at > latest) latest = w.checked_at;
+    }
+  }
+  if (typeof a.probed_at === 'number' && a.probed_at > latest) latest = a.probed_at;
+  if (latest <= 0 && rotatesOf(source) && source.collected_at > 0 && a.state !== 'paused' && a.state !== 'login_required' && a.state !== 'expired') {
+    latest = source.collected_at;
+  }
+  if (latest <= 0) return { text: '', stale: false };
+  const ago: string = agoWords(latest, now);
+  const stale: boolean = source.failing || source.stale === true || (source.stale_after > 0 && now - latest > source.stale_after);
+  return { text: `${ago}更新`, stale };
+}
+
+/** 单号按需探测剩余冷却秒数（0 表示当前可探测；容忍跨机 5 秒内微小钟差） */
+export function probeCooldownLeft(a: QuotaAccount, now: number, localProbedAt = 0): number {
+  const last: number = Math.max(
+    typeof a.probed_at === 'number' && Number.isFinite(a.probed_at) ? a.probed_at : 0,
+    localProbedAt > 0 ? localProbedAt : 0,
+  );
+  if (!(last > 0)) return 0;
+  const elapsed: number = now - last;
+  if (elapsed < 0) return elapsed >= -30 ? PROBE_COOLDOWN_SEC : 0;
+  if (elapsed >= PROBE_COOLDOWN_SEC) return 0;
+  return Math.max(1, Math.ceil(PROBE_COOLDOWN_SEC - elapsed));
+}
+
+export interface GroupQuotaBrief {
+  text: string;
+  tight: boolean;
+  spent: boolean;
+}
+
+/** 设为在用浮层内：目标号在指定模型组的实时剩余摘要与预警态 */
+export function groupQuotaBrief(source: QuotaSource, a: QuotaAccount, groupKey: string, now: number): GroupQuotaBrief {
+  const p: QuotaPool | undefined = a.pools.find((x: QuotaPool) => x.key === groupKey);
+  if (!p) return { text: '还没有读数', tight: false, spent: false };
+  if (p.state === 'cooling') return { text: '冷却中', tight: true, spent: false };
+  if (p.state === 'spent') return { text: '已用完', tight: true, spent: true };
+  const c5: Cell = cellOf(source, p, '5h', now, a);
+  const c7: Cell = cellOf(source, p, '7d', now, a);
+  if (c5.kind === 'none' && c7.kind === 'none') return { text: '读数待更新', tight: false, spent: false };
+  if (c5.kind === 'out' || c7.kind === 'out') {
+    const isCool: boolean = Boolean(c5.cool || c7.cool);
+    return { text: isCool ? '冷却中' : '已用完', tight: true, spent: !isCool };
+  }
+  const p5: string = c5.kind === 'bar' && c5.pct !== null ? `${c5.pct}%` : '—';
+  const p7: string = c7.kind === 'bar' && c7.pct !== null ? `${c7.pct}%` : '—';
+  const tight: boolean = c5.tight || c7.tight || (c5.pct !== null && c5.pct < TIGHT * 100) || (c7.pct !== null && c7.pct < TIGHT * 100);
+  return { text: `5h ${p5} · 周 ${p7}`, tight, spent: false };
+}
+
+export interface AffectedSwitchTopics {
+  count: number;
+  groups: string[];
+  fromNames: string[];
+  fromLabel: string;
+}
+
+/** 按所选模型组汇总其他账号上当前挂着的老会话数（用于交接强切影响预估与主钮文案） */
+export function affectedTopicsForSwitch(
+  source: QuotaSource,
+  targetName: string,
+  groupKeys: readonly string[],
+): AffectedSwitchTopics {
+  const groups: string[] = [...new Set(groupKeys.filter(Boolean))];
+  const groupSet = new Set<string>(groups);
+  let count = 0;
+  const fromNames: string[] = [];
+  for (const a of source.accounts) {
+    if (a.name === targetName) continue;
+    let mine = 0;
+    for (const p of a.pools) {
+      if (!groupSet.has(p.key)) continue;
+      if (typeof p.topics === 'number' && Number.isFinite(p.topics) && p.topics > 0) {
+        mine += Math.floor(p.topics);
+      }
+    }
+    if (mine > 0) {
+      count += mine;
+      fromNames.push(a.name);
+    }
+  }
+  return {
+    count,
+    groups,
+    fromNames,
+    fromLabel: fromNames.length ? fromNames.join('、') : '其他号',
+  };
+}
+
+export interface ModeBarManualLine {
+  groupKey: string;
+  groupLabel: string;
+  to: string;
+  atText: string;
+  tierText: string;
+  isAutoFollow: false;
+}
+
+export interface ModeBarAutoFollowLine {
+  groupKey: string;
+  groupLabel: string;
+  activeName: string;
+  isAutoFollow: true;
+}
+
+export type ModeBarModel =
+  | {
+      mode: 'locked';
+      badge: string;
+      only: string;
+      canBackAuto: boolean;
+    }
+  | {
+      mode: 'manual';
+      badge: string;
+      lines: (ModeBarManualLine | ModeBarAutoFollowLine)[];
+      canBackAuto: boolean;
+    }
+  | {
+      mode: 'auto';
+      badge: string;
+      switched: { atText: string; from: string; to: string; why: string } | null;
+      ruleText: string;
+      canBackAuto: false;
+    };
+
+/** 组上方三态模式条视图模型；单号或只读不可控来源返回 null */
+export function modeBarOf(source: QuotaSource, ops: readonly string[] | null | undefined): ModeBarModel | null {
+  const actions: QuotaAction[] = quotaActionsOf(ops, source);
+  if (!actions.length) return null;
+  const canBackAuto: boolean = actions.includes('auto');
+  const groups: QuotaGroupOption[] = sourceGroupsOf(source);
+  const labelMap = new Map<string, string>(groups.map((g: QuotaGroupOption) => [g.key, g.label]));
+
+  if (source.mode === 'locked' && source.only) {
+    return {
+      mode: 'locked',
+      badge: '锁定只用',
+      only: source.only,
+      canBackAuto,
+    };
+  }
+
+  const manualEntries: [string, QuotaManual][] = Object.entries(source.manual ?? {}).filter(([, m]) => Boolean(m?.to));
+  if (source.mode === 'manual' || manualEntries.length > 0) {
+    const lines: (ModeBarManualLine | ModeBarAutoFollowLine)[] = [];
+    const manualKeys = new Set<string>();
+    const orderedKeys: string[] = [
+      ...groups.map((g: QuotaGroupOption) => g.key).filter((k: string) => Boolean(source.manual?.[k]?.to)),
+      ...manualEntries.map(([k]) => k).filter((k: string) => !labelMap.has(k)),
+    ];
+    for (const key of orderedKeys) {
+      const m: QuotaManual | undefined = source.manual?.[key];
+      if (!m?.to) continue;
+      manualKeys.add(key);
+      lines.push({
+        groupKey: key,
+        groupLabel: labelMap.get(key) ?? groupLabelOf(key),
+        to: m.to,
+        atText: m.at > 0 ? whenWords(m.at) : '',
+        tierText: m.move ? '交接强切' : '平滑切换',
+        isAutoFollow: false,
+      });
+    }
+    for (const g of groups) {
+      if (manualKeys.has(g.key)) continue;
+      const activeAcc: QuotaAccount | undefined = source.accounts.find((a: QuotaAccount) =>
+        a.pools.some((p: QuotaPool) => p.key === g.key && p.active),
+      );
+      lines.push({
+        groupKey: g.key,
+        groupLabel: g.label,
+        activeName: activeAcc?.name ?? '',
+        isAutoFollow: true,
+      });
+    }
+    return {
+      mode: 'manual',
+      badge: '手动指定',
+      lines,
+      canBackAuto,
+    };
+  }
+
+  let latestSwitch: QuotaSwitch | null = null;
+  for (const sw of Object.values(source.switched ?? {})) {
+    if (sw && sw.at > 0 && (!latestSwitch || sw.at > latestSwitch.at)) latestSwitch = sw;
+  }
+  const ruleText: string = source.switch_rule === 'order'
+    ? '按名单顺序自动选号，用完自动切换 · 还没有近期换号记录'
+    : '用完自动切到重置时间最近的可用号 · 还没有近期换号记录';
+  return {
+    mode: 'auto',
+    badge: '自动模式',
+    switched: latestSwitch
+      ? {
+          atText: whenWords(latestSwitch.at),
+          from: latestSwitch.from,
+          to: latestSwitch.to,
+          why: latestSwitch.why,
+        }
+      : null,
+    ruleText,
+    canBackAuto: false,
+  };
+}
+
+/** 构造操作成功后的行内「撤销」反调载荷（基于操作前快照；无法精确反调或只读探测返回 null） */
+export function undoPayloadFor(
+  before: QuotaSource,
+  req: QuotaAccountPayload,
+  allowedActions: readonly QuotaAction[],
+): QuotaAccountPayload | null {
+  const can = (act: QuotaAction): boolean => allowedActions.includes(act);
+  if (req.action === 'probe') return null;
+  if (req.action === 'pause' && req.name && can('resume')) {
+    return { source: before.id, action: 'resume', name: req.name };
+  }
+  if (req.action === 'resume' && req.name && can('pause')) {
+    return { source: before.id, action: 'pause', name: req.name };
+  }
+  if (req.action === 'only') {
+    if (before.mode === 'locked' && before.only && before.only !== req.name && can('only')) {
+      return { source: before.id, action: 'only', name: before.only };
+    }
+    const prevManuals = Object.entries(before.manual ?? {}).filter(([, m]) => Boolean(m?.to));
+    if (prevManuals.length > 0 && can('use')) {
+      const targets = new Set(prevManuals.map(([, m]) => m.to));
+      const moves = new Set(prevManuals.map(([, m]) => m.move));
+      if (targets.size === 1 && moves.size === 1) {
+        return {
+          source: before.id,
+          action: 'use',
+          name: prevManuals[0][1].to,
+          groups: prevManuals.map(([g]) => g),
+          move: prevManuals[0][1].move,
+        };
+      }
+    }
+    return can('auto') ? { source: before.id, action: 'auto' } : null;
+  }
+  if (req.action === 'use') {
+    if (before.mode === 'locked' && before.only && can('only')) {
+      return { source: before.id, action: 'only', name: before.only };
+    }
+    const allGroupKeys: string[] = sourceGroupsOf(before).map((g: QuotaGroupOption) => g.key);
+    const reqGroups: string[] = req.groups?.length ? req.groups : allGroupKeys;
+    const prevOnReq: QuotaManual[] = reqGroups
+      .map((g: string) => before.manual?.[g])
+      .filter((m: QuotaManual | undefined): m is QuotaManual => Boolean(m?.to));
+    if (prevOnReq.length === reqGroups.length && prevOnReq.length > 0 && can('use')) {
+      const targets = new Set(prevOnReq.map((m: QuotaManual) => m.to));
+      const moves = new Set(prevOnReq.map((m: QuotaManual) => m.move));
+      if (targets.size === 1 && moves.size === 1) {
+        return {
+          source: before.id,
+          action: 'use',
+          name: prevOnReq[0].to,
+          groups: [...reqGroups],
+          move: prevOnReq[0].move,
+        };
+      }
+    }
+    return can('auto') ? { source: before.id, action: 'auto' } : null;
+  }
+  if (req.action === 'auto') {
+    if (before.mode === 'locked' && before.only && can('only')) {
+      return { source: before.id, action: 'only', name: before.only };
+    }
+    const prevManuals = Object.entries(before.manual ?? {}).filter(([, m]) => Boolean(m?.to));
+    if (prevManuals.length > 0 && can('use')) {
+      const targets = new Set(prevManuals.map(([, m]) => m.to));
+      const moves = new Set(prevManuals.map(([, m]) => m.move));
+      if (targets.size === 1 && moves.size === 1) {
+        return {
+          source: before.id,
+          action: 'use',
+          name: prevManuals[0][1].to,
+          groups: prevManuals.map(([g]) => g),
+          move: prevManuals[0][1].move,
+        };
+      }
+    }
+    return null;
+  }
+  return null;
+}
+
+/** 同步在途防连点锁：点击瞬间同步占锁，杜绝同帧双击连发多条 quota_account */
+export interface InFlightLock {
+  locked: () => boolean;
+  run: <T>(task: () => Promise<T>) => Promise<T | null>;
+}
+
+export function createInFlightLock(): InFlightLock {
+  let busy = false;
+  return {
+    locked: () => busy,
+    run: async <T>(task: () => Promise<T>): Promise<T | null> => {
+      if (busy) return null;
+      busy = true;
+      try {
+        return await task();
+      } finally {
+        busy = false;
+      }
+    },
+  };
+}
