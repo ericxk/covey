@@ -2124,11 +2124,97 @@ class ButlerTracksPageTest(WebCase):
         self.assertEqual((self.asks()["waiting"], self.asks()["waiting_keys"]), (1, [BUTLER]))
 
     def test_a_track_at_work_while_the_butler_is_idle_is_the_butler_at_work(self):
+        """While slot 0 is idle and a parallel track is running, the butler item carries that track's ``progress`` (with
+        ``job_id`` and ``stopping``) and a temporary running turn at ``seq = total + 1`` so ``/butler`` renders LivePill,
+        keeps the running header tone, and shows the stop button with exact ``target_job_id``; once done, ``last_seq`` shrinks
+        back to ``total`` so the temporary turn is trimmed."""
         self.sync.push_once(T0)
+        idle_last_seq = self.butler()["last_seq"]
+        history = self.state / "topics" / self.track / "history.jsonl"
+        append_history(history, "user", "帮我查一下线上日志", {"message_id": "om_t9"})
         write_job(self.state, "k-track-9", topic_id=self.track, chat_id=CHAT, job_id=9, status="running", model="opus",
-                  message_id="om_t9")
-        self.sync.push_hot(T0 + 1)
-        self.assertEqual((self.butler()["tone"], self.butler()["view"]["group"]), ("running", "running"))
+                  message_id="om_t9", timings={"backend_started": T0 + 1})
+        hot = len(self.web.upserts)
+        self.sync.push_hot(T0 + 2)
+        butler = self.butler()
+        self.assertEqual((butler["tone"], butler["view"]["group"]), ("running", "running"))
+        self.assertEqual(butler["progress"]["job_id"], 9)
+        self.assertNotIn("stopping", butler["progress"])
+        self.assertEqual(butler["last_seq"], idle_last_seq + 1)
+        pushed_turns = [item for batch in self.web.upserts[hot:] for item in batch["items"] if item["type"] == "turn"]
+        live_item = next(item for item in pushed_turns if item["key"] == f"{BUTLER}:{idle_last_seq + 1}")
+        self.assertEqual((live_item["data"]["role"], live_item["data"]["status"], live_item["data"]["job_id"]), ("agent", "running", "9"))
+        self.assertEqual(live_item["data"].get("home_room"), "butler")
+        self.assertIn("butler", live_item["data"].get("feed_scopes") or [])
+        self.assertNotIn("stopping", live_item["data"])
+
+        # Cancelling the running track surfaces ``stopping`` on both progress and the temporary running turn.
+        write_job(self.state, "k-track-9", status="cancel_requested")
+        hot_stop = len(self.web.upserts)
+        self.sync.push_hot(T0 + 3)
+        self.assertTrue(self.butler()["progress"].get("stopping"))
+        stopping_turns = [item for batch in self.web.upserts[hot_stop:] for item in batch["items"] if item["type"] == "turn"]
+        stopping_live = next(item for item in stopping_turns if item["key"] == f"{BUTLER}:{idle_last_seq + 1}")
+        self.assertTrue(stopping_live["data"].get("stopping"))
+
+        # Once the track finishes, progress disappears, last_seq returns to idle_last_seq, and track lines stay under t1-<n>.
+        append_history(history, "assistant", "日志正常", {"job_id": 9})
+        write_job(self.state, "k-track-9", status="done")
+        hot_done = len(self.web.upserts)
+        self.sync.push_hot(T0 + 4)
+        butler_done = self.butler()
+        self.assertEqual(butler_done["tone"], "done")
+        self.assertNotIn("progress", butler_done)
+        self.assertEqual(butler_done["last_seq"], idle_last_seq)
+        done_turns = {item["key"]: item["data"] for batch in self.web.upserts[hot_done:] for item in batch["items"] if item["type"] == "turn"}
+        self.assertNotIn(f"{BUTLER}:{idle_last_seq + 1}", done_turns)
+        self.assertEqual(done_turns[f"{BUTLER}:t1-2"]["body"], "日志正常")
+        self.assertLessEqual(done_turns[f"{BUTLER}:t1-2"]["seq"], idle_last_seq)
+
+    def test_track_reads_uses_topic_id_set_index_and_stamp_reuses_track_reads(self):
+        """``track_reads`` queries questions with ``topic_id=frozenset(wanted)`` (index lookup instead of full-chat scan),
+        ``Collector.turns`` accepts optional ``chat``, and ``_stamp_room_meta`` reuses ``track_reads`` instead of re-reading
+        each track's job records."""
+        from covey.core.store import directory_store
+
+        q_store = directory_store(self.state / "questions")
+        calls = []
+        orig_query = q_store.query
+
+        def spy_query(*args, **kwargs):
+            calls.append((args, kwargs))
+            return orig_query(*args, **kwargs)
+
+        with mock.patch.object(q_store, "query", side_effect=spy_query):
+            app_collect.Collector.track_reads(self.state, [(1, self.track)], CHAT)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], ())
+        self.assertEqual(calls[0][1].get("topic_id"), frozenset({self.track}))
+        self.assertEqual(calls[0][1].get("chat_id"), CHAT)
+
+        # Direct Collector.turns() accepts chat and produces the temporary running turn for a running track.
+        write_job(self.state, "k-track-11", topic_id=self.track, chat_id=CHAT, job_id=11, status="running", model="opus",
+                  message_id="om_t11")
+        butler_recs = app_collect.topic_job_records(self.state, BUTLER, readonly=True, chat_id=CHAT)
+        turns, total = self.sync.collector.turns(
+            self.state, BUTLER, butler_recs, butler_recs[-1] if butler_recs else None, "在做",
+            butler=True, tracks=[(1, self.track)], chat=CHAT,
+        )
+        self.assertTrue(any(t["seq"] == total + 1 and t["status"] == "running" and t["job_id"] == "11" for t in turns))
+
+        # topic_items reads each track's jobs once (via track_reads) and reuses them inside _stamp_room_meta.
+        job_calls = []
+        orig_tjr = app_collect.topic_job_records
+
+        def spy_tjr(*args, **kwargs):
+            job_calls.append((args, kwargs))
+            return orig_tjr(*args, **kwargs)
+
+        with mock.patch.object(app_collect, "topic_job_records", side_effect=spy_tjr):
+            self.sync.collector.topic_items(self.state, CHAT, BUTLER, butler_recs, T0 + 10)
+        track_queries = [c for c in job_calls if len(c[0]) >= 2 and c[0][1] == self.track]
+        self.assertEqual(len(track_queries), 1)
+        self.assertEqual(track_queries[0][1].get("chat_id"), CHAT)
 
     def test_a_tracks_answered_question_keeps_its_choices_on_the_butlers_line(self):
         """A track's answer reached the butler's page as its words alone (the track's questions were not handed to its lines): a

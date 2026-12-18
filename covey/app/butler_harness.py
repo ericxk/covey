@@ -254,8 +254,8 @@ def sync_topic_binding(state_dir, apps, chat_id: str, *, runtime=None) -> bool:
             continue
         if not saved or not saved.get("chat_id"):
             continue
-        held = waits(state, tid, chat_id)
-        busy = held or bool(jobs is not None and callable(getattr(jobs, "in_topic", None)) and jobs.in_topic(tid))
+        busy = (bool(jobs is not None and callable(getattr(jobs, "in_topic", None)) and jobs.in_topic(tid))
+                or waits(state, tid, chat_id))
         moved = str(saved.get("harness_id") or "") != target_harness
         failover_changed = bool(saved.get("failover_active")) != failover_flag
         if (moved or failover_changed) and busy:
@@ -271,7 +271,8 @@ def sync_topic_binding(state_dir, apps, chat_id: str, *, runtime=None) -> bool:
                 continue
             if not fresh or not fresh.get("chat_id"):
                 continue
-            busy = held or bool(jobs is not None and callable(getattr(jobs, "in_topic", None)) and jobs.in_topic(tid))
+            busy = (bool(jobs is not None and callable(getattr(jobs, "in_topic", None)) and jobs.in_topic(tid))
+                    or waits(state, tid, chat_id))
             moved = str(fresh.get("harness_id") or "") != target_harness
             failover_changed = bool(fresh.get("failover_active")) != failover_flag
             if (moved or failover_changed) and busy:

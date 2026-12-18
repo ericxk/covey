@@ -589,6 +589,102 @@ class CardSwitchTest(UpCase):
             self.assertTrue(sync())
         self.assertEqual(json.loads(tpath.read_text())["harness_id"], "codex")
 
+    def test_opening_a_parallel_track_while_main_thread_waits_for_answer_keeps_main_harness(self):
+        """Opening a parallel track calls ``Butler.keep_track_topic`` -> ``keep_topic`` -> ``write_topic``: while slot 0 waits
+        for the owner's answer (``waiting_user`` or an open question), its ``harness_id``, ``binding_revision`` and session
+        pointer must remain untouched so answering the card never fails with binding mismatch."""
+        from covey.core import butler_tracks
+
+        butler_id = butler.butler_topic_id(CHAT)
+        tpath = topic_file(self.state, butler_id)
+        codex_app = self.app.topics.apps["codex"]
+        ctx = self.app.topics.apps["claude"].harness.context
+        write_json(tpath, {"topic_id": butler_id, "chat_id": CHAT, "main_thread": True, "harness_id": "claude", "model": "claude-model",
+                           "effort": "high", "binding_revision": 1, "workspace_name": "project", "workdir": self.topic()["workdir"]},
+                   ensure_ascii=False, indent=2)
+        codex_session = tpath.parent / codex_app.spec.session_filename
+        codex_session.write_text("22222222-2222-4222-8222-222222222222\n", encoding="utf-8")
+        butler_settings.save(self.state, butler_settings.Settings(harness="codex", model="codex-model", effort="high"))
+        upsert_job_record(self.state, "butler-wait-track", topic_id=butler_id, chat_id=CHAT, job_id=41, status="waiting_user")
+
+        with mock.patch.object(self.app.topics.runtime.jobs, "in_topic", return_value=False):
+            kept_harness = self.app.butler.keep_topic(ctx, codex_app, CHAT)
+            track_id = self.app.butler.keep_track_topic(ctx, codex_app, CHAT, 1)
+        self.assertEqual(kept_harness, "claude")
+        self.assertEqual(track_id, butler_tracks.track_topic_id(CHAT, 1))
+        root_after = json.loads(tpath.read_text())
+        self.assertEqual((root_after["harness_id"], root_after["model"], root_after["binding_revision"]),
+                         ("claude", "claude-model", 1))
+        self.assertTrue(codex_session.read_text(encoding="utf-8").strip())
+        track_after = json.loads(topic_file(self.state, track_id).read_text())
+        self.assertEqual((track_after["harness_id"], track_after["model"]), ("claude", "claude-model"))
+
+    def test_sync_topic_binding_checks_in_topic_before_waits_and_rechecks_waits_inside_lock(self):
+        """A turn entering ``waiting_user`` clears ``in_topic`` only after flushing the waiting record: checking ``in_topic``
+        before ``waits`` and rechecking ``waits`` inside the lock prevents a TOCTOU window from rebinding mid-transition."""
+        from covey.app import butler_harness
+
+        butler_id = butler.butler_topic_id(CHAT)
+        tpath = topic_file(self.state, butler_id)
+        write_json(tpath, {"topic_id": butler_id, "chat_id": CHAT, "main_thread": True, "harness_id": "claude", "model": "claude-model",
+                           "effort": "high", "binding_revision": 1, "workspace_name": "project", "workdir": self.topic()["workdir"]},
+                   ensure_ascii=False, indent=2)
+        butler_settings.save(self.state, butler_settings.Settings(harness="codex", model="codex-model", effort="high"))
+        order = []
+
+        def fake_in_topic(tid):
+            order.append(("in_topic", tid))
+            return False
+
+        def fake_waits(state, tid, chat_id):
+            order.append(("waits", tid))
+            # First call (pre-lock) sees False; second call (inside lock) sees True after the turn entered waiting_user.
+            return len([e for e in order if e[0] == "waits"]) >= 2
+
+        with mock.patch.object(self.app.topics.runtime.jobs, "in_topic", side_effect=fake_in_topic), \
+                mock.patch.object(butler_harness, "waits", side_effect=fake_waits):
+            changed = butler_harness.sync_topic_binding(self.state, self.app.topics.apps, CHAT, runtime=self.app.topics.runtime)
+        self.assertFalse(changed)
+        self.assertEqual(json.loads(tpath.read_text())["harness_id"], "claude")
+        self.assertEqual([kind for kind, tid in order if tid == butler_id][:4], ["in_topic", "waits", "in_topic", "waits"])
+
+    def test_rebind_failover_topics_skips_topic_waiting_for_answer(self):
+        """Restoring the primary scheduler model skips topics waiting for the owner's answer until the question settles."""
+        from covey.app.turns import scheduler_failover as turn_failover
+
+        butler_id = butler.butler_topic_id(CHAT)
+        tpath = topic_file(self.state, butler_id)
+        write_json(tpath, {"topic_id": butler_id, "chat_id": CHAT, "main_thread": True, "harness_id": "codex",
+                           "model": "codex-model", "effort": "high", "failover_active": True, "binding_revision": 2,
+                           "workspace_name": "project", "workdir": self.topic()["workdir"]},
+                   ensure_ascii=False, indent=2)
+        primary = {"harness": "claude", "model": "claude-model", "effort": "high"}
+        upsert_job_record(self.state, "butler-fo-wait", topic_id=butler_id, chat_id=CHAT, job_id=51, status="waiting_user")
+        with mock.patch.object(self.app.topics.runtime.jobs, "in_topic", return_value=False):
+            count = turn_failover.rebind_failover_topics(self.state, self.app.topics.apps, primary, runtime=self.app.topics.runtime)
+        self.assertEqual(count, 0)
+        still_waiting = json.loads(tpath.read_text())
+        self.assertEqual((still_waiting["harness_id"], still_waiting["failover_active"]), ("codex", True))
+        # Legal transition waiting_user -> continued while a pending question still holds the topic.
+        upsert_job_record(self.state, "butler-fo-wait", topic_id=butler_id, chat_id=CHAT, job_id=51, status="continued")
+        write_json(self.state / "questions" / "tok-fo-wait.json", {
+            "token": "tok-fo-wait", "chat_id": CHAT, "topic_id": butler_id, "status": "pending",
+            "created_at": time.time(), "job_id": 51, "questions": [{"id": "q1", "question": "继续吗？"}],
+        })
+        with mock.patch.object(self.app.topics.runtime.jobs, "in_topic", return_value=False):
+            self.assertEqual(turn_failover.rebind_failover_topics(self.state, self.app.topics.apps, primary,
+                                                                  runtime=self.app.topics.runtime), 0)
+        write_json(self.state / "questions" / "tok-fo-wait.json", {
+            "token": "tok-fo-wait", "chat_id": CHAT, "topic_id": butler_id, "status": "answered",
+            "created_at": time.time(), "job_id": 51, "questions": [{"id": "q1", "question": "继续吗？"}],
+        })
+        with mock.patch.object(self.app.topics.runtime.jobs, "in_topic", return_value=False):
+            count_after = turn_failover.rebind_failover_topics(self.state, self.app.topics.apps, primary, runtime=self.app.topics.runtime)
+        self.assertEqual(count_after, 1)
+        rebound = json.loads(tpath.read_text())
+        self.assertEqual(rebound["harness_id"], "claude")
+        self.assertNotIn("failover_active", rebound)
+
     def busy(self, number=19, harness="claude"):
         """The lead with a turn running (its job record): what makes a switch now not a plain rebind."""
         upsert_job_record(self.state, f"lead-busy-{number}", topic_id=self.lead, chat_id=CHAT, job_id=number,

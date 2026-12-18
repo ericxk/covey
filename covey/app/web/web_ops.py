@@ -136,7 +136,7 @@ from covey.app.web.web_turns import BACKUP, STOP_AUTO_RETRY
 from covey.core import agent_command, bg, board_read, by_line, channel_ids, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
 from covey.core import autonomy_scope, avatars, butler_tracks, night_auto_advance, spaces, timing, topic_pins
 from covey.core import worker_failover as pool_rules
-from covey.core.attachments import message_words, parse_attachment_block, reword, split_message_words
+from covey.core.attachments import message_words, parse_attachment_block, reword, split_feishu_tail, split_message_words
 from covey.core.butler import butler_topic_id, is_butler_root, is_butler_root_or_track
 from covey.core.history_storage import append_history, update_history_message
 from covey.core.jobs import JOB_STOP_ACTION_KIND, find_job_record, topic_job_records, upsert_job_record
@@ -1774,13 +1774,16 @@ class Ops:
             if getattr(target, "execution_started", False):
                 raise ValueError(f"任务 #{job_id} 已经开始执行，无法修改")
             old_user = str(getattr(target, "user_text", "") or "")
-            _, extra_block = split_message_words(old_user)
+            old_prompt = str(getattr(target, "prompt_text", "") or "") or old_user
+            old_words, extra_block = split_message_words(old_user)
             feishu_tail = ""
             if not extra_block:
-                user_lines = old_user.splitlines()
-                if user_lines and (user_lines[-1].startswith("附件：")
-                                   or (user_lines[-1].startswith("[合并转发 ") and user_lines[-1].endswith("]"))):
-                    feishu_tail = user_lines[-1]
+                old_words, feishu_tail = split_feishu_tail(old_user, old_prompt)
+            if feishu_tail and new_words:
+                lines = new_words.splitlines()
+                while lines and lines[-1].strip() == feishu_tail:
+                    lines.pop()
+                new_words = "\n".join(lines).strip()
             if not new_words and not extra_block and not feishu_tail:
                 raise ValueError("内容不能为空；如不需要执行请点撤回")
             if extra_block:
@@ -1789,11 +1792,11 @@ class Ops:
                 full_text = "\n".join(part for part in (new_words, feishu_tail) if part)
             else:
                 full_text = new_words
-            old_prompt = str(getattr(target, "prompt_text", "") or "") or old_user
             label = "" if chat == self.runtime.access.owner_space() else self.owner_label(state, chat)
-            # The model's text keeps what the Bridge added around or after the words (a Feishu message's local paths, quote,
-            # mentions, earlier group chat, merged-forward body, and any pre-start owner or background supplements).
-            new_prompt = reword(old_prompt, label, new_words)
+            prior = "\n\n".join(part for part in (label, old_words) if part)
+            # The model's text keeps what the Bridge added around or after the words (a leading set_aside block, a Feishu
+            # message's local paths, quote, mentions, earlier group chat, merged-forward body, and any pre-start supplements).
+            new_prompt = reword(old_prompt, label, new_words, prior=prior)
             target.user_text = full_text
             target.prompt_text = new_prompt
             snapshot = getattr(target, "history_snapshot", None)
@@ -1801,12 +1804,13 @@ class Ops:
                 for item in reversed(snapshot):
                     if isinstance(item, dict) and item.get("role") == "user" and item.get("message_id") == target.message_id:
                         item["content"] = reword(str(item.get("content") or ""), new_words)
-                        item.pop("display_content", None)
+                        if item.get("display_content"):
+                            item["display_content"] = full_text
                         break
             upsert_job_record(state, target.message_id, user_text=full_text, prompt_text=new_prompt)
             detached.update_queued(state, target)
             history_path = getattr(target, "history_path", None) or (state / "topics" / topic / "history.jsonl")
-            update_history_message(Path(history_path), str(target.message_id or ""), new_words)
+            update_history_message(Path(history_path), str(target.message_id or ""), new_words, display_content=full_text)
         cards = getattr(app, "cards", None)
         if cards is not None and callable(getattr(cards, "refresh_queued_request", None)) and getattr(target, "progress", None):
             def _refresh_queued():

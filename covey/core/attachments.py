@@ -436,17 +436,81 @@ _REWORD_TAIL = re.compile(
     + r"|群里前面的消息|合并转发消息，共 \d+ 条记录。|收到一条合并转发消息，但"
     + r"|用户在任务开始前补充[：:]|任务开始前收到后台补充[：:])"
 )
+_SET_ASIDE_START = "你之前问的题，用户点了“不处理”：都不回答，不表示同意或授权；没有它做不了的先放着，不用再问同样的题。"
+_SET_ASIDE_PART = re.compile(
+    r"^(?:用户补充回答[：:]|用户另外补充[：:]|(?:管家|负责人)转来的补充[^\n]*?[：:])"
+)
+_SET_ASIDE_RELAYED = re.compile(r"^(?:管家|负责人)转来的补充[^\n]*?[：:]")
+_FEISHU_ATTACH_BLOCK = re.compile(
+    r"\n[ \t]*(?:" + "|".join(re.escape(h) for h in (ATTACHMENTS_HEADER, FAILED_HEADER)) + r")"
+)
+_FEISHU_FORWARD_BLOCK = re.compile(
+    r"\n[ \t]*(?:合并转发消息，共 \d+ 条记录。|收到一条合并转发消息，但)"
+)
+_PRE_START_SUPP = re.compile(r"\n[ \t]*(?:用户在任务开始前补充|任务开始前收到后台补充)[：:]")
 
 
-def reword(text: str, *words: str) -> str:
+def _split_set_aside(text: str, prior: str = "") -> tuple[str, str]:
+    """Split a leading ``take_set_aside`` block (app/answers.py SET_ASIDE_START) from the user's own model text."""
+    stripped = str(text or "").strip()
+    if not stripped.startswith(_SET_ASIDE_START):
+        return "", stripped
+    blocks = stripped.split("\n\n")
+    idx = 1
+    while idx < len(blocks):
+        if _SET_ASIDE_PART.match(blocks[idx].lstrip()):
+            idx += 1
+            continue
+        later = next((j for j in range(idx + 1, len(blocks)) if _SET_ASIDE_RELAYED.match(blocks[j].lstrip())), None)
+        if later is not None:
+            idx = later + 1
+            continue
+        break
+    prefix = "\n\n".join(blocks[:idx])
+    rest = "\n\n".join(blocks[idx:])
+    if prior and rest and rest != prior and not rest.startswith(prior + "\n\n"):
+        marker = "\n\n" + prior
+        pos = rest.rfind(marker)
+        if pos >= 0 and (pos + len(marker) == len(rest) or rest[pos + len(marker):].startswith("\n\n")):
+            prefix = f"{prefix}\n\n{rest[:pos]}"
+            rest = rest[pos + 2:]
+    return prefix, rest
+
+
+def split_feishu_tail(user_text: str, prompt_text: str = "") -> tuple[str, str]:
+    """Split a Feishu display summary tail (``附件：…`` or ``[合并转发 …]``) off ``user_text`` only when ``prompt_text``
+    actually carries the corresponding attachment or merged-forward block (outside any leading ``take_set_aside`` block or
+    pre-start supplement), so plain user text ending with a similar line is never misclassified."""
+    cleaned = str(user_text or "").strip()
+    lines = cleaned.splitlines()
+    if not lines:
+        return "", ""
+    tail = lines[-1].strip()
+    is_attach = tail.startswith("附件：")
+    is_forward = tail.startswith("[合并转发 ") and tail.endswith("]")
+    if not is_attach and not is_forward:
+        return cleaned, ""
+    _, prompt_body = _split_set_aside(prompt_text)
+    raw_prompt = "\n" + prompt_body
+    supp = _PRE_START_SUPP.search(raw_prompt)
+    if supp is not None:
+        raw_prompt = raw_prompt[:supp.start()]
+    has_block = bool(_FEISHU_ATTACH_BLOCK.search(raw_prompt)) if is_attach else bool(_FEISHU_FORWARD_BLOCK.search(raw_prompt))
+    if not has_block:
+        return cleaned, ""
+    return "\n".join(lines[:-1]).strip(), tail
+
+
+def reword(text: str, *words: str, prior: str = "") -> str:
     """A message's model text ``text`` with what the user wrote put as ``words`` (parts joined by a blank line, an empty one left
-    out), for editing an unstarted queued message: the blocks the Bridge added around or after it (the attachments' local paths,
-    the mentions, the quoted message, the document-link note, earlier group chat, merged-forward body, and pre-start supplements)
-    stay as they were."""
-    raw = "\n" + str(text or "")
+    out), for editing an unstarted queued message: a leading ``take_set_aside`` block stays at the front, and the blocks the
+    Bridge added after the user's words (the attachments' local paths, the mentions, the quoted message, the document-link note,
+    earlier group chat, merged-forward body, and pre-start supplements) stay at the back."""
+    prefix, body = _split_set_aside(text, prior=prior)
+    raw = "\n" + body
     match = _REWORD_TAIL.search(raw)
     tail = raw[match.start():].strip() if match is not None else ""
-    return "\n\n".join(part for part in (*words, tail) if part)
+    return "\n\n".join(part for part in (prefix, *words, tail) if part)
 
 
 def message_words(text: str) -> str:

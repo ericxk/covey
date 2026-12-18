@@ -90,7 +90,8 @@ def _clear_session_pointer(topic_dir: Path, app, runtime) -> None:
             compare_and_set_session(pointer, app.spec.session_pattern, rev, sid, None)
 
 
-def _rebind_topic(state_dir: Path, topic_id: str, target_app, choice: dict, runtime, *, failover_flag: bool) -> dict | None:
+def _rebind_topic(state_dir: Path, topic_id: str, target_app, choice: dict, runtime, *, failover_flag: bool,
+                  skip_busy: bool = False) -> dict | None:
     """Update a scheduler topic's ``topic.json`` to ``choice`` under LOCK and clear the target session pointer."""
     path = topic_file(state_dir, topic_id)
     with LOCK:
@@ -100,6 +101,12 @@ def _rebind_topic(state_dir: Path, topic_id: str, target_app, choice: dict, runt
             return None
         if not saved:
             return None
+        if skip_busy:
+            jobs = getattr(runtime, "jobs", None)
+            chat_id = str(saved.get("chat_id") or "")
+            if ((jobs is not None and callable(getattr(jobs, "in_topic", None)) and jobs.in_topic(topic_id))
+                    or (chat_id and butler_harness.waits(state_dir, topic_id, chat_id))):
+                return None
         moved_harness = saved.get("harness_id") != choice["harness"]
         updated = {
             **saved,
@@ -374,14 +381,16 @@ def rebind_failover_topics(state_dir, apps, primary: dict, *, runtime=None) -> i
         if not data or data.get("failover_active") is not True:
             continue
         tid = str(data.get("topic_id") or tpath.parent.name)
-        is_sched, role = is_scheduler_topic(state, tid, str(data.get("chat_id") or ""))
+        chat_id = str(data.get("chat_id") or "")
+        is_sched, role = is_scheduler_topic(state, tid, chat_id)
         if not is_sched:
             continue
         if role == "lead" and isinstance(data.get(projects.LEAD_OWN), dict):
             continue
-        if jobs is not None and callable(getattr(jobs, "in_topic", None)) and jobs.in_topic(tid):
+        if ((jobs is not None and callable(getattr(jobs, "in_topic", None)) and jobs.in_topic(tid))
+                or (chat_id and butler_harness.waits(state, tid, chat_id))):
             continue
-        if _rebind_topic(state, tid, primary_app, primary, runtime, failover_flag=False) is not None:
+        if _rebind_topic(state, tid, primary_app, primary, runtime, failover_flag=False, skip_busy=True) is not None:
             count += 1
     return count
 

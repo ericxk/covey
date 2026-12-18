@@ -186,7 +186,7 @@ class WebQueueSendOpsTest(QueueOpsCase):
         self.assertEqual(queued.user_text, "修改后的 case009_a6c4733dad91")
         self.assertEqual(queued.prompt_text, "修改后的 case009_a6c4733dad91")
         self.assertEqual(queued.history_snapshot[0]["content"], "修改后的 case009_a6c4733dad91")
-        self.assertNotIn("display_content", queued.history_snapshot[0])
+        self.assertEqual(queued.history_snapshot[0]["display_content"], "修改后的 case009_a6c4733dad91")
         self.assertEqual([j.job_id for j in self.jobs[TOPIC]], [4, 5, 6])
 
         record = read_job_record(job_path(self.state, "web-q5"))
@@ -197,7 +197,7 @@ class WebQueueSendOpsTest(QueueOpsCase):
         rows = recent_history(hpath, 20)
         edited_row = next(r for r in rows if r.get("message_id") == "web-q5")
         self.assertEqual(edited_row["content"], "修改后的 case009_a6c4733dad91")
-        self.assertNotIn("display_content", edited_row)
+        self.assertEqual(edited_row["display_content"], "修改后的 case009_a6c4733dad91")
         self.assertEqual(refreshed, [(5, "修改后的 case009_a6c4733dad91")])
 
     def test_queue_edit_preserves_attachments_and_prestart_merged_supplement(self):
@@ -229,36 +229,165 @@ class WebQueueSendOpsTest(QueueOpsCase):
 
     def test_queue_edit_of_a_feishu_message_keeps_its_local_paths_quote_and_mentions(self):
         """A Feishu message keeps its words and an attachment summary in ``user_text``; the attachments' local paths, the quoted
-        message and the mentions are in its model text (``prompt_text``) and its history line alone. An edit rebuilt the model text
-        from ``user_text``: the task then ran without its pictures, its quote and who was meant, for good."""
+        message, the mentions and document-link hints stay in ``prompt_text`` and ``history.jsonl`` ``content``. Queued bubbles
+        split the Feishu summary into ``attachments`` (for optimistic convergence and empty-body edits), rewording deduplicates a
+        repeated tail, and history keeps ``display_content`` updated so internal blocks never leak and quotes remain folded."""
+        from covey.app.web import web_collect, web_said
         self.topic(status="running", lines=(("user", "先跑任务一"),))
         hpath = self.state / "topics" / TOPIC / "history.jsonl"
-        added = ("收到的附件（已下载到本地）：\n- 图片 1: `/fake/work/shot.png`\n\n提及信息：\n- @小王 (ou_wang)\n\n"
-                 "回复上下文：\n> 昨天那个报错")
+        added = (
+            "收到的附件（已下载到本地）：\n- 图片 1: `/fake/work/shot.png`\n\n"
+            "提及信息：\n- @小王 (ou_wang)\n\n"
+            "回复上下文：\n- parent_id: `om_prev`\n> 昨天那个报错\n\n"
+            "消息中有 1 个飞书文档链接。桥接只取得了链接和标题，没有读取文档正文"
+        )
         model = f"看下这张图\n\n{added}"
-        append_history(hpath, "user", model, {"message_id": "om_fs", "display_content": "看下这张图\n附件：1 张图片"})
+        append_history(hpath, "user", model, {"message_id": "om_fs", "display_content": "看下这张图\n附件：图片 1 张"})
         running = make_live_job(4, "om_run", started=True)
-        queued = make_live_job(5, "om_fs", started=False, steer_target=4, user_text="看下这张图\n附件：1 张图片",
+        queued = make_live_job(5, "om_fs", started=False, steer_target=4, user_text="看下这张图\n附件：图片 1 张",
                                prompt_text=model, history_path=hpath)
+        queued.history_snapshot = [{"role": "user", "message_id": "om_fs", "content": model,
+                                    "display_content": "看下这张图\n附件：图片 1 张"}]
         self.jobs[TOPIC] = [running, queued]
         write_job(self.state, "om_fs", topic_id=TOPIC, chat_id=CHAT, job_id=5, message_id="om_fs", status="queued",
                   user_text=queued.user_text, prompt_text=model, steer_target_job_id=4, model="opus")
 
+        # Queued bubble splits Feishu attachment summary into attachments just like web uploads.
+        before_items, _ = web_collect.queued_jobs_of(
+            [{"job_id": 4, "message_id": "om_run", "status": "running"},
+             read_job_record(job_path(self.state, "om_fs"))],
+            {"job_id": 4, "message_id": "om_run", "status": "running"},
+        )
+        self.assertEqual(before_items[0]["text"], "看下这张图")
+        self.assertEqual(before_items[0].get("attachments"), ["附件：图片 1 张"])
+        self.assertNotIn("body_empty", before_items[0])
+
         self.web.op("queue_edit", 1, "op-ef", TOPIC, job_id="5", text="看下这张图里的报错行")
         self.assertEqual(self.sync.inbox_once(), 1)
         self.assertEqual(self.web.acks[0]["state"], "done", self.web.acks[0])
-        self.assertEqual(queued.user_text, "看下这张图里的报错行\n附件：1 张图片")
+        self.assertEqual(queued.user_text, "看下这张图里的报错行\n附件：图片 1 张")
         self.assertEqual(queued.prompt_text, f"看下这张图里的报错行\n\n{added}")
-        self.assertEqual(read_job_record(job_path(self.state, "om_fs"))["prompt_text"], queued.prompt_text)
+        self.assertEqual(queued.history_snapshot[0]["display_content"], "看下这张图里的报错行\n附件：图片 1 张")
+        saved_rec = read_job_record(job_path(self.state, "om_fs"))
+        self.assertEqual(saved_rec["prompt_text"], queued.prompt_text)
+        after_items, _ = web_collect.queued_jobs_of(
+            [{"job_id": 4, "message_id": "om_run", "status": "running"}, saved_rec],
+            {"job_id": 4, "message_id": "om_run", "status": "running"},
+        )
+        self.assertEqual(after_items[0]["text"], "看下这张图里的报错行")
+        self.assertEqual(after_items[0].get("attachments"), ["附件：图片 1 张"])
+
         row = next(r for r in recent_history(hpath, 20) if r.get("message_id") == "om_fs")
         self.assertEqual(row["content"], f"看下这张图里的报错行\n\n{added}")
+        self.assertEqual(row.get("display_content"), "看下这张图里的报错行\n附件：图片 1 张")
+        rendered = web_said.said(row)
+        self.assertIn("quote", rendered)
+        self.assertIn("昨天那个报错", rendered["quote"]["text"])
+        self.assertNotIn("ou_wang", json.dumps(rendered, ensure_ascii=False))
+        self.assertNotIn("parent_id", json.dumps(rendered, ensure_ascii=False))
+        self.assertNotIn("飞书文档链接", json.dumps(rendered, ensure_ascii=False))
 
-        # Clearing words on a Feishu attachment message keeps its attachment summary and model paths.
-        self.web.op("queue_edit", 2, "op-ef2", TOPIC, job_id="5", text="   ")
+        # Submitting text whose trailing line already equals the Feishu attachment tail stays idempotent.
+        self.web.op("queue_edit", 2, "op-ef-dup", TOPIC, job_id="5", text="再核对一下\n附件：图片 1 张")
         self.assertEqual(self.sync.inbox_once(), 1)
         self.assertEqual(self.web.acks[1]["state"], "done", self.web.acks[1])
-        self.assertEqual(queued.user_text, "附件：1 张图片")
+        self.assertEqual(queued.user_text, "再核对一下\n附件：图片 1 张")
+        self.assertEqual(queued.prompt_text, f"再核对一下\n\n{added}")
+
+        # Clearing words on a Feishu attachment message keeps its attachment summary, sets body_empty, and keeps model paths.
+        self.web.op("queue_edit", 3, "op-ef2", TOPIC, job_id="5", text="   ")
+        self.assertEqual(self.sync.inbox_once(), 1)
+        self.assertEqual(self.web.acks[2]["state"], "done", self.web.acks[2])
+        self.assertEqual(queued.user_text, "附件：图片 1 张")
         self.assertEqual(queued.prompt_text, added)
+        empty_items, _ = web_collect.queued_jobs_of(
+            [{"job_id": 4, "message_id": "om_run", "status": "running"},
+             read_job_record(job_path(self.state, "om_fs"))],
+            {"job_id": 4, "message_id": "om_run", "status": "running"},
+        )
+        self.assertTrue(empty_items[0].get("body_empty"))
+        self.assertEqual(empty_items[0].get("attachments"), ["附件：图片 1 张"])
+        self.assertEqual(empty_items[0]["text"], "附件：图片 1 张")
+
+    def test_queue_edit_plain_text_ending_with_attachment_like_line_is_not_locked(self):
+        """Plain text whose last line happens to start with ``附件：`` or look like ``[合并转发 …]`` without a real Feishu
+        attachment or merged-forward block in ``prompt_text`` is never treated as an attachment tail."""
+        from covey.app.web import web_collect
+        self.topic(status="running", lines=(("user", "先跑任务一"),))
+        hpath = self.state / "topics" / TOPIC / "history.jsonl"
+        plain = "请核对这段文案\n附件：我自己写的备注"
+        append_history(hpath, "user", plain, {"message_id": "om_plain"})
+        running = make_live_job(4, "om_run", started=True)
+        queued = make_live_job(5, "om_plain", started=False, steer_target=4, user_text=plain,
+                               prompt_text=plain, history_path=hpath)
+        self.jobs[TOPIC] = [running, queued]
+        write_job(self.state, "om_plain", topic_id=TOPIC, chat_id=CHAT, job_id=5, message_id="om_plain", status="queued",
+                  user_text=plain, prompt_text=plain, steer_target_job_id=4, model="opus")
+
+        items, _ = web_collect.queued_jobs_of(
+            [{"job_id": 4, "message_id": "om_run", "status": "running"},
+             read_job_record(job_path(self.state, "om_plain"))],
+            {"job_id": 4, "message_id": "om_run", "status": "running"},
+        )
+        self.assertEqual(items[0]["text"], plain)
+        self.assertNotIn("attachments", items[0])
+        self.assertNotIn("body_empty", items[0])
+
+        self.web.op("queue_edit", 1, "op-pl-1", TOPIC, job_id="5", text="改成普通纯文字")
+        self.web.op("queue_edit", 2, "op-pl-2", TOPIC, job_id="5", text="   ")
+        self.assertEqual(self.sync.inbox_once(), 2)
+        self.assertEqual(self.web.acks[0]["state"], "done")
+        self.assertEqual(queued.user_text, "改成普通纯文字")
+        self.assertEqual(queued.prompt_text, "改成普通纯文字")
+        self.assertEqual(self.web.acks[1]["state"], "failed")
+        self.assertIn("不能为空", self.web.acks[1]["message"])
+
+    def test_reword_and_queue_edit_preserve_set_aside_prefix_and_held_note_attachments(self):
+        """A leading ``take_set_aside`` block (and any held-note attachments inside it) stays at the front of ``prompt_text``
+        during in-place rewording, replacing only the user's own trailing words without swallowing them into the tail."""
+        from covey.app.answers import SET_ASIDE_START
+        from covey.core.attachments import reword
+
+        prefix_plain = f"{SET_ASIDE_START}\n用户补充回答：\n用哪种格式？\n不回答此题"
+        self.assertEqual(
+            reword(f"{prefix_plain}\n\n旧用户消息正文", "新用户消息正文"),
+            f"{prefix_plain}\n\n新用户消息正文",
+        )
+        prefix_with_att = (
+            f"{prefix_plain}\n\n"
+            "用户另外补充：\n暂存说明\n收到的附件（已下载到本地）：\n- 图片 1: `/tmp/a.png`"
+        )
+        self.assertEqual(
+            reword(f"{prefix_with_att}\n\n旧用户消息正文", "新用户消息正文"),
+            f"{prefix_with_att}\n\n新用户消息正文",
+        )
+        # Held-note attachment in set_aside prefix + user's own attachment after user words.
+        own_att = "收到的附件（已下载到本地）：\n- 图片 1: `/tmp/b.png`"
+        self.assertEqual(
+            reword(f"{prefix_with_att}\n\n旧用户消息正文\n\n{own_att}", "新用户消息正文"),
+            f"{prefix_with_att}\n\n新用户消息正文\n\n{own_att}",
+        )
+
+        # End-to-end queue_edit with multiple owner held notes in the set_aside prefix and a plain-text user message.
+        self.topic(status="running", lines=(("user", "先跑任务一"),))
+        hpath = self.state / "topics" / TOPIC / "history.jsonl"
+        multi_prefix = f"{prefix_with_att}\n\n第二条暂存说明"
+        full_prompt = f"{multi_prefix}\n\n旧用户消息正文"
+        append_history(hpath, "user", "旧用户消息正文", {"message_id": "om_sa"})
+        running = make_live_job(4, "om_run", started=True)
+        queued = make_live_job(5, "om_sa", started=False, steer_target=4, user_text="旧用户消息正文",
+                               prompt_text=full_prompt, history_path=hpath)
+        self.jobs[TOPIC] = [running, queued]
+        write_job(self.state, "om_sa", topic_id=TOPIC, chat_id=CHAT, job_id=5, message_id="om_sa", status="queued",
+                  user_text="旧用户消息正文", prompt_text=full_prompt, steer_target_job_id=4, model="opus")
+
+        self.web.op("queue_edit", 1, "op-sa1", TOPIC, job_id="5", text="改后的新正文")
+        self.web.op("queue_edit", 2, "op-sa2", TOPIC, job_id="5", text="第二次改正文")
+        self.assertEqual(self.sync.inbox_once(), 2)
+        self.assertEqual(self.web.acks[0]["state"], "done", self.web.acks[0])
+        self.assertEqual(self.web.acks[1]["state"], "done", self.web.acks[1])
+        self.assertEqual(queued.user_text, "第二次改正文")
+        self.assertEqual(queued.prompt_text, f"{multi_prefix}\n\n第二次改正文")
 
     def test_queue_edit_keeps_merged_forward_group_context_and_background_supplement(self):
         """Merged-forward body, earlier group chat and background pre-start supplements in ``prompt_text`` survive an edit."""
@@ -275,11 +404,30 @@ class WebQueueSendOpsTest(QueueOpsCase):
         write_job(self.state, "om_mf", topic_id=TOPIC, chat_id=CHAT, job_id=5, message_id="om_mf", status="queued",
                   user_text=queued.user_text, prompt_text=forward_body, steer_target_job_id=4, model="opus")
 
+        from covey.app.web import web_collect, web_said
+        before_items, _ = web_collect.queued_jobs_of(
+            [{"job_id": 4, "message_id": "om_run", "status": "running"},
+             read_job_record(job_path(self.state, "om_mf"))],
+            {"job_id": 4, "message_id": "om_run", "status": "running"},
+        )
+        self.assertTrue(before_items[0].get("body_empty"))
+        self.assertEqual(before_items[0].get("attachments"), ["[合并转发 2 条]"])
+
         self.web.op("queue_edit", 1, "op-mf1", TOPIC, job_id="5", text="先总结报错原因")
         self.assertEqual(self.sync.inbox_once(), 1)
         self.assertEqual(self.web.acks[0]["state"], "done", self.web.acks[0])
         self.assertEqual(queued.user_text, "先总结报错原因\n[合并转发 2 条]")
         self.assertEqual(queued.prompt_text, f"先总结报错原因\n\n{forward_body}")
+        after_items, _ = web_collect.queued_jobs_of(
+            [{"job_id": 4, "message_id": "om_run", "status": "running"},
+             read_job_record(job_path(self.state, "om_mf"))],
+            {"job_id": 4, "message_id": "om_run", "status": "running"},
+        )
+        self.assertEqual(after_items[0]["text"], "先总结报错原因")
+        self.assertEqual(after_items[0].get("attachments"), ["[合并转发 2 条]"])
+        row = next(r for r in recent_history(hpath, 20) if r.get("message_id") == "om_mf")
+        self.assertEqual(row.get("display_content"), "先总结报错原因\n[合并转发 2 条]")
+        self.assertNotIn("群里前面的消息", json.dumps(web_said.said(row), ensure_ascii=False))
         # A second edit replaces only the owner's leading words without duplicating the preserved blocks.
         self.web.op("queue_edit", 2, "op-mf2", TOPIC, job_id="5", text="重点看小王那条")
         self.assertEqual(self.sync.inbox_once(), 1)
@@ -306,16 +454,40 @@ class WebQueueSendOpsTest(QueueOpsCase):
         self.assertEqual(queued.prompt_text, "[转交信封] 开专项：迁移订单库……")
         scheduled = turn_source.make(turn_source.SCHEDULE, asserted_by=turn_source.PARTY_BRIDGE)
         plugin_steered = turn_source.make(turn_source.PLUGIN_STEER, asserted_by=turn_source.PARTY_PLUGIN)
+        relayed = turn_source.make(turn_source.RELAY, asserted_by=turn_source.PARTY_BUTLER)
+        lead_assigned = turn_source.make(turn_source.LEAD, asserted_by=turn_source.PARTY_LEAD)
+        owner_stamped = turn_source.make(turn_source.OWNER, asserted_by=turn_source.PARTY_OWNER)
         records = [{"job_id": 4, "message_id": "om_run", "status": "running"},
                    {"job_id": 5, "message_id": "handover-1", "status": "queued", "user_text": "开专项", "turn_source": handed},
                    {"job_id": 6, "message_id": "bg-wake-1", "status": "queued", "user_text": "长命令结束了"},
                    {"job_id": 7, "message_id": "revisit-1", "status": "queued", "user_text": "到点回来看"},
                    {"job_id": 8, "message_id": "sched-1", "status": "queued", "user_text": "早报", "turn_source": scheduled},
                    {"job_id": 9, "message_id": "psteer-1", "status": "queued", "user_text": "后台补充", "turn_source": plugin_steered},
-                   {"job_id": 10, "message_id": "om_q10", "status": "queued", "user_text": "我的话"}]
+                   {"job_id": 10, "message_id": "om_q10", "status": "queued", "user_text": "我的话"},
+                   {"job_id": 11, "message_id": "relay-1", "status": "queued", "user_text": "管家派话", "turn_source": relayed},
+                   {"job_id": 12, "message_id": "lead-1", "status": "queued", "user_text": "负责人派活", "turn_source": lead_assigned},
+                   {"job_id": 13, "message_id": "peer-1", "status": "queued", "user_text": "跨专项直连"},
+                   {"job_id": 14, "message_id": "fut-1", "status": "queued", "user_text": "未知新源",
+                    "turn_source": {"v": 99, "kind": "future_internal"}},
+                   {"job_id": 15, "message_id": "bad-1", "status": "queued", "user_text": "损坏源", "turn_source": "broken"},
+                   {"job_id": 16, "message_id": "fut-own", "status": "queued", "user_text": "高版本",
+                    "turn_source": {"v": 99, "kind": turn_source.OWNER}},
+                   {"job_id": 17, "message_id": "om_q17", "status": "queued", "user_text": "带标用户话",
+                    "turn_source": owner_stamped}]
         from covey.app.web import web_collect
-        self.assertEqual([item["job_id"] for item in web_collect.queued_jobs_of(records, records[0])[0]], ["10"])
-        self.assertEqual(web_collect.hidden_queued_mids(records, records[0]), {"om_q10"})
+        self.assertEqual([item["job_id"] for item in web_collect.queued_jobs_of(records, records[0])[0]], ["10", "17"])
+        self.assertEqual(web_collect.hidden_queued_mids(records, records[0]), {"om_q10", "om_q17"})
+
+        # Non-owner queued turns cancelled before start must stay unhidden (symmetric with queued state) so track keys never shrink.
+        cancelled_non_owner = [
+            {"job_id": 21, "message_id": "handover-21", "status": "cancelled", "never_started": True,
+             "steer_target_job_id": 4, "turn_source": handed},
+            {"job_id": 22, "message_id": "relay-22", "status": "cancelled", "never_started": True,
+             "steer_target_job_id": 4, "turn_source": relayed},
+            {"job_id": 23, "message_id": "om_cancel23", "status": "cancelled", "never_started": True,
+             "steer_target_job_id": 0},
+        ]
+        self.assertEqual(web_collect.hidden_queued_mids(cancelled_non_owner, None, paused=True), {"om_cancel23"})
 
     def test_queue_edit_refuses_empty_started_cancelled_and_left_group(self):
         self.topic(status="running")

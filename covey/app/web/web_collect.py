@@ -33,7 +33,7 @@ from covey.core import worker_failover as pool_rules
 from covey.core import autonomy_scope, night_auto_advance, topic_pins
 from covey.core import memory as core_memory, memstore
 from covey.core import progress as turn_progress
-from covey.core.attachments import split_message_words, strip_topic_root
+from covey.core.attachments import split_feishu_tail, split_message_words, strip_topic_root
 from covey.core.history_storage import history_lines
 from covey.core.butler import butler_topic_id, is_butler_root_or_track, is_butler_topic
 from covey.core.butler import enabled as butler_on
@@ -363,6 +363,8 @@ def queued_jobs_of(records, active, paused=False) -> tuple:
         if not jid or not web_turns.owner_queued(record):
             continue
         words_raw, extra_raw = split_message_words(str(record.get("user_text") or ""))
+        if not extra_raw:
+            words_raw, extra_raw = split_feishu_tail(words_raw, str(record.get("prompt_text") or ""))
         words = web_images.clean_card_fallback(web_images.scrub(words_raw)).strip()
         att_lines = [line.strip() for line in web_images.clean_card_fallback(web_images.scrub(extra_raw)).splitlines()
                      if line.strip()][:QUEUED_ATTACHMENTS_MAX] if extra_raw else []
@@ -415,6 +417,16 @@ def family_tone(tone, reads) -> str:
     return tone
 
 
+def track_live_job(reads) -> tuple[str, dict | None]:
+    """First actively running task (status in LIVE) across the butler's parallel tracks (``reads``: Collector.track_reads):
+    ``(track_topic_id, job_record)``, or ``("", None)`` when none runs."""
+    for track_id, (track_records, _) in reads.items():
+        job = next((record for record in reversed(track_records) if record.get("status") in LIVE), None)
+        if job is not None:
+            return track_id, job
+    return "", None
+
+
 def hidden_queued_mids(records, active, paused=False) -> set:
     """Message ids of user rows held out of ``turns``: the queued bubbles (``queued_jobs_of``: the owner's jobs queued behind
     ``active``) and the queued jobs withdrawn before they started. A withdrawn one is told from a launch card closed without
@@ -429,7 +441,8 @@ def hidden_queued_mids(records, active, paused=False) -> set:
                 and record.get("status") == "queued" and record.get("job_id") and web_turns.owner_queued(record)):
             hidden.add(mid)
         elif (record.get("status") == "cancelled" and record.get("never_started")
-              and not record.get("merged_into_job_id") and record.get("steer_target_job_id") is not None):
+              and not record.get("merged_into_job_id") and record.get("steer_target_job_id") is not None
+              and web_turns.owner_queued(record)):
             hidden.add(mid)
     return hidden
 
@@ -693,6 +706,8 @@ class _TurnCtx:
     live_record: dict | None = None
     live_checkpoint: dict | None = None
     track_reads: dict = dataclasses.field(default_factory=dict)  # ``Collector.track_reads`` of ``tracks``.
+    track_live: dict | None = None
+    track_live_topic: str = ""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2418,25 +2433,27 @@ class Collector:
         form = board_read.launch_form(state, topic, chat) if latest and latest.get("status") == board_read.START else {}
         starts = bool(form)
         live = next((record for record in reversed(records) if record.get("status") in LIVE), None)
+        tracks = tuple((slot, track) for slot, track in enumerate(butler_tracks.family_ids(chat)[1:], 1)) if butler else ()
+        reads = self.track_reads(state, tracks, chat) if tracks else {}
+        track_live_topic, track_live = track_live_job(reads) if live is None and reads else ("", None)
+        shown_live = live if live is not None else track_live
         history_secs, updated, ran_count, first_started = self._record_stats(
-            topic, records, exclude=live.get("job_id") if live is not None else None, need_seconds=live is not None,
+            topic, records, exclude=live.get("job_id") if live is not None else None, need_seconds=shown_live is not None,
         )
-        live_cp = current_checkpoint(live) if live is not None else None
+        live_cp = current_checkpoint(shown_live) if shown_live is not None else None
         progress = None
-        if live is not None:  # Its running turn's progress (core/progress.py), from the record the task monitor keeps.
-            progress = {**turn_progress.progress(live, now=now or time.time(), history=history_secs),
-                        **checkpoint_fields(live, checkpoint=live_cp)}
-            job_id = live.get("job_id")
+        if shown_live is not None:  # Its running turn's progress (core/progress.py), from the record the task monitor keeps.
+            progress = {**turn_progress.progress(shown_live, now=now or time.time(), history=history_secs),
+                        **checkpoint_fields(shown_live, checkpoint=live_cp)}
+            job_id = shown_live.get("job_id")
             if type(job_id) is int and 0 < job_id <= MAX_JOB_ID:
                 # Which task the progress is of: a stop asked of one task ends with it, though a queued one takes the topic
                 # over at once and the topic never stops being 在做 (the page keeps its 正在停… to the task it asked).
                 progress["job_id"] = job_id
-            if live.get("status") == "cancel_requested":
+            if shown_live.get("status") == "cancel_requested":
                 progress["stopping"] = True  # Asked to stop, not stopped yet; the page says 正在停… where it says 在做.
         raw_unseen = topic in self.unseen and not butler and not project
-        tone = self.tone(records, latest, questions, raw_unseen, progress, starts)
-        tracks = tuple((slot, track) for slot, track in enumerate(butler_tracks.family_ids(chat)[1:], 1)) if butler else ()
-        reads = self.track_reads(state, tracks, chat) if tracks else {}
+        tone = self.tone(records, latest, questions, raw_unseen, progress if live is not None else None, starts)
         if reads:
             tone = family_tone(tone, reads)
         word = STATE_BY_TONE.get(tone, look.word("idle"))
@@ -2461,7 +2478,8 @@ class Collector:
             questions=questions, form=form, butler=butler, topic_data=data, topic_stamp=stamp,
             is_group=is_group, is_answer_only=is_answer_only, active=active,
             hidden=frozenset(hidden_queued_mids(records, active, paused=paused)), tracks=tracks,
-            live_record=live, live_checkpoint=live_cp, track_reads=reads,
+            live_record=shown_live, live_checkpoint=live_cp, track_reads=reads,
+            track_live=track_live, track_live_topic=track_live_topic,
         )
         turn_items, count, last_seq, context = self._topic_turn_items(ctx)
         number = int(label[1:]) if label[1:].isdigit() else 0
@@ -2607,10 +2625,12 @@ class Collector:
         slots 1..SLOTS, ``tracks`` [(slot, topic id)]), read once a build of the butler's page: its tone (``family_tone``), its
         queued bubbles (``track_queued``), its questions and its lines (``track_turns``) all take them. One read of each track's
         jobs and one index query of the tracks' questions."""
-        wanted = {track for _, track in tracks}
+        wanted = frozenset(track for _, track in tracks)
+        if not wanted:
+            return {}
         chat_filter = {"chat_id": chat} if chat else {}
         asked = sorted((row for _, row in directory_store(state / "questions").query(
-            lambda record: record.get("topic_id") in wanted, readonly=True, **chat_filter)),
+            topic_id=wanted, readonly=True, **chat_filter)),
             key=lambda row: (row.get("created_at") or 0, str(row.get("token") or "")))
         return {track: (sorted(topic_job_records(state, track, readonly=True, **chat_filter), key=board_read.job_number),
                         [row for row in asked if row.get("topic_id") == track]) for _, track in tracks}
@@ -2654,7 +2674,7 @@ class Collector:
     def _stamp_room_meta(
         self, state, chat: str, topic: str, topic_data: dict, turns: list, records: list, *,
         butler: bool, project: dict | None, is_group: bool, is_answer_only: bool, tracks=(),
-        intervals=None,
+        intervals=None, track_reads=None,
     ) -> None:
         """Stamp v83 room-routing metadata (``home_room``, ``turn_project_key``, ``feed_scopes``, ``room_at``,
         ``handoff_ref``) onto every collected turn, decoupling web room visibility from Feishu ``relays/``."""
@@ -2671,8 +2691,12 @@ class Collector:
         by_mid = None
         if tracks or len(turns) > 4:
             all_records = list(records)
+            chat_filter = {"chat_id": chat} if chat else {}
             for _, track_id in tracks or ():
-                all_records.extend(topic_job_records(state, track_id, readonly=True))
+                if track_reads is not None and track_id in track_reads:
+                    all_records.extend(track_reads[track_id][0])
+                else:
+                    all_records.extend(topic_job_records(state, track_id, readonly=True, **chat_filter))
             by_job_id = {str(rec.get("job_id") or ""): rec for rec in all_records if rec.get("job_id")}
             by_mid = {str(rec.get("message_id") or ""): rec for rec in all_records if rec.get("message_id")}
         if pure_butler or lead_pid:
@@ -3031,28 +3055,30 @@ class Collector:
 
     def _tail_turn(self, ctx: _TurnCtx, total: int, job, rows, wakes) -> dict | None:
         """Build the single trailing live, failed, unstarted, or launch-wait turn after settled history entries, or None."""
-        def _trigger_text_for(target_job) -> str:
-            if not target_job or not rows:
+        def _trigger_text_for(target_job, source_rows=rows) -> str:
+            if not target_job or not source_rows:
                 return ""
             target_mid = str(target_job.get("message_id") or "")
-            for row in reversed(rows[-6:]):
+            for row in reversed(source_rows[-6:]):
                 if row.get("role") != "user":
                     continue
                 row_mid = str(row.get("message_id") or "")
                 if target_mid and row_mid == target_mid:
                     return str(row.get("content") or "")
-            last_row = rows[-1]
+            last_row = source_rows[-1]
             if not target_mid and last_row.get("role") == "user" and not last_row.get("message_id"):
                 return str(last_row.get("content") or "")
             return ""
 
-        if job is not None:
-            cp = ctx.live_checkpoint if job is ctx.live_record else None
-            live_item = self.live_turn(ctx.state, ctx.topic, total + 1, job, wakes, ctx.now, butler=ctx.butler, checkpoint=cp)
-            trigger = _trigger_text_for(job)
+        live_job = job if (job is not None and job.get("status") in LIVE) else (ctx.track_live or job)
+        if live_job is not None:
+            cp = ctx.live_checkpoint if live_job is ctx.live_record else None
+            live_item = self.live_turn(ctx.state, ctx.topic, total + 1, live_job, wakes, ctx.now, butler=ctx.butler, checkpoint=cp)
+            trigger_rows = self.rows(ctx.state, ctx.track_live_topic) if (live_job is ctx.track_live and ctx.track_live_topic) else rows
+            trigger = _trigger_text_for(live_job, trigger_rows)
             if trigger:
-                web_turns.put_source(live_item, job, trigger_text=trigger)
-            self.mark_collab(live_item, job.get("message_id"))
+                web_turns.put_source(live_item, live_job, trigger_text=trigger)
+            self.mark_collab(live_item, live_job.get("message_id"))
             return live_item
         latest = ctx.latest
         if latest is not None and latest.get("status") in ("failed", "interrupted", "cancelled") and (not rows or rows[-1].get("role") == "user"):
@@ -3306,6 +3332,7 @@ class Collector:
                     ctx.state, ctx.chat, ctx.topic, ctx.topic_data, extra_turns, ctx.records,
                     butler=ctx.butler, project=ctx.project, is_group=ctx.is_group,
                     is_answer_only=ctx.is_answer_only, tracks=ctx.tracks, intervals=intervals_sig,
+                    track_reads=ctx.track_reads,
                 )
                 extra_turns = _dedup_running_turns(extra_turns)
             extra_items = [
@@ -3327,6 +3354,7 @@ class Collector:
             ctx.state, ctx.chat, ctx.topic, ctx.topic_data, settled_turns, ctx.records,
             butler=ctx.butler, project=ctx.project, is_group=ctx.is_group,
             is_answer_only=ctx.is_answer_only, tracks=ctx.tracks, intervals=intervals_sig,
+            track_reads=ctx.track_reads,
         )
         has_running_settled = any(turn.get("role") != "event" and turn.get("status") == "running" for turn in settled_turns)
         settled_items = tuple(
@@ -3373,6 +3401,7 @@ class Collector:
                 ctx.state, ctx.chat, ctx.topic, ctx.topic_data, extra_turns, ctx.records,
                 butler=ctx.butler, project=ctx.project, is_group=ctx.is_group,
                 is_answer_only=ctx.is_answer_only, tracks=ctx.tracks, intervals=intervals_sig,
+                track_reads=ctx.track_reads,
             )
         if has_running_settled:
             merged = _dedup_running_turns([*settled_turns, *extra_turns])
@@ -3393,7 +3422,7 @@ class Collector:
         last_seq = max(settled_last_seq, max((turn["seq"] for turn in extra_turns), default=0))
         return [*settled_items, *extra_items], total, last_seq, context
 
-    def turns(self, state, topic, records, latest, word, project=None, now=0.0, questions=(), form=None, butler=False, tracks=()) -> tuple:
+    def turns(self, state, topic, records, latest, word, project=None, now=0.0, questions=(), form=None, butler=False, tracks=(), chat="") -> tuple:
         """([turn data with seq], number of turns in the history) for ``topic``: the newest TURNS_KEPT, and one more for the task that runs
         (its progress notes as the body), waits (for an answer, or for 开始 on the launch card ``form``: ``start_turn``) or ended without an
         answer. The newest EXTRA_TURNS answers of a task also carry its process, plan and figures (core web_turns.py). A project's lead
@@ -3402,10 +3431,16 @@ class Collector:
         paused = not top_level and _question_blocks_queue(records, questions)
         active = active_live_job(records, questions, top_level=top_level)
         hidden = frozenset(hidden_queued_mids(records, active, paused=paused))
+        resolved_chat = chat or next((str(rec.get("chat_id") or "") for rec in records if rec.get("chat_id")), "")
+        reads = self.track_reads(state, tracks, resolved_chat) if tracks else {}
+        live = next((record for record in reversed(records) if record.get("status") in LIVE), None)
+        track_live_topic, track_live = track_live_job(reads) if live is None and reads else ("", None)
         ctx = _TurnCtx(
-            state=state, chat="", topic=topic, records=records, latest=latest, project=project, now=now,
+            state=state, chat=resolved_chat, topic=topic, records=records, latest=latest, project=project, now=now,
             questions=list(questions), form=form or {}, butler=butler, topic_data={}, topic_stamp=None,
             is_group=False, is_answer_only=False, active=active, hidden=hidden, tracks=tuple(tracks),
+            live_record=live if live is not None else track_live, track_reads=reads,
+            track_live=track_live, track_live_topic=track_live_topic,
         )
         wakes = self._lead_starts(state, project, records) if project is not None else {}
         out, total, job, rows, meta = self._build_settled_turns(ctx, wakes)
@@ -3413,7 +3448,7 @@ class Collector:
         if tail is not None:
             out.append(tail)
         if tracks:
-            out += self.track_turns(state, topic, tracks, list(meta["entries_anchors"]), self.track_reads(state, tracks))
+            out += self.track_turns(state, topic, tracks, list(meta["entries_anchors"]), reads)
         return _dedup_running_turns(out), total
 
     def track_turns(self, state, topic, tracks, anchors, reads) -> list:

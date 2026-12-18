@@ -277,10 +277,12 @@ def restore_rounds(path: Path, lines: list[str]) -> None:
 
 
 @history_locked
-def update_history_message(path: Path, message_id: str, words: str) -> bool:
+def update_history_message(path: Path, message_id: str, words: str, display_content: str | None = None) -> bool:
     """Put what the user wrote of the newest user row matching ``message_id`` as ``words``, in place, for editing an unstarted
-    queued message: its content keeps the blocks the Bridge added after it (core/attachments.py reword), and the words the page
-    showed of it (``display_content``) go, the page showing the new ones."""
+    queued message: its content keeps the blocks the Bridge added after it (core/attachments.py reword). When the row carries
+    ``display_content`` (Feishu messages whose ``content`` holds mentions, reply context, document-link hints or merged-forward
+    bodies), update ``display_content`` in place to ``display_content`` (or ``words``) instead of dropping it, so internal blocks
+    never leak into displayed bubbles and quote extraction stays intact."""
     if not message_id:
         return False
     try:
@@ -295,7 +297,13 @@ def update_history_message(path: Path, message_id: str, words: str) -> bool:
         if not isinstance(item, dict) or item.get("role") != "user" or item.get("message_id") != message_id:
             continue
         item["content"] = reword(str(item.get("content") or ""), words)
-        item.pop("display_content", None)
+        if item.get("display_content"):
+            if display_content:
+                item["display_content"] = display_content
+            elif words:
+                item["display_content"] = words
+            else:
+                item.pop("display_content", None)
         lines[index] = json.dumps(item, ensure_ascii=False) + "\n"
         write_private_text(path, "".join(lines))
         file_cache.drop(path)

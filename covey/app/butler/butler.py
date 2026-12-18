@@ -521,14 +521,22 @@ class Butler:
         data = build(saved or None)
         moved = data.get("workdir") != workdir or data.get("harness_id") != app.spec.name
         model_switched = clear_on_model_change and bool(saved) and data.get("model") != saved.get("model")
-        if data == saved and not (moved and not self.runtime.jobs.in_topic(topic_id)):
+        chat_id = str((saved or data).get("chat_id") or "")
+        busy = self.runtime.jobs.in_topic(topic_id) or (bool(chat_id) and butler_harness.waits(ctx.state_dir, topic_id, chat_id))
+        if saved and (moved or model_switched) and busy:
+            return str(saved.get("harness_id") or app.spec.name)
+        if data == saved and not moved:
             return str(data.get("harness_id") or app.spec.name)
         with shared_file_lock(path), LOCK:
             saved = read_object(path)
             data = build(saved or None)
             moved = data.get("workdir") != workdir or data.get("harness_id") != app.spec.name
             model_switched = clear_on_model_change and bool(saved) and data.get("model") != saved.get("model")
-            if saved and (moved or model_switched) and not self.runtime.jobs.in_topic(topic_id):
+            chat_id = str((saved or data).get("chat_id") or "")
+            busy = self.runtime.jobs.in_topic(topic_id) or (bool(chat_id) and butler_harness.waits(ctx.state_dir, topic_id, chat_id))
+            if saved and (moved or model_switched):
+                if busy:
+                    return str(saved.get("harness_id") or app.spec.name)
                 if moved:
                     data.update(workspace_name=name, workdir=workdir, harness_id=app.spec.name,
                                 binding_revision=int(data.get("binding_revision", 1)) + 1)
