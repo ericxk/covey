@@ -18,6 +18,7 @@ import { setGlobalNoteRailOpen } from './noteStore';
 import { NoteBody } from './NoteBody';
 import { ArtifactDocView } from './ArtifactDocView';
 import { CanvasDocView } from './CanvasDocView';
+import { PanelDocView } from './PanelDocView';
 
 const DocTabPage: React.FC = () => {
   const loc = usePaneLocation();
@@ -50,6 +51,18 @@ const DocTabPage: React.FC = () => {
         topicKey={route.topicKey}
         turnKey={route.turnKey}
         canvasIdx={route.canvasIdx}
+        inSplit={inSplit}
+        desktop={desktop}
+      />
+    );
+  }
+
+  if (route.docKind === 'panel') {
+    return (
+      <PanelDocView
+        topicKey={route.topicKey}
+        pluginId={route.pluginId}
+        panelId={route.panelId}
         inSplit={inSplit}
         desktop={desktop}
       />

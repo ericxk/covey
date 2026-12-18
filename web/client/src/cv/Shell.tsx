@@ -251,7 +251,7 @@ function appPathFromAnchor(a: HTMLAnchorElement): { pathname: string; search: st
   try {
     const u = new URL(a.href, window.location.href);
     if (u.origin !== window.location.origin) return null;
-    const m = /(\/(?:topics\/[^/]+|projects\/[^/]+(?:\/.*)?|apps\/[^/]+\/[^/]+(?:\/.*)?|docs\/(?:note\/(?:topic|project)\/[^/]+|artifact\/[^/]+\/[^/]+\/[^/]+)|browser\/[^/]+|butler|activity|new))$/u.exec(u.pathname);
+    const m = /(\/(?:topics\/[^/]+|projects\/[^/]+(?:\/.*)?|apps\/[^/]+\/[^/]+(?:\/.*)?|docs\/(?:note\/(?:topic|project)\/[^/]+|artifact\/[^/]+\/[^/]+\/[^/]+|panel\/[^/]+\/[^/]+\/[^/]+)|browser\/[^/]+|butler|activity|new))$/u.exec(u.pathname);
     if (m) return { pathname: m[1], search: u.search, hash: u.hash };
     const raw: string = a.getAttribute('href') ?? '';
     if (raw === '/' || raw === './' || u.pathname === '/') return { pathname: '/', search: u.search, hash: u.hash };

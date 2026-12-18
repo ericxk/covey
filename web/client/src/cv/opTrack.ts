@@ -129,6 +129,7 @@ const PLUGIN_NO_PULL_ACTIONS: ReadonlySet<string> = new Set([
   'im_set_pin',
   'im_set_mute',
   'workbench_action',
+  'panel_call',
 ]);
 
 const BUTLER_MODEL_SETTINGS_KINDS: ReadonlySet<string> = new Set([

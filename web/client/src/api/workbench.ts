@@ -8,6 +8,10 @@ import type {
   OutboxRequest,
   OutboxResponse,
   OutboxStatus,
+  PanelBundleResponse,
+  PanelEventsPollResponse,
+  PanelPayloadRef,
+  PanelSnapshotResponse,
   PluginDetailResponse,
   PluginDirtyResponse,
   PluginIndexResponse,
@@ -496,4 +500,184 @@ export async function fetchShares(): Promise<ShareMeta[]> {
 export async function deleteShare(token: string): Promise<{ ok: boolean }> {
   const res = await axiosForBackend({ url: `/api/shares/${encodeURIComponent(token)}`, method: 'DELETE', headers: { [INTENT_HEADER]: 'user' } });
   return res.data as { ok: boolean };
+}
+
+/* v110：插件面板槽只读接口（单包、快照、长轮询、SSE 与大载荷下载） */
+
+function statusOfError(err: unknown): number | undefined {
+  return (err as { response?: { status?: number }; status?: number } | null)?.response?.status
+    ?? (err as { status?: number } | null)?.status;
+}
+
+function dataOfError(err: unknown): unknown {
+  return (err as { response?: { data?: unknown } } | null)?.response?.data;
+}
+
+export type FetchPanelBundleResult =
+  | { kind: 'ok'; bundle: PanelBundleResponse }
+  | { kind: 'stale'; sha256: string; message: string }
+  | { kind: 'missing'; message: string };
+
+/** GET /api/plugins/:pluginId/panels/:panelId/bundle?v=<sha256>：409 带回当前 sha256 供宿主自动刷新，404 视为未装配 */
+export async function fetchPanelBundle(
+  pluginId: string,
+  panelId: string,
+  versionSha256?: string,
+  signal?: AbortSignal,
+): Promise<FetchPanelBundleResult> {
+  const url = `/api/plugins/${encodeURIComponent(pluginId)}/panels/${encodeURIComponent(panelId)}/bundle`;
+  try {
+    const res = await axiosForBackend({
+      url,
+      method: 'GET',
+      params: versionSha256 ? { v: versionSha256 } : undefined,
+      headers: { [INTENT_HEADER]: 'user' },
+      ...(signal ? { signal } : {}),
+    });
+    noteDegraded(res.headers);
+    if (res.status === 409) {
+      const d = (res.data ?? {}) as { sha256?: unknown; message?: unknown };
+      return {
+        kind: 'stale',
+        sha256: typeof d.sha256 === 'string' ? d.sha256 : '',
+        message: typeof d.message === 'string' ? d.message : '面板单包已更新版本',
+      };
+    }
+    if (res.status === 404) {
+      return { kind: 'missing', message: '该面板尚未同步静态单包' };
+    }
+    throwIfHttpError(res);
+    return { kind: 'ok', bundle: res.data as PanelBundleResponse };
+  } catch (err: unknown) {
+    const status: number | undefined = statusOfError(err);
+    if (status === 409) {
+      const d = (dataOfError(err) ?? {}) as { sha256?: unknown; message?: unknown };
+      return {
+        kind: 'stale',
+        sha256: typeof d.sha256 === 'string' ? d.sha256 : '',
+        message: typeof d.message === 'string' ? d.message : '面板单包已更新版本',
+      };
+    }
+    if (status === 404) {
+      return { kind: 'missing', message: '该面板尚未同步静态单包' };
+    }
+    throw err;
+  }
+}
+
+export async function fetchPanelSnapshot(
+  topicKey: string,
+  pluginId: string,
+  panelId: string,
+  opts: { turn?: string; limit?: number; signal?: AbortSignal } = {},
+): Promise<{ kind: 'ok'; snapshot: PanelSnapshotResponse } | { kind: 'gone' }> {
+  const params: Record<string, string | number> = {};
+  if (opts.turn) params.turn = opts.turn;
+  if (opts.limit && opts.limit > 0) params.limit = opts.limit;
+  try {
+    const res = await axiosForBackend({
+      url: `/api/topics/${encodeURIComponent(topicKey)}/panels/${encodeURIComponent(pluginId)}/${encodeURIComponent(panelId)}/snapshot`,
+      method: 'GET',
+      params: Object.keys(params).length ? params : undefined,
+      headers: { [INTENT_HEADER]: 'user' },
+      ...(opts.signal ? { signal: opts.signal } : {}),
+    });
+    noteDegraded(res.headers);
+    if (res.status === 404) return { kind: 'gone' };
+    throwIfHttpError(res);
+    return { kind: 'ok', snapshot: res.data as PanelSnapshotResponse };
+  } catch (err: unknown) {
+    if (statusOfError(err) === 404) return { kind: 'gone' };
+    throw err;
+  }
+}
+
+export async function fetchPanelEvents(
+  topicKey: string,
+  pluginId: string,
+  panelId: string,
+  opts: { afterSeq: number; turn?: string; wait?: number; limit?: number; signal?: AbortSignal },
+): Promise<{ kind: 'ok'; poll: PanelEventsPollResponse } | { kind: 'gone' }> {
+  const params: Record<string, string | number> = { after_seq: Math.max(0, Math.floor(opts.afterSeq)) };
+  if (opts.turn) params.turn = opts.turn;
+  if (opts.wait !== undefined && opts.wait >= 0) params.wait = opts.wait;
+  if (opts.limit && opts.limit > 0) params.limit = opts.limit;
+  try {
+    const res = await axiosForBackend({
+      url: `/api/topics/${encodeURIComponent(topicKey)}/panels/${encodeURIComponent(pluginId)}/${encodeURIComponent(panelId)}/events`,
+      method: 'GET',
+      params,
+      headers: { [INTENT_HEADER]: 'poll' },
+      ...(opts.signal ? { signal: opts.signal } : {}),
+    });
+    noteDegraded(res.headers);
+    if (res.status === 404) return { kind: 'gone' };
+    throwIfHttpError(res);
+    return { kind: 'ok', poll: res.data as PanelEventsPollResponse };
+  } catch (err: unknown) {
+    if (statusOfError(err) === 404) return { kind: 'gone' };
+    throw err;
+  }
+}
+
+/** 打开面板 SSE 实时流（fetch 以便精确读取 409 {fallback:'long_poll'} 与 404，同时经 axiosForBackend.getUri 兼容托管前缀） */
+export async function openPanelStream(
+  topicKey: string,
+  pluginId: string,
+  panelId: string,
+  opts: { afterSeq: number; turn?: string; lastEventId?: string; signal: AbortSignal },
+): Promise<Response> {
+  const qs = new URLSearchParams();
+  qs.set('after_seq', String(Math.max(0, Math.floor(opts.afterSeq))));
+  if (opts.turn) qs.set('turn', opts.turn);
+  const relPath = `/api/topics/${encodeURIComponent(topicKey)}/panels/${encodeURIComponent(pluginId)}/${encodeURIComponent(panelId)}/stream?${qs.toString()}`;
+  let url = relPath;
+  try {
+    const resolved: string = typeof axiosForBackend.getUri === 'function'
+      ? axiosForBackend.getUri({ url: relPath })
+      : '';
+    if (resolved) url = resolved;
+  } catch {
+    url = relPath;
+  }
+  const headers: Record<string, string> = {
+    Accept: 'text/event-stream',
+    [INTENT_HEADER]: 'user',
+  };
+  if (opts.lastEventId) headers['Last-Event-ID'] = opts.lastEventId;
+  return fetch(url, {
+    method: 'GET',
+    credentials: 'include',
+    cache: 'no-store',
+    headers,
+    signal: opts.signal,
+  });
+}
+
+/** 拉取超过 256 KiB 分片上传的面板事件大载荷，并在支持 WebCrypto 时核对字节与 SHA-256 */
+export async function downloadPanelPayloadRef(
+  ref: PanelPayloadRef,
+  signal?: AbortSignal,
+): Promise<Record<string, unknown> | null> {
+  const res = await axiosForBackend({
+    url: `/api/uploads/${encodeURIComponent(ref.upload_id)}/download`,
+    method: 'GET',
+    responseType: 'arraybuffer',
+    headers: { [INTENT_HEADER]: 'user' },
+    ...(signal ? { signal } : {}),
+  });
+  throwIfHttpError(res);
+  const buf = res.data instanceof ArrayBuffer ? new Uint8Array(res.data) : null;
+  if (!buf || (ref.bytes > 0 && buf.byteLength !== ref.bytes)) return null;
+  const subtle = typeof globalThis !== 'undefined' ? globalThis.crypto?.subtle : undefined;
+  if (subtle && ref.sha256) {
+    const digest = await subtle.digest('SHA-256', buf);
+    const actual: string = Array.from(new Uint8Array(digest), (b: number) => b.toString(16).padStart(2, '0')).join('');
+    if (actual !== ref.sha256) return null;
+  }
+  const text: string = new TextDecoder().decode(buf);
+  const parsed: unknown = JSON.parse(text);
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : null;
 }

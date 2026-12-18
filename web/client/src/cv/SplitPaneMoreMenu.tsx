@@ -9,6 +9,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
+  AppWindow,
   ArrowLeft,
   ChevronRight,
   Columns2,
@@ -606,6 +607,22 @@ export const SplitPaneMoreMenu: React.FC<{
                       <NotebookPen className="sp-more-ic" aria-hidden="true" />
                       <span className="sp-more-tx">{activeTopicActions.noteOpen ? '收起精读笔记' : '打开精读笔记'}</span>
                       {activeTopicActions.noteUnsentCount ? <span className="sp-more-cnt short">{activeTopicActions.noteUnsentCount}</span> : null}
+                    </button>
+                  ) : null}
+                  {activeTopicActions?.togglePanel ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      data-testid="split-more-panel"
+                      onClick={() => {
+                        close();
+                        activeTopicActions.togglePanel?.();
+                      }}
+                    >
+                      <AppWindow className="sp-more-ic" aria-hidden="true" />
+                      <span className="sp-more-tx">{activeTopicActions.panelOpen ? '收起插件面板' : '打开插件面板'}</span>
+                      {activeTopicActions.panelUnread ? <span className="pa-tab-dot" aria-hidden="true" /> : null}
                     </button>
                   ) : null}
                   {tFlags.pin ? (

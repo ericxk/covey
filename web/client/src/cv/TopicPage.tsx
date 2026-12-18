@@ -1,7 +1,7 @@
 import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { BookOpen, ChevronLeft, ChevronRight, ExternalLink, FolderInput, FolderOutput, Globe, Link2, ListOrdered, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Search, Share2, UserPlus, X } from 'lucide-react';
+import { AppWindow, BookOpen, ChevronLeft, ChevronRight, ExternalLink, FolderInput, FolderOutput, Globe, Link2, ListOrdered, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Search, Share2, UserPlus, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { BrowserControl, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useBrowserTopicSession } from '@client/src/hooks/use-browser';
@@ -67,6 +67,22 @@ import {
   useTopicAutonomySummary,
 } from './AutonomyScopeControl';
 import { NoteSheet } from './NoteSheet';
+import { PanelSheet } from './PanelSheet';
+import {
+  hasUnreadPanel,
+  parsePanelDeepLink,
+  resolveTopicPanels,
+  withPanelSearch,
+  type PanelKeyRef,
+} from './panelModel';
+import {
+  setActivePanelForTopic,
+  setMobilePanelOpen,
+  toggleMobilePanelOpen,
+  useMobilePanelOpen,
+  usePanelSeenMap,
+} from './panelStore';
+import './panel.css';
 import type { NoteExcerptRequest } from './noteExcerptCtx';
 import { buildFeishuExcerptMarkdown, isNotesSupported, isProjectNoteEnded } from './noteModel';
 import {
@@ -271,7 +287,7 @@ const ReadOnlyBar: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
 
 /** 页头：桌面保留元信息、专项入口、抽屉钮与主按钮；手机瘦身为 3 槽（← ｜ T 号 + 单行标题 ｜ ⋯ 面板） */
 const TopicHead = React.memo(function TopicHead({
-  t, proj, qKeys, workspace, turns, turnsReady, running, failed, lastStatus, drawerCount, progressOpen, onOpenDrawer, noteSupported, noteOpen, noteUnsentCount, noteFeishuLinked, onToggleNote, onInvite, browserControl, onOpenBrowser,
+  t, proj, qKeys, workspace, turns, turnsReady, running, failed, lastStatus, drawerCount, progressOpen, onOpenDrawer, noteSupported, noteOpen, noteUnsentCount, noteFeishuLinked, onToggleNote, panelCount, panelOpen, panelUnread, onTogglePanel, onInvite, browserControl, onOpenBrowser,
 }: {
   t: SnapshotTopic | undefined;
   proj: SnapshotProject | undefined;
@@ -290,6 +306,10 @@ const TopicHead = React.memo(function TopicHead({
   noteUnsentCount: number;
   noteFeishuLinked: boolean;
   onToggleNote: () => void;
+  panelCount: number;
+  panelOpen: boolean;
+  panelUnread: boolean;
+  onTogglePanel: () => void;
   onInvite: () => void;
   browserControl?: BrowserControl | null;
   onOpenBrowser?: () => void;
@@ -563,6 +583,22 @@ const TopicHead = React.memo(function TopicHead({
                   {noteFeishuLinked ? <span className="nr-open-dot" aria-label="已关联飞书文档" /> : null}
                 </button>
               ) : null}
+              {panelCount > 0 ? (
+                <button
+                  type="button"
+                  className={`btn sm pa-open-btn${panelOpen ? ' is-on' : ''}`}
+                  onClick={onTogglePanel}
+                  aria-pressed={panelOpen}
+                  aria-label={panelUnread ? '插件面板（有新事件）' : '插件面板'}
+                  data-testid="topic-panel-open"
+                  title={panelCount > 1 ? `打开插件面板（共 ${panelCount} 个）` : '打开插件面板'}
+                >
+                  <AppWindow strokeWidth={1.6} aria-hidden="true" />
+                  <span>面板</span>
+                  {panelCount > 1 ? <span className="nr-open-n short">{panelCount}</span> : null}
+                  {panelUnread ? <span className="pa-tab-dot" aria-hidden="true" /> : null}
+                </button>
+              ) : null}
               {browserControl && onOpenBrowser ? (
                 <button
                   type="button"
@@ -589,6 +625,20 @@ const TopicHead = React.memo(function TopicHead({
                 >
                   <Globe aria-hidden="true" />
                   <span>接手</span>
+                </button>
+              ) : null}
+              {panelCount > 0 ? (
+                <button
+                  type="button"
+                  className={`pa-mhdr-btn${panelOpen ? ' is-on' : ''}`}
+                  data-testid="mobile-panel-btn"
+                  aria-label={panelUnread ? '插件面板（有新事件）' : '插件面板'}
+                  aria-pressed={panelOpen}
+                  onClick={onTogglePanel}
+                >
+                  <AppWindow aria-hidden="true" />
+                  <span>面板</span>
+                  {panelUnread ? <span className="pa-tab-dot" aria-hidden="true" /> : null}
                 </button>
               ) : null}
               <button
@@ -727,6 +777,24 @@ const TopicHead = React.memo(function TopicHead({
                   <span className="tm-item-sub">记录摘录、要点并同步到飞书文档</span>
                 </span>
                 {noteUnsentCount > 0 ? <span className="tm-item-val short">{noteUnsentCount} 条</span> : null}
+              </button>
+            ) : null}
+            {panelCount > 0 ? (
+              <button
+                type="button"
+                className="tm-item"
+                data-testid="topic-more-panel"
+                onClick={() => {
+                  closeMore();
+                  onTogglePanel();
+                }}
+              >
+                <AppWindow aria-hidden="true" />
+                <span className="tm-item-tx">
+                  <span>插件面板</span>
+                  <span className="tm-item-sub">查看工具事件并确认发回对话</span>
+                </span>
+                {panelCount > 1 ? <span className="tm-item-val short">{panelCount} 个</span> : null}
               </button>
             ) : null}
             {browserControl && onOpenBrowser ? (
@@ -932,6 +1000,8 @@ const TopicPage: React.FC = () => {
   const noteSupported: boolean = isNotesSupported(webContract, webOps);
   const globalNote = useGlobalNoteRailState();
   const mobileNoteOpen: boolean = useMobileNoteOpen('topic', key);
+  const mobilePanelOpen: boolean = useMobilePanelOpen(key);
+  const panelSeenMap = usePanelSeenMap();
   const isThisTopicInRail: boolean = Boolean(
     globalNote.open
     && (
@@ -945,11 +1015,16 @@ const TopicPage: React.FC = () => {
   const progressOpen: boolean = desktop
     ? isThisTopicInRail && globalNote.railTab === 'progress'
     : drawerOpen;
+  const panelOpen: boolean = desktop
+    ? isThisTopicInRail && globalNote.railTab === 'panel'
+    : mobilePanelOpen;
   useEffect(() => {
     if (!hasRailParam || !key) return;
     if (desktop) {
       setGlobalNoteRailOpen(true, { scope: 'topic', key, topicKey: key }, 'progress');
     } else {
+      setMobilePanelOpen(key, false);
+      setMobileNoteOpen('topic', key, false);
       setDrawerOpen(true);
     }
   }, [hasRailParam, key, desktop]);
@@ -957,6 +1032,12 @@ const TopicPage: React.FC = () => {
   useEffect(() => {
     if (!paneActive) setDrawerOpen(false);
   }, [paneActive]);
+  useEffect(() => {
+    if (!paneActive && key) setMobilePanelOpen(key, false);
+  }, [paneActive, key]);
+  useEffect(() => () => {
+    if (key) setMobilePanelOpen(key, false);
+  }, [key]);
   const qKeys: ReadonlySet<string> = useMemo(
     () => (snapSlice.hasOpenAsk && key ? new Set<string>([key]) : EMPTY_KEY_SET),
     [snapSlice.hasOpenAsk, key],
@@ -967,6 +1048,33 @@ const TopicPage: React.FC = () => {
     [snapSlice.topic, data?.topic],
   );
   const topicProject: SnapshotProject | undefined = snapSlice.project;
+  const topicPanels = useMemo(() => resolveTopicPanels(t), [t]);
+  const deepLinkPanel = useMemo(() => parsePanelDeepLink(loc.search), [loc.search]);
+  const turnFilter: string = useMemo(() => new URLSearchParams(loc.search).get('turn')?.trim() ?? '', [loc.search]);
+  const hasPanel: boolean = topicPanels.length > 0;
+  const panelUnread: boolean = useMemo(
+    () => hasUnreadPanel(topicPanels, key, panelSeenMap),
+    [topicPanels, key, panelSeenMap],
+  );
+  const deepLinkConsumedRef = useRef<string>('');
+  const deepLinkKey: string = deepLinkPanel ? `${deepLinkPanel.pluginId}:${deepLinkPanel.panelId}` : '';
+  useEffect(() => {
+    if (!deepLinkPanel || !key) {
+      deepLinkConsumedRef.current = '';
+      return;
+    }
+    const sig = `${key}|${deepLinkKey}|${desktop ? 'd' : 'm'}`;
+    if (deepLinkConsumedRef.current === sig) return;
+    deepLinkConsumedRef.current = sig;
+    setActivePanelForTopic(key, deepLinkPanel);
+    if (desktop) {
+      setGlobalNoteRailOpen(true, { scope: 'topic', key, topicKey: key, projectKey: topicProject?.key }, 'panel');
+    } else {
+      setDrawerOpen(false);
+      setMobileNoteOpen('topic', key, false);
+      setMobilePanelOpen(key, true);
+    }
+  }, [deepLinkPanel, deepLinkKey, key, desktop, topicProject?.key]);
   const noteScope = useNoteScopeForTopic(key, Boolean(topicProject));
   const activeNoteKey: string = noteScope === 'project' && topicProject ? topicProject.key : key;
   const activeNoteEntry = useNoteEntry(noteScope, activeNoteKey);
@@ -1038,6 +1146,8 @@ const TopicPage: React.FC = () => {
         'progress',
       );
     } else {
+      setMobilePanelOpen(key, false);
+      setMobileNoteOpen('topic', key, false);
       setDrawerOpen(true);
     }
   }, [desktop, key, topicProject?.key]);
@@ -1050,9 +1160,30 @@ const TopicPage: React.FC = () => {
         projectKey: topicProject?.key,
       });
     } else {
+      setDrawerOpen(false);
+      setMobilePanelOpen(key, false);
       toggleMobileNoteOpen('topic', key);
     }
   }, [desktop, key, topicProject?.key]);
+  const onTogglePanel = useCallback((): void => {
+    if (desktop) {
+      toggleGlobalRightRail(
+        { scope: 'topic', key, topicKey: key, projectKey: topicProject?.key },
+        'panel',
+      );
+    } else {
+      setDrawerOpen(false);
+      setMobileNoteOpen('topic', key, false);
+      toggleMobilePanelOpen(key);
+    }
+  }, [desktop, key, topicProject?.key]);
+  const onCloseMobilePanel = useCallback((): void => {
+    setMobilePanelOpen(key, false);
+  }, [key]);
+  const onSelectMobilePanel = useCallback((nextPanel: PanelKeyRef): void => {
+    if (!key) return;
+    void nav(`${loc.pathname}${withPanelSearch(loc.search, nextPanel)}${loc.hash}`, { replace: true });
+  }, [key, loc.pathname, loc.search, loc.hash, nav]);
   const onCloseMobileNote = useCallback((): void => {
     setMobileNoteOpen('topic', key, false);
   }, [key]);
@@ -1162,9 +1293,12 @@ const TopicPage: React.FC = () => {
       noteOpen,
       noteUnsentCount: noteAllowed ? noteUnsentCount : 0,
       toggleNote: noteAllowed ? onToggleNote : undefined,
+      panelOpen,
+      panelUnread,
+      togglePanel: hasPanel ? onTogglePanel : undefined,
     });
     return () => setTopicPaneActions(paneId, null);
-  }, [inSplit, paneActive, paneId, key, t, drawerCount, splitHeadAction, openDrawer, triggerInvite, runSplitHeadAction, noteAllowed, noteOpen, noteUnsentCount, onToggleNote]);
+  }, [inSplit, paneActive, paneId, key, t, drawerCount, splitHeadAction, openDrawer, triggerInvite, runSplitHeadAction, noteAllowed, noteOpen, noteUnsentCount, onToggleNote, hasPanel, panelOpen, panelUnread, onTogglePanel]);
   // 非 /topics/<key> 路径（如分屏切焦或保活冻结过渡帧）直接空渲染，不误跳看板
   if (!key) return null;
   // 尚未常驻快照的老话题或直答话题：点开直接自动载入对话，有了再画正文
@@ -1212,6 +1346,10 @@ const TopicPage: React.FC = () => {
           noteUnsentCount={noteUnsentCount}
           noteFeishuLinked={noteFeishuLinked}
           onToggleNote={onToggleNote}
+          panelCount={topicPanels.length}
+          panelOpen={panelOpen}
+          panelUnread={panelUnread}
+          onTogglePanel={onTogglePanel}
           onInvite={triggerInvite}
           browserControl={browserAllowed ? (browserSession?.control ?? null) : null}
           onOpenBrowser={browserAllowed && browserSession ? openTopicBrowser : undefined}
@@ -1279,6 +1417,20 @@ const TopicPage: React.FC = () => {
           noteReadOnly={noteReadOnly}
           onInsertComposer={onInsertComposer}
           onNavigateTopic={(targetKey: string) => void nav(`/topics/${encodeURIComponent(targetKey)}`)}
+        />
+      ) : null}
+      {!desktop && (hasPanel || Boolean(deepLinkPanel)) ? (
+        <PanelSheet
+          open={panelOpen && paneActive}
+          onClose={onCloseMobilePanel}
+          topicKey={key}
+          topic={t}
+          readOnly={topicReadOnly}
+          topicRunning={running}
+          pendingQuestion={snapSlice.hasOpenAsk}
+          deepLinkPanel={deepLinkPanel}
+          turnFilter={turnFilter}
+          onSelectPanel={onSelectMobilePanel}
         />
       ) : null}
       {!desktop ? (

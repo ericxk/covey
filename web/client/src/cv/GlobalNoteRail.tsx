@@ -5,17 +5,17 @@
  * - 停靠态按 Esc 不关；浮层降级态按 Esc 逐层关且阻断冒泡，不误停后台运行中的 Agent；
  * - 笔记页签支持一键「摊开为独立分屏格」，降格关闭全局栏并升格为 WorkTab(kind='doc') 独立分屏窗格。
  */
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowLeftRight, Columns2, Pin, PinOff, X } from 'lucide-react';
 import type { NoteScope, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
-import { useSnapshot, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
+import { openQuestionsByTopicOf, useSnapshot, useSnapshotLive, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
 import { Segmented } from '@/components/ui/tabs';
 import { IconButton } from '@/components/ui/button';
 import { isLeftGroup, topicAllows } from './groups';
 import { watchEscapeDismiss } from './popDismiss';
 import { useCollapsed } from './store';
-import { noteDocKey, parseDocKey } from './docRoute';
+import { noteDocKey, panelDocKey, parseDocKey } from './docRoute';
 import { ProgressRail } from './TopicOverview';
 import { TopicBadge } from './RoleAvatar';
 import { selectTopicView } from './topicSelectors';
@@ -51,7 +51,18 @@ import {
   type RightRailTab,
 } from './noteStore';
 import { NoteBody } from './NoteBody';
+import { SandboxPanelHost } from './SandboxPanelHost';
+import {
+  hasUnreadPanel,
+  parsePanelDeepLink,
+  pickActivePanel,
+  resolveTopicPanels,
+  withPanelSearch,
+  type PanelKeyRef,
+} from './panelModel';
+import { useActivePanelForTopic, usePanelSeenMap } from './panelStore';
 import './notes.css';
+import './panel.css';
 
 function resolveFocusedTargetFromPane(
   target: PaneTarget | null,
@@ -89,7 +100,7 @@ function resolveFocusedTargetFromPane(
         fixedScope: 'topic',
       };
     }
-    if (parsed?.docKind === 'canvas' || parsed?.docKind === 'artifact') {
+    if (parsed?.docKind === 'canvas' || parsed?.docKind === 'artifact' || parsed?.docKind === 'panel') {
       const t: SnapshotTopic | undefined = snap?.topics.find((x: SnapshotTopic) => x.key === parsed.topicKey);
       return {
         scope: 'topic',
@@ -161,9 +172,12 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
   const loc = useLocation();
   const nav = useNavigate();
   const { data: snap } = useSnapshot();
+  const snapLive: boolean = useSnapshotLive();
   const webContract: number | undefined = useWebContract();
   const webOps: readonly string[] | undefined = useWebOps();
   const noteSupported: boolean = isNotesSupported(webContract, webOps);
+  const panelSeenMap = usePanelSeenMap();
+  const [mountedPanelTopic, setMountedPanelTopic] = useState<string>('');
 
   const visiblePanes = useMemo(
     () => visiblePanesOf(split, viewportWidth),
@@ -229,19 +243,57 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
   const actualKey: string = actualScope === 'project' ? projectKey : topicKeyForScope;
 
   const hasProgress: boolean = Boolean(topicKeyForScope || projectObj);
+  const topicPanels = useMemo(() => resolveTopicPanels(topicObj), [topicObj]);
+  const deepLinkPanel = useMemo(() => parsePanelDeepLink(loc.search), [loc.search]);
+  const turnFilter: string = useMemo(() => new URLSearchParams(loc.search).get('turn')?.trim() ?? '', [loc.search]);
+  const storedPanel = useActivePanelForTopic(topicKeyForScope);
+  const hasPanel: boolean = Boolean(topicKeyForScope && (topicPanels.length > 0 || (railTab === 'panel' && deepLinkPanel)));
+  const hasPanelUnread: boolean = useMemo(
+    () => hasUnreadPanel(topicPanels, topicKeyForScope, panelSeenMap),
+    [topicPanels, topicKeyForScope, panelSeenMap],
+  );
+  const pendingQuestion: boolean = useMemo(
+    () => Boolean(topicKeyForScope && openQuestionsByTopicOf(snap?.questions).has(topicKeyForScope)),
+    [snap?.questions, topicKeyForScope],
+  );
+  const topicRunning: boolean = useMemo(
+    () => Boolean(topicObj && selectTopicView(topicObj, { live: snapLive }).doing),
+    [topicObj, snapLive],
+  );
   const noteAllowedForTarget: boolean = noteSupported && (
     actualScope === 'project'
     || topicAllows(topicObj, 'note_op')
   );
-  const activeTab: RightRailTab = !noteAllowedForTarget
-    ? 'progress'
-    : railTab === 'progress' && hasProgress
-      ? 'progress'
-      : 'notes';
+  const activeTab: RightRailTab = railTab === 'panel' && hasPanel
+    ? 'panel'
+    : !noteAllowedForTarget
+      ? (hasProgress ? 'progress' : hasPanel ? 'panel' : 'progress')
+      : railTab === 'progress' && hasProgress
+        ? 'progress'
+        : 'notes';
+
+  // 同话题下在「面板」与「笔记/进度」之间切换时保活单实例 iframe 与 SSE 连接；切话题或关栏即销毁
+  useEffect(() => {
+    if (!open || hidden || !hasPanel || !topicKeyForScope) {
+      if (mountedPanelTopic) setMountedPanelTopic('');
+      return;
+    }
+    if (activeTab === 'panel' && mountedPanelTopic !== topicKeyForScope) {
+      setMountedPanelTopic(topicKeyForScope);
+    } else if (mountedPanelTopic && mountedPanelTopic !== topicKeyForScope) {
+      setMountedPanelTopic('');
+    }
+  }, [open, hidden, hasPanel, topicKeyForScope, activeTab, mountedPanelTopic]);
 
   if (hidden || !open || !effectiveTarget) return null;
   if (activeTab === 'notes' && (!noteAllowedForTarget || !actualKey)) return null;
   if (activeTab === 'progress' && !hasProgress) return null;
+  if (activeTab === 'panel' && !hasPanel) return null;
+
+  const keepPanelMounted: boolean = Boolean(
+    hasPanel && topicKeyForScope && (activeTab === 'panel' || mountedPanelTopic === topicKeyForScope),
+  );
+  const activePanelRef = pickActivePanel(topicPanels, storedPanel, deepLinkPanel);
 
   const topicReadOnly: boolean = actualScope === 'project'
     ? isProjectNoteEnded(projectObj)
@@ -249,6 +301,7 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
   const noteReadOnly: boolean = actualScope === 'project'
     ? isProjectNoteEnded(projectObj)
     : isLeftGroup(topicObj) || !topicAllows(topicObj, 'note_op');
+  const panelReadOnly: boolean = Boolean(topicObj && !topicAllows(topicObj, 'say'));
 
   const handlePromoteToSplit = (): void => {
     const docKey: string = noteDocKey(actualScope, actualKey);
@@ -264,13 +317,48 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
     void nav(paneTargetPath(focusedPaneOf(next).target));
   };
 
+  const handlePromotePanelToSplit = (): void => {
+    const targetPanel: PanelKeyRef | null = activePanelRef
+      ? { pluginId: activePanelRef.plugin_id, panelId: activePanelRef.panel_id }
+      : deepLinkPanel;
+    if (!topicKeyForScope || !targetPanel) return;
+    const docKey: string = panelDocKey(topicKeyForScope, targetPanel.pluginId, targetPanel.panelId);
+    const target: PaneTarget = { kind: 'doc', key: docKey };
+    setGlobalNoteRailOpen(false);
+    openWorkTabPermanent({ type: 'doc', key: docKey, title: activePanelRef?.title || targetPanel.panelId });
+    if (viewportWidth > 0 && viewportWidth < MIN_SPLIT_VIEWPORT_W) {
+      const res = openTargetInGroup(target);
+      void nav(paneTargetPath(focusedPaneOf(res.state).target));
+      return;
+    }
+    const next = openTargetBeside(target);
+    void nav(paneTargetPath(focusedPaneOf(next).target));
+  };
+
+  const handleSelectPanel = (nextPanel: PanelKeyRef): void => {
+    if (!topicKeyForScope) return;
+    const topicPath: string = `/topics/${encodeURIComponent(topicKeyForScope)}`;
+    if (loc.pathname === topicPath) {
+      void nav(`${loc.pathname}${withPanelSearch(loc.search, nextPanel)}${loc.hash}`, { replace: true });
+    }
+  };
+
   const widthPx: number = layout.widthPx;
-  const tabItems = noteAllowedForTarget && hasProgress
-    ? [
-        { value: 'notes' as const, label: '笔记' },
-        { value: 'progress' as const, label: '进度与产物' },
-      ]
-    : null;
+  const availableTabs: { value: RightRailTab; label: React.ReactNode }[] = [];
+  if (noteAllowedForTarget && actualKey) availableTabs.push({ value: 'notes', label: '笔记' });
+  if (hasProgress) availableTabs.push({ value: 'progress', label: '进度与产物' });
+  if (hasPanel) {
+    availableTabs.push({
+      value: 'panel',
+      label: (
+        <span className="pa-seg-lbl">
+          <span>面板</span>
+          {hasPanelUnread ? <span className="pa-tab-dot" aria-hidden="true" /> : null}
+        </span>
+      ),
+    });
+  }
+  const tabItems = availableTabs.length >= 2 ? availableTabs : null;
 
   const commonControls = (
     <>
@@ -320,9 +408,21 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
             label="右侧栏页签"
             size="sm"
           />
-          {activeTab === 'progress' ? (
+          {activeTab === 'progress' || activeTab === 'panel' ? (
             <div className="gnr-tabbar-acts">
               {commonControls}
+              {activeTab === 'panel' && (activePanelRef || deepLinkPanel) ? (
+                <button
+                  type="button"
+                  className="nr-ic-btn"
+                  data-testid="panel-promote-split"
+                  aria-label="摊开为独立分屏格"
+                  title="摊开为独立分屏格（保留当前面板状态）"
+                  onClick={handlePromotePanelToSplit}
+                >
+                  <Columns2 strokeWidth={1.6} aria-hidden="true" />
+                </button>
+              ) : null}
               <IconButton
                 label="关闭右侧栏"
                 size="sm"
@@ -334,11 +434,23 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
             </div>
           ) : null}
         </div>
-      ) : activeTab === 'progress' ? (
+      ) : activeTab === 'progress' || activeTab === 'panel' ? (
         <div className="gnr-tabbar" data-testid="right-rail-tabs">
-          <span className="gnr-tabbar-title">进度与产物</span>
+          <span className="gnr-tabbar-title">{activeTab === 'panel' ? '插件面板' : '进度与产物'}</span>
           <div className="gnr-tabbar-acts">
             {commonControls}
+            {activeTab === 'panel' && (activePanelRef || deepLinkPanel) ? (
+              <button
+                type="button"
+                className="nr-ic-btn"
+                data-testid="panel-promote-split"
+                aria-label="摊开为独立分屏格"
+                title="摊开为独立分屏格（保留当前面板状态）"
+                onClick={handlePromotePanelToSplit}
+              >
+                <Columns2 strokeWidth={1.6} aria-hidden="true" />
+              </button>
+            ) : null}
             <IconButton
               label="关闭右侧栏"
               size="sm"
@@ -351,6 +463,23 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
         </div>
       ) : null}
 
+      {keepPanelMounted ? (
+        <div className="gnr-panel-slot" hidden={activeTab !== 'panel'} data-testid="global-panel-slot">
+          <SandboxPanelHost
+            topicKey={topicKeyForScope}
+            topic={topicObj}
+            layout="rail"
+            readOnly={panelReadOnly}
+            topicRunning={topicRunning}
+            pendingQuestion={pendingQuestion}
+            deepLinkPanel={deepLinkPanel}
+            turnFilter={turnFilter}
+            visible={activeTab === 'panel'}
+            onSelectPanel={handleSelectPanel}
+          />
+        </div>
+      ) : null}
+
       {activeTab === 'progress' ? (
         <div className="gnr-progress-body" data-testid="topic-drawer">
           {topicKeyForScope ? (
@@ -359,7 +488,7 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
             <ProjectProgressSummary project={projectObj} snap={snap} />
           ) : null}
         </div>
-      ) : (
+      ) : activeTab === 'notes' ? (
         <NoteBody
           topic={topicObj}
           topicKey={topicKeyForScope}
@@ -388,7 +517,7 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
             </>
           )}
         />
-      )}
+      ) : null}
     </aside>
   );
 };

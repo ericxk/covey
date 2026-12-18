@@ -12,6 +12,7 @@ import { Link, useLocation, useNavigate, type NavigateOptions, type To } from 'r
 import { useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
+  AppWindow,
   BookmarkCheck,
   Columns2,
   FileText,
@@ -1219,13 +1220,17 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
           ? (artifactMeta?.name || tb.title)
           : parsed?.docKind === 'canvas'
             ? (canvasMeta?.caption || tb.title)
-            : noteLiveTitle,
+            : parsed?.docKind === 'panel'
+              ? tb.title
+              : noteLiveTitle,
       });
       const lead: React.ReactNode = parsed?.docKind === 'artifact'
         ? <ArtifactFileIcon name={docMeta.title} ext={artifactMeta?.ext} className="wt-ic" />
         : parsed?.docKind === 'canvas'
           ? <LayoutTemplate className="wt-ic" aria-hidden="true" />
-          : <FileText className="wt-ic" aria-hidden="true" />;
+          : parsed?.docKind === 'panel'
+            ? <AppWindow className="wt-ic" aria-hidden="true" />
+            : <FileText className="wt-ic" aria-hidden="true" />;
       return { label: docMeta.title, lead, code: null, extra: null, unread: false };
     }
     if (tb.type === 'app') {

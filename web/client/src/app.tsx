@@ -43,6 +43,7 @@ const RoutesComponent = () => {
         <Route path="docs/note/:scope/:targetKey" element={<DocTabPage />} />
         <Route path="docs/artifact/:topicKey/:jobId/:artifactKey" element={<DocTabPage />} />
         <Route path="docs/canvas/:topicKey/:turnKey/:canvasIdx" element={<DocTabPage />} />
+        <Route path="docs/panel/:topicKey/:pluginId/:panelId" element={<DocTabPage />} />
         <Route path="docs/*" element={<DocTabPage />} />
         <Route path="browser/:key" element={<BrowserTabPage />} />
         <Route path="settings" element={<SettingsPage />} />

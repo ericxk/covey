@@ -138,6 +138,9 @@ export interface TopicPaneActions {
   noteOpen?: boolean;
   noteUnsentCount?: number;
   toggleNote?: () => void;
+  panelOpen?: boolean;
+  panelUnread?: boolean;
+  togglePanel?: () => void;
 }
 
 const topicPaneBridge = new Map<string, TopicPaneActions>();
@@ -166,6 +169,9 @@ export function setTopicPaneActions(paneId: string, actions: TopicPaneActions | 
     && prev.noteOpen === actions.noteOpen
     && prev.noteUnsentCount === actions.noteUnsentCount
     && prev.toggleNote === actions.toggleNote
+    && prev.panelOpen === actions.panelOpen
+    && prev.panelUnread === actions.panelUnread
+    && prev.togglePanel === actions.togglePanel
   ) {
     return;
   }

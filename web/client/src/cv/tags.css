@@ -33,7 +33,8 @@
     .twk-tag, .twk-cnt, .twk-meta-tag, .twk-head-badge, .twk-turn-tag,
     .ur-story-tag, .ur-story-chip, .mc-arc-badge,
     .mq-stag, .mq-mode-badge, .mq-pool-tag, .mq-meta-topics, .mq-single-guide-btn,
-    .mq-receipt-undo, .mq-menu-hint, .sw-rec-pill, .sw-gopt-name, .sw-tier-name
+    .mq-receipt-undo, .mq-menu-hint, .sw-rec-pill, .sw-gopt-name, .sw-tier-name,
+    .pa-live-pill
   ) {
     white-space: nowrap;
     flex-shrink: 0;

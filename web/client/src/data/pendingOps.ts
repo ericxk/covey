@@ -19,6 +19,7 @@ import {
   type QuestionView,
   type QueuedJobView,
   type RoomResponse,
+  type SayPanelOrigin,
   type SayQuote,
   type SnapshotProject,
   type SnapshotResponse,
@@ -140,6 +141,7 @@ export type PendingIntent =
       files?: PendingFile[];
       reuseImages?: string[];
       replyExternal?: boolean;
+      panelOrigin?: SayPanelOrigin;
     }
   | { type: 'stop'; targetJobId?: string; room?: boolean }
   | {
@@ -653,6 +655,23 @@ export function buildIntentFromOutbox(
       const targetRoom: string | undefined = typeof p.target_room === 'string' && p.target_room.trim() ? p.target_room.trim() : undefined;
       const fromActivity: boolean = p.from_activity === true;
       const replyExternal: boolean = p.reply_external === true;
+      const rawOrigin = p.panel_origin && typeof p.panel_origin === 'object' ? (p.panel_origin as Record<string, unknown>) : null;
+      const originPlugin: string = rawOrigin && typeof rawOrigin.plugin_id === 'string' ? rawOrigin.plugin_id.trim() : '';
+      const originPanel: string = rawOrigin && typeof rawOrigin.panel_id === 'string' ? rawOrigin.panel_id.trim() : '';
+      const originAction: string = rawOrigin && typeof rawOrigin.action === 'string' ? rawOrigin.action.trim() : '';
+      const panelOrigin: SayPanelOrigin | undefined = originPlugin && originPanel && originAction
+        ? {
+            plugin_id: originPlugin,
+            panel_id: originPanel,
+            action: originAction,
+            ...(typeof rawOrigin?.panel_title === 'string' && rawOrigin.panel_title.trim() ? { panel_title: rawOrigin.panel_title.trim() } : {}),
+            ...(typeof rawOrigin?.proposal_id === 'string' && rawOrigin.proposal_id.trim() ? { proposal_id: rawOrigin.proposal_id.trim() } : {}),
+            ...(typeof rawOrigin?.turn_key === 'string' && rawOrigin.turn_key.trim() ? { turn_key: rawOrigin.turn_key.trim() } : {}),
+            ...(rawOrigin?.structured && typeof rawOrigin.structured === 'object' && !Array.isArray(rawOrigin.structured)
+              ? { structured: rawOrigin.structured as Record<string, unknown> }
+              : {}),
+          }
+        : undefined;
       const rawRound: unknown = ctx?.topic ? (ctx.topic as { round?: unknown }).round : undefined;
       const baseRound: number | undefined = typeof rawRound === 'number' && Number.isFinite(rawRound) ? rawRound : undefined;
       return {
@@ -672,6 +691,7 @@ export function buildIntentFromOutbox(
         ...(ctx?.files?.length ? { files: ctx.files } : {}),
         ...(reuseImages.length ? { reuseImages } : {}),
         ...(replyExternal ? { replyExternal: true } : {}),
+        ...(panelOrigin ? { panelOrigin } : {}),
       };
     }
     case 'stop': {
@@ -817,6 +837,7 @@ export function toOutboxRequest(op: PendingOp): OutboxRequest {
         ...(it.quote ? { quote: { ...it.quote } } : {}),
         ...(it.reuseImages?.length ? { reuse_images: it.reuseImages } : {}),
         ...(it.replyExternal ? { reply_external: true } : {}),
+        ...(it.panelOrigin ? { panel_origin: { ...it.panelOrigin } } : {}),
       };
       break;
     case 'stop':

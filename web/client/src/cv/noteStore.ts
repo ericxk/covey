@@ -121,7 +121,7 @@ export type NoteOpRunner = (
   waitMs: number,
 ) => Promise<OpResult>;
 
-export type RightRailTab = 'notes' | 'progress';
+export type RightRailTab = 'notes' | 'progress' | 'panel';
 
 export interface NoteStoreState {
   /** 桌面工作区级唯一右侧辅助栏开关（合入「笔记」与「进度与产物」双 Tab） */

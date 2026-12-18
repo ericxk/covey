@@ -377,6 +377,7 @@ interface HydratableTopic {
   queued_total?: unknown;
   progress?: unknown;
   latest_failure?: unknown;
+  panel_refs?: unknown;
   gist?: HydratableGist;
 }
 
@@ -408,9 +409,10 @@ export function withTurnsConfig<T extends HydratableTopic>(
   const needQueuedTotal: boolean = t.queued_total === undefined && full.queued_total !== undefined;
   const needProgress: boolean = t.progress === undefined && full.progress !== undefined;
   const needFailure: boolean = t.latest_failure === undefined && full.latest_failure !== undefined;
+  const needPanels: boolean = t.panel_refs === undefined && full.panel_refs !== undefined;
   const needGist: boolean = needFullGist(t.gist, full.gist);
   if (!needConfig && !needSession && !needRepos && !needActions && !needContext
-    && !needQueuedJobs && !needQueuedTotal && !needProgress && !needFailure && !needGist) return t;
+    && !needQueuedJobs && !needQueuedTotal && !needProgress && !needFailure && !needPanels && !needGist) return t;
   return {
     ...t,
     ...(needConfig ? { config: full.config } : {}),
@@ -422,6 +424,7 @@ export function withTurnsConfig<T extends HydratableTopic>(
     ...(needQueuedTotal ? { queued_total: full.queued_total } : {}),
     ...(needProgress ? { progress: full.progress } : {}),
     ...(needFailure ? { latest_failure: full.latest_failure } : {}),
+    ...(needPanels ? { panel_refs: full.panel_refs } : {}),
     ...(needGist ? { gist: full.gist } : {}),
   } as T;
 }

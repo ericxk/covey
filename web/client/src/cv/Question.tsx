@@ -559,7 +559,7 @@ export const QuestionPanel: React.FC<{
   });
   useEffect(() => {
     const isInNote = (target: EventTarget | null): boolean =>
-      target instanceof Element && Boolean(target.closest('.gnr-rail, .note-msheet'));
+      target instanceof Element && Boolean(target.closest('.gnr-rail, .note-msheet') || target.closest('.panel-msheet'));
     const hasOpenPopover = (): boolean =>
       typeof document !== 'undefined'
       && Array.from(document.querySelectorAll('.q-more-pop, .q-more-confirm, .cfg-pop, [role="menu"], [role="alertdialog"]')).some(

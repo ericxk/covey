@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronDown, ChevronRight, CornerUpLeft, Paperclip, RotateCcw } from 'lucide-react';
+import { ChevronDown, ChevronRight, CornerUpLeft, Paperclip, RotateCcw, Shield } from 'lucide-react';
 import { AUTO_FOLD_MS, prefersReducedMotion } from '@/components/ui/logic';
 import { Fold } from '@/components/ui/motion';
 import type { OutboxView, SnapshotTopic, StepView, TurnAnswer, TurnImage, TurnView } from '@shared/api.interface';
@@ -33,6 +33,7 @@ import { useLocalImages, type LocalImage } from '@client/src/lib/conv-store';
 import { TurnAutoWakeRow } from './TopicAutoWakeBar';
 import { resolveTurnAutoWake } from './autoWake';
 import './autonomy.css';
+import './panel.css';
 
 /* 回答四块在话题页、管家页、专项负责人页完全一致：
    1. 头行（头像、谁、时间）+ 承接锚点（回你 / 自己醒来 / 同步进展）；
@@ -99,6 +100,12 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
   return (
     <div className={`um${imgs?.length ? ' has-img' : ''}${qa ? ' has-qa' : ''}${quote ? ' has-quote' : ''}${route ? ' has-route' : ''}${fail ? ' is-failed' : ''}`} data-seq={o.seq} data-orig-seq={(o as TurnView & { orig_seq?: number }).orig_seq || undefined} data-topic-key={o.topic_key || undefined} data-testid={fail ? 'owner-failed-bubble' : undefined} style={hl ? { boxShadow: JUMP_RING } : undefined}>
       <div className="um-tx">
+        {o.panel_origin ? (
+          <div className="um-panel-origin" data-testid="turn-panel-origin">
+            <Shield aria-hidden="true" />
+            <span>来自面板「{o.panel_origin.panel_title || o.panel_origin.panel_id}」</span>
+          </div>
+        ) : null}
         {label ? (
           <span className="a-who">
             {label}

@@ -6,8 +6,10 @@
  */
 import type { ArtifactItem, NoteScope, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 
-/** 与 @shared/api.interface ARTIFACT_KEY_RE 同形（保持 docRoute 零运行时外部依赖） */
+/** 与 @shared/api.interface ARTIFACT_KEY_RE / PLUGIN_ID_RE / PANEL_ID_RE 同形（保持 docRoute 零运行时外部依赖） */
 const ARTIFACT_KEY_HEX_RE = /^[0-9a-f]{24}$/u;
+const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/u;
+const PANEL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/u;
 
 /** 旧轮次产物缺少 24 位 key 时在路由段中用该前缀区分文件名与十六进制 key */
 export const ARTIFACT_NAME_PREFIX = 'name:';
@@ -39,7 +41,8 @@ export function parseArtifactRef(artifactKey: string): ArtifactRef | null {
 export type DocRouteTarget =
   | { docKind: 'note'; scope: NoteScope; targetKey: string; key: string }
   | { docKind: 'artifact'; topicKey: string; jobId: string; artifactKey: string; key: string }
-  | { docKind: 'canvas'; topicKey: string; turnKey: string; canvasIdx: number; key: string };
+  | { docKind: 'canvas'; topicKey: string; turnKey: string; canvasIdx: number; key: string }
+  | { docKind: 'panel'; topicKey: string; pluginId: string; panelId: string; key: string };
 
 function safeSegment(raw: string): string | null {
   if (!raw) return null;
@@ -65,6 +68,10 @@ export function canvasDocKey(topicKey: string, turnKey: string, canvasIdx: numbe
   return `canvas/${topicKey}/${turnKey}/${idx}`;
 }
 
+export function panelDocKey(topicKey: string, pluginId: string, panelId: string): string {
+  return `panel/${topicKey}/${pluginId}/${panelId}`;
+}
+
 export function noteDocPath(scope: NoteScope, targetKey: string): string {
   return `/docs/note/${scope}/${encodeURIComponent(targetKey)}`;
 }
@@ -76,6 +83,10 @@ export function artifactDocPath(topicKey: string, jobId: string, artifactKey: st
 export function canvasDocPath(topicKey: string, turnKey: string, canvasIdx: number): string {
   const idx: number = Number.isInteger(canvasIdx) && canvasIdx >= 0 ? canvasIdx : 0;
   return `/docs/canvas/${encodeURIComponent(topicKey)}/${encodeURIComponent(turnKey)}/${idx}`;
+}
+
+export function panelDocPath(topicKey: string, pluginId: string, panelId: string): string {
+  return `/docs/panel/${encodeURIComponent(topicKey)}/${encodeURIComponent(pluginId)}/${encodeURIComponent(panelId)}`;
 }
 
 /** 把 /docs/note/... 或 /docs/artifact/... 路径解析为规范文档目标 */
@@ -104,10 +115,18 @@ export function parseDocRoute(pathname: string): DocRouteTarget | null {
     if (!topicKey || !turnKey || !Number.isInteger(canvasIdx) || canvasIdx < 0 || canvasIdx > 32) return null;
     return { docKind: 'canvas', topicKey, turnKey, canvasIdx, key: canvasDocKey(topicKey, turnKey, canvasIdx) };
   }
+  const pm: RegExpMatchArray | null = /^\/docs\/panel\/([^/]+)\/([^/]+)\/([^/]+)$/u.exec(clean);
+  if (pm) {
+    const topicKey: string | null = safeSegment(pm[1]);
+    const pluginId: string | null = safeSegment(pm[2]);
+    const panelId: string | null = safeSegment(pm[3]);
+    if (!topicKey || !pluginId || !panelId || !PLUGIN_ID_RE.test(pluginId) || !PANEL_ID_RE.test(panelId)) return null;
+    return { docKind: 'panel', topicKey, pluginId, panelId, key: panelDocKey(topicKey, pluginId, panelId) };
+  }
   return null;
 }
 
-/** 从 WorkTab.key / PaneTarget.key 反解文档目标（note / artifact / canvas） */
+/** 从 WorkTab.key / PaneTarget.key 反解文档目标（note / artifact / canvas / panel） */
 export function parseDocKey(key: string): DocRouteTarget | null {
   if (!key || typeof key !== 'string') return null;
   const parts: string[] = key.split('/');
@@ -124,6 +143,9 @@ export function parseDocKey(key: string): DocRouteTarget | null {
       return { docKind: 'canvas', topicKey: parts[1], turnKey: parts[2], canvasIdx, key };
     }
   }
+  if (parts.length === 4 && parts[0] === 'panel' && parts[1] && PLUGIN_ID_RE.test(parts[2]) && PANEL_ID_RE.test(parts[3])) {
+    return { docKind: 'panel', topicKey: parts[1], pluginId: parts[2], panelId: parts[3], key };
+  }
   return null;
 }
 
@@ -133,6 +155,7 @@ export function docRoutePath(target: DocRouteTarget | string): string {
   if (!parsed) return `/docs/${typeof target === 'string' ? target : ''}`;
   if (parsed.docKind === 'note') return noteDocPath(parsed.scope, parsed.targetKey);
   if (parsed.docKind === 'canvas') return canvasDocPath(parsed.topicKey, parsed.turnKey, parsed.canvasIdx);
+  if (parsed.docKind === 'panel') return panelDocPath(parsed.topicKey, parsed.pluginId, parsed.panelId);
   return artifactDocPath(parsed.topicKey, parsed.jobId, parsed.artifactKey);
 }
 
@@ -153,7 +176,7 @@ export function isDocKeyValid(
 }
 
 export interface DocDisplayMeta {
-  docKind: 'note' | 'artifact' | 'canvas';
+  docKind: 'note' | 'artifact' | 'canvas' | 'panel';
   title: string;
   shortTitle: string;
   code: string;
@@ -208,6 +231,18 @@ export function resolveDocDisplayMeta(
     const title: string = opts?.docTitleOverride?.trim() || (t?.title ? `${t.title} · 图解` : `图解 #${parsed.canvasIdx + 1}`);
     return {
       docKind: 'canvas',
+      title,
+      shortTitle: title,
+      code,
+    };
+  }
+  if (parsed.docKind === 'panel') {
+    const t: SnapshotTopic | undefined = snap?.topics.find((x: SnapshotTopic) => x.key === parsed.topicKey);
+    const code: string = t?.number ? `T${t.number}` : '';
+    const ref = t?.panel_refs?.find((r) => r.plugin_id === parsed.pluginId && r.panel_id === parsed.panelId);
+    const title: string = opts?.docTitleOverride?.trim() || ref?.title || parsed.panelId;
+    return {
+      docKind: 'panel',
       title,
       shortTitle: title,
       code,

@@ -1,0 +1,770 @@
+/* 插件面板槽（方案 A：克制融合 · 下拉切换与底栏确认）样式表。
+ * 全部规则收进 @layer ui / desktop / phone，颜色仅读 tokens.css 令牌（无裸十六进制色值），
+ * 手机抽屉继承 m/primitives.css 的 .m-sheet 安全区与托管浮标避让，无裸 vh 与悬停显隐。 */
+
+@layer ui {
+  /* ---- 1. 宿主主容器与弹性三段（顶条 + 绝对铺满沙箱舞台 + 底部原生确认卡） ---- */
+  .cv .pa-host {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+    position: relative;
+    overflow: hidden;
+    background: var(--d-paper-bg);
+    color: var(--ui-ink);
+  }
+
+  .cv .pa-top {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    min-width: 0;
+  }
+
+  /* 紧凑双功能合并条：左面板下拉切换 + 右实时连接胶囊 */
+  .cv .pa-subbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--ui-line);
+    background: var(--d-paper-bg);
+    min-width: 0;
+  }
+
+  .cv .pa-picker-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .cv .pa-picker {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    flex: 1 1 auto;
+    height: var(--ui-ctl-sm);
+    padding: 0 var(--sp-2);
+    border-radius: var(--r-sm);
+    border: 1px solid var(--ui-line-strong);
+    background: var(--ui-surface);
+    color: var(--ui-ink);
+    font-size: 13px;
+    font-weight: var(--fw-medium);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .cv .pa-live-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 140px;
+    padding: 2px var(--sp-2);
+    border-radius: var(--r-pill);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    flex: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cv .pa-live-pill.is-ok {
+    background: var(--ui-ok-tint);
+    color: var(--ui-ok-ink);
+  }
+
+  .cv .pa-live-pill.is-warn {
+    background: var(--ui-warn-tint);
+    color: var(--ui-warn-ink);
+  }
+
+  .cv .pa-live-pill.is-err {
+    background: var(--ui-err-tint);
+    color: var(--ui-err-ink);
+  }
+
+  .cv .pa-live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: var(--r-pill);
+    background: currentColor;
+    flex: none;
+  }
+
+  /* 顶部固定宿主原生信任提示条（与下方沙箱画布以 1px 强线清晰隔离） */
+  .cv .pa-trust-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: 6px 10px;
+    background: var(--ui-inset);
+    border-bottom: 1px solid var(--ui-line-strong);
+    font-size: var(--fs-xs);
+    color: var(--ui-ink-2);
+    min-width: 0;
+  }
+
+  .cv .pa-trust-l {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .cv .pa-trust-l svg {
+    width: 14px;
+    height: 14px;
+    flex: none;
+    color: var(--ui-ink-2);
+  }
+
+  .cv .pa-trust-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cv .pa-trust-warn {
+    color: var(--ui-ink-2);
+    font-weight: var(--fw-medium);
+    flex: none;
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* 只读 / 后端离线 / 空事件轻量提示带 */
+  .cv .pa-ro-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: 6px 10px;
+    background: var(--ui-warn-tint);
+    border-bottom: 1px solid color-mix(in srgb, var(--ui-warn) 34%, transparent);
+    color: var(--ui-warn-ink);
+    font-size: var(--fs-xs);
+    line-height: 1.5;
+    flex: none;
+  }
+
+  .cv .pa-ro-bar a,
+  .cv .pa-ro-bar button {
+    flex: none;
+  }
+
+  .cv .pa-empty-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: 6px 10px;
+    background: var(--ui-inset);
+    border-bottom: 1px solid var(--ui-line);
+    color: var(--ui-ink-2);
+    font-size: var(--fs-xs);
+    line-height: 1.5;
+    flex: none;
+  }
+
+  /* ---- 2. 沙箱舞台：iframe 绝对铺满，彻底规避 Blink 150px 最小固有高度 ---- */
+  .cv .pa-stage {
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    overflow: hidden;
+    background: var(--d-paper-bg);
+  }
+
+  .cv .pa-iframe {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    display: block;
+    background: var(--d-paper-bg);
+  }
+
+  .cv .pa-iframe.is-booting {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* ---- 3. 全状态容器（骨架屏 / 加载慢 / 超时退回纯文本 / navBlocked / 崩溃 / 空 / 已解绑） ---- */
+  .cv .pa-state-box {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--sp-4);
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--sp-3);
+    background: var(--d-paper-bg);
+  }
+
+  .cv .pa-state-box.is-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+  }
+
+  .cv .pa-skel-card {
+    border: 1px solid var(--ui-line);
+    border-radius: var(--r-lg);
+    padding: var(--sp-3);
+    background: var(--ui-inset);
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .cv .pa-skel-line {
+    height: 12px;
+    border-radius: var(--r-sm);
+    background: var(--ui-field);
+  }
+
+  .cv .pa-skel-line.w-50 {
+    width: 52%;
+  }
+
+  .cv .pa-skel-line.w-70 {
+    width: 72%;
+  }
+
+  .cv .pa-skel-line.w-90 {
+    width: 90%;
+  }
+
+  .cv .pa-skel-block {
+    height: 120px;
+    border-radius: var(--r-md);
+    background: var(--ui-field);
+  }
+
+  .cv .pa-alert {
+    border-radius: var(--r-lg);
+    padding: var(--sp-3) var(--sp-4);
+    border: 1px solid var(--ui-line);
+    background: var(--ui-inset);
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--sp-2);
+  }
+
+  .cv .pa-alert.is-warn {
+    background: var(--ui-warn-tint);
+    border-color: color-mix(in srgb, var(--ui-warn) 38%, transparent);
+  }
+
+  .cv .pa-alert.is-err {
+    background: var(--ui-err-tint);
+    border-color: color-mix(in srgb, var(--ui-err) 40%, transparent);
+  }
+
+  .cv .pa-alert-title {
+    margin: 0;
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-semibold);
+    color: var(--ui-ink);
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .cv .pa-alert-title svg {
+    width: 15px;
+    height: 15px;
+    flex: none;
+  }
+
+  .cv .pa-alert.is-warn .pa-alert-title {
+    color: var(--ui-warn-ink);
+  }
+
+  .cv .pa-alert.is-err .pa-alert-title {
+    color: var(--ui-err-ink);
+  }
+
+  .cv .pa-alert-desc {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.6;
+    color: var(--ui-ink-2);
+    overflow-wrap: break-word;
+  }
+
+  .cv .pa-alert-acts {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex-wrap: wrap;
+    margin-top: var(--sp-1);
+  }
+
+  .cv .pa-raw-details summary {
+    cursor: pointer;
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-semibold);
+    color: var(--ui-ink-2);
+    margin-bottom: 6px;
+  }
+
+  .cv .pa-raw-log {
+    margin: 0;
+    padding: 10px var(--sp-3);
+    border-radius: var(--r-md);
+    border: 1px solid var(--ui-line);
+    background: var(--ui-surface);
+    font-family: var(--mono);
+    font-size: var(--fs-xs);
+    line-height: 1.55;
+    color: var(--ui-ink-2);
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    overflow-x: auto;
+    max-height: 220px;
+  }
+
+  /* ---- 4. 方案 A 原生底栏提案确认卡（百分比 max-height 仅设在直接弹性子项 .pa-bottom 上） ---- */
+  .cv .pa-bottom {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    max-height: 62%;
+    min-height: 0;
+  }
+
+  .cv .pa-confirm-dock {
+    flex: 0 1 auto;
+    min-height: 0;
+    border-top: 2px solid var(--ui-brand);
+    background: var(--ui-surface);
+    box-shadow: var(--dock-shadow);
+    padding: var(--sp-3) var(--sp-4);
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--sp-2);
+    z-index: var(--z-float);
+    overflow-y: auto;
+  }
+
+  .cv .pa-confirm-head,
+  .cv .pa-confirm-acts {
+    flex: none;
+  }
+
+  .cv .pa-confirm-origin {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    padding: 2px var(--sp-2);
+    border-radius: var(--ui-r-chip);
+    background: var(--ui-brand-tint);
+    color: var(--ui-brand-ink);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-semibold);
+  }
+
+  .cv .pa-confirm-origin svg {
+    width: 13px;
+    height: 13px;
+    flex: none;
+  }
+
+  .cv .pa-confirm-origin span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cv .pa-confirm-title {
+    margin: 4px 0 0;
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-semibold);
+    color: var(--ui-ink);
+    overflow-wrap: break-word;
+  }
+
+  .cv .pa-confirm-route {
+    font-size: var(--fs-xs);
+    color: var(--ui-ink-3);
+    margin-top: 2px;
+  }
+
+  .cv .pa-confirm-guard {
+    flex: none;
+    padding: var(--sp-2) 10px;
+    border-radius: var(--r-md);
+    background: var(--ui-warn-tint);
+    border: 1px solid color-mix(in srgb, var(--ui-warn) 35%, transparent);
+    color: var(--ui-warn-ink);
+    font-size: var(--fs-xs);
+    line-height: 1.5;
+  }
+
+  .cv .pa-confirm-guard.is-err {
+    background: var(--ui-err-tint);
+    border-color: color-mix(in srgb, var(--ui-err) 38%, transparent);
+    color: var(--ui-err-ink);
+  }
+
+  .cv .pa-confirm-preview {
+    flex: none;
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--r-md);
+    border: 1px solid var(--ui-line);
+    background: var(--ui-inset);
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--ui-ink);
+    max-height: 96px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+  }
+
+  .cv .pa-confirm-preview.is-expanded {
+    max-height: 220px;
+  }
+
+  .cv .pa-confirm-expand {
+    align-self: flex-start;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: var(--ui-brand-ink);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    cursor: pointer;
+  }
+
+  .cv .pa-confirm-details {
+    flex: none;
+  }
+
+  .cv .pa-confirm-details summary {
+    cursor: pointer;
+    font-size: var(--fs-xs);
+    color: var(--ui-ink-3);
+    font-weight: var(--fw-medium);
+  }
+
+  .cv .pa-confirm-queue-opt {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--fs-xs);
+    color: var(--ui-ink-2);
+    cursor: pointer;
+    flex: none;
+  }
+
+  .cv .pa-confirm-note {
+    flex: none;
+    width: 100%;
+    min-height: 34px;
+    padding: 6px 10px;
+    border-radius: var(--r-md);
+    border: 1px solid var(--ui-line-strong);
+    background: var(--ui-surface);
+    color: var(--ui-ink);
+    font-size: 13px;
+  }
+
+  .cv .pa-confirm-note::placeholder {
+    color: var(--ui-ink-3);
+  }
+
+  .cv .pa-confirm-acts {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex-wrap: wrap;
+  }
+
+  /* ---- 5. 右侧栏页签小红/橙点、气泡防伪造来源芯片与分屏窗格容器 ---- */
+  .cv .pa-seg-lbl {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .cv .pa-tab-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: var(--r-pill);
+    background: var(--ui-warn);
+    flex: none;
+  }
+
+  .cv .gnr-panel-slot {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .cv .gnr-panel-slot[hidden] {
+    display: none;
+  }
+
+  .cv .um-panel-origin {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    margin-bottom: 6px;
+    padding: 2px 8px;
+    border-radius: var(--ui-r-chip);
+    background: var(--ui-brand-tint);
+    color: var(--ui-brand-ink);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+  }
+
+  .cv .um-panel-origin svg {
+    width: 12px;
+    height: 12px;
+    flex: none;
+  }
+
+  .cv .um-panel-origin span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cv .pa-doc-page {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    height: 100%;
+    min-height: 0;
+    min-width: 0;
+    background: var(--d-paper-bg);
+  }
+
+  .cv .pa-doc-split-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: 6px var(--sp-3);
+    border-bottom: 1px solid var(--ui-line);
+    background: var(--d-paper-bg);
+    flex: none;
+    min-width: 0;
+  }
+
+  .cv .pa-doc-deeplink {
+    font-family: var(--mono);
+    font-size: var(--fs-xs);
+    color: var(--ui-ink-3);
+    background: var(--ui-inset);
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-r-chip);
+    padding: 2px var(--sp-2);
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .cv .pa-doc-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    overflow: hidden;
+  }
+}
+
+@layer desktop {
+  /* 桌面话题页头「面板」按钮激活态 */
+  .cv:not(.m) .pa-open-btn.is-on {
+    background: var(--ui-brand-tint);
+    border-color: color-mix(in srgb, var(--ui-brand-ink) 36%, transparent);
+    color: var(--ui-brand-ink);
+  }
+
+  /* 桌面托管态右下角平台浮标避让：右侧栏与右下角分屏底部留足安全距离 */
+  .cv:not(.m).has-plat-badge .gnr-rail .pa-confirm-dock,
+  .cv:not(.m).has-plat-badge .gnr-rail .pa-state-box,
+  .cv:not(.m).has-plat-badge .sp-stage:not(.is-split) .pa-doc-page .pa-confirm-dock,
+  .cv:not(.m).has-plat-badge .sp-stage.is-split > .kp[data-corner="bottom-right"] .pa-doc-page .pa-confirm-dock {
+    padding-bottom: 56px;
+  }
+}
+
+@layer phone {
+  /* 手机顶栏直达「面板」入口按钮（热区 >= 44px） */
+  .cv.m .pa-mhdr-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-width: var(--hit);
+    min-height: var(--hit);
+    padding: 0 10px;
+    border-radius: var(--r-md);
+    border: 1px solid var(--ui-line-strong);
+    background: var(--ui-surface);
+    color: var(--ui-ink);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    cursor: pointer;
+    flex: none;
+  }
+
+  .cv.m .pa-mhdr-btn.is-on {
+    background: var(--ui-brand-tint);
+    border-color: color-mix(in srgb, var(--ui-brand-ink) 36%, transparent);
+    color: var(--ui-brand-ink);
+  }
+
+  .cv.m .pa-mhdr-btn svg {
+    width: 15px;
+    height: 15px;
+    flex: none;
+  }
+
+  /* 手机底部面板抽屉：65dvh 默认，弹出底栏确认卡自动抬升至 82dvh，展开态 92dvh；保留 .m-sheet 默认底留白承接水印避让 */
+  .cv .panel-msheet {
+    height: 65dvh;
+    max-height: calc(var(--app-h, 100dvh) - 48px);
+    transition: height 200ms var(--ease);
+  }
+
+  .cv .panel-msheet.has-confirm {
+    height: min(82dvh, calc(var(--app-h, 100dvh) - 48px));
+  }
+
+  .cv .panel-msheet.is-tall {
+    height: min(92dvh, calc(var(--app-h, 100dvh) - 48px));
+  }
+
+  .cv .panel-msheet .m-sheet-body {
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    overflow: hidden;
+  }
+
+  .cv .pa-msheet-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--hit-gap);
+    padding: 2px 10px var(--sp-2);
+    border-bottom: 1px solid var(--ui-line);
+    flex: none;
+    min-width: 0;
+  }
+
+  .cv .pa-msheet-title {
+    margin: 0;
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-semibold);
+    color: var(--ui-ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .cv .pa-msheet-acts {
+    display: flex;
+    align-items: center;
+    gap: var(--hit-gap);
+    flex: none;
+  }
+
+  .cv .pa-msheet-ic {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--hit);
+    min-height: var(--hit);
+    border-radius: var(--r-md);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--ui-ink-2);
+    cursor: pointer;
+    flex: none;
+  }
+
+  .cv .pa-msheet-ic svg {
+    width: 17px;
+    height: 17px;
+  }
+
+  .cv.m .pa-picker {
+    min-height: var(--hit);
+    font-size: var(--fs-input);
+  }
+
+  .cv.m .pa-trust-bar {
+    flex-wrap: wrap;
+    padding: 6px var(--sp-3);
+  }
+
+  .cv.m .pa-confirm-dock {
+    padding: 10px var(--sp-3) var(--sp-3);
+  }
+
+  .cv.m .pa-confirm-preview {
+    max-height: 76px;
+  }
+
+  .cv.m .pa-confirm-note {
+    min-height: var(--hit);
+    font-size: var(--fs-input);
+  }
+
+  .cv.m .pa-confirm-acts .btn,
+  .cv.m .pa-alert-acts .btn,
+  .cv.m .pa-empty-strip .btn,
+  .cv.m .pa-ro-bar .btn {
+    min-height: var(--hit);
+    min-width: var(--hit);
+  }
+
+  .cv.m .pa-confirm-acts .btn {
+    flex: 1 1 auto;
+  }
+}
