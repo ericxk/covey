@@ -609,7 +609,7 @@ cancelled、superseded：终态
 一轮的顺序（`app/turns/worker.py`，结算在 `app/turns/turn_settle.py` 的 `settle_turn`）：
 
 1. 每次运行一个新的 `bridge_run_id`，后端报告的每个原生 SID 立即 `claim_native_session`。
-2. 后端经 `verified_reply` 把候选存到 `verified-results/`，scope 是 backend、run_id、任务键、任务号、chat、topic、workdir；作废时代际加一。同一个任务再跑一次后端（区域 400 静默快重试、原生会话续接不上后开新会话重跑、问题卡退回）也是同一个 scope：`Runs._run` 每次开跑前读保存结果的当前代际，写进 `START_GENERATION`（`core/reply_state.py`）让后端从那里起算，不然第二次运行存的候选比保存结果落后一代、被拒，这一轮以 `storage_failed` 结束。候选没存进去时，结算照失败说（和任务卡的原因一致），不说“公开回复已保存”。
+2. 后端经 `verified_reply` 把候选存到 `verified-results/`，scope 是 backend、run_id、任务键、任务号、chat、topic、workdir；作废时代际加一。同一个任务再跑一次后端（区域 400 静默快重试、原生会话续接不上后开新会话重跑、问题卡退回、实查退回）也是同一个 scope：`Runs._run` 每次开跑前读保存结果的当前代际，写进 `START_GENERATION`（`core/reply_state.py`）让后端从那里起算，不然第二次运行存的候选比保存结果落后一代、被拒，这一轮以 `storage_failed` 结束。候选没存进去时，结算照失败说（和任务卡的原因一致），不说“公开回复已保存”。
 3. 后端返回后：有 public_reply 没有 outcome 算错误；用户已停止时记 cancelled；多个根 SID 时禁止续接。
 4. 先以不释放的方式结束会话保护，再 `authorize_verified_reply`（`core/saved_results.py`）：锁内核对 scope、代际和指纹，写 `authorized`；任务记录写 `outbox_state=pending`。
 5. 授权且允许续接才释放保护并写会话指针。
@@ -626,6 +626,17 @@ cancelled、superseded：终态
 - **检查点里的卡**（三家 Harness 都走这条，`app/turns/question_bounce.py`）：`Runs._run` 在第一次运行之后、登记问题之前判；要退回就在同一个任务里、同一个原生会话上再跑一次后端，消息是 `Bounce.prompt`（`[Bridge 退回问题卡]` 开头），规则和第一次一样，执行过程里记一行机器人说明。第二次运行接着用同一个 `bridge_run_id`，从保存回复的当前代际起算（`core/reply_state.py` 的 `START_GENERATION`，两家回复状态类都读它），开头的作废通知先压着（`HeldReplies`），等它拿出第一条回复才补发作废再存这条：所以第二次运行出错、被停或一句没回时，第一次的回复仍是这个任务的候选，照常授权，检查点也恢复成第一次留下的样子、登记第一张卡；拿出完整回复时就用它和它改过的卡。第二次运行的回复不是第一次那个会话的（续接不上、开了新会话的 Harness），或后端不按起始代际起算时，它的回复被拒、第一次的回复留下，第二次认领的新会话照区域 400 重试的做法放掉。留下第一次回复时，只有第二次运行确认了身份和清理、又没被停，会话才留给下一轮续接，否则和别的没清理干净的运行一样，下一轮开新会话（被停的这一轮也不登记问题卡）。第二次运行的 `prompt_read` 不记，↩️ 回退仍从第一次的消息切；设备话题按此刻的检查点重新下种子。回执记在任务记录的 `question_bounce`（`reasons`，`how`：`replaced`、`kept`、`failed`、`skipped`）。
 - **原生提问**（Claude Code 的 AskUserQuestion 这类能在本轮拒答的 Harness，`app/questions/question_dedup.py` 的 `in_turn`）：`NativeQuestions.sent_back` 在登记之前拒答一次，让它用同一个提问工具重新问（因为没给方案退回的，先把方案写进这一轮的回复再问），`how` 记 `refused`；和去重一样先把这次拒答记进任务记录（带请求号）再拒，同一事件重放时不再登记也不再拒。管家和负责人的不退。
 - **负责人的 `project_ask`**：查推荐项没写代价和能撤回的小事（`COST`、`SMALL`），不查方案，工具直接回“没有记下问题”和该怎么改（小事题都拿掉了就不用再调），同一轮第二次照记（`app/project/project_tools.py`）。
+
+### 实查退回
+
+改过文件的一轮，回复发给用户之前先按[实查](#执行指标口径)的口径查两类硬矛盾，查出来就退回这一轮改一次（`app/turns/fact_bounce.py`，判定在 `core/fact_check.py` 的 `send_back`、`hard`）：回复说测试通过，本轮命令里却没有测试命令（`TESTS`）；回复写了相对路径，它的第一级目录在工作目录或话题用到的仓库里，文件却哪儿都没有、本轮也没读写过（`FILES`）。不调模型、不跑 git：提交号查不到（可能在远端或别的克隆里）和绝对路径对不上（可能是别的机器上的）只照旧提醒，不退回。两类退不退由 `SENT_BACK` 定，改成空元组就回到只提醒、不退回。
+
+- **只看实干的一轮**：先只看本轮自己的步骤，没改过文件的（只读、搜索、回答问题、出方案）直接放过，不读盘、不开线程。算改过文件的：改文件的工具（`core/trace.py` 的 `HAND_TITLES` 里算 `edits` 的，三家 Harness 的修改和写入都在内），或者命令里有提交、重定向写文件、原地编辑（`core/topic_repos.py` 的 `paths_of` 记成 `write` 的，`/dev/` 下的不算）；更新检查点那一步不算。
+- **不碰的轮次**：管家和负责人的、代答话题的（`question_bounce.resumable`，和问题卡退回同一套）、设备上的话题、负责人被叫醒和 Bridge 叫醒话题的（`WAKE`、`BRIDGE_WAKE`，转述的是别人的结果）；第一次运行没正常结束、没有可续接的回复、被停下，或者本轮还有没答完的原生提问时也不退。
+- **怎么退**：和问题卡退回走同一套二跑（`question_bounce.rerun`，`fact_bounce.FACT`）：同一个任务、同一个原生会话再跑一次后端，消息是 `SendBack.prompt`（`[Bridge 退回实查]` 开头，点名缺的测试和找不到的路径，要求实跑测试或改掉不实的说法，回复完整重写一遍），执行过程里记一行机器人说明。第二次运行出错、被停或一句没回时第一次的回复照常发出，规则和问题卡退回一样。
+- **每轮最多一次**：问题卡退回先判，退过问题卡（包括原生提问被拒答过一次）的这一轮不再退实查；退过一次实查的也不再退任何一种。不管退没退、第二次改没改对，结算时的实查照旧跑在发出的那条回复上，还有对不上的照样在回复下面提醒一行。
+- **耗时**：没改文件的一轮只多扫一遍本轮步骤（`fact_check.working`），不读盘、不开线程；改了文件的，查文件不跑 git，在自己的线程 `fact-check` 里最多等 `BUDGET` 0.4 秒，等不到就当没查出、回复照发（日志记一行），结算时的实查照旧补提醒。
+- 回执记在任务记录的 `fact_bounce`（`reasons`：`tests`、`files`，`how`：`replaced`、`kept`、`failed`、`skipped`），日志里记一行 `fact send-back`；巡检的实查计数里有退回次数和二跑后改对的次数（`core/health_scan.py` 的 `sent_back`、`sent_back_fixed`）。
 
 ### 各后端的结果边界
 
@@ -1067,6 +1078,6 @@ Codex 话题把可写设备挂成 Codex 自己的执行环境（remote exec 按 
   - 提交号：本轮命令里没出现、手边每个仓库 `git cat-file` 都查不到的（worktree 和它的主仓只问一次；几个对象共用的短号算查到）。预算用完没问完所有仓库、或者手边没有仓库时不报；紧跟在 sha256、镜像、话题、job 这类词后面的十六进制串不算提交号。
   - 测试：说测试通过，本轮的命令步骤里却没有测试命令的（命令先去掉转义，只看命令本身不看说明，失败的命令和更新检查点那一步不算；node `--test`、`test:xx` 脚本、项目自己的 test.sh 脚本、直接跑 `tests/test_*.py`、验收脚本都算；Antigravity 截断了的命令看用途里写没写跑测试）。条件句、计划句（“若测试通过”“测试通过后再合并”）、没通过、“全量下载并通过校验”不算说测试通过；负责人被叫醒的一轮和 Bridge 叫醒话题的一轮（`core/turn_source.py` 的 `WAKE`、`BRIDGE_WAKE`）转述的是别人的结果，不看这一项。
 
-  有对不上的，日志里记一行，并由 `note` 写成一行“（实查提醒：…，请再核对一下。）”，文件和提交号各最多点名两个，每个超过 60 字只留结尾。这一行只加在显示上，保存的回复原样不动，下一轮的历史里也没有它：单独发的回复卡和管家在顶层的转述放在回复下面（`app/turns/answer_cards.py` `notes`，和完成标准一样不收进折叠），直答话题即使没有产物也补发那张小卡；回复写在任务卡上时接在正文末尾（`app/turns/turn_delivery.py` `texts`）；外部纯文本渠道接在文字末尾，独立 runner 交给 Bridge 补投时从任务记录里取这一行（`app/turns/saved_send.py` `with_fact_note`），和外部的人的隔离会话不带。专项成员话题的结束回执里也带上（`app/project/project_loop.py` `end_receipt`）：回执整体不超过 `RECEIPT_CHARS`，开头、实查这一行和全文路径完整保留，摘要用剩下的字数（不到 2 字就不写），产物路径太长时只写文件名、再不够就不写；全文路径长到连实查这一行都放不下时，实查这一行自己截短、仍以“）”收尾。不拦、不改回复正文，实查自己出错只记日志、不提醒；设备上的话题只看测试那一项。口径按真实轮次里出过的误报调过，回归例子在 `tests/golden/prompt_eval.jsonl` 的 G 组。
+  有对不上的，日志里记一行，并由 `note` 写成一行“（实查提醒：…，请再核对一下。）”，文件和提交号各最多点名两个，每个超过 60 字只留结尾。这一行只加在显示上，保存的回复原样不动，下一轮的历史里也没有它：单独发的回复卡和管家在顶层的转述放在回复下面（`app/turns/answer_cards.py` `notes`，和完成标准一样不收进折叠），直答话题即使没有产物也补发那张小卡；回复写在任务卡上时接在正文末尾（`app/turns/turn_delivery.py` `texts`）；外部纯文本渠道接在文字末尾，独立 runner 交给 Bridge 补投时从任务记录里取这一行（`app/turns/saved_send.py` `with_fact_note`），和外部的人的隔离会话不带。专项成员话题的结束回执里也带上（`app/project/project_loop.py` `end_receipt`）：回执整体不超过 `RECEIPT_CHARS`，开头、实查这一行和全文路径完整保留，摘要用剩下的字数（不到 2 字就不写），产物路径太长时只写文件名、再不够就不写；全文路径长到连实查这一行都放不下时，实查这一行自己截短、仍以“）”收尾。结算时不拦、不改回复正文（改过文件的一轮在发出前可能已经先退回改过一次，见[实查退回](#实查退回)），实查自己出错只记日志、不提醒；设备上的话题只看测试那一项。口径按真实轮次里出过的误报调过，回归例子在 `tests/golden/prompt_eval.jsonl` 的 G 组。
 - **TTFT**：本轮主任务第一个模型输出的时刻，不含排队、进程启动、会话恢复和飞书渲染；`ttft_source` 记来源，dsh 没有。第一个输出是工具调用时不写。
 - **阶段与区间**：`core/metrics.py` 的阶段 `received`、`submitted`、`queued`、`dispatched`、`backend_requested`、`backend_started`、`first_output`、`execution_finished`、`delivery_started`、`delivered` 各只记第一次。区间：`selection_ms` received → submitted，`submission_ms` → queued，`queue_ms` → dispatched，`prepare_ms` → backend_requested，`first_output_ms` → first_output，`execution_ms` backend_requested → execution_finished，`delivery_ms` delivery_started → delivered，`total_ms` received → delivered。用时的写法是 `run_seconds`、`took_text`。

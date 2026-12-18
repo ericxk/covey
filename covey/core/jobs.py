@@ -217,6 +217,9 @@ class BridgeReplyJob:
     # The turn's card was sent back to it once (core/question_gate.py): {"reasons", "how"} (app/turns/question_bounce.py,
     # app/questions/native_questions.py); {} while it was not.
     question_bounce: dict = _state(factory=dict)
+    # The turn's reply was sent back to it once for what it says that is not so (core/fact_check.py SENT_BACK): {"reasons",
+    # "how"} (app/turns/fact_bounce.py); {} while it was not.
+    fact_bounce: dict = _state(factory=dict)
     fresh_session: bool = _state(False)  # The turn started a new native session (app/turns/runs.py generate_reply_for_worker).
     # Supplements held until the task can take them.
     held_lock: Any = _state(factory=threading.RLock)

@@ -11,7 +11,8 @@ What ``scan`` reads, each part on its own (a part that cannot be read says so in
 - ``log``: bridge.log and its rotated files changed in the window: error lines and tracebacks, each made one signature
   (numbers, ids, paths and quoted words out) and counted, with a cleaned sample and the traceback's last frames; and the
   slow disk operations core/storage_watch.py logged.
-- ``checks``: 实查 (the ``fact_check`` of the job records, core/fact_check.py); 本机高危命令拦截 (core/danger_guard.py)
+- ``checks``: 实查 (the ``fact_check`` of the job records, core/fact_check.py, and the replies sent back for it, their
+  ``fact_bounce``); 本机高危命令拦截 (core/danger_guard.py)
   keeps no record of what it stopped, which the report says.
 - ``auto_release``: ``<data home>/auto-release/``: ``paused.json`` (there at all: paused), ``rollback.json`` (the last
   rollback, written before it runs) and the ``rollback`` step of ``current.json``; and each ``deploy-runs/*-autorelease``
@@ -227,6 +228,7 @@ class Job:
     elapsed: float
     latency: tuple  # (stage, ms) of SLOW's stages the record has
     fact: tuple | None  # 实查: (files not found, commits not known, tests said passed but not run)
+    bounced: str  # 实查退回: what came of the reply sent back once (core/fact_check.py BOUNCE_FIELD's "how"); '' for none
 
 
 def job_of(raw: dict) -> Job | None:
@@ -243,6 +245,7 @@ def job_of(raw: dict) -> Job | None:
                                  for part in ("files", "commits", "tests"))
         counts = (len(files.get("unfound") or ()), len(commits.get("unknown") or ()),
                   bool(tests.get("claimed")) and not tests.get("ran"))
+    bounce = raw.get("fact_bounce")
     topic = raw.get("topic_id")
     return Job(job_id=int(as_number(raw.get("job_id"))),
                topic_id=topic if isinstance(topic, str) and TOPIC.fullmatch(topic) else "",
@@ -250,7 +253,7 @@ def job_of(raw: dict) -> Job | None:
                harness=model_name(raw.get("harness_id")), model=model_name(raw.get("model")), updated_at=updated,
                elapsed=as_number(raw.get("elapsed_seconds")),
                latency=tuple((stage, as_number(latency[stage])) for stage in SLOW if stage in latency),
-               fact=counts)
+               fact=counts, bounced=kept(bounce.get("how"), WORD, "other") if isinstance(bounce, dict) and bounce else "")
 
 
 # The fields of a job record the scan never reads: what the owner and the model wrote (tests hold job_of to it).
@@ -325,10 +328,14 @@ def jobs_part(jobs: list) -> dict:
 def checks_part(jobs: list) -> dict:
     checked = [job for job in jobs if job.fact is not None]
     doubtful = [job for job in checked if job.fact[0] or job.fact[1] or job.fact[2]]
+    bounced = [job for job in jobs if job.bounced]
+    # Set right: the second run's reply went out, and the 实查 of it found no file and no claim of tests left.
+    fixed = [job for job in bounced if job.bounced == "replaced" and not (job.fact and (job.fact[0] or job.fact[2]))]
     return {"fact_check": {"checked": len(checked), "doubtful": len(doubtful),
                            "files_unfound": sum(job.fact[0] for job in checked),
                            "commits_unknown": sum(job.fact[1] for job in checked),
                            "tests_not_run": sum(1 for job in checked if job.fact[2]),
+                           "sent_back": len(bounced), "sent_back_fixed": len(fixed),
                            "jobs": [job.job_id for job in doubtful[:JOBS_SHOWN]],
                            "more": max(0, len(doubtful) - JOBS_SHOWN)},
             "danger_guard": {"recorded": False,

@@ -18,7 +18,8 @@ from collections.abc import Callable
 from itertools import islice
 from pathlib import Path
 
-from covey.app.turns import home_turn, question_bounce, quota_failure, repos_turn, scope_turn, subagent_recovery, tool_limits
+from covey.app.turns import (fact_bounce, home_turn, question_bounce, quota_failure, repos_turn, scope_turn, subagent_recovery,
+                              tool_limits)
 from covey.app.launch import repo_peers, workspace_gists
 from covey.app.project import project_context, project_end
 from covey.app.collab import collab_channel
@@ -713,7 +714,8 @@ class Runs:
     def _run(self, ctx: BridgeContext, job: ReplyJob, session_id: str | None, progress_callback, callbacks, prompt: str,
              system_rules: str, attachments) -> RunResult:
         """The turn on the backend, then what its commands left running stopped and its checkpoint question left; a card
-        app/turns/question_bounce.py sends back first runs the backend once more.
+        app/turns/question_bounce.py sends back, or else a working turn's reply app/turns/fact_bounce.py sends back for
+        what it says that is not so, first runs the backend once more (once a turn, whichever).
 
         On a zero-side-effect proxy-drift regional HTTP 400 (``is_region_400``), performs one silent fast retry after
         ``REGION_400_DELAY`` seconds before surfacing the failure.
@@ -771,6 +773,9 @@ class Runs:
         bounce = question_bounce.due(self, ctx, job, session_id, result)
         if bounce is not None:  # A card of small choices without their costs, or a plan asked about before it was given.
             result = question_bounce.rerun(self, ctx, job, result, bounce, progress_callback, callbacks, system_rules)
+        elif (sent := fact_bounce.due(self, ctx, job, result)) is not None:  # Tests said passed but not run, a file nowhere.
+            result = question_bounce.rerun(self, ctx, job, result, sent, progress_callback, callbacks, system_rules,
+                                           fact_bounce.FACT)
         self._leave_checkpoint_question(ctx, job, result)
         return quota_failure.refine(self.harness.spec.name, ctx, self._quota_words(ctx, result))
 

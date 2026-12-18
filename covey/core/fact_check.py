@@ -2,7 +2,8 @@
 the tests it says passed, in about BUDGET seconds once the turn has ended. The finding goes on the job's record (``FIELD``);
 when something the reply says was not found it goes into the log too, and ``note`` puts it in one line the owner sees under
 the reply (app/turns/turn_delivery.py texts) and the lead in the turn's 专项回执 (app/project/project_loop.py end_receipt).
-Nothing is held back: the reply goes out as it was, its saved text unchanged.
+The reply that goes out is never held back for it, its saved text unchanged (a working turn's may have been sent back
+once before, see 实查退回 below).
 
 - Files: a path the reply names (``covey/app/x.py``, ``/abs/dir/y.md``, with or without ``:12``) is found when it exists
   under a root (the turn's workdir, each repository the topic uses: core/topic_repos.py ``where``) or one level below
@@ -21,6 +22,12 @@ Nothing is held back: the reply goes out as it was, its saved text unchanged.
 
 ``check`` stops looking when the budget is spent and says so (``cut``); a device's turn is looked at for its tests only
 (its files and repositories are not on this machine).
+
+实查退回: a working turn's reply is looked at once more before it goes out, for two contradictions only (``SENT_BACK``):
+tests it says passed that no command ran, and a relative path here that is nowhere. ``send_back`` finds them (no model,
+no git, waited for BUDGET seconds at most), only for a turn that changed a file (``working``, ``wrote``: told from its
+steps alone, before anything is read from disk), and app/turns/fact_bounce.py runs the turn once more on its session,
+told what to fix. Whatever the second run ends with, the look above still runs on the reply that goes out.
 """
 from __future__ import annotations
 
@@ -30,6 +37,7 @@ import re
 import subprocess
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from covey.core import topic_repos, turn_source
@@ -37,7 +45,7 @@ from covey.core.background import FACT_CHECK
 from covey.core.jobs import housekeep_job_record, job_key
 from covey.core.reply_check import strip_code
 from covey.core.topics import read_topic
-from covey.core.trace import CHECKPOINT_STEP
+from covey.core.trace import CHECKPOINT_STEP, HAND_TITLES
 
 FIELD = "fact_check"  # A job record's: what ``check`` found, when the reply named anything it looks at.
 BUDGET = 0.4  # Seconds for one reply, git included.
@@ -85,6 +93,40 @@ IF_BEFORE = re.compile(IF_WORDS + r"[^。；;\n]{0,26}\Z")
 THEN_AFTER = re.compile(r"\s*(?:后|之后|以后|再|才|就)")
 NOT_PASSED = re.compile(r"没|未|不(?!仅)|失败|fail", re.I)
 ESCAPED = re.compile(r"\\([`*_\[\]\\])")  # A step's detail is kept with Markdown's escapes (core/text.py safe_text).
+TESTS, FILES = "tests", "files"  # What a reply is sent back for (``SendBack.reasons``), in this order.
+# What a working turn's reply goes back for once before it goes out (实查退回), of the contradictions ``check`` finds: tests
+# it says passed that no command ran, a relative path here that is nowhere. Not a commit git does not know (it may be on
+# a remote or in a clone the turn did not name) nor an absolute path (it may be another machine's): those are only noted.
+# () sends nothing back, every finding only noted under the reply as before.
+SENT_BACK = (TESTS, FILES)
+BOUNCE_FIELD = "fact_bounce"  # A job record's (and a job's): {"reasons": what it went back for, "how": what came of it}.
+
+
+@dataclass(frozen=True)
+class SendBack:
+    """What a working turn's reply is sent back for (``hard``): ``reasons``, of SENT_BACK in its order; ``files``, the
+    relative paths here that are nowhere (FILES)."""
+
+    reasons: tuple[str, ...]
+    files: tuple[str, ...] = ()
+
+    def prompt(self) -> str:
+        """What the turn is told: each contradiction and how to set it right, then that its reply is written again whole."""
+        fix = []
+        if TESTS in self.reasons:
+            fix.append("回复说测试通过了，但这一轮的命令里没有跑过测试：现在实跑相关测试，按实际结果写；"
+                       "不跑就把“测试通过”改成实际情况（没跑就写没跑）。")
+        if FILES in self.reasons:
+            fix.append(f"回复提到的 {'、'.join(f'`{path}`' for path in self.files)} 在工作目录和相关仓库里都找不到，"
+                       "这一轮也没读写过：核对路径，改成真实的路径，或者删掉。")
+        return ("[Bridge 退回实查] 这一轮的回复还没发给用户。不调模型对过这一轮的执行记录和本机文件，有对不上的地方：" + "".join(fix)
+                + "检查点里写了同样说法的一并改；改好后把这一轮的最终回复完整写一遍：它会替换刚才那条发给用户。")
+
+    @property
+    def note(self) -> str:
+        """The task card's line while the turn sets it right."""
+        why = "、".join({TESTS: "说测试通过但这一轮没跑测试", FILES: "提到的文件本机没找到"}[reason] for reason in self.reasons)
+        return f"交付前实查有对不上的（{why}），先退回核对一次，改好再发给你"
 
 
 def _named(prose: str) -> tuple[list[str], list[str]]:
@@ -166,20 +208,27 @@ def _bases(roots: list[Path]) -> list[Path]:
     return found
 
 
+def _said(trace):
+    """(title, status, detail) of each step of ``trace``, its detail as the step said it (the Markdown and HTML escapes
+    core/text.py safe_text keeps it with undone)."""
+    for step in topic_repos.steps_of(trace):
+        yield step.get("title"), step.get("status"), html.unescape(ESCAPED.sub(r"\1", str(step.get("detail") or "")))
+
+
 def check(reply: str, *, trace=None, workdir: str = "", repos=(), device: bool = False, relayed: bool = False,
-          budget: float = BUDGET) -> dict:
+          commits: bool = True, budget: float = BUDGET) -> dict:
     """What ``reply`` says that was not found: {"files": {"named", "unfound"}, "commits": {"named", "unknown"},
     "tests": {"claimed", "ran"}, "cut", "ms"}, every key there; {} when it names nothing this looks at. ``trace``: the
     turn's ToolTrace, ``repos``: the directories of the repositories the topic uses, ``relayed``: the turn passes on
-    others' results (its claims of tests are not looked at)."""
+    others' results (its claims of tests are not looked at), ``commits``: False leaves its commit ids alone (no git)."""
     started = time.monotonic()
     prose = URL.sub(" ", strip_code(str(reply or "")))
-    paths, commits = _named(prose)
+    paths, named = _named(prose)
+    named = named if commits else []
     claimed = not relayed and _claims(prose)
-    if not (paths or commits or claimed):
+    if not (paths or named or claimed):
         return {}
-    said = [(step.get("title"), step.get("status"), html.unescape(ESCAPED.sub(r"\1", str(step.get("detail") or ""))))
-            for step in topic_repos.steps_of(trace)]
+    said = list(_said(trace))
     details = " ".join(text for _, _, text in said)
     # A command step's "<purpose> · <command>" (or the command alone): only the command says what ran; one that failed
     # passed no test, and 更新检查点 writes the checkpoint whatever its words.
@@ -189,9 +238,9 @@ def check(reply: str, *, trace=None, workdir: str = "", repos=(), device: bool =
               for purpose, command in commands)
     found: dict = {"tests": {"claimed": claimed, "ran": ran}, "cut": False}
     if device:
-        paths, commits = [], []
+        paths, named = [], []
     roots = [Path(root) for root in dict.fromkeys(filter(None, (workdir, *repos))) if Path(root).is_dir()]
-    cut = len(paths) > MAX_NAMED or len(commits) > MAX_NAMED
+    cut = len(paths) > MAX_NAMED or len(named) > MAX_NAMED
     touched = [path for path, _ in topic_repos.paths_of(trace, workdir=workdir or None)] if paths else []
     bases = _bases(roots) if paths else []
     unfound = []
@@ -207,8 +256,8 @@ def check(reply: str, *, trace=None, workdir: str = "", repos=(), device: bool =
             continue
         if path.lstrip("/") not in details and not any(seen.endswith(path.lstrip("/")) for seen in touched):
             unfound.append(path)
-    checkouts = _checkouts(roots) if commits else []  # With none at hand, no commit is unknown.
-    unknown = [ident for ident in commits[:MAX_NAMED] if ident not in details] if checkouts else []
+    checkouts = _checkouts(roots) if named else []  # With none at hand, no commit is unknown.
+    unknown = [ident for ident in named[:MAX_NAMED] if ident not in details] if checkouts else []
     for root in checkouts if unknown else ():
         known = _git_known(str(root), unknown, budget - (time.monotonic() - started))
         if known is None:  # Not every repository was asked: none is unknown.
@@ -218,7 +267,7 @@ def check(reply: str, *, trace=None, workdir: str = "", repos=(), device: bool =
         if not unknown:
             break
     found.update(files={"named": len(paths), "unfound": unfound[:SHOWN]},
-                 commits={"named": len(commits), "unknown": unknown[:SHOWN]},
+                 commits={"named": len(named), "unknown": unknown[:SHOWN]},
                  cut=cut, ms=round((time.monotonic() - started) * 1000))
     return found
 
@@ -244,43 +293,131 @@ def note(found: dict) -> str:
     return f"（实查提醒：{'；'.join(parts)}，请再核对一下。）"
 
 
-def settle(ctx, job, reply: str, log) -> str:
-    """``look`` at the reply of ``job``'s ended turn in a thread of its own (FACT_CHECK, which a task runner waits for a
-    while before it exits: app/turns/runner.py): its note when it is done within HOLD seconds, else '' (the reply goes
-    without it; what is found still goes on the record, and the log says so). The turn's steps are copied here under
-    the trace's lock: its delivery goes on changing them while the thread reads."""
+def hard(found: dict) -> SendBack | None:
+    """The SendBack of a ``check`` result ``found`` ({} too): the SENT_BACK contradictions it has, None for none. Of the
+    paths not found only the relative ones count: an absolute path may be named for another machine."""
+    if not found:
+        return None
+    files = tuple(path for path in found["files"]["unfound"] if not path.startswith("/"))
+    hits = {TESTS: found["tests"]["claimed"] and not found["tests"]["ran"], FILES: bool(files)}
+    reasons = tuple(reason for reason in SENT_BACK if hits[reason])
+    return SendBack(reasons, files if FILES in reasons else ()) if reasons else None
+
+
+def wrote(trace, workdir: str = "") -> bool:
+    """Whether the turn of ``trace`` (a ToolTrace or a copy of its steps) changed a file: a file tool's change (core/trace.py
+    HAND_TITLES' edits: Edit, Write, MultiEdit, NotebookEdit, Codex's and Antigravity's), or a command that writes one
+    (core/topic_repos.py paths_of: a commit, a redirection into a file, an edit in place). 更新检查点 is the Bridge's
+    bookkeeping, not the turn's work, and a note is words: a turn that only read, searched and answered changed nothing."""
+    for title, status, detail in _said(trace):
+        if status == "note" or title == CHECKPOINT_STEP:
+            continue
+        if HAND_TITLES.get(title) == "edits":
+            return True
+        # Only whether it writes is asked, not where: a relative target needs some directory to be taken from.
+        if title in topic_repos.COMMAND_TITLES and any(
+                what == "write" for _, what in topic_repos.paths_of({"steps": {0: {"title": title, "detail": detail}}},
+                                                                    workdir=workdir or os.sep)):
+            return True
+    return False
+
+
+def _steps(job) -> dict:
+    """A copy of the steps of ``job``'s trace, its subtasks' too, taken under the trace's lock: its delivery goes on
+    changing them while a thread of FACT_CHECK reads."""
+    with job.trace_lock:
+        return {"steps": {n: dict(step) for n, step in enumerate(topic_repos.steps_of(getattr(job, "tool_trace", None)))}}
+
+
+def _within(work, seconds: float, log, late: str):
+    """``work()`` in a thread of its own (FACT_CHECK, which a task runner waits for a while before it exits:
+    app/turns/runner.py): its value when it is done within ``seconds``, else None and ``late`` goes into the log.
+    ``work`` logs its own failures."""
+    done = []
+    looking = threading.Thread(target=lambda: done.append(work()), daemon=True, name=FACT_CHECK)
+    looking.start()
+    looking.join(seconds)
+    if looking.is_alive():
+        log(late)
+        return None
+    return done[0] if done else None
+
+
+def _scope(ctx, job) -> dict | None:
+    """``check``'s keywords for ``job``'s turn: its workdir, its repositories (the topic's and those this turn asked for:
+    ``covey repo use``, its task's ``repos.json``, folded into the topic only after its reply is out), whether it ran on a
+    device and whether it passes on others' results (a lead's wake-up, the Bridge's wake-up of a topic). None for a 代答
+    topic's: its replies go to other people and name no work of the turn."""
+    topic = read_topic(ctx)
+    if topic.get("proxy"):
+        return None
+    task_dir = topic_repos.task_dir_of(ctx.state_dir, job)
+    asked = topic_repos.requests(task_dir) if task_dir else []  # Each with the repository's path and its worktree.
+    repos = [topic_repos.where(repo) for repo in (*topic_repos.of_topic(topic), *map(topic_repos.from_dict, asked)) if repo]
+    return {"workdir": str(getattr(ctx, "workdir", "") or ""), "repos": repos, "device": bool(getattr(ctx, "device", "")),
+            "relayed": _relayed(job)}
+
+
+def _relayed(job) -> bool:
+    """Whether ``job``'s turn passes on others' results: a lead's wake-up, the Bridge's wake-up of a topic."""
+    return turn_source.kind(job) in (turn_source.WAKE, turn_source.BRIDGE_WAKE)
+
+
+def working(ctx, job, log) -> dict | None:
+    """A copy of the steps of ``job``'s turn (``_steps``) when its reply may be sent back for what it says (实查退回):
+    SENT_BACK is not empty, the turn ran on this machine, does not pass on others' results, and changed a file
+    (``wrote``); None otherwise. Only the turn's own steps are read, nothing on disk: a question answered, a look around
+    or a plan costs no more than this."""
+    if not SENT_BACK or getattr(ctx, "device", "") or _relayed(job):
+        return None
     try:
-        with job.trace_lock:
-            steps = {"steps": {n: dict(step) for n, step in enumerate(topic_repos.steps_of(getattr(job, "tool_trace", None)))}}
+        steps = _steps(job)
+    except Exception as exc:  # noqa: BLE001 - as ``settle``'s: the reply goes as it is
+        log(f"fact send-back of job #{job.job_id} skipped: {type(exc).__name__}")
+        return None
+    return steps if wrote(steps, str(getattr(ctx, "workdir", "") or "")) else None
+
+
+def send_back(ctx, job, reply: str, steps: dict, log) -> SendBack | None:
+    """The SendBack of ``job``'s reply before it goes out (app/turns/fact_bounce.py; ``steps``: ``working``'s), None when
+    it goes as it is: a 代答 topic's, or ``check`` finds nothing ``hard``. The look is ``check``'s without the commits (no
+    git), in a thread of its own waited for BUDGET seconds at most: one that failed or did not finish by then sends
+    nothing back, logged, and the note after the turn still says what it finds."""
+
+    def look_hard():
+        try:
+            scope = _scope(ctx, job)
+            return hard(check(reply, trace=steps, commits=False, **scope)) if scope is not None else None
+        except Exception as exc:  # noqa: BLE001 - a look at the reply; the reply goes as it is
+            log(f"fact send-back of job #{job.job_id} skipped: {type(exc).__name__}")
+            return None
+
+    sent = _within(look_hard, BUDGET, log,
+                   f"fact send-back of job #{job.job_id} still running after {BUDGET}s: the reply goes as it is")
+    if sent is not None:
+        log(f"fact send-back job=#{job.job_id} reasons={','.join(sent.reasons)} files={list(sent.files)}")
+    return sent
+
+
+def settle(ctx, job, reply: str, log) -> str:
+    """``look`` at the reply of ``job``'s ended turn in a thread of its own (``_within``): its note when it is done within
+    HOLD seconds, else '' (the reply goes without it; what is found still goes on the record, and the log says so)."""
+    try:
+        steps = _steps(job)
     except Exception as exc:  # noqa: BLE001 - as ``look``'s: the reply goes all the same
         log(f"fact check of job #{job.job_id} skipped: {type(exc).__name__}")
         return ""
-    done = []
-    looking = threading.Thread(target=lambda: done.append(look(ctx, job, reply, log, steps)), daemon=True, name=FACT_CHECK)
-    looking.start()
-    looking.join(HOLD)
-    if looking.is_alive():
-        log(f"fact check of job #{job.job_id} still running after {HOLD}s: the reply goes without its note")
-        return ""
-    return done[0] if done else ""
+    return _within(lambda: look(ctx, job, reply, log, steps), HOLD, log,
+                   f"fact check of job #{job.job_id} still running after {HOLD}s: the reply goes without its note") or ""
 
 
 def look(ctx, job, reply: str, log, steps) -> str:
     """``check`` the reply of ``job``'s ended turn (``steps``: a copy of its trace's, ``settle``) and keep what it found
     on the job's record, as bookkeeping (its ``updated_at`` stays: core/jobs.py housekeep_job_record); its ``note`` (''
-    for none). The repositories are the topic's and those this turn asked for (``covey repo use``: its task's
-    ``repos.json``, folded into the topic only after its reply is out). Logs and returns '' when it cannot. Not a 代答
-    topic's (its replies go to other people and name no work of the turn)."""
+    for none). Logs and returns '' when it cannot, and for a 代答 topic's (``_scope``)."""
     try:
-        topic = read_topic(ctx)
-        if topic.get("proxy"):
-            return ""
-        task_dir = topic_repos.task_dir_of(ctx.state_dir, job)
-        asked = topic_repos.requests(task_dir) if task_dir else []  # Each with the repository's path and its worktree.
-        repos = [topic_repos.where(repo) for repo in (*topic_repos.of_topic(topic), *map(topic_repos.from_dict, asked)) if repo]
-        found = check(reply, trace=steps, workdir=str(getattr(ctx, "workdir", "") or ""),
-                      repos=repos, device=bool(getattr(ctx, "device", "")),
-                      relayed=turn_source.kind(job) in (turn_source.WAKE, turn_source.BRIDGE_WAKE))
+        scope = _scope(ctx, job)
+        found = check(reply, trace=steps, **scope) if scope is not None else {}
         if not found:
             return ""
         housekeep_job_record(ctx.state_dir, job_key(job.message_id, job.job_id), **{FIELD: found})

@@ -286,6 +286,7 @@
 | `app/turns/context_summary.py` | Capture a finished turn's estimated context breakdown into its job record (worker side) |
 | `app/turns/detached.py` | Run each task in its own process so a bridge restart or deploy does not stop it |
 | `app/turns/diag_summary.py` | 复制诊断 next to 看原因 under a turn that did not succeed |
+| `app/turns/fact_bounce.py` | A working turn's reply sent back to the turn once before the owner sees it (实查退回), for what it says that is … |
 | `app/turns/home_turn.py` | The home's part of a turn: the static home block of the rules and what the Harness's environment adds |
 | `app/turns/job_dispatch.py` | Running a dequeued job (process_reply_job |
 | `app/turns/leftovers.py` | After a turn's backend has closed, the processes its commands left running |

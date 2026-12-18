@@ -15,10 +15,15 @@ of its own (``HeldReplies``), so a second run that fails, stops or never replies
   session than the first run's (a Harness that could not resume it) is refused.
 
 Rule 5 holds: whichever reply goes out is the one a run verified and the turn's end authorizes (app/turns/turn_settle.py).
+
+The second run is not the card's alone: a working turn's reply sent back for what it says that is not so (实查退回,
+app/turns/fact_bounce.py) runs the same way, its own ``Kind`` saying where what came of it is kept. A turn is sent back
+once at most, for one or the other (``resumable`` is what both ask first).
 """
 from __future__ import annotations
 
 import dataclasses
+from dataclasses import dataclass
 from pathlib import Path
 
 from covey.app.turns.leftovers import stop_task_leftovers
@@ -38,6 +43,19 @@ REPLACED, KEPT, FAILED, SKIPPED = "replaced", "kept", "failed", "skipped"
 # goes on from where the first one ended.
 ONCE = ("resume_at", "rewind_token", "compact_first")
 NOTE_KEY = "bridge-question-bounce"
+
+
+@dataclass(frozen=True)
+class Kind:
+    """What a second run is for: ``field``, the job's attribute and its record's field that say why and what came of it
+    ({"reasons", "how"}); ``note_key``, its line on the task card (Runs._bridge_note); ``name``, in the log."""
+
+    field: str
+    note_key: str
+    name: str
+
+
+QUESTION = Kind(question_gate.FIELD, NOTE_KEY, "question bounce")
 
 
 class HeldReplies:
@@ -66,14 +84,22 @@ class HeldReplies:
         return self.publish(reply)
 
 
+def resumable(runs, ctx, job, result) -> bool:
+    """Whether ``result``'s turn may be sent back here: an ordinary topic's (a project member's too; not the butler's or a
+    lead's, whose cards come from project_ask; not a 代答 topic's, which never asks), with a checkpoint, never sent back
+    before (for its card or its reply), after a first run that completed with a reply it may resume from and was not
+    stopped. Nothing is read from disk: the turn's native questions are each caller's to ask after."""
+    outcome = result.outcome
+    return not (job.question_bounce or job.fact_bounce or not job.checkpoint_path or runs.lead_turn(ctx, job)
+                or runs.slim(ctx, job) or proxy_topic(ctx) or result.is_error or result.public_reply is None
+                or not result.session_id or outcome is None or outcome.status != "completed" or not outcome.resume_allowed
+                or job.cancel_event.is_set() or job.interrupted)
+
+
 def due(runs, ctx, job, session_id, result):
     """The Bounce of the card ``result``'s turn leaves in its checkpoint (core/question_gate.py check), None when it goes as it
     is or may not be sent back here. ``session_id``: the session the turn started from (None: a new one)."""
-    outcome = result.outcome
-    if (job.question_bounce or not job.checkpoint_path or runs.lead_turn(ctx, job) or runs.slim(ctx, job) or proxy_topic(ctx)
-            or result.is_error or result.public_reply is None or not result.session_id or outcome is None
-            or outcome.status != "completed" or not outcome.resume_allowed
-            or job.cancel_event.is_set() or job.interrupted):
+    if not resumable(runs, ctx, job, result):
         return None
     cp = read_checkpoint(Path(job.checkpoint_path))
     if not needs_owner(cp) or runs.questions.has_open_native_questions(ctx, job.job_id):
@@ -85,32 +111,33 @@ def due(runs, ctx, job, session_id, result):
     return question_gate.check(questions, reply=result.text, request=job.user_text, first_turn=session_id is None)
 
 
-def rerun(runs, ctx, job, first, bounce, progress_callback, callbacks, instructions):
-    """The job's second run on ``first``'s session, told ``bounce``'s prompt; the result the turn ends with: the second's when
-    it completed with a reply (``REPLACED``); the second's too when it replied and then failed, or asked a native question
-    of its own (``FAILED``); else the first's (``KEPT``, ``_kept``)."""
-    job.question_bounce = {"reasons": list(bounce.reasons)}
+def rerun(runs, ctx, job, first, bounce, progress_callback, callbacks, instructions, kind=QUESTION):
+    """The job's second run on ``first``'s session, told ``bounce``'s prompt (a question_gate.Bounce, or ``kind`` another's
+    with the same ``reasons``, ``prompt()`` and ``note``); the result the turn ends with: the second's when it completed
+    with a reply (``REPLACED``); the second's too when it replied and then failed, or asked a native question of its own
+    (``FAILED``); else the first's (``KEPT``, ``_kept``)."""
+    setattr(job, kind.field, {"reasons": list(bounce.reasons)})
     log = runs.runtime.log
     backend = job.result_backend or runs.harness.spec.name
     try:
         start = current_generation(ctx, job, backend)
+        saved = Path(job.checkpoint_path).read_text(encoding="utf-8")  # Put back when the first reply stays (``_kept``).
     except (OSError, ValueError) as exc:
-        log(f"question bounce of job=#{job.job_id} skipped: {type(exc).__name__}")
-        return _settled(ctx, job, first, SKIPPED, log)
-    log(f"question bounce job=#{job.job_id} reasons={','.join(bounce.reasons)} generation={start}")
+        log(f"{kind.name} of job=#{job.job_id} skipped: {type(exc).__name__}")
+        return _settled(ctx, job, first, SKIPPED, log, kind)
+    log(f"{kind.name} job=#{job.job_id} reasons={','.join(bounce.reasons)} generation={start}")
     try:
-        runs._bridge_note(ctx, job, NOTE_KEY, bounce.note)
+        runs._bridge_note(ctx, job, kind.note_key, bounce.note)
     except Exception as exc:  # noqa: BLE001 - only the card's line: the turn goes on
-        log(f"question bounce note of job=#{job.job_id} not shown: {type(exc).__name__}")
-    saved = Path(job.checkpoint_path).read_text(encoding="utf-8")
+        log(f"{kind.name} note of job=#{job.job_id} not shown: {type(exc).__name__}")
     claims = set(job.native_session_claims)
     held = HeldReplies(callbacks.verified_reply, start, first.session_id)
     options = {key: value for key, value in ctx.options.items() if key not in ONCE}
     # A device's seed is the checkpoint as it is now, with the card the first run wrote (core/devices.py spawn_extras).
     again = devices.spawn_extras(dataclasses.replace(ctx, options={**options, START_GENERATION: start}), job.checkpoint_path)
     # The turn a ↩️ 回退 drops starts at the first run's prompt: the second's is not recorded over it (app/launch/rewind.py).
-    told = dataclasses.replace(callbacks, verified_reply=held, event=lambda kind, data, control: (
-        None if kind == "prompt_read" else callbacks.event(kind, data, control)))
+    told = dataclasses.replace(callbacks, verified_reply=held, event=lambda name, data, control: (
+        None if name == "prompt_read" else callbacks.event(name, data, control)))
     request = RunRequest(again, bounce.prompt(), first.session_id, progress_callback, told,
                          RunInputs(job.cancel_event, job.checkpoint_path, (), job.bridge_run_id), instructions)
     try:
@@ -118,17 +145,17 @@ def rerun(runs, ctx, job, first, bounce, progress_callback, callbacks, instructi
     except Exception as exc:  # noqa: BLE001 - a stop (JobCancelled) too: the first reply stands while the second never replaced it
         if held.flushed:
             raise
-        log(f"question bounce of job=#{job.job_id} ended without a reply: {type(exc).__name__}")
-        return _settled(ctx, job, _kept(ctx, job, first, None, saved, claims, backend, log), KEPT, log)
+        log(f"{kind.name} of job=#{job.job_id} ended without a reply: {type(exc).__name__}")
+        return _settled(ctx, job, _kept(ctx, job, first, None, saved, claims, backend, log), KEPT, log, kind)
     finally:
         stop_task_leftovers(runs.runtime, runs.interaction, ctx, job)
     outcome = second.outcome
     if (second.public_reply is not None and not second.is_error and outcome is not None
             and outcome.status == "completed"):
-        return _settled(ctx, job, second, REPLACED, log)
+        return _settled(ctx, job, second, REPLACED, log, kind)
     if held.flushed or job.native_question_deferred or runs.questions.has_open_native_questions(ctx, job.job_id):
-        return _settled(ctx, job, second, FAILED, log)
-    return _settled(ctx, job, _kept(ctx, job, first, second, saved, claims, backend, log), KEPT, log)
+        return _settled(ctx, job, second, FAILED, log, kind)
+    return _settled(ctx, job, _kept(ctx, job, first, second, saved, claims, backend, log), KEPT, log, kind)
 
 
 def _kept(ctx, job, first, second, saved, claims, backend, log):
@@ -142,7 +169,7 @@ def _kept(ctx, job, first, second, saved, claims, backend, log):
         try:
             finish_native_session(ctx, backend, sid, job.bridge_run_id, False)
         except Exception as exc:  # noqa: BLE001 - its claim is dropped below either way; the guard keeps it blocked
-            log(f"question bounce of job=#{job.job_id}: session {sid} not let go: {type(exc).__name__}")
+            log(f"second run of job=#{job.job_id}: session {sid} not let go: {type(exc).__name__}")
         job.native_session_claims.discard(sid)
     done = second.outcome if second is not None else None
     clean = (done is not None and done.identity_confirmed and done.cleanup_confirmed and done.status != "unknown"
@@ -152,11 +179,12 @@ def _kept(ctx, job, first, second, saved, claims, backend, log):
     return dataclasses.replace(first, outcome=dataclasses.replace(first.outcome, resume_allowed=False))
 
 
-def _settled(ctx, job, result, how, log):
-    """``result``, with what came of the bounce on the job (its ``question_bounce``) and its record."""
-    job.question_bounce = {**job.question_bounce, "how": how}
+def _settled(ctx, job, result, how, log, kind):
+    """``result``, with what came of the second run on the job (its ``kind.field``) and its record."""
+    done = {**getattr(job, kind.field), "how": how}
+    setattr(job, kind.field, done)
     try:
-        upsert_job_record(ctx.state_dir, job.message_id, **{question_gate.FIELD: job.question_bounce})
+        upsert_job_record(ctx.state_dir, job.message_id, **{kind.field: done})
     except (OSError, ValueError) as exc:
-        log(f"question bounce of job=#{job.job_id} not recorded: {type(exc).__name__}")
+        log(f"{kind.name} of job=#{job.job_id} not recorded: {type(exc).__name__}")
     return result
