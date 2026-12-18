@@ -1466,6 +1466,10 @@
     gap: 10px;
   }
 
+  .cv .qc:focus {
+    outline: none;
+  }
+
   .cv .qc.qc-muted {
     background: var(--ui-inset);
     box-shadow: var(--ui-shadow-hairline);

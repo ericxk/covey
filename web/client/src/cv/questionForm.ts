@@ -290,10 +290,70 @@ export type QuestionHotkeyAction =
   | { kind: 'submit' }
   | { kind: 'skip'; advance: boolean };
 
+export const CARD_INTERACTIVE_SELECTOR =
+  'a[href], button, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="switch"], [role="checkbox"], [role="radio"]';
+
+export interface PointerFocusNode {
+  closest?: (selector: string) => PointerFocusNode | null;
+  contains?: (other: unknown) => boolean;
+}
+
+export interface CardPointerFocusTracker {
+  markPointerTarget: (target: unknown) => void;
+  onFocusIn: (target: unknown) => void;
+  onFocusOut: (target: unknown, relatedTarget: unknown) => void;
+  clear: () => void;
+  isInteractiveKeyboardFocus: (activeEl: PointerFocusNode | null, cardEl: PointerFocusNode | null) => boolean;
+}
+
+/**
+ * 追踪问题卡内按钮的焦点来源（不用 :focus-visible，Chromium 下鼠标点过的按钮一按键也会命中）：
+ * - pointerdown 命中卡内按钮时记为鼠标焦点，按 Enter 继续走快捷键（下一题或提交）；
+ * - 按 Tab、焦点移出按钮或程序聚焦别的按钮时清掉标记，键盘 Tab 过去的焦点按 Enter 交还原生点击。
+ */
+export function createCardPointerFocusTracker(): CardPointerFocusTracker {
+  let marked: PointerFocusNode | null = null;
+  const asNode = (v: unknown): PointerFocusNode | null =>
+    v && typeof v === 'object' ? (v as PointerFocusNode) : null;
+  const contains = (parent: PointerFocusNode | null, child: unknown): boolean => {
+    if (!parent || !child) return false;
+    if (parent === child) return true;
+    return typeof parent.contains === 'function' ? parent.contains(child) : false;
+  };
+  return {
+    markPointerTarget(target: unknown): void {
+      const node = asNode(target);
+      marked = node && typeof node.closest === 'function' ? node.closest(CARD_INTERACTIVE_SELECTOR) : null;
+    },
+    onFocusIn(target: unknown): void {
+      if (!marked) return;
+      if (!contains(marked, target)) marked = null;
+    },
+    onFocusOut(target: unknown, relatedTarget: unknown): void {
+      if (!marked) return;
+      if (contains(marked, target) && !contains(marked, relatedTarget)) marked = null;
+    },
+    clear(): void {
+      marked = null;
+    },
+    isInteractiveKeyboardFocus(activeEl: PointerFocusNode | null, cardEl: PointerFocusNode | null): boolean {
+      const activeInteractive: PointerFocusNode | null =
+        activeEl && typeof activeEl.closest === 'function' ? activeEl.closest(CARD_INTERACTIVE_SELECTOR) : null;
+      if (!activeInteractive) return false;
+      const fromCardPointer: boolean = Boolean(
+        marked
+        && activeInteractive === marked
+        && contains(cardEl, activeInteractive),
+      );
+      return !fromCardPointer;
+    },
+  };
+}
+
 /**
  * 网页问题卡无修饰键快捷键分发（焦点不在输入框/文本域、浮层/弹窗与笔记栏内时生效）：
  * - 1~9：选中当前题对应选项；
- * - Enter：多题逐题模式非末题切下一题，否则提交回答（焦点落在普通按钮/链接时不劫持）；
+ * - Enter：多题逐题模式非末题切下一题，否则提交回答（键盘聚焦按钮/选项/页签时不劫持，鼠标点选留下的卡内焦点照常走快捷键）；
  * - Esc：跳过当前题（多题逐题非末题自动切下一题，不关闭右侧笔记栏或手机笔记抽屉）。
  */
 export function questionHotkeyAction(

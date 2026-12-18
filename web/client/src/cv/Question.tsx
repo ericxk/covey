@@ -32,6 +32,7 @@ import {
   buildRestRecommendedPayload,
   buildSkipAllPayload,
   canSubmitSkipAll,
+  createCardPointerFocusTracker,
   formatAnswerWaitLine,
   hasAnswerMedia,
   isFreeQuestion,
@@ -42,6 +43,7 @@ import {
   questionHotkeyAction,
   remainingRecommendState,
   type AnswerMedia,
+  type CardPointerFocusTracker,
   type QuestionChoice,
 } from './questionForm';
 import './autonomy.css';
@@ -452,12 +454,16 @@ export const QuestionPanel: React.FC<{
   onFoldChangeRef.current = onFoldChange;
   const itemEditorRef = useRef<HTMLTextAreaElement | null>(null);
   const noteEditorRef = useRef<HTMLTextAreaElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const pointerFocusRef = useRef<CardPointerFocusTracker>(createCardPointerFocusTracker());
   const advanceTimerRef = useRef<number | null>(null);
+  const pendingAdvanceRef = useRef<{ token: string; from: number; to: number } | null>(null);
   const clearAdvanceTimer = (): void => {
     if (advanceTimerRef.current !== null) {
       window.clearTimeout(advanceTimerRef.current);
       advanceTimerRef.current = null;
     }
+    pendingAdvanceRef.current = null;
   };
   useEffect(() => () => clearAdvanceTimer(), []);
   const question: QuestionView | null = form.question;
@@ -467,6 +473,7 @@ export const QuestionPanel: React.FC<{
   const questionState: string = question?.state ?? '';
   useEffect(() => {
     clearAdvanceTimer();
+    pointerFocusRef.current.clear();
     setMobileMoreOpen(false);
     setMobileConfirmStop(false);
   }, [activeToken, questionState, desktop]);
@@ -517,6 +524,7 @@ export const QuestionPanel: React.FC<{
       : null;
   const hotkeyRef = useRef<{
     active: boolean;
+    token: string;
     totalQ: number;
     stepIdx: number;
     showAll: boolean;
@@ -524,11 +532,12 @@ export const QuestionPanel: React.FC<{
     curQ: QuestionItem | null;
     curSkipped: boolean;
     pickOption: (q: QuestionItem, qi: number, o: QuestionOption, immediate?: boolean) => void;
-    setStep: (next: number) => void;
+    setStep: (next: number, focusCard?: boolean) => void;
     doSubmit: () => void;
     skipCurrent: (q: QuestionItem, qi: number, advance: boolean) => void;
   }>({
     active: false,
+    token: '',
     totalQ: 0,
     stepIdx: 0,
     showAll: false,
@@ -548,7 +557,17 @@ export const QuestionPanel: React.FC<{
       && Array.from(document.querySelectorAll('.q-more-pop, .q-more-confirm, .cfg-pop, [role="menu"], [role="alertdialog"]')).some(
         (el: Element) => !el.closest('.kp-off, [hidden], [aria-hidden="true"], [data-state="closed"]') && el.getClientRects().length > 0,
       );
+    const onFocusIn = (e: FocusEvent): void => {
+      pointerFocusRef.current.onFocusIn(e.target);
+    };
+    const onFocusOut = (e: FocusEvent): void => {
+      pointerFocusRef.current.onFocusOut(e.target, e.relatedTarget);
+    };
     const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === 'Tab') {
+        pointerFocusRef.current.clear();
+        return;
+      }
       const cur = hotkeyRef.current;
       if (!cur.active || !cur.curQ) return;
       const activeEl: Element | null = typeof document !== 'undefined' ? document.activeElement : null;
@@ -560,10 +579,30 @@ export const QuestionPanel: React.FC<{
         || Boolean(document.querySelector('[data-note-mode="overlay"]'))
         || hasOpenPopover();
       const noteFocused: boolean = isInNote(e.target) || isInNote(activeEl);
-      const interactiveFocused: boolean = Boolean(
-        activeEl
-        && activeEl.closest('a[href], button, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="switch"], [role="checkbox"], [role="radio"]'),
-      );
+      // 鼠标手点触发的 180ms 自动翻题还在路上时，紧接着按数字直接先完成翻题，防止改掉刚答完的那题
+      const pendingAdv = pendingAdvanceRef.current;
+      if (
+        pendingAdv
+        && !e.defaultPrevented
+        && !e.isComposing
+        && e.keyCode !== 229
+        && !e.ctrlKey
+        && !e.metaKey
+        && !e.altKey
+        && !e.shiftKey
+        && e.key >= '1'
+        && e.key <= '9'
+        && !editable
+        && !modalOpen
+        && !noteFocused
+        && !cur.showAll
+        && pendingAdv.token === cur.token
+        && pendingAdv.from === cur.stepIdx
+      ) {
+        cur.setStep(pendingAdv.to, true);
+        if (!cur.curQ) return;
+      }
+      const interactiveFocused: boolean = pointerFocusRef.current.isInteractiveKeyboardFocus(activeEl, cardRef.current);
       const action = questionHotkeyAction(e, {
         active: cur.active,
         editable,
@@ -582,15 +621,21 @@ export const QuestionPanel: React.FC<{
         const option: QuestionOption | undefined = cur.curQ.options[action.optionIndex];
         if (option) cur.pickOption(cur.curQ, cur.stepIdx, option, true);
       } else if (action.kind === 'next') {
-        cur.setStep(cur.stepIdx + 1);
+        cur.setStep(cur.stepIdx + 1, true);
       } else if (action.kind === 'submit') {
         cur.doSubmit();
       } else if (action.kind === 'skip') {
         cur.skipCurrent(cur.curQ, cur.stepIdx, action.advance);
       }
     };
+    document.addEventListener('focusin', onFocusIn, true);
+    document.addEventListener('focusout', onFocusOut, true);
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('focusin', onFocusIn, true);
+      document.removeEventListener('focusout', onFocusOut, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, []);
   if (!question || question.state !== 'open') {
     hotkeyRef.current.active = false;
@@ -676,7 +721,7 @@ export const QuestionPanel: React.FC<{
     if (attachEnabled) att.clear();
     onSubmitted?.();
   };
-  const setStep = (next: number): void => {
+  const setStep = (next: number, focusCard = false): void => {
     clearAdvanceTimer();
     const clamped: number = Math.max(0, Math.min(next, totalQ - 1));
     setStepState({ token: activeToken, index: clamped, showAll: false });
@@ -684,6 +729,10 @@ export const QuestionPanel: React.FC<{
     hotkeyRef.current.stepIdx = clamped;
     hotkeyRef.current.curQ = nextItem;
     hotkeyRef.current.curSkipped = nextItem ? form.choice(nextItem).skip : false;
+    if (focusCard) {
+      pointerFocusRef.current.clear();
+      cardRef.current?.focus({ preventScroll: true });
+    }
   };
   const pickOption = (q: QuestionItem, qi: number, o: QuestionOption, immediate = false): void => {
     const on: boolean = form.choice(q).picked.includes(o.label);
@@ -695,15 +744,17 @@ export const QuestionPanel: React.FC<{
     }
     if (immediate) {
       if (!q.multiple && !on && multiQ && !showAll && qi < totalQ - 1) {
-        setStep(qi + 1);
+        setStep(qi + 1, true);
       }
       return;
     }
     // 手机端关闭 180ms 自动跳题，防止误触跳走丢失上下文；桌面保留自动步进
     if (desktop && !q.multiple && !on && multiQ && !showAll && qi < totalQ - 1) {
       clearAdvanceTimer();
+      pendingAdvanceRef.current = { token: activeToken, from: qi, to: qi + 1 };
       advanceTimerRef.current = window.setTimeout(() => {
         advanceTimerRef.current = null;
+        pendingAdvanceRef.current = null;
         setStepState((cur) => (
           (cur.token === activeToken || cur.token === '') && !cur.showAll && cur.index === qi
             ? { token: activeToken, index: qi + 1, showAll: false }
@@ -715,6 +766,7 @@ export const QuestionPanel: React.FC<{
   const activeQuestionItem: QuestionItem | null = question.questions[stepIdx] ?? question.questions[0] ?? null;
   hotkeyRef.current = {
     active: Boolean(!locked && !readonly && !folded && !optimisticFold && !mobileMoreOpen && paneActive && paneFocused),
+    token: activeToken,
     totalQ,
     stepIdx,
     showAll,
@@ -727,7 +779,7 @@ export const QuestionPanel: React.FC<{
     skipCurrent: (q: QuestionItem, qi: number, advance: boolean): void => {
       clearAdvanceTimer();
       form.skipOne(q);
-      if (advance) setStep(qi + 1);
+      if (advance) setStep(qi + 1, true);
     },
   };
 
@@ -915,8 +967,13 @@ export const QuestionPanel: React.FC<{
   const showUnifiedSlot: boolean = !singleEditorOpen;
   return (
     <div
+      ref={cardRef}
+      tabIndex={-1}
       className={`qc${drag && attachEnabled && !singleEditorOpen ? ' is-drag' : ''}`}
       aria-label="等你 · 要你定"
+      onPointerDownCapture={(e: React.PointerEvent<HTMLDivElement>) => {
+        pointerFocusRef.current.markPointerTarget(e.target);
+      }}
       {...(attachEnabled && !locked ? dropProps : {})}
     >
       {attachEnabled ? fileInput : null}

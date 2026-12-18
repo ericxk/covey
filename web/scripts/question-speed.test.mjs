@@ -235,6 +235,81 @@ test('Ctrl/Cmd+Shift+J 与 owner_ledger waiting_keys 顺序跳转', async () => 
   assert.equal(P.isJumpNextWaitingShortcut({ key: 'J', code: 'KeyJ', metaKey: true, ctrlKey: false, shiftKey: true, altKey: false, isComposing: true }), false);
 });
 
+test('createCardPointerFocusTracker：按焦点来源区分 Enter（鼠标点选走快捷键，Tab 焦点交原生，换题清标记）', async () => {
+  const F = await import(resolve(root, 'client/src/cv/questionForm.ts'));
+  const makeNode = (interactive = false, children = []) => {
+    const node = {
+      closest(sel) {
+        if (interactive && sel.includes('button')) return node;
+        return null;
+      },
+      contains(target) {
+        return target === node || children.some((c) => c === target || c.contains?.(target));
+      },
+    };
+    return node;
+  };
+  const opt1 = makeNode(true);
+  const opt1Label = { closest: () => opt1, contains: (x) => x === opt1Label };
+  const opt2 = makeNode(true);
+  const tab0 = makeNode(true);
+  const outsideBtn = makeNode(true);
+  const card = makeNode(false, [opt1, opt2, tab0]);
+
+  const tracker = F.createCardPointerFocusTracker();
+  const baseKey = { key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, isComposing: false, keyCode: 0 };
+  const singleState = {
+    active: true,
+    editable: false,
+    modalOpen: false,
+    noteFocused: false,
+    totalQ: 1,
+    stepIdx: 0,
+    showAll: false,
+    currentOptionCount: 2,
+    currentSkipped: false,
+  };
+
+  // 1) 鼠标点击选项 1（命中内部文本节点）-> 按 Enter 仍走快捷键提交，不取消选中
+  tracker.markPointerTarget(opt1Label);
+  tracker.onFocusIn(opt1);
+  assert.equal(tracker.isInteractiveKeyboardFocus(opt1, card), false);
+  assert.deepEqual(
+    F.questionHotkeyAction(baseKey, { ...singleState, interactiveFocused: tracker.isInteractiveKeyboardFocus(opt1, card) }),
+    { kind: 'submit' },
+  );
+
+  // 2) Tab 移到选项 2 -> 清掉鼠标焦点标记 -> 按 Enter 交还原生点击（返回 null，不提交）
+  tracker.clear();
+  tracker.onFocusOut(opt1, opt2);
+  tracker.onFocusIn(opt2);
+  assert.equal(tracker.isInteractiveKeyboardFocus(opt2, card), true);
+  assert.equal(
+    F.questionHotkeyAction(baseKey, { ...singleState, interactiveFocused: tracker.isInteractiveKeyboardFocus(opt2, card) }),
+    null,
+  );
+
+  // 3) Shift+Tab 回到曾点过的选项 1 -> 依然算键盘焦点，Enter 交还原生点击
+  tracker.onFocusOut(opt2, opt1);
+  tracker.onFocusIn(opt1);
+  assert.equal(tracker.isInteractiveKeyboardFocus(opt1, card), true);
+
+  // 4) 鼠标点页签 0 -> 键盘数字换题清标记并将焦点移回卡片容器 -> 再按 Enter 走下一题而非点旧页签
+  tracker.markPointerTarget(tab0);
+  tracker.onFocusIn(tab0);
+  assert.equal(tracker.isInteractiveKeyboardFocus(tab0, card), false);
+  tracker.clear();
+  assert.equal(tracker.isInteractiveKeyboardFocus(card, card), false);
+  assert.deepEqual(
+    F.questionHotkeyAction(baseKey, { ...singleState, totalQ: 3, stepIdx: 1, interactiveFocused: tracker.isInteractiveKeyboardFocus(card, card) }),
+    { kind: 'next' },
+  );
+
+  // 5) 卡外按钮即使被标记也绝不算卡内鼠标焦点，Enter 交还卡外按钮原生点击
+  tracker.markPointerTarget(outsideBtn);
+  assert.equal(tracker.isInteractiveKeyboardFocus(outsideBtn, card), true);
+});
+
 test('UI 守卫：按钮文字包在 span 内、手机端不出快捷键提示、Esc 与弹层门控且 CSS 合规', () => {
   const qSrc = readFileSync(resolve(root, 'client/src/cv/Question.tsx'), 'utf8');
   const qInputSrc = readFileSync(resolve(root, 'client/src/cv/QuestionInput.tsx'), 'utf8');
@@ -247,8 +322,13 @@ test('UI 守卫：按钮文字包在 span 内、手机端不出快捷键提示�
   assert.doesNotMatch(qSrc, /<kbd>/u);
   assert.match(qSrc, /closest\('\.gnr-rail, \.note-msheet'\)/u);
   assert.match(qSrc, /\[data-note-mode="overlay"\]/u);
-  // 焦点在任意选项或页签按钮上时交还原生点击，绝不把 .qc .opt / .qc .q-step-tab 排除在交互门控外
+  // 焦点在任意选项或页签按钮上时按焦点来源区分 Enter：仅鼠标点选过的卡内按钮继续走快捷键，键盘 Tab 焦点交还原生点击；键盘换题后将焦点移回卡片容器
   assert.doesNotMatch(qSrc, /!activeEl\.closest\('\.qc \.opt, \.qc \.q-step-tab'\)/u);
+  assert.doesNotMatch(qSrc, /:focus-visible/u);
+  assert.match(qSrc, /onPointerDownCapture=\{/u);
+  assert.match(qSrc, /createCardPointerFocusTracker\(/u);
+  assert.match(qSrc, /cardRef\.current\?\.focus\(\{\s*preventScroll:\s*true\s*\}\)/u);
+  assert.match(qSrc, /pendingAdvanceRef\.current/u);
   // 题非 open 时在提前返回前立刻关闭快捷键活动态
   assert.match(qSrc, /if \(!question \|\| question\.state !== 'open'\)\s*\{\s*hotkeyRef\.current\.active = false;/u);
   // 卡内更多菜单与换配置弹层接入 watchPopDismiss 阻止 Esc 外泄，且热键门控识别展开中的弹层
