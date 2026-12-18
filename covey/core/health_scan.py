@@ -904,7 +904,7 @@ def plan_auto_fix(bugs: list, breaker: dict, fixed_today: int = 0, per_day: int 
     for bug in bugs:
         area = no_go(bug["title"], bug.get("signature", ""), " ".join(bug.get("stack", ())))  # A bug from elsewhere.
         why = ("上线熔断中，自动修暂停" if breaker["paused"] else
-               "冷却账本读不出，今天不自动修" if not ledger_loaded else
+               "冷却记录读不出，今天不自动修" if not ledger_loaded else
                "证据没指到 Covey 自己的代码" if not bug["hard"] else
                f"涉及{area}，交给你定" if area else
                f"今天自动修已满 {per_day} 个" if left <= 0 else "")
@@ -1009,13 +1009,13 @@ def briefing(report: dict, ledger: Ledger = Ledger(), previous: dict | None = No
                                                                found, now)
         out["attention"] = attention_briefing.as_json(found)
         if not ledger.loaded and offered:
-            out["attention"]["notes"].append("冷却账本读不出，今天的提案都留在候选里，没放上日报")
+            out["attention"]["notes"].append("冷却记录读不出，今天的提案都留在候选里，没放上日报")
     ui_offered = []
     if patrol is not None:
         taken = {row["key"] for row in offered}
         clash = sum(row["key"] in taken for row in patrol["candidates"])
         ui_offered = not_cooling([row for row in patrol["candidates"] if row["key"] not in taken])
-        said = (["冷却账本读不出，今天的 UI 候选都留在候选里，没放上日报"] if not ledger.loaded and ui_offered else []) + (
+        said = (["冷却记录读不出，今天的 UI 候选都留在候选里，没放上日报"] if not ledger.loaded and ui_offered else []) + (
             [f"有 {clash} 个候选和人参与率的提案同名，没用上"] if clash else [])
         out["ui_patrol"] = {**patrol["section"], "notes": capped([*said, *patrol["section"]["notes"]], UI_NOTES)}
     out["today_features"] = offered[:placed] + ui_offered[:placed]

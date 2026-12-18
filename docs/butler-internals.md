@@ -43,10 +43,10 @@
 - **停止**：说“停”“别做了”这类话停掉对应的那件，不建任务、不进模型。回复末尾写“还有 k 件事在做。”；已经有任务卡的写在卡的结尾。被用户停掉的那件不再发答案。
 - **答案卡上的一行**：管家一轮开始时（`butler_turn` 的 `note_alongside`），家族别的槽里还有排队、在跑的任务，就把它们的编号和请求前 24 字记在任务和任务记录的 `parallel_with`；答案卡的“你问”块带上（`app/turns/answer_cards.py` 的 `asked`），头像行下面画一行“同时在做：#8772「…」”（`cards/ui.py` 的 `alongside_line`，一张卡、分页的第一张、文件后的那张都有），点名两件、多的写“等 N 件”。
 - **表情**：排在忙的那一路后面的消息挂“排队中”，另在它下面回一行“排在 #N「…」后面”（`butler_tracks.behind_of` 取那一路最新的在做的事），开跑时表情换成 OnIt、不再补话；并进成功的消息挂“并进”，用户引用它说“单独答”时摘掉、另起一件。
-- **别的几路答了什么**：每一路是分叉，它答了什么不在管家自己的会话里；管家的下一轮开头多一块“另外几件事这段时间答了什么”（12 小时内、最多 8 条，每条后面是那一轮的编号，`topic_read` 的 topic 写“管家”、job 写编号读全文），新开的那一路也带上，所以管家记得住；分叉不了、从新会话开始的那一路（Antigravity、DeepSeek Harness）连管家已经读过的也带上，它的会话里没有这些。账本保留 7 天。
+- **别的几路答了什么**：每一路是分叉，它答了什么不在管家自己的会话里；管家的下一轮开头多一块“另外几件事这段时间答了什么”（12 小时内、最多 8 条，每条后面是那一轮的编号，`topic_read` 的 topic 写“管家”、job 写编号读全文），新开的那一路也带上，所以管家记得住；分叉不了、从新会话开始的那一路（Antigravity、DeepSeek Harness）连管家已经读过的也带上，它的会话里没有这些。记录保留 7 天。
 - **答完留 30 分钟**：一路好好答完（`done`），会话指针不清，记下结束时间（`track-held.json`）；30 分钟内引用这一路的答案（或你自己发给它的那句）追问，回到这一路接着它原来的会话；新的事先用别的空路，空路只剩留着的时才用留得最久的那一路（清掉它的会话）。失败、停止、中断的一轮照旧清掉；过了 30 分钟，这一路下一轮开始时清掉会话、重新分叉。
 
-底座（槽、分叉点、家族谓词）和运行时（分流规则、问小模型、选槽、账本、表情和停止的做法）见[架构 · 管家同时做几件事](architecture.md#管家同时做几件事)。
+公共模块（槽、分叉点、家族谓词）和运行时（分流规则、问小模型、选槽、记录、表情和停止的做法）见[架构 · 管家同时做几件事](architecture.md#管家同时做几件事)。
 
 ## 提问不开串的细节
 
@@ -232,10 +232,10 @@
   - 一次性的机械修补不记（`core/memory_gate.py` 的 `one_off_fix`）：用户的话和要记的那句里同时有讲机械错的字眼（写错、漏了、格式不对、报错这类，`MECHANICAL_FAULT`）和代码里的东西（命令参数、`key=value`、文件名带行号、提交号、字段、引号这类，`CODE_THING`），又没有“以后”这类字眼时，`refusal` 返回 `one-off-fix`，日志记一行“memory learn dropped a line reason=one-off-fix”留给改代码检查的人，不写进记忆；每周的“反复说的”（`memory_weekly.kept`）遇到同样的也不提（同一个机械错反复出现，该补的是代码里的检查，不是一条规矩）。
   - 这时 `memory_turn.fix_rule` 一律是假：规则里不再有 `MEMORY_FIX_RULE`；只有辅助模型选了“不用模型”（`memory_turn.learner_reads` 为否，这一遍读不了）时例外，检查点规则照旧带上。
 - **每轮的块**（`app/memory/memory_turn.py`）：规矩块末尾带查记忆的命令（`search_command`：`bin/covey_memory.py search --state … --topic …`，用户自己的一轮加 `--owner`，设备上的话题没有，`memory_rules_block` 的 `RULES_SEARCH`）。
-- **整理记忆**（`app/memory/memory_tidy.py`，`COVEY_MEMORY` 开着就有自己的线程 `memory-tidy`，每 30 分钟看一次，每个本地日期只跑一次，槽位是日期；晚间汇总 `Digest.daily` 先确保当天跑过，再画当天那次）：
+- **整理记忆**（`app/memory/memory_tidy.py`，`COVEY_MEMORY` 开着就有自己的线程 `memory-tidy`，每 30 分钟看一次，每个本地日期只跑一次，记号是日期；晚间汇总 `Digest.daily` 先确保当天跑过，再画当天那次）：
   - 每个没做完、没取消的专项按可收条数从多到少，每天最多 `MAX_PROJECTS`（4）个，只按规则收起三种、不问模型（读全部专项的记忆一次，`core/project_memory.py` 的 `across`）。可收的只有 `core/memstore.py` 读成资料和决定的、还在用的条目（`memory.json` 的行和 `decisions.jsonl` 的决定），**规矩一条不收**：你定的、负责人记的、风格行，以及 `memory.json` 里种类是 `constraint` 的旧行（负责人写的限制，没被带过时 memstore 读成资料，也不收）。三种：问答的题面（题目 id 和“→”之前那段）按条目 id 点了别的专项的记忆（`quoted`：六位十六进制、问答的“标识-题号”或问题记录的标识，前后不挨着字母数字；只点了专项 id 或名字的不算，只在回答里点的也不算），原因 `foreign`，卡上写“别的专项的”；问答的问题记录标识加题目 id 或题号出现在另一条记忆的纠正出处里（`carried_out`，迁移脚本照这道题改了那条，它已经管着），原因 `done`；写下 30 天、30 天里没用过的（`IDLE`，`core/memory_usage.py` 的 `idle`：只认 `memory_used`、`show`、问前查重命中，整条带上不算）。以前还有一步问整理用的模型，判“办完的”“被新回答替代的”和提炼新约定，已经去掉；旧记录里的 `superseded` 原因读成 `done`，`rules` 和 `cursors` 忽略。
   - `memory.json` 的行收起写 `core/project_memory.py` 的 `settle`（`memory-meta.json` 的 `valid` 为 `done` 或 `superseded`，带 `superseded_by`；读成收起的，不再每轮带），返回改之前的样子留给 `unsettle`，这一批在记录里写一行“整理记忆收起了几条”；`decisions.jsonl` 的决定经 `core/memory_gate.py` 的 `revise` 办完（每条一行变更记录，网页记录和别的问答写入一样不列）。
-  - 记录在 `<state>/memory-tidy.json`（最近 14 次）：每次 `{id, slot, chat_id, at, projects: [{id, name, settled: [[条目, 之前, 原因]], decided?: [[ref, 原因]]}], expired, undone?}`；汇总卡上画 `view_of` 的样子。旧版的槽位是汇总时间点（数字），照样读。
+  - 记录在 `<state>/memory-tidy.json`（最近 14 次）：每次 `{id, slot, chat_id, at, projects: [{id, name, settled: [[条目, 之前, 原因]], decided?: [[ref, 原因]]}], expired, undone?}`；汇总卡上画 `view_of` 的样子。旧版的记号是汇总时间点（数字），照样读。
   - 卡上的点击（`bridge_digest_memory`，只认用户，`Digest.memory_click`，应答后在 `memory_decided` 里做再整卡重画）：只有「撤销」：`unsettle` 这次收起的行，`decided` 里还是办完状态的决定 `memstore.restore` 放回；同一个按钮重投只算一次。旧卡上的「确认长期」「不对」只回一句已下线，不改记忆。
 - **别处学到的**（Harness 记忆导入）：已下线，夜里收割和读各 Harness 记忆文件的两个模块删掉了，网页的导入和 `memory_edit` 的 `import`、`ignore` 也去掉了；`<state>/memory/imports.json` 原样留着，不读不写。待审核里旧版放进去的 `import` 项按过期算、不再列出。
 - **查记忆**（`core/memory_search.py`，只读、只用标准库和 core）：通用原则和通用知识条目只在 `--owner` 时查；工作区的原则和知识条目；话题自己的记忆；话题所在专项的全部条目（包括收起的，标“做完了”“被替代了”）、`memory-archive.json` 里放不下移出的、`answers/` 里每道题（专项条目里还有这道题的就不重复列）；代答话题什么都查不到。按词打分：拉丁字母和数字的连续串、中文每两个字算一个词，每个词按有几条含它加权（每道题都有的“要不要”权重很低），得分是查询里的词被这一条命中的加权比例，低于 0.15 的不列，同分时还有效的在前、新的在前。

@@ -272,7 +272,7 @@ def _get_json(url, timeout):
 
 
 def check(environ, data_home, *, timeout=3) -> dict:
-    """The doctor's look at a self-hosted page (service/doctor.py, docs/web.md 体检): {status: ready|degraded, url, page_url, public,
+    """The doctor's look at a self-hosted page (service/doctor.py, docs/web.md 诊断): {status: ready|degraded, url, page_url, public,
     problems: [{what, next, level}], ...}. ``public``: None, or {names, port, bind, tls, listening, error, fingerprint, not_after}. Reads
     files and asks the page's /healthz on the loopback, nothing else; the key file's content and the TLS key's are never read."""
     found = spec(environ, data_home)
@@ -353,7 +353,7 @@ def _check_public(report, environ, health, names, add, timeout):
         add("公网 HTTPS 监听没开：" + (info["error"] or "网页进程没说原因"),
             f"看 {report['home']}/{LOG_DIR}/{LOG_FILE}；自己的证书要写绝对路径且读得到，端口 {public['port']} 不能被占用")
     if not cert.is_file():
-        add(f"证书文件不在：{cert}", "自签证书由网页进程启动时生成，起来后再体检；自己的证书检查路径")
+        add(f"证书文件不在：{cert}", "自签证书由网页进程启动时生成，起来后再诊断一次；自己的证书检查路径")
     else:
         info["fingerprint"] = info["fingerprint"] or fingerprint_of(cert)
         facts = cert_facts(cert)

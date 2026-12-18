@@ -227,14 +227,14 @@ class ExtensionMetadataAndProviderSynthesisTest(unittest.TestCase):
                 view = about_panel.facts(self.root / "state", {}, None)
             self.assertEqual(view["extensions"], ["demo_about_user"])
 
-            # CLI list includes internal base and labels it [底座].
+            # CLI list includes internal base and labels it [系统自带].
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 rc = service_plugins.main(["list"])
             self.assertEqual(rc, 0)
             list_out = buf.getvalue()
             self.assertIn("demo_about_base", list_out)
-            self.assertIn("[底座]", list_out)
+            self.assertIn("[系统自带]", list_out)
             self.assertIn("demo_about_user", list_out)
 
             # CLI status shows "随系统版本" (never "vbundled") and keeps internal base inspectable.
@@ -245,7 +245,7 @@ class ExtensionMetadataAndProviderSynthesisTest(unittest.TestCase):
             status_out = buf.getvalue()
             self.assertIn("随系统版本", status_out)
             self.assertNotIn("vbundled", status_out)
-            self.assertIn("[底座]", status_out)
+            self.assertIn("[系统自带]", status_out)
 
     def test_environment_adapter_visible_readonly_in_catalog_about_and_cli(self):
         self._register_pkg(

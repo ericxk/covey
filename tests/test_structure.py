@@ -2168,8 +2168,8 @@ class AppLayersTest(unittest.TestCase):
         for name in APP_LAYERS:
             self.assertEqual(read(app / name / "__init__.py"), "", f"app/{name}/__init__.py 要是空的（硬约束）")
         root = {path.stem for path in app.glob("*.py")} - {"__init__"}
-        self.assertEqual(sorted(root - APP_ROOT), [], "新模块放进它所属的 app/ 子包；app/ 根只放到处用到的底座和组合根")
-        self.assertEqual(sorted(APP_ROOT - root), [], "这些底座已不在 app/ 根：从 APP_ROOT 去掉")
+        self.assertEqual(sorted(root - APP_ROOT), [], "新模块放进它所属的 app/ 子包；app/ 根只放到处用到的公共模块和组合根")
+        self.assertEqual(sorted(APP_ROOT - root), [], "这些公共模块已不在 app/ 根：从 APP_ROOT 去掉")
 
     def test_no_new_import_reaches_up_the_layers(self):
         import json

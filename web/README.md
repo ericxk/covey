@@ -73,7 +73,7 @@ node scripts/gen-look.mjs --check   # look.gen.ts、look.gen.css、cv/tokens.css
   - `test:schedules`：「周期任务」页的规则写法、下一次时刻（UTC+8）、表单和“交给谁”的选项、发件 schedule_save 和 schedule_remove 的校验
   - `test:boardrail`：看板右栏的最近交付、机器、额度、用量每块写什么
   - `test:theme`：深色、浅色切换图标放在哪、怎么叫，电脑端设置页不再有「外观」一块（手机端设置首页底部保留深浅色切换）
-  - `test:session`：管家和负责人的会话体检，圆环画多少、什么颜色、点开每行写什么，和服务端的校验
+  - `test:session`：管家和负责人的会话状态，圆环画多少、什么颜色、点开每行写什么，和服务端的校验
   - `test:unread`：大厅的未读位置、分界线和浮动按钮两段
   - `test:railtabs`：话题页右栏的进度、交付物、改动页签和页头主按钮
   - `test:snapcache`：首屏本地快照的键、上限、缩档、过期、身份和清除

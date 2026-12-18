@@ -499,7 +499,7 @@ class BriefingTest(Case):
         self.assertEqual(out["today_features"], [])
         self.assertEqual([row["key"] for row in out["attention_candidates"]],
                          ["attn-ask-other", "attn-followup-fast", "attn-steer-spike"])
-        self.assertIn("冷却账本读不出，今天的提案都留在候选里，没放上日报", out["attention"]["notes"])
+        self.assertIn("冷却记录读不出，今天的提案都留在候选里，没放上日报", out["attention"]["notes"])
 
     def test_nothing_to_propose_leaves_the_features_to_the_drafting_step(self):
         self.report["attention"] = part()

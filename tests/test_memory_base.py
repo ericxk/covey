@@ -1,4 +1,4 @@
-"""专项记忆的底座 (docs/projects.md 专项记忆与资料库; core/project_memory.py, core/memory.py, app/project/project_context.py,
+"""专项记忆的公共模块 (docs/projects.md 专项记忆与资料库; core/project_memory.py, core/memory.py, app/project/project_context.py,
 app/project/project_lead.py, app/web/web_collect.py): three faults it once had and must not have again, and the file older releases read.
 
 - An answered question card was one line, each question cut to 70 characters and each answer to 50, the whole cut to 200: the

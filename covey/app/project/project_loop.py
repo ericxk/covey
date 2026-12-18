@@ -1041,9 +1041,9 @@ def pause_words(record, reason, now, idle=0) -> str:
         if reason == "wake_idle" or (reason == "wakes" and (
                 wakes["idle"] >= projects.IDLE_WAKES or within(wakes["idle_recent"], now) >= projects.IDLE_WAKES_HOUR)):
             if wakes["idle"] >= projects.IDLE_WAKES:
-                return f"负责人连续 {wakes['idle']} 轮唤醒都在空转，没派活、没更新进度，也没有话题在推进"
+                return f"负责人连续 {wakes['idle']} 轮唤醒都没有进展：没派活、没更新进度，也没有话题在推进"
             idle_hour = within(wakes["idle_recent"], now)
-            return f"负责人最近 1 小时里有 {idle_hour} 轮唤醒都在空转，没有实质推进"
+            return f"负责人最近 1 小时里有 {idle_hour} 轮唤醒都没有进展"
         if reason == "wake_loop" or (reason == "wakes" and within(wakes["recent"], now, projects.LOOP_WINDOW) >= projects.LOOP_WAKES):
             burst = within(wakes["recent"], now, projects.LOOP_WINDOW)
             return f"负责人最近 {projects.LOOP_WINDOW // 60} 分钟里连续被唤醒 {burst} 轮，疑似陷入死循环"

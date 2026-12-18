@@ -55,7 +55,7 @@ def _pick_member_ask(cp: dict) -> tuple[dict | None, bool]:
 
 def _build_receipt_text(label: str, ask: dict, words: str, *, full_file: str, back: bool, items: list) -> str:
     said = butler_asks.summarize_words(words, butler_asks.WORDS_CHARS)
-    parts = [f"{label} 收到用户在场协作请求，请你直接承接：{ask['ask']}"]
+    parts = [f"{label} 收到用户在场协作请求，请你直接接手：{ask['ask']}"]
     if said:
         parts.append(f"用户原话：{said}")
     if ask.get("why"):

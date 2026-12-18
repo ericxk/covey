@@ -2,7 +2,7 @@
 absolute similarity and the ranking, the new store's short codes, and the prompt's hooks that change nothing until a
 package fills them (a turn's rules and message as before; a resumed session's turn records the memory it carries).
 
-The web's data contract both sides copy by hand (T1161, docs/web.md 数据契约): the outbox's kinds, the sync items' types,
+The web's data contract both sides copy by hand (T1161, docs/web.md 数据约定): the outbox's kinds, the sync items' types,
 the settings' ``what``, memory_edit's actions and the limits written twice (core/web_sync.py, app/web_*.py and core/* on
 Covey's side; web/shared/ and web/server/ on the page's), each a list or a number on both sides with the differences
 that are meant named below; and the self-hosted page's tables (web/server/selfhost/schema.ts) against the one-command

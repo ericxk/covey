@@ -22,7 +22,7 @@ through core/home_files.py save (the hash checked, the old text kept), and voids
 write as the owner's (``kept``: app/web/web_memory.py writes it, past that one gate alone, ``owner_override``); 不要 leaves
 everything as it is. ``undecide_env`` puts AGENTS.md back for 撤销.
 
-A fifth is 记忆自己长's weekly 体检 (T1039, type archive, app/memory/memory_weekly.py check): entries in use the small model read as
+A fifth is 记忆自己长's weekly 检查 (T1039, type archive, app/memory/memory_weekly.py check): entries in use the small model read as
 said twice, out of date, at odds with a newer one or in AGENTS.md already, or rules the code found no turn used for a month
 (memory_weekly.py unused) (``items``; the line kept by one of a line said twice or at odds in ``keep``, never a
 summary kept for a line the owner said; its reason alone in ``why``). 采纳 puts those still in use away

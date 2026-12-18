@@ -28,11 +28,11 @@ bin/  →  app/  →  feishu/ · cards/ · backends/<名字>/  →  core/
 
 | 包 | 职责 | 不许做 |
 | --- | --- | --- |
-| `core/` | 和飞书无关的数据、契约和纯函数：记录、状态机、锁、调度、路径、进程、`runs/` 协议、Harness 契约 | 导入 `app/`（函数内也不） |
+| `core/` | 和飞书无关的数据、约定和纯函数：记录、状态机、锁、调度、路径、进程、`runs/` 协议、Harness 接口约定 | 导入 `app/`（函数内也不） |
 | `feishu/` | 飞书接口：出站 `Messenger`、幂等写与回执、SDK、CardKit、媒体、事件消费者 | 渲染卡片、改任务状态 |
 | `cards/` | 只渲染：数据进、卡片 JSON 出；骨架和元素预算在 `elements.py`，保持首次发送时的键顺序 | 写状态、调飞书、处理点击 |
 | `backends/<名字>/` | 一个后端一个目录（`codex`、`claude`、`dsh`、`agy`；[扩展](#扩展)带来的后端在扩展自己的目录里）；`gateway/` 是模型网关的连接、模型目录和中继，可被别的后端导入 | 导入 `app/`、`feishu/`、`cards/` 或别的后端 |
-| `app/` | 组合根、各 Harness 的 `BridgeApp` 和组件、任务进程两端、worker、卡片控制器。按功能分成 13 个子包，从上到下 `web` > `clicks` > `steer` > `turns` > `collab` > `launch` > `panels` > `proxy` > `project` > `butler` > `memory` > `questions` > `nodes`，下层不导入上层（模块顶层的导入，`tests/test_structure.py` 的 `AppLayersTest`，现有的往上导入列在 `tests/golden/app_layers.json`，只减不增）；到处用到的底座和组合根（`unified.py`、`app.py`，不参与层序）留在 `app/` 根，新模块放进所属的子包；搬家用 `scripts/move_modules.py`，旧导入路径的过渡别名在 `app/old_paths.py`（[搬模块进子包](testing.md#搬模块进子包)） | 写卡片 JSON 字面量 |
+| `app/` | 组合根、各 Harness 的 `BridgeApp` 和组件、任务进程两端、worker、卡片控制器。按功能分成 13 个子包，从上到下 `web` > `clicks` > `steer` > `turns` > `collab` > `launch` > `panels` > `proxy` > `project` > `butler` > `memory` > `questions` > `nodes`，下层不导入上层（模块顶层的导入，`tests/test_structure.py` 的 `AppLayersTest`，现有的往上导入列在 `tests/golden/app_layers.json`，只减不增）；到处用到的公共模块和组合根（`unified.py`、`app.py`，不参与层序）留在 `app/` 根，新模块放进所属的子包；搬家用 `scripts/move_modules.py`，旧导入路径的过渡别名在 `app/old_paths.py`（[搬模块进子包](testing.md#搬模块进子包)） | 写卡片 JSON 字面量 |
 | `service/` | Manager、看门狗、doctor、安装 | 导入 `app/`、`cards/` |
 | `state/` | [状态服务](state-service.md)：独占网络盘上 SQLite 的常驻进程、它的协议、客户端和 `covey state` 命令；它的进程只跑某个 release 的 `covey/state/`，客户端在任何版本的进程里跑（扩展的隔离解释器也算） | 导入标准库和 `covey/state/` 以外的任何东西、读环境变量（要用的作为参数传进来）；`__init__.py` 写东西 |
 
@@ -65,7 +65,7 @@ bin/  →  app/  →  feishu/ · cards/ · backends/<名字>/  →  core/
 - **卡片渲染**：骨架、按钮、折叠面板和元素预算（`CARD_NODES`、`CARD_BYTES`）在 `cards/elements.py`，菜单面板、启动卡、回执、目录浏览共用它的面板样式；CardKit 写的 JSON 在 `cards/cardkit_actions.py`；表单卡的发布与整卡替换在 `app/form_cards.py`。
 - **执行过程**：数据 `core/trace.py`（`ToolTrace`），落盘 `core/trace_store.py`，面板数据 `cards/trace_view.py`，画面板 `cards/trace_updates.py`，卡上数字 `cards/facts.py`。状态行：`core/longtask.py` 的 `TaskMonitor` 收集事实，`core/status_line.py` 的 `status_text` 出文字；状态词在 `core/turn_words.py`。各后端的事件适配器共用 `core/steps.py`。
 - **启动卡与换配置**：`app/launch/launch.py`、`app/launch/launch_submit.py`（提交、worktree 启动）、`app/launch_models.py`（`CATALOG_FILTERS`）、`app/launch/preselection.py`（纯函数预选）、`app/launch/model_usage.py`、`app/launch/model_picker.py`、`app/launch/directory_picker.py`；换配置 `app/launch/harness_switch.py`，改绑定 `app/binding.py`，交接 `app/launch/switch_handoff.py`。
-- **设备通道**：底座和护栏 `core/device_access.py`，命令行 `core/device_cli.py`（`bin/covey_device.py`），只读轮的设备工具 `core/device_tools.py`（在 `backends/codex/workspace_reader.py` 里：Codex 的工作区服务，Antigravity 和 Claude Code 不带 `--root` 的同一个服务），一轮的起止 `app/turns/repos_turn.py` 的 `start_devices`、`settle_devices`（`app/turns/runs.py`、`app/turns/worker.py` 调它们），话题记录的 `devices` `core/topics.py` 的 `update_devices`，设备端的标记和收割 `core/device_shim.py` 的 `exec`、`reap`，连不上时的登记 `core/device_reap.py`。见[设备通道](#设备通道)。
+- **设备通道**：唯一入口和护栏 `core/device_access.py`，命令行 `core/device_cli.py`（`bin/covey_device.py`），只读轮的设备工具 `core/device_tools.py`（在 `backends/codex/workspace_reader.py` 里：Codex 的工作区服务，Antigravity 和 Claude Code 不带 `--root` 的同一个服务），一轮的起止 `app/turns/repos_turn.py` 的 `start_devices`、`settle_devices`（`app/turns/runs.py`、`app/turns/worker.py` 调它们），话题记录的 `devices` `core/topics.py` 的 `update_devices`，设备端的标记和收割 `core/device_shim.py` 的 `exec`、`reap`，连不上时的登记 `core/device_reap.py`。见[设备通道](#设备通道)。
 - **任务进程两端**：起进程 `app/turns/runner_spawn.py`，收发 `app/runner_ipc.py`（`RemoteControl`、`RunnerLink`），认领和收尾 `app/turns/detached.py`；文件名和收发原语 `core/run_dir.py`；退出前等的后台线程 `core/background.py`。
 - **投递**：结算 `app/turns/turn_settle.py`，发送 `app/turns/turn_delivery.py` 的 `TurnDelivery`（`app/turns/worker.py` 调它）和 `app/turns/answer_delivery.py`，答案卡 `cards/answer_card.py`、`app/turns/answer_cards.py`，重投 `app/turns/redelivery.py`、`app/turns/outbox.py`，恢复 `core/recovery.py`、`app/turns/recovery_cards.py`。
 - **看板**：`app/panels/pins.py`、`app/panels/status_cards.py`、`core/board_read.py`、`app/panels/overview.py`、`app/panels/topic_seen.py`。管家和回带见[管家](butler.md)，代答见[代答](proxy.md)。
@@ -120,7 +120,7 @@ feishu/events.py consume：每个订阅一个 lark-cli 消费者，逐行交给�
 
 其余一律留给官方机器人：和机器人的私聊、个人群和群里的普通对话、引用卡片的回复、话题串里的普通回复、网页发的话（`web-…`，不是飞书的消息）、@ 机器人的。斜杠停止词在官方有东西可停时也留给官方：它回在或引用官方话题的消息，或者顶层发时这个会话里有管家的任务在跑；插件那份副本找不到官方的任务，只会回一句没有在做的事。`/agent` 一律让给插件，同一个请求不会跑两遍（`app/clicks/card_routing.py` 的 `_feishu_yields`）。
 
-插件以用户身份发的回复最后一行都是 `— 🤖 Covey` 尾标（`app/channels/text_router.py` 的 `format_agent_reply`），飞书也把它当用户的消息推给官方机器人：官方收到用户本人的飞书消息、最后一行正好是这个尾标、又不以 `/agent` 开头时，当作回声丢掉，记一行日志，入站台账去向记“没有处理”（原因 `plugin_echo`），不交给管家，免得管家拿 Covey 自己的回答再跑一轮（`_route_claimed_event`）。粘了一段回复又接着写的、引用回复的、网页发的话都照常处理。
+插件以用户身份发的回复最后一行都是 `— 🤖 Covey` 尾标（`app/channels/text_router.py` 的 `format_agent_reply`），飞书也把它当用户的消息推给官方机器人：官方收到用户本人的飞书消息、最后一行正好是这个尾标、又不以 `/agent` 开头时，当作回声丢掉，记一行日志，收消息记录的去向记“没有处理”（原因 `plugin_echo`），不交给管家，免得管家拿 Covey 自己的回答再跑一轮（`_route_claimed_event`）。粘了一段回复又接着写的、引用回复的、网页发的话都照常处理。
 
 插件算连上只看它自己报的 `channel.status`，而且要是这次启动的进程报的：进程在跑不算（可能没登录、没开接管 `/agent` 的模式）；核心记下每个插件最近一次报告，适配器因启用、升级、回滚重挂时回放，回放不覆盖插件随后发的新报告（`app/unified.py`）。
 
@@ -207,7 +207,7 @@ continued、done、failed、cancelled、interrupted：终态
 - `SIGTERM` 是中断，不是停止（`app/turns/runner.py` 的 `interrupt`）：没做完的一轮不结算（`leave_interrupted`），记录留在 `running`，退出后由 Bridge 标 `interrupted`；已做完的结果照常投递。
 - 同一个任务同时只有一个任务进程在跑（运行锁）：任务进程读到交接后、写任何东西之前对 `runner.lock` 加排他锁（`hold_run_lock`），一直持到退出，进程不管怎么结束，锁都由系统放掉。`RUN_LOCK_WAIT`（3 秒）内拿不到，说明这个任务已有一个任务进程在跑：它在 `runner.log` 记一行 `task runner job=#N pid=… ran nothing: another task runner holds its run directory` 就退出，不写 `runner.json`、`wake.json`、`done.json`、`exit.json`，不碰记录和卡。Bridge 看锁（`run_lock_held`）只试着加一下共享锁、马上放开，不在运行目录建锁文件（设了 `COVEY_LOCK_ROOT` 时在那个目录里建空的锁文件）；任务进程加锁时会重试，不会因为碰上 Bridge 这一看就放弃。锁文件建不出来或文件系统不支持加锁时，任务进程记一行 `runs without a run lock` 照旧跑，只靠 Bridge 的判断（和没有运行锁之前一样）。同一进程问自己持有的锁不再打开文件：NFS 上锁属于进程，关掉同一文件的另一个描述符会把锁一起放掉。旧 release 的任务进程不加这把锁，对它们只有 `runner.json`、`wake.json` 两个文件说了算。
 - 没起来：`watch_until_exit` 看到任务进程没了，`relaunch_unstarted` 先再问一次它在不在，等 `RELAUNCH_DELAY`（2 秒）后在任务的锁里再问一遍，并重读记录：仍是 `queued`、目录里没有 `exit.json` 和 `done.json`、也没有这个任务的保存结果索引（`core/saved_results.py` 的 `run_began`）、收件箱是空的，才再起一次（每个任务一次，`runner_relaunched`），新进程的卡片 sequence 接着重读到的记录。结果分三种：还活着（`ALIVE`，日志 `task runner of job #N still alive: watched again`，回去接着看，不进 `finish_detached`）、再起了一个（`RELAUNCHED`）、都不是（`ENDED`，`finish_detached` 收尾）。不再起的（记录已不是 `queued`、已经再起过、收件箱里有东西）收尾前隔 `GONE_AGAIN`（0.5 秒）再看一次（`_gone`），`release_done` 等上传完的那条线程也一样：一次看的几回读都失败，不能把活着的任务进程的任务标成中断。`start_runner` 抛错时 `not_started` 把记录写成 `failed`（`runner_start_failed`）并出恢复卡。`start_runner` 清目录前先看里面有没有活着的任务进程（`runner_here`），有就什么都不动、抛 `RunnerAlive`：再起时当作还活着，第一次交接时当作认领到的接着看，不碰它的记录。目录里没有 `handoff.json` 的活进程不算：那是还在等自己那份交接的预先拉起的进程（它的 Bridge 写完 `runner.json` 没来得及写交接就停了），什么都不跑，30 秒后自己退出，也不接不写着它的交接。
-- `done.json`：Bridge 见到它（`job_done`）先交还调度槽位，同话题的下一条照常进行；点击仍转给活着的任务进程；outbox 和自动重试等它退出。写它之前任务进程只等卡片更新类的后台线程，产物上传、实查和 `relay-merge` 线程（等合并的“完成”回带、被停下那一轮的回带）都在它之后等（`app/turns/runner.py` 的 `_wait_background`）；每条线程各等到自己的时限（从这次等待开始算），时限短的先等，时限长的不会把短的挤成零等待。被停下那一轮的回带在线程里发时，运行目录里有 `stop-relay.json`，任务进程退出后还在的由 Bridge 补发或收尾（[docs/butler.md](butler.md) 的“停下的那一轮，话题先放开再回带”）。开着[本机实时通道](runtime-locks.md#本机实时通道)时，任务进程写完 `done.json`、`exit.json` 和 `requests/` 里的请求后各发一个信号叫醒 `watch_until_exit`，不等那 0.5 秒；`runs/` 里的文件和内容不变，信号丢了照旧轮询。
+- `done.json`：Bridge 见到它（`job_done`）先交还调度名额，同话题的下一条照常进行；点击仍转给活着的任务进程；outbox 和自动重试等它退出。写它之前任务进程只等卡片更新类的后台线程，产物上传、实查和 `relay-merge` 线程（等合并的“完成”回带、被停下那一轮的回带）都在它之后等（`app/turns/runner.py` 的 `_wait_background`）；每条线程各等到自己的时限（从这次等待开始算），时限短的先等，时限长的不会把短的挤成零等待。被停下那一轮的回带在线程里发时，运行目录里有 `stop-relay.json`，任务进程退出后还在的由 Bridge 补发或收尾（[docs/butler.md](butler.md) 的“停下的那一轮，话题先放开再回带”）。开着[本机实时通道](runtime-locks.md#本机实时通道)时，任务进程写完 `done.json`、`exit.json` 和 `requests/` 里的请求后各发一个信号叫醒 `watch_until_exit`，不等那 0.5 秒；`runs/` 里的文件和内容不变，信号丢了照旧轮询。
 - 遗留进程：任务进程把 `COVEY_TASK_DIR` 设为运行目录，每条命令都继承。后端返回后 `app/turns/leftovers.py` 用 `core/task_processes.py` 找出带标记、已脱离任务进程的存活进程：搜索工具（`SEARCH_TOOLS`）先 SIGTERM 再 SIGKILL，其余只在执行过程里列出。内存看门狗也读这个标记，把告警发到任务所在的话题。
 - `runner_alive` 要求 pid 的启动时间、boot ID 和记录一致且 cmdline 含运行目录。读 `runner.json` 失败（`OSError`，或 JSON 不完整）而目录还在时，隔 10、40 毫秒再读（`read_steady`，`READ_PAUSES`），目录不在不等；认领时读 `handoff.json`、任务进程读交接、`end_stranded` 也这样读。决定再起一个或收尾的地方（`watch_until_exit`、`relaunch_unstarted`、`start_runner`、`prestart_runner`），以及重启认领（`adopt_runners`）和 Bridge 正看着的任务的点击转发（`runner_for`）用 `runner_here`：`runner.json` 说不活时，再看 `wake.json` 写的进程，最后看运行锁有没有人持着。前两个都是读 NAS 上的文件，ByteFuse 上读一次可能失败；锁不靠读文件，所以几次读都失败时 Bridge 也不会把还在跑的任务进程当成没了，清它的目录再起一个（两个任务进程写同一张卡，卡片更新会被飞书以 300315 Duplicate ID 反复拒绝）。
 - 到点回来看（默认开，`COVEY_REVISIT=0` 关，`app/panels/revisits.py`）：一轮结束后 Bridge 读它检查点的 `revisit`（几分钟后、看什么），写 `revisits/<话题>.json`；`revisits` 线程每 30 秒看一遍，到点且话题没有在跑、排队或等回答的任务（统一由 `core/waiting.py` 的 `waiting_on` 判定）时，先在锁内记 `fired` 和这一轮的消息 ID（`revisit-…`），再在锁外按轮次来源 `bridge_wake`（`core/turn_source.py`：`asserted_by="bridge"`、`level="agent"`）把它当话题里的一条消息入队；记了没入队的 120 秒后重排，Bridge 停着时结束的那一轮由线程补结算。检查点写 `"unchanged": true` 又约了下一次的那一轮，任务进程里 `TurnDelivery` 不发（`revisits.silent`，同专项叫醒的 `silent`，保存的回复算已投递，也不回带）。没有变化以外的结果、最后一次和第 168 次（`core/revisits.py` 的 `MAX_ROUND`；第 168 次的叫醒消息带 `LAST`，告诉它之后不再叫醒）照常投递。回看要等一轮结束才记下，所以一轮在检查点写了 `revisit` 却接着跑的是白占名额：任务进程里任务监视器（`core/longtask.py` 的 `watch`，`app/turns/worker.py` 交给它）每 30 秒读一次检查点，`revisit` 出现后这一轮又跑满 10 分钟（`LINGER`）就往这一轮递一次 Bridge 自己的话（`app/panels/revisits.py` 的 `Linger`，`deliver_steer` 的 `internal`，同管家的工具提醒），请它交代现状后结束这一轮，执行过程里记一行“机器人”；每轮最多一次、从不停任务；只在这一轮的回看会被记下（开关开着、`may_revisit`、交付归自己）且 Harness 能在跑的轮里收话（`steering`）时才看。
@@ -340,7 +340,7 @@ CardKit 只接受比同一张卡已有写入（含结果不确定的）都大的
 
 ### 一次运行
 
-- 契约在 `core/harness.py`：`backend.run(RunRequest) -> RunResult`；`session_id` 为空即新会话；`BridgeContext` 由 `core/jobs.py` 的 `context_for_job` 按任务快照生成。回调只从请求读：`request.observers`、`request.publish`、`request.emit`、`request.check_cancelled()`。
+- 接口约定在 `core/harness.py`：`backend.run(RunRequest) -> RunResult`；`session_id` 为空即新会话；`BridgeContext` 由 `core/jobs.py` 的 `context_for_job` 按任务快照生成。回调只从请求读：`request.observers`、`request.publish`、`request.emit`、`request.check_cancelled()`。
 - `RunCallbacks.session(sid)` 一拿到原生会话 ID 就报告，共享层立即建会话保护；`verified_reply(None)` 作废候选并推进代际。
 - `RunHandle` 的写绝不自动重放：`steer` 抛 `SteerRefused`/`SteerNotReady` 是没发出，其他异常是可能已送达。暂停型后端用 `wait_for_answer` 中断回合。共享层还读 `supports_steer`、`awaiting_answer`、`control_lock`、`verify_question_request(proof)`。
 - `capabilities(ctx)` 的 `HarnessCapabilities` 是模式字段：
@@ -489,7 +489,7 @@ CardKit 只接受比同一张卡已有写入（含结果不确定的）都大的
 
 ### 续接轮的规则
 
-桥接规则（身份与约束、主目录段和常用路径、记忆的规矩、检查点契约和它的两条可选规则；管家和负责人连同自己的规则）放在每个核心 Harness 的系统级，续接轮的消息不再整份重发，会话压缩也压不掉（WAVE12 C9，用户定的；`app/memory/rules_sent.py`）。系统级的文本每轮相同（`Runs.bridge_rules(system=True)`）：工作区最近话题的要点和专项资料库索引会随别的话题变，放在新会话第一条消息的开头（`_background`），不进系统级。
+桥接规则（身份与约束、主目录段和常用路径、记忆的规矩、检查点约定和它的两条可选规则；管家和负责人连同自己的规则）放在每个核心 Harness 的系统级，续接轮的消息不再整份重发，会话压缩也压不掉（WAVE12 C9，用户定的；`app/memory/rules_sent.py`）。系统级的文本每轮相同（`Runs.bridge_rules(system=True)`）：工作区最近话题的要点和专项资料库索引会随别的话题变，放在新会话第一条消息的开头（`_background`），不进系统级。
 
 - **四家各自的通道**（`HarnessCapabilities.system_rules`：`compaction`、`start`、`turn`；按本地假模型服务抓到的请求实测）：
 
@@ -543,7 +543,7 @@ CardKit 只接受比同一张卡已有写入（含结果不确定的）都大的
 
 ## 事件、执行过程与卡片
 
-公开事件契约、执行过程与刷新、卡片控制器、动作表、客户端限制和添加一个卡片按钮，见[事件、执行过程与卡片](cards.md)。
+公开事件约定、执行过程与刷新、卡片控制器、动作表、客户端限制和添加一个卡片按钮，见[事件、执行过程与卡片](cards.md)。
 
 ## 补充投递
 
@@ -785,7 +785,7 @@ cancelled、superseded：终态
 
 **入口已下线、底层保留**：新话题不再开到设备上。旧版启动卡的「执行设备」行和网页开新话题的同名下拉都去掉了；旧卡上选了设备、旧卡或旧网页的工作区在设备上，`开始任务`、网页 `launch` 都拒绝（`core/devices.py` 的 `START_RETIRED`）；管家、负责人的 `topic_start`、`project_topic_start` 带 `别名:路径`（或写成这样的已存工作区）当场拒绝，提示从主目录开、用 `covey device`（`app/butler/butler_topics.py` 的 `device_refusal`）；换配置（飞书卡、网页）只让已经在设备上的旧话题换到设备的工作区，本机话题拒绝（`app/launch/harness_switch.py`、`app/web/web_switch.py` 的 `TO_DEVICE`）。已经在设备上的旧话题照旧续接：下面这一整节（`DeviceProcess`、设备端小程序的 `spawn`、`attach`、`reap`、离线收割）不动，它们也是[设备通道](#设备通道)的 `job` 用的。退场条件：连续 14 天没有旧目录（非主目录 `workdir`）的话题跑过一轮，再删只给旧话题用的分支和卡片 kind（只删不加）。配置、字段、浏览和自检的用法见[配置：多设备](configuration.md#多设备)，自检、排障和回滚见[运维](operations.md#设备自检)，Harness 在设备上的差别见[Harness 说明](harnesses.md#在设备上运行)。这里只写结构和不变量。
 
-**总形状**：设备上跑一个单文件小程序（`core/device_shim.py`，协议见上面的[设备端小程序](#设备端小程序)），它起并看守 Agent、把输出写进只追加的 journal；hub 经 ssh 的一条主连接（`core/device_transport.py`）和它说话。后端不知道自己在设备上：`core/process.py` 的 `spawn_process` 在上下文带 `device` 时返回 `core/device_link.py` 的 `DeviceProcess`（像 `Popen`：stdin、stdout、`poll`、`wait`、信号），Claude 的 `ClaudeProcess`、Codex 的 `AppServer` 和 Antigravity 走的 `stream_subprocess_lines`（带上下文）照常读写管道。链路后台线程按字节偏移 `attach`、丢已见的帧、断线退避重连，请求账本和偏移存在 `runs/<任务键>/device.json`，所以重连和 runner 重启都不重放已投递的帧。`别名:路径` 在 hub 上解码成一个永远不存在的占位目录加 `device`、`remote_workdir`（`bind_workdir`），没改到的代码路径因此明确失败，不会碰到本机目录。
+**总形状**：设备上跑一个单文件小程序（`core/device_shim.py`，协议见上面的[设备端小程序](#设备端小程序)），它起并看守 Agent、把输出写进只追加的 journal；hub 经 ssh 的一条主连接（`core/device_transport.py`）和它说话。后端不知道自己在设备上：`core/process.py` 的 `spawn_process` 在上下文带 `device` 时返回 `core/device_link.py` 的 `DeviceProcess`（像 `Popen`：stdin、stdout、`poll`、`wait`、信号），Claude 的 `ClaudeProcess`、Codex 的 `AppServer` 和 Antigravity 走的 `stream_subprocess_lines`（带上下文）照常读写管道。链路后台线程按字节偏移 `attach`、丢已见的帧、断线退避重连，请求记录和偏移存在 `runs/<任务键>/device.json`，所以重连和 runner 重启都不重放已投递的帧。`别名:路径` 在 hub 上解码成一个永远不存在的占位目录加 `device`、`remote_workdir`（`bind_workdir`），没改到的代码路径因此明确失败，不会碰到本机目录。
 
 **设备门**：一个设备话题的每一轮要依次过下面几道，哪一道不过都是当场拒绝并在卡上写原因，不排队、不改到本机跑。
 - **开关与名单**：`devices.enabled()` 和 `devices.json` 里有这个别名；开关关着时 `gpu1:/x` 只是一个普通（相对）路径，一切同旧。
@@ -830,7 +830,7 @@ cancelled、superseded：终态
 
 和上一节的「设备」不同：话题仍从主目录在 Bridge 这台机器上跑，Harness 也在这里，要用别的设备时从自己的 shell 调 `covey device`，命令到设备上跑、文件取回本机改。设备配置 `devices.json` 和设备端小程序都和多设备共用，用法见[配置 · 设备通道](configuration.md#设备通道)，三家的差别见 [Harness · 设备通道](harnesses.md#设备通道)。
 
-**一个底座**：`core/device_access.py` 的 `Channel` 是唯一的入口，护栏 G1–G8 只写在这里：
+**一个公共模块**：`core/device_access.py` 的 `Channel` 是唯一的入口，护栏 G1–G8 只写在这里：
 - **G1 名单**（`Channel.device`）：只认 `devices.json` 里带 `ssh` 的别名；这一轮聊天的设备空间要在设备的 `spaces` 里。空间由 Bridge 判（规则 11：谁被服务只经 `app/access.py`，这里用它的 `device_space`），一轮开始时写进运行目录的 `device-turn.json`；`covey device` 只拿它和 `spaces` 比，自己不比较 open_id 和聊天。没有这个文件的任务（旧 release 的任务进程）一律拒绝；不在任务里（没有 `COVEY_TASK_DIR`，终端里手动跑）按用户私聊。
 - **G2 只读设备**：`access` 不是 `write` 的设备只放行 `list`、`ls`、`stat`、`get` 和 `read_only_refusal` 放过的 argv（`READ_COMMANDS`，各自的参数限制，不经 shell）；`put`、`job`、`sh -c` 一律拒绝。
 - **G3 只读轮**：这一轮的 `TOOL_LIMIT`（`lead`、`read`、`consult`、`proxy`，`READ_LIMITS`；旧版本留下的 `look` 轮也算）在 `device-turn.json` 里，这样的轮次所有设备都按 G2 处理，`get` 只能写到本话题产物目录下。
@@ -905,7 +905,7 @@ Codex 话题把可写设备挂成 Codex 自己的执行环境（remote exec 按 
 
 目标：管家这一轮在做事时，用户的下一句不被挡在后面。做法是把管家变成一个**话题家族**：槽 0 是现在的管家话题（`butler_topic_id`），再加固定 4 个槽（`track_topic_id(chat, 1..4)`，同样是 32 位十六进制）；每个槽是一条“路”，路里的一轮是普通的管家任务。调度器不用改：`core/scheduler.py` 按 `(chat, topic)` 排队，不同槽并行、同槽先进先出。
 
-底座（`core/butler_tracks.py`、家族谓词、`family_live`）：
+公共模块（`core/butler_tracks.py`、家族谓词、`family_live`）：
 
 - **实现**（`core/butler_tracks.py`）：默认启用，同时在跑件数上限固定为 `DEFAULT_LIMIT`（3 件）。
 - **家族谓词**（`core/butler.py`）：`is_butler_topic` 开关开着时认槽 0 到 4（这些事的话题也是管家：工具只认管家任务、话题清单和看板排除、一轮的规则和卡片照管家），关着时只认槽 0，和原来一字不同；`is_butler_root` 只认槽 0。哪些调用点按家族、哪些只认根，改的时候看调用处的注释。`track_of(topic_id, chat)` 给槽号。
@@ -941,12 +941,12 @@ Codex 话题把可写设备挂成 Codex 自己的执行环境（remote exec 按 
 
 **记忆合并**（`core/track_ledger.py`、`app/butler/track_digest.py`）：路是槽 0 会话的分叉，它答了什么不在管家自己的会话里，所以交给管家的下一轮。
 
-- **账本**：槽 ≥1 的一轮结束、结果送达之后，`TurnDelivery.deliver` 末尾（`relay` 之后）调 `ledger` 回调（`track_digest.record`），写 `main-thread/tracks/<任务键>.json`：`key`、`chat_id`、`track`（槽号）、`owner_message`（用户消息号）、`request`（≤200 字）、`answer`（≤600 字，只取已送达、已授权的回复正文，没送达就是空）、`status`（`done`/`failed`/`cancelled`）、`ended_at`、`session_id`、`opened`（这一轮开的话题的 T 号）、`number`（这一轮的编号，旧记录没有，读作 0）、`digested_by`（读过它的管家那一轮的任务键，起初为空）。等回答（`waiting_user`）和中断的一轮不写，回答后的续接轮写；槽 0 的不写（答案已在它自己的会话里）。写失败只记日志。
+- **记录**：槽 ≥1 的一轮结束、结果送达之后，`TurnDelivery.deliver` 末尾（`relay` 之后）调 `ledger` 回调（`track_digest.record`），写 `main-thread/tracks/<任务键>.json`：`key`、`chat_id`、`track`（槽号）、`owner_message`（用户消息号）、`request`（≤200 字）、`answer`（≤600 字，只取已送达、已授权的回复正文，没送达就是空）、`status`（`done`/`failed`/`cancelled`）、`ended_at`、`session_id`、`opened`（这一轮开的话题的 T 号）、`number`（这一轮的编号，旧记录没有，读作 0）、`digested_by`（读过它的管家那一轮的任务键，起初为空）。等回答（`waiting_user`）和中断的一轮不写，回答后的续接轮写；槽 0 的不写（答案已在它自己的会话里）。写失败只记日志。
 - **交给管家**：槽 0 的一轮在快照之后加一块“[另外几件事这段时间答了什么]”：12 小时内、最多 8 条（更早的记一行“还有 N 条没列”），每条“完成时刻（失败、已停止注明）请求「…」→ 答案前 300 字 → T 号 · #编号”；块头告诉管家全文用 `topic_read`（topic 写“管家”、job 写编号：`app/butler/butler_tools.py` 的 `butler_records` 把家族各槽的任务按编号合在一起读，没给 job 时拒绝，负责人调用时拒绝）。块做好后用记录锁下的 compare-and-set 写 `digested_by=<这一轮的任务键>`；下一轮看到 `digested_by` 指向的那一轮没有正常结束（不在 `GOOD_ENDS` 里，同 `take_snapshot` 的 `settled`）时再给一次。
 - **交给新开的那件事**：新开的事的第一轮在“此刻另外几件事在做”后面加同一块，不标记已读（管家自己还没读到）；分叉的会话已读过的（`digested_by` 那一轮正常结束了）不重复；分叉不了、从新会话开始的（`track_start` 回退，没有 `track_fork`）连已读过的也给（`pending(everything=True)`），它的会话里没有。
-- **压缩**：摘要只在槽 0 做（槽 ≥1 不压缩）；`COMPACT_INSTRUCTIONS` 不变。这些事的内容只有被管家一轮读进之后才进它的记忆，压缩把它一并压进摘要；压缩后的那一轮照常拿到还没给过的账本条目（`tests/test_track_ledger.py`）。
-- **维护**：账本保留 7 天（`Temporary` 规则的 `main-thread/tracks`）；这些事用过的 Claude 会话文件按账本里的 `session_id`，那一轮结束满 3 天且 3 天没改没读的删（`TrackSessions`），只动 `CLAUDE_CONFIG_DIR`（默认 `~/.claude`）下的 `projects/*/<session_id>.jsonl`。
-- **开关**：`COVEY_BUTLER_TRACKS=0` 时不写账本、不加这一块。
+- **压缩**：摘要只在槽 0 做（槽 ≥1 不压缩）；`COMPACT_INSTRUCTIONS` 不变。这些事的内容只有被管家一轮读进之后才进它的记忆，压缩把它一并压进摘要；压缩后的那一轮照常拿到还没给过的记录条目（`tests/test_track_ledger.py`）。
+- **维护**：记录保留 7 天（`Temporary` 规则的 `main-thread/tracks`）；这些事用过的 Claude 会话文件按记录里的 `session_id`，那一轮结束满 3 天且 3 天没改没读的删（`TrackSessions`），只动 `CLAUDE_CONFIG_DIR`（默认 `~/.claude`）下的 `projects/*/<session_id>.jsonl`。
+- **开关**：`COVEY_BUTLER_TRACKS=0` 时不写记录、不加这一块。
 
 管家的 Harness 是设置里的 `harness`，只用 `bridge_tools` 为真的 Harness（Claude Code、本机上的 Codex、Antigravity 和 DeepSeek Harness，见 [butler.md 换 Harness](butler.md#换-harness)）。空时由 `app/butler_harness.py` 跟着启用了的选：Claude Code 能用就是它（`core/butler.py` 的 `HARNESS`，和以前一样），否则是启用了的、能接工具的第一个（先 Codex、再 Antigravity，`app/butler_harness.py` 的 `FALLBACKS`，然后按 `core/roster.py` 的顺序）；网页设置画的是这个（`drawn`），不写回文件。
 
@@ -958,7 +958,7 @@ Claude Code 没调通的新装由 `./install` 写成调通的 Codex 或 Antigrav
 
 ## 专项
 
-专项是管家交给一个隐藏的负责人话题、由它开话题并跟进、要分成几个话题跨几天做完的事（使用者怎么看见见 [projects.md](projects.md)）。底座、负责人的运行、专项卡、三个入口（派发卡转成专项、管家直接开、不要专项降级）、问题分流、续轮与护栏、整理专项、专项记忆与资料库都已落地，下面按块写。`COVEY_PROJECTS` 默认开；设成 `0` 时下面的谓词全为假、放置表和看板和没有专项时一样，也不建任何记录。
+专项是管家交给一个隐藏的负责人话题、由它开话题并跟进、要分成几个话题跨几天做完的事（使用者怎么看见见 [projects.md](projects.md)）。公共模块、负责人的运行、专项卡、三个入口（派发卡转成专项、管家直接开、不要专项降级）、问题分流、续轮与护栏、整理专项、专项记忆与资料库都已落地，下面按块写。`COVEY_PROJECTS` 默认开；设成 `0` 时下面的谓词全为假、放置表和看板和没有专项时一样，也不建任何记录。
 
 - **记录** `<state>/projects/<id>.json`（`core/projects.py`，只用标准库，MCP 服务会导入）：`id`（6 到 32 位 `0-9a-z`）、`chat_id`、`name`、`goal`、`state`、`lead_topic_id`、`threads`（专项的话题 id）、`origin`、`steps`（升级逐步记账，重做时跳过已做的）、`card`（专项卡的 `card_id`、`message_id`、`sequence`）、`created_at`、`updated_at`。给第 3 期留的（旧记录里的 `direction` 没人读也不画，新记录不再写）`leader`、`claims`、`agreements`、`place` 只写不读。读写在 `resource_lock("record", …)` 下，锁内不发网络请求（规则 1）。
 - **状态** 只按 `PROJECT_TRANSITIONS` 前进（规则 4）：`active` → `paused`、`done`、`cancelled`；`paused` → `active`、`done`、`cancelled`；`done` → `active`（只在用户又在专项里说话时，见下文“收尾与重开”）；`cancelled` 是终态。`update` 改状态前先查表，不合法抛 `ValueError`、什么都不写。
@@ -1025,14 +1025,14 @@ Claude Code 没调通的新装由 `./install` 写成调通的 Codex 或 Antigrav
     - 开协作时普通回执合批：最新一条到了 `COVEY_PROJECT_BATCH_SECONDS`（默认 20，`0` 不攒）秒没有新的才叫醒，最早一条最多等 4 倍（`ProjectLoop.look` 里的 `settling`）；`start`、用户在停住卡上的选择马上叫醒；扣住的问题、`collab_gap` 短合批（最新一条 5 秒没有新的再叫醒，最早一条最多 20 秒，协作关着也是），`collab_answered` 不叫醒、也不参与计时。
     - 开着话题优先（`COVEY_TOPIC_FIRST`）时叫醒再收窄（`rousing`、`gathering`）：`joined`、`left` 不叫醒；`owner_said` 只在别的成员话题有排队或在跑的任务时叫醒，负责人还有没答的 `project_ask` 卡时它和 `asked` 每张卡另叫醒一次（`rechecks`，核对后收掉过时的卡）；叫醒的回执全是正常做完的 `thread_end`、别的线还在跑时最多等 2 分钟，不要协作开关；失败、被停、停滞、扣住的问题、开工、用户的选择照旧马上叫醒（[专项 · 回看和叫醒](projects.md#回看和叫醒)）。
   - **回执谁写**：`thread_end`（专项的话题的一轮结束：任务号、状态、`turn_summary` 的摘要和全文路径）和 token 累加都由 **Bridge** 在任务进程退出后写（`butler_relay.after_runner` 的第一步调 `project_loop.after_runner`，所有任务结束的路径都经过它；规则 8 让任务进程只改本任务的卡和记录，写别的专项的收件箱和记录不算在内，所以放 Bridge 这边，旧任务进程也一样有回执）；`owner_said`（用户在专项的话题里直接说话）在 Bridge 收消息处（`app/app.py` `handle_event`）写；`stalled` 由循环写。`question` 由问题分流（`app/project/triage.py` 的 `sweep`）写，问题转给用户时由 `triage.escalate` 标成已处理（回执的 `done`，`project_lead.settle_receipt`：不再叫醒负责人，还没拿到它的负责人轮次也不再拿）。回执一律经 `add_receipt`。开着话题优先时，排了自动重试的失败不写 `thread_end`（记进专项记录的 `retry_held`，重试那一轮结束写它自己的；重试不会来了由 `ProjectLoop.held_ends` 补写），成员话题没变化的回看轮（`revisits.quiet_turn`）也不写。协作的咨询轮不写 `thread_end`、不进资料库；它的 token 由 `consult_tokens` 记进汇总方现在所在的专项，汇总方不在专项时记进被问的协助方所在的专项，按任务键只记一次（`token_jobs`）。
-  - **用户触发的轮**：负责人话题里 message id 不以 `lead-` 开头的轮（用户引用专项卡回复、网页上对负责人说、管家 `project_send` 转交、回答的续接）。它入队时（`submission.enqueue_chat_job` → `project_loop.owner_turn`）把 `wakes` 的连续计数、短时高频记录、空转与连续失败计数清零、清掉停滞标记，并把因护栏（`tokens`、`wake_idle`、`wake_loop`、`wake_failed`、旧 `wakes`、`stalled`）或用户点了停止专项而停住的专项恢复成 `active`；`tokens` 停住的从已用的数目重新开一份预算（`token_floor`），否则下一遍就又停了。用户在专项的话题里说话（`owner_said`）也清连续计数。
+  - **用户触发的轮**：负责人话题里 message id 不以 `lead-` 开头的轮（用户引用专项卡回复、网页上对负责人说、管家 `project_send` 转交、回答的续接）。它入队时（`submission.enqueue_chat_job` → `project_loop.owner_turn`）把 `wakes` 的连续计数、短时高频记录、没有进展的计数与连续失败计数清零、清掉停滞标记，并把因护栏（`tokens`、`wake_idle`、`wake_loop`、`wake_failed`、旧 `wakes`、`stalled`）或用户点了停止专项而停住的专项恢复成 `active`；`tokens` 停住的从已用的数目重新开一份预算（`token_floor`），否则下一遍就又停了。用户在专项的话题里说话（`owner_said`）也清连续计数。
   - **Bridge 自造的消息 id**：唤醒轮的 `lead-<pid>-<n>` 和管家转交用的别名 `project-lead-<id>`（`projects.own_message`）在飞书里没有：回复不引用它（`core/topics.py` 的 `context_for_topic` 把 `reply_to` 留空，答案是聊天区的新消息），答案顶上也不画“你问”块（`app/turns/answer_cards.py` 的 `asked`）。负责人哪一轮都不发任务卡（下一条）。管家 `project_send` 转来的那一轮消息 id 是 `main-<token>`，飞书里也没有：答案顶上的“你问”块（和头像行的点击）打开管家那一轮接的用户原话（`app/turns/answer_cards.py` 的 `owner_message` 按 token 读这次请求的记录 `main-thread/opened/<token>.json`，取管家任务的消息），读不到就只有字、没有链接。
   - **不出任务卡**（用户定的）：话题区里负责人的每一轮都是安静轮、都不发任务卡，不论谁触发（唤醒、用户引用专项卡或负责人的回答、网页、管家 `project_send` 转交、回答的续接、重新排队的补充、重试）：放置表 `area` × `lead` 的 `task_card` 是 NONE，`placement.quiet` 对这一格不看消息 id，`submission` 把卡压着（`card_deferred`），`Cards.reveal` 跑过 `CARD_AFTER` 也不发，`TaskControls.requeue` 对旧版本发过卡的轮也不再建卡（`placement.cardless`）。负责人在做什么看专项卡的“负责人”一行；停止专项按话题别名把停止转给没有卡的安静轮。私聊里能看到的只有答案（顶层新消息，说话人“专项「名」· 负责人”）、该报的汇报和没做完的轮的一句话（`app/butler/quiet_delivery.py`）；只有用户自己的飞书消息有表情。管家关着时（`topics` 布局）照旧。
   - **护栏**（全是机械检查）：专项 `paused` 且 `state_reason` 写 `tokens`、`wake_idle`、`wake_loop`、`wake_failed`、`stalled`（历史记录里的 `wakes` 仍兼容识别与恢复），之后不再唤醒，专项卡的“负责人”一行写“停住了 · 原因”（`projects.reason_words`）。`COVEY_PROJECT_ASK` 开着（默认）时还发一张停住卡问用户继续、收尾还是停（见[专项停住后问用户](projects.md#专项停住后问用户)）；`COVEY_PROJECT_STALL_SECONDS` 能调小停滞的时间。
     - token：负责人和各话题任务的合计（任务的输入含缓存加输出，子任务算在内）每个任务结束时累加进 `tokens_used`，每个任务只算一次（`token_jobs` 记键），专项卡上写“token N”；只在部署设了 `COVEY_PROJECT_BUDGET`（旧名 `COVEY_PROJECT_TOKENS`）时到了才停，默认没有上限（用户定的：不按 token 总量停整个专项，也不请停话题、不发停住卡）。
     - 唤醒：不对正常多线推进设每小时或每天的总轮数硬上限，只拦真正异常的三类情况并分别写入对应原因：
-      - 连续空转（`wake_idle`）：正常结束的叫醒轮（`after_runner`，和 token 一起只记一次，`idle_turn`）既没有 `acted` 行（开话题、加话、停话题、替答、转交、提问、收起提问、更新检查表/简报、更新目标/背景、维护专项记忆、调整风格）也没写笔记，且不是正常的看回执等待（`watchful_wait`：消费了非失败的外部进展回执，没有 `stalled`/`question`/协作缺口等待办催促，且仍有成员话题在跑、待重试、约了回看或等用户回答），记一次空转；无人介入连续 6 次空转，或最近一小时累计 12 次空转，停；有效动作或正常看回执等待都让连续空转归零。
-      - 连续失败（`wake_failed`）：叫醒轮以失败或非用户停止的异常状态结束（且没有待跑/已入队的自动重试接管）时累加连续失败计数，不计入空转；连续 6 次失败停；任一轮正常结束后归零。
+      - 连续几轮没有进展（`wake_idle`）：正常结束的叫醒轮（`after_runner`，和 token 一起只记一次，`idle_turn`）既没有 `acted` 行（开话题、加话、停话题、替答、转交、提问、收起提问、更新检查表/简报、更新目标/背景、维护专项记忆、调整风格）也没写笔记，且不是正常的看回执等待（`watchful_wait`：消费了非失败的外部进展回执，没有 `stalled`/`question`/协作缺口等待办催促，且仍有成员话题在跑、待重试、约了回看或等用户回答），记一次没有进展；无人介入连续 6 次没有进展，或最近一小时累计 12 次，停；有效动作或正常看回执等待都让这个计数归零。
+      - 连续失败（`wake_failed`）：叫醒轮以失败或非用户停止的异常状态结束（且没有待跑/已入队的自动重试接管）时累加连续失败计数，不算没有进展；连续 6 次失败停；任一轮正常结束后归零。
       - 短时异常高频（`wake_loop`）：最近 10 分钟（`LOOP_WINDOW`）内自动唤醒满 12 次（`LOOP_WAKES`）时熔断，防回执消费异常或高频来回死循环。
       - 用户自己的一轮、他在场的叫醒轮、他在成员话题里说话、停住卡上点继续都把上述各计数清零；他停掉的叫醒轮不算。旧记录没有 `idle`、`idle_recent`、`failed` 按 0 读。
     - 限流或后端起不来时不叫醒（`project_loop.limit_wait`，不停专项、不算唤醒次数）：
@@ -1062,11 +1062,11 @@ Claude Code 没调通的新装由 `./install` 写成调通的 Codex 或 Antigrav
 
 ## 多参与者协作（开发中，默认关）
 
-一件交付由几个参与者共同办成：用户点名几位，参与者带着各自的上下文往返，由一个汇总方交出一份带出处的结论，用户不用转述。本节是它的契约：参与者、交付和来源的语义，协作记录与状态机，执行闭环，轮次来源和各消费者的统一行为，能力与预检，两端，话题转交管家，开关、兼容与回退，示例消息流。已落地：兼容基线（`core/turn_source.py` 轮次来源、行为表、来源等级、开关 `COVEY_COLLAB`；`core/collab.py` 交付归属 `route`、两张状态表、限额、幂等键；出队处和任务进程开跑处的来源闸）和执行闭环（`core/collab_records.py` 协作记录，`app/collab/collab_flow.py` 发起、派发、落账、续接、到期、停止、对账和对外的操作，`app/collab/collab_checks.py` 预检，`app/collab/collab_channel.py` 咨询通道，硬只读 `CONSULT`）。两端也已落地：网页的协作条目和操作，飞书的协作卡（`cards/collab_card.py`、`app/collab/collab_cards.py`），见[两端](#两端)。负责人这一侧（目标检查表、收尾门禁、回执合批、咨询轮计预算、答题依据校验）也已落地，写在[专项](#专项)一节。
+一件交付由几个参与者共同办成：用户点名几位，参与者带着各自的上下文往返，由一个汇总方交出一份带出处的结论，用户不用转述。本节写它的约定：参与者、交付和来源的语义，协作记录与状态机，执行流程，轮次来源和各消费者的统一行为，能力与预检，两端，话题转交管家，开关、兼容与回退，示例消息流。已落地：兼容基线（`core/turn_source.py` 轮次来源、行为表、来源等级、开关 `COVEY_COLLAB`；`core/collab.py` 交付归属 `route`、两张状态表、限额、幂等键；出队处和任务进程开跑处的来源闸）和执行流程（`core/collab_records.py` 协作记录，`app/collab/collab_flow.py` 发起、派发、落账、续接、到期、停止、对账和对外的操作，`app/collab/collab_checks.py` 预检，`app/collab/collab_channel.py` 咨询通道，硬只读 `CONSULT`）。两端也已落地：网页的协作条目和操作，飞书的协作卡（`cards/collab_card.py`、`app/collab/collab_cards.py`），见[两端](#两端)。负责人这一侧（目标检查表、收尾检查、回执合批、咨询轮计预算、答题依据校验）也已落地，写在[专项](#专项)一节。
 
 ### 参与者、交付与来源
 
-- **参与者**：能被点名、带着自己的上下文回答的一方，身份就是稳定的话题 id（`core/collab.py` 的 `Participant`）：管家（槽 0 的 `butler_topic_id`，同时做几件事的其余几个槽不算）、负责人（`lead_topic_id`）、话题（普通话题、专项的话题）。角色从记录读（`core/butler.py`、`core/projects.py`、topic.json 的 `project.role`），不建名册；换模型、压缩、换原生会话，身份不变。话题本身就是参与者：被问时在从自己原会话分叉出来的临时只读会话里答（[咨询通道](#执行闭环)），原会话不动，答完它原来的目标、任务和最近交付都不变。首版只在用户的私聊里，代答话题和群里的话题不参与。
+- **参与者**：能被点名、带着自己的上下文回答的一方，身份就是稳定的话题 id（`core/collab.py` 的 `Participant`）：管家（槽 0 的 `butler_topic_id`，同时做几件事的其余几个槽不算）、负责人（`lead_topic_id`）、话题（普通话题、专项的话题）。角色从记录读（`core/butler.py`、`core/projects.py`、topic.json 的 `project.role`），不建名册；换模型、压缩、换原生会话，身份不变。话题本身就是参与者：被问时在从自己原会话分叉出来的临时只读会话里答（[咨询通道](#执行流程)），原会话不动，答完它原来的目标、任务和最近交付都不变。首版只在用户的私聊里，代答话题和群里的话题不参与。
 - **交回**：话题转给管家时要回结果（检查点 `ask_butler` 带 `"back": true`，[话题转交管家](#话题转交管家)），管家这一轮开的话题或交给的已有话题就是协助方，发起话题是汇总方。这种咨询的 `mode` 是 `topic`：协助方用它自己话题里的一轮答，不进咨询通道、不分叉，那一轮照常是它自己的交付（有任务卡、话题串、看板）；记录写 `hand_back`，协作 id 用 `collab_id(用户那句话, 汇总方, ["hand-back"])`，同一轮管家挂上的几个话题（最多 3 个）进同一条。
 - **交付与汇总方**：每次协作只有一个汇总方（`integrator`，记录里的一个参与者），对用户交那一份结论；其余是协助方（`helpers`）。汇总方是这一次协作上的责任，不是新角色：已有话题里请人帮忙，原话题就是汇总方。专项负责人对专项的目标负责，和某次协作的汇总方是两层，不各发一份相同的总结。
 - **来源**：谁说的（`asserted_by`）和谁写下的（`recorded_by`）是两个字段，不合成一个；取值 `owner`、`butler`、`lead`、`topic`、`bridge`（`core/turn_source.py` 的 `PARTIES`）。来源等级 `level` 只由 Bridge 按真实入口写（`provenance`）：用户说的、而且出处是 Bridge 自己收进来的（飞书消息或网页 `say` 的消息 id、问题卡的 token），才是 `owner`；其余都是 `agent`，模型写的“用户同意了”也是。模型的工具参数里没有 `level`，把 `asserted_by` 写成 `owner` 也换不来更高的等级。转述用户的话引用同一个出处，不另起一条，免得越转越像“大家都确认过”。
@@ -1076,7 +1076,7 @@ Claude Code 没调通的新装由 `./install` 写成调通的 Codex 或 Antigrav
 话题在跑一轮长任务时，用户在话题串里问一句“进度怎么样了”，原来要作为补充等这一轮自己读到、做完才答（Antigravity 要等当前一步做完，几十分钟常见）。开着协作（`COVEY_COLLAB=1`）且没设 `COVEY_QUICK_ASK=0` 时，这样的一句由 Bridge 起一次只读咨询先答（`app/steer/quick_ask.py`）：
 
 - **判定**（`core/quick_ask.py` 的 `status_query`，宁可漏判）：40 字以内、只有一个分句（句中没有标点和空格，句末的问号不算），带问进度、现状、结论的词，不带任何要它改做什么的词（改、加、删、停、继续、顺便、部署、能不能……，以及 `core/steer.py` 的 `URGENT`、`core/memory.py` 的 `CUES`），没有链接、路径、代码、别的话题的 T 号；拿不准一律不算，照旧作为补充交给在跑的任务。
-- **哪些消息**：用户私聊里、用户自己发在话题串里的（不是引用直达、没有附件）；话题是能被咨询的普通话题或专项的话题（`helper_refusal`：Harness 声明 `collab` 和 `read_only`，不是代答、不在设备上）；它有一轮在跑、已跑满 60 秒；同一个话题同时只有一次快查。都满足才在答题截取之后、写话题记录和排队之前截下（`app/app.py` 的 `handle_event`，判定只看用户自己写的那句，不含话题起始消息的背景），收消息账本记去向 `quick_ask`，用户那句话上加 OnIt。
+- **哪些消息**：用户私聊里、用户自己发在话题串里的（不是引用直达、没有附件）；话题是能被咨询的普通话题或专项的话题（`helper_refusal`：Harness 声明 `collab` 和 `read_only`，不是代答、不在设备上）；它有一轮在跑、已跑满 60 秒；同一个话题同时只有一次快查。都满足才在答题截取之后、写话题记录和排队之前截下（`app/app.py` 的 `handle_event`，判定只看用户自己写的那句，不含话题起始消息的背景），收消息记录记去向 `quick_ask`，用户那句话上加 OnIt。
 - **怎么答**：一轮协作咨询（轮次来源 `collab_ask`，硬只读、没有检查点），在它自己的咨询通道里跑（`quick-<id>` 当协作 id，没有协作记录、不发协作卡、不排续接），和话题在跑的那一轮并行；消息里是用户的问题和 Bridge 读到的在跑任务的实时进展（`app/turns/stuck_check.py` 的 `facts`：阶段、最近动静、最近几步），因为分叉只到这一轮开始之前。话题本身的记录、会话、在跑的一轮都不变。
 - **答完**：协作的收尾（`Collaboration._after_runner`）把它交给快查（`QuickAsk.settle`），只用已授权的回复（规则 5），先在记录里写答过了、再在话题串里发“只读快查”卡（规则 1，没发出去不重发）：答复、一行“这是只读快查：没有打断在跑的 #N，你这句话也没有交给它”和「交给它补充」，用户那句话上加 DONE；卡没发出去时不重发，改把用户那句话照原样交给话题（见下一条），不让它丢。没答上（这一轮失败、10 分钟没跑起来、30 分钟没答完，协作线程每次巡检时看；迟到的答复不再用）：马上把用户那句话照原样交给话题，卡上写没查到和交给了哪里。
 - **交给它补充**：只认用户、点一次；Bridge 把用户那句话照原样再走一遍消息入口（`handle_event(..., again=True)`：它到达时已经过了答题截取和快查，这次两样都跳过）：在跑就作为补充交给它，没在跑就排成下一轮；卡上改成交给了哪里。
@@ -1105,7 +1105,7 @@ Claude Code 没调通的新装由 `./install` 写成调通的 Codex 或 Antigrav
   - 重启：按记录对账，记了 `taken` 而任务已结束的按任务终态补；不重跑模型来补投递，重投只发保存的答复（规则 5）。
 - **投递边界**：咨询轮的答复只回到协作记录和汇总方：不发到私聊顶层、不占接收方答案卡的结论位置、不算接收方“有结果”、不改它的话题要点和完成标准、不进专项回执的“做完了”；接收方的话题串里只多一条“已协助 T3”的回执。汇总方的续接轮是汇总方自己的交付，照它的放置表发。
 
-### 执行闭环
+### 执行流程
 
 `app/collab/collab_flow.py`（`COVEY_COLLAB=1`；关着时不起线程、不加规则行、不读不写任何协作记录）：
 
@@ -1114,7 +1114,7 @@ Claude Code 没调通的新装由 `./install` 写成调通的 Codex 或 Antigrav
   - 操作：`Collaboration.start(ctx, chat, root=, integrator=, asks=, owner_named=, asserted_by=)`、`clarify(ctx, collab_id, helper, question)`、`stop(ctx, collab_id, by=)`、`view`、`of_chat`，给网页和飞书卡片直接调用；交付归属照 `collab.route` 先定好再调。
   - 根请求是用户那句话的消息 id，`collab_id(根请求, 汇总方, 协助方)` 再提交一次找到的是原来那条。汇总方的话题串里多一行“🤝 协作 xxxx：已请 T5 协助；T7 未接手（原因）”。
 - **预检**（`app/collab/collab_checks.py`）：发起时（`admission`）只在用户私聊（规则 11 的 `agent_chat`，群和代答都不行）、开关、汇总方的 Harness 在这台机器上启用了（不要求声明 `collab`）、不在设备上；人数：用户点名的最多 3 位，没点名的最多 2 位，多了什么都不发。每位协助方（`helper_refusal`）：不是自己、同一个私聊、不是代答话题或咨询通道、没下线、不在设备上、Harness 声明 `collab` 和 `read_only`、负责人所在的专项没做完也没取消（`PROJECT_ENDED`）、在别的专项里只在用户亲自点名时（`named`：点了它的 T 号；问的是别的专项负责人时点了专项名或 id 也算，英文开头或结尾的名字和 id 要整词出现，光说“负责人”只算本专项的）。检查点的 `to` 写 `专项:<名或id>` 就是问那个专项的负责人（`resolve`、`project_target`：先 id、再完整名字、再唯一包含的名字，同名的先看在做或停住的，分不出来不问，`why_unresolved` 说原因）。不过的那位是 `not_taken`，写原因。每一位都不过时不发起（`ALL_REFUSED`）：不建记录、不发协作卡、不排续接轮，汇总方的话题里一行“⚠️ 没有发起协作：……要问的都问不了，T5 不会接着汇总”；汇总方那一轮的规则（`RULE`）事先写明哪几类问不了、都问不了时不会叫它接着做，所以它回复里先把自己查得到的写全（以前两位都在不支持的 Harness 上时，照样出“0/2 已答复”的卡，又白跑一轮汇总）。忙、在等用户回答、没开始过（话题要有用户亲发的一轮；专项负责人跑完过任何一轮自己交付的就算开始过，管家开的专项在用户对它说话之前只有叫醒和转交轮，`receiver_now`）、被用户停了这几种是此刻的状态，不算“问不了”，照旧发起、派发时记 `not_taken`。
-- **咨询通道**（`app/collab/collab_channel.py`）：每个（协作，协助方）一个临时话题目录 `topics/collab-<协作>-<协助方摘要>/`（`core/collab.py` 的 `channel_id`；`core/butler.py` 的 `CHANNEL`：没有话题串、没有 T 号、不上看板、不回带、卡片寻址不到），有自己的 `history.jsonl`、会话指针和任务记录，`topic.json` 抄协助方的绑定（Harness、模型、工作区）。咨询轮在这里跑，从协助方当前的原生会话分叉（`fork_start`：Claude 遇到协助方正在跑的一轮或等着的回退，用那一处的 `keep` 作 `fork_at`，只读、不删标记；Codex 只在协助方没有在跑时 `thread/fork`）；没有能分叉的会话时从协助方最近的话题记录开新会话，证据级别写“话题记录（无原会话）”。分叉了什么写进这一轮自己的任务记录（`collab_evidence`）。协助方的会话指针、历史、回退标记、任务记录和最近交付，管家的快照记录、分路账本、压缩请求，负责人收件箱的 `taken_by`，一样都不动（问管家时带一份不保存的快照 `take_snapshot(save=False)`，问负责人时带一份只看不取回执的状态包 `project_lead.read_only_pack`）。
+- **咨询通道**（`app/collab/collab_channel.py`）：每个（协作，协助方）一个临时话题目录 `topics/collab-<协作>-<协助方摘要>/`（`core/collab.py` 的 `channel_id`；`core/butler.py` 的 `CHANNEL`：没有话题串、没有 T 号、不上看板、不回带、卡片寻址不到），有自己的 `history.jsonl`、会话指针和任务记录，`topic.json` 抄协助方的绑定（Harness、模型、工作区）。咨询轮在这里跑，从协助方当前的原生会话分叉（`fork_start`：Claude 遇到协助方正在跑的一轮或等着的回退，用那一处的 `keep` 作 `fork_at`，只读、不删标记；Codex 只在协助方没有在跑时 `thread/fork`）；没有能分叉的会话时从协助方最近的话题记录开新会话，证据级别写“话题记录（无原会话）”。分叉了什么写进这一轮自己的任务记录（`collab_evidence`）。协助方的会话指针、历史、回退标记、任务记录和最近交付，管家的快照记录、分路记录、压缩请求，负责人收件箱的 `taken_by`，一样都不动（问管家时带一份不保存的快照 `take_snapshot(save=False)`，问负责人时带一份只看不取回执的状态包 `project_lead.read_only_pack`）。
 - **派发**（`dispatch`，发起时一次，之后 `collab` 线程每 15 秒）：协助方空闲才派：先把咨询记成 `taken`（消息 id `collab-<咨询>`，`core/collab.py` 的 `ask_message`），再在通道里 `enqueue_chat_job(source=turn_source.make(ASK, …))`；协助方有排队或在跑的任务就留在 `queued`（不当补充插进去，用户排着的话先走）；在等用户回答、从没开始、最近一轮被用户停了（`core/jobs.py` 的 `stopped_by_owner`：不管那一轮是谁交给它的，负责人派活的护栏也用它）就是 `not_taken`，不碰那道题、不唤醒。咨询轮没有任务卡，结果静默落账（`own_delivery` 为否）。
 - **落账**（`settle_ask`）：咨询轮 `done` 且回复已授权（规则 5，`load_authorized_reply`）是 `replied`，存答复原文、证据（分叉还是话题记录、截至协助方的哪个任务）和当时的 `goal_rev`；协助方的话题串里多一行“🤝 已协助 T3：…（只读咨询：本话题的会话、记录和手上的事都没有动）”。失败或中断的那一次由协作记录用同一个咨询再排一次（`RETRIES` 1，消息 id 加 `-r2`），不走恢复卡和自动重试；再不行是 `failed`。
 - **续接**（`advance`）：没有咨询在等时，给汇总方排一轮 `collab_reply`（消息 id `collab-<协作>-reply-<n>`），带用户原话、每位的答复和证据、没答上的原因；这些咨询记成 `read`。续接轮是汇总方自己的交付（照它的放置表发）；它可以对同一位再澄清一次（检查点再写 `collab_ask`，第 2 次，`clarify`）：协助方在两次之间没跑过新任务，续接第 1 次的分叉（通道指针还在）；跑过，清空通道指针、重新分叉，提示里带第 1 次的问答原文和“又跑了 N 轮”。协助方不能再去请别人（咨询轮没有检查点）；对没请过的人只能等用户发话。续接轮没留下新的咨询就是 `done`。
@@ -1160,7 +1160,7 @@ Claude Code 没调通的新装由 `./install` 写成调通的 Codex 或 Antigrav
   - 题已经给用户看过（这句话刚让分流把题转给用户的，只暂存）。
   - 管家一家（顶层）的题只认引用了题卡（卡片本身、顶层副本或提问那一轮的任务卡）的消息，顶层没引用的新消息一律开新一轮，题照旧等着（多路并行里管家自己那一轨在等回答时也算在跑，见 `app/butler/butler_tracks.py` 的 `live_entries`、`unasked`）。
 - **代发准入** `owner_send.allowed(job, ctx, access)`：`turn_note`（这一轮被告知的规则）和 `collect`（检查点里的草稿）共用；来源不许（`owner_send` 为否）、盖了章但不是用户的话（负责人派活、没有用户消息的管家转交、协作续接）、代答话题、管家一家、只读、群成员的一轮，都不给代发草稿。
-- **执行闭环接上的**：协作轮不经 `BridgeApp.handle_event` 和网页 `say`，只经 `enqueue_chat_job(source=…)`，所以不消费等着的题（`answers_questions` 为否时 `Runs._continue_previous` 也不收尾等着的那一轮）；`own_delivery` 为否（咨询轮）时：没有任务卡（`Submission.publish_submission`、`Cards.reveal`）、静默投递（`TurnDelivery.silent`，保存的回复照样算已投递）、不回带（`butler_relay.after_turn`）、不出恢复卡（`TaskControls.show_recovery_card`、`report_unfinished`）、不自动重试（`auto_retry.plan`、`plan_restart`、`policy_retry.at_stop`）、不写 `thread_end` 回执也不进资料库（`project_loop.after_runner`）、不排到点回来看（`revisits.after_runner`）；`owner_words` 为否时这一轮的规则里不加记忆的纠正规则和记一下（`app/memory/memory_turn.py` 的 `fix_rule`、`app/memory/knowledge_turn.py` 的 `remembers`）；检查并继续、自动重试再排同一轮时带上它的来源（`TaskControls.requeue`），续接轮重试还是续接轮，不会变成用户的话。咨询通道的任务不进看板、网页的话题、话题搜索和工作区的最近话题（`core/board_read.py` 的 `topic_jobs`、`app/butler/butler_search.py`、`app/launch/workspace_gists.py`）。
+- **执行流程接上的**：协作轮不经 `BridgeApp.handle_event` 和网页 `say`，只经 `enqueue_chat_job(source=…)`，所以不消费等着的题（`answers_questions` 为否时 `Runs._continue_previous` 也不收尾等着的那一轮）；`own_delivery` 为否（咨询轮）时：没有任务卡（`Submission.publish_submission`、`Cards.reveal`）、静默投递（`TurnDelivery.silent`，保存的回复照样算已投递）、不回带（`butler_relay.after_turn`）、不出恢复卡（`TaskControls.show_recovery_card`、`report_unfinished`）、不自动重试（`auto_retry.plan`、`plan_restart`、`policy_retry.at_stop`）、不写 `thread_end` 回执也不进资料库（`project_loop.after_runner`）、不排到点回来看（`revisits.after_runner`）；`owner_words` 为否时这一轮的规则里不加记忆的纠正规则和记一下（`app/memory/memory_turn.py` 的 `fix_rule`、`app/memory/knowledge_turn.py` 的 `remembers`）；检查并继续、自动重试再排同一轮时带上它的来源（`TaskControls.requeue`），续接轮重试还是续接轮，不会变成用户的话。咨询通道的任务不进看板、网页的话题、话题搜索和工作区的最近话题（`core/board_read.py` 的 `topic_jobs`、`app/butler/butler_search.py`、`app/launch/workspace_gists.py`）。
 - **读用户的记忆和原则不看来源**：`Runs.owner_turn`、`Access.owner_turn` 回答的是“这一轮是不是在用户自己的空间里”（隐私闸：群成员的一轮不读用户的私人条目），协作轮在用户的私聊里，照常读；“这句话是不是用户说的”只看 `owner_words`。
 
 ### 能力与预检
@@ -1210,14 +1210,14 @@ Claude Code 没调通的新装由 `./install` 写成调通的 Codex 或 Antigrav
 - 核对过的，Bridge 先在私聊顶层发一条机器人的文字消息（“↪ T12 转给管家”“你在 T12 说：<原话>”“T12 的理解：<ask>”），再在这条消息上给管家排一轮（`queue_turn`：`keep_topic`、记成管家的消息、写历史、`enqueue_chat_job`），来源是 `handover`：`asserted_by` 是 `owner`，`recorded_by` 是 `bridge`，`origin` 是那个话题和用户那句话的消息 id，`level` 是 `owner`。`handover` 不进在跑的管家那一轮（`steers` 为假），排在它后面。管家读到的是用户原话（按消息 id 从话题的历史取，`owner_words`；取不到用任务记录），话题的理解只作附注；管家照常判断（规则 `app/prompts.py` 的 `ASKED_RULE`），开专项仍走它自己的工具（`topic_start` 带 `project`），归进已有专项用 `project_send` 的 `topics`。
 - `handover` 在 `RUNS` 里。比兼容基线早的 release 不认识 `turn_source`，照用户的消息跑；兼容基线那一版认识它但不在 `RUNS`，回滚到它时排着的转交轮记为取消、不跑。
 - **专项子话题直交本专项负责人**（`app/project/member_asks.py`，无新增环境变量开关）：活跃专项的子话题在用户亲发或亲答轮次里收到本专项内协作请求（换一家模型另开只读话题审视、开同专项并行子话题、请同专项话题配合）时，规则提供 `ask_lead`（支持 `"back": true`），`ask_butler` 缩窄为仅限本专项外且只有管家能办的事（另开新专项、迁入别的专项、开专项外独立话题、建或改、停周期任务）；若老会话在子话题里误写了带 `"back": true` 的本专项内 `ask_butler`，Bridge 也会直接改交本专项负责人。转交时把原话全文存入专项 `requests/` 并在 `butler-asks/` 建档（`target: "lead"`），写入结构化 `member_ask` 收件箱回执立即唤醒负责人，负责人经 `project_topic_start` / `project_topic_send` 响应时自动接通原话、附件与 `back_of` 交回联动。
-- **专项负责人跨专项转交与自动交回**（`project_ask_butler`，无新增环境变量开关，全员默认一致）：负责人在用户亲自发言或答问题卡的轮次收到本专项外衍生需求或跨专项征询时，通过只读安全的 Bridge 工具 `project_ask_butler`（参数 `ask`、`why`、可选 `context`、可选 `back`，默认 `false` 表示单向移交，`true` 表示跨专项征询）写入本轮检查点，负责人只读沙箱与无检查点约定均不放松；本轮结束且回复已授权后，沿用 `butler_asks.collect` 的登记、去重与派发主流程，私聊顶层消息头为“↪ 专项「名称」负责人 转给管家”，用户原话全文、引用、合并转发与附件无损透传，并在管家提示词、`ASKED_RULE` 与 `project_send` 运行时拦截弹回原专项。管家经 `project_send` 递出时挂上交回锚点（`cross_project_ask`）并写入目标专项 `target_projects`，`butler-asks` 先保持 `running` 直到对端负责人那一轮（须经 `verified_reply_authorized` 授权校验）真正结束再结案并回写对端回复摘要、前两行预览与全文路径；若 `back=true`，对端答完、失败或管家未转出即失败/改开独立话题时均由 Bridge 在收件箱锁内幂等写入 `cross_project_reply` 回执并唤醒来源负责人；`questions.py` 的 `answer-` 续接继承 `cross_project_ask` 锚点，且 `project_ask_butler` 与 `collect` 均沿 `_lead_turn_chain` 及活跃 `steered` 记录拦截反调，守住防互踢循环护栏。
+- **专项负责人跨专项转交与自动交回**（`project_ask_butler`，无新增环境变量开关，全员默认一致）：负责人在用户亲自发言或答问题卡的轮次收到本专项外衍生需求或跨专项征询时，通过只读安全的 Bridge 工具 `project_ask_butler`（参数 `ask`、`why`、可选 `context`、可选 `back`，默认 `false` 表示单向移交，`true` 表示跨专项征询）写入本轮检查点，负责人只读沙箱与无检查点约定均不放松；本轮结束且回复已授权后，沿用 `butler_asks.collect` 的登记、去重与派发主流程，私聊顶层消息头为“↪ 专项「名称」负责人 转给管家”，用户原话全文、引用、合并转发与附件无损透传，并在管家提示词、`ASKED_RULE` 与 `project_send` 运行时拦截弹回原专项。管家经 `project_send` 递出时记下要交回的那条请求（`cross_project_ask`）并写入目标专项 `target_projects`，`butler-asks` 先保持 `running` 直到对端负责人那一轮（须经 `verified_reply_authorized` 授权校验）真正结束再结案并回写对端回复摘要、前两行预览与全文路径；若 `back=true`，对端答完、失败或管家未转出即失败/改开独立话题时均由 Bridge 在收件箱锁内幂等写入 `cross_project_reply` 回执并唤醒来源负责人；`questions.py` 的 `answer-` 续接继承 `cross_project_ask`，且 `project_ask_butler` 与 `collect` 均沿 `_lead_turn_chain` 及活跃 `steered` 记录拦截反调，守住防互踢循环护栏。
 - **原话摘要、全文保留与点名配置依据**：转交遇到跳过多题加补充说明的问题卡回答时，`summarize_words` 优先露出真实回答和补充说明；只要展示摘要比原话全文短或有折叠，`whole_words` 必把全文附进提示词并写入 `handoff.origin_text` 与记录的 `owner_words`。`config_basis.check` 核对整条 `answer-` / 重试续接链上的完整用户原话（含转交全文、问题卡补充说明、子话题交给负责人的原话全文），不认模型自写的转交说明或随附材料。
-- **生命周期状态同步、关联只读与交回续链**（`answered`、`back_of`、`handovers_block`、`linked_lead_turns`）：`butler-asks` 记录维护 `queued` / `running` / `waiting_user`（含待确认问题标题）/ `done`（含已开话题与对端目标回复摘要）/ `failed` 生命周期状态；经 `project_send` 转给对端专项负责人时先标 `running`，等对端负责人那一轮（含问题卡续接、自动重试或未读重排）结束后再结案并同步状态回执到来源话题串与网页时间线，同时在所属专项负责人的 `handovers_block` 中展示转给了哪个专项、对端是否已答完及核心摘要。发起方负责人经 `topic_read` 可只读查看与本专项 `butler-asks` 关联的对端负责人轮次（严格限定关联轮次链，不开放无关专项或无关轮次读权限）；负责人的 `topics_list`、`topics_search`、`topic_read` 只含本专项和没归专项的话题，不含其他无关专项的子话题和负责人轮次（`butler_tools.py` 的 `hidden_topics`、`lead_view`；`topic.json` 读不出来时 `lead_view` 按专项记录收紧，不放行），并在返回尾注明示范围。`back_of` 沿 `answer-` 续接链、自动重试链和用户直接打字接着说的续接带防环回溯到源头普通话题转交或 `member_ask`，跨专项负责人征询则走 `cross_project_ask` 锚点与 `cross_project_reply` 收件箱唤醒，不混入 `collab_flow`。
+- **生命周期状态同步、关联只读与交回续链**（`answered`、`back_of`、`handovers_block`、`linked_lead_turns`）：`butler-asks` 记录维护 `queued` / `running` / `waiting_user`（含待确认问题标题）/ `done`（含已开话题与对端目标回复摘要）/ `failed` 生命周期状态；经 `project_send` 转给对端专项负责人时先标 `running`，等对端负责人那一轮（含问题卡续接、自动重试或未读重排）结束后再结案并同步状态回执到来源话题串与网页时间线，同时在所属专项负责人的 `handovers_block` 中展示转给了哪个专项、对端是否已答完及核心摘要。发起方负责人经 `topic_read` 可只读查看与本专项 `butler-asks` 关联的对端负责人轮次（严格限定关联轮次链，不开放无关专项或无关轮次读权限）；负责人的 `topics_list`、`topics_search`、`topic_read` 只含本专项和没归专项的话题，不含其他无关专项的子话题和负责人轮次（`butler_tools.py` 的 `hidden_topics`、`lead_view`；`topic.json` 读不出来时 `lead_view` 按专项记录收紧，不放行），并在返回尾注明示范围。`back_of` 沿 `answer-` 续接链、自动重试链和用户直接打字接着说的续接带防环回溯到源头普通话题转交或 `member_ask`，跨专项负责人征询则按 `cross_project_ask` 找回发起的请求、经 `cross_project_reply` 收件箱唤醒，不混入 `collab_flow`。
 
 ### 开关、兼容与回退
 
 - `COVEY_COLLAB`：不设是关，不派发任何协作轮、不起 `collab` 线程、规则里没有 `collab_ask`，负责人的规则、状态包、工具和收尾都和原来逐字一样；`1`：三方都支持时派发（`collab_ask`、`collab_reply` 在 `RUNS` 里），负责人对照目标检查表跟进、答题要写依据，网页和飞书出协作条目和协作卡。
-- **兼容基线**是提交 38dd405 那一版：认识 `turn_source`，不认识、不支持的不跑；没有 `turn_source` 的任务、`topic.json` 和 `runs/` 协议都和原来一字不差（`tests/golden/run_dir.json` 不变）。执行闭环这一版只多跑两个 kind，不改协议。
+- **兼容基线**是提交 38dd405 那一版：认识 `turn_source`，不认识、不支持的不跑；没有 `turn_source` 的任务、`topic.json` 和 `runs/` 协议都和原来一字不差（`tests/golden/run_dir.json` 不变）。执行流程这一版只多跑两个 kind，不改协议。
 - 比兼容基线早的 release 不认识这个字段：`app/turns/runner_spawn.py` 的 `load_job` 把它当一个不认识的属性带上，照用户的消息跑。所以有过协作任务的部署，回滚目标不得早于兼容基线；回滚到兼容基线时排着的协作轮记 `cancelled`、不跑，咨询通道的目录和 `collab/` 记录留着不读。
 - **回退步骤**：
   1. 关 `COVEY_COLLAB` 重启，停新的派发；

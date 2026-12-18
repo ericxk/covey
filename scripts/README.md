@@ -21,9 +21,9 @@
 | 文件 | 用途 |
 | --- | --- |
 | `test_map.py` | 按改动选测试并运行；`run --full` 跑全量，`build` 重建测试地图（[测试与验收](../docs/testing.md)） |
-| `test_host.py` | 测试运行器共用的机器资源：按容器 CPU 配额定并发、`/dev/shm` 上的测试编译缓存和全机测试槽，`test_map.py` 和扩展的 `dev/ext_tests.py` 都用（[测试与验收](../docs/testing.md)） |
+| `test_host.py` | 测试运行器共用的机器资源：按容器 CPU 配额定并发、`/dev/shm` 上的测试编译缓存和全机测试名额，`test_map.py` 和扩展的 `dev/ext_tests.py` 都用（[测试与验收](../docs/testing.md)） |
 | `land.py` | 批量合入：同一台机器上并行的话题交卷，它攒批、整批跑一次全量、绿了快进推 `main`，红了二分打回（[批量合入](../docs/testing.md#批量合入)） |
-| `ci_retry_modules.py` | 全量失败后，从测试台账读出要重跑一遍的失败测试模块（CI 用） |
+| `ci_retry_modules.py` | 全量失败后，从测试记录读出要重跑一遍的失败测试模块（CI 用） |
 | `golden_trace.py` | 记录测试让 Bridge 做了什么并比较两次记录，用来确认“不改行为”的改动真没改 |
 | `formal_check.py` | 检查 `formal/` 的 Lean 模型：编译证明、公理审计和穷举预期、导出的对拍用例和 `tests/golden/formal/` 是否一致；`--write` 改了模型后重导用例（要装 Lean，[formal/README.md](../formal/README.md)） |
 | `cross_release.py` | 让两个 release 的 Bridge 和任务进程通过 `runs/<任务键>/` 对话，检查跨版本兼容 |

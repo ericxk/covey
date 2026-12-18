@@ -604,7 +604,7 @@ class CooldownTest(StateCase):
         self.job("1.json", record(1, status="failed", failure_code="storage_failed"))
         out = hs.briefing(self.scan(), hs.Ledger(loaded=False, notes=("x",)), now=NOW)
         self.assertEqual(out["cooldown"], {"loaded": False, "items": 0, "notes": ["x"]})
-        self.assertEqual([bug["why_not"] for bug in out["today_bugs"]], ["冷却账本读不出，今天不自动修"])
+        self.assertEqual([bug["why_not"] for bug in out["today_bugs"]], ["冷却记录读不出，今天不自动修"])
 
     def test_a_cooling_proposal_is_matched_by_key_or_title_until_it_expires(self):
         ledger = self.write_cooldown({
@@ -818,7 +818,7 @@ class UiPatrolTest(StateCase):
         out = hs.briefing(self.scan(), hs.Ledger(loaded=False), now=NOW, patrol=found)
         notes = out["ui_patrol"]["notes"]
         self.assertEqual(len(notes), hs.UI_NOTES)
-        self.assertIn("冷却账本读不出", notes[0])
+        self.assertIn("冷却记录读不出", notes[0])
         self.assertEqual(notes[-1], "另有 3 条说明没列出")
         parsed = briefings.parse({key: value for key, value in out.items() if key != "health"})
         self.assertEqual(len(parsed.ui_patrol.notes), hs.UI_NOTES)
@@ -862,7 +862,7 @@ class UiPatrolTest(StateCase):
         unread = hs.briefing(self.scan(), hs.Ledger(loaded=False), now=NOW, patrol=found)
         self.assertEqual([row["key"] for row in unread["ui_candidates"]], ["ui-fix-button-text", "ui-fix-contrast"])
         self.assertFalse([row for row in unread["today_features"] if row["key"].startswith("ui-")])
-        self.assertIn("冷却账本读不出", unread["ui_patrol"]["notes"][0])
+        self.assertIn("冷却记录读不出", unread["ui_patrol"]["notes"][0])
 
 
 class SelfDriveScanTest(StateCase):

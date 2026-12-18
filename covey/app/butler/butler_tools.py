@@ -642,7 +642,7 @@ LEAD_OTHER_TOPIC = ("{label} 是专项「{name}」的话题：负责人只读本
                     "要那边的情况，用 project_peer_send 问它的负责人")
 LEAD_UNLINKED = ("专项「{name}」的负责人轮次和本专项的转交没有关联：负责人只读本专项转过去的那几轮；"
                  "要那边的情况，用 project_peer_send 问它的负责人")
-LEAD_OWN = "这是本专项自己的负责人话题：本专项的情况以状态包为准，细节读它的子话题"
+LEAD_OWN = "这是本专项自己的负责人话题：本专项的情况看每轮带的“专项状态”，细节读它的子话题"
 
 
 def lead_view(env, chat, project, topic_id, records, *, from_lead=False) -> tuple[list, set | None]:

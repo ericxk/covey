@@ -5,7 +5,7 @@
 | 模型 | 对应代码 | 证明了什么 | 怎么和代码对齐 |
 | --- | --- | --- | --- |
 | `CoveyFormal/Inbound.lean` | `covey/core/inbound_ledger.py` 的 `classify`、`committed_by_record`、`release_if_uncommitted`，以及 `covey/app/butler/butler.py` 的 `supplement` 里“先在标记写明话题、再送补充、送完马上记去向”的顺序 | 有提交记录（任务记录，或标记写明的那个话题下这条补充的送达记录）、有去向或已处理完的消息不会再被路由；只有没提交过、也没有活着的进程拿着时才接管标记；有提交记录的标记不会被 `release_if_uncommitted` 删掉 | 决策表逐格对拍；hypothesis 让两个进程按任意顺序投递、路由（每次路由可以走不同的路：补充或新一轮）、抛错、死掉、同 pid 重启，检查同一时刻最多一个在路由、副作用只做一次 |
-| `CoveyFormal/Scheduler.lean` | `covey/core/scheduler.py` 的 `memory_eligible`、`dispatch_pass` | 一次派发不会让同一话题跑两个任务、不超过槽位、普通话题不占保留给管家和负责人的槽位；普通任务只在同话题没有更早的任务、没有排着的回答时开跑 | 2808 种排队情形逐个对拍；hypothesis 跑更长的队列检查同样几条规则 |
+| `CoveyFormal/Scheduler.lean` | `covey/core/scheduler.py` 的 `memory_eligible`、`dispatch_pass` | 一次派发不会让同一话题跑两个任务、不超过并发名额、普通话题不占留给管家和负责人的名额；普通任务只在同话题没有更早的任务、没有排着的回答时开跑 | 2808 种排队情形逐个对拍；hypothesis 跑更长的队列检查同样几条规则 |
 | `CoveyFormal/JobStatus.lean` | `covey/core/statuses.py` 的 `JOB_TRANSITIONS`、`merge_job_record` | 已结束的任务只会因安全守卫、投递失败后续接、投递修复改状态，且不会回到排队或运行中 | 转换表对拍；把五万多种晚到的写入逐个合并进各种任务记录，检查同样两条 |
 | `CoveyFormal/WebOps.lean` | 网页 `web/client/src/data/opCore.ts` 的 `nextPhase`、`retainOp`、`overlayFresh`，和 `topicSeen.ts` 的 `seenCovers` | 网页发出的操作，Covey 给了结论（办好、拒收）以后，晚到、重复、乱序的回执都不再改它：拒收的不会再画上去，办好的不会画成“没发出去”；服务端只给一个结论时，不管消息怎么先后、来几遍，页面都停在它上面；对账时还没确认的操作 24 小时内、服务端没对上之前一直留着，办好的默认最多再留一分钟（题已关且话题仍在跑、等待回答轮次推回的答题气泡放宽到 10 分钟，同样受有界上限约束），留着的都还画着；已读意图盖不住新一轮、另一个任务的结果 | 转移表、最多三条消息的每种先后、三档时限前后一毫秒的去留、已读覆盖逐条对拍（`formal-web-ops.test.mjs`，只读这两个文件、不装 npm 包）；`op-core.test.mjs` 拿同一张表当参照，用 fast-check 随机排回执、发件箱那一行、新旧快照和时间，驱动真的 `pendingOps` 薄仓核对 |
 
@@ -68,4 +68,4 @@ python3 -B scripts/formal_check.py --write   # 改了模型之后：把导出的
 - 入站消息，两次路由走了不同的路（已修）：同一条消息第一次被管家当补充送进在跑的一轮，路由在记下去向之前抛错（或进程死掉），`release_if_uncommitted` 删掉标记；重试时那一轮刚好结束，这条消息就变成新的一轮，同样的话做了两遍。模型在 5 步内找到它，`test_message_races.py` 的 `RetriedSupplementTest` 在真实代码上重现过（多路并行开、关都会，开着时重试还可能落到另一个话题）。现在管家送补充前先在标记写明送往的话题，这条补充在那个话题的送达记录（没被拒）和任务记录一样算提交，认领时直接判重复、`release_if_uncommitted` 也不删；去向在送达后马上记，不等后面的暂扣处理。`Check.lean` 里保留了修之前的那条反例（`named := false`），确认模型仍然看得出这种危险。
 - 任务状态：投递修复只把状态改回这一轮结束时的样子，不改回排队或运行中（`merge_job_record` 里的 `not in RUNNING`）。
 - 网页发出的操作（已修）：以前发件流程、发件箱对账、旧发件接口各自直接写阶段。模型穷举 2 步就丢了 Covey 的结论：最短的一条是发件箱那一行先说办好、这页的 POST 响应才到，阶段从办好退回等回执；同样两步的还有发件箱先说了拒收、接着回执等满超时（或页面走开），阶段被改回“等 Covey 确认”，拒收的改名、置顶又画了上去，最长挂 24 小时；Covey 已经办好、这页的 POST 才报错时画成“没发出去”（再发一遍就重复了）。现在都只走 `opCore.nextPhase`，`send-op.test.mjs` 末尾三条和 `op-core.test.mjs` 的旧发件接口那条在旧代码上都失败。`Check.lean` 里保留了旧写法（`stepBefore`）的那条反例。
-- 网页多标签页合并（已修，fast-check 找到）：存进 IndexedDB 时，本页同一槽位（同一话题的改名、置顶……）的两条操作会按先后互相挤掉，刷新后本页还在等回执的那条就没了；现在只拿掉库里别的标签页才有的同槽位旧操作。
+- 网页多标签页合并（已修，fast-check 找到）：存进 IndexedDB 时，本页同一个键（同一话题的改名、置顶……）的两条操作会按先后互相挤掉，刷新后本页还在等回执的那条就没了；现在只拿掉库里别的标签页才有的同一个键的旧操作。

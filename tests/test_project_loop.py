@@ -394,7 +394,7 @@ class GuardTest(Loop):
         self.loop.tick(NOW + 5)
         record = self.reload()
         self.assertEqual((record["state"], record["state_reason"]), (projects.PAUSED, "wake_idle"))
-        self.assertIn("空转", project_loop.pause_words(record, "wake_idle", NOW + 5))
+        self.assertIn("没有进展", project_loop.pause_words(record, "wake_idle", NOW + 5))
         self.assertEqual(self.queued, [])
 
     def test_twelve_idle_wakes_in_an_hour_pause_it_but_not_after_the_hour(self):
@@ -1153,12 +1153,12 @@ class PauseAskTest(Loop):
         self.update(wakes={"count": 30, "streak": 30, "last_at": NOW, "recent": [], "idle": 6}, threads=[THREAD])
         self.receipt()
         self.loop.tick(NOW + 5)
-        self.assertEqual(self.reload()["pause_ask"]["why"], "负责人连续 6 轮唤醒都在空转，没派活、没更新进度，也没有话题在推进")
+        self.assertEqual(self.reload()["pause_ask"]["why"], "负责人连续 6 轮唤醒都没有进展：没派活、没更新进度，也没有话题在推进")
         self.stop.assert_not_called()
         self.update(state=projects.ACTIVE, state_reason="", pause_ask=None,
                     wakes={"count": 12, "streak": 3, "last_at": NOW, "recent": [], "idle": 1, "idle_recent": [NOW] * 12})
         self.loop.tick(NOW + 100)
-        self.assertEqual(self.reload()["pause_ask"]["why"], "负责人最近 1 小时里有 12 轮唤醒都在空转，没有实质推进")
+        self.assertEqual(self.reload()["pause_ask"]["why"], "负责人最近 1 小时里有 12 轮唤醒都没有进展")
         self.update(state=projects.ACTIVE, state_reason="", pause_ask=None,
                     wakes={"count": 12, "streak": 12, "last_at": NOW, "recent": [NOW] * 12, "idle": 0, "idle_recent": []})
         self.loop.tick(NOW + 200)
@@ -2435,7 +2435,7 @@ class CardWordsTest(Loop):
     def test_a_paused_project_says_why(self):
         for reason, words in (
                 ("tokens", "token 用完了"),
-                ("wake_idle", "负责人连续空转"),
+                ("wake_idle", "负责人连续几轮没有进展"),
                 ("wake_loop", "疑似陷入唤醒死循环"),
                 ("wake_failed", "负责人连续失败"),
                 ("wakes", "触发了唤醒保护"),

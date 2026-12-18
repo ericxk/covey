@@ -2273,11 +2273,11 @@ class ToneGuardTest(ToolsCase):
         ok_private = self.tool("project_note", text="先记一条内部备忘，待摸底。", report=False)
         self.assertTrue(ok_private["ok"])
 
-        bad_start = self.tool("project_topic_start", title="查接口", prompt="务必在今天内完成体检，严禁跳过。")
+        bad_start = self.tool("project_topic_start", title="查接口", prompt="务必在今天内完成摸底，严禁跳过。")
         self.assertFalse(bad_start["ok"])
         self.assertEqual(bad_start["data"].get("refused"), "tone")
         self.assertIn("务必", bad_start["text"])
-        self.assertIn("体检", bad_start["text"])
+        self.assertIn("摸底", bad_start["text"])
 
         member = "bb" * 32
         write_topic(self.state, topic_id=member, chat_id=CHAT, topic_number=41, title="查接口",
@@ -2287,7 +2287,7 @@ class ToneGuardTest(ToolsCase):
         self.assertFalse(bad_send["ok"])
         self.assertEqual(bad_send["data"].get("refused"), "tone")
 
-        clean = ("看 T1255 的 `/mnt/data/app/run.py` 和提交 `a1b2c3d4`，用户原话里写了“体检”和 `闭环`。"
+        clean = ("看 T1255 的 `/mnt/data/app/run.py` 和提交 `a1b2c3d4`，用户原话里写了“摸底”和 `闭环`，设备体检也照常写。"
                  "\n```\n严禁=1\n```\n把测试跑通再交回结果。")
         self.assertEqual(project_tools._bad_tone_words((clean,), check_pressure=True), [])
         ok_report = self.tool("project_note", text="T1255 已把 `run.py` 改好，提交 `a1b2c3d4`，单测 42 例全过。", report=True)

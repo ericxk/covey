@@ -1,4 +1,4 @@
-"""多参与者协作的契约 (core/collab.py, docs/architecture.md 多参与者协作): each example message flow has one owner of its
+"""多参与者协作的数据约定 (core/collab.py, docs/architecture.md 多参与者协作): each example message flow has one owner of its
 delivery, the states only go by their tables, and the ids make a second submission find the first."""
 from __future__ import annotations
 

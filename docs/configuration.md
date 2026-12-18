@@ -188,7 +188,7 @@ Covey 不向使用者暴露“功能开关”或“演示套餐”，所有部�
 ```
 
 - `chat_id`、`project_id` 必填；`cooldown_days`（1–365，默认 14）是跳过或开工过的 feature 多少天内不再推荐；`max_bugs_per_day`（0–20，默认 2，和巡检每天最多自动修 2 个对齐）、`max_features_per_day`（0–3，默认 3）是卡上最多列几个；`send_at`（`HH:MM`，Asia/Shanghai，默认 `10:00`）。写错了不发，日志一行 `daily briefing off: …`。
-- 当天的日报 `<state>/daily-briefings/<YYYY-MM-DD>.json` 由每日健康巡检写，Bridge 和巡检按 `core/daily_briefing.py` 开头写的同一份契约读写，各个键如下：
+- 当天的日报 `<state>/daily-briefings/<YYYY-MM-DD>.json` 由每日健康巡检写，Bridge 和巡检按 `core/daily_briefing.py` 开头写的同一份约定读写，各个键如下：
   - `circuit_breaker` 是 `{"paused": true|false, "reasons": ["…"]}`，多一个键、少了 `paused` 都算写错。
   - `yesterday` 是昨天上线的列表 `[{"kind": "bug"|"feature", "title", "ref"}]`（卡上最多列 10 条，多的写“另有 N 条上线记录未列出”），巡检记的“昨天提议后来怎样”放在 `previous_outcomes`。
   - `today_bugs` 是巡检的 bug 候选 `[{"key", "title", "auto_fix", "hard", "why_not", "status"}]`，卡上「今天在修的硬 bug」只列 `auto_fix` 为 `true` 的，其余和 `today_bugs_more` 只计数。
@@ -348,11 +348,11 @@ Covey 不向使用者暴露“功能开关”或“演示套餐”，所有部�
   - 设备上的条目，不认它的旧版本（回滚一档）读不到也不误用：它的路径不以 `/` 开头，旧版本当它是“读不懂的条目”原样写回。
   - 第一次启动从旧的工作区列表（`workspace-config.json`，用途取 `main-thread.json` 的 `workspace_notes`，写着“冻结”的记成 `frozen`）和主目录下一层的 git 仓库（`.git` 是目录的；`.git` 是文件的是 worktree，不列）生成，旧文件保留。
   - 之后常用路径只在用户说了才变：话题里用户明说要记住、改用途或状态、去掉一个路径（`covey repo add|set|remove`，下面一条）、对管家说（`repos_edit`）、点答案卡上的「记下」或待审核里的「采纳」、网页设置里的「工作空间」里改。
-  - 话题读过、写过而常用路径里没有的仓库，一轮结束时只记进观测账本 `<状态目录>/path-observations.json`，不进常用路径（以前写过就补进来，话题的草稿和夹具也进去了）。观测账本见 `core/path_ledger.py`：每个路径见过的话题（至多 8 个）、最近一次、读写和被你提到几次、类型、最后一次的任务；至多 200 条，60 天没再见到的下次写时去掉。
-  - 话题用到常用路径里还没写用途的仓库时（开着记忆、能用本机文件的话题），这一轮的仓库段点出这些仓库，请它读过之后在检查点按固定格式交一句：`repo_purposes`，`[{"path": "<仓库绝对路径>", "note": "一句话，至多 60 字，只写它是做什么的"}]`（`app/turns/repos_turn.py` 的 `REPO_NOTE_RULE`）；一轮结束时 Bridge 只收这个话题用到的、常用路径里没写用途的本机仓库（写 worktree 的路径也记到仓库上），正文压成一行、至多 200 字，像密钥的不收，记进观测账本的 `purposes`（`app/launch/path_notes.py` 的 `purposes`）；整理记忆提「补用途」时先用这一句，没有才从 README 取，你采纳了才写进常用路径；一个仓库有了这一句，后面的轮次就不再请话题写。
-  - 账本不收主目录本身和它的上级、数据根、主目录的运行和会话目录根（按 `home.json` 的两个模板算，Covey 新建的主目录是 `tasks/runs`、`tasks/sessions`，`core/topic_repos.py` 的 `skip_roots`）、worktree、`/tmp` 这类临时目录、`exclude` 里的、已登记的（和它下面的）和你说过「不用」的（`core/path_memory.py` 的 `eligible`）。
-  - 常用路径还是空的时，一轮结束后你提到或话题用到一个这样的项目，答案卡底部多一行“发现新仓库 foo，要记进记忆里的常用路径吗？”和「记下」「不用」（不发问题卡；一个部署一共至多 2 次，同一路径只提一次；「不用」记进账本的忽略名单，以后不提也不推）。
-  - 每天的[整理记忆](butler.md#记忆)顺带看一眼：账本里 2 个以上话题用过或写过的、登记了却没写用途而它的说明文件写了一句的、目录已经不在或 60 天没话题用（也不是 60 天内刚加）的，各至多 5 条进待审核，你「采纳」才改，设备上的条目不看、不加设备、不改可写。
+  - 话题读过、写过而常用路径里没有的仓库，一轮结束时只记进观测记录 `<状态目录>/path-observations.json`，不进常用路径（以前写过就补进来，话题的草稿和夹具也进去了）。观测记录见 `core/path_ledger.py`：每个路径见过的话题（至多 8 个）、最近一次、读写和被你提到几次、类型、最后一次的任务；至多 200 条，60 天没再见到的下次写时去掉。
+  - 话题用到常用路径里还没写用途的仓库时（开着记忆、能用本机文件的话题），这一轮的仓库段点出这些仓库，请它读过之后在检查点按固定格式交一句：`repo_purposes`，`[{"path": "<仓库绝对路径>", "note": "一句话，至多 60 字，只写它是做什么的"}]`（`app/turns/repos_turn.py` 的 `REPO_NOTE_RULE`）；一轮结束时 Bridge 只收这个话题用到的、常用路径里没写用途的本机仓库（写 worktree 的路径也记到仓库上），正文压成一行、至多 200 字，像密钥的不收，记进观测记录的 `purposes`（`app/launch/path_notes.py` 的 `purposes`）；整理记忆提「补用途」时先用这一句，没有才从 README 取，你采纳了才写进常用路径；一个仓库有了这一句，后面的轮次就不再请话题写。
+  - 观测记录不收主目录本身和它的上级、数据根、主目录的运行和会话目录根（按 `home.json` 的两个模板算，Covey 新建的主目录是 `tasks/runs`、`tasks/sessions`，`core/topic_repos.py` 的 `skip_roots`）、worktree、`/tmp` 这类临时目录、`exclude` 里的、已登记的（和它下面的）和你说过「不用」的（`core/path_memory.py` 的 `eligible`）。
+  - 常用路径还是空的时，一轮结束后你提到或话题用到一个这样的项目，答案卡底部多一行“发现新仓库 foo，要记进记忆里的常用路径吗？”和「记下」「不用」（不发问题卡；一个部署一共至多 2 次，同一路径只提一次；「不用」记进观测记录的忽略名单，以后不提也不推）。
+  - 每天的[整理记忆](butler.md#记忆)顺带看一眼：观测记录里 2 个以上话题用过或写过的、登记了却没写用途而它的说明文件写了一句的、目录已经不在或 60 天没话题用（也不是 60 天内刚加）的，各至多 5 条进待审核，你「采纳」才改，设备上的条目不看、不加设备、不改可写。
   - 没写用途时补的那一句取自目录顶层的 `README.md`（`# 名字：一句话` 标题的后半句，或第一段的第一句），再是 `AGENTS.md`、`CLAUDE.md` 里说“这个仓库是……”的一句（每个至多读 4 KB，不读别的文件，像密钥的一行不取，没有就空着，`core/path_memory.py` 的 `describe`）。
   - `repos.md` 由 `repos.json` 渲染、不要手改：Covey 新建的主目录放主目录里，文件头写这个主目录；接管的放 `<状态目录>/repos.md`，文件头不写主目录（换过主目录后新旧两个主目录的话题共用这一份，写了会被轮流改来改去；主目录在每轮规则里已有）；表里每条写设备（本机或别名）和类型（仓库或目录），多设备开着时末尾再列「常用设备」（别名、名字、用途、可写还是只读；没有 ssh 的写“只能看状况，不能执行”）。它是 Harness 按需读的文件，不在一轮开头的系统规则里，名单变了不影响 Prompt 缓存。
   - 常用路径只经 `core/repomap.py` 的 `update` 写（文件锁 `repos.json.lock`；新版本写的键和读不懂的条目原样保留，读不出来的文件不覆盖），设置页每次改完立刻重新渲染 `repos.md`。
@@ -529,7 +529,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 
 | 环境变量 | 谁读 | 默认 | 弃用 |
 | --- | --- | --- | --- |
-| `COVEY_DATA_HOME` | `core/paths.py`、`app/unified.py`（插件数据根）、`core/app_manifest.py`（`plugin_paths_for`：留下的插件目录按它分开记）、`service/doctor.py`（体检里自托管网页的数据根）、`service/web_selfhost.py`（`wanted`：自托管网页的数据放它下面的 `web/`）、`service/browser_host.py`（`wanted`：常驻浏览器在它下面的 `web-browser/`，Playwright 的解释器也按它找）、`core/devices.py`（找 `devices.json`）、`core/extensions.py`（找本部署启用、停用的扩展 `extensions/enabled`）、`service/manager.py`（`install_record`：换主目录时一起改的 `install.json` 在哪个数据根，读服务清单里的值） | 按 [数据目录](operations.md#数据目录) 推算 | 否 |
+| `COVEY_DATA_HOME` | `core/paths.py`、`app/unified.py`（插件数据根）、`core/app_manifest.py`（`plugin_paths_for`：留下的插件目录按它分开记）、`service/doctor.py`（诊断里自托管网页的数据根）、`service/web_selfhost.py`（`wanted`：自托管网页的数据放它下面的 `web/`）、`service/browser_host.py`（`wanted`：常驻浏览器在它下面的 `web-browser/`，Playwright 的解释器也按它找）、`core/devices.py`（找 `devices.json`）、`core/extensions.py`（找本部署启用、停用的扩展 `extensions/enabled`）、`service/manager.py`（`install_record`：换主目录时一起改的 `install.json` 在哪个数据根，读服务清单里的值） | 按 [数据目录](operations.md#数据目录) 推算 | 否 |
 | `COVEY_WORKTREE_ROOT` | `core/paths.py`（`worktree_root`、`worktree_root_override`）、`core/workspaces.py`、`core/topic_repos.py`、`core/maintenance_rules.py` | `<数据根>/worktrees`；设了后话题 worktree 与只读镜像落到该目录（如大容量数据卷） | 否 |
 | `COVEY_TMPDIR` | `core/paths.py`（`tmpdir`、`tmpdir_override`）、`service/manager.py`、`core/home.py`、`core/maintenance_rules.py` | `<状态目录>/tmp`；设了后服务与任务进程的 `TMPDIR`/`TMP`/`TEMP` 落到该本地目录并纳入维护清理 | 否 |
 | `COVEY_SERVICE_ROOT` | `core/paths.py`、`core/maintenance_rules.py` | `<数据根>/bridge-services` | 否 |

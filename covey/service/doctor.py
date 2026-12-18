@@ -607,7 +607,7 @@ def web_selfhost_row(manifest):
         override = str(cenv.get('COVEY_DATA_HOME', '', environment)).strip()
         return web_selfhost.check(environment, Path(override).expanduser() if override else data_home())
     except Exception as exc:  # noqa: BLE001 - the report never fails on it
-        return {'status': 'degraded', 'problems': [{'what': f'自托管网页的体检出错了：{type(exc).__name__}', 'next': '', 'level': 'fault'}]}
+        return {'status': 'degraded', 'problems': [{'what': f'自托管网页的诊断出错了：{type(exc).__name__}', 'next': '', 'level': 'fault'}]}
 
 
 def state_row(manifest):

@@ -26,7 +26,7 @@ IDENT_RE = re.compile(
 
 # Narrow hard-jargon and tone guards used on lead/butler writes and handoffs.
 OLD_OWNER_RE = re.compile(r"(?<![物女男])主人")
-HARD_JARGON_RE = re.compile(r"闭环|体检|摸底|墙钟|收官|零缺漏")
+HARD_JARGON_RE = re.compile(r"闭环|摸底|墙钟|收官|零缺漏")
 PRESSURE_RE = re.compile(r"严禁|务必|红线")
 
 # "零" or Arabic "0" before a failure word squeezes "nothing failed" into a slogan; 清零/零碎/零点/10 报错 are not matched.
@@ -35,7 +35,7 @@ HYPE_RE = re.compile(
     r"(失败|报错|错误|抢占|漂移|丢失|缺漏|异常|中断|告警|超时|回退|触碰|误报|误杀|故障|污染|偏差|占卡|生产变更|改动|降级|断连|回归|冲突)"
 )
 # Broad jargon & literal-calque patterns used by both readability triage and reply_taste_stats.py.
-JARGON_RE = re.compile(r"收口|闭环|口径|终态|摸底|墙钟|收官|零缺漏|回读|体检|抓手|赋能|拉齐")
+JARGON_RE = re.compile(r"收口|闭环|口径|终态|摸底|墙钟|收官|零缺漏|回读|抓手|赋能|拉齐")
 CALQUE_NON_HYPE_RE = re.compile(
     r"快闸|慢闸|门闸"
     r"|(?:单|双|三|四|五|全量|基线|对照|实验|重构|改动|处理|测试)臂"

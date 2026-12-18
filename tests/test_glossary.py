@@ -15,8 +15,9 @@ Comments and docstrings are not checked: the code keeps its English names until 
 owner's own work left there: topic numbers of real topics (examples use one or two digits, T12) and dates of how a rule
 came about (git log keeps those). Internal names are scripts/privacy_check.py's, with the deployment's word list.
 It also reads what a contributor and a Coding Agent read (``repo_docs``: AGENTS.md, docs/ subfolders, the skills and the
-READMEs of scripts/, web/, the deploy folders and the plugins) for topic numbers, the user called 主人, defensive filler
-and the jargon of ``DOC_JARGON``, outside code and outside a quote (“兜底”) that names the word itself.
+READMEs of scripts/, web/, the deploy folders, the plugins and the assets) for topic numbers, the user called 主人,
+defensive filler, the jargon of ``DOC_JARGON`` and the old names of ``OLD_NAMES_IN_DOCS``, outside code and outside a
+quote (“兜底”) that names the word itself.
 """
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ import json
 import lzma
 import os
 import re
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -90,11 +92,17 @@ ALLOWED = (
     ("covey/core/devices.py", "执行设备入口已下线", "the same"),
     ("covey/core/device_access.py", "删掉定时任务", "the system's crontab, not the owner's 周期任务"),
     ("covey/core/glossary_words.py", "", "how each retired word is matched: the table of the words itself"),
+    # docs/glossary.md 记录: the 托管小结 card still says 账本; its words change with a sample first (docs/ui.md 第 12 节).
+    ("covey/cards/autonomy_recap.py", "去账本核对", "the card's button (LEDGER), until the card's words change"),
+    ("covey/cards/autonomy_recap.py", "在账本或原卡上点", "the same: the card's grey line (NOT_YOURS)"),
+    ("covey/cards/autonomy_recap.py", "。账本：", "the same: the line with the page's link"),
 )
 # Golden samples whose fixture is the owner's own words (a question he typed), not Covey's: (sample, words, why).
 GOLDEN_ALLOWED = (
     ("task.answer_card_asked", "私聊区", "the owner's own question in the fixture"),
     ("task.question_copy_asked", "私聊区", "the same"),
+    *((f"autonomy_recap.{sample}", "账本", "the 托管小结 card's button and grey line: ALLOWED, covey/cards/autonomy_recap.py")
+      for sample in ("full", "many_rows", "many_stopped", "stopped_only")),
 )
 
 # Switches that list every optional tool and rule.
@@ -192,26 +200,26 @@ DEFENSIVE = re.compile(r"需要说明的是|并?非旨在|并不旨在|仅供参
                        r"|仅作候选归因|待消融确认|本文仅依据.{0,12}整理|仅修改本文件.{0,12}未改动|值得注意的是|综上所述"
                        r"|下面将从.{1,10}介绍|(?:^|[，。；]|(?:[-*+]|\d+[.)])\s+)(?:但|另)?据《[^》]+》")
 # Report jargon and word-for-word calques of code names that are no name of docs/glossary.md: say what is done instead
-# (兜底: 没有 X 时就 Y; 现网: 线上; 回包: 响应; 在途: 还没回来的请求; 零外联: 不连外网). The glossary's own names that look
-# like jargon (护栏, 终态, 体检, 账本, 契约, 底座, 槽, 闭环, 收尾门禁) are left to the glossary; 出现网关 and 撞上限 are
-# plain words that only contain the letters.
-DOC_JARGON = re.compile(r"兜底|(?<!出)现网|回包|撞上(?!限)|(?<!收尾)门禁|在途|收口|拉齐|全链路|墙钟|堵死|吃满|双轨|留痕|收拢|抓手"
+# (兜底: 没有 X 时就 Y; 现网: 线上; 回包: 响应; 在途: 还没回来的请求; 零外联: 不连外网; 门禁: 检查). The glossary's own names
+# that look like jargon (护栏, 终态, 设备体检, 能力槽) are left to the glossary; 出现网关 and 撞上限 are plain words that only
+# contain the letters.
+DOC_JARGON = re.compile(r"兜底|(?<!出)现网|回包|撞上(?!限)|门禁|在途|收口|拉齐|全链路|墙钟|堵死|吃满|双轨|留痕|收拢|抓手"
                         r"|赋能|止血|组合拳|铁律|主阵地|零(?:外联|残留|断裂|新增|迁移|常驻|侵入|改动|位移|占位|成本|冲突|拷贝"
                         r"|副作用|同源|写入|漂移|介入|告警|脚本|适配|核心)")
+# The old names docs/glossary.md retired (名词 · 不再用) that the docs had used for its words: 数据约定, 记录, 公共模块, 能力槽,
+# 名额, 执行流程, 收尾检查, 连续几轮没有进展, 已上线待核实, 引用行. The glossary lists them in its rows and is not read for them.
+OLD_NAMES_IN_DOCS = re.compile(r"数据契约|账本|台账|底座|升槽|扩槽|测试槽|调度槽|执行闭环|收尾门禁|连续空转|已上线待验真|承接锚点|交回锚点")
 # A section that records decisions as they were taken (docs/ui.md 拍板记录) is history, like docs/history/: it keeps the
 # words of the day.
 HISTORY_SECTION = re.compile(r"^## .*拍板记录")
-# (path, a piece of the line as it is written, the one word it keeps, why): only that word on that line is let through.
+# (path, a piece of the line as it is written, the one word it keeps, why): only that word, where the piece has it, is let
+# through; the same word elsewhere on the line is reported.
 DOC_JARGON_ALLOWED = (
-    ("docs/ui.md", "也不用营销词：", "赋能", "第 7 节列出不许写的营销词，tests/test_copy.py 按这一行核对"),
+    ("docs/ui.md", "畅享、尽享、赋能、无缝", "赋能", "第 7 节列出不许写的营销词，tests/test_copy.py 按这一行核对"),
     ("docs/reference.md", "状态标签（兜底 / 目录不存在 / 未确认）", "兜底", "工作区管理卡上的状态标签原文"),
-    ("docs/reference.md", "兜底的工作区不能移除", "兜底", "带“兜底”状态标签的那个工作区，界面上的叫法"),
     ("docs/projects.md", "现网第几代", "现网", "记忆写入按字面拦的写法（core/memory_gate.py、project_tools 的 SNAPSHOT）"),
-    ("docs/plugin-protocol.md", "等待插件 RPC 回包超时", "回包", "生成区，原文在 covey/core/plugin_rpc.py，改代码那批一起改"),
-    ("docs/plugin-protocol.md", "零常驻内存", "零常驻", "生成区，原文在 covey/service/plugin_dev.py，改代码那批一起改"),
-    ("docs/plugin-protocol.md", "话题右侧栏零外联沙箱面板", "零外联", "生成区，原文在 covey/service/plugin_dev.py，改代码那批一起改"),
-    ("docs/plugin-protocol.md", "黑盒运行握手门禁", "门禁", "生成区，原文在 covey/service/plugin_dev.py，改代码那批一起改"),
-    ("skills/deep-refactor/SKILL.md", "## 1. 先把目标拉高，看全链路", "全链路", "Skill 的小节标题，和提示词一批改"),
+    ("docs/usage.md", "「去账本核对」", "账本", "托管小结卡上按钮的原字（cards/autonomy_recap.py 的 LEDGER）"),
+    ("docs/glossary.md", "| 收尾门禁 |", "门禁", "名词表“不再用”一栏列着这个旧名"),
 )
 
 
@@ -469,8 +477,8 @@ def doc_word_hits(rel, text):
         unquoted = QUOTED.sub(lambda quote: " " * len(quote.group()), line)  # same length: a match's place is the line's
         checks = [("a topic number", TOPIC_NUMBER, line), ("defensive filler", DEFENSIVE, unquoted),
                   ("jargon", DOC_JARGON, unquoted)]
-        if rel != "docs/glossary.md":  # the glossary lists 主人 as the word not used any more
-            checks.append(("主人 for the user", OWNER_WORD, unquoted))
+        if rel != "docs/glossary.md":  # the glossary lists 主人 and the old names as the words not used any more
+            checks += [("主人 for the user", OWNER_WORD, unquoted), ("an old name", OLD_NAMES_IN_DOCS, unquoted)]
         for name, pattern, where in checks:
             for match in pattern.finditer(where):
                 yield number, line, name, match
@@ -478,11 +486,14 @@ def doc_word_hits(rel, text):
 
 def doc_findings(rel, text, allowed=DOC_JARGON_ALLOWED):
     """(what ``RepoDocWordsTest`` reports of one Markdown file, the ``allowed`` entries that let a word pass). An entry
-    lets only its own word on its own line pass: another word of DOC_JARGON on that line is reported all the same."""
+    lets only its own word pass where its piece of the line has it: another word on that line, or the same word outside
+    the piece, is reported all the same."""
     found, used = [], set()
     for number, line, name, match in doc_word_hits(rel, text):
         passed = [entry for entry in allowed
-                  if name == "jargon" and entry[0] == rel and entry[1] in line and entry[2] == match.group()]
+                  if name in ("jargon", "an old name") and entry[0] == rel and entry[2] == match.group()
+                  and any(piece.start() <= match.start() and match.end() <= piece.end()
+                          for piece in re.finditer(re.escape(entry[1]), line))]
         if passed:
             used.update(passed)
             continue
@@ -492,7 +503,8 @@ def doc_findings(rel, text, allowed=DOC_JARGON_ALLOWED):
 
 class RepoDocWordsTest(unittest.TestCase):
     """What a contributor or a Coding Agent reads (``repo_docs``) keeps no topic number, does not call the user 主人 and
-    carries no defensive filler or jargon of ``DOC_JARGON``; a line that has to keep such a word is in DOC_JARGON_ALLOWED."""
+    carries no defensive filler, no jargon of ``DOC_JARGON`` and no old name of ``OLD_NAMES_IN_DOCS``; a line that has to
+    keep such a word is in DOC_JARGON_ALLOWED."""
 
     def test_the_patterns_match_what_they_are_for(self):
         def names(text, rel="docs/x.md"):
@@ -502,8 +514,11 @@ class RepoDocWordsTest(unittest.TestCase):
         self.assertEqual(names("现网的回包在途，零外联兜底"), ["jargon"] * 5)
         self.assertEqual(names("T876 起，主人只读"), ["a topic number", "主人 for the user"])
         self.assertEqual(names("主人", "docs/glossary.md"), [])
+        self.assertEqual(names("收尾门禁"), ["jargon", "an old name"])
+        self.assertEqual(names("数据契约写在测试台账旁"), ["an old name"] * 2)
+        self.assertEqual(names("| 记录 | ledger | 账本、台账 |", "docs/glossary.md"), [])
         for clean in ("根据《周报》", "零点整", "不连外网", "写“兜底”这个词", "放到 T42 里做", "`现网` 是旧字段", "护栏和终态",
-                      "收尾门禁", "dsh 出现网关里的模型", "话题撞上限", "```\n兜底\n```", "女主人", "主人公"):
+                      "收尾检查", "设备体检", "插件的能力槽", "内部信任契约", "dsh 出现网关里的模型", "话题撞上限", "```\n兜底\n```", "女主人", "主人公"):
             self.assertEqual(names(clean), [], clean)
         log = "## 12. 先选样张\n兜底\n## 13. 拍板记录\n### U1\n兜底\n## 14. 别的\n收口"
         self.assertEqual([number for number, *_ in doc_word_hits("docs/ui.md", log)], [2, 7])
@@ -515,6 +530,26 @@ class RepoDocWordsTest(unittest.TestCase):
         self.assertEqual((len(found), used), (1, {entry}))
         self.assertIn("jargon '现网'", found[0])
         self.assertEqual(len(doc_findings("docs/y.md", "状态标签（兜底 / 未确认）", (entry,))[0]), 1)  # Another file.
+        # The same word again outside the piece: the piece lets its own through, the other is reported.
+        found, used = doc_findings("docs/x.md", "列表里兜底的在前，状态标签（兜底 / 未确认）", (entry,))
+        self.assertEqual((len(found), used), (1, {entry}))
+        self.assertIn("in '列表里兜底的在前", found[0])
+        found, _ = doc_findings("docs/x.md", "状态标签（兜底 / 未确认）兜底", (entry,))
+        self.assertEqual(len(found), 1)
+        kept = ("docs/x.md", "「去账本核对」", "账本", "卡上按钮的原字")
+        self.assertEqual(doc_findings("docs/x.md", "旁边有「去账本核对」", (kept,)), ([], {kept}))
+        self.assertEqual(len(doc_findings("docs/x.md", "旁边有「去账本核对」，账本在网页上", (kept,))[0]), 1)
+
+    def test_the_readmes_of_the_assets_are_read_at_any_depth(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            wanted = {"covey/assets/README.md", "covey/assets/a/README.md", "covey/assets/a/b/c/README.md"}
+            for rel in (*wanted, "covey/assets/a/b/NOTES.md", "docs/x.md"):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text("x", encoding="utf-8")
+            with mock.patch(f"{__name__}.REPO", root):
+                found = {path.relative_to(root).as_posix() for path in repo_docs()}
+        self.assertEqual({rel for rel in found if rel.startswith("covey/assets/")}, wanted)
 
     def test_no_repo_doc_carries_a_topic_number_the_owner_word_filler_or_jargon(self):
         found, used = [], set()

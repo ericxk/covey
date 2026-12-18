@@ -79,13 +79,13 @@ WAITING_ON = (OWNER, "")  # What ``waiting_on`` may be: the owner does the next 
 # What the lead may write for it: ``none`` is kept as "" (the web page and older releases read that), and "" itself as
 # before. The tool says ``none`` (core/butler_tool_specs.py): Gemini refuses an empty enum value (T839).
 WAITING_WRITTEN = {OWNER: OWNER, "none": "", "": ""}
-# ``stage``: ``deployed`` says the item's work is merged and live but still waits for a check on the live service (已上线待验真),
+# ``stage``: ``deployed`` says the item's work is merged and live but still waits for a check on the live service (已上线待核实),
 # so the item stays not met; ``none`` (or "") clears it, and turning done or dropped clears it too. Kept only when set, so an
 # older item and an older release read the same.
 STAGE_DEPLOYED = "deployed"
 STAGES = (STAGE_DEPLOYED, "")
 STAGE_WRITTEN = {STAGE_DEPLOYED: STAGE_DEPLOYED, "none": "", "": ""}
-STAGE_WORDS = {STAGE_DEPLOYED: "已上线待验真"}
+STAGE_WORDS = {STAGE_DEPLOYED: "已上线待核实"}
 # 等你 read off a gap's words where the lead wrote no ``waiting_on``: the lead now calls the owner 用户, and gaps written before
 # the rename say 主人; both are read. The same pattern as the web page's progressData.ts OWNER_GAP.
 OWNER_GAP = re.compile(r"(只差|等|要|需要)(?:用户|主人)")
@@ -418,7 +418,7 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
             written = row.get("stage") if row.get("stage") is not None else ""
             stage = STAGE_WRITTEN.get(written) if isinstance(written, str) else None
             if stage is None:
-                problems.append(f"{item_id} 的 stage 要是 deployed（已上线待验真）或 none（取消标记）")
+                problems.append(f"{item_id} 的 stage 要是 deployed（已上线待核实）或 none（取消标记）")
                 continue
             item["stage"] = stage
         if "topic" in row:
@@ -463,7 +463,7 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
             problems.append(NO_BASIS.format(item=item_id))
         if item["waiting_on"] == OWNER and item["state"] not in MET and not item["gap"]:
             problems.append(f"{item_id} 写了 waiting_on=owner，要在 gap 里写要用户做什么")
-        # 已上线待验真 only means something while the item is not met: done or dropped ends it.
+        # 已上线待核实 only means something while the item is not met: done or dropped ends it.
         if item["state"] in MET:
             item["stage"] = ""
         # 完成时间: when it turns done (kept while it stays done), none once it turns back.

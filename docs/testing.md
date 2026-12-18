@@ -15,8 +15,8 @@ python3 -B scripts/test_map.py build --why "<原因>"              # 阶段末�
 python3 -B scripts/test_map.py run --why "<原因>" --full         # 阶段末、地图没过期时：默认档全量
 python3 -B scripts/test_map.py select [--diff REV] [路径 ...]     # 只打印要跑的 unittest 命令
 python3 -B scripts/test_map.py run --why "<原因>" --core-only ...  # 只跑核心 tests/ 的模块，扩展和插件的留给它们自己的运行器
-python3 -B scripts/test_map.py flaky                             # 台账里失败过的测试和次数
-python3 -B -m unittest discover -s tests -p test_steer.py        # 不经地图直接跑（不进台账）
+python3 -B scripts/test_map.py flaky                             # 测试记录里失败过的测试和次数
+python3 -B -m unittest discover -s tests -p test_steer.py        # 不经地图直接跑（不进测试记录）
 ```
 
 | 项 | 规则 |
@@ -24,9 +24,9 @@ python3 -B -m unittest discover -s tests -p test_steer.py        # 不经地图�
 | 并行 | `run`、`build` 每个测试模块一个子进程，同时 `--jobs` 个（默认按容器的 CPU 配额算，最多 12，见下面「机器资源」；`--jobs 1` 逐个）；按上次耗时先起慢的，耗时含子进程启动和导入。测试自己的输出不显示，失败和错误按 unittest 格式列出 |
 | 分片 | 上次超过 `SHARD_SECONDS`（90 秒）的模块按用例 ID 排好、切成 `ceil(秒数 / 90)` 份（最多 4 份），每份一个子进程，结果和耗时合回这个模块；每份各跑一次自己用到的 `setUpClass`、`setUpModule`。所以单个慢模块（如 `test_deploy_extensions`、`test_structure`）不再卡住全量 |
 | 超时 | 子进程崩溃、起不来或超过 `MODULE_TIMEOUT`（600 秒）算该模块一个错误，写明当时在跑的测试。超时、Ctrl-C、SIGTERM 杀掉子进程的整个进程组；模块跑完也清掉它留下的进程 |
-| 重跑 | 失败的模块不超过 `RETRY`（4）个时，`run`、`build` 把它们再跑一次，用第二次的结果（CI 也这样）。第二次才过的，第一次失败的测试 ID 写进台账这一行的 `flaky`；`flaky` 子命令把它们和失败的运行一起数。失败的模块更多时不重跑 |
+| 重跑 | 失败的模块不超过 `RETRY`（4）个时，`run`、`build` 把它们再跑一次，用第二次的结果（CI 也这样）。第二次才过的，第一次失败的测试 ID 写进测试记录这一行的 `flaky`；`flaky` 子命令把它们和失败的运行一起数。失败的模块更多时不重跑 |
 | 地图过期 | 加了、移动或改名了模块或测试，地图就过期（`select`、`run` 会提示）。这时 `run --full` 拒绝（退出码 2，`--force` 仍跑），改用 `build` 并提交 `tests/test_map.json` |
-| 台账 | 每次 `run`、`build` 追加一行 JSON（原因、范围、计数、失败的测试 ID、HEAD、内容指纹），写到 `--ledger`、`BRIDGE_TEST_LEDGER` 或 `$TMPDIR` 上一级的 `test-ledger.jsonl`。同一内容上已有覆盖本次范围的通过记录时 `run` 跳过，重查偶发失败加 `--force` |
+| 测试记录 | 每次 `run`、`build` 追加一行 JSON（原因、范围、计数、失败的测试 ID、HEAD、内容指纹），写到 `--ledger`、`BRIDGE_TEST_LEDGER` 或 `$TMPDIR` 上一级的 `test-ledger.jsonl`。同一内容上已有覆盖本次范围的通过记录时 `run` 跳过，重查偶发失败加 `--force` |
 | 临时文件 | 默认放 `/dev/shm` 下本次运行的新目录，跑完删除，每个模块一个子目录作 `TMPDIR`。仓库所有者同意内存盘只用于测试临时文件。`/dev/shm` 是 noexec：要直接执行自己写出的脚本或假 CLI，用 `support.exec_tempdir()`（建在 `BRIDGE_TEST_EXEC_TMPDIR` 下）。`--test-tmpdir DIR` 或 `BRIDGE_TEST_TMPDIR` 换基目录，`inherit` 保持 `$TMPDIR`；直接 `unittest discover` 和扩展自己的解释器不切换 |
 
 - 没改代码不重跑全量，不拿全量当修复循环。
@@ -34,7 +34,7 @@ python3 -B -m unittest discover -s tests -p test_steer.py        # 不经地图�
 - 卡片 JSON 能否被 CardKit 接受：`scripts/cardkit_check.py --profile <机器人 profile> <样例名|文件>` 只建卡、不发消息（`--dry-run` 只量大小和节点数）。
 - `tests/` 不是包，只用 `discover -s tests`；测试模块互不导入，共用的在 `tests/support/`；本地测试不调模型、不发飞书、不继承 Bridge 的环境变量。
 
-### 机器资源：并发、编译缓存和测试槽
+### 机器资源：并发、编译缓存和测试名额
 
 `scripts/test_host.py` 管测试运行器共用的三样东西，`test_map.py` 的 `run`、`build` 和扩展的 `dev/ext_tests.py` 都用它：
 
@@ -43,12 +43,12 @@ python3 -B -m unittest discover -s tests -p test_steer.py        # 不经地图�
 | 并发 | `JOBS` 按容器 cgroup 的 CPU 配额算（v2 `cpu.max` 或 v1 `cpu.cfs_quota_us`），最多 12；没有配额时按本进程能用的 CPU 数。`os.cpu_count()` 是宿主机的（56 核配额的容器上是 240），不用它 |
 | 编译缓存 | 测试子进程用 `-X pycache_prefix=/dev/shm/covey-pyc-<uid>/<检出路径的哈希>`，每个检出一个目录，里面记着检出路径。子进程仍带 `-B` 启动，由 `test_host.cache_writes` 只把检出目录和 Python 自己库里的模块写进缓存；10 秒内改过的源文件不缓存（编译文件按源文件整秒的修改时间和大小判断是否过期，同一秒内改成同样大小会被当成没变），测试临时目录里的文件也不缓存。改过的源文件按修改时间或大小对不上就重新编译，不会读到旧字节码。测试自己再起的 Python 进程不用这份缓存（实测没有收益，也不改被测代码的环境）。导入一个测试模块从 2.7–3.5 秒降到 1 秒左右 |
 | 缓存清理 | 每次 `run`、`build` 顺手清：检出路径已不存在的（worktree 删了）、3 天没用的、建了超过 7 天的（长期用的检出过 7 天清空重来）。目录只在 `/dev/shm` 是可写 tmpfs 时才建（macOS 等没有就照旧不缓存） |
-| 测试槽 | 全机 `SLOTS` 个（CPU 配额的一半，至少一轮的 `JOBS`，最多 32；56 核是 28），话题自测、批量合入的全量和自动发版的测试一起用。每个测试子进程起之前拿一个，槽满就排队（提示一次，不报错）。槽是 `/dev/shm/covey-test-slots-<uid>/` 下文件的 `flock`，不能放网络盘；进程退出（包括被杀）自动释放。测试子进程里再起的运行（环境变量 `BRIDGE_TEST_SLOT`）算在它的槽里 |
+| 测试名额 | 全机 `SLOTS` 个（CPU 配额的一半，至少一轮的 `JOBS`，最多 32；56 核是 28），话题自测、批量合入的全量和自动发版的测试一起用。每个测试子进程起之前拿一个，名额满了就排队（提示一次，不报错）。名额是 `/dev/shm/covey-test-slots-<uid>/` 下文件的 `flock`，不能放网络盘；进程退出（包括被杀）自动释放。测试子进程里再起的运行（环境变量 `BRIDGE_TEST_SLOT`）算在它的名额里 |
 
 改回：
 - 并发：`--jobs 8`（或改 `test_host.MOST_JOBS`）。
 - 编译缓存：把 `test_map.py` 的 `compiled_cache()` 改成返回 `None`，子进程就回到只带 `-B`、不读不写缓存；已有的缓存删掉 `/dev/shm/covey-pyc-<uid>/` 即可，不影响服务和发版（它们照旧 `-B`）。
-- 测试槽：把 `test_host.SLOTS` 改成很大的数（比如 1000）就等于不限。
+- 测试名额：把 `test_host.SLOTS` 改成很大的数（比如 1000）就等于不限。
 
 ### 文案的自动检查
 
@@ -92,8 +92,8 @@ python3 -B scripts/land.py status                  # 队列、正在跑的一批
   - `drive()` 批合入前以及推 `main` 遇到文件重叠重跑时，也会对整批按同样的先后（品味检查、扩展冒烟、前端检查、全量）重跑，失败时按分支前缀二分定位并打回带错分支。任一项没过就不入队、只打印实际失败项的复现命令，修好提交再交；以前这类问题要等整批全量红了才打回。
 - **队列**在这个克隆共用的 git 目录里（`git rev-parse --git-common-dir` 下的 `covey-land/`，交的提交在 `refs/land/<名字>`），同一克隆的各 worktree 都看得见；成批之前什么都不推。
 - **一批**：同一时刻只有一个驱动（`submit` 发现没有就在后台起一个，队列空了它自己退出）。它把排队的分支按交卷先后 cherry-pick 到最新的 `origin/main` 上，在自己的 worktree（`covey-land/batch`）里整批跑一次全量（地图过期时跑 `build`，地图随这一批刷新一次），失败的模块照 `test_map.py` 的规矩重跑一次。只改地图的提交不带进来，只在地图上冲突时用 `main` 的。
-  - **台账**：驱动的全量固定记在 `covey-land/test-ledger.jsonl`（模块耗时 `test-map-times.json` 也在旁边），不管是哪个话题的交卷把驱动起起来的。以前驱动沿用交卷话题的台账，不同 Harness 的话题台账不同，同样的改动有时跳过全量、有时照跑。
-  - **跳过全量时补跑读到的模块**：台账里同一指纹（`covey/`、`bin/`、`tests/`、`scripts/`、`extensions/` 和文档，见上文）已经全量通过过，`run --full` 会整批跳过；但指纹不含 `web/`（以及 `plugins/`、`formal/` 和仓库根下的文件），只改网页的批以前就这样漏掉了读网页源码的 Python 测试（`test_ui_rules`、`test_privacy_check`、`test_move_modules` 等）。现在跳过时，驱动按地图找出读这一批改动所在顶层目录（根下的文件就是那个文件本身）的模块，用 `run --force` 跑它们，`driver.log` 里记一行跑了哪些；地图读不出来时照跑全量。
+  - **测试记录**：驱动的全量固定记在 `covey-land/test-ledger.jsonl`（模块耗时 `test-map-times.json` 也在旁边），不管是哪个话题的交卷把驱动起起来的。以前驱动沿用交卷话题的测试记录，不同 Harness 的话题测试记录不同，同样的改动有时跳过全量、有时照跑。
+  - **跳过全量时补跑读到的模块**：测试记录里同一指纹（`covey/`、`bin/`、`tests/`、`scripts/`、`extensions/` 和文档，见上文）已经全量通过过，`run --full` 会整批跳过；但指纹不含 `web/`（以及 `plugins/`、`formal/` 和仓库根下的文件），只改网页的批以前就这样漏掉了读网页源码的 Python 测试（`test_ui_rules`、`test_privacy_check`、`test_move_modules` 等）。现在跳过时，驱动按地图找出读这一批改动所在顶层目录（根下的文件就是那个文件本身）的模块，用 `run --force` 跑它们，`driver.log` 里记一行跑了哪些；地图读不出来时照跑全量。
   - **复用交卷时的前端结果**：交卷时前端检查过了的分支，驱动复验时输入没变的项就不再跑，结果里写 `web_reused`，`driver.log` 记一行。`gen-look`、`lint`、`test:selfhost-api` 只读 `web/`，`web/` 的树号、锁文件哈希和 node 版本都一样就复用；核心 `.test.mjs` 用例和视图守卫还会起 Bridge 的 Python、读 `tests/` 下的样例，要整棵树一样才复用。多分支的批只重跑合并后输入变了的那几项，比如一个分支改网页、另一个分支只改 Python，`gen-look` 和 `lint` 复用，核心用例重跑。
 - **同一分支再交一次**：前一份还在批里时又交了新提交，前一份合入或打回后不再删掉新的队列文件和 `refs/land/<名字>`，也不写结果（话题等的是新那份的结果），`driver.log` 记一行；新那份接着排队成批，已经合入的提交 cherry-pick 时自动跳过。
 - **绿了**快进推 `main`。这期间 `main` 被别人推过、推不上去时，把这一批搬到新的 `main` 上再推（结果里 `moved_onto_newer_main`，这一批的地图提交留给下一批）；新来的提交也改了这一批改的文件时，先在新 `main` 上跑这一批改动选出的测试（`run --diff`）。搬的时候冲突，或者这些测试没过，就从头再成一批。
@@ -125,7 +125,7 @@ python3 -B scripts/land.py status                  # 队列、正在跑的一批
 
 地图认不出的文件（新的 `.ts`、`.mjs`、`.lean`，没人导入的新脚本）不再整套全量：往上找最近一层在地图里有文件的目录（不含仓库根），选跑过或读过这个目录下文件的模块。连这样的目录都没有（比如仓库根下的新文件）才全量。
 
-导入扫描按文件缓存在台账旁的 `test-map-scan.json`。常量可能影响没跑过该文件函数的测试，所以阶段末仍要一次全量。改了共享层（worker、保存结果、会话保护、问答）时确认选中了 `test_backend_contract`，扩展启用时还有扩展自己的保存结果用例。
+导入扫描按文件缓存在测试记录旁的 `test-map-scan.json`。常量可能影响没跑过该文件函数的测试，所以阶段末仍要一次全量。改了共享层（worker、保存结果、会话保护、问答）时确认选中了 `test_backend_contract`，扩展启用时还有扩展自己的保存结果用例。
 
 测试模块按被测对象命名（`test_<模块或功能>`），不在这里列全；要知道改动该跑哪些，用 `select`。
 
@@ -177,7 +177,7 @@ python3 -B scripts/golden_trace.py compare $G/before $G/after --noise $G/before2
 
 ### 搬模块进子包
 
-`app/` 按功能拆成 13 个子包，分三波搬完（`app/web/`、`app/clicks/`、`app/steer/`、`app/turns/`、`app/collab/`、`app/launch/`、`app/panels/`、`app/proxy/`、`app/project/`、`app/butler/`、`app/memory/`、`app/questions/`、`app/nodes/`），`app/` 根只剩到处用到的底座和组合根。只搬位置、不改文件名：covey/app/proxy_send.py 变成 `covey/app/proxy/proxy_send.py`，导入名 covey.app.proxy_send 变成 `covey.app.proxy.proxy_send`。都用 `scripts/move_modules.py` 做，不手工改：<!-- move_modules: keep -->
+`app/` 按功能拆成 13 个子包，分三波搬完（`app/web/`、`app/clicks/`、`app/steer/`、`app/turns/`、`app/collab/`、`app/launch/`、`app/panels/`、`app/proxy/`、`app/project/`、`app/butler/`、`app/memory/`、`app/questions/`、`app/nodes/`），`app/` 根只剩到处用到的公共模块和组合根。只搬位置、不改文件名：covey/app/proxy_send.py 变成 `covey/app/proxy/proxy_send.py`，导入名 covey.app.proxy_send 变成 `covey.app.proxy.proxy_send`。都用 `scripts/move_modules.py` 做，不手工改：<!-- move_modules: keep -->
 
 ```bash
 python3 -B scripts/move_modules.py move <映射.json> --dry-run   # 看要搬哪些、要改多少处
@@ -354,7 +354,7 @@ python3 -B scripts/brand_assets.py demo --out /absolute/covey/docs/media --work 
 - 演示页的 `og:title`、`og:description`、`og:image`（`raw.githubusercontent.com` 上 `main` 的封面，绝对地址）和 `twitter:card` 在 `scripts/card_sketches.py` 的 `SHARE_META`；页面不引用外部脚本、样式、图片（`tests/test_demo_page.py` 核对），所以没有 favicon。手机上的宽度改后用 390 宽视口看 `scrollWidth` 不超过视口宽。
 - 封面要在仓库的 Settings → Social preview 手动上传，README 不引用它。
 
-### 支持包与后端契约
+### 支持包与后端接口约定
 
 `tests/support/` 不会被发现为测试。常用的：
 
@@ -404,7 +404,7 @@ python3 -B scripts/cross_release.py compare /absolute/runs/cross-<提交>   # �
 
 - 单测用 `node --test`，不连飞书、不连部署平台。`test:selfhost-tls`、`test:selfhost-api` 会先构建自托管服务端，后者再起真服务，走完密钥、登录、会话和公网 HTTPS。
 - 一键部署脚本有自己的测试（假的 `lark-cli` 和本机 git 仓库），命令也在 `web/README.md`。
-- 数据契约两头对着：Covey 一侧是 `core/web_sync.py`，网页一侧是 `web/shared/`；改了契约（字段、操作、版本）两边一起改，并更新 [网页工作台 · 版本一览](web.md#版本一览)。`look.json` 由 `scripts/export_look.py` 导出，词和颜色变了要重新导出。
+- 数据约定两头对着：Covey 一侧是 `core/web_sync.py`，网页一侧是 `web/shared/`；改了数据约定（字段、操作、版本）两边一起改，并更新 [网页工作台 · 版本一览](web.md#版本一览)。`look.json` 由 `scripts/export_look.py` 导出，词和颜色变了要重新导出。
 - CI（`.github/workflows/ci.yml` 的 `web` 任务）在 `web/` 里跑 `npm ci`、`lint`、全部 `test:*`、`web/scripts/gen-look.mjs` 的 `--check`、一键部署脚本的测试（`npm run check:deploy`），以及两种部署的构建（一键部署的应用 `npm run build:hosted`、自托管 `npm run build:selfhost`）。改了网页，交卷前本地照样把 `lint`、相关的 `test:*` 和两种构建跑过。
 
 ### 静态检查
@@ -429,7 +429,7 @@ python3 -B scripts/cross_release.py compare /absolute/runs/cross-<提交>   # �
 ### 耗时与偶发
 
 - 规模在 130 个测试模块上下；8 个并行时 `build` 约 45 秒（机器负载高时到 70 秒），逐个串行约 140 秒。在 NAS 上约慢 4 倍。
-- 默认档跳过 `test_claude` 的慢速档。其余跳过取决于机器：要扩展自己的 SDK、显式开启的 Claude CLI 契约、无特权 PID namespace 或开发机身份的用例。
+- 默认档跳过 `test_claude` 的慢速档。其余跳过取决于机器：要扩展自己的 SDK、显式开启的 Claude CLI 接口约定、无特权 PID namespace 或开发机身份的用例。
 - 子进程导入时读 NFS 上的 `.py` 可能卡在 D 状态（约 10 秒的整数倍），所以新起子进程的用例用宽的等待上限（`CHILD_DEADLINE`），模块耗时偶尔多出 10–30 秒是正常的。
 - 在 Harness 的 shell 里跑测试时，`tests/support` 先把 PATH 里 Covey 的垫片目录（`<数据根>/bin`，git、rg、find 都是 shell 脚本）去掉，测试用系统自己的工具，和 CI 一样；不然每次 git 都要先从数据根的盘上起一个 sh，盘慢时一个模块能多出几百秒。`support/git.py` 的 `run_git` 限 120 秒，卡住的一次调用尽快失败、交给模块重跑。
 - 单个模块超过 600 秒（`test_map.py` 的 `MODULE_TIMEOUT`）算超时：一个类占了模块大半时间的，拆成自己的模块并行跑（如 `test_deploy_extensions` 从 `test_tooling_scripts` 拆出，共用夹具放 `tests/support/deploy.py`）。
@@ -444,7 +444,7 @@ python3 -B scripts/cross_release.py compare /absolute/runs/cross-<提交>   # �
 - CI 不装公司扩展，整模块 `require_hook(...)` 的测试（要扩展提供钩子）在那里收不到用例；`test_map.py` 比对用例清单时不算这些模块，开着扩展 `build` 出的地图在 CI 上也不算过期。
 - CI 除了 pyflakes 什么包都不装（核心不依赖第三方包）。测试和核心代码在模块加载时只导入标准库和本仓库的模块；可选的包（Pillow、lark-oapi、Playwright）放进 `try … except ImportError` 或用到它的函数里，要它的用例用 `unittest.skipUnless` 跳过，这样没装它的机器上用例数不变。`test_structure` 的 `StandardLibraryTest` 查这一条。本机想看 CI 收到的用例，用 `COVEY_EXTENSIONS='' python3 -S`（不加载第三方包）跑。
 - 某个测试模块在这台机器上导入不了时，`run` 先指出它和导入错误，再照常跑（它算一个错误），不说地图过期；`build` 拒绝写地图。
-- 全量有失败时，`scripts/ci_retry_modules.py` 从台账（`/var/lib/covey-ci/`，`test_map.py` 不在 `$HOME` 和临时目录下记台账，GitHub 的 `runner.temp` 在 `$HOME` 下）最后一行取失败的模块（最多 4 个，台账要列全每个失败），再跑一次，第二次还失败才算 CI 失败；第一次的失败留在日志里，并有一条 warning。
+- 全量有失败时，`scripts/ci_retry_modules.py` 从测试记录（`/var/lib/covey-ci/`，`test_map.py` 不在 `$HOME` 和临时目录下写测试记录，GitHub 的 `runner.temp` 在 `$HOME` 下）最后一行取失败的模块（最多 4 个，测试记录要列全每个失败），再跑一次，第二次还失败才算 CI 失败；第一次的失败留在日志里，并有一条 warning。
 - 连着推时，后一次推送取消前一次还没跑完的运行（`concurrency`），被取消的运行不发失败邮件。
 
 ## 真实环境验证
@@ -455,7 +455,7 @@ python3 -B scripts/cross_release.py compare /absolute/runs/cross-<提交>   # �
   - 第 4 层 `tests/test_harness_smoke.py`，`BRIDGE_REAL_MODEL_SMOKE=1` 才跑：本机装好、登录了的 Harness 用自己目录里最轻的模型跑最短 6 条（新会话、续接、中途停止、只读拒写、补充、原生提问），会花少量模型额度。`BRIDGE_REAL_MODEL_SMOKE_OUT` 写报告（每个 Harness 的状态、CLI 版本、模型、实际用的 token）。前 4 条失败算失败，补充和原生提问是模型没照做时只记警告。
 - 常驻浏览器 `tests/test_browser_live.py`：本机有装了 Playwright 的 Python 和它下载的浏览器时，起真的无头 Chromium 对本地测试页跑（多步操作、改数据前确认、用户接管、几个话题并排、登录资料锁、Chromium 被杀、画面帧），约 40 秒。`test_map.py` 的子进程清掉了数据根的环境变量，找不到 Playwright 会整个跳过；改了 `service/browser_host.py` 或 `core/browser_drive.py` 后，在带数据根的 shell 里 `cd tests && python3 -B -m unittest test_browser_live` 跑一次。
   - 网页签两档（直连实时通道、看进度）和请人接手提醒的整套真浏览器验证在 `scripts/browser_live_check.py`（`WebTabTest` 调它，约 90 秒）：临时数据根里起服务、本机起测试站点和验证页（`scripts/browser_live_page.html`），另开一个无头浏览器当网页签逐项跑，结果写成 JSON（`--out`）。改了 `service/browser_live.py`、`app/web/web_browser.py`、`app/turns/browser_waits.py` 或验证页时直接跑一次：`python3 -B scripts/browser_live_check.py --out /absolute/results.json`。
-- Claude CLI 契约：`CLAUDE_BRIDGE_REAL_CLI=1 python3 -B -m unittest discover -s tests -p test_claude.py -k InstalledClaudeContractTests`，本机 `claude` 连本地模拟接口，配置隔离。升级 Claude Code 后跑一次。
+- Claude CLI 接口约定：`CLAUDE_BRIDGE_REAL_CLI=1 python3 -B -m unittest discover -s tests -p test_claude.py -k InstalledClaudeContractTests`，本机 `claude` 连本地模拟接口，配置隔离。升级 Claude Code 后跑一次。
 - ACP agent（`backends/acp/`）：接一个新 agent 或升级它之后，在 `harnesses.json` 配好 `acp_agents`，用后端（`AcpBackend.run`）或 Bridge 的任务路径（`BridgeApp.process_reply_job`）各跑三件事：开话题回一句固定文字、续接问上一句（要答得出；答不出说明 `session/load` 没接上，执行过程里会有“续接失败”或“不支持续接”的说明）、一条跑得久的命令跑到一半点停止（要在几秒内以已停止收尾，进程组里不留 agent 和命令）。测试里的替身是 `tests/fixtures/harness/acp_agent.py`。按 Cursor CLI 2026.11.19 验证过。
 - 扩展自己的 `--check-runtime`（有的话）：解释器、固定 revision、关键接口；不加载模型。
 - 交接摘要（Codex，`backends/codex/handoff.py`）：升级 `codex` 后，在单独的 `CODEX_HOME`（只链登录和 `config.toml`）里用后端跑一轮带 shell 调用的小任务，再对这个会话调后端的 `handoff_summary`：要写出摘要；提示词让它执行命令时没有工具执行、不生成文件；超时和停止几秒内返回空；源会话文件、会话目录和 Codex 的状态库（`state_5.sqlite` 的 threads、`thread_history_1.sqlite`）都不变，没有残留目录和进程。`codex features list` 里要还有 `backends/codex/handoff.py` 的 `FLAGS` 关掉的每个功能（它不认识的键会忽略）。

@@ -43,7 +43,7 @@ TEMPLATE_META: dict[str, dict[str, Any]] = {
         "activation": "按需注入",
         "slots": ("declarative",),
         "category": "tool",
-        "summary": "声明式技能与本地命令行工具，零常驻内存",
+        "summary": "声明式技能与本地命令行工具，不常驻内存",
     },
     "channel": {
         "runtime": "python_venv",
@@ -85,7 +85,7 @@ TEMPLATE_META: dict[str, dict[str, Any]] = {
         "activation": "按需加载",
         "slots": ("panels",),
         "category": "tool",
-        "summary": "话题右侧栏零外联沙箱面板（静态包装配与宿主确认补充）",
+        "summary": "话题右侧栏不连外网的沙箱面板（静态包装配与宿主确认补充）",
     },
 }
 
@@ -148,7 +148,7 @@ VALIDATION_RULES: tuple[dict[str, str], ...] = (
         "id": "V10",
         "level": "error",
         "validator": "run_conformance_checks",
-        "summary": "covey plugins test --conformance 黑盒运行握手门禁、错码、三态回执、并发 ping 与 5 秒优雅退出校验",
+        "summary": "covey plugins test --conformance 黑盒运行一遍，查握手、错误码、三态回执、并发 ping 和 5 秒内正常退出",
     },
     {
         "id": "V11",
@@ -1650,7 +1650,7 @@ def _template_panel(plugin_id: str, display: str) -> dict[str, str]:
         "id": plugin_id,
         "name": display,
         "version": "0.1.0",
-        "description": "在话题右侧栏提供零外联沙箱面板与确认补充示例",
+        "description": "在话题右侧栏提供不连外网的沙箱面板与确认补充示例",
         "publisher": "Community",
         "homepage": "",
         "license": "MIT",
@@ -1703,7 +1703,7 @@ def _template_panel(plugin_id: str, display: str) -> dict[str, str]:
               <h1>{safe_display}</h1>
               <span id="topic-badge" class="badge">等待握手</span>
             </header>
-            <p class="panel-hint">这是一个零外联静态沙箱面板骨架，所有相对样式和脚本均由宿主校验后安全内联。</p>
+            <p class="panel-hint">这是一个不连外网的静态沙箱面板骨架，所有相对样式和脚本均由宿主校验后安全内联。</p>
             <section class="card">
               <label class="field-label" for="note-input">准备发给当前话题的补充</label>
               <textarea id="note-input" rows="4" placeholder="写下审阅意见或关注点，点下方按钮后由宿主弹窗让你确认发送"></textarea>
@@ -1925,7 +1925,7 @@ def _readme_text(plugin_id: str, display: str, template: str) -> str:
         )
     elif template == "panel":
         extra = (
-            "\n`panels/main/` 下的静态资源须保持零外联且单面板装配后不超过 512 KiB；网页深链格式为 "
+            "\n`panels/main/` 下的静态资源不能连外网，单面板装配后不超过 512 KiB；网页深链格式为 "
             f"`?panel={plugin_id}:main`，页面发起的确认补充由宿主弹窗核对后发往当前话题。\n"
         )
     return textwrap.dedent(f"""\
@@ -2286,7 +2286,7 @@ def _check_acp_error_codes(root: Path, manifest: plugin_manifest.Manifest) -> tu
         if _ACP_QUOTA_TRANSIENT_RE.search(pattern) and not _ACP_QUOTA_WORD_RE.search(pattern):
             warnings.append(
                 f"[V11] contributes.acp_agent.quota_notice 包含瞬时限流规则 {pattern!r}，"
-                "会把 HTTP 429 误归为额度用完并阻断自动重试，请移出 quota_notice"
+                "会把 HTTP 429 误当成额度用完、停掉自动重试，请移出 quota_notice"
             )
 
     for dirpath, dirnames, filenames in os.walk(root):
@@ -2363,7 +2363,7 @@ def _check_acp_error_codes(root: Path, manifest: plugin_manifest.Manifest) -> tu
                     snippet = joined[:48] + "…" if len(joined) > 48 else joined
                     errors.append(
                         f"[V11] {rel}:{node.lineno}: -32000（ACP auth_required）不能用于非鉴权错误（{snippet!r}），"
-                        "请改用 -32603 或 -32001 以避免误判掉登录并阻断自动重试"
+                        "请改用 -32603 或 -32001，免得被误判成掉登录、停掉自动重试"
                     )
     return errors, warnings
 
@@ -2736,7 +2736,7 @@ def validate_plugin(plugin_dir: Path, covey_version: str = plugin_manifest.DEFAU
             checks.append({
                 "name": "panel_assets",
                 "ok": not panel_errors,
-                "detail": f"{len(manifest.panels)} 个面板静态包与零外联扫描通过" if not panel_errors else f"发现 {len(panel_errors)} 处面板静态包违规",
+                "detail": f"{len(manifest.panels)} 个面板静态包检查通过，没有连外网的引用" if not panel_errors else f"发现 {len(panel_errors)} 处面板静态包违规",
             })
 
         if (
@@ -3004,9 +3004,9 @@ def _run_subprocess_conformance(root: Path, manifest: plugin_manifest.Manifest, 
             checks.append({
                 "name": "concurrent_ping",
                 "ok": ping_ok,
-                "detail": f"2 路并发 ping 在 {elapsed_ms} ms 内全部回包"
+                "detail": f"2 路并发 ping 在 {elapsed_ms} ms 内都收到响应"
                 if ping_ok
-                else f"2 路并发 ping 未在 2 秒内全部回包: {pings!r}",
+                else f"2 路并发 ping 没在 2 秒内都收到响应: {pings!r}",
             })
 
             # 5b. Panel plugin_rpc conformance probe: invalid panel_id/action must return -32601/-32602/-32600 cleanly.

@@ -18,7 +18,7 @@ other topics on other days, it does).
   project: that project's; else 全局), never the model's. At most PER_RUN go in as type learn with the ``repeat`` flag, its
   quotes the owner's words of the rows: 采纳 writes his rule (core/memory_review.py decide), 不要 keeps it out for good.
   None while one of them is still open.
-- 体检 (``check``): the small model reads the rules and notes in use (each project's state with them, and whose each is:
+- 检查 (``check``): the small model reads the rules and notes in use (each project's state with them, and whose each is:
   the owner's or a summary, ``source``) and the home's AGENTS.md, and names at most ASKED entries to put away: said twice
   (``duplicate``, the one kept named), out of date (``outdated``, a project done), at odds with a newer one (``conflict``,
   the one kept named), written in AGENTS.md already (``agents``). Never a merge, never words of its own in an entry: 采纳 of
@@ -75,7 +75,7 @@ FRAGMENTS = 400  # Rows sent, the newest.
 SAID_SENT = 400
 KNOWN_TEXT = 100
 AGENTS_SENT = 6000
-CHECKED = 120  # Entries sent to 体检, the newest first past it.
+CHECKED = 120  # Entries sent to 检查, the newest first past it.
 CHECK_CODES = 6  # Entries one proposal may put away.
 RECENT_DAYS = 3
 RUNS_KEPT = 8
@@ -481,11 +481,11 @@ def repeats(state_dir, rows, ask, *, now=None) -> int:
     return sum(1 for _, new in put if new)
 
 
-# ---------------------------------------------------------------------------------------------------------------- 体检
+# ---------------------------------------------------------------------------------------------------------------- 检查
 
 
 def check_entries(state_dir, now) -> list:
-    """The rules and notes in use as 体检 reads them, oldest first: {code, kind, ref, where, project_state, at, said, by,
+    """The rules and notes in use as 检查 reads them, oldest first: {code, kind, ref, where, project_state, at, said, by,
     source, text, title, scope, owner_key, since (written or last changed), recent}. ``said`` and ``by`` are the entry's
     (core/memstore.py SAID, BY), ``source`` what the model reads of them: OWNER_SOURCE for the owner's, 负责人记的 for a
     lead's summary, 助理总结的 for anyone else's. ``text`` is the whole of it, for memory_gate.grants: a line of TEXT_CHARS
@@ -641,7 +641,7 @@ def unused(state_dir, entries, now, *, taken=()) -> dict | None:
 
 
 def check(state_dir, home, ask, *, now=None) -> int:
-    """体检 (the module's docstring): how many went into 待审核. A call of the model that failed (Failed: no answer in time,
+    """检查 (the module's docstring): how many went into 待审核. A call of the model that failed (Failed: no answer in time,
     none of use) still lets the code's own ``unused`` in, and is raised after it for ``run`` to count."""
     stamp = time.time() if now is None else now
     if _open(state_dir, "archive"):

@@ -34,7 +34,7 @@
 | `app/card_lanes.py`、`app/card_queue.py` | 点击的分道和后续；控制器的有界队列 |
 | `app/steer/steer_forms.py`、`app/steer/steer_receipts_flow.py` | 补充表单；补充回执卡 |
 
-## 公开事件契约
+## 公开事件约定
 
 `core/protocol.py` 的 `HarnessEvent(kind, data, version=1)`，共享层入口 `Interaction.structured_harness_event`。
 

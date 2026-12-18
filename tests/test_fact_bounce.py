@@ -69,7 +69,7 @@ class HardTest(unittest.TestCase):
         sent = fact_check.SendBack((fact_check.TESTS, fact_check.FILES), ("pkg/gone.py", "docs/x.md"))
         prompt = sent.prompt()
         self.assertTrue(prompt.startswith("[Bridge 退回实查]"))
-        for words in ("没有跑过测试", "实跑相关测试", "`pkg/gone.py`、`docs/x.md`", "完整写一遍", "检查点"):
+        for words in ("没有跑过测试", "把相关测试跑一遍", "`pkg/gone.py`、`docs/x.md`", "完整写一遍", "检查点"):
             self.assertIn(words, prompt)
         self.assertNotIn("没有跑过测试", fact_check.SendBack((fact_check.FILES,), ("a/b.py",)).prompt())
         self.assertEqual(sent.note, "交付前实查有对不上的（说测试通过但这一轮没跑测试、提到的文件本机没找到），先退回核对一次，改好再发给你")

@@ -612,7 +612,7 @@ def _confirm_or_refuse(prompt: str, yes: bool) -> bool:
 
 def _visibility_tag(visibility: str) -> str:
     if visibility == "internal":
-        return " [底座]"
+        return " [系统自带]"
     if visibility == "environment":
         return " [运行环境适配]"
     return ""

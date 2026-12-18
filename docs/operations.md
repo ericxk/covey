@@ -178,7 +178,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 │  ├─ repos.json、home.json        常用路径（原仓库地图，`core/repomap.py`）、主目录的设置（`core/home.py`）
 │  ├─ rules/                       用户追加的管家、负责人做法：`butler.md`、`lead.md`（每轮接在那个角色自己的规则后面），改之前的旧版在 `history/`（各留 20 份；`core/role_rules.py`）
 │  ├─ home-switch.json、home-switch.lock   最近一次换主目录走到哪一步和它的锁（`core/home_switch.py`，见“换主目录”；不进备份）
-│  ├─ path-observations.json        常用路径的观测账本（话题用到、你提到而没登记的路径，`core/path_ledger.py`）
+│  ├─ path-observations.json        常用路径的观测记录（话题用到、你提到而没登记的路径，`core/path_ledger.py`）
 │  ├─ repos.md                     从常用路径画出来给每轮看的那份（接管已有主目录时放这里，不写进主目录）
 │  ├─ main-thread.json             管家和新话题的设置，子 Agent 的模型 `subagents`（`COVEY_BUTLER=0` 时网页设置没有它，默认 `light`：搜索用 Haiku、其余跟主模型；要连搜索也跟主模型手写 `"same"`）
 │  ├─ scheduler-failover.json      管家与专项负责人撞限流切到管家与负责人备用时的运行态（`core/scheduler_failover.py`，不进备份）
@@ -202,7 +202,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 │  ├─ butler-asks/                 话题转给管家的事（`COVEY_PROJECTS`）：每轮一个，转了什么、发没发出去
 │  ├─ patrol/                      已下线的“我本来想找你的事”留下的记录，不再写、不再读、也不再被维护清理，可以手动删
 │  ├─ devices/、nodes/             多设备在本机的工作文件；节点的名单、口令和采样
-│  ├─ web/                         网页工作台：网页上发来的操作的账本 `inbox.json`、推过的内容、网页开的话题
+│  ├─ web/                         网页工作台：网页上发来的操作的记录 `inbox.json`、推过的内容、网页开的话题
 │  ├─ panel-events/                沙箱插件面板按话题与面板落盘的事件流 jsonl（`core/mcp_tap.py`、`app/plugins/panel_events.py`），供网页右侧栏增量读取与补发
 │  ├─ topic-pins.json              网页工作台侧栏置顶的话题清单（按聊天记录置顶时间）
 │  ├─ upgrade.json、upgrade/        这个机器人的升级器（能升级它的安装器写，见 deploy.md 日常升级）；网页「版本与更新」和定时自动升级最近一次查和升级的结果
@@ -447,7 +447,7 @@ python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR" --attention-onl
 - `cooled`：在冷却里没再提的 bug 和人参与率提案；`cooldown`：`{"loaded", "items", "notes"}`；`settings`：这次用的设置。
 - 设置：`config.json` 里可选的 `max_bugs_per_day`（0 到 20，默认 2：每天最多自动修几个，也是卡片列几条）和 `cooldown_days`（1 到 365，默认 14），写错的用默认值并写进 `notes`。
 - 冷却：`cooldown.json` 是 `{"version": 1, "items": {"<key>": {"title", "status": "skipped" | "approved", "updated_at", "expires_at", "briefing_id"}}}`，时间是带时区的 ISO 文本（`+08:00`）；没写 `expires_at` 的冷却 `cooldown_days` 天。没过期的按 `key` 或标题指纹（去掉数字、空格、标点后的哈希；标题里一个字母都没有就没有指纹，只按 `key` 认）认出来，不再提。格式不对的条目不算并计数；整份读不出或版本不对时 `cooldown.loaded` 为 false，当天一个都不自动修。巡检只读这份文件。
-- 自动修的护栏：只有证据指到 Covey 自己代码的 bug（traceback 经过 `covey/`、日志行点名了仓库模块或状态机拒绝了非法转换、错误码是内部故障）才可能自动修；看完整签名、错误码和调用栈，涉及权限、删除、对外发消息、页面布局的交给用户；每天最多 `max_bugs_per_day` 个；上线熔断或冷却账本读不出时一个都不修。
+- 自动修的护栏：只有证据指到 Covey 自己代码的 bug（traceback 经过 `covey/`、日志行点名了仓库模块或状态机拒绝了非法转换、错误码是内部故障）才可能自动修；看完整签名、错误码和调用栈，涉及权限、删除、对外发消息、页面布局的交给用户；每天最多 `max_bugs_per_day` 个；上线熔断或冷却记录读不出时一个都不修。
 
 读任务记录和上线目录各有总时限（`--seconds`，默认 60），网络盘上卡住的、读的时候出错的都记进 `notes`。别的机器上用它自己 release 里的这个脚本，指向它的状态目录即可。
 
@@ -481,7 +481,7 @@ python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR" --attention-onl
   - `shots`、`took_ms`、`notes`
   - 截图放 `ui-patrol/<日期>/<场景>-<尺寸>-<主题>.png`，截第一张时才建这个目录，`shots` 也只在真截到图时才写；JSON 只给本人读写（`0600`）。JSON 写完后再删超过 14 天的截图目录（只删名字是 `YYYY-MM-DD` 的真目录，不跟软链接，删不掉只在 stderr 说一句），JSON 留着。
   - 元素只按标签、类名和前几个演示字认，全部过 `redact` 再截短。网页或浏览器起不来时照样写 JSON（`checked` 为 0，`shots` 为空，`notes` 写原因），退出码 1。
-- **日报怎么用**：出日报时（`health_scan.ui_patrol`）读当天这份，再核对一遍形状和脱敏，`key` 重复的条目只留第一条、记进 `notes`：硬缺陷总数和前 5 条进 `ui_patrol`，卡上列 3 条；修复候选里排第一、不在冷却里的放进 `today_features`（排在人参与率提案后面），其余进 `ui_candidates` 给起草那一步挑；和人参与率提案同 `key` 的候选不用，`notes` 里说一句。候选的 `key` 天天一样，跳过或开工后照 `cooldown.json` 冷却。冷却账本读不出时和别的提案一样一条也不放上卡，这句提醒排在 `notes` 最前；`notes` 最多 3 条，多的合成“另有 N 条说明没列出”。只有截图目录真在、文件里也写了它时才带 `shots`。卡上：一页没开成（`checked` 为 0）写“巡检没跑成”，不说没查到问题；开了但没开满写“应开几页，没开完”。
+- **日报怎么用**：出日报时（`health_scan.ui_patrol`）读当天这份，再核对一遍形状和脱敏，`key` 重复的条目只留第一条、记进 `notes`：硬缺陷总数和前 5 条进 `ui_patrol`，卡上列 3 条；修复候选里排第一、不在冷却里的放进 `today_features`（排在人参与率提案后面），其余进 `ui_candidates` 给起草那一步挑；和人参与率提案同 `key` 的候选不用，`notes` 里说一句。候选的 `key` 天天一样，跳过或开工后照 `cooldown.json` 冷却。冷却记录读不出时和别的提案一样一条也不放上卡，这句提醒排在 `notes` 最前；`notes` 最多 3 条，多的合成“另有 N 条说明没列出”。只有截图目录真在、文件里也写了它时才带 `shots`。卡上：一页没开成（`checked` 为 0）写“巡检没跑成”，不说没查到问题；开了但没开满写“应开几页，没开完”。
 
 #### 人参与率的汇总和提案
 
@@ -574,7 +574,7 @@ Bridge 的 maintenance 后台线程每小时检查一次（`core/maintenance.py`
 | 话题 worktree（`<数据根>/worktrees/` 或 `COVEY_WORKTREE_ROOT`） | 话题全部任务已结束超过 1 天、无活任务进程/运行中长命令/待执行回看、无进程占用、工作区干净未加锁且提交已合入主干时删除（不加 `--force`，保留分支，跳过 `_read/` 只读镜像） |
 | 历史版本 `<数据根>/releases/` | 保护当前在用版、`install.json`、服务清单、`boot.json`/开机配置、`deploy.lock`、活进程引用及最近 1 小时内新建的版本，其余未引用旧版本保留最新 2 个回滚版后删除 |
 | 部署日志 `<数据根>/deploy-runs/` | 超过 14 天未改动、未被 `deploy.lock` 或活进程占用的旧部署目录删除 |
-| 同时做几件事里这些事用过的 Claude 会话文件 | 按 `main-thread/tracks/` 账本里的 `session_id`，那一轮结束满 3 天、文件 3 天没改没读的删（`remove_track_sessions`）；不在账本里的不动 |
+| 同时做几件事里这些事用过的 Claude 会话文件 | 按 `main-thread/tracks/` 记录里的 `session_id`，那一轮结束满 3 天、文件 3 天没改没读的删（`remove_track_sessions`）；不在记录里的不动 |
 | `runs/` 运行目录 | 任务进程已不在、最新文件早于 7 天的删除；任务记录和执行过程保留 |
 | 代答批次 `proxy/batches/` | 只删已结束且 30 天没改动的 |
 | 专项记录 `projects/`（`COVEY_PROJECTS`） | 只删状态是 `done` 或 `cancelled` 且 180 天没改动的，连同它的 `projects/<id>/` 目录（`remove_projects`）；`active`、`paused` 的不动 |
@@ -588,7 +588,7 @@ Bridge 的 maintenance 后台线程每小时检查一次（`core/maintenance.py`
 
 维护不删除工作区目录或用户产物。
 
-**备份包含**话题（历史、Session 指针、收到的附件）、任务记录、排队任务、执行过程、检查点、问题、暂存的补充与投递记录、已验证结果和产物投递记录、启动卡和工作区管理卡状态、启动卡预选、`model-usage.json`、群记录、模型设置、后端观测，用户的原则 `principles.json`、知识条目 `knowledge/`、记忆 `memory/`、仓库地图 `repos.json`、它的观测账本 `path-observations.json` 和主目录设置 `home.json`、管家设置 `main-thread.json`、用户追加的管家和负责人做法 `rules/`、专项 `projects/`（不含资料库复制的文件）、手上的事和话题看板的记录（`pinned-overview.json`、`pinned-topics.json`、`board-priority.json`、`topic-seen.json`、`status-cards/`）、`digest.json`、私聊顶层告警的记录 `top-notices.json`、欢迎卡的记录 `welcome.json`、记忆的候选和记忆自己长的记录（`memory-candidates.json`、`memory-usage.json`、`memory-tidy.json`、`memory-harvest.json`）、网页工作台的操作记录 `web/` 与置顶清单 `topic-pins.json`、`owner-chat.json`、`owner-identity.json`、`migrations.json`，以及 `workspace-config.json`、`session_index.jsonl`、`bot-identity.json`，还有代答的 `proxy/settings.json`、`proxy/contacts/`、`proxy/style.md`、`proxy/owner-context.md`（清单是 `core/backup.py` 的 `BACKUP_DIRS`、`BACKUP_FILES`）。
+**备份包含**话题（历史、Session 指针、收到的附件）、任务记录、排队任务、执行过程、检查点、问题、暂存的补充与投递记录、已验证结果和产物投递记录、启动卡和工作区管理卡状态、启动卡预选、`model-usage.json`、群记录、模型设置、后端观测，用户的原则 `principles.json`、知识条目 `knowledge/`、记忆 `memory/`、仓库地图 `repos.json`、它的观测记录 `path-observations.json` 和主目录设置 `home.json`、管家设置 `main-thread.json`、用户追加的管家和负责人做法 `rules/`、专项 `projects/`（不含资料库复制的文件）、手上的事和话题看板的记录（`pinned-overview.json`、`pinned-topics.json`、`board-priority.json`、`topic-seen.json`、`status-cards/`）、`digest.json`、私聊顶层告警的记录 `top-notices.json`、欢迎卡的记录 `welcome.json`、记忆的候选和记忆自己长的记录（`memory-candidates.json`、`memory-usage.json`、`memory-tidy.json`、`memory-harvest.json`）、网页工作台的操作记录 `web/` 与置顶清单 `topic-pins.json`、`owner-chat.json`、`owner-identity.json`、`migrations.json`，以及 `workspace-config.json`、`session_index.jsonl`、`bot-identity.json`，还有代答的 `proxy/settings.json`、`proxy/contacts/`、`proxy/style.md`、`proxy/owner-context.md`（清单是 `core/backup.py` 的 `BACKUP_DIRS`、`BACKUP_FILES`）。
 
 配了自托管目录 `COVEY_WEB_SELFHOST_DIR`（并且 `COVEY_WEB_CONFIG` 指向本机回环）时，每日备份还多一个成员 `selfhost-web/pglite.tar.gz`：向网页进程要的数据库导出（PGlite 的 `dumpDataDir`，几 MB，几秒；超过 256 MiB 不收），这一项做得成做不成都记在 `maintenance-status.json` 的 `web_backup`（`at`，`bytes` 或 `skipped`/`error` 的原因），不影响状态目录的备份；外部 Postgres 用 `pg_dump` 备份，不在这里。没配自托管时备份内容和状态文件和原来一样。网页的开放接口密钥文件和 TLS 私钥不进备份。状态目录的恢复（`restore_backup`）不碰 `selfhost-web/`；网页数据库用 `python3 -B -m covey.service.web_selfhost --restore-db <备份包或 pglite.tar.gz>` 恢复，见[网页工作台 · 备份与恢复](web.md#备份与恢复)。
 

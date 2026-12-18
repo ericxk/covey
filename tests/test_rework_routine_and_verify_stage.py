@@ -1,5 +1,5 @@
 """A lead's ``reuse=routine`` sends (a standing patrol or routine report going on as planned) are logged but kept out of the
-rework counts, and a checklist item can say ``stage=deployed`` (已上线待验真: live, not yet checked on the live service)."""
+rework counts, and a checklist item can say ``stage=deployed`` (已上线待核实: live, not yet checked on the live service)."""
 from __future__ import annotations
 
 import datetime as dt
@@ -181,8 +181,8 @@ class DeployedStageTest(unittest.TestCase):
                 {"id": "c2", "criterion": "对账单生成", "title": "对账单", "state": "open", "topic": topic}]}}
             rows = [{"topic_id": topic, "label": "T1922", "status": "已完成", "ended": True}]
             block = project_lead.checklist_block(Path(tmp), record, rows)
-        self.assertIn("c1 · 没满足（已上线待验真）", block)
-        self.assertIn("它交付的 c1 处于「已上线待验真」：安排一次线上实盘抽检", block)
+        self.assertIn("c1 · 没满足（已上线待核实）", block)
+        self.assertIn("它交付的 c1 处于「已上线待核实」：安排一次线上实盘抽检", block)
         self.assertIn("c2 · 没满足 ·", block)
         self.assertIn("它交付的 c2 还没满足", block)
 
@@ -190,7 +190,7 @@ class DeployedStageTest(unittest.TestCase):
         with mock.patch.object(turn_source, "enabled", return_value=True):
             rules = project_lead.lead_rules()
         self.assertIn("写提交号、产物路径、T 号或实测结果，空话会被拒", rules)
-        self.assertIn("stage=deployed（已上线待验真", rules)
+        self.assertIn("stage=deployed（已上线待核实", rules)
 
 
 if __name__ == "__main__":

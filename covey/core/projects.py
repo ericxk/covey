@@ -616,7 +616,7 @@ IDLE = "idle"  # state_reason of a project folded away for want of work (PAUSED 
 RESUMABLE = (*GUARD_REASONS, OWNER_STOP, IDLE)
 REASON_WORDS = {
     "tokens": "token 用完了",
-    "wake_idle": "负责人连续空转",
+    "wake_idle": "负责人连续几轮没有进展",
     "wake_loop": "疑似陷入唤醒死循环",
     "wake_failed": "负责人连续失败",
     "wakes": "触发了唤醒保护",

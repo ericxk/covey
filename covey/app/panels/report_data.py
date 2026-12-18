@@ -393,7 +393,7 @@ def streak(days, last, now) -> tuple:
 
 
 def snapshot(period, now, found) -> dict:
-    """一期的脱敏快照（数据契约见 docs/web.md 的 ``usage_report``）：``found`` 是 ``scan`` 读出来的。"""
+    """一期的脱敏快照（数据约定见 docs/web.md 的 ``usage_report``）：``found`` 是 ``scan`` 读出来的。"""
     start, end, partial = bounds(period, now)
     quarters = quarter_starts(start, end)
     day_starts = quarters[::QUARTERS]
@@ -512,7 +512,7 @@ def report_day(now, found, live) -> tuple:
 
 
 def figures(period, now, found, day=None) -> dict:
-    """v2 一期的数（数据契约见 assets/usage_report/v2/README.md 和 docs/web.md 的 ``usage_report``）。``period`` 是 daily
+    """v2 一期的数（数据约定见 assets/usage_report/v2/README.md 和 docs/web.md 的 ``usage_report``）。``period`` 是 daily
     时 ``day`` 是那天零点（``report_day``）；别的是到现在为止的近 N 天（``SPANS``），刚用不满 N 天的从第一天有记录的那天起，
     少几天就是几天，全部从第一天起。``span_days`` 是这一期名义上的天数（全部是 None），``metrics.days`` 是实际算了几天。
 

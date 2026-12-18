@@ -94,7 +94,7 @@ python3 -B scripts/compat_report.py --state <状态目录> --deprecated   # 每�
 | 旧安装脚本 `scripts/setup_harness_bridge.sh` | 不计数 | 改用 `./install`；要手工控制每一步见[手工安装](manual-install.md) |
 | 记忆为回滚到 `memory_v2` 之前版本做的同步和导出（每次启动把旧版写的原则和知识条目再同步一遍、`scripts/memory_migrate.py --export-legacy`） | 不计数 | 回滚目标不能早于 `memory_v2`：更早的版本看不到之后记的记忆，它回滚期间写的全局原则和知识条目也不再补进来。第一次从 `principles.json`、`knowledge/` 导入的一次性迁移保留，老版本直接升上来照样能迁 |
 
-**网页数据约定的版本握手**：Bridge 推的 `settings` 条目带 `contract`（数据约定版本，`core/web_sync.py` 的 `CONTRACT_VERSION`）；网页的 `/sync/*` 响应带 `contract` 时，Bridge 第一次读到和版本变了时在 `bridge.log` 记一行 `web contract: page reports v<版本> (this Bridge v<版本>)`，不带时照旧（旧网页）。旧契约的兼容分支（`app/web_*.py`、`core/web_sync.py` 里注释写着 `retire when` 的，以及 `web/server/modules/workbench/workbench.sync.service.ts` 对 `ver = 0` 老 Bridge 按 `rev` 兼容写入与 `trimTurns` 兼容分支）等在用的网页和 Covey 都报到新版本（`ver = 0` 分支在全量 Bridge 升至 v76 及以上稳定运行一个发布周期或两周）后，再预告一个版本集中删除。
+**网页数据约定的版本握手**：Bridge 推的 `settings` 条目带 `contract`（数据约定版本，`core/web_sync.py` 的 `CONTRACT_VERSION`）；网页的 `/sync/*` 响应带 `contract` 时，Bridge 第一次读到和版本变了时在 `bridge.log` 记一行 `web contract: page reports v<版本> (this Bridge v<版本>)`，不带时照旧（旧网页）。旧数据约定的兼容分支（`app/web_*.py`、`core/web_sync.py` 里注释写着 `retire when` 的，以及 `web/server/modules/workbench/workbench.sync.service.ts` 对 `ver = 0` 老 Bridge 按 `rev` 兼容写入与 `trimTurns` 兼容分支）等在用的网页和 Covey 都报到新版本（`ver = 0` 分支在全量 Bridge 升至 v76 及以上稳定运行一个发布周期或两周）后，再预告一个版本集中删除。
 
 **新发件和旧的一头混跑**：页面按设置条目的 `ops`（这个 Covey 认得的发件，`app/web/web_settings.py` 的 `page_ops`）决定画不画入口，网页服务端只收 `OUTBOX_KINDS` 里有的 kind。以 v105 的 `history_search`（搜更早的对话）为例：不到 v105 的网页服务端回 400、不到 v105 的网页不发；不到 v105 的 Covey 的 `ops` 里没有它，页面不画入口，万一发了也只回 failed“不认识的操作”。这类新增不用兼容分支，也不在 `compat_report` 里计数。
 

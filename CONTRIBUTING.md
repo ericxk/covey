@@ -44,12 +44,12 @@ python3 -B scripts/plugin_schema_doc.py --check
 
 绝大多数业务和生态能力（工具技能、MCP、模型网关、额度源、消息渠道、连接器、ACP Agent、后台监控、工作台页面）都应优先做成独立自包含的 v1 插件，开发入口与选型决策树见 [docs/plugins.md](docs/plugins.md)，协议细节见 [docs/plugin-protocol.md](docs/plugin-protocol.md)。
 
-只有必须在服务启动前介入的部署底座能力（如开机托管、租户参数或旧扩展退役接管）才放进传统 `extensions/<包名>/` 扩展：核心不按名字引用扩展，扩展通过 `manifest.py` 把数据并进核心的表，没配置时不起后台循环、不加入口、不改已有行为，规则见 [架构](docs/architecture.md#扩展)。需要扩展的测试用 `tests/support` 里的 `requires_extension`，扩展没启用时跳过。
+只有必须在服务启动前介入的部署基础能力（如开机托管、租户参数或旧扩展退役接管）才放进传统 `extensions/<包名>/` 扩展：核心不按名字引用扩展，扩展通过 `manifest.py` 把数据并进核心的表，没配置时不起后台循环、不加入口、不改已有行为，规则见 [架构](docs/architecture.md#扩展)。需要扩展的测试用 `tests/support` 里的 `requires_extension`，扩展没启用时跳过。
 
-## 插件协议与规范同步（遇缺先升槽补规）
+## 插件协议与规范同步（缺能力先扩能力槽、补规范）
 
 1. **新能力先查决策树**：写新插件前先读 [docs/plugins.md](docs/plugins.md) 的选型决策树与 [docs/plugin-protocol.md](docs/plugin-protocol.md)；现有能力槽能覆盖的，直接用 `python3 -B bin/covey_plugins.py new <id> --template <模板>` 起步。
-2. **遇规范缺口先升槽补规，不塞变通补丁**：若现有能力槽、协议字段或模板装不下新需求，满足 [docs/plugin-guides/ecosystem-and-slots.md](docs/plugin-guides/ecosystem-and-slots.md) 的扩槽四门槛时，先改开源核心扩槽；否则用 `declarative` 技能、`mcp_servers` 或 `connector` 落地，不往核心塞单点特判。
+2. **遇到规范缺口先扩能力槽、补规范，不塞变通补丁**：若现有能力槽、协议字段或模板装不下新需求，满足 [docs/plugin-guides/ecosystem-and-slots.md](docs/plugin-guides/ecosystem-and-slots.md) 的加能力槽四道门槛时，先改开源核心加能力槽；否则用 `declarative` 技能、`mcp_servers` 或 `connector` 落地，不往核心塞单点特判。
 3. **改协议必须四件套同批提交**：凡改动 `covey/core/plugin_manifest.py`、`covey/core/plugin_schema.py`、`covey/core/plugin_rpc.py`、`covey/service/plugin_dev.py` 或宿主 RPC 方法，必须在同一批完成：① 代码与测试；② 运行 `python3 -B scripts/plugin_schema_doc.py --write` 刷新 `docs/plugin-protocol.md`；③ 更新 `docs/plugins.md` 选型表、对应 `docs/plugin-guides/` 实战节与 `tests/golden/plugin_spec_map.json`；④ 补齐脚手架模板或 `validate` / `--conformance` 校验规则。缺任意一项 `test_structure` 的 `PluginSpecSyncTest` 会直接拦截。
 4. **共性坑必须升级进机检**：审查或排查发现跨插件共性问题时，优先改脚手架模板或往 `covey/service/plugin_dev.py` 加一条 `validate` / `--conformance` 规则，不要只在文档里补一句口头提醒。
 

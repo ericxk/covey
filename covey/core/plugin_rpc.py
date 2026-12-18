@@ -69,7 +69,7 @@ RPC_ERROR_CODES = (
     (ERR_INVALID_CONFIG, "ERR_INVALID_CONFIG", "invalid_config", "插件配置校验未通过或参数不合法"),
     (ERR_PERMISSION_DENIED, "ERR_PERMISSION_DENIED", "permission_denied", "缺少清单声明的权限或越权操作"),
     (ERR_WRITE_TIMEOUT, "ERR_WRITE_TIMEOUT", "write_timeout", "宿主写插件 stdin 队列满或管道阻塞超时"),
-    (ERR_RPC_TIMEOUT, "ERR_RPC_TIMEOUT", "rpc_timeout", "等待插件 RPC 回包超时"),
+    (ERR_RPC_TIMEOUT, "ERR_RPC_TIMEOUT", "rpc_timeout", "等待插件 RPC 响应超时"),
 )
 
 STRIPPED_EXACT = frozenset({

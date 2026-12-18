@@ -105,7 +105,7 @@
 | `app/collab/collab_cards.py` | 协作卡 at the Bridge |
 | `app/collab/collab_channel.py` | 咨询通道: where a collaboration's ask runs |
 | `app/collab/collab_checks.py` | 协作的预检: whether a collaboration may start, who its participants are, and each helper as it is now |
-| `app/collab/collab_flow.py` | 协作的执行闭环 |
+| `app/collab/collab_flow.py` | 协作的执行流程 |
 
 ### app/launch
 
@@ -179,7 +179,7 @@
 | `app/panels/quota_return.py` | 额度恢复了的一句话: a turn that failed on a spent quota whose reset is known but further off than … |
 | `app/panels/quota_watch.py` | 账号与额度 at the Bridge: one thread that keeps the quota snapshots current, unless COVEY_QUOTA=0 |
 | `app/panels/report_data.py` | 用量战报的数：从任务记录（jobs/ 和按月归档）和问题记录算出一期的脱敏数，一次读完全部历史（`scan`）各期共用。 |
-| `app/panels/report_days.py` | 用量战报的逐日账本：`<状态目录>/usage-report/days.json` 一天一行，记这一天的工时、峰值、新开和做完的轮次、用户亲口的话、 … |
+| `app/panels/report_days.py` | 用量战报的逐日记录：`<状态目录>/usage-report/days.json` 一天一行，记这一天的工时、峰值、新开和做完的轮次、用户亲口的话、 … |
 | `app/panels/report_points.py` | 用量战报 v2.2 起的新看点：在 v2.1 的数（app/panels/report_data.py `figures`）上加的几组，五期（日报、今日实时、近 7 天、 近 30 天、近 90 … |
 | `app/panels/report_view.py` | 用量战报 v2 的一期（`build`）：数、署名和私章、看点和称号、抽中的母题、文案和辅助模型的短评，合成网页和飞书出图 共用的一份脱敏数据（字段见 … |
 | `app/panels/revisits.py` | 到点回来看 at the Bridge: a topic that waits on something outside (a training, CI, a deploy) ends its turn with … |
@@ -462,7 +462,7 @@
 | `core/checkpoint_cli.py` | `covey checkpoint`: a topic's turn writes its checkpoint with this command instead of by hand |
 | `core/checkpoint_write.py` | Writing a turn's checkpoint for `covey checkpoint` |
 | `core/claude_retention.py` | How long Claude Code keeps its session transcripts, read from its settings (never changed here) |
-| `core/collab.py` | 多参与者协作的契约: who owns the delivery of what the owner said (`route`), the states of a collaboration and of each … |
+| `core/collab.py` | 多参与者协作的数据约定: who owns the delivery of what the owner said (`route`), the states of a collaboration and of … |
 | `core/collab_records.py` | 协作记录: one file a collaboration, <state>/collab/<id>.json, written by the Bridge alone, under its lock and … |
 | `core/completion.py` | One post-root deadline, independent of model-request retry policy |
 | `core/context_breakdown.py` | Estimate how a session's active context window breaks down across tool output, chat, system/tools, rules and … |
@@ -739,7 +739,7 @@
 | `service/doctor_words.py` | The doctor's report said in plain Chinese for a person at a terminal, with the next step |
 | `service/down_notice.py` | The Manager tells the owner when his bot is down |
 | `service/install.py` | Install an explicit boot registration without changing platform init files |
-| `service/install_probe.py` | ./install 对 Harness 做的一次真实探测：薄适配层，判断本身在 core/harness_probe.py（安装器、doctor、可用性检查共用一份）。 |
+| `service/install_probe.py` | ./install 对 Harness 做的一次真实探测：这里只负责调用和缓存，判断本身在 core/harness_probe.py（安装器、doctor、可用性检查共用一份）。 |
 | `service/installer.py` | ./install 的安装器本体：一遍跑完，手机扫码，官方斜杠命令自动注册，最后发一句话就有回答（docs/install.md）。 |
 | `service/lark_cli_upgrade.py` | The machine's lark-cli brought along when the Bridge is upgraded |
 | `service/launchd.py` | macOS 的 launchd 托管：`~/Library/LaunchAgents/<label>.plist` 让 Manager 登录后自动跑、挂了自动拉起。 |

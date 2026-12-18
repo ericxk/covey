@@ -492,7 +492,7 @@ Codex 的参数写在 bootstrap 命令上，其余写进 `harnesses.json` 的 `a
 
 **多个轮次同时跑时互不干扰**：Covey 同一时刻会起很多个同一 Harness 的进程（管家、各负责人、各话题），一个新起的进程不能去碰别的进程正在用的会话或状态。接一个新 Harness、或者升级一个 CLI 时核对：会话存在哪、是不是所有进程共用一处；CLI 启动时会不会主动处理别的会话（接着跑被打断的、整理记忆、执行定时任务、清理旧会话），走网关和官方登录时有没有不同。Antigravity 走网关时启动就会接着跑共享目录里别人正在跑的会话，所以本机话题的每一轮都用话题自己的会话目录（[会话按话题分开存](#antigravity)）；Claude Code 关掉自带的定时任务，Codex 的网关轮次不读写记忆，原因见各自一节。核对的办法：起一个回环地址上的假模型服务，让一个进程的请求挂着不回，再起第二个进程，看假服务有没有收到第二个进程替第一个会话发的请求。
 
-给改代码的人。后端契约（`core/harness.py` 的 `HarnessSpec`、`BackendRuntime`、`HarnessCapabilities`）和怎么加后端见[架构与开发说明](architecture.md)；后端不导入 `app/`、`feishu/`、`cards/` 和别的后端（`backends/gateway` 除外），见[硬约束](architecture.md#硬约束)。每个后端的 `bridge.py` 是 Harness 规格、参数和后端类，`sessions.py` 是原生会话位置，其余模块开头的 docstring 写着它管什么。
+给改代码的人。后端接口约定（`core/harness.py` 的 `HarnessSpec`、`BackendRuntime`、`HarnessCapabilities`）和怎么加后端见[架构与开发说明](architecture.md)；后端不导入 `app/`、`feishu/`、`cards/` 和别的后端（`backends/gateway` 除外），见[硬约束](architecture.md#硬约束)。每个后端的 `bridge.py` 是 Harness 规格、参数和后端类，`sessions.py` 是原生会话位置，其余模块开头的 docstring 写着它管什么。
 
 | 后端 | 代码位置 |
 | --- | --- |

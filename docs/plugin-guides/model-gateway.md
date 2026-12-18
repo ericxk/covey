@@ -20,7 +20,7 @@ python3 -B bin/covey_plugins.py new acme-gateway --template model-gateway --name
    - 适合需要按协议切分端点、动态发现模型目录，或每次请求前确认本地辅助服务就绪的网关。
    - **为什么必须是短命令而不是常驻 RPC**：每轮对话任务运行在独立的短命任务进程中，任务进程不持有常驻的 `PluginSupervisor`。因此 `model_gateways[].adapter` 必须是无状态受控短命令（如 `src/adapter.py`），直接由核心按需调用。
    - 声明 `ready_files`（支持 `${data_home}/...` 与 `${plugin_config}`）：热路径先 `stat` 这些路径，都不存在时直接判为未就绪，完全避免无意义地拉起子进程。
-   - 三个子命令契约：
+   - 三个子命令的约定：
      - `resolve --protocol <anthropic-messages|openai-responses|genai>`：返回 `{"ready", "base_url", "protocol_urls", "headers", "token_file", "token_env", "token", "error"}`。**优先返回 `token_file` 或 `token_env`**，让核心在发请求时自行以 `O_NOFOLLOW` 惰性读取，长期密钥绝不经子进程标准输出打印；`token` 字段只用于按次签发的短期令牌。
      - `ensure-ready`：返回 `{"ok": true|false, "error": "..."}`，在拉取模型目录或每轮开始前确认本地条件就绪。
      - `discover`：返回 `{"rows": [{"id": "...", "upstream_id": "...", "name": "..."}]}`。对外展示名与上游真实模型 ID 不同时填写 `upstream_id`，核心会自动完成模型 ID 的剥离与还原。

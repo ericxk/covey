@@ -18,7 +18,7 @@ Covey v1 插件是一套进程隔离、清单驱动、可离线打包分发的�
 ```mermaid
 flowchart TD
     Q1["1. 是否必须在服务启动前介入（开机托管、部署租户参数或退役包接管）？"]
-    Q1 -->|是（极少数部署底座）| EXT["放进隐藏扩展壳，不出现在插件中心"]
+    Q1 -->|是（极少数部署基础能力）| EXT["放进隐藏扩展壳，不出现在插件中心"]
     Q1 -->|否（业务与生态能力）| Q2["2. 需要常驻长连接、后台持续巡检或工作台实时 RPC 吗？"]
 
     Q2 -->|不需要（runtime: null，首选）| N1{"属于哪类无常驻能力？"}
@@ -26,7 +26,7 @@ flowchart TD
     N1 -->|暴露结构化只读/写工具集| T_MCP["contributes.mcp_servers（模板：tool + MCP）"]
     N1 -->|接新大模型网关或协议中继| T_GW["contributes.model_gateways + quota_source（模板：model-gateway）"]
     N1 -->|接独立 Coding Agent 运行时| T_ACP["contributes.acp_agent（模板：acp-agent）"]
-    N1 -->|话题右侧栏零外联领域面板| T_PANEL["contributes.panels（模板：panel）"]
+    N1 -->|话题右侧栏不连外网的领域面板| T_PANEL["contributes.panels（模板：panel）"]
     N1 -->|工作台放一个外部网页入口| T_LINK["contributes.workbench external_link（纯清单声明）"]
 
     Q2 -->|需要独立子进程| R1{"核心交互形态是什么？"}
@@ -35,8 +35,8 @@ flowchart TD
     R1 -->|外部数据源或按需读写工具| T_CONN["contributes.connector（模板：connector，闲置回收）"]
     R1 -->|后台巡检并主动推送系统告警| T_MON["contributes.background_monitor（模板：background-monitor）"]
 
-    R1 -->|现有槽位都装不下| Q3["3. 对照扩槽四门槛判断"]
-    Q3 -->|全部满足| SLOT["先在开源核心升槽、补模板与自动文档，再写业务插件"]
+    R1 -->|现有能力槽都装不下| Q3["3. 对照加能力槽的四道门槛判断"]
+    Q3 -->|全部满足| SLOT["先在开源核心加能力槽、补模板与自动文档，再写业务插件"]
     Q3 -->|仅单点需求| WORKAROUND["先用 declarative 技能或 connector 落地，不提前扩核心"]
 ```
 
@@ -47,17 +47,17 @@ flowchart TD
 | 能力槽 | 载体与激活 | 推荐脚手架模板 | 实战指南 | 适用场景 |
 | --- | --- | --- | --- | --- |
 | `contributes.channel` | 子进程 `on_startup` | `channel` | [渠道与聊天指南](plugin-guides/channel-im.md#三层拆解与消息收发) | 双向消息渠道入口（收消息入管家或话题、按三态回执发回复） |
-| `contributes.connector` | 子进程 `on_call` / `on_startup` | `connector` | [生态与扩槽指南](plugin-guides/ecosystem-and-slots.md#连接器与外部数据源) | 账号登录态、只读收件箱摘要、受控读写连接器 |
-| `contributes.declarative` | `runtime: null` | `tool` | [生态与扩槽指南](plugin-guides/ecosystem-and-slots.md#技能与提示词工具) | 技能目录（`SKILL.md`）与提示词片段，不常驻内存 |
-| `contributes.mcp_servers` | `runtime: null`（按轮拉起） | `tool` | [生态与扩槽指南](plugin-guides/ecosystem-and-slots.md#stdio-mcp-工具集) | 通过 stdio 向 Harness 暴露结构化只读或写门控工具集 |
-| `contributes.acp_agent` | `runtime: null`（按轮拉起） | `acp-agent` | [生态与扩槽指南](plugin-guides/ecosystem-and-slots.md#acp-agent-运行时) | 接入独立 ACP Coding Agent 与模型列表命令 |
+| `contributes.connector` | 子进程 `on_call` / `on_startup` | `connector` | [生态与能力槽指南](plugin-guides/ecosystem-and-slots.md#连接器与外部数据源) | 账号登录态、只读收件箱摘要、受控读写连接器 |
+| `contributes.declarative` | `runtime: null` | `tool` | [生态与能力槽指南](plugin-guides/ecosystem-and-slots.md#技能与提示词工具) | 技能目录（`SKILL.md`）与提示词片段，不常驻内存 |
+| `contributes.mcp_servers` | `runtime: null`（按轮拉起） | `tool` | [生态与能力槽指南](plugin-guides/ecosystem-and-slots.md#stdio-mcp-工具集) | 通过 stdio 向 Harness 暴露结构化只读或写门控工具集 |
+| `contributes.acp_agent` | `runtime: null`（按轮拉起） | `acp-agent` | [生态与能力槽指南](plugin-guides/ecosystem-and-slots.md#acp-agent-运行时) | 接入独立 ACP Coding Agent 与模型列表命令 |
 | `contributes.quota_source` | `runtime: null`（短命令） | `model-gateway` | [模型网关指南](plugin-guides/model-gateway.md#额度探针与静默退避) | 定时拉取额度快照，支持未配置 `absent` 静默退避与 Claude 额度池联动 |
 | `contributes.model_gateways` | `runtime: null`（静态或短命令） | `model-gateway` | [模型网关指南](plugin-guides/model-gateway.md#三种网关接入形态) | 静态多租户网关、短命令动态路由网关或 Claude 回合协议中继 |
-| `contributes.background_monitor` | 子进程 `on_startup` | `background-monitor` | [生态与扩槽指南](plugin-guides/ecosystem-and-slots.md#后台监控与主动告警) | 后台定时巡检外部服务状态，并通过 `host.alert.*` 主动告警与原地恢复 |
+| `contributes.background_monitor` | 子进程 `on_startup` | `background-monitor` | [生态与能力槽指南](plugin-guides/ecosystem-and-slots.md#后台监控与主动告警) | 后台定时巡检外部服务状态，并通过 `host.alert.*` 主动告警与原地恢复 |
 | `contributes.workbench` | 叠加在子进程或纯链接声明上 | 无单独模板（叠加声明） | [渠道与聊天指南](plugin-guides/channel-im.md#工作台原生聊天与页面模板) | 工作台原生页面（`im_chat`、`inbox_source`、`external_link`、`list_detail`、`dashboard`） |
-| `contributes.settings_pages` | 叠加在子进程插件上 | 无单独模板（叠加声明） | [生态与扩槽指南](plugin-guides/ecosystem-and-slots.md#设置子页与详情配置行) | 在网页设置中声明最多 4 个受控子页（禁止自定义 HTML/iframe） |
-| `contributes.detail_rows` | 任意含 `configuration` 的插件 | 无单独模板（布局声明） | [生态与扩槽指南](plugin-guides/ecosystem-and-slots.md#设置子页与详情配置行) | 从配置 Schema 挑出 1 到 4 组关键字段，在插件详情页支持就地编辑 |
-| `contributes.panels` | `runtime: null` 或叠加子进程/MCP | `panel` | [生态与扩槽指南](plugin-guides/ecosystem-and-slots.md#沙箱面板槽) | 话题右侧栏不连外网的沙箱面板（包内静态装配 ≤ 512 KiB，可搭配确认补充或按需后端） |
+| `contributes.settings_pages` | 叠加在子进程插件上 | 无单独模板（叠加声明） | [生态与能力槽指南](plugin-guides/ecosystem-and-slots.md#设置子页与详情配置行) | 在网页设置中声明最多 4 个受控子页（禁止自定义 HTML/iframe） |
+| `contributes.detail_rows` | 任意含 `configuration` 的插件 | 无单独模板（布局声明） | [生态与能力槽指南](plugin-guides/ecosystem-and-slots.md#设置子页与详情配置行) | 从配置 Schema 挑出 1 到 4 组关键字段，在插件详情页支持就地编辑 |
+| `contributes.panels` | `runtime: null` 或叠加子进程/MCP | `panel` | [生态与能力槽指南](plugin-guides/ecosystem-and-slots.md#沙箱面板槽) | 话题右侧栏不连外网的沙箱面板（包内静态装配 ≤ 512 KiB，可搭配确认补充或按需后端） |
 
 ## 安全边界与权限模型
 
@@ -78,7 +78,7 @@ python3 -B bin/covey_plugins.py validate plugins/my-plugin
 # 3. 跑插件自带隔离单测（python -B -I 环境，屏蔽宿主 PYTHONPATH 与 COVEY_*）
 python3 -B bin/covey_plugins.py test plugins/my-plugin
 
-# 4. 跑 V10 黑盒协议一致性校验（握手门禁、错码、三态回执、并发 ping、5 秒退出）
+# 4. 跑 V10 黑盒协议一致性校验（握手、错误码、三态回执、并发 ping、5 秒内退出）
 python3 -B bin/covey_plugins.py test plugins/my-plugin --conformance
 
 # 5. 安装到本机数据根试跑（先验证，不修改源码仓；可加 --dry-run 仅预览）
@@ -106,6 +106,6 @@ python3 -B scripts/pack_plugin.py \
 
 - [模型网关与额度源接入指南](plugin-guides/model-gateway.md)：多租户网关、短命令适配器、`turn_relay`、额度探针与防穿透验收。
 - [消息渠道与工作台聊天接入指南](plugin-guides/channel-im.md)：三层拆解、并发 RPC、多步登录、三态回执、热缓存看图与纯文本降级。
-- [生态能力映射与扩槽门槛指南](plugin-guides/ecosystem-and-slots.md)：工具技能、MCP、连接器、ACP Agent、后台监控、设置扩展及何时扩核心新槽位。
+- [生态能力映射与加能力槽的门槛](plugin-guides/ecosystem-and-slots.md)：工具技能、MCP、连接器、ACP Agent、后台监控、设置扩展及何时在核心加新的能力槽。
 
-如果遇到现有能力槽或协议字段无法覆盖的通用需求，先对照 [生态与扩槽指南](plugin-guides/ecosystem-and-slots.md#何时扩展新能力槽) 核对四条准入标准；满足条件时先在核心扩槽并同步刷新自动文档、指南、映射清单和校验规则，不往业务侧塞临时补丁。
+如果遇到现有能力槽或协议字段无法覆盖的通用需求，先对照 [生态与能力槽指南](plugin-guides/ecosystem-and-slots.md#何时扩展新能力槽) 核对四条准入标准；满足条件时先在核心加能力槽并同步刷新自动文档、指南、映射清单和校验规则，不往业务侧塞临时补丁。

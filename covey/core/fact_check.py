@@ -140,7 +140,7 @@ class SendBack:
         """What the turn is told: each contradiction and how to set it right, then that its reply is written again whole."""
         fix = []
         if TESTS in self.reasons:
-            fix.append("回复说测试通过了，但这一轮的命令里没有跑过测试：现在实跑相关测试，按实际结果写；"
+            fix.append("回复说测试通过了，但这一轮的命令里没有跑过测试：现在把相关测试跑一遍，按实际结果写；"
                        "不跑就把“测试通过”改成实际情况（没跑就写没跑）。")
         if FILES in self.reasons:
             fix.append(f"回复提到的 {'、'.join(f'`{path}`' for path in self.files)} 在工作目录和相关仓库里都找不到，"

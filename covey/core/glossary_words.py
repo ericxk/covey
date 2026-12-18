@@ -45,6 +45,9 @@ CONTEXT = {
     "线程": (RAW, "every sense of it is retired in what people read (后台线程 is only in the docs)"),
     "该回来看了": (RAW, "said of nothing else"),
     "Personal Agent": (RAW, "the mode's old name, said of nothing else"),
+    "台账": (None, "a plugin's own call ledger is still its 台账; Covey's own ledgers are 记录 in the docs"),
+    "槽位": (None, "a common word of page layout; only the plugin's 能力槽 is not 槽位"),
+    "底座": (None, "an extension may still call its hidden base so; the core's own literals say 公共模块 or [系统自带]"),
 }
 # Words the glossary does not list but the interface no longer says either.
 EXTRA = {"话题区": "the butler's area's old name", "路在做": "the tracks' old status words"}

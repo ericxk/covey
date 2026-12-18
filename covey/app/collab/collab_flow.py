@@ -1,4 +1,4 @@
-"""协作的执行闭环 (docs/architecture.md 多参与者协作, COVEY_COLLAB=1; off: no rule line, no thread, no record, nothing
+"""协作的执行流程 (docs/architecture.md 多参与者协作, COVEY_COLLAB=1; off: no rule line, no thread, no record, nothing
 read): one participant asks others, each answers in a read-only fork of its own session (app/collab/collab_channel.py), and the
 asker, the integrator, goes on with the answers and delivers. The records are core/collab_records.py's, written by the
 Bridge alone (rule 1: decided under the record's lock, sent outside it).

@@ -50,7 +50,7 @@ class ShapeTest(unittest.TestCase):
 
     def test_deep_refactor_names_its_five_steps_and_that_small_fixes_do_not_need_it(self):
         text = (REPO / "skills" / "deep-refactor" / "SKILL.md").read_text(encoding="utf-8")
-        for words in ("全链路", "基准", "改动范围", "硬验证", "回归测试", "没看过过程", "只读", "小修", "artifacts", "AGENTS.md"):
+        for words in ("从头到尾看一遍", "基准", "改动范围", "硬验证", "回归测试", "没看过过程", "只读", "小修", "artifacts", "AGENTS.md"):
             self.assertIn(words, text)
         self.assertIn("Not for small fixes", front_matter(REPO / "skills" / "deep-refactor" / "SKILL.md")["description"])
 

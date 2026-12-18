@@ -862,7 +862,8 @@ def control(record) -> dict:
 
 # Prefix added to the model prompt when the owner overrides an earlier pick (``override_notice``); the first is what this release
 # writes, the rest what an earlier one wrote in a topic's history, still read past (app/web/web_said.py).
-OVERRIDE_NOTICES = ("原自动推进的推荐项已撤回，请先核查上一步未完成或已落盘的改动，再按以下用户亲自选择的方案继续：",
+OVERRIDE_NOTICES = ("原自动推进的推荐项已撤回，请先核查上一步没做完或已经写进文件的改动，再按以下用户亲自选择的方案继续：",
+                    "原自动推进的推荐项已撤回，请先核查上一步未完成或已落盘的改动，再按以下用户亲自选择的方案继续：",
                     "原夜间自动推进的推荐项已撤回，请先核查上一步未完成或已落盘的改动，再按以下用户亲自选择的方案继续：")
 
 

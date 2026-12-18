@@ -1,4 +1,4 @@
-"""多参与者协作的契约 (docs/architecture.md 多参与者协作, COVEY_COLLAB, off by default): who owns the delivery of what the
+"""多参与者协作的数据约定 (docs/architecture.md 多参与者协作, COVEY_COLLAB, off by default): who owns the delivery of what the
 owner said (``route``), the states of a collaboration and of each ask with their transitions, the first version's limits and
 the ids that make a submission idempotent. Pure data and functions: no record is read or written here (the store, the
 dispatcher and the cards are later packages'), so the contract is tested alone. Standard library only.

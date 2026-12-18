@@ -1,4 +1,4 @@
-"""协作的执行闭环 (app/collab/collab_flow.py, docs/architecture.md 多参与者协作; 验收矩阵 C1–C9): the owner's turn of a topic asks
+"""协作的执行流程 (app/collab/collab_flow.py, docs/architecture.md 多参与者协作; 验收矩阵 C1–C9): the owner's turn of a topic asks
 another topic; the ask runs in a channel of its own, a read-only fork of the helper's session, with no card; its authorized
 reply goes back to the integrator, whose continuation delivers; and the helper's own things are exactly as they were
 (R17/R18): its session pointer, history, 回退 marker, records and latest delivery, the butler's snapshot record, a lead's

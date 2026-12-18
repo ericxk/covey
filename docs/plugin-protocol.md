@@ -1,6 +1,6 @@
 # Covey v1 插件协议速查
 
-本文档定义 Covey v1 插件的静态清单、受限配置表单、多步登录、双向 NDJSON JSON-RPC 2.0、短命令适配与运行隔离契约。开发流程与能力槽选型先看 [插件开发总手册](plugins.md)。
+本文档定义 Covey v1 插件的静态清单、受限配置表单、多步登录、双向 NDJSON JSON-RPC 2.0、短命令适配与运行隔离约定。开发流程与能力槽选型先看 [插件开发总手册](plugins.md)。
 
 > 下方「自动生成协议参考」区间由 `python3 -B scripts/plugin_schema_doc.py --write` 直接从核心源码抽取生成，请勿手工改动标记区间内的表格；修改协议字段、错误码、RPC 方法或模板后同批重新生成即可。
 
@@ -225,7 +225,7 @@
 | `-32007` | `ERR_INVALID_CONFIG` | `invalid_config` | 插件配置校验未通过或参数不合法 |
 | `-32008` | `ERR_PERMISSION_DENIED` | `permission_denied` | 缺少清单声明的权限或越权操作 |
 | `-32098` | `ERR_WRITE_TIMEOUT` | `write_timeout` | 宿主写插件 stdin 队列满或管道阻塞超时 |
-| `-32099` | `ERR_RPC_TIMEOUT` | `rpc_timeout` | 等待插件 RPC 回包超时 |
+| `-32099` | `ERR_RPC_TIMEOUT` | `rpc_timeout` | 等待插件 RPC 响应超时 |
 
 | 类别 | 变量规则 |
 | --- | --- |
@@ -239,13 +239,13 @@
 
 | 模板名 | 载体 | 激活方式 | 覆盖能力槽 | 适用场景 |
 | --- | --- | --- | --- | --- |
-| `tool` | null（纯声明式） | 按需注入 | `declarative` | 声明式技能与本地命令行工具，零常驻内存 |
+| `tool` | null（纯声明式） | 按需注入 | `declarative` | 声明式技能与本地命令行工具，不常驻内存 |
 | `channel` | python_venv | on_startup | `channel`、`connector` | 独立子进程双向消息渠道（并发 RPC、多步登录与三态回执） |
 | `acp-agent` | null（按轮拉起） | 按轮拉起 | `acp_agent` | 按轮拉起的 ACP Agent 运行时（可选叠加额度探针） |
 | `connector` | python_venv | on_call | `connector` | 按需启动、闲置自动回收的数据与只读工具连接器 |
 | `model-gateway` | null（声明式 + 短命令） | 按需调用 | `model_gateway`、`quota_source` | 外部大模型网关与额度探针（多租户声明或短命令动态适配） |
 | `background-monitor` | python_venv | on_startup | `background_monitor` | 常驻后台巡检与主动系统告警（双向并发 NDJSON） |
-| `panel` | null（纯静态沙箱面板） | 按需加载 | `panels` | 话题右侧栏零外联沙箱面板（静态包装配与宿主确认补充） |
+| `panel` | null（纯静态沙箱面板） | 按需加载 | `panels` | 话题右侧栏不连外网的沙箱面板（静态包装配与宿主确认补充） |
 
 | 规则 ID | 级别 | 校验入口 | 检查内容 |
 | --- | --- | --- | --- |
@@ -258,7 +258,7 @@
 | `V07` | warn | `_check_copy_taste` | 检查名称长度、简介运行态括注与 permissions.summary 模板套话复读 |
 | `V08` | error | `_check_privacy_rules` | 复用通用隐私规则扫描插件发布源码与清单（跳过根 tests/ 与含 *.lock.json 锁定上游子目录，放行 permissions.network_hosts 已声明 IP 与 SSH 仓库地址） |
 | `V09` | error | `_check_version_sync` | 扫描非测试且非锁定上游（*.lock.json）源码顶层 VERSION / __version__ 常量，确保与 covey-plugin.json 版本号一致 |
-| `V10` | error | `run_conformance_checks` | covey plugins test --conformance 黑盒运行握手门禁、错码、三态回执、并发 ping 与 5 秒优雅退出校验 |
+| `V10` | error | `run_conformance_checks` | covey plugins test --conformance 黑盒运行一遍，查握手、错误码、三态回执、并发 ping 和 5 秒内正常退出 |
 | `V11` | error / warn | `_check_acp_error_codes` | 校验 ACP 插件不将 -32000（auth_required）滥用于限流、超时或服务端故障等非鉴权错误，并提示不要将瞬时限流混入 quota_notice |
 | `V12` | error | `_check_panel_assets` | 校验 contributes.panels 静态目录无软链/越界、后缀与体积不超限（单文件与单面板装配 <= 512 KiB、全插件 <= 2 MiB、单面板 <= 32 文件），并拦截外链与 location/window.open/fetch/eval 等调用 |
 | `V13` | error / warn | `_check_panel_cross_refs` | 交叉校验 contributes.panels 与 permissions.panel_open、runtime、mcp_servers、mount_mode、工具可见性及 topic_backend_steer 风险级别一致 |
