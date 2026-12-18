@@ -70,14 +70,14 @@ scripts/upgrade.sh              # 部署：机器人重启一次，成功后检�
 它替你做[升级与回滚](#升级与回滚)里那几步，真正的部署还是 `scripts/deploy_bridge.sh`：
 
 1. 检出要干净：有没提交的改动时停下（部署的是提交，不含这些改动；先提交或 `git stash`）。`git fetch` 上游（`--no-fetch` 不取），要升到的提交是当前分支的上游（没有上游时 `origin/main`，`--ref` 可改），它必须包含检出的 `HEAD`：检出里有它没有的提交时停下，从不强制拉取、不重置。
-2. 找到机器人：服务根里只有一个时就是它，几个时用 `--state-dir` 指定。现网已经是这个提交（从检出直接运行的，看检出的 `HEAD`）、数据根 `extensions/` 下的[个人扩展](#个人扩展)也和现网带的一样时只说“已经是最新”；只有个人扩展有新提交时照样升级，核心不变。现网 release 带扩展（`--ext-repo` 装的）时停下，照扩展自己的升级说明做。
+2. 找到机器人：服务根里只有一个时就是它，几个时用 `--state-dir` 指定。线上已经是这个提交（从检出直接运行的，看检出的 `HEAD`）、数据根 `extensions/` 下的[个人扩展](#个人扩展)也和线上带的一样时只说“已经是最新”；只有个人扩展有新提交时照样升级，核心不变。线上 release 带扩展（`--ext-repo` 装的）时停下，照扩展自己的升级说明做。
 3. 核对依赖：服务清单里的 `python3` 是 3.10 以上，服务的 `PATH` 里有 `lark-cli`（没有只提示）。
 4. 照服务清单载入环境：清单里的变量原样，终端里别的本项目变量（`COVEY_*`、代理）不带进去，所以部署参数和代理都不变；`BASH_ENV`、`ENV` 也不带（bash 会先执行它们指向的文件，有的 ssh 会话里它指向 `.bashrc`，改了的 `PATH` 让预检报 `env_value_diff`）；`--workdir`、`--profile`、`--app-id`、`--state-dir`、`--harness-config` 和其余参数从清单的启动命令抄。先跑 `deploy_bridge.sh --check-only`，没过的项用中文写出来（有任务重启会被打断、另一个部署在跑、权限变量……），什么都不换；过了时，这个部署还在用 `0.2.0` 之后要删的兼容（`pre.deprecated_in_use`）提示一句，不拦（见[改名与兼容 · 弃用预告](compat.md#弃用预告)）；`--dry-run` 到此为止（只多说一行服务用的 `lark-cli` 和版本，见下一步）。
 5. lark-cli：检查过了、新 Bridge 起来之前默认把 npm 全局装的 `lark-cli` 更新到最新（见下面[lark-cli 跟着升级](#lark-cli-跟着升级)），不是 npm 全局装的或更新失败只提示，原来的照用，升级照常。
 6. 部署：机器人重启，几秒后就收得到消息和点击，在跑的任务不中断、由新进程接管。日志在 `$COVEY_DATA_HOME/deploy-runs/<时间>/`（检查是 `<时间>-check/`）。成功后检出快进到这个提交；第一次升级时还有任务进程用着检出里的代码的，先不快进，下次运行时补上。最后列“升级后要你补的”：诊断列出的要手工补的事（`post.owner_todo`，即 `covey_doctor.py` 每个服务的 `todo`：事件通道还是 lark-cli、飞书应用缺的权限、网页发布要的 lark-cli 能力）。
 7. 网页：用 `web/deploy/selfhost/build.sh` 自托管的网页（`./install --web` 装的）跟着换成新 release 的 `web/`（`web/deploy/selfhost/build.sh <目录> --restart`，Manager 几秒内拉起新版，日志在 `deploy-runs/<时间>-web/`）；Bridge 已经是最新、网页还是旧的时只补网页。别的办法部署的网页只提示，不动；`--no-web` 不动网页。最后写 `upgrade.json`（见上）。
 
-`scripts/upgrade.sh --status` 只查不换：取新提交，说现网、升级会部署的提交、新提交、网页要不要更新、现在为什么不能升（有没提交的改动、带扩展……），还有服务用的 `lark-cli` 和版本；加 `--json` 时最后一行是给 Bridge 的 JSON（网页「版本与更新」和定时自动升级读它；这时不看 `lark-cli`）。
+`scripts/upgrade.sh --status` 只查不换：取新提交，说线上在跑的提交、升级会部署的提交、新提交、网页要不要更新、现在为什么不能升（有没提交的改动、带扩展……），还有服务用的 `lark-cli` 和版本；加 `--json` 时最后一行是给 Bridge 的 JSON（网页「版本与更新」和定时自动升级读它；这时不看 `lark-cli`）。
 
 退出码：0 升级好了（或已经是最新、`--dry-run` 的检查都过了、`--status` 查完），1 某项检查没过（部署前停下的什么都没换），2 参数不对或找不到机器人，3 另一个部署正在跑（等它结束再运行），4 Bridge 升级好了、网页没更新上（不用回滚 Bridge，单独重跑日志里那条网页命令，或再运行一次）。再跑一次是安全的：已经是最新时不重启（顺带看一眼 `lark-cli` 有没有新版，见[lark-cli 跟着升级](#lark-cli-跟着升级)）。
 
@@ -133,7 +133,7 @@ Covey 现已取消用户面功能开关，将成熟能力统一打平为全员�
 | --- | --- | --- |
 | `<数据根>/auto-release/current.json` | 扩展的合入后自动上线，每走一步写一次 | 这一轮（或上一轮）：`state`（`running`、`done`、`failed`）、`pid`、目标核心提交 `core`、这一轮带上的几批 `batches`、每一步 `steps`（`key`、`label`、`state` 是 `doing`、`done`、`failed`、`skipped`，`detail`）、带扩展核心测试的 `scope`（`kind` 是 `affected` 或 `full`、`why`）、`skipped`（跳过了什么、为什么）、结束时的 `result`，以及检出位置 `core_repo`、`ext_repo` |
 | `<数据根>/auto-release/again.json` | 同上，合入钩子交请求时 | 下一轮要做的请求，`queue` 是这期间合入的最近 20 批 |
-| `<数据根>/upgrade-stage.json` | 扩展的 `./install upgrade`（不含 `--check-only`） | 这次升级：`state`（`running`、`done`、`partial` 网页没好、`busy` 另一个部署在跑、`failed`）、`from`、`to`、`core`、`ext`、每一步 `steps`、网页那步 `web`（`kind`、`state` 是 `running`、`done`、`current` 沿用上次、`failed`、`manual`，`why`）、检出位置 `repos`、切稳定通道前现网要连续跑满的小时数 `soak_hours` |
+| `<数据根>/upgrade-stage.json` | 扩展的 `./install upgrade`（不含 `--check-only`） | 这次升级：`state`（`running`、`done`、`partial` 网页没好、`busy` 另一个部署在跑、`failed`）、`from`、`to`、`core`、`ext`、每一步 `steps`、网页那步 `web`（`kind`、`state` 是 `running`、`done`、`current` 沿用上次、`failed`、`manual`，`why`）、检出位置 `repos`、切稳定通道前线上要连续跑满的小时数 `soak_hours` |
 | 网页配置旁边、部署脚本自己的进度文件（`*-deploy.json`） | `web/deploy/` 下托管平台的部署脚本 | 原有的进度之外多 `progress`：`state`（`running`、`approval` 等审批、`done`、`skipped` 不用发、`failed`）、`step`、`detail`、`release_id`、`approval_url`、`web_rev` |
 | `<状态目录>/web/peer.json` | Bridge（`app/web/web_sync.py`） | 网页服务端在 `/sync` 应答里说的：`web_rev`、`web_build`、`stale_tabs` 和听到的时间 |
 | 核心检出的 `.git/covey-land/` | `scripts/land.py` | 排队的分支、正在整批测试的那一批、最近的结果 |
@@ -165,7 +165,7 @@ scripts/deploy_bridge.sh --workdir /absolute/workspace --profile covey --app-id 
 - 部署后它自己核对新 Bridge 起来、事件就绪、`covey_doctor --runtime-only` 通过、原来在跑的任务都被接管；`post.app_config` 报飞书应用还缺什么（不算失败，补法见[飞书应用配置](feishu-app.md)）。
 - 已知限制：脚本开头会 `unset HTTPS_PROXY`，所以清单里有大写 `HTTPS_PROXY` 的服务预检总报 `env_missing`。现在的 `./install` 把代理存成小写的 `https_proxy`；更早装的服务（在 `./install` 里输入过代理地址，或终端里设的是大写）清单里还是大写。先在载入清单的终端里 `export https_proxy="$HTTPS_PROXY"; unset HTTPS_PROXY`，按[改设置后重新注册](#改设置后重新注册)注册一次，代理就改存成小写的 `https_proxy`，之后照常部署。
 
-**回滚**：换回上一对提交，加 `--allow-rollback`（不加时预检拦下比现网旧的提交）：
+**回滚**：换回上一对提交，加 `--allow-rollback`（不加时预检拦下比线上旧的提交）：
 
 ```bash
 ls "$COVEY_DATA_HOME/releases/"          # 上一个 release；带扩展的看它的 RELEASE_MANIFEST 里各检出的提交
@@ -183,10 +183,10 @@ release 目录已存在时不重新打包，只重新注册，所以回滚很快
 
 ### 一次只有一个部署，不往回部署
 
-几个人或几个 Agent 都可能部署同一个服务，同时跑会互相覆盖，后跑完的生效，较旧的提交还可能盖掉较新的现网。所以：
+几个人或几个 Agent 都可能部署同一个服务，同时跑会互相覆盖，后跑完的生效，较旧的提交还可能盖掉线上较新的提交。所以：
 
 - **排队**：真部署在部署前检查之前拿服务根下的 `deploy.lock`（`flock`，进程退出就释放，崩溃也一样；NFS 上同样互斥），一直持到结束；锁文件里写着谁拿着（`pid`、`host`、`commit`、`release_id`、`started`、`run_dir`、`task`）。别的部署正拿着时立刻退出，退出码 3，结果里的 `deploy_running` 是那位占用者，什么都不碰。等它部署完再跑一次就是排队。`--check-only` 不拿锁、不受它拦，只在 `pre.deploy_running` 里报有没有部署在跑（没有是 `null`）。
-- **不回退**：现网服务清单里的入口在 `$COVEY_DATA_HOME/releases/<id>/` 下时，现网的提交（release 里的 `RELEASE_MANIFEST`，没有就按 id）必须是 `--commit` 的祖先；扩展个数和现网一样时，每个 `--ext-commit` 也按顺序这样比。不是就拦下（`pre.rollback` 写明哪个提交没包含现网的哪个，或检出里没有现网的提交、要先 fetch），`--check-only` 也报。要部署的提交是从旧 `main` 拿的，先同步最新 `main`；真要回滚时加 `--allow-rollback`。现网不是从 `releases/` 下运行的（如 `./install` 直接跑检出）不比，`pre.live_release` 是 `null`。
+- **不回退**：线上服务清单里的入口在 `$COVEY_DATA_HOME/releases/<id>/` 下时，线上的提交（release 里的 `RELEASE_MANIFEST`，没有就按 id）必须是 `--commit` 的祖先；扩展个数和线上一样时，每个 `--ext-commit` 也按顺序这样比。不是就拦下（`pre.rollback` 写明哪个提交没包含线上的哪个，或检出里没有线上的提交、要先 fetch），`--check-only` 也报。要部署的提交是从旧 `main` 拿的，先同步最新 `main`；真要回滚时加 `--allow-rollback`。线上不是从 `releases/` 下运行的（如 `./install` 直接跑检出）不比，`pre.live_release` 是 `null`。
 
 ### 重启前等旁边的步骤
 
@@ -201,7 +201,7 @@ release 目录已存在时不重新打包，只重新注册，所以回滚很快
 新版本下线一个功能时，它的配置往往只是“读到了、不再用”：以前只在启动日志里记一行 `no longer used`，要等启动卡上少了供应商、话题报“已下线”才发现。现在部署前的预检会列出来（`core/dropped_config.py`）：
 
 - 列什么：Harness 参数里已下线的选项且带了值（默认 Harness 的在服务启动命令里，其余在 `harnesses.json` 的 `harnesses.<名字>.args`，如 Claude 网关档位的 `--claude-profiles`、Magpie 的 `--codex-magpie-url`）；`harnesses.json` 里还写着、或 `enabled_harnesses` 里启用的已下线 Harness；只给已下线 Harness 用的模型网关；服务环境里不再读的变量（`core/ignored_env.py` 的 `IGNORED_ENV`）。每项写明丢的是什么、改成什么。
-- 什么时候拦：只拦这次升级才丢的（新版本列出、现网 release 自己的清单里没有的），`pre.dropped_config` 逐项写出；现网早就不读的只计数（`pre.dropped_config_known`）。看过、确认不要了，加 `--allow-dropped-config` 再部署（`scripts/upgrade.sh` 也收这个参数）。现网 release 还没有这份清单（比它旧，或不是从 `releases/` 运行）时没有可比的，不拦。
+- 什么时候拦：只拦这次升级才丢的（新版本列出、线上 release 自己的清单里没有的），`pre.dropped_config` 逐项写出；线上早就不读的只计数（`pre.dropped_config_known`）。看过、确认不要了，加 `--allow-dropped-config` 再部署（`scripts/upgrade.sh` 也收这个参数）。线上 release 还没有这份清单（比它旧，或不是从 `releases/` 运行）时没有可比的，不拦。
 - 升级以后：`covey_doctor` 的报告每个服务多一个 `dropped_config`，终端摘要里一行“有 N 项配置新版本不再用”，只提示，不算故障。
 - 以后下线功能的人：值不再读的选项加进 `RETIRED_OPTIONS`；下线 Harness、网关能接的 Harness、环境变量照原来的表（`core/roster.py` 的 `RETIRED`、`core/gateways.py` 的 `RETIRED_GATEWAY_HARNESSES`、`IGNORED_ENV`）改，清单自己会读到。
 
@@ -327,6 +327,6 @@ python3 -B "$RELEASE/bin/covey_service_install.py" --root "$SERVICE_ROOT" --mode
 
 托管方式本身见[运维 · 服务托管](operations.md#服务托管)。
 
-**7. 更新 Skills。** 运行 `./scripts/install_skills.sh`，它把本仓库的 Skills 同步到 `${CODEX_HOME:-~/.codex}/skills` 和 `${CLAUDE_HOME:-~/.claude}/skills`，同名目录整个替换。现有三个：`harness-bridge-onboarding`（带新人装机器人）、`change-walkthrough`（把一批大改动写成一页走读，给同事讲清改了什么、怎么看、怎么验证、从哪接上）和 `deep-refactor`（架构重构、性能优化、深度排查这类大改动的做法：先看全链路定目标、改前建基准、自查改动范围、跑通硬验证和回归，再交给没看过过程的人只读审查；日常小修用不上）。Skills 平时只占一行描述，用到时 Harness 才读全文，不进各角色每轮都带的规则。安装 Skills 不会重启机器人。
+**7. 更新 Skills。** 运行 `./scripts/install_skills.sh`，它把本仓库的 Skills 同步到 `${CODEX_HOME:-~/.codex}/skills` 和 `${CLAUDE_HOME:-~/.claude}/skills`，同名目录整个替换。现有三个：`harness-bridge-onboarding`（带新人装机器人）、`change-walkthrough`（把一批大改动写成一页走读，给同事讲清改了什么、怎么看、怎么验证、从哪接上）和 `deep-refactor`（架构重构、性能优化、深度排查这类大改动的做法：先看从入口到结果的整条路径再定目标、改前建基准、自查改动范围、跑通硬验证和回归，再交给没看过过程的人只读审查；日常小修用不上）。Skills 平时只占一行描述，用到时 Harness 才读全文，不进各角色每轮都带的规则。安装 Skills 不会重启机器人。
 
 **8. 需要时更新内存看门狗。** 部署不会更新看门狗的本地副本；要用新代码时从新 release 执行一次 `bin/covey_memguard.py enable`（见[运维 · 内存看门狗](operations.md#内存看门狗)）。

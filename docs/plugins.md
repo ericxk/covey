@@ -6,8 +6,8 @@ Covey v1 插件是一套进程隔离、清单驱动、可离线打包分发的�
 
 ## 架构原则
 
-1. **零核心反向导入**：插件目录完全自包含，不导入 `covey.*`、`extensions.*` 或其他插件的代码，确保任意插件都能独立测试、独立打包，未来也能随时拆到独立仓库维护。
-2. **零常驻优先**：能用 `runtime: null`（纯声明式技能、stdio MCP、模型网关、额度探针、按轮拉起的 ACP Agent）解决的能力，就不起常驻子进程，把内存和进程监管成本留给真正需要长连接或持续巡检的场景。
+1. **不反向导入核心**：插件目录完全自包含，不导入 `covey.*`、`extensions.*` 或其他插件的代码，确保任意插件都能独立测试、独立打包，未来也能随时拆到独立仓库维护。
+2. **能不常驻就不常驻**：能用 `runtime: null`（纯声明式技能、stdio MCP、模型网关、额度探针、按轮拉起的 ACP Agent）解决的能力，就不起常驻子进程，把内存和进程监管成本留给真正需要长连接或持续巡检的场景。
 3. **声明式权限与配置**：宿主不启动插件代码即可读取 `covey-plugin.json`，先向使用者展示外联域名、本机目录、连接权限和风险提示；配置项按清单书写顺序渲染受限表单，密钥始终由宿主加密管理，不落明文配置。
 4. **共性坑进模板和机检**：反复踩过的工程坑优先沉淀进脚手架模板和 `covey plugins validate` / `--conformance`，不靠口头约定防回归。
 
@@ -48,7 +48,7 @@ flowchart TD
 | --- | --- | --- | --- | --- |
 | `contributes.channel` | 子进程 `on_startup` | `channel` | [渠道与聊天指南](plugin-guides/channel-im.md#三层拆解与消息收发) | 双向消息渠道入口（收消息入管家或话题、按三态回执发回复） |
 | `contributes.connector` | 子进程 `on_call` / `on_startup` | `connector` | [生态与扩槽指南](plugin-guides/ecosystem-and-slots.md#连接器与外部数据源) | 账号登录态、只读收件箱摘要、受控读写连接器 |
-| `contributes.declarative` | `runtime: null` | `tool` | [生态与扩槽指南](plugin-guides/ecosystem-and-slots.md#技能与提示词工具) | 技能目录（`SKILL.md`）与提示词片段，零常驻内存 |
+| `contributes.declarative` | `runtime: null` | `tool` | [生态与扩槽指南](plugin-guides/ecosystem-and-slots.md#技能与提示词工具) | 技能目录（`SKILL.md`）与提示词片段，不常驻内存 |
 | `contributes.mcp_servers` | `runtime: null`（按轮拉起） | `tool` | [生态与扩槽指南](plugin-guides/ecosystem-and-slots.md#stdio-mcp-工具集) | 通过 stdio 向 Harness 暴露结构化只读或写门控工具集 |
 | `contributes.acp_agent` | `runtime: null`（按轮拉起） | `acp-agent` | [生态与扩槽指南](plugin-guides/ecosystem-and-slots.md#acp-agent-运行时) | 接入独立 ACP Coding Agent 与模型列表命令 |
 | `contributes.quota_source` | `runtime: null`（短命令） | `model-gateway` | [模型网关指南](plugin-guides/model-gateway.md#额度探针与静默退避) | 定时拉取额度快照，支持未配置 `absent` 静默退避与 Claude 额度池联动 |
@@ -57,7 +57,7 @@ flowchart TD
 | `contributes.workbench` | 叠加在子进程或纯链接声明上 | 无单独模板（叠加声明） | [渠道与聊天指南](plugin-guides/channel-im.md#工作台原生聊天与页面模板) | 工作台原生页面（`im_chat`、`inbox_source`、`external_link`、`list_detail`、`dashboard`） |
 | `contributes.settings_pages` | 叠加在子进程插件上 | 无单独模板（叠加声明） | [生态与扩槽指南](plugin-guides/ecosystem-and-slots.md#设置子页与详情配置行) | 在网页设置中声明最多 4 个受控子页（禁止自定义 HTML/iframe） |
 | `contributes.detail_rows` | 任意含 `configuration` 的插件 | 无单独模板（布局声明） | [生态与扩槽指南](plugin-guides/ecosystem-and-slots.md#设置子页与详情配置行) | 从配置 Schema 挑出 1 到 4 组关键字段，在插件详情页支持就地编辑 |
-| `contributes.panels` | `runtime: null` 或叠加子进程/MCP | `panel` | [生态与扩槽指南](plugin-guides/ecosystem-and-slots.md#沙箱面板槽) | 话题右侧栏零外联沙箱面板（包内静态装配 ≤ 512 KiB，可搭配确认补充或按需后端） |
+| `contributes.panels` | `runtime: null` 或叠加子进程/MCP | `panel` | [生态与扩槽指南](plugin-guides/ecosystem-and-slots.md#沙箱面板槽) | 话题右侧栏不连外网的沙箱面板（包内静态装配 ≤ 512 KiB，可搭配确认补充或按需后端） |
 
 ## 安全边界与权限模型
 

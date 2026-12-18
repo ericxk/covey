@@ -10,24 +10,24 @@ python3 -B bin/covey_plugins.py new acme-chat --template channel --name "Acme �
 
 接入聊天平台时，按职责把能力拆到三个正交能力槽，不要把所有逻辑揉进一个入口：
 
-1. **`contributes.channel`（双向对话入口）**：只负责把收到的消息转成 `channel.receive` 通知交给宿主，并响应 `channel.send` / `channel.typing` / `channel.edit` / `channel.react` / `channel.unreact`。回合排队、追问路由、问题卡文本匹配与超长分段全部由宿主 `covey/app/channels/` 统一完成，插件不要重造回合等待循环。宿主读到 `channel.receive` 后交给这个渠道自己的线程按到达顺序逐条处理，不占读插件输出的线程，所以处理中回调同一个插件（加表情、回一句）能马上拿到回包；插件照常并发应答请求即可。
+1. **`contributes.channel`（双向对话入口）**：只负责把收到的消息转成 `channel.receive` 通知交给宿主，并响应 `channel.send` / `channel.typing` / `channel.edit` / `channel.react` / `channel.unreact`。回合排队、追问路由、问题卡文本匹配与超长分段全部由宿主 `covey/app/channels/` 统一完成，插件不要重造回合等待循环。宿主读到 `channel.receive` 后交给这个渠道自己的线程按到达顺序逐条处理，不占读插件输出的线程，所以处理中回调同一个插件（加表情、回一句）能马上拿到响应；插件照常并发应答请求即可。
 2. **`contributes.connector`（账号连接与读写动作）**：负责 `connector.status`、统一多步登录（`auth.*`）以及按需暴露的只读查询工具和受控写动作。
 3. **`contributes.workbench`（`template: "im_chat"`）**：只在需要让使用者在 Covey 网页工作台里直接搜联系人、浏览私聊与群聊记录、回复消息时叠加声明；纯 1v1 机器人对话入口（例如 `plugins/wechat-ilink/`）只需 `channel` + `connector` 即可。
 
 ## 并发安全的 NDJSON 通信框架
 
-宿主 `PluginRpcClient` 支持在途并发 RPC，但标准输出只有一条管道。子进程插件必须守住以下规则：
+宿主 `PluginRpcClient` 支持多个 RPC 请求同时进行，但标准输出只有一条管道。子进程插件必须守住以下规则：
 
-1. **主读循环禁止直接做慢 IO**：主读循环只负责逐行解帧与路由；在读循环里同步执行 HTTP 请求或文件下载会堵死后续 `ping` 心跳，导致宿主 3 击误杀重拉。
+1. **主读循环禁止直接做慢 IO**：主读循环只负责逐行解帧与路由；在读循环里同步执行 HTTP 请求或文件下载会卡住后续 `ping` 心跳，导致宿主 3 击误杀重拉。
 2. **串行状态、并发业务**：`initialize`、`shutdown`、`auth.*`、`config.update`、`connection.resumed` 与写操作保持串行；心跳 `ping`、拉会话、拉消息、搜联系人、下载媒体等读操作提交到有界 `ThreadPoolExecutor`（建议 4 到 8 路）并发执行。
 3. **单一写锁与帧上限**：所有写入 `sys.stdout` 的帧统一经过一把 `threading.Lock`，防止多线程输出 JSON 帧交错；单帧严格小于 4 MiB。
-4. **握手门禁与 `python -I` 兼容**：完成 `initialize` 前收到的业务请求一律返回 JSON-RPC 错误（如 `-32600`）；加载同目录辅助模块必须使用 `importlib.util.spec_from_file_location` 或包相对导入，不能依赖当前目录隐式进入 `sys.path`。
+4. **握手前拒收请求与 `python -I` 兼容**：完成 `initialize` 前收到的业务请求一律返回 JSON-RPC 错误（如 `-32600`）；加载同目录辅助模块必须使用 `importlib.util.spec_from_file_location` 或包相对导入，不能依赖当前目录隐式进入 `sys.path`。
 
 ## 多步登录、单活锁与防脏写
 
 1. **统一登录状态机**：通过 `auth.start` / `auth.poll` / `auth.submit` / `auth.cancel` / `auth.logout` 对接宿主状态机，步骤类型限定为 `qr`、`scanned`、`waiting`、`pin`、`fields`、`external_verify`、`device_code`（所有数字验证码统一归为 `pin`，绝不记入日志）。外跳链接或设备码域名必须写入 `permissions.network_hosts`。
 2. **单活与让步**：同一账号的长连接或长轮询必须使用非阻塞文件锁（`fcntl.flock`）保证本机单活，避免双连互相顶号或重复消费消息；替代内置渠道时通过 `channel.yields` 声明让步关系，由宿主先停旧再启新。
-3. **登出代际号与清缓存**：退出登录、被顶号或切换账号时，立即递增内存里的代际号（丢弃旧账号仍在途的回调写回），并清空内存热缓存与已下载图片缓存，杜绝跨账号串数据。
+3. **登出代际号与清缓存**：退出登录、被顶号或切换账号时，立即递增内存里的代际号（旧账号还在进行中的回调，结果回来后丢弃不写回），并清空内存热缓存与已下载图片缓存，杜绝跨账号串数据。
 4. **登录失效信号**：遇到不可恢复的会话失效时，发送 `channel.status`（`state: "needs_auth"`）或以退出码 `3`（`EXIT_AUTH`）退出，宿主会暂停退避重拉并提示重新登录。
 5. **退出要插件确认**：设置页点退出时，宿主先把启用中的插件拉起来（`on_call` 插件闲置被回收后也一样）再调 `auth.logout`，插件回成功后才清宿主这边的凭据、显示已退出。插件清不掉自己的登录资料时回 JSON-RPC 错误或 `{"ok": false, "error": "原因"}`，宿主把原因报给用户并保留登录；`auth.logout` 只等 5 秒，删大目录这类慢活放后台做。没实现 `auth.logout` 的插件，宿主只清自己这边。
 
@@ -46,7 +46,7 @@ python3 -B bin/covey_plugins.py new acme-chat --template channel --name "Acme �
 
 1. **消息严格从旧到新**：`im.messages` 必须按时间从旧到新返回，且 `latest_msg_id` 取末条消息；即使上游平台接口默认按最新倒序翻页，也须在插件层翻转后再返回。
 2. **热缓存与限流让路**：会话列表、消息和联系人读取建议采用本地热缓存（新鲜期直返；短时间过期先返旧数据再后台刷新；收到实时事件标脏的会话不返回旧缓存；同键并发请求合并去重），预热会话数设硬上限并在上游限流时主动让路。
-   - 用户在页面上点刷新时 `im.chats` 会带 `force_refresh: true`：这一次跳过新鲜期直接重拉上游（可以设几秒冷却防连点）；回包可带 `summary`（按全部会话算的未读、@我等计数，蛇形命名、非负整数），页面用它画页签数字。
+   - 用户在页面上点刷新时 `im.chats` 会带 `force_refresh: true`：这一次跳过新鲜期直接重拉上游（可以设几秒冷却防连点）；响应可带 `summary`（按全部会话算的未读、@我等计数，蛇形命名、非负整数），页面用它画页签数字。
 3. **安全看图协议 `im.media`**：图片下载到插件专属数据目录的 `media-cache/` 子目录，限制单图大小上限（建议 20 MiB）、只放行 PNG/JPEG/GIF/WebP、使用分段锁避免同一张图并发重复下载、单次下载超时（如 25 秒）严格小于宿主 30 秒 RPC 超时，并定期按容量与天数做 LRU 清理。
    - 图片请求带 `variant`：`thumb`（聊天气泡用，宿主只拿它做 480 px 缩略图）或 `full`（使用者打开大图时才要）。`thumb` 时尽量取平台给的缩略档（长边 720 px 上下就够），不要为一个气泡下原图；平台没有缩略档时退回原图也能用。`full` 给原图。不认 `variant` 的旧插件照旧给原图，宿主照常显示。
    - 缓存按资源键存、不带消息 id：同一张图被转发到别的会话不该再下一次。宿主也按资源键记住每张图在网页上的编号，已知的不再调 `im.media`。
@@ -90,7 +90,7 @@ python3 -B bin/covey_plugins.py new acme-chat --template channel --name "Acme �
 | `set_chat_pin` | `im_set_pin` → `im.set_pin` | 写 |
 | `set_chat_mute` | `im_set_mute` → `im.set_mute` | 写 |
 
-1. **一页消息旁边的标记**：`im.messages` 最新一页（整页和增量）可以带 `thread_activity`：比这一页最新一条更新、只在话题里的回复，按话题合并，最新的在前，最多 3 组；没有时给空列表（页面整体替换，空的就收起提示）。每组必有 `root_msg_id`、`thread_id`（平台没有话题号的单聊话题，用根消息的编号，`im.thread_messages` 要能按它读）、`root_title`（根消息第一行，根不在本地时用最新回复第一行），可带 `latest_msg_id`、`sender_id`、`sender_name`、`summary`、`created_at`（秒）、`new_reply_count`、`reply_count`。往前翻的历史页和话题群不用带。回包还可以带 `effective_read_pos`（进会话前读到哪条的位次）和 `at_me_pos`（最新一条没读的 @我 的位次），都是非负整数，和消息的 `position`（正整数）同一套位次。
+1. **一页消息旁边的标记**：`im.messages` 最新一页（整页和增量）可以带 `thread_activity`：比这一页最新一条更新、只在话题里的回复，按话题合并，最新的在前，最多 3 组；没有时给空列表（页面整体替换，空的就收起提示）。每组必有 `root_msg_id`、`thread_id`（平台没有话题号的单聊话题，用根消息的编号，`im.thread_messages` 要能按它读）、`root_title`（根消息第一行，根不在本地时用最新回复第一行），可带 `latest_msg_id`、`sender_id`、`sender_name`、`summary`、`created_at`（秒）、`new_reply_count`、`reply_count`。往前翻的历史页和话题群不用带。响应还可以带 `effective_read_pos`（进会话前读到哪条的位次）和 `at_me_pos`（最新一条没读的 @我 的位次），都是非负整数，和消息的 `position`（正整数）同一套位次。
 2. **消息上的新字段**：附件可带 `transcript`（语音自带的转写，宿主最多留 4000 字）、`cover_key`、`cover_width`、`cover_height`（视频封面，`cover_key` 要能用 `im.media` 的 `kind: "image"` 取到）；摘要卡、链接卡可带 `doc_type`（小写细分类型，如 `docx`、`sheet`、`bitable`、`wiki`）、`icon_key`、`cover_key`；表情回应的 `users` 宿主留 20 个名字。会话行可带 `last_message_in_thread: true`。
 3. **语音和视频（`im.media`）**：`kind` 多 `audio`、`media`，和 `file` 一样存进插件数据目录、回 `{file_path, file_name?, mime_type?, size_bytes?}`，宿主核验后走分片上传；`mime_type` 尽量给真实类型（如 `audio/ogg`、`video/mp4`），浏览器能播的才会在页面里直接放。只解消息自带的转写，不要为了转写去调平台的语音识别写接口。
 4. **链接预览（`im.link_preview`，只读）**：参数 `{chat_id, items: [{url, msg_id?}]}`，一次最多 50 条，是页面上滚进视野的链接；回 `{previews: [{url, msg_id?, card}]}`，`card` 是 `variant` 为 `link` 或 `doc` 的摘要卡。宿主只留问到的链接，没给的进 `missing`。**不要**在后台批量扫会话去预取，每次只答这一批；慢的预览接口自己做短时缓存。
@@ -110,7 +110,7 @@ python3 -B bin/covey_plugins.py new acme-chat --template channel --name "Acme �
 | `chat_resources` | `im_chat_resources` → `im.chat_resources` | 只读 |
 
 1. **Markdown 发送**：页面要按 Markdown 发时，`im.send`、`im.reply`、`im.edit` 的参数多一个 `format: "markdown"`；按纯文本发时不带这个键，没声明 `send_markdown` 的旧插件收到的参数和以前一样。插件把加粗、斜体、删除线、行内代码、代码块和带文字的链接（方括号里写文字、圆括号里写地址）换成平台自己的富文本格式发出，不认的写法照原样当文字发，宁可少一种样式也不要把消息发坏。回执和纯文本一样。
-2. **撤回、编辑时限**：`im.messages`、`im.thread_messages` 的回包可以带 `recall_window_seconds`、`edit_window_seconds`：平台现在的设置里，发出后多少秒内还能撤回、编辑（0 是不限时，宿主最多认 30 天）。平台设置读起来慢的，插件自己缓存几分钟；读不到就不带，页面照旧看每条消息的 `can_recall`、`can_edit`。
+2. **撤回、编辑时限**：`im.messages`、`im.thread_messages` 的响应可以带 `recall_window_seconds`、`edit_window_seconds`：平台现在的设置里，发出后多少秒内还能撤回、编辑（0 是不限时，宿主最多认 30 天）。平台设置读起来慢的，插件自己缓存几分钟；读不到就不带，页面照旧看每条消息的 `can_recall`、`can_edit`。
 3. **搜索筛选（`im.search`）**：声明 `search_filters` 后，参数可能多 `sender_ids`（最多 10 个人）、`time_from` / `time_to`（秒级时间戳）、`attachment_types`（`file`、`image`、`video`、`audio`、`doc`、`link` 里的几个），带了筛选条件时可以不给 `query`（页面给的空串宿主不往下传）。插件要么照这些条件筛，要么不声明这个能力位：声明了却不筛，页面会把不相干的结果当成筛过的。
 4. **会话资源（`im.chat_resources`，只读）**：参数 `{chat_id, kind, query?, cursor?, limit?, sender_ids?, time_from?, time_to?}`，`kind` 是 `file`（文件）、`media`（图片和视频）、`doc`（文档）、`link`（链接），`limit` 最多 50。回 `{items, has_more?, cursor?}`，从新到旧；每项必有 `msg_id`（页面点它跳回原消息）、`kind`（`file`、`image`、`video`、`audio`、`doc`、`link`）和 `title`，可带 `sender_id`、`sender_name`、`created_at`、`url`（只留 http 和 https）、`resource_key`（用 `im.media` 取）、`thumb_key`、`size_bytes`、`mime`、`doc_type`。只在使用者打开这一页时查，不要在后台扫会话预取；平台的资源搜索接口慢，插件自己做短时缓存。
 5. **卡片版式**：结构化卡片 `card` 多了几样东西，旧插件不给照旧能画：
@@ -141,4 +141,4 @@ python3 -B bin/covey_plugins.py test plugins/acme-chat
 python3 -B bin/covey_plugins.py test plugins/acme-chat --conformance
 ```
 
-`--conformance` 会以 `python -B -I` 启动真实子进程，依次验证握手前拒绝请求、`initialize` 返回 `ok: true`、畸形 JSON 返回 `-32700`、未知方法返回 `-32601`、`channel.send` 返回合法三态 `outcome`、2 路并发 `ping` 在 2 秒内回包，以及收到 `shutdown` + EOF 后 5 秒内以退出码 0 退出。
+`--conformance` 会以 `python -B -I` 启动真实子进程，依次验证握手前拒绝请求、`initialize` 返回 `ok: true`、畸形 JSON 返回 `-32700`、未知方法返回 `-32601`、`channel.send` 返回合法三态 `outcome`、2 路并发 `ping` 在 2 秒内返回，以及收到 `shutdown` + EOF 后 5 秒内以退出码 0 退出。

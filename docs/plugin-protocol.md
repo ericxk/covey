@@ -6,7 +6,7 @@
 
 ## 1. 生命周期与 8 态监管机
 
-1. **纯声明式与短命令插件（`runtime: null`）**：宿主不启动常驻子进程。技能目录经 `active-skills/` 符号链接静态投影，MCP 服务由各 Harness 按需拉起，模型网关适配器、额度探针与 `settings_check.command` 均以短命子进程按需调用并在超时后按进程组清理。
+1. **纯声明式与短命令插件（`runtime: null`）**：宿主不启动常驻子进程。技能目录通过 `active-skills/` 里的符号链接静态映射，MCP 服务由各 Harness 按需拉起，模型网关适配器、额度探针与 `settings_check.command` 均以短命子进程按需调用并在超时后按进程组清理。
 2. **独立子进程插件（`runtime: python_venv | binary | node_cli`）**：由 `covey/app/plugins/supervisor.py` 按插件独立监管，维护 8 态运行状态（`running`、`stopped`、`starting`、`needs_setup`、`disabled`、`error`、`error_paused`、`incompatible`）与正交登录态 `auth_state`。
 3. **启动与按需回收**：`on_startup` 随服务启动并保持常驻；`on_call` 首次收到 RPC 时按需拉起，闲置超过 `idle_timeout_seconds`（默认 600 秒）后优雅回收。
 4. **心跳、退避与熔断**：宿主每 30 秒发送 `ping`（超时 5 秒），连续 3 次无响应强制按进程组终止并重拉；崩溃按 `2 -> 4 -> 8 -> 16 -> 32 -> 64 -> 128 -> 300` 秒指数退避，连续稳定运行 60 秒后清零退避计数；10 分钟内累计崩溃 5 次进入 `error_paused` 熔断状态并通知使用者。
@@ -17,7 +17,7 @@
 1. **隔离解释器**：`python_venv` 载体由宿主强制以 `python -I` 启动，不把当前工作目录加入 `sys.path`，也不读取外部 `PYTHONPATH` / `PYTHONSTARTUP`。插件内加载同目录辅助模块必须使用 `importlib.util.spec_from_file_location` 或显式包相对导入（`validate` 的 `V01` 静态拦截裸导入）。
 2. **环境清洗**：子进程默认只收到下方白名单环境变量和宿主注入的 6 个上下文变量；包含 `_KEY`、`_TOKEN`、`_SECRET`、`_PASSWORD` 后缀及 `LARK_BRIDGE_*` 前缀的宿主变量一律剥离。
 3. **凭据与数据目录隔离**：插件专属数据保存在 `COVEY_PLUGIN_DATA_DIR`（`0700`），私有 `HOME` 指向插件数据目录下的独立子目录；密钥仅通过宿主加密存储管理，经 `initialize` / `config.update` / `connection.resumed` 传递并在日志环形缓冲中自动脱敏。若需读取本机固定配置目录，须在 `permissions.host_dirs` 显式声明（禁止 `.ssh` 与 `.gnupg`）。
-4. **零核心反向导入**：插件目录严禁导入 `covey.*`、`extensions.*` 或跨插件包，保证任意插件都能独立测试、打包与拆仓分发。
+4. **不反向导入核心**：插件目录严禁导入 `covey.*`、`extensions.*` 或跨插件包，保证任意插件都能独立测试、打包与拆仓分发。
 
 ## 3. 短命令协议速查
 
@@ -47,7 +47,7 @@
 ### 沙箱面板静态包与零外联边界（`contributes.panels`）
 
 - 面板静态文件必须放在插件包内 `panels/` 目录下，逐级以 `O_NOFOLLOW` 读取（拒绝一切符号链接、隐藏节点与路径穿越），单插件最多 4 个面板、每面板最多 32 个文件、单文件不超过 512 KiB、单面板装配后不超过 512 KiB、全插件面板静态资源总计不超过 2 MiB。
-- `covey/core/plugin_panel.py` 负责白名单后缀核验、零外联与危险浏览器 API 扫描（拦截外链、`location`、`window.open`、`fetch`、`eval`、`document.cookie`、`window.top`、`<meta http-equiv>` 及内联事件属性）、相对 CSS/JS/小图片受控内联与 `</script>`/`</style>` 闭合逃逸防护，输出 `{sha256, html}` 供网页宿主在零同源沙箱内渲染。
+- `covey/core/plugin_panel.py` 负责白名单后缀核验、外网访问与危险浏览器 API 扫描（拦截外链、`location`、`window.open`、`fetch`、`eval`、`document.cookie`、`window.top`、`<meta http-equiv>` 及内联事件属性）、相对 CSS/JS/小图片受控内联与 `</script>`/`</style>` 闭合逃逸防护，输出 `{sha256, html}` 供网页宿主在不开同源权限的沙箱内渲染。
 - 面板权限通过 `panel_open`、`panel_topic_read`、`panel_confirm_steer`、`topic_backend_steer` 四项默认 `false` 的原子布尔位纳入 `permissions_digest()` 与 `diff_permissions()`（仅真值写入，存量插件摘要不变）；页面发起的确认补充经网页宿主弹窗核对后走 `kind="say"` + `panel_origin` 发给当前话题，网页深链固定为 `?panel=<pluginId>:<panelId>`。
 - 关联面板的 `contributes.mcp_servers[]` 默认 `mount_mode: "on_demand"`（未显式声明时由解析层按面板引用自动推导），可通过可选 `tools[]` 声明各工具的 `visibility`（`panel` / `model`）与 `side_effect`（`read_only` / `write`）供宿主按需过滤。
 

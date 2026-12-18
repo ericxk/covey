@@ -12,7 +12,7 @@ python3 -B bin/covey_plugins.py new acme-gateway --template model-gateway --name
 
 一个插件可以在 `contributes.model_gateways` 数组中声明 1 到 8 条网关，全部运行在 `runtime: null`（无常驻后台进程）下。按上游特点选最轻的形态：
 
-1. **静态多租户网关（最轻，零适配器脚本）**
+1. **静态多租户网关（最轻，不用写适配器脚本）**
    - 适合固定 HTTPS 接口、按不同请求头区分租户或套餐的网关。
    - 在 `contributes.model_gateways` 列出多条 `mode: "gateway"` 条目，声明 `prefix`（如 `acme/`）、`base_url`、`harnesses`、`protocols`（`anthropic-messages`、`openai-responses`、`genai`）、`headers` 及密钥来源（`secret_key`、`key_env` 或 `key_file`）。
    - 密钥优先走 `secrets` + `secret_key`（由宿主加密保存），仅在需要兼容老文件或环境变量时补充 `key_file` / `key_env`。
@@ -31,7 +31,7 @@ python3 -B bin/covey_plugins.py new acme-gateway --template model-gateway --name
 3. **声明式回合协议中继（`mode: "turn_relay"`）**
    - 适合仅针对 Claude Code 在本机环回地址做 Anthropic 协议归一化的中继场景（每个插件最多声明 1 条）。
    - 固定声明 `harnesses: ["claude"]`、`auth_mode: "passthrough"`，可按需开启 `normalize_anthropic: true`、`retry_429: false` 与受控 `turn_env`（最多 8 项，禁止覆盖 `COVEY_*`、`LARK_BRIDGE_*`、`ANTHROPIC_*` 及宿主保护变量）。
-   - 必须提供 `activate_when` 门禁（`config_files`、`wrapper_gateway_status` 或 `prefix` 至少一项）：未命中任何信号时零介入，不干扰用户默认官方账号。
+   - 必须提供 `activate_when` 启用条件（`config_files`、`wrapper_gateway_status` 或 `prefix` 至少一项）：未命中任何信号时完全不介入，不干扰用户默认官方账号。
 
 ## 密钥、配置与老文件兼容
 
@@ -57,4 +57,4 @@ python3 -B bin/covey_plugins.py new acme-gateway --template model-gateway --name
 1. **隔离自检全绿**：执行 `validate`、`test` 与 `test --conformance`，确认 `src/adapter.py` 与 `src/quota.py` 在 `python -B -I` 下全部子命令（含 `absent` 分支）通过且不泄密。
 2. **停用防穿透**：停用插件后，尝试使用带该网关 `prefix` 的模型发起任务，确认核心直接拦截并给出清晰提示，绝不把带前缀的模型名透传给官方默认账号。
 3. **热启用无需重启**：重新启用或修改插件配置后，确认模型目录与额度面板在下一次查询自动刷新，无需重启主服务。
-4. **权限与隐私零告警**：确认 `permissions.network_hosts` 仅列真实需要的上游域名，源码和测试里只出现 `api.example.invalid` 等占位地址。
+4. **权限与隐私没有告警**：确认 `permissions.network_hosts` 仅列真实需要的上游域名，源码和测试里只出现 `api.example.invalid` 等占位地址。

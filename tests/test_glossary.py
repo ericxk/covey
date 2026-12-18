@@ -14,6 +14,9 @@ Comments and docstrings are not checked: the code keeps its English names until 
 ``PublicDocsTest`` reads what a new user reads (README, CONTRIBUTING and docs/ outside docs/history/) for what only the
 owner's own work left there: topic numbers of real topics (examples use one or two digits, T12) and dates of how a rule
 came about (git log keeps those). Internal names are scripts/privacy_check.py's, with the deployment's word list.
+It also reads what a contributor and a Coding Agent read (``repo_docs``: AGENTS.md, docs/ subfolders, the skills and the
+READMEs of scripts/, web/, the deploy folders and the plugins) for topic numbers, the user called 主人, defensive filler
+and the jargon of ``DOC_JARGON``, outside code and outside a quote (“兜底”) that names the word itself.
 """
 from __future__ import annotations
 
@@ -164,6 +167,50 @@ def public_docs():
     """The Markdown a new user reads: the READMEs, CONTRIBUTING and docs/ (docs/history/ is the record, not read)."""
     docs = [REPO / name for name in ("README.md", "README.en.md", "CONTRIBUTING.md")]
     return [path for path in docs if path.exists()] + sorted((REPO / "docs").glob("*.md"))
+
+
+def repo_docs():
+    """public_docs() and what a contributor or a Coding Agent reads: AGENTS.md, docs/ subfolders (not docs/history/), the
+    skills, and the READMEs of scripts/, web/, the deploy folders and the plugins."""
+    found = [*public_docs(), REPO / "AGENTS.md", REPO / "scripts" / "README.md", REPO / "web" / "README.md"]
+    found += [path for path in sorted((REPO / "docs").glob("*/**/*.md"))
+              if path.relative_to(REPO / "docs").parts[0] != "history"]
+    found += [*sorted(REPO.glob("skills/*/SKILL.md")), *sorted(REPO.glob("web/deploy/*/README.md")),
+              *sorted(REPO.glob("plugins/*/README.md"))]
+    return [path for path in found if path.exists()]
+
+
+# A quoted word (“兜底”) is the word itself, named: a rule saying what not to write, or the owner's own words.
+QUOTED = re.compile(r"“[^”\n]*”")
+TOPIC_NUMBER = NOT_IN_DOCS[0][1]
+OWNER_WORD = re.compile("主人")
+# Filler that defends or announces instead of saying the fact (the research-writing skill's defensive patterns).
+DEFENSIVE = re.compile(r"需要说明的是|并?非旨在|并不旨在|仅供参考|并不代表|不代表因果|并不意味着|在一定程度上|在某种程度上"
+                       r"|仅作候选归因|待消融确认|本文仅依据.{0,12}整理|仅修改本文件.{0,12}未改动|值得注意的是|综上所述"
+                       r"|下面将从.{1,10}介绍|(?:^|[，。；]|(?:[-*+]|\d+[.)])\s+)(?:但|另)?据《[^》]+》")
+# Report jargon and word-for-word calques of code names that are no name of docs/glossary.md: say what is done instead
+# (兜底: 没有 X 时就 Y; 现网: 线上; 回包: 响应; 在途: 还没回来的请求; 零外联: 不连外网). The glossary's own names that look
+# like jargon (护栏, 终态, 体检, 账本, 契约, 底座, 槽, 闭环, 收尾门禁) are left to the glossary; 出现网关 and 撞上限 are
+# plain words that only contain the letters.
+DOC_JARGON = re.compile(r"兜底|(?<!出)现网|回包|撞上(?!限)|(?<!收尾)门禁|在途|收口|拉齐|全链路|墙钟|堵死|吃满|双轨|留痕|收拢|抓手"
+                        r"|赋能|止血|组合拳|铁律|主阵地|零(?:外联|残留|断裂|新增|迁移|常驻|侵入|改动|位移|占位|成本|冲突|拷贝"
+                        r"|副作用|同源|写入|漂移|介入|告警|脚本|适配|核心)")
+# A section that records decisions as they were taken (docs/ui.md 拍板记录) is history, like docs/history/: it keeps the
+# words of the day.
+HISTORY_SECTION = re.compile(r"^## .*拍板记录")
+# (path, a piece of the line as it is written, why the line keeps the word)
+DOC_JARGON_ALLOWED = (
+    ("docs/ui.md", "也不用营销词：", "第 7 节列出不许写的营销词，tests/test_copy.py 按这一行核对"),
+    ("docs/reference.md", "状态标签（兜底 / 目录不存在 / 未确认）", "工作区管理卡上的状态标签原文"),
+    ("docs/reference.md", "兜底的工作区不能移除", "带“兜底”状态标签的那个工作区，界面上的叫法"),
+    ("docs/projects.md", "现网第几代", "记忆写入按字面拦的写法（core/memory_gate.py、project_tools 的 SNAPSHOT）"),
+    ("docs/plugin-protocol.md", "### 沙箱面板静态包与零外联边界", "小节标题，改了锚点会断"),
+    ("docs/plugin-protocol.md", "等待插件 RPC 回包超时", "生成区，原文在 covey/core/plugin_rpc.py，改代码那批一起改"),
+    ("docs/plugin-protocol.md", "零常驻内存", "生成区，原文在 covey/service/plugin_dev.py，改代码那批一起改"),
+    ("docs/plugin-protocol.md", "话题右侧栏零外联沙箱面板", "生成区，原文在 covey/service/plugin_dev.py，改代码那批一起改"),
+    ("docs/plugin-protocol.md", "黑盒运行握手门禁", "生成区，原文在 covey/service/plugin_dev.py，改代码那批一起改"),
+    ("skills/deep-refactor/SKILL.md", "## 1. 先把目标拉高，看全链路", "Skill 的小节标题，和提示词一批改"),
+)
 
 
 def prose(text):
@@ -410,6 +457,60 @@ class OwnerWordTest(unittest.TestCase):
                     if "主人" in words:
                         found.append(f"{path.relative_to(root)}:{token.start[0]}: {token.string[:80]}")
         self.assertFalse(found, "用户（给模型看的）或你（给人看的），不写主人：\n" + "\n".join(found))
+
+
+def doc_word_hits(rel, text):
+    """(line number, line, what, match) of what ``RepoDocWordsTest`` refuses in one Markdown file of the repository."""
+    history = False
+    for number, line in prose(text):
+        if line.startswith("## "):
+            history = bool(HISTORY_SECTION.match(line))
+        if history:
+            continue
+        unquoted = QUOTED.sub("", line)
+        checks = [("a topic number", TOPIC_NUMBER, line), ("defensive filler", DEFENSIVE, unquoted),
+                  ("jargon", DOC_JARGON, unquoted)]
+        if rel != "docs/glossary.md":  # the glossary lists 主人 as the word not used any more
+            checks.append(("主人 for the user", OWNER_WORD, unquoted))
+        for name, pattern, where in checks:
+            for match in pattern.finditer(where):
+                yield number, line, name, match
+
+
+class RepoDocWordsTest(unittest.TestCase):
+    """What a contributor or a Coding Agent reads (``repo_docs``) keeps no topic number, does not call the user 主人 and
+    carries no defensive filler or jargon of ``DOC_JARGON``; a line that has to keep such a word is in DOC_JARGON_ALLOWED."""
+
+    def test_the_patterns_match_what_they_are_for(self):
+        def names(text, rel="docs/x.md"):
+            return [name for _, _, name, _ in doc_word_hits(rel, text)]
+        self.assertEqual(names("需要说明的是，这里仅供参考。"), ["defensive filler", "defensive filler"])
+        self.assertEqual(names("- 据《周报》统计"), ["defensive filler"])
+        self.assertEqual(names("现网的回包在途，零外联兜底"), ["jargon"] * 5)
+        self.assertEqual(names("T876 起，主人只读"), ["a topic number", "主人 for the user"])
+        self.assertEqual(names("主人", "docs/glossary.md"), [])
+        for clean in ("根据《周报》", "零点整", "不连外网", "写“兜底”这个词", "放到 T42 里做", "`现网` 是旧字段", "护栏和终态",
+                      "收尾门禁", "dsh 出现网关里的模型", "话题撞上限", "```\n兜底\n```"):
+            self.assertEqual(names(clean), [], clean)
+        log = "## 12. 先选样张\n兜底\n## 13. 拍板记录\n### U1\n兜底\n## 14. 别的\n收口"
+        self.assertEqual([number for number, *_ in doc_word_hits("docs/ui.md", log)], [2, 7])
+
+    def test_no_repo_doc_carries_a_topic_number_the_owner_word_filler_or_jargon(self):
+        found, used = [], set()
+        for path in repo_docs():
+            rel = path.relative_to(REPO).as_posix()
+            for number, line, name, match in doc_word_hits(rel, path.read_text(encoding="utf-8")):
+                allowed = [entry for entry in DOC_JARGON_ALLOWED
+                           if name == "jargon" and entry[0] == rel and entry[1] in line]
+                if allowed:
+                    used.update(allowed)
+                    continue
+                found.append(f"{rel}:{number}: {name} {match.group()!r} in "
+                             f"{line[max(0, match.start() - 20):match.end() + 20]!r}")
+        self.assertGreater(len(repo_docs()), len(public_docs()) + 5)
+        self.assertFalse(found, "\n".join(found))
+        self.assertEqual([entry for entry in DOC_JARGON_ALLOWED if entry not in used], [],
+                         "DOC_JARGON_ALLOWED lists lines that no longer keep the word: take them out")
 
 
 class RuleWritingTest(unittest.TestCase):

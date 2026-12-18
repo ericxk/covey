@@ -177,7 +177,7 @@ tail -n 100 "$STATE_DIR/bridge.log"
 | `proxy send tool logged out: the owner was told`（发送器写的，在扩展里） | 发送工具登录失效，私聊提示过一次；`proxy send tool login is back` 是恢复了 |
 | `proxy batch=… failed: …` | 这个批次这一轮没推进，别的照常 |
 | `proxy take-in failed`、`proxy tick failed` | 这一轮没收进新消息 / 轮询出错，下一轮照常 |
-| `proxy take-in rate-limited source=…`、`proxy take-in reads again source=… after a rate limit` | 代答读消息撞上一次飞书限流（`9499`，消息 `too many request`）在退避 / 已恢复，恢复后从上次读成功的时间补读，不丢消息；连续两次才记成 `proxy take-in failed` |
+| `proxy take-in rate-limited source=…`、`proxy take-in reads again source=… after a rate limit` | 代答读消息遇到一次飞书限流（`9499`，消息 `too many request`）在退避 / 已恢复，恢复后从上次读成功的时间补读，不丢消息；连续两次才记成 `proxy take-in failed` |
 | `card action kind=bridge_proxy_… outcome=…` | 代答卡上的点击 |
 
 批次记录在 `<state>/proxy/batches/`。用户 token 过期（刷新期 7 天）时，`lark-cli --profile <COVEY_PROXY_PROFILE> auth login` 重新授权。
@@ -274,7 +274,7 @@ doctor 只读：不发消息、不修复状态；默认不调用模型，只有�
 4. **事件消费者**（除非 `--skip-events`）：`lark-cli event status --current --json` 里属于这个 Bridge 的消费者是否覆盖 `im.message.receive_v1` 和 `card.action.trigger`（`events.owned_required_consumers`），丢弃计数是否为 0。菜单和已读两个消费者是可选的，不算在内。走飞书 SDK 长连接时没有 lark-cli 事件总线这一层，doctor 看 Bridge 自己上报的长连接消费者（`events.scope` 为 `sdk_websocket`）。
 5. **多部署的运维基线**（`service/doctor_baseline.py`，只读、不联网、只提示，不让服务降级，没什么可说时报告里没有这几项，和以前一样）：
    - `agy_baseline`（开了 agy Harness 时）：服务 `HOME` 下 agy 的「中途汇报」规则和 `PreInvocation` 轻推钩子在不在、钩子脚本是不是存在的绝对路径，见 [Harness 说明 · Antigravity 的中途汇报](harnesses.md#antigravity-的中途汇报)。
-   - `upgrade`（状态目录的 `upgrade/` 里有记录时）：上次检查新版本时的现网、最新、落后几个提交、现在为什么不能升、几点查的（`status.json`，诊断自己不去查新提交）；这次检查早于现在跑的 release 时（之后又部署过）标 `stale`，摘要说“落后多少等下一次检查”；还有[定时自动升级](deploy.md#定时自动升级)是否开着、最近一天怎么样了（`auto.json`）。
+   - `upgrade`（状态目录的 `upgrade/` 里有记录时）：上次检查新版本时的线上版本、最新版本、落后几个提交、现在为什么不能升、几点查的（`status.json`，诊断自己不去查新提交）；这次检查早于现在跑的 release 时（之后又部署过）标 `stale`，摘要说“落后多少等下一次检查”；还有[定时自动升级](deploy.md#定时自动升级)是否开着、最近一天怎么样了（`auto.json`）。
    - 顶层 `release_lag`：在跑的服务管理器（Manager）或开机配置启动的 release 和运行中的机器人都不一样；开机配置是 `boot.json` 的 `command`，launchd 是 plist 的 `ProgramArguments`（`boot_config` 写读的是哪个文件），机器一重启就按它拉起 Manager。release 是目录名，看不出谁新谁旧，所以只说不同；读不到 Manager 命令行时标 `manager_unread`，只说开机配置那一侧。机器人都就绪（按整份报告，含飞书事件和权限检查）且在同一版时（`target`）摘要给出刷新命令；路径取机器人自己的数据根，那一版的 `bin/` 里有安装脚本才有 `bin` 和命令，否则只报版本差；命令按 shell 规则加引号。Manager 怎么重启按托管方式分：开机配置的命令跑不起来（开机那一段的 `command_problem`）时先重写开机配置、不建议结束进程；launchd 用 `--mode launchd --activate` 按回执的 label 重写并重载 plist；systemd 单元在跑时重写单元再重启，没在跑时先重写单元再结束、手动拉起；开机守护在跑时结束进程等它拉起；其余结束后用那一版的 `covey_service.py start` 拉起。机器人版本不一或没就绪时只列 `bridges` 里各自的版本。开机配置的命令不是字符串列表、或开机配置是别的服务根的时，这一侧的版本对比跳过；开机配置的入口已经不在时，只说它指向哪一版。做法见[需要时升级 Manager](deploy.md#手工部署的步骤)。
    - 顶层 `instances`：服务根里几份清单用同一个状态目录；同一个数据根挂几个机器人时，哪个没有自己的 `upgrade.json`、照数据根那份升级（那份升的是别的机器人时写出是哪个），几个同时开了自动升级，哪个还在运行却 14 天没有新任务。每条摘要都跟着下一步的命令。
 

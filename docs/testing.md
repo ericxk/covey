@@ -52,11 +52,11 @@ python3 -B -m unittest discover -s tests -p test_steer.py        # 不经地图�
 
 ### 文案的自动检查
 
-- `tests/test_glossary.py`：名词表“不再用”一列由 `covey/core/glossary_words.py` 从 `docs/glossary.md` 直接读出（带限定语的旧词在它的 `CONTEXT` 里写怎么查；名词表新加了带限定语的旧词又没写，测试会失败）；状态词默认扫 `covey/` 全部模块和全部卡片样本，字典的键和 `re` 的模式不算，留着旧词的写进 `STATUS_EXEMPT` 并写原因；`RuleWritingTest` 另查核心提示词、规则、工具说明与模型可见模块字面量，防止内部黑话与硬译词回流。扩展的测试也能 `from covey.core import glossary_words` 用同一份词。
+- `tests/test_glossary.py`：名词表“不再用”一列由 `covey/core/glossary_words.py` 从 `docs/glossary.md` 直接读出（带限定语的旧词在它的 `CONTEXT` 里写怎么查；名词表新加了带限定语的旧词又没写，测试会失败）；状态词默认扫 `covey/` 全部模块和全部卡片样本，字典的键和 `re` 的模式不算，留着旧词的写进 `STATUS_EXEMPT` 并写原因；`RuleWritingTest` 另查核心提示词、规则、工具说明与模型可见模块字面量，防止内部黑话与硬译词回流。`PublicDocsTest` 查公开文档正文（去掉代码块和行内代码）不写三位以上的话题号和日期。`RepoDocWordsTest` 把范围再加上 `AGENTS.md`、`docs/` 子目录、`skills/*/SKILL.md`、`web/deploy/*/README.md` 和 `scripts/`、`web/`、`plugins/*/` 的 README：不写三位以上的话题号，不称用户为“主人”，不写 `DEFENSIVE` 里的防御性套话，也不用 `DOC_JARGON` 里和名词表不撞车的黑话；引号里点名这个词本身的、`docs/ui.md` 的拍板记录不查，要留的逐条写进 `DOC_JARGON_ALLOWED` 并写原因，用不上的豁免会让测试失败。扩展的测试也能 `from covey.core import glossary_words` 用同一份词。
 - `tests/test_copy.py`：在卡片样本上查 [UI 规范第 6、7 节](ui.md#6-按钮)：正文里让人点的按钮名（点“X”）是现在有的按钮；中文旁边用全角标点和“”，中英文、中文和数字之间留空格（窄位时长除外）；不写“成功”“请注意”、感叹号和营销词；自己的按钮 2 到 5 个汉字、不叫“确定”“好”。每条豁免都写原因，用不上的豁免会让测试失败。
 - `tests/test_look.py` 的 `RecommendedMarkTest`：选项的“推荐”标记只用 `core/look.py` 的 `RECOMMENDED_MARK` 认；`scripts/question_stats.py`、`scripts/owner_metrics.py` 各留一份同样的正则（它们只靠 python3 跑），测试核对两边一样。网页那份等网页下次改动时从 `look.json` 导出。
-- `scripts/code_taste_check.py`：基于 AST 与增量变更（含纯删除 hunk 与私有助手调用次数降至 1 次的回归）的代码品味检查（禁止静默吞错、无提示静默截断、单调用短助手、业务类测试替身钩子、`except Exception: return None`、内部提示词黑话等）；GitHub CI（`.github/workflows/ci.yml`）与 `scripts/land.py` 入队及批合入门禁均启用 `--strict`，命中即拦。
-- `scripts/reply_taste_stats.py`：统计本地真实对话记录中管家、负责人、唤醒轮与话题四类角色的黑话、硬译与排版问题，以及专项沉淀状态，用于定期复盘和前后对照（不进测试门禁，手动运行）。
+- `scripts/code_taste_check.py`：基于 AST 与增量变更（含纯删除 hunk 与私有助手调用次数降至 1 次的回归）的代码品味检查（禁止静默吞错、无提示静默截断、单调用短助手、业务类测试替身钩子、`except Exception: return None`、`except` 里只给变量赋常量、`except BaseException` 既不重抛也不记日志、只返回常量的顶层空壳函数、内部提示词黑话等；不带 `--base` 时全量扫给定路径，只跳过仓库根的前端 `web/`，`covey/app/web/` 照扫）；GitHub CI（`.github/workflows/ci.yml`）与 `scripts/land.py` 入队和批合入前的检查均启用 `--strict`，命中即拦。
+- `scripts/reply_taste_stats.py`：统计本地真实对话记录中管家、负责人、唤醒轮与话题四类角色的黑话、硬译与排版问题，以及专项沉淀状态，用于定期复盘和前后对照（不算合入前必过的检查，手动运行）。
 
 ### 提示词的预算和离线评测
 
@@ -80,10 +80,10 @@ python3 -B scripts/land.py status                  # 队列、正在跑的一批
   - 并行跑几个模块（`land.py` 的 `GATE`：`test_glossary`、`test_privacy_check`、`test_copy`，公开文档里的话题号和日期、隐私检查拦下的路径和地址、卡片文案规范）；
   - 克隆配了内部名词清单（`git config covey.privacy-denylist <清单文件>`，或环境变量 `COVEY_PRIVACY_DENYLIST`，见[隐私检查](#隐私检查)）时，用 `privacy_check.py --since origin/main` 按清单查这条分支改过的文件，测试样例或文档里写进公司名词在交卷时就打回，不再等合入后扩展的检查才红；
   - 本机有配套扩展时跑扩展冒烟（导入和 `test_extension_hooks`）；
-  - `scripts/code_taste_check.py --strict` 增量代码品味门禁。
+  - `scripts/code_taste_check.py --strict` 增量代码品味检查。
 
-  这几样有一项没过就直接打回，不再往下跑前端检查（报错里写“the web checks did not run yet”）。都过了，而且分支改动了 `web/` 下的文件，再跑前端门禁（几分钟）：`gen-look.mjs --check`、核心 `.test.mjs` 用例与 `npm run lint`；改到网页服务端 `web/server/`、前后端共用的 `web/shared/` 或 `selfhost-api.test.mjs` 本身时再加跑 `npm run test:selfhost-api`，它先构建自托管服务端再起真服务，约 3 分钟，两个分支各自都过、合在一起才坏的接口查询靠它拦下。前端检查用的 `node_modules`：worktree 自己有就用自己的；没有就用克隆共用的那份（`covey-land/web-node-modules/<package-lock.json 的 sha256>/node_modules`），临时软链进 `web/`，结束时清理。共用的那份按锁文件各装一次（`npm ci`，约 3–4 分钟，同一时刻只有一个在装，别的等它装完直接用），换了锁文件就再装一份，只留最近用过的两份（新锁文件的和上一份，还没 rebase 的分支用得上）；话题自己不用装，worktree 删了也不影响别人交卷。装不上（比如连不上 npm 源）时才去别的 worktree 里找锁文件对得上的，还找不到就直接报错并写明 `npm ci` 的报错，不静默跳过。前端检查都过了，交卷时把这次的输入（`web/` 的树号、整棵树的树号、锁文件哈希、node 版本）和跑过的项记进队列条目（`web_checks`），驱动复验时用。
-  - `drive()` 批合入前以及推 `main` 遇到文件重叠重跑时，也会对整批按同样的先后（品味检查、扩展冒烟、前端门禁、全量）重跑，失败时按分支前缀二分定位并打回带错分支。任一项没过就不入队、只打印实际失败项的复现命令，修好提交再交；以前这类问题要等整批全量红了才打回。
+  这几样有一项没过就直接打回，不再往下跑前端检查（报错里写“the web checks did not run yet”）。都过了，而且分支改动了 `web/` 下的文件，再跑前端检查（几分钟）：`gen-look.mjs --check`、核心 `.test.mjs` 用例与 `npm run lint`；改到网页服务端 `web/server/`、前后端共用的 `web/shared/` 或 `selfhost-api.test.mjs` 本身时再加跑 `npm run test:selfhost-api`，它先构建自托管服务端再起真服务，约 3 分钟，两个分支各自都过、合在一起才坏的接口查询靠它拦下。前端检查用的 `node_modules`：worktree 自己有就用自己的；没有就用克隆共用的那份（`covey-land/web-node-modules/<package-lock.json 的 sha256>/node_modules`），临时软链进 `web/`，结束时清理。共用的那份按锁文件各装一次（`npm ci`，约 3–4 分钟，同一时刻只有一个在装，别的等它装完直接用），换了锁文件就再装一份，只留最近用过的两份（新锁文件的和上一份，还没 rebase 的分支用得上）；话题自己不用装，worktree 删了也不影响别人交卷。装不上（比如连不上 npm 源）时才去别的 worktree 里找锁文件对得上的，还找不到就直接报错并写明 `npm ci` 的报错，不静默跳过。前端检查都过了，交卷时把这次的输入（`web/` 的树号、整棵树的树号、锁文件哈希、node 版本）和跑过的项记进队列条目（`web_checks`），驱动复验时用。
+  - `drive()` 批合入前以及推 `main` 遇到文件重叠重跑时，也会对整批按同样的先后（品味检查、扩展冒烟、前端检查、全量）重跑，失败时按分支前缀二分定位并打回带错分支。任一项没过就不入队、只打印实际失败项的复现命令，修好提交再交；以前这类问题要等整批全量红了才打回。
 - **队列**在这个克隆共用的 git 目录里（`git rev-parse --git-common-dir` 下的 `covey-land/`，交的提交在 `refs/land/<名字>`），同一克隆的各 worktree 都看得见；成批之前什么都不推。
 - **一批**：同一时刻只有一个驱动（`submit` 发现没有就在后台起一个，队列空了它自己退出）。它把排队的分支按交卷先后 cherry-pick 到最新的 `origin/main` 上，在自己的 worktree（`covey-land/batch`）里整批跑一次全量（地图过期时跑 `build`，地图随这一批刷新一次），失败的模块照 `test_map.py` 的规矩重跑一次。只改地图的提交不带进来，只在地图上冲突时用 `main` 的。
   - **台账**：驱动的全量固定记在 `covey-land/test-ledger.jsonl`（模块耗时 `test-map-times.json` 也在旁边），不管是哪个话题的交卷把驱动起起来的。以前驱动沿用交卷话题的台账，不同 Harness 的话题台账不同，同样的改动有时跳过全量、有时照跑。
@@ -135,7 +135,7 @@ python3 -B scripts/land.py status                  # 队列、正在跑的一批
 
 ### 不改行为的改动：副作用轨迹与补丁清单
 
-重构、搬模块、收拢重复代码时，用 `scripts/golden_trace.py` 证明行为没变。它每个模块一个子进程，逐个测试记下：Messenger 的调用（参数和返回）、`Runtime.log` 的每一行、原子写入的文件（权限和内容）、新建的文件和目录、删除、`Popen` 的 argv、临时目录删除前 `runs/`、`queued/`、`jobs/` 下的全部文件。随机数和临时目录编号按测试 ID 固定，时间、临时路径、pid 归一化。
+重构、搬模块、合并重复代码时，用 `scripts/golden_trace.py` 证明行为没变。它每个模块一个子进程，逐个测试记下：Messenger 的调用（参数和返回）、`Runtime.log` 的每一行、原子写入的文件（权限和内容）、新建的文件和目录、删除、`Popen` 的 argv、临时目录删除前 `runs/`、`queued/`、`jobs/` 下的全部文件。随机数和临时目录编号按测试 ID 固定，时间、临时路径、pid 归一化。
 
 ```bash
 G=/absolute/golden/<批次>   # 不能在仓库、$HOME 或 /tmp 里
@@ -244,7 +244,7 @@ python3 -B scripts/web_shots.py --out /absolute/shots --install                 
 ```
 
 - 每页首屏的布局位移（CLS）不超过 `MAX_SHIFT`（0.1，超过人就看得出“跳了一下”）；
-- 整页不能上下滚、不横向溢出（工作台自己管滚动）；各页自己竖着滚的滚动区（看板、话题、专项一览、对话、设置这些，`PAGE_SCROLLERS`）也不横向溢出：html、body 不滚，横向越界的是它们，手指能把整页左右拖、露出右边一大块空白（看板的代发草稿在手机上撑宽过一行；演示数据带两条比手机还宽的代发草稿，`demo_drafts`）。手机上这几个滚动区另有 `overflow-x:hidden` 兜底（`mobile.css` 第 8 节），越界照样在这里报；电脑各页标题在同一高度（[UI 规范](ui.md#13-拍板记录) U25）；
+- 整页不能上下滚、不横向溢出（工作台自己管滚动）；各页自己竖着滚的滚动区（看板、话题、专项一览、对话、设置这些，`PAGE_SCROLLERS`）也不横向溢出：html、body 不滚，横向越界的是它们，手指能把整页左右拖、露出右边一大块空白（看板的代发草稿在手机上撑宽过一行；演示数据带两条比手机还宽的代发草稿，`demo_drafts`）。手机上这几个滚动区另外设了 `overflow-x:hidden` 作保底（`mobile.css` 第 8 节），越界照样在这里报；电脑各页标题在同一高度（[UI 规范](ui.md#13-拍板记录) U25）；
 - 对话（话题页、大厅、专项页里的负责人对话）不满一屏时从顶上排：第一块离对话区上沿不超过 `MAX_FEED_GAP`（48px）；
 - 设置各页画出来的输入框、下拉、按钮和开关本体（`SETTINGS_CONTROLS`，跳过仅屏幕阅读器可见的隐藏复选框）都有宽度，也不被外面 `overflow` 是 `hidden`、`clip` 的盒子横着裁掉（`auto`、`scroll` 的能滚过去，不算）：扩展自己的一节曾把几行套在带 `container-type:inline-size` 的盒子里，放进按内容收缩宽度的一列后量成 0 宽，控件全被裁掉、那一节只剩大片空白。演示数据的「模型」页带一节扩展设置（一个文字框、三个下拉）；
 - 手机上：一级页只有「消息」`/lobby` 与「看板」`/`（`PHONE_FIRST`），共享底部两标签栏 `.m-tabbar`（且不得渲染已下线的旧 `.nb-tabs`），其余对话、列表、设置等均为无底栏二级页；带底部输入栏的对话页输入框至少 16px（iOS 对更小的字聚焦时整页放大），`viewport` 禁缩放、`html` 的 `touch-action` 只留滑动。
@@ -307,7 +307,7 @@ node web/scripts/phone-rules.test.mjs --list    # 列出现在每一处：规则
 
 ### 每日 UI 巡检
 
-`scripts/daily_ui_patrol.py` 复用上面这套自托管网页和演示数据（服务的起停是 `web_shots.py` 的 `selfhost`），另加一张长选项问题卡、给长专项补到 40 个话题，把 9 个重度场景按电脑 1440×900、手机 390×844 和 375×844、深浅色各量一遍，写成群日报读的脱敏 JSON（规则见[每日 UI 巡检](operations.md#每日-ui-巡检)）。它是每天的巡检，不是合入门禁：查到问题退出码照样是 0，起不来才是 1。改了它的场景或检查，先本地跑一次看结果和截图：
+`scripts/daily_ui_patrol.py` 复用上面这套自托管网页和演示数据（服务的起停是 `web_shots.py` 的 `selfhost`），另加一张长选项问题卡、给长专项补到 40 个话题，把 9 个重度场景按电脑 1440×900、手机 390×844 和 375×844、深浅色各量一遍，写成群日报读的脱敏 JSON（规则见[每日 UI 巡检](operations.md#每日-ui-巡检)）。它是每天的巡检，不是合入前必过的检查：查到问题退出码照样是 0，起不来才是 1。改了它的场景或检查，先本地跑一次看结果和截图：
 
 ```bash
 /absolute/venv/bin/python -B scripts/daily_ui_patrol.py --build /absolute/covey-web --out /absolute/patrol.json --shots /absolute/shots
@@ -379,7 +379,7 @@ python3 -B scripts/brand_assets.py demo --out /absolute/covey/docs/media --work 
 新旧 release 的 Bridge 和任务进程只经 `runs/<任务键>/` 和任务记录交流（AGENTS.md 规则 10，协议见[排队与任务进程](architecture.md#排队与任务进程)）。两道检查：
 
 - `test_run_dir_golden`：调用 `core/run_dir.py`，以及 `app/turns/runner_spawn.py`、`app/runner_ipc.py`、`app/turns/detached.py` 经它写的 handoff.json、runner.json、wake.json、`queued/`，固定时间和随机数，把文件名、JSON 键、权限、op 格式、消息格式和两侧的回执语义（补充、回答、点击、续接请求）和 `tests/golden/run_dir.json` 比。有意改协议时用 `GOLDEN_RUN_DIR=update python3 -B -m unittest discover -s tests -p test_run_dir_golden.py` 重新生成，看 diff，再跑跨版本检查。
-- `scripts/cross_release.py`：改公共核心（锁、记录与状态、调度、投递、服务管理）或 runs/ 协议之前，对现网 release 跑一次（AGENTS.md 合并约定第 5 条）。它用 git archive 导出旧提交，真起进程跑交接、唤醒、补充回执、请求与回复、Bridge 重启后接管、done 与 exit、SIGTERM、SIGKILL、部署与回滚；组合是新 Bridge + 旧任务进程、旧 Bridge + 新任务进程和两个同版本基线。环境清空，HOME 和状态目录在输出目录里，飞书调用全换成记录，非回环连接一律拒绝。新版本是本检出的工作区（含未提交的改动）。
+- `scripts/cross_release.py`：改公共核心（锁、记录与状态、调度、投递、服务管理）或 runs/ 协议之前，对线上在跑的 release 跑一次（AGENTS.md 合并约定第 5 条）。它用 git archive 导出旧提交，真起进程跑交接、唤醒、补充回执、请求与回复、Bridge 重启后接管、done 与 exit、SIGTERM、SIGKILL、部署与回滚；组合是新 Bridge + 旧任务进程、旧 Bridge + 新任务进程和两个同版本基线。环境清空，HOME 和状态目录在输出目录里，飞书调用全换成记录，非回环连接一律拒绝。新版本是本检出的工作区（含未提交的改动）。
 
 ```bash
 python3 -B scripts/cross_release.py run --old <现网 release 的提交> --out /absolute/runs/cross-<提交> --jobs 6

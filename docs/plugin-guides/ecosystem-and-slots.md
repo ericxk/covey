@@ -59,11 +59,11 @@
 
 ## 沙箱面板槽
 
-- **对应槽位**：`contributes.panels`，模板 `panel`（默认 `runtime: null` 纯静态零外联，按需可叠加 `plugin_rpc` 子进程或按需 `mcp_servers`）。
-- **适用场景**：为普通话题在网页右侧栏提供贯穿整段对话的领域工作面（例如改动审阅画布、实验曲线看板），承载只读结构化视图、实时工具事件刷新，以及经你确认后发回当前话题的勾选汇总。
+- **对应槽位**：`contributes.panels`，模板 `panel`（默认 `runtime: null` 纯静态、不连外网，按需可叠加 `plugin_rpc` 子进程或按需 `mcp_servers`）。
+- **适用场景**：为普通话题在网页右侧栏提供贯穿整段对话的领域工作面（例如改动审阅画布、实验曲线看板），负责只读结构化视图、实时工具事件刷新，以及经你确认后发回当前话题的勾选汇总。
 - **工程要点**：
   - **包内静态文件与体积红线**：入口 `entry` 与资源目录 `assets_dir` 必须位于 `panels/` 下且不含路径穿越或隐藏段；单插件最多 4 个面板、每面板最多 32 个文件、单文件 ≤ 512 KiB、单面板装配后 ≤ 512 KiB、全插件面板静态资源 ≤ 2 MiB；允许后缀限于 `.html`、`.js`、`.css`、`.svg`、`.png`、`.jpg`、`.jpeg`、`.webp`、`.woff2`、`.json`。
-  - **零同源与静态机检（`V12`）**：清单禁止 `html`、`iframe_url`、`url`、`external_url`、`order`、`pinned`、`sandbox`、`csp`、`same_origin`；运行期逐级以 `O_NOFOLLOW` 安全读包、做相对 CSS/JS/小图片受控内联与 `</script>`/`</style>` 闭合转义，输出 `{sha256, html}`；`V12` 静态拦截一切外链 URL、`<iframe`/`<meta http-equiv`、内联事件属性及 `location`、`window.open`、`fetch`、`eval`、`document.cookie`、`window.top` 等 API。
+  - **不开同源权限、静态机检（`V12`）**：清单禁止 `html`、`iframe_url`、`url`、`external_url`、`order`、`pinned`、`sandbox`、`csp`、`same_origin`；运行期逐级以 `O_NOFOLLOW` 安全读包、做相对 CSS/JS/小图片受控内联与 `</script>`/`</style>` 闭合转义，输出 `{sha256, html}`；`V12` 静态拦截一切外链 URL、`<iframe`/`<meta http-equiv`、内联事件属性及 `location`、`window.open`、`fetch`、`eval`、`document.cookie`、`window.top` 等 API。
   - **权限、深链与确认补充（`V13`）**：四项原子权限（`panel_open`、`panel_topic_read`、`panel_confirm_steer`、`topic_backend_steer`）均默认 `false` 并纳入 `permissions_digest()` 与 `diff_permissions()`（存量插件摘要不变）；网页深链固定为 `?panel=<pluginId>:<panelId>`，页面发起的确认补充由网页宿主弹窗预览并由本人点击后走 `kind="say"` + `panel_origin` 发给当前话题；关联面板的 MCP 服务默认 `mount_mode: "on_demand"`，可通过 `tools[]` 的 `visibility` 与 `side_effect` 声明面板只读工具白名单。
   - **按需索引与运行时存储**：已启用面板通过 `core/plugin_store.py` 的 `rebuild_active_panels` 原子生成 `active-panels/INDEX.md`，话题绑定表（`topic-bindings.json`）、后台补充账本（`topic-steers.json`）和面板事件套接字（`panel-events.sock`）统一落在 `<state_dir>/plugins/` 下。
 

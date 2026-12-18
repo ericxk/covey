@@ -34,7 +34,7 @@
 | `code_taste_check.py` | 增量代码品味静态检查（支持 `--base`、`--staged`、`--strict` 与指定路径），被 `land.py` 与 `test_structure` 复用 |
 | `move_modules.py` | 搬移 `covey/app/` 下模块到子包并同步改写引用；`check` 检查旧路径残留 |
 | `pack_plugin.py` | 将 Covey v1 插件目录打包为可复现 `.tar.gz`（排除根 `tests/` 与 `market-meta.json`）、生成并回环校验 `covey-plugins.json` 静态市场索引（[插件开发](../docs/plugins.md)） |
-| `plugin_schema_doc.py` | 从核心源码常量与 RPC 方法表自动生成 `docs/plugin-protocol.md` 协议参考区；`--check` 校验零漂移（[协议速查](../docs/plugin-protocol.md)） |
+| `plugin_schema_doc.py` | 从核心源码常量与 RPC 方法表自动生成 `docs/plugin-protocol.md` 协议参考区；`--check` 校验协议参考区和代码一致（[协议速查](../docs/plugin-protocol.md)） |
 | `prompt_eval.py` | 提示词和它周围代码检查的离线对比评测：27 例（`tests/golden/prompt_eval.jsonl`）不调模型跑这一版，`--base <提交>` 并排跑另一版，看修好了什么、有没有退化（[测试与验收](../docs/testing.md#提示词的预算和离线评测)） |
 | `prompt_ablation.py` | 常驻规则精简对照测评：`--dry-run` 核对可精简候选项在当前源码唯一命中、算 UTF-8 字节差额与 `tests/test_prompt_budget.py` 可下调上限；`--live` 按指定 Harness 和模型跑“保留 vs 摘除”两轮只读抽测并确定性评分（[测试与验收](../docs/testing.md#提示词的预算和离线评测)） |
 | `privacy_check.py` | 隐私检查：扫要公开的文件里的个人、公司信息，有命中就退出码 1 |

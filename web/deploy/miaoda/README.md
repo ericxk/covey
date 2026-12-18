@@ -98,7 +98,7 @@ python3 web/deploy/miaoda/deploy.py --covey-state /absolute/path/to/covey-state 
 - **没权限或登录过期**：运行上面的 `lark-cli auth login --domain apps`，再重跑。
 - **登录的不是用户**：妙搭应用属于登录的人，要用 Covey 用户的账号登录。
 - **发布在等审批**（退出码 3）：你们企业的妙搭发布要审批。按提示找审批负责人，通过后重跑。重跑时上次那次发布还在发，就接着等它，不另发一次。
-- **同一台机器上两个部署撞上**（自动上线和话题里手动发用的是同一个 `--out-dir`）：后来的那个等前一个做完（`<out-dir>/miaoda-deploy.lock`，最多 `--release-wait` 秒）再读进度接着做，两边不会互相盖掉进度文件、也不会在同一个应用仓库工作区里同时提交；进度文件每次写都用不同名字的临时文件再改名。
+- **同一台机器上两个部署同时跑**（自动上线和话题里手动发用的是同一个 `--out-dir`）：后来的那个等前一个做完（`<out-dir>/miaoda-deploy.lock`，最多 `--release-wait` 秒）再读进度接着做，两边不会互相盖掉进度文件、也不会在同一个应用仓库工作区里同时提交；进度文件每次写都用不同名字的临时文件再改名。
 - **查发布进度**：每 3 秒查一次（`--poll-seconds` 可改）；lark-cli 报查得太勤（频控）时退避着再查，间隔翻倍、最多 30 秒，不算发布失败。
 - **发布在等审批时**：进度文件里上一版的线上地址（`release.online_url`）留着，网页照旧开在那里；审批通过、重跑发完时 `+release-get` 没回地址也沿用它。
 - **安装器让 Bridge 等迁移**：`--after-migrations <文件>` 让脚本在数据库建表和迁移做完（或不用做）时建这个文件，`progress` 同时写一步 `schema`；安装器把它当作 Bridge 重启前要等的信号（`deploy_bridge.sh --restart-gate`）。迁移失败时不建。
@@ -117,7 +117,7 @@ python3 web/deploy/miaoda/deploy.py --covey-state /absolute/path/to/covey-state 
 
 平台的 `+db-execute` 只在第一句是 `BEGIN` 时才把整段当一个事务，所以脚本执行前会去掉整行注释，并检查首句是 `BEGIN`、末句是 `COMMIT`。
 
-## 已有部署升级到 v44（T876 起）
+## 已有部署升级到 v44
 
 新网页把图片和附件的字节放进应用的文件存储，库里只存路径；旧库没有路径列时自动照旧存库里，所以先发网页、后加列都不会坏。要让新的图片和附件进文件存储、快照增量用上索引，在 dev 执行一次迁移再发布到 online：
 
@@ -133,13 +133,13 @@ lark-cli apps +db-env-migrate --app-id <应用> --yes
 
 ## 已有部署升级到 v76
 
-v76 给 `projects`、`topics`、`turns`、`questions`、`collabs` 补了单调版本列 `ver`，给 `turns` 补了 `idx_turns_ended_at` 索引，并新增删除墓碑表 `sync_tombstones`（带 `service_role` 与 `authenticated` 主人只读策略）。
+v76 给 `projects`、`topics`、`turns`、`questions`、`collabs` 补了单调版本列 `ver`，给 `turns` 补了 `idx_turns_ended_at` 索引，并新增删除墓碑表 `sync_tombstones`（带 `service_role` 与 `authenticated` 角色下只许用户本人读的策略）。
 
-- **自动迁移（推荐）**：直接重跑 `deploy.py --yes` 时，脚本会对照 `miaoda-deploy.json` 的 `migrations_applied`，按文件名顺序在 dev 执行尚未跑过的 `migrations/*.sql`（自动把 `<OWNER_UID>` 替换为当前主人的妙搭用户 ID），再经 `+db-env-diff` / `+db-env-migrate` 发布到 online，并保持既有 `web-key.txt` 与 `web.json` 参数不变。需要按最新 `schema.sql` 完整重套策略时，加 `--reapply-schema --yes`。
+- **自动迁移（推荐）**：直接重跑 `deploy.py --yes` 时，脚本会对照 `miaoda-deploy.json` 的 `migrations_applied`，按文件名顺序在 dev 执行尚未跑过的 `migrations/*.sql`（自动把 `<OWNER_UID>` 替换为当前用户的妙搭用户 ID），再经 `+db-env-diff` / `+db-env-migrate` 发布到 online，并保持既有 `web-key.txt` 与 `web.json` 参数不变。需要按最新 `schema.sql` 完整重套策略时，加 `--reapply-schema --yes`。
 - **手工迁移**：如需单独在 dev 执行并检查变更后再发布到 online：
 
 ```bash
-sed "s/<OWNER_UID>/<主人的妙搭用户ID>/g" web/deploy/miaoda/migrations/20261206-sync-ver-tombstones-ended-at.sql \
+sed "s/<OWNER_UID>/<用户的妙搭用户ID>/g" web/deploy/miaoda/migrations/20261206-sync-ver-tombstones-ended-at.sql \
   | lark-cli apps +db-execute --app-id <应用> --environment dev --sql - --yes
 lark-cli apps +db-env-diff --app-id <应用>      # 核对只含 ver 列、idx_turns_ended_at 与 sync_tombstones
 lark-cli apps +db-env-migrate --app-id <应用> --yes
