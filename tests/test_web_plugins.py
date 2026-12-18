@@ -1571,5 +1571,181 @@ class CardLayoutV96Test(unittest.TestCase):
         })
 
 
+class BoundedDirScanAndSingleflightTest(unittest.TestCase):
+    """Verify bounded directory scanning breaks NFS READDIR wrap-around loops and coalesces concurrent hints."""
+
+    @staticmethod
+    def _fake_entry(path: Path, ino: int, *, is_dir: bool = False, size: int = 128) -> object:
+        st = os.stat_result((0o040755 if is_dir else 0o100644, ino, 1, 1, 0, 0, size, 0, 0, 0))
+
+        class _Entry:
+            def __init__(self) -> None:
+                self.name = path.name
+                self.path = str(path)
+
+            def inode(self) -> int:
+                return ino
+
+            def is_symlink(self) -> bool:
+                return False
+
+            def is_file(self, follow_symlinks: bool = True) -> bool:
+                return not is_dir
+
+            def is_dir(self, follow_symlinks: bool = True) -> bool:
+                return is_dir
+
+            def stat(self, follow_symlinks: bool = True) -> os.stat_result:
+                return st
+
+        return _Entry()
+
+    @staticmethod
+    def _looping_scandir(entries: list[object]) -> object:
+        class _LoopCtx:
+            def __enter__(self):
+                def _gen():
+                    while True:
+                        yield from entries
+
+                return _gen()
+
+            def __exit__(self, *args):
+                return False
+
+        return _LoopCtx()
+
+    def test_scan_dir_bounded_stops_on_duplicate_entry_loop(self) -> None:
+        root = Path("/fake/avatars")
+        items = [self._fake_entry(root / f"a{i}.png", 1000 + i) for i in range(5)]
+        with mock.patch("covey.app.web.web_plugins.os.scandir", return_value=self._looping_scandir(items)):
+            got, truncated, looped = web_plugins._scan_dir_bounded(root, limit=100)
+        self.assertEqual([e.name for e in got], [f"a{i}.png" for i in range(5)])
+        self.assertTrue(truncated)
+        self.assertTrue(looped)
+
+    def test_scan_dir_bounded_enforces_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for i in range(6):
+                (root / f"f{i}.txt").write_text("x", encoding="utf-8")
+            got_cap, truncated_cap, looped_cap = web_plugins._scan_dir_bounded(root, limit=4)
+            got_all, truncated_all, looped_all = web_plugins._scan_dir_bounded(root, limit=6)
+        self.assertEqual(len(got_cap), 4)
+        self.assertTrue(truncated_cap)
+        self.assertFalse(looped_cap)
+        self.assertEqual(len(got_all), 6)
+        self.assertFalse(truncated_all)
+        self.assertFalse(looped_all)
+
+    def test_data_dir_hint_and_dir_sig_survive_looping_subdir(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td) / "feishu-personal"
+            avatars = data_dir / "avatars"
+            avatars.mkdir(parents=True)
+            cfg = Path(td) / "feishu-personal.json"
+            cfg.write_text("{}", encoding="utf-8")
+
+            top_entry = self._fake_entry(avatars, 9000, is_dir=True, size=0)
+            loop_files = [self._fake_entry(avatars / f"p{i}.png", 9100 + i, size=1024) for i in range(4)]
+
+            def fake_scandir(target):
+                if Path(target) == avatars:
+                    return self._looping_scandir(loop_files)
+                class _Once:
+                    def __enter__(self):
+                        return iter([top_entry])
+                    def __exit__(self, *args):
+                        return False
+                return _Once()
+
+            with mock.patch("covey.app.web.web_plugins.os.scandir", side_effect=fake_scandir):
+                has_data, label = web_plugins._data_dir_hint(data_dir, cfg)
+            self.assertTrue(has_data)
+            self.assertTrue(label.startswith("至少 "))
+
+            # _dir_sig must also terminate cleanly on a looping folder.
+            real_files = []
+            for i in range(3):
+                p = avatars / f"item-{i}.json"
+                p.write_text("ok", encoding="utf-8")
+                real_files.append(self._fake_entry(p, p.stat().st_ino, size=2))
+            with mock.patch("covey.app.web.web_plugins.os.scandir", return_value=self._looping_scandir(real_files)):
+                sig = web_plugins._dir_sig(avatars, ".json")
+            self.assertEqual([row[0] for row in sig], ["item-0.json", "item-1.json", "item-2.json"])
+
+    def test_cached_data_dir_hint_singleflight_coalesces_and_bounds_waiters(self) -> None:
+        stub = object.__new__(web_plugins.WebPlugins)
+        stub._lock = threading.RLock()
+        stub._data_hint_cache = {}
+        stub._data_hint_inflight = {}
+
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td) / "data"
+            data_dir.mkdir()
+            cfg = Path(td) / "cfg.json"
+            cfg.write_text("{}", encoding="utf-8")
+
+            entered = threading.Event()
+            release = threading.Event()
+            calls = 0
+
+            def slow_hint(_d: Path, _c: Path) -> tuple[bool, str]:
+                nonlocal calls
+                calls += 1
+                entered.set()
+                release.wait(timeout=5.0)
+                return True, "约 4.0 KiB"
+
+            results: list[tuple[bool, str]] = []
+            with mock.patch("covey.app.web.web_plugins._data_dir_hint", side_effect=slow_hint):
+                t_leader = threading.Thread(
+                    target=lambda: results.append(stub._cached_data_dir_hint("p1", data_dir, cfg))
+                )
+                t_leader.start()
+                self.assertTrue(entered.wait(timeout=2.0))
+                waiters = [
+                    threading.Thread(
+                        target=lambda: results.append(stub._cached_data_dir_hint("p1", data_dir, cfg))
+                    )
+                    for _ in range(8)
+                ]
+                for w in waiters:
+                    w.start()
+                time.sleep(0.05)
+                release.set()
+                t_leader.join(timeout=2.0)
+                for w in waiters:
+                    w.join(timeout=2.0)
+            self.assertEqual(calls, 1)
+            self.assertEqual(results, [(True, "约 4.0 KiB")] * 9)
+
+            # When a leader blocks past the wait timeout, waiters return stale/fallback without starting new scans.
+            stub._data_hint_cache["p2"] = (("old",), ("old",), (True, "约 1.0 KiB"))
+            entered2 = threading.Event()
+            release2 = threading.Event()
+            calls2 = 0
+
+            def stalled_hint(_d: Path, _c: Path) -> tuple[bool, str]:
+                nonlocal calls2
+                calls2 += 1
+                entered2.set()
+                release2.wait(timeout=5.0)
+                return True, "约 9.0 KiB"
+
+            with (
+                mock.patch("covey.app.web.web_plugins._data_dir_hint", side_effect=stalled_hint),
+                mock.patch("covey.app.web.web_plugins._DATA_HINT_WAIT_SECONDS", 0.05),
+            ):
+                t_leader2 = threading.Thread(target=lambda: stub._cached_data_dir_hint("p2", data_dir, cfg))
+                t_leader2.start()
+                self.assertTrue(entered2.wait(timeout=2.0))
+                waiter_res = stub._cached_data_dir_hint("p2", data_dir, cfg)
+                self.assertEqual(waiter_res, (True, "约 1.0 KiB"))
+                self.assertEqual(calls2, 1)
+                release2.set()
+                t_leader2.join(timeout=2.0)
+
+
 if __name__ == "__main__":
     unittest.main()

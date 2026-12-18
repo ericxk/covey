@@ -1510,18 +1510,50 @@ def _stat_sig(path: Path) -> tuple[int, int, int] | None:
     return (st.st_mtime_ns, st.st_size, st.st_ino)
 
 
+_DATA_DIR_HINT_LIMIT = 100
+_DATA_HINT_WAIT_SECONDS = 2.0
+_DIR_SIG_LIMIT = 4096
+_UPLOAD_SWEEP_LIMIT = 2048
+
+
+def _scan_dir_bounded(folder: Path, limit: int) -> tuple[list[os.DirEntry[str]], bool, bool]:
+    """Stream up to ``limit`` entries from ``folder``, stopping early on NFS READDIR wrap-around loops."""
+    entries: list[os.DirEntry[str]] = []
+    seen: set[tuple[int, str]] = set()
+    truncated = False
+    looped = False
+    with os.scandir(folder) as it:
+        for entry in it:
+            try:
+                ino = entry.inode()
+            except OSError:
+                ino = 0
+            key = (ino, entry.name)
+            if key in seen:
+                truncated = True
+                looped = True
+                break
+            seen.add(key)
+            if len(entries) >= limit:
+                truncated = True
+                break
+            entries.append(entry)
+    return entries, truncated, looped
+
+
 def _dir_sig(folder: Path, suffix: str) -> tuple[tuple[str, int, int, int], ...]:
     try:
-        entries = sorted(folder.iterdir(), key=lambda p: p.name)
+        entries, _, _ = _scan_dir_bounded(folder, limit=_DIR_SIG_LIMIT)
     except OSError:
         return ()
+    entries.sort(key=lambda entry: entry.name)
     out: list[tuple[str, int, int, int]] = []
-    for child in entries:
-        if suffix and not child.name.endswith(suffix):
+    for entry in entries:
+        if suffix and not entry.name.endswith(suffix):
             continue
-        sig = _stat_sig(child)
+        sig = _stat_sig(Path(entry.path))
         if sig is not None:
-            out.append((child.name, sig[0], sig[1], sig[2]))
+            out.append((entry.name, sig[0], sig[1], sig[2]))
     return tuple(out)
 
 
@@ -1826,39 +1858,45 @@ def _data_dir_hint(data_dir: Path, config_file: Path) -> tuple[bool, str]:
     if not data_dir.is_dir():
         return has_data, _human_size(total_bytes) if has_data else ""
     scanned = 0
-    truncated = False
     try:
-        top = sorted(data_dir.iterdir(), key=lambda p: p.name)
+        top, truncated, _ = _scan_dir_bounded(data_dir, limit=_DATA_DIR_HINT_LIMIT)
     except OSError:
         return has_data, _human_size(total_bytes) if has_data else ""
     if top:
         has_data = True
     for child in top:
-        if scanned >= 100:
+        if scanned >= _DATA_DIR_HINT_LIMIT:
             truncated = True
             break
         scanned += 1
-        if child.is_symlink():
+        try:
+            if child.is_symlink():
+                continue
+            is_file = child.is_file(follow_symlinks=False)
+            is_dir = False if is_file else child.is_dir(follow_symlinks=False)
+        except OSError:
             continue
-        if child.is_file():
-            sig = _stat_sig(child)
-            if sig is not None:
-                total_bytes += sig[1]
-        elif child.is_dir():
+        if is_file:
             try:
-                sub_items = sorted(child.iterdir(), key=lambda p: p.name)
+                total_bytes += child.stat(follow_symlinks=False).st_size
             except OSError:
                 continue
+        elif is_dir:
+            remaining = max(0, _DATA_DIR_HINT_LIMIT - scanned)
+            try:
+                sub_items, sub_truncated, _ = _scan_dir_bounded(Path(child.path), limit=remaining)
+            except OSError:
+                continue
+            if sub_truncated:
+                truncated = True
             for sub in sub_items:
-                if scanned >= 100:
-                    truncated = True
-                    break
                 scanned += 1
-                if sub.is_symlink():
+                try:
+                    if sub.is_symlink() or not sub.is_file(follow_symlinks=False):
+                        continue
+                    total_bytes += sub.stat(follow_symlinks=False).st_size
+                except OSError:
                     continue
-                sig = _stat_sig(sub)
-                if sig is not None and sub.is_file():
-                    total_bytes += sig[1]
     if not has_data:
         return False, ""
     label = _human_size(total_bytes)
@@ -3055,6 +3093,7 @@ class WebPlugins:
         self._ops_cache: tuple[str, Any, list[dict[str, Any]]] | None = None
         self._updates_cache: tuple[Any, dict[str, dict[str, Any]]] | None = None
         self._data_hint_cache: dict[str, tuple[Any, Any, tuple[bool, str]]] = {}
+        self._data_hint_inflight: dict[str, threading.Event] = {}
         self._panel_mcp_pool = _PanelMcpPool(idle_seconds=PANEL_MCP_IDLE_SECONDS)
 
     def wait_workers(self, timeout: float = 5.0) -> None:
@@ -3372,14 +3411,38 @@ class WebPlugins:
     def _cached_data_dir_hint(self, pid: str, data_dir: Path, config_file: Path) -> tuple[bool, str]:
         cfg_sig = _stat_sig(config_file)
         dir_sig = _stat_sig(data_dir)
+        stale_hint: tuple[bool, str] | None = None
         with self._lock:
             cached = self._data_hint_cache.get(pid)
             if cached is not None and cached[0] == cfg_sig and cached[1] == dir_sig:
                 return cached[2]
-        hint = _data_dir_hint(data_dir, config_file)
-        with self._lock:
-            self._data_hint_cache[pid] = (cfg_sig, dir_sig, hint)
-        return hint
+            if cached is not None:
+                stale_hint = cached[2]
+            wait_ev = self._data_hint_inflight.get(pid)
+            if wait_ev is None:
+                wait_ev = threading.Event()
+                self._data_hint_inflight[pid] = wait_ev
+                leader = True
+            else:
+                leader = False
+        if not leader:
+            # Coalesce concurrent refreshes so slow or stalled network storage never fans out stuck threads/FDs.
+            wait_ev.wait(timeout=_DATA_HINT_WAIT_SECONDS)
+            with self._lock:
+                cached = self._data_hint_cache.get(pid)
+                if cached is not None:
+                    return cached[2]
+            return stale_hint if stale_hint is not None else (config_file.is_file(), "")
+        try:
+            hint = _data_dir_hint(data_dir, config_file)
+            with self._lock:
+                self._data_hint_cache[pid] = (cfg_sig, dir_sig, hint)
+            return hint
+        finally:
+            with self._lock:
+                if self._data_hint_inflight.get(pid) is wait_ev:
+                    self._data_hint_inflight.pop(pid, None)
+            wait_ev.set()
 
     def stamps(self, now: float | None = None) -> tuple[Any, ...]:
         """Lightweight stat + live runtime signature so unchanged passes skip rebuilding snapshots."""
@@ -5614,16 +5677,21 @@ class WebPlugins:
             return
         cutoff = time.time() - OUTBOUND_UPLOAD_TTL_SECONDS
         try:
-            entries = list(upload_root.iterdir())
+            entries, truncated, looped = _scan_dir_bounded(upload_root, limit=_UPLOAD_SWEEP_LIMIT)
         except OSError as exc:
             self.runtime.log(f"plugin outbound-uploads scan failed: {exc}")
             return
-        for child in entries:
+        if looped:
+            self.runtime.log(f"plugin outbound-uploads scan stopped on duplicate entry: {upload_root}")
+        elif truncated:
+            self.runtime.log(f"plugin outbound-uploads scan capped at {_UPLOAD_SWEEP_LIMIT} entries: {upload_root}")
+        for entry in entries:
+            child = Path(entry.path)
             try:
-                if child.is_dir() and child.stat().st_mtime < cutoff:
+                if entry.is_dir(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_mtime < cutoff:
                     shutil.rmtree(child, ignore_errors=True)
             except OSError as exc:
-                self.runtime.log(f"plugin outbound-uploads sweep failed for {child.name}: {exc}")
+                self.runtime.log(f"plugin outbound-uploads sweep failed for {entry.name}: {exc}")
 
     def _act_im_write(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
         mgr = self.manager()
