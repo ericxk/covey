@@ -739,17 +739,12 @@ class TurnTest(TracksCase):
         ctx = context_for_job(self.claude.submission.event_context(self.claude.harness.context,
                                                                     {"chat_id": CHAT, "message_id": "om_2"}), job)
         forked = {"fork_session": self.SESSION, "fork_at": "K1"}
-        for options, fresh in ((forked, False), (None, True)):
+        for options in (forked, None):
             with mock.patch.object(runtime_tracks, "fork_options", return_value=options):
                 prompt, rules, system, _ = self.claude.runs._prompt(_Live(ctx), job, None)
             self.assertTrue(system)  # The rules at the system level (app/memory/rules_sent.py): never in front of the message.
             self.assertNotIn(rules, prompt)
             self.assertIn("同时在做的几件事之一" if options else "最近的对话：", prompt)
-        with mock.patch("covey.app.memory.rules_sent.enabled", return_value=False):
-            for options, fresh in ((forked, False), (None, True)):
-                with mock.patch.object(runtime_tracks, "fork_options", return_value=options):
-                    prompt, rules, system, _ = self.claude.runs._prompt(_Live(ctx), job, None)
-                self.assertEqual(rules in prompt, fresh, options)
 
     def test_a_track_on_its_own_session_resumes_it_and_forks_nothing(self):
         self.root_session()

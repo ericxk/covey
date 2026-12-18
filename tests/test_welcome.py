@@ -323,14 +323,6 @@ class SendTest(WelcomeCase):
         self.assertEqual(self.welcome.threads(), ())
         self.app.messenger.create_card.assert_not_called()
 
-    def test_off_writes_and_sends_nothing(self):
-        with mock.patch.object(feature, "enabled", return_value=False):
-            self.welcome.settle(self.ctx)
-            self.assertFalse(welcome.path(self.state).exists())
-            self.assertEqual(self.welcome.threads(), ())
-        self.welcome.settle(self.ctx)  # Turned on later: decided then, by what the state directory holds.
-        self.assertEqual(self.record()["state"], welcome.PENDING)
-
     def test_the_thread_tries_the_open_id_then_the_chat_his_first_message_names(self):
         self.welcome.settle(self.ctx)
         waits = []

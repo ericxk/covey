@@ -271,7 +271,7 @@
 | 文件 | 管什么 |
 | --- | --- |
 | `app/steer/quick_ask.py` | 忙时快问: the owner asks how a topic stands in its thread while it runs a long turn, and a read-only look answers … |
-| `app/steer/source_watch.py` | The owner recalled or edited a message the Bridge acts on |
+| `app/steer/source_watch.py` | The owner recalled or edited a message the Bridge acts on: its task stops, or takes the new words |
 | `app/steer/steer_forms.py` | The 补充 forms of a task: a 补充 click, the form (steer_form_card), a submitted form (submit_steer_form |
 | `app/steer/steer_interrupt.py` | A supplement the model has not read yet: how long it has waited, and stopping the command that holds it back |
 | `app/steer/steer_receipts_flow.py` | What became of a supplement, on its receipt card |

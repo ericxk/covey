@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from covey.core import agent_command, collab, projects as project_records, revisit_checks as checks, topic_first, turn_source
+from covey.core import agent_command, collab, projects as project_records, topic_first, turn_source
 from covey.core.butler import is_butler_topic
 from covey.core.memory_words import owner_chat
 from covey.core.topics import load_topic, retired_topic
@@ -98,8 +98,6 @@ def local_topic_refusal(state_dir, topic_id, chat_id) -> str:
 def checks_allowed(state_dir, topic_id, chat_id) -> str:
     """'' when a revisit of the topic may have a check (core/revisit_checks.py, on by default): a topic of the owner's
     private chat whose topic.json says it works on this machine; else why not, in words told to the topic. Never raises."""
-    if not checks.enabled():
-        return "条件回看没开"
     return local_topic_refusal(state_dir, topic_id, chat_id)
 
 

@@ -34,9 +34,6 @@ from covey.core.state import keyed_json_path, read_each, read_json, write_json
 # A queued message's delivery id: this prefix and its message id (app/steer/steering.py steer_queued_job; app/butler/relay_targets.py
 # and app/steer/source_watch.py read it back by the message).
 QUEUED_STEER = "queued-steer-"
-def topic_steer() -> bool:
-    """话题运行中收到的新消息默认作为补充送进当前任务。"""
-    return True
 
 
 def delivery_token(topic_id, mid):

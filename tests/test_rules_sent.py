@@ -151,8 +151,7 @@ class DecideTest(Case):
                             options={"fork_session": SID})
         self.assertEqual(self.decide(sid=None, ctx=fork), (SYSTEM, "", True))
 
-    def test_the_switch(self):
-        self.assertTrue(rules_sent.enabled({}))
+    def test_an_override_is_told_again_after_eight_turns(self):
         self.assertEqual(rules_sent.N_FULL, 8)
 
 
@@ -408,17 +407,14 @@ class RunsTest(Case):
         self.assertEqual(job.rules_plan.mode, OVERRIDE)
         self.assertIn("新加了一条", request.prompt)
 
-    def test_with_the_switch_off_or_on_a_harness_without_a_channel_the_rules_are_in_the_message(self):
+    def test_on_a_harness_without_a_channel_the_rules_are_in_the_message(self):
         app, backend = self.app()
-        with mock.patch.object(rules_sent, "enabled", return_value=False):
-            job, request = self.turn(app, backend, 1, None)
+        backend.declare()
+        job, request = self.turn(app, backend, 1, None)
         self.assertEqual(request.instructions, "")
         self.assertTrue(request.prompt.startswith("你是 Claude Code，通过飞书回复用户。"))
-        self.assertIsNone(job.rules_plan)
-        backend.declare()
-        job, request = self.turn(app, backend, 2, None)
-        self.assertEqual(request.instructions, "")
         self.assertIn(CHECKPOINT_RULES, request.prompt)
+        self.assertIsNone(job.rules_plan)
 
     def test_what_changes_as_other_topics_go_on_is_in_a_new_sessions_message_not_the_system_level(self):
         app, backend = self.app()
@@ -445,10 +441,6 @@ class RunsTest(Case):
                 self.assertIn(rule, request.instructions)
                 self.assertNotIn(rule, request.prompt)
             self.assertIn(GIST_NONE, request.prompt)  # The topic's own gist stays in the message.
-            with mock.patch.object(rules_sent, "enabled", return_value=False):
-                job, request = self.turn(app, backend, 2, None)
-            self.assertIn(TOPIC_GIST_RULE, request.prompt)  # Off: in each turn's message, as before.
-            self.assertIn(revisits.REVISIT_RULE, request.prompt)
 
     def test_a_backend_whose_notes_fail_gives_none(self):
         app, _ = self.app()

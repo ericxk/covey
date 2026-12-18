@@ -20,12 +20,14 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as _dt
+import logging
 import time
 
 from covey.app.harnesses import declared
 from covey.core import gates, providers, quota, quota_sources, scheduler_failover
 from covey.core.limit_reset import remaining_words
 
+LOG = logging.getLogger(__name__)
 CODES = ("rate_limited", "server_fault", "quota_exhausted")
 FALLBACK = "claude"  # The Harness ``own_login`` asks of when a caller names none (an older caller's: Claude Code's).
 RECHECK = 30  # Seconds: a snapshot older than this is read again before it decides.
@@ -73,8 +75,8 @@ def refine(harness, ctx, result, now=None):
     if not getattr(ctx, "device", "") and own_login(ctx, harness):
         try:
             found = snapshot(ctx, now)
-        except Exception:  # Only words on a card: the turn's result stands.
-            found = None
+        except Exception as exc:  # Only words on a card: the turn's result stands.
+            LOG.warning("quota snapshot for the failure words not read: %s: %s", type(exc).__name__, exc)
     limit = dict(result.limit or {})
     pool_info = None
     if found is not None:

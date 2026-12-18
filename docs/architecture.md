@@ -568,8 +568,8 @@ read、refused、withdrawn：终态
 - `deliver_steer` 写 `submitting` 再发：`SteerNotReady` → `held`，`SteerRefused` → `refused`（什么都没发出），其他异常 → `uncertain`（可能已送达，从不自动重发），成功 → `sent`。
 - `held` 由持有任务控制权的进程保存，到 `running` 才发；经任务进程时 Bridge 限时等 ack，超时 `uncertain`。
 - 排队卡上的补充发给排队时绑定的目标任务。声明 `steer_reads` 的后端（Claude、Codex、Antigravity）一轮结束时仍是 `sent` 的补充记 `target_ended`，回执写模型没有读到。
-- 话题里任务在跑时发来的消息（`COVEY_TOPIC_STEER`，默认开，`core/deliveries.py` 的 `topic_steer`）：
-  - `BridgeApp.handle_event` 照常写历史、`enqueue_chat_job(steer=True)`；`reserve_submission` 在 `LOCK` 内绑定目标（`steer_target_job_id`，前面最近的那个），`steers_on_arrival` 判断要不要马上送：开关开着、后端声明 `steering`、不是管家一家（`Traits.lists_supplements`，管家走自己的 `Butler.supplement`）、目标已开始（在等回答、正在收尾或已经结束的也试，好在卡上说原因）。
+- 话题里任务在跑时发来的消息（默认直接送进在跑的任务）：
+  - `BridgeApp.handle_event` 照常写历史、`enqueue_chat_job(steer=True)`；`reserve_submission` 在 `LOCK` 内绑定目标（`steer_target_job_id`，前面最近的那个），`steers_on_arrival` 判断要不要马上送：后端声明 `steering`、不是管家一家（`Traits.lists_supplements`，管家走自己的 `Butler.supplement`）、目标已开始（在等回答、正在收尾或已经结束的也试，好在卡上说原因）。
   - 要送的这条不发排队卡（`publish_submission` 对 `steering` 不建卡，记 `card_missing`），出了 `topic_lock` 后 `Steering.steer_on_arrival` 走和点击一样的 `steer_queued_job`（`auto=True`）：同一个 `queued-steer-<消息 id>` 送达记录，回执 `receipt` 带 `auto`（`on_arrival`），`requeue` 带发送人。
   - 没发出（`SteerRefused`、目标在等回答或已结束）这条照旧排队，这时才发排队卡（`Steering._card_for_unsent`，卡上一行原因、状态行 `queued_line`），在做的那张任务卡的“最新补充”行写“没送到”（`note_unsent_request`）；可能已送达的照规则 6 不单独执行。
   - 消息处理是一条线程按收到的顺序做的，连着发的几条各自送、按顺序。

@@ -9,12 +9,12 @@ from types import SimpleNamespace
 
 from covey.cards.steer_receipts import CHECK_KIND, INTERRUPT_KIND, REQUEUE_KIND, WITHDRAW_KIND, receipt_card, stage_line
 from covey.core import projects
-from covey.core.deliveries import delivery_path, read_delivery, reconcile, topic_steer
+from covey.core.deliveries import delivery_path, read_delivery, reconcile
 from covey.cards.steer_form import closed_card, steer_form
 from covey.app.card_actions import action_value
 from covey.app.card_lanes import after_ack
 from covey.core.jobs import upsert_job_record
-from covey.core.butler import traits, traits_of, worded
+from covey.core.butler import traits, worded
 from covey.core.state import read_json
 from covey.core.steer import SteerRefused
 from covey.app.turns.detached import update_queued
@@ -94,9 +94,9 @@ class SteerForms:
 
     def steer_form_card(self, job, raw, *, text="", notice=""):
         """The 补充 form names the task it feeds; it is replaced by a receipt or closed when the task ends. It says
-        where a longer message goes: into the task as it arrives (COVEY_TOPIC_STEER; the butler's always)."""
+        where a longer message goes: into the task as it arrives."""
         return steer_form(job.job_id, job.topic_label or "", raw,  # No task number: its task card shows none.
-                          text=text, notice=notice, arrives=topic_steer() or traits_of(job).lists_supplements)
+                          text=text, notice=notice, arrives=True)
 
     def merge_target(self, ctx, chat, queued, mid, form="", *, arrival=False):
         """The task a queued message's supplement goes to, bound once to the one before it; None, said on the

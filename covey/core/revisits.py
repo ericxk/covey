@@ -70,7 +70,7 @@ def wanted(checkpoint) -> dict | None:
         return None
     look = " ".join(str(raw.get("look") or "").split())[:LOOK_CHARS]
     found = {"minutes": min(max(minutes, MIN_MINUTES), MAX_MINUTES), "look": look}
-    if raw.get("check") is not None and checks.enabled():
+    if raw.get("check") is not None:
         found["check"] = checks.parse(raw["check"])
     return found
 

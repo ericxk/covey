@@ -79,8 +79,6 @@ class AgentCommand:
             return event
         if str(event.get("thread_id") or ""):
             return self.in_thread(ctx, event, chat)
-        if not agent_command.enabled():
-            return event
         text = first_text(event)
         request = agent_command.request_of(text)
         if request is None:

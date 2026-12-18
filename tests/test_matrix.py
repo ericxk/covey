@@ -1206,17 +1206,15 @@ class RulesRowTest(HarnessCellsCase):
 
     def test_a_resumed_turn_takes_the_anchor(self):
         """C9 (W1-E, the owner's call of 11-28): the bridge rules at the system level of every core Harness's session
-        (its own channel: system_instructions, system_refresh), so a resumed turn's message has none of them; with
-        COVEY_SYSTEM_RULES=0 they are in the message everywhere, as before."""
+        (its own channel: system_instructions, system_refresh), so a resumed turn's message has none of them."""
         from covey.app.memory import rules_sent
 
         for name in CORE_HARNESSES:
             with self.subTest(harness=name):
                 caps, rules, found = self.system_plan(name)
-                holds = (caps.system_instructions and rules_sent.enabled() and found is not None
+                holds = (caps.system_instructions and found is not None
                          and found.mode == rules_sent.SYSTEM and "检查点" in rules)
                 self.assertEqual(holds, held(RULE_ANCHOR, name), gap_words(RULE_ANCHOR, name))
-        self.assertTrue(rules_sent.enabled())
 
     def test_a_high_context_is_told(self):
         """The backend reports the latest request's context and the window it compacts against, so the next resumed turn
@@ -1249,7 +1247,7 @@ class RulesRowTest(HarnessCellsCase):
                     for index in range(nudge["after"] - 1, nudge["after"] + 2):
                         app.interaction.count_for_nudge(ctx, job, {"id": f"s{index}", "name": "bash", "detail": "ls"})
                 bridge_side = before == 0 and deliver.call_count == 1 and deliver.call_args.kwargs.get("internal") is True
-                hooked = caps.nudges and "PostToolUse" in TurnHooks(ctx, {}).registration() and deliver.call_count == 0
+                hooked = caps.nudges and "PostToolUse" in TurnHooks(ctx).registration() and deliver.call_count == 0
                 self.assertEqual(hooked or bridge_side, held(RULE_NUDGE, name), gap_words(RULE_NUDGE, name))
 
     def test_the_butlers_working_call_past_its_tool_budget_is_refused(self):
@@ -1264,7 +1262,7 @@ class RulesRowTest(HarnessCellsCase):
             with self.subTest(harness=name):
                 caps, refused = self.capabilities(name), False
                 if caps.tool_budget and name == "claude":
-                    turn = TurnHooks(ctx, {})
+                    turn = TurnHooks(ctx)
                     answers = [turn.answer(claude_hooks.BUDGET, {"tool_name": "Bash"}) for _ in range(3)]
                     refused = answers[:2] == [{}, {}] and answers[2]["hookSpecificOutput"]["permissionDecision"] == "deny"
                 elif caps.tool_budget and name == "agy":

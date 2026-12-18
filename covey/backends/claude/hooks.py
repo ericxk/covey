@@ -15,9 +15,8 @@ request the CLI sends while the turn runs (``answer``), as the official Agent SD
   refused with its text (PreToolUse; the Bridge's tools, any MCP server's and FREE are none of them, a subagent's own
   calls neither: its Agent call was counted).
 
-COVEY_CLAUDE_HOOKS=0 registers none of them: the initialize request and every turn are as before. A callback is answered
-with {} (go on as without it) for whatever is not this module's to stop; Claude Code goes on the same when an answer
-fails (the registration's default ``onFailure``, continue).
+A callback is answered with {} (go on as without it) for whatever is not this module's to stop; Claude Code goes on
+the same when an answer fails (the registration's default ``onFailure``, continue).
 """
 from __future__ import annotations
 
@@ -41,18 +40,12 @@ RULES = "\n".join((
 REFUSED = "子 Agent 不能调用 Bridge 的工具（开话题、转交、回答问题这些）：把要做的事写进你的最终回复，主 Agent 会转达或去做。"
 
 
-def enabled(environ=None) -> bool:
-    """Claude Code 的子 Agent 与工具回调默认开启。"""
-    return True
-
-
 class TurnHooks:
     """The hook callbacks of one turn: ``registration`` for its initialize request, ``answer`` for each callback.
     ``calls`` counts the main thread's tool calls other than the Bridge's, for the one reminder."""
 
-    def __init__(self, ctx, environ=None) -> None:
+    def __init__(self, ctx) -> None:
         options = getattr(ctx, "options", None) or {}
-        self.on = enabled(environ)
         self.bridge = bool(options.get("mcp_config"))
         nudge = options.get(NUDGE) if isinstance(options.get(NUDGE), dict) else {}
         after = nudge.get("after")
@@ -67,9 +60,7 @@ class TurnHooks:
         self.worked = 0  # The main thread's working tool calls, for the budget.
 
     def registration(self) -> dict:
-        """The initialize request's ``hooks`` (event -> matchers with their callback ids); {} with the switch off."""
-        if not self.on:
-            return {}
+        """The initialize request's ``hooks`` (event -> matchers with their callback ids)."""
         found = {"SubagentStart": [{"hookCallbackIds": [START]}]}
         if self.bridge:
             found["PreToolUse"] = [{"matcher": BRIDGE_PREFIX + ".*", "hookCallbackIds": [BRIDGE_TOOL]}]
@@ -83,16 +74,16 @@ class TurnHooks:
         """The answer to the callback ``callback_id`` with the hook's input ``data``: {} to go on as without it."""
         data = data if isinstance(data, dict) else {}
         tool = str(data.get("tool_name") or "")
-        if callback_id == START and self.on:
+        if callback_id == START:
             if str(data.get("agent_type") or "") == EXPLORE:
                 return {}
             return {"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": RULES}}
-        if callback_id == BRIDGE_TOOL and self.on:
+        if callback_id == BRIDGE_TOOL:
             if data.get("agent_id") and tool.startswith(BRIDGE_PREFIX):
                 return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                "permissionDecisionReason": REFUSED}}
             return {}
-        if callback_id == BUDGET and self.on and self.budget and self.refusal:
+        if callback_id == BUDGET and self.budget and self.refusal:
             if data.get("agent_id") or not tool or tool.startswith(MCP_PREFIX) or tool in FREE:
                 return {}
             self.worked += 1
@@ -100,7 +91,7 @@ class TurnHooks:
                 return {}
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                            "permissionDecisionReason": self.refusal.replace("{tool}", tool)}}
-        if callback_id == COUNT and self.on and self.after and self.nudge:
+        if callback_id == COUNT and self.after and self.nudge:
             if data.get("agent_id") or not tool or tool.startswith(BRIDGE_PREFIX):
                 return {}
             self.calls += 1

@@ -65,7 +65,7 @@ from covey.cards.owner_send import (ASK as OWNER_SEND_ASK, DROP as OWNER_SEND_DR
                                     SEND as OWNER_SEND)
 from covey.core.checkpoint import (CHECKPOINT_RULES, DELIVERY_PART, IMAGES_RULE, STEPS_RULE,
                                    checkpoint_note, checkpoint_rules)
-from covey.core.harness import JobCancelled
+from covey.core.harness import HarnessCapabilities, JobCancelled
 from covey.core.jobs import BridgeReplyJob as ReplyJob, find_job_record, list_job_records
 from covey.core.maintenance import maintain
 from covey.core.process import signal_group, stop_group, stream_subprocess_lines
@@ -579,10 +579,6 @@ class TwoStagePromptTest(unittest.TestCase):
                 resumed, _ = self._turn(backend, sid)
                 self.assertIn(CHECKPOINT_RULES, backend.instructions[-1])
                 self.assert_lean(resumed, True)
-                with mock.patch("covey.app.memory.rules_sent.enabled", return_value=False):  # Off: in the message, as before.
-                    first, _ = self._turn(backend)
-                self.assertEqual(backend.instructions[-1], "")
-                self.assertTrue(first.startswith("你是 Claude Code，通过飞书回复用户。"))
 
     def assert_lean(self, prompt, lean):
         for part in (resume_reminders(), f"当前工作目录：{self.root.resolve()}", CHECKPOINT_RULES):
@@ -614,9 +610,12 @@ class TwoStagePromptTest(unittest.TestCase):
             with self.subTest(source_marked=marked):
                 source, forked = str(uuid.uuid4()), str(uuid.uuid4())
                 ctx = make_context(self.root)
-                # The source session: begun with the rules at the system level, or without them.
-                with mock.patch("covey.app.memory.rules_sent.enabled", return_value=marked):
-                    self._turn(InstructedBackend(sid=source))
+                # The source session: begun with the rules at the system level, or without them (on a Harness with no
+                # system channel, or before the rules went there).
+                begun = InstructedBackend(sid=source)
+                if not marked:
+                    begun.capabilities = lambda _ctx: HarnessCapabilities()
+                self._turn(begun)
                 self.assertEqual(started_with_system_rules(ctx, CLAUDE_SPEC.name, source), marked)
                 first, _ = self._turn(InstructedBackend(sid=forked), options={"fork_session": source})
                 self.assertIn("最近的对话", first)

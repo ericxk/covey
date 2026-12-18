@@ -48,7 +48,6 @@ from covey.app.butler.track_judge import Failed
 from covey.core import assist as records
 from covey.core import budgets, butler, butler_settings, gates, gateways, projects
 from covey.core.harness import provides
-from covey.core import project_proposals as proposals
 from covey.core.defaults import budget_of
 
 CLAUDE = track_judge.CLAUDE
@@ -363,7 +362,7 @@ def allowed(topics, feature, harness, *, state=None) -> bool:
 def claude_model(choice) -> str:
     """The Claude Code model of a call through ``choice``: the setting's (``follow``), else '' (Claude Code's own
     default: no ``--model``)."""
-    return choice.follow or proposals.model()
+    return choice.follow
 
 
 def effort_of(choice, model, feature: str = "") -> str:

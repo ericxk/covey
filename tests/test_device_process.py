@@ -534,6 +534,21 @@ class PatienceTest(DeviceCase):
         self.assertGreaterEqual(time.monotonic() - began, 2.0)
         self.device.faults.fail_count = 0
 
+    def test_a_hold_that_raises_counts_as_no_question_and_is_logged_once(self):
+        process = self.agent()
+        self.assertTrue(Lines(process.stdout).wait(1))
+
+        def broken():
+            raise RuntimeError("hold broke")
+
+        process.set_hold(broken)
+        with self.assertLogs(dl.log, "WARNING") as said:
+            for _ in range(3):
+                details = process.details()
+                self.assertEqual((details["holding"], details["limit_seconds"]), (False, self.patience))
+        self.assertEqual(len(said.records), 1)
+        self.assertIn("RuntimeError: hold broke", said.output[0])
+
     def test_a_short_outage_is_not_lost_and_the_process_goes_on(self):
         process = self.agent("--count", "40", "--delay", "0.05")
         lines = Lines(process.stdout)

@@ -5,9 +5,8 @@ A 直答话题 has no launch card, no task card and nothing relayed: the message
 DONE or CrossMark) and the answer is a plain Markdown message in its thread (core/placement.py ANSWER_ROLE). A message in
 its thread goes on with the same topic, as quietly. The Bridge's side is app/clicks/agent_command.py.
 
-- ``enabled``: COVEY_AGENT_COMMAND, off unless set (1); off, ``/agent …`` is an ordinary message as before. A topic
-  marked before keeps its way whatever the switch says (its topic.json says it). An extension may open such topics
-  itself whatever the switch (covey_internal's /agent in any chat).
+- ``/agent …`` in a chat the bot is in opens one; a topic marked keeps its way (its topic.json says it). An extension
+  may open such topics itself too (covey_internal's /agent in any chat).
 - ``request_of``: the words after a leading ``/agent`` ('' for the command alone), None for any other text.
 - ``answer_only``: whether a topic is one (topic.json ``answer_only`` true), one stat a call as core/projects.py
   topic_project reads ``project``; core/topics.py set_answer_only writes it.
@@ -34,11 +33,6 @@ _LEAD = re.compile(r"^[" + _SPACE + r"]*/agent(?=$|[" + _SPACE + r"])", re.IGNOR
 _CACHE_MAX = 4096
 _cache: dict = {}
 _cache_lock = threading.Lock()
-
-
-def enabled(environ=None) -> bool:
-    """``/agent …`` in a chat the bot is in opens a 直答话题 by default."""
-    return True
 
 
 def request_of(text) -> str | None:

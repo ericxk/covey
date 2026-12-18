@@ -147,7 +147,8 @@ class Sessions:
             try:
                 confirmed = finish_native_session(ctx, self.harness.spec.name, sid, job.bridge_run_id,
                                                   allow_resume and not multiple_roots)
-            except Exception:
+            except Exception as exc:  # An identity not settled stays blocked: the safe side.
+                self.runtime.log(f"native session {sid} not settled, kept blocked: {type(exc).__name__}: {exc}")
                 confirmed = False
             protected = protected and confirmed
         if (not allow_resume or not protected) and clear_pointer and claims:

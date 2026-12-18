@@ -135,7 +135,7 @@ def revisit_rule(checks_too=False) -> str:
     could be asked of the butler instead (COVEY_SCHEDULES on, app/butler/butler_asks.py enabled)."""
     from covey.app.butler import butler_asks
 
-    return (REVISIT_RULE + (CHECK_RULE if checks_too and checks.enabled() else "")
+    return (REVISIT_RULE + (CHECK_RULE if checks_too else "")
             + (SCHEDULE_HINT if schedules.enabled() and butler_asks.enabled() else ""))
 
 
@@ -514,7 +514,7 @@ class Revisits:
     def watch(self, ctx, state, record, now) -> bool:
         """The record's check handed to the pool when its time has come (``watching``, its ``next_at``) and it is not
         running already: whether it was."""
-        if self.closed or not checks.enabled() or not records.watching(record):
+        if self.closed or not records.watching(record):
             return False
         if float(record["check"].get("next_at") or 0) > now:
             return False

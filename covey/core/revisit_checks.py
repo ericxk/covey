@@ -44,11 +44,6 @@ SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "csh", "
                     "xargs", "nohup", "setsid", "script", "eval", "exec", "osascript"})
 
 
-def enabled() -> bool:
-    """条件回看与条件触发默认开启。"""
-    return True
-
-
 def parse(raw) -> dict | str:
     """The checkpoint's ``revisit.check`` as {run, every, when, cwd}; a str (Chinese, told to the topic) that says what is
     wrong with it otherwise."""

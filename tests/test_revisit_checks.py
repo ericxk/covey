@@ -10,7 +10,6 @@ import sys
 import time
 import unittest
 from pathlib import Path
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_revisits as base  # noqa: E402
@@ -53,7 +52,6 @@ class ParseTest(unittest.TestCase):
 
     def test_it_is_read_from_the_checkpoint_by_default(self):
         checkpoint = {"revisit": {"minutes": 30, "look": "x", "check": {"run": ["true"]}}}
-        self.assertTrue(checks.enabled())
         self.assertEqual(records.wanted(checkpoint)["check"]["run"], ["true"])
         self.assertIsInstance(records.wanted({"revisit": {"minutes": 30, "check": {"run": "true"}}})["check"], str)
 
@@ -213,14 +211,6 @@ class FlowTest(CheckCase):
         self.assertIn("shell", self.record()["note"])
         self.assertNotIn("check", self.record())
 
-    def test_off_a_check_is_not_read(self):
-        with mock.patch.object(checks, "enabled", return_value=False):
-            self.end(self.first, revisit={"minutes": 5, "look": "x", "check": {"run": ["true"]}})
-            self.tick()
-        saved = self.record()
-        self.assertEqual(set(saved) - {"schema_version"}, set(records.armed("t", "c", {"minutes": 5, "look": ""}, by="k", round_=1)))
-        self.assertTrue(self.queue().empty())
-
     def test_met_while_the_owner_is_in_the_topic_it_waits_for_him_and_is_not_dropped(self):
         self.end(self.first, revisit={"minutes": 60, "look": "等训练", "check": {"run": ["true"]}})
         self.receive("next", "顺便问一句", root="src")  # The owner's own turn, still open.
@@ -251,9 +241,6 @@ class FlowTest(CheckCase):
         note = Runs._revisit_note(self.ctx, job)
         self.assertIn(revisits.REVISIT_RULE, note)
         self.assertNotIn(revisits.CHECK_RULE, note)
-        self.owner_chat("chat")
-        with mock.patch.object(checks, "enabled", return_value=False):
-            self.assertNotIn(revisits.CHECK_RULE, Runs._revisit_note(self.ctx, job))
 
     def test_the_bridges_stop_ends_a_running_check_and_starts_no_more(self):
         process = __import__("subprocess").Popen([PY, "-c", "import time; time.sleep(60)"], start_new_session=True)

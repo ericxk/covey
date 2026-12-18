@@ -83,12 +83,6 @@ class SourceWatchTest(TopicFixture, unittest.TestCase):
                               self.ctx, fetch_message_details=False)
         self.assertEqual([item.message_id for item in self.app.runtime.sources.snapshot()], ["om_a"])
 
-    def test_nothing_is_watched_with_the_switch_off(self):
-        with mock.patch("covey.app.steer.source_watch.enabled", return_value=False):
-            self.receive("om_a", "one")
-            self.assertEqual(self.watch.threads(), ())
-        self.assertEqual(len(self.app.runtime.sources), 0)
-
     def test_a_queued_task_whose_message_is_recalled_never_runs(self):
         self.receive("om_a", "one")
         job = self.app.runtime.jobs.queue.get_nowait()
@@ -311,11 +305,6 @@ class SourceWatchTest(TopicFixture, unittest.TestCase):
         again = SourceBook()
         again.attach(self.topic("om_a").state_dir)
         self.assertEqual(len(again), 0)
-
-    def test_nothing_is_written_with_the_switch_off(self):
-        with mock.patch("covey.app.steer.source_watch.enabled", return_value=False):
-            self.receive("om_a", "one")
-        self.assertFalse((self.topic("om_a").state_dir / "source-book.json").exists())
 
     def test_a_restart_does_not_tell_a_done_recall_twice(self):
         self.receive("om_a", "one")

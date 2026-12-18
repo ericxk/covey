@@ -69,10 +69,6 @@ class SetTest(CheckCase):
                 schedules.save(self.state, CHAT, {**bad, **({"check": check} if check is not None else {})}, by="web")
         with self.assertRaisesRegex(ValueError, "只有"):
             schedules.save(self.state, CHAT, {**bad, "rule": {"every": "day", "at": "09:00"}, "check": {"run": ["true"]}}, by="web")
-        with mock.patch.object(checks, "enabled", return_value=False):
-            with self.assertRaisesRegex(ValueError, "执行频率"):
-                schedules.save(self.state, CHAT, {**bad, "check": {"run": ["true"]}}, by="web")
-            self.assertFalse(schedules.view(self.state, CHAT, self.now)["limits"]["check"])
         view = schedules.view(self.state, CHAT, self.now)
         self.assertTrue(view["limits"]["check"])
         self.assertEqual(view["items"][0]["check"]["run_text"], "test -e '/a b'")
@@ -172,12 +168,6 @@ class FireTest(CheckCase):
         self.assertEqual(said, "已启用：条件满足时（每 5 分钟查一次）")
         on = self.read(record)
         self.assertEqual((on["next_at"], on["check"]["errors"], on["check"]["met"]), (self.now + 3600, 0, None))
-
-    def test_off_a_check_is_not_run(self):
-        _, record = self.set()
-        with mock.patch.object(checks, "enabled", return_value=False):
-            self.at(0)
-        self.assertEqual(self.read(record)["check"]["runs"], 0)
 
     def test_the_bridges_stop_starts_no_more(self):
         _, record = self.set()

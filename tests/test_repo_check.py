@@ -234,12 +234,6 @@ class AfterTurnTest(unittest.TestCase):
         found, _, _ = self.turn(make_job(), write)
         self.assertIn("gateway 1 处：doc.md:1", found)
 
-    def test_off_the_tail_says_nothing(self):
-        self.turn(make_job(), self.write_leaks)
-        data = read_json(self.state / "topics" / "t1" / "topic.json")
-        with mock.patch.object(repo_check, "enabled", return_value=False):
-            self.assertEqual(repo_check.tail(data), "")
-
     def test_without_the_reflog_a_commit_from_before_the_turn_is_no_commit_of_it(self):
         base = run_git(self.biz, "rev-parse", "HEAD").strip()
         (self.biz / "a.md").write_text("x\n")
@@ -381,25 +375,8 @@ class GitGuardTest(unittest.TestCase):
                     self.assertEqual(res.stdout.strip(), "GIT_PAGER=cat")
 
 
-class OffTest(unittest.TestCase):
-    """The switch off: the delivery reads nothing, the answer card and the prompt are as before."""
-
-    def test_delivery_answer_card_and_tail_as_before(self):
-        from covey.app.turns import answer_cards, repos_turn
-        from covey.app.turns.turn_delivery import TurnDelivery
-
-        with mock.patch.object(repo_check, "enabled", return_value=False), \
-                mock.patch.object(repo_check, "after_turn", side_effect=AssertionError("read with the switch off")), \
-                mock.patch.object(repo_check, "kept", side_effect=AssertionError("read with the switch off")):
-            delivery = TurnDelivery.__new__(TurnDelivery)
-            self.assertEqual(delivery.repo_check("正文", None), "正文")
-            with tempfile.TemporaryDirectory() as tmp:
-                self.assertEqual(answer_cards.notes(Path(tmp), {"diff_json_path": "/absolute/diff.json"}), [])
-            data = {"repo_checks": [{"detail": "gateway 1 处：README.md:5（授权凭证号）"}]}
-            self.assertEqual(repo_check.tail(data), "")
-            ctx = SimpleNamespace(device="", topic_id="t1", state_dir=Path("/nonexistent"))
-            with mock.patch.object(repos_turn, "_topic", return_value=("t1", data)):
-                self.assertEqual(repos_turn.tail(ctx, SimpleNamespace(topic_id="t1")), "")
+class AnswerCardTest(unittest.TestCase):
+    """The line on the answer card."""
 
     def test_on_the_answer_card_shows_the_line_outside_the_fold(self):
         from covey.app.turns import answer_cards

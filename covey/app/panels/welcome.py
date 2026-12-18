@@ -1,6 +1,6 @@
 """The welcome card (docs/usage.md 第一次使用): sent once per new deployment to the owner's private chat, its examples
 taken as his messages. It says what this machine has and how a message is answered; each of its three examples starts
-a task as if the owner had typed it. Off: COVEY_WELCOME=0 (no record, no thread, nothing sent).
+a task as if the owner had typed it.
 
 - Once (core/welcome.py ``settle``, at the Bridge's start before any event, app/unified.py main): a new deployment's
   record is pending; one with a job, a topic or the owner's private chat from before is skipped and never gets it.
@@ -68,10 +68,6 @@ TOPIC_EXAMPLES = (*_TOPICS, "Covey 能帮我做什么？举三个例子")
 REASONS = {"authentication": "没登录", "executable_missing": "找不到命令"}  # app/availability.py local_check reasons.
 
 
-def enabled() -> bool:
-    return True
-
-
 def harnesses(apps, runtime) -> tuple[list, list]:
     """(the titles of the Harnesses this Bridge enables, in the roster's order; [title, why] of those its availability
     watch found unavailable). Read here and now: no Feishu call."""
@@ -114,8 +110,6 @@ class Welcome:
 
     def settle(self, ctx) -> None:
         """At the Bridge's start, before any event: the record written once (core/welcome.py settle)."""
-        if not enabled():
-            return
         try:
             state = welcome.settle(ctx.state_dir)
         except OSError as exc:
@@ -125,9 +119,9 @@ class Welcome:
             self.runtime.log(f"welcome card {state}")
 
     def threads(self):
-        """The ``welcome`` thread while the card is still to be sent, unless COVEY_WELCOME=0 (listed after ``settle``)."""
+        """The ``welcome`` thread while the card is still to be sent (listed after ``settle``)."""
         state = self.runtime.state_dir
-        if not enabled() or state is None or welcome.read(state).get("state") != welcome.PENDING:
+        if state is None or welcome.read(state).get("state") != welcome.PENDING:
             return ()
         return (("welcome", self.run),)
 

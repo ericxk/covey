@@ -494,6 +494,13 @@ class GatewayFailure(unittest.TestCase):
         read.assert_called_once()
         self.assertEqual(found.outcome.error_code, "authentication_error")
 
+    def test_a_snapshot_that_cannot_be_read_leaves_the_result_and_says_why_in_the_log(self):
+        with mock.patch.object(quota_failure, "snapshot", side_effect=OSError("stale NFS handle")), \
+                self.assertLogs(quota_failure.LOG, "WARNING") as said:
+            found = self.failed("server_fault")
+        self.assertEqual((found.outcome.error_code, found.failure_detail), ("server_fault", ""))
+        self.assertIn("OSError: stale NFS handle", said.output[0])
+
 
 class Switching(unittest.TestCase):
     def test_the_cores_agy_accounts_and_an_extensions_hook_may_not_both_switch(self):

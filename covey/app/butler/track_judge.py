@@ -181,7 +181,7 @@ def claude_argv(backend, ctx, with_flag: bool, system: str = SYSTEM, model: str 
             "--tools", "", "--system-prompt", system]
     if with_flag:
         argv.append(FLAG)
-    if not _refused_slim and slim_enabled():
+    if not _refused_slim:
         argv.extend(SLIM)
     return backend.wrap_argv(argv, ctx)
 
@@ -201,11 +201,6 @@ def refused(exc: Failed) -> None:
         _refused_flag = True
     if any(option in exc.detail for option in SLIM if option.startswith("--")):
         _refused_slim = True
-
-
-def slim_enabled(environ=None) -> bool:
-    """Always slim: the one-shot runs without the working directory's settings, memory files and skills."""
-    return True
 
 
 def ask(system: str, data: str, *, backend, ctx, limit: float, cwd, model: str = MODEL, environ=None,

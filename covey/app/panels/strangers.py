@@ -1,8 +1,7 @@
 """The one line a person who is not the owner gets for writing to the bot in private (docs/usage.md 基本概念): the
 messages app/access.py refuses as ``not_owner``, whose sender ``Access.stranger`` names (this module compares no
 open_id). At most once a person a day it says whose assistant this is and, when the deployment has one, where to get
-one's own. It starts nothing: no task, no card, no model. Off: COVEY_STRANGER_REPLY=0 (the message is only logged, as
-before).
+one's own. It starts nothing: no task, no card, no model.
 
 - Once a day: a marker ``stranger-replies/<day>-<sha256(open_id)>`` claimed before the send (core/state.py
   ``claim_once``), the day in Asia/Shanghai as the digest's. A send that failed or may have landed is not tried again
@@ -32,10 +31,6 @@ LINK = re.compile(r"https?://\S+")
 NO_NAME = ""  # No name learnt: ``line`` says it without one.
 
 
-def enabled() -> bool:
-    return True
-
-
 def invite_url() -> str:
     """Where a person gets an assistant of their own: COVEY_INVITE_URL, else an enabled extension's ``invite_url``;
     '' when the one that is set is no http(s) address."""
@@ -61,8 +56,6 @@ def day(now=None) -> str:
 def answer(runtime, messenger, voice, ctx, event, now=None) -> bool:
     """``event`` is a message ``Access.admit`` refused: when it is a person's direct message (``Access.stranger``) and
     they were not told today, the line goes to that chat. True when it went out."""
-    if not enabled():
-        return False
     sender, chat_id = runtime.access.stranger(event), str(event.get("chat_id") or "")
     if not sender or not chat_id or ctx.state_dir is None:
         return False

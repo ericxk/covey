@@ -20,7 +20,7 @@ import time
 from covey.cards.steer_receipts import CHECK_KIND, INTERRUPT_KIND, REQUEUE_KIND, WITHDRAW_KIND
 from covey.core.deliveries import (QUEUED_STEER, REQUEUE, delivery_path, delivery_token, end_unread, handed, in_topic,
                                    internal, lost, marked, offers, on_arrival, read_delivery, reconcile, save_delivery,
-                                   shown_preview, topic_steer, update_delivery)
+                                   shown_preview, update_delivery)
 from covey.cards.steer_form import closed_card, latest_request
 from covey.core.jobs import upsert_job_record, find_job_record
 from covey.core import agent_command, background, timing
@@ -47,13 +47,6 @@ from covey.app.steer.steer_interrupt import SteerInterrupt
 
 STEER_WATCH_SECONDS = 120
 STEER_KINDS = frozenset({"bridge_steer", CHECK_KIND, REQUEUE_KIND, WITHDRAW_KIND, INTERRUPT_KIND})
-
-
-def switched(found):
-    """The (path, record) pairs of ``found`` (core/deliveries.py lost) the Bridge queues now: a topic's message that went in
-    as it arrived only with COVEY_TOPIC_STEER on (core/deliveries.py topic_steer), the others whatever it says."""
-    steer = topic_steer()
-    return [(path, record) for path, record in found if steer or not on_arrival(record)]
 
 
 def refusal_reason(text) -> str:
@@ -649,7 +642,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
             return []
         since = min((value for value in (getattr(job, "timings", None) or {}).values()
                      if isinstance(value, (int, float)) and value > 0), default=0)
-        return self._queue_marked(ctx, switched(lost(ctx.state_dir, job.message_id, since)), job.chat_id, f"#{job.job_id}")
+        return self._queue_marked(ctx, lost(ctx.state_dir, job.message_id, since), job.chat_id, f"#{job.job_id}")
 
     def queue_stranded(self, ctx, running, *, found=None, butler=True):
         """At the Bridge's start (app/turns/detached.py queue_stranded): the marked supplements whose turn ended while no
@@ -661,7 +654,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         Returns the jobs queued."""
         if self.runtime.in_runner:
             return []
-        found = [(path, record) for path, record in switched(lost(ctx.state_dir) if found is None else found)
+        found = [(path, record) for path, record in (lost(ctx.state_dir) if found is None else found)
                  if record.get("job_key") not in running and not self.runtime.jobs.settling(record.get("job_key"))
                  and (self.topic_harness(ctx, record) == self.harness.spec.name if in_topic(record) else butler)]
         return self._queue_marked(ctx, found, "", "the restart") if found else []

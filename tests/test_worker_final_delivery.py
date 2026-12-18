@@ -650,7 +650,6 @@ class ChatFinalDeliveryTest(unittest.TestCase):
             harness.app.runs.generate_reply_for_worker = generate_reply
             with mock.patch("covey.app.turns.turn_delivery.finalize_job_diff") as diffed, \
                     mock.patch.object(TurnDelivery, "texts", texts), \
-                    mock.patch.object(repo_check, "enabled", return_value=True), \
                     mock.patch.object(repo_check, "after_turn", return_value="") as checked:
                 harness.run(job)
             self.assertEqual(find_job_record(harness.ctx.state_dir, "om_msg")["status"], "cancelled")

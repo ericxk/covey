@@ -44,9 +44,6 @@ class WordsTest(unittest.TestCase):
                                                     {"tag": "img", "image_key": "img_1"}]]})
         self.assertEqual(agent_command.without_command("看下 /agents"), "看下 /agents")
 
-    def test_agent_command_is_always_enabled(self):
-        self.assertTrue(agent_command.enabled({}))
-
     def test_stops_said_in_the_thread(self):
         for text in ("/stop", "/停止", "/停", "停", "停下。", "stop"):
             self.assertTrue(is_stop(text), text)

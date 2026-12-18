@@ -160,11 +160,6 @@ def read_canvas(path) -> dict | None:
     }
 
 
-def enabled() -> bool:
-    """图解默认对所有话题开启（app/prompts.py）。"""
-    return True
-
-
 class FigureError(Exception):
     """What stops a render, in words for the model; ``code`` the command's exit."""
 

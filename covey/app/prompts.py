@@ -20,7 +20,6 @@ from covey.cards.review import render_history
 from covey.core.by_line import SENDER_HEAD
 from covey.core.process_env import env_flag
 from covey.core import extensions, knowledge, notes, projects, schedules, topic_first, turn_source
-from covey.core import figure as core_figure
 from covey.core import memory as core_memory
 from covey.core.text import short_count, stamp
 from covey.core.checkpoint import ASK_SHORT, checkpoint_rules
@@ -298,7 +297,7 @@ def constraints(backend_name: str, runtime_note: str = "", notes: tuple[str, ...
         "- 结论和数字只写查到的、跑出来的，推算的标明是推算；提交成功、排队中、进程还在、HTTP 200 都不算做完。",
         *writing_rules(topic),
         *((RICH_RULE,) if topic else ()),
-        *((FIGURE_RULE,) if topic and core_figure.enabled() else ()),
+        *((FIGURE_RULE,) if topic else ()),
         "- " + STYLE_RULE,
         f"- 你在飞书桥接器里运行，{runtime_note}。",
         *((WORK_RULE,) if topic else ()),

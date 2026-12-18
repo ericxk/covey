@@ -1118,7 +1118,6 @@ class TidyModelTest(UpCase):
         guard against a hang, they are no deadline for a slow model."""
         self.assertGreaterEqual(proposals.number("judge_seconds"), 900)
         self.assertGreaterEqual(proposals.number("read_seconds"), 240)
-        self.assertEqual(proposals.model(), "")
 
     def test_the_call_uses_assist_model_without_env_override(self):
         seen = {}

@@ -122,11 +122,6 @@ SLASH_COMMANDS = (
 )
 
 
-def menu_slash_enabled(env=None) -> bool:
-    """四个旧菜单斜杠（/usage、/board、/proxy、/settings）已统一停用。"""
-    return False
-
-
 def slash_commands(env=None):
     """The slash commands this deployment registers, in panel order."""
     from covey.core import projects

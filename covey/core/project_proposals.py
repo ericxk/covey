@@ -64,11 +64,6 @@ def raw(name, environ=None) -> str:
     return ""
 
 
-def model(environ=None) -> str:
-    """No environment model override; the assist model setting picks the model (app/assist.py claude_model)."""
-    return ""
-
-
 def mode(environ=None) -> str:
     """``suggest`` (unset or empty), ``auto``, or ``off`` for anything else (read on every call; off with 专项 off)."""
     if not projects.enabled(environ):

@@ -48,10 +48,6 @@ INBOUND = "inbound-messages"
 BUSY = "正在补齐，卡片会跟着更新，不用再点。"  # A click while a run is going on (``claim``).
 
 
-def enabled(env=None):
-    return True
-
-
 def need_dict(need):
     return {"id": need.id, "kind": need.kind, "name": need.name, "words": need.words, "review": need.review,
             "label": need.label, "icon": need.icon}
@@ -84,8 +80,8 @@ class AppSetup:
     # The check -----------------------------------------------------------------------------------
 
     def threads(self):
-        """Its worker, unless COVEY_APP_CHECK=0 (app/unified.py worker_targets)."""
-        return (("app-setup", self.run),) if enabled() else ()
+        """Its worker (app/unified.py worker_targets)."""
+        return (("app-setup", self.run),)
 
     def run(self, ctx) -> None:
         self.clear_leftovers(ctx)

@@ -1,5 +1,5 @@
 """One notice in the owner's private chat when several topics stopped on the same cause with an automatic retry
-planned (app/turns/auto_retry.py): COVEY_LIMIT_NOTICE, on unless 0.
+planned (app/turns/auto_retry.py).
 
 One account's limit (or one server's fault) usually stops several topics at once. Each topic's own task card says
 when its retry goes on; this adds the one line at the top level that says it for all of them: "N 个话题同样停在
@@ -19,7 +19,7 @@ when its retry goes on; this adds the one line at the top level that says it for
   RETRY_GAP seconds later; ``uncertain`` when it may have gone, never sent again. One still ``sending`` SENDING_STALE seconds
   on (the Bridge stopped mid-send) goes again under its key too, which Feishu takes once. At most RETRIES tries after the
   first, and only while its stops still wait; otherwise a window with a record is never sent again. Run by the Bridge's
-  outbox loop (app/unified.py OUTBOX_STEPS), every TICK seconds at most. Off: nothing is read or sent.
+  outbox loop (app/unified.py OUTBOX_STEPS), every TICK seconds at most.
 """
 from __future__ import annotations
 
@@ -47,10 +47,6 @@ RETRY_GAP = 120  # Seconds from a notice that surely did not go to its next try.
 SENDING_STALE = 120  # Seconds after which a notice still ``sending`` was left by a Bridge that stopped mid-send.
 CAUSES = {"rate_limited": "模型服务限流", "server_fault": "模型服务临时故障", "quota_exhausted": "模型额度用完"}
 _last = {}  # state dir -> when ``tick`` last looked.
-
-
-def enabled() -> bool:
-    return True
 
 
 def first_stop(record) -> bool:
@@ -124,8 +120,6 @@ def again(saved, now) -> bool:
 
 def tick(gateway, ctx, *, now=None):
     """An outbox-loop step: the notice for each group of stops that is due. Never raises (the retries do not depend on it)."""
-    if not enabled():
-        return
     now = time.time() if now is None else now
     if now - _last.get(str(ctx.state_dir), 0) < TICK:
         return

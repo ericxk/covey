@@ -397,13 +397,10 @@ class SettingsTest(unittest.TestCase):
 class SlimTest(Base):
     """COVEY_TRACK_JUDGE_SLIM: every Claude Code one-shot of the 辅助模型 (moved here from the standby's tests, T898)."""
 
-    def test_the_slim_options_are_in_the_argv_unless_switched_off_or_refused(self):
+    def test_the_slim_options_are_in_the_argv_unless_refused(self):
         argv = track_judge.claude_argv(self.backend, self.ctx, True)
         self.assertEqual(argv[argv.index("--setting-sources") + 1], "user")
         self.assertIn("--disable-slash-commands", argv)
-        with mock.patch.object(track_judge, "slim_enabled", return_value=False):
-            argv = track_judge.claude_argv(self.backend, self.ctx, True)
-        self.assertNotIn("--setting-sources", argv)
         self.addCleanup(setattr, track_judge, "_refused_slim", False)
         track_judge.refused(track_judge.Failed("exit_nonzero", "code=1 error: unknown option '--disable-slash-commands'"))
         self.assertNotIn("--disable-slash-commands", track_judge.claude_argv(self.backend, self.ctx, True))

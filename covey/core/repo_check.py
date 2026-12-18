@@ -37,11 +37,6 @@ DIFF_KEY = "repo_check"  # diff.json: {line} of the turn, for its answer card.
 SHOWN = 3  # Places named for each repository in the line.
 
 
-def enabled() -> bool:
-    """仓库出口检查默认开启，只提示不拦截。"""
-    return True
-
-
 def _own_lines(repo, hits, own) -> list[Hit]:
     """Those of one repository's file ``hits`` the turn wrote: not committed yet, or from one of its ``own`` commits
     (None: the reflog could not say, then every line its diff adds counts, as before)."""
@@ -136,8 +131,8 @@ TAIL = ("上一轮写进仓库的内容里查到 Covey 的内部说法（仓库�
 
 def tail(data) -> str:
     """The line of the topic's last turn that found something (topic.json ``data``), for the tail of its next turn's
-    prompt; '' with the switch off or nothing found."""
-    if not enabled() or not isinstance(data, dict):
+    prompt; '' with nothing found."""
+    if not isinstance(data, dict):
         return ""
     rows = [row for row in data.get(KEY) or () if isinstance(row, dict) and row.get("detail")]
     return TAIL.format(detail=str(rows[-1]["detail"])) if rows else ""

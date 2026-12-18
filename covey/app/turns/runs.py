@@ -529,9 +529,9 @@ class Runs:
         # What ``covey device`` needs of this turn (its limit, its chat's space), in its run directory (COVEY_DEVICES=1).
         repos_turn.start_devices(live.ctx, job, self.runtime.access, self.runtime.log)
         caps = backend_capabilities(self.harness.backend, live.ctx)
-        # The rules at the system level where the Harness has a channel (app/memory/rules_sent.py; COVEY_SYSTEM_RULES=0: none):
-        # what this turn's session has of them, before the butler's turn, whose own rules and pack follow it.
-        system = (bool(gates.value(caps, "system_rules")) and rules_sent.enabled() and not proxy_topic(live.ctx)
+        # The rules at the system level where the Harness has a channel (app/memory/rules_sent.py): what this turn's
+        # session has of them, before the butler's turn, whose own rules and pack follow it.
+        system = (bool(gates.value(caps, "system_rules")) and not proxy_topic(live.ctx)
                   and live.ctx.options.get(TOOL_LIMIT) != CONSULT)  # A 协作 ask's fork has its helper's: rules in its message.
         rules = self.bridge_rules(live.ctx, job, system=True) if system else ""
         job.rules_plan = self._rules_plan(live.ctx, job, session_id, rules, caps) if system else None
@@ -1209,7 +1209,7 @@ class Runs:
         topic = job.topic_id or ctx.topic_id
         if system or not revisits.records.enabled() or not revisits.may_revisit(ctx.state_dir, topic, job.chat_id):
             return ""
-        checks_too = revisits.checks.enabled() and not revisits.checks_allowed(ctx.state_dir, topic, job.chat_id)
+        checks_too = not revisits.checks_allowed(ctx.state_dir, topic, job.chat_id)
         return "\n\n" + revisits.revisit_rule(checks_too)
 
     @staticmethod

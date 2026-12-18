@@ -169,14 +169,6 @@ class NoticeTest(unittest.TestCase):
         self.tick(NOW + 500)
         self.assertEqual(len(self.sent), 1)
 
-    def test_off_nothing_is_read_or_sent(self):
-        self.stop(1, at=NOW)
-        self.stop(2, at=NOW)
-        with mock.patch.object(limit_notice, "enabled", return_value=False):
-            self.tick(NOW + 100)
-        self.assertEqual(self.sent, [])
-        self.assertFalse((self.state / "limit-notices").exists())
-
     def test_a_long_list_is_cut_and_a_failing_step_never_raises(self):
         for number in range(1, 12):
             self.stop(number, at=NOW)

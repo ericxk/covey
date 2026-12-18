@@ -1,5 +1,5 @@
 """The owner recalled or edited a message the Bridge acts on: its task stops, or takes the new words (docs/architecture.md
-撤回与编辑), unless COVEY_SOURCE_WATCH=0.
+撤回与编辑).
 
 No event says either (core/source_book.py), so each message the owner sends that becomes a task or a supplement is
 read back every WATCH_SECONDS while its task lives, and for GRACE_SECONDS after it ended:
@@ -56,10 +56,6 @@ NOTES = "source-notes.json"  # {card message id: {chat_id, topic_id, job_id, pro
 NOTE_TRIES = 3  # Redraws of one line tried at most (one a round), then it is forgotten as it is.
 PREVIEW = 80  # Characters of the message quoted in a supplement or a line.
 RECALL_ERRORS = (CardErrorCode.MESSAGE_RECALLED.value, "recall", "withdrawn")
-
-
-def enabled() -> bool:
-    return True
 
 
 def preview(text) -> str:
@@ -142,8 +138,7 @@ def steer_target(runtime, state_dir, chat_id, message_id):
 def note(app, ctx, event, message_id, chat_id, sender, text, *, steered=False) -> None:
     """The owner's message ``message_id``, just taken in by ``app`` as a task or (``steered``) a supplement, watched."""
     runtime = app.runtime
-    if (not enabled() or runtime.in_runner or not is_feishu_message_id(message_id)
-            or not runtime.access.is_owner(sender)):
+    if runtime.in_runner or not is_feishu_message_id(message_id) or not runtime.access.is_owner(sender):
         return
     steer = steer_target(runtime, ctx.state_dir, chat_id, message_id) if steered else None
     if steered and steer is None:
@@ -160,8 +155,7 @@ def note(app, ctx, event, message_id, chat_id, sender, text, *, steered=False) -
 def note_kind(runtime, app_name, ctx, message_id, chat_id, sender, text, kind) -> None:
     """The owner's message ``message_id`` was taken in as the answer to a waiting question (``kind`` ``answer``) or kept as a
     held note (``held``), by the Harness ``app_name`` (app/clicks/interaction.py): watched for its recall."""
-    if (not enabled() or runtime.in_runner or not is_feishu_message_id(message_id)
-            or not runtime.access.is_owner(sender)):
+    if runtime.in_runner or not is_feishu_message_id(message_id) or not runtime.access.is_owner(sender):
         return
     from covey.core.attachments import message_words
 
@@ -177,7 +171,7 @@ class SourceWatch:
         self.runtime, self.topics, self.messenger, self.voice = runtime, topics, messenger, voice
 
     def threads(self):
-        return (("source-watch", self.run),) if enabled() else ()
+        return (("source-watch", self.run),)
 
     def run(self, ctx) -> None:
         self.runtime.sources.attach(ctx.state_dir)  # What a restart left: read back from the first round on.

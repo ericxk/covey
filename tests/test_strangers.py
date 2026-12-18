@@ -84,13 +84,6 @@ class StrangerTest(GroupFixture, UnifiedCase):
             with mock.patch.dict(os.environ, {strangers.INVITE_ENV: ''}):
                 self.assertEqual(strangers.invite_url(), 'https://ext.example.com/invite')
 
-    def test_with_the_switch_off_the_message_is_only_logged_as_before(self):
-        with mock.patch.object(strangers, 'enabled', return_value=False):
-            self.send(direct('m1'))
-        self.app.messenger.send_text.assert_not_called()
-        self.assertFalse((self.ctx.state_dir / strangers.FOLDER).exists())
-        self.assertEqual(self.ignored(), ['not_owner'])
-
     def test_only_a_persons_refused_direct_message_gets_it(self):
         self.send({**direct('b1'), 'sender_type': 'app'})  # Another bot.
         self.send(group_event('g1', '@Covey 帮我看看', MEMBER))  # A member, in a group not opened to members.

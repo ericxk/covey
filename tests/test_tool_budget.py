@@ -90,17 +90,12 @@ class ClaudeHookTest(unittest.TestCase):
         self.assertIn("这次的 Bash 被拦下了", output["permissionDecisionReason"])
         self.assertEqual(self.call("Agent")["hookSpecificOutput"]["permissionDecision"], "deny")  # Every one after.
 
-    def test_without_the_option_or_with_the_hooks_off_nothing_is_refused(self):
+    def test_without_the_option_nothing_is_refused(self):
         for options in ({}, {"tool_budget": {}}, {"tool_budget": {"calls": "2", "text": "x"}}, {"tool_budget": {"calls": 2}}):
             turn = hooks.TurnHooks(SimpleNamespace(options=options))
             self.assertNotIn({"hookCallbackIds": [hooks.BUDGET]}, turn.registration().get("PreToolUse", []), options)
             for _ in range(4):
                 self.assertEqual(turn.answer(hooks.BUDGET, {"tool_name": "Bash"}), {}, options)
-        with mock.patch.object(hooks, "enabled", return_value=False):
-            turn = hooks.TurnHooks(SimpleNamespace(options={"tool_budget": {"calls": 1, "text": "x"}}))
-            self.assertEqual(turn.registration(), {})
-            for _ in range(3):
-                self.assertEqual(turn.answer(hooks.BUDGET, {"tool_name": "Bash"}), {})
 
 
 class AgyHookTest(unittest.TestCase):

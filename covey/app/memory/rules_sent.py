@@ -98,11 +98,6 @@ def refresh_of(caps) -> str:
     return rules if rules in (REREAD, ON_COMPACTION) else ""
 
 
-def enabled(environ=None) -> bool:
-    """支持系统提示通道的 Harness 默认将 Bridge 规则放在系统层。"""
-    return True
-
-
 def version(text: str) -> str:
     """The rules' sha12."""
     return hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()[:12]

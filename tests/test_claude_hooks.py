@@ -170,9 +170,6 @@ class TurnTest(Clean):
             ctx = dataclasses.replace(base, options={**base.options, **options})
             self.assertEqual(run(ctx).outcome.status, "completed")
             self.assertEqual(set(started[-1].hooks), expected)
-        with mock.patch.object(hooks, "enabled", return_value=False):
-            run(base)
-        self.assertEqual(started[-1].hooks, {})
 
 
 if __name__ == "__main__":

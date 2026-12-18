@@ -18,7 +18,6 @@ from covey.core.jobs import BridgeReplyJob, carry_device, find_job_record
 from covey.core.message_ref import is_feishu_message_id
 from covey.core.metrics import mark, run_start, took_text
 from covey.core.model_settings import recorded_model_settings, recorded_work_mode
-from covey.core.deliveries import topic_steer
 from covey.core.providers import provider_of
 from covey.cards.review import recent_user_questions, render_stream_status
 from covey.cards.streaming import steer_label
@@ -99,12 +98,12 @@ def _cached_model_label(state_dir: Path | None, harness: Any, model: str) -> str
 def steers_on_arrival(job, ahead) -> bool:
     """Whether ``job``, a topic's message just queued behind ``ahead`` (the topic's tasks before it), goes at once into
     the task it is bound to (``steer_target_job_id``, the last of them), as a click on its queued card's 补充 sends it
-    (app/steer/steering.py steer_on_arrival): the switch is on (``topic_steer``), the Harness takes supplements (not dsh),
+    (app/steer/steering.py steer_on_arrival): the Harness takes supplements (not dsh),
     the topic is not the butler's family (its supplements have no receipt card and go their own way, app/butler/butler.py
     supplement) and that task has started. One waiting for an answer, closing or ended is tried too: it takes nothing,
     and the card says why."""
     target = ahead[-1] if ahead else None
-    return (target is not None and target.job_id == job.steer_target_job_id and topic_steer()
+    return (target is not None and target.job_id == job.steer_target_job_id
             and gates.allows(job.harness_capabilities, gates.STEER)
             and not traits_of(job).lists_supplements and job_stage(target) != "queued")
 

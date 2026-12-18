@@ -728,7 +728,7 @@ def device_notice(record, job_id, directory) -> str:
 def queue_lost(app, job, ctx) -> None:
     """A butler turn's runner is done or gone: the owner's messages its turn never took, which the runner marked
     (app/steer/steering.py requeue_lost), become turns of their own here; a runner never queues a job. A topic's turn
-    the same, for the messages that went into it as they arrived (COVEY_TOPIC_STEER, core/deliveries.py topic_steer) and
+    the same, for the messages that went into it as they arrived (app/steer/steering.py steer_on_arrival) and
     the words handed to it (core/deliveries.py handed, WAVE12 W2-B: whatever the switch says; Steering.queue_lost reads
     the ones that went in as they arrived only with it on)."""
     try:

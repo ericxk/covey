@@ -202,7 +202,7 @@ def notes(state_dir, job) -> list:
     cp = read_checkpoint(Path(path)) if path else {}
     items = criteria.read(state_dir, _field(job, "topic_id"))
     found = (acceptance_element(checkpoint_acceptance(cp)), criteria_element(criteria.unmet(items, cp)) if items else None,
-             repo_check_element(repo_check.kept(_field(job, "diff_json_path"))) if repo_check.enabled() else None,
+             repo_check_element(repo_check.kept(_field(job, "diff_json_path"))),
              fact_check_element(_field(job, "fact_note") or (fact_check.note(job.get(fact_check.FIELD) or {})
                                                              if isinstance(job, dict) else "")))
     return [element for element in found if element]

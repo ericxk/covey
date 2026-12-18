@@ -61,7 +61,7 @@ def rule_of(raw) -> dict | str:
     if not isinstance(raw, dict):
         return "请设置完整的执行时间规则"
     every = raw.get("every")
-    if every == CHECK and checks.enabled():
+    if every == CHECK:
         minutes = raw.get("minutes")
         if isinstance(minutes, bool) or not isinstance(minutes, int) or not checks.EVERY_MIN <= minutes <= checks.EVERY_MAX:
             return f"检查间隔需为 {checks.EVERY_MIN}–{checks.EVERY_MAX} 的整数分钟"

@@ -52,7 +52,6 @@ class LarkCliUpgradeTest(unittest.TestCase):
         env = {key: value for key, value in self.env.items() if key != "LARK_BRIDGE_LARK_CLI_UPDATE"}
         for switch in ({}, {"COVEY_LARK_CLI_UPDATE": "0"}, {"LARK_BRIDGE_LARK_CLI_UPDATE": "off"}):
             with self.subTest(switch=switch):
-                self.assertTrue(lcu.on({**env, **switch}))
                 self.assertEqual(lcu.note({**env, **switch}, self.said.append), lcu.PLANNED)
                 self.assertIn("1.0.99", self.said[-1])
                 self.assertIn("升级时会运行 lark-cli update", self.said[-1])

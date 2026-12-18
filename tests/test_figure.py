@@ -853,14 +853,12 @@ class WebTest(unittest.TestCase):
 
 
 class PromptTest(unittest.TestCase):
-    def test_the_rule_is_there_only_when_figures_are_on(self):
+    def test_the_rule_is_a_topics_not_the_butlers(self):
         rules = prompts.constraints("Claude Code")
         self.assertIn(prompts.FIGURE_RULE, rules)
         self.assertIn("结构化 JSON", rules)
         self.assertNotIn("covey ui guide", rules)
         self.assertNotIn("covey figure guide", prompts.constraints("Claude Code", butler=True))
-        with mock.patch("covey.core.figure.enabled", return_value=False):
-            self.assertNotIn("covey figure guide", prompts.constraints("Claude Code"))
 
 
 if __name__ == "__main__":

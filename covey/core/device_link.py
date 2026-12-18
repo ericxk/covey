@@ -276,6 +276,7 @@ class DeviceProcess:
         self._thread = None
         self._dirty = False
         self._hold = lambda: False
+        self._hold_failed = False  # A hold that raised was logged once: the watch asks it four times a second.
         self._att = None
         self._state = "connecting"
         self._offset = 0
@@ -460,9 +461,14 @@ class DeviceProcess:
                     "stop_requested": self.stop_requested}
 
     def _holding(self):
+        """Whether a question waits for the user (``set_hold``). The hold is the backend's callback: one that raises
+        counts as no question rather than stopping the link's watch."""
         try:
             return bool(self._hold())
-        except Exception:
+        except Exception as exc:
+            if not self._hold_failed:
+                self._hold_failed = True
+                log.warning("device %s: the hold check raised %s: %s", self.alias, type(exc).__name__, exc)
             return False
 
     def set_hold(self, hold):
@@ -908,11 +914,7 @@ class DeviceProcess:
         return self._down_total
 
     def _limit(self):
-        try:
-            waiting = bool(self._hold())
-        except Exception:
-            waiting = False
-        return self.link.waiting_patience if waiting else self.link.patience
+        return self.link.waiting_patience if self._holding() else self.link.patience
 
     def _lose_if_patience_ran_out(self):
         with self._cond:

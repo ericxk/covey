@@ -355,11 +355,9 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         return display_text, delivery_text, question_omitted
 
     def repo_check(self, text, diff):
-        """仓库出口检查 (core/repo_check.py, COVEY_REPO_CHECK; off: ``text`` as it was, nothing read): what the turn wrote
-        into the repositories of ``diff`` that are not Covey's own, its line after the diff note (display only; the
-        answer card shows it from the turn's diff.json, app/turns/answer_cards.py notes). Never raises."""
-        if not repo_check.enabled():
-            return text
+        """仓库出口检查 (core/repo_check.py): what the turn wrote into the repositories of ``diff`` that are not Covey's
+        own, its line after the diff note (display only; the answer card shows it from the turn's diff.json,
+        app/turns/answer_cards.py notes). Never raises."""
         job = self.job
         try:
             found = repo_check.after_turn(self.ctx.state_dir, job, diff, getattr(job, "topic_id", "") or self.ctx.topic_id,

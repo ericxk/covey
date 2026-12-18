@@ -92,7 +92,7 @@ def compact_main(directory) -> int:
             # turn compacts first, with its own.
             caps = backend_capabilities(app.backend, target)
             rules = ""
-            if gates.value(caps, "system_rules") and rules_sent.enabled():
+            if gates.value(caps, "system_rules"):
                 rules = (rules_sent.pinned_text(target, job, rules_sent.entry(target, job, session))
                          if rules_sent.refresh_of(caps) == rules_sent.REREAD else "")
                 if not rules:

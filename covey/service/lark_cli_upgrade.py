@@ -31,11 +31,6 @@ DONE, CURRENT, PLANNED, SKIPPED, FAILED, BROKEN = "done", "current", "planned", 
 PACKAGE = ("@larksuite", "cli")
 
 
-def on(env=None) -> bool:
-    """升级时默认检查并顺带更新 npm 全局安装的 lark-cli。"""
-    return True
-
-
 def _quiet(run, argv, env, seconds=VERSION_SECONDS) -> str:
     """The stdout of ``argv`` (stripped), '' when it cannot run, fails or takes over ``seconds``."""
     try:

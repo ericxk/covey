@@ -226,7 +226,7 @@ def view(state, chat, now) -> dict:
         return {"on": False}
     with one_scan():
         return {"on": True, "limits": {"title": records.TITLE_CHARS, "prompt": records.PROMPT_CHARS, "count": records.COUNT,
-                                       "hours_max": records.HOURS_MAX, "check": checks.enabled()},
+                                       "hours_max": records.HOURS_MAX, "check": True},
                 "items": [item(state, record, now) for record in records.records(state, chat)]}
 
 
@@ -448,7 +448,7 @@ class Schedules:
 
     def watch(self, state, record, now) -> bool:
         """The schedule's check handed to the pool (its ``next_at`` has come), unless it runs already: whether it was."""
-        if self.closed or not checks.enabled() or not isinstance(record.get("check"), dict) or self.ctx is None:
+        if self.closed or not isinstance(record.get("check"), dict) or self.ctx is None:
             return False
         key = record["id"]
         with self.lock:
