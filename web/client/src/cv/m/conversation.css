@@ -1713,7 +1713,9 @@
   }
   .cv.m .qb-act,
   .cv.m .qb-more {
+    min-width: var(--hit);
     min-height: var(--hit);
+    justify-content: center;
     padding: 0 var(--sp-2);
   }
   .cv.m .qb-meta {

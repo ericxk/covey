@@ -42,14 +42,14 @@ export function filterOwnOutbox(outbox: readonly OutboxView[], topicKey: string)
 }
 
 /**
- * 这个会话主角自己的轮次（/api/topics/<key>）要不要拉、拉到的算不算实时数据。普通话题页一直拉；纯管家页和全部动态不拉，用房间轮次；
- * 负责人页只在用得上时拉：快照里有它开着的题、本页正在交回答（交卷期间快照叠加已经把题去掉），
- * 或本次挂载拉到的负责人轮次里还有这道题（following，见 ownAskFollowed）。
+ * 这个会话主角自己的轮次（/api/topics/<key>）要不要拉、拉到的算不算实时数据。普通话题页一直拉；全部动态不拉，用房间轮次；
+ * 负责人页和纯管家页只在用得上时按需拉：快照里有它开着的题、本页正在交回答（交卷期间快照叠加已经把题去掉），
+ * 或本次挂载拉到的自身轮次里还有这道题（following，见 ownAskFollowed）。
  * 负责人页挂载时另外先拉一次（Conversation 里的 leadProbed），那一次拉到之前缓存里的不算数。
  */
-export function ownTurnsNeeded(o: { room: boolean; lead: boolean; answering: boolean; snapAsks: boolean; following: boolean }): boolean {
+export function ownTurnsNeeded(o: { room: boolean; lead: boolean; butler?: boolean; answering: boolean; snapAsks: boolean; following: boolean }): boolean {
   if (!o.room) return true;
-  return o.lead && (o.answering || o.snapAsks || o.following);
+  return (o.lead || Boolean(o.butler)) && (o.answering || o.snapAsks || o.following);
 }
 
 /**

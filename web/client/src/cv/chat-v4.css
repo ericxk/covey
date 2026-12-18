@@ -2710,4 +2710,9 @@
     border-radius: 0;
     box-shadow: none;
   }
+
+  /* 托管手机右下水印浮标存在时，底栏右侧局部让出 --wm-clear 避免挡住右下角「保存」按钮；无浮标或关闭后归零 */
+  .cv.m.has-plat-badge .qbe-dialog-full .qbe.expanded .qbe-foot {
+    padding-right: var(--wm-clear);
+  }
 }

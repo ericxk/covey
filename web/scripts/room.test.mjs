@@ -105,15 +105,22 @@ test('专项页的负责人对话（T952）：负责人自己在等你的题照�
   const lead = R.roomQuestion(true, { question: q, outbox: mine }, hall);
   assert.equal(lead.question, q);
   assert.deepEqual(lead.ops.map((o) => [o.op_id, o.state]), [['a1', 'done'], ['s1', 'failed']]);
+  // 纯管家页同理：管家主线或并行线的问题统一以 topic_key = butler 挂进管家对话并合并自身发件
+  const butlerQ = { token: 'qb', topic_key: B, turn_key: null, questions: [{ id: 'a', question: '先推哪批？', options: [] }], state: 'open', answer: null };
+  const butlerMine = [{ op_id: 'ab1', kind: 'answer', topic_key: B, state: 'new' }];
+  const butlerRes = R.roomQuestion(true, { question: butlerQ, outbox: butlerMine }, hall);
+  assert.equal(butlerRes.question, butlerQ);
+  assert.deepEqual(butlerRes.ops.map((o) => o.op_id), ['ab1', 's1', 'a1']);
   assert.deepEqual(R.roomQuestion(false, { question: q, outbox: mine }, hall), { question: null, ops: hall });
   // 负责人的对话还没取到（占位）时没有题，不报错
   assert.deepEqual(R.roomQuestion(true, undefined, hall), { question: null, ops: hall });
 });
 
-test('专项页的负责人对话接上了负责人自己的题：底部完整问题卡可视时隐藏顶部重复摘要卡，滚出可视区后浮现单行跳转条（T952 / U5）', () => {
+test('专项负责人与纯管家对话接上了自己的题：底部完整问题卡可视时隐藏顶部重复摘要卡，滚出可视区后浮现单行跳转条', () => {
   const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv', 'Conversation.tsx'), 'utf8');
   assert.doesNotMatch(src, /question: null, outbox: rq\.data\.outbox/u);
-  assert.match(src, /roomQuestion\(!!room\.lead, ownData/u);
+  assert.match(src, /const hasOwnRoomAsk: boolean = Boolean\(room\?\.lead \|\| isPureButlerRoom\);/u);
+  assert.match(src, /roomQuestion\(hasOwnRoomAsk, ownData/u);
   assert.doesNotMatch(src, /<AskBand\b/u, '不再在底部问题卡上方无条件叠画整块 AskBand');
   assert.match(src, /IntersectionObserver/u, '监听底部 #a-question 在滚动区内的可视状态');
   assert.match(src, /shouldShowAskJump\(/u);

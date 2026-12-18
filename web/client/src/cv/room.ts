@@ -814,12 +814,12 @@ export function resolveJobLocateTarget(
 }
 
 /**
- * 专项页的负责人对话（T952）：负责人自己在等你答的题，和话题页上同一道题一样画——顶上“等你 · 要你定”、底下问题面板、输入框就是回答。
- * 题和它的发件行（交过回答的锁住）都从负责人自己的对话（`own`，/api/topics/<负责人>）读，发件行再并上大厅的；
- * 大厅不是哪一个话题的，没有这道题（大厅里的题是一行“等你”，点了去那个话题答）。以前专项页也一律没有，题只在从看板点进负责人时才看得到。
+ * 专项负责人对话与纯管家对话：主角自己在等你答的题，和话题页上同一道题一样画——底部问题面板直接作答。
+ * 题和它的发件行（交过回答的锁住）都从主角自己的对话（`own`，/api/topics/<key>）读，发件行再并上房间的；
+ * 全部动态不是哪一个话题的，没有这道题（全部动态里的题是一行“等你”，点了直达对应话题或管家页答）。
  */
-export function roomQuestion<Q>(lead: boolean, own: { question?: Q | null; outbox?: OutboxView[] } | undefined, roomOutbox: OutboxView[]): { question: Q | null; ops: OutboxView[] } {
-  if (!lead) return { question: null, ops: roomOutbox };
+export function roomQuestion<Q>(hasOwnAsk: boolean, own: { question?: Q | null; outbox?: OutboxView[] } | undefined, roomOutbox: OutboxView[]): { question: Q | null; ops: OutboxView[] } {
+  if (!hasOwnAsk) return { question: null, ops: roomOutbox };
   const mine: OutboxView[] = own?.outbox ?? [];
   const seen = new Set<string>(mine.map((o: OutboxView) => o.op_id));
   return { question: own?.question ?? null, ops: [...mine, ...roomOutbox.filter((o: OutboxView) => !seen.has(o.op_id))] };

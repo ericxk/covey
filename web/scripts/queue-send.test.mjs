@@ -289,3 +289,110 @@ test('排队编辑避让底部浮动胶囊，手机端直接弹全屏编辑层',
   const css = readFileSync(new URL('../client/src/cv/queuedBubbles.css', import.meta.url), 'utf8');
   assert.match(css, /\.cv \.feed\.qedit \.col\{padding-bottom:72px\}/u, '编辑态为消息流底部保留安全留白');
 });
+
+test('管家对话流底部排队气泡：主线与并行线合并展示、超 20 条总数提示、改词与撤回乐观更新及仅凭快照收敛', async () => {
+  const CS = await import('../client/src/cv/convState.ts');
+  const PO = await import('../client/src/data/pendingOps.ts');
+
+  const butlerKey = 'butler-main';
+  const mergedJobs = Array.from({ length: 20 }, (_, i) => ({
+    job_id: String(101 + i),
+    message_id: `web-bq-${i + 1}`,
+    text: i === 0 ? '主线排队：看下今日构建' : i === 1 ? '并行线排队：帮我查下日志' : `管家排队消息 ${i + 1}`,
+    created_at: 1700000000 + i,
+  }));
+  const butlerTopic = {
+    key: butlerKey,
+    kind: 'butler',
+    title: '管家',
+    state: '在做',
+    tone: 'running',
+    queued_jobs: mergedJobs,
+    queued_total: 23,
+  };
+
+  // 1) 纯管家页无待答题时不拉单话题 /turns，直接从快照读取合并后的 queued_jobs 与 queued_total
+  const rt = CS.selectOwnRuntime({
+    kind: 'butler',
+    activity: false,
+    own: { data: undefined, ready: false },
+    turns: [],
+    roomTurns: [{ key: 'b:1', seq: 1, role: 'agent', status: 'running', job_id: '99', topic_key: butlerKey }],
+    roomFetched: true,
+    topicKey: butlerKey,
+    topic: butlerTopic,
+  });
+  assert.equal(rt.queuedJobs.length, 20);
+  assert.equal(rt.queuedTotal, 23);
+  assert.equal(rt.queuedTotal - rt.queuedJobs.length, 3, '超过 20 条时露出还有 3 条排在后面的余量');
+
+  // 2) 就地改词会话与渲染行构建
+  const entries = Q.buildQueuedEntries(rt.queuedJobs.slice(0, 2), [], true);
+  assert.equal(Q.queuedStatusLabel(0, entries.length), '排队中 · 第 1 条');
+  assert.equal(Q.queuedStatusLabel(1, entries.length), '排队中 · 第 2 条');
+  let session = Q.openEditingSession(rt.queuedJobs[1], entries[1].key, 1, entries.length);
+  session = Q.updateEditingDraft(session, '并行线排队：改查构建报错日志');
+  const rows = Q.buildQueuedRenderRows(entries, session, false);
+  assert.deepEqual(
+    rows.map((r) => (r.kind === 'editor' ? ['editor', r.jobId, r.gone] : ['card', r.entry.job.job_id])),
+    [['card', '101'], ['editor', '102', false]],
+  );
+
+  // 3) pendingOps 乐观叠加：管家改词（queue_edit）与撤回（stop + job_id + room: true）在快照上即时生效并扣减 queued_total
+  const snap = { butler_key: butlerKey, synced_at: null, projects: [], topics: [butlerTopic], questions: [] };
+  const editReq = { op_id: 'op-be1', kind: 'queue_edit', topic_key: butlerKey, payload: { job_id: '102', text: '并行线排队：改查构建报错日志', room: true } };
+  const dropReq = { op_id: 'op-bd1', kind: 'stop', topic_key: butlerKey, payload: { job_id: '101', room: true } };
+  const editedSnap = PO.overlaySnapshot(snap, [{
+    opId: editReq.op_id,
+    kind: 'queue_edit',
+    outboxKind: 'queue_edit',
+    topicKey: butlerKey,
+    phase: 'waiting',
+    message: '',
+    createdAt: 1000,
+    updatedAt: 1000,
+    settled: false,
+    intent: PO.buildIntentFromOutbox(editReq),
+  }], 2000);
+  assert.equal(editedSnap.topics[0].queued_jobs?.[1].text, '并行线排队：改查构建报错日志');
+
+  const droppedSnap = PO.overlaySnapshot(snap, [{
+    opId: dropReq.op_id,
+    kind: 'queue_drop',
+    outboxKind: 'stop',
+    topicKey: butlerKey,
+    phase: 'waiting',
+    message: '',
+    createdAt: 1001,
+    updatedAt: 1001,
+    settled: false,
+    intent: PO.buildIntentFromOutbox(dropReq),
+  }], 2000);
+  assert.equal(droppedSnap.topics[0].queued_jobs?.length, 19);
+  assert.equal(droppedSnap.topics[0].queued_total, 22, '撤回排队气泡后 queued_total 同步减 1，不误报多出一条');
+
+  // 4) opTrack 仅凭快照收敛（纯管家页不拉 /turns 时走 v.snap 分支）
+  const editExp = T.expectation(editReq, new Set());
+  assert.ok(editExp);
+  assert.equal(editExp({ snap }), false);
+  assert.equal(editExp({ snap: editedSnap }), true);
+  const dropExp = T.expectation(dropReq, new Set());
+  assert.ok(dropExp);
+  assert.equal(dropExp({ snap }), false);
+  assert.equal(dropExp({ snap: droppedSnap }), true);
+
+  // 5) Conversation.tsx 与 QueuedBubbles.tsx 接线守卫：纯管家页传 roomLead=true、topicKey=管家 与 total=queuedTotal
+  const conv = readFileSync(new URL('../client/src/cv/Conversation.tsx', import.meta.url), 'utf8');
+  assert.match(conv, /const showQueuedBubbles: boolean = !isActivityRoom;/u);
+  assert.match(conv, /<QueuedBubbles[\s\S]*?topicKey=\{topicKey\}[\s\S]*?jobs=\{queuedJobs\}[\s\S]*?total=\{queuedTotal\}[\s\S]*?roomLead=\{!!\(room\?\.lead \|\| isPureButlerRoom\)\}/u);
+  const qb = readFileSync(new URL('../client/src/cv/QueuedBubbles.tsx', import.meta.url), 'utf8');
+  assert.match(qb, /kind:\s*'queue_edit',\s*topic_key:\s*topicKey,\s*payload:\s*\{\s*job_id:\s*targetId,\s*text:\s*nextText,\s*\.\.\.\(roomLead \? \{ room: true \} : \{\}\)\s*\}/u);
+  assert.match(qb, /kind:\s*'stop',\s*topic_key:\s*topicKey,\s*payload:\s*\{\s*job_id:\s*job\.job_id,\s*\.\.\.\(roomLead \? \{ room: true \} : \{\}\)\s*\}/u);
+  assert.match(qb, /data-testid="queued-overflow">还有 \{extraCount\} 条排队消息排在后面/u);
+
+  // 手机端 44px 实体热区与托管全屏编辑层避让右下水印守卫
+  const mConvCss = readFileSync(new URL('../client/src/cv/m/conversation.css', import.meta.url), 'utf8');
+  assert.match(mConvCss, /\.cv\.m \.qb-act,\s*\.cv\.m \.qb-more\s*\{[^}]*min-width:\s*var\(--hit\);[^}]*min-height:\s*var\(--hit\);/u);
+  const chatV4Css = readFileSync(new URL('../client/src/cv/chat-v4.css', import.meta.url), 'utf8');
+  assert.match(chatV4Css, /\.cv\.m\.has-plat-badge \.qbe-dialog-full \.qbe\.expanded \.qbe-foot\s*\{[^}]*padding-right:\s*var\(--wm-clear\)/u);
+});

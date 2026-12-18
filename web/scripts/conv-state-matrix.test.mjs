@@ -120,6 +120,30 @@ test('三类房间统一状态机（convState）覆盖管家大厅、专项负�
   assert.equal(hallButlerRunning.stoppable, true);
   assert.equal(hallButlerRunning.liveJobId, '305', '只拿管家自己的 job_id，不拿负责人 B 的 202');
   assert.equal(hallButlerRunning.stopIdleTitle, '停止管家当前任务');
+  assert.deepEqual(
+    Q.buildStopPayload(true, hallButlerRunning.liveJobId),
+    { room: true, target_job_id: '305' },
+    '停管家必须随 topic_key = butler 带上 room: true 与 target_job_id',
+  );
+
+  // 3b) 管家并行线在跑（后端归并到 topic_key = butler-1，带 track 槽位）-> 照样精准拿到该并行线 job_id 可停
+  const hallTurnsButlerTrackRunning = [
+    ...hallTurnsOthersRunning,
+    { key: 'butler-1:t1-1', seq: 5, role: 'owner', status: 'done', topic_key: 'butler-1', track: 1, body: '并行查一下构建' },
+    { key: 'butler-1:t1-2', seq: 6, role: 'agent', status: 'running', job_id: '412', topic_key: 'butler-1', track: 1, body: '并行执行中' },
+  ];
+  const hallButlerTrack = CS.resolveRoomRuntimeState({
+    kind: 'butler',
+    topicKey: 'butler-1',
+    ownTurnsReady: true,
+    ownTurns: CS.filterOwnTurns(hallTurnsButlerTrackRunning, 'butler-1', true),
+    roomTurns: hallTurnsButlerTrackRunning,
+    topic: runningButler,
+  });
+  assert.equal(hallButlerTrack.running, true);
+  assert.equal(hallButlerTrack.stoppable, true);
+  assert.equal(hallButlerTrack.liveJobId, '412', '管家并行线运行中也能精准绑定 target_job_id');
+  assert.deepEqual(Q.buildStopPayload(true, hallButlerTrack.liveJobId), { room: true, target_job_id: '412' });
 
   // 4) 管家大厅，管家仅排队（queued）-> running=false、queuedNow=true、stoppable=true、liveJobId=''
   const hallButlerQueued = CS.resolveRoomRuntimeState({

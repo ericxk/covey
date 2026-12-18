@@ -257,9 +257,11 @@ export const ActRow = React.memo(function ActRow({
     const sourceKey: string = qView?.source_topic_key && qView.source_topic_key !== t.topic_key ? qView.source_topic_key : '';
     const sourceTopic: SnapshotTopic | undefined = sourceKey ? topicMap.get(sourceKey) : undefined;
     const sourceLabel: string = sourceTopic?.number ? `看 T${sourceTopic.number} 说明` : '看来源说明';
-    const goTo: string = isLead && proj
-      ? `/projects/${encodeURIComponent(proj.key)}/chat`
-      : `/topics/${encodeURIComponent(t.topic_key)}`;
+    const goTo: string = isButler
+      ? '/butler'
+      : isLead && proj
+        ? `/projects/${encodeURIComponent(proj.key)}/chat`
+        : `/topics/${encodeURIComponent(t.topic_key)}`;
     return (
       <div
         className={`act act-ask${hl ? ' hl' : ''}`}
@@ -292,9 +294,7 @@ export const ActRow = React.memo(function ActRow({
             {sourceLabel}
           </Link>
         ) : null}
-        {isButler ? (
-          <span className="act-muted short">去飞书答</span>
-        ) : here ? (
+        {here ? (
           <button type="button" className="act-go short" onClick={onAnswerHere}>去回答 ›</button>
         ) : (
           <Link className="act-go short" to={goTo}>去回答 ›</Link>

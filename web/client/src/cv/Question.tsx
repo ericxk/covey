@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, FileText, MoreHorizontal, OctagonX, Paperclip, Plus, SkipForward, Sparkles, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { GlideMenu, Odometer, SlideSwap } from '@/components/ui/motion';
-import { UPLOAD_MAX_FILES, type OutboxView, type QuestionItem, type QuestionOption, type QuestionView, type SettingsConfigPage, type SettingsError } from '@shared/api.interface';
+import { UPLOAD_MAX_FILES, type OutboxView, type QuestionItem, type QuestionOption, type QuestionView, type SettingsConfigPage, type SettingsError, type SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { newOpId, useSettings } from '@client/src/hooks/use-workbench';
 import { isOverlayPhase, type PendingOp } from '@client/src/data/pendingOps';
@@ -31,6 +31,8 @@ import {
   buildDelegatePayload,
   buildRestRecommendedPayload,
   buildSkipAllPayload,
+  canAsideQuestion,
+  canHoldAutoQuestion,
   canSubmitSkipAll,
   createCardPointerFocusTracker,
   formatAnswerWaitLine,
@@ -418,6 +420,8 @@ export const QuestionPanel: React.FC<{
   onSubmitted?: () => void;
   onFoldChange?: (folded: boolean) => void;
   readonly?: boolean;
+  /** 提问所属会话角色：管家与负责人不提供「不处理」，管家不提供「先等我」 */
+  topicKind?: SnapshotTopic['kind'];
   sourceTopic?: QuestionSourceTopic | null;
   onJumpToSource?: (() => void) | null;
   expandSignal?: number;
@@ -429,6 +433,7 @@ export const QuestionPanel: React.FC<{
   onSubmitted,
   onFoldChange,
   readonly = false,
+  topicKind,
   sourceTopic = null,
   onJumpToSource = null,
   expandSignal = 0,
@@ -653,6 +658,8 @@ export const QuestionPanel: React.FC<{
   const auto = questionAutoAdvance(question, now, heldHere, autoLevelRule);
   const autoTag = auto ? autoAdvanceTag(auto) : null;
   const locked: boolean = form.locked || readonly;
+  const showAside: boolean = canAsideQuestion(question, topicKind);
+  const canHoldAuto: boolean = canHoldAutoQuestion(question, topicKind);
   const media: AnswerMedia | undefined = attachEnabled && (att.files.length > 0 || att.reuseImages.length > 0)
     ? { files: att.files, reuseImages: att.reuseImages }
     : undefined;
@@ -1218,7 +1225,7 @@ export const QuestionPanel: React.FC<{
                 {auto.due ? auto.remainingText : `剩 ${auto.remainingText}`}
               </span>
             ) : null}
-            {auto.kind === 'countdown' && question.auto_advance_holdable && !heldHere && !readonly ? (
+            {auto.kind === 'countdown' && question.auto_advance_holdable && canHoldAuto && !heldHere && !readonly ? (
               <button
                 type="button"
                 className="btn sm"
@@ -1289,7 +1296,7 @@ export const QuestionPanel: React.FC<{
                 <span>跳过题目，只发补充说明</span>
               </button>
             ) : null}
-            {question.extras ? (
+            {showAside ? (
               <button type="button" className="btn" disabled={locked} onClick={() => form.aside()} title={ASIDE_TIP}>
                 <span>不处理</span>
               </button>
@@ -1420,7 +1427,7 @@ export const QuestionPanel: React.FC<{
                   </span>
                 </button>
               ) : null}
-              {question.extras ? (
+              {showAside ? (
                 <button
                   type="button"
                   className="tm-item"

@@ -1,4 +1,4 @@
-import type { QuestionItem, QuestionOption, QuestionView, SayFile } from '@shared/api.interface';
+import type { QuestionItem, QuestionOption, QuestionView, SayFile, SnapshotTopic } from '@shared/api.interface';
 import { opWords } from './opWords';
 import { isRecommended } from './recommended';
 
@@ -432,4 +432,22 @@ export function formatAnswerWaitLine(elapsedSec: number): string {
   return remMin > 0
     ? `${opWords('waiting')}（已等 ${hr} 小时 ${remMin} 分钟）`
     : `${opWords('waiting')}（已等 ${hr} 小时）`;
+}
+
+/** 管家和负责人自己问的题不提供「不处理」按钮（后端同步拒绝），仅普通话题开放；负责人历史搁置题的恢复不受此限 */
+export function canAsideQuestion(
+  question: Pick<QuestionView, 'extras'> | null | undefined,
+  topicKind?: SnapshotTopic['kind'],
+): boolean {
+  if (!question?.extras) return false;
+  return topicKind !== 'butler' && topicKind !== 'lead';
+}
+
+/** 管家问题暂不支持「先等我」（后端拒绝 hold_auto），问题卡与看板保持一致不露出该按钮 */
+export function canHoldAutoQuestion(
+  question: Pick<QuestionView, 'auto_advance_holdable'> | null | undefined,
+  topicKind?: SnapshotTopic['kind'],
+): boolean {
+  if (!question?.auto_advance_holdable) return false;
+  return topicKind !== 'butler';
 }

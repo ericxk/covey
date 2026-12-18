@@ -315,3 +315,52 @@ test('前端接线与样式守卫：卡内附件、气泡回显、底栏解禁�
   assert.match(css, /\.cv\.m \.qc \.cp-atts\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto;/u, '手机端卡内附件条必须单行横滑');
   assert.match(css, /@layer state\s*\{[\s\S]*\.cv\.m\.kb-open \.q-yield-dock\s*\{\s*display:\s*none;/u, '手机软键盘弹起时在 @layer state 隐藏底栏退让轻条');
 });
+
+test('U4 管家与负责人隐藏「不处理」并保留历史恢复；管家禁用「先等我」，看板与动态行放开管家快答与直达', () => {
+  const withExtras = { ...singleChoiceQ, extras: true, auto_advance_holdable: true };
+  const noExtras = { ...singleChoiceQ, extras: false, auto_advance_holdable: false };
+
+  // 普通话题按 extras / auto_advance_holdable 照常控制
+  assert.equal(QF.canAsideQuestion(withExtras, 'topic'), true);
+  assert.equal(QF.canAsideQuestion(noExtras, 'topic'), false);
+  assert.equal(QF.canAsideQuestion(withExtras, undefined), true);
+  assert.equal(QF.canHoldAutoQuestion(withExtras, 'topic'), true);
+  assert.equal(QF.canHoldAutoQuestion(noExtras, 'topic'), false);
+
+  // 管家与负责人按 docs/ui.md U4 一律隐藏「不处理」
+  assert.equal(QF.canAsideQuestion(withExtras, 'butler'), false);
+  assert.equal(QF.canAsideQuestion(withExtras, 'lead'), false);
+  assert.equal(QF.canAsideQuestion(null, 'butler'), false);
+
+  // 管家后端仍拒绝 hold_auto，前端保持禁用；负责人仍按 auto_advance_holdable 决定
+  assert.equal(QF.canHoldAutoQuestion(withExtras, 'butler'), false);
+  assert.equal(QF.canHoldAutoQuestion(withExtras, 'lead'), true);
+
+  // Question / ConvBits / Conversation 接线守卫：隐藏「不处理」且保留负责人历史搁置题恢复入口
+  const question = readSrc('cv', 'Question.tsx');
+  assert.match(question, /const showAside: boolean = canAsideQuestion\(question, topicKind\);/u);
+  assert.match(question, /const canHoldAuto: boolean = canHoldAutoQuestion\(question, topicKind\);/u);
+  assert.equal((question.match(/\{showAside \?/gu) ?? []).length, 2, '桌面底栏与手机更多菜单两处「不处理」均受 showAside 控制');
+  assert.match(question, /auto\.kind === 'countdown' && question\.auto_advance_holdable && canHoldAuto/u, '管家隐藏「先等我」按钮');
+  assert.match(question, /const AsidePanel:[\s\S]*?question\.restorable/u, '保留负责人历史已搁置题的恢复（撤销）面板');
+
+  const convBits = readSrc('cv', 'ConvBits.tsx');
+  assert.match(convBits, /topicKind\?: SnapshotTopic\['kind'\];/u);
+  assert.match(convBits, /topicKind=\{topicKind\}/u);
+
+  const conv = readSrc('cv', 'Conversation.tsx');
+  assert.match(conv, /const questionTopicKind: SnapshotTopic\['kind'\] = butler \|\| isPureButlerRoom \|\| topicIsButler\s*\?\s*'butler'/u);
+  assert.match(conv, /<QuestionSlot[\s\S]*?topicKind=\{questionTopicKind\}/u);
+  assert.match(conv, /useQuestionForm\(topicKey, isActivityRoom \? null : question/u, '纯管家页解锁问题卡表单并用 topicKey（管家）提交');
+
+  // Board / ActRow 解封守卫：放开管家快答与 /butler 直达，移除「去飞书回答 / 去飞书答」，看板保持管家禁用 hold_auto
+  const board = readSrc('cv', 'Board.tsx');
+  assert.doesNotMatch(board, /去飞书回答/u, 'Board.tsx 移除管家“去飞书回答”限制');
+  assert.match(board, /const where: string = butler \? '\/butler' :/u, 'Board.tsx 管家问题卡直达 /butler');
+  assert.match(board, /const quick: boolean = tone === 'waiting' && canAnswer && !!q && quickAnswerable\(q\)/u, 'Board.tsx 放开管家待答问题快答');
+  assert.match(board, /auto\.kind === 'countdown' && q\.auto_advance_holdable && !heldHere && !butler && canAnswer/u, 'Board.tsx 仍对管家隐藏先等我（hold_auto）');
+
+  const actRow = readSrc('cv', 'ActRow.tsx');
+  assert.doesNotMatch(actRow, /去飞书答/u, 'ActRow.tsx 去掉无法点击的“去飞书答”');
+  assert.match(actRow, /const goTo: string = isButler\s*\?\s*'\/butler'/u, 'ActRow.tsx 管家问题横条指向 /butler');
+});

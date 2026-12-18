@@ -441,7 +441,7 @@ test('对话首帧轻绘下一帧桌面扩到 24 组（手机保持 8 组）、�
   assert.match(conv, /\{\(hold \? NO_ROWS : feedRows\)\.map\(/u, 'hold 时不画对话');
   assert.match(conv, /chatMarks\(groups\)/u, '刻度栏按取到的全部组算');
   assert.match(conv, /if \(!el \|\| !loaded \|\| !dataReady \|\| restored\.current \|\| hold \|\| !paneActive \|\| !isLayoutReady\(el\)\) return;/u, '打开时的定位等数据与放开后再做');
-  assert.match(conv, /const question: QuestionView \| null = pickQuestion\(\{ hold, turnsReady: !!data && !isPlaceholderData, turnsStale, fromTurns: data\?\.question, fromSnap: snapAsk \}\);/u, '轮次没到先用快照里的题（hold 帧也先用快照里的，T1120 F4）');
+  assert.match(conv, /const question: QuestionView \| null = pickQuestion\(\{\s*hold,\s*turnsReady: room \? \(hasOwnRoomAsk && ownReady\) : \(!!data && !isPlaceholderData\),\s*turnsStale,\s*fromTurns: data\?\.question,\s*fromSnap: snapAsk,?\s*\}\);/u, '轮次没到先用快照里的题（hold 帧也先用快照里的，T1120 F4）');
   const page = read('cv/TopicPage.tsx');
   assert.doesNotMatch(page, /useParams/u, '藏在保活池里时 useParams 会变空：按冻住的位置取 key');
   assert.match(page, /const key: string = topicKeyOf\(loc\.pathname\);/u);
@@ -832,7 +832,7 @@ test('T1120 F4：hold 帧问题卡先用快照里开着的题；平时轮次到�
   assert.equal(pickQuestion({ hold: false, turnsReady: true, fromTurns: oldQ, fromSnap: snapQ }), oldQ, '放开后以轮次接口为准（最新）');
   assert.equal(pickQuestion({ hold: false, turnsReady: false, fromTurns: oldQ, fromSnap: snapQ }), snapQ, '轮次没到（或是上一个话题的占位）用快照里的');
   assert.equal(pickQuestion({ hold: true, turnsReady: true, fromTurns: oldQ, fromSnap: null }), oldQ, '快照里没有：照旧用轮次里的');
-  assert.match(read('cv/Conversation.tsx'), /pickQuestion\(\{ hold, turnsReady: !!data && !isPlaceholderData, turnsStale, fromTurns: data\?\.question, fromSnap: snapAsk \}\)/u);
+  assert.match(read('cv/Conversation.tsx'), /pickQuestion\(\{\s*hold,\s*turnsReady: room \? \(hasOwnRoomAsk && ownReady\) : \(!!data && !isPlaceholderData\),\s*turnsStale,\s*fromTurns: data\?\.question,\s*fromSnap: snapAsk,?\s*\}\)/u);
 });
 
 test('T1120 F2/F3：点的就是当前这一页用 replace（不多压历史）；浏览器后退、手指滑走、交给浏览器的点击都取消排着的切页', () => {

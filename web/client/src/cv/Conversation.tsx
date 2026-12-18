@@ -328,6 +328,7 @@ const ConversationInner: React.FC<ConversationProps & {
   const roomScope: RoomScopeKind | null = room ? (room.scope ?? (room.lead ? 'lead' : 'butler')) : null;
   const isActivityRoom: boolean = roomScope === 'activity';
   const isPureButlerRoom: boolean = roomScope === 'butler';
+  const hasOwnRoomAsk: boolean = Boolean(room?.lead || isPureButlerRoom);
   const roomSpec: RoomQuerySpec | undefined = useMemo(
     () => (roomScope ? { scope: roomScope, project: roomProject, role: room?.role, unreadOnly: room?.unreadOnly } : undefined),
     [roomScope, roomProject, room?.role, room?.unreadOnly],
@@ -365,18 +366,19 @@ const ConversationInner: React.FC<ConversationProps & {
   const snapOpen: QuestionView[] = snapSlice.snapOpen as QuestionView[];
   const [ownFollowing, setOwnFollowing] = useState<boolean>(false);
   const [leadProbed, setLeadProbed] = useState<boolean>(false);
-  // 纯管家与全部动态不双发 /turns；负责人只在有题等你、本页在交回答、或本次拉到的轮次里还有这道题时拉自己的轮次（convState.ownTurnsNeeded）
+  // 全部动态不拉单话题 /turns；负责人与纯管家页仅在有题等你、本页在交回答或本次拉到的轮次里还有这道题时按需拉取
   const needOwnTurns: boolean = ownTurnsNeeded({
     room: !!room,
     lead: !!room?.lead,
+    butler: isPureButlerRoom,
     answering: answeringTokens.length > 0,
     snapAsks: snapOpen.length > 0,
     following: ownFollowing,
   });
   // 负责人页挂载时先拉一次：点过“不处理”还能撤销的题快照里没有，只有拉了才知道（拉到之前缓存里那份不用）
   const tq = useTurns(topicKey, needOwnTurns || (!!room?.lead && !leadProbed));
-  // 本次拉到的负责人轮次里还有这道题：操作收敛、快照去掉题的同一帧照样用，并从下一帧起接着拉，直到拉到的确认题没了（convState.ownAskFollowed）
-  const followNow: boolean = !!room?.lead && ownAskFollowed(tq);
+  // 本次拉到的负责人或管家轮次里还有这道题：操作收敛、快照去掉题的同一帧照样用，并从下一帧起接着拉，直到拉到的确认题没了
+  const followNow: boolean = hasOwnRoomAsk && ownAskFollowed(tq);
   useEffect(() => {
     setOwnFollowing(followNow);
   }, [followNow]);
@@ -442,7 +444,7 @@ const ConversationInner: React.FC<ConversationProps & {
   const collabs: CollabView[] = (room ? rq.data?.collabs : ownData?.collabs) ?? NO_COLLABS;
   const collabMap = useMemo(() => new Map<string, CollabView>(collabs.map((c: CollabView) => [c.key, c])), [collabs]);
   const butlerKey: string | null = rq.data?.butler_key ?? snapSlice.butlerKey;
-  const roomAsk = room ? roomQuestion(!!room.lead, ownData, rq.data?.outbox ?? []) : null;
+  const roomAsk = room ? roomQuestion(hasOwnRoomAsk, ownData, rq.data?.outbox ?? []) : null;
   const mergedOutbox: OutboxView[] = useMemo(
     () => (room ? (room.lead || isPureButlerRoom ? mergeRoomOutbox(ownData?.outbox, rq.data?.outbox) : (rq.data?.outbox ?? [])) : (ownData?.outbox ?? [])),
     [room, isPureButlerRoom, ownData?.outbox, rq.data?.outbox],
@@ -596,7 +598,7 @@ const ConversationInner: React.FC<ConversationProps & {
         })),
     [isActivityRoom, roomKind, topicKey, ownTurnsReady, ownTurns, room, roomTurns, topic, qKeys, snapLive, readonly],
   );
-  const snapAsk: QuestionView | null = mode === 'topic' && !butler ? (snapOpen[0] ?? null) : null;
+  const snapAsk: QuestionView | null = (mode === 'topic' || hasOwnRoomAsk) ? (snapOpen[0] ?? null) : null;
   // 飞书上答完了、快照先到而轮次接口那份还没跟上：不把旧题挂出来让人再选一次（topicSlot.answeredElsewhere）
   const turnsStale: boolean = answeredElsewhere(data?.question, {
     snapLive,
@@ -606,7 +608,13 @@ const ConversationInner: React.FC<ConversationProps & {
     snapOpen,
     answering: answeringTokens,
   });
-  const question: QuestionView | null = pickQuestion({ hold, turnsReady: !!data && !isPlaceholderData, turnsStale, fromTurns: data?.question, fromSnap: snapAsk });
+  const question: QuestionView | null = pickQuestion({
+    hold,
+    turnsReady: room ? (hasOwnRoomAsk && ownReady) : (!!data && !isPlaceholderData),
+    turnsStale,
+    fromTurns: data?.question,
+    fromSnap: snapAsk,
+  });
   const loaded: boolean = !isPlaceholderData;
   const dataReady: boolean = !isPlaceholderData && (room ? rq.data !== undefined : ownData !== undefined);
   const hasExplicitTarget: boolean = useMemo(() => {
@@ -627,7 +635,7 @@ const ConversationInner: React.FC<ConversationProps & {
     return false;
   }, [location.search, dataReady, turns, room, topicKey]);
   const input = useRef<ComposerHandle>(null);
-  const form = useQuestionForm(topicKey, butler || isActivityRoom ? null : question, roomAsk ? roomAsk.ops : outbox);
+  const form = useQuestionForm(topicKey, isActivityRoom ? null : question, roomAsk ? roomAsk.ops : outbox);
   // 纯管家页解绑历史枷锁，与负责人/普通话题一致展示独立排队气泡；仅全部动态多路聚合页不展示单会话排队
   const showQueuedBubbles: boolean = !isActivityRoom;
 
@@ -797,7 +805,13 @@ const ConversationInner: React.FC<ConversationProps & {
   // 有题在等时由上方问题卡内直接作答，底栏退让成轻条（点“先聊别的”才恢复底栏按独立消息发）
   const asking = question && isOpenQuestion(question) ? question : null;
   const askReadOnly: boolean = Boolean(readonly) || !topicAllows(topic, 'answer');
-  const answering: boolean = !askReadOnly && !butler && !!asking && asking.questions.length > 0 && !form.locked;
+  const answering: boolean = !askReadOnly && !isActivityRoom && !!asking && asking.questions.length > 0 && !form.locked;
+  const questionTopicKind: SnapshotTopic['kind'] = butler || isPureButlerRoom || topicIsButler
+    ? 'butler'
+    : (room?.lead || topicIsLead)
+      ? 'lead'
+      : 'topic';
+  const topLevelConversation: boolean = questionTopicKind === 'butler' || questionTopicKind === 'lead';
   const [chatAsideToken, setChatAsideToken] = useState<string>('');
   const [questionFolded, setQuestionFolded] = useState<boolean>(false);
   const askingToken: string = asking?.token ?? '';
@@ -931,14 +945,14 @@ const ConversationInner: React.FC<ConversationProps & {
   const waiting: boolean = !!asking || Boolean(topicView?.waiting);
   const { stop: rawStop, stopping, stopLabel, stopTitle } = useConvStop({ topicKey, room, turns: ownTurns, running: stoppable || readonlyStoppable, outbox: ownOutbox, topic, targetJobId: liveJobId });
   // 正在停掉当前轮时立即剥离旧 target_job_id，防止随后发出的补充撞上已结束任务报红字；纯管家页同样支持精确补充
-  const steerTargetJobId: string = !isActivityRoom && !answering && !stopping && !(waiting && !isLeadTopic(topic)) && !steerQueues(topic, running)
+  const steerTargetJobId: string = !isActivityRoom && !answering && !stopping && !(waiting && !topLevelConversation) && !steerQueues(topic, running)
     ? liveJobId
     : '';
   const { route, onText, putQuote, quoteOf, sel, setSel, replyCollab, onMouseUp, askSelection, canQueue: routeCanQueue, isMentionOpen, activityTargetLabel } = useConvRoute({
     room, topicKey, mode, butler, topic, answering: showQuestionYield, onRequestComposer: openComposerAndRun, snap, getSnap: getLatestSnap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId: steerTargetJobId, paneActive, fold,
   });
   const asideQueueChat: boolean = Boolean(
-    answering && !isLeadTopic(topic) && (webContract ?? 0) >= 72 && !isActivityRoom && routeCanQueue,
+    answering && !topLevelConversation && (webContract ?? 0) >= 72 && !isActivityRoom && routeCanQueue,
   );
   const outsideReplyEligible: boolean = Boolean(
     !readonly && mode === 'topic' && !room && !butler && canUseOutsideReply(topic) && outsideTarget,
@@ -1289,12 +1303,12 @@ const ConversationInner: React.FC<ConversationProps & {
   const askEl = useRef<HTMLDivElement>(null);
   const askMounted: boolean = !!question && (hold || (!!data && !isPlaceholderData));
   const [leadAskVisible, setLeadAskVisible] = useState<boolean>(true);
-  const leadAskKey: string = room?.lead && asking ? `${topicKey}:${asking.token}` : '';
+  const leadAskKey: string = hasOwnRoomAsk && asking ? `${topicKey}:${asking.token}` : '';
   useEffect(() => {
     setLeadAskVisible(true);
   }, [leadAskKey]);
   useEffect(() => {
-    if (!room?.lead || !askMounted || hold || !paneActive) {
+    if (!hasOwnRoomAsk || !askMounted || hold || !paneActive) {
       setLeadAskVisible(true);
       return undefined;
     }
@@ -1311,7 +1325,7 @@ const ConversationInner: React.FC<ConversationProps & {
     );
     io.observe(target);
     return () => io.disconnect();
-  }, [room?.lead, askMounted, hold, paneActive, leadAskKey]);
+  }, [hasOwnRoomAsk, askMounted, hold, paneActive, leadAskKey]);
 
   const prevInviteRef = useRef<number>(inviteSignal);
   useEffect(() => {
@@ -1430,17 +1444,17 @@ const ConversationInner: React.FC<ConversationProps & {
   }
   const queued: { placeholder: string; hint: string } | null = !waiting && steerQueues(topic, running) ? queuedWords(topicWho, desktop) : null;
   const canQueueSend: boolean = (
-    ((webContract ?? 0) >= 72 || queuedJobs.length > 0) && !readonly && !answering && !(waiting && !isLeadTopic(topic))
+    ((webContract ?? 0) >= 72 || queuedJobs.length > 0) && !readonly && !answering && !(waiting && !topLevelConversation)
     && !isActivityRoom && routeCanQueue
   ) || asideQueueChat;
   const autoQueue: boolean = (
-    !readonly && !answering && !(waiting && !isLeadTopic(topic))
+    !readonly && !answering && !(waiting && !topLevelConversation)
     && !isActivityRoom && routeCanQueue && steerQueues(topic, running)
   ) || asideQueueChat;
   const canQueueDelivery: boolean = canQueueSend && (running || stopping || queuedNow || queuedJobs.length > 0);
   const effectiveQueueDelivery: boolean = canQueueDelivery || asideQueueChat;
   const canQueueAction: boolean = canQueueSend && running && !stopping && !autoQueue;
-  const steerOnSend: boolean = !readonly && !isActivityRoom && running && !stopping && !autoQueue && !answering && !(waiting && !isLeadTopic(topic)) && routeCanQueue;
+  const steerOnSend: boolean = !readonly && !isActivityRoom && running && !stopping && !autoQueue && !answering && !(waiting && !topLevelConversation) && routeCanQueue;
   const queueBubbleOn: boolean = showQueuedBubbles && (effectiveQueueDelivery || autoQueue || queuedNow || queuedJobs.length > 0);
   const canEditQueue: boolean = !readonly && topicAllows(topic, 'say') && topicAllows(topic, 'queue_edit') && canDo(webOps, 'queue_edit');
   const canStopAndRecall: boolean = running && !stopping && !readonly && !isActivityRoom && !answering
@@ -1739,7 +1753,7 @@ const ConversationInner: React.FC<ConversationProps & {
   };
 
   const showAskJump: boolean = shouldShowAskJump({
-    isLeadRoom: !!room?.lead,
+    isLeadRoom: hasOwnRoomAsk,
     hasAsking: !!asking,
     hold,
     mounted: askMounted,
@@ -1747,7 +1761,7 @@ const ConversationInner: React.FC<ConversationProps & {
   });
 
   const sceneCls: string = room ? ' conv-room' : mode === 'topic' ? ' conv-topic' : '';
-  const askingLeadKey: string | null = asking && room?.lead ? room.lead.key : null;
+  const askingLeadKey: string | null = asking && hasOwnRoomAsk ? (room?.lead?.key ?? topicKey) : null;
 
   const turnsCapped: boolean = Boolean(!room && turns.length > 0 && turns[0].seq > 1);
   const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped, seen: olderSeen, capped: turnsCapped });
@@ -2071,7 +2085,7 @@ const ConversationInner: React.FC<ConversationProps & {
           })}
           {question && (hold || (!!data && !isPlaceholderData)) ? (
             <div data-question-anchor="1" ref={askEl} className={askReadOnly ? 'q-ro' : undefined} aria-disabled={askReadOnly ? true : undefined} style={hold ? { visibility: 'hidden' } : undefined}>
-              <QuestionSlot topicKey={topicKey} form={form} canAttach={canAttachQuestion} onSubmitted={stableQuestionSubmitted} onFoldChange={setQuestionFolded} readonly={askReadOnly} sourceTopic={questionSourceTopic} onJumpToSource={stableJumpToQuestionSource} expandSignal={questionExpandSignal} onExpanded={stableScrollToQuestion} />
+              <QuestionSlot topicKey={topicKey} form={form} canAttach={canAttachQuestion} onSubmitted={stableQuestionSubmitted} onFoldChange={setQuestionFolded} readonly={askReadOnly} topicKind={questionTopicKind} sourceTopic={questionSourceTopic} onJumpToSource={stableJumpToQuestionSource} expandSignal={questionExpandSignal} onExpanded={stableScrollToQuestion} />
             </div>
           ) : null}
           <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} hasCustomEmpty={Boolean(empty || asking || (askMounted && !hold && Boolean(question && (isAutoSettledQuestion(question) || question.restorable))))} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} topicRunning={running || Boolean(topicView?.doing)} openQuestionToken={askingToken} outsideTarget={outsideTarget} onResend={readonly ? undefined : resendPendingAsNew} canResendFor={readonly ? undefined : canResendPending} resendLabelFor={readonly ? undefined : resendLabelFor} onRestore={readonly ? undefined : restorePendingToComposer} canRestoreFor={readonly ? undefined : canRestorePending} fixFor={failFixOf} onFix={runFailFix} />

@@ -9,7 +9,7 @@ import type { QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic, St
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { ledgerOf } from '@shared/topicLedger';
 import { computeAllTopicsTotal } from '@client/src/data/catalogData';
-import { hoverPrefetch, newOpId, useCatalogSummary, useLedger, useSettings, useSnapshot, useSnapshotLive, useStats, useTidy, useTurns } from '@client/src/hooks/use-workbench';
+import { hoverPrefetch, newOpId, useCatalogSummary, useLedger, useSnapshot, useSnapshotLive, useStats, useTidy, useTurns } from '@client/src/hooks/use-workbench';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { intentButton } from '@client/src/lib/navIntent';
@@ -127,7 +127,7 @@ const DeliveryPhaseTag: React.FC<{ dv: SelectedDeliveryView }> = ({ dv }) => {
 };
 
 /** 话题、管家、负责人的“要你处理”卡：等你、停住了、可能卡住。一张卡最多一个主按钮。
- * 等你：管家的题只能在飞书里答（Covey 不收网页替管家答），负责人的题在它的话题页答；停住了：按钮照 v33 的 failure 画，点了发 recover */
+ * 等你：话题、管家和负责人的题均支持快答或直达对应页面作答（管家暂不支持先等我）；停住了：按钮照 v33 的 failure 画，点了发 recover */
 export const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotResponse; q?: QuestionView }> = ({ t, tone, snap, q }) => {
   const nav = usePaneNavigate();
   const qc = useQueryClient();
@@ -140,14 +140,13 @@ export const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: Snapshot
   const quickOp = useOutboxOp();
   const holdMut = useSendOutbox();
   const board: boolean = useBoardOn();
-  const feishu: string = useSettings().data?.data?.feishu ?? '';
   const p: SnapshotProject | undefined = snap.projects.find((x: SnapshotProject) => x.key === t.project_key);
   const item = q?.questions[0];
   const butler: boolean = t.kind === 'butler';
   const canAnswer: boolean = topicAllows(t, 'answer');
   const canRecover: boolean = topicAllows(t, 'recover');
   const canSwitch: boolean = t.kind === 'topic' && topicAllows(t, 'switch');
-  const quick: boolean = tone === 'waiting' && !butler && canAnswer && !!q && quickAnswerable(q) && (item?.options.length ?? 0) <= 3;
+  const quick: boolean = tone === 'waiting' && canAnswer && !!q && quickAnswerable(q) && (item?.options.length ?? 0) <= 3;
   const f = t.latest_failure;
   const actDelivery: SelectedDeliveryView = selectTopicDelivery(t, { tone });
   const since: string = waitText(Math.max(60, now - t.updated_at));
@@ -166,7 +165,7 @@ export const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: Snapshot
     line = <>{t.progress?.last_activity ? `${t.progress.last_activity}，` : ''}{quiet}</>;
     meta = t.progress?.plan_total ? `${t.progress.plan_done ?? 0}/${t.progress.plan_total} 步` : '';
   }
-  // 负责人的题在它的话题页答（专项页的负责人对话里没有问题面板）；管家的在大厅看、去飞书答
+  // 管家的题直达管家页，负责人与普通话题的题直达对应会话页作答
   const where: string = butler ? '/butler' : topicPath(t);
   const open = (): void => { void nav(where); };
   // 不管了：告诉 Covey 把话题从看板拿掉（同飞书看板卡），推回来 board 为空就不算要你处理了；不再在本机另记（P1-C3）
@@ -295,9 +294,7 @@ export const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: Snapshot
           </div>
         ) : tone === 'waiting' ? (
           <div className="nb-btns nb-macts">
-            {butler ? (
-              feishu ? <a className="btn pri nb-mmain" href={feishu} target="_blank" rel="noopener noreferrer"><span>去飞书回答</span></a> : null
-            ) : canAnswer ? (
+            {canAnswer ? (
               <button type="button" className="btn pri nb-mmain" {...intentButton(where, open)}><span>去回答</span></button>
             ) : null}
             <Link to={where} className="nb-ctx-link short" data-testid="board-ask-context">
@@ -377,12 +374,7 @@ export const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: Snapshot
               <button type="button" className="btn sm" {...intentButton(where, open)}>打开查看</button>
             </>
           ) : tone === 'waiting' ? (
-            butler ? (
-              <>
-                {feishu ? <a className="btn sm pri" href={feishu} target="_blank" rel="noopener noreferrer">去飞书回答</a> : null}
-                <button type="button" className={`btn sm${feishu ? '' : ' pri'}`} {...intentButton(where, open)}>打开大厅</button>
-              </>
-            ) : canAnswer ? (
+            canAnswer ? (
               <>
                 {quick ? null : <button type="button" className="btn sm pri" {...intentButton(where, open)}>去回答</button>}
               </>

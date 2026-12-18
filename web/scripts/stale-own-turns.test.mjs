@@ -64,15 +64,42 @@ test('负责人页：自己的轮次、排队和发件不被冻住的缓存盖�
   assert.deepEqual(C.mergeRoomOutbox(own.data?.outbox, [{ op_id: 'hall', kind: 'say', state: 'done' }]).map((o) => o.op_id), ['hall'], '冻住的发件（旧停止）不混进来');
 });
 
-test('纯管家页：从不拉管家自己的轮次，缓存里有旧的也不用', () => {
-  const need = C.ownTurnsNeeded({ room: true, lead: false, answering: false, snapAsks: true, following: true });
-  assert.equal(need, false);
+test('纯管家页：无题时不拉管家自己的轮次也不用缓存；有待答问题或交卷时按需拉取以展示和收敛问题卡', () => {
+  const needIdle = C.ownTurnsNeeded({ room: true, lead: false, butler: true, answering: false, snapAsks: false, following: false });
+  assert.equal(needIdle, false, '管家无待答问题时不拉单话题 turns');
   const cached = { topic: { key: BUTLER, kind: 'butler', queued_jobs: [{ job_id: '5', body: '旧' }], queued_total: 1 }, turns: [{ key: 'b1', seq: 1, role: 'agent', status: 'running', job_id: '5', topic_key: BUTLER }], question: null, outbox: [] };
-  const own = C.liveOwnTurns(need, { data: cached, isPlaceholderData: false });
+  const own = C.liveOwnTurns(needIdle, { data: cached, isPlaceholderData: false });
   const roomTurns = [{ key: 'b1', seq: 1, role: 'agent', status: 'done', job_id: '5', topic_key: BUTLER }, { key: 'x', seq: 2, role: 'agent', status: 'running', job_id: '6', topic_key: 'other' }];
   const rt = C.selectOwnRuntime({ kind: 'butler', activity: false, own, turns: roomTurns, roomTurns, roomFetched: true, topicKey: BUTLER, topic: { key: BUTLER, kind: 'butler', queued_jobs: [], queued_total: 0 } });
   assert.deepEqual(rt.ownTurns.map((t) => t.key), ['b1'], '只认房间里管家自己的轮次');
   assert.deepEqual(rt.queuedJobs, []);
+  // 管家有待答问题、正在提交回答或正在跟题时按需拉取；全部动态页（butler: false, lead: false）从不拉
+  assert.equal(C.ownTurnsNeeded({ room: true, lead: false, butler: true, answering: false, snapAsks: true, following: false }), true);
+  assert.equal(C.ownTurnsNeeded({ room: true, lead: false, butler: true, answering: true, snapAsks: false, following: false }), true);
+  assert.equal(C.ownTurnsNeeded({ room: true, lead: false, butler: true, answering: false, snapAsks: false, following: true }), true);
+  assert.equal(C.ownTurnsNeeded({ room: true, lead: false, butler: false, answering: true, snapAsks: true, following: true }), false);
+
+  // 管家待答问题生命周期：快照先带出待答题 -> 拉回管家 turns 完整题面 -> 别处答完快照升级后立刻收起
+  const butlerQ = openQ('qb-1', { topic_key: BUTLER });
+  assert.equal(
+    S.pickQuestion({ hold: false, turnsReady: false, turnsStale: false, fromTurns: null, fromSnap: butlerQ }),
+    butlerQ,
+    '管家单话题轮次未就绪前，先用快照里的管家待答题渲染问题卡',
+  );
+  const butlerOwn = C.liveOwnTurns(true, {
+    data: { topic: { key: BUTLER, kind: 'butler', ver: 20 }, turns: [], question: butlerQ, outbox: [{ op_id: 'ba1', kind: 'answer', state: 'new', topic_key: BUTLER }] },
+    isPlaceholderData: false,
+  });
+  const butlerAsk = R.roomQuestion(true, butlerOwn.data, [{ op_id: 'bs1', kind: 'say', state: 'done', topic_key: BUTLER }]);
+  assert.equal(butlerAsk.question, butlerQ);
+  assert.deepEqual(butlerAsk.ops.map((o) => o.op_id), ['ba1', 'bs1']);
+  const staleCtx = { snapLive: true, fetching: false, snapTopicVer: 22, turnsTopicVer: 20, snapOpen: [], answering: [] };
+  assert.equal(S.answeredElsewhere(butlerAsk.question, staleCtx), true, '飞书答完管家题后，旧轮次里的题立即判过期');
+  assert.equal(
+    S.pickQuestion({ hold: false, turnsReady: true, turnsStale: true, fromTurns: butlerAsk.question, fromSnap: null }),
+    null,
+    '已答完的管家题不再挂出来',
+  );
 });
 
 test('普通话题页照旧拉自己的轮次并以它为准；全部动态没有单一主角', () => {
@@ -213,8 +240,9 @@ test('Conversation 只经 liveOwnTurns 读自己的轮次，不再直接读冻�
   const conv = read('cv/Conversation.tsx');
   assert.equal((conv.match(/tq\.data/gu) ?? []).length, 0, '任何地方都不直接读 tq.data');
   assert.match(conv, /const \{ data: ownData, ready: ownReady \} = liveOwnTurns\(needOwnTurns \|\| followNow, tq\);/u);
-  assert.match(conv, /const followNow: boolean = !!room\?\.lead && ownAskFollowed\(tq\);/u);
-  assert.match(conv, /roomQuestion\(!!room\.lead, ownData, /u);
+  assert.match(conv, /const hasOwnRoomAsk: boolean = Boolean\(room\?\.lead \|\| isPureButlerRoom\);/u);
+  assert.match(conv, /const followNow: boolean = hasOwnRoomAsk && ownAskFollowed\(tq\);/u);
+  assert.match(conv, /roomQuestion\(hasOwnRoomAsk, ownData, /u);
   assert.match(conv, /answeredElsewhere\(/u);
   assert.match(conv, /selectOwnRuntime\(\{/u);
   assert.match(read('hooks/use-snapshot.ts'), /changedTopicSignals\(prev, out\)/u, '快照比较时带上问题（整份快照）');

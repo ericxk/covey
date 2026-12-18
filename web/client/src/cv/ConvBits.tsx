@@ -242,11 +242,12 @@ export const QuestionSlot: React.FC<{
   onSubmitted?: () => void;
   onFoldChange?: (folded: boolean) => void;
   readonly?: boolean;
+  topicKind?: SnapshotTopic['kind'];
   sourceTopic?: QuestionSourceTopic | null;
   onJumpToSource?: (() => void) | null;
   expandSignal?: number;
   onExpanded?: () => void;
-}> = ({ topicKey, form, canAttach = false, onSubmitted, onFoldChange, readonly = false, sourceTopic = null, onJumpToSource = null, expandSignal = 0, onExpanded }) => (
+}> = ({ topicKey, form, canAttach = false, onSubmitted, onFoldChange, readonly = false, topicKind, sourceTopic = null, onJumpToSource = null, expandSignal = 0, onExpanded }) => (
   <QuestionPanel
     key={form.question?.token ?? ''}
     topicKey={topicKey}
@@ -255,6 +256,7 @@ export const QuestionSlot: React.FC<{
     onSubmitted={onSubmitted}
     onFoldChange={onFoldChange}
     readonly={readonly}
+    topicKind={topicKind}
     sourceTopic={sourceTopic}
     onJumpToSource={onJumpToSource}
     expandSignal={expandSignal}
