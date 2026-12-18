@@ -25,8 +25,9 @@ import time
 from pathlib import Path
 
 from covey.cards.relay_card import HINT_ID
-from covey.cards.answer_card import (ARTIFACTS_ID, MEMORY_ID, NOT_FOUND, STAGE, acceptance_element, criteria_element,
-                                     fact_check_element, handed_element, input_parts, output_parts, repo_check_element)
+from covey.cards.answer_card import (ARTIFACTS_ID, HANDED_ID, MEMORY_ID, NOT_FOUND, STAGE, acceptance_element,
+                                     criteria_element, fact_check_element, handed_element, input_parts, output_parts,
+                                     repo_check_element)
 from covey.cards.elements import replace_element
 from covey.cards.review import answer_card, answer_lead, answer_summary, bare_answer_summary
 from covey.core import collab, criteria, delivery_pipeline, fact_check, projects, repo_check, turn_source
@@ -226,12 +227,16 @@ def handed_back(state_dir, job, status):
         return None
     kind = turn_source.kind(job)
     if kind == turn_source.ANSWER:
-        asked = question_record(state_dir, _field(job, "message_id")).get("job_key")
+        # The question it answers: its 轮次来源's origin, kept through a retry or a switch to a backup that give the turn a
+        # message id of their own (answer-<token>-backup, policy-retry-…); else its message id, answer-<token>.
+        token = turn_source.origin(job).get("question")
+        asked = question_record(state_dir, f"answer-{token}" if token else _field(job, "message_id")).get("job_key")
         kind = turn_source.kind(find_job_record(Path(state_dir), str(asked or "")) or {})
     return handed_element(project.get("name", "")) if kind in HANDED else None
 
 
 ANSWER_HEADING = "用户补充回答"  # How an answer form's turn begins (app/answers.py): 你答, not 你问.
+LEAD_VERB = "负责人替答"  # In place of 你答 for an answer a project's lead gave in the owner's place (``asked``).
 
 
 def ask_link(state_dir, chat, topic_id, message_id, profile=None, fetch=None, chat_place=False) -> str:
@@ -401,15 +406,18 @@ def asked(state_dir, record, *, topic_id="", at=(), profile=None, fetch=None, lo
         url = ""
     added = str(get("asked_text") or "").strip()
     parts = [*parts, *([("heading", "另外说的"), ("note", added)] if added and answer else [])]
-    # An answer the card gave by itself (app/answers.py continuation_source: answer_for, asserted by the Bridge) was not the
-    # owner's: 夜间自动推进 or 忙碌托管自动推进, as the mode the question was stamped in says (core/night_auto_advance.py words).
+    # An answer given in the owner's place (app/answers.py continuation_source: answer_for) was not his: one the card gave
+    # by itself, asserted by the Bridge, is 夜间自动推进 or 忙碌托管自动推进 as the mode the question was stamped in says
+    # (core/night_auto_advance.py words); one the lead gave (project_answer) is LEAD_VERB.
     source = turn_source.of(record)
-    auto = (answer and isinstance(source, dict) and source.get("kind") == turn_source.ANSWER_FOR
-            and source.get("asserted_by") == turn_source.PARTY_BRIDGE)
-    if auto:
+    given_by = (source.get("asserted_by") if answer and isinstance(source, dict)
+                and source.get("kind") == turn_source.ANSWER_FOR else "")
+    if given_by == turn_source.PARTY_BRIDGE:
         from covey.core import night_auto_advance
 
         verb = night_auto_advance.words(question_record(state_dir, str(get("message_id") or "")))
+    elif given_by == turn_source.PARTY_LEAD:
+        verb = LEAD_VERB
     else:
         verb = "你答" if answer else "你问"
     if answer and not url and not who:  # Nowhere to open and no row to carry it: the block folds out the answer.
@@ -616,10 +624,13 @@ def put_memory(state_dir, profile, messenger, key, element, log, answer_message_
             if entry.get("where") == COPY or not isinstance(built, dict):
                 continue
             if not replace_element(built, MEMORY_ID, element):
-                # At the bottom, over a relay's last line saying where a reply goes (cards/relay_card.py HINT_ID).
+                # At the bottom, over the card's last grey lines: a relay's saying where a reply goes (cards/relay_card.py
+                # HINT_ID) and a project member's saying its lead goes on (cards/answer_card.py HANDED_ID).
                 elements = built.setdefault("body", {}).setdefault("elements", [])
-                hinted = bool(elements) and isinstance(elements[-1], dict) and elements[-1].get("element_id") == HINT_ID
-                elements.insert(len(elements) - 1 if hinted else len(elements), element)
+                at = len(elements)
+                while at and isinstance(elements[at - 1], dict) and elements[at - 1].get("element_id") in (HINT_ID, HANDED_ID):
+                    at -= 1
+                elements.insert(at, element)
             if deliver_card(messenger, CardWriteOp.PATCH, profile, message_id=entry["message_id"], card=built).ok:
                 written += 1
                 with resource_lock("answer-cards", str(path)):

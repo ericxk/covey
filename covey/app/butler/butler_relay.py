@@ -552,8 +552,9 @@ def after_turn(delivery, delivered, execution_status, *, messenger, profile, voi
             if noted:
                 facts["notes"] = noted  # The completion criteria not met, as the answer card shows them.
             offered = _part(log, job, "switch", lambda: switch_row(job), [])
-            # A member topic's turn its lead goes on from: the same last line as its answer card in the topic.
-            handed = _part(log, job, "handed", lambda: answer_cards.handed_back(state_dir, job, "done"), None)
+            # A member topic's turn its lead goes on from: the same last line as its answer card in the topic, which a run
+            # that did not end cleanly (sent_unfinished: DONE with execution_status failed) does not get there either.
+            handed = _part(log, job, "handed", lambda: answer_cards.handed_back(state_dir, job, execution_status), None)
             if offered or handed:
                 facts["buttons"] = [*offered, *([handed] if handed else [])]  # 换配置 under the 输入/输出 lines.
         refresh = (partial(delivery.artifacts.refresh_answer_cards, delivery.ctx, record)  # Never raises.

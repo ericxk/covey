@@ -33,6 +33,10 @@ BUTLER_NOTE = "（管家按用户的话代答）"  # app/butler/butler_tools.py 
 BUTLER_NOTES = (BUTLER_NOTE, "（管家按主人的话代答）")  # With the words of answers given before T1227.
 FIX = re.compile(r"^（(?:用户|主人)纠正负责人替答的那一条：(.*?)）", re.S)  # app/project/triage.py correct: the owner corrects the lead's answer.
 CHOICE_CHARS = 60
+# What app/answers.py answer_message puts before an answer's words for the topic's model alone, kept in the history's line:
+# the notice of an override of 夜间自动推进 and that of a lead's answer in the owner's place, either or both in either order.
+# The page shows the answer without them.
+MODEL_NOTICES = (*night_auto_advance.OVERRIDE_NOTICES, triage.LEAD_ANSWERED)
 # The line an answer's files become on the page (web_images.scrub of its attachments block, app/answers.py answer_message puts
 # the block after the last answer): "附件：图片 1 张、文件 1 个", "附件：1 个下载失败".
 FILES_LINE = re.compile(r"附件：(?:图片 \d+ 张|文件 \d+ 个|\d+ 个下载失败)[^\n]*")
@@ -270,6 +274,15 @@ def _strip_upgrade_placeholder(text: str, has_quote: bool) -> str:
     return text
 
 
+def without_notices(text) -> tuple[str, tuple[str, ...]]:
+    """``text`` without the model's notices at its head (MODEL_NOTICES, however many, in any order) and the notices taken off."""
+    taken = []
+    while head := next((head for head in MODEL_NOTICES if text.startswith(head)), ""):
+        taken.append(head)
+        text = text[len(head):].lstrip("\n")
+    return text, tuple(taken)
+
+
 def said(row, record=None, origins=None, *, prompt: str = "", include_topic_root: bool = False, job=None) -> dict:
     """The fields the page reads of the owner line ``row`` (a history row): {by, via?, display?, edited?, answers?, note?, quote?}.
     ``record``: the question record an answer's line answers (``answer_record``), None when it is not one or none matched;
@@ -279,13 +292,13 @@ def said(row, record=None, origins=None, *, prompt: str = "", include_topic_root
     raw_body = row["display_content"] if row.get("display_content") else row.get("content")
     body = str(raw_body or "")
     message_id = str(row.get("message_id") or "")
-    text = body.lstrip()
-    override_head = next((head for head in night_auto_advance.OVERRIDE_NOTICES if text.startswith(head)), "")
-    text = text[len(override_head):].lstrip("\n") if override_head else text
+    text, notices = without_notices(body.lstrip())
     out = {"by": "owner"}
     special = True
     if text.startswith(ANSWER_START):
         out.update(answer_view(text, record))
+        if triage.LEAD_ANSWERED in notices:  # The lead's in his place, whether or not its record was matched.
+            out["by"] = "lead"
     elif text.startswith(FEEDBACK_START):
         out["display"] = "没答，补充：" + text[len(FEEDBACK_START):].strip()
         out["by"] = answered_by(text, record)
@@ -400,9 +413,7 @@ def answer_record(row, questions, taken=None):
     the tokens matched to earlier lines (a set this adds to), so two answers to the same questions get one record each."""
     from covey.core.state import epoch_seconds
 
-    text = str(row.get("content") or "").lstrip()
-    override_head = next((head for head in night_auto_advance.OVERRIDE_NOTICES if text.startswith(head)), "")
-    text = text[len(override_head):].lstrip("\n") if override_head else text
+    text = without_notices(str(row.get("content") or "").lstrip())[0]
     if text.startswith(ANSWER_START):
         first = text[len(ANSWER_START):].lstrip("\n").split("\n", 1)[0].strip()
     elif text.startswith(FEEDBACK_START):

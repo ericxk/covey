@@ -772,6 +772,22 @@ class DeliverTest(Case):
                          [e.get("element_id") for e in elements[-4:]])
         self.assertEqual(handed.call_args.args[2], "done")
 
+    def test_a_member_s_run_that_did_not_end_cleanly_is_not_said_handed_back(self):
+        """sent_unfinished relays DONE with 没正常收尾 on it: its answer card in the topic has no 已交回负责人 line (its
+        status failed), and the relay has none either, not one line saying the run broke and the next that all is well."""
+        from covey.app.turns import answer_cards
+        from covey.cards.answer_card import HANDED_ID, handed_element
+
+        def handed(state_dir, job, status):
+            return handed_element("发布") if status == "done" else None
+
+        with mock.patch.object(answer_cards, "handed_back", side_effect=handed) as told:
+            send = self.deliver(self.job(progress=SimpleNamespace()), status="failed", saved="transport_error")
+        body = json.dumps(send.call_args.kwargs["card"], ensure_ascii=False)
+        self.assertIn("没正常收尾", body)
+        self.assertNotIn(HANDED_ID, body)
+        self.assertEqual(told.call_args.args[2], "failed")
+
     def test_the_butlers_own_turn_and_a_turn_with_no_harness_offer_no_switch(self):
         self.assertEqual(butler_relay.switch_row(self.job(topic=BUTLER, harness_id="claude")), [])
         self.assertEqual(butler_relay.switch_row(self.job()), [])

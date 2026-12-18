@@ -286,6 +286,17 @@ def tail_parts(state_dir, record, topic_id, voice, job, harness, snapshot, ctx):
     return elements, panel is not None, (ledger or {}).get("status")
 
 
+def handed_line(state_dir, job, status, log) -> list:
+    """[the line that a project's lead goes on from ``job``'s turn] (app/turns/answer_cards.py handed_back), last under its
+    answer, or []. Never raises: a line that cannot be told is a log line, and the card goes without it."""
+    try:
+        handed = answer_cards.handed_back(state_dir, job, status)
+    except Exception as exc:  # noqa: BLE001 - the answer goes without it
+        log(f"answer card handed line unavailable: {type(exc).__name__}")
+        return []
+    return [handed] if handed else []
+
+
 def owner_headed(row, runtime, chat_id) -> bool:
     """Whether a turn's answer card in its thread leads with its status line (``row.answer_head``, D3): only in the
     owner's private chat (app/access.py owner_chat), and in the other chats with a butler (Access.agent_chat:
@@ -350,6 +361,7 @@ def rebuilt(ctx, record, saved_job, reply, text, *, key, file, bare, harness, ca
     except Exception as exc:  # noqa: BLE001 - the answer goes all the same
         log(f"answer card tail unavailable: {type(exc).__name__}: {exc}")
         tail, files, status = [], False, None
+    tail = [*tail, *handed_line(state_dir, record, record.get("execution_status"), log)]  # As the first send has it.
 
     def ask():
         try:

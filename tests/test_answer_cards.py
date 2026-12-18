@@ -229,6 +229,17 @@ class AskTest(unittest.TestCase):
                     self.assertIn(verb, head)
                     self.assertEqual("忙碌托管" in head, mode == night_auto_advance.BUSY)
 
+    def test_an_answer_the_lead_gave_in_the_owner_s_place_says_the_lead_gave_it(self):
+        from covey.core import turn_source
+
+        source = turn_source.stamp(turn_source.ANSWER_FOR, origin={"question": "tok1"})  # project_answer (app/answers.py).
+        shown = "用户补充回答：\n验收：确认结束吗？\n确认"
+        block = answer_cards.asked("/nonexistent", {"user_text": shown, "message_id": "answer-tok1", turn_source.FIELD: source})
+        head = block["header"]["title"]["content"].split("\n")[0]
+        self.assertIn(answer_cards.LEAD_VERB, head)
+        self.assertNotIn("你答", head)
+        self.assertNotIn("自动推进", head)
+
 
 
 class AskLinkRulesTest(unittest.TestCase):
@@ -774,6 +785,27 @@ class HandedBackTest(unittest.TestCase):
         # A question record no longer there: whose it was is not known, and nothing is said.
         self.assertIsNone(answer_cards.handed_back(self.state, self.job(turn_source.ANSWER, message_id="answer-gone"), "done"))
 
+    def test_an_answer_s_turn_run_again_under_a_message_id_of_its_own_finds_its_question_by_its_origin(self):
+        # A retry or a switch to a backup gives the turn a message id of its own (answer-tok1-backup, policy-retry-…); its
+        # 轮次来源's origin still names the question.
+        from covey.core import turn_source
+
+        upsert_job_record(self.state, "main-asker", topic_id=self.MEMBER, chat_id=self.CHAT,
+                          turn_source=turn_source.stamp(turn_source.LEAD))
+        write_json(self.state / "questions" / "tok1.json", {"token": "tok1", "job_key": "main-asker"})
+        source = turn_source.stamp(turn_source.ANSWER, origin={"question": "tok1", "message_id": "om_click"})
+        for message_id in ("answer-tok1-backup", "policy-retry-om_9"):
+            with self.subTest(message_id=message_id):
+                answered = make_job(chat_id=self.CHAT, topic_id=self.MEMBER, message_id=message_id, turn_source=source)
+                self.assertIsNotNone(answer_cards.handed_back(self.state, answered, "done"))
+
+    def test_a_project_with_no_name_is_called_the_current_one(self):
+        from covey.cards.answer_card import handed_element
+
+        for name in ("", "  ", None):
+            with self.subTest(name=name):
+                self.assertEqual(self.words(handed_element(name)), "已交回「当前专项」负责人续推，无需你操作")
+
 
 class DeliveryTest(Case):
     def deliver(self, reply, chat="oc_1", progress=True, refuse_card=False, file_ok=True):
@@ -1122,6 +1154,16 @@ class RedeliveryTest(Case):
         self.assertEqual(self.upsert.call_args.kwargs["answer_message_id"], "om_answer")
         saved = read_object(answer_cards.record_path(self.state, self.key))
         self.assertEqual([entry["where"] for entry in saved["cards"]], ["answer"])  # Kept for the upload.
+
+    def test_a_member_topic_s_card_drawn_again_ends_with_the_line_that_its_lead_goes_on_as_it_first_did(self):
+        from covey.cards.answer_card import HANDED_ID, handed_element
+
+        with mock.patch.object(answer_cards, "handed_back", return_value=handed_element("发布")) as handed:
+            first = self.first()
+            self.assertEqual(ids(first[2]), ["answer_reply", ARTIFACTS_ID, FACTS_ID, HANDED_ID])
+            self.outgoing(lambda outgoing: outgoing.pop("digest", None))
+            self.drawn_again(first)
+        self.assertEqual([call.args[2] for call in handed.call_args_list], ["done", "done"])  # The record's status.
 
     def test_an_old_files_reply_doc_no_longer_puts_a_long_answer_into_a_document(self):
         # 长回答 is retired (docs/legacy.md): a main-thread.json that still says ``doc`` changes nothing. The card carries the

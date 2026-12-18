@@ -430,6 +430,18 @@ class LinkedTest(unittest.TestCase):
         self.assertIn("[T7](u)", built["body"]["elements"][1]["content"])  # The reply, whole: it fits.
         self.assertNotIn("[T7](u)", json.dumps(built["body"]["elements"][2], ensure_ascii=False))
 
+    def test_the_line_that_a_project_s_lead_goes_on_is_left_alone(self):
+        # Its project's name may read like a T number; the line is the card's status, not a reply to link.
+        from covey.app.butler.relay_send import linked
+        from covey.cards.answer_card import HANDED_ID, handed_element
+
+        built, _ = relay_card("T9", DONE, text="细节见 T7。", buttons=[handed_element("T7 复盘")])
+        with mock.patch("covey.app.topic_links.linkify", side_effect=lambda text, *a, **k: text.replace("T7", "[T7](u)")):
+            built, _ = linked("/state", "oc_x", built, "")
+        self.assertIn("[T7](u)", json.dumps(built["body"]["elements"], ensure_ascii=False))  # The reply's T7.
+        line = next(element for element in built["body"]["elements"] if element.get("element_id") == HANDED_ID)
+        self.assertNotIn("[T7](u)", line["content"])
+
 
 class NoLeakTest(unittest.TestCase):
     def test_no_card_sample_sends_the_block_s_notes(self):

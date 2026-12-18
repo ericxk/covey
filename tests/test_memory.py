@@ -461,6 +461,23 @@ class CollectTest(CollectCase):
         self.assertEqual(message_id, "om_relay")
         self.assertEqual([e.get("element_id") for e in built["body"]["elements"]][1:], [cards.MEMORY_ID, HINT_ID])
 
+    def test_on_a_member_s_cards_the_lines_go_over_the_line_that_its_lead_goes_on(self):
+        # The grey last line of a project member's answer card and relay (cards/answer_card.py handed_element) stays last,
+        # under the relay's own where a reply goes.
+        from covey.cards.answer_card import HANDED_ID, handed_element
+        from covey.cards.relay_card import HINT_ID, reply_hint
+        job = self.turn(memory_lines=[self.LINE])
+        said = {"tag": "markdown", "content": "答"}
+        answer = {"schema": "2.0", "body": {"elements": [said, handed_element("发布")]}}
+        relay = {"schema": "2.0", "body": {"elements": [said, handed_element("发布"), reply_hint("T12")]}}
+        write_json(answer_cards.record_path(self.state, job.message_id), {"schema_version": 1, "job_key": job.message_id, "cards": [
+            {"where": "answer", "message_id": "om_answer", "card": answer},
+            {"where": "relay", "message_id": "om_relay", "card": relay}]})
+        self.collect(job)
+        written = {call.args[1]: [e.get("element_id") for e in call.args[2]["body"]["elements"]][1:]
+                   for call in self.messenger.patch_card.call_args_list}
+        self.assertEqual(written, {"om_answer": [cards.MEMORY_ID, HANDED_ID], "om_relay": [cards.MEMORY_ID, HANDED_ID, HINT_ID]})
+
     def test_in_a_project_topic_it_goes_to_the_project_as_the_owners(self):
         projects.create(self.state, projects.new_record(chat_id=CHAT, name="迁移账单", project_id=PID, now=NOW))
         write_topic(self.state, topic_id="t1", topic_number=7, project=projects.project_field(PID, projects.MEMBER))

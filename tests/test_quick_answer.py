@@ -238,6 +238,16 @@ class EndTest(ButlerCase):
         self.assertIn(REPLY, str(elements))
         cards.reveal_held.assert_not_called()
 
+    def test_in_a_project_s_member_topic_the_line_that_its_lead_goes_on_is_under_the_buttons(self):
+        # The card's status, last (cards/answer_card.py handed_element): under 换配置 and 回退 too.
+        from covey.app.turns import answer_cards
+        from covey.cards.answer_card import HANDED_ID, handed_element
+
+        with mock.patch.object(answer_cards, "handed_back", return_value=handed_element("发布")):
+            self.deliver(held())
+        elements = self.send_text.call_args.kwargs["card"]["body"]["elements"]
+        self.assertEqual([elements[-2], elements[-1]["element_id"]], [PANEL, HANDED_ID])
+
     def test_an_answer_that_did_not_go_out_sends_the_card_to_say_so(self):
         cards = self.deliver(held(), sent=False)
         cards.reveal_held.assert_called_once()

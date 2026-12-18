@@ -21,7 +21,7 @@ from covey.app.artifacts import FULL_IN_FILE, over_page_fallback
 from covey.app.channels.plain_presenter import PlainPresenter, render_merged_relay_text, render_relay_text
 from covey.app.turns import answer_cards
 from covey.app.butler.relay_targets import ask_for, turn_card
-from covey.cards.answer_card import ARTIFACTS_ID, tail as answer_tail, tail_card
+from covey.cards.answer_card import ARTIFACTS_ID, HANDED_ID, tail as answer_tail, tail_card
 from covey.cards.elements import replace_element
 from covey.cards.pages import MAX_PAGES, Page, Paged, fits
 from covey.cards.relay_card import (DONE as DONE_OUTCOME, HINT_ID, STOPPED as STOPPED_OUTCOME, WAITING as WAITING_OUTCOME,
@@ -144,7 +144,8 @@ def linked(state_dir, chat_id, built, text, profile=None, cards=None, skip=()):
     """The relay's card and text with each T number a link to its topic (app/topic_links.py): the owner taps
     "T44" to open it; ``cards``: {topic id: the card its T number opens}, the relayed turn's; ``skip``: topic ids left
     plain. The answer's fold is linked, its opening (the fold's title) too; the card's row is not (a click on it opens
-    the topic already), nor its last grey line (HINT_ID, where a reply goes). Unchanged when no link can be told. The same
+    the topic already), nor its last grey lines (HINT_ID, where a reply goes; HANDED_ID, that a project's lead goes on, whose
+    project name may read like a T number). Unchanged when no link can be told. The same
     words have their bare memory short codes as their entries' titles first, in the owner's private chat only
     (core/memory_words.py for_chat: display only; inline code stays code here, the card's Markdown made a one-line fence
     inline code, so the words a card is drawn from are rewritten before, as Markdown: ``owner_facts``, app/turns/saved_send.py
@@ -159,7 +160,8 @@ def linked(state_dir, chat_id, built, text, profile=None, cards=None, skip=()):
                        skip=skip)
     def walk(elements):
         for element in elements or ():
-            if not isinstance(element, dict) or element.get("element_id") in (ROW_ID, HINT_ID) or ui_card.is_element(element.get("element_id")):
+            if (not isinstance(element, dict) or element.get("element_id") in (ROW_ID, HINT_ID, HANDED_ID)
+                    or ui_card.is_element(element.get("element_id"))):
                 continue
             if element.get("tag") == "markdown":
                 element["content"] = link(element.get("content") or "")

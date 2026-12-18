@@ -4309,13 +4309,44 @@ class SpeakerTest(WebCase):
 
     def test_an_answer_the_lead_or_the_butler_gave_is_theirs_not_the_owners(self):
         self.topic(lines=())
-        self.answered(["A", "要"], supplement=web_said.LEAD_NOTE, triage={"state": triage.ANSWERED, "at": T0})
+        # As project_answer writes it (app/project/triage.py answer): answer_by the lead's, so the line the model was sent
+        # starts with core/triage.py LEAD_ANSWERED, which the page does not show.
+        text = self.answered(["A", "要"], supplement=web_said.LEAD_NOTE, triage={"state": triage.ANSWERED, "at": T0},
+                             answer_by={"party": "lead", "channel": "tool"})
+        self.assertTrue(text.startswith(triage.LEAD_ANSWERED))
         self.answered(["B", "不要"], token="tok-butler-0001", supplement=web_said.BUTLER_NOTE, answer_event="main-r1")
         self.sync.push_once(T0)
         lead, butler = self.owner_turns()
         self.assertEqual((lead["by"], lead["display"]), ("lead", "答了 2 题：A；要"))
+        self.assertEqual(lead["answers"], [{"question": "用哪个库？", "choice": "A"}, {"question": "要不要部署？", "choice": "要"}])
         self.assertNotIn("note", lead)  # The note that says who answered is not words of his.
         self.assertEqual((butler["by"], butler["display"]), ("butler", "答了 2 题：B；不要"))
+
+    def test_the_line_of_a_leads_answer_finds_its_question_and_is_the_leads_without_the_models_notice(self):
+        """answer_message -> history -> web_said: a lead's answer in the owner's place (answer_by lead) is matched to its question
+        record and drawn as the lead's, with neither the notice the model read first nor an 夜间自动推进 override's beside it,
+        in either order."""
+        from covey.core import night_auto_advance
+
+        questions = [{"id": "q1", "question": "用哪个库？", "options": [{"label": "A"}, {"label": "B"}]}]
+        record = {"token": "tok-lead-0001", "questions": questions, "answers": {"q1": {"answers": ["B"]}},
+                  "answer_by": {"party": "lead", "channel": "tool"}, "created_at": T0 - 60}
+        _, text, _ = answer_words.answer_message(record, record["answers"], "", [])
+        override = night_auto_advance.override_notice()
+        lines = {"lead's notice": text, "override first": override + "\n\n" + text,
+                 "lead's notice first": triage.LEAD_ANSWERED + "\n\n" + override + "\n\n"
+                 + text[len(triage.LEAD_ANSWERED):].lstrip("\n")}
+        for order, line in lines.items():
+            with self.subTest(order=order):
+                row = {"role": "user", "content": line, "time": T0}
+                matched = web_said.answer_record(row, [record])
+                self.assertEqual(matched["token"], "tok-lead-0001")
+                shown = web_said.said(row, matched)
+                self.assertEqual((shown["by"], shown["display"]), ("lead", "答了 1 题：B"))
+                for notice in (triage.LEAD_ANSWERED, override):
+                    self.assertNotIn(notice, json.dumps(shown, ensure_ascii=False))
+        # No record matched (it was cleaned up): the notice alone still says whose it was.
+        self.assertEqual(web_said.said({"role": "user", "content": text}, None)["by"], "lead")
 
     def test_feedback_an_edit_and_a_recall_say_what_the_owner_did(self):
         self.topic(lines=())
