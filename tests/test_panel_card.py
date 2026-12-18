@@ -91,6 +91,11 @@ class PanelCardTest(unittest.TestCase):
         self.assertNotIn("空值", body)
         self.assertNotIn("\n", zero_card["config"]["summary"]["content"])
         self.assertLessEqual(len(zero_card["header"]["title"]["content"]), 64 + 10)
+        # Non-list kpis must not raise TypeError.
+        int_kpis = panel_link_card("看板", "T82", {"text": "正常摘要", "kpis": 123}, URL)
+        self.assertIn("正常摘要", texts(int_kpis["body"]))
+        str_kpis = panel_link_card("看板", "T83", {"kpis": "not-a-list"}, URL)
+        self.assertIn("面板还没有摘要", texts(str_kpis["body"]))
 
 
 if __name__ == "__main__":

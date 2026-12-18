@@ -38,7 +38,8 @@ def panel_link_card(panel_title, topic_label, summary, url) -> dict:
     raw_text = str(data.get("text") or "").strip()
     text = _clip(raw_text, TEXT_MAX_CHARS) if raw_text else ""
     kpis: list[tuple[str, str]] = []
-    for each in data.get("kpis") or ():
+    raw_kpis = data.get("kpis")
+    for each in raw_kpis if isinstance(raw_kpis, (list, tuple)) else ():
         if not isinstance(each, dict) or each.get("k") is None or each.get("v") is None:
             continue
         k = " ".join(str(each["k"]).split())

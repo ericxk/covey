@@ -795,9 +795,19 @@ test('插件面板槽（v110）：Covey 推面板事件和单包，页面读话�
   // 自托管页面允许嵌飞书（frame-src），自己仍不许被别人嵌
   const page = await api('/', {});
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'; frame-src 'self' https:\/\/\*\.feishu\.cn/);
+  // 挂起中的 /events?wait=15 与 /stream 在删话题并发 wake('panel_event') 后应立即收到 404 / event: gone，不空等 15 秒
+  const tGone = Date.now();
+  const pendingEvents = api(`${base1}/events?after_seq=3&wait=15`, { cookie });
+  const pendingStream = api(`${base1}/stream?after_seq=3`, { cookie });
+  await new Promise((r) => setTimeout(r, 80));
   await push({ deleted: [{ type: 'panel_event', key: 'bundle:demo-panel:main' }, { type: 'topic', key: 'pnl-t', ver: 20 }] });
+  const [gonePollRes, goneLiveStream] = await Promise.all([pendingEvents, pendingStream]);
+  assert.equal(gonePollRes.status, 404);
+  assert.equal(goneLiveStream.status, 200);
+  assert.match(await goneLiveStream.text(), /event: gone\n/);
+  assert.ok(Date.now() - tGone < 2000, `挂起删话题未立刻唤醒，耗时 ${Date.now() - tGone}ms`);
   assert.equal((await api('/api/plugins/demo-panel/panels/main/bundle', { cookie })).status, 404);
-  // 话题删除后：/events 回 404、/stream 发 event: gone 并断开，且 panel_events 孤儿行已随话题一起清理
+  // 话题删除后：新连 /events 回 404、/stream 发 event: gone 并断开，且 panel_events 孤儿行已随话题一起清理
   assert.equal((await api(`${base1}/events?after_seq=0&wait=0`, { cookie })).status, 404);
   const goneRes = await api(`${base1}/stream?after_seq=0`, { cookie });
   assert.equal(goneRes.status, 200);
@@ -807,6 +817,72 @@ test('插件面板槽（v110）：Covey 推面板事件和单包，页面读话�
   const reborn = await (await api(`${base1}/snapshot`, { cookie })).json();
   assert.deepEqual([reborn.last_seq, reborn.events.length], [0, 0]);
   await push({ deleted: [{ type: 'topic', key: 'pnl-t', ver: 40 }] });
+});
+
+test('插件面板槽（v110）：异步鉴权期提前断连不幽灵占槽，且 PanelStore 显式 @Inject 单例注入', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { createRequire } = await import('node:module');
+  const reqCjs = createRequire(import.meta.url);
+  reqCjs('reflect-metadata');
+  const { WorkbenchController } = reqCjs('../dist-selfhost/server/modules/workbench/workbench.controller.js');
+  const { WorkbenchQueryService } = reqCjs('../dist-selfhost/server/modules/workbench/workbench.query.service.js');
+  const { WorkbenchSyncService } = reqCjs('../dist-selfhost/server/modules/workbench/workbench.sync.service.js');
+  const { PanelStore } = reqCjs('../dist-selfhost/server/modules/workbench/workbench.panels.js');
+  const { heldNow } = reqCjs('../dist-selfhost/server/modules/workbench/workbench.wake.js');
+  const prevOwner = process.env.COVEY_OWNER_USER_ID;
+  process.env.COVEY_OWNER_USER_ID = 'u-owner';
+  try {
+    let pollCalls = 0;
+    const svc = {
+      panelPoll: async () => {
+        pollCalls += 1;
+        return { last_seq: 0, events: [], waited: true };
+      },
+    };
+    const ctrl = new WorkbenchController(svc, {}, {}, 'sse');
+    const makeRes = (closed) => Object.assign(new EventEmitter(), {
+      closed,
+      destroyed: closed,
+      writableEnded: false,
+      setHeader() {},
+      status() { return this; },
+      json() {},
+      flushHeaders() {},
+      write() { return false; },
+      end() { this.writableEnded = true; },
+    });
+    const reqClosed = { userContext: { userId: 'u-owner' }, headers: {}, destroyed: false };
+    const t0 = Date.now();
+    await ctrl.panelStreamEvents(reqClosed, makeRes(true), 'pnl-t', 'demo-panel', 'main', '0', '');
+    await ctrl.panelEvents(reqClosed, makeRes(true), 'pnl-t', 'demo-panel', 'main', '0', '', '15', '50');
+    assert.ok(Date.now() - t0 < 200);
+    assert.equal(pollCalls, 0);
+    assert.equal(heldNow('panel_event'), 0);
+    // 竞态：进入 panelMode 后、挂 close 监听前连接刚断开，槽位必须立即释放
+    const resMid = makeRes(false);
+    const reqMid = { userContext: { userId: 'u-owner' }, headers: {}, destroyed: false };
+    let flip = false;
+    const ctrlRace = new WorkbenchController(svc, {}, {}, 'sse');
+    ctrlRace.panelMode = () => {
+      if (!flip) {
+        flip = true;
+        resMid.closed = true;
+        resMid.destroyed = true;
+      }
+      return 'sse';
+    };
+    await ctrlRace.panelStreamEvents(reqMid, resMid, 'pnl-t', 'demo-panel', 'main', '0', '');
+    assert.equal(pollCalls, 0);
+    assert.equal(heldNow('panel_event'), 0);
+  } finally {
+    if (prevOwner === undefined) delete process.env.COVEY_OWNER_USER_ID;
+    else process.env.COVEY_OWNER_USER_ID = prevOwner;
+  }
+  // 显式 @Inject(PanelStore) 元数据核对
+  const qMeta = Reflect.getMetadata('self:paramtypes', WorkbenchQueryService) ?? [];
+  const sMeta = Reflect.getMetadata('self:paramtypes', WorkbenchSyncService) ?? [];
+  assert.ok(qMeta.some((entry) => entry.index === 1 && entry.param === PanelStore));
+  assert.ok(sMeta.some((entry) => entry.index === 1 && entry.param === PanelStore));
 });
 
 test('网页签（v94）：Covey 推 browser 条目、页面读到理好的形状；发件 browser_op 要话题、按动作核形状', async () => {

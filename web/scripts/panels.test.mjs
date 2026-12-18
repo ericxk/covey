@@ -217,8 +217,16 @@ test('长轮询：核验话题与绑定存在；唤醒后遇裁剪返回 reset�
     for (const rel of holds) rel();
   }
   assert.equal(heldNow('panel_event'), 0);
-  // 删话题联动清理 panel_events
-  await store.removeTopic(TOPIC);
+  // 挂起等待中删话题并发 wake('panel_event')：check() 立刻感知已删返回 null，不空等 5000 ms 超时
+  const tDel = Date.now();
+  const waitingGone = store.poll(route, headSeq, '', 50, 5000, () => false);
+  setTimeout(() => {
+    void pg.query('delete from topics where key = $1', [TOPIC])
+      .then(() => store.removeTopic(TOPIC))
+      .then(() => wake('panel_event'));
+  }, 50);
+  assert.equal(await waitingGone, null);
+  assert.ok(Date.now() - tDel < 1000, `挂起删话题耗时过长: ${Date.now() - tDel}ms`);
   assert.deepEqual(await store.window(TOPIC, 'echo', 'board'), { last: 0, first: 0 });
 });
 

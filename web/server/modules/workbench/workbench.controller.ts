@@ -81,6 +81,8 @@ function turnParam(raw: unknown): string {
   if (typeof raw !== 'string' || raw.length > 128 || raw.includes('\0')) throw new BadRequestException('turn 参数不合法');
   return raw;
 }
+/** 异步鉴权期间或流循环中客户端已断开连接（含 res.closed / res.destroyed 但 writableEnded 仍为 false 的情况） */
+const connGone = (req: Request, res: Response): boolean => Boolean(req.destroyed || res.destroyed || res.closed || res.writableEnded);
 
 /** 用户的妙搭 user_id 放环境变量 COVEY_OWNER_USER_ID；没配就谁都不放行 */
 function mustBeOwner(req: Request): void {
@@ -280,16 +282,21 @@ export class WorkbenchController {
     mustBeOwner(req);
     const route: PanelRoute = panelRoute(topicKey, pluginId, panelId);
     const theTurn: string = turnParam(turn);
+    if (connGone(req, res)) return;
     res.setHeader('Cache-Control', 'no-store');
     const ac = new AbortController();
     res.once('close', () => {
       ac.abort();
     });
+    if (connGone(req, res)) {
+      ac.abort();
+      return;
+    }
     const cap: number = intParam(limit, 1, PANEL_POLL_EVENTS) ?? PANEL_POLL_EVENTS;
     const waitMs: number = waitSeconds(wait, PANEL_POLL_WAIT_SECONDS) * 1000;
     return respond<PanelEventsPollResponse>(req, res, async () => {
       const got: PanelEventsPollResponse | null = await this.svc.panelPoll(
-        route, seqParam(afterSeq), theTurn, cap, waitMs, () => ac.signal.aborted, false, ac.signal,
+        route, seqParam(afterSeq), theTurn, cap, waitMs, () => ac.signal.aborted || connGone(req, res), false, ac.signal,
       );
       if (!got) throw new NotFoundException('这个话题没有这个面板');
       return got;
@@ -314,6 +321,7 @@ export class WorkbenchController {
     mustBeOwner(req);
     const route: PanelRoute = panelRoute(topicKey, pluginId, panelId);
     const theTurn: string = turnParam(turn);
+    if (connGone(req, res)) return;
     const release: (() => void) | null = this.panelMode() === 'sse' ? acquireHold('panel_event') : null;
     if (!release) {
       res.status(409).setHeader('Cache-Control', 'no-store');
@@ -327,21 +335,24 @@ export class WorkbenchController {
       res.once('close', () => {
         ac.abort();
       });
-      if (ac.signal.aborted || res.writableEnded) return;
+      if (connGone(req, res)) {
+        ac.abort();
+        return;
+      }
       res.status(200);
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
       res.setHeader('X-Accel-Buffering', 'no');
       res.flushHeaders();
-      if (!ac.signal.aborted && !res.writableEnded) res.write('retry: 3000\n\n');
+      if (!ac.signal.aborted && !connGone(req, res)) res.write('retry: 3000\n\n');
       const end: number = Date.now() + PANEL_STREAM_MS;
-      while (!ac.signal.aborted && !res.writableEnded && Date.now() < end) {
+      while (!ac.signal.aborted && !connGone(req, res) && Date.now() < end) {
         const left: number = Math.min(PANEL_PING_MS, end - Date.now());
         if (left <= 0) break;
         const got: PanelEventsPollResponse | null = await this.svc.panelPoll(
-          route, cursor, theTurn, PANEL_POLL_EVENTS, left, () => ac.signal.aborted, true, ac.signal,
+          route, cursor, theTurn, PANEL_POLL_EVENTS, left, () => ac.signal.aborted || connGone(req, res), true, ac.signal,
         );
-        if (ac.signal.aborted || res.writableEnded) break;
+        if (ac.signal.aborted || connGone(req, res)) break;
         if (!got) {
           res.write('event: gone\ndata: {}\n\n');
           break;
@@ -351,11 +362,11 @@ export class WorkbenchController {
           break;
         }
         for (const ev of got.events) {
-          if (ac.signal.aborted || res.writableEnded) break;
+          if (ac.signal.aborted || connGone(req, res)) break;
           res.write(`id: ${ev.seq}\nevent: panel_event\ndata: ${JSON.stringify(ev)}\n\n`);
           cursor = Math.max(cursor, ev.seq);
         }
-        if (ac.signal.aborted || res.writableEnded) break;
+        if (ac.signal.aborted || connGone(req, res)) break;
         if (!got.waited || pressureNow() !== 'ok') {
           res.write('event: fallback\ndata: {"fallback":"long_poll"}\n\n');
           break;
@@ -366,7 +377,7 @@ export class WorkbenchController {
       this.logger.warn(`面板 SSE 流异常断开（${route.topic_key.slice(0, 16)} ${route.plugin_id}:${route.panel_id}）：${String((e as Error)?.message ?? e).slice(0, 200)}`);
     } finally {
       release();
-      if (!res.writableEnded) res.end();
+      if (!res.writableEnded && !res.destroyed) res.end();
     }
   }
 

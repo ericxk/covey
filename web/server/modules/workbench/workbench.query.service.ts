@@ -97,7 +97,7 @@ export class WorkbenchQueryService {
   /** v110：插件面板的事件和单包（panel_events、panel_bundles） */
   private readonly panels: PanelStore;
 
-  constructor(@Inject(WB_DB) private readonly db: Executes, @Optional() panels?: PanelStore) {
+  constructor(@Inject(WB_DB) private readonly db: Executes, @Optional() @Inject(PanelStore) panels?: PanelStore) {
     this.roomReadStore = new RoomReadStore(db);
     this.snaps = new SnapshotReads(db, this.roomReadStore);
     this.rooms = new RoomReads(db, this.roomReadStore);

@@ -7102,7 +7102,20 @@ class WebPlugins:
                      else "unavailable" if isinstance(exc, (RuntimeError, OSError)) else "invalid")
             mgr = getattr(self.runtime, "plugins", None) or self._fallback_manager
             sup = getattr(mgr, "supervisor", None)
-            ring = sup.log_ring(clean["plugin_id"]) if sup is not None and hasattr(sup, "log_ring") else None
+            pid = clean["plugin_id"]
+            ring = None
+            if sup is not None:
+                plugins_map = getattr(sup, "_plugins", None)
+                if isinstance(plugins_map, dict):
+                    sup_lock = getattr(sup, "_lock", None)
+                    if sup_lock is not None:
+                        with sup_lock:
+                            managed = plugins_map.get(pid)
+                    else:
+                        managed = plugins_map.get(pid)
+                    ring = getattr(managed, "log_ring", None) if managed is not None else None
+                elif hasattr(sup, "log_ring") and plugin_manifest.PLUGIN_ID_RE.fullmatch(pid):
+                    ring = sup.log_ring(pid)
             redacted = ring.sanitize(str(exc)) if ring is not None else plugin_logs.redact_text(str(exc))
             safe = _clip_chars(core_text.no_paths(redacted), 200)
             self.runtime.log(f"panel_call {clean['plugin_id']}:{clean['panel_id']} {clean['tool']} refused ({error}): {safe}")

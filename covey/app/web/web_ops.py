@@ -629,7 +629,8 @@ class Ops:
         # later turn (``delivery == "queue"``, which pauses behind the open question until it is answered). A lead's
         # words are always a turn of their own and its question waits on, as in Feishu.
         asking = not lead and self.asking(state, chat, topic)
-        if panel is not None and not lead and topic_waiting_for_question(state, chat, topic):
+        waiting_q = not lead and topic_waiting_for_question(state, chat, topic)
+        if panel is not None and waiting_q:
             delivery = "queue"
         if asking and delivery != "queue" and target_live is None:
             attachments_block = self.attach(state, topic, "", files, reuse_ids=reuse_ids) if (files or reuse_ids) else ""
@@ -715,8 +716,9 @@ class Ops:
                             job_id=getattr(queued, "job_id", None), event={"chat_id": chat, "content": text})
         if queued is None:
             raise ValueError("话题现在排不上这一轮，话已记进历史但没有开始")
-        if delivery == "queue" and asking:
-            return "话题正在等你回答问题，已排到待执行队列，将在答完问题后按顺序执行"
+        if delivery == "queue" and waiting_q:
+            return ("话题正在等你回答问题，已排到待执行队列，将在答完问题后按顺序执行" if asking
+                    else "话题还有未结束的问题待处理，已排到待执行队列，将在问题结束后按顺序执行")
         if apart:
             return (f"在做的任务 #{live.job_id} 的回复会发回原会话，这条只留在网页，没有并进去，排在它后面单独执行"
                     if web_reply == agent_command.PAGE else

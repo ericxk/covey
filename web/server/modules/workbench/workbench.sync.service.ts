@@ -193,7 +193,7 @@ export class WorkbenchSyncService {
   /** v110：插件面板的事件和单包（panel_events、panel_bundles 两张表，不进快照；表没建时跳过并回 panel_events_missing） */
   private readonly panels: PanelStore;
 
-  constructor(@Inject(WB_DB) private readonly db: Executes, @Optional() panels?: PanelStore) {
+  constructor(@Inject(WB_DB) private readonly db: Executes, @Optional() @Inject(PanelStore) panels?: PanelStore) {
     this.panels = panels ?? new PanelStore(db);
   }
 

@@ -11,12 +11,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from covey.app.plugins import plugin_topic_steer
+from covey.app.plugins import panel_events, plugin_topic_steer
 from covey.app.plugins.manager import PluginManager
 from covey.app.steer.steer_receipts_flow import SteerReceiptFlow
 from covey.app.web import web_collect, web_panel_slot, web_plugins
 from covey.app.web.web_sync import WebSync
-from covey.core import groups, plugin_cache, plugin_store, web_sync
+from covey.core import groups, plugin_cache, plugin_store, spaces, web_sync
 from covey.core.history_storage import recent_history
 from covey.core.state import write_json
 from covey.core.topics import topic_file
@@ -124,6 +124,8 @@ class WrapTest(unittest.TestCase):
             ({"text": "x", "panel_origin": {**ORIGIN, "structured": {"k": "x" * (web_sync.PANEL_STRUCTURED_MAX_BYTES + 1)}}}, "字节"),
             ({"text": "x", "panel_origin": ORIGIN, "to": [TOPIC]}, "只发给"),
             ({"text": "x", "panel_origin": ORIGIN, "target_job_id": "4"}, "只发给"),
+            ({"text": "x", "panel_origin": ORIGIN, "quote": 0}, "只发给"),
+            ({"text": "x", "panel_origin": ORIGIN, "room": 0}, "只发给"),
             ({"text": "x", "panel_origin": ORIGIN, "files": [{"id": "f"}]}, "只发给"),
             ({"text": " ", "panel_origin": ORIGIN}, "空"),
             ({"text": "a\x00b", "panel_origin": ORIGIN}, "不合法"),
@@ -215,6 +217,40 @@ class FeedTest(unittest.TestCase):
         new_key = (self.topic, "demo-panel", "live")
         self.feed.heard({"topic_key": self.topic, "plugin_id": "demo-panel", "panel_id": "live", "seq": 80})
         self.assertIn((new_key, 0), self.feed.due())
+
+    def test_real_panel_events_cold_restart_preserves_restart_most_cap(self):
+        state_dir = Path(self.tmp.name) / "state"
+        writer = panel_events.PanelEventsService(self.paths, state_dir, runtime=self.runtime, require_token=False)
+        for idx in range(1, 101):
+            writer._append_and_record({
+                "topic_key": self.topic, "plugin_id": "demo-panel", "panel_id": "main",
+                "kind": "tool_result", "ts": 1_797_600_000_000 + idx, "payload": {"n": idx},
+            })
+        key = (self.topic, "demo-panel", "main")
+        # Cold restart 1: prime() triggers disk scan while feed.heard is a live listener (unified.py wiring).
+        cold_events = panel_events.PanelEventsService(self.paths, state_dir, runtime=self.runtime, require_token=False)
+        self.runtime.panel_events = cold_events
+        cold_feed = web_panel_slot.PanelFeed(self.runtime, SimpleNamespace(web_plugins=self.plugins))
+        cold_events.add_listener(cold_feed.heard)
+        cold_feed.prime()
+        self.assertEqual(cold_feed.pushed[key], 100 - web_panel_slot.RESTART_MOST)
+        self.assertEqual(cold_feed.due(), [(key, 100 - web_panel_slot.RESTART_MOST)])
+        # Cold restart 2: refs() scans disk first, then a real live event 101 arrives before prime().
+        cold_events2 = panel_events.PanelEventsService(self.paths, state_dir, runtime=self.runtime, require_token=False)
+        self.runtime.panel_events = cold_events2
+        cold_feed2 = web_panel_slot.PanelFeed(self.runtime, SimpleNamespace(web_plugins=self.plugins))
+        cold_events2.add_listener(cold_feed2.heard)
+        self.assertEqual(cold_feed2.refs(self.topic)[0]["last_seq"], 100)
+        self.assertNotIn(key, cold_feed2.first_heard)
+        cold_events2._append_and_record({
+            "topic_key": self.topic, "plugin_id": "demo-panel", "panel_id": "main",
+            "kind": "tool_result", "ts": 1_797_600_000_200, "payload": {"n": 101},
+        })
+        self.assertEqual(cold_feed2.first_heard[key], 101)
+        cold_feed2.prime()
+        self.assertEqual(cold_feed2.pushed[key], 100 - web_panel_slot.RESTART_MOST)
+        self.assertEqual(cold_feed2.heard_seq[key], 101)
+        self.assertEqual(cold_feed2.due(), [(key, 100 - web_panel_slot.RESTART_MOST)])
 
     def test_hosted_panels_skips_bad_registry_entry_without_breaking_catalog(self):
         with plugin_cache.writing():
@@ -366,10 +402,11 @@ class PushTest(WebCase):
                 if pushed:
                     self.assertNotIn("panel_refs", pushed[-1])
         self.sync.passer.scope.pop(CHAT, None)
-        # Direct ops check reads groups/<sha>.json and rejects left or external groups.
+        # Direct ops check reads real spaces/<sha>.json (left=True) and groups/<sha>.json (external=True).
         write_json(topic_file(self.state, TOPIC), {"topic_id": TOPIC, "chat_id": CHAT, "harness_id": "claude"})
-        write_json(groups.group_path(self.state, CHAT), {"chat_id": CHAT, "active": True, "left": True})
+        spaces.note_group(self.state, CHAT, kind=spaces.PERSONAL, left=True)
         self.assertIn("不在该群", web_panel_slot.topic_refusal(self.state, TOPIC, CHAT))
+        spaces.space_path(self.state, CHAT).unlink(missing_ok=True)
         write_json(groups.group_path(self.state, CHAT), {"chat_id": CHAT, "active": True, "external": True})
         self.assertIn("外部群", web_panel_slot.topic_refusal(self.state, TOPIC, CHAT))
 
@@ -434,12 +471,13 @@ class PanelSayTest(WebCase):
 
     def test_a_panel_say_queues_behind_triage_held_blocking_question(self):
         self.topic()
-        self.question(triage={"state": "held", "by": "lead"})
+        self.question(question_message_id="", triage={"state": "held", "by": "lead"})
+        self.assertFalse(self.sync.ops.asking(self.state, CHAT, TOPIC))
         self.web.op("say", 1, "op-p2-held", TOPIC, text="按批注改", panel_origin=ORIGIN)
         self.sync.inbox_once()
         self.assertEqual(self.app.answers, [])
         self.assertEqual(self.app.queued, [(TOPIC, "web-op-p2-held", "按批注改")])
-        self.assertEqual(self.web.acks[0]["message"], "话题正在等你回答问题，已排到待执行队列，将在答完问题后按顺序执行")
+        self.assertEqual(self.web.acks[0]["message"], "话题还有未结束的问题待处理，已排到待执行队列，将在问题结束后按顺序执行")
 
     def test_a_panel_say_to_a_running_turn_is_a_supplement_with_its_panel(self):
         self.topic(status="running")
@@ -547,6 +585,36 @@ class PanelCallTest(WebCase):
         nul_ack = self.call(2, args={"bad": "a\x00b"})
         self.assertEqual(nul_ack["state"], "failed")
         self.assertIn("空字符", nul_ack["message"])
+
+    def test_error_redaction_uses_readonly_supervisor_lookup_and_blocks_left_space(self):
+        paths = plugin_store.PluginPaths(self.state / "plugin-data", self.state)
+        plugin_store.ensure_layout(paths)
+        mgr = PluginManager(paths)
+        self.addCleanup(mgr.close)
+        self.runtime.plugins = mgr
+        sup = mgr.supervisor
+        # 1-char plugin_id must not raise secondary ValueError from sup.log_ring() or pollute sup._plugins.
+        ack1 = self.call(1, plugin_id="a")
+        self.assertEqual((ack1["state"], ack1["data"]["ok"], ack1["data"]["error"]), ("done", False, "invalid"))
+        self.assertNotIn("a", sup._plugins)
+        # Uninstalled 2+ char plugin_id must not insert a phantom ManagedPlugin into sup._plugins / all_snapshots.
+        ack2 = self.call(2, plugin_id="ghost-plugin")
+        self.assertEqual((ack2["state"], ack2["data"]["ok"], ack2["data"]["error"]), ("done", False, "invalid"))
+        self.assertNotIn("ghost-plugin", sup._plugins)
+        self.assertNotIn("ghost-plugin", sup.all_snapshots())
+        # Existing managed plugin ring still redacts its registered plugin secrets.
+        sup.log_ring("demo-panel").set_secrets(["sec_live_panel_987654"])
+        with mock.patch.object(web_plugins.WebPlugins, "panel_call", side_effect=RuntimeError("boom sec_live_panel_987654")):
+            ack3 = self.call(3, plugin_id="demo-panel")
+        self.assertEqual((ack3["state"], ack3["data"]["ok"], ack3["data"]["error"]), ("done", False, "unavailable"))
+        self.assertNotIn("sec_live_panel_987654", ack3["data"]["message"])
+        self.assertNotIn("sec_live_panel_987654", ack3["message"])
+        self.assertFalse(any("sec_live_panel_987654" in line for line in self.logs))
+        # Real left personal group recorded in spaces/<sha>.json is blocked on panel_call.
+        spaces.note_group(self.state, CHAT, kind=spaces.PERSONAL, left=True)
+        ack4 = self.call(4)
+        self.assertEqual((ack4["state"], ack4["data"]["ok"], ack4["data"]["error"]), ("done", False, "forbidden"))
+        self.assertIn("不在该群", ack4["data"]["message"])
 
     def test_only_panel_call_takes_a_topic(self):
         self.assertEqual(self.call(1, topic="")["message"], "panel_call 要带面板所在的话题")

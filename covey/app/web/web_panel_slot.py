@@ -114,6 +114,9 @@ def topic_refusal(state, topic, chat="", *, data=None, access=None, group_chat=N
                 return "外部群话题不能使用插件面板"
             if group.get("left") is True:
                 return "机器人已不在该群，不能使用插件面板"
+        space_rec = spaces.read_space(state, topic_chat)
+        if isinstance(space_rec, dict) and space_rec.get("left") is True:
+            return "机器人已不在该群，不能使用插件面板"
     space_of = getattr(access, "space_of", None)
     if callable(space_of) and space_of(topic_chat) != spaces.PERSONAL:
         return "非本人私域话题不能使用插件面板"
@@ -156,7 +159,7 @@ def origin_of(payload) -> Origin:
             raise ValueError(f"panel_origin.structured 超过 {web_sync.PANEL_STRUCTURED_MAX_BYTES} 字节")
     else:
         compact = ""
-    if any(payload.get(name) not in (None, "", False, [], {}) for name in SAY_EXCLUSIVE):
+    if any((val := payload.get(name)) is not None and val is not False and val not in ("", [], {}) for name in SAY_EXCLUSIVE):
         raise ValueError("面板发来的话只发给它所在的话题，不能转给别人、指定任务插队、拉协作或带附件")
     text = payload.get("text")
     if not isinstance(text, str) or "\x00" in text or not text.strip():
@@ -226,6 +229,7 @@ class PanelFeed:
         self.looked = -math.inf
         self.primed = False
         self.cut_logged = set()  # Topics whose refs were cut to PANEL_REFS_MOST, logged once a process.
+        self._disk_scan = threading.local()  # True on a thread while calling service.panel_refs(), so cold disk replay skips first_heard.
 
     def fresh(self, blocking: bool = False) -> bool:
         """Read the hosted panels and the topics' bindings again when their files changed, CATALOG_GAP apart at most. A topic
@@ -277,7 +281,16 @@ class PanelFeed:
         if not hosted:
             return []
         service = getattr(self.runtime, "panel_events", None)
-        heard = {(ref["plugin_id"], ref["panel_id"]): ref for ref in (service.panel_refs(topic) if service is not None else ())}
+        if service is not None:
+            prev_scan = getattr(self._disk_scan, "active", False)
+            self._disk_scan.active = True
+            try:
+                disk_refs = service.panel_refs(topic)
+            finally:
+                self._disk_scan.active = prev_scan
+        else:
+            disk_refs = ()
+        heard = {(ref["plugin_id"], ref["panel_id"]): ref for ref in disk_refs}
         out = []
         for each in hosted:
             ref = heard.get((each["plugin_id"], each["panel_id"]), {})
@@ -310,6 +323,9 @@ class PanelFeed:
         summary = event.get("summary") if isinstance(event.get("summary"), dict) else {}
         key, clock = (topic, plugin, panel), time.monotonic()
         with self.lock:
+            if getattr(self._disk_scan, "active", False):
+                self.heard_seq[key] = max(self.heard_seq.get(key, 0), seq)
+                return ""
             self.first_heard.setdefault(key, seq)
             self.heard_seq[key] = max(self.heard_seq.get(key, 0), seq)
             last = self.touched.get(key)
@@ -334,7 +350,13 @@ class PanelFeed:
         with self.lock:
             topics_bound = list(self.bound)
         for topic in topics_bound:
-            for ref in service.panel_refs(topic):
+            prev_scan = getattr(self._disk_scan, "active", False)
+            self._disk_scan.active = True
+            try:
+                disk_refs = service.panel_refs(topic)
+            finally:
+                self._disk_scan.active = prev_scan
+            for ref in disk_refs:
                 disk_seq = int(ref.get("last_seq") or 0)
                 if disk_seq <= 0:
                     continue

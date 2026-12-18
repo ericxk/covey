@@ -596,20 +596,29 @@ export class PanelStore {
     if (!ref) return null;
     if (after > win.last || (win.first > 0 && after < win.first - 1)) return { last_seq: win.last, events: [], waited: true, reset: true };
     const cap: number = Math.min(Math.max(limit, 1), PANEL_POLL_EVENTS);
-    const check = async (): Promise<PanelEvent[] | null> => {
+    type PollHit = { kind: 'events'; events: PanelEvent[] } | { kind: 'gone' };
+    const check = async (): Promise<PollHit | null> => {
       const got: PanelEvent[] | null = await this.after(r.topic_key, r.plugin_id, r.panel_id, after, cap, turn);
-      return got && got.length ? got : null;
+      if (got === null) return { kind: 'gone' };
+      if (got.length) return { kind: 'events', events: got };
+      if (!(await this.refOf(r))) return { kind: 'gone' };
+      return null;
     };
-    const res = await waitForResult<PanelEvent[]>('panel_event', waitMs, POLL_STEP_MS, check, () => [], aborted, alreadyHeld, signal);
+    const res = await waitForResult<PollHit>(
+      'panel_event', waitMs, POLL_STEP_MS, check, () => ({ kind: 'events', events: [] }), aborted, alreadyHeld, signal,
+    );
     if (aborted()) return { last_seq: win.last, events: [], waited: res.waited };
+    if (res.value.kind === 'gone') return null;
+    const events: PanelEvent[] = res.value.events;
     const winNow: PanelWindow | null = await this.window(r.topic_key, r.plugin_id, r.panel_id);
     if (winNow === null) return null;
-    const tail: PanelEvent | undefined = res.value[res.value.length - 1];
+    const tail: PanelEvent | undefined = events[events.length - 1];
     const lastSeq: number = Math.max(winNow.last, tail?.seq ?? 0);
-    if (!res.value.length && !(await this.refOf(r))) return null;
+    if (!events.length && !(await this.refOf(r))) return null;
     const windowGap: boolean = after > winNow.last || (winNow.first > 0 && after < winNow.first - 1);
-    const seqHole: boolean = !turn && res.value.some((ev: PanelEvent, idx: number) => ev.seq > (idx === 0 ? after : res.value[idx - 1].seq) + 1);
+    if (windowGap && !(await this.refOf(r))) return null;
+    const seqHole: boolean = !turn && events.some((ev: PanelEvent, idx: number) => ev.seq > (idx === 0 ? after : events[idx - 1].seq) + 1);
     if (windowGap || seqHole) return { last_seq: lastSeq, events: [], waited: res.waited, reset: true };
-    return { last_seq: lastSeq, events: res.value, waited: res.waited };
+    return { last_seq: lastSeq, events, waited: res.waited };
   }
 }
