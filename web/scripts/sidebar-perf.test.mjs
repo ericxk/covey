@@ -11,7 +11,8 @@ import ts from 'typescript';
 import { isOpenQuestion } from '../shared/topicView.ts';
 import { DONE_HOLD_MS, PENDING_OP_TTL_MS, overlaySnapshot } from '../client/src/data/pendingOps.ts';
 import { applySideStoppedRetire, sideView } from '../client/src/cv/sideTree.ts';
-import { compareTopicsByRecent, sortTopicsByRecent, sortTopicsByViewStatus } from '../client/src/cv/topicSelectors.ts';
+import { candidates } from '../client/src/cv/collab.ts';
+import { compareTopicsByRecent, selectTopicView, sortTopicsByRecent, sortTopicsByViewStatus } from '../client/src/cv/topicSelectors.ts';
 import { compareSideTopics, sortSideTopics } from '../client/src/cv/sidePrefs.ts';
 import { asks } from '../client/src/cv/projectData.ts';
 
@@ -188,9 +189,10 @@ test('topicMapOf / projectMapOf / openQuestionsByTopicOf：按数组引用 WeakM
   assert.equal(qm1.get('t2')?.length, 1);
 });
 
-test('TitleEdit.moveTopicToProject：从已结束专项（做完/已取消）移出或拖入已结束专项时前置拦截提示，不发 topic_move', () => {
+test('TitleEdit.moveTopicToProject：从已结束专项（做完/已取消）移出或拖入已结束专项时前置拦截提示，且乐观重开后按叠加快照放行', () => {
   const toasts = [];
   const sent = [];
+  let activeOps = [];
   const titleEdit = loadTsx('cv/TitleEdit.tsx', {
     react: { default: {}, useEffect: () => {}, useRef: (v) => ({ current: v }), useState: (v) => [v, () => {}] },
     '@tanstack/react-query': { useQueryClient: () => ({}) },
@@ -203,10 +205,14 @@ test('TitleEdit.moveTopicToProject：从已结束专项（做完/已取消）移
     },
     '@shared/api.interface': { PROJECT_TITLE_MAX: 60, TOPIC_TITLE_MAX: 100 },
     '@client/src/hooks/use-workbench': {
+      cachedOverlaySnapshot,
       newOpId: () => 'op-test',
       SNAPSHOT_KEY: ['snapshot'],
       useSettings: () => ({ data: undefined }),
       useTurns: () => ({ data: undefined }),
+    },
+    '@client/src/data/pendingOps': {
+      pendingOps: { snapshotOps: () => activeOps },
     },
     '@client/src/data/topicRename': { RENAME_MS: 5000 },
     './opWords': { AWAITING_CONFIRM_WORD: '等确认' },
@@ -226,14 +232,14 @@ test('TitleEdit.moveTopicToProject：从已结束专项（做完/已取消）移
     './topicText': { topicDisplayTitle: (t) => t.title },
   });
 
-  const snapData = {
+  const snapData = mkSnap({
     projects: [
       mkProject('p-live', '活跃专项', { status: '在做' }),
       mkProject('p-folded', '收起专项', { status: '收起' }),
       mkProject('p-done', '已做完专项', { status: '做完' }),
       mkProject('p-cancel', '已取消专项', { status: '已取消' }),
     ],
-  };
+  });
   const qc = { getQueryData: () => snapData };
 
   // 1. 从「做完」专项拖出 -> 拦截提示，不发 sendOp
@@ -259,6 +265,27 @@ test('TitleEdit.moveTopicToProject：从已结束专项（做完/已取消）移
   assert.equal(sent.length, 1);
   assert.equal(sent[0].kind, 'topic_move');
   assert.equal(sent[0].payload.project_key, null);
+
+  // 5. P0-2 回归：原始快照仍为「做完」，但 pendingOps 有生效中的 project_reopen 乐观重开意图 -> 移入与移出均应放行
+  const nowMs = Date.now();
+  activeOps = [{
+    opId: 'op-reopen-1',
+    kind: 'project_reopen',
+    outboxKind: 'project_reopen',
+    projectKey: 'p-done',
+    phase: 'sending',
+    message: '',
+    createdAt: nowMs,
+    updatedAt: nowMs,
+    settled: false,
+    intent: { type: 'project_reopen' },
+  }];
+  const okIntoReopened = titleEdit.moveTopicToProject(qc, mkTopic('t-loose', 3, { project_key: null }), 'p-done', '已做完专项');
+  assert.equal(okIntoReopened, true, '乐观重开后的专项应允许立即移入话题');
+  const okOutReopened = titleEdit.moveTopicToProject(qc, mkTopic('t-done', 1, { project_key: 'p-done' }), null);
+  assert.equal(okOutReopened, true, '乐观重开后的专项应允许立即移出话题');
+  assert.equal(sent.length, 3);
+  activeOps = [];
 });
 
 test('sideTree.ts：单个无关话题后台心跳更新时，未变专项与管家集合严格复用原对象引用', () => {
@@ -386,16 +413,123 @@ test('前端提速、搜索框激活、虚拟滚动与窄订阅源码守卫', ()
   assert.match(sidebarSrc, /<VirtualRows\b/u, 'Sidebar 管家与历史专项长列表须接入 VirtualRows 虚拟滚动');
   assert.match(sidebarSrc, /id="side-earlier-projects"/u, '历史专项列表须保留 #side-earlier-projects 锚点');
 
-  // TopicPage.tsx 与 Conversation.tsx 窄切片订阅
+  // TopicPage.tsx 与 Conversation.tsx 窄切片订阅（房间与单话题分路，避免房间模式整份快照经 select 深比对克隆）
   const topicPageSrc = readSrc('cv/TopicPage.tsx');
   assert.match(topicPageSrc, /useSnapshotSelect\(/u, 'TopicPage 与 TopicHead 须使用窄切片订阅');
   assert.doesNotMatch(topicPageSrc, /\buseSnapshot\(/u, 'TopicPage.tsx 不得残留全量 useSnapshot');
+  assert.doesNotMatch(topicPageSrc, /if\s*\(!tFlags\.move\)\s*return\s+null\s*;/u, 'P1-2：MobileTopicMovePanel 不可在 !tFlags.move 时直接 return null 造成空白抽屉');
+  assert.match(topicPageSrc, /data-testid="topic-more-move-blocked"/u, 'P1-2：权限失效时须保留返回头部与明确说明');
 
   const convSrc = readSrc('cv/Conversation.tsx');
-  assert.match(convSrc, /useSnapshotSelect\(/u, 'Conversation 须使用窄切片订阅');
-  assert.doesNotMatch(convSrc, /\buseSnapshot\(/u, 'Conversation.tsx 不得残留全量 useSnapshot');
+  assert.match(convSrc, /RoomConversation/u, 'P1-1：Conversation 须拆出 RoomConversation 直接复用 useSnapshot');
+  assert.match(convSrc, /TopicConversation/u, 'P1-1：Conversation 须拆出 TopicConversation 走单话题 useSnapshotSelect');
+  assert.doesNotMatch(convSrc, /\bfullSnap\b/u, 'P1-1：不得把整份 fullSnap 塞进 useSnapshotSelect 触发 replaceEqualDeep 克隆');
+  assert.match(convSrc, /handoverMiniSnap/u, 'P1-3：单话题含 handover 行时须窄订阅引用目标态');
+  assert.match(convSrc, /questionSourceSnapTopic/u, 'P1-3：questionSourceTopic 须窄订阅来源话题引用');
+  assert.match(convSrc, /pendingOps\.subscribeSnapshot\(/u, 'P2-2：话题状态索引同步须订阅 pendingOps 乐观变化');
 
-  // flip.ts 跳过虚拟滚动容器
+  // P0-1：历史专项虚拟列表与 CSS margin 归零对齐
+  assert.match(sidebarSrc, /id="side-earlier-projects"[\s\S]{0,400}gap=\{4\}/u, 'P0-1：历史专项 VirtualRows 须设 gap={4}');
+  assert.match(sidebarSrc, /allowVirtualTopics=\{false\}/u, 'P1-6：历史专项虚拟列表内须禁用嵌套 VirtualRows');
+  assert.match(sidebarSrc, /SideCapsCtx/u, 'P1-5：Sidebar 须通过 SideCapsCtx 下传权限，消除 TopicRow 每行 QueryObserver');
+  assert.doesNotMatch(sidebarSrc, /useSideMenuOn\(/u, 'P1-5：TopicRow 不得再直接调用 useSideMenuOn()');
+  assert.match(sidebarSrc, /stopRenameIf\(/u, 'P1-6：虚拟滚动行卸载时须按 rid 安全清理改名状态');
+  assert.match(sidebarSrc, /projectExpandMemo/u, 'P1-6：历史专项滚出视口再滚回时须保留组内展开条数');
+
+  // P1-5：flip.ts 入口短路虚拟容器 + lib/virtual.tsx 跳过 .ui-glide-mark
   const flipSrc = readSrc('cv/flip.ts');
   assert.match(flipSrc, /data-virtual-list/u, 'flip.ts 须跳过虚拟滚动容器避免滚动重排风暴');
+  assert.match(flipSrc, /allInVirtual/u, 'P1-5：flip.ts MutationObserver 回调须在入口短路虚拟容器内变更');
+  assert.match(readSrc('lib/virtual.tsx'), /ui-glide-mark/u, 'P1-5：VirtualRows observeTree 须跳过 .ui-glide-mark');
+
+  // P1-4：useConvRoute infoMap 窄订阅与 candidates WeakMap 缓存
+  assert.match(readSrc('cv/useConvRoute.tsx'), /mentionSnapSig/u, 'P1-4：useConvRoute infoMap 在有 @ 胶囊时须随快照就绪刷新');
+
+  // P1-7 & P2-5：打磨规范（桌面清空热区 >=24px、圆角令牌、focus-within、手机移动列表独立滚动与左右齐边、Escape 组字守卫）
+  const desktopCss = readSrc('cv/desktop-v4.css');
+  assert.match(desktopCss, /\[data-virtual-list="1"\]\s+\.a-grp\s*\{[^}]*margin:\s*0/u, 'P0-1：虚拟容器内 .a-grp 须归零 margin');
+  assert.match(desktopCss, /\.tp-ctx-search:focus-within/u, 'P1-7：.tp-ctx-search 须补 :focus-within 焦点反馈');
+  assert.match(desktopCss, /\.tp-ctx-search\s*\{[^}]*background:\s*var\(--ui-field\)/u, 'P1-7：.tp-ctx-search 须使用 var(--ui-field)');
+  assert.match(desktopCss, /\.tp-ctx-search-x\s*\{[^}]*min-width:\s*24px;[^}]*min-height:\s*24px;[^}]*border-radius:\s*var\(--ui-r-chip\)/u, 'P1-7：.tp-ctx-search-x 热区须 >=24px 且使用 --ui-r-chip');
+  const mobileCss = readSrc('cv/m/mobile-v4.css');
+  assert.match(mobileCss, /\.m-move-search\s*\{[^}]*margin:\s*0;/u, 'P1-7：.m-move-search 须去掉左右 12px 缩进与 .tm-item 齐边');
+  assert.match(mobileCss, /\.m-move-targets\s*\{[^}]*overflow-y:\s*auto;/u, 'P1-7：手机操作面板目标列表须有独立滚动区');
+  assert.match(readSrc('cv/m/PhoneActionSheet.tsx'), /data-testid="phone-action-move-targets"/u, 'P1-7：PhoneActionSheet 目标专项须包进独立滚动容器');
+  assert.match(readSrc('cv/SideMenu.tsx'), /e\.isComposing\s*\|\|\s*e\.keyCode\s*===\s*229/u, 'P2-5：SideMenu Escape 监听须带输入法组字守卫');
+  assert.match(shellSrc, /const\s+ShellWarmup\b/u, 'P2-1：useWarmup 须隔离进零 DOM 子组件 ShellWarmup');
+});
+
+test('collab.candidates WeakMap 缓存命中与 selectTopicView 缓存字段守卫（P1-4 / P2-3）', () => {
+  const snap = mkSnap({
+    projects: [mkProject('p1', '专项一')],
+    topics: [
+      mkTopic('butler', null, { kind: 'butler', title: '管家' }),
+      mkTopic('t1', 1, { title: '话题一', updated_at: NOW - 10 }),
+      mkTopic('t2', 2, { title: '话题二', updated_at: NOW - 20 }),
+    ],
+  });
+  const c1 = candidates(snap, ['t1']);
+  const c2 = candidates(snap, ['t1']);
+  const cAll = candidates(snap, []);
+  assert.equal(c1, c2, '同 (snap, except) 连续调用 candidates 须严格命中 WeakMap 缓存');
+  assert.notEqual(c1, cAll, '不同 except 须分开缓存');
+  assert.ok(!c1.some((x) => x.key === 't1'));
+
+  // P2-3：kind / started_by.by / updated_at 就地变化或无 board 旧快照带 now 时不得返回脏缓存
+  const mutTopic = mkTopic('t-mut', 99, {
+    state: '停住了',
+    tone: 'stopped',
+    board: 'stopped',
+    updated_at: NOW - 100,
+    started_by: { by: 'owner' },
+  });
+  const vOwner = selectTopicView(mutTopic);
+  assert.equal(vOwner.pressing, true);
+  mutTopic.started_by = { by: 'member' };
+  const vMember = selectTopicView(mutTopic);
+  assert.equal(vMember.pressing, false, 'started_by.by 就地变化后不得命中旧缓存');
+
+  const legacyTopic = mkTopic('t-legacy', 100, {
+    state: '停住了',
+    tone: 'stopped',
+    board: undefined,
+    updated_at: NOW - 100,
+  });
+  const vRecent = selectTopicView(legacyTopic, { now: NOW });
+  assert.equal(vRecent.tone, 'stopped');
+  const vOld = selectTopicView(legacyTopic, { now: NOW + 7 * 86400 });
+  assert.equal(vOld.tone, 'cancelled', '无 board 旧话题按新 now 超过停住窗须重算为 cancelled');
+});
+
+test('SideMenu.stopRenameIf：仅当 rid 匹配时复位改名态，避免虚拟行卸载误伤其他行（P1-6）', () => {
+  let stateCalls = 0;
+  const sideMenuMod = loadTsx('cv/SideMenu.tsx', {
+    react: { default: {}, useEffect: () => {}, useLayoutEffect: () => {}, useRef: (v) => ({ current: v }), useState: (v) => [v, () => {}], useSyncExternalStore: (_sub, get) => get() },
+    'react-dom': { createPortal: (x) => x },
+    'react-router-dom': { useLocation: () => ({ pathname: '/' }), useNavigate: () => () => {} },
+    '@tanstack/react-query': { useQueryClient: () => ({}) },
+    'lucide-react': {},
+    sonner: { toast: {} },
+    '@shared/api.interface': {},
+    '@client/src/data/topicPins': { isPinned: () => false },
+    '@client/src/hooks/use-workbench': { newOpId: () => 'op', useSnapshot: () => ({ data: undefined }) },
+    './actions': { butlerActionFlags: () => ({}), copyActionLink: () => {}, projectActionFlags: () => ({}), topicActionFlags: () => ({}), useActionCaps: () => ({}) },
+    './PinBits': { usePinTopic: () => () => {} },
+    './TitleEdit': { moveTopicToProject: () => true },
+    './ProjectAvatarPicker': { openAvatarPicker: () => {} },
+    './opWords': { AWAITING_CONFIRM_WORD: '', opWords: () => '' },
+    './sendOp': { sendOp: () => Promise.resolve({ phase: 'done' }) },
+    './sideGroupTopics': { quickRerunAction: () => null },
+    './topicSelectors': { selectTopicView: () => ({ stopped: false }) },
+    './useFloatingPop': { portalRoot: () => null },
+    './projectmenu.css': {},
+  });
+  sideMenuMod.startRename('project:p1:t1');
+  assert.equal(sideMenuMod.useRenaming('project:p1:t1'), true);
+  sideMenuMod.stopRenameIf('project:p1:t2');
+  assert.equal(sideMenuMod.useRenaming('project:p1:t1'), true, '其他行卸载不得清掉当前正在改名的行');
+  sideMenuMod.stopRenameIf('project:p1:t1');
+  assert.equal(sideMenuMod.useRenaming('project:p1:t1'), false, '当前改名行卸载必须安全复位改名态');
+  stateCalls += 1;
+  assert.equal(stateCalls, 1);
 });

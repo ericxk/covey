@@ -116,6 +116,7 @@ export interface SideTreeView extends SideTreeBase {
 let lastBaseRef: SideTreeBase | null = null;
 let lastProjectsByKey = new Map<string, SideProject>();
 let lastRetireRef: SideTreeView | null = null;
+let lastRetireProjectsByKey = new Map<string, SideProject>();
 let lastChatsByKey = new Map<string, SideGroup>();
 
 /** 安静的专项：没有等你、停住、在做的话题，且三天没动静（或已经做完、收起、手动停止） */
@@ -265,6 +266,7 @@ export function applySideStoppedRetire(
     ? stoppedKeys
     : reuseStringSet(activeStoppedKeys(stoppedKeys, retiredStoppedKeys), lastRetireRef?.alertStoppedKeys);
   const viewOpts = { qKeys, stoppedKeys: alertStoppedKeys, now, live: snapLive };
+  const nextRetireProjectsByKey = new Map<string, SideProject>();
   const rawGroupsNext: SideProject[] = retiredStoppedKeys.size === 0
     ? rawGroups
     : rawGroups.map((g: SideProject): SideProject => {
@@ -283,8 +285,17 @@ export function applySideStoppedRetire(
           qKeys,
           snapLive,
         );
-        return retired.stopped === g.stopped ? g : { ...g, stopped: retired.stopped };
+        if (retired.stopped === g.stopped) {
+          nextRetireProjectsByKey.set(g.p.key, g);
+          return g;
+        }
+        const cand: SideProject = { ...g, stopped: retired.stopped };
+        const prev: SideProject | undefined = lastRetireProjectsByKey.get(g.p.key);
+        const stable: SideProject = prev && sameSideProject(prev, cand) ? prev : cand;
+        nextRetireProjectsByKey.set(g.p.key, stable);
+        return stable;
       });
+  lastRetireProjectsByKey = nextRetireProjectsByKey;
   const groups: SideProject[] = reuseRefArray(rawGroupsNext, lastRetireRef?.groups);
   const splitNext = retiredStoppedKeys.size === 0
     ? { live: base.live, old: base.old }

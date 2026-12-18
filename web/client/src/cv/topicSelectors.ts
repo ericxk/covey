@@ -100,11 +100,14 @@ export function openQuestionMap(snap: Pick<SnapshotResponse, 'questions'> | null
 }
 
 interface CachedTopicViewSlot {
+  kind: TopicViewInput['kind'];
   state: string | null | undefined;
   tone: string | null | undefined;
   board: string | null | undefined;
   unseen: boolean | undefined;
   latestStatus: string | null | undefined;
+  startedBy: string | undefined;
+  updatedAt: number | null | undefined;
   view: TopicViewInput['view'];
   result: SelectedTopicView;
 }
@@ -116,18 +119,21 @@ export function selectTopicView(t: TopicViewInput, opts: TopicSelectOptions = {}
   const hasOpen: boolean = Boolean(t.key && opts.qKeys?.has(t.key));
   const hasStopped: boolean = Boolean(opts.stoppedKeys && t.key && opts.stoppedKeys.has(t.key));
   const liveFlag: boolean = opts.live !== false;
-  const cacheable: boolean = t.view != null || typeof t.board === 'string' || opts.now === undefined;
+  const cacheable: boolean = typeof t.board === 'string' || opts.now === undefined;
   const slotIdx: number = (hasOpen ? 1 : 0) | (hasStopped ? 2 : 0) | (liveFlag ? 4 : 0);
   if (cacheable) {
     const slots: (CachedTopicViewSlot | undefined)[] | undefined = topicViewCache.get(t);
     const hit: CachedTopicViewSlot | undefined = slots?.[slotIdx];
     if (
       hit
+      && hit.kind === t.kind
       && hit.state === t.state
       && hit.tone === t.tone
       && hit.board === t.board
       && hit.unseen === t.unseen
       && hit.latestStatus === t.latest_status
+      && hit.startedBy === t.started_by?.by
+      && hit.updatedAt === t.updated_at
       && hit.view === t.view
     ) {
       return hit.result;
@@ -178,11 +184,14 @@ export function selectTopicView(t: TopicViewInput, opts: TopicSelectOptions = {}
       topicViewCache.set(t, slots);
     }
     slots[slotIdx] = {
+      kind: t.kind,
       state: t.state,
       tone: t.tone,
       board: t.board,
       unseen: t.unseen,
       latestStatus: t.latest_status,
+      startedBy: t.started_by?.by,
+      updatedAt: t.updated_at,
       view: t.view,
       result,
     };

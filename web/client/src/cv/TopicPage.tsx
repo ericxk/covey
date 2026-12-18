@@ -22,6 +22,7 @@ import {
   isRunningTurn,
   resolveTopicHeadTone,
   resolveTopicRunning,
+  selectProjectStatus,
   selectStopPressing,
   selectTopicView,
 } from './topicSelectors';
@@ -39,7 +40,7 @@ import { canDo } from './webOps';
 import { parsePositiveJobId } from './feedback';
 import { openFeedbackDialog } from './feedbackDialogState';
 import { PinButton, pinnedNow, usePinTopic } from './PinBits';
-import { moveTopicToProject, RenameInput, TitleEdit } from './TitleEdit';
+import { ENDED_PROJECT_MOVE_ERROR, moveTopicToProject, RenameInput, TitleEdit } from './TitleEdit';
 import { byMember, groupLine, isLeftGroup, isOutsideTopic, outsideTopicTitle, readonlyWords, starterWords, topicAllows } from './groups';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import {
@@ -166,70 +167,80 @@ const MobileTopicMovePanel: React.FC<{
   const filteredMoveTargets: SnapshotProject[] = moveQueryTrim
     ? tFlags.moveTargets.filter((p: SnapshotProject) => p.title.toLowerCase().includes(moveQueryTrim))
     : tFlags.moveTargets;
-  if (!tFlags.move) return null;
+  const moveBlockedReason: string = proj && !selectProjectStatus(proj).canCreateTopic
+    ? ENDED_PROJECT_MOVE_ERROR
+    : '当前话题暂不支持调整归属';
   return (
     <div className="aut-sheet-sub m-move-sub" data-testid="topic-more-move-panel">
       <button type="button" className="aut-sheet-back" onClick={onBack}>
         <ChevronLeft aria-hidden="true" />
         <span>返回更多操作</span>
       </button>
-      {tFlags.moveTargets.length >= 8 ? (
-        <div className="m-proj-search m-move-search">
-          <Search aria-hidden="true" />
-          <input
-            type="search"
-            value={moveQuery}
-            onChange={(e: React.ChangeEvent<HTMLInputElement>) => onMoveQuery(e.target.value)}
-            placeholder="搜目标专项名"
-            aria-label="搜索目标专项"
-            data-testid="topic-more-move-search"
-          />
-          {moveQuery ? (
-            <button
-              type="button"
-              className="m-proj-search-x"
-              aria-label="清空搜索"
-              onClick={() => onMoveQuery('')}
-            >
-              <X aria-hidden="true" />
-            </button>
+      {!tFlags.move ? (
+        <p className="m-move-empty" data-testid="topic-more-move-blocked">{moveBlockedReason}</p>
+      ) : (
+        <>
+          {tFlags.moveTargets.length >= 8 ? (
+            <div className="m-proj-search m-move-search">
+              <Search aria-hidden="true" />
+              <input
+                type="search"
+                value={moveQuery}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => onMoveQuery(e.target.value)}
+                placeholder="搜目标专项"
+                aria-label="搜索目标专项"
+                data-testid="topic-more-move-search"
+              />
+              {moveQuery ? (
+                <button
+                  type="button"
+                  className="m-proj-search-x"
+                  aria-label="清空搜索"
+                  onClick={() => onMoveQuery('')}
+                >
+                  <X aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
           ) : null}
-        </div>
-      ) : null}
-      <div className="tm-list">
-        {tFlags.moveOut ? (
-          <button
-            type="button"
-            className="tm-item"
-            data-testid="topic-more-move-out"
-            onClick={() => {
-              moveTopicToProject(qc, t, null, undefined, proj);
-              onClose();
-            }}
-          >
-            <FolderOutput aria-hidden="true" />
-            <span className="tm-item-tx"><span>移出专项（转为独立话题）</span></span>
-          </button>
-        ) : null}
-        {filteredMoveTargets.map((targetProj: SnapshotProject) => (
-          <button
-            key={targetProj.key}
-            type="button"
-            className="tm-item"
-            data-testid="topic-more-move-in"
-            onClick={() => {
-              moveTopicToProject(qc, t, targetProj.key, targetProj.title, proj);
-              onClose();
-            }}
-          >
-            <FolderInput aria-hidden="true" />
-            <span className="tm-item-tx"><span>归入「{targetProj.title}」</span></span>
-          </button>
-        ))}
-        {moveQueryTrim && filteredMoveTargets.length === 0 ? (
-          <p className="m-move-empty">没有找到匹配的专项</p>
-        ) : null}
-      </div>
+          <div className="tm-list">
+            {tFlags.moveOut ? (
+              <button
+                type="button"
+                className="tm-item"
+                data-testid="topic-more-move-out"
+                onClick={() => {
+                  moveTopicToProject(qc, t, null, undefined, proj);
+                  onClose();
+                }}
+              >
+                <FolderOutput aria-hidden="true" />
+                <span className="tm-item-tx"><span>移出专项</span></span>
+              </button>
+            ) : null}
+            {filteredMoveTargets.map((targetProj: SnapshotProject) => (
+              <button
+                key={targetProj.key}
+                type="button"
+                className="tm-item"
+                data-testid="topic-more-move-in"
+                onClick={() => {
+                  moveTopicToProject(qc, t, targetProj.key, targetProj.title, proj);
+                  onClose();
+                }}
+              >
+                <FolderInput aria-hidden="true" />
+                <span className="tm-item-tx"><span>归入「{targetProj.title}」</span></span>
+              </button>
+            ))}
+            {moveQueryTrim && filteredMoveTargets.length === 0 ? (
+              <p className="m-move-empty">没有找到匹配的专项</p>
+            ) : !tFlags.moveOut && tFlags.moveTargets.length === 0 ? (
+              <p className="m-move-empty">当前没有可归入的活跃专项</p>
+            ) : null}
+          </div>
+        </>
+      )}
     </div>
   );
 };

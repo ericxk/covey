@@ -242,7 +242,7 @@ export const PhoneActionSheet: React.FC = () => {
               type="search"
               value={moveQuery}
               onChange={(e: React.ChangeEvent<HTMLInputElement>) => setMoveQuery(e.target.value)}
-              placeholder="搜目标专项名"
+              placeholder="搜目标专项"
               aria-label="搜索目标专项"
               data-testid="phone-action-move-search"
             />
@@ -258,23 +258,27 @@ export const PhoneActionSheet: React.FC = () => {
             ) : null}
           </div>
         ) : null}
-        {filteredMoveTargets.map((p: SnapshotProject) => (
-          <button
-            key={p.key}
-            type="button"
-            className="tm-item"
-            data-testid="phone-action-topic-move-in"
-            onClick={() => {
-              moveTopicToProject(qc, t, p.key, p.title);
-              done();
-            }}
-          >
-            <FolderInput aria-hidden="true" />
-            <span className="tm-item-tx"><span>归入「{p.title}」</span></span>
-          </button>
-        ))}
-        {moveQueryTrim && filteredMoveTargets.length === 0 ? (
-          <p className="m-move-empty">没有找到匹配的专项</p>
+        {flags.moveTargets.length > 0 ? (
+          <div className="m-move-targets" data-testid="phone-action-move-targets">
+            {filteredMoveTargets.map((p: SnapshotProject) => (
+              <button
+                key={p.key}
+                type="button"
+                className="tm-item"
+                data-testid="phone-action-topic-move-in"
+                onClick={() => {
+                  moveTopicToProject(qc, t, p.key, p.title);
+                  done();
+                }}
+              >
+                <FolderInput aria-hidden="true" />
+                <span className="tm-item-tx"><span>归入「{p.title}」</span></span>
+              </button>
+            ))}
+            {moveQueryTrim && filteredMoveTargets.length === 0 ? (
+              <p className="m-move-empty">没有找到匹配的专项</p>
+            ) : null}
+          </div>
         ) : null}
         {flags.copyLink ? (
           <button

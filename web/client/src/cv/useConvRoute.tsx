@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExtern
 import { ArrowDown } from 'lucide-react';
 import { toast } from 'sonner';
 import type { CollabView, RoomScopeKind, SayDelivery, SayFile, SayQuote, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
-import { newOpId } from '@client/src/hooks/use-workbench';
+import { newOpId, useSnapshotSelect } from '@client/src/hooks/use-workbench';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { afterSend } from '@client/src/lib/idle';
 import { useSendOutbox } from './sendOp';
@@ -335,8 +335,27 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, o
     if (answering && onRequestComposerRef.current) onRequestComposerRef.current(run);
     else run();
   }, paneId) : undefined), [canMentionInPane, paneActive, paneId, answering]);
-  // 胶囊要的环境：每位的样子、汇总方（带“汇总”角标）、点胶囊的菜单
+  // 胶囊要的环境：每位的样子、汇总方（带“汇总”角标）、点胶囊的菜单；
+  // 单话题窄订阅模式下仅当正文已有 @ 胶囊时订阅对应 key 的窄签名，首帧快照晚到时自动补齐 infoMap，无胶囊时零订阅重绘。
   const mentionKeys: string[] = picks;
+  const mentionKeySig: string = mentionKeys.join('\u0000');
+  const mentionSnapSig: string = useSnapshotSelect(
+    (s: SnapshotResponse): string => {
+      if (snap || !mentionKeySig) return '';
+      const bk: string | null = butlerKey ?? s.butler_key ?? null;
+      return mentionKeySig
+        .split('\u0000')
+        .map((k: string) => {
+          if (!knownKey(k, s, bk)) return `${k}:0`;
+          const info: MentionInfo = mentionInfo(k, s, bk);
+          return `${k}:1:${info.kind}:${info.label}:${info.avatar ?? ''}:${info.number ?? ''}:${info.title ?? ''}`;
+        })
+        .join('|');
+    },
+    '',
+    Object.is,
+    [snap, mentionKeySig, butlerKey],
+  );
   const infoMap = useMemo(() => {
     if (!mentionKeys.length) return new Map<string, MentionInfo>();
     const curSnap: SnapshotResponse | undefined = readSnap();
@@ -344,7 +363,7 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, o
       mentionKeys.filter((k: string) => knownKey(k, curSnap, butlerKey)).map((k: string) => [k, mentionInfo(k, curSnap, butlerKey)]),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mentionKeys.join('\u0000'), snap, butlerKey]);
+  }, [mentionKeySig, snap, butlerKey, mentionSnapSig]);
   const summarizer: string | null = sayPlan.chip === 'collab' ? sayPlan.owner : null;
   const canSet: boolean = sayPlan.chip === 'collab' || sayPlan.chip === 'router';
   const setIntegrator = useCallback((k: string): void => setChosen(k), []);

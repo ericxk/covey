@@ -324,7 +324,14 @@ export function useFlip<T extends HTMLElement>(selector: string, enabled = true,
       lastScrollTop = nowScrollTop;
       lastScrollHeight = box.scrollHeight;
     };
-    const mo = new MutationObserver(settle);
+    const allInVirtual = (records: MutationRecord[]): boolean =>
+      records.length > 0 && records.every((r: MutationRecord) => (
+        r.target instanceof Element && Boolean(r.target.closest('[data-virtual-list="1"]'))
+      ));
+    const mo = new MutationObserver((records: MutationRecord[]) => {
+      if (allInVirtual(records)) return;
+      settle();
+    });
     mo.observe(box, { childList: true, subtree: true });
     const ro: ResizeObserver | null = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
       if (!cancelIdle) cancelIdle = whenIdle(remeasure, 1000);

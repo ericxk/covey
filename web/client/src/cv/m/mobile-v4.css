@@ -1897,14 +1897,33 @@
   }
 
   .cv.m .m-move-search {
-    margin: 0 12px;
+    margin: 0;
+    background: var(--ui-field);
+  }
+
+  .cv.m .m-move-search:focus-within {
+    box-shadow: 0 0 0 2px var(--ui-ring);
+  }
+
+  .cv.m .m-move-targets {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 240px;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .cv.m .sw-act-sheet .m-move-targets {
+    gap: 4px;
   }
 
   .cv.m .m-move-empty {
     margin: 0;
     padding: 16px;
     text-align: center;
-    font-size: 13px;
+    font-size: var(--fs-xs);
     color: var(--ui-ink-3);
   }
 

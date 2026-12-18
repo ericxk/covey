@@ -6,9 +6,8 @@ import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useSettings } from '@client/src/hooks/use-workbench';
 import { topicAllows } from './groups';
-import { useCanPin } from './PinBits';
-import { useCanProjectAvatar, useCanProjectRename, useCanRename, useCanTopicMove } from './TitleEdit';
 import { selectProjectStatus } from './topicSelectors';
+import { canDo } from './webOps';
 
 export type ActionTargetKind = 'topic' | 'project' | 'butler';
 
@@ -78,20 +77,17 @@ export interface ButlerActionFlags {
   copyLink: boolean;
 }
 
-/** 当前后端配置下允许执行的操作能力集合 */
+/** 当前后端配置下允许执行的操作能力集合（单次订阅 settings，避免调用方重复新建多个 QueryObserver） */
 export function useActionCaps(): ActionCaps {
-  const launchCfg = useSettings().data?.data?.launch;
-  const canRename: boolean = useCanRename();
-  const canPin: boolean = useCanPin();
-  const canMove: boolean = useCanTopicMove();
-  const canProjectRename: boolean = useCanProjectRename();
-  const canProjectAvatar: boolean = useCanProjectAvatar();
+  const settingsData = useSettings().data?.data;
+  const ops: readonly string[] | undefined = settingsData?.ops;
+  const launchCfg = settingsData?.launch;
   return {
-    canRename,
-    canPin,
-    canMove,
-    canProjectRename,
-    canProjectAvatar,
+    canRename: canDo(ops, 'topic_rename'),
+    canPin: canDo(ops, 'topic_pin'),
+    canMove: canDo(ops, 'topic_move'),
+    canProjectRename: canDo(ops, 'project_rename'),
+    canProjectAvatar: canDo(ops, 'project_avatar'),
     canLaunch: Boolean(launchCfg),
     canProjectNew: Boolean(launchCfg && launchCfg.supports_project),
   };

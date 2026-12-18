@@ -43,12 +43,8 @@ const actionsMod = loadTsModule(path.join(CV, 'actions.ts'), {
   './groups': {
     topicAllows: (t, op) => !t?.chat?.left && !(t?.ops && !t.ops.includes(op)) && !(t?.actions && !t.actions.includes(op)),
   },
-  './PinBits': { useCanPin: () => true },
-  './TitleEdit': {
-    useCanProjectAvatar: () => true,
-    useCanProjectRename: () => true,
-    useCanRename: () => true,
-    useCanTopicMove: () => true,
+  './webOps': {
+    canDo: (ops, op) => !ops || ops.includes(op),
   },
 });
 
@@ -188,13 +184,7 @@ test('actions.ts：buildActionHref 始终基于当前页面 origin 与 CLIENT_BA
       './topicSelectors': { selectProjectStatus: () => ({ canEditMeta: true, canCreateTopic: true }) },
       '@client/src/hooks/use-workbench': { useSettings: () => ({ data: undefined }) },
       './groups': { topicAllows: () => true },
-      './PinBits': { useCanPin: () => true },
-      './TitleEdit': {
-        useCanProjectAvatar: () => true,
-        useCanProjectRename: () => true,
-        useCanRename: () => true,
-        useCanTopicMove: () => true,
-      },
+      './webOps': { canDo: () => true },
     });
     assert.equal(cdnActions.buildActionHref('/topics/t1'), 'https://app.example.com/app/app_demo/topics/t1');
     assert.equal(cdnActions.buildActionHref('/butler'), 'https://app.example.com/app/app_demo/butler');

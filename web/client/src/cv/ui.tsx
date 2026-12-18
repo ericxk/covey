@@ -12,6 +12,16 @@ interface TickBucket {
 }
 
 const tickBuckets = new Map<number, TickBucket>();
+let visListenerAttached = false;
+
+function onTickVisibilityChange(): void {
+  if (typeof document === 'undefined' || document.visibilityState !== 'visible') return;
+  const now: number = Date.now() / 1000;
+  for (const bucket of tickBuckets.values()) {
+    bucket.now = now;
+    for (const fn of bucket.listeners) fn(now);
+  }
+}
 
 /** 当前活跃的共享时钟分桶数（按间隔去重） */
 export function activeTickBucketCount(): number {
@@ -39,6 +49,10 @@ export function subscribeTickBucket(ms: number, listener: (now: number) => void)
     tickBuckets.set(ms, created);
     bucket = created;
   }
+  if (!visListenerAttached && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', onTickVisibilityChange);
+    visListenerAttached = true;
+  }
   bucket.listeners.add(listener);
   return () => {
     const cur: TickBucket | undefined = tickBuckets.get(ms);
@@ -47,6 +61,10 @@ export function subscribeTickBucket(ms: number, listener: (now: number) => void)
     if (cur.listeners.size === 0) {
       window.clearInterval(cur.timer);
       tickBuckets.delete(ms);
+      if (tickBuckets.size === 0 && visListenerAttached && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onTickVisibilityChange);
+        visListenerAttached = false;
+      }
     }
   };
 }

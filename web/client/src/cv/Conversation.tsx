@@ -7,7 +7,7 @@ import type { CollabView, OutboxView, QuestionView, RoomRoleFilter, RoomScopeKin
 import { UPLOAD_MAX_FILES } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useQueryClient } from '@tanstack/react-query';
-import { cachedOverlaySnapshot, isRoomFetched, newOpId, openQuestionsByTopicOf, projectMapOf, SNAPSHOT_KEY, topicMapOf, useRoomTurns, useSnapshotLive, useSnapshotSelect, useTurns, useWebContract, useWebOps, type RoomQuerySpec } from '@client/src/hooks/use-workbench';
+import { cachedOverlaySnapshot, isRoomFetched, newOpId, openQuestionsByTopicOf, projectMapOf, SNAPSHOT_KEY, topicMapOf, useRoomTurns, useSnapshot, useSnapshotLive, useSnapshotSelect, useTurns, useWebContract, useWebOps, type RoomQuerySpec } from '@client/src/hooks/use-workbench';
 import { stableList } from '@client/src/lib/stable';
 import { hasOlder, roomFloorOf, roomMinAt, withTurnsConfig } from '../data/feedPage';
 import { isOverlayPhase, pendingOps, type PendingOp } from '../data/pendingOps';
@@ -95,7 +95,7 @@ import './side-composer.css';
 import './history-search.css';
 import './m/conversation.css';
 import { replyRefs, type ReplyRef } from './replyRef';
-import { activityReplyLabel, buildRoom, ensureProjectChatPath, handoverGoes, resolveJobLocateTarget, roomQuestion, scopeRoomTurns, speaker, type HandoverGo, type RoomScopeProjection, type RoomTurn, type Speaker } from './room';
+import { activityReplyLabel, buildRoom, ensureProjectChatPath, handoverGoes, isHandoverReceipt, resolveJobLocateTarget, roomQuestion, scopeRoomTurns, speaker, type HandoverGo, type RoomScopeProjection, type RoomTurn, type Speaker } from './room';
 import { RoleAvatar, RouteWho, toQuestion } from './RoomBits';
 import { SelectionToolbar } from './SelectionToolbar';
 import { NoteExcerptCtx, type NoteExcerptRequest } from './noteExcerptCtx';
@@ -165,7 +165,6 @@ const EMPTY_OPEN_QUESTIONS: readonly QuestionView[] = [];
 const EMPTY_KEY_SET: ReadonlySet<string> = new Set<string>();
 
 interface ConvSnapSlice {
-  fullSnap: SnapshotResponse | undefined;
   snapTopic: SnapshotTopic | undefined;
   snapOpen: readonly QuestionView[];
   butlerKey: string | null;
@@ -173,7 +172,6 @@ interface ConvSnapSlice {
 }
 
 const EMPTY_CONV_SLICE: ConvSnapSlice = {
-  fullSnap: undefined,
   snapTopic: undefined,
   snapOpen: EMPTY_OPEN_QUESTIONS,
   butlerKey: null,
@@ -190,11 +188,40 @@ function sameQuestionList(a: readonly QuestionView[], b: readonly QuestionView[]
 }
 
 function sameConvSnapSlice(a: ConvSnapSlice, b: ConvSnapSlice): boolean {
-  return a.fullSnap === b.fullSnap
-    && a.snapTopic === b.snapTopic
+  return a.snapTopic === b.snapTopic
     && a.butlerKey === b.butlerKey
     && a.topicLeadAvatar === b.topicLeadAvatar
     && sameQuestionList(a.snapOpen, b.snapOpen);
+}
+
+type HandoverMiniSnap = Pick<SnapshotResponse, 'projects' | 'topics'>;
+
+function sameHandoverMiniSnap(a: HandoverMiniSnap | undefined, b: HandoverMiniSnap | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.topics.length !== b.topics.length || a.projects.length !== b.projects.length) return false;
+  for (let i = 0; i < a.topics.length; i += 1) {
+    if (a.topics[i] !== b.topics[i]) return false;
+  }
+  for (let i = 0; i < a.projects.length; i += 1) {
+    if (a.projects[i] !== b.projects[i]) return false;
+  }
+  return true;
+}
+
+function selectConvSnapSlice(s: SnapshotResponse | undefined, topicKey: string): ConvSnapSlice {
+  if (!s) return EMPTY_CONV_SLICE;
+  const hit: SnapshotTopic | undefined = topicMapOf(s.topics).get(topicKey);
+  const openList: readonly QuestionView[] = openQuestionsByTopicOf(s.questions).get(topicKey) ?? EMPTY_OPEN_QUESTIONS;
+  const leadAvatar: string | undefined = hit && isLeadTopic(hit) && hit.project_key
+    ? projectMapOf(s.projects).get(hit.project_key)?.avatar
+    : undefined;
+  return {
+    snapTopic: hit,
+    snapOpen: openList,
+    butlerKey: s.butler_key ?? null,
+    topicLeadAvatar: leadAvatar,
+  };
 }
 
 /** 只读对话底部停止能力上下文（供允许受控停止的外部直答话题使用） */
@@ -209,8 +236,7 @@ export interface ReadonlyStopContext {
 const ReadonlyStopCtx = createContext<ReadonlyStopContext | null>(null);
 export const useReadonlyStop = (): ReadonlyStopContext | null => useContext(ReadonlyStopCtx);
 
-/** 一个对话：话题、负责人、管家共用，一条线三种行（对话块、动作行、动态组）。 */
-export const Conversation: React.FC<{
+interface ConversationProps {
   topicKey: string;
   mode: 'topic' | 'chat';
   who?: string;
@@ -256,36 +282,45 @@ export const Conversation: React.FC<{
   composerAppendSignal?: { id: number; topicKey?: string; text: string } | null;
   /** 房间或过滤态暂无消息时的可操作空态 */
   empty?: React.ReactNode;
-}> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, tail, composerLead, empty, extra, config, onUserScroll, launch, room, hold = false, readonly, inviteSignal = 0, mobileModelLabel, mobileModelTo, onNoteExcerpt, composerAppendSignal }) => {
-  const desktop: boolean = useIsDesktop();
-  const qc = useQueryClient();
-  const isRoom: boolean = Boolean(room);
-  // 房间视图需要全量快照聚合多话题；单话题对话只订阅当前话题、当前待答题与头像切片，避免无关话题轮询触发整页重绘
+}
+
+/** 房间视图订阅口：直接复用 useSnapshot() 的缓存叠加引用，避免经 useSnapshotSelect 的 replaceEqualDeep 深比对并浅克隆整棵快照击穿 WeakMap */
+const RoomConversation: React.FC<ConversationProps> = (props) => {
+  const { data: snap } = useSnapshot();
+  const snapSlice: ConvSnapSlice = useMemo(
+    () => selectConvSnapSlice(snap, props.topicKey),
+    [snap, props.topicKey],
+  );
+  return <ConversationInner {...props} snap={snap} snapSlice={snapSlice} />;
+};
+
+/** 单话题窄订阅口：仅订阅当前话题、当前待答题与头像切片，避免无关话题轮询触发整页重绘 */
+const TopicConversation: React.FC<ConversationProps> = (props) => {
   const snapSlice: ConvSnapSlice = useSnapshotSelect(
-    (s: SnapshotResponse): ConvSnapSlice => {
-      const hit: SnapshotTopic | undefined = topicMapOf(s.topics).get(topicKey);
-      const openList: readonly QuestionView[] = openQuestionsByTopicOf(s.questions).get(topicKey) ?? EMPTY_OPEN_QUESTIONS;
-      const leadAvatar: string | undefined = hit && isLeadTopic(hit) && hit.project_key
-        ? projectMapOf(s.projects).get(hit.project_key)?.avatar
-        : undefined;
-      return {
-        fullSnap: isRoom ? s : undefined,
-        snapTopic: hit,
-        snapOpen: openList,
-        butlerKey: s.butler_key ?? null,
-        topicLeadAvatar: leadAvatar,
-      };
-    },
+    (s: SnapshotResponse): ConvSnapSlice => selectConvSnapSlice(s, props.topicKey),
     EMPTY_CONV_SLICE,
     sameConvSnapSlice,
-    [isRoom, topicKey],
+    [props.topicKey],
   );
-  const snap: SnapshotResponse | undefined = snapSlice.fullSnap;
+  return <ConversationInner {...props} snap={undefined} snapSlice={snapSlice} />;
+};
+
+/** 一个对话：话题、负责人、管家共用，一条线三种行（对话块、动作行、动态组）。 */
+export const Conversation: React.FC<ConversationProps> = (props) => (
+  props.room ? <RoomConversation {...props} /> : <TopicConversation {...props} />
+);
+
+const ConversationInner: React.FC<ConversationProps & {
+  snap: SnapshotResponse | undefined;
+  snapSlice: ConvSnapSlice;
+}> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, tail, composerLead, empty, extra, config, onUserScroll, launch, room, hold = false, readonly, inviteSignal = 0, mobileModelLabel, mobileModelTo, onNoteExcerpt, composerAppendSignal, snap, snapSlice }) => {
+  const desktop: boolean = useIsDesktop();
+  const qc = useQueryClient();
   const getLatestSnap = useCallback((): SnapshotResponse | undefined => {
-    if (snapSlice.fullSnap) return snapSlice.fullSnap;
+    if (snap) return snap;
     const raw: SnapshotResponse | undefined = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY);
     return cachedOverlaySnapshot(raw, pendingOps.snapshotOps());
-  }, [snapSlice.fullSnap, qc]);
+  }, [snap, qc]);
   const snapLive: boolean = useSnapshotLive();
   const webContract: number | undefined = useWebContract();
   const webOps: readonly string[] | undefined = useWebOps();
@@ -301,15 +336,24 @@ export const Conversation: React.FC<{
   const initialSnapTopics: SnapshotTopic[] | undefined = snap?.topics ?? qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY)?.topics;
   syncTopicStatusIndex(initialSnapTopics, false);
   useEffect(() => {
+    let lastTopics: SnapshotTopic[] | undefined;
     const syncNow = (): void => {
       const raw: SnapshotResponse | undefined = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY);
       const overlaid: SnapshotResponse | undefined = cachedOverlaySnapshot(raw, pendingOps.snapshotOps());
+      if (overlaid?.topics === lastTopics) return;
+      lastTopics = overlaid?.topics;
       syncTopicStatusIndex(overlaid?.topics, true);
     };
     syncNow();
-    return qc.getQueryCache().subscribe((ev) => {
-      if (ev.query.queryKey[0] === SNAPSHOT_KEY[0]) syncNow();
+    const offQuery = qc.getQueryCache().subscribe((ev) => {
+      if (ev.query.queryKey[0] !== SNAPSHOT_KEY[0] || ev.type !== 'updated' || ev.action.type !== 'success') return;
+      syncNow();
     });
+    const offPending = pendingOps.subscribeSnapshot(syncNow);
+    return () => {
+      offQuery();
+      offPending();
+    };
   }, [qc]);
   const topicOverlayOps: readonly PendingOp[] = useTopicOverlayOps(topicKey);
   // 本页正在交的回答（含“不处理”和撤销）：交卷期间快照叠加已经把这道题去掉，问题卡和自身轮次都还要接着跟
@@ -654,9 +698,51 @@ export const Conversation: React.FC<{
     [groups, room, topicKey],
   );
   const older: boolean = room ? hasOlder(rq.data) : hasOlder(ownData);
+  // 单话题若含 handover 事件行，仅窄订阅所引用目标话题/专项，避免整页订阅全量快照同时保留 pinned 判定与目标态实时刷新
+  const handoverRefs = useMemo<{ topicKeys: string[]; projectKeys: string[]; sig: string }>(() => {
+    if (snap) return { topicKeys: [], projectKeys: [], sig: '' };
+    const tSet = new Set<string>();
+    const pSet = new Set<string>();
+    for (const row of rows) {
+      if (row.role !== 'event' || (row.event !== 'handover' && !isHandoverReceipt(row))) continue;
+      for (const h of row.handed ?? []) {
+        if (h.project_key) pSet.add(h.project_key);
+        if (h.key) tSet.add(h.key);
+      }
+    }
+    const topicKeys: string[] = [...tSet];
+    const projectKeys: string[] = [...pSet];
+    return {
+      topicKeys,
+      projectKeys,
+      sig: topicKeys.length || projectKeys.length ? `${topicKeys.join(',')}|${projectKeys.join(',')}` : '',
+    };
+  }, [snap, rows]);
+  const handoverMiniSnap: HandoverMiniSnap | undefined = useSnapshotSelect(
+    (s: SnapshotResponse): HandoverMiniSnap | undefined => {
+      if (snap || !handoverRefs.sig) return undefined;
+      const tMap = topicMapOf(s.topics);
+      const pMap = projectMapOf(s.projects);
+      const pickedTopics: SnapshotTopic[] = [];
+      for (const k of handoverRefs.topicKeys) {
+        const hit: SnapshotTopic | undefined = tMap.get(k);
+        if (hit) pickedTopics.push(hit);
+      }
+      const pickedProjects: SnapshotProject[] = [];
+      for (const k of handoverRefs.projectKeys) {
+        const hit: SnapshotProject | undefined = pMap.get(k);
+        if (hit) pickedProjects.push(hit);
+      }
+      return { topics: pickedTopics, projects: pickedProjects };
+    },
+    undefined,
+    sameHandoverMiniSnap,
+    [snap, handoverRefs.sig],
+  );
+  const feedSnap: FeedRowContext['snap'] = snap ?? handoverMiniSnap;
   const feedRowCtx: FeedRowContext = useMemo(
-    () => ({ mode, room, topicKey, butlerKey, snap, collabs: collabMap, replyMap }),
-    [mode, room, topicKey, butlerKey, snap, collabMap, replyMap],
+    () => ({ mode, room, topicKey, butlerKey, snap: feedSnap, collabs: collabMap, replyMap }),
+    [mode, room, topicKey, butlerKey, feedSnap, collabMap, replyMap],
   );
   const refreshForLocate = useCallback((): Promise<unknown> => Promise.resolve(refetch()), [refetch]);
   const { shown, canEarlier, olderSeen, retryOlder, fetchingOlder, olderError, autoCapped, setJump, focusCollab, pendingTarget, onFeedScroll } = useFeedWindow({
@@ -1277,17 +1363,27 @@ export const Conversation: React.FC<{
   const stableJump = useCallback((seq: number, tk?: string): void => {
     setJump((j) => ({ seq, topicKey: tk, id: (j?.id ?? 0) + 1, at: locationKeyRef.current }));
   }, [setJump]);
+  const questionSourceKey: string = asking?.source_topic_key && asking.source_topic_key !== topicKey
+    ? asking.source_topic_key
+    : '';
+  const questionSourceSnapTopic: SnapshotTopic | undefined = useSnapshotSelect(
+    (s: SnapshotResponse): SnapshotTopic | undefined => (
+      !snap && questionSourceKey ? topicMapOf(s.topics).get(questionSourceKey) : undefined
+    ),
+    undefined,
+    Object.is,
+    [snap, questionSourceKey],
+  );
   const questionSourceTopic = useMemo(() => {
-    const srcKey: string = asking?.source_topic_key && asking.source_topic_key !== topicKey ? asking.source_topic_key : '';
-    if (!srcKey) return null;
-    const t: SnapshotTopic | undefined = topicMap.get(srcKey) ?? (snap ? undefined : topicMapOf(getLatestSnap()?.topics).get(srcKey));
+    if (!questionSourceKey) return null;
+    const t: SnapshotTopic | undefined = topicMap.get(questionSourceKey) ?? questionSourceSnapTopic;
     return {
-      key: srcKey,
+      key: questionSourceKey,
       number: t?.number && t.number > 0 ? t.number : null,
       title: t?.title ?? '',
       canOpen: Boolean(t),
     };
-  }, [asking?.source_topic_key, topicKey, topicMap, snap, getLatestSnap]);
+  }, [questionSourceKey, topicMap, questionSourceSnapTopic]);
   const questionSourceTurn = useMemo(() => {
     if (!asking) return null;
     for (let i = feedRows.length - 1; i >= 0; i -= 1) {

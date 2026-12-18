@@ -85,9 +85,15 @@ export function nameOf(key: string, snap: SnapshotResponse | undefined, butler: 
   return full && t.number ? `T${t.number} ${t.title}` : tNo(t);
 }
 
+const candidatesCache = new WeakMap<SnapshotResponse, Map<string, Candidate[]>>();
+
 /** 能点名的：管家、没结束的专项的负责人（成员栏那几位），再是普通话题（最近动过的在前）；except 里的不列（话题页里的自己） */
 export function candidates(snap: SnapshotResponse | undefined, except: readonly string[] = []): Candidate[] {
   if (!snap) return [];
+  const exceptKey: string = except.length === 0 ? '' : except.length === 1 ? except[0] : except.join('\u0000');
+  let byExcept: Map<string, Candidate[]> | undefined = candidatesCache.get(snap);
+  const cached: Candidate[] | undefined = byExcept?.get(exceptKey);
+  if (cached) return cached;
   const skip = new Set<string>(except);
   const out: Candidate[] = members(snap).filter((m: Member) => !skip.has(m.key)).map((m: Member): Candidate => {
     const avatar: string | undefined = m.kind === 'lead' ? snap.projects.find((p: SnapshotProject) => p.key === m.project)?.avatar : undefined;
@@ -101,6 +107,12 @@ export function candidates(snap: SnapshotResponse | undefined, except: readonly 
       dim: t.state === '已停止' || t.state === '做完', state: t.state, number: t.number,
     });
   }
+  if (!byExcept) {
+    byExcept = new Map<string, Candidate[]>();
+    candidatesCache.set(snap, byExcept);
+  }
+  if (byExcept.size > 32) byExcept.clear();
+  byExcept.set(exceptKey, out);
   return out;
 }
 

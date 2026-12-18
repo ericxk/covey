@@ -85,6 +85,12 @@ export function stopRename(): void {
   renaming = '';
   emit();
 }
+/** 仅当当前正在改名的正是该行（rid）时复位，供虚拟滚动行卸载时安全清理而不误伤其他行 */
+export function stopRenameIf(rid: string): void {
+  if (renaming !== rid) return;
+  renaming = '';
+  emit();
+}
 /** 这一行（rid）是不是在改名 */
 export const useRenaming = (rid: string): boolean => useSyncExternalStore(subscribe, () => renaming === rid);
 
@@ -223,7 +229,7 @@ const SideMenuBody: React.FC<{ m: Menu }> = ({ m }) => {
     fit();
     const raf: number = window.requestAnimationFrame(fit);
     return () => window.cancelAnimationFrame(raf);
-  }, [m, moveQuery]);
+  }, [m]);
   useEffect(() => {
     const insideMenu = (e: Event): boolean => Boolean(box.current && e.target instanceof Node && box.current.contains(e.target));
     const away = (e: Event): void => {
@@ -232,6 +238,7 @@ const SideMenuBody: React.FC<{ m: Menu }> = ({ m }) => {
       closeMenu();
     };
     const key = (e: KeyboardEvent): void => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') closeMenu();
     };
     // 打开前那一下的滚动（右键前把行滚进视野）事件会晚一帧才到：刚打开的 SETTLE_MS 里不因滚动收起；菜单内滚动不收起

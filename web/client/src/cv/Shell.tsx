@@ -382,6 +382,15 @@ const BrowserShellSync: React.FC<{
   return null;
 });
 
+/** 零 DOM 预热器：隔离 useWarmup 内部的 useSnapshotOps 订阅，避免任意乐观操作触发整壳 Shell 重渲染 */
+const ShellWarmup: React.FC = React.memo(function ShellWarmup() {
+  const loc = useLocation();
+  // 只看打开网页时的首屏：之后在页面间切换不再重排一轮预热（T870 Wave 3.5 复核）
+  const [warmDelay] = useState<number>(() => warmupDelay(loc.pathname));
+  useWarmup(warmDelay);
+  return null;
+});
+
 const Shell: React.FC = () => {
   const desktop: boolean = useIsDesktop();
   const wide: boolean = useIsWide();
@@ -471,9 +480,6 @@ const Shell: React.FC = () => {
       }, 2000);
     }
   }, [ready, desktop]);
-  // 只看打开网页时的首屏：之后在页面间切换不再重排一轮预热（T870 Wave 3.5 复核）
-  const [warmDelay] = useState<number>(() => warmupDelay(loc.pathname));
-  useWarmup(warmDelay);
   useMatch('/');
   useChromeColor();
   // 冷启静默期：首份线上快照落地后再过 600 毫秒才放开动画、过渡和 FLIP（lib/bootQuiet.ts）；
@@ -512,9 +518,12 @@ const Shell: React.FC = () => {
   useEffect(() => {
     if (!fetched) return undefined;
     let timer: number | undefined;
+    let lastData: SnapshotResponse | undefined;
     const runPrune = (): void => {
       const data: SnapshotResponse | undefined = snapDataRef.current;
       if (!fetched || !data || (!data.topics.length && !data.projects.length)) return;
+      if (data === lastData) return;
+      lastData = data;
       const before: PaneLayoutStateV2 = getPaneLayout();
       const preserved = new Set<string>(
         collectPreservedTopicKeys(
@@ -573,10 +582,13 @@ const Shell: React.FC = () => {
   // 手机端同步写入最近打开（workTabs.ts）与上次停留路由；不在快照也不在已拉索引里的路由不写回 lastWorkPath，避免已删话题成为设置返回目标
   useEffect(() => {
     if (desktop) return undefined;
-    const syncPhoneRoute = (): void => {
+    let lastSnap: SnapshotResponse | undefined;
+    const syncPhoneRoute = (fromCache = false): void => {
       if (bootRedirecting.current && loc.pathname === '/lobby') return;
       bootRedirecting.current = false;
       const snap: SnapshotResponse | undefined = snapDataRef.current;
+      if (fromCache && snap === lastSnap) return;
+      lastSnap = snap;
       const parsed: WorkTab | null = parseWorkRoute(loc.pathname);
       if (
         fetched
@@ -590,10 +602,10 @@ const Shell: React.FC = () => {
       }
       syncRouteToPanes(loc.pathname, loc.search, loc.hash);
     };
-    syncPhoneRoute();
+    syncPhoneRoute(false);
     const off = qc.getQueryCache().subscribe((ev) => {
       if (ev.query.queryKey[0] !== SNAPSHOT_KEY[0] || ev.type !== 'updated' || ev.action.type !== 'success') return;
-      syncPhoneRoute();
+      syncPhoneRoute(true);
     });
     return off;
   }, [desktop, fetched, qc, snapDataRef, catalogByKey, loc.pathname, loc.search, loc.hash]);
@@ -1036,7 +1048,7 @@ const Shell: React.FC = () => {
         onDrop: onStageDrop,
       },
     };
-  }, [desktop, inSettings, loc, how, paneState, viewportWidth, navigate, syncUrlFromSplit, onOpenInSplit]);
+  }, [desktop, inSettings, loc, how, paneState, viewportWidth, navigate, syncUrlFromSplit, onOpenInSplit, snapDataRef]);
   if (isLoading && !isDirectApp) {
     // 首屏骨架按设备与页面结构画（设置页不画侧栏、工作区留出 40px 标签栏占位），避免加载完后主区跳动
     return (
@@ -1118,6 +1130,7 @@ const Shell: React.FC = () => {
       <AvatarLightbox />
       <QuickSwitch />
       <FeedbackDialogMount />
+      <ShellWarmup />
       <BrowserShellSync desktop={desktop} viewportWidth={viewportWidth} snapRef={snapDataRef} />
       {desktop ? <SplitDragGhost /> : null}
       {desktop ? null : <PhoneActionSheet />}

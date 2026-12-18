@@ -66,14 +66,13 @@ import {
 } from './topicSelectors';
 import { getSearchIndex } from './searchIndex';
 import { canDo } from './webOps';
-import { PinButton, useCanPin, usePinTopic } from './PinBits';
-import { SideMenu, onButlerMenu, onProjectMenu, onRowMenu, stopRename, useRenaming, useSideMenuOn, useSideMenuOpen } from './SideMenu';
-import { projectActionFlags, useActionCaps } from './actions';
+import { PinButton, usePinTopic } from './PinBits';
+import { SideMenu, onButlerMenu, onProjectMenu, onRowMenu, stopRename, stopRenameIf, useRenaming, useSideMenuOpen } from './SideMenu';
+import { projectActionFlags, useActionCaps, type ActionCaps } from './actions';
 import {
   moveTopicToProject,
   ProjectRenameInput,
   RenameInput,
-  useCanTopicMove,
 } from './TitleEdit';
 import {
   applySavedOrder,
@@ -202,6 +201,7 @@ interface SideDragActions {
   getItem: () => SideDragItem | null;
   getTopic: () => SnapshotTopic | null;
   canMoveTopic: () => boolean;
+  canMoveFromSource: (src: SnapshotTopic | null) => boolean;
   canDropIntoProject: (projectKey: string) => boolean;
   canReorderProject: () => boolean;
   resolveProjectEdge: (targetKey: string, clientY: number, headerRect: { top: number; height: number }) => DropEdge | null;
@@ -218,6 +218,26 @@ interface SideDragActions {
 const SideDragCtx = createContext<SideDragActions | null>(null);
 const TopicZoneCtx = createContext<TopicZoneInfo | null>(null);
 const SideScrollerCtx = createContext<React.RefObject<HTMLDivElement | null> | null>(null);
+const EMPTY_SIDE_CAPS: ActionCaps = {
+  canPin: false,
+  canRename: false,
+  canProjectRename: false,
+  canProjectAvatar: false,
+  canMove: false,
+  canLaunch: false,
+  canProjectNew: false,
+};
+const SideCapsCtx = createContext<ActionCaps>(EMPTY_SIDE_CAPS);
+
+interface ProjectExpandMemo {
+  extraShown: number;
+  revealCalm: boolean;
+  foldSeq: number;
+  topicSort: SideTopicSort;
+  activeOnly: boolean;
+}
+/** 历史专项等虚拟列表项滚出视口再滚回时保留组内展开条数与显隐态，切排序或全部折叠时按序失效 */
+const projectExpandMemo = new Map<string, ProjectExpandMemo>();
 
 const SIDE_TOPIC_VIRTUAL_MIN = 30;
 const SIDE_HISTORY_VIRTUAL_MIN = 16;
@@ -810,8 +830,9 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retire
   const to: string = `/topics/${encodeURIComponent(t.key)}`;
   // 按下就亮（lib/navIntent.ts）：不等话题页画完
   const active: boolean = useNavOn((p: string) => p === to, here ? to : '');
-  // 右键与行尾更多菜单（SideMenu.tsx）：改名就在这一行改，置顶、归属调整、新标签页、复制链接
-  const menuOn: boolean = useSideMenuOn() && !mini && t.kind === 'topic';
+  // 右键与行尾更多菜单（SideMenu.tsx）：从 Sidebar 顶层统一读取权限上下文，消除每行新建 6 个 QueryObserver
+  const sideCaps: ActionCaps = useContext(SideCapsCtx);
+  const menuOn: boolean = (sideCaps.canRename || sideCaps.canPin || sideCaps.canMove) && !mini && t.kind === 'topic';
   const pinned: boolean = isPinned(t);
   const zoneInfo: TopicZoneInfo | null = useContext(TopicZoneCtx);
   const drag: SideDragActions | null = useContext(SideDragCtx);
@@ -819,6 +840,7 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retire
   const editing: boolean = useRenaming(rid);
   const moreOpen: boolean = useSideMenuOpen(rid);
   const dragCls: string = useTopicDragCls(t.key, zoneInfo?.zone);
+  useEffect(() => (editing ? () => stopRenameIf(rid) : undefined), [editing, rid]);
   if (editing && !mini) {
     return (
       <div ref={rowRef} data-index={dataIndex} className="a-tpw a-tp-editing">
@@ -868,7 +890,7 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retire
       targetZone: zoneInfo.zone,
       targetProjectKey: zoneInfo.projectKey,
       canPin: Boolean(pin && src && topicAllows(src, 'topic_pin')),
-      canMoveTopic: drag.canMoveTopic(),
+      canMoveTopic: drag.canMoveTopic() && drag.canMoveFromSource(src),
       canDropIntoProject: drag.canDropIntoProject,
       canReorderProject: drag.canReorderProject(),
     });
@@ -1184,7 +1206,7 @@ const MiniTopics: React.FC<{ hotOnes: SnapshotTopic[]; pins: SnapshotTopic[]; is
  *  只看活跃时附「已隐藏 N 个静默话题 · 显示」（点击统一按默认再多一步展开，剩 ≤ 26 条一步展全）。 */
 const GroupTopicList = React.memo(function GroupTopicList({
   ordered, hotKeys, stoppedKeys, retiredStoppedKeys, activeTopicKey, retainedKeys, canPin, filtering, activeOnly, ascending = false,
-  extraShown, onExpand, onOpenHistory, revealCalm, onRevealCalm, onHideCalm,
+  extraShown, onExpand, onOpenHistory, revealCalm, onRevealCalm, onHideCalm, allowVirtual = true,
 }: {
   ordered: readonly SnapshotTopic[];
   hotKeys: ReadonlySet<string>;
@@ -1202,9 +1224,35 @@ const GroupTopicList = React.memo(function GroupTopicList({
   revealCalm: boolean;
   onRevealCalm: () => void;
   onHideCalm: () => void;
+  allowVirtual?: boolean;
 }) {
   const scroller: React.RefObject<HTMLDivElement | null> | null = useContext(SideScrollerCtx);
   if (filtering) {
+    if (allowVirtual && scroller && ordered.length >= SIDE_TOPIC_VIRTUAL_MIN) {
+      return (
+        <VirtualRows
+          items={ordered}
+          scroller={scroller}
+          min={SIDE_TOPIC_VIRTUAL_MIN}
+          overscan={8}
+          gap={1}
+          estimate={() => 32}
+          keyOf={(t: SnapshotTopic) => t.key}
+          row={(t: SnapshotTopic, _i: number, p: RowProps | null) => (
+            <TopicRow
+              rowRef={p?.ref}
+              dataIndex={p?.['data-index']}
+              t={t}
+              active={t.key === activeTopicKey}
+              stopped={stoppedKeys.has(t.key)}
+              retiredStopped={Boolean(retiredStoppedKeys?.has(t.key))}
+              pin={canPin}
+              calm={!hotKeys.has(t.key)}
+            />
+          )}
+        />
+      );
+    }
     return (
       <>
         {ordered.map((t: SnapshotTopic) => (
@@ -1232,7 +1280,7 @@ const GroupTopicList = React.memo(function GroupTopicList({
   const morePrefix: string = ascending ? '其余' : '更早的';
   const divPrefix: string = ascending ? '已原地展开' : '更早 · 已原地展开';
   const hasCalmInGroup: boolean = ordered.some((t: SnapshotTopic) => !hotKeys.has(t.key));
-  const useVirtual: boolean = Boolean(scroller && sel.shown.length >= SIDE_TOPIC_VIRTUAL_MIN);
+  const useVirtual: boolean = Boolean(allowVirtual && scroller && sel.shown.length >= SIDE_TOPIC_VIRTUAL_MIN);
   const renderDivider = (): React.ReactNode => (
     <div className="a-exp-div" data-testid="side-group-divider">
       <span>{divPrefix} {sel.expandedCount} 条</span>
@@ -1258,7 +1306,7 @@ const GroupTopicList = React.memo(function GroupTopicList({
           min={SIDE_TOPIC_VIRTUAL_MIN}
           overscan={8}
           gap={1}
-          estimate={(t: SnapshotTopic) => (sel.expandedDividerKey && t.key === sel.expandedDividerKey ? 60 : 32)}
+          estimate={(t: SnapshotTopic) => (sel.expandedDividerKey && t.key === sel.expandedDividerKey ? 68 : 32)}
           keyOf={(t: SnapshotTopic) => t.key}
           row={(t: SnapshotTopic, _i: number, p: RowProps | null) => {
             if (sel.expandedDividerKey && t.key === sel.expandedDividerKey) {
@@ -1439,7 +1487,7 @@ const ProjectGroup = React.memo(function ProjectGroup({
   x, leadUnread, stoppedKeys, retiredStoppedKeys, qKeys, topicSort, onProject = false, activeTopicKey = '', retainedKeys,
   filtering = false, filteredTopics, topicOrder, draggableProject = false, dragEnabled = false,
   canNew = false, activeOnly = false, scoped = false, onToggleScope: onToggleProjectScope, foldSignal, onOpenChange,
-  rowRef, dataIndex,
+  allowVirtualTopics = true, rowRef, dataIndex,
 }: {
   x: SideProject;
   leadUnread: number;
@@ -1461,6 +1509,7 @@ const ProjectGroup = React.memo(function ProjectGroup({
   onToggleScope?: (target: QuickScope) => void;
   foldSignal?: FoldSignal;
   onOpenChange?: (open: boolean) => void;
+  allowVirtualTopics?: boolean;
   rowRef?: RowProps['ref'];
   dataIndex?: number;
 }) {
@@ -1469,7 +1518,7 @@ const ProjectGroup = React.memo(function ProjectGroup({
   const headerRef = useRef<HTMLDivElement>(null);
   const { p } = x;
   const base: string = `/projects/${encodeURIComponent(p.key)}`;
-  const caps = useActionCaps();
+  const caps: ActionCaps = useContext(SideCapsCtx);
   const canPin: boolean = caps.canPin;
   const pFlags = projectActionFlags(p, caps);
   const canProjectRename: boolean = pFlags.rename;
@@ -1479,6 +1528,7 @@ const ProjectGroup = React.memo(function ProjectGroup({
   const moreOpen: boolean = useSideMenuOpen(rid);
   const projDragCls: string = useProjectDragCls(p.key);
   const isDropInto: boolean = projDragCls.includes('drag-into');
+  useEffect(() => (editingProj ? () => stopRenameIf(rid) : undefined), [editingProj, rid]);
   const sourceTopics: SnapshotTopic[] = filteredTopics ?? x.topics;
   // 有等你、停住、可能卡住、在做或专项自己被护栏停住时默认展开；手动收起过的照手动的
   const attention: boolean = x.waiting > 0 || x.stopped > 0 || x.stuck > 0 || x.running > 0 || isHalted(p);
@@ -1486,8 +1536,31 @@ const ProjectGroup = React.memo(function ProjectGroup({
     const saved: string = pref(`grp.${p.key}`, '');
     return saved ? saved === '1' : attention;
   });
-  const [extraShown, setExtraShown] = useState<number>(0);
-  const [revealCalm, setRevealCalm] = useState<boolean>(false);
+  const [extraShown, setExtraShown] = useState<number>(() => {
+    const saved: ProjectExpandMemo | undefined = projectExpandMemo.get(p.key);
+    if (!saved || saved.topicSort !== topicSort) return 0;
+    if (foldSignal && foldSignal.seq !== saved.foldSeq && !foldSignal.open) return 0;
+    return saved.extraShown;
+  });
+  const [revealCalm, setRevealCalm] = useState<boolean>(() => {
+    const saved: ProjectExpandMemo | undefined = projectExpandMemo.get(p.key);
+    if (!saved || saved.activeOnly !== activeOnly) return false;
+    return saved.revealCalm;
+  });
+  useEffect(() => {
+    if (extraShown === 0 && !revealCalm) {
+      projectExpandMemo.delete(p.key);
+      return;
+    }
+    if (projectExpandMemo.size > 500) projectExpandMemo.clear();
+    projectExpandMemo.set(p.key, {
+      extraShown,
+      revealCalm,
+      foldSeq: foldSignal?.seq ?? 0,
+      topicSort,
+      activeOnly,
+    });
+  }, [p.key, extraShown, revealCalm, foldSignal?.seq, topicSort, activeOnly]);
   const [lastFoldSeq, setLastFoldSeq] = useState<number>(foldSignal?.seq ?? 0);
   if (foldSignal && foldSignal.seq !== lastFoldSeq) {
     setLastFoldSeq(foldSignal.seq);
@@ -1733,6 +1806,7 @@ const ProjectGroup = React.memo(function ProjectGroup({
               revealCalm={revealCalm}
               onRevealCalm={() => setRevealCalm(true)}
               onHideCalm={() => setRevealCalm(false)}
+              allowVirtual={allowVirtualTopics}
             />
           </TopicZoneCtx.Provider>
         </div>
@@ -1957,7 +2031,7 @@ const ChatGroup = React.memo(function ChatGroup({
   foldSignal?: FoldSignal;
   onOpenChange?: (open: boolean) => void;
 }) {
-  const canPin: boolean = useCanPin();
+  const canPin: boolean = useContext(SideCapsCtx).canPin;
   const to: string = groupTo(g.key);
   const sourceTopics: SnapshotTopic[] = filteredTopics ?? g.topics;
   const attention: boolean = g.waiting > 0 || g.stopped > 0 || g.running > 0;
@@ -2419,8 +2493,29 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   }, []);
   const hold = useHeld(fresh, onHoldRelease);
   const snapOps = useSnapshotOps();
-  const canPin: boolean = useCanPin();
-  const canMoveTopic: boolean = useCanTopicMove();
+  const rawActionCaps: ActionCaps = useActionCaps();
+  const actionCaps: ActionCaps = useMemo<ActionCaps>(
+    () => ({
+      canPin: rawActionCaps.canPin,
+      canRename: rawActionCaps.canRename,
+      canProjectRename: rawActionCaps.canProjectRename,
+      canProjectAvatar: rawActionCaps.canProjectAvatar,
+      canMove: rawActionCaps.canMove,
+      canLaunch: rawActionCaps.canLaunch,
+      canProjectNew: rawActionCaps.canProjectNew,
+    }),
+    [
+      rawActionCaps.canPin,
+      rawActionCaps.canRename,
+      rawActionCaps.canProjectRename,
+      rawActionCaps.canProjectAvatar,
+      rawActionCaps.canMove,
+      rawActionCaps.canLaunch,
+      rawActionCaps.canProjectNew,
+    ],
+  );
+  const canPin: boolean = actionCaps.canPin;
+  const canMoveTopic: boolean = actionCaps.canMove;
   const pinTopic = usePinTopic();
   const sideOrder = useSideOrder();
   const topicSort: SideTopicSort = useSideTopicSort();
@@ -2700,18 +2795,24 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
 
   const dragActions = useMemo<SideDragActions>(() => {
     const clear = (): void => setDragSnap({ item: null, topic: null, over: null });
+    const sourceProjectOf = (src: SnapshotTopic): SnapshotProject | undefined => (
+      src.project_key ? dragDepsRef.current.groups.find((g: SideProject) => g.p.key === src.project_key)?.p : undefined
+    );
+    const canMoveFromSource = (src: SnapshotTopic | null): boolean => {
+      if (!src || !src.project_key) return true;
+      const srcProj: SnapshotProject | undefined = sourceProjectOf(src);
+      return !srcProj || selectProjectStatus(srcProj).canCreateTopic;
+    };
     const canDropIntoProject = (projectKey: string): boolean => {
       const d = dragDepsRef.current;
       const src: SnapshotTopic | null = dragSnap.topic;
       if (!d.canMoveTopic || !src || src.kind !== 'topic' || src.chat || src.outside || !topicAllows(src, 'topic_move')) return false;
+      if (!canMoveFromSource(src)) return false;
       if ((src.project_key || null) === projectKey) return false;
       const grp: SideProject | undefined = d.groups.find((g: SideProject) => g.p.key === projectKey);
       if (!grp) return false;
       return selectProjectStatus(grp.p).canCreateTopic;
     };
-    const sourceProjectOf = (src: SnapshotTopic): SnapshotProject | undefined => (
-      src.project_key ? dragDepsRef.current.groups.find((g: SideProject) => g.p.key === src.project_key)?.p : undefined
-    );
     const projectOrderedKeys = (projectKey: string): string[] => {
       const d = dragDepsRef.current;
       const grp: SideProject | undefined = d.groups.find((g: SideProject) => g.p.key === projectKey);
@@ -2726,6 +2827,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
       getItem: () => dragSnap.item,
       getTopic: () => dragSnap.topic,
       canMoveTopic: () => dragDepsRef.current.canMoveTopic,
+      canMoveFromSource,
       canDropIntoProject,
       canReorderProject: () => dragDepsRef.current.topicSort === 'status',
       resolveProjectEdge: (targetKey: string, clientY: number, headerRect: { top: number; height: number }): DropEdge | null => {
@@ -2857,7 +2959,17 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   if (!data || !side) return null;
   const { topics, topicByKey, qKeys, logoChars, act, stoppedKeys, retiredStoppedKeys, alertStoppedKeys, running, groups, old, hot, looseHot, looseHotKeys, looseWaiting, looseStopped, looseStuck, looseRunning, chats } = side;
   const butlerTopic: SnapshotTopic | undefined = data.butler_key ? topicMapOf(data.topics).get(data.butler_key) : undefined;
-  const showLooseDrop: boolean = dragEnabled && canMoveTopic && zoneDrop.kind === 'topic' && !!zoneDrop.topic?.project_key && !zoneDrop.topic.chat && !zoneDrop.topic.outside && topicAllows(zoneDrop.topic, 'topic_move');
+  const draggedSrcProj: SnapshotProject | undefined = zoneDrop.topic?.project_key
+    ? projectByKey.get(zoneDrop.topic.project_key)
+    : undefined;
+  const showLooseDrop: boolean = dragEnabled
+    && canMoveTopic
+    && zoneDrop.kind === 'topic'
+    && !!zoneDrop.topic?.project_key
+    && !zoneDrop.topic.chat
+    && !zoneDrop.topic.outside
+    && topicAllows(zoneDrop.topic, 'topic_move')
+    && (!draggedSrcProj || selectProjectStatus(draggedSrcProj).canCreateTopic);
   const shownN: number = topicSort === 'status' ? Math.max(shown, looseHot.length) : shown;
   const activeProjectKey: string = activeProjectKeyOf(loc.pathname);
   const activeGroupKey: string = activeGroupKeyOf(loc.pathname, loc.search);
@@ -3202,6 +3314,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
         onClickCapture={onSideScrollClickCapture}
         onClick={(e: React.MouseEvent) => e.stopPropagation()}
       >
+        <SideCapsCtx.Provider value={actionCaps}>
         <SideScrollerCtx.Provider value={scroller}>
         <GlideMenu>
           <div className="side-primary-nav">
@@ -3265,9 +3378,24 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                   <div className="sec a-sech" id="side-topics">
                     <span>普通话题 <b className="a-secn">{filteredLoose.length}</b></span>
                   </div>
-                  {filteredLoose.map((t: SnapshotTopic) => (
-                    <TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} retiredStopped={retiredStoppedKeys.has(t.key)} pin={canPin} />
-                  ))}
+                  {filteredLoose.length >= SIDE_TOPIC_VIRTUAL_MIN ? (
+                    <VirtualRows
+                      items={filteredLoose}
+                      scroller={scroller}
+                      min={SIDE_TOPIC_VIRTUAL_MIN}
+                      overscan={8}
+                      gap={1}
+                      estimate={() => 32}
+                      keyOf={(t: SnapshotTopic) => t.key}
+                      row={(t: SnapshotTopic, _i: number, p: RowProps | null) => (
+                        <TopicRow rowRef={p?.ref} dataIndex={p?.['data-index']} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} retiredStopped={retiredStoppedKeys.has(t.key)} pin={canPin} />
+                      )}
+                    />
+                  ) : (
+                    filteredLoose.map((t: SnapshotTopic) => (
+                      <TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} retiredStopped={retiredStoppedKeys.has(t.key)} pin={canPin} />
+                    ))
+                  )}
                 </>
               ) : null}
               {filteredChats?.length ? (
@@ -3488,13 +3616,14 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                       scroller={scroller}
                       min={SIDE_HISTORY_VIRTUAL_MIN}
                       overscan={6}
-                      gap={0}
+                      gap={4}
                       estimate={() => 34}
                       keyOf={(x: SideProject) => x.p.key}
                       row={(x: SideProject, _i: number, p: RowProps | null) => (
                         <ProjectGroup
                           rowRef={p?.ref}
                           dataIndex={p?.['data-index']}
+                          allowVirtualTopics={false}
                           x={x}
                           leadUnread={data.room_unread?.[`lead:${x.p.key}`] ?? 0}
                           stoppedKeys={stoppedKeys}
@@ -3639,6 +3768,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
           )}
         </GlideMenu>
         </SideScrollerCtx.Provider>
+        </SideCapsCtx.Provider>
       </div>
       {mini ? null : <SideMenu />}
       <div className="sidefoot">

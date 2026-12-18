@@ -111,7 +111,7 @@ function Virtual<T>({
         if (!parent) break;
         let sib: Element | null = parent.firstElementChild;
         while (sib && sib !== cur) {
-          ro.current.observe(sib);
+          if (!sib.classList.contains('ui-glide-mark')) ro.current.observe(sib);
           sib = sib.nextElementSibling;
         }
         cur = parent;

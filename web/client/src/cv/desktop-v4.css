@@ -2331,6 +2331,10 @@
     margin: 2px 0;
   }
 
+  .cv:not(.m) .a-side [data-virtual-list="1"] .a-grp {
+    margin: 0;
+  }
+
   .cv:not(.m) .a-side .a-grph {
     position: relative;
     min-height: 34px;
@@ -2965,7 +2969,7 @@
     position: fixed;
     right: auto;
     z-index: var(--z-popover);
-    max-height: calc(100vh - 16px);
+    max-height: calc(100dvh - 16px);
     overflow-y: auto;
   }
 
@@ -2982,18 +2986,24 @@
   .cv:not(.m) .tp-ctx-search {
     display: flex;
     align-items: center;
-    gap: 6px;
-    margin: 2px 4px 4px;
-    padding: 4px 8px;
-    border: 1px solid var(--ui-line);
+    gap: 4px;
+    margin: 4px;
+    padding: 4px 4px 4px 8px;
+    border: 1px solid var(--ui-line-strong);
     border-radius: var(--ui-r-ctl);
-    background: var(--ui-surface);
+    background: var(--ui-field);
     color: var(--ui-ink-3);
+    transition: border-color var(--ui-dur-color) var(--ui-ease), box-shadow var(--ui-dur-color) var(--ui-ease);
+  }
+
+  .cv:not(.m) .tp-ctx-search:focus-within {
+    border-color: var(--ui-ring);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ui-ring) 22%, transparent);
   }
 
   .cv:not(.m) .tp-ctx-search svg {
-    width: 13px;
-    height: 13px;
+    width: 14px;
+    height: 14px;
     flex: none;
   }
 
@@ -3004,18 +3014,21 @@
     outline: 0;
     background: transparent;
     color: var(--ui-ink);
-    font-size: 12px;
-    line-height: 1.4;
+    font-size: var(--fs-xs);
+    line-height: 1.45;
   }
 
   .cv:not(.m) .tp-ctx-search-x {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 18px;
-    height: 18px;
+    width: 24px;
+    height: 24px;
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0;
     border: 0;
-    border-radius: 4px;
+    border-radius: var(--ui-r-chip);
     background: transparent;
     color: var(--ui-ink-3);
     cursor: pointer;
@@ -3025,6 +3038,11 @@
   .cv:not(.m) .tp-ctx-search-x:hover {
     background: var(--ui-hover);
     color: var(--ui-ink);
+  }
+
+  .cv:not(.m) .tp-ctx-search-x:focus-visible {
+    outline: 2px solid var(--ui-ring);
+    outline-offset: 1px;
   }
 
   .cv:not(.m) .tp-ctx-targets {
@@ -3037,7 +3055,7 @@
 
   .cv:not(.m) .tp-ctx-empty {
     padding: 8px 10px;
-    font-size: 12px;
+    font-size: var(--fs-xs);
     color: var(--ui-ink-3);
     text-align: center;
   }

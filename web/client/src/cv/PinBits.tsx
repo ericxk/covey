@@ -8,8 +8,8 @@ import { Pin } from 'lucide-react';
 import { toast } from 'sonner';
 import type { SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { SNAPSHOT_KEY, newOpId, useSettings } from '@client/src/hooks/use-workbench';
-import { isOverlayPhase, overlaySnapshot, pendingOps, type PendingOp } from '@client/src/data/pendingOps';
+import { cachedOverlaySnapshot, SNAPSHOT_KEY, newOpId, useSettings } from '@client/src/hooks/use-workbench';
+import { isOverlayPhase, pendingOps, type PendingOp } from '@client/src/data/pendingOps';
 import { INTENT_MS, isPinned, pinToastPlan } from '@client/src/data/topicPins';
 import { AWAITING_CONFIRM_WORD } from './opWords';
 import { sendOp, useTopicOverlayOps } from './sendOp';
@@ -67,7 +67,7 @@ function pinOp(
   fromUndo = false,
 ): void {
   const cached: SnapshotResponse | undefined = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY);
-  const effectiveSnap: SnapshotResponse | undefined = overlaySnapshot(cached, pendingOps.snapshotOps());
+  const effectiveSnap: SnapshotResponse | undefined = cachedOverlaySnapshot(cached, pendingOps.snapshotOps());
   const curTopic: SnapshotTopic = effectiveSnap?.topics.find((x: SnapshotTopic) => x.key === t.key) ?? t;
   const was: number | undefined = curTopic.pinned_at;
   holdStill(STILL_MS);
@@ -110,9 +110,9 @@ export function usePinTopic(): (t: SnapshotTopic, pinned: boolean, row?: Element
 
 /** 图钉按钮（开关）：已置顶是强调色的实心图钉，没置顶是空心的 */
 export const PinButton: React.FC<{ t: SnapshotTopic; className?: string; label?: boolean }> = ({ t, className, label }) => {
+  const qc: QueryClient = useQueryClient();
   const desktop: boolean = useIsDesktop();
   const ops: readonly PendingOp[] = useTopicOverlayOps(t.key);
-  const pin = usePinTopic();
   const on: boolean = pinnedNow(t, ops);
   return (
     <button
@@ -124,7 +124,7 @@ export const PinButton: React.FC<{ t: SnapshotTopic; className?: string; label?:
       onClick={(e: React.MouseEvent) => {
         e.preventDefault();
         e.stopPropagation();
-        pin(t, !on, (e.currentTarget as Element).closest('.a-tpw'));
+        pinOp(qc, t, !on, undefined, (e.currentTarget as Element).closest('.a-tpw'), desktop);
       }}
     >
       <Pin aria-hidden="true" className={on ? 'pin-on' : undefined} />

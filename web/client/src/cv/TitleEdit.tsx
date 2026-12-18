@@ -4,7 +4,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { PROJECT_TITLE_MAX, TOPIC_TITLE_MAX, type ProjectAvatarName, type SnapshotProject, type SnapshotResponse, type SnapshotTopic } from '@shared/api.interface';
-import { newOpId, SNAPSHOT_KEY, useSettings, useTurns } from '@client/src/hooks/use-workbench';
+import { cachedOverlaySnapshot, newOpId, SNAPSHOT_KEY, useSettings, useTurns } from '@client/src/hooks/use-workbench';
+import { pendingOps } from '@client/src/data/pendingOps';
 import { RENAME_MS } from '@client/src/data/topicRename';
 import { AWAITING_CONFIRM_WORD } from './opWords';
 import { sendOp } from './sendOp';
@@ -96,9 +97,13 @@ export function moveTopicToProject(
   const curKey: string | null = t.project_key || null;
   const nextKey: string | null = targetProjectKey || null;
   if (curKey === nextKey) return false;
-  const snapProjects: readonly SnapshotProject[] | undefined = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY)?.projects;
+  const overlaidSnap: SnapshotResponse | undefined = cachedOverlaySnapshot(
+    qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY),
+    pendingOps.snapshotOps(),
+  );
+  const snapProjects: readonly SnapshotProject[] | undefined = overlaidSnap?.projects;
   if (curKey) {
-    const srcProj = sourceProject ?? snapProjects?.find((p: SnapshotProject) => p.key === curKey);
+    const srcProj = snapProjects?.find((p: SnapshotProject) => p.key === curKey) ?? sourceProject;
     if (srcProj && !selectProjectStatus(srcProj).canCreateTopic) {
       toast.error(ENDED_PROJECT_MOVE_ERROR);
       return false;
