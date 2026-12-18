@@ -429,6 +429,10 @@ class SubmitTest(FeatureCase):
 class FollowTest(FeatureCase):
     def setUp(self):
         super().setUp()
+        # collect() stamps with this module's clock: pinned to T0's daytime (Asia/Shanghai) so the reporter's notice is not
+        # held back by the default quiet hours (core/quiet_hours.py) whatever hour the suite runs at.
+        clock = self.enterContext(mock.patch.object(app_feedback, "time", wraps=time))
+        clock.time.return_value = T0 + 10
         self.record = feedback.create(self.state, draft(), T0)
         self.fid = self.record["id"]
         self.other = "e" * 32
