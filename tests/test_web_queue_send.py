@@ -247,11 +247,45 @@ class WebQueueSendOpsTest(QueueOpsCase):
         self.web.op("queue_edit", 1, "op-ef", TOPIC, job_id="5", text="看下这张图里的报错行")
         self.assertEqual(self.sync.inbox_once(), 1)
         self.assertEqual(self.web.acks[0]["state"], "done", self.web.acks[0])
-        self.assertEqual(queued.user_text, "看下这张图里的报错行")
+        self.assertEqual(queued.user_text, "看下这张图里的报错行\n附件：1 张图片")
         self.assertEqual(queued.prompt_text, f"看下这张图里的报错行\n\n{added}")
         self.assertEqual(read_job_record(job_path(self.state, "om_fs"))["prompt_text"], queued.prompt_text)
         row = next(r for r in recent_history(hpath, 20) if r.get("message_id") == "om_fs")
         self.assertEqual(row["content"], f"看下这张图里的报错行\n\n{added}")
+
+        # Clearing words on a Feishu attachment message keeps its attachment summary and model paths.
+        self.web.op("queue_edit", 2, "op-ef2", TOPIC, job_id="5", text="   ")
+        self.assertEqual(self.sync.inbox_once(), 1)
+        self.assertEqual(self.web.acks[1]["state"], "done", self.web.acks[1])
+        self.assertEqual(queued.user_text, "附件：1 张图片")
+        self.assertEqual(queued.prompt_text, added)
+
+    def test_queue_edit_keeps_merged_forward_group_context_and_background_supplement(self):
+        """Merged-forward body, earlier group chat and background pre-start supplements in ``prompt_text`` survive an edit."""
+        self.topic(status="running", lines=(("user", "先跑任务一"),))
+        hpath = self.state / "topics" / TOPIC / "history.jsonl"
+        forward_body = ("合并转发消息，共 2 条记录。\n- 小王：报错了\n\n"
+                        "群里前面的消息（背景）：\n- 小李：刚发了版\n\n"
+                        "任务开始前收到后台补充：\n后台日志已归档")
+        append_history(hpath, "user", forward_body, {"message_id": "om_mf", "display_content": "[合并转发 2 条]"})
+        running = make_live_job(4, "om_run", started=True)
+        queued = make_live_job(5, "om_mf", started=False, steer_target=4, user_text="[合并转发 2 条]",
+                               prompt_text=forward_body, history_path=hpath)
+        self.jobs[TOPIC] = [running, queued]
+        write_job(self.state, "om_mf", topic_id=TOPIC, chat_id=CHAT, job_id=5, message_id="om_mf", status="queued",
+                  user_text=queued.user_text, prompt_text=forward_body, steer_target_job_id=4, model="opus")
+
+        self.web.op("queue_edit", 1, "op-mf1", TOPIC, job_id="5", text="先总结报错原因")
+        self.assertEqual(self.sync.inbox_once(), 1)
+        self.assertEqual(self.web.acks[0]["state"], "done", self.web.acks[0])
+        self.assertEqual(queued.user_text, "先总结报错原因\n[合并转发 2 条]")
+        self.assertEqual(queued.prompt_text, f"先总结报错原因\n\n{forward_body}")
+        # A second edit replaces only the owner's leading words without duplicating the preserved blocks.
+        self.web.op("queue_edit", 2, "op-mf2", TOPIC, job_id="5", text="重点看小王那条")
+        self.assertEqual(self.sync.inbox_once(), 1)
+        self.assertEqual(self.web.acks[1]["state"], "done", self.web.acks[1])
+        self.assertEqual(queued.user_text, "重点看小王那条\n[合并转发 2 条]")
+        self.assertEqual(queued.prompt_text, f"重点看小王那条\n\n{forward_body}")
 
     def test_a_turn_the_bridge_queued_is_no_bubble_and_is_not_edited(self):
         """The butler's 转交 (turn_source handover) keeps its whole envelope in its prompt and a short summary in its words, a lead's
@@ -270,13 +304,18 @@ class WebQueueSendOpsTest(QueueOpsCase):
         self.assertEqual(self.web.acks[0]["state"], "failed")
         self.assertIn("不是你发的消息", self.web.acks[0]["message"])
         self.assertEqual(queued.prompt_text, "[转交信封] 开专项：迁移订单库……")
+        scheduled = turn_source.make(turn_source.SCHEDULE, asserted_by=turn_source.PARTY_BRIDGE)
+        plugin_steered = turn_source.make(turn_source.PLUGIN_STEER, asserted_by=turn_source.PARTY_PLUGIN)
         records = [{"job_id": 4, "message_id": "om_run", "status": "running"},
                    {"job_id": 5, "message_id": "handover-1", "status": "queued", "user_text": "开专项", "turn_source": handed},
                    {"job_id": 6, "message_id": "bg-wake-1", "status": "queued", "user_text": "长命令结束了"},
-                   {"job_id": 7, "message_id": "om_q7", "status": "queued", "user_text": "我的话"}]
+                   {"job_id": 7, "message_id": "revisit-1", "status": "queued", "user_text": "到点回来看"},
+                   {"job_id": 8, "message_id": "sched-1", "status": "queued", "user_text": "早报", "turn_source": scheduled},
+                   {"job_id": 9, "message_id": "psteer-1", "status": "queued", "user_text": "后台补充", "turn_source": plugin_steered},
+                   {"job_id": 10, "message_id": "om_q10", "status": "queued", "user_text": "我的话"}]
         from covey.app.web import web_collect
-        self.assertEqual([item["job_id"] for item in web_collect.queued_jobs_of(records, records[0])[0]], ["7"])
-        self.assertEqual(web_collect.hidden_queued_mids(records, records[0]), {"om_q7"})
+        self.assertEqual([item["job_id"] for item in web_collect.queued_jobs_of(records, records[0])[0]], ["10"])
+        self.assertEqual(web_collect.hidden_queued_mids(records, records[0]), {"om_q10"})
 
     def test_queue_edit_refuses_empty_started_cancelled_and_left_group(self):
         self.topic(status="running")
@@ -546,6 +585,17 @@ class ButlerQueueOpsTest(QueueOpsCase):
                          [("op-bk1", "failed", refused), ("op-bk2", "failed", refused), ("op-bk3", "failed", refused),
                           ("op-bk4", "failed", "这个问题不认识，或不属于你的私聊")])
         self.assertEqual((self.cancel_calls, self.queued.user_text), ([], "排在支线后面"))
+        self.assertNotIn(self.track, [item["key"] for item in self.web.items("topic")])
+
+    def test_web_sync_folds_parallel_track_key_in_lane_and_topic_patch(self):
+        """Even if a parallel track key reaches ``lane_of``, ``patch_topic`` or ``_build_topic_patch``, sync folds it onto the
+        butler's root topic so no ghost topic item or split lane can appear."""
+        self.assertEqual(self.sync.lane_of({"kind": "stop", "topic_key": self.track}, CHAT), f"topic:{self.butler}")
+        self.assertEqual(self.sync.lane_of({"kind": "steps_fetch", "topic_key": self.track}, CHAT), f"read:{self.butler}")
+        self.sync.push_once(T0)
+        made = self.sync._build_topic_patch(self.track, "stop")
+        self.assertTrue(made is None or made["key"] == self.butler)
+        self.sync.patch_topic(self.track, "stop")
         self.assertNotIn(self.track, [item["key"] for item in self.web.items("topic")])
 
     def test_the_other_ops_still_refuse_the_butlers_topic(self):

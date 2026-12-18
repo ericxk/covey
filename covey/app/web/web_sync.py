@@ -2767,7 +2767,8 @@ class WebSync:
                             self.searches[op_id] = seq
             if known is None:
                 fresh += 1
-                handed.append(self.op_lanes.put(self.lane_of(row), functools.partial(self.do_op, row, fetched)))
+                handed.append(self.op_lanes.put(self.lane_of(row, self.runtime.access.owner_space()),
+                                                functools.partial(self.do_op, row, fetched)))
                 continue
             if known.get("state") == "received":
                 ledger.finish(op_id, "failed", "这条执行到一半没有结果（Covey 重启或卡住了），结果不确定，没有重发")
@@ -2908,10 +2909,20 @@ class WebSync:
             return action == "fetch" or action in notes.DOC_READ_ACTIONS
         return False
 
+    def _butler_key(self, topic: str) -> str:
+        """Fold a butler parallel track id onto the butler's root topic id; leave every other topic key unchanged."""
+        chat = self.runtime.access.owner_space()
+        return butler_topic_id(chat) if chat and is_butler_root_or_track(topic, chat) else topic
+
     @staticmethod
-    def lane_of(row) -> str:
+    def lane_of(row, chat: str = "") -> str:
         """The lane of an operation: its topic's, its project's, ``upgrade``'s own (its check takes a minute: no setting waits for it),
-        else the one of the chat-wide ones (settings, launch, tidy, memory)."""
+        else the one of the chat-wide ones (settings, launch, tidy, memory). With ``chat`` given, any butler parallel track key
+        shares the butler's root lane so answer/stop/switch serialization holds across the butler family."""
+        def _topic_key() -> str:
+            raw = str(row.get("topic_key") or "")
+            return butler_topic_id(chat) if chat and is_butler_root_or_track(raw, chat) else raw
+
         if row.get("kind") == "upgrade":
             return "upgrade"
         if row.get("kind") == "share_doc":
@@ -2944,10 +2955,10 @@ class WebSync:
             if action in notes.DOC_READ_ACTIONS:
                 return "note_view"
             scope = str(payload.get("scope") or "").strip() if isinstance(payload, dict) else ""
-            target = str(row.get("topic_key") or "") if scope == "topic" else str(row.get("project_key") or "")
+            target = _topic_key() if scope == "topic" else str(row.get("project_key") or "")
             return f"note:{scope}:{target}"
         if row.get("kind") == "steps_fetch":
-            return "read:" + str(row.get("topic_key") or "")
+            return "read:" + _topic_key()
         if row.get("kind") == "artifact_fetch":  # Reads and uploads up to 20 MB: one at a time, behind no chat's operation.
             return "artifact-read"
         if row.get("kind") == "im_assist":
@@ -2959,7 +2970,7 @@ class WebSync:
         if row.get("kind") == "quota_account":  # Single-account probe or state switch: ordered on its own lane, behind no chat op.
             return "quota"
         if row.get("topic_key"):
-            return "topic:" + str(row["topic_key"])
+            return "topic:" + _topic_key()
         if row.get("project_key"):
             return "project:" + str(row["project_key"])
         return "chat"
@@ -2971,7 +2982,7 @@ class WebSync:
         readonly_op = self.is_readonly_plugin_op(row)
         if kind in AFTER_ANSWER:
             with self.inflight_lock:
-                answering = self.answer_follow_ups.get(self.lane_of(row))
+                answering = self.answer_follow_ups.get(self.lane_of(row, self.runtime.access.owner_space()))
             if answering is not None and not answering.wait(ANSWER_WAIT):
                 self.runtime.log(f"web op {kind} seq={seq} goes on: the answer before it has not queued its turn in {ANSWER_WAIT} s")
         began = time.monotonic()
@@ -3023,7 +3034,8 @@ class WebSync:
                     finally:
                         self.bundle_local.bundle = None
             elif kind not in ("steps_fetch", "share_doc", "artifact_fetch", "im_assist", "usage_report_dm", "history_search"):
-                touched = [str(row["topic_key"])] if row.get("topic_key") else []
+                row_topic = self._butler_key(str(row["topic_key"])) if row.get("topic_key") else ""
+                touched = [row_topic] if row_topic else []
                 payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
                 # 切回原模型 is a settings row whose option is the topic it rebinds (app/web/web_settings.py apply_worker), sent
                 # with or without that topic_key: pushed with the ack as a switch is, or the bar stays until the next full pass.
@@ -3055,11 +3067,11 @@ class WebSync:
                 if row.get("project_key") or kind in ("say", "stop", *PROJECT_PATCHES):
                     with self.shared.lock:  # It may have changed a project or a collaboration: the touch reads them again.
                         self.shared.generation += 1
-                if state == "done" and row.get("topic_key"):
+                if state == "done" and row_topic:
                     if kind == "seen":
-                        self.shared.mark_seen(str(row["topic_key"]))
+                        self.shared.mark_seen(row_topic)
                     elif kind == "dismiss":
-                        self.shared.mark_dismissed(str(row["topic_key"]))
+                        self.shared.mark_dismissed(row_topic)
                 self.expect_images(row, touched)
                 for topic in touched:
                     self.collector.touch(topic)
@@ -3084,8 +3096,8 @@ class WebSync:
                                     self.touch_marks[asked] = (kind, seq, ran)
                         if kind == "launch" and state == "done" and opened:
                             self.patch_topic(opened, kind)
-                        if kind in PATCHES and state == "done" and row.get("topic_key"):
-                            self.patch_topic(str(row["topic_key"]), kind)
+                        if kind in PATCHES and state == "done" and row_topic:
+                            self.patch_topic(row_topic, kind)
                         if butler_switched:
                             owner_chat = self.runtime.access.owner_space()
                             if owner_chat:
@@ -3128,7 +3140,7 @@ class WebSync:
             # it: before queuing it the answered task's record turns continued, a write in the jobs folder that waited 33 s on a
             # busy network disk (2026-12-12), and every operation of the topic waited as long. A stop or a switch still waits
             # for it (AFTER_ANSWER). Its card is repainted after it, in the same lane, as before.
-            lane, queued_turn = self.lane_of(row), threading.Event()
+            lane, queued_turn = self.lane_of(row, self.runtime.access.owner_space()), threading.Event()
             with self.inflight_lock:
                 self.answer_follow_ups[lane] = queued_turn
             self.put_beside(row, functools.partial(self.answer_follow_up, lane, queued_turn, primary, beside, touched,
@@ -3167,7 +3179,7 @@ class WebSync:
         operation order with the other work there: two 不对 in a row redraw the answer card whole, and the earlier one
         finishing last would leave the card showing the memory before the second undo."""
         try:
-            self.op_lanes.put("beside:" + self.lane_of(row), work)
+            self.op_lanes.put("beside:" + self.lane_of(row, self.runtime.access.owner_space()), work)
         except RuntimeError:
             work()
 
@@ -3411,6 +3423,7 @@ class WebSync:
         chat = self.runtime.access.owner_space()
         if not chat or not self.env.state_dir:
             return None
+        topic = butler_topic_id(chat) if is_butler_root_or_track(topic, chat) else topic
         now = time.time()
         reader = Collector(self.env, None, self.runtime.log, self.images, shared=self.shared)
         try:
@@ -3439,6 +3452,7 @@ class WebSync:
     def patch_topic(self, topic, kind) -> int:
         """Push the updated topic item before the ack (K5): metadata-only ops read ``topic.json`` directly without
         rebuilding historical turns; structural/turn-bearing ops build freshly from disk with a read-start ``ver``."""
+        topic = self._butler_key(topic)
         if kind in LIGHT_TOPIC_PATCHES:
             light = self._patch_topic_light(topic, kind)
             if light is not None:

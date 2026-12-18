@@ -429,11 +429,24 @@ def split_message_words(text: str) -> tuple[str, str]:
     return raw[:match.start()].strip(), raw[match.start():].strip()
 
 
+# Blocks the Bridge attaches to or builds into a message's model text that an in-place reword (queue_edit) must preserve.
+_REWORD_TAIL = re.compile(
+    r"\n[ \t]*(?:" + "|".join(re.escape(h) for h in (ATTACHMENTS_HEADER, FAILED_HEADER))
+    + r"|提及信息[：:]|回复上下文[：:]|话题起始消息（背景参考）[：:]|消息中有 \d+ 个飞书文档链接"
+    + r"|群里前面的消息|合并转发消息，共 \d+ 条记录。|收到一条合并转发消息，但"
+    + r"|用户在任务开始前补充[：:]|任务开始前收到后台补充[：:])"
+)
+
+
 def reword(text: str, *words: str) -> str:
     """A message's model text ``text`` with what the user wrote put as ``words`` (parts joined by a blank line, an empty one left
-    out), for editing an unstarted queued message: the blocks the Bridge added after it (``split_message_words``: the attachments'
-    local paths, the mentions, the quoted message, the document-link note) stay as they were."""
-    return "\n\n".join(part for part in (*words, split_message_words(text)[1]) if part)
+    out), for editing an unstarted queued message: the blocks the Bridge added around or after it (the attachments' local paths,
+    the mentions, the quoted message, the document-link note, earlier group chat, merged-forward body, and pre-start supplements)
+    stay as they were."""
+    raw = "\n" + str(text or "")
+    match = _REWORD_TAIL.search(raw)
+    tail = raw[match.start():].strip() if match is not None else ""
+    return "\n\n".join(part for part in (*words, tail) if part)
 
 
 def message_words(text: str) -> str:

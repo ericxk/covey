@@ -2183,6 +2183,27 @@ class ButlerTracksPageTest(WebCase):
         self.assertEqual(queued, [])
         self.assertEqual(lines, {"t1-1": "先查额度", "t1-2": "额度还剩三成", "t1-3": "再看日志"})
 
+    def test_a_queued_message_written_before_an_earlier_reply_starts_after_it_keeping_track_keys(self):
+        """When a track message queued before the earlier turn's reply starts running, ``order_queued_users`` places it after that
+        reply so previously pushed ``t<slot>-<n>`` keys keep their exact positions and the new turn takes the next key."""
+        history = self.state / "topics" / self.track / "history.jsonl"
+        write_job(self.state, "om_t1", topic_id=self.track, chat_id=CHAT, job_id=5, status="done", model="opus", message_id="om_t1")
+        write_job(self.state, "om_t2", topic_id=self.track, chat_id=CHAT, job_id=6, status="queued", model="opus", message_id="om_t2",
+                  user_text="顺便清缓存", steer_target_job_id=5, created_at=at(-5))
+        append_history(history, "user", "先查额度", {"message_id": "om_t1"})
+        append_history(history, "user", "顺便清缓存", {"message_id": "om_t2"})
+        append_history(history, "assistant", "额度还剩三成", {"job_id": 5})
+
+        def looked(step):
+            self.sync.push_once(T0 + step)
+            lines = {item["key"].rpartition(":")[2]: item["data"]["body"] for item in self.web.items("turn")
+                     if item["data"].get("track") == 1}
+            return [(q["job_id"], q["text"]) for q in self.butler().get("queued_jobs", [])], lines
+
+        self.assertEqual(looked(1), ([("6", "顺便清缓存")], {"t1-1": "先查额度", "t1-2": "额度还剩三成"}))
+        write_job(self.state, "om_t2", status="running")
+        self.assertEqual(looked(2), ([], {"t1-1": "先查额度", "t1-2": "额度还剩三成", "t1-3": "顺便清缓存"}))
+
 
 class NoReplyToTheWebMessageTest(WebCase):
     """``web-<op_id>`` is no Feishu message: no reply quotes it, no thread opens under it, no reaction goes on it."""

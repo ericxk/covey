@@ -1767,22 +1767,33 @@ class Ops:
         lock = getattr(target, "execution_lock", None)
         if lock is None:
             raise ValueError(f"任务 #{job_id} 当前状态不支持原地修改")
-        marker = "\n\n用户在任务开始前补充：\n"
         with lock:
             if getattr(target, "cancelled_before_start", False) or (
                     getattr(target, "cancel_event", None) is not None and target.cancel_event.is_set()):
                 raise ValueError(f"排队任务 #{job_id} 已撤回，无法修改")
             if getattr(target, "execution_started", False):
                 raise ValueError(f"任务 #{job_id} 已经开始执行，无法修改")
-            _, extra_block = split_message_words(str(getattr(target, "user_text", "") or ""))
-            if not new_words and not extra_block:
+            old_user = str(getattr(target, "user_text", "") or "")
+            _, extra_block = split_message_words(old_user)
+            feishu_tail = ""
+            if not extra_block:
+                user_lines = old_user.splitlines()
+                if user_lines and (user_lines[-1].startswith("附件：")
+                                   or (user_lines[-1].startswith("[合并转发 ") and user_lines[-1].endswith("]"))):
+                    feishu_tail = user_lines[-1]
+            if not new_words and not extra_block and not feishu_tail:
                 raise ValueError("内容不能为空；如不需要执行请点撤回")
-            full_text = "\n\n".join(part for part in (new_words, extra_block) if part)
-            head, merged_marker, merged = str(getattr(target, "prompt_text", "") or "").partition(marker)
+            if extra_block:
+                full_text = "\n\n".join(part for part in (new_words, extra_block) if part)
+            elif feishu_tail:
+                full_text = "\n".join(part for part in (new_words, feishu_tail) if part)
+            else:
+                full_text = new_words
+            old_prompt = str(getattr(target, "prompt_text", "") or "") or old_user
             label = "" if chat == self.runtime.access.owner_space() else self.owner_label(state, chat)
-            # The model's text keeps what the Bridge added after the words (a Feishu message's local paths, its quote, its
-            # mentions: user_text has its words and an attachment summary only); a page's message has the same blocks in both.
-            new_prompt = reword(head, label, new_words) + merged_marker + merged
+            # The model's text keeps what the Bridge added around or after the words (a Feishu message's local paths, quote,
+            # mentions, earlier group chat, merged-forward body, and any pre-start owner or background supplements).
+            new_prompt = reword(old_prompt, label, new_words)
             target.user_text = full_text
             target.prompt_text = new_prompt
             snapshot = getattr(target, "history_snapshot", None)

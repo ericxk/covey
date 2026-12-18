@@ -77,6 +77,8 @@ RUNNING_STEP = 10  # Seconds: the 用时 of a running turn moves by this much.
 WEB_SOURCES = turn_source.KINDS - {turn_source.OWNER}
 AUTO_SOURCES = frozenset({turn_source.SCHEDULE, turn_source.BRIDGE_WAKE, turn_source.WAKE})  # Started by the Bridge, not by words.
 SYSTEM_SOURCES = AUTO_SOURCES | {turn_source.HANDOVER}  # Their owner line is the Bridge's writing: one short line on the page.
+NON_BUBBLE_SOURCES = SYSTEM_SOURCES | {turn_source.ASK, turn_source.REPLY, turn_source.ANSWER, turn_source.ANSWER_FOR,
+                                       turn_source.PLUGIN_STEER}
 # A job written before turn_source, or a line whose job record is gone, by its message id: the revisit and 长命令
 # wake-ups, a lead's wake-up, another lead's 负责人直连.
 LEGACY_SOURCES = ((revisits.PREFIX, turn_source.BRIDGE_WAKE), ("bg-wake-", turn_source.BRIDGE_WAKE),
@@ -771,12 +773,13 @@ def source_of(job, message_id="") -> str:
 
 def owner_queued(job) -> bool:
     """Whether queued task ``job`` (its record, or the live Job) is one of the page's queued bubbles (data contract v75), which the
-    owner may withdraw or reword: his own message (or one a lead or the butler sent on), not a turn whose words the Bridge wrote
-    (SYSTEM_SOURCES: a 转交 whose whole envelope is in its prompt, a short summary its words; a wake-up; a 周期任务) nor an answer's
-    continuation. Such a turn is not held back as a bubble either: it is a line of the conversation as before."""
+    owner may withdraw or reword: his own message (or one a lead or the butler sent on), not a turn whose words the Bridge or a
+    plugin wrote (NON_BUBBLE_SOURCES: a 转交 whose whole envelope is in its prompt, a wake-up, a 周期任务, a collaboration turn, a
+    plugin background steer) nor an answer's continuation. Such a turn is not held back as a bubble either: it is a line of the
+    conversation as before."""
     record = job if isinstance(job, dict) else {"message_id": getattr(job, "message_id", ""),
                                                  turn_source.FIELD: getattr(job, turn_source.FIELD, None)}
-    return source_of(record) not in SYSTEM_SOURCES and not is_answer_continuation(record)
+    return source_of(record) not in NON_BUBBLE_SOURCES and not is_answer_continuation(record)
 
 
 def system_words(source, text) -> str:

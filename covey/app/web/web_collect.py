@@ -399,7 +399,8 @@ def track_queued(reads, queued_items, queued_total) -> tuple:
         items, count = queued_jobs_of(records, None, paused=True)
         merged += items
         total += count
-    merged.sort(key=lambda item: (not item["created_at"], item["created_at"], int(item["job_id"])))
+    merged.sort(key=lambda item: (not item["created_at"], item["created_at"],
+                                  int(item["job_id"]) if item["job_id"].isdigit() else 0, item["job_id"]))
     return merged[:QUEUED_JOBS_MAX], total
 
 
@@ -2435,7 +2436,7 @@ class Collector:
         raw_unseen = topic in self.unseen and not butler and not project
         tone = self.tone(records, latest, questions, raw_unseen, progress, starts)
         tracks = tuple((slot, track) for slot, track in enumerate(butler_tracks.family_ids(chat)[1:], 1)) if butler else ()
-        reads = self.track_reads(state, tracks) if tracks else {}
+        reads = self.track_reads(state, tracks, chat) if tracks else {}
         if reads:
             tone = family_tone(tone, reads)
         word = STATE_BY_TONE.get(tone, look.word("idle"))
@@ -2601,16 +2602,17 @@ class Collector:
         return out
 
     @staticmethod
-    def track_reads(state, tracks) -> dict:
+    def track_reads(state, tracks, chat="") -> dict:
         """{track: (its job records by number, its questions oldest first)} of the butler's parallel tracks (core/butler_tracks.py
         slots 1..SLOTS, ``tracks`` [(slot, topic id)]), read once a build of the butler's page: its tone (``family_tone``), its
         queued bubbles (``track_queued``), its questions and its lines (``track_turns``) all take them. One read of each track's
         jobs and one index query of the tracks' questions."""
         wanted = {track for _, track in tracks}
+        chat_filter = {"chat_id": chat} if chat else {}
         asked = sorted((row for _, row in directory_store(state / "questions").query(
-            lambda record: record.get("topic_id") in wanted, readonly=True)),
+            lambda record: record.get("topic_id") in wanted, readonly=True, **chat_filter)),
             key=lambda row: (row.get("created_at") or 0, str(row.get("token") or "")))
-        return {track: (sorted(topic_job_records(state, track, readonly=True), key=board_read.job_number),
+        return {track: (sorted(topic_job_records(state, track, readonly=True, **chat_filter), key=board_read.job_number),
                         [row for row in asked if row.get("topic_id") == track]) for _, track in tracks}
 
     def harness_of(self, harness, model, data) -> dict:
