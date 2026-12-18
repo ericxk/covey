@@ -72,6 +72,7 @@ import {
   hasUnreadPanel,
   parsePanelDeepLink,
   resolveTopicPanels,
+  withoutTurnSearch,
   withPanelSearch,
   type PanelKeyRef,
 } from './panelModel';
@@ -1050,7 +1051,7 @@ const TopicPage: React.FC = () => {
   const topicProject: SnapshotProject | undefined = snapSlice.project;
   const topicPanels = useMemo(() => resolveTopicPanels(t), [t]);
   const deepLinkPanel = useMemo(() => parsePanelDeepLink(loc.search), [loc.search]);
-  const turnFilter: string = useMemo(() => new URLSearchParams(loc.search).get('turn')?.trim() ?? '', [loc.search]);
+  const turnFilter: string = deepLinkPanel?.turnKey ?? '';
   const hasPanel: boolean = topicPanels.length > 0;
   const panelUnread: boolean = useMemo(
     () => hasUnreadPanel(topicPanels, key, panelSeenMap),
@@ -1063,7 +1064,8 @@ const TopicPage: React.FC = () => {
       deepLinkConsumedRef.current = '';
       return;
     }
-    const sig = `${key}|${deepLinkKey}|${desktop ? 'd' : 'm'}`;
+    // 签名不绑 desktop 断点，防止用户关闭面板后缩窗跨过 768px 误重开
+    const sig = `${key}|${deepLinkKey}`;
     if (deepLinkConsumedRef.current === sig) return;
     deepLinkConsumedRef.current = sig;
     setActivePanelForTopic(key, deepLinkPanel);
@@ -1167,23 +1169,36 @@ const TopicPage: React.FC = () => {
   }, [desktop, key, topicProject?.key]);
   const onTogglePanel = useCallback((): void => {
     if (desktop) {
+      const closing: boolean = panelOpen;
       toggleGlobalRightRail(
         { scope: 'topic', key, topicKey: key, projectKey: topicProject?.key },
         'panel',
       );
+      if (closing && parsePanelDeepLink(loc.search)) {
+        void nav(`${loc.pathname}${withPanelSearch(loc.search, null)}${loc.hash}`, { replace: true });
+      }
     } else {
       setDrawerOpen(false);
       setMobileNoteOpen('topic', key, false);
-      toggleMobilePanelOpen(key);
+      const nextOpen: boolean = toggleMobilePanelOpen(key);
+      if (!nextOpen && parsePanelDeepLink(loc.search)) {
+        void nav(`${loc.pathname}${withPanelSearch(loc.search, null)}${loc.hash}`, { replace: true });
+      }
     }
-  }, [desktop, key, topicProject?.key]);
+  }, [desktop, panelOpen, key, topicProject?.key, loc.pathname, loc.search, loc.hash, nav]);
   const onCloseMobilePanel = useCallback((): void => {
     setMobilePanelOpen(key, false);
-  }, [key]);
+    if (parsePanelDeepLink(loc.search)) {
+      void nav(`${loc.pathname}${withPanelSearch(loc.search, null)}${loc.hash}`, { replace: true });
+    }
+  }, [key, loc.pathname, loc.search, loc.hash, nav]);
   const onSelectMobilePanel = useCallback((nextPanel: PanelKeyRef): void => {
     if (!key) return;
-    void nav(`${loc.pathname}${withPanelSearch(loc.search, nextPanel)}${loc.hash}`, { replace: true });
+    void nav(`${loc.pathname}${withPanelSearch(loc.search, nextPanel, { clearTurn: true })}${loc.hash}`, { replace: true });
   }, [key, loc.pathname, loc.search, loc.hash, nav]);
+  const onClearMobileTurnFilter = useCallback((): void => {
+    void nav(`${loc.pathname}${withoutTurnSearch(loc.search)}${loc.hash}`, { replace: true });
+  }, [loc.pathname, loc.search, loc.hash, nav]);
   const onCloseMobileNote = useCallback((): void => {
     setMobileNoteOpen('topic', key, false);
   }, [key]);
@@ -1431,6 +1446,7 @@ const TopicPage: React.FC = () => {
           deepLinkPanel={deepLinkPanel}
           turnFilter={turnFilter}
           onSelectPanel={onSelectMobilePanel}
+          onClearTurnFilter={onClearMobileTurnFilter}
         />
       ) : null}
       {!desktop ? (

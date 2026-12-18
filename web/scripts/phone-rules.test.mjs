@@ -164,6 +164,9 @@ function allowedWmInsetDecl(file, decl) {
       return WM_NOTE_TARGETS.has(tail);
     });
   }
+  if (file === 'cv/panel.css') {
+    return sels.every((s) => /\.cv:not\(\.m\)\.has-plat-badge\b/u.test(s) && /\.pa-host$/u.test(s));
+  }
   if (WM_LIST_FILES.has(file)) {
     return sels.every((s) => {
       if (!/\.cv\.m\.notabs\.has-plat-badge\b/u.test(s)) return false;

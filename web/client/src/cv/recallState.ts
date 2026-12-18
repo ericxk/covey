@@ -2,7 +2,7 @@
  * 快停、撤回、空框上键回拉、已停止空轮次瘦身与超宽单图展示的纯状态机工具。
  * 零 DOM / React 依赖，供 Composer / Conversation / chatTurn / TurnImages 与单测共用。
  */
-import type { OutboxView, QueuedJobView, SayDelivery, SayFile, SayPayload, SayQuote, TurnImage, TurnView } from '@shared/api.interface';
+import type { OutboxView, QueuedJobView, SayDelivery, SayFile, SayPanelOrigin, SayPayload, SayQuote, TurnImage, TurnView } from '@shared/api.interface';
 import type { Pending, PendingFile, PendingOp, PendingOpsStore } from '@client/src/data/pendingOps';
 import { cleanQueuedEscapes } from './queuedState';
 
@@ -480,6 +480,7 @@ export interface ResendPlan {
   integrator?: string;
   quote?: SayQuote;
   rawText?: string;
+  panelOrigin?: SayPanelOrigin;
 }
 
 /** 构造失败气泡的重发计划：完整保留原房间、原目标话题、点名、汇总方与引用，并据实判断本次重发是新一轮、排队还是补充 */
@@ -525,35 +526,46 @@ export function buildResendPlan(
   const targetRoom: string | undefined = p.targetRoom?.trim() || undefined;
   const fromActivity: boolean = p.fromActivity === true;
   const replyExternal: boolean = p.replyExternal === true;
-  const payload: SayPayload = {
-    text,
-    ...(replyExternal ? { reply_external: true } : {}),
-    ...(room ? { room: true } : {}),
-    ...(targetRoom ? { target_room: targetRoom } : {}),
-    ...(fromActivity ? { from_activity: true } : {}),
-    ...(files.length ? { files } : {}),
-    ...(reuseImages.length ? { reuse_images: reuseImages } : {}),
-    ...(to?.length ? { to } : {}),
-    ...(integrator ? { integrator } : {}),
-    ...(quote ? { quote } : {}),
-    ...(delivery === 'queue' ? { delivery: 'queue' } : {}),
-  };
+  const panelOrigin: SayPanelOrigin | undefined = p.panelOrigin ? { ...p.panelOrigin } : undefined;
+  // 面板来源消息遵守互斥约定：带 panel_origin 时不夹带 room/target_room/from_activity/to/integrator/quote/reply_external
+  const payload: SayPayload = panelOrigin
+    ? {
+        text,
+        ...(files.length ? { files } : {}),
+        ...(reuseImages.length ? { reuse_images: reuseImages } : {}),
+        ...(delivery === 'queue' ? { delivery: 'queue' } : {}),
+        panel_origin: panelOrigin,
+      }
+    : {
+        text,
+        ...(replyExternal ? { reply_external: true } : {}),
+        ...(room ? { room: true } : {}),
+        ...(targetRoom ? { target_room: targetRoom } : {}),
+        ...(fromActivity ? { from_activity: true } : {}),
+        ...(files.length ? { files } : {}),
+        ...(reuseImages.length ? { reuse_images: reuseImages } : {}),
+        ...(to?.length ? { to } : {}),
+        ...(integrator ? { integrator } : {}),
+        ...(quote ? { quote } : {}),
+        ...(delivery === 'queue' ? { delivery: 'queue' } : {}),
+      };
 
   return {
     targetTopicKey,
-    room,
-    ...(targetRoom ? { targetRoom } : {}),
-    ...(fromActivity ? { fromActivity: true } : {}),
+    room: panelOrigin ? false : room,
+    ...(panelOrigin ? {} : targetRoom ? { targetRoom } : {}),
+    ...(panelOrigin ? {} : fromActivity ? { fromActivity: true } : {}),
     ...(delivery ? { delivery } : {}),
     mode,
     payload,
     files,
     reuseImages,
-    ...(replyExternal ? { replyExternal: true } : {}),
-    ...(to?.length ? { to } : {}),
-    ...(integrator ? { integrator } : {}),
-    ...(quote ? { quote } : {}),
+    ...(panelOrigin ? {} : replyExternal ? { replyExternal: true } : {}),
+    ...(panelOrigin ? {} : to?.length ? { to } : {}),
+    ...(panelOrigin ? {} : integrator ? { integrator } : {}),
+    ...(panelOrigin ? {} : quote ? { quote } : {}),
     ...(p.rawText ? { rawText: p.rawText } : {}),
+    ...(panelOrigin ? { panelOrigin } : {}),
   };
 }
 

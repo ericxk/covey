@@ -5,7 +5,7 @@
  * - 停靠态按 Esc 不关；浮层降级态按 Esc 逐层关且阻断冒泡，不误停后台运行中的 Agent；
  * - 笔记页签支持一键「摊开为独立分屏格」，降格关闭全局栏并升格为 WorkTab(kind='doc') 独立分屏窗格。
  */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowLeftRight, Columns2, Pin, PinOff, X } from 'lucide-react';
 import type { NoteScope, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
@@ -20,7 +20,10 @@ import { ProgressRail } from './TopicOverview';
 import { TopicBadge } from './RoleAvatar';
 import { selectTopicView } from './topicSelectors';
 import {
+  closePaneTab,
+  findGroupOfTab,
   focusedPaneOf,
+  focusPaneGroup,
   MIN_SPLIT_VIEWPORT_W,
   openTargetBeside,
   openTargetInGroup,
@@ -33,6 +36,7 @@ import {
   visiblePanesOf,
   type PaneTarget,
 } from './splitLayout';
+import { tabId } from './workTabs';
 import {
   computeGlobalNoteRailLayout,
   isNotesSupported,
@@ -57,10 +61,11 @@ import {
   parsePanelDeepLink,
   pickActivePanel,
   resolveTopicPanels,
+  withoutTurnSearch,
   withPanelSearch,
   type PanelKeyRef,
 } from './panelModel';
-import { useActivePanelForTopic, usePanelSeenMap } from './panelStore';
+import { setActivePanelForTopic, useActivePanelForTopic, usePanelSeenMap } from './panelStore';
 import './notes.css';
 import './panel.css';
 
@@ -216,16 +221,27 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
     [viewportWidth, visiblePanes.length, split.root, widthPreset, userSideCollapsed],
   );
 
+  const closeRailRef = useRef<() => void>(() => setGlobalNoteRailOpen(false));
+
   // 停靠态按 Esc 不关；仅工作区浮层降级态（<1308px 或三四分屏）经 popDismiss 共享栈逐层关闭并阻断冒泡到 window
   useEffect(() => {
     if (!open || hidden || !layout.closeOnEscape) return undefined;
     return watchEscapeDismiss({
-      onClose: () => setGlobalNoteRailOpen(false),
+      onClose: () => closeRailRef.current(),
       stopPropagation: true,
     });
   }, [open, hidden, layout.closeOnEscape]);
 
   const topicKeyForScope: string = effectiveTarget?.topicKey ?? (effectiveTarget?.scope === 'topic' ? effectiveTarget.key : '');
+  const topicPathForScope: string = topicKeyForScope ? `/topics/${encodeURIComponent(topicKeyForScope)}` : '';
+  const onCurrentTopicUrl: boolean = Boolean(topicPathForScope && loc.pathname === topicPathForScope);
+  const handleCloseRail = (): void => {
+    setGlobalNoteRailOpen(false);
+    if (onCurrentTopicUrl && parsePanelDeepLink(loc.search)) {
+      void nav(`${loc.pathname}${withPanelSearch(loc.search, null)}${loc.hash}`, { replace: true });
+    }
+  };
+  closeRailRef.current = handleCloseRail;
   const topicObj: SnapshotTopic | undefined = topicKeyForScope
     ? snap?.topics.find((t: SnapshotTopic) => t.key === topicKeyForScope)
     : undefined;
@@ -244,8 +260,10 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
 
   const hasProgress: boolean = Boolean(topicKeyForScope || projectObj);
   const topicPanels = useMemo(() => resolveTopicPanels(topicObj), [topicObj]);
-  const deepLinkPanel = useMemo(() => parsePanelDeepLink(loc.search), [loc.search]);
-  const turnFilter: string = useMemo(() => new URLSearchParams(loc.search).get('turn')?.trim() ?? '', [loc.search]);
+  // 仅当地址栏正好处于当前话题且带 ?panel= 时才启用深链与 ?turn= 轮次过滤，避免误把正文定位的 ?turn= 套进面板
+  const rawDeepLinkPanel = useMemo(() => parsePanelDeepLink(loc.search), [loc.search]);
+  const deepLinkPanel = onCurrentTopicUrl ? rawDeepLinkPanel : null;
+  const turnFilter: string = deepLinkPanel?.turnKey ?? '';
   const storedPanel = useActivePanelForTopic(topicKeyForScope);
   const hasPanel: boolean = Boolean(topicKeyForScope && (topicPanels.length > 0 || (railTab === 'panel' && deepLinkPanel)));
   const hasPanelUnread: boolean = useMemo(
@@ -337,10 +355,39 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
 
   const handleSelectPanel = (nextPanel: PanelKeyRef): void => {
     if (!topicKeyForScope) return;
-    const topicPath: string = `/topics/${encodeURIComponent(topicKeyForScope)}`;
-    if (loc.pathname === topicPath) {
-      void nav(`${loc.pathname}${withPanelSearch(loc.search, nextPanel)}${loc.hash}`, { replace: true });
+    if (onCurrentTopicUrl) {
+      void nav(`${loc.pathname}${withPanelSearch(loc.search, nextPanel, { clearTurn: true })}${loc.hash}`, { replace: true });
     }
+  };
+
+  const handleClearTurnFilter = (): void => {
+    if (!onCurrentTopicUrl) return;
+    void nav(`${loc.pathname}${withoutTurnSearch(loc.search)}${loc.hash}`, { replace: true });
+  };
+
+  const handleFocusSplitPanel = (panel: PanelKeyRef): void => {
+    if (!topicKeyForScope) return;
+    const docKey: string = panelDocKey(topicKeyForScope, panel.pluginId, panel.panelId);
+    const id: string = tabId({ type: 'doc', key: docKey });
+    const group = findGroupOfTab(split, id);
+    if (group) {
+      openTargetInGroup({ kind: 'doc', key: docKey }, { groupId: group.id, flash: true });
+      const next = focusPaneGroup(group.id, { flash: true });
+      void nav(paneTargetPath(focusedPaneOf(next).target));
+      return;
+    }
+    const res = openTargetInGroup({ kind: 'doc', key: docKey });
+    void nav(paneTargetPath(focusedPaneOf(res.state).target));
+  };
+
+  const handleReclaimSplitPanel = (panel: PanelKeyRef): void => {
+    if (!topicKeyForScope) return;
+    const docKey: string = panelDocKey(topicKeyForScope, panel.pluginId, panel.panelId);
+    const id: string = tabId({ type: 'doc', key: docKey });
+    const group = findGroupOfTab(split, id);
+    const next = closePaneTab(id, group?.id);
+    setActivePanelForTopic(topicKeyForScope, panel);
+    void nav(paneTargetPath(focusedPaneOf(next).target), { replace: true });
   };
 
   const widthPx: number = layout.widthPx;
@@ -427,7 +474,7 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
                 label="关闭右侧栏"
                 size="sm"
                 data-testid="note-rail-close"
-                onClick={() => setGlobalNoteRailOpen(false)}
+                onClick={handleCloseRail}
               >
                 <X strokeWidth={1.6} />
               </IconButton>
@@ -455,7 +502,7 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
               label="关闭右侧栏"
               size="sm"
               data-testid="note-rail-close"
-              onClick={() => setGlobalNoteRailOpen(false)}
+              onClick={handleCloseRail}
             >
               <X strokeWidth={1.6} />
             </IconButton>
@@ -466,6 +513,7 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
       {keepPanelMounted ? (
         <div className="gnr-panel-slot" hidden={activeTab !== 'panel'} data-testid="global-panel-slot">
           <SandboxPanelHost
+            key={topicKeyForScope}
             topicKey={topicKeyForScope}
             topic={topicObj}
             layout="rail"
@@ -476,6 +524,9 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
             turnFilter={turnFilter}
             visible={activeTab === 'panel'}
             onSelectPanel={handleSelectPanel}
+            onClearTurnFilter={handleClearTurnFilter}
+            onFocusSplitPanel={handleFocusSplitPanel}
+            onReclaimSplitPanel={handleReclaimSplitPanel}
           />
         </div>
       ) : null}
@@ -499,7 +550,7 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
           topicReadOnly={topicReadOnly}
           noteReadOnly={noteReadOnly}
           containerWidth={widthPx}
-          onClose={() => setGlobalNoteRailOpen(false)}
+          onClose={handleCloseRail}
           onNavigateTopic={(tk: string) => void nav(`/topics/${encodeURIComponent(tk)}`)}
           headerControls={(
             <>

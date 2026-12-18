@@ -61,16 +61,29 @@ export function parsePanelDeepLink(search: string): PanelDeepLink | null {
   return parsed;
 }
 
-/** 在不破坏其余查询参数（如 seq、turn）的前提下写入或移除 `panel` 深链参数 */
-export function withPanelSearch(search: string, panel: PanelKeyRef | null): string {
+/** 在不破坏其余查询参数的前提下写入或移除 `panel` 深链参数（换面板时可按需清掉旧的 `turn` 过滤） */
+export function withPanelSearch(
+  search: string,
+  panel: PanelKeyRef | null,
+  opts: { clearTurn?: boolean } = {},
+): string {
   const qs = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
   if (panel && PLUGIN_ID_RE.test(panel.pluginId) && PANEL_ID_RE.test(panel.panelId)) {
     qs.set('panel', formatPanelKey(panel.pluginId, panel.panelId));
   } else {
     qs.delete('panel');
   }
+  if (opts.clearTurn) qs.delete('turn');
   const out: string = qs.toString();
   // 还原 panel 参数里的明文冒号，与后端 web_links.panel_url 口径一致
+  return out ? `?${out.replace(/(^|&)panel=([^&]*)/u, (_m, p1: string, p2: string) => `${p1}panel=${p2.replace(/%3A/giu, ':')}`)}` : '';
+}
+
+/** 清除查询串里的 `turn` 过滤参数并保留 `?panel=` 明文冒号与其他参数 */
+export function withoutTurnSearch(search: string): string {
+  const qs = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
+  qs.delete('turn');
+  const out: string = qs.toString();
   return out ? `?${out.replace(/(^|&)panel=([^&]*)/u, (_m, p1: string, p2: string) => `${p1}panel=${p2.replace(/%3A/giu, ':')}`)}` : '';
 }
 

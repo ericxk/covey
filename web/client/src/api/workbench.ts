@@ -570,7 +570,7 @@ export async function fetchPanelSnapshot(
   pluginId: string,
   panelId: string,
   opts: { turn?: string; limit?: number; signal?: AbortSignal } = {},
-): Promise<{ kind: 'ok'; snapshot: PanelSnapshotResponse } | { kind: 'gone' }> {
+): Promise<{ kind: 'ok'; snapshot: PanelSnapshotResponse } | { kind: 'gone' } | { kind: 'unauthorized' }> {
   const params: Record<string, string | number> = {};
   if (opts.turn) params.turn = opts.turn;
   if (opts.limit && opts.limit > 0) params.limit = opts.limit;
@@ -583,11 +583,14 @@ export async function fetchPanelSnapshot(
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
     noteDegraded(res.headers);
+    if (res.status === 401) return { kind: 'unauthorized' };
     if (res.status === 404) return { kind: 'gone' };
     throwIfHttpError(res);
     return { kind: 'ok', snapshot: res.data as PanelSnapshotResponse };
   } catch (err: unknown) {
-    if (statusOfError(err) === 404) return { kind: 'gone' };
+    const status = statusOfError(err);
+    if (status === 401) return { kind: 'unauthorized' };
+    if (status === 404) return { kind: 'gone' };
     throw err;
   }
 }
@@ -597,7 +600,7 @@ export async function fetchPanelEvents(
   pluginId: string,
   panelId: string,
   opts: { afterSeq: number; turn?: string; wait?: number; limit?: number; signal?: AbortSignal },
-): Promise<{ kind: 'ok'; poll: PanelEventsPollResponse } | { kind: 'gone' }> {
+): Promise<{ kind: 'ok'; poll: PanelEventsPollResponse } | { kind: 'gone' } | { kind: 'unauthorized' }> {
   const params: Record<string, string | number> = { after_seq: Math.max(0, Math.floor(opts.afterSeq)) };
   if (opts.turn) params.turn = opts.turn;
   if (opts.wait !== undefined && opts.wait >= 0) params.wait = opts.wait;
@@ -611,11 +614,14 @@ export async function fetchPanelEvents(
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
     noteDegraded(res.headers);
+    if (res.status === 401) return { kind: 'unauthorized' };
     if (res.status === 404) return { kind: 'gone' };
     throwIfHttpError(res);
     return { kind: 'ok', poll: res.data as PanelEventsPollResponse };
   } catch (err: unknown) {
-    if (statusOfError(err) === 404) return { kind: 'gone' };
+    const status = statusOfError(err);
+    if (status === 401) return { kind: 'unauthorized' };
+    if (status === 404) return { kind: 'gone' };
     throw err;
   }
 }

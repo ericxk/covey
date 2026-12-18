@@ -24,6 +24,7 @@ export interface PanelSheetProps {
   deepLinkPanel?: PanelKeyRef | null;
   turnFilter?: string;
   onSelectPanel?: (panel: PanelKeyRef) => void;
+  onClearTurnFilter?: () => void;
 }
 
 export const PanelSheet: React.FC<PanelSheetProps> = ({
@@ -37,6 +38,7 @@ export const PanelSheet: React.FC<PanelSheetProps> = ({
   deepLinkPanel = null,
   turnFilter = '',
   onSelectPanel,
+  onClearTurnFilter,
 }) => {
   const [expanded, setExpanded] = useState<boolean>(false);
   const [hasProposal, setHasProposal] = useState<boolean>(false);
@@ -88,6 +90,7 @@ export const PanelSheet: React.FC<PanelSheetProps> = ({
       </div>
       {open ? (
         <SandboxPanelHost
+          key={topicKey}
           topicKey={topicKey}
           topic={topic}
           layout="sheet"
@@ -97,7 +100,9 @@ export const PanelSheet: React.FC<PanelSheetProps> = ({
           deepLinkPanel={deepLinkPanel}
           turnFilter={turnFilter}
           visible={open}
+          paused={!open}
           onSelectPanel={onSelectPanel}
+          onClearTurnFilter={onClearTurnFilter}
           onProposalChange={setHasProposal}
           onDraftInserted={onClose}
         />

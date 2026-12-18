@@ -1602,6 +1602,7 @@ const ConversationInner: React.FC<ConversationProps & {
         ...(shown.length ? { files: shown } : {}),
         ...(plan.reuseImages.length ? { reuseImages: plan.reuseImages } : {}),
         ...(plan.replyExternal ? { replyExternal: true } : {}),
+        ...(plan.panelOrigin ? { panelOrigin: plan.panelOrigin } : {}),
       },
       plan.targetTopicKey,
       plan.room,

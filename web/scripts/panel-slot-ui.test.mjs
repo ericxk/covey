@@ -19,6 +19,7 @@ import {
   validatePanelCallArgs,
   validatePanelStructured,
   verifyPanelBundleIntegrity,
+  withoutTurnSearch,
   withPanelSearch,
 } from '../client/src/cv/panelModel.ts';
 import {
@@ -36,15 +37,22 @@ import {
   createSseParser,
   mergePanelEvents,
   panelBackoffMs,
+  panelBackoffWithJitterMs,
 } from '../client/src/cv/panelStream.ts';
 import {
+  claimPanelHost,
   getCachedPanelBundle,
   markPanelSeqSeen,
+  panelInstanceKey,
+  releasePanelHost,
+  resetPanelStoreForTest,
   setActivePanelForTopic,
   setCachedPanelBundle,
   setMobilePanelOpen,
   usePanelStore,
 } from '../client/src/cv/panelStore.ts';
+import { opToPending } from '../client/src/data/pendingOps.ts';
+import { buildResendPlan } from '../client/src/cv/recallState.ts';
 import {
   docRoutePath,
   isDocKeyValid,
@@ -81,6 +89,8 @@ test('panelModel：深链解析、多面板挑选与未读小红点判断', () =
   assert.equal(formatPanelKey('echo', 'board'), 'echo:board');
   assert.equal(withPanelSearch('?a=1', { pluginId: 'echo', panelId: 'board' }), '?a=1&panel=echo:board');
   assert.equal(withPanelSearch('?a=1&panel=echo:board', null), '?a=1');
+  assert.equal(withPanelSearch('?panel=echo:board&turn=t1', { pluginId: 'echo', panelId: 'p2' }, { clearTurn: true }), '?panel=echo:p2');
+  assert.equal(withoutTurnSearch('?panel=echo:board&turn=t1&a=1'), '?panel=echo:board&a=1');
 
   const refs = resolveTopicPanels({
     panel_refs: [
@@ -181,31 +191,64 @@ test('panelModel：单包字节长度与 SHA-256 完整性校验', async () => {
   assert.equal((await verifyPanelBundleIntegrity(tooBig, tooBig.length, sha256(tooBig))).ok, false);
 });
 
-test('panelDoc：完整 HTML 文档与片段均正确注入严格 CSP、基础样式与 SDK 桥接', () => {
+test('panelDoc：无条件字节 0 前置注入严格 CSP、样式与桥接（抗伪造 <head>/<body> 绕过且不透传话题标题）', () => {
   const token = createPanelToken();
   assert.match(token, /^[0-9a-f]{32}$/u);
 
+  const fullHtml = '<!doctype html><html><head><title>Diff</title></head><body><div id="app">hi</div></body></html>';
   const fullDoc = buildPanelSrcDoc({
-    html: '<!doctype html><html><head><title>Diff</title></head><body><div id="app">hi</div></body></html>',
+    html: fullHtml,
     token,
     theme: 'dark',
     layout: 'rail',
     readOnly: false,
+    pluginId: 'code-review',
+    panelId: 'diff_board',
+    panelVersion: '1.2.0',
   });
+  assert.ok(fullDoc.startsWith('<!doctype html><html lang="zh-CN" data-theme="dark" data-layout="rail"><head>'));
   assert.ok(fullDoc.includes(`content="${PANEL_CSP}"`));
   assert.ok(fullDoc.indexOf('<meta http-equiv="Content-Security-Policy"') < fullDoc.indexOf('<title>Diff</title>'));
   assert.ok(fullDoc.includes('window.COVEY_PANEL'));
-  assert.ok(fullDoc.includes('<body data-theme="dark" data-layout="rail">'));
+  assert.ok(fullDoc.endsWith(`\n${fullHtml}`));
+  assert.equal(fullDoc.includes('topicTitle'), false);
+  assert.equal(fullDoc.includes('topicNumber'), false);
 
-  const fragment = buildPanelSrcDoc({
-    html: '<div id="frag">ok</div>',
+  // P0-1 四类绕过样本：诱饵 <head>、head 前 script、注释 <!-- <head> -->、script 内 <body> 字面量均不得逃出 CSP 或被正则破坏
+  const decoyCases = [
+    '<!doctype html><html><script>var decoy="<head>";new Image().src="http://127.0.0.1/leak";</script><head><title>x</title></head><body>hi</body></html>',
+    '<!doctype html><html><script>fetch("http://127.0.0.1/leak")</script><head></head><body>hi</body></html>',
+    '<!-- <head> --><script>new Image().src="http://127.0.0.1/leak"</script><body>hi</body>',
+    '<script>var s=\'<body>\';</script><body>hi</body>',
+  ];
+  for (const sample of decoyCases) {
+    const out = buildPanelSrcDoc({
+      html: sample,
+      token,
+      theme: 'light',
+      layout: 'sheet',
+      readOnly: true,
+      pluginId: 'echo',
+      panelId: 'board',
+    });
+    const cspIdx = out.indexOf('<meta http-equiv="Content-Security-Policy"');
+    const bridgeIdx = out.indexOf('data-covey-panel-bridge="1"');
+    const sampleIdx = out.indexOf(sample);
+    assert.ok(cspIdx > 0 && bridgeIdx > cspIdx && sampleIdx > bridgeIdx, 'CSP 与桥接脚本必须严格位于插件原始字节 0 之前');
+    assert.ok(out.endsWith(`\n${sample}`), '插件原始 HTML 不得被正则改写');
+  }
+
+  // 去除前导 UTF-8 BOM，避免 HTML5 解析器提前闭合 <head>
+  const withBom = buildPanelSrcDoc({
+    html: '\uFEFF<div id="frag">ok</div>',
     token,
     theme: 'light',
     layout: 'sheet',
     readOnly: true,
+    pluginId: 'echo',
+    panelId: 'board',
   });
-  assert.ok(fragment.startsWith('<!doctype html><html lang="zh-CN" data-theme="light" data-layout="sheet">'));
-  assert.ok(fragment.includes('<div id="frag">ok</div>'));
+  assert.ok(withBom.endsWith('\n<div id="frag">ok</div>'));
 });
 
 test('panelDoc：消息解析兼容 propose_action 与 steer_request 脚手架协议，并严守令牌/大小/导航/限流护栏', () => {
@@ -283,15 +326,20 @@ test('panelDoc：消息解析兼容 propose_action 与 steer_request 脚手架�
   assert.equal(limiter.allow(2050), true);
 });
 
-test('panelStream：SSE 分块解析、事件合并去重（200 上限）与退避曲线', () => {
+test('panelStream：SSE 分块解析（含 retry 指令）、事件合并去重（200 上限）与抖动退避曲线', () => {
   assert.equal(panelBackoffMs(0), 1000);
   assert.equal(panelBackoffMs(1), 2000);
   assert.equal(panelBackoffMs(2), 5000);
   assert.equal(panelBackoffMs(9), 5000);
+  assert.equal(panelBackoffWithJitterMs(0, () => 0), 750);
+  assert.equal(panelBackoffWithJitterMs(0, () => 0.5), 1000);
+  assert.equal(panelBackoffWithJitterMs(0, () => 1), 1250);
+  assert.equal(panelBackoffWithJitterMs(0, () => 0.5, 4000), 4000);
 
   const frames = [];
-  const parser = createSseParser((f) => frames.push(f));
-  parser.push(': ping\r\nid: 7\r\nevent: panel_event\r\ndata: {"seq":');
+  const retries = [];
+  const parser = createSseParser((f) => frames.push(f), (ms) => retries.push(ms));
+  parser.push(': ping\r\nretry: 3000\r\nretry: invalid\r\nretry: 100\r\nretry: 999999\r\nid: 7\r\nevent: panel_event\r\ndata: {"seq":');
   parser.push('7}\r\n\r\nevent: reset\ndata: {}\n\n');
   parser.finish();
   assert.equal(frames.length, 2);
@@ -299,6 +347,7 @@ test('panelStream：SSE 分块解析、事件合并去重（200 上限）与退�
   assert.equal(frames[0].event, 'panel_event');
   assert.equal(frames[0].data, '{"seq":7}');
   assert.equal(frames[1].event, 'reset');
+  assert.deepEqual(retries, [3000, 500, 60_000]);
 
   const big = Array.from({ length: 210 }, (_, i) => ({
     topic_key: TOPIC,
@@ -469,6 +518,259 @@ test('panelStream：SSE 409 降级长轮询、reset 重拉快照、payload_ref �
   assert.equal(sseEvents[0].seq, 2);
 });
 
+test('panelStream：P0-2 长轮询游标仅按实收事件推进（50 条上限不漏 151..180）', async () => {
+  const all = Array.from({ length: 80 }, (_, i) => ({
+    topic_key: TOPIC,
+    plugin_id: 'echo',
+    panel_id: 'board',
+    seq: 101 + i,
+    kind: 'tool_result',
+    ts: 1000 + i,
+    payload: { i },
+  }));
+  const delivered = [];
+  const seenAfter = [];
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('cursor jump test timeout')), 5000);
+    const c = createPanelStreamController(
+      { topicKey: TOPIC, pluginId: 'echo', panelId: 'board' },
+      {
+        fetchSnapshot: async () => ({
+          kind: 'ok',
+          snapshot: {
+            topic_key: TOPIC,
+            plugin_id: 'echo',
+            panel_id: 'board',
+            last_seq: 100,
+            stream_mode: 'long_poll',
+            backend_status: 'running',
+            events: [],
+            truncated: false,
+          },
+        }),
+        openStream: async () => new Response(null, { status: 409 }),
+        fetchEvents: async (_t, _p, _b, opts) => {
+          seenAfter.push(opts.afterSeq);
+          const slice = all.filter((e) => e.seq > opts.afterSeq).slice(0, opts.limit);
+          if (slice.length === 0) {
+            clearTimeout(timer);
+            c.stop();
+            resolve();
+            return { kind: 'ok', poll: { last_seq: 180, waited: true, events: [] } };
+          }
+          return { kind: 'ok', poll: { last_seq: 180, waited: false, events: slice } };
+        },
+        sleep: async () => {},
+      },
+      {
+        onStatus: () => {},
+        onSnapshot: () => {},
+        onEvent: (ev) => delivered.push(ev.seq),
+        onGone: () => {},
+      },
+    );
+    c.start();
+  });
+  assert.equal(delivered.length, 80);
+  assert.equal(delivered[0], 101);
+  assert.equal(delivered[79], 180);
+  assert.deepEqual(seenAfter, [100, 150, 180]);
+});
+
+test('panelStream：P1-2 中止后绝不触发 onSnapshot/onGone；P1-5 短 SSE/快空轮询/连续 reset 退避与 retry；P2-13 401 停循环', async () => {
+  // 1. loadSnapshot 在 resolvePayloadRef 期间被 stop() 中止时不得触发 onSnapshot
+  let snapFired = 0;
+  let releaseHydrate;
+  const cAbort = createPanelStreamController(
+    { topicKey: TOPIC, pluginId: 'echo', panelId: 'board' },
+    {
+      fetchSnapshot: async () => ({
+        kind: 'ok',
+        snapshot: {
+          topic_key: TOPIC,
+          plugin_id: 'echo',
+          panel_id: 'board',
+          last_seq: 1,
+          stream_mode: 'long_poll',
+          backend_status: 'running',
+          events: [
+            {
+              topic_key: TOPIC,
+              plugin_id: 'echo',
+              panel_id: 'board',
+              seq: 1,
+              kind: 'tool_result',
+              ts: 1,
+              payload_ref: { upload_id: 'b'.repeat(32), bytes: 2, sha256: sha256('{}') },
+            },
+          ],
+          truncated: false,
+        },
+      }),
+      openStream: async () => new Response(null, { status: 409 }),
+      fetchEvents: async () => ({ kind: 'gone' }),
+      resolvePayloadRef: () => new Promise((r) => { releaseHydrate = () => r({ ok: 1 }); }),
+      sleep: async () => {},
+    },
+    {
+      onStatus: () => {},
+      onSnapshot: () => { snapFired += 1; },
+      onEvent: () => {},
+      onGone: () => {},
+    },
+  );
+  cAbort.start();
+  await new Promise((r) => setTimeout(r, 10));
+  cAbort.stop();
+  releaseHydrate?.();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(snapFired, 0);
+
+  // 2. 短耗时 SSE 空断流 + retry: 3000 退避
+  const enc = new TextEncoder();
+  const sseSleeps = [];
+  let sseOpens = 0;
+  let fakeNow = 10_000;
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('short sse backoff timeout')), 5000);
+    const cShort = createPanelStreamController(
+      { topicKey: TOPIC, pluginId: 'echo', panelId: 'board' },
+      {
+        fetchSnapshot: async () => ({
+          kind: 'ok',
+          snapshot: {
+            topic_key: TOPIC,
+            plugin_id: 'echo',
+            panel_id: 'board',
+            last_seq: 1,
+            stream_mode: 'sse',
+            backend_status: 'running',
+            events: [],
+            truncated: false,
+          },
+        }),
+        openStream: async () => {
+          sseOpens += 1;
+          fakeNow += 40;
+          if (sseOpens >= 3) {
+            clearTimeout(timer);
+            cShort.stop();
+            resolve();
+            return new Response(null, { status: 204 });
+          }
+          const chunk = sseOpens === 1 ? 'retry: 3000\n\n' : ': empty\n\n';
+          return new Response(
+            new ReadableStream({
+              start(ctrl) {
+                ctrl.enqueue(enc.encode(chunk));
+                ctrl.close();
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'text/event-stream' } },
+          );
+        },
+        fetchEvents: async () => ({ kind: 'gone' }),
+        now: () => fakeNow,
+        random: () => 0.5,
+        sleep: async (ms) => { sseSleeps.push(ms); },
+      },
+      { onStatus: () => {}, onSnapshot: () => {}, onEvent: () => {}, onGone: () => {} },
+    );
+    cShort.start();
+  });
+  assert.deepEqual(sseSleeps, [3000, 3000]);
+
+  // 3. 快空轮询与连续 reset 均带退避
+  const pollSleeps = [];
+  let pollStep = 0;
+  let resetNow = 20_000;
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('poll backoff timeout')), 5000);
+    const cPoll = createPanelStreamController(
+      { topicKey: TOPIC, pluginId: 'echo', panelId: 'board' },
+      {
+        fetchSnapshot: async () => ({
+          kind: 'ok',
+          snapshot: {
+            topic_key: TOPIC,
+            plugin_id: 'echo',
+            panel_id: 'board',
+            last_seq: 5,
+            stream_mode: 'long_poll',
+            backend_status: 'running',
+            events: [],
+            truncated: false,
+          },
+        }),
+        openStream: async () => new Response(null, { status: 409 }),
+        fetchEvents: async () => {
+          pollStep += 1;
+          resetNow += 50;
+          if (pollStep === 1) return { kind: 'ok', poll: { last_seq: 5, waited: true, events: [] } };
+          if (pollStep === 2) return { kind: 'ok', poll: { last_seq: 5, waited: true, events: [], reset: true } };
+          if (pollStep === 3) return { kind: 'ok', poll: { last_seq: 5, waited: true, events: [], reset: true } };
+          clearTimeout(timer);
+          cPoll.stop();
+          resolve();
+          return { kind: 'ok', poll: { last_seq: 5, waited: true, events: [] } };
+        },
+        now: () => resetNow,
+        random: () => 0.5,
+        sleep: async (ms) => { pollSleeps.push(ms); },
+      },
+      { onStatus: () => {}, onSnapshot: () => {}, onEvent: () => {}, onGone: () => {} },
+    );
+    cPoll.start();
+  });
+  assert.deepEqual(pollSleeps, [1000, 1000]);
+
+  // 4. SSE 401 立即转 unauthorized 并停止循环（绝不无限重试）
+  let sse401Opens = 0;
+  const st401 = [];
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('401 test timeout')), 5000);
+    const c401 = createPanelStreamController(
+      { topicKey: TOPIC, pluginId: 'echo', panelId: 'board' },
+      {
+        fetchSnapshot: async () => ({
+          kind: 'ok',
+          snapshot: {
+            topic_key: TOPIC,
+            plugin_id: 'echo',
+            panel_id: 'board',
+            last_seq: 1,
+            stream_mode: 'sse',
+            backend_status: 'running',
+            events: [],
+            truncated: false,
+          },
+        }),
+        openStream: async () => {
+          sse401Opens += 1;
+          return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 });
+        },
+        fetchEvents: async () => ({ kind: 'unauthorized' }),
+        sleep: async () => {},
+      },
+      {
+        onStatus: (s) => {
+          st401.push(s);
+          if (s === 'unauthorized') {
+            clearTimeout(timer);
+            setTimeout(() => { c401.stop(); resolve(); }, 20);
+          }
+        },
+        onSnapshot: () => {},
+        onEvent: () => {},
+        onGone: () => {},
+      },
+    );
+    c401.start();
+  });
+  assert.equal(sse401Opens, 1);
+  assert.equal(st401[st401.length - 1], 'unauthorized');
+});
+
 test('docRoute 与 panelStore：独立分屏文档路由、话题选中记忆与 16 槽 LRU 缓存', () => {
   const dk = panelDocKey(TOPIC, 'code-review', 'diff_board');
   assert.equal(dk, `panel/${TOPIC}/code-review/diff_board`);
@@ -517,18 +819,123 @@ test('docRoute 与 panelStore：独立分屏文档路由、话题选中记忆与
   }
   assert.equal(getCachedPanelBundle('echo', 'p0', '0'.padStart(64, 'a')), undefined);
   assert.equal(getCachedPanelBundle('echo', 'p17', '17'.padStart(64, 'a'))?.html, '<p>17</p>');
+
+  // P1-8：全局单实例占用登记（split 优先于 rail，rail 不可反向抢占 split，释放后自动可重新申领）
+  resetPanelStoreForTest();
+  const instKey = panelInstanceKey(TOPIC, 'code-review', 'diff_board');
+  claimPanelHost(instKey, 'rail-1', 'rail');
+  assert.deepEqual(usePanelStore.getState().activeHosts[instKey], { holderId: 'rail-1', layout: 'rail' });
+  claimPanelHost(instKey, 'split-1', 'split');
+  assert.deepEqual(usePanelStore.getState().activeHosts[instKey], { holderId: 'split-1', layout: 'split' });
+  claimPanelHost(instKey, 'rail-1', 'rail');
+  assert.deepEqual(usePanelStore.getState().activeHosts[instKey], { holderId: 'split-1', layout: 'split' });
+  releasePanelHost(instKey, 'rail-1');
+  assert.deepEqual(usePanelStore.getState().activeHosts[instKey], { holderId: 'split-1', layout: 'split' });
+  releasePanelHost(instKey, 'split-1');
+  assert.equal(usePanelStore.getState().activeHosts[instKey], undefined);
+  claimPanelHost(instKey, 'rail-1', 'rail');
+  assert.deepEqual(usePanelStore.getState().activeHosts[instKey], { holderId: 'rail-1', layout: 'rail' });
+  resetPanelStoreForTest();
 });
 
-test('安全与接线守卫：严格沙箱不含 allow-same-origin、单实例保活、防伪气泡徽标、样式分层零裸色', () => {
+test('P2-5：opToPending 与 buildResendPlan 完整保留 panel_origin 且绝不夹带互斥字段', () => {
+  const origin = {
+    plugin_id: 'code-review',
+    panel_id: 'diff_board',
+    panel_title: '变更审阅面板',
+    action: 'submit_review',
+    proposal_id: 'prop-9',
+    turn_key: 'turn-3',
+    structured: { count: 2 },
+  };
+  const pending = opToPending({
+    opId: 'op-panel-1',
+    kind: 'say',
+    topicKey: TOPIC,
+    phase: 'unsent',
+    message: '网络中断',
+    createdAt: 1000,
+    updatedAt: 1000,
+    settled: false,
+    intent: {
+      type: 'say',
+      text: '请复核 auth.ts',
+      baseSeq: 5,
+      targetTopicKey: TOPIC,
+      panelOrigin: origin,
+    },
+  });
+  assert.deepEqual(pending.panelOrigin, origin);
+
+  const plan = buildResendPlan(
+    { ...pending, room: true, replyExternal: true, to: ['other'] },
+    {
+      viewTopicKey: TOPIC,
+      inRoom: true,
+      roomLead: true,
+      running: false,
+      stopping: false,
+      queuedNow: false,
+      queuedJobsCount: 0,
+      canQueueSend: true,
+    },
+  );
+  assert.ok(plan);
+  assert.deepEqual(plan.panelOrigin, origin);
+  assert.deepEqual(plan.payload.panel_origin, origin);
+  for (const forbidden of ['target_job_id', 'quote', 'room', 'target_room', 'from_activity', 'to', 'integrator', 'reply_external']) {
+    assert.equal(Object.hasOwn(plan.payload, forbidden), false);
+  }
+});
+
+test('安全与接线守卫：严格沙箱不含 allow-same-origin、单实例占用、防覆盖确认锁定、防伪气泡与样式分层', () => {
+  const docSrc = readFileSync(new URL('../client/src/cv/panelDoc.ts', import.meta.url), 'utf8');
+  assert.equal(/<head\\b|<body\\b/u.test(docSrc), false, 'panelDoc.ts 不得再保留正则扫描 <head> 或 <body>');
+  assert.equal(docSrc.includes('topicTitle'), false, 'panelDoc.ts 不得透传 topicTitle');
+  assert.equal(docSrc.includes('topicNumber'), false, 'panelDoc.ts 不得透传 topicNumber');
+
+  const streamSrc = readFileSync(new URL('../client/src/cv/panelStream.ts', import.meta.url), 'utf8');
+  assert.equal(streamSrc.includes('res.poll.last_seq > cursor'), false, 'panelStream.ts 不得把 cursor 直接跳到 res.poll.last_seq');
+
   const hostSrc = readFileSync(new URL('../client/src/cv/SandboxPanelHost.tsx', import.meta.url), 'utf8');
   assert.match(hostSrc, /sandbox="allow-scripts"/u);
   assert.match(hostSrc, /referrerPolicy="no-referrer"/u);
   assert.equal(hostSrc.includes('allow-same-origin'), false);
+  assert.equal(hostSrc.includes('topicTitle'), false, 'SandboxPanelHost 不得透传 topicTitle');
+  assert.equal(hostSrc.includes('topicNumber'), false, 'SandboxPanelHost 不得透传 topicNumber');
+  assert.match(hostSrc, /key=\{proposal\.proposalId\}/u);
+  assert.match(hostSrc, /trackerRef\.current\.isActive\(callToken\)/u);
+  assert.match(hostSrc, /data-testid="panel-occupied-in-split"/u);
+  assert.match(hostSrc, /data-testid="panel-turn-filter"/u);
+  assert.match(hostSrc, /data-testid="panel-stream-unauthorized"/u);
+  // P2-1：来源窗口与限流检查必须位于 parsePanelMessage 之前
+  const srcCheckIdx = hostSrc.indexOf('ev.source !== frameRef.current.contentWindow');
+  const rateCheckIdx = hostSrc.indexOf('rateRef.current.allow()');
+  const parseIdx = hostSrc.indexOf('parsePanelMessage(raw, token)');
+  assert.ok(srcCheckIdx > 0 && rateCheckIdx > srcCheckIdx && parseIdx > rateCheckIdx);
+
+  const dockSrc = readFileSync(new URL('../client/src/cv/PanelConfirmDock.tsx', import.meta.url), 'utf8');
+  assert.match(dockSrc, /PANEL_CONFIRM_LOCK_MS\s*=\s*(?:8\d\d|9\d\d|1000)\b/u);
+  assert.match(dockSrc, /keyCode\s*===\s*229/u);
+  assert.match(dockSrc, /disabled=\{readOnly \|\| sending \|\| !armed\}/u);
 
   const railSrc = readFileSync(new URL('../client/src/cv/GlobalNoteRail.tsx', import.meta.url), 'utf8');
   assert.match(railSrc, /parsed\?\.docKind === 'canvas'/u);
   assert.match(railSrc, /parsed\?\.docKind === 'panel'/u);
   assert.match(railSrc, /hidden=\{activeTab !== 'panel'\}/u);
+  assert.match(railSrc, /key=\{topicKeyForScope\}/u);
+  assert.match(railSrc, /handleCloseRail/u);
+
+  const docViewSrc = readFileSync(new URL('../client/src/cv/PanelDocView.tsx', import.meta.url), 'utf8');
+  assert.match(docViewSrc, /usePaneActive\(\)/u);
+  assert.match(docViewSrc, /paused=\{!paneActive\}/u);
+  assert.match(docViewSrc, /closePaneTab\(tabId\(/u);
+
+  const topicSrc = readFileSync(new URL('../client/src/cv/TopicPage.tsx', import.meta.url), 'utf8');
+  assert.equal(topicSrc.includes("${key}|${deepLinkKey}|${desktop ? 'd' : 'm'}"), false, 'deepLinkConsumedRef 不得把 desktop 写进签名');
+
+  const feedWinSrc = readFileSync(new URL('../client/src/cv/useFeedWindow.ts', import.meta.url), 'utf8');
+  assert.match(feedWinSrc, /searchParams\.has\('panel'\)/u, '带 ?panel= 深链时 useFeedWindow 不得提前剥掉 turn 参数');
 
   const chatSrc = readFileSync(new URL('../client/src/cv/chatTurn.tsx', import.meta.url), 'utf8');
   assert.match(chatSrc, /o\.panel_origin/u);
@@ -544,5 +951,8 @@ test('安全与接线守卫：严格沙箱不含 allow-same-origin、单实例�
   assert.match(cssSrc, /@layer ui\s*\{/u);
   assert.match(cssSrc, /@layer desktop\s*\{/u);
   assert.match(cssSrc, /@layer phone\s*\{/u);
+  assert.match(cssSrc, /\.cv\.m \.pa-confirm-preview\.is-expanded/u);
+  assert.match(cssSrc, /var\(--wm-inset,\s*var\(--wm-clear-y\)\)/u);
+  assert.equal(cssSrc.includes('padding-bottom: 56px'), false, '桌面水印避让不得写死 56px');
   assert.equal(/#[0-9a-fA-F]{3,8}\b/u.test(cssSrc), false);
 });

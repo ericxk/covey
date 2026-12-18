@@ -7,17 +7,54 @@ import { create } from 'zustand';
 import type { PanelBundleResponse } from '@shared/api.interface';
 import type { PanelKeyRef } from './panelModel';
 
+export interface PanelHostHolder {
+  holderId: string;
+  layout: 'rail' | 'split' | 'sheet';
+}
+
 export interface PanelStoreState {
   activePanelByTopic: Record<string, PanelKeyRef>;
   mobileOpenByTopic: Record<string, boolean>;
   seenSeqByPanel: Record<string, number>;
+  activeHosts: Record<string, PanelHostHolder>;
 }
 
 export const usePanelStore = create<PanelStoreState>(() => ({
   activePanelByTopic: {},
   mobileOpenByTopic: {},
   seenSeqByPanel: {},
+  activeHosts: {},
 }));
+
+export function panelInstanceKey(topicKey: string, pluginId: string, panelId: string): string {
+  return `${topicKey}:${pluginId}:${panelId}`;
+}
+
+/** 登记面板单实例宿主占用：分屏窗格（split）优先于右侧栏/抽屉，避免同一面板同时挂两个 iframe 与双流 */
+export function claimPanelHost(key: string, holderId: string, layout: 'rail' | 'split' | 'sheet'): void {
+  if (!key || !holderId) return;
+  const cur: PanelHostHolder | undefined = usePanelStore.getState().activeHosts[key];
+  if (cur?.holderId === holderId && cur.layout === layout) return;
+  if (cur && cur.holderId !== holderId && cur.layout === 'split' && layout !== 'split') return;
+  usePanelStore.setState((s: PanelStoreState) => ({
+    activeHosts: { ...s.activeHosts, [key]: { holderId, layout } },
+  }));
+}
+
+export function releasePanelHost(key: string, holderId: string): void {
+  if (!key || !holderId) return;
+  const cur: PanelHostHolder | undefined = usePanelStore.getState().activeHosts[key];
+  if (!cur || cur.holderId !== holderId) return;
+  usePanelStore.setState((s: PanelStoreState) => {
+    const next = { ...s.activeHosts };
+    delete next[key];
+    return { activeHosts: next };
+  });
+}
+
+export function usePanelHostHolder(key: string): PanelHostHolder | null {
+  return usePanelStore((s: PanelStoreState) => (key ? (s.activeHosts[key] ?? null) : null));
+}
 
 export function setActivePanelForTopic(topicKey: string, panel: PanelKeyRef): void {
   if (!topicKey) return;
@@ -111,5 +148,6 @@ export function resetPanelStoreForTest(): void {
     activePanelByTopic: {},
     mobileOpenByTopic: {},
     seenSeqByPanel: {},
+    activeHosts: {},
   });
 }

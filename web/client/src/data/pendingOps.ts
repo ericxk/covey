@@ -107,6 +107,7 @@ export interface Pending {
   files?: PendingFile[];
   reuseImages?: string[];
   replyExternal?: boolean;
+  panelOrigin?: SayPanelOrigin;
   awaitingConfirm?: boolean;
   /** phase 为 failed 时：true 是 Covey 收到后明确拒收（回执 failed），否则是请求没到网页服务 */
   rejected?: boolean;
@@ -1606,6 +1607,7 @@ export function opToPending(op: PendingOp): Pending {
     ...(intent?.files?.length ? { files: intent.files } : {}),
     ...(intent?.reuseImages?.length ? { reuseImages: intent.reuseImages } : {}),
     ...(intent?.replyExternal ? { replyExternal: true } : {}),
+    ...(intent?.panelOrigin ? { panelOrigin: { ...intent.panelOrigin } } : {}),
     ...(op.phase === 'awaiting_confirm' ? { awaitingConfirm: true } : {}),
   };
 }

@@ -17,7 +17,7 @@ import {
   type PanelSnapshotResponse,
 } from '@shared/api.interface';
 
-export type PanelStreamStatus = 'connecting' | 'live_sse' | 'live_poll' | 'reconnecting' | 'gone' | 'error';
+export type PanelStreamStatus = 'connecting' | 'live_sse' | 'live_poll' | 'reconnecting' | 'gone' | 'unauthorized' | 'error';
 
 export interface SseFrame {
   id: string;
@@ -25,8 +25,16 @@ export interface SseFrame {
   data: string;
 }
 
-/** 增量 SSE 帧解析器：兼容 LF/CRLF、多行 data:、id:、event: 与注释保活行 */
-export function createSseParser(onFrame: (frame: SseFrame) => void): {
+const SSE_RETRY_MIN_MS = 500;
+const SSE_RETRY_MAX_MS = 60_000;
+const SSE_SHORT_MS = 2000;
+const POLL_FAST_EMPTY_MS = 1000;
+
+/** 增量 SSE 帧解析器：兼容 LF/CRLF、多行 data:、id:、event:、retry: 指令与注释保活行 */
+export function createSseParser(
+  onFrame: (frame: SseFrame) => void,
+  onRetry?: (retryMs: number) => void,
+): {
   push: (chunk: string) => void;
   finish: () => void;
 } {
@@ -59,6 +67,12 @@ export function createSseParser(onFrame: (frame: SseFrame) => void): {
     if (field === 'event') curEvent = value || 'message';
     else if (field === 'data') curData.push(value);
     else if (field === 'id' && !value.includes('\0')) curId = value;
+    else if (field === 'retry' && /^\d+$/u.test(value)) {
+      const parsed: number = Number.parseInt(value, 10);
+      if (Number.isSafeInteger(parsed) && parsed >= 0) {
+        onRetry?.(Math.max(SSE_RETRY_MIN_MS, Math.min(parsed, SSE_RETRY_MAX_MS)));
+      }
+    }
   };
 
   return {
@@ -88,6 +102,17 @@ export function panelBackoffMs(attempt: number): number {
   return BACKOFF_STEPS_MS[idx];
 }
 
+/** 在基础退避步进上叠加 ±25% 随机抖动，防止断流或网关早退时同步重试风暴 */
+export function panelBackoffWithJitterMs(
+  attempt: number,
+  random: () => number = Math.random,
+  floorMs = 0,
+): number {
+  const base: number = Math.max(panelBackoffMs(attempt), floorMs);
+  const r: number = Math.max(0, Math.min(1, random()));
+  return Math.max(250, Math.round(base * (0.75 + r * 0.5)));
+}
+
 /** 按 seq 去重升序合并面板事件，最多保留近 cap 条 */
 export function mergePanelEvents(
   existing: readonly PanelEvent[],
@@ -103,11 +128,13 @@ export function mergePanelEvents(
 
 export type PanelSnapshotFetchResult =
   | { kind: 'ok'; snapshot: PanelSnapshotResponse }
-  | { kind: 'gone' };
+  | { kind: 'gone' }
+  | { kind: 'unauthorized' };
 
 export type PanelEventsFetchResult =
   | { kind: 'ok'; poll: PanelEventsPollResponse }
-  | { kind: 'gone' };
+  | { kind: 'gone' }
+  | { kind: 'unauthorized' };
 
 export interface PanelStreamDeps {
   fetchSnapshot: (
@@ -130,6 +157,8 @@ export interface PanelStreamDeps {
   ) => Promise<Response>;
   resolvePayloadRef?: (ref: PanelPayloadRef, signal: AbortSignal) => Promise<Record<string, unknown> | null>;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+  now?: () => number;
+  random?: () => number;
 }
 
 export interface PanelStreamCallbacks {
@@ -180,6 +209,8 @@ export function createPanelStreamController(
   cb: PanelStreamCallbacks,
 ): PanelStreamController {
   const sleepFn = deps.sleep ?? defaultSleep;
+  const nowFn = deps.now ?? Date.now;
+  const randomFn = deps.random ?? Math.random;
   let ac: AbortController | null = null;
   let running = false;
   let mode: 'sse' | 'long_poll' = 'long_poll';
@@ -198,7 +229,7 @@ export function createPanelStreamController(
     return ev;
   };
 
-  const loadSnapshot = async (signal: AbortSignal): Promise<'ok' | 'gone' | 'error'> => {
+  const loadSnapshot = async (signal: AbortSignal): Promise<'ok' | 'gone' | 'unauthorized' | 'error'> => {
     if (!hasSnapshot) cb.onStatus('connecting');
     const res = await deps.fetchSnapshot(target.topicKey, target.pluginId, target.panelId, {
       turn: target.turnKey,
@@ -206,6 +237,10 @@ export function createPanelStreamController(
       signal,
     });
     if (signal.aborted) return 'ok';
+    if (res.kind === 'unauthorized') {
+      cb.onStatus('unauthorized', '登录状态已过期，请刷新页面重新登录');
+      return 'unauthorized';
+    }
     if (res.kind === 'gone') {
       cb.onStatus('gone');
       cb.onGone();
@@ -215,7 +250,9 @@ export function createPanelStreamController(
     for (const ev of res.snapshot.events) {
       if (signal.aborted) return 'ok';
       hydrated.push(await hydrateEvent(ev, signal));
+      if (signal.aborted) return 'ok';
     }
+    if (signal.aborted) return 'ok';
     const snap: PanelSnapshotResponse = { ...res.snapshot, events: hydrated };
     cursor = snap.last_seq;
     // 只有首次拿到快照或服务端明确切模式时才采用 stream_mode；若 SSE 已降级到 long_poll，保留降级状态
@@ -229,18 +266,31 @@ export function createPanelStreamController(
     return 'ok';
   };
 
-  const runSseOnce = async (signal: AbortSignal): Promise<'continue' | 'fallback' | 'reset' | 'gone' | 'retry'> => {
+  const runSseOnce = async (
+    signal: AbortSignal,
+  ): Promise<{
+    outcome: 'continue' | 'fallback' | 'reset' | 'gone' | 'unauthorized' | 'retry';
+    delivered: number;
+    elapsedMs: number;
+    retryMs?: number;
+  }> => {
+    const startedAt: number = nowFn();
     const res = await deps.openStream(target.topicKey, target.pluginId, target.panelId, {
       afterSeq: cursor,
       turn: target.turnKey,
       lastEventId: cursor > 0 ? String(cursor) : undefined,
       signal,
     });
-    if (signal.aborted) return 'continue';
+    const elapsed = (): number => Math.max(0, nowFn() - startedAt);
+    if (signal.aborted) return { outcome: 'continue', delivered: 0, elapsedMs: elapsed() };
+    if (res.status === 401) {
+      cb.onStatus('unauthorized', '登录状态已过期，请刷新页面重新登录');
+      return { outcome: 'unauthorized', delivered: 0, elapsedMs: elapsed() };
+    }
     if (res.status === 404) {
       cb.onStatus('gone');
       cb.onGone();
-      return 'gone';
+      return { outcome: 'gone', delivered: 0, elapsedMs: elapsed() };
     }
     if (res.status === 409) {
       let body: Record<string, unknown> | null = null;
@@ -249,34 +299,41 @@ export function createPanelStreamController(
       } catch {
         body = null;
       }
-      if (!body || body.fallback === 'long_poll') return 'fallback';
-      return 'retry';
+      if (signal.aborted) return { outcome: 'continue', delivered: 0, elapsedMs: elapsed() };
+      if (!body || body.fallback === 'long_poll') return { outcome: 'fallback', delivered: 0, elapsedMs: elapsed() };
+      return { outcome: 'retry', delivered: 0, elapsedMs: elapsed() };
     }
-    if (!res.ok || !res.body) return 'retry';
+    if (!res.ok || !res.body) return { outcome: 'retry', delivered: 0, elapsedMs: elapsed() };
 
     cb.onStatus('live_sse');
-    const state: { outcome: 'continue' | 'fallback' | 'reset' | 'gone' } = { outcome: 'continue' };
+    const state: { outcome: 'continue' | 'fallback' | 'reset' | 'gone'; retryMs?: number } = { outcome: 'continue' };
     const queue: PanelEvent[] = [];
-    const parser = createSseParser((frame: SseFrame) => {
-      if (frame.event === 'gone') {
-        state.outcome = 'gone';
-        return;
-      }
-      if (frame.event === 'reset') {
-        state.outcome = 'reset';
-        return;
-      }
-      if (frame.event === 'fallback') {
-        state.outcome = 'fallback';
-        return;
-      }
-      if (frame.event === 'panel_event') {
-        const obj = parseJsonObject(frame.data);
-        if (obj && typeof obj.seq === 'number' && Number.isSafeInteger(obj.seq)) {
-          queue.push(obj as unknown as PanelEvent);
+    let delivered = 0;
+    const parser = createSseParser(
+      (frame: SseFrame) => {
+        if (frame.event === 'gone') {
+          state.outcome = 'gone';
+          return;
         }
-      }
-    });
+        if (frame.event === 'reset') {
+          state.outcome = 'reset';
+          return;
+        }
+        if (frame.event === 'fallback') {
+          state.outcome = 'fallback';
+          return;
+        }
+        if (frame.event === 'panel_event') {
+          const obj = parseJsonObject(frame.data);
+          if (obj && typeof obj.seq === 'number' && Number.isSafeInteger(obj.seq)) {
+            queue.push(obj as unknown as PanelEvent);
+          }
+        }
+      },
+      (retryMs: number) => {
+        state.retryMs = retryMs;
+      },
+    );
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -291,6 +348,7 @@ export function createPanelStreamController(
           const readyEv = await hydrateEvent(ev, signal);
           if (signal.aborted) break;
           cursor = Math.max(cursor, readyEv.seq);
+          delivered += 1;
           cb.onEvent(readyEv);
         }
         if (state.outcome !== 'continue') {
@@ -307,6 +365,7 @@ export function createPanelStreamController(
           const readyEv = await hydrateEvent(ev, signal);
           if (signal.aborted) break;
           cursor = Math.max(cursor, readyEv.seq);
+          delivered += 1;
           cb.onEvent(readyEv);
         }
       }
@@ -314,50 +373,72 @@ export function createPanelStreamController(
       reader.releaseLock();
     }
 
+    if (signal.aborted) return { outcome: 'continue', delivered, elapsedMs: elapsed(), retryMs: state.retryMs };
     if (state.outcome === 'gone') {
       cb.onStatus('gone');
       cb.onGone();
     }
-    return state.outcome;
+    return { outcome: state.outcome, delivered, elapsedMs: elapsed(), retryMs: state.retryMs };
   };
 
   const runLoop = async (signal: AbortSignal): Promise<void> => {
     let errAttempt = 0;
     let pollThrottleAttempt = 0;
+    let resetAttempt = 0;
+    let sseRetryFloorMs = 0;
     while (!signal.aborted && running) {
       try {
         if (forceSnapshot || !hasSnapshot) {
           const snapRes = await loadSnapshot(signal);
-          if (signal.aborted || snapRes === 'gone') return;
+          if (signal.aborted || snapRes === 'gone' || snapRes === 'unauthorized') return;
           errAttempt = 0;
         }
         if (mode === 'sse') {
           const step = await runSseOnce(signal);
-          if (signal.aborted || step === 'gone') return;
-          if (step === 'fallback') {
+          if (step.retryMs !== undefined) sseRetryFloorMs = step.retryMs;
+          if (signal.aborted || step.outcome === 'gone' || step.outcome === 'unauthorized') return;
+          if (step.outcome === 'fallback') {
             mode = 'long_poll';
             errAttempt = 0;
             pollThrottleAttempt = 0;
+            resetAttempt = 0;
             cb.onStatus('live_poll');
             continue;
           }
-          if (step === 'reset') {
+          if (step.outcome === 'reset') {
             forceSnapshot = true;
             errAttempt = 0;
+            if (resetAttempt > 0) {
+              cb.onStatus('reconnecting');
+              await sleepFn(panelBackoffWithJitterMs(resetAttempt - 1, randomFn, sseRetryFloorMs), signal);
+            }
+            resetAttempt += 1;
             continue;
           }
-          if (step === 'continue') {
+          if (step.outcome === 'continue') {
+            if (step.delivered > 0) resetAttempt = 0;
+            if (step.delivered === 0 && step.elapsedMs < SSE_SHORT_MS) {
+              cb.onStatus('reconnecting');
+              await sleepFn(panelBackoffWithJitterMs(errAttempt, randomFn, sseRetryFloorMs), signal);
+              errAttempt += 1;
+              continue;
+            }
+            if (sseRetryFloorMs > 0) {
+              cb.onStatus('reconnecting');
+              await sleepFn(panelBackoffWithJitterMs(0, randomFn, sseRetryFloorMs), signal);
+            }
             errAttempt = 0;
             continue;
           }
-          // step === 'retry'
+          // step.outcome === 'retry'
           cb.onStatus('reconnecting');
-          await sleepFn(panelBackoffMs(errAttempt), signal);
+          await sleepFn(panelBackoffWithJitterMs(errAttempt, randomFn, sseRetryFloorMs), signal);
           errAttempt += 1;
           continue;
         }
 
-        // long_poll 模式
+        // long_poll 模式：游标只随实际送达的事件推进，不直接跳到服务端 last_seq 以免丢事件
+        const pollStartedAt: number = nowFn();
         const res = await deps.fetchEvents(target.topicKey, target.pluginId, target.panelId, {
           afterSeq: cursor,
           turn: target.turnKey,
@@ -365,7 +446,12 @@ export function createPanelStreamController(
           limit: PANEL_POLL_EVENTS,
           signal,
         });
+        const pollElapsedMs: number = Math.max(0, nowFn() - pollStartedAt);
         if (signal.aborted) return;
+        if (res.kind === 'unauthorized') {
+          cb.onStatus('unauthorized', '登录状态已过期，请刷新页面重新登录');
+          return;
+        }
         if (res.kind === 'gone') {
           cb.onStatus('gone');
           cb.onGone();
@@ -375,24 +461,32 @@ export function createPanelStreamController(
         if (res.poll.reset) {
           forceSnapshot = true;
           pollThrottleAttempt = 0;
+          if (resetAttempt > 0) {
+            cb.onStatus('reconnecting');
+            await sleepFn(panelBackoffWithJitterMs(resetAttempt - 1, randomFn), signal);
+          }
+          resetAttempt += 1;
           continue;
         }
         cb.onStatus('live_poll');
+        let delivered = 0;
         for (const ev of res.poll.events) {
           if (signal.aborted) return;
           if (ev.seq <= cursor) continue;
           const readyEv = await hydrateEvent(ev, signal);
           if (signal.aborted) return;
           cursor = Math.max(cursor, readyEv.seq);
+          delivered += 1;
           cb.onEvent(readyEv);
         }
-        if (res.poll.last_seq > cursor) {
-          cursor = res.poll.last_seq;
-        }
-        if (res.poll.waited === false && res.poll.events.length === 0) {
-          await sleepFn(panelBackoffMs(pollThrottleAttempt), signal);
+        if (delivered > 0) {
+          resetAttempt = 0;
+          pollThrottleAttempt = 0;
+        } else if (res.poll.waited === false || pollElapsedMs < POLL_FAST_EMPTY_MS) {
+          await sleepFn(panelBackoffWithJitterMs(pollThrottleAttempt, randomFn), signal);
           pollThrottleAttempt += 1;
         } else {
+          resetAttempt = 0;
           pollThrottleAttempt = 0;
         }
       } catch (e) {
@@ -403,7 +497,7 @@ export function createPanelStreamController(
           return;
         }
         cb.onStatus('reconnecting', msg);
-        await sleepFn(panelBackoffMs(errAttempt), signal);
+        await sleepFn(panelBackoffWithJitterMs(errAttempt, randomFn, mode === 'sse' ? sseRetryFloorMs : 0), signal);
         errAttempt += 1;
       }
     }

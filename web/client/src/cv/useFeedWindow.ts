@@ -998,7 +998,9 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       doneFor.current = id;
       hasPendingJumpRef.current = false;
       setDoneSeqId(id);
-      const cleanUrl: string | null = stripOneShotSearchParams(location, ['seq', 'turn', 'job', 'job_key']);
+      const cleanUrl: string | null = searchParams.has('panel')
+        ? stripOneShotSearchParams(location, ['seq', 'job', 'job_key'])
+        : stripOneShotSearchParams(location, ['seq', 'turn', 'job', 'job_key']);
       if (cleanUrl) paneNavRef.current(cleanUrl, { replace: true });
       return;
     }
@@ -1018,7 +1020,9 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       hlTimer.current = null;
       setHl(null);
     }, 3000);
-    const cleanUrl: string | null = stripOneShotSearchParams(location, ['seq', 'turn', 'job', 'job_key']);
+    const cleanUrl: string | null = searchParams.has('panel')
+      ? stripOneShotSearchParams(location, ['seq', 'job', 'job_key'])
+      : stripOneShotSearchParams(location, ['seq', 'turn', 'job', 'job_key']);
     if (cleanUrl) paneNavRef.current(cleanUrl, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wantSeq, targetSeq, loaded, turns, roomTurns, location.key, jump, start, hold, seqId, locateFetchTick]);

@@ -163,8 +163,41 @@
     flex: none;
   }
 
+  .cv .pa-ro-bar.is-err {
+    background: var(--ui-err-tint);
+    border-bottom-color: color-mix(in srgb, var(--ui-err) 38%, transparent);
+    color: var(--ui-err-ink);
+  }
+
   .cv .pa-ro-bar a,
   .cv .pa-ro-bar button {
+    flex: none;
+  }
+
+  .cv .pa-turn-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: 6px 10px;
+    background: var(--ui-brand-tint);
+    border-bottom: 1px solid color-mix(in srgb, var(--ui-brand-ink) 26%, transparent);
+    color: var(--ui-brand-ink);
+    font-size: var(--fs-xs);
+    line-height: 1.5;
+    flex: none;
+    min-width: 0;
+  }
+
+  .cv .pa-turn-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: var(--fw-medium);
+  }
+
+  .cv .pa-turn-bar button {
     flex: none;
   }
 
@@ -620,12 +653,11 @@
     color: var(--ui-brand-ink);
   }
 
-  /* 桌面托管态右下角平台浮标避让：右侧栏与右下角分屏底部留足安全距离 */
-  .cv:not(.m).has-plat-badge .gnr-rail .pa-confirm-dock,
-  .cv:not(.m).has-plat-badge .gnr-rail .pa-state-box,
-  .cv:not(.m).has-plat-badge .sp-stage:not(.is-split) .pa-doc-page .pa-confirm-dock,
-  .cv:not(.m).has-plat-badge .sp-stage.is-split > .kp[data-corner="bottom-right"] .pa-doc-page .pa-confirm-dock {
-    padding-bottom: 56px;
+  /* 桌面托管态右下角平台浮标避让：通过动态 --wm-inset 抬起右侧栏与右下角分屏容器底部，沙箱舞台与原生确认卡均不压水印 */
+  .cv:not(.m).has-plat-badge .gnr-rail .pa-host,
+  .cv:not(.m).has-plat-badge .sp-stage:not(.is-split) .pa-doc-page .pa-host,
+  .cv:not(.m).has-plat-badge .sp-stage.is-split > .kp[data-corner="bottom-right"] .pa-doc-page .pa-host {
+    padding-bottom: calc(var(--sp-2) + var(--wm-inset, var(--wm-clear-y)));
   }
 }
 
@@ -751,6 +783,10 @@
     max-height: 76px;
   }
 
+  .cv.m .pa-confirm-preview.is-expanded {
+    max-height: 220px;
+  }
+
   .cv.m .pa-confirm-note {
     min-height: var(--hit);
     font-size: var(--fs-input);
@@ -759,6 +795,7 @@
   .cv.m .pa-confirm-acts .btn,
   .cv.m .pa-alert-acts .btn,
   .cv.m .pa-empty-strip .btn,
+  .cv.m .pa-turn-bar .btn,
   .cv.m .pa-ro-bar .btn {
     min-height: var(--hit);
     min-width: var(--hit);

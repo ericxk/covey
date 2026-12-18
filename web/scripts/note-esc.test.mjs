@@ -380,8 +380,12 @@ const STUBS = {
     'export const openWorkTabPermanent = () => {};',
     'export const openTargetBeside = (t) => ({ panes: [{ id: "g2", target: t }], focusedGroupId: "g2" });',
     'export const openTargetInGroup = (t) => ({ state: { panes: [{ id: "g1", target: t }], focusedGroupId: "g1" } });',
+    'export const findGroupOfTab = () => undefined;',
+    'export const focusPaneGroup = () => ({ panes: [{ id: "g1", target: globalThis.__escTestEnv.paneTarget }], focusedGroupId: "g1" });',
+    'export const closePaneTab = () => ({ panes: [{ id: "g1", target: globalThis.__escTestEnv.paneTarget }], focusedGroupId: "g1" });',
     'export const paneTargetPath = () => "/docs/note/topic/t-demo";',
   ].join('\n'),
+  './workTabs': 'export const tabId = (t) => `${t.type}:${t.key}`;',
   './docCache': [
     'export const getCachedNoteDoc = () => ({ view: { markdown: "# 标题\\n正文", title: "示例飞书笔记" }, comments: { unresolved: [], resolved: [] } });',
     'export const useCachedNoteDoc = () => ({ view: { markdown: "# 标题\\n正文", title: "示例飞书笔记" }, comments: { unresolved: [], resolved: [] } });',
@@ -400,8 +404,9 @@ const STUBS = {
     'export const pickActivePanel = (list) => list[0] ?? null;',
     'export const hasUnreadPanel = () => false;',
     'export const withPanelSearch = (s) => s;',
+    'export const withoutTurnSearch = (s) => s;',
   ].join('\n'),
-  './panelStore': 'export const useActivePanelForTopic = () => null; export const usePanelSeenMap = () => ({});',
+  './panelStore': 'export const setActivePanelForTopic = () => {}; export const useActivePanelForTopic = () => null; export const usePanelSeenMap = () => ({});',
   './gesture': ['beginSheetBodyDrag', 'hasActiveSelection', 'moveSheetBodyDrag', 'sheetDragClose', 'sheetDragOffset', 'sheetScrimOpacity']
     .map((name) => noop.replace('NAME', name)).join('\n'),
   '../avatarPicker': 'export const isDialogCoveredByHigherModal = () => false;',

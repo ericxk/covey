@@ -4,10 +4,13 @@
  * - 完整预览正文与可选结构化 JSON 参数，支持用户附言（兼容中文输入法 isComposing）；
  * - 提供「直接发送」「放入输入框」「取消」三颗原生动作按钮。
  */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Shield } from 'lucide-react';
 import type { PanelProposal } from './panelDoc';
 import { isHighRiskProposal } from './panelModel';
+
+/** 新提案出现或切换后的防误触锁定时间（毫秒），防止插件趁用户点击瞬间弹出或换包诱发误发送 */
+export const PANEL_CONFIRM_LOCK_MS = 900;
 
 export interface PanelConfirmDockProps {
   proposal: PanelProposal;
@@ -39,6 +42,13 @@ export const PanelConfirmDock: React.FC<PanelConfirmDockProps> = ({
   const [note, setNote] = useState<string>('');
   const [expanded, setExpanded] = useState<boolean>(false);
   const [queueAfterTurn, setQueueAfterTurn] = useState<boolean>(false);
+  const [armed, setArmed] = useState<boolean>(false);
+
+  useEffect(() => {
+    setArmed(false);
+    const timer = window.setTimeout(() => setArmed(true), PANEL_CONFIRM_LOCK_MS);
+    return () => window.clearTimeout(timer);
+  }, [proposal.proposalId]);
 
   const highRisk: boolean = isHighRiskProposal(proposal);
   const isLongPreview: boolean = proposal.promptText.length > 260 || proposal.promptText.split('\n').length > 5;
@@ -51,8 +61,8 @@ export const PanelConfirmDock: React.FC<PanelConfirmDockProps> = ({
       : `发往 ${topicCode} · 作为新一轮消息发出`;
 
   const handleNoteKeyDown = (ev: React.KeyboardEvent<HTMLInputElement>): void => {
-    if (ev.key !== 'Enter' || ev.nativeEvent.isComposing || ev.shiftKey) return;
-    if (readOnly || sending) return;
+    if (ev.key !== 'Enter' || ev.nativeEvent.isComposing || ev.keyCode === 229 || ev.nativeEvent.keyCode === 229 || ev.shiftKey) return;
+    if (readOnly || sending || !armed) return;
     ev.preventDefault();
     onSend(note, queueAfterTurn);
   };
@@ -145,10 +155,11 @@ export const PanelConfirmDock: React.FC<PanelConfirmDockProps> = ({
             type="button"
             className="btn pri"
             data-testid="panel-confirm-send"
-            disabled={readOnly || sending}
+            data-armed={armed ? '1' : '0'}
+            disabled={readOnly || sending || !armed}
             onClick={() => onSend(note, queueAfterTurn)}
           >
-            {sending ? '发送中…' : '直接发送'}
+            {sending ? '发送中…' : !armed ? '确认内容…' : '直接发送'}
           </button>
           <button
             type="button"

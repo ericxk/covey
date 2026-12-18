@@ -6,10 +6,10 @@
  * - 接入 panelStream（优先 SSE、409/fallback 降级长轮询、reset 重拉快照、gone/404 优雅退回解绑态）；
  * - 支持深浅色与布局热同步、3s 慢提示 / 8s 超时退回纯文本记录、只读工具直调（panel_call）与底部原生确认（say + panel_origin）。
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, RefreshCw, Shield } from 'lucide-react';
+import { AlertTriangle, Columns2, PanelRight, RefreshCw, Shield } from 'lucide-react';
 import { toast } from 'sonner';
 import type {
   PanelBundleResponse,
@@ -65,11 +65,15 @@ import {
   type PanelStreamStatus,
 } from './panelStream';
 import {
+  claimPanelHost,
   getCachedPanelBundle,
   markPanelSeqSeen,
+  panelInstanceKey,
+  releasePanelHost,
   setActivePanelForTopic,
   setCachedPanelBundle,
   useActivePanelForTopic,
+  usePanelHostHolder,
 } from './panelStore';
 import { PanelConfirmDock } from './PanelConfirmDock';
 import './panel.css';
@@ -88,7 +92,12 @@ export interface SandboxPanelHostProps {
   turnFilter?: string;
   /** 是否处于可见前景（右侧栏切去笔记页签保活时为 false，隐藏不标已读） */
   visible?: boolean;
+  /** 后台保活页签失活时暂停事件流，避免隐藏窗格继续占 SSE / 长轮询连接 */
+  paused?: boolean;
   onSelectPanel?: (panel: PanelKeyRef) => void;
+  onClearTurnFilter?: () => void;
+  onFocusSplitPanel?: (panel: PanelKeyRef) => void;
+  onReclaimSplitPanel?: (panel: PanelKeyRef) => void;
   onProposalChange?: (hasProposal: boolean) => void;
   onDraftInserted?: () => void;
 }
@@ -98,14 +107,19 @@ type FramePhase = 'loading' | 'slow' | 'ready' | 'timeout' | 'nav_blocked' | 'sc
 function livePillOf(
   streamStatus: PanelStreamStatus,
   framePhase: FramePhase,
+  occupiedBySplit: boolean,
+  paused: boolean,
 ): { cls: 'is-ok' | 'is-warn' | 'is-err'; text: string } {
+  if (occupiedBySplit) return { cls: 'is-ok', text: '已在分屏中' };
   if (framePhase === 'nav_blocked') return { cls: 'is-err', text: '已拦截' };
   if (framePhase === 'timeout' || framePhase === 'script_error' || framePhase === 'bundle_error') {
     return { cls: 'is-err', text: '加载异常' };
   }
   if (framePhase === 'bundle_missing') return { cls: 'is-warn', text: '等待单包' };
   if (streamStatus === 'gone') return { cls: 'is-err', text: '已解绑' };
+  if (streamStatus === 'unauthorized') return { cls: 'is-err', text: '需重新登录' };
   if (streamStatus === 'error') return { cls: 'is-err', text: '连接异常' };
+  if (paused) return { cls: 'is-warn', text: '后台已暂停' };
   if (streamStatus === 'reconnecting') return { cls: 'is-warn', text: '重连中' };
   if (streamStatus === 'live_sse') return { cls: 'is-ok', text: '实时已连接' };
   if (streamStatus === 'live_poll') return { cls: 'is-ok', text: '长轮询已连接' };
@@ -123,12 +137,17 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
   deepLinkPanel = null,
   turnFilter = '',
   visible = true,
+  paused = false,
   onSelectPanel,
+  onClearTurnFilter,
+  onFocusSplitPanel,
+  onReclaimSplitPanel,
   onProposalChange,
   onDraftInserted,
 }) => {
   const ui = useUi();
   const qc = useQueryClient();
+  const holderId: string = useId();
   const theme: 'light' | 'dark' = ui.light ? 'light' : 'dark';
   const storedPanel: PanelKeyRef | null = useActivePanelForTopic(topicKey);
   const panels: readonly PanelRefSummary[] = useMemo(() => resolveTopicPanels(topic), [topic]);
@@ -154,10 +173,38 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
   const hasActiveRef: boolean = Boolean(activeRef);
   const panelIdentity = `${topicKey}|${activePluginId}|${activePanelId}`;
   const topicCode: string = topic?.number ? `T${topic.number}` : '当前话题';
-  const topicNumberRef = useRef<number>(topic?.number ?? 0);
-  topicNumberRef.current = topic?.number ?? 0;
-  const topicTitleRef = useRef<string>(topic?.title ?? '');
-  topicTitleRef.current = topic?.title ?? '';
+  const instanceKey: string = hasActiveRef && topicKey && activePluginId && activePanelId
+    ? panelInstanceKey(topicKey, activePluginId, activePanelId)
+    : '';
+  const hostHolder = usePanelHostHolder(instanceKey);
+  const occupiedBySplit: boolean = Boolean(
+    instanceKey
+    && hostHolder
+    && hostHolder.holderId !== holderId
+    && (layout !== 'split' || hostHolder.layout === 'split'),
+  );
+  const effectiveTurnFilter: string = useMemo(() => {
+    if (!turnFilter) return '';
+    if (deepLinkPanel && (deepLinkPanel.pluginId !== activePluginId || deepLinkPanel.panelId !== activePanelId)) {
+      return '';
+    }
+    return turnFilter;
+  }, [turnFilter, deepLinkPanel, activePluginId, activePanelId]);
+
+  // 全局单实例占用登记：分屏窗格优先于右侧栏/抽屉，释放后右侧栏自动接管
+  useLayoutEffect(() => {
+    if (!instanceKey) return;
+    if (!hostHolder || (layout === 'split' && hostHolder.layout !== 'split')) {
+      claimPanelHost(instanceKey, holderId, layout);
+    }
+  }, [instanceKey, holderId, layout, hostHolder]);
+
+  useLayoutEffect(() => {
+    if (!instanceKey) return undefined;
+    return () => {
+      releasePanelHost(instanceKey, holderId);
+    };
+  }, [instanceKey, holderId]);
 
   const [bundle, setBundle] = useState<PanelBundleResponse | null>(() =>
     activePluginId && activePanelId && activeSha
@@ -180,6 +227,9 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
   const [proposal, setProposal] = useState<PanelProposal | null>(null);
   const [sendingProposal, setSendingProposal] = useState<boolean>(false);
   const [proposalErr, setProposalErr] = useState<string>('');
+  const proposalRef = useRef<PanelProposal | null>(null);
+  proposalRef.current = proposal;
+  const proposalOpIdRef = useRef<{ proposalId: string; opId: string } | null>(null);
 
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const trackerRef = useRef<PanelLoadTracker>(createPanelLoadTracker());
@@ -213,6 +263,8 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
 
   // 切换面板或话题时清理旧提案与状态
   useEffect(() => {
+    proposalRef.current = null;
+    proposalOpIdRef.current = null;
     setProposal(null);
     setProposalErr('');
     setSendingProposal(false);
@@ -228,14 +280,14 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
 
   // 可见且拿到新 seq 时更新已读水位
   useEffect(() => {
-    if (!visible || !topicKey || !activePluginId || !activePanelId) return;
+    if (!visible || occupiedBySplit || !topicKey || !activePluginId || !activePanelId) return;
     const seqToMark: number = Math.max(lastSeq, activeRef?.last_seq ?? 0);
     if (seqToMark > 0) markPanelSeqSeen(topicKey, activePluginId, activePanelId, seqToMark);
-  }, [visible, topicKey, activePluginId, activePanelId, lastSeq, activeRef?.last_seq]);
+  }, [visible, occupiedBySplit, topicKey, activePluginId, activePanelId, lastSeq, activeRef?.last_seq]);
 
-  // 拉取单包（支持 ?v=<sha256> 强缓存命中、409 自动切新版本重拉并校验完整性；依赖标量键避免快照轮询误重拉）
+  // 拉取单包（支持 ?v=<sha256> 强缓存命中、409 自动切新版本重拉并校验完整性；topicKey 纳入依赖确保切话题必刷新）
   useEffect(() => {
-    if (!hasActiveRef || !activePluginId || !activePanelId) {
+    if (!hasActiveRef || occupiedBySplit || !topicKey || !activePluginId || !activePanelId) {
       setBundle(null);
       return undefined;
     }
@@ -291,11 +343,11 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
     };
     void run();
     return () => ac.abort();
-  }, [hasActiveRef, activePluginId, activePanelId, activeSha, reloadNonce, qc]);
+  }, [topicKey, hasActiveRef, occupiedBySplit, activePluginId, activePanelId, activeSha, reloadNonce, qc]);
 
-  // 每次 bundle 或显式重试变化时轮换 128 位令牌并构造 srcDoc（切主题/布局/改话题标题不重建 iframe）
+  // 每次话题、单包或显式重试变化时轮换 128 位令牌并重建 iframe（切话题绝不跨会话复用沙箱内存）
   const { token, srcDoc, bootSnapshot } = useMemo(() => {
-    if (!bundle || !activePluginId || !activePanelId) {
+    if (!bundle || occupiedBySplit || !topicKey || !activePluginId || !activePanelId) {
       return {
         token: '',
         srcDoc: '',
@@ -316,11 +368,9 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
         pluginId: activePluginId,
         panelId: activePanelId,
         panelVersion: bundle.version,
-        topicNumber: topicNumberRef.current,
-        topicTitle: topicTitleRef.current,
       }),
     };
-  }, [bundle, activePluginId, activePanelId, reloadNonce]);
+  }, [topicKey, bundle, occupiedBySplit, activePluginId, activePanelId, reloadNonce]);
 
   if (token) {
     trackerRef.current.setActive(token, bootSnapshot);
@@ -328,7 +378,7 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
 
   const postToSandbox = useCallback(
     (msg: HostToPanelMsg, force = false): void => {
-      if (!token) return;
+      if (!token || !trackerRef.current.isActive(token)) return;
       const st = trackerRef.current.get(token, bootSnapshot);
       if (!force && !canPushPanelMessage(st)) return;
       try {
@@ -341,6 +391,30 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
   );
   const postToSandboxRef = useRef(postToSandbox);
   postToSandboxRef.current = postToSandbox;
+
+  // 面板关闭、按 Esc 收栏、切面板、切话题或被分屏接管前，先向沙箱回发待确认提案的 cancelled 结果
+  const cancelPendingProposal = useCallback((): void => {
+    const cur: PanelProposal | null = proposalRef.current;
+    if (!cur) return;
+    proposalRef.current = null;
+    proposalOpIdRef.current = null;
+    postToSandboxRef.current({ type: 'action_result', proposalId: cur.proposalId, status: 'cancelled' });
+    if (cur.compatReqId) {
+      postToSandboxRef.current({ type: 'rpc_result', req_id: cur.compatReqId, ok: false });
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    if (occupiedBySplit) {
+      cancelPendingProposal();
+      setProposal(null);
+      setProposalErr('');
+      return undefined;
+    }
+    return () => {
+      cancelPendingProposal();
+    };
+  }, [panelIdentity, occupiedBySplit, cancelPendingProposal]);
 
   // 3 秒加载较慢提示 + 8 秒握手超时退回宿主纯文本视图
   useEffect(() => {
@@ -385,16 +459,16 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
     }
   }, [theme, layout, readOnly, token, bootSnapshot, postToSandbox]);
 
-  // 实时事件流接入（快照 + SSE 优先 + 409/fallback 降级长轮询 + reset 重拉 + gone 解绑；不因单包加载/快照轮询重启）
+  // 实时事件流接入（快照 + SSE 优先 + 409/fallback 降级长轮询 + reset 重拉 + gone 解绑；后台失活或已被分屏占用时暂停连接）
   useEffect(() => {
-    if (!topicKey || !hasActiveRef || !activePluginId || !activePanelId) {
+    if (!topicKey || !hasActiveRef || occupiedBySplit || paused || !activePluginId || !activePanelId) {
       streamRef.current?.stop();
       streamRef.current = null;
-      setStreamStatus(hasActiveRef ? 'connecting' : 'gone');
+      if (!hasActiveRef) setStreamStatus('gone');
       return undefined;
     }
     const ctrl = createPanelStreamController(
-      { topicKey, pluginId: activePluginId, panelId: activePanelId, turnKey: turnFilter || undefined },
+      { topicKey, pluginId: activePluginId, panelId: activePanelId, turnKey: effectiveTurnFilter || undefined },
       {
         fetchSnapshot: fetchPanelSnapshot,
         fetchEvents: fetchPanelEvents,
@@ -422,6 +496,7 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
           postToSandboxRef.current({ type: 'event', event: ev });
         },
         onGone() {
+          cancelPendingProposal();
           setProposal(null);
           void qc.refetchQueries({ queryKey: SNAPSHOT_KEY }, { cancelRefetch: false });
         },
@@ -433,11 +508,13 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
       ctrl.stop();
       if (streamRef.current === ctrl) streamRef.current = null;
     };
-  }, [topicKey, hasActiveRef, activePluginId, activePanelId, turnFilter, qc]);
+  }, [topicKey, hasActiveRef, occupiedBySplit, paused, activePluginId, activePanelId, effectiveTurnFilter, qc, cancelPendingProposal]);
 
-  // 沙箱只读直调代理（遵循 read_tools 预检与 plugin_rpc 省略 read_tools 约定）
+  // 沙箱只读直调代理（遵循 read_tools 预检、plugin_rpc 省略约定与 callToken 活跃性校验）
   const handleReadToolCall = useCallback(
     async (reqId: string, tool: string, args: Record<string, unknown>): Promise<void> => {
+      const callToken: string = token;
+      if (!callToken || !trackerRef.current.isActive(callToken)) return;
       const ref: PanelRefSummary | null = activeRefLatest.current;
       if (!ref || !topicKey) {
         postToSandbox({ type: 'tool_call_result', reqId, ok: false, error: '当前面板未绑定到话题' });
@@ -470,8 +547,14 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
         });
         return;
       }
-      const res = await sendOp(built.request, qc, undefined, () => !aliveRef.current, 60_000);
-      if (!aliveRef.current) return;
+      const res = await sendOp(
+        built.request,
+        qc,
+        undefined,
+        () => !aliveRef.current || !trackerRef.current.isActive(callToken),
+        60_000,
+      );
+      if (!aliveRef.current || !trackerRef.current.isActive(callToken)) return;
       const callRes = res.data as PanelCallResult | undefined;
       if (res.phase === 'done' && callRes && typeof callRes.ok === 'boolean') {
         if (callRes.ok) {
@@ -493,21 +576,25 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
         error: opWords(res.phase, res.message),
       });
     },
-    [topicKey, qc, postToSandbox],
+    [token, topicKey, qc, postToSandbox],
   );
 
-  // 监听来自沙箱 iframe 的白名单 postMessage
+  // 监听来自沙箱 iframe 的白名单 postMessage（先校验来源窗口与限流，再解析与按字节查 JSON）
   useEffect(() => {
     if (!token) return undefined;
     const onMessage = (ev: MessageEvent): void => {
       if (!trackerRef.current.isActive(token)) return;
       const st = trackerRef.current.get(token, bootSnapshot);
       if (st.navBlocked || st.scriptError) return;
-      const msg = parsePanelMessage(ev.data, token);
-      if (!msg) return;
-      // pagehide 触发的 nav 允许 ev.source === null，依靠 128 位令牌立即熔断
-      if (msg.type === 'nav') {
+      const raw: unknown = ev.data;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+      const header = raw as Record<string, unknown>;
+      if (header[PANEL_MSG_TAG] !== 1 || header.token !== token || typeof header.type !== 'string') return;
+      // pagehide 触发的 nav 允许 ev.source === null，先凭 128 位令牌 O(1) 熔断，不做 JSON 序列化
+      if (header.type === 'nav') {
         st.navBlocked = true;
+        proposalRef.current = null;
+        proposalOpIdRef.current = null;
         setProposal(null);
         setFramePhase('nav_blocked');
         toast.error('检测到面板尝试离开沙箱，已立即拦截');
@@ -515,6 +602,8 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
       }
       if (!frameRef.current || ev.source !== frameRef.current.contentWindow) return;
       if (!rateRef.current.allow()) return;
+      const msg = parsePanelMessage(raw, token);
+      if (!msg) return;
 
       if (msg.type === 'ready') {
         st.ready = true;
@@ -526,13 +615,11 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
         postToSandbox(
           {
             type: 'init',
-            topic_id: topic?.number ? `T${topic.number}` : topicKey,
+            topic_id: topicKey,
             context: {
               theme: themeRef.current,
               layout: layoutRef.current,
               readOnly: readOnlyRef.current,
-              topicNumber: topic?.number ?? 0,
-              topicTitle: topic?.title ?? '',
               pluginId: activePluginId,
               panelId: activePanelId,
               panelVersion: bundle?.version ?? '',
@@ -557,13 +644,33 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
         return;
       }
       if (msg.type === 'propose_action') {
+        // 已有待确认提案时拒收新提案（绝不原地覆盖正在审阅的正文）
+        if (proposalRef.current) {
+          postToSandbox({
+            type: 'action_result',
+            proposalId: msg.proposal.proposalId,
+            status: 'cancelled',
+            message: '当前已有待确认提案，请先处理或取消后再发起新提案',
+          });
+          if (msg.proposal.compatReqId) {
+            postToSandbox({
+              type: 'rpc_result',
+              req_id: msg.proposal.compatReqId,
+              ok: false,
+              message: '当前已有待确认提案',
+            });
+          }
+          return;
+        }
+        proposalRef.current = msg.proposal;
+        proposalOpIdRef.current = null;
         setProposal(msg.proposal);
         setProposalErr('');
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [token, bootSnapshot, topic?.number, topic?.title, topicKey, activePluginId, activePanelId, bundle?.version, postToSandbox, handleReadToolCall]);
+  }, [token, bootSnapshot, topicKey, activePluginId, activePanelId, bundle?.version, postToSandbox, handleReadToolCall]);
 
   const handleFrameLoad = useCallback(
     (forToken: string): void => {
@@ -595,24 +702,31 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
   };
 
   const handleConfirmSend = async (note: string, queueAfterTurn: boolean): Promise<void> => {
-    if (!proposal || readOnly || !activeRef) return;
+    const propSnapshot: PanelProposal | null = proposalRef.current;
+    const callToken: string = token;
+    if (!propSnapshot || readOnly || !activeRef || !callToken) return;
     const trimmedNote: string = note.trim();
     const finalText: string = trimmedNote
-      ? `${proposal.promptText}\n\n用户附言：${trimmedNote}`
-      : proposal.promptText;
+      ? `${propSnapshot.promptText}\n\n用户附言：${trimmedNote}`
+      : propSnapshot.promptText;
     const delivery: 'steer' | 'queue' | undefined = pendingQuestion || queueAfterTurn ? 'queue' : undefined;
+    // 同一提案网络未送达（unsent）重试时复用同一个 op_id，防止服务端重复执行；仅服务端明确拒收（failed）或换提案时轮换
+    const opId: string = proposalOpIdRef.current?.proposalId === propSnapshot.proposalId
+      ? proposalOpIdRef.current.opId
+      : newOpId();
+    proposalOpIdRef.current = { proposalId: propSnapshot.proposalId, opId };
     const built = buildPanelSayRequest({
-      opId: newOpId(),
+      opId,
       topicKey,
       text: finalText,
       delivery,
       pluginId: activeRef.plugin_id,
       panelId: activeRef.panel_id,
       panelTitle: activeRef.title,
-      action: proposal.action,
-      proposalId: proposal.proposalId,
+      action: propSnapshot.action,
+      proposalId: propSnapshot.proposalId,
       turnKey: activeTurnKey || activeRef.turn_key,
-      structured: proposal.structured,
+      structured: propSnapshot.structured,
     });
     if (!built.ok || !('request' in built)) {
       setProposalErr('reason' in built ? built.reason : '待发内容校验未通过');
@@ -620,13 +734,20 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
     }
     setSendingProposal(true);
     setProposalErr('');
-    const res = await sendOp(built.request, qc, undefined, () => !aliveRef.current);
-    if (!aliveRef.current) return;
+    const res = await sendOp(
+      built.request,
+      qc,
+      undefined,
+      () => !aliveRef.current || !trackerRef.current.isActive(callToken),
+    );
+    if (!aliveRef.current || !trackerRef.current.isActive(callToken)) return;
     setSendingProposal(false);
     if (res.phase === 'done' || res.phase === 'timeout') {
-      postToSandbox({ type: 'action_result', proposalId: proposal.proposalId, status: 'sent', message: res.message });
-      if (proposal.compatReqId) {
-        postToSandbox({ type: 'rpc_result', req_id: proposal.compatReqId, ok: true, message: res.message });
+      proposalRef.current = null;
+      proposalOpIdRef.current = null;
+      postToSandbox({ type: 'action_result', proposalId: propSnapshot.proposalId, status: 'sent', message: res.message });
+      if (propSnapshot.compatReqId) {
+        postToSandbox({ type: 'rpc_result', req_id: propSnapshot.compatReqId, ok: true, message: res.message });
       }
       setProposal(null);
       if (res.phase === 'done') {
@@ -640,22 +761,28 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
       }
       return;
     }
+    if (res.phase === 'failed') {
+      proposalOpIdRef.current = null;
+    }
     const line: string = opWords(res.phase, res.message);
     setProposalErr(line);
-    postToSandbox({ type: 'action_result', proposalId: proposal.proposalId, status: 'failed', message: line });
-    if (proposal.compatReqId) {
-      postToSandbox({ type: 'rpc_result', req_id: proposal.compatReqId, ok: false, message: line });
+    postToSandbox({ type: 'action_result', proposalId: propSnapshot.proposalId, status: 'failed', message: line });
+    if (propSnapshot.compatReqId) {
+      postToSandbox({ type: 'rpc_result', req_id: propSnapshot.compatReqId, ok: false, message: line });
     }
   };
 
   const handleConfirmDraft = (note: string): void => {
-    if (!proposal || readOnly) return;
+    const cur: PanelProposal | null = proposalRef.current;
+    if (!cur || readOnly) return;
     const trimmedNote: string = note.trim();
-    const txt: string = trimmedNote ? `${proposal.promptText}\n${trimmedNote}` : proposal.promptText;
+    const txt: string = trimmedNote ? `${cur.promptText}\n${trimmedNote}` : cur.promptText;
+    proposalRef.current = null;
+    proposalOpIdRef.current = null;
     dispatchNoteComposerInsert(topicKey, txt);
-    postToSandbox({ type: 'action_result', proposalId: proposal.proposalId, status: 'drafted' });
-    if (proposal.compatReqId) {
-      postToSandbox({ type: 'rpc_result', req_id: proposal.compatReqId, ok: true, message: '已放入输入框' });
+    postToSandbox({ type: 'action_result', proposalId: cur.proposalId, status: 'drafted' });
+    if (cur.compatReqId) {
+      postToSandbox({ type: 'rpc_result', req_id: cur.compatReqId, ok: true, message: '已放入输入框' });
     }
     setProposal(null);
     onDraftInserted?.();
@@ -663,18 +790,15 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
   };
 
   const handleConfirmCancel = (): void => {
-    if (!proposal) return;
-    postToSandbox({ type: 'action_result', proposalId: proposal.proposalId, status: 'cancelled' });
-    if (proposal.compatReqId) {
-      postToSandbox({ type: 'rpc_result', req_id: proposal.compatReqId, ok: false });
-    }
+    if (!proposalRef.current) return;
+    cancelPendingProposal();
     setProposal(null);
     setProposalErr('');
   };
 
   // 空态 / 深链面板未绑定 / 实时流返回 gone（解绑）
   const isUnbound: boolean = !activeRef || streamStatus === 'gone';
-  const pill = livePillOf(streamStatus, framePhase);
+  const pill = livePillOf(streamStatus, framePhase, occupiedBySplit, paused);
   const backendWarn: string = panelBackendNotice(backendStatus);
   const rawEventsJson: string = useMemo(
     () =>
@@ -694,6 +818,7 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
 
   const showIframe: boolean =
     !isUnbound
+    && !occupiedBySplit
     && Boolean(srcDoc && token)
     && (framePhase === 'loading' || framePhase === 'slow' || framePhase === 'ready');
 
@@ -751,13 +876,13 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
           <span className="pa-trust-warn">严格沙箱，切勿输入密码</span>
         </div>
 
-        {readOnly && !isUnbound ? (
+        {readOnly && !isUnbound && !occupiedBySplit ? (
           <div className="pa-ro-bar" data-testid="panel-readonly-bar">
             <span>当前话题处于只读状态：可浏览面板快照，已禁用发回话题动作。</span>
           </div>
         ) : null}
 
-        {backendWarn && !isUnbound ? (
+        {backendWarn && !isUnbound && !occupiedBySplit ? (
           <div className="pa-ro-bar" data-testid="panel-backend-bar">
             <span>{backendWarn}</span>
             <Link to="/settings/plugins" className="btn sm">
@@ -766,7 +891,53 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
           </div>
         ) : null}
 
-        {!isUnbound && framePhase === 'ready' && events.length === 0 && (streamStatus === 'live_sse' || streamStatus === 'live_poll') ? (
+        {!isUnbound && !occupiedBySplit && effectiveTurnFilter ? (
+          <div className="pa-turn-bar" data-testid="panel-turn-filter">
+            <span className="pa-turn-text" title={`按轮次 ${effectiveTurnFilter} 过滤事件`}>
+              仅看轮次：{effectiveTurnFilter}
+            </span>
+            {onClearTurnFilter ? (
+              <button
+                type="button"
+                className="btn sm"
+                data-testid="panel-turn-filter-clear"
+                onClick={onClearTurnFilter}
+              >
+                查看全部事件
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {!isUnbound && !occupiedBySplit && streamStatus === 'unauthorized' ? (
+          <div className="pa-ro-bar is-err" role="alert" data-testid="panel-stream-unauthorized">
+            <span>{streamErr || '登录状态已过期，请刷新页面重新登录'}</span>
+            <button
+              type="button"
+              className="btn sm"
+              data-testid="panel-relogin-reload"
+              onClick={() => window.location.reload()}
+            >
+              刷新登录
+            </button>
+          </div>
+        ) : null}
+
+        {!isUnbound && !occupiedBySplit && streamStatus === 'error' ? (
+          <div className="pa-ro-bar is-err" role="alert" data-testid="panel-stream-error">
+            <span>事件流连接受阻：{streamErr || '网络异常'}</span>
+            <button
+              type="button"
+              className="btn sm"
+              data-testid="panel-stream-retry"
+              onClick={() => streamRef.current?.reloadSnapshot()}
+            >
+              重试连接
+            </button>
+          </div>
+        ) : null}
+
+        {!isUnbound && !occupiedBySplit && framePhase === 'ready' && events.length === 0 && (streamStatus === 'live_sse' || streamStatus === 'live_poll') ? (
           <div className="pa-empty-strip" data-testid="panel-empty-strip">
             <span>本话题还没有该面板的工具事件，可让助手推送快照或手动刷新。</span>
             <button
@@ -783,6 +954,43 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
       </div>
 
       <div className="pa-stage" data-testid="panel-stage">
+        {!isUnbound && occupiedBySplit ? (
+          <div className="pa-state-box" data-testid="panel-occupied-in-split">
+            <div className="pa-alert">
+              <p className="pa-alert-title">
+                <Columns2 aria-hidden="true" />
+                <span>该面板已在分屏窗格中打开</span>
+              </p>
+              <p className="pa-alert-desc">
+                为避免同一面板重复拉流与双实例冲突，当前仅保留分屏窗格中的运行实例。你可以直接定位过去，或将它收回到右侧栏。
+              </p>
+              <div className="pa-alert-acts">
+                {onFocusSplitPanel && activePluginId && activePanelId ? (
+                  <button
+                    type="button"
+                    className="btn pri sm"
+                    data-testid="panel-focus-split"
+                    onClick={() => onFocusSplitPanel({ pluginId: activePluginId, panelId: activePanelId })}
+                  >
+                    <Columns2 size={14} aria-hidden="true" />
+                    <span>定位到分屏窗格</span>
+                  </button>
+                ) : null}
+                {onReclaimSplitPanel && activePluginId && activePanelId ? (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    data-testid="panel-reclaim-split"
+                    onClick={() => onReclaimSplitPanel({ pluginId: activePluginId, panelId: activePanelId })}
+                  >
+                    <PanelRight size={14} aria-hidden="true" />
+                    <span>收回到右侧栏</span>
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          </div>
+        ) : null}
         {isUnbound ? (
           <div className="pa-state-box" data-testid="panel-state-gone">
             <div className="pa-alert is-warn">
@@ -830,7 +1038,7 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
           </div>
         ) : null}
 
-        {!isUnbound && framePhase === 'nav_blocked' ? (
+        {!isUnbound && !occupiedBySplit && framePhase === 'nav_blocked' ? (
           <div className="pa-state-box" data-testid="panel-state-nav-blocked">
             <div className="pa-alert is-err">
               <p className="pa-alert-title">
@@ -852,7 +1060,7 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
           </div>
         ) : null}
 
-        {!isUnbound && (framePhase === 'timeout' || framePhase === 'script_error' || framePhase === 'bundle_error' || framePhase === 'bundle_missing') ? (
+        {!isUnbound && !occupiedBySplit && (framePhase === 'timeout' || framePhase === 'script_error' || framePhase === 'bundle_error' || framePhase === 'bundle_missing') ? (
           <div className="pa-state-box" data-testid={`panel-state-${framePhase}`}>
             <div className={`pa-alert ${framePhase === 'bundle_missing' ? 'is-warn' : 'is-err'}`}>
               <p className="pa-alert-title">
@@ -890,15 +1098,6 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
           </div>
         ) : null}
 
-        {!isUnbound && streamStatus === 'error' && framePhase === 'ready' ? (
-          <div className="pa-ro-bar" data-testid="panel-stream-error">
-            <span>事件流连接受阻：{streamErr || '网络异常'}</span>
-            <button type="button" className="btn sm" onClick={() => streamRef.current?.reloadSnapshot()}>
-              重试连接
-            </button>
-          </div>
-        ) : null}
-
         {showIframe ? (
           <iframe
             key={token}
@@ -913,7 +1112,7 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
           />
         ) : null}
 
-        {!isUnbound && (framePhase === 'loading' || framePhase === 'slow') ? (
+        {!isUnbound && !occupiedBySplit && (framePhase === 'loading' || framePhase === 'slow') ? (
           <div className="pa-state-box is-overlay" data-testid={`panel-state-${framePhase}`}>
             {framePhase === 'slow' ? (
               <div className="pa-alert is-warn">
@@ -940,8 +1139,9 @@ export const SandboxPanelHost: React.FC<SandboxPanelHostProps> = ({
         ) : null}
       </div>
 
-      {proposal && !isUnbound ? (
+      {proposal && !isUnbound && !occupiedBySplit ? (
         <PanelConfirmDock
+          key={proposal.proposalId}
           proposal={proposal}
           panelTitle={activeTitle}
           topicCode={topicCode}

@@ -88,14 +88,14 @@ html, body {
   overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
 }
-body[data-layout="sheet"] button,
-body[data-layout="sheet"] select,
-body[data-layout="sheet"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
+:root[data-layout="sheet"] button,
+:root[data-layout="sheet"] select,
+:root[data-layout="sheet"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
   min-height: 44px;
 }
-body[data-layout="sheet"] input,
-body[data-layout="sheet"] textarea,
-body[data-layout="sheet"] select {
+:root[data-layout="sheet"] input,
+:root[data-layout="sheet"] textarea,
+:root[data-layout="sheet"] select {
   font-size: 16px;
 }
 `.trim();
@@ -117,11 +117,9 @@ export interface PanelDocOptions {
   pluginId: string;
   panelId: string;
   panelVersion?: string;
-  topicNumber?: number;
-  topicTitle?: string;
 }
 
-/** 构造隔离 iframe 的 srcDoc：兼容完整 HTML 文档与片段，首位注入严格 CSP、语义基线样式与带令牌的桥接 SDK */
+/** 构造隔离 iframe 的 srcDoc：无条件在插件字节 0 之前注入严格 CSP、语义基线样式与带令牌的桥接 SDK，不做正则改写 */
 export function buildPanelSrcDoc(opts: PanelDocOptions): string {
   const theme: 'light' | 'dark' = opts.theme === 'dark' ? 'dark' : 'light';
   const layout: PanelLayoutMode = opts.layout === 'sheet' ? 'sheet' : opts.layout === 'split' ? 'split' : 'rail';
@@ -133,12 +131,12 @@ export function buildPanelSrcDoc(opts: PanelDocOptions): string {
     pluginId: opts.pluginId,
     panelId: opts.panelId,
     panelVersion: opts.panelVersion ?? '',
-    topicNumber: opts.topicNumber ?? 0,
-    topicTitle: opts.topicTitle ?? '',
   });
 
   const bridgeScript = `
 (function(){
+  var me = document.currentScript;
+  if (me && me.parentNode) me.parentNode.removeChild(me);
   var BOOT = ${boot};
   window.COVEY_PANEL_BOOT = BOOT;
   var pending = Object.create(null);
@@ -258,42 +256,14 @@ export function buildPanelSrcDoc(opts: PanelDocOptions): string {
   if (document.readyState === 'complete') sendReady();
 })();`.trim();
 
-  const headInjection =
+  // 无条件拼接在插件 HTML 第一个字节之前，利用 HTML5 head 合并规则兼容完整文档与片段，彻底杜绝正则匹配绕过 CSP
+  const raw: string = (opts.html || '').replace(/^\uFEFF/u, '');
+  const prefix =
+    `<!doctype html><html lang="zh-CN" data-theme="${theme}" data-layout="${layout}"><head>` +
     `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PANEL_CSP}">` +
     `<style data-covey-panel-base="1">${PANEL_BASE_CSS}</style>` +
     `<script data-covey-panel-bridge="1">${bridgeScript}</script>`;
-
-  const raw: string = opts.html || '';
-  const hasFullDoc: boolean = /<(?:!doctype|html|head|body)\b/iu.test(raw);
-  if (!hasFullDoc) {
-    return (
-      `<!doctype html><html lang="zh-CN" data-theme="${theme}" data-layout="${layout}">` +
-      `<head>${headInjection}</head>` +
-      `<body data-theme="${theme}" data-layout="${layout}">\n${raw}\n</body></html>`
-    );
-  }
-  let out: string = raw;
-  const headOpen: RegExpExecArray | null = /<head\b[^>]*>/iu.exec(out);
-  if (headOpen) {
-    const pos: number = headOpen.index + headOpen[0].length;
-    out = `${out.slice(0, pos)}${headInjection}${out.slice(pos)}`;
-  } else {
-    const htmlOpen: RegExpExecArray | null = /<html\b[^>]*>/iu.exec(out);
-    if (htmlOpen) {
-      const pos: number = htmlOpen.index + htmlOpen[0].length;
-      out = `${out.slice(0, pos)}<head>${headInjection}</head>${out.slice(pos)}`;
-    } else {
-      out = `<!doctype html><html lang="zh-CN"><head>${headInjection}</head>${out}</html>`;
-    }
-  }
-  // 给已有 <body> 补上初始 data-theme / data-layout，保证首帧零闪白
-  out = out.replace(/<body\b([^>]*)>/iu, (_m, attrs: string) => {
-    let next: string = attrs;
-    if (!/\bdata-theme\s*=/iu.test(next)) next += ` data-theme="${theme}"`;
-    if (!/\bdata-layout\s*=/iu.test(next)) next += ` data-layout="${layout}"`;
-    return `<body${next}>`;
-  });
-  return out;
+  return `${prefix}\n${raw}`;
 }
 
 export interface PanelProposal {
@@ -325,8 +295,6 @@ export type HostToPanelMsg =
         theme: 'light' | 'dark';
         layout: PanelLayoutMode;
         readOnly: boolean;
-        topicNumber: number;
-        topicTitle: string;
         pluginId: string;
         panelId: string;
         panelVersion: string;

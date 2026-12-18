@@ -10,10 +10,11 @@ import { toast } from 'sonner';
 import type { SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { openQuestionsByTopicOf, useSnapshot, useSnapshotLive } from '@client/src/hooks/use-workbench';
 import { copyText } from '@client/src/lib/clipboard';
+import { usePaneActive } from '@client/src/lib/keepAlive';
 import { panelDocKey } from './docRoute';
 import { topicAllows } from './groups';
 import { setGlobalNoteRailOpen } from './noteStore';
-import { usePaneId, usePaneNavigate } from './PaneContext';
+import { usePaneId } from './PaneContext';
 import { formatPanelKey, resolveTopicPanels } from './panelModel';
 import { setActivePanelForTopic } from './panelStore';
 import { SandboxPanelHost } from './SandboxPanelHost';
@@ -38,9 +39,9 @@ export const PanelDocView: React.FC<PanelDocViewProps> = ({
   inSplit,
   desktop,
 }) => {
-  const nav = usePaneNavigate();
   const topNav = useNavigate();
   const paneId: string = usePaneId();
+  const paneActive: boolean = usePaneActive();
   const { data: snap } = useSnapshot();
   const snapLive: boolean = useSnapshotLive();
   const docKey: string = panelDocKey(topicKey, pluginId, panelId);
@@ -78,12 +79,12 @@ export const PanelDocView: React.FC<PanelDocViewProps> = ({
       { scope: 'topic', key: topicKey, topicKey, projectKey: topic?.project_key },
       'panel',
     );
+    const next = closePaneTab(tabId({ type: 'doc', key: docKey }), paneId);
     if (inSplit) {
-      const next = closePaneTab(tabId({ type: 'doc', key: docKey }), paneId);
       void topNav(paneTargetPath(focusedPaneOf(next).target), { replace: true });
       return;
     }
-    nav(`${backHref}${deepLinkText}`);
+    void topNav(`${backHref}${deepLinkText}`, { replace: true });
   };
 
   const handleCopyDeepLink = (): void => {
@@ -149,6 +150,7 @@ export const PanelDocView: React.FC<PanelDocViewProps> = ({
       )}
       <div className="pa-doc-body">
         <SandboxPanelHost
+          key={topicKey}
           topicKey={topicKey}
           topic={topic}
           layout="split"
@@ -156,7 +158,8 @@ export const PanelDocView: React.FC<PanelDocViewProps> = ({
           topicRunning={topicRunning}
           pendingQuestion={pendingQuestion}
           fixedPanel={{ pluginId, panelId }}
-          visible
+          visible={paneActive}
+          paused={!paneActive}
         />
       </div>
     </div>
