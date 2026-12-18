@@ -6,16 +6,17 @@
     python3 -B scripts/code_taste_check.py covey/               # scan specific paths
 
 Calibrated rules:
-- TASTE001 (error): unlogged silent ``except Exception`` / bare ``except:`` swallowing without ``# noqa: BLE001``
-  (a body of only ``pass`` / ``return <constant>`` / ``name = <constant>``), and ``except BaseException`` /
-  ``SystemExit`` that neither re-raises, logs, writes a traceback nor hands the caught exception on
+- TASTE001 (error): unlogged silent ``except Exception`` swallowing without ``# noqa: BLE001`` (a body of only ``pass`` /
+  ``return <constant>`` / ``name = <constant>``), and bare ``except:``, ``except BaseException`` or ``GeneratorExit``
+  that neither re-raises, logs, writes a traceback nor hands the caught exception on
 - TASTE002 (error): multi-alias ``x.get("a") or x.get("b")`` fallback (excluding ``os.environ`` / ``environ`` / ``env``)
 - TASTE003 (error): ``@dataclass(frozen=True)`` with mutable ``list``/``dict`` field annotation or factory
 - TASTE004 (warn): mechanical bare ``*,`` on a function with <= 3 parameters
 - TASTE005 (error): runtime ``sys.path.insert`` / ``sys.path.append`` (exempting ``bin/``, ``scripts/``, ``core/extensions.py``)
-- TASTE008 (warn): module top-level stub function (not class overrides) returning only ``None`` / ``pass``, or a
-  constant (``True`` / ``""`` / ``0`` / empty container) such as a switch left behind when its flag was removed;
-  ``@abstractmethod`` / ``@overload`` and hooks a host looks up by name (``HOOK_NAMES``) are exempt
+- TASTE008 (warn): module top-level stub function (not class overrides) only passing or returning ``True`` or an empty
+  value (``None`` / ``False`` / ``""`` / ``0`` / empty container), such as a switch left behind when its flag was
+  removed; exempt are ``@abstractmethod`` / ``@overload``, the hooks an extension host looks up by name
+  (``HOOK_NAMES``) and a function its own module uses as a value (registered in a table, passed as a callback)
 - TASTE010 (warn): class ``__init__`` or dataclass field taking an optional ``Callable`` hook (``Optional[...]`` or ``...|None``)
 - TASTE017 (warn): unmarked slice truncation ``x[:N]`` (``N > 16``) without truncation cue (exempting ``cards/``)
 - TASTE018 (error): module top-level single-call <=3-line ``_private`` helper
@@ -36,10 +37,13 @@ from pathlib import Path
 PRUNE_DIRS = frozenset({".git", "node_modules", ".venv", "__pycache__", ".claude", "build", "dist"})
 # Pruned only at the repository root: the front end ``web/``, not the Python package ``covey/app/web/``.
 ROOT_PRUNE_DIRS = frozenset({"web"})
-# Module-level functions an extension or plugin host calls by name; returning a constant is their contract.
-HOOK_NAMES = frozenset({"features"})
-# Catching these and carrying on hides an exit or a generator close; Ctrl-C (``KeyboardInterrupt``) in a CLI is not one.
-SWALLOW_ALL = frozenset({"BaseException", "SystemExit", "GeneratorExit"})
+# Module-level functions the extension host (covey/core/extensions.py) calls by name; returning a constant is their
+# contract: features(app), models(), sources(environ), auto_mode().
+HOOK_NAMES = frozenset({"features", "models", "sources", "auto_mode"})
+# Catching these (or a bare ``except:``) and carrying on hides every error and a generator close. ``SystemExit`` is not
+# here: catching it is how a caller keeps ``argparse`` or a ``raise SystemExit(...)`` from ending the process; nor is
+# Ctrl-C (``KeyboardInterrupt``) in a command line.
+SWALLOW_ALL = frozenset({"BaseException", "GeneratorExit"})
 ENV_OWNERS = frozenset({"environ", "env"})
 LOG_CALLS = frozenset({"log", "warn", "warning", "error", "exception", "critical", "debug", "info", "print", "record", "report", "notify"})
 TRUNC_CUES = ("…", "...", "cut(", "safe_text(", "len(", "trunc", "clip(", "略")
@@ -260,9 +264,13 @@ def check_file(path: Path, root: Path, changed_lines: set[int] | frozenset[int] 
         found.append(Finding(rel, lineno, code, severity, message))
 
     name_uses: dict[str, int] = {}
+    called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+    as_value: set[str] = set()  # names the module uses other than by calling them: a table entry, a callback
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             name_uses[node.id] = name_uses.get(node.id, 0) + 1
+            if id(node) not in called:
+                as_value.add(node.id)
         elif isinstance(node, ast.Attribute):
             name_uses[node.attr] = name_uses.get(node.attr, 0) + 1
 
@@ -274,7 +282,8 @@ def check_file(path: Path, root: Path, changed_lines: set[int] | frozenset[int] 
             if n_params > 10:
                 emit(node.lineno, "TASTE019", "error", f"top-level function '{node.name}' has {n_params} parameters (>10)",
                      end_lineno=_sig_end(node))
-            if not _has_abstract_or_overload(node) and node.name not in HOOK_NAMES and _is_stub_body(node.body):
+            if (not _has_abstract_or_overload(node) and node.name not in HOOK_NAMES and node.name not in as_value
+                    and _is_stub_body(node.body)):
                 emit(node.lineno, "TASTE008", "warning",
                      f"top-level stub function '{node.name}' only returns a constant or passes",
                      end_lineno=node.end_lineno, col_offset=node.col_offset)
@@ -295,14 +304,13 @@ def check_file(path: Path, root: Path, changed_lines: set[int] | frozenset[int] 
             line_text = lines[node.lineno - 1] if 0 < node.lineno <= len(lines) else ""
             if "noqa: BLE001" in line_text or _has_log_call(node.body):
                 pass
-            elif any(isinstance(t, ast.Name) and t.id in SWALLOW_ALL
-                     for t in (node.type.elts if isinstance(node.type, ast.Tuple) else [node.type])):
+            elif node.type is None or any(isinstance(t, ast.Name) and t.id in SWALLOW_ALL
+                                          for t in (node.type.elts if isinstance(node.type, ast.Tuple) else [node.type])):
                 if not _passes_it_on(node):
                     emit(node.lineno, "TASTE001", "error",
-                         "except BaseException/SystemExit neither re-raises, logs nor passes the exception on",
+                         "bare except / except BaseException neither re-raises, logs nor passes the exception on",
                          end_lineno=node.end_lineno, col_offset=node.col_offset)
-            elif (node.type is None or (isinstance(node.type, ast.Name) and node.type.id == "Exception")) \
-                    and _is_swallow_body(node.body):
+            elif isinstance(node.type, ast.Name) and node.type.id == "Exception" and _is_swallow_body(node.body):
                 emit(node.lineno, "TASTE001", "error", "unlogged silent broad except Exception",
                      end_lineno=node.end_lineno, col_offset=node.col_offset)
 

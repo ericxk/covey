@@ -90,13 +90,19 @@ class CodeTasteCheckTest(unittest.TestCase):
                     except BaseException:
                         pass
             """),
-            ("covey/exit.py", """
-                def f(load):
+            ("covey/bare.py", """
+                def f(run, cleanup):
                     try:
-                        target = load()
-                    except (OSError, SystemExit):
-                        target = None
-                    return target
+                        run()
+                    except:
+                        cleanup()
+            """),
+            ("covey/gen.py", """
+                def f(step):
+                    try:
+                        step()
+                    except (OSError, GeneratorExit):
+                        return None
             """),
         ):
             self.assertIn("TASTE001", self.codes(rel, code), rel)
@@ -131,6 +137,22 @@ class CodeTasteCheckTest(unittest.TestCase):
                     except KeyboardInterrupt:
                         say("cancelled")
                         return 130
+            """),
+            ("covey/args.py", """
+                def parse(parser, words):
+                    try:
+                        known, _ = parser.parse_known_args(words)
+                    except (OSError, SystemExit):
+                        return None
+                    return known
+            """),
+            ("covey/bare_reraise.py", """
+                def f(run, cleanup):
+                    try:
+                        run()
+                    except:
+                        cleanup()
+                        raise
             """),
             ("covey/logged.py", """
                 def f(run, log):
@@ -193,8 +215,13 @@ class CodeTasteCheckTest(unittest.TestCase):
                     \"\"\"On by default.\"\"\"
                     return {value}
             """), value)
+        self.assertIn("TASTE008", self.codes("covey/called.py", "def enabled():\n    return True\n\nif enabled():\n    x = 1\n"))
         for rel, code in (
             ("covey/hook.py", "def features(app):\n    return []\n"),
+            ("covey/models_hook.py", "def models():\n    return []\n"),
+            ("covey/sources_hook.py", "def sources(environ):\n    return []\n"),
+            ("covey/mode_hook.py", "def auto_mode():\n    return ''\n"),
+            ("tests/probe.py", "def acp_lead(ctx):\n    return False\n\nPROBES = {'acp': {'lead': acp_lead}}\n"),
             ("covey/real.py", "def enabled(environ):\n    return environ.get('X') == '1'\n"),
             ("covey/words.py", "def retry_hint():\n    return '到任务卡上点“检查并继续”'\n"),
             ("covey/abstract.py", "from abc import abstractmethod\n@abstractmethod\ndef enabled():\n    return True\n"),
