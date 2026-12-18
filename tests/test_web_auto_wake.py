@@ -441,6 +441,8 @@ class AutoWakeCollectorTest(unittest.TestCase):
             project=None,
             live_record=None,
             live_checkpoint=None,
+            track_live=None,
+            track_live_topic="",
             latest=failed_job,
             records=[failed_job],
             hidden=set(),
