@@ -17,7 +17,7 @@ export const USAGE_TAB: SettingsTab = { key: 'usage', label: '用量' };
 const GROUP_META: readonly { key: SettingsGroupKey; label: string; keys: readonly string[] }[] = [
   { key: 'prefs', label: '常规与偏好', keys: ['general', 'config', 'autonomy', 'proxy', 'topic', 'main', 'groups'] },
   { key: 'work', label: '环境与记忆', keys: ['workspace', 'memory', 'plugins'] },
-  { key: 'system', label: '运行与系统', keys: ['usage', 'quota', 'upgrade', 'about'] },
+  { key: 'system', label: '运行与系统', keys: ['usage', 'quota', 'feedback', 'upgrade', 'about'] },
 ];
 
 /** 按方案 A 将平铺页签归入 3 大组（空组自动省略，未知旧页签归入第一组尾部）。电脑左栏与手机设置首页共用。 */
@@ -61,6 +61,7 @@ export function composeSettingsTabs(opts: {
   autonomyTab?: SettingsTab | null;
   pluginsTab?: SettingsTab | null;
   quotaTab?: SettingsTab | null;
+  feedbackTab?: SettingsTab | null;
   upgradeTab?: SettingsTab | null;
   aboutTab?: SettingsTab | null;
 }): SettingsTab[] {
@@ -84,6 +85,7 @@ export function composeSettingsTabs(opts: {
   push(opts.pluginsTab);
   push(USAGE_TAB);
   push(opts.quotaTab);
+  push(opts.feedbackTab);
   if (opts.upgradeTab) {
     push(opts.upgradeTab);
   } else if (opts.aboutTab) {

@@ -243,7 +243,8 @@ function glossaryRetired() {
   ].join('\n')], { cwd: REPO, encoding: 'utf8' });
   const { chinese, ascii } = JSON.parse(out);
   const cjk = /[一-鿿]/u;
-  const zh = new RegExp(chinese.join('|'), 'u');
+  // Python re.escape 会把空格转成 `\ `，在 JS /u 正则里属非法转义，这里还原为空格
+  const zh = new RegExp(chinese.map((p) => p.replace(/\\ /gu, ' ')).join('|'), 'u');
   const en = ascii.length ? new RegExp(`(?<![A-Za-z])(?:${ascii.map((w) => w.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('|')})(?![A-Za-z])`, 'iu') : null;
   return (s) => zh.exec(s) ?? (en && cjk.test(s) ? en.exec(s) : null);
 }

@@ -33,6 +33,10 @@ import './imageAnnotator.css';
 export interface ImageAnnotatorProps {
   imageUrl: string;
   filename?: string;
+  /** 打开时默认选中的标注工具（常规附件默认画框，问题反馈默认马赛克打码） */
+  initialTool?: AnnotateTool;
+  /** 导出单张大小上限（字节），默认沿用 UPLOAD_MAX_BYTES */
+  maxBytes?: number;
   onConfirm: (file: File) => void;
   onCancel: () => void;
 }
@@ -69,6 +73,8 @@ function exportCanvasBlob(canvas: HTMLCanvasElement, mime: 'image/png' | 'image/
 export const ImageAnnotator: React.FC<ImageAnnotatorProps> = ({
   imageUrl,
   filename,
+  initialTool = 'rect',
+  maxBytes = UPLOAD_MAX_BYTES,
   onConfirm,
   onCancel,
 }) => {
@@ -142,7 +148,7 @@ export const ImageAnnotator: React.FC<ImageAnnotatorProps> = ({
     setAnnotations([]);
     setDraftAnn(null);
     updateTextDraft(null);
-    setTool('rect');
+    setTool(initialTool);
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
@@ -175,7 +181,7 @@ export const ImageAnnotator: React.FC<ImageAnnotatorProps> = ({
     return () => {
       alive = false;
     };
-  }, [imageUrl, updateTextDraft]);
+  }, [imageUrl, initialTool, updateTextDraft]);
 
   const cropped = Boolean(crop && imgSize && !isFullCrop(crop, imgSize.w, imgSize.h));
   const fitted = imgSize ? fitCanvasBox(imgSize.w, imgSize.h, stageSize.w, stageSize.h) : null;
@@ -303,11 +309,12 @@ export const ImageAnnotator: React.FC<ImageAnnotatorProps> = ({
       let blob = await exportCanvasBlob(out, 'image/png');
       let ext: 'png' | 'jpg' = 'png';
       let mime: 'image/png' | 'image/jpeg' = 'image/png';
-      // 手机拍照高分辨率大图转 PNG 容易超过 20 MB，自动回退 JPEG 压缩避免丢图
-      if (blob && blob.size > UPLOAD_MAX_BYTES) {
-        for (const q of [0.9, 0.78]) {
+      // 高分辨率大图转 PNG 容易超过体积上限，自动回退 JPEG 压缩避免丢图
+      const limitBytes: number = maxBytes > 0 ? maxBytes : UPLOAD_MAX_BYTES;
+      if (blob && blob.size > limitBytes) {
+        for (const q of [0.9, 0.78, 0.66]) {
           const jpg = await exportCanvasBlob(out, 'image/jpeg', q);
-          if (jpg && jpg.size <= UPLOAD_MAX_BYTES) {
+          if (jpg && jpg.size <= limitBytes) {
             blob = jpg;
             ext = 'jpg';
             mime = 'image/jpeg';
@@ -319,8 +326,11 @@ export const ImageAnnotator: React.FC<ImageAnnotatorProps> = ({
         setExportError('导出标注图片失败（图片分辨率可能超出浏览器限制），原图已保留，可裁切后再试');
         return;
       }
-      if (blob.size > UPLOAD_MAX_BYTES) {
-        setExportError(`导出图片仍超过 ${UPLOAD_MAX_BYTES / 1024 / 1024} MB 上限，原图已保留，请先裁切缩小后再保存`);
+      if (blob.size > limitBytes) {
+        const mb: string = Number.isInteger(limitBytes / 1024 / 1024)
+          ? String(limitBytes / 1024 / 1024)
+          : (limitBytes / 1024 / 1024).toFixed(1);
+        setExportError(`导出图片仍超过 ${mb} MB 上限，原图已保留，请先裁切缩小后再保存`);
         return;
       }
       const name = annotatedFileName(filename, ext);
@@ -330,7 +340,7 @@ export const ImageAnnotator: React.FC<ImageAnnotatorProps> = ({
     } finally {
       setExporting(false);
     }
-  }, [exporting, imgSize, crop, annotations, color, size, filename, onConfirm]);
+  }, [exporting, imgSize, crop, annotations, color, size, filename, maxBytes, onConfirm]);
 
   // 捕获阶段处理键盘事件，防止 Esc 穿透到底层放大输入框，且仅在非交互元素聚焦时响应用 Enter 保存
   useEffect(() => {

@@ -1,6 +1,10 @@
 import React from 'react';
 import { AlertTriangle } from 'lucide-react';
 import type { TurnFailure, TurnView } from '@shared/api.interface';
+import { useWebOps } from '@client/src/hooks/use-workbench';
+import { canDo } from './webOps';
+import { parsePositiveJobId } from './feedback';
+import { openFeedbackDialog } from './feedbackDialogState';
 import { DismissButton, RecoverActions, useBoardOn, useRecentSaid } from './RecoverBits';
 import { OLD_FAILURE_TITLE } from './recover';
 import { splitTitle } from './topicText';
@@ -31,18 +35,43 @@ export const FailBox: React.FC<{
   onSwitch?: () => void;
 }> = ({ failure, turn, topicKey, actionable, pressing = true, canSwitch = true, isButler, onSwitch }) => {
   const board: boolean = useBoardOn();
+  const webOps = useWebOps();
+  const canFeedback: boolean = canDo(webOps, 'feedback_submit');
   // 点过检查并继续、新的一轮已经开了：这一轮不再给按钮，点的结果还写在这里
   const said = useRecentSaid(topicKey, turn.job_id);
+  const feedbackBtn: React.ReactNode = canFeedback ? (
+    <button
+      type="button"
+      className="btn sm a-ghost"
+      data-testid="turn-feedback-btn"
+      onClick={() => openFeedbackDialog({
+        tab: 'submit',
+        topicKey,
+        jobId: parsePositiveJobId(turn.job_id),
+        category: 'stuck',
+        explicitContext: true,
+      })}
+    >
+      <span>反馈这个问题</span>
+    </button>
+  ) : null;
   if (!failure) {
-    // 旧数据没有 failure：只说停住了，不编按钮
+    // 旧数据没有 failure：只说停住了，不编恢复按钮；支持一键反馈时仍允许反馈这一轮
     return (
       <div className="a-oldfail">
         <p style={{ color: 'var(--fail)', fontSize: 12 }}>{OLD_FAILURE_TITLE}</p>
         {actionable ? <p className="t3" style={{ fontSize: 12 }}>在下面写一句话，会开始下一轮。</p> : null}
+        {feedbackBtn ? <div className="fb-fail-extra" style={{ marginTop: 6 }}>{feedbackBtn}</div> : null}
       </div>
     );
   }
   const [head, rest] = splitTitle(failure.title);
+  const extraActs: React.ReactNode = (pressing && board) || feedbackBtn ? (
+    <>
+      {pressing && board ? <DismissButton topicKey={topicKey} className="btn sm a-ghost" /> : null}
+      {feedbackBtn}
+    </>
+  ) : null;
   return (
     <div className="a-fail" role="note">
       <AlertTriangle className="a-fic" />
@@ -65,10 +94,13 @@ export const FailBox: React.FC<{
           canSwitch={canSwitch}
           isButler={isButler}
           onSwitch={onSwitch}
-          extra={pressing && board ? <DismissButton topicKey={topicKey} className="btn sm a-ghost" /> : null}
+          extra={extraActs}
         />
-      ) : said && !actionable ? (
-        <span className={`rc-said${said.bad ? ' bad' : ''}`} role="status">{said.line}</span>
+      ) : (said || feedbackBtn) ? (
+        <div className="fb-fail-extra">
+          {said ? <span className={`rc-said${said.bad ? ' bad' : ''}`} role="status">{said.line}</span> : null}
+          {feedbackBtn}
+        </div>
       ) : null}
     </div>
   );

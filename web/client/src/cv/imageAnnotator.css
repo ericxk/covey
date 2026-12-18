@@ -244,6 +244,11 @@
       gap: 12px;
     }
 
+    /* 托管手机右下水印浮标存在时，抬高全屏标注弹层底距避免挡住右下角「保存标注」按钮；无浮标或关闭后归零 */
+    .cv.has-plat-badge .ia-mask {
+      padding-bottom: calc(var(--sp-3) + max(var(--sa-b), var(--wm-inset, var(--wm-clear-y))));
+    }
+
     .cv .ia-text-in {
       font-size: var(--fs-input);
       line-height: 22px;

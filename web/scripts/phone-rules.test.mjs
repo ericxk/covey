@@ -154,6 +154,9 @@ function allowedWmInsetDecl(file, decl) {
   if (file === 'cv/m/primitives.css') {
     return sels.every((s) => /\.has-plat-badge\b/u.test(s) && /\.m-sheet$/u.test(s));
   }
+  if (file === 'cv/imageAnnotator.css') {
+    return sels.every((s) => /\.has-plat-badge\b/u.test(s) && /\.ia-mask$/u.test(s));
+  }
   if (file === 'cv/notes.css') {
     return sels.every((s) => {
       if (!/\.has-plat-badge\b/u.test(s) || !/\.note-msheet\b/u.test(s) || !/\.nr-body\.is-mobile\b/u.test(s)) return false;

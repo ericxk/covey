@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import type { OutboxKind, OutboxRequest, OutboxResponse, OutboxStatus, PendingSwitchInfo, RoomResponse, SnapshotResponse, TurnsResponse } from '@shared/api.interface';
 import { PLUGIN_READ_ACTIONS } from '@shared/api.interface';
 import { fetchOutboxStatus, postOutbox } from '@client/src/api/workbench';
-import { MEMORY_KEY, QUOTA_KEY, ROOM_KEY, SCHEDULES_KEY, SETTINGS_KEY, SNAPSHOT_KEY, TIDY_KEY, UPGRADE_KEY, projectKey, turnsKey } from '@client/src/hooks/use-workbench';
+import { FEEDBACK_KEY, MEMORY_KEY, QUOTA_KEY, ROOM_KEY, SCHEDULES_KEY, SETTINGS_KEY, SNAPSHOT_KEY, TIDY_KEY, UPGRADE_KEY, projectKey, turnsKey } from '@client/src/hooks/use-workbench';
 import { PLUGINS_INDEX_KEY, pluginDetailKey } from '@client/src/hooks/use-plugins';
 import { BROWSER_KEY } from './browserModel';
 import { localImage } from './localImageCache';
@@ -49,7 +49,7 @@ import {
 
 const PLUGIN_READ_ACTION_SET = new Set<string>(PLUGIN_READ_ACTIONS);
 /** 结果随回执一起返回、页面要拿着数据用的按需拉取操作 */
-const RECEIPT_DATA_KINDS = new Set<OutboxKind>(['artifact_fetch', 'steps_fetch', 'note_op', 'share_doc']);
+const RECEIPT_DATA_KINDS = new Set<OutboxKind>(['artifact_fetch', 'steps_fetch', 'note_op', 'share_doc', 'feedback_submit']);
 /** 已用轻提示告知用户“没有并进去、排在后面单独执行”的 op_id 去重表 */
 const apartNoticedOps = new Set<string>();
 
@@ -183,6 +183,7 @@ async function pullOf(qc: QueryClient, p: Pull): Promise<void> {
     : p.t === 'upgrade' ? UPGRADE_KEY
     : p.t === 'quota' ? QUOTA_KEY
     : p.t === 'schedules' ? SCHEDULES_KEY
+    : p.t === 'feedback' ? FEEDBACK_KEY
     : p.t === 'browser' ? BROWSER_KEY
     : p.t === 'plugins' ? PLUGINS_INDEX_KEY
     : p.t === 'plugin_detail' ? pluginDetailKey(p.id)

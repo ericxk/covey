@@ -12,6 +12,7 @@ import {
   LayoutGrid,
   Link2,
   ListFilter,
+  MessageSquarePlus,
   MoreHorizontal,
   Pin,
   Plus,
@@ -22,7 +23,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type { QuestionView, SettingsDeviceRow, SettingsNodesPage, SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { useCatalogSummary, useSettings, useSnapshot, useSnapshotLive, useStats, useTidy } from '@client/src/hooks/use-workbench';
+import { useCatalogSummary, useSettings, useSnapshot, useSnapshotLive, useStats, useTidy, useWebOps } from '@client/src/hooks/use-workbench';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
@@ -37,6 +38,8 @@ import { ActCard, HaltCard, ResultRow, RunRow } from './Board';
 import { formatCount } from './boardLedger';
 import { BoardRail } from './BoardRail';
 import { staleWords } from './format';
+import { canDo } from './webOps';
+import { openFeedbackDialog } from './feedbackDialogState';
 import { useCancelled } from './LaterBits';
 import { revisitMark } from './laterWords';
 import { STATES } from './look.gen';
@@ -170,6 +173,24 @@ const HomeMobileSyncLive: React.FC<{ live: boolean }> = ({ live }) => {
 const HomeMobileSync: React.FC<{ live: boolean }> = ({ live }) => {
   const paneActive: boolean = usePaneActive();
   return paneActive ? <HomeMobileSyncLive live={live} /> : null;
+};
+
+/** 仅当服务端支持 feedback_submit 时渲染的底部轻入口（不挤占顶栏和底栏） */
+const HomeFeedbackArchiveRow: React.FC = () => {
+  const ops = useWebOps();
+  if (!canDo(ops, 'feedback_submit')) return null;
+  return (
+    <button
+      type="button"
+      className="m-arch-row"
+      data-testid="home-feedback-btn"
+      onClick={() => openFeedbackDialog()}
+    >
+      <MessageSquarePlus className="m-arch-ico" aria-hidden="true" />
+      <span className="m-arch-lbl">反馈问题</span>
+      <ChevronRight className="m-arch-chev" aria-hidden="true" />
+    </button>
+  );
 };
 
 /** 仅当已装插件提供工作台应用时渲染的底部轻分组（保留低频 ambient 索引订阅） */
@@ -1093,6 +1114,8 @@ const MobileLobbyPage: React.FC = () => {
                       <ChevronRight className="m-arch-chev" aria-hidden="true" />
                     </Link>
                   ) : null}
+
+                  <HomeFeedbackArchiveRow />
                 </div>
               </section>
             </div>

@@ -35,7 +35,7 @@ import type {
   UploadDoneResponse,
   UploadPartRequest,
   UploadStartRequest,
-  UploadStartResponse, MainMemoryResponse, UpgradeResponse, QuotaResponse, MemoryKeyResponse, SchedulesResponse, HomeFilesResponse, BrowserResponse,
+  UploadStartResponse, MainMemoryResponse, UpgradeResponse, QuotaResponse, MemoryKeyResponse, SchedulesResponse, FeedbackResponse, HomeFilesResponse, BrowserResponse,
   SnapshotReply,
 } from '@shared/api.interface';
 
@@ -329,6 +329,33 @@ export async function fetchSchedules(): Promise<SchedulesResponse | null> {
   const res = await axiosForBackend({ url: '/api/schedules', method: 'GET' });
   const d = res.data as SchedulesResponse | '';
   return d && typeof d === 'object' && d.data && typeof d.data === 'object' ? d : null;
+}
+
+/** v107：我的反馈查询结果；supported=false 表示旧网页服务端回 404/501（应隐藏入口），response=null 表示尚未推过（空列表） */
+export type FeedbackFetchResult =
+  | { supported: true; response: FeedbackResponse | null }
+  | { supported: false };
+
+/** v107：读取「我的反馈」（服务端带弱 ETag，304 由浏览器缓存透明还原为 200）；显式区分 404 与 200 空体 */
+export async function fetchFeedback(): Promise<FeedbackFetchResult> {
+  try {
+    const res = await axiosForBackend({
+      url: '/api/feedback',
+      method: 'GET',
+      headers: { 'X-Covey-Intent': 'user' },
+    });
+    noteDegraded(res.headers);
+    if (res.status === 404 || res.status === 501) return { supported: false };
+    throwIfHttpError(res);
+    const d = res.data as FeedbackResponse | '' | null;
+    const valid = d && typeof d === 'object' && d.data && typeof d.data === 'object' ? d : null;
+    return { supported: true, response: valid };
+  } catch (err: unknown) {
+    const status: number | undefined = (err as { response?: { status?: number }; status?: number } | null)?.response?.status
+      ?? (err as { status?: number } | null)?.status;
+    if (status === 404 || status === 501) return { supported: false };
+    throw err;
+  }
 }
 
 /** v94：网页签状态（常驻浏览器各话题页面、驾驶权四态、直连端口令牌、看进度最新帧）；Covey 没推过时是 null */

@@ -1,7 +1,7 @@
 import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { BookOpen, ChevronLeft, ChevronRight, ExternalLink, FolderInput, FolderOutput, Globe, Link2, ListOrdered, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Search, Share2, UserPlus, X } from 'lucide-react';
+import { BookOpen, ChevronLeft, ChevronRight, ExternalLink, FolderInput, FolderOutput, Globe, Link2, ListOrdered, MessageSquarePlus, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Search, Share2, UserPlus, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { BrowserControl, SnapshotProject, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useBrowserTopicSession } from '@client/src/hooks/use-browser';
@@ -36,6 +36,9 @@ import { plainStepText, shortenAbsPaths } from './processStream';
 import { enterHold, hasOpenAsk, shouldTreatTopicMissing, topicKeyOf } from './topicSlot';
 import { headAction, type HeadAction } from './railTabs';
 import { copyActionLink, topicActionFlags, topicHref, useActionCaps } from './actions';
+import { canDo } from './webOps';
+import { parsePositiveJobId } from './feedback';
+import { openFeedbackDialog } from './feedbackDialogState';
 import { PinButton, pinnedNow, usePinTopic } from './PinBits';
 import { moveTopicToProject, RenameInput, TitleEdit } from './TitleEdit';
 import { byMember, groupLine, isLeftGroup, isOutsideTopic, outsideTopicTitle, readonlyWords, starterWords, topicAllows } from './groups';
@@ -724,6 +727,34 @@ const TopicHead: React.FC<{
                 <Share2 aria-hidden="true" />
                 <span className="tm-item-tx"><span>在专项里看</span></span>
               </Link>
+            ) : null}
+            {canDo(settings?.data?.ops, 'feedback_submit') ? (
+              <button
+                type="button"
+                className="tm-item"
+                data-testid="topic-more-feedback"
+                onClick={() => {
+                  const latest = lastAgent(turns);
+                  const failedJob = latest && (isFailedTurn(latest.status) || Boolean(latest.failure))
+                    ? parsePositiveJobId(latest.job_id)
+                    : (failed ? parsePositiveJobId(t.latest_job_id) : undefined);
+                  closeMore();
+                  openFeedbackDialog({
+                    tab: 'submit',
+                    topicKey: t.key,
+                    topicLabel: t.number ? `T${t.number} ${t.title}` : t.title,
+                    jobId: failedJob,
+                    category: failedJob ? 'stuck' : 'bug',
+                    explicitContext: true,
+                  });
+                }}
+              >
+                <MessageSquarePlus aria-hidden="true" />
+                <span className="tm-item-tx">
+                  <span>反馈本话题问题</span>
+                  <span className="tm-item-sub">自动附脱敏诊断并转交管家排查</span>
+                </span>
+              </button>
             ) : null}
             {t.chat?.open_url ? (
               <a className="tm-item" href={t.chat.open_url} target="_blank" rel="noreferrer" onClick={closeMore}>

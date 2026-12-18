@@ -559,6 +559,29 @@ export function searchGroups(
     });
   }
 
+  const feedbackLabel: string | null = label('feedback');
+  if (feedbackLabel) {
+    out.push({
+      id: 'feedback:all',
+      tab: 'feedback',
+      tabLabel: feedbackLabel,
+      title: '问题反馈与进度',
+      look: 'links',
+      go: '去我的反馈',
+      note: '反馈 一键反馈 问题反馈 报错 停住了 太慢 不好用 建议 我的反馈 排查进展',
+      items: [
+        {
+          kind: 'link',
+          key: 'feedback:list',
+          label: '我的反馈',
+          value: '提交问题反馈、查看排查结论与修复状态',
+          to: '/settings/feedback',
+          hay: norm('反馈 一键反馈 问题反馈 报错 停住了 建议 我的反馈 排查 结论'),
+        },
+      ],
+    });
+  }
+
   const about = aboutOf(data);
   const aboutHostTab = upLabel ? 'upgrade' : aboutLabel ? ABOUT_TAB.key : null;
   const aboutHostLabel = upLabel ?? aboutLabel;

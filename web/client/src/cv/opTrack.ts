@@ -73,6 +73,7 @@ export type Pull =
   | { t: 'upgrade' }
   | { t: 'quota' }
   | { t: 'schedules' }
+  | { t: 'feedback' }
   | { t: 'browser' }
   | { t: 'plugins' }
   | { t: 'plugin_detail'; id: string };
@@ -185,6 +186,8 @@ export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'paylo
   if (kind === 'quota_refresh') return { all: [{ t: 'quota' }], follow: [{ t: 'quota' }] };
   // v48：Covey 回执之前推了改过的周期任务；下一次、最近几次随后可能再推一次，再补取一会儿
   if (kind === 'schedule_save' || kind === 'schedule_remove') return { all: [{ t: 'schedules' }], follow: [{ t: 'schedules' }] };
+  // v107：一键反馈回执之前推了 feedback 条目；补拉校准我的反馈列表，不额外拖慢话题与快照
+  if (kind === 'feedback_submit') return { all: [{ t: 'feedback' }], follow: [{ t: 'feedback' }] };
   if (kind === 'browser_op') {
     const action: string = typeof body.payload?.action === 'string' ? body.payload.action : '';
     return action === 'watch'
@@ -821,7 +824,7 @@ export function patchedPulls(items: ReadonlyArray<{ type: string; key: string }>
       } else if (k.startsWith('plugin:item:')) {
         add({ t: 'plugin_detail', id: k.slice('plugin:item:'.length) });
       } else {
-        add(k === 'tidy' ? { t: 'tidy' } : k === 'upgrade' ? { t: 'upgrade' } : k === 'quota' ? { t: 'quota' } : k === 'schedules' ? { t: 'schedules' }
+        add(k === 'tidy' ? { t: 'tidy' } : k === 'upgrade' ? { t: 'upgrade' } : k === 'quota' ? { t: 'quota' } : k === 'schedules' ? { t: 'schedules' } : k === 'feedback' ? { t: 'feedback' }
           : k === 'memory' || k.startsWith('memory:') ? { t: 'memory' } : { t: 'settings' });
       }
     } else if (it.type !== 'login') {

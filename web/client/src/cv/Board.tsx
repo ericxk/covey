@@ -9,7 +9,7 @@ import type { QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic, St
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { ledgerOf } from '@shared/topicLedger';
 import { computeAllTopicsTotal } from '@client/src/data/catalogData';
-import { hoverPrefetch, newOpId, useCatalogSummary, useLedger, useSettings, useSnapshot, useSnapshotLive, useStats, useTidy, useTurns } from '@client/src/hooks/use-workbench';
+import { hoverPrefetch, newOpId, useCatalogSummary, useLedger, useSettings, useSnapshot, useSnapshotLive, useStats, useTidy, useTurns, useWebOps } from '@client/src/hooks/use-workbench';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { intentButton } from '@client/src/lib/navIntent';
@@ -43,6 +43,9 @@ import { AutonomyCapsule } from './AutonomyCapsule';
 import { autoAdvanceTag, questionAutoAdvance } from './autonomy';
 import { TidyPanel } from './Tidy';
 import { ProjectOps, reopenProject } from './ProjectOps';
+import { canDo } from './webOps';
+import { parsePositiveJobId } from './feedback';
+import { openFeedbackDialog } from './feedbackDialogState';
 import { BoardRail } from './BoardRail';
 import { BoardLedgerEntry } from './BoardLedger';
 import { deriveBoardLedgerView } from './boardLedger';
@@ -171,6 +174,24 @@ export const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: Snapshot
   const open = (): void => { void nav(where); };
   // 不管了：告诉 Covey 把话题从看板拿掉（同飞书看板卡），推回来 board 为空就不算要你处理了；不再在本机另记（P1-C3）
   const dismissBtn: React.ReactNode = board && t.kind === 'topic' ? <DismissButton topicKey={t.key} /> : null;
+  const webOps = useWebOps();
+  const feedbackBtn: React.ReactNode = tone === 'stopped' && canDo(webOps, 'feedback_submit') ? (
+    <button
+      type="button"
+      className="btn sm txt"
+      data-testid="board-feedback-btn"
+      onClick={() => openFeedbackDialog({
+        tab: 'submit',
+        topicKey: t.key,
+        topicLabel: butler ? '管家' : (t.number ? `T${t.number} ${t.title}` : t.title),
+        jobId: parsePositiveJobId(t.latest_job_id),
+        category: 'stuck',
+        explicitContext: true,
+      })}
+    >
+      <span>反馈这个问题</span>
+    </button>
+  ) : null;
   const quickLocked: boolean = quickOp.busy || quickOp.phase === 'done' || quickOp.phase === 'timeout';
   const answer = (label: string): void => {
     if (!q || !item) return;
@@ -286,11 +307,12 @@ export const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: Snapshot
             isButler={butler}
             noJob={open}
             onSwitch={() => { void nav(`${topicPath(t)}?switch=1`); }}
-            extra={<>{dismissBtn}<Link to={where} className="nb-ctx-link short" data-testid="board-ask-context">看上下文 ›</Link></>}
+            extra={<>{dismissBtn}{feedbackBtn}<Link to={where} className="nb-ctx-link short" data-testid="board-ask-context">看上下文 ›</Link></>}
           />
         ) : tone === 'stopped' ? (
           <div className="nb-btns">
             {dismissBtn}
+            {feedbackBtn}
             <Link to={where} className="nb-ctx-link short" data-testid="board-ask-context">看上下文 ›</Link>
           </div>
         ) : tone === 'waiting' ? (
@@ -367,14 +389,15 @@ export const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: Snapshot
           noJob={open}
           // 换个模型：进话题页，输入框下沿的换配置面板直接展开（?switch=1）
           onSwitch={() => { void nav(`${topicPath(t)}?switch=1`); }}
-          extra={<>{dismissBtn}<button type="button" className="btn sm" {...intentButton(where, open)}>打开话题</button></>}
+          extra={<>{dismissBtn}{feedbackBtn}<button type="button" className="btn sm" {...intentButton(where, open)}><span>打开话题</span></button></>}
         />
       ) : (
         <div className="nb-btns">
           {tone === 'stopped' ? (
             <>
               {dismissBtn}
-              <button type="button" className="btn sm" {...intentButton(where, open)}>打开查看</button>
+              {feedbackBtn}
+              <button type="button" className="btn sm" {...intentButton(where, open)}><span>打开查看</span></button>
             </>
           ) : tone === 'waiting' ? (
             butler ? (
