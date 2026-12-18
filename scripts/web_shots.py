@@ -1332,6 +1332,39 @@ def push(state, base, key_file, now, extra=()):
     return pushed + len(all_extra)
 
 
+@contextlib.contextmanager
+def selfhost(main_js, port, scratch):
+    """The self-hosted page of ``main_js`` (dist-selfhost/server/selfhost/main.js) on 127.0.0.1:``port``, its database,
+    TLS folder, made-up key and log in ``scratch``: yields (its base URL, the key file); its whole process group stopped
+    after. SystemExit when it does not answer /healthz within a minute."""
+    base = f"http://127.0.0.1:{port}"
+    key_file = scratch / "key"
+    key_file.write_text("demo-key-not-real-" + os.urandom(12).hex() + "\n")
+    key_file.chmod(0o600)
+    env = {**os.environ, "COVEY_WEB_PORT": str(port), "COVEY_WEB_DB_DIR": str(scratch / "db"),
+           "COVEY_WEB_KEY_FILE": str(key_file), "COVEY_WEB_STATIC_DIR": str(main_js.parents[2] / "client"),
+           "COVEY_WEB_TLS_DIR": str(scratch / "tls"), "DATABASE_URL": "", "NODE_ENV": "production"}
+    with open(scratch / "server.log", "wb") as log:
+        server = subprocess.Popen(["node", str(main_js)], cwd=str(main_js.parents[3]), env=env, stdin=subprocess.DEVNULL,
+                                  stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        for _ in range(60):
+            try:
+                call(base, "/healthz").read()
+                break
+            except OSError:
+                time.sleep(1)
+        else:
+            raise SystemExit("the page did not start: " + (scratch / "server.log").read_text()[-2000:])
+        yield base, key_file
+    finally:
+        os.killpg(server.pid, signal.SIGTERM)  # Its whole process group (start_new_session).
+        try:
+            server.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(server.pid, signal.SIGKILL)
+
+
 def call(base, path, *, method="GET", body=None, headers=None):
     request = urllib.request.Request(base + path, method=method, data=None if body is None else json.dumps(body).encode(),
                                      headers={"user-agent": UA, **({"content-type": "application/json"} if body is not None else {}),
@@ -2619,28 +2652,10 @@ def main(argv=None):
     if not main_js.is_file():
         parser.error(f"no {main_js}: build it first (bash web/deploy/selfhost/build.sh <dir>)")
     out.mkdir(parents=True, exist_ok=True)
-    base = f"http://127.0.0.1:{args.port}"
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # Stopped from outside: the finally below still stops the server.
     with tempfile.TemporaryDirectory(prefix="covey-web-shots-") as scratch:
         scratch = Path(scratch)
-        key_file = scratch / "key"
-        key_file.write_text("demo-key-not-real-" + os.urandom(12).hex() + "\n")
-        key_file.chmod(0o600)
-        env = {**os.environ, "COVEY_WEB_PORT": str(args.port), "COVEY_WEB_DB_DIR": str(scratch / "db"),
-               "COVEY_WEB_KEY_FILE": str(key_file), "COVEY_WEB_STATIC_DIR": str(main_js.parents[2] / "client"),
-               "COVEY_WEB_TLS_DIR": str(scratch / "tls"), "DATABASE_URL": "", "NODE_ENV": "production"}
-        with open(scratch / "server.log", "wb") as log:
-            server = subprocess.Popen(["node", str(main_js)], cwd=str(main_js.parents[3]), env=env, stdin=subprocess.DEVNULL,
-                                      stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        try:
-            for _ in range(60):
-                try:
-                    call(base, "/healthz").read()
-                    break
-                except OSError:
-                    time.sleep(1)
-            else:
-                raise SystemExit("the page did not start: " + (scratch / "server.log").read_text()[-2000:])
+        with selfhost(main_js, args.port, scratch) as (base, key_file):
             state = scratch / "state"
             state.mkdir()
             now = time.time()
@@ -2703,12 +2718,6 @@ def main(argv=None):
                       out / "compare.json")
                 return 1 if bad else 0
             shoot(base, login(base, key_file.read_text().strip()), out, args.browser, pages, args.variants, now=now)
-        finally:
-            os.killpg(server.pid, signal.SIGTERM)  # Its whole process group (start_new_session).
-            try:
-                server.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                os.killpg(server.pid, signal.SIGKILL)
     return 0
 
 

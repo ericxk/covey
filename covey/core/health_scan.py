@@ -23,10 +23,14 @@ What ``scan`` reads, each part on its own (a part that cannot be read says so in
 - ``attention``: 人参与率 of the whole China days before (yesterday, the last seven and the seven before them),
   whatever the window (core/attention_scan.py); jobs/.index is read once for it and ``jobs``, and their record reads
   share one time limit.
+- ``self_drive``: Covey 自驱账 of the 群日报's project (``Places.project_id``; none without one) over the same whole
+  days: the work the owner raised himself against what Covey found and pushed on its own (core/self_drive.py), its
+  record reads under a time limit of their own.
 
 Times are China time (core/quiet_hours.py ``ZONE``), the briefing's date too. The briefing (``briefing``) and
 ``<state>/daily-briefings/`` (``config.json``, ``cooldown.json``, a briefing a day) are shared with the card that shows
-the briefing and takes the owner's picks: this module only reads them.
+the briefing and takes the owner's picks: this module only reads them. So is ``ui-patrol/<date>.json`` there, the UI
+巡检 scripts/daily_ui_patrol.py wrote that day (``ui_patrol``): the briefing takes its hard defects and its candidates.
 """
 from __future__ import annotations
 
@@ -42,7 +46,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from covey.core import attention_briefing, attention_scan, failure
+from covey.core import attention_briefing, attention_scan, failure, self_drive
 from covey.core.quiet_hours import ZONE
 from covey.core.scan_io import (CHANNEL, DOC_TOKEN, EMAIL, FEISHU_ID, IPV4, PHONE, READ_SECONDS, RESOURCE, TOKEN, Reads,
                                 as_number, epoch, job_names, read_json, redact, short_path)
@@ -53,6 +57,10 @@ BRIEFINGS = "daily-briefings"  # Under the state directory: config.json, cooldow
 CONFIG = "config.json"
 COOLDOWN = "cooldown.json"
 BRIEFING_NAME = "{date}.json"
+UI_PATROL = "ui-patrol"  # Under BRIEFINGS: a UI 巡检 a day (scripts/daily_ui_patrol.py), its screenshots in <date>/.
+UI_SHOWN, UI_CANDIDATES, UI_SIZES, UI_NOTES = 5, 5, 6, 3  # Of a UI 巡检 the 日报 carries at most (the rest counted).
+SIZE = re.compile(r"\d{3,4}x\d{3,4}")  # A viewport the UI 巡检 drew the page at: 1440x900.
+PROJECT = re.compile(r"[0-9a-z]{6,32}")  # core/projects.py ID_RE.
 COOLDOWN_DAYS = 14  # A proposal the owner skipped or approved is not proposed again for this long.
 AUTO_FIX_PER_DAY = 2  # Hard bugs fixed without asking, at most, in a day.
 # What config.json may set: (default, lowest, highest). max_bugs_per_day is also how many bugs the card lists.
@@ -213,6 +221,7 @@ class Places:
     state_dir: Path
     data_home: Path | None = None
     repos: tuple = ()
+    project_id: str = ""  # The 群日报's project (config.json): its 自驱账 is counted; '' counts none.
 
 
 @dataclass(frozen=True)
@@ -737,6 +746,11 @@ def scan(places: Places, hours: float = HOURS, now: float | None = None, read_se
     report["attention"] = attention_scan.part(state_dir, now, reads, index)
     took["attention"] = round((time.monotonic() - started) * 1000)
     notes += [f"人参与率：{note}" for note in report["attention"]["notes"]]
+    if places.project_id:
+        started = time.monotonic()
+        report["self_drive"] = self_drive.part(state_dir, places.project_id, now, Reads(read_seconds), index)
+        took["self_drive"] = round((time.monotonic() - started) * 1000)
+        notes += [f"自驱账：{note}" for note in report["self_drive"]["notes"]]
     report["took_ms"] = took
     report["notes"] = notes
     return report
@@ -929,18 +943,21 @@ def previous_outcomes(previous: dict | None, cooldown, now: float) -> list:
 
 def briefing(report: dict, ledger: Ledger = Ledger(), previous: dict | None = None, now: float | None = None,
              fixed_today: int = 0, settings: dict | None = None,
-             fleet: attention_briefing.Fleet = attention_briefing.Fleet(), past: dict | None = None) -> dict:
+             fleet: attention_briefing.Fleet = attention_briefing.Fleet(), past: dict | None = None,
+             patrol: dict | None = None) -> dict:
     """The daily briefing of ``report``: ``date``; ``circuit_breaker``; ``yesterday`` (``launches``); ``today_bugs``
     (``bug_candidates`` less those cooling, planned by ``plan_auto_fix`` with config.json's ``max_bugs_per_day``: the
     first BUGS_SHOWN, and any to fix without asking, ``today_bugs_more`` the rest); ``today_features`` (the first
-    人参与率 proposal not cooling, if any: the step that drafts the others adds them); ``attention_candidates`` (the
-    other proposals not cooling, for that step to pick from); ``attention`` (人参与率 of this machine and of ``fleet``,
-    the other machines, core/attention_briefing.py ``as_json``); ``fleet_note`` (other machines: empty on one);
-    ``previous_outcomes``, the approved 人参与率 proposals with their ``review`` (``past``: the briefings of the days
-    they were approved on, ``approval_briefings``); ``cooled`` (the bugs and proposals left out for their cooldown);
-    ``cooldown`` (whether the ledger was read: when it was not, no proposal goes into ``today_features``); ``settings``
-    and the report itself (``health``). A report without a usable ``attention`` part makes no proposal and no
-    ``attention``, and says why in its notes."""
+    人参与率 proposal and the first UI 巡检 candidate not cooling, if any: the step that drafts the others adds them);
+    ``attention_candidates`` and ``ui_candidates`` (the other proposals and candidates not cooling, for that step to
+    pick from); ``attention`` (人参与率 of this machine and of ``fleet``, the other machines,
+    core/attention_briefing.py ``as_json``); ``self_drive`` (Covey 自驱账 of the report's, ``drive_section``);
+    ``ui_patrol`` (``patrol``, the day's UI 巡检 as ``ui_patrol`` read it: its section); ``fleet_note`` (other machines:
+    empty on one); ``previous_outcomes``, the approved 人参与率 proposals with their ``review`` (``past``: the briefings
+    of the days they were approved on, ``approval_briefings``); ``cooled`` (the bugs and proposals left out for their
+    cooldown); ``cooldown`` (whether the ledger was read: when it was not, no proposal goes into ``today_features``);
+    ``settings`` and the report itself (``health``). A report without a usable ``attention`` part makes no 人参与率
+    proposal and no ``attention``, and says why in its notes."""
     now = time.time() if now is None else now
     settings = settings or {name: default for name, (default, _, _) in SETTINGS.items()}
     breaker = circuit_breaker(report)
@@ -958,10 +975,31 @@ def briefing(report: dict, ledger: Ledger = Ledger(), previous: dict | None = No
     out = {"version": VERSION, "date": day_of(now), "circuit_breaker": breaker,
            "yesterday": went_live[:COMMITS_SHOWN], "yesterday_more": max(0, len(went_live) - COMMITS_SHOWN),
            "today_bugs": shown, "today_bugs_more": len(planned) - len(shown), "today_features": [],
-           "attention_candidates": [], "fleet_note": "",
+           "attention_candidates": [], "ui_candidates": [], "fleet_note": "",
            "previous_outcomes": previous_outcomes(previous, ledger.items, now), "cooled": cooled,
            "cooldown": {"loaded": ledger.loaded, "items": len(ledger.items), "notes": list(ledger.notes)},
            "settings": settings, "health": report}
+    if report.get("self_drive", {}).get("project_known"):
+        out["self_drive"] = drive_section(report["self_drive"])
+
+    def not_cooling(rows):
+        fresh = []
+        for row in rows:
+            item = cooling(ledger.items, row["key"], row["title"], now)
+            if item is None:
+                fresh.append(row)
+            else:
+                cooled.append({"key": row["key"], "title": row["title"], "status": item.status,
+                               "until": local_iso(item.expires_at)})
+        return fresh
+
+    # Without the ledger nothing tells what cools: as no bug is fixed without asking then, none goes onto the card.
+    placed = 1 if ledger.loaded else 0
+    if patrol is not None:
+        offered = not_cooling(patrol["candidates"])
+        out["today_features"], out["ui_candidates"] = offered[:placed], offered[placed:]
+        out["ui_patrol"] = {**patrol["section"], "notes": [*patrol["section"]["notes"], *(
+            ["冷却账本读不出，今天的 UI 候选都留在候选里，没放上日报"] if not ledger.loaded and offered else [])]}
     if "attention" not in report:  # A report of an older scan, or one put together by hand.
         return out
     try:
@@ -969,23 +1007,78 @@ def briefing(report: dict, ledger: Ledger = Ledger(), previous: dict | None = No
     except attention_briefing.Bad as exc:
         report["notes"].append(f"人参与率的计数格式不对（{exc}），日报没带这一段，也没出提案")
         return out
-    offered = []
-    for row in attention_briefing.proposals(found):
-        item = cooling(ledger.items, row["key"], row["title"], now)
-        if item is None:
-            offered.append(row)
-        else:
-            cooled.append({"key": row["key"], "title": row["title"], "status": item.status,
-                           "until": local_iso(item.expires_at)})
-    # Without the ledger nothing tells what cools: as no bug is fixed without asking then, none goes onto the card.
-    placed = 1 if ledger.loaded else 0
-    out["today_features"], out["attention_candidates"] = offered[:placed], offered[placed:]
+    offered = not_cooling(attention_briefing.proposals(found))
+    out["today_features"] = offered[:placed] + out["today_features"]
+    out["attention_candidates"] = offered[placed:]
     out["previous_outcomes"] = attention_briefing.reviewed(out["previous_outcomes"], ledger.items, past or {}, found,
                                                            now)
     out["attention"] = attention_briefing.as_json(found)
     if not ledger.loaded and offered:
         out["attention"]["notes"].append("冷却账本读不出，今天的提案都留在候选里，没放上日报")
     return out
+
+
+def drive_section(part: dict) -> dict:
+    """What the 日报 carries of a ``self_drive`` part (core/self_drive.py ``part``): each window's counts without its
+    dates, and the notes."""
+    return {**{name: {key: value for key, value in part["windows"][name].items() if key not in ("from", "to")}
+               for name in self_drive.WINDOWS}, "notes": [clean(note, NOTE_CHARS) for note in part["notes"]]}
+
+
+def project_of(state_dir: Path) -> str:
+    """config.json's ``project_id`` when it has a project id's shape (core/projects.py ID_RE), '' else: the project
+    whose 自驱账 the scan counts."""
+    data = read_json(Path(state_dir) / BRIEFINGS / CONFIG) or {}
+    value = data.get("project_id")
+    return value if isinstance(value, str) and PROJECT.fullmatch(value) else ""
+
+
+def ui_patrol(state_dir: Path, date: str) -> tuple:
+    """(the UI 巡检 of ``date`` as the briefing takes it, what was wrong with it, in words), read once here from
+    ``ui-patrol/<date>.json`` under BRIEFINGS (scripts/daily_ui_patrol.py ``report``): ``{"section": …, "candidates":
+    [{key, title, why}]}``, ``section`` what the 日报's ``ui_patrol`` says (core/daily_briefing.py): ``date``, ``at``
+    (HH:MM), ``checked``, ``pages``, ``sizes``, ``hard_total``, ``hard`` (the first UI_SHOWN, ``{key, title}``),
+    ``candidates`` (how many), ``shots`` and ``notes``; every text cleaned (``clean``) and cut, a key of KEY's shape
+    only, an item of another shape left out and counted. (None, []) when there is no ``ui-patrol`` folder (no UI 巡检
+    here); (None, [why]) when the day's file is missing, unreadable or of another version or date."""
+    folder = Path(state_dir) / BRIEFINGS / UI_PATROL
+    if not there(folder):
+        return None, []
+    name = f"{UI_PATROL}/{BRIEFING_NAME.format(date=date)}"
+    data = read_json(folder / BRIEFING_NAME.format(date=date))
+    if data is None:
+        return None, [f"今天没有 UI 巡检结果（{name} 没有或读不出）"]
+    if data.get("version") != 1 or data.get("date") != date:
+        return None, [f"{name} 不是第 1 版或日期不对，没用上"]
+    wrong = 0
+
+    def count(value):
+        return value if type(value) is int and value >= 0 else 0
+
+    def rows(key, fields):
+        nonlocal wrong
+        kept_rows = []
+        for row in data.get(key) if isinstance(data.get(key), list) else ():
+            if (not isinstance(row, dict) or not isinstance(row.get("key"), str) or not KEY.fullmatch(row["key"])
+                    or not isinstance(row.get("title"), str) or not row["title"].strip()):
+                wrong += 1
+                continue
+            kept_rows.append({"key": row["key"], "title": clean(row["title"], TITLE_CHARS),
+                              **{field: clean(row.get(field) if isinstance(row.get(field), str) else "", NOTE_CHARS)
+                                 for field in fields}})
+        return kept_rows
+    hard, candidates = rows("hard", ()), rows("candidates", ("why",))
+    matrix = data.get("matrix") if isinstance(data.get("matrix"), dict) else {}
+    sizes = [size for size in matrix.get("sizes", ()) if isinstance(size, str) and SIZE.fullmatch(size)]
+    scenes = matrix.get("scenes") if isinstance(matrix.get("scenes"), list) else []
+    at = epoch(data["generated_at"]) if isinstance(data.get("generated_at"), str) else None
+    notes = [clean(note, NOTE_CHARS) for note in data.get("notes", ()) if isinstance(note, str) and note.strip()]
+    notes += [f"有 {wrong} 条格式不对，没算进来"] if wrong else []
+    section = {"date": date, "at": dt.datetime.fromtimestamp(at, ZONE).strftime("%H:%M") if at is not None else "",
+               "checked": count(data.get("checked")), "pages": len(scenes), "sizes": sizes[:UI_SIZES],
+               "hard_total": len(hard), "hard": hard[:UI_SHOWN], "candidates": len(candidates),
+               "shots": f"{UI_PATROL}/{date}" if there(folder / date) else "", "notes": notes[:UI_NOTES]}
+    return {"section": section, "candidates": candidates[:UI_CANDIDATES]}, []
 
 
 def approval_briefings(state_dir: Path, ledger: Ledger, now: float) -> dict:

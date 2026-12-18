@@ -18,6 +18,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from covey.core import daily_briefing as briefings
 from covey.core import health_scan as hs
 from covey.core import scan_io
 
@@ -746,6 +747,107 @@ class BriefingTest(StateCase):
                  "signature": "", "stack": [], "count": 20 - i} for i in range(14)]
         planned = hs.plan_auto_fix(bugs, {"paused": False, "reasons": []}, per_day=12)
         self.assertEqual([bug["key"] for bug in planned[:4]], ["b10", "b11", "b12", "b13"])
+
+
+def patrol_file(date, **more):
+    """A UI 巡检's JSON as scripts/daily_ui_patrol.py ``report`` writes it: two hard defects, two candidates."""
+    return {"version": 1, "date": date, "generated_at": f"{date}T06:03:00+08:00",
+            "matrix": {"sizes": ["1440x900", "390x844", "375x844"], "themes": ["light", "dark"],
+                       "scenes": ["board", "question", "timeline"]},
+            "checked": 18,
+            "hard": [{"key": "ui-button-text-question", "kind": "button_text", "scene": "question",
+                      "title": "长选项问题卡：按钮文字溢出（手机 390、手机 375）", "count": 1, "samples": []},
+                     {"key": "ui-contrast-timeline", "kind": "contrast", "scene": "timeline",
+                      "title": f"简报脉络图：深色对比度不够 {OPEN_ID}", "count": 1, "samples": []}],
+            "candidates": [{"key": "ui-fix-button-text", "title": "一次修掉按钮文字溢出：长选项问题卡", "why": "凌晨实测"},
+                           {"key": "ui-fix-contrast", "title": "一次修掉深色对比度不够：简报脉络图", "why": "凌晨实测"}],
+            "shots": f"ui-patrol/{date}", "took_ms": 1000, "notes": [], **more}
+
+
+class UiPatrolTest(StateCase):
+    def setUp(self):
+        super().setUp()
+        self.date = hs.day_of(NOW)
+        self.folder = self.state / hs.BRIEFINGS / hs.UI_PATROL
+
+    def write(self, data):
+        self.folder.mkdir(parents=True, exist_ok=True)
+        (self.folder / f"{self.date}.json").write_text(json.dumps(data, ensure_ascii=False))
+
+    def test_no_folder_is_no_patrol_and_says_nothing(self):
+        self.assertEqual(hs.ui_patrol(self.state, self.date), (None, []))
+
+    def test_a_day_without_its_file_or_of_another_shape_is_said(self):
+        self.folder.mkdir(parents=True)
+        found, notes = hs.ui_patrol(self.state, self.date)
+        self.assertIsNone(found)
+        self.assertIn("今天没有 UI 巡检结果", notes[0])
+        self.write(patrol_file("2026-01-01"))
+        self.assertIn("日期不对", hs.ui_patrol(self.state, self.date)[1][0])
+
+    def test_the_section_and_the_candidates_cleaned_and_items_of_another_shape_counted(self):
+        self.write(patrol_file(self.date, hard=[*patrol_file(self.date)["hard"], {"key": "bad key", "title": "x"}, "x"]))
+        (self.folder / self.date).mkdir()
+        found, notes = hs.ui_patrol(self.state, self.date)
+        section = found["section"]
+        self.assertEqual(notes, [])
+        self.assertEqual((section["at"], section["checked"], section["pages"], section["hard_total"]), ("06:03", 18, 3, 2))
+        self.assertEqual(section["shots"], f"ui-patrol/{self.date}")
+        self.assertNotIn(OPEN_ID, json.dumps(found, ensure_ascii=False))
+        self.assertEqual(section["notes"], ["有 2 条格式不对，没算进来"])
+        self.assertEqual([row["key"] for row in found["candidates"]], ["ui-fix-button-text", "ui-fix-contrast"])
+
+    def test_the_first_candidate_goes_on_the_card_after_the_proposal_the_rest_stay_candidates(self):
+        self.write(patrol_file(self.date))
+        found, _ = hs.ui_patrol(self.state, self.date)
+        out = hs.briefing(self.scan(), now=NOW, patrol=found)
+        self.assertEqual([row["key"] for row in out["today_features"] if row["key"].startswith("ui-")], ["ui-fix-button-text"])
+        self.assertEqual(out["today_features"][-1]["key"], "ui-fix-button-text")
+        self.assertEqual([row["key"] for row in out["ui_candidates"]], ["ui-fix-contrast"])
+        self.assertEqual(out["ui_patrol"]["hard_total"], 2)
+        parsed = briefings.parse({key: value for key, value in out.items() if key != "health"})
+        self.assertEqual((parsed.ui_patrol.hard_total, parsed.ui_patrol.sizes[0]), (2, "1440x900"))
+
+    def test_a_cooling_candidate_is_left_out_and_without_the_ledger_none_goes_on_the_card(self):
+        self.write(patrol_file(self.date))
+        found, _ = hs.ui_patrol(self.state, self.date)
+        cooled = hs.Ledger(items=(hs.Cooled(key="ui-fix-button-text", title="", status="skipped", updated_at=NOW - 60,
+                                            expires_at=NOW + 86400, briefing_id="x"),))
+        out = hs.briefing(self.scan(), cooled, now=NOW, patrol=found)
+        self.assertEqual([row["key"] for row in out["today_features"] if row["key"].startswith("ui-")], ["ui-fix-contrast"])
+        self.assertIn("ui-fix-button-text", [row["key"] for row in out["cooled"]])
+        unread = hs.briefing(self.scan(), hs.Ledger(loaded=False), now=NOW, patrol=found)
+        self.assertEqual([row["key"] for row in unread["ui_candidates"]], ["ui-fix-button-text", "ui-fix-contrast"])
+        self.assertFalse([row for row in unread["today_features"] if row["key"].startswith("ui-")])
+        self.assertIn("冷却账本读不出", unread["ui_patrol"]["notes"][-1])
+
+
+class SelfDriveScanTest(StateCase):
+    PID = "abc123def456"
+
+    def test_the_project_s_ledger_is_counted_only_when_a_project_is_named(self):
+        (self.state / "projects").mkdir()
+        (self.state / "projects" / f"{self.PID}.json").write_text(json.dumps({"lead_topic_id": "a1" * 32, "threads": []}))
+        self.assertNotIn("self_drive", self.scan())
+        report = hs.scan(hs.Places(state_dir=self.state, data_home=self.home, project_id=self.PID), now=NOW)
+        self.assertTrue(report["self_drive"]["project_known"])
+        self.assertIn("self_drive", report["took_ms"])
+        out = hs.briefing(report, now=NOW)
+        self.assertEqual(set(out["self_drive"]), {"last7", "prev7", "notes"})
+        self.assertNotIn("from", out["self_drive"]["last7"])
+        self.assertIsNotNone(briefings.parse({key: value for key, value in out.items() if key != "health"}).self_drive)
+
+    def test_a_project_it_cannot_find_leaves_the_ledger_out_and_says_why(self):
+        report = hs.scan(hs.Places(state_dir=self.state, data_home=self.home, project_id="gone12"), now=NOW)
+        self.assertNotIn("self_drive", hs.briefing(report, now=NOW))
+        self.assertIn("自驱账：日报配置里的专项记录读不到，自驱账没有算", report["notes"])
+
+    def test_config_names_the_project_when_it_has_a_project_id_s_shape(self):
+        self.assertEqual(hs.project_of(self.state), "")
+        (self.state / hs.BRIEFINGS).mkdir()
+        for value, want in ((self.PID, self.PID), ("../etc", ""), (12, "")):
+            (self.state / hs.BRIEFINGS / hs.CONFIG).write_text(json.dumps({"chat_id": "oc_x", "project_id": value}))
+            self.assertEqual(hs.project_of(self.state), want)
 
 
 class ScriptTest(StateCase):

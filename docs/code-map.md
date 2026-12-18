@@ -366,7 +366,7 @@
 | `cards/card_cost.py` | What a card costs CardKit, which refuses one over its size (code 200860) |
 | `cards/cardkit_actions.py` | What a CardKit write says, as plain JSON |
 | `cards/collab_card.py` | The 协作卡: one card in the integrator's thread that says how a collaboration stands, drawn whole from … |
-| `cards/daily_briefing.py` | The 群日报 card: a panel's white title bar over optional 人参与率 and three parts — what went live yesterday, the … |
+| `cards/daily_briefing.py` | The 群日报 card: a panel's white title bar over optional 人参与率 and Covey 自驱账 and three parts — what went live … |
 | `cards/digest.py` | The digest card: sent at the times the deployer set, at the top level of the owner's private chat |
 | `cards/directory.py` | The directory browser card |
 | `cards/dispatch_card.py` | The 派发卡 |
@@ -631,6 +631,7 @@
 | `core/scheduler.py` | Bounded concurrency across topics |
 | `core/scheduler_failover.py` | Runtime failover state and multi-subpool matching for scheduler roles (butler and project leads) |
 | `core/schedules.py` | 周期任务 (COVEY_SCHEDULES, on unless 0 |
+| `core/self_drive.py` | Covey 自驱账: of the work on the 群日报's project in the whole China days before (the last seven and the seven … |
 | `core/serving.py` | The thread a local HTTP server serves on |
 | `core/session_guard.py` | Block only the affected native identity |
 | `core/session_state.py` | A topic's native session id in its state file, read (read_session_id) and replaced only from the revision it … |

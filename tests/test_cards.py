@@ -316,6 +316,22 @@ def sample_cards(work=None):
         daily_briefing_attention_local=briefing_cards.briefing_card(dataclasses.replace(
             briefing, briefing=day_att_local, offer=briefings.Offer((), 0, 0), status=briefings.NOTHING),
             day_att_local.date))
+    # Covey 自驱账 and the night's UI 巡检 on top of the full-team 人参与率 one: the longest the card gets.
+    drive_window = {"owner": {"total": 92, "lead": 87, "topics": 5},
+                    "covey": {"total": 3, "picked": 1, "auto_fix": 1, "relayed": 1}, "offered": 3, "share": 0.0316}
+    day_drive = briefings.parse({
+        **briefings.dump(day_att_all),
+        "today_features": [{"key": "f1", "title": "汇总按专项折叠", "why": "汇总太长"},
+                           {"key": "ui-fix-button-text", "title": "一次修掉按钮文字溢出：长选项问题卡",
+                            "why": "凌晨 UI 巡检在手机 390、手机 375 上实测到 4 处，同一类问题一起修，不用等你一个个提"}],
+        "self_drive": {"last7": drive_window, "prev7": {**drive_window, "share": 0.0222}, "notes": []},
+        "ui_patrol": {"date": "2026-12-16", "at": "06:03", "checked": 54, "pages": 9,
+                      "sizes": ["1440x900", "390x844", "375x844"], "hard_total": 2,
+                      "hard": [{"key": "ui-button-text-question", "title": "长选项问题卡：按钮文字溢出（手机 390、手机 375）"},
+                               {"key": "ui-contrast-timeline", "title": "简报脉络图：深色对比度不够（手机 390、手机 375，深色）"}],
+                      "candidates": 2, "shots": "ui-patrol/2026-12-16", "notes": []}})
+    cards.update(daily_briefing_self_drive=briefing_cards.briefing_card(dataclasses.replace(
+        briefing, briefing=day_drive, offer=briefings.Offer(day_drive.features, 0, 0)), day_drive.date))
     # T669: relays at the top level with 换配置 (a row of its own) and a stop with 换个模型, and the switch card there.
     from covey.app.butler import relay_stops
     from covey.cards.relay_card import DONE, STOPPED, relay_card

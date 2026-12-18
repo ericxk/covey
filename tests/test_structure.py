@@ -995,11 +995,13 @@ class StandardLibraryTest(unittest.TestCase):
 
     def test_a_package_from_elsewhere_is_imported_where_its_absence_is_handled(self):
         found = []
+        scripts = {path.stem for path in (REPO / "scripts").glob("*.py")}  # A script may build on another one beside it.
         for path in sorted(p for root in (PACKAGE, BIN, REPO / "scripts", REPO / "tests") for p in root.rglob("*.py")):
             gated = path.parent == REPO / "tests" and re.search(r"^require_extension\(", read(path), re.M)
             for module, line in load_time_imports(path):
                 top = module.split(".")[0]
-                if top in self.OWN or top in sys.stdlib_module_names or top.startswith("test_") or gated:
+                sibling = path.parent == REPO / "scripts" and top in scripts
+                if top in self.OWN or top in sys.stdlib_module_names or top.startswith("test_") or gated or sibling:
                     continue  # A module that skips whole without the extension imports it after require_extension().
                 found.append(f"{path.relative_to(REPO)}:{line} {module}")
         self.assertEqual(found, [], "import it in a try that catches ImportError (and skip the tests that need it: "

@@ -1,5 +1,6 @@
 """The 群日报 card (app/panels/daily_briefing.py, docs/usage.md 群日报): a panel's white title bar over optional 人参与率
-and three parts — what went live yesterday, the hard bugs being fixed today and today's feature candidates. While it
+and Covey 自驱账 and three parts — what went live yesterday, the hard bugs being fixed today (with the night's UI 巡检
+when there was one) and today's feature candidates. While it
 waits for the owner the candidates are a form of check boxes and one 确认开工选中项 button (KIND); once he confirmed, or
 nobody did by its deadline, the whole card is drawn again (rule 9) with each candidate picked or skipped, who did it and
 when, and what came of handing the picks to the project's lead. A candidate the 日报 gives a plan (``plan_url``) has a
@@ -24,6 +25,7 @@ ICON = "insert-chart_outlined"
 WEEKDAYS = "一二三四五六日"
 SHIPPED_SHOWN = 10  # What went live yesterday, listed at most: a busy day ships dozens of commits.
 MEMBERS_SHOWN, IDLE_SHOWN, MISSING_SHOWN, NOTES_SHOWN = 5, 5, 5, 2
+UI_SHOWN = 3  # The UI 巡检's hard defects listed; the rest are counted.
 ATTENTION_SCOPES = {briefings.SCOPE_ALL: "全员私聊", briefings.SCOPE_LOCAL: "本机私聊"}
 SHIPPED_TAGS = {"bug": ("修复", "green"), "feature": ("新功能", "blue")}
 PLAN_LABEL = "查看详细方案 ↗"  # Under a candidate with a plan: read before picking it.
@@ -179,6 +181,56 @@ def attention_part(view) -> list:
     return part
 
 
+def self_drive_part(view) -> list:
+    """Optional Covey 自驱账 placed after 人参与率: how much of the project's work in the last 7 days the owner raised
+    himself against what Covey found and pushed on its own; empty when the 日报 carries no ``self_drive``."""
+    drive = view.briefing.self_drive
+    if drive is None:
+        return []
+    last, prev = drive.last7, drive.prev7
+    head = md(f"**Covey 自驱账** {grey('本专项 · 越高越省心')}")
+    if last.owner + last.covey == 0:
+        return [head, note("近 7 天本专项没有新起的活。")]
+    before = grey(f"（前 7 天 {pct(prev.share)}）") if prev.share is not None else grey("（前 7 天没有活）")
+    line = md(f"近 7 天你主动提 **{last.owner}** 单 · Covey 自己发现并推进 **{last.covey}** 项 · "
+              f"自驱 **{pct(last.share)}**{before}")
+    detail = (f"你提的：找负责人 {last.lead} · 在话题里 {last.topics}；Covey 的：日报勾选 {last.picked} · "
+              f"自动修 {last.auto_fix} · 定时或转来 {last.relayed}")
+    if last.offered:
+        detail += f"；日报列过 {last.offered} 个候选"
+    caveats = [cleaned for item in drive.notes if (cleaned := item.strip().rstrip("。.").strip())]
+    tail = "；".join([detail, *(literal(item) for item in caveats[:NOTES_SHOWN])])
+    return [head, line, note(tail + "。")]
+
+
+def ui_patrol_part(view) -> list:
+    """Optional 凌晨 UI 巡检 after the hard bugs: what the night's headless run of the self-hosted page found, at most
+    UI_SHOWN of its hard defects; empty when the 日报 carries no ``ui_patrol``."""
+    patrol = view.briefing.ui_patrol
+    if patrol is None:
+        return []
+    when = f"{patrol.at} " if patrol.at else ""
+    sizes = "、".join(size.replace("x", "×") for size in patrol.sizes)
+    part = [section("凌晨 UI 巡检"),
+            note(f"{when}本地无头浏览器 · {patrol.pages} 个重场景 × {sizes} × 深浅色，开了 {patrol.checked} 页。")]
+    if patrol.hard_total:
+        rows = [f"· {literal(item.title)}" for item in patrol.hard[:UI_SHOWN]]
+        part.append(md(f"硬缺陷 **{patrol.hard_total}** 处\n" + "\n".join(rows)))
+    else:
+        part.append(md("没查到硬缺陷。"))
+    left = []
+    if patrol.hard_total > min(len(patrol.hard), UI_SHOWN):
+        left.append(f"另有 {patrol.hard_total - min(len(patrol.hard), UI_SHOWN)} 处没列出")
+    if patrol.candidates:
+        left.append(f"提了 {patrol.candidates} 个修复候选，排在下面的 feature 里或留给负责人挑")
+    if patrol.shots:
+        left.append(f"截图在状态目录 daily-briefings/{patrol.shots}")  # Of UI_SHOTS' shape: nothing to escape.
+    left += [literal(cleaned) for item in patrol.notes if (cleaned := item.strip().rstrip("。.").strip())]
+    if left:
+        part.append(note("；".join(left) + "。"))
+    return part
+
+
 def shipped_part(view) -> list:
     shipped = view.briefing.yesterday
     rows = [f"{tag(*SHIPPED_TAGS[item.kind])} {literal(item.title)}" + (f" {grey(literal(item.ref))}" if item.ref else "")
@@ -306,7 +358,8 @@ def outcome_text(view, reason) -> str:
 
 def briefing_card(view, briefing_id) -> dict:
     """The whole card of ``view`` (the 日报 of ``briefing_id``): sent once, then drawn again whole at each change."""
-    elements = [*attention_part(view), *shipped_part(view), *bugs_part(view), *features_part(view, briefing_id)]
+    elements = [*attention_part(view), *self_drive_part(view), *shipped_part(view), *bugs_part(view),
+                *ui_patrol_part(view), *features_part(view, briefing_id)]
     if view.briefing.fleet_note:
         elements.append(note(literal(view.briefing.fleet_note)))
     return styled_panel(header(view), elements, summary(view), spacing="8px", forward=False)

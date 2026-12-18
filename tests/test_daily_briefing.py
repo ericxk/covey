@@ -104,6 +104,19 @@ ATTENTION_LOCAL = {
     "missing_machines": [],
     "notes": [],
 }
+# Covey 自驱账 and the night's UI 巡检, as the health scan writes them into a 日报.
+SELF_DRIVE = {
+    "last7": {"owner": {"total": 92, "lead": 87, "topics": 5}, "covey": {"total": 3, "picked": 1, "auto_fix": 1, "relayed": 1},
+              "offered": 3, "share": 0.0316},
+    "prev7": {"owner": {"total": 0, "lead": 0, "topics": 0}, "covey": {"total": 0, "picked": 0, "auto_fix": 0, "relayed": 0},
+              "offered": 0, "share": None},
+    "notes": [],
+}
+UI_PATROL = {
+    "date": DATE, "at": "06:02", "checked": 54, "pages": 9, "sizes": ["1440x900", "390x844", "375x844"], "hard_total": 6,
+    "hard": [{"key": f"ui-overflow-s{i}", "title": f"场景 {i}：横向溢出（手机 390、手机 375）"} for i in range(5)],
+    "candidates": 2, "shots": f"ui-patrol/{DATE}", "notes": ["brief 在 375x844 dark 数据没等齐，照样量了"],
+}
 # The daily health scan's own output (its ``briefing``, run on a real state directory), cut to three of its bugs
 # and with its ``health`` report left out: every key it writes, as it writes them.
 SCANNED = {
@@ -345,6 +358,35 @@ class FilesTest(unittest.TestCase):
         for name, att in bad.items():
             with self.subTest(name), self.assertRaises(briefings.Unusable):
                 briefings.parse({**DAY, "attention": att})
+
+    def test_self_drive_and_ui_patrol_are_optional_parsed_once_and_dumped_back_the_same(self):
+        plain = briefings.parse(DAY)
+        self.assertEqual((plain.self_drive, plain.ui_patrol), (None, None))
+        self.assertNotIn("self_drive", briefings.dump(plain))
+        self.assertNotIn("ui_patrol", briefings.dump(plain))
+        full = briefings.parse({**DAY, "self_drive": SELF_DRIVE, "ui_patrol": UI_PATROL})
+        self.assertEqual((full.self_drive.last7.owner, full.self_drive.last7.covey, full.self_drive.prev7.share),
+                         (92, 3, None))
+        self.assertEqual((full.ui_patrol.hard_total, len(full.ui_patrol.hard), full.ui_patrol.sizes[1]), (6, 5, "390x844"))
+        self.assertEqual(briefings.parse(briefings.dump(full)), full)
+
+    def test_self_drive_and_ui_patrol_out_of_shape_are_refused(self):
+        last7 = SELF_DRIVE["last7"]
+        for name, section, value, words in (
+                ("self_drive", "self_drive", [], "self_drive 要是一个 JSON 对象"),
+                ("total off", "self_drive", {**SELF_DRIVE, "last7": {**last7, "owner": {**last7["owner"], "total": 91}}},
+                 "total 要等于各项之和"),
+                ("share without work", "self_drive", {**SELF_DRIVE, "prev7": {**SELF_DRIVE["prev7"], "share": 0.0}},
+                 "share 只在两边都是 0 时为 null"),
+                ("negative", "self_drive", {**SELF_DRIVE, "last7": {**last7, "offered": -1}}, "offered 要是不小于 0"),
+                ("too many hard", "ui_patrol", {**UI_PATROL, "hard": UI_PATROL["hard"] * 2}, "最多 5 项"),
+                ("total below", "ui_patrol", {**UI_PATROL, "hard_total": 1}, "hard_total 不能少于"),
+                ("size", "ui_patrol", {**UI_PATROL, "sizes": ["wide"]}, "每项写成 1440x900"),
+                ("shots path", "ui_patrol", {**UI_PATROL, "shots": "/absolute/elsewhere"}, "ui-patrol/YYYY-MM-DD"),
+                ("at", "ui_patrol", {**UI_PATROL, "at": "6点"}, "HH:MM"),
+                ("key", "ui_patrol", {**UI_PATROL, "hard": [{"key": "有空格 的键", "title": "x"}]}, "的 key 要是")):
+            with self.subTest(name), self.assertRaisesRegex(briefings.Unusable, words):
+                briefings.parse({**DAY, section: value})
 
     def test_the_card_offers_what_does_not_cool_up_to_the_days_limit(self):
         parsed = briefings.parse(DAY)
@@ -663,6 +705,62 @@ class CardTest(unittest.TestCase):
                 self.assertEqual(element_count(after), element_count(before))
                 self.assertLess(element_count(after), card_limits.CARD_NODES // 4)
                 self.assertLess(len(json.dumps(after, ensure_ascii=False).encode()), card_limits.CARD_BYTES // 2)
+
+
+class SelfDriveCardTest(unittest.TestCase):
+    """cards/daily_briefing.py: Covey 自驱账 after 人参与率, the night's UI 巡检 after the hard bugs; neither without its
+    section in the 日报."""
+
+    def card(self, **sections):
+        parsed = briefings.parse({**DAY, **sections})
+        view = cards.View(briefing=parsed, offer=briefings.Offer(parsed.features, 0, 0), status=briefings.OPEN,
+                          owner="ou_fake_owner", deadline=briefings.at_minute("2026-12-17", 600))
+        return cards.briefing_card(view, DATE)
+
+    def test_without_the_sections_the_card_is_as_before(self):
+        words = texts(self.card())
+        self.assertNotIn("Covey 自驱账", words)
+        self.assertNotIn("凌晨 UI 巡检", words)
+
+    def test_the_ledger_says_both_sides_and_the_share_with_the_week_before(self):
+        prev = {**SELF_DRIVE["prev7"], "owner": {"total": 40, "lead": 40, "topics": 0},
+                "covey": {"total": 2, "picked": 2, "auto_fix": 0, "relayed": 0}, "share": 0.0476}
+        words = texts(self.card(self_drive={**SELF_DRIVE, "prev7": prev, "notes": ["3 份任务记录到读取时限还没读完，计数偏少。"]}))
+        self.assertIn("近 7 天你主动提 **92** 单 · Covey 自己发现并推进 **3** 项 · 自驱 **3.2%**", words)
+        self.assertIn("（前 7 天 4.8%）", words)
+        self.assertIn("找负责人 87 · 在话题里 5；Covey 的：日报勾选 1 · 自动修 1 · 定时或转来 1；日报列过 3 个候选", words)
+        self.assertIn("计数偏少。", words)
+        self.assertNotIn("偏少。。", words)
+        self.assertLess(words.index("Covey 自驱账"), words.index("昨天上线了什么"))
+
+    def test_a_quiet_week_says_so_and_a_week_before_without_work_is_said(self):
+        quiet = {**SELF_DRIVE, "last7": SELF_DRIVE["prev7"]}
+        self.assertIn("近 7 天本专项没有新起的活", texts(self.card(self_drive=quiet)))
+        self.assertIn("（前 7 天没有活）", texts(self.card(self_drive=SELF_DRIVE)))
+
+    def test_the_patrol_lists_three_hard_defects_and_counts_the_rest(self):
+        words = texts(self.card(ui_patrol=UI_PATROL))
+        self.assertIn("06:02 本地无头浏览器 · 9 个重场景 × 1440×900、390×844、375×844 × 深浅色，开了 54 页", words)
+        self.assertIn("硬缺陷 **6** 处", words)
+        self.assertEqual(sum(f"场景 {i}：" in words for i in range(5)), cards.UI_SHOWN)
+        self.assertIn("另有 3 处没列出", words)
+        self.assertIn(f"截图在状态目录 daily-briefings/ui-patrol/{DATE}", words)
+        self.assertLess(words.index("今天在修的硬 bug"), words.index("凌晨 UI 巡检"))
+        self.assertLess(words.index("凌晨 UI 巡检"), words.index("今天待选的 feature"))
+
+    def test_a_clean_patrol_says_nothing_was_found(self):
+        clean = {**UI_PATROL, "hard_total": 0, "hard": [], "candidates": 0, "notes": [], "shots": ""}
+        words = texts(self.card(ui_patrol=clean))
+        self.assertIn("没查到硬缺陷", words)
+        self.assertNotIn("另有", words.split("凌晨 UI 巡检")[1].split("今天待选的 feature")[0])
+
+    def test_both_sections_at_their_longest_keep_the_card_within_cardkits_limits(self):
+        longest = {**UI_PATROL, "hard": [{"key": f"ui-k{i}", "title": "标" * briefings.TITLE_CHARS} for i in range(5)],
+                   "notes": ["注" * briefings.NOTE_CHARS] * briefings.MAX_UI_NOTES}
+        card = self.card(attention=ATTENTION_ALL, self_drive={**SELF_DRIVE, "notes": ["注" * briefings.NOTE_CHARS] * 4},
+                         ui_patrol=longest)
+        self.assertLess(element_count(card), card_limits.CARD_NODES // 3)
+        self.assertLess(len(json.dumps(card, ensure_ascii=False).encode()), card_limits.CARD_BYTES // 2)
 
 
 class BriefingFlowTest(UnifiedCase):

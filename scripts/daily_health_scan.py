@@ -18,7 +18,10 @@ report's; ``--attention-only`` prints that part alone, under a time limit of its
 counts, shares and names of a known set, no id and no text), which another machine's probe reads; ``--json`` prints
 any of them as one compact line. The briefing adds to this machine's 人参与率 the other machines' the 多机总览 probe
 archived under the data home today, makes the proposals they call for and looks back on those approved
-(covey/core/attention_briefing.py), reading the briefings of the days they were approved on.
+(covey/core/attention_briefing.py), reading the briefings of the days they were approved on. The scan counts the
+Covey 自驱账 of the project config.json names (covey/core/self_drive.py), and the briefing takes in the day's UI 巡检,
+``<state>/daily-briefings/ui-patrol/<今天的日期>.json`` when scripts/daily_ui_patrol.py wrote one (its hard defects on the
+card, its first candidate among the features, the others in ``ui_candidates``).
 """
 from __future__ import annotations
 
@@ -103,18 +106,20 @@ def main(argv=None) -> int:
               file=sys.stderr)
         return 0
     home = args.data_home or data_home_of(args.state_dir)
-    report = health_scan.scan(health_scan.Places(state_dir=args.state_dir, data_home=home, repos=tuple(args.repo)),
-                              hours=args.hours, now=now, read_seconds=args.seconds)
+    places = health_scan.Places(state_dir=args.state_dir, data_home=home, repos=tuple(args.repo),
+                                project_id=health_scan.project_of(args.state_dir))
+    report = health_scan.scan(places, hours=args.hours, now=now, read_seconds=args.seconds)
     found = report
     if not args.scan_only:
         settings, notes = health_scan.load_settings(args.state_dir)
         ledger = health_scan.load_cooldown(args.state_dir / health_scan.BRIEFINGS / health_scan.COOLDOWN,
                                            settings["cooldown_days"])
-        report["notes"] += notes + list(ledger.notes)
+        patrol, wrong = health_scan.ui_patrol(args.state_dir, health_scan.day_of(now))
+        report["notes"] += notes + list(ledger.notes) + wrong
         found = health_scan.briefing(report, ledger, health_scan.previous_briefing(args.state_dir, now), now,
                                      args.fixed_today, settings,
                                      attention_briefing.read_fleet(home, health_scan.day_of(now)),
-                                     health_scan.approval_briefings(args.state_dir, ledger, now))
+                                     health_scan.approval_briefings(args.state_dir, ledger, now), patrol)
     emit(found, args)
     jobs, log = report["jobs"], report["log"]
     print(f"daily health scan: {time.monotonic() - started:.1f}s jobs={jobs['seen']} ({jobs['found_by']}) "

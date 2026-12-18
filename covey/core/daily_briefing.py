@@ -14,8 +14,13 @@ writes the ledger. Both read the two files by this one contract:
   candidates the owner picks from ([{key, title, why, plan_url}]: ``plan_url``, optional, the https link of the plan
   drafted for it, linked under it on the card and handed to the lead with it); ``fleet_note``, one optional line;
   ``attention``, optional 人参与率 summary (``scope`` "all"|"local", ``yesterday``, ``last7``, ``prev7``, ``daily`` <= 7,
-  ``top_sources`` <= 3, ``members``, ``idle_members``, ``group``, ``missing_machines``, ``notes``). Other keys (the
-  scan's ``previous_outcomes``, ``cooled``, ``health``) are the scan's own and left alone.
+  ``top_sources`` <= 3, ``members``, ``idle_members``, ``group``, ``missing_machines``, ``notes``); ``self_drive``,
+  optional Covey 自驱账 of the config's project (``last7`` and ``prev7``, each ``{"owner": {total, lead, topics},
+  "covey": {total, picked, auto_fix, relayed}, "offered", "share"}``, and ``notes``: core/self_drive.py); ``ui_patrol``,
+  optional, that day's UI 巡检 (``date``, ``at`` HH:MM, ``checked``, ``pages``, ``sizes``, ``hard_total``, ``hard`` <= 5
+  [{key, title}], ``candidates``, ``shots``, ``notes``: scripts/daily_ui_patrol.py). Other keys (the scan's
+  ``previous_outcomes``, ``cooled``, ``attention_candidates``, ``ui_candidates``, ``health``) are the scan's own and
+  left alone.
 - ``cooldown.json``: ``{"version": 1, "items": {"<key>": {"title", "status", "updated_at", "expires_at", "briefing_id"}}}``,
   a proposal the owner skipped (``skipped``) or approved (``approved``) stays off the candidates until its ``expires_at``,
   matched by its key or its title's ``fingerprint`` (``cooling``). Times are written ISO 8601 with the +08:00 offset and
@@ -50,6 +55,11 @@ BREAKER_KEYS = {"paused", "reasons"}
 SCOPE_ALL, SCOPE_LOCAL = "all", "local"
 ATTENTION_SCOPES = (SCOPE_ALL, SCOPE_LOCAL)
 MAX_DAILY, MAX_TOP_SOURCES = 7, 3
+MAX_UI_HARD, MAX_UI_SIZES, MAX_UI_NOTES = 5, 6, 3
+UI_SIZE = re.compile(r"\d{3,4}x\d{3,4}")
+UI_AT = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
+UI_SHOTS = re.compile(r"ui-patrol/\d{4}-\d{2}-\d{2}")  # Under the state directory's daily-briefings/: no other path.
+DRIVE_WINDOWS = ("last7", "prev7")
 # A plan's link goes onto the card inside a Markdown link and to the lead as words, so it is taken only as an https URL
 # of a host name (no user info, no port) and the characters a cloud document's link uses: nothing in it can close the
 # link, open a tag, spell an entity (no ';') or break the line.
@@ -167,6 +177,54 @@ class Attention:
 
 
 @dataclass(frozen=True)
+class DriveWindow:
+    """One window of the Covey 自驱账: the work the owner raised himself (``owner``: to the lead, ``lead``; in its topics,
+    ``topics``) against what Covey found and pushed on its own (``covey``: the 日报 candidates he ticked, ``picked``; the
+    hard bugs fixed without asking, ``auto_fix``; what a 周期任务, the butler or another lead handed over, ``relayed``);
+    ``offered``, the candidates the cards listed; ``share``, covey / (owner + covey), None when both are 0."""
+    owner: int
+    lead: int
+    topics: int
+    covey: int
+    picked: int
+    auto_fix: int
+    relayed: int
+    offered: int = 0
+    share: float | None = None
+
+
+@dataclass(frozen=True)
+class SelfDrive:
+    """Optional Covey 自驱账 of the config's project attached to a 日报."""
+    last7: DriveWindow
+    prev7: DriveWindow
+    notes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class UiDefect:
+    key: str
+    title: str
+
+
+@dataclass(frozen=True)
+class UiPatrol:
+    """Optional UI 巡检 of the 日报's day: when it ran (``at``, HH:MM or ''), how many pages it opened (``checked``) of how
+    many scenes (``pages``) at which ``sizes``; its hard defects (``hard_total``, the first ``hard``), how many
+    candidates it proposed, where its screenshots are under daily-briefings/ (``shots``, '' for none) and its notes."""
+    date: str
+    checked: int
+    pages: int
+    sizes: tuple[str, ...]
+    hard_total: int
+    hard: tuple[UiDefect, ...] = ()
+    candidates: int = 0
+    at: str = ""
+    shots: str = ""
+    notes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class Briefing:
     date: str
     paused: bool  # The circuit breaker: the automatic fixes are paused.
@@ -177,6 +235,8 @@ class Briefing:
     bugs_more: int = 0  # Candidates the scan found and left out of ``bugs``.
     fleet_note: str = ""
     attention: Attention | None = None
+    self_drive: SelfDrive | None = None
+    ui_patrol: UiPatrol | None = None
 
     @property
     def fixing(self) -> tuple[Bug, ...]:
@@ -451,6 +511,82 @@ def _attention(value) -> Attention | None:
         notes=_strings(value, "notes", "attention.notes", NOTE_CHARS))
 
 
+def _drive_window(value, where) -> DriveWindow:
+    if not isinstance(value, dict):
+        raise Unusable(f"{where} 要是一个 JSON 对象")
+    owner, covey = value.get("owner"), value.get("covey")
+    if not isinstance(owner, dict) or not isinstance(covey, dict):
+        raise Unusable(f"{where}.owner 和 {where}.covey 要是 JSON 对象")
+    window = DriveWindow(
+        owner=_nonneg(owner.get("total"), f"{where}.owner.total"), lead=_nonneg(owner.get("lead"), f"{where}.owner.lead"),
+        topics=_nonneg(owner.get("topics"), f"{where}.owner.topics"),
+        covey=_nonneg(covey.get("total"), f"{where}.covey.total"),
+        picked=_nonneg(covey.get("picked"), f"{where}.covey.picked"),
+        auto_fix=_nonneg(covey.get("auto_fix"), f"{where}.covey.auto_fix"),
+        relayed=_nonneg(covey.get("relayed"), f"{where}.covey.relayed"),
+        offered=_nonneg(value.get("offered", 0), f"{where}.offered"), share=_ratio(value.get("share"), f"{where}.share"))
+    if window.owner != window.lead + window.topics or window.covey != window.picked + window.auto_fix + window.relayed:
+        raise Unusable(f"{where} 的 total 要等于各项之和")
+    if (window.share is None) != (window.owner + window.covey == 0):
+        raise Unusable(f"{where}.share 只在两边都是 0 时为 null")
+    return window
+
+
+def _self_drive(value) -> SelfDrive | None:
+    """Optional ``self_drive`` section of a 日报, checked once at the edge; None when absent."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise Unusable("日报的 self_drive 要是一个 JSON 对象")
+    return SelfDrive(last7=_drive_window(value.get("last7"), "self_drive.last7"),
+                     prev7=_drive_window(value.get("prev7"), "self_drive.prev7"),
+                     notes=_strings(value, "notes", "self_drive.notes", NOTE_CHARS))
+
+
+def _ui_patrol(value) -> UiPatrol | None:
+    """Optional ``ui_patrol`` section of a 日报, checked once at the edge; None when absent."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise Unusable("日报的 ui_patrol 要是一个 JSON 对象")
+    sizes = _strings(value, "sizes", "ui_patrol.sizes", 9)
+    if len(sizes) > MAX_UI_SIZES or not all(UI_SIZE.fullmatch(size) for size in sizes):
+        raise Unusable(f"ui_patrol.sizes 最多 {MAX_UI_SIZES} 项，每项写成 1440x900")
+    hard = tuple(UiDefect(key=_key(item.get("key"), f"ui_patrol.hard[{i}]"),
+                          title=_text(item.get("title"), f"ui_patrol.hard[{i}].title", TITLE_CHARS))
+                 for i, item in enumerate(_records(value, "hard", "ui_patrol.hard", MAX_UI_HARD)))
+    total = _nonneg(value.get("hard_total"), "ui_patrol.hard_total")
+    if total < len(hard):
+        raise Unusable("ui_patrol.hard_total 不能少于 hard 的项数")
+    at = _text(value.get("at"), "ui_patrol.at", 5, required=False)
+    shots = _text(value.get("shots"), "ui_patrol.shots", 40, required=False)
+    if at and UI_AT.fullmatch(at) is None:
+        raise Unusable("ui_patrol.at 要写成 HH:MM 或空")
+    if shots and UI_SHOTS.fullmatch(shots) is None:
+        raise Unusable("ui_patrol.shots 要写成 ui-patrol/YYYY-MM-DD 或空")
+    notes = _strings(value, "notes", "ui_patrol.notes", NOTE_CHARS)
+    if len(notes) > MAX_UI_NOTES:
+        raise Unusable(f"ui_patrol.notes 最多 {MAX_UI_NOTES} 条")
+    return UiPatrol(date=_date(value.get("date"), "ui_patrol.date"), checked=_nonneg(value.get("checked"), "ui_patrol.checked"),
+                    pages=_nonneg(value.get("pages"), "ui_patrol.pages"), sizes=sizes, hard_total=total, hard=hard,
+                    candidates=_nonneg(value.get("candidates", 0), "ui_patrol.candidates"), at=at, shots=shots, notes=notes)
+
+
+def _dump_drive(drive: SelfDrive) -> dict:
+    def one(window):
+        return {"owner": {"total": window.owner, "lead": window.lead, "topics": window.topics},
+                "covey": {"total": window.covey, "picked": window.picked, "auto_fix": window.auto_fix,
+                          "relayed": window.relayed}, "offered": window.offered, "share": window.share}
+    return {"last7": one(drive.last7), "prev7": one(drive.prev7), "notes": list(drive.notes)}
+
+
+def _dump_patrol(patrol: UiPatrol) -> dict:
+    return {"date": patrol.date, "at": patrol.at, "checked": patrol.checked, "pages": patrol.pages,
+            "sizes": list(patrol.sizes), "hard_total": patrol.hard_total,
+            "hard": [{"key": item.key, "title": item.title} for item in patrol.hard], "candidates": patrol.candidates,
+            "shots": patrol.shots, "notes": list(patrol.notes)}
+
+
 def _dump_window(window: AttentionWindow, dated=False) -> dict:
     out = {"date": window.date} if dated else {}
     return {**out, "active": window.active, "touched": window.touched, "share": window.share,
@@ -511,7 +647,8 @@ def parse(data) -> Briefing:
         raise Unusable("today_features 里有重复的 key")
     return Briefing(date=date, paused=paused, reasons=reasons, yesterday=tuple(yesterday), bugs=bugs, features=features,
                     bugs_more=more, fleet_note=_text(data.get("fleet_note"), "fleet_note", NOTE_CHARS, required=False),
-                    attention=_attention(data.get("attention")))
+                    attention=_attention(data.get("attention")), self_drive=_self_drive(data.get("self_drive")),
+                    ui_patrol=_ui_patrol(data.get("ui_patrol")))
 
 
 def dump(briefing) -> dict:
@@ -527,7 +664,9 @@ def dump(briefing) -> dict:
                                 **({"plan_url": item.plan_url} if item.plan_url else {})}
                                for item in briefing.features],
             "fleet_note": briefing.fleet_note,
-            **({"attention": _dump_attention(briefing.attention)} if briefing.attention is not None else {})}
+            **({"attention": _dump_attention(briefing.attention)} if briefing.attention is not None else {}),
+            **({"self_drive": _dump_drive(briefing.self_drive)} if briefing.self_drive is not None else {}),
+            **({"ui_patrol": _dump_patrol(briefing.ui_patrol)} if briefing.ui_patrol is not None else {})}
 
 
 def read_briefing(path) -> Briefing:

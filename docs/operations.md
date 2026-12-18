@@ -425,6 +425,7 @@ python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR" --attention-onl
 | 内存看门狗 | `<数据根>/bridge-services/memory-guard/events.jsonl` 和轮转出的 `events.1.jsonl` | 按种类、规则和结果计数，最大内存、进程名；只有真杀掉的（`killed`、`kill_pending`，进程群按杀掉的个数）才算进 `kills`。不带命令行和现场文件路径，读不出的行数进 `notes` |
 | 仓库 | `--repo` 给的每个检出的 `git log` | 提交号、时间和脱敏后的标题，按标题里的字眼粗分修 bug 还是加功能；批量合入刷新测试地图、扩展钉核心版本这类自动提交不算，最多 20 条，多的给条数 |
 | 人参与率（`attention`，`covey/core/attention_scan.py`） | 前 14 个整天里改过的 `jobs/` 记录（和任务一样先用索引找），这段时间写过的 `questions/`、`interaction-deliveries/` 记录，`owner-identity.json`、`owner-chat.json` 登记的私聊会话和 `owner-chats.json` 里用户别的账号的私聊，`jobs/archive/` 的清单 | 不管 `--hours`，按北京时间整天算昨天（`yesterday`）、近 7 整天（`last7`）和再往前 7 整天（`prev7`），外加近 7 天每天一行（`daily`）和两段 7 天的差（`change`）。任务是干活话题（64 位话题 id）；负责人和管家房间（其他话题 id）只单列用户发了几条、答了几张卡、插了几次话（`rooms`）。话题第一轮是正常发起（`launches`：用户自己开、管家转述、负责人派活）；之后用户答问题卡、执行中插话（送达的补充，Bridge 自己发的提醒不算）、亲手停止、做完后追话（自己发的或经管家、负责人转述的原话）都算要用户出手。`touched`/`share` 是主指标，四种都算；`strict_touched`/`strict_share` 只算执行中被打断，不含追话。主指标只算私聊里的话题，群聊单列（`group`，群里说话的可能是同事，巡检不读发送人）。每个窗口另给问题卡（按模型声明的类型数题数、选推荐的比例、谁答的、等用户回答的分位数）、追话离上一轮结束多久和集中度（上一轮按任务号从读到的记录和 `jobs/.index` 里找；找不到（如已归档）、或追话时上一轮还在变的记为 `unknown`）、按 Harness 的轮数、卡数和话题数（只认已知的 Harness 和形状像 Harness 名的扩展名，id、路径、凭据、任务键一律记成 `?`）。只读元数据：任务记录不读原话和回复，问题卡不读题面、选项、背景、补充和答案，补充记录不读正文和预览；输出只有计数、比例、日期和固定枚举，没有话题、会话和消息 id。`jobs/.index` 和任务那段共用一次读取，读记录也共用同一个 `--seconds` 时限（`--attention-only` 时单独算一个），没读完的写进 `notes` 并说计数偏少；没有可用的索引时按修改时间找，开得早的话题可能被算成新开，也写进 `notes` |
+| Covey 自驱账（`self_drive`，`covey/core/self_drive.py`；只在 `daily-briefings/config.json` 写了 `project_id` 时算） | `projects/<id>.json` 里只读 `lead_topic_id` 和 `threads`（名字、目标、笔记一概不读）；前 14 个整天里改过的、属于这些房间的 `jobs/` 记录（有索引时按索引的 `topic_id` 先筛，别的话题的记录不打开）；`daily-briefings/cards/<日期>.json` 的状态、列出和勾选的 `key`；`daily-briefings/<日期>.json` 里 bug 的 `key` 和 `auto_fix` | 按北京时间近 7 个整天和前 7 个整天各一份：`owner`（用户自己的话开的轮次，一条消息算一单：发给负责人的 `lead`、在专项话题里直接说的 `topics`，管家按他的原话转来的也算；负责人把他的话转给话题不重复算，答问题卡和执行中补充不算新提）、`covey`（Covey 自己发现并推进的：日报上勾选开工的 `picked`、日报自动修的硬 bug `auto_fix`（同一个 `key` 一个窗口算一次）、周期任务或管家、别的负责人主动转来的 `relayed`）、`offered`（日报卡列过几个候选）和 `share`（`covey ÷ (owner + covey)`，两边都是 0 时为 `null`）。只有计数，没有话题 id、消息 id 和任何正文 |
 
 脱敏统一走 `redact`：先过一遍 `core/text.py` 的 `redact`，再去掉私钥、链接的登录信息和参数（`?` 和 `#` 后面，被截断的半截链接也算）、`Authorization` 和 `Cookie` 的整个值、按名字认的密钥（`X_APP_SECRET=`、`"token": "…"`、`--app-secret …` 这类，前面紧挨中文也认）和按形状认的令牌、飞书的各种 id 和文档 token、网页会话 id、邮箱、绝对路径（仓库模块留仓库内路径，文件留文件名，目录整个去掉；冒号后、Windows 和 `file://` 的也算；带空格的只认引号里的，和 `~`、`/home`、`/Users`、`/mnt`、`/root` 下一段最多三个词的）、IP、手机号和 24 位以上的混合长串。超过 4096 字的一行先在空格处截断，写明后面还有多少字，再处理。
 
@@ -435,6 +436,8 @@ python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR" --attention-onl
 - `today_bugs`：每条有 `key`（`[A-Za-z0-9][A-Za-z0-9._-]{0,79}`，报错签名或错误码算出来的，天天一样）、`title`、`hard`、`auto_fix`、`why_not`、`status`（要自动修的是“待自动修”，其余为空），另带 `source`、`count`、`signature`、`evidence`、`stack`；要自动修的排最前，至少列 10 条且要自动修的都列出，多的记在 `today_bugs_more`。
 - `today_features`（`[{"key", "title", "why", "plan_url"}]`）：巡检按人参与率出的提案里排第一、不在冷却里的那条先放进来（另带 `scope`、`metric`、`value`、`window`，卡片只认 `key`、`title`、`why` 和 `plan_url`），剩下的位置由起草提案的那一步往后加；起草那一步给每个候选写好方案文档后把链接填进 `plan_url`（规则见[配置 · 群日报](configuration.md#群日报)），写完可以用 `bin/covey_briefing.py preview --state-dir <状态目录> --file <日报>` 先看一遍，链接写错时这一步就报出是哪一条；`attention_candidates`：其余没在冷却里的人参与率提案，同样的字段，给起草那一步挑。`fleet_note`（多台机器时用，单机留空）。
 - `attention`：人参与率的日报段，本机加上多机总览当天带回的同事机器的计数，见下面的[人参与率的汇总和提案](#人参与率的汇总和提案)。
+- `self_drive`：Covey 自驱账，巡检结果里 `self_drive` 两个时间窗去掉起止日期，加 `notes`，见下面的 [Covey 自驱账](#covey-自驱账)。没配专项或专项记录读不到时没有这一项。
+- `ui_patrol`、`ui_candidates`：当天凌晨 UI 巡检的结果和它提的修复候选，见下面的[每日 UI 巡检](#每日-ui-巡检)；没有 `daily-briefings/ui-patrol/` 目录（这台机器不跑 UI 巡检）时都不出现，有目录但当天没结果时 `notes` 里写一句。
 - `previous_outcomes`：前一天日报 `<日期>.json` 里提的功能和 bug（按 `key`），各自在 `cooldown.json` 里是 `approved`、`skipped` 还是 `pending`；再加上 14 天内开工（`approved`）的人参与率提案，各带一个 `review`（效果回看）。
 - `cooled`：在冷却里没再提的 bug 和人参与率提案；`cooldown`：`{"loaded", "items", "notes"}`；`settings`：这次用的设置。
 - 设置：`config.json` 里可选的 `max_bugs_per_day`（0 到 20，默认 2：每天最多自动修几个，也是卡片列几条）和 `cooldown_days`（1 到 365，默认 14），写错的用默认值并写进 `notes`。
@@ -442,6 +445,31 @@ python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR" --attention-onl
 - 自动修的护栏：只有证据指到 Covey 自己代码的 bug（traceback 经过 `covey/`、日志行点名了仓库模块或状态机拒绝了非法转换、错误码是内部故障）才可能自动修；看完整签名、错误码和调用栈，涉及权限、删除、对外发消息、页面布局的交给用户；每天最多 `max_bugs_per_day` 个；上线熔断或冷却账本读不出时一个都不修。
 
 读任务记录和上线目录各有总时限（`--seconds`，默认 60），网络盘上卡住的、读的时候出错的都记进 `notes`。别的机器上用它自己 release 里的这个脚本，指向它的状态目录即可。
+
+#### Covey 自驱账
+
+人参与率只看“话题开起来以后用户还要插几次手”，看不出用户自己提了多少活：在负责人房里说一句、在话题里直接提一个改动，都不算介入。自驱账把群日报配置的那个专项的活按谁先发现分两边记，回答“这周的改动是用户一条条提出来的，还是 Covey 自己找到并推进的”：
+
+- **用户主动提**（`owner`）：一条用户消息开的轮次算一单，发给负责人的记 `lead`，在专项话题里直接说的记 `topics`，管家按他原话转来的也算；同一条消息重试、编辑后重跑只算一次；负责人把这句话再派给话题不重复算；答问题卡、执行中补充不是新提的活，不算。
+- **Covey 自己发现并推进**（`covey`）：日报卡上被勾选开工的候选（`picked`，读卡的记录，由它开的那一轮不再重复算）、日报里自动修的硬 bug（`auto_fix`）、周期任务或管家、别的负责人主动转进来的轮次（`relayed`）。`offered` 是日报卡列过几个候选，看得出提了多少、被采纳多少。
+- **自驱占比**（`share`）：`covey ÷ (owner + covey)`，卡上和前 7 天比。越高说明越多改动不用用户自己发现。
+
+只读元数据：任务记录只看话题、`key`、创建时间、`never_started`、交接的种类和轮次来源，不读任何正文；专项记录只看负责人房和成员话题两个字段。读任务记录有自己的总时限（同 `--seconds`），没读完的写进 `notes`，计数偏少。
+
+#### 每日 UI 巡检
+
+后端巡检看不到页面长什么样。`scripts/daily_ui_patrol.py` 每天凌晨（由周期任务安排，早于出日报）在本机起一份自托管网页，用无头 Chromium 把最容易撑坏的几个场景按电脑 1440×900、手机 390×844 和 375×844，浅色、深色各开一遍，量完写成脱敏 JSON 交给日报：
+
+```bash
+/absolute/venv/bin/python -B scripts/daily_ui_patrol.py --build /absolute/covey-web --state-dir "$STATE_DIR" [--browser /absolute/headless_shell]
+/absolute/venv/bin/python -B scripts/daily_ui_patrol.py --build /absolute/covey-web --out /absolute/patrol.json [--shots /absolute/shots]
+```
+
+- **只碰本机**：`--build` 是 `web/deploy/selfhost/build.sh` 的目标目录（或它的 `dist-selfhost`），服务只听 127.0.0.1（`--port` 不给就挑一个空端口），库和密钥是一次性的，数据全是 `scripts/web_shots.py` 的演示数据，跑完连进程组一起停掉。不登录飞书或妙搭，也不把状态目录里的任何东西推上去。要装了 Playwright 的 Python（同[网页截图](testing.md#网页截图)）。
+- **场景**：看板、40 字长专项的负责人对话、专项简报、简报里的脉络图、专项的全部话题、四个长选项（含一串不换行的英文）的问题卡、30 列宽表的回答、跑两百步长命令的话题、管家对话，共 9 个；3 个尺寸 × 深浅色，一天开 54 页，约 4 分钟。
+- **查什么**：横向溢出（整页或某块横着能滚又没标 `data-hscroll`、伸出屏幕，用 `web_shots.py` 手机矩阵同一个探针）；按钮文字溢出（按钮里的字伸出按钮或被硬裁，写了省略号、多行截断的不算）；长列表没折叠（同一种子项 30 个以上、整块超过两屏，旁边没有展开、收起、更多这类按钮，对话的消息行不算）；深色对比度（只量深色，字和底色对比低于 3:1，大字低于 2:1）；页面报错（未捕获异常、控制台报错、对本机服务的请求失败或 5xx）。
+- **写什么**：`<状态目录>/daily-briefings/ui-patrol/<日期>.json`：`version`、`date`、`generated_at`、`matrix`（`sizes`、`themes`、`scenes`）、`checked`（开了几页）、`hard`（每种问题 × 每个场景一条：`key` 形如 `ui-overflow-brief`、`title`、`kind`、`scene`、`sizes`、`themes`、`count`、最多 3 个 `samples`、`shot`）、`candidates`（每种问题一个修复候选，`key` 形如 `ui-fix-overflow`、`title`、`why`、`scenes`、`weight`，按问题的分量乘上出现的场景 × 尺寸 × 主题格数排，最多 5 个）、`shots`、`took_ms`、`notes`。截图放 `ui-patrol/<日期>/<场景>-<尺寸>-<主题>.png`，超过 14 天的截图目录自动删掉，JSON 留着。元素只按标签、类名和前几个演示字认，全部过 `redact` 再截短。网页或浏览器起不来时照样写 JSON（`checked` 为 0，`notes` 写原因），退出码 1。
+- **日报怎么用**：出日报时（`health_scan.ui_patrol`）读当天这份，再核对一遍形状和脱敏：硬缺陷总数和前 5 条进 `ui_patrol`，卡上列 3 条；修复候选里排第一、不在冷却里的放进 `today_features`（排在人参与率提案后面），其余进 `ui_candidates` 给起草那一步挑。候选的 `key` 天天一样，跳过或开工后照 `cooldown.json` 冷却。冷却账本读不出时和别的提案一样一条也不放上卡。
 
 #### 人参与率的汇总和提案
 
