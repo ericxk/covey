@@ -711,19 +711,35 @@ test('插件面板槽（v110）：Covey 推面板事件和单包，页面读话�
   const base1 = '/api/topics/pnl-t/panels/demo-panel/main';
   const got = await api(`/api/plugins/demo-panel/panels/main/bundle?v=${sha}`, { cookie });
   assert.equal(got.status, 200);
-  assert.match(got.headers.get('content-security-policy'), /sandbox/);
+  assert.match(got.headers.get('content-security-policy'), /sandbox.*frame-ancestors 'none'/);
   assert.match(got.headers.get('cache-control'), /immutable/);
   assert.deepEqual(await got.json(), { plugin_id: 'demo-panel', panel_id: 'main', sha256: sha, bytes: Buffer.byteLength(html), version: '1.0.0', html });
-  assert.equal((await api(`/api/plugins/demo-panel/panels/main/bundle?v=${'0'.repeat(64)}`, { cookie })).status, 409);
+  const conflict = await api(`/api/plugins/demo-panel/panels/main/bundle?v=${'0'.repeat(64)}`, { cookie });
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.headers.get('cache-control'), 'no-store');
+  assert.equal(conflict.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(conflict.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+  assert.equal((await conflict.json()).sha256, sha);
+  assert.equal((await api(`/api/plugins/demo-panel/panels/main/bundle?v=${sha}&v=${sha}`, { cookie })).status, 400);
+  assert.equal((await api('/api/plugins/demo-panel/panels/main/bundle?v=bad', { cookie })).status, 400);
   assert.equal((await api('/api/plugins/demo-panel/panels/main/bundle', { cookie, headers: { 'if-none-match': `"${sha}"` } })).status, 304);
-  assert.equal((await api('/api/plugins/demo-panel/panels/other/bundle', { cookie })).status, 404);
+  const missingBundle = await api('/api/plugins/demo-panel/panels/other/bundle', { cookie });
+  assert.equal(missingBundle.status, 404);
+  assert.equal(missingBundle.headers.get('cache-control'), 'no-store');
+  assert.equal(missingBundle.headers.get('x-content-type-options'), 'nosniff');
   assert.equal((await api('/api/plugins/demo-panel/panels/main/bundle')).status, 401);
   const shot = await (await api(`${base1}/snapshot`, { cookie })).json();
   assert.deepEqual([shot.last_seq, shot.stream_mode, shot.active_turn_key, shot.events.map((e) => e.seq), shot.truncated], [2, 'sse', 't9', [1, 2], false]);
   assert.equal((await api('/api/topics/pnl-none/panels/demo-panel/main/snapshot', { cookie })).status, 404);
-  const polled = await (await api(`${base1}/events?after_seq=1&wait=0`, { cookie })).json();
+  assert.equal((await api(`${base1}/snapshot?turn=bad%00turn`, { cookie })).status, 400);
+  const polledRes = await api(`${base1}/events?after_seq=1&wait=0`, { cookie });
+  assert.equal(polledRes.status, 200);
+  assert.equal(polledRes.headers.get('cache-control'), 'no-store');
+  const polled = await polledRes.json();
   assert.deepEqual([polled.last_seq, polled.events.map((e) => e.seq)], [2, [2]]);
   assert.equal((await (await api(`${base1}/events?after_seq=9&wait=0`, { cookie })).json()).reset, true);
+  assert.equal((await api('/api/topics/pnl-none/panels/demo-panel/main/events?after_seq=0&wait=0', { cookie })).status, 404);
+  assert.equal((await api(`${base1}/events?after_seq=0&wait=0&turn=bad%00turn`, { cookie })).status, 400);
   // SSE：after_seq=1 先回第 2 条，再推一条新的也能收到
   const stop = new AbortController();
   const stream = await api(`${base1}/stream?after_seq=1`, { cookie, signal: stop.signal });
@@ -735,19 +751,44 @@ test('插件面板槽（v110）：Covey 推面板事件和单包，页面读话�
   await push({ items: [event(3)] });
   while (!text.includes('id: 3\n')) text += new TextDecoder().decode((await reader.read()).value);
   stop.abort();
+  await reader.cancel().catch(() => {});
+  await new Promise((r) => setTimeout(r, 40));
   const sent = [...text.matchAll(/event: panel_event\ndata: (.*)\n/g)].map((m) => JSON.parse(m[1]));
   assert.deepEqual(sent.map((e) => [e.topic_key, e.seq, e.payload.n]), [['pnl-t', 2, 2], ['pnl-t', 3, 3]]);
+  // SSE 槽满（16 个）时入口直接回 409 {fallback: 'long_poll'}，释放后可再连
+  const heldCtrls = [];
+  const heldStreams = [];
+  try {
+    for (let i = 0; i < 16; i += 1) {
+      const ac = new AbortController();
+      heldCtrls.push(ac);
+      const r = await api(`${base1}/stream?after_seq=3`, { cookie, signal: ac.signal });
+      assert.equal(r.status, 200);
+      heldStreams.push(r.body.getReader());
+    }
+    const overflow = await api(`${base1}/stream?after_seq=3`, { cookie });
+    assert.equal(overflow.status, 409);
+    assert.deepEqual(await overflow.json(), { fallback: 'long_poll' });
+  } finally {
+    for (const ac of heldCtrls) ac.abort();
+    await Promise.allSettled(heldStreams.map((rd) => rd.cancel()));
+    await new Promise((r) => setTimeout(r, 40));
+  }
   // 写回话题：panel_origin 只能发给这一个话题；panel_call 只认带话题的
   const origin = { plugin_id: 'demo-panel', panel_id: 'main', action: 'submit_review', structured: { n: 1 } };
   const say = (op_id, payload) => api('/api/outbox', { method: 'POST', cookie, body: { op_id, kind: 'say', topic_key: 'pnl-t', payload } });
   assert.equal((await say('pnl-say-1', { text: '按批注改', panel_origin: origin })).status < 300, true);
   assert.equal((await say('pnl-say-2', { text: '按批注改', panel_origin: origin, to: ['t1'] })).status, 400);
+  assert.equal((await say('pnl-say-2b', { text: '按批注改', panel_origin: origin, target_job_id: '9' })).status, 400);
+  assert.equal((await say('pnl-say-2c', { text: '按批注改', panel_origin: origin, quote: { key: 'old', text: 'x' } })).status, 400);
   assert.equal((await say('pnl-say-3', { text: '按批注改', panel_origin: { ...origin, action: 'Bad Action' } })).status, 400);
   const call = (op_id, topic_key, payload) => api('/api/outbox', { method: 'POST', cookie, body: { op_id, kind: 'plugin_op', topic_key, payload } });
   const callPayload = { action: 'panel_call', plugin_id: 'demo-panel', panel_id: 'main', tool: 'diff.list', args: { page: 1 } };
   assert.equal((await call('pnl-call-1', 'pnl-t', callPayload)).status < 300, true);
   assert.equal((await call('pnl-call-2', undefined, callPayload)).status, 400);
   assert.equal((await call('pnl-call-3', 'pnl-t', { ...callPayload, topic_key: 'pnl-t' })).status, 400);
+  assert.equal((await call('pnl-call-4', 'pnl-t', { ...callPayload, args: { bad: 'a\0b' } })).status, 400);
+  assert.equal((await push({ deleted: [{ type: 'panel_event', key: 'bad-panel-key' }] })).status, 400);
   const inbox = await (await open('inbox', { key: SECOND_KEY })).json();
   assert.ok(inbox.items.some((i) => i.op_id === 'pnl-say-1' && i.payload.panel_origin.action === 'submit_review'));
   assert.ok(inbox.items.some((i) => i.op_id === 'pnl-call-1' && i.topic_key === 'pnl-t'));
@@ -756,6 +797,16 @@ test('插件面板槽（v110）：Covey 推面板事件和单包，页面读话�
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'; frame-src 'self' https:\/\/\*\.feishu\.cn/);
   await push({ deleted: [{ type: 'panel_event', key: 'bundle:demo-panel:main' }, { type: 'topic', key: 'pnl-t', ver: 20 }] });
   assert.equal((await api('/api/plugins/demo-panel/panels/main/bundle', { cookie })).status, 404);
+  // 话题删除后：/events 回 404、/stream 发 event: gone 并断开，且 panel_events 孤儿行已随话题一起清理
+  assert.equal((await api(`${base1}/events?after_seq=0&wait=0`, { cookie })).status, 404);
+  const goneRes = await api(`${base1}/stream?after_seq=0`, { cookie });
+  assert.equal(goneRes.status, 200);
+  assert.match(await goneRes.text(), /event: gone\n/);
+  // 重建同名话题（无新事件）核对旧 panel_events 已被清理干净
+  await push({ items: [{ ...topic, rev: 'pnl-2', ver: 30 }] });
+  const reborn = await (await api(`${base1}/snapshot`, { cookie })).json();
+  assert.deepEqual([reborn.last_seq, reborn.events.length], [0, 0]);
+  await push({ deleted: [{ type: 'topic', key: 'pnl-t', ver: 40 }] });
 });
 
 test('网页签（v94）：Covey 推 browser 条目、页面读到理好的形状；发件 browser_op 要话题、按动作核形状', async () => {

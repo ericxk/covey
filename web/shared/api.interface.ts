@@ -1847,7 +1847,7 @@ export interface SnapshotTopic {
   queued_total?: number;
   /** v82：话题精读笔记轻摘要（仅存在非空 note.md 或已关联飞书文档时写入） */
   note_meta?: NoteMeta;
-  /** v110：这个话题能打开的插件面板（绑定在它上面、插件开着的，加上有过事件的），新的在前，最多 PANEL_REFS_MAX 个；没有就不带 */
+  /** v110：这个话题能打开的插件面板（绑定在它上面且插件开着的），新的在前，最多 PANEL_REFS_MAX 个；没有就不带 */
   panel_refs?: PanelRefSummary[];
   /** Bridge 读盘起始时刻分配的单调版本号（防旧数据覆写新数据） */
   ver?: number;
@@ -3421,8 +3421,8 @@ export interface SayPayload {
   target_room?: string;
   /** v83：标记消息从「全部动态」发出，供三路分房归属与精确回显 */
   from_activity?: boolean;
-  /** v110：插件面板经宿主确认栏发出的写动作（见 SayPanelOrigin）；要 topic_key，不能和 room、to、target_room、integrator、quote、files、
-   * reuse_images 一起带。话题正等问题卡回答时 Covey 一律按 queue 排到答完之后，不会当成答题 */
+  /** v110：插件面板经宿主确认栏发出的写动作（见 SayPanelOrigin）；要 topic_key，不能和 room、to、target_room、target_job_id、integrator、quote、files、
+   * reuse_images、from_activity 一起带。话题正等问题卡回答时 Covey 一律按 queue 排到答完之后，不会当成答题 */
   panel_origin?: SayPanelOrigin;
 }
 /** 问题卡上一题的回答：选项原文、写的字、多选的选项原文列表，或 {skip: true}（不回答此题）。不答的题不放进来 */
@@ -6153,7 +6153,8 @@ export type PluginOpResultData =
   | PluginOpAckResult
   | PluginImSendResult
   | PluginImChatStateResult
-  | PluginWorkbenchRpcResult;
+  | PluginWorkbenchRpcResult
+  | PanelCallResult;
 
 /* ---- v82：旁栏精读笔记与飞书云文档打通（core/notes.py、feishu/docs.py、app/web/web_ops.py note_op） ---- */
 /** 后四个是飞书文档就是笔记本身之后的动作：doc_unbind 只解绑不删飞书里的文档；doc_fetch_view 拉精读正文；doc_comments 拉评论；
@@ -6298,6 +6299,8 @@ export const PANEL_EVENTS_KEPT = 200;
 export const PANEL_EVENTS_KEPT_DAYS = 7;
 /** 一个话题最多带几个 panel_refs */
 export const PANEL_REFS_MAX = 8;
+/** 一个面板最多声明几个直调只读工具（对齐 Covey core/plugin_manifest.py MAX_MCP_TOOL_DECLS） */
+export const PANEL_READ_TOOLS_MAX = 64;
 /** 面板摘要的字数、KPI 个数和每格字数（core/mcp_tap.py SUMMARY_*） */
 export const PANEL_SUMMARY_MAX_CHARS = 200;
 export const PANEL_SUMMARY_KPIS_MAX = 3;
@@ -6381,7 +6384,8 @@ export interface PanelRefSummary {
   turn_key?: string;
   attention?: boolean;
   summary?: string;
-  /** 面板能直调的只读工具（panel_call 的 tool），宿主发之前先对一下 */
+  /** 面板能直调的只读工具（panel_call 的 tool，最多 PANEL_READ_TOOLS_MAX 个）：mcp 后端列出清单白名单，宿主发 panel_call 前先按它预检；
+   *  plugin_rpc 后端不在清单里枚举工具，省略此字段（undefined），宿主免预检直接透传合规 tool，由插件后端按 read_only 核验 */
   read_tools?: string[];
 }
 

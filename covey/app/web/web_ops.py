@@ -141,7 +141,7 @@ from covey.core.butler import butler_topic_id, is_butler_root, is_butler_root_or
 from covey.core.history_storage import append_history, update_history_message
 from covey.core.jobs import JOB_STOP_ACTION_KIND, find_job_record, topic_job_records, upsert_job_record
 from covey.core.locks import resource_lock
-from covey.core.scheduler import is_answer_continuation
+from covey.core.scheduler import is_answer_continuation, topic_waiting_for_question
 from covey.core.state import read_for_write, read_object, write_json
 from covey.core.statuses import NOT_ENDED
 from covey.core.steer import SteerRefused, SteerUncertain
@@ -584,8 +584,9 @@ class Ops:
         # bound to it (its title the manifest's), never an answer to the question that waits (queued after it, below).
         panel = web_panel_slot.origin_of(payload) if payload.get("panel_origin") is not None else None
         if panel is not None:
-            if is_butler_root_or_track(topic, chat) or projects.lead_record(state, topic, chat):
-                raise ValueError("面板发来的话只能发给普通话题")
+            why = web_panel_slot.topic_refusal(state, topic, chat, access=self.runtime.access)
+            if why:
+                raise ValueError(why)
             try:
                 title = self.web_plugins.panel_origin_title(panel.plugin_id, panel.panel_id, topic)
             except PermissionError as exc:  # Not bound to this topic, or not allowed to open panels: said to the page as a refusal.
@@ -628,7 +629,7 @@ class Ops:
         # later turn (``delivery == "queue"``, which pauses behind the open question until it is answered). A lead's
         # words are always a turn of their own and its question waits on, as in Feishu.
         asking = not lead and self.asking(state, chat, topic)
-        if panel is not None and asking and target_live is None:
+        if panel is not None and not lead and topic_waiting_for_question(state, chat, topic):
             delivery = "queue"
         if asking and delivery != "queue" and target_live is None:
             attachments_block = self.attach(state, topic, "", files, reuse_ids=reuse_ids) if (files or reuse_ids) else ""
@@ -681,6 +682,7 @@ class Ops:
                     **({"sender_id": owner} if owner else {}),
                     **({"address": projects.LEAD_ALIAS_PREFIX + str(lead["id"])} if lead else {}),
                     **({agent_command.WEB_REPLY: web_reply} if web_reply else {}),
+                    **({"panel_origin": panel.as_history()} if panel is not None else {}),
                 }
                 saved = steering.deliver_steer(where, live, prompt, message, shown=text, asked=message_words(text), requeue=requeue,
                                                **({"history_extra": origin_meta} if origin_meta else {}))
@@ -1997,17 +1999,28 @@ class Ops:
 
     def plugin_op(self, state, chat, row, payload) -> str:
         """Plugin Center operation (v80, app/web/web_plugins.py): owner-only, never bound to a project, and to a topic only for
-        ``panel_call`` (v110): a panel's call is about the topic the panel is in, the row's ``topic_key``, whatever its payload says."""
-        topic = str(row.get("topic_key") or "")
+        ``panel_call`` (v110): a panel's call is about the row's ``topic_key`` and rejects ``topic_key`` inside payload."""
+        topic = str(row.get("topic_key") or "").strip()
         panel_call = payload.get("action") == "panel_call"
         if row.get("project_key") or (topic and not panel_call):
             raise ValueError("plugin_op 不带 topic_key 和 project_key")
         if panel_call and not topic:
             raise ValueError("panel_call 要带面板所在的话题")
+        if panel_call and "topic_key" in payload:
+            raise ValueError("panel_call 的 topic_key 不能写在 payload 里")
         if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
             raise ValueError("只有机器人的使用者能管理插件")
-        message, op_data, should_push = self.web_plugins.execute({**payload, "topic_key": topic} if panel_call else payload)
         op_id = str(row.get("op_id") or "")
+        if panel_call:
+            why = web_panel_slot.topic_refusal(state, topic, chat, access=self.runtime.access)
+            if why:
+                clean = web_plugins._validate_payload({**payload, "topic_key": topic})
+                self._set_op_data(op_id, {
+                    "plugin_id": clean["plugin_id"], "panel_id": clean["panel_id"], "tool": clean["tool"],
+                    "ok": False, "error": "forbidden", "message": why,
+                })
+                return f"面板调用没有成功：{why}"
+        message, op_data, should_push = self.web_plugins.execute({**payload, "topic_key": topic} if panel_call else payload)
         if isinstance(op_data, dict):
             self._set_op_data(op_id, op_data)
         if should_push:

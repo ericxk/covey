@@ -33,21 +33,36 @@ export function pressureNow(): Pressure {
   return pressure();
 }
 
+/** 整条长连接（如 SSE）固定占住一个槽位；槽满或内存吃紧回 null，成功回幂等释放函数 */
+export function acquireHold(channel: WakeChannel): (() => void) | null {
+  if (!canHold(channel)) return null;
+  held[channel] += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    held[channel] -= 1;
+  };
+}
+
 export function wake(channel: WakeChannel): void {
   for (const w of [...(waiting.get(channel) ?? [])]) w();
 }
 
-/** 睡 ms 毫秒，或被 wake(channel) 提前叫醒 */
-function nap(channel: WakeChannel, ms: number): Promise<void> {
+/** 睡 ms 毫秒，或被 wake(channel) 提前叫醒，或被请求断连的 signal 立即中断 */
+function nap(channel: WakeChannel, ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
   return new Promise<void>((resolve) => {
     const set: Set<() => void> = waiting.get(channel) ?? new Set();
     const done = (): void => {
       clearTimeout(timer);
       set.delete(done);
+      signal?.removeEventListener('abort', done);
       resolve();
     };
     const timer: NodeJS.Timeout = setTimeout(done, ms);
     set.add(done);
+    signal?.addEventListener('abort', done, { once: true });
   });
 }
 
@@ -68,27 +83,30 @@ export async function waitForResult<T>(
   check: () => Promise<T | null>,
   last: () => T,
   aborted: () => boolean = () => false,
+  alreadyHeld = false,
+  signal?: AbortSignal,
 ): Promise<WaitResult<T>> {
   const first: T | null = await check();
   if (first !== null) return { value: first, waited: true };
   if (waitMs <= 0) return { value: last(), waited: true };
-  if (held[channel] >= MAX_HELD[channel] || pressure() !== 'ok' || aborted()) {
+  if ((!alreadyHeld && held[channel] >= MAX_HELD[channel]) || pressure() !== 'ok' || aborted()) {
     return { value: last(), waited: false };
   }
-  held[channel] += 1;
+  if (!alreadyHeld) held[channel] += 1;
   try {
     const end: number = Date.now() + waitMs;
     while (!aborted()) {
       const left: number = end - Date.now();
       if (left <= 0) break;
-      await nap(channel, Math.min(stepMs, left));
+      await nap(channel, Math.min(stepMs, left), signal);
       if (aborted()) break;
+      if (pressure() !== 'ok') return { value: last(), waited: false };
       const got: T | null = await check();
       if (got !== null) return { value: got, waited: true };
     }
     return { value: last(), waited: true };
   } finally {
-    held[channel] -= 1;
+    if (!alreadyHeld) held[channel] -= 1;
   }
 }
 

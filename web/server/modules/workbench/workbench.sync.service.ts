@@ -1,4 +1,4 @@
-import { Injectable, Inject, BadRequestException, HttpException, Logger } from '@nestjs/common';
+import { Injectable, Inject, Optional, BadRequestException, HttpException, Logger } from '@nestjs/common';
 import type { Executes } from './workbench.guard';
 import { WB_DB } from './workbench.tokens';
 import { sql } from 'drizzle-orm';
@@ -193,8 +193,8 @@ export class WorkbenchSyncService {
   /** v110：插件面板的事件和单包（panel_events、panel_bundles 两张表，不进快照；表没建时跳过并回 panel_events_missing） */
   private readonly panels: PanelStore;
 
-  constructor(@Inject(WB_DB) private readonly db: Executes) {
-    this.panels = new PanelStore(db);
+  constructor(@Inject(WB_DB) private readonly db: Executes, @Optional() panels?: PanelStore) {
+    this.panels = panels ?? new PanelStore(db);
   }
 
   async upsert(body: SyncUpsertRequest): Promise<SyncUpsertResponse> {
@@ -206,6 +206,9 @@ export class WorkbenchSyncService {
     checkItems(items);
     for (const d of deleted) {
       if (d?.type === 'settings' && !isSettingsKey(str(d.key))) throw new BadRequestException('settings 的 key 不合法（设置键、memory:* 或 plugin:* 键）');
+      if (d?.type === 'panel_event' && panelKeyOf(str(d.key)) === null) {
+        throw new BadRequestException('panel_event 的 key 是 <话题>:<插件>:<面板>:<seq> 或 bundle:<插件>:<面板>');
+      }
     }
     let wrote: Wrote;
     let removed = 0;
@@ -1323,6 +1326,10 @@ export class WorkbenchSyncService {
         ));
         const topicRemoved: number = rows.filter((r) => r.entity_type === 'topic').length;
         if (rows.length) await this.recordTombstones(rows);
+        if (topicRemoved > 0) {
+          await this.panels.removeTopic(key);
+          wake('panel_event');
+        }
         return topicRemoved;
       }
       if (type === 'project') {
@@ -1495,6 +1502,7 @@ export class WorkbenchSyncService {
           }
           itemsUpserted = wrote.n;
           await this.touchSynced(wrote.n > 0, wrote.snap);
+          if (items.some((it: SyncItem) => it.type === 'panel_event')) void this.panels.sweep();
           // 写完这些条目以后的快照版本（和 GET /api/snapshot 的 data_rev 同一种写法）
           const rev: string = (await readRev(this.db)).rev;
           patched = { items: items.map((it: SyncItem) => ({ type: it.type, key: it.key })), data_rev: rev };

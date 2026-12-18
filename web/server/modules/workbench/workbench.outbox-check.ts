@@ -939,8 +939,8 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     }
     if (payload.reply_external === false) delete payload.reply_external;
     checkTargetJobId('say', payload);
-    sayRouting(payload, str(req.topic_key));
     if (payload.panel_origin !== undefined) sayPanelOrigin(payload, str(req.topic_key));
+    sayRouting(payload, str(req.topic_key));
     return;
   }
   if (kind !== 'answer') return;

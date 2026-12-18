@@ -24,6 +24,7 @@ import {
   PANEL_POLL_EVENTS,
   PANEL_KPI_KEY_MAX_CHARS,
   PANEL_KPI_VALUE_MAX_CHARS,
+  PANEL_READ_TOOLS_MAX,
   PANEL_REFS_MAX,
   PANEL_STRUCTURED_MAX_BYTES,
   PANEL_SUMMARY_KPIS_MAX,
@@ -60,7 +61,7 @@ const TURN_KEY_MAX = 128;
 const ID_FIELD_MAX = 64;
 const TOOL_MAX = 128;
 const TITLE_MAX = 64;
-const READ_TOOLS_MAX = 16;
+const MAX_JSON_DEPTH = 32;
 /** 事件里 payload 之外的字段（话题、工具名、摘要）留出的余量：整条事件序列化后不超过内联上限加这么多 */
 const EVENT_HEAD_BYTES = 8 * 1024;
 /** 上传分片通道一个文件的上限（workbench.uploads.service.ts，UPLOAD_MAX_BYTES） */
@@ -82,6 +83,18 @@ function clip(v: string, n: number): string {
 }
 const utf8Bytes = (v: string): number => Buffer.byteLength(v, 'utf8');
 const isPosInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
+
+/** 递归检测任意 JSON 结构里是否藏有真实 NUL 字节（PostgreSQL text/jsonb 无法写入）或嵌套超过上限；不误杀字面量 "\\u0000" */
+function hasNulOrDeep(v: unknown, depth = 0): boolean {
+  if (depth > MAX_JSON_DEPTH) return true;
+  if (typeof v === 'string') return v.includes('\0');
+  if (!v || typeof v !== 'object') return false;
+  if (Array.isArray(v)) return v.some((x: unknown) => hasNulOrDeep(x, depth + 1));
+  for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+    if (k.includes('\0') || hasNulOrDeep(val, depth + 1)) return true;
+  }
+  return false;
+}
 
 /* ---------- 同步条目 ---------- */
 
@@ -111,7 +124,9 @@ function summaryOf(raw: unknown): PanelEventSummary | string | undefined {
   const o = obj(raw);
   const out: PanelEventSummary = {};
   if (o.text !== undefined) {
-    if (typeof o.text !== 'string' || chars(o.text) > PANEL_SUMMARY_MAX_CHARS) return `summary.text 要是不超过 ${PANEL_SUMMARY_MAX_CHARS} 字的字符串`;
+    if (typeof o.text !== 'string' || o.text.includes('\0') || chars(o.text) > PANEL_SUMMARY_MAX_CHARS) {
+      return `summary.text 要是不含 \\0 且不超过 ${PANEL_SUMMARY_MAX_CHARS} 字的字符串`;
+    }
     if (o.text) out.text = o.text;
   }
   if (o.kpis !== undefined) {
@@ -119,7 +134,9 @@ function summaryOf(raw: unknown): PanelEventSummary | string | undefined {
     const kpis: PanelSummaryKpi[] = [];
     for (const each of o.kpis) {
       const k = obj(each);
-      if (typeof k.k !== 'string' || typeof k.v !== 'string' || !k.k || !k.v) return 'summary.kpis 每项要有非空的 k、v';
+      if (typeof k.k !== 'string' || typeof k.v !== 'string' || !k.k || !k.v || k.k.includes('\0') || k.v.includes('\0')) {
+        return 'summary.kpis 每项要有非空且不含 \\0 的 k、v';
+      }
       if (chars(k.k) > PANEL_KPI_KEY_MAX_CHARS || chars(k.v) > PANEL_KPI_VALUE_MAX_CHARS) return 'summary.kpis 的字太长';
       const kpi: PanelSummaryKpi = { k: k.k, v: k.v };
       if (k.tone !== undefined) {
@@ -169,6 +186,7 @@ export function panelEventOf(key: Extract<PanelKey, { kind: 'event' }>, data: un
   if (d.payload !== undefined && d.payload_ref !== undefined) return 'payload 和 payload_ref 只能有一个';
   if (d.payload !== undefined) {
     if (!isObj(d.payload)) return 'payload 要是对象';
+    if (hasNulOrDeep(d.payload)) return 'payload 不能带 \\0 或嵌套过深';
     event.payload = obj(d.payload);
   }
   if (d.payload_ref !== undefined) {
@@ -194,7 +212,7 @@ export function panelEventOf(key: Extract<PanelKey, { kind: 'event' }>, data: un
 export function panelBundleOf(key: Extract<PanelKey, { kind: 'bundle' }>, data: unknown): PanelBundleResponse | string {
   if (!isObj(data)) return 'data 要是对象';
   const d = obj(data);
-  if (typeof d.html !== 'string' || !d.html) return 'html 要是非空字符串';
+  if (typeof d.html !== 'string' || !d.html || d.html.includes('\0')) return 'html 要是非空且不含 \\0 的字符串';
   const bytes: number = utf8Bytes(d.html);
   if (bytes > PANEL_BUNDLE_MAX_BYTES) return `单包 ${bytes} 字节，超过 ${PANEL_BUNDLE_MAX_BYTES}`;
   if (d.bytes !== bytes) return 'bytes 和 html 的字节数对不上';
@@ -233,7 +251,7 @@ export function panelRefsOf(raw: unknown): PanelRefSummary[] | undefined {
     if (summary) ref.summary = clip(summary, PANEL_SUMMARY_MAX_CHARS);
     if (Array.isArray(o.read_tools)) {
       const tools: string[] = o.read_tools.filter((t: unknown): t is string => typeof t === 'string' && PANEL_TOOL_RE.test(t));
-      if (tools.length) ref.read_tools = tools.slice(0, READ_TOOLS_MAX);
+      if (tools.length) ref.read_tools = tools.slice(0, PANEL_READ_TOOLS_MAX);
     }
     out.push(ref);
   }
@@ -254,8 +272,8 @@ export function turnPanelOriginOf(raw: unknown): TurnPanelOrigin | undefined {
 /* ---------- 发件 ---------- */
 
 const ORIGIN_KEYS = ['plugin_id', 'panel_id', 'panel_title', 'action', 'proposal_id', 'turn_key', 'structured'];
-/** say 带 panel_origin 时不能同时带的字段：面板动作只发给它所在的这一个话题，不转给别人、不拉协作、不带附件 */
-export const PANEL_SAY_EXCLUSIVE = ['room', 'to', 'target_room', 'integrator', 'quote', 'files', 'reuse_images', 'from_activity'];
+/** say 带 panel_origin 时不能同时带的字段：面板动作只发给它所在的这一个话题，不转给别人、不指定任务插队、不拉协作、不带附件 */
+export const PANEL_SAY_EXCLUSIVE = ['room', 'to', 'target_room', 'target_job_id', 'integrator', 'quote', 'files', 'reuse_images', 'from_activity'];
 
 /** say 的 panel_origin：只认约定里的键，structured 是对象、序列化后不超过 PANEL_STRUCTURED_MAX_BYTES、不带 \0 */
 export function sayPanelOriginShape(raw: unknown): SayPanelOrigin | { error: string } {
@@ -267,7 +285,9 @@ export function sayPanelOriginShape(raw: unknown): SayPanelOrigin | { error: str
   if (!PANEL_ACTION_RE.test(str(o.action))) return { error: 'panel_origin.action 不合法' };
   const out: SayPanelOrigin = { plugin_id: str(o.plugin_id), panel_id: str(o.panel_id), action: str(o.action) };
   if (o.panel_title !== undefined) {
-    if (typeof o.panel_title !== 'string' || chars(o.panel_title) > TITLE_MAX) return { error: `panel_origin.panel_title 最多 ${TITLE_MAX} 字` };
+    if (typeof o.panel_title !== 'string' || o.panel_title.includes('\0') || chars(o.panel_title) > TITLE_MAX) {
+      return { error: `panel_origin.panel_title 最多 ${TITLE_MAX} 字且不能带 \\0` };
+    }
     if (o.panel_title) out.panel_title = o.panel_title;
   }
   if (o.proposal_id !== undefined) {
@@ -280,15 +300,15 @@ export function sayPanelOriginShape(raw: unknown): SayPanelOrigin | { error: str
   }
   if (o.structured !== undefined) {
     if (!isObj(o.structured)) return { error: 'panel_origin.structured 要是对象' };
+    if (hasNulOrDeep(o.structured)) return { error: 'panel_origin.structured 不能带 \\0 或嵌套过深' };
     const text: string = JSON.stringify(o.structured);
-    if (text.includes('\\u0000')) return { error: 'panel_origin.structured 不能带 \\0' };
     if (utf8Bytes(text) > PANEL_STRUCTURED_MAX_BYTES) return { error: `panel_origin.structured 超过 ${PANEL_STRUCTURED_MAX_BYTES} 字节` };
     out.structured = obj(o.structured);
   }
   return out;
 }
 
-/** plugin_op 的 panel_call：哪个面板调它的哪个只读工具；args 序列化后不超过 PANEL_CALL_ARGS_MAX_BYTES。话题由发件的 topic_key 给 */
+/** plugin_op 的 panel_call：哪个面板调它的哪个只读工具；args 序列化后不超过 PANEL_CALL_ARGS_MAX_BYTES 且不含 \0。话题由发件的 topic_key 给 */
 export function panelCallShape(payload: Record<string, unknown>): { plugin_id: string; panel_id: string; tool: string; args: Record<string, unknown> } | { error: string } {
   const extra: string[] = Object.keys(payload).filter((k) => !['action', 'plugin_id', 'panel_id', 'tool', 'args'].includes(k));
   if (extra.length) return { error: `plugin_op(panel_call) 不认识 ${extra.join('、')}` };
@@ -296,6 +316,7 @@ export function panelCallShape(payload: Record<string, unknown>): { plugin_id: s
   if (!PANEL_TOOL_RE.test(str(payload.tool))) return { error: 'panel_call 的 tool 不合法' };
   if (payload.args !== undefined && !isObj(payload.args)) return { error: 'panel_call 的 args 要是对象' };
   const args: Record<string, unknown> = obj(payload.args);
+  if (hasNulOrDeep(args)) return { error: 'panel_call 的 args 不能带 \\0 或嵌套过深' };
   if (utf8Bytes(JSON.stringify(args)) > PANEL_CALL_ARGS_MAX_BYTES) return { error: `panel_call 的 args 超过 ${PANEL_CALL_ARGS_MAX_BYTES} 字节` };
   return { plugin_id: str(payload.plugin_id), panel_id: str(payload.panel_id), tool: str(payload.tool), args };
 }
@@ -399,14 +420,14 @@ export class PanelStore {
           values (${b.plugin_id}, ${b.panel_id}, ${b.sha256}, ${b.bytes}, ${b.version}, ${b.html})
           on conflict (plugin_id, panel_id) do update set
             sha256 = excluded.sha256, bytes = excluded.bytes, version = excluded.version, html = excluded.html, _updated_at = now()
-          where panel_bundles.sha256 <> excluded.sha256`);
+          where panel_bundles.sha256 <> excluded.sha256 or panel_bundles.version <> excluded.version`);
       }
       // 单包和库里的一样时不改那一行（不回行），也算收下了
       return { n: n + bundles.length, touched: events.length > 0 };
     });
   }
 
-  /** 每个刚写过的面板只留最近 PANEL_EVENTS_KEPT 条（按 seq） */
+  /** 每个刚写过的面板按条数只留最近 PANEL_EVENTS_KEPT 条（跳号也不少留） */
   private async trim(events: PanelEvent[]): Promise<void> {
     const newest = new Map<string, PanelEvent>();
     for (const e of events) {
@@ -417,7 +438,11 @@ export class PanelStore {
     for (const e of newest.values()) {
       await this.db.execute(sql`
         delete from panel_events where topic_key = ${e.topic_key} and plugin_id = ${e.plugin_id} and panel_id = ${e.panel_id}
-          and seq <= (select max(seq) from panel_events where topic_key = ${e.topic_key} and plugin_id = ${e.plugin_id} and panel_id = ${e.panel_id}) - ${PANEL_EVENTS_KEPT}`);
+          and seq < coalesce((
+            select seq from panel_events
+            where topic_key = ${e.topic_key} and plugin_id = ${e.plugin_id} and panel_id = ${e.panel_id}
+            order by seq desc offset ${PANEL_EVENTS_KEPT - 1} limit 1
+          ), 0)`);
     }
   }
 
@@ -430,6 +455,13 @@ export class PanelStore {
         ? sql`delete from panel_bundles where plugin_id = ${k.plugin_id} and panel_id = ${k.panel_id} returning 1 as n`
         : sql`delete from panel_events where topic_key = ${k.topic_key} and plugin_id = ${k.plugin_id} and panel_id = ${k.panel_id} and seq = ${k.seq} returning 1 as n`;
       return asRows<{ n: number }>(await this.db.execute(q)).length;
+    });
+  }
+
+  /** 删除话题时联动清掉该话题留下的 panel_events 孤儿行；表没建时忽略 */
+  async removeTopic(topic: string): Promise<void> {
+    await this.guarded(undefined, async () => {
+      await this.db.execute(sql`delete from panel_events where topic_key = ${topic}`);
     });
   }
 
@@ -460,22 +492,31 @@ export class PanelStore {
     });
   }
 
-  /** 快照：最近 limit 条，按 seq 从旧到新；带 turn 时给这一轮的最近 limit 条，再补上整个面板最新的一条 panel_state
-   *  （面板的全量状态不一定是这一轮发的）。表没建回 null */
-  async recent(topic: string, plugin: string, panel: string, limit: number, turn: string): Promise<PanelEvent[] | null> {
+  /** 快照用的分页查询：多查 1 条以准确判断是否还有更早事件（带 turn 过滤时不误标 truncated）；表没建回 null */
+  private async recentPage(topic: string, plugin: string, panel: string, limit: number, turn: string): Promise<{ events: PanelEvent[]; hasMore: boolean } | null> {
     return this.guarded(null, async () => {
       const byTurn = turn ? sql` and turn_key = ${turn}` : sql``;
-      const rows: EventRow[] = asRows<EventRow>(await this.db.execute(sql`
+      const fetched: EventRow[] = asRows<EventRow>(await this.db.execute(sql`
         select seq, data from panel_events where topic_key = ${topic} and plugin_id = ${plugin} and panel_id = ${panel}${byTurn}
-        order by seq desc limit ${limit}`));
+        order by seq desc limit ${limit + 1}`));
+      const hasMore: boolean = fetched.length > limit;
+      const rows: EventRow[] = hasMore ? fetched.slice(0, limit) : fetched;
       if (turn) {
         const state: EventRow[] = asRows<EventRow>(await this.db.execute(sql`
           select seq, data from panel_events where topic_key = ${topic} and plugin_id = ${plugin} and panel_id = ${panel} and kind = 'panel_state'
           order by seq desc limit 1`));
         if (state.length && !rows.some((r: EventRow) => Number(r.seq) === Number(state[0].seq))) rows.push(state[0]);
       }
-      return rows.sort((a: EventRow, b: EventRow) => Number(a.seq) - Number(b.seq)).map((r: EventRow) => obj(r.data) as unknown as PanelEvent);
+      const events: PanelEvent[] = rows.sort((a: EventRow, b: EventRow) => Number(a.seq) - Number(b.seq)).map((r: EventRow) => obj(r.data) as unknown as PanelEvent);
+      return { events, hasMore };
     });
+  }
+
+  /** 快照：最近 limit 条，按 seq 从旧到新；带 turn 时给这一轮的最近 limit 条，再补上整个面板最新的一条 panel_state
+   *  （面板的全量状态不一定是这一轮发的）。表没建回 null */
+  async recent(topic: string, plugin: string, panel: string, limit: number, turn: string): Promise<PanelEvent[] | null> {
+    const page = await this.recentPage(topic, plugin, panel, limit, turn);
+    return page ? page.events : null;
   }
 
   /** after 之后的事件，按 seq 从旧到新，最多 limit 条（带 turn 只给这一轮的）；表没建回 null */
@@ -520,7 +561,8 @@ export class PanelStore {
     if (win === null) return null;
     const ref = await this.refOf(r);
     if (ref === undefined || (ref === null && win.last === 0)) return null;
-    const events: PanelEvent[] = (await this.recent(r.topic_key, r.plugin_id, r.panel_id, Math.min(Math.max(limit, 1), PANEL_POLL_EVENTS), turn)) ?? [];
+    const page = await this.recentPage(r.topic_key, r.plugin_id, r.panel_id, Math.min(Math.max(limit, 1), PANEL_POLL_EVENTS), turn);
+    const events: PanelEvent[] = page?.events ?? [];
     const newest: PanelEvent | undefined = events[events.length - 1];
     const active: string = newest?.turn_key || ref?.turn_key || '';
     return {
@@ -532,23 +574,42 @@ export class PanelStore {
       stream_mode: mode,
       backend_status: await this.backendStatus(r.plugin_id),
       events,
-      truncated: events.length > 0 && win.first < events[0].seq,
+      truncated: Boolean(page?.hasMore),
     };
   }
 
-  /** 长轮询（SSE 也一轮一轮调它）：after 之后有事件马上回，没有就挂最多 waitMs；挂不住（槽满、内存吃紧）回 waited=false。
-   *  after 比库里留着的还早一截或比最新的还大（Covey 重排过 seq）回 reset，页面去重拉快照。表没建回 null */
-  async poll(r: PanelRoute, after: number, turn: string, limit: number, waitMs: number, aborted: () => boolean): Promise<PanelEventsPollResponse | null> {
+  /** 长轮询（SSE 也一轮一轮调它）：先核对表、话题与面板绑定均存在（不存在或已解绑回 null，接口回 404 / event: gone）；
+   *  after 之后有事件马上回，没有就挂最多 waitMs；挂不住（槽满、内存吃紧）回 waited=false；等待前后任一时刻窗口被裁剪或出现空洞即回 reset。 */
+  async poll(
+    r: PanelRoute,
+    after: number,
+    turn: string,
+    limit: number,
+    waitMs: number,
+    aborted: () => boolean,
+    alreadyHeld = false,
+    signal?: AbortSignal,
+  ): Promise<PanelEventsPollResponse | null> {
     const win: PanelWindow | null = await this.window(r.topic_key, r.plugin_id, r.panel_id);
     if (win === null) return null;
+    const ref = await this.refOf(r);
+    if (!ref) return null;
     if (after > win.last || (win.first > 0 && after < win.first - 1)) return { last_seq: win.last, events: [], waited: true, reset: true };
     const cap: number = Math.min(Math.max(limit, 1), PANEL_POLL_EVENTS);
     const check = async (): Promise<PanelEvent[] | null> => {
       const got: PanelEvent[] | null = await this.after(r.topic_key, r.plugin_id, r.panel_id, after, cap, turn);
       return got && got.length ? got : null;
     };
-    const res = await waitForResult<PanelEvent[]>('panel_event', waitMs, POLL_STEP_MS, check, () => [], aborted);
+    const res = await waitForResult<PanelEvent[]>('panel_event', waitMs, POLL_STEP_MS, check, () => [], aborted, alreadyHeld, signal);
+    if (aborted()) return { last_seq: win.last, events: [], waited: res.waited };
+    const winNow: PanelWindow | null = await this.window(r.topic_key, r.plugin_id, r.panel_id);
+    if (winNow === null) return null;
     const tail: PanelEvent | undefined = res.value[res.value.length - 1];
-    return { last_seq: Math.max(win.last, tail?.seq ?? 0), events: res.value, waited: res.waited };
+    const lastSeq: number = Math.max(winNow.last, tail?.seq ?? 0);
+    if (!res.value.length && !(await this.refOf(r))) return null;
+    const windowGap: boolean = after > winNow.last || (winNow.first > 0 && after < winNow.first - 1);
+    const seqHole: boolean = !turn && res.value.length > 0 && res.value[0].seq > after + 1;
+    if (windowGap || seqHole) return { last_seq: lastSeq, events: [], waited: res.waited, reset: true };
+    return { last_seq: lastSeq, events: res.value, waited: res.waited };
   }
 }

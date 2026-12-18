@@ -1102,27 +1102,27 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 - **两种 key**：事件 `<话题>:<插件>:<面板>:<seq>`，写进 `panel_events` 表；单包 `bundle:<插件>:<面板>`，写进 `panel_bundles` 表，一个面板一行。
 - **事件的 `data`**（`PanelEvent`）：`topic_key`、`plugin_id`、`panel_id`、`seq` 要和 key 一样；`kind` 是 `PANEL_EVENT_KINDS` 之一，`ts` 是毫秒；可选 `turn_key`、`job_id`、`call_id`、`tool`、`phase`、`truncated`、`auto_open` 和 `summary`（`{text ≤ 200 字, kpis ≤ 3 项, attention}`）。内容放 `payload`（对象）；序列化超过 256 KiB（`PANEL_EVENT_INLINE_MAX_BYTES`）的先经 `/sync/upload` 分片传上去，只带 `payload_ref: {upload_id, bytes, sha256}`。插件写进来的一条事件已限在 64 KiB（`core/mcp_tap.py`），这条路平时用不上。别的字段网页服务端丢掉，形状不对的一条记日志不写，不连累同一批的别的条目。
-- **单包的 `data`**：`{sha256, bytes, version, html}`，`html` 不超过 512 KiB（`PANEL_BUNDLE_MAX_BYTES`），网页服务端重算 `sha256` 对得上才收；同一个面板 `sha256` 没变不重写。插件停用、卸载或面板不再声明时，Covey 推这个 key 的删除。
-- **什么时候推**：事件一写下就叫醒快速一轮（和运行中的执行过程一样，最多 1.2 秒叫一次），推每个面板上次之后的事件，一次最多 50 条（`PUSH_MOST`），多出的中间一段跳过，页面看快照的 `truncated` 知道有缺口；只推页面已经有的话题的事件，没有的等话题上了再推。单包在插件有变化（`active-panels/INDEX.md` 重建）时重新装配，页面没有的才推。事件不记进 `sent.json`：Covey 重启后每个面板把最近 32 条再推一遍（网页服务端按 key 覆盖，不会重复）。
-- **保留**：每个面板留最近 200 条（`PANEL_EVENTS_KEPT`），超过 7 天（`PANEL_EVENTS_KEPT_DAYS`）的在收到面板条目时顺手清，最多一小时清一次；单包一个面板一行。
+- **单包的 `data`**：`{sha256, bytes, version, html}`，`html` 不超过 512 KiB（`PANEL_BUNDLE_MAX_BYTES`）且不含空字符，网页服务端重算 `sha256` 对得上才收；同一个面板 `sha256` 和 `version` 都没变不重写。插件停用、卸载或面板不再声明时，Covey 推这个 key 的删除。
+- **什么时候推**：事件一写下就叫醒快速一轮（和运行中的执行过程一样，最多 1.2 秒叫一次），按 `seq` 升序分批（每批最多 50 条，`PUSH_MOST`）追平每个面板未推的新事件不跳段，每批成功即推进游标；只推页面已经有的话题的事件，没有的等话题上了再推。单包在插件有变化（`active-panels/INDEX.md` 重建）时重新装配，页面没有的才推。事件不记进 `sent.json`：Covey 重启完成首次读盘后，每个已有盘上事件的面板把重启前最近 32 条再推一遍（网页服务端按 key 覆盖，不会重复）。
+- **保留**：每个面板按条数留最近 200 条（`PANEL_EVENTS_KEPT`），超过 7 天（`PANEL_EVENTS_KEPT_DAYS`）的在收到面板条目时顺手清，最多一小时清一次；删除话题时联动清掉该话题的 `panel_events`；单包一个面板一行。
 - **表还没建**：部署到全栈应用平台的已有应用要先跑部署脚本目录下的 `migrations/20261218-panel-events.sql`（新建的库 `schema.sql` 里已经有，自托管启动时自己建）。没建时网页服务端不写、`upsert` 回 `panel_events_missing: true`；Covey 记一行日志，10 分钟后再试，中间什么都不算推过。迁移跑完不用重启。
 
 **话题上的 `panel_refs`**
 
-普通话题（不是管家、不是负责人）的话题条目多可选 `panel_refs`（`PanelRefSummary[]`，最多 8 个，最近有动静的在前）：绑到这个话题、插件已启用、清单授权了 `permissions.panel_open` 的每个面板一项，`{plugin_id, panel_id, title, bundle_sha256, last_seq, updated_at}`，加上有就带的 `turn_key`、`attention`、`summary`、`read_tools`（面板能直调的只读工具）。`title` 取清单里的面板名。面板第一次有事件、摘要或“要你看”变了、换了一轮时话题马上重建，其余至少隔 5 秒，免得工具连调时话题条目跟着反复推。网页服务端的快照按白名单投影这一项（`panelRefsOf`）。
+普通私域话题（排除管家、负责人、直答话题 `answer_only`、外部会话/外部群、已退群和已停用话题）的话题条目多可选 `panel_refs`（`PanelRefSummary[]`，最多 8 个，最近有动静的在前）：绑到这个话题、插件已启用、清单授权了 `permissions.panel_open` 的每个面板一项，`{plugin_id, panel_id, title, bundle_sha256, last_seq, updated_at}`，加上有就带的 `turn_key`、`attention`、`summary`、`read_tools`（`mcp` 后端面板声明的只读工具白名单，最多 64 个 `PANEL_READ_TOOLS_MAX`，宿主发 `panel_call` 前按它预检；`plugin_rpc` 后端面板不在清单里枚举工具，省略 `read_tools`，宿主免预检直接透传合规 `tool` 由插件后端按 `read_only` 核验）。`title` 取清单里的面板名。面板第一次有事件、摘要或“要你看”变了、换了一轮时话题马上重建，其余至少隔 5 秒，免得工具连调时话题条目跟着反复推。网页服务端的快照按白名单投影这一项（`panelRefsOf`）。
 
 **接口**（都只认用户）
 
-- `GET /api/plugins/:pluginId/panels/:panelId/bundle?v=<sha256>`：单包，回 JSON `{plugin_id, panel_id, sha256, bytes, version, html}`，不直接回 HTML，免得被当成本站页面打开；带 `nosniff` 和 `Content-Security-Policy: default-src 'none'; sandbox`。带 `v`（页面从 `panel_refs` 拿的）且对得上时按版本长缓存；对不上回 409 和当前的 `sha256`（页面重拉话题再来）；没有回 404。
-- `GET /api/topics/:topicKey/panels/:pluginId/:panelId/snapshot?turn=&limit=`：冷打开、切话题、重连补洞用，回 `PanelSnapshotResponse`：`last_seq`、`active_turn_key`、`stream_mode`（自托管 `sse`，托管平台 `long_poll`）、`backend_status`（插件运行状态）、最近 `limit` 条事件（默认 32，最多 50；带 `turn` 时只给这一轮的，再附最新一条 `panel_state`）和 `truncated`。带 ETag。话题或面板没有回 404。
-- `GET /api/topics/:topicKey/panels/:pluginId/:panelId/events?after_seq=&turn=&wait=&limit=`：长轮询，托管平台默认、自托管内存吃紧时的退路。`after_seq` 之后有事件马上回，没有最多挂 `wait` 秒（不超过 15）；挂不住（同时挂着的已满 16 个、内存吃紧）马上回 `waited: false`，页面退避再来；`after_seq` 比库里留着的早一截或比最新的还大回 `reset: true`，页面重拉快照。
-- `GET /api/topics/:topicKey/panels/:pluginId/:panelId/stream?after_seq=&turn=`：自托管的实时流（`text/event-stream`），每条 `id: <seq>`、`event: panel_event`，断线带 `Last-Event-ID` 续上；没事件时 15 秒一行保活注释，一条连接最长 5 分钟。托管平台或内存吃紧时回 409 `{fallback: "long_poll"}`；连着时挂不住了发 `fallback` 事件、需要重拉快照时发 `reset` 事件、面板没了发 `gone` 事件，然后断开。
+- `GET /api/plugins/:pluginId/panels/:panelId/bundle?v=<sha256>`：单包，回 JSON `{plugin_id, panel_id, sha256, bytes, version, html}`，不直接回 HTML，免得被当成本站页面打开；带 `nosniff` 和 `Content-Security-Policy: default-src 'none'; sandbox; frame-ancestors 'none'`。带 `v`（64 位十六进制 sha256，不接受重复数组或非法格式）且对得上时按版本长缓存；对不上回 409 顶层 `{message, sha256}` 并带 `Cache-Control: no-store` 与上述安全头（页面重拉话题再来）；没有回 404 同样带禁缓存与安全头。
+- `GET /api/topics/:topicKey/panels/:pluginId/:panelId/snapshot?turn=&limit=`：冷打开、切话题、重连补洞用，回 `PanelSnapshotResponse`：`last_seq`、`active_turn_key`、`stream_mode`（自托管 `sse`，托管平台 `long_poll`）、`backend_status`（插件运行状态）、最近 `limit` 条事件（默认 32，最多 50；带 `turn` 时只给这一轮的，再附最新一条 `panel_state`，且 `truncated` 仅按该范围是否还有更早事件判定）和 `truncated`。带 ETag。话题或面板没有回 404。
+- `GET /api/topics/:topicKey/panels/:pluginId/:panelId/events?after_seq=&turn=&wait=&limit=`：长轮询，托管平台默认、自托管内存吃紧时的退路。进入等待前核对话题与面板绑定存在，已解绑或已删回 404；`after_seq` 之后有事件马上回，没有最多挂 `wait` 秒（不超过 15）；挂不住（同时挂着的已满 16 个、内存吃紧）马上回 `waited: false`，页面退避再来；等待前后窗口被裁剪或出现空洞、以及 `after_seq` 比最新的还大都回 `reset: true`，页面重拉快照。
+- `GET /api/topics/:topicKey/panels/:pluginId/:panelId/stream?after_seq=&turn=`：自托管的实时流（`text/event-stream`），整条连接固定占 1 个槽位，每条 `id: <seq>`、`event: panel_event`，断线带 `Last-Event-ID` 续上；没事件时 15 秒一行保活注释，一条连接最长 5 分钟。托管平台、槽满或内存吃紧时入口直接回 409 `{fallback: "long_poll"}`；连着时挂不住了发 `fallback` 事件、需要重拉快照时发 `reset` 事件、面板解绑或话题删了发 `gone` 事件，然后断开并释放槽位。
 - 自托管的 CSP 多了 `frame-src 'self' https://*.feishu.cn https://*.larksuite.com https://*.larkoffice.com`；面板本身用 `srcdoc` 沙箱，不受它影响。整套飞书都在自定义域名上的租户嵌不进飞书页面，仍可点“去飞书打开”。
 
 **面板发回话题：`say` 的 `panel_origin`**
 
-- **请求**：`kind: "say"`，`payload` 多可选 `panel_origin`（`SayPanelOrigin`）：`{plugin_id, panel_id, action, panel_title?, proposal_id?, turn_key?, structured?}`。`action` 合 `PANEL_ACTION_RE`；`structured` 是对象，序列化不超过 16 KiB、不带空字符。带了它就只能发给 `topic_key` 这一个话题：`room`、`to`、`target_room`、`integrator`、`quote`、`files`、`reuse_images`、`from_activity` 都不能带（`PANEL_SAY_EXCLUSIVE`），`text` 不能空。网页服务端 `workbench.outbox-check.ts` 和 Covey 的 `web_panel_slot.origin_of` 各核一遍。
-- **Covey 核验**：插件已启用、授权了 `panel_open`、声明了这个面板，且面板绑在这个话题上（`web_plugins.panel_origin_title`）；管家和负责人的话题不收。来源名用清单里的面板名，页面给的 `panel_title` 不用。
+- **请求**：`kind: "say"`，`payload` 多可选 `panel_origin`（`SayPanelOrigin`）：`{plugin_id, panel_id, action, panel_title?, proposal_id?, turn_key?, structured?}`。`action` 合 `PANEL_ACTION_RE`；`structured` 是对象，序列化不超过 16 KiB、不含真实空字符（允许合法文本里的字面量 `\u0000`）。带了它就只能发给 `topic_key` 这一个话题：`room`、`to`、`target_room`、`target_job_id`、`integrator`、`quote`、`files`、`reuse_images`、`from_activity` 都不能带（`PANEL_SAY_EXCLUSIVE`），`text` 不能空且不含空字符。网页服务端 `workbench.outbox-check.ts` 和 Covey 的 `web_panel_slot.origin_of` 各核一遍。
+- **Covey 核验**：插件已启用、授权了 `panel_open`、声明了这个面板，且面板绑在这个话题上（`web_plugins.panel_origin_title`）；管家、负责人、直答（`answer_only`）、外部会话/外部群、已退群和已停用话题一律拒收。来源名用清单里的面板名，页面给的 `panel_title` 不用。
 - **记下来的**：话题历史这一行多 `panel_origin: {plugin_id, panel_id, panel_title, action}`，主人这一轮的 `TurnView.panel_origin` 是同样四个字段，页面据此在气泡上标“来自面板「…」”，普通文字仿冒不了。正文仍是用户确认过的那段话。
 - **模型收到的**：
 
@@ -1135,13 +1135,13 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   ```
 
   话里出现的 `<panel_action`、`</panel_action`（不分大小写、允许中间有空白）转成 `&lt;…`，JSON 里的每个 `<` 写成 `\u003c`：面板或话里带的内容关不掉这一块、也开不了新的一块。
-- **问题卡在等**：普通 `say` 在话题有待答问题卡时会当成回答；带 `panel_origin` 的一律改成排队（`delivery: "queue"`），排在问题之后，回执照排队的说。话题在做时照常作为补充送进这一轮（`steering.deliver_steer` 的 `history_extra` 把来源记进历史）。
+- **问题卡在等**：普通 `say` 在话题有待答问题卡时会当成回答；带 `panel_origin` 的只要话题存在任意阻塞队列的问题态（`scheduler.topic_waiting_for_question`，含待答、负责人分诊扣留与未展示问题），一律改成排队（`delivery: "queue"`），排在问题之后，回执照排队的说。话题在做时照常作为补充送进这一轮（`steering.deliver_steer` 的 `history_extra` 和降级改排 `_requeue` 均保留来源记进历史）。
 
 **面板的只读调用：`plugin_op` 的 `panel_call`**
 
-- **请求**：`kind: "plugin_op"`，带 `topic_key`（面板所在的话题；`plugin_op` 只有这一个动作带话题，别的带了照旧拒收），`payload: {action: "panel_call", plugin_id, panel_id, tool, args?}`；`tool` 合 `PANEL_TOOL_RE`，`args` 是对象、不超过 32 KiB。话题只认发件行上的，`payload` 里写的不算。
-- **结果**：经回执 `data` 回 `PanelCallResult`：成了是 `{ok: true, plugin_id, panel_id, tool, data}`；没成也是 `done`，`{ok: false, error, message}`，`error` 是 `invalid`（参数或返回不合规）、`forbidden`（没绑这个话题、不是只读工具）、`timeout`、`unavailable`（插件进程起不来或出错）之一。核验和调用全在 `WebPlugins.panel_call`（1A 已有）。
-- **车道**：单走 `panel-call`，同时两个，最长一分钟，不挡聊天的读取。不进只读去重（`PLUGIN_READ_DEDUPE_ACTIONS`）：去重只比 `payload`，两个话题的同一个调用会被并成一个。
+- **请求**：`kind: "plugin_op"`，带 `topic_key`（面板所在的话题；`plugin_op` 只有这一个动作带话题，别的带了照旧拒收），`payload: {action: "panel_call", plugin_id, panel_id, tool, args?}`；`tool` 合 `PANEL_TOOL_RE`，`args` 是合法 JSON 对象（不含 `NaN`/空字符）、不超过 32 KiB。话题只认发件行上的，`payload` 里夹带 `topic_key` 双端均拒收。
+- **结果**：经回执 `data` 回 `PanelCallResult`：成了是 `{ok: true, plugin_id, panel_id, tool, data}`；没成也是 `done`，`{ok: false, error, message}`（报错文案先脱敏密钥与本机绝对路径再写日志和回执），`error` 是 `invalid`（参数或返回不合规）、`forbidden`（禁区话题、没绑这个话题、不是只读工具）、`timeout`、`unavailable`（插件进程起不来、断管 `OSError` 或出错）之一。核验和调用全在 `WebPlugins.panel_call`（1A 已有）。
+- **车道**：单走 `panel-call`，同时两个，最长一分钟（`timeout=60.0`，MCP 后端同时受清单 `timeout_seconds` 封顶），不挡聊天的读取。不进只读去重（`PLUGIN_READ_DEDUPE_ACTIONS`）：去重只比 `payload`，两个话题的同一个调用会被并成一个。
 
 **飞书：面板的轻量链接卡**
 

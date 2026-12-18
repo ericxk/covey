@@ -251,6 +251,7 @@ PANEL_EVENT_INLINE_MAX_BYTES = 256 * 1024
 PANEL_STRUCTURED_MAX_BYTES = 16 * 1024
 PANEL_EVENTS_KEPT = 200
 PANEL_REFS_MOST = 8
+PANEL_READ_TOOLS_MAX = 64  # Aligns with core/plugin_manifest.py MAX_MCP_TOOL_DECLS and web/shared/api.interface.ts PANEL_READ_TOOLS_MAX.
 PREFIX = "web-"  # The message id of the owner's words from the page: ``web-<op_id>``. Feishu has no such message.
 FETCHED = "fetched.json"  # <state>/web/fetched.json: {topic_id: at}, the old topics the page fetched back (``topic_fetch``, v68).
 FETCH_DAYS = 7  # A topic fetched back stays on the page this long after its last fetch, however long it has been quiet.
@@ -281,9 +282,9 @@ class Config:
 
 
 def page_url_ok(url) -> bool:
-    """Whether ``url`` may be the config's ``page_url``: http:// or https://, no whitespace."""
+    """Whether ``url`` may be the config's ``page_url``: http:// or https://, no whitespace or ASCII control characters."""
     url = str(url or "")
-    return url.startswith(("https://", "http://")) and not any(ch.isspace() for ch in url)
+    return url.startswith(("https://", "http://")) and not any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url)
 
 
 def page_url(path=None) -> str:

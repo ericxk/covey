@@ -2498,24 +2498,27 @@ class WebSync:
     def push_panels(self) -> int:
         """The panels' ``panel_event`` items (data contract v110, app/web/web_panel_slot.py), to a page that says v110 or newer
         only (an older one refuses the type, and the batch with it): each hosted panel's bundle the page has not got, the
-        deletion of one no longer hosted once the catalog moved, then the events heard past what the page took, PUSH_MOST a
-        panel at most (the page tells a gap by ``truncated``), of the topics the page has. An event whose payload is over
+        deletion of one no longer hosted once the catalog moved, then the events heard past what the page took, pushed in
+        ascending seq chunks (at most PUSH_MOST per chunk) of the topics the page has. An event whose payload is over
         PANEL_EVENT_INLINE_MAX_BYTES goes up the upload channel first and is sent with its ``payload_ref``. A page whose
         database has no panel_events table yet says so (``panel_events_missing``): nothing it was sent counts as taken, it is
         asked again after CATALOG_WAIT. How many went; a failure is logged and tried again the next look."""
         clock = time.monotonic()
         if not self.env.state_dir or not self.page_says(web_sync.PANEL_FROM) or clock < self.panels_wait:
             return 0
-        feed, went = self.panels, 0
+        feed, went, bundles_changed = self.panels, 0, False
         try:
             feed.prime()
             gen, bundles = feed.bundles()
-            due = [each for each in bundles if self.sent.get((each["type"], each["key"])) != each["rev"]]
+            with self.backlog_lock:
+                sent_bundles = {key: rev for (kind, key), rev in self.sent.items() if kind == "panel_event"}
+            due = [each for each in bundles if sent_bundles.get(each["key"]) != each["rev"]]
             for batch in web_sync.batches(due, self.client.batch_bytes()):
                 if not self.panels_taken(self.upsert({"items": batch, "deleted": []}, carry=False, lone=True), clock):
                     return went
                 with self.backlog_lock:
                     self.mark_sent(batch)
+                bundles_changed = True
                 went += len(batch)
             if gen != self.panels_gen:
                 hosted = {each["key"] for each in bundles}
@@ -2528,6 +2531,7 @@ class WebSync:
                     with self.backlog_lock:
                         for key in gone:
                             self.sent.pop(("panel_event", key), None)
+                    bundles_changed = True
                     went += len(gone)
                 self.panels_gen = gen
             went += self.push_panel_events(feed, clock)
@@ -2537,34 +2541,39 @@ class WebSync:
                 self.runtime.log(f"web panels not pushed ({self.panels_failed}): {type(exc).__name__}: {self.why(exc)}")
         else:
             self.panels_failed = 0
-        if went:
+        if bundles_changed:
             self.sent_changed = True
         return went
 
     def push_panel_events(self, feed, clock) -> int:
-        """push_panels' events: those heard past what the page took, of the topics it has; how many went."""
+        """push_panels' events: those heard past what the page took, of the topics it has, sent in ascending seq chunks; how many went."""
         service = getattr(self.runtime, "panel_events", None)
         if service is None:
             return 0
-        items, tops = [], {}
-        for (topic, plugin, panel), after in feed.due():
-            if ("topic", topic) not in self.sent or not web_panel_slot.TOPIC_RE.fullmatch(topic):
-                continue  # Its topic is not on the page (yet): the events wait, the page has nowhere to show them.
-            for event in service.recent(topic, plugin, panel, limit=web_panel_slot.PUSH_MOST, after_seq=after):
-                raw = json.dumps(event.get("payload"), ensure_ascii=False, separators=(",", ":")).encode()
-                ref = None
-                if len(raw) > web_sync.PANEL_EVENT_INLINE_MAX_BYTES:
-                    put = self.put_plugin_file(raw, f"panel-{plugin}-{panel}-{event['seq']}.json", "application/json")
-                    ref = {"upload_id": put["id"], "bytes": put["size"], "sha256": hashlib.sha256(raw).hexdigest()}
-                items.append(web_panel_slot.event_item({**event, "topic_key": topic}, ref))
-                tops[(topic, plugin, panel)] = max(tops.get((topic, plugin, panel), 0), int(event["seq"]))
+        with self.backlog_lock:
+            on_page = {key for kind, key in self.sent if kind == "topic"}
         went = 0
-        for batch in web_sync.batches(items, self.client.batch_bytes()):
-            if not self.panels_taken(self.upsert({"items": batch, "deleted": []}, carry=False, lone=True), clock):
-                return went
-            went += len(batch)
-        for key, seq in tops.items():
-            feed.took(key, seq)
+        chunk_size = web_panel_slot.PUSH_MOST
+        read_cap = max(chunk_size, 500)
+        for (topic, plugin, panel), after in feed.due():
+            if topic not in on_page or not web_panel_slot.TOPIC_RE.fullmatch(topic):
+                continue  # Its topic is not on the page (yet): the events wait, the page has nowhere to show them.
+            rows = sorted(service.recent(topic, plugin, panel, limit=read_cap, after_seq=after), key=lambda ev: int(ev["seq"]))
+            for start in range(0, len(rows), chunk_size):
+                chunk_items = []
+                for event in rows[start:start + chunk_size]:
+                    raw = json.dumps(event.get("payload"), ensure_ascii=False, separators=(",", ":")).encode()
+                    ref = None
+                    if len(raw) > web_sync.PANEL_EVENT_INLINE_MAX_BYTES:
+                        put = self.put_plugin_file(raw, f"panel-{plugin}-{panel}-{event['seq']}.json", "application/json")
+                        ref = {"upload_id": put["id"], "bytes": put["size"], "sha256": hashlib.sha256(raw).hexdigest()}
+                    chunk_items.append(web_panel_slot.event_item({**event, "topic_key": topic}, ref))
+                for batch in web_sync.batches(chunk_items, self.client.batch_bytes()):
+                    if not self.panels_taken(self.upsert({"items": batch, "deleted": []}, carry=False, lone=True), clock):
+                        return went
+                    top_seq = max(int(item["data"]["seq"]) for item in batch)
+                    feed.took((topic, plugin, panel), top_seq)
+                    went += len(batch)
         return went
 
     def panels_taken(self, answer, clock) -> bool:

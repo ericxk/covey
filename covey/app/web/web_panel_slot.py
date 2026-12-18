@@ -21,14 +21,19 @@ import threading
 import time
 from typing import Any
 
-from covey.core import file_cache, plugin_manifest, web_sync
+from covey.core import butler, channel_ids, collab, file_cache, groups, plugin_manifest, projects, spaces, topics, web_sync
+from covey.core.state import read_object
 
 CATALOG_GAP = 5.0  # The panels' index (active-panels/INDEX.md, rebuilt on every plugin change) and the topics' bindings are stat'ed at most this often.
 TOUCH_GAP = 5.0  # A topic is built again for its panels at most this often, unless a panel's summary, 注意 or turn moved.
 PUSH_MOST = 50  # Events of one panel a push sends at most; the page keeps PANEL_EVENTS_KEPT and tells a gap (``truncated``).
 RESTART_MOST = 32  # Events of one panel sent again by a new process (what the page took before is not known).
 TOPIC_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")  # A topic key the event's sync key can carry (no colon).
-SAY_EXCLUSIVE = ("room", "to", "target_room", "integrator", "quote", "files", "reuse_images", "from_activity")
+PROPOSAL_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+TITLE_MAX = 64
+TURN_KEY_MAX = 128
+MAX_JSON_DEPTH = 32
+SAY_EXCLUSIVE = ("room", "to", "target_room", "target_job_id", "integrator", "quote", "files", "reuse_images", "from_activity")
 ORIGIN_KEYS = frozenset({"plugin_id", "panel_id", "panel_title", "action", "proposal_id", "turn_key", "structured"})
 _BLOCK_TAG = re.compile(r"<(\s*/?\s*panel_action)", re.IGNORECASE)
 
@@ -49,27 +54,113 @@ class Origin:
         return {"plugin_id": self.plugin_id, "panel_id": self.panel_id, "panel_title": self.title, "action": self.action}
 
 
+def _has_nul_or_deep(value: Any, depth: int = 0) -> bool:
+    """Recursively reject literal NUL bytes (before json.dumps turns them into ``\\u0000``) or excessive nesting."""
+    if depth > MAX_JSON_DEPTH:
+        return True
+    if isinstance(value, str):
+        return "\x00" in value
+    if isinstance(value, dict):
+        return any((not isinstance(k, str)) or "\x00" in k or _has_nul_or_deep(v, depth + 1) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(_has_nul_or_deep(item, depth + 1) for item in value)
+    return False
+
+
+def topic_refusal(state, topic, chat="", *, data=None, access=None, group_chat=None) -> str:
+    """Why ``topic`` may not use a plugin panel on the web workbench, or '' when it is an allowed ordinary personal topic.
+
+    Rejects butler, lead, proxy, collab channel, retired, ``answer_only`` direct-answer, external channel/group,
+    left-group, and non-personal group topics.
+    """
+    tid = str(topic or "").strip()
+    if not tid or "/" in tid or "\\" in tid or ".." in tid:
+        return "目标话题编号不合法"
+    if collab.is_channel(tid):
+        return "协作咨询通道不能使用插件面板"
+    topic_data = data if isinstance(data, dict) else read_object(topics.topic_file(state, tid))
+    if not isinstance(topic_data, dict) or not topic_data:
+        return "目标话题不存在"
+    if topic_data.get("retired"):
+        return "已停用的话题不能使用插件面板"
+    if topic_data.get("answer_only") is True:
+        return "直答话题不能使用插件面板"
+    topic_chat = str(topic_data.get("chat_id") or chat or "").strip()
+    if not topic_chat:
+        return "目标话题缺少所属会话"
+    if topic_data.get("main_thread") or butler.is_butler_root_or_track(tid, topic_chat):
+        return "面板发来的话只能发给普通话题"
+    proj_info = topic_data.get("project")
+    if (butler.is_lead(tid, topic_chat) or projects.is_lead_topic(state, tid, topic_chat)
+            or (isinstance(proj_info, dict) and proj_info.get("role") == projects.LEAD)):
+        return "面板发来的话只能发给普通话题"
+    proxy_chat = getattr(access, "proxy_chat", None)
+    if topic_data.get("proxy") or (callable(proxy_chat) and proxy_chat(topic_chat)):
+        return "代答话题不能使用插件面板"
+    if not butler.traits(tid, topic_chat).card_target:
+        return "该话题不属于可使用面板的普通话题"
+    if channel_ids.EXTERNAL_CHAT_ID.fullmatch(topic_chat):
+        return "外部会话话题不能使用插件面板"
+    if isinstance(group_chat, dict):
+        if group_chat.get("left") is True:
+            return "机器人已不在该群，不能使用插件面板"
+        space_val = str(group_chat.get("space") or "")
+        if space_val and space_val != spaces.PERSONAL:
+            return "非本人私域群话题不能使用插件面板"
+    else:
+        group = groups.read_group(state, topic_chat)
+        if isinstance(group, dict):
+            if group.get("external") is True:
+                return "外部群话题不能使用插件面板"
+            if group.get("left") is True:
+                return "机器人已不在该群，不能使用插件面板"
+    space_of = getattr(access, "space_of", None)
+    if callable(space_of) and space_of(topic_chat) != spaces.PERSONAL:
+        return "非本人私域话题不能使用插件面板"
+    return ""
+
+
 def origin_of(payload) -> Origin:
     """A say's ``panel_origin``, checked as web/server's outbox checked it (workbench.panels.ts sayPanelOriginShape): only its
-    keys, ids and action of their shapes, ``structured`` an object of at most PANEL_STRUCTURED_MAX_BYTES; and the say goes to
-    its topic alone, with words and nothing else (SAY_EXCLUSIVE). ValueError, said to the page, otherwise."""
+    keys, strict string types for ids/action/optional fields, ``structured`` an object without NUL bytes of at most
+    PANEL_STRUCTURED_MAX_BYTES; and the say goes to its topic alone, with words and nothing else (SAY_EXCLUSIVE). ValueError otherwise."""
     raw = payload.get("panel_origin")
     if not isinstance(raw, dict) or set(raw) - ORIGIN_KEYS:
         raise ValueError("panel_origin 的形状不对")
-    plugin_id, panel_id, action = (str(raw.get(name) or "") for name in ("plugin_id", "panel_id", "action"))
-    if (not web_sync.PLUGIN_ID_RE.fullmatch(plugin_id) or not plugin_manifest.PANEL_ID_RE.fullmatch(panel_id)
+    plugin_id, panel_id, action = raw.get("plugin_id"), raw.get("panel_id"), raw.get("action")
+    if (not isinstance(plugin_id, str) or not isinstance(panel_id, str) or not isinstance(action, str)
+            or not web_sync.PLUGIN_ID_RE.fullmatch(plugin_id)
+            or not plugin_manifest.PANEL_ID_RE.fullmatch(panel_id)
             or not web_sync.PANEL_ACTION_RE.fullmatch(action)):
         raise ValueError("panel_origin 的插件、面板或动作不合法")
+    panel_title = raw.get("panel_title")
+    if panel_title is not None and (not isinstance(panel_title, str) or "\x00" in panel_title or len(panel_title) > TITLE_MAX):
+        raise ValueError("panel_origin.panel_title 不合法")
+    proposal_id = raw.get("proposal_id")
+    if proposal_id is not None and (not isinstance(proposal_id, str) or not PROPOSAL_ID_RE.fullmatch(proposal_id)):
+        raise ValueError("panel_origin.proposal_id 不合法")
+    turn_key = raw.get("turn_key")
+    if turn_key is not None and (not isinstance(turn_key, str) or "\x00" in turn_key or len(turn_key) > TURN_KEY_MAX):
+        raise ValueError("panel_origin.turn_key 不合法")
     structured = raw.get("structured")
-    if structured is not None and not isinstance(structured, dict):
-        raise ValueError("panel_origin.structured 要是对象")
-    compact = json.dumps(structured, ensure_ascii=False, separators=(",", ":"), allow_nan=False) if structured else ""
-    if len(compact.encode()) > web_sync.PANEL_STRUCTURED_MAX_BYTES or "\x00" in compact:
-        raise ValueError(f"panel_origin.structured 超过 {web_sync.PANEL_STRUCTURED_MAX_BYTES} 字节或带了空字符")
+    if structured is not None:
+        if not isinstance(structured, dict):
+            raise ValueError("panel_origin.structured 要是对象")
+        if _has_nul_or_deep(structured):
+            raise ValueError("panel_origin.structured 不能带空字符或嵌套过深")
+        try:
+            compact = json.dumps(structured, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError, RecursionError):
+            raise ValueError("panel_origin.structured 不是合法 JSON 对象") from None
+        if len(compact.encode()) > web_sync.PANEL_STRUCTURED_MAX_BYTES:
+            raise ValueError(f"panel_origin.structured 超过 {web_sync.PANEL_STRUCTURED_MAX_BYTES} 字节")
+    else:
+        compact = ""
     if any(payload.get(name) not in (None, "", False, [], {}) for name in SAY_EXCLUSIVE):
-        raise ValueError("面板发来的话只发给它所在的话题，不能转给别人、拉协作或带附件")
-    if not str(payload.get("text") or "").strip():
-        raise ValueError("面板发来的话是空的")
+        raise ValueError("面板发来的话只发给它所在的话题，不能转给别人、指定任务插队、拉协作或带附件")
+    text = payload.get("text")
+    if not isinstance(text, str) or "\x00" in text or not text.strip():
+        raise ValueError("面板发来的话是空的或不合法")
     return Origin(plugin_id, panel_id, action, compact)
 
 
@@ -124,7 +215,8 @@ class PanelFeed:
         self.ops = ops  # app/web/web_ops.py Ops: its ``web_plugins`` (hosted_panels, the plugins' paths), made when first used.
         self.lock, self.reading = threading.Lock(), threading.Lock()
         self.heard_seq = {}  # (topic, plugin, panel) -> the newest seq heard of it.
-        self.pushed = {}  # (topic, plugin, panel) -> the newest seq the page took.
+        self.first_heard = {}  # (topic, plugin, panel) -> the earliest live seq heard in this process (before prime).
+        self.pushed = {}  # (topic, plugin, panel) -> the newest seq the page took (or restart baseline set by prime).
         self.gens = {}  # topic -> how often its refs moved: a part of its inputs (web_collect Collector.inputs).
         self.touched = {}  # (topic, plugin, panel) -> (monotonic time, its summary, 注意 and turn) when its topic was last built for it.
         self.catalog = {}  # (plugin, panel) -> its hosted dict (web_plugins hosted_panels) with ``item``, its bundle_item.
@@ -135,25 +227,29 @@ class PanelFeed:
         self.primed = False
         self.cut_logged = set()  # Topics whose refs were cut to PANEL_REFS_MOST, logged once a process.
 
-    def fresh(self) -> None:
+    def fresh(self, blocking: bool = False) -> bool:
         """Read the hosted panels and the topics' bindings again when their files changed, CATALOG_GAP apart at most. A topic
-        whose bound panels changed is built again (``gens``). Nothing while another thread reads them."""
+        whose bound panels changed is built again (``gens``). Returns whether fresh state was successfully ensured."""
         clock = time.monotonic()
         paths = getattr(getattr(self.runtime, "plugins", None), "paths", None)  # The live PluginManager's; none: no plugin runs.
-        if paths is None or clock - self.looked < CATALOG_GAP or not self.reading.acquire(blocking=False):
-            return
+        if paths is None:
+            return False
+        if not blocking and clock - self.looked < CATALOG_GAP:
+            return self.stamps != ("unread", "unread")
+        if not self.reading.acquire(blocking=blocking):
+            return False
         try:
-            self.looked = clock
+            self.looked = time.monotonic()
             try:
                 stamps = (file_cache.stamp(paths.active_panels_index_file), file_cache.stamp(paths.topic_bindings_file))
                 if stamps == self.stamps:
-                    return
+                    return True
                 catalog = {(each["plugin_id"], each["panel_id"]): {**each, "item": bundle_item(each)}
                            for each in self.ops.web_plugins.hosted_panels()} if stamps[0] != self.stamps[0] else self.catalog
                 bound = _bound(paths.topic_bindings_file)
             except (OSError, ValueError) as exc:  # The plugins' files: the panels stay as last read, the next look tries again.
                 self.runtime.log(f"web panels not read again: {type(exc).__name__}: {exc}")
-                return
+                return False
             with self.lock:
                 for topic in set(bound) | set(self.bound):
                     if bound.get(topic) != self.bound.get(topic) or catalog is not self.catalog:
@@ -161,6 +257,7 @@ class PanelFeed:
                 if catalog is not self.catalog:
                     self.catalog, self.catalog_gen = catalog, self.catalog_gen + 1
                 self.bound, self.stamps = bound, stamps
+            return True
         finally:
             self.reading.release()
 
@@ -192,8 +289,13 @@ class PanelFeed:
                         **({"summary": ref["summary"]} if ref.get("summary") else {}),
                         **({"read_tools": each["read_tools"]} if each["read_tools"] else {})})
         out.sort(key=lambda ref: (-ref["updated_at"], ref["plugin_id"], ref["panel_id"]))
-        if len(out) > web_sync.PANEL_REFS_MOST and topic not in self.cut_logged:
-            self.cut_logged.add(topic)
+        log_cut = False
+        if len(out) > web_sync.PANEL_REFS_MOST:
+            with self.lock:
+                if topic not in self.cut_logged:
+                    self.cut_logged.add(topic)
+                    log_cut = True
+        if log_cut:
             self.runtime.log(f"web panel refs of {topic[:12]}: {len(out)} panels bound, the page gets the newest "
                              f"{web_sync.PANEL_REFS_MOST}")
         return out[:web_sync.PANEL_REFS_MOST]
@@ -208,6 +310,7 @@ class PanelFeed:
         summary = event.get("summary") if isinstance(event.get("summary"), dict) else {}
         key, clock = (topic, plugin, panel), time.monotonic()
         with self.lock:
+            self.first_heard.setdefault(key, seq)
             self.heard_seq[key] = max(self.heard_seq.get(key, 0), seq)
             last = self.touched.get(key)
             look = (summary.get("text") or (last[1][0] if last else ""),
@@ -220,19 +323,30 @@ class PanelFeed:
         return topic
 
     def prime(self) -> None:
-        """Once a process: the panels bound to a topic with events on disk, each noted as heard up to its newest, so what the last
-        process did not push goes (RESTART_MOST of each)."""
+        """Once a process: after the first successful catalog/bindings read, seed restart replay baselines (RESTART_MOST
+        per panel) for panels that already have events on disk, without skipping live events produced in this process."""
         service = getattr(self.runtime, "panel_events", None)
-        if self.primed or service is None:
-            return
-        self.primed = True
-        self.fresh()
         with self.lock:
-            topics = list(self.bound)
-        for topic in topics:
+            if self.primed or service is None:
+                return
+        if not self.fresh(blocking=True):
+            return
+        with self.lock:
+            topics_bound = list(self.bound)
+        for topic in topics_bound:
             for ref in service.panel_refs(topic):
-                self.heard({"topic_key": topic, "plugin_id": ref["plugin_id"], "panel_id": ref["panel_id"],
-                            "seq": int(ref.get("last_seq") or 0)})
+                disk_seq = int(ref.get("last_seq") or 0)
+                if disk_seq <= 0:
+                    continue
+                key = (topic, ref["plugin_id"], ref["panel_id"])
+                with self.lock:
+                    if key not in self.pushed:
+                        live_start = self.first_heard.get(key)
+                        pre_seq = min(disk_seq, live_start - 1) if live_start is not None else disk_seq
+                        self.pushed[key] = max(0, pre_seq - RESTART_MOST)
+                    self.heard_seq[key] = max(self.heard_seq.get(key, 0), disk_seq)
+        with self.lock:
+            self.primed = True
 
     def bundles(self) -> tuple[int, list]:
         """(catalog_gen, the bundle items of every hosted panel)."""
@@ -243,7 +357,7 @@ class PanelFeed:
     def due(self) -> list:
         """[((topic, plugin, panel), the seq after which its events go)] of the panels heard past what the page took."""
         with self.lock:
-            return [(key, self.pushed.get(key, max(0, seq - RESTART_MOST))) for key, seq in self.heard_seq.items()
+            return [(key, self.pushed.get(key, 0)) for key, seq in self.heard_seq.items()
                     if seq > self.pushed.get(key, 0)]
 
     def took(self, key, seq) -> None:

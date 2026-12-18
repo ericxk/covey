@@ -13,14 +13,15 @@ from unittest import mock
 
 from covey.app.plugins import plugin_topic_steer
 from covey.app.plugins.manager import PluginManager
-from covey.app.web import web_panel_slot, web_plugins
+from covey.app.steer.steer_receipts_flow import SteerReceiptFlow
+from covey.app.web import web_collect, web_panel_slot, web_plugins
 from covey.app.web.web_sync import WebSync
-from covey.core import plugin_cache, plugin_store, web_sync
+from covey.core import groups, plugin_cache, plugin_store, web_sync
 from covey.core.history_storage import recent_history
 from covey.core.state import write_json
 from covey.core.topics import topic_file
 from test_web_queue_send import make_live_job
-from test_web_sync import TOPIC, T0, WebCase
+from test_web_sync import CHAT, TOPIC, T0, WebCase
 
 PLUGIN, PANEL = "covey-diff-review", "diff-canvas"
 ORIGIN = {"plugin_id": PLUGIN, "panel_id": PANEL, "panel_title": "页面写的标题", "action": "submit_review",
@@ -101,16 +102,32 @@ class WrapTest(unittest.TestCase):
         self.assertNotIn("结构化数据", web_panel_slot.wrapped(bare, "就这样"))
 
     def test_origin_is_checked_at_the_boundary(self):
+        deep: dict = {}
+        cur = deep
+        for _ in range(40):
+            cur["a"] = {}
+            cur = cur["a"]
         bad = [
             ({"text": "x", "panel_origin": "covey"}, "形状"),
             ({"text": "x", "panel_origin": {**ORIGIN, "extra": 1}}, "形状"),
             ({"text": "x", "panel_origin": {**ORIGIN, "action": "Bad Action"}}, "不合法"),
             ({"text": "x", "panel_origin": {**ORIGIN, "plugin_id": "UP"}}, "不合法"),
+            ({"text": "x", "panel_origin": {**ORIGIN, "plugin_id": 123}}, "不合法"),
+            ({"text": "x", "panel_origin": {**ORIGIN, "panel_title": 123}}, "panel_title"),
+            ({"text": "x", "panel_origin": {**ORIGIN, "panel_title": "a\x00b"}}, "panel_title"),
+            ({"text": "x", "panel_origin": {**ORIGIN, "proposal_id": "bad id!"}}, "proposal_id"),
+            ({"text": "x", "panel_origin": {**ORIGIN, "turn_key": "t\x001"}}, "turn_key"),
             ({"text": "x", "panel_origin": {**ORIGIN, "structured": [1]}}, "对象"),
+            ({"text": "x", "panel_origin": {**ORIGIN, "structured": {"k": "a\x00b"}}}, "空字符"),
+            ({"text": "x", "panel_origin": {**ORIGIN, "structured": {"k\x00": "v"}}}, "空字符"),
+            ({"text": "x", "panel_origin": {**ORIGIN, "structured": deep}}, "嵌套"),
             ({"text": "x", "panel_origin": {**ORIGIN, "structured": {"k": "x" * (web_sync.PANEL_STRUCTURED_MAX_BYTES + 1)}}}, "字节"),
             ({"text": "x", "panel_origin": ORIGIN, "to": [TOPIC]}, "只发给"),
+            ({"text": "x", "panel_origin": ORIGIN, "target_job_id": "4"}, "只发给"),
             ({"text": "x", "panel_origin": ORIGIN, "files": [{"id": "f"}]}, "只发给"),
             ({"text": " ", "panel_origin": ORIGIN}, "空"),
+            ({"text": "a\x00b", "panel_origin": ORIGIN}, "不合法"),
+            ({"text": 123, "panel_origin": ORIGIN}, "不合法"),
         ]
         for payload, why in bad:
             with self.subTest(payload=payload):
@@ -118,6 +135,8 @@ class WrapTest(unittest.TestCase):
                     web_panel_slot.origin_of(payload)
         origin = web_panel_slot.origin_of({"text": "x", "panel_origin": ORIGIN, "to": [], "room": False})
         self.assertEqual(origin.as_history(), {"plugin_id": PLUGIN, "panel_id": PANEL, "panel_title": "", "action": "submit_review"})
+        literal_escape = web_panel_slot.origin_of({"text": "x", "panel_origin": {**ORIGIN, "structured": {"note": "\\u0000"}}})
+        self.assertIn("\\\\u0000", literal_escape.structured)
 
     def test_items_carry_what_the_page_keeps(self):
         event = {"topic_key": TOPIC, "plugin_id": PLUGIN, "panel_id": PANEL, "seq": 7, "kind": "tool_result", "ts": 5, "job_id": 12,
@@ -183,6 +202,27 @@ class FeedTest(unittest.TestCase):
             self.events.add(self.topic, "demo-panel", "main", seq)
         self.feed.prime()
         self.assertEqual(self.feed.due(), [((self.topic, "demo-panel", "main"), 40 - web_panel_slot.RESTART_MOST)])
+
+    def test_prime_retries_after_transient_failure_and_live_burst_starts_at_zero(self):
+        for seq in range(1, 41):
+            self.events.add(self.topic, "demo-panel", "main", seq)
+        with mock.patch.object(self.feed, "fresh", return_value=False):
+            self.feed.prime()
+        self.assertFalse(self.feed.primed)
+        self.feed.prime()
+        self.assertTrue(self.feed.primed)
+        self.assertEqual(self.feed.due(), [((self.topic, "demo-panel", "main"), 40 - web_panel_slot.RESTART_MOST)])
+        new_key = (self.topic, "demo-panel", "live")
+        self.feed.heard({"topic_key": self.topic, "plugin_id": "demo-panel", "panel_id": "live", "seq": 80})
+        self.assertIn((new_key, 0), self.feed.due())
+
+    def test_hosted_panels_skips_bad_registry_entry_without_breaking_catalog(self):
+        with plugin_cache.writing():
+            reg = plugin_store.read_registry(self.paths)
+            reg["a"] = {"plugin_id": "a", "enabled": True, "current_version": "1.0.0"}
+            write_json(self.paths.registry_file, {"schema_version": 1, "plugins": reg})
+        hosted = self.plugins.hosted_panels()
+        self.assertEqual([(h["plugin_id"], h["panel_id"]) for h in hosted], [("demo-panel", "main")])
 
     def test_bindings_and_catalog_moves_build_the_topic_again(self):
         first = self.feed.stamp(self.topic)
@@ -275,6 +315,56 @@ class PushTest(WebCase):
         self.assertNotIn(("panel_event", f"bundle:{PLUGIN}:{PANEL}"), self.sync.sent)
         self.assertEqual(self.sync.push_panels(), 0)
 
+    def test_burst_over_push_most_catches_up_in_ascending_order_without_gaps(self):
+        self.sync.sent[("topic", TOPIC)] = "r"
+        self.sync.sent_changed = False
+        for seq in range(1, 81):
+            ev = self.events.add(TOPIC, PLUGIN, PANEL, seq)
+            self.sync.panels.heard(ev)
+        self.assertEqual(self.sync.push_panels(), 81)  # 1 bundle + 80 events across ascending 50 + 30 chunks.
+        pushed_seqs = [each["data"]["seq"] for each in self.web.items("panel_event") if not each["key"].startswith("bundle:")]
+        self.assertEqual(pushed_seqs, list(range(1, 81)))
+        self.sync.sent_changed = False
+        ev81 = self.events.add(TOPIC, PLUGIN, PANEL, 81)
+        self.sync.panels.heard(ev81)
+        self.assertEqual(self.sync.push_panels(), 1)
+        self.assertFalse(self.sync.sent_changed)  # Pure event push does not dirty sent.json.
+
+    def test_hot_inputs_tracks_panel_stamp_and_collect_filters_forbidden_topics(self):
+        self.topic()
+        collector = web_collect.Collector(self.env, shared=self.sync.shared)
+        collector.now = T0
+        records = []
+        before = collector.hot_inputs(self.state, CHAT, TOPIC, records)
+        self.sync.panels.heard(self.events.add(TOPIC, PLUGIN, PANEL, 1, summary={"text": "变了"}))
+        after = collector.hot_inputs(self.state, CHAT, TOPIC, records)
+        self.assertNotEqual(before, after)
+        # Disallowed zones (answer_only, retired, left group) never expose panel_refs.
+        for label, patch_fn in (
+            ("answer_only", lambda: write_json(topic_file(self.state, TOPIC), {"topic_id": TOPIC, "chat_id": CHAT, "harness_id": "claude", "answer_only": True})),
+            ("retired", lambda: write_json(topic_file(self.state, TOPIC), {"topic_id": TOPIC, "chat_id": CHAT, "harness_id": "claude", "retired": "desk"})),
+            ("left_group", lambda: (
+                write_json(topic_file(self.state, TOPIC), {"topic_id": TOPIC, "chat_id": CHAT, "harness_id": "claude"}),
+                self.sync.passer.scope.__setitem__(CHAT, {"key": CHAT, "space": "personal", "name": "群", "left": True}),
+            )),
+        ):
+            with self.subTest(zone=label):
+                patch_fn()
+                self.web.upserts.clear()
+                self.sync.sent.clear()
+                self.sync.shared.prints.clear()
+                self.sync.push_once(T0)
+                pushed = [each["data"] for each in self.web.items("topic") if each["key"] == TOPIC]
+                if pushed:
+                    self.assertNotIn("panel_refs", pushed[-1])
+        self.sync.passer.scope.pop(CHAT, None)
+        # Direct ops check reads groups/<sha>.json and rejects left or external groups.
+        write_json(topic_file(self.state, TOPIC), {"topic_id": TOPIC, "chat_id": CHAT, "harness_id": "claude"})
+        write_json(groups.group_path(self.state, CHAT), {"chat_id": CHAT, "active": True, "left": True})
+        self.assertIn("不在该群", web_panel_slot.topic_refusal(self.state, TOPIC, CHAT))
+        write_json(groups.group_path(self.state, CHAT), {"chat_id": CHAT, "active": True, "external": True})
+        self.assertIn("外部群", web_panel_slot.topic_refusal(self.state, TOPIC, CHAT))
+
     def test_without_web_or_plugins_nothing_moves(self):
         quiet = WebSync(SimpleNamespace(**{**vars(self.runtime), "plugins": None}), self.env)
         self.assertEqual(quiet.panels.refs(TOPIC), [])
@@ -334,6 +424,15 @@ class PanelSayTest(WebCase):
         self.assertEqual(self.app.queued, [(TOPIC, "web-op-p2", "按批注改")])
         self.assertEqual(self.web.acks[0]["message"], "话题正在等你回答问题，已排到待执行队列，将在答完问题后按顺序执行")
 
+    def test_a_panel_say_queues_behind_triage_held_blocking_question(self):
+        self.topic()
+        self.question(triage={"state": "held", "by": "lead"})
+        self.web.op("say", 1, "op-p2-held", TOPIC, text="按批注改", panel_origin=ORIGIN)
+        self.sync.inbox_once()
+        self.assertEqual(self.app.answers, [])
+        self.assertEqual(self.app.queued, [(TOPIC, "web-op-p2-held", "按批注改")])
+        self.assertEqual(self.web.acks[0]["message"], "话题正在等你回答问题，已排到待执行队列，将在答完问题后按顺序执行")
+
     def test_a_panel_say_to_a_running_turn_is_a_supplement_with_its_panel(self):
         self.topic(status="running")
         self.jobs[TOPIC] = [make_live_job(4, "om_run", started=True)]
@@ -347,14 +446,30 @@ class PanelSayTest(WebCase):
         [(prompt, fields)] = delivered
         self.assertTrue(prompt.startswith("<panel_action "))
         self.assertEqual(fields["shown"], "顺手改第 2 条")
-        self.assertEqual(fields["history_extra"], {"panel_origin": {"plugin_id": PLUGIN, "panel_id": PANEL,
-                                                                    "panel_title": "改动审阅画布", "action": "submit_review"}})
+        expected_origin = {"plugin_id": PLUGIN, "panel_id": PANEL, "panel_title": "改动审阅画布", "action": "submit_review"}
+        self.assertEqual(fields["history_extra"], {"panel_origin": expected_origin})
+        self.assertEqual(fields["requeue"]["panel_origin"], expected_origin)
+        # Requeue fallback writes panel_origin back into history.
+        history_path = self.state / "topics" / TOPIC / "history.jsonl"
+        ctx = SimpleNamespace(state_dir=self.state, topic_id=TOPIC, history_path=history_path, profile=None)
+        flow = SteerReceiptFlow()
+        flow.runtime = self.runtime
+        flow.messenger = SimpleNamespace()
+        flow.voice = SimpleNamespace()
+        flow.enqueue_chat_job = lambda *a, **k: SimpleNamespace(job_id=12, message_id="requeue-abc")
+        flow.show_steer_receipt = lambda *a, **k: True
+        delivery_file = self.state / "deliveries" / "d1.json"
+        record = {"token": "tok123456789012345678901234", "mid": "web-op-p3", "shown": "顺手改第 2 条", "requeue": fields["requeue"]}
+        write_json(delivery_file, record)
+        flow._requeue(ctx, CHAT, delivery_file, record)
+        self.assertEqual(recent_history(history_path, 5)[-1]["panel_origin"], expected_origin)
 
     def test_refusals_are_said_to_the_page(self):
         self.topic()
         cases = [
             ({"text": "x", "panel_origin": {**ORIGIN, "panel_id": "other"}}, "未绑定"),
             ({"text": "x", "panel_origin": ORIGIN, "to": [TOPIC, "d" * 32]}, "只发给"),
+            ({"text": "x", "panel_origin": ORIGIN, "target_job_id": "4"}, "只发给"),
             ({"text": "x", "panel_origin": {**ORIGIN, "action": "a b"}}, "不合法"),
         ]
         for seq, (payload, why) in enumerate(cases, 1):
@@ -363,11 +478,18 @@ class PanelSayTest(WebCase):
         self.assertEqual([(ack["state"], why in ack["message"]) for ack, (_, why) in zip(self.web.acks, cases)],
                          [("failed", True)] * len(cases))
         self.assertEqual(self.app.queued, [])
+        # Direct-answer (answer_only) topic refuses panel say.
+        write_json(topic_file(self.state, TOPIC), {"topic_id": TOPIC, "chat_id": CHAT, "harness_id": "claude", "answer_only": True})
+        self.web.op("say", 10, "op-r-ao", TOPIC, text="按批注改", panel_origin=ORIGIN)
+        self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "failed")
+        self.assertIn("直答话题", self.web.acks[-1]["message"])
 
 
 class PanelCallTest(WebCase):
     def setUp(self):
         super().setUp()
+        self.topic()
         self.runtime.access.is_owner = lambda who: True
         self.sync.ops._web_plugins = web_plugins.WebPlugins(SimpleNamespace(runtime=self.runtime, state_dir=self.state, features=()))
         self.addCleanup(self.sync.ops._web_plugins.close_panel_mcps)
@@ -378,20 +500,42 @@ class PanelCallTest(WebCase):
         self.sync.inbox_once()
         return self.web.acks[-1]
 
-    def test_the_call_is_about_the_rows_topic(self):
+    def test_the_call_is_about_the_rows_topic_and_rejects_payload_topic_key(self):
         with mock.patch.object(web_plugins.WebPlugins, "panel_call", return_value={"ok": True, "data": {"files": 6}}) as call:
-            ack = self.call(1, topic_key="d" * 32)  # A topic the payload names is not the one asked about: the row's is.
-        call.assert_called_once_with(PLUGIN, PANEL, "diff.list", {"page": 1}, topic_key=TOPIC)
+            ack = self.call(1, topic=f"  {TOPIC}  ")
+        call.assert_called_once_with(PLUGIN, PANEL, "diff.list", {"page": 1}, topic_key=TOPIC, timeout=web_plugins.PANEL_CALL_WEB_TIMEOUT)
         self.assertEqual((ack["state"], ack["data"]), ("done", {"plugin_id": PLUGIN, "panel_id": PANEL, "tool": "diff.list", "ok": True,
                                                                "data": {"files": 6}}))
+        bad = self.call(2, topic_key="d" * 32)
+        self.assertEqual(bad["state"], "failed")
+        self.assertIn("topic_key", bad["message"])
 
-    def test_a_refusal_is_an_answer_with_why(self):
+    def test_a_refusal_is_an_answer_with_why_and_redacts_secrets_and_paths(self):
         for seq, (exc, error) in enumerate(((PermissionError("未绑定"), "forbidden"), (TimeoutError("超时"), "timeout"),
-                                             (RuntimeError("进程退出"), "unavailable"), (ValueError("入参太大"), "invalid")), 1):
+                                             (RuntimeError("进程退出"), "unavailable"), (OSError("Broken pipe /opt/example/secret/a.py Bearer tok_1234567890"), "unavailable"),
+                                             (ValueError("入参太大"), "invalid")), 1):
             with self.subTest(error=error), mock.patch.object(web_plugins.WebPlugins, "panel_call", side_effect=exc):
                 ack = self.call(seq)
                 self.assertEqual((ack["state"], ack["data"]["ok"], ack["data"]["error"]), ("done", False, error))
-                self.assertIn(str(exc), ack["data"]["message"])
+                if isinstance(exc, OSError):
+                    self.assertNotIn("tok_1234567890", ack["data"]["message"])
+                    self.assertNotIn("/opt/example/secret/", ack["data"]["message"])
+                    self.assertNotIn("tok_1234567890", ack["message"])
+                    self.assertNotIn("/opt/example/secret/", ack["message"])
+                    self.assertFalse(any("tok_1234567890" in line or "/opt/example/secret/" in line for line in self.logs))
+                else:
+                    self.assertIn(str(exc), ack["data"]["message"])
+
+    def test_answer_only_topic_and_bad_json_args_are_rejected(self):
+        write_json(topic_file(self.state, TOPIC), {"topic_id": TOPIC, "chat_id": CHAT, "harness_id": "claude", "answer_only": True})
+        ack = self.call(1)
+        self.assertEqual((ack["state"], ack["data"]["ok"], ack["data"]["error"]), ("done", False, "forbidden"))
+        self.assertIn("直答话题", ack["data"]["message"])
+        with self.assertRaisesRegex(ValueError, "合法 JSON"):
+            web_plugins._validate_json_obj({"x": float("nan")}, "args", 1024)
+        with mock.patch.object(web_plugins.json, "dumps", side_effect=RecursionError("max depth")):
+            with self.assertRaisesRegex(ValueError, "合法 JSON"):
+                web_plugins._validate_json_obj({"a": 1}, "args", 1024)
 
     def test_only_panel_call_takes_a_topic(self):
         self.assertEqual(self.call(1, topic="")["message"], "panel_call 要带面板所在的话题")

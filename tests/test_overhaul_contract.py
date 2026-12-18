@@ -233,6 +233,10 @@ class WebSyncContractTest(unittest.TestCase):
         self.assertEqual(ts_number("PANEL_STRUCTURED_MAX_BYTES"), web_sync.PANEL_STRUCTURED_MAX_BYTES)
         self.assertEqual(ts_number("PANEL_EVENTS_KEPT"), web_sync.PANEL_EVENTS_KEPT)
         self.assertEqual(ts_number("PANEL_REFS_MAX"), web_sync.PANEL_REFS_MOST)
+        self.assertEqual(ts_number("PANEL_READ_TOOLS_MAX"), web_sync.PANEL_READ_TOOLS_MAX)
+        self.assertEqual(web_sync.PANEL_READ_TOOLS_MAX, plugin_manifest.MAX_MCP_TOOL_DECLS)
+        plugin_op_union = re.search(r"export type PluginOpResultData =(.*?);", api, re.S).group(1)
+        self.assertIn("PanelCallResult", plugin_op_union)
         self.assertGreaterEqual(ts_number("PANEL_POLL_EVENTS"), web_panel_slot.PUSH_MOST)
         self.assertEqual((ts_number("PANEL_SUMMARY_MAX_CHARS"), ts_number("PANEL_SUMMARY_KPIS_MAX"), ts_number("PANEL_KPI_KEY_MAX_CHARS"),
                           ts_number("PANEL_KPI_VALUE_MAX_CHARS")),

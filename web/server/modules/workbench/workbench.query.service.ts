@@ -3,7 +3,7 @@
  * 快照和话题轮次 workbench.snapshot.ts，大厅 workbench.room.ts，统计和报告 workbench.stats.ts，发件箱 workbench.outbox.ts
  * （形状校验 workbench.outbox-check.ts），设置类条目 workbench.settings-read.ts，搜索 workbench.search.ts。这里自己只留专项详情和定位原文。
  */
-import { Injectable, Inject, NotFoundException } from '@nestjs/common';
+import { Injectable, Inject, Optional, NotFoundException } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import type {
   BriefAction,
@@ -97,7 +97,7 @@ export class WorkbenchQueryService {
   /** v110：插件面板的事件和单包（panel_events、panel_bundles） */
   private readonly panels: PanelStore;
 
-  constructor(@Inject(WB_DB) private readonly db: Executes) {
+  constructor(@Inject(WB_DB) private readonly db: Executes, @Optional() panels?: PanelStore) {
     this.roomReadStore = new RoomReadStore(db);
     this.snaps = new SnapshotReads(db, this.roomReadStore);
     this.rooms = new RoomReads(db, this.roomReadStore);
@@ -105,7 +105,7 @@ export class WorkbenchQueryService {
     this.outbox = new OutboxStore(db);
     this.entries = new SettingsReads(db);
     this.finder = new SearchReads(db);
-    this.panels = new PanelStore(db);
+    this.panels = panels ?? new PanelStore(db);
   }
 
   private brief(r: TopicRow): TopicBrief {
@@ -328,9 +328,18 @@ export class WorkbenchQueryService {
     return got;
   }
 
-  /** v110：插件面板的增量（长轮询；SSE 一轮一轮调它）；表没建回 null */
-  panelPoll(r: PanelRoute, after: number, turn: string, limit: number, waitMs: number, aborted: () => boolean): Promise<PanelEventsPollResponse | null> {
-    return this.panels.poll(r, after, turn, limit, waitMs, aborted);
+  /** v110：插件面板的增量（长轮询；SSE 一轮一轮调它）；表没建或话题/面板已不存在回 null */
+  panelPoll(
+    r: PanelRoute,
+    after: number,
+    turn: string,
+    limit: number,
+    waitMs: number,
+    aborted: () => boolean,
+    alreadyHeld = false,
+    signal?: AbortSignal,
+  ): Promise<PanelEventsPollResponse | null> {
+    return this.panels.poll(r, after, turn, limit, waitMs, aborted, alreadyHeld, signal);
   }
 
   /** v110：一个面板当前的单包；没有回 null */

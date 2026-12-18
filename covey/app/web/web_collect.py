@@ -22,7 +22,7 @@ from covey.app.butler import butler_asks
 from covey.app.butler.butler_handoff import MERGED
 from covey.app.panels import bg_commands, owner_ledger, pins, revisits as revisit_rules
 from covey.app.turns import live, worker_failover
-from covey.app.web import web_catalog, web_images, web_pairing, web_room, web_said, web_session, web_switch, web_turns
+from covey.app.web import web_catalog, web_images, web_pairing, web_panel_slot, web_room, web_said, web_session, web_switch, web_turns
 from covey.app.project import project_lead, project_loop
 from covey.app.proxy import owner_send
 from covey.cards.owner_send import PICKS as DRAFT_PICKS
@@ -2208,7 +2208,8 @@ class Collector:
                              self._handover_rev(topic),
                              self.pinned.get(topic), self.look_rev,
                              self._scope_rev(chat), self.reply_ready(chat),
-                             self.delivery_print(state, chat, topic, records)])
+                             self.delivery_print(state, chat, topic, records),
+                             self.shared.panels.stamp(topic) if self.shared.panels is not None else None])
 
     def delivery_print(self, state, chat, topic, records) -> tuple | None:
         """Where the commits of ``topic``'s newest delivery are as its Looker last measured them (core/delivery_state.py), for
@@ -2583,7 +2584,12 @@ class Collector:
                     self.log(f"web collect topic delivery_state failed topic={topic[:12]}: {type(exc).__name__}: {exc}")
             if found_delivery:
                 body["delivery_state"] = found_delivery
-        if kind == "topic" and self.shared.panels is not None:
+        if (kind == "topic" and self.shared.panels is not None and "outside" not in body
+                and not web_panel_slot.topic_refusal(
+                    state, topic, chat, data=data,
+                    access=getattr(getattr(self.env, "runtime", None), "access", None),
+                    group_chat=group_meta.get("chat") or {},
+                )):
             refs = self.shared.panels.refs(topic)  # v110: the panels plugins host beside it (app/web/web_panel_slot.py).
             if refs:
                 body["panel_refs"] = refs

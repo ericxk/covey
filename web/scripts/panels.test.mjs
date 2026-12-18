@@ -10,9 +10,10 @@ import { SCHEMA } from '../server/selfhost/schema.ts';
 import {
   PanelStore, panelBundleOf, panelCallShape, panelEventOf, panelKeyOf, panelRefsOf, panelRouteOf, sayPanelOriginShape, turnPanelOriginOf,
 } from '../server/modules/workbench/workbench.panels.ts';
+import { checkOutbox } from '../server/modules/workbench/workbench.outbox-check.ts';
 import { pluginOpShape } from '../server/modules/workbench/workbench.plugins.ts';
-import { MAX_HELD, setPressureForTest, wake } from '../server/modules/workbench/workbench.wake.ts';
-import { PANEL_EVENTS_KEPT, PANEL_REFS_MAX } from '../shared/api.interface.ts';
+import { MAX_HELD, acquireHold, heldNow, setPressureForTest, wake } from '../server/modules/workbench/workbench.wake.ts';
+import { PANEL_EVENTS_KEPT, PANEL_READ_TOOLS_MAX, PANEL_REFS_MAX } from '../shared/api.interface.ts';
 
 const TOPIC = '0123456789abcdef';
 
@@ -56,40 +57,51 @@ test('事件：data 要和 key 对上，只留约定字段；payload 和 payload
   assert.match(panelEventOf(key, { ...event(3).data, payload: {}, payload_ref: ref }), /只能有一个/u);
   assert.match(panelEventOf(key, { ...event(3).data, summary: { text: '字'.repeat(201) } }), /summary.text/u);
   assert.match(panelEventOf(key, { ...event(3).data, summary: { kpis: [1, 2, 3, 4] } }), /最多 3 项/u);
+  assert.match(panelEventOf(key, { ...event(3).data, summary: { text: 'a\0b' } }), /\\0/u);
+  assert.match(panelEventOf(key, { ...event(3).data, summary: { kpis: [{ k: 'a\0', v: '1' }] } }), /\\0/u);
+  assert.match(panelEventOf(key, { ...event(3).data, payload: { nested: { s: 'x\0y' } } }), /\\0/u);
   assert.match(panelEventOf(key, { ...event(3).data, payload: { blob: 'x'.repeat(300 * 1024) } }), /分片上传/u);
 });
 
-test('单包：sha256 和 bytes 要对得上 html，超过 512 KiB 拒', () => {
+test('单包：sha256 和 bytes 要对得上 html，超过 512 KiB 或含 \\0 拒', () => {
   const key = panelKeyOf('bundle:echo:board');
   const html = '<!doctype html><p>面板</p>';
   assert.equal(panelBundleOf(key, bundle(html).data).sha256, sha(html));
+  assert.match(panelBundleOf(key, bundle('<p>a\0b</p>').data), /\\0/u);
   assert.match(panelBundleOf(key, { ...bundle(html).data, sha256: 'c'.repeat(64) }), /sha256/u);
   assert.match(panelBundleOf(key, { ...bundle(html).data, bytes: 1 }), /bytes/u);
   const big = 'x'.repeat(512 * 1024 + 1);
   assert.match(panelBundleOf(key, bundle(big).data), /超过/u);
 });
 
-test('panel_refs 白名单投影：最多 8 个，长标题和摘要截短补省略号，坏项不要；轮次的 panel_origin 同样只认合法的', () => {
-  const many = Array.from({ length: 10 }, (_, i) => ({ plugin_id: 'echo', panel_id: `p${i}`, title: '标'.repeat(80), bundle_sha256: 'a'.repeat(64), last_seq: i, updated_at: 5, summary: '摘'.repeat(300), read_tools: ['get_rows', 'bad tool'] }));
+test('panel_refs 白名单投影：最多 8 个，read_tools 上限 64，长标题和摘要截短补省略号，坏项不要；轮次的 panel_origin 同样只认合法的', () => {
+  const tools70 = Array.from({ length: 70 }, (_, i) => `tool_${i}`);
+  const many = Array.from({ length: 10 }, (_, i) => ({ plugin_id: 'echo', panel_id: `p${i}`, title: '标'.repeat(80), bundle_sha256: 'a'.repeat(64), last_seq: i, updated_at: 5, summary: '摘'.repeat(300), read_tools: [...tools70, 'bad tool'] }));
   const refs = panelRefsOf([{ plugin_id: 'BAD', panel_id: 'x' }, ...many]);
   assert.equal(refs.length, PANEL_REFS_MAX);
   assert.equal(Array.from(refs[0].title).length, 64);
   assert.ok(refs[0].title.endsWith('…'));
   assert.ok(refs[0].summary.endsWith('…'));
-  assert.deepEqual(refs[0].read_tools, ['get_rows']);
+  assert.equal(refs[0].read_tools.length, PANEL_READ_TOOLS_MAX);
+  assert.equal(refs[0].read_tools[0], 'tool_0');
   assert.equal(panelRefsOf([]), undefined);
   assert.deepEqual(turnPanelOriginOf({ plugin_id: 'echo', panel_id: 'board', panel_title: '看板', action: 'submit', extra: 1 }),
     { plugin_id: 'echo', panel_id: 'board', panel_title: '看板', action: 'submit' });
   assert.equal(turnPanelOriginOf({ plugin_id: 'echo', panel_id: 'board', action: 'Bad Action' }), undefined);
 });
 
-test('say 的 panel_origin：只认约定的键，structured 要是对象且不超 16 KiB', () => {
-  const ok = sayPanelOriginShape({ plugin_id: 'echo', panel_id: 'board', action: 'submit_review', panel_title: '审阅', proposal_id: 'p-1', structured: { a: 1 } });
-  assert.deepEqual(ok, { plugin_id: 'echo', panel_id: 'board', action: 'submit_review', panel_title: '审阅', proposal_id: 'p-1', structured: { a: 1 } });
+test('say 的 panel_origin：只认约定的键，structured 拒真实 \\0 但放行字面量 \\u0000，互斥包含 target_job_id 与老格式 quote', () => {
+  const ok = sayPanelOriginShape({ plugin_id: 'echo', panel_id: 'board', action: 'submit_review', panel_title: '审阅', proposal_id: 'p-1', structured: { a: 1, literal: '\\u0000' } });
+  assert.deepEqual(ok, { plugin_id: 'echo', panel_id: 'board', action: 'submit_review', panel_title: '审阅', proposal_id: 'p-1', structured: { a: 1, literal: '\\u0000' } });
   assert.match(sayPanelOriginShape({ plugin_id: 'echo', panel_id: 'board', action: 'x', confirmed: 'user' }).error, /不认识 confirmed/u);
+  assert.match(sayPanelOriginShape({ plugin_id: 'echo', panel_id: 'board', action: 'x', panel_title: 'a\0b' }).error, /panel_title/u);
   assert.match(sayPanelOriginShape({ plugin_id: 'echo', panel_id: 'board', action: 'x', structured: [1] }).error, /structured/u);
+  assert.match(sayPanelOriginShape({ plugin_id: 'echo', panel_id: 'board', action: 'x', structured: { a: 'x\0y' } }).error, /\\0/u);
   assert.match(sayPanelOriginShape({ plugin_id: 'echo', panel_id: 'board', action: 'x', structured: { s: 'x'.repeat(17 * 1024) } }).error, /16384/u);
   assert.match(sayPanelOriginShape({ plugin_id: 'echo', panel_id: 'board', action: '</panel_action>' }).error, /action/u);
+  const origin = { plugin_id: 'echo', panel_id: 'board', action: 'submit' };
+  assert.throws(() => checkOutbox('say', { text: '发', panel_origin: origin, target_job_id: '7' }, { op_id: '1', kind: 'say', topic_key: TOPIC }), /target_job_id/u);
+  assert.throws(() => checkOutbox('say', { text: '发', panel_origin: origin, quote: { key: 'old', text: 'x' } }, { op_id: '2', kind: 'say', topic_key: TOPIC }), /quote/u);
 });
 
 test('plugin_op panel_call：要 topic_key、不带 project_key，只认 action、plugin_id、panel_id、tool、args；别的动作照旧不许带 topic_key', () => {
@@ -100,6 +112,7 @@ test('plugin_op panel_call：要 topic_key、不带 project_key，只认 action�
   assert.match(pluginOpShape({ action: 'panel_call', plugin_id: 'echo', panel_id: 'board', tool: 'get_rows', topic_key: TOPIC }, TOPIC, '').error, /不认识 topic_key/u);
   assert.match(pluginOpShape({ action: 'panel_call', plugin_id: 'echo', panel_id: 'board', tool: 'get rows' }, TOPIC, '').error, /tool/u);
   assert.match(panelCallShape({ action: 'panel_call', plugin_id: 'echo', panel_id: 'board', tool: 't', args: { s: 'x'.repeat(33 * 1024) } }).error, /32768/u);
+  assert.match(panelCallShape({ action: 'panel_call', plugin_id: 'echo', panel_id: 'board', tool: 't', args: { bad: 'a\0b' } }).error, /\\0/u);
   assert.match(pluginOpShape({ action: 'logs_fetch', plugin_id: 'echo' }, TOPIC, '').error, /不带 topic_key/u);
   assert.equal(panelRouteOf(TOPIC, 'echo', 'board').panel_id, 'board');
   assert.equal(panelRouteOf('a:b', 'echo', 'board'), null);
@@ -121,6 +134,8 @@ test('写库：同一 seq 再来覆盖，每个面板只留最近 200 条；单�
   const bad = await store.write([{ ...event(999), data: { ...event(999).data, seq: 1 } }]);
   assert.deepEqual(bad, { n: 0, touched: false });
   assert.deepEqual(await store.write([bundle('<p>v1</p>')]), { n: 1, touched: false });
+  await store.write([bundle('<p>v1</p>', { version: '1.0.1' })]);
+  assert.equal((await store.bundle('echo', 'board')).version, '1.0.1');
   await store.write([bundle('<p>v2</p>', { version: '1.1.0' })]);
   const got = await store.bundle('echo', 'board');
   assert.equal(got.html, '<p>v2</p>');
@@ -129,28 +144,38 @@ test('写库：同一 seq 再来覆盖，每个面板只留最近 200 条；单�
   assert.equal(await store.bundle('echo', 'board'), null);
 });
 
-test('快照：话题上没有这个面板也没有事件时 404（null）；带 turn 时给这一轮的再补最新的 panel_state；插件状态取插件中心的', async () => {
+test('快照：话题上没有这个面板也没有事件时 404（null）；带 turn 时不误标 truncated；插件状态取插件中心的', async () => {
   const { pg, ex } = await db();
   const store = new PanelStore(ex);
   await pg.query(`insert into topics(key, title, data) values ($1, 'T', $2::jsonb)`, [TOPIC, JSON.stringify({ panel_refs: [{ plugin_id: 'echo', panel_id: 'board', title: '看板', bundle_sha256: '', last_seq: 0, updated_at: 0, turn_key: 'job-9' }] })]);
   await pg.query(`insert into sync_state(name, value) values ('plugin:index', $1::jsonb)`, [JSON.stringify({ items: [{ id: 'echo', status: 'running' }] })]);
   const empty = await store.snapshot({ topic_key: TOPIC, plugin_id: 'echo', panel_id: 'board' }, '', 32, 'sse');
-  assert.deepEqual([empty.last_seq, empty.events.length, empty.active_turn_key, empty.backend_status, empty.stream_mode], [0, 0, 'job-9', 'running', 'sse']);
+  assert.deepEqual([empty.last_seq, empty.events.length, empty.active_turn_key, empty.backend_status, empty.stream_mode, empty.truncated], [0, 0, 'job-9', 'running', 'sse', false]);
   assert.equal(await store.snapshot({ topic_key: TOPIC, plugin_id: 'echo', panel_id: 'other' }, '', 32, 'sse'), null);
   assert.equal(await store.snapshot({ topic_key: 'fedcba9876543210', plugin_id: 'echo', panel_id: 'board' }, '', 32, 'sse'), null);
   await store.write([event(1, { kind: 'panel_state', turn_key: 'a' }), event(2, { turn_key: 'b' }), event(3, { turn_key: 'b' }), event(4, { turn_key: 'a' })]);
   const byTurn = await store.snapshot({ topic_key: TOPIC, plugin_id: 'echo', panel_id: 'board' }, 'b', 32, 'long_poll');
   assert.deepEqual(byTurn.events.map((e) => e.seq), [1, 2, 3]);
   assert.equal(byTurn.last_seq, 4);
+  assert.equal(byTurn.truncated, false);
+  const byTurnCut = await store.snapshot({ topic_key: TOPIC, plugin_id: 'echo', panel_id: 'board' }, 'b', 1, 'long_poll');
+  assert.equal(byTurnCut.truncated, true);
   const lastTwo = await store.snapshot({ topic_key: TOPIC, plugin_id: 'echo', panel_id: 'board' }, '', 2, 'long_poll');
   assert.deepEqual([lastTwo.events.map((e) => e.seq), lastTwo.truncated, lastTwo.active_turn_key], [[3, 4], true, 'a']);
 });
 
-test('长轮询：有新事件马上回；没有就挂到被叫醒；after 对不上回 reset；挂不住回 waited=false', async () => {
-  const { ex } = await db();
+test('长轮询：核验话题与绑定存在；唤醒后遇裁剪返回 reset；槽位固定占位与压力退让', async () => {
+  const { pg, ex } = await db();
   const store = new PanelStore(ex);
   const route = { topic_key: TOPIC, plugin_id: 'echo', panel_id: 'board' };
   await store.write([event(1), event(2)]);
+  // 话题不存在时 poll 回 null（触发 404 / event: gone）
+  assert.equal(await store.poll(route, 1, '', 50, 0, () => false), null);
+  // 话题存在但未绑定该面板时 poll 也回 null
+  await pg.query(`insert into topics(key, title, data) values ($1, 'T', $2::jsonb)`, [TOPIC, JSON.stringify({ panel_refs: [] })]);
+  assert.equal(await store.poll(route, 1, '', 50, 0, () => false), null);
+  // 绑定该面板后正常 poll
+  await pg.query(`update topics set data = $2::jsonb where key = $1`, [TOPIC, JSON.stringify({ panel_refs: [{ plugin_id: 'echo', panel_id: 'board', title: '看板', bundle_sha256: '', last_seq: 2, updated_at: 1 }] })]);
   const now = await store.poll(route, 1, '', 50, 5000, () => false);
   assert.deepEqual([now.events.map((e) => e.seq), now.last_seq, now.waited], [[2], 2, true]);
   const later = store.poll(route, 2, '', 50, 5000, () => false);
@@ -158,14 +183,36 @@ test('长轮询：有新事件马上回；没有就挂到被叫醒；after 对�
   const got = await later;
   assert.deepEqual(got.events.map((e) => e.seq), [3]);
   assert.equal((await store.poll(route, 9, '', 50, 0, () => false)).reset, true);
+  // 等待期间突发超 200 条触发裁剪 -> 唤醒后复核窗口必须返回 reset: true，不静默跳段
+  const waitingTrim = store.poll(route, 3, '', 50, 5000, () => false);
+  setTimeout(() => {
+    const burst = Array.from({ length: PANEL_EVENTS_KEPT + 10 }, (_, i) => event(i + 4));
+    void store.write(burst).then(() => wake('panel_event'));
+  }, 50);
+  const trimmed = await waitingTrim;
+  assert.equal(trimmed.reset, true);
+  assert.equal(trimmed.events.length, 0);
+  // 固定占位（SSE）与压力退让
+  const holds = [];
+  for (let i = 0; i < MAX_HELD.panel_event; i += 1) holds.push(acquireHold('panel_event'));
+  assert.equal(holds.every(Boolean), true);
+  assert.equal(acquireHold('panel_event'), null);
+  assert.equal(heldNow('panel_event'), MAX_HELD.panel_event);
+  // 已占槽位（alreadyHeld=true）在槽满时仍可轮询，压力变高则 waited=false
+  const onHeld = await store.poll(route, trimmed.last_seq, '', 50, 20, () => false, true);
+  assert.equal(onHeld.waited, true);
   setPressureForTest(() => 'high');
   try {
-    const shed = await store.poll(route, 3, '', 50, 5000, () => false);
+    const shed = await store.poll(route, trimmed.last_seq, '', 50, 5000, () => false, true);
     assert.deepEqual([shed.events.length, shed.waited], [0, false]);
   } finally {
     setPressureForTest(() => 'ok');
+    for (const rel of holds) rel();
   }
-  assert.equal(MAX_HELD.panel_event, 16);
+  assert.equal(heldNow('panel_event'), 0);
+  // 删话题联动清理 panel_events
+  await store.removeTopic(TOPIC);
+  assert.deepEqual(await store.window(TOPIC, 'echo', 'board'), { last: 0, first: 0 });
 });
 
 test('表没建：写入跳过（skipped 为真、upsert 据此回 panel_events_missing），读回 null', async () => {

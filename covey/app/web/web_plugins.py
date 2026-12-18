@@ -30,7 +30,7 @@ from covey.app.launch import home_switch
 from covey.app.plugins.auth_flow import TERMINAL_STATES, AuthFlowError
 from covey.app.plugins.manager import PluginManager, UPGRADE_OBSERVE_SECONDS
 from covey.app.plugins import plugin_topic_steer
-from covey.app.web import web_files, web_plugin_images
+from covey.app.web import web_files, web_panel_slot, web_plugin_images
 from covey.app.web.web_collect import Collector
 from covey.core import (
     agent_command,
@@ -55,6 +55,7 @@ from covey.core import (
     plugin_schema,
     plugin_secrets,
     plugin_store,
+    text as core_text,
     topic_repos,
     web_sync,
 )
@@ -90,6 +91,7 @@ MAX_PANEL_CALL_ARGS_BYTES = 32 * 1024
 MAX_PANEL_CALL_RESULT_BYTES = 512 * 1024
 PANEL_MCP_IDLE_SECONDS = 300.0
 PANEL_CALL_DEFAULT_TIMEOUT = 15.0
+PANEL_CALL_WEB_TIMEOUT = 60.0
 IM_CARD_MAX_BLOCKS = 60
 IM_CARD_MAX_DEPTH = 6  # Blocks inside column sets, panels and containers: a platform's notice card nests five or six.
 IM_CARD_MAX_MD_CHARS = 4000
@@ -2285,7 +2287,11 @@ def _validate_json_obj(raw: Any, label: str, max_bytes: int) -> dict[str, Any]:
         return {}
     if not isinstance(raw, dict):
         raise ValueError(f"{label} 要是对象")
-    if _json_bytes(raw) > max_bytes:
+    try:
+        encoded = json.dumps(raw, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError(f"{label} 不是合法 JSON 对象") from exc
+    if len(encoded) > max_bytes:
         raise ValueError(f"{label} 超过 {max_bytes} 字节上限")
     return dict(raw)
 
@@ -7075,16 +7081,29 @@ class WebPlugins:
 
     def _act_panel_call(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
         """``plugin_op`` ``panel_call`` (data contract v110): ``panel_call`` for the page's sandboxed panel, its answer the
-        ``PanelCallResult`` the page hands back to the panel. A refusal is an answer too (``ok: false`` with why), so the panel
-        tells its call apart from a lost one: the four errors ``panel_call`` raises, each its own ``error``."""
+        ``PanelCallResult`` the page hands back to the panel. A refusal is an answer too (``ok: false`` with why), redacted
+        before logging or returning to the page: the errors ``panel_call`` raises, each its own ``error``."""
         base = {"plugin_id": clean["plugin_id"], "panel_id": clean["panel_id"], "tool": clean["tool"]}
         try:
-            got = self.panel_call(clean["plugin_id"], clean["panel_id"], clean["tool"], clean["args"], topic_key=clean["topic_key"])
-        except (ValueError, PermissionError, TimeoutError, RuntimeError) as exc:
+            state_dir = Path(self.env.state_dir) if getattr(self.env, "state_dir", None) else None
+            if state_dir is not None:
+                why = web_panel_slot.topic_refusal(state_dir, clean["topic_key"], access=getattr(self.runtime, "access", None))
+                if why:
+                    raise PermissionError(why)
+            got = self.panel_call(
+                clean["plugin_id"], clean["panel_id"], clean["tool"], clean["args"],
+                topic_key=clean["topic_key"], timeout=PANEL_CALL_WEB_TIMEOUT,
+            )
+        except (ValueError, PermissionError, TimeoutError, RuntimeError, OSError) as exc:
             error = ("forbidden" if isinstance(exc, PermissionError) else "timeout" if isinstance(exc, TimeoutError)
-                     else "unavailable" if isinstance(exc, RuntimeError) else "invalid")
-            self.runtime.log(f"panel_call {clean['plugin_id']}:{clean['panel_id']} {clean['tool']} refused ({error}): {exc}")
-            return f"面板调用没有成功：{exc}", {**base, "ok": False, "error": error, "message": _clip_chars(str(exc), 200)}, False
+                     else "unavailable" if isinstance(exc, (RuntimeError, OSError)) else "invalid")
+            mgr = getattr(self.runtime, "plugins", None) or self._fallback_manager
+            sup = getattr(mgr, "supervisor", None)
+            ring = sup.log_ring(clean["plugin_id"]) if sup is not None and hasattr(sup, "log_ring") else None
+            redacted = ring.sanitize(str(exc)) if ring is not None else plugin_logs.redact_text(str(exc))
+            safe = _clip_chars(core_text.no_paths(redacted), 200)
+            self.runtime.log(f"panel_call {clean['plugin_id']}:{clean['panel_id']} {clean['tool']} refused ({error}): {safe}")
+            return f"面板调用没有成功：{safe}", {**base, "ok": False, "error": error, "message": safe}, False
         return "面板调用完成", {**base, "ok": True, "data": got["data"]}, False
 
     def hosted_panels(self) -> list[dict[str, Any]]:
@@ -7100,8 +7119,8 @@ class WebPlugins:
                 continue
             try:
                 manifest = plugin_store.installed_manifest(mgr.paths.plugin_version_dir(pid, version).resolve())
-            except plugin_manifest.ManifestError as exc:
-                self.runtime.log(f"panel catalog skips {pid}: manifest unreadable: {exc}")
+            except (plugin_manifest.ManifestError, ValueError, OSError) as exc:
+                self.runtime.log(f"panel catalog skips {pid}: manifest unreadable: {type(exc).__name__}: {exc}")
                 continue
             if manifest is None or not manifest.panels or not manifest.permissions.panel_open:
                 continue

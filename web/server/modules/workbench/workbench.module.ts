@@ -10,6 +10,7 @@ import { WorkbenchQueryService } from './workbench.query.service';
 import { WorkbenchSharesService } from './workbench.shares.service';
 import { WorkbenchSyncService } from './workbench.sync.service';
 import { WorkbenchUploadsService } from './workbench.uploads.service';
+import { PanelStore } from './workbench.panels';
 import { BlobPlace, PlatformBlobs, type FileServiceLike } from './workbench.blobs';
 import { gated, GateBusy, inRequest, laneOfPath, memory, newCost, requestPrio, type Executes } from './workbench.guard';
 import { apiGzipMiddleware } from './workbench.gzip';
@@ -67,6 +68,11 @@ function blobsOf(fs: FileService | undefined, columns: boolean | undefined, what
       provide: UPLOAD_BLOBS,
       useFactory: (fs?: FileService, columns?: boolean) => blobsOf(fs, columns, '附件'),
       inject: [{ token: FileService, optional: true }, { token: BLOB_PATH_COLUMNS, optional: true }],
+    },
+    {
+      provide: PanelStore,
+      useFactory: (db: Executes): PanelStore => new PanelStore(db),
+      inject: [WB_DB],
     },
     WorkbenchQueryService,
     WorkbenchSharesService,

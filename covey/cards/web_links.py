@@ -79,14 +79,18 @@ def conversation_url(topic, project="") -> str:
 
 def panel_url(topic, plugin_id, panel_id, turn_key="") -> str:
     """A plugin's panel beside ``topic`` on the web page (data contract v110): ``page_url`` + /topics/<topic>?panel=<plugin>:<panel>,
-    with ``&turn=<turn key>`` for that turn's events; '' without the web page, a topic, or with a ``page_url`` that has a query or
-    a fragment (the topic's page would not open, as ``conversation_url``)."""
+    with ``&turn=<turn key>`` for that turn's events; '' without the web page, a topic, a plugin/panel id, or with a ``page_url``
+    that has a query or a fragment (the topic's page would not open, as ``conversation_url``)."""
     from urllib.parse import quote, urlencode
     url = web_sync.page_url()
-    if not url or not topic or "?" in url or "#" in url:
+    topic_s = str(topic or "").strip()
+    plugin_s = str(plugin_id or "").strip()
+    panel_s = str(panel_id or "").strip()
+    if not url or not topic_s or not plugin_s or not panel_s or "?" in url or "#" in url:
         return ""
-    query = urlencode({PANEL_QUERY: f"{plugin_id}:{panel_id}", **({"turn": turn_key} if turn_key else {})}, safe=":")
-    return url.rstrip("/") + TOPIC_PATH.format(quote(str(topic), safe="")) + "?" + query
+    turn_s = str(turn_key or "").strip()
+    query = urlencode({PANEL_QUERY: f"{plugin_s}:{panel_s}", **({"turn": turn_s} if turn_s else {})}, safe=":")
+    return url.rstrip("/") + TOPIC_PATH.format(quote(topic_s, safe="")) + "?" + query
 
 
 def url_button(label, url):

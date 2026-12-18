@@ -226,7 +226,8 @@ class SteerReceiptFlow:
                             break
                 if not seen:
                     meta = {"message_id": new_mid, **({"chat_id": chat} if chat else {}),
-                            **({"sender_id": again["sender_id"]} if again.get("sender_id") else {})}
+                            **({"sender_id": again["sender_id"]} if again.get("sender_id") else {}),
+                            **({"panel_origin": again["panel_origin"]} if isinstance(again.get("panel_origin"), dict) else {})}
                     append_history(history_path, "user", shown_text, meta)
             except OSError as exc:
                 self.runtime.log(f"requeued user history not recorded: {type(exc).__name__}")

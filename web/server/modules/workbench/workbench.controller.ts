@@ -1,4 +1,4 @@
-import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, GoneException, Inject, NotFoundException, Optional, Param, Post, Put, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, GoneException, Inject, Logger, NotFoundException, Optional, Param, Post, Put, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { NeedLogin } from '@lark-apaas/fullstack-nestjs-core';
 import type {
@@ -54,7 +54,7 @@ import { isPluginHeavyReadAction, isPluginReadAction } from './workbench.plugins
 import { WorkbenchQueryService } from './workbench.query.service';
 import { PANEL_STREAM } from './workbench.tokens';
 import { WorkbenchUploadsService } from './workbench.uploads.service';
-import { waitSeconds } from './workbench.wake';
+import { acquireHold, pressureNow, waitSeconds } from './workbench.wake';
 import { etagMatches, forgetBody, respond, timed } from './workbench.respond';
 import { noteTab, servedBuild, stampBuild } from './workbench.webbuild';
 import { WEB_BUILD_HEADER, staleRefusal } from '@shared/webBuild';
@@ -67,6 +67,7 @@ const PLUGIN_DIRTY_WAIT_MAX = 15;
 /** v110：面板的 SSE 一条连接最长多久（毫秒），到点优雅断开、页面带 Last-Event-ID 重连；没事件时多久发一次保活注释 */
 const PANEL_STREAM_MS = 5 * 60_000;
 const PANEL_PING_MS = 15_000;
+const BUNDLE_SHA_RE = /^[0-9a-f]{64}$/u;
 
 /** 面板路由里的话题、插件、面板，和 after_seq（非负整数，不合法当 0） */
 function panelRoute(topic: string, plugin: string, panel: string): PanelRoute {
@@ -75,7 +76,11 @@ function panelRoute(topic: string, plugin: string, panel: string): PanelRoute {
   return route;
 }
 const seqParam = (raw: unknown): number => intParam(raw, 0, Number.MAX_SAFE_INTEGER) ?? 0;
-const turnParam = (raw: unknown): string => (typeof raw === 'string' && raw.length <= 128 ? raw : '');
+function turnParam(raw: unknown): string {
+  if (raw === undefined || raw === '') return '';
+  if (typeof raw !== 'string' || raw.length > 128 || raw.includes('\0')) throw new BadRequestException('turn 参数不合法');
+  return raw;
+}
 
 /** 用户的妙搭 user_id 放环境变量 COVEY_OWNER_USER_ID；没配就谁都不放行 */
 function mustBeOwner(req: Request): void {
@@ -96,6 +101,8 @@ const flag = (v: unknown): boolean => v === '1' || v === 'true';
 @Controller('api')
 @NeedLogin()
 export class WorkbenchController {
+  private readonly logger = new Logger(WorkbenchController.name);
+
   constructor(
     private readonly svc: WorkbenchQueryService,
     private readonly images: WorkbenchImagesService,
@@ -208,18 +215,29 @@ export class WorkbenchController {
     @Res() res: Response,
     @Param('pluginId') pluginId: string,
     @Param('panelId') panelId: string,
-    @Query('v') v?: string,
+    @Query('v') v?: unknown,
   ): Promise<void> {
     mustBeOwner(req);
     if (!panelRouteOf('', pluginId, panelId)) throw new BadRequestException('插件或面板不合法');
+    let want = '';
+    if (v !== undefined && v !== '') {
+      if (typeof v !== 'string' || !BUNDLE_SHA_RE.test(v)) throw new BadRequestException('v 要是 64 位十六进制 sha256');
+      want = v;
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox; frame-ancestors 'none'");
     const bundle = await this.svc.panelBundle(pluginId, panelId);
-    if (!bundle) throw new NotFoundException('这个面板还没有单包');
-    const want: string = typeof v === 'string' ? v : '';
-    if (want && want !== bundle.sha256) throw new ConflictException({ message: '面板单包已经换了版本', sha256: bundle.sha256 });
+    if (!bundle) {
+      res.setHeader('Cache-Control', 'no-store');
+      throw new NotFoundException('这个面板还没有单包');
+    }
+    if (want && want !== bundle.sha256) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(409).json({ message: '面板单包已经换了版本', sha256: bundle.sha256 });
+      return;
+    }
     const tag = `"${bundle.sha256}"`;
     res.setHeader('ETag', tag);
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     res.setHeader('Cache-Control', want ? 'private, max-age=31536000, immutable' : 'private, no-cache');
     if (etagMatches(req.headers['if-none-match'], tag)) {
       res.status(304).end();
@@ -241,15 +259,16 @@ export class WorkbenchController {
   ): Promise<void> {
     mustBeOwner(req);
     const route: PanelRoute = panelRoute(topicKey, pluginId, panelId);
+    const theTurn: string = turnParam(turn);
     const cap: number = intParam(limit, 1, PANEL_POLL_EVENTS) ?? PANEL_SNAPSHOT_EVENTS;
-    return respond<PanelSnapshotResponse>(req, res, () => this.svc.panelSnapshot(route, turnParam(turn), cap, this.panelMode()), { etag: true });
+    return respond<PanelSnapshotResponse>(req, res, () => this.svc.panelSnapshot(route, theTurn, cap, this.panelMode()), { etag: true });
   }
 
   /** v110：面板的长轮询（妙搭默认，自托管高压时的退路）：after_seq 之后有事件马上回，没有最多挂 wait 秒（不超过 15） */
   @Get('topics/:topicKey/panels/:pluginId/:panelId/events')
-  async panelEvents(
+  panelEvents(
     @Req() req: Request,
-    @Res({ passthrough: true }) res: Response,
+    @Res() res: Response,
     @Param('topicKey') topicKey: string,
     @Param('pluginId') pluginId: string,
     @Param('panelId') panelId: string,
@@ -257,19 +276,24 @@ export class WorkbenchController {
     @Query('turn') turn?: string,
     @Query('wait') wait?: string,
     @Query('limit') limit?: string,
-  ): Promise<PanelEventsPollResponse> {
+  ): Promise<void> {
     mustBeOwner(req);
     const route: PanelRoute = panelRoute(topicKey, pluginId, panelId);
+    const theTurn: string = turnParam(turn);
     res.setHeader('Cache-Control', 'no-store');
-    let closed = false;
+    const ac = new AbortController();
     res.once('close', () => {
-      closed = true;
+      ac.abort();
     });
     const cap: number = intParam(limit, 1, PANEL_POLL_EVENTS) ?? PANEL_POLL_EVENTS;
     const waitMs: number = waitSeconds(wait, PANEL_POLL_WAIT_SECONDS) * 1000;
-    const got: PanelEventsPollResponse | null = await this.svc.panelPoll(route, seqParam(afterSeq), turnParam(turn), cap, waitMs, () => closed);
-    if (!got) throw new NotFoundException('这个话题没有这个面板');
-    return got;
+    return respond<PanelEventsPollResponse>(req, res, async () => {
+      const got: PanelEventsPollResponse | null = await this.svc.panelPoll(
+        route, seqParam(afterSeq), theTurn, cap, waitMs, () => ac.signal.aborted, false, ac.signal,
+      );
+      if (!got) throw new NotFoundException('这个话题没有这个面板');
+      return got;
+    });
   }
 
   /**
@@ -289,47 +313,61 @@ export class WorkbenchController {
   ): Promise<void> {
     mustBeOwner(req);
     const route: PanelRoute = panelRoute(topicKey, pluginId, panelId);
-    if (this.panelMode() !== 'sse' || memory.pressure() !== 'ok') {
+    const theTurn: string = turnParam(turn);
+    const release: (() => void) | null = this.panelMode() === 'sse' ? acquireHold('panel_event') : null;
+    if (!release) {
       res.status(409).setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.json({ fallback: 'long_poll' });
       return;
     }
     let cursor: number = Math.max(seqParam(afterSeq), seqParam(req.headers['last-event-id']));
-    const theTurn: string = turnParam(turn);
-    let closed = false;
+    const ac = new AbortController();
     res.once('close', () => {
-      closed = true;
+      ac.abort();
     });
-    res.status(200);
-    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('X-Accel-Buffering', 'no');
-    res.flushHeaders();
-    res.write('retry: 3000\n\n');
-    const end: number = Date.now() + PANEL_STREAM_MS;
-    while (!closed && Date.now() < end) {
-      const left: number = Math.min(PANEL_PING_MS, end - Date.now());
-      const got: PanelEventsPollResponse | null = await this.svc.panelPoll(route, cursor, theTurn, PANEL_POLL_EVENTS, left, () => closed);
-      if (closed) break;
-      if (!got) {
-        res.write('event: gone\ndata: {}\n\n');
-        break;
+    try {
+      if (ac.signal.aborted || res.writableEnded) return;
+      res.status(200);
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders();
+      if (!ac.signal.aborted && !res.writableEnded) res.write('retry: 3000\n\n');
+      const end: number = Date.now() + PANEL_STREAM_MS;
+      while (!ac.signal.aborted && !res.writableEnded && Date.now() < end) {
+        const left: number = Math.min(PANEL_PING_MS, end - Date.now());
+        if (left <= 0) break;
+        const got: PanelEventsPollResponse | null = await this.svc.panelPoll(
+          route, cursor, theTurn, PANEL_POLL_EVENTS, left, () => ac.signal.aborted, true, ac.signal,
+        );
+        if (ac.signal.aborted || res.writableEnded) break;
+        if (!got) {
+          res.write('event: gone\ndata: {}\n\n');
+          break;
+        }
+        if (got.reset) {
+          res.write(`event: reset\ndata: ${JSON.stringify({ last_seq: got.last_seq })}\n\n`);
+          break;
+        }
+        for (const ev of got.events) {
+          if (ac.signal.aborted || res.writableEnded) break;
+          res.write(`id: ${ev.seq}\nevent: panel_event\ndata: ${JSON.stringify(ev)}\n\n`);
+          cursor = Math.max(cursor, ev.seq);
+        }
+        if (ac.signal.aborted || res.writableEnded) break;
+        if (!got.waited || pressureNow() !== 'ok') {
+          res.write('event: fallback\ndata: {"fallback":"long_poll"}\n\n');
+          break;
+        }
+        if (!got.events.length) res.write(': ping\n\n');
       }
-      if (got.reset) {
-        res.write(`event: reset\ndata: ${JSON.stringify({ last_seq: got.last_seq })}\n\n`);
-        break;
-      }
-      for (const ev of got.events) {
-        res.write(`id: ${ev.seq}\nevent: panel_event\ndata: ${JSON.stringify(ev)}\n\n`);
-        cursor = Math.max(cursor, ev.seq);
-      }
-      if (!got.waited) {
-        res.write('event: fallback\ndata: {"fallback":"long_poll"}\n\n');
-        break;
-      }
-      if (!got.events.length) res.write(': ping\n\n');
+    } catch (e) {
+      this.logger.warn(`面板 SSE 流异常断开（${route.topic_key.slice(0, 16)} ${route.plugin_id}:${route.panel_id}）：${String((e as Error)?.message ?? e).slice(0, 200)}`);
+    } finally {
+      release();
+      if (!res.writableEnded) res.end();
     }
-    res.end();
   }
 
   /** v80：单插件 5 段式详情（sync_state plugin:item:<id>），经 PLUGIN_ID_RE 校验并带弱 ETag/304 */

@@ -31,9 +31,13 @@ class PanelUrlTest(unittest.TestCase):
             self.assertEqual(web_links.panel_url(TOPIC, "covey-diff-review", "diff-canvas"), URL)
             self.assertEqual(web_links.panel_url(TOPIC, "covey-diff-review", "diff-canvas", "t 1&x"), URL + "&turn=t+1%26x")
             self.assertEqual(web_links.panel_url("", "covey-diff-review", "diff-canvas"), "")
+            self.assertEqual(web_links.panel_url(TOPIC, "", "diff-canvas"), "")
+            self.assertEqual(web_links.panel_url(TOPIC, "covey-diff-review", "   "), "")
         for page in ("", "https://covey.example/app/?tenant=1", "https://covey.example/app/#x"):
             with self.subTest(page=page), mock.patch.object(web_sync, "page_url", return_value=page):
                 self.assertEqual(web_links.panel_url(TOPIC, "covey-diff-review", "diff-canvas"), "")
+        for bad_url in ("https://covey.example/app\x00", "https://covey.example/app\x07", "https://covey.example/app\x7f"):
+            self.assertFalse(web_sync.page_url_ok(bad_url))
 
 
 class PanelCardTest(unittest.TestCase):
@@ -71,6 +75,22 @@ class PanelCardTest(unittest.TestCase):
         self.assertIsNone(card_limits.check(card, nodes=card_limits.TARGET_NODES, size=card_limits.TARGET_BYTES))
         self.assertLessEqual(element_count(card), 25)  # The design's budget for this card: 25 nodes, 4 KiB as sent at most.
         self.assertLessEqual(len(json.dumps(card, ensure_ascii=False).encode()), 4 * 1024)
+
+    def test_none_summary_zero_kpi_blank_kpi_and_multiline_clip(self):
+        none_card = panel_link_card("看板", "T80", None, URL)
+        self.assertIn("面板还没有摘要", texts(none_card))
+        zero_card = panel_link_card(
+            "看\n板" + "长" * 80,
+            "T81\n标题",
+            {"text": "第一行\n第二行" + "字" * 220, "kpis": [{"k": "失败数", "v": 0}, {"k": "  ", "v": "x"}, {"k": "空值", "v": "  "}]},
+            URL,
+        )
+        body = texts(zero_card["body"])
+        self.assertIn("失败数", body)
+        self.assertIn("**0**", body)
+        self.assertNotIn("空值", body)
+        self.assertNotIn("\n", zero_card["config"]["summary"]["content"])
+        self.assertLessEqual(len(zero_card["header"]["title"]["content"]), 64 + 10)
 
 
 if __name__ == "__main__":
