@@ -148,6 +148,19 @@ class ViewTest(Base):
         self.assertEqual((pools_b["gemini"]["pinned"], pools_b["gemini"]["topics"], pools_b["3p"]["topics"]), (True, 2, 1))
         self.assertNotIn("pinned", pools_b["3p"])
 
+    def test_agy_view_includes_pinned_or_active_group_even_without_usage_readings(self):
+        # A manually pinned or active group with no /usage windows still renders in account pools.
+        bare_pinned = {"alias": "副号", "state": "ok", "windows": [], "active": True, "pinned": True}
+        self.store.saved("agy.gemini", "agy", snap(row("主号", active=True), row("副号")),
+                         title="Antigravity · Gemini", now=NOW, group="gemini", recent=["主号"])
+        self.store.saved("agy.3p", "agy", snap(row("主号"), bare_pinned, mode="manual", actions=list(quota.ACTIONS)),
+                         title="Antigravity · Claude/GPT", now=NOW, group="3p",
+                         manual={"to": "副号", "at": NOW - 10, "move": True}, recent=["主号"])
+        by_name = {a["name"]: a for a in self.source()["accounts"]}
+        self.assertEqual([p["key"] for p in by_name["副号"]["pools"]], ["gemini", "3p"])
+        self.assertTrue(by_name["副号"]["pools"][1]["pinned"])
+        self.assertTrue(by_name["副号"]["pools"][1]["active"])
+
     def test_low_and_dry_say_when_a_source_is_at_its_bottom(self):
         spent = [row("主号", state="spent", five=0.0, back=NOW + 3600), row("副号", state="cooling", five=0.0, back=NOW + 600)]
         self.agy(spent)
@@ -345,8 +358,13 @@ class RefreshTest(Base):
         self.assertTrue(said.startswith("模型额度 用完了，最早 "), said)
 
     def test_the_command_is_the_agy_harnesses_own(self):
-        apps = {"agy": SimpleNamespace(harness=SimpleNamespace(context=SimpleNamespace(backend_cmd=["/x/agy", "--a"])))}
+        apps = {
+            "agy": SimpleNamespace(harness=SimpleNamespace(context=SimpleNamespace(backend_cmd=["/x/agy", "--a"]))),
+            "other": SimpleNamespace(harness=SimpleNamespace(context=SimpleNamespace(backend_cmd=["/x/other"]))),
+        }
         self.assertEqual(web_quota.agy_command(apps), ["/x/agy", "--a"])
+        self.assertEqual(web_quota.agy_command(apps, source="other"), ["/x/other"])
+        self.assertEqual(web_quota.agy_command(apps, source="missing"), [])
         self.assertEqual(web_quota.agy_command({}), [])
         self.assertEqual(web_quota.agy_command(None), [])
 
@@ -427,6 +445,12 @@ class PageTest(WebCase):
             {"kind": "quota_account", "op_id": "b6", "payload": {"source": "agy", "action": "use", "name": "副号", "groups": []}},
             {"kind": "quota_account", "op_id": "b7", "payload": {"source": "agy", "action": "use", "name": "副号", "move": "yes"}},
             {"kind": "quota_account", "op_id": "b8", "payload": {"source": "gateway", "action": "auto"}},
+            # Explicit null on forbidden or typed fields rejected symmetrically with TS quotaAccountShape.
+            {"kind": "quota_account", "op_id": "b9", "payload": {"source": "agy", "action": "auto", "name": None}},
+            {"kind": "quota_account", "op_id": "b10", "payload": {"source": "agy", "action": "pause", "name": "主号", "groups": None}},
+            {"kind": "quota_account", "op_id": "b11", "payload": {"source": "agy", "action": "pause", "name": "主号", "move": None}},
+            {"kind": "quota_account", "op_id": "b12", "payload": {"source": "agy", "action": "use", "name": "副号", "groups": None}},
+            {"kind": "quota_account", "op_id": "b13", "payload": {"source": "agy", "action": "use", "name": "副号", "move": None}},
         ):
             with self.subTest(op_id=bad_row["op_id"]):
                 self.assertEqual(self.sync.ops.run(bad_row)[0], "failed")
@@ -472,6 +496,31 @@ class PageTest(WebCase):
             self.assertEqual(self.web.acks[-1]["state"], "done")
             self.assertIn("刚查过", self.web.acks[-1]["message"])
             probe_mock.assert_called_once()
+
+        # Sensitive account names never leak through outbox.message on receipt or ValueError.
+        cfg.write_text('{"accounts":[{"name":"主号"},{"name":"bob@corp.example","home":"' + str(home_b) + '"}]}', encoding="utf-8")
+        self.web.op("quota_account", 18, "op-qa9", source="agy", action="use", name="号 2", groups=["gemini"])
+        self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "done")
+        self.assertNotIn("bob@corp.example", self.web.acks[-1]["message"])
+        self.assertIn("号 2", self.web.acks[-1]["message"])
+        self.web.op("quota_account", 19, "op-qa10", source="agy", action="pause", name="号 2")
+        self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "done")
+        self.assertNotIn("bob@corp.example", self.web.acks[-1]["message"])
+        self.web.op("quota_account", 20, "op-qa11", source="agy", action="use", name="号 2", groups=["gemini"])
+        self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "failed")
+        self.assertNotIn("bob@corp.example", self.web.acks[-1]["message"])
+        self.assertIn("号 2", self.web.acks[-1]["message"])
+        # Outer boundary scrubs any sensitive literal even if a pool backend raised one.
+        with mock.patch("covey.app.account_pools.act", side_effect=ValueError("secret /home/tiger/tok bob@corp.example")):
+            state_err, msg_err = self.sync.ops.run(
+                {"kind": "quota_account", "op_id": "op-qa12", "payload": {"source": "agy", "action": "auto"}}
+            )
+        self.assertEqual(state_err, "failed")
+        self.assertNotIn("/home/tiger/tok", msg_err)
+        self.assertNotIn("bob@corp.example", msg_err)
 
     def test_the_operation_is_the_owners_alone_and_takes_neither_topic_nor_project(self):
         self.runtime.owner_open_id = "ou_someone_else"

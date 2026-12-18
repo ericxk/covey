@@ -48,6 +48,7 @@ AGY_STALE = 3600  # A spare account's /usage read is taken at a switch: older th
 REFRESH_FILE = "refresh.json"
 WHY_CHARS = 60  # A failed read's words on the page.
 SWITCH_WHY_CHARS = 80
+RECEIPT_CHARS = 200
 GROUP_KEY = re.compile(r"^[a-z0-9][a-z0-9_-]{0,20}$")
 ACCOUNT_OP_KEYS = frozenset({"source", "action", "name", "groups", "move"})
 MAX_ACTION_GROUPS = 8
@@ -135,11 +136,16 @@ def agy_source(entries) -> dict | None:
     accounts = []
     labels = {g: agy_accounts.GROUP_LABELS.get(g) or str(groups[g].get("title") or "").partition(" · ")[2] or g for g in order}
     for index, name in enumerate(names):
-        # Every group the account has a reading in (its last /usage), ran a turn in this week, or mounts topics on;
-        # else what anyone ran.
+        # Every group the account has a reading in (its last /usage), ran a turn in this week, mounts topics on,
+        # or is currently pinned / active in; else what anyone ran.
         read = [g for g in order if (rows[g].get(name) or {}).get("windows")]
         mounted = [g for g in order if int((rows[g].get(name) or {}).get("topics") or 0) > 0]
-        mine = [g for g in order if g in read or name in recent[g] or g in mounted] or anyone or order[:1]
+        pinned_or_active = [
+            g for g in order
+            if (rows[g].get(name) or {}).get("pinned") is True or (rows[g].get(name) or {}).get("active") is True
+        ]
+        mine = ([g for g in order if g in read or name in recent[g] or g in mounted or g in pinned_or_active]
+                or anyone or order[:1])
         pools = []
         for g in mine:
             row = rows[g].get(name)
@@ -320,10 +326,10 @@ def clock(now) -> str:
     return datetime.datetime.fromtimestamp(now, quiet_hours.ZONE).strftime("%H:%M")
 
 
-def agy_command(apps) -> list:
+def agy_command(apps, source: str = "") -> list:
     """The command of the Bridge's Harness with a pool of accounts (``apps``: name -> app; app/account_pools.py:
-    Antigravity's); [] without one."""
-    name = next(iter(account_pools.pooled()), "")
+    matched by ``source`` when given, else the first pooled Harness); [] without one."""
+    name = str(source or "").strip() or next(iter(account_pools.pooled()), "")
     ctx = getattr(getattr(getattr((apps or {}).get(name), "harness", None), "context", None), "backend_cmd", None)
     return list(ctx) if ctx else []
 
@@ -344,19 +350,19 @@ def parse_account_payload(payload) -> tuple[str, str, str, list[str] | None, boo
     action = payload.get("action")
     if not isinstance(action, str) or action not in quota.ACTIONS:
         raise ValueError(f"quota_account 的 action 只能是 {'、'.join(quota.ACTIONS)} 之一")
-    raw_name = payload.get("name")
     if action == "auto":
-        if raw_name is not None and raw_name != "":
+        if "name" in payload and payload["name"] != "":
             raise ValueError("回到自动（auto）不需要传账号名")
         name = ""
     else:
+        raw_name = payload.get("name")
         if not isinstance(raw_name, str) or not raw_name.strip() or len(raw_name.strip()) > quota.ALIAS_CHARS:
             raise ValueError(f"账号名要是 1 到 {quota.ALIAS_CHARS} 字的文字")
         name = raw_name.strip()
-    raw_groups = payload.get("groups")
     groups: list[str] | None = None
     if action == "use":
-        if raw_groups is not None:
+        if "groups" in payload:
+            raw_groups = payload["groups"]
             if not isinstance(raw_groups, list) or not raw_groups or len(raw_groups) > MAX_ACTION_GROUPS:
                 raise ValueError(f"groups 要是 1 到 {MAX_ACTION_GROUPS} 个模型组的列表")
             groups = []
@@ -367,15 +373,18 @@ def parse_account_payload(payload) -> tuple[str, str, str, list[str] | None, boo
                     raise ValueError(f"模型组名不合法：{shown_item}")
                 if item not in groups:
                     groups.append(item)
-    elif raw_groups is not None:
+    elif "groups" in payload:
         raise ValueError(f"{action} 操作不需要传 groups")
-    raw_move = payload.get("move")
     if action == "use":
-        if raw_move is not None and not isinstance(raw_move, bool):
-            raise ValueError("move 要是布尔值")
-        move = True if raw_move is None else raw_move
+        if "move" in payload:
+            raw_move = payload["move"]
+            if not isinstance(raw_move, bool):
+                raise ValueError("move 要是布尔值")
+            move = raw_move
+        else:
+            move = True
     else:
-        if raw_move is not None:
+        if "move" in payload:
             raise ValueError(f"{action} 操作不需要传 move")
         move = False
     return source, action, name, groups, move
@@ -385,14 +394,17 @@ def account_action(state_dir, payload, *, command=None, environ=None, by: str = 
     """Execute a ``quota_account`` operation on its account pool and immediately rewrite snapshots."""
     source, action, name, groups, move = parse_account_payload(payload)
     env = dict(os.environ if environ is None else environ)
-    if action == "probe":
-        result = account_pools.probe_one(state_dir, source, list(command or ()), env, name, by=by)
-    else:
-        result = account_pools.act(state_dir, source, action, name, groups=groups, move=move, by=by, environ=env)
+    try:
+        if action == "probe":
+            result = account_pools.probe_one(state_dir, source, list(command or ()), env, name, by=by)
+        else:
+            result = account_pools.act(state_dir, source, action, name, groups=groups, move=move, by=by, environ=env)
+    except ValueError as exc:
+        raise ValueError(quota.scrub(str(exc), RECEIPT_CHARS) or "操作失败") from None
     target = account_pools.pool(source)
     if target is not None:
         target.snapshots(state_dir, env)
-    return str(result.get("message") or "已执行")
+    return quota.scrub(result.get("message") or "已执行", RECEIPT_CHARS) or "已执行"
 
 
 class Refresher:

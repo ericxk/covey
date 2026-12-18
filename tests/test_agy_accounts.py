@@ -1227,9 +1227,248 @@ class ManualControlTests(TurnSetup):
         gem_locked = store.read("agy.gemini")
         self.assertEqual((gem_locked["snapshot"]["mode"], gem_locked["only"]), ("locked", "主号"))
         self.assertIsNone(gem_locked["manual"])
-        # Account named as email can still be acted on by scrubbed alias ("号 2").
+        # Account named as email can still be acted on by scrubbed alias ("号 2"), and receipts/errors never leak raw name.
         self.config.write_text(json.dumps({
             "accounts": [{"name": "主号"}, {"name": "spare@example.com", "home": str(self.own)}],
         }, ensure_ascii=False))
-        agy_accounts.act(self.ctx.state_dir, "use", "号 2", groups=["gemini"], move=False, by="web", now=now + 20)
+        res_use = agy_accounts.act(self.ctx.state_dir, "use", "号 2", groups=["gemini"], move=False, by="web", now=now + 20)
         self.assertEqual(self.state_now()["manual"]["gemini"]["to"], "spare@example.com")
+        self.assertEqual(res_use["name"], "号 2")
+        self.assertNotIn("spare@example.com", res_use["message"])
+        self.assertIn("号 2", res_use["message"])
+
+    def test_smooth_switch_old_session_exhausted_and_followed_preserve_healthy_manual(self):
+        # 3-account smooth switch + concurrent followed failover keep healthy manual intact.
+        now = time.time()
+        third_home = self.root / "home-c"
+        (third_home / ".gemini" / "antigravity-cli").mkdir(parents=True)
+        (third_home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").write_text("fake-token")
+        self.config.write_text(json.dumps({
+            "accounts": [
+                {"name": "主号"},
+                {"name": "副号", "home": str(self.own)},
+                {"name": "三号", "home": str(third_home)},
+            ],
+        }, ensure_ascii=False))
+        records = agy_accounts.Records(self.ctx.state_dir)
+        # 3A: 三号 resets sooner than 副号, but user manually smooth-switched Gemini to 副号.
+        records.change(lambda s: s["usage"].update({
+            "副号": {"at": now, "groups": {"gemini": {"name": "Gemini", "models": "", "buckets": [{"window": "5h", "left": 0.8, "reset": now + 5000}]}}},
+            "三号": {"at": now, "groups": {"gemini": {"name": "Gemini", "models": "", "buckets": [{"window": "5h", "left": 0.8, "reset": now + 1000}]}}},
+        }))
+        agy_accounts.act(self.ctx.state_dir, "use", "副号", groups=["gemini"], move=False, by="web", now=now)
+        listed = agy_accounts.load()
+        with contextlib.ExitStack() as stack:
+            turn = agy_accounts.Turn(self.ctx, dict(os.environ), listed, stack, records, run_id="smooth01")
+            turn.current = listed[0]  # Old session stayed on 主号.
+            with mock.patch.object(agy_accounts, "read_usage", return_value={
+                "gemini": {"name": "Gemini", "models": "", "buckets": [{"window": "5h", "left": 0.0, "reset": now + 3600}]}
+            }):
+                turn._switch({"code": "quota_exhausted", "error": "exhausted your quota"})
+        after_3a = self.state_now()
+        self.assertEqual(after_3a["active"]["gemini"], "副号")
+        self.assertEqual(after_3a["manual"]["gemini"]["to"], "副号")
+        self.assertEqual(turn.relayed["to"], "副号")
+
+        # 3B: Handoff switch to 副号 while dying concurrent turn on spent 主号 hits followed -> manual stays intact.
+        with mock.patch("covey.backends.agy.accounts.time.time", return_value=now - 60):
+            records.bind("33333333-3333-4333-8333-333333333333", "三号")
+        agy_accounts.act(self.ctx.state_dir, "use", "副号", groups=["gemini"], move=True, by="web", now=now + 10)
+        before_refusal = agy_accounts.session_refusal(self.ctx.state_dir, "33333333-3333-4333-8333-333333333333",
+                                                      "gemini-4-neon", now=now + 11)
+        self.assertIn("手动把 Gemini 切到副号", before_refusal)
+        with contextlib.ExitStack() as stack:
+            turn_b = agy_accounts.Turn(self.ctx, dict(os.environ), listed, stack, records, run_id="follow01")
+            turn_b.current = listed[0]  # Already-spent 主号 finishing concurrently.
+            turn_b._switch({"code": "quota_exhausted", "error": "exhausted your quota"})
+        self.assertEqual(self.state_now()["manual"]["gemini"]["to"], "副号")
+        after_refusal = agy_accounts.session_refusal(self.ctx.state_dir, "33333333-3333-4333-8333-333333333333",
+                                                     "gemini-4-neon", now=now + 12)
+        self.assertEqual(after_refusal, before_refusal)
+
+    def test_turn_first_rechecks_only_and_manual_under_lock_without_overwriting_concurrent_act(self):
+        # Concurrent act("use") between Turn.first() read and note() commit is never clobbered.
+        now = time.time()
+        third_home = self.root / "home-c2"
+        (third_home / ".gemini" / "antigravity-cli").mkdir(parents=True)
+        (third_home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").write_text("fake-token")
+        self.config.write_text(json.dumps({
+            "switch": "order",
+            "accounts": [
+                {"name": "主号"},
+                {"name": "副号", "home": str(self.own)},
+                {"name": "三号", "home": str(third_home)},
+            ],
+        }, ensure_ascii=False))
+        records = agy_accounts.Records(self.ctx.state_dir)
+        records.change(lambda s: (s["active"].update({"gemini": "主号"}), s["spent"].update({"主号": {"gemini": now + 600}})))
+        listed = agy_accounts.load()
+        orig_change = records.change
+        injected = {"done": False}
+
+        def concurrent_change(fn):
+            if not injected["done"]:
+                injected["done"] = True
+                agy_accounts.act(self.ctx.state_dir, "use", "三号", groups=["gemini"], move=True, by="web", now=now + 1)
+            return orig_change(fn)
+
+        with contextlib.ExitStack() as stack:
+            turn = agy_accounts.Turn(self.ctx, dict(os.environ), listed, stack, records, run_id="race0001")
+            records.change = concurrent_change
+            turn.first()
+        final = self.state_now()
+        self.assertEqual(final["active"]["gemini"], "三号")
+        self.assertEqual(final["manual"]["gemini"]["to"], "三号")
+        self.assertEqual(turn.current.name, "三号")
+
+    def test_pause_mixed_group_guard_broken_account_and_no_false_switched(self):
+        # Per-group usability guard, allowing pause of already-broken account, and no fake switched on spare.
+        now = 1_800_000_000.0
+        records = agy_accounts.Records(self.ctx.state_dir)
+        # 6D: Pausing spare with empty initial active records no fake switched entry.
+        agy_accounts.act(self.ctx.state_dir, "pause", "副号", by="web", now=now)
+        self.assertNotIn("gemini", self.state_now().get("switched", {}))
+        self.assertEqual(self.state_now()["active"]["gemini"], "主号")
+        agy_accounts.act(self.ctx.state_dir, "resume", "副号", by="web", now=now + 1)
+
+        # 6A/6B: Complementary or partial spent blocks pausing 主号 and names the stranded group.
+        records.change(lambda s: s["spent"].update({"主号": {"3p": now + 3600}, "副号": {"gemini": now + 3600}}))
+        with self.assertRaisesRegex(ValueError, "Gemini.*最后一个可用账号"):
+            agy_accounts.act(self.ctx.state_dir, "pause", "主号", by="web", now=now + 2)
+
+        # 6C: Already broken account (login failed) can still be paused even when peer is spent.
+        listed = agy_accounts.load()
+        mark = agy_accounts.login_mark(listed[0], self.real)
+        records.change(lambda s: (
+            s["login"].update({"主号": {"at": now, "mark": mark}}),
+            s["spent"].update({"副号": {"gemini": now + 3600, "3p": now + 3600}}),
+        ))
+        res = agy_accounts.act(self.ctx.state_dir, "pause", "主号", by="web", now=now + 3)
+        self.assertIn("已停用", res["message"])
+        self.assertIn("主号", self.state_now()["paused"])
+
+    def test_lock_collision_dedup_new_group_relock_and_same_second_bind_precision(self):
+        # Colliding sanitized lock keys (a-b vs a_b) do not self-deadlock, and newly discovered groups relock cleanly.
+        now = 1_800_000_000.0
+        records = agy_accounts.Records(self.ctx.state_dir)
+        records.change(lambda s: s["usage"].update({
+            "主号": {"at": now, "groups": {"a-b": {"name": "AB1", "buckets": []}, "a_b": {"name": "AB2", "buckets": []}}}
+        }))
+        res = agy_accounts.act(self.ctx.state_dir, "use", "副号", groups=["a-b", "a_b"], by="web", now=now)
+        self.assertEqual(res["groups"], ["a-b", "a_b"])
+        self.assertEqual(self.state_now()["manual"]["a-b"]["to"], "副号")
+        self.assertEqual(self.state_now()["manual"]["a_b"]["to"], "副号")
+
+        # Concurrent new group appearing between initial read and mutate triggers relock and updates the new group too.
+        orig_read = agy_accounts.Records.read
+        calls = {"n": 0}
+
+        def read_with_new_group(rec_self):
+            data = orig_read(rec_self)
+            calls["n"] += 1
+            if calls["n"] >= 2:
+                usage_map = dict(data.get("usage") or {})
+                main_u = dict(usage_map.get("主号") or {"at": now, "groups": {}})
+                groups_u = dict(main_u.get("groups") or {})
+                groups_u["flash"] = {"name": "Flash", "buckets": []}
+                main_u["groups"] = groups_u
+                usage_map["主号"] = main_u
+                data = {**data, "usage": usage_map}
+            return data
+
+        with mock.patch.object(agy_accounts.Records, "read", read_with_new_group):
+            res_all = agy_accounts.act(self.ctx.state_dir, "use", "副号", by="web", now=now + 1)
+        self.assertIn("flash", res_all["groups"])
+        self.assertEqual(self.state_now()["manual"]["flash"]["to"], "副号")
+
+        # Same-second float timestamps migrate exact-timestamp pre-switch sessions and never falsely migrate post-switch binds.
+        with mock.patch("covey.backends.agy.accounts.time.time", return_value=1_800_000_100.0):
+            records.bind("77777777-7777-4777-8777-777777777777", "主号")
+        agy_accounts.act(self.ctx.state_dir, "use", "副号", groups=["gemini"], move=True, by="web", now=1_800_000_100.0)
+        self.assertIn("手动把 Gemini 切到副号", agy_accounts.session_refusal(
+            self.ctx.state_dir, "77777777-7777-4777-8777-777777777777", "gemini-4-neon", now=1_800_000_105.0
+        ))
+        agy_accounts.act(self.ctx.state_dir, "use", "副号", groups=["gemini"], move=True, by="web", now=1_800_000_120.2)
+        with mock.patch("covey.backends.agy.accounts.time.time", return_value=1_800_000_120.8):
+            records.bind("88888888-8888-4888-8888-888888888888", "主号")
+        self.assertEqual(agy_accounts.session_refusal(
+            self.ctx.state_dir, "88888888-8888-4888-8888-888888888888", "gemini-4-neon", now=1_800_000_125.0
+        ), "")
+
+    def test_use_rejects_spent_group_probe_uses_ts_and_order_resume_copy(self):
+        # use rejects spent target group while only allows locking; probe_one checks eligibility at ts; order resume copy.
+        now = 1_800_000_000.0
+        records = agy_accounts.Records(self.ctx.state_dir)
+        records.change(lambda s: s["spent"].update({"副号": {"gemini": now + 3600}}))
+        with self.assertRaisesRegex(ValueError, "Gemini.*额度已用完"):
+            agy_accounts.act(self.ctx.state_dir, "use", "副号", groups=["gemini"], by="web", now=now)
+        # Locking a spent account with only is still allowed so the user can wait for reset.
+        res_only = agy_accounts.act(self.ctx.state_dir, "only", "副号", by="web", now=now)
+        self.assertIn("已锁定只用", res_only["message"])
+        agy_accounts.act(self.ctx.state_dir, "auto", by="web", now=now + 1)
+
+        # probe_one failure checks ineligible_until at ts (not wall clock time.time()).
+        listed = agy_accounts.load()
+        mark = agy_accounts.login_mark(listed[1], self.real)
+        records.change(lambda s: s["login"].update({"副号": {"at": now, "mark": mark, "reason": "eligibility", "until": now + 600}}))
+        with mock.patch.object(agy_accounts, "read_usage", return_value=None):
+            probed = agy_accounts.probe_one(self.ctx.state_dir, ["agy"], dict(os.environ), "副号", by="web", now=now + 10)
+        self.assertFalse(probed["ok"])
+        self.assertIn("地区或账号资格暂不可用", probed["message"])
+
+        # resume copy adapts in order mode.
+        self.config.write_text(json.dumps({
+            "switch": "order",
+            "accounts": [{"name": "主号"}, {"name": "副号", "home": str(self.own)}],
+        }, ensure_ascii=False))
+        records.change(lambda s: (s["spent"].clear(), s["login"].clear()))
+        agy_accounts.act(self.ctx.state_dir, "pause", "副号", by="web", now=now + 20)
+        res_resume = agy_accounts.act(self.ctx.state_dir, "resume", "副号", by="web", now=now + 21)
+        self.assertIn("名单顺序模式", res_resume["message"])
+
+    def test_topic_counts_single_catalog_read_and_in_process_cache_invalidation(self):
+        # launch-models/agy.json read at most once even with custom usage groups, cached across snapshot calls, invalidated on bind.
+        now = 1_800_000_000.0
+        records = agy_accounts.Records(self.ctx.state_dir)
+        lm = self.ctx.state_dir / "launch-models"
+        lm.mkdir(parents=True)
+        (lm / "agy.json").write_text(json.dumps({"models": {"custom-flash": {"display_name": "Custom Flash"}}}), encoding="utf-8")
+        records.change(lambda s: s["usage"].update({
+            "主号": {"at": now, "groups": {"flash": {"name": "Flash", "models": "Custom Flash", "buckets": []}}}
+        }))
+        for i in range(4):
+            sid = f"99999999-9999-4999-8999-{i:012d}"
+            records.bind(sid, "主号")
+            folder = self.ctx.state_dir / "topics" / f"t_flash_{i}"
+            folder.mkdir(parents=True)
+            (folder / agy_accounts.SESSION_FILE).write_text(sid, encoding="utf-8")
+            (folder / "topic.json").write_text(json.dumps({"harness_id": "agy", "model": "custom-flash"}), encoding="utf-8")
+
+        reads = {"catalog": 0, "topics": 0}
+        orig_read_json = agy_accounts.read_json
+
+        def spy_read_json(path, *args, **kwargs):
+            text = str(path)
+            if text.endswith("launch-models/agy.json"):
+                reads["catalog"] += 1
+            elif text.endswith("topic.json"):
+                reads["topics"] += 1
+            return orig_read_json(path, *args, **kwargs)
+
+        with mock.patch.object(agy_accounts, "read_json", side_effect=spy_read_json):
+            first = agy_accounts.topic_counts(self.ctx.state_dir)
+            second = agy_accounts.topic_counts(self.ctx.state_dir)
+        self.assertEqual(first, {"flash": {"主号": 4}})
+        self.assertEqual(second, first)
+        self.assertEqual(reads["catalog"], 1)  # Read once, not 4 times.
+        self.assertEqual(reads["topics"], 4)   # Second call hit cache without rescanning topics.
+
+        # Binding a new session invalidates cache immediately.
+        sid_new = "aaaaaaaa-aaaa-4aaa-8aaa-000000000001"
+        records.bind(sid_new, "副号")
+        folder_new = self.ctx.state_dir / "topics" / "t_flash_new"
+        folder_new.mkdir(parents=True)
+        (folder_new / agy_accounts.SESSION_FILE).write_text(sid_new, encoding="utf-8")
+        (folder_new / "topic.json").write_text(json.dumps({"harness_id": "agy", "model": "custom-flash"}), encoding="utf-8")
+        third = agy_accounts.topic_counts(self.ctx.state_dir)
+        self.assertEqual(third, {"flash": {"主号": 4, "副号": 1}})

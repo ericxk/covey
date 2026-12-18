@@ -2916,7 +2916,8 @@ class Ops:
             raise ValueError("只有机器人的使用者能管理账号")
         if not quota_watch.wanted():
             raise ValueError("未配置可用的额度来源")
-        command = web_quota.agy_command(getattr(getattr(self.env, "topics", None), "apps", None))
+        source = str(payload.get("source") or "").strip()
+        command = web_quota.agy_command(getattr(getattr(self.env, "topics", None), "apps", None), source=source)
         receipt = web_quota.account_action(state, payload, command=command, by="web")
         self.runtime.log(f"web quota_account source={payload.get('source')} action={payload.get('action')}")
         return receipt
