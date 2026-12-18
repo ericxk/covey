@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   ChevronRight,
@@ -28,10 +28,13 @@ import {
   avgCell,
   cellOf,
   createInFlightLock,
+  groupLabelOf,
   groupNote,
   isOpen,
+  isProbeCooldownHit,
   maskEmail,
   nameOf,
+  pickDefaultSwitchGroup,
   poolBadgeOf,
   probeCooldownLeft,
   readWords,
@@ -47,8 +50,10 @@ import {
   usableTitle,
   type Cell,
   type InFlightLock,
+  type LocalProbeMark,
   type ModeBarModel,
   type QuotaCol,
+  type QuotaGroupOption,
   type QuotaTable,
 } from './quota';
 import {
@@ -83,7 +88,7 @@ const MLAB: Record<QuotaCol, string> = { '5h': '5 小时', '7d': '7 天', day: '
 interface AccountReceipt {
   tone: 'ok' | 'warn' | 'bad';
   message: string;
-  source?: QuotaSource;
+  sourceId?: string;
   undoPayload: QuotaAccountPayload | null;
 }
 
@@ -148,17 +153,38 @@ const CellView: React.FC<{
   );
 };
 
-/** 一个号在一列里的格子：一个池一格，两个池同一格上下两行（池名在上，状态点与手动/锁定标仅画在第一列防重复） */
-const Cells: React.FC<{ s: QuotaSource; a: QuotaAccount; kind: QuotaCol; now: number; markPool: boolean }> = ({
+/** 一个号在一列里的格子：一个池一格（多组轮换池下的单池号也带池名与短标），两个池同一格上下两行（状态点与手动/锁定标仅画在第一列防重复） */
+const Cells: React.FC<{
+  s: QuotaSource;
+  a: QuotaAccount;
+  kind: QuotaCol;
+  now: number;
+  markPool: boolean;
+  multiGroup: boolean;
+}> = ({
   s,
   a,
   kind,
   now,
   markPool,
+  multiGroup,
 }) => {
   const lab: string = LAB[kind];
   if (!a.pools.length) return <div className="mq-c none"><span className="lab">{lab}</span><span className="n">—</span></div>;
-  if (a.pools.length === 1) return <CellView c={cellOf(s, a.pools[0], kind, now, a)} lab={lab} />;
+  if (a.pools.length === 1) {
+    const p0: QuotaPool = a.pools[0];
+    const showPool: boolean = rotatesOf(s) && Boolean(p0.label || p0.key) && (multiGroup || Boolean(poolBadgeOf(s, a, p0).tag));
+    const badge = showPool && markPool ? poolBadgeOf(s, a, p0) : { dotMode: '' as const, tag: '' as const };
+    return (
+      <CellView
+        c={cellOf(s, a.pools[0], kind, now, a)}
+        lab={lab}
+        pool={showPool ? groupLabelOf(p0.key, p0.label) : undefined}
+        dotMode={badge.dotMode}
+        poolTag={badge.tag}
+      />
+    );
+  }
   return (
     <div className="mq-two">
       {a.pools.map((p: QuotaPool) => {
@@ -168,7 +194,7 @@ const Cells: React.FC<{ s: QuotaSource; a: QuotaAccount; kind: QuotaCol; now: nu
             key={p.key}
             c={cellOf(s, p, kind, now, a)}
             lab={lab}
-            pool={p.label}
+            pool={groupLabelOf(p.key, p.label)}
             dotMode={badge.dotMode}
             poolTag={badge.tag}
           />
@@ -309,7 +335,8 @@ const SingleAccountNote: React.FC = () => {
 
 interface RowActionsCtx {
   busyOp: BusyAccountOp | null;
-  localProbed: Readonly<Record<string, number>>;
+  anyBusy: boolean;
+  localProbed: Readonly<Record<string, LocalProbeMark>>;
   onOpenSwitch: (source: QuotaSource, account: QuotaAccount) => void;
   onRunAction: (source: QuotaSource, payload: QuotaAccountPayload) => void;
 }
@@ -324,8 +351,8 @@ const AccountRow: React.FC<{
   ctrl: QuotaSourceControls;
   actCtx: RowActionsCtx;
 }> = ({ s, a, cols, now, sub, hasActCol, ctrl, actCtx }) => {
-  const localTs: number = actCtx.localProbed[`${s.id}:${a.name}`] ?? 0;
-  const meta: QuotaAccountRowMeta = selectQuotaAccountMeta(s, a, now, localTs);
+  const localMark: LocalProbeMark | undefined = actCtx.localProbed[`${s.id}:${a.name}`];
+  const meta: QuotaAccountRowMeta = selectQuotaAccountMeta(s, a, now, localMark ?? 0);
   const { status, topics, updatedText, updatedStale } = meta;
   const rotates: boolean = rotatesOf(s);
   const probing: boolean = actCtx.busyOp?.sourceId === s.id && actCtx.busyOp.action === 'probe' && actCtx.busyOp.accountName === a.name;
@@ -395,7 +422,7 @@ const AccountRow: React.FC<{
         </div>
       ) : (
         cols.map((k: QuotaCol, idx: number) => (
-          <Cells key={k} s={s} a={a} kind={k} now={now} markPool={idx === 0} />
+          <Cells key={k} s={s} a={a} kind={k} now={now} markPool={idx === 0} multiGroup={ctrl.groups.length > 1} />
         ))
       )}
       {hasActCol ? (
@@ -408,6 +435,7 @@ const AccountRow: React.FC<{
               meta={meta}
               ctrl={ctrl}
               busyOp={actCtx.busyOp}
+              anyBusy={actCtx.anyBusy}
               onOpenSwitch={actCtx.onOpenSwitch}
               onRunAction={actCtx.onRunAction}
             />
@@ -453,8 +481,8 @@ const PhoneAccount: React.FC<{
   actCtx: RowActionsCtx;
 }> = ({ s, a, cols, now, ctrl, actCtx }) => {
   const [full, setFull] = useState<boolean>(false);
-  const localTs: number = actCtx.localProbed[`${s.id}:${a.name}`] ?? 0;
-  const meta: QuotaAccountRowMeta = selectQuotaAccountMeta(s, a, now, localTs);
+  const localMark: LocalProbeMark | undefined = actCtx.localProbed[`${s.id}:${a.name}`];
+  const meta: QuotaAccountRowMeta = selectQuotaAccountMeta(s, a, now, localMark ?? 0);
   const { status, topics, updatedText, updatedStale } = meta;
   const rotates: boolean = rotatesOf(s);
   const probing: boolean = actCtx.busyOp?.sourceId === s.id && actCtx.busyOp.action === 'probe' && actCtx.busyOp.accountName === a.name;
@@ -508,6 +536,7 @@ const PhoneAccount: React.FC<{
             meta={meta}
             ctrl={ctrl}
             busyOp={actCtx.busyOp}
+            anyBusy={actCtx.anyBusy}
             onOpenSwitch={actCtx.onOpenSwitch}
             onRunAction={actCtx.onRunAction}
           />
@@ -537,12 +566,20 @@ const PhoneAccount: React.FC<{
       ) : (
         (a.pools.length ? a.pools : [null]).map((p: QuotaPool | null) => {
           const badge = p ? poolBadgeOf(s, a, p) : { dotMode: '' as const, tag: '' as const };
+          const showPoolHead: boolean = Boolean(
+            p && (a.pools.length > 1 || (rotates && Boolean(p.label || p.key) && (ctrl.groups.length > 1 || Boolean(badge.tag)))),
+          );
           return (
             <div key={p?.key ?? '-'} className="mq-pp">
-              {p && a.pools.length > 1 ? (
+              {p && showPoolHead ? (
                 <span className="mq-ppn">
-                  {badge.dotMode ? <i className={`mq-pdot${badge.dotMode === 'locked' ? ' locked' : ''}`} aria-label="在用" /> : null}
-                  {p.label}
+                  {badge.dotMode ? (
+                    <i
+                      className={`mq-pdot${badge.dotMode === 'locked' ? ' locked' : ''}`}
+                      aria-label={badge.dotMode === 'locked' ? '锁定只用' : '在用'}
+                    />
+                  ) : null}
+                  {groupLabelOf(p.key, p.label)}
                   {badge.tag ? <span className={`mq-pool-tag${badge.dotMode === 'locked' ? ' locked' : ''}`}>{badge.tag}</span> : null}
                 </span>
               ) : null}
@@ -596,7 +633,7 @@ const PhoneSource: React.FC<{
       {alert ? <p className="mq-pwhy" role="status">{alert}</p> : null}
       {notice ? <p className="mq-pnote mq-pwarn" data-testid="quota-notice">{notice}</p> : null}
       {ctrl.modeBar ? (
-        <ModeBar desktop={false} source={s} bar={ctrl.modeBar} busy={actCtx.busyOp !== null} onBackAuto={onBackAuto} />
+        <ModeBar desktop={false} source={s} bar={ctrl.modeBar} busy={actCtx.anyBusy} onBackAuto={onBackAuto} />
       ) : null}
       {sums ? <div className="mq-pp mq-pavg">{cols.map((k: QuotaCol) => <Meter key={k} kind={k} c={avgCell(s, k, now)} />)}</div> : null}
       {open ? s.accounts.map((a: QuotaAccount, i: number) => (
@@ -667,7 +704,7 @@ const SourceBlock: React.FC<{
         {hasActCol ? <div className="mq-act-col" aria-hidden="true" /> : null}
       </div>
       {ctrl.modeBar ? (
-        <ModeBar desktop source={s} bar={ctrl.modeBar} busy={actCtx.busyOp !== null} onBackAuto={onBackAuto} />
+        <ModeBar desktop source={s} bar={ctrl.modeBar} busy={actCtx.anyBusy} onBackAuto={onBackAuto} />
       ) : null}
       {open
         ? s.accounts.map((a: QuotaAccount, i: number) => (
@@ -734,14 +771,14 @@ export const QuotaPanel: React.FC = () => {
   if (!lockRef.current) lockRef.current = createInFlightLock();
 
   const [busyOp, setBusyOp] = useState<BusyAccountOp | null>(null);
-  const [localProbed, setLocalProbed] = useState<Record<string, number>>({});
+  const [localProbed, setLocalProbed] = useState<Record<string, LocalProbeMark>>({});
   const [receipt, setReceipt] = useState<AccountReceipt | null>(null);
   const [switchTarget, setSwitchTarget] = useState<SwitchDialogTarget | null>(null);
   const [dialogErr, setDialogErr] = useState<string>('');
 
   const d: QuotaData | undefined = q.data?.data;
 
-  // 有单号探测冷却进行中时切 1 秒时钟以便倒计时与解锁及时生效，其余时段维持 30 秒
+  // 有单号探测冷却进行中时切 1 秒时钟；服务端推回新版 probed_at 或冷却过期时自动清理本地占位
   useEffect(() => {
     if (!d) {
       setFastTick(false);
@@ -751,7 +788,56 @@ export const QuotaPanel: React.FC = () => {
       s.accounts.some((a: QuotaAccount) => probeCooldownLeft(a, now, localProbed[`${s.id}:${a.name}`] ?? 0) > 0),
     );
     setFastTick(cooling);
+    if (Object.keys(localProbed).length > 0) {
+      setLocalProbed((prev: Record<string, LocalProbeMark>) => {
+        let changed = false;
+        const next: Record<string, LocalProbeMark> = {};
+        for (const [key, mark] of Object.entries(prev)) {
+          const [sid, ...rest] = key.split(':');
+          const aname: string = rest.join(':');
+          const acc: QuotaAccount | undefined = d.sources
+            .find((s: QuotaSource) => s.id === sid)
+            ?.accounts.find((a: QuotaAccount) => a.name === aname);
+          const serverAt: number = typeof acc?.probed_at === 'number' && Number.isFinite(acc.probed_at) ? acc.probed_at : 0;
+          const serverUpdated: boolean = serverAt > mark.prevServerProbedAt;
+          const expired: boolean = now - mark.at >= 120;
+          if (!acc || serverUpdated || expired) {
+            changed = true;
+          } else {
+            next[key] = mark;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
   }, [d, now, localProbed]);
+
+  const liveSwitchSource: QuotaSource | undefined = useMemo(
+    () => (switchTarget && d
+      ? d.sources.find((s: QuotaSource) => s.id === switchTarget.source.id) ?? switchTarget.source
+      : switchTarget?.source),
+    [d, switchTarget],
+  );
+  const liveSwitchAccount: QuotaAccount | undefined = useMemo(
+    () => (switchTarget && liveSwitchSource
+      ? liveSwitchSource.accounts.find((a: QuotaAccount) => a.name === switchTarget.account.name) ?? switchTarget.account
+      : switchTarget?.account),
+    [liveSwitchSource, switchTarget],
+  );
+  const liveSwitchCtrl: QuotaSourceControls | null = useMemo(
+    () => (liveSwitchSource ? selectQuotaSourceControls(ops, liveSwitchSource) : null),
+    [ops, liveSwitchSource],
+  );
+  const switchDialogTarget: SwitchDialogTarget | null = useMemo(
+    () => (switchTarget && liveSwitchSource && liveSwitchAccount
+      ? { source: liveSwitchSource, account: liveSwitchAccount, defaultGroup: switchTarget.defaultGroup }
+      : null),
+    [switchTarget, liveSwitchSource, liveSwitchAccount],
+  );
+  const switchDialogGroups: QuotaGroupOption[] = useMemo(
+    () => liveSwitchCtrl?.groups ?? [],
+    [liveSwitchCtrl],
+  );
 
   if (!d) {
     return (
@@ -761,17 +847,25 @@ export const QuotaPanel: React.FC = () => {
     );
   }
 
+  const refreshBusy: boolean = refresh.busy || d.refresh.busy;
+  const opBusy: boolean = busyOp !== null || accountOp.busy;
+  const anyBusy: boolean = opBusy || refreshBusy;
+
   const runAccountOp = (
     source: QuotaSource,
     payload: QuotaAccountPayload,
     opts: { fromDialog?: boolean; isUndo?: boolean } = {},
   ): void => {
     void lockRef.current?.run(async () => {
+      if (accountOp.busy || refreshBusy) return;
       const ctrl: QuotaSourceControls = selectQuotaSourceControls(ops, source);
       if (!ctrl.actions.includes(payload.action)) return;
       const undoPayload: QuotaAccountPayload | null = opts.isUndo
         ? null
         : undoPayloadFor(source, payload, ctrl.actions);
+      const prevServerProbedAt: number = payload.action === 'probe' && payload.name
+        ? (source.accounts.find((a: QuotaAccount) => a.name === payload.name)?.probed_at ?? 0)
+        : 0;
       setBusyOp({ sourceId: source.id, action: payload.action, accountName: payload.name });
       if (opts.fromDialog) setDialogErr('');
       refresh.reset();
@@ -782,18 +876,29 @@ export const QuotaPanel: React.FC = () => {
           payload: payload as unknown as Record<string, unknown>,
         });
         if (res.phase === 'done') {
+          if (res.settled) await res.settled.catch(() => false);
           if (payload.action === 'probe' && payload.name) {
-            setLocalProbed((prev: Record<string, number>) => ({
-              ...prev,
-              [`${source.id}:${payload.name}`]: Date.now() / 1000,
-            }));
+            const key = `${source.id}:${payload.name}`;
+            if (isProbeCooldownHit(res.message)) {
+              setLocalProbed((prev: Record<string, LocalProbeMark>) => {
+                if (!(key in prev)) return prev;
+                const next: Record<string, LocalProbeMark> = { ...prev };
+                delete next[key];
+                return next;
+              });
+            } else {
+              setLocalProbed((prev: Record<string, LocalProbeMark>) => ({
+                ...prev,
+                [key]: { at: Date.now() / 1000, prevServerProbedAt },
+              }));
+            }
           }
           if (opts.fromDialog) setSwitchTarget(null);
           const tone: 'ok' | 'warn' = payload.action === 'pause' || payload.action === 'only' ? 'warn' : 'ok';
           setReceipt({
             tone,
             message: opWords('done', res.message),
-            source,
+            sourceId: source.id,
             undoPayload,
           });
         } else if (res.phase === 'timeout') {
@@ -819,10 +924,7 @@ export const QuotaPanel: React.FC = () => {
 
   const handleOpenSwitch = (source: QuotaSource, account: QuotaAccount): void => {
     const ctrl: QuotaSourceControls = selectQuotaSourceControls(ops, source);
-    const defaultGroup: string =
-      ctrl.groups.find((g) => !account.pools.some((p: QuotaPool) => p.key === g.key && p.active))?.key
-      ?? ctrl.groups[0]?.key
-      ?? '';
+    const defaultGroup: string = pickDefaultSwitchGroup(source, account, ctrl.groups, now);
     setDialogErr('');
     setSwitchTarget({ source, account, defaultGroup });
   };
@@ -833,6 +935,7 @@ export const QuotaPanel: React.FC = () => {
 
   const actCtx: RowActionsCtx = {
     busyOp,
+    anyBusy,
     localProbed,
     onOpenSwitch: handleOpenSwitch,
     onRunAction: (src: QuotaSource, payload: QuotaAccountPayload) => runAccountOp(src, payload),
@@ -840,29 +943,30 @@ export const QuotaPanel: React.FC = () => {
 
   const said: string = refresh.line;
   const bad: boolean = refresh.phase === 'failed' || refresh.phase === 'unsent';
-  const busy: boolean = refresh.busy || d.refresh.busy;
+  const busy: boolean = anyBusy;
   const relogin: string = reloginLine(d);
   const read: string = readWords(d);
   const hasAnyControl: boolean = d.sources.some((s: QuotaSource) => selectQuotaSourceControls(ops, s).controllable);
-  const tables: QuotaTable[] = tablesOf(d.sources);
 
-  const liveSwitchSource: QuotaSource | undefined = switchTarget
-    ? d.sources.find((s: QuotaSource) => s.id === switchTarget.source.id) ?? switchTarget.source
-    : undefined;
-  const liveSwitchAccount: QuotaAccount | undefined = switchTarget && liveSwitchSource
-    ? liveSwitchSource.accounts.find((a: QuotaAccount) => a.name === switchTarget.account.name) ?? switchTarget.account
-    : undefined;
-  const liveSwitchCtrl: QuotaSourceControls | null = liveSwitchSource ? selectQuotaSourceControls(ops, liveSwitchSource) : null;
   const liveSwitchMeta: QuotaAccountRowMeta | null = liveSwitchSource && liveSwitchAccount
     ? selectQuotaAccountMeta(liveSwitchSource, liveSwitchAccount, now, localProbed[`${liveSwitchSource.id}:${liveSwitchAccount.name}`] ?? 0)
     : null;
+
+  const liveUndoSource: QuotaSource | undefined = receipt?.sourceId && receipt.undoPayload
+    ? d.sources.find((s: QuotaSource) => s.id === receipt.sourceId)
+    : undefined;
+  const canUndoReceipt: boolean = Boolean(
+    liveUndoSource
+    && receipt?.undoPayload
+    && selectQuotaSourceControls(ops, liveUndoSource).actions.includes(receipt.undoPayload.action),
+  );
 
   return (
     <>
       <div className="mq-top mq-bar">
         <span className="mq-desc">
           {hasAnyControl
-            ? '各账号当前窗口剩余额度；配了 2 个及以上 AGY 号时可直接手动切号'
+            ? '各账号当前窗口剩余额度；配了 2 个及以上 Antigravity 号时可直接手动切号'
             : '各账号当前窗口剩余额度，点来源展开明细'}
         </span>
         <span className="mq-legend" aria-hidden="true">
@@ -879,11 +983,12 @@ export const QuotaPanel: React.FC = () => {
             disabled={busy}
             title="立即重新拉取各来源额度（5 分钟内最多查询一次）"
             onClick={() => {
+              if (anyBusy) return;
               setReceipt(null);
               void refresh.run({ op_id: newOpId(), kind: 'quota_refresh', payload: {} });
             }}
           >
-            {busy ? '读取中…' : '刷新'}
+            {refreshBusy ? '读取中…' : '刷新'}
           </button>
         </span>
       </div>
@@ -895,14 +1000,14 @@ export const QuotaPanel: React.FC = () => {
           data-testid="quota-receipt"
         >
           <span className="mq-receipt-msg">{receipt.message}</span>
-          {receipt.undoPayload && receipt.source ? (
+          {canUndoReceipt && liveUndoSource && receipt.undoPayload ? (
             <button
               type="button"
               className="mq-receipt-undo"
-              disabled={busyOp !== null}
+              disabled={anyBusy}
               onClick={() => {
-                if (receipt.source && receipt.undoPayload) {
-                  runAccountOp(receipt.source, receipt.undoPayload, { isUndo: true });
+                if (liveUndoSource && receipt.undoPayload) {
+                  runAccountOp(liveUndoSource, receipt.undoPayload, { isUndo: true });
                 }
               }}
               data-testid="quota-receipt-undo"
@@ -928,7 +1033,7 @@ export const QuotaPanel: React.FC = () => {
 
       {desktop
         ? null
-        : tables.flatMap((t: QuotaTable) =>
+        : tablesOf(d.sources).flatMap((t: QuotaTable) =>
             t.sources.map((s: QuotaSource) => (
               <PhoneSource
                 key={s.id}
@@ -959,15 +1064,11 @@ export const QuotaPanel: React.FC = () => {
 
       <SwitchAccountDialog
         desktop={desktop}
-        target={
-          switchTarget && liveSwitchSource && liveSwitchAccount
-            ? { ...switchTarget, source: liveSwitchSource, account: liveSwitchAccount }
-            : null
-        }
-        groups={liveSwitchCtrl?.groups ?? []}
+        target={switchDialogTarget}
+        groups={switchDialogGroups}
         updatedText={liveSwitchMeta?.updatedText ?? ''}
         now={now}
-        submitting={busyOp?.action === 'use'}
+        submitting={busyOp?.action === 'use' || (accountOp.busy && switchDialogTarget !== null)}
         errorLine={dialogErr}
         onClose={() => {
           setDialogErr('');

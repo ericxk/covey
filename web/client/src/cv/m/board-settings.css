@@ -236,7 +236,11 @@
   .cv.m .mq-sheet-item.is-warn,.cv.m .mq-sheet-item.is-warn svg{color:var(--ui-warn-ink)}
   .cv.m .mq-sheet-item.is-danger,.cv.m .mq-sheet-item.is-danger svg{color:var(--ui-err-ink)}
   .cv.m .mq-switch-sheet .sw-sub-meta{margin:0 0 var(--sp-3)}
-  .cv.m .sw-gopt{min-height:52px;padding:var(--sp-2)}
+  /* 手机 390 选组改 2 列，第 3 项「两组都切」跨满整行，彻底避免 5h 100% · 周 100% 截断 */
+  .cv.m .sw-group-seg{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-2)}
+  .cv.m .sw-group-seg.is-one{grid-template-columns:1fr}
+  .cv.m .sw-gopt{min-height:52px;padding:var(--sp-2) var(--sp-3)}
+  .cv.m .sw-group-seg:not(.is-one) .sw-gopt:last-child:nth-child(odd){grid-column:1/-1;flex-direction:row;align-items:center;justify-content:space-between;min-height:var(--hit)}
   .cv.m .sw-sheet-foot{display:flex;flex-direction:column;gap:var(--hit-gap);margin-top:var(--sp-4)}
 
   /* ---------- 用量（UsagePage.tsx） ---------- */

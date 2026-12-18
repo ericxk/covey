@@ -683,12 +683,14 @@ test('方案 A 操作权限闸门：需同时认 quota_account、来源有 actio
   assert.equal(QS.selectQuotaSourceControls(['quota_refresh'], multi).controllable, false);
   assert.equal(QS.selectQuotaSourceControls(undefined, multi).controllable, false);
 
-  // 仅 1 个 AGY 号：隐藏菜单与模式条，标记 singleRotates 展示底部精简加号指引
+  // 仅 1 个 Antigravity 号：有 quota_account 权限时隐藏菜单与模式条、展示底部加号指引；缺 quota_account 时连指引也不画
   const single = agyPool({ accounts: [multi.accounts[0]], actions: ['probe'] });
   const cSingle = QS.selectQuotaSourceControls(ops, single);
   assert.equal(cSingle.controllable, false);
   assert.equal(cSingle.modeBar, null);
   assert.equal(cSingle.singleRotates, true);
+  assert.equal(QS.selectQuotaSourceControls(['quota_refresh'], single).singleRotates, false);
+  assert.equal(QS.selectQuotaSourceControls(undefined, single).singleRotates, false);
   assert.equal(Q.groupNote(single, true), '1 个号 · 仅单号运行');
 
   // 只读网关和 Codex：既没有菜单也没有模式条，也不是 singleRotates
@@ -854,4 +856,98 @@ test('方案 A 切号浮层数据：受影响老会话数汇总、各组剩余�
   assert.equal(meta.topics.text, '挂着 5 个话题');
   assert.equal(meta.probeCooldownSec, 110);
   assert.equal(meta.isPaused, false);
+});
+
+test('切号回归：浮层重渲染防重置、耗尽/冷却不可切、无损撤销、冷却不覆写与双端接线', () => {
+  const acts = ['use', 'pause', 'resume', 'only', 'auto', 'probe'];
+
+  // 区分低额度可切（<20%）与耗尽/冷却不可切（spent / cooling），并优先默认选未在用且可用组
+  const mixedAcc = acct('副号', [
+    pool([win('5h', 0, { resets_at: at(23, 0) }), win('7d', 0.4)], { key: 'gemini', label: 'Gemini', active: false, state: 'spent', available_at: at(23, 0) }),
+    pool([win('5h', 0.12, { resets_at: at(18, 0) }), win('7d', 0.6)], { key: '3p', label: 'Claude / GPT', active: false, state: 'ok' }),
+  ]);
+  const coolAcc = acct('冷组号', [
+    pool([win('5h', 0.8)], { key: 'gemini', label: 'Gemini', active: false, state: 'cooling', available_at: at(15, 30) }),
+    pool([win('5h', 0.7)], { key: '3p', label: 'Claude / GPT', active: true, state: 'ok' }),
+  ]);
+  const srcSpent = agyPool({ accounts: [agyPool().accounts[0], mixedAcc, coolAcc] });
+  const bSpent = Q.groupQuotaBrief(srcSpent, mixedAcc, 'gemini', NOW);
+  assert.equal(bSpent.blocked, true);
+  assert.equal(bSpent.blockReason, 'spent');
+  assert.equal(bSpent.low, false);
+  assert.equal(bSpent.recoverAt, '11月26日 23:00');
+  const bLow = Q.groupQuotaBrief(srcSpent, mixedAcc, '3p', NOW);
+  assert.equal(bLow.blocked, false);
+  assert.equal(bLow.low, true);
+  assert.equal(bLow.tight, true);
+  const bCool = Q.groupQuotaBrief(srcSpent, coolAcc, 'gemini', NOW);
+  assert.equal(bCool.blocked, true);
+  assert.equal(bCool.blockReason, 'cooling');
+  assert.equal(bCool.recoverAt, '11月26日 15:30');
+  const groups = Q.sourceGroupsOf(srcSpent);
+  // 副号 Gemini 已耗尽、3p 未在用且低额度可切 -> 默认选 3p 避开耗尽组
+  assert.equal(Q.pickDefaultSwitchGroup(srcSpent, mixedAcc, groups, NOW), '3p');
+  // 冷组号 Gemini 冷却不可切、3p 在用但可用 -> 宁选可用组 3p，也不落到冷却组 Gemini
+  assert.equal(Q.pickDefaultSwitchGroup(srcSpent, coolAcc, groups, NOW), '3p');
+
+  // 部分组手动指定或异号多组指定时，不能单条无损还原绝不回落全局 auto；同目标同档重复操作不生成假撤销
+  const partialManual = agyPool({
+    mode: 'manual',
+    manual: { gemini: { to: '主号', at: NOW - 120, move: true } },
+  });
+  // 原 gemini 在主号、3p 自动；仅切 3p 到副号 -> 无法单条还原 3p 回自动而不清掉 gemini -> 隐藏撤销
+  assert.equal(Q.undoPayloadFor(partialManual, { source: 'agy', action: 'use', name: '副号', groups: ['3p'], move: true }, acts), null);
+  // 两组都切到副号 -> 无法单条把 3p 还原回自动同时把 gemini 还原回主号 -> 隐藏撤销
+  assert.equal(Q.undoPayloadFor(partialManual, { source: 'agy', action: 'use', name: '副号', groups: ['gemini', '3p'], move: true }, acts), null);
+  // 仅把已手动的 gemini 换号到副号 -> 可用单条 use 无损还原 gemini 回主号
+  assert.deepEqual(
+    Q.undoPayloadFor(partialManual, { source: 'agy', action: 'use', name: '副号', groups: ['gemini'], move: false }, acts),
+    { source: 'agy', action: 'use', name: '主号', groups: ['gemini'], move: true },
+  );
+  // 对同一组重复切同一号同一档 -> 无变化，隐藏撤销
+  assert.equal(Q.undoPayloadFor(partialManual, { source: 'agy', action: 'use', name: '主号', groups: ['gemini'], move: true }, acts), null);
+  // 异号多组指定：切两组或锁定只用都无法单条还原 -> 隐藏撤销；仅改其中一组可单条无损还原该组
+  const splitManual = agyPool({
+    mode: 'manual',
+    manual: {
+      gemini: { to: '主号', at: NOW - 120, move: true },
+      '3p': { to: '副号', at: NOW - 60, move: false },
+    },
+  });
+  assert.equal(Q.undoPayloadFor(splitManual, { source: 'agy', action: 'use', name: '备用号', groups: ['gemini', '3p'], move: true }, acts), null);
+  assert.equal(Q.undoPayloadFor(splitManual, { source: 'agy', action: 'only', name: '备用号' }, acts), null);
+  assert.deepEqual(
+    Q.undoPayloadFor(splitManual, { source: 'agy', action: 'use', name: '备用号', groups: ['3p'], move: true }, acts),
+    { source: 'agy', action: 'use', name: '副号', groups: ['3p'], move: false },
+  );
+  // 已经锁定同一号或已暂停号重复触发 -> 隐藏撤销
+  assert.equal(Q.undoPayloadFor(agyPool({ mode: 'locked', only: '主号' }), { source: 'agy', action: 'only', name: '主号' }, acts), null);
+  assert.equal(Q.undoPayloadFor(agyPool(), { source: 'agy', action: 'pause', name: '备用号' }, acts), null);
+
+  // 探测命中已有冷却或收到服务端更新后 probed_at 时，本地乐观时间戳绝不覆盖服务端真实剩余秒数
+  assert.equal(Q.isProbeCooldownHit('「副号」刚查过额度，请 20 秒后再试'), true);
+  assert.equal(Q.isProbeCooldownHit('100 秒前刚查过，请 20 秒后再试'), true);
+  assert.equal(Q.isProbeCooldownHit('已更新「副号」的最新额度读数（2 分钟内不重复探测）'), false);
+  const coolingProbeAcc = acct('副号', [], { probed_at: NOW - 100 });
+  assert.equal(Q.probeCooldownLeft(coolingProbeAcc, NOW, NOW), 20, '服务端剩余 20 秒冷却时不被本地 Date.now() 拉回 120 秒');
+  assert.equal(Q.probeCooldownLeft(coolingProbeAcc, NOW, { at: NOW, prevServerProbedAt: NOW - 100 }), 20);
+  const updatedProbeAcc = acct('副号', [], { probed_at: NOW - 5 });
+  assert.equal(Q.probeCooldownLeft(updatedProbeAcc, NOW, { at: NOW, prevServerProbedAt: NOW - 500 }), 115, '服务端推回新版 probed_at 后让位于服务端真实值');
+  const staleProbeAcc = acct('副号', [], { probed_at: NOW - 500 });
+  assert.equal(Q.probeCooldownLeft(staleProbeAcc, NOW, { at: NOW - 10, prevServerProbedAt: NOW - 500 }), 110, '服务端尚未推回新版前临时用本地占位');
+
+  // 切号浮层稳定性与双端接线守卫
+  const panel = read('Quota.tsx');
+  const controls = read('QuotaControls.tsx');
+  assert.match(controls, /const targetKey: string = target \? `\$\{target\.source\.id\}:\$\{target\.account\.name\}` : '';/u);
+  assert.match(controls, /\}, \[targetKey\]\);/u, 'SwitchAccountDialog 仅按打开目标身份重置，不依赖每帧新建对象引用');
+  assert.match(controls, /data-testid="quota-switch-blocked"/u);
+  assert.match(controls, /disabled=\{submitting \|\| hasBlocked\}/u);
+  assert.equal(controls.includes('默认当前查看的模型组'), false, '移除残留方案 B 副文案');
+  assert.equal(panel.includes('AGY 号'), false, '页头统一用 Antigravity 替代 AGY 简称');
+  assert.match(controls, /maskEmail\(account\.login\)/u, '手机端菜单与切号抽屉头延续邮箱脱敏');
+  assert.match(panel, /accountOp\.busy/u, '接入跨卸载共享操作锁');
+  assert.match(panel, /res\.settled/u, '等 quota 重拉落定后再释放按钮');
+  assert.match(panel, /sourceId\?: string/u, '回执仅记 sourceId，撤销时查最新快照');
+  assert.match(panel, /aria-label=\{badge\.dotMode === 'locked' \? '锁定只用' : '在用'\}/u, '手机锁定池圆点读屏区分锁定只用');
 });

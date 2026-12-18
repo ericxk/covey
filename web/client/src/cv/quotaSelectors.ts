@@ -22,6 +22,7 @@ import {
   usableOf,
   type AccountStatusMeta,
   type AccountTopicsInfo,
+  type LocalProbeMark,
   type ModeBarModel,
   type QuotaCol,
   type QuotaGroupOption,
@@ -208,7 +209,7 @@ export function selectQuotaSourceControls(
     canOnly: has('only'),
     canAuto: has('auto'),
     canProbe: has('probe'),
-    singleRotates: isSingleRotatesSource(source),
+    singleRotates: canDo(ops, 'quota_account') && isSingleRotatesSource(source),
     modeBar: modeBarOf(source, ops),
     groups: sourceGroupsOf(source),
   };
@@ -229,7 +230,7 @@ export function selectQuotaAccountMeta(
   source: QuotaSource,
   account: QuotaAccount,
   now: number,
-  localProbedAt = 0,
+  localProbed: number | LocalProbeMark = 0,
 ): QuotaAccountRowMeta {
   const status: AccountStatusMeta = accountStatusOf(source, account, now);
   const updated = accountUpdatedOf(source, account, now);
@@ -238,7 +239,7 @@ export function selectQuotaAccountMeta(
     topics: accountTopicsOf(account),
     updatedText: updated.text,
     updatedStale: updated.stale,
-    probeCooldownSec: probeCooldownLeft(account, now, localProbedAt),
+    probeCooldownSec: probeCooldownLeft(account, now, localProbed),
     isLockedToMe: source.mode === 'locked' && source.only === account.name,
     isPaused: account.state === 'paused',
   };

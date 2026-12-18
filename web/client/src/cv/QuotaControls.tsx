@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Info,
@@ -15,7 +15,7 @@ import { Button, IconButton } from '@client/src/components/ui/button';
 import { Dialog, DialogContent, DialogFooter } from '@client/src/components/ui/dialog';
 import { DrawerTitle, Sheet, SheetContent } from '@client/src/components/ui/drawer';
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@client/src/components/ui/menu';
-import { affectedTopicsForSwitch, groupQuotaBrief, type QuotaGroupOption } from './quota';
+import { affectedTopicsForSwitch, groupQuotaBrief, maskEmail, type QuotaGroupOption } from './quota';
 import type { QuotaAccountRowMeta, QuotaSourceControls } from './quotaSelectors';
 
 export interface BusyAccountOp {
@@ -37,6 +37,7 @@ interface ActionMenuProps {
   meta: QuotaAccountRowMeta;
   ctrl: QuotaSourceControls;
   busyOp: BusyAccountOp | null;
+  anyBusy: boolean;
   onOpenSwitch: (source: QuotaSource, account: QuotaAccount) => void;
   onRunAction: (source: QuotaSource, payload: QuotaAccountPayload) => void;
 }
@@ -49,11 +50,12 @@ export const AccountActionMenu: React.FC<ActionMenuProps> = ({
   meta,
   ctrl,
   busyOp,
+  anyBusy,
   onOpenSwitch,
   onRunAction,
 }) => {
   const [sheetOpen, setSheetOpen] = useState<boolean>(false);
-  const anyBusy: boolean = busyOp !== null;
+  const lockedBusy: boolean = anyBusy || busyOp !== null;
   const probingThis: boolean = busyOp?.sourceId === source.id && busyOp.action === 'probe' && busyOp.accountName === account.name;
   const usable: boolean = meta.status.usableForSwitch;
   const probeCooling: boolean = meta.probeCooldownSec > 0;
@@ -113,7 +115,7 @@ export const AccountActionMenu: React.FC<ActionMenuProps> = ({
           </div>
           {ctrl.canUse ? (
             <MenuItem
-              disabled={!usable || anyBusy}
+              disabled={!usable || lockedBusy}
               className="text-brand-ink [&_svg]:text-brand-ink"
               hint={meta.status.unusableHint || undefined}
               onClick={triggerSwitch}
@@ -125,7 +127,7 @@ export const AccountActionMenu: React.FC<ActionMenuProps> = ({
           ) : null}
           {showPauseOrResume ? (
             <MenuItem
-              disabled={anyBusy}
+              disabled={lockedBusy}
               tone={meta.isPaused ? 'default' : 'danger'}
               hint={meta.isPaused ? undefined : '全组迁走'}
               onClick={triggerPauseOrResume}
@@ -137,7 +139,7 @@ export const AccountActionMenu: React.FC<ActionMenuProps> = ({
           ) : null}
           {showLockOrUnlock ? (
             <MenuItem
-              disabled={(!meta.isLockedToMe && !usable) || anyBusy}
+              disabled={(!meta.isLockedToMe && !usable) || lockedBusy}
               className={meta.isLockedToMe ? undefined : 'text-warn-ink [&_svg]:text-warn-ink'}
               hint={meta.isLockedToMe ? undefined : '停自动换'}
               onClick={triggerLockOrAuto}
@@ -151,7 +153,7 @@ export const AccountActionMenu: React.FC<ActionMenuProps> = ({
             <>
               <MenuSeparator />
               <MenuItem
-                disabled={probeCooling || probingThis || anyBusy}
+                disabled={probeCooling || probingThis || lockedBusy}
                 hint={probeHint}
                 onClick={triggerProbe}
                 data-testid={`quota-act-probe-${account.name}`}
@@ -182,14 +184,14 @@ export const AccountActionMenu: React.FC<ActionMenuProps> = ({
           <div className="mq-sheet-menu-body" role="menu" aria-label={`操作 ${account.name}`}>
             <div className="mq-menu-head">
               <div className="mq-menu-acct">{account.name}</div>
-              {account.login ? <div className="mq-menu-email">{account.login}</div> : null}
+              {account.login ? <div className="mq-menu-email">{maskEmail(account.login)}</div> : null}
             </div>
             {ctrl.canUse ? (
               <button
                 type="button"
                 role="menuitem"
                 className="mq-sheet-item is-primary"
-                disabled={!usable || anyBusy}
+                disabled={!usable || lockedBusy}
                 onClick={triggerSwitch}
                 data-testid={`quota-act-use-${account.name}`}
               >
@@ -203,7 +205,7 @@ export const AccountActionMenu: React.FC<ActionMenuProps> = ({
                 type="button"
                 role="menuitem"
                 className={`mq-sheet-item${meta.isPaused ? '' : ' is-danger'}`}
-                disabled={anyBusy}
+                disabled={lockedBusy}
                 onClick={triggerPauseOrResume}
                 data-testid={`quota-act-${meta.isPaused ? 'resume' : 'pause'}-${account.name}`}
               >
@@ -217,7 +219,7 @@ export const AccountActionMenu: React.FC<ActionMenuProps> = ({
                 type="button"
                 role="menuitem"
                 className={`mq-sheet-item${meta.isLockedToMe ? '' : ' is-warn'}`}
-                disabled={(!meta.isLockedToMe && !usable) || anyBusy}
+                disabled={(!meta.isLockedToMe && !usable) || lockedBusy}
                 onClick={triggerLockOrAuto}
                 data-testid={`quota-act-${meta.isLockedToMe ? 'unlock' : 'only'}-${account.name}`}
               >
@@ -233,7 +235,7 @@ export const AccountActionMenu: React.FC<ActionMenuProps> = ({
                   type="button"
                   role="menuitem"
                   className="mq-sheet-item"
-                  disabled={probeCooling || probingThis || anyBusy}
+                  disabled={probeCooling || probingThis || lockedBusy}
                   onClick={triggerProbe}
                   data-testid={`quota-act-probe-${account.name}`}
                 >
@@ -286,11 +288,16 @@ export const SwitchAccountDialog: React.FC<SwitchDialogProps> = ({
   const [selectedGroup, setSelectedGroup] = useState<string>('');
   const [tier, setTier] = useState<'handoff' | 'smooth'>('handoff');
 
+  // 仅在打开的目标账号身份变化时初始化一次选组与档位，杜绝 1 秒冷却心跳或提交重渲染重置用户选择
+  const targetKey: string = target ? `${target.source.id}:${target.account.name}` : '';
+  const initialGroupRef = useRef<string>('');
+  initialGroupRef.current = target?.defaultGroup || groups[0]?.key || ALL_GROUPS_KEY;
+
   useEffect(() => {
-    if (!target) return;
-    setSelectedGroup(target.defaultGroup || groups[0]?.key || ALL_GROUPS_KEY);
+    if (!targetKey) return;
+    setSelectedGroup(initialGroupRef.current);
     setTier('handoff');
-  }, [target, groups]);
+  }, [targetKey]);
 
   if (!target) return null;
 
@@ -307,25 +314,41 @@ export const SwitchAccountDialog: React.FC<SwitchDialogProps> = ({
   );
   const aff = affectedTopicsForSwitch(source, account.name, chosenKeys);
 
-  const warnings: string[] = [];
+  const blockedDetails: string[] = [];
+  const lowWarnings: string[] = [];
   for (const key of chosenKeys) {
     const b = briefs.get(key);
     const label: string = groups.find((g: QuotaGroupOption) => g.key === key)?.label ?? key;
-    if (b?.tight) warnings.push(`${label} 当前${b.text}`);
+    if (b?.blocked) {
+      const when: string = b.recoverAt ? `（${b.recoverAt} ${b.blockReason === 'cooling' ? '再查' : '恢复'}）` : '';
+      const why: string = b.blockReason === 'cooling' ? '冷却中' : '额度已用完';
+      blockedDetails.push(`${label}${when}${why}`);
+    } else if (b?.low) {
+      lowWarnings.push(`${label} 当前 ${b.text}`);
+    }
   }
+  const hasBlocked: boolean = blockedDetails.length > 0;
+  const hasOtherUsable: boolean = groups.some((g: QuotaGroupOption) => !briefs.get(g.key)?.blocked);
 
   const allLabel: string = groups.length === 2 ? '两组都切' : '全部都切';
-  const allSub: string = groups.length === 2 ? '同时指定两组' : `同时指定 ${groups.length} 组`;
-  const anyTight: boolean = [...briefs.values()].some((b) => b.tight);
+  const anyBlocked: boolean = [...briefs.values()].some((b) => b.blocked);
+  const anyLow: boolean = [...briefs.values()].some((b) => b.low);
+  const allSub: string = anyBlocked
+    ? '含不可切组'
+    : groups.length === 2
+      ? '同时指定两组'
+      : `同时指定 ${groups.length} 组`;
 
   const ctaLabel: string = submitting
     ? '切换中…'
-    : tier === 'handoff'
-      ? (aff.count > 0 ? `确认交接强切（${aff.count} 个话题）` : '确认交接强切')
-      : '确认平滑切换';
+    : hasBlocked
+      ? '所选组暂不可切'
+      : tier === 'handoff'
+        ? (aff.count > 0 ? `确认交接强切（${aff.count} 个话题）` : '确认交接强切')
+        : '确认平滑切换';
 
   const handleConfirm = (): void => {
-    if (submitting) return;
+    if (submitting || hasBlocked) return;
     const payload: QuotaAccountPayload = {
       source: source.id,
       action: 'use',
@@ -336,10 +359,11 @@ export const SwitchAccountDialog: React.FC<SwitchDialogProps> = ({
     onConfirm(source, payload);
   };
 
+  const displayLogin: string = account.login ? (desktop ? account.login : maskEmail(account.login)) : '';
   const subMeta = (
     <div className="sw-sub-meta">
-      {account.login ? <span>{account.login}</span> : null}
-      {account.login && updatedText ? <span aria-hidden="true">·</span> : null}
+      {displayLogin ? <span>{displayLogin}</span> : null}
+      {displayLogin && updatedText ? <span aria-hidden="true">·</span> : null}
       {updatedText ? <span>{updatedText}</span> : null}
     </div>
   );
@@ -350,7 +374,7 @@ export const SwitchAccountDialog: React.FC<SwitchDialogProps> = ({
         <div className="sw-sec">
           <div className="sw-sec-lbl">
             <span>切换哪个模型组</span>
-            <small>默认当前查看的模型组</small>
+            <small>优先选未在用的可用组</small>
           </div>
           <div
             className={`sw-group-seg${groups.length === 1 ? ' is-one' : ''}`}
@@ -367,7 +391,7 @@ export const SwitchAccountDialog: React.FC<SwitchDialogProps> = ({
                   role="radio"
                   aria-checked={on}
                   disabled={submitting}
-                  className={`sw-gopt${on ? ' on' : ''}`}
+                  className={`sw-gopt${on ? ' on' : ''}${b?.blocked ? ' is-blocked' : ''}`}
                   onClick={() => setSelectedGroup(g.key)}
                   data-testid={`quota-switch-group-${g.key}`}
                 >
@@ -382,18 +406,24 @@ export const SwitchAccountDialog: React.FC<SwitchDialogProps> = ({
                 role="radio"
                 aria-checked={selectedGroup === ALL_GROUPS_KEY}
                 disabled={submitting}
-                className={`sw-gopt${selectedGroup === ALL_GROUPS_KEY ? ' on' : ''}`}
+                className={`sw-gopt${selectedGroup === ALL_GROUPS_KEY ? ' on' : ''}${anyBlocked ? ' is-blocked' : ''}`}
                 onClick={() => setSelectedGroup(ALL_GROUPS_KEY)}
                 data-testid="quota-switch-group-all"
               >
                 <span className="sw-gopt-name">{allLabel}</span>
-                <span className={`sw-gopt-meta${anyTight ? ' is-tight' : ''}`}>{allSub}</span>
+                <span className={`sw-gopt-meta${anyBlocked || anyLow ? ' is-tight' : ''}`}>{allSub}</span>
               </button>
             ) : null}
           </div>
-          {warnings.length > 0 ? (
+          {hasBlocked ? (
+            <div className="sw-target-blocked" role="status" data-testid="quota-switch-blocked">
+              {hasOtherUsable
+                ? `暂不可切：「${account.name}」的 ${blockedDetails.join('、')}。请改选其他可用模型组，或改用「只用这个号（锁定）」等待恢复。`
+                : `暂不可切：「${account.name}」的 ${blockedDetails.join('、')}。当前没有可直接切换的组，可等恢复或改用「只用这个号（锁定）」。`}
+            </div>
+          ) : lowWarnings.length > 0 ? (
             <div className="sw-target-warn" role="status" data-testid="quota-switch-warn">
-              注意：「{account.name}」的 {warnings.join('；')}，切过去后若很快用完会自动接力到其他可用号。
+              注意：「{account.name}」的 {lowWarnings.join('；')}，切过去后若很快用完会自动接力到其他可用号。
             </div>
           ) : null}
         </div>
@@ -501,7 +531,7 @@ export const SwitchAccountDialog: React.FC<SwitchDialogProps> = ({
             </Button>
             <Button
               variant="brand"
-              disabled={submitting}
+              disabled={submitting || hasBlocked}
               onClick={handleConfirm}
               data-testid="quota-switch-confirm"
             >
@@ -525,7 +555,7 @@ export const SwitchAccountDialog: React.FC<SwitchDialogProps> = ({
         <div className="sw-sheet-foot">
           <Button
             variant="brand"
-            disabled={submitting}
+            disabled={submitting || hasBlocked}
             onClick={handleConfirm}
             className="h-(--hit) w-full text-[14px]"
             data-testid="quota-switch-confirm"

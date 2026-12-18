@@ -736,12 +736,35 @@ export function accountUpdatedOf(source: QuotaSource, a: QuotaAccount, now: numb
   return { text: `${ago}更新`, stale };
 }
 
-/** 单号按需探测剩余冷却秒数（0 表示当前可探测；容忍跨机 5 秒内微小钟差） */
-export function probeCooldownLeft(a: QuotaAccount, now: number, localProbedAt = 0): number {
-  const last: number = Math.max(
-    typeof a.probed_at === 'number' && Number.isFinite(a.probed_at) ? a.probed_at : 0,
-    localProbedAt > 0 ? localProbedAt : 0,
-  );
+/** 单号探测本地乐观时间戳（记录发起前服务端已有的 probed_at，避免覆盖已有冷却或新版真实读数） */
+export interface LocalProbeMark {
+  at: number;
+  prevServerProbedAt: number;
+}
+
+/** 识别后端 probe_one 回执是否命中已有 2 分钟冷却（命中时服务端不更新 probed_at，前端绝不重锁满 120 秒） */
+export function isProbeCooldownHit(message: string): boolean {
+  return /(?:刚查过|冷却中|请\s*\d+\s*秒后再试)/u.test(message);
+}
+
+/** 单号按需探测剩余冷却秒数（0 表示当前可探测；不覆盖服务端仍在进行的已有冷却或更新后的真实 probed_at） */
+export function probeCooldownLeft(
+  a: QuotaAccount,
+  now: number,
+  localProbed: number | LocalProbeMark = 0,
+): number {
+  const serverAt: number = typeof a.probed_at === 'number' && Number.isFinite(a.probed_at) && a.probed_at > 0
+    ? a.probed_at
+    : 0;
+  const serverActive: boolean = serverAt > 0 && now - serverAt >= -30 && now - serverAt < PROBE_COOLDOWN_SEC;
+  let localAt = 0;
+  if (typeof localProbed === 'number') {
+    localAt = !serverActive && localProbed > 0 ? localProbed : 0;
+  } else if (localProbed && localProbed.at > 0) {
+    const serverUpdated: boolean = serverAt > localProbed.prevServerProbedAt;
+    localAt = !serverUpdated && !serverActive ? localProbed.at : 0;
+  }
+  const last: number = Math.max(serverAt, localAt);
   if (!(last > 0)) return 0;
   const elapsed: number = now - last;
   if (elapsed < 0) return elapsed >= -30 ? PROBE_COOLDOWN_SEC : 0;
@@ -751,27 +774,75 @@ export function probeCooldownLeft(a: QuotaAccount, now: number, localProbedAt = 
 
 export interface GroupQuotaBrief {
   text: string;
+  /** 是否属于偏低、冷却或用完等需醒目标红的组 */
   tight: boolean;
+  /** 仍可切但低于 20% 的低额度预警（区别于不可切的 spent / cooling） */
+  low: boolean;
   spent: boolean;
+  /** 目标组已用完或冷却中：后端 use 会直接拒收，前端应明示原因并禁用确认按钮 */
+  blocked: boolean;
+  blockReason: '' | 'spent' | 'cooling';
+  /** 不可切组的预计恢复或再查时刻（上海时间），未知为空串 */
+  recoverAt: string;
 }
 
-/** 设为在用浮层内：目标号在指定模型组的实时剩余摘要与预警态 */
+/** 设为在用浮层内：目标号在指定模型组的实时剩余摘要、低额度预警与不可切判定 */
 export function groupQuotaBrief(source: QuotaSource, a: QuotaAccount, groupKey: string, now: number): GroupQuotaBrief {
   const p: QuotaPool | undefined = a.pools.find((x: QuotaPool) => x.key === groupKey);
-  if (!p) return { text: '还没有读数', tight: false, spent: false };
-  if (p.state === 'cooling') return { text: '冷却中', tight: true, spent: false };
-  if (p.state === 'spent') return { text: '已用完', tight: true, spent: true };
+  if (!p) {
+    return { text: '还没有读数', tight: false, low: false, spent: false, blocked: false, blockReason: '', recoverAt: '' };
+  }
+  const poolRecover = (): string => {
+    if (p.available_at && p.available_at > now) return whenWords(p.available_at);
+    const outWin: QuotaWindow | undefined = p.windows.find((w: QuotaWindow) => w.left !== null && w.left <= 0 && Boolean(w.resets_at));
+    if (outWin?.resets_at && outWin.resets_at > now) return whenWords(outWin.resets_at);
+    return p.available_at ? whenWords(p.available_at) : '';
+  };
+  if (p.state === 'cooling') {
+    return { text: '冷却中', tight: true, low: false, spent: false, blocked: true, blockReason: 'cooling', recoverAt: poolRecover() };
+  }
+  if (p.state === 'spent') {
+    return { text: '已用完', tight: true, low: false, spent: true, blocked: true, blockReason: 'spent', recoverAt: poolRecover() };
+  }
   const c5: Cell = cellOf(source, p, '5h', now, a);
   const c7: Cell = cellOf(source, p, '7d', now, a);
-  if (c5.kind === 'none' && c7.kind === 'none') return { text: '读数待更新', tight: false, spent: false };
+  if (c5.kind === 'none' && c7.kind === 'none') {
+    return { text: '读数待更新', tight: false, low: false, spent: false, blocked: false, blockReason: '', recoverAt: '' };
+  }
   if (c5.kind === 'out' || c7.kind === 'out') {
     const isCool: boolean = Boolean(c5.cool || c7.cool);
-    return { text: isCool ? '冷却中' : '已用完', tight: true, spent: !isCool };
+    return {
+      text: isCool ? '冷却中' : '已用完',
+      tight: true,
+      low: false,
+      spent: !isCool,
+      blocked: true,
+      blockReason: isCool ? 'cooling' : 'spent',
+      recoverAt: poolRecover(),
+    };
   }
   const p5: string = c5.kind === 'bar' && c5.pct !== null ? `${c5.pct}%` : '—';
   const p7: string = c7.kind === 'bar' && c7.pct !== null ? `${c7.pct}%` : '—';
-  const tight: boolean = c5.tight || c7.tight || (c5.pct !== null && c5.pct < TIGHT * 100) || (c7.pct !== null && c7.pct < TIGHT * 100);
-  return { text: `5h ${p5} · 周 ${p7}`, tight, spent: false };
+  const low: boolean = c5.tight || c7.tight || (c5.pct !== null && c5.pct < TIGHT * 100) || (c7.pct !== null && c7.pct < TIGHT * 100);
+  return { text: `5h ${p5} · 周 ${p7}`, tight: low, low, spent: false, blocked: false, blockReason: '', recoverAt: '' };
+}
+
+/** 打开「设为在用」浮层时的默认模型组：优先未在用且可切的组，其次任意可切组，避免默认落到已用完或冷却组 */
+export function pickDefaultSwitchGroup(
+  source: QuotaSource,
+  account: QuotaAccount,
+  groups: readonly QuotaGroupOption[],
+  now: number,
+): string {
+  if (!groups.length) return '';
+  const isActive = (key: string): boolean => account.pools.some((p: QuotaPool) => p.key === key && p.active);
+  const isUsable = (key: string): boolean => !groupQuotaBrief(source, account, key, now).blocked;
+  return (
+    groups.find((g: QuotaGroupOption) => !isActive(g.key) && isUsable(g.key))?.key
+    ?? groups.find((g: QuotaGroupOption) => isUsable(g.key))?.key
+    ?? groups.find((g: QuotaGroupOption) => !isActive(g.key))?.key
+    ?? groups[0].key
+  );
 }
 
 export interface AffectedSwitchTopics {
@@ -932,6 +1003,7 @@ export function modeBarOf(source: QuotaSource, ops: readonly string[] | null | u
 }
 
 /** 构造操作成功后的行内「撤销」反调载荷（基于操作前快照；无法精确反调或只读探测返回 null） */
+/** 按操作前来源快照推导反调撤销载荷；仅当单条请求可无损恢复全部组状态且目标确有变化时返回，否则返回 null */
 export function undoPayloadFor(
   before: QuotaSource,
   req: QuotaAccountPayload,
@@ -940,73 +1012,60 @@ export function undoPayloadFor(
   const can = (act: QuotaAction): boolean => allowedActions.includes(act);
   if (req.action === 'probe') return null;
   if (req.action === 'pause' && req.name && can('resume')) {
+    const acc: QuotaAccount | undefined = before.accounts.find((a: QuotaAccount) => a.name === req.name);
+    if (acc?.state === 'paused') return null;
     return { source: before.id, action: 'resume', name: req.name };
   }
   if (req.action === 'resume' && req.name && can('pause')) {
+    const acc: QuotaAccount | undefined = before.accounts.find((a: QuotaAccount) => a.name === req.name);
+    if (acc && acc.state !== 'paused') return null;
     return { source: before.id, action: 'pause', name: req.name };
   }
+  const prevManuals: [string, QuotaManual][] = Object.entries(before.manual ?? {}).filter(([, m]) => Boolean(m?.to));
+  const singleManualUndo = (entries: [string, QuotaManual][], groups?: string[]): QuotaAccountPayload | null => {
+    if (!entries.length || !can('use')) return null;
+    const targets = new Set(entries.map(([, m]) => m.to));
+    const moves = new Set(entries.map(([, m]) => Boolean(m.move)));
+    if (targets.size !== 1 || moves.size !== 1) return null;
+    return {
+      source: before.id,
+      action: 'use',
+      name: entries[0][1].to,
+      groups: groups ? [...groups] : entries.map(([g]) => g),
+      move: Boolean(entries[0][1].move),
+    };
+  };
   if (req.action === 'only') {
-    if (before.mode === 'locked' && before.only && before.only !== req.name && can('only')) {
-      return { source: before.id, action: 'only', name: before.only };
+    if (before.mode === 'locked' && before.only) {
+      if (before.only === req.name) return null;
+      return can('only') ? { source: before.id, action: 'only', name: before.only } : null;
     }
-    const prevManuals = Object.entries(before.manual ?? {}).filter(([, m]) => Boolean(m?.to));
-    if (prevManuals.length > 0 && can('use')) {
-      const targets = new Set(prevManuals.map(([, m]) => m.to));
-      const moves = new Set(prevManuals.map(([, m]) => m.move));
-      if (targets.size === 1 && moves.size === 1) {
-        return {
-          source: before.id,
-          action: 'use',
-          name: prevManuals[0][1].to,
-          groups: prevManuals.map(([g]) => g),
-          move: prevManuals[0][1].move,
-        };
-      }
-    }
+    if (prevManuals.length > 0) return singleManualUndo(prevManuals);
     return can('auto') ? { source: before.id, action: 'auto' } : null;
   }
   if (req.action === 'use') {
-    if (before.mode === 'locked' && before.only && can('only')) {
-      return { source: before.id, action: 'only', name: before.only };
+    if (before.mode === 'locked' && before.only) {
+      return can('only') ? { source: before.id, action: 'only', name: before.only } : null;
     }
     const allGroupKeys: string[] = sourceGroupsOf(before).map((g: QuotaGroupOption) => g.key);
-    const reqGroups: string[] = req.groups?.length ? req.groups : allGroupKeys;
-    const prevOnReq: QuotaManual[] = reqGroups
-      .map((g: string) => before.manual?.[g])
-      .filter((m: QuotaManual | undefined): m is QuotaManual => Boolean(m?.to));
-    if (prevOnReq.length === reqGroups.length && prevOnReq.length > 0 && can('use')) {
-      const targets = new Set(prevOnReq.map((m: QuotaManual) => m.to));
-      const moves = new Set(prevOnReq.map((m: QuotaManual) => m.move));
-      if (targets.size === 1 && moves.size === 1) {
-        return {
-          source: before.id,
-          action: 'use',
-          name: prevOnReq[0].to,
-          groups: [...reqGroups],
-          move: prevOnReq[0].move,
-        };
-      }
+    const reqGroups: string[] = [...new Set((req.groups?.length ? req.groups : allGroupKeys).filter(Boolean))];
+    if (!reqGroups.length) return null;
+    if (prevManuals.length === 0) {
+      return can('auto') ? { source: before.id, action: 'auto' } : null;
     }
-    return can('auto') ? { source: before.id, action: 'auto' } : null;
+    const reqMove: boolean = Boolean(req.move);
+    const prevOnReq: [string, QuotaManual][] = reqGroups
+      .map((g: string): [string, QuotaManual] | null => (before.manual?.[g]?.to ? [g, before.manual[g]] : null))
+      .filter((x): x is [string, QuotaManual] => x !== null);
+    if (prevOnReq.length !== reqGroups.length) return null;
+    if (prevOnReq.every(([, m]) => m.to === req.name && Boolean(m.move) === reqMove)) return null;
+    return singleManualUndo(prevOnReq, reqGroups);
   }
   if (req.action === 'auto') {
-    if (before.mode === 'locked' && before.only && can('only')) {
-      return { source: before.id, action: 'only', name: before.only };
+    if (before.mode === 'locked' && before.only) {
+      return can('only') ? { source: before.id, action: 'only', name: before.only } : null;
     }
-    const prevManuals = Object.entries(before.manual ?? {}).filter(([, m]) => Boolean(m?.to));
-    if (prevManuals.length > 0 && can('use')) {
-      const targets = new Set(prevManuals.map(([, m]) => m.to));
-      const moves = new Set(prevManuals.map(([, m]) => m.move));
-      if (targets.size === 1 && moves.size === 1) {
-        return {
-          source: before.id,
-          action: 'use',
-          name: prevManuals[0][1].to,
-          groups: prevManuals.map(([g]) => g),
-          move: prevManuals[0][1].move,
-        };
-      }
-    }
+    if (prevManuals.length > 0) return singleManualUndo(prevManuals);
     return null;
   }
   return null;
