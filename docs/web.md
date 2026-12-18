@@ -147,7 +147,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 能放大、续写列表、边写边渲染 Markdown（右下角 `</>` 看源码）。
   - 加号或粘贴、拖进来可以带图片和文件（每个不超过 20 MB，一句最多 9 个），和在飞书里发附件一样交给模型。
 - **换配置**：话题页输入框下面那行配置栏点开就是飞书的「换配置」（新 Covey 面板只有模型这几项：Harness、供应商、模型、思考预算，模型有的再加工作模式，不含工作区与仓库选择；旧版 Covey 兼容保留工作区选项）。话题用到哪个仓库由 Covey 在后台记下（改代码时自动建本话题的 worktree），配置栏上只读写“仓库 a、b”；换配置换不了机器。开新话题的面板没有「执行设备」（已下线）：话题都从主目录开，要用设备在话题里用 `covey device`。从停住那一轮的「换个模型」打开时标题是“换个模型”。话题在做时不能换，先停止；要新建独立 worktree 的去飞书换配置卡上做。换完飞书话题里也有一条“已换配置”。
-- **答题**：和飞书问题卡一样，作答都在问题卡内完成：点选项、直接填写自由题或点“都不合适，自己写”在卡内原生输入框作答；后端数据约定 v100 及以上时，单题与多题均可在卡内附带图片或文件（支持粘贴截图与拖入卡片，单题纯附件即可提交）；多题某道题可选“不回答此题”或点“跳过题目，只发补充说明”统一跳过；“不处理”先放下，话题下一轮前可撤销，“停止话题”收在动作栏右侧「⋯」并二次确认。问题卡展开时底部输入框退让成轻条，点“先聊别的”（或从对话划词追问、引用、@ 邀请）自动展开底栏按独立消息发出；提交后若等待超过 3 秒，状态行会逐秒显示已等时长。管家自己的问题只能在飞书里答。由夜间托管或忙碌托管自动推进结算的问题卡，下方标明当前推进状态，并按 `auto_control.can_stop` / `can_override` 提供「停下来」「改选」反悔按钮（与设置「托管与等待」近期自动推进账本共用同一 `answer` 操作通道）。
+- **答题**：和飞书问题卡一样，作答都在问题卡内完成：点选项、直接填写自由题或点“都不合适，自己写”在卡内原生输入框作答；后端数据约定 v100 及以上时，单题与多题均可在卡内附带图片或文件（支持粘贴截图与拖入卡片，单题纯附件即可提交）；多题某道题可选“不回答此题”或点“跳过题目，只发补充说明”统一跳过；“不处理”先放下，话题下一轮前可撤销，“停止话题”收在动作栏右侧「⋯」并二次确认。问题卡展开时底部输入框退让成轻条，点“先聊别的”（或从对话划词追问、引用、@ 邀请）自动展开底栏按独立消息发出；提交后若等待超过 3 秒，状态行会逐秒显示已等时长。管家（含它的并行支线）和负责人自己问的题在网页上一样能答，但没有“不处理”（[U4](ui.md)）。由夜间托管或忙碌托管自动推进结算的问题卡，下方标明当前推进状态，并按 `auto_control.can_stop` / `can_override` 提供「停下来」「改选」反悔按钮（与设置「托管与等待」近期自动推进账本共用同一 `answer` 操作通道）。
 - **停、重开、记为看过、不管了**：和飞书卡片上的同名按钮做同一件事。
 - **停住了的一轮**：原因和下一步和任务卡同一句话，按钮也和任务卡一样：检查并继续（结果没发出去时是“重新发送”，只重发保存的结果，不重跑模型；限流是“现在重试”）、看原因、拆小再试做的和飞书里点同名按钮一样；自动重试已经排好时写几点重试，只给“现在重试”和“停止自动重试”（若是待确认策略重试 `policy_retry`，则给“不用重试”按钮），不会和排好的那次一起跑；换个模型用网页自己的换配置（负责人的也是，v36；管家的配置在设置的「模型」里换）。
 - **开新话题**：选项和启动卡一样（Harness、供应商、模型、思考预算、工作模式），不选仓库，直接开工，话题从主目录启动、用到的仓库由 Covey 记下；旧版网页带来的工作区、运行方式照旧认，要独立 worktree 的话题会在飞书里出一张填好的启动卡，点开始。
@@ -570,11 +570,11 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | 操作 | 做什么 |
 | --- | --- |
 | `say` | 作为你的话进这个话题，见下 |
-| `answer` | 交给问题自己的提交路径（`answer_fields`）：没有选项的题收 `answers` 里写的文字，不是选项原文的文字也当作写的回答（同卡上的回答框），`{"skip": true}` 是这道题“不回答此题”（v20）。带了 `note`（补充说明）时没写进 `answers` 的题算不回答，`answers` 可以为空或不带：同卡上的“提交回答”（v29）；没带 `note` 时每题都要答。`skip` 为 true 是只交补充说明（每题不回答，写了的答案也不算），`note` 必填；v29 前的网页发的 `ask`（“先问一句”）按它处理。`aside` 为 true 是“不处理”，`restore` 为 true 是它的“撤销”，走卡片同一处。v100 起可带 `files`、`reuse_images`（同 `say` 的），见[数据约定 v100](#数据约定-v100问题卡的回答带附件)。管家自己的问题只能在飞书里答。问题已经不在等你时：和已存的回答一样是 `done`（多点了一次，没有再发）；否则 `failed`，消息说清是谁、怎么处理掉的（你在网页或飞书答过、负责人替你答了、后来的问题把它收起、每日维护关掉、话题停了或换了配置）和现在怎么办（`app/web/web_pairing.py` 的 `settled_words`） |
+| `answer` | 交给问题自己的提交路径（`answer_fields`）：没有选项的题收 `answers` 里写的文字，不是选项原文的文字也当作写的回答（同卡上的回答框），`{"skip": true}` 是这道题“不回答此题”（v20）。带了 `note`（补充说明）时没写进 `answers` 的题算不回答，`answers` 可以为空或不带：同卡上的“提交回答”（v29）；没带 `note` 时每题都要答。`skip` 为 true 是只交补充说明（每题不回答，写了的答案也不算），`note` 必填；v29 前的网页发的 `ask`（“先问一句”）按它处理。`aside` 为 true 是“不处理”，`restore` 为 true 是它的“撤销”，走卡片同一处。v100 起可带 `files`、`reuse_images`（同 `say` 的），见[数据约定 v100](#数据约定-v100问题卡的回答带附件)。管家的题照常答：管家页发的 `topic_key` 是管家自己的话题，并行支线问的题也认，答案交回问它的那条支线；管家和负责人问的题点 `aside` 回 failed（它们没有“不处理”，U4），负责人以前放下的题仍可 `restore`。问题已经不在等你时：和已存的回答一样是 `done`（多点了一次，没有再发）；否则 `failed`，消息说清是谁、怎么处理掉的（你在网页或飞书答过、负责人替你答了、后来的问题把它收起、每日维护关掉、话题停了或换了配置）和现在怎么办（`app/web/web_pairing.py` 的 `settled_words`） |
 | `seen` | 把话题最新的结果记为看过，同在飞书里读到它；已经看过的回 done 且不写文件；管家回 done |
 | `stop` | 停这个话题，见下 |
-| `reopen` | 把做完、收起或被停住的专项重新打开（做完的同飞书里再说话重开，负责人等新要求）；已取消的、停住原因不能由网页重开的回 failed。回执前随 K5 推送更新后的专项条目，网页一看到 done 就把只读底条、停住条换掉 |
-| `forget` | `project_key`、`payload.entry_id`：作废一条专项记忆，同专项卡上的“删”（留墓碑，负责人 30 天内不会再记回去），回 done“已作废：<前 40 字>” |
+| `reopen` | 把做完、收起或被停住的专项重新打开（做完的同飞书里再说话重开，负责人等新要求）；只认用户（`is_owner`，和停止、收尾专项同一处 `owned_project`），已取消的、停住原因不能由网页重开的回 failed。回执前随 K5 推送更新后的专项条目，网页一看到 done 就把只读底条、停住条换掉 |
+| `forget` | 发件行的 `project_key`、`payload.entry_id`：作废一条专项记忆，同专项卡上的“删”（留墓碑，负责人 30 天内不会再记回去），回 done“已作废：<前 40 字>”；只认用户（`is_owner`，同 `owned_project`） |
 | `dismiss`（v15） | `topic_key`：同看板卡的“不管了”，只改看板的记录（`pinned-topics.json` 的 `dismissed`）；飞书 Pin 关着也照样撤下（旧 Covey 这时回 failed） |
 | `topic_pin`（v59） | `topic_key`，`payload` 是 `{pinned, at?}`，只认用户：置顶（`pinned: true`）或取消置顶这个话题；`at` 只在撤销取消置顶时带，放回原来的位置。回执前把话题条目的 `pinned_at` 一起推上去（同 `seen`）。不设数量上限；管家、负责人、代答、已下线的话题回 failed |
 | `topic_rename`（v60） | `topic_key`，`payload` 是 `{title}`，只认用户：给话题改名，空字符串是恢复成自动的标题；40 字内。回执前把话题条目的 `title`、`title_custom` 一起推上去（同 `seen`）。管家、负责人的对话回 failed（专项用 `project_rename` 改名） |
@@ -590,8 +590,8 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | `history_search`（v105） | 不带 `topic_key`、`project_key`，`payload` 是 `{query, project_key?, limit?}`，只认用户，单走 `history-search` 车道（同时最多 2 条）：在这台机器留着的每一轮里搜（`jobs/` 和老对话全文索引），按话题聚合经回执 `data` 返回，只读，见[数据约定 v105](#数据约定-v105搜更早的对话) |
 | `quota_account`（v109） | 不带 `topic_key`、`project_key`，`payload` 是 `{source, action, name?, groups?, move?}`，只认用户，单走 `quota` 车道：执行号池手动切号（`use`）、停用/恢复（`pause`/`resume`）、只用这个号（`only`）、回到自动（`auto`）或带 2 分钟冷却的单号探测（`probe`），做完立刻重写并推送 `quota` 快照，见[数据约定 v109](#数据约定-v109账号与额度手动切号) |
 | `project_avatar`（v66） | `project_key`，`payload` 是 `{avatar}`（须来自 `PROJECT_AVATARS` / `avatars.POOL`），只认用户且开启专项：为专项负责人更换头像并写入 `<state>/avatars.json`，网页与飞书卡片共享同一份映射；回执前随 K5 推送更新后的专项条目；已取消专项或非法头像名回 failed |
-| `tidy` | `{scope}`：开始一次整理专项，回 done“已开始整理，进度和结果显示在整理面板上”；正在整理时写进度；整理专项没开时回 failed |
-| `tidy_decide`（v16） | `proposal` 是提议 id，`choice` 是 `ok` 或 `decline`：走那张卡自己的点击，卡原地重画成一样的结果；已经定过的回 failed |
+| `tidy` | `{scope}`：开始一次整理专项，回 done“已开始整理，进度和结果显示在整理面板上”；正在整理时写进度；只认用户（`is_owner`），整理专项没开时回 failed |
+| `tidy_decide`（v16） | `proposal` 是提议 id，`choice` 是 `ok` 或 `decline`：走那张卡自己的点击，卡原地重画成一样的结果；已经定过的回 failed。和 `tidy` 一样只认用户（`is_owner`） |
 | `launch`（v17） | 开新话题，见下 |
 | `switch`（v21） | 换话题的配置，见下 |
 | `settings` | 改一项设置，见下 |
@@ -599,7 +599,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | `project_finish`（v34） | `project_key`：专项的「收尾」，同停住卡的“收尾”，见下；回执前随 K5 推送专项条目 |
 | `project_stop`（v34） | `project_key`：专项的「停止」，同专项卡的“停止专项”、停住卡的“停”，见下；回执前随 K5 推送专项条目 |
 | `memory_edit`（v43） | 不带 `topic_key`、`project_key`，`payload` 是 `{v: 43, action, …}`：改记忆，见[数据约定 v45](#数据约定-v45记忆一页式)；没有 `v` 的 v37 写法已下线，回 failed |
-| `upgrade`（v39） | 不带 `topic_key`、`project_key`，`payload` 是 `{action}`：`check` 查新版本、`run` 升级，见[版本与更新](#版本与更新)；没配升级器时回 failed |
+| `upgrade`（v39） | 不带 `topic_key`、`project_key`，`payload` 是 `{action}`：`check` 查新版本、`run` 升级，见[版本与更新](#版本与更新)；只认用户（`is_owner`），没配升级器时回 failed |
 | `quota_refresh`（v42） | 不带 `topic_key`、`project_key`，`payload` 空，只认用户：立刻重读所有额度来源、agy 查每个号的 `/usage`，在后台线程里做，回执马上回；Bridge 侧 5 分钟冷却，冷却内只重新推一次现有快照，回执说“刚查过”，见[账号与额度](#账号与额度)；没有可读的来源时回 failed |
 | `schedule_save`（v48） | 不带 `topic_key`、`project_key`，只认用户：建、改、停用、启用一个周期任务，见下 |
 | `schedule_remove`（v48） | 不带 `topic_key`、`project_key`，`payload` 是 `{id}`，只认用户：删一个周期任务，见下 |
@@ -650,7 +650,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 **`memory_undo`**（v34）：`topic_key` 是那一轮的话题，`payload.job_id` 是那一轮的任务号（一轮条目的 `job_id`），`payload.entry_id` 是 `notes` 里那条“记下了”的 `entry_id`。和答案卡上点「不对」是同一个调用（`app/memory/memory_collect.py` 的 `take_back`）：那条记忆作废，任务记录里那条 note 改成 `undone`，答案卡的那几行原地重画；回 done“已撤销：<前 40 字>”。已经撤销过的回 done“这条记忆已经撤销过了”，什么都不改。不是用户、话题里没有这个任务、这一轮没记下这条的回 failed。
 
-**`stop`**：停这个话题在跑的任务，同卡片上的停止：停的是已经开工的那个（同补充认的任务，`app/runtime.py` 的 `supplement_target_of`），没有开工的才停最新排着的；后面还排着别的消息时，回执里加一句“后面还有 N 条排着的消息会接着做”。网页发起的停止不往飞书发文字（回执在网页上）。话题在等你答题时，那道题一并收掉（原因 `web_stop`，卡上写“你在网页上停了这个话题”，看板上是“已停止”而不是“停住了”）；只有还没点开始的启动卡时把启动卡收掉；排着的自动重试和到点回来看一并撤掉（和管家、负责人停话题一样，`app/project/project_tools.py` 的 `put_off`），免得停了又被叫醒；什么都没有时回 failed。
+**`stop`**：停这个话题在跑的任务，同卡片上的停止：停的是已经开工的那个（同补充认的任务，`app/runtime.py` 的 `supplement_target_of`），没有开工的才停最新排着的；后面还排着别的消息时，回执里加一句“后面还有 N 条排着的消息会接着做”。网页发起的停止不往飞书发文字（回执在网页上）。话题在等你答题时，那道题一并收掉（原因 `web_stop`，卡上写“你在网页上停了这个话题”，看板上是“已停止”而不是“停住了”）；只有还没点开始的启动卡时把启动卡收掉；排着的自动重试和到点回来看一并撤掉（和管家、负责人停话题一样，`app/project/project_tools.py` 的 `put_off`），免得停了又被叫醒；什么都没有时回 failed。管家页的停止、撤回排队（`job_id`）和 `queue_edit` 发的 `topic_key` 都是管家自己的话题：Bridge 在管家和它所有并行支线里找那个任务（`app/web/web_ops.py` 的 `_butler_family`），找到后从任务所在的那条支线发停止，等你的题、启动卡、自动重试和到点回来看也只收那条支线的，不动别的支线。别的操作（网页签、到点回来看、托管、长命令等）仍不认管家的话题。
 
 **`launch`**：`payload` 带 `text`（第一行当标题）、`model`（`launch.models` 的 `key`）、`effort`、`work_mode`、`workspace`、`run_mode`。
 
@@ -972,7 +972,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 在普通话题与专项负责人运行中时，网页端支持通过快捷键（macOS 上 ⌘+Enter，Windows 与 Linux 上 Ctrl+Enter）或输入框底栏「排队」按钮，把消息改为排在当前任务后面顺序执行，而不是补充插进正在跑的一轮：
 
 - **排队发送**：`say` 发件的 `payload` 多可选字段 `delivery`（`steer` 或 `queue`，缺省按原有逻辑 `steer`）。`Ops.say` 收到 `delivery: "queue"` 时跳过 `deliver_steer`，直接将消息入队为下一轮任务；若此时前面仍有运行中或排队中任务，回执写明排在哪一号任务之后，若前面的任务刚好结束则直接开启下一轮。
-- **待执行队列与时间线配对**：话题条目多可选字段 `queued_jobs`（`[{job_id, message_id, text, created_at}]`，按入队顺序取队头最多 20 条，单条正文经路径脱敏并限 300 字）与可选 `queued_total`（实际排队总数超出 20 条时返回真实总条数，避免静默截断），列出排在当前活跃任务后面、尚未开始的用户排队消息（不含负责人内部唤醒）。尚在队列中或已启动前撤回的排队消息暂不混入当前运行轮上方；待前序轮次结束、排队任务真正开始后，轮次配对按任务顺序将其归位到自身轮次前，避免错位合并到前一轮回复上方。
+- **待执行队列与时间线配对**：话题条目（含负责人和管家，管家的并行支线排着的也合在管家条目里，按入队时间排）多可选字段 `queued_jobs`（`[{job_id, message_id, text, created_at}]`，按入队顺序取队头最多 20 条，单条正文经路径脱敏并限 300 字）与可选 `queued_total`（实际排队总数超出 20 条时返回真实总条数，避免静默截断），列出排在当前活跃任务后面、尚未开始的用户排队消息（不含负责人内部唤醒）。尚在队列中或已启动前撤回的排队消息暂不混入当前运行轮上方；待前序轮次结束、排队任务真正开始后，轮次配对按任务顺序将其归位到自身轮次前，避免错位合并到前一轮回复上方。
 - **单条撤回**：`stop` 发件的 `payload` 多可选字段 `job_id`（任务号）。`Ops.stop` 收到 `job_id` 时，只撤回该话题下对应的未开始排队任务（`queued_only` 守卫确保不误停已开始运行的主任务），并保持正在跑的那一轮继续执行。
 - **兼容**：网页按 `settings.contract >= 72` 探测后端支持；面对旧版 Bridge 时不展示排队按钮、保持旧快捷键行为，旧网页则忽略 `queued_jobs`。
 
@@ -1294,7 +1294,7 @@ T 号全渠道共用一个计数器（私聊、群、代答联系人、直答话
   - `frame`：看进度的最新一帧 `{image_id, w, h, at}`。图片按编号走 `/api/images/<id>?v=thumb`（JPEG，存 10 分钟过期）；`w`、`h` 是页面的 CSS 尺寸，网页把点击位置按它换算。这些帧不属于任何一轮，不进一轮的 `images`，分享导出（`share_doc`）和分享长图都不会带上。
   - `live`：`{port, on, host, ssh, origins}`。`port` 是开发机上只听 127.0.0.1 的通道端口（`COVEY_BROWSER_LIVE_PORT`，默认 18766），`on` 是在不在听；`ssh` 是一行可复制的转发命令 `ssh -N -L <port>:127.0.0.1:<port> <host>`（`host` 是开发机的主机名，换成自己 ssh 配置里的别名也行）；`origins` 是令牌认的网页来源（`web.json` 的 `page_url` 和 `base_url`）。
 - **看进度**：网页签开着又连不上直连通道时，每 30 秒发一次 `browser_op` 的 `watch`（续约 60 秒）。续约期间 Bridge 从常驻浏览器读这个页面的画面帧（页面不变不出帧），最快每 2 秒传一张最新的，同时最多 2 个话题；没人续约就一张也不传。传图走图片自己的令牌份额，一帧是一次 `/sync/image` 加一次条目推送。
-- **发件 `browser_op`**（要 `topic_key`、不带 `project_key`）：`payload.action` 是 `watch`（续约看进度）、`takeover`（接管）、`release`（交还，`note` 附言最多 500 字）、`answer`（回答一个请求：`request`，`decision` 是确认请求的 `approve`/`deny` 或接手请求的 `done`/`deny`，可带 `note`）、`input`——`events` 1 到 50 个：`click`、`move`、`down`、`up`、`wheel`、`key`、`keydown`、`keyup`、`text`（整段文字，一次最多 5000 字）、`cmd`（`selectAll`、`undo`、`redo`、`delete`）、`go`、`back`、`forward`、`reload`、`resize`；带 `takeover: true` 先接管。坐标是页面的 CSS 像素。回执的 `message` 是“看进度中”“你接手了”“还给它了”“回答了”“送到了”；没接管就送输入、页面没了、常驻浏览器没在跑回 failed 并写原因。连续拖拽不支持。
+- **发件 `browser_op`**（要 `topic_key`、不带 `project_key`，只认用户 `is_owner`）：`payload.action` 是 `watch`（续约看进度）、`takeover`（接管）、`release`（交还，`note` 附言最多 500 字）、`answer`（回答一个请求：`request`，`decision` 是确认请求的 `approve`/`deny` 或接手请求的 `done`/`deny`，可带 `note`）、`input`——`events` 1 到 50 个：`click`、`move`、`down`、`up`、`wheel`、`key`、`keydown`、`keyup`、`text`（整段文字，一次最多 5000 字）、`cmd`（`selectAll`、`undo`、`redo`、`delete`）、`go`、`back`、`forward`、`reload`、`resize`；带 `takeover: true` 先接管。坐标是页面的 CSS 像素。回执的 `message` 是“看进度中”“你接手了”“还给它了”“回答了”“送到了”；没接管就送输入、页面没了、常驻浏览器没在跑回 failed 并写原因。连续拖拽不支持。
 - **请人接手的链接**：飞书提醒里的“到网页签里处理”是 `<page_url>/topics/<话题>?tab=browser`（`cards/web_links.py` 的 `browser_url`），网页打开这个话题并切到它的网页签。
 - **自动弹出范围**：桌面端轮询 `/api/browser` 发现新会话时，只在当前可见窗格正显示该话题（`/topics/<话题>`）或其所属专项页且该会话对应专项负责人（`lead_topic_key`）时才自动在旁侧弹出预览签（不抢焦点）；看别的专项、别的话题、看板、全部动态、管家或设置页时不自动弹出，已开网页签照常原地刷新元数据，其余情形经侧栏小地球、话题顶栏、接手卡片或 `?tab=browser` 主动打开。
 

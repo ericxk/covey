@@ -20,6 +20,7 @@ from support.world import UnifiedCase
 from covey.app.butler import butler as session
 from covey.app.butler import butler_tracks as runtime_tracks
 from covey.app.butler import track_judge
+from covey.app.web import web_ops
 from covey.core import butler, butler_tracks
 from covey.core.jobs import upsert_job_record
 from covey.core.locks import LOCK
@@ -955,3 +956,87 @@ class StoppedReplyTest(TracksCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WebPageTest(TracksCase):
+    """The butler's page (app/web/web_ops.py) sends 停止, 撤回, 修改 and 提交回答 with the butler's own topic, whichever track has the
+    task or the question: each was refused (``Topics.target`` gives no butler topic), and a task of a parallel track was not found
+    under slot 0. Now each reaches that track through the real runner path, which drops a stop sent from another topic
+    (app/runner_ipc.py, app/clicks/task_controls.py), and leaves the other tracks alone; 不处理 stays refused (docs/ui.md U4)."""
+
+    TOKEN = "0123456789abcdef"
+
+    def op(self, kind, op_id, payload):
+        env = SimpleNamespace(runtime=self.app.runtime, state_dir=self.state, topics=self.app.topics)
+        row = {"kind": kind, "op_id": op_id, "topic_key": BUTLER, "payload": payload}
+        with mock.patch.object(self.app.runtime.access, "owner_chat", return_value=CHAT):
+            return web_ops.Ops(env, self.app.web_message).run(row)
+
+    def asking(self, job):
+        """``job`` waits for the owner on a question of its own topic, out of the registry as a task waiting for an answer is."""
+        upsert_job_record(self.state, job.message_id, status="waiting_user", topic_id=job.topic_id, chat_id=CHAT, job_id=job.job_id)
+        self.app.runtime.jobs.unregister(job)
+        write_json(self.state / "questions" / f"{self.TOKEN}.json", {
+            "token": self.TOKEN, "chat_id": CHAT, "topic_id": job.topic_id, "status": "pending", "created_at": time.time(),
+            "question_message_id": "om_q", "job_id": job.job_id,
+            "questions": [{"id": "q1", "header": "选哪个", "question": "用哪个库？",
+                           "options": [{"label": "A", "description": "老库"}, {"label": "B", "description": ""}]}]})
+
+    def test_a_running_turn_of_the_butlers_own_topic_is_stopped_from_the_page(self):
+        self.send("om_1", LONG)
+        first = self.run_job("om_1")
+        self.assertEqual(self.op("stop", "op-s1", {"room": True}), ("done", f"已请 #{first.job_id} 停下"))
+        self.assertTrue(first.cancel_event.is_set())
+
+    def test_a_parallel_tracks_turn_is_stopped_alone_and_an_ended_one_is_not_taken_for_it(self):
+        self.send("om_1", LONG)
+        first = self.run_job("om_1")
+        self.send("om_2", "明天北京天气怎么样，要不要带伞呢")
+        second = self.run_job("om_2")
+        self.assertEqual(self.slot_of("om_2"), 1)
+        state, said = self.op("stop", "op-s2", {"room": True, "target_job_id": "999"})
+        self.assertEqual((state, said), ("failed", f"那一轮（#999）已经结束，未停止当前任务 #{second.job_id}"))
+        self.assertEqual(self.op("stop", "op-s3", {"room": True, "target_job_id": str(second.job_id)}),
+                         ("done", f"已请 #{second.job_id} 停下"))
+        self.assertTrue(second.cancel_event.is_set())
+        self.assertFalse(first.cancel_event.is_set())
+
+    def test_messages_queued_on_the_butler_or_a_track_are_edited_and_withdrawn_without_stopping_a_turn(self):
+        with mock.patch.object(butler_tracks, "limit", return_value=2):
+            self.send("om_1", LONG)
+            first = self.run_job("om_1")
+            self.send("om_2", "明天北京天气怎么样，要不要带伞呢")
+            second = self.run_job("om_2")
+            self.send("om_3", "再来一个问题，帮我看一下日志里的报错")
+            self.send("om_4", "又一个新的问题，现在磁盘还剩多少空间呢")
+        third, fourth = self.job_of("om_3"), self.job_of("om_4")
+        self.assertEqual((self.slot_of("om_3"), self.slot_of("om_4")), (0, 1))  # Queued behind slot 0's turn and slot 1's.
+        for job, words in ((third, "改成看内存"), (fourth, "改成看网络")):
+            self.assertEqual(self.op("queue_edit", f"op-e{job.job_id}", {"job_id": str(job.job_id), "text": words}),
+                             ("done", f"已修改排队的任务 #{job.job_id}"))
+            self.assertEqual(job.user_text, words)
+            self.assertEqual(self.op("stop", f"op-w{job.job_id}", {"room": True, "job_id": str(job.job_id)}),
+                             ("done", f"已撤回排队的任务 #{job.job_id}"))
+            self.assertTrue(job.cancelled_before_start)
+        self.assertFalse(first.cancel_event.is_set() or second.cancel_event.is_set())
+
+    def test_the_question_of_the_butler_or_a_track_is_answered_from_the_page_once_and_never_set_aside(self):
+        from covey.core.jobs import find_job_record
+        from covey.core.state import read_object
+        self.send("om_1", LONG)
+        self.run_job("om_1")
+        self.send("om_2", "明天北京天气怎么样，要不要带伞呢")
+        second = self.run_job("om_2")
+        track = second.topic_id
+        self.asking(second)
+        state, said = self.op("answer", "op-a0", {"token": self.TOKEN, "aside": True})
+        self.assertEqual((state, said), ("failed", "管家和负责人问的题不能点不处理：请直接回答，或只写补充说明提交"))
+        with mock.patch.object(self.app.messenger, "reply"):
+            self.assertEqual(self.op("answer", "op-a1", {"token": self.TOKEN, "answers": {"q1": "A"}}), ("done", "答案已交给任务"))
+            # The page showed the form until its next push and was clicked again: the same answer, done, nothing sent again.
+            self.assertEqual(self.op("answer", "op-a2", {"token": self.TOKEN, "answers": {"q1": "A"}})[0], "done")
+        record = read_object(self.state / "questions" / f"{self.TOKEN}.json")
+        self.assertEqual((record["status"], record["answer_by"]["channel"]), ("answered", "web"))
+        follow = find_job_record(self.state, "answer-" + self.TOKEN)
+        self.assertEqual(follow["topic_id"], track)  # Goes on in the track that asked, not slot 0.
+        self.assertEqual([job.message_id for job in self.app.runtime.jobs.topic_jobs(track, CHAT)], ["answer-" + self.TOKEN])

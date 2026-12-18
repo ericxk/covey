@@ -40,7 +40,7 @@ from covey.core.locks import LOCK
 from covey.core.state import Unreadable, read_for_write, write_json
 from covey.core.store import directory_store
 from covey.core.text import cut
-from covey.core.topics import load_topic, remember_topic_message, topic_file
+from covey.core.topics import load_topic, move_topic_message, remember_topic_message, topic_file
 
 # Said where a model cannot run a lead: on the 换配置 card, by the web page's switch, to the butler's topic_start.
 CANNOT_LEAD = "负责人只能用能接 Bridge 工具的 Harness（和管家能选的一样），它要用这些工具派话题，并在上面守住只读"
@@ -211,15 +211,12 @@ def follow(topics, state_dir, record) -> str:
 def target(topics, state_dir, topic_id, chat, project=None):
     """(app, context, topic.json, project record) of a project's lead ``topic_id`` in ``chat``, for a 换配置 of it (the 专项卡's,
     app/launch/harness_switch.py, or the web page's, app/web/web_switch.py): the context that of the 专项卡's message, which routes to the
-    lead (a reply to it is the lead's, quoting it at the chat's top level). ``project``: the project's id the click named
-    (None: the one ``topic_id`` leads). None when it is not a lead of this chat (or projects are off), that project's card
-    was never sent, or its topic.json or its Harness's app is missing."""
+    lead (a reply to it is the lead's, quoting it at the chat's top level); a project with no card (a deployment with the web
+    page alone sends none) is reached by the lead's own alias, as a say from the page reaches it. ``project``: the project's id the click named (None: the one ``topic_id`` leads). None when it is not a lead
+    of this chat (or projects are off), or its topic.json or its Harness's app is missing."""
     state = Path(state_dir)
     record = projects.lead_record(state, str(topic_id or ""), chat or None)
     if not record or (project is not None and record.get("id") != project) or record.get("chat_id") != chat:
-        return None
-    message = projects.card_message(record)
-    if not message:
         return None
     try:
         topic = load_topic(state, topic_id)
@@ -228,6 +225,11 @@ def target(topics, state_dir, topic_id, chat, project=None):
     app = topics.apps.get(topic.get("harness_id"))
     if app is None:
         return None
+    message = projects.card_message(record)
+    if not message:
+        # No 专项卡: the lead's own alias, which app/butler/butler_projects.py lead_target keeps the lead's (never a Feishu message id).
+        message = projects.LEAD_ALIAS_PREFIX + str(record["id"])
+        move_topic_message(state, topic_id, chat, message)
     context = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
     return (app, context, topic, record) if context.topic_id == topic_id else None
 

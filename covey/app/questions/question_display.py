@@ -60,10 +60,9 @@ def owner_view(ctx, record):
     line = settled_by(ctx.state_dir, record)
     if line:
         extra[BY_LINE] = line
-    if not butler.is_butler_topic(record.get("topic_id"), record.get("chat_id")):
-        url = web_sync.page_url()
-        if url:
-            extra[WEB_URL] = url
+    url = web_sync.page_url()  # Every question is answered on the page too, the butler's and a lead's included.
+    if url:
+        extra[WEB_URL] = url
     return {**view, **extra} if extra else view
 
 
@@ -124,13 +123,12 @@ WEB_ANSWER = "，或到网页工作台答题"
 def answer_where(ctx, record, *, copy=False, link=None) -> str:
     """Where the owner answers ``record``'s questions when a card of them could not be shown (feishu/messenger.py
     CardAbout ``where``): the card in the topic for its top-level copy (``copy``; ``link``, text -> text, makes its T
-    number a link), else a reply in the topic, or at the top level for a question there itself; the web page too, but
-    not for the butler's own questions (docs/web.md 答题: answered in Feishu only)."""
-    web = "" if butler.is_butler_topic(record.get("topic_id"), record.get("chat_id")) else WEB_ANSWER
+    number a link), else a reply in the topic, or at the top level for a question there itself; the web page too, the butler's
+    and a lead's questions as every other (docs/web.md 答题)."""
     if copy:
-        words = f"到 {topic_label(ctx.state_dir, record.get('topic_id') or '') or '话题'} 里的问题卡作答{web}"
+        words = f"到 {topic_label(ctx.state_dir, record.get('topic_id') or '') or '话题'} 里的问题卡作答{WEB_ANSWER}"
         return link(words) if link else words
-    return ("直接回复作答" if record.get("at_top") else "可以直接在话题里回复作答") + web
+    return ("直接回复作答" if record.get("at_top") else "可以直接在话题里回复作答") + WEB_ANSWER
 
 
 def owner_started(state_dir, job) -> bool:

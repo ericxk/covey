@@ -175,7 +175,7 @@ class FakeApp:
         self.queued, self.steered, self.answers, self.stopped, self.painted = [], [], [], [], []
         self.harness = SimpleNamespace(context=object())
         self.submission = SimpleNamespace(precheck=lambda *a, **k: "", event_context=self.event_context,
-                                          enqueue_chat_job=self.enqueue)
+                                          enqueue_chat_job=self.enqueue, rootless_context=self.rootless_context)
         self.steering = SimpleNamespace(steer_stage=lambda job: "running", deliver_steer=self.deliver)
         self.answered_by = []  # Who each answer of ``answers`` was by (app/questions/questions.py owner_submitted).
         self.questions = SimpleNamespace(submit_answer=lambda ctx, chat, token, fields, event, by=None: (
@@ -192,6 +192,10 @@ class FakeApp:
     def restore(self, ctx, chat, token, event):
         self.lesser.append(("restore", token, "", event))
         return True
+
+    def rootless_context(self, base, topic):
+        """A topic with no root message (the butler's, a track's, a lead's): app/web/web_ops.py names it by the key it was given."""
+        return Ctx("", self.case.state)
 
     def event_context(self, base, event):
         topic = message_topic(self.case.state, CHAT, event["message_id"])
@@ -226,7 +230,8 @@ class WebCase(Case):
             log=self.logs.append, shutdown=threading.Event(), owner_open_id="ou_owner", feishu_enabled=True,
             access=SimpleNamespace(owner_chat=lambda: CHAT, owner_space=lambda: CHAT, feishu_owner_chat=lambda: CHAT,
                                    feishu_deliverable=lambda c: True, channel_enabled=lambda ch: True,
-                                   owner_id=lambda: getattr(self.runtime, "owner_open_id", "")),
+                                   owner_id=lambda: getattr(self.runtime, "owner_open_id", ""),
+                                   is_owner=lambda open_id: open_id == "ou_owner"),
             jobs=SimpleNamespace(topic_jobs=lambda topic, chat: self.jobs.get(topic, [])),
         )
         self.env = SimpleNamespace(state_dir=self.state, runtime=self.runtime, topics=SimpleNamespace(target=self.target))
@@ -1999,14 +2004,82 @@ class ButlerSayTest(WebCase):
         self.sync.inbox_once()
         self.assertEqual([r["state"] for r in self.web.acks], ["failed"] * 3)
 
-    def test_an_answer_to_the_butlers_question_is_left_to_feishu_with_a_reason(self):
+    def test_the_butlers_question_is_answered_from_the_page_with_or_without_feishu(self):
+        """The butler's own question was refused on the page (请在飞书里回答), and with no Feishu at all it could not be answered
+        anywhere (a word to the butler quotes no card, so it starts a new turn and the question waits on): answered as a topic's is."""
         self.butler_topic()
-        self.question("tok-butler-001", topic_id=BUTLER)
-        self.web.op("answer", 1, "op-b5", BUTLER, token="tok-butler-001", answers={"q1": "A"})
+        self.env.topics.apps = {"claude": self.app}
+        for n, deliverable in enumerate((True, False), 1):
+            with self.subTest(feishu=deliverable):
+                self.runtime.access.feishu_deliverable = lambda chat, on=deliverable: on
+                self.question(f"tok-butler-00{n}", topic_id=BUTLER)
+                self.web.op("answer", n, f"op-b5{n}", BUTLER, token=f"tok-butler-00{n}", answers={"q1": "A"})
+                self.sync.inbox_once()
+                self.assertEqual((self.web.acks[-1]["state"], self.web.acks[-1]["message"]), ("done", "答案已交给任务"))
+                self.assertEqual(self.app.answers[-1], (BUTLER, f"tok-butler-00{n}", {"option_0": "0", "supplement": ""}, f"web-op-b5{n}"))
+
+    def test_a_question_of_a_butlers_parallel_track_is_answered_on_that_track_and_shown_as_the_butlers(self):
+        """The butler's page names the butler's own topic for every track (Collector.track_queued): the answer goes on in the track
+        that asked, and the question pushed before the ack is the butler page's, so the page folds it at once."""
+        from covey.core import butler_tracks
+        track = butler_tracks.track_topic_id(CHAT, 1)
+        self.butler_topic()
+        write_topic(self.state, topic_id=track, chat_id=CHAT, harness_id="claude", main_thread=True)
+        self.env.topics.apps = {"claude": self.app}
+        self.question("tok-track-001", topic_id=track)
+        self.sync.push_once(T0)  # What the page has is known: the question before the ack goes up.
+        self.web.op("answer", 1, "op-b6", BUTLER, token="tok-track-001", answers={"q1": "B"})
         self.sync.inbox_once()
-        self.assertEqual([r["state"] for r in self.web.acks], ["failed"])
-        self.assertIn("飞书", self.web.acks[0]["message"])
-        self.assertEqual(self.app.answers, [])
+        self.assertEqual(self.web.acks[-1]["state"], "done", self.web.acks[-1])
+        self.assertEqual(self.app.answers, [(track, "tok-track-001", {"option_0": "1", "supplement": ""}, "web-op-b6")])
+        # Answered (the fake app writes nothing): the same answer again is done, nothing sent again, and its item is the butler's.
+        self.question("tok-track-001", topic_id=track, status="answered", answered_at=T0 + 1, question_shown_at=T0,
+                      answers={"q1": {"answers": ["B"]}})
+        self.web.op("answer", 2, "op-b7", BUTLER, token="tok-track-001", answers={"q1": "B"})
+        self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "done", self.web.acks[-1])
+        self.assertEqual(len(self.app.answers), 1)
+        pushed = [item["data"] for item in self.web.items("question") if item["key"] == "tok-track-001"]
+        self.assertTrue(pushed)
+        self.assertEqual({data["topic_key"] for data in pushed}, {BUTLER})
+        self.assertEqual(pushed[-1]["state"], "answered")
+        # A question of another chat's track, or of a topic that is not the butler's, is refused under the butler's key.
+        self.question("tok-other-0001", topic_id=OTHER)
+        self.web.op("answer", 3, "op-b8", BUTLER, token="tok-other-0001", answers={"q1": "A"})
+        self.sync.inbox_once()
+        self.assertEqual((self.web.acks[-1]["state"], self.web.acks[-1]["message"]), ("failed", "这个问题不认识，或不属于你的私聊"))
+
+    def test_a_parallel_tracks_open_question_is_on_the_butlers_page(self):
+        """Only slot 0's questions were collected: a parallel track waiting for the owner showed nothing to answer. Each track's
+        question is an item of the butler's own topic now, open as its card is; another chat's track is not looked at."""
+        from covey.core import butler_tracks
+        self.enterContext(mock.patch.dict(os.environ, {butler_tracks.ENV: "1"}))
+        track = butler_tracks.track_topic_id(CHAT, 2)
+        self.butler_topic()
+        write_topic(self.state, topic_id=track, chat_id=CHAT, harness_id="claude", main_thread=True)
+        write_job(self.state, "k-track-8", topic_id=track, chat_id=CHAT, job_id=8, status="waiting_user", model="opus",
+                  message_id="om_t8")
+        self.question("tok-track-open", topic_id=track, job_id=8)
+        self.question("tok-elsewhere", topic_id=butler_tracks.track_topic_id("oc_other", 2), chat_id="oc_other")
+        self.sync.push_once(T0)
+        asked = {item["key"]: item["data"] for item in self.web.items("question")}
+        self.assertEqual((asked["tok-track-open"]["topic_key"], asked["tok-track-open"]["state"]), (BUTLER, "open"))
+        self.assertNotIn("tok-elsewhere", asked)
+
+    def test_the_butlers_question_has_no_set_aside_and_no_hold_on_the_page(self):
+        """U4 (docs/ui.md): the butler's own questions have no 不处理, on the page as on its cards (a track's 不处理 also lingered: the
+        next turn of the butler's own topic never took it). 托管 is no butler's either: hold_auto stays refused."""
+        self.butler_topic()
+        self.env.topics.apps = {"claude": self.app}
+        self.question("tok-butler-009", topic_id=BUTLER)
+        self.web.op("answer", 1, "op-b9", BUTLER, token="tok-butler-009", aside=True)
+        self.web.op("answer", 2, "op-b10", BUTLER, token="tok-butler-009", hold_auto=True)
+        self.sync.inbox_once()
+        acks = {row["op_id"]: (row["state"], row["message"]) for row in self.web.acks}
+        self.assertEqual(acks["op-b9"], ("failed", "管家和负责人问的题不能点不处理：请直接回答，或只写补充说明提交"))
+        self.assertEqual(acks["op-b10"][0], "failed")
+        self.assertEqual((self.app.lesser, self.app.answers), ([], []))
+        self.assertEqual(read_object(self.state / "questions" / "tok-butler-009.json")["status"], "pending")
 
 
 class NoReplyToTheWebMessageTest(WebCase):
@@ -4155,17 +4228,23 @@ class LeadTest(WebCase):
             self.sync.inbox_once()
         self.assertEqual((self.web.acks[-1]["state"], self.app.queued), ("failed", []))
 
-    def test_the_leads_own_question_is_answered_and_set_aside_from_the_page(self):
+    def test_the_leads_own_question_is_answered_from_the_page_and_has_no_set_aside(self):
         """The lead asks the owner on a question card of its own (origin project_ask); the page answers it on the lead's topic
-        as the card does, though ``Topics.target`` gives no lead (this case's ``target`` refuses it as the real one does)."""
+        as the card does, though ``Topics.target`` gives no lead (this case's ``target`` refuses it as the real one does). Its
+        不处理 is refused (docs/ui.md U4: a lead's own questions have none); 撤销 of one set aside before that still opens it."""
         self.env.topics.apps = {"claude": self.app}
         self.question(topic_id=LEAD, origin="project_ask")
-        self.web.op("answer", 1, "op-la1", LEAD, token=TOKEN, answers={"q1": "A"})
-        self.web.op("answer", 2, "op-la2", LEAD, token=TOKEN, aside=True)
+        self.web.op("answer", 1, "op-la1", LEAD, token=TOKEN, aside=True)
+        self.web.op("answer", 2, "op-la2", LEAD, token=TOKEN, answers={"q1": "A"})
         self.sync.inbox_once()
-        self.assertEqual([(row["op_id"], row["state"]) for row in self.web.acks], [("op-la1", "done"), ("op-la2", "done")])
-        self.assertEqual(self.app.answers, [(LEAD, TOKEN, {"option_0": "0", "supplement": ""}, "web-op-la1")])
-        self.assertEqual(self.app.lesser, [("aside", TOKEN, "ou_owner", "web-op-la2")])
+        self.assertEqual([(row["op_id"], row["state"]) for row in self.web.acks], [("op-la1", "failed"), ("op-la2", "done")])
+        self.assertEqual(self.web.acks[0]["message"], "管家和负责人问的题不能点不处理：请直接回答，或只写补充说明提交")
+        self.assertEqual(self.app.answers, [(LEAD, TOKEN, {"option_0": "0", "supplement": ""}, "web-op-la2")])
+        self.question("tok-lead-aside", topic_id=LEAD, origin="project_ask", status="set_aside", set_aside_at=T0)
+        self.web.op("answer", 3, "op-la3", LEAD, token="tok-lead-aside", restore=True)
+        self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "done", self.web.acks[-1])
+        self.assertEqual(self.app.lesser, [("restore", "tok-lead-aside", "", "web-op-la3")])
 
     def test_say_to_a_lead_waiting_on_its_question_is_its_next_turn_and_the_question_waits_on(self):
         """T952: the say was refused (负责人正在等你答题，请在题目里回答) while the project page's box said to write there. As the

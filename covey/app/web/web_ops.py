@@ -126,6 +126,7 @@ from covey.app.answers import (ATTACHMENTS, WEB, AnswerBy, AnswerIncomplete, ans
 from covey.app.binding import stale_job_card
 from covey.app.card_lanes import after_ack
 from covey.app.runtime import job_stage, supplement_target_of
+from covey.app.topics import topic_target
 from covey.app.panels import bg_commands, quota_watch, schedules, self_upgrade
 from covey.app import artifact_policy
 from covey.app.web import (web_artifacts, web_files, web_history_search, web_im_assist, web_memory, web_plugin_images,
@@ -133,7 +134,7 @@ from covey.app.web import (web_artifacts, web_files, web_history_search, web_im_
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import BACKUP, STOP_AUTO_RETRY
 from covey.core import agent_command, bg, board_read, by_line, channel_ids, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
-from covey.core import autonomy_scope, avatars, night_auto_advance, spaces, timing, topic_pins
+from covey.core import autonomy_scope, avatars, butler_tracks, night_auto_advance, spaces, timing, topic_pins
 from covey.core import worker_failover as pool_rules
 from covey.core.attachments import message_words, parse_attachment_block, split_message_words
 from covey.core.butler import butler_topic_id, is_butler_root, is_butler_root_or_track
@@ -144,7 +145,7 @@ from covey.core.scheduler import is_answer_continuation
 from covey.core.state import read_for_write, read_object, write_json
 from covey.core.statuses import NOT_ENDED
 from covey.core.steer import SteerRefused, SteerUncertain
-from covey.core.topics import TITLE_CHARS, remember_topic_message, set_topic_title, topic_file, topic_title
+from covey.core.topics import TITLE_CHARS, load_topic, remember_topic_message, set_topic_title, topic_file, topic_title
 from covey.core.trace_store import load_trace, trace_path
 from covey.cards.question_cards import SET_ASIDE, SUPPLEMENT
 from covey.feishu import docs as feishu_docs
@@ -184,6 +185,13 @@ def _stamp_job_source_op(state: Path, job_key: str, op_id: str, *, supplement: b
         upsert_job_record(state, clean_key, source_ops=ops, last_source_op=clean_op)
         return
     upsert_job_record(state, clean_key, source_op=clean_op)
+
+
+def _butler_family(topic, chat) -> tuple:
+    """The topics a page op on ``topic`` looks for its task in: the butler's page names the butler's own topic for every track
+    (app/web/web_collect.py folds them into it, core/butler_tracks.py family_ids), so a task on a parallel track is found
+    there too; any other topic is itself alone."""
+    return butler_tracks.family_ids(chat) if is_butler_root(topic, chat) else (topic,)
 
 
 def _target_job_id(payload) -> int | None:
@@ -481,10 +489,22 @@ class Ops:
             raise ValueError("机器人已经不在那个群里，这个话题现在只能看")
         return group
 
-    def topic(self, state, chat, key):
+    def topic(self, state, chat, key, *, allow_butler: bool = False):
         """(app, ctx) of the owner's topic ``key``; ValueError when it is not one (unknown, another chat's, retired, the butler's).
-        A project's lead is one too (``lead_topic``), so its question is answered, set aside and stopped from the page as on its card."""
+        A project's lead is one too (``lead_topic``), so its question is answered and its task stopped from the page as on its card.
+        ``allow_butler``: the butler's own topic and its parallel tracks count too, entered by their topic.json as ``Topics.target``
+        enters a topic (no card names them, so it gives none). Only the ops the butler's page has take it (answer, stop, withdraw and
+        edit a queued message); the others (a browser tab, 到点回来看, 托管, a long command…) have nothing of the butler's to act on."""
         key = str(key or "")
+        if allow_butler and is_butler_root_or_track(key, chat):
+            try:
+                data = load_topic(state, key)
+            except (OSError, ValueError):
+                data = {}
+            app = self.env.topics.apps.get(data.get("harness_id"))
+            if app is None or data.get("chat_id") != chat or data.get("retired"):
+                raise ValueError("管家这条线现在读不到，或已经结束")
+            return app, dataclasses.replace(topic_target(app, chat, data), topic_id=key)
         found = self.env.topics.target(state, key, chat)
         if found is None:
             return self.lead_topic(state, chat, key)
@@ -948,7 +968,10 @@ class Ops:
         if not TOKEN.fullmatch(token):
             raise ValueError("没有问题编号")
         record = read_object(state / "questions" / (token + ".json"))
-        if not record or record.get("chat_id") != chat or (topic and record.get("topic_id") != topic):
+        asked = str(record.get("topic_id") or "")
+        # The butler's page names the butler's own topic for a question of any of its parallel tracks (app/web/web_collect.py).
+        mine = asked == topic or (is_butler_root(topic, chat) and is_butler_root_or_track(asked, chat))
+        if not record or record.get("chat_id") != chat or (topic and not mine):
             raise ValueError("这个问题不认识，或不属于你的私聊")
         if payload.get("restore") is True or payload.get("aside") is True:
             return self.aside(state, chat, row, record, restore=payload.get("restore") is True)
@@ -964,11 +987,9 @@ class Ops:
             return self.settled(state, record, payload)
         if triage.held(record):
             raise ValueError("这个问题还在专项负责人手上，到时间会转给你")
-        topic = str(record.get("topic_id") or topic)
-        if is_butler_root(topic, chat):
-            raise ValueError("管家的问题请在飞书里回答" if self.runtime.access.feishu_deliverable(chat)
-                             else "管家的问题请直接在大厅对话中回复")
-        app, ctx = self.topic(state, chat, topic)
+        # Answered in the topic that asked: a question of a butler's parallel track goes on in that track, as its card's answer does.
+        topic = asked or topic
+        app, ctx = self.topic(state, chat, topic, allow_butler=True)
         note = payload.get("note")
         note = str(note).strip() if isinstance(note, str) else ""
         # Files sent with the answer (data contract v100), saved under the topic's incoming_media as a say's are: a file that
@@ -1020,9 +1041,10 @@ class Ops:
         off 等你 with every question 不回答此题, told to the topic's next turn; until then 撤销 opens it again. A question that waits no
         more and was not set aside is refused as an answer to it is (``settled``)."""
         token, topic = str(record.get("token") or ""), str(record.get("topic_id") or "")
-        if is_butler_root(topic, chat):
-            raise ValueError("管家的问题请在飞书里处理" if self.runtime.access.feishu_deliverable(chat)
-                             else "管家的问题请直接在大厅对话中处理")
+        # The butler's and a lead's own questions have no 不处理 (docs/ui.md U4), on the page as on their cards. 撤销 of a lead's
+        # question set aside before that rule reached the page still opens it again.
+        if is_butler_root_or_track(topic, chat) or (not restore and projects.is_lead_topic(state, topic, chat)):
+            raise ValueError("管家和负责人问的题不能点不处理：请直接回答，或只写补充说明提交")
         status = record.get("status", "pending")
         if restore and status == "pending":
             return "这组题已经在等你了"
@@ -1489,7 +1511,7 @@ class Ops:
         without moving the project (core/projects.py update without ``stamp``)."""
         if not projects.enabled():
             raise ValueError("专项功能未开启，无法改专项的托管设置")
-        record = self.owned_project(state, chat, row, "改托管设置")
+        record = self.owned_project(state, chat, row, "改专项的托管设置")
         if projects.state_of(record) == projects.CANCELLED:
             raise ValueError("已取消的专项不能改托管设置")
         mode = autonomy_scope.parse_mode(payload.get("mode"), payload.get("confirm"))
@@ -1515,7 +1537,7 @@ class Ops:
         """Rename a project from the page (v66, core/projects.py set_name): writes name_by='owner' and preserves updated_at."""
         if not projects.enabled():
             raise ValueError("专项功能未开启，无法给专项改名")
-        record = self.owned_project(state, chat, row, "改名")
+        record = self.owned_project(state, chat, row, "给专项改名")
         if projects.state_of(record) == projects.CANCELLED:
             raise ValueError("已取消的专项不能改名")
         title = payload.get("title")
@@ -1534,7 +1556,7 @@ class Ops:
         """Change a project lead's avatar from the page (v66, core/avatars.py set_lead_name): shared with Feishu cards."""
         if not projects.enabled():
             raise ValueError("专项功能未开启，无法更换专项头像")
-        record = self.owned_project(state, chat, row, "换头像")
+        record = self.owned_project(state, chat, row, "换专项头像")
         if projects.state_of(record) == projects.CANCELLED:
             raise ValueError("已取消的专项不能更换头像")
         avatar = payload.get("avatar")
@@ -1553,13 +1575,8 @@ class Ops:
     def forget(self, state, chat, row, payload) -> str:
         """One entry of a project's memory voided, as 删 on the project card does it (core/project_memory.py delete: a tombstone the lead's
         pack keeps for 30 days, so it is not noted again)."""
-        pid = str(row.get("project_key") or payload.get("project_key") or "")
-        entry = str(payload.get("entry_id") or "")
-        if not projects.valid_id(pid):
-            raise ValueError("没有专项编号")
-        record = projects.read_record(state, pid)
-        if not record or record.get("chat_id") != chat:
-            raise ValueError("这个专项不认识，或不在你的私聊里")
+        record = self.owned_project(state, chat, row, "作废专项记忆")
+        pid, entry = str(record["id"]), str(payload.get("entry_id") or "")
         found = next((each for each in project_memory.live(state, record) if each["id"] == entry), None)
         ref = f"project:{pid}:{entry}"
         was = memstore.find(state, ref) if found is not None else None
@@ -1573,7 +1590,9 @@ class Ops:
     def stop(self, state, chat, row, payload) -> str:
         """停止 on the page: the topic's task at work (``supplement_target_of``) asked to stop as its card's 停止 does, sent on to its task runner
         when one runs it; then the question it waits on and a launch card not started yet are closed. With ``job_id`` (data contract v71),
-        withdraws only that unstarted queued task without stopping the running one. Failed when it has none of these."""
+        withdraws only that unstarted queued task without stopping the running one. Failed when it has none of these.
+        On the butler's page the task may be on any of its parallel tracks (``_butler_family``): the stop goes to the track that has
+        it, and only that track's question, launch card and wake-ups go with it (another track's question card stays open)."""
         if payload.get("collab"):
             return self.stop_collab(state, chat, str(payload.get("collab")))
         raw_job = payload.get("job_id")
@@ -1582,8 +1601,9 @@ class Ops:
         target_job_id = _target_job_id(payload)
         from covey.app import runner_ipc
         topic = str(row.get("topic_key") or "")
-        app, ctx = self.topic(state, chat, topic)
-        topic_jobs = self.runtime.jobs.topic_jobs(topic, chat)
+        app, ctx = self.topic(state, chat, topic, allow_butler=True)
+        filed = [(member, each) for member in _butler_family(topic, chat) for each in self.runtime.jobs.topic_jobs(member, chat)]
+        topic_jobs = [each for _, each in filed]
         if target_job_id is not None:
             target = next((each for each in topic_jobs if int(each.job_id) == target_job_id), None)
             if target is None or getattr(target, "cancelled_before_start", False) or job_stage(target) == "ended":
@@ -1596,8 +1616,21 @@ class Ops:
             # The task at work, as a supplement takes it: not the newest of all, which with a message queued behind it
             # took the queued one out and let the task the owner looked at go on.
             job = supplement_target_of(topic_jobs, job_stage)
-        waiting = self.asking(state, chat, topic) or any(
-            record.get("status") == "waiting_user" for record in topic_job_records(state, topic, chat_id=chat))
+
+        def waits(member) -> bool:
+            return self.asking(state, chat, member) or any(
+                record.get("status") == "waiting_user" for record in topic_job_records(state, member, chat_id=chat))
+
+        # The track the task is on, or with none at work the first track that waits for the owner: the runner and the card take a
+        # stop only for the topic its task is of (app/runner_ipc.py, app/clicks/task_controls.py), so it is sent from there.
+        actual = next((member for member, each in filed if each is job), topic)
+        waiting = waits(actual)
+        if job is None and not waiting:
+            actual = next((member for member in _butler_family(topic, chat)[1:] if waits(member)), topic)
+            waiting = actual != topic
+        if actual != topic:
+            app, ctx = self.topic(state, chat, actual, allow_butler=True)
+            topic = actual
         from covey.app.launch.launch import close_open_launches
         starts = bool(board_read.launch_card(state, topic, chat))
         if job is None and not waiting and not starts:
@@ -1652,15 +1685,19 @@ class Ops:
         return "；".join(said)
 
     def cancel_queued_job(self, state, chat, row, raw_job: str) -> str:
-        """Withdraw one unstarted queued task ``raw_job`` of the topic (data contract v71), leaving any running task alone."""
+        """Withdraw one unstarted queued task ``raw_job`` of the topic (data contract v71), leaving any running task alone. On the
+        butler's page it may be queued on any of its parallel tracks (``_butler_family``): withdrawn from the track it is on."""
         if not raw_job.isdigit() or int(raw_job) <= 0:
             raise ValueError("任务编号不合法")
         job_id = int(raw_job)
         topic = str(row.get("topic_key") or "")
-        app, _ = self.topic(state, chat, topic)
-        target = next((each for each in self.runtime.jobs.topic_jobs(topic, chat) if int(each.job_id) == job_id), None)
+        app, _ = self.topic(state, chat, topic, allow_butler=True)
+        family = _butler_family(topic, chat)
+        member, target = next(((member, each) for member in family for each in self.runtime.jobs.topic_jobs(member, chat)
+                               if int(each.job_id) == job_id), (topic, None))
         if target is None:
-            disk = next((r for r in topic_job_records(state, topic, chat_id=chat) if str(r.get("job_id") or "") == raw_job), None)
+            disk = next((r for member in family for r in topic_job_records(state, member, chat_id=chat)
+                         if str(r.get("job_id") or "") == raw_job), None)
             if disk is not None and disk.get("status") == "cancelled" and disk.get("never_started"):
                 return f"排队任务 #{job_id} 已经撤回"
             raise ValueError(f"排队任务 #{job_id} 已开始或已结束，未撤回")
@@ -1670,6 +1707,9 @@ class Ops:
             raise ValueError("这是问题卡的回答任务，不能按排队消息撤回")
         if job_stage(target) != "queued":
             raise ValueError(f"任务 #{job_id} 已经开始执行，如需停下请点停止")
+        if member != topic:  # Queued on one of the butler's parallel tracks: withdrawn as a message of that track.
+            topic = member
+            app, _ = self.topic(state, chat, topic, allow_butler=True)
         message = PREFIX + str(row.get("op_id"))
         remember_topic_message(state, topic, chat, message)
         stop_ctx = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
@@ -1679,7 +1719,8 @@ class Ops:
         return f"已撤回排队的任务 #{job_id}"
 
     def queue_edit(self, state, chat, row, payload) -> str:
-        """Edit the user words of one unstarted queued task in place (data contract v75), keeping order and attachments."""
+        """Edit the user words of one unstarted queued task in place (data contract v75), keeping order and attachments. On the
+        butler's page it may be queued on any of its parallel tracks (``_butler_family``), as for ``cancel_queued_job``."""
         raw_job = str(payload.get("job_id") or "").strip()
         if not raw_job.isdigit() or int(raw_job) <= 0:
             raise ValueError("任务编号不合法")
@@ -1690,10 +1731,13 @@ class Ops:
             raise ValueError(f"话太长（超过 {SAY_CHARS} 字）")
         job_id = int(raw_job)
         topic = str(row.get("topic_key") or "")
-        app, ctx = self.topic(state, chat, topic)
-        target = next((each for each in self.runtime.jobs.topic_jobs(topic, chat) if int(each.job_id) == job_id), None)
+        app, ctx = self.topic(state, chat, topic, allow_butler=True)
+        family = _butler_family(topic, chat)
+        member, target = next(((member, each) for member in family for each in self.runtime.jobs.topic_jobs(member, chat)
+                               if int(each.job_id) == job_id), (topic, None))
         if target is None:
-            disk = next((r for r in topic_job_records(state, topic, chat_id=chat) if str(r.get("job_id") or "") == raw_job), None)
+            disk = next((r for member in family for r in topic_job_records(state, member, chat_id=chat)
+                         if str(r.get("job_id") or "") == raw_job), None)
             if disk is not None and disk.get("status") == "cancelled" and disk.get("never_started"):
                 raise ValueError(f"排队任务 #{job_id} 已撤回，无法修改")
             raise ValueError(f"排队任务 #{job_id} 已开始执行或已结束，无法修改")
@@ -1703,6 +1747,9 @@ class Ops:
             raise ValueError("这是问题卡的回答任务，不能按排队消息修改")
         if job_stage(target) != "queued":
             raise ValueError(f"任务 #{job_id} 已经开始执行，无法修改")
+        if member != topic:  # Queued on one of the butler's parallel tracks: its card and history are that track's.
+            topic = member
+            app, ctx = self.topic(state, chat, topic, allow_butler=True)
         lock = getattr(target, "execution_lock", None)
         if lock is None:
             raise ValueError(f"任务 #{job_id} 当前状态不支持原地修改")
@@ -1865,6 +1912,8 @@ class Ops:
         (正在整理（12/40））; off, ``failed``."""
         from covey.core import project_proposals
 
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
+            raise ValueError("只有机器人的使用者能整理专项")
         tidy = getattr(self.env, "tidy", None)
         if tidy is None or not project_proposals.enabled():
             raise ValueError("整理专项关着：这个部署没开它")
@@ -1880,6 +1929,8 @@ class Ops:
         failed why nothing was done."""
         from covey.core import project_proposals
 
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
+            raise ValueError("只有机器人的使用者能整理专项")
         tidy = getattr(self.env, "tidy", None)
         if tidy is None or not project_proposals.enabled():
             raise ValueError("整理专项关着：这个部署没开它")
@@ -2709,7 +2760,7 @@ class Ops:
         if not record or record.get("chat_id") != chat:
             raise ValueError("这个专项不认识，或不在你的私聊里")
         if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
-            raise ValueError(f"只有机器人的使用者能{what}专项")
+            raise ValueError(f"只有机器人的使用者能{what}")
         return record
 
     def project_stop(self, state, chat, row, payload) -> str:
@@ -2718,7 +2769,7 @@ class Ops:
         停住 as the owner's stop, the lead's and the member topics' queued and running tasks asked to stop (stop source ``project``,
         the owner's own, as on the card: his 继续 lets the lead hand them work again, app/project/project_tools.py owner_held). Any other
         state, or the pause card's choice made already, says why and does nothing."""
-        record = self.owned_project(state, chat, row, "停止")
+        record = self.owned_project(state, chat, row, "停止专项")
         pid, name = str(record["id"]), str(record.get("name") or "专项")[:30]
         ask = record.get("pause_ask") if isinstance(record.get("pause_ask"), dict) else None
         if record.get("state") == projects.ACTIVE:
@@ -2748,7 +2799,7 @@ class Ops:
         of his own choosing on a project that is on (the lead sums up and calls project_finish). The lead's own gates go first
         and refuse with their reason, nothing done: a member topic running or waiting for the owner (app/project/project_lead.py
         live_members), the 目标检查表 or 协作 gaps not dealt with (app/project/project_tools.py checklist_gate)."""
-        record = self.owned_project(state, chat, row, "收尾")
+        record = self.owned_project(state, chat, row, "收尾专项")
         pid, name = str(record["id"]), str(record.get("name") or "专项")[:30]
         if record.get("state") not in (projects.ACTIVE, projects.PAUSED):
             raise ValueError(f"专项「{name}」已经{'做完' if record.get('state') == projects.DONE else '取消'}了，不用再收尾")
@@ -2808,6 +2859,8 @@ class Ops:
         its own (app/panels/self_upgrade.py). Only with an upgrader set up; never with a topic or a project."""
         if row.get("topic_key") or row.get("project_key"):
             raise ValueError("upgrade 不带话题和专项")
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
+            raise ValueError("只有机器人的使用者能检查和更新版本")
         action = str(payload.get("action") or "")
         if action not in ("check", "run"):
             raise ValueError("upgrade 的 action 只能是 check 或 run")
@@ -2945,6 +2998,8 @@ class Ops:
             raise ValueError("没有话题编号")
         if row.get("project_key"):
             raise ValueError("browser_op 不带专项编号")
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
+            raise ValueError("只有机器人的使用者能操作网页签")
         if self.browser is None:
             raise ValueError("这个 Covey 没有网页签")
         self.topic(state, chat, topic)
@@ -3011,13 +3066,9 @@ class Ops:
     def reopen(self, state, chat, row, payload) -> str:
         """重新打开 of a project that is done, and 继续 of one a guard or the owner stopped (``projects.RESUMABLE``): on again.
         The project's item goes up with the ack (``_note_projects``): the page swaps its read-only bar for the input box as it
-        sees done, not a full minute later at the next pass."""
-        pid = str(row.get("project_key") or "")
-        if not projects.valid_id(pid):
-            raise ValueError("没有专项编号")
-        record = projects.read_record(state, pid)
-        if not record or record.get("chat_id") != chat:
-            raise ValueError("这个专项不认识，或不在你的私聊里")
+        sees done, not a full minute later at the next pass. Only the owner's (``owned_project``), as every other change of a project."""
+        record = self.owned_project(state, chat, row, "重开专项")
+        pid = str(record["id"])
         if record.get("state") == projects.CANCELLED:
             raise ValueError("这个专项已经取消，不能重开")
         if record.get("state") == projects.ACTIVE:

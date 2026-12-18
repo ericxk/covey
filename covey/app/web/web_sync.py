@@ -62,7 +62,7 @@ from covey.cards.settings_rows import (BACKUP_EFFORT, BACKUP_HARNESS, BACKUP_MOD
                                         EFFORT, HARNESS, MODEL, PROVIDER, WORKER_BACKUP_RESTORE)
 from covey.core import (agent_command, avatars, board_read, channel_ids, file_cache, model_names, night_auto_advance, notes, projects,
                         spaces, store, topic_gist, topic_pins, web_sync)
-from covey.core.butler import butler_topic_id, enabled as butler_on, is_butler_root
+from covey.core.butler import butler_topic_id, enabled as butler_on, is_butler_root, is_butler_root_or_track
 from covey.core.jobs import topic_job_records
 from covey.core.topics import topic_file, topic_files
 from covey.core.loops import Stuck, Worker
@@ -3521,8 +3521,11 @@ class WebSync:
         try:
             record = read_object(state / "questions" / (token + ".json"))
             rec_topic = str(record.get("topic_id") or "")
-            if rec_topic:
-                topic = rec_topic
+            # A question of one of the butler's parallel tracks is the butler page's (Collector.track_queued): its item names the
+            # butler's own topic, and that topic is the one built beside the ack.
+            shown = butler_topic_id(chat) if is_butler_root_or_track(rec_topic, chat) else rec_topic
+            if shown:
+                topic = shown
             allowed = {chat, *self.shown_groups()}
             if ((record.get("chat_id") in allowed or self.kept_outside(record)) and rec_topic
                     and (is_restore or record.get("status", "pending") != "pending")):
@@ -3533,7 +3536,7 @@ class WebSync:
                 # A card that went on by itself is drawn with its turn's status (web_pairing.auto_control), as the topic's build has it.
                 auto = night_auto_advance.auto_answered(record)
                 rec_jobs = topic_job_records(state, rec_topic, readonly=True) if is_restore or auto else ()
-                made = web_pairing.question(record, rec_topic, 0, found.id if found is not None else "", int(label[1:]) if label[1:].isdigit() else 0, rec_jobs)
+                made = web_pairing.question(record, shown, 0, found.id if found is not None else "", int(label[1:]) if label[1:].isdigit() else 0, rec_jobs)
                 if made:
                     q_item = web_sync.item("question", token, made, ver=read_ver)
                     with self.backlog_lock:

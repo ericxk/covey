@@ -432,7 +432,10 @@ class Projects:
         """The project's card. An upgrade takes the 派发卡's own (the same card id and message): under the card's lock the
         dispatch record is settled first (``DispatchCards`` writes it no more) and the sequence is handed on, then the
         project adopts the card. A card that cannot be taken (no card, or the dispatch record ended some other way) or a
-        project opened directly sends its own."""
+        project opened directly sends its own. A chat Feishu does not deliver to (a deployment with the web page alone) has no card
+        to send: the step is done, and the project goes on to its members and receipt (the page shows it from its record)."""
+        if not self.env.runtime.access.feishu_deliverable(str(record.get("chat_id") or "")):
+            return True
         state, origin = Path(self.env.state_dir), record.get("origin") or {}
         if origin.get("kind") != "upgrade":
             return bool(project_cards.created(self.env, record))

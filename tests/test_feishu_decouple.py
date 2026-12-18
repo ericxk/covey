@@ -14,6 +14,7 @@ from unittest import mock
 
 from support import REPO, make_context, make_job
 from support.records import write_job, write_topic
+from support.butler import switch_on
 from support.world import UnifiedCase
 
 from covey.app.access import Access
@@ -281,6 +282,46 @@ class PureWebTopicAndDeliveryTest(UnifiedCase):
             self.assertEqual(row["outbox_state"], "delivered")
             self.assertEqual(int(row.get("outbox_attempts") or 0), 1)
         self.assertEqual(ended_topics, [topic_id, topic_id])
+
+
+class PureWebButlerQuestionTest(UnifiedCase):
+    """With no Feishu the butler's question had no way out: the page refused it (请直接在大厅对话中回复), and a word to the butler
+    in the hall quotes no card, so it started a new turn and the question waited on for good. The page answers it now, as a
+    topic's: closed, and the butler's turn goes on with the answer."""
+
+    TOKEN = "0123456789abcdef"
+
+    def setUp(self):
+        super().setUp()
+        switch_on(self)
+        self.app.runtime.feishu_enabled = False
+        self.app.runtime.profile = ""
+        self.app.runtime.owner_open_id = owner_identity.ensure_local_identity(self.ctx.state_dir).owner_id
+        self.state, self.chat = self.ctx.state_dir, WEB_OWNER_SPACE
+
+    def test_the_butlers_question_is_answered_on_the_page_and_its_turn_goes_on(self):
+        from covey.app.web import web_ops
+        from covey.core.butler import butler_topic_id
+        from covey.core.state import read_object
+        butler = butler_topic_id(self.chat)
+        self.assertFalse(self.app.runtime.access.feishu_deliverable(self.chat))
+        # As app/butler/butler.py keep_topic writes it: no root message, the topic named in the file.
+        write_topic(self.state, {"topic_id": butler}, topic_id=butler, chat_id=self.chat, harness_id="claude", main_thread=True,
+                    root_id="", workspace_name="main-space", workdir=str(self.work))
+        write_job(self.state, "web-b1", topic_id=butler, chat_id=self.chat, job_id=1, status="waiting_user", message_id="web-b1",
+                  backend="claude", model="", effort="", model_settings_snapshot=True)
+        write_json(self.state / "questions" / f"{self.TOKEN}.json", {
+            "token": self.TOKEN, "chat_id": self.chat, "topic_id": butler, "status": "pending", "created_at": time.time(),
+            "job_id": 1, "web_only_display": True,
+            "questions": [{"id": "q1", "header": "选哪个", "question": "用哪个库？", "options": [{"label": "A"}, {"label": "B"}]}]})
+        ops = web_ops.Ops(SimpleNamespace(runtime=self.app.runtime, state_dir=self.state, topics=self.app.topics), self.app.web_message)
+        self.app.messenger.send_message = mock.Mock(side_effect=AssertionError("must not call Feishu send_message"))
+        with mock.patch("covey.app.submission.prestart_runner"):
+            said = ops.run({"kind": "answer", "op_id": "op-w1", "topic_key": butler, "payload": {"token": self.TOKEN, "answers": {"q1": "B"}}})
+        self.assertEqual(said, ("done", "答案已交给任务"))
+        self.assertEqual(read_object(self.state / "questions" / f"{self.TOKEN}.json")["status"], "answered")
+        follow = find_job_record(self.state, "answer-" + self.TOKEN)
+        self.assertEqual((follow["topic_id"], follow["chat_id"]), (butler, self.chat))
 
 
 class WebLoginWithoutFeishuTest(unittest.TestCase):

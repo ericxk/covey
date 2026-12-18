@@ -611,6 +611,24 @@ class DirectTest(UpCase):
         self.assertEqual(routed_topic(self.state, CHAT, project["card"]["message_id"]), project["lead_topic_id"])
         self.assertIn("已开专项「迁移订单库」", answer["text"])
 
+    def test_with_no_feishu_a_project_opens_without_its_card_and_its_lead_can_switch(self):
+        """A deployment with the web page alone sends no 专项卡: the card step waited for one forever, so a project never got to its
+        receipt, and the lead's 换配置 found no card message to reach it by. The step is done with no card; the switch reaches the
+        lead by its own alias, as a say from the page does."""
+        from covey.app.project import lead_harness
+        with mock.patch.object(self.app.runtime.access, "feishu_deliverable", return_value=False):
+            answer = self.start("p1", project=True, title="迁移订单库", prompt="把订单库迁到新集群")
+        self.assertTrue(answer["ok"], answer)
+        project = projects.read_record(self.state, answer["data"]["project_id"])
+        self.assertEqual(set(project["steps"]), set(upgrades.START_STEPS))
+        self.assertEqual(self.sent.call_count, 0)  # No card, and nothing else sent to Feishu for it.
+        self.assertEqual(projects.card_message(project), "")
+        self.assertEqual([receipt["kind"] for receipt in self.receipts(project["id"])], ["start"])
+        lead = project["lead_topic_id"]
+        found = lead_harness.target(self.app.topics, self.state, lead, CHAT)
+        self.assertIsNotNone(found)
+        self.assertEqual((found[1].topic_id, found[3]["id"]), (lead, project["id"]))
+
     def test_a_project_on_a_devices_workspace_is_refused_and_an_older_ones_pack_says_to_use_the_device_from_the_home(self):
         # 用户 D2Y4T: no project (no topic) opens on a device's workspace any more; one opened there before keeps its lead here,
         # and its pack says its new topics start in the home and use the device with covey device.

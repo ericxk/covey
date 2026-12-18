@@ -19,6 +19,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from covey.app.turns import browser_waits
@@ -610,8 +611,10 @@ class WebBrowserTest(unittest.TestCase):
 
 
 class OpsTest(unittest.TestCase):
-    def ops(self):
+    def ops(self, owner="ou_owner"):
         ops = web_ops.Ops.__new__(web_ops.Ops)
+        ops.env = SimpleNamespace(runtime=SimpleNamespace(access=SimpleNamespace(owner_id=lambda: owner,
+                                                                                is_owner=lambda open_id: open_id == "ou_owner")))
         ops.browser = mock.Mock(op=mock.Mock(return_value="送到了"))
         ops.topic = mock.Mock()
         return ops
@@ -627,6 +630,14 @@ class OpsTest(unittest.TestCase):
         ops.browser = None
         with self.assertRaisesRegex(ValueError, "没有网页签"):
             ops.browser_op(Path("/absolute/state"), "chat", {"topic_key": TOPIC}, {"action": "takeover"})
+
+    def test_browser_op_is_the_owners_alone(self):
+        """It clicks, types and takes over the 常驻浏览器: only the owner (app/access.py is_owner), as every other op that acts."""
+        ops = self.ops(owner="ou_someone")
+        with self.assertRaisesRegex(ValueError, "只有机器人的使用者能操作网页签"):
+            ops.browser_op(Path("/absolute/state"), "chat", {"topic_key": TOPIC}, {"action": "takeover"})
+        ops.browser.op.assert_not_called()
+        ops.topic.assert_not_called()
 
     def test_the_kind_is_known_on_both_sides(self):
         self.assertIn("browser_op", web_sync.KINDS)

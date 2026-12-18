@@ -15,7 +15,7 @@ from covey.app import runner_ipc
 from covey.app.web import web_collect, web_turns
 from covey.app.project import project_lead, project_loop, project_tools
 from covey.app.memory import memory_collect  # noqa: E402
-from covey.core import criteria, projects, revisits, web_sync  # noqa: E402
+from covey.core import criteria, project_memory, projects, revisits, web_sync  # noqa: E402
 from covey.core.jobs import find_job_record, upsert_job_record  # noqa: E402
 from test_project_lead import LEAD, PID  # noqa: E402
 from support.records import write_job  # noqa: E402
@@ -426,6 +426,50 @@ class AsksFollowTest(WebCase):
         self.assertEqual(collector.asks["stuck"], 0)
         collector.collect_hot(CHAT, T0 + web_collect.BOARD_SECONDS)
         self.assertEqual(collector.asks["stuck"], 1)
+
+
+class OwnerOnlyTest(V34Case):
+    """重开、作废记忆、整理专项和它的决定、检查与升级版本、网页签：每一个都只认用户（app/access.py is_owner），和停止、收尾专项一样
+    （重开、作废记忆经同一处 owned_project）。网页服务端也只放用户进来，这里是 Bridge 自己的一道：别人的操作回 failed，什么都不改。"""
+
+    def setUp(self):
+        super().setUp()
+        from test_web_sync import FakeTidy
+        from covey.core import project_proposals
+        self.env.tidy = FakeTidy()
+        self.env.tidy.start = mock.Mock(return_value=project_proposals.WEB_STARTED_WORDS)
+        self.enterContext(mock.patch.dict("os.environ", {project_proposals.ENV: "suggest"}))
+        projects.update(self.state, PID, lambda r: r.update(state=projects.DONE, state_reason="迁完了"))
+        self.entry, _ = project_memory.add(self.state, PID, "数据库先别动，等对账脚本出来以后再说", "constraint", "owner")
+        self.sync.ops.browser = mock.Mock(op=mock.Mock(return_value="送到了"))
+
+    def test_each_is_refused_to_anyone_but_the_owner_and_changes_nothing(self):
+        self.runtime.access.is_owner = lambda open_id: False
+        cases = (("reopen", {"project": PID}, "只有机器人的使用者能重开专项"),
+                 ("forget", {"project": PID, "entry_id": self.entry["id"]}, "只有机器人的使用者能作废专项记忆"),
+                 ("tidy", {"scope": ""}, "只有机器人的使用者能整理专项"),
+                 ("tidy_decide", {"proposal": "p1", "choice": "ok"}, "只有机器人的使用者能整理专项"),
+                 ("upgrade", {"action": "run"}, "只有机器人的使用者能检查和更新版本"),
+                 ("browser_op", {"topic": TOPIC, "action": "takeover"}, "只有机器人的使用者能操作网页签"))
+        for n, (kind, fields, words) in enumerate(cases, 1):
+            with self.subTest(kind=kind):
+                fields = dict(fields)
+                ack = self.run_op(kind, f"op-o{n}", topic=fields.pop("topic", None), project=fields.pop("project", None), **fields)
+                self.assertEqual((ack["state"], ack["message"]), ("failed", words))
+        self.assertEqual(self.reload()["state"], projects.DONE)
+        self.assertEqual([each["id"] for each in project_memory.live(self.state, self.reload())], [self.entry["id"]])
+        self.env.tidy.start.assert_not_called()
+        self.assertEqual(self.env.tidy.decided, [])
+        self.sync.ops.browser.op.assert_not_called()
+
+    def test_the_owners_go_through_as_before(self):
+        self.assertEqual(self.run_op("reopen", "op-o7", project=PID)["state"], "done")
+        self.assertEqual(self.reload()["state"], projects.ACTIVE)
+        ack = self.run_op("forget", "op-o8", project=PID, entry_id=self.entry["id"])
+        self.assertEqual((ack["state"], ack["message"]), ("done", "已作废：数据库先别动，等对账脚本出来以后再说"))
+        self.assertEqual(self.run_op("tidy", "op-o9", scope="")["state"], "done")
+        self.assertEqual(self.run_op("tidy_decide", "op-o10", proposal="p1", choice="ok")["state"], "done")
+        self.assertEqual(self.env.tidy.decided, [("p1", "ok")])
 
 
 class KindsTest(V34Case):

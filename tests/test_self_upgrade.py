@@ -576,9 +576,12 @@ class StartTests(Case):
             self.assertFalse(up.due())
 
 
+OWNER = SimpleNamespace(access=SimpleNamespace(owner_id=lambda: "ou_owner", is_owner=lambda open_id: open_id == "ou_owner"))
+
+
 class OpTests(Case):
     def ops(self, up):
-        return SimpleNamespace(self_upgrade=up)
+        return SimpleNamespace(self_upgrade=up, runtime=OWNER)
 
     def test_check_and_run_from_the_page(self):
         with self.assertRaisesRegex(ValueError, "未配置"):
@@ -605,7 +608,7 @@ class OpTests(Case):
     def checked(self, up):
         """The page's check (Ops.upgrade) and its thread run to its end: the operation's words; ``checked`` called once."""
         told = []
-        ops = SimpleNamespace(self_upgrade=up, checked=lambda: told.append(up.checking))
+        ops = SimpleNamespace(self_upgrade=up, checked=lambda: told.append(up.checking), runtime=OWNER)
         said = Ops.upgrade(ops, self.state, "oc_chat", {}, {"action": "check"})
         self.assertTrue(up.checking or told)  # The item says a check is under way from the done on.
         deadline = time.monotonic() + 5
@@ -618,7 +621,20 @@ class OpTests(Case):
         upgrader_file(self.home)
         up = self.up(run=answered(STATUS))
         up.checking = True
-        self.assertEqual(Ops.upgrade(SimpleNamespace(self_upgrade=up), self.state, "oc_chat", {}, {"action": "check"}), "正在检查更新")
+        self.assertEqual(Ops.upgrade(self.ops(up), self.state, "oc_chat", {}, {"action": "check"}), "正在检查更新")
+
+    def test_only_the_owner_checks_or_upgrades(self):
+        """``run`` starts an upgrade of this machine in a process of its own: the owner's alone (app/access.py is_owner), as
+        刷新额度 next to it is; nothing is checked or started for anyone else."""
+        upgrader_file(self.home)
+        started = []
+        up = self.up(run=answered(STATUS), popen=lambda argv, **kw: started.append(argv))
+        stranger = SimpleNamespace(self_upgrade=up, runtime=SimpleNamespace(access=SimpleNamespace(
+            owner_id=lambda: "ou_someone", is_owner=lambda open_id: open_id == "ou_owner")))
+        for action in ("check", "run"):
+            with self.assertRaisesRegex(ValueError, "只有机器人的使用者能检查和更新版本"):
+                Ops.upgrade(stranger, self.state, "oc_chat", {"op_id": "op-x"}, {"action": action})
+        self.assertEqual((started, up.checking), ([], False))
 
 
 class UpgradePushTest(WebCase):
@@ -718,7 +734,7 @@ class CheckHardeningTest(Case):
         up = self.up(run=slow_run)
         self_upgrade.write(up.status_path, {"live": "11111111", "latest": "old00000", "checked_at": 100.0, "error": ""})
         self.now = 100.0 + self_upgrade.CHECK_SECONDS + 10
-        ops = Ops(SimpleNamespace(runtime=SimpleNamespace(log=lambda text: None), topics=SimpleNamespace(apps={}),
+        ops = Ops(SimpleNamespace(runtime=SimpleNamespace(log=lambda text: None, access=OWNER.access), topics=SimpleNamespace(apps={}),
                                   state_dir=self.state))
         ops._upgrader = up
         pushed = threading.Event()

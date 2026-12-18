@@ -344,9 +344,10 @@ def active_live_job(records, questions, top_level=False):
     return job if job is not None else waiting
 
 
-def queued_jobs_of(records, active, butler=False, *, paused=False) -> tuple:
-    """(oldest QUEUED_JOBS_MAX queued user jobs behind ``active``, total count) for ``topic.queued_jobs`` (data contract v75)."""
-    if butler or (active is None and not paused):
+def queued_jobs_of(records, active, paused=False) -> tuple:
+    """(oldest QUEUED_JOBS_MAX queued user jobs behind ``active``, total count) for ``topic.queued_jobs`` (data contract v75): of
+    an ordinary topic, a lead and the butler alike (its parallel tracks' too, ``Collector.track_queued``)."""
+    if active is None and not paused:
         return [], 0
     out = []
     for record in records:
@@ -384,14 +385,14 @@ def queued_jobs_of(records, active, butler=False, *, paused=False) -> tuple:
     return out[:QUEUED_JOBS_MAX], len(out)
 
 
-def hidden_queued_mids(records, active, butler=False, *, paused=False) -> set:
+def hidden_queued_mids(records, active, paused=False) -> set:
     """Message ids of user rows held out of ``turns``: all jobs queued behind ``active`` and withdrawn queued jobs."""
     hidden = set()
     for record in records:
         mid = str(record.get("message_id") or "")
         if not mid:
             continue
-        if (not butler and (active is not None or paused) and record is not active
+        if ((active is not None or paused) and record is not active
                 and record.get("status") == "queued" and not projects.is_wake(mid)
                 and not is_answer_continuation(record)):
             hidden.add(mid)
@@ -2403,8 +2404,11 @@ class Collector:
         top_level = butler or project is not None
         paused = not top_level and _question_blocks_queue(records, questions)
         active = active_live_job(records, questions, top_level=top_level)
-        queued_items, queued_total = queued_jobs_of(records, active, butler=butler, paused=paused)
+        queued_items, queued_total = queued_jobs_of(records, active, paused=paused)
         tracks = tuple((slot, track) for slot, track in enumerate(butler_tracks.family_ids(chat)[1:], 1)) if butler else ()
+        track_questions = []
+        if tracks:
+            queued_items, queued_total, track_questions = self.track_queued(state, chat, tracks, queued_items, queued_total)
         is_group = chat in self.scope and not (butler or project)
         is_answer_only = (not (butler or project) and isinstance(topic, str) and bool(topic)
                           and "/" not in topic and topic != ".." and data.get(agent_command.FIELD) is True)
@@ -2412,7 +2416,7 @@ class Collector:
             state=state, chat=chat, topic=topic, records=records, latest=latest, project=project, now=now,
             questions=questions, form=form, butler=butler, topic_data=data, topic_stamp=stamp,
             is_group=is_group, is_answer_only=is_answer_only, active=active,
-            hidden=frozenset(hidden_queued_mids(records, active, butler=butler, paused=paused)), tracks=tracks,
+            hidden=frozenset(hidden_queued_mids(records, active, paused=paused)), tracks=tracks,
             live_record=live, live_checkpoint=live_cp,
         )
         turn_items, count, last_seq, context = self._topic_turn_items(ctx)
@@ -2546,7 +2550,33 @@ class Collector:
             made = owner_question(state, chat, web_pairing.question(row, topic, count, body["project_key"], number, records, questions))
             if made:
                 out.append(web_sync.item("question", row.get("token"), made))
+        for row, live_records in track_questions:  # The butler's parallel tracks ask on its page, as its own topic.
+            made = owner_question(state, chat, web_pairing.question(row, topic, count, "", 0, live_records))
+            if made:
+                out.append(web_sync.item("question", row.get("token"), made))
         return out
+
+    @staticmethod
+    def track_queued(state, chat, tracks, queued_items, queued_total) -> tuple:
+        """(queued_jobs, queued_total, [(question, its track's live records)]) of the butler's page with its parallel tracks
+        (core/butler_tracks.py slots 1..SLOTS, ``tracks`` [(slot, topic id)]): a message that queues behind a busy track is one of
+        the page's queued bubbles beside slot 0's (``queued_items``, ``queued_total``), oldest first, and a track's question is
+        the page's to answer (app/web/web_ops.py finds the track of either). One index query of the tracks' tasks not ended and
+        one of their questions, not one a track."""
+        wanted = {track for _, track in tracks}
+        live_records = sorted(select_job_records(state, lambda record: record.get("topic_id") in wanted, chat_id=chat,
+                                                 status=NOT_ENDED, readonly=True), key=board_read.job_number)
+        by_track = {track: [record for record in live_records if record.get("topic_id") == track] for track in wanted}
+        merged, total = list(queued_items), queued_total
+        for mine in by_track.values():
+            # As the track's turns hide them (``track_turns``): its own reading of what runs, as a top-level conversation's.
+            items, count = queued_jobs_of(mine, active_live_job(mine, (), top_level=True))
+            merged += items
+            total += count
+        merged.sort(key=lambda item: item["created_at"])
+        asked = sorted((row for _, row in directory_store(state / "questions").query(
+            lambda record: record.get("topic_id") in wanted, chat_id=chat, readonly=True)), key=lambda row: row.get("created_at") or 0)
+        return merged[:QUEUED_JOBS_MAX], total, [(row, by_track.get(str(row.get("topic_id") or ""), [])) for row in asked]
 
     def harness_of(self, harness, model, data) -> dict:
         """A topic item's ``harness_title`` and ``actions`` (data contract v62, app/web/web_switch.py harness_fields) for the Harness and
@@ -3334,7 +3364,7 @@ class Collector:
         top_level = butler or project is not None
         paused = not top_level and _question_blocks_queue(records, questions)
         active = active_live_job(records, questions, top_level=top_level)
-        hidden = frozenset(hidden_queued_mids(records, active, butler=butler, paused=paused))
+        hidden = frozenset(hidden_queued_mids(records, active, paused=paused))
         ctx = _TurnCtx(
             state=state, chat="", topic=topic, records=records, latest=latest, project=project, now=now,
             questions=list(questions), form=form or {}, butler=butler, topic_data={}, topic_stamp=None,
@@ -3362,6 +3392,10 @@ class Collector:
             rows = self.rows(state, track)
             if not records and not rows:
                 continue
+            # A message queued behind the track's task is a queued bubble of the butler's page (``track_queued``), not a line yet.
+            hidden = hidden_queued_mids(records, active_live_job(records, (), top_level=True))
+            if hidden:
+                rows = [row for row in rows if str(row.get("message_id") or "") not in hidden]
             entries = self.entries(rows, records, topic=topic, state=state, receipts=False)
             total = len(entries)
             before = web_pairing.retried(records, entries)
