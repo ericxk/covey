@@ -29,7 +29,8 @@ WRAPPERS = {
     "chrt": (frozenset(), 1), "taskset": (frozenset(), 1),
     "caffeinate": (frozenset({"-t", "-w"}), 0),
 }
-SSH_VALUED = frozenset("-B -b -c -D -E -e -F -I -i -J -L -l -m -O -o -p -Q -R -S -W -w".split())
+SSH_VALUED = frozenset({"-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q",
+                        "-R", "-S", "-W", "-w"})
 
 DEPTH_MAX = 8  # Shells within shells: deeper than this is taken as one to ask about.
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.S)

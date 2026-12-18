@@ -178,7 +178,7 @@ def repo_docs():
     found += [path for path in sorted((REPO / "docs").glob("*/**/*.md"))
               if path.relative_to(REPO / "docs").parts[0] != "history"]
     for pattern in ("skills/*/SKILL.md", "plugins/*/skills/*/SKILL.md", "web/deploy/*/README.md", "plugins/*/README.md",
-                    "covey/assets/*/README.md"):
+                    "covey/assets/**/README.md"):
         found += sorted(REPO.glob(pattern))
     return [path for path in found if path.exists()]
 
@@ -476,6 +476,20 @@ def doc_word_hits(rel, text):
                 yield number, line, name, match
 
 
+def doc_findings(rel, text, allowed=DOC_JARGON_ALLOWED):
+    """(what ``RepoDocWordsTest`` reports of one Markdown file, the ``allowed`` entries that let a word pass). An entry
+    lets only its own word on its own line pass: another word of DOC_JARGON on that line is reported all the same."""
+    found, used = [], set()
+    for number, line, name, match in doc_word_hits(rel, text):
+        passed = [entry for entry in allowed
+                  if name == "jargon" and entry[0] == rel and entry[1] in line and entry[2] == match.group()]
+        if passed:
+            used.update(passed)
+            continue
+        found.append(f"{rel}:{number}: {name} {match.group()!r} in {line[max(0, match.start() - 20):match.end() + 20]!r}")
+    return found, used
+
+
 class RepoDocWordsTest(unittest.TestCase):
     """What a contributor or a Coding Agent reads (``repo_docs``) keeps no topic number, does not call the user 主人 and
     carries no defensive filler or jargon of ``DOC_JARGON``; a line that has to keep such a word is in DOC_JARGON_ALLOWED."""
@@ -494,18 +508,21 @@ class RepoDocWordsTest(unittest.TestCase):
         log = "## 12. 先选样张\n兜底\n## 13. 拍板记录\n### U1\n兜底\n## 14. 别的\n收口"
         self.assertEqual([number for number, *_ in doc_word_hits("docs/ui.md", log)], [2, 7])
 
+    def test_a_listed_line_lets_only_its_own_word_pass(self):
+        entry = ("docs/x.md", "状态标签（兜底", "兜底", "界面上的标签原文")
+        self.assertEqual(doc_findings("docs/x.md", "状态标签（兜底 / 未确认）", (entry,)), ([], {entry}))
+        found, used = doc_findings("docs/x.md", "状态标签（兜底 / 未确认），现网照旧", (entry,))
+        self.assertEqual((len(found), used), (1, {entry}))
+        self.assertIn("jargon '现网'", found[0])
+        self.assertEqual(len(doc_findings("docs/y.md", "状态标签（兜底 / 未确认）", (entry,))[0]), 1)  # Another file.
+
     def test_no_repo_doc_carries_a_topic_number_the_owner_word_filler_or_jargon(self):
         found, used = [], set()
         for path in repo_docs():
-            rel = path.relative_to(REPO).as_posix()
-            for number, line, name, match in doc_word_hits(rel, path.read_text(encoding="utf-8")):
-                allowed = [entry for entry in DOC_JARGON_ALLOWED
-                           if name == "jargon" and entry[0] == rel and entry[1] in line and entry[2] == match.group()]
-                if allowed:
-                    used.update(allowed)
-                    continue
-                found.append(f"{rel}:{number}: {name} {match.group()!r} in "
-                             f"{line[max(0, match.start() - 20):match.end() + 20]!r}")
+            more, passed = doc_findings(path.relative_to(REPO).as_posix(), path.read_text(encoding="utf-8"))
+            found += more
+            used |= passed
+        self.assertIn(REPO / "covey" / "assets" / "usage_report" / "v2" / "README.md", repo_docs())
         self.assertGreater(len(repo_docs()), len(public_docs()) + 5)
         self.assertFalse(found, "\n".join(found))
         self.assertEqual([entry for entry in DOC_JARGON_ALLOWED if entry not in used], [],

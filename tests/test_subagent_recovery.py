@@ -54,6 +54,14 @@ class ReadTest(unittest.TestCase):
             "toolu_c": ("写文档", "unfinished", "先查了")})
         self.assertEqual((found["agent-d"]["end"], found["agent-d"]["text"]), ("unfinished", ""))
 
+    def test_a_transcript_too_large_to_read_is_still_named_and_says_so(self):
+        with tempfile.TemporaryDirectory() as raw:
+            write_agent(Path(raw), "a", finished=True, description="大日志", texts=["结论"])
+            with mock.patch.object(subagent_report, "MAX_BYTES", 10):
+                found, = subagent_report.read(raw, 0)
+        self.assertEqual((found["id"], found["description"], found["end"], found["text"]),
+                         ("toolu_a", "大日志", "finished", subagent_report.TOO_BIG))
+
     def test_a_missing_directory_and_old_files_give_nothing(self):
         self.assertEqual(subagent_report.read("/nonexistent/subagents", 0), [])
         with tempfile.TemporaryDirectory() as raw:

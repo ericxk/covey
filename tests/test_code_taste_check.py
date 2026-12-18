@@ -229,6 +229,71 @@ class CodeTasteCheckTest(unittest.TestCase):
         ):
             self.assertNotIn("TASTE008", self.codes(rel, code), rel)
 
+    def test_taste008_a_local_of_the_same_name_does_not_hide_the_stub(self):
+        stub = "def enabled():\n    return True\n\n"
+        for rel, rest in (
+            ("covey/param.py", "def render(enabled: bool):\n    if enabled:\n        return 1\n"),
+            ("covey/assigned.py", "def render():\n    enabled = load()\n    return [enabled]\n"),
+            ("covey/closure.py", "def outer(enabled):\n    def inner():\n        return enabled\n    return inner\n"),
+            ("covey/lam.py", "PICK = lambda enabled: enabled\n"),
+            ("covey/comp.py", "def names(rows):\n    return [enabled for enabled in rows]\n"),
+            ("covey/klass.py", "class Row:\n    enabled = False\n    shown = enabled\n"),
+            ("covey/caught.py", "def f():\n    try:\n        pass\n    except OSError as enabled:\n        return enabled\n"),
+        ):
+            self.assertIn("TASTE008", self.codes(rel, stub + rest), rel)
+        for rel, rest in (
+            ("covey/table.py", "def table():\n    return {'on': enabled}\n"),
+            ("covey/method.py", "class Row:\n    enabled = False\n    def read(self):\n        return [enabled]\n"),
+            ("covey/default.py", "def run(check=enabled):\n    return check()\n"),
+            ("covey/outer_iter.py", "def names():\n    return [x for x in enabled]\n"),
+            ("covey/glob.py", "def f():\n    global enabled\n    return [enabled]\n"),
+        ):
+            self.assertNotIn("TASTE008", self.codes(rel, stub + rest), rel)
+
+    def test_taste020_a_word_list_split_from_one_string(self):
+        for code in ('WORDS = frozenset("-a -b -c".split())\n', 'WORDS = set("x y".split())\n',
+                     'WORDS = frozenset("a,b".split(","))\n'):
+            self.assertIn("TASTE020", self.codes("covey/words.py", code), code)
+        for code in ('WORDS = frozenset({"-a", "-b"})\n', "def f(text):\n    return frozenset(text.split())\n",
+                     'WORDS = tuple("a b".split())\n'):
+            self.assertNotIn("TASTE020", self.codes("covey/words.py", code), code)
+
+    def test_taste017_a_loop_that_drops_an_item_over_a_limit_without_a_mark(self):
+        loop = """
+            def collect(rows):
+                out = []
+                for row in rows:
+                    if len(row) > MAX_ROW:
+                        continue
+                    out.append(row)
+                return out
+        """
+        self.assertIn("TASTE017", self.codes("covey/drop.py", loop))
+        self.assertIn("TASTE017", self.codes("covey/drop_n.py", loop.replace("len(row) > MAX_ROW", "row.size >= 1000")))
+        for rel, code in (
+            ("covey/counted.py", loop.replace("continue", "skipped += 1\n                        continue")),
+            ("covey/marked.py", loop.replace("return out", "return out + ['…']")),
+            ("covey/small.py", loop.replace("MAX_ROW", "8")),
+            ("covey/not_size.py", loop.replace("len(row)", "row.priority")),
+            ("covey/other.py", loop.replace("continue", "break")),
+            ("covey/else.py", loop.replace("continue", "continue\n                    else:\n                        out.append(None)")),
+            ("covey/ign.py", loop.replace("MAX_ROW:", "MAX_ROW:  # taste: ignore[TASTE017]")),
+        ):
+            self.assertNotIn("TASTE017", self.codes(rel, code), rel)
+        nested = """
+            def outer(rows, skipped=0):
+                def keep(chunk):
+                    for row in chunk:
+                        if len(row) > MAX_ROW:
+                            continue
+                        yield row
+                return list(keep(rows)), skipped
+        """
+        found = self.scan("covey/nested.py", nested)
+        self.assertEqual([(f.code, f.line) for f in found], [("TASTE017", 4)])  # The inner function counts nothing.
+        self.assertEqual(self.codes("covey/drop.py", loop, changed_lines={7}), [])  # Only its own lines.
+        self.assertEqual(self.codes("covey/drop.py", loop, changed_lines={4}), ["TASTE017"])
+
     def test_a_full_scan_walks_the_python_web_package_but_not_the_root_front_end(self):
         for rel in ("covey/app/web/web_x.py", "web/deploy/tool.py", "covey/node_modules/m.py"):
             path = self.tmp / rel

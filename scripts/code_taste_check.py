@@ -16,11 +16,15 @@ Calibrated rules:
 - TASTE008 (warn): module top-level stub function (not class overrides) only passing or returning ``True`` or an empty
   value (``None`` / ``False`` / ``""`` / ``0`` / empty container), such as a switch left behind when its flag was
   removed; exempt are ``@abstractmethod`` / ``@overload``, the hooks an extension host looks up by name
-  (``HOOK_NAMES``) and a function its own module uses as a value (registered in a table, passed as a callback)
+  (``HOOK_NAMES``) and a function its own module uses as a value (registered in a table, passed as a callback) where
+  no local of the same name (a parameter, an assignment) hides it
 - TASTE010 (warn): class ``__init__`` or dataclass field taking an optional ``Callable`` hook (``Optional[...]`` or ``...|None``)
-- TASTE017 (warn): unmarked slice truncation ``x[:N]`` (``N > 16``) without truncation cue (exempting ``cards/``)
+- TASTE017 (warn): unmarked slice truncation ``x[:N]`` (``N > 16``) without truncation cue (exempting ``cards/``), and
+  a loop that drops an item over a limit with a bare ``if <size> > <limit>: continue`` in a function that neither
+  counts nor marks what it skipped (``SKIP_CUES``)
 - TASTE018 (error): module top-level single-call <=3-line ``_private`` helper
 - TASTE019 (error): module top-level function with >10 parameters
+- TASTE020 (warn): a word list spelled as one string and split (``frozenset("a b c".split())``): write the literal
 """
 from __future__ import annotations
 
@@ -47,6 +51,12 @@ SWALLOW_ALL = frozenset({"BaseException", "GeneratorExit"})
 ENV_OWNERS = frozenset({"environ", "env"})
 LOG_CALLS = frozenset({"log", "warn", "warning", "error", "exception", "critical", "debug", "info", "print", "record", "report", "notify"})
 TRUNC_CUES = ("…", "...", "cut(", "safe_text(", "len(", "trunc", "clip(", "略")
+# A loop's ``if <size> > <limit>: continue`` (TASTE017): what a size and a limit are called, and what in the function
+# (a name, an attribute or a string) shows that it counts or marks what it skipped.
+SIZE_WORDS = ("size", "bytes", "len", "length", "chars", "lines", "count", "total")
+LIMIT_WORDS = ("limit", "max", "cap", "budget", "threshold")
+SKIP_CUES = ("truncat", "omit", "skip", "drop", "left_out", "overflow", "has_more", "…", "略", "还有", "另有")
+COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 SYS_PATH_EXEMPT = ("bin/", "scripts/", "covey/core/extensions.py")
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 IGNORE_RE = re.compile(r"#\s*taste:\s*ignore(?:\[([A-Z0-9,\s]+)\])?")
@@ -220,6 +230,128 @@ def _has_abstract_or_overload(node: ast.FunctionDef | ast.AsyncFunctionDef) -> b
     return False
 
 
+def _own_names(scope: ast.AST) -> set[str]:
+    """The names ``scope`` (a function, lambda, class body or comprehension) binds itself: its parameters, what it
+    assigns, imports, defines or catches, less what it declares ``global`` or ``nonlocal``."""
+    if isinstance(scope, COMPREHENSIONS):
+        return {n.id for gen in scope.generators for n in ast.walk(gen.target) if isinstance(n, ast.Name)}
+    names: set[str] = set()
+    if not isinstance(scope, ast.ClassDef):
+        a = scope.args
+        names.update(arg.arg for arg in (*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg) if arg)
+    if isinstance(scope, ast.Lambda):
+        return names
+    declared: set[str] = set()
+    stack: list[ast.AST] = list(scope.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+            continue
+        if isinstance(node, (ast.Lambda, *COMPREHENSIONS)):
+            continue
+        if isinstance(node, (ast.Global, ast.Nonlocal)):
+            declared.update(node.names)
+        elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            names.add(node.id)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names.update((alias.asname or alias.name).split(".")[0] for alias in node.names)
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            names.add(node.name)
+        stack.extend(ast.iter_child_nodes(node))
+    return names - declared
+
+
+def _value_names(tree: ast.Module, called: set[int]) -> set[str]:
+    """The names the module reads other than by calling them (a table entry, a callback), each only where no local of
+    the function, lambda, class body or comprehension that reads it has that name: another function's parameter
+    ``enabled`` is not the top-level ``enabled``. ``here``: the names local where a node is read; ``closure``: those a
+    function nested there sees (a class body's own are not among them)."""
+    found: set[str] = set()
+    empty: frozenset[str] = frozenset()
+    stack: list[tuple[ast.AST, frozenset[str], frozenset[str]]] = [(tree, empty, empty)]
+    while stack:
+        node, here, closure = stack.pop()
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and id(node) not in called and node.id not in here:
+            found.add(node.id)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            a = node.args
+            outer = [*a.defaults, *a.kw_defaults]  # Evaluated where the function is defined, as its decorators are.
+            if not isinstance(node, ast.Lambda):
+                outer += [*node.decorator_list, node.returns,
+                          *(arg.annotation for arg in (*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg) if arg)]
+            stack.extend((child, here, closure) for child in outer if child is not None)
+            inner = closure | _own_names(node)
+            stack.extend((child, inner, inner) for child in (node.body if isinstance(node.body, list) else [node.body]))
+        elif isinstance(node, ast.ClassDef):
+            stack.extend((child, here, closure) for child in (*node.decorator_list, *node.bases, *node.keywords))
+            mine = closure | _own_names(node)
+            stack.extend((child, mine, closure) for child in node.body)
+        elif isinstance(node, COMPREHENSIONS):
+            inner = closure | _own_names(node)
+            first = node.generators[0]
+            stack.append((first.iter, here, closure))  # The outermost iterable is read where the comprehension is.
+            rest = [first.target, *first.ifs, *node.generators[1:],
+                    *((node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,))]
+            stack.extend((child, inner, inner) for child in rest)
+        else:
+            stack.extend((child, here, closure) for child in ast.iter_child_nodes(node))
+    return found
+
+
+def _names_in(expr: ast.AST) -> list[str]:
+    return [n.id.lower() if isinstance(n, ast.Name) else n.attr.lower()
+            for n in ast.walk(expr) if isinstance(n, (ast.Name, ast.Attribute))]
+
+
+def _over_limit(test: ast.AST) -> bool:
+    """``test`` holds a comparison of a size (``len(...)`` or a name with a SIZE_WORDS word) over a limit (a number of
+    100 or more, or a name with a LIMIT_WORDS word), either way round."""
+    def size(expr):
+        return ((isinstance(expr, ast.Call) and getattr(expr.func, "id", "") == "len")
+                or any(word in name for name in _names_in(expr) for word in SIZE_WORDS))
+
+    def limit(expr):
+        if isinstance(expr, ast.Constant):
+            return type(expr.value) is int and expr.value >= 100
+        return any(word in name for name in _names_in(expr) for word in LIMIT_WORDS)
+
+    for node in ast.walk(test):
+        if isinstance(node, ast.Compare) and len(node.ops) == 1:
+            op, left, right = node.ops[0], node.left, node.comparators[0]
+            if ((isinstance(op, (ast.Gt, ast.GtE)) and size(left) and limit(right))
+                    or (isinstance(op, (ast.Lt, ast.LtE)) and limit(left) and size(right))):
+                return True
+    return False
+
+
+def _own_nodes(func: ast.FunctionDef | ast.AsyncFunctionDef):
+    """The nodes of ``func``'s own body, not those of a function or class defined in it."""
+    stack: list[ast.AST] = list(func.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        yield node
+        stack.extend(ast.iter_child_nodes(node))
+
+
+def _marks_skips(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """``func`` names or says what it skipped (a SKIP_CUES word in a name, an attribute or a string of its own body)."""
+    for node in _own_nodes(func):
+        if isinstance(node, ast.Name):
+            text = node.id.lower()
+        elif isinstance(node, ast.Attribute):
+            text = node.attr.lower()
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            text = node.value.lower()
+        else:
+            continue
+        if any(cue in text for cue in SKIP_CUES):
+            return True
+    return False
+
+
 def _sig_end(node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
     if node.body and node.body[0].lineno > node.lineno:
         return node.body[0].lineno - 1
@@ -264,15 +396,12 @@ def check_file(path: Path, root: Path, changed_lines: set[int] | frozenset[int] 
         found.append(Finding(rel, lineno, code, severity, message))
 
     name_uses: dict[str, int] = {}
-    called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
-    as_value: set[str] = set()  # names the module uses other than by calling them: a table entry, a callback
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             name_uses[node.id] = name_uses.get(node.id, 0) + 1
-            if id(node) not in called:
-                as_value.add(node.id)
         elif isinstance(node, ast.Attribute):
             name_uses[node.attr] = name_uses.get(node.attr, 0) + 1
+    as_value = _value_names(tree, {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)})
 
     # Module top-level function checks: TASTE008, TASTE018, TASTE019.
     for node in tree.body:
@@ -352,12 +481,25 @@ def check_file(path: Path, root: Path, changed_lines: set[int] | frozenset[int] 
                 if total <= 3:
                     emit(node.lineno, "TASTE004", "warning", f"bare '*' on '{node.name}' with only {total} parameters",
                          end_lineno=_sig_end(node))
+            drops = [stmt for stmt in _own_nodes(node) if isinstance(stmt, ast.If) and not stmt.orelse
+                     and all(isinstance(s, ast.Continue) for s in stmt.body) and _over_limit(stmt.test)]
+            if drops and not _marks_skips(node):
+                for stmt in drops:
+                    emit(stmt.lineno, "TASTE017", "warning",
+                         f"loop in '{node.name}' skips an item over a limit with a bare continue, nothing counted or marked",
+                         end_lineno=stmt.end_lineno)
 
-        elif isinstance(node, ast.Call) and not sys_path_exempt:
-            if (isinstance(node.func, ast.Attribute) and node.func.attr in ("insert", "append")
+        elif isinstance(node, ast.Call):
+            if (not sys_path_exempt and isinstance(node.func, ast.Attribute) and node.func.attr in ("insert", "append")
                     and isinstance(node.func.value, ast.Attribute) and node.func.value.attr == "path"
                     and isinstance(node.func.value.value, ast.Name) and node.func.value.value.id == "sys"):
                 emit(node.lineno, "TASTE005", "error", "runtime sys.path mutation outside entrypoints",
+                     end_lineno=node.end_lineno)
+            words = node.args[0] if len(node.args) == 1 and not node.keywords else None
+            if (isinstance(node.func, ast.Name) and node.func.id in ("set", "frozenset") and isinstance(words, ast.Call)
+                    and isinstance(words.func, ast.Attribute) and words.func.attr == "split"
+                    and isinstance(words.func.value, ast.Constant) and isinstance(words.func.value.value, str)):
+                emit(node.lineno, "TASTE020", "warning", f"{node.func.id}() of a split string: write the words as a literal",
                      end_lineno=node.end_lineno)
 
         elif isinstance(node, ast.Subscript) and not in_cards and isinstance(node.slice, ast.Slice):

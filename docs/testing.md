@@ -57,8 +57,10 @@ python3 -B -m unittest discover -s tests -p test_steer.py        # 不经地图�
 - `tests/test_look.py` 的 `RecommendedMarkTest`：选项的“推荐”标记只用 `core/look.py` 的 `RECOMMENDED_MARK` 认；`scripts/question_stats.py`、`scripts/owner_metrics.py` 各留一份同样的正则（它们只靠 python3 跑），测试核对两边一样。网页那份等网页下次改动时从 `look.json` 导出。
 - `scripts/code_taste_check.py`：基于 AST 的代码品味检查。带 `--base <提交>` 或 `--staged` 时只查改过的行（含纯删除 hunk，以及私有助手调用次数降到 1 次的回归）；两个都不带时全量扫给定路径，只跳过仓库根的前端 `web/`，`covey/app/web/` 照扫。查的有：
   - 静默吞错：`except Exception` 里不记日志，只有 `pass`、返回常量或给变量赋常量；裸 `except:`、`except BaseException`、`except GeneratorExit` 既不重抛、不记日志、不写 traceback，也不把捕获的异常交出去；`except` 那一行标了 `# noqa: BLE001` 的都放过。捕获 `SystemExit`（`argparse` 的退出、主动 `raise SystemExit`）和 `KeyboardInterrupt` 不算。
-  - 顶层空壳函数：只 `pass`，或只返回 `True` 和空值（`None`、`False`、`""`、`0`、空容器）；抽象方法、`@overload`、扩展宿主按名字调的钩子（`features`、`models`、`sources`、`auto_mode`）、本模块当成值登记进表或传出去的函数不算。
-  - 无提示的静默截断、单调用短助手、业务类里的测试替身钩子等。
+  - 顶层空壳函数：只 `pass`，或只返回 `True` 和空值（`None`、`False`、`""`、`0`、空容器）；抽象方法、`@overload`、扩展宿主按名字调的钩子（`features`、`models`、`sources`、`auto_mode`）、本模块当成值登记进表或传出去的函数不算。别的函数里同名的形参、局部变量、推导式变量读到的是它自己，不算把空壳当成值用。
+  - 无提示的静默截断：切片 `x[:N]`（`N > 16`）旁边没有省略号这类提示；循环里 `if <长度> > <上限>: continue` 直接丢掉超限的条目，而同一个函数既不数跳过了几条、也不在名字或文字里标出来（`skip`、`truncat`、`omit`、`…` 这类）。
+  - 用一个字符串 `split()` 拼词表（`frozenset("-a -b".split())`）：直接写成集合字面量。
+  - 单调用短助手、业务类里的测试替身钩子等。
   - GitHub CI（`.github/workflows/ci.yml`）与 `scripts/land.py` 入队和批合入前的检查均启用 `--strict`，命中即拦。
 - `scripts/reply_taste_stats.py`：统计本地真实对话记录中管家、负责人、唤醒轮与话题四类角色的黑话、硬译与排版问题，以及专项沉淀状态，用于定期复盘和前后对照（不算合入前必过的检查，手动运行）。
 

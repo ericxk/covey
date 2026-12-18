@@ -18,7 +18,8 @@ MARGIN = 5  # Seconds before the turn's start: its first subagent file can be wr
 
 FINISHED, FAILED, UNFINISHED = "finished", "failed", "unfinished"
 MAX_AGENTS = 60  # Newest files only: a turn with more is not a turn to rebuild from.
-MAX_BYTES = 64 * 1024 * 1024  # A transcript larger than this is skipped.
+MAX_BYTES = 64 * 1024 * 1024  # A transcript larger than this is not read: its entry says so (TOO_BIG) instead.
+TOO_BIG = f"（这个子 Agent 的记录超过 {MAX_BYTES // (1024 * 1024)} MB，没有读）"
 
 
 def _meta(path):
@@ -70,13 +71,12 @@ def tool_use_id(path, meta):
 
 def read(directory, since):
     """The subagents of ``directory`` (a session's ``subagents`` folder) whose file changed since ``since``, oldest
-    first: ``{"id", "description", "end", "text"}`` each. [] for anything unreadable."""
+    first: ``{"id", "description", "end", "text"}`` each, TOO_BIG the text of one too large to read. [] for anything
+    unreadable."""
     found = []
     for path, meta in transcripts(directory, since):
         try:
-            if path.stat().st_size > MAX_BYTES:
-                continue
-            text, error = _read(path)
+            text, error = (TOO_BIG, False) if path.stat().st_size > MAX_BYTES else _read(path)
         except (OSError, ValueError):
             continue
         end = UNFINISHED if meta.get("finished") is not True else FAILED if error else FINISHED
