@@ -250,6 +250,32 @@ class CodeTasteCheckTest(unittest.TestCase):
         ):
             self.assertNotIn("TASTE008", self.codes(rel, stub + rest), rel)
 
+    def test_taste008_names_are_bound_where_python_binds_them(self):
+        stub = "def enabled():\n    return True\n\n"
+        hidden = (  # A local, wherever Python makes it one: the stub is not read.
+            ("walrus_in_comp", "def f(rows):\n    xs = [enabled := r for r in rows]\n    return [enabled]\n"),
+            ("walrus_read_in_comp", "def f(rows):\n    return [(enabled := r, enabled) for r in rows]\n"),
+            ("walrus_nested_comp", "def f(rows):\n    xs = [[(enabled := x) for x in r] for r in rows]\n    return [enabled]\n"),
+            ("walrus_in_lambda", "PICK = lambda: ((enabled := 1), enabled)\n"),
+            ("walrus_in_default", "def f():\n    def g(x=(enabled := 1)):\n        return x\n    return [enabled]\n"),
+            ("walrus_in_decorator", "def f():\n    @(enabled := (lambda fn: fn))\n    def g():\n        return 1\n"
+                                    "    return [enabled]\n"),
+            ("match_rest", "def f(v):\n    match v:\n        case {'a': 1, **enabled}:\n            return [enabled]\n"),
+            ("nonlocal", "def f(enabled):\n    def g():\n        nonlocal enabled\n        return [enabled]\n    return g\n"),
+        )
+        read = (  # Python reads the module's own: the stub is used as a value.
+            ("global_nested", "def f(enabled):\n    def g():\n        global enabled\n        return [enabled]\n    return g\n"),
+            ("global_deeper", "def f(enabled):\n    def g():\n        global enabled\n        def h():\n"
+                              "            return [enabled]\n        return h\n    return g\n"),
+            ("global_in_class", "def f(enabled):\n    class C:\n        global enabled\n        x = [enabled]\n    return C\n"),
+            ("comp_target_read", "def f(d, rows):\n    return [x for d[enabled] in rows for x in [1]]\n"),
+            ("class_annotation", "class C:\n    enabled: int\n    xs = [enabled]\n"),
+        )
+        for name, rest in hidden:
+            self.assertIn("TASTE008", self.codes(f"covey/{name}.py", stub + rest), name)
+        for name, rest in read:
+            self.assertNotIn("TASTE008", self.codes(f"covey/{name}.py", stub + rest), name)
+
     def test_taste020_a_word_list_split_from_one_string(self):
         for code in ('WORDS = frozenset("-a -b -c".split())\n', 'WORDS = set("x y".split())\n',
                      'WORDS = frozenset("a,b".split(","))\n'):

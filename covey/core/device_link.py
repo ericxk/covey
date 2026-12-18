@@ -454,26 +454,34 @@ class DeviceProcess:
     def details(self):
         """The state with what the card says: the seconds the link has been down now and in all, the offset."""
         with self._cond:
+            holding = self._holding()
             return {"state": self._state, "down_seconds": round(self._down_seconds(), 1), "offset": self._offset,
                     "acked": self._acked, "seq": self._next_seq - 1, "lost": self.lost, "gone": self.gone,
                     "reason": self.reason, "alias": self.alias, "task": self.task, "reconnects": self.reconnects,
-                    "holding": self._holding(), "checkpoint_over": self.checkpoint_over, "limit_seconds": self.lost_after or self._limit(),
-                    "stop_requested": self.stop_requested}
+                    "holding": holding, "checkpoint_over": self.checkpoint_over,
+                    "limit_seconds": self.lost_after or self._limit(holding), "stop_requested": self.stop_requested}
 
     def _holding(self):
-        """Whether a question waits for the user (``set_hold``). The hold is the backend's callback: one that raises
-        counts as no question rather than stopping the link's watch."""
+        """Whether a question waits for the user (``set_hold``), asked under the lock. The hold is the backend's
+        callback: one that raises counts as no question rather than stopping the link's watch, logged once until it
+        answers again."""
         try:
-            return bool(self._hold())
+            holding = bool(self._hold())
         except Exception as exc:
             if not self._hold_failed:
                 self._hold_failed = True
                 log.warning("device %s: the hold check raised %s: %s", self.alias, type(exc).__name__, exc)
             return False
+        self._hold_failed = False
+        return holding
 
     def set_hold(self, hold):
-        """``hold()`` is true while the process waits for the user (a question): the longer patience counts."""
-        self._hold = hold if callable(hold) else (lambda: False)
+        """``hold()`` is true while the process waits for the user (a question): the longer patience counts. It is
+        asked under the link's lock, four times a second while the link is down: it reads state, never locks or
+        waits."""
+        with self._cond:
+            self._hold = hold if callable(hold) else (lambda: False)
+            self._hold_failed = False
 
     def workspace_reader(self, root, extra_roots=()):
         """``(command, args)`` of the read-only workspace MCP server on the device for Codex: ``workspace_reader.py``
@@ -913,15 +921,18 @@ class DeviceProcess:
             self._down_total = 0.0
         return self._down_total
 
-    def _limit(self):
-        return self.link.waiting_patience if self._holding() else self.link.patience
+    def _limit(self, holding):
+        return self.link.waiting_patience if holding else self.link.patience
 
     def _lose_if_patience_ran_out(self):
         with self._cond:
-            if self._state != "down" or self._down_seconds() <= self._limit():
+            if self._state != "down":
                 return False
-        self.lost_after = self._limit()  # The patience that ran out (the short one, or the one while a question waits).
-        self.lost = True
+            limit = self._limit(self._holding())
+            if self._down_seconds() <= limit:
+                return False
+            self.lost_after = limit  # The patience that ran out (the short one, or the one while a question waits).
+            self.lost = True
         self._finish("lost", LOST, why="device_lost")
         return True
 
@@ -961,7 +972,8 @@ class DeviceProcess:
                       "shim": self.shim_path, "task_dir": self.task_dir, "pgid": self.pgid,
                       "cwd": self.remote_workdir, "state": self._state, "offset": self._offset,
                       "seq": self._next_seq - 1, "acked": self._acked, "requests": self._ledger,
-                      "down_seconds": round(self._down_seconds(), 1), "limit_seconds": self.lost_after or self._limit(),
+                      "down_seconds": round(self._down_seconds(), 1),
+                      "limit_seconds": self.lost_after or self._limit(self._holding()),
                       "lost": self.lost,
                       "gone": self.gone,
                       "reason": self.reason, "exit": self.exit_info, "updated": time.time()}

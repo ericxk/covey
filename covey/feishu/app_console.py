@@ -210,7 +210,8 @@ def desired_menu(before, after, plan):
     limit = int(before.get("maxFloatingMenuCount") or 5)
     have = {item.get("eventKey") for item in items}
     for want in plan.get("menu", []):
-        # Past the console's cap the rest wait, not lost: the next check (core/app_manifest.py missing) lists them again.
+        # Menu items are planned only when the floating menu is asked for (core/app_manifest.py missing with
+        # bottom_menu=True); then those past the console's cap wait, not lost: that next check lists them again.
         if want["key"] in have or len(items) >= limit:  # taste: ignore[TASTE017]
             continue
         items.append({"botMenuID": next(fresh), "i18nBotMenuName": {"zh_cn": want["label"]},

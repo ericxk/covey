@@ -17,7 +17,8 @@ Calibrated rules:
   value (``None`` / ``False`` / ``""`` / ``0`` / empty container), such as a switch left behind when its flag was
   removed; exempt are ``@abstractmethod`` / ``@overload``, the hooks an extension host looks up by name
   (``HOOK_NAMES``) and a function its own module uses as a value (registered in a table, passed as a callback) where
-  no local of the same name (a parameter, an assignment) hides it
+  no local of the same name (a parameter, an assignment) hides it, scoped as Python scopes it (``:=``, ``global``,
+  ``nonlocal``, comprehensions and class bodies included; 3.12 type parameters not)
 - TASTE010 (warn): class ``__init__`` or dataclass field taking an optional ``Callable`` hook (``Optional[...]`` or ``...|None``)
 - TASTE017 (warn): unmarked slice truncation ``x[:N]`` (``N > 16``) without truncation cue (exempting ``cards/``), and
   a loop that drops an item over a limit with a bare ``if <size> > <limit>: continue`` in a function that neither
@@ -230,43 +231,69 @@ def _has_abstract_or_overload(node: ast.FunctionDef | ast.AsyncFunctionDef) -> b
     return False
 
 
-def _own_names(scope: ast.AST) -> set[str]:
-    """The names ``scope`` (a function, lambda, class body or comprehension) binds itself: its parameters, what it
-    assigns, imports, defines or catches, less what it declares ``global`` or ``nonlocal``."""
+def _outer_parts(node: ast.AST) -> list[ast.AST]:
+    """The parts of a def, class or lambda evaluated where it is defined: decorators, defaults, annotations, bases."""
+    if isinstance(node, ast.ClassDef):
+        return [*node.decorator_list, *node.bases, *node.keywords]
+    a = node.args
+    parts = [*a.defaults, *a.kw_defaults]
+    if not isinstance(node, ast.Lambda):
+        parts += [*node.decorator_list, node.returns,
+                  *(arg.annotation for arg in (*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg) if arg)]
+    return [part for part in parts if part is not None]
+
+
+def _own_names(scope: ast.AST) -> tuple[set[str], set[str]]:
+    """(the names ``scope`` binds itself, the names it declares ``global``). ``scope``: a function, lambda, class body or
+    comprehension. It binds its parameters and what it assigns, imports, defines, catches or captures in a ``match``,
+    less what it declares ``global`` or ``nonlocal``; a ``:=`` in a comprehension it holds, or in the defaults and
+    decorators of a def in it, binds here too (PEP 572). A comprehension binds its loop variables only; a bare
+    annotation (``x: int``) binds nothing in a class body."""
     if isinstance(scope, COMPREHENSIONS):
-        return {n.id for gen in scope.generators for n in ast.walk(gen.target) if isinstance(n, ast.Name)}
+        return {n.id for gen in scope.generators for n in ast.walk(gen.target)
+                if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)}, set()
     names: set[str] = set()
     if not isinstance(scope, ast.ClassDef):
         a = scope.args
         names.update(arg.arg for arg in (*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg) if arg)
-    if isinstance(scope, ast.Lambda):
-        return names
     declared: set[str] = set()
-    stack: list[ast.AST] = list(scope.body)
+    global_: set[str] = set()
+    stack: list[ast.AST] = list(scope.body) if isinstance(scope.body, list) else [scope.body]
     while stack:
         node = stack.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(node.name)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            if not isinstance(node, ast.Lambda):
+                names.add(node.name)
+            stack.extend(_outer_parts(node))
             continue
-        if isinstance(node, (ast.Lambda, *COMPREHENSIONS)):
+        if isinstance(node, COMPREHENSIONS):  # Its loop variables are its own; the rest is read (or := bound) here.
+            stack.extend(child for gen in node.generators for child in (gen.iter, *gen.ifs))
+            stack.extend((node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,))
+            continue
+        if isinstance(node, ast.AnnAssign) and node.value is None and isinstance(scope, ast.ClassDef):
             continue
         if isinstance(node, (ast.Global, ast.Nonlocal)):
             declared.update(node.names)
+            if isinstance(node, ast.Global):
+                global_.update(node.names)
         elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
             names.add(node.id)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             names.update((alias.asname or alias.name).split(".")[0] for alias in node.names)
         elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
             names.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            names.add(node.rest)
         stack.extend(ast.iter_child_nodes(node))
-    return names - declared
+    return names - declared, global_
 
 
 def _value_names(tree: ast.Module, called: set[int]) -> set[str]:
     """The names the module reads other than by calling them (a table entry, a callback), each only where no local of
     the function, lambda, class body or comprehension that reads it has that name: another function's parameter
     ``enabled`` is not the top-level ``enabled``. ``here``: the names local where a node is read; ``closure``: those a
-    function nested there sees (a class body's own are not among them)."""
+    function nested there sees (a class body's own are not among them, a ``global`` declaration takes one out).
+    Python 3.12 type parameters are not modelled."""
     found: set[str] = set()
     empty: frozenset[str] = frozenset()
     stack: list[tuple[ast.AST, frozenset[str], frozenset[str]]] = [(tree, empty, empty)]
@@ -274,21 +301,15 @@ def _value_names(tree: ast.Module, called: set[int]) -> set[str]:
         node, here, closure = stack.pop()
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and id(node) not in called and node.id not in here:
             found.add(node.id)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-            a = node.args
-            outer = [*a.defaults, *a.kw_defaults]  # Evaluated where the function is defined, as its decorators are.
-            if not isinstance(node, ast.Lambda):
-                outer += [*node.decorator_list, node.returns,
-                          *(arg.annotation for arg in (*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg) if arg)]
-            stack.extend((child, here, closure) for child in outer if child is not None)
-            inner = closure | _own_names(node)
-            stack.extend((child, inner, inner) for child in (node.body if isinstance(node.body, list) else [node.body]))
-        elif isinstance(node, ast.ClassDef):
-            stack.extend((child, here, closure) for child in (*node.decorator_list, *node.bases, *node.keywords))
-            mine = closure | _own_names(node)
-            stack.extend((child, mine, closure) for child in node.body)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            stack.extend((child, here, closure) for child in _outer_parts(node))
+            own, global_ = _own_names(node)
+            inner = (closure - global_) | own
+            # A class body reads its own names, but what is nested in it sees the enclosing function's only.
+            within = closure if isinstance(node, ast.ClassDef) else inner
+            stack.extend((child, inner, within) for child in (node.body if isinstance(node.body, list) else [node.body]))
         elif isinstance(node, COMPREHENSIONS):
-            inner = closure | _own_names(node)
+            inner = closure | _own_names(node)[0]
             first = node.generators[0]
             stack.append((first.iter, here, closure))  # The outermost iterable is read where the comprehension is.
             rest = [first.target, *first.ifs, *node.generators[1:],

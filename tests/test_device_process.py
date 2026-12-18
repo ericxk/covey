@@ -535,19 +535,36 @@ class PatienceTest(DeviceCase):
         self.device.faults.fail_count = 0
 
     def test_a_hold_that_raises_counts_as_no_question_and_is_logged_once(self):
+        self.link.waiting_patience = 60.0  # Were a broken hold a question, the link would not be lost in this test.
         process = self.agent()
         self.assertTrue(Lines(process.stdout).wait(1))
+        broken = threading.Event()
+        broken.set()
 
-        def broken():
-            raise RuntimeError("hold broke")
+        def hold():
+            if broken.is_set():
+                raise RuntimeError("hold broke")
+            return False
 
-        process.set_hold(broken)
+        # Set inside: the link's thread asks the hold too, and its first failure is the one logged.
         with self.assertLogs(dl.log, "WARNING") as said:
+            process.set_hold(hold)
             for _ in range(3):
                 details = process.details()
                 self.assertEqual((details["holding"], details["limit_seconds"]), (False, self.patience))
-        self.assertEqual(len(said.records), 1)
-        self.assertIn("RuntimeError: hold broke", said.output[0])
+            self.lose_the_device(process)  # The watch asks the hold four times a second while the link is down.
+            self.assertEqual(process.wait(15), dl.LOST)
+            self.assertEqual(process.lost_after, self.patience)
+            self.assertEqual(len(said.records), 1)
+            self.assertIn("RuntimeError: hold broke", said.output[0])
+            broken.clear()
+            process.details()  # It answers again: its next failure is logged.
+            broken.set()
+            process.details()
+            process.set_hold(hold)  # Set again: asked afresh.
+            process.details()
+        self.assertEqual(len(said.records), 3)
+        self.device.faults.fail_count = 0
 
     def test_a_short_outage_is_not_lost_and_the_process_goes_on(self):
         process = self.agent("--count", "40", "--delay", "0.05")

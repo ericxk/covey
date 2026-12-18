@@ -474,6 +474,14 @@ class TimingTest(unittest.TestCase):
             print_log("task runner started job=#1")
         self.assertRegex(out.getvalue(), r"^\[\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d\] task runner started")
 
+    def test_a_line_that_cannot_be_written_is_dropped(self):
+        class Unwritable(io.StringIO):
+            def write(self, text):
+                raise OSError(28, "No space left on device")
+
+        with contextlib.redirect_stdout(Unwritable()):
+            print_log("task runner started job=#1")
+
     def test_an_ignored_message_writes_no_timing_line(self):
         sink = Sink(self)
         with timing.flow("message", message="om_1"):

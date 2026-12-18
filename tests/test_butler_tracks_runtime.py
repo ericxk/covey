@@ -22,6 +22,7 @@ from covey.app.butler import butler_tracks as runtime_tracks
 from covey.app.butler import track_judge
 from covey.app.web import web_ops
 from covey.core import butler, butler_tracks
+from covey.core.harness import HarnessCapabilities
 from covey.core.jobs import upsert_job_record
 from covey.core.locks import LOCK
 from covey.core.state import write_json
@@ -745,6 +746,15 @@ class TurnTest(TracksCase):
             self.assertTrue(system)  # The rules at the system level (app/memory/rules_sent.py): never in front of the message.
             self.assertNotIn(rules, prompt)
             self.assertIn("同时在做的几件事之一" if options else "最近的对话：", prompt)
+        # A Harness with no system channel has the rules in the message: a new session's first turn has them all,
+        # a fork has them already in its source's conversation.
+        backend = self.claude.harness.backend
+        for options, fresh in ((forked, False), (None, True)):
+            with mock.patch.object(backend, "capabilities", return_value=HarnessCapabilities()), \
+                    mock.patch.object(runtime_tracks, "fork_options", return_value=options):
+                prompt, rules, system, _ = self.claude.runs._prompt(_Live(ctx), job, None)
+            self.assertFalse(system)
+            self.assertEqual(rules in prompt, fresh, options)
 
     def test_a_track_on_its_own_session_resumes_it_and_forks_nothing(self):
         self.root_session()

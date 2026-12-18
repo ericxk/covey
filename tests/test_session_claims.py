@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import io
 from pathlib import Path
 import sys
 import tempfile
@@ -13,6 +14,7 @@ from unittest import mock
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(REPO / "tests")]
 
+from covey.app.runtime import print_log
 import covey.app.turns.sessions as sessions
 import covey.core.session_guard as guards
 from covey.core.session_state import capture_session_state
@@ -28,6 +30,13 @@ FIRST = "00000000-0000-4000-8000-000000000011"
 SECOND = "00000000-0000-4000-8000-000000000022"
 THIRD = "00000000-0000-4000-8000-000000000033"
 RUN = "00000000-0000-4000-8000-000000000099"
+
+
+class Unwritable(io.StringIO):
+    """A stdout on a full disk."""
+
+    def write(self, text):
+        raise OSError(28, "No space left on device")
 
 
 class SessionClaimsFinalizationTests(unittest.TestCase):
@@ -82,6 +91,9 @@ class SessionClaimsFinalizationTests(unittest.TestCase):
                         self.assertIn(failure, {"error", "interrupted"})
                     else:
                         self.assertIs(accepted, False, "multiple roots cannot authorize native continuation")
+                if failure == "error":  # Kept blocked, and the log says why.
+                    app.runtime.log_sink.assert_any_call(f"native session {SECOND} not settled, kept blocked: "
+                                                         "OSError: synthetic later-finalization failure")
                 self.assertEqual({sid for sid, _ in calls}, {FIRST, SECOND})
                 self.assertTrue(all(allowed is False for _, allowed in calls))
                 self.assertEqual(removed, [], "even a transient first-claim unlink is unsafe")
@@ -91,6 +103,18 @@ class SessionClaimsFinalizationTests(unittest.TestCase):
                 self.assertNotEqual(capture_session_state(ctx.session_path, CLAUDE_SPEC.session_pattern)[1], SECOND)
                 self.assertIsNone(app.sessions.capture_session(ctx)[1])
                 app.backend.run.assert_not_called()
+
+    def test_a_log_that_cannot_be_written_leaves_the_claim_blocked_and_the_pointer_cleared(self):
+        # The guards and the Bridge log on one disk: a full disk fails both, and the second failure must not undo the
+        # first one's handling.
+        ctx, app, job, revision = self.fixture((FIRST,))
+        app.runtime.log_sink = print_log
+        with mock.patch.object(sessions, "finish_native_session", side_effect=OSError(28, "No space left on device")), \
+                contextlib.redirect_stdout(Unwritable()):
+            accepted = app.sessions.finalize_session_from_worker(ctx, job, FIRST, FIRST, revision, allow_resume=True)
+        self.assertIs(accepted, False)
+        self.assertTrue(guards.session_is_blocked(ctx, "claude", FIRST))
+        self.assertIsNone(capture_session_state(ctx.session_path, CLAUDE_SPEC.session_pattern)[1])
 
     def test_shared_worker_does_not_treat_multiple_protected_roots_as_resume_permission(self):
         # These deliberately inconsistent callbacks test the shared safety branch,

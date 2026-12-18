@@ -2,7 +2,8 @@
 
 For a turn that ended badly (app/turns/subagent_recovery.py): the next turn starts a new session, so what the dead one's
 subagents handed in would be lost. Per subagent: its description, its end (``finished``: Claude Code's meta says so;
-``failed``: finished, but its last row is an API error; else ``unfinished``) and its last assistant text, whole.
+``failed``: finished, but its last row is an API error; else ``unfinished``, as is one whose transcript is too large to
+read: how it ended is not known) and its last assistant text, whole.
 Claude Code's own format, read as little as possible: a missing directory, a file or row that does not parse gives
 fewer subagents or none, never an error.
 """
@@ -19,7 +20,7 @@ MARGIN = 5  # Seconds before the turn's start: its first subagent file can be wr
 FINISHED, FAILED, UNFINISHED = "finished", "failed", "unfinished"
 MAX_AGENTS = 60  # Newest files only: a turn with more is not a turn to rebuild from.
 MAX_BYTES = 64 * 1024 * 1024  # A transcript larger than this is not read: its entry says so (TOO_BIG) instead.
-TOO_BIG = f"（这个子 Agent 的记录超过 {MAX_BYTES // (1024 * 1024)} MB，没有读）"
+TOO_BIG = f"（这个子 Agent 的记录超过 {MAX_BYTES // (1024 * 1024)} MB，没有读：不知道它做完没有、出没出错，先核对它的产物）"
 
 
 def _meta(path):
@@ -76,10 +77,13 @@ def read(directory, since):
     found = []
     for path, meta in transcripts(directory, since):
         try:
-            text, error = (TOO_BIG, False) if path.stat().st_size > MAX_BYTES else _read(path)
+            if path.stat().st_size > MAX_BYTES:  # Not read: unfinished, for the next turn to check, not trust.
+                end, text = UNFINISHED, TOO_BIG
+            else:
+                text, error = _read(path)
+                end = UNFINISHED if meta.get("finished") is not True else FAILED if error else FINISHED
         except (OSError, ValueError):
             continue
-        end = UNFINISHED if meta.get("finished") is not True else FAILED if error else FINISHED
         ident = tool_use_id(path, meta)
         description = meta.get("description") if isinstance(meta.get("description"), str) else ""
         found.append({"id": ident, "description": description.strip()[:120] or "子 Agent", "end": end, "text": text})

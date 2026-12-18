@@ -21,9 +21,15 @@ NO_NEW_JOBS = "任务进程不新建任务"  # Runtime.refuse_new_job's error, i
 
 
 def print_log(message: str) -> None:
+    """Print ``message`` after the local time. A stdout that cannot be written (its disk full, its mount gone, its
+    reader closed) drops the line, as core/logs.py line_log does: callers log from their own error handling, where a
+    second error would undo it."""
     # Milliseconds: the timing lines (core/timing.py) and a flow's other lines line up.
     ts = _dt.datetime.now().astimezone().isoformat(timespec="milliseconds")
-    print(f"[{ts}] {message}", flush=True)
+    try:
+        print(f"[{ts}] {message}", flush=True)
+    except OSError:
+        pass
 
 
 def job_stage(job) -> str:
