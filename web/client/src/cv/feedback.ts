@@ -210,7 +210,7 @@ export function buildFeedbackOutboxRequest(
   }
   if (files.length > 0) {
     payload.files = files.map((f) => ({ id: f.id, name: f.name, mime: f.mime, size: f.size }));
-    payload.masked = true;
+    if (draft.masked) payload.masked = true;
   }
   const req: OutboxRequest = {
     op_id: opId,
@@ -381,29 +381,34 @@ export async function submitFeedbackOp(
   const signal: AbortSignal | undefined = opts?.signal;
   const deadline: number = Date.now() + timeoutMs;
 
-  let posted: OutboxResponse;
+  let posted: OutboxResponse | null = null;
+  let dupMessage = '';
   try {
     posted = await api.postOutbox(req, waitSec, signal);
   } catch (err: unknown) {
     if (signal?.aborted) return { phase: 'unsent', message: '已取消提交' };
     const classified = classifyFeedbackError(err);
-    return classified.unsupported
-      ? { phase: 'unsupported', message: classified.message }
-      : { phase: 'unsent', message: classified.message };
+    // 409 说明同 op_id 已进发件箱（如超时/断网后用同一草稿号重试）：直接转 GET 续查回执，不重复建单
+    if (classified.status !== 409) {
+      return classified.unsupported
+        ? { phase: 'unsupported', message: classified.message }
+        : { phase: 'unsent', message: classified.message };
+    }
+    dupMessage = classified.message;
   }
 
-  const opId: string = posted.op_id || req.op_id;
-  if (posted.state === 'failed') {
+  const opId: string = posted?.op_id || req.op_id;
+  if (posted?.state === 'failed') {
     return { phase: 'failed', opId, message: stripFeedbackReceiptIcon(posted.message) || '提交未完成，请稍后重试' };
   }
-  const postedItem: FeedbackItem | null = extractFeedbackSubmitItem(posted.data);
-  if (posted.state === 'done' && postedItem) {
+  const postedItem: FeedbackItem | null = posted ? extractFeedbackSubmitItem(posted.data) : null;
+  if (posted?.state === 'done' && postedItem) {
     return { phase: 'done', opId, message: stripFeedbackReceiptIcon(posted.message) || '已收到你的反馈', item: postedItem };
   }
 
   for (let i = 0; Date.now() < deadline; i += 1) {
     if (signal?.aborted) return { phase: 'unsent', message: '已取消提交' };
-    const gap: number = pollGap(i);
+    const gap: number = posted === null && i === 0 ? 0 : pollGap(i);
     if (gap > 0) {
       try {
         await sleepWithSignal(Math.min(gap, Math.max(0, deadline - Date.now())), signal);
@@ -414,12 +419,12 @@ export async function submitFeedbackOp(
     if (Date.now() >= deadline) break;
     const remSec: number = Math.max(1, Math.min(waitSec, Math.ceil((deadline - Date.now()) / 1000)));
     try {
-      const st = await api.fetchOutboxStatus(opId, posted.state === 'done' ? 0 : remSec, signal);
+      const st = await api.fetchOutboxStatus(opId, posted?.state === 'done' ? 0 : remSec, signal);
       if (st.state === 'done') {
         return {
           phase: 'done',
           opId,
-          message: stripFeedbackReceiptIcon(st.message || posted.message) || '已收到你的反馈',
+          message: stripFeedbackReceiptIcon(st.message || posted?.message || '') || '已收到你的反馈',
           item: extractFeedbackSubmitItem(st.data) ?? postedItem,
         };
       }
@@ -430,8 +435,11 @@ export async function submitFeedbackOp(
       if (signal?.aborted) return { phase: 'unsent', message: '已取消提交' };
       const stCode: number | undefined = (err as { response?: { status?: number }; status?: number } | null)?.response?.status
         ?? (err as { status?: number } | null)?.status;
-      if (stCode === 404 && posted.state === 'done') {
+      if (stCode === 404 && posted?.state === 'done') {
         return { phase: 'done', opId, message: stripFeedbackReceiptIcon(posted.message) || '已收到你的反馈', item: postedItem };
+      }
+      if (stCode === 404 && posted === null) {
+        return { phase: 'unsent', message: dupMessage || '这条反馈已经提交过，请查看「我的反馈」。' };
       }
     }
   }
@@ -439,7 +447,7 @@ export async function submitFeedbackOp(
   return {
     phase: 'timeout',
     opId,
-    message: 'Covey 还没回音：反馈已留在发件箱里，Covey 回来后会继续处理，请勿重复提交。',
+    message: 'Covey 还没回音：反馈已留在发件箱里，可直接再点“提交反馈”继续查回执（不会重复建单）。',
   };
 }
 

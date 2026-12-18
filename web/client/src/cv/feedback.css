@@ -56,6 +56,14 @@
     margin-bottom: 12px;
   }
 
+  .cv .fb-tab-pane {
+    min-width: 0;
+  }
+
+  .cv .fb-tab-pane[hidden] {
+    display: none;
+  }
+
   /* 设置页头部 */
   .cv .fb-panel-head {
     display: flex;
@@ -114,6 +122,10 @@
     line-height: 20px;
     font-weight: 500;
     color: var(--ui-ink);
+  }
+
+  .cv .fb-ctx-row > span:first-child {
+    flex-shrink: 0;
   }
 
   .cv .fb-ctx-name {
@@ -428,6 +440,16 @@
     min-width: 0;
     flex: 1;
     word-break: break-word;
+  }
+
+  .cv .fb-refresh-warn {
+    align-items: center;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+  }
+
+  .cv .fb-refresh-warn svg {
+    margin-top: 0;
   }
 
   /* 成功回执卡 */
@@ -937,6 +959,10 @@
   }
 
   .cv.m .fb-done-acts > button {
+    min-height: var(--hit);
+  }
+
+  .cv.m .fb-refresh-warn > button {
     min-height: var(--hit);
   }
 

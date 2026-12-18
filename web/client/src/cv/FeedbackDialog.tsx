@@ -10,7 +10,7 @@ import { ExternalLink, X } from 'lucide-react';
 import type { TurnsResponse } from '@shared/api.interface';
 import { turnsKey, useFeedback, useSnapshot, useWebOps } from '@client/src/hooks/use-workbench';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { Dialog, DialogClose, DialogContent } from '@/components/ui/dialog';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Button, IconButton } from '@/components/ui/button';
 import { Segmented } from '@/components/ui/tabs';
 import { Sheet } from './m/Sheet';
@@ -28,6 +28,7 @@ import {
 import { feedbackListVisible, parsePositiveJobId } from './feedback';
 import {
   closeFeedbackDialog,
+  setFeedbackDialogBusy,
   setFeedbackDialogTab,
   useFeedbackDialogState,
   type FeedbackDialogSnapshot,
@@ -99,6 +100,7 @@ const FeedbackDialogInner: React.FC<{ dlg: FeedbackDialogSnapshot }> = ({ dlg })
     setHighlightId(undefined);
   }, [dlg.seq]);
 
+  const submitting: boolean = dlg.busy;
   const listAvailable: boolean = feedbackListVisible(webOps, fbQ.data);
   const activeTab: FeedbackDialogTab = dlg.tab === 'list' && listAvailable ? 'list' : 'submit';
   const serverData = fbQ.data?.supported ? fbQ.data.response?.data ?? null : null;
@@ -118,32 +120,45 @@ const FeedbackDialogInner: React.FC<{ dlg: FeedbackDialogSnapshot }> = ({ dlg })
   }, [dlg, autoCtx, snap?.topics]);
 
   const tabItems = useMemo(() => [
-    { value: 'submit' as const, label: '提交反馈' },
-    { value: 'list' as const, label: totalCount > 0 ? `我的反馈 (${totalCount})` : '我的反馈' },
-  ], [totalCount]);
+    { value: 'submit' as const, label: '提交反馈', disabled: submitting && activeTab !== 'submit' },
+    {
+      value: 'list' as const,
+      label: totalCount > 0 ? `我的反馈 (${totalCount})` : '我的反馈',
+      disabled: submitting && activeTab !== 'list',
+    },
+  ], [totalCount, submitting, activeTab]);
 
-  const bodyNode = activeTab === 'submit' ? (
-    <FeedbackForm
-      key={dlg.seq}
-      initialTopicKey={resolved.topicKey}
-      initialTopicLabel={resolved.topicLabel}
-      initialJobId={resolved.jobId}
-      initialCategory={dlg.category}
-      serverData={serverData}
-      listAvailable={listAvailable}
-      onViewList={(id) => {
-        setHighlightId(id);
-        setFeedbackDialogTab('list');
-      }}
-      onClose={closeFeedbackDialog}
-    />
-  ) : (
-    <FeedbackList
-      active
-      highlightId={highlightId}
-      onOpenSubmit={() => setFeedbackDialogTab('submit')}
-      onNavigateTopic={closeFeedbackDialog}
-    />
+  // 表单常驻挂载、按页签隐藏：切去「我的反馈」再切回不丢描述、分类与打码截图草稿
+  const bodyNode = (
+    <>
+      <div className="fb-tab-pane" hidden={activeTab !== 'submit'} data-testid="feedback-tab-submit">
+        <FeedbackForm
+          key={dlg.seq}
+          initialTopicKey={resolved.topicKey}
+          initialTopicLabel={resolved.topicLabel}
+          initialJobId={resolved.jobId}
+          initialCategory={dlg.category}
+          serverData={serverData}
+          listAvailable={listAvailable}
+          onSubmittingChange={setFeedbackDialogBusy}
+          onViewList={(id) => {
+            setHighlightId(id);
+            setFeedbackDialogTab('list');
+          }}
+          onClose={closeFeedbackDialog}
+        />
+      </div>
+      {activeTab === 'list' ? (
+        <div className="fb-tab-pane" data-testid="feedback-tab-list">
+          <FeedbackList
+            active
+            highlightId={highlightId}
+            onOpenSubmit={() => setFeedbackDialogTab('submit')}
+            onNavigateTopic={closeFeedbackDialog}
+          />
+        </div>
+      ) : null}
+    </>
   );
 
   if (!desktop) {
@@ -151,6 +166,9 @@ const FeedbackDialogInner: React.FC<{ dlg: FeedbackDialogSnapshot }> = ({ dlg })
       <Sheet
         open
         onClose={closeFeedbackDialog}
+        closeOnEscape={!submitting}
+        closeOnRouteChange={!submitting}
+        dismissible={!submitting}
         title="反馈问题"
       >
         {listAvailable ? (
@@ -172,7 +190,12 @@ const FeedbackDialogInner: React.FC<{ dlg: FeedbackDialogSnapshot }> = ({ dlg })
   return (
     <Dialog
       open
-      onOpenChange={(next) => {
+      disablePointerDismissal={submitting}
+      onOpenChange={(next, details) => {
+        if (!next && submitting) {
+          details.cancel();
+          return;
+        }
         if (!next) closeFeedbackDialog();
       }}
     >
@@ -204,7 +227,9 @@ const FeedbackDialogInner: React.FC<{ dlg: FeedbackDialogSnapshot }> = ({ dlg })
                   variant="ghost"
                   size="sm"
                   data-testid="feedback-open-settings"
+                  disabled={submitting}
                   onClick={() => {
+                    if (submitting) return;
                     closeFeedbackDialog();
                     void nav('/settings/feedback');
                   }}
@@ -213,13 +238,15 @@ const FeedbackDialogInner: React.FC<{ dlg: FeedbackDialogSnapshot }> = ({ dlg })
                   <ExternalLink aria-hidden="true" />
                 </Button>
               ) : null}
-              <DialogClose
-                render={
-                  <IconButton label="关闭" size="sm" data-testid="feedback-dialog-close">
-                    <X />
-                  </IconButton>
-                }
-              />
+              <IconButton
+                label="关闭"
+                size="sm"
+                data-testid="feedback-dialog-close"
+                disabled={submitting}
+                onClick={closeFeedbackDialog}
+              >
+                <X />
+              </IconButton>
             </div>
           </div>
           <div className="fb-dlg-body">{bodyNode}</div>

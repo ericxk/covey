@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as FB from '../client/src/cv/feedback.ts';
+import * as FDS from '../client/src/cv/feedbackDialogState.ts';
 import * as OT from '../client/src/cv/opTrack.ts';
 import * as OW from '../client/src/cv/opWords.ts';
 import * as SN from '../client/src/cv/settingsNav.ts';
@@ -112,6 +113,14 @@ test('parsePositiveJobId 与 buildFeedbackOutboxRequest：严格守住 v107 契�
       masked: true,
     },
   });
+
+  // 未勾选 masked 时不硬编码 masked: true
+  const unmaskedShot = FB.buildFeedbackOutboxRequest(
+    'fb-3',
+    { category: 'bug', text: '测试', topicKey: '', masked: false },
+    [{ id: UP_ID, name: '原图.png', mime: 'image/png', size: 1024 }],
+  );
+  assert.equal('masked' in unmaskedShot.payload, false);
 });
 
 test('classifyFeedbackError：旧服务端 400 kind 不合法给出温和升级提示，其余 400 原样保留中文原因', () => {
@@ -228,6 +237,83 @@ test('submitFeedbackOp：支持 POST ?wait=8 转 GET 轮询回执、提取 data.
   );
   assert.equal(unsup.phase, 'unsupported');
   assert.match(unsup.message, /升级网页服务/);
+
+  // 4) 同 op_id 重试遇 409（上次 POST 已落库但响应丢失或超时）：直接转 GET 续查回执并拿回 done + data.feedback，不重复建单
+  const dupItem = makeItem({ id: 'F4', n: 4 });
+  const polledIds = [];
+  const dupRecovered = await FB.submitFeedbackOp(
+    {
+      postOutbox: async () => {
+        throw { response: { status: 409, data: { message: '这个操作已经发过了' } } };
+      },
+      fetchOutboxStatus: async (opId, wait) => {
+        polledIds.push([opId, wait]);
+        return {
+          op_id: opId,
+          kind: 'feedback_submit',
+          state: 'done',
+          message: '📮 已记下反馈 F4，转给管家安排只读排查；有进展会私聊告诉你。',
+          data: { feedback: dupItem },
+        };
+      },
+    },
+    req,
+    { timeoutMs: 3000, waitSec: 8 },
+  );
+  assert.equal(dupRecovered.phase, 'done');
+  assert.equal(dupRecovered.opId, 'fb-poll');
+  assert.equal(dupRecovered.item?.id, 'F4');
+  assert.equal(polledIds.length, 1);
+  assert.equal(polledIds[0][0], 'fb-poll');
+
+  // 5) 409 后 GET 返回 404 时立即退回提示，不空转等到超时
+  const dupGone = await FB.submitFeedbackOp(
+    {
+      postOutbox: async () => {
+        throw { response: { status: 409, data: { message: '这个操作已经发过了' } } };
+      },
+      fetchOutboxStatus: async () => {
+        throw { response: { status: 404 } };
+      },
+    },
+    req,
+    { timeoutMs: 3000, waitSec: 8 },
+  );
+  assert.equal(dupGone.phase, 'unsent');
+  assert.match(dupGone.message, /已经发过了|已经提交过/);
+});
+
+test('feedbackDialogState：提交中锁定切页签与关闭，结束后恢复可切换与关闭', () => {
+  FDS.setFeedbackDialogBusy(false);
+  FDS.closeFeedbackDialog();
+
+  FDS.openFeedbackDialog({ tab: 'submit', topicKey: TOPIC, category: 'bug', explicitContext: true });
+  const seq1 = FDS.getFeedbackDialogState().seq;
+  assert.equal(FDS.getFeedbackDialogState().open, true);
+  assert.equal(FDS.getFeedbackDialogState().tab, 'submit');
+
+  // 非提交态允许来回切页签
+  FDS.setFeedbackDialogTab('list');
+  assert.equal(FDS.getFeedbackDialogState().tab, 'list');
+  FDS.setFeedbackDialogTab('submit');
+  assert.equal(FDS.getFeedbackDialogState().tab, 'submit');
+
+  // 进入提交态：切页签、关闭与重开均被拦住
+  FDS.setFeedbackDialogBusy(true);
+  FDS.setFeedbackDialogTab('list');
+  assert.equal(FDS.getFeedbackDialogState().tab, 'submit');
+  FDS.closeFeedbackDialog();
+  assert.equal(FDS.getFeedbackDialogState().open, true);
+  FDS.openFeedbackDialog({ tab: 'list' });
+  assert.equal(FDS.getFeedbackDialogState().seq, seq1);
+  assert.equal(FDS.getFeedbackDialogState().tab, 'submit');
+
+  // 提交结束解锁后可正常切页签与关闭
+  FDS.setFeedbackDialogBusy(false);
+  FDS.setFeedbackDialogTab('list');
+  assert.equal(FDS.getFeedbackDialogState().tab, 'list');
+  FDS.closeFeedbackDialog();
+  assert.equal(FDS.getFeedbackDialogState().open, false);
 });
 
 test('mergeFeedbackItem、列表可见性与筛选：插到顶部并去重，404 隐藏入口，null 画空态', () => {
@@ -293,8 +379,31 @@ test('静态门禁守卫：feedback.css 全入 @layer、零裸色值、零 vh，
   assert.doesNotMatch(css, /\b\d+(?:\.\d+)?vh\b/iu, 'feedback.css 禁止裸 vh');
 
   const timeline = readCv('Timeline.tsx');
-  assert.match(timeline, /反馈这个问题/u);
+  assert.match(timeline, /<span>反馈问题<\/span>/u);
+  assert.doesNotMatch(timeline, /反馈这个问题/u);
+  assert.match(timeline, /data-close-sheet="1"/u);
   assert.match(timeline, /category:\s*'stuck'/u);
+
+  const board = readCv('Board.tsx');
+  assert.match(board, /<span>反馈问题<\/span>/u);
+  assert.doesNotMatch(board, /反馈这个问题/u);
+  assert.match(board, /data-close-sheet="1"/u);
+
+  const recover = readCv('RecoverBits.tsx');
+  assert.match(recover, /\[data-close-sheet="1"\]/u);
+
+  const dialog = readCv('FeedbackDialog.tsx');
+  assert.match(dialog, /hidden=\{activeTab !== 'submit'\}/u, '切去我的反馈时表单须常驻挂载不丢草稿');
+  assert.match(dialog, /disablePointerDismissal=\{submitting\}/u, '桌面端提交中须禁止点遮罩关闭');
+  assert.match(dialog, /dismissible=\{!submitting\}/u, '手机端提交中须禁止下滑/遮罩/Esc 关闭');
+  assert.match(dialog, /details\.cancel\(\)/u, '桌面端提交中须拦截 Esc 关闭');
+
+  const form = readCv('FeedbackForm.tsx');
+  assert.match(form, /draftOpIdRef/u, '同草稿超时或断网重试须复用 op_id');
+
+  const list = readCv('FeedbackList.tsx');
+  assert.match(list, /if\s*\(q\.isError\s*&&\s*!q\.data\)/u, '已有数据时刷新失败不可整页换成报错态');
+  assert.match(list, /data-testid="feedback-list-refresh-error"/u);
 
   const conv = readCv('Conversation.tsx');
   assert.match(conv, /o\.kind\s*!==\s*'feedback_submit'/u);

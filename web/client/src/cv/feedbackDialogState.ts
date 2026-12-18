@@ -10,12 +10,13 @@ export interface FeedbackOpenIntent {
   topicLabel?: string;
   jobId?: number;
   category?: FeedbackCategory;
-  /** 是否明确由具体入口（如失败轮「反馈这个问题」）指定了上下文；为 false 时弹窗自动检测当前聚焦页话题 */
+  /** 是否明确由具体入口（如失败轮「反馈问题」）指定了上下文；为 false 时弹窗自动检测当前聚焦页话题 */
   explicitContext?: boolean;
 }
 
 export interface FeedbackDialogSnapshot {
   open: boolean;
+  busy: boolean;
   seq: number;
   tab: FeedbackDialogTab;
   topicKey: string;
@@ -27,6 +28,7 @@ export interface FeedbackDialogSnapshot {
 
 let state: FeedbackDialogSnapshot = {
   open: false,
+  busy: false,
   seq: 0,
   tab: 'submit',
   topicKey: '',
@@ -43,9 +45,11 @@ function emit(): void {
 }
 
 export function openFeedbackDialog(intent?: FeedbackOpenIntent): void {
+  if (state.open && state.busy) return;
   const hasExplicit: boolean = Boolean(intent?.explicitContext || intent?.topicKey || intent?.jobId);
   state = {
     open: true,
+    busy: false,
     seq: state.seq + 1,
     tab: intent?.tab ?? 'submit',
     topicKey: intent?.topicKey?.trim() ?? '',
@@ -57,15 +61,21 @@ export function openFeedbackDialog(intent?: FeedbackOpenIntent): void {
   emit();
 }
 
+export function setFeedbackDialogBusy(busy: boolean): void {
+  if (state.busy === busy) return;
+  state = { ...state, busy };
+  emit();
+}
+
 export function setFeedbackDialogTab(tab: FeedbackDialogTab): void {
-  if (!state.open || state.tab === tab) return;
+  if (!state.open || state.busy || state.tab === tab) return;
   state = { ...state, tab };
   emit();
 }
 
 export function closeFeedbackDialog(): void {
-  if (!state.open) return;
-  state = { ...state, open: false };
+  if (!state.open || state.busy) return;
+  state = { ...state, open: false, busy: false };
   emit();
 }
 
@@ -76,8 +86,8 @@ const subscribe = (cb: () => void): (() => void) => {
   };
 };
 
-const getSnapshot = (): FeedbackDialogSnapshot => state;
+export const getFeedbackDialogState = (): FeedbackDialogSnapshot => state;
 
 export function useFeedbackDialogState(): FeedbackDialogSnapshot {
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  return useSyncExternalStore(subscribe, getFeedbackDialogState, getFeedbackDialogState);
 }

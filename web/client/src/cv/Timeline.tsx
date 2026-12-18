@@ -44,6 +44,7 @@ export const FailBox: React.FC<{
       type="button"
       className="btn sm a-ghost"
       data-testid="turn-feedback-btn"
+      data-close-sheet="1"
       onClick={() => openFeedbackDialog({
         tab: 'submit',
         topicKey,
@@ -52,7 +53,7 @@ export const FailBox: React.FC<{
         explicitContext: true,
       })}
     >
-      <span>反馈这个问题</span>
+      <span>反馈问题</span>
     </button>
   ) : null;
   if (!failure) {

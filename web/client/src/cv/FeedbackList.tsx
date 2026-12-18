@@ -88,7 +88,7 @@ const FeedbackCard: React.FC<{
     for (const lk of item.links ?? []) {
       if (!lk.key || seen.has(lk.key)) continue;
       seen.add(lk.key);
-      out.push({ key: lk.key, label: lk.label || lk.key.slice(0, 8) });
+      out.push({ key: lk.key, label: lk.label || (lk.key.length > 8 ? `${lk.key.slice(0, 8)}…` : lk.key) });
     }
     return out;
   }, [item.links]);
@@ -254,7 +254,7 @@ export const FeedbackList: React.FC<FeedbackListProps> = ({
     ) : null;
   }
 
-  if (q.isError) {
+  if (q.isError && !q.data) {
     return (
       <div className="fb-notice is-err" role="alert" data-testid="feedback-list-error">
         <AlertCircle aria-hidden="true" />
@@ -285,25 +285,39 @@ export const FeedbackList: React.FC<FeedbackListProps> = ({
   const fbData = q.data?.supported ? q.data.response?.data ?? null : null;
   const allItems: readonly FeedbackItem[] = fbData?.items ?? [];
   const total: number = fbData?.total ?? allItems.length;
+  // 已有列表数据时后台刷新失败仅做轻提示，保留上次结果，不整页打成报错态
+  const refreshWarnNode: React.ReactNode = q.isError ? (
+    <div className="fb-notice is-warn fb-refresh-warn" role="status" data-testid="feedback-list-refresh-error">
+      <AlertCircle aria-hidden="true" />
+      <span className="fb-notice-tx">刷新反馈列表失败，当前显示上次结果。</span>
+      <Button type="button" variant="secondary" size="sm" onClick={() => void q.refetch()}>
+        <RefreshCw aria-hidden="true" />
+        <span>重试</span>
+      </Button>
+    </div>
+  ) : null;
 
   if (!allItems.length) {
     return (
-      <div className="fb-empty" data-testid="feedback-list-empty">
-        <h3 className="fb-empty-title">还没有提交过反馈</h3>
-        <p className="fb-empty-sub">
-          遇到报错、卡住或不好用的地方，可以随时提交；Covey 会自动附上脱敏诊断并交给管家安排只读排查。
-        </p>
-        {onOpenSubmit ? (
-          <Button
-            type="button"
-            variant={emptyPrimary ? 'brand' : 'secondary'}
-            size="sm"
-            data-testid="feedback-empty-submit"
-            onClick={onOpenSubmit}
-          >
-            提交一条反馈
-          </Button>
-        ) : null}
+      <div>
+        {refreshWarnNode}
+        <div className="fb-empty" data-testid="feedback-list-empty">
+          <h3 className="fb-empty-title">还没有提交过反馈</h3>
+          <p className="fb-empty-sub">
+            遇到报错、卡住或不好用的地方，可以随时提交；Covey 会自动附上脱敏诊断并交给管家安排只读排查。
+          </p>
+          {onOpenSubmit ? (
+            <Button
+              type="button"
+              variant={emptyPrimary ? 'brand' : 'secondary'}
+              size="sm"
+              data-testid="feedback-empty-submit"
+              onClick={onOpenSubmit}
+            >
+              提交一条反馈
+            </Button>
+          ) : null}
+        </div>
       </div>
     );
   }
@@ -315,6 +329,7 @@ export const FeedbackList: React.FC<FeedbackListProps> = ({
 
   return (
     <div data-testid="feedback-list">
+      {refreshWarnNode}
       <div className="fb-list-bar">
         <span className="fb-list-summary">{summaryText}</span>
         {allItems.length > 1 ? (

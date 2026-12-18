@@ -57,6 +57,7 @@ export interface FeedbackFormProps {
   /** 列表页签是否可用（404 旧服务端时为 false） */
   listAvailable: boolean;
   onSubmitted?: (item: FeedbackItem | null) => void;
+  onSubmittingChange?: (busy: boolean) => void;
   onViewList?: (highlightId?: string) => void;
   onClose?: () => void;
 }
@@ -71,6 +72,7 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
   serverData,
   listAvailable,
   onSubmitted,
+  onSubmittingChange,
   onViewList,
   onClose,
 }) => {
@@ -93,15 +95,22 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  // 同一份草稿共用同一个 op_id：超时或断网重试时沿用旧号防重复建单，成功、明确失败或重置草稿后才换新号
+  const draftOpIdRef = useRef<string>('');
   const shotsRef = useRef<PendingShot[]>([]);
   shotsRef.current = shots;
 
   useEffect(() => {
+    onSubmittingChange?.(submitting);
+  }, [submitting, onSubmittingChange]);
+
+  useEffect(() => {
     return () => {
+      onSubmittingChange?.(false);
       abortRef.current?.abort();
       for (const s of shotsRef.current) URL.revokeObjectURL(s.previewUrl);
     };
-  }, []);
+  }, [onSubmittingChange]);
 
   const effectiveTopicKey: string = attachTopic ? initialTopicKey : '';
   const effectiveJobId: number | undefined = attachTopic && initialTopicKey ? initialJobId : undefined;
@@ -206,6 +215,7 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
       return;
     }
     setSubmitting(true);
+    onSubmittingChange?.(true);
     setSubmitNotice(null);
     setFileError('');
     const ac = new AbortController();
@@ -232,8 +242,9 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
       }
 
       setStageText('正在提交并转给管家…');
+      const opId: string = draftOpIdRef.current || (draftOpIdRef.current = newFeedbackOpId());
       const req = buildFeedbackOutboxRequest(
-        newFeedbackOpId(),
+        opId,
         {
           category,
           text,
@@ -250,12 +261,19 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
       );
 
       if (outcome.phase === 'done') {
+        draftOpIdRef.current = '';
         if (outcome.item) {
           qc.setQueryData<FeedbackFetchResult>(FEEDBACK_KEY, (prev) => mergeFeedbackItem(prev, outcome.item!));
         }
         void qc.invalidateQueries({ queryKey: FEEDBACK_KEY });
         setDoneResult({ message: outcome.message, item: outcome.item });
         onSubmitted?.(outcome.item);
+        return;
+      }
+      if (outcome.phase === 'failed') {
+        // Covey 已终态拒收该 op_id，清空以便修改后用新号重新提交
+        draftOpIdRef.current = '';
+        setSubmitNotice({ kind: 'err', text: outcome.message });
         return;
       }
       if (outcome.phase === 'unsupported' || outcome.phase === 'timeout') {
@@ -273,6 +291,7 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
       }
     } finally {
       setSubmitting(false);
+      onSubmittingChange?.(false);
       setStageText('');
       if (abortRef.current === ac) abortRef.current = null;
     }
@@ -286,9 +305,11 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
     masked,
     qc,
     onSubmitted,
+    onSubmittingChange,
   ]);
 
   const handleReset = useCallback((): void => {
+    draftOpIdRef.current = '';
     for (const s of shotsRef.current) URL.revokeObjectURL(s.previewUrl);
     setShots([]);
     setMasked(false);
@@ -364,6 +385,7 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
             variant="ghost"
             size="sm"
             data-testid="feedback-toggle-topic"
+            disabled={submitting}
             onClick={() => setAttachTopic((v) => !v)}
           >
             <Unlink aria-hidden="true" />

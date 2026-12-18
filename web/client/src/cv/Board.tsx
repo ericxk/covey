@@ -180,6 +180,7 @@ export const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: Snapshot
       type="button"
       className="btn sm txt"
       data-testid="board-feedback-btn"
+      data-close-sheet="1"
       onClick={() => openFeedbackDialog({
         tab: 'submit',
         topicKey: t.key,
@@ -189,7 +190,7 @@ export const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: Snapshot
         explicitContext: true,
       })}
     >
-      <span>反馈这个问题</span>
+      <span>反馈问题</span>
     </button>
   ) : null;
   const quickLocked: boolean = quickOp.busy || quickOp.phase === 'done' || quickOp.phase === 'timeout';
