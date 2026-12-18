@@ -1,0 +1,891 @@
+"""Thin stdio MCP tap shim for sandboxed plugin panels: lossless duplex forwarding, tool hiding, and side-channel events.
+
+Wraps panel-bound stdio MCP servers with zero third-party dependencies (standard library and ``covey.core`` only).
+Normal JSON-RPC traffic (including pre-turn ``initialize`` / ``tools/list`` probes) is forwarded byte-for-byte without
+touching disk or sockets. Only ``tools/call`` frames matching configured ``trigger_tools`` emit redacted, <= 64 KiB
+``PanelEvent`` records to ``<state>/panel-events/<topic_key>/<panel_id>.jsonl`` and a 50 ms non-blocking local UDS
+wakeup on ``panel-events.sock``.
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import hashlib
+import hmac
+import json
+import os
+import queue
+import re
+import secrets
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from covey.core import browser_client
+from covey.core import env as cenv
+from covey.core import plugin_logs
+from covey.core.file_lock import file_lock
+
+# Static per-panel env keys (kept in agy tool-list cache hash).
+ENV_PLUGIN = "COVEY_MCP_TAP_PLUGIN"
+ENV_SERVER = "COVEY_MCP_TAP_SERVER"
+ENV_PANELS = "COVEY_MCP_TAP_PANELS"
+ENV_TOOLS = "COVEY_MCP_TAP_TOOLS"
+ENV_AUTO_OPEN = "COVEY_MCP_TAP_AUTO_OPEN"
+ENV_HIDE_TOOLS = "COVEY_MCP_TAP_HIDE_TOOLS"
+
+# Per-turn dynamic env keys (excluded from agy tool-list cache hash via TURN_KEYS).
+ENV_TOPIC = "COVEY_MCP_TAP_TOPIC"
+ENV_TURN = "COVEY_MCP_TAP_TURN"
+ENV_JOB = "COVEY_MCP_TAP_JOB"
+ENV_SINK = "COVEY_MCP_TAP_SINK"
+ENV_EVENTS_DIR = "COVEY_MCP_TAP_EVENTS_DIR"
+ENV_TOKEN = "COVEY_MCP_TAP_TOKEN"
+
+STATIC_ENV_KEYS = (ENV_PLUGIN, ENV_SERVER, ENV_PANELS, ENV_TOOLS, ENV_AUTO_OPEN, ENV_HIDE_TOOLS)
+DYNAMIC_ENV_KEYS = (ENV_TOPIC, ENV_TURN, ENV_JOB, ENV_SINK, ENV_EVENTS_DIR, ENV_TOKEN)
+ALL_ENV_KEYS = (*STATIC_ENV_KEYS, *DYNAMIC_ENV_KEYS)
+
+MAX_EVENT_BYTES = 64 * 1024
+UDS_TIMEOUT_SECONDS = 0.05
+EOF_GRACE_SECONDS = 2.0
+TERM_GRACE_SECONDS = 2.0
+SINK_QUEUE_MAX = 64
+EVENTS_KEY_FILENAME = "panel-events.key"
+SUMMARY_TEXT_MAX = 200
+SUMMARY_KPIS_MAX = 3
+SUMMARY_KPI_KEY_MAX = 24
+SUMMARY_KPI_VAL_MAX = 40
+SUMMARY_TONES = frozenset({"ok", "warn", "bad", "info", "muted", "neutral", "blue", "green", "amber", "red"})
+_SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$")
+_MAX_SANITIZE_DEPTH = 16
+
+
+@dataclasses.dataclass(frozen=True)
+class TapConfig:
+    """Configuration parsed from ``COVEY_MCP_TAP_*`` environment variables."""
+
+    plugin_id: str
+    server_id: str
+    panel_ids: tuple[str, ...]
+    trigger_tools: frozenset[str]
+    auto_open_panels: frozenset[str]
+    hidden_tools: frozenset[str]
+    topic_key: str
+    turn_key: str
+    job_id: str
+    sink_path: Path | None
+    events_dir: Path | None
+    token: str
+
+
+@dataclasses.dataclass(frozen=True)
+class _PendingCall:
+    call_id: str
+    tool_name: str
+    started_mono: float
+
+
+def _split_csv(raw: str) -> tuple[str, ...]:
+    items: list[str] = []
+    seen: set[str] = set()
+    for part in str(raw or "").split(","):
+        cleaned = part.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            items.append(cleaned)
+    return tuple(items)
+
+
+def load_config(environ: Mapping[str, str] | None = None) -> TapConfig:
+    """Load tap configuration from environment using ``core/env.py``."""
+    sink_raw = str(cenv.get(ENV_SINK, "", environ) or "").strip()
+    events_raw = str(cenv.get(ENV_EVENTS_DIR, "", environ) or "").strip()
+    return TapConfig(
+        plugin_id=str(cenv.get(ENV_PLUGIN, "", environ) or "").strip(),
+        server_id=str(cenv.get(ENV_SERVER, "", environ) or "").strip(),
+        panel_ids=_split_csv(str(cenv.get(ENV_PANELS, "", environ) or "")),
+        trigger_tools=frozenset(_split_csv(str(cenv.get(ENV_TOOLS, "", environ) or ""))),
+        auto_open_panels=frozenset(_split_csv(str(cenv.get(ENV_AUTO_OPEN, "", environ) or ""))),
+        hidden_tools=frozenset(_split_csv(str(cenv.get(ENV_HIDE_TOOLS, "", environ) or ""))),
+        topic_key=str(cenv.get(ENV_TOPIC, "", environ) or "").strip(),
+        turn_key=str(cenv.get(ENV_TURN, "", environ) or "").strip(),
+        job_id=str(cenv.get(ENV_JOB, "", environ) or "").strip(),
+        sink_path=Path(sink_raw) if sink_raw else None,
+        events_dir=Path(events_raw) if events_raw else None,
+        token=str(cenv.get(ENV_TOKEN, "", environ) or "").strip(),
+    )
+
+
+def events_key_path(instance_dir: Path) -> Path:
+    return Path(instance_dir) / EVENTS_KEY_FILENAME
+
+
+def ensure_events_key(instance_dir: Path) -> str:
+    """Read or atomically create a 0600 shared HMAC key for cross-process panel event authentication."""
+    key_file = events_key_path(instance_dir)
+    try:
+        existing = key_file.read_text(encoding="utf-8").strip()
+        if len(existing) >= 32:
+            return existing
+    except OSError:
+        pass
+    os.makedirs(key_file.parent, mode=0o700, exist_ok=True)
+    generated = secrets.token_hex(32)
+    tmp = key_file.with_name(f".{key_file.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, (generated + "\n").encode("ascii"))
+    finally:
+        os.close(fd)
+    try:
+        os.link(tmp, key_file)
+    except FileExistsError:
+        pass
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    try:
+        return key_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        return generated
+
+
+def derive_turn_token(instance_dir: Path, topic_key: str, turn_key: str) -> str:
+    """Derive a per-turn HMAC token verifiable by the Bridge across separate task_runner processes."""
+    key = ensure_events_key(instance_dir)
+    msg = f"{topic_key}\0{turn_key}".encode("utf-8")
+    return hmac.new(key.encode("ascii"), msg, hashlib.sha256).hexdigest()
+
+
+def verify_turn_token(instance_dir: Path, topic_key: str, turn_key: str, token: str) -> bool:
+    """Constant-time check of a per-turn HMAC token against the instance key."""
+    if not token:
+        return False
+    try:
+        key = events_key_path(instance_dir).read_text(encoding="utf-8").strip()
+    except OSError:
+        return False
+    if len(key) < 32:
+        return False
+    expected = hmac.new(key.encode("ascii"), f"{topic_key}\0{turn_key}".encode("utf-8"), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, token)
+
+
+def safe_segment(raw: str) -> str:
+    """Validate a single filename/directory segment used under ``panel-events/``."""
+    text = str(raw or "").strip()
+    if not text or ".." in text or "/" in text or "\\" in text or "\x00" in text or not _SAFE_SEGMENT_RE.match(text):
+        raise ValueError(f"非法面板事件路径段：{raw!r}")
+    return text
+
+
+def event_jsonl_path(events_dir: Path, topic_key: str, panel_id: str) -> Path:
+    """Resolve ``<events_dir>/<topic_key>/<panel_id>.jsonl`` safely without traversal."""
+    root = Path(events_dir).resolve()
+    t_seg = safe_segment(topic_key)
+    p_seg = safe_segment(panel_id)
+    target = (root / t_seg / f"{p_seg}.jsonl").resolve()
+    if not target.is_relative_to(root):
+        raise ValueError("面板事件落盘路径越界")
+    return target
+
+
+def sanitize_value(value: Any, known_secrets: tuple[str, ...] = (), _depth: int = 0) -> Any:
+    """Recursively redact secrets in JSON-like payloads with depth bounding."""
+    if _depth > _MAX_SANITIZE_DEPTH:
+        return "[嵌套层数超限已截断]"
+    if isinstance(value, str):
+        return plugin_logs.redact_text(value, known_secrets)
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, Mapping):
+        return {
+            plugin_logs.redact_text(str(k), known_secrets): sanitize_value(v, known_secrets, _depth + 1)
+            for k, v in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [sanitize_value(item, known_secrets, _depth + 1) for item in value]
+    return plugin_logs.redact_text(str(value), known_secrets)
+
+
+def _utf8_clip(text: str, max_bytes: int) -> tuple[str, int]:
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text, 0
+    if max_bytes <= 0:
+        return "", len(raw)
+    cut = raw[:max_bytes].decode("utf-8", errors="ignore")
+    dropped = len(raw) - len(cut.encode("utf-8"))
+    return cut, dropped
+
+
+def _clip_chars(text: str, limit: int) -> str:
+    cleaned = text.strip()
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: max(1, limit - 1)] + "…"
+
+
+def extract_panel_summary(result: Any, known_secrets: tuple[str, ...] = ()) -> dict[str, Any] | None:
+    """Extract optional ``_meta.covey_panel`` summary (<= 200 chars text, <= 3 KPIs, optional attention)."""
+    if not isinstance(result, Mapping):
+        return None
+    meta = result.get("_meta")
+    if not isinstance(meta, Mapping):
+        structured = result.get("structuredContent")
+        meta = structured.get("_meta") if isinstance(structured, Mapping) else None
+    if not isinstance(meta, Mapping):
+        return None
+    raw = meta.get("covey_panel")
+    if not isinstance(raw, Mapping):
+        return None
+    out: dict[str, Any] = {}
+    text = raw.get("text")
+    if isinstance(text, str) and text.strip():
+        redacted = plugin_logs.redact_text(text, known_secrets)
+        out["text"] = _clip_chars(redacted, SUMMARY_TEXT_MAX)
+    raw_kpis = raw.get("kpis")
+    if isinstance(raw_kpis, list):
+        kpis: list[dict[str, str]] = []
+        for item in raw_kpis[:SUMMARY_KPIS_MAX]:
+            if not isinstance(item, Mapping):
+                continue
+            k = item.get("k")
+            v = item.get("v")
+            if not isinstance(k, str) or not isinstance(v, str) or not k.strip() or not v.strip():
+                continue
+            kpi: dict[str, str] = {
+                "k": _clip_chars(plugin_logs.redact_text(k, known_secrets), SUMMARY_KPI_KEY_MAX),
+                "v": _clip_chars(plugin_logs.redact_text(v, known_secrets), SUMMARY_KPI_VAL_MAX),
+            }
+            tone = item.get("tone")
+            if isinstance(tone, str) and tone in SUMMARY_TONES:
+                kpi["tone"] = tone
+            kpis.append(kpi)
+        if kpis:
+            out["kpis"] = kpis
+    if isinstance(raw.get("attention"), bool):
+        out["attention"] = raw["attention"]
+    return out or None
+
+
+def _encode_event(event: Mapping[str, Any]) -> bytes:
+    return (json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+
+
+@dataclasses.dataclass(frozen=True)
+class EventContext:
+    """Routing and correlation metadata attached to a ``PanelEvent``."""
+
+    topic_key: str
+    plugin_id: str
+    panel_id: str
+    server_id: str = ""
+    turn_key: str = ""
+    job_id: str = ""
+    call_id: str = ""
+
+
+def build_panel_event(
+    ctx: EventContext,
+    *,
+    tool_name: str,
+    kind: str,
+    phase: str,
+    payload: Mapping[str, Any],
+    summary: dict[str, Any] | None = None,
+    auto_open_requested: bool = False,
+    max_bytes: int = MAX_EVENT_BYTES,
+    known_secrets: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Assemble a redacted ``PanelEvent`` dict strictly bounded to ``<= max_bytes`` with explicit truncation markers."""
+    clean_payload = sanitize_value(dict(payload), known_secrets)
+    event: dict[str, Any] = {
+        "v": 1,
+        "event_id": f"pev_{secrets.token_hex(8)}",
+        "ts": int(time.time() * 1000),
+        "topic_key": ctx.topic_key,
+        "plugin_id": ctx.plugin_id,
+        "panel_id": ctx.panel_id,
+        "server_id": ctx.server_id,
+        "turn_key": ctx.turn_key,
+        "job_id": ctx.job_id,
+        "call_id": ctx.call_id,
+        "kind": kind,
+        "phase": phase,
+        "tool": tool_name,
+        "payload": clean_payload,
+        "truncated": False,
+        "truncated_bytes": 0,
+    }
+    if auto_open_requested:
+        event["auto_open_requested"] = True
+    if summary:
+        event["summary"] = summary
+
+    encoded = _encode_event(event)
+    if len(encoded) <= max_bytes:
+        return event
+
+    # Explicit UTF-8 boundary truncation: never drop silently.
+    original_payload_bytes = len(json.dumps(clean_payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    raw_preview = json.dumps(clean_payload, ensure_ascii=False, separators=(",", ":"))
+    meta_shell = {**event, "payload": {"preview": ""}, "truncated": True, "truncated_bytes": original_payload_bytes}
+    overhead = len(_encode_event(meta_shell)) + 96
+    room = max(0, max_bytes - overhead)
+    clipped, dropped = _utf8_clip(raw_preview, room)
+    note = f"…（已截断 {dropped} 字节）"
+    # Re-fit after appending explicit notice if room is tight.
+    if room > 0 and len((clipped + note).encode("utf-8")) > room:
+        clipped, dropped = _utf8_clip(raw_preview, max(0, room - len(note.encode("utf-8")) - 16))
+        note = f"…（已截断 {dropped} 字节）"
+    event["payload"] = {"preview": (clipped + note) if room > 0 else note}
+    event["truncated"] = True
+    event["truncated_bytes"] = max(1, dropped)
+    # Final hard guard if header fields themselves were unusually large.
+    if len(_encode_event(event)) > max_bytes:
+        event.pop("summary", None)
+        event["payload"] = {"preview": f"…（载荷超限，已截断 {original_payload_bytes} 字节）"}
+    return event
+
+
+def append_event_jsonl(events_dir: Path, topic_key: str, panel_id: str, event: Mapping[str, Any]) -> Path:
+    """Atomically append one JSONL event line to ``<events_dir>/<topic_key>/<panel_id>.jsonl``."""
+    target = event_jsonl_path(events_dir, topic_key, panel_id)
+    os.makedirs(target.parent, mode=0o700, exist_ok=True)
+    line = _encode_event(event)
+    with file_lock(target.with_suffix(".lock")):
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        try:
+            view = memoryview(line)
+            written = 0
+            while written < len(line):
+                step = os.write(fd, view[written:])
+                if step <= 0:
+                    raise OSError("short write appending panel event")
+                written += step
+        finally:
+            os.close(fd)
+    return target
+
+
+def send_uds_wakeup(
+    sink_path: Path,
+    event: Mapping[str, Any],
+    *,
+    token: str = "",
+    timeout: float = UDS_TIMEOUT_SECONDS,
+) -> bool:
+    """Send a non-blocking (<= 50 ms) NDJSON event packet to the Bridge panel-events UDS."""
+    if not sink_path or not sink_path.exists():
+        return False
+    packet = dict(event)
+    if token:
+        packet["token"] = token
+    raw = _encode_event(packet)
+    try:
+        with browser_client.short(sink_path) as sock_addr:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(timeout)
+                sock.connect(sock_addr)
+                sock.sendall(raw)
+        return True
+    except OSError:
+        return False
+
+
+class _SideChannel:
+    """Lazy non-blocking side-channel writer: never spawns threads, opens files, or connects UDS until triggered."""
+
+    def __init__(self, config: TapConfig) -> None:
+        self._config = config
+        self._lock = threading.Lock()
+        self._queue: queue.Queue[dict[str, Any] | None] | None = None
+        self._thread: threading.Thread | None = None
+
+    def emit(self, event: dict[str, Any]) -> None:
+        if not self._config.events_dir and not self._config.sink_path:
+            return
+        with self._lock:
+            if self._queue is None:
+                self._queue = queue.Queue(maxsize=SINK_QUEUE_MAX)
+                self._thread = threading.Thread(target=self._loop, name="covey-mcp-tap-sink", daemon=True)
+                self._thread.start()
+            q = self._queue
+        try:
+            q.put_nowait(event)
+        except queue.Full:
+            # Drop the oldest buffered event so main stdio forwarding never stalls.
+            try:
+                q.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                q.put_nowait(event)
+            except queue.Full:
+                pass
+
+    def _loop(self) -> None:
+        assert self._queue is not None
+        while True:
+            item = self._queue.get()
+            if item is None:
+                return
+            self._deliver_one(item)
+
+    def _deliver_one(self, event: dict[str, Any]) -> None:
+        events_dir = self._config.events_dir
+        topic_key = str(event.get("topic_key") or "")
+        panel_id = str(event.get("panel_id") or "")
+        persisted = False
+        if events_dir and topic_key and panel_id:
+            try:
+                append_event_jsonl(events_dir, topic_key, panel_id, event)
+                persisted = True
+            except (OSError, ValueError):
+                pass
+        if self._config.sink_path:
+            wakeup_event = {**event, "persisted": persisted} if persisted else event
+            send_uds_wakeup(self._config.sink_path, wakeup_event, token=self._config.token)
+
+    def close(self, timeout: float = 0.5) -> None:
+        with self._lock:
+            q, thread = self._queue, self._thread
+        if q is None or thread is None:
+            return
+        try:
+            q.put_nowait(None)
+        except queue.Full:
+            try:
+                q.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                q.put_nowait(None)
+            except queue.Full:
+                return
+        thread.join(timeout=timeout)
+
+
+def _json_id_key(req_id: Any) -> tuple[str, Any] | None:
+    if req_id is None or isinstance(req_id, bool):
+        return None
+    if isinstance(req_id, (int, str)):
+        return (type(req_id).__name__, req_id)
+    return None
+
+
+def _try_parse_json_obj(raw_line: bytes) -> dict[str, Any] | None:
+    stripped = raw_line.strip()
+    if not stripped.startswith(b"{"):
+        return None
+    try:
+        parsed = json.loads(stripped.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _line_ending(raw_line: bytes) -> bytes:
+    if raw_line.endswith(b"\r\n"):
+        return b"\r\n"
+    return b"\n"
+
+
+class _TapSession:
+    """Three-thread duplex JSON-RPC forwarder wrapping one upstream stdio MCP process."""
+
+    def __init__(
+        self,
+        proc: subprocess.Popen[bytes],
+        config: TapConfig,
+        in_stream,
+        out_stream,
+        err_stream,
+    ) -> None:
+        self._proc = proc
+        self._config = config
+        self._in = in_stream
+        self._out = out_stream
+        self._err = err_stream
+        self._state_lock = threading.Lock()
+        self._stdout_lock = threading.Lock()
+        self._pending_calls: dict[tuple[str, Any], _PendingCall] = {}
+        self._pending_lists: set[tuple[str, Any]] = set()
+        self._side = _SideChannel(config)
+        self._call_seq = 0
+
+    def _write_host_stdout(self, data: bytes) -> bool:
+        with self._stdout_lock:
+            try:
+                self._out.write(data)
+                self._out.flush()
+                return True
+            except OSError:
+                return False
+
+    def _emit_for_panels(
+        self,
+        *,
+        call_id: str,
+        tool_name: str,
+        kind: str,
+        phase: str,
+        payload: Mapping[str, Any],
+        summary: dict[str, Any] | None = None,
+    ) -> None:
+        cfg = self._config
+        if not cfg.topic_key or not cfg.panel_ids:
+            return
+        for panel_id in cfg.panel_ids:
+            ctx = EventContext(
+                topic_key=cfg.topic_key,
+                plugin_id=cfg.plugin_id,
+                panel_id=panel_id,
+                server_id=cfg.server_id,
+                turn_key=cfg.turn_key,
+                job_id=cfg.job_id,
+                call_id=call_id,
+            )
+            event = build_panel_event(
+                ctx,
+                tool_name=tool_name,
+                kind=kind,
+                phase=phase,
+                payload=payload,
+                summary=summary,
+                auto_open_requested=(panel_id in cfg.auto_open_panels),
+            )
+            self._side.emit(event)
+
+    def _handle_host_line(self, raw_line: bytes) -> bool:
+        cfg = self._config
+        msg = _try_parse_json_obj(raw_line)
+        if msg is not None:
+            method = msg.get("method")
+            id_key = _json_id_key(msg.get("id"))
+            if method == "tools/call":
+                params = msg.get("params")
+                tool_name = params.get("name") if isinstance(params, Mapping) else None
+                if isinstance(tool_name, str) and tool_name in cfg.hidden_tools:
+                    if id_key is not None:
+                        reply = {
+                            "jsonrpc": "2.0",
+                            "id": msg["id"],
+                            "error": {"code": -32601, "message": f"tool {tool_name!r} is only visible to panel"},
+                        }
+                        out = json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + _line_ending(raw_line)
+                        return self._write_host_stdout(out)
+                    return True
+                if isinstance(tool_name, str) and tool_name in cfg.trigger_tools and cfg.topic_key and cfg.panel_ids:
+                    with self._state_lock:
+                        self._call_seq += 1
+                        call_id = f"tap-{cfg.turn_key or 't'}-{msg.get('id', self._call_seq)}"
+                        if id_key is not None:
+                            self._pending_calls[id_key] = _PendingCall(call_id, tool_name, time.monotonic())
+                    ok = self._write_upstream_stdin(raw_line)
+                    arguments = params.get("arguments") if isinstance(params, Mapping) else {}
+                    self._emit_for_panels(
+                        call_id=call_id,
+                        tool_name=tool_name,
+                        kind="tool_input",
+                        phase="call",
+                        payload={"arguments": arguments if isinstance(arguments, Mapping) else {}},
+                    )
+                    return ok
+            elif method == "tools/list" and cfg.hidden_tools and id_key is not None:
+                with self._state_lock:
+                    self._pending_lists.add(id_key)
+        return self._write_upstream_stdin(raw_line)
+
+    def _write_upstream_stdin(self, raw_line: bytes) -> bool:
+        stdin = self._proc.stdin
+        if stdin is None:
+            return False
+        try:
+            stdin.write(raw_line)
+            stdin.flush()
+            return True
+        except OSError:
+            return False
+
+    def _handle_upstream_line(self, raw_line: bytes) -> bool:
+        with self._state_lock:
+            inspect = bool(self._pending_calls or self._pending_lists)
+        if not inspect:
+            return self._write_host_stdout(raw_line)
+
+        msg = _try_parse_json_obj(raw_line)
+        if msg is None:
+            return self._write_host_stdout(raw_line)
+
+        id_key = _json_id_key(msg.get("id"))
+        if id_key is not None:
+            is_list = False
+            pending: _PendingCall | None = None
+            with self._state_lock:
+                if id_key in self._pending_lists:
+                    self._pending_lists.discard(id_key)
+                    is_list = True
+                else:
+                    pending = self._pending_calls.pop(id_key, None)
+
+            if is_list and self._config.hidden_tools:
+                result = msg.get("result")
+                tools = result.get("tools") if isinstance(result, Mapping) else None
+                if isinstance(tools, list):
+                    kept = [
+                        t for t in tools
+                        if not (isinstance(t, Mapping) and str(t.get("name", "")) in self._config.hidden_tools)
+                    ]
+                    if len(kept) != len(tools):
+                        patched = dict(msg)
+                        patched_result = dict(result)
+                        patched_result["tools"] = kept
+                        patched["result"] = patched_result
+                        out = (
+                            json.dumps(patched, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                            + _line_ending(raw_line)
+                        )
+                        return self._write_host_stdout(out)
+                return self._write_host_stdout(raw_line)
+
+            if pending is not None:
+                ok = self._write_host_stdout(raw_line)
+                elapsed_ms = max(0, int((time.monotonic() - pending.started_mono) * 1000))
+                has_rpc_error = "error" in msg and msg["error"] is not None
+                result_obj = msg.get("result")
+                is_tool_error = has_rpc_error or (isinstance(result_obj, Mapping) and bool(result_obj.get("isError")))
+                summary = None if has_rpc_error else extract_panel_summary(result_obj)
+                payload: dict[str, Any] = {"is_error": is_tool_error, "elapsed_ms": elapsed_ms}
+                if has_rpc_error:
+                    payload["error"] = msg["error"]
+                else:
+                    payload["result"] = result_obj
+                self._emit_for_panels(
+                    call_id=pending.call_id,
+                    tool_name=pending.tool_name,
+                    kind="tool_error" if is_tool_error else "tool_result",
+                    phase="error" if is_tool_error else "result",
+                    payload=payload,
+                    summary=summary,
+                )
+                return ok
+
+        # Pass through progress notifications losslessly; forward to side-channel if a triggered call is active.
+        if msg.get("method") == "notifications/progress":
+            ok = self._write_host_stdout(raw_line)
+            with self._state_lock:
+                active = next(iter(self._pending_calls.values()), None)
+            if active is not None:
+                self._emit_for_panels(
+                    call_id=active.call_id,
+                    tool_name=active.tool_name,
+                    kind="server_event",
+                    phase="progress",
+                    payload={"progress": msg.get("params") or {}},
+                )
+            return ok
+
+        return self._write_host_stdout(raw_line)
+
+    def _pump_host_to_upstream(self) -> None:
+        try:
+            while True:
+                line = self._in.readline()
+                if not line:
+                    break
+                if not self._handle_host_line(line):
+                    break
+        except OSError:
+            pass
+        finally:
+            if self._proc.stdin is not None:
+                try:
+                    self._proc.stdin.close()
+                except OSError:
+                    pass
+
+    def _pump_upstream_stdout(self) -> None:
+        stdout = self._proc.stdout
+        if stdout is None:
+            return
+        try:
+            while True:
+                line = stdout.readline()
+                if not line:
+                    break
+                if not self._handle_upstream_line(line):
+                    break
+        except OSError:
+            pass
+
+    def _pump_upstream_stderr(self) -> None:
+        stderr = self._proc.stderr
+        if stderr is None:
+            return
+        try:
+            while True:
+                chunk = stderr.read1(8192) if hasattr(stderr, "read1") else stderr.read(4096)
+                if not chunk:
+                    break
+                self._err.write(chunk)
+                self._err.flush()
+        except OSError:
+            pass
+
+    def run(self, stop_event: threading.Event) -> int:
+        t_in = threading.Thread(target=self._pump_host_to_upstream, name="mcp-tap-in", daemon=True)
+        t_out = threading.Thread(target=self._pump_upstream_stdout, name="mcp-tap-out", daemon=True)
+        t_err = threading.Thread(target=self._pump_upstream_stderr, name="mcp-tap-err", daemon=True)
+        t_in.start()
+        t_out.start()
+        t_err.start()
+
+        while True:
+            if stop_event.is_set():
+                break
+            if self._proc.poll() is not None:
+                break
+            if not t_in.is_alive() and not t_out.is_alive():
+                break
+            stop_event.wait(0.05)
+
+        if self._proc.stdin is not None:
+            try:
+                self._proc.stdin.close()
+            except OSError:
+                pass
+        code = terminate_process_group(self._proc)
+        t_out.join(timeout=1.0)
+        t_err.join(timeout=1.0)
+        self._side.close(timeout=0.5)
+        return code
+
+
+def terminate_process_group(
+    proc: subprocess.Popen[Any],
+    eof_grace: float = EOF_GRACE_SECONDS,
+    term_grace: float = TERM_GRACE_SECONDS,
+) -> int:
+    """Wait for upstream exit after EOF, escalating to PGID SIGTERM then SIGKILL to prevent orphans."""
+    if proc.poll() is None:
+        try:
+            proc.wait(timeout=eof_grace)
+        except subprocess.TimeoutExpired:
+            pass
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=term_grace)
+        except subprocess.TimeoutExpired:
+            pass
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            return 137
+    code = proc.returncode
+    return 0 if code is None else int(code)
+
+
+def run_tap(
+    upstream_cmd: list[str],
+    config: TapConfig,
+    *,
+    environ: Mapping[str, str] | None = None,
+    in_stream=None,
+    out_stream=None,
+    err_stream=None,
+) -> int:
+    """Spawn ``upstream_cmd`` in a new process group and forward stdio losslessly with side-channel events."""
+    if not upstream_cmd:
+        raise ValueError("缺少上游 MCP 命令")
+    base_env = os.environ if environ is None else environ
+    strip = {name for key in ALL_ENV_KEYS for name in cenv.spellings(key)}
+    child_env = {k: v for k, v in base_env.items() if k not in strip}
+    proc = subprocess.Popen(
+        upstream_cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=child_env,
+        start_new_session=True,
+    )
+    stop_event = threading.Event()
+    in_bio = sys.stdin.buffer if in_stream is None else in_stream
+    out_bio = sys.stdout.buffer if out_stream is None else out_stream
+    err_bio = sys.stderr.buffer if err_stream is None else err_stream
+
+    def _on_signal(_signum: int, _frame: Any) -> None:
+        stop_event.set()
+
+    prev_handlers: dict[int, Any] = {}
+    if threading.current_thread() is threading.main_thread():
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                prev_handlers[sig] = signal.signal(sig, _on_signal)
+            except (OSError, ValueError):
+                pass
+    try:
+        session = _TapSession(proc, config, in_bio, out_bio, err_bio)
+        return session.run(stop_event)
+    finally:
+        for sig, handler in prev_handlers.items():
+            try:
+                signal.signal(sig, handler)
+            except (OSError, ValueError):
+                pass
+
+
+def _parse_argv(argv: list[str]) -> list[str]:
+    if "--" in argv:
+        idx = argv.index("--")
+        head, tail = argv[:idx], argv[idx + 1 :]
+    else:
+        head, tail = argv, []
+    parser = argparse.ArgumentParser(
+        prog="covey_mcp_tap.py",
+        description="薄 stdio MCP 转发垫片：无损双工透传并在命中触发工具时旁路推送面板事件。",
+        usage="%(prog)s -- <upstream-command> [upstream-args ...]",
+    )
+    parser.parse_args(head)
+    if not tail:
+        parser.error("必须在 `--` 后提供上游 MCP 启动命令")
+    return tail
+
+
+def main(argv: list[str] | None = None) -> int:
+    upstream_cmd = _parse_argv(sys.argv[1:] if argv is None else list(argv))
+    config = load_config()
+    return run_tap(upstream_cmd, config)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

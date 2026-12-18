@@ -57,6 +57,7 @@ HOST_TO_PLUGIN_RPCS: dict[str, str] = {
     "auth.submit": "提交验证码或表单字段",
     "auth.cancel": "取消当前未结束的登录会话",
     "auth.logout": "退出指定连接或登录轨并清理本机会话缓存",
+    "panel.call": "网页沙箱面板经宿主转发给插件的受控只读调用",
 }
 HOST_TO_PLUGIN_NOTIFICATIONS: dict[str, str] = {
     "config.update": "用户在网页或命令行保存配置后推送最新配置与密钥",
@@ -66,10 +67,14 @@ HOST_TO_PLUGIN_NOTIFICATIONS: dict[str, str] = {
 PLUGIN_TO_HOST_RPCS: dict[str, str] = {
     "host.alert.send": "后台监控插件向使用者发告警（需 permissions.system_alerts，每分钟上限 6 条）",
     "host.alert.update": "原地更新已发送告警状态（如恢复为 resolved）",
+    "host.topic.steer": "插件后台向已绑定话题发送带幂等号的受控补充（需 permissions.topic_backend_steer，标记为非本人来源并限频）",
+    "host.topic.steer_status": "查询插件已提交话题补充的最新投递与执行状态",
+    "host.topic.context": "读取当前已绑定话题的受控只读元信息、仓库分支与产物摘要（需 permissions.panel_topic_read）",
 }
 PLUGIN_TO_HOST_NOTIFICATIONS: dict[str, str] = {
     "plugin.status": "上报插件自检状态（ok/degraded/error）、摘要与关注标记",
     "gateways.dirty": "模型网关插件后台探活或目录有变化后请宿主马上重读它的网关与启动卡（同一插件 5 秒内多次合并为一次）",
+    "panel.event": "插件后端主动向已绑定话题面板推送增量事件或状态摘要",
 }
 
 
@@ -614,6 +619,13 @@ class PluginSupervisor:
             client.set_write_timeout_handler(lambda reason: self._record_strike(plugin_id, reason))
 
             client.start(argv, cwd=cwd, env=child_env)
+            host_caps: dict[str, bool] = {"alerts": manifest.permissions.system_alerts}
+            if manifest.permissions.panel_open:
+                host_caps["panel_events"] = True
+            if manifest.permissions.panel_topic_read:
+                host_caps["topic_context"] = True
+            if manifest.permissions.topic_backend_steer:
+                host_caps["topic_steer"] = True
             init_params = {
                 "protocol": plugin_rpc.PROTOCOL_VERSION,
                 "plugin_id": plugin_id,
@@ -622,7 +634,7 @@ class PluginSupervisor:
                 "config": config,
                 "secrets": secrets_map,
                 "connections": connections_payload,
-                "host_capabilities": {"alerts": manifest.permissions.system_alerts},
+                "host_capabilities": host_caps,
             }
             if manifest.permissions.local_data:
                 # A plugin that keeps local data may read Covey's own records beside it (the tasks it counts, say):

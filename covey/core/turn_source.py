@@ -53,15 +53,16 @@ ANSWER = "answer"  # 用户作答续接: the continuation of the owner's own ans
 ANSWER_FOR = "answer_for"  # 负责人替答续接: the continuation of an answer a lead gave for him (project_answer).
 SCHEDULE = "schedule"  # 周期任务: the Bridge starts a turn of the butler or a topic at a time the owner set (app/panels/schedules.py).
 BRIDGE_WAKE = "bridge_wake"  # Bridge 叫醒: the Bridge wakes a topic (到点回来看, 条件回看, 长命令), distinct from a lead's WAKE.
+PLUGIN_STEER = "plugin_steer"  # 插件后台补充: a bound plugin backend sends a controlled supplement via host.topic.steer.
 MALFORMED = "?"  # A field that is not an object, or whose kind is not a string.
-KINDS = frozenset({OWNER, ASK, REPLY, HANDOVER, RELAY, LEAD, WAKE, ANSWER, ANSWER_FOR, SCHEDULE, BRIDGE_WAKE})
+KINDS = frozenset({OWNER, ASK, REPLY, HANDOVER, RELAY, LEAD, WAKE, ANSWER, ANSWER_FOR, SCHEDULE, BRIDGE_WAKE, PLUGIN_STEER})
 # The kinds this release runs, LEGACY aside. A package that runs another adds it here: ``handover`` since 话题转交管家
 # (app/butler/butler_asks.py) queues such a turn of the butler's; the two of 协作 since app/collab/collab_flow.py queues them (with the
 # switch, on a Harness that declares NEEDS: its consumers ask ``behavior``). The five of the hands-on and continuations run
 # from W1-0, before any release stamps them (readers first: a rollback to this release still runs what the next one stamped).
 # ``schedule`` since 周期任务 (app/panels/schedules.py) queues such turns; ``bridge_wake`` since Bridge-initiated topic wakes
 # (到点回来看, 条件回看, 长命令) share one formal source. A release before either does not run one (never taking it for the owner's words).
-RUNS = frozenset({OWNER, HANDOVER, ASK, REPLY, RELAY, LEAD, WAKE, ANSWER, ANSWER_FOR, SCHEDULE, BRIDGE_WAKE})
+RUNS = frozenset({OWNER, HANDOVER, ASK, REPLY, RELAY, LEAD, WAKE, ANSWER, ANSWER_FOR, SCHEDULE, BRIDGE_WAKE, PLUGIN_STEER})
 SWITCHED = frozenset({ASK, REPLY})  # Run only with SWITCH on.
 # HarnessCapabilities fields each kind needs: an ask runs in a fork of its helper's session held to CONSULT
 # (app/collab/collab_channel.py; with no session to fork, from the helper's record). A continuation is the integrator's own turn in
@@ -70,14 +71,16 @@ SWITCHED = frozenset({ASK, REPLY})  # Run only with SWITCH on.
 NEEDS = {ASK: ("consult",)}  # A 协作 ask's turn is held read-only by the Harness that declares it (core/gates.py CONSULT).
 
 # Who said it or wrote it down (``asserted_by``, ``recorded_by``).
-PARTY_OWNER, PARTY_BUTLER, PARTY_LEAD, PARTY_TOPIC, PARTY_BRIDGE = "owner", "butler", "lead", "topic", "bridge"
-PARTIES = frozenset({PARTY_OWNER, PARTY_BUTLER, PARTY_LEAD, PARTY_TOPIC, PARTY_BRIDGE})
+PARTY_OWNER, PARTY_BUTLER, PARTY_LEAD, PARTY_TOPIC, PARTY_BRIDGE, PARTY_PLUGIN = (
+    "owner", "butler", "lead", "topic", "bridge", "plugin",
+)
+PARTIES = frozenset({PARTY_OWNER, PARTY_BUTLER, PARTY_LEAD, PARTY_TOPIC, PARTY_BRIDGE, PARTY_PLUGIN})
 # The level the Bridge gives a statement: the owner's words it took in itself, or anybody else's (a model's summary,
 # a reply, an owner's word carried on without the origin that shows it).
 LEVEL_OWNER, LEVEL_AGENT = "owner", "agent"
 ORIGIN_KEYS = ("message_id", "question")  # What an origin may point at; ``topic`` and ``chat`` say where.
 VIA = "via"  # The field's optional top-level key: what the words came in through (one of VIAS).
-VIAS = frozenset({"butler", "lead", "web", "card", "message"})
+VIAS = frozenset({"butler", "lead", "web", "card", "message", "panel"})
 # The message ids of the owner's own words the Bridge took in, read of a LEGACY job (``level``): Feishu's, the web page's
 # (core/web_sync.py PREFIX; app/butler/butler_asks.py DIRECT says the same), and external channels' (m_...).
 DIRECT = DIRECT_MESSAGE_PREFIXES
@@ -142,6 +145,10 @@ BEHAVIOR = {
     # never steers or joins, delivers as the topic's own turn (quiet when unchanged and still watching), drafts no 代发.
     BRIDGE_WAKE: Behavior(owner_words=False, answers_questions=False, steers=False, read_only=False, own_delivery=True,
                           owner_send=False, joinable=False),
+    # A bound plugin backend supplements a topic via host.topic.steer: never the owner's words, never answers waiting
+    # questions, never drafts 代发 or joins unrelated messages, but may steer an active task or queue a normal turn.
+    PLUGIN_STEER: Behavior(owner_words=False, answers_questions=False, steers=True, read_only=False, own_delivery=True,
+                           owner_send=False, joinable=False),
 }
 
 
@@ -202,10 +209,11 @@ def refusal(*items, capabilities=None, runs=RUNS) -> str:
 
 
 def origin_of(origin) -> dict:
-    """The parts of ``origin`` kept (``ORIGIN_KEYS``, ``topic``, ``chat``), as strings; {} for none."""
+    """The parts of ``origin`` kept (``ORIGIN_KEYS``, ``topic``, ``chat``, plugin provenance keys), as strings; {} for none."""
     if not isinstance(origin, Mapping):
         return {}
-    return {key: str(origin[key]) for key in (*ORIGIN_KEYS, "topic", "chat") if origin.get(key)}
+    kept_keys = (*ORIGIN_KEYS, "topic", "chat", "plugin_id", "panel_id", "idempotency_key", "delivery_id")
+    return {key: str(origin[key]) for key in kept_keys if origin.get(key)}
 
 
 def provenance(asserted_by, recorded_by, origin=None) -> dict:

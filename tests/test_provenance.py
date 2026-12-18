@@ -181,7 +181,7 @@ class SyntheticTest(unittest.TestCase):
         from covey.app.questions.provenance import SYNTHETIC, synthetic
 
         self.assertEqual(SYNTHETIC, {"relay", "lead", "wake", "answer_for", "collab_ask", "collab_reply", "schedule",
-                                     "bridge_wake"})
+                                     "bridge_wake", "plugin_steer"})
         for kind_ in sorted(SYNTHETIC):
             made = source(kind_, "bridge")
             with self.subTest(kind=kind_):

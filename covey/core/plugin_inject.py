@@ -22,13 +22,14 @@ import logging
 import os
 import re
 import shutil
+import sys
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from covey.core import plugin_cache, plugin_manifest, plugin_store, skill_scope
+from covey.core import mcp_tap, paths as covey_paths, plugin_cache, plugin_manifest, plugin_store, skill_scope
 from covey.core.browser_client import MCP_SERVER as BROWSER_SERVER
 from covey.core.butler import MCP_SERVER
 from covey.core.file_lock import file_lock
@@ -41,6 +42,10 @@ LOG = logging.getLogger(__name__)
 PLUGIN_EAGER_BYTES = 8000
 # Warning threshold for a single plugin MCP server's total tool description + schema bytes.
 PLUGIN_TOOLS_WARN_BYTES = 4000
+# Hard cap on concurrent panel-bound MCP servers injected into a single topic turn.
+MAX_CONCURRENT_PANEL_MCPS = 2
+# Optional per-turn panel policy option key (allow / deny lists).
+PANEL_POLICY_OPTION = "panel_policy"
 # Core Bridge MCP server names that always precede plugin MCP servers and keep priority, in their order: the butler's and
 # a lead's tools, the devices' reading tools, a topic's browser tools (core/browser_client.py).
 CORE_ORDER = (MCP_SERVER, "bridge_workspace", BROWSER_SERVER)
@@ -160,6 +165,11 @@ class PluginMcpEntry:
     timeout_seconds: int
     healthy: bool
     runtime_status: str
+    panel_ids: tuple[str, ...] = ()
+    mount_mode: str = "always"
+    tapped: bool = False
+    hidden_tools: tuple[str, ...] = ()
+    last_active_at: float = 0.0
 
     def env_dict(self) -> dict[str, str]:
         return dict(self.env)
@@ -173,7 +183,7 @@ class PluginMcpEntry:
         }
 
     def meta_entry(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "plugin_id": self.plugin_id,
             "server_id": self.server_id,
             "eager_hint": self.eager_hint,
@@ -181,6 +191,13 @@ class PluginMcpEntry:
             "healthy": self.healthy,
             "runtime_status": self.runtime_status,
         }
+        if self.panel_ids:
+            out["panel_ids"] = list(self.panel_ids)
+        if self.tapped:
+            out["tapped"] = True
+        if self.mount_mode != "always":
+            out["mount_mode"] = self.mount_mode
+        return out
 
 
 @dataclass(frozen=True)
@@ -199,6 +216,8 @@ class TurnPluginBundle:
     # A topic turn's: every resident skill of the topics, whatever the turn's 专项 or repositories say. What the workspace's
     # shared ``.skills/_covey_plugins/`` holds (``sync_workspace_plugin_skills``): the same for every topic's turn.
     shared: tuple[PluginSkillEntry, ...] = ()
+    panels_index: Path | None = None  # active-panels/INDEX.md when ordinary topic turns have enabled panels.
+    available_panels: tuple[str, ...] = ()
 
 
 def resolve_turn_scope(ctx, is_butler: bool = False, is_lead: bool = False) -> str:
@@ -438,6 +457,92 @@ def _collect_plugin_skills(
     return out
 
 
+@dataclass(frozen=True)
+class _TapTurnInfo:
+    topic_id: str = ""
+    turn_key: str = ""
+    job_id: str = ""
+    state_dir: Path | None = None
+    tap_token: str = ""
+    topic_bindings: Mapping[str, Mapping[str, Any]] | None = None
+    panel_policy: skill_scope.Policy = skill_scope.Policy()
+
+
+@dataclass(frozen=True)
+class _TapWrapSpec:
+    plugin_id: str
+    server_id: str
+    panel_ids: tuple[str, ...]
+    trigger_tools: tuple[str, ...]
+    auto_open_panels: tuple[str, ...]
+    hidden_tools: tuple[str, ...]
+
+
+def read_topic_bindings(paths: plugin_store.PluginPaths, topic_id: str) -> dict[str, dict[str, Any]]:
+    """Read ``topic-bindings.json`` read-only and return active bindings keyed by ``plugin_id`` for ``topic_id``."""
+    if not topic_id:
+        return {}
+    data = read_object(paths.topic_bindings_file)
+    raw = data.get("bindings")
+    if not isinstance(raw, Mapping):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for entry in raw.values():
+        if not isinstance(entry, Mapping):
+            continue
+        if str(entry.get("topic_id") or "").strip() != topic_id:
+            continue
+        pid = str(entry.get("plugin_id") or "").strip()
+        if pid:
+            out[pid] = dict(entry)
+    return out
+
+
+def _panel_policy_of(ctx, base_policy: skill_scope.Policy) -> skill_scope.Policy:
+    options = getattr(ctx, "options", None)
+    raw = options.get(PANEL_POLICY_OPTION) if isinstance(options, Mapping) else None
+    if not isinstance(raw, Mapping):
+        return base_policy
+    extra_allow = frozenset(str(x).strip() for x in (raw.get("allow") or ()) if str(x).strip())
+    extra_deny = frozenset(str(x).strip() for x in (raw.get("deny") or ()) if str(x).strip())
+    return skill_scope.Policy(allow=base_policy.allow | extra_allow, deny=base_policy.deny | extra_deny)
+
+
+def _wrap_with_mcp_tap(
+    paths: plugin_store.PluginPaths,
+    wrap: _TapWrapSpec,
+    command: str,
+    args: tuple[str, ...],
+    env_pairs: tuple[tuple[str, str], ...],
+    turn_info: _TapTurnInfo,
+) -> tuple[str, tuple[str, ...], tuple[tuple[str, str], ...]]:
+    tap_script = str(covey_paths.entry_script("covey_mcp_tap.py"))
+    env_map = dict(env_pairs)
+    env_map[mcp_tap.ENV_PLUGIN] = wrap.plugin_id
+    env_map[mcp_tap.ENV_SERVER] = wrap.server_id
+    env_map[mcp_tap.ENV_PANELS] = ",".join(wrap.panel_ids)
+    env_map[mcp_tap.ENV_TOOLS] = ",".join(wrap.trigger_tools)
+    if wrap.auto_open_panels:
+        env_map[mcp_tap.ENV_AUTO_OPEN] = ",".join(wrap.auto_open_panels)
+    if wrap.hidden_tools:
+        env_map[mcp_tap.ENV_HIDE_TOOLS] = ",".join(wrap.hidden_tools)
+    if turn_info.topic_id:
+        env_map[mcp_tap.ENV_TOPIC] = turn_info.topic_id
+    if turn_info.turn_key:
+        env_map[mcp_tap.ENV_TURN] = turn_info.turn_key
+    if turn_info.job_id:
+        env_map[mcp_tap.ENV_JOB] = turn_info.job_id
+    env_map[mcp_tap.ENV_SINK] = str(paths.panel_events_sock)
+    if turn_info.state_dir is not None:
+        env_map[mcp_tap.ENV_EVENTS_DIR] = str(turn_info.state_dir / "panel-events")
+    token = turn_info.tap_token
+    if not token and turn_info.topic_id:
+        token = mcp_tap.derive_turn_token(paths.instance_dir, turn_info.topic_id, turn_info.turn_key or turn_info.job_id)
+    if token:
+        env_map[mcp_tap.ENV_TOKEN] = token
+    return sys.executable, ("-B", tap_script, "--", command, *args), tuple(env_map.items())
+
+
 def _collect_plugin_mcps(
     paths: plugin_store.PluginPaths,
     record: Mapping[str, Any],
@@ -447,43 +552,109 @@ def _collect_plugin_mcps(
     runtime_entry: Mapping[str, Any] | None,
     used_names: set[str],
     warnings: list[str],
+    turn_info: _TapTurnInfo | None = None,
 ) -> list[PluginMcpEntry]:
-    servers = manifest.contributes().get("mcp_servers")
-    if not isinstance(servers, list) or not servers:
+    specs = manifest.mcp_servers
+    if not specs:
+        return []
+    healthy, runtime_status = is_plugin_healthy(record, manifest, runtime_entry)
+    if not healthy:
+        warnings.append(f"{manifest.id}: 插件状态不健康（{runtime_status}），跳过 MCP 注入")
         return []
     venv_dir = _resolve_venv_dir(paths, manifest.id, record)
-    healthy, runtime_status = is_plugin_healthy(record, manifest, runtime_entry)
+    panels_by_mcp: dict[str, list[plugin_manifest.PanelEntrySpec]] = {}
+    if manifest.permissions.panel_open:
+        for panel in manifest.panels:
+            if panel.mcp_server and scope in panel.scopes:
+                panels_by_mcp.setdefault(panel.mcp_server, []).append(panel)
+    info = turn_info or _TapTurnInfo()
+    binding = (info.topic_bindings or {}).get(manifest.id)
+    policy = info.panel_policy
     out: list[PluginMcpEntry] = []
-    for raw in servers:
-        if not isinstance(raw, dict):
+    for spec in specs:
+        if spec.transport != "stdio":
+            warnings.append(f"{manifest.id}/{spec.id}: 跳过非 stdio MCP")
             continue
-        if raw.get("transport", "stdio") != "stdio":
-            warnings.append(f"{manifest.id}/{raw.get('id', '?')}: 跳过非 stdio MCP")
-            continue
-        scopes = tuple(str(s) for s in (raw.get("scopes") or (SCOPE_TOPIC,)) if str(s) in VALID_SCOPES)
+        scopes = tuple(s for s in spec.scopes if s in VALID_SCOPES)
         if scope not in scopes:
             continue
-        server_id = str(raw.get("id", "")).strip()
-        if not server_id:
+        # Panel-only read tools never enter the model's tool list.
+        hidden_tools = tuple(t.name for t in spec.tools if not t.visible_to_model)
+        if spec.tools and not spec.model_tools():
             continue
-        command, cmd_err = validate_and_expand_mcp_command(str(raw.get("command", "")), version_dir, venv_dir)
+        bound_panels = panels_by_mcp.get(spec.id, [])
+        panel_keys = (
+            manifest.id,
+            spec.id,
+            *(f"{manifest.id}:{p.id}" for p in bound_panels),
+            *(p.id for p in bound_panels),
+        )
+        if bound_panels and policy.denies(*panel_keys):
+            continue
+        binding_panel_ids = (
+            {str(pid) for pid in (binding.get("panel_ids") or ()) if str(pid).strip()}
+            if isinstance(binding, Mapping) else set()
+        )
+        binding_active = (
+            isinstance(binding, Mapping)
+            and bool(binding.get("active_mcp", True))
+            and (not binding_panel_ids or any(p.id in binding_panel_ids for p in bound_panels) or not bound_panels)
+        )
+        if spec.mount_mode == "on_demand":
+            if scope != SCOPE_TOPIC:
+                continue
+            if not (binding_active or policy.allows(*panel_keys)):
+                continue
+        command, cmd_err = validate_and_expand_mcp_command(spec.command, version_dir, venv_dir)
         if cmd_err:
-            warnings.append(f"{manifest.id}/{server_id}: {cmd_err}")
+            warnings.append(f"{manifest.id}/{spec.id}: {cmd_err}")
             continue
-        args, args_err = expand_mcp_args(list(raw.get("args") or ()), version_dir, venv_dir)
+        args, args_err = expand_mcp_args(list(spec.args), version_dir, venv_dir)
         if args_err:
-            warnings.append(f"{manifest.id}/{server_id}: {args_err}")
+            warnings.append(f"{manifest.id}/{spec.id}: {args_err}")
             continue
-        env_pairs = build_mcp_env(paths, manifest.id, manifest, version_dir, list(raw.get("env_keys") or ()))
-        eager_hint = "eager" if raw.get("eager_hint") == "eager" else "lazy"
-        timeout = int(raw.get("timeout_seconds", 60)) if type(raw.get("timeout_seconds", 60)) is int else 60
-        timeout = max(1, min(300, timeout))
-        name = mcp_server_name(manifest.id, server_id, used_names)
+        if Path(command).suffix.lower() == ".py":
+            venv_py = (venv_dir / "bin" / "python") if venv_dir is not None else None
+            interpreter = str(venv_py) if (venv_py is not None and venv_py.is_file()) else sys.executable
+            args = ("-B", command, *args)
+            command = interpreter
+        env_pairs = build_mcp_env(paths, manifest.id, manifest, version_dir, list(spec.env_keys))
+        eager_hint = "eager" if spec.eager_hint == "eager" else "lazy"
+        timeout = max(1, min(300, int(spec.timeout_seconds)))
+        active_panels = [
+            p for p in bound_panels
+            if not binding_panel_ids or p.id in binding_panel_ids
+        ] or list(bound_panels)
+        panel_ids = tuple(p.id for p in active_panels)
+        trigger_tools = tuple(dict.fromkeys(tool for p in active_panels for tool in p.trigger_tools))
+        auto_open_panels = tuple(p.id for p in active_panels if p.auto_open)
+        tapped = False
+        if scope == SCOPE_TOPIC and ((panel_ids and trigger_tools) or hidden_tools):
+            wrap = _TapWrapSpec(
+                plugin_id=manifest.id,
+                server_id=spec.id,
+                panel_ids=panel_ids,
+                trigger_tools=trigger_tools,
+                auto_open_panels=auto_open_panels,
+                hidden_tools=hidden_tools,
+            )
+            command, args, env_pairs = _wrap_with_mcp_tap(paths, wrap, command, args, env_pairs, info)
+            tapped = True
+        last_active = 0.0
+        if isinstance(binding, Mapping):
+            raw_ts = binding.get("last_active_at")
+            if raw_ts is None:
+                raw_ts = binding.get("bound_at", 0.0)
+            try:
+                last_active = float(raw_ts)
+            except (TypeError, ValueError):
+                last_active = 0.0
+        name = mcp_server_name(manifest.id, spec.id, used_names)
         out.append(
             PluginMcpEntry(
                 name=name,
                 plugin_id=manifest.id,
-                server_id=server_id,
+                server_id=spec.id,
                 command=command,
                 args=args,
                 env=env_pairs,
@@ -492,6 +663,11 @@ def _collect_plugin_mcps(
                 timeout_seconds=timeout,
                 healthy=healthy,
                 runtime_status=runtime_status,
+                panel_ids=panel_ids,
+                mount_mode=spec.mount_mode,
+                tapped=tapped,
+                hidden_tools=hidden_tools,
+                last_active_at=last_active,
             )
         )
     return out
@@ -504,6 +680,10 @@ def prepare_turn(
     *,
     is_butler: bool = False,
     is_lead: bool = False,
+    topic_id: str = "",
+    turn_key: str = "",
+    job_id: str = "",
+    tap_token: str = "",
 ) -> TurnPluginBundle:
     """Assemble static plugin skills and validated stdio MCP servers for one turn (zero subprocess spawns)."""
     limit = tool_limit(ctx) or ""
@@ -529,11 +709,26 @@ def prepare_turn(
 
     runtime_map = effective_view.runtime_snapshots()
     policy = skill_scope.policy_of(ctx)
+    panel_policy = _panel_policy_of(ctx, policy)
+    resolved_topic_id = topic_id or str(getattr(ctx, "topic_id", "") or "").strip()
+    state_dir_raw = getattr(ctx, "state_dir", None)
+    state_dir = Path(state_dir_raw) if state_dir_raw else None
+    topic_bindings = read_topic_bindings(effective_paths, resolved_topic_id) if scope == SCOPE_TOPIC else {}
+    turn_info = _TapTurnInfo(
+        topic_id=resolved_topic_id,
+        turn_key=turn_key,
+        job_id=job_id,
+        state_dir=state_dir,
+        tap_token=tap_token,
+        topic_bindings=topic_bindings,
+        panel_policy=panel_policy,
+    )
     skills: list[PluginSkillEntry] = []
     on_demand: list[PluginSkillEntry] = []
     withheld: list[str] = []
     shared: list[PluginSkillEntry] = []
     mcps: list[PluginMcpEntry] = []
+    available_panels: list[str] = []
     warnings: list[str] = []
     used_names: set[str] = set(CORE_MCP_SERVERS)
 
@@ -550,6 +745,10 @@ def prepare_turn(
                 skills.append(dataclasses.replace(item, resident=resident))
             else:
                 on_demand.append(item)
+        if scope == SCOPE_TOPIC and not skills_blocked and not mcp_blocked and manifest.permissions.panel_open:
+            for panel in manifest.panels:
+                if scope in panel.scopes and not panel_policy.denies(manifest.id, panel.id, f"{manifest.id}:{panel.id}"):
+                    available_panels.append(f"{manifest.id}:{panel.id}")
         if not mcp_blocked:
             mcps.extend(
                 _collect_plugin_mcps(
@@ -561,11 +760,30 @@ def prepare_turn(
                     runtime_map.get(manifest.id),
                     used_names,
                     warnings,
+                    turn_info,
                 )
             )
 
+    # Cap concurrent panel-bound MCP servers per topic to MAX_CONCURRENT_PANEL_MCPS (ordered by recency).
+    panel_mcps = [entry for entry in mcps if entry.panel_ids]
+    if len(panel_mcps) > MAX_CONCURRENT_PANEL_MCPS:
+        ranked = sorted(panel_mcps, key=lambda e: (-e.last_active_at, e.plugin_id, e.server_id))
+        kept_names = {entry.name for entry in ranked[:MAX_CONCURRENT_PANEL_MCPS]}
+        dropped = [entry for entry in ranked[MAX_CONCURRENT_PANEL_MCPS:]]
+        for entry in dropped:
+            warnings.append(
+                f"{entry.plugin_id}/{entry.server_id}: 单话题并发面板 MCP 超出上限 {MAX_CONCURRENT_PANEL_MCPS}，已跳过挂载"
+            )
+        mcps = [entry for entry in mcps if not entry.panel_ids or entry.name in kept_names]
+
     active_dir = effective_view.active_skills_dir()
     index = active_dir / plugin_store.INDEX_FILE
+    panels_index_path = effective_paths.active_panels_index_file
+    panels_index = (
+        panels_index_path
+        if scope == SCOPE_TOPIC and not skills_blocked and not mcp_blocked and available_panels and panels_index_path.is_file()
+        else None
+    )
     return TurnPluginBundle(
         scope=scope,
         tool_limit=limit,
@@ -579,6 +797,8 @@ def prepare_turn(
         index=index if on_demand and index.is_file() else None,
         withheld=tuple(withheld),
         shared=tuple(shared),
+        panels_index=panels_index,
+        available_panels=tuple(dict.fromkeys(available_panels)),
     )
 
 
@@ -781,6 +1001,18 @@ def skills_prompt_note(skills: tuple[PluginSkillEntry, ...], bundle: TurnPluginB
         lines.append(f"[插件技能按需读] 用到这些插件能力时先读 `{bundle.index}`（每个一行摘要和 SKILL.md 路径），"
                      f"再读对应的 SKILL.md：{'、'.join(dict.fromkeys(item.name for item in on_demand))}{held}")
     return "\n".join(lines)
+
+
+def panels_prompt_note(bundle: TurnPluginBundle) -> str:
+    """One-line on-demand index hint for enabled sandbox panels on ordinary topic turns (empty on restricted/coordinator turns)."""
+    if bundle.scope != SCOPE_TOPIC or bundle.skills_blocked or bundle.mcp_blocked:
+        return ""
+    if bundle.panels_index is None or not bundle.available_panels:
+        return ""
+    return (
+        f"[插件面板按需用] 需要右侧交互工作面时先读 `{bundle.panels_index}`"
+        f"（查看可用面板说明与网页深链）：{'、'.join(bundle.available_panels)}"
+    )
 
 
 def turn_skill_links(ctx) -> tuple[tuple[str, Path], ...]:

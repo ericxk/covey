@@ -518,6 +518,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_TOPIC` | `core/repomap.py`、`core/device_access.py`、`core/turn_cli.py` | Bridge 给每个本机 Harness 进程设成这一轮的话题 id，不要手设 | 否 |
 | `COVEY_BUTLER_STATE`（旧名 COVEY_MAIN_STATE、LARK_BRIDGE_MAIN_STATE）、`COVEY_BUTLER_JOB`（旧名 COVEY_MAIN_JOB、LARK_BRIDGE_MAIN_JOB） | `core/butler_mcp.py`（管家任务的 MCP 配置写进去） | 运行时注入，不要手设 | 否 |
 | `COVEY_PROJECT_LEAD` | `core/butler_tool_specs.py`（MCP 服务据此只列负责人的工具） | 运行时注入，不要手设 | 否 |
+| `COVEY_MCP_TAP_PLUGIN`、`COVEY_MCP_TAP_SERVER`、`COVEY_MCP_TAP_PANELS`、`COVEY_MCP_TAP_TOOLS`、`COVEY_MCP_TAP_AUTO_OPEN`、`COVEY_MCP_TAP_HIDE_TOOLS`、`COVEY_MCP_TAP_TOPIC`、`COVEY_MCP_TAP_TURN`、`COVEY_MCP_TAP_JOB`、`COVEY_MCP_TAP_SINK`、`COVEY_MCP_TAP_EVENTS_DIR`、`COVEY_MCP_TAP_TOKEN` | `core/mcp_tap.py`（Bridge 为面板关联 MCP 套薄 stdio 垫片时注入的静态元信息与每轮动态上下文；动态键已排除出 agy 工具列表缓存哈希） | 运行时注入，不要手设 | 否 |
 | `CODEX_HOME` | `core/paths.py`、`core/agent_history.py`、`core/model_settings.py`、`backends/codex/consult.py`、`core/same_account.py` | `~/.codex` | 否 |
 | `CLAUDE_CONFIG_DIR` | `backends/claude/sessions.py`、`backends/claude/upstream.py`、`backends/claude/argv.py`、`core/maintenance_rules.py`、`core/claude_retention.py`、`core/agent_history.py`、`core/same_account.py` | `~/.claude` | 否 |
 | `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY`、`CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING` | `backends/claude/bridge.py`（Bridge 环境没设时给 claude 子进程设成 `1`） | `1` | 否 |

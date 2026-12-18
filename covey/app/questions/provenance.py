@@ -17,7 +17,7 @@ from covey.core import turn_source
 from covey.core.jobs import job_field
 
 SYNTHETIC = frozenset({turn_source.RELAY, turn_source.LEAD, turn_source.WAKE, turn_source.ANSWER_FOR, turn_source.ASK,
-                       turn_source.REPLY, turn_source.SCHEDULE, turn_source.BRIDGE_WAKE})
+                       turn_source.REPLY, turn_source.SCHEDULE, turn_source.BRIDGE_WAKE, turn_source.PLUGIN_STEER})
 
 
 def retried(item) -> bool:

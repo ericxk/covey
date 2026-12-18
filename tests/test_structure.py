@@ -207,6 +207,7 @@ ENTRIES = {
     "covey_butler_mcp.py": "covey.core.butler_mcp",
     "covey_browser.py": "covey.service.browser_host",
     "covey_browser_mcp.py": "covey.core.browser_mcp",
+    "covey_mcp_tap.py": "covey.core.mcp_tap",
     "covey_memguard.py": "covey.service.memguard",
     "covey_pairing.py": "covey.service.pairing",
     "covey_service.py": "covey.service.manager",

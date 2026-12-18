@@ -3063,6 +3063,32 @@ def _run_subprocess_conformance(root: Path, manifest: plugin_manifest.Manifest, 
                 else f"2 路并发 ping 未在 2 秒内全部回包: {pings!r}",
             })
 
+            # 5b. Panel plugin_rpc conformance probe: invalid panel_id/action must return -32601/-32602/-32600 cleanly.
+            if any(p.rpc_backend == "plugin_rpc" for p in manifest.panels):
+                write_raw(
+                    json.dumps({
+                        "jsonrpc": "2.0",
+                        "id": 7,
+                        "method": "panel.call",
+                        "params": {
+                            "panel_id": "__conformance_missing__",
+                            "action": "__conformance_unknown__",
+                            "mode": "read_only",
+                            "params": {},
+                        },
+                    }) + "\n"
+                )
+                panel_res = read_matching({7}, min(5.0, timeout)).get(7)
+                err_code = panel_res.get("error", {}).get("code") if isinstance(panel_res, dict) and isinstance(panel_res.get("error"), dict) else None
+                panel_rpc_ok = err_code in (-32601, -32602, -32600)
+                checks.append({
+                    "name": "panel_call_error_codes",
+                    "ok": panel_rpc_ok,
+                    "detail": f"panel.call 非法参数返回标准错误码 {err_code}"
+                    if panel_rpc_ok
+                    else f"panel.call 非法参数未返回 -32601/-32602/-32600: {panel_res!r}",
+                })
+
             # 6. Shutdown notification + EOF must exit with code 0 within 5 seconds.
             write_raw(json.dumps({"jsonrpc": "2.0", "method": "shutdown", "params": {}}) + "\n")
             proc.stdin.close()
@@ -3231,6 +3257,35 @@ def _run_declarative_conformance(root: Path, manifest: plugin_manifest.Manifest,
             "detail": "额度探针返回合法 JSON 快照或 absent 状态" if ok else f"额度探针返回异常: rc={done.returncode}",
         })
 
+    checks.extend(_run_panel_conformance(root, manifest, timeout=timeout))
+
+    if not checks:
+        checks.append({"name": "declarative_static", "ok": True, "detail": "纯静态声明插件，无需子进程一致性探活"})
+    return checks
+
+
+def _panel_mcp_argv(root: Path, spec: plugin_manifest.McpServerSpec) -> list[str]:
+    """Resolve an MCP server's argv inside ``root`` for V10 conformance probing (falls back to current Python when no venv)."""
+    raw_cmd = spec.command.strip()
+    if raw_cmd in ("${plugin_venv}/bin/python", "${plugin_venv}/bin/python3"):
+        expanded_args = [
+            a.replace("${plugin_dir}", str(root.resolve()))
+            for a in spec.args
+        ]
+        if any("${" in a for a in expanded_args):
+            raise ValueError(f"MCP 参数含无法在开发期展开的占位符: {spec.args!r}")
+        return [sys.executable, "-B", *expanded_args]
+    argv = list(plugin_manifest.resolve_plugin_command(raw_cmd, spec.args, root, None))
+    if argv[0] == sys.executable:
+        argv = [sys.executable, "-B", *[a for a in argv[1:] if a != "-B"]]
+    return argv
+
+
+def _run_panel_conformance(root: Path, manifest: plugin_manifest.Manifest, timeout: float) -> list[dict[str, Any]]:
+    """V10 panel conformance: static bundle assembly + associated stdio MCP initialize/tools/list and budget checks."""
+    if not manifest.panels:
+        return []
+    checks: list[dict[str, Any]] = []
     for panel in manifest.panels:
         try:
             bundle = plugin_panel.assemble_panel_bundle(root, panel)
@@ -3247,8 +3302,108 @@ def _run_declarative_conformance(root: Path, manifest: plugin_manifest.Manifest,
                 "detail": f"面板 {panel.id} 静态包装配失败: {exc}",
             })
 
-    if not checks:
-        checks.append({"name": "declarative_static", "ok": True, "detail": "纯静态声明插件，无需子进程一致性探活"})
+    mcp_by_id = {srv.id: srv for srv in manifest.mcp_servers}
+    panels_by_mcp: dict[str, list[plugin_manifest.PanelEntrySpec]] = {}
+    for panel in manifest.panels:
+        if panel.mcp_server:
+            panels_by_mcp.setdefault(panel.mcp_server, []).append(panel)
+
+    clean_env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "LC_ALL", "TZ")}
+    clean_env.update({
+        "COVEY_PLUGIN_ID": manifest.id,
+        "COVEY_PLUGIN_VERSION": manifest.version,
+        "COVEY_PLUGIN_DIR": str(root.resolve()),
+        "COVEY_PLUGIN_PROTOCOL": str(plugin_manifest.PLUGIN_PROTOCOL_VERSION),
+    })
+    probe_lines = "".join(
+        json.dumps(frame, ensure_ascii=False) + "\n"
+        for frame in (
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "covey", "version": "1"}},
+            },
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        )
+    )
+
+    from covey.core.plugin_inject import PLUGIN_TOOLS_WARN_BYTES
+
+    for server_id, panels in panels_by_mcp.items():
+        spec = mcp_by_id.get(server_id)
+        if spec is None or spec.transport != "stdio":
+            continue
+        try:
+            argv = _panel_mcp_argv(root, spec)
+            done = subprocess.run(
+                argv,
+                cwd=str(root),
+                env=clean_env,
+                input=probe_lines,
+                capture_output=True,
+                text=True,
+                timeout=min(10.0, timeout),
+                start_new_session=True,
+                check=False,
+            )
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            checks.append({
+                "name": f"panel_mcp_{server_id}",
+                "ok": False,
+                "detail": f"面板关联 MCP {server_id} 黑盒探活失败: {exc}",
+            })
+            continue
+        tools_list: list[dict[str, Any]] | None = None
+        for row in done.stdout.splitlines():
+            try:
+                parsed = json.loads(row)
+            except ValueError:
+                continue
+            if isinstance(parsed, dict) and parsed.get("id") == 2 and isinstance(parsed.get("result"), dict):
+                raw_tools = parsed["result"].get("tools")
+                if isinstance(raw_tools, list):
+                    tools_list = [t for t in raw_tools if isinstance(t, dict) and isinstance(t.get("name"), str)]
+                break
+        if tools_list is None:
+            checks.append({
+                "name": f"panel_mcp_{server_id}",
+                "ok": False,
+                "detail": f"面板关联 MCP {server_id} 未返回有效 tools/list（rc={done.returncode}）",
+            })
+            continue
+
+        listed_names = {str(t["name"]) for t in tools_list}
+        expected_triggers = {tool for p in panels for tool in p.trigger_tools}
+        missing_triggers = sorted(expected_triggers - listed_names)
+        missing_panel_ro = sorted(set(spec.panel_read_only_tools()) - listed_names)
+        hidden_from_model = {t.name for t in spec.tools if not t.visible_to_model}
+        model_bytes = 0
+        for item in tools_list:
+            if str(item["name"]) in hidden_from_model:
+                continue
+            desc = str(item.get("description") or "")
+            schema = json.dumps(item.get("inputSchema") or {}, ensure_ascii=False, separators=(",", ":"))
+            model_bytes += len(desc.encode("utf-8")) + len(schema.encode("utf-8"))
+
+        problems: list[str] = []
+        if missing_triggers:
+            problems.append(f"trigger_tools 缺失: {', '.join(missing_triggers)}")
+        if missing_panel_ro:
+            problems.append(f"只读面板工具缺失: {', '.join(missing_panel_ro)}")
+        if model_bytes > PLUGIN_TOOLS_WARN_BYTES:
+            problems.append(f"模型可见工具描述+Schema 总计 {model_bytes} B 超过红线 {PLUGIN_TOOLS_WARN_BYTES} B")
+        ok = not problems
+        warn_note = "（已接近 4000 B 红线，建议精简）" if ok and model_bytes > 2500 else ""
+        checks.append({
+            "name": f"panel_mcp_{server_id}",
+            "ok": ok,
+            "detail": (
+                f"面板关联 MCP {server_id} 探活通过（{len(tools_list)} 个工具，模型可见预算 {model_bytes} B）{warn_note}"
+                if ok else f"面板关联 MCP {server_id} 不合规：{'；'.join(problems)}"
+            ),
+        })
     return checks
 
 
@@ -3267,6 +3422,7 @@ def run_conformance_checks(plugin_dir: Path, timeout: float = 15.0) -> dict[str,
     started = time.monotonic()
     if manifest.runtime is not None and manifest.runtime.kind != "core_hook":
         checks = _run_subprocess_conformance(root, manifest, timeout=timeout)
+        checks.extend(_run_panel_conformance(root, manifest, timeout=timeout))
     else:
         checks = _run_declarative_conformance(root, manifest, timeout=timeout)
 

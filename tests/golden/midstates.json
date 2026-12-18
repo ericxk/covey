@@ -33,6 +33,10 @@
       "states": ["creating", "uncertain"],
       "restart": "状态卡先记 creating（建好卡后带上 card_id）再发；Bridge 中途停下留下的 creating 在下一轮看板循环同键同卡再发；没发出记 failed，每 600 秒同键再发，最多再 3 次；可能已发出记 uncertain，不再发，话题保留旧 Pin。"
     },
+    "covey/app/plugins/plugin_topic_steer.py": {
+      "states": ["submitting"],
+      "restart": "插件后台补充（host.topic.steer）在锁内先记 submitting 再锁外投递；投递异常记 uncertain；Bridge 中途停下留下的 submitting 或 uncertain 在重启后遇同 idempotency_key 重放一律返回 ERR_SEND_UNCERTAIN（-32005），绝不自动重发，24 小时后自然过期清理。"
+    },
     "covey/app/steer/steer_receipts_flow.py": {
       "states": ["uncertain"],
       "restart": "补充回执的重新排队先记 submitting（requeue_state）再排；出错或任务已结束而不确定的记 uncertain，不再自动排队。"

@@ -583,30 +583,48 @@ class Runs:
         """Inject static enabled plugin skills and stdio MCP servers for this turn, strictly gated by tool limit."""
         is_lead = self.lead_turn(ctx, job)
         is_butler = self.slim(ctx, job) and not is_lead
+        topic_id = (job.topic_id if job is not None else "") or ctx.topic_id
+        turn_key = ((job.bridge_run_id or job.message_id) if job is not None else "") or ""
+        job_id = str(job.job_id) if job is not None else ""
         try:
-            bundle = plugin_inject.prepare_turn(ctx, is_butler=is_butler, is_lead=is_lead)
+            bundle = plugin_inject.prepare_turn(
+                ctx,
+                is_butler=is_butler,
+                is_lead=is_lead,
+                topic_id=topic_id,
+                turn_key=turn_key,
+                job_id=job_id,
+            )
         except Exception as exc:  # noqa: BLE001 - plugin metadata errors never stop a turn
             self.runtime.log(f"plugin inject unavailable: {type(exc).__name__}")
             return ctx, ""
         for warn in bundle.warnings:
             self.runtime.log(f"plugin inject: {warn}")
         ctx = plugin_inject.apply_to_context(ctx, bundle)
-        if bundle.skills_blocked or not (bundle.skills or bundle.on_demand) or getattr(ctx, "device", ""):
+        if bundle.skills_blocked or getattr(ctx, "device", ""):
             return ctx, ""
-        # The mounted ones (core/plugin_inject.py: marked resident, or allowed by the turn's 专项 or repositories): in the
-        # workspace's shared .skills/ when they are every turn's, in the Antigravity home of the turn, else named by path.
-        # Every other one is named once in the line that points to the plugin index.
-        _, unprojected = plugin_inject.sync_workspace_plugin_skills(
-            Path(ctx.workdir),
-            bundle,
-            external=bool(ctx.options.get(EXTERNAL)),
-        )
-        harness_name = self.harness.spec.name
-        if harness_name == "agy" or getattr(self.harness.backend, "mounts_plugin_skills", False):
-            unprojected = ()
-        elif harness_name == "dsh":
-            unprojected = bundle.skills  # dsh reads no nested skills directory: the shared projection is not its.
-        return ctx, plugin_inject.skills_prompt_note(unprojected, bundle)
+        notes: list[str] = []
+        if bundle.skills or bundle.on_demand:
+            # The mounted ones (core/plugin_inject.py: marked resident, or allowed by the turn's 专项 or repositories): in the
+            # workspace's shared .skills/ when they are every turn's, in the Antigravity home of the turn, else named by path.
+            # Every other one is named once in the line that points to the plugin index.
+            _, unprojected = plugin_inject.sync_workspace_plugin_skills(
+                Path(ctx.workdir),
+                bundle,
+                external=bool(ctx.options.get(EXTERNAL)),
+            )
+            harness_name = self.harness.spec.name
+            if harness_name == "agy" or getattr(self.harness.backend, "mounts_plugin_skills", False):
+                unprojected = ()
+            elif harness_name == "dsh":
+                unprojected = bundle.skills  # dsh reads no nested skills directory: the shared projection is not its.
+            skill_note = plugin_inject.skills_prompt_note(unprojected, bundle)
+            if skill_note:
+                notes.append(skill_note)
+        panel_note = plugin_inject.panels_prompt_note(bundle)
+        if panel_note:
+            notes.append(panel_note)
+        return ctx, "\n\n".join(notes)
 
     def _inject_browser(self, ctx: BridgeContext, job: ReplyJob | None) -> BridgeContext:
         """A topic's turn gets the browser tools (core/browser_client.py ``mcp_server``) beside the Bridge's core servers;

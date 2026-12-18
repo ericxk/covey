@@ -119,6 +119,7 @@ NOT_BACKED_UP = {
     "skill-scope-bound.json": "the skills each 专项 that is on binds (core/projects.py bound_skills), made again from the "
                               "project records when it is not there",
     "runs": "task runners' run directories: a restore starts no task",
+    "panel-events": "sandboxed plugin panel tool/event jsonl streams per topic (app/plugins/panel_events.py, core/mcp_tap.py): runtime event cache not replayed on restore",
     "inbound-messages": "marks against Feishu delivering a message twice, kept 7 days",
     "event-spool": "events taken in and not handled yet, which the next start hands over: a restore hands none over",
     "turn-ends": "turns handed to a task runner whose end the next start runs: a restore runs none",

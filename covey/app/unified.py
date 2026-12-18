@@ -715,14 +715,43 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         if web_sync is not None:
             web_sync.ops.web_plugins.bind_live()
         self.plugin_manager.add_lifecycle_listener(self._on_plugin_lifecycle)
-        from covey.app.plugins.plugin_alerts import PluginAlerts
-        # A background plugin's alerts to the owner (host.alert.*), and the supervisor's own about a plugin.
+        from covey.app.plugins.panel_events import PanelEventsService
+        from covey.app.plugins.plugin_alerts import ALERT_RPCS, PluginAlerts
+        from covey.app.plugins.plugin_topic_steer import TOPIC_STEER_RPCS, PluginTopicSteer
+        from covey.core import plugin_rpc as _plugin_rpc
+        # Panel events local UDS receiver and ring buffer (16 events/panel) for tap shim and panel.event notifications.
+        panel_events = PanelEventsService(self.plugin_manager.paths, ctx.state_dir, runtime=self.runtime)
+        try:
+            panel_events.start()
+        except OSError as exc:
+            self.runtime.log(f"panel events uds start failed: {exc}")
+        self.panel_events = panel_events
+        self.runtime.panel_events = panel_events
+        # A background plugin's alerts (host.alert.*) and controlled bound-topic RPCs (host.topic.*).
         alerts = PluginAlerts(self.runtime, self.messenger, self.voice, self.plugin_manager.paths, ctx)
-        self.plugin_manager.supervisor.set_request_handler(alerts.handle)
+        topic_steer = PluginTopicSteer(
+            self.runtime,
+            self.plugin_manager.paths,
+            ctx,
+            topics_resolver=getattr(self, "topics", None),
+            supervisor=self.plugin_manager.supervisor,
+        )
+        self.plugin_topic_steer = topic_steer
+        self.runtime.plugin_topic_steer = topic_steer
+
+        def _dispatch_host_rpc(plugin_id: str, method: str, params: dict[str, Any]) -> dict[str, Any]:
+            if method in ALERT_RPCS:
+                return alerts.handle(plugin_id, method, params)
+            if method in TOPIC_STEER_RPCS:
+                return topic_steer.handle(plugin_id, method, params)
+            raise _plugin_rpc.PluginRpcError(_plugin_rpc.ERR_METHOD_NOT_FOUND, f"host method not supported: {method}")
+
+        self.plugin_manager.supervisor.set_request_handler(_dispatch_host_rpc)
         self.plugin_manager.supervisor.set_alert_handler(alerts.host_alert)
         self._gateway_plugins = self._plugins_with_gateways()
         try:
             self.plugin_manager.start(background=True)
+            plugin_store.rebuild_active_panels(self.plugin_manager.paths)
             self._sync_channel_plugins(ctx)
             self._sync_acp_harness(ctx)
         except Exception as exc:  # noqa: BLE001 - plugin failure must not block Bridge startup
@@ -733,6 +762,12 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         the plugin's model gateways read again."""
         if method == 'gateways.dirty':
             self._on_gateways_dirty(plugin_id)
+            return
+        if method == 'panel.event':
+            events_srv = getattr(self, 'panel_events', None)
+            if events_srv is not None:
+                ring = self.plugin_manager.supervisor.log_ring(plugin_id) if self.plugin_manager is not None else None
+                events_srv.ingest_plugin_event(plugin_id, params, sanitizer=(ring.sanitize if ring is not None else None))
             return
         at = time.monotonic()
         with self._channel_plugins_lock:
@@ -750,9 +785,20 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             return
         if event in ('disabled', 'uninstalled'):
             self._detach_channel_plugin(plugin_id)
+            topic_steer = getattr(self, 'plugin_topic_steer', None)
+            if topic_steer is not None:
+                topic_steer.unbind_plugin(plugin_id)
         elif event in ('enabled', 'rolled_back'):
             self._detach_channel_plugin(plugin_id)
             self._attach_channel_plugin(plugin_id, ctx)
+        if self.plugin_manager is not None and event != 'configured':
+            try:
+                plugin_store.rebuild_active_panels(self.plugin_manager.paths)
+            except Exception as exc:  # noqa: BLE001 - keep lifecycle transitions resilient
+                self.runtime.log(f"rebuild_active_panels failed: {type(exc).__name__}: {exc}")
+            web_sync = getattr(self, 'web_sync', None)
+            if web_sync is not None:
+                web_sync.ops.web_plugins.close_panel_mcp(plugin_id)
         if event != 'configured':
             self._sync_acp_harness(ctx)
         plugin_gateways.invalidate_resolve_cache(plugin_id)
@@ -1113,6 +1159,18 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             if name in self.__dict__:
                 self.__dict__[name].close()
         self.channels.stop_all()
+        panel_events = getattr(self, 'panel_events', None)
+        if panel_events is not None:
+            try:
+                panel_events.close()
+            except Exception as exc:  # noqa: BLE001 - continue stopping remaining children
+                self.runtime.log(f"panel events close failed: {type(exc).__name__}")
+        web_sync = getattr(self, 'web_sync', None)
+        if web_sync is not None and hasattr(web_sync, 'ops') and hasattr(web_sync.ops, 'web_plugins'):
+            try:
+                web_sync.ops.web_plugins.close_panel_mcps()
+            except Exception as exc:  # noqa: BLE001 - continue stopping remaining children
+                self.runtime.log(f"panel mcp pool close failed: {type(exc).__name__}")
         if self.plugin_manager is not None:
             try:
                 self.plugin_manager.close()

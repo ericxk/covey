@@ -200,7 +200,9 @@
 | --- | --- |
 | `app/plugins/auth_flow.py` | Host-driven unified multi-step login state machine for plugins |
 | `app/plugins/manager.py` | High-level PluginManager coordinating store, secrets, markets, supervisor, auth flow and startup … |
+| `app/plugins/panel_events.py` | Bridge panel-events UDS listener, monotonic sequence ring buffer, and JSONL reader for sandboxed panels |
 | `app/plugins/plugin_alerts.py` | Alerts a plugin sends the owner through the host |
+| `app/plugins/plugin_topic_steer.py` | Topic bindings and controlled plugin host RPCs (`host.topic.steer`, `host.topic.steer_status` … |
 | `app/plugins/supervisor.py` | Subprocess supervisor for isolated Covey plugins: lifecycle, idle reclaim, heartbeat and crash circuit breaker |
 
 ### app/project
@@ -533,6 +535,7 @@
 | `core/maintenance_report.py` | How maintenance's --dry-run words what it would do |
 | `core/maintenance_rules.py` | The rules of daily maintenance |
 | `core/mcp_stdio.py` | A stdio MCP server's JSON-RPC 2.0 frame, shared by the Bridge's MCP servers |
+| `core/mcp_tap.py` | Thin stdio MCP tap shim for sandboxed plugin panels |
 | `core/memory.py` | The one read port of the owner's memory |
 | `core/memory_gate.py` | The write gate of a memory entry: what is refused or rewritten, what is only flagged |
 | `core/memory_rank.py` | How relevant and how useful a memory entry is: absolute similarity, the scope weights and one ranking |
@@ -849,5 +852,5 @@
 
 ### bin
 
-入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bg.py`、`covey_bridge.py`、`covey_briefing.py`、`covey_browser.py`、`covey_browser_mcp.py`、`covey_butler_mcp.py`、`covey_checkpoint.py`、`covey_codex_quota.py`、`covey_danger_guard.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_figure.py`、`covey_git_guard.py`、`covey_history.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_tool_guard.py`、`covey_ui.py`、`covey_web.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
+入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bg.py`、`covey_bridge.py`、`covey_briefing.py`、`covey_browser.py`、`covey_browser_mcp.py`、`covey_butler_mcp.py`、`covey_checkpoint.py`、`covey_codex_quota.py`、`covey_danger_guard.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_figure.py`、`covey_git_guard.py`、`covey_history.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_mcp_tap.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_tool_guard.py`、`covey_ui.py`、`covey_web.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
 <!-- code-map:end -->

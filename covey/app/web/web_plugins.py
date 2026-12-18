@@ -7,6 +7,7 @@ pass-through without modifying Bridge main startup.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import math
@@ -14,6 +15,8 @@ import mimetypes
 import os
 import re
 import shutil
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -26,6 +29,7 @@ from covey.app.card_lanes import after_ack
 from covey.app.launch import home_switch
 from covey.app.plugins.auth_flow import TERMINAL_STATES, AuthFlowError
 from covey.app.plugins.manager import PluginManager, UPGRADE_OBSERVE_SECONDS
+from covey.app.plugins import plugin_topic_steer
 from covey.app.web import web_files, web_plugin_images
 from covey.app.web.web_collect import Collector
 from covey.core import (
@@ -35,19 +39,23 @@ from covey.core import (
     extensions,
     file_cache,
     look,
+    mcp_tap,
     paths as cpaths,
     plugin_cache,
     plugin_catalog,
     plugin_gateways,
+    plugin_inject,
     plugin_logs,
     plugin_manifest,
     plugin_market,
     plugin_media,
     plugin_ops,
+    plugin_panel,
     plugin_rpc,
     plugin_schema,
     plugin_secrets,
     plugin_store,
+    topic_repos,
     web_sync,
 )
 from covey.core.file_lock import file_lock
@@ -78,6 +86,10 @@ IM_MARK_READ_MAX_BYTES = 4 * 1024
 IM_TOPIC_TITLE_MAX_CHARS = 200
 IM_POS_MAX = 9_007_199_254_740_991
 IM_CARD_MAX_BYTES = 16 * 1024
+MAX_PANEL_CALL_ARGS_BYTES = 32 * 1024
+MAX_PANEL_CALL_RESULT_BYTES = 512 * 1024
+PANEL_MCP_IDLE_SECONDS = 300.0
+PANEL_CALL_DEFAULT_TIMEOUT = 15.0
 IM_CARD_MAX_BLOCKS = 60
 IM_CARD_MAX_DEPTH = 6  # Blocks inside column sets, panels and containers: a platform's notice card nests five or six.
 IM_CARD_MAX_MD_CHARS = 4000
@@ -3043,6 +3055,7 @@ class WebPlugins:
         self._ops_cache: tuple[str, Any, list[dict[str, Any]]] | None = None
         self._updates_cache: tuple[Any, dict[str, dict[str, Any]]] | None = None
         self._data_hint_cache: dict[str, tuple[Any, Any, tuple[bool, str]]] = {}
+        self._panel_mcp_pool = _PanelMcpPool(idle_seconds=PANEL_MCP_IDLE_SECONDS)
 
     def wait_workers(self, timeout: float = 5.0) -> None:
         """Wait for any in-flight background install/upgrade/rollback/uninstall threads to finish."""
@@ -6690,3 +6703,549 @@ class WebPlugins:
             raise ValueError(f"未安装插件：{pid}")
         self._bump_change()
         return f"已{'开启' if auto_up else '关闭'} {pid} 的自动更新", {"ok": True}, True
+
+    def close_panel_mcp(self, plugin_id: str) -> None:
+        """Stop any idle-pooled stdio MCP helper process held for ``plugin_id``."""
+        self._panel_mcp_pool.close_plugin(plugin_id)
+
+    def close_panel_mcps(self) -> None:
+        """Stop all idle-pooled panel stdio MCP helper processes."""
+        self._panel_mcp_pool.close_all()
+
+    def _resolve_enabled_panel(
+        self,
+        plugin_id: str,
+        panel_id: str,
+    ) -> tuple[PluginManager, dict[str, Any], Path, plugin_manifest.Manifest, plugin_manifest.PanelEntrySpec]:
+        pid = str(plugin_id or "").strip()
+        pan_id = str(panel_id or "").strip()
+        if not web_sync.PLUGIN_ID_RE.fullmatch(pid):
+            raise ValueError(f"非法的 plugin_id：{plugin_id!r}")
+        if not plugin_manifest.PANEL_ID_RE.fullmatch(pan_id):
+            raise ValueError(f"非法的 panel_id：{panel_id!r}")
+        mgr = self.manager()
+        record = plugin_store.get_installed(mgr.paths, pid)
+        if not record or not record.get("enabled"):
+            raise ValueError(f"插件未安装或未启用：{pid}")
+        version = str(record.get("current_version") or "").strip()
+        if not version:
+            raise ValueError(f"插件缺少当前版本：{pid}")
+        version_dir = mgr.paths.plugin_version_dir(pid, version).resolve()
+        manifest = plugin_store.installed_manifest(version_dir)
+        if manifest is None:
+            raise ValueError(f"插件清单不可读：{pid}")
+        if not manifest.permissions.panel_open:
+            raise PermissionError(f"插件 {pid} 未授权 permissions.panel_open")
+        panel = next((p for p in manifest.panels if p.id == pan_id), None)
+        if panel is None:
+            raise ValueError(f"插件 {pid} 未声明面板：{pan_id}")
+        return mgr, record, version_dir, manifest, panel
+
+    def panel_bundle(
+        self,
+        plugin_id: str,
+        panel_id: str,
+        if_none_match: str = "",
+    ) -> dict[str, Any]:
+        """Assemble and return a validated <= 512 KiB sandbox panel bundle ``{sha256, html}`` for web host consumption."""
+        _mgr, record, version_dir, manifest, _panel = self._resolve_enabled_panel(plugin_id, panel_id)
+        version = str(record.get("current_version") or "")
+        bundle = plugin_panel.assemble_plugin_panel(version_dir, manifest, panel_id)
+        sha = str(bundle["sha256"])
+        html = str(bundle["html"])
+        html_bytes = len(html.encode("utf-8"))
+        if html_bytes > plugin_manifest.PANEL_MAX_TOTAL_BYTES:
+            raise ValueError(
+                f"面板 {plugin_id}:{panel_id} 装配后体积 {html_bytes} B 超过上限 {plugin_manifest.PANEL_MAX_TOTAL_BYTES} B"
+            )
+        if if_none_match and if_none_match.strip() == sha:
+            return {
+                "plugin_id": manifest.id,
+                "panel_id": panel_id,
+                "version": version,
+                "sha256": sha,
+                "not_modified": True,
+                "bytes": html_bytes,
+            }
+        return {
+            "plugin_id": manifest.id,
+            "panel_id": panel_id,
+            "version": version,
+            "sha256": sha,
+            "html": html,
+            "bytes": html_bytes,
+        }
+
+    def _resolve_panel_topic_context(self, topic_key: str) -> tuple[str, Path, list[dict[str, str]]]:
+        state_dir = Path(self.env.state_dir) if getattr(self.env, "state_dir", None) else None
+        if state_dir is None:
+            raise ValueError("Bridge 未配置状态目录，无法核验 topic_key")
+        topic, _chat_id = plugin_topic_steer.check_topic_allowed(state_dir, getattr(self.runtime, "access", None), topic_key)
+        repos_list = topic_repos.of_topic(topic)
+        active_repos = [r for r in repos_list if topic_repos.works_with(r)] or repos_list
+        workdir_str = ""
+        for repo in active_repos:
+            candidate = topic_repos.where(repo)
+            if candidate:
+                workdir_str = candidate
+                break
+        if not workdir_str:
+            workdir_str = str(topic.get("workdir") or getattr(self.env, "default_workdir", "") or "").strip()
+        if not workdir_str:
+            raise ValueError(f"话题 {topic_key} 缺少有效工作区路径")
+        workdir = Path(workdir_str).resolve()
+        repos_meta = [
+            {"name": r.name, "branch": r.branch, "path": topic_repos.where(r), "mode": r.mode}
+            for r in active_repos
+        ]
+        return str(topic_key).strip(), workdir, repos_meta
+
+    def panel_call(
+        self,
+        plugin_id: str,
+        panel_id: str,
+        action: str,
+        params: dict[str, Any] | None = None,
+        *,
+        topic_key: str,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """Execute a strictly read-only panel backend call (``mcp`` read-only whitelist or ``plugin_rpc`` read_only).
+
+        Always injects authoritative ``topic_key`` and workspace path from Bridge state (never trusting iframe input),
+        enforces <= 32 KiB args and <= 512 KiB redacted response, and keeps one 300 s idle-reaped stdio MCP helper
+        process per ``(plugin_id, server_id)`` when ``rpc_backend == "mcp"``.
+        """
+        act = str(action or "").strip()
+        if not act or len(act) > 64 or "\x00" in act:
+            raise ValueError("action 必须是非空字符串且不超过 64 字符")
+        if params is None:
+            clean_params: dict[str, Any] = {}
+        elif isinstance(params, dict):
+            clean_params = {k: v for k, v in params.items() if k != "_meta"}
+        else:
+            raise ValueError("params 必须是 JSON 对象")
+        args_bytes = len(json.dumps(clean_params, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        if args_bytes > MAX_PANEL_CALL_ARGS_BYTES:
+            raise ValueError(f"panel_call 入参 {args_bytes} B 超过上限 {MAX_PANEL_CALL_ARGS_BYTES} B")
+
+        mgr, record, version_dir, manifest, panel = self._resolve_enabled_panel(plugin_id, panel_id)
+        real_topic_key, real_workdir, repos_meta = self._resolve_panel_topic_context(topic_key)
+        host_meta = {
+            "caller": "panel",
+            "plugin_id": manifest.id,
+            "panel_id": panel.id,
+            "topic_key": real_topic_key,
+            "workdir": str(real_workdir),
+            "repos": repos_meta,
+        }
+        ring = mgr.supervisor.log_ring(manifest.id)
+        call_timeout = float(timeout) if timeout is not None else PANEL_CALL_DEFAULT_TIMEOUT
+        call_timeout = max(1.0, min(60.0, call_timeout))
+
+        if panel.rpc_backend == "none":
+            raise PermissionError(f"面板 {manifest.id}:{panel.id} 未声明后端调用能力")
+
+        if panel.rpc_backend == "mcp":
+            spec = next((s for s in manifest.mcp_servers if s.id == panel.mcp_server), None)
+            if spec is None or spec.transport != "stdio":
+                raise ValueError(f"面板关联的 stdio MCP 不存在：{panel.mcp_server}")
+            if act not in set(spec.panel_read_only_tools()):
+                raise PermissionError(
+                    f"工具 {act!r} 未在清单中声明为 visibility 含 panel 且 side_effect=read_only，禁止面板直调"
+                )
+            venv_name = str(record.get("venv_name") or "").strip()
+            venv_dir = (mgr.paths.plugin_install_root(manifest.id) / venv_name) if venv_name else None
+            command, cmd_err = plugin_inject.validate_and_expand_mcp_command(spec.command, version_dir, venv_dir)
+            if cmd_err:
+                raise ValueError(f"MCP 命令校验失败：{cmd_err}")
+            args, args_err = plugin_inject.expand_mcp_args(list(spec.args), version_dir, venv_dir)
+            if args_err:
+                raise ValueError(f"MCP 参数校验失败：{args_err}")
+            if Path(command).suffix.lower() == ".py":
+                venv_py = (venv_dir / "bin" / "python") if venv_dir is not None else None
+                interpreter = str(venv_py) if (venv_py is not None and venv_py.is_file()) else sys.executable
+                args = ("-B", command, *args)
+                command = interpreter
+            env_pairs = plugin_inject.build_mcp_env(mgr.paths, manifest.id, manifest, version_dir, list(spec.env_keys))
+            signature = (str(version_dir), command, args, env_pairs)
+            raw_result = self._panel_mcp_pool.call_tool(
+                _PanelMcpSpec(
+                    plugin_id=manifest.id,
+                    server_id=spec.id,
+                    signature=signature,
+                    command=command,
+                    args=args,
+                    env=env_pairs,
+                    cwd=version_dir,
+                    log_ring=ring,
+                ),
+                tool_name=act,
+                arguments=clean_params,
+                meta=host_meta,
+                timeout=min(call_timeout, float(spec.timeout_seconds)),
+            )
+            backend_name = "mcp"
+        elif panel.rpc_backend == "plugin_rpc":
+            if manifest.runtime is None:
+                raise ValueError(f"面板 {manifest.id}:{panel.id} 缺少 runtime 声明")
+            raw_result = mgr.supervisor.call(
+                manifest.id,
+                "panel.call",
+                {
+                    "panel_id": panel.id,
+                    "action": act,
+                    "mode": "read_only",
+                    "params": clean_params,
+                    "_meta": host_meta,
+                },
+                timeout=call_timeout,
+                is_write=False,
+            )
+            backend_name = "plugin_rpc"
+        else:
+            raise ValueError(f"不支持的 rpc_backend：{panel.rpc_backend!r}")
+
+        sanitized = _sanitize_panel_payload(raw_result, ring)
+        result_bytes = len(json.dumps(sanitized, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        if result_bytes > MAX_PANEL_CALL_RESULT_BYTES:
+            raise ValueError(
+                f"panel_call 返回体 {result_bytes} B 超过上限 {MAX_PANEL_CALL_RESULT_BYTES} B"
+            )
+        return {
+            "ok": True,
+            "backend": backend_name,
+            "plugin_id": manifest.id,
+            "panel_id": panel.id,
+            "action": act,
+            "topic_key": real_topic_key,
+            "data": sanitized,
+        }
+
+
+def _sanitize_panel_payload(value: Any, log_ring: Any, _depth: int = 0) -> Any:
+    if _depth > 16:
+        return "[嵌套层数超限已截断]"
+    if isinstance(value, str):
+        return log_ring.sanitize(value) if log_ring is not None else plugin_logs.redact_text(value)
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, dict):
+        return {
+            (log_ring.sanitize(str(k)) if log_ring is not None else plugin_logs.redact_text(str(k))):
+            _sanitize_panel_payload(v, log_ring, _depth + 1)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_sanitize_panel_payload(item, log_ring, _depth + 1) for item in value]
+    return log_ring.sanitize(str(value)) if log_ring is not None else plugin_logs.redact_text(str(value))
+
+
+@dataclasses.dataclass(frozen=True)
+class _PanelMcpSpec:
+    plugin_id: str
+    server_id: str
+    signature: tuple[Any, ...]
+    command: str
+    args: tuple[str, ...]
+    env: tuple[tuple[str, str], ...]
+    cwd: Path
+    log_ring: Any
+
+
+class _PanelMcpSession:
+    """Single on-demand stdio MCP client process kept alive for panel read-only calls."""
+
+    def __init__(self, spec: _PanelMcpSpec) -> None:
+        self.plugin_id = spec.plugin_id
+        self.server_id = spec.server_id
+        self.signature = spec.signature
+        self._lock = threading.Lock()
+        self._next_id = 1
+        self._pending: dict[int, tuple[threading.Event, list[dict[str, Any]]]] = {}
+        self._closed = False
+        self.last_used_mono = time.monotonic()
+        self._log_ring = spec.log_ring
+        child_env = {k: v for k, v in os.environ.items() if k in plugin_rpc.SAFE_PASSTHROUGH or k.startswith("LC_")}
+        child_env.update(dict(spec.env))
+        self._proc = subprocess.Popen(
+            [spec.command, *spec.args],
+            cwd=str(spec.cwd),
+            env=child_env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+        self._stdout_thread = threading.Thread(
+            target=self._read_stdout,
+            name=f"panel-mcp-out-{spec.plugin_id}-{spec.server_id}",
+            daemon=True,
+        )
+        self._stderr_thread = threading.Thread(
+            target=self._read_stderr,
+            name=f"panel-mcp-err-{spec.plugin_id}-{spec.server_id}",
+            daemon=True,
+        )
+        self._stdout_thread.start()
+        self._stderr_thread.start()
+        self._initialize()
+
+    @property
+    def pid(self) -> int:
+        return int(self._proc.pid)
+
+    def is_alive(self) -> bool:
+        return not self._closed and self._proc.poll() is None
+
+    def _read_stdout(self) -> None:
+        stdout = self._proc.stdout
+        if stdout is None:
+            return
+        try:
+            while True:
+                raw = stdout.readline(plugin_rpc.MAX_LINE_BYTES + 1)
+                if not raw:
+                    break
+                if len(raw) > plugin_rpc.MAX_LINE_BYTES:
+                    continue
+                try:
+                    msg = json.loads(raw.decode("utf-8", errors="replace"))
+                except ValueError:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                req_id = msg.get("id")
+                if isinstance(req_id, int) and not isinstance(req_id, bool):
+                    with self._lock:
+                        waiter = self._pending.pop(req_id, None)
+                    if waiter is not None:
+                        ev, box = waiter
+                        box.append(msg)
+                        ev.set()
+        except OSError:
+            pass
+        finally:
+            with self._lock:
+                self._closed = True
+                waiters = list(self._pending.values())
+                self._pending.clear()
+            for ev, _box in waiters:
+                ev.set()
+
+    def _read_stderr(self) -> None:
+        stderr = self._proc.stderr
+        if stderr is None:
+            return
+        try:
+            while True:
+                raw = stderr.readline(8192)
+                if not raw:
+                    break
+                line = raw.decode("utf-8", errors="replace").rstrip()
+                if line and self._log_ring is not None:
+                    self._log_ring.append(line, source="panel_mcp", level="info")
+        except OSError:
+            pass
+
+    def _send_frame(self, obj: dict[str, Any]) -> None:
+        stdin = self._proc.stdin
+        if stdin is None or self._closed:
+            raise RuntimeError("panel MCP 子进程已关闭")
+        data = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        stdin.write(data)
+        stdin.flush()
+
+    def _request(self, method: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
+        ev = threading.Event()
+        box: list[dict[str, Any]] = []
+        with self._lock:
+            if not self.is_alive():
+                raise RuntimeError("panel MCP 子进程未运行")
+            req_id = self._next_id
+            self._next_id += 1
+            self._pending[req_id] = (ev, box)
+            try:
+                self._send_frame({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+            except OSError as exc:
+                self._pending.pop(req_id, None)
+                self._closed = True
+                raise RuntimeError(f"panel MCP 写入失败：{exc}") from exc
+        if not ev.wait(timeout):
+            with self._lock:
+                self._pending.pop(req_id, None)
+            raise TimeoutError(f"panel MCP 调用 {method} 超时（{timeout:.1f}s）")
+        self.last_used_mono = time.monotonic()
+        if not box:
+            raise RuntimeError("panel MCP 子进程意外退出")
+        resp = box[0]
+        if "error" in resp and resp["error"] is not None:
+            err = resp["error"]
+            msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
+            raise RuntimeError(f"panel MCP 返回错误：{msg}")
+        result = resp.get("result")
+        return result if isinstance(result, dict) else {"value": result}
+
+    def _initialize(self) -> None:
+        self._request(
+            "initialize",
+            {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "covey-panel", "version": "1"}},
+            timeout=10.0,
+        )
+        with self._lock:
+            self._send_frame({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    def call_tool(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        meta: dict[str, Any],
+        *,
+        timeout: float,
+    ) -> dict[str, Any]:
+        return self._request(
+            "tools/call",
+            {"name": tool_name, "arguments": arguments, "_meta": {"covey": meta}},
+            timeout=timeout,
+        )
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            waiters = list(self._pending.values())
+            self._pending.clear()
+        for ev, _box in waiters:
+            ev.set()
+        if self._proc.stdin is not None:
+            try:
+                self._proc.stdin.close()
+            except OSError:
+                pass
+        mcp_tap.terminate_process_group(self._proc, eof_grace=1.0, term_grace=1.0)
+        self._stdout_thread.join(timeout=1.0)
+        self._stderr_thread.join(timeout=1.0)
+        for stream in (self._proc.stdout, self._proc.stderr):
+            if stream is not None and not stream.closed:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+
+class _PanelMcpPool:
+    """Pool keeping at most one on-demand stdio MCP process per ``(plugin_id, server_id)`` with 300 s idle reaping."""
+
+    def __init__(self, idle_seconds: float = PANEL_MCP_IDLE_SECONDS) -> None:
+        self.idle_seconds = max(0.05, float(idle_seconds))
+        self._lock = threading.Lock()
+        self._sessions: dict[tuple[str, str], _PanelMcpSession] = {}
+        self._call_locks: dict[tuple[str, str], threading.Lock] = {}
+        self._timers: dict[tuple[str, str], threading.Timer] = {}
+
+    def _arm_timer_locked(self, key: tuple[str, str]) -> None:
+        prev = self._timers.pop(key, None)
+        if prev is not None:
+            prev.cancel()
+        timer = threading.Timer(self.idle_seconds, self._reap_key, args=(key,))
+        timer.daemon = True
+        self._timers[key] = timer
+        timer.start()
+
+    def _reap_key(self, key: tuple[str, str]) -> None:
+        with self._lock:
+            call_lock = self._call_locks.get(key)
+            sess = self._sessions.get(key)
+            if sess is None:
+                self._timers.pop(key, None)
+                return
+        if call_lock is not None and not call_lock.acquire(blocking=False):
+            # In-flight call active; reschedule reaper.
+            with self._lock:
+                if key in self._sessions:
+                    self._arm_timer_locked(key)
+            return
+        to_close: _PanelMcpSession | None = None
+        try:
+            with self._lock:
+                sess = self._sessions.get(key)
+                if sess is not None and (time.monotonic() - sess.last_used_mono) >= self.idle_seconds:
+                    to_close = self._sessions.pop(key, None)
+                    timer = self._timers.pop(key, None)
+                    if timer is not None:
+                        timer.cancel()
+                elif sess is not None:
+                    self._arm_timer_locked(key)
+        finally:
+            if call_lock is not None:
+                call_lock.release()
+        if to_close is not None:
+            to_close.close()
+
+    def call_tool(
+        self,
+        spec: _PanelMcpSpec,
+        *,
+        tool_name: str,
+        arguments: dict[str, Any],
+        meta: dict[str, Any],
+        timeout: float,
+    ) -> dict[str, Any]:
+        key = (spec.plugin_id, spec.server_id)
+        with self._lock:
+            call_lock = self._call_locks.setdefault(key, threading.Lock())
+        with call_lock:
+            stale: _PanelMcpSession | None = None
+            with self._lock:
+                sess = self._sessions.get(key)
+                if sess is not None and (not sess.is_alive() or sess.signature != spec.signature):
+                    stale = self._sessions.pop(key, None)
+                    sess = None
+            if stale is not None:
+                stale.close()
+            if sess is None:
+                sess = _PanelMcpSession(spec)
+                with self._lock:
+                    self._sessions[key] = sess
+            try:
+                result = sess.call_tool(tool_name, arguments, meta, timeout=timeout)
+            except BaseException:
+                with self._lock:
+                    failed = self._sessions.pop(key, None)
+                    timer = self._timers.pop(key, None)
+                    if timer is not None:
+                        timer.cancel()
+                if failed is not None:
+                    failed.close()
+                raise
+            with self._lock:
+                if self._sessions.get(key) is sess:
+                    self._arm_timer_locked(key)
+            return result
+
+    def active_pid(self, plugin_id: str, server_id: str) -> int | None:
+        with self._lock:
+            sess = self._sessions.get((plugin_id, server_id))
+            return sess.pid if sess is not None and sess.is_alive() else None
+
+    def close_plugin(self, plugin_id: str) -> None:
+        to_close: list[_PanelMcpSession] = []
+        with self._lock:
+            for key in [k for k in self._sessions if k[0] == plugin_id]:
+                sess = self._sessions.pop(key, None)
+                if sess is not None:
+                    to_close.append(sess)
+                timer = self._timers.pop(key, None)
+                if timer is not None:
+                    timer.cancel()
+        for sess in to_close:
+            sess.close()
+
+    def close_all(self) -> None:
+        with self._lock:
+            to_close = list(self._sessions.values())
+            self._sessions.clear()
+            for timer in self._timers.values():
+                timer.cancel()
+            self._timers.clear()
+        for sess in to_close:
+            sess.close()

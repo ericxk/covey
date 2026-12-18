@@ -1530,6 +1530,9 @@ RESTART_CELLS = {
     "covey/app/panels/status_cards.py": {
         "飞书": "test_status_cards.SendOutcomeTest.test_a_card_left_creating_by_a_bridge_that_stopped_goes_again_under_its_key_with_its_card",
         "网页": "不适用：话题状态卡只在飞书话题里"},
+    "covey/app/plugins/plugin_topic_steer.py": {
+        "飞书": "不适用：host.topic.steer 由插件后台经双向 RPC 发起，不在飞书卡片触发；滞留 submitting 重启后同键返回 ERR_SEND_UNCERTAIN 绝不重发",
+        "网页": "test_panel_events_and_steer.PluginTopicSteerTests.test_submitting_or_uncertain_never_replays_after_restart"},
     "covey/app/steer/steer_receipts_flow.py": {
         "飞书": "test_steer.ReceiptActionTest.test_an_error_while_requeuing_is_unconfirmed_and_never_queued_again",
         "网页": "不适用：补充回执卡只在飞书话题里"},

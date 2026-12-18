@@ -86,7 +86,7 @@ import time
 
 from covey.backends.agy import budget_hook, consult_hook  # Standard library only, run as scripts: only their names here.
 from covey.backends.agy.trajectory import check_listed
-from covey.core import agy_tools, device_tools, plugin_inject, skill_scope
+from covey.core import agy_tools, device_tools, mcp_tap, plugin_inject, skill_scope
 from covey.core import env as cenv
 from covey.core import home as covey_home
 from covey.core.agy_home import ScratchHome
@@ -106,8 +106,11 @@ LIST_SECONDS = 10  # How long the server may take to list its tools before the t
 # Each server's tools as it last listed them (``known_tools``), one file a server's command and environment, under the
 # state directory; past KEPT_LISTS files the oldest go. A new release is a new command (the release's path), a new list.
 KEPT_DIR, KEPT_LISTS = "agy-tool-lists", 200
-# What differs each turn in a server's environment and not in what it lists: the Bridge's job key.
-TURN_KEYS = frozenset(cenv.spellings(JOB_ENV))
+# What differs each turn in a server's environment and not in what it lists: the Bridge's job key and dynamic MCP tap keys.
+TURN_KEYS = frozenset((
+    *cenv.spellings(JOB_ENV),
+    *(name for key in mcp_tap.DYNAMIC_ENV_KEYS for name in cenv.spellings(key)),
+))
 GEMINI, CONFIG, MCP_FILE, RULES_FILE, HOOKS_FILE, CONFIG_FILE = ".gemini", "config", "mcp_config.json", "GEMINI.md", "hooks.json", "config.json"
 BUDGET_HOOK = Path(__file__).with_name("budget_hook.py")
 BUDGET_STATE, BUDGET_COUNT = budget_hook.STATE_FILE, "covey-tool-budget.count"  # The hook's state; its count.

@@ -18,12 +18,12 @@ from covey.app.turns.runner_spawn import dump_job, load_job
 from covey.core import turn_source
 from covey.core.harness import HarnessCapabilities
 from covey.core.jobs import BridgeReplyJob, find_job_record, record_bridge_job_state, upsert_job_record
-from covey.core.turn_source import ASK, BRIDGE_WAKE, HANDOVER, LEGACY, MALFORMED, OWNER, REPLY
+from covey.core.turn_source import ASK, BRIDGE_WAKE, HANDOVER, LEGACY, MALFORMED, OWNER, PLUGIN_STEER, REPLY
 
 REPO = Path(__file__).resolve().parent.parent
 FULL = HarnessCapabilities(read_only=True, collab=True)
 NEW_KINDS = frozenset({"relay", "lead", "wake", "answer", "answer_for"})  # WAVE12 C1: read and run from W1-0, stamped later.
-ALL_KINDS = frozenset({OWNER, ASK, REPLY, HANDOVER, *NEW_KINDS, "schedule", BRIDGE_WAKE})
+ALL_KINDS = frozenset({OWNER, ASK, REPLY, HANDOVER, *NEW_KINDS, "schedule", BRIDGE_WAKE, PLUGIN_STEER})
 
 
 def asked(**extra):
@@ -109,6 +109,22 @@ class KindsTest(unittest.TestCase):
         wake_made = turn_source.make(BRIDGE_WAKE, asserted_by=turn_source.PARTY_BRIDGE, origin={"chat": "c", "topic": "t"})
         self.assertEqual((wake_made["kind"], wake_made["asserted_by"], wake_made["level"]), (BRIDGE_WAKE, "bridge", "agent"))
         self.assertEqual(turn_source.refusal({"turn_source": wake_made}, capabilities=HarnessCapabilities()), "")
+        plugin_row = turn_source.BEHAVIOR[PLUGIN_STEER]
+        self.assertEqual(
+            (plugin_row.owner_words, plugin_row.answers_questions, plugin_row.steers,
+             plugin_row.read_only, plugin_row.own_delivery, plugin_row.owner_send, plugin_row.joinable),
+            (False, False, True, False, True, False, False),
+        )
+        plugin_made = turn_source.make(
+            PLUGIN_STEER,
+            asserted_by=turn_source.PARTY_PLUGIN,
+            origin={"topic": "t1", "plugin_id": "echo-panel", "panel_id": "echo", "delivery_id": "pst_1"},
+            via="panel",
+        )
+        self.assertEqual((plugin_made["kind"], plugin_made["asserted_by"], plugin_made["via"], plugin_made["level"]),
+                         (PLUGIN_STEER, "plugin", "panel", "agent"))
+        self.assertEqual(plugin_made["origin"]["plugin_id"], "echo-panel")
+        self.assertEqual(turn_source.refusal({"turn_source": plugin_made}, capabilities=HarnessCapabilities()), "")
         self.assertEqual(set(turn_source.BEHAVIOR), {LEGACY, *ALL_KINDS})
         self.assertEqual(turn_source.KINDS, ALL_KINDS)
         self.assertEqual(turn_source.RUNS, ALL_KINDS)
@@ -203,7 +219,7 @@ class NewKindsTest(unittest.TestCase):
         self.assertNotIn("via", turn_source.make("relay", asserted_by="butler"))
         with self.assertRaises(ValueError):
             turn_source.make("relay", asserted_by="butler", via="email")
-        self.assertEqual(turn_source.VIAS, {"butler", "lead", "web", "card", "message"})
+        self.assertEqual(turn_source.VIAS, {"butler", "lead", "web", "card", "message", "panel"})
         self.assertEqual(turn_source.via({"turn_source": made}), "butler")
         for item in ({"turn_source": {**made, "via": "email"}}, {"turn_source": {**made, "via": 3}}, {"message_id": "om_1"},
                      {"turn_source": {**made, "v": 2}}, {"turn_source": {**made, "kind": "lead_wake"}}):
