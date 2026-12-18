@@ -550,8 +550,8 @@ test('手机设置首页的额度概览一行：见底或要重新登录先说�
   assert.equal(Q.quotaSummary(data([src({ low: true })])), 'Antigravity 额度见底');
 });
 
-test('数据约定 v108：发件 quota_account 形状校验与 quota 条目只加不改新字段透传', () => {
-  assert.ok(CONTRACT_VERSION >= 108);
+test('数据约定 v109：发件 quota_account 形状校验与 quota 条目只加不改新字段透传', () => {
+  assert.ok(CONTRACT_VERSION >= 109);
   assert.ok(OUTBOX_KINDS.includes('quota_account'));
   assert.equal('quota_account'.length <= 16, true);
   assert.deepEqual([...QUOTA_MODES], ['auto', 'manual', 'locked']);

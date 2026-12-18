@@ -500,7 +500,7 @@ export const reloginLine = (data: QuotaData): string => data.relogin.map((r: { s
 /** 标题行右边的读数时刻；没有读过是空串 */
 export const readWords = (data: QuotaData): string => whenWords(data.read_at);
 
-/* ---------- v108：账号池手动切号、三态模式条、单号探测冷却与反调撤销 ---------- */
+/* ---------- v109：账号池手动切号、三态模式条、单号探测冷却与反调撤销 ---------- */
 
 const DEFAULT_GROUP_LABELS: Readonly<Record<string, string>> = {
   gemini: 'Gemini',

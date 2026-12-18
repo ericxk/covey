@@ -4,9 +4,9 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 108;
+export const CONTRACT_VERSION = 109;
 
-/** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；quota_account（v108）：账号与额度的手动切号、停用恢复、锁定只用、回到自动与单号探测，不带 topic_key、project_key，见 QuotaAccountPayload；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；artifact_fetch（v88）：按需打开一轮的某个产物（payload 是 job_id、key 或旧轮次的 name、mode），Covey 按任务自己的产物清单反查文件、经回执 data 返回 ArtifactFetchResult，见 ArtifactFetchPayload；im_assist（v93）：聊天区的只读 AI 辅助（群或话题摘要、帮拟回复草稿），payload 是页面手上已有的几条消息正文，Covey 用辅助模型答一次、经回执 data 返回 ImAssistResult，不写任何记录、不调插件写接口，见 ImAssistPayload；browser_op（v94）：网页签对话题页面的操作（看进度续约、接管、交还附言、回答确认、点击按键整段发字），要 topic_key，见 BrowserOpPayload；topic_autonomy（v102）：话题单独的托管设置，要 topic_key，见 TopicAutonomyPayload；project_autonomy（v102）：专项单独的托管设置，要 project_key，见 ProjectAutonomyPayload；usage_report_dm（v104）：把网页画好的用量战报图发到用户和机器人的飞书私聊（不发群），不带 topic_key、project_key，见 UsageReportDmPayload；history_search（v105）：搜更早的对话，Covey 在本机的任务记录和老对话全文索引里按正文搜，经回执 data 返回按话题聚合的 HistorySearchResult，不带 topic_key、project_key（专项写在 payload 里），见 HistorySearchPayload；feedback_submit（v107）：一键反馈，可带 topic_key（反馈的是哪个话题）、不带 project_key，截图经 /api/uploads 传完、由用户在标注里自己打码，经回执 data 返回 FeedbackSubmitResult，见 FeedbackSubmitPayload；v106：插件会话里开的直答话题（带 outside）也能 say、answer、switch、recover、queue_edit、topic_pin、topic_rename、topic_autonomy、note_op、share_doc、revisit_cancel、bg_stop、owner_send_act、browser_op，say 多 reply_external，见 SayPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
+/** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；quota_account（v109）：账号与额度的手动切号、停用恢复、锁定只用、回到自动与单号探测，不带 topic_key、project_key，见 QuotaAccountPayload；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；artifact_fetch（v88）：按需打开一轮的某个产物（payload 是 job_id、key 或旧轮次的 name、mode），Covey 按任务自己的产物清单反查文件、经回执 data 返回 ArtifactFetchResult，见 ArtifactFetchPayload；im_assist（v93）：聊天区的只读 AI 辅助（群或话题摘要、帮拟回复草稿），payload 是页面手上已有的几条消息正文，Covey 用辅助模型答一次、经回执 data 返回 ImAssistResult，不写任何记录、不调插件写接口，见 ImAssistPayload；browser_op（v94）：网页签对话题页面的操作（看进度续约、接管、交还附言、回答确认、点击按键整段发字），要 topic_key，见 BrowserOpPayload；topic_autonomy（v102）：话题单独的托管设置，要 topic_key，见 TopicAutonomyPayload；project_autonomy（v102）：专项单独的托管设置，要 project_key，见 ProjectAutonomyPayload；usage_report_dm（v104）：把网页画好的用量战报图发到用户和机器人的飞书私聊（不发群），不带 topic_key、project_key，见 UsageReportDmPayload；history_search（v105）：搜更早的对话，Covey 在本机的任务记录和老对话全文索引里按正文搜，经回执 data 返回按话题聚合的 HistorySearchResult，不带 topic_key、project_key（专项写在 payload 里），见 HistorySearchPayload；feedback_submit（v107）：一键反馈，可带 topic_key（反馈的是哪个话题）、不带 project_key，截图经 /api/uploads 传完、由用户在标注里自己打码，经回执 data 返回 FeedbackSubmitResult，见 FeedbackSubmitPayload；v106：插件会话里开的直答话题（带 outside）也能 say、answer、switch、recover、queue_edit、topic_pin、topic_rename、topic_autonomy、note_op、share_doc、revisit_cancel、bg_stop、owner_send_act、browser_op，say 多 reply_external，见 SayPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
 export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'quota_account', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist', 'browser_op', 'topic_autonomy', 'project_autonomy', 'usage_report_dm', 'history_search', 'feedback_submit'] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 export const isOutboxKind = (v: string): v is OutboxKind =>
@@ -4173,29 +4173,29 @@ export type QuotaKind = (typeof QUOTA_KINDS)[number];
 /** v84：来源最近一次读取的结果 */
 export const QUOTA_STATUSES = ['ok', 'degraded', 'error'] as const;
 export type QuotaStatus = (typeof QUOTA_STATUSES)[number];
-/** v108：账号池当前的选号模式（自动、手动指定、锁定只用） */
+/** v109：账号池当前的选号模式（自动、手动指定、锁定只用） */
 export const QUOTA_MODES = ['auto', 'manual', 'locked'] as const;
 export type QuotaMode = (typeof QUOTA_MODES)[number];
-/** v108：账号池支持的手动操作（设为在用、停用、恢复、只用这个号、回到自动、单号查额度） */
+/** v109：账号池支持的手动操作（设为在用、停用、恢复、只用这个号、回到自动、单号查额度） */
 export const QUOTA_ACTIONS = ['use', 'pause', 'resume', 'only', 'auto', 'probe'] as const;
 export type QuotaAction = (typeof QUOTA_ACTIONS)[number];
-/** v108：自动选号规则（重置时间最近、按名单顺序） */
+/** v109：自动选号规则（重置时间最近、按名单顺序） */
 export const QUOTA_SWITCH_RULES = ['reset', 'order'] as const;
 export type QuotaSwitchRule = (typeof QUOTA_SWITCH_RULES)[number];
-/** v108：某一组手动指定的记录 */
+/** v109：某一组手动指定的记录 */
 export interface QuotaManual {
   to: string;
   at: number;
   move: boolean;
 }
-/** v108：某一组最近一次换号的记录 */
+/** v109：某一组最近一次换号的记录 */
 export interface QuotaSwitch {
   at: number;
   from: string;
   to: string;
   why: string;
 }
-/** v108：发件 quota_account 的载荷（不带 topic_key、project_key） */
+/** v109：发件 quota_account 的载荷（不带 topic_key、project_key） */
 export interface QuotaAccountPayload {
   source: string;
   action: QuotaAction;
@@ -4221,9 +4221,9 @@ export interface QuotaPool {
   label: string;
   /** 这一池现在在用这个号（agy 一次只用一个号，每池各有一个） */
   active: boolean;
-  /** v108：这一池是否手动指定到这个号 */
+  /** v109：这一池是否手动指定到这个号 */
   pinned?: boolean;
-  /** v108：这一池当前挂着的话题数（按 sessions.json 与话题会话指针统计） */
+  /** v109：这一池当前挂着的话题数（按 sessions.json 与话题会话指针统计） */
   topics?: number;
   state: QuotaState;
   available_at: number | null;
@@ -4236,11 +4236,11 @@ export interface QuotaAccount {
   login?: string;
   state: QuotaState;
   available_at: number | null;
-  /** v108：任一模型组被手动指定到这个号 */
+  /** v109：任一模型组被手动指定到这个号 */
   pinned?: boolean;
-  /** v108：这个号各模型组当前共挂着的话题数 */
+  /** v109：这个号各模型组当前共挂着的话题数 */
   topics?: number;
-  /** v108：这个号最近一次查 /usage 的时刻（秒，用于 2 分钟单号探测冷却展示） */
+  /** v109：这个号最近一次查 /usage 的时刻（秒，用于 2 分钟单号探测冷却展示） */
   probed_at?: number;
   pools: QuotaPool[];
 }
@@ -4281,17 +4281,17 @@ export interface QuotaSource {
    * 页面一直展开、不能折起，组名旁写“N 个号 · 用完自动切换”，用完的号不标红点（要重新登录的照标），画 5 小时和周两列。
    * 别的来源没有这个键；旧 Covey 不给时按 kind 为 agy 认（quota.ts rotatesOf） */
   rotates?: boolean;
-  /** v108：账号池当前选号模式（auto / manual / locked）；只读来源不带 */
+  /** v109：账号池当前选号模式（auto / manual / locked）；只读来源不带 */
   mode?: QuotaMode;
-  /** v108：这个来源支持的手动操作列表；页面据此绘制操作菜单，网关等只读来源不带或为空 */
+  /** v109：这个来源支持的手动操作列表；页面据此绘制操作菜单，网关等只读来源不带或为空 */
   actions?: QuotaAction[];
-  /** v108：mode 为 locked 时锁定的账号别名 */
+  /** v109：mode 为 locked 时锁定的账号别名 */
   only?: string;
-  /** v108：各模型组的手动指定记录（key 为组名，如 gemini / 3p） */
+  /** v109：各模型组的手动指定记录（key 为组名，如 gemini / 3p） */
   manual?: Record<string, QuotaManual>;
-  /** v108：各模型组最近一次换号记录（key 为组名，如 gemini / 3p） */
+  /** v109：各模型组最近一次换号记录（key 为组名，如 gemini / 3p） */
   switched?: Record<string, QuotaSwitch>;
-  /** v108：自动切号规则（reset 重置时间最近 / order 名单顺序） */
+  /** v109：自动切号规则（reset 重置时间最近 / order 名单顺序） */
   switch_rule?: QuotaSwitchRule;
   /** 要重新登录的号的显示名 */
   relogin: string[];

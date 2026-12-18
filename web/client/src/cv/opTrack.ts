@@ -182,7 +182,7 @@ export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'paylo
   if (kind === 'memory_edit') return { all: [{ t: 'memory' }], follow: [] };
   // v39：Covey 回执之前推好了检查的结果；开始升级后 running 随后推来，再补取一会儿
   if (kind === 'upgrade') return { all: [{ t: 'upgrade' }], follow: [{ t: 'upgrade' }] };
-  // v42/v108：Covey 回执前已推新快照或“正在读取”，quota_refresh 与 quota_account 完成后统一拉取 quota
+  // v42/v109：Covey 回执前已推新快照或“正在读取”，quota_refresh 与 quota_account 完成后统一拉取 quota
   if (kind === 'quota_refresh' || kind === 'quota_account') return { all: [{ t: 'quota' }], follow: [{ t: 'quota' }] };
   // v48：Covey 回执之前推了改过的周期任务；下一次、最近几次随后可能再推一次，再补取一会儿
   if (kind === 'schedule_save' || kind === 'schedule_remove') return { all: [{ t: 'schedules' }], follow: [{ t: 'schedules' }] };

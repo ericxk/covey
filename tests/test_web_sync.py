@@ -309,7 +309,7 @@ class ContractTest(WebCase):
         from covey.app.web import web_plugins
         from covey.app.web.web_settings import page_ops
 
-        self.assertEqual(web_sync.CONTRACT_VERSION, 108)
+        self.assertEqual(web_sync.CONTRACT_VERSION, 109)
         self.assertIn("quota_account", web_sync.KINDS)
         self.assertEqual(web_sync.FEEDBACK_FROM, 107)
         self.assertIn("feedback_submit", page_ops(self.state))  # v107 一键反馈: every Covey takes it, with or without the butler.

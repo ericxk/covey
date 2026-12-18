@@ -1,6 +1,6 @@
 """账号与额度 on the web page: the ``settings`` item ``quota`` the page's 账号与额度 tab reads, the page's ``quota_refresh``
 operation (刷新; docs/web.md 账号与额度, data contract v42) and ``quota_account`` operation (手动切号与单号探测;
-data contract v108). The item is built from the quota snapshots under ``<state>/quota/`` (core/quota.py Store) alone;
+data contract v109). The item is built from the quota snapshots under ``<state>/quota/`` (core/quota.py Store) alone;
 nothing is asked of a source when building the view.
 
 - ``view(state_dir, now)``: one entry a source ``sources[]`` ({id, kind, title, link?, collected_at, ttl, stale_after, read_at, failing,
@@ -335,7 +335,7 @@ def agy_command(apps, source: str = "") -> list:
 
 
 def parse_account_payload(payload) -> tuple[str, str, str, list[str] | None, bool]:
-    """Validate and normalize a ``quota_account`` payload (data contract v108) once at the boundary:
+    """Validate and normalize a ``quota_account`` payload (data contract v109) once at the boundary:
     ``(source, action, name, groups, move)``; raises ValueError on invalid fields."""
     if not isinstance(payload, dict):
         raise ValueError("quota_account 的 payload 要是对象")

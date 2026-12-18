@@ -539,7 +539,7 @@ test('账号与额度（v42）：Covey 推 quota 条目、页面读到理好的�
   }
 });
 
-test('账号与额度手动切号（v108）：透传 mode/actions/pinned/topics 等新字段；发件 quota_account 校验并规范化载荷', async () => {
+test('账号与额度手动切号（v109）：透传 mode/actions/pinned/topics 等新字段；发件 quota_account 校验并规范化载荷', async () => {
   const cookie = approved.session;
   const pushed = await open('upsert', {
     method: 'POST',
@@ -548,7 +548,7 @@ test('账号与额度手动切号（v108）：透传 mode/actions/pinned/topics 
       items: [{
         type: 'settings',
         key: 'quota',
-        rev: 'q-v108',
+        rev: 'q-v109',
         data: {
           at: 1795601000,
           read_at: 1795601000,
@@ -582,7 +582,7 @@ test('账号与额度手动切号（v108）：透传 mode/actions/pinned/topics 
   });
   assert.equal(pushed.status < 300, true, await pushed.clone().text());
   const got = await (await api('/api/quota', { cookie })).json();
-  assert.equal(got.rev, 'q-v108');
+  assert.equal(got.rev, 'q-v109');
   const src = got.data.sources[0];
   assert.equal(src.mode, 'manual');
   assert.deepEqual(src.actions, ['use', 'pause', 'resume', 'only', 'auto', 'probe']);

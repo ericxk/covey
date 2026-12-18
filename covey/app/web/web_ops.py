@@ -100,7 +100,7 @@ KINDS) as the owner's own and says (state, message) for the ack.
 - ``feedback_submit`` (data contract v107, the owner's only): 一键反馈 from the page, on the topic ``topic_key`` names (and its turn
   ``payload.job_id``) or on none, with up to three pictures the owner masked in the page's annotator (app/turns/feedback.py: the record,
   the material, the butler's read-only look); in its own lane, the report's 我的反馈 row rides the ack's data.
-- ``quota_account`` (data contract v108, the owner's only): manual account-pool action (``use``, ``pause``, ``resume``,
+- ``quota_account`` (data contract v109, the owner's only): manual account-pool action (``use``, ``pause``, ``resume``,
   ``only``, ``auto``, ``probe``) from 账号与额度, no topic or project; runs via app/web/web_quota.py ``account_action``
   which immediately rewrites snapshots, and WebSync pushes the updated ``quota`` item before the ack.
 The topic or project has to be the owner's private chat's, known and not over; anything else is ``failed`` with the reason. A topic of
@@ -2906,7 +2906,7 @@ class Ops:
         return refresher.ask()
 
     def quota_account(self, state, chat, row, payload) -> str:
-        """``quota_account`` (v108, docs/web.md 账号与额度): manual account switch, pause/resume, lock only, return to
+        """``quota_account`` (v109, docs/web.md 账号与额度): manual account switch, pause/resume, lock only, return to
         auto or on-demand single-account probe. Owner only, no topic or project, gated by ``quota_watch.wanted()``."""
         if row.get("topic_key"):
             raise ValueError("quota_account 不带话题和专项")

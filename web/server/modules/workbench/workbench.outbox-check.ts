@@ -636,7 +636,7 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     return;
   }
   if (kind === 'quota_account') {
-    // v108：账号与额度的手动切号、停用恢复、锁定只用、回到自动与单号探测；权限、防呆和冷却由 Covey 定
+    // v109：账号与额度的手动切号、停用恢复、锁定只用、回到自动与单号探测；权限、防呆和冷却由 Covey 定
     const shape = quotaAccountShape(payload, str(req.topic_key), str(req.project_key));
     if ('error' in shape) throw new BadRequestException(shape.error);
     for (const k of Object.keys(payload)) delete payload[k];

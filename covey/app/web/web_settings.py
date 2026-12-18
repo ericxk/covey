@@ -265,7 +265,7 @@ def assist_current(settings) -> str:
 def page_ops(state_dir=None) -> list:
     """The page's operations this Covey does (``ops``, v34): core/web_sync.py KINDS, ``upgrade`` (v39) only with an upgrader set up
     for the bot of ``state_dir`` (app/panels/self_upgrade.py config), so a page draws 版本与更新 only then; ``quota_refresh`` (v42)
-    and ``quota_account`` (v108) only with a quota source to read (app/panels/quota_watch.py ``wanted``), so a page draws 账号与额度
+    and ``quota_account`` (v109) only with a quota source to read (app/panels/quota_watch.py ``wanted``), so a page draws 账号与额度
     and account menus only then; ``schedule_save`` and ``schedule_remove`` (v48) unless
     COVEY_SCHEDULES or the butler (who routes each of their turns) is off, so a page draws 周期任务 only then; ``owner_send_act`` (v79) only when 代发 is enabled."""
     from covey.app.proxy import owner_send

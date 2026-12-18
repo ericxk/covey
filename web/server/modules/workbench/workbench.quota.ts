@@ -1,4 +1,4 @@
-/* 数据约定 v42 / v108：账号与额度。Covey 推来的 settings 条目 quota（jsonb）理成页面要的形状，形状不对的字段当没有；
+/* 数据约定 v42 / v109：账号与额度。Covey 推来的 settings 条目 quota（jsonb）理成页面要的形状，形状不对的字段当没有；
  * 发件 quota_refresh 与 quota_account 的 payload 校验。纯函数，单测在 scripts/quota.test.mjs。 */
 import {
   QUOTA_ACTIONS, QUOTA_KINDS, QUOTA_MODES, QUOTA_STATES, QUOTA_STATUSES, QUOTA_SWITCH_RULES,
@@ -167,7 +167,7 @@ function sourceOf(v: unknown): QuotaSource | null {
     pooled: s.pooled !== false,
     // v62：Harness 自己的账号池；旧 Covey 不推时不带，页面按 kind 认（quota.ts rotatesOf）
     ...(typeof s.rotates === 'boolean' ? { rotates: s.rotates } : {}),
-    // v108：账号池控制模式、支持的操作、手动指定与最近换号（只加不改；旧 Covey 或只读来源不带）
+    // v109：账号池控制模式、支持的操作、手动指定与最近换号（只加不改；旧 Covey 或只读来源不带）
     ...(mode ? { mode } : {}),
     ...(actions !== undefined ? { actions } : {}),
     ...(mode === 'locked' && only ? { only } : {}),
@@ -207,7 +207,7 @@ export function quotaRefreshShape(payload: Record<string, unknown>, topicKey: st
   return { ok: true };
 }
 
-/** v108：发件 quota_account：不带 topic_key、project_key，payload 为 {source, action, name?, groups?, move?} */
+/** v109：发件 quota_account：不带 topic_key、project_key，payload 为 {source, action, name?, groups?, move?} */
 export function quotaAccountShape(
   payload: Record<string, unknown>,
   topicKey: string,
