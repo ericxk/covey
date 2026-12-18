@@ -45,6 +45,8 @@ CONTEXT = {
     "线程": (RAW, "every sense of it is retired in what people read (后台线程 is only in the docs)"),
     "该回来看了": (RAW, "said of nothing else"),
     "Personal Agent": (RAW, "the mode's old name, said of nothing else"),
+    "账本": (None, "the 托管小结 card and the web page's autonomy capsule still say 账本 until their words change "
+                 "with a sample first (docs/ui.md 第 12 节); the docs say 记录 (tests/test_glossary.py OLD_NAMES_IN_DOCS)"),
     "台账": (None, "a plugin's own call ledger is still its 台账; Covey's own ledgers are 记录 in the docs"),
     "槽位": (None, "a common word of page layout; only the plugin's 能力槽 is not 槽位"),
     "底座": (None, "an extension may still call its hidden base so; the core's own literals say 公共模块 or [系统自带]"),

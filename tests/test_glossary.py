@@ -92,17 +92,11 @@ ALLOWED = (
     ("covey/core/devices.py", "执行设备入口已下线", "the same"),
     ("covey/core/device_access.py", "删掉定时任务", "the system's crontab, not the owner's 周期任务"),
     ("covey/core/glossary_words.py", "", "how each retired word is matched: the table of the words itself"),
-    # docs/glossary.md 记录: the 托管小结 card still says 账本; its words change with a sample first (docs/ui.md 第 12 节).
-    ("covey/cards/autonomy_recap.py", "去账本核对", "the card's button (LEDGER), until the card's words change"),
-    ("covey/cards/autonomy_recap.py", "在账本或原卡上点", "the same: the card's grey line (NOT_YOURS)"),
-    ("covey/cards/autonomy_recap.py", "。账本：", "the same: the line with the page's link"),
 )
 # Golden samples whose fixture is the owner's own words (a question he typed), not Covey's: (sample, words, why).
 GOLDEN_ALLOWED = (
     ("task.answer_card_asked", "私聊区", "the owner's own question in the fixture"),
     ("task.question_copy_asked", "私聊区", "the same"),
-    *((f"autonomy_recap.{sample}", "账本", "the 托管小结 card's button and grey line: ALLOWED, covey/cards/autonomy_recap.py")
-      for sample in ("full", "many_rows", "many_stopped", "stopped_only")),
 )
 
 # Switches that list every optional tool and rule.
