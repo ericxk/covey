@@ -535,8 +535,9 @@ export class WorkbenchController {
     @Body() body: OutboxRequest,
     @Query('wait') wait?: string,
   ): Promise<void> {
-    // plugin_op 可能携带明文密钥或 PIN 码，im_assist 带着聊天原文：先剥离 req.body 防止平台日志拦截器落盘
-    if (body?.kind === 'plugin_op' || body?.kind === 'im_assist') forgetBody(req);
+    // plugin_op 可能携带明文密钥或 PIN 码，im_assist 带着聊天原文，feedback_submit 带着没脱敏的反馈描述：
+    // 先剥离 req.body 防止平台日志拦截器落盘
+    if (body?.kind === 'plugin_op' || body?.kind === 'im_assist' || body?.kind === 'feedback_submit') forgetBody(req);
     mustBeOwner(req);
     stampBuild(res);
     const action: string = body?.kind === 'plugin_op'
@@ -551,8 +552,9 @@ export class WorkbenchController {
     // 没刷新的旧页面发来的话不收：它按旧的规则算交给谁，修过的串台会再出现
     const stale: string = body?.kind === 'say' ? staleRefusal(req.headers[WEB_BUILD_HEADER.toLowerCase()], servedBuild()) : '';
     if (stale) throw new ConflictException(stale);
-    // 只读 plugin_op 和 v105 的搜更早的对话可以带 wait：建单后原地等回执，一跳直返
+    // 只读 plugin_op、v105 的搜更早的对话和 v107 的一键反馈可以带 wait：建单后原地等回执，一跳直返
     const waitMs: number = (body?.kind === 'plugin_op' && isPluginReadAction(action)) || body?.kind === 'history_search'
+      || body?.kind === 'feedback_submit'
       ? waitSeconds(wait, OUTBOX_WAIT_MAX) * 1000
       : 0;
     let closed = false;

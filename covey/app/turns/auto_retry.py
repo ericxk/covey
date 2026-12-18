@@ -413,11 +413,11 @@ def backup_name(state_dir, record) -> str:
 
 def result_note_text(label, follow, pending_kind="", backup=""):
     """What the buttons of a failed or stopped task card do, a line each, in the fold under them (``button_note``): its
-    retry ``label`` (检查并继续, 现在重试, 重新投递结果), then ``follow`` (看原因 with 反馈这个问题 after it, 拆小再试, 换个模型
+    retry ``label`` (检查并继续, 现在重试, 重新投递结果), then ``follow`` (看原因 with 反馈问题 after it, 拆小再试, 换个模型
     …); while a retry of ``pending_kind`` waits, first when it runs and what cancels it."""
     note = (REDELIVER_NOTE if label == REDELIVER_LABEL else RETRY_NOTE if label == "检查并继续"
             else label + "：" + RETRY_NOTE.split("：", 1)[1] if label else "")
-    # 反馈这个问题 comes with 看原因 (cards/recovery.py result_actions): its line after 看原因's.
+    # 反馈问题 comes with 看原因 (cards/recovery.py result_actions): its line after 看原因's.
     lines = [*((backup_note(backup),) if backup else ()), note,
              *(line for name in follow for line in (FOLLOW_UP_NOTES[name], *((FEEDBACK_NOTE,) if name == "diagnose" else ())))]
     if pending_kind:

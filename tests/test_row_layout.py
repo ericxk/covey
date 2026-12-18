@@ -89,7 +89,7 @@ class RecoveryRowTest(unittest.TestCase):
         row = result_actions("t" * 16, 7, "检查并继续", follow_ups=("diagnose", "split"))
         shown = buttons_of(row)
         self.assertEqual([(button["text"]["content"], button["type"]) for button in shown],
-                         [("检查并继续", "default"), ("看原因", "default"), ("拆小再试", "default"), ("反馈这个问题", "text")])
+                         [("检查并继续", "default"), ("看原因", "default"), ("拆小再试", "default"), ("反馈问题", "text")])
         self.assertEqual(shown[3]["value"]["kind"], FEEDBACK_KIND)
         self.assertNotIn('"weighted"', json.dumps(row))
 

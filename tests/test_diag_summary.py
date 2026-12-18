@@ -149,7 +149,7 @@ class ButtonTests(unittest.TestCase):
         self.assertNotIn(FEEDBACK_KIND, json.dumps(result_actions(TOPIC, 42, "检查并继续", follow_ups=("split",))))
         self.assertEqual(ACTIONS[FEEDBACK_KIND].handler, "diag_summary.feedback_action")
         self.assertIn(FEEDBACK_KIND, BOT_ONLY)
-        self.assertEqual(FEEDBACK_LABEL, "反馈这个问题")  # docs/ui.md 6: one of the longer labels its table lists.
+        self.assertEqual(FEEDBACK_LABEL, "反馈问题")  # docs/ui.md 6: 2 to 5 characters, as every button.
         self.assertNotIn(REPORT_KIND, json.dumps(row))  # 复制诊断: only on cards sent before, where it still works.
         self.assertEqual(ACTIONS[REPORT_KIND].handler, "diag_summary.copy_action")
 

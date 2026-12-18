@@ -4360,7 +4360,7 @@ export type FeedbackCategory = (typeof FEEDBACK_CATEGORIES)[number];
 /** 状态：已收到 → 排查中 → 有结论 → 修复已合入 → 已上线，或不修；只往前走，released、wontfix 是终态（core/feedback.py TRANSITIONS） */
 export const FEEDBACK_STATES = ['received', 'investigating', 'concluded', 'merged', 'released', 'wontfix'] as const;
 export type FeedbackState = (typeof FEEDBACK_STATES)[number];
-/** 反馈从哪来：任务卡上的「反馈这个问题」、飞书私聊 /反馈、网页 */
+/** 反馈从哪来：任务卡上的「反馈问题」、飞书私聊 /反馈、网页 */
 export const FEEDBACK_VIAS = ['card', 'slash', 'web'] as const;
 export type FeedbackVia = (typeof FEEDBACK_VIAS)[number];
 /** 表单的上限（core/feedback.py TEXT_CHARS、IMAGES_MAX、IMAGE_BYTES、IMAGE_MIMES 同值）；Covey 推的 FeedbackData.limits 以它为准 */

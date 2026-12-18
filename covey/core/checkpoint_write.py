@@ -277,15 +277,27 @@ def _ask(value) -> tuple[list, list]:
     return ([] if isinstance(words, str) and words.strip() else ["要写 ask（要办的事）"]), []
 
 
+FEEDBACK_KEYS = ("id", "state", "summary")
+
+
 def _feedback(value) -> tuple[list, list]:
-    """``feedback`` as core/feedback.py wanted reads it: a report's id, and a state only a topic may write."""
+    """``feedback`` as core/feedback.py wanted reads it: a report's id, and a state only a topic may write with its summary;
+    no other key (a misspelt ``status`` or ``reason`` would be dropped without a word)."""
+    extra = [name for name in value if name not in FEEDBACK_KEYS]
+    if extra:
+        return [f"只认 {'、'.join(FEEDBACK_KEYS)}，不认 {'、'.join(map(str, extra))}"], []
     if not feedback.number(value.get("id")):
         return ["id 要是反馈编号，比如 F12"], []
     state = value.get("state")
     if state not in (None, "", *feedback.TOPIC_STATES):
         return [f"state 只能是 {'、'.join(feedback.TOPIC_STATES)}，或者不写"], []
-    if state and not (isinstance(value.get("summary"), str) and value["summary"].strip()):
+    summary = value.get("summary")
+    if summary not in (None, "") and not isinstance(summary, str):
+        return ["summary 要是文字"], []
+    if state and not (summary or "").strip():
         return ["写了 state 就要写 summary（结论或不修的原因）"], []
+    if (summary or "").strip() and not state:
+        return [f"写了 summary 就要写 state（{'、'.join(feedback.TOPIC_STATES)}）；还在排查就只写 id"], []
     return [], []
 
 

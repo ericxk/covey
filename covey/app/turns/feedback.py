@@ -1,10 +1,11 @@
 """一键反馈 at the Bridge (docs/usage.md 一键反馈; the records: core/feedback.py): a problem the owner meets with Covey goes, with
 what helps whoever looks into it, to the butler as a fixed request for a read-only look, and what becomes of it comes back to them.
 
-- In (only the owner's; each collects the same material, ``material``): 反馈这个问题 on a stopped turn's card
-  (cards/recovery.py FEEDBACK_KIND, app/turns/diag_summary.py ``feedback_action``: the topic and its turn), ``/反馈 <描述>`` at the
-  top of their private chat or their own group (``handle_event``), and the web page's ``feedback_submit`` (app/web/web_ops.py, data
-  contract v107: a topic and a turn when the page names them, and up to IMAGES_MAX pictures they masked in the page's annotator).
+- In (only the owner's; each collects the same material, ``material``): 反馈问题 on a stopped turn's card
+  (cards/recovery.py FEEDBACK_KIND, app/turns/diag_summary.py ``feedback_action``: the topic and its turn, one report a turn),
+  ``/反馈 <描述>`` at the top of their private chat or their own group (``handle_event``: the record is written before the event
+  is let go, the hand-on runs in a thread of its own), and the web page's ``feedback_submit`` (app/web/web_ops.py, data contract
+  v107: a topic and a turn when the page names them, and up to IMAGES_MAX pictures they masked in the page's annotator).
 - Material: the turn's diagnosis block (app/turns/diag_summary.py ``summary``: version, ids, Harness and model, last good step,
   retries, the error, each with what looks like a secret hidden), its last steps in words (core/progress.py activity_words,
   never a command) and the release this Bridge runs. No log is taken whole and nothing is "masked" here but by ``redact``: a
@@ -12,15 +13,20 @@ what helps whoever looks into it, to the butler as a fixed request for a read-on
 - Handed on (``hand_on``): a line of the bot's at the top of the owner's private chat (``SHOWN``), then a turn of the butler's
   on it with the turn source ``handover`` (the owner asked for it), as a 周期任务's turn is queued (app/panels/schedules.py
   to_butler); its model reads ``PROMPT``: hand it, by where it belongs, to a project's lead or a new topic, for a read-only
-  look whose rules (``TOPIC_RULES``) go to that topic word for word. The record's ``handoff`` is written ``sending`` before the
-  line goes (AGENTS.md rule 1) and what came of it after; one that failed is never sent again by itself, the owner is told.
-  One a stop left ``sending`` is taken as ``uncertain`` by a later ``tick``.
-- Followed (``tick``, every TICK seconds, and ``collect`` after each turn): the topics the butler's turn opened or handed it to
-  (app/butler/butler_asks.py opened_topics_for_chain) and the ones that wrote ``feedback`` into their checkpoint are its links;
-  a link moves it to 排查中, a checkpoint's ``state`` to 有结论 or 不修 with its summary; an opened topic's first turn that ended
-  done is taken as the conclusion when no topic wrote one; a link's delivery (core/delivery_state.py Looker) moves it to
-  修复已合入 once its commits landed and 已上线 once they are live.
-- Told (``tell``): each state after 已收到 once, in the notify chat (as 超时提醒's notices go), out of the quiet hours.
+  look whose rules (``TOPIC_RULES``) go to that topic word for word. Without Feishu (a web-only Covey) there is no line to
+  send: the turn runs on a message id of the page's shape (``WEB_MESSAGE``) in the owner's web space. The record's
+  ``handoff`` is written ``sending`` before the line goes (AGENTS.md rule 1) and what came of it after; one that failed is
+  never sent again by itself, the owner is told. One a stop left ``sending`` is taken as ``uncertain`` by a later ``tick``,
+  one it stopped before ``sending`` (no ``handoff`` at all) as ``failed``.
+- Followed (``tick``, every TICK seconds, and ``collect`` after each turn): the topics the butler's turn (and the turns that
+  retried or resumed it) opened or handed it to (app/butler/butler_asks.py opened_topics_for_chain, and a project's lead for a
+  ``project_send``: forwarded_projects_for_chain) and the ones that wrote ``feedback`` into their checkpoint are its links; a
+  link moves it to 排查中, a checkpoint's ``state`` to 有结论 or 不修 with its summary; an opened topic's first turn that ended
+  done is taken as the conclusion when no topic wrote one; a link's delivery written since the report came in, read as the
+  page's 结果 layers read it (core/delivery_state.py), moves it to 修复已合入 once its commits landed and 已上线 once they are
+  live. Only the owner's own topics move a report (``refusal``): never a shared group's, an outside 直答话题's or a 代答 one.
+- Told (``tell``): each state after 已收到 once, in the notify chat (as 超时提醒's notices go), out of the quiet hours; with no
+  channel to tell it in, it is left untold and asked again NO_CHANNEL_WAIT later.
 """
 from __future__ import annotations
 
@@ -34,12 +40,12 @@ from covey.app.channels.plain_presenter import feishu_outcome, route_system_noti
 from covey.app.project.project_facts import newest_job
 from covey.app.turns import diag_summary
 from covey.app.panels.bot_menu import slash_text
-from covey.core import butler, delivery_pipeline, delivery_state, feedback, quiet_hours, turn_source
+from covey.core import butler, delivery_pipeline, delivery_state, feedback, quiet_hours, turn_source, web_sync
 from covey.core import progress as turn_progress
 from covey.core.channels import SEND_NOT_SENT
-from covey.core.checkpoint import deployed, read_checkpoint
+from covey.core.checkpoint import read_checkpoint
 from covey.core.history_storage import append_history, maybe_save_full_text
-from covey.core.jobs import find_job_record, topic_job_records
+from covey.core.jobs import find_job_record, harness_of, topic_job_records
 from covey.core.loops import every
 from covey.core.plugin_manifest import host_covey_version
 from covey.core.state import Unreadable, epoch_seconds
@@ -50,13 +56,18 @@ from covey.core.trace_store import load_trace
 TICK = 60  # Seconds between looks at the reports still open.
 START_WAIT = 60  # Seconds after the Bridge starts before the first.
 COMMAND = re.compile(r"/(?:反馈|feedback)(?:\s+(.*))?", re.IGNORECASE | re.DOTALL)
-HELP = ("用法：/反馈 加一句遇到的问题，比如“/反馈 网页上问题卡点了提交没反应”。任务停住时可以点任务卡上的「反馈这个问题」，"
+HELP = ("用法：/反馈 加一句遇到的问题，比如“/反馈 网页上问题卡点了提交没反应”。任务停住时可以点任务卡上的「反馈问题」，"
         "网页上还能带打码后的截图。")
 SHOWN_CHARS = 200
 TOLD_CHARS = 30  # The owner's words in a notice.
 CONCLUSION_CHARS = 300  # Of an opened topic's answer, taken as the conclusion when no topic wrote one.
 DONE = "done"
-STALE_SENDING = 600  # Seconds a hand-on may be left ``sending`` before it is taken as cut off by a stop (``tick``).
+STALE_SENDING = 600  # Seconds a hand-on may be left ``sending`` (or not begun) before it is taken as cut off by a stop (``tick``).
+# Seconds the notices wait after one found no channel to go to: longer than app/channels/registry.py PUSH_DEDUP_SECONDS, so the
+# notice key that one claimed there is free again when the next is tried.
+NO_CHANNEL_WAIT = 600
+WEB_MESSAGE = web_sync.PREFIX + "feedback-{fid}"  # Without Feishu, the butler's turn's message id (core/channel_ids.py WEB_MESSAGE_ID).
+HELD_NOTE = "，自动上线停住了"  # A 修复已合入 history note's end when the release of its commits stopped (core/delivery_state.py held).
 
 # The bot's line at the top of the private chat, which the butler's turn runs on.
 SHOWN = "📮 反馈 {fid} · {category}\n{text}\n{where}已转给管家安排只读排查。"
@@ -77,6 +88,7 @@ PROMPT = (
     "3. 回复用户一句交给了谁。\n\n"
     "反馈材料摘要：\n{facts}\n\n"
     "排查要求：\n{rules}")
+NO_CHAT = "还不知道你和机器人的飞书私聊，没能转给管家；先在飞书里给机器人发一句话，再交一次"
 HANDED_WORDS = {
     "no_butler": "管家没开，没能转出去；可以把反馈编号发给管家，或在网页「我的反馈」里看材料",
     "failed": "转给管家的消息没发出去",
@@ -86,7 +98,7 @@ HANDED_WORDS = {
 NOTICE = {
     feedback.INVESTIGATING: "📮 反馈 {fid}「{text}」排查中：{links}在看。",
     feedback.CONCLUDED: "📮 反馈 {fid}「{text}」有结论：{conclusion}",
-    feedback.MERGED: "📮 反馈 {fid}「{text}」的修复已合入{links_tail}，等上线。",
+    feedback.MERGED: "📮 反馈 {fid}「{text}」的修复已合入{links_tail}{held}，上线后会再告诉你。",
     feedback.RELEASED: "📮 反馈 {fid}「{text}」的修复已上线{links_tail}，可以再试试。",
     feedback.WONTFIX: "📮 反馈 {fid}「{text}」决定不修：{conclusion}",
 }
@@ -146,10 +158,17 @@ def facts(record) -> str:
 def notice_text(record) -> str:
     """What the reporter is told of ``record``'s state now (``NOTICE``)."""
     links = "、".join(row.get("label") or row["topic_id"][:8] for row in record.get("links", []))
+    held = any(row["state"] == feedback.MERGED and str(row.get("note") or "").endswith(HELD_NOTE) for row in record["history"])
     return NOTICE[record["state"]].format(
-        fid=record["id"], text=cut(record.get("text") or feedback.CATEGORY_WORDS.get(record.get("category"), ""), TOLD_CHARS),
-        links=links or "管家安排的话题", links_tail=f"（{links}）" if links else "",
+        fid=record["id"], text=cut(record["text"] or feedback.CATEGORY_WORDS[record["category"]], TOLD_CHARS),
+        links=links or "管家安排的话题", links_tail=f"（{links}）" if links else "", held="，但自动上线停住了" if held else "",
         conclusion=record.get("conclusion") or "排查的话题没写原因")
+
+
+def started(job) -> float | None:
+    """When ``job`` (a job record) was made, in epoch seconds; None when it does not say."""
+    began = job.get("created_at")
+    return float(began) if isinstance(began, (int, float)) and not isinstance(began, bool) else epoch_seconds(began)
 
 
 class Feedback:
@@ -162,6 +181,8 @@ class Feedback:
         self.runtime, self.topics, self.messenger, self.voice, self.butler = runtime, topics, messenger, voice, butler_feature
         self.on_change = None
         self.looker = None  # core/delivery_state.py Looker, the state directory's (on the first look).
+        self.card_lock = threading.Lock()  # One report a turn from its card, however many clicks come at once.
+        self.quiet_until = 0.0  # No notice is tried before this (NO_CHANNEL_WAIT after one found no channel).
 
     def threads(self):
         return ((self.name, self.run),)
@@ -195,7 +216,7 @@ class Feedback:
         if not job:
             return {**found, "harness": str(load_topic(state, topic_id).get("harness_id") or "")}
         found.update(job_id=int(job.get("job_id") or 0), job_key=str(job.get("key") or ""),
-                     harness=str(job.get("harness_id") or job.get("backend") or ""),
+                     harness=harness_of(job),
                      model=" ".join(str(job.get(name) or "") for name in ("model", "effort")).strip())
         try:
             found["diag"] = diag_summary.summary(state, job, bridge_release=release, generation=generation)
@@ -206,8 +227,13 @@ class Feedback:
         return found
 
     def submit(self, state, category, text, via, *, chat, topic_id="", job=None, message_id="", images=()) -> dict:
-        """A report of the owner's: its record written with the material, its brief beside it, then handed on to the butler.
-        The record as it stands after the hand-on; core/feedback.py Refused when it cannot be taken."""
+        """A report of the owner's: written (``write``), then handed on to the butler (``pass_on``). The record as it stands
+        after the hand-on; core/feedback.py Refused when it cannot be taken."""
+        record = self.write(state, category, text, via, chat=chat, topic_id=topic_id, job=job, images=images)
+        return self.pass_on(state, record, message_id)
+
+    def write(self, state, category, text, via, *, chat, topic_id="", job=None, images=()) -> dict:
+        """A report's record written with the material, its brief beside it: the record; Refused when it cannot be taken."""
         state = Path(state)
         draft = feedback.Draft(category=category, text=text, via=via, reporter=self.runtime.access.owner_id(), chat_id=chat,
                                **self.material(state, topic_id, job))
@@ -215,6 +241,11 @@ class Feedback:
         own = feedback.files_dir(state, record["id"])
         (own / feedback.BRIEF).write_text(brief_text(record, own), encoding="utf-8")
         self.runtime.log(f"feedback {record['id']} taken via={via} topic={topic_id[-8:]} job=#{record.get('job_id') or '-'}")
+        return record
+
+    def pass_on(self, state, record, message_id="") -> dict:
+        """``record`` handed on to the butler (``hand_on``) and the page told: the record as it stands after."""
+        state = Path(state)
         self.hand_on(state, record, message_id)
         self.changed()
         return feedback.read(state, record["id"]) or record
@@ -223,10 +254,8 @@ class Feedback:
 
     def hand_on(self, state, record, message_id="") -> None:
         """``record`` to the butler (the module docstring): ``handoff`` written ``sending`` first, then what came of it."""
-        from covey.feishu.transport import last_failure
-
-        fid = record["id"]
-        chat = self.runtime.access.owner_space()
+        fid, access = record["id"], self.runtime.access
+        chat, owner = access.owner_space(), access.owner_id()
         where = " · ".join(part for part in (record.get("topic_label"), f"任务 #{record['job_id']}" if record.get("job_id")
                                              else "") if part)
         shown = SHOWN.format(fid=fid, category=feedback.CATEGORY_WORDS[record["category"]],
@@ -238,28 +267,31 @@ class Feedback:
                                   origin={"chat": chat, **({"message_id": message_id} if message_id else {}),
                                           **({"topic": record["topic_id"]} if record.get("topic_id") else {})})
         feedback.handed(state, fid, time.time(), state="sending")
-        outcome, message, queued = "failed", "", ""
+        outcome, message, queued, why = "failed", "", "", ""
         try:
             base = self.topics.apps[self.topics.default].harness.context
-            owner = self.runtime.owner_open_id or ""
             event = {"chat_id": chat, "chat_type": "p2p", "sender_id": owner, "sender_type": "user", "message_type": "text"}
             app = self.butler.app_for(base, event, True) if chat else None
-            if app is None:
+            if not chat:  # Feishu on, the owner's private chat with the bot not known yet.
+                why = NO_CHAT
+            elif app is None:
                 outcome = "no_butler"
+            elif not access.feishu_deliverable(chat):  # No Feishu: no line to send, the turn runs on the page's own id.
+                message, outcome = WEB_MESSAGE.format(fid=fid), "not_queued"
             else:
                 outcome = "uncertain"
                 message = self.messenger.send_text(base.profile, chat, shown, self.voice.safe_key(f"feedback-{fid}"))
                 if not message:
-                    failure = last_failure()
-                    outcome = "failed" if failure is not None and not failure.ambiguous else "uncertain"
+                    outcome = "failed" if feishu_outcome(self.messenger, message) == SEND_NOT_SENT else "uncertain"
                 else:
                     outcome = "not_queued"
-                    queued = self.queue(state, base, app, chat, message, shown, prompt, owner, source)
-                    outcome = "sent" if queued else "not_queued"
+            if message:
+                queued = self.queue(state, base, app, chat, message, shown, prompt, owner, source)
+                outcome = "sent" if queued else "not_queued"
         except Exception as exc:  # noqa: BLE001 - said on the record and to the owner; never sent again by itself
-            self.runtime.log(f"feedback {fid} hand-on raised as {outcome}: {type(exc).__name__}: {str(exc)[:200]}")
+            self.runtime.log(f"feedback {fid} hand-on raised as {outcome}: {type(exc).__name__}: {cut(str(exc), 200)}")
         feedback.handed(state, fid, time.time(), state=outcome, message_id=message, butler_job=queued,
-                        why=HANDED_WORDS.get(outcome, ""))
+                        why=why or HANDED_WORDS.get(outcome, ""))
         self.runtime.log(f"feedback {fid} hand-on {outcome}" + (f" message={message[-8:]}" if message else ""))
 
     def queue(self, state, base, app, chat, message, shown, prompt, owner, source) -> str:
@@ -288,51 +320,59 @@ class Feedback:
     # -- in: the card, the slash command ------------------------------------------------------------------------------------
 
     def from_card(self, ctx, chat, job, event_id) -> None:
-        """反馈这个问题 on a stopped turn's card (app/turns/diag_summary.py feedback_action, after the click's ack): a report of
+        """反馈问题 on a stopped turn's card (app/turns/diag_summary.py feedback_action, after the click's ack): a report of
         that turn (one a turn), its receipt in the topic's thread."""
         reason = (job.get("status_message") or "").strip()
-        text = f"任务 #{job.get('job_id')} 停住了" + (f"：{reason}" if reason else "")
+        job_id = int(job.get("job_id") or 0)
+        text = f"任务 #{job_id} 停住了" + (f"：{reason}" if reason else "")
         try:
-            # One report a turn from its card: a second click (or one on a card sent again) names the first.
-            same = next((row for row in feedback.records(ctx.state_dir) if row.get("via") == "card" and job.get("key")
-                         and row.get("job_key") == job.get("key")), None)
+            # One report a turn from its card: a second click (or one on a card sent again, or one that came in at the same
+            # time on another lane) names the first.
+            with self.card_lock:
+                same = next((row for row in feedback.records(ctx.state_dir) if row.get("via") == "card"
+                             and row.get("topic_id") == ctx.topic_id and row.get("job_id") == job_id), None)
+                record = None if same else self.write(ctx.state_dir, "stuck", text, "card", chat=chat, topic_id=ctx.topic_id,
+                                                      job=job)
             if same:
                 said = f"📮 这一轮已经反馈过了：反馈 {same['id']}，{feedback.STATE_WORDS.get(same['state'], '')}。"
             else:
-                said = self.receipt(self.submit(ctx.state_dir, "stuck", text, "card", chat=chat, topic_id=ctx.topic_id,
-                                                job=job))
+                said = self.receipt(self.pass_on(ctx.state_dir, record))
         except (feedback.Refused, Unreadable, OSError) as exc:
             self.runtime.log(f"feedback from card not taken job=#{job.get('job_id')}: {type(exc).__name__}")
             said = f"反馈没记下：{exc}" if isinstance(exc, feedback.Refused) else "反馈没记下（写记录时出错），稍后再点一次。"
         self.messenger.reply(ctx, chat, said, self.voice.key("feedback-card", event_id), voice=self.voice)
 
     def handle_event(self, ctx, event, admitted, personal_group=False) -> bool:
-        """``/反馈 <描述>`` at the top of the owner's private chat or their own group: a report taken in a thread of its own, the
-        message going no further. Any other message: False."""
+        """``/反馈 <描述>`` at the top of the owner's private chat or their own group: a report written before the message is
+        let go (so a stop after cannot lose it), handed on and answered in a thread of its own (``from_slash``), the message
+        going no further. Any other message: False."""
         if not getattr(admitted, "owner", False) or (admitted.group and not personal_group):
             return False
         found = COMMAND.fullmatch(slash_text(event).strip())
         chat, source = str(event.get("chat_id") or ""), str(event.get("message_id") or "")
         if found is None or not chat or not source:
             return False
-        threading.Thread(target=self.from_slash, args=(ctx, chat, (found[1] or "").strip(), source),
-                         name="feedback-slash", daemon=True).start()
+        text, record, said = (found[1] or "").strip(), None, HELP
+        if text:
+            try:
+                record = self.write(ctx.state_dir, "other", text, "slash", chat=chat)
+            except (feedback.Refused, Unreadable, OSError) as exc:
+                self.runtime.log(f"feedback from slash not taken: {type(exc).__name__}")
+                said = f"反馈没记下：{exc}" if isinstance(exc, feedback.Refused) else "反馈没记下（写记录时出错），稍后再发一次。"
+        threading.Thread(target=self.from_slash, args=(ctx, chat, record, said, source), name="feedback-slash",
+                         daemon=True).start()
         return True
 
-    def from_slash(self, ctx, chat, text, source) -> None:
-        key = self.voice.safe_key(f"feedback-slash-{source}")
-        if not text:
-            self.messenger.send_text(ctx.profile, chat, HELP, key)
-            return
-        try:
-            record = self.submit(ctx.state_dir, "other", text, "slash", chat=chat, message_id=source)
-        except (feedback.Refused, Unreadable, OSError) as exc:
-            self.runtime.log(f"feedback from slash not taken: {type(exc).__name__}")
-            self.messenger.send_text(ctx.profile, chat, f"反馈没记下：{exc}" if isinstance(exc, feedback.Refused)
-                                     else "反馈没记下（写记录时出错），稍后再发一次。", key)
-            return
-        if (record.get("handoff") or {}).get("state") != "sent":  # Sent: the bot's line at the top says it already.
-            self.messenger.send_text(ctx.profile, chat, self.receipt(record), key)
+    def from_slash(self, ctx, chat, record, said, source) -> None:
+        """The slash command's ``record`` handed on, and the owner answered where they wrote it: ``said`` without a record (the
+        usage, or why it was not taken), else its receipt. In the owner's private chat a report handed on needs none: the
+        bot's line at the top says it already; in their own group the receipt says where it went."""
+        if record is not None:
+            record = self.pass_on(ctx.state_dir, record, source)
+            if (record.get("handoff") or {}).get("state") == "sent" and chat == self.runtime.access.owner_space():
+                return
+            said = self.receipt(record)
+        self.messenger.send_text(ctx.profile, chat, said, self.voice.safe_key(f"feedback-slash-{source}"))
 
     # -- follow ----------------------------------------------------------------------------------------------------------
 
@@ -351,9 +391,27 @@ class Feedback:
         except Exception as exc:  # noqa: BLE001 - the turn's ending goes on; its checkpoint keeps the field for the next one
             self.runtime.log(f"feedback collect failed job=#{getattr(job, 'job_id', '?')}: {type(exc).__name__}")
 
+    def refusal(self, state, job) -> str:
+        """Why the turn ``job`` (a job record) may not move a report ('' when it may): its reply not one the Bridge checked and
+        let go (``verified_reply_authorized``, AGENTS.md rule 5), or its topic not the owner's own: the owner's primary space,
+        or one of their private chats or groups on Feishu (never a shared group's, an outside 直答话题's), and a topic that may
+        hand on there (app/butler/butler_asks.py topic_ok: never the butler's own, never a 代答 one)."""
+        access = self.runtime.access
+        topic, chat = str(job.get("topic_id") or ""), str(job.get("chat_id") or "")
+        if job.get("verified_reply_authorized") is not True:
+            return "not-authorized"
+        if chat != access.owner_space() and not (access.agent_chat(chat) and access.feishu_deliverable(chat)):
+            return "not-the-owners"
+        return "" if butler_asks.topic_ok(state, topic, chat, access) else "topic"
+
     def take(self, ctx, job, ask) -> None:
-        """A topic's checkpoint ``feedback`` (``ask``) on its turn ``job``: the topic linked, the report moved, its reporter told."""
+        """A topic's checkpoint ``feedback`` (``ask``) on its turn ``job``: the topic linked, the report moved, its reporter told;
+        nothing when the turn may not (``refusal``)."""
         state, topic, now = Path(ctx.state_dir), str(job.get("topic_id") or ""), time.time()
+        refused = self.refusal(state, job)
+        if refused:
+            self.runtime.log(f"feedback {ask.id} named by job=#{job.get('job_id')} ignored reason={refused}")
+            return
         found = feedback.read(state, ask.id)
         if not found or not topic:
             self.runtime.log(f"feedback {ask.id} named by job=#{job.get('job_id')} is no report here")
@@ -382,13 +440,18 @@ class Feedback:
                 feedback.handed(state, record["id"], now, state="uncertain", why=HANDED_WORDS["uncertain"])
                 self.runtime.log(f"feedback {record['id']} hand-on left sending: taken as uncertain")
                 moved = True
+            elif not handoff and float(record.get("created_at") or 0) < now - STALE_SENDING:
+                # It stopped after the record was written and before the hand-on began: nothing went.
+                feedback.handed(state, record["id"], now, state="failed", why=HANDED_WORDS["failed"])
+                self.runtime.log(f"feedback {record['id']} never handed on: taken as failed")
+                moved = True
             try:
                 moved = self.follow(state, record, now) or moved
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 self.runtime.log(f"feedback {record['id']} not followed: {type(exc).__name__}")
         if moved:
             self.changed()
-        for record in feedback.records(state)[:feedback.LIST_MAX]:
+        for record in feedback.records(state):  # Every one with a notice due, however many there are.
             if feedback.due_notice(record):
                 self.tell(ctx, record, now)
 
@@ -405,7 +468,7 @@ class Feedback:
             _, moved = feedback.advance(state, fid, feedback.INVESTIGATING, now,
                                         note="、".join(row.get("label") or "" for row in links))
             changed = changed or moved
-        shipped = self.shipped(state, links, now)
+        shipped = self.shipped(state, record, now)
         if shipped:
             _, moved = feedback.advance(state, fid, shipped[0], now, note=shipped[1])
             return changed or moved
@@ -417,31 +480,58 @@ class Feedback:
 
     @staticmethod
     def opened(state, record) -> list[dict]:
-        """The topics the butler's turn for ``record`` opened, forked or handed it to: [{topic_id, label, kind, …}]."""
+        """The topics the butler's turn for ``record`` (and each turn that retried or resumed it in its topic, at most
+        HANDOVER_HOPS) opened, forked or handed it to, and the lead topic of each project it handed it to with
+        ``project_send``: [{topic_id, label, kind, …}], each topic once."""
         queued = str((record.get("handoff") or {}).get("butler_job") or "")
         job = find_job_record(state, queued) if queued else None
-        return butler_asks.opened_topics_for_chain(state, [job["key"]]) if job and job.get("key") else []
+        keys = []
+        while job and job.get("key") and job["key"] not in keys and len(keys) < butler_asks.HANDOVER_HOPS:
+            keys.append(job["key"])
+            after = str(job.get("resumed_by" if job.get("status") == "continued" else "retried_by") or "")
+            follow = find_job_record(state, after) if after else None
+            job = follow if follow and follow.get("topic_id") == job.get("topic_id") else None
+        keys.reverse()  # Newest first, as the chains' readers take them.
+        found = butler_asks.opened_topics_for_chain(state, keys)
+        found += [{"topic_id": row["lead_topic_id"], "label": f"专项「{row['project_name']}」负责人", "kind": "lead"}
+                  for row in butler_asks.forwarded_projects_for_chain(state, keys)]
+        unique = {}
+        for row in found:
+            unique.setdefault(row["topic_id"], row)
+        return list(unique.values())
 
-    def shipped(self, state, links, now) -> tuple[str, str] | None:
-        """(RELEASED or MERGED, the link's label) when a linked topic's newest delivery is live or landed (core/delivery_state.py,
-        as last measured; a measure is started when one is due); None while none is."""
+    def shipped(self, state, record, now) -> tuple[str, str] | None:
+        """(RELEASED or MERGED, the note: the link's label, HELD_NOTE when its release stopped) when the newest delivery a linked
+        topic wrote since ``record`` came in is live or landed, read as the page's 结果 layers read it (core/delivery_state.py
+        topic_state, as last measured; a measure is started when one is due): commits no longer followed are not guessed at,
+        ones nothing here can follow count by what their ``deployed`` says; None while none is."""
+        links = record.get("links", [])
         if not links:
             return None
         if self.looker is None:
             self.looker = delivery_state.looker(state)
         best = None
         for row in links:
-            topic = row["topic_id"]
-            records = sorted(topic_job_records(state, topic, readonly=True), key=lambda job: int(job.get("job_id") or 0))
-            job, delivery = delivery_state.newest(records)
-            key = delivery_state.topic_key(job, delivery, topic_number(state, topic), topic) if job else None
-            found = self.looker.stage(key) if key else ({"stage": delivery_state.CLAIMED}
-                                                        if delivery and deployed(delivery) else None)
-            stage = (found or {}).get("stage")
-            if stage in LIVE_STAGES:
-                return feedback.RELEASED, row.get("label") or ""
-            if stage in LANDED_STAGES and best is None:
-                best = (feedback.MERGED, row.get("label") or "")
+            topic, label = row["topic_id"], row.get("label") or ""
+            since = [job for job in topic_job_records(state, topic, readonly=True) if (started(job) or 0) >= record["created_at"]]
+            job, delivery = delivery_state.newest(sorted(since, key=lambda job: int(job.get("job_id") or 0)))
+            if not job:
+                continue
+            key = delivery_state.topic_key(job, delivery, topic_number(state, topic), topic)
+            if key:
+                stage = self.looker.stage(key)
+            elif delivery_state.commits_of(delivery) and not job.get("device"):
+                continue  # Past FOLLOW_DAYS: no stage, rather than one guessed.
+            else:
+                stage = {"stage": delivery_state.UNKNOWN}
+            if stage is None:
+                continue  # Not measured yet: the look below takes it.
+            fields = delivery_state.code_fields(delivery, stage)
+            if fields["stage"] in LIVE_STAGES:
+                return feedback.RELEASED, label
+            if fields["stage"] in LANDED_STAGES and best is None:
+                best = (feedback.MERGED, label + (HELD_NOTE if fields.get("held") or fields["stage"] == delivery_pipeline.HELD
+                                                  else ""))
         self.looker.look(now, log=self.runtime.log)
         return best
 
@@ -453,11 +543,11 @@ class Feedback:
         if record["state"] != feedback.INVESTIGATING or record.get("conclusion"):
             return None
         for row in opened:
-            if butler_asks.is_lead_topic(state, row["topic_id"], record.get("chat_id") or ""):
+            # A lead topic sits in the owner's primary space whatever chat the report came from: its own record says which.
+            if row.get("kind") == "lead" or butler_asks.is_lead_topic(state, row["topic_id"], ""):
                 continue
             job = newest_job(state, row["topic_id"]) or {}
-            began = job.get("created_at")
-            began = began if isinstance(began, (int, float)) else epoch_seconds(began)
+            began = started(job)
             if job.get("status") == DONE and began is not None and began >= record["created_at"] \
                     and str(job.get("final_text") or "").strip():
                 return row["label"], feedback.masked(job["final_text"], CONCLUSION_CHARS)
@@ -469,7 +559,7 @@ class Feedback:
         """The reporter told of ``record``'s state once (core/feedback.py claim_notice), out of the quiet hours; one that may
         have gone is never sent again, one that surely did not goes at a later look."""
         state = record.get("state") if record else ""
-        if not state or not feedback.due_notice(record) or self.messenger is None:
+        if not state or not feedback.due_notice(record) or self.messenger is None or now < self.quiet_until:
             return
         if quiet_hours.quiet(now, Path(ctx.state_dir)):
             return
@@ -481,9 +571,11 @@ class Feedback:
         except Exception as exc:  # noqa: BLE001 - it may have gone out: kept as told (AGENTS.md rule 1)
             self.runtime.log(f"feedback {record['id']} notice uncertain state={state}: {type(exc).__name__}")
             return
-        if how == SEND_NOT_SENT:
+        if how in (SEND_NOT_SENT, ""):  # Surely not gone (or nowhere to go): told at a later look.
             feedback.change(ctx.state_dir, record["id"], lambda current: {
                 **current, "notified": [name for name in current.get("notified", []) if name != state]})
+        if not how:
+            self.quiet_until = now + NO_CHANNEL_WAIT
         self.runtime.log(f"feedback {record['id']} notice state={state} outcome={how or 'no channel'}")
 
     def send(self, ctx, text, fid, state) -> str:

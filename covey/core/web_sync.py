@@ -167,16 +167,19 @@ CATALOG_FROM = 103
 # 一键反馈 (docs/web.md 数据约定 v107): the ``feedback`` settings item (我的反馈, core/feedback.py listing) goes to a page that says this
 # contract or newer, never to an older one (its ``isSettingsKey`` refuses the key and the whole batch with it).
 FEEDBACK_FROM = 107
-# A group the bot has left (``chat.left``): only local read/organization ops stay allowed on the page.
-LEFT_GROUP_OPS = ("seen", "dismiss", "topic_pin", "topic_rename", "steps_fetch", "share_doc", "note_op", "artifact_fetch")
+# A group the bot has left (``chat.left``): only local read/organization ops, and a report about it (``feedback_submit``), stay
+# allowed on the page.
+LEFT_GROUP_OPS = ("seen", "dismiss", "topic_pin", "topic_rename", "steps_fetch", "share_doc", "note_op", "artifact_fetch",
+                  "feedback_submit")
 # What the page may do on a 直答话题 a channel plugin opened outside the owner's own chats (core/agent_command.py outside_chat), in
 # that chat (app/web/web_ops.py chat_for): all it does on a topic of their own (data contract v106), save moving it into a project
 # (``topic_move``) and asking several at once (a ``say`` with ``to``). A ``say`` there is a turn of its own whose reply stays on the
 # page unless it says ``reply_external`` (core/agent_command.py WEB_REPLY). A 代发草稿 of a turn whose reply stays on the page is on
-# the page alone (``owner_send_act``), and a 网页签 waiting for the owner says so on the page alone (``browser_op``).
+# the page alone (``owner_send_act``), a 网页签 waiting for the owner says so on the page alone (``browser_op``), and a report of a
+# problem there names it (``feedback_submit``).
 OUTSIDE_TOPIC_OPS = ("topic_fetch", "seen", "steps_fetch", "artifact_fetch", "stop", "say", "answer", "switch", "recover",
                      "queue_edit", "topic_pin", "topic_rename", "topic_autonomy", "note_op", "share_doc", "revisit_cancel",
-                     "bg_stop", "owner_send_act", "browser_op")
+                     "bg_stop", "owner_send_act", "browser_op", "feedback_submit")
 CONFIG_ENV = "COVEY_WEB_CONFIG"  # The JSON file of the config.
 FOLDER = "web"
 LEDGER = "inbox.json"

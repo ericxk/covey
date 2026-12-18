@@ -53,9 +53,9 @@ ACTIONS = {
     # 复制诊断 beside 看原因 (app/turns/diag_summary.py): the Bridge replies in the topic with the turn's diagnosis block; it starts
     # no task, and the turn's runner may be gone.
     "bridge_job_report": CardAction("复制诊断", bot_only=True, handler="diag_summary.copy_action"),
-    # 反馈这个问题 in 复制诊断's place (cards/recovery.py FEEDBACK_KIND, app/turns/feedback.py): the turn made a report the Bridge
+    # 反馈问题 in 复制诊断's place (cards/recovery.py FEEDBACK_KIND, app/turns/feedback.py): the turn made a report the Bridge
     # hands to the butler; it starts no task of the topic's, and the turn's runner may be gone.
-    "bridge_job_feedback": CardAction("反馈这个问题", bot_only=True, handler="diag_summary.feedback_action"),
+    "bridge_job_feedback": CardAction("反馈问题", bot_only=True, handler="diag_summary.feedback_action"),
     # 用备用模型接着做 (cards/recovery.py BACKUP_KIND, the 备用池): the topic switched to its backup model and the turn queued there.
     "bridge_job_backup": CardAction("用备用模型接着做", bot_only=True, handler="worker_failover.backup_action"),
     "bridge_fork": CardAction("侧聊或分叉", bot_only=True, handler=RETIRED),  # Off the cards.

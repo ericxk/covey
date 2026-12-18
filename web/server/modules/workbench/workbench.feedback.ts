@@ -73,6 +73,7 @@ export function feedbackSubmitShape(
       if (typeof size !== 'number' || !Number.isInteger(size) || size <= 0 || size > FEEDBACK_LIMITS.image_bytes) {
         return { error: `每张截图不能超过 ${FEEDBACK_LIMITS.image_bytes / 1024 / 1024} MB` };
       }
+      if (files.some((f: SayFile) => f.id === id)) return { error: '同一张截图交了两次' };
       files.push({ id, name, mime: str(d.mime), size });
     }
     if (files.length) {

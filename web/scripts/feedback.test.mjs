@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as F from '../server/modules/workbench/workbench.feedback.ts';
+import { OP_ID_RE } from '../server/modules/workbench/workbench.outbox.ts';
 import {
   CONTRACT_VERSION,
   FEEDBACK_CATEGORIES,
@@ -65,7 +66,10 @@ test('feedback_submit：截图最多 3 张 PNG、JPEG、WebP，每张不超过 1
   assert.match(bad([png({ id: '../etc' })]), /附件 id/u);
   assert.match(bad([png({ name: '' })]), /文件名/u);
   assert.match(bad('x'), /格式不对/u);
-  assert.equal(bad([png({ mime: 'image/jpeg' }), png({ mime: 'image/webp', size: FEEDBACK_LIMITS.image_bytes })]), undefined);
+  assert.equal(bad([png({ mime: 'image/jpeg' }), png({ id: 'c'.repeat(32), mime: 'image/webp', size: FEEDBACK_LIMITS.image_bytes })]), undefined);
+  // 同一张截图交两次：Covey 会把它取两遍、落到同一个路径，在这里就拒收
+  assert.match(bad([png(), png()]), /两次/u);
+  assert.equal(bad([png(), png({ id: 'c'.repeat(32) })]), undefined);
   // 空数组等于没带截图：不要求 masked，也不往下带 files
   assert.deepEqual(F.feedbackSubmitShape({ category: 'bug', text: 'x', files: [] }, '', ''), { payload: { category: 'bug', text: 'x' } });
 });
@@ -125,4 +129,9 @@ test('feedback_submit 回执：data 里的 feedback 理成 FeedbackSubmitResult�
   assert.equal(F.feedbackSubmitResultOf({ feedback: ITEM }).feedback.id, 'F12');
   assert.equal(F.feedbackSubmitResultOf({ feedback: { id: 'bad' } }), undefined);
   assert.equal(F.feedbackSubmitResultOf(null), undefined);
+});
+
+test('发件的 op_id 只收字母、数字、下划线、冒号和连字符，最多 64 个：点、斜杠、绝对路径都挡在库外', () => {
+  for (const ok of ['3f1c2a9e-8b7d-4c6e-9f00-1234567890ab', 'op-1', 'hs:ok', 'a'.repeat(64)]) assert.ok(OP_ID_RE.test(ok), ok);
+  for (const bad of ['', '..', '../..', '/srv/state', 'a/b', 'x.y', 'a b', 'a'.repeat(65), '反馈']) assert.ok(!OP_ID_RE.test(bad), bad);
 });

@@ -1284,6 +1284,54 @@ test('数据约定 v105（history_search）：搜更早的对话取件只给理�
   assert.equal(turnsRes.outbox.some((o) => o.kind === 'history_search'), false);
 });
 
+test('数据约定 v107（feedback_submit、GET /api/feedback）：op_id 不收点和斜杠，截图库里记的要和说的一样，POST 带 wait 等到回执，我的反馈读到理好的形状', async () => {
+  const cookie = approved.session;
+  const post = (body, wait = '') => api(`/api/outbox${wait}`, { method: 'POST', cookie, body: { kind: 'feedback_submit', ...body } });
+  assert.equal((await api('/api/feedback', { cookie })).status, 200);
+  assert.equal(await (await api('/api/feedback', { cookie })).json(), null, 'Covey 没推过：null');
+  for (const opId of ['..', '../..', '/srv/state', 'a/b', 'x.y']) {
+    assert.equal((await post({ op_id: opId, payload: { category: 'bug', text: 'x' } })).status, 400, opId);
+  }
+
+  // 截图：库里记的类型、大小要和页面说的一样；同一张交两次拒收
+  const bytes = Buffer.from('\x89PNG\r\n\x1a\nfeedback-shot', 'latin1');
+  const started = await (await open('upload', { method: 'POST', key: SECOND_KEY, body: { name: '打码后.png', mime: 'image/png', size: bytes.length } })).json();
+  await open(`upload/part?id=${started.id}`, { method: 'POST', key: SECOND_KEY, body: { id: started.id, n: 0, data: bytes.toString('base64') } });
+  await open(`upload/done?id=${started.id}`, { method: 'POST', key: SECOND_KEY, body: { id: started.id } });
+  const shot = { id: started.id, name: '打码后.png', mime: 'image/png', size: bytes.length };
+  const files = (...list) => ({ category: 'ux', text: '看图', files: list, masked: true });
+  assert.equal((await post({ op_id: 'fb-mime', payload: files({ ...shot, mime: 'image/jpeg' }) })).status, 400, '说是 JPEG，库里是 PNG');
+  assert.equal((await post({ op_id: 'fb-size', payload: files({ ...shot, size: bytes.length + 1 }) })).status, 400, '大小对不上');
+  assert.equal((await post({ op_id: 'fb-dup', payload: files(shot, shot) })).status, 400, '同一张交两次');
+
+  // 带 wait：建单后原地等 Covey 的回执，回执带的这条反馈一跳拿回
+  const waiting = post({ op_id: 'fb-ok', payload: files(shot) }, '?wait=5');
+  let row;
+  for (let i = 0; i < 50 && !row; i += 1) {
+    row = (await (await open('inbox?after=0&limit=200', { key: SECOND_KEY })).json()).items.find((x) => x.op_id === 'fb-ok');
+    if (!row) await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(row, 'Covey 取得到这一单');
+  assert.deepEqual(row.payload, files(shot));
+  const item = {
+    id: 'F7', n: 7, state: 'received', state_words: '已收到', category: 'ux', category_words: '不好用', text: '看图', via: 'web',
+    topic: null, job_id: 0, images: 1, conclusion: '', links: [], handed: 'sent',
+    history: [{ state: 'received', words: '已收到', at: 1765000000, note: '' }], created_at: 1765000000, updated_at: 1765000000,
+  };
+  await open('ack', { method: 'POST', key: SECOND_KEY, body: { results: [{ seq: row.seq, op_id: 'fb-ok', state: 'done', message: '📮 已记下反馈 F7', data: { feedback: item } }] } });
+  const res = await waiting;
+  assert.equal(res.status, 201);
+  const done = await res.json();
+  assert.equal(done.state, 'done');
+  assert.equal(done.data.feedback.id, 'F7');
+
+  // 我的反馈：Covey 推 settings 条目 feedback，页面读到理好的形状
+  await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [{ type: 'settings', key: 'feedback', rev: 'f1', data: { items: [item], total: 1 } }] } });
+  const mine = await (await api('/api/feedback', { cookie })).json();
+  assert.deepEqual(mine.data.items.map((x) => [x.id, x.state, x.images]), [['F7', 'received', 1]]);
+  assert.equal(mine.data.total, 1);
+});
+
 test('网页只读分享、飞书文档导出（share_doc）与历史图片复用（reuse_images）（v71）', async () => {
   const cookie = approved.session;
   // 1. 创建网页分享：未登录被拒，登录后成功

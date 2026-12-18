@@ -13,6 +13,9 @@ import { arr, asRows, num, obj, safeJson, str } from './workbench.util';
 import { wake, waitFor } from './workbench.wake';
 
 /** 挂着等回执时多久查一次库（毫秒） */
+/** 发件的 op_id：只收字母、数字、下划线、冒号和连字符，最多 64 个（页面发的是 UUID）。不收点和斜杠：Covey 不拿它拼路径，
+ * 这里也先把 `..`、`/abs` 这类挡在库外（Covey 的 app/web/web_ops.py OP_ID 同一条规则） */
+export const OP_ID_RE = /^[A-Za-z0-9_:-]{1,64}$/u;
 export const OUTBOX_STEP_MS = 100;
 /** 只读 plugin_op 去重只看最近这么多条发件（seq 主键倒着取一小段），不扫整张表：2 秒内的发件远少于这个数 */
 export const PLUGIN_READ_DEDUPE_WINDOW = 512;
@@ -104,7 +107,7 @@ export class OutboxStore {
 
   async addOutbox(req: OutboxRequest): Promise<OutboxResponse> {
     const opId: string = str(req?.op_id);
-    if (!opId || opId.length > 64) throw new BadRequestException('op_id 不合法');
+    if (!OP_ID_RE.test(opId)) throw new BadRequestException('op_id 不合法');
     if (!isOutboxKind(str(req?.kind))) throw new BadRequestException('kind 不合法');
     const payload: Record<string, unknown> = obj(req.payload);
     const topicKey: string = str(req.topic_key);
@@ -199,8 +202,7 @@ export class OutboxStore {
     // 不处理、撤销和暂停自动推进的 answer 不带附件（Covey 也不看），不为它们查 uploads
     const answersWithFiles: boolean = req.kind === 'answer'
       && payload.aside !== true && payload.restore !== true && payload.hold_auto !== true;
-    const takesFiles: boolean = req.kind === 'say' || req.kind === 'launch' || answersWithFiles || isImMediaWrite
-      || req.kind === 'feedback_submit';
+    const takesFiles: boolean = req.kind === 'say' || req.kind === 'launch' || answersWithFiles || isImMediaWrite;
     if (takesFiles && payload.files !== undefined) {
       const files: SayFile[] = sayFiles(payload.files);
       payload.files = files;
@@ -221,15 +223,21 @@ export class OutboxStore {
         throw new BadRequestException(`战报图要是不超过 ${USAGE_REPORT_PNG_MAX_BYTES / 1024 / 1024} MB 的 PNG`);
       }
     }
-    // v107：反馈的截图只认传完、没过期的，库里记的类型是 PNG、JPEG、WebP，大小在上限内（checkOutbox 已理过 files、核过张数）
+    // v107：反馈的截图一次查库：每张都要传完、没过期，库里记的类型、大小和页面说的一样，是 PNG、JPEG、WebP，大小在上限内
+    // （checkOutbox 已理过 files、核过张数，重复的 id 已拒收）
     if (req.kind === 'feedback_submit' && Array.isArray(payload.files) && payload.files.length) {
-      const ids: string[] = (payload.files as SayFile[]).map((f: SayFile) => f.id);
-      const ups = asRows<{ mime: string; size: number | string }>(await this.db.execute(sql`select mime, size from uploads
-        where id in (${sql.join(ids.map((x: string) => sql`${x}`), sql`, `)}) and done and expires_at > now()`));
-      const fits = (up: { mime: string; size: number | string }): boolean =>
-        (FEEDBACK_LIMITS.image_mimes as readonly string[]).includes(up.mime) && Number(up.size) <= FEEDBACK_LIMITS.image_bytes;
-      if (ups.length !== new Set(ids).size || !ups.every(fits)) {
-        throw new BadRequestException(`截图要是传完的 PNG、JPEG 或 WebP，每张不超过 ${FEEDBACK_LIMITS.image_bytes / 1024 / 1024} MB`);
+      const files: SayFile[] = payload.files as SayFile[];
+      const ups = asRows<{ id: string; mime: string; size: number | string }>(await this.db.execute(sql`select id, mime, size
+        from uploads where id in (${sql.join(files.map((f: SayFile) => sql`${f.id}`), sql`, `)}) and done and expires_at > now()`));
+      const byId = new Map(ups.map((up) => [up.id, up]));
+      const fits = (f: SayFile): boolean => {
+        const up = byId.get(f.id);
+        const size: number = Number(up?.size);
+        return !!up && up.mime === f.mime && size === f.size && size > 0 && size <= FEEDBACK_LIMITS.image_bytes
+          && (FEEDBACK_LIMITS.image_mimes as readonly string[]).includes(up.mime);
+      };
+      if (!files.every(fits)) {
+        throw new BadRequestException(`截图要是传完的 PNG、JPEG 或 WebP，每张不超过 ${FEEDBACK_LIMITS.image_bytes / 1024 / 1024} MB，删掉重传`);
       }
     }
     const res = await this.db.execute(
@@ -280,7 +288,8 @@ export class OutboxStore {
   ): Promise<OutboxResponse> {
     const created: OutboxResponse = await this.addOutbox(req);
     const action: unknown = (req?.payload as Record<string, unknown> | undefined)?.action;
-    const waits: boolean = (req?.kind === 'plugin_op' && isPluginReadAction(action)) || req?.kind === 'history_search';
+    const waits: boolean = (req?.kind === 'plugin_op' && isPluginReadAction(action)) || req?.kind === 'history_search'
+      || req?.kind === 'feedback_submit';
     if (waitMs <= 0 || !waits || (created.state !== 'new' && created.state !== 'done')) {
       return created;
     }

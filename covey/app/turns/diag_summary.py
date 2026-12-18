@@ -12,7 +12,7 @@ redact) and cut short. No model is asked and no task runs.
 ``DiagSummary.copy_action`` takes the click on the Bridge (bot_only: the turn has ended, and its runner may be gone), the
 owner's only (the block names ids and errors: in a group, a member's click is refused on the card's topic with a line).
 The block is read and sent after the click is acknowledged (card_lanes.after_ack), keyed by the click (Feishu delivers it
-at least once: one message). Cards sent since 一键反馈 have 反馈这个问题 in its place (``feedback_action``, cards/recovery.py
+at least once: one message). Cards sent since 一键反馈 have 反馈问题 in its place (``feedback_action``, cards/recovery.py
 FEEDBACK_KIND): the same turn, the same owner's click, made a report (app/turns/feedback.py) whose material is this block;
 复制诊断 on a card sent before still answers as it did.
 """
@@ -220,7 +220,7 @@ class DiagSummary:
         return True
 
     def feedback_action(self, ctx, event):
-        """反馈这个问题 on the turn's card: checked as ``copy_action`` is, then a report of that turn (app/turns/feedback.py
+        """反馈问题 on the turn's card: checked as ``copy_action`` is, then a report of that turn (app/turns/feedback.py
         from_card) once the click is acknowledged."""
         found = self.clicked(ctx, event, NOT_OWNER_FEEDBACK)
         if found is None:

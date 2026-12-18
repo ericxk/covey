@@ -70,6 +70,7 @@ HELP = {
                    '"changed":"和上次比变了什么，第一次写就写“第一次”"}'),
     "feedback": ('feedback：只在排查或修一条一键反馈时写。开工 {"id":"F12"}；查出结论 {"id":"F12","state":"concluded",'
                  '"summary":"根因和修法，两三句"}；不用修 state 写 "wontfix"，summary 写原因。'
+                 "只认 id、state、summary 三个键，summary 要和 state 一起写。"
                  "写了就把本话题记成这条反馈的排查或修复话题，结论、合入和上线会自动告诉反馈人。"),
 }
 ALIASES = {"completed": "phase", "artifacts": "phase", "external_tasks": "phase", "next_step": "phase",

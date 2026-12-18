@@ -425,7 +425,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # 托管小结 (app/panels/autonomy_recap.py): one thread; it sends a card only once a stretch of 托管 in which something
             # went on by itself is over, or a topic was stopped in it.
             self.autonomy_recap = AutonomyRecap(self.runtime, self.messenger, self.voice)
-            # 一键反馈 (app/turns/feedback.py): the reports' thread, /反馈, what 反馈这个问题 on a stopped turn's card (each Harness's
+            # 一键反馈 (app/turns/feedback.py): the reports' thread, /反馈, what 反馈问题 on a stopped turn's card (each Harness's
             # diag_summary) and the web page's feedback_submit (through the butler's env) call; the page's 我的反馈 follows its records.
             self.feedback = Feedback(self.runtime, self.topics, self.messenger, self.voice, self.butler)
             for app in self.apps.values():

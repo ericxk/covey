@@ -198,6 +198,7 @@ def _target_job_id(payload) -> int | None:
     return int(text)
 PREFIX = web_sync.PREFIX  # The message id of the owner's words from the page: ``web-<op_id>``.
 TOPIC_ID = re.compile(r"[0-9a-f]{16,128}")
+OP_ID = re.compile(r"[A-Za-z0-9_:-]{1,64}")  # As the page's server takes an op id (workbench.outbox.ts OP_ID_RE): no dot, no slash.
 TOKEN = re.compile(r"[0-9A-Za-z_-]{6,128}")
 ARTIFACT_KEY = re.compile(r"[0-9a-f]{24}")  # core/checkpoint.py artifact_key.
 # ``recover``'s actions (data contract v33): core/failure.py's continue, retry, diagnose and split, and 停止自动重试.
@@ -1200,25 +1201,34 @@ class Ops:
 
     # -- steps_fetch -------------------------------------------------------------------------------------------------------
 
+    def readable_topic(self, state, chat, topic) -> None:
+        """``topic`` checked as one the read-only operations (``steps_fetch``, ``artifact_fetch``, ``feedback_submit``) may read:
+        the butler's, a project's lead or one of ``chat``'s, whatever Harness it runs on now, never a 代答 one. ValueError when
+        it is not."""
+        if not TOPIC_ID.fullmatch(topic):
+            raise ValueError("没有话题编号")
+        if is_butler_root(topic, chat):
+            return
+        if (projects.lead_record(state, topic, chat)
+                or any(str(rec.get("lead_topic_id") or "") == topic for rec in projects.records(state, chat))):
+            return
+        data = read_object(topic_file(state, topic))
+        if not data or data.get("chat_id") != chat:
+            raise ValueError("这个话题不认识，或不在你的私聊里")
+        if data.get("proxy"):
+            raise ValueError("代答的话题不在网页上")
+
     def turn_record(self, state, chat, row, payload):
-        """The job record of the turn ``payload.job_id`` of the topic ``row.topic_key`` (the butler's, a project's lead or one of
-        ``chat``'s, never a 代答 one) the read-only fetches (``steps_fetch``, ``artifact_fetch``) read; None when this machine keeps
-        none. ValueError for a topic or a job id that is not one."""
+        """The job record of the turn ``payload.job_id`` of the topic ``row.topic_key`` (``readable_topic``) the read-only
+        operations read, on whichever Harness it ran; None when this machine keeps none. ValueError for a topic or a job id
+        that is not one."""
         topic = str(row.get("topic_key") or "")
         job_id = str(payload.get("job_id") or "").strip()
         if not TOPIC_ID.fullmatch(topic):
             raise ValueError("没有话题编号")
         if not (job_id.isascii() and job_id.isdigit()):
             raise ValueError("缺少有效的任务编号")
-        if not is_butler_root(topic, chat):
-            is_lead = (bool(projects.lead_record(state, topic, chat))
-                       or any(str(rec.get("lead_topic_id") or "") == topic for rec in projects.records(state, chat)))
-            if not is_lead:
-                data = read_object(topic_file(state, topic))
-                if not data or data.get("chat_id") != chat:
-                    raise ValueError("这个话题不认识，或不在你的私聊里")
-                if data.get("proxy"):
-                    raise ValueError("代答的话题不在网页上")
+        self.readable_topic(state, chat, topic)
         record = next((each for each in topic_job_records(state, topic, chat_id=chat)
                        if str(each.get("job_id") or "") == job_id), None)
         if record is None:
@@ -1294,8 +1304,14 @@ class Ops:
 
     def feedback_submit(self, state, chat, row, payload) -> str:
         """一键反馈 from the page (app/turns/feedback.py): the payload checked (core/feedback.py request), the topic (and turn) it
-        names the owner's, the pictures taken from the page into a folder of the op's own and each checked to be the picture its
-        type says, then the report. Its row of 我的反馈 rides the ack's data; the folder is gone whether the report was taken or not."""
+        names found read-only as ``steps_fetch`` finds them (``turn_record``: a turn of a Harness the topic no longer runs on too;
+        a topic of a group the bot left or an outside 直答话题 in its own chat, core/web_sync.py LEFT_GROUP_OPS and
+        OUTSIDE_TOPIC_OPS), the pictures taken from the page into a new folder of this submission's own (core/feedback.py
+        staging: its name never the op id) and each checked to be the picture the page said, then the report. Its row of 我的反馈
+        rides the ack's data; the folder is gone whether the report was taken or not."""
+        op_id = str(row.get("op_id") or "")
+        if not OP_ID.fullmatch(op_id):
+            raise ValueError("op_id 不合法")
         if row.get("project_key"):
             raise ValueError("feedback_submit 不带 project_key")
         if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
@@ -1306,33 +1322,37 @@ class Ops:
         topic, job = str(row.get("topic_key") or ""), None
         if asked.job_id and not topic:
             raise ValueError("带了 job_id 就要带 topic_key")
-        if topic:
-            app, ctx = self.topic(state, chat, topic)
-            job = app.harness.topic_record(ctx, chat, asked.job_id) if asked.job_id else None
-            if asked.job_id and not job:
+        if asked.job_id:
+            job = self.turn_record(state, chat, row, {"job_id": asked.job_id})
+            if job is None:
                 raise ValueError(f"这个话题里没有任务 #{asked.job_id}")
-        stage = feedback.folder(state) / "incoming" / str(row.get("op_id") or "op")
+        elif topic:
+            self.readable_topic(state, chat, topic)
+        stage = feedback.staging(state, time.time(), self.runtime.log)
         try:
             images = self.feedback_images(stage, asked.files)
             record = self.env.feedback.submit(state, asked.category, asked.text, "web", chat=chat, topic_id=topic, job=job,
                                               images=images)
         finally:
-            shutil.rmtree(stage, ignore_errors=True)
-        self._set_op_data(str(row.get("op_id") or ""), {"feedback": feedback.view(record)})
+            try:
+                shutil.rmtree(stage)
+            except OSError as exc:
+                self.runtime.log(f"feedback incoming folder not removed ({type(exc).__name__})")
+        self._set_op_data(op_id, {"feedback": feedback.view(record)})
         return self.env.feedback.receipt(record)
 
     def feedback_images(self, stage, files) -> list:
         """The pictures ``files`` names taken from the page into ``stage`` (app/web/web_files.py fetch), their paths; ValueError when
-        one cannot be taken or its first bytes are not the PNG, JPEG or WebP the page said."""
+        one cannot be taken or its first bytes are not the PNG, JPEG or WebP the page said it is."""
         if not files:
             return []
         if self.fetch is None:
             raise ValueError("网页附件通道还没准备好，稍后再交")
         saved = web_files.fetch(self.fetch, stage, web_files.listed(list(files)), max_bytes=feedback.IMAGE_BYTES)
-        for each in saved:
+        for each, said in zip(saved, files):
             with open(each.path, "rb") as handle:
-                if not feedback.image_kind(handle.read(16)):
-                    raise ValueError("有一张截图不是 PNG、JPEG 或 WebP 图片")
+                if feedback.image_kind(handle.read(16)) != said["mime"]:
+                    raise ValueError("有一张截图的内容和它说的图片类型对不上（只收 PNG、JPEG、WebP）")
         return [each.path for each in saved]
 
     # -- history_search (data contract v105) -------------------------------------------------------------------------------

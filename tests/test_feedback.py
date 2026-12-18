@@ -1,9 +1,10 @@
 """一键反馈: the records and their states (core/feedback.py), the Bridge's part (app/turns/feedback.py: material, hand-on to
-the butler, follow-up, notices, /反馈, the stopped card's 反馈这个问题), the checkpoint's ``feedback`` and the web page's
+the butler, follow-up, notices, /反馈, the stopped card's 反馈问题), the checkpoint's ``feedback`` and the web page's
 ``feedback_submit`` (app/web/web_ops.py, data contract v107)."""
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import threading
 import time
@@ -14,21 +15,30 @@ from unittest import mock
 
 from support.records import write_job, write_topic
 from test_butler import CHAT as MAIN_CHAT, ButlerUnifiedCase
-from test_web_sync import CHAT as WEB_CHAT, TOPIC as WEB_TOPIC, WebCase
+from test_web_sync import BUTLER as WEB_BUTLER, CHAT as WEB_CHAT, TOPIC as WEB_TOPIC, WebCase
 
+from covey.app.butler import butler_asks
 from covey.app.turns import diag_summary, feedback as app_feedback
 from covey.app.turns.diag_summary import DiagSummary, NOT_OWNER_FEEDBACK
 from covey.app.turns.feedback import Feedback
 from covey.cards.recovery import FEEDBACK_KIND
-from covey.core import butler, checkpoint_write, feedback, turn_source, web_sync
+from covey.core import butler, channel_ids, checkpoint_write, feedback, turn_source, web_sync
 from covey.core.channels import SEND_NOT_SENT, SEND_SENT
 from covey.core.state import write_json
+from covey.feishu.transport import NOT_SENT
 
 SECRET = "password=fake-pass-do-not-log-12345"
 OWNER = "ou_owner_feedback"
 CHAT = "oc_owner_feedback"
+GROUP = "oc_owner_own_group"  # The owner's personal group.
+SHARED = "oc_shared_group"  # A group the bot is in with others.
 TOPIC = "f" * 32
 T0 = 1_765_000_000.0
+
+
+def measured(stage, **more) -> dict:
+    """A stage as core/delivery_state.py Looker measures one."""
+    return {"stage": stage, "phase": stage, "words": stage, **more}
 
 
 def draft(**fields) -> feedback.Draft:
@@ -85,6 +95,67 @@ class RecordTest(StateCase):
         self.assertTrue((feedback.files_dir(self.state, record["id"]) / "image-2.png").is_file())
         self.assertFalse(staged[0].exists())
 
+    def test_a_picture_is_named_by_its_first_bytes_never_by_the_name_it_came_with(self):
+        disguised, jpeg = self.state / "shot.html", self.state / "photo.png"
+        disguised.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 16)
+        jpeg.write_bytes(b"\xff\xd8\xff\xe0" + b"\0" * 16)
+        record = feedback.create(self.state, draft(), T0, [disguised, jpeg])
+        self.assertEqual([row["name"] for row in record["images"]], ["image-1.png", "image-2.jpg"])
+
+    def test_a_picture_that_is_none_or_comes_twice_is_refused_and_a_create_that_fails_leaves_no_folder(self):
+        svg, png = self.state / "a.svg", self.state / "b.png"
+        svg.write_bytes(b"<svg xmlns='http://www.w3.org/2000/svg'/>")
+        png.write_bytes(b"\x89PNG\r\n\x1a\n")
+        with self.assertRaisesRegex(feedback.Refused, "不是 PNG"):
+            feedback.create(self.state, draft(), T0, [svg])
+        with self.assertRaisesRegex(feedback.Refused, "两次"):
+            feedback.create(self.state, draft(), T0, [png, png])
+        other = self.state / "c.png"
+        other.write_bytes(b"\x89PNG\r\n\x1a\n")
+        moves = iter([None, OSError("disk full")])
+
+        def move(source, target):
+            failure = next(moves)
+            if failure:
+                raise failure
+            Path(source).rename(target)
+
+        with mock.patch.object(feedback.shutil, "move", side_effect=move), self.assertRaises(OSError):
+            feedback.create(self.state, draft(), T0, [png, other])
+        self.assertFalse(feedback.files_dir(self.state, "F1").exists())
+        self.assertEqual(feedback.records(self.state), [])
+        leftover = feedback.files_dir(self.state, "F1")  # As a create the Bridge stopped in would leave it.
+        leftover.mkdir(parents=True)
+        (leftover / "image-1.png").write_bytes(b"old")
+        record = feedback.create(self.state, draft(), T0)
+        self.assertEqual((record["id"], list(leftover.iterdir())), ("F1", []))
+
+    def test_a_submissions_folder_is_made_here_never_from_the_op_and_old_ones_are_swept(self):
+        logs = []
+        stale = feedback.staging(self.state, T0, logs.append)
+        old = T0 - feedback.INCOMING_STALE - 1
+        os.utime(stale, (old, old))
+        fresh = feedback.staging(self.state, time.time(), logs.append)
+        self.assertEqual(fresh.parent, feedback.folder(self.state) / feedback.INCOMING)
+        self.assertTrue(fresh.name.startswith("web-"))
+        self.assertFalse(stale.exists())
+        self.assertTrue(fresh.is_dir())
+        self.assertEqual(logs, [])
+
+    def test_bare_keys_login_headers_url_passwords_and_private_keys_never_reach_the_record(self):
+        # Built here so no file of the repo holds a key's shape (scripts/privacy_check.py).
+        secrets = ["sk-" + "ant-" + "k" * 30, "gh" + "p_" + "g" * 36, "xox" + "b-" + "1" * 12 + "-abc", "AK" + "IA" + "Q" * 16,
+                   "ey" + "J" + "h" * 12 + "." + "p" * 12 + "." + "s" * 12]
+        words = "\n".join([*(f"key {value} used" for value in secrets), "Authorization: Basic " + "dXNlcjpwYXNz",
+                           "报错 Cookie: sid=" + "c" * 20, "https://bob:" + "hunter2" + "@git.example.com/x.git",
+                           "-----BEGIN OPENSSH PRIVATE KEY-----\n" + "b" * 40 + "\n-----END OPENSSH PRIVATE KEY-----"])
+        record = feedback.create(self.state, draft(text=words, diag=words), T0)
+        saved = feedback.path(self.state, record["id"]).read_text(encoding="utf-8")
+        for value in (*secrets, "dXNlcjpwYXNz", "c" * 20, "hunter2", "b" * 40):
+            self.assertNotIn(value, saved)
+        self.assertIn("Authorization: [已隐藏]", record["text"])
+        self.assertIn("https://[已隐藏]@git.example.com", record["text"])
+
 
 class StateMoveTest(StateCase):
     def setUp(self):
@@ -115,6 +186,17 @@ class StateMoveTest(StateCase):
         self.assertEqual(feedback.advance(self.state, other, feedback.CONCLUDED, T0 + 3, conclusion="别的")[0]["conclusion"],
                          "根因是锁")
 
+    def test_an_ended_report_takes_no_late_conclusion(self):
+        ended, _ = feedback.advance(self.state, self.fid, feedback.RELEASED, T0 + 1)
+        record, moved = feedback.advance(self.state, self.fid, feedback.CONCLUDED, T0 + 2, conclusion="晚到的结论")
+        self.assertFalse(moved)
+        self.assertEqual((record["conclusion"], record["updated_at"]), ("", ended["updated_at"]))
+
+    def test_telling_wontfix_never_marks_merged_or_released_told(self):
+        feedback.advance(self.state, self.fid, feedback.WONTFIX, T0 + 1, conclusion="设计如此")
+        self.assertTrue(feedback.claim_notice(self.state, self.fid, feedback.WONTFIX))
+        self.assertEqual(feedback.read(self.state, self.fid)["notified"], ["received", "investigating", "concluded", "wontfix"])
+
     def test_a_topic_is_linked_once(self):
         self.assertTrue(feedback.link(self.state, self.fid, TOPIC, "T7", "opened", T0)[1])
         self.assertFalse(feedback.link(self.state, self.fid, TOPIC, "T7", "checkpoint", T0)[1])
@@ -144,6 +226,7 @@ class WordsTest(unittest.TestCase):
                              "masked": True}, "MB"),
                            ({"category": "ux", "text": "x", "who": 1}, "who"),
                            ({"category": "ux", "text": "x", "job_id": "3"}, "job_id"),
+                           ({"category": "ux", "text": "x", "files": files * 2, "masked": True}, "两次"),
                            ({"category": "nope", "text": "x"}, "分类")):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, words):
                 feedback.request(bad)
@@ -167,6 +250,10 @@ class WordsTest(unittest.TestCase):
         self.assertTrue(any("反馈编号" in line for line in errors({"id": "3"})))
         self.assertTrue(any("summary" in line for line in errors({"id": "F3", "state": "concluded"})))
         self.assertTrue(any("state 只能是" in line for line in errors({"id": "F3", "state": "merged", "summary": "x"})))
+        # A misspelt key, or a summary without its state, would be dropped by ``wanted`` without a word: refused here.
+        self.assertTrue(any("不认 status" in line for line in errors({"id": "F3", "status": "concluded", "summary": "x"})))
+        self.assertTrue(any("写了 summary 就要写 state" in line for line in errors({"id": "F3", "summary": "根因是锁"})))
+        self.assertTrue(any("summary 要是文字" in line for line in errors({"id": "F3", "state": "wontfix", "summary": 3})))
 
     def test_the_page_sees_no_chat_no_open_id_no_diagnosis_and_no_path(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -182,6 +269,22 @@ class WordsTest(unittest.TestCase):
         self.assertNotIn(CHAT, json.dumps(listing))
         self.assertNotIn(tmp, json.dumps(listing))
         self.assertEqual(listing["limits"]["image_mimes"], list(feedback.IMAGE_MIMES))
+
+    def test_the_page_sees_no_local_path_and_no_feishu_id_in_any_words(self):
+        someone = "ou_" + "0123456789abcdef"  # Built here: no file of the repo holds an open_id's shape.
+        group = "oc_" + "fedcba9876543210"
+        where = "/srv/covey/releases/abc/covey/app/turns/worker.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            record = feedback.create(state, draft(text=f"{where} 报错，{someone} 在 {group} 里说的", topic_id=TOPIC,
+                                                  topic_label=f"T7 {someone}"), T0)
+            feedback.link(state, record["id"], "e" * 32, f"T8 {where}", "opened", T0)
+            feedback.advance(state, record["id"], feedback.CONCLUDED, T0 + 1, note=f"{where} {someone}",
+                             conclusion=f"根因在 {where}，{someone} 确认过")
+            shown = json.dumps(feedback.view(feedback.read(state, record["id"])), ensure_ascii=False)
+        for value in (someone, group, "/srv/covey"):
+            self.assertNotIn(value, shown)
+        self.assertIn("worker.py 报错，[飞书 ID] 在 [飞书 ID] 里说的", shown)
 
 
 class Voice:
@@ -224,7 +327,9 @@ class FeatureCase(StateCase):
         self.runtime = SimpleNamespace(
             log=self.logs.append, shutdown=threading.Event(), owner_open_id=OWNER, in_runner=False,
             script_path=str(Path(__file__).resolve().parents[1] / "bin" / "covey_bridge.py"),
-            access=SimpleNamespace(owner_id=lambda: OWNER, owner_space=lambda: CHAT, notify_chat=lambda: CHAT))
+            access=SimpleNamespace(owner_id=lambda: OWNER, owner_space=lambda: CHAT, notify_chat=lambda: CHAT,
+                                   agent_chat=lambda chat, group=None: chat in (CHAT, GROUP),
+                                   feishu_deliverable=lambda chat="": True))
         topics = SimpleNamespace(apps={"claude": self.butler_app}, default="claude")
         self.butler = SimpleNamespace(app_for=mock.Mock(return_value=self.butler_app))
         self.feature = Feedback(self.runtime, topics, self.messenger, Voice(), self.butler)
@@ -236,7 +341,7 @@ class FeatureCase(StateCase):
         self.ctx = SimpleNamespace(state_dir=self.state, topic_id=TOPIC, profile="profile")
         write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="codex", topic_number=7)
         self.job = write_job(self.state, "om_task", topic_id=TOPIC, chat_id=CHAT, job_id=4, status="interrupted",
-                             harness_id="codex", model="gpt-5", effort="high", message_id="om_task",
+                             backend="codex", harness_id="codex", model="gpt-5", effort="high", message_id="om_task",
                              status_message=f"连接断了 {SECRET}")
 
 
@@ -267,11 +372,10 @@ class SubmitTest(FeatureCase):
         self.butler.app_for.return_value = None
         self.assertEqual(self.feature.submit(self.state, "bug", "a", "slash", chat=CHAT)["handoff"]["state"], "no_butler")
         self.butler.app_for.return_value = self.butler_app
-        self.messenger.answer = ""
-        with mock.patch("covey.feishu.transport.last_failure", return_value=SimpleNamespace(ambiguous=False)):
-            self.assertEqual(self.feature.submit(self.state, "bug", "b", "slash", chat=CHAT)["handoff"]["state"], "failed")
-        with mock.patch("covey.feishu.transport.last_failure", return_value=SimpleNamespace(ambiguous=True)):
-            self.assertEqual(self.feature.submit(self.state, "bug", "c", "slash", chat=CHAT)["handoff"]["state"], "uncertain")
+        self.messenger.answer, self.messenger.outcome = "", NOT_SENT  # The messenger's own word that it surely did not go.
+        self.assertEqual(self.feature.submit(self.state, "bug", "b", "slash", chat=CHAT)["handoff"]["state"], "failed")
+        self.messenger.outcome = "reconciliation_required"  # Anything else may have gone (app/channels/plain_presenter.py).
+        self.assertEqual(self.feature.submit(self.state, "bug", "c", "slash", chat=CHAT)["handoff"]["state"], "uncertain")
         self.messenger.answer = "om_line"
         self.queue.return_value = ""
         record = self.feature.submit(self.state, "bug", "d", "slash", chat=CHAT)
@@ -282,6 +386,33 @@ class SubmitTest(FeatureCase):
         self.assertEqual(len(self.messenger.texts), 4)  # Sent once each where it was tried; the tick sends none again.
         self.feature.tick(self.ctx, now=time.time())
         self.assertEqual(len(self.messenger.texts), 4)
+
+    def test_without_feishu_the_butlers_turn_runs_on_a_message_id_of_the_pages_shape(self):
+        self.runtime.access.owner_space = lambda: "ch_web_owner"
+        self.runtime.access.feishu_deliverable = lambda chat="": False
+        record = self.feature.submit(self.state, "bug", "网页上点了没反应", "web", chat="ch_web_owner")
+        self.assertEqual(self.messenger.texts, [])  # No Feishu: no line sent anywhere.
+        message, chat, owner = self.queue.call_args.args[4], self.queue.call_args.args[3], self.queue.call_args.args[7]
+        self.assertEqual((message, chat, owner), ("web-feedback-F1", "ch_web_owner", OWNER))
+        self.assertTrue(channel_ids.WEB_MESSAGE_ID.fullmatch(message))
+        self.assertEqual((record["handoff"]["state"], record["handoff"]["message_id"]), ("sent", "web-feedback-F1"))
+
+    def test_with_feishu_but_no_private_chat_known_yet_the_owner_is_told_what_to_do(self):
+        self.runtime.access.owner_space = lambda: ""
+        record = self.feature.submit(self.state, "bug", "a", "web", chat="")
+        self.assertEqual((record["handoff"]["state"], record["handoff"]["why"]), ("failed", app_feedback.NO_CHAT))
+        self.assertIn("先在飞书里给机器人发一句话", self.feature.receipt(record))
+        self.butler.app_for.assert_not_called()
+        self.assertEqual(self.messenger.texts, [])
+
+    def test_a_report_whose_hand_on_never_began_is_taken_as_failed_after_a_while(self):
+        feedback.create(self.state, draft(), T0)  # The Bridge stopped right after the record was written.
+        self.feature.tick(self.ctx, now=T0 + 60)
+        self.assertEqual(feedback.read(self.state, "F1")["handoff"], {})
+        self.feature.tick(self.ctx, now=T0 + app_feedback.STALE_SENDING + 1)
+        handoff = feedback.read(self.state, "F1")["handoff"]
+        self.assertEqual((handoff["state"], handoff["why"]), ("failed", app_feedback.HANDED_WORDS["failed"]))
+        self.queue.assert_not_called()
 
     def test_a_handoff_left_sending_by_a_bridge_that_stopped_is_never_sent_again(self):
         record = feedback.create(self.state, draft(), T0)
@@ -307,7 +438,7 @@ class FollowTest(FeatureCase):
         checkpoint = self.state / "cp.json"
         write_json(checkpoint, {"feedback": {"id": self.fid, "state": "concluded", "summary": "根因是锁内发请求"}})
         write_job(self.state, "om_look", topic_id=self.other, chat_id=CHAT, job_id=1, status="done",
-                        message_id="om_look", checkpoint_path=str(checkpoint))
+                  message_id="om_look", checkpoint_path=str(checkpoint), verified_reply_authorized=True)
         self.feature.collect(SimpleNamespace(message_id="om_look", job_id=1), self.ctx)
         record = feedback.read(self.state, self.fid)
         self.assertEqual((record["state"], record["conclusion"]), (feedback.CONCLUDED, "根因是锁内发请求"))
@@ -318,6 +449,66 @@ class FollowTest(FeatureCase):
         self.assertEqual(text, f"📮 反馈 {self.fid}「网页上问题卡点了提交没反应」有结论：根因是锁内发请求")
         self.feature.collect(SimpleNamespace(message_id="om_look", job_id=1), self.ctx)
         self.assertEqual(len(self.messenger.messages), 1)
+
+    def test_only_the_owners_own_topics_with_a_checked_reply_move_a_report(self):
+        checkpoint = self.state / "cp.json"
+        write_json(checkpoint, {"feedback": {"id": self.fid, "state": "wontfix", "summary": "恶意关闭"}})
+        proxied, shared = "d" * 32, "c" * 32
+        write_topic(self.state, topic_id=proxied, chat_id=CHAT, harness_id="claude", topic_number=9, proxy={"contact": "x"})
+        write_topic(self.state, topic_id=shared, chat_id=SHARED, harness_id="claude", topic_number=10)
+        cases = (("om_unchecked", self.other, CHAT, False, "not-authorized"),  # Its reply not one the Bridge let go.
+                 ("om_shared", shared, SHARED, True, "not-the-owners"),  # A group the bot shares with others.
+                 ("om_outside", self.other, "ch_plugin_peer", True, "not-the-owners"),  # An outside 直答话题's chat.
+                 ("om_proxy", proxied, CHAT, True, "topic"),  # A 代答 topic.
+                 ("om_butler", butler.butler_topic_id(CHAT), CHAT, True, "topic"))  # The butler's own.
+        for index, (key, topic, chat, checked, reason) in enumerate(cases, 1):
+            with self.subTest(reason=reason, key=key):
+                write_job(self.state, key, topic_id=topic, chat_id=chat, job_id=10 + index, status="done", message_id=key,
+                          checkpoint_path=str(checkpoint), verified_reply_authorized=checked)
+                self.feature.collect(SimpleNamespace(message_id=key, job_id=10 + index), self.ctx)
+                self.assertIn(f"ignored reason={reason}", self.logs[-1])
+        record = feedback.read(self.state, self.fid)
+        self.assertEqual((record["state"], record["conclusion"], record["links"]), (feedback.RECEIVED, "", []))
+        self.assertEqual(self.messenger.messages, [])
+        write_job(self.state, "om_group", topic_id=self.other, chat_id=GROUP, job_id=30, status="done", message_id="om_group",
+                  checkpoint_path=str(checkpoint), verified_reply_authorized=True)  # The owner's personal group: theirs.
+        self.feature.collect(SimpleNamespace(message_id="om_group", job_id=30), self.ctx)
+        self.assertEqual(feedback.read(self.state, self.fid)["state"], feedback.WONTFIX)
+
+    def test_the_butlers_retries_and_a_project_it_handed_the_report_to_are_followed(self):
+        root, lead = butler.butler_topic_id(CHAT), "a" * 32
+        write_job(self.state, "om_b", topic_id=root, chat_id=CHAT, job_id=20, status="failed", message_id="om_b",
+                  retried_by="om_b2")
+        write_job(self.state, "om_b2", topic_id=root, chat_id=CHAT, job_id=21, status="continued", message_id="om_b2",
+                  resumed_by="om_b3")
+        write_job(self.state, "om_b3", topic_id=root, chat_id=CHAT, job_id=22, status="done", message_id="om_b3")
+        feedback.handed(self.state, self.fid, T0, state="sent", butler_job="om_b")
+        opened = mock.Mock(return_value=[{"topic_id": self.other, "label": "T8", "title": "", "kind": "opened"}])
+        forwarded = mock.Mock(return_value=[{"project_id": "p1", "project_name": "Covey 体验", "lead_topic_id": lead}])
+        write_job(self.state, "om_lead", topic_id=lead, chat_id=CHAT, job_id=23, status="done", created_at=T0 + 5,
+                  final_text="已收到，我派 T8 去查")  # A lead's turn hands work on: never the conclusion.
+        with mock.patch.object(butler_asks, "opened_topics_for_chain", opened), \
+                mock.patch.object(butler_asks, "forwarded_projects_for_chain", forwarded):
+            self.feature.tick(self.ctx, now=T0 + 10)
+        keys = ["om_b3", "om_b2", "om_b"]  # The whole chain, newest first, as the chains' readers take it.
+        self.assertEqual((opened.call_args.args[1], forwarded.call_args.args[1]), (keys, keys))
+        record = feedback.read(self.state, self.fid)
+        self.assertEqual([(row["topic_id"], row["label"]) for row in record["links"]],
+                         [(self.other, "T8"), (lead, "专项「Covey 体验」负责人")])
+        self.assertEqual((record["state"], record["conclusion"]), (feedback.INVESTIGATING, ""))
+
+    def test_a_report_from_a_group_never_takes_a_leads_answer_as_its_conclusion(self):
+        lead = "a" * 32
+        feedback.change(self.state, self.fid, lambda record: {**record, "chat_id": GROUP, "state": feedback.INVESTIGATING})
+        write_job(self.state, "om_lead", topic_id=lead, chat_id=CHAT, job_id=23, status="done", created_at=T0 + 5,
+                  final_text="已收到，我派 T9 去查")
+        # A lead topic sits in the owner's primary space: asked with the report's group, it would not be known as one.
+        is_lead = mock.Mock(side_effect=lambda state, topic, chat="": topic == lead and chat in ("", CHAT))
+        with mock.patch.object(butler_asks, "is_lead_topic", is_lead):
+            found = Feedback.answered(self.state, feedback.read(self.state, self.fid),
+                                      [{"topic_id": lead, "label": "负责人", "kind": "opened"}])
+        self.assertIsNone(found)
+        self.assertNotIn(GROUP, [call.args[2] for call in is_lead.call_args_list])
 
     def test_an_opened_topic_moves_it_to_investigating_and_its_done_answer_is_the_conclusion(self):
         with mock.patch.object(Feedback, "opened", return_value=[{"topic_id": self.other, "label": "T8"}]):
@@ -337,7 +528,7 @@ class FollowTest(FeatureCase):
     def test_a_linked_topics_delivery_moves_it_to_merged_then_released(self):
         feedback.link(self.state, self.fid, self.other, "T8", "checkpoint", T0)
         stages = iter(["landed", "live"])
-        looker = SimpleNamespace(stage=lambda key: {"stage": next(stages)}, look=mock.Mock())
+        looker = SimpleNamespace(stage=lambda key: measured(next(stages)), look=mock.Mock())
         write_job(self.state, "om_fix", topic_id=self.other, chat_id=CHAT, job_id=2, status="done",
                   delivery={"commit": "abc1234", "deployed": ""})
         with mock.patch.object(app_feedback.delivery_state, "looker", return_value=looker), \
@@ -348,7 +539,63 @@ class FollowTest(FeatureCase):
         record = feedback.read(self.state, self.fid)
         self.assertEqual(record["state"], feedback.RELEASED)
         self.assertEqual([row["state"] for row in record["history"]], ["received", "investigating", "merged", "released"])
-        self.assertEqual([text.split("」")[1] for _, text, _ in self.messenger.messages][-1], "的修复已上线（T8），可以再试试。")
+        told = [text.split("」")[1] for _, text, _ in self.messenger.messages]
+        self.assertEqual(told[-2:], ["的修复已合入（T8），上线后会再告诉你。", "的修复已上线（T8），可以再试试。"])
+
+    def deliver(self, stage, *, created_at, delivery, key="k"):
+        """One tick with the linked topic's turn (made at ``created_at``) writing ``delivery``, its commits at ``stage``
+        (``measured``, or None: not measured yet) and ``key`` its Looker key (None: not followed)."""
+        feedback.link(self.state, self.fid, self.other, "T8", "checkpoint", T0)
+        write_job(self.state, "om_fix", topic_id=self.other, chat_id=CHAT, job_id=2, status="done", created_at=created_at,
+                  delivery=delivery)
+        looker = SimpleNamespace(stage=lambda key: stage, look=mock.Mock())
+        with mock.patch.object(app_feedback.delivery_state, "looker", return_value=looker), \
+                mock.patch.object(app_feedback.delivery_state, "topic_key", return_value=key):
+            self.feature.tick(self.ctx, now=T0 + 10)
+        return feedback.read(self.state, self.fid)
+
+    def test_a_delivery_written_before_the_report_came_in_moves_nothing(self):
+        record = self.deliver(measured("live"), created_at=T0 - 100, delivery={"commit": "abc1234", "deployed": "本机"})
+        self.assertEqual(record["state"], feedback.INVESTIGATING)
+
+    def test_commits_no_longer_followed_are_not_taken_as_live_whatever_deployed_says(self):
+        record = self.deliver(None, created_at=T0 + 5, delivery={"commit": "abc1234", "deployed": "测试环境"}, key=None)
+        self.assertEqual(record["state"], feedback.INVESTIGATING)
+
+    def test_a_delivery_nothing_here_can_follow_counts_by_what_deployed_says(self):
+        record = self.deliver({"stage": "unknown"}, created_at=T0 + 5, delivery={"commit": "abc1234", "deployed": ""})
+        self.assertEqual(record["state"], feedback.INVESTIGATING)  # Only committed: not landed as far as anyone here knows.
+        record = self.deliver({"stage": "unknown"}, created_at=T0 + 6,
+                              delivery={"commit": "abc1234", "deployed": "已部署到测试环境"})
+        self.assertEqual(record["state"], feedback.RELEASED)
+
+    def test_a_fix_whose_release_stopped_says_so(self):
+        record = self.deliver(measured("held", words="已合入，自动上线已暂停", held=True), created_at=T0 + 5,
+                              delivery={"commit": "abc1234", "deployed": ""})
+        self.assertEqual((record["state"], record["history"][-1]["note"]), (feedback.MERGED, "T8" + app_feedback.HELD_NOTE))
+        self.assertEqual(self.messenger.messages[-1][1],
+                         f"📮 反馈 {self.fid}「网页上问题卡点了提交没反应」的修复已合入（T8），但自动上线停住了，上线后会再告诉你。")
+
+    def test_every_report_with_a_notice_due_is_told_however_many_there_are(self):
+        for _ in range(feedback.LIST_MAX + 1):
+            feedback.create(self.state, draft(), T0)
+        feedback.advance(self.state, self.fid, feedback.INVESTIGATING, T0)  # F1: past the page's newest LIST_MAX.
+        self.feature.tick(self.ctx, now=T0 + 10)
+        self.assertEqual([key for _, _, key in self.messenger.messages], [f"feedback-{self.fid}-investigating"])
+
+    def test_with_no_channel_a_notice_is_left_untold_and_tried_again_once_its_key_is_free(self):
+        feedback.advance(self.state, self.fid, feedback.INVESTIGATING, T0)
+        self.runtime.access.notify_chat = lambda: ""
+        self.feature.tick(self.ctx, now=T0 + 10)
+        self.assertEqual(feedback.due_notice(feedback.read(self.state, self.fid)), feedback.INVESTIGATING)
+        self.runtime.access.notify_chat = lambda: CHAT
+        with mock.patch.object(feedback, "claim_notice", wraps=feedback.claim_notice) as claim:
+            self.feature.tick(self.ctx, now=T0 + 70)  # Within NO_CHANNEL_WAIT: not even claimed.
+            claim.assert_not_called()
+        self.assertEqual(self.messenger.messages, [])
+        self.feature.tick(self.ctx, now=T0 + 10 + app_feedback.NO_CHANNEL_WAIT)
+        self.assertEqual(len(self.messenger.messages), 1)
+        self.assertEqual(feedback.due_notice(feedback.read(self.state, self.fid)), "")
 
     def test_notices_wait_out_the_quiet_hours_and_one_surely_not_sent_goes_at_a_later_look(self):
         feedback.advance(self.state, self.fid, feedback.INVESTIGATING, T0)
@@ -382,23 +629,41 @@ class EntryTest(FeatureCase):
         group = SimpleNamespace(owner=True, group=True)
         with mock.patch.object(app_feedback.threading, "Thread") as thread:
             self.assertTrue(self.feature.handle_event(self.ctx, self.event("/反馈 网页卡住了"), owner))
-            self.assertEqual(thread.call_args.kwargs["args"][2], "网页卡住了")
+            # The record is written before the event is let go (a stop after cannot lose it); the thread only hands it on.
+            [record] = feedback.records(self.state)
+            self.assertEqual((record["text"], record["via"], record["handoff"]), ("网页卡住了", "slash", {}))
+            self.assertEqual(thread.call_args.kwargs["args"][2]["id"], record["id"])
             self.assertTrue(self.feature.handle_event(self.ctx, self.event("/feedback"), owner))
+            self.assertEqual(thread.call_args.kwargs["args"][2:4], (None, app_feedback.HELP))
             self.assertTrue(self.feature.handle_event(self.ctx, self.event("/反馈 x"), group, personal_group=True))
             self.assertFalse(self.feature.handle_event(self.ctx, self.event("/反馈 x"), member))
             self.assertFalse(self.feature.handle_event(self.ctx, self.event("/反馈 x"), group))
             self.assertFalse(self.feature.handle_event(self.ctx, self.event("/反馈员 x"), owner))
             self.assertFalse(self.feature.handle_event(self.ctx, self.event("反馈 x"), owner))
 
+    def slash(self, text, source, chat=CHAT, personal_group=False):
+        """``text`` sent at the top of ``chat`` by the owner, its thread run at once."""
+        event = {**self.event(text, "group" if chat != CHAT else "p2p"), "chat_id": chat, "message_id": source}
+        admitted = SimpleNamespace(owner=True, group=chat != CHAT)
+        run = lambda target, args, **_: SimpleNamespace(start=lambda: target(*args))  # noqa: E731
+        with mock.patch.object(app_feedback.threading, "Thread", side_effect=run):
+            return self.feature.handle_event(self.ctx, event, admitted, personal_group=personal_group)
+
     def test_the_slash_command_without_words_says_how_and_a_report_that_went_on_says_nothing_more(self):
-        self.feature.from_slash(self.ctx, CHAT, "", "om_slash")
+        self.slash("/反馈", "om_slash")
         self.assertEqual(self.messenger.texts, [(CHAT, app_feedback.HELP, "feedback-slash-om_slash")])
-        self.feature.from_slash(self.ctx, CHAT, "网页卡住了", "om_slash2")
+        self.slash("/反馈 网页卡住了", "om_slash2")
         self.assertEqual(len(self.messenger.texts), 2)  # The bot's line at the top: the hand-on's own.
         self.assertEqual(self.queue.call_args.args[8]["origin"]["message_id"], "om_slash2")
         self.butler.app_for.return_value = None
-        self.feature.from_slash(self.ctx, CHAT, "又卡住了", "om_slash3")
+        self.slash("/反馈 又卡住了", "om_slash3")
         self.assertIn("管家没开", self.messenger.texts[-1][1])
+
+    def test_the_slash_command_in_the_owners_own_group_answers_there_even_when_it_went_on(self):
+        self.assertTrue(self.slash("/反馈 群里卡住了", "om_group", chat=GROUP, personal_group=True))
+        [(line_chat, _, _), (chat, said, key)] = self.messenger.texts
+        self.assertEqual((line_chat, chat, key), (CHAT, GROUP, "feedback-slash-om_group"))  # The line in the private chat.
+        self.assertEqual(said, "📮 已记下反馈 F1，转给管家安排只读排查；有进展会私聊告诉你。")
 
     def test_the_stopped_cards_button_reports_that_turn_once(self):
         component = DiagSummary(SimpleNamespace(voice=Voice(), topic_record=lambda ctx, chat, job: self.job if job == 4 else None),
@@ -421,6 +686,23 @@ class EntryTest(FeatureCase):
         self.assertEqual([key for _, _, key in self.messenger.replies], ["feedback-card:ev_ou_owner_feedback",
                                                                            "feedback-card:ev_again"])
         self.assertIn("这一轮已经反馈过了：反馈 F1", self.messenger.replies[1][1])
+
+
+class CardRaceTest(FeatureCase):
+    def test_two_clicks_at_once_on_a_card_without_a_key_make_one_report(self):
+        job = {key: value for key, value in self.job.items() if key != "key"}
+        slow = lambda *args, **kwargs: time.sleep(0.2) or {"topic_id": TOPIC, "job_id": 4}  # noqa: E731
+        with mock.patch.object(Feedback, "material", side_effect=slow):
+            clicks = [threading.Thread(target=self.feature.from_card, args=(self.ctx, CHAT, job, f"ev{index}"))
+                      for index in range(2)]
+            for click in clicks:
+                click.start()
+            for click in clicks:
+                click.join(5)
+        self.assertEqual(len(feedback.records(self.state)), 1)
+        said = sorted(text for _, text, _ in self.messenger.replies)
+        self.assertEqual(len(said), 2)
+        self.assertIn("这一轮已经反馈过了：反馈 F1", said[1])
 
 
 class BridgeTest(ButlerUnifiedCase):
@@ -480,7 +762,7 @@ class WebSubmitTest(WebCase):
         fake = self.upload("b" * 32, b"<svg xmlns='http://www.w3.org/2000/svg'/>")
         ack = self.send(category="ux", text="x", files=[fake], masked=True)
         self.assertEqual(ack["state"], "failed")
-        self.assertIn("不是 PNG", ack["message"])
+        self.assertIn("对不上", ack["message"])
         ack = self.send(category="ux", text="x", files=[self.upload("c" * 32, b"\x89PNG\r\n\x1a\n")])
         self.assertEqual(ack["state"], "failed")
         self.assertIn("打过码", ack["message"])
@@ -497,6 +779,43 @@ class WebSubmitTest(WebCase):
         ack = self.send(WEB_TOPIC, category="stuck", text="", job_id=99)
         self.assertEqual(ack["state"], "failed")
         self.assertIn("没有任务 #99", ack["message"])
+
+    def test_an_op_id_that_could_name_a_path_is_refused_and_nothing_is_removed(self):
+        kept = feedback.create(self.state, draft(chat_id=WEB_CHAT), T0)
+        (feedback.folder(self.state) / feedback.INCOMING).mkdir(parents=True, exist_ok=True)  # As an earlier submission left it.
+        victim = self.state / "victim"
+        victim.mkdir()
+        for op_id in ("..", "../..", str(victim), "a/b", "x.y"):
+            with self.subTest(op_id=op_id):
+                self.seq += 1
+                self.web.op("feedback_submit", self.seq, op_id, "", category="bug", text="x")
+                self.sync.inbox_once()
+                ack = self.web.acks[-1]
+                self.assertEqual((ack["state"], ack["message"]), ("failed", "op_id 不合法"))
+        self.assertTrue(victim.is_dir())
+        self.assertEqual([row["id"] for row in feedback.records(self.state)], [kept["id"]])
+
+    def test_a_picture_whose_bytes_are_not_the_type_the_page_said_is_refused(self):
+        said_jpeg = self.upload("d" * 32, b"\x89PNG\r\n\x1a\n" + b"\0" * 8, mime="image/jpeg")
+        ack = self.send(category="ux", text="x", files=[said_jpeg], masked=True)
+        self.assertEqual(ack["state"], "failed")
+        self.assertIn("对不上", ack["message"])
+        self.assertEqual(feedback.records(self.state), [])
+
+    def test_a_turn_is_found_read_only_on_whichever_harness_it_ran_and_the_butlers_topic_is_one(self):
+        self.topic()
+        write_job(self.state, "k-old", topic_id=WEB_TOPIC, chat_id=WEB_CHAT, job_id=9, status="failed", backend="codex",
+                  harness_id="codex", message_id="om_old")  # Before the topic switched to claude.
+        self.app.harness.topic_record = mock.Mock(return_value=None)  # The current Harness's view: not asked.
+        ack = self.send(WEB_TOPIC, category="stuck", text="", job_id=9)
+        self.assertEqual(ack["state"], "done", ack)
+        self.assertEqual(feedback.records(self.state)[0]["job_id"], 9)
+        self.app.harness.topic_record.assert_not_called()
+        self.butler_topic()
+        ack = self.send(WEB_BUTLER, category="bug", text="管家这轮卡住了")
+        self.assertEqual(ack["state"], "done", ack)
+        for ops in (web_sync.LEFT_GROUP_OPS, web_sync.OUTSIDE_TOPIC_OPS):  # A left group's topic, an outside 直答话题.
+            self.assertIn("feedback_submit", ops)
 
     def test_a_report_left_sending_shows_on_the_page_as_maybe_sent_after_a_restart(self):
         record = feedback.create(self.state, draft(chat_id=WEB_CHAT), T0)
