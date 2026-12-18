@@ -21,7 +21,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
@@ -6317,6 +6317,7 @@ class WebPlugins:
                 raise ValueError(f"插件 {pid} 当前已停用，请先启用")
             mgr.supervisor.reset_circuit(pid)
             mgr.supervisor.stop_plugin(pid)
+            self.close_panel_mcp(pid)
             if record.get("runtime_kind") != "declarative":
                 try:
                     snap = mgr.supervisor.start_plugin(pid)
@@ -6748,20 +6749,20 @@ class WebPlugins:
         if_none_match: str = "",
     ) -> dict[str, Any]:
         """Assemble and return a validated <= 512 KiB sandbox panel bundle ``{sha256, html}`` for web host consumption."""
-        _mgr, record, version_dir, manifest, _panel = self._resolve_enabled_panel(plugin_id, panel_id)
+        _mgr, record, version_dir, manifest, panel = self._resolve_enabled_panel(plugin_id, panel_id)
         version = str(record.get("current_version") or "")
-        bundle = plugin_panel.assemble_plugin_panel(version_dir, manifest, panel_id)
+        bundle = plugin_panel.assemble_plugin_panel(version_dir, manifest, panel.id)
         sha = str(bundle["sha256"])
         html = str(bundle["html"])
         html_bytes = len(html.encode("utf-8"))
         if html_bytes > plugin_manifest.PANEL_MAX_TOTAL_BYTES:
             raise ValueError(
-                f"面板 {plugin_id}:{panel_id} 装配后体积 {html_bytes} B 超过上限 {plugin_manifest.PANEL_MAX_TOTAL_BYTES} B"
+                f"面板 {manifest.id}:{panel.id} 装配后体积 {html_bytes} B 超过上限 {plugin_manifest.PANEL_MAX_TOTAL_BYTES} B"
             )
         if if_none_match and _etag_matches(if_none_match, sha):
             return {
                 "plugin_id": manifest.id,
-                "panel_id": panel_id,
+                "panel_id": panel.id,
                 "version": version,
                 "sha256": sha,
                 "not_modified": True,
@@ -6769,7 +6770,7 @@ class WebPlugins:
             }
         return {
             "plugin_id": manifest.id,
-            "panel_id": panel_id,
+            "panel_id": panel.id,
             "version": version,
             "sha256": sha,
             "html": html,
@@ -6793,7 +6794,7 @@ class WebPlugins:
         if not isinstance(binding, dict):
             raise PermissionError(f"插件 {manifest.id} 未绑定到目标话题 {tid}，禁止面板直调")
         bound_panels = [str(pid).strip() for pid in (binding.get("panel_ids") or ()) if str(pid).strip()]
-        if bound_panels and panel.id not in bound_panels:
+        if not bound_panels or panel.id not in bound_panels:
             raise PermissionError(f"面板 {manifest.id}:{panel.id} 未绑定到目标话题 {tid}，禁止面板直调")
         meta: dict[str, Any] = {
             "caller": "panel",
@@ -6805,21 +6806,27 @@ class WebPlugins:
             return meta
         repos_list = topic_repos.of_topic(topic)
         active_repos = [r for r in repos_list if topic_repos.works_with(r)] or repos_list
+        topic_device = str(topic.get("device") or "").strip()
         workdir_str = ""
+        workdir_remote = bool(topic_device)
         for repo in active_repos:
             candidate = topic_repos.where(repo)
             if candidate:
                 workdir_str = candidate
+                if getattr(repo, "device", "") or (":" in candidate and not candidate.startswith("/")):
+                    workdir_remote = True
                 break
         if not workdir_str:
             workdir_str = str(topic.get("workdir") or getattr(self.env, "default_workdir", "") or "").strip()
+            if ":" in workdir_str and not workdir_str.startswith("/"):
+                workdir_remote = True
         if workdir_str:
-            meta["workdir"] = str(Path(workdir_str).resolve())
+            meta["workdir"] = workdir_str if workdir_remote else str(Path(workdir_str).expanduser().resolve())
         meta["repos"] = [
             {
                 "name": r.name,
                 "branch": r.branch,
-                "worktree_rel": Path(r.worktree).name if r.worktree else "",
+                "worktree_rel": PurePosixPath(r.worktree.split(":", 1)[-1]).name if r.worktree else "",
                 "mode": r.mode,
             }
             for r in active_repos
@@ -6864,7 +6871,17 @@ class WebPlugins:
         host_meta = self._resolve_panel_topic_context(mgr, manifest, panel, topic_key)
         real_topic_key = str(host_meta["topic_key"])
         ring = mgr.supervisor.log_ring(manifest.id)
-        call_timeout = float(timeout) if timeout is not None else PANEL_CALL_DEFAULT_TIMEOUT
+        if timeout is None:
+            call_timeout = PANEL_CALL_DEFAULT_TIMEOUT
+        else:
+            if isinstance(timeout, bool):
+                raise ValueError("timeout 必须是有限数字")
+            try:
+                call_timeout = float(timeout)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"非法 timeout：{timeout!r}") from exc
+            if not math.isfinite(call_timeout):
+                raise ValueError(f"非法 timeout：{timeout!r}")
         call_timeout = max(1.0, min(60.0, call_timeout))
 
         if panel.rpc_backend == "none":
@@ -6922,13 +6939,21 @@ class WebPlugins:
                         "action": act,
                         "mode": "read_only",
                         "params": clean_params,
-                        "_meta": host_meta,
+                        "_meta": {"covey": host_meta},
                     },
                     timeout=call_timeout,
                     is_write=False,
                 )
             except plugin_rpc.RpcTimeoutError as exc:
                 raise TimeoutError(str(exc)) from exc
+            except plugin_rpc.PluginRpcError as exc:
+                if exc.code == plugin_rpc.ERR_PERMISSION_DENIED:
+                    raise PermissionError(str(exc)) from exc
+                if exc.code == -32602:
+                    raise ValueError(str(exc)) from exc
+                raise RuntimeError(str(exc)) from exc
+            except (KeyError, OSError, plugin_manifest.ManifestError) as exc:
+                raise RuntimeError(f"panel.call 后端调用失败：{exc}") from exc
             backend_name = "plugin_rpc"
         else:
             raise ValueError(f"不支持的 rpc_backend：{panel.rpc_backend!r}")
@@ -6963,6 +6988,8 @@ def _etag_matches(if_none_match: str, sha: str) -> bool:
         token = raw_token.strip()
         if not token:
             continue
+        if token == "*":
+            return True
         if token.startswith(("W/", "w/")):
             token = token[2:].strip()
         if len(token) >= 2 and token[0] == '"' and token[-1] == '"':
@@ -7021,15 +7048,18 @@ class _PanelMcpSession:
         self._log_ring = spec.log_ring
         child_env = {k: v for k, v in os.environ.items() if k in plugin_rpc.SAFE_PASSTHROUGH or k.startswith("LC_")}
         child_env.update(dict(spec.env))
-        self._proc = subprocess.Popen(
-            [spec.command, *spec.args],
-            cwd=str(spec.cwd),
-            env=child_env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
-        )
+        try:
+            self._proc = subprocess.Popen(
+                [spec.command, *spec.args],
+                cwd=str(spec.cwd),
+                env=child_env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            raise RuntimeError(f"启动 panel MCP 子进程失败：{exc}") from exc
         self._stdout_thread = threading.Thread(
             target=self._read_stdout,
             name=f"panel-mcp-out-{spec.plugin_id}-{spec.server_id}",

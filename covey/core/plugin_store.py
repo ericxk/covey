@@ -928,13 +928,47 @@ def rebuild_active_skills(paths: PluginPaths) -> dict[str, Any]:
         }
 
 
-def prune_topic_bindings(
-    paths: PluginPaths,
+def valid_panel_ids_for_manifest(manifest: Manifest) -> set[str] | None:
+    """Return valid panel IDs for binding pruning: ``None`` wipes all bindings, ``set()`` keeps steer-only bindings."""
+    if manifest.permissions.panel_open:
+        return {p.id for p in manifest.panels}
+    if manifest.permissions.topic_backend_steer:
+        return set()
+    return None
+
+
+def _binding_files_for(paths: PluginPaths) -> list[Path]:
+    """Return target ``topic-bindings.json`` paths: the explicit state dir's, or all registered services when CLI has none."""
+    if paths.state_dir is not None:
+        return [paths.topic_bindings_file]
+    targets: list[Path] = []
+    seen: set[Path] = set()
+    if paths.topic_bindings_file.exists():
+        resolved = paths.topic_bindings_file.resolve()
+        targets.append(paths.topic_bindings_file)
+        seen.add(resolved)
+    services_dir = paths.data_home / "bridge-services" / "services"
+    if services_dir.is_dir():
+        for item in sorted(services_dir.glob("*.json")):
+            manifest_obj = read_object(item)
+            raw_state = str(manifest_obj.get("state_dir") or "").strip()
+            if not raw_state:
+                continue
+            cand = Path(raw_state) / "plugins" / TOPIC_BINDINGS_FILE
+            if cand.exists():
+                resolved = cand.resolve()
+                if resolved not in seen:
+                    seen.add(resolved)
+                    targets.append(cand)
+    return targets
+
+
+def _prune_binding_file(
+    bindings_file: Path,
     plugin_id: str,
-    valid_panel_ids: set[str] | None = None,
+    valid_panel_ids: set[str] | None,
 ) -> int:
-    """Remove stale topic bindings for ``plugin_id`` (all when ``valid_panel_ids is None``, else prune dropped panels)."""
-    if not paths.topic_bindings_file.exists():
+    if not bindings_file.exists():
         return 0
     removed_or_pruned = 0
 
@@ -946,12 +980,15 @@ def prune_topic_bindings(
             if not isinstance(entry, dict) or entry.get("plugin_id") != plugin_id:
                 kept[key] = entry
                 continue
-            if valid_panel_ids is None or not valid_panel_ids:
+            if valid_panel_ids is None:
                 removed_or_pruned += 1
                 continue
             prev_panels = [str(pid).strip() for pid in (entry.get("panel_ids") or ()) if str(pid).strip()]
             if not prev_panels:
                 kept[key] = entry
+                continue
+            if not valid_panel_ids:
+                removed_or_pruned += 1
                 continue
             next_panels = [pid for pid in prev_panels if pid in valid_panel_ids]
             if not next_panels:
@@ -964,10 +1001,63 @@ def prune_topic_bindings(
                 kept[key] = entry
         return {"version": 1, "bindings": kept}
 
-    ensure_private_dir(paths.topic_bindings_file.parent)
-    with file_lock(paths.topic_bindings_file.with_name("topic-bindings.lock")):
-        update_json(paths.topic_bindings_file, apply)
+    ensure_private_dir(bindings_file.parent)
+    with file_lock(bindings_file.with_name("topic-bindings.lock")):
+        update_json(bindings_file, apply)
     return removed_or_pruned
+
+
+def prune_topic_bindings(
+    paths: PluginPaths,
+    plugin_id: str,
+    valid_panel_ids: set[str] | None = None,
+) -> int:
+    """Remove stale topic bindings for ``plugin_id`` (all when ``valid_panel_ids is None``; ``set()`` keeps steer-only)."""
+    total = 0
+    for target in _binding_files_for(paths):
+        total += _prune_binding_file(target, plugin_id, valid_panel_ids)
+    return total
+
+
+def reconcile_plugin_topic_bindings(paths: PluginPaths, plugin_id: str) -> int:
+    """Prune ``plugin_id`` bindings against its live enabled registry record and installed manifest."""
+    try:
+        record = get_installed(paths, plugin_id)
+    except ValueError:
+        return prune_topic_bindings(paths, plugin_id, None)
+    if not record or not record.get("enabled"):
+        return prune_topic_bindings(paths, plugin_id, None)
+    version = str(record.get("current_version") or "").strip()
+    if not version:
+        return prune_topic_bindings(paths, plugin_id, None)
+    try:
+        manifest = installed_manifest(paths.plugin_version_dir(plugin_id, version))
+    except (ManifestError, OSError, ValueError):
+        return prune_topic_bindings(paths, plugin_id, None)
+    if manifest is None:
+        return prune_topic_bindings(paths, plugin_id, None)
+    return prune_topic_bindings(paths, plugin_id, valid_panel_ids_for_manifest(manifest))
+
+
+def reconcile_topic_bindings(paths: PluginPaths) -> int:
+    """Reconcile all plugin entries in ``topic-bindings.json`` against currently enabled manifests."""
+    targets = _binding_files_for(paths)
+    if not targets:
+        return 0
+    plugin_ids: set[str] = set()
+    for target in targets:
+        raw = read_object(target).get("bindings")
+        if not isinstance(raw, dict):
+            continue
+        for entry in raw.values():
+            if isinstance(entry, dict):
+                pid = str(entry.get("plugin_id") or "").strip()
+                if pid:
+                    plugin_ids.add(pid)
+    total = 0
+    for pid in sorted(plugin_ids):
+        total += reconcile_plugin_topic_bindings(paths, pid)
+    return total
 
 
 def rebuild_active_panels(paths: PluginPaths) -> dict[str, Any]:

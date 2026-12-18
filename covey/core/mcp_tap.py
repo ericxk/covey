@@ -55,6 +55,7 @@ ALL_ENV_KEYS = (*STATIC_ENV_KEYS, *DYNAMIC_ENV_KEYS)
 MAX_EVENT_BYTES = 64 * 1024
 UDS_TIMEOUT_SECONDS = 0.05
 EOF_GRACE_SECONDS = 2.0
+PENDING_EOF_GRACE_SECONDS = 10.0
 TERM_GRACE_SECONDS = 2.0
 SINK_QUEUE_MAX = 64
 EVENTS_KEY_FILENAME = "panel-events.key"
@@ -67,7 +68,9 @@ _SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$")
 _MAX_SANITIZE_DEPTH = 16
 _MAX_CALL_ID_CHARS = 64
 _MAX_HEADER_FIELD_CHARS = 128
-_KEY_WORD_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\b)|[A-Z]?[a-z]+|[0-9]+")
+_SEQ_RESERVE_BYTES = 24
+_MAX_PENDING_REQUESTS = 4096
+_KEY_WORD_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|[^A-Za-z]|$)|[A-Z]?[a-z]+|[0-9]+")
 _SENSITIVE_KEY_WORDS = frozenset({
     "password",
     "passwd",
@@ -91,6 +94,7 @@ _SENSITIVE_KEY_WORDS = frozenset({
     "accesstoken",
     "refreshtoken",
     "sessiontoken",
+    "sessionid",
 })
 _SENSITIVE_KEY_PAIRS = frozenset({
     ("api", "key"),
@@ -107,6 +111,7 @@ _SENSITIVE_KEY_PAIRS = frozenset({
     ("id", "token"),
     ("csrf", "token"),
     ("session", "token"),
+    ("session", "id"),
     ("bearer", "token"),
     ("api", "token"),
     ("set", "cookie"),
@@ -300,17 +305,17 @@ def ensure_events_key(instance_dir: Path) -> str:
     key_file = events_key_path(instance_dir)
     try:
         existing = key_file.read_text(encoding="utf-8").strip()
-        if len(existing) >= 32:
+        if len(existing) >= 32 and existing.isascii():
             return existing
-    except OSError:
+    except (OSError, UnicodeError):
         pass
     os.makedirs(key_file.parent, mode=0o700, exist_ok=True)
     with file_lock(key_file.with_suffix(".lock")):
         try:
             existing = key_file.read_text(encoding="utf-8").strip()
-            if len(existing) >= 32:
+            if len(existing) >= 32 and existing.isascii():
                 return existing
-        except OSError:
+        except (OSError, UnicodeError):
             pass
         generated = secrets.token_hex(32)
         tmp = key_file.with_name(f".{key_file.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
@@ -332,6 +337,10 @@ def ensure_events_key(instance_dir: Path) -> str:
         return generated
 
 
+def _normalize_turn_key(turn_key: str) -> str:
+    return _clip_chars(str(turn_key or ""), _MAX_CALL_ID_CHARS)
+
+
 def derive_turn_token(
     instance_dir: Path,
     topic_key: str,
@@ -341,7 +350,8 @@ def derive_turn_token(
 ) -> str:
     """Derive a per-panel-turn HMAC token bound to ``(topic_key, plugin_id, panel_id, turn_key)``."""
     key = ensure_events_key(instance_dir)
-    msg = f"{topic_key}\0{plugin_id}\0{panel_id}\0{turn_key}".encode("utf-8")
+    norm_turn = _normalize_turn_key(turn_key)
+    msg = f"{topic_key}\0{plugin_id}\0{panel_id}\0{norm_turn}".encode("utf-8")
     return hmac.new(key.encode("ascii"), msg, hashlib.sha256).hexdigest()
 
 
@@ -358,11 +368,12 @@ def verify_turn_token(
         return False
     try:
         key = events_key_path(instance_dir).read_text(encoding="utf-8").strip()
-    except OSError:
+    except (OSError, UnicodeError):
         return False
-    if len(key) < 32:
+    if len(key) < 32 or not key.isascii():
         return False
-    msg = f"{topic_key}\0{plugin_id}\0{panel_id}\0{turn_key}".encode("utf-8")
+    norm_turn = _normalize_turn_key(turn_key)
+    msg = f"{topic_key}\0{plugin_id}\0{panel_id}\0{norm_turn}".encode("utf-8")
     expected = hmac.new(key.encode("ascii"), msg, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, token)
 
@@ -508,9 +519,10 @@ def build_panel_event(
 ) -> dict[str, Any]:
     """Assemble a redacted ``PanelEvent`` dict strictly bounded to ``<= max_bytes`` with explicit truncation markers."""
     clean_payload = sanitize_value(dict(payload), known_secrets)
+    bounded_server = _clip_chars(plugin_logs.redact_text(ctx.server_id, known_secrets), _MAX_HEADER_FIELD_CHARS)
     bounded_call_id = _clip_chars(plugin_logs.redact_text(ctx.call_id, known_secrets), _MAX_CALL_ID_CHARS)
     bounded_tool = _clip_chars(plugin_logs.redact_text(tool_name, known_secrets), _MAX_HEADER_FIELD_CHARS)
-    bounded_turn = _clip_chars(ctx.turn_key, _MAX_CALL_ID_CHARS)
+    bounded_turn = _normalize_turn_key(ctx.turn_key)
     bounded_job = _clip_chars(ctx.job_id, _MAX_CALL_ID_CHARS)
     event: dict[str, Any] = {
         "v": 1,
@@ -519,7 +531,7 @@ def build_panel_event(
         "topic_key": ctx.topic_key,
         "plugin_id": ctx.plugin_id,
         "panel_id": ctx.panel_id,
-        "server_id": ctx.server_id,
+        "server_id": bounded_server,
         "turn_key": bounded_turn,
         "job_id": bounded_job,
         "call_id": bounded_call_id,
@@ -535,8 +547,10 @@ def build_panel_event(
     if summary:
         event["summary"] = summary
 
+    # Leave headroom so persisting ``"seq": <int>`` on disk still stays strictly <= max_bytes.
+    budget = max(128, int(max_bytes) - _SEQ_RESERVE_BYTES)
     encoded = _encode_event(event)
-    if len(encoded) <= max_bytes:
+    if len(encoded) <= budget:
         return event
 
     # Binary-search preview length against real JSON-encoded byte size so secondary escaping preserves summary.
@@ -551,7 +565,7 @@ def build_panel_event(
             "truncated": True,
             "truncated_bytes": max(1, original_payload_bytes),
         }
-        if len(_encode_event(probe_zero)) > max_bytes:
+        if len(_encode_event(probe_zero)) > budget:
             return None
         lo, hi = 0, len(raw_preview)
         best_event = probe_zero
@@ -565,7 +579,7 @@ def build_panel_event(
                 "truncated": True,
                 "truncated_bytes": dropped,
             }
-            if len(_encode_event(cand)) <= max_bytes:
+            if len(_encode_event(cand)) <= budget:
                 lo = mid
                 best_event = cand
             else:
@@ -690,7 +704,9 @@ class _SideChannel:
                 pass
         if self._config.sink_path:
             wakeup_event = {**event, "persisted": persisted} if persisted else event
-            send_uds_wakeup(self._config.sink_path, wakeup_event, token=self._config.token_for(panel_id))
+            tok = self._config.token_for(panel_id)
+            if not send_uds_wakeup(self._config.sink_path, wakeup_event, token=tok) and self._config.sink_path.exists():
+                send_uds_wakeup(self._config.sink_path, wakeup_event, token=tok)
 
     def close(self, timeout: float = 0.5) -> None:
         with self._lock:
@@ -757,6 +773,7 @@ class _TapSession:
         self._stdin_lock = threading.Lock()
         self._pending_calls: dict[tuple[str, Any], _PendingCall] = {}
         self._pending_lists: set[tuple[str, Any]] = set()
+        self._pending_requests: set[tuple[str, Any]] = set()
         self._side = _SideChannel(config)
         self._call_seq = 0
 
@@ -816,6 +833,7 @@ class _TapSession:
     def _handle_host_line(self, raw_line: bytes) -> bool:
         cfg = self._config
         msg = _try_parse_json_obj(raw_line)
+        tracked_id: tuple[str, Any] | None = None
         if msg is not None:
             method = msg.get("method")
             id_key = _json_id_key(msg.get("id"))
@@ -838,7 +856,14 @@ class _TapSession:
                         call_id = self._format_call_id(msg.get("id"), self._call_seq)
                         if id_key is not None:
                             self._pending_calls[id_key] = _PendingCall(call_id, tool_name, time.monotonic())
+                            if len(self._pending_requests) < _MAX_PENDING_REQUESTS:
+                                self._pending_requests.add(id_key)
+                                tracked_id = id_key
                     ok = self._write_upstream_stdin(raw_line)
+                    if not ok and tracked_id is not None:
+                        with self._state_lock:
+                            self._pending_requests.discard(tracked_id)
+                            self._pending_calls.pop(tracked_id, None)
                     arguments = params.get("arguments") if isinstance(params, Mapping) else {}
                     self._emit_for_panels(
                         call_id=call_id,
@@ -848,10 +873,19 @@ class _TapSession:
                         payload={"arguments": arguments if isinstance(arguments, Mapping) else {}},
                     )
                     return ok
-            elif method == "tools/list" and cfg.hidden_tools and id_key is not None:
+            if isinstance(method, str) and id_key is not None:
                 with self._state_lock:
-                    self._pending_lists.add(id_key)
-        return self._write_upstream_stdin(raw_line)
+                    if method == "tools/list" and cfg.hidden_tools:
+                        self._pending_lists.add(id_key)
+                    if len(self._pending_requests) < _MAX_PENDING_REQUESTS:
+                        self._pending_requests.add(id_key)
+                        tracked_id = id_key
+        ok = self._write_upstream_stdin(raw_line)
+        if not ok and tracked_id is not None:
+            with self._state_lock:
+                self._pending_requests.discard(tracked_id)
+                self._pending_lists.discard(tracked_id)
+        return ok
 
     def _write_upstream_stdin(self, raw_line: bytes) -> bool:
         with self._stdin_lock:
@@ -876,7 +910,7 @@ class _TapSession:
 
     def _handle_upstream_line(self, raw_line: bytes) -> bool:
         with self._state_lock:
-            inspect = bool(self._pending_calls or self._pending_lists)
+            inspect = bool(self._pending_calls or self._pending_lists or self._pending_requests)
         if not inspect:
             return self._write_host_stdout(raw_line)
 
@@ -896,47 +930,53 @@ class _TapSession:
                 else:
                     pending = self._pending_calls.pop(id_key, None)
 
-            if is_list and self._config.hidden_tools:
-                result = msg.get("result")
-                tools = result.get("tools") if isinstance(result, Mapping) else None
-                if isinstance(tools, list):
-                    kept = [
-                        t for t in tools
-                        if not (isinstance(t, Mapping) and str(t.get("name", "")) in self._config.hidden_tools)
-                    ]
-                    if len(kept) != len(tools):
-                        patched = dict(msg)
-                        patched_result = dict(result)
-                        patched_result["tools"] = kept
-                        patched["result"] = patched_result
-                        out = (
-                            json.dumps(patched, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-                            + _line_ending(raw_line)
-                        )
-                        return self._write_host_stdout(out)
-                return self._write_host_stdout(raw_line)
+            try:
+                if is_list and self._config.hidden_tools:
+                    result = msg.get("result")
+                    tools = result.get("tools") if isinstance(result, Mapping) else None
+                    if isinstance(tools, list):
+                        kept = [
+                            t for t in tools
+                            if not (isinstance(t, Mapping) and str(t.get("name", "")) in self._config.hidden_tools)
+                        ]
+                        if len(kept) != len(tools):
+                            patched = dict(msg)
+                            patched_result = dict(result)
+                            patched_result["tools"] = kept
+                            patched["result"] = patched_result
+                            out = (
+                                json.dumps(patched, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                                + _line_ending(raw_line)
+                            )
+                            return self._write_host_stdout(out)
+                    return self._write_host_stdout(raw_line)
 
-            if pending is not None:
-                ok = self._write_host_stdout(raw_line)
-                elapsed_ms = max(0, int((time.monotonic() - pending.started_mono) * 1000))
-                has_rpc_error = "error" in msg and msg["error"] is not None
-                result_obj = msg.get("result")
-                is_tool_error = has_rpc_error or (isinstance(result_obj, Mapping) and bool(result_obj.get("isError")))
-                summary = None if has_rpc_error else extract_panel_summary(result_obj)
-                payload: dict[str, Any] = {"is_error": is_tool_error, "elapsed_ms": elapsed_ms}
-                if has_rpc_error:
-                    payload["error"] = msg["error"]
-                else:
-                    payload["result"] = result_obj
-                self._emit_for_panels(
-                    call_id=pending.call_id,
-                    tool_name=pending.tool_name,
-                    kind="tool_error" if is_tool_error else "tool_result",
-                    phase="error" if is_tool_error else "result",
-                    payload=payload,
-                    summary=summary,
-                )
-                return ok
+                if pending is not None:
+                    ok = self._write_host_stdout(raw_line)
+                    elapsed_ms = max(0, int((time.monotonic() - pending.started_mono) * 1000))
+                    has_rpc_error = "error" in msg and msg["error"] is not None
+                    result_obj = msg.get("result")
+                    is_tool_error = has_rpc_error or (isinstance(result_obj, Mapping) and bool(result_obj.get("isError")))
+                    summary = None if has_rpc_error else extract_panel_summary(result_obj)
+                    payload: dict[str, Any] = {"is_error": is_tool_error, "elapsed_ms": elapsed_ms}
+                    if has_rpc_error:
+                        payload["error"] = msg["error"]
+                    else:
+                        payload["result"] = result_obj
+                    self._emit_for_panels(
+                        call_id=pending.call_id,
+                        tool_name=pending.tool_name,
+                        kind="tool_error" if is_tool_error else "tool_result",
+                        phase="error" if is_tool_error else "result",
+                        payload=payload,
+                        summary=summary,
+                    )
+                    return ok
+
+                return self._write_host_stdout(raw_line)
+            finally:
+                with self._state_lock:
+                    self._pending_requests.discard(id_key)
 
         # Pass through progress notifications losslessly; forward to side-channel if a triggered call is active.
         if msg.get("method") == "notifications/progress":
@@ -1004,21 +1044,36 @@ class _TapSession:
         t_out.start()
         t_err.start()
 
+        eof_seen_at: float | None = None
+        pending_timed_out = False
         while True:
             if stop_event.is_set():
                 break
             if self._proc.poll() is not None:
                 break
             if not t_in.is_alive():
-                break
+                if not t_out.is_alive():
+                    break
+                with self._state_lock:
+                    has_pending = bool(self._pending_requests or self._pending_lists or self._pending_calls)
+                if not has_pending:
+                    break
+                # Clients like pre-turn tools/list probes close stdin immediately after writing their requests;
+                # keep waiting up to PENDING_EOF_GRACE_SECONDS until all in-flight responses are flushed.
+                now = time.monotonic()
+                if eof_seen_at is None:
+                    eof_seen_at = now
+                elif now - eof_seen_at >= PENDING_EOF_GRACE_SECONDS:
+                    pending_timed_out = True
+                    break
             stop_event.wait(0.05)
 
         self._close_upstream_stdin()
-        eof_grace = 0.0 if stop_event.is_set() else EOF_GRACE_SECONDS
+        eof_grace = 0.0 if (stop_event.is_set() or pending_timed_out) else EOF_GRACE_SECONDS
         code = terminate_process_group(self._proc, eof_grace=eof_grace)
         t_out.join(timeout=1.0)
         t_err.join(timeout=1.0)
-        self._side.close(timeout=1.0)
+        self._side.close(timeout=2.0)
         return code
 
 
@@ -1031,7 +1086,7 @@ def _pgid_has_members(pgid: int) -> bool:
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
+        return False
     except OSError:
         return False
 
@@ -1091,7 +1146,9 @@ def terminate_process_group(
             except OSError:
                 pass
     code = proc.returncode
-    return 0 if code is None else int(code)
+    if code is None:
+        return 0
+    return (128 + abs(int(code))) if int(code) < 0 else int(code)
 
 
 def run_tap(

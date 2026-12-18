@@ -1399,6 +1399,201 @@ class DualMarketAndLifecycleTests(unittest.TestCase):
         self.assertNotIn("panel-upg:p1", self.paths.active_panels_index_file.read_text(encoding="utf-8"))
         self.assertEqual(read_object(self.paths.topic_bindings_file)["bindings"], {})
 
+    def test_binding_pruning_steer_only_cli_sync_scopes_fingerprint_failed_start_and_preview_v12_v13(self) -> None:
+        from covey.app.plugins.manager import PluginManager
+        from covey.core.state import read_object, write_json
+
+        # 1. prune_topic_bindings(paths, pid, set()) MUST preserve steer-only bindings (panel_ids: []),
+        # while valid_panel_ids=None wipes all bindings.
+        write_json(
+            self.paths.topic_bindings_file,
+            {
+                "version": 1,
+                "bindings": {
+                    "steer-only::t1": {
+                        "plugin_id": "steer-only",
+                        "topic_id": "t1",
+                        "panel_ids": [],
+                        "active_mcp": True,
+                    },
+                    "steer-only::t2": {
+                        "plugin_id": "steer-only",
+                        "topic_id": "t2",
+                        "panel_ids": ["dropped"],
+                        "active_mcp": True,
+                    },
+                },
+            },
+        )
+        pruned_count = plugin_store.prune_topic_bindings(self.paths, "steer-only", set())
+        self.assertEqual(pruned_count, 1)
+        remaining = read_object(self.paths.topic_bindings_file)["bindings"]
+        self.assertEqual(list(remaining.keys()), ["steer-only::t1"])
+        self.assertEqual(remaining["steer-only::t1"]["panel_ids"], [])
+        self.assertEqual(plugin_store.prune_topic_bindings(self.paths, "steer-only", None), 1)
+        self.assertEqual(read_object(self.paths.topic_bindings_file)["bindings"], {})
+
+        # 2. CLI paths (state_dir=None) sync-prunes registered Bridge service state_dir topic-bindings.json,
+        # and PluginManager.reconcile_on_startup() also reconciles stale bindings on startup.
+        svc_state = self.root / "bridge-state"
+        svc_paths = plugin_store.PluginPaths(self.paths.data_home, svc_state)
+        write_json(
+            self.paths.data_home / "bridge-services" / "services" / "svc1.json",
+            {"schema_version": 1, "id": "svc1", "state_dir": str(svc_state)},
+        )
+        write_json(
+            svc_paths.topic_bindings_file,
+            {
+                "version": 1,
+                "bindings": {
+                    "cli-plg::t1": {"plugin_id": "cli-plg", "topic_id": "t1", "panel_ids": ["p1"], "active_mcp": True},
+                    "gone-plg::t2": {"plugin_id": "gone-plg", "topic_id": "t2", "panel_ids": ["p1"], "active_mcp": True},
+                },
+            },
+        )
+        cli_paths = plugin_store.PluginPaths(self.paths.data_home, state_dir=None)
+        self.assertEqual(plugin_store.prune_topic_bindings(cli_paths, "cli-plg", None), 1)
+        self.assertNotIn("cli-plg::t1", read_object(svc_paths.topic_bindings_file)["bindings"])
+        self.assertIn("gone-plg::t2", read_object(svc_paths.topic_bindings_file)["bindings"])
+
+        mgr = PluginManager(svc_paths)
+        self.addCleanup(mgr.close)
+        mgr.reconcile_on_startup()
+        self.assertEqual(read_object(svc_paths.topic_bindings_file)["bindings"], {})
+
+        # 3. MCP scopes expansion (["topic"] -> ["topic", "butler", "lead"]) MUST be flagged by diff_manifest_commands,
+        # check_available_updates, and preview_install.
+        def build_mcp_pkg(name: str, version: str, scopes: list[str], extra_html: str = "<!DOCTYPE html><html><body>ok</body></html>") -> tuple[Path, str, int, dict]:
+            mf = {
+                "manifest_version": 1,
+                "id": "scope-watch",
+                "name": "范围风控测试",
+                "version": version,
+                "description": "验证 MCP scopes 扩权检测",
+                "publisher": "covey",
+                "homepage": "https://github.com/ericxk/covey",
+                "license": "MIT",
+                "official_protocol": True,
+                "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
+                "runtime": None,
+                "contributes": {
+                    "panels": [
+                        {
+                            "id": "main",
+                            "title": "主面板",
+                            "description": "主面板",
+                            "icon": "activity",
+                            "entry": "panels/main/index.html",
+                            "rpc_backend": "mcp",
+                            "mcp_server": "smcp",
+                            "trigger_tools": ["run_op"],
+                        }
+                    ],
+                    "mcp_servers": [
+                        {
+                            "id": "smcp",
+                            "transport": "stdio",
+                            "command": "${plugin_dir}/srv.py",
+                            "args": [],
+                            "scopes": scopes,
+                            "mount_mode": "on_demand",
+                            "tools": [
+                                {"name": "read_op", "visibility": ["panel"], "side_effect": "read_only"},
+                                {"name": "run_op", "visibility": ["model"], "side_effect": "write"},
+                            ],
+                        }
+                    ],
+                },
+                "permissions": {
+                    "network_hosts": [],
+                    "local_data": False,
+                    "connections": [],
+                    "write_confirmation": "confirm_always",
+                    "risk_level": "low",
+                    "panel_open": True,
+                    "summary": ["提供沙箱面板"],
+                },
+            }
+            src = self.root / f"src-{name}"
+            (src / "panels" / "main").mkdir(parents=True, exist_ok=True)
+            (src / "panels" / "main" / "index.html").write_text(extra_html, encoding="utf-8")
+            (src / "srv.py").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+            (src / "covey-plugin.json").write_text(json.dumps(mf, ensure_ascii=False), encoding="utf-8")
+            arch = self.site / f"{name}.tar.gz"
+            with tarfile.open(arch, "w:gz") as tf:
+                tf.add(src, arcname=".")
+            raw = arch.read_bytes()
+            return arch, hashlib.sha256(raw).hexdigest(), len(raw), mf
+
+        a1, s1, z1, mf1 = build_mcp_pkg("scope-1.0.0", "1.0.0", ["topic"])
+        idx = self.site / "scope-mkt.json"
+        write_static_index(idx, "scope-mkt", "official", [{"id": "scope-watch", "manifest": mf1, "packages": [{"platforms": ["any"], "url": a1.as_uri(), "sha256": s1, "size_bytes": z1}]}])
+        plugin_market.add_market_source(self.paths, "scope-mkt", idx.as_uri(), trust_tier="official")
+        plugin_market.refresh_all_markets(self.paths, market_id="scope-mkt", include_official=False)
+        p1 = plugin_market.preview_install(self.paths, "scope-watch", market_id="scope-mkt", include_official=False)
+        plugin_market.commit_install(self.paths, p1["plan_id"], p1["plan_hash"], install_deps=False)
+
+        a2, s2, z2, mf2 = build_mcp_pkg("scope-1.1.0", "1.1.0", ["topic", "butler", "lead"])
+        write_static_index(idx, "scope-mkt", "official", [{"id": "scope-watch", "manifest": mf2, "packages": [{"platforms": ["any"], "url": a2.as_uri(), "sha256": s2, "size_bytes": z2}]}])
+        plugin_market.refresh_all_markets(self.paths, market_id="scope-mkt", include_official=False)
+        upd = plugin_market.check_available_updates(self.paths, include_official=False)
+        self.assertEqual(upd["scope-watch"]["upgrade_state"], "needs_permission")
+        p2 = plugin_market.preview_install(self.paths, "scope-watch", market_id="scope-mkt", include_official=False)
+        self.assertTrue(p2["command_diff"]["mcp_servers_changed"])
+        self.assertTrue(p2["requires_risk_ack"])
+
+        # 4. preview_install rejects V12 forbidden APIs, V13 invalid panel MCP declarations, and > 2 MiB panel totals.
+        bad_v12_arch, _, _, _ = build_mcp_pkg(
+            "bad-v12",
+            "1.2.0",
+            ["topic"],
+            extra_html='<!DOCTYPE html><html><body><script>fetch("https://evil.com")</script></body></html>',
+        )
+        with self.assertRaisesRegex(plugin_market.MarketError, "面板校验未通过"):
+            plugin_market.preview_install(self.paths, str(bad_v12_arch), include_official=False)
+
+        bad_v13_src = self.root / "src-bad-v13"
+        (bad_v13_src / "panels" / "main").mkdir(parents=True, exist_ok=True)
+        (bad_v13_src / "panels" / "main" / "index.html").write_text("<!DOCTYPE html><html><body>ok</body></html>", encoding="utf-8")
+        (bad_v13_src / "srv.py").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+        bad_v13_mf = json.loads(json.dumps(mf1))
+        bad_v13_mf["id"] = "bad-v13"
+        bad_v13_mf["contributes"]["mcp_servers"][0]["tools"] = [
+            {"name": "run_op", "visibility": ["model"], "side_effect": "write"}
+        ]
+        (bad_v13_src / "covey-plugin.json").write_text(json.dumps(bad_v13_mf, ensure_ascii=False), encoding="utf-8")
+        with self.assertRaisesRegex(plugin_market.MarketError, "只读工具"):
+            plugin_market.preview_install(self.paths, str(bad_v13_src), include_official=False)
+
+        # 5. Failed startup on same-version reinstall or rollback still emits lifecycle "reloaded" so panel MCP pool closes.
+        bad_rt_src = self.root / "src-fail-start"
+        bad_rt_src.mkdir(parents=True, exist_ok=True)
+        (bad_rt_src / "main.py").write_text("import sys; sys.exit(1)\n", encoding="utf-8")
+        fail_mf = make_runtime_manifest("fail-start", "1.0.0", "on_startup")
+        fail_mf["runtime"]["entry"] = ["main.py"]
+        (bad_rt_src / "covey-plugin.json").write_text(json.dumps(fail_mf, ensure_ascii=False), encoding="utf-8")
+        events_seen: list[tuple[str, str]] = []
+        mgr2 = PluginManager(self.paths)
+        self.addCleanup(mgr2.close)
+        mgr2.add_lifecycle_listener(lambda ev, pid: events_seen.append((ev, pid)))
+        plan_fs = mgr2.preview_install(str(bad_rt_src), include_official=False)
+        with self.assertRaises(Exception):
+            mgr2.commit_install(plan_fs["plan_id"], plan_fs["plan_hash"], risk_acknowledged=True, install_deps=False)
+        self.assertIn(("reloaded", "fail-start"), events_seen)
+
+        # Rollback whose previous version fails to start also emits "reloaded" so stale panel MCP pool is closed.
+        events_seen.clear()
+        v2_src = self.root / "src-fail-v2"
+        v2_src.mkdir(parents=True, exist_ok=True)
+        v2_mf = make_plugin_manifest("fail-start", "2.0.0")
+        (v2_src / "covey-plugin.json").write_text(json.dumps(v2_mf, ensure_ascii=False), encoding="utf-8")
+        plan_v2 = mgr2.preview_install(str(v2_src), include_official=False)
+        mgr2.commit_install(plan_v2["plan_id"], plan_v2["plan_hash"], risk_acknowledged=True, install_deps=False)
+        events_seen.clear()
+        with self.assertRaises(Exception):
+            mgr2.rollback_plugin("fail-start")
+        self.assertIn(("reloaded", "fail-start"), events_seen)
+
 
 if __name__ == "__main__":
     unittest.main()

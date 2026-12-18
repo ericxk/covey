@@ -36,8 +36,16 @@ _ALLOWED_DATA_IMG_MIMES = frozenset(_IMAGE_MIMES.values())
 _ALLOWED_DATA_CSS_MIMES = frozenset(_BINARY_ASSET_MIMES.values())
 _TEXT_EXTS = frozenset({".html", ".js", ".css", ".svg", ".json"})
 
-_FORBIDDEN_HTML_TAGS = frozenset({"iframe", "object", "embed", "base", "frame", "frameset", "applet", "foreignobject"})
-_FORBIDDEN_SVG_TAGS = _FORBIDDEN_HTML_TAGS | frozenset({"script"})
+_FORBIDDEN_HTML_TAGS = frozenset({
+    "iframe", "object", "embed", "base", "frame", "frameset", "applet", "foreignobject",
+    "xmp", "plaintext", "noembed", "noframes",
+})
+_FORBIDDEN_SVG_TAGS = _FORBIDDEN_HTML_TAGS | frozenset({"script", "textarea", "annotation-xml"})
+_FORBIDDEN_INLINE_FOREIGN_TAGS = _FORBIDDEN_SVG_TAGS | frozenset({"style"})
+_FOREIGN_ROOT_TAGS = frozenset({"svg", "math"})
+_RCDATA_TAGS = frozenset({"textarea", "title"})
+_FOREIGN_TEXT_TAGS = frozenset({"title", "desc"})
+_SVG_ANIMATION_TAGS = frozenset({"animate", "set", "animatetransform", "animatemotion"})
 _URL_ATTRS = frozenset({
     "src",
     "href",
@@ -78,12 +86,12 @@ _MALFORMED_COMMENT_RE = re.compile(r"<!--\s*-?>|--!>")
 _EXTERNAL_PROTO_RE = re.compile(r"(?:https?|wss?|ftp|file)://|(?:javascript|vbscript)\s*:", re.I)
 _SCHEME_PREFIX_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 _QUOTED_PROTO_REL_RE = re.compile(r"""['"`]//[A-Za-z0-9][A-Za-z0-9.-]*""")
-_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
-_CSS_HEX_ESCAPE_RE = re.compile(r"\\([0-9a-fA-F]{1,6})[ \t\r\n\f]?")
-_CSS_CHAR_ESCAPE_RE = re.compile(r"\\([^\r\n\f0-9a-fA-F])")
+_CSS_HEX_ESCAPE_RE = re.compile(r"\\([0-9a-fA-F]{1,6})[ \t\n]?")
+_CSS_CHAR_ESCAPE_RE = re.compile(r"\\([^\n0-9a-fA-F])")
 _CSS_IMPORT_RE = re.compile(r"@import\b", re.I)
 _CSS_EXPRESSION_RE = re.compile(r"\bexpression\s*\(", re.I)
 _CSS_IMAGE_SET_RE = re.compile(r"(?:-webkit-)?image-set\s*\(", re.I)
+_CSS_IMAGE_FUNC_RE = re.compile(r"(?<![A-Za-z0-9_-])image\s*\(", re.I)
 _CSS_URL_TOKEN_RE = re.compile(r"\burl\s*\(", re.I)
 _CSS_URL_RE = re.compile(
     r"""\burl\(\s*(?:"(?P<dq>(?:\\.|[^"\\])*)"|'(?P<sq>(?:\\.|[^'\\])*)'|(?P<uq>[^)'"\s]+))\s*\)""",
@@ -91,16 +99,27 @@ _CSS_URL_RE = re.compile(
 )
 _SCRIPT_CLOSE_RE = re.compile(r"</(script)", re.I)
 _STYLE_CLOSE_RE = re.compile(r"</(style)", re.I)
+_XML_DECL_PI_RE = re.compile(r"^xml(?:\s|$)", re.I)
+_DATA_SCHEME_INLINE_RE = re.compile(r"data\s*:", re.I)
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 _JS_FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("eval()", re.compile(r"(?<![A-Za-z0-9_$.])eval\s*\(")),
+    ("eval()", re.compile(r"(?:(?:\b(?:window|self|globalThis|top|parent)\s*\.\s*)|(?<![A-Za-z0-9_$.]))eval\s*\(")),
     ("new Function()", re.compile(r"\bnew\s+Function\s*\(")),
-    ("Function()", re.compile(r"(?<![A-Za-z0-9_$.])Function\s*\(")),
+    ("Function()", re.compile(r"(?:(?:\b(?:window|self|globalThis|top|parent)\s*\.\s*)|(?<![A-Za-z0-9_$.]))Function\s*\(")),
     ("window.open()", re.compile(r"(?:(?:\b(?:window|self|globalThis|top|parent)\s*\.\s*)|(?<![A-Za-z0-9_$.]))open\s*\(")),
     ("location", re.compile(r"\b(?:window|document|self|globalThis|top|parent)\s*\.\s*location\b|(?<![A-Za-z0-9_$.])location\b(?!\s*:)")),
     ("document.cookie", re.compile(r"\bdocument\s*\.\s*cookie\b")),
     ("window.top", re.compile(r"\b(?:window|self|globalThis)\s*\.\s*top\b|(?<![A-Za-z0-9_$.])top\s*\.\s*(?:location|postMessage|open|document)\b")),
     ("fetch()", re.compile(r"(?:(?:\b(?:window|self|globalThis)\s*\.\s*)|(?<![A-Za-z0-9_$.]))fetch\s*\(")),
+    (
+        "bracketed dangerous API",
+        re.compile(
+            r"""\b(?:window|self|globalThis|top|parent|document|navigator)\s*\[\s*['"`]"""
+            r"""(?:eval|Function|open|fetch|location|cookie|top|XMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts)"""
+            r"""['"`]\s*\]"""
+        ),
+    ),
     ("XMLHttpRequest", re.compile(r"\bXMLHttpRequest\b")),
     ("WebSocket", re.compile(r"\bWebSocket\b")),
     ("EventSource", re.compile(r"\bEventSource\b")),
@@ -357,22 +376,36 @@ def _check_data_uri(raw: str, allowed_mimes: frozenset[str], label: str) -> None
     compact = re.sub(r"[\x00-\x20]+", "", cleaned)
     if not compact.lower().startswith("data:"):
         raise PanelBundleError(f"{label}不是合法 data URI")
-    header, sep, payload = cleaned[cleaned.lower().find("data:") + 5 :].partition(",")
+    if not cleaned.lower().startswith("data:"):
+        raise PanelBundleError(f"{label}的 data URI 协议头禁止包含空白或控制字符")
+    raw_header, sep, raw_payload = cleaned[5:].partition(",")
     if not sep:
         raise PanelBundleError(f"{label}缺少 data URI 正文分隔符")
-    parts = [p.strip().lower() for p in header.split(";")]
+    if _CONTROL_CHAR_RE.search(raw_header):
+        raise PanelBundleError(f"{label}的 data URI 头部包含非法控制字符")
+    parts = [p.strip().lower() for p in raw_header.split(";")]
     mime = parts[0] if parts else ""
     if mime not in allowed_mimes:
         raise PanelBundleError(f"{label}的 data URI MIME 类型不在白名单内: {mime!r}")
-    is_base64 = "base64" in parts[1:]
+    if "base64" in parts[1:-1]:
+        raise PanelBundleError(f"{label}的 data URI 中 ;base64 必须作为最后一个参数")
+    is_base64 = len(parts) > 1 and parts[-1] == "base64"
+    extra_params = parts[1:-1] if is_base64 else parts[1:]
+    for param in extra_params:
+        if param and param not in ("charset=utf-8", "charset=us-ascii"):
+            raise PanelBundleError(f"{label}的 data URI 包含不支持的头部参数: {param!r}")
+    if is_base64:
+        b64_text = re.sub(r"\s+", "", unquote(raw_payload))
+        try:
+            decoded = base64.b64decode(b64_text, validate=True)
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise PanelBundleError(f"{label}的 data URI base64 载荷非法: {exc}") from exc
+    else:
+        decoded = unquote_to_bytes(raw_payload)
     if mime == "image/svg+xml":
         try:
-            if is_base64:
-                raw_svg = base64.b64decode(re.sub(r"\s+", "", unquote(payload)), validate=False)
-            else:
-                raw_svg = unquote_to_bytes(payload)
-            svg_text = raw_svg.decode("utf-8")
-        except (ValueError, UnicodeDecodeError) as exc:
+            svg_text = decoded.decode("utf-8")
+        except UnicodeDecodeError as exc:
             raise PanelBundleError(f"{label}的 SVG data URI 解码失败: {exc}") from exc
         issues = scan_panel_text(f"{label}(data:image/svg+xml)", svg_text, ".svg")
         if issues:
@@ -382,8 +415,43 @@ def _check_data_uri(raw: str, allowed_mimes: frozenset[str], label: str) -> None
         raise PanelBundleError(f"{label}的 data URI 包含禁止的外链协议")
 
 
+def _strip_css_comments(text: str) -> str:
+    """Strip CSS ``/* ... */`` comments outside quoted strings so ``"/*"`` inside strings cannot swallow rules."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    quote: str | None = None
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            end = text.find("*/", i + 2)
+            if end == -1:
+                break
+            i = end + 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _normalize_css(text: str) -> str:
-    no_comments = _CSS_COMMENT_RE.sub("", text)
+    # Normalize CRLF/CR/FF to LF first per CSS Syntax Level 3 so hex escapes followed by CRLF decode cleanly.
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").replace("\f", "\n")
+    no_comments = _strip_css_comments(normalized)
 
     def _hex_sub(match: re.Match[str]) -> str:
         code = int(match.group(1), 16)
@@ -424,6 +492,8 @@ def _scan_css_text(rel_path: str, text: str) -> list[str]:
         issues.append(f"{rel_path}: CSS 禁止包含外链 URL 或脚本协议")
     if _CSS_IMAGE_SET_RE.search(text) or _CSS_IMAGE_SET_RE.search(norm):
         issues.append(f"{rel_path}: 禁止 CSS image-set()，请改用普通 url() 引用包内静态资源")
+    if _CSS_IMAGE_FUNC_RE.search(text) or _CSS_IMAGE_FUNC_RE.search(norm):
+        issues.append(f"{rel_path}: 禁止 CSS image()，请改用普通 url() 引用包内静态资源")
     url_tokens = len(_CSS_URL_TOKEN_RE.findall(norm))
     url_matches = list(_CSS_URL_RE.finditer(norm))
     if url_tokens != len(url_matches):
@@ -463,6 +533,38 @@ def _check_script_attrs(rel_path: str, attrs: list[tuple[str, str | None]]) -> l
     return issues
 
 
+def _find_duplicate_attr(attrs: list[tuple[str, str | None]]) -> str | None:
+    seen: set[str] = set()
+    for raw_name, _ in attrs:
+        low = raw_name.lower()
+        if low in seen:
+            return low
+        seen.add(low)
+    return None
+
+
+def _check_svg_animation_attr(rel_path: str, tag: str, name: str, val: str) -> str | None:
+    if tag not in _SVG_ANIMATION_TAGS or not val:
+        return None
+    if name == "attributename":
+        target = re.sub(r"\s+", "", html.unescape(val)).lower()
+        if target in _URL_ATTRS or target.startswith("on") or target in ("style", "srcdoc"):
+            return f"{rel_path}: SVG <{tag} attributeName={val!r}> 禁止动画化敏感或链接属性"
+        return None
+    if name in ("to", "from", "values", "by"):
+        segments = [val, *(part for part in val.split(";") if part.strip())]
+        for seg in segments:
+            compact = _normalize_url_for_check(seg)
+            if (
+                _EXTERNAL_PROTO_RE.search(compact)
+                or compact.startswith("//")
+                or compact.lower().startswith("data:")
+                or _DATA_SCHEME_INLINE_RE.search(compact)
+            ):
+                return f"{rel_path}: SVG <{tag} {name}> 禁止外链、data URI 或脚本协议"
+    return None
+
+
 def _strip_allowed_svg_xmlns(svg_text: str) -> str:
     def _replace(match: re.Match[str]) -> str:
         uri = (match.group(1) if match.group(1) is not None else match.group(2) or "").strip()
@@ -478,19 +580,23 @@ class _MarkupScanner(HTMLParser):
         super().__init__(convert_charrefs=False)
         self.rel_path = rel_path
         self.is_svg = is_svg
-        self._base_svg_depth = 1 if is_svg else 0
-        self._svg_depth = self._base_svg_depth
+        self._base_foreign_depth = 1 if is_svg else 0
+        self._foreign_stack: list[str] = ["svg"] if is_svg else []
         self.issues: list[str] = []
         self._block_tag: str | None = None
         self._block_is_json = False
         self._block_in_svg = False
         self._block_buf: list[str] = []
+        self._rcdata_tag: str | None = None
+
+    def _in_foreign(self) -> bool:
+        return bool(self._foreign_stack)
 
     def _check_url_value(self, tag: str, name: str, val: str, rel_tokens: set[str]) -> None:
         compact = _normalize_url_for_check(val)
         if not compact:
             return
-        if name == "href" and compact.startswith("#"):
+        if name in ("href", "xlink:href") and compact.startswith("#"):
             return
         if _EXTERNAL_PROTO_RE.search(compact) or compact.startswith("//"):
             self.issues.append(f"{self.rel_path}: 属性 {name} 禁止外链或脚本协议: {val!r}")
@@ -507,11 +613,21 @@ class _MarkupScanner(HTMLParser):
 
     def _check_tag(self, tag: str, attrs: list[tuple[str, str | None]], self_closing: bool = False) -> None:
         low = tag.lower()
-        forbidden = _FORBIDDEN_SVG_TAGS if self._svg_depth > 0 else _FORBIDDEN_HTML_TAGS
+        if self._rcdata_tag is not None:
+            self.issues.append(f"{self.rel_path}: 禁止在 <{self._rcdata_tag}> 内嵌套标签 <{low}>")
+            return
+        dup = _find_duplicate_attr(attrs)
+        if dup is not None:
+            self.issues.append(f"{self.rel_path}: 禁止在 <{low}> 上重复声明属性 {dup}")
+            return
+        if self._in_foreign():
+            forbidden = _FORBIDDEN_SVG_TAGS if self.is_svg else _FORBIDDEN_INLINE_FOREIGN_TAGS
+        else:
+            forbidden = _FORBIDDEN_HTML_TAGS
         if low in forbidden:
             self.issues.append(f"{self.rel_path}: 禁止使用 <{low}> 标签")
             return
-        if self_closing and low in ("script", "style"):
+        if self_closing and low in ("script", "style", "textarea", "title", "desc"):
             self.issues.append(f"{self.rel_path}: 禁止自闭合 <{low}/> 标签")
             return
         if low == "script":
@@ -535,10 +651,9 @@ class _MarkupScanner(HTMLParser):
                 continue
             if name == "style" and val:
                 self.issues.extend(_scan_css_text(self.rel_path, html.unescape(val)))
-            if self._svg_depth > 0 and low in ("animate", "set") and name in ("to", "from", "values") and val:
-                compact = _normalize_url_for_check(val)
-                if _EXTERNAL_PROTO_RE.search(compact) or compact.startswith("//"):
-                    self.issues.append(f"{self.rel_path}: SVG <{low} {name}> 禁止外链或脚本协议")
+            anim_err = _check_svg_animation_attr(self.rel_path, low, name, val)
+            if anim_err:
+                self.issues.append(anim_err)
             if name in ("srcset", "imagesrcset") and val:
                 for cand_url, _desc in _split_srcset_candidates(val):
                     self._check_url_value(low, name, cand_url, rel_tokens)
@@ -547,10 +662,16 @@ class _MarkupScanner(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         low = tag.lower()
+        was_rcdata = self._rcdata_tag is not None
         self._check_tag(tag, attrs, self_closing=False)
-        if low == "svg":
-            self._svg_depth += 1
-        if low == "style" or (low == "script" and self._svg_depth == 0):
+        if was_rcdata:
+            return
+        if low in _FOREIGN_ROOT_TAGS:
+            self._foreign_stack.append(low)
+        if (low in _RCDATA_TAGS and not self._in_foreign()) or (self._in_foreign() and low in _FOREIGN_TEXT_TAGS):
+            self._rcdata_tag = low
+            return
+        if (low == "style" and (not self._in_foreign() or self.is_svg)) or (low == "script" and not self._in_foreign()):
             has_src = any(k.lower() == "src" and v for k, v in attrs)
             if low == "style" or not has_src:
                 script_type = ""
@@ -558,28 +679,48 @@ class _MarkupScanner(HTMLParser):
                     for k, v in attrs:
                         if k.lower() == "type" and v:
                             script_type = v.split(";", 1)[0].strip().lower()
+                            break
                 self._block_tag = low
                 self._block_is_json = (low == "script" and script_type == "application/json")
-                self._block_in_svg = self._svg_depth > 0
+                self._block_in_svg = self._in_foreign()
                 self._block_buf = []
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self._check_tag(tag, attrs, self_closing=True)
 
     def handle_data(self, data: str) -> None:
+        if self._rcdata_tag is not None:
+            if "<" in data or ">" in data:
+                self.issues.append(f"{self.rel_path}: 禁止在 <{self._rcdata_tag}> 内包含原始尖括号")
+            return
         if self._block_tag is not None:
+            if self._block_tag == "style" and self._block_in_svg and ("<" in data or ">" in data or "&" in data):
+                self.issues.append(f"{self.rel_path}: 禁止在 SVG <style> 内包含实体或尖括号")
             self._block_buf.append(data)
+            return
+        if "<!--" in data:
+            self.issues.append(f"{self.rel_path}: 禁止未闭合的 HTML 注释")
 
     def handle_entityref(self, name: str) -> None:
+        if self._block_tag == "style" and self._block_in_svg:
+            self.issues.append(f"{self.rel_path}: 禁止在 SVG <style> 内使用字符实体 &{name};")
         if self._block_tag is not None:
             self._block_buf.append(f"&{name};")
 
     def handle_charref(self, name: str) -> None:
+        if self._block_tag == "style" and self._block_in_svg:
+            self.issues.append(f"{self.rel_path}: 禁止在 SVG <style> 内使用字符实体 &#{name};")
         if self._block_tag is not None:
             self._block_buf.append(f"&#{name};")
 
     def handle_endtag(self, tag: str) -> None:
         low = tag.lower()
+        if self._rcdata_tag is not None:
+            if low == self._rcdata_tag:
+                self._rcdata_tag = None
+            else:
+                self.issues.append(f"{self.rel_path}: <{self._rcdata_tag}> 内禁止出现非匹配结束标签 </{low}>")
+            return
         if self._block_tag == low:
             body = "".join(self._block_buf)
             if low == "script":
@@ -589,20 +730,31 @@ class _MarkupScanner(HTMLParser):
                 else:
                     self.issues.extend(_scan_js_text(self.rel_path, body))
             elif low == "style":
-                css_body = html.unescape(body) if self._block_in_svg else body
-                self.issues.extend(_scan_css_text(self.rel_path, css_body))
+                self.issues.extend(_scan_css_text(self.rel_path, body))
+                if self._block_in_svg:
+                    unescaped_once = html.unescape(body)
+                    unescaped_twice = html.unescape(unescaped_once)
+                    if unescaped_once != body or unescaped_twice != unescaped_once:
+                        self.issues.append(f"{self.rel_path}: 禁止在 SVG <style> 内包含实体编码")
+                    self.issues.extend(_scan_css_text(self.rel_path, unescaped_twice))
             self._block_tag = None
             self._block_is_json = False
             self._block_in_svg = False
             self._block_buf = []
-        if low == "svg" and self._svg_depth > self._base_svg_depth:
-            self._svg_depth -= 1
+        if low in _FOREIGN_ROOT_TAGS and len(self._foreign_stack) > self._base_foreign_depth and self._foreign_stack[-1] == low:
+            self._foreign_stack.pop()
 
     def handle_comment(self, data: str) -> None:
+        if self._rcdata_tag is not None:
+            self.issues.append(f"{self.rel_path}: 禁止在 <{self._rcdata_tag}> 内包含 HTML 注释")
+            return
         if data.startswith((">", "->")) or "--!>" in data or "<!--" in data or "-->" in data:
             self.issues.append(f"{self.rel_path}: 禁止畸形或可提前闭合的 HTML 注释")
 
     def handle_decl(self, decl: str) -> None:
+        if self._rcdata_tag is not None:
+            self.issues.append(f"{self.rel_path}: 禁止在 <{self._rcdata_tag}> 内包含声明")
+            return
         if decl.strip().lower() != "doctype html":
             self.issues.append(f"{self.rel_path}: 禁止非标准声明 <!{decl}>")
 
@@ -610,7 +762,14 @@ class _MarkupScanner(HTMLParser):
         self.issues.append(f"{self.rel_path}: 禁止未知声明或 CDATA 块")
 
     def handle_pi(self, data: str) -> None:
-        if not self.is_svg or not data.lstrip().lower().startswith("xml"):
+        stripped = data.lstrip()
+        if (
+            self._rcdata_tag is not None
+            or not self.is_svg
+            or not _XML_DECL_PI_RE.match(stripped)
+            or _EXTERNAL_PROTO_RE.search(stripped)
+            or "//" in stripped
+        ):
             self.issues.append(f"{self.rel_path}: 禁止处理指令 <?...?>")
 
 
@@ -639,6 +798,8 @@ def scan_panel_text(rel_path: str, text: str, suffix: str) -> list[str]:
         scanner.close()
         if scanner._block_tag is not None:
             scanner.issues.append(f"{rel_path}: 存在未闭合的 <{scanner._block_tag}> 标签")
+        if scanner._rcdata_tag is not None:
+            scanner.issues.append(f"{rel_path}: 存在未闭合的 <{scanner._rcdata_tag}> 标签")
         issues.extend(scanner.issues)
         if ext == ".svg":
             scrubbed = _strip_allowed_svg_xmlns(text)
@@ -728,10 +889,10 @@ class _PanelHtmlAssembler(HTMLParser):
         self._inline_bytes = 0
         self._file_cache: dict[str, bytes] = {}
         self._data_uri_cache: dict[str, str] = {}
-        self._svg_depth = 0
+        self._foreign_stack: list[str] = []
+        self._rcdata_tag: str | None = None
         self._inline_tag: str | None = None
         self._inline_is_json = False
-        self._inline_in_svg = False
         self._inline_attrs: list[tuple[str, str | None]] = []
         self._inline_buf: list[str] = []
         self._skip_external_script = False
@@ -777,10 +938,10 @@ class _PanelHtmlAssembler(HTMLParser):
         self._data_uri_cache[resolved] = uri
         return uri
 
-    def _rewrite_srcset(self, tag: str, attr_name: str, raw_val: str) -> str:
+    def _rewrite_srcset(self, tag: str, attr_name: str, raw_val: str, budget: int | None = None) -> str:
         rewritten_items: list[str] = []
         used = 0
-        budget = self._remaining_bytes()
+        limit = self._remaining_bytes() if budget is None else max(0, budget)
         for cand_url, desc in _split_srcset_candidates(raw_val):
             compact = _normalize_url_for_check(cand_url)
             if _EXTERNAL_PROTO_RE.search(compact) or compact.startswith("//") or compact.startswith("/"):
@@ -793,7 +954,7 @@ class _PanelHtmlAssembler(HTMLParser):
                 uri = self._asset_to_data_uri(resolved)
                 entry = f"{uri} {desc}".strip()
             used += len(entry.encode("utf-8")) + 2
-            if used > budget:
+            if used > limit:
                 raise PanelBundleError(
                     f"面板 {attr_name} 内联体积超过单面板上限 {self._max_bytes} B（512 KiB）"
                 )
@@ -802,6 +963,22 @@ class _PanelHtmlAssembler(HTMLParser):
 
     def _validate_and_rewrite_attrs(self, tag: str, attrs: list[tuple[str, str | None]]) -> list[tuple[str, str | None]]:
         rewritten: list[tuple[str, str | None]] = []
+        tag_budget = self._remaining_bytes()
+        tag_used = len(tag.encode("utf-8")) + 4
+
+        def _append_attr(attr_name: str, attr_val: str | None) -> None:
+            nonlocal tag_used
+            if attr_val is None:
+                delta = len(attr_name.encode("utf-8")) + 1
+            else:
+                delta = len(attr_name.encode("utf-8")) + len(html.escape(attr_val, quote=True).encode("utf-8")) + 4
+            tag_used += delta
+            if tag_used > tag_budget:
+                raise PanelBundleError(
+                    f"面板 <{tag}> 属性内联体积超过单面板上限 {self._max_bytes} B（512 KiB），已提前中止"
+                )
+            rewritten.append((attr_name, attr_val))
+
         rel_tokens = {
             tok
             for k, v in attrs
@@ -817,25 +994,28 @@ class _PanelHtmlAssembler(HTMLParser):
                 raise PanelBundleError(f"{self.entry_rel}: 禁止自写 <meta http-equiv>（CSP 由宿主锁死）")
             if name == "ping":
                 raise PanelBundleError(f"{self.entry_rel}: 禁止使用 ping 属性")
+            anim_err = _check_svg_animation_attr(self.entry_rel, tag, name, val)
+            if anim_err:
+                raise PanelBundleError(anim_err)
             if name == "style" and val:
                 inlined_style = _inline_css_urls(
                     self.plugin_root,
                     self.assets_dir,
                     self.entry_rel,
                     html.unescape(val),
-                    max_bytes=self._remaining_bytes(),
+                    max_bytes=max(0, tag_budget - tag_used),
                     file_cache=self._file_cache,
                     data_uri_cache=self._data_uri_cache,
                 )
-                rewritten.append((raw_name, inlined_style))
+                _append_attr(raw_name, inlined_style)
                 continue
             if name in ("srcset", "imagesrcset") and val:
-                rewritten.append((raw_name, self._rewrite_srcset(tag, name, val)))
+                _append_attr(raw_name, self._rewrite_srcset(tag, name, val, budget=max(0, tag_budget - tag_used)))
                 continue
             if name in _URL_ATTRS and val:
                 compact = _normalize_url_for_check(val)
-                if name == "href" and compact.startswith("#"):
-                    rewritten.append((raw_name, val))
+                if name in ("href", "xlink:href") and compact.startswith("#"):
+                    _append_attr(raw_name, val)
                     continue
                 if compact.lower().startswith("data:"):
                     data_allowed = (name in _DATA_URI_ALLOWED_ATTRS) or (
@@ -844,26 +1024,33 @@ class _PanelHtmlAssembler(HTMLParser):
                     if not data_allowed:
                         raise PanelBundleError(f"{self.entry_rel}: <{tag} {name}> 禁止使用 data URI")
                     _check_data_uri(val, _ALLOWED_DATA_IMG_MIMES, f"{self.entry_rel} <{tag} {name}>")
-                    rewritten.append((raw_name, val))
+                    _append_attr(raw_name, val)
                     continue
                 if _EXTERNAL_PROTO_RE.search(compact) or compact.startswith("//") or compact.startswith("/"):
                     raise PanelBundleError(f"{self.entry_rel}: <{tag} {name}> 禁止外链或绝对路径: {val!r}")
                 if (tag in ("img", "source") and name == "src") or (tag == "link" and name == "href"):
                     resolved = resolve_panel_ref(self.entry_rel, val, self.assets_dir)
-                    rewritten.append((raw_name, self._asset_to_data_uri(resolved)))
+                    _append_attr(raw_name, self._asset_to_data_uri(resolved))
                     continue
                 raise PanelBundleError(f"{self.entry_rel}: <{tag} {name}> 不支持的外部资源引用: {val!r}")
-            rewritten.append((raw_name, raw_val))
+            _append_attr(raw_name, raw_val)
         return rewritten
 
     def _handle_tag(self, tag: str, attrs: list[tuple[str, str | None]], self_closing: bool) -> None:
         low = tag.lower()
-        forbidden = _FORBIDDEN_SVG_TAGS if self._svg_depth > 0 else _FORBIDDEN_HTML_TAGS
+        if self._rcdata_tag is not None:
+            raise PanelBundleError(f"{self.entry_rel}: 禁止在 <{self._rcdata_tag}> 内嵌套标签 <{low}>")
+        dup = _find_duplicate_attr(attrs)
+        if dup is not None:
+            raise PanelBundleError(f"{self.entry_rel}: 禁止在 <{low}> 上重复声明属性 {dup}")
+        forbidden = _FORBIDDEN_INLINE_FOREIGN_TAGS if self._foreign_stack else _FORBIDDEN_HTML_TAGS
         if low in forbidden:
             raise PanelBundleError(f"{self.entry_rel}: 禁止使用 <{low}> 标签")
-        if self_closing and low in ("script", "style"):
+        if self_closing and low in ("script", "style", "textarea", "title", "desc"):
             raise PanelBundleError(f"{self.entry_rel}: 禁止自闭合 <{low}/> 标签")
-        attr_map = {k.lower(): ("" if v is None else v.strip()) for k, v in attrs}
+        attr_map: dict[str, str] = {}
+        for k, v in attrs:
+            attr_map.setdefault(k.lower(), "" if v is None else v.strip())
 
         if low == "link":
             rel_tokens = set(attr_map.get("rel", "").lower().split())
@@ -918,7 +1105,6 @@ class _PanelHtmlAssembler(HTMLParser):
                 return
             self._inline_tag = "script"
             self._inline_is_json = (script_type == "application/json")
-            self._inline_in_svg = False
             self._inline_attrs = safe_attrs
             self._inline_buf = []
             self._inline_bytes = 0
@@ -928,7 +1114,6 @@ class _PanelHtmlAssembler(HTMLParser):
             safe_attrs = self._validate_and_rewrite_attrs(low, attrs)
             self._inline_tag = "style"
             self._inline_is_json = False
-            self._inline_in_svg = self._svg_depth > 0
             self._inline_attrs = safe_attrs
             self._inline_buf = []
             self._inline_bytes = 0
@@ -937,8 +1122,10 @@ class _PanelHtmlAssembler(HTMLParser):
         rewritten = self._validate_and_rewrite_attrs(low, attrs)
         end = " />" if (self_closing and low not in _VOID_HTML_TAGS) else ">"
         self._append_out(f"<{tag}{_format_attrs(rewritten)}{end}")
-        if low == "svg" and not self_closing:
-            self._svg_depth += 1
+        if low in _FOREIGN_ROOT_TAGS and not self_closing:
+            self._foreign_stack.append(low)
+        if not self_closing and (low in _RCDATA_TAGS or (self._foreign_stack and low in _FOREIGN_TEXT_TAGS)):
+            self._rcdata_tag = low
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self._handle_tag(tag, attrs, self_closing=False)
@@ -948,6 +1135,12 @@ class _PanelHtmlAssembler(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         low = tag.lower()
+        if self._rcdata_tag is not None:
+            if low != self._rcdata_tag:
+                raise PanelBundleError(f"{self.entry_rel}: <{self._rcdata_tag}> 内禁止出现非匹配结束标签 </{low}>")
+            self._rcdata_tag = None
+            self._append_out(f"</{tag}>")
+            return
         if self._skip_external_script and low == "script":
             self._skip_external_script = False
             return
@@ -963,13 +1156,12 @@ class _PanelHtmlAssembler(HTMLParser):
                         raise PanelBundleError(issues[0])
                 safe_body = escape_script_content(body)
             else:
-                css_body = html.unescape(body) if self._inline_in_svg else body
                 safe_body = escape_style_content(
                     _inline_css_urls(
                         self.plugin_root,
                         self.assets_dir,
                         self.entry_rel,
-                        css_body,
+                        body,
                         max_bytes=self._remaining_bytes(),
                         file_cache=self._file_cache,
                         data_uri_cache=self._data_uri_cache,
@@ -978,18 +1170,22 @@ class _PanelHtmlAssembler(HTMLParser):
             self._append_out(f"<{low}{_format_attrs(self._inline_attrs)}>{safe_body}</{low}>")
             self._inline_tag = None
             self._inline_is_json = False
-            self._inline_in_svg = False
             self._inline_attrs = []
             self._inline_buf = []
             self._inline_bytes = 0
             return
         if low in _VOID_HTML_TAGS:
             return
-        if low == "svg" and self._svg_depth > 0:
-            self._svg_depth -= 1
+        if low in _FOREIGN_ROOT_TAGS and self._foreign_stack and self._foreign_stack[-1] == low:
+            self._foreign_stack.pop()
         self._append_out(f"</{tag}>")
 
     def handle_data(self, data: str) -> None:
+        if self._rcdata_tag is not None:
+            if "<" in data or ">" in data:
+                raise PanelBundleError(f"{self.entry_rel}: 禁止在 <{self._rcdata_tag}> 内包含原始尖括号")
+            self._append_out(data)
+            return
         if self._skip_external_script:
             if data.strip():
                 raise PanelBundleError(f"{self.entry_rel}: 带 src 的 <script> 标签内禁止同时写行内代码")
@@ -997,6 +1193,8 @@ class _PanelHtmlAssembler(HTMLParser):
         if self._inline_tag is not None:
             self._append_inline(data)
             return
+        if "<!--" in data:
+            raise PanelBundleError(f"{self.entry_rel}: 禁止未闭合的 HTML 注释")
         self._append_out(data)
 
     def handle_entityref(self, name: str) -> None:
@@ -1014,10 +1212,14 @@ class _PanelHtmlAssembler(HTMLParser):
             self._append_out(chunk)
 
     def handle_comment(self, data: str) -> None:
+        if self._rcdata_tag is not None:
+            raise PanelBundleError(f"{self.entry_rel}: 禁止在 <{self._rcdata_tag}> 内包含 HTML 注释")
         # Always drop HTML comments from the assembled bundle to eliminate HTML5 comment parsing differentials.
         return
 
     def handle_decl(self, decl: str) -> None:
+        if self._rcdata_tag is not None:
+            raise PanelBundleError(f"{self.entry_rel}: 禁止在 <{self._rcdata_tag}> 内包含声明")
         if decl.strip().lower() != "doctype html":
             raise PanelBundleError(f"{self.entry_rel}: 禁止非标准声明 <!{decl}>")
         self._append_out(f"<!{decl}>")
@@ -1031,6 +1233,8 @@ class _PanelHtmlAssembler(HTMLParser):
     def finish(self) -> str:
         if self._inline_tag is not None or self._skip_external_script:
             raise PanelBundleError(f"{self.entry_rel}: 存在未闭合的 <script> 或 <style> 标签")
+        if self._rcdata_tag is not None:
+            raise PanelBundleError(f"{self.entry_rel}: 存在未闭合的 <{self._rcdata_tag}> 标签")
         return "".join(self.out)
 
 
@@ -1065,12 +1269,106 @@ def assemble_panel_bundle(plugin_root: Path, panel: pm.PanelEntrySpec) -> dict[s
     }
 
 
-def assemble_plugin_panel(plugin_root: Path, manifest: pm.Manifest, panel_id: str) -> dict[str, str]:
-    """Locate ``panel_id`` on ``manifest`` and return its assembled ``{sha256, html}`` bundle."""
+def check_plugin_panels_total_bytes(
+    plugin_root: Path,
+    manifest: pm.Manifest,
+    required_panel_id: str = "",
+) -> int:
+    """Ensure combined static assets across all declared panels of ``manifest`` stay within 2 MiB."""
+    seen_files: dict[str, int] = {}
     for panel in manifest.panels:
-        if panel.id == panel_id:
-            return assemble_panel_bundle(plugin_root, panel)
-    raise PanelBundleError(f"插件 {manifest.id} 未声明面板: {panel_id!r}")
+        try:
+            files = scan_panel_dir(plugin_root, panel.assets_dir)
+        except PanelBundleError:
+            if panel.id == required_panel_id:
+                raise
+            # Ignore absent sibling panel dirs during targeted single-panel assembly while still rejecting real violations.
+            target_dir = plugin_root / PurePosixPath(panel.assets_dir)
+            if target_dir.exists() or target_dir.is_symlink():
+                raise
+            continue
+        for rel_posix, size in files:
+            seen_files.setdefault(rel_posix, size)
+    total = sum(seen_files.values())
+    if total > pm.PLUGIN_PANELS_MAX_TOTAL_BYTES:
+        raise PanelBundleError(
+            f"插件全部面板静态资源总体积 {total} B 超过上限 {pm.PLUGIN_PANELS_MAX_TOTAL_BYTES} B（2 MiB）"
+        )
+    return total
+
+
+def assemble_plugin_panel(plugin_root: Path, manifest: pm.Manifest, panel_id: str) -> dict[str, str]:
+    """Locate ``panel_id`` on ``manifest``, enforce the 2 MiB plugin budget, and return ``{sha256, html}``."""
+    target = next((panel for panel in manifest.panels if panel.id == panel_id), None)
+    if target is None:
+        raise PanelBundleError(f"插件 {manifest.id} 未声明面板: {panel_id!r}")
+    check_plugin_panels_total_bytes(plugin_root, manifest, required_panel_id=target.id)
+    return assemble_panel_bundle(plugin_root, target)
+
+
+def check_panel_cross_refs(manifest: pm.Manifest) -> tuple[list[str], list[str]]:
+    """V13: cross-check panel declarations against permissions, runtime, mcp_servers, mount_mode and tool visibility."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    perms = manifest.permissions
+    mcp_by_id = {server.id: server for server in manifest.mcp_servers}
+    panel_mcp_ids = {panel.mcp_server for panel in manifest.panels if panel.mcp_server}
+
+    if manifest.panels and not perms.panel_open:
+        errors.append("[V13] 声明 contributes.panels 时必须在 permissions.panel_open 中设为 true")
+
+    for panel in manifest.panels:
+        if panel.auto_open and not panel.trigger_tools:
+            errors.append(f"[V13] 面板 {panel.id} 开启 auto_open 时必须声明 trigger_tools")
+        if panel.rpc_backend == "plugin_rpc" and manifest.runtime is None:
+            errors.append(f"[V13] 面板 {panel.id} 使用 plugin_rpc 后端时必须声明 runtime")
+        if panel.mcp_server:
+            server = mcp_by_id.get(panel.mcp_server)
+            if server is None:
+                errors.append(
+                    f"[V13] 面板 {panel.id} 关联的 mcp_server ({panel.mcp_server!r}) 未在 contributes.mcp_servers 中声明"
+                )
+            else:
+                if panel.rpc_backend == "mcp" and not server.panel_read_only_tools():
+                    errors.append(
+                        f"[V13] 面板 {panel.id} 使用 mcp 后端，但 {server.id}.tools 中没有对 panel 可见的只读工具（side_effect=read_only）"
+                    )
+                if server.tools:
+                    tool_map = {tool.name: tool for tool in server.tools}
+                    for trigger in panel.trigger_tools:
+                        decl = tool_map.get(trigger)
+                        if decl is None:
+                            errors.append(
+                                f"[V13] 面板 {panel.id} 的 trigger_tools 含 {trigger!r}，但未在 {server.id}.tools 中声明"
+                            )
+                        elif not decl.visible_to_model:
+                            errors.append(
+                                f"[V13] 面板 {panel.id} 的 trigger_tools 含 {trigger!r}，但 {server.id}.tools 未对其开放 model 可见性"
+                            )
+
+    for server in manifest.mcp_servers:
+        if server.id in panel_mcp_ids:
+            if server.mount_mode == "always":
+                if server.eager_hint == "eager":
+                    errors.append(
+                        f"[V13] 面板关联的 MCP Server {server.id!r} 禁止同时设置 mount_mode=\"always\" 与 eager_hint=\"eager\""
+                    )
+                else:
+                    warnings.append(
+                        f"[V13] 面板关联的 MCP Server {server.id!r} 建议改为 mount_mode=\"on_demand\" 以按话题按需挂载"
+                    )
+        elif server.mount_mode == "on_demand":
+            errors.append(f"[V13] MCP Server {server.id!r} 未关联任何面板，不能声明 mount_mode=\"on_demand\"")
+
+    if (
+        perms.topic_backend_steer
+        and perms.network_hosts
+        and pm.RISK_RANK[perms.risk_level] < pm.RISK_RANK["medium"]
+    ):
+        errors.append(
+            "[V13] 同时声明 permissions.topic_backend_steer 与非空 network_hosts 时，permissions.risk_level 不能低于 medium"
+        )
+    return errors, warnings
 
 
 def validate_panel_assets(plugin_root: Path, manifest: pm.Manifest) -> list[str]:

@@ -86,6 +86,7 @@ class PluginManager:
         self.auth.clear_temp_state_on_startup()
         reset_runtime = self.supervisor.reconcile_runtime_on_startup()
         skills = plugin_store.rebuild_active_skills(self.paths)
+        plugin_store.reconcile_topic_bindings(self.paths)
         plugin_store.rebuild_active_panels(self.paths)
         return {
             "uninstalls": uninstalls,
@@ -257,6 +258,7 @@ class PluginManager:
                                 "op_run_id": op_id,
                             }
                         self.supervisor.record_registry_state(plugin_id)
+                        self._emit_lifecycle("reloaded", plugin_id)
                         outcome = ("failed", err_msg, "", True)
                         raise
                 if not verified:
@@ -427,6 +429,7 @@ class PluginManager:
                         err_text = self.supervisor.log_ring(plugin_id).sanitize(str(exc))
                         plugin_ops.update_step(self.paths, op_id, "start", "failed", error=err_text)
                         self.supervisor.record_registry_state(plugin_id)
+                        self._emit_lifecycle("reloaded", plugin_id)
                         outcome = ("failed", err_text, "", True)
                         raise
                     plugin_ops.update_step(self.paths, op_id, "start", "done")

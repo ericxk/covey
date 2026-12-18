@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from covey.app.plugins import plugin_topic_steer
-from covey.core import browser_client, mcp_tap, plugin_inject, plugin_store
+from covey.core import browser_client, mcp_tap, plugin_inject, plugin_manifest, plugin_store
 from covey.core.file_lock import file_lock
 from covey.core.state import ensure_private_dir
 
@@ -285,11 +285,17 @@ class PanelEventsService:
             mcp_tap.safe_segment(panel_id)
         except ValueError:
             return False
-        record = plugin_store.get_installed(self.paths, plugin_id)
+        try:
+            record = plugin_store.get_installed(self.paths, plugin_id)
+        except ValueError:
+            return False
         if not record or not record.get("enabled"):
             return False
         version = str(record.get("current_version") or "").strip()
-        manifest = plugin_store.installed_manifest(self.paths.plugin_version_dir(plugin_id, version)) if version else None
+        try:
+            manifest = plugin_store.installed_manifest(self.paths.plugin_version_dir(plugin_id, version)) if version else None
+        except (plugin_manifest.ManifestError, OSError, ValueError):
+            return False
         if manifest is None or not manifest.permissions.panel_open:
             return False
         if not any(p.id == panel_id for p in manifest.panels):
@@ -299,7 +305,7 @@ class PanelEventsService:
         if not isinstance(binding, Mapping):
             return False
         bound_panels = [str(pid).strip() for pid in (binding.get("panel_ids") or ()) if str(pid).strip()]
-        if bound_panels and panel_id not in bound_panels:
+        if not bound_panels or panel_id not in bound_panels:
             return False
         if require_topic_allowed:
             access = getattr(self._runtime, "access", None)
@@ -365,7 +371,12 @@ class PanelEventsService:
             rebuilt["ts"] = orig_ts
         if bool(packet.get("truncated")) and not rebuilt.get("truncated"):
             rebuilt["truncated"] = True
-            rebuilt["truncated_bytes"] = max(1, int(packet.get("truncated_bytes") or 1))
+            raw_tb = packet.get("truncated_bytes")
+            try:
+                tb = int(raw_tb) if (raw_tb is not None and not isinstance(raw_tb, bool)) else 1
+            except (TypeError, ValueError):
+                tb = 1
+            rebuilt["truncated_bytes"] = max(1, tb)
         return rebuilt
 
     def _ingest_uds_packet(self, packet: dict[str, Any]) -> dict[str, Any] | None:
@@ -385,6 +396,9 @@ class PanelEventsService:
             return None
         if not self._validate_plugin_panel(plugin_id, topic_key, panel_id, require_topic_allowed=True):
             self._log(f"panel events uds rejected unbound or disallowed panel {plugin_id}:{panel_id} on {topic_key}")
+            return None
+        if not self._allow_plugin_event_rate(plugin_id, topic_key):
+            self._log(f"panel events uds rate limited for {plugin_id} on {topic_key}")
             return None
         persisted = bool(packet.pop("persisted", False))
         if persisted:
@@ -417,6 +431,8 @@ class PanelEventsService:
         raw_event = str(params.get("event", "")).strip()
         if not raw_event:
             raw_event = str(params.get("tool", "")).strip() or "panel_event"
+        if sanitizer is not None:
+            raw_event = sanitizer(raw_event).strip() or "panel_event"
         event_name = raw_event if len(raw_event) <= 64 else (raw_event[:63] + "…")
         raw_kind = str(params.get("kind") or "panel_state").strip()
         kind = raw_kind if raw_kind in _PANEL_EVENT_KINDS else "panel_state"
@@ -456,18 +472,36 @@ class PanelEventsService:
             return False
         if event_id:
             seen.append(event_id)
-        seq = int(stored.get("seq") or 0)
+        raw_seq = stored.get("seq")
+        try:
+            seq = int(raw_seq) if (raw_seq is not None and not isinstance(raw_seq, bool)) else 0
+        except (TypeError, ValueError):
+            seq = 0
         self._seqs[key] = max(self._seqs.get(key, 0), seq)
         ring = self._rings.setdefault(key, collections.deque(maxlen=RING_SIZE))
         ring.append(stored)
+        prev_ref = self._refs.get(key)
         summary_obj = stored.get("summary")
-        summary_text = str(summary_obj.get("text") or "") if isinstance(summary_obj, Mapping) else ""
-        attention = bool(summary_obj.get("attention")) if isinstance(summary_obj, Mapping) else False
+        if isinstance(summary_obj, Mapping):
+            raw_text = str(summary_obj.get("text") or "")
+            summary_text = raw_text if raw_text else (str(prev_ref.get("summary") or "") if prev_ref else "")
+            if isinstance(summary_obj.get("attention"), bool):
+                attention = summary_obj["attention"]
+            else:
+                attention = bool(prev_ref.get("attention")) if prev_ref else False
+        else:
+            summary_text = str(prev_ref.get("summary") or "") if prev_ref else ""
+            attention = bool(prev_ref.get("attention")) if prev_ref else False
+        raw_ts = stored.get("ts")
+        try:
+            updated_at = int(raw_ts) if (raw_ts is not None and not isinstance(raw_ts, bool)) else int(time.time() * 1000)
+        except (TypeError, ValueError):
+            updated_at = int(time.time() * 1000)
         self._refs[key] = {
             "plugin_id": key[1],
             "panel_id": key[2],
             "last_seq": self._seqs[key],
-            "updated_at": int(stored.get("ts") or int(time.time() * 1000)),
+            "updated_at": updated_at,
             "turn_key": str(stored.get("turn_key") or ""),
             "attention": attention,
             "summary": summary_text,
@@ -577,28 +611,67 @@ class PanelEventsService:
                     stored = {**event, "seq": seq}
                     line = mcp_tap._encode_event(stored)
                     try:
+                        cur_size = target.stat().st_size if target.exists() else 0
+                    except OSError:
+                        cur_size = offset
+                    raw_write = (b"\n" + line) if cur_size > offset else line
+                    try:
                         fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+                        written = 0
+                        pre_size = 0
                         try:
-                            view = memoryview(line)
-                            written = 0
-                            while written < len(line):
+                            pre_size = os.fstat(fd).st_size
+                            view = memoryview(raw_write)
+                            while written < len(raw_write):
                                 step = os.write(fd, view[written:])
                                 if step <= 0:
                                     raise OSError("short write appending panel event")
                                 written += step
+                            end_size = os.fstat(fd).st_size
+                        except OSError:
+                            if written > 0:
+                                try:
+                                    os.ftruncate(fd, pre_size)
+                                except OSError:
+                                    pass
+                            raise
                         finally:
                             os.close(fd)
-                        self._disk_state[key] = (offset + len(line), seq)
+                        self._disk_state[key] = (end_size, seq)
                     except OSError as exc:
                         self._log(f"panel event jsonl append failed: {exc}")
-                    self._put_memory_locked(key, stored)
+                        stored = None
+                    else:
+                        self._put_memory_locked(key, stored)
                     listeners = list(self._listeners)
         to_notify = [*synced, stored] if stored is not None else synced
         if to_notify:
             self._notify_listeners(listeners, to_notify)
         return stored
 
+    def _refresh_if_disk_advanced(self, topic_key: str, plugin_id: str, panel_id: str) -> None:
+        """Lightweight ``stat().st_size`` check so a dropped final UDS wakeup or cold restart stays synchronized."""
+        key = (topic_key, plugin_id, panel_id)
+        try:
+            target = mcp_tap.event_jsonl_path(self.events_dir, topic_key, plugin_id, panel_id)
+        except ValueError:
+            return
+        try:
+            size = target.stat().st_size
+        except OSError:
+            return
+        with self._lock:
+            offset, _disk_seq = self._disk_state.get(key, (0, 0))
+            if size == offset:
+                return
+            with file_lock(target.with_suffix(".lock")):
+                emitted = self._sync_disk_locked(topic_key, plugin_id, panel_id)
+            listeners = list(self._listeners)
+        if emitted:
+            self._notify_listeners(listeners, emitted)
+
     def last_seq(self, topic_key: str, plugin_id: str, panel_id: str) -> int:
+        self._refresh_if_disk_advanced(topic_key, plugin_id, panel_id)
         key = (topic_key, plugin_id, panel_id)
         with self._lock:
             if key in self._seqs:
@@ -616,6 +689,7 @@ class PanelEventsService:
         after_seq: int = 0,
     ) -> list[dict[str, Any]]:
         """Return recent events from the 16-entry ring buffer, falling back to JSONL when older history is requested."""
+        self._refresh_if_disk_advanced(topic_key, plugin_id, panel_id)
         cap = max(1, min(MAX_JSONL_READ_LIMIT, int(limit)))
         key = (topic_key, plugin_id, panel_id)
         with self._lock:
@@ -633,9 +707,31 @@ class PanelEventsService:
         return [dict(item) for item in ring if int(item.get("seq") or 0) > after_seq][-cap:]
 
     def panel_refs(self, topic_key: str) -> list[dict[str, Any]]:
-        """Return lightweight per-panel summary entries for ``topic_key``."""
+        """Return lightweight per-panel summary entries for ``topic_key`` (cold-booting from JSONL if needed)."""
+        try:
+            t_seg = mcp_tap.safe_segment(topic_key)
+        except ValueError:
+            return []
+        topic_dir = self.events_dir / t_seg
+        if topic_dir.is_dir() and not topic_dir.is_symlink():
+            try:
+                plugin_dirs = sorted(topic_dir.iterdir())
+            except OSError:
+                plugin_dirs = []
+            for plg_dir in plugin_dirs:
+                if not plg_dir.is_dir() or plg_dir.is_symlink():
+                    continue
+                plg_id = plg_dir.name
+                try:
+                    panel_files = sorted(plg_dir.iterdir())
+                except OSError:
+                    continue
+                for pfile in panel_files:
+                    if not pfile.is_file() or pfile.is_symlink() or pfile.suffix != ".jsonl":
+                        continue
+                    self._refresh_if_disk_advanced(t_seg, plg_id, pfile.stem)
         with self._lock:
-            items = [dict(ref) for (tk, _plg, _pid), ref in self._refs.items() if tk == topic_key]
+            items = [dict(ref) for (tk, _plg, _pid), ref in self._refs.items() if tk == t_seg]
         items.sort(
             key=lambda item: (
                 -int(item.get("updated_at") or 0),

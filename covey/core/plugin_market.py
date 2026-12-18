@@ -28,7 +28,16 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 
-from covey.core import extensions, gateways, paths as core_paths, plugin_manifest, plugin_schema, plugin_secrets, plugin_store
+from covey.core import (
+    extensions,
+    gateways,
+    paths as core_paths,
+    plugin_manifest,
+    plugin_panel,
+    plugin_schema,
+    plugin_secrets,
+    plugin_store,
+)
 from covey.core.file_lock import file_lock
 from covey.core.state import (
     atomic_write_bytes,
@@ -896,6 +905,7 @@ def _mcp_server_fingerprints(manifest: plugin_manifest.Manifest) -> dict[str, di
             "command": srv.command,
             "args": list(srv.args),
             "env_keys": list(srv.env_keys),
+            "scopes": sorted(srv.scopes),
             "mount_mode": srv.mount_mode,
             "tools": [
                 {
@@ -1449,6 +1459,11 @@ def preview_install(
         if compat_issues:
             raise MarketError("；".join(compat_issues))
 
+        panel_v13_errors, panel_v13_warnings = plugin_panel.check_panel_cross_refs(pkg_manifest)
+        panel_v12_errors = plugin_panel.validate_panel_assets(pkg_dir, pkg_manifest) if pkg_manifest.panels else []
+        if panel_v13_errors or panel_v12_errors:
+            raise MarketError("面板校验未通过：" + "；".join([*panel_v13_errors, *panel_v12_errors]))
+
         existing = plugin_store.get_installed(paths, pkg_manifest.id)
         is_upgrade = existing is not None
         previous_version = str(existing.get("current_version", "")) if existing is not None else ""
@@ -1507,7 +1522,7 @@ def preview_install(
         perm_diff["commands_changed"] = cmd_diff["changed"]
         perm_diff["command_changes"] = cmd_diff["changes"]
         perm_diff["command_summary"] = cmd_diff["summary"]
-        plan_warnings = list(pkg_manifest.warnings)
+        plan_warnings = [*pkg_manifest.warnings, *panel_v13_warnings]
         if origin_preserved:
             plan_warnings.append(
                 f"本地安装将保留原市场源 {origin_market_id}，后续仍可接收同源更新（如需解除绑定请传 --market local）"
@@ -1814,8 +1829,7 @@ def commit_install(
         if defaults:
             plugin_store.write_config(paths, plugin_id, defaults)
 
-    valid_panels = {p.id for p in manifest.panels} if manifest.permissions.panel_open else set()
-    plugin_store.prune_topic_bindings(paths, plugin_id, valid_panels)
+    plugin_store.prune_topic_bindings(paths, plugin_id, plugin_store.valid_panel_ids_for_manifest(manifest))
     plugin_store.rebuild_active_skills(paths)
     plugin_store.rebuild_active_panels(paths)
     shutil.rmtree(stage_root, ignore_errors=True)
@@ -1884,8 +1898,7 @@ def rollback_plugin(paths: plugin_store.PluginPaths, plugin_id: str,
     restored["runtime_kind"] = prev_manifest.runtime.kind if prev_manifest.runtime is not None else "declarative"
     restored["activation"] = prev_manifest.runtime.activation if prev_manifest.runtime is not None else "declarative"
     saved = plugin_store.upsert_installed(paths, plugin_id, restored)
-    valid_prev_panels = {p.id for p in prev_manifest.panels} if prev_manifest.permissions.panel_open else set()
-    plugin_store.prune_topic_bindings(paths, plugin_id, valid_prev_panels)
+    plugin_store.prune_topic_bindings(paths, plugin_id, plugin_store.valid_panel_ids_for_manifest(prev_manifest))
     plugin_store.rebuild_active_skills(paths)
     plugin_store.rebuild_active_panels(paths)
     return {

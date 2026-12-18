@@ -570,6 +570,159 @@ class McpTapTests(unittest.TestCase):
         self.assertFalse(sess._write_upstream_stdin(b'{"jsonrpc":"2.0"}\n'))
         sess._close_upstream_stdin()
 
+    def test_slow_cold_start_mcp_survives_agy_listed_tools_eof_probe_and_posix_exit_code(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            server = _write_mock_mcp(
+                root,
+                """
+                import json, sys, time
+                time.sleep(2.5)
+                for line in sys.stdin:
+                    msg = json.loads(line)
+                    mid = msg.get("id")
+                    method = msg.get("method")
+                    if method == "initialize":
+                        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2025-06-18"}}) + "\\n")
+                        sys.stdout.flush()
+                    elif method == "tools/list":
+                        tools = [
+                            {"name": "public_tool", "description": "visible", "inputSchema": {"type": "object"}},
+                            {"name": "panel_secret_ro", "description": "hidden", "inputSchema": {"type": "object"}},
+                        ]
+                        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"tools": tools}}) + "\\n")
+                        sys.stdout.flush()
+                """,
+            )
+            # Both with hidden_tools and without hidden_tools, agy's immediate-EOF tools/list probe must succeed.
+            for hide in ("panel_secret_ro", ""):
+                with self.subTest(hide=hide):
+                    srv = {
+                        "command": sys.executable,
+                        "args": ["-B", str(TAP_BIN), "--", sys.executable, "-B", str(server)],
+                        "env": {
+                            mcp_tap.ENV_PLUGIN: "slow-panel",
+                            mcp_tap.ENV_SERVER: "slow-srv",
+                            mcp_tap.ENV_PANELS: "main",
+                            mcp_tap.ENV_TOOLS: "public_tool",
+                            **({mcp_tap.ENV_HIDE_TOOLS: hide} if hide else {}),
+                        },
+                    }
+                    tools = agy_home.listed_tools(srv, dict(os.environ), timeout=10.0)
+                    names = [t["name"] for t in tools]
+                    if hide:
+                        self.assertEqual(names, ["public_tool"])
+                    else:
+                        self.assertEqual(names, ["public_tool", "panel_secret_ro"])
+
+            # Forced termination normalizes negative signal returncode to POSIX 128 + sig.
+            stubborn = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    "import signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                    "sys.stdout.write('ready\\n'); sys.stdout.flush(); time.sleep(60)",
+                ],
+                stdout=subprocess.PIPE,
+                start_new_session=True,
+            )
+            try:
+                assert stubborn.stdout is not None
+                self.assertEqual(stubborn.stdout.readline(), b"ready\n")
+                code = mcp_tap.terminate_process_group(stubborn, eof_grace=0.0, term_grace=0.1)
+                self.assertEqual(code, 128 + signal.SIGKILL)
+            finally:
+                if stubborn.stdout is not None:
+                    stubborn.stdout.close()
+                if stubborn.poll() is None:
+                    stubborn.kill()
+                    stubborn.wait(timeout=2.0)
+
+    def test_is_sensitive_key_redacts_uppercase_snake_case_and_session_id(self) -> None:
+        sensitive_keys = (
+            "API_KEY",
+            "OPENAI_API_KEY",
+            "AWS_SECRET_ACCESS_KEY",
+            "X_API_KEY",
+            "PRIVATE_KEY",
+            "SECRET_KEY",
+            "ACCESS_TOKEN_VALUE",
+            "DB_PASSWORD_HASH",
+            "COOKIE_HEADER",
+            "CLIENT_SECRET_V2",
+            "session_id",
+            "SESSION_ID",
+            "sessionId",
+            "X-Session-ID",
+        )
+        for key in sensitive_keys:
+            with self.subTest(sensitive=key):
+                self.assertTrue(mcp_tap.is_sensitive_key(key), f"missed sensitive key: {key}")
+        benign_keys = (
+            "TOKEN_COUNT",
+            "MAX_TOKENS",
+            "HAS_PASSWORD",
+            "COOKIE_COUNT",
+            "IS_SECRET_PRESENT",
+            "session_id_count",
+            "progressToken",
+        )
+        for key in benign_keys:
+            with self.subTest(benign=key):
+                self.assertFalse(mcp_tap.is_sensitive_key(key), f"false positive benign key: {key}")
+        payload = {k: f"secret-{k}" for k in sensitive_keys}
+        payload.update({"TOKEN_COUNT": 128, "MAX_TOKENS": 8192, "HAS_PASSWORD": False})
+        cleaned = mcp_tap.sanitize_value(payload)
+        for key in sensitive_keys:
+            self.assertEqual(cleaned[key], "[REDACTED]")
+        self.assertEqual(cleaned["TOKEN_COUNT"], 128)
+        self.assertEqual(cleaned["MAX_TOKENS"], 8192)
+        self.assertIs(cleaned["HAS_PASSWORD"], False)
+
+    def test_event_seq_headroom_server_id_cap_long_turn_key_corrupt_key_and_pgid_eperm(self) -> None:
+        from unittest import mock
+
+        long_turn = "turn-" + ("x" * 100)
+        ctx = mcp_tap.EventContext(
+            topic_key="t_cap",
+            plugin_id="echo-panel",
+            panel_id="echo",
+            server_id="s" * 70000,
+            turn_key=long_turn,
+            call_id="c1",
+        )
+        ev = mcp_tap.build_panel_event(
+            ctx,
+            tool_name="echo_push",
+            kind="tool_result",
+            phase="result",
+            payload={"blob": "Z" * 90000},
+            summary={"text": "保留摘要"},
+        )
+        self.assertLessEqual(len(ev["server_id"]), 128)
+        # Even after PanelEventsService injects a large integer seq on disk, total line bytes stay <= 64 KiB.
+        persisted_line = mcp_tap._encode_event({**ev, "seq": 999_999_999})
+        self.assertLessEqual(len(persisted_line), mcp_tap.MAX_EVENT_BYTES)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            inst = Path(tmp)
+            # Long turn_key > 64 chars verifies consistently against the clipped event turn_key.
+            tok = mcp_tap.derive_turn_token(inst, "t_cap", "echo-panel", "echo", long_turn)
+            self.assertTrue(mcp_tap.verify_turn_token(inst, "t_cap", "echo-panel", "echo", ev["turn_key"], tok))
+
+            # Corrupt non-UTF-8 and non-ASCII key files must not raise UnicodeError and must self-heal.
+            key_path = mcp_tap.events_key_path(inst)
+            for corrupt in (b"\xff\xfe\x80\x81" * 16, ("中文密钥" * 16).encode("utf-8")):
+                key_path.write_bytes(corrupt)
+                self.assertFalse(mcp_tap.verify_turn_token(inst, "t_cap", "echo-panel", "echo", "t1", tok))
+                healed = mcp_tap.ensure_events_key(inst)
+                self.assertGreaterEqual(len(healed), 32)
+                self.assertTrue(healed.isascii())
+
+        # _pgid_has_members returns False immediately on PermissionError instead of stalling.
+        with mock.patch("covey.core.mcp_tap.os.killpg", side_effect=PermissionError("EPERM")):
+            self.assertFalse(mcp_tap._pgid_has_members(999999))
+
 
 if __name__ == "__main__":
     unittest.main()

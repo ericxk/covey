@@ -648,12 +648,15 @@ class PluginTopicSteer:
             return SteerDeliveryResult(ok=False, outcome="refused", delivery_status="refused", reason=str(exc))
         if queued is None:
             return SteerDeliveryResult(ok=False, outcome="refused", delivery_status="refused", reason="未能排队新一轮")
-        append_history(
-            topic_ctx.history_path,
-            "user",
-            req.shown_text,
-            {"message_id": req.mid, "chat_id": req.chat_id, "plugin_id": req.plugin_id},
-        )
+        try:
+            append_history(
+                topic_ctx.history_path,
+                "user",
+                req.shown_text,
+                {"message_id": req.mid, "chat_id": req.chat_id, "plugin_id": req.plugin_id},
+            )
+        except OSError as exc:
+            LOG.warning("plugin %s steer history append failed on %s: %s", req.plugin_id, req.topic_id, exc)
         return SteerDeliveryResult(ok=True, outcome="queued", delivery_status="queued", job_id=str(queued.job_id))
 
     def steer_status(self, plugin_id: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -688,19 +691,35 @@ class PluginTopicSteer:
 
         dpath = deliveries_core.delivery_path(self.state_dir, tid, mid)
         drec = read_object(dpath)
+        job_refs: list[str] = []
         if isinstance(drec, dict) and drec:
             drec = deliveries_core.reconcile(dpath, drec) or drec
-            if drec.get("requeue_state") == "queued" and drec.get("requeued_job_id"):
+            rq_state = str(drec.get("requeue_state") or "")
+            if rq_state == "queued" and drec.get("requeued_job_id"):
                 status = "queued"
                 job_id = str(drec["requeued_job_id"])
+                job_refs.append(job_id)
+                token = str(drec.get("token") or "")
+                if token:
+                    job_refs.append("requeue-" + token[0:24])
+            elif rq_state in ("held", "uncertain"):
+                status = rq_state
             elif drec.get("status"):
                 status = str(drec["status"])
-        jrec = jobs_core.find_job_record(self.state_dir, mid)
+        elif mid:
+            job_refs.append(mid)
+
+        jrec: dict[str, Any] | None = None
+        for ref in job_refs:
+            found = jobs_core.find_job_record(self.state_dir, ref)
+            if isinstance(found, dict) and found:
+                jrec = found
+                break
         if isinstance(jrec, dict) and jrec:
             if jrec.get("job_id") is not None:
                 job_id = str(jrec["job_id"])
             jstate = str(jrec.get("status") or "")
-            if jstate in ("queued", "running", "done", "failed", "cancelled", "stopped"):
+            if jstate in ("queued", "running", "done", "failed", "cancelled", "stopped", "interrupted"):
                 status = jstate
 
         return {
@@ -753,24 +772,30 @@ class PluginTopicSteer:
                 "mode": repo.mode,
             })
 
-        # Artifacts: read latest indexed topic job record and filter through artifact_policy.drive_paths.
+        # Artifacts: walk recent topic turns until we find a turn with published artifacts so a newly queued,
+        # cancelled, or merged turn without a checkpoint does not wipe the previous turn's artifacts.
         artifacts_out: list[dict[str, Any]] = []
         artifacts_truncated = False
-        latest_record = next(jobs_core.topic_turns(self.state_dir, topic_id), None)
-        if isinstance(latest_record, dict) and latest_record:
-            rec_for_policy: dict[str, Any] | None = latest_record
-            if not str(latest_record.get("workdir") or "").strip():
-                fallback_wd = str(topic.get("workdir") or getattr(self.ctx, "workdir", "") or "").strip()
-                rec_for_policy = {**latest_record, "workdir": fallback_wd} if fallback_wd else None
-            if rec_for_policy is not None:
-                all_artifacts = artifact_policy.drive_paths(rec_for_policy)
-                artifacts_truncated = len(all_artifacts) > 32
-                for raw_path in itertools.islice(all_artifacts, 32):
-                    artifacts_out.append({
-                        "name": Path(raw_path).name,
-                        "key": checkpoint_core.artifact_key(raw_path),
-                        "size": artifact_policy.local_size(rec_for_policy, raw_path),
-                    })
+        fallback_wd = str(topic.get("workdir") or getattr(self.ctx, "workdir", "") or "").strip()
+        for record in itertools.islice(jobs_core.topic_turns(self.state_dir, topic_id), 20):
+            if not isinstance(record, dict) or not record:
+                continue
+            rec_for_policy: dict[str, Any] | None = record
+            if not str(record.get("workdir") or "").strip():
+                rec_for_policy = {**record, "workdir": fallback_wd} if fallback_wd else None
+            if rec_for_policy is None:
+                continue
+            all_artifacts = artifact_policy.drive_paths(rec_for_policy)
+            if not all_artifacts:
+                continue
+            artifacts_truncated = len(all_artifacts) > 32
+            for raw_path in itertools.islice(all_artifacts, 32):
+                artifacts_out.append({
+                    "name": Path(raw_path).name,
+                    "key": checkpoint_core.artifact_key(raw_path),
+                    "size": artifact_policy.local_size(rec_for_policy, raw_path),
+                })
+            break
 
         title = topics_core.topic_title(self.state_dir, topic_id)
         out_ctx: dict[str, Any] = {

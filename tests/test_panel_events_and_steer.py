@@ -18,6 +18,7 @@ from covey.core import (
     deliveries as deliveries_core,
     mcp_tap,
     plugin_cache,
+    plugin_manifest,
     plugin_rpc,
     plugin_store,
     projects as projects_core,
@@ -842,6 +843,236 @@ class PluginTopicSteerTests(unittest.TestCase):
             with self.assertRaises(plugin_rpc.PluginRpcError) as cm_dis:
                 svc.handle("real-steer", "host.topic.steer_status", {"delivery_id": r_run["delivery_id"]})
             self.assertEqual(cm_dis.exception.code, plugin_rpc.ERR_PERMISSION_DENIED)
+
+    def test_steer_status_requeue_tracking_held_history_oserror_and_context_artifact_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            state_dir = root / "state"
+            workdir = root / "ws"
+            workdir.mkdir(parents=True, exist_ok=True)
+            (workdir / "keep_report.md").write_text("# kept artifact\n", encoding="utf-8")
+            paths = plugin_store.PluginPaths(root / "data", state_dir)
+            _install_panel_plugin(paths, "m12-plg", topic_backend_steer=True, panel_topic_read=True)
+            _make_topic(state_dir, "t_m12", chat_id="oc_personal_1", workdir=str(workdir))
+
+            runtime = SimpleNamespace(access=_FakeAccess(), jobs=None, log=lambda _m: None)
+            # Trigger a real OSError during append_history by pointing history_path at a directory.
+            bad_history = root / "history_as_dir"
+            bad_history.mkdir()
+            topic_ctx = SimpleNamespace(state_dir=state_dir, topic_id="t_m12", workdir=workdir, history_path=bad_history)
+            fake_submission = SimpleNamespace(
+                precheck=lambda *_a, **_kw: "",
+                enqueue_chat_job=lambda *_a, **_kw: SimpleNamespace(job_id=81),
+            )
+            fake_steering = SimpleNamespace(steer_stage=lambda _j: "ended")
+            fake_app = SimpleNamespace(steering=fake_steering, submission=fake_submission)
+            runtime.jobs = SimpleNamespace(topic_jobs=lambda _t, _c: [])
+            svc = plugin_topic_steer.PluginTopicSteer(
+                runtime,
+                paths,
+                SimpleNamespace(state_dir=state_dir, workdir=workdir),
+                topics_resolver=SimpleNamespace(target=lambda _sd, _tid, _cid: (fake_app, topic_ctx, {})),
+            )
+            svc.bind_topic("m12-plg", "t_m12", ["main"])
+
+            # 1. append_history OSError after enqueue_chat_job succeeds MUST still return queued (not uncertain).
+            res_q = svc.handle("m12-plg", "host.topic.steer", {"topic_id": "t_m12", "idempotency_key": "k-hist", "text": "hello"})
+            self.assertTrue(res_q["ok"])
+            self.assertEqual(res_q["outcome"], "queued")
+            self.assertEqual(res_q["job_id"], "81")
+
+            # 2. Requeued delivery tracks the new requeued_job_id record status (done) instead of staying stuck on queued.
+            mid = res_q["mid"]
+            tok = deliveries_core.delivery_token("t_m12", mid)
+            dpath = deliveries_core.delivery_path(state_dir, "t_m12", mid)
+            deliveries_core.save_delivery(
+                dpath,
+                {
+                    "token": tok,
+                    "topic_id": "t_m12",
+                    "mid": mid,
+                    "status": "sent",
+                    "requeue_state": "queued",
+                    "requeued_job_id": 88,
+                },
+            )
+            upsert_job_record(
+                state_dir,
+                "requeue-" + tok[0:24],
+                message_id="requeue-" + tok[0:24],
+                status="done",
+                chat_id="oc_personal_1",
+                topic_id="t_m12",
+                job_id=88,
+                backend="codex",
+            )
+            st_done = svc.handle("m12-plg", "host.topic.steer_status", {"delivery_id": res_q["delivery_id"]})
+            self.assertEqual(st_done["delivery_status"], "done")
+            self.assertEqual(st_done["job_id"], "88")
+
+            # 3. requeue_state == "held" is surfaced cleanly as delivery_status == "held".
+            deliveries_core.save_delivery(
+                dpath,
+                {"token": tok, "topic_id": "t_m12", "mid": mid, "status": "sent", "requeue_state": "held"},
+            )
+            st_held = svc.handle("m12-plg", "host.topic.steer_status", {"delivery_id": res_q["delivery_id"]})
+            self.assertEqual(st_held["delivery_status"], "held")
+
+            # 4. host.topic.context walks back past newer cancelled/queued turns without checkpoints to keep prior artifacts.
+            cp_file = state_dir / "checkpoints" / "cp_old.json"
+            write_json(cp_file, {"artifacts": [str(workdir / "keep_report.md")]})
+            upsert_job_record(
+                state_dir,
+                "om_old",
+                message_id="om_old",
+                status="done",
+                chat_id="oc_personal_1",
+                topic_id="t_m12",
+                job_id=10,
+                backend="codex",
+                workdir=str(workdir),
+                checkpoint_path=str(cp_file),
+            )
+            upsert_job_record(
+                state_dir,
+                "om_cancel",
+                message_id="om_cancel",
+                status="cancelled",
+                chat_id="oc_personal_1",
+                topic_id="t_m12",
+                job_id=11,
+                backend="codex",
+                workdir=str(workdir),
+            )
+            upsert_job_record(
+                state_dir,
+                "om_queued",
+                message_id="om_queued",
+                status="queued",
+                chat_id="oc_personal_1",
+                topic_id="t_m12",
+                job_id=12,
+                backend="codex",
+                workdir=str(workdir),
+            )
+            ctx_res = svc.handle("m12-plg", "host.topic.context", {"topic_id": "t_m12"})
+            self.assertEqual([a["name"] for a in ctx_res["artifacts"]], ["keep_report.md"])
+
+    def test_trailing_uds_drop_cold_refs_rate_limit_corrupt_partial_lines_and_summary_keep(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            state_dir = root / "state"
+            paths = plugin_store.PluginPaths(root / "data", state_dir)
+            _install_panel_plugin(paths, "ev-plg")
+            _make_topic(state_dir, "t_m3", chat_id="oc_personal_1")
+            runtime = SimpleNamespace(access=_FakeAccess(), jobs=None, log=lambda _m: None)
+            steer_svc = plugin_topic_steer.PluginTopicSteer(runtime, paths, SimpleNamespace(state_dir=state_dir))
+            steer_svc.bind_topic("ev-plg", "t_m3", ["main"])
+
+            svc = panel_events.PanelEventsService(paths, state_dir, runtime=runtime)
+            # 1. Event 1 with summary, followed by trailing disk-only event 2 (simulating dropped final UDS wakeup)
+            # without summary: last_seq()/recent() must see seq=2 immediately and panel_refs() keeps event 1's summary.
+            ev1 = svc.ingest_plugin_event(
+                "ev-plg",
+                {
+                    "topic_key": "t_m3",
+                    "panel_id": "main",
+                    "event": "secret_leak_step",
+                    "data": {"step": 1},
+                    "summary": {"text": "首步摘要", "attention": True},
+                },
+                sanitizer=lambda s: s.replace("secret_leak", "[REDACTED]"),
+            )
+            self.assertIsNotNone(ev1)
+            assert ev1 is not None
+            self.assertEqual(ev1["seq"], 1)
+            self.assertEqual(ev1["tool"], "[REDACTED]_step")
+
+            ev2 = mcp_tap.build_panel_event(
+                mcp_tap.EventContext(topic_key="t_m3", plugin_id="ev-plg", panel_id="main", turn_key="tk1"),
+                tool_name="progress_tick",
+                kind="server_event",
+                phase="progress",
+                payload={"pct": 50},
+            )
+            mcp_tap.append_event_jsonl(svc.events_dir, "t_m3", "ev-plg", "main", ev2)
+
+            self.assertEqual(svc.last_seq("t_m3", "ev-plg", "main"), 2)
+            delta = svc.recent("t_m3", "ev-plg", "main", after_seq=1)
+            self.assertEqual([item["event_id"] for item in delta], [ev2["event_id"]])
+            refs = svc.panel_refs("t_m3")
+            self.assertEqual(len(refs), 1)
+            self.assertEqual(refs[0]["last_seq"], 2)
+            self.assertEqual(refs[0]["summary"], "首步摘要")
+            self.assertTrue(refs[0]["attention"])
+
+            # 2. Cold restart: brand-new PanelEventsService reconstructs panel_refs() directly from JSONL.
+            cold_svc = panel_events.PanelEventsService(paths, state_dir, runtime=runtime)
+            cold_refs = cold_svc.panel_refs("t_m3")
+            self.assertEqual(len(cold_refs), 1)
+            self.assertEqual(cold_refs[0]["last_seq"], 2)
+            self.assertEqual(cold_refs[0]["summary"], "首步摘要")
+
+            # 3. Corrupt truncated_bytes + unterminated partial line on disk must not stall sync or corrupt offset.
+            jsonl_path = mcp_tap.event_jsonl_path(svc.events_dir, "t_m3", "ev-plg", "main")
+            with open(jsonl_path, "ab") as fh:
+                fh.write(
+                    b'{"event_id":"pev_badtb","topic_key":"t_m3","plugin_id":"ev-plg","panel_id":"main",'
+                    b'"kind":"server_event","phase":"event","tool":"x","payload":{},"truncated":true,"truncated_bytes":"not-an-int"}\n'
+                )
+                fh.write(b'{"partial_unterminated": 1')
+            ev4 = svc.ingest_plugin_event(
+                "ev-plg",
+                {"topic_key": "t_m3", "panel_id": "main", "event": "after_partial", "data": {"ok": True}},
+            )
+            self.assertIsNotNone(ev4)
+            assert ev4 is not None
+            self.assertEqual(ev4["seq"], 4)
+            after_partial = panel_events.read_jsonl(svc.events_dir, "t_m3", "ev-plg", "main", after_seq=2)
+            self.assertEqual([item["tool"] for item in after_partial], ["x", "after_partial"])
+
+            # 4. _validate_plugin_panel handles invalid uppercase plugin_id and corrupt manifest cleanly without crashing.
+            self.assertFalse(svc._validate_plugin_panel("UPPER_BAD", "t_m3", "main"))
+            bad_mf_dir = paths.plugin_version_dir("bad-mf", "1.0.0")
+            bad_mf_dir.mkdir(parents=True, exist_ok=True)
+            (bad_mf_dir / plugin_manifest.MANIFEST_FILENAME).write_text("{broken-json", encoding="utf-8")
+            plugin_store.upsert_installed(paths, "bad-mf", {"current_version": "1.0.0", "enabled": True})
+            self.assertFalse(svc._validate_plugin_panel("bad-mf", "t_m3", "main"))
+
+            # 5. UDS packet ingestion enforces per-plugin-topic rate limit (120/min).
+            rl_svc = panel_events.PanelEventsService(paths, state_dir, runtime=runtime, require_token=True)
+            tok_rl = mcp_tap.derive_turn_token(paths.instance_dir, "t_m3", "ev-plg", "main", "tk_rl")
+            accepted = 0
+            for idx in range(panel_events.MAX_PLUGIN_EVENTS_PER_MIN + 5):
+                pkt = {
+                    "topic_key": "t_m3",
+                    "plugin_id": "ev-plg",
+                    "panel_id": "main",
+                    "turn_key": "tk_rl",
+                    "token": tok_rl,
+                    "persisted": False,
+                    "event_id": f"pev_rl_{idx}",
+                    "kind": "server_event",
+                    "phase": "event",
+                    "tool": "tick",
+                    "payload": {"i": idx},
+                }
+                if rl_svc._ingest_uds_packet(pkt) is not None:
+                    accepted += 1
+            self.assertEqual(accepted, panel_events.MAX_PLUGIN_EVENTS_PER_MIN)
+
+            # 6. Disk write failure (target is a directory -> real OSError) does NOT pollute memory ring or seq.
+            _make_topic(state_dir, "t_fail", chat_id="oc_personal_1")
+            steer_svc.bind_topic("ev-plg", "t_fail", ["main"])
+            fail_path = mcp_tap.event_jsonl_path(svc.events_dir, "t_fail", "ev-plg", "main")
+            fail_path.mkdir(parents=True, exist_ok=True)
+            failed = svc.ingest_plugin_event(
+                "ev-plg",
+                {"topic_key": "t_fail", "panel_id": "main", "event": "wont_persist", "data": {}},
+            )
+            self.assertIsNone(failed)
+            self.assertEqual(svc.last_seq("t_fail", "ev-plg", "main"), 0)
+            self.assertEqual(svc.recent("t_fail", "ev-plg", "main"), [])
 
 
 if __name__ == "__main__":

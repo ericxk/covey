@@ -799,6 +799,18 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         elif event in ('enabled', 'rolled_back'):
             self._detach_channel_plugin(plugin_id)
             self._attach_channel_plugin(plugin_id, ctx)
+            if self.plugin_manager is not None:
+                try:
+                    plugin_store.reconcile_plugin_topic_bindings(self.plugin_manager.paths, plugin_id)
+                except Exception as exc:  # noqa: BLE001 - keep lifecycle transitions resilient
+                    self.runtime.log(f"reconcile_plugin_topic_bindings failed: {type(exc).__name__}: {exc}")
+        elif event == 'reloaded':
+            self._detach_channel_plugin(plugin_id)
+            if self.plugin_manager is not None:
+                try:
+                    plugin_store.reconcile_plugin_topic_bindings(self.plugin_manager.paths, plugin_id)
+                except Exception as exc:  # noqa: BLE001 - keep lifecycle transitions resilient
+                    self.runtime.log(f"reconcile_plugin_topic_bindings failed: {type(exc).__name__}: {exc}")
         if self.plugin_manager is not None:
             if event != 'configured':
                 try:

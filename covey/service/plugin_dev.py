@@ -2184,69 +2184,7 @@ def _check_panel_assets(root: Path, manifest: plugin_manifest.Manifest) -> list[
     return formatted
 
 
-def _check_panel_cross_refs(manifest: plugin_manifest.Manifest) -> tuple[list[str], list[str]]:
-    """V13: cross-check panel declarations against permissions, runtime, mcp_servers, mount_mode and tool visibility."""
-    errors: list[str] = []
-    warnings: list[str] = []
-    perms = manifest.permissions
-    mcp_by_id = {server.id: server for server in manifest.mcp_servers}
-    panel_mcp_ids = {panel.mcp_server for panel in manifest.panels if panel.mcp_server}
-
-    if manifest.panels and not perms.panel_open:
-        errors.append("[V13] 声明 contributes.panels 时必须在 permissions.panel_open 中设为 true")
-
-    for panel in manifest.panels:
-        if panel.auto_open and not panel.trigger_tools:
-            errors.append(f"[V13] 面板 {panel.id} 开启 auto_open 时必须声明 trigger_tools")
-        if panel.rpc_backend == "plugin_rpc" and manifest.runtime is None:
-            errors.append(f"[V13] 面板 {panel.id} 使用 plugin_rpc 后端时必须声明 runtime")
-        if panel.mcp_server:
-            server = mcp_by_id.get(panel.mcp_server)
-            if server is None:
-                errors.append(
-                    f"[V13] 面板 {panel.id} 关联的 mcp_server ({panel.mcp_server!r}) 未在 contributes.mcp_servers 中声明"
-                )
-            else:
-                if panel.rpc_backend == "mcp" and not server.panel_read_only_tools():
-                    errors.append(
-                        f"[V13] 面板 {panel.id} 使用 mcp 后端，但 {server.id}.tools 中没有对 panel 可见的只读工具（side_effect=read_only）"
-                    )
-                if server.tools:
-                    tool_map = {tool.name: tool for tool in server.tools}
-                    for trigger in panel.trigger_tools:
-                        decl = tool_map.get(trigger)
-                        if decl is None:
-                            errors.append(
-                                f"[V13] 面板 {panel.id} 的 trigger_tools 含 {trigger!r}，但未在 {server.id}.tools 中声明"
-                            )
-                        elif not decl.visible_to_model:
-                            errors.append(
-                                f"[V13] 面板 {panel.id} 的 trigger_tools 含 {trigger!r}，但 {server.id}.tools 未对其开放 model 可见性"
-                            )
-
-    for server in manifest.mcp_servers:
-        if server.id in panel_mcp_ids:
-            if server.mount_mode == "always":
-                if server.eager_hint == "eager":
-                    errors.append(
-                        f"[V13] 面板关联的 MCP Server {server.id!r} 禁止同时设置 mount_mode=\"always\" 与 eager_hint=\"eager\""
-                    )
-                else:
-                    warnings.append(
-                        f"[V13] 面板关联的 MCP Server {server.id!r} 建议改为 mount_mode=\"on_demand\" 以按话题按需挂载"
-                    )
-        elif server.mount_mode == "on_demand":
-            errors.append(f"[V13] MCP Server {server.id!r} 未关联任何面板，不能声明 mount_mode=\"on_demand\"")
-
-    if (
-        perms.topic_backend_steer
-        and perms.network_hosts
-        and plugin_manifest.RISK_RANK[perms.risk_level] < plugin_manifest.RISK_RANK["medium"]
-    ):
-        errors.append(
-            "[V13] 同时声明 permissions.topic_backend_steer 与非空 network_hosts 时，permissions.risk_level 不能低于 medium"
-        )
-    return errors, warnings
+_check_panel_cross_refs = plugin_panel.check_panel_cross_refs
 
 
 def _check_legacy_migration(root: Path) -> list[str]:
@@ -2805,7 +2743,7 @@ def validate_plugin(plugin_dir: Path, covey_version: str = plugin_manifest.DEFAU
             or manifest.permissions.topic_backend_steer
             or any(server.mount_mode == "on_demand" for server in manifest.mcp_servers)
         ):
-            px_errors, px_warnings = _check_panel_cross_refs(manifest)
+            px_errors, px_warnings = plugin_panel.check_panel_cross_refs(manifest)
             errors.extend(px_errors)
             warnings.extend(px_warnings)
             checks.append({
@@ -3272,7 +3210,7 @@ def _run_declarative_conformance(root: Path, manifest: plugin_manifest.Manifest,
 
 
 def _panel_mcp_argv(root: Path, spec: plugin_manifest.McpServerSpec) -> list[str]:
-    """Resolve an MCP server's argv inside ``root`` for V10 conformance probing (falls back to current Python when no venv)."""
+    """Resolve an MCP server's argv inside ``root`` for V10 conformance probing (isolated ``-B -I`` for Python)."""
     raw_cmd = spec.command.strip()
     if raw_cmd in ("${plugin_venv}/bin/python", "${plugin_venv}/bin/python3"):
         expanded_args = [
@@ -3281,10 +3219,10 @@ def _panel_mcp_argv(root: Path, spec: plugin_manifest.McpServerSpec) -> list[str
         ]
         if any("${" in a for a in expanded_args):
             raise ValueError(f"MCP 参数含无法在开发期展开的占位符: {spec.args!r}")
-        return [sys.executable, "-B", *expanded_args]
+        return [sys.executable, "-B", "-I", *[a for a in expanded_args if a not in ("-B", "-I")]]
     argv = list(plugin_manifest.resolve_plugin_command(raw_cmd, spec.args, root, None))
     if argv[0] == sys.executable:
-        argv = [sys.executable, "-B", *[a for a in argv[1:] if a != "-B"]]
+        argv = [sys.executable, "-B", "-I", *[a for a in argv[1:] if a not in ("-B", "-I")]]
     return argv
 
 
@@ -3315,13 +3253,6 @@ def _run_panel_conformance(root: Path, manifest: plugin_manifest.Manifest, timeo
         if panel.mcp_server:
             panels_by_mcp.setdefault(panel.mcp_server, []).append(panel)
 
-    clean_env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "LC_ALL", "TZ")}
-    clean_env.update({
-        "COVEY_PLUGIN_ID": manifest.id,
-        "COVEY_PLUGIN_VERSION": manifest.version,
-        "COVEY_PLUGIN_DIR": str(root.resolve()),
-        "COVEY_PLUGIN_PROTOCOL": str(plugin_manifest.PLUGIN_PROTOCOL_VERSION),
-    })
     probe_lines = "".join(
         json.dumps(frame, ensure_ascii=False) + "\n"
         for frame in (
@@ -3338,82 +3269,88 @@ def _run_panel_conformance(root: Path, manifest: plugin_manifest.Manifest, timeo
 
     from covey.core.plugin_inject import PLUGIN_TOOLS_WARN_BYTES
 
-    for server_id, panels in panels_by_mcp.items():
-        spec = mcp_by_id.get(server_id)
-        if spec is None or spec.transport != "stdio":
-            continue
-        try:
-            argv = _panel_mcp_argv(root, spec)
-            done = subprocess.run(
-                argv,
-                cwd=str(root),
-                env=clean_env,
-                input=probe_lines,
-                capture_output=True,
-                text=True,
-                timeout=min(10.0, timeout),
-                start_new_session=True,
-                check=False,
-            )
-        except (ValueError, OSError, subprocess.SubprocessError) as exc:
-            checks.append({
-                "name": f"panel_mcp_{server_id}",
-                "ok": False,
-                "detail": f"面板关联 MCP {server_id} 黑盒探活失败: {exc}",
-            })
-            continue
-        tools_list: list[dict[str, Any]] | None = None
-        for row in done.stdout.splitlines():
+    with tempfile.TemporaryDirectory(prefix="covey-panel-conformance-") as tmp:
+        tmp_path = Path(tmp)
+        data_dir = tmp_path / "data"
+        private_home = tmp_path / "home"
+        clean_env = plugin_rpc.build_plugin_env(manifest.id, manifest.version, root, data_dir, private_home)
+
+        for server_id, panels in panels_by_mcp.items():
+            spec = mcp_by_id.get(server_id)
+            if spec is None or spec.transport != "stdio":
+                continue
             try:
-                parsed = json.loads(row)
-            except ValueError:
+                argv = _panel_mcp_argv(root, spec)
+                done = subprocess.run(
+                    argv,
+                    cwd=str(root),
+                    env=clean_env,
+                    input=probe_lines,
+                    capture_output=True,
+                    text=True,
+                    timeout=min(10.0, timeout),
+                    start_new_session=True,
+                    check=False,
+                )
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                checks.append({
+                    "name": f"panel_mcp_{server_id}",
+                    "ok": False,
+                    "detail": f"面板关联 MCP {server_id} 黑盒探活失败: {exc}",
+                })
                 continue
-            if isinstance(parsed, dict) and parsed.get("id") == 2 and isinstance(parsed.get("result"), dict):
-                raw_tools = parsed["result"].get("tools")
-                if isinstance(raw_tools, list):
-                    tools_list = [t for t in raw_tools if isinstance(t, dict) and isinstance(t.get("name"), str)]
-                break
-        if tools_list is None:
+            tools_list: list[dict[str, Any]] | None = None
+            for row in done.stdout.splitlines():
+                try:
+                    parsed = json.loads(row)
+                except ValueError:
+                    continue
+                if isinstance(parsed, dict) and parsed.get("id") == 2 and isinstance(parsed.get("result"), dict):
+                    raw_tools = parsed["result"].get("tools")
+                    if isinstance(raw_tools, list):
+                        tools_list = [t for t in raw_tools if isinstance(t, dict) and isinstance(t.get("name"), str)]
+                    break
+            if tools_list is None:
+                checks.append({
+                    "name": f"panel_mcp_{server_id}",
+                    "ok": False,
+                    "detail": f"面板关联 MCP {server_id} 未返回有效 tools/list（rc={done.returncode}）",
+                })
+                continue
+
+            listed_names = {str(t["name"]) for t in tools_list}
+            expected_triggers = {tool for p in panels for tool in p.trigger_tools}
+            missing_triggers = sorted(expected_triggers - listed_names)
+            missing_panel_ro = sorted(set(spec.panel_read_only_tools()) - listed_names)
+            needs_mcp_panel_ro = any(p.rpc_backend == "mcp" for p in panels)
+            hidden_from_model = {t.name for t in spec.tools if not t.visible_to_model}
+            model_bytes = 0
+            for item in tools_list:
+                if str(item["name"]) in hidden_from_model:
+                    continue
+                desc = str(item.get("description") or "")
+                schema = json.dumps(item.get("inputSchema") or {}, ensure_ascii=False, separators=(",", ":"))
+                model_bytes += len(desc.encode("utf-8")) + len(schema.encode("utf-8"))
+
+            problems: list[str] = []
+            if needs_mcp_panel_ro and not spec.panel_read_only_tools():
+                problems.append("未在清单 tools 中声明任何 visibility 含 panel 且 side_effect=read_only 的只读工具")
+            if missing_triggers:
+                problems.append(f"trigger_tools 缺失: {', '.join(missing_triggers)}")
+            if missing_panel_ro:
+                problems.append(f"只读面板工具缺失: {', '.join(missing_panel_ro)}")
+            if model_bytes > PLUGIN_TOOLS_WARN_BYTES:
+                problems.append(f"模型可见工具描述+Schema 总计 {model_bytes} B 超过红线 {PLUGIN_TOOLS_WARN_BYTES} B")
+            ok = not problems
+            warn_note = "（已接近 4000 B 红线，建议精简）" if ok and model_bytes > 2500 else ""
             checks.append({
                 "name": f"panel_mcp_{server_id}",
-                "ok": False,
-                "detail": f"面板关联 MCP {server_id} 未返回有效 tools/list（rc={done.returncode}）",
+                "ok": ok,
+                "detail": (
+                    f"面板关联 MCP {server_id} 探活通过（{len(tools_list)} 个工具，模型可见预算 {model_bytes} B）{warn_note}"
+                    if ok else f"面板关联 MCP {server_id} 不合规：{'；'.join(problems)}"
+                ),
             })
-            continue
-
-        listed_names = {str(t["name"]) for t in tools_list}
-        expected_triggers = {tool for p in panels for tool in p.trigger_tools}
-        missing_triggers = sorted(expected_triggers - listed_names)
-        missing_panel_ro = sorted(set(spec.panel_read_only_tools()) - listed_names)
-        needs_mcp_panel_ro = any(p.rpc_backend == "mcp" for p in panels)
-        hidden_from_model = {t.name for t in spec.tools if not t.visible_to_model}
-        model_bytes = 0
-        for item in tools_list:
-            if str(item["name"]) in hidden_from_model:
-                continue
-            desc = str(item.get("description") or "")
-            schema = json.dumps(item.get("inputSchema") or {}, ensure_ascii=False, separators=(",", ":"))
-            model_bytes += len(desc.encode("utf-8")) + len(schema.encode("utf-8"))
-
-        problems: list[str] = []
-        if needs_mcp_panel_ro and not spec.panel_read_only_tools():
-            problems.append("未在清单 tools 中声明任何 visibility 含 panel 且 side_effect=read_only 的只读工具")
-        if missing_triggers:
-            problems.append(f"trigger_tools 缺失: {', '.join(missing_triggers)}")
-        if missing_panel_ro:
-            problems.append(f"只读面板工具缺失: {', '.join(missing_panel_ro)}")
-        if model_bytes > PLUGIN_TOOLS_WARN_BYTES:
-            problems.append(f"模型可见工具描述+Schema 总计 {model_bytes} B 超过红线 {PLUGIN_TOOLS_WARN_BYTES} B")
-        ok = not problems
-        warn_note = "（已接近 4000 B 红线，建议精简）" if ok and model_bytes > 2500 else ""
-        checks.append({
-            "name": f"panel_mcp_{server_id}",
-            "ok": ok,
-            "detail": (
-                f"面板关联 MCP {server_id} 探活通过（{len(tools_list)} 个工具，模型可见预算 {model_bytes} B）{warn_note}"
-                if ok else f"面板关联 MCP {server_id} 不合规：{'；'.join(problems)}"
-            ),
-        })
     return checks
 
 

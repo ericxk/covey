@@ -20,6 +20,7 @@ from covey.core import (
     plugin_cache,
     plugin_inject,
     plugin_manifest,
+    plugin_market,
     plugin_store,
     spaces,
 )
@@ -603,8 +604,9 @@ class PanelRuntimeE2ETests(unittest.TestCase):
                             if p.get("panel_id") != "main" or p.get("action") != "get_summary":
                                 reply = {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "unknown panel action"}}
                             else:
-                                meta = p.get("_meta") or {}
-                                reply = {"jsonrpc": "2.0", "id": mid, "result": {"mode": p.get("mode"), "topic_key": meta.get("topic_key"), "workdir": meta.get("workdir"), "echo": p.get("params")}}
+                                raw_meta = p.get("_meta") or {}
+                                meta = raw_meta.get("covey") or {}
+                                reply = {"jsonrpc": "2.0", "id": mid, "result": {"mode": p.get("mode"), "topic_key": meta.get("topic_key"), "workdir": meta.get("workdir"), "has_covey": "covey" in raw_meta, "echo": p.get("params")}}
                         elif mid is not None:
                             reply = {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "method not found"}}
                         else:
@@ -708,8 +710,141 @@ class PanelRuntimeE2ETests(unittest.TestCase):
                 self.assertEqual(res["backend"], "plugin_rpc")
                 self.assertEqual(res["data"]["mode"], "read_only")
                 self.assertEqual(res["data"]["topic_key"], topic_id)
-                self.assertIsNone(res["data"]["workdir"])
+                self.assertTrue(res["data"]["has_covey"])
+                self.assertEqual(res["data"]["workdir"], None)
                 self.assertEqual(res["data"]["echo"], {"k": "v"})
+                # plugin_rpc errors map cleanly to RuntimeError (not internal PluginRpcError).
+                with self.assertRaises(RuntimeError):
+                    wp.panel_call("rpc-panel", "main", "unknown_act", {}, topic_key=topic_id)
+            finally:
+                wp.close_panel_mcps()
+                runtime.plugins.close()
+
+    def test_panel_bundle_and_call_contract_hardening_and_restart_closes_pool(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            data_home = root / "data"
+            state_dir = root / "state"
+            workdir = root / "ws"
+            workdir.mkdir(parents=True)
+            paths = plugin_store.PluginPaths(data_home, state_dir)
+
+            # Build echo sample plugin with panel_topic_read enabled so workdir injection is exercised.
+            src_dir = build_echo_sample_plugin(root / "src", panel_topic_read=True)
+
+            plan = plugin_market.preview_install(paths, str(src_dir))
+            plugin_market.commit_install(paths, plan["plan_id"], plan["plan_hash"], risk_acknowledged=True, install_deps=False)
+
+            topic_id = "t_remote_1"
+            write_json(
+                topic_file(state_dir, topic_id),
+                {
+                    "topic_id": topic_id,
+                    "chat_id": "oc_personal",
+                    "harness_id": "codex",
+                    "device": "gpu1",
+                    "workdir": "gpu1:/home/me/proj",
+                },
+            )
+            runtime = SimpleNamespace(
+                access=_FakeAccess(),
+                jobs=None,
+                plugins=PluginManager(paths),
+                log=lambda _msg: None,
+                shutdown=threading.Event(),
+            )
+            wp = web_plugins.WebPlugins(SimpleNamespace(runtime=runtime, state_dir=state_dir, default_workdir=workdir))
+            try:
+                # 1. panel_bundle strips whitespace around panel_id and supports RFC 9110 ETag "*".
+                b_strip = wp.panel_bundle(" echo-panel ", " echo ")
+                self.assertEqual(b_strip["panel_id"], "echo")
+                self.assertIn("html", b_strip)
+                b_star = wp.panel_bundle("echo-panel", " echo ", if_none_match="*")
+                self.assertTrue(b_star["not_modified"])
+                self.assertEqual(b_star["panel_id"], "echo")
+
+                # 2. panel_call rejects binding with empty panel_ids: [] (fail-closed).
+                write_json(
+                    paths.topic_bindings_file,
+                    {
+                        "version": 1,
+                        "bindings": {
+                            f"echo-panel::{topic_id}": {
+                                "plugin_id": "echo-panel",
+                                "topic_id": topic_id,
+                                "panel_ids": [],
+                                "active_mcp": True,
+                            }
+                        },
+                    },
+                )
+                with self.assertRaises(PermissionError):
+                    wp.panel_call("echo-panel", "echo", "echo_read_state", {"q": "x"}, topic_key=topic_id)
+
+                # 3. Valid binding preserves remote device workdir verbatim without local Path.resolve() corruption.
+                write_json(
+                    paths.topic_bindings_file,
+                    {
+                        "version": 1,
+                        "bindings": {
+                            f"echo-panel::{topic_id}": {
+                                "plugin_id": "echo-panel",
+                                "topic_id": topic_id,
+                                "panel_ids": ["echo"],
+                                "active_mcp": True,
+                            }
+                        },
+                    },
+                )
+                ok_call = wp.panel_call("echo-panel", "echo", "echo_read_state", {"q": "remote"}, topic_key=topic_id)
+                self.assertTrue(ok_call["ok"])
+                self.assertEqual(ok_call["data"]["workdir"], "gpu1:/home/me/proj")
+
+                # 4. Invalid timeout types/values map strictly to ValueError.
+                for bad_timeout in (object(), float("nan"), float("inf"), True):
+                    with self.subTest(bad_timeout=bad_timeout), self.assertRaises(ValueError):
+                        wp.panel_call("echo-panel", "echo", "echo_read_state", {}, topic_key=topic_id, timeout=bad_timeout)  # type: ignore[arg-type]
+
+                # 5. Web restart action closes the active panel MCP pool process.
+                old_pid = wp._panel_mcp_pool.active_pid("echo-panel", "echo-mcp")
+                self.assertIsNotNone(old_pid)
+                msg, res_restart, _dirty = wp._act_restart({"plugin_id": "echo-panel"})
+                self.assertTrue(res_restart["ok"], msg)
+                self.assertIsNone(wp._panel_mcp_pool.active_pid("echo-panel", "echo-mcp"))
+                assert old_pid is not None
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(old_pid, 0)
+
+                # 6. OS PermissionError / FileNotFoundError spawning MCP maps to RuntimeError (not auth PermissionError).
+                vdir = paths.plugin_version_dir("echo-panel", "1.0.0")
+                bad_bin = vdir / "server" / "noexec_bin"
+                bad_bin.write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+                os.chmod(bad_bin, 0o600)
+                spec_noexec = web_plugins._PanelMcpSpec(
+                    plugin_id="echo-panel",
+                    server_id="bad-noexec",
+                    signature=("noexec",),
+                    command=str(bad_bin),
+                    args=(),
+                    env=(),
+                    cwd=vdir,
+                    log_ring=None,
+                )
+                with self.assertRaises(RuntimeError) as cm_noexec:
+                    web_plugins._PanelMcpSession(spec_noexec)
+                self.assertNotIsInstance(cm_noexec.exception, PermissionError)
+                spec_missing = web_plugins._PanelMcpSpec(
+                    plugin_id="echo-panel",
+                    server_id="bad-missing",
+                    signature=("missing",),
+                    command=str(vdir / "server" / "does_not_exist"),
+                    args=(),
+                    env=(),
+                    cwd=vdir,
+                    log_ring=None,
+                )
+                with self.assertRaises(RuntimeError):
+                    web_plugins._PanelMcpSession(spec_missing)
             finally:
                 wp.close_panel_mcps()
                 runtime.plugins.close()

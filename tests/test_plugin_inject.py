@@ -745,6 +745,135 @@ class MultiHarnessInjectionAndBudgetTests(unittest.TestCase):
         self.assertTrue(mcp_tap.verify_turn_token(self.paths.instance_dir, "t_bound", "mixed-panel", "pa", "turn_z", tok_map["pa"]))
         self.assertTrue(mcp_tap.verify_turn_token(self.paths.instance_dir, "t_bound", "mixed-panel", "pb", "turn_z", tok_map["pb"]))
 
+    def test_shared_server_panel_policy_per_panel_evaluation_and_topic_id_strip(self) -> None:
+        from covey.core import mcp_tap
+        from covey.core.state import write_json
+
+        vdir = self.paths.plugin_version_dir("shared-od", "1.0.0")
+        (vdir / "panels" / "pa").mkdir(parents=True, exist_ok=True)
+        (vdir / "panels" / "pb").mkdir(parents=True, exist_ok=True)
+        (vdir / "panels" / "pa" / "index.html").write_text("<div>a</div>\n", encoding="utf-8")
+        (vdir / "panels" / "pb" / "index.html").write_text("<div>b</div>\n", encoding="utf-8")
+        srv_py = vdir / "srv.py"
+        srv_py.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+        os.chmod(srv_py, 0o700)
+        manifest = {
+            "manifest_version": 1,
+            "id": "shared-od",
+            "name": "共享按需面板",
+            "version": "1.0.0",
+            "description": "两面板共享同一 on_demand MCP",
+            "publisher": "covey-test",
+            "homepage": "https://example.com",
+            "license": "MIT",
+            "official_protocol": True,
+            "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
+            "runtime": None,
+            "contributes": {
+                "panels": [
+                    {
+                        "id": "pa",
+                        "title": "面板A",
+                        "description": "A",
+                        "icon": "activity",
+                        "entry": "panels/pa/index.html",
+                        "rpc_backend": "mcp",
+                        "mcp_server": "shared",
+                        "trigger_tools": ["tool_a"],
+                        "scopes": ["topic"],
+                    },
+                    {
+                        "id": "pb",
+                        "title": "面板B",
+                        "description": "B",
+                        "icon": "activity",
+                        "entry": "panels/pb/index.html",
+                        "rpc_backend": "mcp",
+                        "mcp_server": "shared",
+                        "trigger_tools": ["tool_b"],
+                        "scopes": ["topic"],
+                    },
+                ],
+                "mcp_servers": [
+                    {
+                        "id": "shared",
+                        "transport": "stdio",
+                        "command": "${plugin_dir}/srv.py",
+                        "args": [],
+                        "scopes": ["topic"],
+                        "mount_mode": "on_demand",
+                        "tools": [
+                            {"name": "tool_a", "visibility": ["model"], "side_effect": "write"},
+                            {"name": "tool_b", "visibility": ["model"], "side_effect": "write"},
+                            {"name": "ro_tool", "visibility": ["panel"], "side_effect": "read_only"},
+                        ],
+                    }
+                ],
+            },
+            "permissions": {
+                "network_hosts": [],
+                "local_data": False,
+                "connections": [],
+                "write_confirmation": "confirm_always",
+                "risk_level": "low",
+                "panel_open": True,
+                "summary": ["多面板共享测试"],
+            },
+        }
+        write_json(vdir / plugin_manifest.MANIFEST_FILENAME, manifest)
+        plugin_store.upsert_installed(
+            self.paths,
+            "shared-od",
+            {"id": "shared-od", "current_version": "1.0.0", "enabled": True, "runtime_kind": "declarative"},
+        )
+        write_json(
+            self.paths.topic_bindings_file,
+            {
+                "version": 1,
+                "bindings": {
+                    "shared-od::t_both": {
+                        "plugin_id": "shared-od",
+                        "topic_id": "t_both",
+                        "panel_ids": ["pa", "pb"],
+                        "active_mcp": True,
+                    },
+                    "shared-od::t_only_b": {
+                        "plugin_id": "shared-od",
+                        "topic_id": "t_only_b",
+                        "panel_ids": ["pb"],
+                        "active_mcp": True,
+                    },
+                },
+            },
+        )
+
+        # 1. Single-panel deny ("shared-od:pa") keeps the shared MCP alive for sibling panel pb; whitespace topic_id is stripped.
+        ctx_deny_a = make_context(
+            self.workdir,
+            state_dir=self.state_dir,
+            options={plugin_inject.PANEL_POLICY_OPTION: {"deny": ["shared-od:pa"]}},
+        )
+        b_deny = plugin_inject.prepare_turn(ctx_deny_a, paths=self.paths, topic_id="  t_both  ", turn_key="t1")
+        self.assertEqual(len(b_deny.mcp_servers), 1)
+        self.assertEqual(b_deny.mcp_servers[0].panel_ids, ("pb",))
+        self.assertEqual(json.loads(b_deny.mcp_servers[0].env_dict()[mcp_tap.ENV_TOOLS]), {"pb": ["tool_b"]})
+
+        # 2. Single-panel allow on an unbound topic mounts the on_demand MCP without activating unbound tap disk/UDS writes.
+        ctx_allow_a = make_context(
+            self.workdir,
+            state_dir=self.state_dir,
+            options={plugin_inject.PANEL_POLICY_OPTION: {"allow": ["shared-od:pa"]}},
+        )
+        b_unbound = plugin_inject.prepare_turn(ctx_allow_a, paths=self.paths, topic_id="t_unbound", turn_key="t2")
+        self.assertEqual(len(b_unbound.mcp_servers), 1)
+        self.assertEqual(b_unbound.mcp_servers[0].panel_ids, ())
+        self.assertNotIn(mcp_tap.ENV_PANELS, b_unbound.mcp_servers[0].env_dict())
+
+        # 3. Single-panel allow for pa on a topic bound only to pb never activates unbound pa.
+        b_only_b = plugin_inject.prepare_turn(ctx_allow_a, paths=self.paths, topic_id="t_only_b", turn_key="t3")
+        self.assertEqual(len(b_only_b.mcp_servers), 1)
+        self.assertEqual(b_only_b.mcp_servers[0].panel_ids, ("pb",))
+
 
 if __name__ == "__main__":
     unittest.main()

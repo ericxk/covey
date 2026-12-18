@@ -605,28 +605,26 @@ def _collect_plugin_mcps(
         if spec.tools and not spec.model_tools():
             continue
         bound_panels = panels_by_mcp.get(spec.id, [])
-        panel_keys = (
-            manifest.id,
-            spec.id,
-            *(f"{manifest.id}:{p.id}" for p in bound_panels),
-            *(p.id for p in bound_panels),
-        )
-        if bound_panels and policy.denies(*panel_keys):
+        unblocked_panels = [
+            p for p in bound_panels
+            if not policy.denies(manifest.id, spec.id, p.id, f"{manifest.id}:{p.id}")
+        ]
+        if bound_panels and not unblocked_panels and spec.mount_mode == "on_demand":
             continue
+        has_binding = isinstance(binding, Mapping) and bool(binding.get("active_mcp", True))
         binding_panel_ids = (
             {str(pid).strip() for pid in (binding.get("panel_ids") or ()) if str(pid).strip()}
             if isinstance(binding, Mapping) else set()
         )
-        binding_active = (
-            isinstance(binding, Mapping)
-            and bool(binding.get("active_mcp", True))
-            and (not binding_panel_ids or any(p.id in binding_panel_ids for p in bound_panels) or not bound_panels)
-        )
-        policy_allowed = bool(bound_panels and policy.allows(*panel_keys))
+        bound_ok_panels = [p for p in unblocked_panels if has_binding and p.id in binding_panel_ids]
+        policy_ok_panels = [
+            p for p in unblocked_panels
+            if policy.allows(manifest.id, spec.id, p.id, f"{manifest.id}:{p.id}")
+        ]
         if spec.mount_mode == "on_demand":
             if scope != SCOPE_TOPIC:
                 continue
-            if not (binding_active or policy_allowed):
+            if not (bound_ok_panels or policy_ok_panels or (not bound_panels and has_binding)):
                 continue
         command, cmd_err = validate_and_expand_mcp_command(spec.command, version_dir, venv_dir)
         if cmd_err:
@@ -644,13 +642,9 @@ def _collect_plugin_mcps(
         env_pairs = build_mcp_env(paths, manifest.id, manifest, version_dir, list(spec.env_keys))
         eager_hint = "eager" if spec.eager_hint == "eager" else "lazy"
         timeout = max(1, min(300, int(spec.timeout_seconds)))
-        if scope == SCOPE_TOPIC and bound_panels and (binding_active or policy_allowed):
-            if binding_panel_ids:
-                active_panels = [p for p in bound_panels if p.id in binding_panel_ids]
-            else:
-                active_panels = list(bound_panels)
-        else:
-            active_panels = []
+        # Only panels actually bound in topic-bindings.json (and not denied by panel_policy) emit tap side-channel events,
+        # preventing unbound allow overrides from writing JSONL that Bridge UDS rejects or activating sibling panels.
+        active_panels = bound_ok_panels if scope == SCOPE_TOPIC else []
         panel_ids = tuple(p.id for p in active_panels)
         panel_triggers = tuple((p.id, p.trigger_tools) for p in active_panels if p.trigger_tools)
         auto_open_panels = tuple(p.id for p in active_panels if p.auto_open)
@@ -737,7 +731,7 @@ def prepare_turn(
     runtime_map = effective_view.runtime_snapshots()
     policy = skill_scope.policy_of(ctx)
     panel_policy = _panel_policy_of(ctx)
-    resolved_topic_id = topic_id or str(getattr(ctx, "topic_id", "") or "").strip()
+    resolved_topic_id = str(topic_id or "").strip() or str(getattr(ctx, "topic_id", "") or "").strip()
     state_dir_raw = getattr(ctx, "state_dir", None)
     state_dir = Path(state_dir_raw) if state_dir_raw else None
     topic_bindings = read_topic_bindings(effective_paths, resolved_topic_id) if scope == SCOPE_TOPIC else {}
