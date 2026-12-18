@@ -484,6 +484,8 @@ class PanelEventsService:
         raw_event = str(params.get("event", "")).strip()
         if not raw_event:
             raw_event = str(params.get("tool", "")).strip() or "panel_event"
+        # Strip ANSI/control characters before redaction so split secrets cannot reassemble into plaintext.
+        raw_event = _clean_event_token(raw_event).strip()
         if sanitizer is not None:
             raw_event = sanitizer(raw_event)
         raw_event = plugin_logs.redact_text(raw_event, known_secrets)

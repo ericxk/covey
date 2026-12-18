@@ -3210,6 +3210,9 @@ def _run_declarative_conformance(root: Path, manifest: plugin_manifest.Manifest,
     return checks
 
 
+_SAFE_PANEL_PYTHON_FLAGS = frozenset({"-u", "-O", "-OO", "-s", "-S", "-E", "-P"})
+
+
 def _panel_mcp_argv(root: Path, spec: plugin_manifest.McpServerSpec) -> list[str]:
     """Resolve an MCP server's argv inside ``root`` for V10 conformance probing (isolated ``-B -I`` for Python)."""
     raw_cmd = spec.command.strip()
@@ -3220,25 +3223,49 @@ def _panel_mcp_argv(root: Path, spec: plugin_manifest.McpServerSpec) -> list[str
             raise ValueError(err)
         tail: list[str] = []
         idx = 0
+        found_script = False
         while idx < len(expanded_args):
             arg = expanded_args[idx]
             if arg in ("-B", "-I"):
                 idx += 1
                 continue
-            if arg in ("-W", "-X") and idx + 1 < len(expanded_args):
-                tail.extend((arg, expanded_args[idx + 1]))
+            if arg in _SAFE_PANEL_PYTHON_FLAGS:
+                tail.append(arg)
+                idx += 1
+                continue
+            if arg in ("-W", "-X"):
+                if idx + 1 >= len(expanded_args):
+                    raise ValueError(f"MCP Python 参数 {arg} 缺少取值")
+                opt_val = expanded_args[idx + 1]
+                if arg == "-X" and ("/" in opt_val or "\\" in opt_val or ".." in opt_val):
+                    raise ValueError(f"MCP Python 参数 -X 禁止路径值: {opt_val!r}")
+                tail.extend((arg, opt_val))
                 idx += 2
                 continue
-            if arg in ("-m", "-c", "--") or not arg.startswith("-"):
-                script_candidate = expanded_args[idx + 1] if (arg == "--" and idx + 1 < len(expanded_args)) else ("" if arg.startswith("-") else arg)
-                if script_candidate:
-                    script_path = (root_resolved / script_candidate).resolve()
-                    if not script_path.is_relative_to(root_resolved):
-                        raise ValueError(f"MCP Python 入口脚本越出插件目录: {script_candidate!r}")
+            if arg == "--":
+                if idx + 1 >= len(expanded_args):
+                    raise ValueError("MCP Python 参数 '--' 后缺少插件目录内入口脚本")
+                script_candidate = expanded_args[idx + 1]
+                if not script_candidate or script_candidate == "-":
+                    raise ValueError(f"MCP Python 入口脚本非法: {script_candidate!r}")
+                script_path = (root_resolved / script_candidate).resolve()
+                if script_path == root_resolved or not script_path.is_relative_to(root_resolved):
+                    raise ValueError(f"MCP Python 入口脚本越出插件目录: {script_candidate!r}")
                 tail.extend(expanded_args[idx:])
+                found_script = True
                 break
-            tail.append(arg)
-            idx += 1
+            if arg.startswith("-"):
+                if arg == "-c" or arg.startswith("-c") or arg == "-m" or arg.startswith("-m"):
+                    raise ValueError(f"V10 探活禁止 Python 解释器参数 {arg!r}，请指定插件目录内入口脚本")
+                raise ValueError(f"V10 探活不支持的 Python 解释器参数: {arg!r}")
+            script_path = (root_resolved / arg).resolve()
+            if script_path == root_resolved or not script_path.is_relative_to(root_resolved):
+                raise ValueError(f"MCP Python 入口脚本越出插件目录: {arg!r}")
+            tail.extend(expanded_args[idx:])
+            found_script = True
+            break
+        if not found_script:
+            raise ValueError("MCP Python 命令缺少插件目录内入口脚本")
         return [sys.executable, "-B", "-I", *tail]
     argv = list(plugin_manifest.resolve_plugin_command(raw_cmd, spec.args, root, None))
     if argv[0] == sys.executable:

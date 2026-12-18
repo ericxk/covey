@@ -983,18 +983,25 @@ def _prune_binding_file(
             if valid_panel_ids is None:
                 removed_or_pruned += 1
                 continue
-            prev_panels = [str(pid).strip() for pid in (entry.get("panel_ids") or ()) if str(pid).strip()]
-            if not prev_panels:
+            raw_panels = entry.get("panel_ids")
+            if raw_panels is None:
                 kept[key] = entry
                 continue
-            if not valid_panel_ids:
+            if not isinstance(raw_panels, (list, tuple)):
+                removed_or_pruned += 1
+                continue
+            if not raw_panels:
+                kept[key] = entry
+                continue
+            prev_panels = [pid.strip() for pid in raw_panels if isinstance(pid, str) and pid.strip()]
+            if not prev_panels or not valid_panel_ids:
                 removed_or_pruned += 1
                 continue
             next_panels = [pid for pid in prev_panels if pid in valid_panel_ids]
             if not next_panels:
                 removed_or_pruned += 1
                 continue
-            if next_panels != prev_panels:
+            if next_panels != list(raw_panels):
                 removed_or_pruned += 1
                 kept[key] = {**entry, "panel_ids": next_panels}
             else:

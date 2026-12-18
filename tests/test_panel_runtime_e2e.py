@@ -800,8 +800,8 @@ class PanelRuntimeE2ETests(unittest.TestCase):
                 self.assertTrue(ok_call["ok"])
                 self.assertEqual(ok_call["data"]["workdir"], "gpu1:/home/me/proj")
 
-                # 4. Invalid timeout types/values map strictly to ValueError.
-                for bad_timeout in (object(), float("nan"), float("inf"), float("-inf"), True, False, "5", 0, -1):
+                # 4. Invalid timeout types/values (including huge ints causing float OverflowError) map strictly to ValueError.
+                for bad_timeout in (object(), float("nan"), float("inf"), float("-inf"), True, False, "5", 0, -1, 10**400, -(10**400)):
                     with self.subTest(bad_timeout=bad_timeout), self.assertRaises(ValueError):
                         wp.panel_call("echo-panel", "echo", "echo_read_state", {}, topic_key=topic_id, timeout=bad_timeout)  # type: ignore[arg-type]
 

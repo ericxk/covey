@@ -1594,6 +1594,44 @@ class DualMarketAndLifecycleTests(unittest.TestCase):
             mgr2.rollback_plugin("fail-start")
         self.assertIn(("reloaded", "fail-start"), events_seen)
 
+    def test_prune_topic_bindings_handles_corrupted_panel_ids_containers_without_type_error(self) -> None:
+        from covey.core.state import read_object, write_json
+
+        write_json(
+            self.paths.topic_bindings_file,
+            {
+                "version": 1,
+                "bindings": {
+                    "plg-a::t_int": {"plugin_id": "plg-a", "topic_id": "t_int", "panel_ids": 123},
+                    "plg-a::t_str": {"plugin_id": "plg-a", "topic_id": "t_str", "panel_ids": "main"},
+                    "plg-a::t_dict": {"plugin_id": "plg-a", "topic_id": "t_dict", "panel_ids": {"id": "main"}},
+                    "plg-a::t_mixed": {"plugin_id": "plg-a", "topic_id": "t_mixed", "panel_ids": [123, " ", "main", "gone"]},
+                    "plg-a::t_dirty_only": {"plugin_id": "plg-a", "topic_id": "t_dirty_only", "panel_ids": [456, None]},
+                    "plg-a::t_steer_empty": {"plugin_id": "plg-a", "topic_id": "t_steer_empty", "panel_ids": []},
+                    "plg-a::t_steer_none": {"plugin_id": "plg-a", "topic_id": "t_steer_none"},
+                },
+            },
+        )
+        pruned = plugin_store.prune_topic_bindings(self.paths, "plg-a", {"main"})
+        self.assertEqual(pruned, 5)
+        kept = read_object(self.paths.topic_bindings_file)["bindings"]
+        self.assertEqual(set(kept.keys()), {"plg-a::t_mixed", "plg-a::t_steer_empty", "plg-a::t_steer_none"})
+        self.assertEqual(kept["plg-a::t_mixed"]["panel_ids"], ["main"])
+        self.assertEqual(kept["plg-a::t_steer_empty"]["panel_ids"], [])
+
+        # Reconcile against live registry/manifest also survives corrupted panel_ids without crashing.
+        write_json(
+            self.paths.topic_bindings_file,
+            {
+                "version": 1,
+                "bindings": {
+                    "plg-ghost::t1": {"plugin_id": "plg-ghost", "topic_id": "t1", "panel_ids": 123},
+                },
+            },
+        )
+        self.assertEqual(plugin_store.reconcile_topic_bindings(self.paths), 1)
+        self.assertEqual(read_object(self.paths.topic_bindings_file)["bindings"], {})
+
 
 if __name__ == "__main__":
     unittest.main()

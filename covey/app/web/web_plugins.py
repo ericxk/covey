@@ -6879,7 +6879,10 @@ class WebPlugins:
         else:
             if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
                 raise ValueError(f"timeout 必须是有限正数：{timeout!r}")
-            call_timeout = float(timeout)
+            try:
+                call_timeout = float(timeout)
+            except OverflowError as exc:
+                raise ValueError(f"timeout 必须是有限正数：{timeout!r}") from exc
             if not math.isfinite(call_timeout) or call_timeout <= 0:
                 raise ValueError(f"timeout 必须是有限正数：{timeout!r}")
             call_timeout = min(60.0, call_timeout)

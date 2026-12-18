@@ -165,7 +165,8 @@ def listed_tools(server, env, timeout=LIST_SECONDS) -> list:
         proc = subprocess.Popen(
             [server["command"], *(server.get("args") or ())],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env={**env, **(server.get("env") or {})}, text=True, start_new_session=True,
+            env={**env, **(server.get("env") or {})}, text=True, encoding="utf-8", errors="replace",
+            start_new_session=True,
         )
         stdout, stderr = proc.communicate(input=payload, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
@@ -182,8 +183,7 @@ def listed_tools(server, env, timeout=LIST_SECONDS) -> list:
         raise Unlisted(f"not started after {time.monotonic() - started:.1f} s: {type(exc).__name__}: {exc}") from exc
     finally:
         if proc is not None:
-            if proc.poll() is not None:
-                mcp_tap.terminate_process_group(proc, eof_grace=0.0, term_grace=0.5)
+            mcp_tap.terminate_process_group(proc, eof_grace=0.0, term_grace=0.5)
             for stream in (proc.stdin, proc.stdout, proc.stderr):
                 if stream is not None and not stream.closed:
                     try:

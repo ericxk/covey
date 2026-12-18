@@ -8,9 +8,11 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from pathlib import Path
+from typing import Any
 
 from covey.backends.agy import home as agy_home
 from covey.core import mcp_tap
@@ -23,6 +25,16 @@ def _write_mock_mcp(directory: Path, body: str) -> Path:
     script = directory / "mock_mcp.py"
     script.write_text(textwrap.dedent(body).lstrip(), encoding="utf-8")
     return script
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
 
 
 class McpTapTests(unittest.TestCase):
@@ -731,15 +743,6 @@ class McpTapTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
 
-            def _pid_alive(pid: int) -> bool:
-                if pid <= 1:
-                    return False
-                try:
-                    os.kill(pid, 0)
-                    return True
-                except ProcessLookupError:
-                    return False
-
             # 1. Hung upstream MCP spawning a grandchild, wrapped by real mcp_tap and probed via agy_home.listed_tools.
             hung_script = _write_mock_mcp(
                 root,
@@ -876,6 +879,105 @@ class McpTapTests(unittest.TestCase):
                 self.assertFalse(mcp_tap.is_sensitive_key(key), f"false positive benign key: {key}")
         cleaned = mcp_tap.sanitize_value({"JSESSIONID": "s1", "API2_KEY": "k2", "page_token": "p2", "next_page_token": "p3"})
         self.assertEqual(cleaned, {"JSESSIONID": "[REDACTED]", "API2_KEY": "[REDACTED]", "page_token": "p2", "next_page_token": "p3"})
+
+    def test_agy_listed_tools_tolerates_non_utf8_and_reaps_live_tree_on_interrupt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            # 1. Non-UTF-8 bytes on stdout and stderr do not trigger UnicodeDecodeError.
+            bad_utf8_ok = _write_mock_mcp(
+                root,
+                """
+                import json, sys
+                sys.stderr.buffer.write(b"warn:\\xff\\xfe\\x80\\n")
+                sys.stderr.buffer.flush()
+                sys.stdout.buffer.write(b"junk:\\xff\\xfe\\n")
+                sys.stdout.buffer.flush()
+                for raw in sys.stdin:
+                    msg = json.loads(raw)
+                    if msg.get("method") == "initialize":
+                        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": "2025-06-18"}}) + "\\n")
+                        sys.stdout.flush()
+                    elif msg.get("method") == "tools/list":
+                        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": [{"name": "ok_tool"}]}}) + "\\n")
+                        sys.stdout.flush()
+                """,
+            )
+            tools = agy_home.listed_tools(
+                {"command": sys.executable, "args": ["-B", str(bad_utf8_ok)], "env": {}},
+                dict(os.environ),
+                timeout=5.0,
+            )
+            self.assertEqual([t["name"] for t in tools], ["ok_tool"])
+
+            bad_utf8_fail = _write_mock_mcp(
+                root,
+                """
+                import sys
+                sys.stderr.buffer.write(b"fatal:\\xff\\xfe\\x80\\n")
+                sys.stderr.buffer.flush()
+                sys.exit(2)
+                """,
+            )
+            with self.assertRaises(agy_home.Unlisted) as cm_bad:
+                agy_home.listed_tools(
+                    {"command": sys.executable, "args": ["-B", str(bad_utf8_fail)], "env": {}},
+                    dict(os.environ),
+                    timeout=5.0,
+                )
+            self.assertIn("exit code 2", str(cm_bad.exception))
+
+            # 2. Uncaught KeyboardInterrupt while child + grandchild are still alive reaps entire process group in finally.
+            pid_file = root / "interrupt_pids.json"
+            hang_script = _write_mock_mcp(
+                root,
+                """
+                import json, os, signal, subprocess, sys, time
+                signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                gc = subprocess.Popen(
+                    [sys.executable, "-B", "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)"],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+                with open(sys.argv[1], "w", encoding="utf-8") as fh:
+                    json.dump({"pid": os.getpid(), "gc_pid": gc.pid}, fh)
+                time.sleep(120)
+                """,
+            )
+            prev_handler = signal.getsignal(signal.SIGALRM)
+
+            def _raise_interrupt(_signum: int, _frame: Any) -> None:
+                raise KeyboardInterrupt("simulated interrupt")
+
+            def _interrupt_when_ready() -> None:
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    if pid_file.is_file() and pid_file.stat().st_size > 0:
+                        try:
+                            json.loads(pid_file.read_text(encoding="utf-8"))
+                            break
+                        except ValueError:
+                            pass
+                    time.sleep(0.02)
+                os.kill(os.getpid(), signal.SIGALRM)
+
+            signal.signal(signal.SIGALRM, _raise_interrupt)
+            trigger = threading.Thread(target=_interrupt_when_ready, daemon=True)
+            trigger.start()
+            try:
+                with self.assertRaises(KeyboardInterrupt):
+                    agy_home.listed_tools(
+                        {"command": sys.executable, "args": ["-B", str(hang_script), str(pid_file)], "env": {}},
+                        dict(os.environ),
+                        timeout=10.0,
+                    )
+            finally:
+                trigger.join(timeout=2.0)
+                signal.signal(signal.SIGALRM, prev_handler)
+
+            time.sleep(0.15)
+            self.assertTrue(pid_file.is_file(), "child script should have spawned before interrupt")
+            info = json.loads(pid_file.read_text(encoding="utf-8"))
+            self.assertFalse(_pid_alive(info["pid"]), f"live child leaked after interrupt: {info}")
+            self.assertFalse(_pid_alive(info["gc_pid"]), f"live grandchild leaked after interrupt: {info}")
 
 
 if __name__ == "__main__":

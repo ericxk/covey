@@ -1177,6 +1177,32 @@ class PluginTopicSteerTests(unittest.TestCase):
             assert ev_ctrl is not None
             self.assertEqual(ev_ctrl["tool"], "evtname")
 
+            # 4b. Split secrets disguised with NUL or ANSI escapes are stripped BEFORE redaction (never reassembled).
+            split_secret = "SUPER_SECRET_TOKEN_XYZ987654321"
+            ev_split_known = svc.ingest_plugin_event(
+                "edge-plg",
+                {"topic_key": "t_edge", "panel_id": "main", "event": "evt_SUPER_SECR\x00ET_TOKEN_XYZ987654321", "data": {"ok": 1}},
+                known_secrets=(split_secret,),
+                sanitizer=None,
+            )
+            self.assertIsNotNone(ev_split_known)
+            assert ev_split_known is not None
+            self.assertNotIn(split_secret, ev_split_known["tool"])
+            self.assertNotIn("SUPER_SECRET", ev_split_known["tool"])
+            self.assertNotIn("\x00", ev_split_known["tool"])
+
+            ev_split_ansi = svc.ingest_plugin_event(
+                "edge-plg",
+                {"topic_key": "t_edge", "panel_id": "main", "event": "evt_SUPER_\x1b[31mSECRET_TOKEN_XYZ987654321", "data": {"ok": 1}},
+                sanitizer=lambda s: s.replace(split_secret, "[HIDDEN]"),
+            )
+            self.assertIsNotNone(ev_split_ansi)
+            assert ev_split_ansi is not None
+            self.assertEqual(ev_split_ansi["tool"], "evt_[HIDDEN]")
+            disk_tail = panel_events.read_jsonl(svc.events_dir, "t_edge", "edge-plg", "main")[-2:]
+            for item in disk_tail:
+                self.assertNotIn(split_secret, item["tool"])
+
             # 5. Corrupted binding panel_ids types (int / str) fail closed without TypeError.
             for bad_pids in (123, "main"):
                 with self.subTest(bad_pids=bad_pids):
