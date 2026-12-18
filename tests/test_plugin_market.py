@@ -1233,6 +1233,172 @@ class DualMarketAndLifecycleTests(unittest.TestCase):
                 self.assertEqual(plugins_cli.main(["status", "lag-pack"]), 0)
             self.assertIn("v1.2.0", out.getvalue())
 
+    def test_panel_upgrade_preview_update_check_mcp_fingerprint_and_lifecycle_sync(self) -> None:
+        from covey.core.state import read_object, write_json
+
+        def make_panel_manifest(version: str, *, panels: list[dict], mount_mode: str = "on_demand", tools: list[dict] | None = None) -> dict:
+            return {
+                "manifest_version": 1,
+                "id": "panel-upg",
+                "name": "面板升级测试",
+                "version": version,
+                "description": "验证面板升级权限与生命周期同步",
+                "publisher": "covey",
+                "homepage": "https://github.com/ericxk/covey",
+                "license": "MIT",
+                "official_protocol": True,
+                "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
+                "runtime": None,
+                "contributes": {
+                    "panels": panels,
+                    "mcp_servers": [
+                        {
+                            "id": "pmcp",
+                            "transport": "stdio",
+                            "command": "${plugin_dir}/srv.py",
+                            "args": [],
+                            "mount_mode": mount_mode,
+                            "tools": tools if tools is not None else [
+                                {"name": "read_x", "visibility": ["panel"], "side_effect": "read_only"},
+                                {"name": "push_x", "visibility": ["model"], "side_effect": "write"},
+                            ],
+                        }
+                    ],
+                },
+                "permissions": {
+                    "network_hosts": [],
+                    "local_data": False,
+                    "connections": [],
+                    "write_confirmation": "confirm_always",
+                    "risk_level": "low",
+                    "panel_open": True,
+                    "summary": ["提供沙箱面板"],
+                },
+            }
+
+        def build_panel_pkg(name: str, mf: dict) -> tuple[Path, str, int]:
+            src = self.root / f"src-{name}"
+            for p in mf["contributes"]["panels"]:
+                ep = src / p["entry"]
+                ep.parent.mkdir(parents=True, exist_ok=True)
+                ep.write_text("<!DOCTYPE html><html><body>ok</body></html>\n", encoding="utf-8")
+            (src / "srv.py").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+            (src / "covey-plugin.json").write_text(json.dumps(mf, ensure_ascii=False), encoding="utf-8")
+            arch = self.site / f"{name}.tar.gz"
+            with tarfile.open(arch, "w:gz") as tf:
+                tf.add(src, arcname=".")
+            raw = arch.read_bytes()
+            return arch, hashlib.sha256(raw).hexdigest(), len(raw)
+
+        p1_entry = {
+            "id": "p1",
+            "title": "面板一",
+            "description": "主面板",
+            "icon": "activity",
+            "entry": "panels/p1/index.html",
+            "rpc_backend": "mcp",
+            "mcp_server": "pmcp",
+            "trigger_tools": ["push_x"],
+            "auto_open": False,
+        }
+        p2_entry = {
+            "id": "p2",
+            "title": "面板二",
+            "description": "副面板",
+            "icon": "activity",
+            "entry": "panels/p2/index.html",
+            "rpc_backend": "none",
+        }
+        v1 = make_panel_manifest("1.0.0", panels=[p1_entry, p2_entry])
+        a1, s1, z1 = build_panel_pkg("panel-upg-1.0.0", v1)
+        idx = self.site / "panel-mkt.json"
+        write_static_index(
+            idx,
+            "panel-mkt",
+            "official",
+            [{"id": "panel-upg", "manifest": v1, "packages": [{"platforms": ["any"], "url": a1.as_uri(), "sha256": s1, "size_bytes": z1}]}],
+        )
+        plugin_market.add_market_source(self.paths, "panel-mkt", idx.as_uri(), trust_tier="official")
+        plugin_market.refresh_all_markets(self.paths, market_id="panel-mkt", include_official=False)
+
+        # Install v1 -> commit_install automatically rebuilds active-panels/INDEX.md.
+        plan1 = plugin_market.preview_install(self.paths, "panel-upg", market_id="panel-mkt", include_official=False)
+        plugin_market.commit_install(self.paths, plan1["plan_id"], plan1["plan_hash"], install_deps=False)
+        idx_text = self.paths.active_panels_index_file.read_text(encoding="utf-8")
+        self.assertIn("panel-upg:p1", idx_text)
+        self.assertIn("panel-upg:p2", idx_text)
+
+        # Seed a topic binding referencing both p1 and p2.
+        write_json(
+            self.paths.topic_bindings_file,
+            {
+                "version": 1,
+                "bindings": {
+                    "panel-upg::t1": {
+                        "plugin_id": "panel-upg",
+                        "topic_id": "t1",
+                        "panel_ids": ["p1", "p2"],
+                        "active_mcp": True,
+                        "last_active_at": 100.0,
+                    }
+                },
+            },
+        )
+
+        # Cosmetic update 1.0.1 (only title changed): check_available_updates MUST say "available", not false "needs_permission"!
+        v1_cosmetic = make_panel_manifest("1.0.1", panels=[{**p1_entry, "title": "新标题"}, p2_entry])
+        a1c, s1c, z1c = build_panel_pkg("panel-upg-1.0.1", v1_cosmetic)
+        write_static_index(
+            idx,
+            "panel-mkt",
+            "official",
+            [{"id": "panel-upg", "manifest": v1_cosmetic, "packages": [{"platforms": ["any"], "url": a1c.as_uri(), "sha256": s1c, "size_bytes": z1c}]}],
+        )
+        plugin_market.refresh_all_markets(self.paths, market_id="panel-mkt", include_official=False)
+        upd_cosmetic = plugin_market.check_available_updates(self.paths, include_official=False)
+        self.assertEqual(upd_cosmetic["panel-upg"]["upgrade_state"], "available")
+
+        # Escalating update 1.1.0: auto_open=True + mount_mode="always" + tool side_effect change -> preview_install & check_updates MUST flag expansion!
+        v2_esc = make_panel_manifest(
+            "1.1.0",
+            panels=[{**p1_entry, "auto_open": True}],
+            mount_mode="always",
+            tools=[
+                {"name": "read_x", "visibility": ["panel"], "side_effect": "read_only"},
+                {"name": "push_x", "visibility": ["panel", "model"], "side_effect": "read_only"},
+            ],
+        )
+        a2, s2, z2 = build_panel_pkg("panel-upg-1.1.0", v2_esc)
+        write_static_index(
+            idx,
+            "panel-mkt",
+            "official",
+            [{"id": "panel-upg", "manifest": v2_esc, "packages": [{"platforms": ["any"], "url": a2.as_uri(), "sha256": s2, "size_bytes": z2}]}],
+        )
+        plugin_market.refresh_all_markets(self.paths, market_id="panel-mkt", include_official=False)
+        upd_esc = plugin_market.check_available_updates(self.paths, include_official=False)
+        self.assertEqual(upd_esc["panel-upg"]["upgrade_state"], "needs_permission")
+
+        plan2 = plugin_market.preview_install(self.paths, "panel-upg", market_id="panel-mkt", include_official=False)
+        self.assertTrue(plan2["permissions_diff"]["expanded"])
+        self.assertTrue(plan2["permissions_diff"]["commands_changed"])
+        self.assertTrue(plan2["requires_risk_ack"])
+
+        # Commit v2 (which drops panel p2) -> prunes p2 from topic-bindings.json and refreshes active-panels/INDEX.md.
+        plugin_market.commit_install(self.paths, plan2["plan_id"], plan2["plan_hash"], risk_acknowledged=True, install_deps=False)
+        bindings_after = read_object(self.paths.topic_bindings_file)["bindings"]
+        self.assertEqual(bindings_after["panel-upg::t1"]["panel_ids"], ["p1"])
+        idx_v2 = self.paths.active_panels_index_file.read_text(encoding="utf-8")
+        self.assertIn("panel-upg:p1", idx_v2)
+        self.assertNotIn("panel-upg:p2", idx_v2)
+
+        # Rollback restores p2 in active-panels/INDEX.md; uninstall clears both index & bindings.
+        plugin_market.rollback_plugin(self.paths, "panel-upg")
+        self.assertIn("panel-upg:p2", self.paths.active_panels_index_file.read_text(encoding="utf-8"))
+        plugin_market.uninstall_plugin(self.paths, "panel-upg")
+        self.assertNotIn("panel-upg:p1", self.paths.active_panels_index_file.read_text(encoding="utf-8"))
+        self.assertEqual(read_object(self.paths.topic_bindings_file)["bindings"], {})
+
 
 if __name__ == "__main__":
     unittest.main()

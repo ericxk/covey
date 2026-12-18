@@ -86,6 +86,7 @@ class PluginManager:
         self.auth.clear_temp_state_on_startup()
         reset_runtime = self.supervisor.reconcile_runtime_on_startup()
         skills = plugin_store.rebuild_active_skills(self.paths)
+        plugin_store.rebuild_active_panels(self.paths)
         return {
             "uninstalls": uninstalls,
             "settled_ops": len(settled_ops),
@@ -503,6 +504,7 @@ class PluginManager:
         with self.supervisor.suspend_reconcile(plugin_id):
             record = plugin_store.set_enabled(self.paths, plugin_id, True)
             plugin_store.rebuild_active_skills(self.paths)
+            plugin_store.rebuild_active_panels(self.paths)
             self.supervisor.reset_circuit(plugin_id)
             if record.get("runtime_kind") != "declarative" and record.get("activation") == "on_startup":
                 snap = self.supervisor.start_plugin(plugin_id)
@@ -520,7 +522,9 @@ class PluginManager:
         with self.supervisor.suspend_reconcile(plugin_id):
             plugin_store.set_enabled(self.paths, plugin_id, False)
             snap = self.supervisor.stop_plugin(plugin_id, mark_disabled=True)
+            plugin_store.prune_topic_bindings(self.paths, plugin_id, None)
             plugin_store.rebuild_active_skills(self.paths)
+            plugin_store.rebuild_active_panels(self.paths)
             self.supervisor.record_registry_state(plugin_id)
             self._emit_lifecycle("disabled", plugin_id)
             return {"ok": True, "plugin_id": plugin_id, "enabled": False, "runtime": snap}

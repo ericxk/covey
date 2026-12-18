@@ -23,7 +23,7 @@ from covey.core import extensions, paths as core_paths, plugin_cache
 from covey.core.file_lock import file_lock
 from covey.core.plugin_manifest import (AUTH_STATES, MANIFEST_FILENAME, Manifest, ManifestError, load_manifest,
                                         parse_manifest_bytes, validate_plugin_id)
-from covey.core.state import ensure_private_dir, read_for_write, read_object, update_json, utc_now_iso
+from covey.core.state import atomic_write_bytes, ensure_private_dir, read_for_write, read_object, update_json, utc_now_iso
 
 LOG = logging.getLogger(__name__)
 
@@ -928,77 +928,111 @@ def rebuild_active_skills(paths: PluginPaths) -> dict[str, Any]:
         }
 
 
+def prune_topic_bindings(
+    paths: PluginPaths,
+    plugin_id: str,
+    valid_panel_ids: set[str] | None = None,
+) -> int:
+    """Remove stale topic bindings for ``plugin_id`` (all when ``valid_panel_ids is None``, else prune dropped panels)."""
+    if not paths.topic_bindings_file.exists():
+        return 0
+    removed_or_pruned = 0
+
+    def apply(data: dict[str, Any]) -> dict[str, Any]:
+        nonlocal removed_or_pruned
+        raw = data.get("bindings") if isinstance(data.get("bindings"), dict) else {}
+        kept: dict[str, Any] = {}
+        for key, entry in raw.items():
+            if not isinstance(entry, dict) or entry.get("plugin_id") != plugin_id:
+                kept[key] = entry
+                continue
+            if valid_panel_ids is None or not valid_panel_ids:
+                removed_or_pruned += 1
+                continue
+            prev_panels = [str(pid).strip() for pid in (entry.get("panel_ids") or ()) if str(pid).strip()]
+            if not prev_panels:
+                kept[key] = entry
+                continue
+            next_panels = [pid for pid in prev_panels if pid in valid_panel_ids]
+            if not next_panels:
+                removed_or_pruned += 1
+                continue
+            if next_panels != prev_panels:
+                removed_or_pruned += 1
+                kept[key] = {**entry, "panel_ids": next_panels}
+            else:
+                kept[key] = entry
+        return {"version": 1, "bindings": kept}
+
+    ensure_private_dir(paths.topic_bindings_file.parent)
+    with file_lock(paths.topic_bindings_file.with_name("topic-bindings.lock")):
+        update_json(paths.topic_bindings_file, apply)
+    return removed_or_pruned
+
+
 def rebuild_active_panels(paths: PluginPaths) -> dict[str, Any]:
     """Atomically rebuild ``<COVEY_DATA_HOME>/plugins/active-panels/INDEX.md`` for enabled panel plugins."""
     ensure_private_dir(paths.root)
+    ensure_private_dir(paths.active_panels_dir)
     lock_path = paths.root / "active-panels.lock"
     with file_lock(lock_path):
         registry = read_registry(paths)
-        stage_dir = Path(tempfile.mkdtemp(prefix=".active-panels.", dir=paths.root))
-        os.chmod(stage_dir, 0o700)
         entries: list[dict[str, Any]] = []
         warnings: list[str] = []
-        try:
-            for plugin_id, record in sorted(registry.items()):
-                if not record.get("enabled"):
-                    continue
-                version = str(record.get("current_version", "")).strip()
-                if not version:
-                    continue
-                version_dir = paths.plugin_version_dir(plugin_id, version).resolve()
-                manifest_file = version_dir / MANIFEST_FILENAME
-                if not manifest_file.is_file():
-                    continue
-                try:
-                    manifest = load_manifest(manifest_file)
-                except ValueError as exc:
-                    warnings.append(f"{plugin_id}: 跳过无法解析清单的面板索引（{exc}）")
-                    continue
-                if not manifest.panels:
-                    continue
-                if not manifest.permissions.panel_open:
-                    warnings.append(f"{plugin_id}: 声明了面板但未授权 permissions.panel_open，已跳过索引")
-                    continue
-                for panel in manifest.panels:
-                    summary = index_summary(panel.description)
-                    deep_link = f"?panel={plugin_id}:{panel.id}"
-                    entries.append({
-                        "plugin_id": plugin_id,
-                        "panel_id": panel.id,
-                        "title": panel.title,
-                        "icon": panel.icon,
-                        "placement": panel.placement,
-                        "rpc_backend": panel.rpc_backend,
-                        "mcp_server": panel.mcp_server,
-                        "trigger_tools": list(panel.trigger_tools),
-                        "auto_open": panel.auto_open,
-                        "scopes": list(panel.scopes),
-                        "summary": summary,
-                        "deep_link": deep_link,
-                    })
+        for plugin_id, record in sorted(registry.items()):
+            if not record.get("enabled"):
+                continue
+            version = str(record.get("current_version", "")).strip()
+            if not version:
+                continue
+            version_dir = paths.plugin_version_dir(plugin_id, version).resolve()
+            manifest_file = version_dir / MANIFEST_FILENAME
+            if not manifest_file.is_file():
+                continue
+            try:
+                manifest = load_manifest(manifest_file)
+            except ValueError as exc:
+                warnings.append(f"{plugin_id}: 跳过无法解析清单的面板索引（{exc}）")
+                continue
+            if not manifest.panels:
+                continue
+            if not manifest.permissions.panel_open:
+                warnings.append(f"{plugin_id}: 声明了面板但未授权 permissions.panel_open，已跳过索引")
+                continue
+            for panel in manifest.panels:
+                clean_title = " ".join(panel.title.split())
+                summary = index_summary(panel.description)
+                deep_link = f"?panel={plugin_id}:{panel.id}"
+                entries.append({
+                    "plugin_id": plugin_id,
+                    "panel_id": panel.id,
+                    "title": clean_title,
+                    "icon": panel.icon,
+                    "placement": panel.placement,
+                    "rpc_backend": panel.rpc_backend,
+                    "mcp_server": panel.mcp_server,
+                    "trigger_tools": list(panel.trigger_tools),
+                    "auto_open": panel.auto_open,
+                    "scopes": list(panel.scopes),
+                    "summary": summary,
+                    "deep_link": deep_link,
+                })
 
-            index_lines = [
-                "# 插件面板索引（Covey 生成，启用、停用或升级插件时重写）",
-                "",
-                *(
-                    f"- {item['plugin_id']}:{item['panel_id']}（{item['title']}）："
-                    f"{item['summary'] or '（没有描述）'}（`{item['deep_link']}`）"
-                    for item in entries
-                ),
-            ]
-            (stage_dir / INDEX_FILE).write_text("\n".join(index_lines) + "\n", encoding="utf-8")
-            live = paths.active_panels_dir
-            backup = paths.root / f".active-panels-old.{os.getpid()}"
-            if backup.exists() or backup.is_symlink():
-                shutil.rmtree(backup, ignore_errors=True)
-            if live.exists() or live.is_symlink():
-                os.replace(live, backup)
-            os.replace(stage_dir, live)
-            if backup.exists() or backup.is_symlink():
-                shutil.rmtree(backup, ignore_errors=True)
-        except BaseException:
-            shutil.rmtree(stage_dir, ignore_errors=True)
-            raise
+        index_lines = [
+            "# 插件面板索引（Covey 生成，启用、停用或升级插件时重写）",
+            "",
+            *(
+                f"- {item['plugin_id']}:{item['panel_id']}（{item['title']}）："
+                f"{item['summary'] or '（没有描述）'}（`{item['deep_link']}`）"
+                for item in entries
+            ),
+        ]
+        atomic_write_bytes(
+            paths.active_panels_index_file,
+            ("\n".join(index_lines) + "\n").encode("utf-8"),
+            prefix=".INDEX.md.",
+            notify=False,
+        )
         return {
             "panels": entries,
             "warnings": warnings,

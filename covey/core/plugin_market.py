@@ -889,21 +889,22 @@ def browse_catalog(paths: plugin_store.PluginPaths, include_official: bool = Tru
 
 
 def _mcp_server_fingerprints(manifest: plugin_manifest.Manifest) -> dict[str, dict[str, Any]]:
-    servers = manifest.contributes().get("mcp_servers")
-    if not isinstance(servers, list):
-        return {}
     out: dict[str, dict[str, Any]] = {}
-    for row in servers:
-        if not isinstance(row, dict):
-            continue
-        sid = str(row.get("id", "")).strip()
-        if not sid:
-            continue
-        out[sid] = {
-            "transport": str(row.get("transport", "stdio")),
-            "command": str(row.get("command", "")),
-            "args": list(row.get("args") or ()),
-            "env_keys": list(row.get("env_keys") or ()),
+    for srv in manifest.mcp_servers:
+        out[srv.id] = {
+            "transport": srv.transport,
+            "command": srv.command,
+            "args": list(srv.args),
+            "env_keys": list(srv.env_keys),
+            "mount_mode": srv.mount_mode,
+            "tools": [
+                {
+                    "name": t.name,
+                    "visibility": sorted(t.visibility),
+                    "side_effect": t.side_effect,
+                }
+                for t in sorted(srv.tools, key=lambda item: item.name)
+            ],
         }
     return out
 
@@ -1121,7 +1122,12 @@ def check_available_updates(paths: plugin_store.PluginPaths, include_official: b
             old_digest = str(record.get("permissions_digest", ""))
             cand_contributes = cand_manifest.get("contributes") if isinstance(cand_manifest.get("contributes"), dict) else {}
             cand_wb = cand_contributes.get("workbench") if isinstance(cand_contributes.get("workbench"), list) else None
-            new_digest = plugin_manifest.permissions_digest(cand_manifest.get("permissions") or {}, workbench=cand_wb)
+            cand_panels = cand_contributes.get("panels") if isinstance(cand_contributes.get("panels"), list) else None
+            new_digest = plugin_manifest.permissions_digest(
+                cand_manifest.get("permissions") or {},
+                workbench=cand_wb,
+                panels=cand_panels,
+            )
             cmd_changed = False
             if old_manifest is not None:
                 try:
@@ -1494,6 +1500,8 @@ def preview_install(
             pkg_manifest.permissions.to_dict(),
             old_workbench=old_manifest.workbench if old_manifest is not None else None,
             new_workbench=pkg_manifest.workbench,
+            old_panels=old_manifest.panels if old_manifest is not None else None,
+            new_panels=pkg_manifest.panels,
         )
         cmd_diff = diff_manifest_commands(old_manifest, pkg_manifest)
         perm_diff["commands_changed"] = cmd_diff["changed"]
@@ -1806,7 +1814,10 @@ def commit_install(
         if defaults:
             plugin_store.write_config(paths, plugin_id, defaults)
 
+    valid_panels = {p.id for p in manifest.panels} if manifest.permissions.panel_open else set()
+    plugin_store.prune_topic_bindings(paths, plugin_id, valid_panels)
     plugin_store.rebuild_active_skills(paths)
+    plugin_store.rebuild_active_panels(paths)
     shutil.rmtree(stage_root, ignore_errors=True)
     return {
         "ok": True,
@@ -1873,7 +1884,10 @@ def rollback_plugin(paths: plugin_store.PluginPaths, plugin_id: str,
     restored["runtime_kind"] = prev_manifest.runtime.kind if prev_manifest.runtime is not None else "declarative"
     restored["activation"] = prev_manifest.runtime.activation if prev_manifest.runtime is not None else "declarative"
     saved = plugin_store.upsert_installed(paths, plugin_id, restored)
+    valid_prev_panels = {p.id for p in prev_manifest.panels} if prev_manifest.permissions.panel_open else set()
+    plugin_store.prune_topic_bindings(paths, plugin_id, valid_prev_panels)
     plugin_store.rebuild_active_skills(paths)
+    plugin_store.rebuild_active_panels(paths)
     return {
         "ok": True,
         "plugin_id": plugin_id,
@@ -1964,7 +1978,9 @@ def commit_uninstall(paths: plugin_store.PluginPaths, stage_dir: Path) -> dict[s
         shutil.rmtree(paths.plugin_data_dir(plugin_id), ignore_errors=True)
         plugin_store.delete_config(paths, plugin_id)
 
+    plugin_store.prune_topic_bindings(paths, plugin_id, None)
     plugin_store.rebuild_active_skills(paths)
+    plugin_store.rebuild_active_panels(paths)
     return {
         "ok": True,
         "plugin_id": plugin_id,
@@ -2004,6 +2020,7 @@ def reconcile_uninstalls(paths: plugin_store.PluginPaths) -> list[dict[str, Any]
             if not bool(marker.get("keep_data", True)):
                 shutil.rmtree(paths.plugin_data_dir(plugin_id), ignore_errors=True)
                 plugin_store.delete_config(paths, plugin_id)
+            plugin_store.prune_topic_bindings(paths, plugin_id, None)
             shutil.rmtree(child, ignore_errors=True)
             actions.append({"plugin_id": plugin_id, "action": "completed_cleanup"})
         elif stage == "prepared":
@@ -2016,4 +2033,5 @@ def reconcile_uninstalls(paths: plugin_store.PluginPaths) -> list[dict[str, Any]
             actions.append({"plugin_id": plugin_id, "action": "restored_prepared"})
     if actions:
         plugin_store.rebuild_active_skills(paths)
+        plugin_store.rebuild_active_panels(paths)
     return actions

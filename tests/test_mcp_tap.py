@@ -172,7 +172,7 @@ class McpTapTests(unittest.TestCase):
             self.assertIn("sk-verysecretkey123456", parsed[1]["result"]["content"][0]["text"])
             self.assertGreater(len(parsed[1]["result"]["content"][0]["text"]), 90000)
 
-            jsonl = events_dir / "t_ord" / "echo.jsonl"
+            jsonl = events_dir / "t_ord" / "echo-panel" / "echo.jsonl"
             self.assertTrue(jsonl.is_file())
             lines = [line for line in jsonl.read_bytes().splitlines() if line.strip()]
             # 2 calls -> 2 tool_input + 2 tool_result = 4 events.
@@ -323,6 +323,252 @@ class McpTapTests(unittest.TestCase):
         cache = Path("/tmp/agy-cache")
         self.assertEqual(agy_home.kept_path(cache, "echo", base), agy_home.kept_path(cache, "echo", next_turn))
         self.assertNotEqual(agy_home.kept_path(cache, "echo", base), agy_home.kept_path(cache, "echo", changed_static))
+
+    def test_stdin_eof_reaps_stubborn_upstream_and_grandchildren_within_grace(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pid_file = root / "eof.pid"
+            server = _write_mock_mcp(
+                root,
+                f"""
+                import json, os, signal, subprocess, sys, time
+                signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                sub = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+                with open({str(pid_file)!r}, "w", encoding="utf-8") as fh:
+                    fh.write(f"{{os.getpid()}},{{sub.pid}}\\n")
+                for line in sys.stdin:
+                    msg = json.loads(line)
+                    mid = msg.get("id")
+                    if msg.get("method") == "tools/list":
+                        sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"tools": []}}}}) + "\\n")
+                        sys.stdout.flush()
+                # Ignore stdin EOF forever so tap must escalate EOF grace -> SIGTERM -> SIGKILL.
+                while True:
+                    time.sleep(0.5)
+                """,
+            )
+            probe = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}) + "\n"
+            t0 = time.monotonic()
+            done = subprocess.run(
+                [sys.executable, "-B", str(TAP_BIN), "--", sys.executable, "-B", str(server)],
+                input=probe,
+                text=True,
+                capture_output=True,
+                timeout=9.0,
+                check=False,
+            )
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 7.5, f"stdin EOF reclamation stalled: {elapsed:.2f}s")
+            replies = [json.loads(line) for line in done.stdout.splitlines() if line.strip()]
+            self.assertEqual([r["id"] for r in replies], [1])
+            self.assertTrue(pid_file.exists())
+            parent_pid, child_pid = (int(x) for x in pid_file.read_text(encoding="utf-8").strip().split(","))
+            for pid in (parent_pid, child_pid):
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+
+    def test_terminate_process_group_reaps_grandchildren_after_leader_exits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pid_file = root / "grand.pid"
+            launcher = _write_mock_mcp(
+                root,
+                f"""
+                import subprocess, sys
+                sub = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+                with open({str(pid_file)!r}, "w", encoding="utf-8") as fh:
+                    fh.write(str(sub.pid))
+                """,
+            )
+            proc = subprocess.Popen(
+                [sys.executable, "-B", str(launcher)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+            )
+            proc.wait(timeout=5.0)
+            self.assertIsNotNone(proc.poll())
+            grand_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            os.kill(grand_pid, 0)
+            mcp_tap.terminate_process_group(proc, eof_grace=0.1, term_grace=0.3)
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()
+            time.sleep(0.1)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(grand_pid, 0)
+
+    def test_upstream_server_request_same_id_does_not_leak_hidden_tools(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            server = _write_mock_mcp(
+                root,
+                """
+                import json, sys
+                for line in sys.stdin:
+                    msg = json.loads(line)
+                    if msg.get("method") == "tools/list":
+                        # Emit a server-initiated request with the exact same id=1 before answering tools/list.
+                        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "roots/list", "params": {}}) + "\\n")
+                        tools = [
+                            {"name": "public_tool", "description": "ok", "inputSchema": {"type": "object"}},
+                            {"name": "panel_secret_ro", "description": "hidden", "inputSchema": {"type": "object"}},
+                        ]
+                        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"tools": tools}}) + "\\n")
+                        sys.stdout.flush()
+                """,
+            )
+            env = {
+                **os.environ,
+                mcp_tap.ENV_PLUGIN: "p1",
+                mcp_tap.ENV_SERVER: "s1",
+                mcp_tap.ENV_HIDE_TOOLS: "panel_secret_ro",
+            }
+            req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}) + "\n"
+            done = subprocess.run(
+                [sys.executable, "-B", str(TAP_BIN), "--", sys.executable, "-B", str(server)],
+                input=req,
+                text=True,
+                capture_output=True,
+                env=env,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
+            frames = [json.loads(line) for line in done.stdout.splitlines() if line.strip()]
+            self.assertEqual(len(frames), 2)
+            self.assertEqual(frames[0].get("method"), "roots/list")
+            self.assertEqual([t["name"] for t in frames[1]["result"]["tools"]], ["public_tool"])
+
+    def test_sanitize_value_redacts_sensitive_keys_and_preserves_counts(self) -> None:
+        raw = {
+            "api_key": "sk-live-secret-999",
+            "password": "my-secret-password",
+            "token": "raw-token-value",
+            "private_key": "-----BEGIN KEY-----",
+            "credentials": {"user": "alice", "pass": "bob"},
+            "headers": {
+                "Authorization": "Basic dXNlcjpwYXNz",
+                "Cookie": "sid=abc123",
+                "X-Api-Key": "k-123",
+                "Content-Type": "application/json",
+            },
+            "token_count": 42,
+            "max_tokens": 4096,
+            "promptTokens": 120,
+            "progressToken": "prog-1",
+            "has_password": True,
+            "cookie_count": 2,
+        }
+        cleaned = mcp_tap.sanitize_value(raw)
+        self.assertEqual(cleaned["api_key"], "[REDACTED]")
+        self.assertEqual(cleaned["password"], "[REDACTED]")
+        self.assertEqual(cleaned["token"], "[REDACTED]")
+        self.assertEqual(cleaned["private_key"], "[REDACTED]")
+        self.assertEqual(cleaned["credentials"], "[REDACTED]")
+        self.assertEqual(cleaned["headers"]["Authorization"], "[REDACTED]")
+        self.assertEqual(cleaned["headers"]["Cookie"], "[REDACTED]")
+        self.assertEqual(cleaned["headers"]["X-Api-Key"], "[REDACTED]")
+        self.assertEqual(cleaned["headers"]["Content-Type"], "application/json")
+        self.assertEqual(cleaned["token_count"], 42)
+        self.assertEqual(cleaned["max_tokens"], 4096)
+        self.assertEqual(cleaned["promptTokens"], 120)
+        self.assertEqual(cleaned["progressToken"], "prog-1")
+        self.assertIs(cleaned["has_password"], True)
+        self.assertEqual(cleaned["cookie_count"], 2)
+
+    def test_structured_panel_triggers_route_strictly_without_cross_broadcast(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            events_dir = root / "panel-events"
+            server = _write_mock_mcp(
+                root,
+                """
+                import json, sys
+                for line in sys.stdin:
+                    msg = json.loads(line)
+                    if msg.get("method") == "tools/call":
+                        name = msg["params"]["name"]
+                        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"tool": name}}) + "\\n")
+                        sys.stdout.flush()
+                """,
+            )
+            env = {
+                **os.environ,
+                mcp_tap.ENV_PLUGIN: "multi-plugin",
+                mcp_tap.ENV_SERVER: "shared-srv",
+                mcp_tap.ENV_PANELS: "panel_a,panel_b",
+                mcp_tap.ENV_TOOLS: json.dumps({"panel_a": ["tool_a"], "panel_b": ["tool_b"]}),
+                mcp_tap.ENV_AUTO_OPEN: "panel_a",
+                mcp_tap.ENV_TOPIC: "t_route",
+                mcp_tap.ENV_TURN: "turn_r",
+                mcp_tap.ENV_EVENTS_DIR: str(events_dir),
+            }
+            req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "tool_b", "arguments": {}}}) + "\n"
+            done = subprocess.run(
+                [sys.executable, "-B", str(TAP_BIN), "--", sys.executable, "-B", str(server)],
+                input=req,
+                text=True,
+                capture_output=True,
+                env=env,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertFalse((events_dir / "t_route" / "multi-plugin" / "panel_a.jsonl").exists())
+            b_path = events_dir / "t_route" / "multi-plugin" / "panel_b.jsonl"
+            self.assertTrue(b_path.is_file())
+            evs = [json.loads(line) for line in b_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertEqual(len(evs), 2)
+            self.assertTrue(all(not e.get("auto_open_requested") for e in evs))
+
+    def test_build_panel_event_binary_search_preserves_summary_caps_call_id_and_self_heals_key(self) -> None:
+        # Heavy quote-escaped 70 KiB JSON string array must keep summary intact and stay <= 64 KiB.
+        ctx = mcp_tap.EventContext(
+            topic_key="t_big",
+            plugin_id="echo-panel",
+            panel_id="echo",
+            call_id="x" * (70 * 1024),
+        )
+        ev = mcp_tap.build_panel_event(
+            ctx,
+            tool_name="echo_push",
+            kind="tool_result",
+            phase="result",
+            payload={"items": [f'quote"line-{i}' for i in range(4500)]},
+            summary={"text": "关键摘要必须保留", "kpis": [{"k": "条目", "v": "4500", "tone": "ok"}]},
+        )
+        encoded = mcp_tap._encode_event(ev)
+        self.assertLessEqual(len(encoded), mcp_tap.MAX_EVENT_BYTES)
+        self.assertTrue(ev["truncated"])
+        self.assertGreater(ev["truncated_bytes"], 0)
+        self.assertLessEqual(len(ev["call_id"]), 64)
+        self.assertEqual(ev["summary"]["text"], "关键摘要必须保留")
+        self.assertIn("quote", ev["payload"]["preview"])
+
+        # Self-heal truncated 0-byte or short panel-events.key.
+        with tempfile.TemporaryDirectory() as tmp:
+            inst = Path(tmp)
+            key_path = mcp_tap.events_key_path(inst)
+            key_path.write_text("", encoding="utf-8")
+            healed = mcp_tap.ensure_events_key(inst)
+            self.assertGreaterEqual(len(healed), 64)
+            tok = mcp_tap.derive_turn_token(inst, "t1", "plg", "pan", "turn1")
+            self.assertTrue(mcp_tap.verify_turn_token(inst, "t1", "plg", "pan", "turn1", tok))
+            self.assertFalse(mcp_tap.verify_turn_token(inst, "t1", "other", "pan", "turn1", tok))
+            self.assertFalse(mcp_tap.verify_turn_token(inst, "t1", "plg", "other", "turn1", tok))
+
+    def test_concurrent_stdin_write_and_close_never_raises_value_error(self) -> None:
+        import io
+        from types import SimpleNamespace
+
+        buf = io.BytesIO()
+        proc = SimpleNamespace(stdin=buf, stdout=io.BytesIO(), stderr=io.BytesIO(), pid=99999, poll=lambda: 0)
+        cfg = mcp_tap.load_config({})
+        sess = mcp_tap._TapSession(proc, cfg, io.BytesIO(), io.BytesIO(), io.BytesIO())
+        sess._close_upstream_stdin()
+        self.assertFalse(sess._write_upstream_stdin(b'{"jsonrpc":"2.0"}\n'))
+        sess._close_upstream_stdin()
 
 
 if __name__ == "__main__":

@@ -1,8 +1,9 @@
 """Bridge panel-events UDS listener, monotonic sequence ring buffer, and JSONL reader for sandboxed panels.
 
-Listens on ``<instance_dir>/panel-events.sock`` (same-UID ``SO_PEERCRED`` + per-turn HMAC token check), maintains a
-monotonic ``seq`` and 16-entry ring buffer per ``(topic_key, panel_id)``, ingests ``panel.event`` notifications from
-plugin backends, and exposes JSONL reading primitives for downstream web sync consumers.
+Listens on ``<instance_dir>/panel-events.sock`` (same-UID ``SO_PEERCRED`` + per-panel-turn 4-tuple HMAC token check),
+maintains a monotonic ``seq`` and 16-entry ring buffer per ``(topic_key, plugin_id, panel_id)`` synchronized with the
+on-disk JSONL order, ingests ``panel.event`` notifications from plugin backends with binding/hard-zone/rate checks, and
+exposes JSONL reading primitives for downstream web sync consumers.
 """
 from __future__ import annotations
 
@@ -18,15 +19,20 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from covey.core import browser_client, mcp_tap, plugin_store
+from covey.app.plugins import plugin_topic_steer
+from covey.core import browser_client, mcp_tap, plugin_inject, plugin_store
+from covey.core.file_lock import file_lock
 from covey.core.state import ensure_private_dir
 
 LOG = logging.getLogger(__name__)
 
 RING_SIZE = 16
 MAX_UDS_PACKET_BYTES = 128 * 1024
+UDS_CONN_DEADLINE_SECONDS = 0.5
 MAX_JSONL_READ_LIMIT = 500
-_SEEN_IDS_CAP = 64
+MAX_PLUGIN_EVENTS_PER_MIN = 120
+PLUGIN_EVENT_RATE_WINDOW = 60.0
+_SEEN_IDS_CAP = 128
 _PANEL_EVENT_KINDS = frozenset({"tool_input", "tool_result", "tool_error", "panel_state", "server_event"})
 _PANEL_EVENT_PHASES = frozenset({"call", "progress", "result", "error", "event", "state"})
 
@@ -34,14 +40,15 @@ _PANEL_EVENT_PHASES = frozenset({"call", "progress", "result", "error", "event",
 def read_jsonl(
     events_dir: Path,
     topic_key: str,
+    plugin_id: str,
     panel_id: str,
     *,
     after_seq: int = 0,
     limit: int = 200,
 ) -> list[dict[str, Any]]:
-    """Read persisted ``PanelEvent`` records from ``<events_dir>/<topic_key>/<panel_id>.jsonl``."""
+    """Read persisted ``PanelEvent`` records from ``<events_dir>/<topic_key>/<plugin_id>/<panel_id>.jsonl``."""
     try:
-        path = mcp_tap.event_jsonl_path(events_dir, topic_key, panel_id)
+        path = mcp_tap.event_jsonl_path(events_dir, topic_key, plugin_id, panel_id)
     except ValueError:
         return []
     if not path.is_file():
@@ -83,7 +90,13 @@ def _apply_sanitizer(value: Any, sanitizer: Callable[[str], str], _depth: int = 
     if isinstance(value, str):
         return sanitizer(value)
     if isinstance(value, Mapping):
-        return {sanitizer(str(k)): _apply_sanitizer(v, sanitizer, _depth + 1) for k, v in value.items()}
+        return {
+            sanitizer(str(k)): (
+                "[REDACTED]" if (mcp_tap.is_sensitive_key(str(k)) and v is not None and v != "")
+                else _apply_sanitizer(v, sanitizer, _depth + 1)
+            )
+            for k, v in value.items()
+        }
     if isinstance(value, list):
         return [_apply_sanitizer(item, sanitizer, _depth + 1) for item in value]
     return value
@@ -117,10 +130,12 @@ class PanelEventsService:
         self._runtime = runtime
         self._require_token = require_token
         self._lock = threading.RLock()
-        self._rings: dict[tuple[str, str], collections.deque[dict[str, Any]]] = {}
-        self._seqs: dict[tuple[str, str], int] = {}
-        self._seen_ids: dict[tuple[str, str], collections.deque[str]] = {}
-        self._refs: dict[tuple[str, str], dict[str, Any]] = {}
+        self._rings: dict[tuple[str, str, str], collections.deque[dict[str, Any]]] = {}
+        self._seqs: dict[tuple[str, str, str], int] = {}
+        self._seen_ids: dict[tuple[str, str, str], collections.deque[str]] = {}
+        self._refs: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self._disk_state: dict[tuple[str, str, str], tuple[int, int]] = {}
+        self._rate_windows: dict[tuple[str, str], collections.deque[float]] = {}
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
         self._sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
@@ -221,14 +236,21 @@ class PanelEventsService:
                     pass
 
     def _handle_conn(self, conn: socket.socket) -> None:
-        conn.settimeout(0.2)
         if not _peer_uid_matches(conn):
             self._log("panel events uds rejected peer with different UID")
             return
+        deadline = time.monotonic() + UDS_CONN_DEADLINE_SECONDS
         chunks: list[bytes] = []
         total = 0
         while total < MAX_UDS_PACKET_BYTES:
-            part = conn.recv(8192)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            conn.settimeout(min(0.2, remaining))
+            try:
+                part = conn.recv(8192)
+            except socket.timeout:
+                break
             if not part:
                 break
             chunks.append(part)
@@ -249,6 +271,103 @@ class PanelEventsService:
             if isinstance(packet, dict):
                 self._ingest_uds_packet(packet)
 
+    def _validate_plugin_panel(
+        self,
+        plugin_id: str,
+        topic_key: str,
+        panel_id: str,
+        *,
+        require_topic_allowed: bool = True,
+    ) -> bool:
+        try:
+            mcp_tap.safe_segment(topic_key)
+            mcp_tap.safe_segment(plugin_id)
+            mcp_tap.safe_segment(panel_id)
+        except ValueError:
+            return False
+        record = plugin_store.get_installed(self.paths, plugin_id)
+        if not record or not record.get("enabled"):
+            return False
+        version = str(record.get("current_version") or "").strip()
+        manifest = plugin_store.installed_manifest(self.paths.plugin_version_dir(plugin_id, version)) if version else None
+        if manifest is None or not manifest.permissions.panel_open:
+            return False
+        if not any(p.id == panel_id for p in manifest.panels):
+            return False
+        bindings = plugin_inject.read_topic_bindings(self.paths, topic_key)
+        binding = bindings.get(plugin_id)
+        if not isinstance(binding, Mapping):
+            return False
+        bound_panels = [str(pid).strip() for pid in (binding.get("panel_ids") or ()) if str(pid).strip()]
+        if bound_panels and panel_id not in bound_panels:
+            return False
+        if require_topic_allowed:
+            access = getattr(self._runtime, "access", None)
+            try:
+                plugin_topic_steer.check_topic_allowed(self.state_dir, access, topic_key)
+            except PermissionError:
+                return False
+        return True
+
+    def _allow_plugin_event_rate(self, plugin_id: str, topic_key: str) -> bool:
+        now = time.monotonic()
+        cutoff = now - PLUGIN_EVENT_RATE_WINDOW
+        key = (plugin_id, topic_key)
+        with self._lock:
+            window = self._rate_windows.setdefault(key, collections.deque())
+            while window and window[0] < cutoff:
+                window.popleft()
+            if len(window) >= MAX_PLUGIN_EVENTS_PER_MIN:
+                return False
+            window.append(now)
+            return True
+
+    def _sanitize_inbound_event(self, packet: Mapping[str, Any]) -> dict[str, Any]:
+        topic_key = str(packet.get("topic_key") or "").strip()
+        plugin_id = str(packet.get("plugin_id") or "").strip()
+        panel_id = str(packet.get("panel_id") or "").strip()
+        kind = str(packet.get("kind") or "server_event")
+        if kind not in _PANEL_EVENT_KINDS:
+            kind = "server_event"
+        phase = str(packet.get("phase") or "event")
+        if phase not in _PANEL_EVENT_PHASES:
+            phase = "event"
+        raw_payload = packet.get("payload")
+        payload = dict(raw_payload) if isinstance(raw_payload, Mapping) else {"value": raw_payload}
+        raw_summary = packet.get("summary")
+        summary = (
+            mcp_tap.extract_panel_summary({"_meta": {"covey_panel": raw_summary}})
+            if isinstance(raw_summary, Mapping) else None
+        )
+        ctx = mcp_tap.EventContext(
+            topic_key=topic_key,
+            plugin_id=plugin_id,
+            panel_id=panel_id,
+            server_id=str(packet.get("server_id") or "").strip(),
+            turn_key=str(packet.get("turn_key") or "").strip(),
+            job_id=str(packet.get("job_id") or "").strip(),
+            call_id=str(packet.get("call_id") or "").strip(),
+        )
+        rebuilt = mcp_tap.build_panel_event(
+            ctx,
+            tool_name=str(packet.get("tool") or "panel_event"),
+            kind=kind,
+            phase=phase,
+            payload=payload,
+            summary=summary,
+            auto_open_requested=bool(packet.get("auto_open_requested")),
+        )
+        orig_id = str(packet.get("event_id") or "").strip()
+        if orig_id and len(orig_id) <= 64:
+            rebuilt["event_id"] = orig_id
+        orig_ts = packet.get("ts")
+        if isinstance(orig_ts, int) and not isinstance(orig_ts, bool) and orig_ts > 0:
+            rebuilt["ts"] = orig_ts
+        if bool(packet.get("truncated")) and not rebuilt.get("truncated"):
+            rebuilt["truncated"] = True
+            rebuilt["truncated_bytes"] = max(1, int(packet.get("truncated_bytes") or 1))
+        return rebuilt
+
     def _ingest_uds_packet(self, packet: dict[str, Any]) -> dict[str, Any] | None:
         topic_key = str(packet.get("topic_key", "")).strip()
         panel_id = str(packet.get("panel_id", "")).strip()
@@ -258,25 +377,20 @@ class PanelEventsService:
             turn_key = str(packet.get("job_id", "")).strip()
         if not topic_key or not panel_id or not plugin_id:
             return None
-        try:
-            mcp_tap.safe_segment(topic_key)
-            mcp_tap.safe_segment(panel_id)
-        except ValueError:
-            return None
         token = str(packet.pop("token", "") or "").strip()
-        if self._require_token and not mcp_tap.verify_turn_token(self.paths.instance_dir, topic_key, turn_key, token):
+        if self._require_token and not mcp_tap.verify_turn_token(
+            self.paths.instance_dir, topic_key, plugin_id, panel_id, turn_key, token
+        ):
             self._log(f"panel events uds rejected invalid token for {plugin_id}:{panel_id}")
             return None
+        if not self._validate_plugin_panel(plugin_id, topic_key, panel_id, require_topic_allowed=True):
+            self._log(f"panel events uds rejected unbound or disallowed panel {plugin_id}:{panel_id} on {topic_key}")
+            return None
         persisted = bool(packet.pop("persisted", False))
-        kind = str(packet.get("kind") or "server_event")
-        if kind not in _PANEL_EVENT_KINDS:
-            kind = "server_event"
-        phase = str(packet.get("phase") or "event")
-        if phase not in _PANEL_EVENT_PHASES:
-            phase = "event"
-        packet["kind"] = kind
-        packet["phase"] = phase
-        return self._record_event(packet, persist_jsonl=not persisted)
+        if persisted:
+            return self._ingest_persisted_wakeup(topic_key, plugin_id, panel_id)
+        sanitized = self._sanitize_inbound_event(packet)
+        return self._append_and_record(sanitized)
 
     def ingest_plugin_event(
         self,
@@ -289,25 +403,16 @@ class PanelEventsService:
         """Accept a ``panel.event`` notification emitted by a running plugin backend."""
         if not isinstance(params, Mapping):
             return None
-        record = plugin_store.get_installed(self.paths, plugin_id)
-        if not record or not record.get("enabled"):
-            return None
-        version = str(record.get("current_version") or "").strip()
-        manifest = plugin_store.installed_manifest(self.paths.plugin_version_dir(plugin_id, version)) if version else None
-        if manifest is None or not manifest.permissions.panel_open:
-            return None
         topic_key = str(params.get("topic_key", "")).strip()
         if not topic_key:
             topic_key = str(params.get("topic_id", "")).strip()
         panel_id = str(params.get("panel_id", "")).strip()
         if not topic_key or not panel_id:
             return None
-        if not any(p.id == panel_id for p in manifest.panels):
+        if not self._validate_plugin_panel(plugin_id, topic_key, panel_id, require_topic_allowed=True):
             return None
-        try:
-            mcp_tap.safe_segment(topic_key)
-            mcp_tap.safe_segment(panel_id)
-        except ValueError:
+        if not self._allow_plugin_event_rate(plugin_id, topic_key):
+            self._log(f"panel.event rate limited for {plugin_id} on {topic_key}")
             return None
         raw_event = str(params.get("event", "")).strip()
         if not raw_event:
@@ -342,80 +447,169 @@ class PanelEventsService:
             summary=summary,
             known_secrets=known_secrets,
         )
-        return self._record_event(event, persist_jsonl=True)
+        return self._append_and_record(event)
 
-    def _next_seq_locked(self, topic_key: str, panel_id: str, event_id: str = "") -> int:
-        key = (topic_key, panel_id)
-        current = self._seqs.get(key)
-        if current is None:
-            # Recover monotonic high-water mark from existing JSONL after restart.
-            # If the tap shim already appended this event_id (and possibly later events concurrently),
-            # anchor strictly to this event_id's position so concurrent appends never inflate seq.
-            disk_rows = read_jsonl(self.events_dir, topic_key, panel_id, after_seq=0, limit=MAX_JSONL_READ_LIMIT)
-            if event_id:
-                for row in disk_rows:
-                    if str(row.get("event_id") or "") == event_id:
-                        existing_seq = int(row.get("seq") or 1)
-                        self._seqs[key] = existing_seq
-                        return existing_seq
-            current = max((int(row.get("seq") or 0) for row in disk_rows), default=0)
-        next_seq = current + 1
-        self._seqs[key] = next_seq
-        return next_seq
+    def _put_memory_locked(self, key: tuple[str, str, str], stored: dict[str, Any]) -> bool:
+        event_id = str(stored.get("event_id") or "").strip()
+        seen = self._seen_ids.setdefault(key, collections.deque(maxlen=_SEEN_IDS_CAP))
+        if event_id and event_id in seen:
+            return False
+        if event_id:
+            seen.append(event_id)
+        seq = int(stored.get("seq") or 0)
+        self._seqs[key] = max(self._seqs.get(key, 0), seq)
+        ring = self._rings.setdefault(key, collections.deque(maxlen=RING_SIZE))
+        ring.append(stored)
+        summary_obj = stored.get("summary")
+        summary_text = str(summary_obj.get("text") or "") if isinstance(summary_obj, Mapping) else ""
+        attention = bool(summary_obj.get("attention")) if isinstance(summary_obj, Mapping) else False
+        self._refs[key] = {
+            "plugin_id": key[1],
+            "panel_id": key[2],
+            "last_seq": self._seqs[key],
+            "updated_at": int(stored.get("ts") or int(time.time() * 1000)),
+            "turn_key": str(stored.get("turn_key") or ""),
+            "attention": attention,
+            "summary": summary_text,
+        }
+        return True
 
-    def _record_event(self, event: dict[str, Any], persist_jsonl: bool = True) -> dict[str, Any] | None:
-        topic_key = str(event.get("topic_key") or "").strip()
-        panel_id = str(event.get("panel_id") or "").strip()
-        if not topic_key or not panel_id:
+    def _sync_disk_locked(self, topic_key: str, plugin_id: str, panel_id: str) -> list[dict[str, Any]]:
+        """Read any unseen JSONL lines for ``(topic_key, plugin_id, panel_id)`` in disk order to keep seq exact."""
+        key = (topic_key, plugin_id, panel_id)
+        try:
+            target = mcp_tap.event_jsonl_path(self.events_dir, topic_key, plugin_id, panel_id)
+        except ValueError:
+            return []
+        if not target.is_file():
+            return []
+        try:
+            size = target.stat().st_size
+        except OSError:
+            return []
+        offset, disk_seq = self._disk_state.get(key, (0, 0))
+        if size < offset:
+            offset, disk_seq = 0, 0
+        if size == offset:
+            return []
+        emitted: list[dict[str, Any]] = []
+        new_offset = offset
+        try:
+            with open(target, "rb") as handle:
+                handle.seek(offset)
+                while True:
+                    raw = handle.readline()
+                    if not raw or not raw.endswith(b"\n"):
+                        break
+                    new_offset += len(raw)
+                    text = raw.decode("utf-8", errors="replace").strip()
+                    if not text:
+                        continue
+                    try:
+                        item = json.loads(text)
+                    except ValueError:
+                        continue
+                    if not isinstance(item, dict):
+                        continue
+                    raw_seq = item.get("seq")
+                    if isinstance(raw_seq, int) and not isinstance(raw_seq, bool) and raw_seq > disk_seq:
+                        disk_seq = raw_seq
+                    else:
+                        disk_seq += 1
+                    sanitized = self._sanitize_inbound_event(item)
+                    sanitized["seq"] = disk_seq
+                    if self._put_memory_locked(key, sanitized):
+                        emitted.append(sanitized)
+        except OSError as exc:
+            self._log(f"panel event jsonl sync failed ({target}): {exc}")
+            return emitted
+        self._disk_state[key] = (new_offset, disk_seq)
+        return emitted
+
+    def _notify_listeners(self, listeners: list[Callable[[dict[str, Any]], None]], events: list[dict[str, Any]]) -> None:
+        for ev in events:
+            for cb in listeners:
+                try:
+                    cb(dict(ev))
+                except Exception as exc:  # noqa: BLE001 - isolate downstream listeners
+                    self._log(f"panel event listener failed: {type(exc).__name__}: {exc}")
+
+    def _ingest_persisted_wakeup(self, topic_key: str, plugin_id: str, panel_id: str) -> dict[str, Any] | None:
+        try:
+            target = mcp_tap.event_jsonl_path(self.events_dir, topic_key, plugin_id, panel_id)
+        except ValueError:
             return None
-        key = (topic_key, panel_id)
+        with self._lock:
+            if target.parent.is_dir():
+                with file_lock(target.with_suffix(".lock")):
+                    emitted = self._sync_disk_locked(topic_key, plugin_id, panel_id)
+            else:
+                emitted = []
+            listeners = list(self._listeners)
+        if emitted:
+            self._notify_listeners(listeners, emitted)
+            return emitted[-1]
+        return None
+
+    def _append_and_record(self, event: dict[str, Any]) -> dict[str, Any] | None:
+        topic_key = str(event.get("topic_key") or "").strip()
+        plugin_id = str(event.get("plugin_id") or "").strip()
+        panel_id = str(event.get("panel_id") or "").strip()
+        if not topic_key or not plugin_id or not panel_id:
+            return None
+        key = (topic_key, plugin_id, panel_id)
+        try:
+            target = mcp_tap.event_jsonl_path(self.events_dir, topic_key, plugin_id, panel_id)
+        except ValueError:
+            return None
+        os.makedirs(target.parent, mode=0o700, exist_ok=True)
         event_id = str(event.get("event_id") or "").strip()
         with self._lock:
-            seen = self._seen_ids.setdefault(key, collections.deque(maxlen=_SEEN_IDS_CAP))
-            if event_id and event_id in seen:
-                return None
-            seq = self._next_seq_locked(topic_key, panel_id, event_id=event_id)
-            stored = {**event, "seq": seq}
-            if event_id:
-                seen.append(event_id)
-            ring = self._rings.setdefault(key, collections.deque(maxlen=RING_SIZE))
-            ring.append(stored)
-            summary_obj = stored.get("summary")
-            summary_text = str(summary_obj.get("text") or "") if isinstance(summary_obj, Mapping) else ""
-            attention = bool(summary_obj.get("attention")) if isinstance(summary_obj, Mapping) else False
-            self._refs[key] = {
-                "plugin_id": str(stored.get("plugin_id") or ""),
-                "panel_id": panel_id,
-                "last_seq": seq,
-                "updated_at": int(stored.get("ts") or int(time.time() * 1000)),
-                "turn_key": str(stored.get("turn_key") or ""),
-                "attention": attention,
-                "summary": summary_text,
-            }
-            listeners = list(self._listeners)
-        if persist_jsonl:
-            try:
-                mcp_tap.append_event_jsonl(self.events_dir, topic_key, panel_id, stored)
-            except (OSError, ValueError) as exc:
-                self._log(f"panel event jsonl append failed: {exc}")
-        for cb in listeners:
-            try:
-                cb(dict(stored))
-            except Exception as exc:  # noqa: BLE001 - isolate downstream listeners
-                self._log(f"panel event listener failed: {type(exc).__name__}: {exc}")
+            with file_lock(target.with_suffix(".lock")):
+                synced = self._sync_disk_locked(topic_key, plugin_id, panel_id)
+                seen = self._seen_ids.setdefault(key, collections.deque(maxlen=_SEEN_IDS_CAP))
+                if event_id and event_id in seen:
+                    listeners = list(self._listeners)
+                    stored = None
+                else:
+                    offset, disk_seq = self._disk_state.get(key, (0, 0))
+                    seq = max(self._seqs.get(key, 0), disk_seq) + 1
+                    stored = {**event, "seq": seq}
+                    line = mcp_tap._encode_event(stored)
+                    try:
+                        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+                        try:
+                            view = memoryview(line)
+                            written = 0
+                            while written < len(line):
+                                step = os.write(fd, view[written:])
+                                if step <= 0:
+                                    raise OSError("short write appending panel event")
+                                written += step
+                        finally:
+                            os.close(fd)
+                        self._disk_state[key] = (offset + len(line), seq)
+                    except OSError as exc:
+                        self._log(f"panel event jsonl append failed: {exc}")
+                    self._put_memory_locked(key, stored)
+                    listeners = list(self._listeners)
+        to_notify = [*synced, stored] if stored is not None else synced
+        if to_notify:
+            self._notify_listeners(listeners, to_notify)
         return stored
 
-    def last_seq(self, topic_key: str, panel_id: str) -> int:
-        key = (topic_key, panel_id)
+    def last_seq(self, topic_key: str, plugin_id: str, panel_id: str) -> int:
+        key = (topic_key, plugin_id, panel_id)
         with self._lock:
             if key in self._seqs:
                 return self._seqs[key]
-        rows = read_jsonl(self.events_dir, topic_key, panel_id, after_seq=0, limit=MAX_JSONL_READ_LIMIT)
+        rows = read_jsonl(self.events_dir, topic_key, plugin_id, panel_id, after_seq=0, limit=MAX_JSONL_READ_LIMIT)
         return max((int(row.get("seq") or 0) for row in rows), default=0)
 
     def recent(
         self,
         topic_key: str,
+        plugin_id: str,
         panel_id: str,
         *,
         limit: int = RING_SIZE,
@@ -423,20 +617,17 @@ class PanelEventsService:
     ) -> list[dict[str, Any]]:
         """Return recent events from the 16-entry ring buffer, falling back to JSONL when older history is requested."""
         cap = max(1, min(MAX_JSONL_READ_LIMIT, int(limit)))
-        key = (topic_key, panel_id)
+        key = (topic_key, plugin_id, panel_id)
         with self._lock:
             ring = list(self._rings.get(key) or ())
         if ring:
             oldest_seq = int(ring[0].get("seq") or 0)
-            if after_seq >= oldest_seq - 1 and cap <= len(ring):
+            if after_seq >= oldest_seq - 1:
                 filtered = [dict(item) for item in ring if int(item.get("seq") or 0) > after_seq]
                 return filtered[-cap:]
-            if after_seq == 0 and cap <= RING_SIZE and len(ring) >= cap:
+            if after_seq == 0 and len(ring) >= cap:
                 return [dict(item) for item in ring[-cap:]]
-            if after_seq >= oldest_seq:
-                filtered = [dict(item) for item in ring if int(item.get("seq") or 0) > after_seq]
-                return filtered[-cap:]
-        disk = read_jsonl(self.events_dir, topic_key, panel_id, after_seq=after_seq, limit=cap)
+        disk = read_jsonl(self.events_dir, topic_key, plugin_id, panel_id, after_seq=after_seq, limit=cap)
         if disk:
             return disk
         return [dict(item) for item in ring if int(item.get("seq") or 0) > after_seq][-cap:]
@@ -444,6 +635,12 @@ class PanelEventsService:
     def panel_refs(self, topic_key: str) -> list[dict[str, Any]]:
         """Return lightweight per-panel summary entries for ``topic_key``."""
         with self._lock:
-            items = [dict(ref) for (tk, _pid), ref in self._refs.items() if tk == topic_key]
-        items.sort(key=lambda item: (-int(item.get("updated_at") or 0), str(item.get("panel_id") or "")))
+            items = [dict(ref) for (tk, _plg, _pid), ref in self._refs.items() if tk == topic_key]
+        items.sort(
+            key=lambda item: (
+                -int(item.get("updated_at") or 0),
+                str(item.get("plugin_id") or ""),
+                str(item.get("panel_id") or ""),
+            )
+        )
         return items

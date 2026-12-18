@@ -605,6 +605,146 @@ class MultiHarnessInjectionAndBudgetTests(unittest.TestCase):
         self.assertTrue(any("p0" in s for s in skipped))
         self.assertTrue(any("p4" in s for s in skipped))
 
+    def test_butler_lead_mixed_always_mcp_is_tapped_to_hide_panel_tools_and_panel_policy_decoupled(self) -> None:
+        from covey.core import mcp_tap
+        from covey.core.harness import SKILL_POLICY
+        from covey.core.state import write_json
+
+        # Install a plugin with a mixed always MCP (both model + panel-only tools) and two panels sharing one server.
+        vdir = self.paths.plugin_version_dir("mixed-panel", "1.0.0")
+        (vdir / "panels" / "pa").mkdir(parents=True, exist_ok=True)
+        (vdir / "panels" / "pb").mkdir(parents=True, exist_ok=True)
+        (vdir / "panels" / "pa" / "index.html").write_text("<div>a</div>\n", encoding="utf-8")
+        (vdir / "panels" / "pb" / "index.html").write_text("<div>b</div>\n", encoding="utf-8")
+        srv_py = vdir / "srv.py"
+        srv_py.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+        os.chmod(srv_py, 0o700)
+        manifest = {
+            "manifest_version": 1,
+            "id": "mixed-panel",
+            "name": "混部面板插件",
+            "version": "1.0.0",
+            "description": "测试混部 always MCP 与多面板路由",
+            "publisher": "covey-test",
+            "homepage": "https://example.com",
+            "license": "MIT",
+            "official_protocol": True,
+            "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
+            "runtime": None,
+            "contributes": {
+                "panels": [
+                    {
+                        "id": "pa",
+                        "title": "面板A",
+                        "description": "面板A",
+                        "icon": "activity",
+                        "entry": "panels/pa/index.html",
+                        "rpc_backend": "mcp",
+                        "mcp_server": "shared",
+                        "trigger_tools": ["tool_a"],
+                        "auto_open": True,
+                        "scopes": ["topic"],
+                    },
+                    {
+                        "id": "pb",
+                        "title": "面板B",
+                        "description": "面板B",
+                        "icon": "activity",
+                        "entry": "panels/pb/index.html",
+                        "rpc_backend": "mcp",
+                        "mcp_server": "shared",
+                        "trigger_tools": ["tool_b"],
+                        "auto_open": False,
+                        "scopes": ["topic"],
+                    },
+                ],
+                "mcp_servers": [
+                    {
+                        "id": "shared",
+                        "transport": "stdio",
+                        "command": "${plugin_dir}/srv.py",
+                        "args": [],
+                        "scopes": ["topic", "butler", "lead"],
+                        "mount_mode": "always",
+                        "eager_hint": "lazy",
+                        "tools": [
+                            {"name": "tool_a", "visibility": ["model"], "side_effect": "write"},
+                            {"name": "tool_b", "visibility": ["model"], "side_effect": "write"},
+                            {"name": "panel_secret_ro", "visibility": ["panel"], "side_effect": "read_only"},
+                        ],
+                    }
+                ],
+            },
+            "permissions": {
+                "network_hosts": [],
+                "local_data": False,
+                "connections": [],
+                "write_confirmation": "confirm_always",
+                "risk_level": "low",
+                "panel_open": True,
+                "summary": ["混部面板测试"],
+            },
+        }
+        write_json(vdir / plugin_manifest.MANIFEST_FILENAME, manifest)
+        plugin_store.upsert_installed(
+            self.paths,
+            "mixed-panel",
+            {"id": "mixed-panel", "current_version": "1.0.0", "enabled": True, "runtime_kind": "declarative"},
+        )
+
+        # 1. Butler & Lead turns MUST wrap mixed always MCP to hide panel_secret_ro without setting ENV_PANELS.
+        ctx = make_context(self.workdir, state_dir=self.state_dir)
+        for kwargs in ({"is_butler": True}, {"is_lead": True}):
+            bundle = plugin_inject.prepare_turn(ctx, paths=self.paths, **kwargs)
+            self.assertEqual(len(bundle.mcp_servers), 1)
+            srv = bundle.mcp_servers[0]
+            self.assertTrue(srv.tapped)
+            self.assertEqual(srv.hidden_tools, ("panel_secret_ro",))
+            self.assertEqual(srv.panel_ids, ())
+            env_dict = srv.env_dict()
+            self.assertEqual(env_dict[mcp_tap.ENV_HIDE_TOOLS], "panel_secret_ro")
+            self.assertNotIn(mcp_tap.ENV_PANELS, env_dict)
+
+        # 2. Unbound topic turn with always MCP keeps panel_ids=() and does NOT emit auto_open.
+        b_unbound = plugin_inject.prepare_turn(ctx, paths=self.paths, topic_id="t_unbound")
+        self.assertEqual(len(b_unbound.mcp_servers), 1)
+        self.assertEqual(b_unbound.mcp_servers[0].panel_ids, ())
+        self.assertTrue(b_unbound.mcp_servers[0].tapped)
+        self.assertNotIn(mcp_tap.ENV_AUTO_OPEN, b_unbound.mcp_servers[0].env_dict())
+
+        # 3. Bound topic turn emits structured JSON ENV_TOOLS & per-panel ENV_TOKEN, unaffected by SKILL_POLICY deny!
+        write_json(
+            self.paths.topic_bindings_file,
+            {
+                "version": 1,
+                "bindings": {
+                    "mixed-panel::t_bound": {
+                        "plugin_id": "mixed-panel",
+                        "topic_id": "t_bound",
+                        "panel_ids": ["pa", "pb"],
+                        "active_mcp": True,
+                        "last_active_at": 100.0,
+                    }
+                },
+            },
+        )
+        ctx_skill_denied = make_context(
+            self.workdir,
+            state_dir=self.state_dir,
+            options={SKILL_POLICY: {"deny": ["mixed-panel"]}},
+        )
+        b_bound = plugin_inject.prepare_turn(ctx_skill_denied, paths=self.paths, topic_id="t_bound", turn_key="turn_z")
+        self.assertEqual(len(b_bound.mcp_servers), 1)
+        srv_b = b_bound.mcp_servers[0]
+        self.assertEqual(srv_b.panel_ids, ("pa", "pb"))
+        env_b = srv_b.env_dict()
+        self.assertEqual(json.loads(env_b[mcp_tap.ENV_TOOLS]), {"pa": ["tool_a"], "pb": ["tool_b"]})
+        tok_map = json.loads(env_b[mcp_tap.ENV_TOKEN])
+        self.assertEqual(set(tok_map), {"pa", "pb"})
+        self.assertNotEqual(tok_map["pa"], tok_map["pb"])
+        self.assertTrue(mcp_tap.verify_turn_token(self.paths.instance_dir, "t_bound", "mixed-panel", "pa", "turn_z", tok_map["pa"]))
+        self.assertTrue(mcp_tap.verify_turn_token(self.paths.instance_dir, "t_bound", "mixed-panel", "pb", "turn_z", tok_map["pb"]))
+
 
 if __name__ == "__main__":
     unittest.main()

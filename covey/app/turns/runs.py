@@ -621,9 +621,10 @@ class Runs:
             skill_note = plugin_inject.skills_prompt_note(unprojected, bundle)
             if skill_note:
                 notes.append(skill_note)
-        panel_note = plugin_inject.panels_prompt_note(bundle)
-        if panel_note:
-            notes.append(panel_note)
+        if not ctx.options.get(EXTERNAL):
+            panel_note = plugin_inject.panels_prompt_note(bundle)
+            if panel_note:
+                notes.append(panel_note)
         return ctx, "\n\n".join(notes)
 
     def _inject_browser(self, ctx: BridgeContext, job: ReplyJob | None) -> BridgeContext:

@@ -2084,6 +2084,8 @@ def _parse_panels(raw: Any, runtime: RuntimeSpec | None) -> tuple[PanelEntrySpec
         title = obj.get("title")
         if not isinstance(title, str) or not title.strip() or len(title.strip()) > 24:
             raise ManifestError(f"{path}.title", "title 必须是 1..24 字非空字符串")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in title):
+            raise ManifestError(f"{path}.title", "title 禁止包含换行或控制字符")
         title = title.strip()
 
         desc = obj.get("description")
@@ -2192,6 +2194,8 @@ def _parse_workbench(raw: Any, runtime: RuntimeSpec | None) -> tuple[WorkbenchEn
         title = obj.get("title")
         if not isinstance(title, str) or not title.strip() or len(title.strip()) > 24:
             raise ManifestError(f"{path}.title", "title 必须是 1..24 字非空字符串")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in title):
+            raise ManifestError(f"{path}.title", "title 禁止包含换行或控制字符")
         title = title.strip()
 
         short_raw = obj.get("short_title", "")
@@ -2293,6 +2297,8 @@ def _parse_settings_pages(raw: Any, runtime: RuntimeSpec | None) -> tuple[Settin
         title = obj.get("title")
         if not isinstance(title, str) or not title.strip() or len(title.strip()) > 24:
             raise ManifestError(f"{path}.title", "title 必须是 1..24 字非空字符串")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in title):
+            raise ManifestError(f"{path}.title", "title 禁止包含换行或控制字符")
         title = title.strip()
 
         icon = obj.get("icon", "wrench")

@@ -18,6 +18,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import hashlib
+import json
 import logging
 import os
 import re
@@ -473,7 +474,7 @@ class _TapWrapSpec:
     plugin_id: str
     server_id: str
     panel_ids: tuple[str, ...]
-    trigger_tools: tuple[str, ...]
+    panel_triggers: tuple[tuple[str, tuple[str, ...]], ...]
     auto_open_panels: tuple[str, ...]
     hidden_tools: tuple[str, ...]
 
@@ -498,14 +499,14 @@ def read_topic_bindings(paths: plugin_store.PluginPaths, topic_id: str) -> dict[
     return out
 
 
-def _panel_policy_of(ctx, base_policy: skill_scope.Policy) -> skill_scope.Policy:
+def _panel_policy_of(ctx) -> skill_scope.Policy:
     options = getattr(ctx, "options", None)
     raw = options.get(PANEL_POLICY_OPTION) if isinstance(options, Mapping) else None
     if not isinstance(raw, Mapping):
-        return base_policy
-    extra_allow = frozenset(str(x).strip() for x in (raw.get("allow") or ()) if str(x).strip())
-    extra_deny = frozenset(str(x).strip() for x in (raw.get("deny") or ()) if str(x).strip())
-    return skill_scope.Policy(allow=base_policy.allow | extra_allow, deny=base_policy.deny | extra_deny)
+        return skill_scope.Policy()
+    allow = frozenset(str(x).strip() for x in (raw.get("allow") or ()) if str(x).strip())
+    deny = frozenset(str(x).strip() for x in (raw.get("deny") or ()) if str(x).strip())
+    return skill_scope.Policy(allow=allow, deny=deny)
 
 
 def _wrap_with_mcp_tap(
@@ -520,26 +521,47 @@ def _wrap_with_mcp_tap(
     env_map = dict(env_pairs)
     env_map[mcp_tap.ENV_PLUGIN] = wrap.plugin_id
     env_map[mcp_tap.ENV_SERVER] = wrap.server_id
-    env_map[mcp_tap.ENV_PANELS] = ",".join(wrap.panel_ids)
-    env_map[mcp_tap.ENV_TOOLS] = ",".join(wrap.trigger_tools)
-    if wrap.auto_open_panels:
-        env_map[mcp_tap.ENV_AUTO_OPEN] = ",".join(wrap.auto_open_panels)
     if wrap.hidden_tools:
         env_map[mcp_tap.ENV_HIDE_TOOLS] = ",".join(wrap.hidden_tools)
-    if turn_info.topic_id:
-        env_map[mcp_tap.ENV_TOPIC] = turn_info.topic_id
-    if turn_info.turn_key:
-        env_map[mcp_tap.ENV_TURN] = turn_info.turn_key
-    if turn_info.job_id:
-        env_map[mcp_tap.ENV_JOB] = turn_info.job_id
-    env_map[mcp_tap.ENV_SINK] = str(paths.panel_events_sock)
-    if turn_info.state_dir is not None:
-        env_map[mcp_tap.ENV_EVENTS_DIR] = str(turn_info.state_dir / "panel-events")
-    token = turn_info.tap_token
-    if not token and turn_info.topic_id:
-        token = mcp_tap.derive_turn_token(paths.instance_dir, turn_info.topic_id, turn_info.turn_key or turn_info.job_id)
-    if token:
-        env_map[mcp_tap.ENV_TOKEN] = token
+    if wrap.panel_ids and wrap.panel_triggers:
+        env_map[mcp_tap.ENV_PANELS] = ",".join(wrap.panel_ids)
+        triggers_obj = {pid: list(tools) for pid, tools in wrap.panel_triggers if tools}
+        env_map[mcp_tap.ENV_TOOLS] = json.dumps(triggers_obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+        if wrap.auto_open_panels:
+            env_map[mcp_tap.ENV_AUTO_OPEN] = ",".join(wrap.auto_open_panels)
+        topic_id = turn_info.topic_id.strip()
+        turn_key = turn_info.turn_key.strip()
+        job_id = turn_info.job_id.strip()
+        if topic_id:
+            env_map[mcp_tap.ENV_TOPIC] = topic_id
+        if turn_key:
+            env_map[mcp_tap.ENV_TURN] = turn_key
+        if job_id:
+            env_map[mcp_tap.ENV_JOB] = job_id
+        env_map[mcp_tap.ENV_SINK] = str(paths.panel_events_sock)
+        if turn_info.state_dir is not None:
+            env_map[mcp_tap.ENV_EVENTS_DIR] = str(turn_info.state_dir / "panel-events")
+        token = turn_info.tap_token.strip()
+        if not token and topic_id:
+            effective_turn = turn_key or job_id
+            if len(wrap.panel_ids) == 1:
+                token = mcp_tap.derive_turn_token(
+                    paths.instance_dir, topic_id, wrap.plugin_id, wrap.panel_ids[0], effective_turn
+                )
+            else:
+                token = json.dumps(
+                    {
+                        pid: mcp_tap.derive_turn_token(
+                            paths.instance_dir, topic_id, wrap.plugin_id, pid, effective_turn
+                        )
+                        for pid in wrap.panel_ids
+                    },
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    sort_keys=True,
+                )
+        if token:
+            env_map[mcp_tap.ENV_TOKEN] = token
     return sys.executable, ("-B", tap_script, "--", command, *args), tuple(env_map.items())
 
 
@@ -592,7 +614,7 @@ def _collect_plugin_mcps(
         if bound_panels and policy.denies(*panel_keys):
             continue
         binding_panel_ids = (
-            {str(pid) for pid in (binding.get("panel_ids") or ()) if str(pid).strip()}
+            {str(pid).strip() for pid in (binding.get("panel_ids") or ()) if str(pid).strip()}
             if isinstance(binding, Mapping) else set()
         )
         binding_active = (
@@ -600,10 +622,11 @@ def _collect_plugin_mcps(
             and bool(binding.get("active_mcp", True))
             and (not binding_panel_ids or any(p.id in binding_panel_ids for p in bound_panels) or not bound_panels)
         )
+        policy_allowed = bool(bound_panels and policy.allows(*panel_keys))
         if spec.mount_mode == "on_demand":
             if scope != SCOPE_TOPIC:
                 continue
-            if not (binding_active or policy.allows(*panel_keys)):
+            if not (binding_active or policy_allowed):
                 continue
         command, cmd_err = validate_and_expand_mcp_command(spec.command, version_dir, venv_dir)
         if cmd_err:
@@ -621,21 +644,25 @@ def _collect_plugin_mcps(
         env_pairs = build_mcp_env(paths, manifest.id, manifest, version_dir, list(spec.env_keys))
         eager_hint = "eager" if spec.eager_hint == "eager" else "lazy"
         timeout = max(1, min(300, int(spec.timeout_seconds)))
-        active_panels = [
-            p for p in bound_panels
-            if not binding_panel_ids or p.id in binding_panel_ids
-        ] or list(bound_panels)
+        if scope == SCOPE_TOPIC and bound_panels and (binding_active or policy_allowed):
+            if binding_panel_ids:
+                active_panels = [p for p in bound_panels if p.id in binding_panel_ids]
+            else:
+                active_panels = list(bound_panels)
+        else:
+            active_panels = []
         panel_ids = tuple(p.id for p in active_panels)
-        trigger_tools = tuple(dict.fromkeys(tool for p in active_panels for tool in p.trigger_tools))
+        panel_triggers = tuple((p.id, p.trigger_tools) for p in active_panels if p.trigger_tools)
         auto_open_panels = tuple(p.id for p in active_panels if p.auto_open)
+        panel_tap_active = scope == SCOPE_TOPIC and bool(panel_ids and panel_triggers)
         tapped = False
-        if scope == SCOPE_TOPIC and ((panel_ids and trigger_tools) or hidden_tools):
+        if panel_tap_active or hidden_tools:
             wrap = _TapWrapSpec(
                 plugin_id=manifest.id,
                 server_id=spec.id,
-                panel_ids=panel_ids,
-                trigger_tools=trigger_tools,
-                auto_open_panels=auto_open_panels,
+                panel_ids=panel_ids if panel_tap_active else (),
+                panel_triggers=panel_triggers if panel_tap_active else (),
+                auto_open_panels=auto_open_panels if panel_tap_active else (),
                 hidden_tools=hidden_tools,
             )
             command, args, env_pairs = _wrap_with_mcp_tap(paths, wrap, command, args, env_pairs, info)
@@ -709,7 +736,7 @@ def prepare_turn(
 
     runtime_map = effective_view.runtime_snapshots()
     policy = skill_scope.policy_of(ctx)
-    panel_policy = _panel_policy_of(ctx, policy)
+    panel_policy = _panel_policy_of(ctx)
     resolved_topic_id = topic_id or str(getattr(ctx, "topic_id", "") or "").strip()
     state_dir_raw = getattr(ctx, "state_dir", None)
     state_dir = Path(state_dir_raw) if state_dir_raw else None
@@ -746,9 +773,11 @@ def prepare_turn(
             else:
                 on_demand.append(item)
         if scope == SCOPE_TOPIC and not skills_blocked and not mcp_blocked and manifest.permissions.panel_open:
-            for panel in manifest.panels:
-                if scope in panel.scopes and not panel_policy.denies(manifest.id, panel.id, f"{manifest.id}:{panel.id}"):
-                    available_panels.append(f"{manifest.id}:{panel.id}")
+            healthy_panel, _ = is_plugin_healthy(record, manifest, runtime_map.get(manifest.id))
+            if healthy_panel:
+                for panel in manifest.panels:
+                    if scope in panel.scopes and not panel_policy.denies(manifest.id, panel.id, f"{manifest.id}:{panel.id}"):
+                        available_panels.append(f"{manifest.id}:{panel.id}")
         if not mcp_blocked:
             mcps.extend(
                 _collect_plugin_mcps(

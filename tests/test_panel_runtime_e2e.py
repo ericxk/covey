@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import textwrap
 import threading
@@ -36,6 +37,7 @@ def build_echo_sample_plugin(
     plugin_id: str = "echo-panel",
     mount_mode: str = "on_demand",
     panel_only_server: bool = False,
+    panel_topic_read: bool = True,
 ) -> Path:
     """Create a minimal zero-external-network Echo sample panel plugin (ready for 1B host integration)."""
     panel_dir = plugin_root / "panels" / "echo"
@@ -84,7 +86,7 @@ def build_echo_sample_plugin(
               });
               if (btn) {
                 btn.addEventListener("click", function () {
-                  post({ type: "tool_call_read", reqId: "req-1", tool: "echo_read_state", args: { ping: "panel" } });
+                  post({ type: "tool_call_read", reqId: "req-1", tool: "echo_read_state", args: { q: "panel" } });
                 });
               }
               post({ type: "ready", sdkVersion: 1 });
@@ -270,6 +272,7 @@ def build_echo_sample_plugin(
             "write_confirmation": "confirm_always",
             "risk_level": "low",
             "panel_open": True,
+            "panel_topic_read": panel_topic_read,
             "panel_confirm_steer": True,
             "summary": ["在右侧栏展示 Echo 样板面板并支持只读查询"],
         },
@@ -379,7 +382,7 @@ class PanelRuntimeE2ETests(unittest.TestCase):
             steer_svc = plugin_topic_steer.PluginTopicSteer(runtime, paths, SimpleNamespace(state_dir=state_dir))
             steer_svc.bind_topic("echo-panel", topic_id, ["echo"])
 
-            events_svc = panel_events.PanelEventsService(paths, state_dir)
+            events_svc = panel_events.PanelEventsService(paths, state_dir, runtime=runtime)
             got_event = threading.Event()
             seen_events: list[dict] = []
 
@@ -432,7 +435,7 @@ class PanelRuntimeE2ETests(unittest.TestCase):
 
                 # Bridge PanelEventsService received UDS wakeup and monotonic seq ring entries.
                 self.assertTrue(got_event.wait(5.0), f"seen_events={seen_events!r}")
-                ring = events_svc.recent(topic_id, "echo", limit=16)
+                ring = events_svc.recent(topic_id, "echo-panel", "echo", limit=16)
                 self.assertGreaterEqual(len(ring), 2)
                 result_ev = next(e for e in ring if e["kind"] == "tool_result")
                 self.assertEqual(result_ev["tool"], "echo_push_note")
@@ -454,6 +457,22 @@ class PanelRuntimeE2ETests(unittest.TestCase):
                 not_mod = wp.panel_bundle("echo-panel", "echo", if_none_match=bundle_resp["sha256"])
                 self.assertTrue(not_mod["not_modified"])
                 self.assertNotIn("html", not_mod)
+                # Standard HTTP ETag formats ("sha", W/"sha", uppercase) also match.
+                for etag in (f'"{bundle_resp["sha256"]}"', f'W/"{bundle_resp["sha256"].upper()}"'):
+                    nm = wp.panel_bundle("echo-panel", "echo", if_none_match=etag)
+                    self.assertTrue(nm["not_modified"])
+
+                # Non-JSON float("nan") rejected cleanly with ValueError (allow_nan=False).
+                with self.assertRaises(ValueError):
+                    wp.panel_call("echo-panel", "echo", "echo_read_state", {"q": float("nan")}, topic_key=topic_id)
+
+                # Unbound topic rejected by panel_call.
+                write_json(
+                    topic_file(state_dir, "t_unbound"),
+                    {"topic_id": "t_unbound", "chat_id": "oc_personal", "harness_id": "codex", "workdir": str(workdir)},
+                )
+                with self.assertRaises(PermissionError):
+                    wp.panel_call("echo-panel", "echo", "echo_read_state", {"q": "x"}, topic_key="t_unbound")
 
                 # Read-only panel tool call: Bridge overwrites any spoofed _meta / topic_key / workdir.
                 c1 = wp.panel_call(
@@ -675,18 +694,160 @@ class PanelRuntimeE2ETests(unittest.TestCase):
                 log=lambda _msg: None,
                 shutdown=threading.Event(),
             )
+            steer_svc = plugin_topic_steer.PluginTopicSteer(runtime, paths, SimpleNamespace(state_dir=root / "state"))
             wp = web_plugins.WebPlugins(SimpleNamespace(runtime=runtime, state_dir=root / "state", default_workdir=workdir))
             try:
+                # Unbound panel_call is strictly rejected.
+                with self.assertRaises(PermissionError):
+                    wp.panel_call("rpc-panel", "main", "get_summary", {"k": "v"}, topic_key=topic_id)
+
+                # Bind topic: without panel_topic_read, panel_call succeeds but omits host workdir/repos.
+                steer_svc.bind_topic("rpc-panel", topic_id, ["main"])
                 res = wp.panel_call("rpc-panel", "main", "get_summary", {"k": "v"}, topic_key=topic_id)
                 self.assertTrue(res["ok"])
                 self.assertEqual(res["backend"], "plugin_rpc")
                 self.assertEqual(res["data"]["mode"], "read_only")
                 self.assertEqual(res["data"]["topic_key"], topic_id)
-                self.assertEqual(res["data"]["workdir"], str(workdir.resolve()))
+                self.assertIsNone(res["data"]["workdir"])
                 self.assertEqual(res["data"]["echo"], {"k": "v"})
             finally:
                 wp.close_panel_mcps()
                 runtime.plugins.close()
+
+    def test_panel_mcp_session_init_failure_and_pool_generation_prevent_process_leaks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pid_file = root / "bad_mcp.pid"
+            bad_server = root / "bad_mcp.py"
+            bad_server.write_text(
+                textwrap.dedent(
+                    f"""
+                    import json, os, sys, time
+                    with open({str(pid_file)!r}, "w", encoding="utf-8") as fh:
+                        fh.write(str(os.getpid()))
+                    for line in sys.stdin:
+                        msg = json.loads(line)
+                        if msg.get("method") == "initialize":
+                            sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "error": {{"code": -32000, "message": "init boom"}}}}) + "\\n")
+                            sys.stdout.flush()
+                            time.sleep(60)
+                    """
+                ).lstrip(),
+                encoding="utf-8",
+            )
+            spec = web_plugins._PanelMcpSpec(
+                plugin_id="bad-plg",
+                server_id="bad-srv",
+                signature=("sig",),
+                command=sys.executable,
+                args=("-B", str(bad_server)),
+                env=(),
+                cwd=root,
+                log_ring=None,
+            )
+            with self.assertRaises(RuntimeError):
+                web_plugins._PanelMcpSession(spec)
+            bad_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            time.sleep(0.1)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(bad_pid, 0)
+
+            # Slow initialize racing with close_plugin must close newly spawned session instead of leaking.
+            slow_pid_file = root / "slow_mcp.pid"
+            slow_server = root / "slow_mcp.py"
+            slow_server.write_text(
+                textwrap.dedent(
+                    f"""
+                    import json, os, sys, time
+                    with open({str(slow_pid_file)!r}, "w", encoding="utf-8") as fh:
+                        fh.write(str(os.getpid()))
+                    for line in sys.stdin:
+                        msg = json.loads(line)
+                        mid = msg.get("id")
+                        if msg.get("method") == "initialize":
+                            time.sleep(0.35)
+                            sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"protocolVersion": "2025-06-18"}}}}) + "\\n")
+                            sys.stdout.flush()
+                        elif msg.get("method") == "tools/call":
+                            sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"ok": True}}}}) + "\\n")
+                            sys.stdout.flush()
+                    """
+                ).lstrip(),
+                encoding="utf-8",
+            )
+            pool = web_plugins._PanelMcpPool(idle_seconds=60.0)
+            slow_spec = web_plugins._PanelMcpSpec(
+                plugin_id="race-plg",
+                server_id="race-srv",
+                signature=("sig2",),
+                command=sys.executable,
+                args=("-B", str(slow_server)),
+                env=(),
+                cwd=root,
+                log_ring=None,
+            )
+            errors: list[BaseException] = []
+
+            def caller() -> None:
+                try:
+                    pool.call_tool(slow_spec, tool_name="ping", arguments={}, meta={}, timeout=5.0)
+                except BaseException as exc:
+                    errors.append(exc)
+
+            t = threading.Thread(target=caller)
+            t.start()
+            deadline = time.monotonic() + 3.0
+            while not slow_pid_file.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(slow_pid_file.exists())
+            pool.close_plugin("race-plg")
+            t.join(timeout=5.0)
+            self.assertEqual(len(errors), 1)
+            self.assertIsInstance(errors[0], RuntimeError)
+            self.assertIsNone(pool.active_pid("race-plg", "race-srv"))
+            slow_pid = int(slow_pid_file.read_text(encoding="utf-8").strip())
+            time.sleep(0.1)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(slow_pid, 0)
+
+            # Oversized (> 4 MiB) stdout line is drained up to '\n' without corrupting subsequent frames.
+            oversized_server = root / "big_line_mcp.py"
+            oversized_server.write_text(
+                textwrap.dedent(
+                    """
+                    import json, sys
+                    for line in sys.stdin:
+                        msg = json.loads(line)
+                        mid = msg.get("id")
+                        method = msg.get("method")
+                        if method == "initialize":
+                            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2025-06-18"}}) + "\\n")
+                            sys.stdout.flush()
+                        elif method == "tools/call":
+                            # Emit one > 4 MiB junk frame followed by the real small response.
+                            sys.stdout.write('{"junk":"' + ("A" * (4 * 1024 * 1024 + 512)) + '"}\\n')
+                            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"after_oversized": True}}) + "\\n")
+                            sys.stdout.flush()
+                    """
+                ).lstrip(),
+                encoding="utf-8",
+            )
+            big_spec = web_plugins._PanelMcpSpec(
+                plugin_id="big-plg",
+                server_id="big-srv",
+                signature=("sig3",),
+                command=sys.executable,
+                args=("-B", str(oversized_server)),
+                env=(),
+                cwd=root,
+                log_ring=None,
+            )
+            sess_big = web_plugins._PanelMcpSession(big_spec)
+            try:
+                out = sess_big.call_tool("ping", {}, {}, timeout=10.0)
+                self.assertEqual(out, {"after_oversized": True})
+            finally:
+                sess_big.close()
 
 
 if __name__ == "__main__":

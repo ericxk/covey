@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import gzip
 import hashlib
+import html
 import io
 import json
 import os
@@ -1685,19 +1686,20 @@ def _template_panel(plugin_id: str, display: str) -> dict[str, str]:
             ],
         },
     }
+    safe_display = html.escape(display)
     index_html = textwrap.dedent(f"""\
         <!DOCTYPE html>
         <html lang="zh-CN">
         <head>
           <meta charset="utf-8" />
           <meta name="viewport" content="width=device-width, initial-scale=1" />
-          <title>{display}</title>
+          <title>{safe_display}</title>
           <link rel="stylesheet" href="./style.css" />
         </head>
         <body>
           <main class="panel-shell">
             <header class="panel-header">
-              <h1>{display}</h1>
+              <h1>{safe_display}</h1>
               <span id="topic-badge" class="badge">等待握手</span>
             </header>
             <p class="panel-hint">这是一个零外联静态沙箱面板骨架，所有相对样式和脚本均由宿主校验后安全内联。</p>
@@ -2204,18 +2206,23 @@ def _check_panel_cross_refs(manifest: plugin_manifest.Manifest) -> tuple[list[st
                 errors.append(
                     f"[V13] 面板 {panel.id} 关联的 mcp_server ({panel.mcp_server!r}) 未在 contributes.mcp_servers 中声明"
                 )
-            elif server.tools:
-                if panel.rpc_backend == "mcp" and not server.panel_tools():
+            else:
+                if panel.rpc_backend == "mcp" and not server.panel_read_only_tools():
                     errors.append(
-                        f"[V13] 面板 {panel.id} 使用 mcp 后端，但 {server.id}.tools 中没有对 panel 可见的工具"
+                        f"[V13] 面板 {panel.id} 使用 mcp 后端，但 {server.id}.tools 中没有对 panel 可见的只读工具（side_effect=read_only）"
                     )
-                tool_map = {tool.name: tool for tool in server.tools}
-                for trigger in panel.trigger_tools:
-                    decl = tool_map.get(trigger)
-                    if decl is not None and not decl.visible_to_model:
-                        errors.append(
-                            f"[V13] 面板 {panel.id} 的 trigger_tools 含 {trigger!r}，但 {server.id}.tools 未对其开放 model 可见性"
-                        )
+                if server.tools:
+                    tool_map = {tool.name: tool for tool in server.tools}
+                    for trigger in panel.trigger_tools:
+                        decl = tool_map.get(trigger)
+                        if decl is None:
+                            errors.append(
+                                f"[V13] 面板 {panel.id} 的 trigger_tools 含 {trigger!r}，但未在 {server.id}.tools 中声明"
+                            )
+                        elif not decl.visible_to_model:
+                            errors.append(
+                                f"[V13] 面板 {panel.id} 的 trigger_tools 含 {trigger!r}，但 {server.id}.tools 未对其开放 model 可见性"
+                            )
 
     for server in manifest.mcp_servers:
         if server.id in panel_mcp_ids:
@@ -3378,6 +3385,7 @@ def _run_panel_conformance(root: Path, manifest: plugin_manifest.Manifest, timeo
         expected_triggers = {tool for p in panels for tool in p.trigger_tools}
         missing_triggers = sorted(expected_triggers - listed_names)
         missing_panel_ro = sorted(set(spec.panel_read_only_tools()) - listed_names)
+        needs_mcp_panel_ro = any(p.rpc_backend == "mcp" for p in panels)
         hidden_from_model = {t.name for t in spec.tools if not t.visible_to_model}
         model_bytes = 0
         for item in tools_list:
@@ -3388,6 +3396,8 @@ def _run_panel_conformance(root: Path, manifest: plugin_manifest.Manifest, timeo
             model_bytes += len(desc.encode("utf-8")) + len(schema.encode("utf-8"))
 
         problems: list[str] = []
+        if needs_mcp_panel_ro and not spec.panel_read_only_tools():
+            problems.append("未在清单 tools 中声明任何 visibility 含 panel 且 side_effect=read_only 的只读工具")
         if missing_triggers:
             problems.append(f"trigger_tools 缺失: {', '.join(missing_triggers)}")
         if missing_panel_ro:

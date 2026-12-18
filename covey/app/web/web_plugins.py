@@ -6758,7 +6758,7 @@ class WebPlugins:
             raise ValueError(
                 f"面板 {plugin_id}:{panel_id} 装配后体积 {html_bytes} B 超过上限 {plugin_manifest.PANEL_MAX_TOTAL_BYTES} B"
             )
-        if if_none_match and if_none_match.strip() == sha:
+        if if_none_match and _etag_matches(if_none_match, sha):
             return {
                 "plugin_id": manifest.id,
                 "panel_id": panel_id,
@@ -6776,11 +6776,33 @@ class WebPlugins:
             "bytes": html_bytes,
         }
 
-    def _resolve_panel_topic_context(self, topic_key: str) -> tuple[str, Path, list[dict[str, str]]]:
+    def _resolve_panel_topic_context(
+        self,
+        mgr: PluginManager,
+        manifest: plugin_manifest.Manifest,
+        panel: plugin_manifest.PanelEntrySpec,
+        topic_key: str,
+    ) -> dict[str, Any]:
         state_dir = Path(self.env.state_dir) if getattr(self.env, "state_dir", None) else None
         if state_dir is None:
             raise ValueError("Bridge 未配置状态目录，无法核验 topic_key")
-        topic, _chat_id = plugin_topic_steer.check_topic_allowed(state_dir, getattr(self.runtime, "access", None), topic_key)
+        tid = str(topic_key or "").strip()
+        topic, _chat_id = plugin_topic_steer.check_topic_allowed(state_dir, getattr(self.runtime, "access", None), tid)
+        bindings = plugin_inject.read_topic_bindings(mgr.paths, tid)
+        binding = bindings.get(manifest.id)
+        if not isinstance(binding, dict):
+            raise PermissionError(f"插件 {manifest.id} 未绑定到目标话题 {tid}，禁止面板直调")
+        bound_panels = [str(pid).strip() for pid in (binding.get("panel_ids") or ()) if str(pid).strip()]
+        if bound_panels and panel.id not in bound_panels:
+            raise PermissionError(f"面板 {manifest.id}:{panel.id} 未绑定到目标话题 {tid}，禁止面板直调")
+        meta: dict[str, Any] = {
+            "caller": "panel",
+            "plugin_id": manifest.id,
+            "panel_id": panel.id,
+            "topic_key": tid,
+        }
+        if not manifest.permissions.panel_topic_read:
+            return meta
         repos_list = topic_repos.of_topic(topic)
         active_repos = [r for r in repos_list if topic_repos.works_with(r)] or repos_list
         workdir_str = ""
@@ -6791,14 +6813,18 @@ class WebPlugins:
                 break
         if not workdir_str:
             workdir_str = str(topic.get("workdir") or getattr(self.env, "default_workdir", "") or "").strip()
-        if not workdir_str:
-            raise ValueError(f"话题 {topic_key} 缺少有效工作区路径")
-        workdir = Path(workdir_str).resolve()
-        repos_meta = [
-            {"name": r.name, "branch": r.branch, "path": topic_repos.where(r), "mode": r.mode}
+        if workdir_str:
+            meta["workdir"] = str(Path(workdir_str).resolve())
+        meta["repos"] = [
+            {
+                "name": r.name,
+                "branch": r.branch,
+                "worktree_rel": Path(r.worktree).name if r.worktree else "",
+                "mode": r.mode,
+            }
             for r in active_repos
         ]
-        return str(topic_key).strip(), workdir, repos_meta
+        return meta
 
     def panel_call(
         self,
@@ -6812,9 +6838,9 @@ class WebPlugins:
     ) -> dict[str, Any]:
         """Execute a strictly read-only panel backend call (``mcp`` read-only whitelist or ``plugin_rpc`` read_only).
 
-        Always injects authoritative ``topic_key`` and workspace path from Bridge state (never trusting iframe input),
-        enforces <= 32 KiB args and <= 512 KiB redacted response, and keeps one 300 s idle-reaped stdio MCP helper
-        process per ``(plugin_id, server_id)`` when ``rpc_backend == "mcp"``.
+        Verifies topic binding and hard zones, injects authoritative ``topic_key`` (and workspace metadata only when
+        ``permissions.panel_topic_read`` is granted), enforces <= 32 KiB args and <= 512 KiB redacted response, and
+        keeps one 300 s idle-reaped stdio MCP helper process per ``(plugin_id, server_id)`` when ``rpc_backend == "mcp"``.
         """
         act = str(action or "").strip()
         if not act or len(act) > 64 or "\x00" in act:
@@ -6825,20 +6851,18 @@ class WebPlugins:
             clean_params = {k: v for k, v in params.items() if k != "_meta"}
         else:
             raise ValueError("params 必须是 JSON 对象")
-        args_bytes = len(json.dumps(clean_params, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        try:
+            args_bytes = len(
+                json.dumps(clean_params, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            )
+        except (TypeError, ValueError, RecursionError) as exc:
+            raise ValueError(f"panel_call 入参不是合法 JSON 对象：{exc}") from exc
         if args_bytes > MAX_PANEL_CALL_ARGS_BYTES:
             raise ValueError(f"panel_call 入参 {args_bytes} B 超过上限 {MAX_PANEL_CALL_ARGS_BYTES} B")
 
         mgr, record, version_dir, manifest, panel = self._resolve_enabled_panel(plugin_id, panel_id)
-        real_topic_key, real_workdir, repos_meta = self._resolve_panel_topic_context(topic_key)
-        host_meta = {
-            "caller": "panel",
-            "plugin_id": manifest.id,
-            "panel_id": panel.id,
-            "topic_key": real_topic_key,
-            "workdir": str(real_workdir),
-            "repos": repos_meta,
-        }
+        host_meta = self._resolve_panel_topic_context(mgr, manifest, panel, topic_key)
+        real_topic_key = str(host_meta["topic_key"])
         ring = mgr.supervisor.log_ring(manifest.id)
         call_timeout = float(timeout) if timeout is not None else PANEL_CALL_DEFAULT_TIMEOUT
         call_timeout = max(1.0, min(60.0, call_timeout))
@@ -6889,25 +6913,33 @@ class WebPlugins:
         elif panel.rpc_backend == "plugin_rpc":
             if manifest.runtime is None:
                 raise ValueError(f"面板 {manifest.id}:{panel.id} 缺少 runtime 声明")
-            raw_result = mgr.supervisor.call(
-                manifest.id,
-                "panel.call",
-                {
-                    "panel_id": panel.id,
-                    "action": act,
-                    "mode": "read_only",
-                    "params": clean_params,
-                    "_meta": host_meta,
-                },
-                timeout=call_timeout,
-                is_write=False,
-            )
+            try:
+                raw_result = mgr.supervisor.call(
+                    manifest.id,
+                    "panel.call",
+                    {
+                        "panel_id": panel.id,
+                        "action": act,
+                        "mode": "read_only",
+                        "params": clean_params,
+                        "_meta": host_meta,
+                    },
+                    timeout=call_timeout,
+                    is_write=False,
+                )
+            except plugin_rpc.RpcTimeoutError as exc:
+                raise TimeoutError(str(exc)) from exc
             backend_name = "plugin_rpc"
         else:
             raise ValueError(f"不支持的 rpc_backend：{panel.rpc_backend!r}")
 
         sanitized = _sanitize_panel_payload(raw_result, ring)
-        result_bytes = len(json.dumps(sanitized, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        try:
+            result_bytes = len(
+                json.dumps(sanitized, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            )
+        except (TypeError, ValueError, RecursionError) as exc:
+            raise ValueError(f"panel_call 返回体不是合法 JSON：{exc}") from exc
         if result_bytes > MAX_PANEL_CALL_RESULT_BYTES:
             raise ValueError(
                 f"panel_call 返回体 {result_bytes} B 超过上限 {MAX_PANEL_CALL_RESULT_BYTES} B"
@@ -6923,6 +6955,23 @@ class WebPlugins:
         }
 
 
+def _etag_matches(if_none_match: str, sha: str) -> bool:
+    target = sha.strip().lower()
+    if not target:
+        return False
+    for raw_token in str(if_none_match or "").split(","):
+        token = raw_token.strip()
+        if not token:
+            continue
+        if token.startswith(("W/", "w/")):
+            token = token[2:].strip()
+        if len(token) >= 2 and token[0] == '"' and token[-1] == '"':
+            token = token[1:-1].strip()
+        if token.lower() == target:
+            return True
+    return False
+
+
 def _sanitize_panel_payload(value: Any, log_ring: Any, _depth: int = 0) -> Any:
     if _depth > 16:
         return "[嵌套层数超限已截断]"
@@ -6931,11 +6980,15 @@ def _sanitize_panel_payload(value: Any, log_ring: Any, _depth: int = 0) -> Any:
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, dict):
-        return {
-            (log_ring.sanitize(str(k)) if log_ring is not None else plugin_logs.redact_text(str(k))):
-            _sanitize_panel_payload(v, log_ring, _depth + 1)
-            for k, v in value.items()
-        }
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            raw_k = str(k)
+            clean_k = log_ring.sanitize(raw_k) if log_ring is not None else plugin_logs.redact_text(raw_k)
+            if mcp_tap.is_sensitive_key(raw_k) and v is not None and v != "":
+                out[clean_k] = "[REDACTED]"
+            else:
+                out[clean_k] = _sanitize_panel_payload(v, log_ring, _depth + 1)
+        return out
     if isinstance(value, list):
         return [_sanitize_panel_payload(item, log_ring, _depth + 1) for item in value]
     return log_ring.sanitize(str(value)) if log_ring is not None else plugin_logs.redact_text(str(value))
@@ -6987,9 +7040,13 @@ class _PanelMcpSession:
             name=f"panel-mcp-err-{spec.plugin_id}-{spec.server_id}",
             daemon=True,
         )
-        self._stdout_thread.start()
-        self._stderr_thread.start()
-        self._initialize()
+        try:
+            self._stdout_thread.start()
+            self._stderr_thread.start()
+            self._initialize()
+        except BaseException:
+            self.close()
+            raise
 
     @property
     def pid(self) -> int:
@@ -7008,12 +7065,25 @@ class _PanelMcpSession:
                 if not raw:
                     break
                 if len(raw) > plugin_rpc.MAX_LINE_BYTES:
+                    if not raw.endswith(b"\n"):
+                        while True:
+                            extra = stdout.readline(65536)
+                            if not extra or extra.endswith(b"\n"):
+                                break
+                    if self._log_ring is not None:
+                        self._log_ring.append(
+                            f"丢弃面板 MCP 超长回包（超过 {plugin_rpc.MAX_LINE_BYTES} 字节）",
+                            source="panel_mcp",
+                            level="warn",
+                        )
                     continue
                 try:
                     msg = json.loads(raw.decode("utf-8", errors="replace"))
                 except ValueError:
                     continue
                 if not isinstance(msg, dict):
+                    continue
+                if "method" in msg:
                     continue
                 req_id = msg.get("id")
                 if isinstance(req_id, int) and not isinstance(req_id, bool):
@@ -7122,8 +7192,10 @@ class _PanelMcpSession:
             except OSError:
                 pass
         mcp_tap.terminate_process_group(self._proc, eof_grace=1.0, term_grace=1.0)
-        self._stdout_thread.join(timeout=1.0)
-        self._stderr_thread.join(timeout=1.0)
+        if self._stdout_thread.is_alive():
+            self._stdout_thread.join(timeout=1.0)
+        if self._stderr_thread.is_alive():
+            self._stderr_thread.join(timeout=1.0)
         for stream in (self._proc.stdout, self._proc.stderr):
             if stream is not None and not stream.closed:
                 try:
@@ -7141,6 +7213,8 @@ class _PanelMcpPool:
         self._sessions: dict[tuple[str, str], _PanelMcpSession] = {}
         self._call_locks: dict[tuple[str, str], threading.Lock] = {}
         self._timers: dict[tuple[str, str], threading.Timer] = {}
+        self._global_gen = 0
+        self._plugin_gen: dict[str, int] = {}
 
     def _arm_timer_locked(self, key: tuple[str, str]) -> None:
         prev = self._timers.pop(key, None)
@@ -7200,18 +7274,29 @@ class _PanelMcpPool:
                 if sess is not None and (not sess.is_alive() or sess.signature != spec.signature):
                     stale = self._sessions.pop(key, None)
                     sess = None
+                spawn_gen = (self._global_gen, self._plugin_gen.get(spec.plugin_id, 0))
             if stale is not None:
                 stale.close()
             if sess is None:
-                sess = _PanelMcpSession(spec)
+                new_sess = _PanelMcpSession(spec)
+                aborted = False
                 with self._lock:
-                    self._sessions[key] = sess
+                    cur_gen = (self._global_gen, self._plugin_gen.get(spec.plugin_id, 0))
+                    if cur_gen != spawn_gen:
+                        aborted = True
+                    else:
+                        self._sessions[key] = new_sess
+                        sess = new_sess
+                if aborted:
+                    new_sess.close()
+                    raise RuntimeError(f"插件 {spec.plugin_id} 已停用或重载，取消本次 panel_call")
+            assert sess is not None
             try:
                 result = sess.call_tool(tool_name, arguments, meta, timeout=timeout)
             except BaseException:
                 with self._lock:
-                    failed = self._sessions.pop(key, None)
-                    timer = self._timers.pop(key, None)
+                    failed = self._sessions.pop(key, None) if self._sessions.get(key) is sess else None
+                    timer = self._timers.pop(key, None) if failed is not None else None
                     if timer is not None:
                         timer.cancel()
                 if failed is not None:
@@ -7230,6 +7315,7 @@ class _PanelMcpPool:
     def close_plugin(self, plugin_id: str) -> None:
         to_close: list[_PanelMcpSession] = []
         with self._lock:
+            self._plugin_gen[plugin_id] = self._plugin_gen.get(plugin_id, 0) + 1
             for key in [k for k in self._sessions if k[0] == plugin_id]:
                 sess = self._sessions.pop(key, None)
                 if sess is not None:
@@ -7242,6 +7328,7 @@ class _PanelMcpPool:
 
     def close_all(self) -> None:
         with self._lock:
+            self._global_gen += 1
             to_close = list(self._sessions.values())
             self._sessions.clear()
             for timer in self._timers.values():

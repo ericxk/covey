@@ -451,6 +451,7 @@ def apply_legacy_migration(
 
     if moved and plugin_store.read_registry(paths):
         plugin_store.rebuild_active_skills(paths)
+        plugin_store.rebuild_active_panels(paths)
 
     lines = [f"旧手工副本归档完成：已归档 {len(moved)} 处，跳过 {len(skipped)} 处"]
     if moved:

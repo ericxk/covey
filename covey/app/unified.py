@@ -799,11 +799,12 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         elif event in ('enabled', 'rolled_back'):
             self._detach_channel_plugin(plugin_id)
             self._attach_channel_plugin(plugin_id, ctx)
-        if self.plugin_manager is not None and event != 'configured':
-            try:
-                plugin_store.rebuild_active_panels(self.plugin_manager.paths)
-            except Exception as exc:  # noqa: BLE001 - keep lifecycle transitions resilient
-                self.runtime.log(f"rebuild_active_panels failed: {type(exc).__name__}: {exc}")
+        if self.plugin_manager is not None:
+            if event != 'configured':
+                try:
+                    plugin_store.rebuild_active_panels(self.plugin_manager.paths)
+                except Exception as exc:  # noqa: BLE001 - keep lifecycle transitions resilient
+                    self.runtime.log(f"rebuild_active_panels failed: {type(exc).__name__}: {exc}")
             web_sync = getattr(self, 'web_sync', None)
             if web_sync is not None:
                 web_sync.ops.web_plugins.close_panel_mcp(plugin_id)

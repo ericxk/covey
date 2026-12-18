@@ -363,7 +363,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
             self.runtime.log(f"unsent supplement not shown on its task job=#{queued.job_id}: {type(exc).__name__}")
 
     def deliver_steer(self, ctx, job, text, mid, *, record_history=True, receipt=None, requeue=None, later=None,
-                      shown="", asked="", internal=False):
+                      shown="", asked="", internal=False, owner_steer=True):
         """Send a supplement once. Returns its delivery record, "held" while the task is still starting
         (sent by itself once it can take it); SteerRefused means nothing was sent, SteerUncertain that it
         may have arrived (it is never sent again automatically). A list ``later`` gets the task card's
@@ -373,7 +373,8 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         (``merge_before_start``); '' (a forward, an image, a link with no words) notes nothing. ``requeue``: what it is
         queued as should the turn never take it (``requeue_lost``): ``text``, ``prompt``, ``sender_id``, ``top`` and its
         轮次来源 ``source`` (WAVE12 C1: none for the owner's message). A supplement is the owner's
-        words (a source that is not his never goes into a running task, core/turn_source.py): one that went, or may have
+        words unless ``owner_steer=False`` (e.g. a plugin background supplement that must still support holding,
+        merging and ``requeue_lost`` without marking ``owner_steered``): an owner supplement that went, or may have
         gone, into a project lead's wake-up turn makes it a turn he is in (app/project/project_loop.py owner_steered, W0-2). The
         mark is written before the supplement is sent (P1-8: a turn that took it and ended at once was judged without
         it, its reply held back) and taken back when it surely did not go (refused, not ready, or not taken: rule 6).
@@ -382,10 +383,11 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         taken to have him in it (no mark), the task card does not name it, and it never becomes a turn of its own, a
         line under his message or a word the butler hands on (``requeue_lost``, ``tell_butler_lost``,
         ``end_unread_steers``, app/butler/butler_handoff.py, app/butler/butler_reply.py)."""
-        marked = False if internal else self._owner_in(ctx, job)
+        marked = False if (internal or not owner_steer) else self._owner_in(ctx, job)
         try:
             saved = self._deliver_steer(ctx, job, text, mid, record_history=record_history, receipt=receipt,
-                                        requeue=requeue, later=later, shown=shown, asked=asked, internal=internal)
+                                        requeue=requeue, later=later, shown=shown, asked=asked,
+                                        internal=internal, owner_steer=owner_steer)
         except SteerUncertain:
             raise  # It may have gone: the mark stays.
         except (SteerRefused, SteerNotReady):
@@ -407,7 +409,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         project_loop.owner_unsteered(ctx.state_dir, job, self.runtime.log)
 
     def _deliver_steer(self, ctx, job, text, mid, *, record_history=True, receipt=None, requeue=None, later=None,
-                       shown="", asked="", internal=False):
+                       shown="", asked="", internal=False, owner_steer=True):
         stage = self.steer_stage(job)
         if stage == "ended":
             raise SteerRefused("任务已结束或已取消")
@@ -435,7 +437,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                      **({"stops": True} if self.stops_commands(ctx) else {}),
                      **({"shown": shown} if shown else {}), **({"internal": True} if internal else {})}
             save_delivery(path, saved)
-        merged = None if internal else self.merge_before_start(ctx, job, text, mid, path, asked=asked)
+        merged = None if internal else self.merge_before_start(ctx, job, text, mid, path, asked=asked, owner_steer=owner_steer)
         steer_ref = ((requeue.get("handoff") or {}).get("handoff_ref")
                      if isinstance(requeue, dict) and isinstance(requeue.get("handoff"), dict) else None)
         full_path = maybe_save_full_text(ctx.history_path, mid, shown, text) if (record_history and shown) else ""
@@ -503,7 +505,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
             say=lambda line: self.messenger.reply(ctx, job.chat_id, line, self.voice.key("device-steer-files", mid),
                                                   voice=self.voice))
 
-    def merge_before_start(self, ctx, job, text, mid, path, *, asked=""):
+    def merge_before_start(self, ctx, job, text, mid, path, *, asked="", owner_steer=True):
         """A task that has not started reads its request when it starts: the supplement joins the request.
         Returns the delivery record, or None once the task has started (it is sent the usual way). A turn held for
         the owner's words adds ``asked`` (his words of it, never its attachments block or quoted message) to its
@@ -514,7 +516,8 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         with lock:  # The worker or the hand-off to a task runner takes it before the request is read.
             if job.execution_started or job.cancelled_before_start or job.cancel_event.is_set():
                 return None
-            job.prompt_text = (job.prompt_text or job.user_text) + "\n\n用户在任务开始前补充：\n" + text
+            prefix = "\n\n用户在任务开始前补充：\n" if owner_steer else "\n\n任务开始前收到后台补充：\n"
+            job.prompt_text = (job.prompt_text or job.user_text) + prefix + text
             fields = {}
             if asked.strip() and job.start_held_until:
                 # A turn held for the owner's words (app/butler/butler.py hold_for): these are what he asked.

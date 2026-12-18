@@ -11,7 +11,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 from covey.app.plugins import panel_events, plugin_topic_steer
+from covey.app.runtime import JobRegistry
+from covey.app.steer.steering import Steering
+from covey.app.submission import HarnessChanged
 from covey.core import (
+    deliveries as deliveries_core,
     mcp_tap,
     plugin_cache,
     plugin_rpc,
@@ -20,8 +24,8 @@ from covey.core import (
     spaces,
     turn_source,
 )
-from covey.core.jobs import upsert_job_record
-from covey.core.state import write_json
+from covey.core.jobs import BridgeReplyJob, upsert_job_record
+from covey.core.state import read_object, write_json
 from covey.core.topics import topic_file
 
 
@@ -128,8 +132,12 @@ class PanelEventsServiceTests(unittest.TestCase):
             paths = plugin_store.PluginPaths(data_root, state_dir)
             self.assertGreater(len(str(paths.panel_events_sock).encode("utf-8")), 100)
             _install_panel_plugin(paths, "echo-panel")
+            _make_topic(state_dir, "t_100", chat_id="oc_personal_1")
+            runtime = SimpleNamespace(access=_FakeAccess(), jobs=None, log=lambda _m: None)
+            steer_svc = plugin_topic_steer.PluginTopicSteer(runtime, paths, SimpleNamespace(state_dir=state_dir))
+            steer_svc.bind_topic("echo-panel", "t_100", ["main"])
 
-            svc = panel_events.PanelEventsService(paths, state_dir)
+            svc = panel_events.PanelEventsService(paths, state_dir, runtime=runtime)
             received: list[dict] = []
             got_all = threading.Event()
 
@@ -141,7 +149,7 @@ class PanelEventsServiceTests(unittest.TestCase):
             svc.add_listener(on_ev)
             svc.start()
             try:
-                token = mcp_tap.derive_turn_token(paths.instance_dir, "t_100", "turn_a")
+                token = mcp_tap.derive_turn_token(paths.instance_dir, "t_100", "echo-panel", "main", "turn_a")
                 # Invalid token must be rejected silently without advancing seq.
                 bad_ev = mcp_tap.build_panel_event(
                     mcp_tap.EventContext(topic_key="t_100", plugin_id="echo-panel", panel_id="main", turn_key="turn_a"),
@@ -152,7 +160,7 @@ class PanelEventsServiceTests(unittest.TestCase):
                 )
                 self.assertTrue(mcp_tap.send_uds_wakeup(paths.panel_events_sock, bad_ev, token="wrong-token"))
                 time.sleep(0.08)
-                self.assertEqual(svc.last_seq("t_100", "main"), 0)
+                self.assertEqual(svc.last_seq("t_100", "echo-panel", "main"), 0)
 
                 # Send 20 valid events via UDS + JSONL.
                 for i in range(1, 21):
@@ -164,20 +172,22 @@ class PanelEventsServiceTests(unittest.TestCase):
                         payload={"idx": i},
                         summary={"text": f"进度 {i}"},
                     )
-                    mcp_tap.append_event_jsonl(state_dir / "panel-events", "t_100", "main", ev)
+                    mcp_tap.append_event_jsonl(state_dir / "panel-events", "t_100", "echo-panel", "main", ev)
                     ok = mcp_tap.send_uds_wakeup(paths.panel_events_sock, {**ev, "persisted": True}, token=token)
                     self.assertTrue(ok)
 
                 self.assertTrue(got_all.wait(5.0), f"only received {len(received)} events")
-                self.assertEqual(svc.last_seq("t_100", "main"), 20)
-                ring_events = svc.recent("t_100", "main", limit=16)
+                self.assertEqual(svc.last_seq("t_100", "echo-panel", "main"), 20)
+                ring_events = svc.recent("t_100", "echo-panel", "main", limit=16)
                 self.assertEqual([e["seq"] for e in ring_events], list(range(5, 21)))
-                tail_8 = svc.recent("t_100", "main", limit=8)
+                tail_8 = svc.recent("t_100", "echo-panel", "main", limit=8)
                 self.assertEqual([e["seq"] for e in tail_8], list(range(13, 21)))
-                since_15 = svc.recent("t_100", "main", after_seq=15, limit=16)
+                since_15 = svc.recent("t_100", "echo-panel", "main", after_seq=15, limit=16)
                 self.assertEqual([e["seq"] for e in since_15], list(range(16, 21)))
                 # Full history fallback via JSONL reader.
-                disk_all = panel_events.read_jsonl(state_dir / "panel-events", "t_100", "main", after_seq=0, limit=50)
+                disk_all = panel_events.read_jsonl(
+                    state_dir / "panel-events", "t_100", "echo-panel", "main", after_seq=0, limit=50
+                )
                 self.assertEqual(len(disk_all), 20)
                 self.assertEqual([e["seq"] for e in disk_all], list(range(1, 21)))
                 refs = svc.panel_refs("t_100")
@@ -203,14 +213,135 @@ class PanelEventsServiceTests(unittest.TestCase):
                 svc.close()
 
             # Restart service and verify seq continues monotonically from 21 -> 22.
-            svc2 = panel_events.PanelEventsService(paths, state_dir)
-            self.assertEqual(svc2.last_seq("t_100", "main"), 21)
+            svc2 = panel_events.PanelEventsService(paths, state_dir, runtime=runtime)
+            self.assertEqual(svc2.last_seq("t_100", "echo-panel", "main"), 21)
             pe2 = svc2.ingest_plugin_event(
                 "echo-panel",
                 {"topic_key": "t_100", "panel_id": "main", "event": "after_restart", "data": {"ok": True}},
             )
             self.assertIsNotNone(pe2)
             self.assertEqual(pe2["seq"], 22)
+
+    def test_same_panel_id_across_two_plugins_isolated_and_uds_drop_recovers_exact_seq(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_dir = root / "state"
+            paths = plugin_store.PluginPaths(root / "data", state_dir)
+            _install_panel_plugin(paths, "plugin-a")
+            _install_panel_plugin(paths, "plugin-b")
+            _make_topic(state_dir, "t_iso", chat_id="oc_personal_1")
+            runtime = SimpleNamespace(access=_FakeAccess(), jobs=None, log=lambda _m: None)
+            steer_svc = plugin_topic_steer.PluginTopicSteer(runtime, paths, SimpleNamespace(state_dir=state_dir))
+            steer_svc.bind_topic("plugin-a", "t_iso", ["main"])
+            steer_svc.bind_topic("plugin-b", "t_iso", ["main"])
+
+            svc = panel_events.PanelEventsService(paths, state_dir, runtime=runtime)
+            # 1. Cross-plugin isolation with identical panel_id="main".
+            ev_a = svc.ingest_plugin_event("plugin-a", {"topic_key": "t_iso", "panel_id": "main", "data": {"v": "a1"}, "summary": {"text": "来自A"}})
+            ev_b = svc.ingest_plugin_event("plugin-b", {"topic_key": "t_iso", "panel_id": "main", "data": {"v": "b1"}, "summary": {"text": "来自B"}})
+            self.assertEqual(ev_a["seq"], 1)
+            self.assertEqual(ev_b["seq"], 1)
+            self.assertTrue((state_dir / "panel-events" / "t_iso" / "plugin-a" / "main.jsonl").is_file())
+            self.assertTrue((state_dir / "panel-events" / "t_iso" / "plugin-b" / "main.jsonl").is_file())
+            self.assertEqual([e["plugin_id"] for e in svc.recent("t_iso", "plugin-a", "main")], ["plugin-a"])
+            self.assertEqual([e["plugin_id"] for e in svc.recent("t_iso", "plugin-b", "main")], ["plugin-b"])
+            refs = {r["plugin_id"]: r for r in svc.panel_refs("t_iso")}
+            self.assertEqual(set(refs), {"plugin-a", "plugin-b"})
+            self.assertEqual(refs["plugin-a"]["summary"], "来自A")
+            self.assertEqual(refs["plugin-b"]["summary"], "来自B")
+
+            # 2. Fast path for recent(limit=16) when 1..15 events exist in ring (zero disk read).
+            with mock.patch.object(panel_events, "read_jsonl", side_effect=AssertionError("must hit memory ring")):
+                fast = svc.recent("t_iso", "plugin-a", "main", limit=16, after_seq=0)
+            self.assertEqual([e["seq"] for e in fast], [1])
+
+            # 3. UDS drop recovery: append e2 & e3 to disk, drop e2 UDS, deliver only e3 wakeup -> both e2(2) & e3(3) appear in exact disk order.
+            mcp_tap.ensure_events_key(paths.instance_dir)
+            tok_a = mcp_tap.derive_turn_token(paths.instance_dir, "t_iso", "plugin-a", "main", "turn_x")
+            e2 = mcp_tap.build_panel_event(
+                mcp_tap.EventContext(topic_key="t_iso", plugin_id="plugin-a", panel_id="main", turn_key="turn_x"),
+                tool_name="t",
+                kind="tool_input",
+                phase="call",
+                payload={"tag": "e2"},
+            )
+            e3 = mcp_tap.build_panel_event(
+                mcp_tap.EventContext(topic_key="t_iso", plugin_id="plugin-a", panel_id="main", turn_key="turn_x"),
+                tool_name="t",
+                kind="tool_result",
+                phase="result",
+                payload={"tag": "e3"},
+            )
+            mcp_tap.append_event_jsonl(state_dir / "panel-events", "t_iso", "plugin-a", "main", e2)
+            mcp_tap.append_event_jsonl(state_dir / "panel-events", "t_iso", "plugin-a", "main", e3)
+            seen_by_listener: list[tuple[str, int]] = []
+            svc.add_listener(lambda ev: seen_by_listener.append((ev["payload"]["tag"], ev["seq"])))
+            svc._ingest_uds_packet({**e3, "persisted": True, "token": tok_a})
+            self.assertEqual(seen_by_listener, [("e2", 2), ("e3", 3)])
+            self.assertEqual(svc.last_seq("t_iso", "plugin-a", "main"), 3)
+            mem_after_1 = [(e["payload"]["tag"], e["seq"]) for e in svc.recent("t_iso", "plugin-a", "main", after_seq=1)]
+            disk_after_1 = [
+                (e["payload"]["tag"], e["seq"])
+                for e in panel_events.read_jsonl(state_dir / "panel-events", "t_iso", "plugin-a", "main", after_seq=1)
+            ]
+            self.assertEqual(mem_after_1, [("e2", 2), ("e3", 3)])
+            self.assertEqual(mem_after_1, disk_after_1)
+
+    def test_panel_event_and_uds_enforce_binding_hard_zones_4tuple_hmac_and_rate_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_dir = root / "state"
+            paths = plugin_store.PluginPaths(root / "data", state_dir)
+            _install_panel_plugin(paths, "plugin-a")
+            _install_panel_plugin(paths, "plugin-b")
+            _make_topic(state_dir, "t_bound", chat_id="oc_personal_1")
+            _make_topic(state_dir, "t_unbound", chat_id="oc_personal_1")
+            _make_topic(state_dir, "t_butler", chat_id="oc_personal_1", main_thread=True)
+            runtime = SimpleNamespace(access=_FakeAccess(), jobs=None, log=lambda _m: None)
+            steer_svc = plugin_topic_steer.PluginTopicSteer(runtime, paths, SimpleNamespace(state_dir=state_dir))
+            steer_svc.bind_topic("plugin-a", "t_bound", ["main"])
+
+            svc = panel_events.PanelEventsService(paths, state_dir, runtime=runtime)
+            # Unbound, forged, and butler topics must be rejected without creating files.
+            for bad_topic in ("t_unbound", "t_butler", "butler_forged_999"):
+                self.assertIsNone(
+                    svc.ingest_plugin_event("plugin-a", {"topic_key": bad_topic, "panel_id": "main", "data": {"x": 1}})
+                )
+            self.assertFalse((state_dir / "panel-events" / "t_unbound").exists())
+            self.assertFalse((state_dir / "panel-events" / "t_butler").exists())
+            self.assertFalse((state_dir / "panel-events" / "butler_forged_999").exists())
+
+            # Fail-closed when runtime/access is None.
+            svc_no_access = panel_events.PanelEventsService(paths, state_dir, runtime=None)
+            self.assertIsNone(
+                svc_no_access.ingest_plugin_event("plugin-a", {"topic_key": "t_bound", "panel_id": "main", "data": {"x": 1}})
+            )
+
+            # 4-tuple UDS HMAC: token signed for plugin-a:main cannot be replayed for plugin-b:main or unbound topic.
+            mcp_tap.ensure_events_key(paths.instance_dir)
+            tok_a = mcp_tap.derive_turn_token(paths.instance_dir, "t_bound", "plugin-a", "main", "turn_1")
+            forged_plg = mcp_tap.build_panel_event(
+                mcp_tap.EventContext(topic_key="t_bound", plugin_id="plugin-b", panel_id="main", turn_key="turn_1"),
+                tool_name="t",
+                kind="tool_result",
+                phase="result",
+                payload={"x": 1},
+            )
+            self.assertIsNone(svc._ingest_uds_packet({**forged_plg, "token": tok_a}))
+
+            # UDS packet for unbound plugin-b even with valid 4-tuple token is rejected.
+            tok_b_unbound = mcp_tap.derive_turn_token(paths.instance_dir, "t_bound", "plugin-b", "main", "turn_1")
+            self.assertIsNone(svc._ingest_uds_packet({**forged_plg, "token": tok_b_unbound}))
+
+            # Rate limit on ingest_plugin_event.
+            with mock.patch.object(panel_events, "MAX_PLUGIN_EVENTS_PER_MIN", 3):
+                ok_count = sum(
+                    1
+                    for i in range(5)
+                    if svc.ingest_plugin_event("plugin-a", {"topic_key": "t_bound", "panel_id": "main", "data": {"i": i}})
+                    is not None
+                )
+            self.assertEqual(ok_count, 3)
 
 
 class PluginTopicSteerTests(unittest.TestCase):
@@ -477,6 +608,240 @@ class PluginTopicSteerTests(unittest.TestCase):
                         svc2.handle("steer-plugin", "host.topic.steer", {"topic_id": "t_restart", "idempotency_key": key, "text": text})
                     self.assertEqual(cm.exception.code, plugin_rpc.ERR_SEND_UNCERTAIN)
             self.assertEqual(called, 1)
+
+    def test_topic_rate_limit_shared_across_plugins_and_access_none_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_dir = root / "state"
+            paths = plugin_store.PluginPaths(root / "data", state_dir)
+            _install_panel_plugin(paths, "plg-a", topic_backend_steer=True)
+            _install_panel_plugin(paths, "plg-b", topic_backend_steer=True)
+            _make_topic(state_dir, "t_shared", chat_id="oc_personal_1")
+
+            # access is None must fail-closed.
+            with self.assertRaises(PermissionError):
+                plugin_topic_steer.check_topic_allowed(state_dir, None, "t_shared")
+
+            runtime = SimpleNamespace(access=_FakeAccess(), jobs=None)
+            svc = plugin_topic_steer.PluginTopicSteer(runtime, paths, SimpleNamespace(state_dir=state_dir))
+            svc.bind_topic("plg-a", "t_shared", ["main"])
+            svc.bind_topic("plg-b", "t_shared", ["main"])
+            ok_res = plugin_topic_steer.SteerDeliveryResult(ok=True, outcome="sent", delivery_status="sent", job_id="1")
+            with mock.patch.object(svc, "_default_deliver", return_value=ok_res):
+                for i in range(4):
+                    svc.handle("plg-a", "host.topic.steer", {"topic_id": "t_shared", "idempotency_key": f"a-{i}", "text": f"a{i}"})
+                for i in range(2):
+                    svc.handle("plg-b", "host.topic.steer", {"topic_id": "t_shared", "idempotency_key": f"b-{i}", "text": f"b{i}"})
+                with self.assertRaises(plugin_rpc.PluginRpcError) as cm:
+                    svc.handle("plg-b", "host.topic.steer", {"topic_id": "t_shared", "idempotency_key": "b-over", "text": "over"})
+                self.assertEqual(cm.exception.code, plugin_rpc.ERR_RATE_LIMITED)
+                self.assertEqual(cm.exception.data["scope"], "topic")
+
+    def test_host_topic_context_reads_real_bridge_reply_job_and_real_topic_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_dir = root / "state"
+            workdir = root / "ws"
+            workdir.mkdir(parents=True, exist_ok=True)
+            (workdir / "summary.md").write_text("# report\n", encoding="utf-8")
+            (workdir / ".env").write_text("TOKEN=secret\n", encoding="utf-8")
+            paths = plugin_store.PluginPaths(root / "data", state_dir)
+            _install_panel_plugin(paths, "ctx-plugin", panel_topic_read=True)
+
+            # Real topic.json structure: custom_title (no "title"/"name"/"last_message_id").
+            write_json(
+                topic_file(state_dir, "t_real"),
+                {
+                    "topic_id": "t_real",
+                    "chat_id": "oc_personal_1",
+                    "harness_id": "codex",
+                    "custom_title": "真实自定义标题",
+                    "workdir": str(workdir),
+                },
+            )
+            cp_file = state_dir / "checkpoints" / "cp_real.json"
+            write_json(cp_file, {"artifacts": [str(workdir / "summary.md"), str(workdir / ".env")]})
+            # Indexed job record intentionally omitting workdir to verify fallback tolerance.
+            upsert_job_record(
+                state_dir,
+                "om_real_1",
+                message_id="om_real_1",
+                status="done",
+                chat_id="oc_personal_1",
+                topic_id="t_real",
+                job_id=55,
+                backend="codex",
+                checkpoint_path=str(cp_file),
+            )
+
+            jobs = JobRegistry()
+            real_job = BridgeReplyJob(
+                job_id=56,
+                user_text="run task",
+                chat_id="oc_personal_1",
+                message_id="om_real_2",
+                timeout=60,
+                topic_id="t_real",
+                workdir=workdir,
+            )
+            real_job.execution_started = True
+            self.assertFalse(hasattr(real_job, "status"))
+            jobs.by_id[real_job.job_id] = real_job
+            jobs.by_message_id[real_job.message_id] = real_job
+
+            runtime = SimpleNamespace(access=_FakeAccess(), jobs=jobs, log=lambda _m: None)
+            svc = plugin_topic_steer.PluginTopicSteer(runtime, paths, SimpleNamespace(state_dir=state_dir, workdir=workdir))
+            svc.bind_topic("ctx-plugin", "t_real", ["main"])
+
+            res = svc.handle("ctx-plugin", "host.topic.context", {"topic_id": "t_real"})
+            self.assertEqual(res["title"], "真实自定义标题")
+            self.assertEqual(res["status"], "starting")
+            self.assertEqual(res["active_job_id"], "56")
+            names = [a["name"] for a in res["artifacts"]]
+            self.assertIn("summary.md", names)
+            self.assertNotIn(".env", names)
+
+    def test_real_deliver_steer_supports_queued_starting_running_requeue_and_no_owner_steered(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_dir = root / "state"
+            workdir = root / "ws"
+            workdir.mkdir(parents=True, exist_ok=True)
+            history_path = state_dir / "topics" / "t_steer" / "history.jsonl"
+            history_path.parent.mkdir(parents=True, exist_ok=True)
+            paths = plugin_store.PluginPaths(root / "data", state_dir)
+            _install_panel_plugin(paths, "real-steer", topic_backend_steer=True)
+            write_json(
+                topic_file(state_dir, "t_steer"),
+                {"topic_id": "t_steer", "chat_id": "oc_personal_1", "harness_id": "codex", "workdir": str(workdir)},
+            )
+
+            jobs = JobRegistry()
+            shutdown = threading.Event()
+            runtime = SimpleNamespace(
+                access=_FakeAccess(),
+                jobs=jobs,
+                shutdown=shutdown,
+                in_runner=False,
+                log=lambda _m: None,
+            )
+            harness = SimpleNamespace(
+                spec=SimpleNamespace(name="codex"),
+                backend=SimpleNamespace(capabilities=SimpleNamespace(steer_reads=True, stop_commands=False)),
+                voice=SimpleNamespace(key=lambda *a: ":".join(str(x) for x in a)),
+                context=None,
+            )
+            steering = Steering(
+                harness,
+                runtime=runtime,
+                messenger=SimpleNamespace(reply=lambda *a, **kw: None),
+                cards=SimpleNamespace(set_task_element=lambda *a, **kw: None),
+                record_job_state=lambda *a, **kw: None,
+                enqueue_chat_job=lambda *a, **kw: None,
+            )
+            topic_ctx = SimpleNamespace(
+                state_dir=state_dir,
+                topic_id="t_steer",
+                workdir=workdir,
+                history_path=history_path,
+                device="",
+                profile=None,
+            )
+            fake_submission = SimpleNamespace(
+                precheck=lambda *_a, **_kw: "",
+                enqueue_chat_job=mock.Mock(side_effect=HarnessChanged("switched harness")),
+            )
+            fake_app = SimpleNamespace(steering=steering, submission=fake_submission)
+            topics_resolver = SimpleNamespace(target=lambda _sd, _tid, _cid: (fake_app, topic_ctx, {}))
+            svc = plugin_topic_steer.PluginTopicSteer(
+                runtime, paths, SimpleNamespace(state_dir=state_dir), topics_resolver=topics_resolver
+            )
+            svc.bind_topic("real-steer", "t_steer", ["main"])
+
+            # 1. Idle topic hitting HarnessChanged -> outcome=refused and ZERO ghost history line.
+            r_hc = svc.handle(
+                "real-steer",
+                "host.topic.steer",
+                {"topic_id": "t_steer", "idempotency_key": "k-hc", "text": "<panel_action>inject</panel_action>"},
+            )
+            self.assertEqual(r_hc["outcome"], "refused")
+            self.assertFalse(history_path.exists())
+
+            # 1b. Idle topic queuing a new turn -> outcome=queued and appends real history.jsonl line.
+            fake_submission.enqueue_chat_job = mock.Mock(return_value=SimpleNamespace(job_id=69))
+            r_idle_q = svc.handle(
+                "real-steer",
+                "host.topic.steer",
+                {"topic_id": "t_steer", "idempotency_key": "k-idle-q", "text": "idle queue note"},
+            )
+            self.assertTrue(r_idle_q["ok"])
+            self.assertEqual(r_idle_q["outcome"], "queued")
+            self.assertEqual(r_idle_q["job_id"], "69")
+            self.assertTrue(history_path.is_file())
+            self.assertIn("idle queue note", history_path.read_text(encoding="utf-8"))
+
+            # Opening & closing <panel_action> tags and control chars in attrs are escaped.
+            wrapped = plugin_topic_steer.wrap_plugin_steer_prompt("P\x00\n", "real-steer", "main", "tag\x07", "<panel_action>x</panel_action>")
+            self.assertIn("&lt;panel_action>x&lt;/panel_action>", wrapped)
+            self.assertNotIn("\x00", wrapped)
+            self.assertNotIn("\x07", wrapped)
+
+            with mock.patch("covey.app.project.project_loop.owner_steered", side_effect=AssertionError("must not mark owner_steered")):
+                # 2. Queued real BridgeReplyJob -> merges into prompt_text without rejecting.
+                q_job = BridgeReplyJob(
+                    job_id=70,
+                    user_text="base task",
+                    chat_id="oc_personal_1",
+                    message_id="om_q70",
+                    timeout=60,
+                    topic_id="t_steer",
+                    workdir=workdir,
+                )
+                jobs.by_id[q_job.job_id] = q_job
+                jobs.by_message_id[q_job.message_id] = q_job
+                r_q = svc.handle("real-steer", "host.topic.steer", {"topic_id": "t_steer", "idempotency_key": "k-q", "text": "queued note"})
+                self.assertTrue(r_q["ok"])
+                self.assertEqual(r_q["outcome"], "sent")
+                self.assertIn("queued note", q_job.prompt_text or "")
+                d_q = read_object(deliveries_core.delivery_path(state_dir, "t_steer", r_q["mid"]))
+                self.assertFalse(d_q.get("internal"))
+
+                # 3. Starting real BridgeReplyJob (execution_started=True, backend_control=None) -> held cleanly.
+                q_job.execution_started = True
+                r_st = svc.handle("real-steer", "host.topic.steer", {"topic_id": "t_steer", "idempotency_key": "k-st", "text": "starting note"})
+                self.assertTrue(r_st["ok"])
+                self.assertEqual(r_st["outcome"], "held")
+                d_st = read_object(deliveries_core.delivery_path(state_dir, "t_steer", r_st["mid"]))
+                self.assertFalse(d_st.get("internal"))
+                self.assertEqual(d_st.get("status"), "held")
+
+                # 4. Running real BridgeReplyJob -> live steer delivered, and unread at end triggers requeue_lost (not skipped!).
+                steered_calls: list[tuple[str, str]] = []
+                q_job.backend_control = SimpleNamespace(
+                    supports_steer=True,
+                    remote=False,
+                    steer=lambda text, mid: steered_calls.append((text, mid)) or "sent",
+                )
+                with mock.patch.object(steering, "watch_unread_safely"), mock.patch.object(steering, "note_latest_request"):
+                    r_run = svc.handle("real-steer", "host.topic.steer", {"topic_id": "t_steer", "idempotency_key": "k-run", "text": "running note"})
+                self.assertTrue(r_run["ok"])
+                self.assertEqual(r_run["outcome"], "sent")
+                self.assertEqual(len(steered_calls), 1)
+                dpath_run = deliveries_core.delivery_path(state_dir, "t_steer", r_run["mid"])
+                d_run = read_object(dpath_run)
+                self.assertFalse(d_run.get("internal"))
+                self.assertTrue(deliveries_core.handed(d_run))
+                # Simulate turn ending with supplement unread: real end_unread_steers -> requeue_lost marks requeue_next=True.
+                with mock.patch("covey.app.steer.steering.background.start"):
+                    steering.end_unread_steers(topic_ctx, q_job)
+                self.assertTrue(read_object(dpath_run).get("requeue_next"))
+
+            shutdown.set()
+            # 5. Disabled plugin cannot query host.topic.steer_status.
+            plugin_store.set_enabled(paths, "real-steer", False)
+            with self.assertRaises(plugin_rpc.PluginRpcError) as cm_dis:
+                svc.handle("real-steer", "host.topic.steer_status", {"delivery_id": r_run["delivery_id"]})
+            self.assertEqual(cm_dis.exception.code, plugin_rpc.ERR_PERMISSION_DENIED)
 
 
 if __name__ == "__main__":

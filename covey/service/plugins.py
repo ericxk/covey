@@ -259,7 +259,10 @@ def turn(package: str, on: bool, environ=None, root: Path = extensions.ROOT) -> 
     paths = _plugin_paths(effective, root)
     if plugin_manifest.validate_plugin_id(package) and plugin_store.get_installed(paths, package) is not None:
         plugin_store.set_enabled(paths, package, on)
+        if not on:
+            plugin_store.prune_topic_bindings(paths, package, None)
         plugin_store.rebuild_active_skills(paths)
+        plugin_store.rebuild_active_panels(paths)
         enabled_plugins = [pid for pid, rec in sorted(plugin_store.read_registry(paths).items()) if rec.get("enabled")]
         return {
             "ok": True,

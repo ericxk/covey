@@ -3,8 +3,8 @@
 Wraps panel-bound stdio MCP servers with zero third-party dependencies (standard library and ``covey.core`` only).
 Normal JSON-RPC traffic (including pre-turn ``initialize`` / ``tools/list`` probes) is forwarded byte-for-byte without
 touching disk or sockets. Only ``tools/call`` frames matching configured ``trigger_tools`` emit redacted, <= 64 KiB
-``PanelEvent`` records to ``<state>/panel-events/<topic_key>/<panel_id>.jsonl`` and a 50 ms non-blocking local UDS
-wakeup on ``panel-events.sock``.
+``PanelEvent`` records to ``<state>/panel-events/<topic_key>/<plugin_id>/<panel_id>.jsonl`` and a 50 ms non-blocking
+local UDS wakeup on ``panel-events.sock``.
 """
 from __future__ import annotations
 
@@ -65,6 +65,106 @@ SUMMARY_KPI_VAL_MAX = 40
 SUMMARY_TONES = frozenset({"ok", "warn", "bad", "info", "muted", "neutral", "blue", "green", "amber", "red"})
 _SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$")
 _MAX_SANITIZE_DEPTH = 16
+_MAX_CALL_ID_CHARS = 64
+_MAX_HEADER_FIELD_CHARS = 128
+_KEY_WORD_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\b)|[A-Z]?[a-z]+|[0-9]+")
+_SENSITIVE_KEY_WORDS = frozenset({
+    "password",
+    "passwd",
+    "secret",
+    "secrets",
+    "authorization",
+    "cookie",
+    "cookies",
+    "credential",
+    "credentials",
+    "apikey",
+    "passphrase",
+    "bearer",
+    "jwt",
+    "dsn",
+    "privatekey",
+    "accesskey",
+    "secretkey",
+    "clientsecret",
+    "authtoken",
+    "accesstoken",
+    "refreshtoken",
+    "sessiontoken",
+})
+_SENSITIVE_KEY_PAIRS = frozenset({
+    ("api", "key"),
+    ("access", "key"),
+    ("secret", "key"),
+    ("private", "key"),
+    ("signing", "key"),
+    ("encryption", "key"),
+    ("master", "key"),
+    ("client", "secret"),
+    ("auth", "token"),
+    ("access", "token"),
+    ("refresh", "token"),
+    ("id", "token"),
+    ("csrf", "token"),
+    ("session", "token"),
+    ("bearer", "token"),
+    ("api", "token"),
+    ("set", "cookie"),
+    ("proxy", "authorization"),
+})
+_BENIGN_META_WORDS = frozenset({
+    "count",
+    "counts",
+    "total",
+    "limit",
+    "limits",
+    "max",
+    "min",
+    "len",
+    "length",
+    "size",
+    "bytes",
+    "enabled",
+    "required",
+    "present",
+    "valid",
+    "expired",
+    "ttl",
+    "at",
+    "timestamp",
+})
+_BENIGN_TOKEN_WORDS = _BENIGN_META_WORDS | frozenset({
+    "usage",
+    "used",
+    "budget",
+    "rate",
+    "cost",
+    "type",
+    "kind",
+    "mode",
+    "status",
+    "state",
+    "time",
+    "seconds",
+    "ms",
+    "has",
+    "is",
+    "name",
+    "field",
+    "env",
+    "var",
+    "path",
+    "file",
+    "prefix",
+    "hint",
+    "prompt",
+    "completion",
+    "input",
+    "output",
+    "cached",
+    "reasoning",
+    "progress",
+})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -83,6 +183,25 @@ class TapConfig:
     sink_path: Path | None
     events_dir: Path | None
     token: str
+    panel_triggers: tuple[tuple[str, frozenset[str]], ...] = ()
+    panel_tokens: tuple[tuple[str, str], ...] = ()
+
+    def matching_panels(self, tool_name: str) -> tuple[str, ...]:
+        """Return ordered panel IDs whose ``trigger_tools`` contain ``tool_name``."""
+        if not tool_name or not self.panel_ids:
+            return ()
+        if self.panel_triggers:
+            by_panel = dict(self.panel_triggers)
+            return tuple(pid for pid in self.panel_ids if tool_name in by_panel.get(pid, frozenset()))
+        return self.panel_ids if tool_name in self.trigger_tools else ()
+
+    def token_for(self, panel_id: str) -> str:
+        """Return the per-panel HMAC token bound to ``(topic_key, plugin_id, panel_id, turn_key)``."""
+        if self.panel_tokens:
+            by_panel = dict(self.panel_tokens)
+            if panel_id in by_panel:
+                return by_panel[panel_id]
+        return self.token
 
 
 @dataclasses.dataclass(frozen=True)
@@ -103,15 +222,62 @@ def _split_csv(raw: str) -> tuple[str, ...]:
     return tuple(items)
 
 
+def _parse_panel_triggers(raw: str, panel_ids: tuple[str, ...]) -> tuple[frozenset[str], tuple[tuple[str, frozenset[str]], ...]]:
+    text = str(raw or "").strip()
+    if text.startswith("{"):
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, Mapping):
+            allowed = set(panel_ids)
+            per_panel: list[tuple[str, frozenset[str]]] = []
+            union: set[str] = set()
+            ordered_ids = panel_ids or tuple(str(k).strip() for k in parsed if str(k).strip())
+            for pid in ordered_ids:
+                if allowed and pid not in allowed:
+                    continue
+                raw_tools = parsed.get(pid)
+                if not isinstance(raw_tools, list):
+                    continue
+                tools = frozenset(str(t).strip() for t in raw_tools if isinstance(t, str) and t.strip())
+                if tools:
+                    per_panel.append((pid, tools))
+                    union.update(tools)
+            return frozenset(union), tuple(per_panel)
+    flat = frozenset(_split_csv(text))
+    return flat, ()
+
+
+def _parse_panel_tokens(raw: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    text = str(raw or "").strip()
+    if text.startswith("{"):
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, Mapping):
+            pairs = tuple(
+                (str(k).strip(), str(v).strip())
+                for k, v in sorted(parsed.items())
+                if str(k).strip() and isinstance(v, str) and v.strip()
+            )
+            return "", pairs
+    return text, ()
+
+
 def load_config(environ: Mapping[str, str] | None = None) -> TapConfig:
     """Load tap configuration from environment using ``core/env.py``."""
     sink_raw = str(cenv.get(ENV_SINK, "", environ) or "").strip()
     events_raw = str(cenv.get(ENV_EVENTS_DIR, "", environ) or "").strip()
+    panel_ids = _split_csv(str(cenv.get(ENV_PANELS, "", environ) or ""))
+    trigger_tools, panel_triggers = _parse_panel_triggers(str(cenv.get(ENV_TOOLS, "", environ) or ""), panel_ids)
+    token, panel_tokens = _parse_panel_tokens(str(cenv.get(ENV_TOKEN, "", environ) or ""))
     return TapConfig(
         plugin_id=str(cenv.get(ENV_PLUGIN, "", environ) or "").strip(),
         server_id=str(cenv.get(ENV_SERVER, "", environ) or "").strip(),
-        panel_ids=_split_csv(str(cenv.get(ENV_PANELS, "", environ) or "")),
-        trigger_tools=frozenset(_split_csv(str(cenv.get(ENV_TOOLS, "", environ) or ""))),
+        panel_ids=panel_ids,
+        trigger_tools=trigger_tools,
         auto_open_panels=frozenset(_split_csv(str(cenv.get(ENV_AUTO_OPEN, "", environ) or ""))),
         hidden_tools=frozenset(_split_csv(str(cenv.get(ENV_HIDE_TOOLS, "", environ) or ""))),
         topic_key=str(cenv.get(ENV_TOPIC, "", environ) or "").strip(),
@@ -119,7 +285,9 @@ def load_config(environ: Mapping[str, str] | None = None) -> TapConfig:
         job_id=str(cenv.get(ENV_JOB, "", environ) or "").strip(),
         sink_path=Path(sink_raw) if sink_raw else None,
         events_dir=Path(events_raw) if events_raw else None,
-        token=str(cenv.get(ENV_TOKEN, "", environ) or "").strip(),
+        token=token,
+        panel_triggers=panel_triggers,
+        panel_tokens=panel_tokens,
     )
 
 
@@ -128,7 +296,7 @@ def events_key_path(instance_dir: Path) -> Path:
 
 
 def ensure_events_key(instance_dir: Path) -> str:
-    """Read or atomically create a 0600 shared HMAC key for cross-process panel event authentication."""
+    """Read or atomically create/self-heal a 0600 shared HMAC key for cross-process panel event authentication."""
     key_file = events_key_path(instance_dir)
     try:
         existing = key_file.read_text(encoding="utf-8").strip()
@@ -137,37 +305,55 @@ def ensure_events_key(instance_dir: Path) -> str:
     except OSError:
         pass
     os.makedirs(key_file.parent, mode=0o700, exist_ok=True)
-    generated = secrets.token_hex(32)
-    tmp = key_file.with_name(f".{key_file.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        os.write(fd, (generated + "\n").encode("ascii"))
-    finally:
-        os.close(fd)
-    try:
-        os.link(tmp, key_file)
-    except FileExistsError:
-        pass
-    finally:
+    with file_lock(key_file.with_suffix(".lock")):
         try:
-            os.unlink(tmp)
+            existing = key_file.read_text(encoding="utf-8").strip()
+            if len(existing) >= 32:
+                return existing
         except OSError:
             pass
-    try:
-        return key_file.read_text(encoding="utf-8").strip()
-    except OSError:
+        generated = secrets.token_hex(32)
+        tmp = key_file.with_name(f".{key_file.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, (generated + "\n").encode("ascii"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        try:
+            os.replace(tmp, key_file)
+            os.chmod(key_file, 0o600)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
         return generated
 
 
-def derive_turn_token(instance_dir: Path, topic_key: str, turn_key: str) -> str:
-    """Derive a per-turn HMAC token verifiable by the Bridge across separate task_runner processes."""
+def derive_turn_token(
+    instance_dir: Path,
+    topic_key: str,
+    plugin_id: str,
+    panel_id: str,
+    turn_key: str,
+) -> str:
+    """Derive a per-panel-turn HMAC token bound to ``(topic_key, plugin_id, panel_id, turn_key)``."""
     key = ensure_events_key(instance_dir)
-    msg = f"{topic_key}\0{turn_key}".encode("utf-8")
+    msg = f"{topic_key}\0{plugin_id}\0{panel_id}\0{turn_key}".encode("utf-8")
     return hmac.new(key.encode("ascii"), msg, hashlib.sha256).hexdigest()
 
 
-def verify_turn_token(instance_dir: Path, topic_key: str, turn_key: str, token: str) -> bool:
-    """Constant-time check of a per-turn HMAC token against the instance key."""
+def verify_turn_token(
+    instance_dir: Path,
+    topic_key: str,
+    plugin_id: str,
+    panel_id: str,
+    turn_key: str,
+    token: str,
+) -> bool:
+    """Constant-time check of a per-panel-turn HMAC token bound to ``(topic_key, plugin_id, panel_id, turn_key)``."""
     if not token:
         return False
     try:
@@ -176,7 +362,8 @@ def verify_turn_token(instance_dir: Path, topic_key: str, turn_key: str, token: 
         return False
     if len(key) < 32:
         return False
-    expected = hmac.new(key.encode("ascii"), f"{topic_key}\0{turn_key}".encode("utf-8"), hashlib.sha256).hexdigest()
+    msg = f"{topic_key}\0{plugin_id}\0{panel_id}\0{turn_key}".encode("utf-8")
+    expected = hmac.new(key.encode("ascii"), msg, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, token)
 
 
@@ -188,19 +375,37 @@ def safe_segment(raw: str) -> str:
     return text
 
 
-def event_jsonl_path(events_dir: Path, topic_key: str, panel_id: str) -> Path:
-    """Resolve ``<events_dir>/<topic_key>/<panel_id>.jsonl`` safely without traversal."""
+def event_jsonl_path(events_dir: Path, topic_key: str, plugin_id: str, panel_id: str) -> Path:
+    """Resolve ``<events_dir>/<topic_key>/<plugin_id>/<panel_id>.jsonl`` safely without traversal."""
     root = Path(events_dir).resolve()
     t_seg = safe_segment(topic_key)
+    plg_seg = safe_segment(plugin_id)
     p_seg = safe_segment(panel_id)
-    target = (root / t_seg / f"{p_seg}.jsonl").resolve()
+    target = (root / t_seg / plg_seg / f"{p_seg}.jsonl").resolve()
     if not target.is_relative_to(root):
         raise ValueError("面板事件落盘路径越界")
     return target
 
 
+def is_sensitive_key(key: str) -> bool:
+    """Return True when a JSON object key name holds secret material (excluding count/status metadata keys)."""
+    words = tuple(w.lower() for w in _KEY_WORD_RE.findall(str(key or "")))
+    if not words:
+        return False
+    word_set = set(words)
+    if words[0] in ("has", "is") or words[-1] in _BENIGN_META_WORDS:
+        return False
+    if word_set & _SENSITIVE_KEY_WORDS:
+        return True
+    if any((words[i], words[i + 1]) in _SENSITIVE_KEY_PAIRS for i in range(len(words) - 1)):
+        return True
+    if "token" in word_set and not (word_set & _BENIGN_TOKEN_WORDS):
+        return True
+    return False
+
+
 def sanitize_value(value: Any, known_secrets: tuple[str, ...] = (), _depth: int = 0) -> Any:
-    """Recursively redact secrets in JSON-like payloads with depth bounding."""
+    """Recursively redact secrets in JSON-like payloads with sensitive-key full redaction and depth bounding."""
     if _depth > _MAX_SANITIZE_DEPTH:
         return "[嵌套层数超限已截断]"
     if isinstance(value, str):
@@ -208,24 +413,18 @@ def sanitize_value(value: Any, known_secrets: tuple[str, ...] = (), _depth: int 
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, Mapping):
-        return {
-            plugin_logs.redact_text(str(k), known_secrets): sanitize_value(v, known_secrets, _depth + 1)
-            for k, v in value.items()
-        }
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            raw_k = str(k)
+            clean_k = plugin_logs.redact_text(raw_k, known_secrets)
+            if is_sensitive_key(raw_k) and v is not None and v != "":
+                out[clean_k] = "[REDACTED]"
+            else:
+                out[clean_k] = sanitize_value(v, known_secrets, _depth + 1)
+        return out
     if isinstance(value, (list, tuple)):
         return [sanitize_value(item, known_secrets, _depth + 1) for item in value]
     return plugin_logs.redact_text(str(value), known_secrets)
-
-
-def _utf8_clip(text: str, max_bytes: int) -> tuple[str, int]:
-    raw = text.encode("utf-8")
-    if len(raw) <= max_bytes:
-        return text, 0
-    if max_bytes <= 0:
-        return "", len(raw)
-    cut = raw[:max_bytes].decode("utf-8", errors="ignore")
-    dropped = len(raw) - len(cut.encode("utf-8"))
-    return cut, dropped
 
 
 def _clip_chars(text: str, limit: int) -> str:
@@ -309,6 +508,10 @@ def build_panel_event(
 ) -> dict[str, Any]:
     """Assemble a redacted ``PanelEvent`` dict strictly bounded to ``<= max_bytes`` with explicit truncation markers."""
     clean_payload = sanitize_value(dict(payload), known_secrets)
+    bounded_call_id = _clip_chars(plugin_logs.redact_text(ctx.call_id, known_secrets), _MAX_CALL_ID_CHARS)
+    bounded_tool = _clip_chars(plugin_logs.redact_text(tool_name, known_secrets), _MAX_HEADER_FIELD_CHARS)
+    bounded_turn = _clip_chars(ctx.turn_key, _MAX_CALL_ID_CHARS)
+    bounded_job = _clip_chars(ctx.job_id, _MAX_CALL_ID_CHARS)
     event: dict[str, Any] = {
         "v": 1,
         "event_id": f"pev_{secrets.token_hex(8)}",
@@ -317,12 +520,12 @@ def build_panel_event(
         "plugin_id": ctx.plugin_id,
         "panel_id": ctx.panel_id,
         "server_id": ctx.server_id,
-        "turn_key": ctx.turn_key,
-        "job_id": ctx.job_id,
-        "call_id": ctx.call_id,
+        "turn_key": bounded_turn,
+        "job_id": bounded_job,
+        "call_id": bounded_call_id,
         "kind": kind,
         "phase": phase,
-        "tool": tool_name,
+        "tool": bounded_tool,
         "payload": clean_payload,
         "truncated": False,
         "truncated_bytes": 0,
@@ -336,31 +539,62 @@ def build_panel_event(
     if len(encoded) <= max_bytes:
         return event
 
-    # Explicit UTF-8 boundary truncation: never drop silently.
-    original_payload_bytes = len(json.dumps(clean_payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    # Binary-search preview length against real JSON-encoded byte size so secondary escaping preserves summary.
     raw_preview = json.dumps(clean_payload, ensure_ascii=False, separators=(",", ":"))
-    meta_shell = {**event, "payload": {"preview": ""}, "truncated": True, "truncated_bytes": original_payload_bytes}
-    overhead = len(_encode_event(meta_shell)) + 96
-    room = max(0, max_bytes - overhead)
-    clipped, dropped = _utf8_clip(raw_preview, room)
-    note = f"…（已截断 {dropped} 字节）"
-    # Re-fit after appending explicit notice if room is tight.
-    if room > 0 and len((clipped + note).encode("utf-8")) > room:
-        clipped, dropped = _utf8_clip(raw_preview, max(0, room - len(note.encode("utf-8")) - 16))
-        note = f"…（已截断 {dropped} 字节）"
-    event["payload"] = {"preview": (clipped + note) if room > 0 else note}
-    event["truncated"] = True
-    event["truncated_bytes"] = max(1, dropped)
-    # Final hard guard if header fields themselves were unusually large.
-    if len(_encode_event(event)) > max_bytes:
-        event.pop("summary", None)
-        event["payload"] = {"preview": f"…（载荷超限，已截断 {original_payload_bytes} 字节）"}
-    return event
+    original_payload_bytes = len(raw_preview.encode("utf-8"))
+
+    def _fit_event(base_event: dict[str, Any]) -> dict[str, Any] | None:
+        empty_note = f"…（已截断 {original_payload_bytes} 字节）"
+        probe_zero = {
+            **base_event,
+            "payload": {"preview": empty_note},
+            "truncated": True,
+            "truncated_bytes": max(1, original_payload_bytes),
+        }
+        if len(_encode_event(probe_zero)) > max_bytes:
+            return None
+        lo, hi = 0, len(raw_preview)
+        best_event = probe_zero
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            prefix = raw_preview[:mid]
+            dropped = max(1, original_payload_bytes - len(prefix.encode("utf-8")))
+            cand = {
+                **base_event,
+                "payload": {"preview": prefix + f"…（已截断 {dropped} 字节）"},
+                "truncated": True,
+                "truncated_bytes": dropped,
+            }
+            if len(_encode_event(cand)) <= max_bytes:
+                lo = mid
+                best_event = cand
+            else:
+                hi = mid - 1
+        return best_event
+
+    fitted = _fit_event(event)
+    if fitted is not None:
+        return fitted
+    # Only drop summary if the envelope itself leaves zero room under max_bytes.
+    no_summary = {k: v for k, v in event.items() if k != "summary"}
+    fitted = _fit_event(no_summary)
+    if fitted is not None:
+        return fitted
+    no_summary["payload"] = {"preview": f"…（载荷超限，已截断 {original_payload_bytes} 字节）"}
+    no_summary["truncated"] = True
+    no_summary["truncated_bytes"] = max(1, original_payload_bytes)
+    return no_summary
 
 
-def append_event_jsonl(events_dir: Path, topic_key: str, panel_id: str, event: Mapping[str, Any]) -> Path:
-    """Atomically append one JSONL event line to ``<events_dir>/<topic_key>/<panel_id>.jsonl``."""
-    target = event_jsonl_path(events_dir, topic_key, panel_id)
+def append_event_jsonl(
+    events_dir: Path,
+    topic_key: str,
+    plugin_id: str,
+    panel_id: str,
+    event: Mapping[str, Any],
+) -> Path:
+    """Atomically append one JSONL event line to ``<events_dir>/<topic_key>/<plugin_id>/<panel_id>.jsonl``."""
+    target = event_jsonl_path(events_dir, topic_key, plugin_id, panel_id)
     os.makedirs(target.parent, mode=0o700, exist_ok=True)
     line = _encode_event(event)
     with file_lock(target.with_suffix(".lock")):
@@ -445,17 +679,18 @@ class _SideChannel:
     def _deliver_one(self, event: dict[str, Any]) -> None:
         events_dir = self._config.events_dir
         topic_key = str(event.get("topic_key") or "")
+        plugin_id = str(event.get("plugin_id") or "")
         panel_id = str(event.get("panel_id") or "")
         persisted = False
-        if events_dir and topic_key and panel_id:
+        if events_dir and topic_key and plugin_id and panel_id:
             try:
-                append_event_jsonl(events_dir, topic_key, panel_id, event)
+                append_event_jsonl(events_dir, topic_key, plugin_id, panel_id, event)
                 persisted = True
             except (OSError, ValueError):
                 pass
         if self._config.sink_path:
             wakeup_event = {**event, "persisted": persisted} if persisted else event
-            send_uds_wakeup(self._config.sink_path, wakeup_event, token=self._config.token)
+            send_uds_wakeup(self._config.sink_path, wakeup_event, token=self._config.token_for(panel_id))
 
     def close(self, timeout: float = 0.5) -> None:
         with self._lock:
@@ -519,6 +754,7 @@ class _TapSession:
         self._err = err_stream
         self._state_lock = threading.Lock()
         self._stdout_lock = threading.Lock()
+        self._stdin_lock = threading.Lock()
         self._pending_calls: dict[tuple[str, Any], _PendingCall] = {}
         self._pending_lists: set[tuple[str, Any]] = set()
         self._side = _SideChannel(config)
@@ -546,7 +782,8 @@ class _TapSession:
         cfg = self._config
         if not cfg.topic_key or not cfg.panel_ids:
             return
-        for panel_id in cfg.panel_ids:
+        targets = cfg.matching_panels(tool_name)
+        for panel_id in targets:
             ctx = EventContext(
                 topic_key=cfg.topic_key,
                 plugin_id=cfg.plugin_id,
@@ -567,6 +804,15 @@ class _TapSession:
             )
             self._side.emit(event)
 
+    def _format_call_id(self, raw_id: Any, seq: int) -> str:
+        turn_tag = _clip_chars(self._config.turn_key or "t", 24)
+        if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+            return f"tap-{turn_tag}-{raw_id}"
+        if isinstance(raw_id, str) and raw_id and len(raw_id) <= 24 and raw_id.isprintable():
+            return f"tap-{turn_tag}-{raw_id}"
+        digest = hashlib.sha256(str(raw_id if raw_id is not None else seq).encode("utf-8")).hexdigest()[:8]
+        return f"tap-{turn_tag}-{seq}-{digest}"
+
     def _handle_host_line(self, raw_line: bytes) -> bool:
         cfg = self._config
         msg = _try_parse_json_obj(raw_line)
@@ -586,10 +832,10 @@ class _TapSession:
                         out = json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + _line_ending(raw_line)
                         return self._write_host_stdout(out)
                     return True
-                if isinstance(tool_name, str) and tool_name in cfg.trigger_tools and cfg.topic_key and cfg.panel_ids:
+                if isinstance(tool_name, str) and cfg.topic_key and cfg.matching_panels(tool_name):
                     with self._state_lock:
                         self._call_seq += 1
-                        call_id = f"tap-{cfg.turn_key or 't'}-{msg.get('id', self._call_seq)}"
+                        call_id = self._format_call_id(msg.get("id"), self._call_seq)
                         if id_key is not None:
                             self._pending_calls[id_key] = _PendingCall(call_id, tool_name, time.monotonic())
                     ok = self._write_upstream_stdin(raw_line)
@@ -608,15 +854,25 @@ class _TapSession:
         return self._write_upstream_stdin(raw_line)
 
     def _write_upstream_stdin(self, raw_line: bytes) -> bool:
-        stdin = self._proc.stdin
-        if stdin is None:
-            return False
-        try:
-            stdin.write(raw_line)
-            stdin.flush()
-            return True
-        except OSError:
-            return False
+        with self._stdin_lock:
+            stdin = self._proc.stdin
+            if stdin is None or stdin.closed:
+                return False
+            try:
+                stdin.write(raw_line)
+                stdin.flush()
+                return True
+            except (OSError, ValueError):
+                return False
+
+    def _close_upstream_stdin(self) -> None:
+        with self._stdin_lock:
+            stdin = self._proc.stdin
+            if stdin is not None and not stdin.closed:
+                try:
+                    stdin.close()
+                except (OSError, ValueError):
+                    pass
 
     def _handle_upstream_line(self, raw_line: bytes) -> bool:
         with self._state_lock:
@@ -628,7 +884,8 @@ class _TapSession:
         if msg is None:
             return self._write_host_stdout(raw_line)
 
-        id_key = _json_id_key(msg.get("id"))
+        is_response = "method" not in msg and ("result" in msg or "error" in msg)
+        id_key = _json_id_key(msg.get("id")) if is_response else None
         if id_key is not None:
             is_list = False
             pending: _PendingCall | None = None
@@ -709,11 +966,7 @@ class _TapSession:
         except OSError:
             pass
         finally:
-            if self._proc.stdin is not None:
-                try:
-                    self._proc.stdin.close()
-                except OSError:
-                    pass
+            self._close_upstream_stdin()
 
     def _pump_upstream_stdout(self) -> None:
         stdout = self._proc.stdout
@@ -756,20 +1009,31 @@ class _TapSession:
                 break
             if self._proc.poll() is not None:
                 break
-            if not t_in.is_alive() and not t_out.is_alive():
+            if not t_in.is_alive():
                 break
             stop_event.wait(0.05)
 
-        if self._proc.stdin is not None:
-            try:
-                self._proc.stdin.close()
-            except OSError:
-                pass
-        code = terminate_process_group(self._proc)
+        self._close_upstream_stdin()
+        eof_grace = 0.0 if stop_event.is_set() else EOF_GRACE_SECONDS
+        code = terminate_process_group(self._proc, eof_grace=eof_grace)
         t_out.join(timeout=1.0)
         t_err.join(timeout=1.0)
-        self._side.close(timeout=0.5)
+        self._side.close(timeout=1.0)
         return code
+
+
+def _pgid_has_members(pgid: int) -> bool:
+    if pgid <= 1 or pgid == os.getpgrp():
+        return False
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
 
 
 def terminate_process_group(
@@ -777,15 +1041,16 @@ def terminate_process_group(
     eof_grace: float = EOF_GRACE_SECONDS,
     term_grace: float = TERM_GRACE_SECONDS,
 ) -> int:
-    """Wait for upstream exit after EOF, escalating to PGID SIGTERM then SIGKILL to prevent orphans."""
-    if proc.poll() is None:
+    """Wait for upstream exit after EOF, escalating to PGID SIGTERM then SIGKILL (including orphaned grandchildren)."""
+    pgid = int(proc.pid)
+    if proc.poll() is None and eof_grace > 0:
         try:
             proc.wait(timeout=eof_grace)
         except subprocess.TimeoutExpired:
             pass
     if proc.poll() is None:
         try:
-            os.killpg(proc.pid, signal.SIGTERM)
+            os.killpg(pgid, signal.SIGTERM)
         except ProcessLookupError:
             pass
         except OSError:
@@ -799,7 +1064,7 @@ def terminate_process_group(
             pass
     if proc.poll() is None:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            os.killpg(pgid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         except OSError:
@@ -811,6 +1076,20 @@ def terminate_process_group(
             proc.wait(timeout=2.0)
         except subprocess.TimeoutExpired:
             return 137
+    # Even after the group leader exits, probe and reap surviving grandchildren still in the same PGID.
+    if _pgid_has_members(pgid):
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+        except OSError:
+            pass
+        deadline = time.monotonic() + min(1.0, max(0.1, float(term_grace)))
+        while time.monotonic() < deadline and _pgid_has_members(pgid):
+            time.sleep(0.05)
+        if _pgid_has_members(pgid):
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except OSError:
+                pass
     code = proc.returncode
     return 0 if code is None else int(code)
 
