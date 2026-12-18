@@ -108,7 +108,8 @@ test('1. T2681 done_at 口径：dropped 且 done_at>0 历史交付归入做完�
   assert.deepEqual(m.windowCounts, { '24h': 15, '3d': 23, '7d': 24 });
   assert.equal(m.windowUsed, '24h');
   assert.equal(m.done.length, 15);
-  assert.equal(m.stripText, '等你 0 · 在推 1 件 · 24 小时做完 15 件');
+  assert.equal(m.stripText, '在推 1 件 · 24 小时做完 15 件');
+  assert.equal(m.headSummary, '在推 1 件 · 24 小时做完 15 件');
 });
 
 test('2. 做完了时间窗口自动降档（24h → 3d → 7d → 历史兜底）与手动切档', () => {
@@ -385,14 +386,15 @@ test('7. 重构结构与分层样式红线：已删旧脉络与右栏、单主�
 
   const brief = readCv('ProjectBriefOne.tsx');
   const lines = readCv('BriefLines.tsx');
-  for (const gone of ['LeadPanel', 'useSay', '<textarea', '负责人 · 空闲', 'className="bo-foot"', 'brief-resources-rail', 'brief-jump-resources', '检查项 ']) {
+  for (const gone of ['LeadPanel', 'useSay', '<textarea', '负责人 · 空闲', 'className="bo-foot"', 'brief-resources-rail', 'brief-jump-resources', '检查项 ', 'brief-assign-btn']) {
     assert.equal(brief.includes(gone), false, `ProjectBriefOne 不得残留 ${gone}`);
   }
+  assert.match(brief, /\{desktop \? \(\s*<div className="bo-head-acts">/u, '头部操作钮仅桌面展示，手机端不与三段页签重复');
   for (const token of [
     'data-testid="brief-header"',
     'data-testid="brief-status-line"',
+    'data-testid="brief-loading-skeleton"',
     'data-testid="brief-all-topics-btn"',
-    'data-testid="brief-assign-btn"',
     'data-testid="brief-bg-toggle"',
     'data-testid="brief-footer"',
     'data-testid="brief-footer-topics"',
@@ -404,11 +406,15 @@ test('7. 重构结构与分层样式红线：已删旧脉络与右栏、单主�
   for (const token of [
     'data-testid="brief-waiting-section"',
     'data-testid="brief-doing-section"',
+    'data-testid="brief-doing-waiting-fold"',
     'data-testid="brief-done-section"',
     'data-testid="brief-desktop-chain"',
     'data-testid="brief-mobile-metro"',
     'data-testid="brief-detail-minirail"',
     'data-testid="brief-cross-dep"',
+    '个话题未加载',
+    '另有 ${r.count} 步',
+    'className="bl-dtno is-static mono short"',
   ]) {
     assert.ok(lines.includes(token), `BriefLines 须包含 ${token}`);
   }
@@ -420,6 +426,7 @@ test('7. 重构结构与分层样式红线：已删旧脉络与右栏、单主�
     assert.doesNotMatch(body, /\brgba?\(/iu, `${cssFile} 禁写 rgb()/rgba()`);
     assert.doesNotMatch(body, /border-left:\s*[2-9]px/u, `${cssFile} 禁写 >=2px 彩色左竖条`);
     assert.doesNotMatch(body, /@media\s*\(max-width:\s*767px\)/u, `${cssFile} 禁写 767px 媒体查询（统一 .cv.m 与容器查询）`);
+    assert.doesNotMatch(body, /(?<![a-z-])color\s*:\s*var\(--ui-brand\)/u, `${cssFile} 文字色须改用 --ui-brand-ink，不得误用按钮底色 --ui-brand`);
     const root = postcss.parse(css);
     let unlayered = 0;
     root.nodes.forEach((node) => {
@@ -432,4 +439,134 @@ test('7. 重构结构与分层样式红线：已删旧脉络与右栏、单主�
   const briefCss = readCv('briefone.css');
   assert.match(briefCss, /max-width:\s*960px/u, '桌面单主轴 <= 960px');
   assert.match(briefCss, /\.cv\.m \.bl-mnode\s*\{[^}]*min-height:\s*48px/u, '手机地铁纵轨热区 >= 48px');
+  assert.match(briefCss, /\.cv\.m \.bl-empty-card \.btn\s*\{[^}]*min-height:\s*var\(--hit\)/u, '空专项手机引导钮 >= 44px');
+});
+
+test('8. 缺开工时刻排序防错（P1-1 + P2-11）：不退回 updated_at/row.at、不误并排、同一步按编号升序、Sheet 与串同序', () => {
+  // 场景 A：两个缺 started_at 的话题，编号小但最后活动更晚（如实现 T2677 最后活动晚于审查 T2680），必须仍按 T2677 -> T2680 串行排，且绝不因 updated_at 相近误并排
+  const noStart = L.linesOf(
+    {
+      key: 'p1',
+      status: '在做',
+      lead_topic_key: null,
+      goal: '重构',
+      actions: [
+        mkAction('a1', { title: '实现与审查', topics: ['k2680', 'k2677'], done_at: NOW - 100 }),
+      ],
+    },
+    {
+      topics: [
+        mkTopic(2677, 'done', { started_at: 0, updated_at: NOW - 100 }),
+        mkTopic(2680, 'done', { started_at: 0, updated_at: NOW - 130 }),
+      ],
+      questions: [],
+    },
+    NOW,
+  );
+  assert.equal(noStart.allDone.length, 1);
+  assert.equal(noStart.allDone[0].steps.length, 2, '缺 started_at 且 updated_at 仅差 30 秒绝不误并排');
+  assert.deepEqual(
+    noStart.allDone[0].steps.map((s) => s.nodes.map((n) => (n.kind === 'topic' ? n.number : null))),
+    [[2677], [2680]],
+    '缺 started_at 按话题编号升序排（实现在前、审查在后）',
+  );
+
+  // 场景 B：老索引行（row.at 相近）+ 近 30 天带 started_at 话题混排（含 3 路并行乱序开工），校验同一步按编号升序且 line.topics 与脉络串完全同序
+  const mixed = L.linesOf(
+    {
+      key: 'p1',
+      status: '在做',
+      lead_topic_key: null,
+      goal: '混排',
+      checklist: [mkItem('c1', { state: 'open' })],
+      actions: [
+        mkAction('a1', {
+          title: '跨月长动作',
+          items: ['c1'],
+          topics: ['k_old_2', 'k_old_1', 'k2573', 'k2563', 'k2561', 'k2687'],
+        }),
+      ],
+    },
+    {
+      topics: [
+        mkTopic(2573, 'done', { started_at: NOW - 3600, updated_at: NOW - 3000 }),
+        mkTopic(2563, 'done', { started_at: NOW - 3590, updated_at: NOW - 3100 }),
+        mkTopic(2561, 'done', { started_at: NOW - 3580, updated_at: NOW - 3200 }),
+        mkTopic(2687, 'running', { started_at: NOW - 100, updated_at: NOW - 10 }),
+      ],
+      questions: [],
+    },
+    NOW,
+    {
+      catalog: [
+        { key: 'k_old_1', number: 1805, title: '更早启动', project_key: 'p1', at: NOW - 500, essence: '' },
+        { key: 'k_old_2', number: 1806, title: '更早二步', project_key: 'p1', at: NOW - 490, essence: '' },
+      ],
+    },
+  );
+  const line = mixed.doing[0];
+  const topicSteps = line.steps.filter((s) => s.kind === 'topics');
+  assert.deepEqual(
+    topicSteps.map((s) => s.nodes.map((n) => (n.kind === 'topic' ? n.number : null))),
+    [[1805], [1806], [2561, 2563, 2573], [2687]],
+    '索引行不因 row.at 晚于近 30 天话题或彼此差 10 秒而排后或误并排；同一步 3 路并行按编号升序',
+  );
+  assert.deepEqual(
+    line.topics.map((t) => t.number),
+    [1805, 1806, 2561, 2563, 2573, 2687],
+    'Sheet 关联话题顺序与脉络串完全一致',
+  );
+});
+
+test('9. 精简快照加载防闪错数（P1-2）+ 头部时间窗对齐（P2-1）+ 等你/在推去重折叠（P2-3）', () => {
+  // P1-2：精简快照缺 actions/checklist 且 detailPending=true 时绝不走零动作退路把 30 个话题误报成“做完了 30 件”
+  const compactTopics = Array.from({ length: 12 }, (_, i) =>
+    mkTopic(2600 + i, 'done', { started_at: NOW - 2000 + i * 10, updated_at: NOW - 100 }),
+  );
+  const pending = L.linesOf(
+    { key: 'p1', status: '在做', lead_topic_key: null, goal: '长专项' },
+    { topics: compactTopics, questions: [] },
+    NOW,
+    { detailPending: true },
+  );
+  assert.equal(pending.loading, true);
+  assert.equal(pending.unstructured, false);
+  assert.equal(pending.allDone.length, 0);
+  assert.equal(pending.doing.length, 0);
+  assert.equal(pending.waitingCount, 0);
+  assert.equal(pending.headSummary, '');
+  assert.equal(pending.stripText, '');
+
+  // P2-1 + P2-3：个人 Bench 场景（4 条暂缓跨 3 个动作 + 5 件近 7 天交付，24h 为 0）
+  const bench = L.linesOf(
+    {
+      key: 'bench',
+      status: '在做',
+      lead_topic_key: null,
+      goal: '个人评测',
+      checklist: [
+        mkItem('c1', { title: '题库细修', gap: '已按决定暂缓待命', waiting_on: 'owner', waiting_since: NOW - 5 * DAY }),
+        mkItem('c2', { title: '刷新题集', gap: '已按决定暂缓待命', waiting_on: 'owner', waiting_since: NOW - 5 * DAY }),
+        mkItem('c3', { title: '扩充模型', gap: '暂缓待命', waiting_on: 'owner', waiting_since: NOW - 5 * DAY }),
+        mkItem('c4', { title: '扩充题库', gap: '暂缓待命', waiting_on: 'owner', waiting_since: NOW - 5 * DAY }),
+      ],
+      actions: [
+        mkAction('a1', { title: '推进题库细修', items: ['c1'] }),
+        mkAction('a2', { title: '刷新私有题集', items: ['c2'] }),
+        mkAction('a3', { title: '开展新模型横评', items: ['c3', 'c4'] }),
+        mkAction('a4', { title: '近期交付 1', done_at: NOW - 4 * DAY }),
+        mkAction('a5', { title: '近期交付 2', done_at: NOW - 5 * DAY }),
+      ],
+    },
+    { topics: [], questions: [] },
+    NOW,
+  );
+  assert.equal(bench.waitingCount, 4);
+  assert.equal(bench.waiting.length, 1, '4 条暂缓聚合为 1 行');
+  assert.equal(bench.doing.length, 3);
+  assert.equal(bench.doing.every((d) => d.surfacedInWaiting), true, '3 个纯等待动作标记 surfacedInWaiting，在推区折叠不重复画卡');
+  assert.equal(bench.activeDoingCount, 0);
+  assert.equal(bench.windowUsed, '7d');
+  assert.equal(bench.headSummary, '等你 4 · 近 7 天做完 2 件', '头部跟随 7 天自动降档且省去 0 分段');
+  assert.equal(bench.stripText, '等你 4 · 近 7 天做完 2 件');
 });

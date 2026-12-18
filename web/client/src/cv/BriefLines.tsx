@@ -257,13 +257,10 @@ const DesktopChain: React.FC<{
 
   return (
     <div className="bl-chain" data-testid="brief-desktop-chain">
-      {line.olderTopicCount > 0 ? (
-        <span className="bl-older-chip short">+{line.olderTopicCount} 更早话题</span>
-      ) : null}
       {showFull ? (
         line.steps.map((step: LineStep, idx: number) => (
           <span key={step.id} className="bl-step-unit">
-            {idx > 0 || line.olderTopicCount > 0 ? <ArrowRight className="bl-arr" aria-hidden="true" /> : null}
+            {idx > 0 ? <ArrowRight className="bl-arr" aria-hidden="true" /> : null}
             {renderStep(step)}
           </span>
         ))
@@ -271,7 +268,7 @@ const DesktopChain: React.FC<{
         <>
           {line.chain.head.map((step: LineStep, idx: number) => (
             <span key={step.id} className="bl-step-unit">
-              {idx > 0 || line.olderTopicCount > 0 ? <ArrowRight className="bl-arr" aria-hidden="true" /> : null}
+              {idx > 0 ? <ArrowRight className="bl-arr" aria-hidden="true" /> : null}
               {renderStep(step)}
             </span>
           ))}
@@ -297,6 +294,9 @@ const DesktopChain: React.FC<{
           ))}
         </>
       )}
+      {line.olderTopicCount > 0 ? (
+        <span className="bl-older-chip short">+{line.olderTopicCount} 个话题未加载</span>
+      ) : null}
     </div>
   );
 };
@@ -317,7 +317,6 @@ const MobileMetroRail: React.FC<{
     | { kind: 'step'; step: LineStep };
 
   const rows: RailRow[] = [];
-  if (olderTopicCount > 0) rows.push({ kind: 'older', count: olderTopicCount });
   if (collapsed && hiddenCount > 0) {
     for (const s of head) rows.push({ kind: 'step', step: s });
     rows.push({ kind: 'fold', count: hiddenCount });
@@ -325,6 +324,7 @@ const MobileMetroRail: React.FC<{
   } else {
     for (const s of steps) rows.push({ kind: 'step', step: s });
   }
+  if (olderTopicCount > 0) rows.push({ kind: 'older', count: olderTopicCount });
 
   if (!rows.length) return null;
 
@@ -343,7 +343,7 @@ const MobileMetroRail: React.FC<{
                 <circle cx="12" cy="18" r="3" className="bl-mdot-muted" />
               </svg>
               <span className="bl-mfold-txt">
-                {r.kind === 'older' ? `+${r.count} 个更早话题` : `中间收起 ${r.count} 步（点开查看全部）`}
+                {r.kind === 'older' ? `+${r.count} 个话题未加载` : `另有 ${r.count} 步`}
               </span>
             </div>
           );
@@ -622,7 +622,7 @@ const LineDetailContent: React.FC<{
 
     {topics.length > 0 ? (
       <div className="bl-det-sec">
-        <div className="bl-det-h">关联话题（{topics.length}{olderTopicCount > 0 ? ` + ${olderTopicCount} 更早` : ''}）</div>
+        <div className="bl-det-h">关联话题（{topics.length}{olderTopicCount > 0 ? ` + ${olderTopicCount} 未加载` : ''}）</div>
         <div className="bl-det-list">
           {topics.map((t: LineTopicNode) => {
             const liveNote: string = t.doing && t.topic?.progress
@@ -652,14 +652,14 @@ const LineDetailContent: React.FC<{
         </div>
         {olderTopicCount > 0 ? (
           <p className="bl-det-older">
-            另有 {olderTopicCount} 个更早话题，可到{' '}
+            另有 {olderTopicCount} 个关联话题未加载，可到{' '}
             <Link to={topicsUrl} onClick={() => onCloseSheet?.()}>全部话题</Link> 查看。
           </p>
         ) : null}
       </div>
     ) : olderTopicCount > 0 ? (
       <p className="bl-det-older">
-        关联了 {olderTopicCount} 个更早话题，可到{' '}
+        关联了 {olderTopicCount} 个话题尚未加载，可到{' '}
         <Link to={topicsUrl} onClick={() => onCloseSheet?.()}>全部话题</Link> 查看。
       </p>
     ) : null}
@@ -747,7 +747,11 @@ export const DoingSection: React.FC<{
   const [openIds, setOpenIds] = useState<Record<string, boolean>>({});
   const [fullChainIds, setFullChainIds] = useState<Record<string, boolean>>({});
   const [looseOpen, setLooseOpen] = useState<boolean>(false);
+  const [waitingFoldOpen, setWaitingFoldOpen] = useState<boolean>(false);
   const [sheetLine, setSheetLine] = useState<DoingLine | null>(null);
+
+  const activeLines: DoingLine[] = doing.filter((d: DoingLine) => !d.surfacedInWaiting);
+  const waitingOnlyLines: DoingLine[] = doing.filter((d: DoingLine) => d.surfacedInWaiting);
 
   const onRowClick = (line: DoingLine): void => {
     if (!desktop) {
@@ -757,21 +761,107 @@ export const DoingSection: React.FC<{
     setOpenIds((prev) => ({ ...prev, [line.id]: !prev[line.id] }));
   };
 
+  const renderDoingCard = (line: DoingLine): React.ReactNode => {
+    const expanded: boolean = desktop && Boolean(openIds[line.id]);
+    const flash: boolean = highlightedId === line.id;
+    return (
+      <article
+        key={line.id}
+        id={`brief-line-${line.id}`}
+        className={`bl-line pb-s-${line.statusCls}${expanded ? ' is-open' : ''}${flash ? ' is-flash' : ''}`}
+        data-testid="brief-doing-row"
+        data-line-id={line.id}
+      >
+        <div
+          role="button"
+          tabIndex={0}
+          aria-expanded={desktop ? expanded : sheetLine?.id === line.id}
+          className="bl-line-hit"
+          onClick={() => onRowClick(line)}
+          onKeyDown={(e: React.KeyboardEvent) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onRowClick(line);
+            }
+          }}
+        >
+          <div className="bl-line-head">
+            <span className="bl-st short">
+              <i className="bl-dot" aria-hidden="true" />
+              <span>{line.statusWord}</span>
+            </span>
+            <b className="bl-line-title">{line.title}</b>
+            {line.lastAt ? (
+              <span className="bl-line-time short">{shortWhen(line.lastAt, now)}</span>
+            ) : null}
+            <span className="bl-line-chev" aria-hidden="true">
+              {desktop ? (
+                expanded ? <ChevronUp /> : <ChevronDown />
+              ) : (
+                <ChevronRight />
+              )}
+            </span>
+          </div>
+
+          {desktop ? (
+            <DesktopChain
+              line={line}
+              chainOpen={Boolean(fullChainIds[line.id])}
+              onExpandChain={() => setFullChainIds((prev) => ({ ...prev, [line.id]: true }))}
+              onJumpAction={onJumpAction}
+            />
+          ) : (
+            <MobileMetroRail
+              steps={line.steps}
+              collapsed={line.chain.collapsed}
+              hiddenCount={line.chain.hiddenCount}
+              head={line.chain.head}
+              tail={line.chain.tail}
+              olderTopicCount={line.olderTopicCount}
+              onJumpAction={onJumpAction}
+            />
+          )}
+
+          {line.note ? (
+            <p className="bl-note">
+              <span className="bl-note-who">负责人：</span>
+              {line.note}
+            </p>
+          ) : null}
+        </div>
+
+        {expanded ? (
+          <LineDetailContent
+            note={line.note}
+            topics={line.topics}
+            olderTopicCount={line.olderTopicCount}
+            items={line.items}
+            detailGraph={line.detailGraph}
+            topicsUrl={topicsUrl}
+            now={now}
+            live={live}
+            onJumpAction={onJumpAction}
+          />
+        ) : null}
+      </article>
+    );
+  };
+
   return (
     <section className="bl-sec bl-doing-sec" aria-label="在推" data-testid="brief-doing-section">
       <div className="bl-sh">
         <h3>在推</h3>
-        {doing.length > 0 ? <span className="bl-num short">{doing.length}</span> : null}
-        {unstructured && doing.length > 0 ? (
+        {activeLines.length > 0 ? <span className="bl-num short">{activeLines.length}</span> : null}
+        {unstructured && activeLines.length > 0 ? (
           <span className="bl-hint">负责人还没把话题归到事里</span>
         ) : null}
       </div>
 
-      {!doing.length ? (
+      {!activeLines.length && !waitingOnlyLines.length ? (
         emptyProject ? (
           <div className="bl-empty-card" data-testid="brief-empty-guide">
             <p>刚建专项还没开工。去和负责人交代第一件事，这里会自动长出主线脉络。</p>
-            <Link to={chatUrl} className="btn sm pri">
+            <Link to={chatUrl} replace className="btn sm pri bl-empty-btn">
               <MessageSquare aria-hidden="true" />
               <span>给负责人派活</span>
             </Link>
@@ -783,91 +873,25 @@ export const DoingSection: React.FC<{
         )
       ) : (
         <div className="bl-doing-list">
-          {doing.map((line: DoingLine) => {
-            const expanded: boolean = desktop && Boolean(openIds[line.id]);
-            const flash: boolean = highlightedId === line.id;
-            return (
-              <article
-                key={line.id}
-                id={`brief-line-${line.id}`}
-                className={`bl-line pb-s-${line.statusCls}${expanded ? ' is-open' : ''}${flash ? ' is-flash' : ''}`}
-                data-testid="brief-doing-row"
-                data-line-id={line.id}
+          {activeLines.map(renderDoingCard)}
+          {waitingOnlyLines.length > 0 ? (
+            <div className="bl-wait-fold" data-testid="brief-doing-waiting-fold">
+              <button
+                type="button"
+                className="bl-loose-btn"
+                aria-expanded={waitingFoldOpen}
+                onClick={() => setWaitingFoldOpen((v: boolean) => !v)}
               >
-                <div
-                  role="button"
-                  tabIndex={0}
-                  aria-expanded={desktop ? expanded : sheetLine?.id === line.id}
-                  className="bl-line-hit"
-                  onClick={() => onRowClick(line)}
-                  onKeyDown={(e: React.KeyboardEvent) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      onRowClick(line);
-                    }
-                  }}
-                >
-                  <div className="bl-line-head">
-                    <span className="bl-st short">
-                      <i className="bl-dot" aria-hidden="true" />
-                      <span>{line.statusWord}</span>
-                    </span>
-                    <b className="bl-line-title">{line.title}</b>
-                    {line.lastAt ? (
-                      <span className="bl-line-time short">{shortWhen(line.lastAt, now)}</span>
-                    ) : null}
-                    <span className="bl-line-chev" aria-hidden="true">
-                      {desktop ? (
-                        expanded ? <ChevronUp /> : <ChevronDown />
-                      ) : (
-                        <ChevronRight />
-                      )}
-                    </span>
-                  </div>
-
-                  {desktop ? (
-                    <DesktopChain
-                      line={line}
-                      chainOpen={Boolean(fullChainIds[line.id])}
-                      onExpandChain={() => setFullChainIds((prev) => ({ ...prev, [line.id]: true }))}
-                      onJumpAction={onJumpAction}
-                    />
-                  ) : (
-                    <MobileMetroRail
-                      steps={line.steps}
-                      collapsed={line.chain.collapsed}
-                      hiddenCount={line.chain.hiddenCount}
-                      head={line.chain.head}
-                      tail={line.chain.tail}
-                      olderTopicCount={line.olderTopicCount}
-                      onJumpAction={onJumpAction}
-                    />
-                  )}
-
-                  {line.note ? (
-                    <p className="bl-note">
-                      <span className="bl-note-who">负责人：</span>
-                      {line.note}
-                    </p>
-                  ) : null}
+                <span>另有 {waitingOnlyLines.length} 件等你，见上方「等你」</span>
+                {waitingFoldOpen ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
+              </button>
+              {waitingFoldOpen ? (
+                <div className="bl-doing-list bl-wait-fold-list">
+                  {waitingOnlyLines.map(renderDoingCard)}
                 </div>
-
-                {expanded ? (
-                  <LineDetailContent
-                    note={line.note}
-                    topics={line.topics}
-                    olderTopicCount={line.olderTopicCount}
-                    items={line.items}
-                    detailGraph={line.detailGraph}
-                    topicsUrl={topicsUrl}
-                    now={now}
-                    live={live}
-                    onJumpAction={onJumpAction}
-                  />
-                ) : null}
-              </article>
-            );
-          })}
+              ) : null}
+            </div>
+          ) : null}
         </div>
       )}
 
@@ -923,8 +947,9 @@ export const DoingSection: React.FC<{
   );
 };
 
-/** 压缩 T 号串（做完行使用：15 分钟内并行用 +，串行用 →，超 5 步收成首步 + … N 步 + 末 3 步） */
-const DoneCompactChain: React.FC<{ line: DoneLine }> = ({ line }) => {
+/** 压缩 T 号串（做完行使用：15 分钟内并行用 +，串行用 →，超 5 步收成首步 + … N 步 + 末 3 步；
+ *  手机端为纯文本展示，消除 role=button 内嵌小热区链接，点整行弹 Sheet 后再点 ≥48px 话题链接） */
+const DoneCompactChain: React.FC<{ line: DoneLine; desktop: boolean }> = ({ line, desktop }) => {
   const renderStepText = (step: LineStep): React.ReactNode => (
     <span key={step.id} className="bl-dstep">
       {step.nodes.map((n, idx: number) => {
@@ -932,15 +957,22 @@ const DoneCompactChain: React.FC<{ line: DoneLine }> = ({ line }) => {
         return (
           <React.Fragment key={n.key}>
             {idx > 0 ? <span className="bl-plus">+</span> : null}
-            <Link
-              to={topicUrl(n)}
-              className="bl-dtno mono short"
-              title={n.title}
-              onClick={(e: React.MouseEvent) => e.stopPropagation()}
-            >
-              <i className={`bl-dot pb-s-${toneCls(n)}`} aria-hidden="true" />
-              {n.number ? `T${n.number}` : '话题'}
-            </Link>
+            {desktop ? (
+              <Link
+                to={topicUrl(n)}
+                className="bl-dtno mono short"
+                title={n.title}
+                onClick={(e: React.MouseEvent) => e.stopPropagation()}
+              >
+                <i className={`bl-dot pb-s-${toneCls(n)}`} aria-hidden="true" />
+                {n.number ? `T${n.number}` : '话题'}
+              </Link>
+            ) : (
+              <span className="bl-dtno is-static mono short">
+                <i className={`bl-dot pb-s-${toneCls(n)}`} aria-hidden="true" />
+                {n.number ? `T${n.number}` : '话题'}
+              </span>
+            )}
           </React.Fragment>
         );
       })}
@@ -951,12 +983,6 @@ const DoneCompactChain: React.FC<{ line: DoneLine }> = ({ line }) => {
 
   return (
     <span className="bl-dchain">
-      {line.olderTopicCount > 0 ? (
-        <>
-          <span className="bl-dmore short">+{line.olderTopicCount} 更早</span>
-          {line.steps.length > 0 ? <span className="bl-darr" aria-hidden="true">→</span> : null}
-        </>
-      ) : null}
       {!line.chain.collapsed ? (
         line.steps.map((step: LineStep, idx: number) => (
           <React.Fragment key={step.id}>
@@ -982,6 +1008,9 @@ const DoneCompactChain: React.FC<{ line: DoneLine }> = ({ line }) => {
           ))}
         </>
       )}
+      {line.olderTopicCount > 0 ? (
+        <span className="bl-dmore short">+{line.olderTopicCount} 个话题未加载</span>
+      ) : null}
     </span>
   );
 };
@@ -1098,11 +1127,11 @@ export const DoneSection: React.FC<{
                     ) : null}
                   </div>
                   <div className="bl-dmid">
-                    <DoneCompactChain line={line} />
+                    <DoneCompactChain line={line} desktop={desktop} />
                     {line.deliverables.length > 0 ? (
                       <span className="bl-delivs">
                         {line.deliverables.slice(0, 2).map((f: LibraryItem, idx: number) => (
-                          isHttpUrl(f.link) ? (
+                          desktop && isHttpUrl(f.link) ? (
                             <a
                               key={`${idx}:${f.name}`}
                               className="bl-deliv-chip short"
@@ -1121,7 +1150,7 @@ export const DoneSection: React.FC<{
                               className="bl-deliv-chip is-plain short"
                               title={f.name}
                             >
-                              {deliverableDisplayName(f)}
+                              <span>{deliverableDisplayName(f)}</span>
                             </span>
                           )
                         ))}

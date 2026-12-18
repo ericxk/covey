@@ -241,7 +241,8 @@ test('/report 跳到历史与用量，/rail 与桌面 /topics 直展全部话题
   assert.match(page, /if \(rest\.startsWith\('\/rail'\)\) return <Navigate to=\{`\$\{base\}\/topics`\} replace \/>;/u);
   assert.doesNotMatch(page, /if \(desktop && rest\.startsWith\('\/topics'\)\)/u);
   assert.match(page, /type View = 'topics' \| 'chat' \| 'brief' \| 'memory';/u);
-  assert.match(page, /const on = \(v: View\): string => \(view === v \? 'on' : ''\);/u);
+  assert.match(page, /const isTabOn = \(v: DesktopTabView\): boolean => view === v \|\| \(view === 'topics' && v === 'brief'\);/u);
+  assert.match(page, /const on = \(v: DesktopTabView\): string => \(isTabOn\(v\) \? 'on' : ''\);/u);
   assert.match(page, /back=\{desktop \? undefined : panelWord \? base : '\/projects'\}/u);
   assert.doesNotMatch(page, /<ProjectReport\b|view === 'report'|ProjectRail|view === 'rail'/u);
   const brief = src('ProjectBriefOne.tsx');

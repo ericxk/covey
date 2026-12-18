@@ -91,7 +91,9 @@ const ProjectTabs: React.FC<{ base: string; view: View }> = ({ base, view }) => 
     brief: <FileText className="pj-tab-ic" strokeWidth={1.7} aria-hidden="true" />,
     memory: <Brain className="pj-tab-ic" strokeWidth={1.7} aria-hidden="true" />,
   };
-  const on = (v: View): string => (view === v ? 'on' : '');
+  // 桌面从简报点进 /topics 时保持顶栏「简报」页签选中态，避免三签全灭
+  const isTabOn = (v: DesktopTabView): boolean => view === v || (view === 'topics' && v === 'brief');
+  const on = (v: DesktopTabView): string => (isTabOn(v) ? 'on' : '');
   const warm = (v: View): void => {
     if (v === 'brief') void ProjectBriefOne.preload().catch(() => undefined);
     else if (v === 'memory') void ProjectMemory.preload().catch(() => undefined);
@@ -104,7 +106,7 @@ const ProjectTabs: React.FC<{ base: string; view: View }> = ({ base, view }) => 
           to={`${base}${path}`}
           className={on(v)}
           role="tab"
-          aria-selected={view === v}
+          aria-selected={isTabOn(v)}
           aria-label={label}
           title={label}
           data-testid={`project-tab-${v}`}
@@ -290,15 +292,18 @@ const SyncingPage: React.FC = () => (
   </>
 );
 
-/** 专项对话顶栏一行简报直达条（桌面手机统一）：状态点 + 等你 N · 在推 N 件 · 24 小时做完 N 件 + 简报 › */
+/** 专项对话简报直达条：精简详情未到、空专项、已收尾或全 0 时不渲染，避免错数闪动；桌面放顶栏，手机放滚动区顶部随对话滚走 */
 const BriefStrip: React.FC<{ p: SnapshotProject; snap: SnapshotResponse; base: string }> = ({ p, snap, base }) => {
   const now: number = useTick(30000);
   const live: boolean = useSnapshotLive();
-  const { p: full } = useProjectFull(p);
+  const { p: full, loading: fullLoading } = useProjectFull(p);
+  const detailPending: boolean =
+    (fullLoading || !live) && full.actions === undefined && full.checklist === undefined;
   const model: BriefLinesModel = useMemo(
-    () => linesOf(full, snap, now, { live }),
-    [full, snap, now, live],
+    () => linesOf(full, snap, now, { live, detailPending }),
+    [full, snap, now, live, detailPending],
   );
+  if (model.loading || !model.stripText) return null;
   return (
     <div className="pj-strip-wrap">
       <Link
@@ -953,12 +958,12 @@ const ProjectPage: React.FC = () => {
               room={leadRoom}
               onNoteExcerpt={!noteSupported || isEnded ? undefined : onProjectNoteExcerpt}
               composerAppendSignal={leadComposerSignal}
-              head={(
-                <>
-                  <BriefStrip p={p} snap={snap} base={base} />
-                  {!desktop && !room.data ? <div className="pj-skelbox"><ChatSkel /></div> : null}
-                </>
-              )}
+              head={desktop ? (
+                <BriefStrip p={p} snap={snap} base={base} />
+              ) : !room.data ? (
+                <div className="pj-skelbox"><ChatSkel /></div>
+              ) : undefined}
+              lead={desktop ? undefined : <BriefStrip p={p} snap={snap} base={base} />}
               readonly={isEnded ? <EndedReadOnlyBar p={p} finished={projStatus.finished} /> : undefined}
               placeholder="发消息给负责人"
             />

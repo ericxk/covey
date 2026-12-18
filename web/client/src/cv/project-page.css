@@ -60,7 +60,7 @@
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    color: var(--ui-brand);
+    color: var(--ui-brand-ink);
     font-size: 12px;
     font-weight: 500;
   }
@@ -377,8 +377,8 @@
   }
   .cv.m .m-hdr .a-tidy.compact .btn:active { background: var(--ui-hover); color: var(--ui-ink); }
 
-  /* 手机对话顶栏简报直达条：44px 触控高度，内部 34px 轻条 */
-  .cv.m .pj-strip-wrap { padding: 0 var(--sp-3); background: var(--ui-page); border-bottom: 1px solid var(--ui-line); }
+  /* 手机对话滚动区顶部简报直达条：随对话滚走，44px 触控高度，内部 34px 轻条 */
+  .cv.m .pj-strip-wrap { padding: var(--sp-2) 0 0; background: transparent; border-bottom: 0; }
   .cv.m .pj-strip { min-height: var(--hit); max-width: none; margin: 0; }
   .cv.m .pj-strip-in { height: 34px; font-size: 12px; }
 

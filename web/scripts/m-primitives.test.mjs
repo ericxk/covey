@@ -172,7 +172,7 @@ test('托管右下角浮标：实测底部占用高度并驱动弹层与手机�
   assert.doesNotMatch(shellCss, /\.has-plat-badge[^{]*\{[^}]*margin-bottom:/u, '列表页不得因浮标常驻底边 margin-bottom 空带');
   assert.match(
     briefMobileCss,
-    /\.cv\.m\.notabs\.has-plat-badge \.bo-grid\s*\{[^}]*padding-bottom:\s*calc\(var\(--sp-8\)\s*\+\s*max\(var\(--sa-b\),\s*var\(--wm-inset,\s*var\(--wm-clear-y\)\)\)\)/u,
+    /\.cv\.m\.notabs\.has-plat-badge \.bo-grid\s*\{\s*padding-bottom:\s*calc\(var\(--sp-8\)\s*\+\s*max\(var\(--sa-b\),\s*var\(--wm-inset,\s*var\(--wm-clear-y\)\)\)\);\s*\}/u,
     '专项简报在托管有水印时须仅在末尾叠出浮标占高',
   );
 });

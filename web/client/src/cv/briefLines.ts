@@ -209,6 +209,8 @@ export interface DoingLine {
   crossDeps: LineCrossDep[];
   detailGraph: DetailBranchGraph;
   synthetic: boolean;
+  /** 该动作仅处于等你状态且已在上方「等你」板块列出，在推区折叠成一行轻提示避免首屏重复 */
+  surfacedInWaiting: boolean;
 }
 
 export interface DoneLine {
@@ -241,6 +243,8 @@ export interface BriefLinesModel {
   waiting: WaitingGroup[];
   waitingCount: number;
   doing: DoingLine[];
+  /** 扣除已在「等你」列出的纯等待动作后，真正在推的动作数 */
+  activeDoingCount: number;
   allDone: DoneLine[];
   done: DoneLine[];
   windowUsed: DoneWindow;
@@ -251,6 +255,8 @@ export interface BriefLinesModel {
   deliverables: BriefDeliverables;
   decisions: ProjectNote[];
   milestones: ProjectNote[];
+  /** 精简快照下专项详情尚未到达，暂不降级为零动作以免闪出错数 */
+  loading: boolean;
   /** 没有任何动作拆解（但可能有话题） */
   unstructured: boolean;
   /** 纯空专项：0 动作、0 检查表、0 话题 */
@@ -270,6 +276,8 @@ export interface LinesOptions {
   catalog?: readonly TopicCatalogRow[];
   /** 当前数据是否实时在线（控制 stuck 等态） */
   live?: boolean;
+  /** 精简快照下 /api/projects/:key 详情是否仍在拉取中 */
+  detailPending?: boolean;
 }
 
 const numOf = (id: string): number => Number(id.slice(1)) || 0;
@@ -339,25 +347,61 @@ export function collapseChain(steps: readonly LineStep[]): CollapsedChain {
   return { collapsed: hiddenCount > 0, head, hiddenCount, tail };
 }
 
-/** 按开工时间把话题聚成步骤：与当前步首话题开工差 <= 15 分钟并排为同一步 */
+const cmpTopicNumber = (a: LineTopicNode, b: LineTopicNode): number =>
+  (a.number ?? Number.MAX_SAFE_INTEGER) - (b.number ?? Number.MAX_SAFE_INTEGER) ||
+  a.key.localeCompare(b.key);
+
+/** 按真实开工时间把话题聚成步骤：
+ *  - 有 started_at 的节点按开工时间升序，与当前步首话题开工差 <= 15 分钟并排为同一步，步内按编号升序；
+ *  - 缺 started_at 的节点绝不用 updated_at / row.at 替代，按话题编号升序插入且绝不参与并行并排。 */
 export function groupTopicsIntoSteps(topics: readonly LineTopicNode[]): LineStep[] {
   if (!topics.length) return [];
-  const ordered: LineTopicNode[] = [...topics].sort(
-    (a: LineTopicNode, b: LineTopicNode) =>
-      (a.startedAt || a.updatedAt || 0) - (b.startedAt || b.updatedAt || 0) ||
-      (a.number ?? Number.MAX_SAFE_INTEGER) - (b.number ?? Number.MAX_SAFE_INTEGER) ||
-      a.key.localeCompare(b.key),
-  );
+  const known: LineTopicNode[] = topics
+    .filter((n: LineTopicNode) => n.startedAt > 0)
+    .sort((a: LineTopicNode, b: LineTopicNode) => a.startedAt - b.startedAt || cmpTopicNumber(a, b));
+  const unknown: LineTopicNode[] = topics
+    .filter((n: LineTopicNode) => n.startedAt <= 0)
+    .sort(cmpTopicNumber);
+
+  let ordered: LineTopicNode[];
+  if (!known.length) {
+    ordered = unknown;
+  } else if (!unknown.length) {
+    ordered = known;
+  } else {
+    const slots: LineTopicNode[][] = Array.from({ length: known.length + 1 }, () => []);
+    for (const u of unknown) {
+      const uNum: number = u.number ?? Number.MAX_SAFE_INTEGER;
+      let insertAt = 0;
+      for (let i = 0; i < known.length; i++) {
+        const kNum: number = known[i].number ?? Number.MAX_SAFE_INTEGER;
+        if (kNum < uNum) insertAt = i + 1;
+      }
+      slots[insertAt].push(u);
+    }
+    ordered = [];
+    for (let i = 0; i < known.length; i++) {
+      if (slots[i].length) ordered.push(...slots[i]);
+      ordered.push(known[i]);
+    }
+    if (slots[known.length].length) ordered.push(...slots[known.length]);
+  }
+
   const steps: LineStep[] = [];
-  let stepStart = -Infinity;
+  let stepStart = 0;
   for (const node of ordered) {
-    const t0: number = node.startedAt || node.updatedAt || 0;
+    const t0: number = node.startedAt > 0 ? node.startedAt : 0;
     const prev: LineStep | undefined = steps[steps.length - 1];
     if (prev && t0 > 0 && stepStart > 0 && t0 - stepStart <= PARALLEL_STEP_WINDOW_SEC) {
       prev.nodes.push(node);
     } else {
       stepStart = t0;
       steps.push({ id: `ts-${steps.length}-${node.key}`, kind: 'topics', nodes: [node] });
+    }
+  }
+  for (const step of steps) {
+    if (step.nodes.length > 1) {
+      (step.nodes as LineTopicNode[]).sort(cmpTopicNumber);
     }
   }
   return steps;
@@ -577,6 +621,9 @@ export function linesOf(
   opts: LinesOptions = {},
 ): BriefLinesModel {
   const live: boolean = opts.live ?? true;
+  const loading: boolean = Boolean(
+    opts.detailPending && p.actions === undefined && p.checklist === undefined,
+  );
   const qBy: Map<string, QuestionView> = openQuestionMap(snap);
   const qKeys: Set<string> = openQuestionKeys(snap);
   const viewOpts = { qKeys, now, live };
@@ -627,7 +674,7 @@ export function linesOf(
         doing: isDoing(t),
         waiting: waitsOwner(t, qKeys),
         stopped: v.stopped || v.stuck,
-        startedAt: t.started_at || t.updated_at || 0,
+        startedAt: t.started_at && t.started_at > 0 ? t.started_at : 0,
         updatedAt: t.updated_at || 0,
         archived: false,
         phase: phaseOf(t),
@@ -648,7 +695,7 @@ export function linesOf(
         doing: false,
         waiting: false,
         stopped: false,
-        startedAt: row.at || 0,
+        startedAt: 0,
         updatedAt: row.at || 0,
         archived: true,
         phase: '',
@@ -746,6 +793,7 @@ export function linesOf(
     };
 
     const topicSteps: LineStep[] = groupTopicsIntoSteps(resolvedTopics);
+    const orderedTopics: LineTopicNode[] = topicSteps.flatMap((s: LineStep) => s.nodes as LineTopicNode[]);
     const detailGraph: DetailBranchGraph = buildDetailGraph(items, toTopicNode, crossDepOf);
 
     // 判定进「做完了」还是「在推」：
@@ -784,7 +832,7 @@ export function linesOf(
         wasDropped: dropped,
         steps: topicSteps,
         chain: collapseChain(topicSteps),
-        topics: resolvedTopics,
+        topics: orderedTopics,
         olderTopicCount,
         items,
         deliverables: matchedFiles,
@@ -834,19 +882,21 @@ export function linesOf(
       lastAt,
       steps,
       chain: collapseChain(steps),
-      topics: resolvedTopics,
+      topics: orderedTopics,
       olderTopicCount,
       items,
       unmetItems,
       crossDeps,
       detailGraph,
       synthetic: false,
+      surfacedInWaiting: false,
     });
   }
 
-  // 零动作（刚建、零检查表或负责人还没拆动作）自适应：把成员话题按活跃/完成直接投影成单事线
+  // 零动作（刚建、零检查表或负责人还没拆动作）自适应：把成员话题按活跃/完成直接投影成单事线；
+  // 精简快照详情尚未到达（loading === true）时绝不走零动作退路，避免把 660 个成员话题误闪为「做完了 48 件」
   const validActionCount: number = doing.length + allDone.length;
-  const unstructured: boolean = validActionCount === 0;
+  const unstructured: boolean = !loading && validActionCount === 0;
   if (unstructured) {
     const memberNodes: LineTopicNode[] = members
       .map((t: SnapshotTopic) => toTopicNode(t.key))
@@ -878,6 +928,7 @@ export function linesOf(
           crossDeps: [],
           detailGraph: emptyGraph,
           synthetic: true,
+          surfacedInWaiting: false,
         });
       } else {
         const files: LibraryItem[] = node.number ? (filesByTopicNumber.get(node.number) ?? []) : [];
@@ -933,8 +984,8 @@ export function linesOf(
   // 做完了排序：按 doneAt 从新到旧
   allDone.sort((a: DoneLine, b: DoneLine) => b.doneAt - a.doneAt || b.n - a.n);
 
-  // 未归属活跃/近 3 天话题（有动作拆解时才单列提示，保证在跑话题永不消失）
-  const looseTopics: SnapshotTopic[] = unstructured
+  // 未归属活跃/近 3 天话题（有动作拆解且详情已到时才单列提示，保证在跑话题永不消失）
+  const looseTopics: SnapshotTopic[] = unstructured || loading
     ? []
     : members
         .filter((t: SnapshotTopic) => {
@@ -1014,8 +1065,18 @@ export function linesOf(
       item: it,
     });
   }
-  const waiting: WaitingGroup[] = groupWaitingEntries(waitingRaw);
-  const waitingCount: number = waitingRaw.length;
+  const waiting: WaitingGroup[] = loading ? [] : groupWaitingEntries(waitingRaw);
+  const waitingCount: number = loading ? 0 : waitingRaw.length;
+  const waitingActionIds = new Set<string>(
+    waitingRaw.map((w: WaitingEntry) => w.actionId).filter(Boolean),
+  );
+  for (const d of doing) {
+    d.surfacedInWaiting =
+      d.status === 'owner'
+      && waitingActionIds.has(d.id)
+      && !d.topics.some((t: LineTopicNode) => t.doing);
+  }
+  const activeDoingCount: number = doing.filter((d: DoingLine) => !d.surfacedInWaiting).length;
 
   // 「做完了」24h | 3d | 7d 分档与无数据自动降档
   const inWindow = (d: DoneLine, sec: number): boolean => d.doneAt > 0 && now - d.doneAt <= sec;
@@ -1046,12 +1107,13 @@ export function linesOf(
     .sort((a: ProjectNote, b: ProjectNote) => b.at - a.at)
     .slice(0, SUMMARY_TOP_LIMIT);
 
-  // 专项真实状态（先读项目终态，绝不因为无检查表/无动作误报「还没开始」）
+  // 专项真实状态（先读项目终态，绝不因为无检查表/无动作或详情未到误报「还没开始」）
   const projSt = selectProjectStatus(p);
   const ended: boolean = projSt.finished || projSt.cancelled || projSt.ownerStopped;
   const endedLabel: string = projSt.finished ? '已收尾' : projSt.cancelled ? '已取消' : projSt.ownerStopped ? '已停止' : '';
   const emptyProject: boolean =
-    !ended
+    !loading
+    && !ended
     && validActionCount === 0
     && members.length === 0
     && (opts.catalog?.length ?? 0) === 0
@@ -1060,32 +1122,50 @@ export function linesOf(
 
   const hasStuck: boolean = doing.some((d) => d.status === 'stuck');
   const hasRunning: boolean = doing.some((d) => d.status === 'doing' || d.status === 'check');
-  const hold: BriefHold = waitingCount > 0
-    ? 'you'
-    : hasStuck
-      ? 'stop'
-      : hasRunning
-        ? 'run'
-        : ended || (doing.length === 0 && allDone.length > 0)
-          ? 'done'
-          : 'idle';
+  const hold: BriefHold = loading
+    ? 'idle'
+    : waitingCount > 0
+      ? 'you'
+      : hasStuck
+        ? 'stop'
+        : hasRunning
+          ? 'run'
+          : ended || (doing.length === 0 && allDone.length > 0)
+            ? 'done'
+            : 'idle';
 
-  const headSummary: string = emptyProject
-    ? '还没开始'
-    : ended && waitingCount === 0 && doing.length === 0
-      ? `${endedLabel}${allDone.length > 0 ? ` · 共做完 ${allDone.length} 件` : ''}`
-      : `等你 ${waitingCount} · 在推 ${doing.length} 件 · 24 小时做完 ${windowCounts['24h']} 件`;
+  // 头部与直达条跟随实际落档时间窗（24h / 近 3 天 / 近 7 天 / 共做完），且省略为 0 的分段
+  const doneWindowPrefix: string =
+    windowUsed === '24h' ? '24 小时' : windowUsed === '3d' ? '近 3 天' : '近 7 天';
+  const donePhrase: string = doneFallbackAll
+    ? (allDone.length > 0 ? `共做完 ${allDone.length} 件` : '')
+    : done.length > 0
+      ? `${doneWindowPrefix}做完 ${done.length} 件`
+      : '';
+  const summaryParts: string[] = [];
+  if (waitingCount > 0) summaryParts.push(`等你 ${waitingCount}`);
+  if (activeDoingCount > 0) summaryParts.push(`在推 ${activeDoingCount} 件`);
+  if (donePhrase) summaryParts.push(donePhrase);
 
-  const stripText: string = emptyProject
-    ? '还没开始 · 查看简报'
-    : ended && waitingCount === 0 && doing.length === 0 && windowCounts['24h'] === 0
-      ? `${endedLabel}${allDone.length > 0 ? ` · 共做完 ${allDone.length} 件` : ''}`
-      : `等你 ${waitingCount} · 在推 ${doing.length} 件 · 24 小时做完 ${windowCounts['24h']} 件`;
+  const headSummary: string = loading
+    ? ''
+    : emptyProject
+      ? '还没开始'
+      : ended && waitingCount === 0 && activeDoingCount === 0
+        ? `${endedLabel}${allDone.length > 0 ? ` · 共做完 ${allDone.length} 件` : ''}`
+        : summaryParts.length > 0
+          ? summaryParts.join(' · ')
+          : '目前空闲';
+
+  // 对话直达条：加载中、空专项、已收尾或三段全 0 时返回空串（不渲染），避免错数闪动或无意义占位
+  const stripText: string =
+    loading || emptyProject || ended ? '' : summaryParts.join(' · ');
 
   return {
     waiting,
     waitingCount,
     doing,
+    activeDoingCount,
     allDone,
     done,
     windowUsed,
@@ -1095,6 +1175,7 @@ export function linesOf(
     deliverables,
     decisions,
     milestones,
+    loading,
     unstructured,
     emptyProject,
     ended,

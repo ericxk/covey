@@ -1847,14 +1847,15 @@ class ProjectBriefRedesignTest(unittest.TestCase):
         brief = self.read("ProjectBriefOne.tsx")
         lines = self.read("BriefLines.tsx")
         deliverables = self.read("BriefDeliverables.tsx")
-        for gone in ("LeadPanel", "useSay", "<textarea", "负责人 · 空闲", 'className="bo-foot"', "brief-resources-rail", "检查项 "):
+        for gone in ("LeadPanel", "useSay", "<textarea", "负责人 · 空闲", 'className="bo-foot"', "brief-resources-rail", "检查项 ", "brief-assign-btn"):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, brief)
+        self.assertRegex(brief, r"\{desktop \? \(\s*<div className=\"bo-head-acts\">")
         for token in (
             'data-testid="brief-header"',
             'data-testid="brief-status-line"',
+            'data-testid="brief-loading-skeleton"',
             'data-testid="brief-all-topics-btn"',
-            'data-testid="brief-assign-btn"',
             'data-testid="brief-bg-toggle"',
             'data-testid="brief-bg-box"',
             'data-testid="brief-footer"',
@@ -1868,6 +1869,7 @@ class ProjectBriefRedesignTest(unittest.TestCase):
             'data-testid="brief-waiting-section"',
             'data-testid="brief-waiting-group-toggle"',
             'data-testid="brief-doing-section"',
+            'data-testid="brief-doing-waiting-fold"',
             'data-testid="brief-desktop-chain"',
             'data-testid="brief-mobile-metro"',
             'data-testid="brief-detail-minirail"',
@@ -1900,6 +1902,10 @@ class ProjectBriefRedesignTest(unittest.TestCase):
                 self.assertNotIn("@media (max-width: 767px)", css)
                 self.assertNotIn("border-left: 3px", css)
                 self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", body))
+                self.assertIsNone(
+                    re.search(r"(?<![a-z-])color\s*:\s*var\(--ui-brand\)", body),
+                    f"{css_name} 文字色须用 --ui-brand-ink，不得误用按钮底色 --ui-brand",
+                )
         brief_css = self.read("briefone.css")
         self.assertIn("max-width: 960px", brief_css)
         self.assertIn("min-height: 48px", brief_css)

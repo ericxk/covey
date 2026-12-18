@@ -111,12 +111,12 @@ test('专项页顶部内联三分段页签（对话/简报/记忆），取消电
 
 /* ---------- 手机端重构第 3 批：专项页的手机样子、冷启动、专项一览 ---------- */
 
-test('对话顶栏简报直达条（桌面手机统一）：等你 N · 在推 N 件 · 24 小时做完 N 件；纯空写还没开始，已收尾写已收尾', () => {
+test('对话简报直达条契约：省略 0 分段并跟随做完了时间窗，纯空、已收尾、全 0 与精简详情未到均返回空串不渲染', () => {
   const NOW = 1_765_600_000;
   const active = L.linesOf(
     {
       key: 'p1',
-      status: 'active',
+      status: '在做',
       lead_topic_key: 'lead1',
       goal: '目标',
       checklist: [{ id: 'c1', criterion: '待做', topic: 'k1', needs: [], evidence: '', gap: '', state: 'open', at: NOW - 100 }],
@@ -132,8 +132,29 @@ test('对话顶栏简报直达条（桌面手机统一）：等你 N · 在推 N
     NOW,
   );
   assert.equal(active.stripText, '等你 1 · 在推 1 件 · 24 小时做完 1 件');
-  const empty = L.linesOf({ key: 'p2', status: 'active', lead_topic_key: null, goal: '' }, { topics: [], questions: [] }, NOW);
-  assert.equal(empty.stripText, '还没开始 · 查看简报');
+
+  // 24h 无交付自动降档到 7 天，省略为 0 的段
+  const auto7d = L.linesOf(
+    {
+      key: 'p1b',
+      status: '在做',
+      lead_topic_key: null,
+      goal: '目标',
+      checklist: [],
+      actions: [
+        { id: 'a1', title: '5 天前交付', note: '', items: [], topics: [], state: 'open', at: NOW - 5 * 86400, done_at: NOW - 5 * 86400 },
+      ],
+    },
+    { topics: [], questions: [] },
+    NOW,
+  );
+  assert.equal(auto7d.windowUsed, '7d');
+  assert.equal(auto7d.stripText, '近 7 天做完 1 件');
+  assert.equal(auto7d.headSummary, '近 7 天做完 1 件');
+
+  // 纯空、已收尾、全 0 与精简详情未到均返回空串不画直达条
+  const empty = L.linesOf({ key: 'p2', status: '在做', lead_topic_key: null, goal: '' }, { topics: [], questions: [] }, NOW);
+  assert.equal(empty.stripText, '');
   const ended = L.linesOf(
     {
       key: 'p3',
@@ -145,7 +166,21 @@ test('对话顶栏简报直达条（桌面手机统一）：等你 N · 在推 N
     { topics: [], questions: [] },
     NOW,
   );
-  assert.equal(ended.stripText, '已收尾 · 共做完 1 件');
+  assert.equal(ended.stripText, '');
+  assert.equal(ended.headSummary, '已收尾 · 共做完 1 件');
+  const pending = L.linesOf(
+    { key: 'p4', status: '在做', lead_topic_key: null, goal: '目标' },
+    {
+      topics: [{ key: 'k9', number: 9, title: '旧话题', kind: 'topic', project_key: 'p4', state: '', unseen: false, updated_at: NOW - 100, tone: 'done', latest: '', latest_role: 'agent' }],
+      questions: [],
+    },
+    NOW,
+    { detailPending: true },
+  );
+  assert.equal(pending.loading, true);
+  assert.equal(pending.stripText, '');
+  assert.equal(pending.headSummary, '');
+  assert.equal(pending.allDone.length, 0);
 });
 
 test('手机专项页：去掉旧 PhoneBriefBlock，改用真实专项直出前 3 子话题卡并接入 VirtualRows', () => {
@@ -158,10 +193,12 @@ test('手机专项页：去掉旧 PhoneBriefBlock，改用真实专项直出前 
   assert.match(list, /data-testid="mobile-projects-search"/u, '手机专项 Tab 提供即时搜索');
 });
 
-test('专项页对话顶栏直达、桌面放开 /topics（/rail 同跳）与手机三段子页签守卫', () => {
+test('专项页对话直达条、桌面放开 /topics（点亮简报签且 /rail 同跳）与手机三段子页签守卫', () => {
   const page = src('ProjectPage.tsx');
-  assert.match(page, /<BriefStrip p=\{p\} snap=\{snap\} base=\{base\} \/>/u, '桌面与手机专项对话顶栏统一展示简报直达条');
-  assert.doesNotMatch(page, /lead=\{desktop \? undefined : <BriefStrip/u, '简报直达条不再限于手机滚动流顶部');
+  assert.match(page, /if \(model\.loading \|\| !model\.stripText\) return null;/u, '直达条在加载中或空串时不渲染');
+  assert.match(page, /head=\{desktop \? \(\s*<BriefStrip p=\{p\} snap=\{snap\} base=\{base\} \/>/u, '桌面端直达条挂对话顶栏 head');
+  assert.match(page, /lead=\{desktop \? undefined : <BriefStrip p=\{p\} snap=\{snap\} base=\{base\} \/>\}/u, '手机端直达条放回对话滚动区顶部随对话滚走');
+  assert.match(page, /view === v \|\| \(view === 'topics' && v === 'brief'\)/u, '桌面打开 /topics 时保持顶栏「简报」页签选中态');
   assert.doesNotMatch(page, /if \(desktop && rest\.startsWith\('\/topics'\)\)/u, '放开桌面 /projects/:key/topics 直展全部话题页');
   assert.match(page, /if \(rest\.startsWith\('\/rail'\)\) return <Navigate to=\{`\$\{base\}\/topics`\} replace \/>;/u, '旧 /rail 同跳全部话题页');
   assert.doesNotMatch(page, /SwitchCap/u, '手机顶栏去掉占宽的简报/对话胶囊');

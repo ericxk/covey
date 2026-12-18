@@ -117,9 +117,10 @@ export const BriefBottomSummary: React.FC<{
   filesWaiting: boolean;
   decisions: readonly ProjectNote[];
   milestones: readonly ProjectNote[];
+  loading?: boolean;
   now: number;
   onOpenAllFiles: () => void;
-}> = ({ deliverables, fileCount, filesWaiting, decisions, milestones, now, onOpenAllFiles }) => {
+}> = ({ deliverables, fileCount, filesWaiting, decisions, milestones, loading = false, now, onOpenAllFiles }) => {
   const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({});
   const showNotes: readonly ProjectNote[] = decisions.length > 0 ? decisions : milestones;
   const noteTitle: string = decisions.length > 0 || milestones.length === 0 ? '近期决定' : '近期里程碑';
@@ -174,7 +175,9 @@ export const BriefBottomSummary: React.FC<{
           <h3>{noteTitle}</h3>
           {showNotes.length > 0 ? <span className="bl-num short">{showNotes.length}</span> : null}
         </div>
-        {showNotes.length > 0 ? (
+        {loading ? (
+          <p className="bl-empty" aria-busy="true">记录载入中…</p>
+        ) : showNotes.length > 0 ? (
           <ul className="bl-dlist">
             {showNotes.map((n: ProjectNote) => {
               const key: string = n.id || `${n.at}:${n.text.slice(0, 12)}`;

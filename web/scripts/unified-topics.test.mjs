@@ -246,7 +246,10 @@ test('外壳与外围接入检查：预热退避续拉、仅拉齐才解除标�
   assert.match(brief, /data-testid="brief-all-topics-btn"/u);
   const projTopics = read('cv/ProjectTopicsView.tsx');
   assert.match(projTopics, /data-testid="project-topics-older"/u);
-  assert.match(projTopics, /更早/u);
+  assert.match(projTopics, /data-testid="project-topics-load-older"/u);
+  assert.match(projTopics, /<h2>更早话题<\/h2>/u);
+  assert.match(projTopics, /\{olderKnownTotal\}/u);
+  assert.match(projTopics, /olderRows\.length/u);
 });
 
 test('loadMoreCatalog 与后台预热并发撞车时合流等待在途请求，不空耗页数额度且能完整拉齐', async () => {

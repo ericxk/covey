@@ -12,7 +12,6 @@ import {
   FolderOpen,
   History,
   ListTree,
-  MessageSquare,
 } from 'lucide-react';
 import type {
   ReportResponse,
@@ -70,6 +69,8 @@ export const ProjectBriefOne: React.FC<{
 
   // 精简快照补齐详情（background / checklist / actions / library / decisions / milestones）
   const { p: full, loading: fullLoading } = useProjectFull(p);
+  const detailPending: boolean =
+    (fullLoading || !live) && full.actions === undefined && full.checklist === undefined;
 
   const [goalOpen, setGoalOpen] = useState<boolean>(false);
   const [goalOverflow, setGoalOverflow] = useState<boolean>(false);
@@ -92,12 +93,12 @@ export const ProjectBriefOne: React.FC<{
     : topics.length + Math.max(olderTopics.length, p.older_topic_count ?? 0);
 
   const model: BriefLinesModel = useMemo(
-    () => linesOf(full, snap, now, { window: manualWindow, catalog: olderTopics, live }),
-    [full, snap, now, manualWindow, olderTopics, live],
+    () => linesOf(full, snap, now, { window: manualWindow, catalog: olderTopics, live, detailPending }),
+    [full, snap, now, manualWindow, olderTopics, live, detailPending],
   );
 
   const fileCount: number = Math.max(libraryCount(full), model.deliverables.all.length);
-  const filesWaiting: boolean = fullLoading && !(full.library?.length);
+  const filesWaiting: boolean = (fullLoading || model.loading) && !(full.library?.length);
 
   const jumpToElement = useCallback(
     (id: string, smooth: boolean): void => {
@@ -182,25 +183,34 @@ export const ProjectBriefOne: React.FC<{
     <div className="bo-page" data-testid="project-brief-page">
       <div className="bo-grid">
         <div className="bo-main">
-          {/* 1. 精简头部：主状态一行 + 单行可展开目标 + 全部话题 / 给负责人派活 */}
+          {/* 1. 精简头部：主状态一行 + 单行可展开目标（桌面保留轻量全部话题入口，手机不与上方三段页签重复） */}
           <header className="bo-head" data-testid="brief-header">
             <div className="bo-st-row">
               <div className="bo-st-lead">
                 <i className={`bl-dot h-${model.hold}`} aria-hidden="true" />
-                <strong className={`bo-st-words h-${model.hold}`} data-testid="brief-status-line">
-                  {model.headSummary}
-                </strong>
+                {model.loading ? (
+                  <span
+                    className="bo-skel-st"
+                    role="status"
+                    aria-busy="true"
+                    data-testid="brief-loading-status"
+                  >
+                    正在载入简报…
+                  </span>
+                ) : (
+                  <strong className={`bo-st-words h-${model.hold}`} data-testid="brief-status-line">
+                    {model.headSummary}
+                  </strong>
+                )}
               </div>
-              <div className="bo-head-acts">
-                <Link to={topicsUrl} className="btn sm bo-hbtn" data-testid="brief-all-topics-btn">
-                  <ListTree aria-hidden="true" />
-                  <span>全部 {displayTopicTotal} 话题</span>
-                </Link>
-                <Link to={chatUrl} replace className="btn sm pri bo-hbtn" data-testid="brief-assign-btn">
-                  <MessageSquare aria-hidden="true" />
-                  <span>给负责人派活</span>
-                </Link>
-              </div>
+              {desktop ? (
+                <div className="bo-head-acts">
+                  <Link to={topicsUrl} className="btn sm bo-hbtn" data-testid="brief-all-topics-btn">
+                    <ListTree aria-hidden="true" />
+                    <span>全部 {displayTopicTotal} 话题</span>
+                  </Link>
+                </div>
+              ) : null}
             </div>
 
             {goalText ? (
@@ -240,43 +250,64 @@ export const ProjectBriefOne: React.FC<{
             ) : null}
           </header>
 
-          {/* 2. 三大板块：等你（0 项零占位）→ 在推 → 做完了 */}
-          <WaitingSection
-            groups={model.waiting}
-            totalCount={model.waitingCount}
-            now={now}
-            live={live}
-            go={go}
-          />
+          {/* 2. 三大板块：精简快照详情到达前展示干净骨架，绝不走零动作退路闪出错数 */}
+          {model.loading ? (
+            <section
+              className="bl-sec bl-skel-sec"
+              aria-busy="true"
+              aria-label="简报载入中"
+              data-testid="brief-loading-skeleton"
+            >
+              <div className="bl-skel-bar is-sm" />
+              <div className="bl-skel-card">
+                <div className="bl-skel-bar is-md" />
+                <div className="bl-skel-bar is-lg" />
+              </div>
+              <div className="bl-skel-card">
+                <div className="bl-skel-bar is-md" />
+                <div className="bl-skel-bar is-lg" />
+              </div>
+            </section>
+          ) : (
+            <>
+              <WaitingSection
+                groups={model.waiting}
+                totalCount={model.waitingCount}
+                now={now}
+                live={live}
+                go={go}
+              />
 
-          <DoingSection
-            doing={model.doing}
-            looseTopics={model.looseTopics}
-            unstructured={model.unstructured}
-            emptyProject={model.emptyProject}
-            ended={model.ended}
-            desktop={desktop}
-            chatUrl={chatUrl}
-            topicsUrl={topicsUrl}
-            now={now}
-            live={live}
-            highlightedId={highlightedId}
-            onJumpAction={onJumpAction}
-          />
+              <DoingSection
+                doing={model.doing}
+                looseTopics={model.looseTopics}
+                unstructured={model.unstructured}
+                emptyProject={model.emptyProject}
+                ended={model.ended}
+                desktop={desktop}
+                chatUrl={chatUrl}
+                topicsUrl={topicsUrl}
+                now={now}
+                live={live}
+                highlightedId={highlightedId}
+                onJumpAction={onJumpAction}
+              />
 
-          <DoneSection
-            done={model.done}
-            allDoneCount={model.allDone.length}
-            windowUsed={model.windowUsed}
-            windowCounts={model.windowCounts}
-            doneFallbackAll={model.doneFallbackAll}
-            desktop={desktop}
-            topicsUrl={topicsUrl}
-            now={now}
-            live={live}
-            onSelectWindow={setManualWindow}
-            onJumpAction={onJumpAction}
-          />
+              <DoneSection
+                done={model.done}
+                allDoneCount={model.allDone.length}
+                windowUsed={model.windowUsed}
+                windowCounts={model.windowCounts}
+                doneFallbackAll={model.doneFallbackAll}
+                desktop={desktop}
+                topicsUrl={topicsUrl}
+                now={now}
+                live={live}
+                onSelectWindow={setManualWindow}
+                onJumpAction={onJumpAction}
+              />
+            </>
+          )}
 
           {/* 3. 底部双列轻摘要：正式报告前 5（过滤聊天截图）+ 近期决定前 5 */}
           <BriefBottomSummary
@@ -285,6 +316,7 @@ export const ProjectBriefOne: React.FC<{
             filesWaiting={filesWaiting}
             decisions={model.decisions}
             milestones={model.milestones}
+            loading={model.loading}
             now={now}
             onOpenAllFiles={() => setFilesOpen(true)}
           />
