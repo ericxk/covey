@@ -54,6 +54,94 @@ class CodeTasteCheckTest(unittest.TestCase):
                     return None
         """))
 
+    def test_taste001_catches_a_constant_assigned_in_place_of_the_error(self):
+        self.assertIn("TASTE001", self.codes("covey/assign.py", """
+            def f(load):
+                try:
+                    ok = load()
+                except Exception:
+                    ok = False
+                return ok
+        """))
+        self.assertNotIn("TASTE001", self.codes("covey/assign_ok.py", """
+            def f(load, log):
+                try:
+                    ok = load()
+                except Exception as exc:
+                    log.warning("load failed: %s", exc)
+                    ok = False
+                return ok
+        """))
+        self.assertNotIn("TASTE001", self.codes("covey/assign_used.py", """
+            def f(load, other):
+                try:
+                    ok = load()
+                except Exception:
+                    ok = other()
+                return ok
+        """))
+
+    def test_taste001_catches_base_exception_that_carries_on_but_not_one_that_hands_it_on(self):
+        for rel, code in (
+            ("covey/base.py", """
+                def f(run):
+                    try:
+                        run()
+                    except BaseException:
+                        pass
+            """),
+            ("covey/exit.py", """
+                def f(load):
+                    try:
+                        target = load()
+                    except (OSError, SystemExit):
+                        target = None
+                    return target
+            """),
+        ):
+            self.assertIn("TASTE001", self.codes(rel, code), rel)
+        for rel, code in (
+            ("covey/reraise.py", """
+                def f(run, cleanup):
+                    try:
+                        run()
+                    except BaseException:
+                        cleanup()
+                        raise
+            """),
+            ("covey/box.py", """
+                def f(run, box):
+                    try:
+                        run()
+                    except BaseException as exc:
+                        box[0] = exc
+            """),
+            ("covey/trace.py", """
+                import traceback
+                def f(run, path):
+                    try:
+                        run()
+                    except BaseException:
+                        path.write_text(traceback.format_exc())
+            """),
+            ("covey/cli.py", """
+                def main(run, say):
+                    try:
+                        return run()
+                    except KeyboardInterrupt:
+                        say("cancelled")
+                        return 130
+            """),
+            ("covey/logged.py", """
+                def f(run, log):
+                    try:
+                        run()
+                    except BaseException:
+                        log.exception("worker died")
+            """),
+        ):
+            self.assertNotIn("TASTE001", self.codes(rel, code), rel)
+
     def test_taste002_excludes_environ_and_flags_non_env_multi_get(self):
         self.assertNotIn("TASTE002", self.codes("covey/env_ok.py", """
             import os
@@ -97,6 +185,31 @@ class CodeTasteCheckTest(unittest.TestCase):
                 def redirect_request(self, req):
                     return None
         """))
+
+    def test_taste008_catches_a_switch_left_returning_a_constant(self):
+        for value in ("True", "False", '""', "0", "[]", "{}"):
+            self.assertIn("TASTE008", self.codes("covey/switch.py", f"""
+                def enabled(environ=None):
+                    \"\"\"On by default.\"\"\"
+                    return {value}
+            """), value)
+        for rel, code in (
+            ("covey/hook.py", "def features(app):\n    return []\n"),
+            ("covey/real.py", "def enabled(environ):\n    return environ.get('X') == '1'\n"),
+            ("covey/words.py", "def retry_hint():\n    return '到任务卡上点“检查并继续”'\n"),
+            ("covey/abstract.py", "from abc import abstractmethod\n@abstractmethod\ndef enabled():\n    return True\n"),
+            ("covey/method.py", "class Null:\n    def enabled(self):\n        return False\n"),
+        ):
+            self.assertNotIn("TASTE008", self.codes(rel, code), rel)
+
+    def test_a_full_scan_walks_the_python_web_package_but_not_the_root_front_end(self):
+        for rel in ("covey/app/web/web_x.py", "web/deploy/tool.py", "covey/node_modules/m.py"):
+            path = self.tmp / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x = 1\n", encoding="utf-8")
+        for targets in ([self.tmp], [self.tmp / "covey"]):
+            found = {p.relative_to(self.tmp).as_posix() for p in checker.iter_python_files(targets, self.tmp)}
+            self.assertEqual(found, {"covey/app/web/web_x.py"}, targets)
 
     def test_taste010_catches_both_optional_and_pipe_none_callable(self):
         self.assertIn("TASTE010", self.codes("covey/hook1.py", """

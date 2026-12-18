@@ -7,11 +7,15 @@
 
 Calibrated rules:
 - TASTE001 (error): unlogged silent ``except Exception`` / bare ``except:`` swallowing without ``# noqa: BLE001``
+  (a body of only ``pass`` / ``return <constant>`` / ``name = <constant>``), and ``except BaseException`` /
+  ``SystemExit`` that neither re-raises, logs, writes a traceback nor hands the caught exception on
 - TASTE002 (error): multi-alias ``x.get("a") or x.get("b")`` fallback (excluding ``os.environ`` / ``environ`` / ``env``)
 - TASTE003 (error): ``@dataclass(frozen=True)`` with mutable ``list``/``dict`` field annotation or factory
 - TASTE004 (warn): mechanical bare ``*,`` on a function with <= 3 parameters
 - TASTE005 (error): runtime ``sys.path.insert`` / ``sys.path.append`` (exempting ``bin/``, ``scripts/``, ``core/extensions.py``)
-- TASTE008 (warn): module top-level stub function (not class overrides) returning only ``None`` / ``pass``
+- TASTE008 (warn): module top-level stub function (not class overrides) returning only ``None`` / ``pass``, or a
+  constant (``True`` / ``""`` / ``0`` / empty container) such as a switch left behind when its flag was removed;
+  ``@abstractmethod`` / ``@overload`` and hooks a host looks up by name (``HOOK_NAMES``) are exempt
 - TASTE010 (warn): class ``__init__`` or dataclass field taking an optional ``Callable`` hook (``Optional[...]`` or ``...|None``)
 - TASTE017 (warn): unmarked slice truncation ``x[:N]`` (``N > 16``) without truncation cue (exempting ``cards/``)
 - TASTE018 (error): module top-level single-call <=3-line ``_private`` helper
@@ -29,7 +33,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-PRUNE_DIRS = frozenset({".git", "node_modules", ".venv", "__pycache__", ".claude", "web", "build", "dist"})
+PRUNE_DIRS = frozenset({".git", "node_modules", ".venv", "__pycache__", ".claude", "build", "dist"})
+# Pruned only at the repository root: the front end ``web/``, not the Python package ``covey/app/web/``.
+ROOT_PRUNE_DIRS = frozenset({"web"})
+# Module-level functions an extension or plugin host calls by name; returning a constant is their contract.
+HOOK_NAMES = frozenset({"features"})
+# Catching these and carrying on hides an exit or a generator close; Ctrl-C (``KeyboardInterrupt``) in a CLI is not one.
+SWALLOW_ALL = frozenset({"BaseException", "SystemExit", "GeneratorExit"})
 ENV_OWNERS = frozenset({"environ", "env"})
 LOG_CALLS = frozenset({"log", "warn", "warning", "error", "exception", "critical", "debug", "info", "print", "record", "report", "notify"})
 TRUNC_CUES = ("…", "...", "cut(", "safe_text(", "len(", "trunc", "clip(", "略")
@@ -83,22 +93,39 @@ def _has_log_call(nodes: list[ast.stmt]) -> bool:
     return False
 
 
+def _is_constant_value(val: ast.AST | None) -> bool:
+    """``None``, a literal, or an empty ``[]`` / ``{}`` / ``()`` / ``set()``-free literal container."""
+    if val is None or isinstance(val, ast.Constant):
+        return True
+    return isinstance(val, (ast.List, ast.Dict, ast.Tuple, ast.Set)) and not (
+        getattr(val, "elts", None) or getattr(val, "keys", None))
+
+
 def _is_swallow_body(body: list[ast.stmt]) -> bool:
     if not body:
         return True
     for stmt in body:
         if isinstance(stmt, (ast.Pass, ast.Continue, ast.Break)):
             continue
-        if isinstance(stmt, ast.Return):
-            val = stmt.value
-            if val is None or isinstance(val, ast.Constant):
-                continue
-            if isinstance(val, (ast.List, ast.Dict, ast.Tuple, ast.Set)) and not (
-                getattr(val, "elts", None) or getattr(val, "keys", None)
-            ):
-                continue
+        if isinstance(stmt, ast.Return) and _is_constant_value(stmt.value):
+            continue
+        if (isinstance(stmt, ast.Assign) and all(isinstance(t, ast.Name) for t in stmt.targets)
+                and _is_constant_value(stmt.value)):
+            continue
         return False
     return True
+
+
+def _passes_it_on(node: ast.ExceptHandler) -> bool:
+    """The handler re-raises, hands the caught exception on (``err_box[0] = exc``, ``f"{exc}"``) or writes a traceback."""
+    for child in (c for stmt in node.body for c in ast.walk(stmt)):
+        if isinstance(child, ast.Raise):
+            return True
+        if node.name and isinstance(child, ast.Name) and child.id == node.name:
+            return True
+        if isinstance(child, ast.Attribute) and isinstance(child.value, ast.Name) and child.value.id == "traceback":
+            return True
+    return False
 
 
 def _is_frozen_dataclass(node: ast.ClassDef) -> bool:
@@ -166,6 +193,8 @@ def _is_optional_callable(ann: ast.AST | None) -> bool:
 
 
 def _is_stub_body(body: list[ast.stmt]) -> bool:
+    """Only ``pass`` or ``return`` of ``True`` or an empty value (``None``, ``False``, ``""``, ``0``, an empty container)
+    after the docstring; a function returning a sentence or a number of its own carries content."""
     stmts = body
     if stmts and isinstance(stmts[0], ast.Expr) and isinstance(stmts[0].value, ast.Constant) and isinstance(stmts[0].value.value, str):
         stmts = stmts[1:]
@@ -174,7 +203,9 @@ def _is_stub_body(body: list[ast.stmt]) -> bool:
     only = stmts[0]
     if isinstance(only, ast.Pass):
         return True
-    return isinstance(only, ast.Return) and (only.value is None or (isinstance(only.value, ast.Constant) and only.value.value is None))
+    if not isinstance(only, ast.Return) or not _is_constant_value(only.value):
+        return False
+    return not isinstance(only.value, ast.Constant) or only.value.value is True or not only.value.value
 
 
 def _has_abstract_or_overload(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -243,8 +274,9 @@ def check_file(path: Path, root: Path, changed_lines: set[int] | frozenset[int] 
             if n_params > 10:
                 emit(node.lineno, "TASTE019", "error", f"top-level function '{node.name}' has {n_params} parameters (>10)",
                      end_lineno=_sig_end(node))
-            if not _has_abstract_or_overload(node) and _is_stub_body(node.body):
-                emit(node.lineno, "TASTE008", "warning", f"top-level stub function '{node.name}' only returns None/pass",
+            if not _has_abstract_or_overload(node) and node.name not in HOOK_NAMES and _is_stub_body(node.body):
+                emit(node.lineno, "TASTE008", "warning",
+                     f"top-level stub function '{node.name}' only returns a constant or passes",
                      end_lineno=node.end_lineno, col_offset=node.col_offset)
             if node.name.startswith("_") and not node.name.startswith("__"):
                 body = node.body
@@ -260,12 +292,19 @@ def check_file(path: Path, root: Path, changed_lines: set[int] | frozenset[int] 
 
     for node in ast.walk(tree):
         if isinstance(node, ast.ExceptHandler):
-            is_broad = node.type is None or (isinstance(node.type, ast.Name) and node.type.id == "Exception")
-            if is_broad and _is_swallow_body(node.body) and not _has_log_call(node.body):
-                line_text = lines[node.lineno - 1] if 0 < node.lineno <= len(lines) else ""
-                if "noqa: BLE001" not in line_text:
-                    emit(node.lineno, "TASTE001", "error", "unlogged silent broad except Exception",
+            line_text = lines[node.lineno - 1] if 0 < node.lineno <= len(lines) else ""
+            if "noqa: BLE001" in line_text or _has_log_call(node.body):
+                pass
+            elif any(isinstance(t, ast.Name) and t.id in SWALLOW_ALL
+                     for t in (node.type.elts if isinstance(node.type, ast.Tuple) else [node.type])):
+                if not _passes_it_on(node):
+                    emit(node.lineno, "TASTE001", "error",
+                         "except BaseException/SystemExit neither re-raises, logs nor passes the exception on",
                          end_lineno=node.end_lineno, col_offset=node.col_offset)
+            elif (node.type is None or (isinstance(node.type, ast.Name) and node.type.id == "Exception")) \
+                    and _is_swallow_body(node.body):
+                emit(node.lineno, "TASTE001", "error", "unlogged silent broad except Exception",
+                     end_lineno=node.end_lineno, col_offset=node.col_offset)
 
         elif isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
             non_env_gets = sum(
@@ -431,7 +470,9 @@ def iter_python_files(targets: list[Path], root: Path) -> list[Path]:
             files.append(target)
         elif target.is_dir():
             for dirpath, dirnames, filenames in os.walk(target):
-                dirnames[:] = sorted(d for d in dirnames if d not in PRUNE_DIRS)
+                at_root = Path(dirpath).resolve() == root.resolve()
+                dirnames[:] = sorted(d for d in dirnames
+                                     if d not in PRUNE_DIRS and not (at_root and d in ROOT_PRUNE_DIRS))
                 for name in sorted(filenames):
                     if name.endswith(".py"):
                         files.append(Path(dirpath) / name)
