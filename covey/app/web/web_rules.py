@@ -42,8 +42,8 @@ SAVED_NOTE = '已保存。'  # A workspace's 用途 (``notes``), and a row whose
 # A row whose change waits for the butler to be idle and starts a new session (app/butler/butler.py write_topic).
 SAVED_NEW_SESSION = '已保存：管家手上这一轮做完后换过去，开一个新会话，最近的对话会带上。'
 # The same two with COVEY_PROJECTS=1: the projects' leads run on the butler's setting (app/project/lead_harness.py follow).
-SAVED_ROLES = '已保存：管家和各专项的负责人下一轮起照这个来。'
-SAVED_ROLES_SESSION = '已保存：管家和各专项的负责人手上这一轮做完后换过去，各开一个新会话，最近的对话会带上。'
+SAVED_ROLES = '已保存：管家和跟随设置的负责人下一轮起照这个来。'
+SAVED_ROLES_SESSION = '已保存：管家和跟随设置的负责人手上这一轮做完后换过去，各开一个新会话，最近的对话会带上。'
 SAVED_OF = {HARNESS: SAVED_NEW_SESSION,
             **dict.fromkeys((ASSIST, ASSIST_PROVIDER, ASSIST_MODEL, ASSIST_EFFORT), '已保存：辅助模型下一次调用起照这个来。')}
 # When a row's change takes effect, in a few words: the grey line under it on the web page's 设置 (app/web/web_settings.py ``row``'s

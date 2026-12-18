@@ -56,6 +56,7 @@ from covey.cards.topic_actions import GO_ON, PREFER_OTHER, RELAY, SWITCH_OPEN
 from covey.app.launch_models import available_models, catalog_changed, run_choice
 from covey.app.launch.preselection import switch_selection
 from covey.app.launch import model_usage
+from covey.app import binding_switch
 from covey.app.project import lead_harness
 from covey.core import failure, projects
 from covey.core.topics import route_message, topic_label
@@ -522,15 +523,13 @@ class HarnessSwitch(CardActionQueue):
                 outcome = ""
                 if busy:
                     env_like = SimpleNamespace(topics=self.topics, runtime=self.topics.runtime, state_dir=ctx.state_dir)
-                    plan = lead_harness.SwitchPlan(harness=name, model=model, effort=effort, work_mode=mode,
-                                                   key=record["selected_model"], budget=record.get("selected_effort") or "",
-                                                   label=str(choice.get("label") or f"{name} · {model or '默认模型'}"))
+                    plan = binding_switch.SwitchPlan(harness=name, model=model, effort=effort, work_mode=mode,
+                                                     label=str(choice.get("label") or f"{name} · {model or '默认模型'}"))
                     if force:
-                        outcome, switched = lead_harness.force_switch(env_like, app, target, chat, plan, op_id=click,
-                                                                      by="project")
+                        outcome, switched = binding_switch.force(env_like, app, target, chat, plan, op_id=click, by="project")
                     else:
-                        outcome, switched = lead_harness.defer_switch(env_like, target, chat, plan, op_id=click,
-                                                                      by="project")
+                        outcome, switched = binding_switch.defer(env_like, target, chat, plan, op_id=click, by="project",
+                                                                 lead=True)
                 else:
                     switched = switch_topic(self.topics, target, chat, record, name, model, effort, mode, place=place)
             except ValueError as exc:
@@ -539,8 +538,14 @@ class HarnessSwitch(CardActionQueue):
                     reason = reason.replace("请在最新的任务卡上重新打开换配置", "请在专项卡上重新点「换配置」")
                 self.refuse(ctx, path, record, app, target, chat, click, reason)
                 return
+            if switched is not None or busy:  # The choice is recorded when made: a busy lead switches later.
+                try:
+                    model_usage.record(ctx.state_dir, chat, record["selected_model"], record.get("selected_effort") or "",
+                                       mode, "switch", form=path.stem)
+                except OSError as exc:
+                    self.topics.runtime.log(f"model usage save failed: {type(exc).__name__}; the switch is done")
             if busy and outcome != "switched":
-                words = lead_harness.busy_words(outcome, plan.label, force) + "。"
+                words = binding_switch.busy_words(outcome, plan.label, force, lead=True) + "。"
                 title = "已换配置" if outcome in ("model", "applied") else "已安排强制换配置" if force else "已安排换配置"
                 by = by_line.line(ctx.state_dir, chat, str(event.get("operator_id") or ""), time.time())
                 done = {**record, "status": "done"}
@@ -548,12 +553,6 @@ class HarnessSwitch(CardActionQueue):
                     self.save(path, {**done, "sequence": record["sequence"]})
                     self.tell(app, target, chat, f"{words}\n{by}" if by else words, "done", click, bool(record.get("top_level")))
                 return
-            if switched is not None and not busy:  # A busy lead's choice is kept as the switch is made (lead_harness.py).
-                try:
-                    model_usage.record(ctx.state_dir, chat, record["selected_model"], record.get("selected_effort") or "",
-                                       mode, "switch", form=path.stem)
-                except OSError as exc:
-                    self.topics.runtime.log(f"model usage save failed: {type(exc).__name__}; the switch is done")
             # A stopped turn's 换个模型: it goes on now, on the new binding; its card follows in the topic's thread.
             went_on = self.go_on(ctx, record, click) if switched is not None and record.get("go_on") else None
             text = done_text(record, choice, effort, mode, place, switched, went_on)

@@ -127,7 +127,7 @@ class PredicateTest(Env):
             self.assertTrue(is_butler_topic(topic, CHAT), slot)
             self.assertEqual(track_of(topic, CHAT), slot)
             self.assertIs(is_butler_root(topic, CHAT), slot == 0)
-            self.assertIs(butler.traits(topic, CHAT), butler.BUTLER)
+            self.assertIs(butler.traits(topic, CHAT), butler.BUTLER if slot == 0 else butler.BUTLER_TRACK)
             self.assertFalse(is_butler_topic(topic, OTHER_CHAT))  # Another chat's slot is a stranger.
         self.assertEqual(butler_tracks.family_ids(CHAT), tuple(track_topic_id(CHAT, slot) for slot in range(SLOTS + 1)))
         self.assertFalse(is_butler_topic("ab" * 16, CHAT))
@@ -142,7 +142,8 @@ class PredicateTest(Env):
     def test_a_slot_is_listed_nowhere_with_the_butler_off_it_reads_as_one_whose_session_is_gone(self):
         self.tracks()
         with mock.patch.dict(os.environ, {butler.ENV: "0"}):
-            self.assertIs(butler.traits(track_topic_id(CHAT, 3), CHAT), butler.BUTLER_OFF)
+            self.assertIs(butler.traits(track_topic_id(CHAT, 3), CHAT), butler.BUTLER_TRACK_OFF)
+            self.assertIs(butler.traits(butler_topic_id(CHAT), CHAT), butler.BUTLER_OFF)
 
 
 class CallSitesTest(Env):
@@ -311,7 +312,7 @@ class TrackTopicFileTest(UnifiedCase):
         self.assertFalse(is_butler_topic(topic, CHAT))
         with mock.patch.dict(os.environ, {butler_tracks.ENV: "1"}):
             self.assertTrue(is_butler_topic(topic, CHAT))
-            self.assertEqual(butler.traits_of(self.read(topic)).name, "butler")  # topic.json says so, with chat_id.
+            self.assertEqual(butler.traits_of(self.read(topic)).role, "butler_track")  # topic.json says so, with chat_id.
 
     def test_each_slot_has_its_own_file_and_a_second_call_writes_nothing(self):
         first, second = self.keep(1), self.keep(3)

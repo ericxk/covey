@@ -16,7 +16,7 @@ from covey.app.launch.launch_submit import launch_in_progress
 from covey.cards.switch_form import UNCHANGED
 from covey.cards.recovery import BACKUP_KIND
 from covey.cards.topic_actions import SWITCH_OPEN
-from covey.core import projects, worker_failover
+from covey.core import model_config_scope, projects, worker_failover
 from covey.core.checkpoint import release_user_wait
 from covey.core.jobs import find_job_record, housekeep_job_record, upsert_job_record
 from covey.core.statuses import RUNNING
@@ -152,12 +152,13 @@ def switch_receipt(apps, before, after, lead=False, repos="") -> str:
     return "已换配置：" + "；".join(parts or ["已更新"]) + ("，负责人下一轮起由新会话接着做" if lead else "，下一句话起由新会话接着做")
 
 
-def busy_reason(topics, ctx, chat, action="确认更换"):
+def busy_reason(topics, ctx, chat, action="确认更换", *, busy_ok=False):
     """Why this topic cannot change its binding (or ``action`` it) now, or ''. A project's lead has no task card to stop
-    its turn on (its turns are short, and its wake-ups come by themselves): it is waited for."""
+    its turn on (its turns are short, and its wake-ups come by themselves): it is waited for. ``busy_ok``: a task queued or
+    running is no reason (a switch of a busy topic, app/binding_switch.py, made once it is over); every other check stays."""
     if launch_in_progress(ctx):
         return "本话题正在创建独立 worktree，完成后再" + action
-    if active_task(topics, ctx.state_dir, ctx.topic_id):
+    if not busy_ok and active_task(topics, ctx.state_dir, ctx.topic_id):
         if projects.is_lead_topic(Path(ctx.state_dir), ctx.topic_id, chat or None):
             return "负责人还有一轮在排队或在做，等它做完再" + action
         return "本话题还有任务在排队或执行，请先在任务卡上停止，停止完成后再" + action
@@ -206,15 +207,14 @@ def switch_topic(topics, ctx, chat, form, name, model, effort, work_mode="", *, 
     """Rebind the topic to `name`/`model`/`effort` in `work_mode` ("" the default) and, with ``place``
     ({workspace, workdir, run_mode, branch}), in another directory; returns (outgoing, incoming) bindings.
     A new work mode or place alone is a switch too: like any, it starts a fresh session. A project's lead switched by
-    the owner (换配置) keeps its own while the butler's setting stays as it is now (app/project/lead_harness.py ``OWN``);
-    ``following``: the lead brought to the butler's setting (app/project/lead_harness.py follow), which follows it on.
+    the owner (换配置) keeps its own until the owner sets it to follow again (core/model_config_scope.py ``mark``), whatever the butler's
+    setting does meanwhile; ``following``: the lead brought to the butler's setting (app/project/lead_harness.py follow), which
+    it follows on (``clear``). A move to a backup model leaves either as it was.
     ``form``'s ``failover``: a move to the 备用池's backup model (app/turns/worker_failover.py: {reason, auto, job_id, check}),
     which the topic then says it is on (core/worker_failover.py FIELD) and its handoff names; any other switch ends such a move."""
     failover = form.get("failover")
     topic = read_topic(ctx)
-    own = None
-    if isinstance(topic.get("project"), dict) and topic["project"].get("role") == projects.LEAD and not following:
-        own = butler_harness.configured(ctx.state_dir, topics.apps) or None
+    lead = isinstance(topic.get("project"), dict) and topic["project"].get("role") == projects.LEAD
     old_app = topics.apps.get(topic["harness_id"])
     new_app = topics.apps[name]
     topic_dir = ctx.history_path.parent
@@ -266,13 +266,12 @@ def switch_topic(topics, ctx, chat, form, name, model, effort, work_mode="", *, 
             topic["work_mode"] = work_mode
         else:
             topic.pop("work_mode", None)
-        if own:
-            topic[projects.LEAD_OWN] = own
+        if lead and following:
+            model_config_scope.clear(topic)
+        elif lead and not failover:
+            model_config_scope.mark(topic, by=str(form.get("by") or "switch"))
+        if not following or not butler_harness.effective(ctx.state_dir, topics.apps).get("backup"):
             topic.pop("failover_active", None)
-        else:
-            topic.pop(projects.LEAD_OWN, None)
-            if not following or not butler_harness.effective(ctx.state_dir, topics.apps).get("backup"):
-                topic.pop("failover_active", None)
         if failover:
             topic[worker_failover.FIELD] = worker_failover.mark(outgoing, incoming, failover["reason"],
                                                                 automatic=failover["auto"], job_id=failover["job_id"])

@@ -689,7 +689,7 @@ def stop_topic(env, app, ctx, chat, request, *, by, reason, note) -> tuple:
     return stopped, retired, close_open_launches(ctx, chat, getattr(env, "messenger", None), note), put_off(env, app, ctx, chat)
 
 
-from covey.app.project.lead_harness import put_off  # noqa: F401 - re-exported for web_ops and callers
+from covey.app.binding_switch import put_off  # noqa: F401 - re-exported for web_ops and callers
 
 
 def project_topic_stop(env, request):

@@ -9,7 +9,8 @@ from covey.app.turns import detached
 from covey.app.project import project_loop
 from covey.app.availability import check_or_raise
 from covey.app.launch.launch_submit import recover_worktree_launches
-from covey.app.topics import retired_notice, topic_target
+from covey.app.topics import retired_notice
+from covey.app.target_resolver import topic_target
 from covey.core import failure, timing, turn_source
 from covey.core.harness import backend_capabilities
 from covey.core.jobs import (context_for_job, find_job_record, harness_of, running_job_records,

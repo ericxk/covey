@@ -27,7 +27,8 @@ from covey.core.butler_opened import done
 from covey.core.jobs import find_job_record
 from covey.core.state import read_object
 from covey.core.text import cut
-from covey.core.topics import move_topic_message, topic_label
+from covey.core.butler import ROLE_LEAD
+from covey.core.topics import topic_label
 
 
 NO_CHAT = "还不知道用户和机器人的私聊（用户还没在私聊里发过消息），没有执行。"
@@ -151,20 +152,12 @@ def lead_target(env, record):
     """(app, context) of the project's lead topic, or None when its topic.json cannot be read or its Harness has no app here.
     ``Topics.target`` gives none for a lead (its Traits row is not a card target), and the lead's topic.json has no root
     message to address it by: the context comes from an alias of the Bridge's own, ``project-lead-<id>``, never a Feishu
-    message's id, that belongs to the lead (the way app/butler/butler_tracks.py ``enter`` gets a track's)."""
-    from covey.core.topics import load_topic
+    message's id, that belongs to the lead (app/target_resolver.py ``lead_context``)."""
+    from covey.app.target_resolver import resolve
 
-    state, chat, lead = Path(env.state_dir), str(record.get("chat_id") or ""), str(record.get("lead_topic_id") or "")
-    try:
-        topic = load_topic(state, lead)
-    except (OSError, ValueError):
-        return None
-    app = env.topics.apps.get(topic.get("harness_id"))
-    if app is None or topic.get("chat_id") != chat:
-        return None
-    alias = projects.LEAD_ALIAS_PREFIX + str(record["id"])
-    move_topic_message(state, lead, chat, alias)
-    return app, app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": alias})
+    found = resolve(env.topics, env.state_dir, record.get("chat_id"), record.get("lead_topic_id"),
+                    roles=(ROLE_LEAD,), project=str(record.get("id") or ""))
+    return None if found is None else (found.app, found.ctx)
 
 
 def lead_prompt(name, text, owner, items=(), *, cross_project=None) -> str:

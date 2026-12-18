@@ -990,7 +990,7 @@ class SendToolsTest(ToolsCase):
 
     def ordinary(self, root, number, **fields):
         """An ordinary topic of the owner's private chat whose root message is ``root``: its id as the Bridge derives it."""
-        from covey.app.topics import topic_target
+        from covey.app.target_resolver import topic_target
 
         topic = topic_target(self.app.topics.apps["claude"], CHAT, {"root_id": root}).topic_id  # Writes its topic.json.
         path = self.state / "topics" / topic / "topic.json"
@@ -2159,7 +2159,7 @@ class RunnerContinuationTest(ToolsCase):
                     effort=self.effort, workspace_name="project", workdir=str(self.work))
 
     def test_a_rootless_topic_is_entered_by_its_topic_json(self):
-        from covey.app.topics import topic_target
+        from covey.app.target_resolver import topic_target
 
         target = topic_target(self.claude, CHAT, json.loads(topic_file(self.state, LEAD).read_text()))
         self.assertEqual(target.topic_id, LEAD)

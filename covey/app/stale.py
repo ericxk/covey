@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from covey.app.form_cards import LAUNCH_FORM_LOCK, replace_form_card
 from covey.app.launch.launch import close_launch_form
 from covey.app.questions.questions import question_card_lock
-from covey.app.topics import topic_target
+from covey.app.target_resolver import topic_target
 from covey.cards.elements import notice_card
 from covey.core.jobs import housekeep_job_record, job_path, read_job_record
 from covey.core.locks import resource_lock, topic_lock

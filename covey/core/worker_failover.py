@@ -24,7 +24,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from covey.core import butler, butler_settings, devices, failure, scheduler_failover, turn_source
+from covey.core import butler, butler_settings, devices, failure, model_config_scope, scheduler_failover, turn_source
 from covey.core.butler_settings import WorkerFailover, WorkerRoute, WorkerRule
 from covey.core.jobs import find_job_record
 from covey.core.locks import resource_lock
@@ -117,13 +117,17 @@ def unfit(record, topic) -> str:
     """Why ``record``'s topic (its topic.json, ``topic``) is none the 备用池 moves; '' when it is an ordinary topic still on
     the binding the turn ran on. The butler, a project's lead (their backup is the 备用调度模型, app/turns/scheduler_failover.py),
     a 咨询通道, a 代答 topic (its model is the 代答 setting's), one on a device (its Harnesses are the device's), a frozen one and a
-    协作 ask's turn are not; nor a topic switched since (STALE)."""
-    if butler.traits(record.get("topic_id"), record.get("chat_id")) is not butler.TOPIC:
+    协作 ask's turn are not; nor a topic switched since (STALE). A lead given its own (core/model_config_scope.py) is
+    moved as an ordinary topic is (Traits ``failover_scope`` "scheduler_or_topic"); one on the butler's setting is not."""
+    scope = butler.traits(record.get("topic_id"), record.get("chat_id")).failover_scope
+    if scope not in ("topic", "scheduler_or_topic"):
         return "not an ordinary topic"
     if not turn_source.behavior(record).own_delivery:
         return "a collaboration ask"
     if not topic:
         return "no topic"
+    if scope == "scheduler_or_topic" and not model_config_scope.overridden(topic):
+        return "a lead on the butler's setting"
     if topic.get("proxy"):
         return "a proxy topic"
     if topic.get("retired"):

@@ -27,7 +27,8 @@ from covey.app.launch.launch_receipt import publish_receipt
 from covey.app.launch_models import available_models, catalog_changed, run_choice
 from covey.core.menu_choice import budget_effort, chosen_work_mode
 from covey.app.launch import model_usage
-from covey.app.topics import route_locked, topic_target
+from covey.app.topics import route_locked
+from covey.app.target_resolver import topic_target
 from covey.core.jobs import topic_job_records, upsert_job_record
 from covey.core.topics import load_topic, mark_home, read_topic, start_marks, topic_label, topic_title, workspace_locked
 from covey.core.statuses import WORKTREE_STATUS

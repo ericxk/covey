@@ -2097,7 +2097,9 @@ APP_ROOT = APP_COMPOSITION | {
     "health", "launch_models", "menu_panel", "old_paths", "prompts", "runner_ipc", "runtime", "stale", "submission",
     "account_pools",  # A Harness's pool of accounts, read by app/assist.py, app/panels and app/web alike.
     "kept_cards",  # The cards a click writes again, kept by app/turns (answers) and app/butler (relays), written by app/clicks.
-    "topic_links", "topics", "worktrees"}
+    "topic_links", "topics", "worktrees",
+    "target_resolver",  # The one lookup of the topic an op acts on, every role's (app/topics.py, app/web, app/project).
+    "binding_switch"}  # A switch of a topic with a turn running, deferred or forced, every role's (app/binding.py underneath).
 APP_LAYERS_FILE = REPO / "tests" / "golden" / "app_layers.json"
 
 

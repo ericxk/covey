@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.app import topic_links
+from covey.app import butler_harness, topic_links
 from covey.app.butler import butler_asks
 from covey.app.butler.butler_handoff import MERGED
 from covey.app.panels import bg_commands, owner_ledger, pins, revisits as revisit_rules
@@ -25,17 +25,18 @@ from covey.app.turns import live, worker_failover
 from covey.app.web import web_catalog, web_images, web_pairing, web_panel_slot, web_room, web_said, web_session, web_switch, web_turns
 from covey.app.project import project_lead, project_loop
 from covey.app.proxy import owner_send
+from covey.cards import settings_rows
 from covey.cards.owner_send import PICKS as DRAFT_PICKS
 from covey.app.project.project_facts import checkpoint_next, progress_line, rebound
 from covey.core import agent_command, bg, board_read, butler_tracks, channel_ids, collab, collab_records, delivery_state, failure, file_cache, history_index, job_archive, look, memory_words, notes, project_actions, project_checklist, project_library, project_memory, project_proposals, projects, revisit_checks, revisits, schedules, store, topic_first, topic_gist, turn_source, turn_words, ui_samples, waiting, web_sync
-from covey.core import butler_settings, owner_send as owner_send_records, scheduler_failover
+from covey.core import butler_settings, model_config_scope, owner_send as owner_send_records, scheduler_failover
 from covey.core import worker_failover as pool_rules
 from covey.core import autonomy_scope, night_auto_advance, topic_pins
 from covey.core import memory as core_memory, memstore
 from covey.core import progress as turn_progress
 from covey.core.attachments import split_feishu_tail, split_message_words, strip_topic_root
 from covey.core.history_storage import history_lines
-from covey.core.butler import butler_topic_id, is_butler_root_or_track, is_butler_topic
+from covey.core.butler import ROLE_LEAD, butler_topic_id, is_butler_root_or_track, traits_at
 from covey.core.butler import enabled as butler_on
 from covey.core.checkpoint import current as current_checkpoint, upload_ledger
 from covey.core.jobs import job_key, records_dir, select_job_records, topic_job_records, topic_turns, topic_window
@@ -1807,19 +1808,19 @@ class Collector:
             # lists it all the same, from the archive's manifests, so the page finds it and 取回 brings it back.
             shelved, shelved_whole = job_archive.topics_of(state, {chat, *self.scope})
             for topic, (chat_id, at) in shelved.items():
-                if topic not in jobs and not is_butler_topic(topic, chat_id) and not collab.is_channel(topic):
+                if topic not in jobs and not traits_at(state, topic, chat_id).coordinator and not collab.is_channel(topic):
                     self.archived[topic] = at
             # 话题索引 (data contract v103): every one of them has a row, recent or older (app/web/web_catalog.py), and so has a
             # project's lead the page no longer has whole (not one of ``self.leads``: its record gone): none of the readings above
             # takes a lead (is_butler_topic), as the 历史话题目录 listed it once, an old project's lead is still found.
             store_ = directory_store(records_dir(state))
             orphans = {topic for topic in store_.field_values("topic_id", chat_id=chat) - set(jobs)
-                       if topic not in self.leads and projects.is_lead_topic(state, topic, chat)}
+                       if topic not in self.leads and traits_at(state, topic, chat).role == ROLE_LEAD}
             led = {}
             for _, record in store_.query(chat_id=chat, topic_id=frozenset(orphans), readonly=True) if orphans else ():
                 led[record["topic_id"]] = max(led.get(record["topic_id"], 0), epoch_seconds(record.get("updated_at")) or 0)
             led.update({topic: at for topic, (chat_id, at) in shelved.items() if topic not in jobs and topic not in self.leads
-                        and topic not in led and chat_id == chat and projects.is_lead_topic(state, topic, chat_id)})
+                        and topic not in led and chat_id == chat and traits_at(state, topic, chat_id).role == ROLE_LEAD})
             with self.shared.lock:
                 where = {**{topic: chat_id for topic, (chat_id, _) in shelved.items()}, **self.shared.chat_of}
             self.catalog = web_catalog.members({**last, **led}, self.archived, elsewhere, where, self.scope)
@@ -2552,7 +2553,6 @@ class Collector:
         elif not (butler or project) and (outside := self.outside_of(topic)):
             # v95: a 直答话题 opened outside the owner's chats, fetched from a plugin's chat; v106: the page goes on with it there,
             # its reply kept on the page unless sent back (``can_reply_external``: whether that chat's plugin can take it now).
-            body["ops"] = list(web_sync.OUTSIDE_TOPIC_OPS)
             ext = data.get("external_session") if isinstance(data.get("external_session"), dict) else {}
             body["outside"] = {"title": cut(ext.get("chat_title"), 120),
                                "chat_type": "group" if ext.get("chat_type") == "group" else "p2p",
@@ -2572,6 +2572,22 @@ class Collector:
         moved = worker_failover.page_status(data) if not (butler or project) else None
         if moved:
             body["worker_failover"] = moved  # 干活话题备用池: on a backup model now; the bar's 切回原模型 (docs/web.md).
+        # What the page may do on it and how it behaves, whatever its role (core/butler.py Traits; docs/web.md 话题的 ops 和 caps),
+        # and the move to a backup model it is on in one shape whichever backup made it (``failover``).
+        row = traits_at(state, topic, chat)
+        retired = str(data.get("retired") or "")
+        body["ops"] = web_sync.topic_ops(row.role, group=bool(group_meta), left=bool(group_meta.get("chat", {}).get("left")),
+                                         outside="outside" in body, retired=retired,
+                                         movable=row.movable and projects.enabled() and not data.get("proxy"),
+                                         autonomy=not autonomy_scope.excluded(topic, data))
+        body["caps"] = {"switch_mode": row.switch_mode, "requires_bridge_tools": row.requires_bridge_tools,
+                        "supports_work_mode": row.supports_work_mode, "allow_question_aside": row.allow_question_aside,
+                        "question_blocks_input": row.question_blocks_input, "can_collab": row.can_collab,
+                        **({"readonly_reason": retired} if retired else {}),
+                        **({"config_source": body["config"]["source"]} if "config" in body else {})}
+        failover = self.failover_of(state, data, row)
+        if failover:
+            body["failover"] = failover
         gist = self.kept_gist(state, topic) if not (butler or project) else None
         if gist:
             body["gist"] = gist
@@ -2665,17 +2681,45 @@ class Collector:
     def group_fields(self, state, chat, topic) -> dict:
         """A group's topic's fields (data contract v61): ``chat`` (the group's view, ``scope``, without its names) and ``started_by``
         (the owner, or a member with the name the group's record keeps; none when its first task kept no sender). Active groups omit
-        ``ops`` (full control, app/web/web_ops.py chat_for); a group the bot has left limits ``ops`` to LEFT_GROUP_OPS."""
+        ``ops`` (full control, app/web/web_ops.py chat_for); a group the bot has left limits ``ops`` to LEFT_GROUP_OPS (both
+        written by ``topic_items``, core/web_sync.py topic_ops)."""
         view = self.scope[chat]
         out = {"chat": {key: view[key] for key in ("key", "space", "name", "open_url") if key in view}}
         if view.get("left"):
             out["chat"]["left"] = True
-            out["ops"] = list(web_sync.LEFT_GROUP_OPS)
         found = self.starter(state, chat, topic)
         if found:
             out["started_by"] = ({"by": "owner"} if self.is_owner(found)
                                  else {"by": "member", "name": str((view.get("names") or {}).get(found) or "")})
         return out
+
+    def failover_of(self, state, data, row) -> dict | None:
+        """The move to a backup model the topic (``data`` its topic.json, ``row`` its Traits) is on, in one shape: ``scope``
+        ``topic`` (the 备用池: an ordinary topic, or a lead given its own, core/model_config_scope.py) or ``scheduler`` (the
+        备用调度模型: the butler, and a lead on the butler's setting), ``from`` and ``to`` labels, ``reason`` and its words, ``at``,
+        ``reset_at`` (None when unknown) and ``restore_kind``, the 设置 row that undoes it. None when it is on none."""
+        scope = row.failover_scope
+        if scope == "topic" or (scope == "scheduler_or_topic" and model_config_scope.overridden(data)):
+            moved = worker_failover.page_status(data)
+            if moved is None:
+                return None
+            return {"scope": "topic", "from": moved["from"]["label"], "to": moved["to"]["label"], "reason": moved["reason"],
+                    "reason_words": moved["reason_words"], "at": moved["at"], "reset_at": None,
+                    "restore_kind": settings_rows.WORKER_BACKUP_RESTORE}
+        if scope not in ("scheduler", "scheduler_or_topic") or not scheduler_failover.path(state).exists():
+            return None
+        if row.role == ROLE_LEAD and data.get("failover_active") is not True:
+            return None  # A lead not rebound onto the backup (app/turns/scheduler_failover.py) runs on its own model still.
+        apps = getattr(getattr(self.env, "topics", None), "apps", None) or {}
+        status = scheduler_failover.status_view(
+            state, butler_harness.configured(state, apps), backups=butler_harness.backup_candidates(state, apps),
+            titles={name: getattr(getattr(app, "spec", None), "title", name) for name, app in apps.items()},
+            restore_kind=settings_rows.BACKUP_RESTORE)
+        if status is None:
+            return None
+        return {"scope": "scheduler", "from": status["primary_label"], "to": status["backup_label"],
+                "reason": status["reason_code"], "reason_words": status["reason_detail"], "at": status["at"],
+                "reset_at": status["reset_at"], "restore_kind": status["restore_kind"]}
 
     def spoke(self, data, row, job, topic) -> None:
         """An owner line of a group's topic that a member wrote (data contract v61): ``by`` ``member`` and ``by_name``, the name the
@@ -2701,7 +2745,7 @@ class Collector:
             return
         pure_butler = butler or is_butler_root_or_track(topic, chat)
         lead_pid = str(project.get("id") or "") if (project is not None and not pure_butler) else ""
-        if not pure_butler and not lead_pid and projects.is_lead_topic(state, topic, chat):
+        if not pure_butler and not lead_pid and traits_at(state, topic, chat).role == ROLE_LEAD:
             found_lead = projects.topic_project(state, topic)
             if found_lead is not None and found_lead.role == projects.LEAD:
                 lead_pid = str(found_lead.id)

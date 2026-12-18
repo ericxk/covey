@@ -106,9 +106,12 @@ class ShownTest(GroupCase):
         self.assertNotIn(GROUP, data["chat"]["key"])  # A short hash: the chat id itself is only in the link that opens it.
         self.assertIn("openChatId=" + GROUP, data["chat"]["open_url"])
         self.assertEqual(data["started_by"], {"by": "owner"})
-        self.assertNotIn("ops", data)  # The page does on it all it does on one of the chat's.
+        # The page does on it what it does on one of the chat's, save moving it into a project, its 托管 and long commands.
+        self.assertIn("say", data["ops"])
+        self.assertFalse(set(data["ops"]) & set(web_sync.GROUP_OFF))
         private = self.topic_item(TOPIC)
-        self.assertFalse({"chat", "started_by", "ops"} & set(private))  # The private chat's topics are as they were.
+        self.assertFalse({"chat", "started_by"} & set(private))  # The private chat's topics are as they were,
+        self.assertIn("topic_autonomy", private["ops"])  # with every op a topic of its own has.
 
     def test_a_members_topic_names_them_and_their_line_is_theirs(self):
         self.group_topic(MTOPIC, 13, sender=MEMBER, lines=(("user", "训练任务 OOM 了"), ("assistant", "改成 8 个进程就好")))

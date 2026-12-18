@@ -17,7 +17,8 @@ from covey.app.form_cards import LAUNCH_FORM_LOCK, publish_form, replace_form_ca
 from covey.app.launch_models import available_models
 from covey.app.launch.preselection import launch_selection
 from covey.app.launch import model_usage
-from covey.app.topics import route_locked, topic_target
+from covey.app.topics import route_locked
+from covey.app.target_resolver import topic_target
 from covey.core.jobs import job_key, topic_job_records, transition_job_record, upsert_job_record
 from covey.core.topics import load_topic, read_topic, topic_label
 from covey.feishu.messenger import CardWriteOp, deliver_card

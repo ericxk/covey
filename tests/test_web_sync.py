@@ -3703,7 +3703,8 @@ class ExtrasTest(WebCase):
         self.sync.push_once(T0)
         topics = {item["key"]: item["data"] for item in self.web.items("topic")}
         self.assertEqual(topics[TOPIC]["config"], {"model": "claude:opus", "effort": "high", "work_mode": "", "workspace": "ws1",
-                                                   "run_mode": "direct", "device": ""})
+                                                   "run_mode": "direct", "device": "", "source": "topic"})
+        self.assertEqual(topics[BUTLER]["config"]["source"], "global")  # The layer its binding comes from.
         self.assertIn("config", topics[BUTLER])
         self.assertEqual(topics[BUTLER]["config"]["model"].split(":", 1)[0], topics[BUTLER]["harness"])
         from covey.app.web import web_switch
@@ -3712,7 +3713,7 @@ class ExtrasTest(WebCase):
         self.assertEqual(web_switch.topic_config({"harness_id": "claude", "model": "opus-max", "workdir": "/wt/abc/repo",
                                                   "redaction": True}, menu, prefix="/wt/"),  # An old flag: not read (T947).
                          {"model": "claude:opus-x", "effort": "max", "work_mode": "", "workspace": "", "run_mode": "worktree",
-                          "device": ""})
+                          "device": "", "source": "topic"})
         self.assertIsNone(web_switch.topic_config({}))
 
     def test_a_switched_topic_names_the_model_it_is_bound_to_before_its_next_turn(self):

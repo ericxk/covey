@@ -44,7 +44,6 @@ from covey.app.butler.butler_env import reply
 from covey.app.panels.overview import UNSET_PHASES
 from covey.core import ask_kinds, butler_requests, butler, butler_settings, butler_tracks, devices, principles, projects, triage, turn_words
 from covey.core import job_archive, occupancy, topics
-from covey.core.butler import butler_topic_id
 from covey.core import limits
 from covey.core import butler_opened
 from covey.core.butler_opened import done, record_path
@@ -192,7 +191,7 @@ class ButlerTools:
         """None for a call the Bridge runs, else its answer."""
         chat = self.env.chat()
         record = read_job_record(job_file(self.env.state_dir, request.job_key)) if request.job_key else None
-        if (not chat or not record or not butler.is_butler_topic(record.get("topic_id"), chat)
+        if (not chat or not record or not butler.traits(record.get("topic_id"), chat).coordinator
                 or record.get("status") not in RUNNING):
             return reply(False, REFUSED)
         if request.tool not in self.handlers:
@@ -285,7 +284,7 @@ def _cross_chat_resolve(env, chat, ref, *, wanted_number: int | None = None,
     if not tid:
         return None
     tchat = str(meta.get("chat_id") or "")
-    if not tchat or tchat == chat or butler.is_butler_topic(tid, tchat) or meta.get("proxy"):
+    if not tchat or tchat == chat or butler.traits(tid, tchat).coordinator or meta.get("proxy"):
         return None
     if is_external_channel(meta):
         if not allow_external:
@@ -301,7 +300,7 @@ def _group_readonly_refusal(env, chat, ref, *, wanted_number: int | None = None)
     if not tid or is_external_channel(meta) or meta.get("proxy"):
         return ""
     tchat = str(meta.get("chat_id") or "")
-    if not tchat or tchat == chat or butler.is_butler_topic(tid, tchat):
+    if not tchat or tchat == chat or butler.traits(tid, tchat).coordinator:
         return ""
     if not readable_group_chat(env.state_dir, tchat, access=env.runtime.access):
         return ""
@@ -313,7 +312,7 @@ def archived_topic(env, chat, topic_id):
     """(topic_id, its records oldest first) of ``chat``'s own topic ``topic_id`` the board's reading of jobs/ may lack: quiet a
     month, every record of it went to jobs/archive/ (core/job_archive.py) while its topic.json stayed. Those are read where they
     are, the newest TURNS_KEPT of jobs/ and the archive together; None when it is no topic of ``chat`` or one of the butler's."""
-    if not topic_id or topic_data(env, topic_id).get("chat_id") != chat or butler.is_butler_topic(topic_id, chat):
+    if not topic_id or topic_data(env, topic_id).get("chat_id") != chat or butler.traits(topic_id, chat).coordinator:
         return None
     return topic_id, list(islice(topic_turns(env.state_dir, topic_id), job_archive.TURNS_KEPT))[::-1]
 
@@ -350,7 +349,7 @@ def resolve(env, chat, ref, records=None, *, allow_lead=False, allow_external=Fa
         elif refusal := _group_readonly_refusal(env, chat, ref, wanted_number=wanted):
             raise ValueError(refusal)
         raise ValueError(f"用户的私聊里没有话题 T{wanted}")
-    if ref in records and (allow_lead or not projects.is_lead_topic(env.state_dir, ref, chat)):
+    if ref in records and (allow_lead or not butler.traits_at(env.state_dir, ref, chat).role == butler.ROLE_LEAD):
         return ref, with_archived(env, ref, records[ref])
     if allow_lead:
         lead = _lead_resolve(env, chat, ref)
@@ -364,7 +363,7 @@ def resolve(env, chat, ref, records=None, *, allow_lead=False, allow_external=Fa
         raise ValueError(refusal)
     found = (archived_topic(env, chat, ref)
              if re.fullmatch("[0-9a-f]{16,128}", ref)
-             and (allow_lead or not projects.is_lead_topic(env.state_dir, ref, chat))
+             and (allow_lead or not butler.traits_at(env.state_dir, ref, chat).role == butler.ROLE_LEAD)
              and butler_tracks.track_of(ref, chat) is None
              else None)
     if found is not None:
@@ -444,7 +443,7 @@ def topics_list(env, request):
     skip = hidden_topics(state, chat, caller_lead[0] if caller_lead else "")
     rows = []
     for topic_id in (set(records) | set(questions)):
-        if butler.is_butler_topic(topic_id, chat) or topic_id in skip:
+        if butler.traits(topic_id, chat).coordinator or topic_id in skip:
             continue
         mine, asked = records.get(topic_id, []), questions.get(topic_id, [])
         group, groups, moved = topic_place(topic_id, mine, asked, unseen, now)
@@ -522,7 +521,7 @@ def archived_rows(env, chat, listed, query, room, unseen, now, *, skip=None) -> 
         skip = hidden_topics(Path(env.state_dir), chat)
     rows, count = [], 0
     for topic_id, _ in sorted(job_archive.topics_of(env.state_dir, {chat})[0].items(), key=lambda item: -item[1][1]):
-        if topic_id in listed or butler.is_butler_topic(topic_id, chat) or topic_id in skip:
+        if topic_id in listed or butler.traits(topic_id, chat).coordinator or topic_id in skip:
             continue
         if query:  # Its topic.json only to match: its row (``topic_row``) reads it for itself.
             data = topic_data(env, topic_id)
@@ -858,8 +857,7 @@ def topic_rename(env, request):
     if not isinstance(title, str):
         return reply(False, "title 要是文字（空字符串是恢复成自动的标题）。")
     state = Path(env.state_dir)
-    found = projects.topic_project(state, topic_id)
-    if topic_id == butler_topic_id(chat) or (found is not None and found.role == projects.LEAD):
+    if butler.traits_at(state, topic_id, chat).renamable != "topic":
         return reply(False, "管家和负责人的对话不能改名；专项在专项卡上改名。")
     cleaned = " ".join(title.split())
     if len(cleaned) > topics.TITLE_CHARS:
@@ -948,8 +946,7 @@ def _question_target(env, topic_id, chat):
     found = env.topics.target(env.state_dir, topic_id, chat)
     if found is not None:
         return found
-    project = projects.topic_project(env.state_dir, topic_id)
-    if project is None or project.role != projects.LEAD:
+    if butler.traits_at(env.state_dir, topic_id, chat).role != butler.ROLE_LEAD:
         return None
     try:
         topic = topics.load_topic(env.state_dir, topic_id)
@@ -962,7 +959,7 @@ def _question_target(env, topic_id, chat):
     if app is None:
         return None
     import dataclasses
-    from covey.app.topics import topic_target
+    from covey.app.target_resolver import topic_target
 
     base = getattr(getattr(app, "harness", None), "context", None)
     if getattr(app, "submission", None) is not None and base is not None:

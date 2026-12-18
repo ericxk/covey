@@ -130,7 +130,7 @@ class LeadDispatchGuardTest(lead_tests.ToolsCase):
         self.assertEqual([row.get("reuses") for row in acted if row["job"] == "lead-job"], [["fix", "fix"]])
 
     def test_heavy_topic_refusal_runs_before_take_in_approval_and_opened_ledger(self):
-        from covey.app.topics import topic_target
+        from covey.app.target_resolver import topic_target
 
         other = topic_target(self._claude(), CHAT, {"root_id": "om_heavy"}).topic_id
         path = self.state / "topics" / other / "topic.json"
@@ -251,7 +251,7 @@ class LeadDispatchGuardTest(lead_tests.ToolsCase):
         self.assertTrue(project_tools.handed_out(projects.read_record(self.state, PID)))
 
         # Non-member topic is refused.
-        from covey.app.topics import topic_target
+        from covey.app.target_resolver import topic_target
 
         outside = topic_target(self._claude(), CHAT, {"root_id": "om_out"}).topic_id
         write_topic(self.state, json.loads((self.state / "topics" / outside / "topic.json").read_text()),

@@ -307,7 +307,7 @@ class ReadersTest(unittest.TestCase):
             app = SimpleNamespace(backend=SimpleNamespace(capabilities=lambda ctx, declared=declared: declared,
                                                           compact_session=mock.Mock()), compaction=compaction)
             with self.subTest(declared.provides), \
-                    mock.patch.object(idle_compaction.contract, "traits_of", return_value=SimpleNamespace(own_turn=True)), \
+                    mock.patch.object(idle_compaction.contract, "traits_of", return_value=SimpleNamespace(bridge_compaction=True)), \
                     mock.patch.object(idle_compaction, "context_for_job", return_value=ctx):
                 idle_compaction.after_runner(gateway, app, job, ctx, None)
             self.assertEqual(compaction.request.called, asked)

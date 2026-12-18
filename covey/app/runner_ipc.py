@@ -28,7 +28,7 @@ from covey.core.run_dir import (ACKS, INBOX, REPLIES, REQUESTS, WAKE, ack, await
 from covey.core.steer import SteerNotReady, SteerRefused, SteerUncertain
 from covey.cards.launch_config import SUBMIT_PREFIX
 from covey.app.turns.policy_guard import requested
-from covey.app.topics import topic_target
+from covey.app.target_resolver import topic_target
 from covey.core.store import directory_store
 from covey.core.trace import RESTART_NOTE
 from covey.core.topics import load_topic

@@ -773,7 +773,7 @@ class TurnTest(TracksCase):
     def test_a_track_never_asks_for_a_compaction(self):
         compaction = mock.Mock()
         job = self.track_job()
-        with mock.patch.object(butler, "traits_of", return_value=butler.BUTLER):
+        with mock.patch.object(butler, "traits_of", return_value=butler.BUTLER_TRACK):
             session.compact_butler(compaction, self.ctx, job)
         compaction.set_requested.assert_not_called()
         compaction.supported.assert_not_called()

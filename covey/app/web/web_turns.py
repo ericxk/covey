@@ -48,7 +48,7 @@ from covey.cards import facts
 from covey.cards.answer_card import handed_words
 from covey.core import criteria, failure
 from covey.core import worker_failover as pool_rules
-from covey.core.butler import BUTLER, BUTLER_OFF, LEAD, LEAD_OFF, traits_of
+from covey.core.butler import ROLE_BUTLER, ROLE_LEAD, ROLE_TRACK, traits_of
 from covey.core.checkpoint import artifact_key, checkpoint_delivery, checkpoint_steps, read_checkpoint, shows_change, upload_ledger
 from covey.core import bg, history_index, projects, revisits, turn_source
 from covey.core.checkpoint import current as current_checkpoint
@@ -537,9 +537,9 @@ def failure_of(record, state_dir=None) -> dict | None:
         return None
     actions = list(view["actions"])
     seat = traits_of(record)
-    if seat.switch_config or seat in (LEAD, LEAD_OFF):
+    if seat.switch_config or seat.role == ROLE_LEAD:
         switch = SWITCH
-    elif seat in (BUTLER, BUTLER_OFF):
+    elif seat.role in (ROLE_BUTLER, ROLE_TRACK):  # The butler's own and its tracks: the shared setting.
         switch = SETTINGS
     else:
         switch = FEISHU

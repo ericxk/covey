@@ -57,7 +57,7 @@ from pathlib import Path
 from covey.core.jobs import find_job_record, records_dir, select_job_records, topic_job_records, topic_turns
 from covey.core import avatars, file_cache, look, projects, turn_words, waiting
 from covey.core import progress as turn_progress
-from covey.core.butler import is_butler_topic, traits
+from covey.core.butler import ROLE_LEAD, traits, traits_at
 from covey.core.collab import is_channel
 from covey.core.failure import failure_view
 from covey.core.metrics import run_start, timings_of
@@ -139,13 +139,13 @@ def pending_questions(state, chat) -> list:
 def speaker_of(state, topic_id, chat) -> str:
     """Who speaks for ``topic_id`` at ``chat``'s top level (core/look.py ``speaker``): 管家, 专项「名」· 负责人, or the
     topic's T number and title; '' for the butler's topic with the butler off (its answers are a topic's then)."""
-    role = traits(topic_id, chat).name
-    if role == "butler":
-        return look.speaker("butler")
-    if role == "lead":
-        return look.speaker("lead", name=projects.lead_record(state, topic_id, chat).get("name") or "")
-    if role in {"butler_off", "lead_off"}:
+    row = traits(topic_id, chat)
+    if row.coordinator and not row.own_turn:  # The butler off: its topics' answers are a topic's.
         return ""
+    if row.role == ROLE_LEAD:
+        return look.speaker("lead", name=projects.lead_record(state, topic_id, chat).get("name") or "")
+    if row.coordinator:
+        return look.speaker("butler")
     label, title = label_title(state, topic_id)
     return look.speaker("topic", label=label, title=title)
 
@@ -154,12 +154,12 @@ def avatar_of(state, topic_id, chat) -> str:
     """The picture of ``speaker_of``'s speaker (core/avatars.py): the butler's, the one kept for a project's lead; ''
     for a topic, whose T number is its badge (cards/ui.py topic_badge), and when it has no speaker or the lead's cannot
     be kept."""
-    role = traits(topic_id, chat).name
-    if role == "butler":
-        return avatars.BUTLER
-    if role == "lead":
+    row = traits(topic_id, chat)
+    if not (row.coordinator and row.own_turn):
+        return ""
+    if row.role == ROLE_LEAD:
         return avatars.lead_name(state, chat, projects.lead_record(state, topic_id, chat).get("id") or "")
-    return ""
+    return avatars.BUTLER
 
 
 def running_jobs(state, chat) -> list:
@@ -319,7 +319,7 @@ def topic_jobs(state, chat) -> dict:
     topics = {}
     for _, record in directory_store(records_dir(state)).query(chat_id=chat, readonly=True):
         topic_id = record.get("topic_id")
-        if isinstance(topic_id, str) and topic_id and not is_butler_topic(topic_id, chat) and not is_channel(topic_id):
+        if isinstance(topic_id, str) and topic_id and not traits(topic_id, chat).coordinator and not is_channel(topic_id):
             topics.setdefault(topic_id, []).append(record)
     for records in topics.values():
         records.sort(key=job_number)
@@ -329,7 +329,7 @@ def topic_jobs(state, chat) -> dict:
 def has_topics(state, chat) -> bool:
     """Whether ``chat`` ever had a topic: a job record of a topic that is not the butler's. The card that has nothing
     to list tells a first use from a clear board with it (cards/ui.py empty_words)."""
-    return any(isinstance(topic_id, str) and topic_id and not is_butler_topic(topic_id, chat)
+    return any(isinstance(topic_id, str) and topic_id and not traits(topic_id, chat).coordinator
                and not is_channel(topic_id)
                for topic_id in directory_store(records_dir(state)).field_values("topic_id", chat_id=chat))
 
@@ -412,7 +412,7 @@ def mark_seen(state, chat, topic, now) -> bool:
     ended = max((ended_at(record) for record in topic_job_records(state, topic, readonly=True, chat_id=chat)
                  if record.get("status") not in RUNNING and not unrun(record)), default=0.0)
     read = read_seen(state)
-    lead = projects.is_lead_topic(state, topic, chat)
+    lead = traits_at(state, topic, chat).role == ROLE_LEAD
     if topic in read and read[topic] >= (now if lead else ended):
         return False
     return bool(record_reads(state, {topic: max(now, ended)}))
@@ -765,7 +765,7 @@ def waiting_leads(state, chat, found_waits: Waits) -> frozenset[str]:
     return frozenset(
         wait.topic for wait in found_waits.all
         if wait.topic and wait.topic not in inactive
-        and (wait.topic in active_leads or projects.is_lead_topic(state, wait.topic, chat))
+        and (wait.topic in active_leads or traits_at(state, wait.topic, chat).role == ROLE_LEAD)
     )
 
 

@@ -36,7 +36,7 @@ import random
 import time
 from typing import NamedTuple
 
-from covey.app.topics import topic_target
+from covey.app.target_resolver import topic_target
 from covey.app.turns.outbox import REDELIVER_LABEL, REDELIVER_NOTE, RETRY_NOTE, retry_label
 from covey.cards.recovery import (FOLLOW_UP_NOTES, FOLLOW_UPS, OTHER_HARNESS, POLICY_STOP_LABEL, REPORT_NOTE, SWITCH_MODEL,
                                   backup_note, failure_details, interrupted_summary, result_actions, result_note, retry_status,

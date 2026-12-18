@@ -91,7 +91,7 @@ from collections import namedtuple
 from contextlib import contextmanager
 from pathlib import Path
 
-from covey.app import butler_harness
+from covey.app import binding_switch, butler_harness
 from covey.app.panels import revisits
 from covey.app.turns import auto_retry
 from covey.app.project import lead_harness, project_context, project_end, project_lead, triage as triage_flow
@@ -1530,7 +1530,7 @@ class ProjectLoop:
             lead = str(record.get("lead_topic_id") or "")
             chat = str(record.get("chat_id") or "")
             if lead:
-                lead_harness.consume_pending(self.env, self.env.state_dir, lead, chat)
+                binding_switch.consume_pending(self.env, self.env.state_dir, lead, chat)
             lead_harness.follow(self.env.topics, self.env.state_dir, record)
         except Exception as exc:  # noqa: BLE001 - it tries again at the next look
             self.runtime.log(f"project lead follow failed project={str(record.get('id'))[:8]}: {type(exc).__name__}")
@@ -1640,7 +1640,7 @@ class ProjectLoop:
         switching = pending_switch_of(state, lead, now) if lead else None
         if switching is not None and (switching.get("force") or active_task(self.env.topics, state, lead)):
             # The owner's switch waits for the lead's turn to end (``follow`` makes it at the look after): no wake under the
-            # old binding meanwhile. One that waits for nothing but the owner's answer (lead_harness.py consume_pending)
+            # old binding meanwhile. One that waits for nothing but the owner's answer (app/binding_switch.py consume_pending)
             # holds nothing: the lead goes on as it is until then.
             return
         if hold(record, now) == "tokens":

@@ -10,13 +10,12 @@ Harness this Bridge has no app for (one it does not enable, or does not know), n
 from __future__ import annotations
 
 import dataclasses
-import re
 
+from covey.app.target_resolver import WORKERS, resolve, topic_target
 from covey.core.jobs import topic_job_records, upsert_job_record
-from covey.core.butler import traits
 from covey.core.roster import NAMES
 from covey.core.state import write_json
-from covey.core.topics import load_topic, read_topic, retired_topic
+from covey.core.topics import read_topic, retired_topic
 from covey.core.locks import LOCK, topic_lock
 from covey.core.workspaces import topic_context
 
@@ -40,15 +39,6 @@ class RetiredHarness(ValueError):
     def __init__(self, name, topic):
         super().__init__(retired_notice(name))
         self.name, self.topic = name, topic
-
-
-def topic_target(app, chat_id, topic):
-    """``app``'s context for the topic whose topic.json is ``topic``, as a message in its thread of ``chat_id``. A topic
-    with no root message (a project's lead, the butler's) is entered by its topic.json alone (Submission.rootless_context):
-    its root id of '' would give the context of no topic (T1170)."""
-    if not str(topic.get("root_id") or ""):
-        return app.submission.rootless_context(app.harness.context, topic)
-    return app.submission.event_context(app.harness.context, {"chat_id": chat_id, "message_id": topic["root_id"]})
 
 
 def route_locked(ctx):
@@ -105,19 +95,10 @@ class Topics:
     def target(self, state_dir, topic_id, chat_id):
         """(app, context, topic.json) of the topic a card names, or None when the id is not a topic's, its
         topic.json cannot be read, its Harness has no app, the topic is another chat's, a frozen one
-        (core/topics.py retired_topic) or it is the butler's (app/butler/butler.py: no root message to address it
-        by)."""
-        if not isinstance(topic_id, str) or not re.fullmatch("[0-9a-f]{16,128}", topic_id):
-            return None
-        try:
-            topic = load_topic(state_dir, topic_id)
-        except (OSError, ValueError):
-            return None
-        app = self.apps.get(topic.get("harness_id"))
-        if (app is None or topic.get("chat_id") != chat_id or not traits(topic_id, chat_id).card_target
-                or topic.get("retired")):
-            return None
-        return app, topic_target(app, chat_id, topic), topic
+        (core/topics.py retired_topic) or it is the butler's or a lead's (no root message to address it by, Traits.card_target):
+        app/target_resolver.py ``resolve`` for an ordinary topic."""
+        found = resolve(self, state_dir, chat_id, topic_id, roles=WORKERS)
+        return None if found is None else (found.app, found.ctx, found.data)
 
     def switch_target(self, state_dir, topic_id, chat_id):
         """(app_or_none, context, topic.json) of a topic eligible for Harness/model switching, or None.
@@ -125,21 +106,8 @@ class Topics:
         Allows topics frozen by a retired Harness or provider (or bound to a currently disabled Harness) to switch
         onto an active Harness while still refusing retired front-desk topics and other chats.
         """
-        if not isinstance(topic_id, str) or not re.fullmatch("[0-9a-f]{16,128}", topic_id):
-            return None
-        try:
-            topic = load_topic(state_dir, topic_id)
-        except (OSError, ValueError):
-            return None
-        retired = str(topic.get("retired") or "")
-        if (topic.get("chat_id") != chat_id or not traits(topic_id, chat_id).card_target
-                or retired not in SWITCHABLE_RETIRED):
-            return None
-        app = self.apps.get(topic.get("harness_id"))
-        carrier = app or self.apps.get(self.default) or next(iter(self.apps.values()), None)
-        if carrier is None:
-            return None
-        return app, topic_target(carrier, chat_id, topic), topic
+        found = resolve(self, state_dir, chat_id, topic_id, roles=WORKERS, retired=SWITCHABLE_RETIRED, carrier=True)
+        return None if found is None else (found.app, found.ctx, found.data)
 
     def route_or_refuse(self, ctx, event):
         """route(), or None once a message or click in a frozen topic, or in one bound to a Harness this Bridge has no

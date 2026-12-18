@@ -19,13 +19,14 @@ from support.fake_lark import FakeCardKit
 from test_dispatch_cards import CHAT
 from test_project_upgrade import UpCase
 
+from covey.app import binding_switch, target_resolver
 from covey.app.binding import PENDING_SWITCH
 from covey.app.launch import harness_switch as hs
 from covey.app.web import web_switch, web_turns
 from covey.app.project import lead_harness, project_facts
 from covey.app.web.web_ops import Ops
 from covey.cards import switch_form
-from covey.core import butler, butler_settings, projects
+from covey.core import butler, butler_settings, model_config_scope, projects
 from covey.core.harness import HarnessCapabilities
 from covey.core.jobs import job_path, upsert_job_record
 from covey.core.roster import CORE_HARNESSES
@@ -83,11 +84,12 @@ class BindingTest(unittest.TestCase):
         self.assertEqual(lead_harness.wanted_of({"harness": "", "model": "m"}), {})
         self.assertEqual(lead_harness.wanted_of("codex"), {})
 
-    def test_a_lead_keeps_its_own_only_while_the_butlers_is_what_it_was(self):
+    def test_a_lead_given_its_own_keeps_it_and_an_older_mark_only_while_the_butlers_is_what_it_was(self):
         butler_now = {"harness": "claude", "model": "opus-x", "effort": "max"}
-        self.assertTrue(lead_harness.keeps_own({"lead_own": dict(butler_now)}, butler_now))
-        self.assertFalse(lead_harness.keeps_own({"lead_own": {**butler_now, "effort": "low"}}, butler_now))
-        self.assertFalse(lead_harness.keeps_own({}, butler_now))
+        self.assertTrue(model_config_scope.explicit({model_config_scope.OVERRIDE: {"at": 1, "by": "web"}}, butler_now))
+        self.assertTrue(model_config_scope.explicit({"lead_own": dict(butler_now)}, butler_now))
+        self.assertFalse(model_config_scope.explicit({"lead_own": {**butler_now, "effort": "low"}}, butler_now))
+        self.assertFalse(model_config_scope.explicit({}, butler_now))
 
 
 class SettingsFileTest(unittest.TestCase):
@@ -116,7 +118,7 @@ class StartTest(UpCase):
         self.assertEqual((lead["harness_id"], lead["model"], lead["effort"]), ("claude", "claude-opus-x", "medium"))
         self.assertEqual((lead["workspace_name"], lead["binding_revision"]), ("project", 1))  # Where it reads: unchanged.
         self.assertNotIn("lead", project["origin"])
-        self.assertNotIn(projects.LEAD_OWN, lead)
+        self.assertNotIn(model_config_scope.OVERRIDE, lead)
         self.assertTrue(any("harness=claude from=butler" in line for line in self.logs), self.logs[-5:])
 
     def test_a_harness_the_call_names_is_the_leads_own_and_one_that_cannot_lead_opens_nothing(self):
@@ -124,7 +126,7 @@ class StartTest(UpCase):
         self.assertEqual(lead["harness_id"], "codex")
         self.assertEqual(project["origin"]["lead"]["harness"], "codex")
         # Its own while the butler's setting stays as it is now (app/project/lead_harness.py follow).
-        self.assertEqual(lead[projects.LEAD_OWN]["harness"], "claude")
+        self.assertEqual(lead[model_config_scope.OVERRIDE]["by"], "call")
         with without_tools():
             refused = self.start("p2", project=True, title="另一个", prompt="x", harness="dsh")
         self.assertFalse(refused["ok"])
@@ -201,7 +203,7 @@ class FollowTest(UpCase):
         self.assertEqual((topic["harness_id"], topic["model"], topic["effort"], topic["binding_revision"]),
                          ("codex", "codex-model", "high", 2))
         self.assertEqual([each["to"]["harness_id"] for each in topic["switches"]], ["codex"])
-        self.assertNotIn(projects.LEAD_OWN, topic)  # It follows on.
+        self.assertNotIn(model_config_scope.OVERRIDE, topic)  # It follows on.
         self.assertTrue(projects.is_lead_topic(self.state, self.lead, CHAT))
 
     def test_a_question_the_owner_has_not_answered_holds_a_new_harness(self):
@@ -219,14 +221,34 @@ class FollowTest(UpCase):
         _, context, topic, _ = found
         form = {"harness_id": topic["harness_id"], "binding_revision": topic["binding_revision"], "job_id": None}
         switch_topic(self.app.topics, context, CHAT, form, "codex", "codex-model", "high")
-        self.assertEqual(self.topic()[projects.LEAD_OWN], {"harness": "claude", "model": "claude-opus-x", "effort": "medium"})
+        self.assertEqual(self.topic()[model_config_scope.OVERRIDE]["by"], "switch")
         self.assertEqual(self.follow(), "")
         self.assertEqual(self.topic()["harness_id"], "codex")
+        # A change of the butler's setting never writes over it (the project layer over the global one).
         butler_settings.update(self.state, harness="agy", model="agy-model", effort="")
+        self.assertEqual(self.follow(), "")
+        self.assertEqual(self.topic()["harness_id"], "codex")
+        # 恢复跟随 drops its own: the next look brings it to the setting.
+        lead_harness.rewrite(topic_file(self.state, self.lead), model_config_scope.clear)
         self.assertEqual(self.follow(), "harness")
         topic = self.topic()
         self.assertEqual((topic["harness_id"], topic["model"]), ("agy", "agy-model"))
-        self.assertNotIn(projects.LEAD_OWN, topic)
+        self.assertNotIn(model_config_scope.OVERRIDE, topic)
+
+    def test_an_older_mark_is_kept_as_its_own_while_the_setting_is_what_it_was_and_dropped_once_it_moved(self):
+        primary = {"harness": "claude", "model": "claude-opus-x", "effort": "medium"}
+        lead_harness.rewrite(topic_file(self.state, self.lead),
+                             lambda data: data.update(model="claude-own", lead_own=dict(primary)) or True)
+        self.assertEqual(self.follow(), "")
+        topic = self.topic()
+        self.assertNotIn("lead_own", topic)
+        self.assertEqual((topic["model"], topic[model_config_scope.OVERRIDE]["by"]), ("claude-own", "legacy"))
+        lead_harness.rewrite(topic_file(self.state, self.lead),
+                             lambda data: (data.pop(model_config_scope.OVERRIDE), data.update(lead_own={**primary, "effort": "low"})) and True)
+        self.assertEqual(self.follow(), "model")
+        topic = self.topic()
+        self.assertNotIn("lead_own", topic)
+        self.assertEqual(topic["model"], "claude-opus-x")
 
     def test_the_loop_brings_active_and_paused_leads_along(self):
         from covey.app.project import project_loop
@@ -321,7 +343,7 @@ class CardSwitchTest(UpCase):
         self.assertEqual([s["to"]["harness_id"] for s in topic["switches"]], ["codex"])
         self.assertTrue(projects.is_lead_topic(self.state, self.lead, CHAT))
         # Its own while the butler's setting stays as it is (app/project/lead_harness.py follow).
-        self.assertEqual(topic[projects.LEAD_OWN]["harness"], "claude")
+        self.assertIn(model_config_scope.OVERRIDE, topic)
         words = hs.done_text(done, done["models"]["codex:codex-model"], topic["effort"], "", None,
                              (done["switched"]["from"], done["switched"]["to"]))
         self.assertIn("专项「迁移订单库」的负责人", words)
@@ -705,7 +727,7 @@ class CardSwitchTest(UpCase):
         from covey.app.binding import PENDING_SWITCH
         from covey.app.launch import model_usage
         self.busy()
-        with mock.patch.object(lead_harness, "stop_lead_jobs") as stopped, \
+        with mock.patch.object(binding_switch, "stop_jobs") as stopped, \
                 mock.patch.object(model_usage, "record") as used:
             state, words = self.page_switch("op-hot", "claude:claude-model")
         self.assertEqual(state, "done", words)
@@ -714,7 +736,7 @@ class CardSwitchTest(UpCase):
         topic = self.topic()
         self.assertEqual((topic["harness_id"], topic["model"], topic["binding_revision"]), ("claude", "claude-model", 1))
         self.assertNotIn(PENDING_SWITCH, topic)
-        self.assertEqual(topic[projects.LEAD_OWN]["harness"], "claude")
+        self.assertIn(model_config_scope.OVERRIDE, topic)
         self.assertEqual(used.call_args.args[2], "claude:claude-model")
         self.assertEqual(json.loads(job_path(self.state, "lead-busy-19").read_text())["status"], "running")
 
@@ -723,7 +745,7 @@ class CardSwitchTest(UpCase):
         跟随管家不覆盖；这一轮结束后自动换过去。"""
         from covey.app.binding import PENDING_SWITCH, pending_switch_of
         self.busy()
-        with mock.patch.object(lead_harness, "stop_lead_jobs") as stopped:
+        with mock.patch.object(binding_switch, "stop_jobs") as stopped:
             state, words = self.page_switch("op-later", "codex:codex-model")
         self.assertEqual(state, "done", words)
         self.assertIn("这一轮做完后将自动切换为", words)
@@ -734,7 +756,7 @@ class CardSwitchTest(UpCase):
         self.assertEqual(lead_harness.follow(self.app.topics, self.state, self.project), "wait")
         upsert_job_record(self.state, "lead-busy-19", topic_id=self.lead, chat_id=CHAT, job_id=19, status="done",
                           harness_id="claude")
-        self.assertIsNotNone(lead_harness.consume_pending(self.env, self.state, self.lead, CHAT, notify=False))
+        self.assertIsNotNone(binding_switch.consume_pending(self.env, self.state, self.lead, CHAT, notify=False))
         self.assertEqual(self.topic()["harness_id"], "codex")
         self.assertNotIn(PENDING_SWITCH, self.topic())
 
@@ -746,7 +768,7 @@ class CardSwitchTest(UpCase):
         self.assertFalse(form["active_task"])
         self.click(form, hs.MODEL, "codex:codex-model")
         self.busy(number=23)
-        with mock.patch.object(lead_harness, "stop_lead_jobs") as stopped, \
+        with mock.patch.object(binding_switch, "stop_jobs") as stopped, \
                 mock.patch.object(hs, "notice_card", wraps=hs.notice_card) as drawn:
             self.click(json.loads(path.read_text()), hs.CONFIRM)
         stopped.assert_not_called()
@@ -784,7 +806,7 @@ class CardSwitchTest(UpCase):
         queued = SimpleNamespace(job_id=31, message_id="lead-queued-31", execution_started=False, cancelled_before_start=False)
         with mock.patch.object(self.app.runtime.jobs, "topic_jobs", return_value=[queued]), \
                 mock.patch.object(TaskControls, "cancel_reply_job_from_card", autospec=True, return_value=True) as cancel:
-            lead_harness.stop_lead_jobs(self.env, app, ctx, CHAT, "op-q", "web")
+            binding_switch.stop_jobs(self.env, app, ctx, CHAT, "op-q", "web")
         cancel.assert_called_once()
         self.assertTrue(cancel.call_args.kwargs["queued_only"])
         action = cancel.call_args.args[2]
@@ -801,11 +823,11 @@ class CardSwitchTest(UpCase):
         folder = self.state / "questions"
         folder.mkdir(parents=True, exist_ok=True)
         write_json(folder / "q1.json", {"topic_id": self.lead, "chat_id": CHAT, "status": "pending"})
-        self.assertIsNone(lead_harness.consume_pending(self.env, self.state, self.lead, CHAT, notify=False))
+        self.assertIsNone(binding_switch.consume_pending(self.env, self.state, self.lead, CHAT, notify=False))
         self.assertEqual(self.topic()["harness_id"], "claude")
         self.assertIsNotNone(pending_switch_of(self.state, self.lead))
         write_json(folder / "q1.json", {"topic_id": self.lead, "chat_id": CHAT, "status": "answered"})
-        self.assertIsNotNone(lead_harness.consume_pending(self.env, self.state, self.lead, CHAT, notify=False))
+        self.assertIsNotNone(binding_switch.consume_pending(self.env, self.state, self.lead, CHAT, notify=False))
         self.assertEqual(self.topic()["harness_id"], "codex")
 
     def test_a_switch_that_never_came_is_dropped_and_said_once(self):
@@ -819,8 +841,8 @@ class CardSwitchTest(UpCase):
         said = []
         for each in self.app.topics.apps.values():
             each.messenger.reply = mock.Mock(side_effect=lambda *a, **k: said.append(a[2]))
-        self.assertIsNone(lead_harness.consume_pending(self.env, self.state, self.lead, CHAT))
-        self.assertIsNone(lead_harness.consume_pending(self.env, self.state, self.lead, CHAT))
+        self.assertIsNone(binding_switch.consume_pending(self.env, self.state, self.lead, CHAT))
+        self.assertIsNone(binding_switch.consume_pending(self.env, self.state, self.lead, CHAT))
         self.assertNotIn(PENDING_SWITCH, self.topic())
         self.assertEqual(len(said), 1, said)
         self.assertIn("一直没能生效", said[0])
@@ -840,12 +862,12 @@ class CardSwitchTest(UpCase):
         topic = self.topic()
         topic[PENDING_SWITCH]["at"] -= PENDING_SWITCH_TTL + 5
         write_json(topic_file(self.state, self.lead), topic, ensure_ascii=False, indent=2)
-        self.assertIsNone(lead_harness.consume_pending(self.env, self.state, self.lead, CHAT))
+        self.assertIsNone(binding_switch.consume_pending(self.env, self.state, self.lead, CHAT))
         self.assertNotIn(PENDING_SWITCH, self.topic())
         self.page_switch("op-new", "codex:codex-model")
         upsert_job_record(self.state, "lead-busy-19", topic_id=self.lead, chat_id=CHAT, job_id=19, status="done",
                           harness_id="claude")
-        self.assertIsNotNone(lead_harness.consume_pending(self.env, self.state, self.lead, CHAT))
+        self.assertIsNotNone(binding_switch.consume_pending(self.env, self.state, self.lead, CHAT))
         self.assertEqual(self.topic()["harness_id"], "codex")
         self.assertEqual(said, [])
 
@@ -855,8 +877,8 @@ class CardSwitchTest(UpCase):
         from covey.core import topics as core_topics
         record = {**self.project}
         record.pop("card", None)
-        with mock.patch.object(lead_harness.projects, "lead_record", return_value=record), \
-                mock.patch.object(lead_harness, "move_topic_message", wraps=core_topics.move_topic_message) as moved:
+        with mock.patch.object(target_resolver.projects, "lead_record", return_value=record), \
+                mock.patch.object(target_resolver, "move_topic_message", wraps=core_topics.move_topic_message) as moved:
             for _ in range(3):
                 found = lead_harness.target(self.app.topics, self.state, self.lead, CHAT)
                 self.assertEqual(found[1].topic_id, self.lead)
@@ -882,10 +904,10 @@ class CardSwitchTest(UpCase):
     def test_a_busy_leads_switch_to_what_it_runs_already_is_no_change(self):
         """负责人运行中点确认、选的就是它现在的配置：和空闲时一样回“先改一项”，不写成用户自己选的、不记用量。"""
         _, context, topic, _ = lead_harness.target(self.app.topics, self.state, self.lead, CHAT)
-        plan = lead_harness.SwitchPlan(harness=topic["harness_id"], model=topic["model"], effort=topic["effort"])
+        plan = binding_switch.SwitchPlan(harness=topic["harness_id"], model=topic["model"], effort=topic["effort"])
         with self.assertRaisesRegex(ValueError, switch_form.UNCHANGED):
-            lead_harness.defer_switch(self.env, context, CHAT, plan)
-        self.assertNotIn(projects.LEAD_OWN, self.topic())
+            binding_switch.defer(self.env, context, CHAT, plan, lead=True)
+        self.assertNotIn(model_config_scope.OVERRIDE, self.topic())
 
     def test_a_force_switch_made_first_by_the_turns_end_says_it_is_done(self):
         """强制切换短等的时候旧轮退出了、它的结束回调先换好：回执说已停下并切换，不说“停稳后将自动切换”。"""
@@ -894,8 +916,8 @@ class CardSwitchTest(UpCase):
         def turn_ends(*_args, **_kwargs):
             upsert_job_record(self.state, "lead-busy-19", topic_id=self.lead, chat_id=CHAT, job_id=19,
                               status="cancelled", harness_id="claude")
-            self.assertIsNotNone(lead_harness.consume_pending(self.env, self.state, self.lead, CHAT, notify=False))
-        with mock.patch.object(lead_harness, "stop_lead_jobs", side_effect=turn_ends):
+            self.assertIsNotNone(binding_switch.consume_pending(self.env, self.state, self.lead, CHAT, notify=False))
+        with mock.patch.object(binding_switch, "stop_jobs", side_effect=turn_ends):
             state, words = self.page_switch("op-race", "codex:codex-model", force=True)
         self.assertEqual(state, "done", words)
         self.assertIn("已停止负责人当前轮并切换为", words)
@@ -922,8 +944,8 @@ class CardSwitchTest(UpCase):
         # 2. With force=True when runner hasn't exited yet: persists pending_switch, exposes it in topic_config,
         # blocks ProjectLoop wake-ups and butler follow, then applies automatically once the job finishes.
         with mock.patch.object(self.app.runtime.access, "owner_chat", return_value=CHAT), \
-                mock.patch.object(lead_harness, "FORCE_SWITCH_WAIT", 0.05), \
-                mock.patch.object(lead_harness, "FORCE_SWITCH_POLL", 0.01):
+                mock.patch.object(binding_switch, "FORCE_SWITCH_WAIT", 0.05), \
+                mock.patch.object(binding_switch, "FORCE_SWITCH_POLL", 0.01):
             state_pending, msg_pending = ops.run(
                 {"kind": "switch", "op_id": "op-f1", "topic_key": self.lead, "payload": {**base_cfg, "force": True}}
             )
@@ -935,7 +957,7 @@ class CardSwitchTest(UpCase):
         # Once the stuck job finishes, consume_pending completes the switch and clears pending_switch.
         upsert_job_record(self.state, "lead-stuck", topic_id=self.lead, chat_id=CHAT, job_id=19, status="cancelled",
                           harness_id="claude")
-        switched = lead_harness.consume_pending(self.env, self.state, self.lead, CHAT, notify=False)
+        switched = binding_switch.consume_pending(self.env, self.state, self.lead, CHAT, notify=False)
         self.assertIsNotNone(switched)
         self.assertEqual(self.topic()["harness_id"], "codex")
         self.assertNotIn(PENDING_SWITCH, self.topic())
@@ -949,13 +971,13 @@ class CardSwitchTest(UpCase):
         card_json = json.dumps(switch_form.build_switch_card(updated), ensure_ascii=False)
         self.assertIn("停止并更换", card_json)
         self.assertIn('"force": "1"', card_json)
-        # Simulate stop_lead_jobs releasing the running job record so inline force_switch completes immediately.
+        # Simulate stop_jobs releasing the running job record so inline force_switch completes immediately.
         def release_job(*_a, **_kw):
             upsert_job_record(self.state, "lead-card-busy", topic_id=self.lead, chat_id=CHAT, job_id=20,
                               status="cancelled", harness_id="codex")
         ev = {"chat_id": CHAT, "event_id": "ev-force-confirm", "message_id": updated["message_id"],
               "action_value": {"kind": hs.CONFIRM, "token": updated["token"], "force": "1"}}
-        with mock.patch.object(lead_harness, "stop_lead_jobs", side_effect=release_job), \
+        with mock.patch.object(binding_switch, "stop_jobs", side_effect=release_job), \
                 mock.patch.object(self.switch, "submit", side_effect=lambda busy, handler, *args: handler(*args) or True), \
                 FakeCardKit({"data": {}}):
             self.switch.dispatch(self.ctx, ev)

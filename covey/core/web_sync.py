@@ -187,10 +187,48 @@ LEFT_GROUP_OPS = ("seen", "dismiss", "topic_pin", "topic_rename", "steps_fetch",
 # that chat (app/web/web_ops.py chat_for): all it does on a topic of their own (data contract v106), save moving it into a project
 # (``topic_move``) and asking several at once (a ``say`` with ``to``). A ``say`` there is a turn of its own whose reply stays on the
 # page unless it says ``reply_external`` (core/agent_command.py WEB_REPLY). A 代发草稿 of a turn whose reply stays on the page is on
-# the page alone (``owner_send_act``), and a 网页签 waiting for the owner says so on the page alone (``browser_op``).
+# the page alone (``owner_send_act``), and a 网页签 waiting for the owner says so on the page alone (``browser_op``). No 托管 of its
+# own (``topic_autonomy``): core/autonomy_scope.py ``excluded`` refuses every 直答话题.
 OUTSIDE_TOPIC_OPS = ("topic_fetch", "seen", "steps_fetch", "artifact_fetch", "stop", "say", "answer", "switch", "recover",
-                     "queue_edit", "topic_pin", "topic_rename", "topic_autonomy", "note_op", "share_doc", "revisit_cancel",
+                     "queue_edit", "topic_pin", "topic_rename", "note_op", "share_doc", "revisit_cancel",
                      "bg_stop", "owner_send_act", "browser_op")
+# What the page may do on a topic by its role (core/butler.py Traits.role): every topic item's ``ops`` (app/web/web_collect.py), the
+# same app/web/web_ops.py does. The butler's page and a lead's take words, answers, a stop, a queued message's edit, 换配置 and
+# recovery and the read-only fetches; a lead's has 看过 and its own 记忆 and 定时回看 too. The butler's page has no 看过 (its
+# results are answers in place), neither has 置顶, 改名, 归属, 托管 (a lead's are its project's), 不管了, 长命令, 网页签 or 代发草稿.
+BUTLER_OPS = ("say", "answer", "stop", "queue_edit", "switch", "recover", "steps_fetch", "artifact_fetch", "share_doc", "note_op")
+LEAD_OPS = (*BUTLER_OPS, "seen", "memory_undo", "revisit_cancel")
+TOPIC_OPS = ("say", "answer", "stop", "queue_edit", "switch", "recover", "seen", "dismiss", "topic_pin", "topic_rename",
+             "topic_move", "topic_autonomy", "topic_fetch", "steps_fetch", "artifact_fetch", "share_doc", "note_op",
+             "memory_undo", "revisit_cancel", "bg_stop", "browser_op", "owner_send_act")
+ROLE_OPS = {"butler": BUTLER_OPS, "butler_track": BUTLER_OPS, "lead": LEAD_OPS, "topic": TOPIC_OPS, "channel": ()}
+# A topic of a group the bot is in: run in that group as one of the private chat's, but not moved into a project, given a 托管 of
+# its own or its 长命令 stopped from the page (each refused there, app/web/web_ops.py).
+GROUP_OFF = frozenset({"topic_move", "topic_autonomy", "bg_stop"})
+# A frozen topic (core/topics.py retired_topic): looked at and organized; nothing runs in it (app/web/web_ops.py Ops.topic refuses
+# it), save 换配置 off a Harness or provider that is gone (app/topics.py SWITCHABLE_RETIRED).
+RETIRED_OPS = ("seen", "dismiss", "topic_pin", "topic_rename", "topic_fetch", "steps_fetch", "artifact_fetch", "share_doc",
+               "note_op")
+SWITCH_OFF_RETIRED = frozenset({"harness", "provider"})
+
+
+def topic_ops(role: str, *, group: bool = False, left: bool = False, outside: bool = False, retired: str = "",
+              movable: bool = True, autonomy: bool = True) -> list:
+    """The ``ops`` of a topic item of ``role`` (ROLE_OPS), in its table's order: a group's topic without GROUP_OFF, one of a group the
+    bot has left LEFT_GROUP_OPS, a 直答话题 opened outside OUTSIDE_TOPIC_OPS, a frozen one (``retired`` its reason) RETIRED_OPS and its
+    switch off a gone Harness. ``movable``: it may go into a project now (projects on, not a 代答 one); ``autonomy``: it may have a
+    托管 of its own (core/autonomy_scope.py excluded says nothing)."""
+    base = LEFT_GROUP_OPS if left else OUTSIDE_TOPIC_OPS if outside else ROLE_OPS.get(role, ())
+    drop = set(GROUP_OFF) if group else set()
+    drop |= set() if movable else {"topic_move"}
+    drop |= set() if autonomy else {"topic_autonomy"}
+    kept = [kind for kind in base if kind not in drop]
+    if not retired:
+        return kept
+    allowed = set(RETIRED_OPS) | ({"switch"} if retired in SWITCH_OFF_RETIRED else set())
+    return [kind for kind in kept if kind in allowed]
+
+
 CONFIG_ENV = "COVEY_WEB_CONFIG"  # The JSON file of the config.
 FOLDER = "web"
 LEDGER = "inbox.json"

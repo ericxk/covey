@@ -378,8 +378,8 @@ def after_runner(gateway, job, ctx) -> None:
         if not butler.available():
             return
         topic, chat = job_field(job, "topic_id"), job_field(job, "chat_id")
-        if not butler.is_butler_topic(topic, chat) or butler.is_lead(topic, chat):
-            return  # A project's lead is of the family, but quoting its card stays the lead's (core/projects.py).
+        if butler.traits(topic, chat).role not in (butler.ROLE_BUTLER, butler.ROLE_TRACK):
+            return  # The butler's own and its tracks; quoting a lead's card stays the lead's (core/projects.py).
         state = Path(ctx.state_dir)
         key = job_key(str(job_field(job, "message_id")), job_field(job, "job_id"))
         areas = areas_of(state, key)

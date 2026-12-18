@@ -104,11 +104,24 @@ def is_butler_root_or_track(topic_id, chat_id) -> bool:
     return butler_tracks.slot_of(topic_id, str(chat_id or "")) is not None
 
 
+# What a row's ``role`` is (``Traits.role``): the butler's own topic (slot 0), one of its parallel tracks (slots 1..,
+# core/butler_tracks.py), a project's lead, an ordinary topic (a project's member and a group's topic too) and a 咨询通道.
+ROLE_BUTLER, ROLE_TRACK, ROLE_LEAD, ROLE_TOPIC, ROLE_CHANNEL = "butler", "butler_track", "lead", "topic", "channel"
+# The roles that dispatch rather than work (the butler's family, ``is_butler_topic``): they run with the Bridge's tools on
+# a Harness that takes them, ask no question of their own that the 托管 answers and keep no checkpoint of a topic's.
+COORDINATORS = frozenset({ROLE_BUTLER, ROLE_TRACK, ROLE_LEAD})
+
+
 @dataclass(frozen=True)
 class Traits:
     """What the butler does differently from a topic (docs/butler.md 和话题的不同), one row each. A True
     field is a topic's way; a False one is ruled out here, whatever else (the Harness, a 代答 topic, a group) may
-    rule out too. The call sites ask ``traits``/``traits_of``, never compare topic ids themselves."""
+    rule out too. The call sites ask ``traits``/``traits_of``, never compare topic ids themselves.
+
+    The fields after ``keeps_slot`` are the role's abilities on the web page and in its configuration, one source for
+    the Bridge's checks and the page's menus (app/web/web_collect.py ``caps``): what the owner may do to it (pin, rename,
+    move, 托管), where its Harness, model and budget are kept and how a change of them reaches a running turn, which
+    backup takes over when its model fails, and whether its session is compacted by the Bridge."""
 
     name: str
     # Its topic: the butler's topic.json has no root message and no T number, whether the switch is on or not.
@@ -133,6 +146,35 @@ class Traits:
     has_thread: bool  # It has a thread of its own: its status card (app/panels/status_cards.py), 管家转来 lines in it.
     linkify_body: bool  # T numbers in its task card's body are links to those topics (app/turns/worker.py, topic_links).
     keeps_slot: bool = False  # May take the task slots kept for the butler's and the leads' turns (core/scheduler.py RESERVED).
+    role: str = ROLE_TOPIC  # Which of the roles it is (ROLE_*), the butler off or on.
+    # Runs only on a Harness that takes the Bridge's tools (core/harness.py bridge_tools): its 换配置 offers no other.
+    requires_bridge_tools: bool = False
+    # Where its Harness, model and budget are kept (core/model_config_scope.py): "global" main-thread.json, the butler's;
+    # "project_override" the butler's unless the lead was given its own; "topic" its topic.json; "none" nothing to change.
+    config_layer: str = "topic"
+    # How a change of them reaches it while a turn runs (app/binding_switch.py): "global_sync" the setting changes and its
+    # topics follow; "defer_or_force" a switch for its next turn or one that stops this turn first; "none" no switch.
+    switch_mode: str = "defer_or_force"
+    supports_work_mode: bool = True  # A 工作模式 (an extension's) may be chosen for it; the butler and the leads run without.
+    bridge_compaction: bool = False  # The Bridge compacts its session past compact_tokens (app/butler/butler.py compact_butler).
+    # Which backup takes over when its model fails: "scheduler" the 备用调度模型 (app/turns/scheduler_failover.py), "topic"
+    # the 备用池 (core/worker_failover.py), "scheduler_or_topic" the first while it follows the butler's setting, the second
+    # once given its own; "none" neither.
+    failover_scope: str = "topic"
+    allow_question_aside: bool = True  # 不处理 beside 提交回答 on its questions (docs/ui.md U4).
+    question_blocks_input: bool = True  # A question waiting holds its queue and the page's input box (core/scheduler.py).
+    pinnable: bool = True  # The page's 置顶 (core/topic_pins.py).
+    renamable: str = "topic"  # The page's 改名: "topic" its own title, "project" the project's name, "none" none.
+    movable: bool = True  # Moved into or out of a project from the page (app/web/web_ops.py topic_move).
+    autonomy_target: str = "topic"  # Whose 托管 setting the page changes: "topic" its own, "project" the project's, "none".
+    writes_checkpoint: bool = True  # Its turns keep a topic's checkpoint contract and gist (app/turns/runs.py).
+    allow_plugin_steer: bool = True  # A plugin may steer words into it (app/plugins/plugin_topic_steer.py).
+    can_collab: bool = True  # It may ask or be asked in a 协作 (app/collab/collab_checks.py).
+
+    @property
+    def coordinator(self) -> bool:
+        """Whether it is of the butler's family (``COORDINATORS``): the butler, a track or a project's lead."""
+        return self.role in COORDINATORS
 
 
 TOPIC = Traits("topic", switch_config=True, rewind=True, card_target=True, numbered=True,
@@ -144,26 +186,43 @@ WORDING = (("本话题前方", "管家前方"), ("本话题的", "管家的"), (
 BUTLER = Traits("butler", keeps_slot=True, switch_config=False, rewind=False, card_target=False, numbered=False,
               top_level=True, listed=False, own_turn=True, answers_in_place=True, lists_supplements=True,
               hold_seconds=HOLD_SECONDS, wording=WORDING, slim_card=True, relays=False, has_thread=False,
-              linkify_body=True)
+              linkify_body=True, role=ROLE_BUTLER, requires_bridge_tools=True, config_layer="global",
+              switch_mode="global_sync", supports_work_mode=False, bridge_compaction=True, failover_scope="scheduler",
+              allow_question_aside=False, question_blocks_input=False, pinnable=False, renamable="none", movable=False,
+              autonomy_target="none", writes_checkpoint=False, allow_plugin_steer=False, can_collab=True)
+# A parallel track of the butler (core/butler_tracks.py slots 1..): the butler's ways, but the butler's own topic compacts and
+# switches for the family, and a 协作 is the butler's own, never a track's.
+BUTLER_TRACK = dataclasses.replace(BUTLER, name="butler_track", role=ROLE_TRACK, switch_mode="none",
+                                   bridge_compaction=False, can_collab=False)
 # The butler's topic with the butler off now (COVEY_BUTLER=0; its records stay): its topic is still no topic's, but its
 # session's ways are gone, so its texts read as a topic's again. The two old predicates, topic.json's flag and the
 # switch-gated id check, parted here; this row keeps what each call site did.
 BUTLER_OFF = dataclasses.replace(BUTLER, name="butler_off", own_turn=False, answers_in_place=False, lists_supplements=False,
-                               hold_seconds=0, wording=(), slim_card=False, linkify_body=False)
+                               hold_seconds=0, wording=(), slim_card=False, linkify_body=False, bridge_compaction=False,
+                               failover_scope="none")
+BUTLER_TRACK_OFF = dataclasses.replace(BUTLER_OFF, name="butler_track_off", role=ROLE_TRACK, switch_mode="none",
+                                       can_collab=False)
 # What a text written for a topic says on a project's lead (which lives on its cards, not at the butler's top level):
 # "在私聊里再说一下" would send the owner to the butler instead of the lead.
 LEAD_WORDING = (("本话题前方", "负责人前方"), ("本话题的", "负责人的"), ("本话题", "这张卡或专项卡里"))
 # A project's lead topic (core/projects.py; COVEY_PROJECTS): the butler's ways, as its family member, except that no
 # owner's message waits for words (its wake-up turns have none) and its messages point back to its cards rather than
-# the private chat's top level.
-LEAD = dataclasses.replace(BUTLER, name="lead", hold_seconds=0, wording=LEAD_WORDING)
+# the private chat's top level. Its configuration follows the butler's setting unless the owner gave it its own, and a
+# change of it waits for its turn (or stops it); its session is rebuilt by its Harness, not compacted by the Bridge.
+LEAD = dataclasses.replace(BUTLER, name="lead", hold_seconds=0, wording=LEAD_WORDING, role=ROLE_LEAD,
+                           config_layer="project_override", switch_mode="defer_or_force", bridge_compaction=False,
+                           failover_scope="scheduler_or_topic", renamable="project", autonomy_target="project")
 LEAD_OFF = dataclasses.replace(LEAD, name="lead_off", own_turn=False, answers_in_place=False, lists_supplements=False,
-                               wording=(), slim_card=False, linkify_body=False)
+                               wording=(), slim_card=False, linkify_body=False, failover_scope="none")
 # A 咨询通道 (core/collab.py channel_id, app/collab/collab_channel.py): an ask of a collaboration runs there, in a fork of its
 # helper's session, an ordinary topic's turn otherwise; nothing of it is in the chat: no thread, no T number, not on the
-# board, no relay, no card names it (its turn has no task card either: core/turn_source.py own_delivery).
+# board, no relay, no card names it (its turn has no task card either: core/turn_source.py own_delivery). The page shows
+# no item of it and no switch, backup or 协作 of its own reaches it: its helper's do.
 CHANNEL = dataclasses.replace(TOPIC, name="channel", switch_config=False, rewind=False, card_target=False, numbered=False,
-                              listed=False, relays=False, has_thread=False)
+                              listed=False, relays=False, has_thread=False, role=ROLE_CHANNEL, config_layer="none",
+                              switch_mode="none", supports_work_mode=False, failover_scope="none",
+                              allow_question_aside=False, pinnable=False, renamable="none",
+                              movable=False, autonomy_target="none", allow_plugin_steer=False, can_collab=False)
 
 
 _state = None  # The process's state directory (``configure_state``): whose records ``is_lead`` reads; None: none.
@@ -186,7 +245,9 @@ def run_seconds(job):
 def traits(topic_id, chat_id) -> Traits:
     """The row of ``topic_id`` in ``chat_id``: BUTLER, BUTLER_OFF with the butler off (``enabled``: COVEY_BUTLER=0),
     TOPIC for every other (an old front-desk topic too: retired, core/topics.py retired_topic; a
-    project's thread too). A project's lead topic is LEAD, LEAD_OFF with the butler off; a 咨询通道 is CHANNEL."""
+    project's thread too). A track of the butler's (slots 1.. with COVEY_BUTLER_TRACKS on) is BUTLER_TRACK, BUTLER_TRACK_OFF
+    with the butler off; a project's lead topic is LEAD, LEAD_OFF with the butler off; a 咨询通道 is CHANNEL. A lead is found
+    in the state directory ``configure_state`` set (``traits_at`` names one)."""
     if not topic_id:
         return TOPIC
     if collab.is_channel(topic_id):
@@ -195,7 +256,21 @@ def traits(topic_id, chat_id) -> Traits:
         return LEAD if enabled() else LEAD_OFF
     if not is_butler_topic(topic_id, chat_id):
         return TOPIC
+    if not is_butler_root(topic_id, chat_id):
+        return BUTLER_TRACK if enabled() else BUTLER_TRACK_OFF
     return BUTLER if enabled() else BUTLER_OFF
+
+
+def traits_at(state_dir, topic_id, chat_id) -> Traits:
+    """``traits`` with the leads read from ``state_dir`` (None: none is a lead), for a caller that has its state directory at
+    hand whatever this process configured (app/target_resolver.py); the process's own is ``traits`` itself."""
+    if state_dir is not None and _state is not None and Path(state_dir) == _state:
+        return traits(topic_id, chat_id)
+    if (state_dir is not None and topic_id and not collab.is_channel(topic_id)
+            and projects.is_lead_topic(Path(state_dir), topic_id, str(chat_id or "") or None)):
+        return LEAD if enabled() else LEAD_OFF
+    row = traits(topic_id, chat_id)
+    return TOPIC if row.role == ROLE_LEAD else row  # A lead of the process's state, not of ``state_dir``.
 
 
 def traits_of(of) -> Traits:

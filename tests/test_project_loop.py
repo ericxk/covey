@@ -18,7 +18,8 @@ from support.records import write_job, write_topic
 from support.world import UnifiedCase
 
 from covey.app.turns import auto_retry
-from covey.app.project import lead_harness, project_lead, project_loop
+from covey.app import binding_switch
+from covey.app.project import project_lead, project_loop
 from covey.app.clicks.cards import Cards
 from covey.app.project.project_facts import facts
 from covey.app.project.project_loop import ProjectLoop
@@ -827,7 +828,7 @@ class LimitTest(Loop):
         self.autowake()
         self.receipt()
         # The switch is not made in this look (``follow`` makes it once the lead's turn is over): what the wake does meanwhile.
-        self.enterContext(mock.patch.object(lead_harness, "consume_pending", return_value=None))
+        self.enterContext(mock.patch.object(binding_switch, "consume_pending", return_value=None))
         for force, on, woken in ((True, False, 0), (False, True, 0), (False, False, 1)):
             with self.subTest(force=force, busy=on):
                 self.queued.clear()

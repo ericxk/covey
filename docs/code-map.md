@@ -18,6 +18,7 @@
 | `app/assist.py` | 辅助模型: the one way the Bridge's background model calls go out |
 | `app/availability.py` | Separate local backend readiness from recently observed model access |
 | `app/binding.py` | A topic's binding (Harness, model, budget, work mode and place) and what may change it |
+| `app/binding_switch.py` | 换配置 of a topic that has a turn queued or running, for an ordinary topic and a project's lead alike |
 | `app/butler_harness.py` | Which Harness the butler runs on, and with it a project's lead: the one the settings name when they name one |
 | `app/butler_reactions.py` | Reactions on the message a turn answers when its card is not under it |
 | `app/card_actions.py` | Task-card button kinds the unified bot accepts, in one table |
@@ -36,6 +37,7 @@
 | `app/runtime.py` | Process-wide Bridge state, one object passed by reference to every part that needs it |
 | `app/stale.py` | Close the records daily maintenance found waiting too long (core.stale.stale_records) |
 | `app/submission.py` | Submitting a topic's message as a job |
+| `app/target_resolver.py` | The one way to find the topic an operation acts on, whatever its role |
 | `app/topic_links.py` | Links that open a topic from a card |
 | `app/topics.py` | Topics: which Harness app a topic's messages, clicks and jobs go to |
 | `app/unified.py` | The Bridge: channel-agnostic core, optional Feishu ingress, immutable topic routes, one app per Harness |
@@ -553,6 +555,7 @@
 | `core/message_ref.py` | Authoritative Feishu message ID checks and synthetic ID unwrapping |
 | `core/metrics.py` | Content-free job timings |
 | `core/migrate.py` | One-time migrations of old records, so the code that reads records needs no compat branch for them |
+| `core/model_config_scope.py` | Where a topic's Harness, model and budget come from, by its row's `config_layer` |
 | `core/model_names.py` | How model ids read: a readable name from an id, the budget a preset id ends with and where a budget ranks |
 | `core/model_policy.py` | Bounded model safety metadata and user-facing stop reasons |
 | `core/model_settings.py` | Persisted model defaults with per-job configuration snapshots |

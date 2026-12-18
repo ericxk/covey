@@ -126,7 +126,6 @@ from covey.app.answers import (ATTACHMENTS, WEB, AnswerBy, AnswerIncomplete, ans
 from covey.app.binding import stale_job_card
 from covey.app.card_lanes import after_ack
 from covey.app.runtime import job_stage, supplement_target_of
-from covey.app.topics import topic_target
 from covey.app.panels import bg_commands, quota_watch, schedules, self_upgrade
 from covey.app import artifact_policy
 from covey.app.web import (web_artifacts, web_files, web_history_search, web_im_assist, web_memory, web_panel_slot,
@@ -137,7 +136,8 @@ from covey.core import agent_command, bg, board_read, by_line, channel_ids, inbo
 from covey.core import autonomy_scope, avatars, butler_tracks, night_auto_advance, spaces, timing, topic_pins
 from covey.core import worker_failover as pool_rules
 from covey.core.attachments import message_words, parse_attachment_block, reword, split_feishu_tail, split_message_words
-from covey.core.butler import butler_topic_id, is_butler_root, is_butler_root_or_track
+from covey.app.target_resolver import FAMILY, resolve
+from covey.core.butler import ROLE_BUTLER, ROLE_LEAD, ROLE_TOPIC, butler_topic_id, is_butler_root, is_butler_root_or_track, traits_at
 from covey.core.history_storage import append_history, update_history_message
 from covey.core.jobs import JOB_STOP_ACTION_KIND, find_job_record, topic_job_records, upsert_job_record
 from covey.core.locks import resource_lock
@@ -145,7 +145,7 @@ from covey.core.scheduler import is_answer_continuation, topic_waiting_for_quest
 from covey.core.state import read_for_write, read_object, write_json
 from covey.core.statuses import NOT_ENDED
 from covey.core.steer import SteerRefused, SteerUncertain
-from covey.core.topics import TITLE_CHARS, load_topic, remember_topic_message, set_topic_title, topic_file, topic_title
+from covey.core.topics import TITLE_CHARS, remember_topic_message, set_topic_title, topic_file, topic_title
 from covey.core.trace_store import load_trace, trace_path
 from covey.cards.question_cards import SET_ASIDE, SUPPLEMENT
 from covey.feishu import docs as feishu_docs
@@ -206,6 +206,8 @@ def _target_job_id(payload) -> int | None:
 PREFIX = web_sync.PREFIX  # The message id of the owner's words from the page: ``web-<op_id>``.
 TOPIC_ID = re.compile(r"[0-9a-f]{16,128}")
 TOKEN = re.compile(r"[0-9A-Za-z_-]{6,128}")
+TOPIC_GONE = "这个话题不认识，或不在你的私聊里，或已经结束"
+BUTLER_GONE = "管家这条线现在读不到，或已经结束"
 ARTIFACT_KEY = re.compile(r"[0-9a-f]{24}")  # core/checkpoint.py artifact_key.
 # ``recover``'s actions (data contract v33): core/failure.py's continue, retry, diagnose and split, and 停止自动重试.
 RECOVER_ACTIONS = (failure.CONTINUE, failure.RETRY, failure.DIAGNOSE, failure.SPLIT, STOP_AUTO_RETRY, BACKUP)
@@ -491,11 +493,12 @@ class Ops:
 
     def topic(self, state, chat, key, *, allow_butler: bool = False):
         """(app, ctx) of the owner's topic ``key``; ValueError when it is not one (unknown, another chat's, retired, the butler's).
-        A project's lead is one too (``lead_topic``), so its question is answered and its task stopped from the page as on its card.
+        A project's lead is one too, so its question is answered and its task stopped from the page as on its card.
         ``allow_butler``: the butler's own topic counts too (``butler_line``). Only the ops the butler's page has take it (stop,
         withdraw and edit a queued message; an answer goes on in the topic that asked, ``answer``); the others (a browser tab,
         到点回来看, 托管, a long command…) have nothing of the butler's to act on. A parallel track's key is none the page sends (its items are the butler's, app/web/web_collect.py): an
-        op finds the track itself (``_butler_family``), and a row naming one is refused, so nothing is pushed under its key."""
+        op finds the track itself (``_butler_family``), and a row naming one is refused, so nothing is pushed under its key.
+        Each role is found by app/target_resolver.py ``resolve`` (an ordinary topic through ``Topics.target``)."""
         key = str(key or "")
         if allow_butler and is_butler_root(key, chat):
             return self.butler_line(state, chat, key)
@@ -507,27 +510,24 @@ class Ops:
 
     def butler_line(self, state, chat, key):
         """(app, ctx) of the butler's own topic or one of its parallel tracks ``key`` (core/butler_tracks.py), entered by its
-        topic.json as ``Topics.target`` enters a topic (no card names them, so it gives none): an op of the butler's page, once it
-        found the track its task or question is on. ValueError when it cannot be read, is another chat's or retired."""
-        try:
-            data = load_topic(state, key)
-        except (OSError, ValueError):
-            data = {}
-        app = self.env.topics.apps.get(data.get("harness_id"))
-        if app is None or data.get("chat_id") != chat or data.get("retired"):
-            raise ValueError("管家这条线现在读不到，或已经结束")
-        return app, dataclasses.replace(topic_target(app, chat, data), topic_id=key)
+        topic.json (no card names them): an op of the butler's page, once it found the track its task or question is on.
+        ValueError when it cannot be read, is another chat's or retired."""
+        if not is_butler_root_or_track(key, chat):
+            raise ValueError(BUTLER_GONE)
+        # A track's slot is the family's with the tracks' switch off now too (its records stay), its row then a topic's.
+        found = resolve(self.env.topics, state, chat, key, roles=(*FAMILY, ROLE_TOPIC))
+        if found is None:
+            raise ValueError(BUTLER_GONE)
+        return found.app, found.ctx
 
     def lead_topic(self, state, chat, key):
-        """(app, ctx) of the project's lead ``key`` in ``chat``: ``Topics.target`` gives none for a lead (its Traits row is no card
-        target), so the context is the one the page's say to it takes (app/butler/butler_projects.py lead_target), the lead's topic as a
-        click on its question card in Feishu reaches it. ValueError for any other topic, a lead of another chat, or projects off."""
-        from covey.app.butler.butler_projects import lead_target
-        record = projects.lead_record(state, key, chat) if key else {}
-        found = lead_target(self.env, record) if record and record.get("chat_id") == chat else None
-        if found is None or found[1].topic_id != key:
-            raise ValueError("这个话题不认识，或不在你的私聊里，或已经结束")
-        return found
+        """(app, ctx) of the project's lead ``key`` in ``chat``, by the lead's own alias as the page's say to it takes it
+        (app/butler/butler_projects.py lead_target), the lead's topic as a click on its question card in Feishu reaches it.
+        ValueError for any other topic, a lead of another chat, or projects off."""
+        found = resolve(self.env.topics, state, chat, key, roles=(ROLE_LEAD,))
+        if found is None:
+            raise ValueError(TOPIC_GONE)
+        return found.app, found.ctx
 
     # -- say ---------------------------------------------------------------------------------------------------------------
 
@@ -554,7 +554,7 @@ class Ops:
             return lead_id
         if target.startswith("topic:"):
             tid = target[len("topic:"):]
-            if not TOPIC_ID.fullmatch(tid) or is_butler_root_or_track(tid, chat) or projects.is_lead_topic(state, tid, chat):
+            if not TOPIC_ID.fullmatch(tid) or traits_at(state, tid, chat).coordinator:
                 raise ValueError("目标话题不合法")
             return tid
         raise ValueError("目标房间不合法")
@@ -883,7 +883,7 @@ class Ops:
         topic = str(row.get("topic_key") or "")
         if not self.runtime.access.is_owner(self.runtime.access.owner_id()):
             raise ValueError("只有机器人的使用者能换配置")
-        if is_butler_root(topic, chat):
+        if traits_at(state, topic, chat).switch_mode == "global_sync":  # The butler's own: the shared setting.
             return web_switch.switch_butler(self.env, row.get("op_id"), chat, payload)
         return web_switch.switch(self.env, row.get("op_id"), chat, topic, payload)
 
@@ -1072,7 +1072,8 @@ class Ops:
         token, topic = str(record.get("token") or ""), str(record.get("topic_id") or "")
         # The butler's and a lead's own questions have no 不处理 (docs/ui.md U4), on the page as on their cards. 撤销 of a lead's
         # question set aside before that rule reached the page still opens it again.
-        if is_butler_root_or_track(topic, chat) or (not restore and projects.is_lead_topic(state, topic, chat)):
+        row_traits = traits_at(state, topic, chat)
+        if row_traits.role in FAMILY or (not restore and not row_traits.allow_question_aside):
             raise ValueError("管家和负责人问的题不能点不处理：请直接回答，或只写补充说明提交")
         status = record.get("status", "pending")
         if restore and status == "pending":
@@ -1191,7 +1192,7 @@ class Ops:
         data = read_object(topic_file(state, topic))
         if not data or data.get("chat_id") != chat:
             raise ValueError("这个话题不认识，或不在你的私聊里")
-        if is_butler_root(topic, chat):
+        if traits_at(state, topic, chat).role == ROLE_BUTLER:
             return "管家的对话没有“没看”的结果"
         return "已记为看过" if board_read.mark_seen(state, chat, topic, time.time()) else "已经记为看过"
 
@@ -1213,8 +1214,7 @@ class Ops:
             data = read_object(topic_file(state, topic))
             if not data or data.get("chat_id") != chat:
                 raise ValueError("这个话题不认识，或不在你的私聊里")
-            found = projects.topic_project(state, topic)
-            if is_butler_root(topic, chat) or (found is not None and found.role == projects.LEAD):
+            if not traits_at(state, topic, chat).pinnable:
                 raise ValueError("管家和负责人的对话不用置顶，在侧栏顶上和专项里")
             if data.get("proxy") or data.get("retired") == "desk":
                 raise ValueError("这个话题不能置顶")
@@ -1428,8 +1428,7 @@ class Ops:
         data = read_object(topic_file(state, topic))
         if not data or data.get("chat_id") != chat:
             raise ValueError("这个话题不认识，或不在你的私聊里")
-        found = projects.topic_project(state, topic)
-        if is_butler_root(topic, chat) or (found is not None and found.role == projects.LEAD):
+        if traits_at(state, topic, chat).renamable != "topic":
             raise ValueError("管家和负责人的对话不能改名；专项在专项卡上改名")
         cleaned = " ".join(title.split())
         if len(cleaned) > TITLE_CHARS:

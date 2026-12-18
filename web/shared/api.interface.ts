@@ -1878,6 +1878,10 @@ export interface SnapshotTopic {
   ops?: string[];
   /** v95：在别人私聊或群里用 /agent 开的直答话题（从聊天区那条消息下的状态取回的），见 TopicOutside */
   outside?: TopicOutside;
+  /** 这个角色在网页上怎么表现（管家、负责人、普通话题都带；旧 Covey 不推），见 TopicCaps */
+  caps?: TopicCaps;
+  /** 正在用备用模型时有：备用池（普通话题、单独换过配置的负责人）和备用调度模型（管家、跟随设置的负责人）同一个形状 */
+  failover?: TopicFailover;
   /** v62：它跑的 Harness 的名字，Covey 取 Harness 声明的 title（卡片上写的同一个）；旧 Covey 不推时网页按 harness 认（lib.ts harnessName） */
   harness_title?: string;
   /** v62：它的 Harness 在它下一轮的配置（模型、所在设备）下能做什么，HARNESS_ACTIONS 里的键，Covey 按门控表（core/gates.py actions）算；
@@ -3404,6 +3408,40 @@ export interface LaunchPayload extends LaunchPreselect {
   project_key?: string;
 }
 
+/** 角色能力：换配置怎么换、要不要能接 Bridge 工具的模型、有没有工作模式、问题卡能不能不处理、能不能邀请协作 */
+export interface TopicCaps {
+  /** global_sync：改的是管家和负责人那一段设置；defer_or_force：运行中也能换（不强制等做完，强制先停）；none：不能换 */
+  switch_mode: 'global_sync' | 'defer_or_force' | 'none';
+  requires_bridge_tools: boolean;
+  supports_work_mode: boolean;
+  allow_question_aside: boolean;
+  question_blocks_input: boolean;
+  can_collab: boolean;
+  /** 停用的原因（topic.json 的 retired），有才带 */
+  readonly_reason?: string;
+  /** 配置来自哪一层，同 config.source */
+  config_source?: TopicConfigSource;
+}
+
+/** 配置来自哪一层：global 管家和负责人那一段设置，project 负责人单独换过的，topic 普通话题自己的 */
+export type TopicConfigSource = 'global' | 'project' | 'topic';
+
+/** 正在用的备用模型，备用池和备用调度模型同一个形状 */
+export interface TopicFailover {
+  /** topic：备用池；scheduler：备用调度模型 */
+  scope: 'topic' | 'scheduler';
+  /** 原来的和现在的模型，如「Codex · gpt-6」 */
+  from: string;
+  to: string;
+  reason: string;
+  reason_words: string;
+  at?: number | null;
+  /** 预计恢复的时刻（Unix 秒），不知道时为 null */
+  reset_at: number | null;
+  /** 设置里撤销它的那一行的 kind */
+  restore_kind: string;
+}
+
 /* ---- v20：话题页换配置（outbox kind=switch，payload = SwitchPayload）、输入框附件 ---- */
 /** 负责人等这一轮结束后自动生效的换配置（运行中换引擎，或强制切换时旧的一轮还没停稳） */
 export interface PendingSwitchInfo {
@@ -3417,11 +3455,15 @@ export interface PendingSwitchInfo {
 /** 话题现在的配置：和开新话题同一套键（model 是 launch.models[].key；键不在目录里时网页要你重选模型） */
 export type TopicConfig = LaunchPreselect & {
   pending_switch?: PendingSwitchInfo;
+  /** 配置来自哪一层（旧 Covey 不推） */
+  source?: TopicConfigSource;
 };
 /** outbox kind=switch 的 payload：同飞书 🔁 换配置的“确认更换”。负责人运行中时 force=true 先停这一轮和排着的任务再换；
  * 不带 force：同一引擎、同一工作模式只换模型或思考预算的下一轮起生效，换引擎或工作模式的等这一轮做完自动换（config 里出 pending_switch） */
 export type SwitchPayload = LaunchPreselect & {
   force?: boolean;
+  /** 只对负责人：true 恢复跟随管家的设置（去掉它单独换过的配置），其余字段不看 */
+  follow?: boolean;
 };
 
 /** say 的 payload 里的一个附件（先经 /api/uploads 传完） */

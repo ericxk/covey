@@ -63,12 +63,13 @@ def participant(state, chat, topic) -> collab.Participant | None:
     butler, a 代答 topic, a 咨询通道)."""
     if not isinstance(topic, str) or not topic or "/" in topic or collab.is_channel(topic):
         return None
-    if butler.is_butler_root(topic, chat):
+    role = butler.traits(topic, chat).role
+    if role == butler.ROLE_BUTLER:
         return collab.Participant(topic, collab.BUTLER)
-    if butler.is_lead(topic, chat):
+    if role == butler.ROLE_LEAD:
         found = projects.topic_project(state, topic)
         return collab.Participant(topic, collab.LEAD, found.id if found else "")
-    if butler.is_butler_topic(topic, chat):
+    if role == butler.ROLE_TRACK:
         return None  # A track of the butler: the butler is slot 0's.
     data = read_object(topic_file(Path(state), topic))
     if not data or data.get("chat_id") != chat or data.get("proxy"):
@@ -212,7 +213,7 @@ def helper_refusal(topics, state, chat, integrator, helper_key, *, owner_named) 
     shown = (label(state, chat, who) if who is not None else topic_label(Path(state), helper_key)) or helper_key[:8]
     if not data:
         return NOT_FOUND.format(name=shown)
-    if data.get("chat_id") != chat and not butler.is_butler_topic(helper_key, chat):
+    if data.get("chat_id") != chat and not butler.traits(helper_key, chat).coordinator:
         return OTHER_CHAT.format(label=shown)
     if data.get("proxy"):
         return PROXY.format(label=shown)
@@ -259,7 +260,7 @@ def receiver_now(runtime, state, chat, topic) -> str:
         return WAITING_OWNER
     if runtime is not None and runtime.jobs.open_in_topic(topic, chat):
         return BUSY  # Registered here before its record says so.
-    lead = projects.is_lead_topic(state, topic, chat)
+    lead = butler.traits_at(state, topic, chat).role == butler.ROLE_LEAD
     done = [record for record in ran(records)
             if (kind := turn_source.behavior(record)).owner_words or (lead and kind.own_delivery)]
     if not done:

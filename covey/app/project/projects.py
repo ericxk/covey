@@ -41,7 +41,7 @@ from covey.cards.project_card import merged_card
 from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core import dispatch_records as drecords
 from covey.core import env as cenv
-from covey.core import autonomy_scope, butler, butler_opened, butler_settings, devices, projects
+from covey.core import autonomy_scope, butler, butler_opened, butler_settings, devices, model_config_scope, projects
 from covey.core.card_sequence import file_card, reserve
 from covey.core import turn_source
 from covey.core.jobs import find_job_record, topic_job_records
@@ -355,9 +355,9 @@ class Projects:
 
     def step_lead(self, record) -> bool:
         """The lead's topic: topic.json with ``project`` {id, role lead}; its Harness, model and budget as app/project/lead_harness.py
-        ``binding`` picks them (what the butler's call named for it, kept as the lead's own while the butler's setting stays as
-        it is, ``OWN``; else the butler's setting, the lead's too, else the butler's topic.json or what its first message would
-        write); the workspace of the topic the
+        ``binding`` picks them (what the butler's call named for it, kept as the lead's own until the owner sets it to follow,
+        core/model_config_scope.py; else the butler's setting, the lead's too, else the butler's topic.json or what its first
+        message would write); the workspace of the topic the
         project grew from (else the one the direct start chose, the home, else the butler's), locked, and the repositories
         of both, read."""
         state, chat, pid = Path(self.env.state_dir), str(record["chat_id"]), record["id"]
@@ -379,9 +379,8 @@ class Projects:
         if (chosen["harness_id"], chosen["model"]) != (root.get("harness_id"), root.get("model")):
             data.pop("work_mode", None)  # The butler's model's own mode, if any: not the lead's model's.
         data.update(harness_id=chosen["harness_id"], model=chosen["model"], effort=chosen["effort"])
-        butler_now = butler_harness.configured(state, self.env.topics.apps) if chosen["source"] == "call" else {}
-        if butler_now:
-            data[projects.LEAD_OWN] = butler_now  # Its own until the butler's configured primary changes.
+        if chosen["source"] == "call":
+            model_config_scope.mark(data, by="call")  # Its own from the start: the butler's setting changing never moves it.
         name = source.get("workspace_name") or origin.get("workspace") or root.get("workspace_name") or ""
         workdir = source.get("workdir") or origin.get("workdir") or root.get("workdir") or ""
         if devices.is_device_value(workdir):

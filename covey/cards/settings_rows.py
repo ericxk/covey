@@ -116,9 +116,10 @@ TOPIC_NOTE = '你自己开的、管家开的话题都照这些预选；启动卡
 # takes_effect, and the page's receipt).
 SUBAGENT_NOTE = '主模型派出去分头搜代码、查资料的子 Agent 用哪个模型；改文件和拿主意仍由主模型做。'
 SUBAGENT_LABEL = 'Claude Code 子 Agent'  # Only Claude Code turns have them (backends/claude/subagents.py).
-# The line under the 管家和负责人 section's rows with COVEY_PROJECTS=1 (app/project/lead_harness.py follow).
+# The line under the 管家和负责人 section's rows with COVEY_PROJECTS=1 (app/project/lead_harness.py follow,
+# core/model_config_scope.py: a lead given its own keeps it).
 ROLES_NOTE = ('管家和各专项的负责人都用这一套，改了下一轮起生效（换 Harness 等手上那一轮做完、开新会话）；'
-              '专项卡上单独「换配置」过的负责人，下次改这里时一起跟上。')
+              '单独「换配置」过的负责人保持自己的配置，不跟着这里改。')
 LEAD_RETIRED = '「专项负责人」一段已并进「管家和负责人」：负责人和管家用同一套配置，这次点击没有改设置。'
 # 辅助模型's line under its rows (app/assist.py), then what it runs on now (app/assist.py describe).
 ASSIST_NOTE = ('分流、整理专项、自动记记忆共用此配置；选“自动”则跟随管家（Harness、模型、思考预算），'

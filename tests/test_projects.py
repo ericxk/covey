@@ -432,7 +432,7 @@ class ButlerTest(Case):
         os.environ[butler_tracks.ENV] = "1"
         slot = butler_tracks.track_topic_id(CHAT, 2)
         self.assertEqual((butler.is_butler_topic(slot, CHAT), butler.is_lead(slot, CHAT), butler.traits(slot, CHAT)),
-                         (True, False, butler.BUTLER))
+                         (True, False, butler.BUTLER_TRACK))
 
     def test_the_lead_row_is_the_butlers_without_a_wait_for_words(self):
         lead = self.lead()
@@ -442,10 +442,16 @@ class ButlerTest(Case):
                           row.card_target, row.switch_config, row.rewind, row.top_level),
                          ("lead", 0, True, False, False, False, False, False, False, False, True))
         self.assertEqual(row.wording, butler.LEAD_WORDING)
+        # Its own ways beside the butler's: its configuration may be its own and waits for its turn, its backup is the
+        # 备用调度模型 until then, the Bridge does not compact it, and the page renames and puts in 托管 its project.
+        own = {"name", "hold_seconds", "wording", "role", "config_layer", "switch_mode", "bridge_compaction",
+               "failover_scope", "renamable", "autonomy_target"}
         self.assertEqual({field.name: getattr(row, field.name) for field in butler.dataclasses.fields(row)
-                          if field.name not in ("name", "hold_seconds", "wording")},
+                          if field.name not in own},
                          {field.name: getattr(butler.BUTLER, field.name) for field in butler.dataclasses.fields(row)
-                          if field.name not in ("name", "hold_seconds", "wording")})
+                          if field.name not in own})
+        self.assertEqual((row.role, row.config_layer, row.switch_mode, row.bridge_compaction, row.failover_scope),
+                         ("lead", "project_override", "defer_or_force", False, "scheduler_or_topic"))
         self.assertIs(butler.traits_of({"topic_id": lead, "chat_id": CHAT}), butler.LEAD)
 
     def test_with_the_butler_off_it_is_the_off_row(self):

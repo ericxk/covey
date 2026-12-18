@@ -41,6 +41,8 @@ DEVICE_FIXED = "换配置不能换设备，话题留在原来的机器上；要�
 # switch to one; any other is refused so (core/devices.py START_RETIRED).
 TO_DEVICE = "换配置不能把话题换到设备上：执行设备入口已下线；要用别的设备，在话题里用 covey device"
 NO_REPOS = "无"
+FOLLOW_LEAD_ONLY = "只有专项负责人有「恢复跟随管家的设置」"
+FOLLOWS_ALREADY = "负责人本来就跟着管家的设置"
 
 
 def _named(entries) -> list:
@@ -157,6 +159,7 @@ def topic_config(topic, choices=None, prefix=None):
     the 换配置 card draws it); None or {}: the topic's own model and budget as they are. ``device`` (T879): the device it works
     on, "" for 本机, read only (``switch`` does not move a topic to another machine)."""
     from covey.app.binding import pending_in
+    from covey.core import model_config_scope, projects
     from covey.core.menu_choice import plain_budget, preset_choice
     harness = str(topic.get("harness_id") or "")
     if not harness:
@@ -176,9 +179,13 @@ def topic_config(topic, choices=None, prefix=None):
     out = {"model": key, "effort": budget, "work_mode": str(topic.get("work_mode") or ""),
            "workspace": str(topic.get("workspace_name") or ""), "run_mode": run_mode(topic.get("workdir"), prefix),
            "device": device_of(topic.get("workdir"))}
+    lead = isinstance(topic.get("project"), dict) and topic["project"].get("role") == projects.LEAD
+    # Which layer the binding comes from (core/model_config_scope.py): a lead follows the global setting unless set on its own.
+    out["source"] = model_config_scope.source("project_override" if lead else "topic", topic)
     pending = pending_in(topic)
     if pending is not None:
-        # A lead's switch waiting for its turn to end (app/project/lead_harness.py): ``force`` true when that turn was told to stop.
+        # A switch of a busy topic or lead waiting for it to be over (app/binding_switch.py): ``force`` true when its turn was
+        # told to stop.
         out["pending_switch"] = {"label": str(pending.get("label") or f"{pending['harness_id']} · {pending.get('model') or '默认模型'}"),
                                  "force": pending.get("force") is True, "at": float(pending["at"])}
     return out
@@ -230,7 +237,11 @@ def butler_config(state_dir, apps, topic=None, choices=None, prefix=None):
     """
     from covey.core.menu_choice import plain_budget
 
+    from covey.core import model_config_scope
+
     cfg = topic_config(butler_binding(state_dir, apps, topic, choices), choices, prefix=prefix)
+    if cfg:
+        cfg["source"] = model_config_scope.GLOBAL  # The butler's is the global setting itself.
     if cfg and choices:
         entry = choices.get(cfg["model"])
         if entry is not None:
@@ -303,7 +314,7 @@ def switch_butler(env, op_id, chat, payload) -> str:
         turn_failover.rebind_failover_topics(state, env.topics.apps, primary, runtime=env.runtime)
     butler_harness.sync_topic_binding(state, env.topics.apps, chat, runtime=env.runtime)
     label = str(choice.get("label") or f"{harness} · {model or '默认模型'}")
-    scope = "管家和各专项的负责人" if projects.enabled() else "管家"
+    scope = "管家和跟随设置的负责人" if projects.enabled() else "管家"
     harness_changed = bool(old_harness and old_harness != harness)
     jobs = getattr(env.runtime, "jobs", None)
     busy = bool(jobs is not None and callable(getattr(jobs, "in_topic", None))
@@ -355,6 +366,7 @@ def _place(env, ctx, chat, current, workspace, mode, harness, choice):
 
 def switch(env, op_id, chat, topic_id, payload) -> str:
     """Change the topic's configuration (see the module's docstring); the receipt the page shows. ValueError says why nothing changed."""
+    from covey.app import binding_switch
     from covey.app.launch import model_usage
     from covey.app.project import lead_harness
     from covey.app.binding import active_task, busy_reason, switch_receipt, switch_topic
@@ -371,6 +383,10 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
     if found is None:
         raise ValueError("这个话题不认识，或不在你的私聊里，或已经结束")
     app, target, topic = found
+    if payload.get("follow") is True:
+        if not lead:
+            raise ValueError(FOLLOW_LEAD_ONLY)
+        return follow_again(env, lead)
     _, base = base_app(env)
     ctx = SimpleNamespace(state_dir=state, profile=env.profile, default_workdir=base.default_workdir)
     choices = available_models(env.topics, ctx)
@@ -400,12 +416,14 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
     same = (key, budget, mode, place) == (current["model"], current["effort"], current["work_mode"], None)
     if same and repos is None:
         raise ValueError("配置没有变化")
-    # A lead with a turn queued or running is switched all the same (app/project/lead_harness.py): stopping it first only
-    # with ``force`` (停止本轮并切换), else for its next turn or once this one is over.
-    busy = bool(lead) and active_task(env.topics, state, target.topic_id)
+    # A topic or lead with a turn queued or running is switched all the same (app/binding_switch.py): stopping it first only
+    # with ``force`` (停止本轮并切换), else for its next turn or once nothing of it is queued or running. A new place or
+    # repositories of a busy topic wait for no turn: refused as before.
+    busy = app is not None and (bool(lead) or (place is None and repos is None)) and active_task(env.topics, state,
+                                                                                                    target.topic_id)
     force = busy and payload.get("force") is True
-    reason = busy_reason(env.topics, target, chat, action="换配置")
-    if reason and not busy:
+    reason = busy_reason(env.topics, target, chat, action="换配置", busy_ok=busy)
+    if reason:
         raise ValueError(reason.replace("在任务卡上停止", "停止"))
     moved = f"仓库 {repos_words(shown_repos(topic.get('repos')))} → {repos_words(repos)}" if repos is not None else ""
 
@@ -423,7 +441,7 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
             effort = ""
     else:
         model, effort = run_choice(choice, budget_effort(choice, budget))
-    work_mode = chosen_work_mode(choice, mode)
+    work_mode = "" if lead else chosen_work_mode(choice, mode)  # A lead runs with no work mode (core/butler.py LEAD).
     where = place["workdir"] if place else str(topic.get("workdir") or "")
     if place is None and devices.is_device_value(where):  # A place chosen now was checked in _place.
         refused = devices.undeclared_refusal(where.split(":", 1)[0], harness, choice.get("title") or harness)
@@ -434,34 +452,34 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
               "current": {"label": _label(app, choices, current["model"], topic), "work_mode": current["work_mode"],
                           "workspace": current["workspace"], "run_mode": current["run_mode"], "workdir": str(topic.get("workdir") or "")},
               **({"lead": lead_harness.named(lead[3])} if lead else {})}
+    outcome = ""
     if busy:
         target_label = str(choice.get("label") or f"{harness} · {model or '默认模型'}")
-        plan = lead_harness.SwitchPlan(harness=harness, model=model, effort=effort, work_mode=work_mode,
-                                       key=key, budget=budget, label=target_label)
+        plan = binding_switch.SwitchPlan(harness=harness, model=model, effort=effort, work_mode=work_mode, label=target_label)
         if force:
-            outcome, switched = lead_harness.force_switch(env, app, target, chat, plan, op_id=str(op_id or ""), by="web")
+            outcome, switched = binding_switch.force(env, app, target, chat, plan, op_id=str(op_id or ""), by="web")
         else:
-            outcome, switched = lead_harness.defer_switch(env, target, chat, plan, op_id=str(op_id or ""), by="web")
-        if outcome != "switched":
-            sync = getattr(env, "web_sync", None)
-            if sync is not None and callable(getattr(sync, "task_ended", None)):
-                sync.task_ended(target.topic_id)  # The page's 换配置 shows the new model or what waits (``pending_switch``).
-            words = lead_harness.busy_words(outcome, target_label, force)
-            if outcome != "model":
-                return words
-            # Nothing else says this one in Feishu (a pending one's own end does, lead_harness.py consume_pending).
-            head = f"**已换配置** · 专项「{lead_harness.named(lead[3])['name'] or '专项'}」的负责人"
-            after_ack(functools.partial(_note, env, app, target, chat, f"{head}\n{words}。", op_id, topic_id))
-            return "已换配置：" + words
+            outcome, switched = binding_switch.defer(env, target, chat, plan, op_id=str(op_id or ""), by="web",
+                                                     lead=bool(lead))
     else:
         switched = switch_topic(env.topics, target, chat, form, harness, model, effort, work_mode, place=place)
+    try:  # The choice is recorded when made: a busy topic switches later.
+        model_usage.record(state, chat, key, budget, work_mode, "switch", form="web-" + str(op_id))
+    except OSError as exc:
+        env.runtime.log(f"model usage save failed: {type(exc).__name__}; the switch is done")
+    if busy and outcome != "switched":
+        sync = getattr(env, "web_sync", None)
+        if sync is not None and callable(getattr(sync, "task_ended", None)):
+            sync.task_ended(target.topic_id)  # The page's 换配置 shows the new model or what waits (``pending_switch``).
+        words = binding_switch.busy_words(outcome, target_label, force, lead=bool(lead))
+        if outcome != "model":
+            return words
+        # Nothing else says this one in Feishu (a pending one's own end does, app/binding_switch.py consume_pending).
+        head = f"**已换配置** · {binding_switch.project_words(lead[3])}的负责人" if lead else "**已换配置**"
+        after_ack(functools.partial(_note, env, app, target, chat, f"{head}\n{words}。", op_id, topic_id))
+        return "已换配置：" + words
     if repos is not None:  # After the rebind it rode on: one that was refused changed nothing.
         set_repos()
-    if switched is not None and not busy:  # A busy lead's choice is kept as the switch is made (app/project/lead_harness.py).
-        try:
-            model_usage.record(state, chat, key, budget, work_mode, "switch", form="web-" + str(op_id))
-        except OSError as exc:
-            env.runtime.log(f"model usage save failed: {type(exc).__name__}; the switch is done")
     text = done_text(record, choice, effort, work_mode, place, switched) + (f"\n{moved}" if moved else "")
     now = env.topics.apps.get(harness) or app
     # Feishu's thread says it too, once the page has its done (T1083: a reply is no part of the switch); the switch is done whether
@@ -469,6 +487,34 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
     after_ack(functools.partial(_note, env, now, target, chat, text, op_id, topic_id))
     receipt = switch_receipt(env.topics.apps, *switched, lead=bool(lead), repos=moved)
     return receipt.replace("已换配置：", "已停止当前轮并换配置：", 1) if force else receipt
+
+
+def follow_again(env, lead) -> str:
+    """恢复跟随 of the lead ``lead`` (app/project/lead_harness.py target): its own choice (core/model_config_scope.py) and a
+    switch it waits to make dropped, then brought to the butler's setting at once as its project loop would
+    (lead_harness.py follow). The receipt; ValueError when it follows already or its topic.json cannot be written now."""
+    from covey.app import binding_switch
+    from covey.app.binding import PENDING_SWITCH
+    from covey.app.project import lead_harness
+    from covey.core import model_config_scope
+    from covey.core.topics import topic_file
+
+    state = Path(env.state_dir)
+    _, ctx, topic, record = lead
+    if not model_config_scope.overridden(topic) and PENDING_SWITCH not in topic:
+        raise ValueError(FOLLOWS_ALREADY)
+
+    def drop(fresh) -> bool:
+        had = model_config_scope.clear(fresh)
+        return fresh.pop(PENDING_SWITCH, None) is not None or had
+    if not binding_switch.rewrite(topic_file(state, ctx.topic_id), drop):
+        raise ValueError(binding_switch.RETUNE_MISSED)
+    done = lead_harness.follow(env.topics, state, record)
+    sync = getattr(env, "web_sync", None)
+    if sync is not None and callable(getattr(sync, "task_ended", None)):
+        sync.task_ended(ctx.topic_id)  # The page's 换配置 shows the butler's setting it runs with now.
+    env.runtime.log(f"project lead follows butler again topic={ctx.topic_id[:12]} outcome={done or '-'}")
+    return "已恢复跟随管家的设置" + ("：负责人手上这一轮做完后换成管家的配置" if done == "wait" else "")
 
 
 def _note(env, app, target, chat, text, op_id, topic_id) -> None:

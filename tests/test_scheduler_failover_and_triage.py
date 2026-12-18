@@ -44,7 +44,7 @@ from covey.backends.agy import runtime as agy_runtime
 from covey.backends.agy.runtime import run_stream as agy_run_stream
 from covey.backends.claude import policy as claude_policy
 from covey.core import butler as butler_contract
-from covey.core import butler_settings, failure, gateways, limit_reset, model_policy, projects, quota, quota_hold
+from covey.core import butler_settings, failure, gateways, limit_reset, model_config_scope, model_policy, projects, quota, quota_hold
 from covey.core import scheduler_failover as core_failover
 from covey.core.history_storage import append_history
 from covey.core.jobs import upsert_job_record
@@ -524,7 +524,7 @@ class SchedulerFailoverOrchestrationTests(UnifiedCase):
         self._seed_topic(lead_eff, "oc_dm", {
             "effort": "low",
             "project": {"key": "proj_pin_eff", "role": "lead"},
-            projects.LEAD_OWN: dict(primary),
+            model_config_scope.OVERRIDE: {"at": 1.0, "by": "web"},
         })
         job_eff, _ = self._seed_failed_job(lead_eff, "oc_dm", "om_pin_eff", reset_at=time.time() + 1800)
         with mock.patch.dict(os.environ, {"COVEY_PROJECTS": "1"}), \
@@ -540,12 +540,11 @@ class SchedulerFailoverOrchestrationTests(UnifiedCase):
             self.ctx.state_dir, harness="codex", model="", effort="",
             fallback=butler_settings.FallbackChoice(harness="claude", model="claude-opus-4-6", effort="high"),
         )
-        codex_primary = butler_harness.configured(self.ctx.state_dir, self.apps)
         lead_def = projects.lead_topic_id("oc_dm", "proj_pin_def")
         self._seed_topic(lead_def, "oc_dm", {
             "harness_id": "codex", "model": "gpt-5.4-mini", "effort": "high",
             "project": {"key": "proj_pin_def", "role": "lead"},
-            projects.LEAD_OWN: dict(codex_primary),
+            model_config_scope.OVERRIDE: {"at": 1.0, "by": "web"},
         })
         upsert_job_record(
             self.ctx.state_dir, "om_pin_def", job_id=21, message_id="om_pin_def", reply_to_message_id="om_pin_def",
@@ -561,7 +560,7 @@ class SchedulerFailoverOrchestrationTests(UnifiedCase):
             self.assertFalse(turn_failover.after_turn(self.gateway, self.codex_app, job_def, self.ctx))
             req.assert_not_called()
 
-        # Path 3: pinning a lead during active failover via switch_topic stores configured primary in lead_own
+        # Path 3: pinning a lead during active failover via switch_topic marks it as its own (model_override)
         # and stays intact across follow() and restore_primary().
         butler_settings.update(
             self.ctx.state_dir, harness="claude", model="claude-opus-4-6", effort="high",
@@ -589,7 +588,7 @@ class SchedulerFailoverOrchestrationTests(UnifiedCase):
                 "codex", "gpt-5.4-mini", "high",
             )
             saved = load_topic(self.ctx.state_dir, lead_sw)
-            self.assertEqual(saved[projects.LEAD_OWN], primary)
+            self.assertEqual(saved[model_config_scope.OVERRIDE]["by"], "switch")
             self.assertEqual(
                 lead_harness.follow(topics_ns, self.ctx.state_dir, {"id": "proj_pin_sw", "chat_id": "oc_dm", "lead_topic_id": lead_sw}),
                 "",

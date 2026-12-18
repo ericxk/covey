@@ -37,7 +37,7 @@ from covey.core.jobs import find_job_record, upsert_job_record
 from covey.core.result import ExecutionOutcome
 from covey.core.saved_results import authorize_verified_reply, observe_verified_reply
 from covey.core.state import write_json
-from covey.core.topics import message_topic, topic_title
+from covey.core.topics import load_topic, message_topic, topic_title
 from covey.feishu.transport import last_failure, set_failure
 
 from test_external_agent_isolation import _FakeChannelAdapter, _IsolationBase
@@ -559,10 +559,11 @@ class OutsideTopicWebTest(WebCase):
         item = self.item()
         self.assertEqual(item["ops"], list(web_sync.OUTSIDE_TOPIC_OPS))
         self.assertEqual(item["outside"], {"title": "项目群", "chat_type": "group", "can_reply_external": True})
-        for kind in ("say", "answer", "switch", "recover", "queue_edit", "topic_pin", "topic_rename", "topic_autonomy",
+        for kind in ("say", "answer", "switch", "recover", "queue_edit", "topic_pin", "topic_rename",
                      "note_op", "share_doc", "revisit_cancel", "bg_stop"):
             self.assertIn(kind, web_sync.OUTSIDE_TOPIC_OPS)
         self.assertNotIn("topic_move", web_sync.OUTSIDE_TOPIC_OPS)
+        self.assertNotIn("topic_autonomy", web_sync.OUTSIDE_TOPIC_OPS)  # Refused on a 直答话题 (its 托管 test below).
         self.adapter.status = lambda: SimpleNamespace(ready=False)
         self.web.op("seen", 950, "op-950", AGENT_TOPIC)
         self.sync.inbox_once()
@@ -704,9 +705,11 @@ class OutsideTopicWebTest(WebCase):
         self.assertNotIn("f" * 32, web_sync.on_page(self.state, time.time()), "the owner's own pins are read as ever")
 
     def test_its_托管_is_refused_as_any_直答话题s_and_its_长命令_can_be_stopped(self):
+        # Not one of its ops (core/web_sync.py OUTSIDE_TOPIC_OPS): taken as the owner's chat's, where it is no topic.
         refused = self.run_op("topic_autonomy", 930, mode="manual")
         self.assertEqual(refused["state"], "failed")
-        self.assertIn(autonomy_scope.SYSTEM_WORDS["answer_only"], refused["message"])
+        self.assertEqual(refused["message"], "这个话题不认识，或不在你的私聊里")
+        self.assertTrue(autonomy_scope.excluded(AGENT_TOPIC, load_topic(self.state, AGENT_TOPIC)))
         from covey.app.panels import bg_commands
         from covey.core import bg
 

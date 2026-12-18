@@ -25,10 +25,12 @@ from covey.app import availability
 from covey.app.binding import STALE_CARD, busy_reason, switch_topic
 from covey.app.card_actions import action_value
 from covey.app.card_lanes import after_ack
+from covey.app.target_resolver import PAGE_ROLES, resolve
+from covey.app.topics import SWITCHABLE_RETIRED
 from covey.app.turns import auto_retry, policy_retry, quota_failure
 from covey.app.turns.scheduler_failover import backup_usable
 from covey.cards.recovery import result_note
-from covey.core import butler_settings, failure, file_cache
+from covey.core import butler, butler_settings, failure, file_cache
 from covey.core import worker_failover as pool_rules
 from covey.core.jobs import find_job_record, topic_job_records, update_job_record_if, upsert_job_record
 from covey.core.locks import topic_lock
@@ -61,7 +63,9 @@ def trouble(topics, state_dir, record, target, now=None) -> str:
     if (target.harness != record.get("backend")
             and not availability.usable(topics.runtime, state_dir, target.harness, now, model=target.model)):
         return "backup_unavailable"
-    ok, why = backup_usable(state_dir, app, pool_rules.triple(target), log=topics.runtime.log, tools=False)
+    # A lead's backup takes the Bridge's tools as its own model does (core/butler.py Traits requires_bridge_tools).
+    tools = butler.traits(record.get("topic_id"), record.get("chat_id")).requires_bridge_tools
+    ok, why = backup_usable(state_dir, app, pool_rules.triple(target), log=topics.runtime.log, tools=tools)
     return "" if ok else why
 
 
@@ -129,10 +133,10 @@ def go_on(topics, state_dir, record, target, *, automatic, reason, trees=(), ope
     retries of its own (TaskControls.requeue ``model_override``)."""
     state, chat, topic_id = Path(state_dir), str(record.get("chat_id") or ""), str(record.get("topic_id") or "")
     # As 换配置 reads it: a topic whose Harness was turned off since its turn failed moves too (``app`` None then).
-    found = topics.switch_target(state, topic_id, chat)
+    found = resolve(topics, state, chat, topic_id, roles=PAGE_ROLES, retired=SWITCHABLE_RETIRED, carrier=True)
     if found is None:
         return None, "这个话题现在找不到了，没有换模型。"
-    app, ctx, topic = found
+    app, ctx, topic = found.app, found.ctx, found.data
     why = pool_rules.unfit(record, topic)
     if why:
         return None, STALE_CARD if why == pool_rules.STALE else NO_OFFER
@@ -162,10 +166,10 @@ def go_on(topics, state_dir, record, target, *, automatic, reason, trees=(), ope
         upsert_job_record(state, record["key"], **{pool_rules.STATE: pool_rules.SWITCHED, pool_rules.NOTE: name})
         if auto_retry.pending(record):
             auto_retry.cancel(app, ctx, record, CANCEL_REASON)
-        moved = topics.target(state, topic_id, chat)
+        moved = resolve(topics, state, chat, topic_id, roles=PAGE_ROLES)  # A lead's turn goes on by its alias.
         said = ""
         if moved is not None:
-            new_app, new_ctx, _ = moved
+            new_app, new_ctx = moved.app, moved.ctx
             try:
                 said = new_app.controls.requeue(new_ctx, chat, f"{record['message_id']}-backup", record,
                                                 operator_id=operator_id, model_override=(target.model, target.effort),
@@ -266,10 +270,10 @@ def restore(topics, state_dir, topic_id, chat, sync=None) -> str:
     """切回原模型: ``topic_id`` back on the binding its move to a backup model left (core/worker_failover.py status), from its
     next message on; what it says. ValueError when the topic is on no such move, busy, or that Harness is not enabled."""
     state = Path(state_dir)
-    found = topics.target(state, topic_id, chat)
+    found = resolve(topics, state, chat, topic_id, roles=PAGE_ROLES)
     if found is None:
         raise ValueError("这个话题现在找不到了，没有切回。")
-    _, ctx, topic = found
+    ctx, topic = found.ctx, found.data
     move = pool_rules.status(topic)
     if move is None:
         raise ValueError(NOT_MOVED)

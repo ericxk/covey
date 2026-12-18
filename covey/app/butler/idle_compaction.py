@@ -142,10 +142,10 @@ def idle_seconds(backend) -> float:
 
 def after_runner(gateway, app, job, ctx, launch) -> None:
     """A butler turn's runner has exited: with a request waiting, compact once the topic was idle ``idle_seconds``.
-    Only the live Bridge, only the butler's own turns (core/butler.py own_turn: the butler on).
+    Only the live Bridge, only the butler's main track (core/butler.py Traits bridge_compaction: the butler on).
     ``launch`` (app/turns/runner_spawn.py compaction_launch): the turn's ``handoff()`` and ``spawn(directory)`` of a runner."""
     runtime = gateway.runtime
-    if not runtime.detached() or not contract.traits_of(job).own_turn:
+    if not runtime.detached() or not contract.traits_of(job).bridge_compaction:
         return
     target = context_for_job(ctx, job)
     if not provides(app.backend, target, gates.COMPACT_SESSION):
@@ -183,7 +183,7 @@ def start(gateway, app, job, ctx, launch):
     """Start the compaction runner and wait for it (on the caller's thread); its exit status, or None when it did not
     start: the butler off, the turn not ``done``, a job of the topic here, no request, or one that failed."""
     runtime, state = gateway.runtime, ctx.state_dir
-    if not contract.traits_of(job).own_turn or ctx.device:  # The runner below reads process.pid: a device's has none.
+    if not contract.traits_of(job).bridge_compaction or ctx.device:  # The runner below reads process.pid: a device's has none.
         return None
     if (find_job_record(state, job.message_id) or {}).get("status") != "done":
         return None

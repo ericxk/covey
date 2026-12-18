@@ -776,10 +776,9 @@ def compact_butler(compaction, ctx, job) -> None:
     """A turn of the butler ended past ``compact_tokens``: a compaction request. One its task runner records is
     ``idle``: the Bridge compacts once the turn's runner has exited and the topic stayed idle (app/butler/idle_compaction.py),
     and the next turn compacts first only when that did not happen in time (app/butler/compaction.py left_for_idle)."""
-    traits = contract.traits_of(job)
-    if not traits.own_turn or traits is contract.LEAD or butler_tracks.track_of(job.topic_id, job.chat_id):
-        # A track (slot 1..) has no compaction: the butler's own does it for the family. A project's lead aligns
-        # with ordinary topics and leaves compaction to its Harness CLI natively.
+    if not contract.traits_of(job).bridge_compaction:
+        # The butler's main track alone (core/butler.py Traits bridge_compaction): a track (slot 1..) has none, the butler's
+        # own does it for the family; a project's lead aligns with ordinary topics and leaves it to its Harness CLI natively.
         return
     try:
         threshold = butler_settings.load(ctx.state_dir).compact_tokens

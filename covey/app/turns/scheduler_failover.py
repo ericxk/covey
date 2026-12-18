@@ -16,7 +16,7 @@ from pathlib import Path
 
 from covey.app import availability, butler_harness
 from covey.app.turns import auto_retry, quota_failure
-from covey.core import butler, butler_settings, butler_tracks, collab, failure, projects, quota_hold
+from covey.core import butler, butler_settings, butler_tracks, collab, failure, model_config_scope, quota_hold
 from covey.core import scheduler_failover as core_failover
 from covey.core import worker_failover as pool_rules
 from covey.core.jobs import find_job_record, owner_stopped
@@ -29,19 +29,19 @@ LOG = logging.getLogger(__name__)
 
 
 def is_scheduler_topic(state_dir, topic_id: str, chat_id: str) -> tuple[bool, str]:
-    """Whether ``(topic_id, chat_id)`` is a scheduler role (``butler`` or ``lead``); ordinary topics always return False."""
+    """Whether ``(topic_id, chat_id)`` is a scheduler role (``butler`` or ``lead``: core/butler.py Traits ``failover_scope``
+    naming the scheduler's backups); ordinary topics always return False."""
     if not topic_id or collab.is_channel(topic_id):
         return False, ""
-    tr = butler.traits(topic_id, chat_id)
-    if not tr.own_turn:
+    row = butler.traits_at(state_dir, topic_id, chat_id)
+    if row.failover_scope not in ("scheduler", "scheduler_or_topic"):
         return False, ""
     data = load_topic(Path(state_dir), topic_id)
-    if tr is butler.LEAD:
+    if row.role == butler.ROLE_LEAD:
         proj = data.get("project") if isinstance(data.get("project"), dict) else {}
         return (True, "lead") if proj.get("role") == "lead" else (False, "")
-    if tr is butler.BUTLER:
-        if data.get("main_thread") is True or butler.is_butler_root(topic_id, chat_id) or butler_tracks.track_of(topic_id, chat_id):
-            return True, "butler"
+    if data.get("main_thread") is True or butler.is_butler_root(topic_id, chat_id) or butler_tracks.track_of(topic_id, chat_id):
+        return True, "butler"
     return False, ""
 
 
@@ -203,8 +203,8 @@ def after_turn(gateway, app, job, ctx, *, now: float | None = None) -> bool:
     if not is_sched:
         return False
     topic_data = load_topic(state_dir, topic_id)
-    if role == "lead" and isinstance(topic_data.get(projects.LEAD_OWN), dict):
-        return False  # Explicitly pinned lead never triggers global failover or gets auto-switched.
+    if role == "lead" and model_config_scope.overridden(topic_data):
+        return False  # A lead given its own: the 备用池 (app/turns/worker_failover.py) moves it, as an ordinary topic.
     record = find_job_record(state_dir, job.message_id)
     if not isinstance(record, dict):
         return False
@@ -385,7 +385,7 @@ def rebind_failover_topics(state_dir, apps, primary: dict, *, runtime=None) -> i
         is_sched, role = is_scheduler_topic(state, tid, chat_id)
         if not is_sched:
             continue
-        if role == "lead" and isinstance(data.get(projects.LEAD_OWN), dict):
+        if role == "lead" and model_config_scope.overridden(data):
             continue
         if ((jobs is not None and callable(getattr(jobs, "in_topic", None)) and jobs.in_topic(tid))
                 or (chat_id and butler_harness.waits(state, tid, chat_id))):

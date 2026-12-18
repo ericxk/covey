@@ -146,20 +146,17 @@ def check_topic_allowed(state_dir: Path, access: Any, topic_id: str) -> tuple[di
     chat_id = str(topic.get("chat_id") or "").strip()
     if not chat_id:
         raise PermissionError("目标话题缺少所属会话")
-    if topic.get("main_thread") or butler_core.is_butler_root_or_track(tid, chat_id):
+    row = butler_core.traits_at(state_dir, tid, chat_id)
+    if topic.get("main_thread") or row.role in (butler_core.ROLE_BUTLER, butler_core.ROLE_TRACK):
         raise PermissionError("管家话题属于硬禁区，禁止绑定面板")
     proj_info = topic.get("project")
-    if (
-        butler_core.is_lead(tid, chat_id)
-        or projects_core.is_lead_topic(state_dir, tid, chat_id)
-        or (isinstance(proj_info, Mapping) and proj_info.get("role") == projects_core.LEAD)
-    ):
+    if row.role == butler_core.ROLE_LEAD or (isinstance(proj_info, Mapping) and proj_info.get("role") == projects_core.LEAD):
         raise PermissionError("专项负责人话题属于硬禁区，禁止绑定面板")
     if access is None:
         raise PermissionError("访问控制未就绪，禁止绑定或访问面板")
     if topic.get("proxy") or access.proxy_chat(chat_id):
         raise PermissionError("代答话题属于硬禁区，禁止绑定面板")
-    if not butler_core.traits(tid, chat_id).card_target:
+    if not row.allow_plugin_steer:
         raise PermissionError("该话题不属于可绑定普通话题")
     if EXTERNAL_CHAT_ID.match(chat_id):
         raise PermissionError("外部渠道会话属于硬禁区，禁止绑定面板")
