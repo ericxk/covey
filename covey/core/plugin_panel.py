@@ -445,6 +445,8 @@ def _check_data_uri(raw: str, allowed_mimes: frozenset[str], label: str, depth: 
 
 def _strip_css_comments(text: str) -> str:
     """Strip CSS ``/* ... */`` comments outside strings and unquoted ``url(...)`` per CSS Syntax Level 3."""
+    # Per CSS Syntax Level 3 §3.3, U+0000 NULL in the input stream is replaced with U+FFFD (an ident code point).
+    text = text.replace("\x00", "\ufffd")
     out: list[str] = []
     i, n = 0, len(text)
     quote: str | None = None
@@ -472,11 +474,18 @@ def _strip_css_comments(text: str) -> str:
             end = text.find("*/", i + 2)
             if end == -1:
                 break
+            # Preserve token separation so stripping a comment never glues adjacent tokens (e.g. #/* */url()).
+            out.append(" ")
             i = end + 2
+            continue
+        if ch == "<" and text[i : i + 4] == "<!--":
+            # Per CSS Syntax Level 3 §4.3.1, <!-- is a standalone <CDO-token>, never a '--' ident prefix.
+            out.append("<!--")
+            i += 4
             continue
         is_valid_escape = ch == "\\" and i + 1 < n and text[i + 1] not in ("\n", "\r", "\f")
         if ch.isalnum() or ch in ("_", "-") or ord(ch) >= 0x80 or is_valid_escape:
-            prev = out[-1] if out else ""
+            prev_raw = text[i - 1] if i > 0 else ""
             decoded: list[str] = []
             while i < n:
                 c = text[i]
@@ -510,7 +519,7 @@ def _strip_css_comments(text: str) -> str:
                     i += 1
                     continue
                 break
-            if prev not in ("@", "#", ".") and "".join(decoded) == "url" and i < n and text[i] == "(":
+            if prev_raw not in ("@", "#") and "".join(decoded) == "url" and i < n and text[i] == "(":
                 out.append("(")
                 i += 1
                 while i < n and text[i] in ws_chars:
